@@ -11,6 +11,11 @@ test_end_sweep_default_off() {
   local c="$TEST_TMP/es-default"
   local fake="$c/self" repo="$c/repo" empty="$c/empty-home" log="$c/orphan.log"
   mkdir -p "$fake/lib" "$repo" "$empty"
+  # Hermetic seat table: name a fake fleet explicitly instead of relying on the
+  # global stub from lib.sh (same shape as repo-residue-auto.test.sh).
+  mkdir -p "$c/fake-bin"
+  printf '#!/bin/sh\necho '"'"'{"members":[]}'"'"'\n' > "$c/fake-bin/fleet"
+  chmod +x "$c/fake-bin/fleet"
   git -C "$repo" init -q -b develop
   git -C "$repo" config user.email t@t
   git -C "$repo" config user.name t
@@ -32,7 +37,7 @@ JS
   run_closeout() { # <marker> <home> [KEY=VALUE...]
     local marker="$1" home="$2"; shift 2
     local fn="${CLOSEOUT_FN:-$c/fn.sh}"
-    env -i PATH="$PATH" HOME="$home" SWEEP_MARKER="$marker" \
+    env -i PATH="$PATH" HOME="$home" SWEEP_MARKER="$marker" AUTOPILOT_FLEET_BIN="$c/fake-bin/fleet" \
       CLOSEOUT_MARKER="$c/closeout-called" "$@" \
       bash -c '
         . "$1"

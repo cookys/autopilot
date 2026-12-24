@@ -77,6 +77,8 @@ evals/skill-onoff/results/qs*.cells/
 .release-handin-scratch-*/
 # hooks/tests/lib.sh's last-resort sandbox root: same read-only-TMPDIR situation, same residue.
 autopilot-test-*/
+# local test scratch (TMPDIR fallback for tests and ad-hoc repro scripts), never tracked
+.scratch/
 
 # Test/runtime sandbox residue: never commit (astra D0L2 [tracked-runtime-artifacts]).
 # .t/ is the suite's HOME/TMPDIR sandbox (dmg-* HOMEs, suite-oracle lock/owner, fleet

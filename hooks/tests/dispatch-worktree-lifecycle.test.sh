@@ -4,6 +4,11 @@
 # the locked per-root occupancy budget. All repositories and worktrees live
 # under TEST_TMP; no real provider or model is invoked.
 . "$(dirname "$0")/lib.sh"
+# Removal records prefer ${XDG_RUNTIME_DIR:-$HOME/.autopilot}/autopilot/worktree-removals.jsonl; an
+# ambient host value would send the lifecycle rail's records into the live runtime log. Point it at
+# the test's own temp dir (same pattern as advisory-relay.test.sh).
+export XDG_RUNTIME_DIR="$TEST_TMP/xdg-runtime"
+mkdir -p "$XDG_RUNTIME_DIR"
 pin_fake_build_host
 
 DISPATCH="$REPO_ROOT/scripts/dispatch-hetero.sh"

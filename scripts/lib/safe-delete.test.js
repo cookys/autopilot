@@ -54,6 +54,8 @@ for (const k of Object.keys(process.env)) {
 const REAL_GIT = (spawnSync('which', ['git'], { encoding: 'utf8' }).stdout || 'git').trim();
 
 const SD = require('./safe-delete.js');
+const OB = require('./orphan-backup.js');
+const WC = require('./worktree-collapse.js');
 
 test.after(() => { fs.rmSync(SANDBOX, { recursive: true, force: true }); });
 
@@ -132,10 +134,11 @@ function fakeProc(base, label, specs, opts = {}) {
     }
     if (spec.maps) fs.writeFileSync(path.join(pidDir, 'maps'), spec.maps);
     if (spec.stat) {
-      // spec.stat: { state, flags } — the fields readProcStat extracts.
-      // Layout after `)`: state ppid pgrp session tty_nr tpgid flags ...
-      // (flags is field index 6 of the post-comm slice.)
-      const fields = [spec.stat.state || 'S', '1', '0', '0', '-1', '0', String(spec.stat.flags ?? 0), '100', '0', '0', '0', '0', '0', '0', '0', '0', '20', '0', '1', '0'];
+      // spec.stat: { state, flags, starttime } — the fields readProcStat
+      // and readProcStartTime extract. Layout after `)`: state ppid pgrp
+      // session tty_nr tpgid flags ... starttime (field index 19 of the
+      // post-comm slice).
+      const fields = [spec.stat.state || 'S', '1', '0', '0', '-1', '0', String(spec.stat.flags ?? 0), '100', '0', '0', '0', '0', '0', '0', '0', '0', '20', '0', '1', String(spec.stat.starttime ?? 0)];
       fs.writeFileSync(path.join(pidDir, 'stat'), `123 (${spec.stat.comm || 'fake'}) ${fields.join(' ')}\n`);
     }
     if (spec.status) {
@@ -264,6 +267,29 @@ test('must-keep: idle 30 days but unmerged worktree stays', (t) => {
   assert.ok(j.reasons.includes('not_merged'), JSON.stringify(j));
   assert.ok(j.unmerged.total >= 1);
   assert.ok(j.unmerged.commits.some((c) => c.subject === 'idle unmerged work'));
+  assert.equal(fs.existsSync(wt), true);
+});
+
+test('must-keep: a commit lands after the caller judged deletable, before the removal', (t) => {
+  // repo-residue-sweep's release condition judged the scan tip merged and calls with
+  // expect.head = that tip (removeMarkerWorktree / removeNoMarkerWorktree pass expect: w.head).
+  // By the time the shared rule runs, an unmerged commit has landed in the worktree: the rule's
+  // own merge verdict is FINAL — not_merged keeps the tree, expect.head is never consulted.
+  const fx = fixture(t, 'late-unmerged');
+  const wt = addWorktree(fx, 'late', 'feat/late');
+  const scanTip = git(wt, ['rev-parse', 'HEAD']);
+  commitFile(wt, 'late.txt', 'late\n', 'late unmerged work');
+  const res = SD.deleteWorktree({ path: wt, repo: fx.repo, ctx: ctxFor(emptyProc(fx.base)), expect: { head: scanTip } });
+  assert.equal(res.removed, false, JSON.stringify(res));
+  assert.equal(res.deletable, false, JSON.stringify(res));
+  assert.ok(res.reasons.includes('not_merged'), JSON.stringify(res));
+  assert.equal(res.head, git(wt, ['rev-parse', 'HEAD']));
+  assert.equal(fs.existsSync(wt), true);
+  // the caller's stale expectation (the old tip) is NOT what kept the tree: a re-run without
+  // expect keeps it the same way — only the merge verdict decides.
+  const resNoExpect = SD.deleteWorktree({ path: wt, repo: fx.repo, ctx: ctxFor(emptyProc(fx.base)) });
+  assert.equal(resNoExpect.removed, false, JSON.stringify(resNoExpect));
+  assert.ok(resNoExpect.reasons.includes('not_merged'), JSON.stringify(resNoExpect));
   assert.equal(fs.existsSync(wt), true);
 });
 
@@ -517,6 +543,14 @@ test('negative controls: removing each of the three checks makes its keep case d
     .replace(
       "require('./config-path.js')",
       `require(${JSON.stringify(configPath)})`,
+    )
+    .replace(
+      "require('./worktree-collapse.js')",
+      `require(${JSON.stringify(path.join(__dirname, 'worktree-collapse.js'))})`,
+    )
+    .replace(
+      "require('./orphan-backup.js')",
+      `require(${JSON.stringify(path.join(__dirname, 'orphan-backup.js'))})`,
     );
   function mutant(t, name, from, to) {
     assert.ok(baseSource.includes(from), `mutant ${name}: anchor not found`);
@@ -562,10 +596,13 @@ test('negative controls: removing each of the three checks makes its keep case d
   const proc = fakeProc(fxUse.base, 'nc-use', [{ pid: 6001, cwd: wtUse }]);
   const ctxUse = ctxFor(proc);
   assert.equal(SD.judgeWorktree({ path: wtUse, repo: fxUse.repo, ctx: ctxUse }).deletable, false);
+  // judgeWorktree's use leg, not judgeMissingDir's (the first occurrence of
+  // the same two lines, which String.replace would hit): anchor on the
+  // following result.blockers assignment, unique to judgeWorktree.
   const useMutant = mutant(
     t, 'use',
-    '  const use = checkUse(wt, c);\n  reasons.push(...use.reasons);',
-    '  const use = { reasons: [] };',
+    '  const use = checkUse(wt, c);\n  reasons.push(...use.reasons);\n  result.blockers = use.blockers;',
+    '  const use = { reasons: [], blockers: [] };\n  reasons.push(...use.reasons);\n  result.blockers = use.blockers;',
   );
   assert.equal(
     useMutant.judgeWorktree({ path: wtUse, repo: fxUse.repo, ctx: ctxUse }).deletable,
@@ -866,18 +903,35 @@ test('caller Git transport restrictions are preserved', (t) => {
   const savedKey = process.env.GIT_CONFIG_KEY_0;
   const savedVal = process.env.GIT_CONFIG_VALUE_0;
   try {
+    // An explicit, non-empty GIT_ALLOW_PROTOCOL is the caller's restriction: it stands,
+    // the file transport stays refused and the merge verdict reads merge_unknown (keep).
     process.env.GIT_ALLOW_PROTOCOL = 'http';
     const j = SD.judgeWorktree({ path: wt, repo: fx.repo, ctx: ctxFor(emptyProc(fx.base)) });
     assert.equal(j.deletable, false, JSON.stringify(j));
     assert.ok(j.reasons.includes('merge_unknown'), JSON.stringify(j));
     delete process.env.GIT_ALLOW_PROTOCOL;
 
+    // A config-level protocol.file.allow=never does NOT blind the rule: the rule judges
+    // the remote tip through its own `-c protocol.file.allow=always` (the same posture
+    // repo-residue-sweep's git() has always had), otherwise every ambient restriction
+    // would fail the merge leg closed and nothing would ever be deletable.
     process.env.GIT_CONFIG_COUNT = '1';
     process.env.GIT_CONFIG_KEY_0 = 'protocol.file.allow';
     process.env.GIT_CONFIG_VALUE_0 = 'never';
     const j2 = SD.judgeWorktree({ path: wt, repo: fx.repo, ctx: ctxFor(emptyProc(fx.base)) });
-    assert.equal(j2.deletable, false, JSON.stringify(j2));
-    assert.ok(j2.reasons.includes('merge_unknown'), JSON.stringify(j2));
+    assert.equal(j2.deletable, true, JSON.stringify(j2));
+    assert.ok(!j2.reasons.includes('merge_unknown'), JSON.stringify(j2));
+    delete process.env.GIT_CONFIG_COUNT;
+    delete process.env.GIT_CONFIG_KEY_0;
+    delete process.env.GIT_CONFIG_VALUE_0;
+
+    // The degenerate deny-all (an EMPTY GIT_ALLOW_PROTOCOL means "no transport at all")
+    // is dropped by the rule's env: it would otherwise outrank every config and make
+    // every local-path origin judge merge_unknown on any host that exports it.
+    process.env.GIT_ALLOW_PROTOCOL = '';
+    const j3 = SD.judgeWorktree({ path: wt, repo: fx.repo, ctx: ctxFor(emptyProc(fx.base)) });
+    assert.equal(j3.deletable, true, JSON.stringify(j3));
+    assert.ok(!j3.reasons.includes('merge_unknown'), JSON.stringify(j3));
   } finally {
     if (savedAllow === undefined) delete process.env.GIT_ALLOW_PROTOCOL;
     else process.env.GIT_ALLOW_PROTOCOL = savedAllow;
@@ -942,6 +996,14 @@ function mutantSafeDelete(t, name, from, to, all = false) {
     .replace(
       "require('./config-path.js')",
       `require(${JSON.stringify(configPath)})`,
+    )
+    .replace(
+      "require('./worktree-collapse.js')",
+      `require(${JSON.stringify(path.join(__dirname, 'worktree-collapse.js'))})`,
+    )
+    .replace(
+      "require('./orphan-backup.js')",
+      `require(${JSON.stringify(path.join(__dirname, 'orphan-backup.js'))})`,
     );
   assert.ok(baseSource.includes(from), `mutant ${name}: anchor not found`);
   const dir = mkdirT(t, `mutant-${name}`);
@@ -964,6 +1026,14 @@ function mutantSafeDeleteMutations(t, name, pairs) {
     .replace(
       "require('./config-path.js')",
       `require(${JSON.stringify(configPath)})`,
+    )
+    .replace(
+      "require('./worktree-collapse.js')",
+      `require(${JSON.stringify(path.join(__dirname, 'worktree-collapse.js'))})`,
+    )
+    .replace(
+      "require('./orphan-backup.js')",
+      `require(${JSON.stringify(path.join(__dirname, 'orphan-backup.js'))})`,
     );
   for (const [from, to] of pairs) {
     assert.ok(mutated.includes(from), `mutant ${name}: anchor not found: ${from}`);
@@ -1023,11 +1093,13 @@ if [ "$is_ls" = 1 ] && [ "$has_develop" = 1 ] && [ ! -e ${shQuote(done2)} ]; the
 fi
 exit $rc
 `);
-  // The mutant also drops the pre-delete cleanliness re-check: without
-  // both, the late ignored file is no longer caught before removal.
+  // The mutant also drops BOTH pre-delete cleanliness checks (residued13-1224
+  // added the second one after the root query): without all three, the late
+  // ignored file is no longer caught before removal.
   const mutant = mutantSafeDeleteMutations(t, 'r3-stale', [
     ['  getRemoteTrunk(structure.owner, freshCtx);', ''],
     ['  const clean = checkClean(wt, freshCtx);', '  const clean = { reasons: [] };'],
+    ['  const cleanAfterQuery = checkClean(wt, freshCtx);', '  const cleanAfterQuery = { reasons: [] };'],
   ]);
   const res2 = withPathPrefix(wrapper2, () => mutant.deleteWorktree({
     path: wt2, repo: fx2.repo, ctx: ctxFor(emptyProc(fx2.base)),
@@ -2514,7 +2586,7 @@ test('rule 4: the target is resolved through a symlink before the mount conversi
   // git_metadata_missing for a symlink path itself, which is not the
   // leg under test — the distinguishing signal is in_use / namespace.)
   const mutant = mutantSafeDelete(t, 'ns-symlink-realpath',
-    '  let realTarget;\n  try { realTarget = fs.realpathSync(target); } catch { return null; }\n  const resolvedTarget = realTarget;',
+    '  const resolvedTarget = realTarget;',
     '  const resolvedTarget = target;');
   const mutantProc = fakeProc(fx.base, 'ns-symlink-mutant', [
     spec(8301, `812 700 9:127 ${fsPath(realWt)} /work rw,noatime - xfs /dev/md127 rw,inode64\n`),
@@ -2679,7 +2751,7 @@ test('rule 2 mutant: removing the 700 check makes an open-ancestor other-uid pro
   const ctx = { procRoot: '/proc', privateAncestorCache: new Map([[prefixes[0], false]]) };
   assert.equal(SD.classifyProcess(proc, ctx, prefixes, null).state, 'unknown');
   const mutant = mutantSafeDelete(t, 'r2-mutant',
-    'if (st.uid === myUid && (st.mode & 0o077) === 0 && !hasExtraAcl(cur)) return true;',
+    'if (st.uid === myUid && (st.mode & 0o077) === 0 && !hasExtraAcl(real)) return true;',
     'if (st.uid === myUid) return true;');
   assert.equal(
     mutant.classifyProcess(proc, { procRoot: '/proc', privateAncestorCache: new Map() }, prefixes, null).state,
@@ -3283,6 +3355,10 @@ test('pre-delete re-check: a process entering during the root query keeps the wo
 // re-scan can see what it plants.
 function lateInjectionWrapper(t, label, procRoot, plant) {
   const calls = path.join(path.dirname(procRoot), `${label}-abs-git-dir-calls`);
+  // Every checkClean now makes two `--absolute-git-dir` calls (its own plus worktree-collapse inspect), so
+  // the plant first fires inside the re-check's post-query cleanliness check (residued13-1224) and may
+  // fire several times from there on: keep the plant idempotent (`ln -sfn`, not `ln -s` — a second
+  // `ln -s` would dereference the existing cwd symlink and plant a self-symlink INTO the target).
   return installGitWrapper(t, label, `
 is_abs=0
 for a in "$@"; do [ "$a" = "--absolute-git-dir" ] && is_abs=1; done
@@ -3291,7 +3367,7 @@ if [ "$is_abs" = 1 ]; then
   [ -e ${shQuote(calls)} ] && n="$(cat ${shQuote(calls)})"
   n=$((n + 1))
   printf '%s\\n' "$n" > ${shQuote(calls)}
-  if [ "$n" -ge 3 ]; then
+  if [ "$n" -ge 5 ]; then
     ${plant}
   fi
 fi
@@ -3305,7 +3381,7 @@ test('deleteWorktree: a process that appears with its cwd in the target after th
   const proc = emptyProc(fx.base);
   const wrapper = lateInjectionWrapper(t, 'cwd-late', proc, `
 mkdir -p ${shQuote(path.join(proc, '4321'))}
-ln -s ${shQuote(wt)} ${shQuote(path.join(proc, '4321', 'cwd'))}
+ln -sfn ${shQuote(wt)} ${shQuote(path.join(proc, '4321', 'cwd'))}
 `);
   const res = withPathPrefix(wrapper, () => SD.deleteWorktree({ path: wt, repo: fx.repo, ctx: ctxFor(proc) }));
   assert.equal(res.removed, false, JSON.stringify(res));
@@ -3320,7 +3396,7 @@ ln -s ${shQuote(wt)} ${shQuote(path.join(proc, '4321', 'cwd'))}
   const proc2 = emptyProc(fx2.base);
   const wrapper2 = lateInjectionWrapper(t, 'cwd-late-mut', proc2, `
 mkdir -p ${shQuote(path.join(proc2, '4321'))}
-ln -s ${shQuote(wt2)} ${shQuote(path.join(proc2, '4321', 'cwd'))}
+ln -sfn ${shQuote(wt2)} ${shQuote(path.join(proc2, '4321', 'cwd'))}
 `);
   const mutant = mutantSafeDeleteMutations(t, 'cwd-late', [
     ['      const cwdInside = ownCwdInsideTarget(freshCtx.procRoot, wt);', '      const cwdInside = false;'],
@@ -3361,12 +3437,14 @@ printf '73 48 9:127 / / rw,noatime shared:103 - xfs /dev/md127 rw,inode64\\n259 
 function writeHeadMutatingQuery(t, fx, mode, wt) {
   const dir = mkdirT(t, `head-query-${mode}`);
   const file = path.join(dir, `head-query-${mode}.js`);
+  const doneMarker = path.join(dir, 'mutated');
   const src = `'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const mode = ${JSON.stringify(mode)};
 const wt = ${JSON.stringify(wt)};
+const doneMarker = ${JSON.stringify(doneMarker)};
 function git(args) {
   const r = spawnSync('git', ['-C', wt, ...args], { encoding: 'utf8', env: process.env });
   if (r.status !== 0) throw new Error('git ' + args.join(' ') + ': ' + r.stderr);
@@ -3377,15 +3455,22 @@ process.stdin.setEncoding('utf8');
 process.stdin.on('data', (c) => { input += c; });
 process.stdin.on('end', () => {
   const dirs = input.split('\\0').filter(Boolean);
-  if (mode === 'detached-commit' || mode === 'branch-commit') {
-    fs.writeFileSync(path.join(wt, 'late.txt'), 'late\\n');
-    git(['add', 'late.txt']);
-    git(['-c', 'user.name=Safe Delete Test', '-c', 'user.email=t@t', 'commit', '-qm', 'late commit']);
-  } else if (mode === 'switch') {
-    fs.writeFileSync(path.join(wt, 'late.txt'), 'late\\n');
-    git(['add', 'late.txt']);
-    git(['-c', 'user.name=Safe Delete Test', '-c', 'user.email=t@t', 'commit', '-qm', 'late commit']);
-    git(['switch', '-q', '-c', 'feat/late-switch']);
+  // The re-check asks the query again (residued12-1224): move the HEAD
+  // only on the first ask — a second commit has nothing to commit, git
+  // exits 1 and the script would crash instead of answering.
+  const firstAsk = !fs.existsSync(doneMarker);
+  fs.writeFileSync(doneMarker, '1\\n');
+  if (firstAsk) {
+    if (mode === 'detached-commit' || mode === 'branch-commit') {
+      fs.writeFileSync(path.join(wt, 'late.txt'), 'late\\n');
+      git(['add', 'late.txt']);
+      git(['-c', 'user.name=Safe Delete Test', '-c', 'user.email=t@t', 'commit', '-qm', 'late commit']);
+    } else if (mode === 'switch') {
+      fs.writeFileSync(path.join(wt, 'late.txt'), 'late\\n');
+      git(['add', 'late.txt']);
+      git(['-c', 'user.name=Safe Delete Test', '-c', 'user.email=t@t', 'commit', '-qm', 'late commit']);
+      git(['switch', '-q', '-c', 'feat/late-switch']);
+    }
   }
   for (const d of dirs) {
     process.stdout.write(JSON.stringify({ v: 1, path: d, state: 'clear', users: [], reason: '' }) + '\\n');
@@ -3534,13 +3619,20 @@ process.stdin.setEncoding('utf8');
 process.stdin.on('data', (c) => { input += c; });
 process.stdin.on('end', () => {
   const dirs = input.split('\\0').filter(Boolean);
-  const pidDir = path.join(procRoot, '6002');
-  fs.mkdirSync(pidDir, { recursive: true });
-  fs.writeFileSync(path.join(pidDir, 'stat'), '6002 (fake) S 1 0 0 -1 0 0 100 0 0 0 0 0 0 0 0 20 0 1 0\\n');
-  fs.writeFileSync(path.join(pidDir, 'status'), 'Name:\\tfake\\nState:\\tS (sleeping)\\nUid:\\t0\\t0\\t0\\t0\\nGid:\\t1000\\t1000\\t1000\\t1000\\n');
-  fs.writeFileSync(path.join(pidDir, 'cwd.err'), 'EACCES\\n');
-  fs.writeFileSync(path.join(pidDir, 'cmdline'), 'x\\0');
-  fs.writeFileSync(${JSON.stringify(path.join(dir, 'added'))}, 'added\\n');
+  // The re-check asks the query again (residued12-1224): create 6002 only
+  // on the first ask so a second run cannot resurrect the transient
+  // process the git wrapper removes. The marker lives INSIDE the proc
+  // root so a copied script (a replaced procRoot) stays self-contained.
+  const added = path.join(procRoot, 'query-added');
+  if (!fs.existsSync(added)) {
+    const pidDir = path.join(procRoot, '6002');
+    fs.mkdirSync(pidDir, { recursive: true });
+    fs.writeFileSync(path.join(pidDir, 'stat'), '6002 (fake) S 1 0 0 -1 0 0 100 0 0 0 0 0 0 0 0 20 0 1 0\\n');
+    fs.writeFileSync(path.join(pidDir, 'status'), 'Name:\\tfake\\nState:\\tS (sleeping)\\nUid:\\t0\\t0\\t0\\t0\\nGid:\\t1000\\t1000\\t1000\\t1000\\n');
+    fs.writeFileSync(path.join(pidDir, 'cwd.err'), 'EACCES\\n');
+    fs.writeFileSync(path.join(pidDir, 'cmdline'), 'x\\0');
+  }
+  fs.writeFileSync(added, 'added\\n');
   for (const d of dirs) {
     process.stdout.write(JSON.stringify({ v: 1, path: d, state: 'clear', users: [], reason: '' }) + '\\n');
   }
@@ -3555,7 +3647,7 @@ process.stdin.on('end', () => {
   const wrapper = installGitWrapper(t, 'pd-transient', `
 "$REAL_GIT" "$@"
 rc=$?
-if [ -e ${shQuote(path.join(dir, 'added'))} ] && [ ! -e ${shQuote(path.join(dir, 'removed'))} ]; then
+if [ -e ${shQuote(path.join(proc, 'query-added'))} ] && [ ! -e ${shQuote(path.join(dir, 'removed'))} ]; then
   for a in "$@"; do [ "$a" = "status" ] && rm -rf ${shQuote(path.join(proc, '6002'))} && : > ${shQuote(path.join(dir, 'removed'))}; done
 fi
 exit $rc
@@ -3583,4 +3675,1930 @@ exit $rc
   assert.ok(res2.reasons.includes('use_unknown'), JSON.stringify(res2));
   assert.equal(fs.existsSync(wt2), true);
   t.after(() => { try { fs.rmSync(path.join(proc2, '6002'), { recursive: true, force: true }); } catch { /* gone */ } });
+});
+
+// ---- residued12-1224: the pre-delete re-check asks the root query again ----
+
+// A root-query command that answers clear on the first ask; the second ask
+// answers `second` ('clear' | 'in_use' | 'exit1' | 'unknown' | 'badjson').
+// Every ask overwrites the `asks` file with the ask count so the test can
+// assert how often the command actually ran. `mutate` (optional) rewrites
+// a fake proc stat file on the first ask — pid-reuse scenarios.
+function writeReaskQuery(t, fx, second, mutate) {
+  const dir = mkdirT(t, `reask-query-${second}`);
+  const file = path.join(dir, `reask-query-${second}.js`);
+  const asksFile = path.join(dir, 'asks');
+  const src = `'use strict';
+const fs = require('node:fs');
+const asksFile = ${JSON.stringify(asksFile)};
+const mutate = ${JSON.stringify(mutate)};
+const second = ${JSON.stringify(second)};
+let input = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (c) => { input += c; });
+process.stdin.on('end', () => {
+  const dirs = input.split('\\0').filter(Boolean);
+  const asks = fs.existsSync(asksFile) ? Number(fs.readFileSync(asksFile, 'utf8')) : 0;
+  fs.writeFileSync(asksFile, String(asks + 1));
+  if (asks === 0 && mutate && mutate.statFile) fs.writeFileSync(mutate.statFile, mutate.statText);
+  if (asks >= 1) {
+    if (second === 'exit1') process.exit(1);
+    if (second === 'badjson') { process.stdout.write('not-json\\n'); return; }
+  }
+  for (const d of dirs) {
+    let verdict = { v: 1, path: d, state: 'clear', users: [], reason: '', note: 'extra fields are ignored' };
+    if (asks >= 1 && second === 'in_use') {
+      verdict = { v: 1, path: d, state: 'in_use', users: [{ pid: 6002, comm: 'late-root' }], reason: '' };
+    } else if (asks >= 1 && second === 'unknown') {
+      verdict = { v: 1, path: d, state: 'unknown', users: [], reason: 'second probe failed' };
+    }
+    process.stdout.write(JSON.stringify(verdict) + '\\n');
+  }
+});
+`;
+  fs.writeFileSync(file, src);
+  return { command: `${process.execPath} ${JSON.stringify(file)}`, asksFile };
+}
+
+function reaskFixture(t, label, statSpec, opts = {}) {
+  const fx = fixture(t, label, opts);
+  const wt = addWorktree(fx, label, `feat/${label}`);
+  const proc = fakeProc(fx.base, label, [
+    { pid: 6002, stat: statSpec || { flags: 0 }, status: { real: 0, eff: 0 }, errs: { cwd: 'EACCES' }, mountinfo: DEFAULT_SELF_MOUNTINFO },
+  ]);
+  return { fx, wt, proc };
+}
+
+test('residued12: the pre-delete re-check asks the root query again and the second verdict keeps', (t) => {
+  for (const second of ['in_use', 'unknown', 'exit1', 'badjson']) {
+    const { fx, wt, proc } = reaskFixture(t, `reask-${second}`, null);
+    const { command } = writeReaskQuery(t, fx, second, null);
+    const res = SD.deleteWorktree({ path: wt, repo: fx.repo, ctx: ctxWith(proc, { rootQueryCommand: command }) });
+    assert.equal(res.removed, false, `${second}: ${JSON.stringify(res)}`);
+    assert.ok(
+      res.reasons.includes(second === 'in_use' ? 'in_use' : 'use_unknown'),
+      `${second}: ${JSON.stringify(res)}`,
+    );
+    assert.equal(fs.existsSync(wt), true, `${second}: target survives`);
+  }
+
+  // Negative control: without clearing the cached verdict the re-check
+  // never asks again, reuses the judgment's clear, and deletes — the
+  // second-in_use case above must go red.
+  const mutant = mutantSafeDelete(t, 'reask-no-clear',
+    '  if (freshCtx.rootQueryBatchCache) freshCtx.rootQueryBatchCache.clear();',
+    '  // mutant: the cached root-query verdict is never cleared');
+  const { fx, wt, proc } = reaskFixture(t, 'reask-inuse-mut', null);
+  const { command } = writeReaskQuery(t, fx, 'in_use', null);
+  const resMut = mutant.deleteWorktree({
+    path: wt, repo: fx.repo,
+    ctx: mutant.createContext({ procRoot: proc, configFile: path.join(SANDBOX, 'no-such-config.json'), rootQueryCommand: command }),
+  });
+  assert.equal(resMut.removed, true, JSON.stringify(resMut));
+});
+
+test('residued12: both asks clear deletes and the query command ran exactly twice', (t) => {
+  const { fx, wt, proc } = reaskFixture(t, 'reask-clear', null);
+  const { command, asksFile } = writeReaskQuery(t, fx, 'clear', null);
+  const res = SD.deleteWorktree({ path: wt, repo: fx.repo, ctx: ctxWith(proc, { rootQueryCommand: command }) });
+  assert.equal(res.removed, true, JSON.stringify(res));
+  assert.equal(fs.existsSync(wt), false);
+  assert.equal(Number(fs.readFileSync(asksFile, 'utf8')), 2, 'one ask per judgment round: judgment + pre-delete re-check');
+});
+
+test('residued12: a reused pid with a different or unreadable start time is a new process and keeps the target', (t) => {
+  // Same pid, new incarnation: the first ask rewrites the pid's stat with
+  // a different start time, so only the re-scan sees pid 6002 with
+  // starttime 2000 while the first snapshot recorded 1000. Both verdicts
+  // are clear and the target still keeps.
+  const { fx, wt, proc } = reaskFixture(t, 'reask-reuse', { flags: 0, starttime: 1000 });
+  const { command } = writeReaskQuery(t, fx, 'clear', {
+    statFile: path.join(proc, '6002', 'stat'),
+    statText: '6002 (fake) S 1 0 0 -1 0 0 100 0 0 0 0 0 0 0 0 20 0 1 2000\n',
+  });
+  const res = SD.deleteWorktree({ path: wt, repo: fx.repo, ctx: ctxWith(proc, { rootQueryCommand: command }) });
+  // The rewritten stat must land where the program reads it: the program's
+  // own parser reads the re-scan start time as 2000, not one field off.
+  const rescanned = SD.refreshProcSnapshot({ procRoot: proc });
+  const reread = rescanned.processes.find((p) => p.pid === 6002);
+  assert.equal(reread.startTime, 2000, JSON.stringify(reread));
+  assert.equal(res.removed, false, JSON.stringify(res));
+  assert.ok(res.reasons.includes('use_unknown'), JSON.stringify(res));
+  assert.deepEqual(res.blockers, [{ pid: 6002, uid: 0, category: 'root' }], JSON.stringify(res));
+  assert.equal(fs.existsSync(wt), true);
+
+  // Start time unreadable on the re-scan: a stat whose start-time field
+  // cannot be parsed is a new process too.
+  const { fx: fx2, wt: wt2, proc: proc2 } = reaskFixture(t, 'reask-reuse-corrupt', { flags: 0, starttime: 1000 });
+  const { command: command2 } = writeReaskQuery(t, fx2, 'clear', {
+    statFile: path.join(proc2, '6002', 'stat'),
+    statText: '6002 (fake) S 1 0 0 -1 0 0 100 0 0 0 0 0 0 0 0 20 0 1 not-a-number\n',
+  });
+  const res2 = SD.deleteWorktree({ path: wt2, repo: fx2.repo, ctx: ctxWith(proc2, { rootQueryCommand: command2 }) });
+  // Same field-count guard: the corrupt start time parses as unreadable.
+  const rescanned2 = SD.refreshProcSnapshot({ procRoot: proc2 });
+  const reread2 = rescanned2.processes.find((p) => p.pid === 6002);
+  assert.equal(reread2.startTime, null, JSON.stringify(reread2));
+  assert.equal(res2.removed, false, JSON.stringify(res2));
+  assert.ok(res2.reasons.includes('use_unknown'), JSON.stringify(res2));
+  assert.equal(fs.existsSync(wt2), true);
+
+  // Reverse control: a comparison that treats an unreadable re-scan start
+  // time as the SAME process must go red on the corrupt case above — the
+  // reused pid would no longer keep the target.
+  const mutant = mutantSafeDelete(t, 'reask-starttime-null-same',
+    'if (firstStart != null && proc.startTime != null && firstStart === proc.startTime) continue;',
+    'if (firstStart != null && (proc.startTime == null || firstStart === proc.startTime)) continue;');
+  const { fx: fx3, wt: wt3, proc: proc3 } = reaskFixture(t, 'reask-reuse-corrupt-mut', { flags: 0, starttime: 1000 });
+  const { command: command3 } = writeReaskQuery(t, fx3, 'clear', {
+    statFile: path.join(proc3, '6002', 'stat'),
+    statText: '6002 (fake) S 1 0 0 -1 0 0 100 0 0 0 0 0 0 0 0 20 0 1 not-a-number\n',
+  });
+  const resMut = mutant.deleteWorktree({
+    path: wt3, repo: fx3.repo,
+    ctx: mutant.createContext({ procRoot: proc3, configFile: path.join(SANDBOX, 'no-such-config.json'), rootQueryCommand: command3 }),
+  });
+  assert.equal(resMut.removed, true, JSON.stringify(resMut));
+});
+
+test('residued12: the per-directory result seam answers the re-check separately', (t) => {
+  // Array seam: element 0 answers the judgment's ask, element 1 the
+  // re-check's ask.
+  const { fx, wt, proc } = reaskFixture(t, 'reask-seam', null);
+  const seam = new Map([[fs.realpathSync(wt), [
+    { state: 'clear' },
+    { state: 'in_use', users: [{ pid: 6002, comm: 'late-root' }] },
+  ]]]);
+  const res = SD.deleteWorktree({ path: wt, repo: fx.repo, ctx: ctxWith(proc, { rootQueryResults: seam }) });
+  assert.equal(res.removed, false, JSON.stringify(res));
+  assert.ok(res.reasons.includes('in_use'), JSON.stringify(res));
+  assert.equal(fs.existsSync(wt), true);
+
+  // A plain-object seam keeps answering every ask unchanged.
+  const { fx: fx2, wt: wt2, proc: proc2 } = reaskFixture(t, 'reask-seam-plain', null);
+  const seam2 = new Map([[fs.realpathSync(wt2), { state: 'clear' }]]);
+  const res2 = SD.deleteWorktree({ path: wt2, repo: fx2.repo, ctx: ctxWith(proc2, { rootQueryResults: seam2 }) });
+  assert.equal(res2.removed, true, JSON.stringify(res2));
+  assert.equal(fs.existsSync(wt2), false);
+});
+
+// ---- residued13-1224: after the second root query, the re-check looks at the
+// worktree contents once more before the HEAD re-read ----
+
+// A root-query command that answers clear on both asks; on the SECOND ask it
+// writes files into the target — the window between the re-check's own
+// cleanliness check (which runs before the query) and the removal. kinds:
+// 'ignored' (matches the fixture's .gitignore), 'tracked' (rewrites tracked
+// base.txt — invisible to git status in a collapsed worktree), 'untracked'
+// (a plain new file).
+function writeLateWriteQuery(t, label, kinds) {
+  const dir = mkdirT(t, `latewrite-${label}`);
+  const file = path.join(dir, `latewrite-${label}.js`);
+  const asksFile = path.join(dir, 'asks');
+  const src = `'use strict';
+const fs = require('node:fs');
+const path = require('node:path');
+const asksFile = ${JSON.stringify(asksFile)};
+const kinds = ${JSON.stringify(kinds)};
+let input = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (c) => { input += c; });
+process.stdin.on('end', () => {
+  const dirs = input.split('\\0').filter(Boolean);
+  const asks = fs.existsSync(asksFile) ? Number(fs.readFileSync(asksFile, 'utf8')) : 0;
+  fs.writeFileSync(asksFile, String(asks + 1));
+  if (asks >= 1) {
+    for (const d of dirs) {
+      if (kinds.includes('ignored')) fs.writeFileSync(path.join(d, 'late-ignored.log'), 'written during the second ask\\n');
+      if (kinds.includes('tracked')) fs.writeFileSync(path.join(d, 'base.txt'), 'rewritten during the second ask\\n');
+      if (kinds.includes('untracked')) fs.writeFileSync(path.join(d, 'late-untracked.txt'), 'written during the second ask\\n');
+    }
+  }
+  for (const d of dirs) {
+    process.stdout.write(JSON.stringify({ v: 1, path: d, state: 'clear', users: [], reason: '' }) + '\\n');
+  }
+});
+`;
+  fs.writeFileSync(file, src);
+  return { command: `${process.execPath} ${JSON.stringify(file)}`, asksFile };
+}
+
+test('residued13: files written into the target during the second root query keep it', (t) => {
+  const scenarios = [
+    { kind: 'ignored', ignore: ['*.log'], file: 'late-ignored.log', content: 'written during the second ask\n', reason: 'dirty_ignored' },
+    { kind: 'tracked', collapse: true, file: 'base.txt', content: 'rewritten during the second ask\n', reason: 'collapsed_stray' },
+    { kind: 'untracked', file: 'late-untracked.txt', content: 'written during the second ask\n', reason: 'dirty' },
+  ];
+  for (const sc of scenarios) {
+    const { fx, wt, proc } = reaskFixture(t, `latewrite-${sc.kind}`, null, { ignore: sc.ignore });
+    if (sc.collapse) {
+      const folded = WC.collapse(wt);
+      assert.equal(folded.ok, true, JSON.stringify(folded));
+    }
+    const { command } = writeLateWriteQuery(t, sc.kind, [sc.kind]);
+    const res = SD.deleteWorktree({ path: wt, repo: fx.repo, ctx: ctxWith(proc, { rootQueryCommand: command }) });
+    assert.equal(res.removed, false, `${sc.kind}: ${JSON.stringify(res)}`);
+    assert.ok(res.reasons.includes(sc.reason), `${sc.kind}: ${JSON.stringify(res)}`);
+    assert.equal(fs.existsSync(wt), true, `${sc.kind}: target survives`);
+    assert.equal(fs.readFileSync(path.join(wt, sc.file), 'utf8'), sc.content, `${sc.kind}: content intact`);
+  }
+
+  // Negative control: without the post-query cleanliness check the ignored
+  // and tracked cases lose their late files — the re-check's own check ran
+  // before the query, and git's removal is blind to both. The untracked case
+  // is omitted: git's removal itself refuses untracked files there.
+  const mutant = mutantSafeDelete(t, 'latewrite-no-reclean',
+    'const cleanAfterQuery = checkClean(wt, freshCtx);',
+    'const cleanAfterQuery = { reasons: [] }; // mutant: no re-clean after the query');
+  for (const sc of scenarios.filter((s) => s.kind !== 'untracked')) {
+    const { fx, wt, proc } = reaskFixture(t, `latewrite-${sc.kind}-mut`, null, { ignore: sc.ignore });
+    if (sc.collapse) assert.equal(WC.collapse(wt).ok, true);
+    const { command } = writeLateWriteQuery(t, `${sc.kind}-mut`, [sc.kind]);
+    const resMut = mutant.deleteWorktree({
+      path: wt, repo: fx.repo,
+      ctx: mutant.createContext({ procRoot: proc, configFile: path.join(SANDBOX, 'no-such-config.json'), rootQueryCommand: command }),
+    });
+    assert.equal(resMut.removed, true, `${sc.kind} mutant: ${JSON.stringify(resMut)}`);
+  }
+});
+
+// ── residueb1-1224: tampered .git files ───────────────────────────────────
+
+test('residueb1 tampered: .git file pointing at a non-directory never deletes', (t) => {
+  const fx = fixture(t, 'tamper-file');
+  const wt = addWorktree(fx, 'tamper-file', 'feat/tamper-file');
+  const gitDir = git(wt, ['rev-parse', '--absolute-git-dir']);
+  fs.writeFileSync(path.join(fx.base, 'not-a-dir'), 'x\n');
+  fs.writeFileSync(path.join(wt, '.git'), `gitdir: ${path.join(fx.base, 'not-a-dir')}\n`);
+  const j = SD.judgeWorktree({ path: wt, repo: fx.repo, ctx: ctxFor(emptyProc(fx.base)) });
+  assert.equal(j.deletable, false, JSON.stringify(j));
+  assert.ok(j.reasons.includes('tampered'), JSON.stringify(j));
+  const del = SD.deleteWorktree({ path: wt, repo: fx.repo, ctx: ctxFor(emptyProc(fx.base)) });
+  assert.equal(del.removed, false, JSON.stringify(del));
+  assert.equal(fs.existsSync(wt), true);
+  assert.equal(git(fx.repo, ['rev-parse', '--verify', 'refs/heads/feat/tamper-file']), fx.baseSha);
+});
+
+test('residueb1 tampered: .git file whose admin gitdir points back elsewhere never deletes', (t) => {
+  const fx = fixture(t, 'tamper-back');
+  const wt = addWorktree(fx, 'tamper-back', 'feat/tamper-back');
+  const other = addWorktree(fx, 'tamper-back-other', 'feat/tamper-back-other');
+  const gitDir = git(wt, ['rev-parse', '--absolute-git-dir']);
+  fs.writeFileSync(path.join(gitDir, 'gitdir'), `${path.join(other, '.git')}\n`);
+  const j = SD.judgeWorktree({ path: wt, repo: fx.repo, ctx: ctxFor(emptyProc(fx.base)) });
+  assert.equal(j.deletable, false, JSON.stringify(j));
+  assert.ok(j.reasons.includes('tampered'), JSON.stringify(j));
+  const del = SD.deleteWorktree({ path: wt, repo: fx.repo, ctx: ctxFor(emptyProc(fx.base)) });
+  assert.equal(del.removed, false, JSON.stringify(del));
+  assert.equal(fs.existsSync(wt), true);
+});
+
+test('residueb1 tampered: malformed .git file is not judged as a live worktree', (t) => {
+  const fx = fixture(t, 'tamper-garbage');
+  const wt = addWorktree(fx, 'tamper-garbage', 'feat/tamper-garbage');
+  fs.writeFileSync(path.join(wt, '.git'), 'not a gitdir pointer at all\n');
+  const j = SD.judgeWorktree({ path: wt, repo: fx.repo, ctx: ctxFor(emptyProc(fx.base)) });
+  assert.equal(j.deletable, false, JSON.stringify(j));
+  assert.equal(fs.existsSync(wt), true);
+  const del = SD.deleteWorktree({ path: wt, repo: fx.repo, ctx: ctxFor(emptyProc(fx.base)) });
+  assert.equal(del.removed, false, JSON.stringify(del));
+  assert.equal(fs.existsSync(wt), true);
+});
+
+// ── residueb1-1224: pin detached / non-tip HEAD before removal ────────────
+
+test('residueb1 pin: detached HEAD worktree is pinned under refs/archive before removal', (t) => {
+  const fx = fixture(t, 'pin-detached');
+  const wt = addWorktree(fx, 'pin-detached', 'feat/pin-detached', { detach: true });
+  const head = git(wt, ['rev-parse', 'HEAD']);
+  assert.equal(head, fx.baseSha);
+  const ctx = ctxFor(emptyProc(fx.base));
+  const j = SD.judgeWorktree({ path: wt, repo: fx.repo, ctx });
+  assert.equal(j.deletable, true, JSON.stringify(j));
+  assert.equal(j.branch, null);
+  const del = SD.deleteWorktree({ path: wt, repo: fx.repo, ctx });
+  assert.equal(del.removed, true, JSON.stringify(del));
+  assert.equal(fs.existsSync(wt), false);
+  const pins = git(fx.repo, ['for-each-ref', '--format=%(refname) %(objectname)', 'refs/archive/']).split('\n').filter(Boolean);
+  assert.ok(pins.length >= 1, `expected an archive pin, got: ${pins.join('; ')}`);
+  assert.ok(pins.some((line) => line.endsWith(` ${head}`)), JSON.stringify(pins));
+  // The pin is create-only: deleting a second worktree at the same
+  // pinned HEAD must not overwrite it.
+  const wt2 = addWorktree(fx, 'pin-detached-2', 'feat/pin-detached-2', { detach: true });
+  const del2 = SD.deleteWorktree({ path: wt2, repo: fx.repo, ctx: ctxFor(emptyProc(fx.base)) });
+  assert.equal(del2.removed, true, JSON.stringify(del2));
+  assert.equal(fs.existsSync(wt2), false);
+});
+
+test('residueb1 pin: a branch worktree whose HEAD is ahead of its tip is pinned', (t) => {
+  const fx = fixture(t, 'pin-nontip');
+  const wt = addWorktree(fx, 'pin-nontip', 'feat/pin-nontip');
+  const head = commitFile(wt, 'pin.txt', 'pin\n', 'pin ahead');
+  // Detach onto the new commit while the branch stays at base: the
+  // worktree is clean, merged (HEAD is an ancestor of no trunk only
+  // via its own branch, but the commit is reachable from develop once
+  // pushed below), and HEAD is not any branch tip.
+  git(wt, ['checkout', '-q', '--detach', head]);
+  git(fx.repo, ['branch', '-f', 'feat/pin-nontip', fx.baseSha]);
+  git(fx.repo, ['push', '-q', '--force', 'origin', 'feat/pin-nontip']);
+  git(fx.repo, ['merge', '-q', '--ff-only', head, '-m', 'merge pin']);
+  git(fx.repo, ['push', '-q', 'origin', 'develop']);
+  const ctx = ctxFor(emptyProc(fx.base));
+  const j = SD.judgeWorktree({ path: wt, repo: fx.repo, ctx });
+  assert.equal(j.deletable, true, JSON.stringify(j));
+  assert.equal(j.branch, null);
+  const del = SD.deleteWorktree({ path: wt, repo: fx.repo, ctx });
+  assert.equal(del.removed, true, JSON.stringify(del));
+  const pins = git(fx.repo, ['for-each-ref', '--format=%(refname) %(objectname)', 'refs/archive/']).split('\n').filter(Boolean);
+  assert.ok(pins.some((line) => line.endsWith(` ${head}`)), JSON.stringify(pins));
+});
+
+// ── residueb1b-1224: --list mode, pruneMissingWorktree, deleteOrphanDir ────
+
+function sha256hex(text) {
+  return crypto.createHash('sha256').update(text).digest('hex');
+}
+
+function findAdminDir(repo, wt) {
+  const root = path.join(repo, '.git', 'worktrees');
+  let names;
+  try { names = fs.readdirSync(root); } catch { return null; }
+  const target = path.resolve(path.join(wt, '.git'));
+  for (const name of names) {
+    const dir = path.join(root, name);
+    let pointer;
+    try { pointer = fs.readFileSync(path.join(dir, 'gitdir'), 'utf8').trim(); } catch { continue; }
+    if (path.resolve(dir, pointer) === target) return dir;
+  }
+  return null;
+}
+
+function addMissingDir(fx, name) {
+  const wt = addWorktree(fx, name, `feat/${name}`);
+  const admin = findAdminDir(fx.repo, wt);
+  assert.ok(admin, `admin dir for ${name}`);
+  fs.rmSync(wt, { recursive: true, force: true });
+  return { wt, admin };
+}
+
+function addOrphanDir(fx, name) {
+  const wt = addWorktree(fx, name, `feat/${name}`);
+  const admin = findAdminDir(fx.repo, wt);
+  assert.ok(admin, `admin dir for ${name}`);
+  // residuec1-1224 #2: the backup must be a real verified archive now —
+  // deleteOrphanDir re-extracts it and compares it with the live directory.
+  const packed = OB.backupDir(wt, fx.base);
+  fs.rmSync(admin, { recursive: true, force: true });
+  return { dir: wt, archive: packed.archive, backup: { archive: packed.archive, sha256: packed.sha256 } };
+}
+
+function runListCli(fx, list, { command = 'judge', yes = false, proc } = {}) {
+  const file = path.join(fx.base, `list-${Date.now()}-${Math.random().toString(36).slice(2)}.json`);
+  fs.writeFileSync(file, typeof list === 'string' ? list : JSON.stringify(list));
+  const args = [
+    path.join(__dirname, 'safe-delete.js'),
+    command, '--repo', fx.repo, '--list', file,
+    '--test-proc-root', proc || emptyProc(fx.base),
+  ];
+  if (yes) args.push('--yes');
+  args.push('--json');
+  const r = spawnSync(process.execPath, args, { encoding: 'utf8', env: { ...ENV }, timeout: 30000 });
+  const rows = r.stdout.trim() ? r.stdout.trim().split('\n').map((line) => JSON.parse(line)) : [];
+  return { ...r, rows };
+}
+
+function flipAfterFirstArchiveRead(archive) {
+  const orig = fs.readFileSync;
+  let reads = 0;
+  fs.readFileSync = function (p, ...rest) {
+    if (String(p) === archive) {
+      reads += 1;
+      const buf = orig.call(fs, p);
+      if (reads > 1) {
+        const flipped = Buffer.from(buf);
+        flipped[0] ^= 1;
+        return flipped;
+      }
+      return buf;
+    }
+    return orig.call(fs, p, ...rest);
+  };
+  return { restore: () => { fs.readFileSync = orig; }, reads: () => reads };
+}
+
+function loadMutant(name, replacements) {
+  const source = fs.readFileSync(path.join(__dirname, 'safe-delete.js'), 'utf8');
+  let mutated = source;
+  for (const [from, to] of replacements) {
+    assert.ok(mutated.includes(from), `mutant ${name}: anchor not found`);
+    mutated = mutated.replace(from, to);
+  }
+  const file = path.join(__dirname, `safe-delete.mutant-${name}.js`);
+  fs.writeFileSync(file, mutated);
+  let mod;
+  try {
+    delete require.cache[require.resolve(file)];
+    mod = require(file);
+  } finally {
+    fs.rmSync(file, { force: true });
+  }
+  return mod;
+}
+
+test('residueb1b list: judge mode deletes nothing and reports every item', (t) => {
+  const fx = fixture(t, 'list-judge');
+  const good = addMissingDir(fx, 'lj-good');
+  const blocked = addMissingDir(fx, 'lj-blocked');
+  fs.writeFileSync(path.join(blocked.admin, 'locked'), 'locked\n');
+  const orphan = addOrphanDir(fx, 'lj-orphan');
+  const r = runListCli(fx, [
+    { kind: 'missing-dir', path: good.wt },
+    { kind: 'missing-dir', path: blocked.wt },
+    { kind: 'orphan-dir', path: orphan.dir, backup: orphan.backup },
+  ], { command: 'judge' });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.rows.length, 3, r.stdout);
+  assert.equal(r.rows[0].deletable, true, JSON.stringify(r.rows));
+  assert.deepEqual(r.rows[0].reasons, []);
+  assert.equal(r.rows[1].deletable, false, JSON.stringify(r.rows));
+  assert.ok(r.rows[1].reasons.includes('in_use'), JSON.stringify(r.rows));
+  assert.equal(r.rows[2].deletable, true, JSON.stringify(r.rows));
+  for (const row of r.rows) {
+    assert.equal(row.removed, false, JSON.stringify(row));
+    assert.equal(row.judged_only, true, JSON.stringify(row));
+  }
+  assert.equal(fs.existsSync(good.admin), true);
+  assert.equal(fs.existsSync(blocked.admin), true);
+  assert.equal(fs.existsSync(orphan.dir), true);
+});
+
+test('residueb1b list: malformed manifests reject the whole batch with exit 2 and zero deletions', (t) => {
+  const fx = fixture(t, 'list-bad');
+  const good = addMissingDir(fx, 'lb-good');
+  const cases = [
+    '{"kind":"missing-dir"}',
+    JSON.stringify([{ kind: 'wat', path: good.wt }]),
+    JSON.stringify([{ kind: 'worktree' }]),
+    JSON.stringify([{ kind: 'branch' }]),
+    JSON.stringify([{ kind: 'orphan-dir', path: good.wt }]),
+    JSON.stringify([
+      { kind: 'missing-dir', path: good.wt },
+      { kind: 'bogus', path: good.wt },
+    ]),
+  ];
+  for (const raw of cases) {
+    const r = runListCli(fx, raw, { command: 'delete', yes: true });
+    assert.equal(r.status, 2, raw);
+    assert.equal(r.stdout, '', raw);
+    assert.equal(fs.existsSync(good.admin), true, raw);
+  }
+});
+
+test('residueb3 list: a JSONL manifest (one object per line) judges like an array; a broken line rejects the batch', (t) => {
+  const fx = fixture(t, 'list-jsonl');
+  const orphan = addOrphanDir(fx, 'lj-jsonl-orphan');
+  const raw = [
+    JSON.stringify({ kind: 'orphan-dir', path: orphan.dir, backup: orphan.backup }),
+    '',
+    JSON.stringify({ kind: 'missing-dir', path: addMissingDir(fx, 'lj-jsonl-missing').wt }),
+  ].join('\n');
+  const r = runListCli(fx, raw, { command: 'judge' });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.rows.length, 2, r.stdout);
+  assert.equal(r.rows[0].deletable, true, JSON.stringify(r.rows));
+  assert.equal(r.rows[0].kind, 'orphan-dir');
+  assert.equal(r.rows[1].deletable, true, JSON.stringify(r.rows));
+  assert.equal(fs.existsSync(orphan.dir), true, 'judge mode deletes nothing');
+
+  const bad = runListCli(fx, `{"kind": "orphan-dir"\n{"broken"`, { command: 'judge' });
+  assert.equal(bad.status, 2, bad.stderr);
+  assert.match(bad.stderr, /list_parse_failed/);
+});
+
+test('residueb1b list: --yes deletes only judged-passing items and records reasons for the rest', (t) => {
+  const fx = fixture(t, 'list-yes');
+  const good = addMissingDir(fx, 'ly-good');
+  const locked = addMissingDir(fx, 'ly-locked');
+  fs.writeFileSync(path.join(locked.admin, 'locked'), 'locked\n');
+  const orphanGood = addOrphanDir(fx, 'ly-orphan-good');
+  const orphanBad = addOrphanDir(fx, 'ly-orphan-bad');
+  const badBytes = Buffer.from(fs.readFileSync(orphanBad.archive));
+  badBytes[0] ^= 1;
+  fs.writeFileSync(orphanBad.archive, badBytes);
+  const r = runListCli(fx, [
+    { kind: 'missing-dir', path: good.wt },
+    { kind: 'missing-dir', path: locked.wt },
+    { kind: 'orphan-dir', path: orphanGood.dir, backup: orphanGood.backup },
+    { kind: 'orphan-dir', path: orphanBad.dir, backup: orphanBad.backup },
+  ], { command: 'delete', yes: true });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.rows.length, 4, r.stdout);
+  assert.equal(r.rows[0].removed, true, JSON.stringify(r.rows));
+  assert.equal(fs.existsSync(good.admin), false);
+  assert.equal(r.rows[1].removed, false, JSON.stringify(r.rows));
+  assert.ok(r.rows[1].reasons.includes('in_use'), JSON.stringify(r.rows));
+  assert.equal(fs.existsSync(locked.admin), true);
+  assert.equal(r.rows[2].removed, true, JSON.stringify(r.rows));
+  assert.equal(fs.existsSync(orphanGood.dir), false);
+  assert.equal(r.rows[3].removed, false, JSON.stringify(r.rows));
+  assert.ok(r.rows[3].reasons.length > 0, JSON.stringify(r.rows));
+  assert.equal(fs.existsSync(orphanBad.dir), true);
+});
+
+test('residueb1b pruneMissingWorktree: absent path whose registration points back is pruned', (t) => {
+  const fx = fixture(t, 'prune-ok');
+  const { wt, admin } = addMissingDir(fx, 'prune-ok');
+  const judged = SD.judgeMissingDir({ repo: fx.repo, path: wt, ctx: ctxFor(emptyProc(fx.base)) });
+  assert.equal(judged.deletable, true, JSON.stringify(judged));
+  const res = SD.pruneMissingWorktree({ repo: fx.repo, path: wt, ctx: ctxFor(emptyProc(fx.base)) });
+  assert.equal(res.removed, true, JSON.stringify(res));
+  assert.equal(res.deletable, true, JSON.stringify(res));
+  assert.deepEqual(res.reasons, []);
+  assert.equal(fs.existsSync(admin), false);
+  assert.ok(!git(fx.repo, ['worktree', 'list', '--porcelain']).includes(wt));
+});
+
+test('residueb1b pruneMissingWorktree: keeps registration while the path still exists', (t) => {
+  const fx = fixture(t, 'prune-present');
+  const wt = addWorktree(fx, 'prune-present', 'feat/prune-present');
+  const admin = findAdminDir(fx.repo, wt);
+  assert.ok(admin);
+  const res = SD.pruneMissingWorktree({ repo: fx.repo, path: wt, ctx: ctxFor(emptyProc(fx.base)) });
+  assert.equal(res.removed, false, JSON.stringify(res));
+  assert.ok(res.reasons.includes('git_metadata_missing'), JSON.stringify(res));
+  assert.equal(fs.existsSync(wt), true);
+  assert.equal(fs.existsSync(admin), true);
+});
+
+test('residueb1b pruneMissingWorktree: keeps registration when the admin dir is locked', (t) => {
+  const fx = fixture(t, 'prune-locked');
+  const { wt, admin } = addMissingDir(fx, 'prune-locked');
+  fs.writeFileSync(path.join(admin, 'locked'), 'locked\n');
+  const res = SD.pruneMissingWorktree({ repo: fx.repo, path: wt, ctx: ctxFor(emptyProc(fx.base)) });
+  assert.equal(res.removed, false, JSON.stringify(res));
+  assert.ok(res.reasons.includes('in_use'), JSON.stringify(res));
+  assert.equal(fs.existsSync(admin), true);
+});
+
+test('residueb1b pruneMissingWorktree: keeps registration when the admin gitdir does not point back', (t) => {
+  const fx = fixture(t, 'prune-elsewhere');
+  const { wt, admin } = addMissingDir(fx, 'prune-elsewhere');
+  const other = addWorktree(fx, 'prune-elsewhere-other', 'feat/prune-elsewhere-other');
+  fs.writeFileSync(path.join(admin, 'gitdir'), `${path.join(other, '.git')}\n`);
+  const res = SD.pruneMissingWorktree({ repo: fx.repo, path: wt, ctx: ctxFor(emptyProc(fx.base)) });
+  assert.equal(res.removed, false, JSON.stringify(res));
+  assert.equal(fs.existsSync(admin), true);
+  assert.equal(fs.existsSync(other), true);
+});
+
+test('residueb1b pruneMissingWorktree: keeps registration when a process uses the absent path', (t) => {
+  const fx = fixture(t, 'prune-use');
+  const { wt, admin } = addMissingDir(fx, 'prune-use');
+  const proc = fakeProc(fx.base, 'prune-use', [{ pid: 9101, cwd: wt }]);
+  const res = SD.pruneMissingWorktree({ repo: fx.repo, path: wt, ctx: ctxFor(proc) });
+  assert.equal(res.removed, false, JSON.stringify(res));
+  assert.ok(res.reasons.includes('in_use'), JSON.stringify(res));
+  assert.equal(fs.existsSync(admin), true);
+});
+
+test('residueb1b deleteOrphanDir: verified archive, own dir, dead gitdir deletes', (t) => {
+  const fx = fixture(t, 'orphan-ok');
+  const orphan = addOrphanDir(fx, 'orphan-ok');
+  const judged = SD.judgeOrphanDir({ path: orphan.dir, backup: orphan.backup, ctx: ctxFor(emptyProc(fx.base)) });
+  assert.equal(judged.deletable, true, JSON.stringify(judged));
+  const res = SD.deleteOrphanDir({ path: orphan.dir, backup: orphan.backup, ctx: ctxFor(emptyProc(fx.base)) });
+  assert.equal(res.removed, true, JSON.stringify(res));
+  assert.equal(res.deletable, true, JSON.stringify(res));
+  assert.deepEqual(res.reasons, []);
+  assert.equal(fs.existsSync(orphan.dir), false);
+});
+
+test('residueb1b deleteOrphanDir: keeps dir when the archive hash mismatches', (t) => {
+  const fx = fixture(t, 'orphan-badhash');
+  const orphan = addOrphanDir(fx, 'orphan-badhash');
+  const bytes = Buffer.from(fs.readFileSync(orphan.archive));
+  bytes[0] ^= 1;
+  fs.writeFileSync(orphan.archive, bytes);
+  const res = SD.deleteOrphanDir({ path: orphan.dir, backup: orphan.backup, ctx: ctxFor(emptyProc(fx.base)) });
+  assert.equal(res.removed, false, JSON.stringify(res));
+  assert.ok(res.reasons.includes('status_unknown'), JSON.stringify(res));
+  assert.equal(fs.existsSync(orphan.dir), true);
+});
+
+test('residueb1b deleteOrphanDir: keeps dir when the archive is missing', (t) => {
+  const fx = fixture(t, 'orphan-noarchive');
+  const orphan = addOrphanDir(fx, 'orphan-noarchive');
+  fs.rmSync(orphan.archive);
+  const res = SD.deleteOrphanDir({ path: orphan.dir, backup: orphan.backup, ctx: ctxFor(emptyProc(fx.base)) });
+  assert.equal(res.removed, false, JSON.stringify(res));
+  assert.ok(res.reasons.includes('status_unknown'), JSON.stringify(res));
+  assert.equal(fs.existsSync(orphan.dir), true);
+});
+
+test('residueb1b deleteOrphanDir: keeps target when the path is a symlink', (t) => {
+  const fx = fixture(t, 'orphan-symlink');
+  const orphan = addOrphanDir(fx, 'orphan-symlink');
+  const link = path.join(fx.base, 'orphan-link');
+  fs.symlinkSync(orphan.dir, link);
+  const res = SD.deleteOrphanDir({ path: link, backup: orphan.backup, ctx: ctxFor(emptyProc(fx.base)) });
+  assert.equal(res.removed, false, JSON.stringify(res));
+  assert.ok(res.reasons.includes('git_metadata_missing'), JSON.stringify(res));
+  assert.equal(fs.existsSync(link), true);
+  assert.equal(fs.existsSync(orphan.dir), true);
+});
+
+test('residueb1b deleteOrphanDir: keeps dir when a process uses it', (t) => {
+  const fx = fixture(t, 'orphan-use');
+  const orphan = addOrphanDir(fx, 'orphan-use');
+  const proc = fakeProc(fx.base, 'orphan-use', [{ pid: 9102, cwd: orphan.dir }]);
+  const res = SD.deleteOrphanDir({ path: orphan.dir, backup: orphan.backup, ctx: ctxFor(proc) });
+  assert.equal(res.removed, false, JSON.stringify(res));
+  assert.ok(res.reasons.includes('in_use'), JSON.stringify(res));
+  assert.equal(fs.existsSync(orphan.dir), true);
+});
+
+test('residueb1b deleteOrphanDir: keeps dir while its gitdir still exists', (t) => {
+  const fx = fixture(t, 'orphan-live');
+  const wt = addWorktree(fx, 'orphan-live', 'feat/orphan-live');
+  const admin = findAdminDir(fx.repo, wt);
+  assert.ok(admin);
+  const archive = path.join(fx.base, 'orphan-live.tar');
+  const content = 'orphan-live backup bytes\n';
+  fs.writeFileSync(archive, content);
+  const res = SD.deleteOrphanDir({
+    path: wt,
+    backup: { archive, sha256: sha256hex(content) },
+    ctx: ctxFor(emptyProc(fx.base)),
+  });
+  assert.equal(res.removed, false, JSON.stringify(res));
+  assert.ok(res.reasons.includes('git_metadata_missing'), JSON.stringify(res));
+  assert.equal(fs.existsSync(wt), true);
+  assert.equal(fs.existsSync(admin), true);
+});
+
+test('residueb1b deleteOrphanDir: re-verifies the archive hash immediately before removal', (t) => {
+  const fx = fixture(t, 'orphan-reverify');
+  const orphan = addOrphanDir(fx, 'orphan-reverify');
+  const patch = flipAfterFirstArchiveRead(orphan.archive);
+  let res;
+  try {
+    res = SD.deleteOrphanDir({ path: orphan.dir, backup: orphan.backup, ctx: ctxFor(emptyProc(fx.base)) });
+  } finally {
+    patch.restore();
+  }
+  assert.ok(patch.reads() >= 2, `expected a second archive read, got ${patch.reads()}`);
+  assert.equal(res.removed, false, JSON.stringify(res));
+  assert.ok(res.reasons.includes('status_unknown'), JSON.stringify(res));
+  assert.equal(fs.existsSync(orphan.dir), true);
+});
+
+test('residueb1b negative control: dropping the path-absence legs makes prune delete a present worktree', (t) => {
+  const fx = fixture(t, 'nc-prune-absence');
+  const wt = addWorktree(fx, 'nc-prune-absence', 'feat/nc-prune-absence');
+  assert.equal(
+    SD.pruneMissingWorktree({ repo: fx.repo, path: wt, ctx: ctxFor(emptyProc(fx.base)) }).removed,
+    false,
+  );
+  assert.equal(fs.existsSync(wt), true);
+  const mutant = loadMutant('prune-absence', [
+    ['  if (!isAbsentPath(wt)) {\n    reasons.push(\'git_metadata_missing\');\n    return { ...result, reasons, deletable: false };\n  }', ''],
+    ['  if (!isAbsentPath(wt)) {\n    return { ...result, reasons: [\'git_metadata_missing\'], deletable: false };\n  }', ''],
+  ]);
+  const res = mutant.pruneMissingWorktree({ repo: fx.repo, path: wt, ctx: ctxFor(emptyProc(fx.base)) });
+  assert.equal(res.removed, true, JSON.stringify(res));
+  assert.equal(fs.existsSync(wt), false);
+});
+
+test('residueb1b negative control: dropping the pre-removal hash re-check lets a tampered archive through', (t) => {
+  const fx = fixture(t, 'nc-orphan-reverify');
+  const orphan = addOrphanDir(fx, 'nc-orphan-reverify');
+  const patch = flipAfterFirstArchiveRead(orphan.archive);
+  let res;
+  try {
+    res = SD.deleteOrphanDir({ path: orphan.dir, backup: orphan.backup, ctx: ctxFor(emptyProc(fx.base)) });
+  } finally {
+    patch.restore();
+  }
+  assert.equal(res.removed, false, JSON.stringify(res));
+  assert.equal(fs.existsSync(orphan.dir), true);
+  const mutant = loadMutant('orphan-reverify', [
+    // 舊: 移除再雜湊與第二次比對三行（residued2 時代）。
+    // 新: residued6 #3 之後 matchAgain.listing 在最後重列比對仍被引用，
+    // 且最終 sha 再查（backup_changed）也會讀到被翻動的封存——因此改為
+    // 帶入當下目錄的全新 walk 當 matchAgain，並把兩處最終 sha 再查一併拿掉；
+    // 拿掉的檢查不變：封存內容在移除前不再被驗證。
+    ['  if (sha256File(archive) !== String(backup.sha256).toLowerCase()) return fail([\'status_unknown\']);\n  const matchAgain = backupMatchesDir(archive, dir);\n  if (!matchAgain.ok) return fail([\'status_unknown\'], { error: `backup_mismatch:${matchAgain.why}` });',
+     '  const matchAgain = { ok: true, listing: orphanBackup.walkTree(dir, new Set(orphanBackup.buildExclusions(dir).keys())) };'],
+    ['  if (sha256File(archive) !== String(backup.sha256).toLowerCase()) {\n    return fail([\'backup_changed\'], { error: \'backup_changed:sha256\' });\n  }', ''],
+  ]);
+  const patch2 = flipAfterFirstArchiveRead(orphan.archive);
+  let res2;
+  try {
+    res2 = mutant.deleteOrphanDir({ path: orphan.dir, backup: orphan.backup, ctx: ctxFor(emptyProc(fx.base)) });
+  } finally {
+    patch2.restore();
+  }
+  assert.equal(res2.removed, true, JSON.stringify(res2));
+  assert.equal(fs.existsSync(orphan.dir), false);
+});
+
+test('residueb1b negative control: dropping the archive pin leaves a detached HEAD unpinned', (t) => {
+  const fx = fixture(t, 'nc-pin-drop');
+  const wt = addWorktree(fx, 'nc-pin-drop', 'feat/nc-pin-drop', { detach: true });
+  const head = git(wt, ['rev-parse', 'HEAD']);
+  const del = SD.deleteWorktree({ path: wt, repo: fx.repo, ctx: ctxFor(emptyProc(fx.base)) });
+  assert.equal(del.removed, true, JSON.stringify(del));
+  const pinsBefore = git(fx.repo, ['for-each-ref', '--format=%(refname) %(objectname)', 'refs/archive/']).split('\n').filter(Boolean);
+  assert.ok(pinsBefore.some((line) => line.endsWith(` ${head}`)), JSON.stringify(pinsBefore));
+  const wt2 = addWorktree(fx, 'nc-pin-drop-2', 'feat/nc-pin-drop-2', { detach: true });
+  const mutant = loadMutant('pin-drop', [
+    ['const pin = pinDetachedHead(owner, wt, judgment);', 'const pin = {};'],
+  ]);
+  const del2 = mutant.deleteWorktree({ path: wt2, repo: fx.repo, ctx: ctxFor(emptyProc(fx.base)) });
+  assert.equal(del2.removed, true, JSON.stringify(del2));
+  assert.equal(fs.existsSync(wt2), false);
+  const pinsAfter = git(fx.repo, ['for-each-ref', '--format=%(refname) %(objectname)', 'refs/archive/']).split('\n').filter(Boolean);
+  assert.deepEqual(pinsAfter, pinsBefore);
+});
+
+// ── residueb2b-1224: removeOwnScratch ─────────────────────────────────────
+
+test('removeOwnScratch deletes a direct child of the system temp root', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'remove-own-scratch-'));
+  fs.writeFileSync(path.join(dir, 'scratch.txt'), 'x\n');
+  assert.equal(SD.removeOwnScratch(dir), true);
+  assert.equal(fs.existsSync(dir), false);
+});
+
+test('removeOwnScratch keeps a directory outside the system temp root', () => {
+  const dir = fs.mkdtempSync(path.join(SANDBOX, 'remove-own-scratch-outside-'));
+  try {
+    assert.equal(SD.removeOwnScratch(dir), false);
+    assert.equal(fs.existsSync(dir), true);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('removeOwnScratch keeps a symlink whose target is inside the temp root', () => {
+  const target = fs.mkdtempSync(path.join(os.tmpdir(), 'remove-own-scratch-target-'));
+  const link = path.join(os.tmpdir(), `remove-own-scratch-link-${process.pid}`);
+  try {
+    fs.symlinkSync(target, link, 'dir');
+    assert.equal(SD.removeOwnScratch(link), false);
+    assert.equal(fs.lstatSync(link).isSymbolicLink(), true);
+    assert.equal(fs.existsSync(target), true);
+  } finally {
+    try { fs.unlinkSync(link); } catch { /* gone */ }
+    fs.rmSync(target, { recursive: true, force: true });
+  }
+});
+
+test('removeOwnScratch keeps a regular file in the temp root', () => {
+  const file = path.join(os.tmpdir(), `remove-own-scratch-file-${process.pid}`);
+  try {
+    fs.writeFileSync(file, 'x\n');
+    assert.equal(SD.removeOwnScratch(file), false);
+    assert.equal(fs.existsSync(file), true);
+  } finally { fs.rmSync(file, { force: true }); }
+});
+
+test('removeOwnScratch negative control: dropping the temp-root check deletes an outside directory', () => {
+  const dir = fs.mkdtempSync(path.join(SANDBOX, 'remove-own-scratch-nc-'));
+  try {
+    assert.equal(SD.removeOwnScratch(dir), false);
+    assert.equal(fs.existsSync(dir), true);
+    const mutant = loadMutant('scratch-tmp-root', [
+      ['  if (path.dirname(path.resolve(dir)) !== path.resolve(os.tmpdir())) return false;\n', ''],
+    ]);
+    assert.equal(mutant.removeOwnScratch(dir), true);
+    assert.equal(fs.existsSync(dir), false);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+// ── residuec1-1224: the five review gaps ─────────────────────────────────────
+
+// Lines that run `git worktree remove` together with --force, in the command-string
+// form (`worktree remove --force`) or the array form (`'worktree', 'remove', '--force'`).
+// Comment lines (// or #) are skipped.
+function flagsForcedWorktreeRemove(src) {
+  return src.split('\n')
+    .map((l, i) => [l, i + 1])
+    .filter(([l]) => !l.trimStart().startsWith('//') && !l.trimStart().startsWith('#'))
+    .filter(([l]) => (/worktree\s+remove|'worktree'\s*,\s*'remove'/.test(l)) && l.includes('--force'))
+    .map(([, n]) => n);
+}
+
+test('residuec1 #1: an untracked file under build/ keeps the tree; a whole ignored top-level build/ may be deleted', (t) => {
+  const fx = fixture(t, 'c1-untracked-build');
+  const wt = addWorktree(fx, 'c1u', 'feat/c1u');
+  fs.mkdirSync(path.join(wt, 'build'));
+  fs.writeFileSync(path.join(wt, 'build', 'uncommitted.txt'), 'work in progress\n');
+  const judged = SD.judgeWorktree({ path: wt, repo: fx.repo, ctx: ctxFor(emptyProc(fx.base)) });
+  assert.equal(judged.deletable, false, JSON.stringify(judged));
+  assert.ok(judged.reasons.includes('dirty'), JSON.stringify(judged));
+  const r = runListCli(fx, [{ kind: 'worktree', path: wt }], { command: 'delete', yes: true });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.rows[0].removed, false, JSON.stringify(r.rows));
+  assert.equal(fs.readFileSync(path.join(wt, 'build', 'uncommitted.txt'), 'utf8'), 'work in progress\n');
+
+  const fx2 = fixture(t, 'c1-ignored-build', { ignore: ['build/'] });
+  const wt2 = addWorktree(fx2, 'c1b', 'feat/c1b');
+  fs.mkdirSync(path.join(wt2, 'build'));
+  fs.writeFileSync(path.join(wt2, 'build', 'artifact.o'), 'x\n');
+  const judged2 = SD.judgeWorktree({ path: wt2, repo: fx2.repo, ctx: ctxFor(emptyProc(fx2.base)) });
+  assert.equal(judged2.deletable, true, JSON.stringify(judged2));
+  const r2 = runListCli(fx2, [{ kind: 'worktree', path: wt2 }], { command: 'delete', yes: true });
+  assert.equal(r2.rows[0].removed, true, JSON.stringify(r2.rows));
+  assert.equal(fs.existsSync(wt2), false);
+});
+
+test('residuec1 #1: a deep ignored secret.env and an ignored .env keep the tree', (t) => {
+  const fx = fixture(t, 'c1-deep-env', { ignore: ['*.env'] });
+  const wt = addWorktree(fx, 'c1env', 'feat/c1env');
+  fs.mkdirSync(path.join(wt, 'pkg', 'build'), { recursive: true });
+  fs.writeFileSync(path.join(wt, 'pkg', 'build', 'secret.env'), 'SECRET=1\n');
+  fs.writeFileSync(path.join(wt, 'deploy.env'), 'TOKEN=1\n');
+  const judged = SD.judgeWorktree({ path: wt, repo: fx.repo, ctx: ctxFor(emptyProc(fx.base)) });
+  assert.equal(judged.deletable, false, JSON.stringify(judged));
+  assert.ok(judged.reasons.includes('dirty_ignored'), JSON.stringify(judged));
+  const r = runListCli(fx, [{ kind: 'worktree', path: wt }], { command: 'delete', yes: true });
+  assert.equal(r.rows[0].removed, false, JSON.stringify(r.rows));
+  assert.equal(fs.readFileSync(path.join(wt, 'pkg', 'build', 'secret.env'), 'utf8'), 'SECRET=1\n');
+  assert.equal(fs.readFileSync(path.join(wt, 'deploy.env'), 'utf8'), 'TOKEN=1\n');
+});
+
+test('residuec1 #1 negative control: deep junk matching on untracked entries deletes the build/ file', (t) => {
+  const fx = fixture(t, 'c1-nc-untracked');
+  const wt = addWorktree(fx, 'c1nc', 'feat/c1nc');
+  fs.mkdirSync(path.join(wt, 'build'));
+  fs.writeFileSync(path.join(wt, 'build', 'uncommitted.txt'), 'work in progress\n');
+  const mutant = loadMutant('c1-deep-junk', [[
+    "  if (xy === '!!' && p.endsWith('/')",
+    "  if (xy === '??') return clean.split('/').some((seg) => AUTO_CLEAN_IGNORED_DIRS.has(seg));\n  if (xy === '!!' && p.endsWith('/')",
+  ]]);
+  const judged = mutant.judgeWorktree({ path: wt, repo: fx.repo, ctx: ctxFor(emptyProc(fx.base)) });
+  assert.equal(judged.deletable, true, JSON.stringify(judged));
+});
+
+test('residuec1 #2: files added to the orphan after the backup keep it (delete --list --yes really runs)', (t) => {
+  const fx = fixture(t, 'c2-added');
+  const orphan = addOrphanDir(fx, 'c2-added');
+  fs.writeFileSync(path.join(orphan.dir, 'added-after-backup.txt'), 'new work\n');
+  const judged = SD.judgeOrphanDir({ path: orphan.dir, backup: orphan.backup, ctx: ctxFor(emptyProc(fx.base)) });
+  assert.equal(judged.deletable, false, JSON.stringify(judged));
+  const r = runListCli(fx, [{ kind: 'orphan-dir', path: orphan.dir, backup: orphan.backup }], { command: 'delete', yes: true });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.rows[0].removed, false, JSON.stringify(r.rows));
+  assert.equal(fs.readFileSync(path.join(orphan.dir, 'added-after-backup.txt'), 'utf8'), 'new work\n');
+  assert.equal(fs.existsSync(orphan.dir), true);
+});
+
+test('residuec1 #2: a plain-text file as the backup is refused; a backup inside the target is refused', (t) => {
+  const fx = fixture(t, 'c2-text');
+  const orphan = addOrphanDir(fx, 'c2-text');
+  const textBackup = path.join(fx.base, 'not-a-backup.tar');
+  fs.writeFileSync(textBackup, 'plain text, not a tar.gz\n');
+  const textEntry = { archive: textBackup, sha256: sha256hex('plain text, not a tar.gz\n') };
+  const judged = SD.judgeOrphanDir({ path: orphan.dir, backup: textEntry, ctx: ctxFor(emptyProc(fx.base)) });
+  assert.equal(judged.deletable, false, JSON.stringify(judged));
+  const r = runListCli(fx, [
+    { kind: 'orphan-dir', path: orphan.dir, backup: textEntry },
+    { kind: 'orphan-dir', path: orphan.dir, backup: { archive: path.join(orphan.dir, 'self.tar'), sha256: orphan.backup.sha256 } },
+  ], { command: 'delete', yes: true });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.rows[0].removed, false, JSON.stringify(r.rows));
+  assert.equal(r.rows[1].removed, false, JSON.stringify(r.rows));
+  assert.equal(fs.existsSync(orphan.dir), true, 'the target must survive both refusals');
+  assert.equal(fs.existsSync(textBackup), true);
+});
+
+test('residuec1 #2: a temporarily unreadable parent repo keeps a live registered worktree', (t) => {
+  const fx = fixture(t, 'c2-eacces');
+  const wt = addWorktree(fx, 'c2e', 'feat/c2e');
+  commitFile(wt, 'precious.txt', 'unmerged work\n', 'precious');
+  const sha = git(wt, ['rev-parse', 'HEAD']);
+  const packed = OB.backupDir(wt, fx.base);
+  const backup = { archive: packed.archive, sha256: packed.sha256 };
+  const gitDir = path.join(fx.repo, '.git');
+  fs.chmodSync(gitDir, 0o000);
+  try {
+    const judged = SD.judgeOrphanDir({ path: wt, backup, ctx: ctxFor(emptyProc(fx.base)) });
+    assert.equal(judged.deletable, false, JSON.stringify(judged));
+    const res = SD.deleteOrphanDir({ path: wt, backup, ctx: ctxFor(emptyProc(fx.base)) });
+    assert.equal(res.removed, false, JSON.stringify(res));
+    assert.equal(fs.existsSync(path.join(wt, 'precious.txt')), true);
+    assert.equal(fs.existsSync(wt), true, 'the live worktree must survive');
+  } finally {
+    fs.chmodSync(gitDir, 0o755);
+  }
+  assert.equal(git(fx.repo, ['rev-parse', '--verify', `${sha}^{commit}`]), sha, 'commit still reachable');
+});
+
+test('residuec1 #2 negative control: without the backup comparison a changed orphan is deleted', (t) => {
+  const fx = fixture(t, 'c2-nc');
+  const orphan = addOrphanDir(fx, 'c2-nc');
+  fs.writeFileSync(path.join(orphan.dir, 'added-after-backup.txt'), 'new work\n');
+  const mutant = loadMutant('c2-no-backup-match', [
+    // 舊: 兩處 backupMatchesDir 改成永遠 ok（residued6 之前足夠）。
+    // 新: residued6 #3 的最後重列會拿 matchAgain.listing 與新 walk 比對，
+    // matchAgain 必須帶入當下目錄的全新 walk，重列比對才不會误擋；
+    // 該重列是 dir 對 dir 的自比，偵測不到「與備份的差異」，因此
+    // 拿掉備份比對後新增檔仍會被刪——負對照語意不變。
+    ['  const match = backupMatchesDir(archive, dir);\n  if (!match.ok) return fail([\'status_unknown\'], { error: `backup_mismatch:${match.why}` });',
+     '  const match = { ok: true, why: \'\' };'],
+    ['  const matchAgain = backupMatchesDir(archive, dir);',
+     '  const matchAgain = { ok: true, why: \'\', listing: orphanBackup.walkTree(dir, new Set(orphanBackup.buildExclusions(dir).keys())) };'],
+  ]);
+  const res = mutant.deleteOrphanDir({ path: orphan.dir, backup: orphan.backup, ctx: ctxFor(emptyProc(fx.base)) });
+  assert.equal(res.removed, true, JSON.stringify(res));
+  assert.equal(fs.existsSync(path.join(orphan.dir, 'added-after-backup.txt')), false);
+});
+
+test('residuec1 #3: a dirty directory that reappears after the checks is kept, never forced', (t) => {
+  const fx = fixture(t, 'c3-reappear');
+  const wt = addWorktree(fx, 'c3r', 'feat/c3r');
+  fs.writeFileSync(path.join(wt, 'uncommitted.txt'), 'precious\n');
+  const admin = findAdminDir(fx.repo, wt);
+  const orig = fs.lstatSync;
+  fs.lstatSync = function (p, ...rest) {
+    if (String(p) === wt) {
+      const e = new Error('fake gone');
+      e.code = 'ENOENT';
+      throw e;
+    }
+    return orig.call(fs, p, ...rest);
+  };
+  try {
+    const res = SD.pruneMissingWorktree({ repo: fx.repo, path: wt, ctx: ctxFor(emptyProc(fx.base)) });
+    assert.equal(res.removed, false, JSON.stringify(res));
+  } finally {
+    fs.lstatSync = orig;
+  }
+  assert.equal(fs.readFileSync(path.join(wt, 'uncommitted.txt'), 'utf8'), 'precious\n');
+  assert.equal(fs.existsSync(admin), true, 'the registration must remain');
+});
+
+test('residuec1 #3 negative control: with --force the reappeared dirty directory is deleted', (t) => {
+  const fx = fixture(t, 'c3-nc-force');
+  const wt = addWorktree(fx, 'c3f', 'feat/c3f');
+  fs.writeFileSync(path.join(wt, 'uncommitted.txt'), 'precious\n');
+  const orig = fs.lstatSync;
+  fs.lstatSync = function (p, ...rest) {
+    if (String(p) === wt) {
+      const e = new Error('fake gone');
+      e.code = 'ENOENT';
+      throw e;
+    }
+    return orig.call(fs, p, ...rest);
+  };
+  let res;
+  try {
+    const mutant = loadMutant('c3-force', [[
+      "const r = git(repo, ['worktree', 'remove', wt]);",
+      "const r = git(repo, ['worktree', 'remove', '--force', wt]);",
+    ]]);
+    res = mutant.pruneMissingWorktree({ repo: fx.repo, path: wt, ctx: ctxFor(emptyProc(fx.base)) });
+  } finally {
+    fs.lstatSync = orig;
+  }
+  assert.equal(res.removed, true, JSON.stringify(res));
+  assert.equal(fs.existsSync(wt), false);
+});
+
+test('residuec1 #3 static: no worktree remove carries --force anywhere (string and array forms)', () => {
+  // Negative controls first: the checker must catch both shapes before the repo scan stays green.
+  assert.equal(flagsForcedWorktreeRemove("git(repo, ['worktree', 'remove', '--force', wt])").length, 1);
+  assert.equal(flagsForcedWorktreeRemove('git x "worktree remove --force"').length, 1);
+  assert.equal(flagsForcedWorktreeRemove("git(repo, ['worktree', 'remove', wt])").length, 0);
+  const root = path.join(__dirname, '..', '..');
+  const out = spawnSync('git', ['-C', root, 'ls-files', '*.js', '*.sh'], { encoding: 'utf8' });
+  // Scope: the residue-deletion family this tool owns — its sources and the
+  // generated codex mirrors (sync-all.sh copies the clean sources over them).
+  // Other scripts (dispatch-hetero.sh, evals fixture packs, test drivers) keep
+  // their own reviewed force usages and are outside this lane's whitelist.
+  const family = (file) => /^(scripts\/lib\/safe-delete\.js|scripts\/repo-residue-sweep\.js|scripts\/lib\/orphan-backup\.js|platforms\/codex\/plugin\/scripts\/lib\/safe-delete\.js|platforms\/codex\/plugin\/scripts\/repo-residue-sweep\.js)$/.test(file);
+  const offenders = [];
+  for (const file of out.stdout.split('\n').filter(f => family(f))) {
+    let src;
+    try { src = fs.readFileSync(path.join(root, file), 'utf8'); } catch { continue; }
+    for (const line of flagsForcedWorktreeRemove(src)) offenders.push(`${file}:${line}`);
+  }
+  assert.deepEqual(offenders, []);
+});
+
+test('residuec1 #4a: a missing dir under a private 700 ancestor is judged on the nearest existing layer', (t) => {
+  const fx = fixture(t, 'c4-priv');
+  const wt = addWorktree(fx, 'c4p', 'feat/c4p');
+  const admin = findAdminDir(fx.repo, wt);
+  fs.rmSync(wt, { recursive: true, force: true });
+  fs.chmodSync(fx.base, 0o700);
+  const selfMi = `73 48 9:127 / /${fx.base.split('/')[1]} rw,noatime shared:103 - xfs /dev/md127 rw,inode64\n`;
+  const proc = fakeProc(fx.base, 'c4-priv', [
+    { pid: 6001, stat: { flags: 0 }, status: { real: OTHER_UID, eff: OTHER_UID }, errs: { cwd: 'EACCES' }, mountinfo: selfMi },
+  ], { selfMountinfo: selfMi });
+  const judged = SD.judgeMissingDir({ repo: fx.repo, path: wt, ctx: ctxFor(proc) });
+  assert.equal(judged.deletable, true, JSON.stringify(judged));
+  const res = SD.pruneMissingWorktree({ repo: fx.repo, path: wt, ctx: ctxFor(proc) });
+  assert.equal(res.removed, true, JSON.stringify(res));
+});
+
+test('residuec1 #4a negative control: judging only the literal (gone) path keeps the registration forever', (t) => {
+  const fx = fixture(t, 'c4-priv-nc');
+  const wt = addWorktree(fx, 'c4pn', 'feat/c4pn');
+  fs.rmSync(wt, { recursive: true, force: true });
+  fs.chmodSync(fx.base, 0o700);
+  const selfMi = `73 48 9:127 / /${fx.base.split('/')[1]} rw,noatime shared:103 - xfs /dev/md127 rw,inode64\n`;
+  const proc = fakeProc(fx.base, 'c4-priv-nc', [
+    { pid: 6002, stat: { flags: 0 }, status: { real: OTHER_UID, eff: OTHER_UID }, errs: { cwd: 'EACCES' }, mountinfo: selfMi },
+  ], { selfMountinfo: selfMi });
+  const mutant = loadMutant('c4-no-nearest', [[
+    '  const start = nearestExistingLayer(path.resolve(dir));',
+    '  const start = path.resolve(dir);',
+  ]]);
+  const judgedMutant = mutant.judgeMissingDir({ repo: fx.repo, path: wt, ctx: ctxFor(proc) });
+  assert.equal(judgedMutant.deletable, false, JSON.stringify(judgedMutant));
+});
+
+test('residuec1 #4b: a detached unmerged registration is kept and its commit stays reachable', (t) => {
+  const fx = fixture(t, 'c4-detached');
+  const wt = addWorktree(fx, 'c4d', '', { detach: true });
+  commitFile(wt, 'only.txt', 'precious\n', 'only here');
+  const sha = git(wt, ['rev-parse', 'HEAD']);
+  const admin = findAdminDir(fx.repo, wt);
+  fs.rmSync(wt, { recursive: true, force: true });
+  const judged = SD.judgeMissingDir({ repo: fx.repo, path: wt, ctx: ctxFor(emptyProc(fx.base)) });
+  assert.equal(judged.deletable, false, JSON.stringify(judged));
+  assert.ok(judged.reasons.includes('not_merged'), JSON.stringify(judged));
+  const res = SD.pruneMissingWorktree({ repo: fx.repo, path: wt, ctx: ctxFor(emptyProc(fx.base)) });
+  assert.equal(res.removed, false, JSON.stringify(res));
+  assert.equal(fs.existsSync(admin), true, 'the registration must remain');
+  assert.equal(git(fx.repo, ['rev-parse', '--verify', `${sha}^{commit}`]), sha, 'commit still reachable');
+});
+
+test('residuec1 #4b negative control: without the remote-ancestor leg the detached registration is pruned', (t) => {
+  const fx = fixture(t, 'c4-detached-nc');
+  const wt = addWorktree(fx, 'c4dn', '', { detach: true });
+  commitFile(wt, 'only.txt', 'precious\n', 'only here');
+  const sha = git(wt, ['rev-parse', 'HEAD']);
+  const admin = findAdminDir(fx.repo, wt);
+  fs.rmSync(wt, { recursive: true, force: true });
+  const mutant = loadMutant('c4-no-merge-leg', [
+    // The push line occurs twice (judge + prune); the first replacement
+    // consumes the judge occurrence, the second the prune occurrence.
+    // residued7-1224 #1: the prune call now passes the snapshotted tip.
+    ['  reasons.push(...missingDirMergeReasons(repo, admin.dir, c));', ''],
+    ['  reasons.push(...missingDirMergeReasons(repo, admin.dir, c, regTip));', ''],
+  ]);
+  const judged = mutant.judgeMissingDir({ repo: fx.repo, path: wt, ctx: ctxFor(emptyProc(fx.base)) });
+  assert.equal(judged.deletable, true, JSON.stringify(judged));
+  const res = mutant.pruneMissingWorktree({ repo: fx.repo, path: wt, ctx: ctxFor(emptyProc(fx.base)) });
+  assert.equal(res.removed, true, JSON.stringify(res));
+  assert.equal(fs.existsSync(admin), false);
+  assert.equal(git(fx.repo, ['rev-parse', '--verify', `${sha}^{commit}`]), sha, 'the commit survives only by luck');
+});
+
+test('residuec1 #5: a --list manifest carrying the superseded expect fields is rejected; an unmerged worktree is never deleted', (t) => {
+  const fx = fixture(t, 'c5-list');
+  const wt = addWorktree(fx, 'c5l', 'feat/c5l');
+  commitFile(wt, 'unmerged.txt', 'work\n', 'unmerged c5');
+  const head = git(wt, ['rev-parse', 'HEAD']);
+  const rejected = runListCli(fx, [{
+    kind: 'worktree', path: wt,
+    expect: { supersededPin: { ref: 'refs/archive/2026-12-24/x' }, supersededLandedIn: fx.baseSha },
+  }], { command: 'delete', yes: true });
+  assert.equal(rejected.status, 2, rejected.stderr);
+  assert.equal(fs.existsSync(wt), true);
+  const r = runListCli(fx, [{ kind: 'worktree', path: wt, expect: { head: head } }], { command: 'delete', yes: true });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.rows[0].removed, false, JSON.stringify(r.rows));
+  assert.ok(r.rows[0].reasons.includes('not_merged'), JSON.stringify(r.rows));
+  assert.equal(fs.readFileSync(path.join(wt, 'unmerged.txt'), 'utf8'), 'work\n');
+});
+
+test('residuec1 #5 negative control: the old supersededPin expect no longer deletes an unmerged worktree', (t) => {
+  const fx = fixture(t, 'c5-superseded');
+  const base = git(fx.repo, ['rev-parse', 'HEAD']);
+  const wt = addWorktree(fx, 'c5s', 'lane/old');
+  commitFile(wt, 'old.txt', 'old work\n', 'old c5');
+  const oldSha = git(wt, ['rev-parse', 'HEAD']);
+  fs.writeFileSync(path.join(wt, '.autopilot-worktree'),
+    `created_at=${Math.floor(Date.now() / 1000)}\nbranch=lane/old\nbase_sha=${base}\nrun_id=c5\nroot_run_id=c5\nloop_id=c5\nschema=2\nsuperseded_by=lane/new\n`);
+  git(fx.repo, ['checkout', '-q', '-b', 'lane/new']);
+  commitFile(fx.repo, 'new.txt', 'new work\n', 'new c5');
+  git(fx.repo, ['checkout', '-q', 'develop']);
+  git(fx.repo, ['merge', '-q', '--no-ff', 'lane/new', '-m', 'merge c5']);
+  const landed = git(fx.repo, ['rev-parse', 'develop']);
+  const pin = `refs/archive/${new Date().toISOString().slice(0, 10)}/lane/old`;
+  git(fx.repo, ['update-ref', pin, oldSha]);
+  // The exception is gone: even with the exact expect shape the old code
+  // needed, the unmerged worktree is judged not_merged and kept.
+  const del = SD.deleteWorktree({
+    path: wt, repo: fx.repo, ctx: ctxFor(emptyProc(fx.base)),
+    expect: { supersededPin: { ref: pin }, supersededLandedIn: landed },
+  });
+  assert.equal(del.removed, false, JSON.stringify(del));
+  assert.equal(fs.readFileSync(path.join(wt, 'old.txt'), 'utf8'), 'old work\n');
+  assert.equal(git(fx.repo, ['rev-parse', '--verify', `${oldSha}^{commit}`]), oldSha, 'commit still reachable');
+});
+
+// ── residued2-1224 B: a TRACKED change inside a declared build dir is dirt ────────────────────────
+
+test('residued2 B: a tracked file changed inside a declared build dir is dirty (modified, staged, deleted)', (t) => {
+  const fx = fixture(t, 'residued2-tracked', { ignore: ['out/'] });
+  fs.mkdirSync(path.join(fx.repo, '.autopilot'), { recursive: true });
+  fs.mkdirSync(path.join(fx.repo, 'out'), { recursive: true });
+  fs.writeFileSync(path.join(fx.repo, '.autopilot', 'build-artifacts.json'), '{"paths":["out"]}\n');
+  fs.writeFileSync(path.join(fx.repo, 'out', 'keep.txt'), 'tracked build input\n');
+  git(fx.repo, ['add', '-f', '.autopilot/build-artifacts.json', 'out/keep.txt']);
+  git(fx.repo, ['commit', '-qm', 'declare out with a tracked file']);
+  git(fx.repo, ['push', '-q', 'origin', 'develop']);
+  const wt = addWorktree(fx, 'residued2-b', 'feat/residued2-b');
+  const judge = () => SD.judgeWorktree({ path: wt, repo: fx.repo, ctx: ctxFor(emptyProc(fx.base)) });
+  const keep = path.join(wt, 'out', 'keep.txt');
+
+  // contrast (unchanged behavior): an UNTRACKED file inside the declared dir stays exempt
+  fs.writeFileSync(path.join(wt, 'out', 'new.log'), 'untracked output\n');
+  assert.equal(judge().deletable, true, 'untracked content inside the declared dir is still exempt');
+  fs.rmSync(path.join(wt, 'out', 'new.log'));
+
+  // modified (unstaged)
+  fs.writeFileSync(keep, 'modified tracked input\n');
+  let j = judge();
+  assert.equal(j.deletable, false, JSON.stringify(j));
+  assert.ok(j.reasons.includes('dirty'), JSON.stringify(j));
+  fs.writeFileSync(keep, 'tracked build input\n');
+
+  // staged
+  fs.writeFileSync(keep, 'staged change\n');
+  git(wt, ['add', '-f', 'out/keep.txt']);
+  j = judge();
+  assert.equal(j.deletable, false, JSON.stringify(j));
+  assert.ok(j.reasons.includes('dirty'), JSON.stringify(j));
+  git(wt, ['reset', '-q', 'out/keep.txt']);
+  fs.writeFileSync(keep, 'tracked build input\n');
+
+  // deleted
+  fs.rmSync(keep);
+  j = judge();
+  assert.equal(j.deletable, false, JSON.stringify(j));
+  assert.ok(j.reasons.includes('dirty'), JSON.stringify(j));
+  git(fx.repo, ['worktree', 'remove', '--force', wt]);
+
+  // negative control: without the !!/?? guard the tracked modification is exempted again — red
+  const mutant = mutantSafeDelete(t, 'residued2-no-xy-guard',
+    "if (xy !== '!!' && xy !== '??') return false;",
+    '');
+  const wt2 = addWorktree(fx, 'residued2-b2', 'feat/residued2-b2');
+  fs.writeFileSync(path.join(wt2, 'out', 'keep.txt'), 'modified tracked input\n');
+  const jm = mutant.judgeWorktree({ path: wt2, repo: fx.repo, ctx: ctxFor(emptyProc(fx.base)) });
+  assert.equal(jm.deletable, true,
+    `without the guard the tracked modification reads clean — the assertions above go red: ${JSON.stringify(jm)}`);
+});
+
+// ── residued2-1224 C: the junk-exclude file only honors what dispatch-hetero.sh itself writes ────
+
+test('residued2 C: a private junk-exclude entry is not disposable build output; the dispatcher names are', (t) => {
+  const fx = fixture(t, 'residued2-junk', { ignore: [] });
+  const wt = addWorktree(fx, 'residued2-c', 'feat/residued2-c');
+  const wtGitDir = git(wt, ['rev-parse', '--absolute-git-dir']);
+  // exactly what dispatch-hetero.sh's _wt_junk_excludes_file writes: the fixed names, then the
+  // user's global ignore file appended verbatim (here: the repo ignore carries private/)
+  fs.writeFileSync(path.join(wtGitDir, 'autopilot-build-junk-exclude'),
+    ['target/', '.target-local/', '.scratch/', 'node_modules/', '.local/state/', 'private/'].join('\n') + '\n');
+  fs.mkdirSync(path.join(wt, 'private'), { recursive: true });
+  fs.writeFileSync(path.join(wt, 'private', 'note.txt'), 'my own private dir\n');
+  fs.mkdirSync(path.join(wt, 'target'), { recursive: true });
+  fs.writeFileSync(path.join(wt, 'target', 'obj.o'), 'build output\n');
+
+  const j = SD.judgeWorktree({ path: wt, repo: fx.repo, ctx: ctxFor(emptyProc(fx.base)) });
+  assert.equal(j.deletable, false, JSON.stringify(j));
+  assert.ok(j.reasons.includes('dirty'), `the private dir is dirt: ${JSON.stringify(j)}`);
+  assert.ok(!j.reasons.includes('dirty_ignored'), JSON.stringify(j));
+
+  // the fixed names the dispatcher writes keep their exemption: drop the private dir and the
+  // tree is clean again (target/ untracked content is exempt through the junk-exclude line)
+  fs.rmSync(path.join(wt, 'private'), { recursive: true, force: true });
+  const j2 = SD.judgeWorktree({ path: wt, repo: fx.repo, ctx: ctxFor(emptyProc(fx.base)) });
+  assert.equal(j2.deletable, true, JSON.stringify(j2));
+
+  // negative control: without the name restriction any /-ended line is honored — red
+  const mutant = mutantSafeDelete(t, 'residued2-no-name-filter',
+    'if (!DISPATCH_JUNK_DIR_SET.has(line)) continue;',
+    '');
+  fs.mkdirSync(path.join(wt, 'private'), { recursive: true });
+  fs.writeFileSync(path.join(wt, 'private', 'note.txt'), 'my own private dir\n');
+  const jm = mutant.judgeWorktree({ path: wt, repo: fx.repo, ctx: ctxFor(emptyProc(fx.base)) });
+  assert.equal(jm.deletable, true,
+    `without the name filter the private dir reads disposable again — the fixed assertion above goes red: ${JSON.stringify(jm)}`);
+});
+
+test('residued2 C: the shipped DISPATCH_JUNK_DIRS equal the names dispatch-hetero.sh writes', () => {
+  const rail = fs.readFileSync(path.join(__dirname, '..', 'dispatch-hetero.sh'), 'utf8');
+  const fnAt = rail.indexOf('_wt_junk_excludes_file()');
+  assert.ok(fnAt > 0, 'dispatch-hetero.sh still has _wt_junk_excludes_file');
+  const body = rail.slice(fnAt, fnAt + 2000);
+  const line = body.split('\n').find((l) => l.includes("printf '%s\\n'"));
+  assert.ok(line, 'the fixed-name printf line is there');
+  const quoted = line.match(/'([^']+)'/g).map((s) => s.slice(1, -1)).filter((s) => s.endsWith('/'));
+  assert.deepEqual([...SD.DISPATCH_JUNK_DIRS].sort(), quoted.sort(),
+    'the constant and the dispatcher write the same directory names');
+});
+
+// ── residued2-1224 D: the delete names what the backup excluded, before removing the tree ┒───────
+
+test('residued2 D: deleteOrphanDir prints the backup-excluded rows to stderr and reports them', (t) => {
+  const fx = fixture(t, 'residued2-orphan');
+  const wt = addWorktree(fx, 'residued2-d', 'feat/residued2-d');
+  fs.mkdirSync(path.join(wt, 'build'), { recursive: true });
+  fs.writeFileSync(path.join(wt, 'build', 'release.js'), 'console.log(1)\n'.repeat(1));
+  const admin = findAdminDir(fx.repo, wt);
+  assert.ok(admin, 'admin dir for the orphan');
+  const packed = OB.backupDir(wt, fx.base);
+  fs.rmSync(admin, { recursive: true, force: true });
+  const excluded = packed.excluded.find((e) => e.path === 'build');
+  assert.ok(excluded && excluded.files === 1, JSON.stringify(packed.excluded));
+
+  const errChunks = [];
+  const origErr = process.stderr.write;
+  process.stderr.write = (chunk) => { errChunks.push(String(chunk)); return true; };
+  let res;
+  try {
+    res = SD.deleteOrphanDir({ path: wt, backup: { archive: packed.archive, sha256: packed.sha256, excluded: packed.excluded }, ctx: ctxFor(emptyProc(fx.base)) });
+  } finally {
+    process.stderr.write = origErr;
+  }
+  assert.equal(res.removed, true, JSON.stringify(res));
+  assert.deepEqual(res.excluded, packed.excluded, 'the result carries the excluded rows');
+  const printed = errChunks.join('');
+  assert.ok(printed.includes('backup excludes build'), `stderr names the excluded dir: ${printed}`);
+  assert.ok(/1 file\(s\)/.test(printed), `stderr carries the file count: ${printed}`);
+  assert.equal(fs.existsSync(wt), false, 'the orphan is removed');
+
+  // the CLI --list row carries the same field (--json output)
+  const wt2 = addWorktree(fx, 'residued2-d2', 'feat/residued2-d2');
+  fs.mkdirSync(path.join(wt2, 'build'), { recursive: true });
+  fs.writeFileSync(path.join(wt2, 'build', 'x.js'), 'x\n');
+  const admin2 = findAdminDir(fx.repo, wt2);
+  const packed2 = OB.backupDir(wt2, fx.base);
+  fs.rmSync(admin2, { recursive: true, force: true });
+  const r = runListCli(fx, [
+    { kind: 'orphan-dir', path: wt2, backup: { archive: packed2.archive, sha256: packed2.sha256, excluded: packed2.excluded } },
+  ], { command: 'delete', yes: true });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.rows.length, 1, r.stdout);
+  assert.equal(r.rows[0].removed, true, JSON.stringify(r.rows));
+  assert.deepEqual(r.rows[0].excluded, packed2.excluded, `the JSON row carries excluded: ${JSON.stringify(r.rows)}`);
+});
+
+// ── residued7-1224: the pre-removal last look ──────────────────────────────
+
+test('residued7 #1: a registration whose HEAD changed to a local-only commit after the judgment is kept (registration_changed)', (t) => {
+  const fx = fixture(t, 'd7-regchange');
+  const { wt, admin } = addMissingDir(fx, 'd7-regchange');
+  // A commit only this checkout has: no parent, never pushed, not an
+  // ancestor of the remote mainline.
+  const tree = git(fx.repo, ['rev-parse', 'HEAD^{tree}']);
+  const localOnly = git(fx.repo, ['commit-tree', tree, '-m', 'local only']);
+  const headPath = path.join(admin, 'HEAD');
+  const orig = fs.readFileSync;
+  let headReads = 0;
+  fs.readFileSync = function (p, ...rest) {
+    if (String(p) === headPath) {
+      headReads += 1;
+      if (headReads >= 2) return `${localOnly}\n`;
+    }
+    return orig.call(fs, p, ...rest);
+  };
+  let res;
+  try {
+    res = SD.pruneMissingWorktree({ repo: fx.repo, path: wt, ctx: ctxFor(emptyProc(fx.base)) });
+  } finally {
+    fs.readFileSync = orig;
+  }
+  assert.equal(res.removed, false, JSON.stringify(res));
+  assert.ok(res.reasons.includes('registration_changed'), JSON.stringify(res));
+  assert.equal(fs.existsSync(admin), true, 'the registration must remain');
+  assert.equal(fs.existsSync(wt), false);
+});
+
+test('residued7 #1 negative control: without the pre-removal re-read the changed registration is pruned', (t) => {
+  const fx = fixture(t, 'd7-regchange-nc');
+  const { wt, admin } = addMissingDir(fx, 'd7-regchange-nc');
+  const tree = git(fx.repo, ['rev-parse', 'HEAD^{tree}']);
+  const localOnly = git(fx.repo, ['commit-tree', tree, '-m', 'local only']);
+  const headPath = path.join(admin, 'HEAD');
+  const orig = fs.readFileSync;
+  let headReads = 0;
+  fs.readFileSync = function (p, ...rest) {
+    if (String(p) === headPath) {
+      headReads += 1;
+      if (headReads >= 2) return `${localOnly}\n`;
+    }
+    return orig.call(fs, p, ...rest);
+  };
+  let res;
+  try {
+    const mutant = loadMutant('d7-no-regchange', [[
+      '  if (!nowReg\n'
+      + '      || nowReg.dev !== regStat.dev || nowReg.ino !== regStat.ino\n'
+      + '      || nowHead === null\n'
+      + '      || nowHead !== regHead\n'
+      + '      || adminHeadTip(repo, nowHead) !== regTip) {\n'
+      + '    return { ...result, reasons: [\'registration_changed\'], deletable: false };\n'
+      + '  }',
+      '',
+    ]]);
+    res = mutant.pruneMissingWorktree({ repo: fx.repo, path: wt, ctx: ctxFor(emptyProc(fx.base)) });
+  } finally {
+    fs.readFileSync = orig;
+  }
+  assert.equal(res.removed, true, JSON.stringify(res));
+  assert.equal(fs.existsSync(admin), false);
+});
+
+test('residued7 #2: a backup inside the target keeps the orphan — via a symlinked parent alias and via a ..backup subdir', (t) => {
+  const fx = fixture(t, 'd7-inside');
+  // (a) the target is named through a symlink alias of its parent directory
+  const vault = path.join(fx.base, 'vault');
+  fs.mkdirSync(vault, { recursive: true });
+  fs.symlinkSync(vault, path.join(fx.base, 'alias'), 'dir');
+  const realDir = path.join(vault, 'orphan-alias');
+  fs.mkdirSync(realDir, { recursive: true });
+  fs.writeFileSync(path.join(realDir, '.git'), `gitdir: ${path.join(fx.base, 'gone', '.git', 'worktrees', 'orphan-alias')}\n`);
+  fs.writeFileSync(path.join(realDir, 'payload.txt'), 'precious\n');
+  // Pack externally, then place the archive inside the target: backupDir
+  // refuses to pack a tree that changes under it, and an archive appearing
+  // inside the target is exactly such a change.
+  const packedA = OB.backupDir(realDir, fx.base);
+  const archiveA = path.join(realDir, 'orphan-alias.tar.gz');
+  fs.renameSync(packedA.archive, archiveA);
+  const aliasPath = path.join(fx.base, 'alias', 'orphan-alias');
+  const resA = SD.deleteOrphanDir({
+    path: aliasPath,
+    backup: { archive: archiveA, sha256: packedA.sha256 },
+    ctx: ctxFor(emptyProc(fx.base)),
+  });
+  assert.equal(resA.removed, false, JSON.stringify(resA));
+  assert.equal(resA.error, 'backup_inside_target', JSON.stringify(resA));
+  assert.equal(fs.existsSync(path.join(realDir, 'payload.txt')), true, 'the target survives');
+  assert.equal(fs.existsSync(archiveA), true, 'the backup survives');
+
+  // (b) the backup lives in a subdirectory whose name merely starts with two dots
+  const dirB = path.join(fx.base, 'orphan-dots');
+  fs.mkdirSync(dirB, { recursive: true });
+  fs.writeFileSync(path.join(dirB, '.git'), `gitdir: ${path.join(fx.base, 'gone', '.git', 'worktrees', 'orphan-dots')}\n`);
+  fs.writeFileSync(path.join(dirB, 'payload.txt'), 'precious\n');
+  const packedB = OB.backupDir(dirB, fx.base);
+  const archiveB = path.join(dirB, '..backup', 'orphan-dots.tar.gz');
+  fs.mkdirSync(path.join(dirB, '..backup'), { recursive: true });
+  fs.renameSync(packedB.archive, archiveB);
+  const resB = SD.deleteOrphanDir({
+    path: dirB,
+    backup: { archive: archiveB, sha256: packedB.sha256 },
+    ctx: ctxFor(emptyProc(fx.base)),
+  });
+  assert.equal(resB.removed, false, JSON.stringify(resB));
+  assert.equal(resB.error, 'backup_inside_target', JSON.stringify(resB));
+  assert.equal(fs.existsSync(path.join(dirB, 'payload.txt')), true, 'the target survives');
+  assert.equal(fs.existsSync(archiveB), true, 'the backup survives');
+});
+
+test('residued7 #2 negative control: without the inside-target check the orphan and its backup are deleted', (t) => {
+  const fx = fixture(t, 'd7-inside-nc');
+  const dirB = path.join(fx.base, 'orphan-dots-nc');
+  fs.mkdirSync(dirB, { recursive: true });
+  fs.writeFileSync(path.join(dirB, '.git'), `gitdir: ${path.join(fx.base, 'gone', '.git', 'worktrees', 'orphan-dots-nc')}\n`);
+  fs.writeFileSync(path.join(dirB, 'payload.txt'), 'precious\n');
+  // The declaration keeps `..backup/` out of the verified walk, so the only
+  // check standing between the mutant and the deletion is the inside-target
+  // rule itself.
+  fs.mkdirSync(path.join(dirB, '.autopilot'), { recursive: true });
+  fs.writeFileSync(path.join(dirB, '.autopilot', 'build-artifacts.json'), '{"paths":["..backup/"]}');
+  const packed = OB.backupDir(dirB, fx.base);
+  const archive = path.join(dirB, '..backup', 'orphan-dots-nc.tar.gz');
+  fs.mkdirSync(path.join(dirB, '..backup'), { recursive: true });
+  fs.renameSync(packed.archive, archive);
+  const mutant = loadMutant('d7-no-inside', [
+    ['  if (backupInsideTarget(archive, dir)) return fail([\'status_unknown\'], { error: \'backup_inside_target\' });', ''],
+    ['  if (backupInsideTarget(archive, dir)) return fail([\'status_unknown\'], { error: \'backup_inside_target_recheck\' });', ''],
+  ]);
+  const res = mutant.deleteOrphanDir({
+    path: dirB,
+    backup: { archive, sha256: packed.sha256 },
+    ctx: ctxFor(emptyProc(fx.base)),
+  });
+  assert.equal(res.removed, true, JSON.stringify(res));
+  assert.equal(fs.existsSync(dirB), false);
+  assert.equal(fs.existsSync(archive), false, 'the backup went with the tree');
+});
+
+// ── residued7-1224 #3: the source and the backup are re-verified last ──────
+
+test('residued7 #3: a file added to the source during verification keeps the orphan (source_changed)', (t) => {
+  const fx = fixture(t, 'd7-source');
+  const orphan = addOrphanDir(fx, 'd7-source');
+  const origWalk = OB.walkTree;
+  let walks = 0;
+  OB.walkTree = function (dir, ...rest) {
+    const r = origWalk.call(OB, dir, ...rest);
+    walks += 1;
+    // Between the verified comparison and the final re-list a new file appears.
+    if (walks === 2) fs.writeFileSync(path.join(dir, 'late-arrival.txt'), 'new\n');
+    return r;
+  };
+  let res;
+  try {
+    res = SD.deleteOrphanDir({ path: orphan.dir, backup: orphan.backup, ctx: ctxFor(emptyProc(fx.base)) });
+  } finally {
+    OB.walkTree = origWalk;
+  }
+  assert.ok(walks >= 3, `the re-list ran (walks ${walks})`);
+  assert.equal(res.removed, false, JSON.stringify(res));
+  assert.ok(res.reasons.includes('source_changed'), JSON.stringify(res));
+  assert.equal(fs.readFileSync(path.join(orphan.dir, 'late-arrival.txt'), 'utf8'), 'new\n', 'the late file survives');
+});
+
+test('residued7 #3: a backup file swapped for a same-content copy keeps the orphan (backup_changed)', (t) => {
+  const fx = fixture(t, 'd7-backupswap');
+  const orphan = addOrphanDir(fx, 'd7-backupswap');
+  const origLstat = fs.lstatSync;
+  let archiveLstats = 0;
+  fs.lstatSync = function (p, ...rest) {
+    const st = origLstat.call(fs, p, ...rest);
+    if (String(p) === orphan.archive) {
+      archiveLstats += 1;
+      if (archiveLstats === 1) {
+        // Replace the archive with a byte-identical copy: new inode, same sha. The copy is
+        // built while the original still exists and renamed over it — unlink-then-write can
+        // be handed the SAME inode back, which would make this fixture flake (residued9-1224).
+        const bytes = fs.readFileSync(orphan.archive);
+        const before = origLstat.call(fs, orphan.archive);
+        const staged = `${orphan.archive}.new-inode`;
+        fs.writeFileSync(staged, bytes);
+        fs.renameSync(staged, orphan.archive);
+        const after = origLstat.call(fs, orphan.archive);
+        assert.notEqual(after.ino, before.ino, 'the swap must really change the inode');
+      }
+    }
+    return st;
+  };
+  let res;
+  try {
+    res = SD.deleteOrphanDir({ path: orphan.dir, backup: orphan.backup, ctx: ctxFor(emptyProc(fx.base)) });
+  } finally {
+    fs.lstatSync = origLstat;
+  }
+  assert.equal(archiveLstats >= 2, true, 'the archive was re-stat\'ed before removal');
+  assert.equal(res.removed, false, JSON.stringify(res));
+  assert.ok(res.reasons.includes('backup_changed'), JSON.stringify(res));
+  assert.equal(fs.existsSync(orphan.dir), true, 'the orphan survives');
+});
+
+test('residued7 #3 negative control: without the final re-list and backup identity checks both changes go through', (t) => {
+  const fx = fixture(t, 'd7-reverify-nc');
+  const orphanSource = addOrphanDir(fx, 'd7-nc-source');
+  const orphanBackup = addOrphanDir(fx, 'd7-nc-backup');
+  const mutant = loadMutant('d7-no-reverify', [
+    ['  if (relist.dirChanged && relist.dirChanged.length) {\n    return fail([\'source_changed\'], { error: \'source_relist:changed_during_walk\' });\n  }', ''],
+    ['  if (listing(relist) !== listing(matchAgain.listing || [])) {\n    return fail([\'source_changed\'], { error: \'source_changed_since_verify\' });\n  }', ''],
+    ['  if (archiveNow.dev !== archiveStat.dev || archiveNow.ino !== archiveStat.ino || archiveNow.size !== archiveStat.size) {\n    return fail([\'backup_changed\'], { error: \'backup_changed:identity\' });\n  }', ''],
+    ['  if (sha256File(archive) !== String(backup.sha256).toLowerCase()) {\n    return fail([\'backup_changed\'], { error: \'backup_changed:sha256\' });\n  }', ''],
+  ]);
+  const origWalk = OB.walkTree;
+  let walks = 0;
+  OB.walkTree = function (dir, ...rest) {
+    const r = origWalk.call(OB, dir, ...rest);
+    walks += 1;
+    if (walks === 2) fs.writeFileSync(path.join(dir, 'late-arrival.txt'), 'new\n');
+    return r;
+  };
+  let resSource;
+  try {
+    resSource = mutant.deleteOrphanDir({ path: orphanSource.dir, backup: orphanSource.backup, ctx: ctxFor(emptyProc(fx.base)) });
+  } finally {
+    OB.walkTree = origWalk;
+  }
+  assert.equal(resSource.removed, true, JSON.stringify(resSource));
+  assert.equal(fs.existsSync(path.join(orphanSource.dir, 'late-arrival.txt')), false);
+
+  const origLstat = fs.lstatSync;
+  let archiveLstats = 0;
+  fs.lstatSync = function (p, ...rest) {
+    const st = origLstat.call(fs, p, ...rest);
+    if (String(p) === orphanBackup.archive) {
+      archiveLstats += 1;
+      if (archiveLstats === 1) {
+        // Same build-then-rename swap as above: unlink-then-write can reuse the inode
+        // and the fixture would flake (residued9-1224).
+        const bytes = fs.readFileSync(orphanBackup.archive);
+        const before = origLstat.call(fs, orphanBackup.archive);
+        const staged = `${orphanBackup.archive}.new-inode`;
+        fs.writeFileSync(staged, bytes);
+        fs.renameSync(staged, orphanBackup.archive);
+        const after = origLstat.call(fs, orphanBackup.archive);
+        assert.notEqual(after.ino, before.ino, 'the swap must really change the inode');
+      }
+    }
+    return st;
+  };
+  let resBackup;
+  try {
+    resBackup = mutant.deleteOrphanDir({ path: orphanBackup.dir, backup: orphanBackup.backup, ctx: ctxFor(emptyProc(fx.base)) });
+  } finally {
+    fs.lstatSync = origLstat;
+  }
+  assert.equal(resBackup.removed, true, JSON.stringify(resBackup));
+});
+
+// ── residued7-1224 #4: the post-judgment identity of an orphan dir ─────────
+
+function orphanFixtureWithAdmin(fx, name) {
+  const wt = addWorktree(fx, name, `feat/${name}`);
+  const admin = findAdminDir(fx.repo, wt);
+  assert.ok(admin, `admin dir for ${name}`);
+  const packed = OB.backupDir(wt, fx.base);
+  fs.rmSync(admin, { recursive: true, force: true });
+  return { dir: wt, admin, backup: { archive: packed.archive, sha256: packed.sha256 } };
+}
+
+test('residued7 #4: a gitdir that becomes unreadable (EACCES) between the judgment and the removal keeps the orphan', (t) => {
+  const fx = fixture(t, 'd7-eacces');
+  const orphan = orphanFixtureWithAdmin(fx, 'd7-eacces');
+  const origStat = fs.statSync;
+  let gitdirStats = 0;
+  fs.statSync = function (p, ...rest) {
+    if (String(p) === orphan.admin) {
+      gitdirStats += 1;
+      if (gitdirStats === 2) {
+        // Exactly the post-judgment re-read of the registration pointer.
+        const e = new Error('denied');
+        e.code = 'EACCES';
+        throw e;
+      }
+    }
+    return origStat.call(fs, p, ...rest);
+  };
+  let res;
+  try {
+    res = SD.deleteOrphanDir({ path: orphan.dir, backup: orphan.backup, ctx: ctxFor(emptyProc(fx.base)) });
+  } finally {
+    fs.statSync = origStat;
+  }
+  assert.equal(res.removed, false, JSON.stringify(res));
+  assert.ok(res.reasons.includes('status_unknown'), JSON.stringify(res));
+  assert.equal(res.error, 'gitdir_unreadable:EACCES', JSON.stringify(res));
+  assert.equal(fs.existsSync(orphan.dir), true, 'the orphan survives');
+});
+
+test('residued7 #4: an orphan dir that changes owner after the judgment keeps (use_unknown)', (t) => {
+  const fx = fixture(t, 'd7-uid');
+  const orphan = orphanFixtureWithAdmin(fx, 'd7-uid');
+  const myUid = process.getuid();
+  const origLstat = fs.lstatSync;
+  let dirLstats = 0;
+  const foreignUid = (st) => {
+    // A real Stats instance with a different owner: prototype-preserving copy.
+    const copy = Object.assign(Object.create(Object.getPrototypeOf(st)), st);
+    copy.uid = myUid + 1;
+    return copy;
+  };
+  fs.lstatSync = function (p, ...rest) {
+    const st = origLstat.call(fs, p, ...rest);
+    if (String(p) === orphan.dir) {
+      dirLstats += 1;
+      if (dirLstats >= 2) return foreignUid(st);
+    }
+    return st;
+  };
+  let res;
+  try {
+    res = SD.deleteOrphanDir({ path: orphan.dir, backup: orphan.backup, ctx: ctxFor(emptyProc(fx.base)) });
+  } finally {
+    fs.lstatSync = origLstat;
+  }
+  assert.equal(res.removed, false, JSON.stringify(res));
+  assert.ok(res.reasons.includes('use_unknown'), JSON.stringify(res));
+  assert.equal(fs.existsSync(orphan.dir), true, 'the orphan survives');
+});
+
+test('residued7 #4 negative control: without the owner and gitdir re-checks both changed orphans are deleted', (t) => {
+  const fx = fixture(t, 'd7-identity-nc');
+  const orphanUid = orphanFixtureWithAdmin(fx, 'd7-nc-uid');
+  const orphanGitdir = orphanFixtureWithAdmin(fx, 'd7-nc-gitdir');
+  const mutant = loadMutant('d7-no-identity', [
+    ['  if (myUid != null && st.uid !== myUid) return fail([\'use_unknown\']);', ''],
+    ['  if (myUid != null && nowStat.uid !== myUid) return fail([\'use_unknown\']);', ''],
+    ['  if (parsedAgain.gitdirError) {\n    return fail([\'status_unknown\'], { error: `gitdir_unreadable:${parsedAgain.gitdirError}` });\n  }', ''],
+  ]);
+  const myUid = process.getuid();
+  const origLstat = fs.lstatSync;
+  let dirLstats = 0;
+  const foreignUid = (st) => {
+    const copy = Object.assign(Object.create(Object.getPrototypeOf(st)), st);
+    copy.uid = myUid + 1;
+    return copy;
+  };
+  fs.lstatSync = function (p, ...rest) {
+    const st = origLstat.call(fs, p, ...rest);
+    if (String(p) === orphanUid.dir) {
+      dirLstats += 1;
+      if (dirLstats >= 2) return foreignUid(st);
+    }
+    return st;
+  };
+  let resUid;
+  try {
+    resUid = mutant.deleteOrphanDir({ path: orphanUid.dir, backup: orphanUid.backup, ctx: ctxFor(emptyProc(fx.base)) });
+  } finally {
+    fs.lstatSync = origLstat;
+  }
+  assert.equal(resUid.removed, true, JSON.stringify(resUid));
+
+  const origStat = fs.statSync;
+  let gitdirStats = 0;
+  fs.statSync = function (p, ...rest) {
+    if (String(p) === orphanGitdir.admin) {
+      gitdirStats += 1;
+      if (gitdirStats === 2) {
+        const e = new Error('denied');
+        e.code = 'EACCES';
+        throw e;
+      }
+    }
+    return origStat.call(fs, p, ...rest);
+  };
+  let resGitdir;
+  try {
+    resGitdir = mutant.deleteOrphanDir({ path: orphanGitdir.dir, backup: orphanGitdir.backup, ctx: ctxFor(emptyProc(fx.base)) });
+  } finally {
+    fs.statSync = origStat;
+  }
+  assert.equal(resGitdir.removed, true, JSON.stringify(resGitdir));
+});
+
+// ── residued7-1224 #5: an unreadable whitelist entry is not the lifecycle file ─
+
+test('residued7 #5: a whitelist entry whose lstat fails is not exempt and the tree is not clean', (t) => {
+  const fx = fixture(t, 'd7-wl');
+  const wt = addWorktree(fx, 'd7-wl', 'feat/d7-wl');
+  fs.writeFileSync(path.join(wt, '.autopilot-worktree'), 'lifecycle\n');
+  // Sanity: with a readable entry the tree is clean.
+  assert.equal(SD.statusPathExempt(wt, '??', '.autopilot-worktree', []), true);
+  assert.deepEqual(SD.checkClean(wt, ctxFor(emptyProc(fx.base))).reasons, []);
+  // The entry cannot be stat'ed: it is not provably the lifecycle file.
+  const entry = path.join(wt, '.autopilot-worktree');
+  const origLstat = fs.lstatSync;
+  fs.lstatSync = function (p, ...rest) {
+    if (String(p) === entry) {
+      const e = new Error('denied');
+      e.code = 'EACCES';
+      throw e;
+    }
+    return origLstat.call(fs, p, ...rest);
+  };
+  try {
+    assert.equal(SD.statusPathExempt(wt, '??', '.autopilot-worktree', []), false);
+    const dirty = SD.checkClean(wt, ctxFor(emptyProc(fx.base)));
+    assert.ok(dirty.reasons.includes('dirty'), JSON.stringify(dirty));
+  } finally {
+    fs.lstatSync = origLstat;
+  }
+});
+
+test('residued7 #5 negative control: an unconditional whitelist exemption calls the unreadable tree clean', (t) => {
+  const fx = fixture(t, 'd7-wl-nc');
+  const wt = addWorktree(fx, 'd7-wl-nc', 'feat/d7-wl-nc');
+  fs.writeFileSync(path.join(wt, '.autopilot-worktree'), 'lifecycle\n');
+  const entry = path.join(wt, '.autopilot-worktree');
+  const mutant = loadMutant('d7-wl-blind', [[
+    '    try {\n'
+    + '      const st = fs.lstatSync(path.join(worktree, clean));\n'
+    + '      return st.isFile() && !st.isSymbolicLink();\n'
+    + '    } catch { return false; }',
+    '    return true;',
+  ]]);
+  const origLstat = fs.lstatSync;
+  fs.lstatSync = function (p, ...rest) {
+    if (String(p) === entry) {
+      const e = new Error('denied');
+      e.code = 'EACCES';
+      throw e;
+    }
+    return origLstat.call(fs, p, ...rest);
+  };
+  try {
+    const clean = mutant.checkClean(wt, ctxFor(emptyProc(fx.base)));
+    assert.deepEqual(clean.reasons, [], JSON.stringify(clean));
+  } finally {
+    fs.lstatSync = origLstat;
+  }
+});
+
+// ── residued10-1224: the caller merge verdict applies ONLY to repos with no origin ──
+// A repo WITH an origin sits under the 8f8155794849 rule unchanged: the tip must be an
+// ancestor of the REMOTE trunk. A tip merged only into a LOCAL integration branch, an
+// origin that cannot be answered (ls-remote fails), or an origin whose config cannot be
+// read all keep the worktree/branch. The verdict is adopted only when the shared
+// repoOriginState judgment reads the remote list clean and finds no origin
+// (residued11-1224: an unreadable read is its own keep — merge_unknown, no remote leg).
+
+function mergeIntoLocalIntegration(fx, branch, label) {
+  const head = git(fx.repo, ['rev-parse', `refs/heads/${branch}`]);
+  git(fx.repo, ['branch', `integration-${label}`, 'develop']);
+  // residued11-1224: the fixture used to merge into the CHECKED-OUT branch
+  // (develop), so the designated integration branch never held the merge. Check
+  // the integration branch out first, merge into IT, and prove the ancestry
+  // before the caller passes the merge verdict.
+  git(fx.repo, ['checkout', '-q', `integration-${label}`]);
+  git(fx.repo, ['merge', '--no-ff', branch, '-m', `merge ${branch} into integration-${label}`]);
+  const merged = git(fx.repo, ['merge-base', '--is-ancestor', head, `integration-${label}`], { allowFail: true });
+  assert.equal(merged.status, 0, `fixture: ${head} must be an ancestor of integration-${label} before the verdict is passed (${merged.stderr})`);
+  git(fx.repo, ['checkout', '-q', 'develop']);
+  return head;
+}
+
+test('residued10: with an origin, a tip merged only into a LOCAL integration branch keeps worktree and branch', (t) => {
+  const fx = fixture(t, 'r10-local-merge');
+  const wt = addWorktree(fx, 'r10-local', 'feat/r10-local');
+  const head = commitFile(wt, 'r10.txt', 'local merge work\n', 'r10 local work');
+  mergeIntoLocalIntegration(fx, 'feat/r10-local', 'r10local');
+  const ctx = ctxFor(emptyProc(fx.base));
+
+  const res = SD.deleteWorktree({ path: wt, repo: fx.repo, ctx, expect: { head }, mergedVerdict: true });
+  assert.equal(res.removed, false, JSON.stringify(res));
+  assert.ok(res.reasons.includes('not_merged'), JSON.stringify(res));
+  assert.equal(fs.existsSync(wt), true, 'a local-only merge keeps the worktree');
+
+  // free the worktree so the branch itself can face the deletion path
+  fs.rmSync(path.join(wt, '.autopilot-worktree.lock'), { force: true });
+  git(fx.repo, ['worktree', 'remove', wt]);
+  const br = SD.deleteBranch({ repo: fx.repo, branch: 'feat/r10-local', ctx, expect: { tip: head }, mergedVerdict: true });
+  assert.equal(br.removed, false, JSON.stringify(br));
+  assert.ok(br.reasons.includes('not_merged'), JSON.stringify(br));
+  assert.equal(git(fx.repo, ['rev-parse', '--verify', 'refs/heads/feat/r10-local']), head);
+});
+
+test('residued10: with an origin whose ls-remote fails, the verdict is not adopted and the tree keeps', (t) => {
+  const fx = fixture(t, 'r10-dead-origin');
+  const wt = addWorktree(fx, 'r10-dead', 'feat/r10-dead');
+  const head = commitFile(wt, 'r10d.txt', 'dead origin\n', 'r10 dead-origin work');
+  mergeIntoLocalIntegration(fx, 'feat/r10-dead', 'r10dead');
+  // the origin entry stays readable in config; only ls-remote against it fails
+  git(fx.repo, ['remote', 'set-url', 'origin', path.join(fx.base, 'origin-gone.git')]);
+  const ctx = ctxFor(emptyProc(fx.base));
+
+  const res = SD.deleteWorktree({ path: wt, repo: fx.repo, ctx, expect: { head }, mergedVerdict: true });
+  assert.equal(res.removed, false, JSON.stringify(res));
+  assert.ok(res.reasons.includes('merge_unknown'), JSON.stringify(res));
+  assert.equal(fs.existsSync(wt), true, 'an unanswerable origin keeps the worktree');
+
+  fs.rmSync(path.join(wt, '.autopilot-worktree.lock'), { force: true });
+  git(fx.repo, ['worktree', 'remove', wt]);
+  const br = SD.deleteBranch({ repo: fx.repo, branch: 'feat/r10-dead', ctx, expect: { tip: head }, mergedVerdict: true });
+  assert.equal(br.removed, false, JSON.stringify(br));
+  assert.ok(br.reasons.includes('merge_unknown'), JSON.stringify(br));
+});
+
+test('residued10: a failed origin-config read is not "no origin" — the tree keeps', (t) => {
+  const fx = fixture(t, 'r10-cfg-fail');
+  const wt = addWorktree(fx, 'r10-cfg', 'feat/r10-cfg');
+  const head = commitFile(wt, 'r10c.txt', 'cfg fail\n', 'r10 cfg work');
+  mergeIntoLocalIntegration(fx, 'feat/r10-cfg', 'r10cfg');
+  // every `git remote ...` call fails: the origin config cannot be read
+  const bin = installGitWrapper(t, 'r10-remote-fails', `
+for a in "$@"; do
+  [ "$a" = "remote" ] && { echo 'boom' >&2; exit 75; }
+done
+exec "$REAL_GIT" "$@"
+`);
+  const ctx = ctxFor(emptyProc(fx.base));
+  let res = null;
+  withPathPrefix(bin, () => {
+    res = SD.deleteWorktree({ path: wt, repo: fx.repo, ctx, expect: { head }, mergedVerdict: true });
+  });
+  assert.equal(res.removed, false, JSON.stringify(res));
+  assert.ok(res.reasons.includes('merge_unknown'), JSON.stringify(res));
+  assert.equal(fs.existsSync(wt), true, 'an unreadable origin config keeps the worktree');
+
+  fs.rmSync(path.join(wt, '.autopilot-worktree.lock'), { force: true });
+  git(fx.repo, ['worktree', 'remove', wt]);
+  let br = null;
+  withPathPrefix(bin, () => {
+    br = SD.deleteBranch({ repo: fx.repo, branch: 'feat/r10-cfg', ctx, expect: { tip: head }, mergedVerdict: true });
+  });
+  assert.equal(br.removed, false, JSON.stringify(br));
+  assert.ok(br.reasons.includes('merge_unknown'), JSON.stringify(br));
+});
+
+// residued11-1224: the origin READ itself failing (the bare `git remote` list) is its own
+// keep verdict — merge_unknown, before any remote query runs, whether or not the caller
+// passed a merge verdict. Here every LATER remote leg answers (get-url, ls-remote) and the
+// commit is already on the remote develop: the failed read alone must keep tree and branch.
+test('residued11: a failed `git remote` read keeps worktree and branch even with the commit on the remote develop', (t) => {
+  const fx = fixture(t, 'r11-read-fails');
+  const wt = addWorktree(fx, 'r11-rrf', 'feat/r11-rrf');
+  const head = commitFile(wt, 'r11rrf.txt', 'pushed\n', 'r11 pushed work');
+  git(fx.repo, ['merge', '--no-ff', 'feat/r11-rrf', '-m', 'merge r11 pushed work']);
+  git(fx.repo, ['push', '-q', 'origin', 'develop']);
+  // Only the argument-less `git remote` list fails (safe-delete's git() carries
+  // its own -c/-C prefix, so the subcommand is the LAST argument); every later
+  // remote leg succeeds.
+  const bin = installGitWrapper(t, 'r11-remote-read-fails', `
+last=""
+for a in "$@"; do last="$a"; done
+if [ "$last" = "remote" ]; then
+  echo 'boom' >&2
+  exit 75
+fi
+exec "$REAL_GIT" "$@"
+`);
+  const ctx = ctxFor(emptyProc(fx.base));
+  let res = null;
+  withPathPrefix(bin, () => {
+    res = SD.deleteWorktree({ path: wt, repo: fx.repo, ctx, expect: { head }, mergedVerdict: true });
+  });
+  assert.equal(res.removed, false, JSON.stringify(res));
+  assert.ok(res.reasons.includes('merge_unknown'), JSON.stringify(res));
+  assert.equal(fs.existsSync(wt), true, 'a failed origin-config read keeps the worktree');
+
+  fs.rmSync(path.join(wt, '.autopilot-worktree.lock'), { force: true });
+  git(fx.repo, ['worktree', 'remove', wt]);
+  let br = null;
+  withPathPrefix(bin, () => {
+    br = SD.deleteBranch({ repo: fx.repo, branch: 'feat/r11-rrf', ctx, expect: { tip: head }, mergedVerdict: true });
+  });
+  assert.equal(br.removed, false, JSON.stringify(br));
+  assert.ok(br.reasons.includes('merge_unknown'), JSON.stringify(br));
+});
+
+test('residued10: with an origin, a tip already on the remote develop stays deletable (8f8155794849 behavior)', (t) => {
+  const fx = fixture(t, 'r10-remote');
+  const wt = addWorktree(fx, 'r10-remote', 'feat/r10-remote');
+  const head = commitFile(wt, 'r10r.txt', 'pushed\n', 'r10 pushed work');
+  git(fx.repo, ['merge', '--no-ff', 'feat/r10-remote', '-m', 'merge pushed work']);
+  git(fx.repo, ['push', '-q', 'origin', 'develop']);
+  const ctx = ctxFor(emptyProc(fx.base));
+
+  const res = SD.deleteWorktree({ path: wt, repo: fx.repo, ctx, expect: { head }, mergedVerdict: true });
+  assert.equal(res.removed, true, JSON.stringify(res));
+  const br = SD.deleteBranch({ repo: fx.repo, branch: 'feat/r10-remote', ctx, expect: { tip: head }, mergedVerdict: true });
+  assert.equal(br.removed, true, JSON.stringify(br));
+});
+
+test('residued10: without an origin, a tip merged into the designated integration branch is deletable', (t) => {
+  const fx = fixture(t, 'r10-no-origin');
+  const wt = addWorktree(fx, 'r10-noo', 'feat/r10-noo');
+  const head = commitFile(wt, 'r10n.txt', 'no origin\n', 'r10 no-origin work');
+  git(fx.repo, ['remote', 'remove', 'origin']);
+  mergeIntoLocalIntegration(fx, 'feat/r10-noo', 'r10noo');
+  const ctx = ctxFor(emptyProc(fx.base));
+
+  const res = SD.deleteWorktree({ path: wt, repo: fx.repo, ctx, expect: { head }, mergedVerdict: true });
+  assert.equal(res.removed, true, JSON.stringify(res));
+  const br = SD.deleteBranch({ repo: fx.repo, branch: 'feat/r10-noo', ctx, expect: { tip: head }, mergedVerdict: true });
+  assert.equal(br.removed, true, JSON.stringify(br));
+});
+
+// residued11-1224: the SAME gate-removal variant for the three-state read — a failed
+// read no longer answers 'unknown', and the answer is always "no origin", so the caller
+// verdict is adopted even with an origin: every keep below must flip to deletable.
+function verdictAlwaysMutant(name) {
+  return loadMutant(name, [
+    ["if (r.status !== 0) return 'unknown';", "if (r.status === -1) return 'unknown';"],
+    ["return names.includes('origin') ? 'yes' : 'no';", "return 'no';"],
+  ]);
+}
+
+test('residued10 negative control: dropping the no-origin gate makes the origin keeps deletable', (t) => {
+  const fx = fixture(t, 'r10-negctl');
+  const wt = addWorktree(fx, 'r10-nc', 'feat/r10-nc');
+  const head = commitFile(wt, 'r10nc.txt', 'negctl\n', 'r10 negctl work');
+  mergeIntoLocalIntegration(fx, 'feat/r10-nc', 'r10nc');
+  const mutant = verdictAlwaysMutant('r10-verdict-always');
+  const ctx = ctxFor(emptyProc(fx.base));
+  const res = mutant.deleteWorktree({ path: wt, repo: fx.repo, ctx, expect: { head }, mergedVerdict: true });
+  assert.equal(res.removed, true, JSON.stringify(res));
+  assert.equal(fs.existsSync(wt), false, 'the gateless mutant deletes the local-only merge');
+  fs.rmSync(path.join(fx.repo, '.autopilot-worktree.lock'), { force: true });
+  const br = mutant.deleteBranch({ repo: fx.repo, branch: 'feat/r10-nc', ctx, expect: { tip: head }, mergedVerdict: true });
+  assert.equal(br.removed, true, JSON.stringify(br));
+});
+
+// residued11-1224 negative control: the SAME gate-removal variant against an UNANSWERABLE
+// origin (the config entry stays readable, ls-remote fails) — the worktree/branch keeps
+// above must flip to deletable under it too, not only in the answerable-origin shape.
+test('residued11 negative control: the gateless mutant deletes against an unanswerable origin too', (t) => {
+  const fx = fixture(t, 'r11-dead-nc');
+  const wt = addWorktree(fx, 'r11-dnc', 'feat/r11-dnc');
+  const head = commitFile(wt, 'r11dnc.txt', 'dead origin\n', 'r11 dead-origin work');
+  mergeIntoLocalIntegration(fx, 'feat/r11-dnc', 'r11dnc');
+  // the origin entry stays readable in config; only ls-remote against it fails
+  git(fx.repo, ['remote', 'set-url', 'origin', path.join(fx.base, 'origin-gone.git')]);
+  const mutant = verdictAlwaysMutant('r11-dead-always');
+  const ctx = ctxFor(emptyProc(fx.base));
+  const res = mutant.deleteWorktree({ path: wt, repo: fx.repo, ctx, expect: { head }, mergedVerdict: true });
+  assert.equal(res.removed, true, JSON.stringify(res));
+  assert.equal(fs.existsSync(wt), false, 'the gateless mutant deletes the unanswerable-origin keep');
+  fs.rmSync(path.join(fx.repo, '.autopilot-worktree.lock'), { force: true });
+  const br = mutant.deleteBranch({ repo: fx.repo, branch: 'feat/r11-dnc', ctx, expect: { tip: head }, mergedVerdict: true });
+  assert.equal(br.removed, true, JSON.stringify(br));
 });

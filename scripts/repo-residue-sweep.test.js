@@ -10,6 +10,22 @@ require('./lib/test-git-env');
 // file scheme for every child git, including the sweep subprocesses under test.
 process.env.GIT_ALLOW_PROTOCOL = 'file';
 
+// The removal record prefers $XDG_RUNTIME_DIR over $HOME/.autopilot (scripts/lib/worktree-removal-log.js).
+// An ambient host value would send every child's record into the live runtime dir (residued8-1224:
+// thousands of test rows landed there) and would silently un-break the unwritable-record case below.
+// Strip it once: every spawn in this file spreads process.env, and the assertions read the record
+// under the sandbox HOME — the documented fallback. The sentinel below is a runtime dir the suite
+// builds and seeds itself; the caller's own XDG_RUNTIME_DIR is never read or asserted on, so the
+// file passes whether the caller's variable is set or unset (residued9-1224).
+// residued11-1224: the strip is a named helper so the isolated case below can carry the sentinel
+// in its child env and still pass through the SAME strip — removing the strip must turn that
+// case red (the record leaks into the sentinel), which an env that never carried it cannot show.
+function stripRuntimeDir(env) {
+  delete env.XDG_RUNTIME_DIR;
+  return env;
+}
+stripRuntimeDir(process.env);
+
 const assert = require('node:assert/strict');
 const { spawnSync, spawn } = require('node:child_process');
 const fs = require('node:fs');
@@ -55,10 +71,59 @@ function fakeFleet(dir, stdout, status = 0) {
   return bin;
 }
 
+// The shared deletion rule compares a foreign process's mountinfo with this
+// process's own before it excludes that process, and a fake proc root has to
+// carry both. A byte copy of the real own table is "identical", so the mount
+// check passes and the rest of the rule (private ancestor, root query) decides
+// without depending on which processes this host happens to run.
+function copyOwnMountinfo(pidDir) {
+  fs.mkdirSync(pidDir, { recursive: true });
+  fs.writeFileSync(path.join(pidDir, 'mountinfo'), fs.readFileSync('/proc/self/mountinfo'));
+}
+
+// A readable process also has stat, cmdline, exe, fd/ and maps; without them
+// the rule treats the fake process as unreadable (-> needs_root_query), which
+// is the host-dependent outcome these fixtures must not rely on. cwd stays
+// whatever the test set, so a test that wants an unreadable cwd still gets one.
+function completeFakePid(pidDir) {
+  const put = (name, body) => { const f = path.join(pidDir, name); if (!fs.existsSync(f)) fs.writeFileSync(f, body); };
+  put('stat', '123 (fake) S 1 0 0 -1 0 0 100 0 0 0 0 0 0 0 0 20 0 1 0\n');
+  put('cmdline', 'node\0fake\0');
+  put('maps', '');
+  fs.mkdirSync(path.join(pidDir, 'fd'), { recursive: true });
+  // Same namespace as this process: the fake proc root identifies a namespace by
+  // the ns directory itself, so every fake pid's ns is the one self/ns directory.
+  const selfNs = path.join(path.dirname(pidDir), 'self', 'ns');
+  fs.mkdirSync(selfNs, { recursive: true });
+  const pidNs = path.join(pidDir, 'ns');
+  try { fs.lstatSync(pidNs); } catch { fs.symlinkSync(selfNs, pidNs); }
+  const exe = path.join(pidDir, 'exe');
+  try { fs.lstatSync(exe); } catch { fs.symlinkSync('/bin/true', exe); }
+}
+
+// The other-account mount leg stays unknown when this process's own mountinfo
+// has two overlapping rows on the target's device (a sandbox tmpdir bind-mounted
+// over its parent is exactly that alias shape). A single-row mountinfo — the
+// longest mount point that covers `dir` — removes the host topology from the
+// verdict: the fake pid carries the same row verbatim, and a row copied
+// verbatim from the own table never blocks.
+function singleMountinfoCovering(dir) {
+  const rows = fs.readFileSync('/proc/self/mountinfo', 'utf8').split('\n').filter(Boolean);
+  const covering = rows.filter((line) => {
+    const mp = line.split(' ')[4];
+    return mp === '/' || dir === mp || dir.startsWith(`${mp}/`);
+  });
+  const best = covering.sort((a, b) => b.split(' ')[4].length - a.split(' ')[4].length)[0];
+  return best ? `${best}\n` : `${fs.readFileSync('/proc/self/mountinfo')}`;
+}
+
 function fakeProc(dir) {
   const proc = path.join(dir, 'proc');
   const pid = path.join(proc, '1');
   fs.mkdirSync(pid, { recursive: true });
+  copyOwnMountinfo(path.join(proc, 'self'));
+  copyOwnMountinfo(pid);
+  completeFakePid(pid);
   const uid = process.getuid();
   fs.writeFileSync(path.join(pid, 'status'), `Name:\tfake\nState:\tS (sleeping)\nUid:\t${uid}\t${uid}\t${uid}\t${uid}\n`);
   try { fs.unlinkSync(path.join(pid, 'cwd')); } catch { /* absent */ }
@@ -87,6 +152,17 @@ function runReap(repo, args, configFile) {
 
 function reapBranch(repo, root, branch, args, configFile) {
   addWorktree(repo, root, branch);
+  // The shared rule judges merged against the REMOTE mainline (origin
+  // develop/main via ls-remote): give this fixture a bare origin holding
+  // the base commit, so an integrated branch is deletable and the
+  // fixture's own `side` branch is not pushed as a remote mainline.
+  const remote = path.join(root, 'remote.git');
+  if (!fs.existsSync(remote)) {
+    fs.mkdirSync(remote);
+    git(remote, ['init', '--bare', '-q', '-b', 'develop']);
+    git(repo, ['remote', 'add', 'origin', remote]);
+  }
+  git(repo, ['push', '-q', 'origin', 'HEAD:refs/heads/develop']);
   const first = runReap(repo, args, configFile);
   assert.equal(first.status, 0, first.stderr);
   const second = runReap(repo, args, configFile);
@@ -114,7 +190,7 @@ test('recent clean integrated worktree is classified as reapable', () => {
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
-test('superseded predecessor is archived and reaped after successor merges', () => {
+test('superseded predecessor is kept (listed only) after successor merges', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'reap-superseded-'));
   try {
     const repo = makeRepo(root, 'develop');
@@ -140,14 +216,18 @@ test('superseded predecessor is archived and reaped after successor merges', () 
     assert.equal(before.status, 0, before.stderr);
     assert.equal(fs.existsSync(wt), true);
     git(repo, ['-c', 'user.name=Test', '-c', 'user.email=t@t', 'merge', '-q', '--no-ff', 'lane/new', '-m', 'merge']);
+    // The successor counts as landed only once the REMOTE mainline has it (shared rule).
+    git(repo, ['push', '-q', 'origin', 'develop:refs/heads/develop']);
     const after = runReap(repo, ['--worktree', wt, '--integration-ref', 'develop'], cfg);
     assert.equal(after.status, 0, after.stderr);
-    assert.equal(fs.existsSync(wt), false, after.stdout);
+    // residuec1-1224 #5: superseded-but-unmerged worktrees are listed only.
+    assert.equal(fs.existsSync(wt), true, after.stdout);
+    assert.equal(fs.readFileSync(path.join(wt, 'old.txt'), 'utf8'), 'old\n');
+    assert.match(after.stdout, /superseded commits not on remote mainline/);
+    assert.equal(branchExists(repo, 'lane/old'), true);
+    assert.equal(git(repo, ['rev-parse', '--verify', `${old}^{commit}`]), old, 'commit still reachable');
+    assert.equal(git(repo, ['for-each-ref', '--format=%(refname)', 'refs/archive/']), '', 'no archive refs are created any more');
     assert.equal(git(remote, ['for-each-ref', '--format=%(refname)', 'refs/heads/archive/']), '');
-    const localArchives = git(repo, ['for-each-ref', '--format=%(refname) %(objectname)', 'refs/archive/']).split('\n').filter(Boolean);
-    assert.equal(localArchives.length, 1, localArchives.join('\n'));
-    assert.equal(localArchives[0].split(' ')[1], old);
-    assert.equal(git(repo, ['rev-parse', '--verify', `${old}^{commit}`]), old);
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -174,10 +254,12 @@ function makeSupersededFixture(root) {
   const before = runReap(repo, ['--worktree', wt, '--integration-ref', 'develop'], cfg);
   assert.equal(before.status, 0, before.stderr);
   git(repo, ['-c', 'user.name=Test', '-c', 'user.email=t@t', 'merge', '-q', '--no-ff', 'lane/new', '-m', 'merge']);
+  // The successor counts as landed only once the REMOTE mainline has it (shared rule).
+  git(repo, ['push', '-q', 'origin', 'develop:refs/heads/develop']);
   return { repo, remote, wt, base, old, cfg };
 }
 
-test('superseded archive succeeds when the same ref already points at the old commit', () => {
+test('superseded worktree is kept when the same ref already points at the old commit', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'reap-archive-same-'));
   try {
     const { repo, wt, old, cfg } = makeSupersededFixture(root);
@@ -185,12 +267,15 @@ test('superseded archive succeeds when the same ref already points at the old co
     git(repo, ['update-ref', ref, old]);
     const after = runReap(repo, ['--worktree', wt, '--integration-ref', 'develop'], cfg);
     assert.equal(after.status, 0, after.stderr);
-    assert.equal(fs.existsSync(wt), false, after.stdout);
+    // residuec1-1224 #5: no archive, no removal — the worktree and the ref stay as they are.
+    assert.equal(fs.existsSync(wt), true, after.stdout);
+    assert.equal(fs.readFileSync(path.join(wt, 'old.txt'), 'utf8'), 'old\n');
     assert.equal(git(repo, ['rev-parse', '--verify', `${ref}^{commit}`]), old);
+    assert.equal(git(repo, ['rev-parse', '--verify', `${old}^{commit}`]), old, 'commit still reachable');
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
-test('superseded archive keeps an existing different ref and preserves the old commit under another name', () => {
+test('superseded worktree keep leaves an existing different ref untouched and the old commit reachable', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'reap-archive-diff-'));
   try {
     const { repo, wt, base, old, cfg } = makeSupersededFixture(root);
@@ -198,24 +283,25 @@ test('superseded archive keeps an existing different ref and preserves the old c
     git(repo, ['update-ref', ref, base]);
     const after = runReap(repo, ['--worktree', wt, '--integration-ref', 'develop'], cfg);
     assert.equal(after.status, 0, after.stderr);
-    assert.equal(fs.existsSync(wt), false, after.stdout);
-    assert.equal(git(repo, ['rev-parse', '--verify', `${ref}^{commit}`]), base);
+    assert.equal(fs.existsSync(wt), true, after.stdout);
+    assert.equal(git(repo, ['rev-parse', '--verify', `${ref}^{commit}`]), base, 'the existing ref is untouched');
     const rows = git(repo, ['for-each-ref', '--format=%(refname) %(objectname)', 'refs/archive/']).split('\n').filter(Boolean);
-    assert.ok(rows.some((row) => row.startsWith(`${ref}-`) && row.endsWith(` ${old}`)), rows.join('\n'));
+    assert.equal(rows.length, 1, rows.join('\n'));
+    assert.equal(rows[0].split(' ')[1], base, 'no secondary ref is created any more');
+    assert.equal(git(repo, ['rev-parse', '--verify', `${old}^{commit}`]), old, 'commit still reachable');
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
-test('superseded archive failure keeps the worktree and pushes no remote ref', () => {
+test('superseded worktree is kept with a keep reason and no remote archive ref', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'reap-archive-fail-'));
   try {
-    const { repo, remote, wt, cfg } = makeSupersededFixture(root);
-    const blocked = path.join(repo, '.git', 'refs', 'archive', new Date().toISOString().slice(0, 10), 'lane', 'old');
-    fs.mkdirSync(blocked, { recursive: true });
-    fs.writeFileSync(path.join(blocked, 'keep'), 'block\n');
+    const { repo, remote, wt, old, cfg } = makeSupersededFixture(root);
     const after = runReap(repo, ['--worktree', wt, '--integration-ref', 'develop'], cfg);
+    assert.equal(after.status, 0, after.stderr);
     assert.equal(fs.existsSync(wt), true, after.stdout);
-    assert.match(after.stdout, /archive ref failed/);
+    assert.match(after.stdout, /superseded commits not on remote mainline/);
     assert.equal(git(remote, ['for-each-ref', '--format=%(refname)', 'refs/heads/archive/']), '');
+    assert.equal(git(repo, ['rev-parse', '--verify', `${old}^{commit}`]), old, 'commit still reachable');
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -275,6 +361,75 @@ test('manual reap writes decision before delete and exactly one result, and refu
     assert.equal(fs.existsSync(wt2), true, 'an unwritable removal record keeps the worktree');
     assert.ok(JSON.parse(run2.stdout).actions.worktrees_kept.some((k) => k.path === wt2 && k.why === 'removal_log_write_failed'), JSON.stringify(JSON.parse(run2.stdout).actions.worktrees_kept));
     fs.rmdirSync(logFile);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('a representative removal never writes into an ambient XDG_RUNTIME_DIR sentinel (residued8-1224)', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'reap-xdg-sentinel-'));
+  try {
+    const repo = makeRepo(root);
+    const remote = path.join(root, 'xdg-sentinel-remote.git');
+    fs.mkdirSync(remote);
+    git(remote, ['init', '--bare', '-q', '-b', 'develop']);
+    git(repo, ['remote', 'add', 'origin', remote]);
+    git(repo, ['push', '-q', 'origin', 'HEAD:refs/heads/develop']);
+    git(repo, ['fetch', '-q', 'origin']);
+    const baseEnv = {
+      ...process.env,
+      AUTOPILOT_RESIDUE_RECENT_HOURS: '0',
+      AUTOPILOT_CONFIG_FILE: writeConfig(root, {}),
+      AUTOPILOT_FLEET_BIN: fakeFleet(root, '{"members":[],"hosts":[]}'),
+      AUTOPILOT_RESIDUE_PROC_ROOT: fakeProc(root),
+    };
+    delete baseEnv.AUTOPILOT_RESIDUE_DELETE_BRANCHES;
+    // childXdg set: the given directory stands in for an ambient XDG_RUNTIME_DIR (the isolation
+    // removed — the negative control). childXdg undefined: the child inherits this process's env,
+    // which the module-level strip above keeps free of XDG_RUNTIME_DIR — the suite's isolation.
+    const reap = (wt, home, childXdg) => {
+      const env = { ...baseEnv, HOME: home };
+      if (childXdg !== undefined) env.XDG_RUNTIME_DIR = childXdg;
+      return spawnSync(process.execPath, [SWEEP, 'reap', '--repo', repo, '--yes', '--worktree', wt], { encoding: 'utf8', env });
+    };
+
+    // Negative control first (the deliberately un-isolated case, shown red): the sentinel receives
+    // the removal record — the exact leak this suite must prevent (residued8-1224).
+    const sentinelRed = path.join(root, 'sentinel-red');
+    fs.mkdirSync(sentinelRed, { recursive: true });
+    const wtRed = addWorktree(repo, root, 'lane/xdg-sentinel-red');
+    const runRed = reap(wtRed, path.join(root, 'home-red'), sentinelRed);
+    assert.equal(runRed.status, 0, runRed.stderr);
+    assert.equal(fs.existsSync(wtRed), false, 'the representative removal does remove the worktree');
+    assert.equal(fs.existsSync(path.join(sentinelRed, 'autopilot', 'worktree-removals.jsonl')), true, 'negative control: without the isolation the sentinel gains the removal record');
+    assert.equal(fs.existsSync(path.join(root, 'home-red', '.autopilot', 'autopilot', 'worktree-removals.jsonl')), false, 'negative control: the HOME fallback stays empty');
+
+    // Green (the suite's isolation): the same removal with the child inheriting the stripped env —
+    // the record lands under the sandbox HOME. The suite's own runtime sentinel (a dir built and
+    // seeded here, standing in for an ambient runtime dir that already holds deletion records)
+    // must come out of the run byte-identical: nothing under this suite writes into a runtime
+    // dir it does not point its children at (residued9-1224). No reference to the caller's
+    // XDG_RUNTIME_DIR: the file passes with that variable set or unset.
+    const sentinelGreen = path.join(root, 'xdg-runtime-sentinel');
+    fs.mkdirSync(path.join(sentinelGreen, 'autopilot'), { recursive: true });
+    const seededRecord = '{"seeded":"pre-existing deletion record"}\n';
+    fs.writeFileSync(path.join(sentinelGreen, 'autopilot', 'worktree-removals.jsonl'), seededRecord);
+    const wtGreen = addWorktree(repo, root, 'lane/xdg-sentinel-green');
+    // residued11-1224: the sentinel REALLY rides in the child env this time — the red
+    // case's ambient shape, not an env that never carried it — but the env passes through
+    // the SAME strip the module applies before the child starts. The child never sees the
+    // variable, so the record lands under the sandbox HOME fallback and the sentinel must
+    // come out byte-identical. Strip the strip and this leaks into the sentinel (red).
+    const runGreen = spawnSync(process.execPath, [SWEEP, 'reap', '--repo', repo, '--yes', '--worktree', wtGreen], {
+      encoding: 'utf8',
+      env: stripRuntimeDir({ ...baseEnv, HOME: path.join(root, 'home-green'), XDG_RUNTIME_DIR: sentinelGreen }),
+    });
+    assert.equal(runGreen.status, 0, runGreen.stderr);
+    assert.equal(fs.existsSync(wtGreen), false, 'the isolated removal still removes the worktree');
+    assert.equal(fs.existsSync(path.join(root, 'home-green', '.autopilot', 'autopilot', 'worktree-removals.jsonl')), true, 'the record lands under the sandbox HOME fallback');
+    assert.equal(
+      fs.readFileSync(path.join(sentinelGreen, 'autopilot', 'worktree-removals.jsonl'), 'utf8'),
+      seededRecord,
+      'the self-built runtime sentinel keeps its seeded deletion records unchanged',
+    );
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -1006,7 +1161,7 @@ function writeResidueRecord(repo, runId, worktree) {
 // sweep module loads and can wrap the fs functions the sweep's marker re-read uses, injecting a
 // state no external fixture can produce deterministically (see the marker re-read tests below).
 // `hookEnv` carries the hook's own knobs.
-function runAutoReap(repo, root, hookFile, hookEnv) {
+function runAutoReap(repo, root, hookFile, hookEnv, okStatuses = [0]) {
   const configFile = writeConfig(root, {});
   const home = path.join(root, 'home');
   fs.mkdirSync(home, { recursive: true });
@@ -1028,7 +1183,7 @@ function runAutoReap(repo, root, hookFile, hookEnv) {
   const result = spawnSync(process.execPath, args, {
     encoding: 'utf8', env, timeout: 120000,
   });
-  assert.equal(result.status, 0, result.stderr);
+  assert.ok(okStatuses.includes(result.status), `status ${result.status}: ${result.stderr} STDOUT ${String(result.stdout).slice(0, 700)}`);
   return { report: JSON.parse(result.stdout), home };
 }
 
@@ -1135,17 +1290,19 @@ fs.readFileSync = function (p, opts) {
 fs.lstatSync = function (p) {
   if (String(p) === target && (mode === 'absent' || mode === 'error')) {
     m += 1;
-    if (m >= nth) { const e = new Error('fx: injected ' + mode + ' marker'); e.code = mode === 'absent' ? 'ENOENT' : errCode; throw e; }
+    const count = Number(process.env.FX_LSTAT_COUNT || '0'); // 0 = sticky (every lstat from nth on); N = exactly N failures starting at nth
+    if (m >= nth && (count === 0 || m < nth + count)) { const e = new Error('fx: injected ' + mode + ' marker'); e.code = mode === 'absent' ? 'ENOENT' : errCode; throw e; }
   }
+  if (process.env.FX_LOG && String(p) === target) { try { fs.appendFileSync(process.env.FX_LOG, 'LSTAT ' + m + ' ' + (new Error().stack.split(String.fromCharCode(10))[2] || '') + String.fromCharCode(10)); } catch {} }
   return origLstat.call(this, p);
 };
 `);
   return file;
 }
 
-function runAutoReapMarkerHooked(repo, root, markerFile, mode, nth = 3, hookEnv = {}) {
+function runAutoReapMarkerHooked(repo, root, markerFile, mode, nth = 3, hookEnv = {}, lstatCount = 0) {
   const hook = markerHookFile(root, mode);
-  return runAutoReap(repo, root, hook, { FX_MARKER: markerFile, FX_NTH: String(nth), ...hookEnv });
+  return runAutoReap(repo, root, hook, { FX_MARKER: markerFile, FX_NTH: String(nth), FX_LSTAT_COUNT: String(lstatCount), ...hookEnv });
 }
 
 function auditRowsOf(home) {
@@ -1199,12 +1356,16 @@ test('auto reap removes a worktree whose marker is absent at the last re-read (l
     fs.writeFileSync(path.join(wt, '.autopilot-worktree.lock'), '');
     writeResidueRecord(repo, 'run-absent', wt);
     const markerFile = path.join(wt, '.autopilot-worktree');
-    // The marker is valid at scan time and GONE at the final re-read (the marker may legitimately
-    // have been removed between scan and re-read): the removal proceeds as before — the fail-closed
-    // rule must not turn an absent marker into a keep. nth=2: the marker-file lstat sequence is
-    // #1 scan parseSchema2Marker, #2 the FINAL re-read, #3 the reaper's confirming lstat — sticky
-    // ENOENT from #2 makes BOTH the re-read and the confirmation see an absent marker.
-    const { report, home } = runAutoReapMarkerHooked(repo, root, markerFile, 'absent', 2);
+    // 舊: sticky ENOENT from the final re-read on — the removal proceeded because nothing after
+    // the confirming lstat touched the marker again. 新: the injection is a WINDOW (lstatCount=2),
+    // failing exactly #4 the final re-read and #5 the confirming lstat. 理由: residued6 #5 made
+    // statusPathExempt lstat the whitelisted marker file, and the removal-time clean re-check
+    // (autoCleanStatus) consults that leg — with a sticky injection the absent marker turned into
+    // an offender there (fail-closed keep), which no real run sees: if the marker is truly gone,
+    // git's fresh porcelain does not list it either. The window models that reality.
+    // nth=4: #1 the removal phase's parseSchema2Marker, #2+#3 the dirty judgment's whitelist leg
+    // (autoCleanStatus judges it twice), #4 the FINAL re-read, #5 the confirming lstat.
+    const { report, home } = runAutoReapMarkerHooked(repo, root, markerFile, 'absent', 4, {}, 2);
     const removed = report.removed.find((r) => r.kind === 'worktree' && r.path === wt);
     assert.ok(removed, `the worktree must be removed, report: ${JSON.stringify(report.removed)}/${JSON.stringify(report.kept)}`);
     assert.equal(fs.existsSync(wt), false, 'the directory is gone');
@@ -1237,7 +1398,9 @@ test('auto reap keeps a worktree whose marker confirming lstat fails with a non-
     // lstat hits the same sticky injection and must NOT read EACCES as absence: the tree is kept
     // with why=marker_reread_failed. nth=2: #1 scan lstat (clean), #2 the final re-read lstat and
     // every lstat after it throw. (Pre-fix code deleted the tree on any lstat error.)
-    const { report, home } = runAutoReapMarkerHooked(repo, root, markerFile, 'error', 2);
+    // nth=4: #1 the removal phase's parse, #2+#3 the whitelist leg (twice), #4 the final re-read,
+    // #5 the confirming lstat — a non-absence error from #4 on keeps with marker_reread_failed.
+    const { report, home } = runAutoReapMarkerHooked(repo, root, markerFile, 'error', 4);
     const kept = report.kept.find((k) => k.kind === 'worktree' && k.path === wt);
     assert.ok(kept, `the worktree must be kept, report: ${JSON.stringify(report.kept)}`);
     assert.equal(kept.why, 'marker_reread_failed', `kept with marker_reread_failed, got ${kept.why}`);
@@ -1258,6 +1421,9 @@ test('auto reap keeps a worktree whose marker confirming lstat fails with a non-
 
 function writeStatus(pidDir, uid, state = 'S (sleeping)', name = 'fake', gid = uid) {
   fs.mkdirSync(pidDir, { recursive: true });
+  if (!fs.existsSync(path.join(pidDir, 'mountinfo'))) copyOwnMountinfo(pidDir);
+  completeFakePid(pidDir);
+  if (!fs.existsSync(path.join(path.dirname(pidDir), 'self', 'mountinfo'))) copyOwnMountinfo(path.join(path.dirname(pidDir), 'self'));
   fs.writeFileSync(path.join(pidDir, 'status'), `Name:\t${name}\nState:\t${state}\nUid:\t${uid}\t${uid}\t${uid}\t${uid}\nGid:\t${gid}\t${gid}\t${gid}\t${gid}\n`);
 }
 
@@ -1311,10 +1477,16 @@ test('auto reap writes exactly one durable result row when the removal itself fa
     fs.writeFileSync(hook, `'use strict';
 const cp = require('child_process');
 const fs = require('fs');
+const path = require('path');
+let held = false;
 const orig = cp.spawnSync;
 const wrapped = function (cmd, args, opts) {
-  if (cmd === 'flock' && Array.isArray(args) && args[0] === '-n' && args.includes('-E') && String(args[3] || '').endsWith('.autopilot-worktree.lock')) {
-    const lock = args[3];
+  // The shared rule reads HEAD (entry read) right before it takes the lifetime lock: hold the
+  // lock from here so its non-blocking acquire fails.
+  const ci = Array.isArray(args) ? args.indexOf('-C') : -1;
+  if (!held && cmd === 'git' && ci >= 0 && args.indexOf('rev-parse') > ci && args.includes('HEAD') && String(args[ci + 1]).endsWith('single-result-wt')) {
+    held = true;
+    const lock = path.join(args[ci + 1], '.autopilot-worktree.lock');
     const holder = cp.spawn('flock', ['-x', lock, 'sleep', '30'], { detached: true, stdio: 'ignore' });
     holder.unref();
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250); // let the holder take the lock first
@@ -1389,17 +1561,20 @@ cp.spawnSync = function (cmd, args, opts) {
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
-test('auto reap still removes a clean integrated worktree when the only unreadable cwd is a same-uid systemd helper', () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'auto-systemd-'));
-  try {
-    const repo = makeAutoRepo(root);
-    const wt = integratedWt(repo, root, 'systemd-wt');
-    const proc = fakeProc(root);
-    const helper = path.join(proc, '9');
-    writeStatus(helper, process.getuid(), 'S (sleeping)', 'systemd', process.getgid());
-    fs.symlinkSync('/tmp', path.join(helper, 'cwd'));
-    const hook = path.join(root, 'hook-systemd.js');
-    fs.writeFileSync(hook, `'use strict';
+// A same-uid process whose cwd cannot be read is not seen by this tool. The shared rule (PM
+// rule: a deletion needs a verified answer, never a guess) keeps the tree as needs_root_query
+// unless the configured read-only root query (safe_delete.root_query_command) confirms the
+// directory is not in use. Two cases: no query -> kept; query answers clear -> removed.
+function systemdHelperFixture(prefix) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), `residue-sweep-${prefix}`));
+  const repo = makeAutoRepo(root);
+  const wt = integratedWt(repo, root, 'systemd-wt');
+  const proc = fakeProc(root);
+  const helper = path.join(proc, '9');
+  writeStatus(helper, process.getuid(), 'S (sleeping)', 'systemd', process.getgid());
+  fs.symlinkSync('/tmp', path.join(helper, 'cwd'));
+  const hook = path.join(root, 'hook-systemd.js');
+  fs.writeFileSync(hook, `'use strict';
 const fs = require('fs');
 const orig = fs.readlinkSync;
 fs.readlinkSync = function (p) {
@@ -1407,14 +1582,94 @@ fs.readlinkSync = function (p) {
   return orig.apply(this, arguments);
 };
 `);
-    const { report } = runAutoReap(repo, root, hook, {
+  return { root, repo, wt, proc, hook };
+}
+
+test('auto reap keeps a clean integrated worktree as needs_root_query when the only unreadable cwd is a same-uid systemd helper and no root query is configured', () => {
+  const f = systemdHelperFixture('auto-systemd-noq-');
+  try {
+    const { report } = runAutoReap(f.repo, f.root, f.hook, {
       AUTOPILOT_RESIDUE_RECENT_HOURS: '24',
-      AUTOPILOT_RESIDUE_PROC_ROOT: proc,
-    });
-    assert.ok(report.removed.some((r) => r.path === wt), JSON.stringify(report.kept));
-    assert.equal(fs.existsSync(wt), false);
+      AUTOPILOT_RESIDUE_PROC_ROOT: f.proc,
+    }, [0, 1]);
+    assert.equal(fs.existsSync(f.wt), true, 'unverified use must keep the tree');
+    // residued3-1224: the kept row's why reads use_unknown (an unknown is an unknown to its
+    // reader); the row still names the root query verbatim via its needs_root_query field.
+    const k = report.kept.find((x) => x.path === f.wt);
+    assert.ok(k && k.why === 'use_unknown', JSON.stringify(report.kept));
+    assert.ok(Array.isArray(k.needs_root_query) && k.needs_root_query.length > 0, JSON.stringify(report.kept));
     assert.ok(report.proc_unreadable_system >= 1, JSON.stringify(report.proc_unreadable_system));
-  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+  } finally { fs.rmSync(f.root, { recursive: true, force: true }); }
+});
+
+// residuec2: the kept row names the holder — the shared rule's blockers (pid,
+// uid, category) and blocker_total ride on every keep verdict the rule returns.
+test('auto reap kept rows carry the shared rule blockers for an unreadable process (negative control: without the carry-out the row is mute)', () => {
+  const f = systemdHelperFixture('auto-blockers-');
+  const mutDir = path.join(f.root, 'mut', 'scripts');
+  try {
+    const { report } = runAutoReap(f.repo, f.root, f.hook, {
+      AUTOPILOT_RESIDUE_RECENT_HOURS: '24',
+      AUTOPILOT_RESIDUE_PROC_ROOT: f.proc,
+    }, [0, 1]);
+    const k = report.kept.find((x) => x.path === f.wt);
+    assert.ok(k, JSON.stringify(report.kept));
+    assert.ok(Array.isArray(k.blockers) && k.blockers.some((b) => b.pid === 9), `the kept row names the unreadable pid: ${JSON.stringify(k)}`);
+    assert.equal(k.blockers[0].uid, process.getuid(), JSON.stringify(k.blockers));
+    assert.ok(typeof k.blockers[0].category === 'string' && k.blockers[0].category.length > 0, JSON.stringify(k.blockers));
+    assert.equal(k.blocker_total, k.blockers.length, JSON.stringify(k));
+
+    // Negative control: a sweep copy without the carry-out keeps the tree but
+    // cannot say who holds it — the assertions above go red against it.
+    fs.mkdirSync(mutDir, { recursive: true });
+    const SWEEP_SRC = fs.readFileSync(SWEEP, 'utf8');
+    const needle = 'if (rNm.blockers) extraFail.blockers = rNm.blockers;';
+    assert.ok(SWEEP_SRC.includes(needle), 'mutation anchor present in the sweep source');
+    const scriptsDir = path.join(SWEEP, '..');
+    for (const e of fs.readdirSync(scriptsDir, { withFileTypes: true })) {
+      if (e.name === 'repo-residue-sweep.js') continue;
+      fs.symlinkSync(path.join(scriptsDir, e.name), path.join(mutDir, e.name));
+    }
+    fs.symlinkSync(path.join(scriptsDir, '..', 'src'), path.join(f.root, 'mut', 'src'));
+    fs.writeFileSync(path.join(mutDir, 'repo-residue-sweep.js'), SWEEP_SRC.replace(needle, ''));
+    const configFile = writeConfig(f.root, {});
+    const env = {
+      ...process.env, HOME: path.join(f.root, 'home2'),
+      AUTOPILOT_RESIDUE_RECENT_HOURS: '24', AUTOPILOT_CONFIG_FILE: configFile,
+      AUTOPILOT_RESIDUE_AUTO_REAP: '1', AUTOPILOT_RESIDUE_DELETE_BRANCHES: '0',
+      AUTOPILOT_RESIDUE_PROC_ROOT: f.proc, AUTOPILOT_FLEET_BIN: fakeFleet(f.root, '{"members":[],"hosts":[]}'),
+    };
+    const mut = spawnSync(process.execPath, ['--require', f.hook, path.join(mutDir, 'repo-residue-sweep.js'), 'reap', '--repo', f.repo, '--auto', '--yes', '--integration-ref', 'develop'], { encoding: 'utf8', env, timeout: 120000 });
+    assert.ok(mut.status === 0 || mut.status === 1, `mutant run failed: ${mut.stderr}`);
+    const mutReport = JSON.parse(mut.stdout);
+    const mutKept = mutReport.kept.find((x) => x.path === f.wt);
+    assert.ok(mutKept, mut.stdout);
+    assert.equal(mutKept.blockers, undefined, 'the mutant keeps the tree without naming the holder');
+  } finally { fs.rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test('auto reap removes a clean integrated worktree when the same-uid systemd helper is unreadable but the root query answers clear', () => {
+  const f = systemdHelperFixture('auto-systemd-q-');
+  try {
+    const query = path.join(f.root, 'root-query.js');
+    fs.writeFileSync(query, `'use strict';
+let buf = '';
+process.stdin.on('data', (d) => { buf += d; });
+process.stdin.on('end', () => {
+  for (const dir of buf.split('\\0').filter(Boolean)) process.stdout.write(JSON.stringify({ v: 1, path: dir, state: 'clear' }) + '\\n');
+});
+`);
+    const cfg = path.join(f.root, 'config-rq.json');
+    fs.writeFileSync(cfg, `${JSON.stringify({ residue: {}, safe_delete: { root_query_command: `${process.execPath} ${query}` } })}\n`);
+    const { report } = runAutoReap(f.repo, f.root, f.hook, {
+      AUTOPILOT_RESIDUE_RECENT_HOURS: '24',
+      AUTOPILOT_RESIDUE_PROC_ROOT: f.proc,
+      AUTOPILOT_CONFIG_FILE: cfg,
+    });
+    assert.ok(report.removed.some((r) => r.path === f.wt), JSON.stringify(report.kept));
+    assert.equal(fs.existsSync(f.wt), false);
+    assert.ok(report.proc_unreadable_system >= 1, JSON.stringify(report.proc_unreadable_system));
+  } finally { fs.rmSync(f.root, { recursive: true, force: true }); }
 });
 
 test('auto reap keeps a worktree when a same-uid agy process has an unreadable cwd', () => {
@@ -1455,6 +1710,12 @@ test('auto reap still removes a clean integrated worktree when only another uid 
     const other = path.join(proc, '8');
     writeStatus(other, 65534);
     fs.symlinkSync('/tmp', path.join(other, 'cwd'));
+    // One mountinfo row for self and the foreign pid: without it the sandbox's
+    // overlapping bind mounts keep the other-account leg unknown (alias check)
+    // and the fixture's verdict depends on the host's mount topology.
+    const oneRow = singleMountinfoCovering(root);
+    fs.writeFileSync(path.join(proc, 'self', 'mountinfo'), oneRow);
+    fs.writeFileSync(path.join(other, 'mountinfo'), oneRow);
     const hook = path.join(root, 'hook-other.js');
     fs.writeFileSync(hook, `'use strict';
 const fs = require('fs');
@@ -1964,6 +2225,9 @@ function unmarkedAutoCandidate(fixture, name, opts = {}) {
   fs.writeFileSync(path.join(wt, '.autopilot-worktree.lock'), '');
   return { wt, branch };
 }
+// Test hook for the moment the shared deletion rule holds the lifetime lock but has not yet
+// re-judged: the rule re-reads HEAD under the lock (the SECOND `git -C <wt> rev-parse --verify
+// --quiet HEAD` of a delete, the first being the entry read), so the hook runs the action there.
 function preLockHook(root, fileName, matchExpr, actionCode) {
   const file = path.join(root, fileName);
   fs.writeFileSync(file, `'use strict';
@@ -1971,11 +2235,17 @@ const cp = require('child_process');
 const fs = require('fs');
 const path = require('path');
 const orig = cp.spawnSync;
+const seen = Object.create(null);
 cp.spawnSync = function (cmd, args) {
-  if (cmd === 'flock' && Array.isArray(args) && args[0] === '-n' && args[1] === '-E' && args[2] === '75' && typeof args[3] === 'string' && args[3].endsWith('.autopilot-worktree.lock')) {
-    const wt = path.dirname(args[3]);
-    if (${matchExpr}) {
-      ${actionCode}
+  if (cmd === 'git' && Array.isArray(args)) {
+    const c = args.indexOf('-C');
+    const r = args.indexOf('rev-parse');
+    if (c >= 0 && r > c && args.includes('--verify') && args.includes('HEAD')) {
+      const wt = args[c + 1];
+      seen[wt] = (seen[wt] || 0) + 1;
+      if (seen[wt] === 2 && (${matchExpr})) {
+        ${actionCode}
+      }
     }
   }
   return orig.apply(this, arguments);
@@ -2044,7 +2314,7 @@ test('autoreapc1222: ignored .env appearing before the marker lock keeps, while 
       "fs.writeFileSync(path.join(wt, '.env'), 'LATE=1\\n');");
     const run = runAutoReap(fixture.repo, fixture.root, hook, { FX_LATE_WT: late.wt });
     const kept = run.report.kept.find((k) => k.kind === 'worktree' && k.path === late.wt);
-    assert.ok(kept, `in-lock ignored .env must keep the marked tree: ${JSON.stringify(run.report.kept)}`);
+    assert.ok(kept, `in-lock ignored .env must keep the marked tree: ${JSON.stringify(run.report)}`);
     assert.equal(kept.why, 'became dirty before removal', JSON.stringify(kept));
     assert.equal(fs.existsSync(late.wt), true);
     assert.ok(run.report.removed.some((r) => r.kind === 'worktree' && r.path === ok.wt), `clean sibling must still be removed: ${JSON.stringify(run.report.kept)}`);
@@ -2180,4 +2450,603 @@ exec "$REAL_GIT" "$@"
     const goodListed = git(good.fixture.repo, ['worktree', 'list', '--porcelain']).split('\n').some((l) => l.startsWith('worktree ') && path.resolve(l.slice(9)) === path.resolve(good.wt));
     assert.equal(goodListed, false, 'the control registration was dropped');
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+// ── residueb2b-1224: static no-native-delete check, reap guards, host-line, --root ──
+
+// String forms ('worktree remove') and array forms ('worktree', 'remove') — the
+// sweep must delegate every deletion to the shared tool either way (residuec1-1224 #3).
+const DELETION_TOKENS = ['rmSync', 'unlinkSync', 'worktree remove', 'worktree prune', 'branch -d', 'branch -D', 'update-ref -d', "'worktree', 'remove'", "'worktree', 'prune'"];
+function nonCommentLines(text) {
+  return text.split('\n').filter((l) => !l.trimStart().startsWith('//'));
+}
+
+test('residueb2b static: the sweep source has no native deletion tokens outside comments', () => {
+  const src = fs.readFileSync(SWEEP, 'utf8');
+  // 舊: 整份原始碼非註解行不得出現任何原生刪除 token。
+  // 新: 唯一例外是 manifest 暫存檔的清理（fs.unlinkSync(manifestTmp)）——
+  // residued6 #7 的原子�入在 rename 失敗時移除的是自己剛寫的暫存檔，
+  // 不是 residue；其餘原生刪除 token 維持禁止（負對照仍應紅）。
+  // residued9-1224: 只豁免「fs.unlinkSync(manifestTmp)」這一段字，同一行其餘內容照掃——
+  // 整行豁免會讓夾帶的原生刪除躲在 manifestTmp 後面。
+  const scanHits = (text) => nonCommentLines(text)
+    .map((l) => l.split('fs.unlinkSync(manifestTmp)').join(''))
+    .filter((l) => DELETION_TOKENS.some((t) => l.includes(t)));
+  assert.deepEqual(scanHits(src), []);
+  // 負對照：同一行夾帶原生刪除時，去掉豁免段之後仍必須被掃出來（紅）。
+  assert.deepEqual(
+    scanHits('fs.unlinkSync(manifestTmp); fs.rmSync(leftover);'),
+    ['; fs.rmSync(leftover);'],
+    'a native deletion bundled onto the exemption must still be scanned (red)',
+  );
+});
+
+test('residueb2b static negative control: a copy with an injected fs.rmSync goes red', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'residueb2b-static-nc-'));
+  try {
+    const copy = path.join(dir, 'repo-residue-sweep.copy.js');
+    fs.copyFileSync(SWEEP, copy);
+    fs.appendFileSync(copy, '\nfs.rmSync(process.argv[1]);\n');
+    const hits = nonCommentLines(fs.readFileSync(copy, 'utf8')).filter((l) => DELETION_TOKENS.some((t) => l.includes(t)));
+    assert.ok(hits.length > 0, 'injected fs.rmSync must be detected');
+    assert.ok(hits.some((l) => l.includes('fs.rmSync')));
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('residuec1 static negative control: an injected array-form worktree remove goes red', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'residuec1-static-nc-'));
+  try {
+    const copy = path.join(dir, 'repo-residue-sweep.copy.js');
+    fs.copyFileSync(SWEEP, copy);
+    fs.appendFileSync(copy, "\nrunGit(repo, ['worktree', 'remove', '--', process.argv[1]]);\n");
+    const hits = nonCommentLines(fs.readFileSync(copy, 'utf8')).filter((l) => DELETION_TOKENS.some((t) => l.includes(t)));
+    assert.ok(hits.some((l) => l.includes("'worktree', 'remove'")), 'injected array-form worktree remove must be detected');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('residueb2b reap without --yes deletes nothing', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'residueb2b-noyes-'));
+  try {
+    const repo = makeRepo(root, 'develop');
+    const remote = path.join(root, 'remote.git');
+    fs.mkdirSync(remote);
+    git(remote, ['init', '--bare', '-q', '-b', 'develop']);
+    git(repo, ['remote', 'add', 'origin', remote]);
+    git(repo, ['push', '-q', 'origin', 'HEAD:refs/heads/develop']);
+    const wt = addWorktree(repo, root, 'lane/noyes');
+    const run = spawnSync(process.execPath, [SWEEP, 'reap', '--repo', repo], { encoding: 'utf8' });
+    assert.notEqual(run.status, 0, 'reap without --yes must refuse');
+    assert.match(run.stderr, /requires --yes/);
+    assert.equal(fs.existsSync(wt), true, 'nothing deleted without --yes');
+    assert.equal(branchExists(repo, 'lane/noyes'), true);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('residueb2b reap --yes deletes only shared-rule-deletable worktrees', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'residueb2b-yes-only-'));
+  try {
+    const repo = makeRepo(root, 'develop');
+    const remote = path.join(root, 'remote.git');
+    fs.mkdirSync(remote);
+    git(remote, ['init', '--bare', '-q', '-b', 'develop']);
+    git(repo, ['remote', 'add', 'origin', remote]);
+    git(repo, ['push', '-q', 'origin', 'HEAD:refs/heads/develop']);
+    const cfg = writeConfig(root, {});
+    const good = addWorktree(repo, root, 'lane/good');
+    const dirty = addWorktree(repo, root, 'lane/dirty');
+    fs.writeFileSync(path.join(dirty, 'dirty.txt'), 'x\n');
+    const unm = addWorktree(repo, root, 'lane/unmerged');
+    fs.writeFileSync(path.join(unm, 'u.txt'), 'u\n');
+    git(unm, ['add', 'u.txt']);
+    git(unm, ['-c', 'user.name=Test', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'u']);
+    const run = spawnSync(process.execPath, [SWEEP, 'reap', '--repo', repo, '--yes', '--integration-ref', 'develop'], {
+      encoding: 'utf8',
+      env: {
+        ...process.env, HOME: path.join(root, 'home'), AUTOPILOT_RESIDUE_RECENT_HOURS: '0',
+        AUTOPILOT_CONFIG_FILE: cfg, AUTOPILOT_FLEET_BIN: fakeFleet(root, '{"members":[],"hosts":[]}'),
+        AUTOPILOT_RESIDUE_PROC_ROOT: fakeProc(root),
+      },
+    });
+    assert.equal(run.status, 0, run.stderr);
+    const report = JSON.parse(run.stdout);
+    // The fake proc table (completeFakePid) is passed to the sweep via
+    // AUTOPILOT_RESIDUE_PROC_ROOT, so the shared rule sees a complete table and
+    // the verdict is deterministic: the clean merged tree is deleted, the dirty
+    // and unmerged trees stay. needs_root_query is a keep, not a pass.
+    assert.equal(fs.existsSync(good), false, 'clean merged worktree must be deleted');
+    assert.ok(!report.actions.worktrees_kept.some((k) => k.path === good), JSON.stringify(report.actions.worktrees_kept));
+    assert.equal(fs.existsSync(dirty), true, 'dirty worktree stays');
+    assert.equal(fs.existsSync(unm), true, 'unmerged worktree stays');
+    assert.ok(report.actions.worktrees_kept.some((k) => k.path === dirty), JSON.stringify(report.actions.worktrees_kept));
+    assert.ok(report.actions.worktrees_kept.some((k) => k.path === unm), JSON.stringify(report.actions.worktrees_kept));
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('residueb2b patch-equivalent branch is not reaped by reap --yes', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'residueb2b-patcheq-'));
+  try {
+    const repo = makeRepo(root, 'develop');
+    const remote = path.join(root, 'remote.git');
+    fs.mkdirSync(remote);
+    git(remote, ['init', '--bare', '-q', '-b', 'develop']);
+    git(repo, ['remote', 'add', 'origin', remote]);
+    git(repo, ['push', '-q', 'origin', 'HEAD:refs/heads/develop']);
+    // Cherry-pick the feature commit onto develop: the branch commit is
+    // patch-equivalent but not an ancestor. The sweep's own classification
+    // calls that integrated_by=patch_id, so the tree is kept by the shared
+    // rule's ancestor-only check; the exit code is 1 because a kept
+    // clean-integrated tree is a reap leftover.
+    const wt = addWorktree(repo, root, 'feat/patched');
+    fs.writeFileSync(path.join(wt, 'feat.txt'), 'feat\n');
+    git(wt, ['add', 'feat.txt']);
+    git(wt, ['-c', 'user.name=Test', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'feat']);
+    const featSha = git(wt, ['rev-parse', 'HEAD']);
+    git(repo, ['cherry-pick', featSha]);
+    git(repo, ['push', '-q', 'origin', 'HEAD:refs/heads/develop']);
+    const cfg = writeConfig(root, {});
+    const run = spawnSync(process.execPath, [SWEEP, 'reap', '--repo', repo, '--yes', '--integration-ref', 'develop'], {
+      encoding: 'utf8',
+      env: {
+        ...process.env, HOME: path.join(root, 'home'), AUTOPILOT_RESIDUE_RECENT_HOURS: '0',
+        AUTOPILOT_CONFIG_FILE: cfg, AUTOPILOT_FLEET_BIN: fakeFleet(root, '{"members":[],"hosts":[]}'),
+        AUTOPILOT_RESIDUE_PROC_ROOT: fakeProc(root),
+      },
+    });
+    // A kept clean-integrated tree is a reap leftover, so the run exits 1
+    // even though the patch-equivalent tree stayed (and was not deleted).
+    assert.equal(run.status, 1, run.stderr);
+    assert.equal(fs.existsSync(wt), true, 'patch-equivalent worktree must stay');
+    assert.equal(branchExists(repo, 'feat/patched'), true);
+    const report = JSON.parse(run.stdout);
+    const kept = report.actions.worktrees_kept.find((k) => k.path === wt);
+    assert.ok(kept && kept.class === 'clean-integrated', JSON.stringify(report.actions.worktrees_kept));
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('residueb2b tampered worktree stays under reap --yes with a needs_human reason', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'residueb2b-tampered-'));
+  try {
+    const repo = makeRepo(root, 'develop');
+    const remote = path.join(root, 'remote.git');
+    fs.mkdirSync(remote);
+    git(remote, ['init', '--bare', '-q', '-b', 'develop']);
+    git(repo, ['remote', 'add', 'origin', remote]);
+    git(repo, ['push', '-q', 'origin', 'HEAD:refs/heads/develop']);
+    const wt = addWorktree(repo, root, 'lane/tampered');
+    fs.writeFileSync(path.join(wt, '.git'), `gitdir: ${path.join(root, 'nowhere')}\n`);
+    const cfg = writeConfig(root, {});
+    const run = spawnSync(process.execPath, [SWEEP, 'reap', '--repo', repo, '--yes', '--integration-ref', 'develop'], {
+      encoding: 'utf8',
+      env: {
+        ...process.env, HOME: path.join(root, 'home'), AUTOPILOT_RESIDUE_RECENT_HOURS: '0',
+        AUTOPILOT_CONFIG_FILE: cfg, AUTOPILOT_FLEET_BIN: fakeFleet(root, '{"members":[],"hosts":[]}'),
+        AUTOPILOT_RESIDUE_PROC_ROOT: fakeProc(root),
+      },
+    });
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(fs.existsSync(wt), true, 'tampered worktree stays');
+    const report = JSON.parse(run.stdout);
+    const kept = report.actions.worktrees_kept.find((k) => k.path === wt);
+    assert.ok(kept && /tampered/i.test(kept.why || ''), JSON.stringify(report.actions.worktrees_kept));
+    const scan = spawnSync(process.execPath, [SWEEP, 'scan', '--repo', repo, '--json'], {
+      encoding: 'utf8', env: { ...process.env, AUTOPILOT_RESIDUE_RECENT_HOURS: '0', AUTOPILOT_CONFIG_FILE: cfg },
+    });
+    assert.equal(scan.status, 0, scan.stderr);
+    const nh = JSON.parse(scan.stdout).needs_human.find((e) => e.path === wt);
+    assert.ok(nh && typeof nh.reason === 'string' && nh.reason.length > 0, `tampered must reach needs_human with a reason: ${JSON.stringify(JSON.parse(scan.stdout).needs_human)}`);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('residueb2b scan --host-line counts deletable, dirty and unreadable correctly', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'residueb2b-hostline-'));
+  try {
+    const home = path.join(root, 'home');
+    const repo = path.join(home, 'nested', 'repo');
+    fs.mkdirSync(repo, { recursive: true });
+    git(repo, ['init', '-q', '-b', 'develop']);
+    fs.writeFileSync(path.join(repo, 'a.txt'), 'a\n');
+    git(repo, ['add', 'a.txt']);
+    git(repo, ['-c', 'user.name=Test', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'base']);
+    const remote = path.join(root, 'remote.git');
+    fs.mkdirSync(remote);
+    git(remote, ['init', '--bare', '-q', '-b', 'develop']);
+    git(repo, ['remote', 'add', 'origin', remote]);
+    git(repo, ['push', '-q', 'origin', 'HEAD:refs/heads/develop']);
+    const good = path.join(home, 'wt-good');
+    git(repo, ['worktree', 'add', '-q', '-b', 'feat/good', good, 'HEAD']);
+    const dirty = path.join(home, 'wt-dirty');
+    git(repo, ['worktree', 'add', '-q', '-b', 'feat/dirty', dirty, 'HEAD']);
+    fs.writeFileSync(path.join(dirty, 'dirty.txt'), 'x\n');
+    const freeMerged = 'feat/free-merged';
+    git(repo, ['branch', freeMerged]);
+    // The fake checkout directly under home/ is visited first and
+    // probe-fails, so it lands in unreadable and never counts as a repo.
+    // A `.git` file pointing at a gitdir that does not exist makes
+    // `rev-parse --is-inside-work-tree` fail; a `.git` directory is
+    // accepted by git even with a bogus HEAD, so it must not be used here.
+    const unreadable = path.join(home, 'wt-unreadable');
+    fs.mkdirSync(unreadable);
+    fs.writeFileSync(path.join(unreadable, '.git'), `gitdir: ${path.join(root, 'no-such-gitdir')}\n`);
+    const run = spawnSync(process.execPath, [SWEEP, 'scan', '--host-line'], {
+      encoding: 'utf8',
+      // The fake proc table makes the shared rule's verdict deterministic: on
+      // the real /proc an unreadable host process would turn the judgment into
+      // needs_root_query and drop the row out of the deletable count.
+      env: { ...process.env, HOME: home, AUTOPILOT_RESIDUE_RECENT_HOURS: '0', AUTOPILOT_RESIDUE_PROC_ROOT: fakeProc(root) },
+    });
+    assert.equal(run.status, 0, run.stderr);
+    const lines = run.stdout.trim().split('\n');
+    assert.equal(lines.length, 1, `exactly one JSON line: ${run.stdout}`);
+    const line = JSON.parse(lines[0]);
+    assert.equal(typeof line.host, 'string');
+    // The bare remote lives outside home/, so it is never visited: the
+    // fixture has exactly one discoverable repo (the main checkout),
+    // plus the two linked worktrees counted from its own worktree list.
+    assert.equal(line.repo, 1, JSON.stringify(line));
+    assert.equal(line.worktrees, 3, JSON.stringify(line));
+    assert.equal(line.branches, 4, JSON.stringify(line));
+    // wt-good and feat/free-merged are deletable; the dirty tree and its
+    // checked-out branch are not, and the main checkout's develop branch
+    // is protected.
+    // The fake proc table makes this deterministic: wt-good counts on every
+    // host (needs_root_query would keep it out of the count).
+    assert.equal(line.deletable, 2, JSON.stringify(line));
+    assert.equal(typeof line.bytes_total, 'number');
+    assert.equal(typeof line.bytes_deletable, 'number');
+    assert.ok(line.bytes_deletable <= line.bytes_total);
+    assert.ok(line.bytes_deletable > 0, 'the deletable worktree must contribute its size');
+    assert.ok(Array.isArray(line.unreadable));
+    const un = line.unreadable.find((u) => u.what === unreadable);
+    assert.ok(un && typeof un.reason === 'string' && un.reason.length > 0, JSON.stringify(line.unreadable));
+    assert.ok(!line.unreadable.some((u) => u.what === good || u.what === dirty), 'good and dirty trees must be judged, not unreadable');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('residueb2b scan --host-line reports an unreadable home subdirectory instead of skipping it', () => {
+  if (typeof process.getuid === 'function' && process.getuid() === 0) return; // chmod 000 does not block root
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'residueb2b-hostline-unr-'));
+  const locked = path.join(root, 'home', 'locked');
+  try {
+    fs.mkdirSync(path.join(root, 'home'), { recursive: true });
+    fs.mkdirSync(locked);
+    // A stale scratch dir left unreadable: the scan must name it, not skip it.
+    fs.chmodSync(locked, 0o000);
+    const run = spawnSync(process.execPath, [SWEEP, 'scan', '--host-line'], {
+      encoding: 'utf8',
+      env: { ...process.env, HOME: path.join(root, 'home'), AUTOPILOT_RESIDUE_RECENT_HOURS: '0', AUTOPILOT_RESIDUE_PROC_ROOT: fakeProc(root) },
+    });
+    assert.equal(run.status, 0, run.stderr);
+    const line = JSON.parse(run.stdout.trim().split('\n')[0]);
+    const row = line.unreadable.find((u) => u.what === locked);
+    assert.ok(row, `the unreadable subdirectory must be listed: ${JSON.stringify(line.unreadable)}`);
+    assert.match(row.reason, /readdir failed/, JSON.stringify(row));
+  } finally {
+    try { fs.chmodSync(locked, 0o700); } catch { /* already gone */ }
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+
+  // Negative control: a sweep copy whose readdir failure is swallowed again
+  // skips the directory silently — the assertion above goes red.
+  const mutRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'residueb2b-hostline-mut-'));
+  const mutLocked = path.join(mutRoot, 'home', 'locked');
+  try {
+    fs.mkdirSync(path.join(mutRoot, 'home'), { recursive: true });
+    fs.mkdirSync(mutLocked);
+    fs.chmodSync(mutLocked, 0o000);
+    const src = fs.readFileSync(SWEEP, 'utf8');
+    const needle = 'unreadable.push({ what: dir, reason: `readdir failed: ${String((e && e.code) || e).slice(0, 120)}` });';
+    assert.ok(src.includes(needle), 'mutation anchor present in the sweep source');
+    const mutDir = path.join(mutRoot, 'scripts');
+    fs.mkdirSync(mutDir, { recursive: true });
+    const scriptsDir = path.join(SWEEP, '..');
+    for (const e of fs.readdirSync(scriptsDir, { withFileTypes: true })) {
+      if (e.name === 'repo-residue-sweep.js') continue;
+      fs.symlinkSync(path.join(scriptsDir, e.name), path.join(mutDir, e.name));
+    }
+    // the sweep also reaches ../src relative to its own directory
+    fs.symlinkSync(path.join(scriptsDir, '..', 'src'), path.join(mutRoot, 'src'));
+    fs.writeFileSync(path.join(mutDir, 'repo-residue-sweep.js'), src.replace(needle, 'void 0;'));
+    const mut = spawnSync(process.execPath, [path.join(mutDir, 'repo-residue-sweep.js'), 'scan', '--host-line'], {
+      encoding: 'utf8',
+      env: { ...process.env, HOME: path.join(mutRoot, 'home'), AUTOPILOT_RESIDUE_RECENT_HOURS: '0', AUTOPILOT_RESIDUE_PROC_ROOT: fakeProc(mutRoot) },
+    });
+    assert.equal(mut.status, 0, mut.stderr);
+    const mutLine = JSON.parse(mut.stdout.trim().split('\n')[0]);
+    assert.ok(!mutLine.unreadable.some((u) => u.what === mutLocked), 'the mutant skips the directory: the positive assertion is load-bearing');
+  } finally {
+    try { fs.chmodSync(mutLocked, 0o700); } catch { /* already gone */ }
+    fs.rmSync(mutRoot, { recursive: true, force: true });
+  }
+});
+
+test('residueb2b scan --root lists worktrees and orphan dirs and deletes nothing', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'residueb2b-root-'));
+  try {
+    // The orphan and the live linked worktree need separate parents: the
+    // orphan's parent gets deleted (its gitdir vanishes), while the live
+    // worktree's parent stays, so its gitdir still resolves. The owner is
+    // a live repo whose .git is a directory.
+    const deadParent = path.join(root, 'dead-parent');
+    fs.mkdirSync(deadParent);
+    git(deadParent, ['init', '-q', '-b', 'develop']);
+    git(deadParent, ['-c', 'user.name=Test', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'base']);
+    const liveParent = path.join(root, 'live-parent');
+    fs.mkdirSync(liveParent);
+    git(liveParent, ['init', '-q', '-b', 'develop']);
+    git(liveParent, ['-c', 'user.name=Test', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'base']);
+    const scanRoot = path.join(root, 'scanroot');
+    fs.mkdirSync(scanRoot);
+    const live = path.join(scanRoot, 'live-wt');
+    git(liveParent, ['worktree', 'add', '-q', live, '-b', 'feat/live']);
+    const orphan = path.join(scanRoot, 'orphan');
+    git(deadParent, ['worktree', 'add', '-q', orphan, '-b', 'feat/orphan']);
+    const ownerDir = path.join(scanRoot, 'owner');
+    fs.mkdirSync(ownerDir);
+    git(ownerDir, ['init', '-q', '-b', 'develop']);
+    git(ownerDir, ['-c', 'user.name=Test', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'base']);
+    fs.rmSync(deadParent, { recursive: true, force: true });
+    const before = fs.readdirSync(scanRoot).sort();
+    const run = spawnSync(process.execPath, [SWEEP, 'scan', '--root', scanRoot], { encoding: 'utf8' });
+    assert.equal(run.status, 0, run.stderr);
+    assert.deepEqual(fs.readdirSync(scanRoot).sort(), before, 'scan --root must not delete anything');
+    assert.equal(fs.existsSync(live), true);
+    assert.equal(fs.existsSync(orphan), true);
+    const report = JSON.parse(run.stdout);
+    assert.equal(report.command, 'scan');
+    const ownerItem = report.items.find((i) => i.path === ownerDir);
+    assert.ok(ownerItem && ownerItem.kind === 'worktree', JSON.stringify(report.items));
+    assert.equal(ownerItem.branch, 'develop');
+    const orph = report.items.find((i) => i.path === orphan);
+    assert.ok(orph && orph.kind === 'orphan-dir', JSON.stringify(report.items));
+    assert.ok(typeof orph.gitdir === 'string' && orph.gitdir.length > 0);
+    assert.ok(typeof orph.why === 'string' && orph.why.length > 0);
+    // The live linked worktree's .git is a file whose gitdir still exists:
+    // it is not an orphan. It is a real worktree, so it is listed in items
+    // with kind worktree (its branch is what git reports for it).
+    const liveItem = report.items.find((i) => i.path === live);
+    assert.ok(liveItem && liveItem.kind === 'worktree', JSON.stringify(report.items));
+    assert.equal(liveItem.branch, 'feat/live');
+    assert.ok(typeof liveItem.head === 'string' && /^[0-9a-f]{40}$/.test(liveItem.head));
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+// ---------------------------------------------------------------- residueb4-1224
+// A collapsed worktree hides its tracked files behind skip-worktree bits: git status
+// prints nothing for a tracked file rewritten after the fold. The shared cleanliness
+// rule (safe-delete checkClean — the rule the sweep's removal path re-judges with)
+// must ask worktree-collapse's inspect once on a porcelain-clean tree and keep the
+// tree whenever the stray list is not empty.
+const SD4 = require('./lib/safe-delete');
+const WC4 = require('./lib/worktree-collapse');
+
+function residueb4Repo(root) {
+  const repo = makeRepo(root, 'develop');
+  const remote = path.join(root, 'remote.git');
+  fs.mkdirSync(remote);
+  git(remote, ['init', '--bare', '-q', '-b', 'develop']);
+  git(repo, ['remote', 'add', 'origin', remote]);
+  git(repo, ['push', '-q', 'origin', 'HEAD:refs/heads/develop']);
+  const wt = addWorktree(repo, root, 'hetero/lane/residueb4');
+  return { repo, wt };
+}
+
+function residueb4Judge(repo, wt, root) {
+  return SD4.judgeWorktree({
+    path: wt,
+    repo,
+    ctx: SD4.createContext({ procRoot: fakeProc(root), configFile: path.join(root, 'no-such-config.json') }),
+  });
+}
+
+test('residueb4: collapsed clean worktree judges deletable, never kept for stray', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'residueb4-clean-'));
+  try {
+    const { repo, wt } = residueb4Repo(root);
+    const folded = WC4.collapse(wt);
+    assert.equal(folded.ok, true, JSON.stringify(folded));
+    const j = residueb4Judge(repo, wt, root);
+    // deletable, or kept on this host only because liveness could not be settled;
+    // a collapsed tree with nothing rewritten behind the bits is not kept for stray.
+    const keepable = ['needs_root_query', 'use_unknown'];
+    const cleanVerdict = j.deletable === true || j.reasons.every((r) => keepable.includes(r));
+    assert.ok(cleanVerdict, `unexpected verdict: ${JSON.stringify(j)}`);
+    assert.ok(!j.reasons.includes('collapsed_stray'), `clean collapsed tree must not read stray: ${JSON.stringify(j)}`);
+    assert.ok(!j.reasons.includes('dirty'), `clean collapsed tree must not read dirty: ${JSON.stringify(j)}`);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('residueb4: file rewritten under skip-worktree after collapse keeps the worktree (stray)', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'residueb4-stray-'));
+  try {
+    const { repo, wt } = residueb4Repo(root);
+    const folded = WC4.collapse(wt);
+    assert.equal(folded.ok, true, JSON.stringify(folded));
+    // rewrite a tracked file whose skip-worktree bit hides it from git status
+    fs.writeFileSync(path.join(wt, 'a.txt'), 'rewritten after the fold\n');
+    assert.equal(git(wt, ['status', '--porcelain', '--untracked-files=all']), '', 'git status must be blind to the stray for this test to mean anything');
+    const j = residueb4Judge(repo, wt, root);
+    assert.equal(j.deletable, false, `a stray tree must be kept: ${JSON.stringify(j)}`);
+    assert.ok(j.reasons.includes('collapsed_stray'), `the keep reason must name the stray: ${JSON.stringify(j)}`);
+    assert.ok(Array.isArray(j.collapsed_stray) && j.collapsed_stray.includes('a.txt'), `the first stray paths must be reported: ${JSON.stringify(j)}`);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('residueb4: negative control — without the inspect call the stray verdict disappears', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'residueb4-neg-'));
+  try {
+    const { repo, wt } = residueb4Repo(root);
+    const folded = WC4.collapse(wt);
+    assert.equal(folded.ok, true, JSON.stringify(folded));
+    fs.writeFileSync(path.join(wt, 'a.txt'), 'rewritten after the fold\n');
+    const original = WC4.inspect;
+    WC4.inspect = () => ({ state: 'none', stray: [] }); // == the inspect call removed
+    try {
+      const j = residueb4Judge(repo, wt, root);
+      assert.ok(!j.reasons.includes('collapsed_stray'), `the stray verdict must come from the inspect call, nothing else: ${JSON.stringify(j)}`);
+    } finally { WC4.inspect = original; }
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('residueb4: inspect unavailable keeps the worktree conservatively', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'residueb4-noinspect-'));
+  try {
+    const { repo, wt } = residueb4Repo(root);
+    const folded = WC4.collapse(wt);
+    assert.equal(folded.ok, true, JSON.stringify(folded));
+    const original = WC4.inspect;
+    WC4.inspect = () => { throw new Error('residueb4: inspect unavailable'); };
+    try {
+      const j = residueb4Judge(repo, wt, root);
+      assert.equal(j.deletable, false, `a tree whose inspect fails must be kept: ${JSON.stringify(j)}`);
+      assert.ok(j.reasons.includes('status_unknown'), `fail closed with status_unknown: ${JSON.stringify(j)}`);
+      assert.ok(!j.reasons.includes('collapsed_stray'), `no stray verdict without a stray list: ${JSON.stringify(j)}`);
+    } finally { WC4.inspect = original; }
+    WC4.inspect = () => ({ state: 'collapsed' }); // malformed answer: no stray array
+    try {
+      const j = residueb4Judge(repo, wt, root);
+      assert.ok(j.reasons.includes('status_unknown'), `a malformed inspect answer fails closed too: ${JSON.stringify(j)}`);
+    } finally { WC4.inspect = original; }
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+
+
+// ── residued7-1224 #6: the branch deletion is bound to the scanned tip ─────
+
+// A git wrapper that moves `hands/tipmove` to `moved` when git rev-parse
+// touches the ref: the scan has already read the old tip, the delete-time
+// re-read then sees the new one (also merged — the branch must still be kept).
+function tipMoveWrapper(root, repo, moved) {
+  return gitWrapper(root, `
+case "\$* " in
+  *" rev-parse "*) ;;
+  *) exec "\$REAL_GIT" "\$@" ;;
+esac
+for a in "\$@"; do
+  case "$a" in
+    refs/heads/hands/tipmove)
+      "$REAL_GIT" -C ${JSON.stringify(repo)} update-ref refs/heads/hands/tipmove ${JSON.stringify(moved)}
+      break
+      ;;
+  esac
+done
+exec "$REAL_GIT" "$@"
+`);
+}
+
+// The fixture repo's develop gains two commits; the dispatch branch sits at
+// the first (an ancestor of develop = merged, not checked out). With
+// { old: true } the branch and its commits are dated 2020 so the auto path's
+// integrated-branch idle floor (1 h) is met without sleeps; close-session has
+// no idle floor and instead needs a fresh reflog for the ledger-row check.
+function tipMoveRepo(root, opts = {}) {
+  const repo = makeAutoRepo(root);
+  const env = opts.old
+    ? { ...process.env, GIT_AUTHOR_DATE: '2020-01-01T00:00:00Z', GIT_COMMITTER_DATE: '2020-01-01T00:00:00Z' }
+    : { ...process.env };
+  const oldCommit = (msg) => {
+    fs.writeFileSync(path.join(repo, 'f.txt'), `${msg}\n`);
+    git(repo, ['add', 'f.txt']);
+    const r = spawnSync('git', ['-C', repo, '-c', 'user.name=Test', '-c', 'user.email=t@t', 'commit', '-q', '-m', msg],
+      { encoding: 'utf8', env });
+    assert.equal(r.status, 0, r.stderr);
+    return git(repo, ['rev-parse', 'HEAD']);
+  };
+  const base = oldCommit('old-base');
+  const moved = oldCommit('old-second'); // develop's tip: the branch moves here, still merged
+  const br = spawnSync('git', ['-C', repo, 'branch', 'hands/tipmove', base], { encoding: 'utf8', env });
+  assert.equal(br.status, 0, br.stderr);
+  return { repo, base, moved };
+}
+
+test('close-session keeps an integrated branch whose tip moved to another merged commit after the scan (tip_changed)', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'close-tipmove-'));
+  try {
+    const { repo, moved } = tipMoveRepo(root);
+    const common = git(repo, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+    fs.mkdirSync(path.join(common, 'autopilot'), { recursive: true });
+    fs.writeFileSync(path.join(common, 'autopilot', 'dispatch-branches.jsonl'), `${JSON.stringify({
+      schema: 'autopilot.dispatch-branch/1',
+      branch: 'hands/tipmove',
+      session_id: 'sess',
+      run_id: 'run',
+      root_run_id: 'run',
+      created_at: Math.floor(Date.now() / 1000),
+      base_sha: moved,
+    })}\n`);
+    const bin = tipMoveWrapper(root, repo, moved);
+    const env = autoEnvFor(root, { PATH: `${bin}:${process.env.PATH}` });
+    const close = spawnSync(process.execPath, [SWEEP, 'close-session', '--repo', repo, '--session', 'sess', '--yes'], { encoding: 'utf8', env, timeout: 120000 });
+    assert.equal(close.status, 1, close.stderr);
+    const report = JSON.parse(close.stdout);
+    const row = report.kept.find((k) => k.branch === 'hands/tipmove' && k.why === 'tip_changed');
+    assert.ok(row, JSON.stringify(report));
+    assert.equal(report.deleted.length, 0, JSON.stringify(report.deleted));
+    assert.equal(git(repo, ['rev-parse', 'refs/heads/hands/tipmove']), moved, 'the branch survives at the moved tip');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('reap --auto keeps an integrated branch whose tip moved to another merged commit after the scan (tip_changed)', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'auto-tipmove-'));
+  try {
+    const { repo, moved } = tipMoveRepo(root, { old: true });
+    const bin = tipMoveWrapper(root, repo, moved);
+    const run = runAutoSpawn(repo, root, [], { PATH: `${bin}:${process.env.PATH}`, AUTOPILOT_RESIDUE_DELETE_BRANCHES: '1' });
+    assert.equal(run.status, 0, run.stderr);
+    const report = JSON.parse(run.stdout);
+    const row = report.kept.find((k) => k.kind === 'branch' && k.branch === 'hands/tipmove' && k.why === 'tip_changed');
+    assert.ok(row, JSON.stringify(report));
+    assert.equal(report.removed.some((k) => k.kind === 'branch' && k.branch === 'hands/tipmove'), false, JSON.stringify(report.removed));
+    assert.equal(git(repo, ['rev-parse', 'refs/heads/hands/tipmove']), moved, 'the branch survives at the moved tip');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+// Negative control: a copy of the sweep with the tip re-reads and the
+// compare-and-swap expect dropped deletes the moved branch — those checks
+// are what stands between the scan and the deletion.
+test('residued7 #6 negative control: without the tip re-reads and the CAS the moved branch is deleted', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'auto-tipmove-nc-'));
+  // The mutant copy lives in this test's own tmp dir under a name unique to this file — the two
+  // sweep-mutant negative controls run concurrently under node --test and must not share a path
+  // in the source tree (residued9-1224). Siblings of scripts/ are symlinked in so the copy's
+  // ./lib requires and __dirname spawns keep resolving; the cleanup removes only this dir.
+  const mutantDir = path.join(root, 'mutant');
+  fs.mkdirSync(mutantDir, { recursive: true });
+  const mutantFile = path.join(mutantDir, 'repo-residue-sweep.tipmove-mutant.js');
+  try {
+    const { repo, moved } = tipMoveRepo(root, { old: true });
+    const source = fs.readFileSync(SWEEP, 'utf8');
+    let mutated = source;
+    const replacements = [
+      // runAuto: the ready-loop re-read (10-space indent) ...
+      '          const nowTip = git(mainPath, [\'rev-parse\', \'--verify\', \'--quiet\', `refs/heads/${item.b.branch}`]);\n          if (!nowTip.ok || nowTip.out.trim() !== item.b.tip) { kept.push({ kind: \'branch\', branch: item.b.branch, class: item.b.class, why: \'tip_changed\' }); continue; }',
+      // ... and the pre-delete re-read (14-space indent).
+      '              const nowTip = git(mainPath, [\'rev-parse\', \'--verify\', \'--quiet\', `refs/heads/${item.b.branch}`]);\n              if (!nowTip.ok || nowTip.out.trim() !== item.b.tip) { kept.push({ kind: \'branch\', branch: item.b.branch, class: item.b.class, why: \'tip_changed\' }); continue; }',
+    ];
+    for (const anchor of replacements) {
+      assert.ok(mutated.includes(anchor), 'mutant anchor not found');
+      mutated = mutated.split(anchor).join('');
+    }
+    // The runAuto branch delete carries the scanned tip into the CAS.
+    const cas = 'const d = deleteHeadCas(mainPath, b.branch, b.tip, protectRefs);';
+    assert.ok(mutated.includes(cas), 'mutant anchor not found: CAS');
+    mutated = mutated.split(cas).join('const d = deleteHeadCas(mainPath, b.branch, undefined, protectRefs);');
+    fs.writeFileSync(mutantFile, mutated);
+    for (const entry of fs.readdirSync(__dirname, { withFileTypes: true })) {
+      if (entry.name === path.basename(mutantFile)) continue;
+      fs.symlinkSync(path.join(__dirname, entry.name), path.join(mutantDir, entry.name), entry.isDirectory() ? 'dir' : 'file');
+    }
+    // The copy's parent-relative requires (../src/engine/*) resolve through a src symlink
+    // at the tmp root — the same layout the real scripts/ dir sits in.
+    fs.symlinkSync(path.join(__dirname, '..', 'src'), path.join(root, 'src'), 'dir');
+    const bin = tipMoveWrapper(root, repo, moved);
+    const env = autoEnvFor(root, { PATH: `${bin}:${process.env.PATH}`, AUTOPILOT_RESIDUE_DELETE_BRANCHES: '1' });
+    const run = spawnSync(process.execPath, [mutantFile, 'reap', '--repo', repo, '--auto', '--yes', '--integration-ref', 'develop'], { encoding: 'utf8', env, timeout: 120000 });
+    assert.equal(run.status, 0, run.stderr);
+    const report = JSON.parse(run.stdout);
+    assert.equal(report.removed.some((k) => k.kind === 'branch' && k.branch === 'hands/tipmove'), true, JSON.stringify(report.removed));
+  } finally {
+    fs.rmSync(mutantDir, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });

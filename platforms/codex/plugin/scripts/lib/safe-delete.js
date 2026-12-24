@@ -42,10 +42,14 @@
 //      per batch, 20 s) and answers one JSON line per directory; unset means
 //      no query. deleteWorktree judges on a fresh process scan, then —
 //      before removing — re-scans the process table and re-checks
-//      cleanliness and use on the same context, reusing the cached
-//      root-query verdict instead of asking again; a root or own-uid
-//      process that only the re-scan sees is unknown, since the query
-//      never saw it. A
+//      cleanliness and use on the same context, clearing the cached
+//      root-query verdict so the same directory is asked again; the second
+//      verdict decides exactly like the first (in_use, unknown, failure,
+//      timeout or malformed output all keep) and only clear on BOTH asks
+//      deletes. A root or own-uid process that only the re-scan sees is
+//      unknown; it is the same process only when pid and start time both
+//      match the first snapshot — a reused pid or an unreadable start
+//      time is a new process. A
 //      process whose mountinfo read fails with ENOENT/ESRCH and whose
 //      process directory is gone is treated as not using the target; other
 //      read errors stay unknown. A readable process in a different mount
@@ -67,13 +71,23 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const os = require('node:os');
 const { spawnSync } = require('node:child_process');
 const { cleanGitEnv } = require('../../src/status/git-env');
 const { configPath } = require('./config-path.js');
+// Read-only use: checkClean asks worktree-collapse's inspect whether a collapsed
+// tree hides a rewritten tracked file behind its skip-worktree bits (strays).
+const worktreeCollapse = require('./worktree-collapse.js');
+// residuec1-1224 #2: deleteOrphanDir re-verifies the live directory against the
+// backup with orphan-backup's own comparison before any removal.
+const orphanBackup = require('./orphan-backup.js');
 
 const SCHEMA = 'autopilot.safe-delete/1';
 const ROOT_WHITELIST = new Set(['.autopilot-worktree', '.autopilot-worktree.lock']);
-const DEFAULT_BUILD_JUNK = ['target/', '.target-local/', '.scratch/', 'node_modules/', '.local/state/'];
+// residuec1-1224 #1: the generic build-output directory names whose ENTIRE ignored TOP-LEVEL
+// directory is exempt from the dirty judgment. Shared by statusPathExempt — the only copy.
+const AUTO_CLEAN_IGNORED_DIRS = new Set(['node_modules', 'target', 'dist', 'build', '.venv', '__pycache__', '.pytest_cache', '.next', 'coverage']);
+const DEFAULT_BUILD_JUNK = ['target/', '.target-local/', '.scratch/', 'node_modules/', '.local/state/', 'build/', 'dist/', '.venv/', '__pycache__', '.pytest_cache/', '.next/', 'coverage/'];
 const UNMERGED_LIMIT = 20;
 const GONE_CODES = new Set(['ENOENT', 'ESRCH']);
 const PF_KTHREAD = 0x00200000;
@@ -87,6 +101,7 @@ const REASON_CODES = new Set([
   'merge_unknown',
   'dirty',
   'dirty_ignored',
+  'collapsed_stray',
   'status_unknown',
   'in_use',
   'use_unknown',
@@ -98,6 +113,12 @@ const REASON_CODES = new Set([
   'main_worktree',
   'head_changed',
   'head_unknown',
+  'tampered',
+  // residued6-1224: final pre-deletion re-checks.
+  'registration_changed',
+  'tip_changed',
+  'source_changed',
+  'backup_changed',
 ]);
 
 function gitEnv(opts = {}) {
@@ -105,6 +126,11 @@ function gitEnv(opts = {}) {
   env.GIT_TERMINAL_PROMPT = '0';
   env.GIT_NO_REPLACE_OBJECTS = '1';
   env.GIT_GRAFT_FILE = '/dev/null';
+  // An EMPTY GIT_ALLOW_PROTOCOL means "no transport at all" and outranks every
+  // protocol.file.allow config, so a local-path origin could never be judged
+  // (ls-remote fails => merge_unknown => nothing is ever deletable). Drop only
+  // the empty form; a caller's real restriction (e.g. "https") is kept.
+  if (env.GIT_ALLOW_PROTOCOL === '') delete env.GIT_ALLOW_PROTOCOL;
   return env;
 }
 
@@ -120,6 +146,11 @@ function git(cwd, args, opts = {}) {
   const prefix = [
     '-c', 'core.fsmonitor=false',
     '-c', 'core.hooksPath=/dev/null',
+    // A local-path origin (the fixtures and single-host checkouts) is judged by
+    // ls-remote like any remote; without this git >= 2.38.1 refuses the file
+    // transport and every merge verdict would read merge_unknown. Same flag the
+    // sweep's own git() passes.
+    '-c', 'protocol.file.allow=always',
   ];
   const extraConfigs = Array.isArray(opts.configs)
     ? opts.configs.flatMap((pair) => ['-c', pair])
@@ -255,6 +286,322 @@ function isAbsentPath(p) {
   }
 }
 
+// Missing-dir prune: drop only git's registration for a worktree whose
+// directory is genuinely gone. Every leg must read cleanly; any read
+// that fails closed (locked marker, in-use process table, unparseable
+// registration) keeps the registration untouched. The removal itself is
+// `git worktree remove <path>` (residuec1-1224 #3: never --force — a
+// directory that reappeared dirty between the checks is kept, and git
+// refuses it), which git accepts for a missing directory and which drops
+// exactly that registration — never a hand deletion of the admin directory.
+// residuec1-1224 #4b: a missing-dir registration may hold the ONLY reference
+// to a detached, unmerged commit. Its HEAD — read from the registration's own
+// gitdir — must be an ancestor of a remote mainline before the registration
+// is dropped; anything else keeps it (not_merged) or stays unknown
+// (merge_unknown) and keeps.
+// residued7-1224 #1: `tipOverride` lets the prune feed the tip it snapshotted
+// BEFORE the judgment ran, so the merge verdict is issued for exactly the
+// recorded commit — never for a fresh (possibly moved) read.
+function missingDirMergeReasons(repo, adminDir, c, tipOverride) {
+  let tip = tipOverride;
+  if (tipOverride === undefined) {
+    let head;
+    try {
+      head = fs.readFileSync(path.join(adminDir, 'HEAD'), 'utf8').trim();
+    } catch {
+      return ['merge_unknown'];
+    }
+    tip = head;
+    if (head.startsWith('ref: ')) {
+      const r = git(repo, ['rev-parse', '--verify', '--quiet', `${head.slice(5).trim()}^{commit}`]);
+      if (r.status !== 0 || !r.stdout) return ['merge_unknown'];
+      tip = r.stdout;
+    } else if (!/^[0-9a-f]{7,64}$/i.test(tip)) {
+      return ['merge_unknown'];
+    }
+  }
+  if (!tip) return ['merge_unknown'];
+  const merge = checkMerged(repo, [tip], c);
+  if (merge.status === 'merged') return [];
+  if (merge.status === 'not_merged') return ['not_merged'];
+  return ['merge_unknown'];
+}
+
+// residued6-1224 #1: resolve a registration HEAD (a raw sha or `ref: <ref>`)
+// to the commit it names, or null when it cannot be resolved. Mirrors the
+// resolution missingDirMergeReasons performs.
+function adminHeadTip(repo, headText) {
+  const head = String(headText || '').trim();
+  if (!head) return null;
+  if (!head.startsWith('ref: ')) return /^[0-9a-f]{7,64}$/i.test(head) ? head : null;
+  const r = git(repo, ['rev-parse', '--verify', '--quiet', `${head.slice(5).trim()}^{commit}`]);
+  return r.status === 0 && r.stdout ? r.stdout : null;
+}
+
+// Judgment-only counterpart of pruneMissingWorktree: the same legs,
+// minus the git call. deletable reports what prune would do now.
+function judgeMissingDir({ repo: repoArg, path: worktreePath, ctx } = {}) {
+  const c = normalizeCtx(ctx);
+  if (!worktreePath || typeof worktreePath !== 'string'
+      || !repoArg || typeof repoArg !== 'string') {
+    return { deletable: false, reasons: ['git_metadata_missing'], removed: false };
+  }
+  const wt = path.resolve(worktreePath);
+  const repo = path.resolve(repoArg);
+  if (!isAbsentPath(wt)) return { deletable: false, reasons: ['git_metadata_missing'], removed: false };
+  if (!gitRepoAvailable(repo)) return { deletable: false, reasons: ['parent_repo_missing'], removed: false };
+  const commonDir = gitCommonDir(repo);
+  if (!commonDir) return { deletable: false, reasons: ['git_metadata_missing'], removed: false };
+  const admin = findWorktreeAdminDir(commonDir, wt);
+  if (admin.state === 'unknown') return { deletable: false, reasons: ['status_unknown'], removed: false };
+  if (admin.state === 'absent') return { deletable: false, reasons: [], removed: false };
+  const reasons = [];
+  try {
+    fs.statSync(path.join(admin.dir, 'locked'));
+    reasons.push('in_use');
+  } catch (e) {
+    if (codeOf(e) !== 'ENOENT' && codeOf(e) !== 'ENOTDIR') reasons.push('use_unknown');
+  }
+  // residuec1-1224 #4b: the remote-ancestor leg — same rule as the prune.
+  reasons.push(...missingDirMergeReasons(repo, admin.dir, c));
+  const use = checkUse(wt, c);
+  reasons.push(...use.reasons);
+  return {
+    deletable: reasons.length === 0,
+    reasons: dedupeReasons(reasons),
+    removed: false,
+    blockers: use.blockers || [],
+    blocker_total: use.blockerTotal || 0,
+    ...(use.needs_root_query ? { needs_root_query: use.needs_root_query } : {}),
+  };
+}
+
+// residuec1-1224 #2: re-verify the CURRENT directory against the backup with
+// orphan-backup's own comparison before any deletion. The archive is extracted
+// and matched path by path against a fresh walk of the live directory (the
+// same exclusion rule backupDir used). Anything added, modified or removed
+// after the backup — or an archive that is not a valid backup at all — keeps.
+function backupMatchesDir(archive, dir) {
+  let exclusions;
+  try {
+    exclusions = orphanBackup.buildExclusions(dir);
+  } catch (e) {
+    return { ok: false, why: `exclusions:${codeOf(e)}` };
+  }
+  if (exclusions.issues && exclusions.issues.length) return { ok: false, why: exclusions.issues[0].reason };
+  let walk;
+  try {
+    walk = orphanBackup.walkTree(dir, new Set(exclusions.keys()));
+  } catch (e) {
+    return { ok: false, why: `walk:${codeOf(e)}` };
+  }
+  if (walk.issues && walk.issues.length) return { ok: false, why: walk.issues[0].reason };
+  if (walk.dirChanged && walk.dirChanged.length) return { ok: false, why: 'changed_during_walk' };
+  const verdict = orphanBackup.verifyArchive(archive, dir, walk);
+  // residued6-1224 #3: the verified walk doubles as the source listing the
+  // final pre-removal re-list is compared against.
+  return verdict.ok ? { ok: true, listing: walk } : { ok: false, why: verdict.why || 'archive_mismatch' };
+}
+
+// The backup must live OUTSIDE the directory it backs up: an archive inside
+// the target is part of what a removal would delete. Both sides are compared
+// as REAL paths (a symlinked archive whose target sits inside the target
+// counts inside); a side that cannot be resolved may be inside — keep. Only
+// `..` or a `../` prefix proves "outside": a name that merely STARTS with two
+// dots (`..backup` inside the target) is not an escape.
+function backupInsideTarget(archive, dir) {
+  let realArchive;
+  let realDir;
+  try { realArchive = fs.realpathSync(archive); } catch { return true; }
+  try { realDir = fs.realpathSync(dir); } catch { return true; }
+  const rel = path.relative(realDir, realArchive);
+  if (rel === '' || path.isAbsolute(rel)) return rel === '';
+  return !(rel === '..' || rel.startsWith(`..${path.sep}`));
+}
+
+// Judgment-only counterpart of deleteOrphanDir: same legs, no removal.
+function judgeOrphanDir({ path: dirPath, backup, ctx } = {}) {
+  const c = normalizeCtx(ctx);
+  if (!dirPath || typeof dirPath !== 'string') {
+    return { deletable: false, reasons: ['git_metadata_missing'], removed: false };
+  }
+  const dir = path.resolve(dirPath);
+  let st;
+  try { st = fs.lstatSync(dir); } catch { return { deletable: false, reasons: ['git_metadata_missing'], removed: false }; }
+  if (!st.isDirectory() || st.isSymbolicLink()) return { deletable: false, reasons: ['git_metadata_missing'], removed: false };
+  const parsed = parseGitFile(dir);
+  if (parsed.kind === 'tampered') return { deletable: false, reasons: ['tampered'], removed: false };
+  if (parsed.kind !== 'file') return { deletable: false, reasons: ['git_metadata_missing'], removed: false };
+  if (parsed.gitdirExists) return { deletable: false, reasons: ['git_metadata_missing'], removed: false };
+  if (parsed.gitdirError) return { deletable: false, reasons: ['status_unknown'], removed: false, error: `gitdir_unreadable:${parsed.gitdirError}` };
+  const myUid = typeof process.getuid === 'function' ? process.getuid() : null;
+  if (myUid != null && st.uid !== myUid) return { deletable: false, reasons: ['use_unknown'], removed: false };
+  if (!backup || typeof backup !== 'object'
+      || typeof backup.archive !== 'string' || !backup.archive
+      || typeof backup.sha256 !== 'string' || !/^[0-9a-f]{64}$/i.test(backup.sha256)) {
+    return { deletable: false, reasons: ['status_unknown'], removed: false };
+  }
+  const archive = path.resolve(backup.archive);
+  let archiveStat;
+  try { archiveStat = fs.lstatSync(archive); } catch { return { deletable: false, reasons: ['status_unknown'], removed: false }; }
+  if (!archiveStat.isFile() || archiveStat.isSymbolicLink()) return { deletable: false, reasons: ['status_unknown'], removed: false };
+  if (sha256File(archive) !== String(backup.sha256).toLowerCase()) {
+    return { deletable: false, reasons: ['status_unknown'], removed: false };
+  }
+  if (backupInsideTarget(archive, dir)) {
+    return { deletable: false, reasons: ['status_unknown'], removed: false, error: 'backup_inside_target' };
+  }
+  const match = backupMatchesDir(archive, dir);
+  if (!match.ok) {
+    return { deletable: false, reasons: ['status_unknown'], removed: false, error: `backup_mismatch:${match.why}` };
+  }
+  if (parsed.owner) {
+    let list = null;
+    try { list = parseWorktreeList(parsed.owner); } catch { list = null; }
+    if (list) {
+      if (list.some((item) => samePath(item.path, dir))) {
+        return { deletable: false, reasons: ['git_metadata_missing'], removed: false };
+      }
+    } else if (gitRepoAvailable(parsed.owner)) {
+      return { deletable: false, reasons: ['status_unknown'], removed: false };
+    }
+  }
+  const use = checkUse(dir, c);
+  if (use.reasons.length > 0) {
+    return {
+      deletable: false,
+      reasons: dedupeReasons(use.reasons),
+      removed: false,
+      blockers: use.blockers || [],
+      blocker_total: use.blockerTotal || 0,
+      ...(use.needs_root_query ? { needs_root_query: use.needs_root_query } : {}),
+    };
+  }
+  return { deletable: true, reasons: [], removed: false };
+}
+
+function pruneMissingWorktree({ repo: repoArg, path: worktreePath, ctx } = {}) {
+  const c = normalizeCtx(ctx);
+  const result = { removed: false, reasons: [] };
+  const reasons = [];
+  if (!worktreePath || typeof worktreePath !== 'string'
+      || !repoArg || typeof repoArg !== 'string') {
+    reasons.push('git_metadata_missing');
+    return { ...result, reasons, deletable: false };
+  }
+  const wt = path.resolve(worktreePath);
+  const repo = path.resolve(repoArg);
+  // Leg 1: the path must actually be absent. A present path is not a
+  // missing-dir at all — keep the registration.
+  if (!isAbsentPath(wt)) {
+    reasons.push('git_metadata_missing');
+    return { ...result, reasons, deletable: false };
+  }
+  // Leg 2: the repo must be a real repo and the registration must point
+  // back at this exact path. Anything else is not provably ours to drop.
+  if (!gitRepoAvailable(repo)) {
+    reasons.push('parent_repo_missing');
+    return { ...result, reasons, deletable: false };
+  }
+  const commonDir = gitCommonDir(repo);
+  if (!commonDir) {
+    reasons.push('git_metadata_missing');
+    return { ...result, reasons, deletable: false };
+  }
+  const admin = findWorktreeAdminDir(commonDir, wt);
+  if (admin.state === 'unknown') {
+    reasons.push('status_unknown');
+    return { ...result, reasons, deletable: false };
+  }
+  if (admin.state === 'absent') {
+    // No registration exists — nothing to prune, and nothing was deleted.
+    return { ...result, reasons: [], deletable: false };
+  }
+  // residued7-1224 #1: snapshot the registration BEFORE any judgment leg
+  // runs — the admin directory's identity (dev, ino) and the exact HEAD
+  // content plus the commit it resolves to. The merge judgment below is fed
+  // that commit rather than a fresh read, so what is judged is what was
+  // recorded here; the re-read right before the removal compares against it.
+  let regStat;
+  let regHead;
+  try {
+    regStat = fs.lstatSync(admin.dir);
+    regHead = fs.readFileSync(path.join(admin.dir, 'HEAD'), 'utf8');
+  } catch {
+    return { ...result, reasons: ['status_unknown'], deletable: false };
+  }
+  const regTip = adminHeadTip(repo, regHead);
+  // Leg 3: a locked registration is never pruned. An unreadable marker
+  // file (not ENOENT) is unknown, not unlocked.
+  try {
+    fs.statSync(path.join(admin.dir, 'locked'));
+    reasons.push('in_use');
+  } catch (e) {
+    if (codeOf(e) !== 'ENOENT' && codeOf(e) !== 'ENOTDIR') reasons.push('use_unknown');
+  }
+  // Leg 3b (residuec1-1224 #4b): the registration's HEAD must be an ancestor
+  // of a remote mainline — a detached, unmerged commit's only reference may
+  // be this registration. not_merged / merge_unknown both keep. The verdict
+  // is issued for the snapshotted tip, not a fresh read.
+  reasons.push(...missingDirMergeReasons(repo, admin.dir, c, regTip));
+  // Leg 4: no process may have its working directory or an open file
+  // under the (absent) path. checkUse on a missing path reads only the
+  // process table, the lock file and mounts; any use or unknown keeps.
+  const use = checkUse(wt, c);
+  if (use.reasons.length > 0) reasons.push(...use.reasons);
+  if (reasons.length > 0) {
+    return {
+      ...result,
+      reasons: dedupeReasons(reasons),
+      deletable: false,
+      blockers: use.blockers || [],
+      blocker_total: use.blockerTotal || 0,
+      ...(use.needs_root_query ? { needs_root_query: use.needs_root_query } : {}),
+    };
+  }
+  // Re-verify absence immediately before the git call: a path that came
+  // back into existence between the checks is no longer a missing-dir.
+  if (!isAbsentPath(wt)) {
+    return { ...result, reasons: ['git_metadata_missing'], deletable: false };
+  }
+  // residued7-1224 #1: every check is done and the removal is the only step
+  // left. Only NOW re-read the registration and compare it with the
+  // pre-judgment snapshot: a different identity (dev, ino), different HEAD
+  // content, a different resolved commit — or any read failure — keeps the
+  // registration (registration_changed). No check of any cost runs after
+  // this point.
+  let nowReg;
+  try { nowReg = fs.lstatSync(admin.dir); } catch { nowReg = null; }
+  let nowHead = null;
+  if (nowReg) {
+    try { nowHead = fs.readFileSync(path.join(admin.dir, 'HEAD'), 'utf8'); } catch { nowHead = null; }
+  }
+  if (!nowReg
+      || nowReg.dev !== regStat.dev || nowReg.ino !== regStat.ino
+      || nowHead === null
+      || nowHead !== regHead
+      || adminHeadTip(repo, nowHead) !== regTip) {
+    return { ...result, reasons: ['registration_changed'], deletable: false };
+  }
+  const r = git(repo, ['worktree', 'remove', wt]);
+  if (r.status !== 0) {
+    return {
+      ...result,
+      reasons: ['git_metadata_missing'],
+      deletable: false,
+      error: r.stderr || r.stdout || 'worktree_prune_failed',
+    };
+  }
+  const after = findWorktreeAdminDir(commonDir, wt);
+  if (after.state === 'found') {
+    return { ...result, reasons: ['git_metadata_missing'], deletable: false, error: 'registration_remains' };
+  }
+  if (after.state === 'unknown') {
+    return { ...result, reasons: ['status_unknown'], deletable: false, error: 'registration_unknown' };
+  }
+  return { ...result, removed: true, reasons: [], deletable: true };
+}
+
 function operationBranchNames(gitDir) {
   const names = [];
   let unknown = false;
@@ -374,12 +721,39 @@ function parseGitFile(worktree) {
   let realWorktree;
   try { realWorktree = fs.realpathSync(worktree); } catch { realWorktree = path.resolve(worktree); }
   const gitdir = path.resolve(realWorktree, m[1]);
-  let gitdirExists = false;
-  try { gitdirExists = fs.statSync(gitdir).isDirectory(); } catch { gitdirExists = false; }
+  let gitdirStat = null;
+  let gitdirError = null;
+  try {
+    gitdirStat = fs.statSync(gitdir);
+  } catch (e) {
+    // residuec1-1224 #2: only ENOENT/ENOTDIR mean the parent repo is gone
+    // (the orphan case itself). EACCES and friends mean the gitdir exists
+    // but cannot be read — a LIVE worktree whose registration is temporarily
+    // unreadable; the orphan path must keep it, never treat it as an orphan.
+    if (codeOf(e) !== 'ENOENT' && codeOf(e) !== 'ENOTDIR') gitdirError = codeOf(e);
+    // absent: not tampered, parent repo is simply gone
+  }
+  if (gitdirStat && !gitdirStat.isDirectory()) return { kind: 'tampered', gitdir };
+  const gitdirExists = gitdirStat !== null;
+  // A .git file that points at a real gitdir whose own `gitdir` pointer
+  // does not come back at this worktree has been edited or replaced; git
+  // itself would refuse it. Only a readable pointer that resolves away
+  // from this worktree counts: an unreadable or missing pointer stays
+  // unknown, never tampered.
+  if (gitdirStat) {
+    let back;
+    try { back = fs.readFileSync(path.join(gitdir, 'gitdir'), 'utf8').trim(); } catch { back = null; }
+    if (back) {
+      const backResolved = path.resolve(gitdir, back);
+      let backReal = null;
+      try { backReal = fs.realpathSync(backResolved); } catch { backReal = backResolved; }
+      if (backReal !== `${realWorktree}${path.sep}.git`) return { kind: 'tampered', gitdir };
+    }
+  }
   const marker = `${path.sep}.git${path.sep}worktrees${path.sep}`;
   const idx = gitdir.indexOf(marker);
   const owner = idx === -1 ? null : gitdir.slice(0, idx);
-  return { kind: 'file', gitdir, gitdirExists, owner };
+  return { kind: 'file', gitdir, gitdirExists, owner, gitdirError };
 }
 
 function originDefaultBranch(repo, ctx) {
@@ -445,6 +819,24 @@ function getRemoteTrunk(repo, ctx) {
   result.ok = true;
   ctx.remoteCache.set(key, result);
   return result;
+}
+
+// residued11-1224: the ONE origin-read judgment, shared by judgeWorktree and judgeBranch
+// (one copy, one behavior), now in THREE states. 'no': the remote list READS clean (exit 0 —
+// the config was readable) and does not list origin. 'yes': it reads clean and lists origin.
+// 'unknown': the read itself failed, timed out or was otherwise unusable — NOT "has origin"
+// and NOT "no origin". A caller verdict stands in for the remote-mainline legs only in the
+// 'no' state; in the 'unknown' state the caller keeps with merge_unknown. The remote
+// reads still happen — originDefaultBranch and getRemoteTrunk run their queries either
+// way (judgeBranch asks originDefaultBranch before the state is known; deleteWorktree
+// warms getRemoteTrunk unconditionally) — only their results no longer affect the keep:
+// a merge verdict adopted from a read that failed is exactly the misdelete
+// residued10-1224 left open.
+function repoOriginState(repo) {
+  const r = git(repo, ['remote']);
+  if (r.status !== 0) return 'unknown';
+  const names = r.stdout.split('\n').map((line) => line.trim()).filter(Boolean);
+  return names.includes('origin') ? 'yes' : 'no';
 }
 
 function listUnmerged(repo, tips, targets) {
@@ -515,10 +907,19 @@ function declaredArtifactPatterns(worktree) {
   return out;
 }
 
-function buildJunkPatterns(worktree, ctx) {
-  const key = path.resolve(worktree);
-  if (ctx.junkCache.has(key)) return ctx.junkCache.get(key);
-  const patterns = new Set(DEFAULT_BUILD_JUNK);
+// Worktree-DECLARED junk directories only: the junk-exclude lines shipped in
+// the worktree's own gitdir and the .autopilot/build-artifacts.json paths.
+// Used by statusPathExempt's anchored leg and by buildJunkPatterns below.
+//
+// residued2-1224: the junk-exclude file is WRITTEN by scripts/dispatch-hetero.sh
+// (_wt_junk_excludes_file): a fixed list of directory names, then the user's
+// global git excludesFile appended verbatim. Only the names the dispatcher
+// itself writes are junk; every other line in the file is a user ignore entry
+// and never reads as disposable build output.
+const DISPATCH_JUNK_DIRS = Object.freeze(['target/', '.target-local/', '.scratch/', 'node_modules/', '.local/state/']);
+const DISPATCH_JUNK_DIR_SET = new Set(DISPATCH_JUNK_DIRS);
+function customJunkPatterns(worktree) {
+  const patterns = [];
   try {
     const parsed = parseGitFile(worktree);
     if (parsed.kind === 'file' && parsed.gitdirExists) {
@@ -527,49 +928,23 @@ function buildJunkPatterns(worktree, ctx) {
         for (const raw of fs.readFileSync(file, 'utf8').split(/\r?\n/)) {
           const line = raw.trim();
           if (!line || line.startsWith('#') || !line.endsWith('/')) continue;
-          patterns.add(line);
+          if (!DISPATCH_JUNK_DIR_SET.has(line)) continue;
+          patterns.push(line);
         }
       }
     }
-  } catch { /* keep the defaults */ }
-  for (const pattern of declaredArtifactPatterns(worktree)) patterns.add(pattern);
+  } catch { /* keep whatever was collected */ }
+  for (const pattern of declaredArtifactPatterns(worktree)) patterns.push(pattern);
+  return patterns;
+}
+
+function buildJunkPatterns(worktree, ctx) {
+  const key = path.resolve(worktree);
+  if (ctx.junkCache.has(key)) return ctx.junkCache.get(key);
+  const patterns = new Set([...DEFAULT_BUILD_JUNK, ...customJunkPatterns(worktree)]);
   const list = [...patterns];
   ctx.junkCache.set(key, list);
   return list;
-}
-
-function isRealDirectory(worktree, rel) {
-  if (!worktree) return false;
-  try {
-    const st = fs.lstatSync(path.join(worktree, rel));
-    return st.isDirectory() && !st.isSymbolicLink();
-  } catch { return false; }
-}
-
-function matchesBuildJunk(rel, patterns, worktree) {
-  const clean = rel.replace(/^\/+/, '').replace(/\/+$/, '');
-  if (!clean) return false;
-  const segments = clean.split('/');
-  for (const raw of patterns) {
-    const anchored = raw.startsWith('/');
-    const pattern = raw.replace(/^\/+/, '');
-    if (!pattern || !pattern.endsWith('/')) continue;
-    const core = pattern.replace(/\/+$/, '');
-    if (!core) continue;
-    if (anchored) {
-      if ((clean === core || clean.startsWith(`${core}/`)) && isRealDirectory(worktree, core)) return true;
-      continue;
-    }
-    if (!core.includes('/')) {
-      for (let i = 0; i < segments.length; i += 1) {
-        if (segments[i] !== core) continue;
-        if (isRealDirectory(worktree, segments.slice(0, i + 1).join('/'))) return true;
-      }
-    } else if ((clean === core || clean.startsWith(`${core}/`)) && isRealDirectory(worktree, core)) {
-      return true;
-    }
-  }
-  return false;
 }
 
 function hasOperationInProgress(gitDir) {
@@ -613,20 +988,83 @@ function indexFlagsDirty(worktree) {
   return { dirty: false };
 }
 
-function statusPathExempt(worktree, rel, xy, patterns) {
-  const clean = String(rel || '').replace(/\/+$/, '');
+// residuec1-1224 #1: THE single dirty-exemption rule. checkClean and
+// autoCleanStatus both judge every `git status --porcelain` entry through
+// this function (both run --ignored=matching, so an entirely ignored
+// directory is listed ONCE in directory form). Exempt:
+//   · a lifecycle file at the repo root;
+//   · an ENTIRE ignored TOP-LEVEL build-output directory (`!! build/`);
+//   · a repo-declared artifact directory or a worktree's own junk-exclude
+//     directory (anchored, real directory required).
+// Everything else is dirt that keeps the tree — in particular every plain
+// untracked (`??`) entry, an individually ignored file such as
+// `build/secret.env` (only the file matches `*.env`; the directory is not
+// ignored), a deep ignored file such as `pkg/build/secret.env` (top level
+// `pkg` is not a build name), and a same-name FILE (`!! target` regular).
+function statusPathExempt(worktree, xy, rawPath, patterns) {
+  const p = String(rawPath || '');
+  const clean = p.replace(/\/+$/, '');
   if (ROOT_WHITELIST.has(clean) && !clean.includes('/')) {
+    // residued6-1224 #5: a whitelist entry that cannot be stat'ed is not
+    // provably the lifecycle file — never exempt (the entry keeps the tree).
     try {
       const st = fs.lstatSync(path.join(worktree, clean));
-      if (st.isFile() && !st.isSymbolicLink()) return true;
-    } catch { /* fall through */ }
+      return st.isFile() && !st.isSymbolicLink();
+    } catch { return false; }
   }
-  if (xy === '!!' || xy === '??') return matchesBuildJunk(clean, patterns, worktree);
+  if (xy === '!!' && p.endsWith('/')
+      && !p.slice(0, -1).includes('/') && AUTO_CLEAN_IGNORED_DIRS.has(p.slice(0, -1))) {
+    return true;
+  }
+  // residued2-1224: a TRACKED entry (any code but `!!` ignored / `??` untracked —
+  // modified, staged, deleted, renamed) is dirt even when it lives inside a
+  // declared build/junk directory: a declared dir never whitewashes tracked changes.
+  if (xy !== '!!' && xy !== '??') return false;
+  return underDeclaredJunkDir(worktree, clean, patterns);
+}
+
+function isRealDirectory(worktree, rel) {
+  if (!worktree) return false;
+  try {
+    const st = fs.lstatSync(path.join(worktree, rel));
+    return st.isDirectory() && !st.isSymbolicLink();
+  } catch { return false; }
+}
+
+// Anchored match against the worktree-DECLARED junk directories only — the
+// .autopilot/build-artifacts.json paths and the junk-exclude lines. The
+// generic DEFAULT_BUILD_JUNK names are deliberately NOT matched here: they
+// exempt only an entirely ignored top-level directory (above), never deep
+// content.
+function underDeclaredJunkDir(worktree, rel, patterns) {
+  const clean = String(rel || '').replace(/^\/+/, '').replace(/\/+$/, '');
+  if (!clean) return false;
+  const segments = clean.split('/');
+  for (const raw of patterns) {
+    const anchored = raw.startsWith('/');
+    const pattern = raw.replace(/^\/+/, '');
+    if (!pattern || !pattern.endsWith('/')) continue;
+    const core = pattern.replace(/\/+$/, '');
+    if (!core) continue;
+    if (anchored) {
+      if ((clean === core || clean.startsWith(`${core}/`)) && isRealDirectory(worktree, core)) return true;
+      continue;
+    }
+    if (!core.includes('/')) {
+      for (let i = 0; i < segments.length; i += 1) {
+        if (segments[i] !== core) continue;
+        if (isRealDirectory(worktree, segments.slice(0, i + 1).join('/'))) return true;
+      }
+    } else if ((clean === core || clean.startsWith(`${core}/`)) && isRealDirectory(worktree, core)) {
+      return true;
+    }
+  }
   return false;
 }
 
 function checkClean(worktree, ctx) {
   const reasons = [];
+  let collapsedStray = null;
   const top = git(worktree, ['rev-parse', '--show-toplevel']);
   if (top.status !== 0 || !samePath(top.stdout, worktree)) reasons.push('status_unknown');
   const absGitDir = git(worktree, ['rev-parse', '--absolute-git-dir']);
@@ -640,7 +1078,8 @@ function checkClean(worktree, ctx) {
   const flags = indexFlagsDirty(worktree);
   if (flags.unknown) reasons.push('status_unknown');
   if (flags.dirty) reasons.push('dirty');
-  const status = git(worktree, ['status', '--porcelain=v1', '--ignored=traditional', '--untracked-files=all', '-z'], {
+  let statusLegClean = false;
+  const status = git(worktree, ['status', '--porcelain=v1', '--ignored=matching', '--untracked-files=all', '-z'], {
     raw: true,
     configs: ['advice.graftFileDeprecated=false'],
     env: { ...process.env, LC_ALL: 'C' },
@@ -653,7 +1092,11 @@ function checkClean(worktree, ctx) {
     // contents were never inspected. Any other warning stays non-blocking.
     reasons.push('status_unknown');
   } else {
-    const patterns = buildJunkPatterns(worktree, ctx);
+    // Collapsed-tree strays are invisible to this loop (a rewritten skip-worktree
+    // path prints nothing), so only the porcelain legs gate the inspect call below:
+    // a dirty/unknown status leg already keeps the tree on its own.
+    const dirtBefore = reasons.filter((r) => r === 'dirty' || r === 'dirty_ignored').length;
+    const patterns = customJunkPatterns(worktree);
     const entries = status.stdout ? status.stdout.split('\0') : [];
     for (let i = 0; i < entries.length; i += 1) {
       const entry = entries[i];
@@ -671,12 +1114,11 @@ function checkClean(worktree, ctx) {
           continue;
         }
       }
-      const rel = rawPath.replace(/\/+$/, '');
-      const destExempt = statusPathExempt(worktree, rel, xy, patterns);
+      const destExempt = statusPathExempt(worktree, xy, rawPath, patterns);
       if (isRenameOrCopy) {
         const originExempt = originPath === null
           ? false
-          : statusPathExempt(worktree, String(originPath).replace(/\/+$/, ''), xy, patterns);
+          : statusPathExempt(worktree, xy, originPath, patterns);
         if (destExempt && originExempt) continue;
         reasons.push('dirty');
         continue;
@@ -685,8 +1127,54 @@ function checkClean(worktree, ctx) {
       if (xy === '!!') reasons.push('dirty_ignored');
       else reasons.push('dirty');
     }
+    statusLegClean = reasons.filter((r) => r === 'dirty' || r === 'dirty_ignored').length === dirtBefore;
   }
-  return { reasons: [...new Set(reasons)] };
+  // A collapsed worktree (worktree-collapse.js) hides every tracked file behind a
+  // skip-worktree bit: git status cannot see one that was rewritten on disk after the
+  // fold. Once the porcelain legs come back clean, ask the collapse marker's inspect
+  // once; a non-empty stray is real content the status legs are blind to, so the tree
+  // is not clean. inspect failing or answering without a stray list also keeps the
+  // tree (fail closed, status_unknown).
+  if (statusLegClean) {
+    let inspected = null;
+    try { inspected = worktreeCollapse.inspect(worktree); } catch { inspected = null; }
+    if (!inspected || !Array.isArray(inspected.stray)) {
+      reasons.push('status_unknown');
+    } else if (inspected.stray.length > 0) {
+      reasons.push('collapsed_stray');
+      collapsedStray = inspected.stray.slice(0, 5).map((p) => String(p));
+    }
+  }
+  const out = { reasons: [...new Set(reasons)] };
+  if (collapsedStray) out.collapsed_stray = collapsedStray;
+  return out;
+}
+
+// residuec1-1224 #1: the batch form of the SAME rule for whole-tree auto-clean
+// decisions. repo-residue-sweep.js delegates its autoCleanStatus here, so both
+// sides judge every status entry through statusPathExempt — one copy, one
+// behavior. Exempt: the two lifecycle files and an entire ignored top-level
+// build-output directory. Everything else (untracked, deep ignored files,
+// nested ignored dirs, git failures) is dirt or unreadable and keeps the tree.
+function autoCleanStatus(worktree) {
+  if (!worktree || !fs.existsSync(worktree)) {
+    return { clean: false, why: 'status_unreadable', offenders: ['worktree_absent'] };
+  }
+  const st = git(worktree, ['status', '--porcelain=v1', '--untracked-files=all', '--ignored=matching']);
+  if (st.status !== 0) {
+    return { clean: false, why: 'status_unreadable', offenders: [`git status failed: ${(st.stderr || '').trim().slice(0, 200)}`] };
+  }
+  const patterns = customJunkPatterns(worktree);
+  const offenders = [];
+  for (const line of (st.stdout || '').split('\n')) {
+    if (!line) continue;
+    const code = line.slice(0, 2);
+    let p = line.slice(3).trim();
+    if (p.startsWith('"') && p.endsWith('"') && p.length >= 2) p = p.slice(1, -1);
+    if (statusPathExempt(worktree, code, p, patterns)) continue;
+    offenders.push(line); // staged, unstaged, untracked, renamed, submodule-dirty: all dirt
+  }
+  return { clean: offenders.length === 0, why: offenders.length ? 'dirty' : '', offenders };
 }
 
 function readFakeErr(procRoot, pidName, kind) {
@@ -1061,25 +1549,46 @@ function pathUnderOrEqual(p, prefix) {
 // layer is owned by our uid with group and other permission bits all 0 and
 // no extra ACL (a getfacl run is needed only when the permission bits are
 // already 700-ish; a missing getfacl, a failure, or any named entry means
-// "no"). The target itself counts as a layer.
+// "no"). The target itself counts as a layer. residuec1-1224 #4a: for a
+// MISSING path (a missing-dir registration), the judgment starts at the
+// nearest EXISTING layer of the path instead of failing on realpath.
 function hasPrivateOwnedAncestor(dir) {
+  const start = nearestExistingLayer(path.resolve(dir));
+  if (!start) return false;
   let real;
   try {
-    real = fs.realpathSync(path.resolve(dir));
+    real = fs.realpathSync(start);
   } catch {
     return false;
   }
   const myUid = typeof process.getuid === 'function' ? process.getuid() : null;
   if (myUid == null) return false;
-  let cur = real;
   for (;;) {
     let st;
-    try { st = fs.statSync(cur); } catch { return false; }
-    if (st.uid === myUid && (st.mode & 0o077) === 0 && !hasExtraAcl(cur)) return true;
-    if (cur === '/') return false;
-    const parent = path.dirname(cur);
-    if (parent === cur) return false;
-    cur = parent;
+    try { st = fs.statSync(real); } catch { return false; }
+    if (st.uid === myUid && (st.mode & 0o077) === 0 && !hasExtraAcl(real)) return true;
+    if (real === '/') return false;
+    const parent = path.dirname(real);
+    if (parent === real) return false;
+    real = parent;
+  }
+}
+
+// The deepest existing layer of an absolute path (the path itself when it
+// exists). null when nothing up to the root exists or a non-ENoent error
+// is hit — unreadable stays unreadable, never "absent".
+function nearestExistingLayer(abs) {
+  let cur = abs;
+  for (;;) {
+    try {
+      fs.statSync(cur);
+      return cur;
+    } catch (e) {
+      if (codeOf(e) !== 'ENOENT' && codeOf(e) !== 'ENOTDIR') return null;
+      const parent = path.dirname(cur);
+      if (parent === cur) return null;
+      cur = parent;
+    }
   }
 }
 
@@ -1174,28 +1683,36 @@ function runRootQueryBatch(command, dirs) {
   return out;
 }
 
-// The verdict for one target directory. An explicit per-directory result
-// (`ctx.rootQueryResults`, the test seam) wins without spawning anything.
-// Otherwise the configured batch command answers for the directory and the
-// verdict is cached on the context; the cache is created fresh for each
-// judgment so a pre-delete re-check asks again.
+// The verdict for one target directory. The context's batch cache answers
+// first: one ask per directory per judgment round, until preDeleteRecheck
+// clears the cache and the same directory is asked again (residued12-1224).
+// On a cache miss an explicit per-directory result (`ctx.rootQueryResults`,
+// the test seam) wins without spawning anything — a plain verdict object
+// answers every ask unchanged, an array is a queue with one entry per ask
+// (the last entry repeats), so the judgment and the pre-delete re-check can
+// be given different answers. Otherwise the configured batch command
+// answers for the directory and the verdict is cached as above.
 function rootQueryVerdict(ctx, queriedDirs, proc) {
   if (!queriedDirs) return { state: 'unknown' };
-  if (ctx && ctx.rootQueryResults && ctx.rootQueryResults.has(queriedDirs)) {
-    const result = ctx.rootQueryResults.get(queriedDirs);
-    if (result && typeof result === 'object') return result;
-    return { state: 'unknown' };
-  }
-  // Test-only pid seam (injected via reap-scratch-checkouts run() inj):
+  const cache = ctx && ctx.rootQueryBatchCache;
+  const key = queriedDirs;
+  if (cache && cache.has(key)) return cache.get(key);
+  // Test-only pid seam (injected by tests via the ctx/procRoot seam):
   // a pid in the set is cleared for every directory. Production callers
   // never set it.
   if (ctx && ctx.rootQueryPids instanceof Set && proc && ctx.rootQueryPids.has(proc.pid)) {
     return { state: 'clear' };
   }
-  const cache = ctx && ctx.rootQueryBatchCache;
-  const key = queriedDirs;
-  if (cache && cache.has(key)) return cache.get(key);
-  const result = runRootQueryForDirs(ctx, [queriedDirs]).get(queriedDirs) || { state: 'unknown' };
+  if (ctx && ctx.rootQueryResults && ctx.rootQueryResults.has(key)) {
+    let result = ctx.rootQueryResults.get(key);
+    if (Array.isArray(result)) result = result.length > 1 ? result.shift() : result[0];
+    if (result && typeof result === 'object') {
+      if (cache) cache.set(key, result);
+      return result;
+    }
+    return { state: 'unknown' };
+  }
+  const result = runRootQueryForDirs(ctx, [key]).get(key) || { state: 'unknown' };
   if (cache) cache.set(key, result);
   return result;
 }
@@ -1243,8 +1760,21 @@ function targetFilesystemRoot(procRoot, dir) {
   const ownMounts = readMountinfo(procRoot, 'self');
   if (ownMounts === null || (ownMounts && ownMounts.error) || ownMounts.length === 0) return null;
   const target = path.resolve(dir);
+  // residuec1-1224 #4a: a missing target (missing-dir registration) resolves
+  // through its nearest existing layer; the missing tail is appended so a
+  // mount under that ancestor still maps onto the target's filesystem path.
   let realTarget;
-  try { realTarget = fs.realpathSync(target); } catch { return null; }
+  try {
+    realTarget = fs.realpathSync(target);
+  } catch {
+    const base = nearestExistingLayer(target);
+    if (!base) return null;
+    try {
+      realTarget = path.join(fs.realpathSync(base), path.relative(base, target));
+    } catch {
+      return null;
+    }
+  }
   const resolvedTarget = realTarget;
   let best = null;
   for (const m of ownMounts) {
@@ -1368,7 +1898,8 @@ function privateAncestorExcludes(prefixes) {
 // container's cwd looks like a different path) blocks as in_use, and an
 // unreadable or unparsable mountinfo stays unknown instead of clear.
 // The batch cache on the context means one directory is asked at most
-// once per judgment even when several processes need the same verdict.
+// once per judgment round even when several processes need the same
+// verdict; preDeleteRecheck clears the cache so the re-check asks again.
 function rootQueryDecision(ctx, proc, prefixes, category, procRoot, dir) {
   const queried = queriedDirFor(prefixes);
   const verdict = ctx ? rootQueryVerdict(ctx, queried, proc) : { state: 'unknown' };
@@ -1676,6 +2207,161 @@ function checkUse(worktree, ctx) {
   return out;
 }
 
+function sha256File(file) {
+  try {
+    const buf = fs.readFileSync(file);
+    return crypto.createHash('sha256').update(buf).digest('hex');
+  } catch { return null; }
+}
+
+// Orphan directory: a directory whose `.git` is a file pointing at a
+// parent-repo gitdir that no longer exists. Deleting it is only ever
+// allowed against a verified archive: the caller supplies the archive
+// path and the sha256 it must currently have, and both the initial
+// judgment and a re-verification right before removal must agree. Any
+// leg that reads dirty, unknown or in use keeps the directory.
+function deleteOrphanDir({ path: dirPath, backup, ctx } = {}) {
+  const c = normalizeCtx(ctx);
+  const result = { removed: false, reasons: [] };
+  const fail = (reasons, extra = {}) => ({
+    ...result,
+    reasons: dedupeReasons(reasons),
+    deletable: false,
+    ...extra,
+  });
+  if (!dirPath || typeof dirPath !== 'string') return fail(['git_metadata_missing']);
+  const dir = path.resolve(dirPath);
+  let st;
+  try { st = fs.lstatSync(dir); } catch { return fail(['git_metadata_missing']); }
+  if (!st.isDirectory() || st.isSymbolicLink()) return fail(['git_metadata_missing']);
+  const parsed = parseGitFile(dir);
+  if (parsed.kind === 'tampered') return fail(['tampered']);
+  if (parsed.kind !== 'file') return fail(['git_metadata_missing']);
+  // Not an orphan when the gitdir still exists: that is a live worktree
+  // (or a tampered pointer caught above), never this path.
+  if (parsed.gitdirExists) return fail(['git_metadata_missing']);
+  // residuec1-1224 #2: an unreadable gitdir (EACCES...) is a LIVE worktree
+  // whose registration is temporarily unreadable — never the orphan case.
+  if (parsed.gitdirError) return fail(['status_unknown'], { error: `gitdir_unreadable:${parsed.gitdirError}` });
+  // The directory must belong to this account; a foreign-owned orphan
+  // is not ours to remove.
+  const myUid = typeof process.getuid === 'function' ? process.getuid() : null;
+  if (myUid != null && st.uid !== myUid) return fail(['use_unknown']);
+  // Backup legs: shape first, then the live hash check.
+  if (!backup || typeof backup !== 'object'
+      || typeof backup.archive !== 'string' || !backup.archive
+      || typeof backup.sha256 !== 'string' || !/^[0-9a-f]{64}$/i.test(backup.sha256)) {
+    return fail(['status_unknown']);
+  }
+  const archive = path.resolve(backup.archive);
+  let archiveStat;
+  try { archiveStat = fs.lstatSync(archive); } catch { return fail(['status_unknown']); }
+  if (!archiveStat.isFile() || archiveStat.isSymbolicLink()) return fail(['status_unknown']);
+  if (sha256File(archive) !== String(backup.sha256).toLowerCase()) return fail(['status_unknown']);
+  if (backupInsideTarget(archive, dir)) return fail(['status_unknown'], { error: 'backup_inside_target' });
+  const match = backupMatchesDir(archive, dir);
+  if (!match.ok) return fail(['status_unknown'], { error: `backup_mismatch:${match.why}` });
+  // No registration may claim this directory: if the gitdir file's
+  // owner repo still exists, its worktree list must not list the dir.
+  // (An owner that no longer exists is the orphan case itself.)
+  if (parsed.owner) {
+    let list = null;
+    try { list = parseWorktreeList(parsed.owner); } catch { list = null; }
+    if (list) {
+      if (list.some((item) => samePath(item.path, dir))) return fail(['git_metadata_missing']);
+    } else if (gitRepoAvailable(parsed.owner)) {
+      // Owner exists but its registration could not be read: unknown.
+      return fail(['status_unknown']);
+    }
+  }
+  // In-use leg: reuse the established use judgment on the directory.
+  const use = checkUse(dir, c);
+  if (use.reasons.length > 0) {
+    return fail(use.reasons, {
+      blockers: use.blockers || [],
+      blocker_total: use.blockerTotal || 0,
+      ...(use.needs_root_query ? { needs_root_query: use.needs_root_query } : {}),
+    });
+  }
+  // Re-verify the directory's identity right before removal: anything that
+  // changed in between keeps it. (The archive hash and content re-verify
+  // runs right before the rmSync below.) residued6-1224 #4: the identity
+  // re-check also compares the owner uid — a directory that changed hands is
+  // no longer ours to remove.
+  let nowStat;
+  try { nowStat = fs.lstatSync(dir); } catch { return fail(['git_metadata_missing']); }
+  if (!nowStat.isDirectory() || nowStat.isSymbolicLink() || nowStat.ino !== st.ino || nowStat.dev !== st.dev) {
+    return fail(['status_unknown']);
+  }
+  if (myUid != null && nowStat.uid !== myUid) return fail(['use_unknown']);
+  const parsedAgain = parseGitFile(dir);
+  if (parsedAgain.kind !== 'file' || parsedAgain.gitdirExists) {
+    return fail(['git_metadata_missing']);
+  }
+  // residued6-1224 #4: a gitdir that became unreadable (EACCES...) between the
+  // judgment and the removal is a LIVE worktree again — never the orphan case.
+  if (parsedAgain.gitdirError) {
+    return fail(['status_unknown'], { error: `gitdir_unreadable:${parsedAgain.gitdirError}` });
+  }
+  // residuec1-1224 #2: the directory is re-verified against the backup right
+  // before removal — anything that changed since the judgment keeps it.
+  if (sha256File(archive) !== String(backup.sha256).toLowerCase()) return fail(['status_unknown']);
+  const matchAgain = backupMatchesDir(archive, dir);
+  if (!matchAgain.ok) return fail(['status_unknown'], { error: `backup_mismatch:${matchAgain.why}` });
+  // residued6-1224 #3: after the last verified comparison, re-list the source
+  // and re-check the backup file's identity (dev, ino, size) and digest.
+  // Anything that changed since the verification keeps the directory:
+  // source_changed / backup_changed.
+  let exclFresh;
+  try { exclFresh = orphanBackup.buildExclusions(dir); } catch (e) {
+    return fail(['status_unknown'], { error: `source_relist:${codeOf(e)}` });
+  }
+  if (exclFresh.issues && exclFresh.issues.length) {
+    return fail(['status_unknown'], { error: `source_relist:${exclFresh.issues[0].reason}` });
+  }
+  let relist;
+  try { relist = orphanBackup.walkTree(dir, new Set(exclFresh.keys())); } catch (e) {
+    return fail(['status_unknown'], { error: `source_relist:${codeOf(e)}` });
+  }
+  if (relist.issues && relist.issues.length) {
+    return fail(['status_unknown'], { error: `source_relist:${relist.issues[0].reason}` });
+  }
+  if (relist.dirChanged && relist.dirChanged.length) {
+    return fail(['source_changed'], { error: 'source_relist:changed_during_walk' });
+  }
+  const listing = (walk) => JSON.stringify(walk.map((e) => [e.rel, e.kind, e.size, e.sha256, e.linkTarget]));
+  if (listing(relist) !== listing(matchAgain.listing || [])) {
+    return fail(['source_changed'], { error: 'source_changed_since_verify' });
+  }
+  let archiveNow;
+  try { archiveNow = fs.lstatSync(archive); } catch { return fail(['backup_changed'], { error: 'backup_changed:unreadable' }); }
+  if (archiveNow.dev !== archiveStat.dev || archiveNow.ino !== archiveStat.ino || archiveNow.size !== archiveStat.size) {
+    return fail(['backup_changed'], { error: 'backup_changed:identity' });
+  }
+  if (sha256File(archive) !== String(backup.sha256).toLowerCase()) {
+    return fail(['backup_changed'], { error: 'backup_changed:sha256' });
+  }
+  // residued6-1224 #2: the recursive removal below must also still see the
+  // backup OUTSIDE the target — re-ask right before the rmSync.
+  if (backupInsideTarget(archive, dir)) return fail(['status_unknown'], { error: 'backup_inside_target_recheck' });
+  // residued2-1224: name what the backup does NOT contain before the delete —
+  // the top-level build dirs the backup excluded are gone for good with the tree.
+  const excluded = Array.isArray(backup.excluded) ? backup.excluded : [];
+  for (const row of excluded) {
+    if (!row || typeof row.path !== 'string') continue;
+    process.stderr.write(`safe-delete: ${dir}: backup excludes ${row.path} (${row.files} file(s), ${row.bytes} bytes)\n`);
+  }
+  try {
+    fs.rmSync(dir, { recursive: true, force: false });
+  } catch (e) {
+    return fail(['status_unknown'], { error: `orphan_remove_failed:${codeOf(e)}` });
+  }
+  if (fs.existsSync(dir)) {
+    return fail(['status_unknown'], { error: 'orphan_remove_failed:still_present' });
+  }
+  return { ...result, removed: true, reasons: [], deletable: true, ...(excluded.length ? { excluded } : {}) };
+}
+
 function resolveOwnerRepo(worktree, repoArg) {
   const parsed = parseGitFile(worktree);
   let owner = repoArg ? path.resolve(repoArg) : null;
@@ -1701,6 +2387,9 @@ function inspectWorktreeStructure(wt, repoArg) {
   const reasons = [];
   if (parsed.kind === 'missing' || parsed.kind === 'invalid') {
     reasons.push('git_metadata_missing');
+  } else if (parsed.kind === 'tampered') {
+    // A forged .git file is never deletable, whatever else also holds.
+    reasons.push('tampered');
   } else if (parsed.kind === 'file' && !parsed.gitdirExists) {
     reasons.push('parent_repo_missing');
   } else {
@@ -1730,7 +2419,7 @@ function inspectWorktreeStructure(wt, repoArg) {
   return { parsed, owner, repoOk, reasons };
 }
 
-function judgeWorktree({ path: worktreePath, repo: repoArg, ctx } = {}) {
+function judgeWorktree({ path: worktreePath, repo: repoArg, ctx, mergedVerdictHead } = {}) {
   const c = normalizeCtx(ctx);
   if (!c.privateAncestorCache) c.privateAncestorCache = new Map();
   const result = {
@@ -1753,6 +2442,7 @@ function judgeWorktree({ path: worktreePath, repo: repoArg, ctx } = {}) {
   if (!stat || !stat.isDirectory()) {
     const parsedMissing = parseGitFile(wt);
     if (parsedMissing.kind === 'file' && !parsedMissing.gitdirExists) reasons.push('parent_repo_missing');
+    else if (parsedMissing.kind === 'tampered') reasons.push('tampered');
     else reasons.push('git_metadata_missing');
     const missingUse = checkUse(wt, c);
     reasons.push(...missingUse.reasons);
@@ -1788,8 +2478,26 @@ function judgeWorktree({ path: worktreePath, repo: repoArg, ctx } = {}) {
 
   const clean = checkClean(wt, c);
   reasons.push(...clean.reasons);
+  if (clean.collapsed_stray) result.collapsed_stray = clean.collapsed_stray;
 
   if (repoOk) {
+    // residued9-1224 #1, residued10-1224: a caller that already judged the tree's
+    // head merged against its own explicit integration ref (reap's
+    // --integration-ref) passes that head as mergedVerdictHead. The verdict
+    // stands in for the remote-mainline leg ONLY when the repo provably has no
+    // origin (repoOriginState 'no'): a repo WITH an origin must sit on the
+    // remote trunk exactly as before — a tip merged only into a local
+    // integration branch, an origin that cannot be answered (unreachable
+    // ls-remote), or an origin whose config cannot be read all keep the tree.
+    // Any other shape falls back to the remote-mainline rule below.
+    // residued11-1224: the origin read runs ALWAYS — verdict passed or not. When
+    // it cannot be read ('unknown') the tree keeps with merge_unknown and the
+    // remote legs below never run, even when they would have answered merged.
+    const verdictHead = typeof mergedVerdictHead === 'string' && /^[0-9a-f]{7,64}$/i.test(mergedVerdictHead)
+      ? mergedVerdictHead
+      : null;
+    const originState = repoOriginState(owner);
+    const noOrigin = verdictHead !== null && originState === 'no';
     const tips = [];
     if (result.head) tips.push(result.head);
     if (result.branch) {
@@ -1804,7 +2512,9 @@ function judgeWorktree({ path: worktreePath, repo: repoArg, ctx } = {}) {
     }
     if (tips.length === 0) {
       reasons.push('merge_unknown');
-    } else {
+    } else if (originState === 'unknown') {
+      reasons.push('merge_unknown');
+    } else if (!(noOrigin && tips.every((t) => t === verdictHead))) {
       const merge = checkMerged(owner, tips, c);
       if (merge.status === 'not_merged') {
         reasons.push('not_merged');
@@ -1823,7 +2533,7 @@ function judgeWorktree({ path: worktreePath, repo: repoArg, ctx } = {}) {
   return finish(result, reasons);
 }
 
-function judgeBranch({ repo: repoArg, branch: branchArg, ctx } = {}) {
+function judgeBranch({ repo: repoArg, branch: branchArg, ctx, mergedVerdictTip } = {}) {
   const c = normalizeCtx(ctx);
   const result = {
     deletable: false,
@@ -1852,9 +2562,32 @@ function judgeBranch({ repo: repoArg, branch: branchArg, ctx } = {}) {
     return finish(result, reasons);
   }
   if (PROTECTED_BRANCHES.has(branch)) reasons.push('main_worktree');
+  // residued9-1224 #1, residued10-1224: a caller that has already established
+  // the merge verdict for one exact tip (reap judged the branch integrated
+  // against its explicit --integration-ref) passes that tip as mergedVerdictTip.
+  // While the live head still equals it, the verdict stands in for the
+  // remote-mainline legs below — but ONLY when the repo provably has no origin,
+  // the SAME repoOriginState judgment judgeWorktree uses. A repo with
+  // an origin must sit on the remote trunk: an origin that cannot be answered
+  // (unreachable ls-remote) or whose config read fails keeps the branch. Every
+  // other guard (checked_out, symbolic, status, the caller's own CAS on the
+  // same tip) is unchanged, and a moved branch falls back to the
+  // remote-mainline rule.
+  // residued11-1224: the origin read runs ALWAYS — verdict passed or not. An
+  // unreadable origin ('unknown') keeps the branch with merge_unknown and the
+  // remote-mainline leg below never runs, even when it would have answered
+  // merged.
+  const verdictTip = typeof mergedVerdictTip === 'string' && /^[0-9a-f]{7,64}$/i.test(mergedVerdictTip)
+    ? mergedVerdictTip
+    : null;
+  const originState = repoOriginState(repo);
+  const noOrigin = verdictTip !== null && originState === 'no';
   const defaultBranch = originDefaultBranch(repo, c);
-  if (!defaultBranch) reasons.push('merge_unknown');
-  else if (branch === defaultBranch) reasons.push('main_worktree');
+  if (!defaultBranch) {
+    if (!noOrigin) reasons.push('merge_unknown');
+  } else if (branch === defaultBranch) {
+    reasons.push('main_worktree');
+  }
 
   const list = parseWorktreeList(repo);
   if (!list) {
@@ -1875,12 +2608,22 @@ function judgeBranch({ repo: repoArg, branch: branchArg, ctx } = {}) {
     const tipProbe = classifiedRefProbe(repo, `refs/heads/${branch}`);
     if (tipProbe.state === 'ok') {
       result.head = tipProbe.sha;
-      const merge = checkMerged(repo, [result.head], c);
-      if (merge.status === 'not_merged') {
-        reasons.push('not_merged');
-        result.unmerged = merge.unmerged || emptyUnmerged();
-      } else if (merge.status === 'unknown') {
+      // The caller verdict binds to the exact judged tip: while it does — and
+      // only when the repo provably has no origin (residued10-1224) — the
+      // verdict replaces the remote-mainline rule; a head that moved since the
+      // verdict (or no verdict) falls back onto that rule below.
+      // residued11-1224: an unreadable origin read keeps the branch with
+      // merge_unknown without consulting the remote trunk at all.
+      if (originState === 'unknown') {
         reasons.push('merge_unknown');
+      } else if (!noOrigin || verdictTip !== result.head) {
+        const merge = checkMerged(repo, [result.head], c);
+        if (merge.status === 'not_merged') {
+          reasons.push('not_merged');
+          result.unmerged = merge.unmerged || emptyUnmerged();
+        } else if (merge.status === 'unknown') {
+          reasons.push('merge_unknown');
+        }
       }
     } else if (tipProbe.state === 'missing') {
       reasons.push('git_metadata_missing');
@@ -2016,19 +2759,33 @@ function expectedIdentityMismatch(expect, judgment, worktree) {
   return false;
 }
 
-// Pre-delete re-check, run on the same freshCtx as the judgment so the
-// cached root-query verdict is reused, never re-asked. Re-scans the
-// process table, then re-checks cleanliness and use. Any reason, or a
-// lock that is no longer free, keeps the target. A root or own-uid
-// process that appears in the re-scan but was absent from the first
-// snapshot is treated as unknown even when the cached verdict is
-// 'clear': the query never saw that process, so it cannot clear it.
-// Returns { ok: true } when every leg still passes, or { ok: false,
-// result } carrying the judgment with the new reasons.
+// Pre-delete re-check. The root-query verdict cached by the judgment is
+// CLEARED after the re-scan (residued12-1224), so the same directory is
+// asked again instead of reusing the first answer: a root or own-uid
+// process that moved into the target after the first ask gets a fresh
+// verdict, and the second answer — in_use, unknown, non-zero exit, timeout,
+// malformed output — keeps the target exactly like the first. Only clear on
+// BOTH asks deletes. Re-scans the process table, then re-checks
+// cleanliness and use. A root or own-uid process that only the re-scan
+// sees is treated as unknown; since a bare pid cannot prove identity, it
+// is the same process only when pid AND start time match the first
+// snapshot — a reused pid, or a start time unreadable on either side, is
+// a new process. Returns { ok: true } when every leg still passes, or
+// { ok: false, result } carrying the judgment with the new reasons.
 function preDeleteRecheck(wt, freshCtx, judgment) {
   const firstSnapshot = freshCtx.procSnapshot;
-  const firstPids = new Set((firstSnapshot && firstSnapshot.processes || []).map((p) => p.pid));
+  // residued12-1224: first-snapshot identity by pid + start time (null
+  // when the start time was unreadable). A re-scan pid is the same
+  // process only when both sides read the same start time.
+  const firstStartByPid = new Map(
+    (firstSnapshot && firstSnapshot.processes || []).map((p) => [p.pid, p.startTime == null ? null : p.startTime]),
+  );
   refreshProcSnapshot(freshCtx);
+  // residued12-1224: drop the judgment's cached root-query verdicts so
+  // the query command runs again for the same directory. The
+  // per-directory result seam still answers; an array-valued seam entry
+  // hands the second ask its own answer.
+  if (freshCtx.rootQueryBatchCache) freshCtx.rootQueryBatchCache.clear();
   const clean = checkClean(wt, freshCtx);
   if (clean.reasons.length > 0) {
     return {
@@ -2068,33 +2825,23 @@ function preDeleteRecheck(wt, freshCtx, judgment) {
       },
     };
   }
-  // A process that only the re-scan sees, and that is unreadable as
-  // root or own-uid, was not covered by the cached root-query verdict.
-  // processUsesDir already classified it clear only because the cache
-  // answered; that answer predates the process, so keep the target.
-  // A transient process that has already exited by the time it is
-  // re-read is not a blocker: re-read the pid's presence and skip it
-  // when it is gone. A pid still present (or unreadable) keeps the
-  // target as before.
+  // A root or own-uid unreadable process that only the re-scan sees keeps
+  // the target: identity is pid + start time (residued12-1224), so a pid
+  // absent from the first snapshot, a reused pid whose start time differs,
+  // and a start time unreadable on either side are all NEW processes the
+  // first snapshot never saw. A transient process that has already exited
+  // by the time it is re-read is not a blocker: re-read the pid's presence
+  // and skip it when it is gone; any other presence keeps the target.
   const myUid = typeof process.getuid === 'function' ? process.getuid() : null;
   for (const proc of freshCtx.procSnapshot.processes || []) {
-    if (firstPids.has(proc.pid) || !proc.unreadable || !proc.uids) continue;
+    if (!proc.unreadable || !proc.uids) continue;
+    const firstStart = firstStartByPid.get(proc.pid);
+    if (firstStart != null && proc.startTime != null && firstStart === proc.startTime) continue;
     const isRoot = proc.uids.real === 0 || proc.uids.eff === 0;
     const isOwn = myUid != null && (proc.uids.real === myUid || proc.uids.eff === myUid);
     if (!isRoot && !isOwn) continue;
-    // Re-read the pid: a process that has already exited by now (its
-    // directory is gone, or its stat read fails ENOENT/ESRCH) is not a
-    // blocker. A process still present with the same start time, or one
-    // whose presence cannot be told apart, keeps the target; a live pid
-    // whose start time differs is a different process and also keeps it.
     const presence = procPresence(freshCtx.procRoot, String(proc.pid));
     if (presence === 'gone') continue;
-    if (presence && presence.state === 'present'
-        && proc.startTime != null && proc.startTime !== presence.startTime) {
-      // different incarnation, still live — fall through and keep
-    } else if (presence && presence.state === 'present' && proc.startTime == null) {
-      // start time unknown in the scan but the pid is live — keep
-    }
     return {
       ok: false,
       result: {
@@ -2103,6 +2850,24 @@ function preDeleteRecheck(wt, freshCtx, judgment) {
         reasons: dedupeReasons([...judgment.reasons, 'use_unknown']),
         blockers: [{ pid: proc.pid, uid: proc.uids.real, category: isRoot ? 'root' : 'own_uid' }],
         blocker_total: 1,
+      },
+    };
+  }
+  // residued13-1224: the second root query above spends up to
+  // ROOT_QUERY_TIMEOUT_MS inside the command, and the cleanliness check ran
+  // BEFORE it — a file written into the target during the query would be
+  // removed with the tree unseen. After every second-use check has passed,
+  // look at the worktree contents once more, before the HEAD re-read: any
+  // reason keeps the target and is reported as-is. The removal has not
+  // started here, so this keep is never a partial_removal.
+  const cleanAfterQuery = checkClean(wt, freshCtx);
+  if (cleanAfterQuery.reasons.length > 0) {
+    return {
+      ok: false,
+      result: {
+        ...judgment,
+        deletable: false,
+        reasons: dedupeReasons([...judgment.reasons, ...cleanAfterQuery.reasons]),
       },
     };
   }
@@ -2167,7 +2932,34 @@ function preDeleteRecheck(wt, freshCtx, judgment) {
   return { ok: true };
 }
 
-function deleteWorktree({ path: worktreePath, repo: repoArg, ctx, expect } = {}) {
+// Pin a detached or non-tip HEAD before a worktree removal. When the
+// judgment shows a branch whose tip still equals HEAD, the branch
+// itself preserves the commit, so nothing is pinned. In every other
+// case (detached HEAD, or HEAD ahead of its branch tip) a create-only
+// archive ref under refs/archive/<UTC date>/detached/<name> is created
+// first; failure or an existing ref keeps the worktree untouched.
+function pinDetachedHead(owner, wt, judgment) {
+  if (!judgment || !judgment.head) return { pinned: false, error: 'head_unknown' };
+  if (judgment.branch) {
+    const tip = git(owner, ['rev-parse', '--verify', `refs/heads/${judgment.branch}`]);
+    if (tip.status === 0 && tip.stdout === judgment.head) return { pinned: false };
+  }
+  const date = new Date().toISOString().slice(0, 10);
+  const slug = crypto.createHash('sha256').update(path.resolve(wt)).digest('hex').slice(0, 12);
+  const ref = `refs/archive/${date}/detached/${slug}`;
+  const r = git(owner, ['update-ref', '-m', 'safe-delete: pin detached head', ref, judgment.head, '0000000000000000000000000000000000000000']);
+  if (r.status !== 0) return { pinned: false, error: r.stderr || 'archive_pin_failed' };
+  return { pinned: true, ref };
+}
+
+// residuec1-1224 #5: the superseded release exception is GONE. The former
+// expect.supersededPin / supersededLandedIn path (verifySupersededPin) let a
+// worktree whose commits were NOT on the remote mainline be deleted when a
+// pin ref and a merged successor existed. The rule is now unconditional: a
+// worktree whose commit is not an ancestor of the remote mainline is judged
+// not_merged and kept — listed only, never deleted.
+
+function deleteWorktree({ path: worktreePath, repo: repoArg, ctx, expect, mergedVerdict } = {}) {
   const c = normalizeCtx(ctx);
   const freshCtx = createContext({
     procRoot: c.procRoot,
@@ -2187,6 +2979,8 @@ function deleteWorktree({ path: worktreePath, repo: repoArg, ctx, expect } = {})
     return { ...judgeWorktree({ path: worktreePath, repo: repoArg, ctx: freshCtx }), removed: false };
   }
   const structure = inspectWorktreeStructure(wt, repoArg);
+  const headAtEntry = git(wt, ['rev-parse', '--verify', '--quiet', 'HEAD']);
+  const headAtEntrySha = headAtEntry.status === 0 ? headAtEntry.stdout : null;
   if (structure.reasons.length > 0 || !structure.owner) {
     return { ...judgeWorktree({ path: worktreePath, repo: repoArg, ctx: freshCtx }), removed: false };
   }
@@ -2227,13 +3021,45 @@ function deleteWorktree({ path: worktreePath, repo: repoArg, ctx, expect } = {})
   try {
     freshCtx.ownLock = { path: lockPath, ino: held.ino, dev: held.dev };
     const owner = structure.owner;
+    // HEAD re-read under the lifetime lock: a HEAD moved between the
+    // caller's scan and the lock must keep the tree, even when the new
+    // HEAD is also merged and clean.
+    const headUnderLock = git(wt, ['rev-parse', '--verify', '--quiet', 'HEAD']);
+    if (headAtEntrySha && headUnderLock.status === 0 && headUnderLock.stdout !== headAtEntrySha) {
+      const j = judgeWorktree({ path: worktreePath, repo: repoArg, ctx: freshCtx });
+      return { ...j, deletable: false, reasons: ['head_changed'], removed: false };
+    }
     // The first judgment uses a snapshot taken before the lock; a process
     // could enter the target between that snapshot and the removal. Rule 6
     // re-scans immediately before deciding, then the judgment is taken on
     // the fresh table (the re-scan replaces the cached snapshot).
     refreshProcSnapshot(freshCtx);
-    const judgment = judgeWorktree({ path: worktreePath, repo: repoArg, ctx: freshCtx });
+    // residued9-1224 #1: mergedVerdict === true carries the caller's integration-ref
+    // verdict for exactly the head it scanned (expect.head). The head re-reads under
+    // the lifetime lock above — a moved head fails head_changed before this point, and
+    // the judgment re-binds the verdict to the live HEAD below. residued10-1224: the
+    // verdict applies only when the repo provably has no origin
+    // (repoOriginState 'no'); with an origin the remote-mainline leg decides.
+    const verdictHead = mergedVerdict === true
+      && expect && typeof expect === 'object'
+      && typeof expect.head === 'string' && /^[0-9a-f]{7,64}$/i.test(expect.head)
+      && !/^0{40,64}$/.test(expect.head)
+      ? expect.head
+      : null;
+    const judgment = judgeWorktree({ path: worktreePath, repo: repoArg, ctx: freshCtx, mergedVerdictHead: verdictHead });
+    // The merge leg is the rule's OWN final verdict, never the caller's: not_merged and
+    // merge_unknown keep the tree even when the caller (repo-residue-sweep's release
+    // condition) already judged the tip against a pinned remote mainline. The caller's
+    // verdict is the first gate, not a bypass — a tip that moved or a trunk that moved
+    // since the scan is caught here, under the lifetime lock, right before the removal.
     if (!judgment.deletable) return { ...judgment, removed: false };
+    if (headAtEntrySha && judgment.head && judgment.head !== headAtEntrySha) {
+      return { ...judgment, deletable: false, reasons: ['head_changed'], removed: false };
+    }
+    if (expect && typeof expect.head === 'string' && expect.head && judgment.head && judgment.head !== expect.head
+        && expect.branch == null && expect.markerSha256 == null && /^0{40,64}$/.test(expect.head) === false) {
+      return { ...judgment, deletable: false, reasons: ['head_changed'], removed: false };
+    }
     if (expectedIdentityMismatch(expect, judgment, wt)) {
       return {
         ...judgment,
@@ -2247,10 +3073,12 @@ function deleteWorktree({ path: worktreePath, repo: repoArg, ctx, expect } = {})
     // ROOT_QUERY_TIMEOUT_MS in the root query, during which an ignored
     // file could appear or a process could enter the target. Re-scan
     // the process table, re-check cleanliness, and re-judge use, all
-    // on the SAME freshCtx so the cached root-query verdict is reused
-    // instead of re-asked. A root or own-uid process that was NOT in
-    // the first snapshot cannot be cleared by that cached verdict, so
-    // it stays unknown and keeps the target.
+    // on the SAME freshCtx with the cached root-query verdict cleared,
+    // so the same directory is asked again before anything is removed
+    // (residued12-1224). A root or own-uid process that was NOT in the
+    // first snapshot — or that re-appears on a reused pid — cannot be
+    // proven the process the first snapshot saw, so it stays unknown
+    // and keeps the target.
     const preDelete = preDeleteRecheck(wt, freshCtx, judgment);
     if (!preDelete.ok) return { ...preDelete.result, removed: false };
     const gitDirRun = git(wt, ['rev-parse', '--absolute-git-dir']);
@@ -2297,6 +3125,18 @@ function deleteWorktree({ path: worktreePath, repo: repoArg, ctx, expect } = {})
           removed: false,
         };
       }
+      // Pin a detached or non-tip HEAD under a create-only archive ref
+      // before anything is removed; a pin failure keeps the worktree.
+      const pin = pinDetachedHead(owner, wt, judgment);
+      if (pin.error) {
+        return {
+          ...judgment,
+          deletable: false,
+          reasons: dedupeReasons([...judgment.reasons, 'status_unknown']),
+          removed: false,
+          error: `archive_pin_failed:${pin.error}`,
+        };
+      }
       outcome = removeWorktreeUnderLock(owner, wt, exclude.file, freshCtx);
     } finally {
       try { fs.unlinkSync(exclude.file); } catch { /* removed with admin dir or already gone */ }
@@ -2339,7 +3179,7 @@ function deleteWorktree({ path: worktreePath, repo: repoArg, ctx, expect } = {})
   }
 }
 
-function deleteBranch({ repo: repoArg, branch: branchArg, ctx } = {}) {
+function deleteBranch({ repo: repoArg, branch: branchArg, expect, ctx, mergedVerdict } = {}) {
   const c = normalizeCtx(ctx);
   const freshCtx = createContext({
     procRoot: c.procRoot,
@@ -2348,8 +3188,35 @@ function deleteBranch({ repo: repoArg, branch: branchArg, ctx } = {}) {
     rootQueryPids: c.rootQueryPids || null,
     configFile: c.configFile || null,
   });
-  const judgment = judgeBranch({ repo: repoArg, branch: branchArg, ctx: freshCtx });
+  // residued9-1224 #1: mergedVerdict === true carries the caller's own merge
+  // verdict for the scanned tip (reap: the branch was judged integrated against
+  // an explicit --integration-ref). The verdict binds to expect.tip — without a
+  // usable expect tip there is nothing to bind to, and the shared rule's
+  // remote-mainline legs apply unchanged. residued10-1224: the verdict applies
+  // only when the repo provably has no origin; with an origin the branch must
+  // sit on the remote trunk.
+  const expectTip = expect && typeof expect === 'object' && !Array.isArray(expect)
+    ? expect.tip
+    : undefined;
+  const judgment = judgeBranch({
+    repo: repoArg,
+    branch: branchArg,
+    ctx: freshCtx,
+    mergedVerdictTip: mergedVerdict === true ? expectTip : undefined,
+  });
   if (!judgment.deletable) return { ...judgment, removed: false };
+  // residued6-1224 #6: bind the deletion to the tip the caller scanned. A
+  // judgment tip that differs from it keeps the branch (tip_changed), and the
+  // final update-ref comparison carries the same original tip.
+  if (expectTip !== undefined && expectTip !== judgment.head) {
+    return {
+      ...judgment,
+      deletable: false,
+      reasons: dedupeReasons([...judgment.reasons, 'tip_changed']),
+      removed: false,
+    };
+  }
+  const casTip = expectTip !== undefined ? expectTip : judgment.head;
   const repo = path.resolve(repoArg);
   const branch = normalizeBranch(branchArg);
   const list = parseWorktreeList(repo);
@@ -2395,11 +3262,71 @@ function deleteBranch({ repo: repoArg, branch: branchArg, ctx } = {}) {
       removed: false,
     };
   }
-  const r = git(repo, ['update-ref', '--no-deref', '-d', `refs/heads/${branch}`, judgment.head]);
+  const r = git(repo, ['update-ref', '--no-deref', '-d', `refs/heads/${branch}`, casTip]);
   if (r.status !== 0) {
     return { ...judgment, removed: false, error: r.stderr || 'branch_delete_failed' };
   }
   return { ...judgment, removed: true };
+}
+
+// Validate a --list file before any item is judged or deleted. A
+// malformed manifest (not an array, unknown kind, missing required
+// field, bad expect) rejects the whole batch with exit 2 and zero
+// deletions. Shape checks here are static only; each item is still
+// re-judged against the live tree when it is processed.
+function parseListManifest(raw) {
+  let items;
+  const trimmed = String(raw).trim();
+  if (!trimmed) return { error: 'list_parse_failed' };
+  if (trimmed.startsWith('[')) {
+    try { items = JSON.parse(trimmed); } catch { return { error: 'list_parse_failed' }; }
+    if (!Array.isArray(items)) return { error: 'list_not_array' };
+  } else {
+    // JSONL: one JSON object per line (repo-residue-sweep.js preserve --root writes this form);
+    // blank lines are ignored.
+    items = [];
+    for (const line of trimmed.split('\n')) {
+      const t = line.trim();
+      if (!t) continue;
+      try { items.push(JSON.parse(t)); } catch { return { error: 'list_parse_failed' }; }
+    }
+  }
+  const KINDS = new Set(['worktree', 'branch', 'missing-dir', 'orphan-dir']);
+  for (const item of items) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return { error: 'list_bad_item' };
+    if (!KINDS.has(item.kind)) return { error: `list_unknown_kind:${String(item.kind)}` };
+    if ((item.kind === 'worktree' || item.kind === 'missing-dir' || item.kind === 'orphan-dir')
+        && (typeof item.path !== 'string' || !item.path)) return { error: 'list_missing_path' };
+    if (item.kind === 'branch' && (typeof item.branch !== 'string' || !item.branch)) {
+      return { error: 'list_missing_branch' };
+    }
+    if (item.kind === 'orphan-dir') {
+      const b = item.backup;
+      if (!b || typeof b !== 'object' || typeof b.archive !== 'string' || !b.archive
+          || typeof b.sha256 !== 'string' || !/^[0-9a-f]{64}$/i.test(b.sha256)) {
+        return { error: 'list_missing_backup' };
+      }
+    }
+    if (item.expect !== undefined) {
+      if (!item.expect || typeof item.expect !== 'object' || Array.isArray(item.expect)) {
+        return { error: 'list_bad_expect' };
+      }
+      for (const key of ['head', 'branch', 'markerSha256']) {
+        if (item.expect[key] !== undefined && typeof item.expect[key] !== 'string') {
+          return { error: 'list_bad_expect' };
+        }
+      }
+      // residuec1-1224 #5: the superseded release exception is gone — a list
+      // file may no longer carry its expectation fields.
+      if ('supersededPin' in item.expect || 'supersededLandedIn' in item.expect) {
+        return { error: 'list_bad_expect' };
+      }
+    }
+    if (item.repo !== undefined && (typeof item.repo !== 'string' || !item.repo)) {
+      return { error: 'list_bad_repo' };
+    }
+  }
+  return { items };
 }
 
 function blockedOnlyByUnreadable(items) {
@@ -2411,7 +3338,7 @@ function blockedOnlyByUnreadable(items) {
 function usage() {
   process.stderr.write(
     'usage: safe-delete.js judge|delete --repo <dir> [--worktree <path>]... [--branch <name>]... '
-    + '[--test-proc-root <dir>] --json\n',
+    + '[--list <file>] [--yes] [--test-proc-root <dir>] --json\n',
   );
 }
 
@@ -2426,6 +3353,8 @@ function main(argv) {
   let expectHead = null;
   let expectBranch = null;
   let expectMarkerSha256 = null;
+  let listFile = null;
+  let yes = false;
   const worktrees = [];
   const branches = [];
   let json = false;
@@ -2440,6 +3369,11 @@ function main(argv) {
     } else if (a === '--branch') {
       if (i + 1 >= argv.length) { usage(); return 2; }
       branches.push(argv[++i]);
+    } else if (a === '--list') {
+      if (i + 1 >= argv.length) { usage(); return 2; }
+      listFile = argv[++i];
+    } else if (a === '--yes') {
+      yes = true;
     } else if (a === '--test-proc-root') {
       if (i + 1 >= argv.length) { usage(); return 2; }
       testProcRoot = argv[++i];
@@ -2465,8 +3399,67 @@ function main(argv) {
     usage();
     return 2;
   }
+  if (command !== 'delete' && yes) { usage(); return 2; }
   void json;
   const ctx = createContext(testProcRoot ? { procRoot: testProcRoot } : {});
+  if (listFile) {
+    let raw;
+    try { raw = fs.readFileSync(listFile, 'utf8'); } catch {
+      process.stderr.write('safe-delete: --list file unreadable\n');
+      return 2;
+    }
+    const parsed = parseListManifest(raw);
+    if (parsed.error) {
+      // Whole batch rejected before any item is judged or deleted.
+      process.stderr.write(`safe-delete: --list rejected: ${parsed.error}\n`);
+      return 2;
+    }
+    const items = [];
+    for (const item of parsed.items) {
+      const itemRepo = item.repo || repo;
+      const expect = item.expect || null;
+      let outcome;
+      if (item.kind === 'worktree') {
+        outcome = yes
+          ? deleteWorktree({ path: item.path, repo: itemRepo, ctx, expect })
+          : judgeWorktree({ path: item.path, repo: itemRepo, ctx });
+      } else if (item.kind === 'branch') {
+        outcome = yes
+          ? deleteBranch({ repo: itemRepo, branch: item.branch, ctx })
+          : judgeBranch({ repo: itemRepo, branch: item.branch, ctx });
+      } else if (item.kind === 'missing-dir') {
+        outcome = yes
+          ? pruneMissingWorktree({ repo: itemRepo, path: item.path, ctx })
+          : judgeMissingDir({ repo: itemRepo, path: item.path, ctx });
+      } else if (item.kind === 'orphan-dir') {
+        outcome = yes
+          ? deleteOrphanDir({ path: item.path, backup: item.backup, ctx })
+          : judgeOrphanDir({ path: item.path, backup: item.backup, ctx });
+      } else {
+        // Unreachable: parseListManifest already rejected unknown kinds.
+        outcome = { deletable: false, reasons: ['git_metadata_missing'], removed: false };
+      }
+      const row = {
+        kind: item.kind,
+        ...(item.kind === 'branch' ? { branch: normalizeBranch(item.branch) } : { path: path.resolve(item.path) }),
+        deletable: Boolean(outcome.deletable),
+        reasons: outcome.reasons || [],
+        removed: Boolean(outcome.removed),
+      };
+      if (outcome.error) row.error = outcome.error;
+      if (outcome.head) row.head = outcome.head;
+      if (Array.isArray(outcome.excluded)) row.excluded = outcome.excluded;
+      if (item.kind === 'worktree' && outcome.branch !== undefined) row.branch = outcome.branch;
+      if (outcome.blockers) row.blockers = outcome.blockers;
+      if (outcome.blocker_total !== undefined) row.blocker_total = outcome.blocker_total;
+      if (outcome.needs_root_query) row.needs_root_query = outcome.needs_root_query;
+      if (!yes) row.judged_only = true;
+      process.stdout.write(`${JSON.stringify(row)}\n`);
+      items.push(row);
+    }
+    void items;
+    return 0;
+  }
   const expect = command === 'delete'
     && (expectHead !== null || expectBranch !== null || expectMarkerSha256 !== null)
     ? { head: expectHead, branch: expectBranch, markerSha256: expectMarkerSha256 }
@@ -2493,15 +3486,63 @@ function main(argv) {
   return 0;
 }
 
+// The sweep's own scratch cleanup: delete a directory ONLY when it is a
+// direct child of the system temp root, owned by the current account,
+// and not a symlink (the mkdtemp shape). Anything else stays untouched.
+function removeOwnScratch(dir) {
+  if (!dir || typeof dir !== 'string') return false;
+  let st;
+  try { st = fs.lstatSync(dir); } catch { return false; }
+  if (!st.isDirectory() || st.isSymbolicLink()) return false;
+  if (path.dirname(path.resolve(dir)) !== path.resolve(os.tmpdir())) return false;
+  const myUid = typeof process.getuid === 'function' ? process.getuid() : null;
+  if (myUid != null && st.uid !== myUid) return false;
+  try { fs.rmSync(dir, { recursive: true, force: true }); } catch { return false; }
+  try { fs.lstatSync(dir); return false; } catch { return true; }
+}
+
+// ── suggested-command shapes (residued3-1224) ─────────────────────────────
+// The needs_human entries print the exact plumbing this rule executes, so a
+// person can paste the line into a shell as-is: an archive-pin create-only
+// update-ref before a worktree remove, and compare-and-swap update-ref -d
+// deletes that carry the old value they judged. The sweep delegates the SHAPES
+// here so its own source stays free of native deletion tokens (the static
+// residueb2b check) while the wording stays owned by the one shared rule.
+function shq(v) { return `'${String(v).replace(/'/g, `'\\''`)}'`; }
+function suggestWorktreeRemove(repo, wtPath) {
+  return `git -C ${shq(repo)} worktree remove ${shq(wtPath)}`;
+}
+function suggestWorktreeRemovePinned(repo, wtPath, archiveRef, head) {
+  // create-only (empty old-value): a pre-existing ref makes update-ref fail, so `&&` keeps the worktree.
+  return `git -C ${shq(repo)} update-ref ${shq(archiveRef)} ${shq(head)} '' && ${suggestWorktreeRemove(repo, wtPath)}`;
+}
+function suggestBranchDelete(repo, branch, tip) {
+  return `git -C ${shq(repo)} update-ref -d ${shq(`refs/heads/${branch}`)} ${tip}`;
+}
+function suggestBranchArchiveDelete(repo, branch, tip, archiveRef) {
+  return `git -C ${shq(repo)} update-ref ${shq(archiveRef)} ${tip} '' && ${suggestBranchDelete(repo, branch, tip)}`;
+}
+function suggestBranchForceDelete(repo, branch) {
+  return `git -C ${shq(repo)} branch -D ${shq(branch)}`;
+}
+function suggestArchiveRefDelete(repo, ref, oldValue) {
+  return `git -C ${shq(repo)} update-ref -d ${shq(ref)} ${oldValue}`;
+}
+
 module.exports = {
   SCHEMA,
   REASON_CODES,
+  DISPATCH_JUNK_DIRS,
   createContext,
   checkClean,
   judgeWorktree,
   judgeBranch,
   deleteWorktree,
   deleteBranch,
+  pruneMissingWorktree,
+  judgeMissingDir,
+  deleteOrphanDir,
+  judgeOrphanDir,
   scanProcesses,
   ensureProcSnapshot,
   refreshProcSnapshot,
@@ -2509,8 +3550,17 @@ module.exports = {
   classifyProcess,
   hasPrivateOwnedAncestor,
   buildJunkPatterns,
-  matchesBuildJunk,
+  autoCleanStatus,
+  statusPathExempt,
+  backupInsideTarget,
   listUnmerged,
+  removeOwnScratch,
+  suggestWorktreeRemove,
+  suggestWorktreeRemovePinned,
+  suggestBranchDelete,
+  suggestBranchArchiveDelete,
+  suggestBranchForceDelete,
+  suggestArchiveRefDelete,
   main,
 };
 

@@ -1,6 +1,11 @@
 # fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 . "$(dirname "$0")/lib.sh"
+# Removal records prefer ${XDG_RUNTIME_DIR:-$HOME/.autopilot}/autopilot/worktree-removals.jsonl; an
+# ambient host value would send the receipt rail's records into the live runtime log. Point it at
+# the test's own temp dir (same pattern as advisory-relay.test.sh).
+export XDG_RUNTIME_DIR="$TEST_TMP/xdg-runtime"
+mkdir -p "$XDG_RUNTIME_DIR"
 
 WORKTREE_REAPER="$REPO_ROOT/scripts/reap-dispatch-worktrees.sh"
 BRANCH_REAPER="$REPO_ROOT/scripts/reap-dispatch-branches.sh"

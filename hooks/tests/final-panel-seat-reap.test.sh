@@ -15,11 +15,22 @@
 #   FAIL reap: report.after carries final_panel_seats
 # RED at f1b8985e: unsafe-name / unverifiable rows have decision_reason '' (kept entries why: "").
 . "$(dirname "$0")/lib.sh"
+# Removal records prefer ${XDG_RUNTIME_DIR:-$HOME/.autopilot}/autopilot/worktree-removals.jsonl; an
+# ambient host value would send the sweep's records into the live runtime log. Clear it so the
+# documented $HOME/.autopilot fallback applies (same pattern as repo-residue-auto.test.sh).
+export XDG_RUNTIME_DIR=""
 
 SCRIPT="$REPO_ROOT/scripts/repo-residue-sweep.js"
 SBX="$TEST_TMP/repo"; mkdir -p "$SBX"
 G() { git -C "$SBX" -c user.email=t@t -c user.name=t "$@"; }
 G init -q -b develop; echo a > "$SBX/a.txt"; G add a.txt; G commit -q -m base
+# The shared deletion rule judges merged against the remote trunk; a bare
+# origin gives it one (without it every verdict is merge_unknown -> keep).
+export GIT_CONFIG_GLOBAL="$REPO_ROOT/scripts/lib/test-gitconfig"
+export GIT_ALLOW_PROTOCOL=file
+git init -q --bare "$TEST_TMP/origin.git" -b develop
+G remote add origin "$TEST_TMP/origin.git"
+G push -q origin HEAD:refs/heads/develop
 COMMON="$(cd "$SBX" && cd "$(git rev-parse --git-common-dir)" && pwd -P)"
 ROOTD="$COMMON/autopilot/final-panel-seats"
 LEDGER="$COMMON/autopilot/implementation-campaign.jsonl"
@@ -156,6 +167,10 @@ assert_contains "$OUT" 'younger than the 14-day unknown-subtree floor' "scan: a 
 assert_contains "$OUT" '"unknown_min_age_days":14' "scan: the floor is stated"
 G worktree add -q "$TEST_TMP/wt-live" -b live-one 2>/dev/null
 exec 8>"$TEST_TMP/wt-live/.autopilot-worktree.lock"; flock -n 8
+# The shared fake proc table: with the real /proc, this sandbox's unreadable
+# host processes turn every in-use check into use_unknown keeps (rc=1).
+make_fake_proc
+export AUTOPILOT_RESIDUE_PROC_ROOT="$FAKE_PROC"
 OUT="$(node "$SCRIPT" reap --repo "$SBX" --yes)"; RC=$?
 assert_eq "$RC" "0" "reap exit 0"
 [ -d "$ROOTD/campaign-v1-term" ] && fail "reap: terminal campaign subtree removed" || __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1))
@@ -176,6 +191,7 @@ OUT="$(node "$SCRIPT" reap --repo "$SBX" --yes --older-than-days 3650)"; RC=$?
 [ -d "$ROOTD/campaign-v1-old" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "reap: --older-than-days 3650 keeps a 30-day-old unknown subtree"
 OUT="$(node "$SCRIPT" reap --repo "$SBX" --yes)"; RC=$?
 assert_eq "$RC" "0" "reap exit 0 (no lock)"
+
 [ -d "$ROOTD/campaign-v1-old" ] && fail "reap: old unknown subtree with no lock removed" || __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1))
 [ -d "$ROOTD/campaign-v1-orphan" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "reap: young unknown subtree kept by the default age floor"
 OUT="$(node "$SCRIPT" reap --repo "$SBX" --yes --older-than-days 0)"

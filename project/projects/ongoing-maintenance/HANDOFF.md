@@ -44,7 +44,7 @@ autopilot 開發 session 換帳號續做（PM 01M6QT6WVY：Z3 不推，排查回
 4. rosterp1 第二段：等最終 50 支（清單與結果在 `$MOVE/scratch/rp1-final*`）逐一和 develop 比紅；重跑 resolve-review-loop-b。PM 承諾：2026-11-07 06:00Z 前收斂、審過、合併，附 sha＋memory-repo／eval-repo 遷移證據（fleet 工單 01M6Q91F24W0EK7YR5Y7DP8JGW，操作員親自追）。
 5. 面板 O4 band 外殼五級＋reader＋側邊窗格 B：11-07 12:00 台北收斂（四席審）。完成通知 usage-repo 新位址（team 帳號那一個）。
 6. PM 用量三件：(a) 漏 model 的子代理——plugin agents/*.md 補 `model: sonnet`，查證 PreToolUse 能否回 updatedInput（能就補值，不能維持 deny），11-07 08:00Z；(b) 工單結案清 context 的做法提案，11-07 04:00Z；(c) 同批派工的喚醒合併設計，11-07 08:00Z；機械性子代理試 Haiku 一週（11-07 起），每天回報次數與失敗率。
-7. 下一批合併：reapscratch、G14、rosterp1/2/3。每次推完跑 `scripts/scratch-closeout.sh --keep <在跑的 lane>`。
+7. 下一批合併：reapscratch、G14、rosterp1/2/3。每次推完跑 `node scripts/repo-residue-sweep.js scan --root <scratch 根目錄>`（唯讀列出殘留；要保留下來的髒汙先 `preserve --root`，刪除走 `scripts/lib/safe-delete.js`；scratch-closeout.sh 已退役）。
 8. 文件 lane（task #67）：rmtrash＋autoyesimpl backlog 列（findings 在舊 ledger review-rmtrash g1–g4，已附在 `$MOVE/scratch/`）、f4claim 文件、E2 反斜線換行與 `rm>` 黏著重導向。
 9. 磁碟 G10 的 ASK 16G（PM 規則）：先把 unreachable commit bundle 到 scratch 外的封存目錄並 `git bundle verify` 才刪；髒的與非 git 目錄列給 PM；乾淨 clone 只有 HEAD 在 origin 才刪；e40cc506 同規則並先 `lsof +D`。清單在 `$MOVE/scratch/g10-*.tsv`。
 

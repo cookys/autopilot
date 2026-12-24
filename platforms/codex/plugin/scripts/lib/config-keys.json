@@ -2669,7 +2669,7 @@
       "relates": [
         "AUTOPILOT_RESIDUE_TMP_PRUNE"
       ],
-      "summary": "Opt-in daily host-wide prune of autopilot temp roots, riding on the automatic reap, and the dispatch-author author-log cap (default false; set true to enable).",
+      "summary": "Opt-in dispatch-author author-log cap (newest 200 kept; default false; set true to enable). The automatic reap no longer prunes temp roots, so this key has no effect there.",
       "type": "boolean"
     },
     {
@@ -8604,8 +8604,7 @@
       "group": "residue",
       "default": null,
       "readers": [
-        "scripts/lib/residue-config.js",
-        "scripts/repo-residue-sweep.js"
+        "scripts/lib/residue-config.js"
       ],
       "doc": "docs/guide/settings-reference.md",
       "relates": [
@@ -9039,19 +9038,6 @@
       "doc": "docs/guide/settings-reference.md",
       "relates": [],
       "summary": "Set to \"0\" to turn off the reminder when a fleet task enters a waiting state (task_progress waiting, task_result in_progress) without waiting_on."
-    },
-    {
-      "name": "AUTOPILOT_TMP_LOG_RETENTION_DAYS",
-      "kind": "env",
-      "audience": "user",
-      "group": "residue",
-      "default": 3,
-      "readers": [
-        "scripts/lib/tmp-residue.js"
-      ],
-      "doc": "docs/guide/settings-reference.md",
-      "relates": [],
-      "summary": "Days dispatch scripts keep their temp logs; 0 disables the prune. The prune still requires residue.tmp_prune=true or AUTOPILOT_RESIDUE_TMP_PRUNE=1."
     },
     {
       "name": "AUTOPILOT_TOPOLOGY_FILE",
@@ -10764,19 +10750,6 @@
       "doc": null,
       "relates": [],
       "summary": "Test seam: path of a JSON file {\"free_pct\": N or [N, ...]} that replaces statfs in scripts/lib/disk-guard.js."
-    },
-    {
-      "name": "AUTOPILOT_ARCHIVE_ORPHAN_FREE_BYTES",
-      "kind": "env",
-      "audience": "internal",
-      "class": "test_seam",
-      "default": null,
-      "readers": [
-        "scripts/archive-orphan-worktrees.js"
-      ],
-      "doc": null,
-      "relates": [],
-      "summary": "Test seam: byte figure that replaces statfs free space for --archive-dir in scripts/archive-orphan-worktrees.js, so the pre-flight refusal can be exercised without filling a disk."
     },
     {
       "name": "AUTOPILOT_LEAK_GUARD_HOSTS",

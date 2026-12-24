@@ -6,6 +6,11 @@
 # develop/main, clean, and unused; kept trees are listed with reasons. Report-only rails
 # untouched: a LIVE run is never reaped regardless of age.
 . "$(dirname "$0")/lib.sh"
+# Removal records prefer ${XDG_RUNTIME_DIR:-$HOME/.autopilot}/autopilot/worktree-removals.jsonl; an
+# ambient host value would send dispatch-status.js's reap records into the live runtime log. Point
+# it at the test's own temp dir (same pattern as advisory-relay.test.sh).
+export XDG_RUNTIME_DIR="$TEST_TMP/xdg-runtime"
+mkdir -p "$XDG_RUNTIME_DIR"
 unset GIT_ALLOW_PROTOCOL
 export GIT_CONFIG_COUNT=0
 export GIT_CONFIG_GLOBAL="$TEST_TMP/gitconfig"

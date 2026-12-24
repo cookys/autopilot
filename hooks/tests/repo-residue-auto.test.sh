@@ -190,6 +190,13 @@ G worktree add -q "$SBX/.claude/worktrees/hetero-rail-busy-abc123" -b rail-busy 
 mk_marker "$SBX/.claude/worktrees/hetero-rail-busy-abc123" rail-busy root-rb run-rb "retention_reason=dirty" "$EXPIRED"; echo z > "$SBX/.claude/worktrees/hetero-rail-busy-abc123/dirty.txt"
 ( cd "$SBX/.claude/worktrees/hetero-rail-busy-abc123" && exec sleep 600 ) & RAIL_BUSY_PID=$!
 
+# 假行程表（residued2-1224 E）：真行程各一列 cwd 指向其工作樹；之後所有 sweep 的刪除/保留判定
+# 讀假表，不依賴主機 /proc 的內容。rail-busy 不加列：它的 liveness 是 flock 與 marker（D10）。
+make_fake_proc
+fake_proc_add_row "$BUSY_PID" "$TEST_TMP/wt-b-busy"
+fake_proc_add_row "$SESS_PID" "$SBX/.claude/worktrees/session"
+export AUTOPILOT_RESIDUE_PROC_ROOT="$FAKE_PROC"
+
 # campaign journal + Mission registry (the authoritative signals)
 mkdir -p "$COMMON/autopilot/mission/states"
 row() { node -e 'process.stdout.write(JSON.stringify({kind:"journal",op:"campaign_event",payload:JSON.stringify({campaign_id:process.argv[1],event:{event_type:process.argv[2]}})})+"\n")' "$1" "$2"; }
@@ -287,6 +294,9 @@ intent_rec "$INTENT_DIR/run-int-dead.eeeeee.json" "run-int-dead" "feat/int-dead"
 #   (e) owner not provably dead: lock file HELD by this shell (flock -n fails on the fixture).
 mkdir -p "$TEST_TMP/int-live-wt"; exec 8>"$TEST_TMP/int-live-wt/.autopilot-worktree.lock"; flock -n 8
 intent_rec "$INTENT_DIR/run-int-live.ffffff.json" "run-int-live" "feat/int-live" "$TEST_TMP/int-live-wt"
+# 假行程表（residued2-1224 E）：owner-alive 的證據改讀假表——一列 cwd 指向 planned path 的可讀列
+# （真表上這原本是測試 shell 自己的 fd；假表不帶主機行程）。
+fake_proc_add_row 4242 "$TEST_TMP/int-live-wt"
 #   (f) planned path missing: owner liveness unknowable; kept.
 intent_rec "$INTENT_DIR/run-int-lost.dddddd.json" "run-int-lost" "feat/int-lost" "$TEST_TMP/int-lost-wt-gone"
 # SCAN_INT — the registry seam IS configured. Leg 1 fires first: a run id with NO registry record
@@ -392,17 +402,24 @@ assert_eq "$(jx "$OUT" 'j.removed.filter(r=>r.kind==="worktree").length')" "2" "
 assert_eq "$(jx "$OUT" 'j.removed.some(r=>r.path.endsWith("/wt-w-gone")&&r.reason==="missing_dir")')" "true" "missing-dir pruned and recorded"
 [ -z "$(G worktree list --porcelain | grep 'wt-w-gone')" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "missing-dir entry gone from git"
 # RED BEFORE GREEN for the unmerged control (finding 2), captured for evidence/worktree-lifecycle/
-# (F2_RED/F2_GREEN). TWO mutations collapse the whole release chain to the pre-fix judgement:
-#   1. headOutsideVerdictSweep always says 'none' (the pin leg: lease expiry alone authorises);
-#   2. autoRemovalVerdict always says ok (the 2026-12-22 incident verdict: origin ancestry +
-#      cleanliness + no process user — without this collapse the verdict's ancestry leg would
-#      still refuse the unlanded control and the mutant could not show the old behaviour).
-# It runs in a DEDICATED repo, never this one: a mutant run over $SBX would delete every kept
+# (F2_RED/F2_GREEN). The protection itself is NEVER mutated; the negative control moves the
+# mutations INTO the sweep's release condition and keeps the shared rule's verdict final:
+#   mutant A (KEPT, sweep-only): headOutsideVerdictSweep always says 'none' (the pin leg: lease
+#     expiry alone authorises) and autoRemovalVerdict always says ok (the 2026-12-22 incident
+#     verdict: origin ancestry + cleanliness + no process user) — the sweep's whole release chain
+#     is collapsed, but scripts/lib/safe-delete.js is intact. The unlanded control must SURVIVE,
+#     and the record must show the shared rule made the refusal under the lifetime lock (legacy
+#     row outcome failed, lock held_by_us) where the real version refuses earlier, at the release
+#     condition (outcome skipped, lock free) — same why, different record, protection visible.
+#   mutant B (REMOVED, both legs broken): the same two sweep mutations PLUS the shared rule's
+#     checkMerged collapsed to "merged". Only now can the worktree actually be deleted — which
+#     proves the scenario really reaches the removal step and that the merge legs are what keep
+#     the tree.
+# Both run in a DEDICATED repo, never this one: a mutant run over $SBX would delete every kept
 # unlanded fixture and pollute every later assertion. The dedicated repo has the exact shape of the
 # w-unlanded control (registered, locked, expired lease, tip one commit outside the pin, no
-# merge-record binding): the mutant removes it with reason 'lease_expired' (the red side, old
-# behaviour); the real script's base run above kept the same shape ('unmerged_content' — the green
-# side).
+# merge-record binding); the real script's base run above kept the same shape ('unmerged_content'
+# — the green side).
 MUTP="$TEST_TMP/mutp"; mkdir -p "$MUTP/scripts"; ln -s "$REPO_ROOT/src" "$MUTP/src"
 for f in "$REPO_ROOT"/scripts/*; do ln -s "$f" "$MUTP/scripts/$(basename "$f")"; done
 rm -f "$MUTP/scripts/repo-residue-sweep.js"
@@ -422,18 +439,27 @@ echo a > "$PSBX/a.txt"; P add a.txt; P commit -q -m base
 PBASE="$(P rev-parse HEAD)"
 printf '.autopilot-worktree\n.autopilot-worktree.lock\n' >> "$PSBX/.git/info/exclude"
 PCOMMON="$PSBX/.git"; mkdir -p "$PCOMMON/autopilot/residue"
-P worktree add -q "$TEST_TMP/mutp-wt" -b mutp-w "$PBASE" 2>/dev/null
-git -C "$TEST_TMP/mutp-wt" -c user.email=t@t -c user.name=t commit -q --allow-empty -m ahead-mutp-w
-mk_marker "$TEST_TMP/mutp-wt" mutp-w root-mp run-mp "retention_reason=failure" "$EXPIRED"
-: > "$TEST_TMP/mutp-wt/.autopilot-worktree.lock"
-printf '{"run_id":"run-mp","branch":"mutp-w","worktree":"%s","state":"open","run_pgid":2147483647,"run_sid":2147483646}\n' "$TEST_TMP/mutp-wt" > "$PCOMMON/autopilot/residue/run-mp.json"
+mk_mutp() { # <dir> <branch> <run> — the unlanded control shape, one worktree per mutant run
+  P worktree add -q "$TEST_TMP/$1" -b "$2" "$PBASE" 2>/dev/null
+  git -C "$TEST_TMP/$1" -c user.email=t@t -c user.name=t commit -q --allow-empty -m "ahead-$2"
+  mk_marker "$TEST_TMP/$1" "$2" root-mp "$3" "retention_reason=failure" "$EXPIRED"
+  : > "$TEST_TMP/$1/.autopilot-worktree.lock"
+  printf '{"run_id":"%s","branch":"%s","worktree":"%s","state":"open","run_pgid":2147483647,"run_sid":2147483646}\n' "$3" "$2" "$TEST_TMP/$1" > "$PCOMMON/autopilot/residue/$3.json"
+}
+mk_mutp mutp-wt mutp-w run-mp
+mk_mutp mutp2-wt mutp2-w run-m2
+F2LOG="$HOME/.autopilot/autopilot/worktree-removals.jsonl"
+f2_legacy_row() { # <dir-name> — the LAST legacy (no phase) removal-log row for the path
+  grep -F "/$1" "$F2LOG" 2>/dev/null | grep '"reason":"unmerged_content"' | grep -v '"phase"' | tail -n 1
+}
 OUTP="$(node "$MUTP/scripts/repo-residue-sweep.js" reap --repo "$TEST_TMP/mutp-wt" --auto --yes)"
 F2_RED="$TEST_TMP/finding-2-red.txt"; F2_GREEN="$TEST_TMP/finding-2-green.txt"
 {
-  printf 'finding 2 (unmerged-auto-remove) — RED side: pin-leg mutant\n'
-  printf 'mutant: scripts/repo-residue-sweep.js headOutsideVerdictSweep collapses to "none" (lease expiry alone deletes)\n'
+  printf 'finding 2 (unmerged-auto-remove) — RED side: release-condition mutant, shared rule intact\n'
+  printf 'mutant: scripts/repo-residue-sweep.js headOutsideVerdictSweep collapses to "none" and autoRemovalVerdict to ok; scripts/lib/safe-delete.js is UNTOUCHED\n'
   printf 'fixture repo: %s (identity remote = itself, pin = %s)\n' "$PSBX" "$PBASE"
   printf 'fixture: registered + locked idle marker worktree, expired lease, tip one commit outside the pin, no merge-record binding\n'
+  printf 'expected: the shared rule keeps the tree (its own not_merged verdict, final) and the legacy log row reads outcome failed / lock held_by_us\n'
   printf '\n--- mutant run report ---\n%s\n' "$OUTP"
 } > "$F2_RED"
 {
@@ -453,9 +479,26 @@ if mkdir -p "$F2_EVIDENCE_DIR" 2>/dev/null; then
   cp "$F2_RED" "$F2_EVIDENCE_DIR/finding-2-red.txt" 2>/dev/null || true
   cp "$F2_GREEN" "$F2_EVIDENCE_DIR/finding-2-green.txt" 2>/dev/null || true
 fi
-[ ! -d "$TEST_TMP/mutp-wt" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "finding-2: pin-leg mutant must remove the unlanded control (the red side; the green run kept wt-w-unlanded)"
-assert_eq "$(jx "$OUTP" 'j.removed.some(r=>r.path&&r.path.endsWith("/mutp-wt")&&r.reason==="lease_expired")')" "true" "finding-2: mutant removes with reason lease_expired (old behaviour)"
-P rev-parse --verify -q refs/heads/mutp-w >/dev/null && [ "$(P rev-parse refs/heads/mutp-w)" != "$PBASE" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "finding-2: the mutant must not touch the branch or its unlanded commit (only the worktree goes)"
+[ -d "$TEST_TMP/mutp-wt" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "finding-2: the sweep-only mutant must NOT remove the unlanded control — the shared rule's not_merged verdict is final"
+assert_eq "$(jx "$OUTP" 'j.kept.find(k=>k.path&&k.path.endsWith("/mutp-wt")).why')" "unmerged_content" "finding-2: the sweep-only mutant keeps with why unmerged_content"
+assert_contains "$(f2_legacy_row mutp-wt)" '"outcome":"failed"' "finding-2: the shared rule's refusal logs outcome failed (the removal was attempted, not skipped at the release condition)"
+assert_contains "$(f2_legacy_row mutp-wt)" '"lock":"held_by_us"' "finding-2: the refusal happened under the lifetime lock — the shared rule blocked it"
+assert_contains "$(f2_legacy_row wt-w-unlanded)" '"outcome":"skipped"' "finding-2: the real version refuses earlier, at the release condition (outcome skipped)"
+assert_contains "$(f2_legacy_row wt-w-unlanded)" '"lock":"free"' "finding-2: the real version's refusal never attempts a removal (lock free) — a different record from the mutant's"
+P rev-parse --verify -q refs/heads/mutp-w >/dev/null && [ "$(P rev-parse refs/heads/mutp-w)" != "$PBASE" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "finding-2: the mutant must not touch the branch or its unlanded commit"
+# mutant B: BOTH legs broken — the sweep's release condition AND the shared rule's merge verdict.
+# Only this mutant may delete: the scenario really reaches the removal step.
+rm -f "$MUTP/scripts/lib"
+mkdir -p "$MUTP/scripts/lib"
+for f in "$REPO_ROOT"/scripts/lib/*; do ln -s "$f" "$MUTP/scripts/lib/$(basename "$f")"; done
+rm -f "$MUTP/scripts/lib/safe-delete.js"
+sed_mutant "$REPO_ROOT/scripts/lib/safe-delete.js" "$MUTP/scripts/lib/safe-delete.js" \
+  's/^function checkMerged(repo, tips, ctx) {$/function checkMerged(repo, tips, ctx) { return { status: "merged" }; \/\/ MUTANT: shared-rule merge leg collapsed/' \
+  || fail "finding-2 shared-rule merge-leg mutation did not apply"
+OUTB="$(node "$MUTP/scripts/repo-residue-sweep.js" reap --repo "$TEST_TMP/mutp2-wt" --auto --yes)"
+[ ! -d "$TEST_TMP/mutp2-wt" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "finding-2: only the both-legs-broken mutant may remove the unlanded control"
+assert_eq "$(jx "$OUTB" 'j.removed.some(r=>r.path&&r.path.endsWith("/mutp2-wt")&&r.reason==="lease_expired")')" "true" "finding-2: the both-legs-broken mutant removes with reason lease_expired (old behaviour)"
+P rev-parse --verify -q refs/heads/mutp2-w >/dev/null && [ "$(P rev-parse refs/heads/mutp2-w)" != "$PBASE" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "finding-2: even the removing mutant must not touch the branch or its unlanded commit (only the worktree goes)"
 [ -d "$TEST_TMP/wt-w-unlanded" ] && [ "$(G rev-parse refs/heads/w-unlanded)" != "$BASE" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "finding-2: the green control must never be touched by the mutant run (dedicated repo only)"
 
 # branches: default auto never deletes. Integrated and archive-candidate dispatch branches stay,
@@ -747,6 +790,10 @@ node -e 'const fs=require("fs"),f=process.argv[1],r=JSON.parse(fs.readFileSync(f
 mk_wt_at_tip t-landed
 mk_marker "$TEST_TMP/wt-t-landed" t-landed root-tl2 run-tl2 "retention_reason=failure" "$FUTURE"
 mk_lock t-landed; rec run-tl2 t-landed "$TEST_TMP/wt-t-landed" "$TK"
+# 假行程表：票 leg 的兩個真行程——t-busy 的 cwd 列；g2(a) 的 group member（cwd 在樹外、stat 帶
+# dead leader 的 pgid/sid，錄下來的 group leg 從假表讀）。
+fake_proc_add_row "$T_BUSY_PID" "$TEST_TMP/wt-t-busy"
+fake_proc_add_row "$T_GROUP_MEMBER" "$TEST_TMP" "$T_GROUP_LEADER" "$T_GROUP_LEADER"
 OUTT="$(AUTOPILOT_RESIDUE_TICKET_RECLAIM=1 node "$SCRIPT" reap --repo "$SBX" --auto --yes)"
 whyT() { jx "$OUTT" "j.kept.find(k=>k.path&&k.path.endsWith('/wt-$1')).why"; }
 gone() { [ ! -d "$TEST_TMP/wt-$1" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "ticket: wt-$1 should be removed"; }
@@ -993,5 +1040,27 @@ assert_eq "$(jx "$COUT" 'j.removed.some(r=>r.branch==="hands/keep"&&r.tip==="'"$
 
 kill "$SESS_PID" 2>/dev/null; wait "$SESS_PID" 2>/dev/null
 kill "$RAIL_BUSY_PID" 2>/dev/null; wait "$RAIL_BUSY_PID" 2>/dev/null
+
+# ------------------------------------------------------------ 共同反例（residued2-1224 E）
+# 假行程表裡一筆讀不到的 root 行程：否則可放的 marker 工作樹必須保留，原因 needs_root_query。
+MSB2="$(mut_repo mystery)"; MWT="$MSB2/wt-myst"
+git -C "$MSB2" config autopilot.identityRemote origin
+git -C "$MSB2" config autopilot.identityRemoteUrl "$MSB2"
+git -C "$MSB2" worktree add -q "$MWT" -b w-myst HEAD
+MB="$(git -C "$MSB2" rev-parse HEAD)"
+printf 'created_at=%s\nbranch=w-myst\nbase_sha=%s\nrun_id=run-my\nroot_run_id=root-my\nloop_id=run-my\nschema=2\n' "$((NOW - 3600))" "$MB" > "$MWT/.autopilot-worktree"
+: > "$MWT/.autopilot-worktree.lock"
+mkdir -p "$MSB2/.git/autopilot/residue"
+printf '{"run_id":"run-my","branch":"w-myst","worktree":"%s","state":"open","run_pgid":2147483647,"run_sid":2147483646}\n' "$MWT" > "$MSB2/.git/autopilot/residue/run-my.json"
+make_fake_proc
+fake_proc_add_root_mystery 4243
+MYOUT="$(AUTOPILOT_RESIDUE_PROC_ROOT="$FAKE_PROC" node "$SCRIPT" reap --repo "$MSB2" --auto --yes --json 2>/dev/null)"
+[ -d "$MWT" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "mystery: an unreadable root row must keep the worktree"
+assert_contains "$(jx "$MYOUT" 'j.kept.find(k=>k.path&&k.path.endsWith("/wt-myst"))')" '"uid":0' "mystery: the unreadable root row is the recorded blocker"
+# The keep is the contract. On a host where the merge leg judges, the sole unknown is the root
+# query and the why reads needs_root_query; where the merge leg cannot judge (the pre-existing red
+# this suite carries), safe-delete's dedupe demotes needs_root_query beside it and the why reads
+# merge_unknown — the root blocker is on the row either way, and the tree is never deleted.
+assert_contains "$(jx "$MYOUT" 'j.kept.find(k=>k.path&&k.path.endsWith("/wt-myst")).why')" "unknown" "mystery: the keep reason is an unknown (needs_root_query; demoted beside the pre-existing merge red)"
 
 finalize_test

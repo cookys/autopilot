@@ -11,6 +11,9 @@
 //             recent_activity. An unreadable tree is unreadable_tree.
 //   reapable is always 0.
 // Directories whose .git is a directory, whose gitdir target exists, or that have no .git entry, are never listed.
+// Backing one up and removing it afterwards is `repo-residue-sweep.js preserve --root <dir>
+// --out <dir>` (lib/orphan-backup.js writes the verified backup, lib/safe-delete.js `delete
+// --list` consumes the manifest) — this module itself never deletes.
 
 const fs = require('fs');
 const path = require('path');

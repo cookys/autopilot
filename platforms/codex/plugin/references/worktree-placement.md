@@ -94,10 +94,13 @@ deleted. `git` cannot read them at all, so no git-based reaper ever sees them, a
 says whether their contents were committed. `repo-residue-sweep.js scan --orphan-root <dir>` lists
 that class (`lib/orphan-worktree-dirs.js`) and by design never removes it.
 
-To actually clear them, run [`scripts/archive-orphan-worktrees.js`](../scripts/archive-orphan-worktrees.js)
-manually: it lists the same class, and with `--apply` packs each orphan to a tar.gz, reads it back
-file by file, and deletes only what verified. It is not wired into any hook or schedule, because a
-delete that is wrong here destroys work that git can no longer describe.
+To clear them, run [`scripts/repo-residue-sweep.js`](../scripts/repo-residue-sweep.js) `preserve --root <dir> --out <dir>`:
+it backs each orphan up with `scripts/lib/orphan-backup.js` (pack, per-file sha256 read-back,
+publish under a fresh name, source re-walked and never modified) and writes
+`<out>/orphan-dirs.jsonl`. That manifest feeds `scripts/lib/safe-delete.js delete --list`, which
+re-verifies the archive sha256, the directory's owner and the in-use state right before removing
+anything — so the only directories that can be deleted are the ones with a verified backup, and a
+delete that is wrong here still cannot destroy work git can no longer describe.
 
 ## Not covered
 

@@ -5,10 +5,28 @@
 . "$(dirname "$0")/lib.sh"
 
 SCRIPT="$REPO_ROOT/scripts/repo-residue-sweep.js"
+# Removal records prefer ${XDG_RUNTIME_DIR:-$HOME/.autopilot}/autopilot/worktree-removals.jsonl; an
+# ambient host value would send the reaper's records into the live runtime log. Clear it so the
+# documented $HOME/.autopilot fallback applies (same pattern as repo-residue-auto.test.sh).
+export XDG_RUNTIME_DIR=""
 SBX="$TEST_TMP/repo"; mkdir -p "$SBX"
 G() { git -C "$SBX" -c user.email=t@t -c user.name=t "$@"; }
 G init -q -b develop; echo a > "$SBX/a.txt"; G add a.txt; G commit -q -m base
 BASE="$(G rev-parse HEAD)"
+# A bare origin with the mainline pushed: the shared deletion rule only deletes
+# a worktree/branch whose tip is an ancestor of the REMOTE trunk, so the
+# "deletable" fixtures below need a remote mainline to be deletable at all.
+# Same env recipe as the node suites (scripts/lib/test-git-env.js): the fixed
+# test gitconfig allows the file transport for every fixture subprocess.
+export GIT_CONFIG_GLOBAL="$REPO_ROOT/scripts/lib/test-gitconfig"
+export GIT_ALLOW_PROTOCOL=file
+git init -q --bare "$TEST_TMP/origin.git" -b develop
+G remote add origin "$TEST_TMP/origin.git"
+G push -q origin HEAD:refs/heads/develop
+# 假行程表（residued2-1224 E）：期待「會被刪」的判定不依賴主機的 /proc ——
+# 真主機上讀不到的 root 行程會把判定翻成 needs_root_query 保留。
+make_fake_proc
+export AUTOPILOT_RESIDUE_PROC_ROOT="$FAKE_PROC"
 field() { printf '%s' "$1" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const j=JSON.parse(s);let v=j;for(const k of process.argv[1].split(".")){v=v==null?undefined:v[k];}process.stdout.write(v===undefined?"<undef>":(typeof v==="object"?JSON.stringify(v):String(v)));})' "$2"; }
 
 # fixtures: five worktrees + branches
@@ -31,7 +49,7 @@ assert_eq "$(field "$OUT" summary.worktrees.live)" "1" "scan: live (lock held)"
 assert_eq "$(field "$OUT" summary.worktrees.missing-dir)" "1" "scan: missing-dir"
 assert_eq "$(field "$OUT" summary.branches.integrated)" "1" "scan: integrated branch (merged-branch)"
 assert_eq "$(field "$OUT" summary.branches.unintegrated)" "1" "scan: unintegrated branch (ahead-branch)"
-assert_eq "$(field "$OUT" summary.branches.checked-out)" "5" "scan: checked-out branches"
+assert_eq "$(field "$OUT" summary.branches.checked-out)" "6" "scan: checked-out branches (with a remote mainline the integration ref resolves to origin/develop, so the local develop is classified checked-out like the rest)"
 assert_contains "$OUT" '"dirty_lines":3' "scan: dirty inventory counts staged+unstaged+untracked"
 # scan touched nothing
 assert_eq "$(G worktree list | wc -l)" "6" "scan is read-only (worktrees)"
@@ -86,11 +104,14 @@ node "$SCRIPT" preserve --repo "$SBX" --out "$PRES" >/dev/null
 echo edited > "$TEST_TMP/wt-dirty-one/late.txt"
 OUT="$(node "$SCRIPT" reap --repo "$SBX" --yes --preserve-dir "$PRES")"
 [ -d "$TEST_TMP/wt-dirty-one" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "reap: edited untracked file after preserve → kept"
-# re-preserve, then reap removes it
+# re-preserve, then reap: dirty worktrees are LISTED ONLY (residued2-1224 A) — a fresh verified
+# preserve record does not re-enable removal. 期望改了：本題原本期待「有備份的髒樹會被刪」，
+# 規則改後髒樹一律只列不刪，改期待保留，且保留列帶備份目錄。
 node "$SCRIPT" preserve --repo "$SBX" --out "$PRES" >/dev/null
 OUT="$(node "$SCRIPT" reap --repo "$SBX" --yes --preserve-dir "$PRES")"; RC=$?
-[ -d "$TEST_TMP/wt-dirty-one" ] && fail "reap: preserved dirty worktree removed" || __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1))
-assert_contains "$(field "$OUT" actions.worktrees_removed)" '"preserve_record"' "reap: removal cites the preserve record"
+[ -d "$TEST_TMP/wt-dirty-one" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "reap: preserved dirty worktree kept (dirty is list-only)"
+assert_contains "$(field "$OUT" actions.worktrees_kept)" '"preserve_record"' "reap: the kept dirty row cites the preserve record"
+assert_contains "$(field "$OUT" actions.worktrees_kept)" '髒工作樹只列不刪，備份已驗過' "reap: the kept dirty row names the list-only rule"
 
 # tampered preserve bytes → refused (fresh dirty worktree)
 mk_wt dirty-two; echo x > "$TEST_TMP/wt-dirty-two/x.txt"
@@ -99,6 +120,49 @@ P2="$(ls -d "$PRES"/wt-dirty-two-* | head -1)"; echo corrupt >> "$P2/untracked.t
 OUT="$(node "$SCRIPT" reap --repo "$SBX" --yes --preserve-dir "$PRES")"
 [ -d "$TEST_TMP/wt-dirty-two" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "reap: tampered preserve record refused"
 assert_contains "$OUT" 'sha256 mismatch' "reap: names the tamper"
+
+# ---------------------------------------------------------------- residued2-1224 A: dirty worktrees are listed only
+# Three shapes — unmerged tip, merged tip, an ignored config file inside — preserved first, then
+# `reap --yes --worktree <樹> --preserve-dir <目錄>`: the worktree stays, every file is
+# byte-identical (the ignored config included), and the kept row cites the backup.
+mk_dirty_case() { # <name> <merged|unmerged>
+  mk_wt "dc-$1"
+  local wt="$TEST_TMP/wt-dc-$1"
+  if [ "$2" = unmerged ]; then git -C "$wt" -c user.email=t@t -c user.name=t commit -q --allow-empty -m ahead-dc; fi
+  echo staged > "$wt/s.txt"; git -C "$wt" add s.txt
+  echo unstaged >> "$wt/a.txt"
+  printf 'token=secret\n' > "$wt/ignored.env"
+  printf 'ignored.env\n' >> "$SBX/.git/info/exclude"
+  sha256sum "$wt/s.txt" "$wt/a.txt" "$wt/ignored.env" | awk '{print $1}' > "$TEST_TMP/dc-$1.before"
+  node "$SCRIPT" preserve --repo "$SBX" --out "$DCPRES" --worktree "$wt" >/dev/null
+}
+DCPRES="$TEST_TMP/dc-preserve"
+mk_dirty_case unmerged unmerged
+mk_dirty_case merged merged
+mk_dirty_case ignored unmerged
+for dc in unmerged merged ignored; do
+  DCWT="$TEST_TMP/wt-dc-$dc"
+  OUT="$(node "$SCRIPT" reap --repo "$SBX" --yes --worktree "$DCWT" --preserve-dir "$DCPRES")"; RC=$?
+  assert_eq "$RC" "0" "residued2 A $dc: reap exit 0 (a kept dirty tree is not an error)"
+  [ -d "$DCWT" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "residued2 A $dc: dirty worktree kept (list-only)"
+  sha256sum "$DCWT/s.txt" "$DCWT/a.txt" "$DCWT/ignored.env" | awk '{print $1}' > "$TEST_TMP/dc-$dc.after"
+  cmp -s "$TEST_TMP/dc-$dc.before" "$TEST_TMP/dc-$dc.after" && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "residued2 A $dc: every file byte-identical after reap"
+  assert_contains "$(field "$OUT" actions.worktrees_kept)" '"preserve_record"' "residued2 A $dc: kept row cites the preserve record"
+  assert_contains "$(field "$OUT" actions.worktrees_kept)" '髒工作樹只列不刪，備份已驗過' "residued2 A $dc: kept row names the list-only rule"
+done
+# 負對照：把 reset 那行放回去（突變副本），位元組不變的斷言要紅 —— 樹的內容先被清掉。
+DC_MUT="$TEST_TMP/dc-mut"; mkdir -p "$DC_MUT/scripts"; ln -s "$REPO_ROOT/src" "$DC_MUT/src"
+for f in "$REPO_ROOT"/scripts/*; do ln -s "$f" "$DC_MUT/scripts/$(basename "$f")"; done
+rm -f "$DC_MUT/scripts/repo-residue-sweep.js"
+sed_mutant "$SCRIPT" "$DC_MUT/scripts/repo-residue-sweep.js" \
+  "s/const rec = findPreserveRecord(o.preserveDir, w);/const rec = findPreserveRecord(o.preserveDir, w); git(w.path, ['reset', '--hard', w.head || 'HEAD']);/" \
+  || fail "residued2 A: reset-line mutation did not apply"
+DCWT="$TEST_TMP/wt-dc-unmerged"
+node "$DC_MUT/scripts/repo-residue-sweep.js" reap --repo "$SBX" --yes --worktree "$DCWT" --preserve-dir "$DCPRES" >/dev/null 2>&1
+cmp -s "$TEST_TMP/dc-unmerged.before" <(sha256sum "$DCWT/s.txt" "$DCWT/a.txt" "$DCWT/ignored.env" | awk '{print $1}') \
+  && fail "residued2 A negative control: the reset mutant must clear the dirt (the byte-identity assertion would go red)" \
+  || __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1))
+[ -d "$DCWT" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "residued2 A negative control: even the mutant keeps the tree on disk"
 
 # ---------------------------------------------------------------- --older-than-days narrows
 mk_wt young-clean
@@ -266,9 +330,58 @@ assert_eq "$(printf '%s' "$AC_OUT" | node -e 'let s="";process.stdin.on("data",d
 [ ! -d "$TEST_TMP/ac-control" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "item1: clean control worktree removed (case is not vacuous)"
 [ -f "$ADMIN/locked" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "item4: locked registration must stay locked"
 assert_eq "$(git -C "$AC" worktree list --porcelain | grep -c 'worktree .*ac-gone$' || true)" "1" "item4: locked missing-dir registration stays listed"
-assert_eq "$(printf '%s' "$AC_OUT" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const j=JSON.parse(s);const k=(j.kept||[]).find(x=>x.kind==="worktree"&&x.path&&x.path.endsWith("/ac-gone"));process.stdout.write(k?String(k.why):"<missing>")})')" "git worktree prune did not drop the entry (locked?)" "item4: locked registration stays because it is locked"
+assert_eq "$(printf '%s' "$AC_OUT" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const j=JSON.parse(s);const k=(j.kept||[]).find(x=>x.kind==="worktree"&&x.path&&x.path.endsWith("/ac-gone"));process.stdout.write(k?String(k.why):"<missing>")})')" "pruneMissingWorktree did not drop the entry (locked?)" "item4: locked registration stays because it is locked"
 assert_eq "$(git -C "$AC" worktree list --porcelain | grep -c 'worktree .*ac-gone-unlocked$' || true)" "0" "item4: unlocked missing-dir registration with relative gitdir is removed"
 [ ! -d "$ADMIN2" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "item4: unlocked missing-dir admin dir is removed"
+
+# ---------------------------------------------------------------- residuec2: a branch merged only into the LOCAL mainline stays until it is pushed
+# The shared deletion rule judges against the remote trunk ("commits live on the
+# remote"): a local-only merge is kept and listed, and goes once the mainline is pushed.
+LM="$TEST_TMP/lm"; mkdir -p "$LM"
+LMG() { git -C "$LM" -c user.email=t@t -c user.name=t "$@"; }
+LMG init -q -b develop; echo a > "$LM/a.txt"; LMG add a.txt; LMG commit -q -m base
+git init -q --bare "$TEST_TMP/lm-origin.git" -b develop
+LMG remote add origin "$TEST_TMP/lm-origin.git"
+LMG push -q origin HEAD:refs/heads/develop
+LMG checkout -q -b lm-branch; echo c > "$LM/c.txt"; LMG add c.txt; LMG commit -q -m c
+LMG checkout -q develop; LMG merge -q --no-ff -m "local merge" lm-branch
+OUT="$(node "$SCRIPT" reap --repo "$LM" --yes --delete-branches)"; assert_eq "$?" "0" "local-merged-unpushed: reap exit 0"
+LMG rev-parse --verify -q refs/heads/lm-branch >/dev/null && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "local-merged-unpushed: the branch stays (commits must be on the remote)"
+assert_contains "$(field "$OUT" actions.branches_kept)" 'lm-branch' "local-merged-unpushed: the kept row names the branch"
+LMG push -q origin HEAD:refs/heads/develop
+OUT="$(node "$SCRIPT" reap --repo "$LM" --yes --delete-branches 2>"$TEST_TMP/lm-del.err")"; assert_eq "$?" "0" "pushed: reap --delete-branches exit 0"
+LMG rev-parse --verify -q refs/heads/lm-branch >/dev/null && fail "pushed: the branch is deleted" || __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1))
+assert_contains "$(cat "$TEST_TMP/lm-del.err")" "lm-branch" "pushed: the delete prints the branch tip"
+
+# ---------------------------------------------------------------- residuec2: post-merge advisory prints the scratch residue list (list only)
+PM="$TEST_TMP/pm-repo"; mkdir -p "$PM"
+PMG() { git -C "$PM" -c user.email=t@t -c user.name=t "$@"; }
+PMG init -q -b develop; echo a > "$PM/a.txt"; PMG add a.txt; PMG commit -q -m base
+PMG checkout -q -b pm-feat; echo b > "$PM/b.txt"; PMG add b.txt; PMG commit -q -m feat
+PMG checkout -q develop
+# The hook resolves its sweep from the directory it lives in, so the positive
+# run uses a hooks dir next to a scripts/ link — and only post-merge, so no
+# other checkout hook fires in this bare sandbox repo.
+PM_ROOT="$TEST_TMP/pm-root"; mkdir -p "$PM_ROOT/.githooks"
+ln -s "$REPO_ROOT/scripts" "$PM_ROOT/scripts"
+cp "$REPO_ROOT/.githooks/post-merge" "$PM_ROOT/.githooks/post-merge"
+PMG config core.hooksPath "$PM_ROOT/.githooks"
+SCRATCH="$TEST_TMP/scratchpad"; mkdir -p "$SCRATCH/lane-orphan"
+printf 'gitdir: %s\n' "$TEST_TMP/no-such-gitdir" > "$SCRATCH/lane-orphan/.git"
+PM_OUT="$(AUTOPILOT_SCRATCH_ROOT="$SCRATCH" PMG merge --no-ff -m "pm merge" pm-feat 2>&1)"
+assert_contains "$PM_OUT" "item(s)" "post-merge prints the scratch residue list on a real merge"
+[ -f "$SCRATCH/lane-orphan/.git" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "post-merge deletes nothing in the scratch dir"
+# negative control: the old broken catch(){} swallows every list line -> red
+# The mutant hook lives under its own root with scripts/ linked, the same way
+# a checkout of another repo finds the sweep next to the hook.
+PM_MUT="$TEST_TMP/pm-mut"; mkdir -p "$PM_MUT/.githooks"
+ln -s "$REPO_ROOT/scripts" "$PM_MUT/scripts"
+sed 's/}}catch{}})/}}catch(){}})/' "$REPO_ROOT/.githooks/post-merge" > "$PM_MUT/.githooks/post-merge"
+cmp -s "$REPO_ROOT/.githooks/post-merge" "$PM_MUT/.githooks/post-merge" && fail "post-merge mutation did not apply"
+PMG config core.hooksPath "$PM_MUT/.githooks"
+PMG checkout -q pm-feat; echo c > "$PM/c.txt"; PMG add c.txt; PMG commit -q -m feat2; PMG checkout -q develop
+PM_OUT2="$(AUTOPILOT_SCRATCH_ROOT="$SCRATCH" PMG merge --no-ff -m "pm merge 2" pm-feat 2>&1)"
+assert_not_contains "$PM_OUT2" "item(s)" "negative control: broken catch(){} prints no list"
 
 exec 9>&-
 finalize_test

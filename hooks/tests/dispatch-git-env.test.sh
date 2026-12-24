@@ -188,6 +188,10 @@ export DISPATCH_DETACH=0 DISPATCH_QUIET=1 AUTOPILOT_SETTLE_MS=0
 mkdir -p "$TEST_TMP/bin" "$TEST_TMP/home/.claude" "$TEST_TMP/session-mode" "$TEST_TMP/home/fast"
 printf '{}\n' > "$TEST_TMP/home/.claude/.credentials.json"
 export HOME="$TEST_TMP/home" CLAUDE_CONFIG_DIR="$TEST_TMP/home/.claude"
+# Removal records prefer ${XDG_RUNTIME_DIR:-$HOME/.autopilot}/autopilot/worktree-removals.jsonl; an
+# ambient host value would send scenario-25 reap records into the live runtime log. Clear it so the
+# documented $HOME/.autopilot fallback applies (same pattern as repo-residue-auto.test.sh).
+export XDG_RUNTIME_DIR=""
 # The worker's throwaway tmp/fast root must sit under the sandbox HOME and be writable;
 # a host without a usable /tmp fails the rail's own tmpdir pick otherwise.
 export AUTOPILOT_FAST_ROOT="$TEST_TMP/home/fast"
@@ -1809,11 +1813,72 @@ esac
 exit 0
 STUB
 chmod +x "$RESIDUE_REAP_FLEET/fleet"
+# residued11-1224: on a real host this reap's cleanup exit code is 1 — a root process's
+# cwd is unreadable and the deletion is kept with needs_root_query; this sandbox cannot
+# see root processes, so the same run looked green. The keep is correct and the product
+# code is untouched. Instead the fixture is made deterministic, following
+# scripts/dispatch-status-reap-query.test.js: this scenario's own sandbox config carries
+# a fake safe_delete.root_query_command, and the process table the reap reads is
+# injected (AUTOPILOT_RESIDUE_PROC_ROOT) with one root-uid pid whose cwd read fails —
+# so the root-query path is genuinely walked HERE, on any host. The stub logs every ask
+# to a witness file: the assertions below red when the path is not reached.
+RESIDUE_PROC="$TEST_TMP/residue-proc"
+RESIDUE_ROOT_QUERY_ASKS="$TEST_TMP/residue-root-query-asks.log"
+RESIDUE_ROOT_QUERY_ANSWER="${RESIDUE_ROOT_QUERY_ANSWER:-clear}"
+mkdir -p "$RESIDUE_PROC/self" "$RESIDUE_PROC/4242/fd"
+# The same benign single-row own table the JS fixtures use (repo-residue-sweep.test.js
+# DEFAULT_SELF_MOUNTINFO shape): one root mountinfo row, identical for self and the fake
+# pid, so the mount legs never depend on the host topology.
+printf '73 48 9:127 / / rw,noatime shared:103 - xfs /dev/md127 rw,inode64\n' > "$RESIDUE_PROC/self/mountinfo"
+cp "$RESIDUE_PROC/self/mountinfo" "$RESIDUE_PROC/4242/mountinfo"
+printf '123 (fakerootd) S 1 0 0 -1 0 0 100 0 0 0 0 0 0 0 0 20 0 1 0\n' > "$RESIDUE_PROC/4242/stat"
+printf 'Name:\tfakerootd\nState:\tS (sleeping)\nUid:\t0\t0\t0\t0\nGid:\t0\t0\t0\t0\n\n' > "$RESIDUE_PROC/4242/status"
+printf 'node\0fakerootd\0' > "$RESIDUE_PROC/4242/cmdline"
+: > "$RESIDUE_PROC/4242/maps"
+printf 'EACCES\n' > "$RESIDUE_PROC/4242/cwd.err"
+ln -s /bin/true "$RESIDUE_PROC/4242/exe"
+RESIDUE_ROOT_QUERY="$TEST_TMP/residue-root-query.sh"
+cat > "$RESIDUE_ROOT_QUERY" <<'STUB'
+#!/usr/bin/env bash
+# fake safe_delete.root_query_command: one JSON line per NUL-separated stdin dir; every
+# ask lands in the witness file so a run that never reaches the query reads red.
+node -e '
+const fs = require("node:fs");
+let input = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (c) => { input += c; });
+process.stdin.on("end", () => {
+  const state = process.env.RESIDUE_ROOT_QUERY_ANSWER || "clear";
+  for (const d of input.split("\0").filter(Boolean)) {
+    fs.appendFileSync(process.env.RESIDUE_ROOT_QUERY_ASKS, d + "\n");
+    process.stdout.write(JSON.stringify({
+      v: 1, path: d, state,
+      users: state === "in_use" ? [{ pid: 4242, comm: "fakerootd" }] : [],
+      reason: "",
+    }) + "\n");
+  }
+});
+'
+STUB
+chmod +x "$RESIDUE_ROOT_QUERY"
+RESIDUE_CONFIG="$TEST_TMP/residue-config.json"
+printf '{"safe_delete":{"root_query_command":%s}}\n' \
+  "$(node -e 'process.stdout.write(JSON.stringify(process.argv[1]))' "$RESIDUE_ROOT_QUERY")" \
+  > "$RESIDUE_CONFIG"
+: > "$RESIDUE_ROOT_QUERY_ASKS"
+# residued10-1224: the shared rule adopts reap's integration-ref verdict only for a
+# repo with NO origin; with an origin configured the branch must sit on the remote
+# trunk (ls-remote must answer — this sandbox has no network). The reap half exercises
+# the no-origin regime, so the fixture's unreachable origin URL is dropped here (the
+# scan half above already ran with it) and restored below for the later scenarios.
+git -C "$PUB" remote remove origin
 run_residue_reap() {  # <scripts-root> <out-prefix>
   : > "$GIT_CALL_LOG"
   (cd "$PUB" && env -i \
     "PATH=$RESIDUE_REAP_FLEET:$TEST_TMP/bin-rec:$NODE_ONLY:$TEST_TMP/bin:/usr/bin:/bin" \
     "HOME=$TEST_TMP" "TMPDIR=$TEST_TMP" \
+    "RESIDUE_ROOT_QUERY_ANSWER=clear" "RESIDUE_ROOT_QUERY_ASKS=$RESIDUE_ROOT_QUERY_ASKS" \
+    "AUTOPILOT_CONFIG_FILE=$RESIDUE_CONFIG" "AUTOPILOT_RESIDUE_PROC_ROOT=$RESIDUE_PROC" \
     GIT_DIR="$RESIDUE_FOREIGN/.git" \
     node "$1/scripts/repo-residue-sweep.js" reap --repo "$PUB" --yes --delete-branches --integration-ref develop --json \
       >"$TEST_TMP/$2.json" 2>"$TEST_TMP/$2.err")
@@ -1836,6 +1901,51 @@ RESIDUE_RC="$(run_residue_reap "$RESIDUE_TREE_TAILPOS" residue-reap-tailpos)"
 assert_exit_code "$RESIDUE_RC" 0 "negctl residue-tailpos: the mutated reap still exits 0 (the misdelete is silent)"
 assert_exit_code "$(residue_branch_exists feature-unmerged)" 1 \
   "negctl residue-tailpos: the unmerged branch is DELETED from --repo (red)"
+
+# ── residued11-1224: the root query decides the cleanup, both ways ────────────
+# The injected table above carries one root-uid pid whose cwd read fails, so the
+# worktree judgment reaches the configured root query (witnessed in
+# $RESIDUE_ROOT_QUERY_ASKS). Case A: the query answers "no root process in use"
+# (clear) — the worktree is removed and the reap exits 0. Case B: the same shape
+# with the query answering "in use" — the worktree is KEPT and the reap reports
+# the leftover (exit 1). Only the query's answer differs between the two runs.
+residue_wt_reap() {  # <worktree> <out-prefix> <answer>
+  : > "$RESIDUE_ROOT_QUERY_ASKS"
+  (cd "$PUB" && env -i \
+    "PATH=$RESIDUE_REAP_FLEET:$TEST_TMP/bin-rec:$NODE_ONLY:$TEST_TMP/bin:/usr/bin:/bin" \
+    "HOME=$TEST_TMP" "TMPDIR=$TEST_TMP" \
+    "RESIDUE_ROOT_QUERY_ANSWER=$3" "RESIDUE_ROOT_QUERY_ASKS=$RESIDUE_ROOT_QUERY_ASKS" \
+    "AUTOPILOT_CONFIG_FILE=$RESIDUE_CONFIG" "AUTOPILOT_RESIDUE_PROC_ROOT=$RESIDUE_PROC" \
+    node "$REPO_ROOT/scripts/repo-residue-sweep.js" reap --repo "$PUB" --yes --worktree "$1" --json \
+      >"$TEST_TMP/$2.json" 2>"$TEST_TMP/$2.err")
+  echo "$?"
+}
+RESIDUE_WT_A="$TEST_TMP/residue-wt-clear"
+git -C "$PUB" worktree add -q "$RESIDUE_WT_A" -b residue-wt-clear-br
+RESIDUE_RC="$(residue_wt_reap "$RESIDUE_WT_A" residue-wt-clear clear)"
+assert_exit_code "$RESIDUE_RC" 0 "scenario 25 root-query clear: the reap exits 0"
+assert_contains "$(cat "$RESIDUE_ROOT_QUERY_ASKS")" "residue-wt-clear" \
+  "scenario 25 root-query clear: the injected root query answered for the worktree"
+[ ! -d "$RESIDUE_WT_A" ]
+assert_exit_code "$?" 0 "scenario 25 root-query clear: the worktree is removed"
+RESIDUE_WT_B="$TEST_TMP/residue-wt-inuse"
+git -C "$PUB" worktree add -q "$RESIDUE_WT_B" -b residue-wt-inuse-br
+RESIDUE_RC="$(residue_wt_reap "$RESIDUE_WT_B" residue-wt-inuse in_use)"
+assert_exit_code "$RESIDUE_RC" 1 \
+  "scenario 25 root-query in_use: the kept worktree is a reap leftover (exit 1)"
+assert_contains "$(cat "$RESIDUE_ROOT_QUERY_ASKS")" "residue-wt-inuse" \
+  "scenario 25 root-query in_use: the injected root query answered for the worktree"
+[ -d "$RESIDUE_WT_B" ]
+assert_exit_code "$?" 0 \
+  "scenario 25 root-query in_use: the worktree is KEPT on the query's in_use verdict"
+assert_contains "$(cat "$TEST_TMP/residue-wt-inuse.json")" '"comm":"fakerootd"' \
+  "scenario 25 root-query in_use: the kept row carries the root query's users"
+# fixture cleanup: the later scenarios must not see these worktrees or branches
+git -C "$PUB" worktree remove --force "$RESIDUE_WT_B" >/dev/null 2>&1 || :
+git -C "$PUB" branch -D residue-wt-clear-br residue-wt-inuse-br >/dev/null 2>&1 || :
+
+# residued10-1224: restore the fixture's origin URL for the later scenarios.
+git -C "$PUB" remote add origin https://github.com/cookys/autopilot.git
 
 # Loader audit: exactly three entries under scripts/ load lib/merged-status (whose
 # module-level GIT_ENV freezes the environment at require time), so each must clear the

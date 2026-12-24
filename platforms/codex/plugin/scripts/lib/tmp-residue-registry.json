@@ -1555,7 +1555,7 @@
   {
    "pattern": ".aow-verify-*",
    "kind": "scratch",
-   "owner": "scripts/archive-orphan-worktrees.js",
+   "owner": "scripts/lib/orphan-backup.js",
    "retention_days": 1,
    "reason": "Read-back extraction stage of one archive verification next to the archive; removed in the finally of verifyArchive, age-reaped after a hard kill."
   },

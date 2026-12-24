@@ -43,6 +43,7 @@
 | 01M984AQM11Z2VKRNCMXNSYWJV | 補 R8 hook 延遲真值 | waiting | 帶 --debug-file 重開一般席與 PM 席各一: 缺，控制主機 今晚無批次重開；停 hub 窗口跑 10-20 次工具呼叫量 p95/max: 缺；benchmark-hook-latency.js: 已存在於 repo | requester 側 | requester 側：保留等待 | 否 | 是 | 等待至 2026-12-16T00:00Z；若下一批重開排不進去建議取消，改用間接證據；控制主機：控制主機 席帶 --debug-file 重開後，hub 停機窗口量一次（hangar/ops-2） |
 | 01M9CTAVMQ5X2A445R5VQ0GHCF | 修 main-checkout boundary 並行派工 cfg 誤判 | waiting | cfg 指紋排除 branch.* 與派工鐵軌 worktree 鍵: 缺，無提交；反向測例（兩並行互不觸發、改 core.hooksPath 仍觸發）: 缺 | C | glm（規格寫死，反向測例已指定） | 是 | 否 | BL-0610；排在 01M9CT0CD0 之後（PM 01M9CT9WJS 已准）；本單可在派工全數合併後立刻做 |
 | 01M8TTW3NRQ7AE3KVWAY6JT1YA | wasted-turns P7 修後量測與每週自動跑 | waiting | P2-P5 合併: 有（如 fa5cc581cb 等）；wasted-turns-report.js: 已在 repo；每週 timer（名稱、unit 路徑、手動觸發輸出 JSON turns ≥300、回滾指令）: 缺，等 infra-repo 安裝單 01M9571J5W；修後量測: 缺 | D | 等事件（infra-repo 裝 timer） | 是 | 否 | 建議到期日由 PM 訂（單上無日期），本席提議 2026-12-12 |
+| 01MAEJYZDRT45WT106MRXJZZ9K | 2027-01-06 之後刪 residue-auto-reap 空殼 | waiting | 刪 hooks/residue-auto-reap.js 與 hooks/hook-tombstone.test.js 裡的 residue-auto-reap 列: 缺，空殼要留到 2027-01-06 之後 | D | 本席 | 是 | 否 | 到期日 2027-01-06，不另開等待單 |
 
 ## 需控制主機或 PM 實跑的讀回
 

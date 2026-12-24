@@ -3,3 +3,5 @@
 	email = t@t
 [commit]
 	gpgsign = false
+[protocol "file"]
+	allow = always

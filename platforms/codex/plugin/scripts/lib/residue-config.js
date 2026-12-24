@@ -11,7 +11,8 @@
 // version-controlled project JSON config in this repo, so there is no project tier.
 // A malformed value never throws; it falls back to the lower tier's value.
 //
-// tmp_prune: opt-in daily host-wide temp-root prune that rides on `reap --auto` (scripts/lib/tmp-residue.js prune).
+// tmp_prune: opt-in author-log cap in scripts/dispatch-author.sh (keeps the newest 200 own-format log files).
+// The sweep's daily host-wide temp-root prune was removed; this key no longer affects `reap --auto`.
 // Default false: only residue.tmp_prune=true in config.json or AUTOPILOT_RESIDUE_TMP_PRUNE=1 turns it on; a
 // missing/unreadable/malformed config or a non-boolean config value stays false. Env values other than
 // 0/1 are ignored and fall back to the config value, so turning off an enabled config value requires

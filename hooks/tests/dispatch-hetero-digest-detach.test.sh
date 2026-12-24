@@ -698,7 +698,7 @@ mutate '
   # Lane hook (plan 2026-12-18-lane-launch.md)' '
   : "mutant: closeout digest release removed"
   # Lane hook (plan 2026-12-18-lane-launch.md)'
-mutate "trap '_digest_lock_release' EXIT" "trap 'true' EXIT"
+mutate "trap '_digest_lock_release; grok_boundary_drop' EXIT" "trap 'true' EXIT"
 SCRIPT_UNDER_TEST="$mut"
 mark "M1"
 run_detached feat/m1 rk1m "$T/stub-ok" "$T/m1.out" "$T/m1.err" || true

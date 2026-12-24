@@ -12,7 +12,7 @@ Most scripts answer `<script> --help`, but 37 do not parse argv at all, and a fe
 `lib/repair-recheck.js` `lib/readback-gate.js`
 `dispatch-readback.sh` `lib/readback-loop.js` `lib/foreman-backend.sh`
 `lib/shed-route.js` `lib/gateway-fill.js` `lib/gateway-fill.test.js` `gateway-fill-dry-run.js` `gateway-fill-dry-run.test.js` `scripts/gw-traffic.js` `lib/gw-traffic.js` `lib/gw-traffic.test.js` `dispatch-contract.js` `dispatch-status.js` `ticket-dup-runs.sh` `local-impl-report.js` `local-impl-report.test.js` `dispatch-round-table.js` `dispatch-usage-report.js` `dispatch-usage-report.test.js` `dispatch-usage-push.sh` `dispatch-tree.js` `check-context-window.js` `lib/context-window.sh` `lib/dispatch-author-codex-transport.sh` `lib/codex-no-fast.sh` `lib/dispatch-detach.sh` `lib/cleanroom-launch.sh` `wait-dispatch-results.js` `lib/output-quiescence.sh` `lib/pi-rpc-run.js` `lib/grok-effort.sh` `lib/cursor-model.sh` `lib/cursor-broker-client.js` `lib/cursor-broker-run.js`
-`lib/main-checkout-boundary.sh` `lib/refill-defaults.json` `lib/refill-pick-skip.js` `lib/refill-optin.js` `lib/dispatch-eligibility.js`
+`lib/main-checkout-boundary.sh` `lib/grok-boundary-compact.js` `lib/refill-defaults.json` `lib/refill-pick-skip.js` `lib/refill-optin.js` `lib/dispatch-eligibility.js`
 `lib/cursor-quota-observe.js` `lib/fill-block.js` `lib/fill-block.test.js` `lib/card-overreach.js` `lib/local-unavailable-reason.js`
 `dispatch-hetero.sh` may run target pre-commit after capture in a disposable worktree (`target_precommit`, `target_precommit_timeout_s`).
 Shared Cursor/Kimi broker transport and clone rail use the cursor-named helpers; Kimi observer is listed under Review family gate.

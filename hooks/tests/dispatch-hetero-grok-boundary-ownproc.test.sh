@@ -19,6 +19,13 @@ export AUTOPILOT_GROK_EFFORT_PROBE=0
 export AUTOPILOT_NONCLAUDE_HOME_DENY=0
 export DISPATCH_QUIET=1
 
+# Every strace log of this suite goes here. 0700 is required: under umask 002 a plain mkdir gives
+# 0775, big-tmp.js refuses that and falls back to the account's real scratch directory.
+GBROOT="$TEST_TMP/gb-root"
+mkdir -m 700 "$GBROOT"
+export AUTOPILOT_BIG_TMP="$GBROOT"
+assert_eq "$(node "$REPO_ROOT/scripts/lib/big-tmp.js")" "$GBROOT" "setup: strace logs go to the suite's own directory"
+
 SCRIPT="$REPO_ROOT/scripts/dispatch-hetero.sh"
 SBX="$TEST_TMP/repo"
 mkdir -p "$SBX"
@@ -56,6 +63,16 @@ case "$MODE" in
     ;;
   ownwrite)
     echo owned > "$MAIN/owned-by-worker.txt"
+    echo ok > ok.txt
+    git add ok.txt
+    git -c user.email=t@t -c user.name=t commit -q -m "worker commit"
+    ;;
+  foreignheld|owncap)
+    # Held until the test has done its part (READY.go), so no fixed sleep decides the order.
+    : > "$READY"
+    i=0
+    while [ "$i" -lt 250 ] && [ ! -f "$READY.go" ]; do sleep 0.2; i=$((i + 1)); done
+    [ "$MODE" = foreignheld ] || echo owned > "$MAIN/owned-by-cap.txt"
     echo ok > ok.txt
     git add ok.txt
     git -c user.email=t@t -c user.name=t commit -q -m "worker commit"
@@ -231,11 +248,32 @@ export IS_GROK=1 GROK_BOUNDARY_SCOPE=ownproc
 MAIN_CHECKOUT="$UNIT_MAIN"
 WT="$UNIT_WT"
 BRANCH="feat/own"
-boundary_verdict() { # log body → hit|miss
+boundary_verdict() { # log body → hit|miss. The raw log and a two-batch compact must agree.
   local log="$TEST_TMP/boundary-unit.log"
+  rm -f -- "$log" "$log.pos" "$log.part" "$log.pos.tmp"
   printf '%s\n' "$1" > "$log"
   GROK_BOUNDARY_LOG="$log"
-  if grok_boundary_foreign_ignored; then printf miss; else printf hit; fi
+  GROK_BOUNDARY_NOTE=""
+  local direct="" compactv=""
+  if grok_boundary_foreign_ignored; then direct=miss; else direct=hit; fi
+  node -e '
+    const fs = require("fs");
+    const { compact } = require(process.argv[1]);
+    const log = process.argv[2];
+    const t = fs.readFileSync(log);
+    const mid = Math.max(1, Math.floor(t.length / 2));
+    fs.writeFileSync(log, t.subarray(0, mid));
+    compact(log, 1e9, false, true);
+    fs.writeFileSync(log, t);
+    compact(log, 1e9, true, true);
+  ' "$REPO_ROOT/scripts/lib/grok-boundary-compact.js" "$log" || { printf 'compact-fail'; return; }
+  GROK_BOUNDARY_NOTE=""
+  if grok_boundary_foreign_ignored; then compactv=miss; else compactv=hit; fi
+  if [ "$direct" != "$compactv" ]; then
+    printf 'mismatch:%s/%s' "$direct" "$compactv"
+    return
+  fi
+  printf '%s' "$direct"
 }
 
 OWN_REF="$UNIT_MAIN/.git/refs/heads/feat/own"
@@ -563,6 +601,97 @@ JSON="$(last_json "$OUT")"
 assert_eq "$(json_get "$JSON" status)" "secret_in_diff" "secret-hit: a real hit is secret_in_diff (err=$(json_get "$JSON" error))"
 assert_contains "$(json_get "$JSON" error)" "contains a secret" "secret-hit: real hit keeps contains a secret (err=$(json_get "$JSON" error))"
 
+# Detached dispatch (ledger + run-id + stage) creates the strace log in the child.
+# The child must delete it; the parent's cleanup() never sees the path.
+LEDGER="$TEST_TMP/ledger-bg.jsonl"
+bash "$REPO_ROOT/scripts/run-ledger.sh" init --ledger "$LEDGER" >/dev/null
+printf '#!/bin/sh\nexit 0\n' > "$TEST_TMP/fleet"
+chmod +x "$TEST_TMP/fleet"
+run_detached_boundary() { # branch mode run-id
+  local stub="$TEST_TMP/grok-$2-$$-$3" ready="$TEST_TMP/ready-$2-$3"
+  reset_ready_file "$ready"
+  install_stub "$stub" "$2" "$ready" "$SBX"
+  if [ "$2" = foreign ] || [ "$2" = foreignheld ]; then
+    (cd "$SBX" && AUTOPILOT_FLEET_BIN="$TEST_TMP/fleet" PATH="$TEST_TMP:$PATH" \
+      "$SCRIPT" --no-verify-tip --runner grok --pin-reason "test fixture" \
+      --model grok-4.7 --effort low --grok-bin "$stub" --branch "$1" \
+      --prompt-file "$PROMPT" --timeout 60s \
+      --ledger "$LEDGER" --run-id "$3" --stage implement >"$TEST_TMP/$2-$3.out" 2>"$TEST_TMP/$2-$3.err") &
+    local pid=$!
+    local i=0
+    while [ "$i" -lt 600 ] && [ ! -f "$ready" ]; do sleep 0.1; i=$((i + 1)); done
+    [ -f "$ready" ] || { wait "$pid" || true; fail "detach foreign: worker never became ready"; cat "$TEST_TMP/$2-$3.err" >&2; return 0; }
+    if [ "$2" = foreignheld ]; then
+      # The round must have been compacted at least once, or the --final path is not exercised.
+      i=0
+      while [ "$i" -lt 300 ] && ! compgen -G "$AUTOPILOT_BIG_TMP/*.pos" >/dev/null; do sleep 0.1; i=$((i + 1)); done
+      if compgen -G "$AUTOPILOT_BIG_TMP/*.pos" >/dev/null; then echo yes; else echo no; fi > "$TEST_TMP/$3.compacted"
+    fi
+    git -C "$SBX" -c user.email=t@t -c user.name=t commit -q --allow-empty -m "other lane merge"
+    : > "$ready.go"
+    wait "$pid" || true
+    cat "$TEST_TMP/$2-$3.out"
+  else
+    (cd "$SBX" && AUTOPILOT_FLEET_BIN="$TEST_TMP/fleet" PATH="$TEST_TMP:$PATH" \
+      "$SCRIPT" --no-verify-tip --runner grok --pin-reason "test fixture" \
+      --model grok-4.7 --effort low --grok-bin "$stub" --branch "$1" \
+      --prompt-file "$PROMPT" --timeout 60s \
+      --ledger "$LEDGER" --run-id "$3" --stage implement 2>&1) || true
+  fi
+}
+OUT="$(run_detached_boundary feat/grok-detach-foreign foreign rk-foreign)"
+JSON="$(last_json "$OUT")"
+[ -n "$JSON" ] || fail "detach foreign: missing JSON: $OUT"
+assert_eq "$(json_get "$JSON" status)" "committed" "detach foreign: other lane stays committed (err=$(json_get "$JSON" error))"
+OUT="$(run_detached_boundary feat/grok-detach-own ownwrite rk-own)"
+JSON="$(last_json "$OUT")"
+[ -n "$JSON" ] || fail "detach ownwrite: missing JSON: $OUT"
+assert_eq "$(json_get "$JSON" status)" "boundary_rejected" "detach ownwrite: worker write is boundary_rejected (err=$(json_get "$JSON" error))"
+LEFT="$(find "$TEST_TMP" -name 'dispatch-hetero-grok-boundary-*' 2>/dev/null | wc -l | tr -d ' ')"
+assert_eq "$LEFT" "0" "detach: boundary logs removed before the test ends (left $LEFT)"
+
+# Same round, compacted while the worker runs. The detached child judges the .part through a
+# function rebuilt from the state file, so it has to find the compactor without BASH_SOURCE.
+# Own directory and own count: the two rounds above are the ones the base leaves two logs for.
+GBCOMPACT="$TEST_TMP/gb-compact"
+mkdir -m 700 "$GBCOMPACT"
+export AUTOPILOT_BIG_TMP="$GBCOMPACT" GROK_BOUNDARY_COMPACT_POLL=1 GROK_BOUNDARY_COMPACT_BLOCKS=0
+OUT="$(run_detached_boundary feat/grok-detach-compact foreignheld rk-compact)"
+unset GROK_BOUNDARY_COMPACT_POLL GROK_BOUNDARY_COMPACT_BLOCKS
+export AUTOPILOT_BIG_TMP="$GBROOT"
+JSON="$(last_json "$OUT")"
+[ -n "$JSON" ] || fail "detach compacted: missing JSON: $OUT"
+assert_eq "$(cat "$TEST_TMP/rk-compact.compacted" 2>/dev/null)" "yes" "detach compacted: the log was compacted during the round"
+assert_eq "$(json_get "$JSON" status)" "committed" "detach compacted: other lane stays committed (err=$(json_get "$JSON" error))"
+LEFT="$(find "$GBCOMPACT" -name 'dispatch-hetero-grok-boundary-*' | wc -l | tr -d ' ')"
+assert_eq "$LEFT" "0" "detach compacted: log and sidecars removed (left $LEFT)"
+
+# Over the cap: .pos says full while the main checkout changed. Reject, and say why.
+# Compact polling stays asleep so it does not replace the marker we plant.
+OUT=""
+READY_SEQ=$((READY_SEQ + 1))
+stub="$TEST_TMP/grok-owncap-$$-$READY_SEQ"
+ready="$TEST_TMP/ready-owncap-$READY_SEQ"
+reset_ready_file "$ready"
+install_stub "$stub" owncap "$ready" "$SBX"
+(cd "$SBX" && GROK_BOUNDARY_COMPACT_POLL=60 \
+  "$SCRIPT" --no-verify-tip --runner grok --pin-reason "test fixture" \
+  --model grok-4.7 --effort low --grok-bin "$stub" --branch feat/grok-cap \
+  --prompt-file "$PROMPT" --timeout 60s >"$TEST_TMP/owncap.out" 2>"$TEST_TMP/owncap.err") &
+cap_pid=$!
+i=0
+while [ "$i" -lt 600 ] && [ ! -f "$ready" ]; do sleep 0.1; i=$((i + 1)); done
+[ -f "$ready" ] || { wait "$cap_pid" || true; fail "cap: worker never became ready"; cat "$TEST_TMP/owncap.err" >&2; }
+cap_log="$(find "$GBROOT" -maxdepth 1 -type f -name 'dispatch-hetero-grok-boundary-*' ! -name '*.part' ! -name '*.pos' ! -name '*.tmp' -printf '%T@ %p\n' 2>/dev/null | sort -n | tail -1 | cut -d' ' -f2-)"
+[ -n "$cap_log" ] || fail "cap: boundary log not created under $GBROOT"
+[ -z "$cap_log" ] || printf '%s' '{"raw":0,"out":0,"full":true,"open":[]}' > "$cap_log.pos"
+: > "$ready.go"
+wait "$cap_pid" || true
+OUT="$(cat "$TEST_TMP/owncap.out")"
+JSON="$(last_json "$OUT")"
+[ -n "$JSON" ] || fail "cap: missing JSON: $OUT $(tail -n 20 "$TEST_TMP/owncap.err")"
+assert_eq "$(json_get "$JSON" status)" "boundary_rejected" "cap: over-cap log with a main-checkout change is boundary_rejected (err=$(json_get "$JSON" error))"
+assert_contains "$(json_get "$JSON" error)" "紀錄超過上限，無法確認是誰寫的" "cap: rejection names the cap (err=$(json_get "$JSON" error))"
 # seccomp-bpf and the plain stop must record the same syscall multiset for one fixed program.
 # The trace list is the one grok_boundary_arm actually passes, so dropping mkdir turns this red.
 GB_TRACE="$(grep -o 'trace=chdir,fchdir[^ "]*' "$SCRIPT" | head -n 1)"

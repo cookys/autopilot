@@ -49,6 +49,17 @@
 #                          xj committed result uploaded byte-identical
 #   (y) non-committed precondition_failed result normalized before upload (branch/
 #                          commit null, error verbatim, ctl-validator shape)
+#   (z) digest-lock probe     -> the sender-held lock marks ONLY the dispatch child
+#                          (AUTOPILOT_REFILL_CHILD=1); a lane_busy result from another
+#                          holder's lock is repaired (run_id re-bound + a one-line
+#                          error naming the lock and holder); no holder, a failed or
+#                          unreadable fleet answer, and a missing/short payload task
+#                          all leave the child env alone (negative controls inline)
+#   (z1) seat proof by a real acceptance write ("offload-intake: 已接單 …" via the
+#                          same task-update path as the report; refused -> exit 2 with
+#                          the engine never run and no record on the task; whoami/env
+#                          no longer consulted; the ctl's own parser never mistakes
+#                          the line for a receipt)
 #
 # Run:  timeout 300 env -u TMPDIR TMPDIR=<tmp> bash scripts/offload-intake.test.sh
 # Uses throwaway git repos under a mktemp dir (honors TMPDIR); never touches the real
@@ -102,11 +113,48 @@ if (verb === 'task' && arg[1] === 'show') {
   const comments = fs.existsSync(path.join(state, 'comments.jsonl'))
     ? fs.readFileSync(path.join(state, 'comments.jsonl'), 'utf8').split('\n').filter(Boolean).map((t) => ({ text: t }))
     : [];
-  process.stdout.write(JSON.stringify({ task_id: arg[2], state: 'open', title, body, progress, comments }) + '\n');
+  // The sender's address (namespace/courier/member): the intake reads the courier
+  // segment for the digest-lock probe. Overridable per state dir; the default names
+  // the courier the lock fixtures below grant/deny.
+  const requester = fs.existsSync(path.join(state, 'requester.txt'))
+    ? fs.readFileSync(path.join(state, 'requester.txt'), 'utf8').trim()
+    : 'testns/test-ctl/lane';
+  process.stdout.write(JSON.stringify({ task_id: arg[2], state: 'open', title, body, progress, comments, requester }) + '\n');
+  process.exit(0);
+}
+if (verb === 'lock' && arg[1] === 'list') {
+  log('lock list');
+  // Query failure: a marker file makes the fleet answer like an unreachable hub —
+  // the intake must degrade to "no marker" (the child env untouched), never crash.
+  if (fs.existsSync(path.join(state, 'locks-fail'))) {
+    process.stderr.write('fleet: hub unreachable\n');
+    process.exit(1);
+  }
+  const locks = path.join(state, 'locks.json');
+  process.stdout.write(fs.existsSync(locks) ? fs.readFileSync(locks, 'utf8') : '[]\n');
+  process.exit(0);
+}
+if (verb === 'whoami') {
+  log('whoami ' + arg.slice(1).join(' '));
+  if (fs.existsSync(path.join(state, 'whoami-fail'))) {
+    process.stderr.write('fleet: courier socket not found\n');
+    process.exit(1);
+  }
+  const wf = path.join(state, 'whoami.txt');
+  const who = fs.existsSync(wf)
+    ? fs.readFileSync(wf, 'utf8').trim()
+    : '{"address":"testns/test-build/intake--claude","member":"intake--claude"}';
+  process.stdout.write(who + '\n');
   process.exit(0);
 }
 if (verb === 'task' && arg[1] === 'update') {
   log('task update ' + arg[2] + ' ' + (arg[3] || ''));
+  // Refusal mode: the hub answers like the real fleet when the calling process's
+  // origin is not an attributed seat — the write is rejected, nothing is stored.
+  if (fs.existsSync(path.join(state, 'update-refuse'))) {
+    process.stderr.write('refused: unattributed write (no seat claims this process)\n');
+    process.exit(3);
+  }
   fs.writeFileSync(path.join(state, 'progress.txt'), (arg[3] || '') + '\n');
   process.exit(0);
 }
@@ -182,6 +230,13 @@ cat > "$BIN/fake-rail" <<'EOF'
 const fs = require('fs');
 const args = process.argv.slice(2);
 fs.writeFileSync(process.env.FAKE_RAIL_ARGS, args.map((a) => JSON.stringify(a)).join('\n') + '\n');
+// The dispatch CHILD's view of the refill marker, recorded when the test asks for it
+// (FAKE_RAIL_ENV set): 'set' only when the intake itself put AUTOPILOT_REFILL_CHILD=1
+// into the child's environment — never an ambient value of the parent shell (the
+// runner pins the parent's variable to empty).
+if (process.env.FAKE_RAIL_ENV) {
+  fs.writeFileSync(process.env.FAKE_RAIL_ENV, (process.env.AUTOPILOT_REFILL_CHILD === '1' ? 'set' : 'unset') + '\n');
+}
 const pi = args.indexOf('--prompt-file');
 if (pi >= 0 && process.env.FAKE_RAIL_PROMPT_COPY) {
   fs.copyFileSync(args[pi + 1], process.env.FAKE_RAIL_PROMPT_COPY);
@@ -217,6 +272,16 @@ const result = {
   num_turns: 3,
   retention_lease: null,
 };
+if (process.env.FAKE_RAIL_MODE === 'digest_gate' && process.env.AUTOPILOT_REFILL_CHILD !== '1') {
+  // Real rail digest-lock gate shape: the marker lets a sender-held dispatch skip
+  // the acquire; without it a held digest lock answers lane_busy (exit 75).
+  process.stdout.write(JSON.stringify({
+    status: 'lane_busy',
+    task: process.env.FAKE_RAIL_TASK || '01MAA0KHVSD1AJB149AFZVGD5B',
+    digest_holder: process.env.FAKE_RAIL_HOLDER || 'test-other',
+  }) + '\n');
+  process.exit(75);
+}
 if (process.env.FAKE_RAIL_MODE === 'precondition') {
   // die_precondition shape (same fields, but `branch` is the requested-branch
   // STRING and `commit` is null) and the real rail's exit 2. The intake must
@@ -242,6 +307,19 @@ if (process.env.FAKE_RAIL_MODE === 'precondition') {
     run_id: val('--run-id') || 'rail-generated-run',
   }) + '\n');
   process.exit(2);
+}
+if (process.env.FAKE_RAIL_MODE === 'lane_busy') {
+  // The REAL dispatch-hetero.sh digest-lock refusal (scripts/dispatch-hetero.sh, the
+  // lane_busy verdict taken before any model call): the exact document and exit 75
+  // the rail emits when digest:<ticket> is held by another live dispatch. The ctl-side
+  // consumption of the intake's normalized version of this document is exercised
+  // end-to-end in scripts/dispatch-hetero-offload.test.js.
+  process.stdout.write(JSON.stringify({
+    status: 'lane_busy',
+    task: process.env.FAKE_RAIL_TASK || '01MAA0KHVSD1AJB149AFZVGD5B',
+    digest_holder: process.env.FAKE_RAIL_HOLDER || 'test-other',
+  }) + '\n');
+  process.exit(75);
 }
 process.stdout.write(JSON.stringify(result) + '\n');
 process.exit(0);
@@ -281,9 +359,20 @@ write_task() { # write_task <state-dir> <payload-json>
 run_intake() { # run_intake <cwd> <state> <rail-args-file> -> intake rc in $RC
   local cwd="$1" state="$2" railargs="$3"
   RC=0
+  # INTAKE_EXTRA_ENV (optional, test-side only): extra `NAME=value` env assignments
+  # handed to the intake process, e.g. an ambient CLAUDE_CODE_SESSION_ID or a short
+  # FLEET_SEAT the seat check must be indifferent to.
+  # AUTOPILOT_REFILL_CHILD= pins the parent's marker to empty: the fake rail's
+  # 'set' verdict must come from the intake's own child-env decision, never from an
+  # ambient value of the shell running this suite (empty means not-a-refill-child
+  # to the real rail's `${AUTOPILOT_REFILL_CHILD:-0} != 1` gate).
   ( cd "$cwd" && env \
+      -u FLEET_ADDRESS -u AUTOPILOT_FLEET_ADDRESS -u FLEET_MEMBER -u FLEET_SEAT \
+      -u CLAUDE_CODE_SESSION_ID -u AUTOPILOT_SESSION_ID \
+      ${INTAKE_EXTRA_ENV:+"$INTAKE_EXTRA_ENV"} \
       AUTOPILOT_HOME="$POOL_HOME" \
       AUTOPILOT_FLEET_BIN="$BIN/fleet" \
+      AUTOPILOT_REFILL_CHILD="${PARENT_REFILL_CHILD-}" \
       OFFLOAD_INTAKE_DISPATCH_BIN="${OFFLOAD_INTAKE_DISPATCH_BIN:-$BIN/fake-rail}" \
       OFFLOAD_STATE="$state" \
       FAKE_RAIL_ARGS="$railargs" \
@@ -351,9 +440,11 @@ else
   fail "a: rail received the brief byte-for-byte (prompt flag: ${PROMPT_FILE:-<none>})"
 fi
 
-# order: upload -> task update (terminal line) -> task comment ([offload:json])
+# order: upload -> task update (terminal line) -> task comment ([offload:json]).
+# The intake's acceptance write ("offload-intake: 已接單 …") is an earlier task
+# update, so the TERMINAL one is the LAST `task update` in the log.
 L_UPLOAD="$(grep -n '^upload ' "$STATE_A/calls.log" | head -1 | cut -d: -f1)"
-L_UPDATE="$(grep -n '^task update ' "$STATE_A/calls.log" | head -1 | cut -d: -f1)"
+L_UPDATE="$(grep -n '^task update ' "$STATE_A/calls.log" | tail -1 | cut -d: -f1)"
 L_COMMENT="$(grep -n '^task comment ' "$STATE_A/calls.log" | head -1 | cut -d: -f1)"
 if [ -n "$L_UPLOAD" ] && [ -n "$L_UPDATE" ] && [ -n "$L_COMMENT" ] \
    && [ "$L_UPLOAD" -lt "$L_UPDATE" ] && [ "$L_UPDATE" -lt "$L_COMMENT" ]; then
@@ -361,6 +452,22 @@ if [ -n "$L_UPLOAD" ] && [ -n "$L_UPDATE" ] && [ -n "$L_COMMENT" ] \
 else
   fail "a: receipt order (upload=$L_UPLOAD update=$L_UPDATE comment=$L_COMMENT)"
 fi
+
+# the acceptance write went FIRST (before upload, before the terminal line), through
+# the same task-update path, and it is not shaped like a receipt the ctl could mistake
+ACCEPT_LINE="$(grep '^task update ' "$STATE_A/calls.log" | head -1)"
+if [ "$ACCEPT_LINE" = "task update $TASK_ID offload-intake: 已接單 hetero-test-run-1" ]; then
+  pass "a: the acceptance write (已接單) is the first task write"
+else
+  fail "a: acceptance write first (got: $ACCEPT_LINE)"
+fi
+case "$ACCEPT_LINE" in
+  *" [dispatch:"*|*" [offload:json]"*|*" [ctl-gate]"*)
+    fail "a: acceptance line must not use a receipt grammar ($ACCEPT_LINE)" ;;
+  "task update "$TASK_ID" offload-intake: 已接單 "*)
+    pass "a: acceptance line uses no receipt grammar" ;;
+  *) fail "a: acceptance line uses no receipt grammar ($ACCEPT_LINE)" ;;
+esac
 
 EXPECTED_LINE="[dispatch:offload-intake] hetero-test-run-1 committed sha=$(printf 'c%.0s' {1..39})a log=/fake/agent.log"
 if [ "$(cat "$STATE_A/progress.txt" | head -1)" = "$EXPECTED_LINE" ]; then
@@ -471,7 +578,7 @@ else
 fi
 # the verdict line is written FIRST (before the intake's own terminal line)
 G_LINE="$(grep -n 'task comment' "$STATE_D/calls.log" | grep '\[ctl-gate\]' | head -1 | cut -d: -f1)"
-T_LINE="$(grep -n '^task update ' "$STATE_D/calls.log" | head -1 | cut -d: -f1)"
+T_LINE="$(grep -n '^task update ' "$STATE_D/calls.log" | tail -1 | cut -d: -f1)"
 if [ -n "$G_LINE" ] && [ -n "$T_LINE" ] && [ "$G_LINE" -lt "$T_LINE" ]; then
   pass "d: [ctl-gate] comment ($G_LINE) before the terminal line ($T_LINE)"
 else
@@ -1418,8 +1525,10 @@ else
 fi
 
 # (xi) a non-committed result without a usable error STRING still normalizes:
-# a missing error reads as null, an object error as its JSON form (first 300).
-for XI_CASE in missing object; do
+# a missing error reads as the generated one-line human reason (a MISSING error
+# must never mask the remote verdict — and never the string "undefined"), an
+# object error as its JSON form (first 300).
+for XI_CASE in missing empty object; do
   STATE_XI="$(new_state "xi-$XI_CASE")"
   PAYLOAD_XI="$(node -e '
 const p = {
@@ -1434,9 +1543,13 @@ process.stdout.write(JSON.stringify(p));
   write_task "$STATE_XI" "$PAYLOAD_XI"
   XI_RAIL="$WORK/xi-$XI_CASE-rail.sh"
   if [ "$XI_CASE" = "missing" ]; then
-    # NO error field at all: the uploaded doc must carry error: null (never the
-    # string "undefined").
+    # NO error field at all: the uploaded doc must carry the generated one-line
+    # human reason (never the string "undefined", never a bare null).
     printf '#!/usr/bin/env bash\nprintf '"'"'%%s\\n'"'"' '"'"'{"status":"precondition_failed","runner":"grok","model":"grok-4.5","branch":null,"base":"origin/develop","commit":null,"files_changed":0,"insertions":0,"deletions":0,"worktree":null,"agent_log":null,"dispatcher_called":false,"model_calls":0,"mutation_attempts":0,"gate_attempts":0,"resources_created":0,"run_id":"hetero-test-run-xi-missing"}'"'"'\nexit 2\n' > "$XI_RAIL"
+  elif [ "$XI_CASE" = "empty" ]; then
+    # error as an EMPTY STRING: the ctl would print （遠端沒有給原因） — the generated
+    # one-line human reason must replace it too, not only a missing/null error.
+    printf '#!/usr/bin/env bash\nprintf '"'"'%%s\\n'"'"' '"'"'{"status":"precondition_failed","runner":"grok","model":"grok-4.5","branch":null,"base":"origin/develop","commit":null,"files_changed":0,"insertions":0,"deletions":0,"worktree":null,"agent_log":null,"error":"","dispatcher_called":false,"model_calls":0,"mutation_attempts":0,"gate_attempts":0,"resources_created":0,"run_id":"hetero-test-run-xi-empty"}'"'"'\nexit 2\n' > "$XI_RAIL"
   else
     # error as an OBJECT: the uploaded doc must carry its JSON form, first 300 chars
     # (never "[object Object]").
@@ -1453,15 +1566,19 @@ process.stdout.write(JSON.stringify(p));
     fail "xi-$XI_CASE: intake relayed the non-committed result (rc=$RC ref=$XI_REF)"
     continue
   fi
-  if [ "$XI_CASE" = "missing" ]; then
+  if [ "$XI_CASE" = "missing" ] || [ "$XI_CASE" = "empty" ]; then
     if node -e '
 const d = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
 if (!("error" in d)) process.exit(1);
-if (d.error !== null) process.exit(2);
+// The generated human reason: one line, names the remote status, and is never the
+// literal "undefined" (the old String(undefined) hazard this case pins) nor an
+// empty string (an error of "" would print （遠端沒有給原因） on the ctl).
+if (d.error !== "the remote rail reported status precondition_failed without an error field") process.exit(2);
+if (d.error.includes("\n")) process.exit(3);
 ' "$STATE_XI/uploads/$XI_REF"; then
-      pass "xi-missing: error field present and null (never the string \"undefined\")"
+      pass "xi-$XI_CASE: error present as the generated one-line human reason (never \"undefined\"/\"\")"
     else
-      fail "xi-missing: error field present and null"
+      fail "xi-$XI_CASE: error present as the generated one-line human reason"
     fi
   else
     if node -e '
@@ -1576,6 +1693,387 @@ process.exit(ok ? 0 : 1);
   pass "y: normalized doc passes the ctl's non-committed validation rules"
 else
   fail "y: normalized doc passes the ctl's non-committed validation rules"
+fi
+
+# ================= (z) sender-held digest lock: refill-child marker + result fix ====
+# Fleet-Task 01MAHJ9DHE0ZHNA2NJV09P8M1R: the ctl that sent the payload holds
+# digest:<payload.task> for the whole run; a build-host child that re-acquires it
+# answers lane_busy (exit 75) against the host that sent the work, and its result
+# document carries no run_id, so the ctl prints bad:run_id_missing and masks the
+# reason. Negative controls:
+#   - remove the probe in offload-intake.js (the sender-held check) and za goes red
+#     (the marker never reaches the child) while zb/zc/zd/ze stay green — the split
+#     pins the decision to the probe, never to an ambient env value;
+#   - remove the result repair in normalizeNonCommittedResult (run_id/error) and the
+#     ctl-side lane_busy test in scripts/dispatch-hetero-offload.test.js goes red
+#     with bad:run_id_missing — the incident's masked reason.
+Z_TICKET="01MBZ0KHVSD1AJB149AFZVGD5C"
+
+z_payload() { # z_payload <run-id> [task|"-"=drop task] -> payload JSON on stdout
+  node -e '
+const [sha, runId, task] = process.argv.slice(1);
+const p = {
+  schema: 1, kind: "hetero_dispatch",
+  task: "01MBZ0KHVSD1AJB149AFZVGD5C",
+  run_id: runId, branch: "feat/offload-z", base: "origin/develop",
+  base_sha: sha, runner: "grok", model: "grok-4.5",
+  timeouts: { wall: "9m", idle: "5m", hard: null }, wall_seconds: 540,
+  brief: "z relay\n", brief_ref: null, publish_branch: null,
+};
+if (task === "-") delete p.task;
+else if (task) p.task = task;
+process.stdout.write(JSON.stringify(p));
+' "$SHA_KNOWN" "$1" "${2:-}"
+}
+z_locks() { # z_locks <state> <json-content|FAIL|BADJSON>
+  local s="$1" what="$2"
+  case "$what" in
+    FAIL) touch "$s/locks-fail" ;;
+    BADJSON) printf 'hub noise {{{ not json\n' > "$s/locks.json" ;;
+    *) printf '%s\n' "$what" > "$s/locks.json" ;;
+  esac
+}
+
+# --- za: the sender's courier (test-ctl) holds the lock -> the child is marked -----
+STATE_ZA="$(new_state za)"
+write_task "$STATE_ZA" "$(z_payload hetero-test-run-za)"
+z_locks "$STATE_ZA" '[{"name":"digest:01MBZ0KHVSD1AJB149AFZVGD5C","holder":"test-ctl","state":"ACTIVE"},{"name":"digest:other","holder":"test-ctl","state":"ACTIVE"}]'
+FAKE_RAIL_ENV="$STATE_ZA/rail-env.txt" run_intake "$REPO_KNOWN" "$STATE_ZA" "$STATE_ZA/rail-args.txt"
+if [ "$RC" -eq 0 ]; then pass "za: intake exit 0 (relayed)"; else fail "za: intake exit 0 (rc=$RC)"; fi
+check "za: the rail was executed" test -f "$STATE_ZA/rail-args.txt"
+if [ "$(cat "$STATE_ZA/rail-env.txt" 2>/dev/null)" = "set" ]; then
+  pass "za: the dispatch child saw AUTOPILOT_REFILL_CHILD=1"
+else
+  fail "za: the dispatch child saw AUTOPILOT_REFILL_CHILD=1 (got: $(cat "$STATE_ZA/rail-env.txt" 2>/dev/null || echo '<none>'))"
+fi
+
+# --- zb: ANOTHER host holds -> no marker; the lane_busy result is repaired ---------
+STATE_ZB="$(new_state zb)"
+write_task "$STATE_ZB" "$(z_payload hetero-test-run-zb)"
+z_locks "$STATE_ZB" '[{"name":"digest:01MBZ0KHVSD1AJB149AFZVGD5C","holder":"test-other","state":"ACTIVE"}]'
+FAKE_RAIL_ENV="$STATE_ZB/rail-env.txt" FAKE_RAIL_MODE=lane_busy FAKE_RAIL_TASK="$Z_TICKET" FAKE_RAIL_HOLDER=test-other \
+  run_intake "$REPO_KNOWN" "$STATE_ZB" "$STATE_ZB/rail-args.txt"
+if [ "$RC" -eq 0 ]; then pass "zb: intake exit 0 (lane_busy relayed)"; else fail "zb: intake exit 0 (rc=$RC)"; fi
+if [ "$(cat "$STATE_ZB/rail-env.txt" 2>/dev/null)" = "unset" ]; then
+  pass "zb: no refill marker when another host holds the lock"
+else
+  fail "zb: no refill marker when another host holds the lock (got: $(cat "$STATE_ZB/rail-env.txt" 2>/dev/null || echo '<none>'))"
+fi
+ZB_REF="$(tail -1 "$STATE_ZB/comments.jsonl" 2>/dev/null | sed 's/^\[offload:json\] //')"
+if [ -n "$ZB_REF" ] && [ -f "$STATE_ZB/uploads/$ZB_REF" ]; then
+  pass "zb: uploaded lane_busy artifact present"
+else
+  fail "zb: uploaded lane_busy artifact (ref=$ZB_REF)"
+fi
+if node -e '
+const d = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+const ticket = "01MBZ0KHVSD1AJB149AFZVGD5C";
+const ok = d.status === "lane_busy"
+  && d.run_id === "hetero-test-run-zb"                       // re-bound from the payload
+  && d.digest_holder === "test-other"                        // kept verbatim
+  && typeof d.error === "string"
+  && d.error.includes("digest:" + ticket)                    // the lock name
+  && d.error.includes("test-other")                          // the holder
+  && !d.error.includes("\n")
+  && d.branch === null && d.commit === null                  // frozen non-committed shape
+  && typeof d.runner === "string" && d.runner
+  && typeof d.base === "string";
+process.exit(ok ? 0 : 1);
+' "$STATE_ZB/uploads/$ZB_REF"; then
+  pass "zb: repaired doc carries run_id + a one-line error naming the lock and holder"
+else
+  fail "zb: repaired doc carries run_id + a one-line error naming the lock and holder"
+fi
+if [ "$(head -1 "$STATE_ZB/progress.txt" 2>/dev/null)" = "[dispatch:offload-intake] hetero-test-run-zb lane_busy sha=- log=-" ]; then
+  pass "zb: terminal line carries the lane_busy verdict and the payload run id"
+else
+  fail "zb: terminal line (got: $(head -1 "$STATE_ZB/progress.txt" 2>/dev/null))"
+fi
+# The repaired document passes the ctl's non-committed validation rules — including
+# the run-id binding that used to answer bad:run_id_missing (the ctl's own checks,
+# mirrored here exactly as the y section mirrors them).
+if node -e '
+const d = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+const ok = typeof d.status === "string" && d.status
+  && typeof d.runner === "string" && d.runner
+  && typeof d.model === "string" && d.model
+  && d.branch === null && d.commit === null
+  && typeof d.base === "string"
+  && ["files_changed", "insertions", "deletions"].every((k) => typeof d[k] === "number" || d[k] === null)
+  && typeof d.error === "string" && d.error
+  && typeof d.run_id === "string" && d.run_id;
+process.exit(ok ? 0 : 1);
+' "$STATE_ZB/uploads/$ZB_REF"; then
+  pass "zb: repaired doc passes the ctl's non-committed validation incl. the run-id binding"
+else
+  fail "zb: repaired doc passes the ctl's non-committed validation incl. the run-id binding"
+fi
+
+# --- zc: nobody holds -> no marker, the normal flow -------------------------------
+STATE_ZC="$(new_state zc)"
+write_task "$STATE_ZC" "$(z_payload hetero-test-run-zc)"
+z_locks "$STATE_ZC" '[]'
+FAKE_RAIL_ENV="$STATE_ZC/rail-env.txt" run_intake "$REPO_KNOWN" "$STATE_ZC" "$STATE_ZC/rail-args.txt"
+if [ "$RC" -eq 0 ] && [ -f "$STATE_ZC/rail-args.txt" ] && [ "$(cat "$STATE_ZC/rail-env.txt" 2>/dev/null)" = "unset" ]; then
+  pass "zc: no holder -> no marker, the rail ran normally"
+else
+  fail "zc: no holder -> no marker, the rail ran normally (rc=$RC env=$(cat "$STATE_ZC/rail-env.txt" 2>/dev/null || echo '<none>'))"
+fi
+
+# --- zd: the fleet lock query fails / is unreadable -> no marker -------------------
+STATE_ZD="$(new_state zd)"
+write_task "$STATE_ZD" "$(z_payload hetero-test-run-zd)"
+z_locks "$STATE_ZD" FAIL
+FAKE_RAIL_ENV="$STATE_ZD/rail-env.txt" run_intake "$REPO_KNOWN" "$STATE_ZD" "$STATE_ZD/rail-args.txt"
+if [ "$RC" -eq 0 ] && [ -f "$STATE_ZD/rail-args.txt" ] && [ "$(cat "$STATE_ZD/rail-env.txt" 2>/dev/null)" = "unset" ]; then
+  pass "zd: a failed lock query -> no marker, the rail ran normally"
+else
+  fail "zd: a failed lock query -> no marker, the rail ran normally (rc=$RC)"
+fi
+STATE_ZD2="$(new_state zd2)"
+write_task "$STATE_ZD2" "$(z_payload hetero-test-run-zd2)"
+z_locks "$STATE_ZD2" BADJSON
+FAKE_RAIL_ENV="$STATE_ZD2/rail-env.txt" run_intake "$REPO_KNOWN" "$STATE_ZD2" "$STATE_ZD2/rail-args.txt"
+if [ "$RC" -eq 0 ] && [ -f "$STATE_ZD2/rail-args.txt" ] && [ "$(cat "$STATE_ZD2/rail-env.txt" 2>/dev/null)" = "unset" ]; then
+  pass "zd: an unreadable lock answer -> no marker, the rail ran normally"
+else
+  fail "zd: an unreadable lock answer -> no marker, the rail ran normally (rc=$RC)"
+fi
+
+# --- ze: no/short payload task -> no marker even when the sender holds -------------
+STATE_ZE="$(new_state ze)"
+write_task "$STATE_ZE" "$(z_payload hetero-test-run-ze -)"
+z_locks "$STATE_ZE" '[{"name":"digest:01MBZ0KHVSD1AJB149AFZVGD5C","holder":"test-ctl","state":"ACTIVE"}]'
+FAKE_RAIL_ENV="$STATE_ZE/rail-env.txt" run_intake "$REPO_KNOWN" "$STATE_ZE" "$STATE_ZE/rail-args.txt"
+if [ "$RC" -eq 0 ] && [ "$(cat "$STATE_ZE/rail-env.txt" 2>/dev/null)" = "unset" ]; then
+  pass "ze: a payload without task -> no marker"
+else
+  fail "ze: a payload without task -> no marker (rc=$RC env=$(cat "$STATE_ZE/rail-env.txt" 2>/dev/null || echo '<none>'))"
+fi
+STATE_ZE2="$(new_state ze2)"
+write_task "$STATE_ZE2" "$(z_payload hetero-test-run-ze2 "task:SHORT")"
+z_locks "$STATE_ZE2" '[{"name":"digest:01MBZ0KHVSD1AJB149AFZVGD5C","holder":"test-ctl","state":"ACTIVE"}]'
+FAKE_RAIL_ENV="$STATE_ZE2/rail-env.txt" run_intake "$REPO_KNOWN" "$STATE_ZE2" "$STATE_ZE2/rail-args.txt"
+if [ "$RC" -eq 0 ] && [ "$(cat "$STATE_ZE2/rail-env.txt" 2>/dev/null)" = "unset" ]; then
+  pass "ze: a non-26-char payload task -> no marker"
+else
+  fail "ze: a non-26-char payload task -> no marker (rc=$RC env=$(cat "$STATE_ZE2/rail-env.txt" 2>/dev/null || echo '<none>'))"
+fi
+
+# A lane_busy from a LOCAL file lock (no digest_holder, only holder_pid) must not
+# claim a digest lock was held: the reason names the local dispatch and the pid
+# (the exported repair function — the same one the upload path uses).
+if node -e '
+const { normalizeNonCommittedResult } = require(process.argv[1]);
+const out = normalizeNonCommittedResult({ status: "lane_busy", holder_pid: "4321" }, { task: "01MBZ0KHVSD1AJB149AFZVGD5C" });
+const ok = out.error === "lane_busy: 本機已有同單派工在跑 (pid 4321)"
+  && !out.error.includes("digest:")
+  && out.branch === null && out.commit === null;
+process.exit(ok ? 0 : 1);
+' "$REPO_ROOT/scripts/offload-intake.js"; then
+  pass "z1h: a local-file-lock lane_busy names the local dispatch and pid, never a digest lock"
+else
+  fail "z1h: a local-file-lock lane_busy names the local dispatch and pid"
+fi
+
+# ================= (z1) the seat is proven by a real write, not whoami =============
+# The acceptance write (`fleet task update … "offload-intake: 已接單 …"`) IS the seat
+# check: it runs after the payload validates and before any engine or gate command,
+# through the same write path as the final report. A refused write exits 2 here — the
+# engine never starts — and the task is left with no record of the attempt. Removing
+# acceptOnTask turns (a)/(c) green and drops the acceptance line from (b)/(d): red.
+# (a) whoami answers fine, but the write is refused: unattributed -> exit 2, engine 0.
+STATE_Z1A="$(new_state z1a)"
+write_task "$STATE_Z1A" "$(z_payload hetero-test-run-z1a)"
+touch "$STATE_Z1A/update-refuse"
+FAKE_RAIL_ENV="$STATE_Z1A/rail-env.txt" run_intake "$REPO_KNOWN" "$STATE_Z1A" "$STATE_Z1A/rail-args.txt"
+if [ "$RC" -eq 2 ]; then pass "z1a: a refused acceptance write exits 2"; else fail "z1a: a refused acceptance write exits 2 (rc=$RC)"; fi
+if grep -q 'fleet 認不出席位，不開始派工' "$STATE_Z1A/intake-stderr.log" 2>/dev/null; then
+  pass "z1a: refusal prints fleet 認不出席位，不開始派工"
+else
+  fail "z1a: refusal prints fleet 認不出席位，不開始派工 (stderr: $(cat "$STATE_Z1A/intake-stderr.log" 2>/dev/null))"
+fi
+if grep -q 'refused: unattributed write' "$STATE_Z1A/intake-stderr.log" 2>/dev/null; then
+  pass "z1a: the refusal carries fleet's first reply line"
+else
+  fail "z1a: the refusal carries fleet's first reply line (stderr: $(cat "$STATE_Z1A/intake-stderr.log" 2>/dev/null))"
+fi
+if [ ! -f "$STATE_Z1A/rail-args.txt" ] && [ ! -f "$STATE_Z1A/rail-env.txt" ]; then
+  pass "z1a: the engine was never executed"
+else
+  fail "z1a: the engine was never executed"
+fi
+if [ ! -f "$STATE_Z1A/progress.txt" ] && [ ! -f "$STATE_Z1A/comments.jsonl" ]; then
+  pass "z1a: the task carries no record of the refused attempt"
+else
+  fail "z1a: the task carries no record of the refused attempt (progress: $(cat "$STATE_Z1A/progress.txt" 2>/dev/null || echo '-') comments: $(cat "$STATE_Z1A/comments.jsonl" 2>/dev/null || echo '-'))"
+fi
+
+# (b) only a short-name FLEET_SEAT and a whoami answering fleet-cli: env and whoami
+# are no longer consulted — the write succeeds and the run proceeds as usual.
+STATE_Z1B="$(new_state z1b)"
+write_task "$STATE_Z1B" "$(z_payload hetero-test-run-z1b)"
+printf '%s\n' '{"address":"testns/test-build/fleet-cli","member":"fleet-cli"}' > "$STATE_Z1B/whoami.txt"
+INTAKE_EXTRA_ENV="FLEET_SEAT=intake" FAKE_RAIL_ENV="$STATE_Z1B/rail-env.txt" \
+  run_intake "$REPO_KNOWN" "$STATE_Z1B" "$STATE_Z1B/rail-args.txt"
+if [ "$RC" -eq 0 ] && [ -f "$STATE_Z1B/rail-args.txt" ]; then
+  pass "z1b: short-name FLEET_SEAT + fleet-cli whoami -> accepted as usual"
+else
+  fail "z1b: short-name FLEET_SEAT + fleet-cli whoami -> accepted as usual (rc=$RC stderr=$(cat "$STATE_Z1B/intake-stderr.log" 2>/dev/null))"
+fi
+if grep -q "^task update $TASK_ID offload-intake: 已接單 hetero-test-run-z1b$" "$STATE_Z1B/calls.log" 2>/dev/null; then
+  pass "z1b: the acceptance line carries the payload run_id"
+else
+  fail "z1b: the acceptance line carries the payload run_id (calls: $(tr '\n' ';' < "$STATE_Z1B/calls.log" 2>/dev/null))"
+fi
+
+# (c) an ambient CLAUDE_CODE_SESSION_ID changes nothing: a refused write still exits 2.
+STATE_Z1C="$(new_state z1c)"
+write_task "$STATE_Z1C" "$(z_payload hetero-test-run-z1c)"
+touch "$STATE_Z1C/update-refuse"
+INTAKE_EXTRA_ENV="CLAUDE_CODE_SESSION_ID=test-session-z1c" FAKE_RAIL_ENV="$STATE_Z1C/rail-env.txt" \
+  run_intake "$REPO_KNOWN" "$STATE_Z1C" "$STATE_Z1C/rail-args.txt"
+if [ "$RC" -eq 2 ] && grep -q 'fleet 認不出席位，不開始派工' "$STATE_Z1C/intake-stderr.log" 2>/dev/null \
+   && [ ! -f "$STATE_Z1C/rail-args.txt" ]; then
+  pass "z1c: CLAUDE_CODE_SESSION_ID + refused write -> exit 2, engine 0"
+else
+  fail "z1c: CLAUDE_CODE_SESSION_ID + refused write -> exit 2, engine 0 (rc=$RC)"
+fi
+
+# (d) the write succeeds -> the run proceeds as usual and the final receipt pair keeps
+# its order: the terminal line (task update) still lands before the [offload:json] comment.
+STATE_Z1D="$(new_state z1d)"
+write_task "$STATE_Z1D" "$(z_payload hetero-test-run-z1d)"
+FAKE_RAIL_ENV="$STATE_Z1D/rail-env.txt" run_intake "$REPO_KNOWN" "$STATE_Z1D" "$STATE_Z1D/rail-args.txt"
+if [ "$RC" -eq 0 ] && [ -f "$STATE_Z1D/rail-args.txt" ] \
+   && grep -q "^task update $TASK_ID offload-intake: 已接單 hetero-test-run-z1d$" "$STATE_Z1D/calls.log"; then
+  pass "z1d: a successful acceptance write -> the run proceeds"
+else
+  fail "z1d: a successful acceptance write -> the run proceeds (rc=$RC)"
+fi
+L_U="$(grep -n '^task update ' "$STATE_Z1D/calls.log" | tail -1 | cut -d: -f1)"
+L_C="$(grep -n 'task comment' "$STATE_Z1D/calls.log" | head -1 | cut -d: -f1)"
+if [ -n "$L_U" ] && [ -n "$L_C" ] && [ "$L_U" -lt "$L_C" ] \
+   && grep -q '^task update .* \[dispatch:offload-intake\] hetero-test-run-z1d committed ' "$STATE_Z1D/calls.log"; then
+  pass "z1d: the receipt pair order is unchanged (terminal update $L_U < comment $L_C)"
+else
+  fail "z1d: the receipt pair order is unchanged (update=$L_U comment=$L_C)"
+fi
+
+# (e) the gate kind proves the seat the same way; a payload without run_id writes the
+# task id. Refused -> exit 2 before any gate command runs.
+STATE_Z1E="$(new_state z1e)"
+GATE_HEAD_Z1E="$WORK/gate-head-z1e.txt"
+rm -f "$GATE_HEAD_Z1E"
+PAYLOAD_Z1E="$(node -e '
+process.stdout.write(JSON.stringify({
+  schema: 1,
+  kind: "hetero_ctl_gate",
+  host: "ns/build/lane--claude",
+  repo: "no-origin-fixture",
+  commit: process.argv[1],
+  branch: "feat/offload-x",
+  commands: ["git rev-parse HEAD > " + process.argv[2], "true"],
+}));' "$SHA_GATE" "$GATE_HEAD_Z1E")"
+write_task "$STATE_Z1E" "$PAYLOAD_Z1E"
+touch "$STATE_Z1E/update-refuse"
+run_intake "$REPO_KNOWN" "$STATE_Z1E" "$STATE_Z1E/rail-args.txt"
+if [ "$RC" -eq 2 ] && grep -q 'fleet 認不出席位，不開始派工' "$STATE_Z1E/intake-stderr.log" 2>/dev/null; then
+  pass "z1e: gate kind + refused write -> exit 2 before the gate"
+else
+  fail "z1e: gate kind + refused write -> exit 2 before the gate (rc=$RC)"
+fi
+if [ ! -f "$GATE_HEAD_Z1E" ]; then
+  pass "z1e: no gate command executed after the refused write"
+else
+  fail "z1e: no gate command executed after the refused write"
+fi
+if [ ! -f "$STATE_Z1E/progress.txt" ] && [ ! -f "$STATE_Z1E/comments.jsonl" ]; then
+  pass "z1e: the task carries no record of the refused gate attempt"
+else
+  fail "z1e: the task carries no record of the refused gate attempt"
+fi
+STATE_Z1F="$(new_state z1f)"
+PAYLOAD_Z1F="$(node -e '
+process.stdout.write(JSON.stringify({
+  schema: 1,
+  kind: "hetero_ctl_gate",
+  host: "ns/build/lane--claude",
+  repo: "no-origin-fixture",
+  commit: process.argv[1],
+  branch: "feat/offload-x",
+  commands: ["true"],
+}));' "$SHA_GATE")"
+write_task "$STATE_Z1F" "$PAYLOAD_Z1F"
+run_intake "$REPO_KNOWN" "$STATE_Z1F" "$STATE_Z1F/rail-args.txt"
+if [ "$RC" -eq 0 ] && grep -q "^task update $TASK_ID offload-intake: 已接單 $TASK_ID$" "$STATE_Z1F/calls.log" 2>/dev/null; then
+  pass "z1f: a gate payload without run_id writes the task id as the acceptance line"
+else
+  fail "z1f: a gate payload without run_id writes the task id as the acceptance line (rc=$RC calls: $(tr '\n' ';' < "$STATE_Z1F/calls.log" 2>/dev/null))"
+fi
+
+# --- z1g: the control host's own parser is not fooled by the acceptance line --------
+# The acceptance line rides the same progress field the ctl reads receipts from, so
+# the ctl's own offload_parse_task_doc (extracted verbatim from dispatch-hetero.sh)
+# must keep answering the [dispatch:...] receipt, never the acceptance line.
+PARSE_FN="$WORK/offload-parse-task-doc.sh"
+awk '/^offload_parse_task_doc\(\)/{f=1} f{print} f && /^}$/{exit}' "$REPO_ROOT/scripts/dispatch-hetero.sh" > "$PARSE_FN"
+# shellcheck disable=SC1090
+. "$PARSE_FN"
+CTL_DOC="$(node -e '
+const ref = "b".repeat(64);
+process.stdout.write(JSON.stringify({ task: {
+  progress: "offload-intake: 已接單 hetero-test-run-z1\n[dispatch:offload-intake] hetero-test-run-z1 committed sha=- log=-",
+  comments: [{ text: "[offload:json] " + ref }],
+}}));')"
+offload_parse_task_doc "$CTL_DOC"
+if [ "$RECEIPT_LINE" = "[dispatch:offload-intake] hetero-test-run-z1 committed sha=- log=-" ]; then
+  pass "z1g: the ctl parser still reads the real receipt past the acceptance line"
+else
+  fail "z1g: the ctl parser still reads the real receipt past the acceptance line (got: $RECEIPT_LINE)"
+fi
+CTL_DOC2="$(node -e '
+process.stdout.write(JSON.stringify({ task: { progress: "offload-intake: 已接單 hetero-test-run-z1" }}));')"
+offload_parse_task_doc "$CTL_DOC2"
+if [ -z "$RECEIPT_LINE" ]; then
+  pass "z1g: the acceptance line alone is not read as a receipt"
+else
+  fail "z1g: the acceptance line alone is not read as a receipt (got: $RECEIPT_LINE)"
+fi
+
+
+# --- z2: two dispatch identities replayed =========================================
+# Identity 1: the sender's courier holds digest:<task> -> the child gets the marker
+# and runs. Identity 2: ANOTHER dispatch (different run_id, different holder) while
+# the parent env still carries AUTOPILOT_REFILL_CHILD=1 from the first identity ->
+# the inherited marker must NOT reach the child, so the rail meets the lock and stays
+# blocked (lane_busy exit 75 -> relayed). Old code passed the marker and ran.
+STATE_Z2A="$(new_state z2a)"
+write_task "$STATE_Z2A" "$(z_payload hetero-test-run-z2-sender)"
+z_locks "$STATE_Z2A" '[{"name":"digest:01MBZ0KHVSD1AJB149AFZVGD5C","holder":"test-ctl","state":"ACTIVE"}]'
+FAKE_RAIL_ENV="$STATE_Z2A/rail-env.txt" FAKE_RAIL_MODE=digest_gate FAKE_RAIL_TASK="$Z_TICKET" FAKE_RAIL_HOLDER=test-ctl \
+  run_intake "$REPO_KNOWN" "$STATE_Z2A" "$STATE_Z2A/rail-args.txt"
+if [ "$RC" -eq 0 ] && [ "$(cat "$STATE_Z2A/rail-env.txt" 2>/dev/null)" = "set" ] \
+    && grep -q '"status":"committed"' "$STATE_Z2A"/uploads/* 2>/dev/null; then
+  pass "z2a: sender-held lock -> child marked and the reception runs (committed)"
+else
+  fail "z2a: sender-held lock -> child marked and the reception runs (rc=$RC env=$(cat "$STATE_Z2A/rail-env.txt" 2>/dev/null || echo '<none>'))"
+fi
+STATE_Z2B="$(new_state z2b)"
+write_task "$STATE_Z2B" "$(z_payload hetero-test-run-z2-other)"
+z_locks "$STATE_Z2B" '[{"name":"digest:01MBZ0KHVSD1AJB149AFZVGD5C","holder":"test-other","state":"ACTIVE"}]'
+FAKE_RAIL_ENV="$STATE_Z2B/rail-env.txt" FAKE_RAIL_MODE=digest_gate FAKE_RAIL_TASK="$Z_TICKET" FAKE_RAIL_HOLDER=test-other \
+  PARENT_REFILL_CHILD=1 \
+  run_intake "$REPO_KNOWN" "$STATE_Z2B" "$STATE_Z2B/rail-args.txt"
+if [ "$(cat "$STATE_Z2B/rail-env.txt" 2>/dev/null)" = "unset" ]; then
+  pass "z2b: different run_id/holder -> inherited refill marker scrubbed before the child"
+else
+  fail "z2b: different run_id/holder -> inherited refill marker scrubbed before the child (got: $(cat "$STATE_Z2B/rail-env.txt" 2>/dev/null || echo '<none>'))"
+fi
+if [ "$RC" -eq 0 ] && grep -q '^\[dispatch:offload-intake\] hetero-test-run-z2-other lane_busy ' "$STATE_Z2B/progress.txt" 2>/dev/null; then
+  pass "z2b: another dispatch (different run_id, different holder) is still blocked (lane_busy)"
+else
+  fail "z2b: another dispatch (different run_id, different holder) is still blocked (rc=$RC progress=$(head -1 "$STATE_Z2B/progress.txt" 2>/dev/null))"
 fi
 
 echo

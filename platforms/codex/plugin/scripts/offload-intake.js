@@ -14,6 +14,12 @@ if (require.main === module) require('./lib/git-env-sanitize').gitEnvSanitize();
 // Usage:  offload-intake.js <fleet-task-id>
 //
 // What it does, in order:
+//   0. Executor seat proof by a REAL WRITE: after the task is read and the payload
+//      validated (step 1), and before any engine or gate command runs, one
+//      `fleet task update <id> "offload-intake: 已接單 <run_id|task id>"` goes through
+//      the same write path as the final report. Refused or failed → print
+//      `fleet 認不出席位，不開始派工` plus fleet's first reply line on stderr, exit 2;
+//      the engine never runs and the task is left with no record of the attempt.
 //   1. `fleet task show <id> --json` — the payload JSON is the LAST line of the task
 //      text (title + body), one line, verbatim, except for the one Fleet-Task trailer
 //      fleet appends after it when it creates a real task
@@ -52,15 +58,31 @@ if (require.main === module) require('./lib/git-env-sanitize').gitEnvSanitize();
 //      model is served by exactly ONE local endpoint of this host → that endpoint is
 //      used instead, with a note on stderr), or DECLINE (the known local endpoint
 //      NAMES go on the task — names only, never URLs). An endpoint payload implies
-//      runner cc-shim (a payload runner of any other name is declined). The rail's
+//      runner cc-shim (a payload runner of any other name is declined).
+//      Before the rail starts, the payload's `task` id (a 26-char fleet task id) is
+//      probed against `fleet lock list --json`: when `digest:<task>` is ACTIVE and its
+//      holder equals the SENDING host's courier (the offload task's requester address),
+//      only this dispatch's child process runs with AUTOPILOT_REFILL_CHILD=1 — the
+//      existing "the wrapper already holds the lock" marker. The sender holds the
+//      per-ticket digest lock for the whole run (Fleet-Task 01MA3KT48NYV9H48F120K2QM96),
+//      and a child re-acquire answers lane_busy (exit 75) against the very host that
+//      sent the work. No ACTIVE row, a failed or unreadable `fleet lock list` answer, a
+//      holder that is someone else, or a payload without a usable 26-char task id: the
+//      child environment gets NO marker — any inherited AUTOPILOT_REFILL_CHILD is
+//      scrubbed so another dispatch (different run_id / holder) is still refused
+//      by the rail's digest lock. No environment variable beyond that marker is
+//      added or changed.
+//      The rail's
 //      stdout is the complete result JSON (frozen contract); a rail crash that emits
 //      none is published as a synthetic `failure` document so the ctl still receives
 //      a complete-result artifact. A NON-committed result is normalized to the
 //      frozen-contract shape before upload (normalizeNonCommittedResult: branch and
-//      commit null, runner/model/base/counts filled from the payload, error verbatim
-//      — the rail's precondition failures emit branch as a string, which the ctl's
-//      validator would mask as offload_result_invalid); a committed result ships
-//      byte-identical.
+//      commit null, runner/model/base/counts filled from the payload, a run_id the
+//      rail stripped re-bound to the payload's round, a MISSING error replaced by a
+//      one-line human reason — lane_busy names the digest lock and its holder — any
+//      error the rail did give kept verbatim; un-normalized, the ctl's validator
+//      would answer bad:run_id_missing and mask the reason as offload_result_invalid);
+//      a committed result ships byte-identical.
 //   5. After the rail ends, on the SAME task, in this order (the ctl reads both):
 //      a. `fleet upload <result.json> --summary …` → ref (sha256);
 //      b. the terminal receipt line via `fleet task update` (the progress field),
@@ -73,7 +95,8 @@ if (require.main === module) require('./lib/git-env-sanitize').gitEnvSanitize();
 //              1 = intake error after the rail ran (upload/terminal-line/comment
 //                failure — the receipt pair is incomplete; the ctl times out and
 //                refuses, never falls back)
-//              2 = declined (the rail was NOT run; the reason is on the task)
+//              2 = declined (the rail was NOT run; the reason is on the task — a seat
+//                refusal is the exception: 席位被拒時單上不會有紀錄)
 //              64 = usage error
 //
 // kind "hetero_ctl_gate" (the ctl's tip-verify / suite gate — the ctl never runs its
@@ -189,6 +212,22 @@ function fleet(args, timeoutMs) {
   const r = run(FLEET_BIN, args, { timeoutMs });
   if (r.error) process.stderr.write(`offload-intake: ${FLEET_BIN} ${args[0]} ${args[1] || ''} failed to start: ${r.error.message}\n`);
   return r;
+}
+
+// --- executor seat proof (a real write on the task, pre-engine guard) ---------------
+// whoami reads registration, but writes check process origin: outside the seat's tree
+// whoami can pass while writes fail; for non-Claude seats the reverse can happen.
+function acceptOnTask(taskId, runId) {
+  const rid = cleanToken(runId) || taskId;
+  const line = `offload-intake: 已接單 ${rid}`;
+  const r = fleet(['task', 'update', taskId, line], 60000);
+  if (r.rc !== 0) {
+    const why = firstLine(r.err || r.out) || `task update rc=${r.rc}`;
+    process.stderr.write(`offload-intake: fleet 認不出席位，不開始派工 (${why})\n`);
+    cleanup();
+    process.exit(2);
+  }
+  return line;
 }
 
 function git(repoRoot, args, timeoutMs, extraConfig) {
@@ -390,6 +429,10 @@ function validatePayload(p) {
   const f = {
     branch,
     base,
+    // The caller's own fleet task this offload belongs to (26-char id when usable):
+    // the digest-lock probe and the generated lane_busy error line read it. It is
+    // never spliced into the rail argv (railArgs maps explicit fields only).
+    task: cleanToken(p.task),
     baseSha: cleanToken(p.base_sha),
     runner: cleanToken(p.runner),
     model: cleanToken(p.model),
@@ -522,6 +565,92 @@ function railArgs(f, promptFile) {
   return a;
 }
 
+// --- the sender-held digest lock (AUTOPILOT_REFILL_CHILD for the dispatch child) ---
+//
+// The ctl that sent this payload is dispatching the SAME ticket: its own rail holds
+// the per-ticket `digest:<task>` fleet lock for the whole run (Fleet-Task
+// 01MA3KT48NYV9H48F120K2QM96). A build-host child that re-acquires the name answers
+// lane_busy (exit 75) against the very host that sent the work. The probe below is
+// the one deliberate exception to "the child env is inherited verbatim": when the
+// ACTIVE `digest:<task>` holder equals the sender's courier, the dispatch child alone
+// runs with AUTOPILOT_REFILL_CHILD=1 (the existing "my wrapper holds the lock" marker
+// the rail's own lock gate already honors). EVERY other case first SCRUBS the
+// inherited marker from the child env — no lock row (the acquire is the normal path),
+// a failed or unreadable `fleet lock list` answer (the same degrade the rail's lock
+// gate uses), a holder that is someone else (the refusal is wanted), or a payload
+// without a usable 26-char task id (nothing to compare) all leave the child env with
+// NO AUTOPILOT_REFILL_CHILD (an inherited value cannot leak across
+// run_ids/dispatches). Apart from that marker the child env is inherited verbatim;
+// no other variable is added or changed.
+
+// The courier segment of a fleet address: `namespace/courier/member` (the two-segment
+// `courier/member` form too) — the courier is the host identity a fleet lock holder
+// carries. The task document also tolerates an object carrying the courier directly
+// or an address under address/requester/member.
+function courierOfAddress(v) {
+  if (typeof v === 'string' && v.trim()) {
+    const segs = v.trim().split('/').filter((s) => s);
+    return segs.length >= 2 ? segs[segs.length - 2] : null;
+  }
+  if (v && typeof v === 'object') {
+    if (typeof v.courier === 'string' && v.courier.trim()) return v.courier.trim();
+    for (const k of ['address', 'requester', 'member']) {
+      if (typeof v[k] === 'string' && v[k].includes('/')) {
+        const c = courierOfAddress(v[k]);
+        if (c) return c;
+      }
+    }
+  }
+  return null;
+}
+
+// The sending host's courier: the offload task document's requester address (the
+// real document carries `requester`; `requester_addr` is tolerated as a fallback).
+function senderCourier(t) {
+  if (!t || typeof t !== 'object') return null;
+  for (const k of ['requester', 'requester_addr']) {
+    if (t[k] !== undefined && t[k] !== null) {
+      const c = courierOfAddress(t[k]);
+      if (c) return c;
+    }
+  }
+  return null;
+}
+
+// The ACTIVE `digest:<ticket>` row of a `fleet lock list --json` answer, parsed with
+// the same tolerant scan the rail's own lane_busy path uses (an array, a single
+// object, or one JSON object per line). Returns the row, or null when the answer is
+// readable but names no such row — an unreadable answer never throws, it just
+// declines the marker like any other "cannot tell" case.
+function digestLockRow(listStdout, ticket) {
+  const want = `digest:${ticket}`;
+  const rows = [];
+  const push = (o) => { if (Array.isArray(o)) rows.push(...o); else if (o) rows.push(o); };
+  push(tryParse(listStdout));
+  if (!rows.length) {
+    for (const line of String(listStdout || '').split('\n')) {
+      if (!line.trim()) continue;
+      push(tryParse(line));
+    }
+  }
+  return rows.find((o) => o && o.name === want && (!o.state || o.state === 'ACTIVE')) || null;
+}
+
+// The decision: did the SENDING host take the per-ticket digest lock this payload
+// belongs to? Only a real 26-char task id and a readable lock row naming that id with
+// the sender's courier as holder count — never guess, never probe twice.
+function senderHoldsDigestLock(t, p) {
+  const taskId = typeof p.task === 'string' ? p.task.trim() : '';
+  if (!/^[A-Z0-9]{26}$/.test(taskId)) return false;
+  const sender = senderCourier(t);
+  if (!sender) return false;
+  const lr = fleet(['lock', 'list', '--json'], 30000);
+  if (lr.error || lr.rc !== 0) return false;
+  const row = digestLockRow(lr.out, taskId);
+  if (!row || typeof row.holder !== 'string' || !row.holder.trim()) return false;
+  return row.holder.trim() === sender;
+}
+
 // --- result → receipt pair -------------------------------------------------------
 
 function terminalLine(result, payloadRunId) {
@@ -584,10 +713,20 @@ let POST_RAIL_ERROR = '';
 //                     else "unknown"
 //   base           -> the rail's value when a string, else the payload's base
 //   files_changed / insertions / deletions -> the rail's number, else 0
-//   error          -> kept VERBATIM (never rewritten or truncated; a MISSING field
-//                     reads as null — String(undefined) would publish the literal
-//                     "undefined"; an object/array is stringified to its JSON form,
-//                     first 300 characters — String() would be "[object Object]")
+//   run_id         -> the rail's value when a non-empty string, else the payload's
+//                     run_id, else null. The ctl's validator refuses every pair whose
+//                     artifact carries no run id at all (bad:run_id_missing), so a
+//                     non-committed result the rail stripped of its run_id (the
+//                     lane_busy early refusals carry none) is re-bound to the
+//                     payload's round here. An existing value is kept untouched.
+//   error          -> kept VERBATIM when the rail gave one (never rewritten or
+//                     truncated; an object/array is stringified to its JSON form,
+//                     first 300 characters — String() would be "[object Object]");
+//                     a MISSING, empty, or whitespace-only error on a non-committed
+//                     result reads as a generated one-line human reason
+//                     (nonCommittedErrorLine) instead — the ctl's validator passes
+//                     the error to its stderr print, and null/'' would surface as
+//                     （遠端沒有給原因）, masking the real reason a second time
 function normalizeNonCommittedResult(doc, f) {
   const out = { ...doc };
   out.branch = null;
@@ -599,10 +738,36 @@ function normalizeNonCommittedResult(doc, f) {
   for (const k of ['files_changed', 'insertions', 'deletions']) {
     if (typeof doc[k] !== 'number') out[k] = 0;
   }
-  if (doc.error === undefined) out.error = null;
-  else if (doc.error !== null && typeof doc.error === 'object') out.error = JSON.stringify(doc.error).slice(0, 300);
+  out.run_id = nonEmpty(doc.run_id) || nonEmpty(f.runId) || null;
+  if (doc.error === undefined || doc.error === null || (typeof doc.error === 'string' && !doc.error.trim())) {
+    out.error = nonCommittedErrorLine(doc, f);
+  } else if (doc.error !== null && typeof doc.error === 'object') out.error = JSON.stringify(doc.error).slice(0, 300);
   else if (typeof doc.error !== 'string') out.error = String(doc.error);
   return out;
+}
+
+// One human-readable line for a NON-committed result that carries no error of its own.
+// A lane_busy held by a digest lock MUST name the lock and its holder (digest_holder):
+// the ctl prints this line as the remote reason, and a bare "lane_busy" would leave
+// the sending host unable to see who holds the ticket. A lane_busy from a LOCAL file
+// lock (no digest_holder, only holder_pid) must NOT claim a digest lock — it names the
+// local dispatch still running and the pid. Everything is flattened to ONE line — the
+// ctl's stderr print reads the first line only — and each interpolated value is
+// bounded, so a hostile rail answer cannot smuggle in an unbounded or multi-line field.
+function nonCommittedErrorLine(doc, f) {
+  const clean = (v) => String(v == null ? '' : v).replace(/[\r\n\0\t]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120);
+  if (doc.status === 'lane_busy') {
+    const holder = clean(doc.digest_holder);
+    const pid = clean(doc.holder_pid);
+    if (!holder && pid) return `lane_busy: 本機已有同單派工在跑 (pid ${pid})`;
+    const ticket = clean(doc.task) || clean(f.task);
+    const lock = ticket ? `digest:${ticket}` : 'digest lock';
+    const extra = [];
+    if (clean(doc.holder_run_id)) extra.push(`holder run ${clean(doc.holder_run_id)}`);
+    if (clean(doc.holder_pid)) extra.push(`pid ${clean(doc.holder_pid)}`);
+    return `lane_busy: ${lock} is already held${holder ? ` by ${holder}` : ''} — the ticket is already being dispatched on the host holding the lock${extra.length ? ` (${extra.join(', ')})` : ''}`;
+  }
+  return `the remote rail reported status ${clean(doc.status) || 'unknown'} without an error field`;
 }
 
 // --- ctl gate kind (hetero_ctl_gate) ----------------------------------------------
@@ -826,6 +991,9 @@ function mainGate(taskId, p) {
   if (!v.ok) decline(taskId, p.run_id || null, v.reason);
   const f = v.f;
 
+  // The gate kind proves the seat the same way, before any gate command runs.
+  acceptOnTask(taskId, f.runId);
+
   // repo binding — the gate commit must live in THIS host's clone (never a clone).
   // With bundle_ref, the tip arrives as a fleet artifact instead: download, verify,
   // import into refs/offload/<commit>, and confirm the sha before any probe of the
@@ -923,6 +1091,10 @@ function main() {
   if (!v.ok) decline(taskId, p.run_id || null, v.reason);
   const f = v.f;
 
+  // 2) prove the seat with a real write BEFORE anything else runs (the header's
+  //    step 0): a refused write exits 2 here, the engine never starts.
+  acceptOnTask(taskId, f.runId);
+
   // 2) repo binding — the payload's repo must already be a known clone here
   const repo = resolveRepoRoot();
   if (!repo.ok) decline(taskId, f.runId, repo.reason);
@@ -945,8 +1117,22 @@ function main() {
 
   // 4) run the rail with the payload's fields as flags
   process.stderr.write(`offload-intake: task ${taskId}: running the rail (branch ${f.branch}, base ${f.base}, repo ${repo.root})\n`);
+  // The sender-held digest lock probe (the section above): when the sending ctl
+  // already holds digest:<payload.task>, ONLY this dispatch's child process carries
+  // AUTOPILOT_REFILL_CHILD=1 — the parent's own environment and every other fleet
+  // call in this relay stay untouched. When the sender does NOT hold the lock, drop
+  // any inherited marker from this process's env: another dispatch (different
+  // run_id, different holder) must meet the digest lock and still be refused, never
+  // ride a marker leaked from an earlier/outer identity.
+  let railEnv = { ...process.env };
+  delete railEnv.AUTOPILOT_REFILL_CHILD;
+  if (senderHoldsDigestLock(t, p)) {
+    process.stderr.write(`offload-intake: digest lock digest:${p.task} is held by the sender's courier; starting the rail as a refill child (AUTOPILOT_REFILL_CHILD=1)\n`);
+    railEnv.AUTOPILOT_REFILL_CHILD = '1';
+  }
   const rail = run(DISPATCH_BIN, railArgs(f, promptFile), {
     cwd: repo.root,
+    env: railEnv,
     stdio: ['ignore', 'pipe', 'inherit'],
     timeoutMs: 0, // the rail enforces its own timeouts (wall/idle/hard); never kill it early
   });
@@ -1007,5 +1193,11 @@ function main() {
   process.exit(0);
 }
 
-process.on('exit', cleanup);
-main();
+// Testable pure surface: the result-document repair the ctl's validator consumes.
+// Requiring this module never runs the intake — main below is guarded.
+module.exports = { normalizeNonCommittedResult, nonCommittedErrorLine };
+
+if (require.main === module) {
+  process.on('exit', cleanup);
+  main();
+}

@@ -157,6 +157,28 @@ function railEnv(dir, opts = {}) {
     'FLEET_TRAIN_BUILD_HOST',
   ]) delete env[key];
   env.PATH = bin + path.delimiter + (env.PATH || '');
+  // Default no-op runner binaries on PATH: the rail's runner-selection preflight
+  // refuses a dispatch whose runner binary is missing, and this host may not ship
+  // one (74 fixture tests answered precondition_failed: grok/codex binary not found
+  // without them). codex must also answer the `exec --help` capability probe
+  // (stub style: hooks/tests/campaign-dispatch-projection.test.sh). A test needing
+  // specific runner behavior writes its own stub over these paths after
+  // setupFixture returns.
+  const runnerStub = {
+    grok: `#!/usr/bin/env node
+'use strict';
+process.exit(0);
+`,
+    codex: `#!/usr/bin/env bash
+case "$1 $2" in
+  "exec --help") printf -- '--dangerously-bypass-approvals-and-sandbox\\n--dangerously-bypass-hook-trust\\n'; exit 0 ;;
+  *) exit 0 ;;
+esac
+`,
+  };
+  for (const [runnerBin, stub] of Object.entries(runnerStub)) {
+    fs.writeFileSync(path.join(bin, runnerBin), stub, { mode: 0o755 });
+  }
   if (opts.target) env.FLEET_TRAIN_BUILD_HOST = opts.target;
   return { env, bin };
 }
@@ -236,6 +258,14 @@ const pushControl = ${JSON.stringify(pushControl)};
 const resultError = ${JSON.stringify(resultError)};
 const resultErrorNull = ${JSON.stringify(resultErrorNull)};
 const resultErrorMissing = ${JSON.stringify(resultErrorMissing)};
+// lane_busy modes (Fleet-Task 01MAHJ9DHE0ZHNA2NJV09P8M1R): the remote rail's
+// digest-lock refusal. lane_busy = the shape the build-host intake publishes AFTER
+// its normalizeNonCommittedResult repair (run_id re-bound from the payload, a
+// one-line error naming the digest lock and the holder); lane_busy_raw = the
+// UNREPAIRED shape (no run_id, error null) — the negative control that must be
+// refused with bad:run_id_missing.
+const laneBusy = mode === 'lane_busy' || mode === 'lane_busy_raw';
+const INTAKE_MODULE = ${JSON.stringify(path.join(SCRIPTS, 'offload-intake.js'))};
 const watchCountFile = w.calls + '.watch';
 
 const GIT_ID = ${JSON.stringify(GIT_ID)};
@@ -320,7 +350,7 @@ if (args[0] === 'dispatch') {
     co = git(clone, ['clone', '-q', w.origin, clone]);
   }
   let head = '';
-  if (mode !== 'refused' && mode !== 'precondition_raw' && co.status === 0) {
+  if (mode !== 'refused' && !laneBusy && mode !== 'precondition_raw' && co.status === 0) {
     const workDir = mode === 'stale_base' ? path.join(w.dir, 'stale-orphan') : clone;
     git(workDir, ['config', 'user.name', 'executor']);
     git(workDir, ['config', 'user.email', 'e@e']);
@@ -402,8 +432,8 @@ if (args[0] === 'dispatch') {
   if (mode !== 'nofetch') {
     // splitReceipt: publish the result artifact and the terminal line now, but hold
     // the [offload:json] comment until a later poll read (two events, separately).
-    const refused = mode === 'refused' || mode === 'precondition_raw';
-    const doc = {
+    const refused = laneBusy || mode === 'refused' || mode === 'precondition_raw';
+    let doc = {
       status: receiptStatus,
       runner: 'grok',
       model: 'grok-4.5',
@@ -424,6 +454,32 @@ if (args[0] === 'dispatch') {
       // unless the intake normalized the document before upload).
       doc.branch = branch;
       doc.error = 'remote data class gate refused the run';
+    }
+    if (mode === 'lane_busy') {
+      // The digest-lock refusal document the REAL rail emits
+      // ({"status":"lane_busy","task":...,"digest_holder":...}, exit 75). The
+      // published shape is whatever the REAL intake repair
+      // (offload-intake.js normalizeNonCommittedResult, required — never re-copied)
+      // makes of it, so removing the repair turns the fixed-shape test below red
+      // into exactly the raw refusal. lane_busy_raw skips the repair entirely: the
+      // unrepaired shape (frozen fields filled, error null, NO run_id) the ctl must
+      // refuse with bad:run_id_missing — the incident's masked reason.
+      const raw = {
+        status: receiptStatus,
+        task: payload && payload.task ? payload.task : null,
+        digest_holder: 'ns/other-host/build-courier',
+      };
+      const intake = require(INTAKE_MODULE);
+      doc = intake.normalizeNonCommittedResult(raw, {
+        task: raw.task,
+        base: payload && payload.base ? payload.base : null,
+        runner: 'grok',
+        model: 'grok-4.5',
+        runId: submittedRunId,
+      });
+    } else if (mode === 'lane_busy_raw') {
+      doc.error = null;
+      delete doc.run_id;
     }
     if (refused && resultError) doc.error = resultError;
     if (resultErrorNull) doc.error = null;
@@ -2447,6 +2503,54 @@ test('offload validated failure result: stderr carries the remote reason, exit 1
   assert.match(res.stderr || '', /executor refused the run/, `the remote reason must reach stderr\n${combined}`);
 });
 
+// ── §4b: the remote lane_busy verdict reaches the operator unmasked ────────────
+// Fleet-Task 01MAHJ9DHE0ZHNA2NJV09P8M1R: the digest lock the ctl itself holds made
+// the remote rail answer lane_busy with a document that carried no run_id — the ctl
+// answered bad:run_id_missing and the real reason never surfaced. The intake's
+// repaired document (run_id re-bound, a one-line error naming the digest lock and
+// the holder) must validate and print the remote verdict with the reason; the raw
+// unrepaired shape must still be refused (negative control: removing the intake
+// repair turns the first test red into exactly that refusal).
+test('offload lane_busy result: verdict + lock/holder reason on stderr, no run_id_missing', { timeout: 90000 }, () => {
+  const dir = mk('offload-lanebusy-');
+  const fx = setupFixture(dir, {
+    target: 'ns/build/courier', executor: 'lane_busy', receiptStatus: 'lane_busy', pollInterval: 1,
+  });
+  const { env, cloneRepo } = fx;
+  fs.writeFileSync(path.join(dir, 'bin', 'grok'), `#!/usr/bin/env node
+'use strict';
+process.exit(0);
+`, { mode: 0o755 });
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-lanebusy', { fleetTask: '01M0FF40ADTESTTASK0000000A' });
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.strictEqual(res.status, 1, `a non-committed result exits 1\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'lane_busy', combined);
+  assert.match(res.stderr || '', /遠端結果 lane_busy/, `the remote verdict needs a stderr line\n${combined}`);
+  assert.match(res.stderr || '', /digest:01M0FF40ADTESTTASK0000000A/, `the lock name must reach stderr\n${combined}`);
+  assert.match(res.stderr || '', /ns\/other-host\/build-courier/, `the lock holder must reach stderr\n${combined}`);
+  assert.doesNotMatch(res.stderr || '', /run_id_missing/, `no run_id_missing may remain\n${combined}`);
+});
+
+test('offload lane_busy raw shape (negative control): the unrepaired document is refused with run_id_missing', { timeout: 90000 }, () => {
+  const dir = mk('offload-lanebusy-raw-');
+  const fx = setupFixture(dir, {
+    target: 'ns/build/courier', executor: 'lane_busy_raw', receiptStatus: 'lane_busy', pollInterval: 1,
+  });
+  const { env, cloneRepo } = fx;
+  fs.writeFileSync(path.join(dir, 'bin', 'grok'), `#!/usr/bin/env node
+'use strict';
+process.exit(0);
+`, { mode: 0o755 });
+  const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-lanebusy-raw', { fleetTask: '01M0FF40ADTESTTASK0000000A' });
+  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  assert.notStrictEqual(res.status, 0, `expected non-zero exit\n${combined}`);
+  assert.ok(parsed, `expected JSON stdout\n${combined}`);
+  assert.strictEqual(parsed.status, 'refused', combined);
+  assert.strictEqual(parsed.reason, 'offload_result_invalid', combined);
+  assert.match(`${parsed.error || ''}`, /run_id_missing/, `the refusal must name the missing run binding\n${combined}`);
+});
+
 test('offload result invalid: the refusal detail carries the remote reason (belt)', { timeout: 90000 }, () => {
   const dir = mk('offload-invalid-reason-');
   const fx = setupFixture(dir, {
@@ -2528,6 +2632,10 @@ const path = require('path');
 const state = process.env.INTAKE_STATE;
 const a = process.argv.slice(2);
 const log = (l) => fs.appendFileSync(path.join(state, 'calls.log'), l + '\\n');
+if (a[0] === 'whoami') {
+  process.stdout.write(JSON.stringify({ address: 'testns/build/intake--claude', member: 'intake--claude' }) + '\\n');
+  process.exit(0);
+}
 if (a[0] === 'task' && a[1] === 'show') {
   const text = fs.readFileSync(path.join(state, 'task-text.txt'), 'utf8');
   const nl = text.indexOf('\\n');
@@ -2595,11 +2703,31 @@ function runIntake(fx, cwd) {
   });
 }
 
-test('offload payload bridge: the real payload is accepted by the real intake, runner local and cc-shim', { timeout: 120000 }, () => {
+test('offload payload bridge: the real payload is accepted by the real intake, runner local and cc-shim', { timeout: 120000 }, (t) => {
+  // The runner-local spelling's preflight needs a worktree parent outside any repo,
+  // on a real fs (no tmpfs/ramfs, no .git ancestor). Qualify a base with the SAME
+  // helper the rail runs — never a re-derived guess — over the system temp and this
+  // repo's parent. A host offering neither (all-writable-tmpfs or all-in-repo) keeps
+  // the cc-shim spelling; the local spelling is reported skipped with the reason.
+  let qualifiedParent = null;
+  let probeNote = '';
+  for (const base of [process.env.AUTOPILOT_LOCAL_SANDBOX_PARENT, os.tmpdir(), path.join(REPO_ROOT, '..')].filter(Boolean)) {
+    const probe = cp.spawnSync(process.execPath, [path.join(SCRIPTS, 'lib', 'local-sandbox-parent.js'), base], { encoding: 'utf8' });
+    if (probe.status === 0 && (probe.stdout || '').trim()) {
+      qualifiedParent = probe.stdout.trim().split('\n').pop().trim();
+      break;
+    }
+    probeNote = ((probe.stderr || '') + (probe.stdout || '')).trim().split('\n')[0] || 'no qualified base';
+  }
   for (const spelling of ['local', 'cc-shim']) {
+    if (spelling === 'local' && !qualifiedParent) {
+      t.diagnostic(`skipping the local spelling on this host: no qualified sandbox parent (${probeNote})`);
+      continue;
+    }
     const dir = mk(`offload-bridge-${spelling}-`);
     const fx = setupFixture(dir, { target: 'ns/build/courier', executor: 'ok', pollInterval: 1 });
     const { env, w, cloneRepo } = fx;
+    if (spelling === 'local') env.AUTOPILOT_LOCAL_SANDBOX_PARENT = qualifiedParent;
     // The runner-local spelling implies the bwrap sandbox; the preflight runs
     // BEFORE the offload decision, so the fixture stubs the probe itself (the
     // offload path never starts a local sandbox — KR1: no worktree, no sandbox).

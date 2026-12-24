@@ -563,4 +563,176 @@ JSON="$(last_json "$OUT")"
 assert_eq "$(json_get "$JSON" status)" "secret_in_diff" "secret-hit: a real hit is secret_in_diff (err=$(json_get "$JSON" error))"
 assert_contains "$(json_get "$JSON" error)" "contains a secret" "secret-hit: real hit keeps contains a secret (err=$(json_get "$JSON" error))"
 
+# seccomp-bpf and the plain stop must record the same syscall multiset for one fixed program.
+# The trace list is the one grok_boundary_arm actually passes, so dropping mkdir turns this red.
+GB_TRACE="$(grep -o 'trace=chdir,fchdir[^ "]*' "$SCRIPT" | head -n 1)"
+[ -n "$GB_TRACE" ] || fail "seccomp record: trace list missing from grok_boundary_arm"
+if ! command -v strace >/dev/null 2>&1; then
+  echo "SKIP [dispatch-hetero-grok-boundary-ownproc] no strace"
+else
+  GB_PROG="$TEST_TMP/gb-ops.py"
+  GB_DIR="$TEST_TMP/gb-ops-work"
+  cat > "$GB_PROG" <<'PY'
+import os, sys
+d = sys.argv[1]
+os.makedirs(d, exist_ok=True)
+sub = os.path.join(d, "sub")
+os.mkdir(sub)
+open(os.path.join(d, "a.txt"), "w").write("x")
+os.rename(os.path.join(d, "a.txt"), os.path.join(d, "b.txt"))
+os.symlink(os.path.join(d, "b.txt"), os.path.join(d, "c.lnk"))
+os.link(os.path.join(d, "b.txt"), os.path.join(d, "d.hard"))
+os.unlink(os.path.join(d, "d.hard"))
+pid = os.fork()
+if pid == 0:
+    os.chdir(sub)
+    open("e.txt", "w").write("y")
+    os._exit(0)
+os.waitpid(pid, 0)
+PY
+  gb_norm_counts() { # trace-file
+    python3 - "$1" <<'PY'
+import collections, re, sys
+pending = {}
+counts = collections.Counter()
+for raw in open(sys.argv[1], errors="replace"):
+    m = re.match(r"^\s*(\d+)\s+(.*)$", raw.rstrip("\n"))
+    if not m:
+        continue
+    pid, rest = m.group(1), m.group(2)
+    rest = re.sub(r"0x[0-9a-fA-F]+", "0xADDR", rest)
+    if "<unfinished" in rest:
+        pending[pid] = rest.split("(", 1)[0].strip()
+        continue
+    rm = re.match(r"<\.\.\.\s+(\w+)\s+resumed>", rest)
+    if rm:
+        pending.pop(pid, None)
+        counts[rm.group(1)] += 1
+        continue
+    if rest.startswith("+++") or rest.startswith("---"):
+        continue
+    nm = re.match(r"^([A-Za-z0-9_]+)\(", rest)
+    if nm:
+        counts[nm.group(1)] += 1
+for name in sorted(counts):
+    print(f"{name} {counts[name]}")
+PY
+  }
+  rm -rf "$GB_DIR"
+  GB_PLAIN="$TEST_TMP/gb-plain.trace"
+  GB_SEC="$TEST_TMP/gb-sec.trace"
+  # Both stops share one gate: exit 0 and empty stderr. A warning (even with rc 0) is not support.
+  gb_strace_quiet_ok() { # label stdout stderr -- argv
+    local label="$1" out="$2" err="$3"
+    shift 3
+    local rc=0
+    "$@" >"$out" 2>"$err" || rc=$?
+    if [ "$rc" -eq 0 ] && [ ! -s "$err" ]; then
+      return 0
+    fi
+    printf 'SKIP [%s] %s: rc=%s stderr=%s\n' "$TEST_NAME" "$label" "$rc" \
+      "$(tr '\n' ' ' < "$err" 2>/dev/null | head -c 300)"
+    return 1
+  }
+  GB_TRACE_OK=0
+  if gb_strace_quiet_ok "seccomp record plain" "$TEST_TMP/gb-plain.out" "$TEST_TMP/gb-plain.err" \
+      strace -f -q -s 4096 -o "$GB_PLAIN" -e "$GB_TRACE" -- python3 "$GB_PROG" "$GB_DIR"; then
+    rm -rf "$GB_DIR"
+    if gb_strace_quiet_ok "seccomp record seccomp" "$TEST_TMP/gb-sec.out" "$TEST_TMP/gb-sec.err" \
+        strace -f -q --seccomp-bpf -s 4096 -o "$GB_SEC" -e "$GB_TRACE" -- python3 "$GB_PROG" "$GB_DIR"; then
+      GB_TRACE_OK=1
+    fi
+  fi
+  if [ "$GB_TRACE_OK" -eq 1 ]; then
+  GB_PLAIN_C="$(gb_norm_counts "$GB_PLAIN")"
+  GB_SEC_C="$(gb_norm_counts "$GB_SEC")"
+  assert_eq "$GB_SEC_C" "$GB_PLAIN_C" "seccomp record: syscall counts differ from the plain stop"
+  printf '%s\n' "$GB_PLAIN_C" | grep -Eq '^(mkdir|mkdirat) [1-9]' \
+    || fail "seccomp record: mkdir missing from the trace (list=$GB_TRACE)"
+  printf '%s\n' "$GB_PLAIN_C" | grep -Eq '^(rename|renameat|renameat2) [1-9]' \
+    || fail "seccomp record: rename missing"
+  printf '%s\n' "$GB_PLAIN_C" | grep -Eq '^(symlink|symlinkat) [1-9]' \
+    || fail "seccomp record: symlink missing"
+  printf '%s\n' "$GB_PLAIN_C" | grep -Eq '^(link|linkat) [1-9]' \
+    || fail "seccomp record: link missing"
+  printf '%s\n' "$GB_PLAIN_C" | grep -Eq '^(unlink|unlinkat) [1-9]' \
+    || fail "seccomp record: unlink missing"
+  printf '%s\n' "$GB_PLAIN_C" | grep -Eq '^chdir [1-9]' \
+    || fail "seccomp record: chdir missing"
+  printf '%s\n' "$GB_PLAIN_C" | grep -Eq '^(open|openat|openat2|creat) [1-9]' \
+    || fail "seccomp record: open missing"
+  printf '%s\n' "$GB_PLAIN_C" | grep -Eq '^(clone|clone3|fork|vfork) [1-9]' \
+    || fail "seccomp record: spawn missing"
+  fi
+fi
+
+# Same foreign / ownwrite verdicts with the flag forced on and forced off.
+# ownwrite stays boundary_rejected in seccomp mode.
+gb_force_tree() { # dest sed-program
+  local dest="$1" prog="$2"
+  mkdir -p "$dest/hooks"
+  cp -a "$REPO_ROOT/scripts" "$REPO_ROOT/src" "$REPO_ROOT/references" "$dest/"
+  cp -a "$REPO_ROOT/hooks/_shared" "$dest/hooks/"
+  sed_mutant "$REPO_ROOT/scripts/dispatch-hetero.sh" "$dest/scripts/dispatch-hetero.sh" "$prog"
+}
+TREE="$TEST_TMP/tree-sec-off"
+gb_force_tree "$TREE" 's/if \[ "\$_gb_rc" -eq 0 \] \&\& \[ -z "\$_gb_err" \]; then/if false; then/'
+OUT="$(run_dispatch "$TREE/scripts/dispatch-hetero.sh" feat/grok-sec-off-foreign foreign)"
+JSON="$(last_json "$OUT")"
+GB_OFF_FOREIGN="$(json_get "$JSON" status)"
+assert_eq "$GB_OFF_FOREIGN" "committed" "seccomp off: foreign stays committed (err=$(json_get "$JSON" error))"
+OUT="$(run_dispatch "$TREE/scripts/dispatch-hetero.sh" feat/grok-sec-off-own ownwrite)"
+JSON="$(last_json "$OUT")"
+GB_OFF_OWN="$(json_get "$JSON" status)"
+assert_eq "$GB_OFF_OWN" "boundary_rejected" "seccomp off: ownwrite is boundary_rejected (err=$(json_get "$JSON" error))"
+TREE="$TEST_TMP/tree-sec-on"
+gb_force_tree "$TREE" 's/if \[ "\$_gb_rc" -eq 0 \] \&\& \[ -z "\$_gb_err" \]; then/if true; then/'
+OUT="$(run_dispatch "$TREE/scripts/dispatch-hetero.sh" feat/grok-sec-on-foreign foreign)"
+JSON="$(last_json "$OUT")"
+assert_eq "$(json_get "$JSON" status)" "$GB_OFF_FOREIGN" "seccomp on: foreign verdict matches plain mode (err=$(json_get "$JSON" error))"
+assert_not_contains "$JSON" "main_checkout_mutated" "seccomp on: foreign is not main_checkout_mutated"
+OUT="$(run_dispatch "$TREE/scripts/dispatch-hetero.sh" feat/grok-sec-on-own ownwrite)"
+JSON="$(last_json "$OUT")"
+assert_eq "$(json_get "$JSON" status)" "$GB_OFF_OWN" "seccomp on: ownwrite verdict matches plain mode (err=$(json_get "$JSON" error))"
+assert_eq "$(json_get "$JSON" status)" "boundary_rejected" "seccomp on: ownwrite is still boundary_rejected"
+assert_contains "$JSON" "main_checkout_mutated" "seccomp on: ownwrite boundary_code main_checkout_mutated"
+
+# Unsupported --seccomp-bpf (warning + exit 0, or exit 1) must leave the real argv identical to the old stop.
+GB_OLD_TRACE='trace=chdir,fchdir,clone,clone3,fork,vfork,open,openat,openat2,creat,unlink,unlinkat,rename,renameat,renameat2,mkdir,mkdirat,rmdir,truncate,symlink,symlinkat,link,linkat'
+gb_fake_strace_case() { # name exit-on-flag
+  local name="$1" flag_rc="$2"
+  local bin="$TEST_TMP/strace-bin-$name" log="$TEST_TMP/strace-argv-$name.log"
+  mkdir -p "$bin"
+  : > "$log"
+  cat > "$bin/strace" <<EOF
+#!/usr/bin/env bash
+printf '%s\\n' "\$*" >> "$log"
+for a in "\$@"; do
+  if [ "\$a" = "--seccomp-bpf" ]; then
+    echo "strace: seccomp-bpf unavailable, falling back" >&2
+    exit $flag_rc
+  fi
+done
+while [ "\$#" -gt 0 ] && [ "\$1" != "--" ]; do shift; done
+[ "\$1" = "--" ] && shift
+exec "\$@"
+EOF
+  chmod +x "$bin/strace"
+  PATH="$bin:$PATH" OUT="$(run_dispatch "$SCRIPT" "feat/grok-secfake-$name" ownwrite)"
+  JSON="$(last_json "$OUT")"
+  [ -n "$JSON" ] || fail "seccomp fake $name: missing JSON: $OUT"
+  local formal
+  formal="$(grep -v -- '--seccomp-bpf' "$log" | head -n 1)"
+  [ -n "$formal" ] || fail "seccomp fake $name: no formal strace argv in $log"
+  printf '%s\n' "$formal" | grep -q -- '--seccomp-bpf' && fail "seccomp fake $name: formal argv contains --seccomp-bpf: $formal"
+  # Byte-for-byte with the pre-seccomp prefix, aside from the mktemp -o path.
+  local got
+  got="$(printf '%s\n' "$formal" | sed -E 's/-o [^ ]+/-o LOG/; s/ -- .*/ --/')"
+  local want
+  want="-f -q -s 4096 -o LOG -e $GB_OLD_TRACE --"
+  assert_eq "$got" "$want" "seccomp fake $name: formal argv is not the old prefix"
+}
+gb_fake_strace_case warn0 0
+gb_fake_strace_case fail1 1
+
 finalize_test

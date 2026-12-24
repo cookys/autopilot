@@ -16890,7 +16890,7 @@ _worker_has_busy_descendant() {
 # worktree is clean AND the agent CLI has had no descendant process AND the log has not
 # grown, all continuously for COMMIT_QUIET_SECS (clock starts when all hold), TERM the worker group (KILL after a short grace).
 # A running tool or test (a descendant) resets the clock: quiet output alone is not done.
-# Sleeps in 0.2s steps so a worker that exits (or is timed out) returns at once.
+# Waits in 0.2s steps (read on an idle fd, else sleep) so a worker that exits (or is timed out) returns at once.
 
 # Diagnostic-only: the worker's descendant chain (pid:state:comm per hop, ancestor
 # chain under rp up to 8 levels), semicolon-joined. Per-pid /proc reads (01MA4B4HHM);
@@ -16925,20 +16925,34 @@ _cq_diag() { [ "${AUTOPILOT_HETERO_CQ_DIAG:-0}" = 1 ] && [ -n "${LOG:-}" ] && pr
 _supervise_commit_quiet() {
   local rp="$1" poll="${HETERO_COMMIT_QUIET_POLL:-10}"
   local quiet="$COMMIT_QUIET_SECS" size last_size=-1 since=-1 head n
+  local fd=""
   [ "$poll" -gt "$quiet" ] && poll="$quiet"
   [ "$poll" -ge 1 ] || poll=1
+  # Same idle-fd wait as _wait_pid_no_spin: one descriptor for the whole supervise, no per-tick process.
+  exec {fd}<> <(:) || fd=""
   while kill -0 "$rp" 2>/dev/null; do
     n=0
-    while [ "$n" -lt $((poll * 5)) ] && kill -0 "$rp" 2>/dev/null; do sleep 0.2; n=$((n + 1)); done
-    kill -0 "$rp" 2>/dev/null || return 0
+    while [ "$n" -lt $((poll * 5)) ] && kill -0 "$rp" 2>/dev/null; do
+      if [ -n "$fd" ]; then read -t 0.2 -u "$fd" _ || true; else sleep 0.2; fi
+      n=$((n + 1))
+    done
+    kill -0 "$rp" 2>/dev/null || { [ -n "$fd" ] && exec {fd}>&- || true; return 0; }
     # Every tick re-checks ALL eligibility conditions; any failure restarts the clock, which
     # only runs from the first tick where everything holds (never from earlier quiet).
     size="$(stat -c %s "$LOG" 2>/dev/null || echo 0)"
     if [ "$size" != "$last_size" ]; then _cq_diag "log grew $last_size->$size"; last_size="$size"; since=-1; continue; fi
-    if _worker_has_busy_descendant "$rp"; then _cq_diag "busy descendant; tree: $(_worker_tree_diag "$rp")"; since=-1; continue; fi
+    if _worker_has_busy_descendant "$rp"; then
+      # Tree walk and the diag string exist only while the switch is on; the reset is not inside it.
+      if [ "${AUTOPILOT_HETERO_CQ_DIAG:-0}" = 1 ]; then
+        _cq_diag "busy descendant; tree: $(_worker_tree_diag "$rp")"
+      fi
+      since=-1; continue
+    fi
     wt_gitfile_check keep_scratch || { _cq_diag "wt_gitfile_check failed"; since=-1; continue; }
     head="$(_wt_git rev-parse --verify HEAD 2>/dev/null || true)"
-    _cq_diag "head=${head:-none} diff_base=${DIFF_BASE_SHA:-} base=${BASE_SHA:-} rp=$rp sid=$(ps -o sid= -p "$rp" 2>/dev/null | tr -d ' ') pgid=$(ps -o pgid= -p "$rp" 2>/dev/null | tr -d ' ') dirty=$(_wt_git status --porcelain --ignore-submodules=dirty 2>/dev/null | wc -l)"
+    if [ "${AUTOPILOT_HETERO_CQ_DIAG:-0}" = 1 ]; then
+      _cq_diag "head=${head:-none} diff_base=${DIFF_BASE_SHA:-} base=${BASE_SHA:-} rp=$rp sid=$(ps -o sid= -p "$rp" 2>/dev/null | tr -d ' ') pgid=$(ps -o pgid= -p "$rp" 2>/dev/null | tr -d ' ') dirty=$(_wt_git status --porcelain --ignore-submodules=dirty 2>/dev/null | wc -l)"
+    fi
     if [ -z "$head" ] || [ "$head" = "$DIFF_BASE_SHA" ] \
        || { [ "${SCRATCH:-0}" -ne 1 ] && ! _wt_git merge-base --is-ancestor "$BASE_SHA" "$head" 2>/dev/null; } \
        || [ -n "$(_wt_git status --porcelain --ignore-submodules=dirty 2>/dev/null)" ]; then since=-1; continue; fi
@@ -16947,10 +16961,15 @@ _supervise_commit_quiet() {
     COMMIT_QUIET_ENDED=1
     _watchdog_signal_worker TERM || true
     local i=0
-    while [ "$i" -lt 25 ] && kill -0 "$rp" 2>/dev/null; do sleep 0.2; i=$((i + 1)); done
+    while [ "$i" -lt 25 ] && kill -0 "$rp" 2>/dev/null; do
+      if [ -n "$fd" ]; then read -t 0.2 -u "$fd" _ || true; else sleep 0.2; fi
+      i=$((i + 1))
+    done
     if kill -0 "$rp" 2>/dev/null; then _watchdog_signal_worker KILL || true; fi
+    [ -n "$fd" ] && exec {fd}>&- || true
     return 0
   done
+  [ -n "$fd" ] && exec {fd}>&- || true
 }
 
 _hetero_registry_start() {
@@ -17232,7 +17251,16 @@ grok_boundary_arm() {
   # -s 4096: the default 32-byte string cap truncates checkout paths, and a truncated
   # write is then invisible. chdir/fchdir/clone/vfork/fork feed the per-pid cwd.
   # link and openat2 are mutation routes (linkat, symlinkat, renameat2, truncate already are).
-  GROK_BOUNDARY_PREFIX=(strace -f -q -s 4096 -o "$GROK_BOUNDARY_LOG" -e trace=chdir,fchdir,clone,clone3,fork,vfork,open,openat,openat2,creat,unlink,unlinkat,rename,renameat,renameat2,mkdir,mkdirat,rmdir,truncate,symlink,symlinkat,link,linkat --)
+  # --seccomp-bpf stops on syscall entry via a filter instead of a ptrace stop per call.
+  # A build that lacks it warns, exits 0, and falls back to the plain stop — that is not support.
+  # Probe stays inside this function: the background re-exec only carries the named function list.
+  local _gb_err="" _gb_rc=0
+  _gb_err="$(strace -f -q --seccomp-bpf -o /dev/null -e trace=chdir -- true 2>&1)" || _gb_rc=$?
+  GROK_BOUNDARY_PREFIX=(strace -f -q)
+  if [ "$_gb_rc" -eq 0 ] && [ -z "$_gb_err" ]; then
+    GROK_BOUNDARY_PREFIX+=(--seccomp-bpf)
+  fi
+  GROK_BOUNDARY_PREFIX+=(-s 4096 -o "$GROK_BOUNDARY_LOG" -e trace=chdir,fchdir,clone,clone3,fork,vfork,open,openat,openat2,creat,unlink,unlinkat,rename,renameat,renameat2,mkdir,mkdirat,rmdir,truncate,symlink,symlinkat,link,linkat --)
 }
 
 # --- Child-process environment allowlist (chain protection A) ---------------------------------

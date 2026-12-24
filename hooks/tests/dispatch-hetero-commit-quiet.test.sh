@@ -73,6 +73,7 @@ case "$HETERO_TEST_MODE" in
   dirty_sleep) echo ok > ok.txt; sleep 120 ;;
   late_commit) trap 'date +%s > "$HETERO_TEST_PIDFILE.term"; exit 0' TERM; read -t 12 _ <> "$HETERO_TEST_PIDFILE.fifo"; echo ok > ok.txt; git add ok.txt; git -c core.hooksPath=/dev/null -c commit.gpgsign=false -c user.email=t@t -c user.name=t commit -q -m c; date +%s > "$HETERO_TEST_PIDFILE.commit"; read -t 120 _ <> "$HETERO_TEST_PIDFILE.fifo" ;;
   orphan_sleep) git checkout -q --orphan other; git rm -rfq . 2>/dev/null; git -c core.hooksPath=/dev/null -c commit.gpgsign=false -c user.email=t@t -c user.name=t commit -q --allow-empty -m orphan; read -t 120 _ <> "$HETERO_TEST_PIDFILE.fifo" ;;
+  self_exit) echo ok > ok.txt; git add ok.txt; git -c core.hooksPath=/dev/null -c commit.gpgsign=false -c user.email=t@t -c user.name=t commit -q -m c; date +%s%3N > "$HETERO_TEST_PIDFILE.exitms"; exit 0 ;;
 esac
 exit 0
 BODY
@@ -168,5 +169,105 @@ run_case commit_sleep --commit-quiet-secs 0 --timeout 12s
 J="$(last_json "$OUT")"
 assert_eq "$(json_get "$J" note)" "" "disabled no note"
 assert_eq "$(json_get "$J" timed_out)" true "disabled times out"
+
+# Quiet supervision must not fork ps/sleep on every tick when diagnostics are off.
+# Startup still calls ps a handful of times; the old 0.2s loop called both dozens of times.
+CQ_BIN="$TEST_TMP/cq-bin"
+mkdir -p "$CQ_BIN"
+CQ_PS_LOG="$TEST_TMP/cq-ps.log"
+CQ_SLEEP_LOG="$TEST_TMP/cq-sleep.log"
+: > "$CQ_PS_LOG"
+: > "$CQ_SLEEP_LOG"
+CQ_REAL_PS="$(command -v ps)"
+cat > "$CQ_BIN/ps" <<EOF
+#!/usr/bin/env bash
+printf '%s\\n' "\$*" >> "$CQ_PS_LOG"
+exec ${CQ_REAL_PS@Q} "\$@"
+EOF
+chmod +x "$CQ_BIN/ps"
+# Fake sleep lives in the dispatcher shell (BASH_ENV) so each call records the bash caller
+# chain. reap_container's post-KILL sleep 0.2 is a different function from _supervise_commit_quiet.
+CQ_SLEEP_HOOK="$TEST_TMP/cq-sleep-hook.sh"
+cat > "$CQ_SLEEP_HOOK" <<'EOF'
+sleep() {
+  _cq_chain=""
+  _cq_i=0
+  while _cq_line="$(caller "$_cq_i" 2>/dev/null)"; do
+    _cq_chain="${_cq_chain}|${_cq_line}"
+    _cq_i=$((_cq_i + 1))
+  done
+  _cq_ppid_cmd="$(tr '\0' ' ' < "/proc/${PPID}/cmdline" 2>/dev/null || true)"
+  printf '%s\t%s\n' "$*" "${_cq_chain}|ppid=${_cq_ppid_cmd}" >> "${CQ_SLEEP_LOG:?}"
+  command sleep "$@"
+}
+EOF
+AUTOPILOT_HETERO_CQ_DIAG=0 HETERO_COMMIT_QUIET_POLL=1 PATH="$CQ_BIN:$PATH" \
+  BASH_ENV="$CQ_SLEEP_HOOK" CQ_SLEEP_LOG="$CQ_SLEEP_LOG" \
+  run_case commit_sleep --commit-quiet-secs 12
+J="$(last_json "$OUT")"
+assert_eq "$(json_get "$J" status)" committed "quiet-poll status"
+assert_eq "$(json_get "$J" note)" ended_after_commit_quiet "quiet-poll note"
+CQ_SID="$(grep -c -- '-o sid=' "$CQ_PS_LOG" || true)"
+CQ_PGID="$(grep -c -- '-o pgid=' "$CQ_PS_LOG" || true)"
+CQ_PS_N=$((CQ_SID + CQ_PGID))
+[ "$CQ_PS_N" -le 5 ] || fail "quiet-poll ps -o sid= + pgid= was $CQ_PS_N (sid=$CQ_SID pgid=$CQ_PGID), want <= 5"
+# Loop naps and the containment reap both pass 0.2; only the caller chain separates them.
+CQ_LOOP_N="$(awk -F '\t' '$1 == "0.2" && index($2, "_supervise_commit_quiet") { c++ } END { print c+0 }' "$CQ_SLEEP_LOG")"
+CQ_REAP_N="$(awk -F '\t' '$1 == "0.2" && index($2, "reap_container") { c++ } END { print c+0 }' "$CQ_SLEEP_LOG")"
+[ "$CQ_LOOP_N" -eq 0 ] || fail "quiet-poll supervise-loop sleep 0.2 was $CQ_LOOP_N, want 0 (reap_container sleep 0.2 counted separately: $CQ_REAP_N)"
+
+# Diagnostics on: one line carries numeric sid=, pgid=, and dirty= together.
+AUTOPILOT_HETERO_CQ_DIAG=1 HETERO_COMMIT_QUIET_POLL=1 \
+  run_case commit_sleep --commit-quiet-secs 3
+J="$(last_json "$OUT")"
+CQ_LOG="$(printf '%s\n' "$OUT" | sed -n 's/.* log=\([^ ]*\).*/\1/p' | head -n 1)"
+[ -n "$CQ_LOG" ] && [ -f "$CQ_LOG.cqdiag" ] || fail "cqdiag missing (log=$CQ_LOG)"
+grep -E 'sid=[0-9]+.*pgid=[0-9]+.*dirty=[0-9]+' "$CQ_LOG.cqdiag" \
+  || fail "cqdiag lacks one line with numeric sid=, pgid=, and dirty="
+
+# Executor writes its end time (ms) before exiting. The rail's first post-executor line in
+# this run's log is write_scope_absent_log (scope=absent). A watcher reads the log while the
+# dispatch runs and stamps the first moment that line is there; later log lines do not count.
+# Missing marker is a failure. Delta must be < 2s * test_timing_scale.
+CQ_MARK='[dispatch-hetero] write-scope: scope=absent (no --write-scope and no SCOPE line in the brief; not checked)'
+CQ_SEEN="$TEST_TMP/self_exit.markms"
+CQ_LOGROOT="$TEST_TMP/self_exit.tmp"
+mkdir -p "$CQ_LOGROOT"
+(
+  _cq_until=$((SECONDS + $(test_timing_scale 90)))
+  while [ "$SECONDS" -lt "$_cq_until" ]; do
+    for _cq_f in "$CQ_LOGROOT"/hetero-*cq-self_exit-*-log-*; do
+      if [ -f "$_cq_f" ] && grep -F -q "$CQ_MARK" "$_cq_f" 2>/dev/null; then
+        date +%s%3N > "$CQ_SEEN"; exit 0
+      fi
+    done
+    read -t 0.1 _ <> <(:) || true
+  done
+) &
+CQ_WATCH_PID=$!
+TMPDIR="$CQ_LOGROOT" HETERO_COMMIT_QUIET_POLL=1 run_case self_exit --commit-quiet-secs 12 --timeout 60s
+CQ_EXIT_MS="$(tr -cd '0-9' < "$TEST_TMP/self_exit.pid.exitms" 2>/dev/null || true)"
+CQ_LOG="$(printf '%s\n' "$OUT" | sed -n 's/.* log=\([^ ]*\).*/\1/p' | head -n 1)"
+[ -s "$CQ_SEEN" ] || read -t 1 _ <> <(:) || true
+kill "$CQ_WATCH_PID" 2>/dev/null || true
+wait "$CQ_WATCH_PID" 2>/dev/null || true
+if [ -z "$CQ_EXIT_MS" ]; then
+  fail "self_exit: missing executor end millisecond stamp"
+elif [ -z "$CQ_LOG" ] || [ ! -f "$CQ_LOG" ]; then
+  fail "self_exit: run log missing (log=$CQ_LOG)"
+elif ! grep -F -q "$CQ_MARK" "$CQ_LOG"; then
+  fail "self_exit: post-executor marker missing in $CQ_LOG"
+elif [ ! -s "$CQ_SEEN" ]; then
+  fail "self_exit: watcher never saw the marker (log=$CQ_LOG root=$CQ_LOGROOT)"
+else
+  CQ_MARK_MS="$(cat "$CQ_SEEN")"
+  case "$CQ_LOG" in "$CQ_LOGROOT"/*) ;; *) fail "self_exit: log is outside its own dir (log=$CQ_LOG)" ;; esac
+  CQ_LIM_MS=$(( $(test_timing_scale 2) * 1000 ))
+  CQ_DELTA_MS=$(( CQ_MARK_MS - CQ_EXIT_MS ))
+  [ "$CQ_DELTA_MS" -ge 0 ] && [ "$CQ_DELTA_MS" -lt "$CQ_LIM_MS" ] \
+    || fail "self_exit: dispatch continued ${CQ_DELTA_MS}ms after executor exit (limit ${CQ_LIM_MS}ms)"
+fi
+J="$(last_json "$OUT")"
+assert_eq "$(json_get "$J" status)" committed "self_exit status"
 
 finalize_test

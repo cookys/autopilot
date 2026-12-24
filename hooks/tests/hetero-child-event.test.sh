@@ -387,4 +387,60 @@ wait_for "$C16_ERR" "enum out of range" || fail "note detail: NOTE lacks the cou
 assert_contains "$(cat "$C16_ERR")" "enum out of range" "note detail: NOTE carries the courier's stderr line"
 assert_contains "$(cat "$C16_ERR")" "rc=2" "note detail: NOTE carries the rc"
 
+# Watcher poll uses read -t and printf %(%s)T, so a numeric HCE_POLL_S forks neither sleep 1 nor date +%s.
+HCE_BIN="$TEST_TMP/hce-bin"
+mkdir -p "$HCE_BIN"
+HCE_SLEEP_LOG="$TEST_TMP/hce-sleep.log"
+HCE_DATE_LOG="$TEST_TMP/hce-date.log"
+: > "$HCE_SLEEP_LOG"
+: > "$HCE_DATE_LOG"
+HCE_REAL_SLEEP="$(command -v sleep)"
+HCE_REAL_DATE="$(command -v date)"
+cat > "$HCE_BIN/sleep" <<EOF
+#!/usr/bin/env bash
+printf '%s\\n' "\$*" >> "$HCE_SLEEP_LOG"
+if [ "\${1:-}" = "abc" ]; then
+  exec ${HCE_REAL_SLEEP@Q} 0.3
+fi
+exec ${HCE_REAL_SLEEP@Q} "\$@"
+EOF
+cat > "$HCE_BIN/date" <<EOF
+#!/usr/bin/env bash
+printf '%s\\n' "\$*" >> "$HCE_DATE_LOG"
+exec ${HCE_REAL_DATE@Q} "\$@"
+EOF
+chmod +x "$HCE_BIN/sleep" "$HCE_BIN/date"
+export STUB_FLEET_LOG="$TEST_TMP/c-poll.log"
+PATH="$HCE_BIN:$PATH" HCE_POLL_S=1 \
+  bash -c '. "$1"; hce_register_exit_trap; hce_start grok "feat/poll"; sleep 5.5; exit 0' _ "$LIB"
+assert_eq "0" "$?" "poll: runner exit code untouched"
+wait_for "$STUB_FLEET_LOG" "^end " || fail "poll: no end event"
+assert_eq "1" "$(count "$STUB_FLEET_LOG" '^start ')" "poll: one start"
+assert_eq "1" "$(count "$STUB_FLEET_LOG" '^end ')" "poll: one end"
+assert_eq "$(id_of "$STUB_FLEET_LOG" 1)" "$(id_of "$STUB_FLEET_LOG" 2)" "poll: same id on start and end"
+assert_contains "$(sed -n 1p "$STUB_FLEET_LOG")" "--seat seat-a" "poll: start carries the member seat"
+assert_contains "$(sed -n 1p "$STUB_FLEET_LOG")" "--engine grok" "poll: start carries the engine"
+assert_contains "$(sed -n 1p "$STUB_FLEET_LOG")" "--source external" "poll: start is source external"
+assert_contains "$(sed -n 1p "$STUB_FLEET_LOG")" "--task 01M8YBCGKXCDNGZV5ZHHNPTC9E" "poll: start carries task"
+assert_contains "$(sed -n 1p "$STUB_FLEET_LOG")" "--desc feat/poll; pid=" "poll: start carries branch and pid"
+assert_contains "$(sed -n 1p "$STUB_FLEET_LOG")" "--session grok:" "poll: start session is runner:child-id"
+assert_contains "$(sed -n 2p "$STUB_FLEET_LOG")" "--status ok" "poll: end carries status ok"
+HCE_SLEEP1="$(grep -c -x '1' "$HCE_SLEEP_LOG" || true)"
+HCE_DATE_S="$(grep -c -x '+%s' "$HCE_DATE_LOG" || true)"
+[ "$HCE_SLEEP1" -eq 0 ] || fail "poll: sleep 1 during the watcher was $HCE_SLEEP1, want 0"
+# hce_start still mints the id with date +%s (that call is outside the loop). The loop adds none.
+[ "$HCE_DATE_S" -eq 1 ] || fail "poll: date +%s was $HCE_DATE_S, want 1 (id mint only)"
+
+# A non-numeric poll interval stays on sleep (read -t would return at once and spin).
+: > "$HCE_SLEEP_LOG"
+export STUB_FLEET_LOG="$TEST_TMP/c-poll-abc.log"
+PATH="$HCE_BIN:$PATH" HCE_POLL_S=abc \
+  bash -c '. "$1"; hce_register_exit_trap; hce_start grok "feat/abc"; sleep 1.2; exit 0' _ "$LIB"
+wait_for "$STUB_FLEET_LOG" "^end " || fail "poll abc: no end event"
+assert_eq "1" "$(count "$STUB_FLEET_LOG" '^start ')" "poll abc: one start"
+assert_eq "1" "$(count "$STUB_FLEET_LOG" '^end ')" "poll abc: one end"
+HCE_ABC="$(grep -c -x 'abc' "$HCE_SLEEP_LOG" || true)"
+[ "$HCE_ABC" -ge 1 ] || fail "poll abc: sleep was not called (HCE_POLL_S fell through to a non-blocking wait)"
+[ "$HCE_ABC" -lt 20 ] || fail "poll abc: sleep abc ran $HCE_ABC times (spin)"
+
 finalize_test

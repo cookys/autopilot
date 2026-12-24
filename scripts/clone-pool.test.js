@@ -1,0 +1,660 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawn, spawnSync } = require('node:child_process');
+
+function sandbox() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clone-pool-test-'));
+  const query = path.join(dir, 'root-query.js');
+  fs.writeFileSync(query, `#!/usr/bin/env node
+const fs = require('fs');
+for (const p of fs.readFileSync(0, 'utf8').split('\\0').filter(Boolean)) console.log(JSON.stringify({v: 1, path: p, state: 'clear'}));
+`, { mode: 0o755 });
+  fs.mkdirSync(path.join(dir, '.autopilot'));
+  fs.writeFileSync(path.join(dir, '.autopilot', 'config.json'), JSON.stringify({ safe_delete: { root_query_command: query } }));
+  return dir;
+}
+
+function fixture() {
+  const dir = sandbox();
+  const env = { PATH: process.env.PATH, HOME: dir, TMPDIR: dir, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 'test@example.invalid', GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 'test@example.invalid' };
+  const git = (...args) => { const r = spawnSync('git', args, { cwd: dir, env, encoding: 'utf8' }); assert.equal(r.status, 0, r.stderr); return r.stdout.trim(); };
+  git('init', '--bare', 'remote.git');
+  git('init', '-b', 'develop', 'source');
+  fs.writeFileSync(path.join(dir, 'source', 'a'), 'initial');
+  git('-C', 'source', 'add', 'a');
+  git('-C', 'source', 'commit', '-m', 'initial');
+  git('-C', 'source', 'push', path.join(dir, 'remote.git'), 'develop');
+  const config = path.join(dir, 'config.json');
+  fs.writeFileSync(config, JSON.stringify({ pools: { job: { root: dir, size: 1, source: path.join(dir, 'remote.git'), trunk: 'origin/develop' } } }));
+  const acquire = (extraEnv = {}) => spawnSync(process.execPath, [path.join(__dirname, 'clone-pool.js'), 'acquire', '--config', config, '--name', 'job', '--', process.execPath, '-e', ''], { cwd: dir, env: { ...env, ...extraEnv }, encoding: 'utf8' });
+  assert.equal(acquire().status, 0);
+  return { dir, env, git, acquire, clone: path.join(dir, 'job-1'), cleanup: () => fs.rmSync(dir, { recursive: true, force: true }) };
+}
+
+function mutantScript(f, replacements) {
+  let source = fs.readFileSync(path.join(__dirname, 'clone-pool.js'), 'utf8');
+  for (const [before, after] of replacements) {
+    assert.ok(source.includes(before), `mutation anchor missing: ${before}`);
+    source = source.replaceAll(before, after);
+  }
+  const script = path.join(f.dir, 'mutant.js');
+  fs.writeFileSync(script, source);
+  const link = path.join(f.dir, 'lib');
+  if (!fs.existsSync(link)) fs.symlinkSync(path.join(__dirname, 'lib'), link, 'dir');
+  return script;
+}
+
+function mutant(f, replacements, extraEnv = {}, code = '') {
+  return spawnSync(process.execPath, [mutantScript(f, replacements), 'acquire', '--config', path.join(f.dir, 'config.json'), '--name', 'job', '--', process.execPath, '-e', code], { cwd: f.dir, env: { ...f.env, ...extraEnv }, encoding: 'utf8' });
+}
+
+const bypassReasons = ["if (reasons.length) return reasons.join(',');", "if (false) return reasons.join(',');"];
+const bypassTips = ["if (!tip || git(dir, ['merge-base', '--is-ancestor', tip, trunk]).status !== 0) return 'unmerged';", "if (false) return 'unmerged';"];
+const bypassStash = ["if (stash.status !== 0 || stash.stdout.trim()) return 'stash';", "if (false) return 'stash';"];
+
+for (const branch of ['current', 'other']) {
+  test(`negative control: removing commit checks reuses unpublished ${branch} branch`, () => {
+    const f = fixture();
+    try {
+      f.git('-C', f.clone, 'checkout', '-b', 'private');
+      fs.writeFileSync(path.join(f.clone, 'a'), 'private');
+      f.git('-C', f.clone, 'commit', '-am', 'private');
+      if (branch === 'other') f.git('-C', f.clone, 'checkout', '--detach', 'origin/develop');
+      const result = mutant(f, [bypassReasons, bypassTips]);
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(JSON.parse(fs.readFileSync(path.join(f.dir, 'clone-pool.log'), 'utf8').trim().split('\n')[1]).action, 'reused');
+    } finally { f.cleanup(); }
+  });
+}
+
+for (const kind of ['modified', 'untracked', 'stash']) {
+  test(`negative control: removing ${kind} protection causes reuse`, () => {
+    const f = fixture();
+    try {
+      fs.writeFileSync(path.join(f.clone, kind === 'untracked' ? 'private' : 'a'), 'protected');
+      if (kind === 'stash') f.git('-C', f.clone, 'stash', 'push');
+      const result = mutant(f, [bypassReasons, bypassStash]);
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(JSON.parse(fs.readFileSync(path.join(f.dir, 'clone-pool.log'), 'utf8').trim().split('\n')[1]).action, 'reused');
+    } finally { f.cleanup(); }
+  });
+}
+
+test('ignored non-build file prevents reuse, with a negative control', () => {
+  const f = fixture();
+  try {
+    fs.appendFileSync(path.join(f.clone, '.git', 'info', 'exclude'), '\n/private-ignored\n');
+    const file = path.join(f.clone, 'private-ignored');
+    fs.writeFileSync(file, Buffer.from([1, 0, 255]));
+    const result = f.acquire();
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stderr, /跳過 1：.*dirty_ignored/);
+    assert.deepEqual(fs.readFileSync(file), Buffer.from([1, 0, 255]));
+    const unsafe = mutant(f, [bypassReasons]);
+    assert.equal(unsafe.status, 0, unsafe.stderr);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(f.dir, 'clone-pool.log'), 'utf8').trim().split('\n').at(-1)).action, 'reused');
+  } finally { f.cleanup(); }
+});
+
+test('process scan failure keeps the existing slot', () => {
+  const f = fixture();
+  try {
+    const preload = path.join(f.dir, 'proc-error.cjs');
+    fs.writeFileSync(preload, "const fs = require('fs'); const old = fs.readdirSync; fs.readdirSync = function(p, ...a) { if (p === '/proc') { const e = new Error('injected'); e.code = 'EACCES'; throw e; } return old.call(this, p, ...a); };\n");
+    const result = f.acquire({ NODE_OPTIONS: `--require=${preload}` });
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stderr, /跳過 1：.*use_unknown/);
+    const unsafe = mutant(f, [bypassReasons], { NODE_OPTIONS: `--require=${preload}` });
+    assert.equal(unsafe.status, 0, unsafe.stderr);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(f.dir, 'clone-pool.log'), 'utf8').trim().split('\n').at(-1)).action, 'reused', unsafe.stderr);
+  } finally { f.cleanup(); }
+});
+
+test('another process with cwd in slot prevents reuse', async () => {
+  const f = fixture();
+  let child;
+  try {
+    const ready = path.join(f.dir, 'ready');
+    child = spawn(process.execPath, ['-e', 'require("fs").writeFileSync(process.argv[1], "ok"); setInterval(() => {}, 1000)', ready], { cwd: f.clone, env: f.env });
+    for (let n = 0; n < 100 && !fs.existsSync(ready); n++) await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.ok(fs.existsSync(ready));
+    const result = f.acquire();
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stderr, /跳過 1：.*in_use/);
+    const unsafe = mutant(f, [bypassReasons]);
+    assert.equal(unsafe.status, 0, unsafe.stderr);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(f.dir, 'clone-pool.log'), 'utf8').trim().split('\n').at(-1)).action, 'reused');
+  } finally {
+    if (child) { child.kill('SIGTERM'); await new Promise((resolve) => child.once('exit', resolve)); }
+    f.cleanup();
+  }
+});
+
+test('a held lock prevents reuse', async () => {
+  const f = fixture();
+  let child;
+  try {
+    const ready = path.join(f.dir, 'lock-ready');
+    child = spawn('flock', ['-F', '-n', path.join(f.clone, '.autopilot-worktree.lock'), process.execPath, '-e', 'require("fs").writeFileSync(process.argv[1], "ok"); setInterval(() => {}, 1000)', ready], { cwd: f.dir, env: f.env });
+    for (let n = 0; n < 100 && !fs.existsSync(ready); n++) await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.ok(fs.existsSync(ready));
+    const result = f.acquire();
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stderr, /跳過 1：lock unavailable/);
+    const unsafe = mutant(f, [bypassReasons, ["if (result.status !== 0) { fs.closeSync(fd); return null; }", "if (false) { fs.closeSync(fd); return null; }"]]);
+    assert.equal(unsafe.status, 0, unsafe.stderr);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(f.dir, 'clone-pool.log'), 'utf8').trim().split('\n').at(-1)).action, 'reused');
+  } finally {
+    if (child) { child.kill('SIGTERM'); await new Promise((resolve) => child.once('exit', resolve)); }
+    f.cleanup();
+  }
+});
+
+test('two concurrent jobs receive different slots', async () => {
+  const f = fixture();
+  const children = [];
+  try {
+    const config = path.join(f.dir, 'config.json');
+    const doc = JSON.parse(fs.readFileSync(config)); doc.pools.job.size = 2; fs.writeFileSync(config, JSON.stringify(doc));
+    for (let i = 0; i < 2; i++) {
+      const ready = path.join(f.dir, `ready-${i}`);
+      const code = 'require("fs").writeFileSync(process.argv[1], process.env.CLONE); setInterval(() => {}, 1000)';
+      const child = spawn(process.execPath, [path.join(__dirname, 'clone-pool.js'), 'acquire', '--config', config, '--name', 'job', '--', process.execPath, '-e', code, ready], { cwd: f.dir, env: f.env, stdio: 'ignore' });
+      children.push(child);
+      for (let n = 0; n < 200 && !fs.existsSync(ready); n++) await new Promise((resolve) => setTimeout(resolve, 20));
+      assert.ok(fs.existsSync(ready));
+    }
+    assert.notEqual(fs.readFileSync(path.join(f.dir, 'ready-0'), 'utf8'), fs.readFileSync(path.join(f.dir, 'ready-1'), 'utf8'));
+    const unsafe = mutant(f, [bypassReasons, ["if (result.status !== 0) { fs.closeSync(fd); return null; }", "if (false) { fs.closeSync(fd); return null; }"]]);
+    assert.equal(unsafe.status, 0, unsafe.stderr);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(f.dir, 'clone-pool.log'), 'utf8').trim().split('\n').at(-1)).action, 'reused');
+  } finally {
+    await Promise.all(children.map((child) => new Promise((resolve) => { child.once('exit', resolve); child.kill('SIGTERM'); })));
+    f.cleanup();
+  }
+});
+
+test('lock remains held during job and is released on SIGTERM', async () => {
+  const f = fixture();
+  let child;
+  try {
+    const ready = path.join(f.dir, 'term-ready');
+    const code = 'require("fs").writeFileSync(process.argv[1], "ok"); setInterval(() => {}, 1000)';
+    child = spawn(process.execPath, [path.join(__dirname, 'clone-pool.js'), 'acquire', '--config', path.join(f.dir, 'config.json'), '--name', 'job', '--', process.execPath, '-e', code, ready], { cwd: f.dir, env: f.env, stdio: 'ignore' });
+    for (let n = 0; n < 200 && !fs.existsSync(ready); n++) await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.ok(fs.existsSync(ready));
+    const lockfile = path.join(f.clone, '.autopilot-worktree.lock');
+    assert.notEqual(spawnSync('flock', ['-n', lockfile, 'true']).status, 0);
+    const exited = new Promise((resolve) => child.once('exit', resolve));
+    child.kill('SIGTERM');
+    assert.equal(await exited, 143);
+    child = null;
+    assert.equal(spawnSync('flock', ['-n', lockfile, 'true']).status, 0);
+    const script = mutantScript(f, [["const result = await runJob(dir, job);", "fs.closeSync(held.fd); const result = await runJob(dir, job);"]]);
+    fs.unlinkSync(ready);
+    child = spawn(process.execPath, [script, 'acquire', '--config', path.join(f.dir, 'config.json'), '--name', 'job', '--', process.execPath, '-e', code, ready], { cwd: f.dir, env: f.env, stdio: 'ignore' });
+    for (let n = 0; n < 200 && !fs.existsSync(ready); n++) await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.ok(fs.existsSync(ready));
+    assert.equal(spawnSync('flock', ['-n', lockfile, 'true']).status, 0, 'mutant releases lock before job ends');
+    const mutantExit = new Promise((resolve) => child.once('exit', resolve));
+    child.kill('SIGTERM'); await mutantExit; child = null;
+  } finally { if (child) child.kill('SIGTERM'); f.cleanup(); }
+});
+
+test('replacement after locking is detected', () => {
+  const f = fixture();
+  try {
+    const preload = path.join(f.dir, 'replace.cjs');
+    fs.writeFileSync(preload, `const cp = require('child_process'), fs = require('fs'); const old = cp.spawnSync; let swapped = false; cp.spawnSync = function(cmd, args, opts) { const r = old.call(this, cmd, args, opts); if (!swapped && cmd === 'git' && args.includes('fetch') && args.includes(${JSON.stringify(f.clone)})) { swapped = true; fs.renameSync(${JSON.stringify(f.clone)}, ${JSON.stringify(f.clone + '-original')}); fs.mkdirSync(${JSON.stringify(f.clone)}); fs.writeFileSync(${JSON.stringify(path.join(f.clone, '.autopilot-worktree.lock'))}, ''); } return r; };`);
+    const result = f.acquire({ NODE_OPTIONS: `--require=${preload}` });
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stderr, /跳過 1：identity changed/);
+    assert.equal(fs.readFileSync(path.join(f.clone + '-original', 'a'), 'utf8'), 'initial');
+  } finally { f.cleanup(); }
+});
+
+test('negative control: removing inode checks accepts replacement', () => {
+  const f = fixture();
+  try {
+    const alt = path.join(f.dir, 'alternate');
+    fs.cpSync(f.clone, alt, { recursive: true });
+    const preload = path.join(f.dir, 'replace.cjs');
+    fs.writeFileSync(preload, `const cp = require('child_process'), fs = require('fs'); const old = cp.spawnSync; let swapped = false; cp.spawnSync = function(cmd, args, opts) { const r = old.call(this, cmd, args, opts); if (!swapped && cmd === 'git' && args.includes('fetch') && args.includes(${JSON.stringify(f.clone)})) { swapped = true; fs.renameSync(${JSON.stringify(f.clone)}, ${JSON.stringify(f.clone + '-original')}); fs.renameSync(${JSON.stringify(alt)}, ${JSON.stringify(f.clone)}); } return r; };`);
+    const unsafe = mutant(f, [bypassReasons, ["if (!sameIdentity(dir, held)) return 'identity changed';", "if (false) return 'identity changed';"], ["if (reason || !sameIdentity(dir, held))", "if (reason)"]], { NODE_OPTIONS: `--require=${preload}` });
+    assert.equal(unsafe.status, 0, unsafe.stderr);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(f.dir, 'clone-pool.log'), 'utf8').trim().split('\n').at(-1)).action, 'reused');
+  } finally { f.cleanup(); }
+});
+
+test('fetch failure keeps slot and uses overflow', () => {
+  const f = fixture();
+  try {
+    f.git('-C', f.clone, 'remote', 'set-url', 'origin', path.join(f.dir, 'missing.git'));
+    const old = f.git('-C', f.clone, 'rev-parse', 'HEAD');
+    const result = f.acquire();
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stderr, /跳過 1：fetch failed/);
+    assert.equal(f.git('-C', f.clone, 'rev-parse', 'HEAD'), old);
+    const unsafe = mutant(f, [bypassReasons, ["if (git(dir, ['fetch', 'origin']).status !== 0) return 'fetch failed';", "git(dir, ['fetch', 'origin']);"], ["if (remote.status !== 0 || remote.stdout.trim() !== `${trunk.stdout.trim()}\\trefs/heads/${branch}`) return null;", "if (false) return null;"]]);
+    assert.equal(unsafe.status, 0, unsafe.stderr);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(f.dir, 'clone-pool.log'), 'utf8').trim().split('\n').at(-1)).action, 'reused', unsafe.stderr);
+  } finally { f.cleanup(); }
+});
+
+test('configuration size takes effect on next acquisition', () => {
+  const f = fixture();
+  try {
+    fs.writeFileSync(path.join(f.clone, 'a'), 'dirty');
+    const config = path.join(f.dir, 'config.json');
+    const doc = JSON.parse(fs.readFileSync(config)); doc.pools.job.size = 2; fs.writeFileSync(config, JSON.stringify(doc));
+    const result = f.acquire();
+    assert.equal(result.status, 0, result.stderr);
+    const row = JSON.parse(fs.readFileSync(path.join(f.dir, 'clone-pool.log'), 'utf8').trim().split('\n')[1]);
+    assert.equal(row.action, 'created'); assert.equal(row.sequence, 2);
+    const unsafe = mutant(f, [["i <= pool.size", "i <= Math.min(pool.size, 1)"]]);
+    assert.equal(unsafe.status, 0, unsafe.stderr);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(f.dir, 'clone-pool.log'), 'utf8').trim().split('\n').at(-1)).action, 'overflow');
+  } finally { f.cleanup(); }
+});
+
+test('configured custom trunk is reused and retains its own safety checks', () => {
+  const f = fixture();
+  try {
+    f.git('-C', 'source', 'checkout', '-b', 'release');
+    fs.writeFileSync(path.join(f.dir, 'source', 'a'), 'release');
+    f.git('-C', 'source', 'commit', '-am', 'release');
+    f.git('-C', 'source', 'push', path.join(f.dir, 'remote.git'), 'release');
+    f.git('-C', f.clone, 'fetch', 'origin');
+    f.git('-C', f.clone, 'checkout', '--detach', 'origin/release');
+    const config = path.join(f.dir, 'config.json');
+    const doc = JSON.parse(fs.readFileSync(config)); doc.pools.job.trunk = 'origin/release'; fs.writeFileSync(config, JSON.stringify(doc));
+    const legacy = mutant(f, [["ctx.remoteCache.set(path.resolve(dir), { ok: true, targets: [trunk], partialUnknown: false, reason: null });", "// omitted custom trunk cache"]]);
+    assert.equal(legacy.status, 0, legacy.stderr);
+    assert.match(legacy.stderr, /跳過 1：.*not_merged/);
+    const good = f.acquire();
+    assert.equal(good.status, 0, good.stderr);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(f.dir, 'clone-pool.log'), 'utf8').trim().split('\n').at(-1)).action, 'reused');
+    f.git('-C', f.clone, 'checkout', '-b', 'private');
+    fs.writeFileSync(path.join(f.clone, 'a'), 'unpublished');
+    f.git('-C', f.clone, 'commit', '-am', 'private');
+    const privateSha = f.git('-C', f.clone, 'rev-parse', 'HEAD');
+    const blocked = f.acquire();
+    assert.equal(blocked.status, 0, blocked.stderr);
+    assert.match(blocked.stderr, /跳過 1：/);
+    assert.equal(f.git('-C', f.clone, 'rev-parse', 'private'), privateSha);
+    const unsafe = mutant(f, [bypassReasons, bypassTips]);
+    assert.equal(unsafe.status, 0, unsafe.stderr);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(f.dir, 'clone-pool.log'), 'utf8').trim().split('\n').at(-1)).action, 'reused');
+  } finally { f.cleanup(); }
+});
+
+test('shallow clone is skipped, and bypassing the shallow check would reuse it', () => {
+  const f = fixture();
+  try {
+    f.git('-C', f.clone, 'fetch', '--depth=1', 'origin', 'develop');
+    assert.equal(f.git('-C', f.clone, 'rev-parse', '--is-shallow-repository'), 'true');
+    const result = f.acquire();
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stderr, /跳過 1：refs unknown/);
+    const unsafe = mutant(f, [["shallow.status !== 0 || shallow.stdout.trim() !== 'false' || ", ""]]);
+    assert.equal(unsafe.status, 0, unsafe.stderr);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(f.dir, 'clone-pool.log'), 'utf8').trim().split('\n').at(-1)).action, 'reused');
+  } finally { f.cleanup(); }
+});
+
+test('a local branch cannot be used as the remote trunk', () => {
+  const f = fixture();
+  try {
+    f.git('-C', f.clone, 'checkout', '-b', 'private');
+    fs.writeFileSync(path.join(f.clone, 'a'), 'unpublished');
+    f.git('-C', f.clone, 'commit', '-am', 'private');
+    const sha = f.git('-C', f.clone, 'rev-parse', 'private');
+    const config = path.join(f.dir, 'config.json');
+    const doc = JSON.parse(fs.readFileSync(config)); doc.pools.job.trunk = 'private'; fs.writeFileSync(config, JSON.stringify(doc));
+    const result = f.acquire();
+    assert.equal(result.status, 2, result.stderr);
+    assert.match(result.stderr, /跳過 1：refs unknown/);
+    assert.equal(f.git('-C', f.clone, 'rev-parse', 'private'), sha);
+    const unsafe = mutant(f, [[" || remoteRef.status !== 0 || !remoteRef.stdout.startsWith('refs/remotes/origin/')", ""], ["if (remote.status !== 0 || remote.stdout.trim() !== `${trunk.stdout.trim()}\\trefs/heads/${branch}`) return null;", "if (false) return null;"]]);
+    assert.equal(unsafe.status, 0, unsafe.stderr);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(f.dir, 'clone-pool.log'), 'utf8').trim().split('\n').at(-1)).action, 'reused');
+  } finally { f.cleanup(); }
+});
+
+test('a new clone refuses a raw commit as its configured trunk', () => {
+  const f = fixture();
+  try {
+    const sha = f.git('-C', f.clone, 'rev-parse', 'HEAD');
+    const config = path.join(f.dir, 'config.json');
+    const doc = JSON.parse(fs.readFileSync(config));
+    doc.pools.job.root = path.join(f.dir, 'new-root'); doc.pools.job.trunk = sha;
+    fs.writeFileSync(config, JSON.stringify(doc));
+    const result = f.acquire();
+    assert.equal(result.status, 2, result.stderr);
+    assert.match(result.stderr, /跳過 1：refs unknown/);
+    const unsafe = mutant(f, [[" || remoteRef.status !== 0 || !remoteRef.stdout.startsWith('refs/remotes/origin/')", ""], ["if (remote.status !== 0 || remote.stdout.trim() !== `${trunk.stdout.trim()}\\trefs/heads/${branch}`) return null;", "if (false) return null;"]]);
+    assert.equal(unsafe.status, 0, unsafe.stderr);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(doc.pools.job.root, 'clone-pool.log'), 'utf8').trim().split('\n').at(-1)).action, 'overflow');
+  } finally { f.cleanup(); }
+});
+
+test('incomplete slot is skipped even if it contains a git repository', () => {
+  const f = fixture();
+  try {
+    fs.unlinkSync(path.join(f.clone, '.git', 'autopilot-clone-pool-ready'));
+    const result = f.acquire();
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stderr, /跳過 1：incomplete/);
+    const unsafe = mutant(f, [["if (!fs.existsSync(path.join(dir, '.git', 'autopilot-clone-pool-ready'))) return 'incomplete';", "if (false) return 'incomplete';"]]);
+    assert.equal(unsafe.status, 0, unsafe.stderr);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(f.dir, 'clone-pool.log'), 'utf8').trim().split('\n').at(-1)).action, 'reused');
+  } finally { f.cleanup(); }
+});
+
+test('slot inspection I/O error skips the slot and proceeds to overflow', () => {
+  const f = fixture();
+  try {
+    const preload = path.join(f.dir, 'io-error.cjs');
+    const target = path.join(f.clone, '.git', 'info', 'exclude');
+    fs.writeFileSync(preload, `const fs = require('fs'); const old = fs.readFileSync; fs.readFileSync = function(p, ...a) { if (p === ${JSON.stringify(target)}) { const e = new Error('injected'); e.code = 'EACCES'; throw e; } return old.call(this, p, ...a); };`);
+    const result = f.acquire({ NODE_OPTIONS: `--require=${preload}` });
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stderr, /跳過 1：inspection failed: EACCES/);
+    const unsafe = mutant(f, [["try { reason = fresh ? create(dir, pool, held) : reusable(dir, pool, held); }\n      catch (error) { reason = `inspection failed: ${error.code || error.message}`; }", "reason = fresh ? create(dir, pool, held) : reusable(dir, pool, held);"]], { NODE_OPTIONS: `--require=${preload}` });
+    assert.equal(unsafe.status, 2, unsafe.stderr);
+  } finally { f.cleanup(); }
+});
+
+test('slot mkdir error skips the slot and proceeds to overflow', () => {
+  const f = fixture();
+  try {
+    const preload = path.join(f.dir, 'mkdir-error.cjs');
+    fs.writeFileSync(preload, `const fs = require('fs'); const old = fs.mkdirSync; fs.mkdirSync = function(p, ...a) { if (p === ${JSON.stringify(f.clone)}) { const e = new Error('injected'); e.code = 'EACCES'; throw e; } return old.call(this, p, ...a); };`);
+    const result = f.acquire({ NODE_OPTIONS: `--require=${preload}` });
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stderr, /跳過 1：mkdir failed: EACCES/);
+    const unsafe = mutant(f, [["if (error.code !== 'EEXIST') { const reason = `mkdir failed: ${error.code || error.message}`; skipped.push({ sequence: i, reason }); console.error(`跳過 ${i}：${reason}`); continue; }", "if (error.code !== 'EEXIST') throw error;"]], { NODE_OPTIONS: `--require=${preload}` });
+    assert.equal(unsafe.status, 2, unsafe.stderr);
+  } finally { f.cleanup(); }
+});
+
+test('failed overflow is logged without deleting the incomplete slot', () => {
+  const f = fixture();
+  try {
+    fs.writeFileSync(path.join(f.clone, 'a'), 'dirty');
+    const config = path.join(f.dir, 'config.json');
+    const doc = JSON.parse(fs.readFileSync(config)); doc.pools.job.source = path.join(f.dir, 'missing'); fs.writeFileSync(config, JSON.stringify(doc));
+    const result = f.acquire();
+    assert.equal(result.status, 2);
+    const row = JSON.parse(fs.readFileSync(path.join(f.dir, 'clone-pool.log'), 'utf8').trim().split('\n').at(-1));
+    assert.equal(row.action, 'overflow'); assert.match(row.error, /fetch failed/); assert.ok(row.skipped.length);
+    assert.ok(fs.readdirSync(f.dir).some((name) => name.startsWith('job-x-')));
+  } finally { f.cleanup(); }
+});
+
+test('log write failure does not replace the job exit status', () => {
+  const f = fixture();
+  try {
+    const preload = path.join(f.dir, 'log-error.cjs');
+    const target = path.join(f.dir, 'clone-pool.log');
+    fs.writeFileSync(preload, `const fs = require('fs'); const old = fs.appendFileSync; fs.appendFileSync = function(p, ...a) { if (p === ${JSON.stringify(target)}) { const e = new Error('injected'); e.code = 'EACCES'; throw e; } return old.call(this, p, ...a); };`);
+    const result = spawnSync(process.execPath, [path.join(__dirname, 'clone-pool.js'), 'acquire', '--config', path.join(f.dir, 'config.json'), '--name', 'job', '--', process.execPath, '-e', 'process.exit(7)'], { cwd: f.dir, env: { ...f.env, NODE_OPTIONS: `--require=${preload}` }, encoding: 'utf8' });
+    assert.equal(result.status, 7, result.stderr);
+    assert.match(result.stderr, /clone-pool log:/);
+  } finally { f.cleanup(); }
+});
+
+test('missing pool setting exits 2 and identifies field', () => {
+  const dir = sandbox();
+  try {
+    const file = path.join(dir, 'config.json');
+    fs.writeFileSync(file, JSON.stringify({ pools: { job: { root: dir, source: '/example', trunk: 'origin/develop' } } }));
+    const result = spawnSync(process.execPath, [path.join(__dirname, 'clone-pool.js'), 'stats', '--config', file, '--name', 'job', '--hours', '24'], { encoding: 'utf8', env: { PATH: process.env.PATH, HOME: dir, TMPDIR: dir } });
+    assert.equal(result.status, 2);
+    assert.match(result.stderr, /missing size/);
+    const src = fs.readFileSync(path.join(__dirname, 'clone-pool.js'), 'utf8').replace("for (const key of ['root', 'size', 'source', 'trunk'])", "pool.size ||= 1; for (const key of ['root', 'size', 'source', 'trunk'])");
+    const script = path.join(dir, 'mutant.js'); fs.writeFileSync(script, src); fs.symlinkSync(path.join(__dirname, 'lib'), path.join(dir, 'lib'), 'dir');
+    const unsafe = spawnSync(process.execPath, [script, 'stats', '--config', file, '--name', 'job', '--hours', '24'], { encoding: 'utf8', env: { PATH: process.env.PATH, HOME: dir, TMPDIR: dir } });
+    assert.equal(unsafe.status, 0, unsafe.stderr);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+for (const key of ['root', 'source', 'trunk']) {
+  test(`missing ${key} exits 2, with a default-value negative control`, () => {
+    const dir = sandbox();
+    try {
+      const pool = { root: dir, size: 1, source: '/example', trunk: 'origin/develop' };
+      delete pool[key];
+      const file = path.join(dir, 'config.json');
+      fs.writeFileSync(file, JSON.stringify({ pools: { job: pool } }));
+      const env = { PATH: process.env.PATH, HOME: dir, TMPDIR: dir, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' };
+      const args = ['stats', '--config', file, '--name', 'job', '--hours', '24'];
+      const result = spawnSync(process.execPath, [path.join(__dirname, 'clone-pool.js'), ...args], { env, encoding: 'utf8' });
+      assert.equal(result.status, 2); assert.match(result.stderr, new RegExp(`missing ${key}`));
+      const defaultValue = key === 'root' ? dir : 'fake';
+      const src = fs.readFileSync(path.join(__dirname, 'clone-pool.js'), 'utf8').replace("for (const key of ['root', 'size', 'source', 'trunk'])", `pool.${key} ||= ${JSON.stringify(defaultValue)}; for (const key of ['root', 'size', 'source', 'trunk'])`);
+      const script = path.join(dir, 'mutant.js'); fs.writeFileSync(script, src); fs.symlinkSync(path.join(__dirname, 'lib'), path.join(dir, 'lib'), 'dir');
+      const unsafe = spawnSync(process.execPath, [script, ...args], { env, encoding: 'utf8' });
+      assert.equal(unsafe.status, 0, unsafe.stderr);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+}
+
+test('stats counts recent pool records and reports disk use', () => {
+  const dir = sandbox();
+  try {
+    const file = path.join(dir, 'config.json');
+    fs.writeFileSync(file, JSON.stringify({ pools: { job: { root: dir, size: 1, source: '/example', trunk: 'origin/develop' } } }));
+    fs.mkdirSync(path.join(dir, 'job-1'));
+    fs.writeFileSync(path.join(dir, 'clone-pool.log'), JSON.stringify({ time: new Date().toISOString(), pool: 'job', action: 'reused' }) + '\n');
+    const result = spawnSync(process.execPath, [path.join(__dirname, 'clone-pool.js'), 'stats', '--config', file, '--name', 'job', '--hours', '24'], { encoding: 'utf8', env: { PATH: process.env.PATH, HOME: dir, TMPDIR: dir } });
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /reused=1 created=0 overflow=0/);
+    assert.match(result.stdout, /1 \d+\ntotal \d+/);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('creates a locked pool clone and runs the command in it', () => {
+  const dir = sandbox();
+  const env = { PATH: process.env.PATH, HOME: dir, TMPDIR: dir, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 'test@example.invalid', GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 'test@example.invalid' };
+  const run = (cmd, args) => { const r = spawnSync(cmd, args, { cwd: dir, env, encoding: 'utf8' }); assert.equal(r.status, 0, r.stderr); };
+  try {
+    run('git', ['init', '--bare', 'remote.git']);
+    run('git', ['init', '-b', 'develop', 'source']);
+    fs.writeFileSync(path.join(dir, 'source', 'a'), 'a');
+    run('git', ['-C', 'source', 'add', 'a']);
+    run('git', ['-C', 'source', 'commit', '-m', 'initial']);
+    run('git', ['-C', 'source', 'push', path.join(dir, 'remote.git'), 'develop']);
+    const file = path.join(dir, 'config.json');
+    fs.writeFileSync(file, JSON.stringify({ pools: { job: { root: dir, size: 1, source: path.join(dir, 'remote.git'), trunk: 'origin/develop' } } }));
+    const result = spawnSync(process.execPath, [path.join(__dirname, 'clone-pool.js'), 'acquire', '--config', file, '--name', 'job', '--', process.execPath, '-e', 'require("fs").writeFileSync(process.env.CLONE + "/output", "ok")'], { encoding: 'utf8', env });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(fs.readFileSync(path.join(dir, 'job-1', 'output'), 'utf8'), 'ok');
+    assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'clone-pool.log'), 'utf8')).action, 'created');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('clean clone is reused at the latest remote commit', () => {
+  const dir = sandbox();
+  const preload = path.join(dir, 'unreadable.cjs');
+  fs.writeFileSync(preload, `const safe = require(${JSON.stringify(path.join(__dirname, 'lib', 'safe-delete.js'))}); const original = safe.createContext; safe.createContext = (...args) => { const ctx = original(...args); ctx.procSnapshot = { unknown: false, processes: [{pid: process.pid, uids: {real: 0, eff: 0}, unreadable: true, paths: []}] }; return ctx; };`);
+  const env = { PATH: process.env.PATH, HOME: dir, TMPDIR: dir, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 'test@example.invalid', GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 'test@example.invalid' };
+  env.NODE_OPTIONS = `--require=${preload}`;
+  const run = (cmd, args) => { const r = spawnSync(cmd, args, { cwd: dir, env, encoding: 'utf8' }); assert.equal(r.status, 0, r.stderr); return r.stdout.trim(); };
+  try {
+    run('git', ['init', '--bare', 'remote.git']);
+    run('git', ['init', '-b', 'develop', 'source']);
+    fs.writeFileSync(path.join(dir, 'source', 'a'), 'a');
+    run('git', ['-C', 'source', 'add', 'a']);
+    run('git', ['-C', 'source', 'commit', '-m', 'initial']);
+    run('git', ['-C', 'source', 'push', path.join(dir, 'remote.git'), 'develop']);
+    const file = path.join(dir, 'config.json');
+    fs.writeFileSync(file, JSON.stringify({ pools: { job: { root: dir, size: 1, source: path.join(dir, 'remote.git'), trunk: 'origin/develop' } } }));
+    const args = [path.join(__dirname, 'clone-pool.js'), 'acquire', '--config', file, '--name', 'job', '--', process.execPath, '-e', ''];
+    run(process.execPath, args);
+    fs.writeFileSync(path.join(dir, 'source', 'a'), 'new');
+    run('git', ['-C', 'source', 'commit', '-am', 'new']);
+    run('git', ['-C', 'source', 'push', path.join(dir, 'remote.git'), 'develop']);
+    const expected = run('git', ['-C', 'source', 'rev-parse', 'HEAD']);
+    const fake = { dir, env };
+    const unsafe = mutant(fake, [["if (git(dir, ['checkout', '--detach', trunk]).status !== 0) return 'checkout failed';", "if (false) return 'checkout failed';"]]);
+    assert.equal(unsafe.status, 0, unsafe.stderr);
+    assert.notEqual(run('git', ['-C', 'job-1', 'rev-parse', 'HEAD']), expected);
+    run(process.execPath, args);
+    assert.equal(run('git', ['-C', 'job-1', 'rev-parse', 'HEAD']), expected);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'clone-pool.log'), 'utf8').trim().split('\n').at(-1)).action, 'reused');
+    fs.writeFileSync(path.join(dir, 'root-query.js'), `#!/usr/bin/env node\nconst fs = require('fs'); for (const p of fs.readFileSync(0, 'utf8').split('\\0').filter(Boolean)) console.log(JSON.stringify({v:1,path:p,state:'in_use',users:[{pid:123,comm:'test'}]}));\n`, { mode: 0o755 });
+    const blocked = spawnSync(process.execPath, args, { cwd: dir, env, encoding: 'utf8' });
+    assert.equal(blocked.status, 0, blocked.stderr);
+    assert.match(blocked.stderr, /in_use/);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'clone-pool.log'), 'utf8').trim().split('\n').at(-1)).action, 'overflow');
+    assert.equal(run('git', ['-C', 'job-1', 'rev-parse', 'HEAD']), expected);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('dirty slot remains untouched and overflow passes the command exit status', () => {
+  const dir = sandbox();
+  const env = { PATH: process.env.PATH, HOME: dir, TMPDIR: dir, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 'test@example.invalid', GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 'test@example.invalid' };
+  const run = (cmd, args) => { const r = spawnSync(cmd, args, { cwd: dir, env, encoding: 'utf8' }); assert.equal(r.status, 0, r.stderr); };
+  try {
+    run('git', ['init', '--bare', 'remote.git']);
+    run('git', ['init', '-b', 'develop', 'source']);
+    fs.writeFileSync(path.join(dir, 'source', 'a'), 'initial');
+    run('git', ['-C', 'source', 'add', 'a']);
+    run('git', ['-C', 'source', 'commit', '-m', 'initial']);
+    run('git', ['-C', 'source', 'push', path.join(dir, 'remote.git'), 'develop']);
+    const file = path.join(dir, 'config.json');
+    fs.writeFileSync(file, JSON.stringify({ pools: { job: { root: dir, size: 1, source: path.join(dir, 'remote.git'), trunk: 'origin/develop' } } }));
+    const args = [path.join(__dirname, 'clone-pool.js'), 'acquire', '--config', file, '--name', 'job', '--', process.execPath, '-e'];
+    run(process.execPath, [...args, '']);
+    fs.writeFileSync(path.join(dir, 'job-1', 'a'), 'unchanged dirty bytes');
+    const result = spawnSync(process.execPath, [...args, 'process.exit(7)'], { cwd: dir, env, encoding: 'utf8' });
+    assert.equal(result.status, 7, result.stderr);
+    assert.equal(fs.readFileSync(path.join(dir, 'job-1', 'a'), 'utf8'), 'unchanged dirty bytes');
+    assert.match(result.stderr, /跳過 1：/);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'clone-pool.log'), 'utf8').trim().split('\n')[1]).action, 'overflow');
+    const overflow = fs.readdirSync(dir).find((entry) => entry.startsWith('job-x-'));
+    assert.equal(spawnSync('flock', ['-n', path.join(dir, overflow, '.autopilot-worktree.lock'), 'true']).status, 0);
+    const unsafe = mutant({ dir, env }, [["return result;", "return 0;"]], {}, 'process.exit(7)');
+    assert.equal(unsafe.status, 0, unsafe.stderr);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+for (const branch of ['current', 'other']) {
+  test(`unpublished commit on ${branch} branch is preserved`, () => {
+    const f = fixture();
+    try {
+      f.git('-C', f.clone, 'checkout', '-b', 'local');
+      fs.writeFileSync(path.join(f.clone, 'a'), 'private commit');
+      f.git('-C', f.clone, 'commit', '-am', 'private');
+      const sha = f.git('-C', f.clone, 'rev-parse', 'HEAD');
+      if (branch === 'other') f.git('-C', f.clone, 'checkout', '--detach', 'origin/develop');
+      const result = f.acquire();
+      assert.equal(result.status, 0, result.stderr);
+      assert.match(result.stderr, /跳過 1：/);
+      assert.equal(f.git('-C', f.clone, 'rev-parse', 'local'), sha);
+      assert.equal(JSON.parse(fs.readFileSync(path.join(f.dir, 'clone-pool.log'), 'utf8').trim().split('\n')[1]).action, 'overflow');
+    } finally { f.cleanup(); }
+  });
+}
+
+for (const kind of ['modified', 'untracked', 'stash']) {
+  test(`${kind} content is preserved byte for byte`, () => {
+    const f = fixture();
+    try {
+      const file = path.join(f.clone, kind === 'untracked' ? 'private' : 'a');
+      const bytes = Buffer.from([0, 255, 42, 10]);
+      fs.writeFileSync(file, bytes);
+      let stash;
+      if (kind === 'stash') { f.git('-C', f.clone, 'stash', 'push'); stash = f.git('-C', f.clone, 'rev-parse', 'refs/stash'); }
+      const result = f.acquire();
+      assert.equal(result.status, 0, result.stderr);
+      assert.match(result.stderr, /跳過 1：/);
+      if (stash) {
+        assert.equal(f.git('-C', f.clone, 'rev-parse', 'refs/stash'), stash);
+        const object = spawnSync('git', ['-C', f.clone, 'show', 'refs/stash:a'], { cwd: f.dir, env: f.env });
+        assert.equal(object.status, 0); assert.deepEqual(object.stdout, bytes);
+      } else assert.deepEqual(fs.readFileSync(file), bytes);
+    } finally { f.cleanup(); }
+  });
+}
+
+
+test('foreign git environment cannot change another repository', () => {
+  const f = fixture();
+  try {
+    const foreign = path.join(f.dir, 'source');
+    fs.writeFileSync(path.join(foreign, 'a'), 'foreign dirty');
+    const head = f.git('-C', foreign, 'rev-parse', 'HEAD');
+    const index = fs.readFileSync(path.join(foreign, '.git', 'index'));
+    const result = f.acquire({ GIT_DIR: path.join(foreign, '.git'), GIT_WORK_TREE: foreign, GIT_INDEX_FILE: path.join(foreign, '.git', 'index') });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(f.git('-C', foreign, 'rev-parse', 'HEAD'), head);
+    assert.equal(fs.readFileSync(path.join(foreign, 'a'), 'utf8'), 'foreign dirty');
+    assert.deepEqual(fs.readFileSync(path.join(foreign, '.git', 'index')), index);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(f.dir, 'clone-pool.log'), 'utf8').trim().split('\n').at(-1)).action, 'reused');
+  } finally { f.cleanup(); }
+});
+
+for (const fresh of [false, true]) {
+  test(`replacement after fetch leaves the foreign repository untouched (${fresh ? 'create' : 'reuse'})`, () => {
+    const f = fixture();
+    try {
+      if (fresh) fs.rmSync(f.clone, { recursive: true });
+      const foreign = path.join(f.dir, 'source');
+      const head = f.git('-C', foreign, 'rev-parse', 'HEAD');
+      const preload = path.join(f.dir, 'swap.cjs');
+      fs.writeFileSync(preload, `const cp = require('child_process'), fs = require('fs'); const old = cp.spawnSync; cp.spawnSync = function(cmd, args, opts) { const r = old.apply(this, arguments); if (cmd === 'git' && args[1] === 'core.hooksPath=/dev/null' && args.includes(${JSON.stringify(fresh ? 'ls-remote' : 'merge-base')}) && args.includes(${JSON.stringify(f.clone)}) && !fs.existsSync(${JSON.stringify(path.join(f.dir, 'swapped'))})) { fs.renameSync(${JSON.stringify(f.clone)}, ${JSON.stringify(path.join(f.dir, 'old-slot'))}); fs.cpSync(${JSON.stringify(foreign)}, ${JSON.stringify(f.clone)}, {recursive:true}); fs.writeFileSync(${JSON.stringify(path.join(f.dir, 'swapped'))}, 'yes'); } return r; };`);
+      const result = f.acquire({ NODE_OPTIONS: `--require=${preload}` });
+      assert.equal(result.status, 0, result.stderr);
+      assert.match(result.stderr, /identity changed/);
+      assert.equal(f.git('-C', f.clone, 'rev-parse', 'HEAD'), head);
+      assert.equal(fs.readFileSync(path.join(f.clone, 'a'), 'utf8'), 'initial');
+    } finally { f.cleanup(); }
+  });
+}
+
+
+test('job handling TERM and exiting 7 returns 7', async () => {
+  const f = fixture();
+  let child;
+  try {
+    const ready = path.join(f.dir, 'term-ready');
+    const code = 'process.on("SIGTERM", () => process.exit(7)); require("fs").writeFileSync(process.argv[1], "ready"); setInterval(() => {}, 1000)';
+    child = spawn(process.execPath, [path.join(__dirname, 'clone-pool.js'), 'acquire', '--config', path.join(f.dir, 'config.json'), '--name', 'job', '--', process.execPath, '-e', code, ready], { cwd: f.dir, env: f.env });
+    const exited = new Promise((resolve) => child.once('exit', (status, signal) => resolve({ status, signal })));
+    for (let n = 0; n < 200 && !fs.existsSync(ready); n++) await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.ok(fs.existsSync(ready));
+    child.kill('SIGTERM');
+    assert.deepEqual(await exited, { status: 7, signal: null });
+    child = null;
+  } finally { if (child) child.kill('SIGKILL'); f.cleanup(); }
+});
+
+for (const mode of ['in_use', 'unset']) {
+  test(`unreadable root process blocks reuse when root query is ${mode}`, () => {
+    const f = fixture();
+    try {
+      const config = path.join(f.dir, '.autopilot', 'config.json');
+      if (mode === 'unset') fs.unlinkSync(config);
+      else {
+        const query = path.join(f.dir, 'root-query.js');
+        fs.writeFileSync(query, `#!/usr/bin/env node\nconst fs = require('fs'); for (const p of fs.readFileSync(0, 'utf8').split('\\0').filter(Boolean)) console.log(JSON.stringify({v:1,path:p,state:'in_use',users:[{pid:123,comm:'test'}]}));\n`, {mode:0o755});
+      }
+      const preload = path.join(f.dir, 'unreadable.cjs');
+      fs.writeFileSync(preload, `const safe = require(${JSON.stringify(path.join(__dirname, 'lib', 'safe-delete.js'))}); const original = safe.createContext; safe.createContext = (...args) => { const ctx = original(...args); ctx.procSnapshot = { unknown: false, processes: [{pid: process.pid, uids: {real: 0, eff: 0}, unreadable: true, paths: []}] }; return ctx; };`);
+      const head = f.git('-C', f.clone, 'rev-parse', 'HEAD');
+      const bytes = fs.readFileSync(path.join(f.clone, 'a'));
+      const result = f.acquire({ NODE_OPTIONS: `--require=${preload}` });
+      assert.equal(result.status, 0, result.stderr);
+      assert.match(result.stderr, mode === 'in_use' ? /in_use/ : /needs_root_query|use_unknown/);
+      assert.equal(JSON.parse(fs.readFileSync(path.join(f.dir, 'clone-pool.log'), 'utf8').trim().split('\n').at(-1)).action, 'overflow');
+      assert.equal(f.git('-C', f.clone, 'rev-parse', 'HEAD'), head);
+      assert.deepEqual(fs.readFileSync(path.join(f.clone, 'a')), bytes);
+    } finally { f.cleanup(); }
+  });
+}

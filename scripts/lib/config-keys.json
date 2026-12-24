@@ -3556,6 +3556,19 @@
       "note": "Seconds between bench window checks in dispatch-hetero. A non-number falls back to the default."
     },
     {
+      "name": "AUTOPILOT_OFFLOAD_ACCEPT_WAIT_SECONDS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "tuning",
+      "default": "300",
+      "readers": [
+        "scripts/dispatch-hetero.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Maximum seconds to wait for offloaded child acceptance. A non-number falls back to 300."
+    },
+    {
       "name": "AUTOPILOT_OFFLOAD_POLL_SECONDS",
       "kind": "env",
       "audience": "internal",

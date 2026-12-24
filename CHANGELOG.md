@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- 舊做法附件僅提供給允許的引擎；超過 16,384 位元組（中文約 5,400 字）或含金鑰時整段不附（Fleet-Task 01MAMCNKVWJDNB2WNNX7Q6XH8S，no version bump）。
 - 整串 hook 檢查中途中斷會留一筆紀錄（Fleet-Task 01MAKQK7M6B8X0KF897WM3HM6Q，no version bump）：鏈的行程被殺、記憶體用光或當掉時，`gate-events.jsonl` 多一筆 `result: chain_abort`，記時間、席位、工具名、結束碼或訊號、停在哪支檢查；正常結束與正常擋下不多記，判定不變。
 - 設定目錄守門不再因資料參數中的 SQLite 資料庫內容誤擋一般指令（Fleet-Task 01MAKJRRJ4GY3V1K0XDS49SZ5S）。
 - 派工前探測和正式呼叫帶同一套 x-lane（Fleet-Task 01MAKTWEPZ85GNT0Z1P04M7VP0，no version bump）：`scripts/lib/endpoint-probe.js` 先前只靠 `isPublishedLocalEndpoint` 決定帶不帶 x-lane，而它對內建名稱一律回 false，內建 no_token 端點（如 qwen4_35b_local 指到閘道）的探測漏帶 x-lane、被 401 判成 inconclusive 就照派，正式呼叫帶了卻會過。現在標頭值依序取 `PROBE_LANE`（`endpoint-probe.sh` 兩處呼叫都把正式呼叫已解出的 `LOCAL_LANE` 原樣傳入，新登記 `scripts/lib/config-keys.json`）、`local-impl-slot.js` 的 `probeLaneValue(endpoint, env)`、再到原本的 `isPublishedLocalEndpoint` 判斷，任一成立就帶，原本會帶的情形一個不少；空 `LOCAL_LANE` 時照舊落到席位名，不會因空值拒絕（dispatch-review.sh、dispatch-consult.sh 同一探測路徑）。帶了 x-lane 且本來就不用金鑰的端點仍回 401／403 時改判 unreachable（走既有的停下或換席流程），要金鑰的端點維持 inconclusive。測試：`scripts/tests/endpoint-probe-lane.test.js`（本機假閘道五題：內建名稱帶 x-lane、帶了仍 401 判 unreachable、要金鑰 401 維持 inconclusive、名單新名字照舊帶、`PROBE_LANE` 原樣送出；修前三題紅），既有 endpoint-preprobe、local-no-token、local-lane-auth、review-local-lane、local-impl-slot 五份全綠。codex 鏡像已同步。

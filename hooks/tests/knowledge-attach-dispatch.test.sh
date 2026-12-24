@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # fast-gate: full-only (end-to-end dispatch runs; runs in post-merge-suite only)
-# suite-timeout-secs: 420
+# suite-timeout-secs: 900
 # knowledge-attach-dispatch.test.sh — the knowledge-attach prompt temp lives until the whole
-# dispatch is done (Fleet-Task 01MAKR8EC7GDBWZSNM3TE6X9GZ).
+# dispatch is done (Fleet-Task 01MAKR8EC7GDBWZSNM3TE6X9GZ), plus the attach allowlist,
+# secret-scan and size-cap cases (Fleet-Task 01MAMCNKVWJDNB2WNNX7Q6XH8S).
 #
 # When the attached lookup IS the brief, PROMPT_FILE == $KNOWLEDGE_PROMPT_FILE when the
 # engine starts. If EVIDENCE_NOTES_PATH is set, run_agent first copies PROMPT_FILE into
@@ -24,16 +25,58 @@
 #       --skill-mode prompt packs the brief into $PACKED_PROMPT_TEMP, scaffold off,
 #       inline: the packed round commits.
 #
+# Allowlist / scan / cap cases (01MAMCNKVWJDNB2WNNX7Q6XH8S). The throwaway repo's committed
+# scripts/knowledge-lookup.py appends one line to lookup-runs.log in the repo root on every
+# run; the fake engine binaries save the FULL prompt they were handed to baked capture
+# files; all data is fake, nothing touches the network, and every original brief is clean.
+#   (4) attach_local_received — a LOCAL seat (--runner local, LOCAL_RUNNER=1) receives the
+#       marker and the lookup output.
+#   (5) attach_secret_only_dropped — the lookup output carries a fake AWS-shaped key
+#       (assembled from parts in the test and the lookup; no full literal in any file):
+#       the local dispatch still runs, receives the ORIGINAL brief unchanged, stderr names
+#       the secret scan, and no matched content is sent. A China-cloud model on opencode
+#       go does not receive it either (engine_not_allowed). The LOCAL seat (dispatched
+#       exactly like (4)) gets the same drop, verified on the FULL prompt: byte-identical
+#       (after the kt_norm_prompt normalization) to the same local dispatch from the same
+#       repo without the lookup script, stderr names the rule on exactly one line, and no
+#       part of the fake key appears anywhere.
+#   (6) attach_cn_cloud_never — the lookup output is a fake intranet hostname and LAN
+#       address; opencode go with Kimi, MiniMax, GLM and DeepSeek ids, one dispatch each:
+#       the received prompt has neither the marker nor those strings, the lookup script
+#       ran zero times, and the manifest records knowledge_lookup.result engine_not_allowed.
+#   (7) attach_unknown_runner_never — the agy runner (not on the allowlist) gets no attach.
+#   (8) attach_switch_local_to_cn_removed — a local-endpoint cc-shim dispatch whose endpoint
+#       pre-probe is DOWN retreats through the real cloud-fallback path (re-exec from
+#       ORIG_ARGS; cloud_fallback_rung configured to a cloud-China rung, kimi): the child
+#       re-judges the allowlist, attaches nothing, and the China engine receives the
+#       original brief. Under the allowlist the child re-attaches — the case goes red.
+#       The China engine's FULL prompt is additionally compared byte-for-byte (cmp after
+#       the kt_norm_prompt normalization) against the FULL prompt a direct dispatch onto
+#       the same engine receives from the same repo shape WITHOUT the lookup script and
+#       the same brief — so nothing but the per-run fields may differ.
+#       (8b) a local seat that DID receive the attachment dies with a quota error and the
+#       chain retry re-execs onto a China-cloud opencode seat, which gets the original brief.
+#   (9) attach_cap_exact_and_over — a lookup output of exactly 16,384 bytes attaches; one
+#       byte more does not, and stderr names the exceeds limit.
+#
 # The dispatches are independent (own repo, runs dir, TMPDIR) and run in the background
 # together: each one is fork-heavy and takes tens of seconds on a busy host. Assertions
 # stay in the main shell, after the wait.
+# The sealed fixture repins TMPDIR before TEST_tmp allocation and provides the fake bwrap
+# the --runner local case needs (real bwrap cannot start inside this sandbox).
+. "$(dirname "$0")/lib/sealed-fixture.sh"
 . "$(dirname "$0")/lib.sh"
 pin_fake_build_host
 install_cli_sentinels
 unset AUTOPILOT_SESSION_ID CLAUDE_CODE_SESSION_ID AUTOPILOT_LEVEL AUTOPILOT_ROOT_RUN_ID \
   AUTOPILOT_MISSION_ROOT_RUN_ID AUTOPILOT_PARENT_RUN_ID AUTOPILOT_RECONCILE_RECEIPT \
-  AUTOPILOT_WORKTREE_ROOT_RUN_ID AUTOPILOT_DISPATCH_DEPTH 2>/dev/null || true
+  AUTOPILOT_WORKTREE_ROOT_RUN_ID AUTOPILOT_DISPATCH_DEPTH EVIDENCE_NOTES_PATH \
+  AUTOPILOT_EVIDENCE_NOTES 2>/dev/null || true
 export AUTOPILOT_STRIKE_WRITER=off AUTOPILOT_DISPATCH_END_SWEEP=0 DISPATCH_QUIET=1
+# The China-cloud cases (opencode go with Kimi/MiniMax/GLM/DeepSeek ids, the kimi fallback
+# rung) are refused by the CN dispatch gate for non-public-source work; every fixture here
+# is throwaway data, so the gate runs in its test-off mode (same seam as cloud-fallback.test.sh).
+export AUTOPILOT_TEST_CN_GATE_OFF=1
 export ENGINE_CAPABILITY_DIR="$(mktemp -d "$TEST_TMP/cap.XXXXXX")"
 # Ticket-lock namespace pin (the sanctioned test-only override in dispatch-hetero.sh): the
 # suite must not create the shipped per-uid default under a shared /tmp.
@@ -82,21 +125,44 @@ manifest_get() { # <runs-dir> <dotted-key>
   node -e 'const o=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));let v=o;for(const k of process.argv[2].split("."))v=v?.[k];process.stdout.write(v===undefined||v===null?"":String(v))' "$mf" "$2"
 }
 
-# setup_repo <dir> <lookup:py|-> — fresh sandbox repo on develop. With "py", commit a
-# minimal scripts/knowledge-lookup.py (regular file, HEAD-identical: the attach contract).
+# setup_repo <dir> <lookup:py|plain|secret|host|cap|capover|-> — fresh sandbox repo on
+# develop. With a lookup mode, commit a minimal scripts/knowledge-lookup.py (regular file,
+# HEAD-identical: the attach contract) whose output the mode picks; every run appends one
+# line to lookup-runs.log in the repo root, so a case can assert the script ran 0 or N times.
+#   py|plain  one prose line (the original fixture)
+#   secret    a fake AWS-shaped access key, assembled from parts so no full literal
+#             appears in this file or the lookup (the scan matches /AKIA[A-Z0-9]{16}/)
+#   host      a fake intranet hostname and LAN address (clean for the secret scan: the
+#             reverse probe must attach them once the allowlist check is removed)
+#   cap       exactly 16,384 bytes on stdout (the cap is "over 16,384 drops")
+#   capover   16,385 bytes on stdout (one byte over: nothing attaches)
 setup_repo() {
   local dir="$1" lookup="$2"
   mkdir -p "$dir"
   git -C "$dir" init -q -b develop
   git -C "$dir" config user.email t@t; git -C "$dir" config user.name t
-  if [ "$lookup" = "py" ]; then
-    mkdir -p "$dir/scripts"
-    cat > "$dir/scripts/knowledge-lookup.py" <<'PYEOF'
-import sys
-# Prior-art probe: the brief path is argv[1]; the lookup output is plain prose on stdout.
-print("Prior-art sweep: no earlier implementation of this task exists in this repo.")
-PYEOF
-  fi
+  case "$lookup" in
+    py|plain|secret|host|cap|capover)
+      mkdir -p "$dir/scripts"
+      {
+        printf 'import sys\n'
+        printf '# Prior-art probe: the brief path is argv[1]; the lookup output is plain prose on stdout.\n'
+        printf '# Every run appends one line to the run log (cwd is the repo root).\n'
+        printf 'open("lookup-runs.log", "a").write("run\\n")\n'
+        printf 'MODE = "%s"\n' "$lookup"
+        printf 'if MODE == "secret":\n'
+        printf '    print("AKIA" + "IOSF" + "ODNN" + "7EXA" + "MPLE" + "4321")\n'
+        printf 'elif MODE == "host":\n'
+        printf '    print("prior-art mirror at build-cache" + ".internal.corp (LAN http://192.0.2.7:8181)")\n'
+        printf 'elif MODE == "cap":\n'
+        printf '    sys.stdout.write("x" * 16384)\n'
+        printf 'elif MODE == "capover":\n'
+        printf '    sys.stdout.write("x" * 16385)\n'
+        printf 'else:\n'
+        printf '    print("Prior-art sweep: no earlier implementation of this task exists in this repo.")\n'
+      } > "$dir/scripts/knowledge-lookup.py"
+      ;;
+  esac
   echo base > "$dir/base.txt"
   git -C "$dir" add -A
   git -C "$dir" commit -q -m base
@@ -127,7 +193,8 @@ start() {
   CASE_PID[$c]=$!
 }
 collect() {
-  wait "${CASE_PID[$1]}" 2>/dev/null || true
+  [ -n "${CASE_PID[$1]:-}" ] || fail "collect $1: no such case was started"
+  wait "${CASE_PID[$1]:-0}" 2>/dev/null || true
   OUT="$(cat "$TEST_TMP/$1.out" 2>/dev/null)"
   RUN_RC="$(cat "$TEST_TMP/$1.rc" 2>/dev/null)"
   J="$(last_json "$OUT")"
@@ -181,6 +248,296 @@ start c3 run_inline "$R3/repo" "$W3" "$STUB_OK" "$RUNS3" "$KTMP3" feat-packed \
   --skill-mode prompt --skill project-lifecycle
 
 # =====================================================================
+# Allowlist / scan / cap cases (01MAMCNKVWJDNB2WNNX7Q6XH8S).
+# =====================================================================
+run_inline_args() { # <repo> <wtp> <runs> <ktmp> <dispatch-args...> — a generic inline
+  local repo="$1" wtp="$2" runs="$3" ktmp="$4"; shift 4   # dispatch: the case picks the runner
+  mkdir -p "$runs" "$wtp" "$ktmp"
+  (cd "$repo" && \
+    TMPDIR="$ktmp" DISPATCH_DETACH=0 AUTOPILOT_DISPATCH_RUNS_DIR="$runs" \
+    env -u AUTOPILOT_FLEET_TASK -u HETERO_FLEET_TASK_ID \
+    "$SCRIPT" --no-verify-tip --pin-reason "test fixture" \
+    --worktree-parent "$wtp" --context-window off \
+    --repo-root "$repo" --scaffold-tier off "$@" 2>"$runs/dispatch.stderr")
+}
+
+# Fake opencode stub: the rail pipes the prompt to the worker's STDIN and probes --version
+# through opencode-containment.js. The capture path is baked (run_worker spawns env -i).
+mk_stub_oc_kt() { # <path> <capture-file>
+  local path="$1" capture="$2"
+  {
+    printf '#!/usr/bin/env bash\n'
+    printf 'if [ "${1:-}" = "--version" ]; then echo "opencode 1.0.0"; exit 0; fi\n'
+    printf 'cat >> "%s"\n' "$capture"
+    printf 'echo oc-feature > feature.txt\n'
+    printf 'git add feature.txt\n'
+    printf 'git -c user.email=t@t -c user.name=t commit -q -m oc-stub\n'
+    printf 'printf "ok\\n"\n'
+  } > "$path"
+  chmod +x "$path"
+  printf '%s' "$path"
+}
+
+# Fake agy stub: the rail wraps it in lib/agy-stream-json.js — the prompt arrives as one
+# NDJSON line on STDIN, the result event is read back from STDOUT.
+mk_stub_agy_kt() { # <path> <capture-file>
+  local path="$1" capture="$2"
+  {
+    printf '#!/usr/bin/env bash\n'
+    printf 'if [ "${1:-}" = "--version" ]; then echo "agy 1.1.10"; exit 0; fi\n'
+    printf 'if [ "${1:-}" = "models" ]; then printf "gemini-4-hydrogen-low\\tHydrogen\\n"; exit 0; fi\n'
+    printf 'cat >> "%s"\n' "$capture"
+    printf 'printf "%%s\\n" '"'"'{"event":"result","result":{"status":"SUCCESS","response":"ok","usage":{"input_tokens":42}}}'"'"'\n'
+  } > "$path"
+  chmod +x "$path"
+  printf '%s' "$path"
+}
+
+# Fake kimi stub (--kimi-bin fixture seam): the rail invokes it broker-style —
+# `kimi -m <model> -p <prompt text> --output-format text` — so capture every argument.
+mk_stub_kimi_kt() { # <path> <capture-file>
+  local path="$1" capture="$2"
+  {
+    printf '#!/usr/bin/env bash\n'
+    printf 'if [ "${1:-}" = "--version" ]; then echo "kimi 0.41.0"; exit 0; fi\n'
+    printf 'printf "%%s\\n" "$*" >> "%s"\n' "$capture"
+    printf 'echo kimi-feature > feature.txt\n'
+    printf 'git add feature.txt\n'
+    printf 'git -c user.email=t@t -c user.name=t commit -q -m kimi-stub\n'
+    printf 'printf "done\\n"\n'
+  } > "$path"
+  chmod +x "$path"
+  printf '%s' "$path"
+}
+
+_KT_K1='AKIA'; _KT_K2='IOSFODNN'; _KT_K3='7EXAMPLE4321'   # joined at run time only
+FAKE_SECRET_KT="$_KT_K1$_KT_K2$_KT_K3"                      # same value setup_repo's lookup prints
+FAKE_HOST_KT='build-cache.internal.corp'
+FAKE_LAN_KT='http://192.0.2.7:8181'   # RFC 5737 documentation range
+
+# --- (4) attach_local_received: the LOCAL seat receives the marker and the content ---
+R4="$TEST_TMP/c4"; setup_repo "$R4/repo" py
+RUNS4="$R4/runs"; W4="$R4/wts"; KTMP4="$R4/tmp"; mkdir -p "$R4" "$RUNS4" "$W4"
+TEST_BIN="$TEST_TMP/kt-bin"; mkdir -p "$TEST_BIN"
+sealed_fixture_install "$TEST_BIN"
+CL_LOCAL_CAP="$TEST_TMP/captured-local.txt"; : > "$CL_LOCAL_CAP"
+__sf_reap_q="$(printf '%q' "$TEST_BIN/sealed-fixture-reap-own-bridge")"
+__sf_log_q="$(printf '%q' "$TEST_BIN/.sealed-fixture-bridge-pids")"
+cat > "$TEST_BIN/claude" <<EOF
+#!/usr/bin/env bash
+__sf_reap=$__sf_reap_q
+__sf_log=$__sf_log_q
+trap '"\$__sf_reap" "\$__sf_log"' EXIT
+cat >> "$CL_LOCAL_CAP"
+echo local-feature > feature.txt
+git add feature.txt
+git -c user.email=t@t -c user.name=t commit -q -m local-stub
+printf '%s' '{"type":"result","is_error":false,"result":"ok"}'
+EOF
+chmod +x "$TEST_BIN/claude"
+run_local_case() { # <repo> <wtp> <runs> <ktmp> <branch> <prompt-file>
+  local repo="$1" wtp="$2" runs="$3" ktmp="$4" branch="$5" pf="$6"
+  mkdir -p "$runs" "$wtp" "$ktmp"
+  (cd "$repo" && \
+    PATH="$TEST_BIN:$PATH" \
+    TMPDIR="$ktmp" DISPATCH_DETACH=0 AUTOPILOT_DISPATCH_RUNS_DIR="$runs" \
+    AUTOPILOT_TEST_CN_GATE_OFF=1 AUTOPILOT_ENDPOINT_PREPROBE=off AUTOPILOT_LANE=kt-local \
+    AUTOPILOT_ENDPOINTS_ENV="$ktmp/no-endpoints.env" \
+    AUTOPILOT_GATEWAY_TOKEN_DIR="$ktmp/gw-tokens" \
+    AUTOPILOT_ENDPOINT_GLM_LOCAL_URL="http://127.0.0.1:9" \
+    AUTOPILOT_ENDPOINT_GLM_LOCAL_TOKEN="fake-kt-token" \
+    AUTOPILOT_ENDPOINT_GLM_LOCAL_TRANSPORT=plaintext-private \
+    env -u AUTOPILOT_FLEET_TASK -u HETERO_FLEET_TASK_ID \
+    "$SCRIPT" --no-verify-tip --context-window off --runner local --allow-parallel \
+    --pin-reason "test fixture" --model GLM-5.3-Flash \
+    --worktree-parent "$wtp" --repo-root "$repo" --scaffold-tier off \
+    --branch "$branch" --prompt-file "$pf" --endpoint glm_local "${@:7}" 2>"$runs/dispatch.stderr")
+}
+start c4 run_local_case "$R4/repo" "$W4" "$RUNS4" "$KTMP4" feat-local-attach "$BRIEF"
+
+# --- (5) attach_secret_only_dropped: the local dispatch runs, sends the ORIGINAL brief,
+#         stderr names the secret scan; a China-cloud model on opencode go gets none ---
+R5="$TEST_TMP/c5"; setup_repo "$R5/repo" secret
+RUNS5="$R5/runs"; W5="$R5/wts"; KTMP5="$R5/tmp"; mkdir -p "$R5"
+CAP5="$TEST_TMP/captured-c5.txt"; : > "$CAP5"
+STUB_SECRET_GROK="$(mk_stub_kt "$TEST_TMP/grok-secret" "$CAP5" 'echo feature > feature.txt')"
+start c5 run_inline "$R5/repo" "$W5" "$STUB_SECRET_GROK" "$RUNS5" "$KTMP5" feat-secret
+
+R5B="$TEST_TMP/c5b"; setup_repo "$R5B/repo" secret
+RUNS5B="$R5B/runs"; W5B="$R5B/wts"; KTMP5B="$R5B/tmp"; mkdir -p "$R5B"
+CAP5B="$TEST_TMP/captured-c5b.txt"; : > "$CAP5B"
+STUB_OC="$(mk_stub_oc_kt "$TEST_TMP/opencode-kt" "$CAP5B")"
+start c5b run_inline_args "$R5B/repo" "$W5B" "$RUNS5B" "$KTMP5B" \
+  --runner opencode --model opencode-go/kimi-k2.5 --opencode-bin "$STUB_OC" \
+  --branch feat-oc-secret --prompt-file "$BRIEF"
+
+# (5 local) the LOCAL seat gets the same drop, judged on the FULL prompt: c5c is this
+# case's repo shape (secret lookup) and c5d the identical repo WITHOUT the lookup script;
+# both are dispatched exactly the way attach_local_received (c4) dispatches, and the
+# dropped prompt must be byte-identical to the no-lookup one after kt_norm_prompt.
+R5C="$TEST_TMP/c5c"; setup_repo "$R5C/repo" secret
+RUNS5C="$R5C/runs"; W5C="$R5C/wts"; KTMP5C="$R5C/tmp"; mkdir -p "$R5C"
+R5D="$TEST_TMP/c5d"; setup_repo "$R5D/repo" -
+RUNS5D="$R5D/runs"; W5D="$R5D/wts"; KTMP5D="$R5D/tmp"; mkdir -p "$R5D"
+CAP5C="$TEST_TMP/captured-c5c.txt"; : > "$CAP5C"
+CAP5D="$TEST_TMP/captured-c5d.txt"; : > "$CAP5D"
+kt_local_stub_install() { # <bin-dir> <capture-file> — sealed-fixture bin dir + the local
+  local bin="$1" cap="$2"                            # claude stub that captures its stdin (the FULL
+  sealed_fixture_install "$bin"                     # prompt the rail hands the local engine)
+  cat > "$bin/claude" <<EOF
+#!/usr/bin/env bash
+trap '$(printf '%q' "$bin/sealed-fixture-reap-own-bridge") $(printf '%q' "$bin/.sealed-fixture-bridge-pids")' EXIT
+cat >> "$cap"
+echo local-feature > feature.txt
+git add feature.txt
+git -c user.email=t@t -c user.name=t commit -q -m local-stub
+printf '%s' '{"type":"result","is_error":false,"result":"ok"}'
+EOF
+  chmod +x "$bin/claude"
+}
+kt_local_stub_install "$TEST_TMP/kt-bin-5c" "$CAP5C"
+kt_local_stub_install "$TEST_TMP/kt-bin-5d" "$CAP5D"
+run_local_secret_case() {
+  TEST_BIN="$TEST_TMP/kt-bin-5c"   # start() runs this in a subshell: the override stays local
+  run_local_case "$R5C/repo" "$W5C" "$RUNS5C" "$KTMP5C" feat-local-secret "$BRIEF"
+}
+start c5c run_local_secret_case
+run_local_plain_case() {
+  TEST_BIN="$TEST_TMP/kt-bin-5d"
+  run_local_case "$R5D/repo" "$W5D" "$RUNS5D" "$KTMP5D" feat-local-plain "$BRIEF"
+}
+start c5d run_local_plain_case
+
+# --- (6) attach_cn_cloud_never: opencode go x Kimi/MiniMax/GLM/DeepSeek — no marker,
+#         no fake host/LAN strings, the lookup script runs 0 times, engine_not_allowed ---
+oc_cn_start() { # <tag> <model> — starts the case; sets C6_LAST_REPO for assertions.
+  # No command substitution: start() registers the case pid in the caller's shell.
+  local tag="$1" model="$2"
+  local r="$TEST_TMP/c6-$tag" cap="$TEST_TMP/captured-c6-$tag.txt"
+  C6_LAST_REPO="$r"
+  setup_repo "$r/repo" host
+  mkdir -p "$r/runs" "$r/wts" "$r/tmp"
+  : > "$cap"
+  local stub; stub="$(mk_stub_oc_kt "$TEST_TMP/opencode-kt-$tag" "$cap")"
+  start "c6-$tag" run_inline_args "$r/repo" "$r/wts" "$r/runs" "$r/tmp" \
+    --runner opencode --model "$model" --opencode-bin "$stub" \
+    --branch "feat-oc-$tag" --prompt-file "$BRIEF"
+}
+oc_cn_start kimi opencode-go/kimi-k2.5
+oc_cn_start minimax opencode-go/MiniMax-M3
+oc_cn_start glm opencode-go/glm-5.3
+oc_cn_start deepseek opencode-go/deepseek-v4
+
+# --- (7) attach_unknown_runner_never: agy is not on the allowlist — no attach ---
+R7="$TEST_TMP/c7"; setup_repo "$R7/repo" host
+RUNS7="$R7/runs"; W7="$R7/wts"; KTMP7="$R7/tmp"; mkdir -p "$R7"
+CAP7="$TEST_TMP/captured-c7.txt"; : > "$CAP7"
+STUB_AGY="$(mk_stub_agy_kt "$TEST_TMP/agy-kt" "$CAP7")"
+start c7 run_inline_args "$R7/repo" "$W7" "$RUNS7" "$KTMP7" \
+  --runner agy --model gemini-4-hydrogen-low --agy-bin "$STUB_AGY" \
+  --branch feat-agy --prompt-file "$BRIEF"
+
+# --- (8) attach_switch_local_to_cn_removed: a local-endpoint cc-shim dispatch whose
+#         endpoint pre-probe is DOWN re-execs through the real cloud-fallback path onto
+#         the configured cloud-China rung (kimi); the child re-judges the allowlist and
+#         sends the ORIGINAL brief. (The local rail itself has no ran-and-failed re-exec:
+#         the pre-probe retreat is the one local->cloud switch dispatch-hetero owns.) ---
+R8="$TEST_TMP/c8"; setup_repo "$R8/repo" host
+RUNS8="$R8/runs"; W8="$R8/wts"; KTMP8="$R8/tmp"; mkdir -p "$R8" "$RUNS8" "$W8"
+CAP8="$TEST_TMP/captured-c8.txt"; : > "$CAP8"
+STUB_KIMI="$(mk_stub_kimi_kt "$TEST_TMP/kimi-kt" "$CAP8")"
+CFG8="$TEST_TMP/cfg-switch.md"
+printf -- '- on_engine_unavailable: cloud-fallback\n- cloud_fallback_rung: kimi-for-coding/low@kimi\n' > "$CFG8"
+run_switch_case() { # <repo> <wtp> <runs> <ktmp> <branch> <pf>
+  local repo="$1" wtp="$2" runs="$3" ktmp="$4" branch="$5" pf="$6"
+  mkdir -p "$runs" "$wtp" "$ktmp"
+  (cd "$repo" && \
+    REVIEW_LOOP_CONFIG_OVERRIDE="$CFG8" AUTOPILOT_TEST_CN_GATE_OFF=1 \
+    AUTOPILOT_KIMI_LOCAL_ALLOW=1 \
+    AUTOPILOT_ENDPOINT_PREPROBE=on \
+    AUTOPILOT_ENDPOINTS_ENV="$ktmp/no-endpoints.env" \
+    AUTOPILOT_ENDPOINT_GPU1_URL="http://127.0.0.1:9" \
+    AUTOPILOT_ENDPOINT_GPU1_TOKEN="fake-kt-token" \
+    ANTHROPIC_BASE_URL="http://127.0.0.1:9" ANTHROPIC_AUTH_TOKEN="fake-kt-token" \
+    TMPDIR="$ktmp" DISPATCH_DETACH=0 AUTOPILOT_DISPATCH_RUNS_DIR="$runs" \
+    env -u AUTOPILOT_FLEET_TASK -u HETERO_FLEET_TASK_ID \
+    "$SCRIPT" --no-verify-tip --context-window off --runner cc-shim --model mini \
+    --pin-reason "test fixture" --effort low \
+    --worktree-parent "$wtp" --repo-root "$repo" --scaffold-tier off \
+    --branch "$branch" --prompt-file "$pf" --endpoint gpu1 --allow-cloud-fallback \
+    --kimi-bin "$STUB_KIMI" 2>"$runs/dispatch.stderr")
+}
+start c8 run_switch_case "$R8/repo" "$W8" "$RUNS8" "$KTMP8" feat-switch-cn "$BRIEF"
+
+# (8 control) the byte-identity baseline for CAP8: the same repo shape WITHOUT the lookup
+# script, the same brief, the same engine — the fallback rung's model (kimi-for-coding) —
+# dispatched DIRECTLY (no pre-probe, no retreat, no allowlist question).
+R8C="$TEST_TMP/c8c"; setup_repo "$R8C/repo" -
+RUNS8C="$R8C/runs"; W8C="$R8C/wts"; KTMP8C="$R8C/tmp"; mkdir -p "$R8C" "$RUNS8C" "$W8C"
+CAP8C="$TEST_TMP/captured-c8c.txt"; : > "$CAP8C"
+STUB_KIMI_CTL="$(mk_stub_kimi_kt "$TEST_TMP/kimi-kt-ctl" "$CAP8C")"
+run_switch_ctl() { # <repo> <wtp> <runs> <ktmp> <branch> <pf>
+  local repo="$1" wtp="$2" runs="$3" ktmp="$4" branch="$5" pf="$6"
+  mkdir -p "$runs" "$wtp" "$ktmp"
+  (cd "$repo" && \
+    AUTOPILOT_TEST_CN_GATE_OFF=1 AUTOPILOT_KIMI_LOCAL_ALLOW=1 \
+    TMPDIR="$ktmp" DISPATCH_DETACH=0 AUTOPILOT_DISPATCH_RUNS_DIR="$runs" \
+    env -u AUTOPILOT_FLEET_TASK -u HETERO_FLEET_TASK_ID \
+    "$SCRIPT" --no-verify-tip --context-window off --runner kimi \
+    --model kimi-for-coding --effort low \
+    --pin-reason "test fixture" \
+    --worktree-parent "$wtp" --repo-root "$repo" --scaffold-tier off \
+    --branch "$branch" --prompt-file "$pf" --kimi-bin "$STUB_KIMI_CTL" 2>"$runs/dispatch.stderr")
+}
+start c8c run_switch_ctl "$R8C/repo" "$W8C" "$RUNS8C" "$KTMP8C" feat-switch-cn "$BRIEF"
+
+# --- (8b) attached first, then switched: the LOCAL seat receives the attachment, dies with a
+#          quota error leaving nothing behind, and local_busy_next_retry re-execs (from
+#          ORIG_ARGS) onto the pool's China-cloud seat. No production path sets the chain
+#          marker for a first LOCAL seat, so the test sets AUTOPILOT_LOCAL_BUSY_NEXT itself;
+#          the retry, the argv rebuild and the child are the real ones. ---
+R8B="$TEST_TMP/c8b"; setup_repo "$R8B/repo" host
+RUNS8B="$R8B/runs"; W8B="$R8B/wts"; KTMP8B="$R8B/tmp"; mkdir -p "$R8B/aphome" "$R8B/cap" "$R8B/bin"
+CAP8B_LOCAL="$TEST_TMP/captured-c8b-local.txt"; : > "$CAP8B_LOCAL"
+CAP8B_CN="$TEST_TMP/captured-c8b-cn.txt"; : > "$CAP8B_CN"
+STUB_OC8B="$(mk_stub_oc_kt "$TEST_TMP/opencode-kt-8b" "$CAP8B_CN")"
+sealed_fixture_install "$R8B/bin"
+cat > "$R8B/bin/claude" <<EOF
+#!/usr/bin/env bash
+__sf_reap=$(printf '%q' "$R8B/bin/sealed-fixture-reap-own-bridge")
+__sf_log=$(printf '%q' "$R8B/bin/.sealed-fixture-bridge-pids")
+trap '"\$__sf_reap" "\$__sf_log"' EXIT
+cat >> "$CAP8B_LOCAL"
+echo 'local stub: quota exceeded for this account' >&2
+exit 1
+EOF
+chmod +x "$R8B/bin/claude"
+node -e 'const doc={schema:"fleet.model-pool/1",version:1,role_pools:{implementer:{cloud:[{runner:"opencode",model:"opencode-go/kimi-k2.5",hint:"fixture row"}],local:[]}}};process.stdout.write(JSON.stringify({entries:[{name:"fleet.model-pool",payload:JSON.stringify(doc)}]})+"\n")' > "$R8B/pool.json"
+FLEET_POOL_STUB="$R8B/fleet-pool"
+printf '#!/usr/bin/env bash\nif [ "${1:-}" = feed ]; then cat %q; exit 0; fi\nprintf '"'"'{"status":"open"}\\n'"'"'\n' "$R8B/pool.json" > "$FLEET_POOL_STUB"; chmod +x "$FLEET_POOL_STUB"
+run_attached_switch_case() {
+  TEST_BIN="$R8B/bin"   # start() runs this in a subshell: the override stays local
+  export AUTOPILOT_LOCAL_BUSY_NEXT="none/none" AUTOPILOT_HOME="$R8B/aphome" \
+    ENGINE_CAPABILITY_DIR="$R8B/cap" FLEET_BIN="$FLEET_POOL_STUB" AUTOPILOT_FLEET_BIN="$FLEET_POOL_STUB"
+  run_local_case "$R8B/repo" "$W8B" "$RUNS8B" "$KTMP8B" feat-attached-switch "$BRIEF" \
+    --opencode-bin "$STUB_OC8B"
+}
+start c8b run_attached_switch_case
+
+# --- (9) attach_cap_exact_and_over: 16,384 bytes attaches; 16,385 does not ---
+R9A="$TEST_TMP/c9a"; setup_repo "$R9A/repo" cap
+RUNS9A="$R9A/runs"; W9A="$R9A/wts"; KTMP9A="$R9A/tmp"; mkdir -p "$R9A"
+CAP9A="$TEST_TMP/captured-c9a.txt"; : > "$CAP9A"
+STUB_CAP_GROK="$(mk_stub_kt "$TEST_TMP/grok-cap" "$CAP9A" 'echo feature > feature.txt')"
+start c9a run_inline "$R9A/repo" "$W9A" "$STUB_CAP_GROK" "$RUNS9A" "$KTMP9A" feat-cap-ok
+
+R9B="$TEST_TMP/c9b"; setup_repo "$R9B/repo" capover
+RUNS9B="$R9B/runs"; W9B="$R9B/wts"; KTMP9B="$R9B/tmp"; mkdir -p "$R9B"
+CAP9B="$TEST_TMP/captured-c9b.txt"; : > "$CAP9B"
+STUB_CAPOVER_GROK="$(mk_stub_kt "$TEST_TMP/grok-capover" "$CAP9B" 'echo feature > feature.txt')"
+start c9b run_inline "$R9B/repo" "$W9B" "$STUB_CAPOVER_GROK" "$RUNS9B" "$KTMP9B" feat-cap-over
+
+# =====================================================================
 # Collect and assert.
 # =====================================================================
 collect c1
@@ -210,5 +567,193 @@ collect c3
 assert_eq "$RUN_RC" "0" "(3) packed-prompt exit code"
 assert_eq "$(jget "$J" status)" "committed" "(3) status committed (scope check read the brief with the SCOPE line)"
 assert_eq "$(jget "$J" skill_mode_effective)" "prompt" "(3) skill pack was active"
+
+# --- case assertion functions; each prints `ok <case>` / `not ok <case>` and the
+#     tail prints CASES_OK n/6 over the six allowlist/scan/cap cases. ---
+# kt_knowledge_result <runs-dir> <label> — the manifest's knowledge_lookup.result; on a
+# missing manifest, fail with the dispatch's own stderr tail so the precondition is visible.
+kt_knowledge_result() {
+  local runs="$1" case_name="$2" label="$3" mf
+  mf="$(ls "$runs"/*.manifest.json 2>/dev/null | head -n 1)"
+  if [ -z "$mf" ]; then
+    fail "$label: no manifest (rc=$(cat "$TEST_TMP/$case_name.rc" 2>/dev/null)); stdout tail: $(tail -c 900 "$TEST_TMP/$case_name.out" 2>/dev/null | tr '\n' ' '); stderr tail: $(tail -c 400 "$runs/dispatch.stderr" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  node -e 'const o=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(String((o.knowledge_lookup||{}).result??""))' "$mf"
+}
+# kt_norm_prompt <in> <out> — normalize the ONLY field two independent dispatches of the
+# same brief legitimately differ on, so the FULL prompts can be compared byte-for-byte.
+# Replaced with a fixed string, listed here: the per-run path inside the appended
+# "Evidence notes: write <path> (not committed)" line — for the local (bwrap) runner that
+# is the sandbox tmpdir (<case-TMPDIR>/dispatch-hetero-examseal-XXXXXX), for the
+# non-sandboxed runners the worktree (<repo>/.git/worktrees/hetero-<branch>-XXXXXX); in
+# both forms the random 6-char suffix and the case-specific parent differ between runs.
+# No run id and no clock field appear in these prompts (the rail appends only that one
+# per-run path — verified against the raw captures), so that is the whole normalization.
+# The attachment marker and the lookup output text are deliberately NOT normalized: if
+# one differs, the cmp must go red.
+kt_norm_prompt() {
+  sed -E 's|Evidence notes: write .*evidence-notes\.md \(not committed\)|Evidence notes: write <WT>/evidence-notes.md (not committed)|' \
+    "$1" > "$2"
+}
+# kt_prompts_byte_equal <a> <b> <label> — normalize both captures, then cmp them byte-for-byte.
+kt_prompts_byte_equal() {
+  local a="$1" b="$2" label="$3"
+  local na="$TEST_TMP/kt-norm-${label//[!a-z0-9]/_}-a" nb="$TEST_TMP/kt-norm-${label//[!a-z0-9]/_}-b"
+  kt_norm_prompt "$a" "$na"
+  kt_norm_prompt "$b" "$nb"
+  assert_eq "$(cmp -s -- "$na" "$nb" && printf identical || printf differ)" "identical" \
+    "$label: normalized FULL prompts differ (first diff lines): $(diff -u -- "$na" "$nb" 2>/dev/null | head -n 15 | tr '\n' '~')"
+}
+case_assert_local_received() {
+  collect c4
+  assert_eq "$RUN_RC" "0" "(4) local dispatch exit code"
+  assert_eq "$(jget "$J" status)" "committed" "(4) local dispatch committed"
+  assert_eq "$(kt_knowledge_result "$RUNS4" c4 "(4)")" "attached" "(4) manifest knowledge_lookup.result attached"
+  assert_contains "$(cat "$CL_LOCAL_CAP" 2>/dev/null)" "knowledge-lookup" "(4) local engine received the marker"
+  assert_contains "$(cat "$CL_LOCAL_CAP" 2>/dev/null)" "Prior-art sweep" "(4) local engine received the lookup output"
+  assert_contains "$(cat "$CL_LOCAL_CAP" 2>/dev/null)" "SCOPE:" "(4) the original brief body still reaches the local engine"
+}
+case_assert_secret_only_dropped() {
+  collect c5
+  assert_eq "$RUN_RC" "0" "(5) secret-scan dispatch exit code"
+  assert_eq "$(jget "$J" status)" "committed" "(5) secret-scan dispatch still commits"
+  assert_eq "$(manifest_get "$RUNS5" knowledge_lookup.result)" "scan_hit" "(5) manifest knowledge_lookup.result scan_hit"
+  assert_contains "$(cat "$RUNS5/dispatch.stderr" 2>/dev/null)" "attachment omitted: secret scan (rule: token_prefix)" "(5) stderr names the secret scan rule"
+  local part
+  for part in "$_KT_K2" "$_KT_K3"; do
+    assert_not_contains "$(cat "$RUNS5/dispatch.stderr" 2>/dev/null)" "$part" "(5) stderr carries no part of the fake key"
+  done
+  assert_not_contains "$(cat "$CAP5" 2>/dev/null)" "knowledge-lookup" "(5) received prompt has no marker"
+  assert_not_contains "$(cat "$CAP5" 2>/dev/null)" "$FAKE_SECRET_KT" "(5) received prompt carries no matched secret text"
+  assert_not_contains "$(cat "$CAP5" 2>/dev/null)" "Prior-art sweep" "(5) received prompt carries no lookup output"
+  assert_contains "$(cat "$CAP5" 2>/dev/null)" "SCOPE:" "(5) the original brief body still reaches the engine"
+  collect c5b
+  assert_contains "$(cat "$CAP5B" 2>/dev/null)" "SCOPE:" "(5) opencode go China model was handed the original brief"
+  assert_not_contains "$(cat "$RUNS5/dispatch.stderr" 2>/dev/null)" "$FAKE_SECRET_KT" "(5) stderr carries no matched secret text"
+  assert_not_contains "$(cat "$CAP5B" 2>/dev/null)" "knowledge-lookup" "(5) opencode go China model received no marker"
+  assert_not_contains "$(cat "$CAP5B" 2>/dev/null)" "$FAKE_SECRET_KT" "(5) opencode go China model received no secret text"
+  assert_eq "$(kt_knowledge_result "$RUNS5B" c5b "(5) opencode go China model")" "engine_not_allowed" "(5) opencode go China model manifest engine_not_allowed"
+  # (5 local) the LOCAL seat, dispatched like (4): the dispatch runs normally, stderr names
+  # the rule on exactly one line, no part of the fake key appears anywhere, and the FULL
+  # received prompt is byte-identical to the no-lookup-script local dispatch (same
+  # kt_norm_prompt normalization as (8)).
+  collect c5c
+  assert_eq "$RUN_RC" "0" "(5 local) local dispatch exit code"
+  assert_eq "$(jget "$J" status)" "committed" "(5 local) local dispatch still commits"
+  assert_eq "$(manifest_get "$RUNS5C" knowledge_lookup.result)" "scan_hit" "(5 local) manifest knowledge_lookup.result scan_hit"
+  assert_eq "$(grep -c 'attachment omitted: secret scan (rule: token_prefix)' "$RUNS5C/dispatch.stderr" 2>/dev/null)" "1" "(5 local) stderr names the secret scan rule on exactly one line"
+  for part in "$_KT_K2" "$_KT_K3"; do
+    assert_not_contains "$(cat "$RUNS5C/dispatch.stderr" 2>/dev/null)" "$part" "(5 local) stderr carries no part of the fake key"
+    assert_not_contains "$(cat "$CAP5C" 2>/dev/null)" "$part" "(5 local) received prompt carries no part of the fake key"
+  done
+  assert_not_contains "$(cat "$RUNS5C/dispatch.stderr" 2>/dev/null)" "$FAKE_SECRET_KT" "(5 local) stderr carries no matched secret text"
+  assert_not_contains "$(cat "$CAP5C" 2>/dev/null)" "knowledge-lookup" "(5 local) received prompt has no marker"
+  assert_not_contains "$(cat "$CAP5C" 2>/dev/null)" "$FAKE_SECRET_KT" "(5 local) received prompt carries no matched secret text"
+  assert_not_contains "$(cat "$CAP5C" 2>/dev/null)" "Prior-art sweep" "(5 local) received prompt carries no lookup output"
+  assert_contains "$(cat "$CAP5C" 2>/dev/null)" "SCOPE:" "(5 local) the original brief body still reaches the local engine"
+  collect c5d
+  assert_eq "$RUN_RC" "0" "(5 local-ctl) no-lookup local dispatch exit code"
+  assert_eq "$(jget "$J" status)" "committed" "(5 local-ctl) no-lookup local dispatch committed"
+  kt_prompts_byte_equal "$CAP5C" "$CAP5D" "(5 local) FULL local prompt vs no-lookup local prompt"
+}
+case_assert_cn_cloud_never() {
+  local tag cap repo
+  for tag in kimi minimax glm deepseek; do
+    collect "c6-$tag"
+    cap="$TEST_TMP/captured-c6-$tag.txt"
+    repo="$TEST_TMP/c6-$tag/repo"
+    assert_eq "$(kt_knowledge_result "$TEST_TMP/c6-$tag/runs" "c6-$tag" "(6 $tag)")" "engine_not_allowed" "(6 $tag) manifest knowledge_lookup.result engine_not_allowed"
+    assert_contains "$(cat "$cap" 2>/dev/null)" "SCOPE:" "(6 $tag) the engine was handed the original brief"
+    assert_not_contains "$(cat "$cap" 2>/dev/null)" "knowledge-lookup" "(6 $tag) received prompt has no marker"
+    assert_not_contains "$(cat "$cap" 2>/dev/null)" "$FAKE_HOST_KT" "(6 $tag) received prompt has no fake intranet hostname"
+    assert_not_contains "$(cat "$cap" 2>/dev/null)" "$FAKE_LAN_KT" "(6 $tag) received prompt has no LAN address"
+    if [ -s "$repo/lookup-runs.log" ]; then
+      fail "(6 $tag) the lookup script ran $(wc -l < "$repo/lookup-runs.log" | tr -d ' ') times, expected 0"
+    fi
+  done
+}
+case_assert_unknown_runner_never() {
+  collect c7
+  assert_contains "$(cat "$CAP7" 2>/dev/null)" "SCOPE:" "(7) agy was handed the original brief"
+  assert_not_contains "$(cat "$CAP7" 2>/dev/null)" "knowledge-lookup" "(7) agy received no marker"
+  assert_not_contains "$(cat "$CAP7" 2>/dev/null)" "Prior-art sweep" "(7) agy received no lookup output"
+  assert_eq "$(kt_knowledge_result "$RUNS7" c7 "(7)")" "engine_not_allowed" "(7) agy manifest engine_not_allowed"
+  if [ -s "$R7/repo/lookup-runs.log" ]; then
+    fail "(7) the lookup script ran for agy, expected 0 runs"
+  fi
+}
+case_assert_switch_local_to_cn_removed() {
+  collect c8
+  assert_eq "$(jget "$J" runner)" "kimi" "(8) the run finished on the cloud-China kimi rung"
+  assert_contains "$(cat "$TEST_TMP/c8.out" 2>/dev/null)" "actual_engine: kimi/kimi-for-coding" "(8) stdout records the retreat to kimi"
+  assert_contains "$(cat "$RUNS8/dispatch.stderr" 2>/dev/null)" "retreating once to cloud rung" "(8) stderr records the pre-probe retreat"
+  assert_eq "$(kt_knowledge_result "$RUNS8" c8 "(8)")" "engine_not_allowed" "(8) child re-judged the allowlist: engine_not_allowed"
+  assert_contains "$(cat "$CAP8" 2>/dev/null)" "SCOPE:" "(8) the kimi engine received the original brief body"
+  assert_not_contains "$(cat "$CAP8" 2>/dev/null)" "knowledge-lookup" "(8) the kimi engine received no attachment marker"
+  assert_not_contains "$(cat "$CAP8" 2>/dev/null)" "$FAKE_HOST_KT" "(8) the kimi engine received no fake intranet hostname"
+  assert_not_contains "$(cat "$CAP8" 2>/dev/null)" "$FAKE_LAN_KT" "(8) the kimi engine received no LAN address"
+  assert_contains "$(cat "$CAP8" 2>/dev/null)" "add a file" "(8) the kimi engine received the brief task line"
+  if [ -s "$R8/repo/lookup-runs.log" ]; then
+    fail "(8) the lookup script ran across the switch, expected 0 runs"
+  fi
+  # (8 byte) the China engine's FULL prompt equals, byte-for-byte after the
+  # kt_norm_prompt normalization, the FULL prompt of a DIRECT dispatch onto the same
+  # engine from the same repo shape without the lookup script and the same brief: no
+  # attachment marker, no lookup text, and nothing else the retreat path adds or drops.
+  collect c8c
+  assert_eq "$RUN_RC" "0" "(8 ctl) direct China dispatch exit code"
+  assert_eq "$(jget "$J" status)" "committed" "(8 ctl) direct China dispatch committed"
+  assert_contains "$(cat "$CAP8C" 2>/dev/null)" "SCOPE:" "(8 ctl) the direct China dispatch handed the original brief"
+  kt_prompts_byte_equal "$CAP8" "$CAP8C" "(8) FULL China-engine prompt vs no-lookup direct dispatch"
+  collect c8b
+  assert_contains "$(cat "$CAP8B_LOCAL" 2>/dev/null)" "knowledge-lookup" "(8b) the first, local seat received the attachment"
+  assert_contains "$(cat "$CAP8B_LOCAL" 2>/dev/null)" "$FAKE_HOST_KT" "(8b) the first, local seat received the lookup output"
+  assert_eq "$(jget "$(last_json "$(cat "$TEST_TMP/c8b.out" 2>/dev/null)")" runner)" "opencode" "(8b) the run finished on the China-cloud seat"
+  assert_contains "$(cat "$CAP8B_CN" 2>/dev/null)" "add a file" "(8b) the China-cloud seat was handed the brief"
+  assert_not_contains "$(cat "$CAP8B_CN" 2>/dev/null)" "knowledge-lookup" "(8b) the China-cloud seat got no marker"
+  assert_not_contains "$(cat "$CAP8B_CN" 2>/dev/null)" "$FAKE_HOST_KT" "(8b) the China-cloud seat got no fake intranet hostname"
+  assert_not_contains "$(cat "$CAP8B_CN" 2>/dev/null)" "$FAKE_LAN_KT" "(8b) the China-cloud seat got no LAN address"
+  if [ "$(wc -l < "$R8B/repo/lookup-runs.log" 2>/dev/null | tr -d ' ')" != 1 ]; then
+    fail "(8b) the lookup script must run exactly once (for the local seat only)"
+  fi
+}
+case_assert_cap_exact_and_over() {
+  collect c9a
+  assert_eq "$RUN_RC" "0" "(9 exact) dispatch exit code"
+  assert_eq "$(manifest_get "$RUNS9A" knowledge_lookup.result)" "attached" "(9 exact) exactly 16384 bytes attaches"
+  assert_contains "$(cat "$CAP9A" 2>/dev/null)" "knowledge-lookup" "(9 exact) the engine received the attached marker"
+  collect c9b
+  assert_eq "$(manifest_get "$RUNS9B" knowledge_lookup.result)" "too_large" "(9 over) 16385 bytes does not attach"
+  assert_contains "$(cat "$RUNS9B/dispatch.stderr" 2>/dev/null)" "output exceeds 16384 bytes" "(9 over) stderr names the exceeds limit"
+  assert_contains "$(cat "$CAP9B" 2>/dev/null)" "SCOPE:" "(9 over) the engine was handed the original brief"
+  assert_not_contains "$(cat "$CAP9B" 2>/dev/null)" "knowledge-lookup" "(9 over) the engine received no marker"
+}
+
+KT_CASEResults=()
+kt_case() { # <case-name> <assert-fn>: run the assertions, tag the case ok/not ok
+  local name="$1" fn="$2" before="${#__TEST_FAIL_MSGS[@]}" after
+  "$fn"
+  after="${#__TEST_FAIL_MSGS[@]}"
+  if [ "$after" -eq "$before" ]; then
+    printf 'ok %s\n' "$name"
+    KT_CASEResults+=("ok $name")
+  else
+    printf 'not ok %s\n' "$name"
+    KT_CASEResults+=("not ok $name")
+  fi
+}
+kt_case attach_local_received case_assert_local_received
+kt_case attach_secret_only_dropped case_assert_secret_only_dropped
+kt_case attach_cn_cloud_never case_assert_cn_cloud_never
+kt_case attach_unknown_runner_never case_assert_unknown_runner_never
+kt_case attach_switch_local_to_cn_removed case_assert_switch_local_to_cn_removed
+kt_case attach_cap_exact_and_over case_assert_cap_exact_and_over
+KT_OK=0
+for _kt_r in "${KT_CASEResults[@]}"; do
+  case "$_kt_r" in "ok "*) KT_OK=$((KT_OK + 1)) ;; esac
+done
+printf 'CASES_OK %s/6\n' "$KT_OK"
+unset _kt_r
 
 finalize_test

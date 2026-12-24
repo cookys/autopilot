@@ -30,11 +30,14 @@
 // scripts/lib/outbound-secret-scan.js (the same scanner the caller runs on the whole prompt,
 // so a hit there can never be caused by the attachment). The output is written to a private
 // temp file next to <out>, scanned, and the temp is removed. A scan hit — or a scan that
-// cannot run — attaches nothing: result "scan_hit", bytes 0, and no category is printed.
+// cannot run — attaches nothing: result "scan_hit", bytes 0, plus "rules": the names of the
+// scanner rules that hit (sorted, unique; only names from SCAN_RULES, anything else is
+// "unknown"). No matched text, position, length or context is ever printed.
 //
 // The tool never fails the dispatch: it always exits 0 and prints exactly one JSON line on
 // stdout, no content:
 //   {"result":"attached|empty|timeout|error|absent|already|scan_hit","bytes":<appended bytes>,"ms":<ms>}
+// (a scan_hit line also carries "rules":[...]).
 // Only "attached" means <out> now holds the brief plus the lookup; every other result leaves
 // the caller's PROMPT_FILE untouched.
 "use strict";
@@ -48,6 +51,18 @@ const MAX_BUFFER = 16 * 1024;
 // The HEAD blob of the lookup script itself (source, not output): generous, but a blob
 // over this is treated as unusable rather than read unbounded.
 const HEAD_MAX_BUFFER = 1024 * 1024;
+// The category names outbound-secret-scan.js documents.
+const SCAN_RULES = new Set([
+  "pem_key", "bearer_token", "token_prefix", "url_credentials",
+  "long_base64", "long_hex", "number_run", "b64_key32",
+]);
+
+// The scanner's --categories line -> the rule names safe to log.
+function ruleNames(categoriesLine) {
+  const names = String(categoriesLine || "").split(",").map((n) => n.trim()).filter(Boolean)
+    .map((n) => (SCAN_RULES.has(n) ? n : "unknown"));
+  return names.length ? [...new Set(names)].sort() : ["unknown"];
+}
 
 function parseArgs(argv) {
   const opts = {};
@@ -107,8 +122,8 @@ function hasMarkerLine(text) {
 
 // Scan ONLY the lookup output with the same outbound-secret-scan the caller runs on the
 // whole prompt. The text goes into a private temp file next to <out>, is scanned, and the
-// temp is removed; returns true when clean, false on a hit or when the scan cannot run
-// (fail closed: an unscannable attachment is not sent).
+// temp is removed; returns null when clean, else the rule names on a hit, or ["unknown"]
+// when the scan cannot run (fail closed: an unscannable attachment is not sent).
 function scanLookupOutput(out, lookupText) {
   const probe = path.join(path.dirname(out), `${path.basename(out)}.scan-${process.pid}`);
   let scan;
@@ -120,7 +135,7 @@ function scanLookupOutput(out, lookupText) {
   try {
     probeFd = fs.openSync(probe, "wx", 0o600);
   } catch {
-    return false; // planted or otherwise unusable probe name: attach nothing
+    return ruleNames(""); // planted or otherwise unusable probe name: attach nothing
   }
   try {
     fs.writeFileSync(probeFd, lookupText);
@@ -130,19 +145,20 @@ function scanLookupOutput(out, lookupText) {
       { timeout: 5000, killSignal: "SIGKILL", maxBuffer: MAX_BUFFER },
     );
   } catch {
-    return false;
+    return ruleNames("");
   } finally {
     try { fs.closeSync(probeFd); } catch {}
     try { fs.unlinkSync(probe); } catch {}
   }
-  if (scan.error) return false; // spawn failure or the 5s timeout: attach nothing
-  return scan.status === 0; // 1 = hit, 2 = unreadable, anything else counts as an error
+  if (scan.error) return ruleNames(""); // spawn failure or the 5s timeout: attach nothing
+  if (scan.status === 0) return null;
+  return ruleNames(String(scan.stdout || "")); // 1 = hit, 2 = unreadable, anything else errors
 }
 
 function main() {
   const started = Date.now();
-  const finish = (result, bytes) => {
-    const line = JSON.stringify({ result, bytes: bytes || 0, ms: Date.now() - started });
+  const finish = (result, bytes, rules) => {
+    const line = JSON.stringify({ result, bytes: bytes || 0, ms: Date.now() - started, ...(rules ? { rules } : {}) });
     process.stdout.write(line + "\n");
     return 0;
   };
@@ -195,12 +211,13 @@ function main() {
       if (run.error && run.error.code === "ETIMEDOUT") return finish("timeout");
       if (run.signal) return finish("timeout"); // killed via killSignal at the timeout
       if (run.status !== 0) return finish("error");
-      if (fs.statSync(capFile).size > MAX_BUFFER) return finish("error"); // over the cap: attach nothing
+      if (fs.statSync(capFile).size > MAX_BUFFER) return finish("too_large"); // over the cap: attach nothing
       const lookupText = fs.readFileSync(capFile, "utf8");
       if (lookupText.trim().length === 0) return finish("empty");
 
       const separator = briefText.endsWith("\n") ? "\n" : "\n\n";
-      if (!scanLookupOutput(out, lookupText)) return finish("scan_hit");
+      const rules = scanLookupOutput(out, lookupText);
+      if (rules) return finish("scan_hit", 0, rules);
       const appended = Buffer.from(`${separator}${MARKER}\n${lookupText}`, "utf8");
       fs.writeFileSync(out, Buffer.concat([briefBytes, appended]));
       return finish("attached", appended.length);
@@ -213,4 +230,5 @@ function main() {
   }
 }
 
-process.exitCode = main();
+if (require.main === module) process.exitCode = main();
+module.exports = { ruleNames };

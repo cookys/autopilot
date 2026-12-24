@@ -574,12 +574,14 @@ const mustFinish = (stem) => INCOMPLETE_DENIES.has(stem) || stem === INCOMPLETE_
 //   =hold <guard> <class>   not judged yet      =deny <guard> <class>   judged: block (or output rewritten)
 //   =free                   all judged, none blocks
 function guardTracker(stems, note, stdin) {
-  const state = new Map(stems.filter(mustFinish).map((s) => [s, { at: 'hold', path_class: 'not_parsed' }]));
+  // Every member's judged class is tracked, so a block row names the class of the path and never the path itself.
+  // Only the members that must finish drive the `=` verdict lines and the unfinished replacement.
+  const state = new Map(stems.map((s) => [s, { must: mustFinish(s), at: mustFinish(s) ? 'hold' : 'free', path_class: 'not_parsed', settled: false }]));
   let last = '';
   const publish = () => {
     let line = '=free';
     for (const at of ['deny', 'hold']) {
-      const found = [...state].find(([, v]) => v.at === at);
+      const found = [...state].find(([, v]) => v.must && v.at === at);
       if (found) { line = `=${at} ${found[0]} ${found[1].path_class}`; break; }
     }
     if (line !== last) note(last = line);
@@ -599,7 +601,7 @@ function guardTracker(stems, note, stdin) {
       const v = state.get(stem);
       if (!v) return r;
       let result = r;
-      if ((r.timedOut || (r.code !== 0 && r.code !== 2)) && !v.settled) {
+      if (v.must && (r.timedOut || (r.code !== 0 && r.code !== 2)) && !v.settled) {
         const out = stem === INCOMPLETE_COVERS ? coverText(stdin) : denyText();
         result = { ...r, code: 0, out: Buffer.from(out), incomplete: { why: r.timedOut ? 'timeout' : 'crash', path_class: v.path_class } };
       }
@@ -652,7 +654,9 @@ function runExecutor(units, stdin, dir, results, note, guards) {
       const script = path.join(dir, `${unit.stem}.js`);
       const argv = process.argv;
       let memberResult;
-      if (INCOMPLETE_DENIES.has(unit.stem)) globalThis[REPORTER] = (seen) => guards.report(unit.stem, seen);
+      // Every member may report: a block row names the class of the path (guard-progress.js), whatever the
+      // member's unfinished handling is. Only must-finish members drive the verdict lines.
+      globalThis[REPORTER] = (seen) => guards.report(unit.stem, seen);
       try {
         if (CHAIN_MEMBERS.includes(unit.stem)) {
           memberResult = capture(() => require(script).runHook(stdin), { capMs: unit.timeoutMs });
@@ -818,7 +822,7 @@ async function runParallel({ stdin, members, event = 'PostToolUse', note = () =>
     if (unit.stem === 'opt-in-multiplexer' || process.env.AUTOPILOT_HOOK_CHAIN === '0') {
       const start = Date.now();
       const child = runMultiplexer(unit, stdin, dir, timeoutMs, immediate,
-        INCOMPLETE_DENIES.has(unit.stem) ? (seen) => guards.report(unit.stem, seen) : null);
+        (seen) => guards.report(unit.stem, seen));
       arms.push(child.arm);
       pending.push(child.done.then((result) => {
         results[index] = guards.settle(unit.stem, { ...result, ms: Date.now() - start });

@@ -100,12 +100,38 @@ function checkRow(b, want) {
   assert.strictEqual(row.digest, 'da39a3ee5e6b');
 }
 
+// The read guard need not finish: its own chain died on it, the call passes and the row names the member, not a guard.
 test('out of memory: one row, and it names the member', () => withBox({ 'claude-home-read-guard': 'oom' }, (b) => {
   const r = run(b, PRE, LOW);
+  assert.deepStrictEqual([r.status, r.signal], [null, 'SIGABRT'], r.stderr.slice(0, 300));
+  assert.ok(!r.stdout.includes('deny'), 'not blocked: the read guard need not finish');
+  checkRow(b, { stage: 'claude-home-read-guard', code: null, signal: 'SIGABRT' });
+  assert.deepStrictEqual(fs.readdirSync(path.join(b.base, 'tmp')), [], 'no temp file left');
+}));
+
+// The guards that must finish keep their own handling when the read guard's loosened (Fleet 01MAKQK7M6B8X0KF897WM3HM6Q).
+test('out of memory in a guard that must finish: blocked, and the row names the member', () => {
+  for (const stem of ['cn-cli-outbound-guard', 'depth0-delegate-gate']) withBox({}, (b) => {
+    for (const s of ['cn-cli-outbound-guard', 'depth0-delegate-gate']) fs.writeFileSync(path.join(b.dir, `${s}.js`), STUB);
+    fs.writeFileSync(path.join(b.dir, `${stem}.js.mode`), 'oom');
+    const r = run(b, [...PRE, 'cn-cli-outbound-guard', 'depth0-delegate-gate'], LOW);
+    assert.deepStrictEqual([r.status, r.signal], [0, null], r.stderr.slice(0, 300));
+    assert.match(r.stdout, /"permissionDecision":"deny"/);
+    checkRow(b, { stage: stem, code: null, signal: 'SIGABRT', guard: stem });
+  });
+});
+
+// The read guard dies while a guard that must finish has not been judged: the call is still blocked, and the row
+// names the guard that was still judging.
+test('the read guard dies first, a guard that must finish has not answered: still blocked', () => withBox({ 'claude-home-read-guard': 'oom' }, (b) => {
+  for (const stem of ['cn-cli-outbound-guard', 'depth0-delegate-gate']) {
+    fs.writeFileSync(path.join(b.dir, `${stem}.js`), STUB);
+    fs.writeFileSync(path.join(b.dir, `${stem}.js.mode`), 'wait');
+  }
+  const r = run(b, [...PRE, 'cn-cli-outbound-guard', 'depth0-delegate-gate'], { ...LOW, AUTOPILOT_PTC_TIMEOUT_MS: '400' });
   assert.deepStrictEqual([r.status, r.signal], [0, null], r.stderr.slice(0, 300));
   assert.match(r.stdout, /"permissionDecision":"deny"/);
-  checkRow(b, { stage: 'claude-home-read-guard', code: null, signal: 'SIGABRT', guard: 'claude-home-read-guard' });
-  assert.deepStrictEqual(fs.readdirSync(path.join(b.base, 'tmp')), [], 'no temp file left');
+  checkRow(b, { stage: 'claude-home-read-guard', code: null, signal: 'SIGABRT', guard: 'cn-cli-outbound-guard' });
 }));
 
 test('killed by SIGKILL: one row, in both chains and with the early exit off', () => {
@@ -166,7 +192,13 @@ test('normal ends write no row and the verdict is the one of node alone', () => 
         const r = run(b, args, extra);
         assert.deepStrictEqual(rows(b), [], `${name}: no row`);
         const n = runNode(b, args, extra);
-        assert.deepStrictEqual([r.status, r.signal, r.stdout], [n.status, n.signal, n.stdout], `${name}: same verdict`);
+        if (name === 'a member throws' && args[0] === '--pre') {
+          // A finished --pre chain with merged code 1 travels as the agreed code (node alone exits with it) and
+          // the wrapper restores 1: the caller sees the old code (Fleet 01MAKQK7M6B8X0KF897WM3HM6Q).
+          assert.deepStrictEqual([r.status, r.signal, r.stdout], [1, n.signal, n.stdout], `${name}: same verdict`);
+        } else {
+          assert.deepStrictEqual([r.status, r.signal, r.stdout], [n.status, n.signal, n.stdout], `${name}: same verdict`);
+        }
         if (name === 'deny') assert.match(r.stdout, /"permissionDecision":"deny"/);
         if (name === 'exit 2') assert.deepStrictEqual([r.status, r.stderr], [2, 'stub block']);
       });

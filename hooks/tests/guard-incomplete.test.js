@@ -358,6 +358,22 @@ test('the temp dir is broken: a chain that cannot start blocks Bash and passes t
   }, ROOT);
 });
 
+// A --pre chain that finished normally with merged code 1 (a member that need not finish threw) is not an unfinished
+// chain: without a progress file the entry says so with an agreed code, the wrapper restores 1, and no tool is
+// blocked (Fleet 01MAKQK7M6B8X0KF897WM3HM6Q). The verdict is the one of node alone, whose code travels.
+test('a finished --pre chain with merged code 1 and no progress file is not judged, for Bash, Read, Grep and Glob', () => {
+  for (const tool of ['Bash', 'Read', 'Grep', 'Glob']) withBox({ 'lease-progress-emit': 'throw' }, (b) => {
+    const r = run(b, { TMPDIR: path.join(b.base, 'missing') }, { tool });
+    passes(r, `${tool}: the finished chain is not judged`);
+    assert.strictEqual(r.status, 1, `${tool}: the caller still sees 1 (${r.stderr.slice(0, 200)})`);
+    assert.strictEqual(rows(b).find((x) => x.result === 'chain_abort'), undefined, `${tool}: no abort row`);
+    const input = JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: tool, session_id: 's', tool_input: { command: 'echo hi' } });
+    const n = spawnSync(process.execPath, [path.join(b.root, 'hooks', 'post-tool-chain.js'), ...PRE],
+      { input, env: env(b), encoding: 'utf8', timeout: 60000 });
+    assert.strictEqual(n.stdout, r.stdout, `${tool}: the output is node's own`);
+  }, ROOT);
+});
+
 test('the temp dir is broken, the PostToolUse run: a 1 without a progress file is still a normal end (exit 1, no verdict, no row)', () => {
   brokenTree('hooks/post-tool-chain.js', "'use strict';\n", "'use strict';\nthrow new Error('broken');\n", (root) => {
     withBox({}, (b) => {
@@ -367,6 +383,34 @@ test('the temp dir is broken, the PostToolUse run: a 1 without a progress file i
       assert.strictEqual(r.status, 1, `the old end: ${r.stderr.slice(0, 300)}`);
       assert.strictEqual(decision(r).permissionDecision, undefined, 'no verdict');
       assert.strictEqual(rows(b).find((x) => x.result === 'chain_abort'), undefined, 'no abort row for a normal end');
+    }, root);
+  });
+});
+
+// The caller writes the payload and keeps the pipe open: the leftover read after a dead chain is bounded, so the
+// shell judges anyway (Fleet 01MAKQK7M6B8X0KF897WM3HM6Q). The writer holds the FIFO for 15 s; the judgement may
+// not wait for it.
+test('the caller keeps the pipe open: the leftover read is bounded and the block judgement still runs', () => {
+  brokenTree('hooks/post-tool-chain.js', "'use strict';\n", "'use strict';\nprocess.exit(1);\n", (root) => {
+    withBox({}, (b) => {
+      const fifo = path.join(b.base, 'open.fifo');
+      spawnSync('mkfifo', [fifo]);
+      const input = JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', session_id: 's', tool_input: { command: 'echo hi' } });
+      // The subshell keeps the write end open while it sleeps: the payload is written, the pipe stays open.
+      // Detached, so the whole group goes at once and nothing holds the test's stdio after the run.
+      const writer = spawn('sh', ['-c', '( printf \'%s\' "$1"; sleep 15 ) > "$2"', 'sh', input, fifo], { stdio: 'ignore', detached: true });
+      const t0 = Date.now();
+      let r;
+      try {
+        // Opened for reading only after the writer, so both ends meet; the writer never closes the pipe.
+        const fd = fs.openSync(fifo, fs.constants.O_RDONLY);
+        r = spawnSync('sh', [path.join(b.root, 'hooks', 'fleet-hook-run.sh'), 'post-tool-chain', ...PRE],
+          { stdio: [fd, 'pipe', 'pipe'], env: env(b, { TMPDIR: path.join(b.base, 'missing') }), encoding: 'utf8', timeout: 20000 });
+        fs.closeSync(fd);
+      } finally { try { process.kill(-writer.pid, 'SIGKILL'); } catch { /* already gone */ } }
+      const what = `bounded read ${r.signal} ${r.stderr.slice(0, 200)}`;
+      blocked(r, what);
+      assert.ok(Date.now() - t0 < 8000, `the read is bounded, took ${Date.now() - t0} ms`);
     }, root);
   });
 });

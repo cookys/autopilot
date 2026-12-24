@@ -245,10 +245,37 @@ chain_read() {
   done
 }
 
+# chain_stdin_left: what is left of the hook's stdin, read within a second. A caller that wrote the payload but keeps
+# the pipe open must not hold the judgement of a chain that died before reading it (Fleet 01MAKQK7M6B8X0KF897WM3HM6Q).
+# A non-zero rc says the read did not end in time: the tool is then unknown and chain_blocks decides. Without
+# timeout(1) a watchdog kills the read one second in, so no host hangs here either.
+chain_stdin_left() {
+  if command -v timeout >/dev/null 2>&1; then
+    timeout -s KILL 1 cat 2>/dev/null
+    return $?
+  fi
+  cat 2>/dev/null &
+  cat_pid=$!
+  # The watchdog keeps no copy of the substitution's pipe: an orphaned sleep would hold it open for its whole second.
+  ( sleep 1; kill -KILL "$cat_pid" 2>/dev/null ) >/dev/null 2>&1 &
+  watch_pid=$!
+  wait "$cat_pid" 2>/dev/null
+  cat_rc=$?
+  kill -KILL "$watch_pid" 2>/dev/null
+  wait "$watch_pid" 2>/dev/null
+  return "$cat_rc"
+}
+
 # chain_finished <exit code>: the chain writes the name of each member before it runs and `done` as its last line; a normal
 # end and a normal block both have `done`.
+# chain_done1_rc: the agreed code post-tool-chain.js sends for a --pre chain that finished normally with merged code 1
+# (a member that need not finish threw): a plain 1 without a progress file means "died before finishing", the wrapper
+# restores 1 for the caller (hooks/post-tool-chain.js's CHAIN_DONE_1_RC is the same number). Not 0, 1, 2 or 124-159.
+chain_done1_rc=160
 chain_finished() {
   [ "$chain_at" != done ] || return 0
+  # The agreed code says the chain ended normally, even without a progress line to read it from.
+  [ "${node_done1-}" = 1 ] && return 0
   case $1 in
     # Without a progress line (no file, or a chain that writes none) these codes say nothing — except a 1, which in
     # the --pre chain is only reachable without `done` when it died before finishing (the entry writes `done` right
@@ -349,8 +376,10 @@ run_chain() {
     printf '' >"$chain_out" 2>/dev/null || chain_out=
   fi
   chain_restarted=
+  node_done1=
   while :; do
     node_pid=
+    node_done1=
     trap 'chain_signal HUP' HUP
     trap 'chain_signal INT' INT
     trap 'chain_signal TERM' TERM
@@ -374,6 +403,10 @@ run_chain() {
     node_pid=$!
     wait "$node_pid" 2>/dev/null
     node_rc=$?
+    # A normal end with merged code 1 arrives as the agreed code and goes out as 1 again: node_done1 tells
+    # chain_finished that the chain ended normally even without a progress line, and everything downstream
+    # (records, signal replay, the caller) keeps seeing the old code.
+    if [ "$node_rc" = "$chain_done1_rc" ]; then node_rc=1; node_done1=1; fi
     trap - HUP INT TERM
     chain_read
     chain_hold_before=$chain_hold
@@ -387,9 +420,10 @@ run_chain() {
     if [ "$chain_mode" = --pre ]; then
       # The judgement needs the payload: when it was not saved (broken temp dir) and this run read the shell's own
       # stdin, take what is left of it — a chain that died at startup left it unread, a chain that consumed it
-      # leaves nothing, and an empty tool blocks as before (Fleet 01MAKQK7M6B8X0KF897WM3HM6Q).
+      # leaves nothing, and an empty tool blocks as before (Fleet 01MAKQK7M6B8X0KF897WM3HM6Q). The read is
+      # bounded: a caller that keeps the pipe open leaves the tool unknown, and the block judgement runs.
       [ -n "$chain_stdin0" ] && [ -z "$ptpayload" ] && {
-        ptpayload=$(cat 2>/dev/null)
+        ptpayload=$(chain_stdin_left) || ptpayload=
         pttool=
         case $ptpayload in
           *'"tool_name"'*)

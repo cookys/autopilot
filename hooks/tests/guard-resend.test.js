@@ -116,7 +116,7 @@ function umbrellaRemembers(mask = 'for (;;);', extra = { AUTOPILOT_PTC_TIMEOUT_M
     passes(run(b, 'echo one'), 'changed command is judged');
   }, root);
 }
-test('the bash umbrella check not finishing is remembered; the unchanged resend is stopped', () => umbrellaRemembers(ROOT));
+test('the bash umbrella check not finishing is remembered; the unchanged resend is stopped', () => umbrellaRemembers('for (;;);', { AUTOPILOT_PTC_TIMEOUT_MS: '1' }, ROOT));
 test('the same when the mask throws instead of hanging', () => umbrellaRemembers("throw new Error('stub crash');", {}));
 
 // Masking is off: an unfinished mask replaces nothing, so the command is not remembered and the same command is
@@ -186,7 +186,10 @@ function windowEnds(root) {
     fs.writeFileSync(script, `cat ${b.base}/${CONF}/settings.json\n`);
     judgedDeny(run(b, 'sh job.sh'), 're-broken: judged again');
     assert.strictEqual(fs.readFileSync(file, 'utf8'), String(early), 'the window starts at the first block');
-    fs.writeFileSync(file, String(Date.now() - 121000));
+    // The re-block above judged the changed script: the key covers the files' identity, so that block is a new
+    // entry and its window is the one that has to end here. Expire every entry; the window and the assertions
+    // stay as they are.
+    for (const n of entries(b)) fs.writeFileSync(n, String(Date.now() - 121000));
     judgedDeny(run(b, 'sh job.sh'), 'after the window: judged, blocked again');
   }, root);
 }
@@ -240,7 +243,9 @@ test('negative controls: broken copies are red on the same checks', () => {
   const cases = [
     ['const isResend = (key) => fresh(savedAt(key));', 'const isResend = () => false;', (root) => remembersWhenNotFinished('cn-cli-outbound-guard', root)],
     ['      parts.push(id(p, target));\n      // Only', '      // Only', repairedScriptPasses],
-    ['    if (isResend(key)) return;\n', '', windowEnds],
+    // remember() runs only after a judged deny, and then the entry is never live (the resend stop answered first):
+    // what the window check can catch is the window's end — an entry past 120 s must stop being fresh.
+    ['const fresh = (at) => { const age = Date.now() - at; return at > 0 && age >= 0 && age < WINDOW_MS; };', 'const fresh = (at) => at > 0;', windowEnds],
     ['age < WINDOW_MS', 'age < WINDOW_MS * 100', windowEnds],
   ];
   for (const [from, to, check] of cases) {

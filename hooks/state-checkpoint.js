@@ -15,6 +15,11 @@
  * - Fail-open: exit 0 even on errors (matches large-file-warner / log-error
  *   / reload-watch convention)
  * - chmod 600 on all output files
+ * - Reads only what the transcript gained since the last compaction: ~/.autopilot/compaction-cursor-<session_id>.json
+ *   (0600, tmp + rename) keeps the file identity (inode, prefix anchor), the byte offset of the last complete line, the
+ *   counts, and the byte locations of the kept turns and unanswered messages, never their text. A cursor that does not
+ *   match (other inode, shorter file, changed prefix, other version, damaged) means a full read, with the same output.
+ *   Cursors untouched for 7 days are removed.
  *
  * Output: stdout text injection (command-type hook) — optional supplement
  * note for Claude; the heavy lifting is already done by this hook.
@@ -37,7 +42,7 @@ const {
   truncateUtf8Safe,
   renderContentBlocks,
   extractTurn,
-  createTranscriptScanner,
+  readTranscript,
   buildTranscriptTail: libBuildTranscriptTail,
   dropToolNoise,
   selectFailureCounter,
@@ -45,6 +50,7 @@ const {
   PER_TURN_BUDGET,
   THINKING_BLOCK_CAP,
   MAX_LINE_BYTES,
+  FAILURE_COUNTER_STALE_MS,
 } = lib;
 
 const STATE_DIR = path.join(os.homedir(), '.autopilot');
@@ -122,21 +128,37 @@ function emitFailure(reason, lastStep, extraDetail = '') {
 // truncateUtf8Safe / renderContentBlocks / extractTurn now come from the lib
 // (imported above). They contain no IO so they are unit-tested directly.
 
-function parseTranscript(transcriptPath) {
-  let fd;
+const CURSOR_NAME = /^compaction-cursor-[A-Za-z0-9_-]+\.json(?:\.tmp-[A-Za-z0-9-]+)?$/;
+
+// Best effort: without a saved cursor the next compaction reads the whole transcript again.
+function saveCursor(file, cursor) {
+  const tmp = `${file}.tmp-${process.pid}-${Date.now()}`;
   try {
-    fd = fs.openSync(transcriptPath, 'r');
-    const scanner = createTranscriptScanner({ tailN: TRANSCRIPT_TAIL_N || 20 });
-    const buffer = Buffer.allocUnsafe(1024 * 1024);
-    let count;
-    while ((count = fs.readSync(fd, buffer, 0, buffer.length, null)) !== 0) {
-      scanner.write(buffer.subarray(0, count));
+    fs.writeFileSync(tmp, JSON.stringify(cursor), { mode: 0o600, flag: 'wx' });
+    fs.renameSync(tmp, file);
+  } catch {
+    try { fs.unlinkSync(tmp); } catch { /* never created */ }
+  }
+  try {
+    for (const name of fs.readdirSync(STATE_DIR)) {
+      if (!CURSOR_NAME.test(name)) continue;
+      const old = path.join(STATE_DIR, name);
+      try { if (Date.now() - fs.statSync(old).mtimeMs > FAILURE_COUNTER_STALE_MS) fs.unlinkSync(old); } catch { /* ignore */ }
     }
-    return scanner.finish();
+  } catch { /* ignore */ }
+}
+
+function parseTranscript(transcriptPath, sessionId) {
+  const cursorFile = compactionStateName(sessionId) ? path.join(STATE_DIR, `compaction-cursor-${sessionId}.json`) : null;
+  let cursor = null;
+  try { if (cursorFile) cursor = JSON.parse(fs.readFileSync(cursorFile, 'utf8')); } catch { /* absent or damaged: full read */ }
+  try {
+    const { prefixAnchor } = require('./cost-tracker-lib.js');
+    const result = readTranscript({ fs, file: transcriptPath, tailN: TRANSCRIPT_TAIL_N || 20, cursor, anchorOf: prefixAnchor });
+    if (cursorFile && result.cursor) saveCursor(cursorFile, result.cursor);
+    return result.parsed;
   } catch (err) {
     throw new Error(`cannot read transcript: ${err.code || err.message}`);
-  } finally {
-    if (fd !== undefined) fs.closeSync(fd);
   }
 }
 
@@ -412,7 +434,7 @@ function writeSeatHandoff(input) {
           status = 'failed';
           failureReason = 'transcript_outside_home';
         } else {
-          const parsed = parseTranscript(realTranscript);
+          const parsed = parseTranscript(realTranscript, input.session_id);
           inbound = parsed.inbound;
           total = parsed.totalRecords;
           filteredOut = parsed.filteredOut;

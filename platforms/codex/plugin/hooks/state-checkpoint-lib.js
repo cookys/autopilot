@@ -1,7 +1,8 @@
 /**
  * state-checkpoint-lib — pure helpers extracted from state-checkpoint.js for
- * unit testability. No fs/os/process IO. The wrapper (state-checkpoint.js)
- * keeps all process/fs side-effects.
+ * unit testability. No fs/os/process IO of its own: readTranscript works through
+ * the fs its caller passes in. The wrapper (state-checkpoint.js) keeps all
+ * process/fs side-effects.
  *
  * Stability contract: these signatures are exercised by hooks/state-checkpoint.test.js
  * (L1 unit tests) and indirectly via hooks/tests/state-checkpoint-*.test.sh
@@ -118,71 +119,191 @@ function extractTurn(record) {
   }
 }
 
+// True only when every block of the record's content is a tool placeholder that dropToolNoise always removes and that
+// can neither carry nor answer a fleet message. Judged on the latin1 parse, so anything doubtful returns false.
+function onlyToolNoise(rec) {
+  const content = rec.message && rec.message.content;
+  if (!Array.isArray(content)) return false;
+  for (const b of content) {
+    if (!b || typeof b !== 'object') continue;
+    if (b.type === 'tool_result' || b.type === 'image') continue;
+    if (b.type === 'tool_use') {
+      if (typeof b.name === 'string' && /^[\w.:-]*$/.test(b.name) && !ANSWER_TOOL.test(b.name)) continue;
+      return false;
+    }
+    if (b.type === 'text' && !b.text) continue;
+    if (b.type === 'thinking' && !b.thinking && !b.text) continue;
+    return false;
+  }
+  return true;
+}
+
 // Both in-memory callers and the file reader feed this byte-oriented line scanner.
-function createTranscriptScanner({ tailN, inboundOnly = false } = {}) {
+//
+// Cost: most transcript bytes are tool output. A line is first parsed from its latin1 form (a plain copy, no UTF-8
+// decoding): JSON punctuation is ASCII, so that parse accepts exactly the lines the UTF-8 parse accepts and shows the
+// record type. Only lines whose text is needed are decoded and parsed as UTF-8, so every count stays exact.
+//
+// `from` (reviveCursor) continues after an earlier scan; snapshot(), taken before finish(), is what that scan leaves.
+function createTranscriptScanner({ tailN, inboundOnly = false, from = null } = {}) {
   const stats = { totalRecords: 0, filteredOut: 0, oversizeSkipped: 0, errors: 0 };
-  const turns = [];
-  let totalTurns = 0;
-  const pending = new Map();
-  let parts = [], length = 0, oversized = false, nonblank = false, previousCR = false;
-  let whitespaceDecoder = new StringDecoder('utf8');
+  const turns = from ? from.turns.map((t) => t.turn) : [];
+  const turnLocs = from ? from.turns.map((t) => t.loc) : []; // [offset, length] of each kept turn's line (tailN only)
+  let totalTurns = from ? from.totalTurns : 0;
+  const pending = from ? from.pending : new Map(); // message_id -> { entry, loc: [offset, length, index in the record] }
+  if (from) for (const k of Object.keys(stats)) stats[k] = from[k];
+  let parts = [], length = 0, oversized = false, nonblank = false, whitespaceDecoder = null;
+  let chunkStart = from ? from.offset : 0;
+  let lineStart = chunkStart;
+  function takeLine(bytes) {
+    // Decoding can only grow a line through U+FFFD (1 byte -> 3), so shorter lines cannot pass the cap.
+    if (bytes.length * 3 > MAX_LINE_BYTES) {
+      const line = bytes.toString('utf8');
+      if (Buffer.byteLength(line, 'utf8') > MAX_LINE_BYTES) { if (line.trim()) stats.oversizeSkipped++; return; }
+    }
+    let rec;
+    try { rec = JSON.parse(bytes.toString('latin1')); } catch {
+      if (bytes.toString('utf8').trim()) { stats.totalRecords++; stats.errors++; }
+      return;
+    }
+    stats.totalRecords++;
+    const conversation = rec && (rec.type === 'user' || rec.type === 'assistant');
+    const noise = conversation && onlyToolNoise(rec);
+    if (conversation && (!noise || (tailN === undefined && !inboundOnly))) {
+      rec = JSON.parse(bytes.toString('utf8'));
+      processInboundRecord(rec, pending, [lineStart, bytes.length]);
+    }
+    if (inboundOnly) return;
+    if (rec.type !== 'user' && rec.type !== 'assistant') { stats.filteredOut++; return; }
+    if (noise && tailN !== undefined) { totalTurns++; return; }
+    const turn = extractTurn(rec);
+    if (!turn) return;
+    totalTurns++;
+    if (tailN === undefined) turns.push(turn);
+    else if (dropToolNoise([turn]).length) {
+      turns.push(turn); turnLocs.push([lineStart, bytes.length]);
+      if (turns.length > tailN) { turns.shift(); turnLocs.shift(); }
+    }
+  }
   function finishLine() {
-    if (!nonblank && whitespaceDecoder.end().trim()) nonblank = true;
-    if (oversized) { if (nonblank) stats.oversizeSkipped++; }
-    else if (length) {
-      const line = Buffer.concat(parts, length).toString('utf8');
-      if (line.trim()) {
-        if (Buffer.byteLength(line, 'utf8') > MAX_LINE_BYTES) stats.oversizeSkipped++;
-        else {
-          stats.totalRecords++;
-          let rec;
-          try { rec = JSON.parse(line); } catch { stats.errors++; }
-          if (rec !== undefined) {
-            processInboundRecord(rec, pending);
-            if (!inboundOnly && rec.type !== 'user' && rec.type !== 'assistant') stats.filteredOut++;
-            else if (!inboundOnly) {
-              const turn = extractTurn(rec);
-              if (turn) {
-                totalTurns++;
-                if (tailN === undefined) turns.push(turn);
-                else if (dropToolNoise([turn]).length) {
-                  turns.push(turn);
-                  if (turns.length > tailN) turns.shift();
-                }
-              }
-            }
-          }
-        }
+    if (oversized) {
+      if (nonblank || (whitespaceDecoder && whitespaceDecoder.end().trim())) stats.oversizeSkipped++;
+    } else if (length) takeLine(parts.length === 1 ? parts[0] : Buffer.concat(parts, length));
+    parts = []; length = 0; oversized = false; nonblank = false; whitespaceDecoder = null;
+  }
+  function hold(part) {
+    if (!part.length) return;
+    if (!nonblank) {
+      if (part[0] > 0x20 && part[0] < 0x7f) nonblank = true;
+      else {
+        if (!whitespaceDecoder) whitespaceDecoder = new StringDecoder('utf8');
+        if (whitespaceDecoder.write(part).trim()) nonblank = true;
       }
     }
-    parts = []; length = 0; oversized = false; nonblank = false;
-    whitespaceDecoder = new StringDecoder('utf8');
-  }
-  function add(part) {
-    if (!part.length) return;
-    if (!nonblank && whitespaceDecoder.write(part).trim()) nonblank = true;
     length += part.length;
     if (length > MAX_LINE_BYTES) { oversized = true; parts = []; }
     else if (!oversized) parts.push(Buffer.from(part));
   }
   return {
     write(chunk) {
-      let start = 0;
-      for (let i = 0; i < chunk.length; i++) {
-        const b = chunk[i];
-        if (previousCR) { previousCR = false; if (b === 10) { start = i + 1; continue; } }
-        if (b === 10 || b === 13) {
-          add(chunk.subarray(start, i)); finishLine(); start = i + 1;
-          previousCR = b === 13;
-        }
+      const find = (byte, at) => { const i = chunk.indexOf(byte, at); return i < 0 ? chunk.length : i; };
+      let start = 0, lf = find(10, 0), cr = find(13, 0);
+      // CR, LF and CRLF all end a line; the empty line inside a CRLF counts nothing.
+      while (lf < chunk.length || cr < chunk.length) {
+        const stop = Math.min(lf, cr);
+        const part = chunk.subarray(start, stop);
+        if (!length && part.length <= MAX_LINE_BYTES) { if (part.length) takeLine(part); }
+        else { hold(part); finishLine(); }
+        start = stop + 1;
+        lineStart = chunkStart + start;
+        if (stop === lf) lf = find(10, start); else cr = find(13, start);
       }
-      add(chunk.subarray(start));
+      hold(chunk.subarray(start));
+      chunkStart += chunk.length;
+    },
+    // State at the last line end: counts and line locations, no conversation text. An unfinished last line is left out.
+    snapshot() {
+      return { offset: lineStart, ...stats, totalTurns, turns: turnLocs.slice(), pending: [...pending.values()].map((p) => p.loc) };
     },
     finish() {
       finishLine();
       return { turns, ...stats, totalTurns, inbound: finishInbound(pending) };
     },
   };
+}
+
+// === Resuming a scan ===
+// Raise CURSOR_VERSION whenever the scanner counts, keeps or drops differently: an old cursor then reads from the top.
+const CURSOR_VERSION = 'autopilot.compaction-cursor/1';
+const isCount = (n) => Number.isSafeInteger(n) && n >= 0;
+
+// Turns a saved snapshot back into scanner state, fetching each kept line with readLine(offset, length) -> Buffer.
+// null when the cursor is malformed or a line no longer holds what it pointed at.
+function reviveCursor(c, tailN, readLine) {
+  try {
+    if (!['offset', 'totalRecords', 'filteredOut', 'oversizeSkipped', 'errors', 'totalTurns'].every((k) => isCount(c[k]))) return null;
+    if (!Array.isArray(c.turns) || c.turns.length > tailN || !Array.isArray(c.pending)) return null;
+    let at = -1, rec;
+    const load = (loc, size) => {
+      if (!Array.isArray(loc) || loc.length !== size || !loc.every(isCount) || loc[1] > MAX_LINE_BYTES || loc[0] + loc[1] > c.offset) throw new Error('bad location');
+      if (loc[0] !== at) { rec = JSON.parse(readLine(loc[0], loc[1]).toString('utf8')); at = loc[0]; }
+      return rec;
+    };
+    const turns = c.turns.map((loc) => {
+      const turn = extractTurn(load(loc, 2));
+      if (!turn || !dropToolNoise([turn]).length) throw new Error('not a kept turn');
+      return { turn, loc };
+    });
+    const pending = new Map();
+    for (const loc of c.pending) {
+      const entry = inboundEntries(load(loc, 3))[loc[2]];
+      if (!entry || pending.has(entry.message_id)) return null;
+      pending.set(entry.message_id, { entry, loc });
+    }
+    return { ...c, turns, pending };
+  } catch { return null; }
+}
+
+// Scans a transcript file and returns { parsed, cursor }. With a cursor that still describes this file only the bytes
+// after it are read (plus the anchor and the kept lines); otherwise, or if anything about it is off, the whole file.
+// fs and anchorOf(fd, offset) (cost-tracker-lib prefixAnchor) are passed in: this module does no IO of its own.
+function readTranscript({ fs, file, tailN, cursor = null, anchorOf }) {
+  const fd = fs.openSync(file, 'r');
+  try {
+    const stat = fs.fstatSync(fd);
+    const readLine = (offset, length) => {
+      const line = Buffer.allocUnsafe(length);
+      for (let got = 0; got < length;) {
+        const n = fs.readSync(fd, line, got, length - got, offset + got);
+        if (n === 0) throw new Error('file shortened');
+        got += n;
+      }
+      return line;
+    };
+    const scan = (from) => {
+      const scanner = createTranscriptScanner({ tailN, from });
+      const buffer = Buffer.allocUnsafe(1024 * 1024);
+      let position = from ? from.offset : 0;
+      let count;
+      while ((count = fs.readSync(fd, buffer, 0, buffer.length, position)) !== 0) {
+        scanner.write(buffer.subarray(0, count));
+        position += count;
+      }
+      const snapshot = scanner.snapshot();
+      const parsed = scanner.finish();
+      let next = null;
+      try { if (snapshot.offset > 0) next = { v: CURSOR_VERSION, ino: stat.ino, tailN, anchor: anchorOf(fd, snapshot.offset), ...snapshot }; } catch { /* no cursor: the next scan is a full one */ }
+      return { parsed, cursor: next };
+    };
+    let from = null;
+    try {
+      if (cursor && cursor.v === CURSOR_VERSION && cursor.ino === stat.ino && cursor.tailN === tailN
+        && isCount(cursor.offset) && cursor.offset > 0 && cursor.offset <= stat.size
+        && anchorOf(fd, cursor.offset) === cursor.anchor) from = reviveCursor(cursor, tailN, readLine);
+    } catch { from = null; }
+    if (from) { try { return scan(from); } catch { /* fall through to the full read */ } }
+    return scan(null);
+  } finally { fs.closeSync(fd); }
 }
 
 function parseTranscriptText(raw) {
@@ -289,42 +410,52 @@ function channelAttrs(attrText) {
   return attrs;
 }
 
-function processInboundRecord(rec, pending) {
-    const content = rec && rec.message && rec.message.content;
-    if (rec && rec.type === 'user') {
-      const texts = typeof content === 'string' ? [content]
-        : Array.isArray(content) ? content.filter((b) => b && b.type === 'text' && typeof b.text === 'string').map((b) => b.text) : [];
-      for (const text of texts) {
-        // A block runs from its opening tag to the next opening tag (or the end of the turn); a body that itself
-        // contains </channel> must not end it early, so only the final closing tag is stripped.
-        const opens = [...text.matchAll(CHANNEL_OPEN)];
-        opens.forEach((m, k) => {
-          const a = channelAttrs(m[1]);
-          if (a.source !== 'fleet' || !a.message_id) return;
-          const end = k + 1 < opens.length ? opens[k + 1].index : text.length;
-          const inner = text.slice(m.index + m[0].length, end).replace(/\s*<\/channel>\s*$/, '');
-          const first = (inner.split('\n').map((l) => l.trim()).find((l) => l) || '');
-          const cut = truncateUtf8Safe(first, INBOUND_FIRST_LINE_MAX);
-          pending.delete(a.message_id);
-          pending.set(a.message_id, {
-            message_id: a.message_id, from: (a.from || '').replace(/@[^@/]*$/, ''), kind: a.kind || '', disposition: a.disposition || '',
-            reply_to: a.reply_to || '', first_line: `${cut.text}${cut.truncated ? '…' : ''}`,
-          });
-        });
-      }
-    } else if (rec && rec.type === 'assistant' && Array.isArray(content)) {
-      for (const b of content) {
-        if (!b || b.type !== 'tool_use' || typeof b.name !== 'string' || !b.input) continue;
-        const t = ANSWER_TOOL.exec(b.name);
-        if (!t) continue;
-        const id = t[1] === 'send' ? b.input.reply_to : b.input.message_id;
-        if (typeof id === 'string') pending.delete(id);
-      }
+// Fleet messages in one user record, in text order.
+function inboundEntries(rec) {
+  const out = [];
+  const content = rec && rec.message && rec.message.content;
+  if (!rec || rec.type !== 'user') return out;
+  const texts = typeof content === 'string' ? [content]
+    : Array.isArray(content) ? content.filter((b) => b && b.type === 'text' && typeof b.text === 'string').map((b) => b.text) : [];
+  for (const text of texts) {
+    // A block runs from its opening tag to the next opening tag (or the end of the turn); a body that itself
+    // contains </channel> must not end it early, so only the final closing tag is stripped.
+    const opens = [...text.matchAll(CHANNEL_OPEN)];
+    opens.forEach((m, k) => {
+      const a = channelAttrs(m[1]);
+      if (a.source !== 'fleet' || !a.message_id) return;
+      const end = k + 1 < opens.length ? opens[k + 1].index : text.length;
+      const inner = text.slice(m.index + m[0].length, end).replace(/\s*<\/channel>\s*$/, '');
+      const first = (inner.split('\n').map((l) => l.trim()).find((l) => l) || '');
+      const cut = truncateUtf8Safe(first, INBOUND_FIRST_LINE_MAX);
+      out.push({
+        message_id: a.message_id, from: (a.from || '').replace(/@[^@/]*$/, ''), kind: a.kind || '', disposition: a.disposition || '',
+        reply_to: a.reply_to || '', first_line: `${cut.text}${cut.truncated ? '…' : ''}`,
+      });
+    });
+  }
+  return out;
+}
+
+function processInboundRecord(rec, pending, [offset, length]) {
+  inboundEntries(rec).forEach((entry, i) => {
+    pending.delete(entry.message_id);
+    pending.set(entry.message_id, { entry, loc: [offset, length, i] });
+  });
+  const content = rec && rec.message && rec.message.content;
+  if (rec && rec.type === 'assistant' && Array.isArray(content)) {
+    for (const b of content) {
+      if (!b || b.type !== 'tool_use' || typeof b.name !== 'string' || !b.input) continue;
+      const t = ANSWER_TOOL.exec(b.name);
+      if (!t) continue;
+      const id = t[1] === 'send' ? b.input.reply_to : b.input.message_id;
+      if (typeof id === 'string') pending.delete(id);
     }
+  }
 }
 
 function finishInbound(pending) {
-  return [...pending.values()];
+  return [...pending.values()].map((p) => p.entry);
 }
 
 function extractUnansweredChannels(raw) {
@@ -336,6 +467,8 @@ function extractUnansweredChannels(raw) {
 module.exports = {
   extractUnansweredChannels,
   createTranscriptScanner,
+  readTranscript,
+  CURSOR_VERSION,
   escapeInboundText,
   // Constants
   PER_TURN_BUDGET,

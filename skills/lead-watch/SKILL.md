@@ -26,7 +26,7 @@ still event-driven (Work orders, Detection), this is what you do there.
 | A member's live pane or log shows a permission prompt or a wait with no progress | blocked: treat as an alert |
 
 - An **evidence time** is the latest moment the lead looks back to confirm the work is still moving. It is not a start time and not a delivery time: start when inputs are ready, hand over when done.
-- The lead checks on its own when the time passes or a member idles. It never waits for a notification. Read the member's own artifacts (git log, files, pane), never its self-report.
+- The lead does not wake by the clock; fleet patrol notifies it when the ticket's `next_evidence_due` arrives, and all waiting uses notifications or `fleet watch` (`pid`, `until_file`, `until`), never polling or fixed intervals. Read the member's own artifacts (git log, files, pane), never its self-report.
 - Fixed clock times are only for a real external constraint, written with the reason beside it (`scripts/check-fixed-times.js` enforces this).
 - The fleet task-lease stale/alert is a planned switch from 2026-11-10; do not rely on it before then.
 

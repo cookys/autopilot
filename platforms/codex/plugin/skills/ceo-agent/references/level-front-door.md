@@ -437,7 +437,7 @@ Source incident (`QUOTA-DIGEST-2026-09-04.md`): ≈$2,200 API-equivalent in 36 h
 - A brief names the next two units (N+1, N+2) and each one's entry condition. When a unit finishes and N+1 is ready and inside the go scope, start it directly and report one line.
 - **Stall** = a unit is done, the next one is ready and in scope, and nobody started it; or a running hand passed its evidence time with no check.
 - A fixed clock time is only for a real external constraint, written as `（外部限制：...）` or `reason:` beside it (`scripts/check-fixed-times.js`).
-- Depth-0 checks on its own when the evidence time passes or a unit idles, at the latest every 30 minutes while a hand runs (PM rule).
+- Depth-0 does not wake by the clock; fleet patrol notifies it when the ticket's `next_evidence_due` arrives, and waiting uses notifications or `fleet watch`, never polling or fixed intervals.
 
 #### Pick the executor (operator rule, 2026-11-08)
 

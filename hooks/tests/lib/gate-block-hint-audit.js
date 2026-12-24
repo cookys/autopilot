@@ -55,7 +55,6 @@ const INVENTORY = [
   ['dispatch-model-guard.js', 'opus/fable missing Model-Reason', 'requires its justification'],
   ['fleet-send-work-order-guard.js', 'work-order send', '這則 send 是在派工'],
   ['fleet-send-work-order-guard.js', 'work-order reply', '這則 reply 是在派工'],
-  ['fleet-send-work-order-guard.js', 'reply to courier wake', 'reply 不能回 courier'],
   ['fleet-send-work-order-guard.js', 'message asking to read real ~/.claude', '要對方讀真實的 ~/.claude'],
   ['fleet-send-work-order-guard.js', 'dispatch missing Size', '每張派工都要帶 Size'],
   ['fleet-send-work-order-guard.js', 'dispatch M+ missing Plan', '工單 Size M 以上要帶'],

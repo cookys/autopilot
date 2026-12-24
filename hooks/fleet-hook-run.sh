@@ -3,7 +3,8 @@
 # Preferred path: when fleet-hookq (FLEET_HOOKQ_BIN, default next to fleet-hook) is an executable file and AUTOPILOT_HOOKQ is
 # not exactly 0, runs it once (it asks the guard daemon, else falls back to `fleet-hook run`, else node itself). Its stdout and
 # exit code pass through; its stderr passes through minus a final `fleet-hook-ok v1 <name> ` marker line. Never re-runs node
-# afterwards (hookq already did its own fallback; a second run would duplicate side effects).
+# afterwards (hookq already did its own fallback; a second run would duplicate side effects). A stage that times out
+# is recorded as inner_timeout and still falls through to the next stage and finally to node.
 # Otherwise runs a blocking guard through `fleet-hook run` when it returns 0 or 2 and its last stderr line is
 # `fleet-hook-ok v1 <hook-name> <allow|warn|block>`. The marker is stripped before forwarding output.
 # Otherwise, discards binary output and replays the same stdin into `node hooks/<name>.js <args>`.
@@ -13,6 +14,60 @@
 # FLEET_HOOK_OFF=1 (exactly) skips the binary. FLEET_HOOK_NODE=<name>[,..]|all is read inside the binary.
 CLAUDE_PLUGIN_ROOT=${CLAUDE_PLUGIN_ROOT:-$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)}
 name=$1
+
+# Wall limit of the whole run, counted from here: stages, kill grace, node, event records. It must not exceed the `timeout`
+# registered in hooks.json (hooks/tests/hook-timeout-budget.test.js compares the two); a registration with another value gets
+# its own line. 0 = registered without a timeout: node is not cut here (post-tool-chain caps its own members).
+# no-op-rerun-guard's registration may spend 0.7 s probing hookq before it starts this script. FLEET_HOOK_RUN_BUDGET_MS
+# can only shorten the limit (0, a larger or a malformed value is ignored); that registration exports it when it has already
+# spent more.
+# limit-table-begin
+case $name in
+  post-tool-chain) limit_ms=0 ;;
+  no-op-rerun-guard) limit_ms=4300 ;;
+  *) limit_ms=5000 ;;
+esac
+# limit-table-end
+case ${FLEET_HOOK_RUN_BUDGET_MS:-} in
+  ''|*[!0-9]*|0*|???????*) : ;;
+  *) [ "$limit_ms" -gt 0 ] && [ "$FLEET_HOOK_RUN_BUDGET_MS" -ge "$limit_ms" ] || limit_ms=$FLEET_HOOK_RUN_BUDGET_MS ;;
+esac
+grace_ms=200         # timeout -k 0.2
+exit_reserve_ms=200  # nothing runs in the last 0.2 s
+node_reserve_ms=650  # after node is cut: its kill grace, the event record, the exit reserve
+node_min_ms=1300     # the native stages leave node at least this much
+# Counted but not cut: reading stdin and the plugin's own files. Every hooks.json registration hands on the harness's stdin
+# (or a finished `printf |`), which is closed once the payload is written; a guard run by node alone reads to EOF as well.
+# A host without timeout(1) keeps the former behaviour: node replaces this shell and nothing is cut.
+command -v timeout >/dev/null 2>&1 || limit_ms=0
+wall_ms=$limit_ms
+[ "$wall_ms" -gt 0 ] || wall_ms=5000
+
+# Clock without a process: /proc/uptime. Elsewhere `date +%s`, counted one second fast so a rounding never overruns;
+# there a cut stage can look up to 1 s shorter and pass its 124/137 on unrecorded. Every fleet host is Linux and has /proc/uptime.
+mono() {
+  if { read -r mono_up mono_rest; } 2>/dev/null </proc/uptime; then
+    mono_ms=${mono_up%.*}${mono_up#*.}0
+  else
+    mono_ms=$(($(date +%s) * 1000 + mono_coarse_ms))
+  fi
+}
+mono_coarse_ms=0
+mono
+began_ms=$mono_ms
+mono_coarse_ms=1000
+# time_left <reserve_ms>: left_ms = what is left of the limit less the reserve; left_s = the same for timeout(1).
+time_left() {
+  mono
+  left_ms=$((wall_ms - (mono_ms - began_ms) - $1))
+  set_left_s
+}
+set_left_s() {
+  [ "$left_ms" -gt 0 ] || { left_s=0; return 0; }
+  left_s=$((1000 + left_ms % 1000))
+  left_s=$((left_ms / 1000)).${left_s#1}
+}
+
 # Filter only the pre-tool chain, preserving every other argument and its order.
 if [ "$name" = post-tool-chain ] && [ "${2-}" = --pre ] && [ -r "${CLAUDE_PLUGIN_ROOT}/hooks/_shared/pm-seat.sh" ]; then
   . "${CLAUDE_PLUGIN_ROOT}/hooks/_shared/pm-seat.sh"
@@ -51,8 +106,17 @@ if [ -n "$name" ] && [ -r "$opt_in_manifest" ]; then
   done <"$opt_in_manifest"
   if [ "$is_opt_in" = 1 ]; then
     opt_in_gate="${CLAUDE_PLUGIN_ROOT}/hooks/_shared/opt-in.js"
-    if [ -r "$opt_in_gate" ] && ! node "$opt_in_gate" "$name" </dev/null >/dev/null 2>&1; then
-      exit 0
+    if [ -r "$opt_in_gate" ]; then
+      opt_in_rc=0
+      if [ "$limit_ms" -gt 0 ]; then
+        # Cut here = not known to be off: the guard runs and checks its own switch.
+        time_left $((node_min_ms + node_reserve_ms))
+        # `timeout 0` would mean no limit at all.
+        [ "$left_ms" -lt 50 ] || timeout -s KILL "$left_s" node "$opt_in_gate" "$name" </dev/null >/dev/null 2>&1 || opt_in_rc=$?
+      else
+        node "$opt_in_gate" "$name" </dev/null >/dev/null 2>&1 || opt_in_rc=$?
+      fi
+      case $opt_in_rc in 0|124|137) : ;; *) exit 0 ;; esac
     fi
   fi
 fi
@@ -69,7 +133,13 @@ gate_cli="$gate_shared/gate-registry.js"
 gate_preload="$gate_shared/gate-preload.js"
 gate_event() {
   [ -r "$gate_cli" ] && [ "$gate_action" != observer ] && [ "${AUTOPILOT_GATE_EVENTS:-}" != off ] || return 0
-  node "$gate_cli" "$@" >/dev/null 2>&1 || :
+  if [ "$limit_ms" -gt 0 ]; then
+    time_left "$exit_reserve_ms"
+    [ "$left_ms" -ge 50 ] || return 0
+    timeout -s KILL "$left_s" node "$gate_cli" "$@" >/dev/null 2>&1 || :
+  else
+    node "$gate_cli" "$@" >/dev/null 2>&1 || :
+  fi
 }
 gate_lookup() {
   [ -f "$gate_dir/gates-registry.tsv" ] || return 1
@@ -133,14 +203,78 @@ if [ "${AUTOPILOT_NATIVE_ENFORCE:-1}" != 0 ]; then
   fi
 fi
 
+# Stages that were cut, as "<stage> <ms>" pairs. One record for all of them, written after node is done so that it never
+# takes node's time. fd 4 = the hook payload when it was saved.
+cut_stages=
+payload_fd=
+record_cut_stages() {
+  [ -n "$cut_stages" ] || return 0
+  # shellcheck disable=SC2086
+  if [ -n "$payload_fd" ]; then
+    gate_event inner_timeout "$name" $cut_stages <&4
+  else
+    gate_event inner_timeout "$name" $cut_stages </dev/null
+  fi
+}
+
+# A signal sent to this shell goes on to node's process group (through timeout), then ends this shell the same way.
+node_signal() {
+  [ -z "$node_pid" ] || { kill -TERM "$node_pid" 2>/dev/null; wait "$node_pid"; }
+  trap - HUP INT TERM
+  kill -"$1" $$
+}
+
+# Run node as the last stage. Without a limit it replaces this shell. With one it runs under timeout: stdin, stdout, stderr
+# and the exit code are node's own; when the time is up the exit code is 0 and the cut is recorded. A decision node printed
+# before it hung is already on stdout and stays in force on purpose: a deny is kept, never taken back.
+run_node() {
+  if [ "$limit_ms" -eq 0 ]; then
+    record_cut_stages
+    exec node "$@" 4<&-
+  fi
+  time_left "$node_reserve_ms"
+  node_cap_ms=$left_ms
+  node_t0=$mono_ms
+  node_rc=124
+  if [ "$node_cap_ms" -ge 50 ]; then
+    node_pid=
+    trap 'node_signal HUP' HUP
+    trap 'node_signal INT' INT
+    trap 'node_signal TERM' TERM
+    # A background job gets /dev/null as stdin unless it is handed another fd.
+    exec 3<&0
+    timeout -k 0.2 "$left_s" node "$@" <&3 3<&- 4<&- &
+    node_pid=$!
+    wait "$node_pid"
+    node_rc=$?
+    trap - HUP INT TERM
+  fi
+  mono
+  node_ms=$((mono_ms - node_t0))
+  if was_cut "$node_rc" "$node_ms" "$node_cap_ms"; then
+    # timeout -k kills node alone; take the rest of its group along.
+    [ -z "${node_pid:-}" ] || kill -KILL -"$node_pid" 2>/dev/null
+    cut_stages="$cut_stages node $node_ms"
+    printf '%s\n' "fleet-hook-run: $name: node was cut after ${node_ms}ms; only a decision it already printed counts" >&2
+    node_rc=0
+  fi
+  record_cut_stages
+  exit "$node_rc"
+}
+
+# was_cut <exit code> <ms it ran> <cap ms>: 124/137 can also be the program's own code or a crash, which come early.
+was_cut() {
+  case $1 in 124|137) [ "$2" -ge $(($3 - 50)) ] ;; *) return 1 ;; esac
+}
+
 node_fallback() {
   shift
   [ -z "$nativeenf_dg" ] || unset AUTOPILOT_HOOK_MODE_DECISION_GATE_GUARD
   [ -z "$nativeenf_cc" ] || unset AUTOPILOT_HOOK_MODE_CLASS_CLOSE_GUARD
   if [ -r "$gate_preload" ] && [ "$name" != post-tool-chain ] && [ "${AUTOPILOT_GATE_EVENTS:-}" != off ]; then
-    exec node --require "$gate_preload" "${CLAUDE_PLUGIN_ROOT}/hooks/$name.js" "$@"
+    run_node --require "$gate_preload" "${CLAUDE_PLUGIN_ROOT}/hooks/$name.js" "$@"
   fi
-  exec node "${CLAUDE_PLUGIN_ROOT}/hooks/$name.js" "$@"
+  run_node "${CLAUDE_PLUGIN_ROOT}/hooks/$name.js" "$@"
 }
 
 # The early-exit scan below consumes stdin into $ptreplay (a temp file holding the ORIGINAL bytes, trailing
@@ -148,11 +282,12 @@ node_fallback() {
 # 轉交給 node 時必須原樣接回"). node_fallback_replay points stdin at $ptreplay ONLY when that file exists and
 # is readable (a failed mktemp leaves the variable empty but still set — ${ptreplay+x} would then be true and
 # `exec 0<""` is a failed special builtin that aborts a POSIX sh before node ever runs). Otherwise stdin is
-# untouched, so node_fallback still sees the original. exec node replaces this shell, so an EXIT trap never
-# fires: the file is unlinked right after the dup instead.
+# untouched, so node_fallback still sees the original. The file is unlinked right after the dup, because
+# an exec'd node leaves no shell to run an EXIT trap.
 node_fallback_replay() {
   if [ -n "$ptreplay" ] && [ -f "$ptreplay" ] && [ -r "$ptreplay" ]; then
-    exec 0<"$ptreplay"
+    exec 0<"$ptreplay" 4<"$ptreplay"
+    payload_fd=4
     rm -f "$ptreplay"
     ptreplay=
   fi
@@ -160,8 +295,8 @@ node_fallback_replay() {
 }
 
 # hookcpu3: sh-side early exit for fleet-send-work-order-guard (top guard CPU on ctl: ~9.5 s / 10 min of node startups).
-# Only mcp__fleet__send and mcp__fleet__task_comment early-exit (reply reads the transcript for the courier check and
-# dispatch has its own plan guard: both always go to node). The guard can only deny a send/task_comment when the text
+# Only mcp__fleet__send and mcp__fleet__task_comment early-exit (reply and dispatch
+# always go to node; dispatch has its own plan guard). The guard can only deny a send/task_comment when the text
 # holds `.claude` (home-path rule) or, for send, one of its work-order phrases; so a payload with none of those
 # necessary substrings cannot be denied and exits 0 with no output, exactly what node would print. Every doubt goes
 # to node: any `\u` JSON escape, any trigger substring (English ones matched case-insensitively with bracket classes,
@@ -170,8 +305,7 @@ node_fallback_replay() {
 # AUTOPILOT_SH_EARLY_EXIT=0 is the rollback switch. Skipped calls no longer write a guard-stats "pass" row.
 if [ "$name" = fleet-send-work-order-guard ] && [ "${AUTOPILOT_SH_EARLY_EXIT:-1}" != 0 ]; then
   ptreplay=$(mktemp "${TMPDIR:-/tmp}/fleet-hook-replay.XXXXXX" 2>/dev/null) || ptreplay=
-  if [ -n "$ptreplay" ] && cat >"$ptreplay" 2>/dev/null; then
-    ptpayload=$(cat "$ptreplay") || ptpayload=
+  if [ -n "$ptreplay" ] && ptpayload=$(tee "$ptreplay" 2>/dev/null); then
     pttool=
     case $ptpayload in
       *'"tool_name"'*)
@@ -230,11 +364,10 @@ if [ "$name" = post-tool-chain ] && [ "${AUTOPILOT_SH_EARLY_EXIT:-1}" != 0 ]; th
   # A failed copy leaves a partial file: it is removed and $ptreplay cleared, so no half-written hook
   # payload leaks into TMPDIR and the replay sites fall back to the untouched-stdin path.
   ptreplay=$(mktemp "${TMPDIR:-/tmp}/fleet-hook-replay.XXXXXX" 2>/dev/null) || ptreplay=
-  if [ -n "$ptreplay" ] && cat >"$ptreplay" 2>/dev/null; then
-    ptpayload=$(cat "$ptreplay") || ptpayload=
-  else
+  if [ -z "$ptreplay" ] || ! ptpayload=$(tee "$ptreplay" 2>/dev/null); then
     rm -f "$ptreplay" 2>/dev/null
     ptreplay=
+    ptpayload=
   fi
   ptclib="${CLAUDE_PLUGIN_ROOT}/hooks/post-tool-chain-lib.js"
   # argv[1] selects the spec, the executor's rule: --pre -> PRE_SPEC, anything else -> PARALLEL_SPEC.
@@ -416,21 +549,21 @@ elif ! cat >"$save_to"; then
   exit 0
 fi
 
-# One shared wall budget for every stage (hook limit 5 s): each stage's timeout is cut to what is left after the stages before it,
-# less the 1 s kill grace; a stage that cannot get 0.5 s is skipped. Without a ms clock
-# (date has no %N) nothing is deducted and the fixed caps below apply.
-budget_ms=${FLEET_HOOK_RUN_BUDGET_MS:-4500}
+# hookq and fleet-hook only get what is left after node's share (node_min_ms) and the reserves; a stage that cannot get
+# 0.5 s is skipped. start_ms is the epoch start for the event record.
 now_ms() { _t=$(date +%s%N 2>/dev/null | cut -b1-13); case $_t in ''|*[!0-9]*) echo 0 ;; *) echo "$_t" ;; esac; }
 start_ms=$(now_ms)
-# stage_cap <max_ms>: prints the stage timeout in seconds (e.g. 2.500), or nothing when too little budget is left.
+# stage_cap <max_ms>: left_ms/left_s = this stage's timeout; fails when too little is left.
 stage_cap() {
-  _max=$1
-  if [ "$start_ms" -gt 0 ]; then
-    _left=$((budget_ms - ($(now_ms) - start_ms) - 1000))
-    [ "$_left" -ge 500 ] || return 0
-    [ "$_left" -lt "$_max" ] && _max=$_left
-  fi
-  printf '%d.%03d' $((_max / 1000)) $((_max % 1000))
+  time_left $((node_min_ms + node_reserve_ms + grace_ms))
+  [ "$left_ms" -ge 500 ] || return 1
+  [ "$left_ms" -le "$1" ] || { left_ms=$1; set_left_s; }
+  stage_t0=$mono_ms
+}
+# stage_done <stage> <exit code>: note a stage that was cut.
+stage_done() {
+  mono
+  ! was_cut "$2" $((mono_ms - stage_t0)) "$left_ms" || cut_stages="$cut_stages $1 $((mono_ms - stage_t0))"
 }
 
 # fleet 01M9V94HT5PSXH5PH9X1P428SF (hooknode1): pin three guards to node judgement through
@@ -449,14 +582,14 @@ case ${FLEET_HOOK_NODE-} in
 esac
 export FLEET_HOOK_NODE
 
-# hookq gets 1s per daemon read and 2.5s in all, so a hung daemon or a crash (status other than 0 or 2: signal, panic,
-# timeout 124) still leaves time for the fleet-hook / node path below inside the 5s hook limit, instead of failing open.
-hookq_cap=$(stage_cap 2500)
-if [ "${AUTOPILOT_HOOKQ:-}" != 0 ] && [ -f "$hookq" ] && [ -x "$hookq" ] && [ -n "$hookq_cap" ]; then
+# hookq gets 1s per daemon read and 2s in all, so a hung daemon or a crash (status other than 0 or 2: signal, panic,
+# timeout 124) still leaves time for the fleet-hook / node path below, instead of failing open.
+if [ "${AUTOPILOT_HOOKQ:-}" != 0 ] && [ -f "$hookq" ] && [ -x "$hookq" ] && stage_cap 2000; then
   {
-    FLEET_HOOKQ_TIMEOUT_MS=${FLEET_HOOKQ_TIMEOUT_MS:-1000} timeout -k 1 "$hookq_cap" "$hookq" "$@" <"$tmp/in" >"$tmp/qout" 2>"$tmp/qerr"
+    FLEET_HOOKQ_TIMEOUT_MS=${FLEET_HOOKQ_TIMEOUT_MS:-1000} timeout -k 0.2 "$left_s" "$hookq" "$@" <"$tmp/in" >"$tmp/qout" 2>"$tmp/qerr"
     qstatus=$?
   } 2>/dev/null
+  stage_done hookq "$qstatus"
   case $qstatus in
     0|2)
       cat "$tmp/qout"
@@ -474,13 +607,13 @@ if [ "${AUTOPILOT_HOOKQ:-}" != 0 ] && [ -f "$hookq" ] && [ -x "$hookq" ] && [ -n
 fi
 
 # The group redirect swallows the shell's own "Segmentation fault"/"Killed" report; binary stderr goes to $tmp/err.
-bin_cap=$(stage_cap 2000)
 status=1
-if [ -n "$bin_cap" ]; then
+if stage_cap 2000; then
   {
-    timeout -k 1 "$bin_cap" "$bin" run "$@" <"$tmp/in" >"$tmp/out" 2>"$tmp/err"
+    timeout -k 0.2 "$left_s" "$bin" run "$@" <"$tmp/in" >"$tmp/out" 2>"$tmp/err"
     status=$?
   } 2>/dev/null
+  stage_done fleet-hook "$status"
 fi
 
 case $status in
@@ -491,13 +624,16 @@ case $status in
         gate_event record "$name" "$status" "$tmp/out" "${marker##* }" "$start_ms" <"$tmp/in"
         cat "$tmp/out"
         sed '$d' "$tmp/err" >&2
+        # hookq may have been cut before this verdict.
+        [ -z "$cut_stages" ] || { exec 4<"$tmp/in"; payload_fd=4; record_cut_stages; }
         exit "$status"
         ;;
     esac
     ;;
 esac
 
-exec 0<"$tmp/in"
+exec 0<"$tmp/in" 4<"$tmp/in"
+payload_fd=4
 cleanup
 trap - EXIT HUP INT TERM
 node_fallback "$@"

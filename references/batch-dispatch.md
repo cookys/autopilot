@@ -152,7 +152,7 @@ Each round's dispatch note (the lead's own record, one row per unit) carries the
 
 - When a unit finishes and N+1 is already ready and inside the go scope, start it at once and report one line. Finished with a ready next unit left idle is a **stall**.
 - A fixed clock time is allowed only for a real external constraint, and the row says which one: `（外部限制：...）` or `reason:` on the same or the next line. `scripts/check-fixed-times.js` fails a template that writes one without it.
-- The lead goes back and checks on its own when the evidence time passes or a unit sits idle; it does not wait for a notification. While a hand is running, the longest gap between checks is 30 minutes (PM rule).
+- The lead does not wake by the clock; fleet patrol notifies it when the ticket's `next_evidence_due` arrives, and waiting uses notifications or `fleet watch`, never polling or fixed intervals.
 
 ### Pick the executor (Engine column)
 

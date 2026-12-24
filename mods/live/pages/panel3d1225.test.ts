@@ -94,3 +94,32 @@ test('panel3d: every continuation line of an unselected wrapped title selects th
   expect(hit.every(row => row.some(s => s.press === 'card:1'))).toBe(true)
   for (const row of hit) expect(displayWidth(text(row).slice(0, text(row).indexOf('│'))) - 1).toBeLessThanOrEqual(45)
 })
+
+// 209 cols, left column 45: title room is 37. These pads land the Latin run where a
+// per-cell wrap would keep only its first letters on the line above. The whole run
+// must stay one contiguous string in the left column.
+test('panel3d: a left-column title keeps FaceBuilder and Cloudflare DNS whole at 209 cols', () => {
+  const face = '題'.repeat(13) + '要不要訂 FaceBuilder？'
+  const cloud = '題'.repeat(15) + '要改 Cloudflare DNS，還要確認'
+  const cards = [
+    card(0, { title: '選中', question: '選中的問題？' }),
+    card(1, { title: face, question: '另一題？' }),
+    card(2, { title: cloud, question: '再一題？' }),
+  ]
+  const left = decidePage.render(ctxOf({ cards, cols: 209, rows: 40, cursor: 0 })).body.map(r => colsOf(text(r))[0] ?? '').join('\n')
+  expect(left).toContain('要不要訂')
+  expect(left).toContain('FaceBuilder')
+  expect(left).toContain('要改')
+  expect(left).toContain('Cloudflare')
+  expect(left).toContain('DNS')
+})
+
+test('panel3d: a long custom title that is not the question stops at three lines with an ellipsis', () => {
+  const title = '自訂標題' + '長'.repeat(80)
+  const custom = card(1, { title, question: '這是另一個問題？' })
+  const body = decidePage.render(ctxOf({ cards: [card(0, { title: '選中', question: '選中的問題？' }), custom], cols: 209, rows: 40, cursor: 0 })).body
+  const rows = body.filter(row => row.some(s => s.press === 'card:1'))
+  expect(rows.length).toBe(3)
+  expect(text(rows[2])).toContain('…')
+  expect(rows[2].some(s => s.press === 'card:1')).toBe(true)
+})

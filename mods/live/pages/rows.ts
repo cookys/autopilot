@@ -51,6 +51,33 @@ export function awaitingTitleLine(title: string | null, question: string): strin
 const CLAUSE_END = /[：，、；。·）／\s]/
 const STRONG_CLAUSE_END = /[：，、；。／]/
 export const WRAP_HANG = 2 // the hang the frame wraps a body row with (frame.ts re-exports it)
+
+// A left-column card title. CJK still breaks one cell at a time. A run of Latin
+// letters, digits, and . - _ / stays whole and moves to the next line. The only
+// hard cut is a single run wider than the line. Other columns keep wrapRow.
+const TITLE_WORD = /^[A-Za-z0-9.\-_/]$/
+export function wrapTitleText(text: string, cols: number): string[] {
+  if (cols <= 0 || displayWidth(text) <= cols) return [text]
+  const chars = [...text]
+  const widths = chars.map(ch => displayWidth(ch))
+  const lines: string[] = []
+  let i = 0
+  while (i < chars.length) {
+    let used = 0
+    let j = i
+    while (j < chars.length && used + widths[j] <= cols) { used += widths[j]; j++ }
+    if (j < chars.length && j > i && TITLE_WORD.test(chars[j])) {
+      let k = j
+      while (k > i && TITLE_WORD.test(chars[k - 1])) k--
+      if (k > i) j = k
+    }
+    if (j === i) j = i + 1
+    lines.push(chars.slice(i, j).join(''))
+    i = j
+  }
+  return lines
+}
+
 export function wrapRow(row: Row, cols: number, hang = 0): Row[] {
   if (cols <= 0 || row.reduce((w, x) => w + displayWidth(x.text), 0) <= cols) return [row]
   if (hang > 0 && hang < cols - 1) return wrapHanging(row, cols, hang)

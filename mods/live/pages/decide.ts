@@ -21,7 +21,7 @@ import { clock, pickedTone, wrapPlain } from '../ui'
 import type { KeyAction } from './keys'
 import type { Page, PageCtx } from './frame'
 import { TINY_FRAME_ROWS, actionRows as frameActionRows, decideFullWidth, decideListMode, narrowAmbiguous } from './layout'
-import { brokenRow, pendingMissingReason, pendingSourceMissing, wrapRow, awaitingTitleLine, cleanCardLines, WRAP_HANG } from './rows'
+import { brokenRow, pendingMissingReason, pendingSourceMissing, wrapRow, wrapTitleText, awaitingTitleLine, cleanCardLines, WRAP_HANG } from './rows'
 import type { Row } from './rows'
 import { DECIDE_COL_SEP_W, DECIDE_COMPACT_MAX_ROWS, DECIDE_DUAL_MIN_COLS, DECIDE_HYSTERESIS, DECIDE_MIN_COL_W, DECIDE_SINGLE_MAX_COLS, DECIDE_THREE_MID_MIN, DECIDE_THREE_RIGHT_MAX, DECIDE_TWO_RIGHT_W, STRIP_SPLIT_COLS, decideBackToList, decideColumnWidths, decideLayoutMode, decideThreeColumnWidths, decideTwoColumn, decideTwoColumnWidths } from './layout'
 import type { DecideLayoutMode } from './layout'
@@ -1553,16 +1553,15 @@ function renderBoxD(ctx: PageCtx, cards: DecideCard[], nav: DecideNav, cursor: n
       const prefix = isCur ? CURSOR_MARK + ' ' + num : '  ' + num
       const prefixW = displayWidth(prefix)
       const titleRoom = Math.max(4, lW - prefixW - 2 - displayWidth(suffix))
-      // A title that is the question, or the question cut short (titleIsQuestionStart), is the
-      // question's first line. Wrap it, three lines at most; only the third line takes an ellipsis.
-      // A title written on its own stays the short title, wrapped as before.
+      // Every left-column title, whether it is the question or written on its own,
+      // wraps to three lines at most. Only the third line takes an ellipsis.
       const qLine = (cleanCardLines(item.question)[0] ?? '').trim()
       const fromQuestion = qLine !== '' && titleIsQuestionStart(item.title, item.question)
       const label = fromQuestion ? qLine : item.title
-      const wrapped = wrapRow([seg(label)], titleRoom, 0).map(r => r.map(s => s.text).join(''))
+      const wrapped = wrapTitleText(label, titleRoom)
       const chunks = !full
         ? [displayWidth(label) <= titleRoom ? label : truncateToWidth(label, titleRoom)]
-        : !fromQuestion || wrapped.length <= 3
+        : wrapped.length <= 3
           ? wrapped
           : [...wrapped.slice(0, 2), truncateToWidth(wrapped.slice(2).join(''), titleRoom)]
       return chunks.map((chunk, line) => {

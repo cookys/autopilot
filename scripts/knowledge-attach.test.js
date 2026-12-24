@@ -266,7 +266,10 @@ test('oversized_stdout_not_attached', () => {
   // The 16 KB cap still holds for stdout itself: over the cap nothing is attached and
   // the tool still exits 0 (dispatch proceeds unchanged).
   const repo = mkrepo();
-  writeLookupScript(repo, 'import sys\nsys.stdout.write("x".repeat(20000))\n');
+  writeLookupScript(repo, 'import sys\nsys.stdout.write("x" * 20000)\n');
+  const lookup = spawnSync('python3', ['scripts/knowledge-lookup.py'], { cwd: repo });
+  assert.equal(lookup.status, 0);
+  assert.ok(lookup.stdout.length > 16384);
   const brief = path.join(repo, 'brief.md');
   fs.writeFileSync(brief, '# 任務\n');
   const out = path.join(repo, 'out.md');

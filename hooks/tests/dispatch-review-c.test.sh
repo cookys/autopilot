@@ -308,6 +308,9 @@ assert_not_contains "$OUT" "$DIFF_DIR" "directory diff-file error does not echo 
 assert_not_contains "$OUT" 'test-token-diffdir' "directory diff-file test does not echo token material"
 
 # 7. anthropic-compatible: mock HTTP server returns a verdict → reviewed, exit 0
+# The mock answers by call number, so the outer self-re-ask (one extra call on a no_verdict
+# answer) would shift every scripted response. This section pins the single-call behavior:
+# every invocation below carries AUTOPILOT_REVIEW_SELF_RETRY=0.
 MOCK_LOG="$TEST_TMP/mock-anthropic.log"
 MOCK_PORT_FILE="$TEST_TMP/mock-port"
 MOCK_PID_FILE="$TEST_TMP/mock-pid"
@@ -424,7 +427,7 @@ assert_file_exists "$MOCK_PORT_FILE" "mock anthropic server published port"
 assert_file_exists "$MOCK_PID_FILE" "mock anthropic server published pid"
 MOCK_PORT="$(cat "$MOCK_PORT_FILE")"
 MOCK_PID="$(cat "$MOCK_PID_FILE")"
-OUT="$(ANTHROPIC_COMPATIBLE_BASE_URL="http://127.0.0.1:$MOCK_PORT" ANTHROPIC_COMPATIBLE_AUTH_TOKEN="$TEST_AUTH_TOKEN" \
+OUT="$(AUTOPILOT_REVIEW_SELF_RETRY=0 ANTHROPIC_COMPATIBLE_BASE_URL="http://127.0.0.1:$MOCK_PORT" ANTHROPIC_COMPATIBLE_AUTH_TOKEN="$TEST_AUTH_TOKEN" \
   "$SCRIPT" --runner anthropic-compatible --model MiniMax-M3 --diff-file "$DIFF" 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT" "anthropic-compatible mock reviewed exit 0"
 assert_contains "$OUT" '"status": "reviewed"' "anthropic-compatible mock reviewed status"
@@ -448,55 +451,55 @@ RAW_LOG_PATH="$(printf '%s' "$OUT" | sed -n 's/.*"raw_log"[[:space:]]*:[[:space:
 assert_file_exists "$RAW_LOG_PATH" "anthropic-compatible mock raw log exists"
 RAW_LOG_CONTENT="$(cat "$RAW_LOG_PATH")"
 assert_not_contains "$RAW_LOG_CONTENT" "$TEST_AUTH_TOKEN" "mock raw log redacts echoed auth token"
-OUT="$(ANTHROPIC_COMPATIBLE_BASE_URL="http://127.0.0.1:$MOCK_PORT" ANTHROPIC_COMPATIBLE_AUTH_TOKEN="$TEST_AUTH_TOKEN" \
+OUT="$(AUTOPILOT_REVIEW_SELF_RETRY=0 ANTHROPIC_COMPATIBLE_BASE_URL="http://127.0.0.1:$MOCK_PORT" ANTHROPIC_COMPATIBLE_AUTH_TOKEN="$TEST_AUTH_TOKEN" \
   "$SCRIPT" --runner anthropic-compatible --model MiniMax-M3 --diff-file "$DIFF" 2>&1)"; EXIT=$?
 assert_eq "1" "$EXIT" "anthropic-compatible missing FINDINGS exit 1"
 assert_contains "$OUT" '"status": "no_verdict"' "anthropic-compatible missing FINDINGS → no_verdict"
-OUT="$(ANTHROPIC_COMPATIBLE_BASE_URL="http://127.0.0.1:$MOCK_PORT" ANTHROPIC_COMPATIBLE_AUTH_TOKEN="$TEST_AUTH_TOKEN" \
+OUT="$(AUTOPILOT_REVIEW_SELF_RETRY=0 ANTHROPIC_COMPATIBLE_BASE_URL="http://127.0.0.1:$MOCK_PORT" ANTHROPIC_COMPATIBLE_AUTH_TOKEN="$TEST_AUTH_TOKEN" \
   "$SCRIPT" --runner anthropic-compatible --model MiniMax-M3 --diff-file "$DIFF" 2>&1)"; EXIT=$?
 assert_eq "1" "$EXIT" "anthropic-compatible fenced/malformed verdict exit 1"
 assert_contains "$OUT" '"status": "no_verdict"' "anthropic-compatible fenced/malformed verdict → no_verdict"
-OUT="$(ANTHROPIC_COMPATIBLE_BASE_URL="http://127.0.0.1:$MOCK_PORT" ANTHROPIC_COMPATIBLE_AUTH_TOKEN="$TEST_AUTH_TOKEN" \
+OUT="$(AUTOPILOT_REVIEW_SELF_RETRY=0 ANTHROPIC_COMPATIBLE_BASE_URL="http://127.0.0.1:$MOCK_PORT" ANTHROPIC_COMPATIBLE_AUTH_TOKEN="$TEST_AUTH_TOKEN" \
   "$SCRIPT" --runner anthropic-compatible --model MiniMax-M3 --diff-file "$DIFF" 2>&1)"; EXIT=$?
 assert_eq "1" "$EXIT" "anthropic-compatible prompt-echo output exit 1"
 assert_contains "$OUT" '"status": "no_verdict"' "anthropic-compatible prompt-echo output → no_verdict"
-OUT="$(ANTHROPIC_COMPATIBLE_BASE_URL="http://127.0.0.1:$MOCK_PORT" ANTHROPIC_COMPATIBLE_AUTH_TOKEN="$TEST_AUTH_TOKEN" \
+OUT="$(AUTOPILOT_REVIEW_SELF_RETRY=0 ANTHROPIC_COMPATIBLE_BASE_URL="http://127.0.0.1:$MOCK_PORT" ANTHROPIC_COMPATIBLE_AUTH_TOKEN="$TEST_AUTH_TOKEN" \
   "$SCRIPT" --runner anthropic-compatible --model MiniMax-M3 --diff-file "$DIFF" 2>&1)"; EXIT=$?
 assert_eq "1" "$EXIT" "anthropic-compatible diff-leak inside wrapped block exit 1"
 assert_contains "$OUT" '"status": "no_verdict"' "anthropic-compatible diff-leak inside wrapped block → no_verdict"
-OUT="$(ANTHROPIC_COMPATIBLE_BASE_URL="http://127.0.0.1:$MOCK_PORT/v1" ANTHROPIC_COMPATIBLE_AUTH_TOKEN="$TEST_AUTH_TOKEN" \
+OUT="$(AUTOPILOT_REVIEW_SELF_RETRY=0 ANTHROPIC_COMPATIBLE_BASE_URL="http://127.0.0.1:$MOCK_PORT/v1" ANTHROPIC_COMPATIBLE_AUTH_TOKEN="$TEST_AUTH_TOKEN" \
   "$SCRIPT" --runner anthropic-compatible --model MiniMax-M3 --diff-file "$DIFF" 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT" "anthropic-compatible /v1 base-url reviewed exit 0"
 assert_not_contains "$(cat "$MOCK_LOG")" 'POST /v1/v1/messages' "anthropic-compatible /v1 base-url does not double-append /v1"
-OUT="$(ANTHROPIC_COMPATIBLE_BASE_URL="http://127.0.0.1:$MOCK_PORT" ANTHROPIC_COMPATIBLE_AUTH_TOKEN="$TEST_AUTH_TOKEN" \
+OUT="$(AUTOPILOT_REVIEW_SELF_RETRY=0 ANTHROPIC_COMPATIBLE_BASE_URL="http://127.0.0.1:$MOCK_PORT" ANTHROPIC_COMPATIBLE_AUTH_TOKEN="$TEST_AUTH_TOKEN" \
   "$SCRIPT" --runner anthropic-compatible --model MiniMax-M3 --diff-file "$DIFF" --max-tokens 17 2>&1)"; EXIT=$?
 assert_eq "1" "$EXIT" "anthropic-compatible max_tokens exit 1"
 assert_contains "$OUT" '"status": "no_verdict"' "anthropic-compatible max_tokens → no_verdict"
 assert_contains "$(cat "$MOCK_LOG")" '[call=7 max_tokens=17]' "anthropic-compatible forwards the requested cap into the API payload"
 assert_not_contains "$(cat "$MOCK_LOG")" 'POST /v1/v1/messages' "anthropic-compatible max_tokens does not double-append /v1"
-OUT="$(ANTHROPIC_COMPATIBLE_BASE_URL="http://127.0.0.1:$MOCK_PORT" ANTHROPIC_COMPATIBLE_AUTH_TOKEN="$TEST_AUTH_TOKEN" \
+OUT="$(AUTOPILOT_REVIEW_SELF_RETRY=0 ANTHROPIC_COMPATIBLE_BASE_URL="http://127.0.0.1:$MOCK_PORT" ANTHROPIC_COMPATIBLE_AUTH_TOKEN="$TEST_AUTH_TOKEN" \
   "$SCRIPT" --runner anthropic-compatible --model MiniMax-M3 --diff-file "$DIFF" 2>&1)"; EXIT=$?
 assert_eq "1" "$EXIT" "anthropic-compatible oversized response exit 1"
 assert_contains "$OUT" '"status": "no_verdict"' "anthropic-compatible oversized response → no_verdict"
 assert_not_contains "$OUT" "$TEST_AUTH_TOKEN" "anthropic-compatible oversized response does not leak token"
-OUT="$(ANTHROPIC_COMPATIBLE_BASE_URL="http://127.0.0.1:$MOCK_PORT" ANTHROPIC_COMPATIBLE_AUTH_TOKEN="$TEST_AUTH_TOKEN" \
+OUT="$(AUTOPILOT_REVIEW_SELF_RETRY=0 ANTHROPIC_COMPATIBLE_BASE_URL="http://127.0.0.1:$MOCK_PORT" ANTHROPIC_COMPATIBLE_AUTH_TOKEN="$TEST_AUTH_TOKEN" \
   "$SCRIPT" --runner anthropic-compatible --model MiniMax-M3 --diff-file "$DIFF" --timeout 1s 2>&1)"; EXIT=$?
 assert_eq "1" "$EXIT" "anthropic-compatible HTTP timeout exit 1"
 assert_contains "$OUT" '"status": "no_verdict"' "anthropic-compatible HTTP timeout → no_verdict"
 assert_not_contains "$OUT" "$TEST_AUTH_TOKEN" "anthropic-compatible timeout does not leak token"
-OUT="$(ANTHROPIC_COMPATIBLE_BASE_URL="http://127.0.0.1:$MOCK_PORT" ANTHROPIC_COMPATIBLE_AUTH_TOKEN="$TEST_AUTH_TOKEN" \
+OUT="$(AUTOPILOT_REVIEW_SELF_RETRY=0 ANTHROPIC_COMPATIBLE_BASE_URL="http://127.0.0.1:$MOCK_PORT" ANTHROPIC_COMPATIBLE_AUTH_TOKEN="$TEST_AUTH_TOKEN" \
   "$SCRIPT" --runner anthropic-compatible --model MiniMax-M3 --diff-file "$DIFF" 2>&1)"; EXIT=$?
 assert_eq "1" "$EXIT" "anthropic-compatible non-zero JS exit maps to no_verdict"
 assert_contains "$OUT" '"status": "no_verdict"' "anthropic-compatible JS non-zero exit maps to no_verdict"
-OUT="$(ANTHROPIC_COMPATIBLE_BASE_URL="http://127.0.0.1:$MOCK_PORT" ANTHROPIC_COMPATIBLE_AUTH_TOKEN="$TEST_AUTH_TOKEN" \
+OUT="$(AUTOPILOT_REVIEW_SELF_RETRY=0 ANTHROPIC_COMPATIBLE_BASE_URL="http://127.0.0.1:$MOCK_PORT" ANTHROPIC_COMPATIBLE_AUTH_TOKEN="$TEST_AUTH_TOKEN" \
   "$SCRIPT" --runner anthropic-compatible --model MiniMax-M3 --diff-file "$DIFF" 2>&1)"; EXIT=$?
 assert_eq "1" "$EXIT" "anthropic-compatible bare SHIP-AS-IS exit 1"
 assert_contains "$OUT" '"status": "no_verdict"' "anthropic-compatible bare SHIP-AS-IS → no_verdict"
-OUT="$(ANTHROPIC_COMPATIBLE_BASE_URL="http://127.0.0.1:$MOCK_PORT" ANTHROPIC_COMPATIBLE_AUTH_TOKEN="$TEST_AUTH_TOKEN" \
+OUT="$(AUTOPILOT_REVIEW_SELF_RETRY=0 ANTHROPIC_COMPATIBLE_BASE_URL="http://127.0.0.1:$MOCK_PORT" ANTHROPIC_COMPATIBLE_AUTH_TOKEN="$TEST_AUTH_TOKEN" \
   "$SCRIPT" --runner anthropic-compatible --model MiniMax-M3 --diff-file "$DIFF" 2>&1)"; EXIT=$?
 assert_eq "1" "$EXIT" "anthropic-compatible tautological proof exit 1"
 assert_contains "$OUT" '"status": "no_verdict"' "anthropic-compatible tautological proof → no_verdict"
-OUT="$(ANTHROPIC_COMPATIBLE_BASE_URL="http://127.0.0.1:$MOCK_PORT" ANTHROPIC_COMPATIBLE_AUTH_TOKEN="$TEST_AUTH_TOKEN" \
+OUT="$(AUTOPILOT_REVIEW_SELF_RETRY=0 ANTHROPIC_COMPATIBLE_BASE_URL="http://127.0.0.1:$MOCK_PORT" ANTHROPIC_COMPATIBLE_AUTH_TOKEN="$TEST_AUTH_TOKEN" \
   "$SCRIPT" --runner anthropic-compatible --model MiniMax-M3 --diff-file "$DIFF" 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT" "anthropic-compatible structured no-finding proof exit 0"
 assert_contains "$OUT" '"verdict": "SHIP-AS-IS"' "anthropic-compatible structured proof ships"
@@ -916,7 +919,20 @@ assert_contains "$(cat "$BIG_RAW")" 'delivered by file indirection' "kimi: raw l
 # One kimi Read call returns only ~94 KB, so the file rides in ordered parts: more than one part, in order,
 # and the concatenation still ends with the diff's last line (a dropped or reordered part fails here).
 assert_eq "$([ "$(cat "$TEST_TMP/kimi-prompt-dump.parts")" -ge 2 ] && echo multi)" "multi" "kimi: oversized prompt is split into ordered parts"
-assert_contains "$(tail -c 200 "$TEST_TMP/kimi-prompt-dump")" '+line 03000' "kimi: the last part is delivered after the earlier ones, in order"
+# The prompt now ends with the fixed closing format reminder, so the last 200 chars no
+# longer reach the diff. Order by byte offset instead: the diff's last line must sit after
+# the earlier parts and before the closing reminder (a dropped or reordered part still fails).
+KIMI_LAST_OFF="$(grep -bo '+line 03000' "$TEST_TMP/kimi-prompt-dump" | tail -n 1 | cut -d: -f1)"
+KIMI_MID_OFF="$(grep -bo '+line 01500' "$TEST_TMP/kimi-prompt-dump" | tail -n 1 | cut -d: -f1)"
+KIMI_REMINDER_OFF="$(grep -bo '^Format reminder' "$TEST_TMP/kimi-prompt-dump" | head -n 1 | cut -d: -f1)"
+[ -n "$KIMI_LAST_OFF" ] && [ -n "$KIMI_MID_OFF" ] && [ -n "$KIMI_REMINDER_OFF" ] \
+  && [ "$KIMI_LAST_OFF" -gt "$KIMI_MID_OFF" ] && [ "$KIMI_LAST_OFF" -lt "$KIMI_REMINDER_OFF" ] \
+  || fail "kimi: the diff's last line (offset $KIMI_LAST_OFF) must come after the earlier parts (offset $KIMI_MID_OFF) and before the closing reminder (offset $KIMI_REMINDER_OFF)"
+__TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+# Across the WHOLE dump the last "+line NNNNN" match must be the diff's true last line,
+# 03000: a duplicated, dropped or reordered tail part after it fails here.
+KIMI_LAST_NUM="$(grep -Eo '\+line [0-9][0-9][0-9][0-9][0-9]' "$TEST_TMP/kimi-prompt-dump" | tail -n 1)"
+assert_eq "${KIMI_LAST_NUM#+line }" "03000" "kimi: the last '+line NNNNN' match in the whole dump is 03000"
 assert_contains "$(head -c 400 "$TEST_TMP/kimi-prompt-dump")" 'AUTOPILOT-REVIEW' "kimi: the first part carries the nonce output protocol"
 # Positive control: a prompt under the limit keeps the plain argv path (no indirection note).
 MID_DIFF="$TEST_TMP/kimi-mid.diff"

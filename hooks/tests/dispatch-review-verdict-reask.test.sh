@@ -57,10 +57,29 @@ emit_ok() {
 emit_chinese() {
   printf '%s\n判決：無需修改即可發布\n發現：無\n無發現證明：檢查=規格與差異；證據=逐一比對；結論=沒有必須修正的項目\n%s\n' "$begin" "$end"
 }
+# Block until a signal or the 60s safe timeout (300 × 0.2s) — an engine that outlives a
+# stopped review, exactly like the real codex engine (observed live on both). It must NOT
+# watch ancestor processes: a fake engine that self-exits once the inner layer disappears
+# turns "engine is gone" into a fake pass. Records runner/timeout/inner pids (one `ps`
+# lookup at startup, no liveness checks) so the test can assert ONLY the inner layer is
+# gone and later reap only the pids it recorded.
+block_until_signaled() {
+  mkdir -p "${FAKE_BLOCK_DIR:?}"
+  local gp i=0
+  gp="$(ps -o ppid= -p "$PPID" 2>/dev/null | tr -d ' ')"
+  printf '%s %s %s\n' "$$" "$PPID" "${gp:-}" > "${FAKE_BLOCK_DIR:?}/call.$n.pids"
+  : > "${FAKE_BLOCK_DIR:?}/call.$n.blocking"
+  while [ "$i" -lt 300 ]; do
+    sleep 0.2
+    i=$((i + 1))
+  done
+}
 case "${FAKE_SEQ:-ok}" in
   cn_then_ok) if [ "$n" -eq 1 ]; then emit_chinese; else emit_ok; fi ;;
   cn_always) emit_chinese ;;
   cn_then_ok_slow) if [ "$n" -eq 1 ]; then sleep 1; emit_chinese; else emit_ok; fi ;;
+  block_first) block_until_signaled ;;
+  cn_then_block) if [ "$n" -eq 1 ]; then emit_chinese; else block_until_signaled; fi ;;
   oversize_then_ok)
     if [ "$n" -eq 1 ]; then
       printf '%s\nVERDICT: SHIP-AS-IS\nFINDINGS:\n' "$begin"
@@ -259,5 +278,101 @@ assert_contains "$TAIL6" "FIX-THEN-SHIP" "q7: closing reminder names FIX-THEN-SH
 BEGIN_REAL="$(printf '%s\n' "$(cat "$FAKE_PROMPT_DIR/prompt.1")" | sed -n 's/^\(<<<AUTOPILOT-REVIEW-[0-9a-f]\{32\}>>>\)$/\1/p' | sed -n '1p')"
 assert_contains "$TAIL6" "$BEGIN_REAL" "q7: closing reminder repeats the actual BEGIN marker line"
 assert_not_contains "$TAIL6" "NO-FINDING-PROOF: checked=" "q7: closing reminder has no copyable proof example"
+
+# ── 8. TERM stops the review rail: the outer exits 143 and the re-ask inner goes down
+#      with it ──
+# The caller TERMs the rail on stop. Asserted here, inside ONE five-second budget that
+# starts just before the TERM is sent (no extra time on top): the outer's 143 and the
+# INNER layer's disappearance. Whether the engine process itself is supposed to stop is a
+# separate ticket — the fake engine blocks until signaled (60s safe timeout) and never
+# watches its ancestors, so a dying inner layer cannot fake the engine's death.
+# term_case <tag> <block_call> <seq> [expect_gone]: spawn in the background with an isolated
+# TMPDIR, TERM once the runner of call <block_call> is blocking, then assert: 143 within 5s
+# and — with expect_gone=1 (the default) — the recorded inner pid gone and no temp dirs
+# left. With expect_gone=0 (the mutant negative control) only the exit shape is asserted
+# and the caller reads TERM_GONE. Before returning, reaps ONLY the pids the runner recorded
+# (fake engine + `timeout` outlive the stopped review; the no-forwarding mutant's inner
+# survivor dies there too).
+term_case() {
+  local tag="$1" block_call="$2" seq="$3" expect_gone="${4:-1}" script="${DR_SCRIPT:-$DR}"
+  local iso_tmp="$TEST_TMP/term-$tag-tmp" block_dir="$TEST_TMP/term-$tag-block"
+  rm -rf "$iso_tmp" "$block_dir" "$TEST_TMP/out-$tag.json" "$TEST_TMP/err-$tag.txt"
+  mkdir -p "$iso_tmp" "$block_dir"
+  rm -rf "$FAKE_PROMPT_DIR"; mkdir -p "$FAKE_PROMPT_DIR"
+  printf '0' > "$FAKE_COUNT_FILE"
+  : > "$TIMEOUT_LOG"
+  local t0 rc dt waited=0 bg gone p pidline run_pid to_pid inner_pid
+  TMPDIR="$iso_tmp" FAKE_SEQ="$seq" FAKE_BLOCK_DIR="$block_dir" \
+    bash "$script" --runner codex --model gpt-test --diff-file "$DIFF" --bin "$FAKE" \
+    > "$TEST_TMP/out-$tag.json" 2> "$TEST_TMP/err-$tag.txt" &
+  bg=$!
+  while [ ! -f "$block_dir/call.$block_call.blocking" ] && [ "$waited" -lt 100 ]; do
+    sleep 0.1
+    waited=$((waited + 1))
+  done
+  assert_file_exists "$block_dir/call.$block_call.blocking" \
+    "term $tag: runner of call $block_call is blocking before TERM"
+  t0="$(date +%s)"
+  kill -TERM "$bg" 2>/dev/null || true
+  rc=0
+  wait "$bg" 2>/dev/null || rc=$?
+  dt=$(( $(date +%s) - t0 ))
+  assert_eq "$rc" "143" "term $tag: outer exits 143"
+  [ "$dt" -lt 5 ] || fail "term $tag: outer took ${dt}s since before the TERM, must end within the shared 5s"
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+  # Same five-second budget, no extra time: the inner layer must be gone before the same
+  # deadline. ONLY the inner pid (third field of the pids file) is asserted — the engine
+  # and its `timeout` wrapper outlive a stopped review, so asserting their death here
+  # would be exactly the fake pass this test once had.
+  gone=0
+  while [ "$(date +%s)" -lt $((t0 + 5)) ]; do
+    gone=1
+    for pidline in "$block_dir"/call.*.pids; do
+      [ -f "$pidline" ] || continue
+      run_pid=""; to_pid=""; inner_pid=""
+      read -r run_pid to_pid inner_pid < "$pidline"
+      if [ -z "$inner_pid" ] || kill -0 "$inner_pid" 2>/dev/null; then gone=0; fi
+    done
+    [ "$gone" = 1 ] && break
+    sleep 0.2
+  done
+  TERM_GONE="$gone"
+  if [ "$expect_gone" = "1" ]; then
+    assert_eq "1" "$gone" "term $tag: the inner review layer is gone within the shared 5s (engine lifetime out of scope here)"
+    assert_eq "0" "$(find "$iso_tmp" -name 'dispatch-review-*' ! -name 'dispatch-review-log-*' 2>/dev/null | wc -l | tr -d ' ')" \
+      "term $tag: no temp dirs left in the isolated TMPDIR"
+  fi
+  # Reap ONLY the pids this test recorded: the fake engine and its `timeout` wrapper are
+  # still alive by design after a stopped review, and the no-forwarding mutant leaves the
+  # inner alive too. No process-name searches, no pids outside these files.
+  for pidline in "$block_dir"/call.*.pids; do
+    [ -f "$pidline" ] || continue
+    for p in $(cat "$pidline"); do
+      [ -n "$p" ] || continue
+      if kill -0 "$p" 2>/dev/null; then kill -9 "$p" 2>/dev/null || true; fi
+    done
+  done
+}
+term_case t1 1 block_first
+term_case t2 2 cn_then_block
+
+# Negative control (mutant): forwarding removed — the trap stops only the outer, so the
+# backgrounded inner (and the engine stack under it) survives orphaned and both TERM
+# cases above go red on the inner-gone assertion. term_case reaps the recorded pids.
+MUT_TERM="$TEST_TMP/mut-term"
+make_mutant "$MUT_TERM"
+sed_mutate "$MUT_TERM/dispatch-review.sh" 's/if \[ -n "\$_dr_outer_child" \]; then/if false; then/'
+DR_SCRIPT="$MUT_TERM/dispatch-review.sh" term_case t1mut 1 block_first 0
+assert_eq "0" "$TERM_GONE" "term negative control: without forwarding the inner survives (t1mut goes red)"
+DR_SCRIPT="$MUT_TERM/dispatch-review.sh" term_case t2mut 2 cn_then_block 0
+assert_eq "0" "$TERM_GONE" "term negative control: without forwarding the inner survives (t2mut goes red)"
+
+# No signal: exit code and output are exactly the foreground form's.
+FAKE_SEQ=cn_then_ok run_dr t3
+assert_eq "$RC" "0" "no-signal: exit 0 unchanged"
+assert_eq "$(json_field "$OUT_FILE" status)" "reviewed" "no-signal: status reviewed"
+assert_eq "$(json_field "$OUT_FILE" verdict)" "SHIP-AS-IS" "no-signal: verdict parsed"
+assert_eq "$(json_field "$OUT_FILE" format_retries)" "1" "no-signal: the re-ask is still recorded"
+assert_eq "$COUNT" "2" "no-signal: runner called exactly twice"
 
 finalize_test

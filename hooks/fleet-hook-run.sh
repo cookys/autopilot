@@ -572,6 +572,22 @@ stage_cap() {
   printf '%d.%03d' $((_max / 1000)) $((_max % 1000))
 }
 
+# fleet 01M9V94HT5PSXH5PH9X1P428SF (hooknode1): pin three guards to node judgement through
+# FLEET_HOOK_NODE (read inside the native binary): their native twins are still on the pre-2026-12-21
+# behaviour and over-block operations the node side already relaxed — decision-recall-guard still
+# demands the two-line evidence dropped on 12-21; depth0-delegate-gate and pm-terminal-call-guard
+# alike. REMOVE this pin once fleet ticket 01MAJQ5887TFBF77EMBHS3BPWQ's fix is live and read back.
+# Pure builtins (this runs on every tool call). node_fallback is untouched: the node hooks never
+# read the variable. A preset all/1 is kept as is; an existing list keeps the caller's entries
+# first and gains the three names appended — the binary tolerates a repeated name.
+fleet_hook_node_pin=decision-recall-guard,depth0-delegate-gate,pm-terminal-call-guard
+case ${FLEET_HOOK_NODE-} in
+  ''|0) FLEET_HOOK_NODE=$fleet_hook_node_pin ;;
+  all|1) : ;;
+  *) FLEET_HOOK_NODE="$FLEET_HOOK_NODE,$fleet_hook_node_pin" ;;
+esac
+export FLEET_HOOK_NODE
+
 # hookq gets 1s per daemon read and 2.5s in all, so a hung daemon or a crash (status other than 0 or 2: signal, panic,
 # timeout 124) still leaves time for the fleet-hook / node path below inside the 5s hook limit, instead of failing open.
 hookq_cap=$(stage_cap 2500)

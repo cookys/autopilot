@@ -2845,23 +2845,22 @@ function sqliteSameDenied(command) {
   denied(legacy);
   assert.deepEqual(call('Bash', { command }), legacy, command);
 }
-// The every-file-word scan (redirectScriptDecision) runs only for a segment with a redirect, a
-// leading wrapper or a substitution. A bare command reads just its script operand, so a data
-// argument there was never misjudged: those shapes assert "same result as legacy", not deny.
+// A data argument after the script is content-scanned only when BOTH hold: the segment enters the
+// every-file-word scan (redirect, leading wrapper or substitution) AND the interpreter has a leading
+// option (otherwise trailingScriptArgPaths drops every argument after the script). Only those shapes
+// were ever misjudged; every other shape asserts "same result as legacy".
 function sqliteSame(command) {
   assert.deepEqual(call('Bash', { command }), sqliteLegacy(command), command);
 }
 test('sqlite_data_arg_allowed', () => {
-  for (const command of [
-    `python3 -I ${sqliteTool} --database ${sqliteDb} > ${sqliteDir}/out.jsonl`,
-    `node ${sqliteJsTool} --database ${sqliteDb} > ${sqliteDir}/out.jsonl`,
-  ]) {
-    denied(sqliteLegacy(command));
-    allowed(call('Bash', { command }));
-  }
+  const misjudged = `python3 -I ${sqliteTool} --database ${sqliteDb} > ${sqliteDir}/out.jsonl`;
+  denied(sqliteLegacy(misjudged));
+  allowed(call('Bash', { command: misjudged }));
   for (const command of [
     `python3 -I ${sqliteTool} --database ${sqliteDb}`,
+    `python3 ${sqliteTool} --database ${sqliteDb} > ${sqliteDir}/out.jsonl`,
     `node ${sqliteJsTool} --database ${sqliteDb}`,
+    `node ${sqliteJsTool} --database ${sqliteDb} > ${sqliteDir}/out.jsonl`,
   ]) {
     sqliteSame(command);
     allowed(call('Bash', { command }));
@@ -2880,9 +2879,9 @@ test('sqlite_wrapper_exec_denied', () => {
   for (const prefix of ['timeout 5', 'env X=1', 'nohup']) sqliteSameDenied(`${prefix} ${sqliteDb} python3 ${sqliteTool}`);
 });
 test('sqlite_second_interpreter_denied', () => {
-  const command = `python3 ${sqliteTool} php -d x=y ${sqliteDb}`;
-  sqliteSameDenied(`${command} > ${sqliteDir}/out.jsonl`);
-  sqliteSame(command);
+  sqliteSameDenied(`python3 -I ${sqliteTool} php -d x=y ${sqliteDb} > ${sqliteDir}/out.jsonl`);
+  sqliteSame(`python3 -I ${sqliteTool} php -d x=y ${sqliteDb}`);
+  sqliteSame(`python3 ${sqliteTool} php -d x=y ${sqliteDb} > ${sqliteDir}/out.jsonl`);
 });
 test('sqlite_script_symlink_denied', () => sqliteSameDenied(`python3 ${sqliteLink}`));
 test('sqlite_as_shell_script_denied', () => {

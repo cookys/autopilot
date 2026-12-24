@@ -1253,6 +1253,22 @@ const credentialDenied = [ // credential files, whatever the search
   'env | grep TOKEN', 'env | cat | grep TOKEN',
   "bash -c 'grep -n TOKEN .env'", "bash -c 'env | grep TOKEN'", "bash -c 'cat a.js .env'",
 ];
+const splitWordDenied = [ // a key word followed by a quote is still a key name outside a code directory
+  "grep -n 'TOKEN\"prod' app.yaml", "grep -rn 'TOKEN\"prod' config", "grep -rn 'TOKEN\"prod' .", "grep -rn 'TOKEN|key\"s\"' src", "grep -rn --include='*.yaml' 'key\"s\"' src",
+  "my-tool | grep 'TOKEN\"prod'",
+];
+const hiddenSeparatorDenied = [ // the separator is written so that it is not a plain = or :
+  "grep -nP 'TOKEN\\x3d\\S+' a.js", "grep -nP 'TOKEN\\u003d\\w+' a.js", "grep -nP 'TOKEN\\075\\w+' a.js", "grep -nE 'TOKEN[=]\\w+' a.js", "grep -nE 'TOKEN[:=]\\w+' a.js",
+  "grep -nE 'TOKEN[^a-z]\\w+' a.js", "grep -nE 'TOKEN[0-z]\\w+' a.js", "grep -nP 'TOKEN\\W\\w+' a.js", "grep -n 'TOKEN.*' a.js", "grep -nE 'TOKEN.[a-z]+' a.js",
+  "grep -nP 'TOKEN(?==)' a.js", "grep -nP 'TOKEN\\p{P}\\w+' a.js", "grep -nP 'TOKEN\\=\\w+' a.js", "grep -nE '(token\\)|name).+' a.js", "grep -nE '([)]token|name).+' a.js",
+  'grep -n "TOKEN$X" a.js', "git grep -nP 'TOKEN\\x3d\\S+'", "grep -nE 'TOKEN=\\w+' a.js", 'grep -n -e TOKEN -f pats.js a.js',
+];
+test('secret-print: a quoted split word and a hidden separator do not hide a value search', () => {
+  const rules = require(RULES_FILE);
+  for (const cmd of [...splitWordDenied, ...hiddenSeparatorDenied]) assert.strictEqual(secretHit(rules, cmd), true, cmd);
+  for (const cmd of ["grep -n 'TOKEN=' a.js", "grep -nE '^(a_key|b_key)\\(\\)' a.sh", "grep -nE '\\btoken\\b\\s*' a.js", "grep -nE 'key_[a-z]+$' a.js", "grep -n 'key: prod' a.md",
+    "grep -rnE 'key\"s\"' src"]) assert.strictEqual(secretHit(rules, cmd), false, cmd);
+});
 test('secret-print: source searches pass, credential files and unknown input stay denied', () => {
   const rules = require(RULES_FILE);
   for (const cmd of [...searchAllowed, ...namedAllowed]) assert.strictEqual(secretHit(rules, cmd), false, cmd);
@@ -1277,8 +1293,7 @@ test('secret-print negative control: without the allow path, and without the den
     return m.exports;
   };
   const noAllow = load('return false;');
-  // The split-word sample passes on the key-name match itself, not on this path.
-  for (const cmd of searchAllowed.filter((c) => !c.includes('key"s"'))) assert.strictEqual(secretHit(noAllow, cmd), true, cmd);
+  for (const cmd of searchAllowed) assert.strictEqual(secretHit(noAllow, cmd), true, cmd);
   const noDefault = load('return true;');
   for (const cmd of searchDenied) assert.strictEqual(secretHit(noDefault, cmd), false, cmd);
 });

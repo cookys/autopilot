@@ -567,6 +567,9 @@ ARGV_AGY="$TEST_TMP/argv-fleet-agy.txt"
   NONCLAUDE_HOME_DENY_ACTIVE=1
   NONCLAUDE_HOME_DENY_BWRAP_BIN="$(command -v bwrap || echo /usr/bin/bwrap)"
   NONCLAUDE_HOME_DENY_BWRAP_ARGS=(--unsetenv CLAUDE_CONFIG_DIR)
+  tmux_unset_line="$(grep -Fxc "  NONCLAUDE_HOME_DENY_BWRAP_ARGS+=(--unsetenv TMUX --unsetenv TMUX_PANE --unsetenv TMUX_TMPDIR)" "$DENY_LIB")"
+  [ "$tmux_unset_line" = 1 ] || exit 1
+  eval "$(grep -Fx "  NONCLAUDE_HOME_DENY_BWRAP_ARGS+=(--unsetenv TMUX --unsetenv TMUX_PANE --unsetenv TMUX_TMPDIR)" "$DENY_LIB")"
   ap_fleet_tmux_unsetenv_into NONCLAUDE_HOME_DENY_BWRAP_ARGS
   NONCLAUDE_HOME_DENY_RUNNER=agy
   nonclaude_home_deny_build_prefix
@@ -587,6 +590,9 @@ ARGV_AGY_BARE="$TEST_TMP/argv-fleet-agy-bare.txt"
   NONCLAUDE_HOME_DENY_ACTIVE=1
   NONCLAUDE_HOME_DENY_BWRAP_BIN="$(command -v bwrap || echo /usr/bin/bwrap)"
   NONCLAUDE_HOME_DENY_BWRAP_ARGS=(--unsetenv CLAUDE_CONFIG_DIR)
+  tmux_unset_line="$(grep -Fxc "  NONCLAUDE_HOME_DENY_BWRAP_ARGS+=(--unsetenv TMUX --unsetenv TMUX_PANE --unsetenv TMUX_TMPDIR)" "$DENY_LIB")"
+  [ "$tmux_unset_line" = 1 ] || exit 1
+  eval "$(grep -Fx "  NONCLAUDE_HOME_DENY_BWRAP_ARGS+=(--unsetenv TMUX --unsetenv TMUX_PANE --unsetenv TMUX_TMPDIR)" "$DENY_LIB")"
   ap_fleet_tmux_unsetenv_into NONCLAUDE_HOME_DENY_BWRAP_ARGS
   NONCLAUDE_HOME_DENY_RUNNER=agy
   nonclaude_home_deny_build_prefix

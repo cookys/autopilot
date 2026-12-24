@@ -1,7 +1,7 @@
 # Changelog
 
 ## Unreleased
-- 拆掉三支沒有真擋過的守門（mcp-health、config-protection、fleet-stop）：沒重開的席位拿到的是直接放行的空殼（Fleet-Task 01MAKR2MQWD241R4T6S3KGD50Q，no version bump）。
+- 拆掉三支沒有真擋過的守門（mcp-health、config-protection、fleet-stop）：沒重開的席位拿到的是直接放行的空殼，設定檔裡留著舊開關不會出錯，要退回就用上一版（Fleet-Task 01MAKR2MQWD241R4T6S3KGD50Q，no version bump）。
 - 27B 與 Qwen4-35B 的自動壓縮門檻調為 200000，避免對話超過服務端上下文上限（Fleet-Task 01MAKKNX0PCHD9NJYAF25MNXCV）。
 - context-budget 測試不再吃主機的 fleet 席位（Fleet-Task 01MAGKNZE7THCFNBPGSJGBTV01，no version bump）：`hooks/context-budget.test.js` 的共用 hook 環境清掉主機帶入的 `FLEET_*`、`AUTOPILOT_FLEET_ADDRESS`、`AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S`，並在子行程 PATH 最前面放一支把參數寫進記錄檔、結束碼 1 的假 `fleet`（暫存目錄，測試行程結束自收）；測試自己指定的席位變數與 PATH 照樣生效。新增 `external_fleet_not_used`：外部席位身分與 PATH 前哨兵 fleet 不得影響 hook（拆掉隔離反證會紅）。
 - 控制主機派出的本機模型派工修通（Fleet-Task 01MAHJ9DHE0ZHNA2NJV09P8M1R，no version bump）：`dispatch-hetero.sh` 只帶 `--model`、模型在路由表是本機引擎時，直接選該列的 `--runner local --endpoint`，端點不能用、該列沒有端點或路由表讀不出來都拒絕派工，不再落到 agy。底版和新提交回報缺少的項目相同時，錯誤寫「核對指令回報找不到：A、B」（最多列 5 個，不判斷哪個是主因），狀態仍是 `verify_failed`。引擎第一行就拒絕自己的參數時記 `failure` 並帶原文，不再是 `question_suspected`。收尾不再誤判過期的 fd 編號（`2: Bad file descriptor`）。控制主機的等待上限加上建置端預設的兩輪驗證時間，不看自己的 `--verify-timeout`（不會傳過去）。`offload-intake.js` 對沒過核對的提交另帶 `kept_result`（提交、分支、主機、路徑；`commit`、`branch` 仍是 null），把派單方的單號交給派工，回報後收掉子單。

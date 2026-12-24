@@ -1058,6 +1058,11 @@ parse_args() {
         usage
         exit 0
         ;;
+      --enable-fleet-stop)
+        # fleet-stop hook removed 2026-12-25: the old flag stays accepted (old setup commands keep working) but does nothing.
+        echo "--enable-fleet-stop 已移除，這個選項不再有作用" >&2
+        shift
+        ;;
       *)
         die "unknown argument: $1"
         ;;

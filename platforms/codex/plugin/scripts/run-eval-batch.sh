@@ -95,8 +95,9 @@ extract_loaded_plugins() {
     loaded=$(grep -oE "\[runner\] Loaded plugins: \[[^]]*\]" "$log_file" 2>/dev/null | head -n 1 | sed -E 's/.*\[runner\] Loaded plugins: \[(.*)\]/\1/' || true)
     if [[ -z "$loaded" ]]; then
       # 2. Check if any hook ran by scanning for hook files
+      # config-protection/mcp-health/fleet-stop 已移除，但舊版外掛仍會寫出這些名稱，保留以判紀錄受影響。
       local hooks_found
-      hooks_found=$(grep -oE "[a-zA-Z0-9_-]+\.js" "$log_file" 2>/dev/null | grep -E "session-start|accumulator|audit-log|batch-format|branch-protection|capture-payload|check-console|commit-secret-scan|cost-tracker|design-quality|failure-escalation|intent-capture|large-file-warner|log-error|reload-watch|session-handoff|session-summary|state-checkpoint|suggest-compact|test-runner|version-drift-check" | sort -u | tr '\n' ',' | sed 's/,$//' || true)
+      hooks_found=$(grep -oE "[a-zA-Z0-9_-]+\.js" "$log_file" 2>/dev/null | grep -E "session-start|accumulator|audit-log|batch-format|branch-protection|capture-payload|check-console|commit-secret-scan|config-protection|cost-tracker|design-quality|failure-escalation|fleet-stop|intent-capture|large-file-warner|log-error|mcp-health|reload-watch|session-handoff|session-summary|state-checkpoint|suggest-compact|test-runner|version-drift-check" | sort -u | tr '\n' ',' | sed 's/,$//' || true)
       if [[ -n "$hooks_found" ]]; then
         loaded="contaminated-hooks($hooks_found)"
       fi

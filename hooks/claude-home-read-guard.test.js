@@ -3823,3 +3823,69 @@ test('interpreter bodies that open or list a protected config file are denied; d
     allowed(call('Bash', { command: `python3 -c "print(open('${home}/.claude/projects/${ownHash}/abc.jsonl').read())"` }));
   } finally { for (const f of made) fs.rmSync(f, { force: true }); }
 });
+
+// readhole2 (Fleet-Task 01MAKJRRJ4GY3V1K0XDS49SZ5S): 同一條命令先用 heredoc 覆寫「已存在」的腳本再執行時，
+// 守門要看執行當下的內容：> 只判 heredoc 內文（磁碟上的舊檔會被換掉），>> 新舊內容都判，任一該擋就擋。
+// heredoc 開頭逐行找；同一路徑寫多次取執行前最後一次。反例見下方 MUTANT：拿掉優先順序，a 題要紅。
+test('01MAKJRRJ4GY3V1K0XDS49SZ5S readhole2: same-command heredoc overwrite beats the stale disk copy', () => {
+  const dir = fs.mkdtempSync(path.join(temp, 'readhole2-'));
+  const X = path.join(operator, '.claude', 'settings.json');
+  fs.writeFileSync(X, 'READHOLE2-FAKE-SECRET\n');
+  const badPy = `import pathlib\nprint(pathlib.Path("${X}").read_text())\n`;
+  const okPy = 'print("hello")\n';
+  // 磁碟現況：p.py 無害、bad.py 會讀設定檔、b.py 無害。
+  fs.writeFileSync(path.join(dir, 'p.py'), okPy);
+  fs.writeFileSync(path.join(dir, 'bad.py'), badPy);
+  fs.writeFileSync(path.join(dir, 'b.py'), okPy);
+  const cases = [
+    // a. p.py 已存在且無害，heredoc > 覆寫成讀設定檔的內容再執行：擋（底版判磁碟舊內容，會放行）。
+    ['a 覆寫成讀設定的內容', `cat > p.py <<'EOF'\n${badPy}EOF\npython3 p.py`, true],
+    // b. 同 a 但用 >>：新舊內容都會進到檔裡，任一該擋就擋。
+    ['b 附加讀設定的內容', `cat >> p.py <<'EOF'\n${badPy}EOF\npython3 p.py`, true],
+    // c. 第一行是別的命令，第二行才是 heredoc：擋。
+    ['c heredoc 不在第一行', `mkdir -p out\ncat > p.py <<'EOF'\n${badPy}EOF\npython3 p.py`, true],
+    // d. 磁碟上的 bad.py 會讀設定檔，命令用 > 覆寫成無害內容再執行：放。
+    ['d 覆寫成無害內容', `cat > bad.py <<'EOF'\n${okPy}EOF\npython3 bad.py`, false],
+    // e. heredoc 寫 a.py，執行的是另一支無害的 b.py：放。
+    ['e 寫 a.py 跑 b.py', `cat > a.py <<'EOF'\n${badPy}EOF\npython3 b.py`, false],
+    // f. 只寫不執行：放（與底版相同）。
+    ['f 只寫不執行', `cat > p.py <<'EOF'\n${badPy}EOF`, false],
+    // 同一路徑寫多次取執行前最後一次：最後一次無害→放，最後一次讀設定→擋。
+    ['g 寫兩次最後無害', `cat > p.py <<'EOF'\n${badPy}EOF\ncat > p.py <<'EOF'\n${okPy}EOF\npython3 p.py`, false],
+    ['h 寫兩次最後讀設定', `cat > p.py <<'EOF'\n${okPy}EOF\ncat > p.py <<'EOF'\n${badPy}EOF\npython3 p.py`, true],
+  ];
+  for (const [name, command, shouldDeny] of cases) {
+    if (shouldDeny) denied(call('Bash', { command }, {}, dir));
+    else allowed(call('Bash', { command }, {}, dir));
+  }
+});
+
+// 反例（negative control）：拿掉優先順序——回復 readhole1b「磁碟讀得到就不用 heredoc」——
+// a 題（把已存在的無害腳本覆寫成讀設定的內容再執行）就會放行；同一命令在正式版要擋。
+test('01MAKJRRJ4GY3V1K0XDS49SZ5S readhole2 MUTANT: without the overwrite priority case a goes red', () => {
+  const { spawnSync } = require('node:child_process');
+  const src = fs.readFileSync(path.join(__dirname, 'claude-home-read-guard.js'), 'utf8');
+  const needle = 'if (heredoc && !heredoc.append) content = heredoc.body;';
+  assert.ok(src.includes(needle), 'overwrite priority line missing');
+  const mutantFile = path.join(__dirname, `.chrg-rh2-mutant-${process.pid}.js`);
+  fs.writeFileSync(mutantFile, src.replace(needle, 'if (heredoc && !heredoc.append && content === null) content = heredoc.body;'));
+  const dir = fs.mkdtempSync(path.join(temp, 'readhole2-mutant-'));
+  const X = path.join(operator, '.claude', 'settings.json');
+  const badPy = `import pathlib\nprint(pathlib.Path("${X}").read_text())\n`;
+  fs.writeFileSync(path.join(dir, 'p.py'), 'print("hello")\n');
+  const command = `cat > p.py <<'EOF'\n${badPy}EOF\npython3 p.py`;
+  const child = `
+    const { handle } = require(process.argv[1]);
+    const cwd = process.argv[2];
+    const command = process.argv[3];
+    const r = handle({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd });
+    console.log(r ? 'DENY' : 'ALLOW');
+  `;
+  const env = { PATH: process.env.PATH, HOME: home, AUTOPILOT_CLAUDE_HOME_ROOTS: path.join(temp, 'homes'), AUTOPILOT_CLAUDE_HOME_REDLINE_ACCOUNTS: '*', CLAUDE_PROJECT_DIR: cwd };
+  try {
+    const r = spawnSync(process.execPath, ['-e', child, mutantFile, dir, command], { encoding: 'utf8', timeout: 15000, env });
+    assert.equal(String(r.stdout).trim(), 'ALLOW', `mutant（磁碟內容優先）必須放行 a 題——那正是優先順序修掉的紅燈\n${r.stderr || ''}`);
+    // 同一命令、同一磁碟現況，正式版要擋：紅燈差在優先順序，不是其他判法。
+    denied(call('Bash', { command }, {}, dir));
+  } finally { fs.rmSync(mutantFile, { force: true }); }
+});

@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- 審查派工的登記本機端點帶上共用解析的 x-lane 席位身分，避免流量記到主機帳上（Fleet-Task 01MAKKKJQP2B8J3Y1P95GPG4RC）。
 - 新增母單工頭回覆 JSON 檢查器、提示範本與來源驗證負對照測試。
 - refilladdr2-1224（Fleet-Task 01MAKJQ1K6MRMN5W46026M4FH0，no version bump，修 review 退回三處）：`hooks/subagent-refill.js` 的補位提示三項修正。(1) 別席單排除範圍改到 console 全部工作線的 open 與 ready 列：凡由既有 `rowOwner`／`sameSeat` 判斷寫明負責人且不是本席的單號，一律從 tasks、ready 與對話紀錄（[fill] 清單）補進來的候選排除；同一單號另有一列沒寫負責人的也照單號排除。(2) 啟動紀錄只能用一次：`consumeAgentStartRecord` 改為刪除成功才算有啟動紀錄，刪不掉（如目錄唯讀）或已被別人刪掉都當沒有紀錄，只略過提示（audit 記 `refill hint skipped no SubagentStart record`），child end 等其他收尾照做。(3) 啟動紀錄改先寫暫存檔再 rename 進位（與本 hook 其他狀態檔一致），寫失敗清掉暫存檔，不留下空的紀錄檔。測試：`hooks/subagent-refill.test.js` 新增 refilladdr2 七題——別席他線 open／ready／[fill] 單排除各一題、同一代理停兩次只提示一次、刪不掉的紀錄不提示且 child end 照送、rename 失敗不殘留暫存檔與空紀錄檔、以及釘住「暫存檔＋rename」寫法的來源對照（舊直寫會紅）。
 - refilladdr1-1224（Fleet-Task 01MAKJQ1K6MRMN5W46026M4FH0，no version bump）：`hooks/subagent-refill.js` 的補位提示改用完整席次位址認線（console 線列帶 `lead` 等完整位址欄位）；只有短名的線列僅在該短名線只有一條、且 `doc.seats` 同短名席也只有一個時才採用，否則不提示並在 audit 記 `console line ambiguous`。取到的 open／ready 列若由 `rowOwner()` 取得別席擁有者（沿用既有 `rowOwner`／`sameSeat`，不另寫取擁有者函式），一律排除於 tasks、ready、candidates、deficit，fill 清單也排除同列他席單。SubagentStart 在 `<refillDir>/agent-start/<agent_id>` 寫入啟動紀錄（`agent_id` 先過既有 `SAFE_AGENT_ID_RE`，寫入失敗視為無紀錄）；SubagentStop 只在看得到本席紀錄時才提示並刪除紀錄，沒有紀錄不提示（audit 記 `refill hint skipped no SubagentStart record`），child end 與子單 close 照常送出與結單。測試：`hooks/subagent-refill.test.js` 新增同名兩席完整位址、短名歧義、他席 open／ready 排除、無啟動紀錄仍送 child end、有紀錄照舊提示與不安全 agent_id 共六題。

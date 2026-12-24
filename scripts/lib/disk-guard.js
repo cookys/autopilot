@@ -259,10 +259,12 @@ function main(argv) {
   while (argv.length) {
     const a = argv.shift();
     if (a === '--reclaim') { reclaim = true; continue; }
-    if (!['--path', '--repo', '--min-free-pct'].includes(a) || !argv.length) { process.stderr.write(`disk-guard: bad argument ${a}\n`); return 2; }
+    if (!['--path', '--repo', '--min-free-pct', '--estimated-bytes'].includes(a) || !argv.length) { process.stderr.write(`disk-guard: bad argument ${a}\n`); return 2; }
     o[a.slice(2)] = argv.shift();
   }
   if (!o.path) { process.stderr.write('disk-guard: --path required\n'); return 2; }
+  const checkoutEstimate = o['estimated-bytes'] == null ? null : Number(o['estimated-bytes']);
+  if (checkoutEstimate != null && (!Number.isSafeInteger(checkoutEstimate) || checkoutEstimate < 0)) { process.stderr.write('disk-guard: invalid estimated bytes\n'); return 2; }
   let min = Number(o['min-free-pct'] != null ? o['min-free-pct'] : process.env.AUTOPILOT_DISK_GUARD_MIN_FREE_PCT);
   if (!Number.isFinite(min) || min < 0 || min > 100) min = 20;
   const dir = nearestExisting(o.path);
@@ -280,7 +282,12 @@ function main(argv) {
   const largeMin = !reclaim && Number.isFinite(free.total) && free.total >= 500 * gib
     ? largeDiskMinGb()
     : LARGE_MIN_DEFAULT;
-  const enough = (space) => reclaim ? space.bytes >= gib : space.total >= 500 * gib ? space.bytes >= largeMin * gib : percent ? space.pct >= min : space.bytes >= needed * gib;
+  const enough = (space) => {
+    if (checkoutEstimate == null) return reclaim ? space.bytes >= gib : space.total >= 500 * gib ? space.bytes >= largeMin * gib : percent ? space.pct >= min : space.bytes >= needed * gib;
+    if (!Number.isFinite(space.bytes) || !Number.isFinite(space.total)) return false;
+    const threshold = reclaim ? gib : space.total >= 500 * gib ? largeMin * gib : percent ? space.total * min / 100 : needed * gib;
+    return space.bytes - checkoutEstimate >= threshold;
+  };
   if (enough(free)) return 0;
   if (repo) {
     const r = lib.sweep(repo, { dryRun: false });
@@ -306,7 +313,8 @@ function main(argv) {
   const settingNote = largeDisk
     ? `; remaining ${human(free.bytes)}; required ${minLabel} GiB; set disk_guard.large_min_gb or AUTOPILOT_DISK_GUARD_LARGE_MIN_GB`
     : '';
-  process.stderr.write(`disk-guard: refused: ${reason} on ${dir}; biggest reclaimable declared artifacts: ${hint}; ${fixHint}${settingNote}\n`);
+  const estimateNote = checkoutEstimate == null ? '' : `; remaining ${free.bytes} bytes; estimated ${checkoutEstimate} bytes; threshold ${reclaim ? gib : largeDisk ? largeMin * gib : percent ? free.total * min / 100 : needed * gib} bytes`;
+  process.stderr.write(`disk-guard: refused: ${checkoutEstimate == null ? reason : 'insufficient space after checkout estimate'}${estimateNote} on ${dir}; biggest reclaimable declared artifacts: ${hint}; ${fixHint}${settingNote}\n`);
   printOccupants(repo);
   return 3;
 }

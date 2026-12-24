@@ -2812,6 +2812,55 @@ function withJournalctlMocks({ stat, bytes }, fn) {
   try { return fn(); } finally { fs.statSync = realStat; fs.readSync = realRead; }
 }
 
+// SQLite data operands must not be mistaken for script bodies.
+const sqliteDir = fs.mkdtempSync(path.join(temp, 'sqlite-data-'));
+const sqliteDb = path.join(sqliteDir, 'ledger.db');
+const sqliteTool = path.join(sqliteDir, 'tool.py');
+const sqliteHeader = Buffer.alloc(100);
+sqliteHeader.write('SQLite format 3\0', 0, 'binary');
+sqliteHeader.writeUInt16BE(4096, 16);
+sqliteHeader[18] = 1; sqliteHeader[19] = 1;
+sqliteHeader[21] = 64; sqliteHeader[22] = 32; sqliteHeader[23] = 32;
+const sqliteText = Buffer.from(`\n${BIN_CFG_WRITE}\ncat ${home}/${CFG_DIR_NAME}/settings.json > /tmp/result\n`);
+const sqliteCreate = require('node:child_process').spawnSync('python3', ['-I', '-c', 'import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute("create table messages (body text)"); c.executemany("insert into messages values (?)", [(sys.argv[2],), (sys.argv[3],)]); c.commit()', sqliteDb, BIN_CFG_WRITE, sqliteText.toString()], { encoding: 'utf8' });
+assert.equal(sqliteCreate.status, 0, sqliteCreate.stderr);
+fs.chmodSync(sqliteDb, 0o755);
+fs.writeFileSync(sqliteTool, 'pass\n');
+test('sqlite_data_arg_allowed', () => {
+  allowed(call('Bash', { command: `python3 -I ${sqliteTool} --database ${sqliteDb} > ${sqliteDir}/out.jsonl` }));
+});
+test('sqlite_as_shell_script_denied', () => {
+  for (const cmd of ['sh', 'bash', 'dash', 'source', '.', '']) {
+    const result = call('Bash', { command: `${cmd} ${sqliteDb}` });
+    assert.equal(result?.hookSpecificOutput?.permissionDecision || 'allow', cmd === 'dash' ? 'allow' : 'deny', cmd);
+  }
+});
+test('sqlite_as_interpreter_script_denied', () => denied(call('Bash', { command: `python3 ${sqliteDb}` })));
+test('sqlite_fake_magic_denied', () => {
+  const fake = path.join(sqliteDir, 'fake');
+  fs.writeFileSync(fake, Buffer.concat([sqliteHeader.subarray(0, 16), sqliteText]));
+  denied(call('Bash', { command: `python3 -I ${sqliteTool} --database ${fake} > ${sqliteDir}/out.jsonl` }));
+});
+test('sqlite_invalid_header_fields_denied', () => {
+  const cases = [[16, 0], [17, 3], [18, 0], [19, 3], [21, 0], [22, 0], [23, 0]];
+  for (const [offset, value] of cases) {
+    const header = Buffer.from(sqliteHeader);
+    header[offset] = value;
+    const file = path.join(sqliteDir, `invalid-${offset}`);
+    fs.writeFileSync(file, Buffer.concat([header, sqliteText]));
+    denied(call('Bash', { command: `python3 -I ${sqliteTool} --database ${file} > ${sqliteDir}/out.jsonl` }));
+  }
+});
+test('sqlite_command_line_config_dir_denied', () => {
+  denied(call('Bash', { command: `python3 -I ${sqliteTool} --database ${sqliteDb} ${home}/${CFG_DIR_NAME}/settings.json > ${sqliteDir}/out.jsonl` }));
+});
+test('sqlite_in_config_dir_denied', () => {
+  const db = path.join(home, CFG_DIR_NAME, 'ledger.db');
+  fs.copyFileSync(sqliteDb, db);
+  denied(call('Bash', { command: `python3 -I ${sqliteTool} --database ${db} > ${sqliteDir}/out.jsonl` }));
+});
+test('sqlite_stdin_denied', () => denied(call('Bash', { command: `python3 - < ${sqliteDb}` })));
+
 test('01MAFYD08M0SDPPTJMQZ045ZJD: system ELF with config-dir bytes in its machine code is allowed', () => {
   withJournalctlMocks({ stat: binStat(0, 0o555), bytes: ELF_BYTES }, () => {
     allowed(call('Bash', { command: 'python3 /usr/bin/journalctl' }));

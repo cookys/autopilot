@@ -2041,7 +2041,14 @@ function binaryContentSkip(file, buf, n) {
   try { st = fs.statSync(resolved); } catch { return false; }
   return st.isFile() && st.uid === 0 && !(st.mode & 0o022);
 }
-function readBounded(file) {
+function isSqliteData(buf, n) {
+  if (n < 100 || !buf.subarray(0, 16).equals(Buffer.from('SQLite format 3\0'))) return false;
+  const pageSize = buf.readUInt16BE(16);
+  return (pageSize === 1 || (pageSize >= 512 && pageSize <= 32768 && (pageSize & (pageSize - 1)) === 0)) &&
+    (buf[18] === 1 || buf[18] === 2) && (buf[19] === 1 || buf[19] === 2) &&
+    buf[21] === 64 && buf[22] === 32 && buf[23] === 32;
+}
+function readBounded(file, { dataArg = false } = {}) {
   try {
     if (!fs.statSync(file).isFile()) return null;
     const fd = fs.openSync(file, 'r');
@@ -2049,6 +2056,7 @@ function readBounded(file) {
       const buf = Buffer.alloc(SCRIPT_SCAN_BYTES);
       const n = fs.readSync(fd, buf, 0, SCRIPT_SCAN_BYTES, 0);
       if (binaryContentSkip(file, buf, n)) return null;
+      if (dataArg && isSqliteData(buf, n)) return null;
       return buf.toString('utf8', 0, n);
     } finally { fs.closeSync(fd); }
   } catch { return null; }
@@ -2585,6 +2593,7 @@ function redirectScriptDecision(segment, here, depth, deadline) {
   // 守門修正
   const plainOut = new Set();
   const alsoUsed = new Set();
+  const stdinPaths = new Set();
   const rawRedir = redirAwareWords(segment);
   for (let i = 0; i < rawRedir.length; i += 1) {
     const red = redirTok(rawRedir[i]);
@@ -2592,12 +2601,27 @@ function redirectScriptDecision(segment, here, depth, deadline) {
       let target = red.target;
       if (red.needsTarget) target = (rawRedir[++i] || '').replace(/^['"]|['"]$/g, '');
       else target = String(target).replace(/^['"]|['"]$/g, '');
-      if (target) (red.op === '>' || red.op === '>>' ? plainOut : alsoUsed).add(expand(target, cwd));
+      if (target) {
+        const targetPath = expand(target, cwd);
+        (red.op === '>' || red.op === '>>' ? plainOut : alsoUsed).add(targetPath);
+        if (red.op.includes('<')) stdinPaths.add(targetPath);
+      }
       continue;
     }
     const word = rawRedir[i].replace(/^['"]|['"]$/g, '');
     if (word) alsoUsed.add(expand(word, cwd));
   }
+  // Only operands known to be data may use the SQLite exemption. Ambiguity scans normally.
+  const risky = cands.some((w) => shells.has(path.basename(w)) ||
+    ['source', '.', 'exec', 'eval', 'xargs'].includes(path.basename(w))) ||
+    (cands.some((w) => path.basename(w) === 'env') && cands.some((w) => /^-S/.test(w)));
+  const programPaths = new Set(cands.length ? [expand(cands[0], cwd)] : []);
+  for (let i = 0; i < cands.length; i++) {
+    if (!INTERPRETERS.has(path.basename(cands[i]))) continue;
+    const operand = cands.slice(i + 1).find((w) => !w.startsWith('-'));
+    if (operand) programPaths.add(expand(operand, cwd));
+  }
+  const dataArg = (p) => !risky && !programPaths.has(p) && !stdinPaths.has(p);
   const judged = files.filter((p) => {
     if (dropArgs.has(p)) return false;
     if (plainOut.has(p) && !alsoUsed.has(p)) return false;
@@ -2606,7 +2630,7 @@ function redirectScriptDecision(segment, here, depth, deadline) {
   if (cands.some((w) => INTERPRETERS.has(path.basename(w)) || path.basename(w) === 'ssh')) {
     const hit = textWriteDecision(segment, here); if (hit) return hit;
     if (cands.some((w) => INTERPRETERS.has(path.basename(w)))) for (const p of judged) {
-      const content = readBounded(p); if (content === null) continue;
+      const content = readBounded(p, { dataArg: dataArg(p) }); if (content === null) continue;
       const hit = textWriteDecision(content, here, { jsComments: !/^#!\s*\S*\/(?:env\s+)?(?:ba|z)?sh\b/.test(content) && (cands.some((w) => path.basename(w) === 'node') || /^#!\s*\S*\/(?:env\s+)?node\b/.test(content)) });
       if (hit) return hit;
     }
@@ -2623,7 +2647,7 @@ function redirectScriptDecision(segment, here, depth, deadline) {
     const key = `${p}\0${cwd}\0${cmdDotglob ? 1 : 0}`;
     const seenAt = here.scriptSeen.get(key);
     if (seenAt !== undefined && seenAt <= nextDepth) continue;
-    const content = readBounded(p); if (content === null) continue;
+    const content = readBounded(p, { dataArg: dataArg(p) }); if (content === null) continue;
     here.scriptSeen.set(key, nextDepth);
     const hit = bashDecision(content, { ...here, scriptPath: p, scriptLines: content.split('\n').length }, nextDepth, deadline);
     if (hit) return hit;

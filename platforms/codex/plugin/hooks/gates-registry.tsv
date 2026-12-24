@@ -41,3 +41,5 @@ pm-terminal-call-guard	autopilot		2026-12-19	2027-01-02	1	0	autopilot	hook	hooks
 subagent-budget	autopilot		2026-12-19	2027-01-02	1	0	autopilot	hook	hooks/subagent-budget.js
 check-merge-review	fleet	01MAC41PBTWFJYBJ4SAQ2R9Q6Y	2026-12-21	2027-01-04	1	0	fleet	script	deploy/check-merge-review.sh
 reopen-sid-check	hangar	01MAD3WH9H4FGKWFCME0H944AR	2026-12-23	2027-01-06	1	0	hangar	script	bin/lib/sid-gate.sh
+hangar-lint-k47	hangar	01MA7THJKPRYSMWEVCX6CRFEJV	2026-12-24	2027-01-07	1	0	hangar	script	bin/lint.sh
+tmux-server-guard-rha-one-line	hangar	01MAFYD08M0SDPPTJMQZ045ZJD	2026-12-24	2027-01-07	1	0	hangar	hook	bin/tmux-server-guard.sh

@@ -117,16 +117,15 @@ test('permissionDecision: deny beats ask beats allow; additionalContext is joine
   const dir = stubDir({
     'lease-progress-emit': j('allow', 'r-allow', 'c1'),
     'pm-terminal-call-guard': j('deny', 'r-deny', 'c2'),
-    'pm-intake-c': j('ask', 'r-ask', 'c3')
+    'bash-workdir-prefix': j('ask', 'r-ask', 'c3')
   });
-  // pm-intake-c is prefiltered to commands naming fleet / open-decision (hookcpu5), so this command names fleet
-  const r = run(bash('fleet ls'), { AUTOPILOT_PTC_DIR: dir });
+  const r = run(bash('fleet ls'), { AUTOPILOT_PTC_DIR: dir, AUTOPILOT_HOOK_BASH_WORKDIR_PREFIX: '1' });
   const o = JSON.parse(r.out.toString());
   assert.strictEqual(r.code, 0);
   assert.strictEqual(o.hookSpecificOutput.permissionDecision, 'deny');
   assert.strictEqual(o.hookSpecificOutput.permissionDecisionReason, 'r-deny');
   assert.strictEqual(o.hookSpecificOutput.additionalContext, 'c1\nc3\nc2');
-  const off = run(bash('fleet ls'), { AUTOPILOT_PTC_DIR: dir, AUTOPILOT_HOOK_CHAIN: '0' });
+  const off = run(bash('fleet ls'), { AUTOPILOT_PTC_DIR: dir, AUTOPILOT_HOOK_CHAIN: '0', AUTOPILOT_HOOK_BASH_WORKDIR_PREFIX: '1' });
   assert.ok(r.out.equals(off.out));
 });
 

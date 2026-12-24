@@ -99,10 +99,6 @@
       "owner": "autopilot--claude",
       "review_date": "2027-01-13"
     },
-    "decision-unbound-stop": {
-      "owner": "autopilot--claude",
-      "review_date": "2027-01-13"
-    },
     "depth0-delegate-gate": {
       "owner": "autopilot--claude",
       "review_date": "2027-01-13"
@@ -136,10 +132,6 @@
       "review_date": "2027-01-13"
     },
     "foreman-guard": {
-      "owner": "autopilot--claude",
-      "review_date": "2027-01-13"
-    },
-    "inbox-drain-gate": {
       "owner": "autopilot--claude",
       "review_date": "2027-01-13"
     },
@@ -231,23 +223,11 @@
       "owner": "autopilot--claude",
       "review_date": "2027-01-13"
     },
-    "pm-intake-b": {
-      "owner": "autopilot--claude",
-      "review_date": "2027-01-13"
-    },
-    "pm-intake-c": {
-      "owner": "autopilot--claude",
-      "review_date": "2027-01-13"
-    },
     "pm-output-cap": {
       "owner": "autopilot--claude",
       "review_date": "2027-01-13"
     },
     "pm-p0-stop-gate": {
-      "owner": "autopilot--claude",
-      "review_date": "2027-01-13"
-    },
-    "pm-resume-stop": {
       "owner": "autopilot--claude",
       "review_date": "2027-01-13"
     },

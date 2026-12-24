@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# hooks/tests/hookq-direct-registration.test.sh — the three direct fleet-hookq registrations.
+# hooks/tests/hookq-direct-registration.test.sh — the direct fleet-hookq registrations.
 #
 # Runs the real command strings read out of hooks/hooks.json (never a copy) with a sandbox
 # HOME/state and fake fleet-hookq clients:
-#   1. hooks.json has exactly three rows naming fleet-hookq (three no-op-rerun-guard);
+#   1. hooks.json has exactly two rows naming fleet-hookq (Bash no-op-rerun-guard);
 #   2. a client declaring wrapper-duties/1 and returning 2 wins: rc 2, byte-identical stdin
 #      (including the trailing newline), and the wrapper is not called;
 #   3. client absent / non-executable / empty / no capability declaration / crash,
@@ -65,16 +65,16 @@ fs.writeFileSync(path.join(outDir, 'entries.tsv'), rows.length ? `${rows.join('\
 JS
 assert_eq "$?" "0" "extract fleet-hookq registrations from hooks.json"
 
-# 1. Exactly three rows name fleet-hookq, with the expected hook/event pairs.
-assert_eq "$(grep -c 'fleet-hookq' "$HOOKS_JSON")" "3" "hooks.json names fleet-hookq on exactly three lines"
-assert_eq "$(wc -l < "$DIRECT_DIR/entries.tsv" | tr -d ' ')" "3" "exactly three direct fleet-hookq registrations"
+# 1. Exactly two rows name fleet-hookq, with the expected hook/event pairs.
+assert_eq "$(grep -c 'fleet-hookq' "$HOOKS_JSON")" "2" "hooks.json names fleet-hookq on exactly two lines"
+assert_eq "$(wc -l < "$DIRECT_DIR/entries.tsv" | tr -d ' ')" "2" "exactly two direct fleet-hookq registrations"
 entry_count() {
   awk -F '\t' -v event="$1" -v stem="$2" '$1 == event && $2 == stem { n++ } END { print n + 0 }' "$DIRECT_DIR/entries.tsv"
 }
 assert_eq "$(entry_count PreToolUse no-op-rerun-guard)" "1" "PreToolUse no-op-rerun-guard direct row"
 assert_eq "$(entry_count PostToolUse no-op-rerun-guard)" "1" "PostToolUse no-op-rerun-guard direct row"
-assert_eq "$(entry_count Stop no-op-rerun-guard)" "1" "Stop no-op-rerun-guard direct row"
-assert_eq "$(awk -F '\t' '$2 == "no-op-rerun-guard" && $3 == "5" { n++ } END { print n + 0 }' "$DIRECT_DIR/entries.tsv")" "3" "no-op-rerun-guard timeouts unchanged"
+assert_eq "$(entry_count Stop no-op-rerun-guard)" "0" "Stop no-op-rerun-guard is not registered"
+assert_eq "$(awk -F '\t' '$2 == "no-op-rerun-guard" && $3 == "5" { n++ } END { print n + 0 }' "$DIRECT_DIR/entries.tsv")" "2" "no-op-rerun-guard timeouts unchanged"
 
 BASH_CMD_FILE="$(awk -F '\t' '$1 == "PreToolUse" && $2 == "no-op-rerun-guard" { print $4 }' "$DIRECT_DIR/entries.tsv")"
 assert_file_exists "$BASH_CMD_FILE" "no-op-rerun-guard command file extracted"

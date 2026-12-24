@@ -31,8 +31,8 @@ printf '%s\n' "\$*" >>"$NODE_CALLS"
 EOF
 chmod +x "$STUBBIN/node"
 
-STEMS=(native-msg-record operator-quote-source-guard redo-on-reject owner-question-guard fleet-stop pm-intake-b askpm-remind context-land-gate inbox-drain-gate per-turn-gate pm-p0-stop-gate pm-own-fault-gate pm-backlog-stop-gate)
-FULL_ARGS="native-msg-record operator-quote-source-guard redo-on-reject owner-question-guard fleet-stop pm-intake-b askpm-remind context-land-gate inbox-drain-gate per-turn-gate pm-p0-stop-gate pm-own-fault-gate pm-backlog-stop-gate"
+STEMS=(native-msg-record operator-quote-source-guard redo-on-reject owner-question-guard fleet-stop askpm-remind context-land-gate per-turn-gate pm-p0-stop-gate pm-backlog-stop-gate)
+FULL_ARGS="native-msg-record operator-quote-source-guard redo-on-reject owner-question-guard fleet-stop askpm-remind context-land-gate per-turn-gate pm-p0-stop-gate pm-backlog-stop-gate"
 
 SID=bench-stop-agg
 XDG="$TEST_TMP/xdg"
@@ -135,7 +135,7 @@ rm -f "$HOME/.autopilot/config.json"
 
 # --- 6. PM seat: env-defined non-pm seat drops the PM members -------------------
 run_stub "$clean_tp"
-assert_not_contains "$(cat "$NODE_CALLS")" "pm-intake-b" "non-PM seat: pm-intake-b dropped"
+assert_not_contains "$(cat "$NODE_CALLS")" "pm-p0-stop-gate" "non-PM seat: pm-p0-stop-gate dropped"
 assert_not_contains "$(cat "$NODE_CALLS")" "pm-backlog-stop-gate" "non-PM seat: pm-backlog-stop-gate dropped"
 # negative control: the program console.json flips the isPmConsole members back on
 pm_cwd="$TEST_TMP/pm-console-fixture"
@@ -150,7 +150,7 @@ assert_contains "$(cat "$NODE_CALLS")" "askpm-remind" "program console.json: ask
 # Negative control: the ${seataddr+x} version treated the cleared seataddr as defined and
 # dropped them, starting no node — this assert turns red there.
 run_stub_noseat "$clean_tp"
-assert_contains "$(cat "$NODE_CALLS")" "pm-intake-b" "no seat env: pm-intake-b kept (node starts)"
+assert_contains "$(cat "$NODE_CALLS")" "pm-p0-stop-gate" "no seat env: pm-p0-stop-gate kept (node starts)"
 assert_contains "$(cat "$NODE_CALLS")" "redo-on-reject" "no seat env: redo-on-reject kept"
 
 # --- 7. context-land-gate / per-turn-gate state ---------------------------------

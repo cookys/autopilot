@@ -31,10 +31,9 @@
 #   per-turn-gate            not enabled by env/config and no per-turn-gate/<sid>.gate.json in any
 #                            liveDirCandidates() entry (perTurnGateNeedsSpawn).
 #   fleet-stop               not enabled by env/config (opt-in member, off by default).
-#   7 PM-seat members        seat env DEFINED and its member part not pm--claude (thisSeat /
+#   PM-seat members          seat env DEFINED and its member part not pm--claude (thisSeat /
 #                            resolveFleetSeat treat a defined env as authoritative) and, for the
-#                            isPmConsole members, no program-mode console.json above the cwd;
-#                            inbox-drain-gate also keeps lead seats (its env/config lead switch).
+#                            isPmConsole members, no program-mode console.json above the cwd.
 # An unparseable payload, an unreadable transcript, or any undecidable condition keeps the full
 # argv — including a transcript scan that died mid-file (a read error, not EOF) and a candidate
 # live-dir list that could not be enumerated (review transcript-read-error /
@@ -253,19 +252,6 @@ affirm() {
   case $v in 1|true|yes|on) return 0 ;; *) return 1 ;; esac
 }
 
-# inbox-drain-gate lead switch (its isLeadEnabled: exact '1'/'true', else exact
-# '0'/'false', else config inbox_drain_gate_lead === true).
-lead_on=0
-case ${AUTOPILOT_INBOX_DRAIN_GATE_LEAD:-} in
-  1|true) lead_on=1 ;;
-  0|false) : ;;
-  *)
-    if [ "$cfg_ok" = 1 ] && grep -q '"inbox_drain_gate_lead"[[:space:]]*:[[:space:]]*true' "$cfg" 2>/dev/null; then
-      lead_on=1
-    fi
-    ;;
-esac
-
 fs_enabled=0
 if affirm "${AUTOPILOT_HOOK_FLEET_STOP:-}" \
   || { [ "$cfg_ok" = 1 ] && grep -q '"fleet-stop"' "$cfg" 2>/dev/null; }; then
@@ -411,11 +397,8 @@ for stem in $stems; do
     operator-quote-source-guard|askpm-remind)
       [ "$env_defined" = 1 ] && [ "$is_pm" = 0 ] && [ "$console_program" = 0 ] && drop=1
       ;;
-    pm-intake-b|pm-p0-stop-gate|pm-own-fault-gate|pm-backlog-stop-gate)
+    pm-p0-stop-gate|pm-backlog-stop-gate)
       [ "$env_defined" = 1 ] && [ "$is_pm" = 0 ] && drop=1
-      ;;
-    inbox-drain-gate)
-      [ "$env_defined" = 1 ] && [ "$is_pm" = 0 ] && [ "$is_leadish" = 0 ] && [ "$lead_on" = 0 ] && drop=1
       ;;
     *)
       drop=0

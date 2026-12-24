@@ -215,4 +215,12 @@ OUT="$(node "$SCRIPT" --check 2>&1)"; assert_eq "$?" "1" "chain: a misspelt memb
 assert_contains "$OUT" 'member "log-eror" is not in the chain' "chain: the misspelt member is named"
 restore "hooks/hooks.json"
 
+
+# Removed PM-seat gates stay off the expanded hook list (task 01MAKR2MQWD241R4T6S3KGD50Q).
+LIST="$(node "$SCRIPT")"
+while IFS= read -r stem; do
+  [ -n "$stem" ] || continue
+  assert_not_contains "$LIST" "$stem" "expanded hook list omits $stem"
+done < "$REPO_ROOT/hooks/tests/pm-seat-gate-tombstones.txt"
+
 finalize_test

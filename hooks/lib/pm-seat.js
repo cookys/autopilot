@@ -28,17 +28,13 @@
  *   { at, seat, task_id, hook, rule, reason }
  * Fail closed: if the audit line cannot be written, the call is NOT let through.
  *
- * WHO MAY CALL notePass — the same four guard hooks as lib/pm-force.js:
- *   - hooks/pm-terminal-call-guard.js (rule 'terminal-call')
- *   - hooks/foreman-guard.js          (its own rule id: sleep / while-wait / bash-cap / …)
- *   - hooks/pm-intake-b.js            (rule 'intake-verdict')
- *   - hooks/pm-intake-c.js            (rule 'constraint-forbid' | 'constraint-compliance' | 'ref-unreadable' | 'constraint')
+ * WHO MAY CALL notePass — hooks/pm-terminal-call-guard.js (rule 'terminal-call').
  * The red-line guards (tier-2 destructive ops, credential/key scans, claude-home-read-guard,
  * fleet approve) never call this module, and isNeverBypass() keeps their rule categories out of
- * the pass path even inside the four.
+ * the pass path.
  *
  * This module deliberately does NOT require lib/pm-force.js: pm-force.test.js pins the
- * four-caller set of that module against the whole hooks/ tree.
+ * caller set of that module against the whole hooks/ tree.
  */
 
 const fs = require('fs');

@@ -11,7 +11,6 @@ const { spawnSync, spawn } = require('child_process');
 const CAP = path.join(__dirname, '_shared/seat-cap.js');
 const LINE = "if (require.main === module) require('./_shared/seat-cap.js').capSelf(__filename);";
 const HOOKS = [
-  'pm-intake-c.js',
   'decision-recall-guard.js',
   'pii-read-guard.js',
   'dispatch-model-guard.js',

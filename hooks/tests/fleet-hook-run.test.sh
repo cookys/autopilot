@@ -459,7 +459,7 @@ function visit(value) {
   }
 }
 visit(manifest);
-assert.equal(commands.filter((c) => c.includes('fleet-hookq')).length, 3, 'exactly three direct fleet-hookq registrations');
+assert.equal(commands.filter((c) => c.includes('fleet-hookq')).length, 2, 'exactly two direct fleet-hookq registrations');
 function wrappersExact(command, name) {
   const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const expected = new RegExp('(^|[\\s;&|({])sh \\$\\{CLAUDE_PLUGIN_ROOT\\}/hooks/fleet-hook-run\\.sh ' + escaped + '(?=[;\\s]|$)', 'g');

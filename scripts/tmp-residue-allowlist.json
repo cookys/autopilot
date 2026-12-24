@@ -1008,6 +1008,11 @@
     "file": "src/engine/autopilot-engine.js",
     "match": "sharedLocalSandboxWorktreeParent(os.tmpdir())",
     "reason": "This line only passes the candidate temp directory to scripts/lib/local-sandbox-parent.js and configures nothing itself; the directory prefix autopilot-local-sbx-* is already registered in scripts/lib/tmp-residue-registry.json."
+   },
+   {
+    "file": "scripts/lib/safe-delete.js",
+    "match": "path.resolve(os.tmpdir())",
+    "reason": "removeOwnScratch only compares a caller-supplied directory's parent with the system temp root before deleting it; it allocates no temp path itself."
    }
   ]
 }

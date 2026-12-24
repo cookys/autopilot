@@ -63,17 +63,20 @@ echo "  SHA:     $MERGE_SHA"
 echo "  subject: $MERGE_SUBJECT"
 echo "─────────────────────────────────────────────────────────────"
 
-# --- advisory: scratch checkouts that could be reaped (never applies; dry-run only) ---
+# --- advisory: scratch residue that could be preserved/reaped (list only; the sweep never deletes) ---
 SCRATCH_FLAT="$(printf '%s' "$REPO_ROOT" | tr '/' '-')"
 for SCRATCH_DIR in ${AUTOPILOT_SCRATCH_ROOT:-} /tmp/claude-"$(id -u)"/"$SCRATCH_FLAT"/*/scratchpad; do
   [ -d "$SCRATCH_DIR" ] || continue
-  [ -f "$REPO_ROOT/scripts/reap-scratch-checkouts.js" ] || break
-  REAP_LINE="$(timeout 30 node "$REPO_ROOT/scripts/reap-scratch-checkouts.js" --root "$SCRATCH_DIR" --repo "$REPO_ROOT" 2>/dev/null </dev/null | grep -E '^(reap-scratch:|WARNING)')" || continue
-  case "$REAP_LINE" in
-    "reap-scratch: 0 reapable"*) ;;
+  # The sweep lives in the checkout that owns the hook (a checkout of another
+  # repo has no scripts/ under its own root), so prefer it there.
+  SWEEP_JS="$REPO_ROOT/scripts/repo-residue-sweep.js"
+  [ -f "$SWEEP_JS" ] || SWEEP_JS="$HOOK_DIR/../scripts/repo-residue-sweep.js"
+  [ -f "$SWEEP_JS" ] || break
+  SWEEP_LINE="$(timeout 30 node "$SWEEP_JS" scan --root "$SCRATCH_DIR" 2>/dev/null </dev/null \
+    | node -e 'let s="";process.stdin.on("data",(d)=>{s+=d});process.stdin.on("end",()=>{try{const r=JSON.parse(s);const items=r.items||[];if(items.length>0){const w=items.filter((x)=>x.kind==="worktree").length;const o=items.filter((x)=>x.kind==="orphan-dir").length;process.stdout.write(items.length+" item(s): "+w+" worktree(s), "+o+" orphan dir(s) (list only; see repo-residue-sweep.js scan --root / preserve --root)\n");}}catch{}})')" || continue
+  case "$SWEEP_LINE" in
     "") ;;
-    *) echo "$REAP_LINE" | sed 's/^/  /'
-       echo "  apply (depth-0 closeout): bash scripts/scratch-closeout.sh --root $SCRATCH_DIR --repo $REPO_ROOT --keep <in-flight lanes>" ;;
+    *) echo "  $SCRATCH_DIR: $SWEEP_LINE" ;;
   esac
 done
 

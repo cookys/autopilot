@@ -3,6 +3,11 @@
 #!/usr/bin/env bash
 # Row 3: lease-gc must not abort the loop on one failed transition.
 . "$(dirname "$0")/lib.sh"
+# Removal records prefer ${XDG_RUNTIME_DIR:-$HOME/.autopilot}/autopilot/worktree-removals.jsonl; an
+# ambient host value would send the foreman rail's records into the live runtime log. Point it at
+# the test's own temp dir (same pattern as advisory-relay.test.sh).
+export XDG_RUNTIME_DIR="$TEST_TMP/xdg-runtime"
+mkdir -p "$XDG_RUNTIME_DIR"
 
 assert_r3_run_ledger_sh_lease() {
   local RL="$REPO_ROOT/scripts/run-ledger.sh"

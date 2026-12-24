@@ -21,6 +21,10 @@ done
 unset GIT_CONFIG_PARAMETERS __es_i 2>/dev/null || true
 
 export HOME="$TEST_TMP/home"; mkdir -p "$HOME/.autopilot"
+# Removal records prefer ${XDG_RUNTIME_DIR:-$HOME/.autopilot}/autopilot/worktree-removals.jsonl; an
+# ambient host value would send the end-sweep's records into the live runtime log. Clear it so the
+# documented $HOME/.autopilot fallback applies (same pattern as repo-residue-auto.test.sh).
+export XDG_RUNTIME_DIR=""
 unset AUTOPILOT_RESIDUE_AUTO_REAP AUTOPILOT_RESIDUE_LEASE_HOURS AUTOPILOT_RESIDUE_DELETE_BRANCHES
 export AUTOPILOT_RESIDUE_AUTO_REAP=1 # explicit opt-in: auto reap is off by default
 

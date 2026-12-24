@@ -13,6 +13,24 @@ export GIT_CONFIG_COUNT=0
 enable_legacy_scorecard_test_projection
 scrub_session_env
 export AUTOPILOT_RESIDUE_AUTO_REAP=1 # explicit opt-in: auto reap is off by default
+# 本沙箱核心不開 non-privileged user namespace，bwrap 探測必敗：dispatch-hetero 的
+# Claude-home deny 沙箱在此環境一律關掉（5a/5b 的 detached worker 才跑得起來）。
+export AUTOPILOT_NONCLAUDE_HOME_DENY=0
+# Removal records prefer ${XDG_RUNTIME_DIR:-$HOME/.autopilot}/autopilot/worktree-removals.jsonl.
+# Individual cases below override XDG_RUNTIME_DIR per spawn; this default covers the spawns that
+# inherit the ambient env (the dispatch-hetero startup sweep in 3c) so their records land in the
+# test's own temp dir, never the live runtime log.
+export XDG_RUNTIME_DIR="$TEST_TMP/xdg-runtime"
+mkdir -p "$XDG_RUNTIME_DIR"
+# 行為真的變了：auto 路徑的 seat 表讀不到就全面保留（seat_table_unavailable）——
+# 用假 fleet 餵一張空的成員表，讓測試不依賴主機的 fleet daemon。
+FAKE_FLEET="$TEST_TMP/fake-fleet"
+cat > "$FAKE_FLEET" <<'SH'
+#!/bin/sh
+printf '{"members":[],"hosts":[]}\n'
+SH
+chmod +x "$FAKE_FLEET"
+export AUTOPILOT_FLEET_BIN="$FAKE_FLEET"
 
 ALL_SLEEPS=()
 LIVE_SLEEP_PID=""
@@ -62,6 +80,7 @@ init_fixture_repo() { # <repo_dir>
   common="$(git -C "$r" rev-parse --path-format=absolute --git-common-dir)"
   mkdir -p "$common/info"
   printf '%s\n' ".autopilot-worktree" ".autopilot-worktree.lock" >> "$common/info/exclude"
+  add_origin_merged "$r"
 }
 
 add_origin_merged() { # <repo_dir>: local bare origin with develop pushed
@@ -227,10 +246,33 @@ assert_audit_line "$XDG1" 1 0 "repo-residue-sweep.js" "$WT1" "feat/live-cwd" "sk
 
 stop_live_sleep "$SLP1"
 
-XDG_RUNTIME_DIR="$XDG1" node "$REPO_ROOT/scripts/repo-residue-sweep.js" reap --repo "$R1" --yes --json < /dev/null > /dev/null
+# residued2-1224 E：刪除那一跑讀良性假行程表（一列可讀、不指向任何工作樹），
+# 不依賴主機真 /proc 的內容。
+XDG_RUNTIME_DIR="$XDG1" AUTOPILOT_RESIDUE_PROC_ROOT="$BENIGN" node "$REPO_ROOT/scripts/repo-residue-sweep.js" reap --repo "$R1" --yes --json < /dev/null > /dev/null
 assert_file_absent "$WT1" "case1: after killing sleep by PID, worktree is removed"
-assert_audit_line "$XDG1" 2 1 "repo-residue-sweep.js" "$WT1" "feat/live-cwd" "removed" 0 \
+# 行為真的變了：刪除現在寫三列（durable pending decision、legacy removed、durable result），
+# 加上第一次 reap 的 skipped 列共 4 列；legacy removed 在 idx 2。原斷言：2 列、removed 在 idx 1。
+assert_audit_line "$XDG1" 4 2 "repo-residue-sweep.js" "$WT1" "feat/live-cwd" "removed" 0 \
   "case1: repo-residue-sweep logs removed decision after sleep exits"
+
+# --- 1b. (residued2-1224 E) 假行程表佔用：cwd 指向工作樹的可讀列 = occupied；移除該列 = ended。
+WT1B="$TEST_TMP/r1b-wt"
+XDG1B_SKIP="$TEST_TMP/xdg1b-skip"
+XDG1B_RM="$TEST_TMP/xdg1b-rm"
+git -C "$R1" worktree add -q -b feat/fake-cwd "$WT1B" develop
+FAKE_PROC="$TEST_TMP/proc-1b"; make_fake_proc
+fake_proc_add_row 4242 "$WT1B"
+XDG_RUNTIME_DIR="$XDG1B_SKIP" AUTOPILOT_RESIDUE_PROC_ROOT="$FAKE_PROC" node "$REPO_ROOT/scripts/repo-residue-sweep.js" reap --repo "$R1" --yes --json < /dev/null > /dev/null
+assert_file_exists "$WT1B/.git" "1b: fake-row occupancy keeps the worktree"
+assert_audit_line "$XDG1B_SKIP" 1 0 "repo-residue-sweep.js" "$WT1B" "feat/fake-cwd" "skipped" 4242 \
+  "1b: the skipped decision names the fake row's pid"
+rm -rf "$FAKE_PROC/4242" # removing the row = the process ended
+XDG_RUNTIME_DIR="$XDG1B_RM" AUTOPILOT_RESIDUE_PROC_ROOT="$FAKE_PROC" node "$REPO_ROOT/scripts/repo-residue-sweep.js" reap --repo "$R1" --yes --json < /dev/null > /dev/null
+assert_file_absent "$WT1B" "1b: removing the fake row ends the occupancy; reap removes"
+# 手動 reap 的三列：durable decision（basis 欄位 mainline/mainline_sha，而非 auto 列的
+# develop_sha/preservation）、legacy removed、durable result。legacy removed 在 idx 1。
+assert_audit_line "$XDG1B_RM" 3 1 "repo-residue-sweep.js" "$WT1B" "feat/fake-cwd" "removed" 0 \
+  "1b: the removal writes the durable decision, the legacy removed row and the result row"
 
 # =========================================================================================
 # 2. Negative control: disable live-pid cwd discovery in a scratch copy -> first test goes RED
@@ -243,7 +285,14 @@ cp -R "$REPO_ROOT/scripts/lib/." "$MUT_ROOT/scripts/lib/"
 ln -s "$REPO_ROOT/src" "$MUT_ROOT/src"
 sed_mutant "$REPO_ROOT/scripts/lib/worktree-removal-log.js" \
   "$MUT_ROOT/scripts/lib/worktree-removal-log.js" \
-  's/const map = new Map();/return new Map();/'
+  's/if (raw) cwds\.set(pid, raw);/cwds.set(pid, "\/");/'
+# safe-delete 的 in-use 檢查自帶一份 /proc cwd 讀取：同一變異也要蓋掉它，
+# 否則移除當下的重查仍然看得到 sleep 的 cwd，負對照不會紅。
+sed_mutate "$MUT_ROOT/scripts/lib/safe-delete.js" \
+  "s|for (const cwd of pathVariants(fs.readlinkSync(path.join(procRoot, name, 'cwd'))))|for (const cwd of [\"/\"])|"
+# 刪除前最後一次快速 cwd 重掃（ownCwdInsideTarget）是第三份獨立的 cwd 讀取，一併蓋掉。
+sed_mutate "$MUT_ROOT/scripts/lib/safe-delete.js" \
+  "s|cwds = pathVariants(fs.readlinkSync(path.join(root, name, 'cwd')));|cwds = [\"/\"];|"
 
 R_MUT="$TEST_TMP/rmut-repo"
 WT_MUT="$TEST_TMP/rmut-wt"
@@ -251,17 +300,21 @@ XDG_MUT="$TEST_TMP/xdg-mut"
 init_fixture_repo "$R_MUT"
 git -C "$R_MUT" worktree add -q -b feat/mut-live "$WT_MUT" develop
 
-start_live_sleep "$WT_MUT"
-SLP_MUT="$LIVE_SLEEP_PID"
+# residued2-1224 E：佔用改用假行程表的可讀列（cwd → 工作樹），負對照不再依賴真行程。
+FAKE_PROC="$TEST_TMP/proc-mut"; make_fake_proc
+fake_proc_add_row 4242 "$WT_MUT"
 
-XDG_RUNTIME_DIR="$XDG_MUT" node "$MUT_ROOT/scripts/repo-residue-sweep.js" reap --repo "$R_MUT" --yes --json < /dev/null > /dev/null
+# green side: the real sweep sees the fake row's cwd and keeps the tree
+XDG_RUNTIME_DIR="$XDG_MUT" AUTOPILOT_RESIDUE_PROC_ROOT="$FAKE_PROC" node "$REPO_ROOT/scripts/repo-residue-sweep.js" reap --repo "$R_MUT" --yes --json < /dev/null > /dev/null
+assert_file_exists "$WT_MUT/.git" "negative control fixture: the real sweep keeps a fake-row-occupied worktree"
+
+# red side: the mutant (readProcCwds disabled) removes it — the first test would go red
+XDG_RUNTIME_DIR="$XDG_MUT" AUTOPILOT_RESIDUE_PROC_ROOT="$FAKE_PROC" node "$MUT_ROOT/scripts/repo-residue-sweep.js" reap --repo "$R_MUT" --yes --json < /dev/null > /dev/null
 if [ -d "$WT_MUT" ]; then
-  stop_live_sleep "$SLP_MUT"
   fail "negative control: disabling readProcCwds did NOT allow removal (first test would not go red)"
 else
   __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
 fi
-stop_live_sleep "$SLP_MUT"
 
 # =========================================================================================
 # 3. Every automatic remover skips on live cwd + writes one JSONL line per decision.
@@ -277,9 +330,8 @@ write_schema2_marker "$WT_AUTO" "hetero/auto-live" "$BASE_AUTO" "auto-root" "aut
 # The release condition (findings 2/4) only judges a marker worktree that carries an
 # identity-verified pin AND a residue record with a DEAD registered run family. Wire the judged
 # shape so this case still proves the automatic remover logs each removal it performs.
-git -C "$R_AUTO" remote add origin "$R_AUTO"
 git -C "$R_AUTO" config autopilot.identityRemote origin
-git -C "$R_AUTO" config autopilot.identityRemoteUrl "$R_AUTO"
+git -C "$R_AUTO" config autopilot.identityRemoteUrl "$(git -C "$R_AUTO" remote get-url origin)"
 mkdir -p "$R_AUTO/.git/autopilot/residue"
 printf '{"run_id":"auto-run","branch":"hetero/auto-live","worktree":"%s","state":"open","run_pgid":2147483647,"run_sid":2147483646}\n' "$WT_AUTO" > "$R_AUTO/.git/autopilot/residue/auto-run.json"
 
@@ -293,7 +345,8 @@ assert_audit_line "$XDG_AUTO_SKIP" 1 0 "repo-residue-sweep.js" "$WT_AUTO" "heter
 stop_live_sleep "$SLP_AUTO"
 
 XDG_AUTO_RM="$TEST_TMP/xdg-auto-rm"
-XDG_RUNTIME_DIR="$XDG_AUTO_RM" node "$REPO_ROOT/scripts/repo-residue-sweep.js" reap --repo "$R_AUTO" --auto --yes < /dev/null > /dev/null
+# residued2-1224 E：刪除那一跑讀良性假行程表，不依賴主機真 /proc。
+XDG_RUNTIME_DIR="$XDG_AUTO_RM" AUTOPILOT_RESIDUE_PROC_ROOT="$BENIGN" node "$REPO_ROOT/scripts/repo-residue-sweep.js" reap --repo "$R_AUTO" --auto --yes < /dev/null > /dev/null
 assert_file_absent "$WT_AUTO" "3a: reap --auto removes dead expired-lease worktree"
 # Finding 5 (audit-delete-anyway): a released removal writes THREE rows — a durable pending
 # decision row FIRST (fsynced), then the legacy removed row, then the durable result row.
@@ -304,7 +357,6 @@ assert_audit_removal_rows "$XDG_AUTO_RM" "repo-residue-sweep.js" "$WT_AUTO" "het
 R_RDW="$TEST_TMP/rrdw-repo"
 WT_RDW="$TEST_TMP/rrdw-wt"
 init_fixture_repo "$R_RDW"
-add_origin_merged "$R_RDW"
 BASE_RDW="$(git -C "$R_RDW" rev-parse HEAD)"
 git -C "$R_RDW" worktree add -q -b hetero/rdw-live "$WT_RDW" develop
 write_schema2_marker "$WT_RDW" "hetero/rdw-live" "$BASE_RDW" "rdw-root" "rdw-run" 0
@@ -344,6 +396,7 @@ BASE_HET="$(git -C "$R_HET" rev-parse HEAD)"
 COMMON_HET="$(git -C "$R_HET" rev-parse --path-format=absolute --git-common-dir)"
 git -C "$R_HET" worktree add -q -b hetero/het-sweep "$WT_HET" develop
 write_schema2_marker "$WT_HET" "hetero/het-sweep" "$BASE_HET" "het-sweep-root" "het-sweep-run" 0
+: > "$WT_HET/.autopilot-worktree.lock" # the release condition only judges a marker with its lifetime lock
 
 start_live_sleep "$WT_HET"
 SLP_HET="$LIVE_SLEEP_PID"
@@ -440,31 +493,8 @@ assert_file_absent "$WT_WR2" "3d: reap_worktree_minimal removes dead worktree"
 assert_audit_line "$XDG_WR2_RM" 1 0 "worktree-reap.sh" "$WT_WR2" "feat/wr-min" "removed" 0 \
   "3d: reap_worktree_minimal writes 1 removed JSONL line"
 
-# --- 3e. scripts/reap-scratch-checkouts.js --apply ---
-R_SCR="$TEST_TMP/rscr-main"
-SCR_ROOT="$TEST_TMP/rscr-scratch"
-mkdir -p "$SCR_ROOT"
-init_fixture_repo "$R_SCR"
-add_origin_merged "$R_SCR"
-WT_SCR="$SCR_ROOT/merged-lane"
-git -C "$R_SCR" worktree add -q -b feat/scr-live "$WT_SCR" develop
-
-start_live_sleep "$WT_SCR"
-SLP_SCR="$LIVE_SLEEP_PID"
-XDG_SCR_SKIP="$TEST_TMP/xdg-scr-skip"
-XDG_RUNTIME_DIR="$XDG_SCR_SKIP" node "$REPO_ROOT/scripts/reap-scratch-checkouts.js" \
-  --root "$SCR_ROOT" --repo "$R_SCR" --apply < /dev/null > /dev/null
-assert_file_exists "$WT_SCR/.git" "3e: reap-scratch-checkouts.js --apply skips worktree with live sleep cwd"
-assert_audit_line "$XDG_SCR_SKIP" 1 0 "reap-scratch-checkouts.js" "$WT_SCR" "feat/scr-live" "skipped" "$SLP_SCR" \
-  "3e: reap-scratch-checkouts.js writes 1 skipped JSONL line with live_pids"
-stop_live_sleep "$SLP_SCR"
-
-XDG_SCR_RM="$TEST_TMP/xdg-scr-rm"
-XDG_RUNTIME_DIR="$XDG_SCR_RM" node "$REPO_ROOT/scripts/reap-scratch-checkouts.js" \
-  --root "$SCR_ROOT" --repo "$R_SCR" --apply --test-proc-root "$BENIGN" < /dev/null > /dev/null
-assert_file_absent "$WT_SCR" "3e: reap-scratch-checkouts.js --apply removes dead clean worktree"
-assert_audit_line "$XDG_SCR_RM" 1 0 "reap-scratch-checkouts.js" "$WT_SCR" "feat/scr-live" "removed" 0 \
-  "3e: reap-scratch-checkouts.js writes 1 removed JSONL line"
+# --- 3e. (removed with the scratch reaper CLI it exercised; the audit-log contract it covered is
+# still exercised by sections 3a-3d and 3f below) ---
 
 # --- 3f. scripts/dispatch-status.js --reap ---
 R_DS="$TEST_TMP/rds-repo"
@@ -472,7 +502,6 @@ WT_DS="$TEST_TMP/rds-wt"
 DS_DIR="$TEST_TMP/rds-manifests"
 mkdir -p "$DS_DIR"
 init_fixture_repo "$R_DS"
-add_origin_merged "$R_DS"
 BASE_DS="$(git -C "$R_DS" rev-parse HEAD)"
 git -C "$R_DS" worktree add -q -b feat/ds-live "$WT_DS" develop
 write_schema2_marker "$WT_DS" "feat/ds-live" "$BASE_DS" "ds-root" "ds-run" 0

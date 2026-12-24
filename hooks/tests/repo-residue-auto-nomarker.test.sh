@@ -10,8 +10,18 @@
 
 SCRIPT="$REPO_ROOT/scripts/repo-residue-sweep.js"
 export HOME="$TEST_TMP/home"; mkdir -p "$HOME/.autopilot"
+# The product writes removal records to ${XDG_RUNTIME_DIR:-$HOME/.autopilot}/autopilot/worktree-removals.jsonl.
+# An ambient XDG_RUNTIME_DIR (this host's environment carries one) sends those records outside the
+# sandbox HOME: test rows land in the live runtime log, and the failed-append case below stops
+# failing (its sabotage only covers the HOME path). Clear it so the documented $HOME/.autopilot
+# fallback applies (same pattern as repo-residue-auto.test.sh).
+export XDG_RUNTIME_DIR=""
 unset AUTOPILOT_RESIDUE_AUTO_REAP AUTOPILOT_RESIDUE_RECENT_HOURS AUTOPILOT_RESIDUE_DELETE_BRANCHES
 export AUTOPILOT_RESIDUE_AUTO_REAP=1 # explicit opt-in: auto reap is off by default
+# The shared verdict fetches the remote mainline (a file-path origin here); the
+# harness ships a GIT_CONFIG_* set that refuses the file transport.
+export GIT_CONFIG_GLOBAL="$REPO_ROOT/scripts/lib/test-gitconfig"
+export GIT_ALLOW_PROTOCOL=file
 # Hermetic seat table: the auto run must not depend on the host's fleet daemon (a sandbox host
 # without a live courier answers `fleet peers --json` with a non-JSON error line and every judged
 # worktree would keep for `seat_table_unavailable`). The fake prints an EMPTY member table.
@@ -67,6 +77,11 @@ mk_wt nm-recent
 mk_wt nm-busy
 age_wt "$TEST_TMP/wt-nm-busy" nm-busy
 ( cd "$TEST_TMP/wt-nm-busy" && exec sleep 600 ) & BUSY_PID=$!
+# 假行程表（residued2-1224 E）：busy 案例的保留判定讀假表（cwd 列指向工作樹），
+# 「會被刪」與「會被留」都不依賴主機真 /proc 的內容。
+make_fake_proc
+fake_proc_add_row "$BUSY_PID" "$TEST_TMP/wt-nm-busy"
+export AUTOPILOT_RESIDUE_PROC_ROOT="$FAKE_PROC"
 
 OUT="$(node "$SCRIPT" reap --repo "$SBX" --auto --yes --json)"; RC=$?
 assert_eq "$RC" "0" "auto: kept rows with no git/errors failure exit 0"
@@ -163,16 +178,22 @@ age_wt "$TEST_TMP/wt-nm-lock" nm-lock
 REAL_FLOCK="$(command -v flock)"
 cat > "$WRAP/flock" <<EOF
 #!/usr/bin/env bash
-if [ "\$1" = "-n" ] && [ "\$2" = "-E" ] && [ "\$3" = "75" ] && [ "\$4" = "$TEST_TMP/wt-nm-lock/.autopilot-worktree.lock" ]; then
-  rm -f "$TEST_TMP/lock-ready"
-  nohup "$REAL_FLOCK" "$TEST_TMP/wt-nm-lock/.autopilot-worktree.lock" bash -c 'echo ready > "\$1"; exec sleep 30' _ "$TEST_TMP/lock-ready" </dev/null >/dev/null 2>&1 &
-  echo \$! > "$TEST_TMP/lockpid"
-  held=0
-  for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40; do
-    if [ -f "$TEST_TMP/lock-ready" ]; then held=1; break; fi
-    sleep 0.05
-  done
-  [ "\$held" = 1 ] || { echo "lock holder failed to acquire" >&2; exit 1; }
+# The removal path locks the lifetime lock through an fd (flock -n -E 75 3,
+# stdio fd 3 = the lock file itself); the free/held probe passes the path.
+# Either shape starts the persistent holder once, so the sweep's own
+# acquisition finds the lock held.
+if [ "\$1" = "-n" ] && [ "\$2" = "-E" ] && [ "\$3" = "75" ] && { [ "\$4" = "3" ] || [ "\$4" = "$TEST_TMP/wt-nm-lock/.autopilot-worktree.lock" ]; }; then
+  if [ ! -f "$TEST_TMP/lock-ready" ]; then
+    rm -f "$TEST_TMP/lock-ready"
+    nohup "$REAL_FLOCK" "$TEST_TMP/wt-nm-lock/.autopilot-worktree.lock" bash -c 'echo ready > "\$1"; exec sleep 30' _ "$TEST_TMP/lock-ready" </dev/null >/dev/null 2>&1 &
+    echo \$! > "$TEST_TMP/lockpid"
+    held=0
+    for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40; do
+      if [ -f "$TEST_TMP/lock-ready" ]; then held=1; break; fi
+      sleep 0.05
+    done
+    [ "\$held" = 1 ] || { echo "lock holder failed to acquire" >&2; exit 1; }
+  fi
 fi
 exec "$REAL_FLOCK" "\$@"
 EOF
@@ -247,11 +268,16 @@ OUT_MUT="$(PATH="$WRAP:$PATH" node "$MUT/scripts/repo-residue-sweep.js" reap --r
 assert_eq "$(jx "$OUT_MUT" 'j.kept.some(k=>k.path&&k.path.endsWith("/wt-mut-late")&&k.why==="became dirty")')" "true" "negative control: without the (b) clean gate late dirt is kept as became dirty, not dirty"
 
 # negative control: --force mutant is detected as an attempted unsafe removal (no data-loss requirement)
-MUT2="$TEST_TMP/mut-force"; mkdir -p "$MUT2/scripts"; ln -s "$REPO_ROOT/src" "$MUT2/src"
-for f in "$REPO_ROOT"/scripts/*; do ln -s "$f" "$MUT2/scripts/$(basename "$f")"; done
-rm -f "$MUT2/scripts/repo-residue-sweep.js"
-sed_mutant "$SCRIPT" "$MUT2/scripts/repo-residue-sweep.js" \
-  "s/worktree remove \\\"\\\$1\\\"/worktree remove --force \\\"\\\$1\\\"/" \
+# residuec1 moved the native removal into safe-delete's removeWorktreeUnderLock, so the mutant
+# targets that call (the anchor in the sweep itself is gone).
+MUT2="$TEST_TMP/mut-force"; mkdir -p "$MUT2/scripts/lib"; ln -s "$REPO_ROOT/src" "$MUT2/src"
+# The sweep entry is a REAL copy (node resolves a symlinked entry to the real
+# path, and its require('./lib/safe-delete') would load the unmutated lib).
+cp "$SCRIPT" "$MUT2/scripts/repo-residue-sweep.js"
+for f in "$REPO_ROOT"/scripts/lib/*; do ln -s "$f" "$MUT2/scripts/lib/$(basename "$f")"; done
+rm -f "$MUT2/scripts/lib/safe-delete.js"
+sed_mutant "$REPO_ROOT/scripts/lib/safe-delete.js" "$MUT2/scripts/lib/safe-delete.js" \
+  "s/'worktree', 'remove', wt,/'worktree', 'remove', '--force', wt,/" \
   || fail "force-remove mutation did not apply"
 FSBX="$TEST_TMP/mut-force-repo"; mkdir -p "$FSBX"
 F() { git -C "$FSBX" -c user.email=t@t -c user.name=t "$@"; }

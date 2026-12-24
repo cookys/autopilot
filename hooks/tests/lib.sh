@@ -463,9 +463,9 @@ export GIT_CEILING_DIRECTORIES="${GIT_CEILING_DIRECTORIES}:${TMPDIR}"
 # hooks/tests/codeforge-collect.test.sh unsets this and puts its own fake first on PATH.
 export AUTOPILOT_CODEFORGE_COLLECT=off
 
-# `repo-residue-sweep.js reap --auto` carries a daily host-wide temp-root prune whose stamp lives under
-# $XDG_RUNTIME_DIR (the real host). A suite that runs the sweep must not stamp or prune the real host, so it
-# is off by default here; hooks/tests/tmp-residue-prune.test.sh turns it on against fixture dirs.
+# residue.tmp_prune now only gates dispatch-author's log retention (the sweep no longer prunes temp
+# roots). Keep it off by default so a suite never prunes the real host's logs; the dispatch-author log
+# test turns it on against fixture dirs.
 export AUTOPILOT_RESIDUE_TMP_PRUNE="${AUTOPILOT_RESIDUE_TMP_PRUNE:-0}"
 
 # Live-state leak (mods P1a review, 2026-10-04): `autopilot status runs` wrote
@@ -1328,6 +1328,62 @@ seed_dogfood_implementer_pin() {
 # repo-residue-sweep keeps a worktree with activity in the last 24h out of every removal path; fixtures here are all brand new, so
 # the existing suites turn that guard off and residue-recent-activity.test.sh turns it back on.
 export AUTOPILOT_RESIDUE_RECENT_HOURS=0
+
+# make_fake_proc — a complete fake /proc for the sweep's AUTOPILOT_RESIDUE_PROC_ROOT; sets FAKE_PROC.
+# A self row and one pid whose ns is the self/ns dir itself (the fake root identifies a namespace by
+# the ns directory). Without stat, cmdline, exe, fd/ and maps the rule treats the fake process as
+# unreadable (-> needs_root_query), which is the host-dependent outcome fixtures must not rely on;
+# mountinfo is a byte copy of the real own table, so the foreign-mount check passes and the rest of
+# the rule (private ancestor, root query) decides without depending on this host's process table.
+make_fake_proc() {
+  FAKE_PROC="${FAKE_PROC:-$TEST_TMP/fake-proc}"
+  [ -d "$FAKE_PROC/1" ] && return 0
+  mkdir -p "$FAKE_PROC/self/ns" "$FAKE_PROC/1" || return 1
+  cp /proc/self/mountinfo "$FAKE_PROC/self/mountinfo" || return 1
+  cp /proc/self/mountinfo "$FAKE_PROC/1/mountinfo" || return 1
+  local uid; uid="$(id -u)"
+  printf 'Name:\tfake\nState:\tS (sleeping)\nUid:\t%s\t%s\t%s\t%s\n' "$uid" "$uid" "$uid" "$uid" > "$FAKE_PROC/1/status"
+  printf '123 (fake) S 1 0 0 -1 0 0 100 0 0 0 0 0 0 0 0 20 0 1 0\n' > "$FAKE_PROC/1/stat"
+  printf 'node\0fake\0' > "$FAKE_PROC/1/cmdline"
+  : > "$FAKE_PROC/1/maps"
+  mkdir -p "$FAKE_PROC/1/fd"
+  ln -s / "$FAKE_PROC/1/cwd"
+  ln -s /bin/true "$FAKE_PROC/1/exe"
+  ln -s "$FAKE_PROC/self/ns" "$FAKE_PROC/1/ns"
+}
+
+# fake_proc_add_row <pid> <cwd-dir> [pgrp] [session] — one more READABLE row in $FAKE_PROC whose
+# cwd points at <cwd-dir>: the fake-process occupancy the residued2-1224 suites judge instead of
+# the host's real /proc (a row pointing at a worktree = occupied; the row removed = ended).
+# Runs make_fake_proc first, so $FAKE_PROC/self/ns exists for the ns link.
+fake_proc_add_row() {
+  local pid="$1" dir="$2" pgrp="${3:-0}" sess="${4:-0}"
+  make_fake_proc || return 1
+  local target="$FAKE_PROC/$pid"
+  mkdir -p "$target/fd" || return 1
+  local uid; uid="$(id -u)"
+  printf 'Name:\tfake\nState:\tS (sleeping)\nUid:\t%s\t%s\t%s\t%s\n' "$uid" "$uid" "$uid" "$uid" > "$target/status"
+  printf '123 (fake) S 1 %s %s -1 0 0 100 0 0 0 0 0 0 0 0 20 0 1 0\n' "$pgrp" "$sess" > "$target/stat"
+  printf 'node\0fake\0' > "$target/cmdline"
+  : > "$target/maps"
+  ln -s /bin/true "$target/exe"
+  ln -s "$FAKE_PROC/self/ns" "$target/ns"
+  ln -s "$dir" "$target/cwd"
+}
+
+# fake_proc_add_root_mystery [pid] — the shared counter-case row (residued2-1224 E): an UNREADABLE
+# root process. status names uid 0, and every content leg (cwd, exe, cmdline, fd, maps) fails with
+# EACCES via the lib's <leg>.err injection, so the rule cannot tell whether it uses the target: the
+# worktree must be KEPT with a needs-root reason, on every host, whatever the real table carries.
+fake_proc_add_root_mystery() {
+  local pid="${1:-4243}"
+  make_fake_proc || return 1
+  local target="$FAKE_PROC/$pid"
+  mkdir -p "$target" || return 1
+  printf 'Name:\trootish\nState:\tS (sleeping)\nUid:\t0\t0\t0\t0\n' > "$target/status"
+  local leg
+  for leg in cwd exe cmdline fd maps; do printf 'EACCES\n' > "$target/$leg.err"; done
+}
 
 # require_hippo_or_skip <suite-name>: resolve hippo in the order scripts/lib/hippo.js bin() uses (HIPPO_BIN, hippo on PATH,
 # $HOME/.local/bin/hippo) and export HIPPO_BIN as an absolute path. With none found, print the one `SKIP [suite]` line that

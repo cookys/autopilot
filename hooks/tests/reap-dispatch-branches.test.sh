@@ -2,6 +2,11 @@
 #!/usr/bin/env bash
 # Fixture-repo coverage for preserve-first local dispatch branch lifecycle.
 . "$(dirname "$0")/lib.sh"
+# Removal records prefer ${XDG_RUNTIME_DIR:-$HOME/.autopilot}/autopilot/worktree-removals.jsonl; an
+# ambient host value would send the reaper's records into the live runtime log. Point it at the
+# test's own temp dir (same pattern as advisory-relay.test.sh).
+export XDG_RUNTIME_DIR="$TEST_TMP/xdg-runtime"
+mkdir -p "$XDG_RUNTIME_DIR"
 
 SCRIPT="$REPO_ROOT/scripts/reap-dispatch-branches.sh"
 WORKTREE_REAPER="$REPO_ROOT/scripts/reap-dispatch-worktrees.sh"

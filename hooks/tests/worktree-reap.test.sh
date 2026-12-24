@@ -4,6 +4,12 @@
 # structurally repaired at depth-0 (recorded deviation): subshell-captured
 # globals, out-of-repo hook placement, regex-vs-substring asserts, git spy.
 . "$(dirname "$0")/lib.sh"
+# Removal records prefer ${XDG_RUNTIME_DIR:-$HOME/.autopilot}/autopilot/worktree-removals.jsonl; an
+# ambient host value would send the reaper's records into the live runtime log. Point it at the
+# test's own temp dir so every rail spawned below (worktree-reap.sh, reap-dispatch-worktrees.sh)
+# records into the sandbox (same pattern as advisory-relay.test.sh).
+export XDG_RUNTIME_DIR="$TEST_TMP/xdg-runtime"
+mkdir -p "$XDG_RUNTIME_DIR"
 
 . "$REPO_ROOT/scripts/lib/worktree-reap.sh"
 

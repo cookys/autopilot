@@ -11,9 +11,29 @@
 SCRIPT="$REPO_ROOT/scripts/repo-residue-sweep.js"
 export HOME="$TEST_TMP/home"
 mkdir -p "$HOME/.autopilot"
+# Removal records prefer ${XDG_RUNTIME_DIR:-$HOME/.autopilot}/autopilot/worktree-removals.jsonl; an
+# ambient host value would send the reaper's records into the live runtime log. Clear it so the
+# documented $HOME/.autopilot fallback applies (same pattern as repo-residue-auto.test.sh).
+export XDG_RUNTIME_DIR=""
 export AUTOPILOT_RESIDUE_RECENT_HOURS=0
 unset AUTOPILOT_RESIDUE_AUTO_REAP AUTOPILOT_RESIDUE_LEASE_HOURS AUTOPILOT_RESIDUE_ARCHIVE_BRANCH_DAYS AUTOPILOT_RESIDUE_PROC_ROOT
 export AUTOPILOT_RESIDUE_AUTO_REAP=1 # explicit opt-in: auto reap is off by default
+
+# The shared deletion rule judges merged against the remote trunk; a bare
+# origin gives it one (without it the manual reap keeps every tree as
+# merge_unknown).
+export GIT_CONFIG_GLOBAL="$REPO_ROOT/scripts/lib/test-gitconfig"
+export GIT_ALLOW_PROTOCOL=file
+
+# The auto reap refuses every delete while the seat table is unreadable
+# (seat_table_unavailable); a fake fleet answers `peers --json` with none.
+FAKE_FLEET="$TEST_TMP/fake-fleet"
+cat > "$FAKE_FLEET" <<'SH'
+#!/bin/sh
+printf '{"members":[],"hosts":[]}\n'
+SH
+chmod +x "$FAKE_FLEET"
+export AUTOPILOT_FLEET_BIN="$FAKE_FLEET"
 
 PIDS=(); STARTED=()
 track() { PIDS+=("$1"); STARTED+=("$1"); }   # every long-lived test process is started in THIS shell (never inside $(...), a pipe or a subshell function call) so its pid lands here
@@ -29,6 +49,9 @@ new_case() {
   git -C "$REPO" init -q -b develop
   git -C "$REPO" config user.email t@t; git -C "$REPO" config user.name t
   printf 'x\n' > "$REPO/a.txt"; git -C "$REPO" add a.txt; git -C "$REPO" commit -q -m base
+  git init -q --bare "$TEST_TMP/origin-$1.git" -b develop
+  git -C "$REPO" remote add origin "$TEST_TMP/origin-$1.git"
+  git -C "$REPO" push -q origin HEAD:refs/heads/develop
   git -C "$REPO" worktree add -q --detach "$WT" HEAD
   printf 'mysleep\nlibz.so.1\n' >> "$REPO/.git/info/exclude"
   WT="$(cd "$WT" && pwd -P)"
@@ -36,6 +59,15 @@ new_case() {
 wt_row() { jx "$1" "JSON.stringify(j.worktrees.find(w=>w.path.endsWith('/$(basename "$WT")')))"; }
 scan() { (cd "$TEST_TMP" && node "$SCRIPT" scan --repo "$REPO" --integration-ref develop); }
 reap_one() { (cd "$TEST_TMP" && node "$SCRIPT" reap --repo "$REPO" --yes --json --integration-ref develop --worktree "$WT" 2>/dev/null); }
+# residued2-1224 E: the deletion-expecting reaps judge against a fake process table, so「會被刪」
+# 不依賴主機真 /proc 的內容（真表上讀不到的 root 行程會把判定翻成保留）。每個案例一张新表：
+# 表列會累積，前一案的列不能洩進下一案的判定。
+reap_one_fake() {
+  REAP_FAKE_N=$((REAP_FAKE_N+1))
+  FAKE_PROC="$TEST_TMP/fake-proc-reap-$REAP_FAKE_N"; make_fake_proc
+  (cd "$TEST_TMP" && AUTOPILOT_RESIDUE_PROC_ROOT="$FAKE_PROC" node "$SCRIPT" reap --repo "$REPO" --yes --json --integration-ref develop --worktree "$WT" 2>/dev/null)
+}
+REAP_FAKE_N=0
 listed() { jx "$1" "j.needs_human.some(e=>e.path&&e.path.endsWith('/$(basename "$WT")'))"; }
 class_of() { jx "$1" "j.worktrees.find(w=>w.path.endsWith('/'+'$(basename "$WT")')).class"; }
 
@@ -44,7 +76,7 @@ new_case ctl
 S="$(scan)"
 assert_eq "$(class_of "$S")" "clean-integrated" "control: idle worktree is clean-integrated"
 assert_eq "$(listed "$S" "$WT")" "true" "control: idle worktree is listed as removable"
-R="$(reap_one)"
+R="$(reap_one_fake)"
 [ -d "$WT" ] && fail "control: idle worktree must be removed" || __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1))
 
 # --- 1. cwd inside ---
@@ -89,12 +121,15 @@ else
   fail "maps: no libz.so.1 found to preload"
 fi
 
-# --- 4. /proc unreadable (injected root) -> unknown -> busy ---
+# --- 4. /proc unreadable (injected root) -> unknowable -> the deletion re-check fails closed ---
 new_case noproc
 export AUTOPILOT_RESIDUE_PROC_ROOT="$TEST_TMP/no-such-proc"
 S="$(scan)"
-assert_eq "$(class_of "$S")" "busy" "noproc: unreadable /proc is busy"
-assert_eq "$(listed "$S" "$WT")" "false" "noproc: not listed"
+# 行為真的變了（b4daeef16）：scan 的類別不再把「無法判定」標成 busy —— busy 只留給
+# 讀得到的行程證據；unknowable 改記在 cwd_busy=null，保護移到刪除當下的重查
+# （下一題：manual reap 仍然保留目錄）。原斷言：class 'busy' 且不在 needs_human。
+assert_eq "$(class_of "$S")" "clean-integrated" "noproc: unreadable /proc keeps the content class"
+assert_eq "$(jx "$S" "j.worktrees.find(w=>w.path.endsWith('/wt-noproc')).cwd_busy")" "null" "noproc: unreadable /proc is cwd_busy null (unknowable)"
 reap_one >/dev/null
 [ -d "$WT" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "noproc: manual reap must keep the directory"
 unset AUTOPILOT_RESIDUE_PROC_ROOT
@@ -144,13 +179,28 @@ new_case unk
 FP="$TEST_TMP/fakeproc"; mkdir -p "$FP/4242"
 export AUTOPILOT_RESIDUE_PROC_ROOT="$FP"
 S="$(scan)"
-assert_eq "$(class_of "$S")" "busy" "unknown: a pid dir with nothing readable -> unknown -> busy"
+# 行為真的變了（b4daeef16）：一個讀不到任何欄位的 pid 目錄 → 使用狀態 unknowable →
+# 類別維持內容類別，unknowable 記在 cwd_busy=null。原斷言：class 'busy'。
+assert_eq "$(class_of "$S")" "clean-integrated" "unknown: a pid dir with nothing readable -> unknowable, content class stays"
+assert_eq "$(jx "$S" "j.worktrees.find(w=>w.path.endsWith('/wt-unk')).cwd_busy")" "null" "unknown: nothing readable is cwd_busy null"
 ln -s /bin/true "$FP/4242/exe"            # exe readable, no cwd, no maps, no cmdline
 S="$(scan)"
 assert_eq "$(class_of "$S")" "clean-integrated" "unknown: only exe readable is NOT unknown (idle worktree stays clean-integrated)"
 printf 'node\0%s/x.js\0' "$WT" > "$FP/4242/cmdline"   # now a readable cmdline names the worktree
 S="$(scan)"
 assert_eq "$(class_of "$S")" "busy" "unknown: cmdline-only evidence still marks it busy"
+unset AUTOPILOT_RESIDUE_PROC_ROOT
+
+# --- 5e. residued2-1224 共用反證: 假行程表裡一筆讀不到的 root 行程 → 保留，刪除原因需要 root 查詢
+new_case mystery
+make_fake_proc
+fake_proc_add_root_mystery 4243
+export AUTOPILOT_RESIDUE_PROC_ROOT="$FAKE_PROC"
+S="$(scan)"
+assert_eq "$(class_of "$S")" "clean-integrated" "mystery: scan class stays content-based (cwd_busy carries the unknowable)"
+R="$(reap_one)"
+[ -d "$WT" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "mystery: an unreadable root row must keep the worktree"
+assert_contains "$R" "needs_root_query" "mystery: the keep reason needs a root query"
 unset AUTOPILOT_RESIDUE_PROC_ROOT
 
 # --- 5d. auto reap: branch + valid schema=2 marker + expired lease; control reaps, then in use by cwd/exe/maps/node-arg keeps ---
@@ -169,15 +219,16 @@ auto_case() { # <name> <starter fn>
   mkdir -p "$REPO/.git/autopilot/residue"
   printf '{"run_id":"run-%s","branch":"br-%s","worktree":"%s","state":"open","run_pgid":2147483647,"run_sid":2147483646}\n' "$1" "$1" "$WT" > "$REPO/.git/autopilot/residue/run-$1.json"
   # The release condition pins ONE develop_sha from an identity-verified remote (weak-merge-proof
-  # fix): without a remote whose URL the repo's own config confirms, no pin can be drawn and the
-  # tree is kept develop_sha_unverifiable. Wire origin to the repo itself (a real clone carries an
-  # origin) so the pin resolves to this repo's develop tip — the worktree's own base.
-  git -C "$REPO" remote add origin "$REPO" 2>/dev/null || true
+  # fix): the pin must name the remote this repo actually has. new_case already wired origin to a
+  # bare clone of this repo, so the pin resolves to that remote's develop tip — the worktree's own
+  # base.
   git -C "$REPO" config autopilot.identityRemote origin
-  git -C "$REPO" config autopilot.identityRemoteUrl "$REPO"
-  [ -n "${2:-}" ] && "$2"
+  git -C "$REPO" config autopilot.identityRemoteUrl "$(git -C "$REPO" remote get-url origin)"
+  FAKE_PROC="$TEST_TMP/fake-proc-auto-$1"; make_fake_proc
+  export AUTOPILOT_RESIDUE_PROC_ROOT="$FAKE_PROC"
+  [ -n "${2:-}" ] && { "$2"; fake_proc_add_row "${STARTED[${#STARTED[@]}-1]}" "$WT"; } # 假行程表：被啟動真行程的可讀列（cwd → 工作樹）
   sleep 0.4
-  (cd "$TEST_TMP" && node "$SCRIPT" reap --repo "$REPO" --auto --yes --integration-ref develop > "$TEST_TMP/auto.out" 2>&1)
+  (cd "$TEST_TMP" && AUTOPILOT_RESIDUE_PROC_ROOT="$FAKE_PROC" node "$SCRIPT" reap --repo "$REPO" --auto --yes --integration-ref develop > "$TEST_TMP/auto.out" 2>&1)
 }
 st_cwd() { (cd "$WT" && exec sleep 300 >/dev/null 2>&1) & track $!; }
 st_exe() { cp "$(command -v sleep)" "$WT/mysleep"; (cd "$TEST_TMP" && exec "$WT/mysleep" 300 >/dev/null 2>&1) & track $!; }
@@ -193,6 +244,7 @@ for kind in cwd exe maps node; do
 done
 assert_eq "$(( ${#STARTED[@]} - N0 ))" "4" "auto: the four starter pids are tracked in the parent shell"
 cleanup_pids; PIDS=()
+unset AUTOPILOT_RESIDUE_PROC_ROOT FAKE_PROC # 之後的案例回到真 /proc（掃描）或各案新表（reap_one_fake）
 
 # --- 6. once the process is gone the worktree is clean-integrated again and can be reaped ---
 new_case gone
@@ -202,7 +254,7 @@ assert_eq "$(class_of "$(scan)")" "busy" "gone: busy while the process lives"
 cleanup_pids; PIDS=(); sleep 0.3
 S="$(scan)"
 assert_eq "$(class_of "$S")" "clean-integrated" "after exit: clean-integrated again"
-reap_one >/dev/null
+reap_one_fake >/dev/null
 [ -d "$WT" ] && fail "after exit: reap must remove it" || __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1))
 
 # --- end: every process this test started is really gone (read /proc/<pid>, never a name search) ---

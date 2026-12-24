@@ -4,6 +4,10 @@
 # with a message that points at the replacement (repo-residue-sweep.js reap --auto --yes),
 # never silently ignored; the surviving teardown seam must keep working.
 . "$(dirname "$0")/lib.sh"
+# Removal records prefer ${XDG_RUNTIME_DIR:-$HOME/.autopilot}/autopilot/worktree-removals.jsonl; an
+# ambient host value would send the sweep's records into the live runtime log. Clear it so the
+# documented $HOME/.autopilot fallback applies (same pattern as repo-residue-auto.test.sh).
+export XDG_RUNTIME_DIR=""
 pin_fake_build_host
 
 install_cli_sentinels

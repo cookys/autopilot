@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# residue-default-off.test.sh — auto_reap and tmp_prune default OFF: absent/corrupt/mistyped config
-# and non-0/1 env values keep reap --auto disabled (auto_reap_disabled) and delete neither a
-# removable worktree nor an aged scratch dir; explicit true (config.json or env) still cleans;
-# auto_reap alone leaves tmp_prune off; negative control: mutated default-true config removes.
+# residue-default-off.test.sh — auto_reap defaults OFF: absent/corrupt/mistyped config and non-0/1
+# env values keep reap --auto disabled (auto_reap_disabled) and delete neither a removable worktree
+# nor an aged scratch dir; explicit true (config.json or env) cleans the worktree; the sweep no
+# longer prunes temp roots at all (tmp_prune.skipped is "removed", scratch dirs stay, whatever
+# residue.tmp_prune says: that key now only governs dispatch-author log retention); negative
+# control: mutated default-true config removes.
 . "$(dirname "$0")/lib.sh"
 
 SWEEP="$REPO_ROOT/scripts/repo-residue-sweep.js"
@@ -59,13 +61,33 @@ setup_case() {
   touch -d '10 days ago' "$SCRATCH"
 }
 
+# A readable fake proc table (one own-uid process standing at /), so whether the shared deletion rule
+# can verify "unused" does not depend on which processes this host happens to run.
+make_fake_proc() {
+  FAKE_PROC="$TEST_TMP/fake-proc"
+  [ -d "$FAKE_PROC/1" ] && return 0
+  mkdir -p "$FAKE_PROC/self/ns" "$FAKE_PROC/1"
+  cp /proc/self/mountinfo "$FAKE_PROC/self/mountinfo"
+  cp /proc/self/mountinfo "$FAKE_PROC/1/mountinfo"
+  local uid; uid="$(id -u)"
+  printf 'Name:\tfake\nState:\tS (sleeping)\nUid:\t%s\t%s\t%s\t%s\n' "$uid" "$uid" "$uid" "$uid" > "$FAKE_PROC/1/status"
+  printf '123 (fake) S 1 0 0 -1 0 0 100 0 0 0 0 0 0 0 0 20 0 1 0\n' > "$FAKE_PROC/1/stat"
+  printf 'node\0fake\0' > "$FAKE_PROC/1/cmdline"
+  : > "$FAKE_PROC/1/maps"
+  mkdir -p "$FAKE_PROC/1/fd"
+  ln -s / "$FAKE_PROC/1/cwd"
+  ln -s /bin/true "$FAKE_PROC/1/exe"
+  ln -s "$FAKE_PROC/self/ns" "$FAKE_PROC/1/ns"
+}
+
 # run_sweep <script> [NAME=VALUE...] — auto reap against this case's repo and temp root; no residue
 # env leaks from lib.sh or the host (explicit args opt in/out).
 run_sweep() {
   local script="$1"; shift
+  make_fake_proc
   env -u AUTOPILOT_CONFIG_FILE -u AUTOPILOT_RESIDUE_AUTO_REAP -u AUTOPILOT_RESIDUE_TMP_PRUNE -u AUTOPILOT_TMP_LOG_RETENTION_DAYS \
     HOME="$CASE/home" XDG_RUNTIME_DIR="$XDG" AUTOPILOT_FLEET_BIN="$FAKE_FLEET" \
-    AUTOPILOT_RESIDUE_RECENT_HOURS=0 AUTOPILOT_RESIDUE_DELETE_BRANCHES=0 AUTOPILOT_RESIDUE_TICKET_RECLAIM=0 \
+    AUTOPILOT_RESIDUE_PROC_ROOT="$FAKE_PROC" AUTOPILOT_RESIDUE_RECENT_HOURS=0 AUTOPILOT_RESIDUE_DELETE_BRANCHES=0 AUTOPILOT_RESIDUE_TICKET_RECLAIM=0 \
     "$@" node "$script" reap --auto --yes --repo "$REPO" --tmpdir "$TMPROOT" --json
 }
 
@@ -109,23 +131,24 @@ printf '{"residue":{"auto_reap":true,"tmp_prune":true}}\n' > "$CFG"
 OUT="$(run_sweep "$SWEEP" AUTOPILOT_CONFIG_FILE="$CFG")" || fail "config-on: sweep exited nonzero"
 assert_eq "$(jget "$OUT" 'j.skipped')" "undefined" "config true: not disabled"
 assert_file_absent "$WT" "config true: qualifying worktree removed"
-assert_contains "$(jget "$OUT" 'j.tmp_prune.deleted')" "dispatch-review-log-OLD" "config true: tmp_prune deletes the aged scratch entry"
-assert_file_absent "$SCRATCH" "config true: aged scratch dir removed"
+assert_eq "$(jget "$OUT" 'j.tmp_prune.skipped')" "removed" "config true: the sweep no longer prunes temp roots"
+assert_contains "$(jget "$OUT" 'j.tmp_prune.note')" "no longer prunes temp roots" "config true: the report says the setting has no action here"
+assert_file_exists "$SCRATCH/log" "config true: aged scratch dir stays (no temp prune in the sweep)"
 
 # ── Explicit true (environment): cleanup is unchanged ──
 setup_case env-on
 OUT="$(run_sweep "$SWEEP" AUTOPILOT_RESIDUE_AUTO_REAP=1 AUTOPILOT_RESIDUE_TMP_PRUNE=1)" || fail "env-on: sweep exited nonzero"
 assert_eq "$(jget "$OUT" 'j.skipped')" "undefined" "env true: not disabled"
 assert_file_absent "$WT" "env true: qualifying worktree removed"
-assert_contains "$(jget "$OUT" 'j.tmp_prune.deleted')" "dispatch-review-log-OLD" "env true: tmp_prune deletes the aged scratch entry"
-assert_file_absent "$SCRATCH" "env true: aged scratch dir removed"
+assert_eq "$(jget "$OUT" 'j.tmp_prune.skipped')" "removed" "env true: the sweep no longer prunes temp roots"
+assert_file_exists "$SCRATCH/log" "env true: aged scratch dir stays (no temp prune in the sweep)"
 
-# ── auto_reap alone does not turn tmp_prune on ──
+# ── auto_reap alone: the worktree goes, temp roots are not touched ──
 setup_case reap-only
 printf '{"residue":{"auto_reap":true}}\n' > "$CFG"
 OUT="$(run_sweep "$SWEEP" AUTOPILOT_CONFIG_FILE="$CFG")" || fail "reap-only: sweep exited nonzero"
 assert_file_absent "$WT" "auto_reap only: qualifying worktree removed"
-assert_eq "$(jget "$OUT" 'j.tmp_prune.skipped')" "disabled" "auto_reap only: tmp_prune stays disabled"
+assert_eq "$(jget "$OUT" 'j.tmp_prune.skipped')" "removed" "auto_reap only: the sweep does not prune temp roots"
 assert_file_exists "$SCRATCH/log" "auto_reap only: aged scratch dir stays"
 
 # ── Negative control: with DEFAULTS flipped back to true the first group must go red ──
@@ -150,6 +173,5 @@ cmp -s "$REPO_ROOT/scripts/lib/residue-config.js" "$MUT/scripts/lib/residue-conf
   && fail "negative control: DEFAULTS mutation did not apply"
 OUT="$(run_sweep "$MUT/scripts/repo-residue-sweep.js")" || fail "mutant-default: sweep exited nonzero"
 assert_file_absent "$WT" "negative control: mutant default true removes the worktree (first group would be red)"
-assert_file_absent "$SCRATCH" "negative control: mutant default true removes the aged scratch dir"
 
 finalize_test "residue-default-off"

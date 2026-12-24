@@ -21,6 +21,10 @@ unset AUTOPILOT_LEVEL AUTOPILOT_ROOT_RUN_ID AUTOPILOT_MISSION_ROOT_RUN_ID \
   AUTOPILOT_PARENT_RUN_ID AUTOPILOT_WORKTREE_ROOT_RUN_ID AUTOPILOT_DISPATCH_DEPTH 2>/dev/null || true
 unset GIT_CONFIG_COUNT GIT_ALLOW_PROTOCOL 2>/dev/null || true
 export HOME="$TEST_TMP/home"; mkdir -p "$HOME"
+# Removal records prefer ${XDG_RUNTIME_DIR:-$HOME/.autopilot}/autopilot/worktree-removals.jsonl; an
+# ambient host value would send the finalize/teardown records into the live runtime log. Clear it
+# so the documented $HOME/.autopilot fallback applies (same pattern as repo-residue-auto.test.sh).
+export XDG_RUNTIME_DIR=""
 export CLAUDE_CONFIG_DIR="$TEST_TMP/claude-config"; mkdir -p "$CLAUDE_CONFIG_DIR"
 # lib.sh exports a fleet-task sentinel, so dispatch takes the ticket-lock path; keep the lock
 # dir inside TEST_TMP (repo pattern: cursor-broker-runner.test.sh, dispatch-hetero-disk-guard)

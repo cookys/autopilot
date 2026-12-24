@@ -11,6 +11,16 @@ NOW=$(date +%s)
 
 G() { git -C "$SBX" -c user.email=t@t -c user.name=t "$@"; }
 
+# 行為真的變了（共用刪除規則）：刪除前由共用規則對「遠端主線」判已合併 —— 每個
+# repo 都要有一個推了 develop 的 bare origin，否則一律 merge_unknown 保留。
+export GIT_CONFIG_GLOBAL="$REPO_ROOT/scripts/lib/test-gitconfig"
+export GIT_ALLOW_PROTOCOL=file
+origin_for() { # <name>: bare origin for $SBX, develop pushed
+  git init -q --bare "$TEST_TMP/origin-$1.git" -b develop
+  G remote add origin "$TEST_TMP/origin-$1.git"
+  G push -q origin develop
+}
+
 mkdir -p "$SBX"
 G init -q -b develop
 G config core.logAllRefUpdates true
@@ -18,6 +28,7 @@ echo a > "$SBX/a.txt"
 G add a.txt
 G commit -q -m base
 BASE="$(G rev-parse HEAD)"
+origin_for repo1
 mkdir -p "$SBX/.git/autopilot"
 # residue.delete_branches is on. close-session must ignore it.
 mkdir -p "$HOME/.autopilot"
@@ -69,6 +80,7 @@ echo a > "$SBX/a.txt"
 G add a.txt
 G commit -q -m base
 BASE="$(G rev-parse HEAD)"
+origin_for repo2
 mkdir -p "$SBX/.git/autopilot"
 G branch hands/only "$BASE"
 NOW=$(date +%s)
@@ -111,6 +123,7 @@ echo a > "$SBX/a.txt"
 G add a.txt
 G commit -q -m base
 BASE="$(G rev-parse HEAD)"
+origin_for repo3
 mkdir -p "$SBX/.git/autopilot"
 G branch hands/on-develop "$BASE"
 G branch --set-upstream-to=develop hands/on-develop
@@ -201,6 +214,7 @@ BASE="$(G rev-parse HEAD)"
 echo hello > "$SBX/a.txt"
 G add a.txt
 G commit -q -m develop-change
+origin_for repo6
 mkdir -p "$SBX/.git/autopilot"
 G checkout -q -b hands/patch "$BASE"
 echo hello > "$SBX/a.txt"
@@ -221,7 +235,7 @@ hit = [ln for ln in err if ln.startswith("kept hands/patch ")]
 if len(hit) != 1:
     sys.stderr.write("expected one kept line for hands/patch, got %r\n" % hit)
     sys.exit(1)
-if "not fully merged" not in hit[0] or "branch -D" not in hit[0]:
+if "not_merged" not in hit[0]:
     sys.stderr.write("kept why is not a single collapsed line: %r\n" % hit[0])
     sys.exit(1)
 sys.exit(0)

@@ -19,7 +19,6 @@ const commands = {
   worktree_add: /git\b[^\n]*\bworktree\s+add\b/,
   worktree_remove: /git\b[^\n]*\bworktree\s+remove\b/,
   residue_sweep: /repo-residue-sweep/,
-  scratch_closeout: /scratch-closeout/,
   finish_hygiene: /finish-hygiene-check/,
   reap_dispatch: /reap-dispatch-(branches|worktrees)/,
   engine_implement_review: /\bengine\s+implement-review\b/,

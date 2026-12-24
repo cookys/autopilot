@@ -32,7 +32,10 @@
  * One item that already has a ref and one that does not: only the bare one is attached.
  *
  * Output: one JSON line on stdout
- *   {ok, task, commit, attached:[{n,text}], skipped:[{n,text,reason}], error?}
+ *   {ok, task, commit, attached:[{n,text}], queued:[{n,text}], skipped:[{n,text,reason}], error?}
+ * `queued` lists the attaches parked in the seat write outbox (a detached run's
+ * seat-identity refusal): they ride the seat's next foreground flush, so they count as
+ * delivered here.
  * Exit: 0 = done or nothing to do (including a skipped attach and every no-commit /
  * unsuccessful-delivery path — the ticket record carries them); 2 = usage/unreadable
  * manifest/unknown task id/empty or invalid --commit; 3 = a fleet write failed (exactly one
@@ -49,6 +52,7 @@ const { spawnSync } = require('child_process');
 
 const { readReceiptFile } = require(path.join(__dirname, 'lib', 'delivery-receipt.js'));
 const g6 = require(path.join(__dirname, 'lib', 'g6-fleet-fields.js'));
+const seatWrite = require(path.join(__dirname, 'lib', 'fleet-seat-write.js'));
 
 const ULID_RE = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 // The receipt's own commit rule (lib/delivery-receipt.js SHA_RE): an effective commit — the
@@ -161,19 +165,24 @@ function main() {
   }
 
   const attached = [];
+  const queued = [];
   const skipped = [];
   let writeFailed = null;
   items.forEach((item, idx) => {
     const n = idx + 1; // 1-based: what `fleet task done-when <id> attach <n> <sha>` numbers items by
     const text = (item && typeof item.text === 'string' && item.text) || `#${n}`;
     if (g6.hasRef(item)) { skipped.push({ n, text, reason: 'already_has_ref' }); return; }
-    const r = run(['task', 'done-when', task, 'attach', String(n), commit]);
-    if (r.ok) attached.push({ n, text });
+    // Shared seat-write entry (ticket 01M9TH43500T3NVNW7517GKB3V): direct first; a
+    // seat-identity refusal (a detached run) parks the attach in the write outbox for the
+    // seat's next foreground flush — a queued attach is a delivery, not a failure.
+    const r = seatWrite.seatWrite({ argv: ['task', 'done-when', task, 'attach', String(n), commit], purpose: 'delivery_receipt', timeoutMs: 15000 });
+    if (r.ok && r.mode === 'queued') queued.push({ n, text });
+    else if (r.ok) attached.push({ n, text });
     else skipped.push({ n, text, reason: `attach_failed: ${r.error}` });
     if (!r.ok && !writeFailed) writeFailed = r.error || `exit ${r.status}`;
   });
 
-  const res = { ok: !writeFailed, task, commit, attached, skipped, error: writeFailed };
+  const res = { ok: !writeFailed, task, commit, attached, queued, skipped, error: writeFailed };
   // No stderr line here: the wrapper (ticket-run.sh) owns the single failure line for a
   // failed attach. A line from both would break the documented single-line behavior.
   emit(res, writeFailed ? 3 : 0);

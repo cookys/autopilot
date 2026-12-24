@@ -3,7 +3,7 @@
 // stage-event.js — one fleet progress line for a transition the calling script just caused,
 // and one fleet comment for a dispatch or merge failure.
 //
-//   emitStage({ taskId, stage, sha, detail, repoRoot }) -> { ok, skipped? }
+//   emitStage({ taskId, stage, sha, detail, repoRoot, headSha }) -> { ok, skipped? }
 //   emitFailure({ taskId, phase, kind, engine, eventId, counted, detail }) -> { ok, line, skipped?, error? }
 //
 // Task id: the argument when it is a non-empty string, else the session marker's fleet_task_id
@@ -22,6 +22,19 @@
 // the directory name when there is no origin), <sha10> the first 10 characters of the sha, the date UTC
 // tomorrow. The flag text must be "<what> by <YYYY-MM-DD>" (fleet's own rule). A failure of either call
 // prints the same single stderr line and writes no keys, so the next process retries the pair.
+// EXCEPTION (obsnorel-1224): a merge whose every changed file (vs the FIRST parent) is test/docs parks
+// NO wait — emitStage returns { ok, skipped: 'no_product_files' } before any write and the ticket
+// auto-closes at merge; every classification failure falls back to writing the wait.
+// OBSCLOSE-1224: the classification only ever judges THIS run's own merge — `sha` must be a
+// merge commit whose SECOND parent is `headSha` (the reviewed head the caller passes; the
+// second parent of a land-branch/direct merge IS that tip). No headSha, a non-merge sha (a
+// rerun that walked the already-merged path falls back to the lane tip), or a second parent
+// that belongs to someone else's later merge on the destination: the wait is written, never
+// a classification of the wrong commit. Product/test/docs is per PATH with renames judged on
+// BOTH endpoints (`git diff -M` old/new): a plugin-loaded .md (a .md in a subdirectory outside
+// docs/ and project/ — skills/*/SKILL.md, agents/*.md, references/seat-rules/*.md and their
+// platforms/ mirrors) is a product file; only a root-level .md and docs/, project/ .md are
+// docs. Everything else (test files, .autopilot/) stays gate.isProductPath.
 // Other stages keep the single progress call.
 //
 // Failure line (fleet task comment, never task progress / task update):
@@ -46,6 +59,7 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 const sessionMode = require('../session-mode');
 const fleetTask = require('./fleet-task');
+const seatWrite = require('./fleet-seat-write');
 
 let fleetDown = false;
 
@@ -115,6 +129,82 @@ function utcTomorrow() {
   return new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
 }
 
+// `git rev-parse --verify` of one ref inside repoRoot; '' on any failure (unknown ref, not a
+// commit, not a repo, timeout). GIT_DIR/GIT_WORK_TREE stripped for the same reason as
+// mergedRepoName: a land hook or wrapping git process leaks them and `git -C repoRoot` would
+// resolve THAT repo instead.
+function gitRevParse(repoRoot, ref) {
+  const { GIT_DIR, GIT_WORK_TREE, ...gitEnv } = process.env;
+  const g = spawnSync('git', ['-C', String(repoRoot), 'rev-parse', '--verify', '--quiet', `${ref}^{commit}`], {
+    encoding: 'utf8', env: gitEnv, timeout: 15000, stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  if (g.error || g.status !== 0) return '';
+  return String(g.stdout || '').trim().toLowerCase();
+}
+
+// Product/test/docs for ONE path (Fleet-Task 01M9TH43500T3NVNW7517GKB3V): a `.md` in a
+// SUBDIRECTORY outside docs/ and project/ is loaded by the plugin runtime (skills/*/SKILL.md,
+// agents/*.md, references/seat-rules/*.md, and their platforms/ mirrors) — a change to it is a
+// product change even though isProductPath answers false for every .md. Only a root-level .md
+// (CHANGELOG.md, README.md) and docs/, project/ .md stay docs. Every non-.md judgment (test
+// files, .autopilot/) stays isProductPath's.
+function isProductishPath(gate, p) {
+  const s = String(p || '');
+  if (!s) return false;
+  if (/\.md$/.test(s)) return s.includes('/') && !s.startsWith('docs/') && !s.startsWith('project/');
+  return Boolean(gate.isProductPath(s));
+}
+
+// obsfold-1224 (M3): TRUE = the full ancestor history (全部祖先) BEFORE this merge already
+// mentions the ticket (an earlier merge of the same ticket), or the lookup failed. Either way the caller
+// must write the wait: a prior product merge's rollout readback may still be pending, and a
+// later test-only merge must not auto-close the ticket out from under it. FALSE = the query
+// ran clean and found nothing — the caller classifies this merge on its own.
+function priorMergeMentionsTicket(repoRoot, sha, ticketId) {
+  if (!String(ticketId || '').trim()) return false;
+  const { GIT_DIR, GIT_WORK_TREE, ...gitEnv } = process.env;
+  const g = spawnSync('git', ['-C', String(repoRoot), 'log', '-F', '--grep', String(ticketId), `${sha}^1`], {
+    encoding: 'utf8', env: gitEnv, timeout: 15000, stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  if (g.error || g.status !== 0) return true; // failed lookup: fail safe, write the wait
+  return String(g.stdout || '').trim() !== '';
+}
+
+// Pure test/docs merge (Fleet-Task 01M9TH43500T3NVNW7517GKB3V): when EVERY file the merge
+// brought in (the merge commit against its FIRST parent) is a test or docs file, no release
+// wait is parked and close_merged_ticket auto-closes the ticket at merge. The classification
+// runs ONLY on this run's own merge: `sha` must be a merge commit whose second parent is
+// `headSha` (the reviewed head; see the header EXCEPTION). A rerun that walked the
+// already-merged path passes the lane tip (not a merge), and a MERGE_SHA pointing at someone
+// else's later merge fails the second-parent match — both write the wait. Renames are judged
+// on both endpoints (oldPath from `git diff -M`). The product/test/docs notion is
+// new-mechanism-gate.js's changedFiles/isProductPath — the same list the M6 gate judges, never
+// a second copy, extended only by isProductishPath above. Fail-safe: a git failure, an empty
+// file list, a classifier error or a timeout answers '' and the caller writes the wait exactly
+// as before. (The whole emitStage call runs under ticket-run's `timeout 15`, which bounds the
+// classification too.)
+// obsfold-1224 (M3): `ticketId` — when this ticket's full ancestor history already carries
+// an earlier merge (the ticket's FIRST merge parked the release wait and stayed open for the
+// rollout readback), the wait is written and the close is withheld no matter how test-only
+// THIS merge is; a lookup failure writes the wait too.
+function mergedWaitSkipReason(repoRoot, sha, headSha, ticketId) {
+  try {
+    const head = String(headSha || '').trim().toLowerCase();
+    if (!head) return '';
+    const shaText = String(sha);
+    // sha^2 resolves only for a merge commit; anything else (and any mismatch) refuses.
+    if (gitRevParse(repoRoot, `${shaText}^2`) !== head) return '';
+    if (priorMergeMentionsTicket(repoRoot, shaText, ticketId)) return '';
+    const gate = require(process.env.AUTOPILOT_STAGE_EVENT_PRODUCT_GATE_JS || path.join(__dirname, 'new-mechanism-gate.js'));
+    const files = gate.changedFiles(String(repoRoot), `${shaText}^1`, shaText);
+    if (!Array.isArray(files) || files.length === 0) return '';
+    const productish = (f) => isProductishPath(gate, f && f.path) || isProductishPath(gate, f && f.oldPath);
+    return files.every((f) => !productish(f)) ? 'no_product_files' : '';
+  } catch {
+    return '';
+  }
+}
+
 function writeKeys(file, keys) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.tmp`;
@@ -122,7 +212,7 @@ function writeKeys(file, keys) {
   fs.renameSync(tmp, file);
 }
 
-function emitStage({ taskId, stage, sha, detail, repoRoot } = {}) {
+function emitStage({ taskId, stage, sha, detail, repoRoot, headSha } = {}) {
   const id = resolveTaskId(taskId);
   if (!id) return { ok: true, skipped: 'no-task' };
   const stageName = String(stage || '');
@@ -135,6 +225,11 @@ function emitStage({ taskId, stage, sha, detail, repoRoot } = {}) {
   if (keys[key]) return { ok: true, skipped: 'duplicate' };
   if (fleetDown) return { ok: false, skipped: 'fleet-down' };
   const merged = stageName === 'merged';
+  // obsnorel-1224: a pure test/docs merge parks no release wait — return before ANY write (no
+  // progress line, no dedupe key) so a re-run re-decides and the close keeps getting retried.
+  // Anything else, including every classification failure, falls through to the writes below.
+  const waitSkip = merged ? mergedWaitSkipReason(repoRoot, shaText, headSha, id) : '';
+  if (waitSkip) return { ok: true, skipped: waitSkip };
   const waitArgs = merged
     ? [
       'task', 'progress', id, 'waiting',
@@ -143,21 +238,19 @@ function emitStage({ taskId, stage, sha, detail, repoRoot } = {}) {
       '--next-step', `換版上線後在原單讀回交件 by ${utcTomorrow()}`,
     ]
     : null;
-  const calls = [() => fleetTask.progress(id, text)];
+  // Both writes ride the shared seat-write entry (lib/fleet-seat-write.js): direct first,
+  // and a seat-identity refusal (seat_mismatch / unattributed — a detached run) parks the
+  // row in the write outbox for the seat's next foreground flush. A queued row IS a
+  // delivered row for the dedupe key's purpose: the outbox dedupes content and the key
+  // keeps a later process from enqueueing the same line twice.
+  const writeViaSeat = (argv) => {
+    const res = seatWrite.seatWrite({ argv, purpose: 'stage_event', timeoutMs: 15000 });
+    if (res.ok) return { ok: true };
+    return { ok: false, error: res.error };
+  };
+  const calls = [() => writeViaSeat(['task', 'update', id, text])];
   if (waitArgs) {
-    calls.push(() => {
-      const run = spawnSync(fleetTask.bin(), waitArgs, {
-        encoding: 'utf8', timeout: 15000, stdio: ['ignore', 'pipe', 'pipe'],
-      });
-      if (run.error) {
-        return { ok: false, error: run.error.code === 'ETIMEDOUT' ? 'timed out after 15000ms' : run.error.message };
-      }
-      if (run.status !== 0) {
-        const why = (run.stderr || '').trim().split('\n')[0];
-        return { ok: false, error: why || `exit ${run.status}` };
-      }
-      return { ok: true };
-    });
+    calls.push(() => writeViaSeat(waitArgs));
   }
   for (const call of calls) {
     let result;
@@ -334,19 +427,10 @@ function emitFailure({ taskId, phase, kind, engine, eventId, counted, detail } =
 
   let result;
   try {
-    const run = spawnSync(fleetTask.bin(), ['task', 'comment', id, line], {
-      encoding: 'utf8',
-      timeout: 8000,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    if (run.error) {
-      result = { ok: false, error: run.error.code === 'ETIMEDOUT' ? 'timed out after 8000ms' : run.error.message };
-    } else if (run.status !== 0) {
-      const why = (run.stderr || '').trim().split('\n')[0];
-      result = { ok: false, error: why || `exit ${run.status}` };
-    } else {
-      result = { ok: true };
-    }
+    // Shared seat-write entry: direct first; a seat-identity refusal queues the row for the
+    // seat's foreground flush (detached run), any other refusal keeps the failure path.
+    const run = seatWrite.seatWrite({ argv: ['task', 'comment', id, line], purpose: 'stage_event', timeoutMs: 8000 });
+    result = run.ok ? { ok: true } : { ok: false, error: run.error };
   } catch (error) {
     result = { ok: false, error: error.message };
   }
@@ -370,7 +454,7 @@ function emitFailure({ taskId, phase, kind, engine, eventId, counted, detail } =
   try { writeKeys(keyFile, { ...keys, [key]: true }); } catch (error) {
     process.stderr.write(`stage-event: ${String(error.message || error).split('\n')[0]}\n`);
   }
-  return { ok: true, line };
+  return { ok: true, line, queued: result.queued };
 }
 
 function failCli(argv) {
@@ -418,19 +502,9 @@ function emitReview({ taskId, engine, eventId, verdict } = {}) {
 
   let result;
   try {
-    const run = spawnSync(fleetTask.bin(), ['task', 'comment', id, line], {
-      encoding: 'utf8',
-      timeout: 8000,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    if (run.error) {
-      result = { ok: false, error: run.error.code === 'ETIMEDOUT' ? 'timed out after 8000ms' : run.error.message };
-    } else if (run.status !== 0) {
-      const why = (run.stderr || '').trim().split('\n')[0];
-      result = { ok: false, error: why || `exit ${run.status}` };
-    } else {
-      result = { ok: true };
-    }
+    // Same shared entry as emitStage/emitFailure: direct first, queue on a seat refusal.
+    const run = seatWrite.seatWrite({ argv: ['task', 'comment', id, line], purpose: 'stage_event', timeoutMs: 8000 });
+    result = run.ok ? { ok: true } : { ok: false, error: run.error };
   } catch (error) {
     result = { ok: false, error: error.message };
   }
@@ -484,4 +558,4 @@ if (require.main === module) {
   process.exit(0);
 }
 
-module.exports = { emitStage, emitFailure, emitReview, stateDir, parseFailLine, loadFailHistory, FAIL_PHASES };
+module.exports = { emitStage, emitFailure, emitReview, stateDir, parseFailLine, loadFailHistory, FAIL_PHASES, mergedWaitSkipReason };

@@ -65,6 +65,17 @@ function main(env = process.env) {
         // else a dup mark would erase the never-sent row it duplicates (10 min of lost sends).
         if (r._dup) { outbox.appendLocked(p, p.done, { id: r.id, ts: Date.now(), dup: true }); continue; }
         const key = taskKey(r);
+        // Ordered row (`after`): hold until the predecessor is delivered; block it for good
+        // when the predecessor is dead or blocked — same rule flushSeat applies to seat rows.
+        if (r.after) {
+          const afterSt = outbox.afterStateOf(p, r.after);
+          if (afterSt === 'pending') { parked.add(key); nearestDue = Math.min(nearestDue, Date.now() + minMs); continue; }
+          if (afterSt === 'gone') {
+            outbox.appendLocked(p, p.dead, { ...r, dead_at: Date.now(), status: null, reason: `blocked_after:${r.after}` });
+            outbox.appendLocked(p, p.done, { id: r.id, ts: Date.now(), blocked: true, after: r.after });
+            continue;
+          }
+        }
         if (parked.has(key)) continue;
         const st = nonHub.get(r.id);
         if (st && Date.now() < st.due) { parked.add(key); nearestDue = Math.min(nearestDue, st.due); continue; } // not due: held, its taskKey waits with it

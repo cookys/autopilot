@@ -594,6 +594,12 @@ cat > "$FAKE_FLEET_SHOW" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$FAKE_FLEET_LOG"
 if [ "$1 $2" = "task show" ]; then cat "$FAKE_SHOW_JSON"; fi
+# obsfin3-1224: the close-gap check reads `tasks --all --json` (a JSON ARRAY) before
+# closing — only this ticket, no sub-tasks.
+if [ "$1" = "tasks" ]; then
+  printf '%s\n' '[{"task_id":"01M9GB2AN9A20M8P01Z64NRXK9","state":"running","parent_task_id":null,"parent_id":null}]'
+  exit 0
+fi
 exit 0
 EOF
 chmod +x "$FAKE_FLEET_SHOW"
@@ -714,7 +720,7 @@ printf 'committed\n' > "$MODE_DIR/hetero"
 printf 'ship\n' > "$MODE_DIR/review"
 printf 'pass\n' > "$MODE_DIR/suites"
 MUT4E_DIR="$TEST_TMP/mutant-scripts-4e"; mkdir -p "$MUT4E_DIR"
-sed 's|^    \[ "\$terminal" = "merged" \] \&\& emit_merged_stage_event "\$MERGE_SHA"$|    : # MUTANT: stage event not wired into the merged terminal|' "$SCRIPT" > "$MUT4E_DIR/ticket-run.sh"
+sed 's|^    \[ "\$terminal" = "merged" \] \&\& emit_merged_stage_event "\${MERGE_SHA:-\$HEAD_SHA}" "\$HEAD_SHA"$|    : # MUTANT: stage event not wired into the merged terminal|' "$SCRIPT" > "$MUT4E_DIR/ticket-run.sh"
 if cmp -s "$SCRIPT" "$MUT4E_DIR/ticket-run.sh"; then
   fail "case20: mutant identical to the real script (merged-branch call anchor missed)"
 else
@@ -1075,6 +1081,12 @@ cat > "$WB_OTHER_FLEET" <<'WBOFLEET'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$FAKE_FLEET_LOG"
 if [ "$1 $2" = "task show" ]; then cat "$FAKE_SHOW_JSON"; exit 0; fi
+if [ "$1" = "tasks" ]; then
+  # obsfin3-1224: the close-gap check reads `tasks --all --json` (a JSON ARRAY) before
+  # closing — only this ticket, no sub-tasks (the M2 NC's run must reach the close itself).
+  printf '%s\n' '[{"task_id":"01M9GB2AN9A20M8P01Z64NRXK9","state":"running","parent_task_id":null,"parent_id":null}]'
+  exit 0
+fi
 if [ "$1 $2" = "task comment" ]; then
   echo "refused: quota_exhausted: seat over the hourly write budget" >&2
   exit 1
@@ -1109,6 +1121,107 @@ assert_eq "$(wb_field "$WB_O_OUT" writeback)" "not_written" "wb-o: the writeback
 assert_eq "$(wb_field "$WB_O_OUT" reason)" "comment_failed" "wb-o: the reason is comment_failed"
 assert_contains "$(wb_field "$WB_O_OUT" error)" "refused: quota_exhausted" "wb-o: the record's error carries the fleet's refusal reason"
 assert_contains "$WB_O_ERR" "quota_exhausted" "wb-o: the refusal reason is printed on stderr too"
+rm -f "$TEST_TMP/fake-args.txt"
+
+# ---- 24c. obsfold-1224 M2: a refused writeback keeps the ticket OPEN -----------------------
+# 題三's merge parks a release wait (product files), so its close is withheld regardless of
+# the writeback. Here the merge is TEST-ONLY (no release wait stands between the run and the
+# close) and the writeback comment is refused: the verdict alone reads "success" while the
+# comment never landed — before the M2 guard (WRITEBACK_VERDICT may read success only when
+# the writeback field is written|queued) the run closed the ticket with its writeback
+# missing. The close may fire ONLY on a delivered or queued writeback.
+IMPL_24C_HETERO="$TEST_TMP/fake-hetero-24c.sh"
+cat > "$IMPL_24C_HETERO" <<'EOF'
+#!/usr/bin/env bash
+# The implementer commits ONLY a test file: the merge is test-only, no release wait is
+# parked, and the M2 writeback guard is the only thing deciding the close.
+cd "$TICKET_RUN_REPO" || exit 1
+git checkout -q "$TICKET_RUN_BRANCH" 2>/dev/null
+mkdir -p hooks/tests
+printf 'echo ok\n' > hooks/tests/added-24c.test.sh
+git add hooks/tests/added-24c.test.sh
+git commit -qm "impl: $TICKET_RUN_FLEET"
+SHA="$(git rev-parse HEAD)"
+printf '{"status":"committed","tip_verify":{"status":"pass","commit":"%s"},"commit":"%s"}\n' "$SHA" "$SHA"
+exit 0
+EOF
+chmod +x "$IMPL_24C_HETERO"
+__FAKE_HETERO_SAVE="$FAKE_HETERO"
+FAKE_HETERO="$IMPL_24C_HETERO"
+fixture24c() { # <name> — a fresh repo whose merge is TEST-ONLY
+  make_repo "$1"
+  # make_repo's feat/ticket carries b.txt (a product file); drop it so the merge carries
+  # only the impl fake's test file and the classification decides on that alone.
+  git -C "$WORK" checkout -q feat/ticket
+  git -C "$WORK" reset -q --hard develop
+  printf 'committed\n' > "$MODE_DIR/hetero"
+  printf 'ship\n' > "$MODE_DIR/review"
+  printf 'pass\n' > "$MODE_DIR/suites"
+}
+fixture24c wb_refused_open
+mk_show_row "$(cat "$WB_SHORT_SHOW")"
+: > "$FAKE_FLEET_LOG"
+rm -f "$MODE_DIR/review-calls"
+(
+  cd "$WORK" || exit 99
+  FLEET_BIN="$WB_OTHER_FLEET" FAKE_SHOW_JSON="$FAKE_SHOW" \
+  TICKET_RUN_RESOLVE_DISPATCH="$FAKE_RESOLVE" \
+  TICKET_RUN_HETERO="$FAKE_HETERO" TICKET_RUN_REVIEW="$FAKE_REVIEW" TICKET_RUN_SUITES="$FAKE_SUITES" \
+  TICKET_RUN_PINS_JSON_BIN="$FAKE_PINS_JSON" \
+  TICKET_RUN_FAKE_MODE_DIR="$MODE_DIR" TICKET_RUN_FAKE_ARGS_FILE="$TEST_TMP/fake-args.txt" \
+  TICKET_RUN_REPO="$WORK" TICKET_RUN_BRANCH="feat/ticket" TICKET_RUN_FLEET="$FLEET_ID" \
+  bash "$SCRIPT" --brief "$BRIEF" --fleet-task "$FLEET_ID" --branch feat/ticket \
+    --repo-root "$WORK" --out "$TEST_TMP/state-wb-24c.json" --no-push --impl-runner cc-shim --impl-model qwen4-a3b
+) >"$TEST_TMP/ticket-run-24c.out" 2>"$TEST_TMP/ticket-run-24c.err"
+WB_24C_RC=$?
+WB_24C_OUT="$(cat "$TEST_TMP/ticket-run-24c.out")"
+assert_eq "$WB_24C_RC" "0" "wb-24c: the run exits 0"
+assert_eq "$(jfield "$WB_24C_OUT" terminal)" "merged" "wb-24c: terminal merged"
+assert_eq "$(wb_field "$WB_24C_OUT" writeback)" "not_written" "wb-24c (T3): the writeback is not_written"
+assert_contains "$(wb_field "$WB_24C_OUT" error)" "quota_exhausted" "wb-24c (T3): the record carries the fleet refusal (out.error)"
+assert_contains "$(cat "$TEST_TMP/ticket-run-24c.err")" "ticket-run: fleet refusal:" "wb-24c (T3): stderr carries the fleet refusal line"
+WB_24C_CLOSE="$(node -e 'const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const o=j.outbox||{};process.stdout.write(String(o.close||"none"))' "$TEST_TMP/state-wb-24c.json")"
+assert_eq "$WB_24C_CLOSE" "none" "wb-24c (M2): outbox.close is not a close — the ticket stays open"
+assert_not_contains "$(cat "$FAKE_FLEET_LOG")" "task result $FLEET_ID done" "wb-24c (M2): the refused run does not close the ticket"
+# obsfin-1224: the --out result file must carry the SAME writeback verdict fields the stdout
+# record carries — a reader of the state file alone sees the same refusal, not a rosier one.
+WB24C_FILE_WB="$(node -e 'try{const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(String((j.writeback||{}).writeback||""))}catch{process.stdout.write("<unreadable>")}' "$TEST_TMP/state-wb-24c.json")"
+assert_eq "$WB24C_FILE_WB" "not_written" "wb-24c (T3): the result file's writeback state is not_written too"
+WB24C_FILE_ERR="$(node -e 'try{const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(String((j.writeback||{}).error||""))}catch{process.stdout.write("<unreadable>")}' "$TEST_TMP/state-wb-24c.json")"
+assert_contains "$WB24C_FILE_ERR" "quota_exhausted" "wb-24c (T3): the result file carries the fleet refusal error too"
+# NC (M2): the not_written guard reverted -> the refused run closes the ticket anyway (red).
+# The mutation swaps the case word for a constant "written", so WRITEBACK_VERDICT always
+# takes the verdict — exactly the pre-guard behavior.
+M2NC_DIR="$TEST_TMP/mutant-scripts-m2nc"; mkdir -p "$M2NC_DIR"
+sed_mutant "$SCRIPT" "$M2NC_DIR/ticket-run.sh" \
+  's/case "\$wb_state" in/case "written" in/'
+ln -sfn "$REPO_ROOT/scripts/lib" "$M2NC_DIR/lib"
+cp "$REPO_ROOT/scripts/refill-claim.sh" "$M2NC_DIR/refill-claim.sh"
+cp "$REPO_ROOT/scripts/attach-receipt.js" "$M2NC_DIR/attach-receipt.js"
+cp "$REPO_ROOT/scripts/completion-repair.js" "$M2NC_DIR/completion-repair.js"
+# A FRESH repo for the mutant run: the 24c run above already merged this ticket once, and
+# the M3 prior-merge check correctly writes the wait for any SECOND merge of the ticket —
+# the mutant's close must be observed where the M2 guard is the only gate (first merge).
+fixture24c wb_refused_open_nc
+mk_show_row "$(cat "$WB_SHORT_SHOW")"
+: > "$FAKE_FLEET_LOG"
+rm -f "$MODE_DIR/review-calls"
+(
+  cd "$WORK" || exit 99
+  FLEET_BIN="$WB_OTHER_FLEET" FAKE_SHOW_JSON="$FAKE_SHOW" \
+  TICKET_RUN_RESOLVE_DISPATCH="$FAKE_RESOLVE" \
+  TICKET_RUN_HETERO="$FAKE_HETERO" TICKET_RUN_REVIEW="$FAKE_REVIEW" TICKET_RUN_SUITES="$FAKE_SUITES" \
+  TICKET_RUN_PINS_JSON_BIN="$FAKE_PINS_JSON" \
+  TICKET_RUN_FAKE_MODE_DIR="$MODE_DIR" TICKET_RUN_FAKE_ARGS_FILE="$TEST_TMP/fake-args.txt" \
+  TICKET_RUN_REPO="$WORK" TICKET_RUN_BRANCH="feat/ticket" TICKET_RUN_FLEET="$FLEET_ID" \
+  bash "$M2NC_DIR/ticket-run.sh" --brief "$BRIEF" --fleet-task "$FLEET_ID" --branch feat/ticket \
+    --repo-root "$WORK" --out "$TEST_TMP/state-wb-24c-nc.json" --no-push --impl-runner cc-shim --impl-model qwen4-a3b
+) >"$TEST_TMP/ticket-run-24c-nc.out" 2>"$TEST_TMP/ticket-run-24c-nc.err"
+WB_24CNC_RC=$?
+assert_eq "$WB_24CNC_RC" "0" "wb-24c nc: the mutant run still exits 0"
+assert_contains "$(cat "$FAKE_FLEET_LOG")" "task result $FLEET_ID done" "wb-24c nc (red): without the guard the refused run still closes the ticket"
+FAKE_HETERO="$__FAKE_HETERO_SAVE"
+rm -rf "$M2NC_DIR"
 rm -f "$TEST_TMP/fake-args.txt"
 
 # ---- 25. 01MA9T6KSYQ9FE812262ZW8WP7: a repo with NO local develop branch merges ----

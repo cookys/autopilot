@@ -358,7 +358,7 @@ case "$*" in
   *"--version"*) echo "claude-cli 9.9.9 (test stub)"; exit 0 ;;
 esac
 cat >/dev/null
-echo ok > cn_ok.txt
+echo claude-native-stub-executed > cn_ok.txt
 git add cn_ok.txt
 git -c user.email=t@t -c user.name=t commit -q -m "stub: detached claude-native commit"
 printf '{"type":"result","is_error":false,"result":"done"}\n'
@@ -371,13 +371,25 @@ printf '{"claudeAiOauth":{"accessToken":"stub","expiresAt":%s}}\n' "$(( $(date +
 unset AUTOPILOT_CONFIG_FILE AUTOPILOT_ACCOUNT AUTOPILOT_CLAUDE_POOLS_DIR 2>/dev/null || true
 export CLAUDE_CONFIG_DIR="$CN_REAL_CLAUDE"
 STUB_CN="$CN_BIN/claude"
-run_dispatch "$SCRIPT" detach-func-cn "$STUB_CN" \
-  --runner claude-native --model claude-sonnet-4-6 --pin-reason "test fixture"
+(
+  export PATH="$CN_BIN:$PATH"
+  unset CLAUDE_CODE_OAUTH_TOKEN CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX \
+    CLAUDE_CODE_USE_FOUNDRY CLAUDE_CODE_USE_MANTLE CLAUDE_CODE_USE_ANTHROPIC_AWS \
+    CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD CLAUDE_CODE_USE_GATEWAY ANTHROPIC_API_KEY \
+    ANTHROPIC_AUTH_TOKEN ANTHROPIC_FOUNDRY_API_KEY ANTHROPIC_FOUNDRY_AUTH_TOKEN \
+    AWS_BEARER_TOKEN_BEDROCK ANTHROPIC_BASE_URL ANTHROPIC_BEDROCK_BASE_URL \
+    ANTHROPIC_BEDROCK_MANTLE_BASE_URL ANTHROPIC_VERTEX_BASE_URL ANTHROPIC_FOUNDRY_BASE_URL \
+    ANTHROPIC_FOUNDRY_RESOURCE ANTHROPIC_CUSTOM_HEADERS
+  run_dispatch "$SCRIPT" detach-func-cn "$STUB_CN" \
+    --runner claude-native --model claude-sonnet-4-6 --pin-reason "test fixture"
+)
 RC_CN=$?
+LEDGER="$TEST_TMP/detach-func-cn/ledger.jsonl"
 OUT_CN="$(cat "$TEST_TMP/detach-func-cn.out" 2>/dev/null)"
 JSON_CN="$(last_json "$OUT_CN")"
 [ -n "$OUT_CN" ] || printf 'detach-func-cn diagnostic (stderr): %s\n' "$(cat "$TEST_TMP/detach-func-cn.err" 2>/dev/null)" >&2
 reap_wt "$JSON_CN"
+assert_eq "claude-native-stub-executed" "$(git -C "$SBX" show feat/detach-func-cn:cn_ok.txt 2>/dev/null)" "claude-native stub execution marker exists in commit"
 assert_eq "0" "$RC_CN" "claude-native background dispatch with a legacy account state relays exit 0"
 assert_eq "committed" "$(printf '%s' "$JSON_CN" | jq -r '.status' 2>/dev/null)" "claude-native background dispatch: legacy account state reaches the worker and commits"
 assert_file_exists "${LEDGER}.results/detach-func-cn.implement.result.json" "claude-native background dispatch: durable result landed"

@@ -13224,12 +13224,19 @@ process.stdin.on("end", () => {
 
 # offload_accept_child — the ctl has taken over the child's answer, so the child is finished:
 # `fleet task accept` (requester side) ends it `done`. The answer is on the task a moment before the
-# build host closes it, hence the short retry while fleet still says not_result_reported (an older
-# build host never closes; the child then stays open, as before). Never changes the run's outcome.
+# build host closes it — the intake's terminal comment, cleanup and close still run after the verdict —
+# so fleet says not_result_reported until that close lands. A fixed short retry count gives up while
+# the intake is still closing, and the finished child then stays result_reported with nobody having
+# accepted it (MUST-FIX premature-accept-timeout): keep retrying within a bounded wall deadline
+# (AUTOPILOT_OFFLOAD_ACCEPT_WAIT_SECONDS, default 300 s) instead. An older build host never closes;
+# the wait then expires and the child stays open, as before. Never changes the run's outcome.
 offload_accept_child() { # $1 fleet binary  $2 task id
-  local try=0 gap="" rc=0
+  local gap="" rc=0 wait_secs="" deadline="" now="" remaining=""
   gap="$(offload_poll_seconds)"
   [ "$gap" -le 5 ] || gap=5
+  wait_secs="${AUTOPILOT_OFFLOAD_ACCEPT_WAIT_SECONDS:-300}"
+  [[ "$wait_secs" =~ ^[0-9]+$ ]] || wait_secs=300
+  deadline=$(( $(date +%s) + wait_secs ))
   while :; do
     rc=0
     offload_capture timeout 30 "$1" task accept "$2" --note "dispatch-hetero: 結果已收回" || rc=$?
@@ -13239,9 +13246,10 @@ offload_accept_child() { # $1 fleet binary  $2 task id
       *not_result_reported*) ;;
       *) break ;;
     esac
-    try=$((try + 1))
-    [ "$try" -lt 5 ] || break
-    sleep "$gap"
+    now="$(date +%s)"
+    remaining=$((deadline - now))
+    [ "$remaining" -ge 1 ] || break
+    sleep "$(( gap < remaining ? gap : remaining ))"
   done
   printf 'dispatch-hetero: warn: offload: 子單 %s 沒有收掉（rc=%s）：%s\n' "$2" "$rc" \
     "$(printf '%s' "${OFFLOAD_CAP_ERR:-${OFFLOAD_CAP_OUT:-}}" | head -n 1 | tr -d '[:cntrl:]' | cut -c1-200)" >&2

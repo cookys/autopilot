@@ -9,6 +9,11 @@
 #   (a) normal payload  -> rail flags exactly per the payload mapping, brief byte-for-byte,
 #                          terminal line posted BEFORE the [offload:json] comment
 #   (b) wrong kind      -> declined (exit 2), rail stub NOT executed (negative control)
+#   (b2) our kind, unsupported schema -> declined (exit 2) AND the child is handed back
+#                          (result_reported), rail stub NOT executed (negative control)
+#   (b3) foreign kind + unsupported schema -> declined, task state untouched
+#                          (negative control: the schema check never hands back a
+#                          task that is not ours)
 #   (c) unknown repo    -> declined (exit 2), rail stub NOT executed, no clone
 #   (d) ctl gate, pass  -> [ctl-gate] rc=0 comment FIRST, commands ran in a throwaway
 #                          worktree of the payload commit, worktree removed, rail NOT run
@@ -522,6 +527,55 @@ if [ "$RC" -eq 2 ] && grep -q '^offload-intake declined: payload kind is .*…$'
   pass "b: a reason over fleet's comment limit still reaches the task, cut"
 else
   fail "b: a reason over fleet's comment limit still reaches the task (rc=$RC)"
+fi
+
+# ============ (b2) our kind, unsupported schema: declined AND handed back =========
+# MUST-FIX schema-decline-left-open: the kind identifies the child BEFORE any check can
+# decline — a recognized kind with an unsupported schema is still our child, so the
+# decline posts the reason AND closes the task (result_reported): never left running.
+STATE_B2="$(new_state b2)"
+write_task "$STATE_B2" "$(node -e '
+const p = {
+  schema: 2,
+  kind: "hetero_dispatch",
+  run_id: "hetero-test-run-b2",
+  branch: "feat/offload-x",
+  base: "origin/develop",
+  base_sha: process.argv[1],
+  brief: "SHOULD NEVER RUN",
+  brief_ref: null,
+};
+process.stdout.write(JSON.stringify(p));
+' "$SHA_KNOWN")"
+run_intake "$REPO_KNOWN" "$STATE_B2" "$STATE_B2/rail-args.txt"
+if [ "$RC" -eq 2 ]; then pass "b2: unsupported schema declines with exit 2"; else fail "b2: unsupported schema declines with exit 2 (rc=$RC)"; fi
+check_not "b2: rail stub NOT executed (negative control)" test -f "$STATE_B2/rail-args.txt"
+if grep -q 'payload schema is 2, expected 1' "$STATE_B2/comments.jsonl"; then
+  pass "b2: the schema mismatch reason reaches the task"
+else
+  fail "b2: the schema mismatch reason reaches the task"
+fi
+B2_STATE="$(cat "$STATE_B2/state.txt" 2>/dev/null || echo running)"
+if [ "$B2_STATE" = "result_reported" ]; then
+  pass "b2: the declined offload child is handed back (result_reported)"
+else
+  fail "b2: the declined offload child is handed back (state: $B2_STATE, expected result_reported)"
+fi
+
+# ============ (b3) negative control: a foreign kind stays untouched ================
+# The schema check alone must not hand back a task that never carried our kind:
+# refusal only, its state stays what it was.
+STATE_B3="$(new_state b3)"
+write_task "$STATE_B3" "$(node -e '
+const p = { schema: 2, kind: "wrong_kind", run_id: "hetero-test-run-b3", branch: "feat/offload-x", base: "origin/develop", brief: "SHOULD NEVER RUN", brief_ref: null };
+process.stdout.write(JSON.stringify(p));
+')"
+run_intake "$REPO_KNOWN" "$STATE_B3" "$STATE_B3/rail-args.txt"
+B3_STATE="$(cat "$STATE_B3/state.txt" 2>/dev/null || echo running)"
+if [ "$RC" -eq 2 ] && [ "$B3_STATE" = "running" ]; then
+  pass "b3: a foreign kind declines without touching the task state (negative control)"
+else
+  fail "b3: a foreign kind declines without touching the task state (rc=$RC, state: $B3_STATE)"
 fi
 
 # ================= (c) unknown repo: declined, rail NOT executed, no clone =========

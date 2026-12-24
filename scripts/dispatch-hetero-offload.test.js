@@ -111,6 +111,7 @@ function railEnv(dir, opts = {}) {
   }
   if (opts.pollInterval !== undefined) env.AUTOPILOT_OFFLOAD_POLL_SECONDS = String(opts.pollInterval);
   if (opts.readTimeout !== undefined) env.AUTOPILOT_OFFLOAD_READ_TIMEOUT_SECONDS = String(opts.readTimeout);
+  if (opts.acceptWait !== undefined) env.AUTOPILOT_OFFLOAD_ACCEPT_WAIT_SECONDS = String(opts.acceptWait);
   const home = path.join(dir, 'home');
   const tmp = path.join(dir, 'tmp');
   const runsDir = path.join(dir, 'runs');
@@ -4151,8 +4152,36 @@ test('walk: an outcome that is not a commit still reaches the ctl with its reaso
   }
 });
 
+// MUST-FIX premature-accept-timeout: the gate verdict is on the task a moment before the
+// build host closes the child — its terminal comment, worktree cleanup and close still run
+// after the verdict — so `task accept` is refused not_result_reported until that close
+// lands. A fixed short retry count gives up while the intake is still closing, and the
+// finished child then stays result_reported with nobody having accepted it: the ctl must
+// wait the close out within a bounded deadline instead (the outcome never changes — a
+// child that is never closed is still only a warning, as the older-build-host test pins).
+test('walk: the child is closed seconds after its verdict — the ctl waits it out and still ends it done', { timeout: 200000 }, () => {
+  const fx = walkFixture('offload-walk-lateclose-');
+  const bin = path.join(fx.dir, 'bin', 'fleet');
+  // The build host's close lands 12 s late: the verdict is already visible when the ctl
+  // goes to accept, exactly the window the five quick accepts lost against a slow tail.
+  const src = fs.readFileSync(bin, 'utf8');
+  const patched = src.replace(
+    "if (a[1] === 'accept' && side !== 'test-ctl') die('refused: requester_not_local');",
+    "if (a[1] === 'close' && side === 'test-build') cp.spawnSync('sleep', ['12'], { stdio: 'ignore' });\n  if (a[1] === 'accept' && side !== 'test-ctl') die('refused: requester_not_local');"
+  );
+  assert.notStrictEqual(patched, src, 'the late-close patch must apply to the fake fleet');
+  fs.writeFileSync(bin, patched);
+  const r = fx.send('feat/w', ['--gate-host', 'ns/test-build/walk--claude']);
+  assert.strictEqual(r.res.status, 0, r.all);
+  assert.ok(!/沒有收掉/.test(r.res.stderr), `the bounded accept wait must outlast the slow close:\n${r.all}`);
+  assert.deepStrictEqual(fx.children().map((c) => c.state), ['done'], r.all);
+});
+
 test('offload readback from an older build host: the receipt in the progress field, child left open', { timeout: 90000 }, () => {
-  const fx = setupFixture(mk('offload-oldintake-'), { target: 'ns/build/courier', executor: 'bundle', legacyIntake: true, pollInterval: 1 });
+  // The older intake never closes the child: the bounded accept wait (default 300 s) can
+  // only expire, so this fixture shortens it — the warning still fires, the child still
+  // stays open, and the test stays fast.
+  const fx = setupFixture(mk('offload-oldintake-'), { target: 'ns/build/courier', executor: 'bundle', legacyIntake: true, pollInterval: 1, acceptWait: 3 });
   const { res, parsed } = dispatch(fx.cloneRepo, fx.env, 'feat/offload-oldintake');
   assert.strictEqual(res.status, 0, res.stderr);
   assert.strictEqual(parsed.status, 'committed');

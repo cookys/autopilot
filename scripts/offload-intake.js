@@ -1137,10 +1137,16 @@ function main() {
   const got = payloadFromTask(t, taskId);
   if (!got.ok) decline(taskId, null, got.reason);
   const p = got.payload;
+  // Identify OUR kind BEFORE any check can decline (MUST-FIX schema-decline-left-open):
+  // the kind is what makes the child ours, and it is readable without trusting the rest
+  // of the payload. A recognized kind with an unsupported schema is still our child — the
+  // decline below posts the reason AND hands the task back (close); it is never left
+  // running. A payload whose kind is not ours keeps IS_OFFLOAD_TASK false: refusal only,
+  // its state stays what it was.
+  IS_OFFLOAD_TASK = p.kind === GATE_KIND || p.kind === KIND;
   if (p.schema !== SCHEMA) {
     decline(taskId, p.run_id || null, `payload schema is ${JSON.stringify(p.schema)}, expected ${SCHEMA}`);
   }
-  IS_OFFLOAD_TASK = p.kind === GATE_KIND || p.kind === KIND;
   if (p.kind === GATE_KIND) {
     mainGate(taskId, p);
     return;

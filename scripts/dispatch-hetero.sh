@@ -14941,7 +14941,9 @@ if [ "$EXAM" -ne 1 ] && [ "${SCRATCH:-0}" -ne 1 ] && [ "${FLEET_READONLY:-0}" -n
       case "$_ke_model_out" in *warning*) return 1 ;; esac
       return 0
     fi
-    case "$RUNNER" in codex|grok|claude-native) ;; *) return 1 ;; esac
+    # grok stays off this list: its CLI cannot record the request it actually
+    # sends, so an attachment cannot be shown to have web search disabled.
+    case "$RUNNER" in codex|claude-native) ;; *) return 1 ;; esac
     case "$(printf '%s' "$MODEL" | tr '[:upper:]' '[:lower:]')" in
       *kimi*|*minimax*|*glm*|*deepseek*|*qwen*) return 1 ;;
     esac
@@ -18498,18 +18500,16 @@ Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (l
   GROK_EFFORT="$(grok_effort_clamp "$EFFORT" "$MODEL" "$GROK_BIN")"
   EFFORT_SENT="$GROK_EFFORT"
   grok_effort_note "$EFFORT" "dispatch-hetero" "$MODEL" "$GROK_BIN" "$GROK_EFFORT"
-  _kl_grok_web=""
-  [ "${KNOWLEDGE_NO_WEB:-0}" = 1 ] && _kl_grok_web=" --disable-web-search"
   if [ -n "$RESUME_SESSION_ID" ]; then
     PROVIDER_SESSION_ID="$RESUME_SESSION_ID"
     PROVIDER_SESSION_REUSED=1
     run_worker bash -c 'cd "$1" && exec "$2" --resume "$6" --prompt-file "$3" --cwd "$1" --model "$4" \
-        --reasoning-effort "$5" --always-approve --no-alt-screen --output-format json'"$_kl_grok_web"'' \
+        --reasoning-effort "$5" --always-approve --no-alt-screen --output-format json' \
         _ "$WT" "$GROK_BIN" "$GROK_PROMPT_FILE" "$MODEL" "$GROK_EFFORT" "$RESUME_SESSION_ID"
   else
     PROVIDER_SESSION_ID="$(node -e 'process.stdout.write(require("crypto").randomUUID())')"
     run_worker bash -c 'cd "$1" && exec "$2" --session-id "$6" --prompt-file "$3" --cwd "$1" --model "$4" \
-        --reasoning-effort "$5" --always-approve --no-alt-screen --output-format json'"$_kl_grok_web"'' \
+        --reasoning-effort "$5" --always-approve --no-alt-screen --output-format json' \
         _ "$WT" "$GROK_BIN" "$GROK_PROMPT_FILE" "$MODEL" "$GROK_EFFORT" "$PROVIDER_SESSION_ID"
   fi
   rm -f "$GROK_PROMPT_FILE"

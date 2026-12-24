@@ -284,9 +284,10 @@ The merge gate reads a local clone of the plan repo when a `Plan:` trailer names
 | `residue.archive_branch_days` (config.json) | Days before an archive branch is cleaned up. | `14` | `AUTOPILOT_RESIDUE_ARCHIVE_BRANCH_DAYS`: Positive number; environment override of residue.archive_branch_days. |
 | `residue.archive_remind_days` (config.json) | Age in days after which an old archive ref is only listed as needing a human, never deleted. | `90` | `AUTOPILOT_RESIDUE_ARCHIVE_REMIND_DAYS`: Positive number; environment override of residue.archive_remind_days. |
 | `residue.branch_prefixes` (config.json) | Extra branch prefixes the reaper treats as dispatch branches (letters, digits, . _ - and an optional trailing /). | `[]` |  |
-| `AUTOPILOT_DISK_GUARD_MIN_FREE_PCT` | Explicit free-percent override on disks smaller than 500 GiB. Without it, the guard reserves the floor plus an estimate for this lane and each live lane on the same filesystem. Disks of 500 GiB or more require 100 GiB free. Before refusing, dispatch rails sweep declared idle build output and re-check. | unset |  |
+| `AUTOPILOT_DISK_GUARD_MIN_FREE_PCT` | Explicit free-percent override on disks smaller than 500 GiB. Without it, the guard reserves the floor plus an estimate for this lane and each live lane on the same filesystem. Disks of 500 GiB or more use `disk_guard.large_min_gb` (default 100 GiB). Before refusing, dispatch rails sweep declared idle build output and re-check. | unset |  |
 | `AUTOPILOT_DISK_GUARD_FLOOR_GB` | Small-disk free-space floor in GiB; invalid values use the default. | `25` |  |
 | `AUTOPILOT_DISK_GUARD_EST_GB` | Small-disk estimated GiB per lane, including this dispatch; invalid values use the default. | `5` |  |
+| `disk_guard.large_min_gb` (config.json) | Free GiB required before a new dispatch on a disk of at least 500 GiB. Blank, non-numeric, below 1, or above 10000 uses 100, and a broken config file uses 100. Does not change smaller disks, `--min-free-pct`, or `--reclaim` (still 1 GiB). Refuses only the new dispatch. | `100` | `AUTOPILOT_DISK_GUARD_LARGE_MIN_GB`: same number in GiB; beats `disk_guard.large_min_gb`. Invalid values use 100. |
 
 ## Dispatch, topology and endpoints
 

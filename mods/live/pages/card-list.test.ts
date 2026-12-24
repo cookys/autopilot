@@ -134,7 +134,7 @@ test('card-list: list mode ignores pick and note, j moves the cursor, Enter send
   expect(move.nav.compactExpanded).toBe(false)
   const sent = decideReduce({ ...NO_NAV, compactExpanded: false, picks }, { kind: 'submit' }, listCtx, NOW)
   expect(sent.effect?.kind).toBe('send')
-  expect(sent.nav.hold?.['d-fake-07']).toBe(NOW)
+  expect(sent.nav.hold?.['d-fake-07']).toBe(NOW + 10_000)
   const undone = decideReduce(sent.nav, { kind: 'undo' }, listCtx, NOW + 1000)
   expect(undone.effect).toEqual({ kind: 'undo', id: 'd-fake-07' })
   expect(undone.nav.hold).toEqual({})

@@ -104,7 +104,7 @@ test('r6 send: s after the picks is decideReduce submit, which holds the cards',
   nav = decideReduce(nav, { kind: 'pick', index: 0 }, ctx, 1).nav
   const sent = sendS(nav, ctx, 5)
   expect(sent.effect?.kind).toBe('send')
-  expect(sent.nav.hold?.[cards[0].id]).toBe(5)
+  expect(sent.nav.hold?.[cards[0].id]).toBe(10_005)
   expect(cards.filter(c => decideLine(cardToLive(c), sent.nav) !== null && sent.nav.hold?.[c.id] === undefined).length).toBe(0)
 })
 

@@ -11,6 +11,7 @@ import { makeT } from '../i18n'
 import { PALETTE } from '../../tux/palette.ts'
 import type { DecideCard, TodoCard, V74Ctx } from '../v74/contract'
 import type { Row } from './rows'
+import { newScroll } from '../scrollmath'
 
 // r10b #2: s previews first, the second s sends
 const sendS = (nav: Parameters<typeof decideReduce>[0], c: Parameters<typeof decideReduce>[2], now: number) => decideReduce(nav, { kind: 'submit' }, c, now)
@@ -348,4 +349,15 @@ test('v74-d: the todo page with decide cards pending but no console source never
   const out = frameRows(todoPage, ctxOf({ todo: null, awaiting: [], awaitingFetchedMs: 1794200000000, errors: {} }), { pages: PAGES }).map(text).join('\n')
   expect(out).not.toContain(t('frame.calm'))
   expect(out).toContain(t('v74.d.todo_none'))
+})
+
+test('v74-d: 待決 list summary (pendingBody) says 送出中 while the claim is in flight, never 已送出', () => {
+  const now = 1794200000000
+  const nav = { ...NO_NAV, cursor: 0, picks: { 'd-a1b2c3e1': 0 }, sent: { 'd-a1b2c3e2': now }, claiming: { 'd-a1b2c3e2': now } }
+  const ctx = { ...ctxOf({}), decide: nav, pendingScroll: { list: newScroll(), detail: newScroll(), cursor: '' } }
+  const { body } = decidePage.render(ctx as never)
+  const all = body.map(text).join('\n')
+  expect(all).toContain('外掛更新時機')
+  expect(all, 'the non-cursor card summary says 送出中 while claiming').toContain('送出中')
+  expect(all, 'the summary does not say 已送出 before the claim settles').not.toContain('已送出')
 })

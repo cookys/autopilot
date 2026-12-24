@@ -143,6 +143,15 @@ function claim(cardId, { option, freeText, withdraw } = {}) {
   return { ...base, outcome: 'error', detail: base.detail || `claim exit ${r.status}` };
 }
 
+// Read-only lookup of what a card's courier has registered: one `fleet decision show <card_id> --json`.
+// Used by decision-claim.js to name the winning answer when a claim is rejected or when a held card was
+// answered elsewhere (the pane must say what the OTHER side answered, never fill the owner's own pick).
+// -> { ok, json }  (ok: exit 0; json: the parsed stdout, null when it did not parse)
+function show(cardId) {
+  const r = run(['decision', 'show', cardId, '--json']);
+  return { ok: r.status === 0, json: r.status === 0 ? parseJson(r.stdout) : null };
+}
+
 // sha256 of the received text, LF-normalised, trailing newline stripped (plan "CLI": decision verify).
 function contentSha256(text) {
   return crypto.createHash('sha256').update(String(text).replace(/\r\n?/g, '\n').replace(/\n+$/, '')).digest('hex');
@@ -174,4 +183,4 @@ function verify(cardId, answerId, text) {
 // sends nothing itself (PM ruling 01M6RV0Y02, overridden for panel answers by PM 01M6ZXJYTQ (2026-11-09): `close --answer` prints the dispatch JSON and the caller sends it).
 const ADDRESS = /^[A-Za-z0-9][A-Za-z0-9._@:-]*(\/[A-Za-z0-9][A-Za-z0-9._@:-]*){1,2}$/;
 
-module.exports = { probe, supportsRecent, claim, verify, verifyOnce, contentSha256, isAddress: (a) => typeof a === 'string' && ADDRESS.test(a) };
+module.exports = { probe, supportsRecent, claim, show, verify, verifyOnce, contentSha256, isAddress: (a) => typeof a === 'string' && ADDRESS.test(a) };

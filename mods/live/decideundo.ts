@@ -136,11 +136,32 @@ export async function undoHold(d: UndoDeps, id: string): Promise<void> {
   })
 }
 
-// The elsewhere notices clear when the owner moves the cursor or sends the next card (holdSend clears them too).
-export async function clearTaken(d: UndoDeps): Promise<void> {
+// The elsewhere notices clear when the owner moves the cursor or sends the next card. `ids` limits it to the notices the owner has
+// actually been shown (undokey1224: a verdict that lands between the draw and the key is not acknowledged by that key).
+export async function clearTaken(d: UndoDeps, ids?: ReadonlySet<string>): Promise<void> {
+  const cleared = (j: DecideJob): boolean => j.stage === 'unsent' && j.taken === true && (ids === undefined || ids.has(j.id))
   const st = await d.read()
-  if (!(st.pending ?? []).some(j => j.stage === 'unsent' && j.taken === true)) return
-  await d.update(s => ({ ...s, pending: (s.pending ?? []).filter(j => !(j.stage === 'unsent' && j.taken === true)) }))
+  if (!(st.pending ?? []).some(cleared)) return
+  await d.update(s => ({ ...s, pending: (s.pending ?? []).filter(j => !cleared(j)) }))
+}
+
+// undokey1224 rule 1: the countdown of these jobs ended after their card left the list: nothing is registered, they stay `unsent` with their answer.
+export async function parkUnsent(d: UndoDeps, jobs: readonly DecideJob[]): Promise<void> {
+  const seqs = new Set(jobs.map(j => j.seq))
+  await d.update(s => ({ ...s, pending: (s.pending ?? []).map(j => (seqs.has(j.seq) && j.stage === 'sending' ? { ...j, stage: 'unsent' as const } : j)) }))
+}
+// The read-only lookup found another seat's registered answer for a parked job: it becomes `taken` exactly like a rejected registration. Only the
+// run that was looked up (id + seq, still unsent) changes: a job sent again or taken back since then drops the late result (rule 10).
+export async function takeParked(d: UndoDeps, id: string, seq: number, winner: string): Promise<void> {
+  await d.update(s => {
+    if (!(s.pending ?? []).some(j => j.id === id && j.seq === seq && j.stage === 'unsent' && j.taken !== true)) return s
+    return {
+      ...s,
+      pending: (s.pending ?? []).map(j => (j.id === id && j.seq === seq ? { ...j, taken: true, winner } : j)),
+      picks: dropIds(s.picks, [id]),
+      notes: dropIds(s.notes, [id]),
+    }
+  })
 }
 
 let ticking = false

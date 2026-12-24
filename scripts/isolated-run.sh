@@ -1111,7 +1111,7 @@ _iso_args+=(
   --unsetenv TMUX_PANE
   --unsetenv TMUX_TMPDIR
 )
-if [ -n "${FLEET_TMUX:-}${FLEET_TMUX_TMPDIR:-}${FLEET_TMUX_SANDBOX:-}" ]; then
+if [ -n "${FLEET_TMUX+x}${FLEET_TMUX_TMPDIR+x}${FLEET_TMUX_SANDBOX+x}" ]; then
   _iso_args+=(
     --unsetenv FLEET_TMUX
     --unsetenv FLEET_TMUX_TMPDIR

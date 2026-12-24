@@ -18,6 +18,7 @@
 # Namespace cases are SKIPPED (not failed) on a host where bwrap cannot create
 # a namespace at all, matching nonclaude-home-deny.test.sh. The fail-closed
 # cases (97, usage) still run everywhere.
+unset TMUX TMUX_PANE TMUX_TMPDIR FLEET_TMUX FLEET_TMUX_TMPDIR FLEET_TMUX_SANDBOX
 . "$(dirname "$0")/lib.sh"
 
 ISO="$REPO_ROOT/scripts/isolated-run.sh"
@@ -685,6 +686,14 @@ else
   __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
 fi
 : > "$RFT_LOG"
+OUT="$(env -u TMUX -u TMUX_PANE -u TMUX_TMPDIR -u FLEET_TMUX_TMPDIR -u FLEET_TMUX_SANDBOX \
+  FLEET_TMUX="" PATH="$RFT_BIN:$PATH" RFT_ARGV_LOG="$RFT_LOG" HOME="$RFT_HOME" \
+  timeout -k 5 30 bash "$ISO" --workdir "$RFT_WORK" -- \
+  sh -c 'if [ "${FLEET_TMUX+x}" ]; then echo PRESENT; else echo ABSENT; fi' 2>&1)"; RC=$?
+assert_exit_code "$RC" 0 "isolated-run with empty fleet variable succeeds"
+assert_contains "$OUT" "ABSENT" "isolated-run removes an explicitly empty FLEET_TMUX"
+assert_contains "$(paste -sd' ' "$RFT_LOG")" "--unsetenv FLEET_TMUX --unsetenv FLEET_TMUX_TMPDIR --unsetenv FLEET_TMUX_SANDBOX" "empty fleet variable unsets all three"
+: > "$RFT_LOG"
 OUT="$(env -u TMUX -u TMUX_PANE -u TMUX_TMPDIR \
   FLEET_TMUX="$RFT_PLAIN/s.sock,4,1" FLEET_TMUX_TMPDIR="" FLEET_TMUX_SANDBOX=sandbox \
   PATH="$RFT_BIN:$PATH" RFT_ARGV_LOG="$RFT_LOG" HOME="$RFT_HOME" \
@@ -704,7 +713,7 @@ assert_not_contains "$RFT_ARGV_TEXT" "--tmpfs $RFT_PLAIN" \
 RFT_MUT="$REPO_ROOT/scripts/isolated-run-fleet-mutant-$_MUTANT_SUFFIX.sh"
 _iso_own_file "$RFT_MUT"
 awk '
-  /^if \[ -n "\$\{FLEET_TMUX:-\}\$\{FLEET_TMUX_TMPDIR:-\}\$\{FLEET_TMUX_SANDBOX:-\}" \]; then$/ { skip=1 }
+  /^if \[ -n .*FLEET_TMUX\+x/ { skip=1 }
   skip && /^fi$/ { skip=0; next }
   skip { next }
   { print }

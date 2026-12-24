@@ -138,11 +138,11 @@ ap_fleet_tmux_mask_into() {
 
 # ap_fleet_tmux_unsetenv_into <array-name>
 # --unsetenv for the three fleet tmux variables. Adds nothing when every one
-# of them (and the saved copies) is empty, so a sandbox argv stays byte-identical.
+# is set and the saved copies are empty, so a sandbox argv stays byte-identical.
 ap_fleet_tmux_unsetenv_into() {
   local _name="${1:-}"
   [ -n "$_name" ] || return 0
-  [ -n "${_AP_HOST_FLEET_TMUX:-}${_AP_HOST_FLEET_TMUX_TMPDIR:-}${_AP_HOST_FLEET_TMUX_SANDBOX:-}${FLEET_TMUX:-}${FLEET_TMUX_TMPDIR:-}${FLEET_TMUX_SANDBOX:-}" ] || return 0
+  [ -n "${_AP_HOST_FLEET_TMUX:-}${_AP_HOST_FLEET_TMUX_TMPDIR:-}${_AP_HOST_FLEET_TMUX_SANDBOX:-}${FLEET_TMUX+x}${FLEET_TMUX_TMPDIR+x}${FLEET_TMUX_SANDBOX+x}" ] || return 0
   local -n _ap_ft_dst="$_name"
   _ap_ft_dst+=(--unsetenv FLEET_TMUX --unsetenv FLEET_TMUX_TMPDIR --unsetenv FLEET_TMUX_SANDBOX)
 }

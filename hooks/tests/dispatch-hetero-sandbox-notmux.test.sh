@@ -23,6 +23,7 @@
 # tmux safety: this suite NEVER runs tmux without -S. The fake server uses a unique
 # socket under /tmp/tmux-<uid>/<own-mark>/sock; the suite creates only its own files
 # there and removes only its own files. Other sessions' sockets are never touched.
+unset TMUX TMUX_PANE TMUX_TMPDIR FLEET_TMUX FLEET_TMUX_TMPDIR FLEET_TMUX_SANDBOX
 . "$(dirname "$0")/lib.sh"
 pin_fake_build_host
 install_cli_sentinels
@@ -426,12 +427,13 @@ fi
 
 # Foreground cc-shim: all three set. Socket dir is named tmux-<uid>, so the whole dir is covered.
 # Short paths: an AF_UNIX name must fit in sockaddr_un (108 bytes).
-FLEET_SHORT="/tmp/apft-$$"
+FLEET_SHORT="$REPO_ROOT/.scratch/f$$"
+mkdir -p "$REPO_ROOT/.scratch"
 rm -rf "$FLEET_SHORT"
 FLEET_UID_PARENT="$FLEET_SHORT/tmux-$UID_NUM"
 mkdir -p "$FLEET_UID_PARENT"
 FLEET_SOCK="$FLEET_UID_PARENT/s.sock"
-python3 -c 'import socket,sys; s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1])' "$FLEET_SOCK"
+
 FLEET_TTD="$FLEET_SHORT/ttd"
 mkdir -p "$FLEET_TTD/tmux-$UID_NUM"
 printf 'keep\n' > "$FLEET_TTD/tmux-$UID_NUM/sibling"
@@ -444,7 +446,6 @@ ARGV_FG="$TEST_TMP/argv-fleet-fg.txt"
   . "$FNS"
   sandbox_setup || exit 9
   printf '%s\n' "${SANDBOX_ARGV[@]}"
-  rm -rf "$SANDBOX_TMP"
 ) > "$ARGV_FG" || fail "sandbox_setup (foreground fleet) failed"
 ARGV_FG_TEXT="$(paste -sd' ' "$ARGV_FG")"
 assert_contains "$ARGV_FG_TEXT" "--unsetenv FLEET_TMUX --unsetenv FLEET_TMUX_TMPDIR --unsetenv FLEET_TMUX_SANDBOX" \
@@ -455,6 +456,16 @@ assert_contains "$ARGV_FG_TEXT" "--tmpfs $FLEET_UID_PARENT" \
   "foreground cc-shim covers the tmux-<uid> parent of FLEET_TMUX"
 assert_contains "$ARGV_FG_TEXT" "--tmpfs $FLEET_TTD/tmux-$UID_NUM" \
   "foreground cc-shim covers FLEET_TMUX_TMPDIR/tmux-<uid>"
+
+# Read the actual state-file output section of dispatch_detached_run.
+DETACH_STATE="$(sed -n '/^dispatch_detached_run() {/,/^  } > "\$state_file.tmp"/p' "$SCRIPT")"
+DETACH_DECL="$(printf '%s\n' "$DETACH_STATE" | sed -n '/^[[:space:]]*declare -p _AP_HOST_FLEET_TMUX /p')"
+DETACH_OUTPUT="$( _AP_HOST_FLEET_TMUX="$FLEET_SOCK,9,sess"; eval "$DETACH_DECL" )"
+assert_contains "$DETACH_OUTPUT" "_AP_HOST_FLEET_TMUX=\"$FLEET_SOCK,9,sess\"" "detached state output contains saved fleet socket"
+
+# Explicitly empty caller variable must still request all three unsets.
+EMPTY_UNSETS="$(unset _AP_HOST_FLEET_TMUX _AP_HOST_FLEET_TMUX_TMPDIR _AP_HOST_FLEET_TMUX_SANDBOX FLEET_TMUX_TMPDIR FLEET_TMUX_SANDBOX; FLEET_TMUX=""; . "$DENY_LIB"; a=(); ap_fleet_tmux_unsetenv_into a; printf '%s ' "${a[@]}")"
+assert_contains "$EMPTY_UNSETS" "--unsetenv FLEET_TMUX --unsetenv FLEET_TMUX_TMPDIR --unsetenv FLEET_TMUX_SANDBOX" "empty fleet variable triggers all unsetenv options"
 
 # Background: the saved values arrive only through declare -p, as in the detached child.
 ARGV_BG="$TEST_TMP/argv-fleet-bg.txt"
@@ -473,7 +484,6 @@ FLEET_STATE="$(
   . "$FNS"
   sandbox_setup || exit 9
   printf '%s\n' "${SANDBOX_ARGV[@]}"
-  rm -rf "$SANDBOX_TMP"
 ) > "$ARGV_BG" || fail "sandbox_setup (background declare -p) failed"
 normalize_argv "$ARGV_FG" > "$ARGV_FG.norm"
 normalize_argv "$ARGV_BG" > "$ARGV_BG.norm"
@@ -487,7 +497,16 @@ fi
 PLAIN_DIR="$FLEET_SHORT/x"
 mkdir -p "$PLAIN_DIR"
 PLAIN_SOCK="$PLAIN_DIR/s.sock"
-python3 -c 'import socket,sys; s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1])' "$PLAIN_SOCK"
+python3 -c 'import socket,sys,time
+socks=[]
+for path in sys.argv[1:]:
+ s=socket.socket(socket.AF_UNIX); s.bind(path); s.listen(8); socks.append(s)
+while True: time.sleep(60)' "$FLEET_SOCK" "$PLAIN_SOCK" &
+FLEET_SERVER=$!
+for _ in {1..100}; do [ -S "$FLEET_SOCK" ] && [ -S "$PLAIN_SOCK" ] && break; sleep 0.05; done
+for _sock in "$FLEET_SOCK" "$PLAIN_SOCK"; do
+  python3 -c 'import socket,sys; s=socket.socket(socket.AF_UNIX); s.connect(sys.argv[1])' "$_sock" || fail "host cannot connect to fake listener: $_sock"
+done
 printf 'sibling\n' > "$PLAIN_DIR/other"
 ARGV_PLAIN="$TEST_TMP/argv-fleet-plain.txt"
 (
@@ -498,7 +517,6 @@ ARGV_PLAIN="$TEST_TMP/argv-fleet-plain.txt"
   . "$FNS"
   sandbox_setup || exit 9
   printf '%s\n' "${SANDBOX_ARGV[@]}"
-  rm -rf "$SANDBOX_TMP"
 ) > "$ARGV_PLAIN" || fail "sandbox_setup (plain socket dir) failed"
 ARGV_PLAIN_TEXT="$(paste -sd' ' "$ARGV_PLAIN")"
 assert_contains "$ARGV_PLAIN_TEXT" "--ro-bind /dev/null $PLAIN_SOCK" \
@@ -507,6 +525,21 @@ assert_not_contains "$ARGV_PLAIN_TEXT" "--tmpfs $PLAIN_DIR" \
   "plain parent is not covered as a directory"
 assert_not_contains "$ARGV_PLAIN_TEXT" "$PLAIN_DIR/other" \
   "sibling file is not a mount target"
+# dispatch-author: socket lives inside the scratch working directory. Extract the
+# real builder and substitute only its fresh-directory allocator.
+ARGV_AUTHOR="$TEST_TMP/argv-fleet-author.txt"
+(
+  unset TMUX TMUX_PANE TMUX_TMPDIR FLEET_TMUX FLEET_TMUX_TMPDIR FLEET_TMUX_SANDBOX
+  export HOME="$FAKE_HOME" LOCAL_RUNNER=1 _AP_HOST_FLEET_TMUX="$PLAIN_SOCK,1,0"
+  unset _AP_HOST_FLEET_TMUX_TMPDIR _AP_HOST_FLEET_TMUX_SANDBOX
+  . "$DENY_LIB"
+  eval "$(awk '/^ccshim_scratch_setup\(\) \{/ {p=1} p {print} p && /^}/ {exit}' "$REPO_ROOT/scripts/dispatch-author.sh")"
+  mktemp() { printf '%s\n' "$PLAIN_DIR"; }
+  ccshim_scratch_setup
+  printf '%s\n' "${_LOCAL_WRAP[@]}"
+) > "$ARGV_AUTHOR" || fail "dispatch-author fleet argv setup failed"
+assert_contains "$(paste -sd' ' "$ARGV_AUTHOR")" "--bind $PLAIN_DIR $PLAIN_DIR --ro-bind /dev/null $PLAIN_SOCK" "author masks socket after binding its working directory"
+
 # Relative socket path is ignored.
 ARGV_REL="$TEST_TMP/argv-fleet-rel.txt"
 (
@@ -601,6 +634,7 @@ fi
 if ! command -v bwrap >/dev/null 2>&1; then
   echo "SKIP [dispatch-hetero-sandbox-notmux] bwrap not installed: behavioral cases (a)-(c) and mutant (d) are skipped, not passed"
   echo "主機未跑：bwrap 不在，前景／背景／非 Claude／cc-shim 的沙箱內 env 與假 socket 連線未實跑"
+  kill "$FLEET_SERVER" 2>/dev/null || true; wait "$FLEET_SERVER" 2>/dev/null || true
   rm -rf "${FLEET_SHORT:-}"
   finalize_test
   exit 0
@@ -608,42 +642,17 @@ fi
 if ! bwrap --ro-bind / / --dev /dev --proc /proc true >/dev/null 2>&1; then
   echo "SKIP [dispatch-hetero-sandbox-notmux] bwrap cannot create a namespace on this host: behavioral cases (a)-(c) and mutant (d) are skipped, not passed"
   echo "主機未跑：bwrap 無法建 namespace，前景／背景／非 Claude／cc-shim 的沙箱內 env 與假 socket 連線未實跑"
+  kill "$FLEET_SERVER" 2>/dev/null || true; wait "$FLEET_SERVER" 2>/dev/null || true
   rm -rf "${FLEET_SHORT:-}"
   finalize_test
   exit 0
 fi
 
-# Fake-server setup for case (c). Safety: tmux is only ever run WITH -S pointing at
-# this suite's own socket path; only this suite's own files are created/removed.
-TMUX_BIN="$(command -v tmux 2>/dev/null || true)"
-if [ -z "$TMUX_BIN" ]; then
-  echo "SKIP [dispatch-hetero-sandbox-notmux] tmux not installed: case (c) fake-socket coverage is skipped, not passed"
-  finalize_test
-  exit 0
-fi
-OWN_MARK="notmux-$$-$(date +%s)"
-OWN_DIR="$TMUX_DIR/$OWN_MARK"
-OWN_SOCK="$OWN_DIR/sock"
-OWN_DIR_CREATED=0
-if ! mkdir -p "$OWN_DIR" 2>/dev/null; then
-  echo "SKIP [dispatch-hetero-sandbox-notmux] cannot create $OWN_DIR: case (c) fake-socket coverage is skipped, not passed"
-  finalize_test
-  exit 0
-fi
-OWN_DIR_CREATED=1
-tmux_own_cleanup() {
-  # Kill ONLY this suite's own fake server, with the same -S. Never a bare tmux call.
-  "$TMUX_BIN" -S "$OWN_SOCK" kill-server >/dev/null 2>&1 || true
-  rm -f -- "$OWN_SOCK"
-  if [ "$OWN_DIR_CREATED" = 1 ]; then rmdir -- "$OWN_DIR" >/dev/null 2>&1 || true; fi
-}
-trap tmux_own_cleanup EXIT
-if ! "$TMUX_BIN" -S "$OWN_SOCK" new-session -d -s notmux-fake >/dev/null 2>&1; then
-  echo "SKIP [dispatch-hetero-sandbox-notmux] fake tmux server did not start: case (c) is skipped, not passed"
-  finalize_test
-  exit 0
-fi
-
+# Python listener is a fake endpoint; never start or connect to tmux.
+OWN_MARK="f$$"
+OWN_DIR="$FLEET_UID_PARENT"
+OWN_SOCK="$FLEET_SOCK"
+TMUX_DIR="$FLEET_UID_PARENT"
 # --- dispatch fixture (same shape as dispatch-hetero-sandbox-hide Part 3) ---
 SBX="$TEST_TMP/repo"
 mkdir -p "$SBX"
@@ -712,7 +721,7 @@ assert_not_contains "$PROBE" "$OWN_MARK" "(b) host socket-dir content ($OWN_MARK
 # (c) with the same argv shape, a fake server's socket under that dir is unreachable.
 SOCK_SEEN=1
 if bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs "$TMUX_DIR" -- \
-    sh -c "ls -A -- '$OWN_DIR'" 2>/dev/null | grep -q '^sock$'; then SOCK_SEEN=0; fi
+    sh -c "ls -A -- '$OWN_DIR'" 2>/dev/null | grep -q '^s.sock$'; then SOCK_SEEN=0; fi
 assert_eq "$SOCK_SEEN" "1" "(c) inside the masked argv the fake socket file is not listed"
 
 # --- Part 3: mutants — remove the fix, (a) and (c) must go red ---
@@ -747,7 +756,7 @@ assert_contains "$PROBE_C" "$OWN_MARK" "mutant (no socket-dir tmpfs): host socke
 # Same mutant argv shape, direct check: without the tmpfs the fake socket is reachable.
 SOCK_SEEN=1
 if bwrap --ro-bind / / --dev /dev --proc /proc -- \
-    sh -c "ls -A -- '$OWN_DIR'" 2>/dev/null | grep -q '^sock$'; then SOCK_SEEN=0; fi
+    sh -c "ls -A -- '$OWN_DIR'" 2>/dev/null | grep -q '^s.sock$'; then SOCK_SEEN=0; fi
 assert_eq "$SOCK_SEEN" "0" "mutant (no tmpfs): unmasked argv lists the fake socket file (c control)"
 
 # Fleet live probes (this host can create a namespace). The child is started
@@ -759,21 +768,23 @@ fleet_live() { # <label> <argv-file> <sock> <sibling-or-empty>
   mapfile -t args < "$file"
   local out="" rc=0
   if [ "${args[-1]:-}" = "--" ]; then
-    args+=(sh -c 'printf "FT=[%s]\nTT=[%s]\nTS=[%s]\nTM=[%s]\n" "${FLEET_TMUX-}" "${FLEET_TMUX_TMPDIR-}" "${FLEET_TMUX_SANDBOX-}" "${TMUX-}"; if [ -S "$1" ]; then echo SOCK_UP; else echo SOCK_DOWN; fi; if [ -n "$2" ]; then if [ -e "$2" ]; then echo SIB_OK; else echo SIB_GONE; fi; fi' _ "$sock" "$sibling")
+    args+=(sh -c 'printf "FT=[%s]\nTT=[%s]\nTS=[%s]\nTM=[%s]\n" "${FLEET_TMUX-}" "${FLEET_TMUX_TMPDIR-}" "${FLEET_TMUX_SANDBOX-}" "${TMUX-}"; if python3 -c "import socket,sys; s=socket.socket(socket.AF_UNIX); s.settimeout(1); s.connect(sys.argv[1])" "$1" 2>/dev/null; then echo SOCK_UP; else echo SOCK_DOWN; fi; if [ -n "$2" ]; then if [ -e "$2" ]; then echo SIB_OK; else echo SIB_GONE; fi; fi' _ "$sock" "$sibling")
   else
-    args+=(-- sh -c 'printf "FT=[%s]\nTT=[%s]\nTS=[%s]\nTM=[%s]\n" "${FLEET_TMUX-}" "${FLEET_TMUX_TMPDIR-}" "${FLEET_TMUX_SANDBOX-}" "${TMUX-}"; if [ -S "$1" ]; then echo SOCK_UP; else echo SOCK_DOWN; fi; if [ -n "$2" ]; then if [ -e "$2" ]; then echo SIB_OK; else echo SIB_GONE; fi; fi' _ "$sock" "$sibling")
+    args+=(-- sh -c 'printf "FT=[%s]\nTT=[%s]\nTS=[%s]\nTM=[%s]\n" "${FLEET_TMUX-}" "${FLEET_TMUX_TMPDIR-}" "${FLEET_TMUX_SANDBOX-}" "${TMUX-}"; if python3 -c "import socket,sys; s=socket.socket(socket.AF_UNIX); s.settimeout(1); s.connect(sys.argv[1])" "$1" 2>/dev/null; then echo SOCK_UP; else echo SOCK_DOWN; fi; if [ -n "$2" ]; then if [ -e "$2" ]; then echo SIB_OK; else echo SIB_GONE; fi; fi' _ "$sock" "$sibling")
   fi
   out="$(env -u TMUX -u TMUX_PANE -u TMUX_TMPDIR \
     FLEET_TMUX="$sock,9,sess" FLEET_TMUX_TMPDIR="$FLEET_TTD" FLEET_TMUX_SANDBOX=1 TMUX="host-tmux" \
-    "${args[@]}" 2>/dev/null)" || rc=$?
-  if [ "$rc" -ne 0 ] && [ -z "$out" ]; then
-    echo "主機未跑：${label} 的 bwrap 沙箱沒有跑起來"
-    return 0
+    "${args[@]}" 2>"$TEST_TMP/fleet-live.err")" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    fail "${label}: bwrap failed (rc=$rc): $(tail -n 5 "$TEST_TMP/fleet-live.err")"
+    return
   fi
+  if [ "$label" != "author socket inside working directory" ]; then
   assert_contains "$out" "FT=[]" "${label}: sandbox env has no FLEET_TMUX"
   assert_contains "$out" "TT=[]" "${label}: sandbox env has no FLEET_TMUX_TMPDIR"
   assert_contains "$out" "TS=[]" "${label}: sandbox env has no FLEET_TMUX_SANDBOX"
   assert_contains "$out" "TM=[]" "${label}: sandbox env has no TMUX"
+  fi
   assert_contains "$out" "SOCK_DOWN" "${label}: fake socket is not reachable"
   if [ -n "$sibling" ]; then
     assert_contains "$out" "SIB_OK" "${label}: sibling file remains visible"
@@ -783,6 +794,8 @@ fleet_live "foreground cc-shim" "$ARGV_FG" "$FLEET_SOCK" ""
 fleet_live "background cc-shim" "$ARGV_BG" "$FLEET_SOCK" ""
 fleet_live "non-Claude agy" "$ARGV_AGY" "$FLEET_SOCK" ""
 fleet_live "plain socket file" "$ARGV_PLAIN" "$PLAIN_SOCK" "$PLAIN_DIR/other"
+fleet_live "author socket inside working directory" "$ARGV_AUTHOR" "$PLAIN_SOCK" "$PLAIN_DIR/other"
+kill "$FLEET_SERVER" 2>/dev/null || true; wait "$FLEET_SERVER" 2>/dev/null || true
 rm -rf "$FLEET_SHORT"
 
 finalize_test

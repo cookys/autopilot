@@ -52,6 +52,9 @@ async function host($: any, on: any, cards: number, firstBgLines: number, geo: {
   on('ui.close', () => ({ value: undefined }))
   on('process.run', (_, e: any) => {
     state.runs.push((e.argv ?? []).join(' '))
+    if ((e.argv ?? []).some((arg: string) => arg.endsWith('decision-claim.js'))) {
+      return { value: { exitCode: 0, stdout: '{"ok":true,"answer_id":null,"reason":null}', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+    }
     if (e.argv.includes('decision')) {
       const ids = state.cards
       return { value: { exitCode: ids.length > 0 ? 0 : 1, stdout: ids.length > 0 ? JSON.stringify({ cards: ids.map(i => cardBody(i, firstBgLines)) }) : '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
@@ -59,6 +62,9 @@ async function host($: any, on: any, cards: number, firstBgLines: number, geo: {
     // every other call (open-decision close, the model-prompt post, the summary publish) succeeds
     return { value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
   })
+  // undomin5-1224: the send's model line has somewhere to land — a host without prompt.submit refuses the post and the
+  // answer rolls back whole (nothing counts as sent that never reached the prompt), so the fake host carries one.
+  on('prompt.submit', (_, e: any) => ({ text: e.text }))
   on('ui.render', { component: 'AbovePrompt' }, () => ({ type: 'engine', ref: 0 }))
   await $.session.start({ surface: 'terminal', cwd: root })
   await clock.advance(5000)

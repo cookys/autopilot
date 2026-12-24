@@ -9,7 +9,7 @@ import { sendNow } from './decideundo'
 import { appendSendLog } from './sendlog'
 import { cardMain } from './band'
 import { wrapLines } from './model'
-import type { DecideView, LiveDecision, LiveSnapshot, PaneLine } from './model'
+import type { DecideJob, DecideView, LiveDecision, LiveSnapshot, PaneLine } from './model'
 import { decideBandPlan, decideTabLines, nowLines, stripOf, tabNeeds } from './tabs'
 import * as ui from './ui'
 import { applyScroll, newScroll } from './scrollmath'
@@ -810,20 +810,26 @@ test('decide card answer-area order is background < blocks < options < advice < 
   }
 })
 
+// undomin1-1224: sendNow is the batch sender over the frozen jobs now (the countdown ended, holding -> sending), so these cases seed the job
+// they would have sent; the old net-state assertions stand as they were (a refusal calls onSendFailed and the card is not sent, a resolution marks it sent).
+const sendJob = (card: LiveDecision, seq: number): DecideJob => ({ id: card.id as string, seq, title: 'q', card, answer: { option: card.options[0].label }, entry: 'page', correction: false, until: 0, stage: 'sending' })
+
 test('sendNow: post rejection calls onSendFailed with reason and rolls back sent; post resolution does not', async () => {
   const card = dec('d-send-err', 'Pick one?', { options: [OPT('A'), OPT('B')] })
   const makeState = () => ({ picks: { 'd-send-err': 0 }, notes: {}, sent: {} as Record<string, number>, hold: {}, fixing: {}, dismissed: {} })
   // Red on old code: onSendFailed did not exist on SendDeps and post rejection was swallowed silently.
-  let st1 = makeState()
+  let st1: any = makeState()
+  st1.pending = [sendJob(card, 1)]
   const failures1: string[] = []
   await sendNow({
     now: async () => 1000,
     read: async () => st1,
     update: async fn => { st1 = fn(st1) },
     pool: () => [card],
+    register: async () => ({ ok: true, answer_id: 'a'.repeat(24), reason: null }),
     post: async () => { throw new Error('Prompt not submitted: test') },
     onSendFailed: r => failures1.push(r),
-  }, new Set(['d-send-err']))
+  }, [sendJob(card, 1)])
   await Promise.resolve()
   await Promise.resolve()
   expect(failures1.length).toBe(1)
@@ -831,16 +837,18 @@ test('sendNow: post rejection calls onSendFailed with reason and rolls back sent
   expect(st1.sent['d-send-err']).toBeUndefined()
 
   // Negative control: post resolves -> no failure callback, sent mark kept.
-  let st2 = makeState()
+  let st2: any = makeState()
+  st2.pending = [sendJob(card, 2)]
   const failures2: string[] = []
   await sendNow({
     now: async () => 1000,
     read: async () => st2,
     update: async fn => { st2 = fn(st2) },
     pool: () => [card],
+    register: async () => ({ ok: true, answer_id: 'a'.repeat(24), reason: null }),
     post: async () => ({}),
     onSendFailed: r => failures2.push(r),
-  }, new Set(['d-send-err']))
+  }, [sendJob(card, 2)])
   await Promise.resolve()
   expect(failures2).toEqual([])
   expect(st2.sent['d-send-err']).toBe(1000)
@@ -923,26 +931,30 @@ test('sendNow + appendSendLog: rejected prompt.submit writes one post_refused JS
     },
   }
   const card = dec('d-send-1', 'Ship it?', { options: [OPT('Yes'), OPT('No')] })
-  let state = { ...NO_DECIDE, picks: { 'd-send-1': 0 } }
-  const runSend = (rejectWith: string | null) => sendNow({
-    now: async () => 1700000000000,
-    read: async () => state,
-    update: async fn => { state = fn(state) },
-    pool: () => [card],
-    post: async () => {
-      if (rejectWith !== null) throw new Error(rejectWith)
-      return {}
-    },
-    onSendFailed: (reason, ids) => {
-      void appendSendLog(fakeFs.read, fakeFs.write, '/tmp/live-test', { ts: 1700000000000, event: 'post_refused', ids, reason })
-    },
-  }, new Set(['d-send-1']))
+  const job = sendJob(card, 7)
+  const makeState = () => ({ ...NO_DECIDE, picks: { 'd-send-1': 0 }, pending: [job] } as any)
+  const runSend = (rejectWith: string | null) => {
+    let st = makeState()
+    return sendNow({
+      now: async () => 1700000000000,
+      read: async () => st,
+      update: async fn => { st = fn(st) }, // undomin1-1224 applies the job write-back through update; the old stub swallowed it
+      pool: () => [card],
+      register: async () => ({ ok: true, answer_id: 'b'.repeat(24), reason: null }),
+      post: async () => {
+        if (rejectWith !== null) throw new Error(rejectWith)
+        return {}
+      },
+      onSendFailed: (reason, ids) => {
+        void appendSendLog(fakeFs.read, fakeFs.write, '/tmp/live-test', { ts: 1700000000000, event: 'post_refused', ids, reason })
+      },
+    }, [job])
+  }
 
   await runSend(null)
   await new Promise(r => setTimeout(r, 0))
   expect(files.get('/tmp/live-test/decide-send.jsonl')).toBeUndefined()
 
-  state = { ...NO_DECIDE, picks: { 'd-send-1': 0 } }
   await runSend('Prompt not submitted: test')
   await new Promise(r => setTimeout(r, 0))
   const raw = files.get('/tmp/live-test/decide-send.jsonl') ?? ''

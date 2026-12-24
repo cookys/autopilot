@@ -585,6 +585,9 @@ export const empty = (reason: string, fact: FactId): PaneLine => lineOf('empty',
 export function onBandLine(text: string): PaneLine {
   return lineOf('item', [sg(text, { role: 'prose' })], { fact: 'decide.cards' })
 }
+// A frozen send that did not get out (undomin1-1224), drawn from its job: 這張還沒送出 after a failed registration or a refused prompt,
+// 已有人先答了 when another seat's registration won. Attention colour: the owner must know the send did not land.
+export const jobNotice = (text: string, fact: FactId): PaneLine => lineOf('item', [sg(text, { color: PALETTE.attention, role: 'prose' })], { fact })
 // `  ▸ 還有 27 筆已完成` (open: `  ▾ 收起`), a toggle at column 2
 // `bare`: the whole group sits behind the toggle (`▸ 16 項已結束`), so there is no `還有` (it is not "more of a list")
 export function more(u: Ctx, n: number, noun: string, id: string, open = false, bare = false): PaneLine {

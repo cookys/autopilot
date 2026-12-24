@@ -7610,7 +7610,7 @@ for (const surface of SURFACES) {
     const w = world(on, files)
     const submits: { text: string; origin: unknown }[] = []
     on('prompt.submit', ($: any, e: any) => { submits.push({ text: e.text, origin: e.origin }); return { text: e.text } })
-    return { w, files, submits }
+    return { w, files, submits, claim: claimHandle(on) } // claimHandle: the send's background claim (decision-claim.js) needs the process.run fake, or every claim fails and the send never goes out
   }
   test('E1 待決 P0: an unsent draft survives its card leaving and re-entering the list across 3 refreshes: the send line still carries it (' + surface + ')', async ($, on) => {
     const { w, files, submits } = draftBand(on, { 'd-4290499d': '還在寫的草稿' })
@@ -7652,7 +7652,9 @@ for (const surface of SURFACES) {
     expect(submits.length).toBe(1)
   })
 
-  test('undo window survives /clear: send, a new session starts, the window ending still sends once (' + surface + ')', async ($, on) => {
+  // undomin1-1224: a conversation boundary revives every job `unsent` (revivePending) — a countdown from a gone process never sends by
+  // itself. The old expectation "the window still sends after /clear" is updated to the spec's (對話結束或重開：顯示這張還沒送出，按送出才送).
+  test('undo window survives /clear: send, a new session starts, the revived job waits unsent, the next send sends once (' + surface + ')', async ($, on) => {
     const { w, submits } = decideBand(on)
     await start($, surface)
     await rowsD($, ['tab:decide', 'opt:d-4290499d:1', 'submit'])
@@ -7660,20 +7662,26 @@ for (const surface of SURFACES) {
     await start($, surface) // /clear: a new session.start while the hold is still pending
     expect(submits.length).toBe(0)
     await w.clock.advance(10_000)
-    expect(submits.length, 'sent by the new session\'s timer').toBe(1)
+    expect(submits.length, 'the revived job never sends by itself').toBe(0)
+    const rows = (await rowsD($, ['tab:decide'])).rows.map(textD)
+    expect(rows.join('\n'), 'the card reads 還沒送出').toContain('這張還沒送出')
+    await rowsD($, ['submit'])
+    await w.clock.advance(10_000)
+    expect(submits.length, 'a new send after /clear sends once').toBe(1)
     await w.clock.advance(10_000)
     expect(submits.length).toBe(1)
   })
 
-  test('undo window survives /clear: send, a new session starts, undo, the window passes: nothing is sent (' + surface + ')', async ($, on) => {
+  test('undo window survives /clear: send, a new session starts, no undo runs again, nothing is sent (' + surface + ')', async ($, on) => {
     const { w, submits } = decideBand(on)
     await start($, surface)
     await rowsD($, ['tab:decide', 'opt:d-4290499d:1', 'submit'])
     await w.clock.advance(2000)
     await start($, surface)
-    await rowsD($, ['tab:decide', 'undo:d-4290499d']) // the new session opens no tab: open 待決 again
+    const d = await rowsD($, ['tab:decide'])
+    expect(d.keys, 'nothing is counting down: no undo Button comes back').not.toContain('undo:d-4290499d')
     await w.clock.advance(20_000)
-    expect(submits.length).toBe(0)
+    expect(submits.length, 'nothing is sent').toBe(0)
   })
 
   test('correction: a sent card keeps a 改答案 button; it reopens the card, and the next send (after its own window) is one [待決回覆·更正] line  (' + surface + ')', async ($, on) => {
@@ -7705,19 +7713,22 @@ for (const surface of SURFACES) {
     expect(keys.filter(k => k.startsWith('opt:d-4290499d')), 'and it takes no option Button').toEqual([])
   })
 
-  // F4 claim in the undo window (PM rule 2026-11-08): started in the background when send is pressed, never awaited by the send, used only if it has already returned an answer_id when the window ends
+  // F4 claim in the undo window (PM rule 2026-11-08). undomin1-1224 moved the registration to the window's end (one frozen job per card, the
+  // claim runs in sendNow, never at the press): the old expectations "the claim started at the press" are updated to that, the argv, the
+  // process limit and the answer_id verdict are pinned exactly as before.
   const CLAIM_AID = 'a1B2c3D4e5F6g7H8i9J0kLmN'
-  test('claim in the window: send starts decision-claim.js at once (8 s limit, inside the 10 s window); a claim that returned an answer_id when the window ends is the last field of the line (' + surface + ')', async ($, on) => {
+  test('claim in the window: the claim runs when the countdown ends (8 s limit, inside the send); a claim that returned an answer_id is the last field of the line (' + surface + ')', async ($, on) => {
     const { w, submits, claim } = decideBand(on)
     claim.stdout = JSON.stringify({ ok: true, answer_id: CLAIM_AID, reason: null }) + '\n'
     await start($, surface)
     await rowsD($, ['tab:decide', 'opt:d-4290499d:1', 'submit'])
-    expect(claim.ran.length, 'started inside the window, before anything is sent').toBe(1)
+    expect(claim.ran.length, 'nothing is claimed while the countdown runs').toBe(0)
+    expect(submits.length).toBe(0)
+    await w.clock.advance(10_000)
+    expect(claim.ran.length, 'the claim runs when the countdown ends, before anything is sent').toBe(1)
     expect(claim.ran[0][0]).toBe('node')
     expect(claim.ran[0].slice(2)).toEqual(['d-4290499d', '--option', '完整顯示'])
     expect(claim.limits).toEqual([8000])
-    expect(submits.length).toBe(0)
-    await w.clock.advance(10_000)
     expect(submits.length).toBe(1)
     expect(submits[0].text.split('\n')[1].endsWith('｜' + CLAIM_AID)).toBe(true)
   })
@@ -7729,12 +7740,29 @@ for (const surface of SURFACES) {
     await rowsD($, ['undo:d-4290499d'])
     await w.clock.advance(20_000)
     expect(submits.length, 'undone: nothing sent').toBe(0)
+    expect(claim.ran.length, 'undone before its window ended: no claim ever ran').toBe(0) // undomin1-1224: the claim runs at the window's end, an undoed job never gets one
     claim.stdout = NO_COURIER // the second claim gets no id
     await rowsD($, ['submit'])
     await w.clock.advance(10_000)
-    expect(claim.ran.length, 'a new claim per send').toBe(2)
+    expect(claim.ran.length, 'one claim for the new send').toBe(1)
     expect(submits.length).toBe(1)
     expect(submits[0].text, 'the id of the undone claim is not used').not.toContain('OLDold')
+  })
+  // undomin5-1224: decision-claim.js prints one JSON line on every exit-0 path, so an exit 0 with nothing to read is a
+  // broken or old wrapper, not a no-courier success — the card stays unsent and the next send registers again.
+  test('claim in the window: an exit 0 with nothing to read is a broken wrapper, not a claim: nothing is sent and the next send claims again (' + surface + ')', async ($, on) => {
+    const { w, submits, claim } = decideBand(on)
+    claim.stdout = ''
+    await start($, surface)
+    await rowsD($, ['tab:decide', 'opt:d-4290499d:1', 'submit'])
+    await w.clock.advance(10_000)
+    expect(claim.ran.length, 'the claim ran at the window end').toBe(1)
+    expect(submits.length, 'an empty claim output is not an answer: nothing is sent').toBe(0)
+    claim.stdout = NO_COURIER
+    await rowsD($, ['submit'])
+    await w.clock.advance(10_000)
+    expect(claim.ran.length, 'the next send registers again').toBe(2)
+    expect(submits.length, 'the resent card goes out without an id').toBe(1)
   })
   test('claim in the window: a correction is never claimed (' + surface + ')', async ($, on) => {
     const { w, submits, claim } = decideBand(on)

@@ -1949,7 +1949,28 @@ export type PaneCtx = { t: T; cols: number; expanded?: ReadonlySet<string>; fold
 // in the locale tables and do not change with the language. ----
 // `hold`: cards the owner pressed send on that still sit in the undo window (id -> the clock time the window ends); nothing is claimed or sent until then.
 // `fixing`: sent cards the owner reopened with 改答案 (id -> the clock time it was reopened); their next send is a correction line, not a first answer.
-export type DecideState = { picks: Record<string, number>; notes: Record<string, string>; sent: Record<string, number>; clean?: Record<string, U.CleanResult>; hold?: Record<string, number>; fixing?: Record<string, number>; dismissed?: Record<string, number>; dismissConfirmId?: string }
+export type DecideState = { picks: Record<string, number>; notes: Record<string, string>; sent: Record<string, number>; clean?: Record<string, U.CleanResult>; hold?: Record<string, number>; fixing?: Record<string, number>; dismissed?: Record<string, number>; dismissConfirmId?: string; pending?: DecideJob[] }
+// One frozen send (undomin1-1224): everything the send needs, frozen when the owner pressed send, so every step after the countdown reads the job and never
+// re-checks the list, the picks or the snapshot (a card that left the list changes nothing; the registration result is the only verdict on "answered elsewhere").
+// `seq` rises once per freeze; an async result whose seq is no longer the current job of its card is dropped.
+// `stage`: holding = the countdown runs (u takes it back), sending = the countdown ended and the registration runs in the background, unsent = the last
+// attempt did not send (the answer is kept; send again). `answerId` exists only after a successful registration; `taken`/`winner` say another seat answered first.
+export type DecideJob = {
+  id: string
+  seq: number
+  title: string // the card title, or its question when the card has none: the notice lines name it
+  card: LiveDecision // the card as frozen at press time
+  answer: ClaimAnswer // decideAnswer's result at press time
+  entry: 'page' | 'v74' // which send entry froze it: page = decision-claim, v74 = the card store close
+  correction: boolean // a reopened card: its send is one [待決回覆·更正] line and is never claimed
+  until: number // the clock ms the countdown ends
+  stage: 'holding' | 'sending' | 'unsent'
+  answerId?: string | null // the registration's answer_id; null = registered on a host with no courier, undefined = not registered
+  error?: string // why the last attempt did not send
+  taken?: boolean // another seat answered the card first (the registration said so)
+  winner?: string // that seat's answer, when the registration result carried it
+  resent?: boolean // this countdown re-sends a job that already sat unsent: u puts it back unsent whole instead of dropping it (undomin3-1224)
+}
 // the undo window between pressing send and the send (operator, 2026-11-08): the card stays on the pane and shows 撤回 with the seconds left
 export const DECIDE_UNDO_MS = 10_000
 export const NO_DECIDE: DecideState = { picks: {}, notes: {}, sent: {} }
@@ -1972,6 +1993,13 @@ export const decideOpen = (d: LiveDecision, st: DecideState): boolean => d.id !=
 export const decideHeld = (d: LiveDecision, st: DecideState): boolean => d.id !== null && st.hold?.[d.id] !== undefined
 // a sent card the owner reopened to correct
 export const decideFixing = (d: LiveDecision, st: DecideState): boolean => d.id !== null && st.fixing?.[d.id] !== undefined
+// a card frozen into a job takes no edit while its countdown runs or its registration runs, and also none once the registration
+// succeeded (answerId set, null counts: the answer is at the courier already); an unregistered `unsent` job stays editable
+export const decideJobLocks = (st: DecideState, id: string | null): boolean => id !== null && (st.pending ?? []).some(j => j.id === id && (j.stage !== 'unsent' || j.answerId !== undefined))
+// the frozen sends that can go out again on the next send press (undomin3-1224): the unsent jobs no other seat took. holdSend revives them
+// whatever the list and the picks look like now, so every send surface counts them into its sendable cards — a card already counted there
+// must not count its job too (the caller dedupes by id)
+export const decideResendable = (st: DecideState): DecideJob[] => (st.pending ?? []).filter(j => j.stage === 'unsent' && j.taken !== true).sort((a, b) => a.seq - b.seq)
 // the picked option of a question (an index that is still one of its options), else null
 export const decidePick = (d: LiveDecision, st: DecideState): number | null => {
   const k = d.id === null ? undefined : st.picks[d.id]
@@ -2034,8 +2062,8 @@ export function decideReply(list: readonly LiveDecision[], st: DecideState, answ
   const rows = list.filter(d => decideOpen(d, st) && !decideFixing(d, st)).flatMap(d => { const line = decideLine(d, st, answerIds[d.id as string]); return line === null ? [] : [{ id: d.id as string, line }] })
   return rows.length === 0 ? null : { text: [DECIDE_REPLY_HEAD, ...rows.map(r => r.line)].join('\n'), ids: rows.map(r => r.id) }
 }
-export const DEFAULT_PANE_COLS = 76
 // the panel is exactly as wide as the body the host gives it (rules, bars and wrapping all size to it); no body width known -> the default
+export const DEFAULT_PANE_COLS = 76
 export const paneWidth = (bodyColumns: number | null | undefined): number => (typeof bodyColumns === 'number' && Number.isFinite(bodyColumns) ? Math.max(20, Math.floor(bodyColumns)) : DEFAULT_PANE_COLS)
 
 

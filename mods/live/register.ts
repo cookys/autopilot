@@ -50,8 +50,8 @@ import type { ForgeSegment } from './ui'
 import { cardSentenceOf } from './cardtitle'
 import { NO_BATCH, actionable, answerPlan, answerOf, batchSync, cardKey, draftOf, focusRepair, inputsFor, noteKey, optKey, submitSuccessor } from './decidebatch'
 import type { DecideBatch } from './decidebatch'
-import { applyPick, holdSend, reopen, sendNow, tickHold, undoHold, writeV74Answers } from './decideundo'
-import type { ClaimCard, UndoDeps } from './decideundo'
+import { applyPick, clearTaken, flushRollbacks, holdSend, jobState, reopen, reloadedJobs, sendNow, tickHold, undoHold, unsentJobs, writeV74Answers } from './decideundo'
+import type { ClaimCard, ClaimResult, CloseRun, UndoDeps } from './decideundo'
 import { BAND_MIN_COLS, BAND_PAGE_TABS, FORGE_LABEL_MIN, barStrip, decideTabLines, usageTabFits } from './tabs'
 import { findConsoleConfig, parseConsole } from './console'
 import { CONSOLE_FILE, CONSOLE_TIMEOUT_MS, consoleFeedEnabled, makeConsoleFeed } from './consolefeed'
@@ -123,12 +123,12 @@ import type { ShowRequest } from '../viewer/model'
 import { reopenLook, showPath } from '../viewer/show'
 import { recordShowLook as recordShowLookCore } from '../core/show-look'
 import {
-  acceptanceToast, autoResidueCount, bandCardNote, decideDialog, decideFillText, decideFixing, decideHeld, decideLine, decideOpen, decidePick, cleanTargets, normalizeAbs, decideReply, NO_DECIDE, makeRecentTracker, bandFactsDocument, bandLine1, bandView, buildSections, checkEnvelope, sourceMoved, sourcesOf, commonDirOf, commonDirOfGitdir, gitdirOfGitFile, countsOf, ctxShown, ctxText, earliestReceiptMs, executionToast,
+  acceptanceToast, autoResidueCount, bandCardNote, decideDialog, decideFillText, decideFixing, decideHeld, decideJobLocks, decideLine, decideOpen, decidePick, cleanTargets, normalizeAbs, decideReply, NO_DECIDE, makeRecentTracker, bandFactsDocument, bandLine1, bandView, buildSections, checkEnvelope, sourceMoved, sourcesOf, commonDirOf, commonDirOfGitdir, gitdirOfGitFile, countsOf, ctxShown, ctxText, earliestReceiptMs, executionToast,
   isStepCard, BAND_NARROW_STEPS, displayWidth, fittedBandWidth, layoutBand, layoutBandLine, v74FitBand, slotFleet, headerText, hhmm, projectName as projectNameOf, isKey, isSectionId, isObject, isPlainRoot, jobOf, longestPrefixKey, markerRepoRootOf, mergeDecisions, mergeDurableDecisions, DECISION_STORE_SCHEMA, mergeEnvelopes, mergeJobModels, NO_SECTIONS, PANE_TABS, paneRows, parseJson, portOf, readAttention, readTurn, readDecisions, readDurableDecisionFiles,
   readForeman, readLoadSource, readSpendHistory, hourlySpend, readJobModel, readManifest, readMarker, readQc, readQcAt, readResidue, readReview, readStageWalk, readTasks, reviewLink, sanitizeSid, scopeKeyOf, sessionUsd,
   paneWidth, DEFAULT_PANE_COLS, slotTab, slotUnfolds, sparkText, truncateToWidth, spendOf, startMsOf, stateText, stalledCount, POINTER_SCHEMA, NO_DETAIL, usd, scanBackground, lastOutputLine, bgLabel, readQuota, readAccount,
 } from './model'
-import type { AccountView, ActivityItem, Counts, DecideState, DecisionsView, RecentGroup, EnvelopeCheck, JobModel, Json, LiveDecision, LiveSnapshot, Manifest, DurableAwaiting, PaneLine, PaneTab, Seg, Slot, SlotId, QuotaWindow, Sources, SourceGroup } from './model'
+import type { AccountView, ActivityItem, Counts, DecideJob, DecideState, DecisionsView, RecentGroup, EnvelopeCheck, JobModel, Json, LiveDecision, LiveSnapshot, Manifest, DurableAwaiting, PaneLine, PaneTab, Seg, Slot, SlotId, QuotaWindow, Sources, SourceGroup } from './model'
 
 const TICK_MS = 5000
 const FACTS_PRUNE_MS = 60_000
@@ -146,7 +146,70 @@ let snapshot: LiveSnapshot | null = null
 // the 待決 tab's picks, notes and what was already sent, by decision id (the contract is types/index.d.ts, named by plugin.json)
 const DECIDE = atom({ plugin: 'autopilot', key: 'decide' } as const, NO_DECIDE)
 const DECIDE_KEEP_MS = 24 * 3600 * 1000 // a sent question the session never closed is forgotten after a day
-let timer: { cancel: () => void } | undefined
+// The frozen sends (DecideJob, undomin1-1224) mirror whole into $.store's decide.pending on every change: queued writes, never a read-modify-write.
+// Read once per conversation start (revivePending); a failed read counts as none and the mirror stays silent until a new job is frozen this session.
+export const PENDING_KEY = 'decide.pending'
+let pendingWrite: Promise<unknown> = Promise.resolve()
+let pendingStoreReady = false
+let pendingNewJobs = false
+
+function parsePendingJobs(raw: string): DecideJob[] {
+  const v: unknown = JSON.parse(raw)
+  if (!Array.isArray(v)) throw new Error('not a job list')
+  return v.filter((j): j is DecideJob => isObject(j) && typeof (j as DecideJob).id === 'string' && typeof (j as DecideJob).seq === 'number' && typeof (j as DecideJob).until === 'number' && (j as DecideJob).card !== undefined && (j as DecideJob).answer !== undefined)
+}
+
+// the write-through mirror of every job change (queued, never read-modify-write): the store keeps ALL jobs so a conversation restart can revive them
+export function mirrorPending($: EngineInterface, before: readonly DecideJob[], after: readonly DecideJob[]): void {
+  if (after.length > before.length) pendingNewJobs = true
+  if (!pendingStoreReady && !pendingNewJobs) return
+  pendingWrite = pendingWrite.then(() => $.store.set(PENDING_KEY, JSON.stringify(after))).catch(() => undefined)
+}
+
+// the DECIDE update every job function goes through: it mirrors a changed job list to the store on the way out
+function jobUpdate($: EngineInterface, fn: (s: DecideState) => DecideState): Promise<void> {
+  return update($, DECIDE, s => {
+    const next = fn(s)
+    if (next.pending !== s.pending) mirrorPending($, s.pending ?? [], next.pending ?? [])
+    return next
+  })
+}
+
+// A conversation start reads the mirror once: a countdown from the previous conversation never sends into this one, so every job read
+// (from the store, and any the atom still held) arrives `unsent` — the card draws 這張還沒送出 and sending again does the rest.
+// A plugin reload does NOT pass here: its countdown keeps running (startLive restarts the ticker).
+// conversation start: the jobs read back from the store are all `unsent` (a gone process never sends by itself); a read failure counts as none
+export async function revivePending($: EngineInterface): Promise<void> {
+  await pendingWrite // the writes the mirror queued land before the read (undomin4-1224): a job frozen just before the start is in the read
+  const raw = await $.store.get(PENDING_KEY).catch(() => undefined)
+  let fromStore: DecideJob[] | null = null
+  if (typeof raw === 'string') { try { fromStore = unsentJobs(parsePendingJobs(raw)) } catch (_e) { fromStore = null } }
+  pendingStoreReady = fromStore !== null
+  await update($, DECIDE, s => {
+    const cur = (s.pending ?? []).filter(j => isObject(j) && typeof j.id === 'string')
+    if (cur.length === 0 && (fromStore === null || fromStore.length === 0)) return s
+    const byId = new Map<string, DecideJob>((fromStore ?? []).map(j => [j.id, j]))
+    for (const j of cur) byId.set(j.id, j) // the atom's copy is the later write
+    return { ...s, hold: {}, pending: unsentJobs([...byId.values()]) } // nothing is in flight across a conversation boundary
+  })
+}
+// The test kit evaluates this file twice (the plugin module and the test's import). A real /reload-plugins
+// re-runs register in the plugin module; the kit cannot, so the reload flags and the clock handles live on
+// globalThis and both evaluations share them. One module in production: this is that module's own state.
+type ClockHandle = { cancel: () => void }
+type LiveProc = { started: boolean; rearmed: boolean; tidy: boolean; timer?: ClockHandle; hold?: ClockHandle }
+function liveProc(): LiveProc {
+  const g = globalThis as { __apLiveProc?: LiveProc }
+  if (g.__apLiveProc === undefined) g.__apLiveProc = { started: false, rearmed: false, tidy: false }
+  return g.__apLiveProc
+}
+// /reload-plugins drops the plugin's clock subscriptions. The kit does not, so tests call this same cancel
+// (session.end exit uses it too).
+export function dropLiveTimers(): void {
+  const p = liveProc()
+  if (p.timer !== undefined) { p.timer.cancel(); p.timer = undefined }
+  if (p.hold !== undefined) { p.hold.cancel(); p.hold = undefined }
+}
 let factsPrunedAt = -Infinity // band-facts cleanup runs at most once a minute; session.start resets it
 let petText: string | null = null // `Name Lv.N` from codeforge's pet.json, read every refresh; null draws no pet
 let paneTab: PaneTab = 'now'
@@ -571,10 +634,12 @@ async function saveNav($: EngineInterface): Promise<void> {
 // dropping it (review g1). Nothing awaits that promise today: the engine's `$.clock.every` ignores what its callback returns and the test kit's `clock.advance`
 // resolves once the event loop settles; refresh catches its own failures. ui-lint TICK_SHAPE holds the shape.
 export function liveTick($: EngineInterface): Promise<void> {
+  void syncRollbacks($).then(restored => { if (restored) void $.ui.invalidate('ui.render') }).catch(() => {})
   void fleetTick($).catch(() => {})
   return refresh($)
 }
 async function fleetTick($: EngineInterface): Promise<void> {
+  void liveTidy($).catch(() => {}) // the reload tidy (undomin8-1224): a refused write leaves liveTidyPending set and the next tick retries
   void saveNav($) // catch-all: offsets moved by a click or ui.scroll reach the store within a tick
   const paneOpenNow = bandExpand.expanded ? 1 : 0
   if (paneOpenWritten !== paneOpenNow) {
@@ -1587,6 +1652,7 @@ async function decidePress($: EngineInterface, id: string): Promise<void> {
     return
   }
   try {
+    if (await syncRollbacks($)) void $.ui.invalidate('ui.render')
     const m = /^pick:(.+):(\d+)$/.exec(id)
     if (m !== null) {
       const k = Number(m[2])
@@ -1792,59 +1858,61 @@ let claimCard: ClaimCard | null = null
 export function setClaimCard(fn: ClaimCard | null): void { claimCard = fn }
 const claimWith = ($: EngineInterface): ClaimCard => async (card, answer) => {
   const args = [card.id, ...('option' in answer ? ['--option', answer.option, ...(answer.freeText ? ['--free-text', answer.freeText] : [])] : ['--free-text', answer.freeText])]
+  let code = -1
+  const out = await execScript($, CLAIM_SCRIPTS[0], args, undefined, CLAIM_MS, c => { code = c })
+  // decision-claim.js prints one JSON line on every path it exits 0 (the no-courier case prints
+  // {"ok":true,"answer_id":null,"reason":null}), so exit 0 with nothing to read is a broken or old
+  // wrapper, not a claim: the parse below fails and the job stays unsent, the next send registers again.
   let j: unknown
-  try { j = JSON.parse((await execScript($, CLAIM_SCRIPTS[0], args, undefined, CLAIM_MS)).trim().split('\n').pop() ?? '') } catch (_e) { return { ok: false, answer_id: null, reason: 'claim failed' } }
+  try { j = JSON.parse(out.trim().split('\n').pop() ?? '') } catch (_e) { return { ok: false, answer_id: null, reason: 'claim failed' } }
   const r = j as { ok?: unknown; answer_id?: unknown; reason?: unknown } | null
   if (r === null || typeof r !== 'object' || typeof r.ok !== 'boolean') return { ok: false, answer_id: null, reason: 'claim failed' }
   return { ok: r.ok, answer_id: typeof r.answer_id === 'string' && r.answer_id !== '' ? r.answer_id : null, reason: typeof r.reason === 'string' ? r.reason : null }
 }
-let holdTimer: { cancel: () => void } | undefined
 const undoDeps = ($: EngineInterface, nowMs: number): UndoDeps => ({
   now: () => $.clock.now(),
   read: () => read($, DECIDE),
-  update: fn => update($, DECIDE, fn),
+  update: fn => jobUpdate($, fn),
   pool: st => actionable(v74Pool(snapshot === null ? [] : snapshot.pending.filter(d => !isStepCard(d)), mergedDecide(nowMs)), decideBatch.order.length > 0 ? decideBatch : bandBatch, st), // a reopened card the session already closed is kept in whichever batch is open
-  claim: claimCard ?? claimWith($),
-  onClaimFailed: (id, reason) => {
-    void $.clock.now().then(ts => appendSendLog((p) => $.fs.read(p), (p, t) => $.fs.write(p, t), getLiveBaseSeen(), { ts, event: 'claim_failed', ids: [id], reason })).catch(() => undefined)
-  },
 })
 async function stopHoldTimerIfIdle($: EngineInterface): Promise<void> {
-  if (holdTimer !== undefined && Object.keys((await read($, DECIDE)).hold ?? {}).length === 0) { holdTimer.cancel(); holdTimer = undefined }
+  const p = liveProc()
+  if (p.hold !== undefined && Object.keys((await read($, DECIDE)).hold ?? {}).length === 0) { p.hold.cancel(); p.hold = undefined }
 }
 function startHoldTimer($: EngineInterface): void {
-  if (holdTimer === undefined) holdTimer = $.clock.every(DECIDE_TICK_MS, () => { void holdTick($).catch(() => undefined) }) // a bad tick must never take the session down
+  const p = liveProc()
+  if (p.hold === undefined) p.hold = $.clock.every(DECIDE_TICK_MS, () => { void holdTick($).catch(() => undefined) }) // a bad tick must never take the session down
 }
 async function holdDecide($: EngineInterface): Promise<void> {
-  if ((await holdSend(undoDeps($, await $.clock.now()))).length > 0) startHoldTimer($)
+  const ids = await holdSend(undoDeps($, await $.clock.now()))
+  if (ids.length > 0) startHoldTimer($)
 }
-// s on the v7.4 list writes the answer into the card store immediately. The model prompt is not
-// part of this step: a turn that never answers (weekly limit) must not keep the card on the open list.
-async function commitV74Send($: EngineInterface, st: DecideState, feed: readonly DecideCard[], nowMs: number): Promise<void> {
-  const pending = snapshot === null ? [] : snapshot.pending.filter(d => !isStepCard(d))
-  const { state: next, failed } = await writeV74Answers({
-    cards: v74Pool(pending, feed),
-    state: st,
-    now: nowMs,
-    post: text => sendDecide($, new Set(), text),
-    run: async (args) => {
-      if (!(await $.fs.exists($.plugin.root + '/' + DECISION_SCRIPTS[0]).catch(() => false))) return false
-      const cwd = await $.session.cwd().catch(() => '')
-      let code = -1
-      await execScript($, DECISION_SCRIPTS[0], cwd === '' ? args : ['close', '--cwd', cwd, ...args.slice(1)], undefined, 120_000, c => { code = c })
-      return code === 0
-    },
-  })
-  if (failed.length > 0) $.ui.toast(t('decide.send_failed', { reason: failed.join(' ') }))
-  for (const id of Object.keys(next.sent)) if (st.sent[id] === undefined) durableClosedIds.add(id)
-  const sentNow = Object.keys(next.sent).filter(id => st.sent[id] === undefined).length
-  v74SendResult = { n: sentNow, left: feed.filter(c => next.sent[c.id] === undefined).length }
-  v74KeysHeld = v74KeysHeldNext(v74KeysHeld, { kind: 'sent' })
-  void $.ui.invalidate('ui.render')
-  await update($, DECIDE, s => ({ ...s, sent: next.sent }))
-  // Panefix2: the next draw reads decideState.sent to tell a self-sent card's departure from a
-  // withdrawal — sync the module copy now, before the redraw the invalidate just asked for.
-  decideSync({ ...st, sent: next.sent })
+// s on the v7.4 list: every answered card is frozen into a job whose 10 s countdown runs like any other send. The card store close (this
+// entry's registration step) happens when the countdown ends, in the background (sendDecide); the model prompt is not part of this step.
+async function commitV74Send($: EngineInterface, _st: DecideState, feed: readonly DecideCard[], _nowMs: number): Promise<void> {
+  v74FeedSize = feed.length
+  if ((await holdSend(undoDeps($, await $.clock.now()), 'v74')).length > 0) startHoldTimer($)
+}
+// The registration of one job when its countdown ends: the entry decides the step. page = one `decision-claim.js` (CLAIM_SCRIPTS) whose
+// process limit (CLAIM_MS) bounds it; v74 = one card store close (open-decision.js, writeV74Answers), whose stdout is kept so a close that
+// says 已有人先答 can be read as `taken` (decideundo.ts). A failed claim is logged like before.
+const closeRunner = ($: EngineInterface) => async (args: string[]): Promise<CloseRun> => {
+  if (!(await $.fs.exists($.plugin.root + '/' + DECISION_SCRIPTS[0]).catch(() => false))) return { ok: false, output: '' }
+  const cwd = await $.session.cwd().catch(() => '')
+  let code = -1
+  const output = await execScript($, DECISION_SCRIPTS[0], cwd === '' ? args : ['close', '--cwd', cwd, ...args.slice(1)], undefined, 120_000, c => { code = c })
+  return { ok: code === 0, output }
+}
+const registerJob = ($: EngineInterface) => async (job: DecideJob): Promise<ClaimResult> => {
+  if (job.entry === 'v74') {
+    const r = await writeV74Answers({ cards: [job.card], state: jobState(job), now: await $.clock.now(), run: closeRunner($) })
+    const taken = r.taken.find(x => x.id === job.id)
+    if (taken !== undefined) return { ok: false, answer_id: null, reason: null, already: true, winner: taken.winner }
+    return { ok: r.failed.length === 0, answer_id: null, reason: r.failed.length === 0 ? null : 'close failed' }
+  }
+  const r = await (claimCard ?? claimWith($))({ id: job.id, question: job.card.question }, job.answer)
+  if (!r.ok) void $.clock.now().then(ts => appendSendLog((p) => $.fs.read(p), (p, t) => $.fs.write(p, t), getLiveBaseSeen(), { ts, event: 'claim_failed', ids: [job.id], reason: r.reason ?? '' })).catch(() => undefined)
+  return r
 }
 async function undoDecide($: EngineInterface, id: string): Promise<void> {
   await undoHold(undoDeps($, await $.clock.now()), id)
@@ -1855,32 +1923,44 @@ async function holdTick($: EngineInterface): Promise<void> {
   if (ticking) return
   ticking = true
   try {
-    const r = await tickHold(undoDeps($, await $.clock.now()), ids => sendDecide($, ids))
+    // the batch sender is fired, not awaited: the panel never waits on a registration (decideundo.ts sendNow)
+    const r = await tickHold(undoDeps($, await $.clock.now()), batch => { void sendDecide($, batch) })
     if (r.idle) await stopHoldTimerIfIdle($)
     await $.ui.invalidate('ui.render') // awaited so the caller's catch owns a refused redraw
   } finally { ticking = false }
 }
-// The one prompt.submit of the mod (ui-lint allowlist): the window of `only` ended, so its answers go out (decideundo.ts sendNow). The prompt starts a turn once the session is idle: it is not awaited.
-async function sendDecide($: EngineInterface, only: ReadonlySet<string>, preset?: string): Promise<void> {
-  const post = (text: string) => $.prompt.submit({ text })
-  // v7.4 s: the cards are already written to the store and marked sent (commitV74Send); this posts the
-  // [待決回覆] line and does not wait for the turn. A refused post keeps the store write.
-  if (preset !== undefined) { void post(preset).catch((err: unknown) => $.ui.toast(t('decide.send_failed', { reason: (err instanceof Error ? err.message : String(err ?? '-')).replace(/[\r\n]+/g, ' ').slice(0, 120) }))); return }
-  const ids = await sendNow({
-    ...undoDeps($, await $.clock.now()),
-    post,
-    onSendFailed: (reason, failedIds) => {
-      const oneLine = reason.replace(/[\r\n]+/g, ' ').trim()
-      const truncated = oneLine.length > 120 ? oneLine.slice(0, 119) + '…' : oneLine
-      $.ui.toast(t('decide.send_failed', { reason: truncated || '-' }))
-      void $.clock.now().then(ts => appendSendLog((p) => $.fs.read(p), (p, t) => $.fs.write(p, t), getLiveBaseSeen(), { ts, event: 'post_refused', ids: failedIds, reason })).catch(() => undefined)
-    },
-  }, only)
-  // Panefix2: the next draw reads decideState.sent to tell a self-sent card's departure from a
-  // withdrawal — sync the module copy now, before the redraw the invalidate just asked for.
-  decideSync(await read($, DECIDE))
-  const typed = submitSuccessor(snapshot === null ? [] : snapshot.pending.filter(d => !isStepCard(d)), ids)
-  if (typed !== null) await decideAnswered($, typed) // a typed-only card is answered by sending it: the focus goes to its successor even though the send button is gone
+// The one prompt.submit of the mod (ui-lint allowlist): the countdown of `batch` ended, its jobs registered in the background (decideundo.ts
+// sendNow) and the registered answers went out as ONE prompt. The cards are marked sent only after the prompt was accepted; a refusal leaves
+// them unsent with the answer (and a registration that succeeded is reused on the next send). The shell's own bookkeeping (the card store ids,
+// the sent-count row) runs after the batch settled.
+async function sendDecide($: EngineInterface, batch: DecideJob[]): Promise<void> {
+  try {
+    const r = await sendNow({
+      ...undoDeps($, await $.clock.now()),
+      post: text => $.prompt.submit({ text }),
+      register: registerJob($),
+      onSendFailed: (reason, failedIds) => {
+        const oneLine = reason.replace(/[\r\n]+/g, ' ').trim()
+        const truncated = oneLine.length > 120 ? oneLine.slice(0, 119) + '…' : oneLine
+        $.ui.toast(tr('decide.send_failed', { reason: truncated || '-' }))
+        void $.clock.now().then(ts => appendSendLog((p) => $.fs.read(p), (p, t) => $.fs.write(p, t), getLiveBaseSeen(), { ts, event: 'post_refused', ids: failedIds, reason })).catch(() => undefined)
+      },
+    }, batch)
+    for (const id of r.closed) durableClosedIds.add(id)
+    if (r.closed.length > 0) {
+      v74SendResult = { n: r.closed.length, left: Math.max(0, v74FeedSize - r.closed.length) }
+      v74KeysHeld = v74KeysHeldNext(v74KeysHeld, { kind: 'sent' })
+    }
+    const closeFailed = r.failed.filter(j => j.entry === 'v74' && j.taken !== true) // a taken card is a notice row (已有人先答了), not a failure toast
+    if (closeFailed.length > 0) $.ui.toast(tr('decide.send_failed', { reason: closeFailed.map(j => j.error ?? j.id).join(' ') }))
+    const typed = submitSuccessor(snapshot === null ? [] : snapshot.pending.filter(d => !isStepCard(d)), r.sent)
+    if (typed !== null) await decideAnswered($, typed) // a typed-only card is answered by sending it: the focus goes to its successor even though the send button is gone
+  } finally {
+    // Panefix2: the next draw reads decideState.sent to tell a self-sent card's departure from a
+    // withdrawal — sync the module copy now, before the redraw the invalidate just asked for.
+    decideSync(await read($, DECIDE))
+    void $.ui.invalidate('ui.render')
+  }
 }
 
 // An edit of a note field (`note:<id>`).
@@ -2180,6 +2260,7 @@ let paneOpened = false
 let v74KeysHeld = false
 // r8 #3: how many cards the last `s` sent, shown under the send row (`已送出 N 張 · 尚有 M 張待決`); a new pane open clears it
 let v74SendResult: { n: number; left: number } | null = null
+let v74FeedSize = 0 // the v7.4 list the last s press saw: the 已送出 row's left count reads it when the batch settles
 // r10 #2: a focus event the program raised itself (the current tab's autoFocus mounting again after a render, or after Esc handed the keyboard back) is not the person taking the keyboard:
 // only an event whose origin is the person sets the word to `keys in pane`; any event that names no band element clears it.
 export function v74KeysHeldAfter(was: boolean, named: string | undefined, origin: unknown): boolean {
@@ -2277,7 +2358,10 @@ async function armNote($: EngineInterface): Promise<void> {
 }
 let frameKeyChain: Promise<void> = Promise.resolve()
 export async function frameKey($: EngineInterface, k: KeyAction): Promise<void> {
-  const run = frameKeyChain.then(() => frameKeyBody($, k))
+  const run = frameKeyChain.then(async () => {
+    if (await syncRollbacks($)) void $.ui.invalidate('ui.render')
+    await frameKeyBody($, k)
+  })
   frameKeyChain = run.then(() => undefined, () => undefined)
   await run
   void saveNav($)
@@ -2423,6 +2507,7 @@ async function frameKeyBody($: EngineInterface, k: KeyAction): Promise<void> {
       }
       if ((r.nav.style ?? 'D') !== prevStyle) void $.store.set('decide.style', r.nav.style ?? 'D').catch(() => undefined)
       if (k.kind === 'style' || k.kind === 'expand' || k.kind === 'move' || k.kind === 'cursor' || k.kind === 'prev' || k.kind === 'next') pendingScroll.detail.offset = 0
+      if (k.kind === 'move' || k.kind === 'cursor' || k.kind === 'prev' || k.kind === 'next') void clearTaken(undoDeps($, nowMs)) // the 已有人先答 notice clears when the owner moves on (send clears it too)
       if (k.kind === 'cursor') {
         void v74Keylog($, {
           handler: 'frameKey', component: 'AbovePrompt', key: 'cursor', event: 'cursor',
@@ -2513,6 +2598,7 @@ async function fillPrompt($: EngineInterface, text: string): Promise<void> {
 // A press inside a framed page: `fleet:fold`, `fleet:see:<line_id>` (open the list so the line is on screen; nothing is sent), `fill:quota:<pool>` (the pool's switch suggestion into the prompt) and any other `fill:<text>`.
 async function framePress($: EngineInterface, id: string): Promise<void> {
   try {
+    if (await syncRollbacks($)) void $.ui.invalidate('ui.render')
     if (id.startsWith(DISMISS_PRESS)) { await decidePress($, id); return }
     else if (id === 'decide:tab:ask') { await panePagePress($, 'ask'); return }
     else if (id === 'decide:tab:card') { await panePagePress($, 'decide'); return }
@@ -2567,22 +2653,102 @@ async function framePress($: EngineInterface, id: string): Promise<void> {
 // session.start owns the start, and an eager start from a render would kick an extra fetch and reset
 // in-flight band state (G33a, P8 pin this). A plugin reload that re-registers nothing (no hook ever
 // fires) is out of the mod's reach — the revive path covers that.
-let liveStarted = false
-let liveRearmed = false
+// set by ensureLiveStart when a reload re-arm owes the post-reload tidy: the sending -> unsent switch and the store-mirror
+// re-arm are state writes, and the re-arm runs inside a render (AbovePrompt), where the engine refuses a state write. The
+// first liveTick after the reload performs the write; the flag clears only when it lands, so a refusal retries (undomin8-1224).
 export function resetLiveStart(): void {
   resetCoreStart()
-  if (liveStarted) liveRearmed = true
+  const p = liveProc()
+  if (p.started) p.rearmed = true
+}
+// /reload-plugins drops the clock subscriptions and leaves the handles. Cancel is best-effort: a throw means the
+// subscription is already gone, and the caller still starts a new one.
+function cancelClock(h: ClockHandle | undefined): void {
+  if (h === undefined) return
+  try { h.cancel() } catch (e) { /* already dead */ }
 }
 export async function ensureLiveStart($: EngineInterface): Promise<void> {
   await ensureCoreStart($)
-  if (!liveRearmed) return
-  liveRearmed = false
-  liveStarted = true
-  await startLive($)
+  const p = liveProc()
+  // claude plugin test evaluates this file in the plugin sandbox and again in the test file. Those
+  // two globals are not the same object (measured), and the test file is forbidden from calling
+  // ensureLiveStart itself ($.state.get is refused: "its hooks module does not call it"). The suite
+  // therefore leaves one mark for the plugin copy. A real /reload-plugins never sets it: register()
+  // calls resetLiveStart() in the same module that owns the handles.
+  const mark = await $.store.get('live.test.reload').catch(() => undefined)
+  if (mark === 'drop' || mark === 'drop-rearm') dropLiveTimers()
+  if (mark === 'stale') {
+    // The mark stands in for handles whose subscriptions are already gone. Cancel the live timers first, then
+    // install handles that never fire. Replacing them without the cancel leaves the old countdown running, so
+    // a later restart is not what delivers the send (undomin11-1224).
+    cancelClock(p.timer)
+    cancelClock(p.hold)
+    const dead: ClockHandle = { cancel() { /* subscription already gone */ } }
+    p.timer = dead
+    p.hold = dead
+  }
+  if (!p.rearmed && (mark === 'rearm' || mark === 'drop-rearm' || mark === 'stale')) p.rearmed = true
+  if (!p.rearmed) return
+  p.rearmed = false
+  p.started = true
+  // a plugin reload killed the in-flight batch sender: its jobs go back to `unsent` (the notice shows, the owner sends again — nothing
+  // is registered twice), a countdown that was still running keeps its `until` and the restarted timer takes it from there.
+  // Existing jobs turn the store mirror back on (undomin4-1224): a reload drops both write flags, and without this the stage
+  // switch below — and every later job change — would never reach the store (the next start would read a stale mirror).
+  // The write must not happen here (a render hook cannot write state, and a refused one would kill the start below and
+  // never be retried): only the intent is recorded, the first liveTick after the reload performs it (undomin8-1224).
+  p.tidy = true
+  // The handles outlive the subscriptions (globalThis survives the reload). Drop both, then startLive and the tidy
+  // open new ones. A live subscription is cancelled here too, so the restart cannot fire the countdown twice.
+  cancelClock(p.timer)
+  p.timer = undefined
+  cancelClock(p.hold)
+  p.hold = undefined
+  try {
+    await startLive($)
+  } catch (e) {
+    p.rearmed = true // the start failed: the next hook that reaches the live mod tries again (undomin8-1224)
+    throw e
+  }
+}
+// the write ensureLiveStart promised: sending jobs go back to `unsent` and existing jobs turn the store mirror back on.
+// Consumed by the tick after the reload; a refused update leaves the flag set and the next tick tries again (undomin8-1224).
+// The hold timer stays down until this write lands: a hold tick that flipped a due countdown to `sending` in the same
+// moment would have this tidy turn it back, and the answer would never go out.
+async function liveTidy($: EngineInterface): Promise<void> {
+  const p = liveProc()
+  if (!p.tidy) return
+  try {
+    await jobUpdate($, s => {
+      const pending = s.pending ?? []
+      if (pending.length > 0) pendingStoreReady = true
+      return pending.some(j => j.stage === 'sending') ? { ...s, pending: reloadedJobs(pending) } : s
+    })
+  } catch (e) {
+    return // refused: the flag stays set and the next tick tries again
+  }
+  let st = await read($, DECIDE).catch(() => null)
+  // The two evaluations do not share a DECIDE read. undomin1224 sets this mark so the read after a landed
+  // tidy write fails once and comes back null; a real refusal hits the catch above. Either way the flag stays.
+  if (st !== null && await $.store.get('live.test.decideRead').catch(() => undefined) === 'miss-once') {
+    await $.store.set('live.test.decideRead', 'spent').catch(() => undefined)
+    st = null
+  }
+  // the reload already cancelled the countdown timer. A failed read is not an empty board: clearing the flag
+  // here would never start a new timer, and that answer would stay in the countdown. Leave the flag; the next
+  // tick reads again. startHoldTimer starts at most one timer, so the retry does not register or send twice.
+  if (st === null) return
+  // a flip that committed after this write still says `sending`: leave the flag set and the next tick converts it
+  if ((st.pending ?? []).some(j => j.stage === 'sending')) return
+  p.tidy = false
+  if (Object.keys(st.hold ?? {}).length > 0 || (st.pending ?? []).some(j => j.stage !== 'unsent')) startHoldTimer($)
 }
 export async function sessionStart($: EngineInterface): Promise<void> {
-  liveStarted = true
-  liveRearmed = false
+  await revivePending($)
+  const p = liveProc()
+  p.started = true
+  p.rearmed = false
+  p.tidy = false // a real session start revives the jobs itself (revivePending): the reload tidy is superseded
   await startLive($)
 }
 
@@ -2673,9 +2839,13 @@ export async function startLive($: EngineInterface): Promise<void> {
   folded.clear() // a new Claude Code session opens every section
   pressSeq += 1 // presses still in flight become stale: they assign nothing and leave the chain alone
   decided = null
-  holdTimer?.cancel() // the undo-window timer holds the previous session's engine handle: this session starts its own
-  holdTimer = undefined
-  if (Object.keys((await read($, DECIDE)).hold ?? {}).length > 0) startHoldTimer($) // a send still inside its window when /clear came: the new session takes it over (an expired one goes out on the first tick)
+  const proc = liveProc()
+  proc.hold?.cancel() // the undo-window timer holds the previous session's engine handle: this session starts its own
+  proc.hold = undefined
+  const startState = await read($, DECIDE)
+  // a reload still owes the tidy write: the hold timer starts when that write lands, not here, or the tidy would undo a
+  // countdown that flipped to `sending` in the same tick. A real session start has cleared the flag.
+  if (!proc.tidy && (Object.keys(startState.hold ?? {}).length > 0 || (startState.pending ?? []).some(j => j.stage !== 'unsent'))) startHoldTimer($) // a send still inside its window when /clear came: the new session takes it over (an expired one goes out on the first tick); jobs frozen when the plugin went away resume their countdown
   draftNotes = await readDrafts($)
   if (Object.keys(draftNotes).length > 0) {
     const saved = draftNotes
@@ -2687,7 +2857,7 @@ export async function startLive($: EngineInterface): Promise<void> {
       return { ...s, notes: merged }
     }).catch(() => undefined)
   }
-  if (timer === undefined) timer = $.clock.every(TICK_MS, () => liveTick($))
+  if (proc.timer === undefined) proc.timer = $.clock.every(TICK_MS, () => liveTick($))
   factsPrunedAt = -Infinity
   await refresh($)
 }
@@ -2717,14 +2887,7 @@ export function registerLive(on: Parameters<Register>[0]): void {
   // /clear ends the session but no session.start follows and the timer survives it (S7): only a real exit stops it.
   on('session.end', async ($, e, next) => {
     stopCoreTimer(e.reason)
-    if (e.reason !== 'clear' && timer !== undefined) {
-      timer.cancel()
-      timer = undefined
-    }
-    if (e.reason !== 'clear' && holdTimer !== undefined) {
-      holdTimer.cancel()
-      holdTimer = undefined
-    }
+    if (e.reason !== 'clear') dropLiveTimers()
     return next(e)
   })
 
@@ -3239,7 +3402,7 @@ export function registerLive(on: Parameters<Register>[0]): void {
       decideCursor = cards.length === 0 ? 0 : Math.max(0, Math.min(cards.length - 1, decideCursor))
       const cur = entries[decideCursor]?.d ?? undefined
       const curKey = entries[decideCursor]?.key
-      const curLocked = cur !== undefined && st !== null && (sentOf(cur) || decideHeld(cur, st)) // sent, or in its undo window: no option, no fill (decideundo.ts applyPick would refuse the pick anyway)
+      const curLocked = cur !== undefined && st !== null && (sentOf(cur) || decideHeld(cur, st) || decideJobLocks(st, cur.id)) // sent, in its undo window, or frozen into a job: no option, no fill (decideundo.ts applyPick would refuse the pick anyway)
       const optN = cur === undefined || cur.id === null || decideDialog(cur) ? 0 : cur.options.length
       // bandlayout: the card view has no right-hand columns (the roundtable and the usage have their own tabs) and its frame grows upward; every other tab keeps the 12-row frame
       const cardMode = shellMenu === 'd' && cards.length > 0 && st !== null && curKey !== undefined
@@ -3633,6 +3796,12 @@ let decideState: DecideState = NO_DECIDE
 let decideCols = DEFAULT_PANE_COLS
 let decideInputs = false // whether the surface being drawn has text fields: the pane draws with it and the plans count the note rows with it (decidebatch.ts inputsFor)
 let decideFocus: string | null = null // the element key the owner last pressed, typed in or was sent to; the host has no call that reads the focus
+async function syncRollbacks($: EngineInterface): Promise<boolean> {
+  if (!(await flushRollbacks())) return false
+  try { decideSync(await read($, DECIDE)) } catch (_e) { /* the host may refuse reads during a render */ }
+  return true
+}
+
 function decideSync(st: DecideState): void {
   decideState = st
   decideBatch = paneTab === 'decide' ? batchSync(decideBatch, snapshot === null ? [] : snapshot.pending.filter(d => !isStepCard(d)), st, tr('decide.elsewhere')) : NO_BATCH

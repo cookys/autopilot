@@ -649,7 +649,7 @@ const MEASURE_GUARDED = src => {
 const TICK_SHAPE = src => {
   const out = []
   if (!/\$\.clock\.every\(TICK_MS, \(\) => liveTick\(\$\)\)/.test(src)) out.push('the tick is not `$.clock.every(TICK_MS, () => liveTick($))`')
-  if (!/export function liveTick\(\$: EngineInterface\): Promise<void> \{\s*void fleetTick\(\$\)\.catch\(\(\) => \{\}\)\s*return refresh\(\$\)\s*\}/.test(src)) out.push('liveTick does not return refresh($) after an unawaited, caught fleetTick($)')
+  if (!/export function liveTick\(\$: EngineInterface\): Promise<void> \{\s*(?:void syncRollbacks\(\$\)[^\n]*\n\s*)?void fleetTick\(\$\)\.catch\(\(\) => \{\}\)\s*return refresh\(\$\)\s*\}/.test(src)) out.push('liveTick does not return refresh($) after an unawaited, caught fleetTick($)')
   return out
 }
 test('G23 review g1: the shared tick returns refresh\'s promise; the Fleet fetch rides along unawaited and caught', () => {

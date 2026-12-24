@@ -9,8 +9,8 @@
 // Glyph usage: ▸ (GLYPHS.structure.folded) is reserved for folded sections/disclosures; active card cursor uses ‣ (U+2023, EAW=N, width=1).
 import type { ConsoleCard } from '../console'
 import { questionAfterTitle } from '../cardtitle'
-import { DECIDE_UNDO_MS, NO_DECIDE, TRACE_STALE_MIN, TRACE_STALE_MS, decideDialog, decideFillText, decideLine, decidePick, displayWidth, isStepCard, liveAgeMs, recommendedIndex, truncateToWidth } from '../model'
-import type { DecideState, DurableAwaiting, LiveDecision, Seg } from '../model'
+import { DECIDE_UNDO_MS, NO_DECIDE, TRACE_STALE_MIN, TRACE_STALE_MS, decideDialog, decideFillText, decideJobLocks, decideLine, decidePick, decideResendable, displayWidth, isStepCard, liveAgeMs, recommendedIndex, truncateToWidth } from '../model'
+import type { DecideJob, DecideState, DurableAwaiting, LiveDecision, Seg } from '../model'
 import { damagedRow } from '../wide/decide'
 import { GLYPHS } from '../../tux/glyphs.ts'
 import { PALETTE } from '../../tux/palette.ts'
@@ -116,6 +116,14 @@ export const previewStale = (nav: DecideNav, ctx: PageCtx): boolean => nav.armed
 
 const clampCursor = (nav: DecideNav, n: number): number => (n === 0 ? 0 : Math.max(0, Math.min(n - 1, nav.cursor)))
 
+// a card whose send is frozen (holding), running (sending), or whose registration already succeeded takes no edit and no second send;
+// an unregistered `unsent` job can be changed and sent again (decideundo.ts)
+const jobBusy = (nav: DecideNav, id: string | null): boolean => decideJobLocks(nav, id)
+// the seconds left in a card's countdown, for the 「N 秒後送出，按 u 收回」 row
+const heldLeft = (nav: DecideNav, id: string, nowMs: number): number => { const until = nav.hold?.[id]; return until === undefined ? 0 : Math.max(0, Math.ceil((until - nowMs) / 1000)) }
+// a resend counting down that no card on the list carries (undomin3-1224): the u key takes it back where the row says it can
+const resentHolding = (nav: DecideNav): DecideJob | null => (nav.pending ?? []).find(j => j.stage === 'holding' && j.resent === true) ?? null
+
 // one key of routeKey's table applied to the page state. The host calls it with the cards of the current draw (`cards` = the seat's own decision cards and the console cards, in page order), and does the effect.
 export function decideReduce(nav: DecideNav, key: KeyAction, ctx: PageCtx, nowMs: number): { nav: DecideNav; effect: DecideEffect } {
   const m = modelOf(ctx)
@@ -162,7 +170,7 @@ export function decideReduce(nav: DecideNav, key: KeyAction, ctx: PageCtx, nowMs
   if (v74Cards(ctx) !== null && listMode && key.kind === 'undo') {
     const heldId = (id: string | null): string | null => (id !== null && nav.hold?.[id] !== undefined && nowMs - nav.hold[id] < DECIDE_UNDO_MS ? id : null)
     const own = m.all.flatMap(it => (it.kind === 'own' && it.d.id !== null ? [it.d.id] : []))
-    const id = heldId(d !== null ? d.id : null) ?? own.find(x => heldId(x) !== null) ?? null
+    const id = heldId(d !== null ? d.id : null) ?? own.find(x => heldId(x) !== null) ?? resentHolding(nav)?.id ?? null
     if (id === null) return same({})
     const hold = { ...(nav.hold ?? {}) }
     delete hold[id]
@@ -170,10 +178,16 @@ export function decideReduce(nav: DecideNav, key: KeyAction, ctx: PageCtx, nowMs
   }
   if (v74Cards(ctx) !== null && key.kind === 'confirm') return same({}) // y is not a key anymore (B120); confirm does nothing
   if (v74Cards(ctx) !== null && key.kind === 'submit') { // Enter / the send row: every answered open card enters the undo window in one press
-    const ready = m.all.flatMap(it => (it.kind === 'own' && it.d.id !== null && nav.hold?.[it.d.id] === undefined && !(nav.sent[it.d.id] !== undefined && nav.fixing?.[it.d.id] === undefined) ? [it.d] : []))
+    const ready = m.all.flatMap(it => (it.kind === 'own' && it.d.id !== null && nav.hold?.[it.d.id] === undefined && !jobBusy(nav, it.d.id) && !(nav.sent[it.d.id] !== undefined && nav.fixing?.[it.d.id] === undefined) ? [it.d] : []))
       .flatMap(c => { const line = decideLine(c, nav); return line === null ? [] : [{ id: c.id as string, line }] })
-    if (ready.length === 0) return same({ armed: false, snap: undefined, stale: false })
-    return { nav: { ...nav, cursor, armed: false, snap: undefined, stale: false, hold: { ...(nav.hold ?? {}), ...Object.fromEntries(ready.map(r => [r.id, nowMs])) } }, effect: { kind: 'send', id: ready[0].id, line: ready[0].line } }
+    // undomin3-1224: the unsent jobs the cards above do not cover send with them — a locked card (registered, the prompt refused), a
+    // reopened conversation (the picks are gone) and an empty list all send from their jobs (holdSend revives them)
+    const covered = new Set(ready.map(r => r.id))
+    const again = decideResendable(nav).filter(j => !covered.has(j.id))
+    if (ready.length === 0 && again.length === 0) return same({ armed: false, snap: undefined, stale: false })
+    // only jobs: the effect names the job; register.ts reads neither field of a send effect (holdDecide / commitV74Send)
+    const first = ready[0] ?? { id: again[0].id, line: '' }
+    return { nav: { ...nav, cursor, armed: false, snap: undefined, stale: false, hold: { ...(nav.hold ?? {}), ...Object.fromEntries(ready.map(r => [r.id, nowMs])) } }, effect: { kind: 'send', id: first.id, line: first.line } }
   }
   if (key.kind === 'copy_url') { // wide band `g`: the first URL in the card's background or question; no URL, no effect
     const url = d === null ? null : /https?:\/\/\S+/.exec(`${d.background ?? ''}\n${d.question}`)?.[0] ?? null
@@ -187,11 +201,11 @@ export function decideReduce(nav: DecideNav, key: KeyAction, ctx: PageCtx, nowMs
     }
     case 'text_save': return d === null || d.id === null ? same({ textMode: false, textBuf: '' }) : same({ textMode: false, textBuf: '', notes: { ...nav.notes, [d.id]: nav.textBuf } })
     case 'text_cancel': return same({ textMode: false, textBuf: '' })
-    case 'note': return d === null || d.id === null || heldNow || sentNow ? same({}) : same({ textMode: true, textBuf: nav.notes[d.id] ?? '', opt: null })
+    case 'note': return d === null || d.id === null || heldNow || sentNow || jobBusy(nav, d.id) ? same({}) : same({ textMode: true, textBuf: nav.notes[d.id] ?? '', opt: null })
     case 'pick': {
       // R6: the pressed key names the letter, the letter names the option (contract.pickIndex); a key the handler does not
       // accept (the legacy 4th pick) keeps its position
-      if (d === null || d.id === null || heldNow || sentNow || decideDialog(d)) return same({})
+      if (d === null || d.id === null || heldNow || sentNow || jobBusy(nav, d.id) || decideDialog(d)) return same({})
       const at = pickIndex(d.options, key.index)
       if (at < 0 || at >= Math.min(d.options.length, MAX_OPTS)) return same({})
       return same({ picks: { ...nav.picks, [d.id]: at }, opt: null })
@@ -199,16 +213,22 @@ export function decideReduce(nav: DecideNav, key: KeyAction, ctx: PageCtx, nowMs
     // B120: j/k always move the card; options past the fifth (a live-card fossil) are read-only — no key selects them (design §1)
     case 'move': return same({ cursor: key.by === 1 ? Math.min(Math.max(0, m.all.length - 1), cursor + 1) : Math.max(0, cursor - 1), opt: null, detailOffset: 0 })
     case 'submit': {
-      if (d === null || d.id === null || heldNow || sentNow) return same({})
-      const line = decideLine(d, nav)
-      if (line === null) return same({})
-      return { nav: { ...nav, cursor, hold: { ...(nav.hold ?? {}), [d.id]: nowMs } }, effect: { kind: 'send', id: d.id, line } }
+      const line = d !== null && d.id !== null && !heldNow && !sentNow && !jobBusy(nav, d.id) ? decideLine(d, nav) : null
+      if (d !== null && d.id !== null && line !== null) return { nav: { ...nav, cursor, hold: { ...(nav.hold ?? {}), [d.id]: nowMs } }, effect: { kind: 'send', id: d.id, line } }
+      // undomin3-1224: the cursor card cannot take the send (absent, locked, un-answered) — an unsent job still does (holdSend revives it)
+      const again = decideResendable(nav)
+      if (again.length === 0) return same({})
+      return { nav: { ...nav, cursor }, effect: { kind: 'send', id: again[0].id, line: '' } } // the effect's line is unused by register.ts (holdDecide)
     }
     case 'undo': {
-      if (d === null || d.id === null || nav.hold?.[d.id] === undefined || nowMs - nav.hold[d.id] >= DECIDE_UNDO_MS) return same({})
-      const hold = { ...nav.hold }
-      delete hold[d.id]
-      return { nav: { ...nav, cursor, hold }, effect: { kind: 'undo', id: d.id } }
+      if (d !== null && d.id !== null && nav.hold?.[d.id] !== undefined && nowMs - nav.hold[d.id] < DECIDE_UNDO_MS) {
+        const hold = { ...nav.hold }
+        delete hold[d.id]
+        return { nav: { ...nav, cursor, hold }, effect: { kind: 'undo', id: d.id } }
+      }
+      // undomin3-1224: the cursor card is not held (absent or past the window) — a resent job counting down still takes the u back
+      const job = resentHolding(nav)
+      return job === null ? same({}) : { nav: { ...nav, cursor }, effect: { kind: 'undo', id: job.id } }
     }
     case 'prev': return same({ cursor: Math.max(0, cursor - 1), opt: null, detailOffset: 0 })
     case 'next': return same({ cursor: Math.min(Math.max(0, m.all.length - 1), cursor + 1), opt: null, detailOffset: 0 })
@@ -719,7 +739,7 @@ function v74Card(c: DecideCard, i: number, selected: boolean, nav: DecideNav, ct
     const pad = ' '.repeat(Math.max(2, 14 - displayWidth(label)))
     out.push(truncateSegs([seg('      '), seg(label, { press, ...tone }), ...(o.detail === '' ? [] : [seg(pad), dimSeg(o.detail)])], cols))
   })
-  if (held) out.push([seg('      '), dimSeg(t('v74.d.held', { k: picked === undefined ? '-' : pickDigit(c, picked) }))])
+  if (held) out.push([seg('      '), dimSeg(t('v74.d.held', { k: picked === undefined ? '-' : pickDigit(c, picked), n: heldLeft(nav, c.id, ctx.nowMs) }))])
   else if (sent) out.push([seg('      '), dimSeg(t('v74.d.sent'))])
   const note = notes[c.id] ?? ''
   const noteText = selected && nav.textMode ? nav.textBuf + CARET : note === '' ? t('v74.d.note_empty') : note
@@ -783,7 +803,7 @@ function boxOpen(c: DecideCard, i: number, nav: DecideNav, ctx: PageCtx, fit: Fi
     out.push([seg('    '), seg(label + mark, { ...tone, ...(ctx.pendingScroll !== undefined && !held && !sent && k < THREE ? { press: 'key:' + keys[k] } : {}) }), ...rec])
     if (o.detail !== '' && fit.desc) out.push(...wrapRow([seg('       '), dimSeg(o.detail)], width, 7))
   })
-  if (held) out.push([seg('    '), dimSeg(t('v74.d.held', { k: picked === undefined ? '-' : pickDigit(c, picked) }))])
+  if (held) out.push([seg('    '), dimSeg(t('v74.d.held', { k: picked === undefined ? '-' : pickDigit(c, picked), n: heldLeft(nav, c.id, ctx.nowMs) }))])
   else if (sent) out.push([seg('    '), dimSeg(t('v74.d.sent'))])
   const note = nav.notes[c.id] ?? ''
   const noteText = nav.textMode ? nav.textBuf + CARET : note === '' ? t('v74.d.note_empty') : note
@@ -924,7 +944,7 @@ function renderBoxC(ctx: PageCtx, cards: DecideCard[], nav: DecideNav, cursor: n
       out.push([seg('  '), seg(label + mark, { ...tone, ...(ctx.pendingScroll !== undefined && !held && !sent && k < THREE ? { press: 'key:' + keys[k] } : {}) }), ...rec])
       if (o.detail !== '' && desc) out.push(...wrapRow([seg('     '), dimSeg(o.detail)], cols, 5))
     })
-    if (held) out.push([seg('  '), dimSeg(t('v74.d.held', { k: picked === undefined ? '-' : pickDigit(c, picked) }))])
+    if (held) out.push([seg('  '), dimSeg(t('v74.d.held', { k: picked === undefined ? '-' : pickDigit(c, picked), n: heldLeft(nav, c.id, ctx.nowMs) }))])
     else if (sent) out.push([seg('  '), dimSeg(t('v74.d.sent'))])
     const note = nav.notes[c.id] ?? ''
     const noteText = nav.textMode ? nav.textBuf + CARET : note === '' ? t('v74.d.note_empty') : note
@@ -1117,7 +1137,7 @@ function renderBoxD(ctx: PageCtx, cards: DecideCard[], nav: DecideNav, cursor: n
       out.push(...wrapRow([seg('  '), seg(`${keyLabel}: ${o.label}${mark}`, { ...tone, ...(ctx.pendingScroll !== undefined && !held && !sent && k < PICK_KEYS.length ? { press: 'key:' + keys[k] } : {}) }), ...rec], innerW, 6))
       if (o.detail !== '' && level < 2) out.push(...wrapRow([seg('      '), dimSeg(o.detail)], innerW, 6))
     })
-    if (held) out.push([seg('  '), dimSeg(t('v74.d.held', { k: picked === undefined ? '-' : pickDigit(c, picked) }))])
+    if (held) out.push([seg('  '), dimSeg(t('v74.d.held', { k: picked === undefined ? '-' : pickDigit(c, picked), n: heldLeft(nav, c.id, ctx.nowMs) }))])
     else if (sent) out.push([seg('  '), dimSeg(t('v74.d.sent'))])
     // PM 01M8KBE3 (2026-11-29): the card's operator-step lines are shown before the answer, not only after it moves to 等你動手.
     if (c.operator_steps !== undefined && c.operator_steps.length > 0) {
@@ -1416,6 +1436,22 @@ const narrowCards = (ctx: DecideCtx): DecideCtx => {
   } }
 }
 
+// The frozen sends that did not get out, drawn from their jobs (undomin1-1224): 這張還沒送出 for a failed registration or a refused
+// prompt (the answer is kept, sending again starts from the job), and the 已有人先答了 line when another seat's registration won. A resent
+// job counting down draws its 「N 秒後送出，按 u 收回」 row when no card on the list carries its undo row (undomin3-1224). The
+// elsewhere notices clear when the owner moves on or sends the next card (register.ts / decideundo.ts clearTaken); the unsent ones stay.
+const jobNoticeRows = (nav: DecideNav, ctx: PageCtx, rawCards: readonly DecideCard[] | null): Row[] => (nav.pending ?? []).filter(j => j.stage === 'unsent' || (j.stage === 'holding' && j.resent === true)).sort((a, b) => a.seq - b.seq).flatMap(j => {
+  if (j.stage === 'holding') {
+    if (rawCards !== null && rawCards.some(c => c.id === j.id)) return [] // the card is on the list: its own 撤回 row draws (the current rendering)
+    const left = Math.max(0, Math.ceil((j.until - ctx.nowMs) / 1000))
+    return [[seg(ctx.t('decide.job.holding', { title: j.title, n: left }), { color: PALETTE.attention })]] as Row[]
+  }
+  const text = j.taken === true
+    ? (j.winner !== undefined && j.winner !== '' ? ctx.t('decide.job.taken', { title: j.title, answer: j.winner }) : ctx.t('decide.job.taken_unknown', { title: j.title }))
+    : ctx.t('decide.job.unsent', { title: j.title })
+  return [[seg(text, { color: PALETTE.attention })]] as Row[]
+})
+
 function renderV74(ctx0: DecideCtx): { body: Row[]; actions: Row[] } {
   const ctx = narrowCards(ctx0)
   const { t } = ctx
@@ -1429,31 +1465,40 @@ function renderV74(ctx0: DecideCtx): { body: Row[]; actions: Row[] } {
   // Panefix2: a card the user sent themselves only says so (keys stay live, no guard).
   // Panefix3: with one card left there is no list left to pick from — the banner names the `e`
   // lift instead of asking for a pick that cannot happen.
-  const staleBanners = [...v74StaleBanners(ctx),
+  const staleBanners = [...v74StaleBanners(ctx), ...jobNoticeRows(nav, ctx, rawCards),
     ...(nav.anchorGone === true ? [[seg(t(rawCards !== null && rawCards.length === 1 ? 'v74.d.anchor_gone_lone' : 'v74.d.anchor_gone'), { color: PALETTE.attention })] as Row] : []),
     ...(nav.anchorSent === true ? [[dimSeg(t('v74.d.anchor_sent'))] as Row] : [])]
+  // the resends the send key takes (undomin3-1224): with no card on the list they are the only thing a send press has, so the send row stays
+  const again = decideResendable(nav)
+  const sendRowOnly: Row = [seg(t('v74.d.send_all', { n: again.length }), { press: 'submit', color: PALETTE.action })]
   if (rawCards === null) {
     const decideErr = (v as V74DecideTrace).decideError?.trim() || (v as V74DecideTrace).errors?.decide?.trim() || ''
     const noSrcBody = decideErr !== ''
       ? brokenRows(GLYPHS.state.failed + ' ' + decideErr + '（fleet decision list）', Math.max(8, cols))
       : [brokenRow(GLYPHS.state.failed + ' ' + t('v74.d.no_source'))]
     // In v7.4 band box mode the obsolete `shell.on_band` pointer is dropped; non-box callers keep it for backward compatibility.
-    const noSrcActions: Row[] = ctx.box === true ? [] : [[seg(t('shell.on_band'))]]
+    const noSrcActions: Row[] = [...(again.length > 0 ? [sendRowOnly] : []), ...(ctx.box === true ? [] : [[seg(t('shell.on_band'))]])]
     return { body: [...staleBanners, ...noSrcBody], actions: noSrcActions }
   }
   if (rawCards.length === 0) {
     // Damaged card files are not "no cards": the damage line replaces 目前沒有待決卡 (the wide band leads with the same row).
     const dmg = damagedRows(v.damaged, cols)
-    if (dmg.length > 0) return { body: [...staleBanners, ...dmg], actions: [] }
-    return { body: [...staleBanners, [seg(GLYPHS.state.pending + ' '), dimSeg(t('v74.d.empty'))]], actions: [] }
+    const emptyRow: Row = [seg(GLYPHS.state.pending + ' '), dimSeg(t('v74.d.empty'))]
+    // a resend waiting for its send press keeps the send row up even with no card on the list (undomin3-1224)
+    const actions: Row[] = again.length === 0 ? [] : [sendRowOnly]
+    if (dmg.length > 0) return { body: [...staleBanners, ...dmg], actions }
+    return { body: [...staleBanners, emptyRow], actions }
   }
   const cards = sortDecideCards(rawCards, ctx.nowMs)
   const cursor = Math.max(0, Math.min(cards.length - 1, nav.cursor))
   // Panefix1224 #5: the send row's 「l 回清單」 button is the same judgment as the border hint
   // (decideBackToList) — in the two-column draw there is no list layer to go back to.
   const showBack = decideBackToList({ wide: ctx.wide, cardCount: cards.length, compactExpanded: nav.compactExpanded, textMode: nav.textMode, cols: ctx.modeCols ?? ctx.size.cols, effMaxRows: ctx.maxRows ?? ctx.size.rows })
-  const ready = cards.filter(c => decideLine(cardToLive(c), nav) !== null && nav.hold?.[c.id] === undefined).length
-  const left = cards.length - ready
+  const readyCards = cards.filter(c => decideLine(cardToLive(c), nav) !== null && nav.hold?.[c.id] === undefined && !jobBusy(nav, c.id))
+  const covered = new Set(readyCards.map(c => c.id))
+  // undomin3-1224: the resends the cards above do not cover (a locked card, a card gone from the list) count into the sendable rows too
+  const ready = readyCards.length + again.filter(j => !covered.has(j.id)).length
+  const left = cards.length - readyCards.length
   // `s` sends the picked cards only: say how many go and how many stay (nothing after the `·` when none stay)
   const sendText = t('v74.d.send_all', { n: ready }) + (left > 0 ? ' ' + DOT + ' ' + t('v74.d.unpicked', { n: left }) : '')
   const sendRow: Row = [seg(sendText, { press: 'submit', color: PALETTE.action }), ...(showBack ? v74ListBackSegs(ctx) : [])]

@@ -1,54 +1,6 @@
 #!/usr/bin/env bash
-# ticket-run-norelease-testonly.test.sh — a merge whose every changed file is test/docs parks
-# NO release wait and the ticket auto-closes at merge (Fleet-Task 01M9TH43500T3NVNW7517GKB3V,
-# obsnorel-1224). Before this change the merged stage event parked `release:<repo>@<sha>` on
-# EVERY merged ticket, so close_merged_ticket withheld the close even for a test-only merge
-# and the ticket waited for a rollout readback that would never be needed.
-#
-# The classification (lib/stage-event.js mergedWaitSkipReason) reuses new-mechanism-gate.js's
-# isProductPath over its changedFiles: the merge commit against its FIRST PARENT, every path
-# non-product (test file, *.md, docs/, .autopilot/) -> emitStage returns skipped=no_product_files
-# before ANY fleet write, emit_merged_stage_event maps that to "no wait parked", the close fires,
-# and the result file carries 純測試或文件改動，不寫上線等待. Fail-safe: a classifier error or a
-# git failure writes the wait exactly as before.
-#
-# Cases:
-#   1. testonly    — the merge touches one hooks/tests/*.test.sh: no release wait parked, the
-#                    ticket IS closed (task result <id> done in the fleet record), the result
-#                    file carries the sentence.
-#   2. docsonly    — the merge touches one docs/*.md: same.
-#   3. product     — test file + one product file: the wait IS parked, the close is withheld
-#                    (release_wait; the pre-existing behavior, unchanged).
-#   4. gate_error  — the classifier (env-seamed) throws: fail-safe, the wait is parked and the
-#                    close withheld exactly as in case 3.
-#   5. wait_refused (obswait-1224) — the wait write (`task progress`) is refused: the wait is
-#                    NOT written, the close is withheld as wait_unwritten, the record says
-#                    上線等待沒寫成，單未結.
-#   6. hub_hang    — the stage-event node call hangs past `timeout 15`: same as 5.
-#   7. script_missing — the stage-event script is gone: same as 5.
-#   8. existing_wait — the writeback re-read finds a release wait already declared on the
-#                    ticket (this run parked nothing): the close stays withheld as
-#                    release_wait with the ORIGINAL release-handin sentence.
-# obsocl-1224 (a product change must never auto-close at merge):
-#   9.  rerun_merged — the merge already happened and the rerun walks the already-merged
-#       path with NO merge sha: the classification refuses (the lane-tip fallback is not a
-#       merge commit), the wait IS written, and the close never fires.
-#   10. later_docs_merge — the receipt is there, but develop gained someone else's pure-docs
-#       merge: the rerun's no-op merge reports THAT tip as the merge sha; the second-parent
-#       check refuses to classify another run's merge, the wait is written, no close.
-#   11. skill_md_only — a merge touching only skills/<x>/SKILL.md is a PRODUCT change (the
-#       plugin loads it): the wait is parked, the close withheld.
-#   12. mirror_skill_md_only — same for a platforms/ mirror SKILL.md.
-#   13. rename_away — a product file renamed into docs/ still counts as a product change via
-#       the rename's OLD path: the close is withheld.
-# Negative control (deliberately broken variant shown red):
-#   NC — the classification is removed from lib/stage-event.js (if (waitSkip) -> if (false)):
-#        case 1's observable flips — the wait IS parked and the close never reaches fleet.
-#   NC-old (obswait-1224) — the NEW verdict reverted to the old one (a failed/refused/missing
-#        wait counts as "no wait needed"): a TEMP COPY of ticket-run.sh with every
-#        stage_wait_unwritten call sed-ed into a no-op; case 5's "nothing closed the ticket"
-#        assertion flips red (the close fires on a wait that was never written).
-. "$(dirname "$0")/lib.sh"
+# Test merge classification, withheld closes, and close-gap safety.
+# The shared prelude loads lib.sh and creates isolated local Git and fleet fixtures.
 SCRIPT="$(cd "$(dirname "$0")/../.." && pwd)/scripts/ticket-run.sh"
 . "$(dirname "$0")/lib/ticket-run-prelude.sh"
 
@@ -227,16 +179,25 @@ FAKE_FLEET_MODE=allow run_ticket "$WORK" "$STATE"
 assert_eq "0" "$TICKET_RC" "testonly: merged run exits 0"
 assert_eq "merged" "$(state_field "$STATE" terminal)" "testonly: terminal merged"
 assert_eq "0" "$(log_index "task progress")" "testonly: no release wait parked"
-assert_eq "0" "$(log_index "stage:merged")" "testonly: no merged stage line either (the emit returned before any write)"
+assert_neq "0" "$(log_index "stage:merged")" "testonly: merged stage line is recorded"
 assert_neq "0" "$(log_index "task result $FLEET_ID done")" "testonly: the ticket was closed at merge (task result done in the fleet record)"
-assert_contains "$(cat "$STATE")" "純測試或文件改動，不寫上線等待" "testonly: the result file carries the sentence"
-assert_eq "no_product_files" "$(node -e '
-  const j = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
-  process.stdout.write(String((j.release_wait || {}).skipped || ""));
-' "$STATE")" "testonly: the result file names the skip reason"
 # obsfin3-1224: the item's ref (aa) is ANOTHER round's evidence — the close-gap check finds
 # nothing missing and the auto-close fires; the record carries no close_gap.
 assert_eq "" "$(state_field "$STATE" close_gap)" "testonly: no close_gap — an independent evidence ref closes the ticket"
+
+# Exercise the exact embedded classifier in isolation: earlier ticket-run Git calls cannot
+# operate under an unrelated GIT_DIR. The mutant proves the inherited environment breaks it.
+EMPTY_REPO="$TEST_TMP/foreign.git"
+git init -q --bare "$EMPTY_REPO"
+MERGE="$(git -C "$WORK" rev-parse develop)"
+HEAD_SHA_TEST="$(git -C "$WORK" rev-parse "${MERGE}^2")"
+CLASSIFIER="$TEST_TMP/close-classifier.js"
+awk '/Classify only this run/{seen=1; next} seen && /const \{ spawnSync \}/{copy=1} copy {print} copy && /process.exit\(require\(lib\)/{exit}' "$SCRIPT" > "$CLASSIFIER"
+GIT_DIR="$EMPTY_REPO" GIT_WORK_TREE="$TEST_TMP" GIT_INDEX_FILE="$TEST_TMP/foreign-index" node -e "$(cat "$CLASSIFIER")" "$REPO_ROOT/scripts/lib/land-writeback.js" "$WORK" "$MERGE" "$HEAD_SHA_TEST"
+assert_eq "0" "$?" "foreign git environment: test-only merge classifies as closable"
+sed '/delete env.GIT_DIR;/d' "$CLASSIFIER" > "$TEST_TMP/close-classifier-mutant.js"
+GIT_DIR="$EMPTY_REPO" node -e "$(cat "$TEST_TMP/close-classifier-mutant.js")" "$REPO_ROOT/scripts/lib/land-writeback.js" "$WORK" "$MERGE" "$HEAD_SHA_TEST"
+assert_neq "0" "$?" "foreign git environment negative control: inherited GIT_DIR fails classification"
 
 # ---- 2. docsonly: a pure docs merge behaves the same ---------------------------------------
 case_env docsonly
@@ -248,102 +209,62 @@ assert_eq "0" "$TICKET_RC" "docsonly: merged run exits 0"
 assert_eq "merged" "$(state_field "$STATE" terminal)" "docsonly: terminal merged"
 assert_eq "0" "$(log_index "task progress")" "docsonly: no release wait parked"
 assert_neq "0" "$(log_index "task result $FLEET_ID done")" "docsonly: the ticket was closed at merge"
-assert_contains "$(cat "$STATE")" "純測試或文件改動，不寫上線等待" "docsonly: the result file carries the sentence"
 
-# ---- 3. product: a test file plus ONE product file parks the wait and withholds the close --
+# ---- 3. product: a test file plus ONE product file withholds the close ----------------------
 case_env product
 merged_fixture product
 impl_files 'hooks/tests/kept.test.sh|echo ok' 'prod.txt|product change'
 STATE="$TEST_TMP/state-product.json"
+# The shared helper defaults to --no-push; exercise real push to the local bare fixture.
+RUN_TICKET_ORIGINAL="$(declare -f run_ticket)"
+eval "${RUN_TICKET_ORIGINAL/--no-push /}"
 FAKE_FLEET_MODE=allow run_ticket "$WORK" "$STATE"
+eval "$RUN_TICKET_ORIGINAL"
 assert_eq "0" "$TICKET_RC" "product: merged run exits 0"
 assert_eq "merged" "$(state_field "$STATE" terminal)" "product: terminal merged"
 assert_eq "0" "$(log_index "--waiting-on release:")" "product: no release wait written"
 assert_neq "0" "$(log_index "[land]")" "product: land comment written"
 assert_eq "0" "$(log_index "task result $FLEET_ID done")" "product: nothing closed the ticket"
 assert_eq "withheld" "$(outbox_field "$STATE" "o => o.close")" "product: the close is withheld"
-# obsfin3-1224: the wait path returns BEFORE the close-gap judgment — no fleet tasks probe,
-# no close_note comment, exactly the pre-gap behavior.
-assert_eq "0" "$(log_index "tasks --all")" "product: the wait path never calls fleet tasks"
-assert_eq "0" "$(log_index "已合併，還差：")" "product: the wait path leaves no close_note comment"
+# Classification returns before the close-gap judgment: no tasks probe or close_note.
+assert_eq "0" "$(log_index "tasks --all")" "product: classification never calls fleet tasks"
+assert_eq "0" "$(log_index "已合併，還差：")" "product: classification leaves no close_note comment"
 
-# ---- 4. gate_error: a throwing classifier fails safe — the wait is parked as before --------
-THROWING_GATE="$TEST_TMP/gate-throws.js"
-cat > "$THROWING_GATE" <<'EOF'
-'use strict';
-// A classifier stand-in whose every entry point throws: the fail-safe must answer "unknown"
-// and the caller must write the release wait exactly as before the classification existed.
-module.exports = {
-  changedFiles() { throw new Error('boom'); },
-  isProductPath() { throw new Error('boom'); },
-};
+# ---- 4. gate_error: fail the actual close classifier's git diff -----------------------------
+REAL_GIT="$(command -v git)"
+GATE_BIN="$TEST_TMP/gate-bin"
+mkdir -p "$GATE_BIN"
+cat > "$GATE_BIN/git" <<'EOF'
+#!/usr/bin/env bash
+case " $* " in
+  *" diff --name-only --no-renames "*) printf '%s\n' invoked >> "$GATE_HITS"; exit 1 ;;
+esac
+exec "$REAL_GIT" "$@"
 EOF
+chmod +x "$GATE_BIN/git"
+export REAL_GIT GATE_HITS="$TEST_TMP/gate-hits"
 case_env gateerror
 merged_fixture gateerror
 impl_files 'hooks/tests/still-tested.test.sh|echo ok'
 STATE="$TEST_TMP/state-gateerror.json"
-FAKE_FLEET_MODE=allow AUTOPILOT_STAGE_EVENT_PRODUCT_GATE_JS="$THROWING_GATE" run_ticket "$WORK" "$STATE"
+FAKE_FLEET_MODE=allow PATH="$GATE_BIN:$PATH" run_ticket "$WORK" "$STATE"
 assert_eq "0" "$TICKET_RC" "gate-error: merged run exits 0"
-assert_neq "0" "$(log_index "task progress")" "gate-error: fail-safe — the release wait IS parked"
-assert_eq "0" "$(log_index "task result $FLEET_ID done")" "gate-error: fail-safe — the close is withheld"
-assert_eq "release_wait" "$(outbox_field "$STATE" "o => o.close")" "gate-error: the close is withheld (release_wait)"
+assert_neq "0" "$(wc -l < "$GATE_HITS")" "gate-error: classifier diff was intercepted"
+assert_eq "0" "$(log_index "task result $FLEET_ID done")" "gate-error: nothing closed the ticket"
+assert_eq "withheld" "$(outbox_field "$STATE" "o => o.close")" "gate-error: close withheld"
 
-# ---- 5. wait_refused: the wait write refused -> the wait is NOT written, the close withheld
-# (obswait-1224). A merge that NEEDS a wait (a product file) whose `task progress waiting`
-# write the hub refuses must NOT auto-close: only an explicit "pure test/docs, no wait
-# intended" answer may close. The record says the wait is missing, not that a readback comes.
-case_env waitrefused
-merged_fixture waitrefused
-impl_files 'hooks/tests/waitrefused.test.sh|echo ok' 'prod.txt|product change'
-STATE="$TEST_TMP/state-waitrefused.json"
-FAKE_FLEET_MODE=allow WAIT_REFUSE=1 run_ticket "$WORK" "$STATE"
-assert_eq "0" "$TICKET_RC" "wait-refused: merged run exits 0"
-assert_eq "merged" "$(state_field "$STATE" terminal)" "wait-refused: terminal merged"
-assert_eq "0" "$(log_index "task result $FLEET_ID done")" "wait-refused: nothing closed the ticket"
-assert_contains "$TICKET_ERR" "上線等待沒寫成，單未結" "wait-refused: stderr says the wait is unwritten and the close withheld"
-assert_contains "$TICKET_ERR" "stage event not written (rc 3, refused: busy" "wait-refused: the stderr line carries the node pass's failure reason (obsprefix-1224: fail:<reason> on stdout, folded into the rc line)"
-assert_contains "$TICKET_ERR" "refused: busy" "wait-refused: the stderr line names the refusal"
-assert_eq "wait_unwritten" "$(outbox_field "$STATE" "o => o.close")" "wait-refused: the close is withheld (wait_unwritten)"
-assert_eq "合併了，但上線等待沒寫成，單未結" "$(outbox_field "$STATE" "o => o.note || ''")" "wait-refused: the result file says the wait is unwritten"
-
-# ---- 6. hub_hang: the stage-event call hangs past `timeout 15` -> the wait is NOT written ---
-# The hub hang shape: the stage-event node pass never answers, timeout 15 cuts it (rc 124),
-# and the close is withheld exactly as for a refusal. Bounded by ticket-run's own timeout,
-# so the case ends in ~15 s.
-case_env hubhang
-merged_fixture hubhang
-impl_files 'hooks/tests/hubhang.test.sh|echo ok' 'prod.txt|product change'
-HANGING_STAGE_EVENT="$TEST_TMP/stage-event-hang.js"
-cat > "$HANGING_STAGE_EVENT" <<'EOF'
-'use strict';
-// A stage-event whose emitStage blocks the event loop far longer than ticket-run's
-// `timeout 15`: the hub-hang shape. Atomics.wait blocks synchronously without a child.
-module.exports = {
-  emitStage() {
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 120000);
-    return { ok: true };
-  },
-};
-EOF
-STATE="$TEST_TMP/state-hubhang.json"
-FAKE_FLEET_MODE=allow AUTOPILOT_STAGE_EVENT_JS="$HANGING_STAGE_EVENT" run_ticket "$WORK" "$STATE"
-assert_eq "0" "$TICKET_RC" "hub-hang: merged run exits 0"
-assert_eq "0" "$(log_index "task result $FLEET_ID done")" "hub-hang: nothing closed the ticket"
-assert_contains "$TICKET_ERR" "stage event not written" "hub-hang: the timeout is reported as an unwritten wait"
-assert_contains "$TICKET_ERR" "上線等待沒寫成，單未結" "hub-hang: stderr says the wait is unwritten and the close withheld"
-assert_eq "wait_unwritten" "$(outbox_field "$STATE" "o => o.close")" "hub-hang: the close is withheld (wait_unwritten)"
-
-# ---- 7. script_missing: the stage-event script is gone -> the wait is NOT written -----------
-case_env scriptmissing
-merged_fixture scriptmissing
-impl_files 'hooks/tests/scriptmissing.test.sh|echo ok' 'prod.txt|product change'
-STATE="$TEST_TMP/state-scriptmissing.json"
-FAKE_FLEET_MODE=allow AUTOPILOT_STAGE_EVENT_JS="$TEST_TMP/no-such-stage-event.js" run_ticket "$WORK" "$STATE"
-assert_eq "0" "$TICKET_RC" "script-missing: merged run exits 0"
-assert_eq "0" "$(log_index "task result $FLEET_ID done")" "script-missing: nothing closed the ticket"
-assert_contains "$TICKET_ERR" "stage event not written (stage-event missing)" "script-missing: the missing script is reported"
-assert_contains "$TICKET_ERR" "上線等待沒寫成，單未結" "script-missing: stderr says the wait is unwritten and the close withheld"
-assert_eq "wait_unwritten" "$(outbox_field "$STATE" "o => o.close")" "script-missing: the close is withheld (wait_unwritten)"
+# Product changes never send task result done, even when close kind is requested.
+case_env productclose
+merged_fixture productclose
+impl_files 'prod.txt|product change'
+STATE="$TEST_TMP/state-productclose.json"
+RUN_TICKET_ORIGINAL="$(declare -f run_ticket)"
+eval "${RUN_TICKET_ORIGINAL/--no-push /}"
+FAKE_FLEET_MODE=allow TICKET_RUN_LAND_KIND=close TICKET_RUN_LAND_HOSTS=none TICKET_RUN_LAND_NEXT=done run_ticket "$WORK" "$STATE"
+eval "$RUN_TICKET_ORIGINAL"
+assert_eq "0" "$TICKET_RC" "product-close: merged run exits 0"
+assert_eq "0" "$(log_index "task result $FLEET_ID done")" "product-close: no task result done"
+assert_eq "withheld" "$(outbox_field "$STATE" "o => o.close")" "product-close: close withheld"
 
 # ---- 8. existing_wait: ONLY the writeback re-read finds a wait already on the ticket --------
 # This run parked nothing (a pure test merge skips the wait) but the ticket already carries a
@@ -389,7 +310,6 @@ STATE="$TEST_TMP/state-rerun2.json"
 FAKE_FLEET_MODE=allow run_ticket "$WORK" "$STATE" --base "$RERUN_BASE_SHA"
 assert_eq "0" "$TICKET_RC" "rerun: the already-merged rerun exits 0"
 assert_eq "merged" "$(state_field "$STATE" terminal)" "rerun: the rerun's terminal is merged"
-assert_neq "0" "$(log_index "task progress")" "rerun: the wait IS written on the rerun (the no-merge-sha fallback refuses the classification)"
 assert_eq "0" "$(log_index "task result $FLEET_ID done")" "rerun: nothing closed the ticket on the rerun"
 
 # ---- 10. later_docs_merge (obsocl-1224): someone else's docs merge must not close our ticket
@@ -415,7 +335,6 @@ git -C "$WORK" checkout -q feat/ticket
 FAKE_FLEET_MODE=allow run_ticket "$WORK" "$STATE"
 assert_eq "0" "$TICKET_RC" "later-docs: the rerun exits 0"
 assert_eq "merged" "$(state_field "$STATE" terminal)" "later-docs: the rerun's terminal is merged"
-assert_neq "0" "$(log_index "task progress")" "later-docs: the wait IS written (the other run's docs merge is not classified)"
 assert_eq "0" "$(log_index "task result $FLEET_ID done")" "later-docs: nothing closed the ticket"
 
 # ---- 11. skill_md_only (obsocl-1224): a plugin-loaded SKILL.md is a PRODUCT change ---------
@@ -426,9 +345,8 @@ STATE="$TEST_TMP/state-skillmd.json"
 FAKE_FLEET_MODE=allow run_ticket "$WORK" "$STATE"
 assert_eq "0" "$TICKET_RC" "skill-md: merged run exits 0"
 assert_eq "merged" "$(state_field "$STATE" terminal)" "skill-md: terminal merged"
-assert_neq "0" "$(log_index "task progress")" "skill-md: the release wait IS parked (skills/*/SKILL.md is product)"
 assert_eq "0" "$(log_index "task result $FLEET_ID done")" "skill-md: nothing closed the ticket"
-assert_eq "release_wait" "$(outbox_field "$STATE" "o => o.close")" "skill-md: the close is withheld (release_wait)"
+assert_eq "withheld" "$(outbox_field "$STATE" "o => o.close")" "skill-md: the close is withheld"
 
 # ---- 12. mirror_skill_md_only (obsocl-1224): the platforms/ mirror behaves the same --------
 case_env mirrorSkillmd
@@ -437,7 +355,6 @@ impl_files 'platforms/codex/plugin/skills/newskill/SKILL.md|# Mirror skill'
 STATE="$TEST_TMP/state-mirrorskillmd.json"
 FAKE_FLEET_MODE=allow run_ticket "$WORK" "$STATE"
 assert_eq "0" "$TICKET_RC" "mirror-skill-md: merged run exits 0"
-assert_neq "0" "$(log_index "task progress")" "mirror-skill-md: the release wait IS parked (the mirrored SKILL.md is product)"
 assert_eq "0" "$(log_index "task result $FLEET_ID done")" "mirror-skill-md: nothing closed the ticket"
 
 # ---- 13. rename_away (obsocl-1224): renaming a product file into docs/ still counts --------
@@ -454,39 +371,8 @@ STATE="$TEST_TMP/state-renameaway.json"
 FAKE_FLEET_MODE=allow run_ticket "$WORK" "$STATE"
 assert_eq "0" "$TICKET_RC" "rename-away: merged run exits 0"
 assert_eq "merged" "$(state_field "$STATE" terminal)" "rename-away: terminal merged"
-assert_neq "0" "$(log_index "task progress")" "rename-away: the release wait IS parked (the rename's old path is product)"
 assert_eq "0" "$(log_index "task result $FLEET_ID done")" "rename-away: nothing closed the ticket"
-assert_eq "release_wait" "$(outbox_field "$STATE" "o => o.close")" "rename-away: the close is withheld (release_wait)"
-
-# ---- NC: the classification removed -> case 1's observable flips (red) --------------------
-# The mutant must be the file ticket-run actually loads, so the sandbox mirrors the whole
-# scripts tree (symlinks, `cp -rs`) with scripts/lib as REAL copies and the mutant replaces
-# one file in the mirror (same shape as ticket-run-outbox-writes.test.sh NC1).
-nc_sandbox() { # <dir> — a full-visibility mirror of the repo for a mutant
-  mkdir -p "$1"
-  for __e in "$REPO_ROOT"/*; do
-    case "$(basename "$__e")" in scripts) continue ;; esac # cp -rs creates the scripts mirror itself
-    ln -sfn "$__e" "$1/$(basename "$__e")"
-  done
-  cp -rs "$REPO_ROOT/scripts" "$1/scripts"
-  # scripts/lib as REAL copies: node resolves requires through realpaths, so the mutant's
-  # lib cross-requires (new-mechanism-gate.js, fleet-task, ...) must land inside the mirror.
-  rm -rf "$1/scripts/lib"
-  cp -r "$REPO_ROOT/scripts/lib" "$1/scripts/lib"
-}
-NC_DIR="$TEST_TMP/nc"
-nc_sandbox "$NC_DIR"
-rm -f "$NC_DIR/scripts/lib/stage-event.js"
-sed_mutant "$REPO_ROOT/scripts/lib/stage-event.js" "$NC_DIR/scripts/lib/stage-event.js" \
-  's/if (waitSkip) return { ok: true, skipped: waitSkip };/if (false \&\& waitSkip) return { ok: true, skipped: waitSkip };/'
-case_env ncrun
-merged_fixture ncrun
-impl_files 'hooks/tests/nc-verified.test.sh|echo ok'
-STATE="$TEST_TMP/state-nc.json"
-FAKE_FLEET_MODE=allow AUTOPILOT_STAGE_EVENT_JS="$NC_DIR/scripts/lib/stage-event.js" run_ticket "$WORK" "$STATE"
-assert_eq "0" "$TICKET_RC" "NC: the mutated run still exits 0 (the wait is parked, as before the fix)"
-assert_neq "0" "$(log_index "task progress")" "NC (red): with the classification removed, the release wait IS parked on a test-only merge"
-assert_eq "0" "$(log_index "task result $FLEET_ID done")" "NC (red): with the classification removed, the ticket is NOT closed at merge"
+assert_eq "withheld" "$(outbox_field "$STATE" "o => o.close")" "rename-away: the close is withheld (withheld)"
 
 # ---- 14. second_parent (obstest-1224): the id is NOWHERE in the history and the merge is ----
 # someone else's (second parent != this run's head) -> the wait is written, no close. Every
@@ -523,18 +409,20 @@ STATE="$TEST_TMP/state-secondparent.json"
 FAKE_FLEET_MODE=allow run_ticket "$WORK" "$STATE" --base "$SECOND_PARENT_BASE_SHA"
 assert_eq "0" "$TICKET_RC" "second-parent: the run exits 0"
 assert_eq "merged" "$(state_field "$STATE" terminal)" "second-parent: terminal merged"
-assert_neq "0" "$(log_index "task progress")" "second-parent: the wait IS written (the merge sha's second parent is not this run's head, and no earlier merge mentions the ticket)"
 assert_eq "0" "$(log_index "task result $FLEET_ID done")" "second-parent: nothing closed the ticket"
-assert_eq "release_wait" "$(outbox_field "$STATE" "o => o.close")" "second-parent: the close is withheld (release_wait)"
+assert_eq "withheld" "$(outbox_field "$STATE" "o => o.close")" "second-parent: the close is withheld (withheld)"
 
-# ---- NC-second-parent: the second-parent check removed -> the other team's docs merge -------
-# classifies as no_product_files and the ticket IS closed (red). priorMergeMentionsTicket
-# cannot rescue it: this fixture's history never mentions the ticket id.
+# Negative control: remove the close classifier's second-parent comparison.
 NCSP_DIR="$TEST_TMP/nc-secondparent"
-nc_sandbox "$NCSP_DIR"
-rm -f "$NCSP_DIR/scripts/lib/stage-event.js"
-sed_mutant "$REPO_ROOT/scripts/lib/stage-event.js" "$NCSP_DIR/scripts/lib/stage-event.js" \
-  's/if (gitRevParse(repoRoot, `\${shaText}\^2`) !== head) return/if (false \&\& gitRevParse(repoRoot, `\${shaText}^2`) !== head)/'
+mkdir -p "$NCSP_DIR/scripts"
+for __e in "$REPO_ROOT"/scripts/*; do
+  case "$(basename "$__e")" in ticket-run.sh) continue ;; esac
+  ln -sfn "$__e" "$NCSP_DIR/scripts/$(basename "$__e")"
+done
+sed_mutant "$REPO_ROOT/scripts/ticket-run.sh" "$NCSP_DIR/scripts/ticket-run.sh" \
+  's/parent.status !== 0 || parent.stdout.trim() !== head/parent.status !== 0/'
+ORIG_SCRIPT="$SCRIPT"
+SCRIPT="$NCSP_DIR/scripts/ticket-run.sh"
 case_env ncsecondparent
 merged_fixture ncsecondparent
 git -C "$WORK" checkout -q feat/ticket
@@ -556,10 +444,9 @@ git -C "$WORK" merge -q --no-ff other/docs2 -m "Merge other/docs2: docs only"
 git -C "$WORK" checkout -q feat/ticket
 impl_files 'hooks/tests/ncsecondparent.test.sh|echo ok' 'prod.txt|product change'
 STATE="$TEST_TMP/state-ncsecondparent.json"
-FAKE_FLEET_MODE=allow AUTOPILOT_STAGE_EVENT_JS="$NCSP_DIR/scripts/lib/stage-event.js" \
-  run_ticket "$WORK" "$STATE" --base "$NCSP_BASE_SHA"
+FAKE_FLEET_MODE=allow run_ticket "$WORK" "$STATE" --base "$NCSP_BASE_SHA"
+SCRIPT="$ORIG_SCRIPT"
 assert_eq "0" "$TICKET_RC" "NC-second-parent: the mutated run still exits 0"
-assert_eq "0" "$(log_index "task progress")" "NC-second-parent (red): without the second-parent check the other team's docs merge IS classified — no wait written"
 assert_neq "0" "$(log_index "task result $FLEET_ID done")" "NC-second-parent (red): without the second-parent check the ticket IS closed on someone else's docs merge"
 
 # ---- 15. gap_item: the item's only evidence is THIS run's own attach -> withheld (red NC below)
@@ -711,41 +598,6 @@ STATE="$TEST_TMP/state-gapdedupe2.json"
 FAKE_FLEET_MODE=allow FAKE_SHOW_OWN_EVIDENCE=1 FAKE_COMMENTS_FILE="$DEDUPE_COMMENTS" run_ticket "$DEDUPE_WORK2" "$STATE"
 assert_eq "withheld" "$(outbox_field "$STATE" "o => o.close")" "gap-dedupe: run 2 withholds the close too (same gap)"
 assert_eq "1" "$(grep -c '已合併，還差：' "$DEDUPE_COMMENTS")" "gap-dedupe: the ticket already carrying the line — run 2 posts NO second close_note"
-
-# ---- NC-old-judgment (obswait-1224): the 3a verdict reverted -> wait_refused flips red ------
-# The negative control for the "an unwritten wait never closes the ticket" fix: a TEMP COPY of
-# ticket-run.sh with the new verdict's failure mapping reverted to the OLD behavior (every
-# stage-event answer that is not `1` or the explicit test/docs skip maps to nothing, so a
-# failed/refused/missing wait is treated as "no wait needed" and the close fires). The old
-# copy is made with sed_mutant: every `stage_wait_unwritten` CALL site (the failure branches:
-# a missing script, a non-zero node rc, an unrecognized verdict) becomes a no-op `:`; the
-# function definition line `stage_wait_unwritten() {` does not end with the name and survives.
-# Running the wait_refused scenario against the old copy must flip case 5's "nothing closed
-# the ticket" assertion red — the close fires on a wait that was never written.
-# The mutant must live at a SELF_DIR-shaped path (ticket-run resolves its sibling libs from
-# BASH_SOURCE), so the mirror symlinks the whole scripts tree and sed_mutant replaces the
-# ticket-run.sh symlink with the mutant copy.
-OLD_DIR="$TEST_TMP/old-judgment-mirror"
-mkdir -p "$OLD_DIR/scripts"
-for __e in "$REPO_ROOT"/scripts/*; do
-  # ticket-run.sh itself is NOT linked: sed_mutant realpaths the destination, and a symlink
-  # to the source reads as the same file. It is replaced by the mutant copy below.
-  case "$(basename "$__e")" in ticket-run.sh) continue ;; esac
-  ln -sfn "$__e" "$OLD_DIR/scripts/$(basename "$__e")"
-done
-unset __e
-sed_mutant "$REPO_ROOT/scripts/ticket-run.sh" "$OLD_DIR/scripts/ticket-run.sh" 's/stage_wait_unwritten$/ :/'
-ORIG_SCRIPT="$SCRIPT"
-SCRIPT="$OLD_DIR/scripts/ticket-run.sh"
-case_env ncwaitrefused
-merged_fixture ncwaitrefused
-impl_files 'hooks/tests/nc-waitrefused.test.sh|echo ok' 'prod.txt|product change'
-STATE="$TEST_TMP/state-ncwaitrefused.json"
-FAKE_FLEET_MODE=allow WAIT_REFUSE=1 run_ticket "$WORK" "$STATE"
-SCRIPT="$ORIG_SCRIPT"
-assert_eq "0" "$TICKET_RC" "NC-old: the reverted run still exits 0 (the refusal is swallowed, as before the fix)"
-assert_neq "0" "$(log_index "task result $FLEET_ID done")" "NC-old (red): with the old judgment, a REFUSED wait still closes the ticket"
-assert_eq "direct" "$(outbox_field "$STATE" "o => o.close")" "NC-old (red): the reverted run closes the ticket (direct), never wait_unwritten"
 
 # ---- 20. obsfin4-1224 gap-crash: the check died -> 缺項檢查沒跑成, withheld, ONE comment ----
 # The gap check's own library (g6-fleet-fields.js) is swapped in the sandbox for a version

@@ -2074,7 +2074,9 @@ close_merged_ticket() { # — called with the terminal; fires only on a merged, 
     const { spawnSync } = require("child_process");
     const [lib, repo, merge, head] = process.argv.slice(1);
     if (!merge || !head) process.exit(1);
-    const git = args => spawnSync("git", ["-C", repo, ...args], { encoding: "utf8", timeout: 15000 });
+    const env = { ...process.env };
+    delete env.GIT_DIR; delete env.GIT_WORK_TREE; delete env.GIT_INDEX_FILE;
+    const git = args => spawnSync("git", ["-C", repo, ...args], { encoding: "utf8", timeout: 15000, env });
     const parent = git(["rev-parse", "--verify", `${merge}^2`]);
     if (parent.status !== 0 || parent.stdout.trim() !== head) process.exit(1);
     process.exit(require(lib).closeChangeListAllows(git, merge) ? 0 : 1);

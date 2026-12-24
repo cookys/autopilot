@@ -201,15 +201,26 @@ test('not_attached_leaves_no_temp', () => {
   const tail = block.slice(attachedPoint);
   assert.ok(tail.includes('rm -f "$KNOWLEDGE_PROMPT_FILE"'), 'non-attached branch deletes the temp');
   assert.ok(tail.includes('KNOWLEDGE_PROMPT_FILE=""'), 'non-attached branch clears the variable');
-  // attached：照 GROK／CCSHIM 暫存任務書的清理點一起清，背景派工狀態清單也要帶上。
+  // attached：任務書暫存檔等整次派工收尾才刪——runner 段（grok／cc-shim）不在引擎跑完後
+  // 提早收掉，收尾歸 EXIT cleanup（與 PACKED_PROMPT_TEMP 同點），背景派工由子行程收尾一起刪。
   const grokIdx = src.indexOf('\n  rm -f "$GROK_PROMPT_FILE"');
   assert.ok(grokIdx > 0, 'grok runner cleanup site exists');
-  assert.ok(src.slice(grokIdx, grokIdx + 300).includes('rm -f "$KNOWLEDGE_PROMPT_FILE"'),
-    'grok cleanup site reaps the attached knowledge temp');
+  assert.ok(!src.slice(grokIdx, grokIdx + 300).includes('rm -f "$KNOWLEDGE_PROMPT_FILE"'),
+    'grok cleanup site leaves the attached knowledge temp to the closeout');
   const ccshimIdx = src.indexOf('\n  rm -f "$CCSHIM_PROMPT_FILE"');
   assert.ok(ccshimIdx > 0, 'cc-shim runner cleanup site exists');
-  assert.ok(src.slice(ccshimIdx, ccshimIdx + 300).includes('rm -f "$KNOWLEDGE_PROMPT_FILE"'),
-    'cc-shim cleanup site reaps the attached knowledge temp');
+  assert.ok(!src.slice(ccshimIdx, ccshimIdx + 300).includes('rm -f "$KNOWLEDGE_PROMPT_FILE"'),
+    'cc-shim cleanup site leaves the attached knowledge temp to the closeout');
+  const cleanupIdx = src.indexOf('  [ -n "${PACKED_PROMPT_TEMP:-}" ] && rm -f "$PACKED_PROMPT_TEMP"\n  # The knowledge-attach temp');
+  assert.ok(cleanupIdx > 0, 'cleanup() PACKED reap site exists');
+  assert.ok(src.slice(cleanupIdx, cleanupIdx + 420).includes('rm -f "$KNOWLEDGE_PROMPT_FILE"'),
+    'cleanup() reaps the attached knowledge temp with the prompt temps');
+  assert.ok(src.includes('rm -f "$knowledge_prompt_for_child"'),
+    'detached child reaps the attached knowledge temp with its prompt copies');
+  assert.ok(src.includes('\n  KNOWLEDGE_PROMPT_FILE=""'),
+    'detach handoff clears the parent reference instead of deleting the file');
+  assert.ok(!src.includes('capture_scratch_files || { AGENT_EXIT=1; }\n[ -n "${PACKED_PROMPT_TEMP:-}" ]'),
+    'inline tail no longer reaps PACKED_PROMPT_TEMP before the closeout');
   assert.ok(src.includes('CCSHIM_PROMPT_FILE KNOWLEDGE_PROMPT_FILE'),
     'detach state list carries KNOWLEDGE_PROMPT_FILE');
 });

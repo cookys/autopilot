@@ -2813,6 +2813,9 @@ cleanup() {
   release_local_lease || true
   [ "${LOCAL_LEASE_GRANTED:-0}" -eq 1 ] && write_manifest "$$" 2>/dev/null || true
   [ -n "${PACKED_PROMPT_TEMP:-}" ] && rm -f "$PACKED_PROMPT_TEMP"
+  # The knowledge-attach temp is the brief while it is attached: the closeout is the first
+  # point where nothing reads it anymore (fleet 01MAKR8EC7GDBWZSNM3TE6X9GZ).
+  [ -n "${KNOWLEDGE_PROMPT_FILE:-}" ] && rm -f "$KNOWLEDGE_PROMPT_FILE"
   [ -n "${SPARSE_PROMPT_FILE:-}" ] && rm -f "$SPARSE_PROMPT_FILE"
   [ -n "${CAMPAIGN_PROMPT_FILE:-}" ] && rm -f "$CAMPAIGN_PROMPT_FILE"
   [ -n "${CODEX_TICKET_PREFETCH_FILE:-}" ] && rm -f "$CODEX_TICKET_PREFETCH_FILE"
@@ -18355,9 +18358,9 @@ fs.appendFileSync(logPath, out);
 NODE
   fi
   rm -f "$CCSHIM_PROMPT_FILE"
-  # The engine is done: the attached knowledge temp (== PROMPT_FILE here) is reaped with the
-  # runner prompt temp, same site and same rationale (fleet 01MAKR8EC7GDBWZSNM3TE6X9GZ).
-  [ -n "$KNOWLEDGE_PROMPT_FILE" ] && rm -f "$KNOWLEDGE_PROMPT_FILE"
+  # The attached knowledge temp (if any) is NOT reaped here: between the engine and the
+  # closeout the brief is re-read (write-scope scope --brief "$PROMPT_FILE", fail closed),
+  # so it lives until the whole dispatch's cleanup() like the other prompt temps.
   if [ "${SANDBOX:-off}" = "bwrap" ]; then
     sandbox_count_denied   # after the result text is in LOG
     sandbox_teardown
@@ -18409,8 +18412,8 @@ Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (l
         _ "$WT" "$GROK_BIN" "$GROK_PROMPT_FILE" "$MODEL" "$GROK_EFFORT" "$PROVIDER_SESSION_ID"
   fi
   rm -f "$GROK_PROMPT_FILE"
-  # Engine done: reap the attached knowledge temp with the runner prompt temp (fleet 01MAKR8EC7GDBWZSNM3TE6X9GZ).
-  [ -n "$KNOWLEDGE_PROMPT_FILE" ] && rm -f "$KNOWLEDGE_PROMPT_FILE"
+  # The attached knowledge temp (if any) is NOT reaped here: it lives until the whole
+  # dispatch's cleanup() (fleet 01MAKR8EC7GDBWZSNM3TE6X9GZ), like the cc-shim branch.
 elif [ "$IS_QODER" -eq 1 ]; then
   EFFORT_SENT="$EFFORT"
   # Qoder CLI CN (qoderclicn 1.1.89). EDIT-ONLY + wrapper-commit, same rail as grok.
@@ -21254,6 +21257,7 @@ detached_main() {
   KEEP=1
   local packed_prompt_for_child="${PACKED_PROMPT_TEMP:-}"
   local campaign_prompt_for_child="${CAMPAIGN_PROMPT_FILE:-}"
+  local knowledge_prompt_for_child="${KNOWLEDGE_PROMPT_FILE:-}"
   # Decouple from the caller's prompt temp lifecycle: copy it into a child-owned file so the
   # parent's EXIT cleanup cannot yank it mid-run.
   local child_prompt="$RESULTS_DIR/${RUN_ID}.${STAGE}.prompt"
@@ -21420,6 +21424,9 @@ detached_main() {
   rm -f "$child_prompt" 2>/dev/null || true
   [ -n "$packed_prompt_for_child" ] && rm -f "$packed_prompt_for_child" 2>/dev/null || true
   [ -n "$campaign_prompt_for_child" ] && rm -f "$campaign_prompt_for_child" 2>/dev/null || true
+  # Same ownership as PACKED_PROMPT_TEMP above: the detached child reaps the attached
+  # knowledge temp with its prompt copies; the parent cleared its own reference at spawn.
+  [ -n "$knowledge_prompt_for_child" ] && rm -f "$knowledge_prompt_for_child" 2>/dev/null || true
   [ -n "${AGY_ENVELOPE:-}" ] && rm -f "$AGY_ENVELOPE" 2>/dev/null || true
   [ -n "${AGY_STDERR:-}" ] && rm -f "$AGY_STDERR" 2>/dev/null || true
   [ -n "${AGY_PARSED:-}" ] && rm -f "$AGY_PARSED" 2>/dev/null || true
@@ -21682,6 +21689,11 @@ dispatch_detached_run() {
   # The detached child now owns and removes this prompt copy.
   unset PACKED_PROMPT_TEMP
   unset CAMPAIGN_PROMPT_FILE
+  # The attached knowledge temp now belongs to the detached child (same transfer as
+  # PACKED_PROMPT_TEMP above). Cleared, NOT unset: cleanup() and the state readers
+  # dereference it directly, and the parent's EXIT cleanup must not delete the file
+  # out from under the child (fleet 01MAKR8EC7GDBWZSNM3TE6X9GZ).
+  KNOWLEDGE_PROMPT_FILE=""
   # Transfer continuation WO ownership to detached child: parent must NOT mark WO failed on EXIT
   # with a stale empty OUTCOME (child serializes/updates its own terminal state).
   # State file already snapshotted DISPATCH_CLOSEOUT_ARMED=1 for the child. Disarm the
@@ -22007,8 +22019,10 @@ if [ -n "${AFTER_RUN_CMD:-}" ] && [ "$AFTER_RUN_REEXEC" -eq 0 ]; then
 fi
 run_agent
 capture_scratch_files || { AGENT_EXIT=1; }
-[ -n "${PACKED_PROMPT_TEMP:-}" ] && rm -f "$PACKED_PROMPT_TEMP"
-[ -n "${CAMPAIGN_PROMPT_FILE:-}" ] && rm -f "$CAMPAIGN_PROMPT_FILE"
+# The prompt temps (PACKED_PROMPT_TEMP / CAMPAIGN_PROMPT_FILE / the knowledge-attach temp)
+# are deliberately NOT reaped here: readers between the engine and the closeout (the
+# write-scope brief parse in compute_artifacts / classify_outcome) still follow PROMPT_FILE.
+# The EXIT cleanup() owns their reap, same site for every path.
 trap 'AFTER_RUN_SIGNALLED=1; exit 130' INT
 trap 'AFTER_RUN_SIGNALLED=1; exit 143' TERM
 trap 'AFTER_RUN_SIGNALLED=1; exit 129' HUP

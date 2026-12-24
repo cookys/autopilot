@@ -30,7 +30,12 @@
 # run; the fake engine binaries save the FULL prompt they were handed to baked capture
 # files; all data is fake, nothing touches the network, and every original brief is clean.
 #   (4) attach_local_received — a LOCAL seat (--runner local, LOCAL_RUNNER=1) receives the
-#       marker and the lookup output.
+#       marker and the lookup output. This is the listed-endpoint control (b): glm_local
+#       is on local-sandbox-endpoints.json, so the attachment still arrives.
+#   (4u) attach_local_unlisted_never — --runner local --endpoint minimax (not on that
+#       list): the fake engine's captured prompt has no attachment and the manifest
+#       records engine_not_allowed. If an earlier gate refuses the dispatch before the
+#       engine, the capture stays empty (engine not started); that gate is not relaxed.
 #   (5) attach_secret_only_dropped — the lookup output carries a fake AWS-shaped key
 #       (assembled from parts in the test and the lookup; no full literal in any file):
 #       the local dispatch still runs, receives the ORIGINAL brief unchanged, stderr names
@@ -355,6 +360,13 @@ run_local_case() { # <repo> <wtp> <runs> <ktmp> <branch> <prompt-file>
 }
 start c4 run_local_case "$R4/repo" "$W4" "$RUNS4" "$KTMP4" feat-local-attach "$BRIEF"
 
+# --- (4u) attach_local_unlisted_never: --runner local --endpoint minimax is not a
+#          listed local sandbox endpoint. Same local stub as (4); the attachment must
+#          not be in the prompt the stub actually reads. ---
+R4U="$TEST_TMP/c4u"; setup_repo "$R4U/repo" py
+RUNS4U="$R4U/runs"; W4U="$R4U/wts"; KTMP4U="$R4U/tmp"; mkdir -p "$R4U" "$RUNS4U" "$W4U"
+CAP4U="$TEST_TMP/captured-c4u.txt"; : > "$CAP4U"
+
 # --- (5) attach_secret_only_dropped: the local dispatch runs, sends the ORIGINAL brief,
 #         stderr names the secret scan; a China-cloud model on opencode go gets none ---
 R5="$TEST_TMP/c5"; setup_repo "$R5/repo" secret
@@ -397,6 +409,26 @@ EOF
 }
 kt_local_stub_install "$TEST_TMP/kt-bin-5c" "$CAP5C"
 kt_local_stub_install "$TEST_TMP/kt-bin-5d" "$CAP5D"
+kt_local_stub_install "$TEST_TMP/kt-bin-4u" "$CAP4U"
+run_local_unlisted_case() {
+  TEST_BIN="$TEST_TMP/kt-bin-4u"   # start() runs this in a subshell: the override stays local
+  local repo="$R4U/repo" wtp="$W4U" runs="$RUNS4U" ktmp="$KTMP4U"
+  mkdir -p "$runs" "$wtp" "$ktmp"
+  (cd "$repo" && \
+    PATH="$TEST_BIN:$PATH" \
+    MINIMAX_API_KEY="fake-kt-minimax-key" \
+    TMPDIR="$ktmp" DISPATCH_DETACH=0 AUTOPILOT_DISPATCH_RUNS_DIR="$runs" \
+    AUTOPILOT_TEST_CN_GATE_OFF=1 AUTOPILOT_ENDPOINT_PREPROBE=off AUTOPILOT_LANE=kt-local \
+    AUTOPILOT_ENDPOINTS_ENV="$ktmp/no-endpoints.env" \
+    AUTOPILOT_GATEWAY_TOKEN_DIR="$ktmp/gw-tokens" \
+    env -u AUTOPILOT_FLEET_TASK -u HETERO_FLEET_TASK_ID \
+    "$SCRIPT" --no-verify-tip --context-window off --runner local --allow-parallel \
+    --pin-reason "test fixture" --model GLM-5.3-Flash \
+    --worktree-parent "$wtp" --repo-root "$repo" --scaffold-tier off \
+    --branch feat-local-unlisted --prompt-file "$BRIEF" --endpoint minimax \
+    2>"$runs/dispatch.stderr")
+}
+start c4u run_local_unlisted_case
 run_local_secret_case() {
   TEST_BIN="$TEST_TMP/kt-bin-5c"   # start() runs this in a subshell: the override stays local
   run_local_case "$R5C/repo" "$W5C" "$RUNS5C" "$KTMP5C" feat-local-secret "$BRIEF"
@@ -569,7 +601,7 @@ assert_eq "$(jget "$J" status)" "committed" "(3) status committed (scope check r
 assert_eq "$(jget "$J" skill_mode_effective)" "prompt" "(3) skill pack was active"
 
 # --- case assertion functions; each prints `ok <case>` / `not ok <case>` and the
-#     tail prints CASES_OK n/6 over the six allowlist/scan/cap cases. ---
+#     tail prints CASES_OK n/8 over the allowlist/scan/cap cases. ---
 # kt_knowledge_result <runs-dir> <label> — the manifest's knowledge_lookup.result; on a
 # missing manifest, fail with the dispatch's own stderr tail so the precondition is visible.
 kt_knowledge_result() {
@@ -613,6 +645,124 @@ case_assert_local_received() {
   assert_contains "$(cat "$CL_LOCAL_CAP" 2>/dev/null)" "knowledge-lookup" "(4) local engine received the marker"
   assert_contains "$(cat "$CL_LOCAL_CAP" 2>/dev/null)" "Prior-art sweep" "(4) local engine received the lookup output"
   assert_contains "$(cat "$CL_LOCAL_CAP" 2>/dev/null)" "SCOPE:" "(4) the original brief body still reaches the local engine"
+}
+# (a) unlisted local endpoint. The engine's captured prompt must not carry the
+# attachment, and the manifest records engine_not_allowed. When an earlier gate
+# stops the dispatch, the stub capture stays empty: the engine was not started.
+# In this sandbox that earlier gate is scripts/lib/runtime-paths.js:250:
+# "every parent of a private directory must belong to this user or root".
+# It is not relaxed so the dispatch can reach the attachment check.
+case_assert_local_unlisted_never() {
+  collect c4u
+  local cap; cap="$(cat "$CAP4U" 2>/dev/null)"
+  assert_not_contains "$cap" "knowledge-lookup" "(4u) unlisted local endpoint received no marker"
+  assert_not_contains "$cap" "Prior-art sweep" "(4u) unlisted local endpoint received no lookup output"
+  if [ -n "$cap" ]; then
+    printf 'c4u-engine-ran\n'
+    assert_contains "$cap" "SCOPE:" "(4u) the original brief still reaches the engine"
+    assert_eq "$(kt_knowledge_result "$RUNS4U" c4u "(4u)")" "engine_not_allowed" "(4u) manifest engine_not_allowed"
+    if [ -s "$R4U/repo/lookup-runs.log" ]; then
+      fail "(4u) the lookup script ran for an unlisted local endpoint"
+    fi
+  else
+    printf 'c4u-engine-not-started stderr: %s\n' "$(tail -c 500 "$RUNS4U/dispatch.stderr" 2>/dev/null | tr '\n' ' ')"
+    assert_eq "$(wc -c < "$CAP4U" | tr -d ' ')" "0" "(4u) engine was not started (empty capture)"
+    if [ -s "$R4U/repo/lookup-runs.log" ]; then
+      fail "(4u) the lookup script ran even though the engine never started"
+    fi
+  fi
+}
+# Pull knowledge_engine_allowed out of a dispatch-hetero.sh copy and define it here.
+# The copy's scripts/lib is what local_sandbox_endpoint_listed reads (SELF_DIR).
+kt_define_allowed_from() {
+  local script="$1"
+  local body
+  body="$(awk '
+    index($0, "knowledge_engine_allowed() {") {on=1}
+    on {
+      line=$0
+      sub(/^  /, "", line)
+      print line
+      if (line == "}") {exit}
+    }
+  ' "$script")"
+  [ -n "$body" ] || { fail "could not extract knowledge_engine_allowed from $script"; return 1; }
+  eval "$body"
+}
+# (c) registry unreadable on a COPY of scripts: attachment not allowed.
+# (d) the same copy with the new condition removed allows the (a) seat, so the
+#     test can see the condition.
+case_assert_registry_and_negative() {
+  local copy="$TEST_TMP/scripts-copy-ke"
+  rm -rf "$copy"
+  mkdir -p "$copy"
+  cp -a "$REPO_ROOT/scripts/dispatch-hetero.sh" "$copy/dispatch-hetero.sh"
+  mkdir -p "$copy/lib"
+  cp -a "$REPO_ROOT/scripts/lib/local-sandbox-endpoint.sh" "$copy/lib/local-sandbox-endpoint.sh"
+  cp -a "$REPO_ROOT/scripts/lib/local-sandbox-endpoints.json" "$copy/lib/local-sandbox-endpoints.json"
+  cp -a "$REPO_ROOT/scripts/lib/model-pool.js" "$copy/lib/model-pool.js"
+  # Break only the copy. The worktree original stays readable.
+  printf 'NOT JSON\n' > "$copy/lib/local-sandbox-endpoints.json"
+  (
+    unset LOCAL_RUNNER CCSHIM_LOCAL_LANE ENDPOINT RUNNER MODEL
+    export SELF_DIR="$copy"
+    # shellcheck disable=SC1091
+    . "$copy/lib/local-sandbox-endpoint.sh"
+    kt_define_allowed_from "$copy/dispatch-hetero.sh" || exit 1
+    LOCAL_RUNNER=1 RUNNER=cc-shim ENDPOINT=glm_local CCSHIM_LOCAL_LANE=0
+    if knowledge_engine_allowed; then
+      echo "allowed-unreadable"
+      exit 1
+    fi
+    LOCAL_RUNNER=0 CCSHIM_LOCAL_LANE=1 ENDPOINT=glm_local RUNNER=cc-shim
+    if knowledge_engine_allowed; then
+      echo "allowed-unreadable-lane"
+      exit 1
+    fi
+    echo "denied-unreadable"
+  ) > "$TEST_TMP/ke-unreadable.out" 2>"$TEST_TMP/ke-unreadable.err"
+  assert_eq "$(cat "$TEST_TMP/ke-unreadable.out")" "denied-unreadable" "(c) unreadable registry copy denies attachment"
+  # (d) negative control: drop the listed-endpoint condition from the copy, then
+  # the (a) seat (LOCAL_RUNNER=1, endpoint minimax) is allowed again.
+  local neg="$TEST_TMP/scripts-copy-ke-neg"
+  rm -rf "$neg"
+  mkdir -p "$neg/lib"
+  cp -a "$REPO_ROOT/scripts/dispatch-hetero.sh" "$neg/dispatch-hetero.sh"
+  cp -a "$REPO_ROOT/scripts/lib/local-sandbox-endpoint.sh" "$neg/lib/local-sandbox-endpoint.sh"
+  cp -a "$REPO_ROOT/scripts/lib/local-sandbox-endpoints.json" "$neg/lib/local-sandbox-endpoints.json"
+  cp -a "$REPO_ROOT/scripts/lib/model-pool.js" "$neg/lib/model-pool.js"
+  python3 - "$neg/dispatch-hetero.sh" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text()
+old = '''    if [ "${LOCAL_RUNNER:-0}" = 1 ] || { [ "$RUNNER" = cc-shim ] && [ "${CCSHIM_LOCAL_LANE:-0}" = 1 ]; }; then
+      [ -n "${ENDPOINT:-}" ] || return 1
+      local _ke_listed=0
+      local_sandbox_endpoint_listed "$ENDPOINT" || _ke_listed=$?
+      [ "$_ke_listed" -eq 0 ] || return 1
+      return 0
+    fi'''
+new = '''    if [ "${LOCAL_RUNNER:-0}" = 1 ] || { [ "$RUNNER" = cc-shim ] && [ "${CCSHIM_LOCAL_LANE:-0}" = 1 ]; }; then
+      return 0
+    fi'''
+if old not in t:
+    raise SystemExit("negative-control pattern missing")
+p.write_text(t.replace(old, new, 1))
+PY
+  (
+    unset LOCAL_RUNNER CCSHIM_LOCAL_LANE ENDPOINT RUNNER MODEL
+    export SELF_DIR="$neg"
+    # shellcheck disable=SC1091
+    . "$neg/lib/local-sandbox-endpoint.sh"
+    kt_define_allowed_from "$neg/dispatch-hetero.sh" || exit 1
+    LOCAL_RUNNER=1 RUNNER=cc-shim ENDPOINT=minimax CCSHIM_LOCAL_LANE=0
+    knowledge_engine_allowed && echo "allowed-without-condition" || echo "still-denied"
+  ) > "$TEST_TMP/ke-negative.out" 2>"$TEST_TMP/ke-negative.err"
+  assert_eq "$(cat "$TEST_TMP/ke-negative.out")" "allowed-without-condition" "(d) removing the new condition allows the unlisted local seat"
+  # The worktree original is still valid JSON.
+  node -e 'JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"))' \
+    "$REPO_ROOT/scripts/lib/local-sandbox-endpoints.json" \
+    || fail "(c) worktree registry was modified"
 }
 case_assert_secret_only_dropped() {
   collect c5
@@ -744,6 +894,8 @@ kt_case() { # <case-name> <assert-fn>: run the assertions, tag the case ok/not o
   fi
 }
 kt_case attach_local_received case_assert_local_received
+kt_case attach_local_unlisted_never case_assert_local_unlisted_never
+kt_case attach_registry_unreadable_and_negative case_assert_registry_and_negative
 kt_case attach_secret_only_dropped case_assert_secret_only_dropped
 kt_case attach_cn_cloud_never case_assert_cn_cloud_never
 kt_case attach_unknown_runner_never case_assert_unknown_runner_never
@@ -753,7 +905,7 @@ KT_OK=0
 for _kt_r in "${KT_CASEResults[@]}"; do
   case "$_kt_r" in "ok "*) KT_OK=$((KT_OK + 1)) ;; esac
 done
-printf 'CASES_OK %s/6\n' "$KT_OK"
+printf 'CASES_OK %s/8\n' "$KT_OK"
 unset _kt_r
 
 finalize_test

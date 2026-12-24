@@ -14922,8 +14922,16 @@ fi
 if [ "$EXAM" -ne 1 ] && [ "${SCRATCH:-0}" -ne 1 ] && [ "${FLEET_READONLY:-0}" -ne 1 ] \
   && [ -z "$CAMPAIGN_PROMPT_FILE" ] && [ -n "$REPO_ROOT" ] && [ -n "${PROMPT_FILE:-}" ]; then
   knowledge_engine_allowed() {
-    [ "${LOCAL_RUNNER:-0}" = 1 ] && return 0
-    [ "$RUNNER" = cc-shim ] && [ "${CCSHIM_LOCAL_LANE:-0}" = 1 ] && return 0
+    # Local seats attach only when the endpoint is non-empty and listed.
+    # local_sandbox_endpoint_listed: 0 listed, 1 not listed, 2 registry unreadable.
+    # Both 1 and 2 refuse the attachment (engine_not_allowed); the dispatch continues.
+    if [ "${LOCAL_RUNNER:-0}" = 1 ] || { [ "$RUNNER" = cc-shim ] && [ "${CCSHIM_LOCAL_LANE:-0}" = 1 ]; }; then
+      [ -n "${ENDPOINT:-}" ] || return 1
+      local _ke_listed=0
+      local_sandbox_endpoint_listed "$ENDPOINT" || _ke_listed=$?
+      [ "$_ke_listed" -eq 0 ] || return 1
+      return 0
+    fi
     case "$RUNNER" in codex|grok|claude-native) ;; *) return 1 ;; esac
     case "$(printf '%s' "$MODEL" | tr '[:upper:]' '[:lower:]')" in
       *kimi*|*minimax*|*glm*|*deepseek*|*qwen*) return 1 ;;

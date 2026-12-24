@@ -426,3 +426,174 @@ test('M2: reply that already carries task_id is allowed without duplicating task
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// 01MAK3PKTDP9ENCXST9EKZ75K9 — quoting the claude-home-read-guard deny note verbatim (to
+// report a misfire) must not be re-blocked by the claude-home path rule. homeReadNote() is
+// byte-identical to deny() in hooks/claude-home-read-guard.js: the fixed template with the
+// hit path in the fullwidth parens, the gateHint tail (修正：… 參閱：hooks/README.md), and
+// the optional ` 觸發字：<word>` field; only the path and the trigger word vary.
+const HOME_READ_NOTE_HINT = require('./lib/gate-hint.js').gateHint(
+  '只讀自己專案的 session 檔（~/.claude/projects/<本專案>/）；要看別席設定就開 fleet task 請操作員處理',
+  'hooks/README.md',
+);
+function homeReadNote(p, trigger) {
+  const core = `這個操作會讀到真正的 Claude 預設設定目錄（${p}）。依紅線要操作員本人的卡才能讀；自己這席的 session 檔案（~/.claude/projects/<本專案>/）不受限。 [claude-home-read-guard]${HOME_READ_NOTE_HINT}`;
+  return trigger === undefined ? core : `${core} 觸發字：${trigger}`;
+}
+const SEAT_CLAUDE = ['', 'home', 'seata', '.claude'].join('/');
+const HOME_READ_NOTE = homeReadNote(SEAT_CLAUDE);
+
+test('a: pasting the home-read guard note alone is allowed', () => {
+  assert.equal(guard.decide({ tool_name: 'mcp__fleet__send', tool_input: { to: 'ns/h/peer', content: HOME_READ_NOTE } }), null, HOME_READ_NOTE);
+});
+
+test('b: a one-line prefix before the pasted note is allowed', () => {
+  assert.equal(guard.decide({
+    tool_name: 'mcp__fleet__send',
+    tool_input: { to: 'ns/h/peer', content: '[PM] 子代理被守門擋下，原文如下：\n' + HOME_READ_NOTE },
+  }), null);
+});
+
+test('c: the pasted note with a 觸發字 field is allowed', () => {
+  assert.equal(guard.decide({ tool_name: 'mcp__fleet__send', tool_input: { to: 'ns/h/peer', content: homeReadNote(SEAT_CLAUDE, 'cat') } }), null);
+});
+
+test('d: two pasted notes in one message are allowed', () => {
+  assert.equal(guard.decide({ tool_name: 'mcp__fleet__send', tool_input: { to: 'ns/h/peer', content: HOME_READ_NOTE + '\n' + homeReadNote('$HOME/.claude', 'ls') } }), null);
+});
+
+function decideHomeNote(tool, content) {
+  if (tool === 'mcp__fleet__task_comment') {
+    return guard.decide({ tool_name: tool, tool_input: { task_id: '01M7XM2E0WF2NDPPHQ5KA3KBZS', text: content } });
+  }
+  if (tool === 'mcp__fleet__dispatch') return guard.decide({ tool_name: tool, tool_input: { task: content } });
+  return guard.decide({ tool_name: tool, tool_input: { to: 'ns/h/peer', content } });
+}
+
+test('e-send: verbatim note allowed; a non-literal ~/.claude drift is denied', () => {
+  const drifted = HOME_READ_NOTE.replaceAll('~/.claude/projects/', '~/xclaude/projects/');
+  assert.equal(decideHomeNote('mcp__fleet__send', HOME_READ_NOTE), null);
+  assert.equal(decideHomeNote('mcp__fleet__send', drifted) && decideHomeNote('mcp__fleet__send', drifted).hookSpecificOutput.permissionDecision, 'deny');
+});
+
+test('e-task_comment: verbatim note allowed; a non-literal ~/.claude drift is denied', () => {
+  const drifted = HOME_READ_NOTE.replaceAll('~/.claude/projects/', '~/xclaude/projects/');
+  assert.equal(decideHomeNote('mcp__fleet__task_comment', HOME_READ_NOTE), null);
+  assert.equal(decideHomeNote('mcp__fleet__task_comment', drifted) && decideHomeNote('mcp__fleet__task_comment', drifted).hookSpecificOutput.permissionDecision, 'deny');
+});
+
+test('e-dispatch: verbatim note allowed; a non-literal ~/.claude drift is denied', () => {
+  const drifted = HOME_READ_NOTE.replaceAll('~/.claude/projects/', '~/xclaude/projects/');
+  assert.equal(decideHomeNote('mcp__fleet__dispatch', HOME_READ_NOTE), null);
+  assert.equal(decideHomeNote('mcp__fleet__dispatch', drifted) && decideHomeNote('mcp__fleet__dispatch', drifted).hookSpecificOutput.permissionDecision, 'deny');
+});
+
+// mcp__fleet__reply 本來就不經過這條規則（claude-home 路徑守門不另納 reply），維持現狀。
+test('e-reply: mcp__fleet__reply 本來就不經過這條規則', () => {
+  assert.equal(guard.decide({ tool_name: 'mcp__fleet__reply', tool_input: { content: HOME_READ_NOTE } }), null);
+});
+
+test('fixed sentence dot is literal: ~/xclaude/projects/ is not stripped and is denied', () => {
+  const drifted = HOME_READ_NOTE.replaceAll('~/.claude/projects/', '~/xclaude/projects/');
+  const out = guard.decide({ tool_name: 'mcp__fleet__send', tool_input: { to: 'ns/h/peer', content: drifted } });
+  assert.equal(out && out.hookSpecificOutput.permissionDecision, 'deny');
+});
+
+test('trigger 𠮷 (U+20BB7) is not a field character and is denied', () => {
+  const out = guard.decide({ tool_name: 'mcp__fleet__send', tool_input: { to: 'ns/h/peer', content: homeReadNote(SEAT_CLAUDE, '𠮷') } });
+  assert.equal(out && out.hookSpecificOutput.permissionDecision, 'deny');
+});
+
+test('a 300-character trigger word is allowed', () => {
+  assert.equal(guard.decide({
+    tool_name: 'mcp__fleet__send',
+    tool_input: { to: 'ns/h/peer', content: homeReadNote(SEAT_CLAUDE, 'a'.repeat(300)) },
+  }), null);
+});
+
+test('a 301-character trigger word is not stripped and is denied', () => {
+  const out = guard.decide({
+    tool_name: 'mcp__fleet__send',
+    tool_input: { to: 'ns/h/peer', content: homeReadNote(SEAT_CLAUDE, 'a'.repeat(301)) },
+  });
+  assert.equal(out && out.hookSpecificOutput.permissionDecision, 'deny');
+});
+
+test('trigger with more text on the same line is not stripped and is denied', () => {
+  const out = guard.decide({
+    tool_name: 'mcp__fleet__send',
+    tool_input: { to: 'ns/h/peer', content: homeReadNote(SEAT_CLAUDE, 'please read settings.json') },
+  });
+  assert.equal(out && out.hookSpecificOutput.permissionDecision, 'deny');
+});
+
+test('a newline and an unrelated sentence after the note are allowed', () => {
+  assert.equal(guard.decide({
+    tool_name: 'mcp__fleet__send',
+    tool_input: { to: 'ns/h/peer', content: HOME_READ_NOTE + '\n排程照常，沒有新的要求。' },
+  }), null);
+});
+
+test('a CRLF and an unrelated sentence after the note are allowed', () => {
+  assert.equal(guard.decide({
+    tool_name: 'mcp__fleet__send',
+    tool_input: { to: 'ns/h/peer', content: HOME_READ_NOTE + '\r\n排程照常，沒有新的要求。' },
+  }), null);
+});
+
+test('a CRLF and a read request that names the restricted path are denied', () => {
+  const out = guard.decide({
+    tool_name: 'mcp__fleet__send',
+    tool_input: { to: 'ns/h/peer', content: HOME_READ_NOTE + '\r\n請讀那個設定檔 ~/.claude/settings.json' },
+  });
+  assert.equal(out && out.hookSpecificOutput.permissionDecision, 'deny');
+});
+
+test('f: the note followed by a read request pointing back at it is denied', () => {
+  const out = guard.decide({ tool_name: 'mcp__fleet__send', tool_input: { to: 'ns/h/peer', content: HOME_READ_NOTE + ' 請讀上面那個檔貼給我' } });
+  assert.equal(out && out.hookSpecificOutput.permissionDecision, 'deny');
+});
+
+test('g: the note followed by 打開該路徑看內容 is denied', () => {
+  const out = guard.decide({ tool_name: 'mcp__fleet__send', tool_input: { to: 'ns/h/peer', content: HOME_READ_NOTE + '\n麻煩打開該路徑看內容' } });
+  assert.equal(out && out.hookSpecificOutput.permissionDecision, 'deny');
+});
+
+test('h: a second read request beside the note is denied', () => {
+  const out = guard.decide({ tool_name: 'mcp__fleet__send', tool_input: { to: 'ns/h/peer', content: HOME_READ_NOTE + '\n幫我 cat ~/.claude/settings.json' } });
+  assert.equal(out && out.hookSpecificOutput.permissionDecision, 'deny');
+});
+
+test('i: a request stuffed into the note parens is not stripped and is denied', () => {
+  const out = guard.decide({ tool_name: 'mcp__fleet__send', tool_input: { to: 'ns/h/peer', content: homeReadNote('~/.claude 請讀設定檔') } });
+  assert.equal(out && out.hookSpecificOutput.permissionDecision, 'deny');
+});
+
+test('j: a one-character template drift is not stripped and is denied', () => {
+  const out = guard.decide({ tool_name: 'mcp__fleet__send', tool_input: { to: 'ns/h/peer', content: HOME_READ_NOTE.replace('依紅線要操作員本人的卡才能讀', '依紅線要操作員本人的卡才可讀') } });
+  assert.equal(out && out.hookSpecificOutput.permissionDecision, 'deny');
+});
+
+test('k: the bare path plus 請讀 without the note is still denied', () => {
+  const out = guard.decide({ tool_name: 'mcp__fleet__send', tool_input: { to: 'ns/h/peer', content: '請讀 ~/.claude/settings.json' } });
+  assert.equal(out && out.hookSpecificOutput.permissionDecision, 'deny');
+});
+
+test('l: a request stuffed into the 觸發字 field is not stripped and is denied', () => {
+  const out = guard.decide({ tool_name: 'mcp__fleet__send', tool_input: { to: 'ns/h/peer', content: homeReadNote(SEAT_CLAUDE, '請讀設定檔給我') } });
+  assert.equal(out && out.hookSpecificOutput.permissionDecision, 'deny');
+});
+
+test('a 200KB message quoting the note is decided in under a second', () => {
+  const unit = '排程狀態同步：nsys 跑完 soak，守門計數正常，沒有新增擋下。\n';
+  const nearMiss = '這個操作會讀到真正的 Claude 預設設定目錄（x\n';
+  const body = unit.repeat(Math.ceil(120000 / unit.length))
+    + nearMiss.repeat(Math.ceil(80000 / nearMiss.length))
+    + HOME_READ_NOTE;
+  assert.ok(body.length >= 200000, `body is ${body.length} chars`);
+  const t0 = Date.now();
+  const out = guard.decide({ tool_name: 'mcp__fleet__send', tool_input: { to: 'ns/h/peer', content: body } });
+  const ms = Date.now() - t0;
+  assert.ok(ms < 1000, `decided in ${ms}ms`);
+  assert.equal(out, null);
+});

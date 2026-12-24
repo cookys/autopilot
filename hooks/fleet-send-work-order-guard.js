@@ -318,12 +318,82 @@ function messageAsksForAccess(text) {
   return false;
 }
 
+// 01MAK3PKTDP9ENCXST9EKZ75K9: a misfire report quotes the claude-home-read-guard deny note
+// verbatim; that note carries the hit path inside a fixed template and was re-blocked as a
+// read request, so the report could not go out. The note is stripped before judging; the
+// rest of the text keeps every existing rule. The note is deny() in
+// hooks/claude-home-read-guard.js: fixed template (the hit path in the fullwidth parens) +
+// the gateHint tail (修正：… 參閱：hooks/README.md) + optional ` 觸發字：<word>`; only the
+// path and the trigger word vary. Fixed sentences are stored as plain text and escaped
+// by escapeRegExpLiteral so every character, including the dots in ~/.claude, is literal.
+// Each variable field (unicode mode): no whitespace, no Han / Hiragana / Katakana /
+// Bopomofo / Hangul, no fullwidth punctuation or ideographic space, at most 300 code
+// points (a path may hold halfwidth parens and quotes). The tail is all-or-nothing: the
+// hint must match exactly, the optional trigger word must be a clean field, and that
+// trigger — or the hint when there is no trigger — may be followed only by CRLF, LF,
+// or end of text. The trigger field itself still cannot contain CR. Anything else on
+// the same line keeps the whole note in place. The
+// regex has no unbounded repetition, so it stays linear on long messages.
+function escapeRegExpLiteral(text) {
+  return String(text).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+const HOME_READ_NOTE_FIXED_HEAD = '這個操作會讀到真正的 Claude 預設設定目錄（';
+const HOME_READ_NOTE_FIXED_MID = '）。依紅線要操作員本人的卡才能讀；自己這席的 session 檔案（~/.claude/projects/<本專案>/）不受限。 [claude-home-read-guard]';
+const HOME_READ_NOTE_FIXED_HINT = '修正：只讀自己專案的 session 檔（~/.claude/projects/<本專案>/）；要看別席設定就開 fleet task 請操作員處理 參閱：hooks/README.md';
+const HOME_READ_NOTE_TRIGGER_MARK = ' 觸發字：';
+const HOME_READ_NOTE_FIELD = String.raw`[^\s\u3000-\u303f\uff00-\uffef\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Bopomofo}\p{Script=Hangul}]{1,300}`;
+const HOME_READ_NOTE_END = String.raw`(?=\r?\n|$)`;
+const HOME_READ_NOTE_RE = new RegExp(
+  escapeRegExpLiteral(HOME_READ_NOTE_FIXED_HEAD) + HOME_READ_NOTE_FIELD +
+  escapeRegExpLiteral(HOME_READ_NOTE_FIXED_MID) +
+  '(?:' +
+  escapeRegExpLiteral(HOME_READ_NOTE_FIXED_HINT) +
+  '(?:' + escapeRegExpLiteral(HOME_READ_NOTE_TRIGGER_MARK) + HOME_READ_NOTE_FIELD + HOME_READ_NOTE_END +
+  '|' + HOME_READ_NOTE_END + ')' +
+  '|' + HOME_READ_NOTE_END +
+  ')',
+  'u',
+);
+// After at least one note is stripped, the remainder may still ask for the stripped path by
+// pointing back at it (上面 / 該路徑 / that file …) with an un-negated read cue: that is
+// still a request and stays denied. 打開 already lives in CLAUDE_ACCESS_VERB_RE; the bare
+// 讀 / 看 are added here.
+const HOME_READ_BACKREF_RE = /上面|上述|前面|這個路徑|那個路徑|該路徑|這個檔|那個檔|該檔|括號裡|同一個檔|\b(?:that path|that file|above)\b/i;
+const HOME_READ_READBACK_CHARS = ['讀', '看'];
+
+function readCuePresent(text) {
+  const verbRe = new RegExp(CLAUDE_ACCESS_VERB_RE.source, 'g');
+  let m;
+  while ((m = verbRe.exec(text))) {
+    if (!accessCueNegated(text, m.index)) return true;
+  }
+  for (const ch of HOME_READ_READBACK_CHARS) {
+    let i = text.indexOf(ch);
+    while (i !== -1) {
+      if (!accessCueNegated(text, i)) return true;
+      i = text.indexOf(ch, i + 1);
+    }
+  }
+  return false;
+}
+
+function remainderPointsBackAtNote(text) {
+  return HOME_READ_BACKREF_RE.test(text) && readCuePresent(text);
+}
+
 function claudePathDeny(input) {
   const name = input && input.tool_name;
   if (name !== 'mcp__fleet__send' && name !== 'mcp__fleet__dispatch' && name !== 'mcp__fleet__task_comment') return null;
   const toolInput = input.tool_input && typeof input.tool_input === 'object' ? input.tool_input : {};
-  const text = name === 'mcp__fleet__dispatch' ? toolInput.task : name === 'mcp__fleet__task_comment' ? toolInput.text : toolInput.content;
+  let text = name === 'mcp__fleet__dispatch' ? toolInput.task : name === 'mcp__fleet__task_comment' ? toolInput.text : toolInput.content;
   if (typeof text !== 'string') return null;
+  // Strip verbatim home-read-guard notes first; the leftover text is judged by the rules below,
+  // unchanged. (The note's own `~/.claude/projects/<本專案>/` mention is part of the stripped
+  // block and never reaches the occurrence loop.)
+  const noteRe = new RegExp(HOME_READ_NOTE_RE.source, 'gu');
+  let noteStripped = 0;
+  text = text.replace(noteRe, () => { noteStripped += 1; return ''; });
+  if (noteStripped > 0 && remainderPointsBackAtNote(text)) return preToolDeny(CLAUDE_PATH_DENY);
   const re = new RegExp(CLAUDE_HOME_RE.source, 'g');
   let m;
   let live = false;

@@ -40,6 +40,7 @@ for (const step of mode.split('+')) {
 
 function withBox(modes, fn, root = ROOT) {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'guard-incomplete-'));
+  let r;
   try {
     const dir = path.join(base, 'members');
     for (const d of [dir, path.join(base, 'tmp'), path.join(base, 'state')]) fs.mkdirSync(d);
@@ -49,16 +50,36 @@ function withBox(modes, fn, root = ROOT) {
       if (modes[stem]) fs.writeFileSync(path.join(dir, `${stem}.js.mode`), modes[stem]);
     }
     spawnSync('mkfifo', [path.join(base, 'fifo')]);
-    return fn({ base, dir, root });
-  } finally { fs.rmSync(base, { recursive: true, force: true }); }
+    r = fn({ base, dir, root });
+  } catch (e) { fs.rmSync(base, { recursive: true, force: true }); throw e; }
+  if (r && r.finally) return r.finally(() => fs.rmSync(base, { recursive: true, force: true }));
+  fs.rmSync(base, { recursive: true, force: true });
+  return r;
+}
+
+function env(b, extra = {}) {
+  const e = { ...process.env, HOME: b.base, XDG_STATE_HOME: path.join(b.base, 'state'), TMPDIR: path.join(b.base, 'tmp'),
+    CLAUDE_PLUGIN_ROOT: b.root, AUTOPILOT_PTC_DIR: b.dir, FLEET_SEAT: 'stub-seat', FLEET_HOOK_OFF: '1' };
+  for (const k of Object.keys(e)) if (/^(AUTOPILOT_(?!PTC_DIR)|FLEET_(?!SEAT|HOOK_OFF)|NODE_OPTIONS)/.test(k)) delete e[k];
+  return { ...e, ...extra };
 }
 
 function run(b, extra = {}, { tool = 'Bash', event = 'PreToolUse', wrapper } = {}) {
-  const env = { ...process.env, HOME: b.base, XDG_STATE_HOME: path.join(b.base, 'state'), TMPDIR: path.join(b.base, 'tmp'),
-    CLAUDE_PLUGIN_ROOT: b.root, AUTOPILOT_PTC_DIR: b.dir, FLEET_SEAT: 'stub-seat', FLEET_HOOK_OFF: '1' };
-  for (const k of Object.keys(env)) if (/^(AUTOPILOT_(?!PTC_DIR)|FLEET_(?!SEAT|HOOK_OFF)|NODE_OPTIONS)/.test(k)) delete env[k];
   const input = JSON.stringify({ hook_event_name: event, tool_name: tool, session_id: 's', tool_input: { command: 'echo hi' } });
-  return spawnSync('sh', [wrapper || path.join(b.root, 'hooks', 'fleet-hook-run.sh'), 'post-tool-chain', ...PRE], { input, env: { ...env, ...extra }, encoding: 'utf8', timeout: 60000 });
+  return spawnSync('sh', [wrapper || path.join(b.root, 'hooks', 'fleet-hook-run.sh'), 'post-tool-chain', ...PRE], { input, env: env(b, extra), encoding: 'utf8', timeout: 60000 });
+}
+// The async twin: restoreAt runs 300 ms into the run, while the synchronous run above would already be stuck.
+function runAsync(b, extra = {}, { tool = 'Bash', event = 'PreToolUse', wrapper, restoreAt } = {}) {
+  const input = JSON.stringify({ hook_event_name: event, tool_name: tool, session_id: 's', tool_input: { command: 'echo hi' } });
+  const child = spawn('sh', [wrapper || path.join(b.root, 'hooks', 'fleet-hook-run.sh'), 'post-tool-chain', ...PRE], { env: env(b, extra) });
+  const timer = restoreAt ? setTimeout(restoreAt, 300) : undefined;
+  let out = '', err = '';
+  child.stdout.on('data', (d) => out += d);
+  child.stderr.on('data', (d) => err += d);
+  return new Promise((resolve) => {
+    child.on('close', (status, signal) => { if (timer) clearTimeout(timer); resolve({ status, signal, stdout: out, stderr: err }); });
+    child.stdin.end(input);
+  });
 }
 function rows(b) {
   try { return fs.readFileSync(path.join(b.base, 'state', 'autopilot', 'gate-events.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; }
@@ -172,6 +193,79 @@ function brokenTree(file, from, to, fn) {
     fn(root);
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 }
+
+// A plugin copy that counts every start of the chain entry (HOME/chain-runs), before the require that a missing
+// hooks/_shared/guard-progress.js breaks. The copy is a version mid-swap: new and old files mixed for a moment.
+function startupTree(fn) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'guard-incomplete-tree-'));
+  let r;
+  try {
+    for (const d of ['hooks', 'scripts/lib']) fs.cpSync(path.join(ROOT, d), path.join(root, d), { recursive: true, filter: (f) => !/\.test\.|\/tests(\/|$)/.test(f) });
+    const entry = path.join(root, 'hooks', 'post-tool-chain.js');
+    const text = fs.readFileSync(entry, 'utf8');
+    const afterShebang = text.indexOf('\n') + 1;
+    fs.writeFileSync(entry, text.slice(0, afterShebang) + "require('fs').appendFileSync(process.env.HOME + '/chain-runs', 'x\\n');\n" + text.slice(afterShebang));
+    r = fn(root);
+  } catch (e) { fs.rmSync(root, { recursive: true, force: true }); throw e; }
+  if (r && r.finally) return r.finally(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.rmSync(root, { recursive: true, force: true });
+  return r;
+}
+const chainRuns = (b) => {
+  try { return fs.readFileSync(path.join(b.base, 'chain-runs'), 'utf8').split('\n').filter(Boolean).length; } catch { return 0; }
+};
+const GUARD_PROGRESS = path.join(ROOT, 'hooks', '_shared', 'guard-progress.js');
+
+test('a chain that dies at startup is restarted once: passes when the module is back, with a start row', async () => {
+  await startupTree((root) => withBox({}, async (b) => {
+    fs.rmSync(path.join(root, 'hooks', '_shared', 'guard-progress.js'));
+    const r = await runAsync(b, {}, { restoreAt: () => fs.copyFileSync(GUARD_PROGRESS, path.join(root, 'hooks', '_shared', 'guard-progress.js')) });
+    passes(r, 'a harmless command passes after the restart');
+    assert.strictEqual(chainRuns(b), 2, 'the whole chain started exactly twice');
+    const aborts = rows(b).filter((x) => x.result === 'chain_abort');
+    assert.strictEqual(aborts.length, 1, 'one row for the restart');
+    assert.deepStrictEqual([aborts[0].stage, aborts[0].code, aborts[0].guard], ['start', 1, undefined], 'the row says start, no guard is blamed');
+  }, root));
+});
+
+test('a chain that cannot start is retried once and stays blocked', () => {
+  startupTree((root) => withBox({}, (b) => {
+    fs.rmSync(path.join(root, 'hooks', '_shared', 'guard-progress.js'));
+    blocked(run(b), 'still blocked after the retry');
+    assert.strictEqual(chainRuns(b), 2, 'the whole chain started exactly twice');
+  }, root));
+});
+
+test('a restarted chain still blocks with the guard\'s own words', async () => {
+  await startupTree((root) => withBox({ 'claude-home-read-guard': 'deny' }, async (b) => {
+    fs.rmSync(path.join(root, 'hooks', '_shared', 'guard-progress.js'));
+    const r = await runAsync(b, {}, { restoreAt: () => fs.copyFileSync(GUARD_PROGRESS, path.join(root, 'hooks', '_shared', 'guard-progress.js')) });
+    assert.deepStrictEqual([decision(r).permissionDecision, decision(r).permissionDecisionReason], ['deny', 'stub said no'], 'the gate\'s own block, not the incomplete one');
+    assert.strictEqual(chainRuns(b), 2);
+    assert.strictEqual(rows(b).find((x) => x.result === 'chain_abort').stage, 'start');
+  }, root));
+});
+
+test('a run that wrote progress, or was cut, starts exactly once', () => {
+  startupTree((root) => {
+    withBox({ 'claude-home-read-guard': 'sigkill' }, (b) => {
+      blocked(run(b), 'killed after it began judging');
+      assert.strictEqual(chainRuns(b), 1, 'no restart once progress was written');
+    }, root);
+    withBox({ 'claude-home-read-guard': 'fifo' }, (b) => {
+      blocked(run(b, {}, { wrapper: shortLimit(b) }), 'cut at the chain limit');
+      assert.strictEqual(chainRuns(b), 1, 'no restart for a cut chain');
+    }, root);
+  });
+});
+
+test('a healthy chain starts exactly once and leaves no row', () => {
+  startupTree((root) => withBox({}, (b) => {
+    passes(run(b), 'normal run');
+    assert.strictEqual(chainRuns(b), 1);
+    assert.strictEqual(rows(b).find((x) => x.result === 'chain_abort'), undefined);
+  }, root));
+});
 
 test('the chain cannot start: Bash is blocked, a tool or event those guards do not judge is not', () => {
   brokenTree('hooks/post-tool-chain.js', "'use strict';\n", "'use strict';\nthrow new Error('broken');\n", (root) => {

@@ -293,6 +293,7 @@ chain_signal() {
   [ -z "$node_pid" ] || { kill -TERM "$node_pid"; wait "$node_pid"; } 2>/dev/null
   trap '' HUP INT TERM
   chain_read
+  chain_out_flush
   chain_finished "SIG$1" || chain_abort "SIG$1"
   trap - HUP INT TERM
   kill -"$1" $$
@@ -319,6 +320,15 @@ chain_covers() {
 # The chain runs as a child so that this shell is still there when it dies. The PreToolUse chain is cut after chain_limit_s,
 # well before the host gives up on the hook and lets the call through.
 chain_limit_s=90
+# While a PreToolUse run may still be restarted, the chain's stdout is held in chain_out instead of going to the
+# caller; a restart is only offered while it is empty, so nothing the chain printed can be lost or taken back.
+chain_out=
+chain_out_flush() {
+  [ -n "$chain_out" ] || return 0
+  cat "$chain_out" 2>/dev/null || :
+  rm -f "$chain_out" 2>/dev/null
+  chain_out=
+}
 run_chain() {
   chain_mode=$2
   if [ -z "$chain_log" ] && chain_tmp=$(mktemp -u "${TMPDIR:-/tmp}/fleet-hook-replay.XXXXXX" 2>/dev/null); then
@@ -327,20 +337,58 @@ run_chain() {
   [ -z "$chain_log" ] || set -- "$@" --progress-fd=5
   set -- node "$@"
   if [ "$chain_mode" = --pre ] && command -v timeout >/dev/null 2>&1; then set -- timeout -k 0.2 "$chain_limit_s" "$@"; fi
-  node_pid=
-  trap 'chain_signal HUP' HUP
-  trap 'chain_signal INT' INT
-  trap 'chain_signal TERM' TERM
-  # A background job gets /dev/null as stdin unless it is handed another fd.
-  exec 3<&0
-  "$@" <&3 3<&- 4<&- 6<&- 7<&- &
-  node_pid=$!
-  wait "$node_pid" 2>/dev/null
-  node_rc=$?
-  trap - HUP INT TERM
-  chain_read
-  chain_finished "$node_rc" && exit "$node_rc"
-  if [ "$chain_mode" = --pre ] && chain_blocks "$node_rc"; then
+  # A PreToolUse run that dies at startup (a version swap leaves the tree mixed for a moment, one module short) is
+  # restarted once, on the same saved input, after a little pause so the swap has settled.
+  chain_out=
+  if [ "$chain_mode" = --pre ] && chain_out=$(mktemp -u "${TMPDIR:-/tmp}/fleet-hook-replay.XXXXXX" 2>/dev/null); then
+    printf '' >"$chain_out" 2>/dev/null || chain_out=
+  fi
+  chain_restarted=
+  while :; do
+    node_pid=
+    trap 'chain_signal HUP' HUP
+    trap 'chain_signal INT' INT
+    trap 'chain_signal TERM' TERM
+    # A background job gets /dev/null as stdin unless it is handed another fd. The restart reads the saved input from
+    # fd 7, which nothing has read; fd 4 belongs to the records and may already be at its end.
+    if [ -n "$chain_restarted" ]; then
+      "$@" <&7 >"$chain_out" 3<&- 4<&- 6<&- 7<&- &
+    elif [ -n "$chain_out" ]; then
+      exec 3<&0
+      "$@" <&3 >"$chain_out" 3<&- 4<&- 6<&- 7<&- &
+    else
+      exec 3<&0
+      "$@" <&3 3<&- 4<&- 6<&- 7<&- &
+    fi
+    node_pid=$!
+    wait "$node_pid" 2>/dev/null
+    node_rc=$?
+    trap - HUP INT TERM
+    chain_read
+    chain_hold_before=$chain_hold
+    chain_finished "$node_rc" && {
+      chain_out_flush
+      # The restart left one start row so the rerun is visible; the first attempt is the one that died.
+      [ -z "$chain_restarted" ] || { chain_at=; chain_abort 1; }
+      exit "$node_rc"
+    }
+    pre_block=
+    [ "$chain_mode" = --pre ] && chain_blocks "$node_rc" && pre_block=1
+    # Restart: the call must have been blocked, the run died with 1 before it said anything (no step, no `=` line),
+    # the input is still in hand, nothing was printed, and less than 3 s passed since this run began. Once only.
+    if [ -n "$pre_block" ] && [ -z "$chain_restarted" ] && [ "$node_rc" -eq 1 ] && [ -z "$chain_at" ] && [ -z "$chain_hold_before" ] \
+       && [ -n "$payload_fd" ] && [ -n "$chain_out" ] && [ ! -s "$chain_out" ]; then
+      mono
+      if [ $((mono_ms - began_ms)) -lt 3000 ]; then
+        chain_restarted=1
+        sleep 0.6 2>/dev/null || sleep 1
+        continue
+      fi
+    fi
+    break
+  done
+  if [ -n "$pre_block" ]; then
+    chain_out_flush
     # Same text as guard-progress.js.
     printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"檢查逾時，請把命令拆短或寫明確路徑再跑"}}'
     chain_hold=${chain_hold#* }
@@ -353,6 +401,7 @@ run_chain() {
   fi
   # The chain's caller used to see node's own signal. `wait` gives 128+n for it, the same number node can return by itself;
   # only a chain without its `done` line is taken as killed, because a chain that ends by itself always writes that line.
+  chain_out_flush
   chain_abort "$node_rc"
   if [ "$node_rc" -gt 128 ]; then
     case $((node_rc - 128)) in

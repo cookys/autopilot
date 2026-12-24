@@ -331,6 +331,186 @@ assert_eq "3" "$RC" "agy over-ceiling prompt exits 3"
 assert_contains "$(cat "$TEST_TMP/l-agy-ceil.err")" "agy_stdin_ceiling" "agy over-ceiling prompt names agy_stdin_ceiling"
 assert_file_absent "$TEST_TMP/l-agy-ceil/args.bin" "agy over-ceiling prompt never reaches bwrap"
 
+# ---------- Part A: pid-record windows (a TERM between the launch and the record) -------------
+# The launcher closes the launch->record window with dispatch-review.sh's pattern (snapshot the
+# previous $!, launch, record; on_signal falls back to $! when the record is still empty and $!
+# differs from the snapshot). AUTOPILOT_CLEANROOM_LAUNCH_WINDOW_SLEEP and
+# AUTOPILOT_AGY_STREAM_PRE_SPAWN_DELAY_MS are the test injection points that widen the two
+# windows so the TERM lands inside deterministically; a mutated copy without the fallback (old
+# order) must stay red, i.e. leave the just-launched runner alive.
+kill_pids() { # KILL only integer arguments > 1: never `kill 0` (whole process group) on an empty record
+  local p
+  for p in "$@"; do
+    case "$p" in '' | *[!0-9]*) continue ;; esac
+    [ "$p" -gt 1 ] 2>/dev/null || continue
+    kill -KILL "$p" 2>/dev/null || true
+  done
+}
+poll_gone() { # <pid> <seconds> -> rc 0 once the pid is gone
+  local pid="$1" secs="$2" i=0
+  while [ "$i" -lt $(( secs * 10 )) ]; do
+    kill -0 "$pid" 2>/dev/null || return 0
+    sleep 0.1
+    i=$(( i + 1 ))
+  done
+  return 1
+}
+WIN_STUBS="$TEST_TMP/win-stubs"; mkdir -p "$WIN_STUBS"
+# Blocking fake bwrap: records "<pid> <ppid>" (ppid = the inner timeout) and blocks until killed.
+cat > "$WIN_STUBS/blockbwrap" <<'EOF'
+#!/bin/sh
+if [ -n "${ENGINE_RECORD:-}" ]; then printf '%s %s\n' "$$" "$PPID" >> "$ENGINE_RECORD"; fi
+sleep 30 & wait "$!"
+EOF
+chmod +x "$WIN_STUBS/blockbwrap"
+
+run_window_launch() { # <launcher> -> backgrounded launcher pid in WINPID
+  set +e
+  ENGINE_RECORD="$TEST_TMP/win-rec.txt" AUTOPILOT_CLEANROOM_LAUNCH_WINDOW_SLEEP=6 \
+    "$1" --profile agy --prompt-file "$STUBS/prompt.txt" \
+    --out "$TEST_TMP/win.out" --err "$TEST_TMP/win.err" --timeout 60s --model gemini-x --effort low \
+    --bin "$STUBS/agy" --cred-dir "$STUBS/credagy" --bwrap "$WIN_STUBS/blockbwrap" \
+    --seat-root "$TEST_TMP/seat-window" > "$TEST_TMP/win.json" 2> "$TEST_TMP/win.launch-err" &
+  WINPID=$!
+  set -e
+}
+window_case() { # <launcher>: start it, TERM inside the 6s launch->record window
+  : > "$TEST_TMP/win-rec.txt"
+  rm -rf "$TEST_TMP/seat-window"
+  run_window_launch "$1"
+  local i=0
+  while [ "$i" -lt 300 ] && [ ! -s "$TEST_TMP/win-rec.txt" ]; do sleep 0.1; i=$(( i + 1 )); done
+  if [ ! -s "$TEST_TMP/win-rec.txt" ]; then
+    fail "launcher window: runner never started; launcher stderr: $(head -c 800 "$TEST_TMP/win.launch-err")"
+    kill_pids "$WINPID"
+    return 0
+  fi
+  WIN_EP="$(awk '{print $1}' "$TEST_TMP/win-rec.txt" | head -1)"
+  WIN_TP="$(awk '{print $2}' "$TEST_TMP/win-rec.txt" | head -1)"
+  sleep 0.5   # the launcher is now inside its 6s launch-to-record window
+  set +e
+  kill -TERM "$WINPID" 2>/dev/null
+  set -e
+}
+window_case "$LAUNCHER"
+poll_gone "$WINPID" 12
+assert_eq "0" "$?" "launcher window: launcher exits within 12s of the in-window TERM (the trap fires when the window sleep ends)"
+set +e
+wait "$WINPID" 2>/dev/null
+WIN_RC=$?
+set -e
+assert_eq "143" "$WIN_RC" "launcher window: exit status after the in-window TERM"
+poll_gone "$WIN_EP" 5
+assert_eq "0" "$?" "launcher window: runner's bwrap gone within 5s"
+if [ -n "$WIN_TP" ] && [ "$WIN_TP" != "$WINPID" ]; then
+  poll_gone "$WIN_TP" 5
+  assert_eq "0" "$?" "launcher window: runner's timeout gone within 5s"
+fi
+assert_file_absent "$TEST_TMP/seat-window" "launcher window: the in-window TERM still removes the created seat"
+
+# negative control: the $! fallback disabled (old order) — the runner SURVIVES the in-window TERM
+WINGET="$TEST_TMP/win-neg/lib"; mkdir -p "$WINGET"
+cp -r "$REPO_ROOT/scripts/lib/." "$WINGET/"
+sed 's|if \[ -z "$target" \] \&\& \[ -n "$bang" \] \&\& \[ "$bang" != "$_PREV_BGPID" \]; then|if false; then|' \
+  "$WINGET/cleanroom-launch.sh" > "$WINGET/cleanroom-launch.sh.new" \
+  && mv "$WINGET/cleanroom-launch.sh.new" "$WINGET/cleanroom-launch.sh" \
+  && chmod +x "$WINGET/cleanroom-launch.sh"
+grep -q 'if false; then' "$WINGET/cleanroom-launch.sh" || fail "launcher window negative: fallback sed did not take"
+window_case "$WINGET/cleanroom-launch.sh"
+wait "$WINPID" 2>/dev/null || true
+sleep 2   # the launcher is gone; with the fallback gone the runner outlives it
+set +e
+kill -0 "$WIN_EP" 2>/dev/null
+NEG_ALIVE=$?
+set -e
+assert_eq "0" "$NEG_ALIVE" "negative control: without the $! fallback the runner SURVIVES the in-window TERM (red)"
+kill_pids "$WIN_EP" "$WIN_TP"
+
+# ---------- Part A: agy-stream-json.js registers its signal handlers BEFORE the spawn ----------
+# A signal landing between spawn and registration used to kill the helper with the default
+# disposition and orphan the engine. Now the pre-spawn signal is remembered, forwarded the
+# moment the child is up, and the helper exits with the signal status. The injection point
+# widens the registration-to-spawn window; the old order (handlers back below the spawn) stays red.
+AGY_SJ="$TEST_TMP/agy-sj"; mkdir -p "$AGY_SJ"
+printf '%s\n' '#!/usr/bin/env bash' 'exec sleep 30' > "$AGY_SJ/engine"
+chmod +x "$AGY_SJ/engine"
+printf 'signal-window prompt\n' > "$AGY_SJ/prompt.txt"
+command -v setsid >/dev/null 2>&1 || fail "setsid missing: the agy-stream-json window case needs its own process group"
+set +e
+setsid env AUTOPILOT_AGY_STREAM_PRE_SPAWN_DELAY_MS=4000 \
+  node "$REPO_ROOT/scripts/lib/agy-stream-json.js" run --prompt-file "$AGY_SJ/prompt.txt" --emit envelope \
+  -- "$AGY_SJ/engine" > "$AGY_SJ/out" 2> "$AGY_SJ/err" &
+SJ_PID=$!
+set -e
+sleep 1.2   # node is up, handlers armed, inside its 4s pre-spawn window
+set +e
+kill -0 "$SJ_PID" 2>/dev/null
+SJ_ALIVE=$?
+set -e
+assert_eq "0" "$SJ_ALIVE" "agy-stream-json window: the helper SURVIVES a TERM landed before the spawn"
+kill -TERM "$SJ_PID" 2>/dev/null
+sleep 1
+set +e
+kill -0 "$SJ_PID" 2>/dev/null
+SJ_ALIVE=$?
+set -e
+assert_eq "0" "$SJ_ALIVE" "agy-stream-json window: still alive 1s after the pre-spawn TERM (remembered, not killed by it)"
+set +e
+wait "$SJ_PID" 2>/dev/null
+SJ_RC=$?
+set -e
+assert_eq "143" "$SJ_RC" "agy-stream-json window: exits 143 after forwarding the remembered TERM"
+poll_gone "$SJ_PID" 8
+assert_eq "0" "$?" "agy-stream-json window: helper gone within 8s"
+sleep 1
+if kill -0 -- "-$SJ_PID" 2>/dev/null; then
+  fail "agy-stream-json window: the process group still holds a member — the spawned engine was orphaned"
+else
+  __TEST_PASS_COUNT=$(( __TEST_PASS_COUNT + 1 ))
+fi
+
+# negative control: the old order — handler registration moved back BELOW the spawn — goes red
+SJ_NEG="$TEST_TMP/agy-sj-neg"; mkdir -p "$SJ_NEG"
+cat > "$TEST_TMP/move-signals.js" <<'EOF'
+const fs = require('fs');
+const p = process.argv[2];
+const lines = fs.readFileSync(p, 'utf8').split('\n');
+const trim = (l) => l.trim();
+const start = lines.findIndex((l) => trim(l).startsWith('const onSignal = (sig) => {'));
+const end = lines.findIndex((l) => trim(l) === "for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(sig, onSignal);");
+const spawn = lines.findIndex((l) => trim(l).startsWith('child = spawn(cmd[0]'));
+if (start < 0 || end < 0 || spawn < 0 || !(start < end && end < spawn)) process.exit(1);
+const block = lines.slice(start, end + 1);
+const rest = lines.slice(0, start).concat(lines.slice(end + 1));
+const si = rest.findIndex((l) => trim(l).startsWith('child = spawn(cmd[0]'));
+fs.writeFileSync(p, rest.slice(0, si + 1).concat(block, rest.slice(si + 1)).join('\n'));
+EOF
+cp "$REPO_ROOT/scripts/lib/agy-stream-json.js" "$SJ_NEG/agy-stream-json.js" \
+  && node "$TEST_TMP/move-signals.js" "$SJ_NEG/agy-stream-json.js" \
+  || fail "agy-stream-json window negative: registration move failed"
+node -e '
+  const s = require("fs").readFileSync(process.argv[1], "utf8");
+  const reg = s.indexOf("process.on(sig, onSignal)");
+  const spawn = s.indexOf("child = spawn(cmd[0]");
+  process.exit(reg > spawn ? 0 : 1);
+' "$SJ_NEG/agy-stream-json.js" || fail "agy-stream-json window negative: registration is not below the spawn"
+set +e
+setsid env AUTOPILOT_AGY_STREAM_PRE_SPAWN_DELAY_MS=4000 \
+  node "$SJ_NEG/agy-stream-json.js" run --prompt-file "$AGY_SJ/prompt.txt" --emit envelope \
+  -- "$AGY_SJ/engine" > "$AGY_SJ/neg-out" 2> "$AGY_SJ/neg-err" &
+SJ_NEG_PID=$!
+set -e
+sleep 1.2
+kill -TERM "$SJ_NEG_PID" 2>/dev/null
+sleep 1
+set +e
+kill -0 "$SJ_NEG_PID" 2>/dev/null
+NEG_ALIVE=$?
+wait "$SJ_NEG_PID" 2>/dev/null
+kill_pids "$SJ_NEG_PID"
+set -e
+assert_neq "0" "$NEG_ALIVE" "negative control: with the old order the pre-spawn TERM kills the helper before the child exists (red)"
+
 # ---------- Part A: codex profile byte-identical to HEAD ----------
 # The oracle is HEAD's launcher, not a pinned old SHA: the leak redaction
 # (9f85bd3fe9) replaced the literal original seat path with $HOME, so a

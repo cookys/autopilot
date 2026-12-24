@@ -304,7 +304,55 @@ function main(argv) {
   };
   process.on('exit', cleanupPromptFile);
   const line = prep.line;
-  const child = spawn(cmd[0], [...cmd.slice(1), ...STREAM_FLAGS], { stdio: ['pipe', 'pipe', 'inherit'] });
+  // SIGNALS-BEFORE-SPAWN: the handlers are registered BEFORE the child exists. Registration used
+  // to sit behind the spawn, so a signal landing in between killed this helper with the default
+  // disposition and orphaned the engine. A signal arriving before the child is spawned is caught
+  // at the OS level and its callback held until the child is up, then forwarded as-is, and the
+  // helper exits with the signal status (TERM 143, INT 130, HUP 129) exactly as a forwarded one
+  // does. pendingSignal covers the same hand-off should a callback ever run while child is null.
+  let child = null; // set by the spawn below; a signal can arrive before it exists
+  let pendingSignal = null;
+  let stopping = false; // a forwarded signal owns the exit until its group escalation landed
+  let forwardedSignal = false;
+  // The blind cleanroom rail's child is GNU timeout, which setpgid's itself: -child.pid is
+  // exactly the timeout+bwrap+engine group, so a group KILL reaches an engine that ignores
+  // TERM. When the child is not a group leader (host bwrap), fall back to the pid.
+  const killChildGroup = () => {
+    try { process.kill(-child.pid, 'SIGKILL'); return; } catch (_e) { /* not a group leader */ }
+    try { child.kill('SIGKILL'); } catch (_e) { /* gone */ }
+  };
+  const onSignal = (sig) => {
+    if (child === null) { pendingSignal = sig; return; } // pre-spawn: remember, forward right after the spawn
+    forwardedSignal = true;
+    try { child.kill(sig); } catch (_e) { /* gone */ }
+    if (stopping) return;
+    stopping = true;
+    // Escalate like dispatch-review's stop path: poll for the child, then KILL its whole
+    // group, then exit with the signal status. The close handler must not exit before
+    // this lands (a TERM-ignoring engine would otherwise be orphaned). The 1s deadline
+    // stays under the launcher's own ~1.5s grace: GNU timeout lingers after forwarding
+    // a TERM (it waits for the TERM-ignoring child), so waiting on the child is useless.
+    const deadline = Date.now() + 1000;
+    const escalate = () => {
+      let childGone = false;
+      try { process.kill(child.pid, 0); } catch (_e) { childGone = true; }
+      if (!childGone && Date.now() < deadline) { setTimeout(escalate, 100); return; }
+      killChildGroup();
+      process.exit(128 + ({ SIGTERM: 15, SIGINT: 2, SIGHUP: 1 }[sig] || 15));
+    };
+    escalate();
+  };
+  for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(sig, onSignal);
+  // Test injection point: AUTOPILOT_AGY_STREAM_PRE_SPAWN_DELAY_MS (positive integer) widens the
+  // window between the handler registration and the spawn so signal tests can land a signal
+  // inside it deterministically. Unset (the normal case) it changes nothing.
+  const preSpawnDelayMs = positiveSafeInt(process.env.AUTOPILOT_AGY_STREAM_PRE_SPAWN_DELAY_MS, 0);
+  if (preSpawnDelayMs > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, preSpawnDelayMs);
+  child = spawn(cmd[0], [...cmd.slice(1), ...STREAM_FLAGS], { stdio: ['pipe', 'pipe', 'inherit'] });
+  if (pendingSignal !== null) { // remembered: forward now and exit with its status
+    process.stderr.write(`agy-stream-json.js: signal ${pendingSignal} arrived before the child existed: forwarded on spawn\n`);
+    onSignal(pendingSignal);
+  }
   const chunks = [];
   const watch = createResultWatch();
   let graceTimer = null;
@@ -312,7 +360,6 @@ function main(argv) {
   let closed = false;
   let forcedExit = false;
   let exitedByItself = false;
-  let forwardedSignal = false;
   const clearTimers = () => {
     if (graceTimer) { clearTimeout(graceTimer); graceTimer = null; }
     if (killTimer) { clearTimeout(killTimer); killTimer = null; }
@@ -331,7 +378,7 @@ function main(argv) {
       killTimer = setTimeout(() => {
         killTimer = null;
         if (closed) return;
-        try { child.kill('SIGKILL'); } catch (_e) { /* gone */ }
+        killChildGroup();
         try { child.stdout.destroy(); } catch (_e) { /* already closed */ }
       }, 2000);
     }, exitGraceMs);
@@ -342,12 +389,6 @@ function main(argv) {
   });
   child.stdin.on('error', () => {}); // agy may exit before reading everything: its exit code speaks
   child.stdin.end(line);
-  for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP']) {
-    process.on(sig, () => {
-      forwardedSignal = true;
-      try { child.kill(sig); } catch (_e) { /* gone */ }
-    });
-  }
   child.on('error', (e) => {
     closed = true;
     clearTimers();
@@ -356,6 +397,7 @@ function main(argv) {
     process.exit(127);
   });
   child.on('close', (code, signal) => {
+    if (stopping) return; // the signal handler owns the exit until its group escalation landed
     closed = true;
     clearTimers();
     cleanupPromptFile();

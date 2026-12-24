@@ -4108,6 +4108,19 @@
       "note": "Response-side fail-closed ceiling on result.usage.input_tokens (default 95000; a non-positive-integer value falls back to the default). agy 1.4.6 silently drops the prompt tail near 97.6k input tokens (BL-0021), so a SUCCESS at or over it is refused as agy_input_truncated."
     },
     {
+      "name": "AUTOPILOT_AGY_STREAM_PRE_SPAWN_DELAY_MS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "scripts/lib/agy-stream-json.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Test injection point: widens the window between the signal-handler registration and the spawn in agy-stream-json.js (a positive-integer millisecond synchronous delay) so a signal test can land a TERM inside it. Unset changes nothing."
+    },
+    {
       "name": "AUTOPILOT_AUTHOR_CHROME_MAX_BYTES",
       "kind": "env",
       "audience": "internal",
@@ -4309,6 +4322,19 @@
       ],
       "doc": null,
       "relates": []
+    },
+    {
+      "name": "AUTOPILOT_CLEANROOM_LAUNCH_WINDOW_SLEEP",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "scripts/lib/cleanroom-launch.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Test injection point: widens the launch-to-record pid window in cleanroom-launch.sh's launch_runner_job (a sleep of this many seconds between the background launch and the pid record) so a signal test can land a TERM inside it. Unset changes nothing."
     },
     {
       "name": "AUTOPILOT_CODEX_CGROUP",

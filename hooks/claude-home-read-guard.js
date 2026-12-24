@@ -2611,17 +2611,30 @@ function redirectScriptDecision(segment, here, depth, deadline) {
     const word = rawRedir[i].replace(/^['"]|['"]$/g, '');
     if (word) alsoUsed.add(expand(word, cwd));
   }
-  // Only operands known to be data may use the SQLite exemption. Ambiguity scans normally.
-  const risky = cands.some((w) => shells.has(path.basename(w)) ||
-    ['source', '.', 'exec', 'eval', 'xargs'].includes(path.basename(w))) ||
-    (cands.some((w) => path.basename(w) === 'env') && cands.some((w) => /^-S/.test(w)));
-  const programPaths = new Set(cands.length ? [expand(cands[0], cwd)] : []);
-  for (let i = 0; i < cands.length; i++) {
-    if (!INTERPRETERS.has(path.basename(cands[i]))) continue;
-    const operand = cands.slice(i + 1).find((w) => !w.startsWith('-'));
-    if (operand) programPaths.add(expand(operand, cwd));
+  // Only a direct, literal interpreter invocation with a distinct script can treat SQLite as data.
+  const words = rawRedir.filter((word) => !redirTok(word)).map((word) => word.replace(/^['"]|['"]$/g, ''));
+  const interpreter = path.basename(words[0] || '');
+  const python = /^python(?:3(?:\.\d+)?)?$/.test(interpreter);
+  let scriptIndex = 1;
+  if (python) while (/^-[IBuEsO]+$/.test(words[scriptIndex] || '')) scriptIndex++;
+  const script = words[scriptIndex];
+  const forbidden = (word) => {
+    const name = path.basename(word);
+    return INTERPRETERS.has(name) || /^python3\.\d+$/.test(name) ||
+      ['php', 'lua', 'dash', 'source', '.', 'exec', 'eval', 'xargs', 'env', 'ssh'].includes(name) || shells.has(name);
+  };
+  let scriptReal = null;
+  if ((python || interpreter === 'node') && script && !script.startsWith('-') &&
+      !words.some((word) => /[`$]/.test(word)) && !words.slice(1).some(forbidden)) {
+    try {
+      const scriptPath = expand(script, cwd);
+      if (fs.statSync(scriptPath).isFile()) scriptReal = fs.realpathSync(scriptPath);
+    } catch { /* ambiguous script: scan normally */ }
   }
-  const dataArg = (p) => !risky && !programPaths.has(p) && !stdinPaths.has(p);
+  const dataArg = (p) => {
+    if (!scriptReal || stdinPaths.has(p) || /<\(/.test(segment)) return false;
+    try { return fs.realpathSync(p) !== scriptReal; } catch { return false; }
+  };
   const judged = files.filter((p) => {
     if (dropArgs.has(p)) return false;
     if (plainOut.has(p) && !alsoUsed.has(p)) return false;

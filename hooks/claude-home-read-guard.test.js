@@ -25,14 +25,14 @@ const ownHash = cwd.replace(/[^a-zA-Z0-9]/g, '-');
 const env = { AUTOPILOT_CLAUDE_HOME_REDLINE_ACCOUNTS: '*', HOME: home, AUTOPILOT_CLAUDE_HOME_ROOTS: path.join(temp, 'homes'), CLAUDE_PROJECT_DIR: cwd };
 process.env.AUTOPILOT_CLAUDE_HOME_REDLINE_ACCOUNTS = '*';
 const { handle, expand, isPlainNameFind, bashDecision } = require('./claude-home-read-guard.js');
-function call(tool_name, tool_input, extraEnv = {}, cwdOverride = cwd) {
+function call(tool_name, tool_input, extraEnv = {}, cwdOverride = cwd, guard = handle) {
   const old = {};
   const merged = { ...env, ...extraEnv };
   const keys = new Set([...Object.keys(merged), 'CLAUDE_CONFIG_DIR']);
   for (const k of keys) old[k] = process.env[k];
   for (const [k, v] of Object.entries(merged)) process.env[k] = v;
   if (!Object.prototype.hasOwnProperty.call(extraEnv, 'CLAUDE_CONFIG_DIR')) delete process.env.CLAUDE_CONFIG_DIR;
-  try { return handle({ hook_event_name: 'PreToolUse', tool_name, tool_input, cwd: cwdOverride }); }
+  try { return guard({ hook_event_name: 'PreToolUse', tool_name, tool_input, cwd: cwdOverride }); }
   finally { for (const k of keys) { if (old[k] === undefined) delete process.env[k]; else process.env[k] = old[k]; } }
 }
 function denied(result) { assert.equal(result?.hookSpecificOutput?.permissionDecision, 'deny'); }
@@ -2826,9 +2826,42 @@ const sqliteCreate = require('node:child_process').spawnSync('python3', ['-I', '
 assert.equal(sqliteCreate.status, 0, sqliteCreate.stderr);
 fs.chmodSync(sqliteDb, 0o755);
 fs.writeFileSync(sqliteTool, 'pass\n');
+const sqliteJsTool = path.join(sqliteDir, 'tool.js');
+fs.writeFileSync(sqliteJsTool, 'void 0;\n');
+const sqliteLink = path.join(sqliteDir, 'link.py');
+fs.symlinkSync(sqliteDb, sqliteLink);
+const sqliteSource = fs.readFileSync(path.join(__dirname, 'claude-home-read-guard.js'), 'utf8');
+const sqliteMutant = sqliteSource.replace('dataArg && isSqliteData(buf, n)', 'false');
+assert.notEqual(sqliteMutant, sqliteSource);
+const sqliteModule = new module.constructor(path.join(__dirname, 'sqlite-legacy.js'), module);
+sqliteModule.filename = path.join(__dirname, 'sqlite-legacy.js');
+sqliteModule.paths = module.paths;
+sqliteModule._compile(sqliteMutant, sqliteModule.filename);
+function sqliteLegacy(command) {
+  return call('Bash', { command }, {}, cwd, sqliteModule.exports.handle);
+}
+function sqliteSameDenied(command) {
+  const legacy = sqliteLegacy(command);
+  denied(legacy);
+  assert.deepEqual(call('Bash', { command }), legacy, command);
+}
 test('sqlite_data_arg_allowed', () => {
-  allowed(call('Bash', { command: `python3 -I ${sqliteTool} --database ${sqliteDb} > ${sqliteDir}/out.jsonl` }));
+  for (const command of [
+    `python3 -I ${sqliteTool} --database ${sqliteDb} > ${sqliteDir}/out.jsonl`,
+    `node ${sqliteJsTool} --database ${sqliteDb}`,
+  ]) {
+    denied(sqliteLegacy(command));
+    allowed(call('Bash', { command }));
+  }
 });
+test('sqlite_option_value_denied', () => {
+  for (const command of [`php -d x=y ${sqliteDb}`, `python3 -W ignore ${sqliteDb}`, `perl -I lib ${sqliteDb}`]) sqliteSameDenied(command);
+});
+test('sqlite_wrapper_exec_denied', () => {
+  for (const prefix of ['timeout 5', 'env X=1', 'nohup']) sqliteSameDenied(`${prefix} ${sqliteDb} python3 ${sqliteTool}`);
+});
+test('sqlite_second_interpreter_denied', () => sqliteSameDenied(`python3 ${sqliteTool} php -d x=y ${sqliteDb}`));
+test('sqlite_script_symlink_denied', () => sqliteSameDenied(`python3 ${sqliteLink}`));
 test('sqlite_as_shell_script_denied', () => {
   for (const cmd of ['sh', 'bash', 'dash', 'source', '.', '']) {
     const result = call('Bash', { command: `${cmd} ${sqliteDb}` });

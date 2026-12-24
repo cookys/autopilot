@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- context-budget 測試不再吃主機的 fleet 席位（Fleet-Task 01MAGKNZE7THCFNBPGSJGBTV01，no version bump）：`hooks/context-budget.test.js` 的共用 hook 環境清掉主機帶入的 `FLEET_*`、`AUTOPILOT_FLEET_ADDRESS`、`AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S`，並在子行程 PATH 最前面放一支把參數寫進記錄檔、結束碼 1 的假 `fleet`（暫存目錄，測試行程結束自收）；測試自己指定的席位變數與 PATH 照樣生效。新增 `external_fleet_not_used`：外部席位身分與 PATH 前哨兵 fleet 不得影響 hook（拆掉隔離反證會紅）。
 - 控制主機派出的本機模型派工修通（Fleet-Task 01MAHJ9DHE0ZHNA2NJV09P8M1R，no version bump）：`dispatch-hetero.sh` 只帶 `--model`、模型在路由表是本機引擎時，直接選該列的 `--runner local --endpoint`，端點不能用、該列沒有端點或路由表讀不出來都拒絕派工，不再落到 agy。底版和新提交回報缺少的項目相同時，錯誤寫「核對指令回報找不到：A、B」（最多列 5 個，不判斷哪個是主因），狀態仍是 `verify_failed`。引擎第一行就拒絕自己的參數時記 `failure` 並帶原文，不再是 `question_suspected`。收尾不再誤判過期的 fd 編號（`2: Bad file descriptor`）。控制主機的等待上限加上建置端預設的兩輪驗證時間，不看自己的 `--verify-timeout`（不會傳過去）。`offload-intake.js` 對沒過核對的提交另帶 `kept_result`（提交、分支、主機、路徑；`commit`、`branch` 仍是 null），把派單方的單號交給派工，回報後收掉子單。
 - grok 邊界紀錄邊寫邊精簡並設上限，背景派工結束會刪掉（Fleet-Task 01MAKYB4TMTV3W1E6EQFZS6BN2，no version bump）：`scripts/lib/grok-boundary-compact.js` 在工人跑的時候把判讀用得到的行接到 `.part` 並還掉讀過的空間；精簡後超過 200 MB，或原檔占用到 1 GB 仍壓不下來，就標記超過上限。正常結束由父行程的 `cleanup()` 或背景子行程的 EXIT trap 刪掉紀錄；被強制結束留下的目前沒有人自動刪，會留在原處。判讀規則不變。主目錄有變但紀錄超過上限或精簡失敗時退件並寫明原因。
 - 隔離執行工具（`isolated-run.sh`）：保存輸入用的檔案代號 9 不再漏給被測程式。

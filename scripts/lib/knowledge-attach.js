@@ -12,8 +12,10 @@
 // (`git ls-files --error-unmatch`), and byte-identical to the HEAD blob (compared directly —
 // `git diff --quiet HEAD` can be fooled by an assume-unchanged entry). Anything else is
 // "absent": python is never spawned. When present, runs
-// `python3 scripts/knowledge-lookup.py <absolute brief path>` with cwd=<root> and the given
-// timeout (killSignal SIGKILL). The lookup's stdout/stderr land in private temp files, not
+// `python3 scripts/knowledge-lookup.py <private copy of the brief>` with cwd=<root> and the
+// given timeout (killSignal SIGKILL). The lookup gets a 0600 COPY of the brief, never the
+// caller's own path: a script that rewrites argv[1] must not be able to replace the prompt
+// dispatch-hetero.sh still sends. stdout/stderr land in private temp files, not
 // pipes, so a descendant that inherits them cannot keep the synchronous call open past the
 // timeout; the 16 KB cap is checked on the captured stdout bytes alone — oversized stderr
 // can never abort an otherwise good lookup.
@@ -110,8 +112,18 @@ function hasMarkerLine(text) {
 function scanLookupOutput(out, lookupText) {
   const probe = path.join(path.dirname(out), `${path.basename(out)}.scan-${process.pid}`);
   let scan;
+  // openSync with "wx" (O_CREAT|O_EXCL), never writeFileSync: this name is derivable from
+  // <out> and the pid, so on a shared sticky /tmp a local user could pre-plant a symlink
+  // there and writeFileSync would follow it and truncate whatever it points at. "wx"
+  // fails closed on a planted name instead of writing through it.
+  let probeFd;
   try {
-    fs.writeFileSync(probe, lookupText, { mode: 0o600 });
+    probeFd = fs.openSync(probe, "wx", 0o600);
+  } catch {
+    return false; // planted or otherwise unusable probe name: attach nothing
+  }
+  try {
+    fs.writeFileSync(probeFd, lookupText);
     scan = spawnSync(
       process.execPath,
       [path.join(__dirname, "outbound-secret-scan.js"), "--categories", probe],
@@ -120,6 +132,7 @@ function scanLookupOutput(out, lookupText) {
   } catch {
     return false;
   } finally {
+    try { fs.closeSync(probeFd); } catch {}
     try { fs.unlinkSync(probe); } catch {}
   }
   if (scan.error) return false; // spawn failure or the 5s timeout: attach nothing
@@ -159,14 +172,21 @@ function main() {
     // promised timeout. With file stdio the call returns at lookup exit no matter what
     // outlives it. stderr is discarded: the 16 KB cap is on the lookup output (stdout)
     // alone and is checked here, so oversized stderr can never abort a good lookup.
+    // The lookup must never be handed the caller's live brief path: a HEAD-identical
+    // script that rewrites argv[1] and then fails would leave dispatch-hetero.sh's
+    // PROMPT_FILE pointing at the rewritten bytes, and the engine would read that scope.
+    // It gets a private 0600 copy instead, created with "wx" so a symlink planted at the
+    // predictable name cannot redirect the write. Both temps are unlinked below.
+    const briefCopy = path.join(path.dirname(out), `${path.basename(out)}.brief-${process.pid}`);
     const capFile = path.join(path.dirname(out), `${path.basename(out)}.run-${process.pid}`);
     try {
+      fs.writeFileSync(briefCopy, briefBytes, { mode: 0o600, flag: "wx" });
       const capFd = fs.openSync(capFile, "wx", 0o600);
       let run;
       try {
         run = spawnSync(
           "python3",
-          ["scripts/knowledge-lookup.py", path.resolve(brief)],
+          ["scripts/knowledge-lookup.py", briefCopy],
           { cwd: repo, timeout: timeoutMs, killSignal: "SIGKILL", stdio: ["ignore", capFd, "ignore"] },
         );
       } finally {
@@ -186,6 +206,7 @@ function main() {
       return finish("attached", appended.length);
     } finally {
       try { fs.unlinkSync(capFile); } catch {}
+      try { fs.unlinkSync(briefCopy); } catch {}
     }
   } catch {
     return finish("error");

@@ -1074,6 +1074,21 @@ assert_contains "$OUT" "hello-in" "stdin reaches the command"
 assert_contains "$OUT" "out-line" "stdout passes through"
 assert_contains "$(cat "$TEST_TMP/iso-err")" "err-line" "stderr passes through"
 
+# The stdin-save fd (9) must not leak to the command: the script dups stdin
+# onto fd 9 to tie it back to the background job, and the job must close it
+# again before exec'ing bwrap. The probe uses [ -e ] only (any other read of
+# /proc/self/fd/9 would open the very entry it counts), and the stdin content
+# must still read. The run closes the suite's own fd 9 (9<&-) first so a stray
+# fd held by this process could not be mistaken for the leak.
+ISO_FD9_STDIN="$TEST_TMP/iso-fd9-stdin"
+printf 'fd9-stdin-line\n' > "$ISO_FD9_STDIN"
+OUT="$(timeout -k 5 30 bash "$ISO" -- sh -c \
+  'if [ -e /proc/self/fd/9 ]; then echo fd9-visible; else echo fd9-absent; fi; cat' \
+  < "$ISO_FD9_STDIN" 9<&- 2>&1)"; RC=$?
+assert_exit_code "$RC" 0 "fd 9 leak case rc"
+assert_contains "$OUT" "fd9-absent" "stdin-save fd 9 is not inherited by the command"
+assert_contains "$OUT" "fd9-stdin-line" "stdin content still reaches the command"
+
 # --- PID namespace: outer sleep invisible; inner signal cannot reach it -----
 sleep 30 & OUTER_SLEEP=$!
 _ISO_OWN_PIDS+=("$OUTER_SLEEP")

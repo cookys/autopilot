@@ -33,11 +33,7 @@
  *     its block message.
  *   - no valid flag (any seat) -> the guard blocks as usual.
  *
- * WHO MAY CALL THIS MODULE — exactly these four guard hooks:
- *   - hooks/pm-terminal-call-guard.js
- *   - hooks/foreman-guard.js
- *   - hooks/pm-intake-b.js   (the intake-verdict Stop gate)
- *   - hooks/pm-intake-c.js   (the scope/constraint PreToolUse gate)
+ * WHO MAY CALL THIS MODULE — hooks/pm-terminal-call-guard.js.
  * Nothing else may require it. In particular the red-line guards do NOT call this module, so a
  * PM seat carrying the flag is STILL BLOCKED by:
  *   - tier-2 unrecoverable destructive operations (hooks/exec-boundary.js),
@@ -45,8 +41,8 @@
  *     hooks/_shared/secret-patterns.js),
  *   - reads of the real ~/.claude (hooks/claude-home-read-guard.js),
  *   - the fleet approve judgement (fleet-side approval of destructive operations).
- * The structural case in hooks/lib/pm-force.test.js pins the four-caller set against the whole
- * hooks/ tree, so a fifth caller fails the test.
+ * The structural case in hooks/lib/pm-force.test.js pins the caller set against the whole
+ * hooks/ tree, so another caller fails the test.
  *
  * Audit: one JSON line per bypass at
  * `${XDG_STATE_HOME:-$HOME/.local/state}/autopilot/pm-force-audit.jsonl` — the persistent state

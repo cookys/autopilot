@@ -50,7 +50,6 @@ const WHITELIST = {
   'hooks/dispatch-model-guard.js': 6,
   'hooks/failure-escalation.js': 1,
   'hooks/fleet-send-work-order-guard.js': 1,
-  'hooks/inbox-drain-gate.js': 3,
   'hooks/intent-capture.js': 2,
   'hooks/lib/ask-guard.js': 2,
   'hooks/lib/owner-question-rules.js': 3,
@@ -61,7 +60,6 @@ const WHITELIST = {
   'hooks/opt-in-multiplexer.js': 1,
   'hooks/past-reference-recall.js': 2, // opts.env test seam fallback, single keys read
   'hooks/per-turn-gate.js': 2,
-  'hooks/pm-resume-stop.js': 1,
   'hooks/post-tool-chain-lib.js': 3,
   'hooks/runs-watch-autostart.js': 4,
   'hooks/stuck-hand-lib.js': 1,
@@ -70,7 +68,6 @@ const WHITELIST = {
   'hooks/unmerged-ship-advisory.js': 1,
   'hooks/_shared/seat-cap.js': 3, // seat lookups read single keys; one is the env of the re-exec of the same hook
   'hooks/decision-gate-guard.js': 1, // local alias, single keys read
-  'hooks/decision-unbound-stop.js': 1, // local alias, single keys read
   'hooks/decision-recall-guard.js': 2, // argument to enabled() and recall(), in-process
   'hooks/lib/implementer-pick.js': 1, // default-param env; only passed on as a probe child env
   'hooks/lib/implementer-route.js': 1, // default-param env for in-process readers
@@ -98,9 +95,6 @@ const WHITELIST = {
   'hooks/lib/wake-digest.js': 5,
   'hooks/no-op-rerun-guard.js': 4,
   'hooks/plan-receipt.js': 6,
-  'hooks/pm-intake-b.js': 3,
-  'hooks/pm-intake-c.js': 3,
-  'hooks/pm-own-fault-gate.js': 1,
   'hooks/pm-p0-stop-gate.js': 2,
   'hooks/seat-test-direct-log.js': 2,
   'hooks/subagent-refill.js': 16,

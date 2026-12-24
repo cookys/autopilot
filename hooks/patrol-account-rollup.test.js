@@ -9,7 +9,6 @@ const { spawnSync } = require('child_process');
 
 const LIB = path.join(__dirname, 'stop-aggregator-lib.js');
 const CAP = path.join(__dirname, '_shared/seat-cap.js');
-const HOOK = path.join(__dirname, 'pm-intake-c.js');
 const PM = 'ns/courier/pm--claude';
 
 function sandbox() {
@@ -49,7 +48,7 @@ test('two sessions with different live dirs share one window: 10 fail-opens give
   assert.equal(r[1].gate, 'rollup');
 });
 
-test('seat-cap and pm-intake-c fail-opens are counted in the same window', () => {
+test('seat-cap and a second fail-open writer share one window', () => {
   const sb = sandbox();
   const hang = path.join(sb.home, 'cap-subject.js');
   fs.writeFileSync(hang, `require(${JSON.stringify(CAP)}).capSelf(__filename);setInterval(()=>{},1e6);`);
@@ -57,12 +56,9 @@ test('seat-cap and pm-intake-c fail-opens are counted in the same window', () =>
   const r1 = spawnSync(process.execPath, [hang], { encoding: 'utf8', timeout: 5000, env: { ...sb.env, ...capEnv, AUTOPILOT_LIVE_DIR: liveDir(sb, 'x') } });
   assert.equal(r1.status, 0, r1.stderr);
   assert.equal(rows(sb.notices).length, 1);
-  const payload = { hook_event_name: 'PreToolUse', tool_name: 'mcp__fleet__reply', tool_input: { text: 'tag: ruling\nsomething', message_id: 'm1' } };
-  for (let i = 0; i < 3; i++) {
-    spawnSync(process.execPath, [HOOK], { input: JSON.stringify(payload), encoding: 'utf8', timeout: 20000, env: { ...sb.env, AUTOPILOT_LIVE_DIR: liveDir(sb, `p${i}`) } });
-  }
-  assert.equal(rows(sb.notices).length, 1, 'pm-intake-c fail-opens suppressed by the seat-cap window');
-  assert.ok(JSON.stringify(JSON.parse(fs.readFileSync(stateFile(sb), 'utf8')).suppressed).includes('pm-intake-c'));
+  for (let i = 0; i < 3; i++) session(sb, `p${i}`, NOTIFY(1, 'context-land-gate'));
+  assert.equal(rows(sb.notices).length, 1, 'later fail-opens stay inside the seat-cap window');
+  assert.ok(JSON.stringify(JSON.parse(fs.readFileSync(stateFile(sb), 'utf8')).suppressed).includes('context-land-gate'));
 });
 
 test('unknown_stop notices roll up in the window: N triggers give 1 line, then 1 rollup that keeps kind and count', () => {

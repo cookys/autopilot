@@ -39,18 +39,6 @@ function expire(b, level) {
 const probeLocks = (b) => fs.readdirSync(path.join(b.live, 'fleet-hub-breaker')).filter((f) => f.endsWith('.probe'));
 const asEnv = (b) => ({ ...process.env, ...b.env });
 
-test('F1 inbox-drain-gate gives the probe lock back and skips the uncapped read', () => {
-  const b = sandbox();
-  expire(b);
-  const fx = path.join(b.root, 'fx'); fs.mkdirSync(fx);
-  const r = spawnSync(process.execPath, [path.join(HOOKS, 'inbox-drain-gate.js')], {
-    env: { ...b.env, FLEET_ADDRESS: 'ns/c/pm--claude', AUTOPILOT_PM_INBOX_ADAPTER: `fixture:${fx}` },
-    input: JSON.stringify({ session_id: 's1', cwd: b.root, hook_event_name: 'Stop' }), encoding: 'utf8', timeout: 10000,
-  });
-  assert.deepEqual(probeLocks(b), [], `probe lock leaked ${r.stderr}`);
-  assert.match(r.stderr, /hub down/);
-});
-
 test('F1 ask-guard gives the probe lock back when the identity comes from the cache', () => {
   const b = sandbox();
   process.env.AUTOPILOT_LIVE_DIR = b.live;

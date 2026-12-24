@@ -28,7 +28,6 @@ pm-backlog-stop-gate
 pm-intake-a
 pm-output-cap
 pm-p0-stop-gate
-pm-resume-stop
 post-tool-chain
 redo-on-reject
 reload-watch

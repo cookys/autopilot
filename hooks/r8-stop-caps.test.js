@@ -81,13 +81,6 @@ test('fleet-stop: hung `fleet hook stop` -> fail-open exit 0 within the cap', ()
   assert.ok(r.ms < STOP_CAP_MS, `took ${r.ms} ms`);
 });
 
-test('pm-resume-stop: whoami hangs -> not a fleet seat, no reminder, within the cap', () => {
-  const r = run('pm-resume-stop.js', { hook_event_name: 'Stop', session_id: 's-resume' }, env({ CLAUDE_CODE_SESSION_ID: 's-resume' }));
-  assert.equal(r.status, 0);
-  assert.equal(r.out, '');
-  assert.ok(r.ms < STOP_CAP_MS, `took ${r.ms} ms`);
-});
-
 test('bg-quiet-sweep: hung watch --cancel is bounded and the receipt is still swept', () => {
   const e = env({ CLAUDE_CODE_SESSION_ID: 's-bg' });
   const q = path.join(e.XDG_RUNTIME_DIR, 'autopilot', 'bg-quiet', 's-bg');

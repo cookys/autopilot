@@ -235,35 +235,6 @@ test('shadow: decision-gate-guard allows & logs would_block by default, blocks i
   }
 });
 
-test('shadow: decision-unbound-stop allows & logs would_block by default, blocks in enforce', () => {
-  const sbx = makeSandbox('dus');
-  try {
-    const fakeScript = path.join(sbx.root, 'fake_unbound.py');
-    fs.writeFileSync(fakeScript, "import sys\nprint('UNBOUND\\t2026-12-09T00:00:00Z\\texcerpt 1', file=sys.stderr)\nsys.exit(3)\n");
-    const transcript = path.join(sbx.root, 't.jsonl');
-    fs.writeFileSync(transcript, 'UNBOUND\n');
-    sbx.writeConfig({ decision_unbound_stop: true, decision_unbound_script: fakeScript });
-
-    const payload = { hook_event_name: 'Stop', transcript_path: transcript };
-
-    const rShadow = runHook('decision-unbound-stop', payload, sbx.env);
-    assert.equal(rShadow.status, 0, rShadow.stderr);
-    assert.equal(rShadow.stdout.trim(), '', 'shadow Stop must not emit block JSON');
-    const rows = sbx.readHookLog();
-    assert.equal(rows.length, 1);
-    assert.equal(rows[0].hook, 'decision-unbound-stop');
-    assert.equal(rows[0].decision, 'would_block');
-    assert.equal(rows[0].intercepted, false);
-
-    sbx.writeConfig({ decision_unbound_stop: true, decision_unbound_script: fakeScript, 'decision-unbound-stop': { mode: 'enforce' } });
-    const rEnforce = runHook('decision-unbound-stop', payload, sbx.env);
-    assert.equal(rEnforce.status, 2);
-    assert.equal(JSON.parse(rEnforce.stdout).decision, 'block');
-  } finally {
-    sbx.cleanup();
-  }
-});
-
 test('patrol-retire-guard blocks by default when configured (PM 01M9CY9KYP: A 類維持擋, not shadow)', () => {
   const sbx = makeSandbox('prg');
   try {

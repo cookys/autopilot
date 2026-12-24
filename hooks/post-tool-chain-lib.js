@@ -282,7 +282,6 @@ const bashPre = (matcher, timeoutMs = 60000) => ({ matcher, timeoutMs, args: [] 
 const PRE_SPEC = {
   'opt-in-multiplexer': { matcher: '.*', timeoutMs: 5000, args: ['PreToolUse'] },
   'lease-progress-emit': bashPre('.*', 10000),
-  'pm-intake-c': bashPre('Bash|mcp__fleet__dispatch|mcp__fleet__send|mcp__fleet__reply|mcp__fleet__task_comment', 15000),
   'bash-workdir-prefix': bashPre('Bash', 5000),
   'pm-terminal-call-guard': bashPre('Bash|mcp__fleet__task_cancel|mcp__fleet__task_accept|mcp__fleet__task_reject', 5000),
   'class-close-guard': bashPre('Bash|mcp__fleet__task_result', 5000),
@@ -296,7 +295,7 @@ const PRE_SPEC = {
 };
 // literal list: scripts/check-hook-inventory.js reads it as text; post-tool-chain-pre.test.js pins it to PRE_SPEC's keys
 const PRE_MEMBERS = [
-  'opt-in-multiplexer', 'lease-progress-emit', 'pm-intake-c',
+  'opt-in-multiplexer', 'lease-progress-emit',
   'bash-workdir-prefix', 'pm-terminal-call-guard', 'class-close-guard', 'patrol-retire-guard',
   'decision-gate-guard', 'decision-recall-guard', 'cn-cli-outbound-guard', 'depth0-delegate-gate',
   'claude-home-read-guard', 'lease-reclaim-guard'
@@ -311,7 +310,6 @@ const PRE_BASH_NEEDS = {
   'decision-recall-guard': (c) => c.includes('fleet') && (c.includes('send') || c.includes('reply')),
   'class-close-guard': (c) => c.includes('fleet') && c.includes('task') && (c.includes('result') || c.includes('close')),
   'patrol-retire-guard': (c) => c.includes('systemctl'),
-  'pm-intake-c': (c) => c.includes('fleet') || c.includes('open-decision')
 };
 function preBashSkip(stem, toolName, command) {
   if (toolName !== 'Bash' || typeof command !== 'string' || process.env.AUTOPILOT_PRE_PREFILTER === '0') return false;

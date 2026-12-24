@@ -24,6 +24,9 @@ const TOMBSTONES = [
   'bash-test-timeout-guard',
   'residue-auto-reap',
 ];
+const extra = fs.readFileSync(path.join(__dirname, 'tests', 'pm-seat-gate-tombstones.txt'), 'utf8')
+  .split('\n').map((l) => l.trim()).filter(Boolean);
+TOMBSTONES.push(...extra);
 const MARK = '已刪 hook 的墓碑';
 const PAYLOAD = JSON.stringify({
   session_id: 'old-seat',

@@ -93,7 +93,7 @@ run_wrapper() { # <mode:hookq|bin> <shape:single|chain> — runs $WRAP, payload 
     unset AUTOPILOT_HOOKQ
   fi
   if [ "$2" = chain ]; then
-    timeout 30 sh "$WRAP" post-tool-chain --pre opt-in-multiplexer lease-progress-emit pm-intake-c \
+    timeout 30 sh "$WRAP" post-tool-chain --pre opt-in-multiplexer lease-progress-emit \
       bash-workdir-prefix pm-terminal-call-guard class-close-guard patrol-retire-guard decision-gate-guard \
       decision-recall-guard cn-cli-outbound-guard depth0-delegate-gate claude-home-read-guard lease-reclaim-guard \
       <"$TEST_TMP/payload.json" >"$TEST_TMP/wrap.out" 2>"$TEST_TMP/wrap.err"

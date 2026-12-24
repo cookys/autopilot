@@ -11,8 +11,6 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
 const breaker = require('../scripts/lib/fleet-hub-breaker.js');
-const HOOK = path.join(__dirname, 'inbox-drain-gate.js');
-
 function sandbox() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'r8-pm-'));
   const bin = path.join(root, 'bin'); fs.mkdirSync(bin);
@@ -26,26 +24,6 @@ function sandbox() {
 }
 const calls = (sb) => (fs.existsSync(sb.calls) ? fs.readFileSync(sb.calls, 'utf8') : '');
 const payload = (sb) => JSON.stringify({ hook_event_name: 'Stop', session_id: 's1', cwd: sb.root });
-
-test('inbox-drain-gate: breaker open returns at once, no inbox-cli spawn, no block (fail-open)', () => {
-  const sb = sandbox();
-  breaker.recordFailure(sb.env, sb.env.FLEET_BIN);
-  const t0 = Date.now();
-  const r = spawnSync(process.execPath, [HOOK], { input: payload(sb), env: sb.env, encoding: 'utf8', timeout: 8000, killSignal: 'SIGKILL' });
-  const ms = Date.now() - t0;
-  assert.equal(r.status, 0);
-  assert.equal(r.stdout, '');
-  assert.ok(ms < 1500, `took ${ms} ms`);
-  assert.equal(calls(sb), '');
-});
-
-test('negative control: breaker off, the same hung hub makes the gate spawn inbox-cli and wait', () => {
-  const sb = sandbox();
-  breaker.recordFailure(sb.env, sb.env.FLEET_BIN);
-  const r = spawnSync(process.execPath, [HOOK], { input: payload(sb), env: { ...sb.env, AUTOPILOT_HUB_BREAKER: '0' }, encoding: 'utf8', timeout: 1500, killSignal: 'SIGKILL' });
-  assert.ok(/inbox-cli/.test(calls(sb)), 'inbox-cli was spawned');
-  assert.ok(r.error, 'it was still waiting on the hung hub when killed');
-});
 
 test('read cache: the breaker probe is capped by probeCapMs, not the caller timeout', () => {
   const sb = sandbox();

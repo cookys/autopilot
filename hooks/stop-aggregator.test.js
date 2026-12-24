@@ -73,6 +73,7 @@ function mutant(name, from, to) {
   const lib = LIB_SRC.replace(from, to)
     .replace(/require\('\.\/live-session-lib\.js'\)/g, `require(${JSON.stringify(path.join(HOOKS, 'live-session-lib.js'))})`)
     .replace(/require\('\.\/lib\/tri-state\.js'\)/g, `require(${JSON.stringify(path.join(HOOKS, 'lib', 'tri-state.js'))})`)
+    .replace(/require\('\.\/_shared\/gate-registry\.js'\)/g, `require(${JSON.stringify(path.join(HOOKS, '_shared', 'gate-registry.js'))})`)
     .replace(/require\('\.\/_shared\/hook-log\.js'\)/g, `require(${JSON.stringify(path.join(HOOKS, '_shared', 'hook-log.js'))})`)
     .replace(/require\('\.\/_shared\/opt-in\.js'\)/g, `require(${JSON.stringify(path.join(HOOKS, '_shared', 'opt-in.js'))})`)
     .replace(/require\('\.\/_shared\/gate-registry\.js'\)/g, `require(${JSON.stringify(path.join(HOOKS, '_shared', 'gate-registry.js'))})`)
@@ -238,7 +239,7 @@ test('A9 stop-class member hang: a timeout is unknown, the Stop is allowed and a
   const { run } = require('./stop-aggregator-lib.js');
   const dir = path.join(SB, 'a9-stop-hang');
   fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(path.join(dir, 'pm-intake-b.js'), 'setInterval(() => {}, 1000);\n');
+  fs.writeFileSync(path.join(dir, 'askpm-remind.js'), 'setInterval(() => {}, 1000);\n');
   const audit = path.join(SB, 'a9-stop-audit.jsonl');
   const patrol = path.join(SB, 'a9-stop-patrol.jsonl');
   fs.rmSync(audit, { force: true });
@@ -254,13 +255,13 @@ test('A9 stop-class member hang: a timeout is unknown, the Stop is allowed and a
   });
   const s = sid('a9s');
   for (let i = 0; i < 3; i += 1) {
-    const r = await run(JSON.stringify({ session_id: s, stop_hook_active: i > 0 }), { env, dir, members: ['pm-intake-b'] });
+    const r = await run(JSON.stringify({ session_id: s, stop_hook_active: i > 0 }), { env, dir, members: ['askpm-remind'] });
     assert.equal(r.stdout, '', `stop ${i} is allowed`);
   }
   const rows = fs.readFileSync(audit, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
-  const unknown = rows.filter((x) => x.gate === 'pm-intake-b' && x.verdict === 'unknown_allow');
+  const unknown = rows.filter((x) => x.gate === 'askpm-remind' && x.verdict === 'unknown_allow');
   assert.equal(unknown.length, 3);
-  assert.match(unknown[0].reason, /unknown_allow: 成員 pm-intake-b 逾時（timeout after 80ms）/);
+  assert.match(unknown[0].reason, /unknown_allow: 成員 askpm-remind 逾時（timeout after 80ms）/);
   assert.equal(rows.filter((x) => x.verdict === 'unknown_stop' || x.verdict === 'block').length, 0);
 });
 test('A9 record-class member hang: timeout writes an unknown audit row and a patrol alert, and does not block', async () => {
@@ -373,18 +374,18 @@ test('a member that crashes or times out is released with a patrol notice; exit 
   const dir = path.join(SB, 'fake-members'); fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, 'native-msg-record.js'), 'process.exit(3)\n');
   fs.writeFileSync(path.join(dir, 'operator-quote-source-guard.js'), 'process.stderr.write("fix the thing");process.exit(2)\n');
-  fs.writeFileSync(path.join(dir, 'pm-intake-b.js'), 'process.stdout.write(JSON.stringify({decision:"block",reason:"intake missing"})+"\\n")\n');
+  fs.writeFileSync(path.join(dir, 'askpm-remind.js'), 'process.stdout.write(JSON.stringify({decision:"block",reason:"intake missing"})+"\\n")\n');
   const s = sid('mf');
   // Private patrol file and rollup off: the suite shares PATROL and one live rollup window, so a
   // parallel fail-open (opened once pm-p0 joined the member list and e2e overlap grew) suppressed this line.
   const patrol = path.join(SB, `mf-patrol-${s}.jsonl`);
   fs.rmSync(patrol, { force: true });
   const env = envFor({ AUTOPILOT_PATROL_NOTICES: patrol, AUTOPILOT_PATROL_ROLLUP_MS: '0' }); Object.assign(process.env, env);
-  const r = await run(JSON.stringify({ session_id: s, stop_hook_active: false }), { env, dir, members: ['native-msg-record', 'operator-quote-source-guard', 'pm-intake-b'] });
+  const r = await run(JSON.stringify({ session_id: s, stop_hook_active: false }), { env, dir, members: ['native-msg-record', 'operator-quote-source-guard', 'askpm-remind'] });
   const j = JSON.parse(r.stdout);
   assert.equal(j.decision, 'block');
   assert.match(j.reason, /1\. \[operator-quote-source-guard\] fix the thing/);
-  assert.match(j.reason, /2\. \[pm-intake-b\] intake missing/);
+  assert.match(j.reason, /2\. \[askpm-remind\] intake missing/);
   assert.ok(readRows(patrol).some((x) => x.kind === 'fail_open' && x.gate === 'native-msg-record' && /^member_failed/.test(x.reason)));
   assert.ok(rowsOf(s).some((x) => x.gate === 'native-msg-record' && x.verdict === 'release' && /member_error/.test(x.reason)));
 });
@@ -397,7 +398,7 @@ test('fail-open patrol rollup: ten member_failed in one window append one line; 
   fs.rmSync(state, { force: true });
   const base = { HOME: SB, AUTOPILOT_PATROL_NOTICES: patrol, AUTOPILOT_PATROL_ROLLUP_STATE: state, AUTOPILOT_FLEET_ADDRESS: 'ns/c/pm--claude' };
   for (let i = 0; i < 6; i++) notifyPatrol(base, 'native-msg-record', `member_failed: timeout ${i}`, '01M8TASKAAAAAAAAAAAAAAAAA1');
-  for (let i = 0; i < 4; i++) notifyPatrol(base, 'pm-intake-b', `member_failed: timeout b${i}`);
+  for (let i = 0; i < 4; i++) notifyPatrol(base, 'askpm-remind', `member_failed: timeout b${i}`);
   let rows = readRows(patrol);
   assert.equal(rows.length, 1);
   assert.equal(rows[0].gate, 'native-msg-record');
@@ -405,15 +406,15 @@ test('fail-open patrol rollup: ten member_failed in one window append one line; 
   assert.match(rows[0].reason, /^member_failed: timeout 0$/);
   const st = JSON.parse(fs.readFileSync(state, 'utf8'));
   assert.equal(st.suppressed['native-msg-record'].n, 5);
-  assert.equal(st.suppressed['pm-intake-b'].n, 4);
+  assert.equal(st.suppressed['askpm-remind'].n, 4);
   st.window_start_ms = Date.now() - 3600001;
   fs.writeFileSync(state, JSON.stringify(st));
-  notifyPatrol(base, 'pm-intake-b', 'member_failed: timeout last-one-reason');
+  notifyPatrol(base, 'askpm-remind', 'member_failed: timeout last-one-reason');
   rows = readRows(patrol);
   assert.equal(rows.length, 2);
   assert.equal(rows[1].gate, 'rollup');
   assert.equal(rows[1].kind, 'fail_open');
-  assert.equal(rows[1].reason, 'rollup 60m: 10 fail-open; members: native-msg-record x5, pm-intake-b x5; last: member_failed: timeout last-one-reason');
+  assert.equal(rows[1].reason, 'rollup 60m: 10 fail-open; members: askpm-remind x5, native-msg-record x5; last: member_failed: timeout last-one-reason');
   const opened = JSON.parse(fs.readFileSync(state, 'utf8'));
   assert.deepEqual(opened.suppressed, {});
   opened.window_start_ms = Date.now() - 3600001;
@@ -433,7 +434,7 @@ test('fail-open patrol rollup off (AUTOPILOT_PATROL_ROLLUP_MS=0) appends one lin
   fs.rmSync(state, { force: true });
   const base = { HOME: SB, AUTOPILOT_PATROL_NOTICES: patrol, AUTOPILOT_PATROL_ROLLUP_STATE: state, AUTOPILOT_PATROL_ROLLUP_MS: '0', AUTOPILOT_FLEET_ADDRESS: 'ns/c/pm--claude' };
   for (let i = 0; i < 6; i++) notifyPatrol(base, 'native-msg-record', `member_failed: timeout ${i}`);
-  for (let i = 0; i < 4; i++) notifyPatrol(base, 'pm-intake-b', `member_failed: timeout b${i}`);
+  for (let i = 0; i < 4; i++) notifyPatrol(base, 'askpm-remind', `member_failed: timeout b${i}`);
   const rows = readRows(patrol);
   assert.equal(rows.length, 10);
   assert.ok(rows.every((x) => x.kind === 'fail_open' && x.gate !== 'rollup'));
@@ -448,11 +449,11 @@ test('fail-open patrol rollup: a damaged state file appends every line', () => {
   fs.writeFileSync(state, '{');
   const base = { HOME: SB, AUTOPILOT_PATROL_NOTICES: patrol, AUTOPILOT_PATROL_ROLLUP_STATE: state, AUTOPILOT_FLEET_ADDRESS: 'ns/c/pm--claude' };
   notifyPatrol(base, 'native-msg-record', 'member_failed: a');
-  notifyPatrol(base, 'pm-intake-b', 'member_failed: b');
+  notifyPatrol(base, 'askpm-remind', 'member_failed: b');
   const rows = readRows(patrol);
   assert.equal(rows.length, 2);
   assert.equal(rows[0].gate, 'native-msg-record');
-  assert.equal(rows[1].gate, 'pm-intake-b');
+  assert.equal(rows[1].gate, 'askpm-remind');
   assert.equal(fs.readFileSync(state, 'utf8'), '{');
 });
 
@@ -463,6 +464,7 @@ function mutantLib(name, from, to) {
   const lib = LIB_SRC.replace(from, to)
     .replace(/require\('\.\/live-session-lib\.js'\)/g, `require(${JSON.stringify(path.join(HOOKS, 'live-session-lib.js'))})`)
     .replace(/require\('\.\/lib\/tri-state\.js'\)/g, `require(${JSON.stringify(path.join(HOOKS, 'lib', 'tri-state.js'))})`)
+    .replace(/require\('\.\/_shared\/gate-registry\.js'\)/g, `require(${JSON.stringify(path.join(HOOKS, '_shared', 'gate-registry.js'))})`)
     .replace(/require\('\.\/_shared\/hook-log\.js'\)/g, `require(${JSON.stringify(path.join(HOOKS, '_shared', 'hook-log.js'))})`)
     .replace(/require\('\.\/_shared\/opt-in\.js'\)/g, `require(${JSON.stringify(path.join(HOOKS, '_shared', 'opt-in.js'))})`)
     .replace(/require\('\.\.\/scripts\/lib\/live-state-dir\.js'\)/g, `require(${JSON.stringify(path.join(REPO, 'scripts', 'lib', 'live-state-dir.js'))})`);
@@ -564,10 +566,10 @@ function scenarioCorruptCounts(libFile) {
     const raw = JSON.stringify(state);
     fs.writeFileSync(file, raw);
     const base = { HOME: SB, AUTOPILOT_PATROL_NOTICES: patrol, AUTOPILOT_PATROL_ROLLUP_STATE: file, AUTOPILOT_FLEET_ADDRESS: 'ns/c/pm--claude' };
-    notifyPatrol(base, 'pm-intake-b', 'member_failed: a');
-    notifyPatrol(base, 'pm-intake-b', 'member_failed: b');
+    notifyPatrol(base, 'askpm-remind', 'member_failed: a');
+    notifyPatrol(base, 'askpm-remind', 'member_failed: b');
     const rows = readRows(patrol);
-    return rows.length === 2 && rows[0].gate === 'pm-intake-b' && rows[1].gate === 'pm-intake-b' && fs.readFileSync(file, 'utf8') === raw;
+    return rows.length === 2 && rows[0].gate === 'askpm-remind' && rows[1].gate === 'askpm-remind' && fs.readFileSync(file, 'utf8') === raw;
   });
 }
 
@@ -584,10 +586,10 @@ function scenarioUnwritable(libFile) {
   fs.writeFileSync(state, raw);
   fs.mkdirSync(`${state}.${process.pid}.tmp`);
   const base = { HOME: SB, AUTOPILOT_PATROL_NOTICES: patrol, AUTOPILOT_PATROL_ROLLUP_STATE: state, AUTOPILOT_FLEET_ADDRESS: 'ns/c/pm--claude' };
-  notifyPatrol(base, 'pm-intake-b', 'member_failed: one');
-  notifyPatrol(base, 'pm-intake-b', 'member_failed: two');
+  notifyPatrol(base, 'askpm-remind', 'member_failed: one');
+  notifyPatrol(base, 'askpm-remind', 'member_failed: two');
   const rows = readRows(patrol);
-  return rows.length === 2 && rows.every((r) => r.gate === 'pm-intake-b' && r.kind === 'fail_open')
+  return rows.length === 2 && rows.every((r) => r.gate === 'askpm-remind' && r.kind === 'fail_open')
     && !rows.some((r) => r.gate === 'rollup') && fs.readFileSync(state, 'utf8') === raw;
 }
 

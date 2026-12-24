@@ -16,7 +16,6 @@ const {
   readScanOffset,
 } = require('./lib/read-transcript-tail.js');
 
-const HOOK_B = path.join(__dirname, 'pm-intake-b.js');
 const HOOK_N = path.join(__dirname, 'native-msg-record.js');
 // Same shape as the 4 MiB default, small enough to stand in for it: the last
 // user entry sits before this window, and the hook is told the same cap.
@@ -46,65 +45,6 @@ test('a 200MB transcript reads at most one window when the last user entry is in
     assert.match(out.text, /tail user/);
   } finally {
     fs.closeSync(fd);
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test('pm-intake-b matches the whole-file pass when the last user entry is outside the first window', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tail-b-'));
-  const file = path.join(dir, 't.jsonl');
-  const log = path.join(dir, 'intake.jsonl');
-  try {
-    const user = JSON.stringify({
-      type: 'user',
-      timestamp: '2020-01-01T00:00:00.000Z',
-      message: { role: 'user', content: '請評估' },
-    });
-    const pad = `${JSON.stringify({ type: 'system', message: { role: 'system', content: 'p'.repeat(80) } })}\n`;
-    const assistant = JSON.stringify({
-      type: 'assistant',
-      message: { role: 'assistant', content: '建議採用方案 A，先不派工' },
-    });
-    const fd = fs.openSync(file, 'w');
-    fs.writeSync(fd, `${user}\n`);
-    let written = 0;
-    while (written < SMALL_WINDOW + pad.length) {
-      written += fs.writeSync(fd, pad);
-    }
-    fs.writeSync(fd, `${assistant}\n`);
-    fs.closeSync(fd);
-    fs.writeFileSync(log, `${JSON.stringify({
-      source: 'script',
-      ts: '2020-01-01T00:00:01.000Z',
-      session_id: 's',
-      verdict: '沒有',
-    })}\n`);
-    const whole = readTranscriptTail(file, fs.statSync(file).size);
-    assert.match(whole.text, /請評估/);
-    const first = readTranscriptTail(file, SMALL_WINDOW);
-    assert.equal(hasUser(first.text), false);
-    const r = spawnSync(process.execPath, [HOOK_B], {
-      input: JSON.stringify({
-        hook_event_name: 'Stop',
-        transcript_path: file,
-        session_id: 's',
-        stop_hook_active: false,
-      }),
-      encoding: 'utf8',
-      timeout: 20000,
-      env: {
-        ...process.env,
-        HOME: dir,
-        FLEET_ADDRESS: 'cookys/testhost/pm--claude',
-        AUTOPILOT_FLEET_ADDRESS: 'cookys/testhost/pm--claude',
-        PM_INTAKE_LOG: log,
-        PM_HOST_DENY_FILE: path.join(dir, 'no-deny.txt'),
-        AUTOPILOT_TRANSCRIPT_TAIL_BYTES: String(SMALL_WINDOW),
-      },
-    });
-    assert.equal(r.status, 0);
-    assert.equal(r.stdout, '');
-  } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
@@ -153,59 +93,7 @@ test('native-msg-record still blocks when the last user entry and the peer reque
   }
 });
 
-function stopIntake(dir, file, extraEnv) {
-  return spawnSync(process.execPath, [HOOK_B], {
-    input: JSON.stringify({
-      hook_event_name: 'Stop',
-      transcript_path: file,
-      session_id: 's',
-      stop_hook_active: false,
-    }),
-    encoding: 'utf8',
-    timeout: 20000,
-    env: {
-      ...process.env,
-      HOME: dir,
-      FLEET_ADDRESS: 'cookys/testhost/pm--claude',
-      AUTOPILOT_FLEET_ADDRESS: 'cookys/testhost/pm--claude',
-      PM_INTAKE_LOG: path.join(dir, 'intake.jsonl'),
-      PM_HOST_DENY_FILE: path.join(dir, 'no-deny.txt'),
-      ...extraEnv,
-    },
-  });
-}
 
-test('a transcript over 520MiB still blocks when the last assistant text is advice inside the window', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tail-big-b-'));
-  const file = path.join(dir, 't.jsonl');
-  const fd = fs.openSync(file, 'w');
-  try {
-    const size = 520 * 1024 * 1024 + 64 * 1024;
-    fs.ftruncateSync(fd, size);
-    const user = JSON.stringify({
-      type: 'user',
-      timestamp: '2020-01-01T00:00:00.000Z',
-      message: { role: 'user', content: '幫我看一下' },
-    });
-    const assistant = JSON.stringify({
-      type: 'assistant',
-      message: { role: 'assistant', content: '我建議 方案 A 或 B。' },
-    });
-    const tail = `\n${user}\n${assistant}\n`;
-    fs.writeSync(fd, tail, size - Buffer.byteLength(tail));
-    fs.closeSync(fd);
-    assert.ok(fs.statSync(file).size > 520 * 1024 * 1024);
-    const r = stopIntake(dir, file);
-    assert.equal(r.status, 0, r.stderr);
-    const out = JSON.parse(r.stdout);
-    assert.equal(out.decision, 'block');
-    assert.match(out.reason, /pm-intake-verdict\.sh/);
-    assert.doesNotMatch(r.stderr, /fail-open/);
-  } finally {
-    try { fs.closeSync(fd); } catch { /* already closed */ }
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
 
 function peerQueued(msgId, prompt) {
   return `${JSON.stringify({
@@ -344,26 +232,6 @@ test('a transcript over 520MiB does not throw ERR_STRING_TOO_LONG while recordin
   }
 });
 
-test('a transcript that exists but cannot be read is unknown, not a silent pass; ENOENT still passes', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tail-b-err-'));
-  try {
-    const asDir = path.join(dir, 'not-a-file');
-    fs.mkdirSync(asDir);
-    const bad = stopIntake(dir, asDir);
-    assert.equal(bad.status, 0, bad.stderr);
-    const out = JSON.parse(bad.stdout);
-    assert.equal(out.decision, 'block');
-    assert.equal(out.stop_unknown, true);
-    assert.match(bad.stderr, /pm-intake-b: unknown:/);
-    assert.doesNotMatch(bad.stderr, /fail-open/);
-    const missing = stopIntake(dir, path.join(dir, 'no-such.jsonl'));
-    assert.equal(missing.status, 0, missing.stderr);
-    assert.equal(missing.stdout, '');
-    assert.match(missing.stderr, /fail-open/);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
 
 test('a complete queued_command at EOF without a trailing newline is delivered but not committed', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tail-eof-'));

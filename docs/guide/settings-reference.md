@@ -100,10 +100,6 @@ Claude Code compacts when the context reaches **`autoCompactWindow` minus a fixe
 | `decision_gate_guard` (config.json) | When true, the hook pipes every `mcp__fleet__send` / Bash `fleet send` body to the PM's decision_gate.py (`send --meta`) and blocks on its exit 3. | false | `AUTOPILOT_DECISION_GATE_GUARD`, `decision_gate_script` |
 | `decision_gate_script` (config.json) | Path of the PM's decision_gate.py (lives in the pm repo). | unset | `decision_gate_guard` |
 | `decision_gate_notice_file` (config.json) | Spool file for fail-open notices (`ISO time<TAB>decision-gate-guard<TAB>fail-open<TAB>reason`); stderr if unwritable. | unset | `decision_gate_guard` |
-| `AUTOPILOT_DECISION_UNBOUND_STOP` | "1" turns the Stop unbound-decision hook (`decision-unbound-stop`) on, "0" forces it off. | unset | `decision_unbound_stop` |
-| `decision_unbound_stop` (config.json) | When true, Stop runs the PM unbound script and blocks when it exits 3. | false | `AUTOPILOT_DECISION_UNBOUND_STOP`, `decision_unbound_script` |
-| `decision_unbound_script` (config.json) | Path of the PM unbound script (lives in the pm repo). | unset | `decision_unbound_stop` |
-| `decision_unbound_notice_file` (config.json) | Spool file for fail-open notices (`ISO time<TAB>decision-unbound-stop<TAB>fail-open<TAB>reason`); stderr if unwritable. | unset | `decision_unbound_stop` |
 | `AUTOPILOT_DECISION_RECALL` | "off" disables the decision-recall check in `open-decision.js open` and the PreToolUse `decision-recall-guard` hook. | on | — |
 | `decision_recall_ledger` (config.json) | Path of the PM go-ledger (.md/.jsonl/.tsv, read as plain lines) that decision-recall also searches; unset = skipped. Env `AUTOPILOT_DECISION_RECALL_LEDGER` overrides. | unset | `AUTOPILOT_DECISION_RECALL` |
 | `decision_recall_embed_url` (config.json) | Fleet-internal embeddings endpoint (OpenAI-compatible, bge-m3, 1024 dims) that decision-recall uses for similarity; vectors are cached under `$XDG_RUNTIME_DIR/autopilot/`. Unset, unreachable, slow or malformed = keyword fallback with a stderr warning. Env `AUTOPILOT_DECISION_RECALL_EMBED_URL` overrides; env `AUTOPILOT_DECISION_RECALL_EMBED=off` uses keywords only. | unset | `AUTOPILOT_DECISION_RECALL_EMBED` |
@@ -232,7 +228,6 @@ Claude Code compacts when the context reaches **`autoCompactWindow` minus a fixe
 | `AUTOPILOT_PRUNE_MERGED_BRANCH` | Set to "off" to stop deleting merged remote head branches after pushing to the integration branch. | on |  |
 | `AUTOPILOT_CAPTURE_PAYLOAD` | Set to "1" to write hook payloads to disk for debugging (scripts/toggle-payload-capture.js). | off |  |
 | `AUTOPILOT_LEAK_GUARD_HOSTS` | Path of the per-user JSON host deny list (`{"strong":[...],"contextual":[...]}`) read by `scripts/leak-guard.js` and `scripts/redact-personal.js`; missing falls back to the local hostname only with one stderr notice, unreadable or malformed fails closed (exit 2). | `~/.autopilot/leak-guard-hosts.json` |  |
-| `AUTOPILOT_PM_OWN_FAULT_GATE` | PM seat Stop gate mode: `block` asks for a mechanism when an admission lacks one, `log` records without blocking, `off` skips the hook; every hit (a block that fires or a `log` record) appends phrase and mechanism presence to `state/pm-own-fault-gate.jsonl`. | `block` |  |
 | `AUTOPILOT_REDO_ON_REJECT` | Set to off, false, 0 or no to disable the redo-on-reject Stop hook entirely (release or maintenance window); `hooks.redo-on-reject` = false in config.json does the same. The hook re-dispatches a rejected task only from the structured fleet reopen notice (channel `message_id="reopen-<task>-<ms>"` plus a matching `[fleet task <task>] reopened by the requester:` header); ordinary chat that mentions 退回 or quotes a notice never triggers it. Redo is held while the ticket is `waiting`, while a redo dispatch for it is still running, or while a dependency predecessor is not done. | on | `hooks.redo-on-reject` (config.json) |
 
 ## Update notice
@@ -473,6 +468,3 @@ These are plain-markdown files you place in a project's `.claude/` directory. Ho
 
 Run `node scripts/check-config-docs.js` (exit 0 in sync, 1 on drift, `--json` for machine output). It also runs in `scripts/preflight-release.sh`. When you add a setting, add it to `scripts/lib/config-keys.json` (`audience: "user"` with a `summary`, or `audience: "internal"` with a `class`) and, for a user setting, to the matching table above.
 
-### Inbox drain gate
-
-- **`inbox_drain_gate_lead`** (`boolean`, default `false`) / **`AUTOPILOT_INBOX_DRAIN_GATE_LEAD`** (`0` | `1`, default `0`): By default `hooks/inbox-drain-gate.js` (Stop) only blocks the PM seat (`pm--claude`) when unread or `pending_decision` inbox items are older than 10 minutes. Set `inbox_drain_gate_lead: true` in `~/.autopilot/config.json` or `AUTOPILOT_INBOX_DRAIN_GATE_LEAD=1` to also cover lead seats.

@@ -1,5 +1,5 @@
 #!/bin/sh
-# pm-intake-verdict.sh — record one PM intake verdict (called by the PM seat, read by hooks/pm-intake-b.js).
+# pm-intake-verdict.sh — record one PM intake verdict (called by the PM seat).
 # Usage: pm-intake-verdict.sh <已經有|部分有|沒有|衝突> <task id | path@sha> [<待確認 task id> | <lane 名 | requested.md>]
 #   已經有|部分有 need a third arg: the lane's confirm task id (26-char Crockford).
 #   沒有 needs a third arg: the owning lane name, or requested.md.

@@ -384,18 +384,6 @@
       "relates": []
     },
     {
-      "name": "AUTOPILOT_PM_RESUME_STOP",
-      "kind": "env",
-      "audience": "internal",
-      "class": "plumbing",
-      "default": null,
-      "readers": [
-        "hooks/pm-resume-stop.js"
-      ],
-      "doc": null,
-      "relates": []
-    },
-    {
       "name": "AUTOPILOT_DECIDE_STORE_BIN",
       "kind": "env",
       "audience": "internal",
@@ -1155,71 +1143,6 @@
         "decision_gate_guard"
       ],
       "summary": "Spool file decision-gate-guard appends fail-open notices to (ISO time, decision-gate-guard, fail-open, reason; tab separated).",
-      "type": "string"
-    },
-    {
-      "kind": "env",
-      "audience": "user",
-      "group": "Hook switches",
-      "doc": "docs/guide/settings-reference.md",
-      "name": "AUTOPILOT_DECISION_UNBOUND_STOP",
-      "default": null,
-      "readers": [
-        "hooks/decision-unbound-stop.js"
-      ],
-      "relates": [
-        "decision_unbound_stop"
-      ],
-      "summary": "1 turns the decision-unbound-stop hook on (same as config decision_unbound_stop true), 0 forces it off."
-    },
-    {
-      "kind": "config_key",
-      "audience": "user",
-      "group": "Hook switches",
-      "doc": "docs/guide/settings-reference.md",
-      "name": "decision_unbound_stop",
-      "default": false,
-      "readers": [
-        "hooks/decision-unbound-stop.js"
-      ],
-      "relates": [
-        "AUTOPILOT_DECISION_UNBOUND_STOP",
-        "decision_unbound_script",
-        "decision_unbound_notice_file"
-      ],
-      "summary": "true makes the decision-unbound-stop hook run the PM unbound script on Stop and block when it exits 3.",
-      "type": "boolean"
-    },
-    {
-      "kind": "config_key",
-      "audience": "user",
-      "group": "Hook switches",
-      "doc": "docs/guide/settings-reference.md",
-      "name": "decision_unbound_script",
-      "default": null,
-      "readers": [
-        "hooks/decision-unbound-stop.js"
-      ],
-      "relates": [
-        "decision_unbound_stop"
-      ],
-      "summary": "Path of the PM unbound script run as `python3 <script> unbound --transcript <path>` by decision-unbound-stop.",
-      "type": "string"
-    },
-    {
-      "kind": "config_key",
-      "audience": "user",
-      "group": "Hook switches",
-      "doc": "docs/guide/settings-reference.md",
-      "name": "decision_unbound_notice_file",
-      "default": null,
-      "readers": [
-        "hooks/decision-unbound-stop.js"
-      ],
-      "relates": [
-        "decision_unbound_stop"
-      ],
-      "summary": "Spool file decision-unbound-stop appends fail-open notices to (ISO time, decision-unbound-stop, fail-open, reason; tab separated).",
       "type": "string"
     },
     {
@@ -11357,35 +11280,6 @@
       "note": "Test-only wrapper override for dispatch-research.sh dry-run recording."
     },
     {
-      "name": "AUTOPILOT_INBOX_DRAIN_GATE_LEAD",
-      "kind": "env",
-      "audience": "user",
-      "default": "0",
-      "readers": [
-        "hooks/inbox-drain-gate.js"
-      ],
-      "doc": "docs/guide/settings-reference.md",
-      "relates": [
-        "inbox_drain_gate_lead"
-      ],
-      "summary": "Set to 1 to also apply hooks/inbox-drain-gate.js to lead seats (default off; PM seat is always covered)."
-    },
-    {
-      "name": "inbox_drain_gate_lead",
-      "kind": "config_key",
-      "audience": "user",
-      "type": "boolean",
-      "default": false,
-      "readers": [
-        "hooks/inbox-drain-gate.js"
-      ],
-      "doc": "docs/guide/settings-reference.md",
-      "relates": [
-        "AUTOPILOT_INBOX_DRAIN_GATE_LEAD"
-      ],
-      "summary": "When true, hooks/inbox-drain-gate.js also blocks lead seats with stale (>10m) unread inbox items (default false)."
-    },
-    {
       "name": "AUTOPILOT_GATEWAY_FILL",
       "kind": "env",
       "audience": "internal",
@@ -13056,19 +12950,6 @@
       "doc": null,
       "relates": [],
       "note": "Set to 1 so install-opencode.sh stops after the opencode version check and does not run the symlink setup."
-    },
-    {
-      "name": "AUTOPILOT_PM_OWN_FAULT_GATE",
-      "kind": "env",
-      "audience": "user",
-      "group": "Hook switches",
-      "default": "block",
-      "readers": [
-        "hooks/pm-own-fault-gate.js"
-      ],
-      "doc": "docs/guide/settings-reference.md",
-      "relates": [],
-      "summary": "PM seat Stop gate mode: block (default) asks for a mechanism when an admission lacks one, log records without blocking, off skips the hook; every hit appends to state/pm-own-fault-gate.jsonl."
     },
     {
       "name": "AUTOPILOT_PM_SEAT_CONFIG",

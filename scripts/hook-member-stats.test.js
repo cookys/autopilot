@@ -26,8 +26,8 @@ test('windowed member counts, registrations, timing and missing evidence', t => 
     hook:'pii-read-guard', session:'retry-session', tool:'Read', input_digest:'same', decision,
     at:new Date(Date.parse(at) - 200000 + [0,60000,70000,130001][i]).toISOString()
   })), { hook, decision: 'block', intercepted: true, event: 'UserPromptSubmit', additionalContextBytes: 12 },
-    { hook: 'pm-intake-c', decision: 'warn', intercepted: true }]);
-  write('stop-aggregator-audit.jsonl', ['context-land-gate','pm-intake-b'].map(gate =>
+    { hook: 'lease-progress-emit', decision: 'warn', intercepted: true }]);
+  write('stop-aggregator-audit.jsonl', ['context-land-gate','pm-p0-stop-gate'].map(gate =>
     ({session:'abcdefgh-one', counter:1, gate, verdict:'block'})));
   const env = { HOME: home, AUTOPILOT_LIVE_DIR: path.join(home, 'live'), PATH: process.env.PATH };
   const report = JSON.parse(execFileSync(process.execPath, [path.join(__dirname, 'hook-member-stats.js'),
@@ -50,7 +50,7 @@ test('windowed member counts, registrations, timing and missing evidence', t => 
   assert.equal(get(hook).activation, "預設開");
   assert.deepEqual([row.calls, row.blocks, row.rewrites, row.medianSeconds, row.p95Seconds], [4, 1, 1, 1.5, 3]);
   assert.equal(row.hints, null); // warn also covers systemMessage
-  assert.equal(get('pm-intake-c').rewrites, 1);
+  assert.equal(get('lease-progress-emit').rewrites, 1);
   assert.equal(get('bash-workdir-prefix').hints, 1);
   assert.equal(get('context-land-gate').blocks, 1);
   assert.equal(get('context-land-gate').calls, null);
@@ -124,17 +124,17 @@ test('includes pass-only stop-aggregator members in report.zero', t => {
   fs.mkdirSync(dir, { recursive: true });
   const at = new Date(Date.now() - 60000).toISOString();
   fs.writeFileSync(path.join(dir, 'stop-aggregator-audit.jsonl'), JSON.stringify({
-    at, session: 'stop-only-sess', counter: 1, gate: 'inbox-drain-gate', verdict: 'pass'
+    at, session: 'stop-only-sess', counter: 1, gate: 'askpm-remind', verdict: 'pass'
   }) + '\n');
   const env = { HOME: home, AUTOPILOT_LIVE_DIR: path.join(home, 'live'), PATH: process.env.PATH };
   const report = JSON.parse(execFileSync(process.execPath, [path.join(__dirname, 'hook-member-stats.js'),
     '--days', '2', '--json'], { env }));
-  const row = report.members.find(r => r.member === 'inbox-drain-gate');
+  const row = report.members.find(r => r.member === 'askpm-remind');
   assert.equal(row.calls, null);
   assert.equal(row.blocks, 0);
   assert.equal(row.rewrites, null);
-  assert.ok(report.zero.includes('inbox-drain-gate'), `expected inbox-drain-gate in zero, got: ${JSON.stringify(report.zero)}`);
-  assert.ok(!report.missing.includes('inbox-drain-gate'));
+  assert.ok(report.zero.includes('askpm-remind'), `expected askpm-remind in zero, got: ${JSON.stringify(report.zero)}`);
+  assert.ok(!report.missing.includes('askpm-remind'));
 });
 
 test('prefers pairing source with fewest missing fields when block counts match', t => {

@@ -65,11 +65,6 @@
     "reason": "Stop aggregator member: `fleet hook stop` pass-through, 1s cap (the hook's own job)"
   },
   {
-    "file": "inbox-drain-gate.js",
-    "sites": 2,
-    "reason": "Stop chain: seat resolution through a fleet helper (identity-cached whoami); unread list through the pm-inbox adapter (fleet inbox CLI)"
-  },
-  {
     "file": "lane-rule-landing-guard.js",
     "sites": 1,
     "reason": "PreToolUse Write|Edit on memory files only, needs lane map env: one `task show` per id (read, uncached)"
@@ -102,12 +97,12 @@
   {
     "file": "lib/pm-force.js",
     "sites": 2,
-    "reason": "pm-force shared lib (pm-terminal-call-guard, pm-intake-b/c): resolveFleetSeat (identity-cached whoami, only when no fleet address env; zero spawns on a fleet seat) for the PM seat test; the second site is the audit actor lookup, whoami with a 1.5s cap, run only when a PM force bypass is being recorded and no fleet address env is set; seat test plus actor lookup stay at 2 per tool call"
+    "reason": "pm-force shared lib (pm-terminal-call-guard): resolveFleetSeat (identity-cached whoami, only when no fleet address env; zero spawns on a fleet seat) for the PM seat test; the second site is the audit actor lookup, whoami with a 1.5s cap, run only when a PM force bypass is being recorded and no fleet address env is set; seat test plus actor lookup stay at 2 per tool call"
   },
   {
     "file": "lib/pm-seat.js",
     "sites": 1,
-    "reason": "pm-seat shared lib (pm-terminal-call-guard, pm-intake-b/c): ownerAddress (identity-cached whoami, only when FLEET_ADDRESS/AUTOPILOT_FLEET_ADDRESS are unset; zero spawns on a fleet seat) to resolve the seat address for the decisions.toml PM check"
+    "reason": "pm-seat shared lib (pm-terminal-call-guard): ownerAddress (identity-cached whoami, only when FLEET_ADDRESS/AUTOPILOT_FLEET_ADDRESS are unset; zero spawns on a fleet seat) to resolve the seat address for the decisions.toml PM check"
   },
   {
     "file": "lib/pm-resume.js",
@@ -145,24 +140,9 @@
     "reason": "UserPromptSubmit PM seat: resolveFleetSeat (cached whoami); the spawnSync(bin) line runs the PM intake binary, not fleet"
   },
   {
-    "file": "pm-intake-b.js",
-    "sites": 1,
-    "reason": "Stop chain PM seat: resolveFleetSeat (identity-cached whoami)"
-  },
-  {
-    "file": "pm-intake-c.js",
-    "sites": 3,
-    "reason": "PreToolUse chain, PM seat only: `recent --json` once per process to resolve a message sender (read)"
-  },
-  {
     "file": "pm-p0-stop-gate.js",
     "sites": 1,
     "reason": "Stop aggregator member: `tasks --all --json` through cachedFleetRead (shared TTL cache)"
-  },
-  {
-    "file": "pm-resume-stop.js",
-    "sites": 1,
-    "reason": "Stop: resume seat resolution via pm-resume whoami (identity cache)"
   },
   {
     "file": "redo-on-reject.js",

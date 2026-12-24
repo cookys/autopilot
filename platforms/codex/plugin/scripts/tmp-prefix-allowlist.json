@@ -16,10 +16,6 @@
   "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
  },
  {
-  "file": "hooks/decision-unbound-stop.test.js",
-  "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
- },
- {
   "file": "hooks/hook-hosting.test.js",
   "reason": "test/fixture file: unprefixed temp allocations left for follow-up (>150 call sites at introduction; production scripts already fixed)"
  },

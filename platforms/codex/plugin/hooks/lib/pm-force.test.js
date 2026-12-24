@@ -114,30 +114,6 @@ function twoCalls(force) {
 // past): the pm-force flag rides on the echo, the loop stays intact for the poll detector.
 const POLL_CMD = 'echo --force --reason "operator override"; until test -f /tmp/pm-force-never-ready; do sleep 5; done';
 
-// A `fleet task go` whose --scope lacks the compliance line: pm-intake-c denies it, no external
-// files needed.
-function taskGo(force) {
-  const suffix = force ? ` --force --reason "${force}"` : '';
-  return `fleet task go ${ID26} --scope "裸 sha 而已"${suffix}`;
-}
-
-// A two-turn Stop transcript: the current turn's assistant message carries a Bash tool_use with a
-// non-empty --force --reason, plus an advice reply (建議 + 選項) that needs an intake verdict.
-function currentForceTranscript(home) {
-  const p = path.join(home, 'current.jsonl');
-  const lines = [
-    { type: 'user', timestamp: '2026-12-01T10:00:00.000Z', message: { role: 'user', content: 'turn1 ask' } },
-    { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'turn1 done' }] } },
-    { type: 'user', timestamp: '2026-12-01T10:05:00.000Z', message: { role: 'user', content: 'turn2 ask' } },
-    { type: 'assistant', message: { role: 'assistant', content: [
-      { type: 'tool_use', name: 'Bash', input: { command: `fleet task accept ${ID26} --force --reason "current turn reason"` } },
-      { type: 'text', text: '建議改用目錄打包。選項 A) 打包 B) vzdump' },
-    ] } },
-  ];
-  fs.writeFileSync(p, lines.map((l) => JSON.stringify(l)).join('\n') + '\n');
-  return p;
-}
-
 test('lib: the reason is one line of at most 300 chars; empty, multi-line or over-long counts as absent', () => {
   const bash = (r) => pmForce.forceReason('Bash', { command: `fleet task accept ${ID26} --force --reason "${r}"` });
   assert.equal(bash('operator says go'), 'operator says go');
@@ -652,7 +628,7 @@ test('lib negative control: removing the whoami lookup makes the session actor c
   }
 });
 
-test('structural: exactly the three guard hooks call lib/pm-force.js (red-line guards do not)', () => {
+test('structural: exactly the one guard hook calls lib/pm-force.js (red-line guards do not)', () => {
   const target = path.join(HOOKS, 'lib', 'pm-force.js');
   const callers = new Set();
   // Recursively enumerate every production JavaScript file under hooks/ (subdirectories such as
@@ -675,8 +651,6 @@ test('structural: exactly the three guard hooks call lib/pm-force.js (red-line g
   };
   walk(HOOKS);
   assert.deepEqual([...callers].sort(), [
-    'pm-intake-b.js',
-    'pm-intake-c.js',
     'pm-terminal-call-guard.js',
   ]);
 });
@@ -703,56 +677,6 @@ test('pm-terminal-call-guard: PM seat with the flag passes a blocked accept and 
 });
 
 
-
-test('pm-intake-b: PM seat force on the current turn passes the intake block and writes one audit line', () => {
-  const home = mkScratch('pm-force-intakeb-');
-  try {
-    const tp = currentForceTranscript(home);
-    const r = runHook('pm-intake-b.js',
-      { hook_event_name: 'Stop', transcript_path: tp, session_id: 'pm-force-intake-test' },
-      {
-        seat: PM,
-        home,
-        extra: {
-          PM_INTAKE_LOG: path.join(home, 'intake.jsonl'),
-          PM_HOST_DENY_FILE: path.join(home, 'no-deny.txt'),
-        },
-      });
-    assert.equal(r.status, 0, `hook exited ${r.status}: ${r.stderr}`);
-    assert.equal(r.stdout, '', `expected bypass (no block JSON), got ${r.stdout}`);
-    // Regression: the bypass still announces itself on stderr (pre-migration assertion, kept).
-    assert.match(r.stderr, /pm-force 放行/);
-    const lines = auditLines(home);
-    assert.equal(lines.length, 1, `expected one audit line, got ${JSON.stringify(lines)}`);
-    assert.equal(lines[0].actor, PM);
-    assert.equal(lines[0].op, 'Bash');
-    assert.equal(lines[0].target, ID26);
-    assert.deepEqual(lines[0].skipped, ['pm-intake-b']);
-    assert.equal(lines[0].reason, 'current turn reason');
-  } finally {
-    rmScratch(home);
-  }
-});
-
-test('pm-intake-c: PM seat with the flag passes a scope-denied task go and writes one audit line', () => {
-  const home = mkScratch('pm-force-intakec-');
-  try {
-    const r = runHook('pm-intake-c.js',
-      { tool_name: 'Bash', tool_input: { command: taskGo('operator override') }, session_id: 'pm-force-intakec-test' },
-      { seat: PM, home });
-    assert.equal(r.status, 0, `expected allow (exit 0), got ${r.status}: ${r.stderr}`);
-    assert.equal(r.stdout, '', `expected no block JSON on bypass, got ${r.stdout}`);
-    const lines = auditLines(home);
-    assert.equal(lines.length, 1, `expected one audit line, got ${JSON.stringify(lines)}`);
-    assert.equal(lines[0].actor, PM);
-    assert.equal(lines[0].target, ID26);
-    assert.equal(lines[0].op, 'Bash');
-    assert.deepEqual(lines[0].skipped, ['pm-intake-c']);
-    assert.equal(lines[0].reason, 'operator override');
-  } finally {
-    rmScratch(home);
-  }
-});
 
 test('non-PM seat with the flag is still blocked and tagged pm_force_not_pm (no audit line)', () => {
   const h1 = mkScratch('pm-force-notpm1-');
@@ -803,17 +727,6 @@ test('PM seat without a valid flag is still blocked, with no audit line and no n
     assert.equal(auditLines(h3).length, 0, 'a >300-char reason must not bypass or audit');
   } finally {
     rmScratch(h3);
-  }
-  // pm-intake-c without the flag still denies the scope-less task go
-  const h4 = mkScratch('pm-force-noflag4-');
-  try {
-    const r = runHook('pm-intake-c.js',
-      { tool_name: 'Bash', tool_input: { command: taskGo() }, session_id: 'pm-force-intakec-noflag' },
-      { seat: PM, home: h4 });
-    assert.match(r.stdout, /"permissionDecision":"deny"/, `expected a deny JSON, got ${r.stdout}`);
-    assert.equal(auditLines(h4).length, 0);
-  } finally {
-    rmScratch(h4);
   }
   // Negative control (force-value-rescan): a multi-line reason that EMBEDS a valid-looking
   // `--force --reason` must not leak the embedded value through a real guard.

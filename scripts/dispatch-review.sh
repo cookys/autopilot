@@ -464,8 +464,31 @@ if [ "${AUTOPILOT_REVIEW_SELF_RETRY:-1}" != "0" ] \
   _dr_outer_second_out="$_dr_outer_tmp/second.json"
   _dr_outer_final_out="$_dr_outer_tmp/final.json"
   trap 'rm -rf "$_dr_outer_tmp"' EXIT
-  DR_SELF_RETRY_INNER=1 bash "$_dr_outer_self" "${ORIG_ARGS[@]}" > "$_dr_outer_first_out"
+  # TERM/INT/HUP must take the inner layer down with the outer: run the inner in the
+  # background with its pid recorded and forward the signal to THAT pid only (never a
+  # process-name search), wait for it, reap the temp dir, then exit 128+sig. A background
+  # job inherits stdin as /dev/null, so <&0 re-attaches the caller's stdin, and inherits
+  # INT ignored — an outer INT therefore forwards as TERM and still exits 130. Between
+  # calls the recorded pid is empty: the trap stops the outer without starting a second
+  # call. Without a signal the exit code, stdout and stderr are exactly the foreground
+  # form's (the inner is waited on; nothing else moves).
+  _dr_outer_child=""
+  _dr_outer_sig_stop() {
+    if [ -n "$_dr_outer_child" ]; then
+      kill -s "$2" "$_dr_outer_child" 2>/dev/null
+      wait "$_dr_outer_child" 2>/dev/null
+    fi
+    rm -rf "$_dr_outer_tmp"
+    exit "$1"
+  }
+  trap '_dr_outer_sig_stop 143 TERM' TERM
+  trap '_dr_outer_sig_stop 130 TERM' INT
+  trap '_dr_outer_sig_stop 129 HUP' HUP
+  DR_SELF_RETRY_INNER=1 bash "$_dr_outer_self" "${ORIG_ARGS[@]}" > "$_dr_outer_first_out" <&0 &
+  _dr_outer_child=$!
+  wait "$_dr_outer_child"
   _dr_outer_rc=$?
+  _dr_outer_child=""
   if _dr_outer_should_reask "$_dr_outer_first_out"; then
     _dr_outer_now_ms="$(date +%s%3N 2>/dev/null)"
     [[ "$_dr_outer_now_ms" =~ ^[0-9]+$ ]] || _dr_outer_now_ms="$(( $(date +%s) * 1000 ))"
@@ -496,8 +519,11 @@ if [ "${AUTOPILOT_REVIEW_SELF_RETRY:-1}" != "0" ] \
       fi
       DR_SELF_RETRY_INNER=1 \
       AUTOPILOT_REVIEW_RETRY_NOTE="The machine-read field names were translated: the VERDICT line is missing. VERDICT, FINDINGS, NO-FINDING-PROOF, SHIP-AS-IS and FIX-THEN-SHIP must be written in English exactly as given, not translated." \
-        bash "$_dr_outer_self" "${_dr_retry_args[@]}" > "$_dr_outer_second_out"
+        bash "$_dr_outer_self" "${_dr_retry_args[@]}" > "$_dr_outer_second_out" <&0 &
+      _dr_outer_child=$!
+      wait "$_dr_outer_child"
       _dr_outer_rc=$?
+      _dr_outer_child=""
       if _dr_outer_add_retry_fields "$_dr_outer_second_out" "$_dr_outer_first_out" "$_dr_outer_final_out"; then
         cat "$_dr_outer_final_out"
       else

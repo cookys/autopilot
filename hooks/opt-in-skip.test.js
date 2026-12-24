@@ -309,15 +309,46 @@ test('opt-in-multiplexer: follows _shared/opt-in.js affirmative values (yes/on/1
 });
 
 // ---------------------------------------------------------------------------
-// 4. stop-aggregator: skips disabled fleet-stop & unconfigured/unarmed per-turn-gate
+// 3b. opt-in-multiplexer: stale user config still enabling REMOVED stems
+//     (mcp-health / config-protection / fleet-stop, deleted 2026-12-25,
+//     單 01MAKR2MQWD241R4T6S3KGD50Q) must not throw or stop the chain:
+//     the closed EVENT_TABLE has no such entries, and the other enabled
+//     members run as usual (a seat that has not reloaded still has the old
+//     knobs in ~/.autopilot/config.json).
 // ---------------------------------------------------------------------------
-test('stop-aggregator: skips disabled fleet-stop & unconfigured per-turn-gate; spawns when enabled (env/config) or armed', async () => {
+test('opt-in-multiplexer: stale config enabling removed stems does not throw and the enabled member still runs', () => {
+  const sbx = makeSandbox('mux-stale');
+  try {
+    const fakePlugin = path.join(sbx.root, 'plugin');
+    const countFile = path.join(sbx.root, 'calls.log');
+    writeCountStub(path.join(fakePlugin, 'hooks', 'branch-protection.js'), countFile, 'branch-protection');
+    sbx.writeConfig({ hooks: { 'mcp-health': true, 'config-protection': true, 'fleet-stop': true, 'branch-protection': true } });
+    const payload = JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'git push' } });
+    for (const event of ['PreToolUse', 'PostToolUse', 'Stop', 'PostToolUseFailure', 'UserPromptSubmit']) {
+      const r = spawnSync(process.execPath, [path.join(HOOKS, 'opt-in-multiplexer.js'), event], {
+        input: payload,
+        env: { ...sbx.env, CLAUDE_PLUGIN_ROOT: fakePlugin },
+        encoding: 'utf8',
+        timeout: 30000,
+      });
+      assert.equal(r.status, 0, `${event}: exit 0, ${r.stderr}`);
+      assert.equal(r.stderr, '', `${event}: no exception on stderr`);
+    }
+    assert.deepEqual(readCount(countFile), ['branch-protection'], 'stale removed-stem config must not block the enabled member');
+  } finally {
+    sbx.cleanup();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 4. stop-aggregator: skips the unconfigured/unarmed opt-in per-turn-gate; spawns it when enabled (env/config) or armed
+// ---------------------------------------------------------------------------
+test('stop-aggregator: skips unconfigured per-turn-gate; spawns when enabled (env/config) or armed', async () => {
   const { run } = require('./stop-aggregator-lib.js');
   const sbx = makeSandbox('stop-agg');
   try {
     const dir = path.join(sbx.root, 'stop-stubs');
     const countFile = path.join(sbx.root, 'calls.log');
-    writeCountStub(path.join(dir, 'fleet-stop.js'), countFile, 'fleet-stop');
     writeCountStub(path.join(dir, 'per-turn-gate.js'), countFile, 'per-turn-gate');
     writeCountStub(path.join(dir, 'native-msg-record.js'), countFile, 'native-msg-record');
 
@@ -332,23 +363,23 @@ test('stop-aggregator: skips disabled fleet-stop & unconfigured per-turn-gate; s
     const stdin = JSON.stringify({ hook_event_name: 'Stop', session_id: 's-agg-1', stop_hook_active: false, cwd: sbx.work });
 
     // All opt-ins off -> only default-on native-msg-record spawns
-    await run(stdin, { env: baseEnv, dir, members: ['native-msg-record', 'fleet-stop', 'per-turn-gate'] });
-    assert.deepEqual(readCount(countFile), ['native-msg-record'], 'off fleet-stop and per-turn-gate must not spawn');
+    await run(stdin, { env: baseEnv, dir, members: ['native-msg-record', 'per-turn-gate'] });
+    assert.deepEqual(readCount(countFile), ['native-msg-record'], 'off per-turn-gate must not spawn');
 
-    // fleet-stop enabled via env
+    // per-turn-gate enabled via env
     fs.rmSync(countFile, { force: true });
     await run(stdin, {
-      env: { ...baseEnv, AUTOPILOT_HOOK_FLEET_STOP: '1' },
+      env: { ...baseEnv, AUTOPILOT_HOOK_PER_TURN_GATE: '1' },
       dir,
-      members: ['fleet-stop', 'per-turn-gate'],
+      members: ['per-turn-gate'],
     });
-    assert.deepEqual(readCount(countFile), ['fleet-stop'], 'env=1 must spawn fleet-stop only');
+    assert.deepEqual(readCount(countFile), ['per-turn-gate'], 'env=1 must spawn per-turn-gate');
 
-    // fleet-stop & per-turn-gate enabled via config
+    // per-turn-gate enabled via config
     fs.rmSync(countFile, { force: true });
-    sbx.writeConfig({ hooks: { 'fleet-stop': true, 'per-turn-gate': true } });
-    await run(stdin, { env: baseEnv, dir, members: ['fleet-stop', 'per-turn-gate'] });
-    assert.deepEqual(readCount(countFile).sort(), ['fleet-stop', 'per-turn-gate'], 'config=true must spawn both');
+    sbx.writeConfig({ hooks: { 'per-turn-gate': true } });
+    await run(stdin, { env: baseEnv, dir, members: ['per-turn-gate'] });
+    assert.deepEqual(readCount(countFile), ['per-turn-gate'], 'config=true must spawn per-turn-gate');
 
     // per-turn-gate off, but per_turn_gate.verifier configured -> must still spawn (for off-record contract)
     fs.rmSync(countFile, { force: true });

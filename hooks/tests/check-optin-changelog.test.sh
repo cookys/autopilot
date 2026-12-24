@@ -142,23 +142,23 @@ cat > "$FIX/base.json" <<'EOF'
 EOF
 cat > "$FIX/current.json" <<'EOF'
 {
-  "opt_in": ["accumulator", "config-protection"]
+  "opt_in": ["accumulator", "commit-secret-scan"]
 }
 EOF
 cat > "$FIX/changelog.md" <<'EOF'
 ## v2.26.3
-- opt-in changes mention config-protection-extra only.
+- opt-in changes mention commit-secret-scan-extra only.
 EOF
 OUT=$(node "$SCRIPT" --manifest "$FIX/current.json" --baseline-manifest "$FIX/base.json" --changelog "$FIX/changelog.md" --version 2.26.3 2>&1)
 EC=$?
-assert_eq "$EC" "1" "boundary collision on config-protection"
-assert_contains "$OUT" "opt-in hook \"config-protection\" (added) not named alongside \"opt-in\" in the v2.26.3 CHANGELOG entry" "boundary collision is named"
+assert_eq "$EC" "1" "boundary collision on commit-secret-scan"
+assert_contains "$OUT" "opt-in hook \"commit-secret-scan\" (added) not named alongside \"opt-in\" in the v2.26.3 CHANGELOG entry" "boundary collision is named"
 
 # 8) co-location requirement (different paragraphs)
 cat > "$FIX/changelog.md" <<'EOF'
 ## v2.26.3
 Rollback:
-- config-protection was kept in a fallback path.
+- commit-secret-scan was kept in a fallback path.
 
 General note:
 - opt-in updates continue as normal.
@@ -166,14 +166,14 @@ EOF
 OUT=$(node "$SCRIPT" --manifest "$FIX/current.json" --baseline-manifest "$FIX/base.json" --changelog "$FIX/changelog.md" --version 2.26.3 2>&1)
 EC=$?
 assert_eq "$EC" "1" "co-location split paragraph fail"
-assert_contains "$OUT" "opt-in hook \"config-protection\" (added) not named alongside \"opt-in\" in the v2.26.3 CHANGELOG entry" "co-location fail names missing"
+assert_contains "$OUT" "opt-in hook \"commit-secret-scan\" (added) not named alongside \"opt-in\" in the v2.26.3 CHANGELOG entry" "co-location fail names missing"
 
 cat > "$FIX/changelog.md" <<'EOF'
 ## v2.26.3
-- opt-in update includes config-protection with the safe defaults.
+- opt-in update includes commit-secret-scan with the safe defaults.
 
 Rollback:
-- config-protection remains removed from the fallback branch.
+- commit-secret-scan remains removed from the fallback branch.
 EOF
 OUT=$(node "$SCRIPT" --manifest "$FIX/current.json" --baseline-manifest "$FIX/base.json" --changelog "$FIX/changelog.md" --version 2.26.3 2>&1)
 EC=$?
@@ -192,7 +192,7 @@ cat > "$FIX/current.json" <<'EOF'
 EOF
 cat > "$FIX/changelog.md" <<'EOF'
 ## v2.26.30
-- opt-in change: config-protection-extra.
+- opt-in change: commit-secret-scan-extra.
 
 ## v2.26.3
 - opt-in now names session-summary.
@@ -319,18 +319,18 @@ cat > "$FIX/base.json" <<'EOF'
 { "opt_in": ["alpha", "beta"] }
 EOF
 cat > "$FIX/current.json" <<'EOF'
-{ "opt_in": ["alpha", "beta", "config-protection"] }
+{ "opt_in": ["alpha", "beta", "commit-secret-scan"] }
 EOF
 cat > "$FIX/cl-adjacent.md" <<'EOF'
 ## v2.26.3
 - This is an opt-in membership change.
-- config-protection got wired but this bullet omits the word.
+- commit-secret-scan got wired but this bullet omits the word.
 EOF
 OUT=$(node "$SCRIPT" --manifest "$FIX/current.json" --baseline-manifest "$FIX/base.json" --changelog "$FIX/cl-adjacent.md" --version 2.26.3 2>&1)
 assert_eq "$?" "1" "adjacent-bullet stem not credited by neighbouring opt-in bullet"
 cat > "$FIX/cl-sameitem.md" <<'EOF'
 ## v2.26.3
-- This opt-in change wires config-protection.
+- This opt-in change wires commit-secret-scan.
 - an unrelated bullet.
 EOF
 OUT=$(node "$SCRIPT" --manifest "$FIX/current.json" --baseline-manifest "$FIX/base.json" --changelog "$FIX/cl-sameitem.md" --version 2.26.3 2>&1)
@@ -339,7 +339,7 @@ assert_eq "$?" "0" "stem named in the same bullet as opt-in passes"
 # 17) prerelease heading must NOT satisfy the real version section (impl-review 🟠)
 cat > "$FIX/cl-prerelease.md" <<'EOF'
 ## v2.26.3-alpha — pre
-opt-in adds config-protection.
+opt-in adds commit-secret-scan.
 
 ## v2.26.3 — real
 plain, names nothing.
@@ -354,7 +354,7 @@ plain, names nothing.
 
 ```
 ## v2.26.3 — fenced example
-opt-in adds config-protection
+opt-in adds commit-secret-scan
 ```
 EOF
 OUT=$(node "$SCRIPT" --manifest "$FIX/current.json" --baseline-manifest "$FIX/base.json" --changelog "$FIX/cl-fenced.md" --version 2.26.3 2>&1)
@@ -366,7 +366,7 @@ cat > "$FIX/cl-comment.md" <<'EOF'
 plain, names nothing.
 
 <!--
-opt-in adds config-protection
+opt-in adds commit-secret-scan
 -->
 EOF
 OUT=$(node "$SCRIPT" --manifest "$FIX/current.json" --baseline-manifest "$FIX/base.json" --changelog "$FIX/cl-comment.md" --version 2.26.3 2>&1)
@@ -379,7 +379,7 @@ plain, names nothing.
 
 ````
 ```md
-opt-in adds config-protection
+opt-in adds commit-secret-scan
 ```
 ````
 EOF
@@ -392,7 +392,7 @@ cat > "$FIX/cl-inline-comment-heading.md" <<'EOF'
 plain, names nothing.
 
 ## v2.26.2 <!-- older release marker -->
-- opt-in adds config-protection.
+- opt-in adds commit-secret-scan.
 EOF
 OUT=$(node "$SCRIPT" --manifest "$FIX/current.json" --baseline-manifest "$FIX/base.json" --changelog "$FIX/cl-inline-comment-heading.md" --version 2.26.3 2>&1)
 assert_eq "$?" "1" "inline-comment heading still terminates so older section does not bleed in"
@@ -403,7 +403,7 @@ cat > "$FIX/cl-comment-close-heading.md" <<'EOF'
 plain, names nothing.
 <!-- older marker
 --> ## v2.26.2
-- opt-in adds config-protection.
+- opt-in adds commit-secret-scan.
 EOF
 OUT=$(node "$SCRIPT" --manifest "$FIX/current.json" --baseline-manifest "$FIX/base.json" --changelog "$FIX/cl-comment-close-heading.md" --version 2.26.3 2>&1)
 assert_eq "$?" "1" "comment-close + trailing H2 terminates; older section does not bleed in"
@@ -415,7 +415,7 @@ cat > "$FIX/cl-fence-infostring-comment.md" <<'EOF'
 ```js <!-- not a comment
 inside the fence, ignored
 ```
-This opt-in change adds config-protection in real prose.
+This opt-in change adds commit-secret-scan in real prose.
 EOF
 OUT=$(node "$SCRIPT" --manifest "$FIX/current.json" --baseline-manifest "$FIX/base.json" --changelog "$FIX/cl-fence-infostring-comment.md" --version 2.26.3 2>&1)
 assert_eq "$?" "0" "fence info-string <!-- does not swallow real prose after the fence"

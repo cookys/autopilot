@@ -85,7 +85,7 @@ test('markdown zero-block grouping separates red-line defenses and opt-in 未開
   fs.writeFileSync(path.join(dir, 'guard-stats.jsonl'), [
     { at, hook: 'cn-cli-outbound-guard', result: 'allow' },
     { at, hook: 'pii-read-guard', result: 'allow' },
-    { at, hook: 'fleet-stop', result: 'allow' },
+    { at, hook: 'commit-secret-scan', result: 'allow' },
     { at, hook: 'ask-decision', result: 'allow' }
   ].map(r => JSON.stringify(r)).join('\n'));
   const env = { HOME: home, AUTOPILOT_LIVE_DIR: path.join(home, 'live'), PATH: process.env.PATH };
@@ -94,11 +94,11 @@ test('markdown zero-block grouping separates red-line defenses and opt-in 未開
   const optInZeroLine = section.split('\n').find(l => l.startsWith('opt-in 未開（目前設定，有 0 攔下記錄）'));
   const defenseLine = section.split('\n').find(l => l.startsWith('低頻防線'));
   const restLine = section.split('\n').find(l => l.startsWith('其餘：'));
-  assert.ok(optInZeroLine && optInZeroLine.includes('fleet-stop'), `expected fleet-stop in opt-in zero line, got: ${optInZeroLine}`);
+  assert.ok(optInZeroLine && optInZeroLine.includes('commit-secret-scan'), `expected commit-secret-scan in opt-in zero line, got: ${optInZeroLine}`);
   assert.ok(defenseLine && defenseLine.includes('cn-cli-outbound-guard') && defenseLine.includes('pii-read-guard'), `expected red-line guards in defense line, got: ${defenseLine}`);
   assert.ok(defenseLine.includes('tmux-server-guard') && defenseLine.includes('sendkeys-guard'), `expected tmux-server-guard and sendkeys-guard rationale in defense line, got: ${defenseLine}`);
   assert.ok(restLine && restLine.includes('ask-decision'), `expected ask-decision in 其餘, got: ${restLine}`);
-  assert.ok(!restLine.includes('cn-cli-outbound-guard') && !restLine.includes('fleet-stop'), `misclassified member in 其餘: ${restLine}`);
+  assert.ok(!restLine.includes('cn-cli-outbound-guard') && !restLine.includes('commit-secret-scan'), `misclassified member in 其餘: ${restLine}`);
   const { markdown } = require('./hook-member-stats.js');
   const synthetic = markdown({
     start: at, end: at, sources: [], host: { sessions: 0, seats: [] }, hourly: [],

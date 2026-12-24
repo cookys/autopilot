@@ -6,7 +6,6 @@ class-close-guard	autopilot		2026-12-19	2027-01-02	1	0	autopilot	hook	hooks/clas
 claude-home-read-guard	autopilot	01M7YMZ06ZQRH4QAQF30XCMTNZ	2026-12-19	2027-01-02	1	1	autopilot	hook	hooks/claude-home-read-guard.js
 cn-cli-outbound-guard	autopilot		2026-12-19	2027-01-02	1	1	autopilot	hook	hooks/cn-cli-outbound-guard.js
 commit-secret-scan	autopilot		2026-12-19	2027-01-02	1	1	autopilot	hook	hooks/commit-secret-scan.js
-config-protection	autopilot		2026-12-19	2027-01-02	1	0	autopilot	hook	hooks/config-protection.js
 context-land-gate	autopilot		2026-12-19	2027-01-02	1	0	autopilot	hook	hooks/context-land-gate.js
 decision-gate-guard	autopilot		2026-12-19	2027-01-02	1	0	autopilot	hook	hooks/decision-gate-guard.js
 decision-recall-guard	autopilot		2026-12-19	2027-01-02	1	0	autopilot	hook	hooks/decision-recall-guard.js
@@ -18,11 +17,9 @@ dispatch-model-guard	autopilot		2026-12-19	2027-01-02	1	0	autopilot	hook	hooks/d
 exec-boundary	autopilot		2026-12-19	2027-01-02	1	0	autopilot	hook	hooks/exec-boundary.js
 fleet-dispatch-class	autopilot		2026-12-19	2027-01-02	1	0	autopilot	hook	hooks/fleet-dispatch-class.js
 fleet-send-work-order-guard	autopilot		2026-12-19	2027-01-02	1	0	autopilot	hook	hooks/fleet-send-work-order-guard.js
-fleet-stop	autopilot		2026-12-19	2027-01-02	1	0	autopilot	hook	hooks/fleet-stop.js
 lane-rule-landing-guard	autopilot		2026-12-19	2027-01-02	1	0	autopilot	hook	hooks/lane-rule-landing-guard.js
 large-file-warner	autopilot		2026-12-19	2027-01-02	1	0	autopilot	hook	hooks/large-file-warner.js
 lease-reclaim-guard	autopilot		2026-12-19	2027-01-02	1	0	autopilot	hook	hooks/lease-reclaim-guard.js
-mcp-health	autopilot		2026-12-19	2027-01-02	1	0	autopilot	hook	hooks/mcp-health.js
 model-dyno-render-row-gate	llm-playground	01MA8YFP3D6P5D831R8M7ZXS5X	2026-12-20	2027-01-03	1	0	llm-playground	script	scripts/dashboard/render_row_gate.py
 native-msg-record	autopilot		2026-12-19	2027-01-02	1	1	autopilot	hook	hooks/native-msg-record.js
 no-op-rerun-guard	autopilot		2026-12-19	2027-01-02	1	0	autopilot	hook	hooks/no-op-rerun-guard.js

@@ -211,15 +211,15 @@ async function evidenceCase(tag, stem, memberOut) {
   return { stdout: r.stdout, rows: fs.readFileSync(audit, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) };
 }
 test('tri-state total gate: fresh evidence blocks and the reason ends by citing the read; stale or missing evidence allows with unknown_allow', async () => {
-  const freshOut = await evidenceCase('fresh', 'fleet-stop', '{decision:"block",reason:"單沒交件",evidence_at_ms:Date.now()-5000,evidence_source:"tasks.json"}');
+  const freshOut = await evidenceCase('fresh', 'context-land-gate', '{decision:"block",reason:"單沒交件",evidence_at_ms:Date.now()-5000,evidence_source:"tasks.json"}');
   const j = JSON.parse(freshOut.stdout);
   assert.equal(j.decision, 'block');
   assert.match(j.reason, /單沒交件\n依據：tasks\.json 產生於 \d\d:\d\d:\d\d（5 秒前）\n/);
-  assert.ok(freshOut.rows.some((x) => x.gate === 'fleet-stop' && x.verdict === 'block'));
+  assert.ok(freshOut.rows.some((x) => x.gate === 'context-land-gate' && x.verdict === 'block'));
 
-  const stale = await evidenceCase('stale', 'fleet-stop', '{decision:"block",reason:"單沒交件",evidence_at_ms:Date.now()-61000,evidence_source:"tasks.json"}');
+  const stale = await evidenceCase('stale', 'context-land-gate', '{decision:"block",reason:"單沒交件",evidence_at_ms:Date.now()-61000,evidence_source:"tasks.json"}');
   assert.equal(stale.stdout, '', 'a 61 s old read cannot hold a Stop');
-  const row = stale.rows.find((x) => x.gate === 'fleet-stop');
+  const row = stale.rows.find((x) => x.gate === 'context-land-gate');
   assert.equal(row.verdict, 'unknown_allow');
   assert.match(row.reason, /evidence is 61 s old/);
   assert.ok(row.age_ms >= 61000);
@@ -237,7 +237,7 @@ test('negative control: without the 60 s check a stale read blocks the Stop agai
   const real = tri.judgeBlock;
   tri.judgeBlock = (m) => (m.unknown ? { verdict: 'unknown', why: 'x' } : { verdict: 'block' });
   try {
-    const stale = await evidenceCase('stale-neg', 'fleet-stop', '{decision:"block",reason:"單沒交件",evidence_at_ms:Date.now()-61000,evidence_source:"tasks.json"}');
+    const stale = await evidenceCase('stale-neg', 'context-land-gate', '{decision:"block",reason:"單沒交件",evidence_at_ms:Date.now()-61000,evidence_source:"tasks.json"}');
     assert.match(stale.stdout, /"decision":"block"/);
   } finally { tri.judgeBlock = real; }
 });
@@ -829,7 +829,9 @@ test('slow hub: Stop reminders share one short cold-read budget and never block'
   assert.equal(fs.existsSync(callsLog), false, 'spent shared deadline must not start any fleet read');
 });
 
-// hooks.json at 23ce19828 Stop argv. pm-intake-b, inbox-drain-gate and pm-own-fault-gate are gone.
+// hooks.json at 23ce19828 Stop argv. pm-intake-b, inbox-drain-gate and pm-own-fault-gate are gone; fleet-stop
+// went away with 01MAKR2MQWD241R4T6S3KGD50Q — it is an unknown member to the new aggregator and is skipped,
+// while the remaining guards still block (this is the stale-registration case).
 const OLD_STOP = ['native-msg-record', 'operator-quote-source-guard', 'redo-on-reject', 'owner-question-guard', 'fleet-stop', 'pm-intake-b', 'askpm-remind', 'context-land-gate', 'inbox-drain-gate', 'per-turn-gate', 'pm-p0-stop-gate', 'pm-own-fault-gate', 'pm-backlog-stop-gate'];
 
 test('old Stop argv skips removed names and a remaining guard still blocks', () => {

@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- 拆掉三支沒有真擋過的守門（mcp-health、config-protection、fleet-stop）：沒重開的席位拿到的是直接放行的空殼，設定檔裡留著舊開關不會出錯，要退回就用上一版（Fleet-Task 01MAKR2MQWD241R4T6S3KGD50Q，no version bump）。
 - 訊息紀錄的 Stop 掃描改成有時間預算（Fleet-Task 01MAKQK7M6B8X0KF897WM3HM6Q，no version bump）：`scanTranscriptLines` 找換行改走 `Buffer.indexOf`，並新增選用參數 `needle`（位元組預過濾，不含該行的不轉字串、不呼叫 `onLine`）與 `stopAt`（每讀完一塊檢查，超過就停在最後一個完整行、回 `stopped: true`；停在行中間會先把那一行讀完才算數，不跳行也不在原地重播同一塊，每次呼叫至少推進一個塊）。`native-msg-record` 的 Stop 路徑帶 `needle: 'queued_command'` 與行程起點加 2000 毫秒的 `stopAt`（`AUTOPILOT_NATIVE_MSG_SCAN_MS` 只接受正整數、供測試縮短），提早停也寫進度、下個回合從那裡接，超時本身不擋回合；敏感請求擋下、超長行回報與無新項目不讀紀錄檔照舊。
 
 - dispatch-author（--runner local 與 cc-shim＋已登記本機端點）：派本機端點時解析席位名並在 `ANTHROPIC_CUSTOM_HEADERS` 送出 `x-lane`（與 dispatch-hetero.sh／dispatch-review.sh 同一 `resolve_local_lane`），429 重試走同一啟動函式照帶；啟動列 `env` 的 `-u` 全部移到第一個賦值之前，修 uutils env 把後面的 `-u` 當程式名的 127。無金鑰時起行程前用 `endpoint_preprobe` 探一次，閘道回 401/403 即以「這個帳號沒有 <端點> 金鑰，閘道也不接受這台主機的席名（x-lane）；請找 hangar 處理」退件，有金鑰、探測關閉、逾時、5xx、429 一律照舊派。（Fleet 01MAKTWEPZ85GNT0Z1P04M7VP0）

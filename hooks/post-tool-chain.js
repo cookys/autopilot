@@ -20,13 +20,15 @@ const argv = process.argv.slice(2);
 if (argv[0] === '--parallel' || argv[0] === '--pre') {
   const event = argv[0] === '--pre' ? 'PreToolUse' : 'PostToolUse';
   const known = event === 'PreToolUse' ? PRE_MEMBERS : PARALLEL_MEMBERS;
-  const members = argv.slice(1);
-  const bad = members.filter((s) => !known.includes(s));
+  const given = argv.slice(1);
+  const bad = given.filter((s) => !known.includes(s));
   if (bad.length > 0) {
     process.stderr.write(`post-tool-chain: unknown member(s): ${bad.join(', ')}\n`);
-    process.exit(0);
   }
-  runParallel({ stdin: readStdin(), members: members.length ? members : known, event })
+  // Names were given and none remain: run nothing. An empty list must not fall back to every member.
+  const members = given.length ? given.filter((s) => known.includes(s)) : known;
+  if (given.length && members.length === 0) process.exit(0);
+  runParallel({ stdin: readStdin(), members, event })
     .then(({ code, out, err }) => {
       writeAll(1, out);
       writeAll(2, err);
@@ -36,8 +38,9 @@ if (argv[0] === '--parallel' || argv[0] === '--pre') {
   const bad = argv.filter((s) => !MEMBERS.includes(s));
   if (bad.length > 0) {
     process.stderr.write(`post-tool-chain: unknown member(s): ${bad.join(', ')}\n`);
-    process.exit(0); // fail-open: a mis-wired registration must not block the tool call
   }
-
-  process.exit(runChain({ stdin: readStdin(), members: argv.length ? argv : MEMBERS }));
+  // Names were given and none remain: run nothing (fail-open). Do not fall back to every member.
+  const members = argv.length ? argv.filter((s) => MEMBERS.includes(s)) : MEMBERS;
+  if (argv.length && members.length === 0) process.exit(0);
+  process.exit(runChain({ stdin: readStdin(), members }));
 }

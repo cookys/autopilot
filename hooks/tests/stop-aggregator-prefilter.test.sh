@@ -235,4 +235,27 @@ for constant in 'STEP_CUE = ' 'PHYSICAL_VERB = ' 'DUTY = ' 'EN_STEP = ' 'BARE_IM
 done
 ok "needle drift tripwire walked the rule constants"
 
+# --- 10. removed names from hooks.json 23ce19828 are kept for node, and a live member still blocks
+# pm-intake-b, inbox-drain-gate, pm-own-fault-gate are no longer members. The filter does not know
+# the member table; it forwards them. stop-aggregator then skips only those and still blocks.
+OLD_STOP="native-msg-record operator-quote-source-guard redo-on-reject owner-question-guard fleet-stop pm-intake-b askpm-remind context-land-gate inbox-drain-gate per-turn-gate pm-p0-stop-gate pm-own-fault-gate pm-backlog-stop-gate"
+old_pm="$TEST_TMP/old-pm"
+mkdir -p "$old_pm/.git" "$old_pm/.claude"
+printf 'ref: x\n' >"$old_pm/.git/HEAD"
+printf '%s\n' '{"schema":"autopilot.console/1","mode":"program"}' >"$old_pm/.claude/console.json"
+old_tp="$TEST_TMP/old-stop.jsonl"
+printf '%s\n' '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"操作員說已對調好了"}]}}' >"$old_tp"
+printf '{"session_id":"%s","transcript_path":"%s","cwd":"%s","hook_event_name":"Stop","stop_hook_active":false}\n' \
+  "old-stop-skip" "$old_tp" "$old_pm" >"$TEST_TMP/old-stdin.json"
+env -u FLEET_ADDRESS -u AUTOPILOT_FLEET_ADDRESS \
+  HOME="$HOME" TMPDIR="$TEST_TMP" CLAUDE_PLUGIN_ROOT="$REPO_ROOT" \
+  FLEET_BIN=/bin/false AUTOPILOT_HOOK_LOG=off AUTOPILOT_REPLY_LANGUAGE=off \
+  AUTOPILOT_PATROL_ROLLUP_MS=0 \
+  sh "$FILTER" $OLD_STOP <"$TEST_TMP/old-stdin.json" >"$TEST_TMP/old-out" 2>"$TEST_TMP/old-err"
+exit_code=$?
+assert_eq "0" "$exit_code" "old Stop argv through the prefilter exits 0"
+grep -q 'operator-quote-source-guard' "$TEST_TMP/old-out" || fail "old Stop argv: remaining guard did not block: $(cat "$TEST_TMP/old-out") $(cat "$TEST_TMP/old-err")"
+grep -q '"decision":"block"' "$TEST_TMP/old-out" || fail "old Stop argv: decision was not block"
+ok "old Stop registration skips removed names and still blocks"
+
 finalize_test

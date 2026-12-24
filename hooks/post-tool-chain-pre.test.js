@@ -137,6 +137,41 @@ test('PRE_SPEC covers every member and the hooks.json registration lists exactly
   assert.deepStrictEqual(cmds[0].split('--pre ')[1].split(' '), PRE_MEMBERS);
 });
 
+// hooks.json at 23ce19828, PreToolUse post-tool-chain --pre argv (pm-intake-c has since been removed).
+const OLD_PRE = ['opt-in-multiplexer', 'lease-progress-emit', 'pm-intake-c', 'bash-workdir-prefix', 'pm-terminal-call-guard', 'class-close-guard', 'patrol-retire-guard', 'decision-gate-guard', 'decision-recall-guard', 'cn-cli-outbound-guard', 'depth0-delegate-gate', 'claude-home-read-guard', 'lease-reclaim-guard'];
+
+test('old --pre registration skips the removed name and still denies a Bash read of the settings dir', () => {
+  const h = path.join(sandbox, 'cookys');
+  fs.mkdirSync(path.join(h, '.claude'), { recursive: true });
+  const payload = JSON.stringify({
+    hook_event_name: 'PreToolUse', tool_name: 'Bash', session_id: 'sess-old-pre', cwd: sandbox,
+    tool_input: { command: `cat ${h}/.claude/settings.json` },
+  });
+  const baseEnv = env({ HOME: h, USERPROFILE: h });
+  delete baseEnv.FLEET_ADDRESS;
+  delete baseEnv.AUTOPILOT_FLEET_ADDRESS;
+  const direct = spawnSync(process.execPath, [ENTRY, '--pre', ...OLD_PRE], { input: payload, env: baseEnv, cwd: sandbox, encoding: 'utf8' });
+  assert.strictEqual(direct.status, 0);
+  assert.match(direct.stderr, /unknown member\(s\): pm-intake-c/);
+  assert.strictEqual(JSON.parse(direct.stdout).hookSpecificOutput.permissionDecision, 'deny');
+
+  const via = spawnSync('sh', [path.join(HOOKS, 'fleet-hook-run.sh'), 'post-tool-chain', '--pre', ...OLD_PRE], {
+    input: payload,
+    cwd: sandbox,
+    encoding: 'utf8',
+    env: {
+      ...baseEnv,
+      CLAUDE_PLUGIN_ROOT: path.dirname(HOOKS),
+      FLEET_HOOK_BIN: path.join(sandbox, 'no-such-fleet-hook'),
+      FLEET_HOOKQ_BIN: path.join(sandbox, 'no-such-fleet-hookq'),
+      AUTOPILOT_HOOKQ: '0',
+    },
+  });
+  assert.strictEqual(via.status, 0, via.stderr);
+  assert.match(via.stderr, /unknown member\(s\): pm-intake-c/);
+  assert.strictEqual(JSON.parse(via.stdout).hookSpecificOutput.permissionDecision, 'deny');
+});
+
 test('retired foreman guard cannot deny a foreground sleep polling loop', () => {
   const tombstone = spawnSync(process.execPath, [path.join(HOOKS, 'foreman-guard.js')], { input: JSON.stringify(bash('while true; do sleep 30; done')) });
   assert.equal(tombstone.status, 0);

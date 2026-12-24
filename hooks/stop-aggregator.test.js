@@ -822,3 +822,47 @@ test('slow hub: Stop reminders share one short cold-read budget and never block'
   assert.equal(r2.stdout, '');
   assert.equal(fs.existsSync(callsLog), false, 'spent shared deadline must not start any fleet read');
 });
+
+// hooks.json at 23ce19828 Stop argv. pm-intake-b, inbox-drain-gate and pm-own-fault-gate are gone.
+const OLD_STOP = ['native-msg-record', 'operator-quote-source-guard', 'redo-on-reject', 'owner-question-guard', 'fleet-stop', 'pm-intake-b', 'askpm-remind', 'context-land-gate', 'inbox-drain-gate', 'per-turn-gate', 'pm-p0-stop-gate', 'pm-own-fault-gate', 'pm-backlog-stop-gate'];
+
+test('old Stop argv skips removed names and a remaining guard still blocks', () => {
+  const s = sid('oldstop');
+  const tp = transcript(s, QUOTE);
+  const cmd = `node ${path.join(HOOKS, 'stop-aggregator.js')} ${OLD_STOP.join(' ')}`;
+  const r = stop(cmd, payloadOf(s, tp, false), envFor());
+  assert.equal(r.json && r.json.decision, 'block');
+  assert.match(r.json.reason, /operator-quote-source-guard/);
+  const patrol = readRows(PATROL).filter((x) => /unknown_member:/.test(x.reason || ''));
+  assert.ok(patrol.some((x) => x.reason.includes('pm-intake-b') && x.reason.includes('inbox-drain-gate') && x.reason.includes('pm-own-fault-gate')));
+});
+
+test('an explicit list of only unknown names returns empty after one patrol notice', async () => {
+  const { run } = require('./stop-aggregator-lib.js');
+  const patrol = path.join(SB, 'unknown-only-patrol.jsonl');
+  fs.rmSync(patrol, { force: true });
+  const env = envFor({ AUTOPILOT_PATROL_NOTICES: patrol });
+  const r = await run('{}', { env, dir: HOOKS, members: ['pm-intake-b', 'inbox-drain-gate', 'pm-own-fault-gate'] });
+  assert.equal(r.stdout, '');
+  assert.equal(r.exit, 0);
+  const rows = readRows(patrol);
+  assert.equal(rows.length, 1);
+  assert.match(rows[0].reason, /unknown_member: pm-intake-b,inbox-drain-gate,pm-own-fault-gate/);
+});
+
+test('a stubbed remaining member still blocks when the argv also names a removed member', async () => {
+  const { run } = require('./stop-aggregator-lib.js');
+  const dir = path.join(SB, 'skip-stub');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'askpm-remind.js'), 'process.stdout.write(JSON.stringify({decision:"block",reason:"stub still runs"})+"\\n")\n');
+  const patrol = path.join(SB, 'skip-stub-patrol.jsonl');
+  fs.rmSync(patrol, { force: true });
+  const s = sid('skipstub');
+  const env = envFor({ AUTOPILOT_PATROL_NOTICES: patrol });
+  const r = await run(JSON.stringify({ session_id: s, stop_hook_active: false }), { env, dir, members: ['pm-intake-b', 'askpm-remind'] });
+  const j = JSON.parse(r.stdout);
+  assert.equal(j.decision, 'block');
+  assert.match(j.reason, /askpm-remind/);
+  assert.match(j.reason, /stub still runs/);
+  assert.equal(readRows(patrol).length, 1);
+});

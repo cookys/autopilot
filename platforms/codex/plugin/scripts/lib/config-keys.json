@@ -11289,6 +11289,19 @@
       "relates": []
     },
     {
+      "name": "AUTOPILOT_SEAT_CAP_MODE",
+      "kind": "env",
+      "audience": "internal",
+      "class": "experiment_flag",
+      "default": "observe",
+      "readers": [
+        "hooks/_shared/seat-cap.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "enforce makes the two foundation-seat guards block for real inside the post-tool-chain; the file constant (observe) is the default and any other value maps to it."
+    },
+    {
       "name": "AUTOPILOT_SEAT_ROLE",
       "kind": "env",
       "audience": "internal",

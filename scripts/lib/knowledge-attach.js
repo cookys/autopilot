@@ -160,9 +160,8 @@ function main() {
     // promised timeout. With file stdio the call returns at lookup exit no matter what
     // outlives it. stderr is discarded: the 16 KB cap is on the lookup output (stdout)
     // alone and is checked here, so oversized stderr can never abort a good lookup.
-    const capDir = fs.mkdtempSync(path.join(os.tmpdir(), "knowledge-attach-run-"));
+    const capFile = path.join(path.dirname(out), `${path.basename(out)}.run-${process.pid}`);
     try {
-      const capFile = path.join(capDir, "stdout");
       const capFd = fs.openSync(capFile, "wx", 0o600);
       let run;
       try {
@@ -187,7 +186,7 @@ function main() {
       fs.writeFileSync(out, Buffer.concat([briefBytes, appended]));
       return finish("attached", appended.length);
     } finally {
-      try { fs.rmSync(capDir, { recursive: true, force: true }); } catch {}
+      try { fs.unlinkSync(capFile); } catch {}
     }
   } catch {
     return finish("error");

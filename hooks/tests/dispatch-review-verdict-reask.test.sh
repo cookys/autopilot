@@ -321,7 +321,10 @@ term_case() {
   wait "$bg" 2>/dev/null || rc=$?
   dt=$(( $(date +%s) - t0 ))
   assert_eq "$rc" "143" "term $tag: outer exits 143"
-  [ "$dt" -lt 5 ] || fail "term $tag: outer took ${dt}s since before the TERM, must end within the shared 5s"
+  # 10s: the outer's stop now also waits for the inner layer's own teardown (its
+  # _dr_stop_child 2s backstop plus engine death) before removing the tmpdir and exiting —
+  # deliberate, so the kill has landed before the outer disappears. A hang still trips this.
+  [ "$dt" -lt 10 ] || fail "term $tag: outer took ${dt}s, must end within 10s"
   __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
   # Same five-second budget, no extra time: the inner layer must be gone before the same
   # deadline. ONLY the inner pid (third field of the pids file) is asserted — the engine
@@ -359,12 +362,16 @@ term_case() {
 term_case t1 1 block_first
 term_case t2 2 cn_then_block
 
-# Negative control (mutant): forwarding removed — the trap stops only the outer, so the
-# backgrounded inner (and the engine stack under it) survives orphaned and both TERM
-# cases above go red on the inner-gone assertion. term_case reaps the recorded pids.
+# Negative control (mutant): forwarding removed — the trap stops only the outer, the
+# backgrounded inner and its runner survive orphaned, and both TERM cases above go red.
+# The mutant removes BOTH the outer trap's kill and its wait (the wait alone would keep the
+# outer alive until the inner finishes naturally): the outer then exits at once without
+# forwarding, and the backgrounded inner plus its runner survive orphaned — both TERM cases
+# above go red.
 MUT_TERM="$TEST_TMP/mut-term"
 make_mutant "$MUT_TERM"
-sed_mutate "$MUT_TERM/dispatch-review.sh" 's/if \[ -n "\$_dr_outer_child" \]; then/if false; then/'
+sed_mutate "$MUT_TERM/dispatch-review.sh" -e 's/kill -s "\$2" "\$_target" 2>\/dev\/null/true/'
+sed_mutate "$MUT_TERM/dispatch-review.sh" -e 's/^      wait "\$_target" 2>\/dev\/null$/true/'
 DR_SCRIPT="$MUT_TERM/dispatch-review.sh" term_case t1mut 1 block_first 0
 assert_eq "0" "$TERM_GONE" "term negative control: without forwarding the inner survives (t1mut goes red)"
 DR_SCRIPT="$MUT_TERM/dispatch-review.sh" term_case t2mut 2 cn_then_block 0

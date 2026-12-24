@@ -225,8 +225,39 @@ on_exit() {
   cleanup_seat
 }
 
+_RUNNER_JOB=""   # backgrounded runner (run_bwrap/run_runner_bwrap); on_signal takes its group down
+_PREV_BGPID=""   # $! snapshot taken right before each background launch (pid-record window; see on_signal)
+_LAUNCH_SETSID=""
+[ -n "$(type -P setsid)" ] && _LAUNCH_SETSID="$(type -P setsid)"
+# setsid at exec time makes the runner job a process-group leader: on_signal's group TERM/KILL
+# ("-_RUNNER_JOB") is then addressable no matter which timeout flavor runs below (uutils
+# coreutils' timeout does not setpgid the way GNU's does). setsid(1) does not fork here — the
+# backgrounded job's pid is not a group leader yet — so "$!" stays the recorded pid.
+
 on_signal() {
   local sig="$1"
+  local target="$_RUNNER_JOB" bang="${!-}"
+  # A signal landing between the background launch and the pid assignment finds the recorded pid
+  # still empty while $! already names the new runner job: use it. _PREV_BGPID (snapshotted right
+  # before each launch in launch_runner_job) is what tells that new job from a stale previous pid.
+  # Only the recorded pid and its own group are ever signalled (never a process-name search).
+  if [ -z "$target" ] && [ -n "$bang" ] && [ "$bang" != "$_PREV_BGPID" ]; then
+    target="$bang"
+  fi
+  if [ -n "$target" ]; then
+    # Stop the runner with this launcher: the runner job was setsid'd into its own group, so
+    # "-$target" is exactly the runner+bwrap+engine group. An engine that ignores TERM is
+    # KILLed with its group after the ~1.5s grace below.
+    kill -s "$sig" -- "-$target" 2>/dev/null || true
+    kill -s "$sig" "$target" 2>/dev/null || true
+    local i=0
+    while [ "$i" -lt 15 ] && kill -0 "$target" 2>/dev/null; do
+      sleep 0.1
+      i=$(( i + 1 ))
+    done
+    kill -KILL -- "-$target" 2>/dev/null || true
+    kill -KILL "$target" 2>/dev/null || true
+  fi
   cleanup_seat
   trap - EXIT INT TERM HUP
   kill -s "$sig" "$$"
@@ -236,6 +267,21 @@ trap on_exit EXIT
 trap 'on_signal INT' INT
 trap 'on_signal TERM' TERM
 trap 'on_signal HUP' HUP
+
+# launch_runner_job <runner-fn>: dispatch-review.sh's pid-record window pattern — snapshot the
+# previous background pid, then launch, then record. A signal landing between the launch and the
+# record finds _RUNNER_JOB empty and on_signal falls back to $! (distinct from _PREV_BGPID only
+# when a new job exists). AUTOPILOT_CLEANROOM_LAUNCH_WINDOW_SLEEP (test injection point) widens the
+# launch-to-record window so signal tests can land a TERM inside it deterministically; unset (the
+# normal case) it changes nothing.
+launch_runner_job() {
+  _PREV_BGPID="${!-}"
+  "$1" &
+  if [ -n "${AUTOPILOT_CLEANROOM_LAUNCH_WINDOW_SLEEP:-}" ]; then
+    sleep "$AUTOPILOT_CLEANROOM_LAUNCH_WINDOW_SLEEP"
+  fi
+  _RUNNER_JOB=$!
+}
 
 if [ -z "$RUNNER" ]; then
   mkdir -p "$SEAT_ROOT/home/.codex" "$SEAT_ROOT/work"
@@ -357,24 +403,21 @@ close_inherited_fds() {
 }
 
 run_bwrap() {
-  local rc
-  (
-    close_inherited_fds
-    if [ "$PREFLIGHT" -eq 1 ]; then
-      timeout "$TIMEOUT" "$BWRAP_BIN" --args 9 -- /bin/sh $HOME/probe.sh \
-        9< "$SEAT_ROOT/bwrap.args"
-    else
-      timeout "$TIMEOUT" "$BWRAP_BIN" --args 9 -- /bin/sh -c 'exec "$0" "$@"' \
-        $HOME/bin/codex exec --model "$MODEL" \
-        --sandbox danger-full-access --skip-git-repo-check --ignore-user-config \
-        -c "model_reasoning_effort=\"$EFFORT\"" \
-        --disable fast_mode --disable ultrafast_mode \
-        --output-last-message $HOME/last-message \
-        9< "$SEAT_ROOT/bwrap.args" < "$SEAT_ROOT/prompt" > "$OUT_FILE" 2> "$ERR_FILE"
-    fi
-  )
-  rc=$?
-  return "$rc"
+  # exec (no wrapping subshell): the backgrounded job's pid becomes the command pid; setsid
+  # makes that pid a group leader so on_signal's group-kill addresses the whole runner tree
+  # (timeout + bwrap + engine — whatever this flavor of timeout does with process groups).
+  close_inherited_fds
+  if [ "$PREFLIGHT" -eq 1 ]; then
+    exec ${_LAUNCH_SETSID} timeout "$TIMEOUT" "$BWRAP_BIN" --args 9 -- /bin/sh $HOME/probe.sh \
+      9< "$SEAT_ROOT/bwrap.args"
+  fi
+  exec ${_LAUNCH_SETSID} timeout "$TIMEOUT" "$BWRAP_BIN" --args 9 -- /bin/sh -c 'exec "$0" "$@"' \
+    $HOME/bin/codex exec --model "$MODEL" \
+    --sandbox danger-full-access --skip-git-repo-check --ignore-user-config \
+    -c "model_reasoning_effort=\"$EFFORT\"" \
+    --disable fast_mode --disable ultrafast_mode \
+    --output-last-message $HOME/last-message \
+    9< "$SEAT_ROOT/bwrap.args" < "$SEAT_ROOT/prompt" > "$OUT_FILE" 2> "$ERR_FILE"
 }
 
 # ---- kimi / agy profiles (final-panel isolation phase 2) -------------------
@@ -648,23 +691,25 @@ copy_runner_credentials() {
 }
 
 run_runner_bwrap() {
-  local rc
-  (
-    close_inherited_fds
-    if [ "$PREFLIGHT" -eq 1 ]; then
-      timeout "$TIMEOUT" "$BWRAP_BIN" --args 9 -- /bin/sh $HOME/probe.sh \
-        9< "$SEAT_ROOT/bwrap.args"
-    elif [ "$RUNNER" = "kimi" ] && [ "$KIMI_LAYOUT" = "elf" ]; then
-      timeout "$TIMEOUT" "$BWRAP_BIN" --args 9 -- /bin/sh -c 'p=$(cat $HOME/prompt); exec "$@" -p "$p"' \
-        _ /opt/kimibin -m "$MODEL" --output-format text \
-        --agent-file $HOME/agent.md \
-        9< "$SEAT_ROOT/bwrap.args" > "$OUT_FILE" 2> "$ERR_FILE"
-    elif [ "$RUNNER" = "kimi" ]; then
-      timeout "$TIMEOUT" "$BWRAP_BIN" --args 9 -- /bin/sh -c 'p=$(cat $HOME/prompt); exec "$@" -p "$p"' \
-        _ /opt/node/bin/node "/opt/node/$RUNNER_NODE_REL" -m "$MODEL" --output-format text \
-        --agent-file $HOME/agent.md \
-        9< "$SEAT_ROOT/bwrap.args" > "$OUT_FILE" 2> "$ERR_FILE"
-    else
+  # exec (no wrapping subshell): the backgrounded job's pid becomes the command pid, and setsid
+  # makes it a process-group leader, so the on_signal group-kill addresses the runner tree
+  # (for codex/kimi the command is timeout + bwrap + engine; for agy it is the adapter whose
+  # subtree shares the group, and the adapter escalates its own group KILL besides).
+  close_inherited_fds
+  if [ "$PREFLIGHT" -eq 1 ]; then
+    exec ${_LAUNCH_SETSID} timeout "$TIMEOUT" "$BWRAP_BIN" --args 9 -- /bin/sh $HOME/probe.sh \
+      9< "$SEAT_ROOT/bwrap.args"
+  elif [ "$RUNNER" = "kimi" ] && [ "$KIMI_LAYOUT" = "elf" ]; then
+    exec ${_LAUNCH_SETSID} timeout "$TIMEOUT" "$BWRAP_BIN" --args 9 -- /bin/sh -c 'p=$(cat $HOME/prompt); exec "$@" -p "$p"' \
+      _ /opt/kimibin -m "$MODEL" --output-format text \
+      --agent-file $HOME/agent.md \
+      9< "$SEAT_ROOT/bwrap.args" > "$OUT_FILE" 2> "$ERR_FILE"
+  elif [ "$RUNNER" = "kimi" ]; then
+    exec ${_LAUNCH_SETSID} timeout "$TIMEOUT" "$BWRAP_BIN" --args 9 -- /bin/sh -c 'p=$(cat $HOME/prompt); exec "$@" -p "$p"' \
+      _ /opt/node/bin/node "/opt/node/$RUNNER_NODE_REL" -m "$MODEL" --output-format text \
+      --agent-file $HOME/agent.md \
+      9< "$SEAT_ROOT/bwrap.args" > "$OUT_FILE" 2> "$ERR_FILE"
+  else
       # agy takes the prompt on STDIN as stream-json (lib/agy-stream-json.js appends the stream flags
       # and re-emits the `result` object as the legacy json envelope), so there is no argv-size
       # ceiling. The helper runs on the host, outside the seat; bwrap's args fd 9 is opened by the
@@ -674,17 +719,14 @@ run_runner_bwrap() {
       AGY_EFFORT_ARGS=(--effort "$EFFORT"); [ "$EFFORT" != "none" ] || AGY_EFFORT_ARGS=()
       # `--effort default` and argon-series ids (gemini-4-argon-*) reject --effort: send none of it.
       if agy_effort_omit "$MODEL" "$EFFORT"; then AGY_EFFORT_ARGS=(); fi
-      AUTOPILOT_AGY_FILE_FALLBACK=0 node "$_SELF/agy-stream-json.js" run --prompt-file "$SEAT_ROOT/prompt" --emit envelope -- \
+      exec ${_LAUNCH_SETSID} env AUTOPILOT_AGY_FILE_FALLBACK=0 node "$_SELF/agy-stream-json.js" run --prompt-file "$SEAT_ROOT/prompt" --emit envelope -- \
         /bin/sh -c 't=$1; b=$2; a=$3; shift 3; exec timeout "$t" "$b" --args 9 -- /opt/agybin "$@" 9< "$a"' \
         _ "$TIMEOUT" "$BWRAP_BIN" "$SEAT_ROOT/bwrap.args" \
         --model "$MODEL" ${AGY_EFFORT_ARGS[@]+"${AGY_EFFORT_ARGS[@]}"} \
         --dangerously-skip-permissions --agent "$AGY_AGENT_NAME_FIXED" \
         --print-timeout "$AGY_PRINT_TIMEOUT" \
         > "$OUT_FILE" 2> "$ERR_FILE"
-    fi
-  )
-  rc=$?
-  return "$rc"
+  fi
 }
 
 runner_main() {
@@ -694,7 +736,8 @@ runner_main() {
   if [ "$PREFLIGHT" -eq 1 ]; then
     write_runner_probe
     write_runner_args "$SEAT_ROOT/bwrap.args"
-    run_runner_bwrap || inner_rc=$?
+    launch_runner_job run_runner_bwrap
+    wait "$_RUNNER_JOB" || inner_rc=$?
     if [ "$inner_rc" -eq 3 ]; then
       [ -s "$SEAT_ROOT/work/preflight.err" ] && cat "$SEAT_ROOT/work/preflight.err" >&2
       emit_json 3
@@ -723,7 +766,8 @@ runner_main() {
   : > "$OUT_FILE"
   : > "$ERR_FILE"
   write_runner_args "$SEAT_ROOT/bwrap.args"
-  run_runner_bwrap || inner_rc=$?
+  launch_runner_job run_runner_bwrap
+  wait "$_RUNNER_JOB" || inner_rc=$?
   emit_json "$inner_rc"
   cleanup_seat
   trap - EXIT INT TERM HUP
@@ -752,7 +796,8 @@ if [ "$PREFLIGHT" -eq 1 ]; then
   chmod 0400 "$SEAT_ROOT/probe.sh"
   write_args "$SEAT_ROOT/bwrap.args"
   inner_rc=0
-  run_bwrap || inner_rc=$?
+  launch_runner_job run_bwrap
+  wait "$_RUNNER_JOB" || inner_rc=$?
   if [ -s "$SEAT_ROOT/work/preflight.err" ]; then
     cat "$SEAT_ROOT/work/preflight.err" >&2
   fi
@@ -794,7 +839,8 @@ chmod 0400 "$SEAT_ROOT/prompt"
 : > "$ERR_FILE"
 write_args "$SEAT_ROOT/bwrap.args"
 inner_rc=0
-run_bwrap || inner_rc=$?
+launch_runner_job run_bwrap
+wait "$_RUNNER_JOB" || inner_rc=$?
 emit_json "$inner_rc"
 cleanup_seat
 trap - EXIT INT TERM HUP

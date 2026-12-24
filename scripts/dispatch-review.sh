@@ -475,10 +475,17 @@ if [ "${AUTOPILOT_REVIEW_SELF_RETRY:-1}" != "0" ] \
   # call. Without a signal the exit code, stdout and stderr are exactly the foreground
   # form's (the inner is waited on; nothing else moves).
   _dr_outer_child=""
+  _dr_outer_prev="${!-}"   # pid-record window: see _dr_outer_sig_stop ($! is unset under set -u before the first background job)
   _dr_outer_sig_stop() {
-    if [ -n "$_dr_outer_child" ]; then
-      kill -s "$2" "$_dr_outer_child" 2>/dev/null
-      wait "$_dr_outer_child" 2>/dev/null
+    local _target="$_dr_outer_child" _bang="${!-}"
+    # A signal landing between the background launch and the pid assignment finds the
+    # recorded pid still empty while $! already names the new inner layer: use it.
+    if [ -z "$_target" ] && [ -n "$_bang" ] && [ "$_bang" != "$_dr_outer_prev" ]; then
+      _target="$_bang"
+    fi
+    if [ -n "$_target" ]; then
+      kill -s "$2" "$_target" 2>/dev/null
+      wait "$_target" 2>/dev/null
     fi
     rm -rf "$_dr_outer_tmp"
     exit "$1"
@@ -486,6 +493,7 @@ if [ "${AUTOPILOT_REVIEW_SELF_RETRY:-1}" != "0" ] \
   trap '_dr_outer_sig_stop 143 TERM' TERM
   trap '_dr_outer_sig_stop 130 TERM' INT
   trap '_dr_outer_sig_stop 129 HUP' HUP
+  _dr_outer_prev="${!-}"
   DR_SELF_RETRY_INNER=1 bash "$_dr_outer_self" "${ORIG_ARGS[@]}" > "$_dr_outer_first_out" <&0 &
   _dr_outer_child=$!
   wait "$_dr_outer_child"
@@ -519,6 +527,7 @@ if [ "${AUTOPILOT_REVIEW_SELF_RETRY:-1}" != "0" ] \
       if [ "$_dr_retry_timeout_seen" -eq 0 ]; then
         _dr_retry_args+=(--timeout "${_dr_outer_remaining_s}s")
       fi
+      _dr_outer_prev="${!-}"
       DR_SELF_RETRY_INNER=1 \
       AUTOPILOT_REVIEW_RETRY_NOTE="The machine-read field names were translated: the VERDICT line is missing. VERDICT, FINDINGS, NO-FINDING-PROOF, SHIP-AS-IS and FIX-THEN-SHIP must be written in English exactly as given, not translated." \
         bash "$_dr_outer_self" "${_dr_retry_args[@]}" > "$_dr_outer_second_out" <&0 &
@@ -2351,10 +2360,13 @@ if [ -n "$IDLE_TIMEOUT" ] && [ "$IDLE_TIMEOUT" != "0" ]; then
   IDLE_MARKER="$(mktemp -t dispatch-review-idle-XXXXXX)"; : > "$IDLE_MARKER"
   IDLE_WRAP=(bash "${AUTOPILOT_IDLE_WATCH_SCRIPT:-$_REVIEW_SELF_DIR/lib/idle-watch.sh}" "$_idle_s" "$IDLE_MARKER" --)
 fi
-# INT/TERM are not trapped. Bash defers a signal trap until the foreground
-# child finishes and then exits with that child's status, so a TERM trap does
-# not stop the script promptly. An untrapped TERM exits 143 immediately and
-# this EXIT trap still runs cleanup. _cleanup_rc is set only inside cleanup.
+# TERM/INT/HUP forwarding used to be deliberately omitted: bash defers a signal trap until
+# the foreground child finishes, so a trap could not stop the script promptly, and an
+# untrapped TERM exits 143 immediately (this EXIT trap still runs cleanup; _cleanup_rc is
+# set only inside cleanup). Every runner below is now started in the BACKGROUND with its
+# pid recorded in _ACCT_CHILD and the traps armed, so the same promptness holds while the
+# timeout and the engine are taken down too (_acct_forward: TERM to the recorded pid, then
+# a process-group KILL 2s later; exit 143, INT 130, HUP 129).
 PARSE_INPUT="$RAW_LOG"
 
 # --- dispatch-observability Stage 1 (run manifest; ALL ADDITIVE, telemetry only) ---
@@ -2722,8 +2734,46 @@ EOF
 # /settings.json env) or pass a high per-call timeout. Silenced with DISPATCH_QUIET=1.
 [ -n "${DISPATCH_QUIET:-}" ] || echo "dispatch-review: ${RUNNER}/${MODEL} (effort=${EFFORT}) may run for MINUTES — ensure a high Bash-tool timeout (BASH_DEFAULT_TIMEOUT_MS); the 120s default SIGTERMs long runs." >&2
 
-# Forward a TERM/INT/HUP aimed at this script to the runner child ($_ACCT_CHILD), then end 143.
-_acct_forward() { kill -TERM "$_ACCT_CHILD" 2>/dev/null; wait "$_ACCT_CHILD" 2>/dev/null; exit 143; }
+# Forward a TERM/INT/HUP aimed at this script to the runner child ($_ACCT_CHILD) and end with
+# the status an untrapped signal would give (TERM/HUP 143, INT 130); the EXIT trap still runs
+# cleanup. The recorded pid is the timeout/wrapper THIS script spawned — its pid is the only
+# handle ever used (never a process-name search). TERM reaches the engine through the child's
+# own forwarding (GNU timeout signals its process group; the node wrappers forward to their
+# child). An engine that ignores TERM — or a grandchild orphaned when its direct parent died —
+# is KILLed as a whole process group 2s later; the group is addressable because every forwarded
+# child is a group leader (timeout setpgid's itself; the node wrappers are launched via setsid).
+_dr_stop_child() {
+  kill -TERM "$1" 2>/dev/null
+  local _i=0
+  while [ "$_i" -lt 20 ] && kill -0 "$1" 2>/dev/null; do
+    sleep 0.1
+    _i=$(( _i + 1 ))
+  done
+  kill -KILL -- "-$1" 2>/dev/null || true
+  kill -KILL "$1" 2>/dev/null || true
+}
+_acct_forward() {
+  local _target="${_ACCT_CHILD:-}" _bang="${!-}"
+  # A signal landing between a background launch and the pid assignment finds _ACCT_CHILD
+  # still empty while $! already names the new child: use it (same pid-record window as the
+  # outer self-retry layer; _DR_PREV_BGPID is snapshotted right before each launch below).
+  if [ -z "$_target" ] && [ -n "$_bang" ] && [ "$_bang" != "$_DR_PREV_BGPID" ]; then
+    _target="$_bang"
+  fi
+  if [ -n "$_target" ]; then
+    _dr_stop_child "$_target"
+    wait "$_target" 2>/dev/null
+  fi
+  case "${1:-TERM}" in INT) exit 130 ;; HUP) exit 129 ;; *) exit 143 ;; esac
+}
+# Group leadership for the backgrounded node wrappers (claude-native legacy seeder, agy
+# stream adapter): unlike GNU timeout they do not setpgid themselves, so setsid — the same
+# rail the opencode branch uses — makes the recorded pid the group leader and the escalation's
+# group KILL addressable at all. Empty when setsid is absent; the recorded pid is then KILLed
+# directly.
+_DR_SETSID=""
+[ -n "$(type -P setsid)" ] && _DR_SETSID="$(type -P setsid)"
+_DR_PREV_BGPID=""   # $! snapshot taken right before each background launch (pid-record window)
 # --- dispatch (read-only) ---
 declare -F child_session_apply_env >/dev/null 2>&1 && child_session_apply_env "$_REVIEW_SELF_DIR" 2>/dev/null || true   # 3b rule 3 for the in-process runner branches
 if [ "${FAMILY_GUARD_REFUSE:-0}" -eq 1 ]; then
@@ -2771,7 +2821,15 @@ if [[ "$RUNNER" = "codex" ]]; then
     # Cleanroom path: the launcher owns the wall-clock cap (no outer timeout).
     _CLEANROOM_LAUNCHER="${AUTOPILOT_CLEANROOM_LAUNCHER:-$_REVIEW_SELF_DIR/lib/cleanroom-launch.sh}"
     _launch_json="$(mktemp -t dispatch-review-cleanroom-json-XXXXXX)"
-    "$_CLEANROOM_LAUNCHER" --profile codex \
+    # Snapshot + traps BEFORE the launch (same order as every other branch): a TERM landing
+    # between the launch and the pid record below must find the traps armed and _DR_PREV_BGPID
+    # still naming the PREVIOUS background pid, so _acct_forward's $! fallback recognizes the
+    # just-launched child and stops it.
+    _DR_PREV_BGPID="${!-}"
+    trap '_acct_forward TERM' TERM
+    trap '_acct_forward INT' INT
+    trap '_acct_forward HUP' HUP
+    ${_DR_SETSID} "$_CLEANROOM_LAUNCHER" --profile codex \
       --packet-dir "$AUTOPILOT_REVIEW_PACKET_DIR" \
       --prompt-file "$PROMPT_FILE" \
       --out "$CODEX_OUT" --err "$CODEX_ERR" \
@@ -2779,8 +2837,14 @@ if [[ "$RUNNER" = "codex" ]]; then
       --bin-dir "$CLEANROOM_BIN_DIR" --auth-file "$CLEANROOM_AUTH" \
       --bwrap "$CLEANROOM_BWRAP" \
       --seat-root "$AUTOPILOT_REVIEW_PACKET_DIR/../seat" \
-      > "$_launch_json"
-    CODEX_RC=$?
+      <&0 > "$_launch_json" &
+    # Backgrounded + forwarded (BL-0420 rail); see _acct_forward. setsid makes the launcher a
+    # group leader, so the escalation's group KILL reaches it; the launcher itself backgrounds
+    # its runner under a group a TERM takes down (timeout + engine together).
+    _ACCT_CHILD=$!
+    wait "$_ACCT_CHILD"; CODEX_RC=$?
+    trap - TERM INT HUP
+    _ACCT_CHILD=""
   else
   # When wrapped in outer nonclaude-home-deny bwrap (--ro-bind / /), codex cannot create
   # a nested userns for --sandbox read-only; outer bwrap owns filesystem isolation and
@@ -2795,11 +2859,20 @@ if [[ "$RUNNER" = "codex" ]]; then
       die_precondition "${NONCLAUDE_HOME_DENY_ERR:-failed to prepare isolated codex sandbox}"
     fi
   fi
+  _DR_PREV_BGPID="${!-}"
+  trap '_acct_forward TERM' TERM
+  trap '_acct_forward INT' INT
+  trap '_acct_forward HUP' HUP
   timeout "$TIMEOUT" ${IDLE_WRAP[@]+"${IDLE_WRAP[@]}"} ${NONCLAUDE_HOME_DENY_PREFIX[@]+"${NONCLAUDE_HOME_DENY_PREFIX[@]}"} "$CODEX_BIN" exec --model "$MODEL" \
       --sandbox "$_codex_sandbox_mode" \
       -c "model_reasoning_effort=\"$EFFORT\"" \
-      --disable fast_mode --disable ultrafast_mode < "$PROMPT_FILE" > "$CODEX_OUT" 2> "$CODEX_ERR"
-  CODEX_RC=$?
+      --disable fast_mode --disable ultrafast_mode < "$PROMPT_FILE" > "$CODEX_OUT" 2> "$CODEX_ERR" &
+  # Backgrounded + forwarded so a TERM/INT/HUP aimed at this script takes timeout and codex
+  # down with it (BL-0420 rail); see _acct_forward.
+  _ACCT_CHILD=$!
+  wait "$_ACCT_CHILD"; CODEX_RC=$?
+  trap - TERM INT HUP
+  _ACCT_CHILD=""
   fi
   wait_output_quiescent "$CODEX_OUT" "${AUTOPILOT_SETTLE_MS:-60000}" || true
   # JSON-exposed raw_log path must contain the full picture for humans and passive_capture:
@@ -2853,10 +2926,20 @@ elif [[ "$RUNNER" = "grok" ]]; then
   # effort enum is per-MODEL (grok-4.5 rejects xhigh; 4.6+ accept) ⇒ clamp against THIS model's live enum.
   GROK_EFFORT="$(grok_effort_clamp "$EFFORT" "$MODEL" "$GROK_BIN")"
   grok_effort_note "$EFFORT" "dispatch-review" "$MODEL" "$GROK_BIN" "$GROK_EFFORT"
+  _DR_PREV_BGPID="${!-}"
+  trap '_acct_forward TERM' TERM
+  trap '_acct_forward INT' INT
+  trap '_acct_forward HUP' HUP
   timeout "$TIMEOUT" ${IDLE_WRAP[@]+"${IDLE_WRAP[@]}"} ${NONCLAUDE_HOME_DENY_PREFIX[@]+"${NONCLAUDE_HOME_DENY_PREFIX[@]}"} "$GROK_BIN" --prompt-file "$PROMPT_FILE" --cwd "$GROK_CWD" --model "$MODEL" \
       --reasoning-effort "$GROK_EFFORT" \
-      --no-alt-screen --output-format plain --disable-web-search > "$RAW_LOG" 2>&1
-  GROK_RC=$?   # do NOT swallow with `|| true`: no `set -e` here, so capturing is safe
+      --no-alt-screen --output-format plain --disable-web-search <&0 > "$RAW_LOG" 2>&1 &
+  # Backgrounded + forwarded so a TERM/INT/HUP aimed at this script takes timeout and grok
+  # down with it (BL-0420 rail); see _acct_forward. <&0 re-attaches stdin (a background job
+  # would inherit /dev/null).
+  _ACCT_CHILD=$!
+  wait "$_ACCT_CHILD"; GROK_RC=$?   # do NOT swallow with `|| true`: no `set -e` here, so capturing is safe
+  trap - TERM INT HUP
+  _ACCT_CHILD=""
   wait_output_quiescent "$RAW_LOG" "${AUTOPILOT_SETTLE_MS:-60000}" || true
   rm -rf "$GROK_CWD"; GROK_CWD=""   # clear so the EXIT trap doesn't rm the path a 2nd time
   # FAIL-CLOSED on any non-zero grok exit (bad flag/model, auth, or rc=124 timeout):
@@ -2913,12 +2996,21 @@ elif [[ "$RUNNER" = "qoderclicn" ]]; then
   QODER_EXTRA=()
   [ -n "${QODER_CONFIG_DIR:-}" ] && QODER_EXTRA+=(--config-dir "$QODER_CONFIG_DIR")
   [ "$MAX_TOKENS_SUPPLIED" -eq 1 ] && QODER_EXTRA+=(--max-output-tokens "$MAX_TOKENS")
+  _DR_PREV_BGPID="${!-}"
+  trap '_acct_forward TERM' TERM
+  trap '_acct_forward INT' INT
+  trap '_acct_forward HUP' HUP
   timeout "$TIMEOUT" ${IDLE_WRAP[@]+"${IDLE_WRAP[@]}"} ${NONCLAUDE_HOME_DENY_PREFIX[@]+"${NONCLAUDE_HOME_DENY_PREFIX[@]}"} bash -c 'cd "$1" && exec "$2" -p --model "$3" -w "$1" \
       --reasoning-effort "$4" --tools "" --dangerously-skip-permissions --no-session-persistence \
       "${@:6}" < "$5"' \
       _ "$QODER_CWD" "$QODER_BIN" "$MODEL" "$EFFORT" "$PROMPT_FILE" \
-      ${QODER_EXTRA[@]+"${QODER_EXTRA[@]}"} > "$QODER_OUT" 2> "$QODER_ERR"
-  QODER_RC=$?   # no set -e in this script (top is `set -uo pipefail`, see grok branch) — capturing $? is safe
+      ${QODER_EXTRA[@]+"${QODER_EXTRA[@]}"} > "$QODER_OUT" 2> "$QODER_ERR" &
+  # Backgrounded + forwarded so a TERM/INT/HUP aimed at this script takes timeout and qoder
+  # down with it (BL-0420 rail); see _acct_forward.
+  _ACCT_CHILD=$!
+  wait "$_ACCT_CHILD"; QODER_RC=$?   # no set -e in this script (top is `set -uo pipefail`, see grok branch) — capturing $? is safe
+  trap - TERM INT HUP
+  _ACCT_CHILD=""
   wait_output_quiescent "$QODER_OUT" "${AUTOPILOT_SETTLE_MS:-60000}" || true
   rm -rf "$QODER_CWD"; QODER_CWD=""   # clear so the EXIT trap doesn't rm the path a 2nd time
   cat "$QODER_OUT" > "$RAW_LOG"
@@ -2963,10 +3055,19 @@ elif [[ "$RUNNER" = "cursor" ]]; then
   CURSOR_OUT="$(mktemp -t dispatch-review-cursor-out-XXXXXX)"
   CURSOR_ERR="$(mktemp -t dispatch-review-cursor-err-XXXXXX)"
   CURSOR_CWD="$(mktemp -d -t dispatch-review-cursorcwd-XXXXXX)"
+  _DR_PREV_BGPID="${!-}"
+  trap '_acct_forward TERM' TERM
+  trap '_acct_forward INT' INT
+  trap '_acct_forward HUP' HUP
   timeout "$TIMEOUT" ${IDLE_WRAP[@]+"${IDLE_WRAP[@]}"} ${NONCLAUDE_HOME_DENY_PREFIX[@]+"${NONCLAUDE_HOME_DENY_PREFIX[@]}"} bash -c 'cd "$1" && exec "$2" -p --trust --mode ask --model "$3" \
       --output-format text < "$4"' \
-      _ "$CURSOR_CWD" "$BIN" "$MODEL" "$PROMPT_FILE" > "$CURSOR_OUT" 2> "$CURSOR_ERR"
-  CURSOR_RC=$?   # no set -e in this script (top is `set -uo pipefail`) — capturing $? is safe
+      _ "$CURSOR_CWD" "$BIN" "$MODEL" "$PROMPT_FILE" > "$CURSOR_OUT" 2> "$CURSOR_ERR" &
+  # Backgrounded + forwarded so a TERM/INT/HUP aimed at this script takes timeout and cursor
+  # down with it (BL-0420 rail); see _acct_forward.
+  _ACCT_CHILD=$!
+  wait "$_ACCT_CHILD"; CURSOR_RC=$?   # no set -e in this script (top is `set -uo pipefail`) — capturing $? is safe
+  trap - TERM INT HUP
+  _ACCT_CHILD=""
   wait_output_quiescent "$CURSOR_OUT" "${AUTOPILOT_SETTLE_MS:-60000}" || true
   rm -rf "$CURSOR_CWD"; CURSOR_CWD=""   # clear so the EXIT trap doesn't rm the path a 2nd time
   cat "$CURSOR_OUT" > "$RAW_LOG"
@@ -3043,12 +3144,26 @@ elif [[ "$RUNNER" = "kimi" ]]; then
     [ -z "${AUTOPILOT_CLEANROOM_KIMI_CRED_DIR:-}" ] || KIMI_CR_ARGS+=(--cred-dir "$AUTOPILOT_CLEANROOM_KIMI_CRED_DIR")
     # the seat runs under --clearenv, so the exported variable cannot reach it: the launcher re-sets it inside
     [ -z "$KIMI_EFFORT_SEND" ] || KIMI_CR_ARGS+=(--kimi-effort "$KIMI_EFFORT_SEND")
-    "$_CLEANROOM_LAUNCHER" --profile kimi \
+    # Snapshot + traps BEFORE the launch (same order as every other branch): a TERM landing
+    # between the launch and the pid record below must find the traps armed and _DR_PREV_BGPID
+    # still naming the PREVIOUS background pid, so _acct_forward's $! fallback recognizes the
+    # just-launched child and stops it.
+    _DR_PREV_BGPID="${!-}"
+    trap '_acct_forward TERM' TERM
+    trap '_acct_forward INT' INT
+    trap '_acct_forward HUP' HUP
+    ${_DR_SETSID} "$_CLEANROOM_LAUNCHER" --profile kimi \
       --prompt-file "$PROMPT_FILE" --out "$KIMI_OUT" --err "$KIMI_ERR" \
       --timeout "$TIMEOUT" --model "$MODEL" \
       "${KIMI_CR_ARGS[@]}" --bwrap "$CLEANROOM_BWRAP" \
-      --seat-root "$KIMI_CWD/seat" --keep-seat > "$KIMI_CWD/launch.json"
-    KIMI_RC=$?
+      --seat-root "$KIMI_CWD/seat" --keep-seat <&0 > "$KIMI_CWD/launch.json" &
+    # Backgrounded + forwarded (BL-0420 rail); see _acct_forward. setsid makes the launcher a
+    # group leader, so the escalation's group KILL reaches it; the launcher itself backgrounds
+    # its runner under a group a TERM takes down (timeout + engine together).
+    _ACCT_CHILD=$!
+    wait "$_ACCT_CHILD"; KIMI_RC=$?
+    trap - TERM INT HUP
+    _ACCT_CHILD=""
     KIMI_AUDIT_RC=0
     KIMI_BREACH="$(node "$KIMI_CONTAIN_JS" audit "$KIMI_CWD/seat/home" 2>&1)" || KIMI_AUDIT_RC=$?
     if [ "$KIMI_AUDIT_RC" -ne 0 ] && [ -z "$KIMI_BREACH" ]; then
@@ -3070,9 +3185,19 @@ elif [[ "$RUNNER" = "kimi" ]]; then
     KIMI_ARGV_PROMPT="$(cat "$PROMPT_FILE")"
   fi
   # -p requires the prompt as an argument (no --prompt-file); big prompts use the file pointer above.
+  _DR_PREV_BGPID="${!-}"
+  trap '_acct_forward TERM' TERM
+  trap '_acct_forward INT' INT
+  trap '_acct_forward HUP' HUP
   timeout "$TIMEOUT" ${IDLE_WRAP[@]+"${IDLE_WRAP[@]}"} ${NONCLAUDE_HOME_DENY_PREFIX[@]+"${NONCLAUDE_HOME_DENY_PREFIX[@]}"} bash -c 'cd "$1" && exec "$2" -p "$3" -m "$4" --output-format text' \
-      _ "$KIMI_CWD" "$KIMI_BIN" "$KIMI_ARGV_PROMPT" "$MODEL" > "$KIMI_OUT" 2> "$KIMI_ERR"
-  KIMI_RC=$?
+      _ "$KIMI_CWD" "$KIMI_BIN" "$KIMI_ARGV_PROMPT" "$MODEL" <&0 > "$KIMI_OUT" 2> "$KIMI_ERR" &
+  # Backgrounded + forwarded so a TERM/INT/HUP aimed at this script takes timeout and kimi
+  # down with it (BL-0420 rail); see _acct_forward. <&0 re-attaches stdin (a background job
+  # would inherit /dev/null).
+  _ACCT_CHILD=$!
+  wait "$_ACCT_CHILD"; KIMI_RC=$?
+  trap - TERM INT HUP
+  _ACCT_CHILD=""
   fi
   wait_output_quiescent "$KIMI_OUT" "${AUTOPILOT_SETTLE_MS:-60000}" || true
   rm -rf "$KIMI_CWD"; KIMI_CWD=""
@@ -3176,11 +3301,33 @@ elif [[ "$RUNNER" = "opencode" ]]; then
   # in the group, so they are reaped too and no pid list is ever kept.
   OC_SETSID=""; [ -n "$(type -P setsid)" ] && OC_SETSID="$(type -P setsid)"
   # Job control only without the launcher: as a group leader the launcher would fork and detach from `wait`.
-  # INT and TERM take one path while the child runs: kill its whole group at once, exit 130. A
-  # background bash job ignores SIGINT, so this must be our own trap, not signal propagation.
-  # Armed only for this window, where the only foreground command is a 0.2 s sleep, so the
-  # deferred trap runs promptly; the EXIT trap (cleanup) still follows.
-  trap 'if [ -n "${OC_PID:-}" ]; then kill -KILL -- "-$OC_PID" 2>/dev/null || kill -KILL "$OC_PID" 2>/dev/null; fi; exit 130' INT TERM
+  # TERM, INT and HUP take one path whether the child already runs or is still inside the
+  # pid-record window between the background launch and `OC_PID=$!`: the child's whole group is
+  # killed at once and the script exits with the signal's own status (TERM 143, INT 130,
+  # HUP 129). A background bash job ignores SIGINT, so this must be our own trap, not signal
+  # propagation. In the window OC_PID is still empty while $! already names the just-launched
+  # child — the fallback stops it (same pid-record window as the other runner branches;
+  # _DR_PREV_BGPID is snapshotted right before the launch, so $! equal to it is the PREVIOUS
+  # background job and is left alone). The recorded pid is the only handle ever used (never a
+  # process-name search). Armed only for this window, where the only foreground command is a
+  # 0.2 s sleep, so the deferred trap runs promptly; the EXIT trap (cleanup) still follows.
+  oc_stop_forward() {
+    local _target="${OC_PID:-}" _bang="${!-}"
+    if [ -z "$_target" ] && [ -n "$_bang" ] && [ "$_bang" != "$_DR_PREV_BGPID" ]; then
+      _target="$_bang"
+    fi
+    if [ -n "$_target" ]; then
+      if ! kill -KILL -- "-$_target" 2>/dev/null; then
+        kill -KILL "$_target" 2>/dev/null || true
+        kill -KILL -- "-$_target" 2>/dev/null || true
+      fi
+    fi
+    case "${1:-TERM}" in INT) exit 130 ;; HUP) exit 129 ;; *) exit 143 ;; esac
+  }
+  _DR_PREV_BGPID="${!-}"
+  trap 'oc_stop_forward TERM' TERM
+  trap 'oc_stop_forward INT' INT
+  trap 'oc_stop_forward HUP' HUP
   if [ -z "$OC_SETSID" ]; then set -m; fi
   # shellcheck disable=SC2086
   $OC_SETSID timeout "$TIMEOUT" ${IDLE_WRAP[@]+"${IDLE_WRAP[@]}"} ${NONCLAUDE_HOME_DENY_PREFIX[@]+"${NONCLAUDE_HOME_DENY_PREFIX[@]}"} bash -c 'cd "$1" && in="$2" && shift 2 && exec "$@" < "$in"' \
@@ -3214,7 +3361,7 @@ elif [[ "$RUNNER" = "opencode" ]]; then
   # The root is gone but a descendant may have been reparented and survived: it is still in the group.
   kill -KILL -- "-$OC_PID" 2>/dev/null || true
   OC_PID=""
-  trap - INT TERM
+  trap - TERM INT HUP
   if [ "$OPENCODE_QUOTA" -eq 0 ]; then
     wait_output_quiescent "$OPENCODE_OUT" "${AUTOPILOT_SETTLE_MS:-60000}" || true
   fi
@@ -3358,6 +3505,10 @@ elif [[ "$RUNNER" = "cc-shim" ]]; then
   if [ "${EFFORT_EXPLICIT:-0}" -eq 0 ] && [ "$ENDPOINT" = "qwen_local" ]; then
     CLAUDE_EFFORT_ARG="medium"
   fi
+  _DR_PREV_BGPID="${!-}"
+  trap '_acct_forward TERM' TERM
+  trap '_acct_forward INT' INT
+  trap '_acct_forward HUP' HUP
   timeout "$TIMEOUT" ${IDLE_WRAP[@]+"${IDLE_WRAP[@]}"} env ${CHILD_SESSION_UNSET[@]+"${CHILD_SESSION_UNSET[@]}"} -u ANTHROPIC_API_KEY -u CLAUDE_CONFIG_DIR -u ANTHROPIC_CUSTOM_HEADERS ${_FT_HEADER:+ANTHROPIC_CUSTOM_HEADERS="$_FT_HEADER"} ${_CCSHIM_TOKENLESS_ENV[@]+"${_CCSHIM_TOKENLESS_ENV[@]}"} HOME="$CCSHIM_CWD" \
       CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT=1 CLAUDE_CODE_DISABLE_CLAUDE_MDS=1 ${CHILD_SESSION_PARENT:+"AUTOPILOT_PARENT_SESSION_ID=$CHILD_SESSION_PARENT"} ${CHILD_SESSION_ID:+"AUTOPILOT_CHILD_SESSION_ID=$CHILD_SESSION_ID"} AUTOPILOT_SESSION_MODE_DIR="$CHILD_MARKER_DIR" \
       bash -c 'cd "$1" && exec "$2" -p ${5:+--session-id "$5"} --model "$3" --setting-sources project --strict-mcp-config --tools "" ${6:+--effort "$6"} ${7:+--settings "$7"} < "$4"' \
@@ -3365,9 +3516,9 @@ elif [[ "$RUNNER" = "cc-shim" ]]; then
   # Backgrounded + forwarded so a TERM/INT/HUP aimed at this script reaches timeout and the claude child (BL-0420); see _acct_forward.
   _ACCT_CHILD=$!
   export -n ANTHROPIC_AUTH_TOKEN 2>/dev/null || true
-  trap _acct_forward TERM INT HUP
   wait "$_ACCT_CHILD"; CCSHIM_RC=$?
   trap - TERM INT HUP
+  _ACCT_CHILD=""
   wait_output_quiescent "$RAW_LOG" "${AUTOPILOT_SETTLE_MS:-60000}" 30000 || true
   declare -F ccshim_keep_transcript >/dev/null 2>&1 && { ccshim_keep_transcript "$CCSHIM_CWD" "$REVIEW_RUN_ID" || true; }
   # served_model (01MAHB15Z5J0B876MW1Z67MVT2): the responding model is read back from the
@@ -3441,6 +3592,10 @@ elif [[ "$RUNNER" = "claude-native" ]]; then
   CNATIVE_CWD="$(mktemp -d -t dispatch-review-cnativecwd-XXXXXX)"
   child_marker_hook_setup || { CHILD_MARKER_SETTINGS=""; CHILD_MARKER_DIR="${AUTOPILOT_SESSION_MODE_DIR:-}"; }
   if [ "$_ACCT_ACTIVE" -eq 1 ]; then
+    _DR_PREV_BGPID="${!-}"
+    trap '_acct_forward TERM' TERM
+    trap '_acct_forward INT' INT
+    trap '_acct_forward HUP' HUP
     timeout "$TIMEOUT" ${IDLE_WRAP[@]+"${IDLE_WRAP[@]}"} env ${CHILD_SESSION_UNSET[@]+"${CHILD_SESSION_UNSET[@]}"} CLAUDE_CODE_DISABLE_CLAUDE_MDS=1 ${CHILD_SESSION_PARENT:+"AUTOPILOT_PARENT_SESSION_ID=$CHILD_SESSION_PARENT"} ${CHILD_SESSION_ID:+"AUTOPILOT_CHILD_SESSION_ID=$CHILD_SESSION_ID"} AUTOPILOT_SESSION_MODE_DIR="$CHILD_MARKER_DIR" \
       node "$_REVIEW_SELF_DIR/claude-account.js" run --pin-default --purpose review --stdin "$PROMPT_FILE" --cwd "$CNATIVE_CWD" -- \
       "$CC_BIN" -p ${CHILD_SESSION_ID:+--session-id "$CHILD_SESSION_ID"} --model "$MODEL" --setting-sources project --strict-mcp-config --tools "$ROLE_KIT_TOOLS" ${CLAUDE_EFFORT_ARG:+--effort "$CLAUDE_EFFORT_ARG"} ${CHILD_MARKER_SETTINGS:+--settings "$CHILD_MARKER_SETTINGS"} ${ROLE_KIT_EXTRA[@]+"${ROLE_KIT_EXTRA[@]}"} > "$RAW_LOG" 2>&1 &
@@ -3448,16 +3603,30 @@ elif [[ "$RUNNER" = "claude-native" ]]; then
     # trap until a foreground child ends, but `wait` returns at once on a trapped signal. The legacy path gets the same
     # forwarding from seed-claude-config.js --exec; without this, the quota-holding claude outlived a killed review.
     _ACCT_CHILD=$!
-    trap _acct_forward TERM INT HUP
     wait "$_ACCT_CHILD"; _ACCT_RC=$?
     trap - TERM INT HUP
+    _ACCT_CHILD=""
     (exit "$_ACCT_RC")   # leaves the child's status in $? for the CNATIVE_RC line after the fi
   else
   # --collect-err-fd 3 and the 3>&2 below stay together: fd 3 is this script's stderr,
   # saved before stdout/stderr go to the verdict capture. The child must not inherit it.
-  node "$_REVIEW_SELF_DIR/lib/seed-claude-config.js" --parent "${TMPDIR:-/tmp}" --hard-seconds "$(( $(timeout_to_ms "$TIMEOUT") / 1000 ))" --exec --collect-err-fd 3 -- \
+  # Backgrounded (setsid → group leader) + forwarded so a TERM/INT/HUP aimed at this script
+  # reaches the seeder, which forwards to its timeout child (BL-0420 rail); see
+  # _acct_forward. The escalation KILLs the recorded seeder pid; the seat's own `timeout`
+  # still bounds an engine that ignores TERM at the wall cap.
+  _DR_PREV_BGPID="${!-}"
+  trap '_acct_forward TERM' TERM
+  trap '_acct_forward INT' INT
+  trap '_acct_forward HUP' HUP
+  # shellcheck disable=SC2086
+  ${_DR_SETSID} node "$_REVIEW_SELF_DIR/lib/seed-claude-config.js" --parent "${TMPDIR:-/tmp}" --hard-seconds "$(( $(timeout_to_ms "$TIMEOUT") / 1000 ))" --exec --collect-err-fd 3 -- \
   timeout "$TIMEOUT" ${IDLE_WRAP[@]+"${IDLE_WRAP[@]}"} env ${CHILD_SESSION_UNSET[@]+"${CHILD_SESSION_UNSET[@]}"} CLAUDE_CODE_DISABLE_CLAUDE_MDS=1 ${CHILD_SESSION_PARENT:+"AUTOPILOT_PARENT_SESSION_ID=$CHILD_SESSION_PARENT"} ${CHILD_SESSION_ID:+"AUTOPILOT_CHILD_SESSION_ID=$CHILD_SESSION_ID"} AUTOPILOT_SESSION_MODE_DIR="$CHILD_MARKER_DIR" bash -c 'cd "$1" && exec "$2" -p ${5:+--session-id "$5"} --model "$3" --setting-sources project --strict-mcp-config --tools "$8" ${6:+--effort "$6"} ${7:+--settings "$7"} "${@:9}" < "$4"' \
-      _ "$CNATIVE_CWD" "$CC_BIN" "$MODEL" "$PROMPT_FILE" "${CHILD_SESSION_ID:-}" "$CLAUDE_EFFORT_ARG" "${CHILD_MARKER_SETTINGS:-}" "$ROLE_KIT_TOOLS" ${ROLE_KIT_EXTRA[@]+"${ROLE_KIT_EXTRA[@]}"} 3>&2 > "$RAW_LOG" 2>&1
+      _ "$CNATIVE_CWD" "$CC_BIN" "$MODEL" "$PROMPT_FILE" "${CHILD_SESSION_ID:-}" "$CLAUDE_EFFORT_ARG" "${CHILD_MARKER_SETTINGS:-}" "$ROLE_KIT_TOOLS" ${ROLE_KIT_EXTRA[@]+"${ROLE_KIT_EXTRA[@]}"} 3>&2 > "$RAW_LOG" 2>&1 <&0 &
+  _ACCT_CHILD=$!
+  wait "$_ACCT_CHILD"; _CNATIVE_LEGACY_RC=$?
+  trap - TERM INT HUP
+  _ACCT_CHILD=""
+  (exit "$_CNATIVE_LEGACY_RC")   # leaves the child's status in $? for the CNATIVE_RC line after the fi
   fi
   CNATIVE_RC=$?
   wait_output_quiescent "$RAW_LOG" "${AUTOPILOT_SETTLE_MS:-60000}" 30000 || true
@@ -3555,12 +3724,26 @@ else
     AGY_CR_ARGS=(--bin "$(command -v "$AGY_BIN")")
     blind_runner_preflight agy "${AGY_CR_ARGS[@]}"
     [ -z "${AUTOPILOT_CLEANROOM_AGY_CRED_DIR:-}" ] || AGY_CR_ARGS+=(--cred-dir "$AUTOPILOT_CLEANROOM_AGY_CRED_DIR")
-    "$_CLEANROOM_LAUNCHER" --profile agy \
+    # Snapshot + traps BEFORE the launch (same order as every other branch): a TERM landing
+    # between the launch and the pid record below must find the traps armed and _DR_PREV_BGPID
+    # still naming the PREVIOUS background pid, so _acct_forward's $! fallback recognizes the
+    # just-launched child and stops it.
+    _DR_PREV_BGPID="${!-}"
+    trap '_acct_forward TERM' TERM
+    trap '_acct_forward INT' INT
+    trap '_acct_forward HUP' HUP
+    ${_DR_SETSID} "$_CLEANROOM_LAUNCHER" --profile agy \
       --prompt-file "$PROMPT_FILE" --out "$AGY_OUT" --err "$AGY_ERR" \
       --timeout "$TIMEOUT" --model "$MODEL" --effort "$AGY_EFFORT" \
       "${AGY_CR_ARGS[@]}" --bwrap "$CLEANROOM_BWRAP" \
-      --seat-root "$AGY_CWD/seat" --keep-seat > "$AGY_CWD/launch.json"
-    AGY_RC=$?
+      --seat-root "$AGY_CWD/seat" --keep-seat <&0 > "$AGY_CWD/launch.json" &
+    # Backgrounded + forwarded (BL-0420 rail); see _acct_forward. setsid makes the launcher a
+    # group leader, so the escalation's group KILL reaches it; the launcher itself backgrounds
+    # its runner under a group a TERM takes down (timeout + engine together).
+    _ACCT_CHILD=$!
+    wait "$_ACCT_CHILD"; AGY_RC=$?
+    trap - TERM INT HUP
+    _ACCT_CHILD=""
     AGY_SEAT_APP="$AGY_CWD/seat/home/.gemini/antigravity-cli"
     AGY_AUDIT_RC=0
     AGY_BREACH="$(node "$AGY_CONTAIN_JS" audit "$AGY_SEAT_APP/log" "$AGY_SEAT_APP/brain" \
@@ -3617,14 +3800,26 @@ else
   # path it cannot read, so it would review nothing. Fail closed (agy_stdin_ceiling) instead.
   # The prompt goes on STDIN as stream-json (lib/agy-stream-json.js appends the stream flags and
   # re-emits agy's `result` object as the legacy json envelope), so there is no argv-size ceiling.
-  AUTOPILOT_AGY_FILE_FALLBACK=0 node "$_REVIEW_SELF_DIR/lib/agy-stream-json.js" run --prompt-file "$PROMPT_FILE" --emit envelope -- \
+  # Backgrounded (setsid → group leader) + forwarded so a TERM/INT/HUP aimed at this script
+  # reaches the stream adapter, which forwards to the bwrap child (BL-0420 rail); see
+  # _acct_forward. The escalation's group KILL reaches bwrap and agy (they stay in the
+  # adapter's group; --die-with-parent cascades besides).
+  _DR_PREV_BGPID="${!-}"
+  trap '_acct_forward TERM' TERM
+  trap '_acct_forward INT' INT
+  trap '_acct_forward HUP' HUP
+  # shellcheck disable=SC2086
+  ${_DR_SETSID} env AUTOPILOT_AGY_FILE_FALLBACK=0 node "$_REVIEW_SELF_DIR/lib/agy-stream-json.js" run --prompt-file "$PROMPT_FILE" --emit envelope -- \
     bwrap "${AGY_BWRAP_ARGS[@]}" --bind "$AGY_CWD" "$AGY_CWD" \
     --unshare-pid --die-with-parent --chdir "$AGY_CWD" \
     "$AGY_BIN" --model "$MODEL" ${AGY_EFFORT_ARGS[@]+"${AGY_EFFORT_ARGS[@]}"} \
     --dangerously-skip-permissions --agent "$AGY_AGENT_NAME" \
     --print-timeout "$AGY_PRINT_TIMEOUT" \
-    > "$AGY_OUT" 2> "$AGY_ERR"
-  AGY_RC=$?
+    > "$AGY_OUT" 2> "$AGY_ERR" &
+  _ACCT_CHILD=$!
+  wait "$_ACCT_CHILD"; AGY_RC=$?
+  trap - TERM INT HUP
+  _ACCT_CHILD=""
   AGY_BREACH=""
   if [ "$AGY_RC" -eq 0 ]; then
     AGY_BREACH="$(node "$AGY_CONTAIN_JS" audit "$AGY_CWD/log" "$AGY_CWD/brain" 2>&1)" || true

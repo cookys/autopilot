@@ -1,4 +1,5 @@
 'use strict';
+require('../hooks/tests/isolate-self.js');
 
 // Fixture coverage for scripts/archive-orphan-worktrees.js.
 //

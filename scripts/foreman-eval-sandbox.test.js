@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// isolation-exempt: foreman eval 沙箱會起 bwrap，隔離裡開不了第二層
 'use strict';
 
 // Candidate surface (spec A1, A4, A8, section 2, section 6). Every claim here is

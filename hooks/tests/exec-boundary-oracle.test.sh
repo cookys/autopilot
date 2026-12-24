@@ -1,4 +1,5 @@
 # fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
+# isolation-exempt: 邊界 oracle 直接起 bwrap 驗證，隔離裡開不了第二層
 #!/usr/bin/env bash
 # Reference-parity test for hooks/exec-boundary.js rule E2: run the fixture corpus plus
 # generated variants through real shells (zsh and bash, sandboxed with a stub rm) and

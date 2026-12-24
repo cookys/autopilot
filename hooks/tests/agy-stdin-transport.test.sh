@@ -1,4 +1,5 @@
 # fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
+# isolation-exempt: 會經 bwrap 沙箱跑本機引擎，隔離裡開不了第二層
 #!/usr/bin/env bash
 # agy-stdin-transport.test.sh — every agy prompt rail sends the prompt as ONE stream-json NDJSON line
 # on stdin (lib/agy-stream-json.js), so there is no argv-size ceiling. Stub agy only (no real agy):

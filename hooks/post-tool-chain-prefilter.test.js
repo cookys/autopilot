@@ -1,4 +1,5 @@
 'use strict';
+require('./tests/isolate-self.js');
 // hookcpu5: Bash-command prefilter in the PRE chain + scripts/hook-cpu-window.sh.
 // Stub members (AUTOPILOT_PTC_DIR) append their stem to a counter file when they run, so "did the member start" is
 // counted directly. Negative controls: a command carrying the trigger words still runs the member and still blocks;

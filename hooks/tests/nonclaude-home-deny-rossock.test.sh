@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# isolation-exempt: 需要真的 bwrap，隔離裡不能再開一層
 # nonclaude-home-deny-rossock.test.sh — FLEET_READ_ONLY_SOCKET single-file bind
 # in the codex path of nonclaude_home_deny_build_prefix.
 #

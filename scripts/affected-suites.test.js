@@ -1,4 +1,5 @@
 'use strict';
+require('../hooks/tests/isolate-self.js');
 require('./lib/test-git-env'); // drop ambient GIT_DIR & co so fixture git cannot write into the launching repo
 // node --test scripts/affected-suites.test.js
 // fast-gate: full-only (133 tests, over 1400 s in total: real-tree scans of 50-77 s each; runs in post-merge-suite, deferred by affected-suites --fast; the fast path stays covered by affected-suites-fast.test.js)

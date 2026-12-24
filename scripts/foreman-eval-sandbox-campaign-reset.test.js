@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// isolation-exempt: foreman eval 沙箱會起 bwrap，隔離裡開不了第二層
 'use strict';
 
 // Cross-campaign outside-zone reset (review MUST-FIX on materializeCampaign):

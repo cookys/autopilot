@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# isolation-exempt: 需要真的 bwrap，隔離裡不能再開一層
 # g4 reverse probes: non-codex /run/user mask, blind review without bwrap, auth.json symlink.
 # HOME is always a mktemp sandbox. Never reads the real ~/.claude.
 . "$(dirname "$0")/lib.sh"

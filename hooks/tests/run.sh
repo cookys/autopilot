@@ -845,7 +845,50 @@ else
       fi
       L1_ENV=("TMPDIR=$L1_TMP" "AUTOPILOT_L1_TMP=$L1_TMP")
     fi
-    if ! env "${L1_ENV[@]}" node --test "${UNIT_FILES[@]}" 2>&1 | tee "$L1_LOG"; then
+    # Enter the shared process-space isolation once for the whole L1 pass.
+    # On exit 97 (bwrap unavailable) hooks/tests/isolation-fallback.sh
+    # decides: inside the engine sandbox (pid 1 bwrap, no tmux socket, no
+    # session bus) the pass reruns without isolation; on a real host it is
+    # one 隔離起不來 line and the L1 layer goes red with the same exit 97.
+    # A run marker written by the inner side (isolate-self.js in verified
+    # isolation) passes the pass's own exit 97 through unchanged, never a
+    # rerun.
+    L1_RUN_DIR="$(mktemp -d "${TMPDIR:-/tmp}/autopilot-test-iso-run-XXXXXX" 2>/dev/null || true)"
+    L1_ISO_ENV=()
+    L1_RW=()
+    if [ -n "$L1_RUN_DIR" ]; then
+      L1_ISO_ENV=("AUTOPILOT_ISO_RUN_MARKER=$L1_RUN_DIR/inner-started")
+      L1_RW=(--rw "$L1_RUN_DIR")
+    fi
+    env "${L1_ENV[@]}" "${L1_ISO_ENV[@]}" bash "$SCRIPTS_DIR/isolated-run.sh" --workdir "$REPO_ROOT" "${L1_RW[@]}" -- \
+      node --test "${UNIT_FILES[@]}" 2>&1 | tee "$L1_LOG"
+    L1_PIPE=("${PIPESTATUS[@]}")
+    if [ "${L1_PIPE[0]:-1}" -eq 97 ]; then
+      L1_STARTED=0
+      if [ -n "$L1_RUN_DIR" ] && [ -f "$L1_RUN_DIR/inner-started" ]; then
+        L1_STARTED=1
+      fi
+      if [ -n "$L1_RUN_DIR" ]; then
+        rm -rf -- "$L1_RUN_DIR"
+        L1_RUN_DIR=""
+      fi
+      if [ "$L1_STARTED" -eq 1 ]; then
+        : # the pass's own exit code: recorded by the accounting below
+      elif ( . "$TESTS_DIR/isolation-fallback.sh"; isolation_fallback_ok ); then
+        echo "L1: isolation unavailable (exit 97); already inside the engine sandbox; running without isolation"
+        env "${L1_ENV[@]}" node --test "${UNIT_FILES[@]}" 2>&1 | tee "$L1_LOG"
+        L1_PIPE=("${PIPESTATUS[@]}")
+      else
+        echo "隔離起不來，這支測試不在主機上直接跑 (L1: isolation unavailable, exit 97)"
+      fi
+    fi
+    # Reap the run-marker dir on EVERY path: a normal (green or red) L1
+    # completion must not leave an autopilot-test-iso-run-* directory behind.
+    if [ -n "$L1_RUN_DIR" ]; then
+      rm -rf -- "$L1_RUN_DIR"
+      L1_RUN_DIR=""
+    fi
+    if [ "${L1_PIPE[0]:-1}" -ne 0 ] || [ "${L1_PIPE[1]:-0}" -ne 0 ]; then
       FAILED=$((FAILED + 1))
       FAILED_TESTS+=("L1 unit suite")
       echo "L1 full output preserved for attribution: $L1_LOG"

@@ -1,4 +1,5 @@
 'use strict';
+require('./tests/isolate-self.js');
 // Skill-output landing on the Stop gate. Sandbox HOME and XDG_RUNTIME_DIR; never the real ~/.claude.
 const test = require('node:test');
 const assert = require('node:assert');

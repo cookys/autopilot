@@ -14,6 +14,22 @@
 #     touch the user's real state). Hooks read os.homedir() → HOME, so we set
 #     HOME to TEST_TMP for hook invocations via run_hook.
 
+# ── Process-space isolation (must run before any temp dir, child or trap) ──
+# The whole entry (verification, re-exec, exit-97 handling) lives in
+# isolate-entry.sh, shared with test files that do not source lib.sh (they
+# source it directly); see the header there.
+__iso_entry_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)"
+if [ -f "$__iso_entry_dir/isolate-entry.sh" ]; then
+  # shellcheck source=./isolate-entry.sh
+  . "$__iso_entry_dir/isolate-entry.sh"
+else
+  printf 'lib.sh: isolate-entry.sh missing next to %s; refusing to run unisolated\n' "${BASH_SOURCE[0]}" >&2
+  # Fail closed: a return would fall through and run the sourcing test body
+  # unisolated. 97 = the isolation layer could not be entered.
+  exit 97
+fi
+unset __iso_entry_dir
+
 # Tests never write the real state dir: the hook decision log is off in sandboxes.
 export AUTOPILOT_HOOK_LOG=off
 export AUTOPILOT_GATE_EVENTS=off

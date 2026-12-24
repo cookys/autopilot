@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# isolation-exempt: 會經 bwrap 沙箱跑本機引擎，隔離裡開不了第二層
 # local-model-names.test.sh — Fleet-Task 01M9K9EM79K96S5PTNVZQ6WQER.
 # lib/local-model-names.js check <endpoint> <model>: legal name (full or alias) rc 0;
 # a wrong name rc 2 listing every local endpoint's accepted names, plus a hint: line

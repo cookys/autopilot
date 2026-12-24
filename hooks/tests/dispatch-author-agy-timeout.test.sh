@@ -1,5 +1,6 @@
 # fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
+# isolation-exempt: 需要真的 bwrap，隔離裡不能再開一層
 # RED at 6d00e2687ebfad4e80fe10ebe8c9793621edbf1f: TERM-ignoring sleeper ran out the 30s outer wrapper (elapsed=30s exit=124) with no transport_status timeout — agy branch had no outer timeout.
 # RED at ab0876bdbc3572ae989ec289d5ac33e985f055c7: early self-SIGKILL is not transport_status timeout: unexpected '"transport_status": "timeout"' in output (runner exited 124). Grace 0 stayed green on uutils timeout 0.8.0.
 # Outer timeout + kill grace for the agy branch of dispatch-author.sh.

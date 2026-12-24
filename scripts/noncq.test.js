@@ -1,4 +1,5 @@
 'use strict';
+require('../hooks/tests/isolate-self.js');
 
 /**
  * Tests for scripts/noncq.js (noncq W1).

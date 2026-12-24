@@ -1,5 +1,6 @@
 // fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 'use strict';
+require('../hooks/tests/isolate-self.js');
 
 // engine-preflight tests. Temp HOME and temp dispatch-runs dir only.
 // Never reads the real capacity repo or a real engine CLI.

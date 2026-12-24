@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# isolation-exempt: 需要真的 bwrap，隔離裡不能再開一層
 # dispatch-hetero-bwrap-pidns.test.sh — every dispatch-child bwrap sandbox carries
 # --unshare-pid (Fleet-Task 01MA4B685N6MBTN9XBHTQ4T3PN):
 #   2026-12-18 a lane's test put a fake ps in its sandbox; the fake ps called ps to find

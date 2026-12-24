@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# isolation-exempt: 會起派工沙箱，隔離裡開不了第二層 bwrap
 # dispatch-hetero-local-sealed-default.test.sh — daily local dispatch defaults to the
 # sealed exam root (Fleet-Task 01MAEA6AGY0KW7Y5V3JM6HWT3K). A cc-shim route on a
 # registered local endpoint without --sandbox-root runs under the sealed networkless

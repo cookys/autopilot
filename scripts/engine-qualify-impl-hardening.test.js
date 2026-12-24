@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// isolation-exempt: 資格考的考試沙箱會起 bwrap，隔離裡開不了第二層
 'use strict';
 
 require('./lib/test-git-env'); // drop ambient GIT_DIR & co so fixture git cannot write into the launching repo

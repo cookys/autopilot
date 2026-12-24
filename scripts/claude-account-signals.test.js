@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 'use strict';
+require('../hooks/tests/isolate-self.js');
 // G37 orphan-process tests: a timeout or a signal must not leave a claude child running (and spending quota).
 // (a) claude-account.js run/exec forwards TERM/INT and escalates to SIGKILL for a child that ignores SIGTERM;
 // (b) the wrapper itself dying by SIGKILL (uutils `timeout -s KILL` signals only its direct child) takes the

@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 'use strict';
+require('./tests/isolate-self.js');
 // R8 PM-seat follow-up: with the hub hung, PM-path hub reads must return under the cap through their existing
 // unknown / fail-open path. Fake fleet and inbox-cli sleep forever; the breaker state is written by the real library.
 const { test } = require('node:test');

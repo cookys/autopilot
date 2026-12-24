@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "$0")/isolate-entry.sh"
 # Independent depth-0 harness for the operator pin store (plan
 # 2026-09-11-operator-pin-supersedes-qualification P1 / KR6):
 # pin-seat / unpin-seat / pins over pins.jsonl via writeSnapshot.

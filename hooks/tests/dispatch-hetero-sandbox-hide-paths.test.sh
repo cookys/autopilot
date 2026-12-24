@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# isolation-exempt: 需要真的 bwrap，隔離裡不能再開一層
 # dispatch-hetero-sandbox-hide-paths.test.sh — AUTOPILOT_SANDBOX_HIDE_PATHS masks
 # extra absolute paths in the bwrap SANDBOX_ARGV, re-binds protected paths after
 # the masks, and fails closed on bad values. Unset leaves the argv unchanged.

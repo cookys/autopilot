@@ -1,4 +1,5 @@
 'use strict';
+// isolation-exempt: replay 沙箱會起 bwrap，隔離裡開不了第二層
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');

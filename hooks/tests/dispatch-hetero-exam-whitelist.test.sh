@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# isolation-exempt: 需要真的 bwrap，隔離裡不能再開一層
 # Exam sandbox round 4 (whitelist): a probe lists the whole visible file tree
 # and hunts markers planted across the host — a home login file, a symlink into
 # /usr/local, /etc entries outside the per-file list, another exam's dir, the

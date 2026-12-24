@@ -1,4 +1,5 @@
 'use strict';
+require('./tests/isolate-self.js');
 
 // Synthetic fixtures only. Run: node --test hooks/secret-output-redact.test.js
 const test = require('node:test');

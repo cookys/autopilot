@@ -576,11 +576,19 @@ assert_eq "$(count_lines "$REMOTE_COUNT")" "0" "plain-text courier /run/fleet.so
 # calling pin_fake_build_host after it must then export the fake build-host address.
 # Negative control: restoring the caller's FLEET_ADDRESS makes the first value below
 # prod/ctl/seat--claude and fails this check.
-_inherited_addr="$(FLEET_ADDRESS="prod/ctl/seat--claude" AUTOPILOT_FLEET_ADDRESS="prod/ctl/seat--claude" \
-  bash -c '. "$1" >/dev/null 2>&1; printf "%s|%s" "${FLEET_ADDRESS-<unset>}" "${AUTOPILOT_FLEET_ADDRESS-<unset>}"' _ "$HOOKS_DIR/tests/lib.sh")"
+cat > "$TEST_TMP/address-probe.sh" <<'EOF'
+# Entry first with stdout open (the re-executed inner run's stdout IS the
+# probe's answer); only lib.sh's own noise is suppressed.
+. "${1%/*}/isolate-entry.sh"
+. "$1" >/dev/null 2>&1
+if [ "$2" = pin ]; then pin_fake_build_host; fi
+printf "%s|%s" "${FLEET_ADDRESS-<unset>}" "${AUTOPILOT_FLEET_ADDRESS-<unset>}"
+EOF
+_inherited_addr="$(HOME=/nonexistent/lib-probe FLEET_ADDRESS="prod/ctl/seat--claude" AUTOPILOT_FLEET_ADDRESS="prod/ctl/seat--claude" \
+  bash "$TEST_TMP/address-probe.sh" "$HOOKS_DIR/tests/lib.sh" scrub)"
 assert_eq "$_inherited_addr" "<unset>|<unset>" "lib.sh scrubs a caller's seat address so both address vars are empty"
-_pinned_addr="$(FLEET_ADDRESS="prod/ctl/seat--claude" AUTOPILOT_FLEET_ADDRESS="prod/ctl/seat--claude" \
-  bash -c '. "$1" >/dev/null 2>&1; pin_fake_build_host; printf "%s|%s" "$FLEET_ADDRESS" "${AUTOPILOT_FLEET_ADDRESS-<unset>}"' _ "$HOOKS_DIR/tests/lib.sh")"
+_pinned_addr="$(HOME=/nonexistent/lib-probe FLEET_ADDRESS="prod/ctl/seat--claude" AUTOPILOT_FLEET_ADDRESS="prod/ctl/seat--claude" \
+  bash "$TEST_TMP/address-probe.sh" "$HOOKS_DIR/tests/lib.sh" pin)"
 assert_eq "$_pinned_addr" "testns/build/lane--claude|<unset>" "pin_fake_build_host exports the fake build-host address and leaves AUTOPILOT_FLEET_ADDRESS unset"
 
 # --- (q) negative control: a script copy with the old push restored goes red ---

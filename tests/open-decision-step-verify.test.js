@@ -1,4 +1,5 @@
 'use strict';
+require('../hooks/tests/isolate-self.js');
 process.env.AUTOPILOT_CARD_PREGATE = 'off';
 require('../scripts/lib/test-git-env');
 process.env.AUTOPILOT_ALLOW_SCRATCH_CARD = '1';

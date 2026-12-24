@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# isolation-exempt: 資格考的考試沙箱會起 bwrap，隔離裡開不了第二層
 # Headless --seat-file derives runner-version, family, semantic fingerprint,
 # and the pinned harness/containment/scope fields. The live rail is replaced
 # by a no-op dispatch stub the way the headless suite replaces the panel.

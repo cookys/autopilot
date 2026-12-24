@@ -1,4 +1,5 @@
 'use strict';
+require('../../../hooks/tests/isolate-self.js');
 // g3 item 2: a timed-out provider is fully dead before runExam returns and before any error exit of the CLI.
 // The stub provider ignores SIGTERM; the run record write then fails; once the CLI has exited no stub pid may live.
 const test = require('node:test');

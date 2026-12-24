@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# isolation-exempt: 會起派工沙箱，隔離裡開不了第二層 bwrap
 # suite-timeout-secs: 900
 # fast-gate: full-only (heavy part; runs in post-merge-suite, deferred by affected-suites --fast)
 # dispatch-hetero.sh integration test, part split out of dispatch-hetero.test.sh so the parts run in parallel (shared fixtures: lib/dispatch-hetero-prelude.sh)

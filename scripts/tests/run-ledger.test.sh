@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "$0")/../../hooks/tests/isolate-entry.sh"
 set -euo pipefail
 
 SCRIPT_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"

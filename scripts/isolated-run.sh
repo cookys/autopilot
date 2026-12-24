@@ -963,8 +963,70 @@ for _r in "${_iso_rw_real[@]}"; do
   _iso_args+=(--bind "$_r" "$_r")
 done
 
-# 4. Read-only extras: --ro paths.
+# 4. Read-only extras: --ro paths. A single FILE is bound at its real path;
+#    its parent directories may not exist yet inside the namespace (a probe
+#    script under a covered TMPDIR or an empty home), so they are created
+#    first — the same mechanism as the /etc/resolv.conf restore below. Only
+#    the file's own parents are created, never its siblings. A directory that
+#    is already a mount target is never re-created on top of its mount: a
+#    --dir there would sit on top of (or clobber) the mounted home, tmpfs or
+#    private /tmp instead of leaving the mount as installed above.
+#    Mount targets already in the stack by the time this loop runs:
+_iso_mount_targets=("/tmp" "/dev" "/proc")
+[ -e /dev/shm ] && _iso_mount_targets+=("/dev/shm")
+if [ -d /run ]; then
+  _iso_mount_targets+=("/run")
+fi
+for _iso_t in "${_iso_hide_real[@]}"; do
+  _iso_mount_targets+=("$_iso_t")
+done
+for _iso_t in "${_iso_hide_channels[@]}"; do
+  _iso_mount_targets+=("$_iso_t")
+done
+for _iso_t in "${_iso_homes[@]}"; do
+  _iso_mount_targets+=("$_iso_t")
+done
+if [ -n "${_iso_outside_tmpdir:-}" ]; then
+  case "$_iso_outside_tmpdir" in
+    /tmp|/tmp/*) ;;
+    *) _iso_mount_targets+=("$_iso_outside_tmpdir") ;;
+  esac
+fi
+for (( _iso_mi = 0; _iso_mi < ${#_iso_home_bind_pairs[@]}; _iso_mi += 2 )); do
+  _iso_mount_targets+=("${_iso_home_bind_pairs[_iso_mi+1]}")
+done
+_iso_mount_targets+=("$_iso_workdir")
+for _iso_t in "${_iso_git_dirs[@]}"; do
+  _iso_mount_targets+=("$_iso_t")
+done
+for (( _iso_ci = 0; _iso_ci < ${#_iso_caches[@]}; _iso_ci += 2 )); do
+  _iso_mount_targets+=("${_iso_caches[_iso_ci+1]}")
+done
+for _iso_t in "${_iso_rw_real[@]}"; do
+  _iso_mount_targets+=("$_iso_t")
+done
 for _r in "${_iso_ro_real[@]}"; do
+  if [ -f "$_r" ] && [ ! -L "$_r" ]; then
+    _iso_d="${_r%/*}"
+    _iso_ro_dirs=()
+    while [ -n "$_iso_d" ] && [ "$_iso_d" != "/" ]; do
+      _iso_ro_dirs=("$_iso_d" "${_iso_ro_dirs[@]}")
+      _iso_d="${_iso_d%/*}"
+    done
+    for _iso_d in "${_iso_ro_dirs[@]}"; do
+      _iso_have=0
+      for _iso_t in "${_iso_mount_targets[@]}"; do
+        if [ "$_iso_t" = "$_iso_d" ]; then
+          _iso_have=1
+          break
+        fi
+      done
+      if [ "$_iso_have" -eq 0 ]; then
+        _iso_args+=(--dir "$_iso_d")
+        _iso_mount_targets+=("$_iso_d")
+      fi
+    done
+  fi
   _iso_args+=(--ro-bind "$_r" "$_r")
 done
 if [ -n "${_iso_resolv_src:-}" ]; then

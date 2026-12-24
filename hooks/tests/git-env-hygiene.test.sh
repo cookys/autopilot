@@ -40,7 +40,14 @@ assert_eq "$(real_name)" "" "with unset: real repo still has no local user.name"
 assert_eq "$(git -C "$SCRATCH" config --local --get user.name 2>/dev/null)" "Test User" "with unset: identity landed in the scratch repo instead"
 
 # lib.sh itself must drop GIT_DIR when sourced with it exported.
-out="$(GIT_DIR="$WT_GITDIR" bash -c '. "$1/hooks/tests/lib.sh"; printf "%s" "${GIT_DIR:-unset}"' _ "$REPO_ROOT" 2>/dev/null)"
+cat > "$TEST_TMP/lib-probe.sh" <<'EOF'
+# The entry first, stdout open: the re-executed inner run's stdout IS the
+# probe's answer (see isolate-entry.sh). Only lib.sh's own noise is suppressed.
+. "$1/hooks/tests/isolate-entry.sh"
+. "$1/hooks/tests/lib.sh" >&2
+printf "%s" "${GIT_DIR:-unset}"
+EOF
+out="$(HOME=/nonexistent/lib-probe GIT_DIR="$WT_GITDIR" bash "$TEST_TMP/lib-probe.sh" "$REPO_ROOT" 2>/dev/null)"
 assert_eq "$out" "unset" "lib.sh unsets an inherited GIT_DIR"
 
 finalize_test

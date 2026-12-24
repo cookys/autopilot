@@ -16,6 +16,7 @@
  * Run: node --test scripts/session-mode-live-dir.test.js
  */
 'use strict';
+require('../hooks/tests/isolate-self.js');
 
 require('./lib/test-git-env'); // drop ambient GIT_DIR & co so fixture git cannot write into the launching repo
 const test = require('node:test');

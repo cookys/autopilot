@@ -1,4 +1,5 @@
 'use strict';
+require('../tests/isolate-self.js');
 // hooks/lib/tri-state.js: freshness boundary, total gate, evidence line, hint dedupe. Temp live dir only.
 const test = require('node:test');
 const assert = require('node:assert/strict');

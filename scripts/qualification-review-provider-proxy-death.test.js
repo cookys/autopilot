@@ -1,4 +1,5 @@
 'use strict';
+require('../hooks/tests/isolate-self.js');
 // callCliOnce settle order: a host key proxy that dies mid-exam voids the
 // answer as an infrastructure failure FIRST — before timeout, exit-code and
 // containment handling — so a dead proxy is never reported as a model answer

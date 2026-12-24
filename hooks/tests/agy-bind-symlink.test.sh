@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# isolation-exempt: 需要真的 bwrap，隔離裡不能再開一層
 # agy-bind-symlink.test.sh — agy 1.5.2 turns ~/.gemini/antigravity-cli/agents into a symlink to
 # ~/.gemini/config/agents. bwrap cannot --bind onto a symlink ("Can't bind mount ... No such file or
 # directory"), so the review never started agy (rc=1 / no_verdict). dispatch-review must resolve the

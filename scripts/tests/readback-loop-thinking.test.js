@@ -1,4 +1,5 @@
 'use strict';
+require('../../hooks/tests/isolate-self.js');
 
 // Tests for the thinking-model truncation path in scripts/lib/readback-loop.js (call-model) and the
 // terminal error it drives in scripts/dispatch-readback.sh — Fleet-Task

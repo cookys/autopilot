@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# isolation-exempt: tests scripts/isolated-run.sh itself (fail-closed and nested-namespace cases)
 # isolated-run.test.sh — scripts/isolated-run.sh wraps a command in a private
 # bubblewrap user/PID/IPC namespace so signals inside can never reach the host
 # (2026-12-23 incident: a stop helper signalled PID 1 as a group and killed the
@@ -940,7 +941,10 @@ else
       ro) _r18_args=(--workdir "$R18_HOME_WORK" --ro "$R18_HOME_LINK/.config" --) ;;
     esac
     _r18_mut_out="$(HOME="$R18_HOME_LINK" PATH="$R3_PATH" timeout -k 5 30 bash "$R18_HOME_MUTANT" "${_r18_args[@]}" true 2>&1)"; _r18_mut_rc=$?
-    if [ "$_r18_mut_rc" -ne 0 ]; then
+    # The control's bite is the REFUSAL (exit 2): the mutant must allow the
+    # path. 97 means the run was allowed and then stopped at the namespace
+    # (bwrap unavailable on this host) — still not a refusal, so it passes.
+    if [ "$_r18_mut_rc" -ne 0 ] && [ "$_r18_mut_rc" -ne 97 ]; then
       _r18_mut_last="${_r18_mut_out##*$'\n'}"
       fail "negative control: without the normalized home list the mutant refused a symlinked home login dir via $_r18_kind (rc $_r18_mut_rc, last line: ${_r18_mut_last:-<empty>})"
       _r18_norm_bad=1

@@ -1,4 +1,5 @@
 'use strict';
+require('../../hooks/tests/isolate-self.js');
 // handoff-clear-watchdog: the backstop behind an accepted handoff clear. Direct calls to watch() with a
 // short deadline (sleepMs injection) — never a real child, never a real courier.
 const test = require('node:test');

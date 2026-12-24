@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# isolation-exempt: 會起派工沙箱，隔離裡開不了第二層 bwrap
 export AUTOPILOT_KIMI_LOCAL_ALLOW=1  # Test-only: this suite uses fake Kimi binaries.
 # Durable heterogeneous plan-review session controller: P1-P4 contract.
 export AUTOPILOT_TEST_CN_GATE_OFF=1  # cn-model gate: seam suites with Chinese-family fixture seats

@@ -35,6 +35,7 @@ OK_CHECKS_JSON="$(checks_json "$OK_CHECK")"
 FAIL_CHECKS_JSON="$(checks_json "$FAIL_CHECK")"
 
 reset_env() { unset LAND_SUITES_CMD LAND_CHECK_CMDS LAND_NO_SUITES PIN_BRANCH; }
+LAND_LOG_DIRS=()
 # write_review <path> <verdict> [head_sha]. The receipt pins the tip of the branch being
 # merged (PIN_BRANCH, default feat/land — read live, so a branch the caller has since moved
 # is pinned at its NEW tip): the review-receipt head pin is fail closed (Fleet-Task
@@ -85,11 +86,21 @@ run_land() {
       unset LAND_BRANCH_SUITES_CMD
     fi
     if [ -n "${LAND_CHECK_CMDS+x}" ]; then export LAND_BRANCH_CHECK_CMDS="$LAND_CHECK_CMDS"; else unset LAND_BRANCH_CHECK_CMDS; fi
-    env -u AUTOPILOT_SESSION_ID node "$SCRIPT" "$@"
+    env -u AUTOPILOT_SESSION_ID TMPDIR="$TEST_TMP" node "$SCRIPT" "$@"
   ) >"$out" 2>"$err"
   LAND_RC=$?
   LAND_OUT="$(cat "$out")"
   LAND_ERR="$(cat "$err")"
+  # Record this run's own land-branch-XXXXXX log dir (land-branch.js mkdtemps
+  # it under TMPDIR); the end-of-test sweep removes exactly these paths.
+  case "$LAND_OUT" in
+    '{'*)
+      __lb_log="$(jfield log)"
+      if [ -n "$__lb_log" ]; then
+        LAND_LOG_DIRS+=("$(dirname "$__lb_log")")
+      fi
+      ;;
+  esac
 }
 
 jfield() { node -e 'const j=JSON.parse(process.argv[1]); const v=j[process.argv[2]]; process.stdout.write(v==null?"":(typeof v==="string"?v:JSON.stringify(v)))' "$LAND_OUT" "$1"; }
@@ -121,7 +132,7 @@ worktree_listed() { git -C "$1" worktree list --porcelain | grep -qx "worktree $
 assert_log() {
   local log
   log="$(jfield log)"
-  assert_contains "$log" "${TMPDIR:-/tmp}/land-branch-" "$1: log path under TMPDIR with the land-branch prefix"
+  assert_contains "$log" "$TEST_TMP/land-branch-" "$1: log path under the test temp directory with the land-branch prefix"
   assert_file_exists "$log" "$1: log file exists"
   if [ -s "$log" ]; then
     __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
@@ -1622,5 +1633,9 @@ assert_one_json_line "autofix-still-red"
 assert_neq "$LAND_RC" "0" "autofix-still-red exits non-zero"
 assert_eq "$(jfield status)" "check_failed" "autofix-still-red still check_failed after auto-fix"
 assert_eq "$(git -C "$BARE" rev-parse develop)" "$BEFORE" "autofix-still-red remote unchanged"
+
+# End-of-test sweep: remove only the land-branch-XXXXXX dirs this test's own
+# runs mkdtemp'd (recorded from each run's JSON log path), never a glob.
+# The shared test fixture removes TEST_TMP, including these recorded log dirs.
 
 finalize_test

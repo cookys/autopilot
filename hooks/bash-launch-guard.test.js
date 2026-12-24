@@ -5,6 +5,7 @@
  * Run: node --test hooks/bash-launch-guard.test.js
  */
 'use strict';
+require('./tests/isolate-self.js');
 process.env.AUTOPILOT_GATE_ASSUME_BLOCK = '1';
 
 // Tests never write the real state dir: the decision log is off unless a test sets its own path.

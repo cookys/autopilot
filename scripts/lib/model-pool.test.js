@@ -19,13 +19,17 @@ const KIMI = 'opencode-go/kimi-k3';
 const DEEPSEEK = 'opencode-go/deepseek-v4.1-flash';
 const UNLISTED = 'opencode-go/kimi-not-in-list';
 
+const MP_TMP_DIRS = [];
 function sandbox() {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mp-home-'));
   const auto = path.join(home, '.autopilot');
   fs.mkdirSync(auto, { recursive: true });
   const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'mp-bin-'));
+  MP_TMP_DIRS.push(home, bin);
   return { home, auto, bin };
 }
+// Sweep only the mp-home-/mp-bin- dirs this test mkdtemp'd itself.
+process.on('exit', () => { for (const d of MP_TMP_DIRS) { try { fs.rmSync(d, { recursive: true, force: true }); } catch { /* best effort */ } } });
 
 function writeStub(binDir, body) {
   const file = path.join(binDir, 'fleet');

@@ -1,4 +1,5 @@
 'use strict';
+require('../../hooks/tests/isolate-self.js');
 // test-reaper: a hung or exec-looping child dies on SIGTERM to the test process and on its wall time; without the reaper
 // it survives (negative control, RED before the helper existed). Only pids this file recorded are killed.
 const test = require('node:test');

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "$0")/../../hooks/tests/isolate-entry.sh"
 # dispatch-ticket.test.sh — tests for scripts/dispatch-ticket.sh (the one-line dispatch entry).
 #
 # The external world is fake: a fake `fleet` (PATH-prepended stub printing a fixed ticket JSON

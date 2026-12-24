@@ -142,6 +142,7 @@ assert_eq "codex" "$(HOME="$FX/home" PATH="$BASE_PATH" bash -c '. "$1"; runner_b
 PROBE_LIB="$FX/probe-lib.sh"
 cat > "$PROBE_LIB" <<'PROBE'
 #!/usr/bin/env bash
+# isolation-exempt: probe asserts the lib.sh fallback-default flip, not isolation
 # usage: probe-lib.sh <tree root holding hooks/tests/lib.sh> <fixture home> <path> <scripts/lib dir>
 . "$1/hooks/tests/lib.sh"
 export HOME="$2" PATH="$3"
@@ -156,13 +157,32 @@ assert_eq "codex" "$(AUTOPILOT_RUNNER_HOME_FALLBACK=off run_fb "$BASE_PATH" code
 assert_eq "null" "$(AUTOPILOT_RUNNER_HOME_FALLBACK=off HOME="$FX/home" PATH="$BASE_PATH" node -e "$JS_RESOLVE" "$LIBJS" codex)" "(f) =off makes the JS resolver find nothing"
 
 # (NC5) default flipped to on in a copy of lib.sh: the fixture codex is found again, so (f) would go red.
+# The lib.sh copy carries isolate-entry.sh next to it (lib.sh fails closed without it).
 MUT_LIBTREE="$TEST_TMP/mut-libdefault"
 mkdir -p "$MUT_LIBTREE/hooks/tests"
 ln -s "$REPO_ROOT/scripts" "$MUT_LIBTREE/scripts"
 ln -s "$REPO_ROOT/src" "$MUT_LIBTREE/src"
+cp "$REPO_ROOT/hooks/tests/isolate-entry.sh" "$MUT_LIBTREE/hooks/tests/isolate-entry.sh"
 sed_mutant "$REPO_ROOT/hooks/tests/lib.sh" "$MUT_LIBTREE/hooks/tests/lib.sh" 's|^export AUTOPILOT_RUNNER_HOME_FALLBACK=off$|export AUTOPILOT_RUNNER_HOME_FALLBACK=on|' || fail "(NC5) lib.sh mutant was not built"
 OUT_NC5="$(env -u AUTOPILOT_RUNNER_HOME_FALLBACK bash "$PROBE_LIB" "$MUT_LIBTREE" "$FX/home" "$BASE_PATH" "$REPO_ROOT/scripts/lib" </dev/null)"
 assert_contains "$OUT_NC5" "bash=$FX/home/.local/bin/codex" "(NC5) with the lib default flipped to on the bash fallback reaches the fixture codex"
 assert_contains "$OUT_NC5" "js=$FX/home/.local/bin/codex" "(NC5) and so does the JS resolver"
+
+# (NC6) a lib.sh copy WITHOUT isolate-entry.sh next to it fails closed:
+# exit 97 and the sourcing body never runs (the old return-1 fallthrough ran
+# the whole test unisolated after one stderr line).
+NC6_DIR="$TEST_TMP/missing-entry"
+mkdir -p "$NC6_DIR/hooks/tests"
+cp "$REPO_ROOT/hooks/tests/lib.sh" "$NC6_DIR/hooks/tests/lib.sh"
+NC6_PROBE="$NC6_DIR/probe.sh"
+cat > "$NC6_PROBE" <<'PROBE'
+#!/usr/bin/env bash
+. "$1/hooks/tests/lib.sh"
+printf 'body-ran\n'
+PROBE
+OUT_NC6="$(bash "$NC6_PROBE" "$NC6_DIR" 2>&1)"; RC_NC6=$?
+assert_exit_code "$RC_NC6" 97 "(NC6) lib.sh without isolate-entry.sh exits 97"
+assert_not_contains "$OUT_NC6" "body-ran" "(NC6) lib.sh without isolate-entry.sh never runs the body"
+assert_contains "$OUT_NC6" "refusing to run unisolated" "(NC6) the refusal names the reason"
 
 finalize_test

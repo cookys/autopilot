@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# isolation-exempt: 會起派工沙箱，隔離裡開不了第二層 bwrap
 export AUTOPILOT_KIMI_LOCAL_ALLOW=1  # Test-only: this suite uses fake Kimi binaries.
 export AUTOPILOT_TEST_CN_GATE_OFF=1  # cn-model gate: sentinel dispatch tests carry no Size/Role/Scope
 # dispatch-tree step 3d (D10, BL-0176) -- a child's parent record needs the rail's own child id.

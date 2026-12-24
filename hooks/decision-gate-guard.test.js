@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 'use strict';
+require('./tests/isolate-self.js');
 
 const test = require('node:test');
 const assert = require('node:assert/strict');

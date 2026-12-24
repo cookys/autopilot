@@ -1,4 +1,5 @@
 'use strict';
+require('../../hooks/tests/isolate-self.js');
 // Tests for account-observation.js: the G40 contract fleet.quota/1 validator, the single clamp boundary and the
 // mirror view IO. Titles carry the G40-N prefix (G37 has its own N numbers). Fixtures only: makeFixture builds a
 // tempdir world with FAKE- tokens; nothing touches a real ~/.claude, ~/.autopilot or live directory.

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# isolation-exempt: 會起派工沙箱，隔離裡開不了第二層 bwrap
 # C5 (Fleet-Task 01MA1HY7AEYEPF35RGCFV7XERG): --head-sha pins the reviewed content.
 # A fixture repo has TWO commits; the caller's worktree stays on the OLD one while
 # --head-sha names the NEW one. The fake runner (no model) reports what IT sees from

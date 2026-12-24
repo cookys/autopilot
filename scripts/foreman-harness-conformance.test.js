@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// isolation-exempt: foreman eval 沙箱會起 bwrap，隔離裡開不了第二層
 // fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 'use strict';
 

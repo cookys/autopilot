@@ -2,6 +2,7 @@
 // # RED at 4777a2e0b: node --test exit 1; 3 failed, 0 passed; ENOENT copyfile scripts/replay-test-integrity.js (script absent on base).
 // RED at 373bd49b5: node scripts/replay-test-integrity.test.js exit 1; 4 failed, 3 passed; SIGTERM did not exit within 6s; cleanup failure still exit 0; --help has no --ref; both worktree basenames are wt.
 'use strict';
+require('../hooks/tests/isolate-self.js');
 // node --test scripts/replay-test-integrity.test.js
 // Builds a throwaway git repo and replays the L0 checker over three first-parent merges.
 require('./lib/test-git-env'); // drop ambient GIT_DIR & co so fixture git cannot write into the launching repo

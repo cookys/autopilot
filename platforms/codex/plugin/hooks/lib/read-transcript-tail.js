@@ -97,8 +97,25 @@ function writeScanOffset(filePath, offset) {
 // partial JSON row) but is not committed, so the next scan retries it. A line
 // longer than one chunk is not parsed: oversizedLines counts it and the offset
 // moves past it. An offset past EOF rescans from 0.
-function scanTranscriptLines(filePath, startOffset, onLine, chunkBytes) {
+//
+// opts (optional object; without it the behaviour is exactly the old one):
+//   needle — Buffer or string. A line whose bytes do not contain it is never
+//     decoded to a string and onLine is not called for it (byte-level
+//     prefilter; oversized counting is unaffected).
+//   stopAt — ms timestamp (performance.timeOrigin-based). Checked after every
+//     chunk read: once it has passed, the scan stops as soon as the current line
+//     closes and returns stopped: true with nextOffset after the last complete
+//     line. If the budget runs out mid-line, that line — oversized or not — is
+//     finished first (still counted, never skipped): stranding the offset at the
+//     line's start would make the next call replay the same chunk forever. A
+//     call that has data always consumes at least one full chunk before the
+//     first check, so it never returns without having read.
+function scanTranscriptLines(filePath, startOffset, onLine, chunkBytes, opts) {
   const chunk = chunkBytes > 0 ? chunkBytes : DEFAULT_MAX_BYTES;
+  const stopAt = opts && Number.isFinite(opts.stopAt) ? opts.stopAt : null;
+  const needle = opts && opts.needle != null
+    ? (Buffer.isBuffer(opts.needle) ? opts.needle : Buffer.from(opts.needle, 'utf8'))
+    : null;
   const fd = fs.openSync(filePath, 'r');
   try {
     const size = fs.fstatSync(fd).size;
@@ -110,6 +127,10 @@ function scanTranscriptLines(filePath, startOffset, onLine, chunkBytes) {
     let bytesScanned = 0;
     let oversizedLines = 0;
     let committed = offset;
+    let stopped = false;
+    // Set to the open line's start when the budget runs out mid-line: the line
+    // is finished before the scan stops (see the stopAt note above).
+    let finishPast = -1;
     const absPos = (data, index) => offset - data.length + index;
     while (offset < size) {
       const len = Math.min(chunk, size - offset);
@@ -130,38 +151,56 @@ function scanTranscriptLines(filePath, startOffset, onLine, chunkBytes) {
           } else {
             carry = Buffer.concat([carry, data]);
           }
-          continue;
-        }
-        if (carry.length + nl <= chunk) {
-          onLine(Buffer.concat([carry, data.subarray(0, nl)]).toString('utf8'));
         } else {
-          oversizedLines += 1;
+          if (carry.length + nl <= chunk) {
+            const full = Buffer.concat([carry, data.subarray(0, nl)]);
+            if (!needle || full.includes(needle)) onLine(full.toString('utf8'));
+          } else {
+            oversizedLines += 1;
+          }
+          carry = Buffer.alloc(0);
+          committed = absPos(data, nl + 1);
+          i = nl + 1;
         }
-        carry = Buffer.alloc(0);
-        committed = absPos(data, nl + 1);
-        i = nl + 1;
       }
       if (skipping) {
         const nl = data.indexOf(0x0a, i);
-        if (nl < 0) continue;
-        skipping = false;
-        committed = absPos(data, nl + 1);
-        i = nl + 1;
+        if (nl >= 0) {
+          skipping = false;
+          committed = absPos(data, nl + 1);
+          i = nl + 1;
+        }
       }
-      let lineStart = i;
-      for (; i < data.length; i += 1) {
-        if (data[i] !== 0x0a) continue;
-        const line = data.subarray(lineStart, i);
-        if (line.length <= chunk) onLine(line.toString('utf8'));
-        else oversizedLines += 1;
-        lineStart = i + 1;
-        committed = absPos(data, lineStart);
+      if (!skipping) {
+        let lineStart = i;
+        for (;;) {
+          const nl = data.indexOf(0x0a, lineStart);
+          if (nl < 0) break;
+          const line = data.subarray(lineStart, nl);
+          if (line.length > chunk) oversizedLines += 1;
+          else if (!needle || line.includes(needle)) onLine(line.toString('utf8'));
+          lineStart = nl + 1;
+          committed = absPos(data, lineStart);
+        }
+        if (lineStart < data.length) carry = Buffer.from(data.subarray(lineStart));
       }
-      if (lineStart < data.length) carry = Buffer.from(data.subarray(lineStart));
+      if (stopAt !== null && !stopped) {
+        const due = finishPast >= 0 ? committed > finishPast : Date.now() >= stopAt;
+        if (due) {
+          if (carry.length === 0 && !skipping || finishPast >= 0) {
+            stopped = true;
+            break;
+          }
+          finishPast = committed;
+        }
+      }
     }
-    if (!skipping && carry.length > 0) onLine(carry.toString('utf8'));
-    const nextOffset = skipping || carry.length === 0 ? size : committed;
-    return { bytesScanned, nextOffset, size, oversizedLines };
+    if (finishPast >= 0) stopped = true;
+    if (!skipping && carry.length > 0) {
+      if (!needle || carry.includes(needle)) onLine(carry.toString('utf8'));
+    }
+    const nextOffset = stopped ? committed : (skipping || carry.length === 0 ? size : committed);
+    return { bytesScanned, nextOffset, size, oversizedLines, stopped };
   } finally {
     fs.closeSync(fd);
   }

@@ -18,6 +18,16 @@ function isAutomatedSender(from) {
   return /(^|[/:])(fleet-cli|courier|patrol)([/@:]|$)/i.test(String(from || ''));
 }
 
+// How much of this trip the Stop scan may spend. The outer Stop budget is 5 s and the
+// scan must leave time for the record; 2000 ms is the default. Tests shrink it with
+// AUTOPILOT_NATIVE_MSG_SCAN_MS — a positive integer; anything else keeps the default.
+const SCAN_BUDGET_MS = 2000;
+function scanBudgetMs() {
+  const raw = process.env.AUTOPILOT_NATIVE_MSG_SCAN_MS;
+  if (typeof raw === 'string' && /^\d+$/.test(raw) && Number(raw) > 0) return Number(raw);
+  return SCAN_BUDGET_MS;
+}
+
 function isCrossSessionTarget(to, toolInput) {
   if (!to || typeof to !== 'string') return false;
   if (toolInput && toolInput.in_process === true) return false;
@@ -41,7 +51,6 @@ function main() {
       const offsetFile = scanOffsetPath(resolveStateDir(), transcriptPath);
       const stored = readScanOffset(offsetFile);
       const scan = scanTranscriptLines(transcriptPath, stored, (line) => {
-        // Cheap prefilter: parsing every row of a transcript of hundreds of MB is what a Stop hook cannot afford.
         if (!line.includes('queued_command')) return;
         let row; try { row = JSON.parse(line); } catch { return; }
         const a = row.attachment;
@@ -51,6 +60,12 @@ function main() {
         const key = a.origin.msg_id ? `id:${a.origin.msg_id}` : `hash:${crypto.createHash('sha256').update(JSON.stringify([from, text])).digest('hex')}`;
         const refusal = !isAutomatedSender(from) && isSensitive(text);
         items.push({ from, to: process.env.AUTOPILOT_FLEET_ADDRESS || 'unknown', summary: text, dedupeKey: key, refusal });
+      }, undefined, {
+        // Byte-level prefilter: lines without the marker are never decoded.
+        needle: 'queued_command',
+        // Stop the scan after the trip's budget elapses; the committed progress
+        // below makes the next Stop resume instead of restarting from 0.
+        stopAt: performance.timeOrigin + scanBudgetMs(),
       });
       const entries = items.length ? recordMany(items) : [];
       try { writeScanOffset(offsetFile, scan.nextOffset); } catch { /* next Stop rescans; the outbox dedupes */ }

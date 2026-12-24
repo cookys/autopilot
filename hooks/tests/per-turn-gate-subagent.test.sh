@@ -167,24 +167,33 @@ NLIVE="$TEST_TMP/live2"
 mkdir -p "$NLIVE/per-turn-gate"
 printf '{}' >"$NLIVE/per-turn-gate/s.a.gate.json"
 chmod 100 "$NLIVE/per-turn-gate"   # x (traverse) kept, r (list) removed
-OUT="$TEST_TMP/5.out"; ERR="$TEST_TMP/5.err"
-printf '%s' '{"digestme":1}' | \
-  env CLAUDE_PLUGIN_ROOT="$REPO_ROOT" HOME="$HOME" AUTOPILOT_CONFIG_FILE="$AUTOPILOT_CONFIG_FILE" \
-  AUTOPILOT_LIVE_DIR="$NLIVE" PATH="$FAKE_BIN:$PATH" \
-  sh -c "$REGISTERED" >"$OUT" 2>"$ERR"
-assert_eq "$?" 0 "unlistable: exit 0 (fake node rc 0)"
-assert_eq "$(starts)" 1 "unlistable: an unenumerable gate dir is undecidable -> node starts"
+if [ -r "$NLIVE/per-turn-gate" ]; then
+  # Root (or a DAC-bypassing capability) can still list the dir: chmod 100
+  # proves nothing about the guard for this identity, so the case and its
+  # negative control are skipped, not passed. Restore the mode so the cleanup
+  # trap can remove the sandbox.
+  echo "SKIP [per-turn-gate-subagent] unlistable case: per-turn-gate dir still listable after chmod 100 (root or capability bypass); case 5 body and negative control skipped, not passed"
+  chmod 700 "$NLIVE/per-turn-gate"   # restorable for the sandbox cleanup trap
+else
+  OUT="$TEST_TMP/5.out"; ERR="$TEST_TMP/5.err"
+  printf '%s' '{"digestme":1}' | \
+    env CLAUDE_PLUGIN_ROOT="$REPO_ROOT" HOME="$HOME" AUTOPILOT_CONFIG_FILE="$AUTOPILOT_CONFIG_FILE" \
+    AUTOPILOT_LIVE_DIR="$NLIVE" PATH="$FAKE_BIN:$PATH" \
+    sh -c "$REGISTERED" >"$OUT" 2>"$ERR"
+  assert_eq "$?" 0 "unlistable: exit 0 (fake node rc 0)"
+  assert_eq "$(starts)" 1 "unlistable: an unenumerable gate dir is undecidable -> node starts"
 
-# Negative control: a wrapper copy without the unreadable-dir guard globs the unlistable dir,
-# sees nothing, and exits without node (red on broken).
-sed 's#\[ -r "$ptg_dir" \] || { found=1; break; }#true #' "$WRAPPER" >"$TEST_TMP/broken-wrapper2.sh" || fail "sed on wrapper matched nothing"
-cmp -s "$WRAPPER" "$TEST_TMP/broken-wrapper2.sh" && fail "negative control sed matched nothing"
-reset_fake
-printf '%s' '{"digestme":1}' | \
-  env CLAUDE_PLUGIN_ROOT="$REPO_ROOT" HOME="$HOME" AUTOPILOT_CONFIG_FILE="$AUTOPILOT_CONFIG_FILE" \
-  AUTOPILOT_LIVE_DIR="$NLIVE" PATH="$FAKE_BIN:$PATH" \
-  sh "$TEST_TMP/broken-wrapper2.sh" >"$TEST_TMP/5b.out" 2>"$TEST_TMP/5b.err"
-assert_eq "$(starts)" 0 "negative control: a wrapper without the -r guard skips node on an unlistable dir (red on broken)"
-chmod 700 "$NLIVE/per-turn-gate"   # restorable for the sandbox cleanup trap
+  # Negative control: a wrapper copy without the unreadable-dir guard globs the unlistable dir,
+  # sees nothing, and exits without node (red on broken).
+  sed 's#\[ -r "$ptg_dir" \] || { found=1; break; }#true #' "$WRAPPER" >"$TEST_TMP/broken-wrapper2.sh" || fail "sed on wrapper matched nothing"
+  cmp -s "$WRAPPER" "$TEST_TMP/broken-wrapper2.sh" && fail "negative control sed matched nothing"
+  reset_fake
+  printf '%s' '{"digestme":1}' | \
+    env CLAUDE_PLUGIN_ROOT="$REPO_ROOT" HOME="$HOME" AUTOPILOT_CONFIG_FILE="$AUTOPILOT_CONFIG_FILE" \
+    AUTOPILOT_LIVE_DIR="$NLIVE" PATH="$FAKE_BIN:$PATH" \
+    sh "$TEST_TMP/broken-wrapper2.sh" >"$TEST_TMP/5b.out" 2>"$TEST_TMP/5b.err"
+  assert_eq "$(starts)" 0 "negative control: a wrapper without the -r guard skips node on an unlistable dir (red on broken)"
+  chmod 700 "$NLIVE/per-turn-gate"   # restorable for the sandbox cleanup trap
+fi
 
 finalize_test

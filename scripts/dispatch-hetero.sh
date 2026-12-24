@@ -1085,6 +1085,8 @@ PROVIDER_SESSION_REUSED=0
 WORKTREE_REUSED=0
 WORKTREE_COLLAPSED=0
 WORKTREE_COLLAPSE_REASON=""
+WORKTREE_COLLAPSE_DIRTY_SAVED=""
+WORKTREE_COLLAPSE_DIRTY_SAVED_JSON="null"
 KEEP_FLAG_EXPLICIT=0
 BRANCH=""
 PROMPT_FILE=""
@@ -3216,18 +3218,39 @@ _fleet_run_nolock() (
 )
 
 # collapse_worktree_after_release — after the target-release sweep has read the tree,
-# fold the released worktree of a committed dispatch onto skip-worktree bits so an idle
-# ~200 MB worktree shrinks to its markers until --reuse-worktree expands it again
-# (Fleet-Task 01MAEFWF7YH3SYDDV7XKWK91DG). Fail-soft end to end: the result JSON status,
-# the exit code and OUTCOME_* are never touched — only WORKTREE_COLLAPSED /
-# WORKTREE_COLLAPSE_REASON are recorded, plus one restore hint on the original stderr.
+# fold the released worktree of a committed dispatch (and of a verify_failed /
+# target_precommit_failed dispatch, which saves the uncommitted state first via
+# --save-dirty; a --reuse-worktree tree is not ours, reason not_own_worktree) onto
+# skip-worktree bits so an idle ~200 MB worktree shrinks to its markers until
+# --reuse-worktree expands it again (Fleet-Task 01MAEFWF7YH3SYDDV7XKWK91DG). Fail-soft
+# end to end: the result JSON status, the exit code and OUTCOME_* are never touched —
+# only WORKTREE_COLLAPSED / WORKTREE_COLLAPSE_REASON / WORKTREE_COLLAPSE_DIRTY_SAVED are
+# recorded, plus one restore hint on the original stderr.
 WT_COLLAPSE_KEEP_FILE="deploy/collapse-keep.txt"  # fixed keep-list path; absent from HEAD = empty list
 
 collapse_worktree_after_release() {
   WORKTREE_COLLAPSED=0
   WORKTREE_COLLAPSE_REASON=""
   WORKTREE_COLLAPSE_MANIFEST_JSON="null"
-  [ "${OUTCOME_STATUS:-}" = "committed" ] || { WORKTREE_COLLAPSE_REASON="not_committed"; return 0; }
+  WORKTREE_COLLAPSE_DIRTY_SAVED=""
+  WORKTREE_COLLAPSE_DIRTY_SAVED_JSON="null"
+  # committed folds as before; the two failed-but-committed statuses fold too — their
+  # commit stays on the branch and the uncommitted state is saved first (--save-dirty
+  # below). Every other status keeps the old not_committed shape.
+  local outcome_status="${OUTCOME_STATUS:-}"
+  local save_dirty_args=()
+  case "$outcome_status" in
+    committed) : ;;
+    verify_failed|target_precommit_failed)
+      # Only a tree THIS dispatch created is ours to fold. A tree another run brought in
+      # (--reuse-worktree) goes back to its owner unexamined.
+      if [ "${WORKTREE_REUSED:-0}" = "1" ]; then
+        WORKTREE_COLLAPSE_REASON="not_own_worktree"; return 0
+      fi
+      save_dirty_args=(--save-dirty)
+      ;;
+    *) WORKTREE_COLLAPSE_REASON="not_committed"; return 0 ;;
+  esac
   [ -n "${OUTCOME_COMMIT:-}" ] || { WORKTREE_COLLAPSE_REASON="no_commit"; return 0; }
   local wt="${OUTCOME_WT:-${WT:-}}"
   [ -n "$wt" ] && [ -d "$wt" ] || { WORKTREE_COLLAPSE_REASON="no_worktree"; return 0; }
@@ -3276,10 +3299,16 @@ collapse_worktree_after_release() {
   fi
   # 5. fold. The module is fail-soft; its reason token becomes ours verbatim.
   local out rc=0 parsed
-  out="$(node "$SELF_DIR/lib/worktree-collapse.js" collapse "$wt" --keep-file "$WT_COLLAPSE_KEEP_FILE" 2>/dev/null)" || rc=$?
+  out="$(node "$SELF_DIR/lib/worktree-collapse.js" collapse "$wt" --keep-file "$WT_COLLAPSE_KEEP_FILE" ${save_dirty_args[@]+"${save_dirty_args[@]}"} 2>/dev/null)" || rc=$?
   [ -n "$probe_fd" ] && { eval "exec ${probe_fd}>&-" 2>/dev/null || true; }
   parsed="$(printf '%s' "$out" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{let o=null;try{o=JSON.parse(s)}catch{};if(o&&typeof o==="object"&&o.ok){process.stdout.write("1 "+String(o.reason||"error"))}else{process.stdout.write("0 "+String(o&&o.reason||"error"))}})')"
   local ok_flag="${parsed%% *}" reason="${parsed#* }"
+  local dirty_saved=""
+  dirty_saved="$(printf '%s' "$out" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{let o=null;try{o=JSON.parse(s)}catch{};if(o&&typeof o==="object"&&typeof o.dirty_saved==="string"&&o.dirty_saved){process.stdout.write(o.dirty_saved)}})')" || dirty_saved=""
+  if [ -n "$dirty_saved" ]; then
+    WORKTREE_COLLAPSE_DIRTY_SAVED="$dirty_saved"
+    WORKTREE_COLLAPSE_DIRTY_SAVED_JSON="\"$(_flat_json_escape "$dirty_saved")\""
+  fi
   if [ "$ok_flag" = "1" ] && [ "$reason" = "collapsed" ]; then
     WORKTREE_COLLAPSED=1
     WORKTREE_COLLAPSE_REASON="collapsed"
@@ -3715,6 +3744,7 @@ emit() { # status commit files ins del worktree error
   local commit_json="null" wt_json="null" err_json="null" orphan_json="null"
   local provider_session_json="null" provider_reused_json="false" worktree_reused_json="false"
   local worktree_collapsed_json="false" worktree_collapse_reason_json="null"
+  local worktree_collapse_dirty_saved_json="null"
   local retention_lease_json="null"
   [ -n "${2:-}" ] && commit_json="\"$2\""
   [ -n "${6:-}" ] && wt_json="\"$(_flat_json_escape "$6")\""
@@ -3727,6 +3757,8 @@ emit() { # status commit files ins del worktree error
   [ "${WORKTREE_COLLAPSED:-0}" = "1" ] && worktree_collapsed_json="true"
   [ -n "${WORKTREE_COLLAPSE_REASON:-}" ] \
     && worktree_collapse_reason_json="\"$(_flat_json_escape "$WORKTREE_COLLAPSE_REASON")\""
+  [ -n "${WORKTREE_COLLAPSE_DIRTY_SAVED:-}" ] \
+    && worktree_collapse_dirty_saved_json="\"$(_flat_json_escape "$WORKTREE_COLLAPSE_DIRTY_SAVED")\""
   if [ -n "${RETENTION_OWNER:-}" ] \
     && [[ "${RETENTION_REASON_SHA256:-}" =~ ^[0-9a-f]{64}$ ]] \
     && [[ "${RETENTION_EXPIRES_AT:-}" =~ ^[1-9][0-9]*$ ]]; then
@@ -4056,7 +4088,7 @@ NODE
     "$run_id_json" "$usage_json" "$num_turns_json" "$wall_json" "$duplex_json" \
     "$provider_session_json" "$provider_reused_json" "$worktree_reused_json" "$retention_lease_json" \
     "$strict_fields" "$campaign_fields" "$strict_boundary_fields" "$boundary_reject_fields$secret_reject_fields$scope_reject_fields$boundary_warning_fields" "$identity_fields" \
-    "$provider_error_fields" "$timeout_fields" ", \"error_category\": $error_category_json$agent_last_suffix$no_op_kind_suffix" "$unavail_reason_fields" "$effort_fields$role_kit_fields" "$probe_fields" "$sandbox_fields$fell_back_fields" "$tip_verify_fields" "${per_request_tokens_fields}${repo_root_branch_fields}${closeout_fields}${preflight_fields}${cred_source_fields}" "$gate_bins_fields$resume_fields, \"sparse_excluded_dirs\": ${SPARSE_EXCLUDED_JSON:-[]}, \"worktree_collapsed\": ${worktree_collapsed_json}, \"worktree_collapse_reason\": ${worktree_collapse_reason_json}")"
+    "$provider_error_fields" "$timeout_fields" ", \"error_category\": $error_category_json$agent_last_suffix$no_op_kind_suffix" "$unavail_reason_fields" "$effort_fields$role_kit_fields" "$probe_fields" "$sandbox_fields$fell_back_fields" "$tip_verify_fields" "${per_request_tokens_fields}${repo_root_branch_fields}${closeout_fields}${preflight_fields}${cred_source_fields}" "$gate_bins_fields$resume_fields, \"sparse_excluded_dirs\": ${SPARSE_EXCLUDED_JSON:-[]}, \"worktree_collapsed\": ${worktree_collapsed_json}, \"worktree_collapse_reason\": ${worktree_collapse_reason_json}, \"worktree_collapse_dirty_saved\": ${worktree_collapse_dirty_saved_json}")"
   printf '%s\n' "$_emit_json"
   # Lane end line (plan 2026-12-19 P1): name the sandbox outbox when this dispatch made one, so
   # the main line knows where the worker's readback waits. stderr only; never part of the JSON.
@@ -7544,7 +7576,7 @@ write_manifest() {
       "$(declare -F manifest_session_id_json >/dev/null 2>&1 && manifest_session_id_json || printf null)" \
       "$(declare -F manifest_child_session_json >/dev/null 2>&1 && manifest_child_session_json || printf null), \"local_fallback\": ${LOCAL_FALLBACK_JSON:-null}, \"local_slots\": ${LOCAL_SLOTS_JSON:-null}, \"local_lease\": $(local_lease_json), \"shed\": ${SHED_ROUTE_MANIFEST_JSON:-null}" \
       "$([ "${FLEET_READONLY:-0}" -eq 1 ] 2>/dev/null && printf true || printf false)" \
-      "$(target_precommit_json)" "$scratch_manifest_field, \"sparse_excluded_dirs\": ${SPARSE_EXCLUDED_JSON:-[]}, \"worktree_collapsed\": $([ "${WORKTREE_COLLAPSED:-0}" = "1" ] && printf true || printf false), \"worktree_collapse_reason\": ${WORKTREE_COLLAPSE_MANIFEST_JSON:-null}" > "$tmp"
+      "$(target_precommit_json)" "$scratch_manifest_field, \"sparse_excluded_dirs\": ${SPARSE_EXCLUDED_JSON:-[]}, \"worktree_collapsed\": $([ "${WORKTREE_COLLAPSED:-0}" = "1" ] && printf true || printf false), \"worktree_collapse_reason\": ${WORKTREE_COLLAPSE_MANIFEST_JSON:-null}, \"worktree_collapse_dirty_saved\": ${WORKTREE_COLLAPSE_DIRTY_SAVED_JSON:-null}" > "$tmp"
   } 2>/dev/null || { rm -f "$tmp" 2>/dev/null; return 0; }
   if [ -n "${ENGINE_PREFLIGHT_JSON:-}" ]; then
     node -e 'const fs=require("fs"),f=process.argv[1],v=JSON.parse(process.argv[2]);const j=JSON.parse(fs.readFileSync(f,"utf8"));j.engine_preflight=v;fs.writeFileSync(f,JSON.stringify(j)+"\n")' "$tmp" "$ENGINE_PREFLIGHT_JSON" 2>/dev/null || { rm -f "$tmp" 2>/dev/null; return 0; }

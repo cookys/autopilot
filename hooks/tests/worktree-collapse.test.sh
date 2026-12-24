@@ -318,4 +318,96 @@ assert_eq "$(jget "$J" worktree_collapsed)" "false" "lane-pipe mode does not col
 assert_eq "$(jget "$J" worktree_collapse_reason)" "caller_keeps" "lane-pipe mode records caller_keeps"
 assert_eq "$([ -f "$wt_lp/root.txt" ] && echo present || echo absent)" "present" "lane-pipe tree keeps its files"
 
+# 9) a verify_failed dispatch (exit 3, status unchanged) collapses its own tree too; the
+#    uncommitted edits the failing verify left behind are saved first (--save-dirty) and
+#    survive a collapse/expand round trip byte-identically.
+new_repo vf no
+vf_rc=0
+OUT="$(cd "$SBX" && "$SCRIPT" --branch fix/collapse-test --prompt-file "$PROMPT" --agy-bin "$STUB" --runner agy --pin-reason fixture \
+  --verify-cmd 'printf modified >> data/tracked.txt; printf untracked-dirt > verify-dirt.txt; exit 1' 2>&1)" || vf_rc=$?
+J="$(last_json "$OUT")"; EXIT="$vf_rc"
+assert_eq "$EXIT" 3 "verify_failed dispatch exits 3: $OUT"
+assert_eq "$(jget "$J" status)" "verify_failed" "status stays verify_failed"
+assert_eq "$(jget "$J" worktree_collapsed)" "true" "verify_failed tree collapses"
+assert_eq "$(jget "$J" worktree_collapse_reason)" "collapsed" "verify_failed collapse reason"
+wt_vf="$(jget "$J" worktree)"
+dirty_dir="$(jget "$J" worktree_collapse_dirty_saved)"
+assert_contains "$dirty_dir" "ap-collapse-dirty" "result records the dirty_saved path"
+assert_eq "$([ -d "$dirty_dir" ] && echo yes || echo no)" "yes" "dirty save dir exists"
+assert_neq "$(wc -c < "$dirty_dir/tracked.patch" 2>/dev/null)" "0" "tracked.patch carries the modification"
+assert_contains "$(node -e 'const f=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(f.files.map(x=>Buffer.from(x.p,"base64").toString()).join("\n"))' "$dirty_dir/untracked.json" 2>/dev/null)" \
+  "verify-dirt.txt" "untracked.json lists the untracked dirt"
+manifest_vf="$AUTOPILOT_DISPATCH_RUNS_DIR/$(jget "$J" run_id).manifest.json"
+assert_eq "$(jget "$(cat "$manifest_vf" 2>/dev/null)" worktree_collapse_dirty_saved)" "$dirty_dir" \
+  "manifest records the dirty_saved path"
+marker_vf="$(git -C "$wt_vf" rev-parse --absolute-git-dir)/ap-collapse.json"
+assert_eq "$(node -e 'try{const o=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(o.state+"/"+(o.dirty?"dirty":"clean"))}catch{}' "$marker_vf")" \
+  "collapsed/dirty" "collapse marker flags the dirty fold"
+node "$COLLAPSE_CLI" expand "$wt_vf" >/dev/null
+assert_eq "$(git -C "$wt_vf" status --porcelain)" " M data/tracked.txt
+?? verify-dirt.txt" "expand restores the exact dirty state"
+assert_contains "$(git -C "$wt_vf" diff)" "+modified" "the tracked edit survives the round trip"
+assert_eq "$(cat "$wt_vf/verify-dirt.txt" 2>/dev/null)" "untracked-dirt" "the untracked file survives"
+assert_contains "$(cat "$wt_vf/data/tracked.txt")" "modified" "the tracked content survives"
+assert_eq "$([ -d "$dirty_dir" ] && echo yes || echo no)" "yes" "ap-collapse-dirty kept after expand"
+
+# 10) a target_precommit_failed dispatch (exit 1) collapses too; the tree was committed
+#     clean, so expand brings the plain files back.
+new_repo precommit no
+printf '#!/usr/bin/env bash\nexit 1\n' > "$SBX/.git/hooks/pre-commit"
+chmod +x "$SBX/.git/hooks/pre-commit"
+run_case
+assert_eq "$EXIT" 1 "target_precommit_failed dispatch exits 1: $OUT"
+assert_eq "$(jget "$J" status)" "target_precommit_failed" "status stays target_precommit_failed"
+assert_eq "$(jget "$J" worktree_collapsed)" "true" "target_precommit_failed tree collapses"
+assert_eq "$(jget "$J" worktree_collapse_reason)" "collapsed" "target_precommit_failed collapse reason"
+wt_pc="$(jget "$J" worktree)"
+assert_eq "$([ -f "$wt_pc/root.txt" ] && echo present || echo absent)" "absent" "precommit-failed tree folded"
+node "$COLLAPSE_CLI" expand "$wt_pc" >/dev/null
+assert_eq "$([ -f "$wt_pc/root.txt" ] && echo present || echo absent)" "present" "expand restores the folded tree"
+assert_eq "$(clean_verdict "$wt_pc")" "" "expanded precommit tree reads clean"
+
+# 11) a tree another run brought in (--reuse-worktree) is never folded by this run:
+#     verify_failed on the reuse round records not_own_worktree and keeps the files.
+new_repo ownwt no
+reuse_rc=0
+OUT="$(cd "$SBX" && env AUTOPILOT_WORKTREE_ROOT_RUN_ID=collapse-root "$SCRIPT" --branch fix/collapse-test --prompt-file "$PROMPT" --agy-bin "$STUB" --runner agy --pin-reason fixture \
+  --keep-worktree "${RET_ARGS[@]}" --verify-cmd 'exit 1' 2>&1)" || reuse_rc=$?
+J="$(last_json "$OUT")"; EXIT="$reuse_rc"
+assert_eq "$EXIT" 3 "own-tree verify_failed round 1 exits 3: $OUT"
+assert_eq "$(jget "$J" worktree_collapse_reason)" "caller_keeps" "round 1 keeps the tree for the lease"
+wt_own="$(jget "$J" worktree)"
+touch "$TEST_TMP/round2.flag"
+reuse_rc=0
+OUT="$(cd "$SBX" && env TMPDIR="$HOME_TMP" AUTOPILOT_DISPATCH_RUNS_DIR="$HOME_TMP/runs" AUTOPILOT_FAST_ROOT="$HOME_TMP/fast" ENGINE_CAPABILITY_DIR="$HOME_TMP/capability" AUTOPILOT_SESSION_MODE_DIR="$HOME_TMP/session" AUTOPILOT_WORKTREE_ROOT_RUN_ID=collapse-root "$SCRIPT" --branch fix/collapse-test --base "$(jget "$J" commit)" --prompt-file "$PROMPT" --agy-bin "$STUB" --runner agy --pin-reason fixture \
+  --keep-worktree "${RET_ARGS[@]}" --verify-cmd 'exit 1' \
+  --reuse-worktree "$wt_own" --expected-worktree-instance "$(wt_instance_sha "$wt_own")" 2>&1)" || reuse_rc=$?
+J="$(last_json "$OUT")"; EXIT="$reuse_rc"
+rm -f "$TEST_TMP/round2.flag"
+assert_eq "$EXIT" 3 "reused-tree verify_failed round 2 exits 3: $OUT"
+assert_eq "$(jget "$J" status)" "verify_failed" "round 2 status stays verify_failed"
+assert_eq "$(jget "$J" worktree_collapsed)" "false" "reused tree is not collapsed"
+assert_eq "$(jget "$J" worktree_collapse_reason)" "not_own_worktree" "reused tree records not_own_worktree"
+assert_eq "$([ -f "$wt_own/root.txt" ] && echo present || echo absent)" "present" "reused tree keeps its files"
+
+# 12) a tree something live is using is never folded: the lifetime lock probe fails
+#     closed (the verify command replaces the lock file with a directory) and the tree
+#     stays expanded with reason live.
+new_repo live no
+cat > "$TEST_TMP/lock-to-dir.sh" <<'EOF'
+#!/usr/bin/env bash
+node -e 'const fs=require("fs");fs.unlinkSync(".autopilot-worktree.lock");fs.mkdirSync(".autopilot-worktree.lock")'
+exit 1
+EOF
+chmod +x "$TEST_TMP/lock-to-dir.sh"
+live_rc=0
+OUT="$(cd "$SBX" && "$SCRIPT" --branch fix/collapse-test --prompt-file "$PROMPT" --agy-bin "$STUB" --runner agy --pin-reason fixture \
+  --verify-cmd "$TEST_TMP/lock-to-dir.sh" 2>&1)" || live_rc=$?
+J="$(last_json "$OUT")"; EXIT="$live_rc"
+assert_eq "$EXIT" 3 "live-tree verify_failed dispatch exits 3: $OUT"
+wt_lv="$(jget "$J" worktree)"
+assert_eq "$(jget "$J" worktree_collapsed)" "false" "live tree is not collapsed"
+assert_eq "$(jget "$J" worktree_collapse_reason)" "live" "live tree records reason live"
+assert_eq "$([ -f "$wt_lv/root.txt" ] && echo present || echo absent)" "present" "live tree keeps its files"
+
 finalize_test

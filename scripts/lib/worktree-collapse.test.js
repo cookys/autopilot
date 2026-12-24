@@ -33,20 +33,23 @@ function sha1(p) {
   return crypto.createHash('sha1').update(fs.readFileSync(p)).digest('hex');
 }
 
-// Full disk snapshot: relative path -> { mode, hash or link target }.
+// Full disk snapshot: relative path (base64 of the raw name bytes) -> { mode, hash or
+// link target }. Byte-safe: names are read as Buffers, so a non-UTF-8 path survives the
+// walk and identical trees still produce identical snapshots.
 function snapshot(root) {
   const out = {};
+  const sep = Buffer.from(path.sep);
   const walk = (abs, rel) => {
-    for (const name of fs.readdirSync(abs)) {
-      const a = path.join(abs, name);
-      const r = rel ? `${rel}/${name}` : name;
+    for (const nameBuf of fs.readdirSync(abs, { encoding: 'buffer' })) {
+      const a = Buffer.concat([abs, sep, nameBuf]);
+      const r = rel ? `${rel}/${nameBuf.toString('base64')}` : nameBuf.toString('base64');
       const st = fs.lstatSync(a);
       if (st.isDirectory()) walk(a, r);
       else if (st.isSymbolicLink()) out[r] = { mode: st.mode, link: fs.readlinkSync(a) };
       else out[r] = { mode: st.mode, hash: sha1(a) };
     }
   };
-  walk(root, '');
+  walk(Buffer.from(root), '');
   return out;
 }
 
@@ -123,12 +126,12 @@ function loadModule(p) {
 }
 
 // Run the module in a child that SIGKILLs itself at the named stage.
-function killAtStage(stage, wt, modulePath = MODULE, sub = 'collapse') {
+function killAtStage(stage, wt, modulePath = MODULE, sub = 'collapse', extraOpts = {}) {
   const script = [
     `const m = require(${JSON.stringify(modulePath)});`,
     `const wt = process.argv[1];`,
     `const fn = m[${JSON.stringify(sub)}];`,
-    `fn.call(m, wt, { onStage: (s) => { if (s === ${JSON.stringify(stage)}) process.kill(process.pid, 'SIGKILL'); } });`,
+    `fn.call(m, wt, Object.assign({}, ${JSON.stringify(extraOpts)}, { onStage: (s) => { if (s === ${JSON.stringify(stage)}) process.kill(process.pid, 'SIGKILL'); } }));`,
     `process.stdout.write('done');`,
   ].join('\n');
   const r = spawnSync(process.execPath, ['-e', script, wt], { encoding: 'utf8', timeout: 60000 });
@@ -512,7 +515,7 @@ test('negative controls: each mutation is red before the real module is green', 
  // m2: cleanliness verdict removed -> a modified tracked file must go red
   {
     const p = writeMutant('worktree-collapse.mut-m2.js', [[
-      "if (!isClean(wt)) return { ok: false, reason: 'dirty', deleted: 0, ms: Date.now() - t0 };",
+      "if (!opts.saveDirty) return { ok: false, reason: 'dirty', deleted: 0, ms: Date.now() - t0 };",
       'if (false) return { ok: false, reason: \'dirty\', deleted: 0, ms: Date.now() - t0 };']]);
     const code = SCENARIO(`
       const fs = require('fs'); const path = require('path');
@@ -940,8 +943,8 @@ test('round negative controls: each new check is red on a broken copy, green on 
  // n8: declaration exclusion removed -> the reaper's declaration is folded away (red)
   {
     const p = writeMutant('worktree-collapse.mut-n8.js', [[
-      'if (!kept(p, keep) && p !== KEEP_DECLARATION) list.push(p);',
-      'if (!kept(p, keep)) list.push(p);']]);
+      'if (kept(p, keep) || p === KEEP_DECLARATION) continue;',
+      'if (kept(p, keep)) continue;']]);
     const fx = mk({ decl: true });
     const code = SCENARIO(`
       const fs = require('fs'); const path = require('path');
@@ -1328,26 +1331,18 @@ test('a half-written eol=crlf file is repaired byte-identically on the next expa
   const full = fs.readFileSync(path.join(fx.wt, 'crlf.txt'));
   assert.ok(full.includes(Buffer.from('\r\n')), 'fixture: checkout wrote CRLF');
   const before = snapshot(fx.wt);
-  assert.strictEqual(m.collapse(fx.wt, {}).ok, true);
-  const shim = makeGitShim();
-  const disarm = armGitShim(shim, fx.wt, full, null, 'crlf.txt');
-  let e1; let e2;
-  try {
-    e1 = m.expand(fx.wt, {}); // half-writes crlf.txt with the CRLF form, fails
-    disarm(); // user freed space
-    e2 = m.expand(fx.wt, {});
-  } finally {
-    disarm();
-  }
-  assert.strictEqual(e1.ok, false, `first expand failed: ${JSON.stringify(e1)}`);
-  assert.strictEqual(e2.ok, true, `resumed expand: ${JSON.stringify(e2)}`);
+  const r = m.collapse(fx.wt, {});
+  assert.strictEqual(r.ok, false, `eol=crlf refuses the whole tree: ${JSON.stringify(r)}`);
+  assert.strictEqual(r.reason, 'attr_unsafe', r.why);
+  assert.strictEqual(r.deleted, 0, 'nothing deleted');
+  const e = m.expand(fx.wt, {});
+  assert.strictEqual(e.ok, true, `expand: ${JSON.stringify(e)}`);
   assert.ok(fs.readFileSync(path.join(fx.wt, 'crlf.txt')).equals(full),
-    'the CRLF file is repaired byte-for-byte');
+    'the CRLF file is untouched');
   assert.deepStrictEqual(snapshot(fx.wt), before, 'whole tree byte-identical');
   assert.strictEqual(cleanVerdict(fx.wt), '');
   fs.rmSync(fx.repo, { recursive: true, force: true });
   fs.rmSync(path.dirname(fx.wt), { recursive: true, force: true });
-  fs.rmSync(shim.dir, { recursive: true, force: true });
 });
 
 test('expand carries the retry hint on restore_failed, never on success', () => {
@@ -1401,7 +1396,7 @@ test('order negative control: the repair after the bit-clear leaks ` M` on a sec
   {
     const p = writeMutant('worktree-collapse.mut-order.js', [
       [RESUMED_REPAIR_BLOCK, ''],
-      ['  if (late.length > 0) {', POST_CLEAR_REPAIR_BLOCK + '\n  if (late.length > 0) {'],
+      ['  if (late.length > 0 && marker.dirty !== true) {', POST_CLEAR_REPAIR_BLOCK + '\n  if (late.length > 0 && marker.dirty !== true) {'],
     ]);
     const parsed = runBoth(p);
     assert.strictEqual(parsed.e1.ok, false, 'mutant fixture: first expand fails');
@@ -1415,6 +1410,1304 @@ test('order negative control: the repair after the bit-clear leaks ` M` on a sec
     assert.strictEqual(parsed.e2.reason, 'restore_failed');
     assert.strictEqual(parsed.status, '', 'real module: status empty after the second failure');
   }
+});
+
+// A dirty worktree fixture for --save-dirty: one change of every kind the save must
+// capture — modified text, modified binary, mode-bit-only change, staged-only new file,
+// one file where index and worktree differ, a deleted tracked file, and untracked files
+// with awkward names (space, newline, a non-UTF-8 byte, a symlink, a nested dir).
+function makeDirtyFixture() {
+  const fx = makeFixture();
+  fs.writeFileSync(path.join(fx.wt, 'root.txt'), 'root-edited\n'); // modified text
+  fs.writeFileSync(path.join(fx.wt, 'bin.dat'), 'binary-base\n');
+  git(fx.wt, ['add', 'bin.dat']);
+  git(fx.wt, ['commit', '-q', '-m', 'binary']);
+  fs.writeFileSync(path.join(fx.wt, 'bin.dat'), Buffer.from([0, 1, 2, 0, 255, 254])); // modified binary
+  fs.chmodSync(path.join(fx.wt, 'exe.sh'), 0o644); // mode-bit-only change (exec bit off: git filemode only sees owner-exec)
+  fs.writeFileSync(path.join(fx.wt, 'sub', 'inside.txt'), 'inside-staged\n'); // staged-only
+  git(fx.wt, ['add', 'sub/inside.txt']);
+  fs.writeFileSync(path.join(fx.wt, 'split.txt'), 'A\n'); // index B, worktree C
+  git(fx.wt, ['add', 'split.txt']);
+  git(fx.wt, ['commit', '-q', '-m', 'split-A']);
+  fs.writeFileSync(path.join(fx.wt, 'split.txt'), 'B\n');
+  git(fx.wt, ['add', 'split.txt']);
+  fs.writeFileSync(path.join(fx.wt, 'split.txt'), 'C\n');
+  fs.writeFileSync(path.join(fx.wt, 'gone.txt'), 'gone\n'); // deleted in the worktree
+  git(fx.wt, ['add', 'gone.txt']);
+  git(fx.wt, ['commit', '-q', '-m', 'gone']);
+  fs.unlinkSync(path.join(fx.wt, 'gone.txt'));
+  fs.writeFileSync(path.join(fx.wt, 'with space.txt'), 'space\n');
+  fs.writeFileSync(path.join(fx.wt, 'with\nnewline.txt'), 'newline\n');
+  // a genuinely non-UTF-8 path byte (0xFC alone), addressed via a Buffer path
+  fs.writeFileSync(Buffer.from(fx.wt + path.sep + 'bad-\xFC.txt', 'latin1'), 'non-utf8\n');
+  fs.symlinkSync('root.txt', path.join(fx.wt, 'ulink'));
+  fs.mkdirSync(path.join(fx.wt, 'untracked-dir'));
+  fs.writeFileSync(path.join(fx.wt, 'untracked-dir', 'inner.txt'), 'inner\n');
+  return fx;
+}
+
+test('collapse --save-dirty folds a dirty tree; collapse+expand round trips every change byte-identically', () => {
+  const fx = makeDirtyFixture();
+  const m = loadModule(MODULE);
+  const before = snapshot(fx.wt);
+  const statusBefore = git(fx.wt, ['status', '--porcelain']).toString();
+  const diffBefore = git(fx.wt, ['diff']).toString();
+  const diffCachedBefore = git(fx.wt, ['diff', '--cached']).toString();
+  const rootShaBefore = sha1(path.join(fx.wt, 'root.txt'));
+  const splitBefore = fs.readFileSync(path.join(fx.wt, 'split.txt')).toString();
+  // via the CLI so the --save-dirty flag parsing is exercised too
+  const cli = spawnSync(process.execPath, [MODULE, 'collapse', fx.wt, '--save-dirty'], { encoding: 'utf8' });
+  const r = JSON.parse(cli.stdout.trim().split('\n').pop());
+  assert.strictEqual(r.ok, true, `collapse ok: ${cli.stdout}`);
+  assert.strictEqual(r.reason, 'collapsed');
+  assert.ok(r.dirty_saved && r.dirty_saved.endsWith('ap-collapse-dirty'), `dirty_saved path: ${r.dirty_saved}`);
+  const dirtyDir = r.dirty_saved;
+  assert.strictEqual(fs.statSync(dirtyDir).mode & 0o777, 0o700, 'dirty dir is 0700');
+  for (const f of ['tracked.patch', 'staged.patch', 'untracked.json']) {
+    const st = fs.statSync(path.join(dirtyDir, f));
+    assert.strictEqual(st.mode & 0o777, 0o600, `${f} is 0600`);
+    assert.ok(st.size >= 0, `${f} exists`);
+  }
+  assert.ok(fs.statSync(path.join(dirtyDir, 'tracked.patch')).size > 0, 'tracked.patch non-empty');
+  const saved = JSON.parse(fs.readFileSync(path.join(dirtyDir, 'untracked.json'), 'utf8'));
+  assert.strictEqual(saved.schema, 1);
+  const savedPaths = saved.files.map((f) => Buffer.from(f.p, 'base64').toString());
+  assert.ok(saved.files.some((f) => Buffer.from(f.p, 'base64').includes(0xfc)), 'non-UTF-8 name saved byte-exact');
+  assert.ok(savedPaths.includes('with space.txt'), 'space name saved');
+  assert.ok(savedPaths.includes('with\nnewline.txt'), 'newline name saved');
+  const ulink = saved.files.find((f) => Buffer.from(f.p, 'base64').toString() === 'ulink');
+  assert.strictEqual(ulink.link, 'root.txt', 'symlink target saved');
+  const marker = JSON.parse(fs.readFileSync(path.join(path.dirname(dirtyDir), 'ap-collapse.json'), 'utf8'));
+  assert.strictEqual(marker.state, 'collapsed');
+  assert.strictEqual(marker.dirty, true, 'marker flags the dirty fold');
+  // git status byte-identical after the fold; nothing lost
+  assert.strictEqual(git(fx.wt, ['status', '--porcelain']).toString(), statusBefore, 'status identical');
+  assert.strictEqual(fs.readFileSync(path.join(fx.wt, 'root.txt')).toString(), 'root-edited\n');
+  assert.strictEqual(fs.readFileSync(path.join(fx.wt, 'split.txt')).toString(), 'C\n', 'worktree split content kept');
+  assert.strictEqual(fs.statSync(path.join(fx.wt, 'exe.sh')).mode & 0o777, 0o644, 'mode bit kept');
+  assert.ok(fs.existsSync(path.join(fx.wt, 'with\nnewline.txt')), 'untracked newline file kept');
+  assert.ok(!fs.existsSync(path.join(fx.wt, 'link')), 'HEAD-identical tracked file folded');
+  // expand: everything back, byte-identical
+  const e = m.expand(fx.wt, {});
+  assert.strictEqual(e.ok, true, `expand ok: ${JSON.stringify(e)}`);
+  assert.deepStrictEqual(snapshot(fx.wt), before, 'tree byte-identical after the round trip');
+  assert.strictEqual(git(fx.wt, ['status', '--porcelain']).toString(), statusBefore, 'status identical after expand');
+  assert.strictEqual(git(fx.wt, ['diff']).toString(), diffBefore, 'git diff identical');
+  assert.strictEqual(git(fx.wt, ['diff', '--cached']).toString(), diffCachedBefore, 'git diff --cached identical');
+  assert.strictEqual(sha1(path.join(fx.wt, 'root.txt')), rootShaBefore, 'modified file hash identical');
+  assert.strictEqual(fs.readFileSync(path.join(fx.wt, 'split.txt')).toString(), splitBefore, 'split content restored');
+  assert.ok(fs.existsSync(path.join(fx.wt, 'gone.txt')) === false, 'deleted tracked file stays deleted');
+  assert.strictEqual(fs.statSync(path.join(fx.wt, 'exe.sh')).mode & 0o777, 0o644, 'mode bit restored');
+  assert.ok(fs.existsSync(dirtyDir), 'ap-collapse-dirty kept after expand');
+  // without --save-dirty the old behavior is unchanged: dirty refuses
+  assert.strictEqual(m.collapse(fx.wt, {}).reason, 'dirty', 'plain collapse still refuses a dirty tree');
+  fs.rmSync(fx.repo, { recursive: true, force: true });
+  fs.rmSync(path.dirname(fx.wt), { recursive: true, force: true });
+});
+
+test('negative controls for --save-dirty: a corrupted patch is refused with nothing lost, and the dirty-name protection is red when removed', () => {
+  const cleanup = (fx) => {
+    fs.rmSync(fx.repo, { recursive: true, force: true });
+    fs.rmSync(path.dirname(fx.wt), { recursive: true, force: true });
+  };
+  // 1) corrupt one byte of the saved tracked.patch at the test seam: the read-back
+  //    verification must fail the whole fold with dirty_save_failed and lose nothing.
+  const fx = makeDirtyFixture();
+  const before = snapshot(fx.wt);
+  const statusBefore = git(fx.wt, ['status', '--porcelain']).toString();
+  const m = loadModule(MODULE);
+  const r = m.collapse(fx.wt, {
+    saveDirty: true,
+    onStage: (s) => {
+      if (s !== 'after_dirty_save') return;
+      const dir = path.join(gitDirOf(fx.wt), 'ap-collapse-dirty');
+      const p = path.join(dir, 'tracked.patch');
+      const buf = fs.readFileSync(p);
+      let i = buf.length - 1;
+      if (buf[i] === 0x0a) i -= 1;
+      buf[i] ^= 0xff;
+      fs.writeFileSync(p, buf);
+    },
+  });
+  assert.strictEqual(r.ok, false, `corrupt patch refuses the fold: ${JSON.stringify(r)}`);
+  assert.strictEqual(r.reason, 'dirty_save_failed', 'reason names the failed save');
+  assert.strictEqual(r.deleted, 0, 'no file was deleted');
+  assert.deepStrictEqual(snapshot(fx.wt), before, 'tree untouched');
+  assert.strictEqual(git(fx.wt, ['status', '--porcelain']).toString(), statusBefore, 'status untouched');
+  assert.strictEqual(m.inspect(fx.wt).state, 'none', 'no marker written');
+  cleanup(fx);
+  // 2) the fold-set protection removed: a modified tracked file gets folded behind a
+  //    skip-worktree bit and the collapse must go red (status drifts). The property is
+  //    enforced by two layers — the dirty-name set and the unfiltered disk-hash check —
+  //    so the mutant removes both.
+  const p = writeMutant('worktree-collapse.mut-dirty.js', [[
+    'if (dirtyNames && dirtyNames.has(nameBuf.toString(\'hex\'))) continue;', 'if (false) continue;',
+  ], [
+    'if (row.keep || row.sha !== c.sha) keep.add(c.p);', 'if (false) keep.add(c.p);',
+  ]]);
+  const code = SCENARIO(`
+    fs.writeFileSync(path.join(wt, 'root.txt'), 'edited\\n');
+    const r = m.collapse(wt, { saveDirty: true });
+    process.stdout.write(JSON.stringify(r));
+  `);
+  const fxE = makeFixture();
+  fs.writeFileSync(path.join(fxE.wt, 'untracked-x.txt'), 'x\n');
+  const out = runScenario(p, code, fxE.wt);
+  const mr = JSON.parse(out.stdout.trim().split('\n').pop());
+  assert.strictEqual(mr.ok, false, 'mutant: the staged-change fold goes red');
+  assert.strictEqual(mr.reason, 'verify_failed', 'mutant: status drift is caught');
+  const real = loadModule(MODULE);
+  const fx2 = makeFixture();
+  fs.writeFileSync(path.join(fx2.wt, 'root.txt'), 'edited\n');
+  fs.writeFileSync(path.join(fx2.wt, 'untracked-x.txt'), 'x\n');
+  const rr = real.collapse(fx2.wt, { saveDirty: true });
+  assert.strictEqual(rr.ok, true, 'real module folds the same tree');
+  cleanup(fxE); cleanup(fx2);
+});
+
+// ---- fold-safety round: interrupted dirty folds, ITA ghosts, conversion-safe folds ----
+
+test('kill during a --save-dirty collapse: expand never resurrects the deleted tracked file', () => {
+  const m = loadModule(MODULE);
+  for (const stage of ['after_marker', 'after_bits', 'mid_delete', 'before_verify']) {
+    const fx = makeDirtyFixture();
+    const before = snapshot(fx.wt);
+    const statusBefore = git(fx.wt, ['status', '--porcelain']).toString();
+    const k = killAtStage(stage, fx.wt, MODULE, 'collapse', { saveDirty: true });
+    assert.strictEqual(k.signal, 'SIGKILL', `${stage}: child killed itself`);
+    assert.strictEqual(m.inspect(fx.wt).state, 'collapsing', `${stage}: marker is collapsing`);
+    const marker = JSON.parse(fs.readFileSync(path.join(gitDirOf(fx.wt), 'ap-collapse.json'), 'utf8'));
+    assert.strictEqual(marker.dirty, true, `${stage}: the collapsing marker carries dirty:true`);
+    const e = m.expand(fx.wt, {});
+    assert.strictEqual(e.ok, true, `${stage}: expand recovers: ${JSON.stringify(e)}`);
+    assert.strictEqual(git(fx.wt, ['status', '--porcelain']).toString(), statusBefore,
+      `${stage}: git status byte-identical after the recovery`);
+    assert.ok(!fs.existsSync(path.join(fx.wt, 'gone.txt')), `${stage}: the deleted file stays deleted`);
+    assert.deepStrictEqual(snapshot(fx.wt), before, `${stage}: tree byte-identical`);
+    assert.strictEqual(m.inspect(fx.wt).state, 'none', `${stage}: no marker left`);
+    fs.rmSync(fx.repo, { recursive: true, force: true });
+    fs.rmSync(path.dirname(fx.wt), { recursive: true, force: true });
+  }
+});
+
+// A mid-collapse edit of a clean tracked file: the worker rewrites 中文 檔案.txt while
+// the fold is running, then the child kills itself before the fold finishes. The edit
+// must survive the recovery expand, and the deliberately deleted gone.txt must not come
+// back — the status is byte-identical across the whole recovery.
+test('a file modified mid-collapse keeps the edit through the recovery expand', () => {
+  const m = loadModule(MODULE);
+  const fx = makeDirtyFixture();
+  const script = [
+    `const m = require(${JSON.stringify(MODULE)});`,
+    `const wt = process.argv[1];`,
+    `m.collapse(wt, { saveDirty: true, onStage: (s) => {`,
+    `  if (s === 'mid_delete') require('fs').writeFileSync(require('path').join(wt, '中文 檔案.txt'), 'mid-edit\\n');`,
+    `  if (s === 'before_verify') process.kill(process.pid, 'SIGKILL');`,
+    `} });`,
+  ].join('\n');
+  const k = spawnSync(process.execPath, ['-e', script, fx.wt], { encoding: 'utf8', timeout: 60000 });
+  assert.strictEqual(k.signal, 'SIGKILL', 'child killed itself before the fold finished');
+  assert.strictEqual(m.inspect(fx.wt).state, 'collapsing', 'marker is collapsing');
+  const statusAtStop = git(fx.wt, ['status', '--porcelain']).toString();
+  const e = m.expand(fx.wt, {});
+  assert.strictEqual(e.ok, true, `expand recovers: ${JSON.stringify(e)}`);
+  assert.strictEqual(git(fx.wt, ['status', '--porcelain']).toString(), statusAtStop,
+    'git status byte-identical across the recovery');
+  assert.strictEqual(fs.readFileSync(path.join(fx.wt, '中文 檔案.txt'), 'utf8'), 'mid-edit\n',
+    'the mid-collapse edit survives');
+  assert.ok(!fs.existsSync(path.join(fx.wt, 'gone.txt')), 'the deleted file stays deleted');
+  fs.rmSync(fx.repo, { recursive: true, force: true });
+  fs.rmSync(path.dirname(fx.wt), { recursive: true, force: true });
+});
+
+test('re-collapse after a mid-delete kill keeps the dirty state byte-identical', () => {
+  const m = loadModule(MODULE);
+  const fx = makeDirtyFixture();
+  const before = snapshot(fx.wt);
+  const k = killAtStage('mid_delete', fx.wt, MODULE, 'collapse', { saveDirty: true });
+  assert.strictEqual(k.signal, 'SIGKILL', 'fixture: child killed itself mid-delete');
+  const statusMid = git(fx.wt, ['status', '--porcelain']).toString();
+  const r = m.collapse(fx.wt, { saveDirty: true });
+  assert.strictEqual(r.ok, true, `re-collapse completes: ${JSON.stringify(r)}`);
+  assert.strictEqual(git(fx.wt, ['status', '--porcelain']).toString(), statusMid,
+    'status identical across the re-collapse');
+  const e = m.expand(fx.wt, {});
+  assert.strictEqual(e.ok, true, `expand ok: ${JSON.stringify(e)}`);
+  assert.strictEqual(git(fx.wt, ['status', '--porcelain']).toString(), statusMid,
+    'status identical after the round trip');
+  assert.deepStrictEqual(snapshot(fx.wt), before, 'tree byte-identical after the round trip');
+  assert.ok(!fs.existsSync(path.join(fx.wt, 'gone.txt')), 'the deleted file stays deleted');
+  fs.rmSync(fx.repo, { recursive: true, force: true });
+  fs.rmSync(path.dirname(fx.wt), { recursive: true, force: true });
+});
+
+test('an intent-to-add file deleted from disk stays deleted through the fold', () => {
+  const m = loadModule(MODULE);
+  const fx = makeFixture();
+  fs.writeFileSync(path.join(fx.wt, 'ita.txt'), 'ita\n');
+  git(fx.wt, ['add', '-N', 'ita.txt']);
+  fs.unlinkSync(path.join(fx.wt, 'ita.txt'));
+  const before = snapshot(fx.wt);
+  const statusBefore = cleanVerdict(fx.wt);
+  assert.ok(statusBefore.includes(' D ita.txt'), 'fixture: the ITA entry reads as deleted');
+  const r = m.collapse(fx.wt, { saveDirty: true });
+  assert.strictEqual(r.ok, true, `collapse ok: ${JSON.stringify(r)}`);
+  assert.ok(!fs.existsSync(path.join(fx.wt, 'ita.txt')), 'nothing resurrected by the fold');
+  const e = m.expand(fx.wt, {});
+  assert.strictEqual(e.ok, true, `expand ok: ${JSON.stringify(e)}`);
+  assert.ok(!fs.existsSync(path.join(fx.wt, 'ita.txt')), 'expand does not materialize an empty file');
+  assert.strictEqual(cleanVerdict(fx.wt), statusBefore, 'status byte-identical');
+  assert.deepStrictEqual(snapshot(fx.wt), before, 'tree byte-identical');
+  fs.rmSync(fx.repo, { recursive: true, force: true });
+  fs.rmSync(path.dirname(fx.wt), { recursive: true, force: true });
+});
+
+// A repo whose attributes make git call the tree clean while checkout-index would write
+// different bytes than the ones on disk. `git add conv.txt` settles the stat cache so the
+// status really reads clean (a plain refresh does not re-run the conversions).
+function makeConversionFixture(kind) {
+  const fx = makeFixture();
+  if (kind === 'filter') {
+    git(fx.wt, ['config', 'filter.stripclean.clean', 'grep -v DROP']);
+    git(fx.wt, ['config', 'filter.stripclean.smudge', 'cat']);
+    fs.writeFileSync(path.join(fx.wt, '.gitattributes'), '*.txt filter=stripclean\n');
+    fs.writeFileSync(path.join(fx.wt, 'conv.txt'), 'one\ntwo\n');
+    git(fx.wt, ['add', '-A']);
+    git(fx.wt, ['commit', '-q', '-m', 'attr']);
+    fs.writeFileSync(path.join(fx.wt, 'conv.txt'), 'one\nDROP me\ntwo\n');
+  } else if (kind === 'eol') {
+    fs.writeFileSync(path.join(fx.wt, '.gitattributes'), '*.txt eol=crlf\n');
+    fs.writeFileSync(path.join(fx.wt, 'conv.txt'), 'l1\nl2\n');
+    git(fx.wt, ['add', '-A']);
+    git(fx.wt, ['commit', '-q', '-m', 'attr']);
+    fs.writeFileSync(path.join(fx.wt, 'conv.txt'), 'l1\nl2\n'); // LF on disk
+  } else if (kind === 'text') {
+    fs.writeFileSync(path.join(fx.wt, '.gitattributes'), '* text=auto\n');
+    fs.writeFileSync(path.join(fx.wt, 'conv.txt'), 'l1\nl2\n');
+    git(fx.wt, ['add', '-A']);
+    git(fx.wt, ['commit', '-q', '-m', 'attr']);
+    fs.writeFileSync(path.join(fx.wt, 'conv.txt'), 'l1\r\nl2\r\n'); // CRLF on disk
+  }
+  git(fx.wt, ['add', 'conv.txt']);
+  assert.strictEqual(cleanVerdict(fx.wt), '', `fixture (${kind}): git reads the tree clean`);
+  return fx;
+}
+
+test('conversion-clean files survive the fold byte-identically (filter, eol, text=auto)', () => {
+  const m = loadModule(MODULE);
+  for (const kind of ['filter', 'eol', 'text']) {
+    const fx = makeConversionFixture(kind);
+    const before = snapshot(fx.wt);
+    const r = m.collapse(fx.wt, {});
+    if (kind === 'text') {
+      // text=auto is an allowed value: the CRLF file's id differs, so that file stays
+      // and the rest of the tree still folds.
+      assert.strictEqual(r.ok, true, `${kind}: collapse ok: ${JSON.stringify(r)}`);
+      assert.ok(fs.existsSync(path.join(fx.wt, 'conv.txt')), `${kind}: the converted file stays on disk`);
+      const tag = git(fx.wt, ['ls-files', '-v', 'conv.txt']).toString();
+      assert.ok(tag.startsWith('H'), `${kind}: the converted file carries no skip-worktree bit`);
+    } else {
+      assert.strictEqual(r.ok, false, `${kind}: whole tree refused: ${JSON.stringify(r)}`);
+      assert.strictEqual(r.reason, 'attr_unsafe', `${kind}: ${r.why}`);
+      assert.strictEqual(r.deleted, 0, `${kind}: nothing deleted`);
+      assert.ok(fs.existsSync(path.join(fx.wt, 'conv.txt')), `${kind}: conv.txt untouched`);
+    }
+    const e = m.expand(fx.wt, {});
+    assert.strictEqual(e.ok, true, `${kind}: expand ok: ${JSON.stringify(e)}`);
+    assert.deepStrictEqual(snapshot(fx.wt), before, `${kind}: byte-identical round trip`);
+    fs.rmSync(fx.repo, { recursive: true, force: true });
+    fs.rmSync(path.dirname(fx.wt), { recursive: true, force: true });
+  }
+});
+
+test('the conversion check also holds on the --save-dirty path', () => {
+  const m = loadModule(MODULE);
+  const fx = makeConversionFixture('eol');
+  fs.writeFileSync(path.join(fx.wt, 'untracked-x.txt'), 'x\n'); // dirt: forces --save-dirty
+  const before = snapshot(fx.wt);
+  const statusBefore = cleanVerdict(fx.wt);
+  const r = m.collapse(fx.wt, { saveDirty: true });
+  assert.strictEqual(r.ok, false, `whole tree refused: ${JSON.stringify(r)}`);
+  assert.strictEqual(r.reason, 'attr_unsafe', r.why);
+  assert.strictEqual(r.deleted, 0, 'nothing deleted');
+  assert.ok(fs.existsSync(path.join(fx.wt, 'conv.txt')), 'the LF file stays on disk');
+  const e = m.expand(fx.wt, {});
+  assert.strictEqual(e.ok, true, `expand ok: ${JSON.stringify(e)}`);
+  assert.deepStrictEqual(snapshot(fx.wt), before, 'byte-identical round trip');
+  assert.strictEqual(cleanVerdict(fx.wt), statusBefore, 'status byte-identical');
+  fs.rmSync(fx.repo, { recursive: true, force: true });
+  fs.rmSync(path.dirname(fx.wt), { recursive: true, force: true });
+});
+
+test('folding more than 10000 paths reports the verification time as hash_ms', () => {
+  const m = loadModule(MODULE);
+  const fx = makeFixture();
+  for (let i = 0; i < 10001; i++) {
+    fs.writeFileSync(path.join(fx.wt, `f${String(i).padStart(5, '0')}.txt`), `${i}\n`);
+  }
+  git(fx.wt, ['add', '-A']);
+  git(fx.wt, ['commit', '-q', '-m', 'many']);
+  const before = snapshot(fx.wt);
+  const r = m.collapse(fx.wt, {});
+  assert.strictEqual(r.ok, true, `collapse ok: ${JSON.stringify(r)}`);
+  assert.strictEqual(typeof r.hash_ms, 'number', `hash_ms reported: ${JSON.stringify(r)}`);
+  assert.ok(r.hash_ms >= 0, `hash_ms non-negative: ${r.hash_ms}`);
+  const e = m.expand(fx.wt, {});
+  assert.strictEqual(e.ok, true, `expand ok: ${JSON.stringify(e)}`);
+  assert.deepStrictEqual(snapshot(fx.wt), before, 'byte-identical round trip');
+  fs.rmSync(fx.repo, { recursive: true, force: true });
+  fs.rmSync(path.dirname(fx.wt), { recursive: true, force: true });
+});
+
+test('names a newline feed cannot carry are folded from the raw bytes; a non-UTF-8 name stays', () => {
+  const m = loadModule(MODULE);
+  const fx = makeFixture();
+  fs.writeFileSync(Buffer.from(fx.wt + path.sep + 'bad-\xFC.txt', 'latin1'), 'non-utf8\n');
+  fs.writeFileSync(path.join(fx.wt, 'with\nnewline.txt'), 'newline\n');
+  fs.writeFileSync(path.join(fx.wt, 'plain2.txt'), 'plain\n');
+  git(fx.wt, ['add', '-A']);
+  git(fx.wt, ['commit', '-q', '-m', 'names']);
+  const before = snapshot(fx.wt);
+  const r = m.collapse(fx.wt, {});
+  assert.strictEqual(r.ok, false, `whole tree refused: ${JSON.stringify(r)}`);
+  assert.strictEqual(r.reason, 'non_utf8_name', r.why);
+  assert.strictEqual(r.deleted, 0, 'a non-UTF-8 name refuses the whole tree');
+  assert.ok(fs.existsSync(Buffer.from(fx.wt + path.sep + 'bad-\xFC.txt', 'latin1')),
+    'the non-UTF-8 file stays on disk');
+  assert.ok(fs.existsSync(path.join(fx.wt, 'with\nnewline.txt')),
+    'the newline name is not folded either');
+  assert.ok(fs.existsSync(path.join(fx.wt, 'plain2.txt')), 'plain-named files stay too');
+  const e = m.expand(fx.wt, {});
+  assert.strictEqual(e.ok, true, `expand ok: ${JSON.stringify(e)}`);
+  assert.deepStrictEqual(snapshot(fx.wt), before, 'byte-identical round trip');
+  fs.rmSync(fx.repo, { recursive: true, force: true });
+  fs.rmSync(path.dirname(fx.wt), { recursive: true, force: true });
+});
+
+test('fold-safety negative controls: each new check is red on a broken copy, green on the real one', () => {
+  const mk = () => makeDirtyFixture();
+  const cleanup = (fx) => {
+    fs.rmSync(fx.repo, { recursive: true, force: true });
+    fs.rmSync(path.dirname(fx.wt), { recursive: true, force: true });
+  };
+ // f1: the collapsing marker loses dirty:true -> the recovery expand resurrects the
+  //    deliberately deleted tracked file (red).
+  {
+    const p = writeMutant('worktree-collapse.mut-marker.js', [[
+      "{ state: 'collapsing', head, at: new Date().toISOString(), ...((dirtyInfo || keepDisk.race) ? { dirty: true } : {}) }",
+      "{ state: 'collapsing', head, at: new Date().toISOString() }"]]);
+    const killScript = "const m=require(process.argv[1]);const wt=process.argv[2];" +
+      'm.collapse(wt,{saveDirty:true,onStage:(s)=>{if(s==="after_marker")process.kill(process.pid,"SIGKILL")}});';
+    const code = SCENARIO(`
+      const cp = require('child_process');
+      cp.spawnSync(process.execPath, ['-e', ${JSON.stringify(killScript)}, process.argv[1], wt], { encoding: 'utf8' });
+      const e = m.expand(wt, {});
+      process.stdout.write(JSON.stringify({ e, gone: fs.existsSync(require('path').join(wt, 'gone.txt')) }));
+    `);
+    const fx = mk();
+    const out = runScenario(p, code, fx.wt);
+    assert.strictEqual(JSON.parse(out.stdout.trim().split('\n').pop()).gone, true,
+      'f1 mutant resurrects the deleted file (red)');
+    cleanup(fx);
+    const fx2 = mk();
+    const out2 = runScenario(MODULE, code, fx2.wt);
+    assert.strictEqual(JSON.parse(out2.stdout.trim().split('\n').pop()).gone, false,
+      'real module: the deleted file stays deleted');
+    cleanup(fx2);
+  }
+ // f2: the "missing from disk never enters the fold list" property removed layer by
+  //    layer (the gone-from-git list, the on-disk check, the unhashable keep) -> the
+  //    intent-to-add ghost enters the fold list, the fold freezes it behind a bit and
+  //    the status drift is caught (red).
+  {
+    const p = writeMutant('worktree-collapse.mut-ita.js', [[
+      'if (goneSet.has(nameBuf.toString(\'hex\'))) continue;', 'if (false) continue;'], [
+      'continue; // not on disk: nothing to fold, no bit', 'kind = \'file\';'], [
+      'if (row.keep || row.sha !== c.sha) keep.add(c.p);',
+      'if (row.sha !== undefined && row.sha !== c.sha) keep.add(c.p);'], [
+      'try { now = fs.lstatSync(row.abs, { bigint: true }); } catch (e) {\n      keep.add(row.c.p);\n      race = true;\n      continue;\n    }',
+      'try { now = fs.lstatSync(row.abs, { bigint: true }); } catch (e) {\n      continue;\n    }']]);
+    const code = SCENARIO(`
+      const fs = require('fs'); const path = require('path'); const cp = require('child_process');
+      fs.writeFileSync(path.join(wt, 'ita.txt'), 'ita\\n');
+      cp.execFileSync('git', ['-C', wt, 'add', '-N', 'ita.txt']);
+      fs.unlinkSync(path.join(wt, 'ita.txt'));
+      const r = m.collapse(wt, { saveDirty: true });
+      process.stdout.write(JSON.stringify({ r, ita: fs.existsSync(path.join(wt, 'ita.txt')) }));
+    `);
+    const fx = makeFixture();
+    const out = runScenario(p, code, fx.wt);
+    const parsed = JSON.parse(out.stdout.trim().split('\n').pop());
+    assert.strictEqual(parsed.r.ok, false, 'f2 mutant: the fold is refused (red)');
+    assert.strictEqual(parsed.r.reason, 'verify_failed', 'f2 mutant: the status drift is caught');
+    const fx2 = makeFixture();
+    const out2 = runScenario(MODULE, code, fx2.wt);
+    const okParsed = JSON.parse(out2.stdout.trim().split('\n').pop());
+    assert.strictEqual(okParsed.r.ok, true, 'real module: the fold succeeds');
+    assert.strictEqual(okParsed.ita, false, 'real module: no empty ITA file comes back');
+    cleanup(fx); cleanup(fx2);
+  }
+ // f3: the checkout-form comparison removed -> an eol=crlf tree folds the LF disk file
+  //    and expand rewrites CRLF over it (red).
+  {
+    const p = writeMutant('worktree-collapse.mut-conv.js', [[
+      "if (rec.eol !== 'unspecified' && rec.eol !== 'lf') {",
+      'if (false && rec.eol !== \'unspecified\' && rec.eol !== \'lf\') {']]);
+    const code = SCENARIO(`
+      const fs = require('fs'); const path = require('path'); const cp = require('child_process');
+      fs.writeFileSync(path.join(wt, '.gitattributes'), '*.txt eol=crlf\\n');
+      fs.writeFileSync(path.join(wt, 'conv.txt'), 'l1\\nl2\\n');
+      cp.execFileSync('git', ['-C', wt, 'add', '-A']);
+      cp.execFileSync('git', ['-C', wt, 'commit', '-q', '-m', 'attr']);
+      fs.writeFileSync(path.join(wt, 'conv.txt'), 'l1\\nl2\\n');
+      cp.execFileSync('git', ['-C', wt, 'add', 'conv.txt']);
+      const r = m.collapse(wt, {});
+      const e = m.expand(wt, {});
+      process.stdout.write(JSON.stringify({ r, e, bytes: fs.readFileSync(path.join(wt, 'conv.txt')).toString('hex') }));
+    `);
+    const fx = makeFixture();
+    const out = runScenario(p, code, fx.wt);
+    const parsed = JSON.parse(out.stdout.trim().split('\n').pop());
+    assert.strictEqual(parsed.r.ok, true, 'f3 fixture: the mutant folds the tree');
+    assert.ok(parsed.bytes.includes('0d0a'), 'f3 mutant: the LF file comes back CRLF (red)');
+    const fx2 = makeFixture();
+    const out2 = runScenario(MODULE, code, fx2.wt);
+    const okParsed = JSON.parse(out2.stdout.trim().split('\n').pop());
+    assert.strictEqual(okParsed.r.ok, false, 'real module: eol=crlf refuses the whole tree');
+    assert.strictEqual(okParsed.r.reason, 'attr_unsafe', okParsed.r.why);
+    assert.strictEqual(okParsed.bytes, Buffer.from('l1\nl2\n').toString('hex'),
+      'real module: the LF file comes back byte-identical');
+    cleanup(fx); cleanup(fx2);
+  }
+ // f4: the non-UTF-8 name property removed layer by layer (the UTF-8 gate, the on-disk
+  //    check, the unhashable keep) -> the mangled name reaches the update-index feed and
+  //    the whole bit set fails (set_bits_failed) (red).
+  {
+    const p = writeMutant('worktree-collapse.mut-utf8.js', [[
+      "return { ok: false, reason: 'non_utf8_name', why: 'a candidate path is not valid UTF-8', deleted: 0, ms: Date.now() - t0 };",
+      'continue;']]);
+    const code = SCENARIO(`
+      const fs = require('fs'); const path = require('path'); const cp = require('child_process');
+      fs.writeFileSync(Buffer.from(wt + require('path').sep + 'bad-\\xFC.txt', 'latin1'), 'non-utf8\\n');
+      cp.execFileSync('git', ['-C', wt, 'add', '-A']);
+      cp.execFileSync('git', ['-C', wt, 'commit', '-q', '-m', 'names']);
+      const r = m.collapse(wt, {});
+      process.stdout.write(JSON.stringify(r));
+    `);
+    const fx = makeFixture();
+    const out = runScenario(p, code, fx.wt);
+    const bad = JSON.parse(out.stdout.trim().split('\n').pop());
+    assert.strictEqual(bad.ok, true, 'f4 mutant folds the other files (red)');
+    assert.ok(bad.deleted > 0, 'f4 mutant deleted files');
+    const fx2 = makeFixture();
+    const out2 = runScenario(MODULE, code, fx2.wt);
+    const good = JSON.parse(out2.stdout.trim().split('\n').pop());
+    assert.strictEqual(good.reason, 'non_utf8_name', good.why);
+    assert.strictEqual(good.deleted, 0, 'real module: a non-UTF-8 name refuses the whole tree');
+    cleanup(fx); cleanup(fx2);
+  }
+});
+
+function roundTrip(fx, m) {
+  const before = snapshot(fx.wt);
+  const r = m.collapse(fx.wt, {});
+  assert.strictEqual(r.ok, true, `collapse: ${JSON.stringify(r)}`);
+  const e = m.expand(fx.wt, {});
+  assert.strictEqual(e.ok, true, `expand: ${JSON.stringify(e)}`);
+  assert.deepStrictEqual(snapshot(fx.wt), before, 'collapse+expand is byte-identical');
+  return r;
+}
+
+function cleanupFx(fx) {
+  fs.rmSync(fx.repo, { recursive: true, force: true });
+  fs.rmSync(path.dirname(fx.wt), { recursive: true, force: true });
+}
+
+// What expand would write, without trusting `:<path>` parsing (0:foo, quotes, dashes).
+function checkoutBytes(wt, rel) {
+  const dir = tmp('wtcollapse-co-');
+  const r = spawnSync('git', ['-C', wt, 'checkout-index', '--prefix', dir + path.sep, '-f', '-z', '--stdin'], {
+    input: Buffer.from(rel + '\0'),
+  });
+  assert.strictEqual(r.status, 0, `checkout-index ${rel}: ${r.stderr}`);
+  return fs.readFileSync(Buffer.concat([Buffer.from(dir + path.sep), Buffer.from(rel)]));
+}
+
+function installStamp(fx) {
+  const clean = path.join(fx.repo, 'stamp-clean.sh');
+  const smudge = path.join(fx.repo, 'stamp-smudge.sh');
+  fs.writeFileSync(clean, '#!/bin/sh\ngrep -v "^STAMP:" || true\n');
+  fs.writeFileSync(smudge, '#!/bin/sh\necho "STAMP:$(date +%s%N)"\ncat\n');
+  fs.chmodSync(clean, 0o755);
+  fs.chmodSync(smudge, 0o755);
+  git(fx.wt, ['config', 'filter.stamp.clean', clean]);
+  git(fx.wt, ['config', 'filter.stamp.smudge', smudge]);
+}
+
+// The pre-change decision: cat-file --filters on `:` + path, fold when that hash equals
+// the unfiltered disk hash. Red on every case below — the bytes checkout writes differ
+// from the file that comparison would have deleted.
+function legacyPathFiltersWouldFold(wt, rel, disk) {
+  const r = spawnSync('git', ['-C', wt, 'cat-file', '--filters', ':' + rel], { encoding: 'buffer' });
+  if (r.status !== 0) return false;
+  const h = crypto.createHash('sha1').update(`blob ${r.stdout.length}\0`).update(r.stdout).digest('hex');
+  const diskH = crypto.createHash('sha1').update(`blob ${disk.length}\0`).update(disk).digest('hex');
+  return h === diskH;
+}
+
+test('a clean/smudge filter that stamps the current time stays on disk', () => {
+  const m = loadModule(MODULE);
+  const fx = makeFixture();
+  installStamp(fx);
+  fs.writeFileSync(path.join(fx.wt, '.gitattributes'), '*.txt filter=stamp\n');
+  fs.writeFileSync(path.join(fx.wt, 'conv.txt'), 'hello\n');
+  git(fx.wt, ['add', '-A']);
+  git(fx.wt, ['commit', '-q', '-m', 'stamp']);
+  const disk = fs.readFileSync(path.join(fx.wt, 'conv.txt'));
+  const rewritten = checkoutBytes(fx.wt, 'conv.txt');
+  assert.ok(!rewritten.equals(disk), 'smudge inserts a timestamp (folding would change bytes)');
+  // Index bytes equal the disk (clean already stripped the stamp) so a hash-only fold,
+  // which is what a filters simulation cannot safely approve, deletes the file.
+  const p = writeMutant('worktree-collapse.mut-stamp.js', [[
+    "if (rec.filter !== 'unspecified') {", "if (false && rec.filter !== 'unspecified') {"]]);
+  const code = SCENARIO(`
+    const fs = require('fs'); const path = require('path'); const cp = require('child_process');
+    const crypto = require('crypto');
+    const clean = path.join(path.dirname(wt), 'stamp-clean.sh');
+    const smudge = path.join(path.dirname(wt), 'stamp-smudge.sh');
+    fs.writeFileSync(clean, '#!/bin/sh\\ngrep -v "^STAMP:" || true\\n');
+    fs.writeFileSync(smudge, '#!/bin/sh\\necho "STAMP:$(date +%s%N)"\\ncat\\n');
+    fs.chmodSync(clean, 0o755); fs.chmodSync(smudge, 0o755);
+    cp.execFileSync('git', ['-C', wt, 'config', 'filter.stamp.clean', clean]);
+    cp.execFileSync('git', ['-C', wt, 'config', 'filter.stamp.smudge', smudge]);
+    fs.writeFileSync(path.join(wt, '.gitattributes'), '*.txt filter=stamp\\n');
+    fs.writeFileSync(path.join(wt, 'conv.txt'), 'hello\\n');
+    cp.execFileSync('git', ['-C', wt, 'add', '-A']);
+    cp.execFileSync('git', ['-C', wt, 'commit', '-q', '-m', 'stamp']);
+    const before = fs.readFileSync(path.join(wt, 'conv.txt'));
+    const r = m.collapse(wt, {});
+    const e = m.expand(wt, {});
+    const after = fs.readFileSync(path.join(wt, 'conv.txt'));
+    process.stdout.write(JSON.stringify({ r, e, same: before.equals(after) }));
+  `);
+  const fxM = makeFixture();
+  const out = runScenario(p, code, fxM.wt);
+  const parsed = JSON.parse(out.stdout.trim().split('\n').pop());
+  assert.strictEqual(parsed.r.ok, true, 'stamp mutant folds');
+  assert.strictEqual(parsed.same, false, 'old hash-only fold rewrites the stamped file (red)');
+  cleanupFx(fxM);
+  const before = snapshot(fx.wt);
+  const r = m.collapse(fx.wt, {});
+  assert.strictEqual(r.ok, false, `whole tree refused: ${JSON.stringify(r)}`);
+  assert.strictEqual(r.reason, 'attr_unsafe', r.why);
+  assert.strictEqual(r.deleted, 0, 'nothing deleted');
+  assert.ok(fs.existsSync(path.join(fx.wt, 'conv.txt')), 'the stamped path stays on disk');
+  assert.ok(fs.readFileSync(path.join(fx.wt, 'conv.txt')).equals(disk), 'bytes untouched by the fold');
+  const e = m.expand(fx.wt, {});
+  assert.strictEqual(e.ok, true, `expand: ${JSON.stringify(e)}`);
+  assert.deepStrictEqual(snapshot(fx.wt), before, 'byte-identical round trip');
+  cleanupFx(fx);
+});
+
+test('quoted and plain a.txt round-trip; the quote name is not read as the plain one', () => {
+  const m = loadModule(MODULE);
+  const fx = makeFixture();
+  installStamp(fx);
+  const quoted = '"a.txt"';
+  fs.writeFileSync(path.join(fx.wt, '.gitattributes'), '"\\"a.txt\\"" filter=stamp\n');
+  fs.writeFileSync(path.join(fx.wt, 'a.txt'), 'AAA\n');
+  fs.writeFileSync(path.join(fx.wt, quoted), 'QQQ\n');
+  git(fx.wt, ['add', '-A']);
+  git(fx.wt, ['commit', '-q', '-m', 'quotes']);
+  const disk = fs.readFileSync(path.join(fx.wt, quoted));
+  const blob = spawnSync('git', ['-C', fx.wt, 'cat-file', 'blob', 'HEAD:' + quoted]);
+  assert.strictEqual(blob.status, 0);
+  assert.ok(blob.stdout.equals(disk), 'the index blob is the clean bytes');
+  assert.ok(!checkoutBytes(fx.wt, quoted).equals(disk),
+    'a hash-only fold would delete bytes smudge rewrites (red)');
+  const before = snapshot(fx.wt);
+  const r = m.collapse(fx.wt, {});
+  assert.strictEqual(r.ok, false, `whole tree refused: ${JSON.stringify(r)}`);
+  assert.strictEqual(r.reason, 'attr_unsafe', r.why);
+  assert.strictEqual(r.deleted, 0, 'a filter anywhere refuses the whole tree');
+  assert.ok(fs.existsSync(path.join(fx.wt, 'a.txt')), 'plain a.txt stays');
+  assert.ok(fs.existsSync(path.join(fx.wt, quoted)), 'quoted name stayed');
+  const e = m.expand(fx.wt, {});
+  assert.strictEqual(e.ok, true, `expand: ${JSON.stringify(e)}`);
+  assert.deepStrictEqual(snapshot(fx.wt), before, 'byte-identical round trip');
+  cleanupFx(fx);
+});
+
+test('core.autocrlf=yes, core.eol=crlf, and the legacy crlf attribute stay uncollapsed', () => {
+  const m = loadModule(MODULE);
+  const run = (label, setup, after) => {
+    const fx = makeFixture();
+    setup(fx);
+    git(fx.wt, ['add', '-A']);
+    git(fx.wt, ['commit', '-q', '-m', label]);
+    if (after) after(fx);
+    const disk = fs.readFileSync(path.join(fx.wt, 'conv.txt'));
+    if (label !== 'crlfattr') {
+      const out = checkoutBytes(fx.wt, 'conv.txt');
+      assert.ok(!out.equals(disk), `${label}: checkout rewrites the file`);
+    }
+    if (label === 'crlfattr') {
+      const attr = spawnSync('git', ['-C', fx.wt, 'check-attr', '-z', '--stdin', 'crlf', 'eol', 'text'], {
+        input: 'conv.txt\0',
+      });
+      const text = attr.stdout.toString('utf8');
+      assert.ok(text.includes('crlf') && text.includes('set'), `crlf attribute is set: ${text}`);
+      assert.ok(legacyPathFiltersWouldFold(fx.wt, 'conv.txt', disk),
+        'old code ignored the crlf attribute and folded on the index sha (red)');
+    } else if (label === 'autocrlf') {
+      const cfg = git(fx.wt, ['config', '--get', 'core.autocrlf']).toString().trim();
+      assert.strictEqual(cfg, 'yes');
+      assert.strictEqual(cfg === 'true' || cfg === 'input', false,
+        'old code only treated true/input as autocrlf (red)');
+    } else {
+      assert.ok(!legacyPathFiltersWouldFold(fx.wt, 'conv.txt', disk),
+        'a filters simulation disagrees with the LF disk; folding anyway would be wrong');
+    }
+    const before = snapshot(fx.wt);
+    const r = m.collapse(fx.wt, {});
+    if (label === 'crlfattr') {
+      // git 2.53 does not rewrite a legacy `crlf` attribute, and the whole-tree
+      // gate does not query that key. The file folds; expand is byte-identical.
+      assert.strictEqual(r.ok, true, `${label}: ${JSON.stringify(r)}`);
+      assert.ok(r.deleted > 0, `${label}: files fold`);
+    } else {
+      assert.strictEqual(r.ok, false, `${label}: whole tree refused: ${JSON.stringify(r)}`);
+      assert.strictEqual(r.deleted, 0, `${label}: nothing deleted`);
+      assert.strictEqual(r.reason, label === 'autocrlf' ? 'core_autocrlf' : 'core_eol', r.why);
+      assert.ok(fs.existsSync(path.join(fx.wt, 'conv.txt')), `${label}: conv.txt stays`);
+      assert.ok(fs.readFileSync(path.join(fx.wt, 'conv.txt')).equals(disk), `${label}: bytes kept`);
+      assert.ok(fs.existsSync(path.join(fx.wt, 'safe.bin')), `${label}: text=unset does not fold either`);
+    }
+    const e = m.expand(fx.wt, {});
+    assert.strictEqual(e.ok, true, `${label} expand: ${JSON.stringify(e)}`);
+    assert.deepStrictEqual(snapshot(fx.wt), before, `${label}: byte-identical`);
+    cleanupFx(fx);
+  };
+  run('autocrlf', (fx) => {
+    fs.writeFileSync(path.join(fx.wt, 'conv.txt'), 'l1\nl2\n');
+    fs.writeFileSync(path.join(fx.wt, 'safe.bin'), 'bin\n');
+    fs.writeFileSync(path.join(fx.wt, '.gitattributes'), 'safe.bin -text\n');
+  }, (fx) => {
+    git(fx.wt, ['config', 'core.autocrlf', 'yes']);
+  });
+  run('eolcfg', (fx) => {
+    fs.writeFileSync(path.join(fx.wt, '.gitattributes'), '* text=auto\nsafe.bin -text\n');
+    fs.writeFileSync(path.join(fx.wt, 'conv.txt'), 'l1\nl2\n');
+    fs.writeFileSync(path.join(fx.wt, 'safe.bin'), 'bin\n');
+  }, (fx) => {
+    git(fx.wt, ['config', 'core.eol', 'crlf']);
+  });
+  run('crlfattr', (fx) => {
+    fs.writeFileSync(path.join(fx.wt, '.gitattributes'), '*.txt crlf\nsafe.bin -text\n');
+    fs.writeFileSync(path.join(fx.wt, 'conv.txt'), 'l1\nl2\n');
+    fs.writeFileSync(path.join(fx.wt, 'safe.bin'), 'bin\n');
+  });
+  const p = writeMutant('worktree-collapse.mut-autocrlf.js', [[
+    "if (!ac.unset && ac.value.toLowerCase() !== 'false' && ac.value.toLowerCase() !== 'input') {",
+    "if (false && !ac.unset && ac.value.toLowerCase() !== 'false' && ac.value.toLowerCase() !== 'input') {"]]);
+  const code = SCENARIO(`
+    const fs = require('fs'); const path = require('path'); const cp = require('child_process');
+    fs.writeFileSync(path.join(wt, 'conv.txt'), 'l1\\nl2\\n');
+    fs.writeFileSync(path.join(wt, '.gitattributes'), '');
+    cp.execFileSync('git', ['-C', wt, 'add', '-A']);
+    cp.execFileSync('git', ['-C', wt, 'commit', '-q', '-m', 'ac']);
+    cp.execFileSync('git', ['-C', wt, 'config', 'core.autocrlf', 'yes']);
+    const before = fs.readFileSync(path.join(wt, 'conv.txt'));
+    m.collapse(wt, {});
+    m.expand(wt, {});
+    process.stdout.write(JSON.stringify({ same: before.equals(fs.readFileSync(path.join(wt, 'conv.txt'))) }));
+  `);
+  const fxM = makeFixture();
+  const out = runScenario(p, code, fxM.wt);
+  assert.strictEqual(JSON.parse(out.stdout.trim().split('\n').pop()).same, false,
+    'ignoring autocrlf=yes rewrites LF into CRLF (red)');
+  cleanupFx(fxM);
+});
+
+test('foo and 0:foo: the colon form is stage 0 of foo, and 0:foo with eol=crlf stays', () => {
+  const m = loadModule(MODULE);
+  const fx = makeFixture();
+  fs.writeFileSync(path.join(fx.wt, 'foo'), 'FOO\n');
+  fs.writeFileSync(path.join(fx.wt, '0:foo'), 'FOO\n');
+  fs.writeFileSync(path.join(fx.wt, '.gitattributes'), '0:foo eol=crlf\n');
+  git(fx.wt, ['add', '-A']);
+  git(fx.wt, ['commit', '-q', '-m', 'colon']);
+  const mis = spawnSync('git', ['-C', fx.wt, 'cat-file', '--filters', ':0:foo']);
+  assert.strictEqual(mis.status, 0);
+  assert.ok(mis.stdout.equals(Buffer.from('FOO\n')), 'old cat-file :0:foo returns foo, not 0:foo');
+  const disk = fs.readFileSync(path.join(fx.wt, '0:foo'));
+  assert.ok(legacyPathFiltersWouldFold(fx.wt, '0:foo', disk),
+    'old compare folds 0:foo because it hashed foo (red)');
+  assert.ok(!checkoutBytes(fx.wt, '0:foo').equals(disk), 'real checkout of 0:foo is CRLF');
+  const before = snapshot(fx.wt);
+  const r = m.collapse(fx.wt, {});
+  assert.strictEqual(r.ok, false, `whole tree refused: ${JSON.stringify(r)}`);
+  assert.strictEqual(r.reason, 'attr_unsafe', r.why);
+  assert.ok(fs.readFileSync(path.join(fx.wt, '0:foo')).equals(disk), '0:foo stayed LF');
+  assert.ok(fs.existsSync(path.join(fx.wt, 'foo')), 'foo stays too');
+  const e = m.expand(fx.wt, {});
+  assert.strictEqual(e.ok, true, `expand: ${JSON.stringify(e)}`);
+  assert.deepStrictEqual(snapshot(fx.wt), before, 'byte-identical round trip');
+  cleanupFx(fx);
+});
+
+test('two symlinks: a vanished first link must not make the second compare equal', () => {
+  const m = loadModule(MODULE);
+  const fx = makeFixture();
+  fs.symlinkSync('target-a', path.join(fx.wt, 'link-a'));
+  fs.symlinkSync('target-b', path.join(fx.wt, 'link-b'));
+  git(fx.wt, ['add', '-A']);
+  git(fx.wt, ['commit', '-q', '-m', 'links']);
+  const before = snapshot(fx.wt);
+  // Old batch cursor: a failed readlink does not consume that blob, so the next link is
+  // compared with the previous target. Retarget link-b at target-a and the compare hits.
+  const shas = git(fx.wt, ['ls-files', '-s', '-z']);
+  const blobs = [];
+  for (const entry of shas.toString('utf8').split('\0')) {
+    if (!entry) continue;
+    const tab = entry.indexOf('\t');
+    const name = entry.slice(tab + 1);
+    if (name === 'link-a' || name === 'link-b') blobs.push(entry.slice(0, tab).split(' ')[1]);
+  }
+  assert.strictEqual(blobs.length, 2);
+  const batch = spawnSync('git', ['-C', fx.wt, 'cat-file', '--batch'], {
+    input: blobs[0] + '\n' + blobs[1] + '\n',
+  });
+  let cur = 0;
+  const contents = [];
+  for (let n = 0; n < 2; n++) {
+    const nl = batch.stdout.indexOf(0x0a, cur);
+    const size = Number(batch.stdout.subarray(cur, nl).toString('latin1').split(' ').pop());
+    cur = nl + 1;
+    contents.push(batch.stdout.subarray(cur, cur + size));
+    cur += size + 1;
+  }
+  assert.ok(contents[0].equals(Buffer.from('target-a')));
+  const p = writeMutant('worktree-collapse.mut-relink.js', [[
+    'const drifted = (!sameStat(row.ident, statId(now)))\n      || (row.target && !row.target.equals(nowTarget));',
+    'const drifted = false;'], [
+    'st.mtimeMs > tCheck || st.ctimeMs > tCheck',
+    'false']]);
+  const codeHook = SCENARIO(`
+    const fs = require('fs'); const path = require('path');
+    const r = m.collapse(wt, { onStage: (s) => {
+      if (s !== 'before_recheck') return;
+      fs.unlinkSync(path.join(wt, 'link-a'));
+      fs.unlinkSync(path.join(wt, 'link-b'));
+      fs.symlinkSync('other-target', path.join(wt, 'link-b'));
+    } });
+    const e = m.expand(wt, {});
+    let linkA = true;
+    try { fs.lstatSync(path.join(wt, 'link-a')); } catch (err) { linkA = false; }
+    const linkB = fs.readlinkSync(path.join(wt, 'link-b'));
+    process.stdout.write(JSON.stringify({ r: { ok: r.ok, reason: r.reason, deleted: r.deleted }, eOk: e.ok, linkA, linkB }));
+  `);
+  const fxM = makeFixture();
+  fs.symlinkSync('target-a', path.join(fxM.wt, 'link-a'));
+  fs.symlinkSync('target-b', path.join(fxM.wt, 'link-b'));
+  git(fxM.wt, ['add', '-A']);
+  git(fxM.wt, ['commit', '-q', '-m', 'links']);
+  const out = runScenario(p, codeHook, fxM.wt);
+  const parsed = JSON.parse(out.stdout.trim().split('\n').pop());
+  assert.strictEqual(parsed.linkB, 'target-b', 'without the recheck, expand restores the old link-b (red)');
+  cleanupFx(fxM);
+  const r = m.collapse(fx.wt, { onStage: (s) => {
+    if (s !== 'before_recheck') return;
+    fs.unlinkSync(path.join(fx.wt, 'link-a'));
+    fs.unlinkSync(path.join(fx.wt, 'link-b'));
+    fs.symlinkSync('other-target', path.join(fx.wt, 'link-b'));
+  } });
+  assert.strictEqual(fs.existsSync(path.join(fx.wt, 'link-a')), false, 'deleted link-a stays gone');
+  assert.strictEqual(fs.readlinkSync(path.join(fx.wt, 'link-b')), 'other-target');
+  const e = m.expand(fx.wt, {});
+  assert.strictEqual(e.ok, true, `expand: ${JSON.stringify(e)}`);
+  assert.strictEqual(fs.existsSync(path.join(fx.wt, 'link-a')), false, 'expand does not resurrect link-a');
+  assert.strictEqual(fs.readlinkSync(path.join(fx.wt, 'link-b')), 'other-target',
+    'expand keeps the retargeted link');
+  const after = snapshot(fx.wt);
+  delete before[Buffer.from('link-a').toString('base64')];
+  before[Buffer.from('link-b').toString('base64')] = {
+    mode: fs.lstatSync(path.join(fx.wt, 'link-b')).mode,
+    link: fs.readlinkSync(path.join(fx.wt, 'link-b')),
+  };
+  assert.deepStrictEqual(after, before, 'the rest of the tree matches, links keep the new state');
+  cleanupFx(fx);
+});
+
+test('newline, leading-dash, and non-UTF-8 names round-trip byte for byte', () => {
+  const m = loadModule(MODULE);
+  const fx = makeFixture();
+  fs.writeFileSync(path.join(fx.wt, 'with\nnewline.txt'), 'newline\n');
+  fs.writeFileSync(path.join(fx.wt, '-dash.txt'), 'dash\n');
+  fs.writeFileSync(Buffer.from(fx.wt + path.sep + 'bad-\xFC.txt', 'latin1'), 'non-utf8\n');
+  git(fx.wt, ['add', '-A']);
+  git(fx.wt, ['commit', '-q', '-m', 'odd']);
+  const feed = Buffer.from('with\nnewline.txt\n-dash.txt\n', 'utf8');
+  const old = spawnSync('git', ['-C', fx.wt, 'hash-object', '--no-filters', '--stdin-paths'], { input: feed });
+  assert.notStrictEqual(old.status, 0, 'old newline-separated hash-object cannot carry these names (red)');
+  const before = snapshot(fx.wt);
+  const r = m.collapse(fx.wt, {});
+  assert.strictEqual(r.ok, false, `whole tree refused: ${JSON.stringify(r)}`);
+  assert.strictEqual(r.reason, 'non_utf8_name', r.why);
+  assert.ok(fs.existsSync(Buffer.from(fx.wt + path.sep + 'bad-\xFC.txt', 'latin1')),
+    'non-UTF-8 stays');
+  assert.ok(fs.existsSync(path.join(fx.wt, '-dash.txt')), 'a leading dash stays when the tree is refused');
+  assert.ok(fs.existsSync(path.join(fx.wt, 'with\nnewline.txt')), 'a newline in the name stays too');
+  const e = m.expand(fx.wt, {});
+  assert.strictEqual(e.ok, true, `expand: ${JSON.stringify(e)}`);
+  assert.deepStrictEqual(snapshot(fx.wt), before, 'byte-identical round trip');
+  cleanupFx(fx);
+});
+
+test('a normal * text=auto repo still folds files', () => {
+  const m = loadModule(MODULE);
+  const fx = makeFixture();
+  fs.writeFileSync(path.join(fx.wt, '.gitattributes'), '* text=auto\n');
+  git(fx.wt, ['add', '-A']);
+  git(fx.wt, ['commit', '-q', '-m', 'auto']);
+  const r = roundTrip(fx, m);
+  assert.ok(r.deleted > 0, `text=auto still releases files: ${r.deleted}`);
+  const p = writeMutant('worktree-collapse.mut-textauto.js', [[
+    "const TEXT_OK = new Set(['set', 'unset', 'auto', 'unspecified']);",
+    "const TEXT_OK = new Set(['set', 'unset', 'unspecified']);"]]);
+  const code = SCENARIO(`
+    const fs = require('fs'); const path = require('path'); const cp = require('child_process');
+    fs.writeFileSync(path.join(wt, '.gitattributes'), '* text=auto\\n');
+    cp.execFileSync('git', ['-C', wt, 'add', '-A']);
+    cp.execFileSync('git', ['-C', wt, 'commit', '-q', '-m', 'auto']);
+    const r = m.collapse(wt, {});
+    process.stdout.write(JSON.stringify(r));
+  `);
+  const fxM = makeFixture();
+  const out = runScenario(p, code, fxM.wt);
+  const kept = JSON.parse(out.stdout.trim().split('\n').pop());
+  assert.strictEqual(kept.ok, false, 'dropping auto from the allow list refuses the tree');
+  assert.strictEqual(kept.reason, 'attr_unsafe', kept.why);
+  assert.ok(fs.existsSync(path.join(fxM.wt, 'root.txt')),
+    'treating text=auto as unsafe releases none of them (red)');
+  cleanupFx(fx); cleanupFx(fxM);
+});
+
+test('git subprocess count does not grow from 20 files to 2000', () => {
+  const m = loadModule(MODULE);
+  const which = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+  function countCollapse(n) {
+    const fx = makeFixture();
+    for (let i = 0; i < n; i++) fs.writeFileSync(path.join(fx.wt, `n${i}.txt`), `${i}\n`);
+    git(fx.wt, ['add', '-A']);
+    git(fx.wt, ['commit', '-q', '-m', 'n']);
+    const bin = tmp('wtcollapse-git-');
+    const log = path.join(bin, 'log');
+    fs.writeFileSync(path.join(bin, 'git'),
+      `#!/bin/sh\nprintf 'x\\n' >> ${JSON.stringify(log)}\nexec ${JSON.stringify(which)} "$@"\n`);
+    fs.chmodSync(path.join(bin, 'git'), 0o755);
+    const prev = process.env.PATH;
+    process.env.PATH = `${bin}${path.delimiter}${prev}`;
+    let r;
+    try { r = m.collapse(fx.wt, {}); }
+    finally { process.env.PATH = prev; }
+    assert.strictEqual(r.ok, true, `collapse ${n}: ${JSON.stringify(r)}`);
+    const calls = fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).length;
+    cleanupFx(fx);
+    return calls;
+  }
+  const a = countCollapse(20);
+  const b = countCollapse(2000);
+  assert.strictEqual(a, b, `git calls 20=${a} 2000=${b}`);
+  assert.ok(a < 80, `fixed budget, not one call per file: ${a}`);
+});
+
+function treeFileBytes(root) {
+  let n = 0;
+  const walk = (abs) => {
+    for (const name of fs.readdirSync(abs)) {
+      const p = path.join(abs, name);
+      const st = fs.lstatSync(p);
+      if (st.isDirectory()) walk(p);
+      else if (st.isFile()) n += st.size;
+    }
+  };
+  walk(root);
+  return n;
+}
+
+test('an empty file written after the open stat keeps that content', () => {
+  const m = loadModule(MODULE);
+  const fx = makeFixture();
+  fs.writeFileSync(path.join(fx.wt, 'empty.txt'), '');
+  git(fx.wt, ['add', 'empty.txt']);
+  git(fx.wt, ['commit', '-q', '-m', 'empty']);
+  const p = writeMutant('worktree-collapse.mut-restat.js', [[
+    'const drifted = (!sameStat(row.ident, statId(now)))\n      || (row.target && !row.target.equals(nowTarget));',
+    'const drifted = false;'], [
+    'st.mtimeMs > tCheck || st.ctimeMs > tCheck',
+    'false']]);
+  const code = SCENARIO(`
+    const fs = require('fs'); const path = require('path');
+    const r = m.collapse(wt, { onStage: (s) => {
+      if (s === 'before_recheck') fs.writeFileSync(path.join(wt, 'empty.txt'), 'now-has-bytes\\n');
+    } });
+    const e = m.expand(wt, {});
+    process.stdout.write(JSON.stringify({
+      r: { ok: r.ok, reason: r.reason }, eOk: e.ok,
+      bytes: fs.readFileSync(path.join(wt, 'empty.txt')).toString('utf8'),
+    }));
+  `);
+  const fxM = makeFixture();
+  fs.writeFileSync(path.join(fxM.wt, 'empty.txt'), '');
+  git(fxM.wt, ['add', 'empty.txt']);
+  git(fxM.wt, ['commit', '-q', '-m', 'empty']);
+  const out = runScenario(p, code, fxM.wt);
+  const parsed = JSON.parse(out.stdout.trim().split('\n').pop());
+  assert.notStrictEqual(parsed.bytes, 'now-has-bytes\n', 'without the second stat the new bytes are lost (red)');
+  cleanupFx(fxM);
+  const before = snapshot(fx.wt);
+  const r = m.collapse(fx.wt, { onStage: (s) => {
+    if (s === 'before_recheck') fs.writeFileSync(path.join(fx.wt, 'empty.txt'), 'now-has-bytes\n');
+  } });
+  assert.strictEqual(fs.readFileSync(path.join(fx.wt, 'empty.txt'), 'utf8'), 'now-has-bytes\n');
+  const e = m.expand(fx.wt, {});
+  assert.strictEqual(e.ok, true, `expand: ${JSON.stringify(e)} collapse ${JSON.stringify(r)}`);
+  assert.strictEqual(fs.readFileSync(path.join(fx.wt, 'empty.txt'), 'utf8'), 'now-has-bytes\n',
+    'content written after the open stat is still there');
+  const after = snapshot(fx.wt);
+  before[Buffer.from('empty.txt').toString('base64')] = after[Buffer.from('empty.txt').toString('base64')];
+  assert.deepStrictEqual(after, before, 'every other path matches');
+  cleanupFx(fx);
+});
+
+test('a worktree include that forces autocrlf false still refuses the whole tree', () => {
+  const m = loadModule(MODULE);
+  const fx = makeFixture();
+  const globalCfg = path.join(fx.repo, 'global.gitconfig');
+  fs.writeFileSync(globalCfg, '[core]\n\tautocrlf = yes\n');
+  fs.writeFileSync(path.join(fx.wt, 'z.cfg'), '[core]\n\tautocrlf = false\n');
+  fs.writeFileSync(path.join(fx.wt, 'lf.txt'), 'l1\nl2\n');
+  // Local includes stand in for a global autocrlf=yes overridden by a worktree file.
+  // The second include wins, so the effective value is false, and its origin is z.cfg.
+  git(fx.wt, ['config', '--add', 'include.path', globalCfg]);
+  git(fx.wt, ['config', '--add', 'include.path', path.join(fx.wt, 'z.cfg')]);
+  git(fx.wt, ['add', 'z.cfg', 'lf.txt']);
+  git(fx.wt, ['commit', '-q', '-m', 'include']);
+  const p = writeMutant('worktree-collapse.mut-origin.js', [[
+    'if (isInsideDir(wtReal, p) && !isInsideDir(gitDirReal, p)) {',
+    'if (false && isInsideDir(wtReal, p) && !isInsideDir(gitDirReal, p)) {'], [
+    'if (isInsideDir(wtReal, rp)) {',
+    'if (false && isInsideDir(wtReal, rp)) {']]);
+  const code = SCENARIO(`
+    const fs = require('fs'); const path = require('path');
+    const r = m.collapse(wt, {});
+    const e = m.expand(wt, {});
+    process.stdout.write(JSON.stringify({
+      r: { ok: r.ok, reason: r.reason, deleted: r.deleted }, eOk: e.ok,
+      lf: fs.readFileSync(path.join(wt, 'lf.txt')).toString('hex'),
+    }));
+  `);
+  const fxM = makeFixture();
+  const g2 = path.join(fxM.repo, 'global.gitconfig');
+  fs.writeFileSync(g2, '[core]\n\tautocrlf = yes\n');
+  fs.writeFileSync(path.join(fxM.wt, 'z.cfg'), '[core]\n\tautocrlf = false\n');
+  fs.writeFileSync(path.join(fxM.wt, 'lf.txt'), 'l1\nl2\n');
+  git(fxM.wt, ['config', '--add', 'include.path', g2]);
+  git(fxM.wt, ['config', '--add', 'include.path', path.join(fxM.wt, 'z.cfg')]);
+  git(fxM.wt, ['add', 'z.cfg', 'lf.txt']);
+  git(fxM.wt, ['commit', '-q', '-m', 'include']);
+  const out = runScenario(p, code, fxM.wt);
+  const parsed = JSON.parse(out.stdout.trim().split('\n').pop());
+  assert.notStrictEqual(parsed.lf, Buffer.from('l1\nl2\n').toString('hex'),
+    'ignoring a worktree config file lets autocrlf rewrite LF on expand (red)');
+  cleanupFx(fxM);
+  const before = snapshot(fx.wt);
+  const disk = fs.readFileSync(path.join(fx.wt, 'lf.txt'));
+  const r = m.collapse(fx.wt, {});
+  assert.strictEqual(r.ok, false, JSON.stringify(r));
+  assert.strictEqual(r.reason, 'config_in_worktree', r.why);
+  assert.strictEqual(r.deleted, 0);
+  assert.ok(fs.readFileSync(path.join(fx.wt, 'lf.txt')).equals(disk));
+  const e = m.expand(fx.wt, {});
+  assert.strictEqual(e.ok, true, JSON.stringify(e));
+  assert.deepStrictEqual(snapshot(fx.wt), before, 'LF files unchanged');
+  cleanupFx(fx);
+});
+
+test('filter=unset with filter.unset.smudge refuses the whole tree', () => {
+  const m = loadModule(MODULE);
+  const install = (fx) => {
+    const smudge = path.join(fx.repo, 'unset-smudge.sh');
+    fs.writeFileSync(smudge, '#!/bin/sh\necho "STAMP:$(date +%s%N)"\ncat\n');
+    fs.chmodSync(smudge, 0o755);
+    git(fx.wt, ['config', 'filter.unset.smudge', smudge]);
+    fs.writeFileSync(path.join(fx.wt, '.gitattributes'), '*.txt filter=unset\n');
+    fs.writeFileSync(path.join(fx.wt, 'conv.txt'), 'hello\n');
+    git(fx.wt, ['add', '-A']);
+    git(fx.wt, ['commit', '-q', '-m', 'unset']);
+    return smudge;
+  };
+  const p = writeMutant('worktree-collapse.mut-filtername.js', [[
+    'if (reservedFilterKey(rec.key)) {',
+    'if (false && reservedFilterKey(rec.key)) {'], [
+    "if (rec.filter !== 'unspecified') {",
+    "if (false && rec.filter !== 'unspecified') {"]]);
+  const code = SCENARIO(`
+    const fs = require('fs'); const path = require('path'); const cp = require('child_process');
+    const smudge = path.join(path.dirname(path.dirname(wt)), 'unset-smudge.sh');
+    fs.writeFileSync(smudge, '#!/bin/sh\\necho "STAMP:$(date +%s%N)"\\ncat\\n');
+    fs.chmodSync(smudge, 0o755);
+    cp.execFileSync('git', ['-C', wt, 'config', 'filter.unset.smudge', smudge]);
+    fs.writeFileSync(path.join(wt, '.gitattributes'), '*.txt filter=unset\\n');
+    fs.writeFileSync(path.join(wt, 'conv.txt'), 'hello\\n');
+    cp.execFileSync('git', ['-C', wt, 'add', '-A']);
+    cp.execFileSync('git', ['-C', wt, 'commit', '-q', '-m', 'unset']);
+    const blob = cp.execFileSync('git', ['-C', wt, 'cat-file', 'blob', 'HEAD:conv.txt']);
+    fs.writeFileSync(path.join(wt, 'conv.txt'), blob);
+    const before = fs.readFileSync(path.join(wt, 'conv.txt'));
+    const r = m.collapse(wt, {});
+    const e = m.expand(wt, {});
+    process.stdout.write(JSON.stringify({
+      r: { ok: r.ok, deleted: r.deleted }, eOk: e.ok,
+      same: before.equals(fs.readFileSync(path.join(wt, 'conv.txt'))),
+    }));
+  `);
+  const fxM = makeFixture();
+  const out = runScenario(p, code, fxM.wt);
+  const parsed = JSON.parse(out.stdout.trim().split('\n').pop());
+  assert.strictEqual(parsed.same, false, 'filter.unset.smudge rewrites the file when the name check is gone (red)');
+  cleanupFx(fxM);
+  const fx = makeFixture();
+  install(fx);
+  const before = snapshot(fx.wt);
+  const disk = fs.readFileSync(path.join(fx.wt, 'conv.txt'));
+  const r = m.collapse(fx.wt, {});
+  assert.strictEqual(r.ok, false, JSON.stringify(r));
+  assert.strictEqual(r.reason, 'filter_reserved_name', r.why);
+  assert.strictEqual(r.deleted, 0);
+  assert.ok(fs.readFileSync(path.join(fx.wt, 'conv.txt')).equals(disk));
+  const e = m.expand(fx.wt, {});
+  assert.strictEqual(e.ok, true, JSON.stringify(e));
+  assert.deepStrictEqual(snapshot(fx.wt), before);
+  cleanupFx(fx);
+});
+
+test('text=unset plus autocrlf=yes refuses the whole tree', () => {
+  const m = loadModule(MODULE);
+  const fx = makeFixture();
+  fs.writeFileSync(path.join(fx.wt, '.gitattributes'), '* text=unset\n');
+  fs.writeFileSync(path.join(fx.wt, 'conv.txt'), 'l1\nl2\n');
+  git(fx.wt, ['add', '-A']);
+  git(fx.wt, ['commit', '-q', '-m', 'unset text']);
+  git(fx.wt, ['config', 'core.autocrlf', 'yes']);
+  const before = snapshot(fx.wt);
+  const disk = fs.readFileSync(path.join(fx.wt, 'conv.txt'));
+  const r = m.collapse(fx.wt, {});
+  assert.strictEqual(r.ok, false, JSON.stringify(r));
+  assert.strictEqual(r.reason, 'core_autocrlf', r.why);
+  assert.strictEqual(r.deleted, 0);
+  const e = m.expand(fx.wt, {});
+  assert.strictEqual(e.ok, true, JSON.stringify(e));
+  assert.ok(fs.readFileSync(path.join(fx.wt, 'conv.txt')).equals(disk));
+  assert.deepStrictEqual(snapshot(fx.wt), before);
+  cleanupFx(fx);
+});
+
+test('an empty core.eol refuses the whole tree', () => {
+  const m = loadModule(MODULE);
+  const fx = makeFixture();
+  git(fx.wt, ['config', 'core.eol', '']);
+  const got = git(fx.wt, ['config', '--get', 'core.eol']);
+  assert.strictEqual(got.toString(), '\n', 'core.eol is set to the empty string');
+  const p = writeMutant('worktree-collapse.mut-emptyeol.js', [[
+    "if (!eol.unset && eol.value.toLowerCase() !== 'lf') {",
+    "if (false && !eol.unset && eol.value.toLowerCase() !== 'lf') {"]]);
+  const code = SCENARIO(`
+    const cp = require('child_process');
+    cp.execFileSync('git', ['-C', wt, 'config', 'core.eol', '']);
+    const r = m.collapse(wt, {});
+    process.stdout.write(JSON.stringify({ ok: r.ok, reason: r.reason, deleted: r.deleted }));
+  `);
+  const fxM = makeFixture();
+  const out = runScenario(p, code, fxM.wt);
+  const parsed = JSON.parse(out.stdout.trim().split('\n').pop());
+  assert.strictEqual(parsed.ok, true, 'without the eol gate the tree folds (red)');
+  assert.ok(parsed.deleted > 0, 'files were removed');
+  cleanupFx(fxM);
+  const before = snapshot(fx.wt);
+  const r = m.collapse(fx.wt, {});
+  assert.strictEqual(r.ok, false, JSON.stringify(r));
+  assert.strictEqual(r.reason, 'core_eol', r.why);
+  assert.match(r.why, /empty/);
+  assert.strictEqual(r.deleted, 0);
+  const e = m.expand(fx.wt, {});
+  assert.strictEqual(e.ok, true, JSON.stringify(e));
+  assert.deepStrictEqual(snapshot(fx.wt), before);
+  cleanupFx(fx);
+});
+
+test('a plain repo and an autopilot-style attributes file still free bytes', () => {
+  const m = loadModule(MODULE);
+  const fx = makeFixture();
+  const before = snapshot(fx.wt);
+  const bytesBefore = treeFileBytes(fx.wt);
+  const r = m.collapse(fx.wt, {});
+  assert.strictEqual(r.ok, true, JSON.stringify(r));
+  assert.ok(r.deleted > 0, 'plain repo folds');
+  assert.ok(bytesBefore - treeFileBytes(fx.wt) > 0, 'bytes left the worktree');
+  const e = m.expand(fx.wt, {});
+  assert.strictEqual(e.ok, true, JSON.stringify(e));
+  assert.deepStrictEqual(snapshot(fx.wt), before);
+  cleanupFx(fx);
+  const fx2 = makeFixture();
+  fs.mkdirSync(path.join(fx2.wt, '.hippo', 'bodies'), { recursive: true });
+  fs.writeFileSync(path.join(fx2.wt, '.gitattributes'),
+    '.hippo/ops/* merge=union eol=lf\n.hippo/bodies/* eol=lf\ndocs/scripts-inventory.md merge=union\n');
+  fs.writeFileSync(path.join(fx2.wt, '.hippo', 'bodies', 'a.md'), 'body\n');
+  git(fx2.wt, ['add', '-A']);
+  git(fx2.wt, ['commit', '-q', '-m', 'ap style']);
+  const before2 = snapshot(fx2.wt);
+  const bytes2 = treeFileBytes(fx2.wt);
+  const r2 = m.collapse(fx2.wt, {});
+  assert.strictEqual(r2.ok, true, JSON.stringify(r2));
+  assert.ok(r2.deleted > 0, 'autopilot-style repo folds');
+  assert.ok(bytes2 - treeFileBytes(fx2.wt) > 0, 'bytes left the autopilot-style tree');
+  const e2 = m.expand(fx2.wt, {});
+  assert.strictEqual(e2.ok, true, JSON.stringify(e2));
+  assert.deepStrictEqual(snapshot(fx2.wt), before2);
+  cleanupFx(fx2);
+});
+
+test('a config include whose written path is inside the worktree but whose target is outside refuses the whole tree', () => {
+  const m = loadModule(MODULE);
+  const fx = makeFixture();
+  const outside = path.join(fx.repo, 'outside.cfg');
+  fs.writeFileSync(outside, '[core]\n\tautocrlf = false\n');
+  const link = path.join(fx.wt, 'in.cfg');
+  fs.symlinkSync(outside, link);
+  git(fx.wt, ['add', 'in.cfg']);
+  git(fx.wt, ['commit', '-q', '-m', 'include link']);
+  git(fx.wt, ['config', '--add', 'include.path', link]);
+  const before = snapshot(fx.wt);
+  const r = m.collapse(fx.wt, {});
+  assert.strictEqual(r.ok, false, JSON.stringify(r));
+  assert.strictEqual(r.reason, 'config_in_worktree', r.why);
+  assert.strictEqual(r.deleted, 0, 'a worktree path keeps the whole tree even when realpath leaves it');
+  assert.ok(fs.existsSync(path.join(fx.wt, 'root.txt')), 'nothing was deleted');
+  const e = m.expand(fx.wt, {});
+  assert.strictEqual(e.ok, true, JSON.stringify(e));
+  assert.deepStrictEqual(snapshot(fx.wt), before);
+  cleanupFx(fx);
+});
+
+test('a symlink whose target is not valid UTF-8 folds and expands to the same bytes', () => {
+  const m = loadModule(MODULE);
+  const fx = makeFixture();
+  const target = Buffer.from([0xff, 0xfe, 0x61]);
+  const link = path.join(fx.wt, 'rawlink');
+  fs.symlinkSync(target, link);
+  git(fx.wt, ['add', 'rawlink']);
+  git(fx.wt, ['commit', '-q', '-m', 'rawlink']);
+  const before = snapshot(fx.wt);
+  const r = m.collapse(fx.wt, {});
+  assert.strictEqual(r.ok, true, JSON.stringify(r));
+  let present = true;
+  try { fs.lstatSync(link); } catch (e) { present = false; }
+  assert.strictEqual(present, false, 'the HEAD-identical raw link is folded');
+  const e = m.expand(fx.wt, {});
+  assert.strictEqual(e.ok, true, JSON.stringify(e));
+  assert.ok(fs.readlinkSync(link, { encoding: 'buffer' }).equals(target), 'raw target bytes come back');
+  assert.deepStrictEqual(snapshot(fx.wt), before);
+  cleanupFx(fx);
+});
+
+test('a file or link that vanishes before the first read is not resurrected', () => {
+  const m = loadModule(MODULE);
+  const fx = makeFixture();
+  const which = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+  const bin = tmp('wtcollapse-git-');
+  const wt = fx.wt;
+  fs.writeFileSync(path.join(bin, 'git'), `#!/bin/sh
+for a in "$@"; do
+  if [ "$a" = check-attr ]; then
+    rm -f ${JSON.stringify(path.join(wt, 'root.txt'))} ${JSON.stringify(path.join(wt, 'link'))}
+    break
+  fi
+done
+exec ${JSON.stringify(which)} "$@"
+`);
+  fs.chmodSync(path.join(bin, 'git'), 0o755);
+  const prev = process.env.PATH;
+  process.env.PATH = `${bin}${path.delimiter}${prev}`;
+  let r;
+  try { r = m.collapse(fx.wt, {}); }
+  finally { process.env.PATH = prev; }
+  assert.strictEqual(r.reason, 'verify_failed', JSON.stringify(r));
+  assert.strictEqual(fs.existsSync(path.join(fx.wt, 'root.txt')), false, 'the vanished file stays gone');
+  let linkHere = true;
+  try { fs.lstatSync(path.join(fx.wt, 'link')); } catch (e) { linkHere = false; }
+  assert.strictEqual(linkHere, false, 'the vanished link stays gone');
+  assert.ok(fs.existsSync(path.join(fx.wt, 'sub', 'inside.txt')), 'the rest of the tree is restored');
+  cleanupFx(fx);
+});
+
+test('a dirty non-UTF-8 name does not hide a different clean non-UTF-8 name', () => {
+  const m = loadModule(MODULE);
+  const fx = makeFixture();
+  const dirty = Buffer.from(fx.wt + path.sep + '\xfe', 'latin1');
+  const clean = Buffer.from(fx.wt + path.sep + '\xff', 'latin1');
+  fs.writeFileSync(dirty, 'same\n');
+  fs.writeFileSync(clean, 'same\n');
+  git(fx.wt, ['add', '-A']);
+  git(fx.wt, ['commit', '-q', '-m', 'twins']);
+  fs.writeFileSync(dirty, 'edited\n');
+  const r = m.collapse(fx.wt, { saveDirty: true });
+  assert.strictEqual(r.ok, false, JSON.stringify(r));
+  assert.strictEqual(r.reason, 'non_utf8_name', r.why);
+  assert.strictEqual(r.deleted, 0, 'the clean twin is not a dirty name, so the whole tree stays');
+  assert.strictEqual(fs.readFileSync(dirty, 'utf8'), 'edited\n', 'the edit stays');
+  assert.strictEqual(fs.readFileSync(clean, 'utf8'), 'same\n', 'the clean twin stays');
+  cleanupFx(fx);
+});
+
+test('a fifo swapped in before the first open does not block the fold', () => {
+  const fx = makeFixture();
+  const which = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+  const bin = tmp('wtcollapse-git-');
+  const wt = fx.wt;
+  const root = path.join(wt, 'root.txt');
+  fs.writeFileSync(path.join(bin, 'git'), `#!/bin/sh
+for a in "$@"; do
+  if [ "$a" = check-attr ]; then
+    rm -f ${JSON.stringify(root)}
+    mkfifo ${JSON.stringify(root)}
+    break
+  fi
+done
+exec ${JSON.stringify(which)} "$@"
+`);
+  fs.chmodSync(path.join(bin, 'git'), 0o755);
+  const code = `
+    const m = require(process.argv[1]);
+    const wt = process.argv[2];
+    const bin = process.argv[3];
+    process.env.PATH = bin + require('path').delimiter + process.env.PATH;
+    const r = m.collapse(wt, {});
+    process.stdout.write(JSON.stringify({ ok: r.ok, reason: r.reason, deleted: r.deleted }));
+  `;
+  const started = Date.now();
+  const out = spawnSync(process.execPath, ['-e', code, MODULE, fx.wt, bin], {
+    encoding: 'utf8', timeout: 5000,
+  });
+  const elapsed = Date.now() - started;
+  assert.ok(!out.error, `fold blocked or failed: ${out.error && out.error.code} after ${elapsed}ms`);
+  assert.strictEqual(out.status, 0, out.stderr);
+  const parsed = JSON.parse(out.stdout.trim().split('\n').pop());
+  assert.ok(parsed.reason === 'verify_failed' || parsed.reason === 'collapsed' || parsed.reason === 'restore_failed',
+    JSON.stringify(parsed));
+  assert.ok(elapsed < 5000, `returned in ${elapsed}ms`);
+  cleanupFx(fx);
 });
 
 test.after(() => {

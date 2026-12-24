@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- grok 邊界紀錄邊寫邊精簡並設上限，背景派工結束會刪掉（Fleet-Task 01MAKYB4TMTV3W1E6EQFZS6BN2，no version bump）：`scripts/lib/grok-boundary-compact.js` 在工人跑的時候把判讀用得到的行接到 `.part` 並還掉讀過的空間；精簡後超過 200 MB，或原檔占用到 1 GB 仍壓不下來，就標記超過上限。正常結束由父行程的 `cleanup()` 或背景子行程的 EXIT trap 刪掉紀錄；被強制結束留下的目前沒有人自動刪，會留在原處。判讀規則不變。主目錄有變但紀錄超過上限或精簡失敗時退件並寫明原因。
 - 隔離執行工具（`isolated-run.sh`）：保存輸入用的檔案代號 9 不再漏給被測程式。
 - 審查與代寫的派工登記活行程時帶上單號（Fleet-Task 01MAM0R0VPY0HVC4S2QRNDB1TK，no version bump）：`dispatch-review.sh` 與 `dispatch-author.sh` 呼叫 `agent_event_emit_init` 時帶第四個參數，解析順序 `--fleet-task` → 環境變數（`AUTOPILOT_FLEET_TASK`、`AUTOPILOT_UPSTREAM_TASK_ID`）→ 任務書或規格檔的 `Fleet-Task` 那一行 → cwd 頭提交的 trailer，解析共用 `scripts/lib/fleet-task-ref.js` 的 `resolve-parent`／`find-in-file`（新 helper `agent_event_resolve_task_id` 在 `scripts/lib/agent-event-emit.sh`）；格式不合法視同沒有。三支派工腳本（hetero、review、author）都沒有單號時照常派工，標準錯誤印一行含「沒綁單」的提示，行為、結束碼與其他行程不變。測試：`hooks/tests/dispatch-carries-task.test.js`。
 - 守門外殼整條都在登記期限內結束，被截斷的階段留紀錄（Fleet-Task 01MAKQK7M6B8X0KF897WM3HM6Q，no version bump）：`fleet-hook-run` 從腳本開始就計時，hookq、fleet-hook、最後的 node 與寫紀錄共用一個期限（每支守門一格，測試拿 hooks.json 的登記值比對，環境變數只能調短），原生階段先讓出 node 的時間；每個被截斷的階段在 gate-events.jsonl 記一筆 `inner_timeout`（stage、ms）。計時改讀 `/proc/uptime`，正常路徑少起行程。刪掉 `fleet-send-work-order-guard` 裡沒人呼叫的來訊查找。

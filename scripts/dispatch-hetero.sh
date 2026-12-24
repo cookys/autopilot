@@ -2302,6 +2302,7 @@ _reexec_self_after_lock_release() {
   # re-exec. The successor creates its own fresh dir at startup.
   [ -n "${_BOUNDARY_DETAIL_DIR:-}" ] && rm -rf -- "$_BOUNDARY_DETAIL_DIR"
   _BOUNDARY_DETAIL_DIR=""
+  declare -F grok_boundary_drop >/dev/null 2>&1 && grok_boundary_drop
   [ -n "${HETERO_ORIG_STDERR:-}" ] && exec {HETERO_ORIG_STDERR}>&-
   exec "$0" "$@" < /dev/null
   exit 1
@@ -2816,7 +2817,7 @@ cleanup() {
   [ -n "${AGY_STDERR:-}" ] && rm -f "$AGY_STDERR"
   [ -n "${AGY_PARSED:-}" ] && rm -f "$AGY_PARSED"
   [ -n "${CCSHIM_ENVELOPE:-}" ] && rm -f "$CCSHIM_ENVELOPE"
-  [ -n "${GROK_BOUNDARY_LOG:-}" ] && rm -f -- "$GROK_BOUNDARY_LOG"
+  declare -F grok_boundary_drop >/dev/null 2>&1 && grok_boundary_drop
   # Boundary detail files (fleet 01MAHB8KFG7CNMDAQT0RBX3Q1Z): the parent clears the variable
   # after spawning the detached child, so this delete never races the child's own check.
   [ -n "${_BOUNDARY_DETAIL_DIR:-}" ] && rm -rf -- "$_BOUNDARY_DETAIL_DIR"
@@ -17187,6 +17188,7 @@ _wait_worker_with_watchdog() {
       _arm_worker_watchdog "$secs"
     fi
   fi
+  grok_boundary_compact_start "$rp"
   COMMIT_QUIET_ENDED=0
   if [[ "${COMMIT_QUIET_SECS:-0}" =~ ^[0-9]+$ ]] && [ "${COMMIT_QUIET_SECS:-0}" -gt 0 ] \
      && [ -n "${WT:-}" ] && [ -n "${BASE_SHA:-}" ] && [ -n "${LOG:-}" ]; then
@@ -17194,6 +17196,7 @@ _wait_worker_with_watchdog() {
   fi
   wait "$rp"
   AGENT_EXIT=$?
+  grok_boundary_compact_stop
   [ "$COMMIT_QUIET_ENDED" -eq 1 ] && AGENT_EXIT=0
   if [ -n "${WATCHDOG_TOKEN_FILE:-}" ] && [ -f "${WATCHDOG_TOKEN_FILE}.fired" ]; then
     # Fired means TERM was sent and the watchdog is inside its grace window.
@@ -17264,6 +17267,57 @@ grok_boundary_arm() {
     GROK_BOUNDARY_PREFIX+=(--seccomp-bpf)
   fi
   GROK_BOUNDARY_PREFIX+=(-s 4096 -o "$GROK_BOUNDARY_LOG" -e trace=chdir,fchdir,clone,clone3,fork,vfork,open,openat,openat2,creat,unlink,unlinkat,rename,renameat,renameat2,mkdir,mkdirat,rmdir,truncate,symlink,symlinkat,link,linkat --)
+}
+
+grok_boundary_compact_start() { # <worker pid>：紀錄每多占 32 MB 就精簡一次，工人結束就停
+  GROK_BOUNDARY_COMPACT_PID=""
+  GROK_BOUNDARY_COMPACT_FAILED=""
+  [ -n "${GROK_BOUNDARY_LOG:-}" ] && [ -f "$GROK_BOUNDARY_LOG" ] || return 0
+  # 離開碼就是最後一次精簡的結果（4＝失敗且沒有恢復）：磁碟滿時寫不了檔，只能靠離開碼傳。
+  # 停止用管線通知，不送訊號：剛 fork、還沒執行到自己 trap 的子殼收到 TERM，bash 會在裡面跑
+  # 父行程的 EXIT trap，也就是 cleanup()，把這一輪的紀錄和明細目錄都刪掉（主機測試真的發生過）。
+  exec {GROK_BOUNDARY_COMPACT_FD}> >(
+    exec >/dev/null 2>&1
+    log="$GROK_BOUNDARY_LOG"; failed=0
+    while kill -0 "$1" 2>/dev/null; do
+      read -r -t "${GROK_BOUNDARY_COMPACT_POLL:-10}" line # 讀到一行＝叫停，讀到檔尾＝父行程不在了，大於 128＝時間到
+      [ $? -gt 128 ] || break
+      blocks="$(stat -c %b "$log")" || break
+      [ "$blocks" -ge "${GROK_BOUNDARY_COMPACT_BLOCKS:-65536}" ] || continue # 每塊 512 位元組：32 MB
+      node "$SELF_DIR/lib/grok-boundary-compact.js" "$log" < /dev/null
+      case $? in 0|3) failed=0 ;; *) failed=4 ;; esac # 3＝超過上限，已經記在 .pos
+      blocks="$(stat -c %b "$log")" || break
+      if [ "$blocks" -ge "${GROK_BOUNDARY_HARD_BLOCKS:-2097152}" ]; then # 1 GB：精簡沒有作用，放棄歸因
+        # 標記發布成功才清空原檔；發布失敗時原檔是唯一的證據，留著並回報失敗。
+        if printf '%s' '{"raw":0,"out":0,"full":true,"open":[]}' > "$log.pos.tmp" && mv -f "$log.pos.tmp" "$log.pos"; then
+          failed=0
+          : > "$log"
+        else
+          failed=4
+        fi
+      fi
+    done
+    exit "$failed"
+  )
+  GROK_BOUNDARY_COMPACT_PID=$!
+}
+
+grok_boundary_compact_stop() { # 正在精簡就等它做完，避免和最後一次重疊；沒恢復的失敗留給判讀入口
+  [ -n "${GROK_BOUNDARY_COMPACT_PID:-}" ] || return 0
+  local rc=0
+  # 用外部指令寫：poller 已經自己結束時，SIGPIPE 只會打到那個指令，不會打到派工端。
+  env printf '\n' >&"$GROK_BOUNDARY_COMPACT_FD" 2>/dev/null || true
+  exec {GROK_BOUNDARY_COMPACT_FD}>&-
+  wait "$GROK_BOUNDARY_COMPACT_PID" 2>/dev/null || rc=$?
+  [ "$rc" -eq 0 ] || GROK_BOUNDARY_COMPACT_FAILED=1
+  GROK_BOUNDARY_COMPACT_PID=""
+}
+
+grok_boundary_drop() { # 停掉精簡，刪掉這一輪的紀錄與附檔
+  grok_boundary_compact_stop
+  [ -n "${GROK_BOUNDARY_LOG:-}" ] || return 0
+  rm -f -- "$GROK_BOUNDARY_LOG" "$GROK_BOUNDARY_LOG.part" "$GROK_BOUNDARY_LOG.pos" "$GROK_BOUNDARY_LOG.pos.tmp"
+  GROK_BOUNDARY_LOG=""
 }
 
 # --- Child-process environment allowlist (chain protection A) ---------------------------------
@@ -19279,7 +19333,7 @@ check_main_checkout_boundary() {
       HANDS_BOUNDARY_CODE="main_checkout_mutated"
       delta="$(main_checkout_describe_delta "${MAIN_CHECKOUT_BEFORE_PARTS:-}" "$after_parts" "$detail_pfx_b" "$detail_pfx_a")"
       leaks="$(main_checkout_wt_symlink_leaks "$WT")"
-      HANDS_BOUNDARY_ERROR="boundary_rejected: main checkout mutated during the round under ${MAIN_CHECKOUT:-?} (${delta}; before=${MAIN_CHECKOUT_BEFORE:0:12} after=${after:0:12}); the rail cannot attribute the change, so the round is discarded with the worktree retained — re-dispatch once the main checkout is quiescent"
+      HANDS_BOUNDARY_ERROR="boundary_rejected: main checkout mutated during the round under ${MAIN_CHECKOUT:-?} (${delta}; before=${MAIN_CHECKOUT_BEFORE:0:12} after=${after:0:12}); the rail cannot attribute the change, so the round is discarded with the worktree retained — re-dispatch once the main checkout is quiescent${GROK_BOUNDARY_NOTE:+ (${GROK_BOUNDARY_NOTE})}"
       [ -z "$leaks" ] || HANDS_BOUNDARY_ERROR="${HANDS_BOUNDARY_ERROR}. Likely cause: the worktree holds symlink(s) into the main checkout (${leaks}); a write through one lands in the main checkout (BL-0416: vite's node_modules/.vite-temp). Remove the symlink and install dependencies inside the worktree"
       return 1
     fi
@@ -21030,7 +21084,7 @@ detached_main() {
   # release and _ticket_lock_release's own digest pass is safe. INT/TERM/HUP funnel through
   # `exit` because a default signal disposition kills the shell WITHOUT running the EXIT
   # trap; AFTER_RUN_SIGNALLED marks the interrupt so the hook never runs on a dead run.
-  trap '_digest_lock_release' EXIT
+  trap '_digest_lock_release; grok_boundary_drop' EXIT
   # lane locklk2-1224: the INT/TERM/HUP traps used to only mark + exit — the engine tree
   # kept running as an orphan until its own timeout. Each handler now stops the worker
   # THIS dispatch started first (TERM the worker session, bounded grace, then KILL) and
@@ -21450,7 +21504,7 @@ dispatch_detached_run() {
     declare -f release_local_lease local_lease_json run_fixture_literal_advisory 2>/dev/null || true
     declare -f dispatch_lane_json dispatch_seat_json dispatch_seat_source dispatch_seat_name _dispatch_seat_pick dispatch_fleet_task_json dispatch_pool_json dispatch_brief_header_json dispatch_size_value dispatch_size_json dispatch_attr_fields 2>/dev/null || true
     declare -f agy_print_timeout agy_edit_only_directive agy_assert_disposable_home die_precondition fell_back_json_suffix hetero_log_fallback child_session_env_setup worker_env_build repo_identity_of _repo_identity_json_str repo_identity_resolve_fields manifest_session_id_json manifest_child_session_json child_session_mint json_escape _flat_json_escape extract_json_value json_array_first _task_fail_note task_fail_line_mode record_task_fail_line emit grok_effort_live_enum grok_effort_clamp grok_effort_note reap_container worker_group_signal_target prepare_managed_codex_home cleanup_managed_codex_home _self_pgid _watchdog_sleeppid_cmdline_has_tag _cancel_worker_watchdog _setsid_wait_worker_sid _watchdog_worker_alive _watchdog_signal_worker _hetero_resolve_watch_limits _hetero_watch_limits_line _watchdog_sleep_sample _watchdog_progress_sample _watchdog_fire _arm_worker_watchdog _worker_has_busy_descendant _watchdog_proc_stat_rest _watchdog_proc_starttime _watchdog_leader_alive _watchdog_group_has_live_member _worker_tree_diag _cq_diag _supervise_commit_quiet _hetero_registry_start _hetero_registry_end _wait_worker_with_watchdog _verify_no_setsid_watchdog_or_disarm normalize_timeout_seconds _runner_tree_live_pids _wait_runner_tree_empty run_worker run_agent compute_artifacts _sparse_restore_skip_worktree _sparse_staged_deletion_dir capture_structured_provider_error _prefer_structured_classified_error passive_capture opencode_seal_proxy_alive \
-      _is_engine_unavailable _hetero_runner_token _capability_write_note _capability_write_suppress_now seat_strike_capture mirror_sync classify_outcome _emit_question_waiting_event _repo_root_common_git_dir _candidate_mainline_ref _candidate_ancestry_ok sync_branch_to_repo_root publish_candidate_branch heartbeat_loop detached_main seal_runner_prompt_bytes write_manifest manifest_finalize run_strict_contract_postchecks run_strict_boundary_postcheck run_strict_staged_precheck run_wrapper_diff_secret_scan run_wrapper_write_scope_check write_scope_absent_log run_strict_acceptance_checks resolve_tip_verify_commands run_tip_verify _verify_slot_acquire _verify_slot_release _fp_unverifiable _fp_part _fp_head _fp_ancestor _fp_run_commits _fp_own_ref _fp_walk_untracked _fp_idx_flags _fp_detail_clean_path _fp_detail_clean_lines main_checkout_fingerprint main_checkout_parts_digest main_checkout_describe_delta main_checkout_describe_changes main_checkout_detail_walk main_checkout_detail_names main_checkout_ro_warning_eligible main_checkout_worker_ro_proof main_checkout_wt_symlink_leaks main_checkout_validate_sibling_ref_prefix main_checkout_validate_sibling_path_prefix main_checkout_seed_sibling_env_defaults build_hands_git_env grok_boundary_foreign_ignored main_checkout_ref_advance_ignorable check_main_checkout_boundary check_main_checkout_ro_warning boundary_warning_json_build grok_boundary_arm run_hands_content_gate run_hands_backlog_gate run_hands_backlog_reconcile_gate emit_result_usage_json emit_result_ledger_usage_json manifest_stamp_usage \
+      _is_engine_unavailable _hetero_runner_token _capability_write_note _capability_write_suppress_now seat_strike_capture mirror_sync classify_outcome _emit_question_waiting_event _repo_root_common_git_dir _candidate_mainline_ref _candidate_ancestry_ok sync_branch_to_repo_root publish_candidate_branch heartbeat_loop detached_main seal_runner_prompt_bytes write_manifest manifest_finalize run_strict_contract_postchecks run_strict_boundary_postcheck run_strict_staged_precheck run_wrapper_diff_secret_scan run_wrapper_write_scope_check write_scope_absent_log run_strict_acceptance_checks resolve_tip_verify_commands run_tip_verify _verify_slot_acquire _verify_slot_release _fp_unverifiable _fp_part _fp_head _fp_ancestor _fp_run_commits _fp_own_ref _fp_walk_untracked _fp_idx_flags _fp_detail_clean_path _fp_detail_clean_lines main_checkout_fingerprint main_checkout_parts_digest main_checkout_describe_delta main_checkout_describe_changes main_checkout_detail_walk main_checkout_detail_names main_checkout_ro_warning_eligible main_checkout_worker_ro_proof main_checkout_wt_symlink_leaks main_checkout_validate_sibling_ref_prefix main_checkout_validate_sibling_path_prefix main_checkout_seed_sibling_env_defaults build_hands_git_env grok_boundary_foreign_ignored main_checkout_ref_advance_ignorable check_main_checkout_boundary check_main_checkout_ro_warning boundary_warning_json_build grok_boundary_arm grok_boundary_compact_start grok_boundary_compact_stop grok_boundary_drop run_hands_content_gate run_hands_backlog_gate run_hands_backlog_reconcile_gate emit_result_usage_json emit_result_ledger_usage_json manifest_stamp_usage \
       capture_scratch_files exam_proxy_death_capture_commit _cont_terminal_on_exit _cont_finalize_or_die local_lease_json release_local_lease run_fixture_literal_advisory \
       reap_worktree reap_worktree_minimal _wt_append_orphan_path _wt_open_lock_fd _wt_ensure_config _wt_validate_path _wt_git_worktree_remove \
       _wt_has_control_chars _wt_resolve_repo_root _wt_read_marker_created_at _wt_json_escape _wt_is_live \

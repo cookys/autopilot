@@ -110,10 +110,19 @@ test('wiring: worktrees of affected-suites and post-merge-suite go to the big-sc
 
 // Run dispatch-hetero's own cleanup() (extracted verbatim) with the grok strace log set. The path goes in
 // through the environment, never into the bash source.
+function extractFn(src, name) {
+  const m = src.match(new RegExp(`^${name}\\(\\) \\{[^\\n]*\\n[\\s\\S]*?\\n\\}\\n`, 'm'));
+  assert.ok(m, `${name}() not found in dispatch-hetero.sh`);
+  return m[0];
+}
+
 function runCleanup(src, logFile) {
   const m = src.match(/^cleanup\(\) \{\n[\s\S]*?\n\}\n/m);
   assert.ok(m, 'cleanup() not found in dispatch-hetero.sh');
-  const script = `${m[0]}\nrelease_local_lease() { :; }\nreap_cnative_config_dir() { :; }\nreap_sandbox_config_dir() { :; }\nLOCAL_LEASE_GRANTED=0\nGROK_BOUNDARY_LOG="$BIG_TMP_TEST_LOG"\ncleanup\n`;
+  // cleanup() calls grok_boundary_drop, which calls grok_boundary_compact_stop. Both have to
+  // be in the extracted script or declare -F skips the delete.
+  const fns = `${extractFn(src, 'grok_boundary_compact_stop')}${extractFn(src, 'grok_boundary_drop')}`;
+  const script = `${fns}\n${m[0]}\nrelease_local_lease() { :; }\nreap_cnative_config_dir() { :; }\nreap_sandbox_config_dir() { :; }\nLOCAL_LEASE_GRANTED=0\nGROK_BOUNDARY_LOG="$BIG_TMP_TEST_LOG"\ncleanup\n`;
   return spawnSync('bash', ['-c', script], { encoding: 'utf8', env: { PATH: process.env.PATH, AUTOPILOT_ACCOUNTS_DIR: process.env.AUTOPILOT_ACCOUNTS_DIR || path.join(SCRATCH, "accounts"), BIG_TMP_TEST_LOG: logFile } }); // nothing else: cleanup() rm -rf's caller paths
 }
 
@@ -121,16 +130,48 @@ test('dispatch-hetero cleanup() removes the grok strace log; negative control wi
   const src = fs.readFileSync(path.join(__dirname, 'dispatch-hetero.sh'), 'utf8');
   const log = path.join(SCRATCH, 'dispatch-hetero-grok-boundary-a');
   fs.writeFileSync(log, 'strace\n');
+  fs.writeFileSync(`${log}.part`, 'part\n');
+  fs.writeFileSync(`${log}.pos`, '{}');
   const r = runCleanup(src, log);
   assert.equal(r.status, 0, r.stderr);
   assert.ok(!fs.existsSync(log), 'grok strace log left behind');
+  assert.ok(!fs.existsSync(`${log}.part`) && !fs.existsSync(`${log}.pos`), 'sidecars left behind');
 
-  const mutant = src.replace(/^ {2}\[ -n "\$\{GROK_BOUNDARY_LOG:-\}" \] && rm -f -- "\$GROK_BOUNDARY_LOG"\n/m, '');
-  assert.notEqual(mutant, src, 'removal line not found');
+  // The cleanup() call, not the same line in the re-exec helper.
+  const needle = '  [ -n "${CCSHIM_ENVELOPE:-}" ] && rm -f "$CCSHIM_ENVELOPE"\n  declare -F grok_boundary_drop >/dev/null 2>&1 && grok_boundary_drop\n';
+  assert.equal(src.split(needle).length, 2, 'cleanup removal line not unique');
+  const mutant = src.replace(needle, '  [ -n "${CCSHIM_ENVELOPE:-}" ] && rm -f "$CCSHIM_ENVELOPE"\n');
   const log2 = path.join(SCRATCH, 'dispatch-hetero-grok-boundary-b');
   fs.writeFileSync(log2, 'strace\n');
   runCleanup(mutant, log2);
   assert.ok(fs.existsSync(log2), 'negative control: without the line the log must survive');
+});
+
+test('grok_boundary_arm keeps the files of every earlier round, however old', () => {
+  const src = fs.readFileSync(path.join(__dirname, 'dispatch-hetero.sh'), 'utf8');
+  const root = path.join(SCRATCH, 'arm-root');
+  fs.mkdirSync(root, { mode: 0o700 });
+  const old = path.join(root, 'dispatch-hetero-grok-boundary-old');
+  fs.writeFileSync(old, 'old\n');
+  fs.writeFileSync(`${old}.part`, 'p');
+  const past = Date.now() / 1000 - 2 * 24 * 3600;
+  fs.utimesSync(old, past, past);
+  fs.utimesSync(`${old}.part`, past, past);
+  const script = `${extractFn(src, 'grok_boundary_arm')}\nexport IS_GROK=1 SELF_DIR AUTOPILOT_BIG_TMP\ngrok_boundary_arm\n`;
+  const r = spawnSync('bash', ['-c', script], {
+    encoding: 'utf8',
+    env: {
+      PATH: process.env.PATH,
+      SELF_DIR: __dirname,
+      AUTOPILOT_ACCOUNTS_DIR: path.join(root, 'accounts'),
+      AUTOPILOT_BIG_TMP: root,
+      IS_GROK: '1',
+    },
+  });
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(fs.existsSync(old), 'an earlier boundary log was deleted');
+  assert.ok(fs.existsSync(`${old}.part`), 'an earlier sidecar was deleted');
+  assert.equal(fs.readdirSync(root).length, 3, 'arm did not create its own log');
 });
 
 test('dispatch-hetero puts the grok strace log on the big-scratch root', () => {

@@ -168,7 +168,7 @@
    "kind": "scratch",
    "owner": "scripts/dispatch-hetero.sh",
    "retention_days": 1,
-   "reason": "grok strace log of one worker round under lib/big-tmp.js's root; removed by cleanup() (EXIT trap); a SIGKILLed round's log is left to the host's daily cleanup timer"
+   "reason": "grok strace log of one worker round under lib/big-tmp.js's root (pattern also covers the .part and .pos sidecars). A normal end is removed by the parent cleanup() or by the detached child's EXIT trap (grok_boundary_drop). A round killed before that trap runs leaves its files there: nothing deletes them automatically today."
   },
   {
    "pattern": "dispatch-author-codex-*",

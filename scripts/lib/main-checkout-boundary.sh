@@ -106,8 +106,35 @@ grok_boundary_foreign_ignored() {
   [ "${IS_GROK:-0}" -eq 1 ] || return 1
   [ "${GROK_BOUNDARY_SCOPE:-}" = ownproc ] || return 1
   [ -n "${GROK_BOUNDARY_LOG:-}" ] && [ -f "${GROK_BOUNDARY_LOG}" ] || return 1
-  local verdict=""
-  verdict="$(node - "$GROK_BOUNDARY_LOG" "$MAIN_CHECKOUT" "${WT:-}" "${BRANCH:-}" <<'NODE'
+  local verdict="" _gb_read="$GROK_BOUNDARY_LOG" _gb_rc=0 _gb_js=""
+  GROK_BOUNDARY_NOTE=""
+  # The poller's last compaction failed and no later one recovered (grok_boundary_compact_stop
+  # sets this). strace writes to the same disk, so the raw log may miss lines too: do not read it.
+  if [ -n "${GROK_BOUNDARY_COMPACT_FAILED:-}" ]; then
+    GROK_BOUNDARY_NOTE="無法精簡"
+    return 1
+  fi
+  # No .pos: this round was never compacted. Read the raw strace, same as before.
+  # A .pos means compaction ran: finish the tail, then judge the .part. Exit 3 (over
+  # the cap) or any other failure cannot say who wrote the checkout, so reject.
+  if [ -f "${GROK_BOUNDARY_LOG}.pos" ]; then
+    # A detached child rebuilds this function from a state file, so BASH_SOURCE is not this
+    # directory there: use the rail's SELF_DIR, and BASH_SOURCE only when sourced on its own.
+    _gb_js="${SELF_DIR:-}/lib/grok-boundary-compact.js"
+    [ -f "$_gb_js" ] || _gb_js="$(dirname "${BASH_SOURCE[0]}")/grok-boundary-compact.js"
+    node "$_gb_js" "$GROK_BOUNDARY_LOG" --final >/dev/null 2>&1
+    _gb_rc=$?
+    if [ "$_gb_rc" -ne 0 ]; then
+      if [ "$_gb_rc" -eq 3 ]; then
+        GROK_BOUNDARY_NOTE="紀錄超過上限，無法確認是誰寫的"
+      else
+        GROK_BOUNDARY_NOTE="無法精簡"
+      fi
+      return 1
+    fi
+    _gb_read="${GROK_BOUNDARY_LOG}.part"
+  fi
+  verdict="$(node - "$_gb_read" "$MAIN_CHECKOUT" "${WT:-}" "${BRANCH:-}" <<'NODE'
 const fs = require('fs');
 const path = require('path');
 const [logPath, mainRaw, wtRaw, branch] = process.argv.slice(2);

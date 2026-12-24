@@ -16,11 +16,13 @@
 //     [--planned <file>] --job <id> --date <YYYY-MM-DD> --project <project_key>
 //     [--repo <dir>] [--commit <sha>] [--now <iso>] [--out-root <dir>] [--print]
 //   render-review-page.js --reap [--days N] --project <project_key> [--out-root <dir>] [--now <iso>]
+//   render-review-page.js --prune-superseded [--apply] --project <project_key> [--out-root <dir>]
 //   render-review-page.js --serve-stop
 // The acceptance axis comes only from `autopilot status task --root-run-id <id> --json`. With --root and no
 // --task-receipt the renderer calls it itself; AUTOPILOT_RENDER_TASK_STATUS_BIN replaces the
 // `node bin/autopilot.js` prefix (tests inject a fixture there). `--task-receipt none` skips the call.
-// Exit: 0 printed/published, 1 publish failed (current unchanged), 2 usage / unreadable --runs / bad --now.
+// Exit: 0 printed/published, 1 publish failed (current unchanged) or prune --apply could not take a page's
+// project lock, 2 usage / unreadable --runs / bad --now.
 
 const fs = require('fs');
 const path = require('path');
@@ -808,18 +810,113 @@ function reapStep(p) {
   return { status: 'reaped', ...out };
 }
 
-function lockedArgv(lock, inner) {
-  return ['-c', LOCK_WRAPPER, 'sh', lock, String(LOCK_WAIT_S), ...inner];
+// ---- prune-superseded (reviewprune1): the one-shot cleanup of the versions a page was superseded by --------------
+// Keep only what `current` points at and the version immediately before it; anything NEWER than current (an
+// interrupted publish can leave a newer-named dir that never switched) is never deleted. No day window, no mtime:
+// the plan is pure from the version names. Only REAL dirs matching VERSION go — a `v-*` symlink is neither deleted
+// nor followed. The page itself, its assets and the project index.html are never deleted. Without --apply the plan
+// is only read and printed; with --apply every page re-reads current INSIDE its own project-lock step (the lock is
+// released after the page, never held across the project), so a switch between listing and deleting wins.
+// Bytes of a real directory tree. An unreadable directory or file fails the whole walk (the page is skipped,
+// nothing is deleted). Symlinks are not followed and not required to be readable.
+function dirBytes(p) {
+  let total = 0;
+  let names;
+  try { names = fs.readdirSync(p); } catch (e) {
+    return { error: `unreadable directory ${p} (${e.code || e.message})` };
+  }
+  for (const n of names) {
+    const child = path.join(p, n);
+    let st;
+    try { st = fs.lstatSync(child); } catch (e) {
+      return { error: `unreadable path ${child} (${e.code || e.message})` };
+    }
+    if (st.isSymbolicLink()) continue;
+    if (st.isDirectory()) {
+      const sub = dirBytes(child);
+      if (sub.error) return sub;
+      total += sub.bytes;
+    } else {
+      try { fs.accessSync(child, fs.constants.R_OK); } catch (e) {
+        return { error: `unreadable file ${child} (${e.code || e.message})` };
+      }
+      total += st.size;
+    }
+  }
+  return { bytes: total };
+}
+function prunePagePlan(jobDir) {
+  const curLink = path.join(jobDir, 'current');
+  let target = null;
+  try {
+    const st = fs.lstatSync(curLink);
+    if (!st.isSymbolicLink()) return { jobDir, skip: 'current is not a symlink' };
+    target = fs.readlinkSync(curLink);
+  } catch (_e) { return { jobDir, skip: 'current missing or unreadable' }; }
+  // One path segment matching VERSION, before any lstat of the target (a ../ or absolute link must not be touched).
+  if (typeof target !== 'string' || target.length === 0 || target.includes('/') || target.includes('\\') || !VERSION.test(target)) {
+    return { jobDir, skip: `current target is not a single version segment (${target})` };
+  }
+  let curSt;
+  try { curSt = fs.lstatSync(path.join(jobDir, target)); } catch (_e) { return { jobDir, skip: `current points to a missing directory (${target})` }; }
+  if (curSt.isSymbolicLink() || !curSt.isDirectory()) return { jobDir, skip: `current target is not a real directory (${target})` };
+  const curMs = versionMs(target);
+  if (!Number.isFinite(curMs)) return { jobDir, skip: `current target is not a version directory (${target})` };
+  let names = [];
+  try { names = fs.readdirSync(jobDir); } catch (_e) { return { jobDir, skip: 'job dir unreadable' }; }
+  const older = [];
+  for (const n of names) {
+    if (!VERSION.test(n) || n === target) continue;
+    let st;
+    try { st = fs.lstatSync(path.join(jobDir, n)); } catch (_e) { continue; }
+    if (st.isSymbolicLink() || !st.isDirectory()) continue; // a v-* link: not deleted, not followed
+    const ms = versionMs(n);
+    if (!Number.isFinite(ms) || ms >= curMs) continue; // as new as current (or newer) never goes
+    older.push({ name: n, path: path.join(jobDir, n), ms });
+  }
+  older.sort((a, b) => a.ms - b.ms || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  // keep current + the version immediately before it: only versions STRICTLY older than that predecessor go
+  const predMs = older.length ? older[older.length - 1].ms : null;
+  const doomed = [];
+  for (const v of older) {
+    if (predMs !== null && v.ms >= predMs) continue;
+    const measured = dirBytes(v.path);
+    if (measured.error) return { jobDir, skip: measured.error };
+    doomed.push({ name: v.name, path: v.path, bytes: measured.bytes });
+  }
+  return { jobDir, skip: null, delete: doomed };
+}
+// The locked per-page step (runs in a child under the project lock): recomputes the plan from the current it sees
+// under the lock, then deletes. Stdout is only the count and the byte total. The delete list is a JSON array of
+// {name, bytes} written beside the project lock (outside the job dir); name is the VERSION directory, never a path.
+// The parent joins the page directory with that name. A write failure happens before any delete.
+function pruneStep(p) {
+  const plan = prunePagePlan(p.jobDir);
+  if (plan.skip) return { status: 'skipped', reason: plan.skip, count: 0, bytes: 0 };
+  const count = plan.delete.length;
+  const bytes = plan.delete.reduce((s, d) => s + d.bytes, 0);
+  if (p.listPath) {
+    const body = JSON.stringify(plan.delete.map((d) => ({ name: d.name, bytes: d.bytes })));
+    try { fs.writeFileSync(p.listPath, body); }
+    catch (e) { throw new Error(`清單寫不進去 (${e.code || e.message})`); }
+  }
+  for (const d of plan.delete) rmTree(d.path);
+  return { status: 'pruned', count, bytes, listPath: p.listPath || null };
+}
+
+function lockedArgv(lock, inner, waitS) {
+  return ['-c', LOCK_WRAPPER, 'sh', lock, String(waitS), ...inner];
 }
 function hostStep(p) {
-  const r = cp.spawnSync('sh', lockedArgv(p.hostLock, [process.execPath, __filename, '--internal', 'host']), {
+  const r = cp.spawnSync('sh', lockedArgv(p.hostLock, [process.execPath, __filename, '--internal', 'host'], LOCK_WAIT_S), {
     encoding: 'utf8', env: { ...process.env, AUTOPILOT_RRP_PAYLOAD: JSON.stringify({ home: p.home }) }, timeout: (LOCK_WAIT_S + 30) * 1000,
   });
   if (r.status !== 0) throw new Error(`host index step failed (rc ${r.status === null ? 'signal' : r.status}): ${(r.stderr || '').trim().split('\n').pop()}`);
 }
-function runLocked(p, op) {
-  const r = cp.spawnSync('sh', lockedArgv(p.projectLock, [process.execPath, __filename, '--internal', op]), {
-    encoding: 'utf8', env: { ...process.env, AUTOPILOT_RRP_PAYLOAD: JSON.stringify(p) }, timeout: (LOCK_WAIT_S * 2 + 60) * 1000,
+function runLocked(p, op, env) {
+  const waitS = LOCK_WAIT_S;
+  const r = cp.spawnSync('sh', lockedArgv(p.projectLock, [process.execPath, __filename, '--internal', op], waitS), {
+    encoding: 'utf8', env: { ...env, AUTOPILOT_RRP_PAYLOAD: JSON.stringify(p) }, timeout: (waitS * 2 + 60) * 1000,
   });
   if (r.status !== 0) {
     const last = ((r.stderr || '').trim().split('\n').pop()) || (r.status === 75 ? `lock wait timed out (${p.projectLock})` : `rc ${r.status}`);
@@ -832,6 +929,7 @@ function internalMain(op, env) {
   try {
     const payload = JSON.parse(env.AUTOPILOT_RRP_PAYLOAD);
     if (op === 'host') { regenRootIndex(payload); return 0; }
+    if (op === 'prune') { process.stdout.write(`${JSON.stringify(pruneStep(payload))}\n`); return 0; }
     const result = op === 'reap' ? reapStep(payload) : projectStep(payload);
     process.stdout.write(`${JSON.stringify(result)}\n`);
     return 0;
@@ -896,7 +994,7 @@ function publish({ model, html, compare, outRoot, home, liveReview, project, dis
   const r = runLocked({
     jobDir, outRoot, cand, version, publishedAt: model.published_at, project, displayName, home,
     projectLock: path.join(liveReview, `${project}.index.lock`), hostLock: path.join(liveReview, 'root-index.lock'),
-  }, 'publish');
+  }, 'publish', env);
   if (!r.ok) return { rc: 1, message: `publish failed, current unchanged: ${r.message}` };
   return { rc: 0, result: { ...r.result, current: path.join(jobDir, 'current', 'index.html') } };
 }
@@ -928,7 +1026,7 @@ function assemble(o) {
 function parseArgs(argv) {
   const flags = {};
   const valued = new Set(['runs', 'root', 'task-receipt', 'progress-receipt', 'compare', 'decisions', 'planned', 'job', 'date', 'project', 'repo', 'commit', 'now', 'out-root', 'days']);
-  const bool = new Set(['print', 'reap', 'serve-stop']);
+  const bool = new Set(['print', 'reap', 'serve-stop', 'prune-superseded', 'apply']);
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a.startsWith('--') && bool.has(a.slice(2))) flags[a.slice(2)] = true;
@@ -958,10 +1056,27 @@ function resolveNow(flags, env) {
   return { ms, raw };
 }
 
+// --prune-superseded is its own command. --apply belongs only to it. A mix prints one reason and does no work.
+function pruneUsageConflict(flags) {
+  if (flags['prune-superseded']) {
+    const bad = [];
+    if (flags.reap) bad.push('--reap');
+    if (flags['serve-stop']) bad.push('--serve-stop');
+    if (flags.print) bad.push('--print');
+    if (flags.runs) bad.push('--runs');
+    if (bad.length) return `--prune-superseded cannot be combined with ${bad.join(', ')}`;
+    return null;
+  }
+  if (flags.apply) return '--apply is only valid with --prune-superseded';
+  return null;
+}
+
 function main(argv, env) {
   if (argv[0] === '--internal') return internalMain(argv[1], env);
   let flags;
   try { flags = parseArgs(argv); } catch (e) { process.stderr.write(`render-review-page: ${e.message}\n`); return 2; }
+  const conflict = pruneUsageConflict(flags);
+  if (conflict) { process.stderr.write(`render-review-page: ${conflict}\n`); return 2; }
   if (flags['serve-stop']) {
     const { stopReviewServer } = require('../src/status/review-server');
     const r = stopReviewServer({ env });
@@ -972,6 +1087,7 @@ function main(argv, env) {
   const clock = resolveNow(flags, env);
   if (clock.error) { process.stderr.write(`render-review-page: ${clock.error}\n`); return 2; }
   if (flags.reap) return reapMain(flags, env, clock);
+  if (flags['prune-superseded']) return pruneMain(flags, env);
   for (const req of ['runs', 'job', 'date', 'project']) {
     if (!flags[req]) { process.stderr.write(`render-review-page: --${req} is required\n`); return 2; }
   }
@@ -1032,10 +1148,97 @@ function reapMain(flags, env, clock) {
   const r = runLocked({
     outRoot, nowMs: clock.ms, days, project: flags.project, displayName: displayNameOf(repo, flags.project), home: ep.home,
     projectLock: path.join(ep.liveReview, `${flags.project}.index.lock`), hostLock: path.join(ep.liveReview, 'root-index.lock'),
-  }, 'reap');
+  }, 'reap', env);
   if (!r.ok) { process.stderr.write(`render-review-page: reap failed: ${r.message}\n`); return 1; }
   writeAll(`${JSON.stringify(r.result)}\n`);
   return 0;
+}
+
+// --prune-superseded: list (default) or delete the versions each page was superseded by. Per-page project lock
+// (the same lock the publish switch takes), released after every page; a page whose lock is not acquired in time
+// is skipped and the run exits non-zero.
+function pruneMain(flags, env) {
+  if (!flags.project) { process.stderr.write('render-review-page: --project is required\n'); return 2; }
+  if (!SEGMENT.test(flags.project)) { process.stderr.write('render-review-page: --project must match [A-Za-z0-9._-]+\n'); return 2; }
+  const apply = flags.apply === true;
+  if (apply) {
+    const { flockAvailable } = require('../src/status/runs-watch');
+    if (!flockAvailable(env)) { process.stderr.write('render-review-page: flock_unavailable: flock(1) (util-linux) is required on PATH; --apply needs the project lock\n'); return 1; }
+  }
+  let ep;
+  try { ep = envPaths(env); } catch (error) { process.stderr.write(`render-review-page: ${error.message}\n`); return 1; }
+  const outRoot = flags['out-root'] ? path.resolve(flags['out-root']) : path.join(ep.home, 'review', flags.project);
+  const lockPath = path.join(ep.liveReview, `${flags.project}.index.lock`);
+  const jobs = fs.existsSync(outRoot) ? listJobs(outRoot) : [];
+  const line = (t) => writeAll(`render-review-page: prune ${t}\n`);
+  let pages = 0, versions = 0, bytes = 0, lockFailed = false, runFailed = false;
+  if (apply) fs.mkdirSync(ep.liveReview, { recursive: true, mode: 0o700 });
+  const lockDir = path.dirname(lockPath);
+  let pageSeq = 0;
+  for (const j of jobs) {
+    let plan = null;
+    if (!apply) plan = prunePagePlan(j.dir);
+    else {
+      pageSeq += 1;
+      const listPath = path.join(lockDir, `.prune-list-${process.pid}-${pageSeq}.txt`);
+      const r = runLocked({ jobDir: j.dir, outRoot, project: flags.project, home: ep.home, projectLock: lockPath, listPath }, 'prune', env);
+      const dropList = () => { try { fs.unlinkSync(listPath); } catch (_e) { /* not written */ } };
+      if (!r.ok) {
+        dropList();
+        if (r.message.includes('lock wait timed out')) { line(`SKIP ${j.dir} lock wait timed out (${lockPath})`); lockFailed = true; continue; }
+        process.stderr.write(`render-review-page: prune failed: ${r.message}\n`);
+        runFailed = true;
+        break;
+      }
+      if (r.result.status === 'skipped') {
+        dropList();
+        plan = { jobDir: j.dir, skip: r.result.reason, delete: [] };
+      } else {
+        const count = Number(r.result.count);
+        const pageBytes = Number(r.result.bytes);
+        let rows = null;
+        let listError = null;
+        try {
+          const parsed = JSON.parse(fs.readFileSync(listPath, 'utf8'));
+          if (!Array.isArray(parsed)) throw new Error('list is not an array');
+          rows = [];
+          for (const row of parsed) {
+            if (!row || typeof row.name !== 'string' || !VERSION.test(row.name)) throw new Error('list entry name is not a version directory');
+            rows.push(path.join(j.dir, row.name));
+          }
+        } catch (e) {
+          listError = e.code || e.message;
+        }
+        dropList();
+        if (!Number.isFinite(count) || !Number.isFinite(pageBytes)) {
+          process.stderr.write('render-review-page: prune failed: child totals are not numbers\n');
+          runFailed = true;
+          break;
+        }
+        pages += 1;
+        versions += count;
+        bytes += pageBytes;
+        line(`${j.dir} versions=${count} bytes=${pageBytes}`);
+        if (listError) {
+          line(`清單讀不到 ${listError}`);
+          runFailed = true;
+        } else {
+          for (const part of rows) line(`  ${part}`);
+        }
+        continue;
+      }
+    }
+    if (plan.skip) { line(`SKIP ${plan.jobDir} ${plan.skip}`); continue; }
+    const pageBytes = plan.delete.reduce((s, d) => s + d.bytes, 0);
+    pages += 1;
+    versions += plan.delete.length;
+    bytes += pageBytes;
+    line(`${plan.jobDir} versions=${plan.delete.length} bytes=${pageBytes}`);
+    for (const d of plan.delete) line(`  ${d.path}`);
+  }
+  line(`lock ${lockPath}`);
+  line(`total pages=${pages} versions=${versions} bytes=${bytes}`);
+  return (lockFailed || runFailed) ? 1 : 0;
 }
 
 module.exports = {

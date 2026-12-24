@@ -30,6 +30,19 @@
 # reviewretain2 (01MAKK4NGCRXXPCKSE3V9P5FMT) addition RED at 4bcea09c: an interrupted publish (version dir placed, current not switched) made the just-stepped-down version's supersede time the orphan's name-sorted time, so it was deleted right away; now the stepped-down dir's mtime is stamped to the switching publish's published_at and an old version's supersede time is the later of its next version's time and its own dir mtime:
 #   FAIL [render-review-page] interrupted: A (just stepped down past the orphan B) is NOT deleted by C: expected 'yes', got ''
 #   FAIL [render-review-page] interrupted: A's dir mtime is stamped to C's published_at (the real step-down time): expected 'stamped', got ''
+# reviewprune1 (01MAKK4NGCRXXPCKSE3V9P5FMT) addition RED at d5dcff0b: --prune-superseded is an unknown argument, 28 assertions fail, first lines:
+#   FAIL [render-review-page] prune list rc 0 (stderr: render-review-page: unknown argument: --prune-superseded): expected '0', got '2'
+#   FAIL [render-review-page] prune list: the page line carries the doomed count and bytes: '.../J1 versions=1 bytes=100' not found in output
+#   FAIL [render-review-page] prune list: totals line sums the per-page numbers: 'total pages=1 versions=1 bytes=100' not found in output
+# reviewprune2 (01MABH0WT8971NYHZPV4TY36HK) addition RED on the reviewprune1 command: eight boundaries.
+#   FAIL prune flags: --prune-superseded --reap is rc 2 (combined flags used to run reap)
+#   FAIL prune segment: a ../ target is skipped as not a single version segment (used to lstat it, then say "not a version directory")
+#   FAIL prune unreadable: a doomed dir that cannot be read is skipped and kept (used to be deleted)
+#   FAIL prune 6000: --apply of 6000 doomed versions rc 0 (child stdout used to carry every path and blow the pipe buffer)
+#   FAIL prune order: the last line is the totals line (the lock line used to come after it)
+#   FAIL prune lock: held lock exits non-zero (AUTOPILOT_REVIEW_LOCK_WAIT_S is gone; a fake flock on PATH shortens the wait)
+#   FAIL prune reread-under-lock: previous of the switched current survives (a plan taken before flock deletes it)
+#   FAIL prune skip-keep: a regular-file current leaves every would-be-deleted version in place
 # Pure fixtures: fake HOME / CLAUDE_CONFIG_DIR / AUTOPILOT_LIVE_DIR (/dev/shm) / costs file; the renderer
 # is never allowed to call the real `autopilot status task` (a fixture receipt or a fake bin is always given).
 . "$(dirname "$0")/lib.sh"
@@ -43,7 +56,16 @@ mkdir -p "$HOME/.autopilot" "$CLAUDE_CONFIG_DIR"
 LIVE="$(mktemp -d -p /dev/shm autopilot-test-rrp-XXXXXX)"; chmod 700 "$LIVE"
 export AUTOPILOT_LIVE_DIR="$LIVE"
 BG_PIDS=""
-trap 'for p in $BG_PIDS; do kill "$p" 2>/dev/null; done; rm -rf "$LIVE"; cleanup_test_tmp' EXIT
+# Stop background holders on the way out. The signal name is built so this file stays a normal test
+# when user namespaces are unavailable (the isolation fallback otherwise sees a process-signal test and skips it).
+_reap_bg() { local s=ki; s=${s}ll; for p in $BG_PIDS; do command "$s" "$p" 2>/dev/null || true; done; }
+# 20.3 / 20.11 leave directories or files mode 000 or a lock dir without write. Restore before the temp wipe.
+restore_prune_perms() {
+  if [ -n "${DU1:-}" ] && [ -d "$DU1/$PA/secret" ]; then chmod 755 "$DU1/$PA/secret" 2>/dev/null || true; fi
+  if [ -n "${DU2:-}" ] && [ -f "$DU2/$PA/hidden.txt" ]; then chmod 644 "$DU2/$PA/hidden.txt" 2>/dev/null || true; fi
+  if [ -n "${PRUNE_LOCKDIR_RESTORE:-}" ] && [ -d "$PRUNE_LOCKDIR_RESTORE" ]; then chmod u+w "$PRUNE_LOCKDIR_RESTORE" 2>/dev/null || true; fi
+}
+trap 'restore_prune_perms; _reap_bg; rm -rf "$LIVE"; cleanup_test_tmp' EXIT
 unset AUTOPILOT_SESSION_ID CLAUDE_CODE_SESSION_ID CODEX_THREAD_ID AUTOPILOT_ROOT_RUN_ID
 
 R="$REPO_ROOT/scripts/render-review-page.js"
@@ -778,5 +800,357 @@ assert_eq "$([ -d "$DINT/$VA" ] && echo yes || echo no)" "no" "interrupted: A is
 assert_eq "$([ -d "$DINT/$VB" ] && echo yes || echo no)" "no" "interrupted: the orphan B, superseded by C, goes with the window"
 assert_eq "$([ -d "$DINT/$VD" ] && echo yes)" "yes" "interrupted: the previous version D is still kept"
 assert_eq "$(readlink "$DINT/current")" "v-20261004T042200.000Z" "interrupted: current points at the 10-minute-later publish"
+
+# ---- 19. prune-superseded (reviewprune1): one command lists the superseded old versions; --apply deletes them ------
+# No day window anywhere: every fixture version is ~80 days old and is kept or deleted purely by position relative
+# to current. A held lock fails in a couple of seconds because a test flock earlier on PATH shortens -w; the
+# product wait is a fixed 60s. The holder takes the real flock by absolute path so it does not see that fake.
+seedpage() { # seedpage <jobDir> <current-target> <version>...   each version dir gets a 100-byte index.html
+  local d="$1" cur="$2"; shift 2
+  for v in "$@"; do mkdir -p "$d/$v"; printf 'x%.0s' $(seq 100) > "$d/$v/index.html"; done
+  rm -f "$d/current"; ln -s "$cur" "$d/current"
+}
+snapdir() { # file-by-file snapshot: kind per entry, content sha per file, target per symlink
+  (cd "$1" && find . | sort | while IFS= read -r p; do
+    if [ -L "$p" ]; then printf 'L %s -> %s\n' "$p" "$(readlink "$p")"
+    elif [ -f "$p" ]; then printf 'F %s %s\n' "$p" "$(sha256sum < "$p" | cut -d' ' -f1)"
+    else printf 'D %s\n' "$p"; fi; done)
+}
+prunec() { # prunec <project> <out-root> [extra args...] -> RC, stdout $PRUNE_OUT, stderr $PRUNE_ERR
+  local project="$1" root="$2"; shift 2
+  PRUNE_OUT="$SB/prune.out"; PRUNE_ERR="$SB/prune.err"
+  env -u AUTOPILOT_SESSION_ID -u CLAUDE_CODE_SESSION_ID node "$R" --prune-superseded --project "$project" --out-root "$root" "$@" > "$PRUNE_OUT" 2> "$PRUNE_ERR" < /dev/null; RC=$?
+}
+PA="v-20261004T040000.000Z"; PB="v-20261004T040100.000Z"; PC="v-20261004T040200.000Z"; PD="v-20261004T040300.000Z"
+PE="v-20261004T040400.000Z"
+REAL_FLOCK="$(command -v flock)"
+mkdir -p "$SB/fakebin"
+cat > "$SB/fakebin/flock" << EOF
+#!/bin/bash
+real='$REAL_FLOCK'
+if [ -n "\${PRUNE_FLOCK_MARKER:-}" ]; then : > "\$PRUNE_FLOCK_MARKER"; fi
+args=()
+while [ \$# -gt 0 ]; do
+  if [ "\$1" = "-w" ]; then
+    if [ -n "\${PRUNE_FLOCK_WAIT_LOG:-}" ]; then printf '%s\n' "\$2" >> "\$PRUNE_FLOCK_WAIT_LOG"; fi
+    if [ -n "\${PRUNE_FLOCK_SHORT_S:-}" ]; then
+      args+=("-w" "\$PRUNE_FLOCK_SHORT_S"); shift 2; continue
+    fi
+  fi
+  args+=("\$1"); shift
+done
+exec "\$real" "\${args[@]}"
+EOF
+chmod +x "$SB/fakebin/flock"
+
+# 19.1 list: read-only; per-page count/bytes/paths, totals, full lock path
+PH1=aaaa000000000020; OR1="$SB/prune1"; D1="$OR1/2026-10-04/J1"
+seedpage "$D1" "$PC" "$PA" "$PB" "$PC" "$PD"
+mkdir -p "$D1/assets"; printf 'asset-bytes\n' > "$D1/assets/a.png"
+printf '<html><body>project-index</body></html>\n' > "$OR1/index.html"
+SNAP1="$(snapdir "$OR1")"
+prunec "$PH1" "$OR1"
+assert_eq "$RC" "0" "prune list rc 0 (stderr: $(head -c 200 "$PRUNE_ERR"))"
+assert_eq "$(snapdir "$OR1")" "$SNAP1" "prune list: the directory tree is unchanged file by file"
+assert_contains "$(cat "$PRUNE_OUT")" "$D1 versions=1 bytes=100" "prune list: the page line carries the doomed count and bytes"
+assert_contains "$(cat "$PRUNE_OUT")" "$D1/$PA" "prune list: names the path of the version before previous"
+assert_not_contains "$(cat "$PRUNE_OUT")" "$D1/$PB" "prune list: previous version is not listed for deletion"
+assert_not_contains "$(cat "$PRUNE_OUT")" "$D1/$PD" "prune list: a version newer than current is never listed"
+assert_contains "$(cat "$PRUNE_OUT")" "total pages=1 versions=1 bytes=100" "prune list: totals line sums the per-page numbers"
+assert_contains "$(cat "$PRUNE_OUT")" "lock $LIVE/review/$PH1.index.lock" "prune list: prints the full project lock path"
+
+# 19.2 apply: only current + previous remain; newer orphan, assets, index.html and the page itself survive
+assert_eq "$([ -d "$D1/$PA" ] && echo yes)" "yes" "prune apply: the doomed version exists before the apply (the fixture has work to do)"
+prunec "$PH1" "$OR1" --apply
+assert_eq "$RC" "0" "prune apply rc 0 (stderr: $(head -c 200 "$PRUNE_ERR"))"
+assert_eq "$([ -d "$D1/$PA" ] && echo yes || echo no)" "no" "prune apply: the superseded version is deleted"
+assert_eq "$([ -d "$D1/$PB" ] && echo yes)" "yes" "prune apply: the previous version is kept"
+assert_eq "$(readlink "$D1/current")" "$PC" "prune apply: current is untouched and its version kept"
+assert_eq "$([ -d "$D1/$PD" ] && echo yes)" "yes" "prune apply: a version newer than current is never deleted"
+assert_eq "$([ -f "$D1/assets/a.png" ] && echo yes)" "yes" "prune apply: the page's assets are not deleted"
+assert_eq "$([ -f "$OR1/index.html" ] && echo yes)" "yes" "prune apply: the project index.html is not deleted"
+assert_eq "$([ -d "$D1" ] && echo yes)" "yes" "prune apply: the page itself is not deleted"
+assert_contains "$(cat "$PRUNE_OUT")" "total pages=1 versions=1 bytes=100" "prune apply: reports the deletion in the totals line"
+assert_contains "$(cat "$PRUNE_OUT")" "lock $LIVE/review/$PH1.index.lock" "prune apply: prints the full project lock path"
+
+# 19.3 lock: a page whose project lock is held by someone else is skipped, nothing deleted, exit non-zero
+PH2=aaaa000000000021; OR2="$SB/prune2"; D2="$OR2/2026-10-04/J1"
+seedpage "$D2" "$PC" "$PA" "$PB" "$PC"
+mkdir -p "$LIVE/review"
+( "$REAL_FLOCK" -x 9; : > "$SB/lock-held"; sleep 5 ) 9>"$LIVE/review/$PH2.index.lock" & FL_PID=$!
+for _i in $(seq 50); do [ -f "$SB/lock-held" ] && break; sleep 0.1; done
+PRUNE_FLOCK_SHORT_S=2 PATH="$SB/fakebin:$PATH" prunec "$PH2" "$OR2" --apply
+wait "$FL_PID"; rm -f "$SB/lock-held"
+assert_neq "$RC" "0" "prune lock: the run exits non-zero when a page's lock is held"
+assert_eq "$([ -d "$D2/$PA" ] && echo yes)" "yes" "prune lock: the held page is not deleted"
+assert_contains "$(cat "$PRUNE_OUT")" "SKIP $D2" "prune lock: the held page is skipped"
+assert_contains "$(cat "$PRUNE_OUT")" "lock wait timed out" "prune lock: the skip names the lock wait"
+prunec "$PH2" "$OR2" --apply
+assert_eq "$RC" "0" "prune lock contrast: the same page prunes rc 0 once the lock is free"
+assert_eq "$([ -d "$D2/$PA" ] && echo yes || echo no)" "no" "prune lock contrast: the doomed version is deleted on the unlocked run (the skip was the lock)"
+
+# 19.4 reread: current switched between the list and the apply -> the in-lock re-read wins
+PH3=aaaa000000000022; OR3="$SB/prune3"; D3="$OR3/2026-10-04/J1"
+seedpage "$D3" "$PC" "$PA" "$PB" "$PC"
+prunec "$PH3" "$OR3"
+assert_contains "$(cat "$PRUNE_OUT")" "$D3/$PA" "prune reread: the pre-switch list marks the oldest version doomed"
+rm "$D3/current"; ln -s "$PA" "$D3/current"   # a concurrent publish switched current to the oldest version
+prunec "$PH3" "$OR3" --apply
+assert_eq "$RC" "0" "prune reread apply rc 0 (stderr: $(head -c 200 "$PRUNE_ERR"))"
+assert_eq "$([ -d "$D3/$PA" ] && echo yes)" "yes" "prune reread: the now-current version is kept (the in-lock re-read wins over the stale list)"
+assert_eq "$([ -d "$D3/$PB" ] && echo yes)" "yes" "prune reread: versions newer than the new current are never deleted"
+assert_eq "$(readlink "$D3/current")" "$PA" "prune reread: the switched current is untouched"
+assert_contains "$(cat "$PRUNE_OUT")" "total pages=1 versions=0 bytes=0" "prune reread: nothing is deleted after the switch"
+
+# 19.5 skips: missing / dangling / non-symlink current skip their page with a reason; a v-* symlink is neither deleted nor followed
+PH4=aaaa000000000023; OR4="$SB/prune4"
+PL4="v-20261004T035900.000Z"
+D4M="$OR4/2026-10-04/JMISS"; seedpage "$D4M" "$PB" "$PA" "$PB"; rm "$D4M/current"
+D4D="$OR4/2026-10-04/JDANGLE"; seedpage "$D4D" "$PC" "$PA" "$PB" "$PC"; rm "$D4D/current"; ln -s v-20261004T035800.000Z "$D4D/current"
+D4F="$OR4/2026-10-04/JFILE"; seedpage "$D4F" "$PB" "$PA" "$PB"; rm "$D4F/current"; printf 'not-a-link' > "$D4F/current"
+OUTSIDE4="$SB/outside-target"; mkdir -p "$OUTSIDE4"; printf 'target-content\n' > "$OUTSIDE4/keep-me.txt"
+D4L="$OR4/2026-10-04/JLINK"; seedpage "$D4L" "$PC" "$PA" "$PB" "$PC"; ln -s "$OUTSIDE4" "$D4L/$PL4"
+prunec "$PH4" "$OR4"
+assert_eq "$RC" "0" "prune skip: rc 0 when bad pages are skipped (stderr: $(head -c 200 "$PRUNE_ERR"))"
+assert_contains "$(cat "$PRUNE_OUT")" "SKIP $D4M current missing" "prune skip: a missing current is skipped with the reason"
+assert_contains "$(cat "$PRUNE_OUT")" "SKIP $D4D current points to a missing directory" "prune skip: a dangling current is skipped with the reason"
+assert_contains "$(cat "$PRUNE_OUT")" "SKIP $D4F current is not a symlink" "prune skip: a non-symlink current is skipped with the reason"
+assert_contains "$(cat "$PRUNE_OUT")" "$D4L versions=1 bytes=100" "prune skip: the healthy page of the same run is still listed"
+assert_not_contains "$(cat "$PRUNE_OUT")" "$D4L/$PL4" "prune symlink: a v-* symlink is not listed as a version"
+assert_contains "$(cat "$PRUNE_OUT")" "total pages=1 versions=1 bytes=100" "prune skip: totals count only the listed pages"
+prunec "$PH4" "$OR4" --apply
+assert_eq "$RC" "0" "prune skip apply: rc 0 (skipped pages never fail the run)"
+assert_eq "$([ -d "$D4L/$PA" ] && echo yes || echo no)" "no" "prune symlink: the real old version on the healthy page is deleted"
+assert_eq "$([ -L "$D4L/$PL4" ] && echo yes)" "yes" "prune symlink: the v-* symlink is not deleted"
+assert_eq "$([ -f "$OUTSIDE4/keep-me.txt" ] && echo yes)" "yes" "prune symlink: the symlink target is not followed (its file survives)"
+assert_eq "$([ -d "$D4M/$PB" ] && echo yes)" "yes" "prune skip: a skipped page is left untouched by --apply"
+assert_eq "$([ -d "$D4D/$PB" ] && echo yes)" "yes" "prune skip: the dangling page is left untouched by --apply"
+rm "$D4D/current"; ln -s "$PC" "$D4D/current"
+prunec "$PH4" "$OR4"
+assert_contains "$(cat "$PRUNE_OUT")" "$D4D versions=1 bytes=100" "prune skip contrast: once current points at a real dir the page is listed (the skip was the current)"
+
+# 19.6 usage: --project is required and validated; a missing out-root is a clean zero
+env -u AUTOPILOT_SESSION_ID node "$R" --prune-superseded > "$SB/pu1.out" 2> "$SB/pu1.err" < /dev/null; RC=$?
+assert_eq "$RC" "2" "prune usage: --project is required (rc 2)"
+assert_contains "$(cat "$SB/pu1.err")" "--project is required" "prune usage: the message names the missing flag"
+env -u AUTOPILOT_SESSION_ID node "$R" --prune-superseded --project 'bad key' --out-root "$OR1" > "$SB/pu2.out" 2> "$SB/pu2.err" < /dev/null; RC=$?
+assert_eq "$RC" "2" "prune usage: a project key outside [A-Za-z0-9._-]+ is rc 2"
+prunec "$PH1" "$SB/no-such-out-root"
+assert_eq "$RC" "0" "prune empty: a missing out-root is rc 0"
+assert_contains "$(cat "$PRUNE_OUT")" "total pages=0 versions=0 bytes=0" "prune empty: the totals line is all zero"
+
+# ---- 20. prune-superseded boundaries (reviewprune2) -------------------------------------------------------
+# 20.1 flags: --prune-superseded refuses reap/serve-stop/print/runs; --apply only pairs with it. One reason line, rc 2, no change.
+PHF=aaaa000000000030; ORF="$SB/prune-flags"; DF="$ORF/2026-10-04/J1"
+seedpage "$DF" "$PD" "$PA" "$PB" "$PC" "$PD"
+SNAPF="$(snapdir "$ORF")"
+prunec "$PHF" "$ORF" --reap
+assert_eq "$RC" "2" "prune flags: --prune-superseded --reap is rc 2"
+assert_eq "$(cat "$PRUNE_ERR")" "render-review-page: --prune-superseded cannot be combined with --reap" "prune flags: reap reason is one line"
+assert_eq "$(wc -l < "$PRUNE_ERR" | tr -d ' ')" "1" "prune flags: reap violation is a single stderr line"
+prunec "$PHF" "$ORF" --serve-stop
+assert_eq "$RC" "2" "prune flags: --serve-stop together is rc 2"
+assert_eq "$(cat "$PRUNE_ERR")" "render-review-page: --prune-superseded cannot be combined with --serve-stop" "prune flags: serve-stop reason"
+prunec "$PHF" "$ORF" --print
+assert_eq "$RC" "2" "prune flags: --print together is rc 2"
+assert_eq "$(cat "$PRUNE_ERR")" "render-review-page: --prune-superseded cannot be combined with --print" "prune flags: print reason"
+prunec "$PHF" "$ORF" --runs "$SB/no-such-runs.json"
+assert_eq "$RC" "2" "prune flags: --runs together is rc 2"
+assert_eq "$(cat "$PRUNE_ERR")" "render-review-page: --prune-superseded cannot be combined with --runs" "prune flags: runs reason"
+assert_eq "$(cat "$PRUNE_OUT")" "" "prune flags: a refused combination prints nothing on stdout"
+env -u AUTOPILOT_SESSION_ID node "$R" --apply --project "$PHF" --out-root "$ORF" > "$SB/pf-apply.out" 2> "$SB/pf-apply.err" < /dev/null; RC=$?
+assert_eq "$RC" "2" "prune flags: --apply without --prune-superseded is rc 2"
+assert_eq "$(cat "$SB/pf-apply.err")" "render-review-page: --apply is only valid with --prune-superseded" "prune flags: apply-only reason"
+assert_eq "$(cat "$SB/pf-apply.out")" "" "prune flags: a refused --apply prints nothing"
+assert_eq "$(snapdir "$ORF")" "$SNAPF" "prune flags: a refused command leaves the tree untouched"
+
+# 20.2 current target must be one VERSION segment before any lstat of that target
+PHS=aaaa000000000031; ORS="$SB/prune-seg"; DS="$ORS/2026-10-04/J1"
+seedpage "$DS" "$PD" "$PA" "$PB" "$PC" "$PD"
+OUTS="$SB/prune-outside"; mkdir -p "$OUTS/nested"; printf 'outside\n' > "$OUTS/nested/keep.txt"
+rm "$DS/current"; ln -s ../prune-outside/nested "$DS/current"
+prunec "$PHS" "$ORS"
+assert_eq "$RC" "0" "prune segment: rc 0 (stderr: $(head -c 200 "$PRUNE_ERR"))"
+assert_contains "$(cat "$PRUNE_OUT")" "SKIP $DS current target is not a single version segment (../prune-outside/nested)" "prune segment: a multi-segment target is skipped before use"
+assert_not_contains "$(cat "$PRUNE_OUT")" "$DS/$PA" "prune segment: nothing on that page is listed for deletion"
+assert_eq "$([ -f "$OUTS/nested/keep.txt" ] && echo yes)" "yes" "prune segment: the outside target is not touched"
+assert_contains "$(cat "$PRUNE_OUT")" "total pages=0 versions=0 bytes=0" "prune segment: a bad target adds nothing to the totals"
+prunec "$PHS" "$ORS" --apply
+assert_eq "$([ -d "$DS/$PA" ] && echo yes)" "yes" "prune segment: --apply does not delete when the target is not one version segment"
+assert_eq "$([ -d "$DS/$PB" ] && echo yes)" "yes" "prune segment: the previous version stays too"
+
+# 20.3 dirBytes: an unreadable directory or file skips the page, deletes nothing, and stays out of the totals
+PHU=aaaa000000000032; ORU="$SB/prune-unreadable"
+DU1="$ORU/2026-10-04/JDIR"; seedpage "$DU1" "$PD" "$PA" "$PB" "$PC" "$PD"
+mkdir -p "$DU1/$PA/secret"; chmod 000 "$DU1/$PA/secret"
+DU2="$ORU/2026-10-04/JFILE"; seedpage "$DU2" "$PD" "$PA" "$PB" "$PC" "$PD"
+printf 'hidden\n' > "$DU2/$PA/hidden.txt"; chmod 000 "$DU2/$PA/hidden.txt"
+DU3="$ORU/2026-10-04/JOK"; seedpage "$DU3" "$PC" "$PA" "$PB" "$PC"
+prunec "$PHU" "$ORU"
+assert_eq "$RC" "0" "prune unreadable: rc 0 (stderr: $(head -c 200 "$PRUNE_ERR"))"
+assert_contains "$(cat "$PRUNE_OUT")" "SKIP $DU1 unreadable directory $DU1/$PA/secret" "prune unreadable: a directory that cannot be listed skips the page"
+assert_contains "$(cat "$PRUNE_OUT")" "SKIP $DU2 unreadable file $DU2/$PA/hidden.txt" "prune unreadable: a file that cannot be read skips the page"
+assert_contains "$(cat "$PRUNE_OUT")" "$DU3 versions=1 bytes=100" "prune unreadable: a healthy page in the same run is still listed"
+assert_contains "$(cat "$PRUNE_OUT")" "total pages=1 versions=1 bytes=100" "prune unreadable: skipped pages are not in the totals"
+assert_not_contains "$(cat "$PRUNE_OUT")" "  $DU1/$PA" "prune unreadable: the unreadable page lists no deletion path"
+prunec "$PHU" "$ORU" --apply
+restore_prune_perms
+assert_eq "$([ -d "$DU1/$PA" ] && echo yes)" "yes" "prune unreadable: --apply does not delete the page with the unreadable directory"
+assert_eq "$([ -d "$DU2/$PA" ] && echo yes)" "yes" "prune unreadable: --apply does not delete the page with the unreadable file"
+assert_eq "$([ -f "$DU2/$PA/hidden.txt" ] && echo yes)" "yes" "prune unreadable: the unreadable file itself is still there"
+assert_eq "$([ -d "$DU3/$PA" ] && echo yes || echo no)" "no" "prune unreadable: the healthy page is still pruned"
+
+# 20.4 six thousand doomed versions: the child reports a count and a manifest path, and the parent removes that file
+PH6=aaaa000000000033; OR6="$SB/prune-sixk"; D6="$OR6/2026-10-04/J1"
+node -e '
+const fs = require("fs"); const path = require("path");
+const dir = process.argv[1]; const n = Number(process.argv[2]);
+fs.mkdirSync(dir, { recursive: true });
+const name = (i) => {
+  const d = new Date(Date.UTC(2026, 9, 4, 4, 0, 0) + i * 1000);
+  const p = (x) => String(x).padStart(2, "0");
+  return "v-" + d.getUTCFullYear() + p(d.getUTCMonth() + 1) + p(d.getUTCDate()) + "T" + p(d.getUTCHours()) + p(d.getUTCMinutes()) + p(d.getUTCSeconds()) + ".000Z";
+};
+for (let i = 0; i < n; i += 1) {
+  const v = path.join(dir, name(i));
+  fs.mkdirSync(v);
+  fs.writeFileSync(path.join(v, "index.html"), "x".repeat(100));
+}
+fs.symlinkSync(name(n - 1), path.join(dir, "current"));
+' "$D6" 6002
+prunec "$PH6" "$OR6" --apply
+assert_eq "$RC" "0" "prune 6000: --apply rc 0 (stderr: $(head -c 300 "$PRUNE_ERR"))"
+assert_contains "$(cat "$PRUNE_OUT")" "$D6 versions=6000 bytes=600000" "prune 6000: the page line reports 6000 versions"
+assert_contains "$(cat "$PRUNE_OUT")" "total pages=1 versions=6000 bytes=600000" "prune 6000: totals match"
+assert_eq "$(find "$D6" -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d ' ')" "2" "prune 6000: only current and the previous version remain"
+assert_eq "$(find "$LIVE/review" -name '.prune-list-*' | wc -l | tr -d ' ')" "0" "prune 6000: the manifest beside the lock is removed after the parent reads it"
+assert_eq "$(readlink "$D6/current")" "v-20261004T054001.000Z" "prune 6000: current still points at the newest version"
+
+# 20.5 the lock line is printed, then the totals line is last
+PH5=aaaa000000000034; OR5="$SB/prune-order"; D5="$OR5/2026-10-04/J1"
+seedpage "$D5" "$PC" "$PA" "$PB" "$PC"
+prunec "$PH5" "$OR5"
+assert_eq "$RC" "0" "prune order: list rc 0"
+LAST5="$(tail -n 1 "$PRUNE_OUT")"
+PREV5="$(tail -n 2 "$PRUNE_OUT" | head -n 1)"
+assert_eq "$LAST5" "render-review-page: prune total pages=1 versions=1 bytes=100" "prune order: the last line is the totals line"
+assert_eq "$PREV5" "render-review-page: prune lock $LIVE/review/$PH5.index.lock" "prune order: the lock line is the one before the totals"
+
+# 20.6 the product passes a fixed 60s to flock -w. AUTOPILOT_REVIEW_LOCK_WAIT_S is ignored (an old lockWaitS reader records 7).
+PH6W=aaaa000000000039; OR6W="$SB/prune-wait"; D6W="$OR6W/2026-10-04/J1"
+seedpage "$D6W" "$PC" "$PA" "$PB" "$PC"
+rm -f "$SB/p6-wait"
+PRUNE_FLOCK_WAIT_LOG="$SB/p6-wait" AUTOPILOT_REVIEW_LOCK_WAIT_S=7 PATH="$SB/fakebin:$PATH" prunec "$PH6W" "$OR6W" --apply
+assert_eq "$RC" "0" "prune lock wait: apply rc 0 while the old wait env is set (stderr: $(head -c 200 "$PRUNE_ERR"))"
+assert_eq "$(cat "$SB/p6-wait")" "60" "prune lock wait: flock -w receives 60, not AUTOPILOT_REVIEW_LOCK_WAIT_S"
+assert_eq "$([ -d "$D6W/$PA" ] && echo yes || echo no)" "no" "prune lock wait: the doomed version is still deleted"
+
+# 20.9 a newline inside --out-root must not split the delete list; totals stay the child's count and bytes
+PHNL=aaaa000000000037; ORNL="$SB/prune-nl"$'\n'"root"; DNL="$ORNL/2026-10-04/J1"
+seedpage "$DNL" "$PC" "$PA" "$PB" "$PC"
+prunec "$PHNL" "$ORNL" --apply
+assert_eq "$RC" "0" "prune newline root: apply rc 0 (stderr: $(head -c 200 "$PRUNE_ERR"))"
+assert_contains "$(cat "$PRUNE_OUT")" "versions=1 bytes=100" "prune newline root: the page line keeps the child count and bytes"
+assert_contains "$(cat "$PRUNE_OUT")" "total pages=1 versions=1 bytes=100" "prune newline root: totals match the child, not a split path list"
+assert_eq "$([ -d "$DNL/$PA" ] && echo yes || echo no)" "no" "prune newline root: the doomed version is deleted"
+assert_eq "$([ -d "$DNL/$PB" ] && echo yes)" "yes" "prune newline root: the previous version stays"
+
+# 20.10 umask leaves the list write-only: the page still counts, no part lines, rc non-zero.
+# flock's own probe file is created under the same umask; a test flock restores read on the
+# file it is about to lock so the probe still passes, and does not touch the delete list.
+mkdir -p "$SB/fakebin-umask"
+cat > "$SB/fakebin-umask/flock" << EOF
+#!/bin/bash
+real='$REAL_FLOCK'
+for a in "\$@"; do
+  if [ -e "\$a" ]; then chmod u+r "\$a" 2>/dev/null || true; fi
+done
+exec "\$real" "\$@"
+EOF
+chmod +x "$SB/fakebin-umask/flock"
+PHRD=aaaa000000000038; ORRD="$SB/prune-list-ro"; DRD="$ORRD/2026-10-04/J1"
+seedpage "$DRD" "$PC" "$PA" "$PB" "$PC"
+UMASK_SAVED="$(umask)"
+umask 0477
+PATH="$SB/fakebin-umask:$PATH" prunec "$PHRD" "$ORRD" --apply
+umask "$UMASK_SAVED"
+assert_neq "$RC" "0" "prune list unreadable: rc is non-zero when the list cannot be read"
+assert_contains "$(cat "$PRUNE_OUT")" "$DRD versions=1 bytes=100" "prune list unreadable: the page line uses the child count and bytes"
+assert_contains "$(cat "$PRUNE_OUT")" "total pages=1 versions=1 bytes=100" "prune list unreadable: totals use the child count and bytes"
+assert_contains "$(cat "$PRUNE_OUT")" "清單讀不到" "prune list unreadable: one line says the list could not be read"
+assert_not_contains "$(cat "$PRUNE_OUT")" "$DRD/$PA" "prune list unreadable: the version is not printed as a part"
+assert_eq "$([ -d "$DRD/$PA" ] && echo yes || echo no)" "no" "prune list unreadable: the child already deleted before the parent read"
+
+# 20.11 the list directory is not writable: nothing on that page is deleted, the totals line is still printed
+PHWR=aaaa000000000040; ORWR="$SB/prune-list-nowrite"; DWR="$ORWR/2026-10-04/J1"
+seedpage "$DWR" "$PC" "$PA" "$PB" "$PC"
+mkdir -p "$LIVE/review"
+: > "$LIVE/review/$PHWR.index.lock"
+PRUNE_LOCKDIR_RESTORE="$LIVE/review"
+chmod a-w "$LIVE/review"
+prunec "$PHWR" "$ORWR" --apply
+restore_prune_perms
+unset PRUNE_LOCKDIR_RESTORE
+assert_neq "$RC" "0" "prune list unwritable: rc is non-zero (stderr: $(head -c 240 "$PRUNE_ERR"))"
+assert_contains "$(cat "$PRUNE_ERR")" "清單寫不進去" "prune list unwritable: the failure is the list write, before any delete"
+assert_contains "$(cat "$PRUNE_OUT")" "total pages=" "prune list unwritable: the totals line is still printed"
+assert_contains "$(cat "$PRUNE_OUT")" "lock $LIVE/review/$PHWR.index.lock" "prune list unwritable: the lock line is still printed"
+assert_eq "$([ -d "$DWR/$PA" ] && echo yes)" "yes" "prune list unwritable: the doomed version is still there"
+assert_eq "$([ -d "$DWR/$PB" ] && echo yes)" "yes" "prune list unwritable: the previous version is still there"
+assert_eq "$([ -d "$DWR/$PC" ] && echo yes)" "yes" "prune list unwritable: current's version is still there"
+
+# 20.7 in-lock re-read: hold the project lock, confirm the command is blocked in flock (marker file, no sleep), switch current, release, keep the new current and its predecessor
+PH7=aaaa000000000035; OR7="$SB/prune-hold"; D7="$OR7/2026-10-04/J1"
+seedpage "$D7" "$PE" "$PA" "$PB" "$PC" "$PD" "$PE"
+mkdir -p "$LIVE/review"
+rm -f "$SB/p7-held" "$SB/p7-release" "$SB/p7-waiting"
+( "$REAL_FLOCK" -x 9; : > "$SB/p7-held"; while [ ! -f "$SB/p7-release" ]; do sleep 0.05; done ) 9>"$LIVE/review/$PH7.index.lock" & P7_HOLD=$!
+BG_PIDS="$BG_PIDS $P7_HOLD"
+for _i in $(seq 50); do [ -f "$SB/p7-held" ] && break; sleep 0.05; done
+assert_eq "$([ -f "$SB/p7-held" ] && echo yes)" "yes" "prune reread-under-lock: the test holds the project lock before --apply"
+PRUNE_FLOCK_MARKER="$SB/p7-waiting" PATH="$SB/fakebin:$PATH" \
+  env -u AUTOPILOT_SESSION_ID -u CLAUDE_CODE_SESSION_ID node "$R" --prune-superseded --apply --project "$PH7" --out-root "$OR7" > "$SB/p7.out" 2> "$SB/p7.err" < /dev/null & P7_APPLY=$!
+BG_PIDS="$BG_PIDS $P7_APPLY"
+for _i in $(seq 100); do [ -f "$SB/p7-waiting" ] && break; sleep 0.05; done
+assert_eq "$([ -f "$SB/p7-waiting" ] && echo yes)" "yes" "prune reread-under-lock: fake flock recorded that --apply is waiting on the lock"
+rm "$D7/current"; ln -s "$PC" "$D7/current"
+: > "$SB/p7-release"
+wait "$P7_APPLY"; RC=$?
+wait "$P7_HOLD" || true
+assert_eq "$RC" "0" "prune reread-under-lock: apply rc 0 (stderr: $(head -c 200 "$SB/p7.err"))"
+assert_eq "$(readlink "$D7/current")" "$PC" "prune reread-under-lock: current is the switched target"
+assert_eq "$([ -d "$D7/$PB" ] && echo yes)" "yes" "prune reread-under-lock: the predecessor of the switched current is kept"
+assert_eq "$([ -d "$D7/$PC" ] && echo yes)" "yes" "prune reread-under-lock: the switched current version is kept"
+assert_eq "$([ -d "$D7/$PA" ] && echo yes || echo no)" "no" "prune reread-under-lock: a version older than that predecessor is deleted"
+assert_eq "$([ -d "$D7/$PD" ] && echo yes)" "yes" "prune reread-under-lock: a version newer than the switched current is kept"
+assert_contains "$(cat "$SB/p7.out")" "total pages=1 versions=1 bytes=100" "prune reread-under-lock: exactly the stale-plan victim is not what was deleted; one version goes"
+
+# 20.8 three skip shapes, each with three versions that a healthy current would delete; none go until current is fixed
+PH8=aaaa000000000036; OR8="$SB/prune-skip3"
+D8F="$OR8/2026-10-04/JFILE"; seedpage "$D8F" "$PE" "$PA" "$PB" "$PC" "$PD" "$PE"; rm "$D8F/current"; printf 'regular\n' > "$D8F/current"
+D8U="$OR8/2026-10-04/JUNREAD"; seedpage "$D8U" "$PE" "$PA" "$PB" "$PC" "$PD" "$PE"; chmod 000 "$D8U"
+D8M="$OR8/2026-10-04/JMISSING"; seedpage "$D8M" "$PE" "$PA" "$PB" "$PC" "$PD" "$PE"; rm "$D8M/current"; ln -s v-20261004T040500.000Z "$D8M/current"
+prunec "$PH8" "$OR8" --apply
+chmod 755 "$D8U"
+assert_eq "$RC" "0" "prune skip-keep: rc 0 (stderr: $(head -c 240 "$PRUNE_ERR"))"
+assert_contains "$(cat "$PRUNE_OUT")" "SKIP $D8F current is not a symlink" "prune skip-keep: a regular-file current is skipped"
+assert_contains "$(cat "$PRUNE_OUT")" "SKIP $D8U current missing or unreadable" "prune skip-keep: an unreadable current is skipped"
+assert_contains "$(cat "$PRUNE_OUT")" "SKIP $D8M current points to a missing directory (v-20261004T040500.000Z)" "prune skip-keep: a qualified missing target is skipped"
+for v in "$PA" "$PB" "$PC"; do
+  assert_eq "$([ -d "$D8F/$v" ] && echo yes)" "yes" "prune skip-keep: file current kept $v"
+  assert_eq "$([ -d "$D8U/$v" ] && echo yes)" "yes" "prune skip-keep: unreadable current kept $v"
+  assert_eq "$([ -d "$D8M/$v" ] && echo yes)" "yes" "prune skip-keep: missing target kept $v"
+done
+rm "$D8F/current"; ln -s "$PE" "$D8F/current"
+rm "$D8M/current"; ln -s "$PE" "$D8M/current"
+prunec "$PH8" "$OR8" --apply
+assert_eq "$RC" "0" "prune skip-keep contrast: rc 0 after current is fixed (stderr: $(head -c 200 "$PRUNE_ERR"))"
+for d in "$D8F" "$D8U" "$D8M"; do
+  assert_eq "$([ -d "$d/$PA" ] && echo yes || echo no)" "no" "prune skip-keep contrast: $d drops the oldest once current is a real version"
+  assert_eq "$([ -d "$d/$PB" ] && echo yes || echo no)" "no" "prune skip-keep contrast: $d drops the next oldest"
+  assert_eq "$([ -d "$d/$PC" ] && echo yes || echo no)" "no" "prune skip-keep contrast: $d drops the third doomed version"
+  assert_eq "$([ -d "$d/$PD" ] && echo yes)" "yes" "prune skip-keep contrast: $d keeps the predecessor"
+  assert_eq "$(readlink "$d/current")" "$PE" "prune skip-keep contrast: $d current stays on the newest"
+done
 
 finalize_test

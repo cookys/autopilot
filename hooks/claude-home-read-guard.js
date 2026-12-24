@@ -2595,6 +2595,11 @@ function redirectScriptDecision(segment, here, depth, deadline) {
   const alsoUsed = new Set();
   const stdinPaths = new Set();
   const rawRedir = redirAwareWords(segment);
+  // Positional words with each redirect operator AND its target consumed (grok review
+  // redir-target-as-script, 01MAKJRRJ4GY3V1K0XDS49SZ5S): a bare filter would drop the operator
+  // but keep the target, so `python3 < /dev/null -I tool.py` would take /dev/null as the
+  // interpreter word and `python3 < /etc/hosts db` would take /etc/hosts as the script.
+  const positional = [];
   for (let i = 0; i < rawRedir.length; i += 1) {
     const red = redirTok(rawRedir[i]);
     if (red) {
@@ -2609,10 +2614,13 @@ function redirectScriptDecision(segment, here, depth, deadline) {
       continue;
     }
     const word = rawRedir[i].replace(/^['"]|['"]$/g, '');
-    if (word) alsoUsed.add(expand(word, cwd));
+    if (word) {
+      positional.push(word);
+      alsoUsed.add(expand(word, cwd));
+    }
   }
   // Only a direct, literal interpreter invocation with a distinct script can treat SQLite as data.
-  const words = rawRedir.filter((word) => !redirTok(word)).map((word) => word.replace(/^['"]|['"]$/g, ''));
+  const words = positional;
   const interpreter = path.basename(words[0] || '');
   const python = /^python(?:3(?:\.\d+)?)?$/.test(interpreter);
   let scriptIndex = 1;

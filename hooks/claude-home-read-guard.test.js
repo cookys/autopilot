@@ -2893,6 +2893,16 @@ test('sqlite_in_config_dir_denied', () => {
   denied(call('Bash', { command: `python3 -I ${sqliteTool} --database ${db} > ${sqliteDir}/out.jsonl` }));
 });
 test('sqlite_stdin_denied', () => denied(call('Bash', { command: `python3 - < ${sqliteDb}` })));
+// redir-target-as-script: redirect operators AND their targets are consumed together, so a
+// redirect before the script never becomes the script path (and never displaces the real one).
+test('sqlite_redirect_target_not_script_allowed', () => {
+  const command = `python3 < /dev/null -I ${sqliteTool} --database ${sqliteDb} > ${sqliteDir}/out.jsonl`;
+  denied(sqliteLegacy(command));
+  allowed(call('Bash', { command }));
+});
+test('sqlite_redirect_target_not_script_denied', () => {
+  sqliteSameDenied(`python3 < /etc/hosts ${sqliteDb}`);
+});
 
 test('01MAFYD08M0SDPPTJMQZ045ZJD: system ELF with config-dir bytes in its machine code is allowed', () => {
   withJournalctlMocks({ stat: binStat(0, 0o555), bytes: ELF_BYTES }, () => {

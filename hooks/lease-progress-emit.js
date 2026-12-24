@@ -150,9 +150,10 @@ function handleAccepted(payload, env = process.env, now = Date.now()) {
   const agentId = L.subagentId(payload);
   if (!agentId) return null;
   const ev0 = String(payload.hook_event_name || '');
-  const resolved = L.boundTaskId(payload);
-  if (!resolved && ev0 !== 'PreToolUse') return null; // SubagentStart: brief not readable yet, wait for the first tool call
   const flag = path.join(L.fleetStateDir(env), 'lease-accepted', L.runnerId(agentId));
+  if (fs.existsSync(flag)) return null; // already sent: do not open the subagent transcript
+  const resolved = L.boundTaskId(payload);
+  if (!resolved && ev0 !== 'PreToolUse') return null; // SubagentStart: brief not readable yet, wait for the first tool call; do not write the flag
   try {
     fs.mkdirSync(path.dirname(flag), { recursive: true });
     fs.writeFileSync(flag, `${now}\n`, { flag: 'wx' });

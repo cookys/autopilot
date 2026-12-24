@@ -291,6 +291,8 @@ const PRE_SPEC = {
   'cn-cli-outbound-guard': bashPre('Bash', 5000),
   'depth0-delegate-gate': bashPre('Bash'),
   'claude-home-read-guard': bashPre('Read|Grep|Glob|Bash|Edit|Write|MultiEdit|NotebookEdit', 5000),
+  'seat-test-direct-log': bashPre('Bash', 5000),
+  'session-poll-warn': bashPre('CronCreate|ScheduleWakeup|Bash', 5000),
   'lease-reclaim-guard': bashPre('.*', 5000)
 };
 // literal list: scripts/check-hook-inventory.js reads it as text; post-tool-chain-pre.test.js pins it to PRE_SPEC's keys
@@ -298,7 +300,7 @@ const PRE_MEMBERS = [
   'opt-in-multiplexer', 'lease-progress-emit',
   'bash-workdir-prefix', 'pm-terminal-call-guard', 'class-close-guard', 'patrol-retire-guard',
   'decision-gate-guard', 'decision-recall-guard', 'cn-cli-outbound-guard', 'depth0-delegate-gate',
-  'claude-home-read-guard', 'lease-reclaim-guard'
+  'claude-home-read-guard', 'seat-test-direct-log', 'session-poll-warn', 'lease-reclaim-guard'
 ];
 // hookcpu5: Bash-command prefilter. A PRE member that is registered for Bash but only acts on a command carrying certain
 // words is not loaded or run at all when the command lacks them (module load + lex was the CPU, ~36 rows per window for
@@ -310,6 +312,8 @@ const PRE_BASH_NEEDS = {
   'decision-recall-guard': (c) => c.includes('fleet') && (c.includes('send') || c.includes('reply')),
   'class-close-guard': (c) => c.includes('fleet') && c.includes('task') && (c.includes('result') || c.includes('close')),
   'patrol-retire-guard': (c) => c.includes('systemctl'),
+  'seat-test-direct-log': (c) => c.includes('bats') || c.includes('cargo') || c.includes('npm') || c.includes('yarn'),
+  'session-poll-warn': (c) => c.includes('sleep') && (c.includes('while') || c.includes('until')),
 };
 function preBashSkip(stem, toolName, command) {
   if (toolName !== 'Bash' || typeof command !== 'string' || process.env.AUTOPILOT_PRE_PREFILTER === '0') return false;

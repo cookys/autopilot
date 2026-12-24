@@ -172,6 +172,161 @@ test('old --pre registration skips the removed name and still denies a Bash read
   assert.strictEqual(JSON.parse(via.stdout).hookSpecificOutput.permissionDecision, 'deny');
 });
 
+function chainMembersExcept(drop) {
+  return PRE_MEMBERS.filter((s) => !drop.includes(s));
+}
+
+function shapeOf(r) {
+  let decision = null;
+  let reason = null;
+  let context = null;
+  const text = r.out.toString('utf8').trim();
+  if (text) {
+    try {
+      const o = JSON.parse(text);
+      const h = o.hookSpecificOutput || {};
+      decision = h.permissionDecision || null;
+      reason = h.permissionDecisionReason || null;
+      context = h.additionalContext || null;
+    } catch { context = text; }
+  }
+  return { blocked: r.code === 2, decision, reason, context, err: r.err.toString('utf8') };
+}
+
+function auditRows(dir) {
+  const file = path.join(dir, 'seat-test-direct.jsonl');
+  if (!fs.existsSync(file)) return [];
+  return fs.readFileSync(file, 'utf8').trim().split('\n').filter(Boolean).map((line) => {
+    const row = JSON.parse(line);
+    delete row.at;
+    return row;
+  });
+}
+
+test('folded pre hooks match chain-plus-two-processes on block, permission, warning and audit', () => {
+  const tsv = path.join(sandbox, 'gate-exec-tools.tsv');
+  fs.writeFileSync(tsv, 'tool\tbats\n');
+  const cases = [
+    ['while-sleep', bash('while true; do sleep 1; done')],
+    ['until-sleep', bash('until false; do sleep 1; done')],
+    ['for-sleep', bash('for i in 1; do sleep 1; done')],
+    ['while-only', bash('while true; do echo x; done')],
+    ['cargo', bash('cargo test --lib')],
+    ['npm', bash('npm run test')],
+    ['quoted-bats', bash('"bats" tests/a.bats')],
+    ['gate-run', bash('gate-run bats tests/a.bats')],
+    ['subagent', { ...bash('while true; do sleep 1; done && cargo test'), agent_id: 'agent-9' }],
+    ['cron', { hook_event_name: 'PreToolUse', tool_name: 'CronCreate', session_id: 'sess-eq', cwd: sandbox, tool_input: { schedule: 'every 1m' } }],
+    ['wakeup', { hook_event_name: 'PreToolUse', tool_name: 'ScheduleWakeup', session_id: 'sess-eq', cwd: sandbox, tool_input: { delay: '5m' } }],
+    ['read', { hook_event_name: 'PreToolUse', tool_name: 'Read', session_id: 'sess-eq', cwd: sandbox, tool_input: { file_path: 'a' } }],
+  ];
+  const oldMembers = chainMembersExcept(['seat-test-direct-log', 'session-poll-warn']);
+  for (const [name, payload] of cases) {
+    const stateNew = path.join(sandbox, `st-new-${name}`);
+    const stateOld = path.join(sandbox, `st-old-${name}`);
+    const extra = { AUTOPILOT_STATE_DIR: stateNew, AUTOPILOT_GATE_EXEC_TOOLS_TSV: tsv };
+    const neu = run(payload, extra);
+    const chain = spawnSync(process.execPath, [ENTRY, '--pre', ...oldMembers], {
+      input: JSON.stringify(payload), env: env({ ...extra, AUTOPILOT_STATE_DIR: stateOld }), cwd: sandbox,
+    });
+    const seat = spawnSync(process.execPath, [path.join(HOOKS, 'seat-test-direct-log.js')], {
+      input: JSON.stringify(payload), env: env({ ...extra, AUTOPILOT_STATE_DIR: stateOld }), cwd: sandbox,
+    });
+    const poll = spawnSync(process.execPath, [path.join(HOOKS, 'session-poll-warn.js')], {
+      input: JSON.stringify(payload), env: env({ ...extra, AUTOPILOT_STATE_DIR: stateOld }), cwd: sandbox,
+    });
+    const parts = [chain, seat, poll];
+    const blockers = parts.filter((p) => p.status === 2);
+    const old = blockers.length
+      ? { code: 2, out: Buffer.alloc(0), err: Buffer.concat(blockers.map((p) => p.stderr)) }
+      : {
+        code: chain.status,
+        out: Buffer.concat([chain.stdout, seat.stdout, poll.stdout].filter((b) => b && b.length)),
+        err: Buffer.concat(parts.map((p) => p.stderr)),
+      };
+    // additionalContext from several JSON objects is joined by the chain; mirror that for the old side when nobody blocked
+    if (!blockers.length) {
+      const objs = [];
+      for (const p of parts) {
+        const t = p.stdout.toString('utf8').trim();
+        if (!t) continue;
+        try { objs.push(JSON.parse(t)); } catch { /* plain */ }
+      }
+      if (objs.length > 1) {
+        const merged = {};
+        for (const o of objs) {
+          for (const [k, v] of Object.entries(o)) {
+            if (k === 'hookSpecificOutput' && v && typeof v === 'object') {
+              merged.hookSpecificOutput = merged.hookSpecificOutput || {};
+              for (const [hk, hv] of Object.entries(v)) {
+                if (hk === 'additionalContext' && typeof merged.hookSpecificOutput[hk] === 'string') merged.hookSpecificOutput[hk] += `\n${hv}`;
+                else if (!(hk in merged.hookSpecificOutput)) merged.hookSpecificOutput[hk] = hv;
+              }
+            } else if (!(k in merged)) merged[k] = v;
+          }
+        }
+        old.out = Buffer.from(`${JSON.stringify(merged)}\n`);
+      }
+    }
+    const a = shapeOf(neu);
+    const b = shapeOf(old);
+    assert.strictEqual(a.blocked, b.blocked, name);
+    assert.strictEqual(a.decision, b.decision, name);
+    assert.strictEqual(a.reason, b.reason, name);
+    assert.strictEqual(a.context, b.context, `${name} context\nnew ${a.context}\nold ${b.context}`);
+    assert.deepStrictEqual(auditRows(stateNew), auditRows(stateOld), name);
+    if (name === 'until-sleep') assert.match(String(a.context), /while\/until/);
+  }
+});
+
+test('a blocking member keeps exit 2 and drops the session-poll-warn stderr', () => {
+  const dir = stubDir({
+    ...NEG('pm-terminal-call-guard', "process.stderr.write('BLOCKED-BY-STUB\\n'); process.exit(2);"),
+    'session-poll-warn': "process.stderr.write('POLL-WARN\\n'); process.stdout.write(JSON.stringify({hookSpecificOutput:{hookEventName:'PreToolUse',additionalContext:'POLL-WARN'}}));",
+  });
+  const on = run(bash('while true; do sleep 1; done'), { AUTOPILOT_PTC_DIR: dir });
+  assert.strictEqual(on.code, 2);
+  assert.strictEqual(on.err.toString(), 'BLOCKED-BY-STUB\n');
+  assert.strictEqual(on.out.length, 0);
+});
+
+test('session-poll-warn and seat-test-direct-log knobs still apply inside the chain', () => {
+  const tsv = path.join(sandbox, 'gate-exec-tools.tsv');
+  fs.writeFileSync(tsv, 'tool\tbats\n');
+  const missing = path.join(sandbox, 'no-such-tsv');
+  const pollOff = run(bash('while true; do sleep 1; done'), { AUTOPILOT_SESSION_POLL_WARN: '0' });
+  assert.strictEqual(pollOff.code, 0);
+  assert.doesNotMatch(pollOff.out.toString() + pollOff.err.toString(), /while\/until/);
+  const state = path.join(sandbox, 'st-missing-tsv');
+  run(bash('cargo test'), { AUTOPILOT_STATE_DIR: state, AUTOPILOT_GATE_EXEC_TOOLS_TSV: missing });
+  assert.equal(fs.existsSync(path.join(state, 'seat-test-direct.jsonl')), false);
+  const stateOn = path.join(sandbox, 'st-chain-on');
+  const stateOff = path.join(sandbox, 'st-chain-off');
+  const payload = bash('until false; do sleep 2; done');
+  const on = run(payload, { AUTOPILOT_STATE_DIR: stateOn, AUTOPILOT_GATE_EXEC_TOOLS_TSV: tsv });
+  const off = run(payload, { AUTOPILOT_STATE_DIR: stateOff, AUTOPILOT_GATE_EXEC_TOOLS_TSV: tsv, AUTOPILOT_HOOK_CHAIN: '0' });
+  assert.strictEqual(on.code, off.code);
+  assert.ok(on.out.equals(off.out), `stdout\n${on.out}\n${off.out}`);
+  assert.ok(on.err.equals(off.err));
+});
+
+test('chain and rollback each write one identical audit row for a direct cargo test', () => {
+  const tsv = path.join(sandbox, 'gate-exec-tools.tsv');
+  fs.writeFileSync(tsv, 'tool\tbats\n');
+  const stateOn = path.join(sandbox, 'st-cargo-direct-on');
+  const stateOff = path.join(sandbox, 'st-cargo-direct-off');
+  const payload = bash('cargo test');
+  const on = run(payload, { AUTOPILOT_STATE_DIR: stateOn, AUTOPILOT_GATE_EXEC_TOOLS_TSV: tsv });
+  const off = run(payload, { AUTOPILOT_STATE_DIR: stateOff, AUTOPILOT_GATE_EXEC_TOOLS_TSV: tsv, AUTOPILOT_HOOK_CHAIN: '0' });
+  assert.strictEqual(on.code, 0);
+  assert.strictEqual(off.code, 0);
+  const rowsOn = auditRows(stateOn);
+  const rowsOff = auditRows(stateOff);
+  assert.strictEqual(rowsOn.length, 1);
+  assert.deepStrictEqual(rowsOn, rowsOff);
+  assert.strictEqual(rowsOn[0].matched, 'cargo test');
+});
+
 test('retired foreman guard cannot deny a foreground sleep polling loop', () => {
   const tombstone = spawnSync(process.execPath, [path.join(HOOKS, 'foreman-guard.js')], { input: JSON.stringify(bash('while true; do sleep 30; done')) });
   assert.equal(tombstone.status, 0);

@@ -101,6 +101,7 @@ for (const dir of [childState, childConfig, childData, childRuntime]) {
   fs.mkdirSync(dir, { recursive: true });
 }
 let assertions = 0;
+let brokerSkipped = false;
 
 function check(value, message) {
   assertions += 1;
@@ -524,35 +525,39 @@ process.exit(result.status === null ? 1 : result.status);
   // sandbox is the bridge port), posts the captured fake key to it, and embeds the
   // upstream's answer in the envelope the provider parses.
   const stubUpstreamClaude = path.join(tempRoot, '2b-stub-claude');
-  writeExec(stubUpstreamClaude, `
-'use strict';
-const fs = require('fs');
-const http = require('http');
-const stdin = fs.readFileSync(0, 'utf8');
-try {
-  fs.writeFileSync(process.env.STUB_CAPTURE, JSON.stringify({ argv: process.argv.slice(2), env: process.env, stdin }));
-} catch (e) { /* capture is best effort under a real sandbox */ }
-const base = process.env.ANTHROPIC_BASE_URL || '';
-const key = process.env.ANTHROPIC_AUTH_TOKEN || '';
-const body = JSON.stringify({ model: process.env.ANTHROPIC_CUSTOM_MODEL_OPTION || 'x', max_tokens: 16, messages: [{ role: 'user', content: 'ping' }] });
-const req = http.request(base + '/v1/messages', {
-  method: 'POST',
-  headers: { 'content-type': 'application/json', 'x-api-key': key },
-}, (res) => {
-  let resp = '';
-  res.on('data', (c) => { resp += c; });
-  res.on('end', () => {
-    if (res.statusCode !== 200) { fs.writeSync(2, '2b stub: upstream ' + res.statusCode + ' ' + resp); process.exit(3); }
-    const modelAt = process.argv.indexOf('--model');
-    const model = modelAt !== -1 ? process.argv[modelAt + 1] : '';
-    const modelUsage = {};
-    if (model) modelUsage[model] = { inputTokens: 1, outputTokens: 1 };
-    fs.writeSync(1, JSON.stringify({ result: JSON.stringify({ verdict: 'pass', findings: [], upstream: resp }), modelUsage }));
-  });
-});
-req.on('error', (e) => { fs.writeSync(2, '2b stub: upstream call failed: ' + e.message); process.exit(3); });
-req.end(body);
-`);
+  fs.writeFileSync(stubUpstreamClaude, `#!/usr/bin/python3 -I
+import json
+import os
+import sys
+import urllib.error
+import urllib.request
+
+stdin = sys.stdin.read()
+try:
+    with open(os.environ['STUB_CAPTURE'], 'w') as capture:
+        json.dump({'argv': sys.argv[1:], 'env': dict(os.environ), 'stdin': stdin}, capture)
+except Exception:
+    pass
+base = os.environ.get('ANTHROPIC_BASE_URL', '')
+key = os.environ.get('ANTHROPIC_AUTH_TOKEN', '')
+body = json.dumps({'model': os.environ.get('ANTHROPIC_CUSTOM_MODEL_OPTION', 'x'), 'max_tokens': 16, 'messages': [{'role': 'user', 'content': 'ping'}]}).encode()
+request = urllib.request.Request(base + '/v1/messages', data=body, headers={'content-type': 'application/json', 'x-api-key': key}, method='POST')
+try:
+    with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request) as response:
+        resp = response.read().decode()
+        if response.status != 200:
+            raise urllib.error.HTTPError(request.full_url, response.status, resp, response.headers, None)
+except urllib.error.HTTPError as error:
+    sys.stderr.write('2b stub: upstream ' + str(error.code) + ' ' + (error.read().decode() if error.fp else str(error.reason)))
+    sys.exit(3)
+except Exception as error:
+    sys.stderr.write('2b stub: upstream call failed: ' + str(error))
+    sys.exit(3)
+model_at = sys.argv.index('--model') if '--model' in sys.argv else -1
+model = sys.argv[model_at + 1] if model_at != -1 else ''
+model_usage = {model: {'inputTokens': 1, 'outputTokens': 1}} if model else {}
+sys.stdout.write(json.dumps({'result': json.dumps({'verdict': 'pass', 'findings': [], 'upstream': resp}), 'modelUsage': model_usage}))
+`, { mode: 0o755 });
 
   // Fake upstream: its own process, because the runner blocks in spawnSync while
   // the provider child runs. Every request is logged as one JSONL line.
@@ -631,6 +636,7 @@ async function main() {
     const probe = spawnSync(process.env.QRP_REAL_BWRAP || '/usr/bin/bwrap',
       ['--unshare-pid', '--ro-bind', '/', '/', '--', 'true'], { encoding: 'utf8', timeout: 10_000 });
     out.broker.usableProbe = probe.status === 0 && !probe.error;
+    out.broker.probeStderr = (probe.stderr || String(probe.error || '')).slice(0, 200);
     if (out.broker.usableProbe) {
       out.broker.attempted = true;
       try {
@@ -716,15 +722,15 @@ main();
     const fakeKey = runnerOut.capture && runnerOut.capture.env ? runnerOut.capture.env.ANTHROPIC_AUTH_TOKEN || '' : '';
     check(fakeKey !== '' && !String(runnerOut.provider.stdout).includes(fakeKey) && !String(runnerOut.provider.stderr).includes(fakeKey),
       '2b fake key value never reaches output or errors');
-    if (runnerOut.broker.attempted && runnerOut.broker.ok) {
-      check(runnerOut.broker.result && runnerOut.broker.result.status === 'ok',
-        `2b broker case completes (code ${runnerOut.broker.code} ${runnerOut.broker.message})`);
+    if (runnerOut.broker.usableProbe) {
+      check(runnerOut.broker.ok && runnerOut.broker.result && runnerOut.broker.result.status === 'ok',
+        `2b broker case completes (code ${runnerOut.broker.code || (runnerOut.broker.result && runnerOut.broker.result.code) || ''} ${runnerOut.broker.message || (runnerOut.broker.result && runnerOut.broker.result.message) || ''})`);
       check(runnerOut.broker.result && typeof runnerOut.broker.result.output === 'string'
         && runnerOut.broker.result.output.includes(ENDPOINT_MARKER),
       '2b broker output carries the upstream answer');
     } else {
-      process.stderr.write(`2b broker chain skipped (主機未跑): real bwrap unusable here`
-        + `${runnerOut.broker.code ? ` (${runnerOut.broker.code})` : ''}\n`);
+      brokerSkipped = true;
+      process.stderr.write(`2b: 隔離層內不能再開 bwrap（或主機不支援），broker 整段未跑: ${runnerOut.broker.probeStderr}\n`);
     }
   }
 }
@@ -3300,5 +3306,6 @@ server.listen(0, '127.0.0.1', () => fs.writeFileSync(process.env.STUB_PORT_FILE,
 }
 
 fs.rmSync(tempRoot, { recursive: true, force: true });
-if (assertions !== 980) throw new Error(`qualification-review-provider: expected exactly 980 assertions (count pin moved here from hooks/tests/qualification-review-provider.test.sh so the L1 run enforces it), got ${assertions}`);
+const expectedAssertions = brokerSkipped ? 978 : 980;
+if (assertions !== expectedAssertions) throw new Error(`qualification-review-provider: expected exactly ${expectedAssertions} assertions (count pin moved here from hooks/tests/qualification-review-provider.test.sh so the L1 run enforces it), got ${assertions}`);
 process.stdout.write(`${assertions} assertions passed\n`);

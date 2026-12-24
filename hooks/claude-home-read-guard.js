@@ -655,12 +655,104 @@ function driftCommandExact(command) { return typeof command === 'string' && comm
 // name is treated as an invocation, unless it is ONE plain inspection command (first word below, no shell metacharacter anywhere).
 // So "echo fleet-drift" and "rg fleet-drift hooks" pass; every spelling that could execute it is denied without the exact grant.
 const DRIFT_INSPECT_WORDS = new Set(['echo', 'printf', 'rg', 'grep', 'ugrep', 'ls', 'wc', 'head', 'tail', 'man', 'which', 'type', 'git']);
+// 守門修正
+const DRIFT_RESERVED = new Set('for while until if case select do done then else elif fi esac { } ! [[ time coproc function'.split(' '));
+const DRIFT_GIT_READS = new Set('add blame diff grep log ls-files ls-tree rev-parse show status'.split(' '));
+function driftBare(src) {
+  let out = '';
+  let q = '';
+  for (let i = 0; i < src.length; i++) {
+    const c = src[i];
+    if (c === '\\' && q !== "'") { out += 'qq'; i++; continue; }
+    if (q) { if (c === q) q = ''; out += 'q'; continue; }
+    if (c === "'" || c === '"') { q = c; out += 'q'; continue; }
+    out += c;
+  }
+  return q ? null : out;
+}
+function driftExpands(text) {
+  let q = '';
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (q === "'") { if (c === q) q = ''; continue; }
+    if (c === '$' || (c === '\\' && text[i + 1] === '$')) return true;
+    if (c === '\\') { i++; continue; }
+    if (q) { if (c === q) q = ''; continue; }
+    if (c === "'" || c === '"') q = c;
+  }
+  return false;
+}
+function driftArgs(text) {
+  return text.trim().split(/\s+/).map((w) => w.replace(/["'\\]/g, ''));
+}
+const DRIFT_GREP_LONG = ['--filter', '--pager', '--view', '--config'];
+function driftOptionsOk(cmd, args) {
+  if (cmd === 'printf') return !args.some((a) => a.startsWith('-v'));
+  if (cmd === 'man') return !args.some((a) => a.startsWith('-'));
+  if (cmd === 'rg') return !args.some((a) => /^--(?:pre|hostname-bin)(?:=|$)/.test(a));
+  if (cmd === 'grep' || cmd === 'ugrep') {
+    return !args.some((a) => {
+      if (a.startsWith('---') || /^-[A-Za-z]*Q/.test(a)) return true;
+      const name = a.split('=')[0];
+      return name.startsWith('--') && name.length > 2 && DRIFT_GREP_LONG.some((o) => o.startsWith(name));
+    });
+  }
+  if (cmd === 'git') {
+    if (args.some((a) => a === '-c' || /^--(?:exec-path|config-env)/.test(a))) return false;
+    const sub = args[0] === '-C' ? args[2] : args[0];
+    if (!DRIFT_GIT_READS.has(sub)) return false;
+    return !args.some((a) => /^--(?:op|ex)/.test(a) || (sub === 'grep' && /^-[A-Za-z]*O/.test(a)));
+  }
+  return true;
+}
+function driftStageOk(text, sedAllowed) {
+  const bare = driftBare(text);
+  if (bare === null || text.includes('$') || /[>{]/.test(bare)) return false;
+  const cmd = text.trim().split(/\s+/)[0];
+  const args = driftArgs(text).slice(1);
+  if (cmd === 'sed') {
+    return sedAllowed && args[0] === '-n' && /^(?:(?:\d+|\/[^/]*\/)(?:,(?:\d+|\/[^/]*\/))?)?p$/.test(args[1] || '')
+      && !args.slice(2).some((a) => a.startsWith('-'));
+  }
+  return DRIFT_INSPECT_WORDS.has(cmd) && driftOptionsOk(cmd, args);
+}
+function driftDownstreamOk(text) {
+  const bare = driftBare(text);
+  if (bare === null || driftExpands(text) || /[>{]/.test(bare)) return false;
+  const cmd = text.trim().split(/\s+/)[0];
+  return DRIFT_INSPECT_WORDS.has(cmd) && driftOptionsOk(cmd, driftArgs(text).slice(1));
+}
+function driftGitConfigured(text) {
+  const ws = driftArgs(text);
+  if (ws[0] !== 'git' && DRIFT_INSPECT_WORDS.has(ws[0])) return false;
+  const at = ws.findIndex((w) => /(?:^|\/)git$/.test(w));
+  if (at < 0) return false;
+  return ws.slice(at + 1).some((a) => a === '-c' || a.startsWith('--config-env'));
+}
 function mentionsFleetDrift(command) {
   if (typeof command !== 'string') return false;
-  const flat = command.replace(/\\\n/g, '').replace(/["'\\]/g, '');
+  const joined = command.replace(/\\\n/g, '');
+  const flat = joined.replace(/["'\\]/g, '');
   if (!/fleet-drift/.test(flat)) return false;
-  if (/[;&|<>()`$\n{}#*?\[\]\\"']/.test(command)) return true;
-  return !DRIFT_INSPECT_WORDS.has(command.trim().split(/\s+/)[0]);
+  if (/\$\(|`|<\(|>\(|<<|-exec|\b(?:eval|source|alias|xargs|exec|function)\b/.test(flat)) return true;
+  if (/(?:^|[\s;&|(])[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=[^\s;&|]*fleet-drift/.test(flat)) return true;
+  const bare = driftBare(joined);
+  if (bare === null || /[()#]/.test(bare) || /(?:^|[\s;&|])[{}](?=$|[\s;&|])/.test(bare)) return true;
+  if ([...bare.matchAll(/\$/g)].some((m) => /['"]/.test(joined[m.index + 1] || ''))) return true;
+  const segs = require('../scripts/lib/bash-launch-rules.js').segments(joined.replace(/(\|&?|&&)\s*\n\s*/g, '$1 '));
+  if (segs.some((g) => DRIFT_RESERVED.has(g.text.split(/\s+/)[0]))) return true;
+  if (segs.some((g) => driftGitConfigured(g.text))) return true;
+  const names = (text) => text.replace(/["'\\]/g, '').includes('fleet-drift');
+  let seen = false;
+  for (let i = 0; i < segs.length; i++) {
+    if (!names(segs[i].text)) continue;
+    seen = true;
+    if (!driftStageOk(segs[i].text, true)) return true;
+    for (let j = i + 1; j < segs.length && segs[j - 1].pipe && segs[j].pipe && !segs[j].cond && segs[j].list === segs[j - 1].list; j++) {
+      if (!(names(segs[j].text) ? driftStageOk(segs[j].text, false) : driftDownstreamOk(segs[j].text))) return true;
+    }
+  }
+  return !seen;
 }
 // The ids come from the grant file the courier just re-verified, never from a literal in this check.
 function logDriftUse(grant) {
@@ -1168,10 +1260,143 @@ function ancestorOfHome(p, homes) {
   }
   return ancestors.has(p);
 }
+// 讀取守門修正: brace alternatives and ranges expand on the whole word before any slash split.
+const BRACE_EXPAND_CAP = 64;
+function braceSequence(inner) {
+  const m = /^(-?\d+)\.\.(-?\d+)(?:\.\.(-?\d+))?$/.exec(inner) || /^([A-Za-z])\.\.([A-Za-z])(?:\.\.(-?\d+))?$/.exec(inner);
+  if (!m) return null;
+  const letters = /[A-Za-z]/.test(m[1]);
+  if (letters && ((m[1] >= 'a') !== (m[2] >= 'a'))) return null;
+  let step = m[3] === undefined ? 0 : Number(m[3]);
+  if (!Number.isFinite(step)) return null;
+  const from = letters ? m[1].charCodeAt(0) : Number(m[1]);
+  const to = letters ? m[2].charCodeAt(0) : Number(m[2]);
+  if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to)) return null;
+  if (step === 0) step = from <= to ? 1 : -1;
+  if ((to - from) * step < 0) return null;
+  const count = Math.floor(Math.abs(to - from) / Math.abs(step)) + 1;
+  if (count > BRACE_EXPAND_CAP) return { overflow: true, list: [] };
+  // 守門修正
+  const d1 = letters ? '' : m[1].replace(/^-/, '');
+  const d2 = letters ? '' : m[2].replace(/^-/, '');
+  const pad = !letters && (/^0\d/.test(d1) || /^0\d/.test(d2)) ? Math.max(d1.length, d2.length) : 0;
+  const list = [];
+  for (let v = from; step > 0 ? v <= to : v >= to; v += step) {
+    if (letters) list.push(String.fromCharCode(v));
+    else if (pad && v >= 0) list.push(String(v).padStart(pad, '0'));
+    else list.push(String(v));
+  }
+  return { overflow: false, list };
+}
+function braceInnerAlts(inner) {
+  if (/\s/.test(inner)) return null;
+  let depth = 0;
+  let comma = false;
+  for (let i = 0; i < inner.length; i++) {
+    const c = inner[i];
+    if (c === '{') depth++;
+    else if (c === '}') depth = Math.max(0, depth - 1);
+    else if (c === ',' && depth === 0) comma = true;
+  }
+  if (comma) {
+    const parts = [];
+    let d = 0;
+    let start = 0;
+    for (let i = 0; i < inner.length; i++) {
+      const c = inner[i];
+      if (c === '{') d++;
+      else if (c === '}') d = Math.max(0, d - 1);
+      else if (c === ',' && d === 0) { parts.push(inner.slice(start, i)); start = i + 1; }
+    }
+    parts.push(inner.slice(start));
+    return { overflow: false, list: parts };
+  }
+  return braceSequence(inner);
+}
+function findExpandableBrace(s) {
+  for (let i = 0; i < s.length; i++) {
+    if (s[i] !== '{' || (i > 0 && s[i - 1] === '$')) continue;
+    let d = 0;
+    for (let j = i; j < s.length; j++) {
+      if (s[j] === '{') d++;
+      else if (s[j] === '}') {
+        d--;
+        if (d === 0) {
+          const alts = braceInnerAlts(s.slice(i + 1, j));
+          if (alts) return { start: i, end: j + 1, alts };
+          break;
+        }
+      }
+    }
+  }
+  return null;
+}
+function expandBashBraces(input) {
+  const out = [];
+  let overflow = false;
+  const walk = (s) => {
+    if (overflow || out.length > BRACE_EXPAND_CAP) { overflow = true; return; }
+    const hit = findExpandableBrace(s);
+    if (!hit) { out.push(s); if (out.length > BRACE_EXPAND_CAP) overflow = true; return; }
+    if (hit.alts.overflow) { overflow = true; return; }
+    for (const alt of hit.alts.list) {
+      walk(s.slice(0, hit.start) + alt + s.slice(hit.end));
+      if (overflow || out.length > BRACE_EXPAND_CAP) { overflow = true; return; }
+    }
+  };
+  walk(String(input || ''));
+  return { overflow, list: overflow ? out.slice(0, BRACE_EXPAND_CAP) : out };
+}
+function braceOverflowClosed(pat) {
+  const exp = expandHomeVars(String(pat || ''));
+  if (exp.split('/').includes('..')) return true;
+  if (exp.includes('.' + 'claude')) return true;
+  if (/^\/(?:home|root)(?:\/|$)/.test(exp)) return true;
+  const home = process.env.HOME || '';
+  if (home && (exp === home || exp.startsWith(`${home}/`) || exp.startsWith('~/'))) return true;
+  return false;
+}
+// 守門修正
+function braceOverflowPrefixDenies(pattern, homes) {
+  const exp = expandHomeVars(String(pattern || ''));
+  const braceAt = exp.indexOf('{');
+  if (braceAt < 0) return true;
+  if (exp.slice(braceAt).includes('/')) return true;
+  const prefix = exp.slice(0, braceAt);
+  let dir = prefix.endsWith('/') ? prefix.replace(/\/+$/, '') || '/' : path.posix.dirname(prefix);
+  if (!dir || !path.isAbsolute(dir)) return true;
+  const parts = dir.split('/').filter(Boolean);
+  let cur = '/';
+  for (const seg of parts) {
+    cur = cur === '/' ? `/${seg}` : `${cur}/${seg}`;
+    let st;
+    try { st = fs.lstatSync(cur); } catch { return true; }
+    if (st.isSymbolicLink() || !st.isDirectory()) return true;
+  }
+  const cfgDirs = protectedConfigDirs(homes);
+  const related = (p) => p === '/' || p === '/home' || p === '/root'
+    || homes.some((h) => p === h || h.startsWith(`${p}/`) || p.startsWith(`${h}/`))
+    || cfgDirs.some((c) => p === c || c.startsWith(`${p}/`) || p.startsWith(`${c}/`));
+  if (related(cur)) return true;
+  let entries;
+  try { entries = fs.readdirSync(cur, { withFileTypes: true }); } catch { return true; }
+  if (entries.some((e) => e.isSymbolicLink())) return true;
+  return false;
+}
 // Canonical Glob decision: expand leading home vars, resolve every leading non-glob segment (including `..` and
 // symlinks via realOrLexical) to a canonical base `cur`, then decide whether `cur` itself or any path reachable by
 // the remaining glob segments can hit a protected config directory.
 function globReachesConfig(pattern, root, homes, payload = null, targetOpts = undefined) {
+  const rawPattern = String(pattern || '');
+  if (!rawPattern.includes('{')) return globReachesConfigOne(pattern, root, homes, payload, targetOpts);
+  const expanded = expandBashBraces(rawPattern);
+  if (expanded.overflow && (braceOverflowClosed(pattern) || braceOverflowPrefixDenies(pattern, homes))) return true;
+  if (!(expanded.list.length === 1 && expanded.list[0] === String(pattern || ''))) {
+    return expanded.list.some((p) => globReachesConfigOne(p, root, homes, payload, targetOpts));
+  }
+  return globReachesConfigOne(pattern, root, homes, payload, targetOpts);
+}
+function globReachesConfigOne(pattern, root, homes, payload = null, targetOpts = undefined) {
   globShellDots = payload?.tool_name !== 'Glob' && !cmdDotglob;
   let pat = expandHomeVars(pattern || '', targetOpts?.home || null);
   // A newline that is only leading or trailing whitespace (a quoted path can end
@@ -1691,10 +1916,10 @@ function extractPathCandidates(text, { jsComments = false, masked = false } = {}
 }
 // Interpreter bodies and stdin scripts name the path inside text. Only a text that also looks like a write is judged (low false positives).
 // Every candidate path is decided canonically (same realpath/normalize and glob rules as direct tool calls).
-function textWriteDecision(text, payload, { home = null, jsComments = false } = {}) {
+function textWriteDecision(text, payload, { home = null, jsComments = false, reads = false } = {}) {
   if (typeof text !== 'string') return null;
   const body = jsComments ? maskJsComments(text) : text;
-  if (!WRITE_HINT.test(body)) return null;
+  if (!reads && !WRITE_HINT.test(body)) return null;
   const cwd = payload.cwd || process.cwd();
   const homes = protectedHomes();
   for (const cand of extractPathCandidates(body, { jsComments: false, masked: jsComments })) {
@@ -1706,13 +1931,53 @@ function textWriteDecision(text, payload, { home = null, jsComments = false } = 
         || homes.some((h) => exp === h || exp.startsWith(`${h}/`))
         || /^\/(?:home|root)(?:\/|$)/.test(exp)
         || homes.includes(realOrLexical(cwd));
-      if (anchored && globReachesConfig(cand, cwd, homes, payload, { write: true, hooksRead: false, home })) return expand(cand, cwd, home);
+      if (anchored && globReachesConfig(cand, cwd, homes, payload, { write: !reads, hooksRead: false, home })) return expand(cand, cwd, home);
       continue;
     }
-    const t = targetDecision(cand, payload, { write: true, hooksRead: false, home });
+    const t = targetDecision(cand, payload, { write: !reads, hooksRead: false, home });
     if (t) return t;
   }
   return null;
+}
+// A here-string or a pipe can hand a program to bash/sh/python/node. Literal text is judged as that program.
+// Text that is not literal is judged only when this same line also names a protected path.
+function shellOpaque(src) {
+  let q = '';
+  const s = String(src || '');
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (c === '\\' && q !== "'") { i++; continue; }
+    if (q === "'") { if (c === "'") q = ''; continue; }
+    if (c === "'") { q = "'"; continue; }
+    if (c === '"') { q = q === '"' ? '' : '"'; continue; }
+    if (!q && (c === '$' || c === '`')) return true;
+    if (q === '"' && (c === '$' || c === '`')) return true;
+  }
+  return false;
+}
+function fedLiteral(segment, previous, prevSep) {
+  const hs = /(^|[\s;|&])<<<\s*(\S[\s\S]*)$/.exec(segment);
+  if (hs) {
+    const raw = hs[2].trim();
+    const quoted = (raw.startsWith("'") && raw.endsWith("'") && raw.length >= 2) || (raw.startsWith('"') && raw.endsWith('"') && raw.length >= 2);
+    return { opaque: shellOpaque(raw), body: quoted ? raw.slice(1, -1) : raw, line: segment, here: true };
+  }
+  if (prevSep !== '|' || !previous) return null;
+  const line = `${previous} | ${segment}`;
+  if (shellOpaque(previous)) return { opaque: true, body: '', line, here: false };
+  const ws = words(previous);
+  const name = path.basename(ws[0] || '');
+  if (name === 'echo') {
+    let i = 1;
+    while (ws[i] && /^-[A-Za-z]+$/.test(ws[i])) i++;
+    return { opaque: false, body: ws.slice(i).join(' '), line, here: false };
+  }
+  if (name === 'printf') return { opaque: false, body: ws.slice(2).join(' '), line, here: false };
+  return { opaque: true, body: '', line, here: false };
+}
+function programFromStdin(cmd, args) {
+  const cut = args.findIndex((a) => a === '<<<' || String(a).startsWith('<<<'));
+  return consumesStdin(cmd, cut >= 0 ? args.slice(0, cut) : args);
 }
 // Binary-content exemption for the script-body scan in readBounded. The scan reads the first
 // 256 KB as UTF-8 text; a system ELF or a real image whose bytes merely contain the config-dir
@@ -2118,6 +2383,157 @@ function shellListItems(src) {
   return items;
 }
 const LEAD_WRAP_RE = /^\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:[({]|![ \t]|time\s|[0-9]+[<>]|[&<>])/;
+// Redirect operators, including a leading fd (`2>`), `&>`, and an attached target (`<tool.sh`).
+// A digit run already buffered is the fd, not a separate word (`2>&1`).
+function readBalanced(s, i, open, close) {
+  let depth = 0;
+  let q = '';
+  for (let j = i; j < s.length; j += 1) {
+    const c = s[j];
+    if (q) { if (c === '\\' && q !== "'") { j += 1; continue; } if (c === q) q = ''; continue; }
+    if (c === "'" || c === '"') { q = c; continue; }
+    if (c === open) depth += 1;
+    else if (c === close && --depth === 0) return j + 1;
+  }
+  return s.length;
+}
+function redirAwareWords(segment) {
+  const s = String(segment);
+  const out = [];
+  let i = 0;
+  let cur = '';
+  let q = '';
+  const flush = () => { if (cur !== '') { out.push(cur); cur = ''; } };
+  while (i < s.length) {
+    const c = s[i];
+    if (q) {
+      cur += c;
+      if (c === '\\' && q === '"' && s[i + 1]) { cur += s[i + 1]; i += 2; continue; }
+      if (c === q) q = '';
+      i += 1;
+      continue;
+    }
+    if (c === '\\' && s[i + 1] === '\n') { i += 2; continue; }
+    if (c === '\\' && s[i + 1]) { cur += s[i + 1]; i += 2; continue; }
+    if (c === "'" || c === '"') { q = c; cur += c; i += 1; continue; }
+    if (c === '$' && s[i + 1] === '(') {
+      flush();
+      const end = readBalanced(s, i + 1, '(', ')');
+      out.push(s.slice(i, end));
+      i = end;
+      continue;
+    }
+    if (c === '`') {
+      flush();
+      let j = i + 1;
+      while (j < s.length && s[j] !== '`') { if (s[j] === '\\') j += 1; j += 1; }
+      out.push(s.slice(i, j + 1));
+      i = j + 1;
+      continue;
+    }
+    if (/\s/.test(c)) { flush(); i += 1; continue; }
+    if (c === '<' || c === '>' || (c === '&' && s[i + 1] === '>')) {
+      let prefix = '';
+      if (/^\d+$/.test(cur) || /^\{[A-Za-z_][A-Za-z0-9_]*\}$/.test(cur)) { prefix = cur; cur = ''; }
+      else flush();
+      let op = prefix + c;
+      i += 1;
+      if (c === '&') { op += s[i]; i += 1; }
+      while (i < s.length && '<>&|'.includes(s[i])) { op += s[i]; i += 1; }
+      let target = '';
+      if (i < s.length && !/\s/.test(s[i]) && s[i] !== ';' && s[i] !== '|' && s[i] !== '&') {
+        if (s[i] === '$' && s[i + 1] === '(') {
+          const end = readBalanced(s, i + 1, '(', ')');
+          target = s.slice(i, end); i = end;
+        } else if (s[i] === '`') {
+          let j = i + 1;
+          while (j < s.length && s[j] !== '`') { if (s[j] === '\\') j += 1; j += 1; }
+          target = s.slice(i, j + 1); i = j + 1;
+        } else {
+          let qq = '';
+          while (i < s.length && (qq || (!/\s/.test(s[i]) && s[i] !== ';' && s[i] !== '|' && s[i] !== '&'))) {
+            const ch = s[i];
+            target += ch;
+            if (qq) { if (ch === qq) qq = ''; }
+            else if (ch === "'" || ch === '"') qq = ch;
+            else if (ch === '\\' && s[i + 1]) { target += s[i + 1]; i += 2; continue; }
+            i += 1;
+          }
+        }
+      }
+      out.push(target ? op + target : op);
+      continue;
+    }
+    if (c === '|' || c === ';' || c === '(' || c === ')' || c === '&') { flush(); i += 1; continue; }
+    cur += c;
+    i += 1;
+  }
+  flush();
+  return out;
+}
+function redirTok(tok) {
+  const m = /^(?:&>>|&>|\{[A-Za-z_][A-Za-z0-9_]*\}|[0-9]+|&)?(?:<<<|<<-|<<|>>|>\||>&|<>|>|<)/.exec(tok);
+  if (!m || m.index !== 0) return null;
+  const op = m[0];
+  const target = tok.slice(op.length);
+  const stdinFile = /^(?:\d+)?<$/.test(op);
+  return { op, target, stdinFile, needsTarget: target === '' };
+}
+// 守門修正
+function interpreterLeadingOption(args) {
+  for (const a of args) {
+    if (!a) continue;
+    if (a.startsWith('-') && a !== '-' && !/[`$]/.test(a)) return true;
+    return false;
+  }
+  return false;
+}
+function trailingScriptArgPaths(segment, cwd) {
+  const raw = redirAwareWords(segment);
+  const words = [];
+  for (let i = 0; i < raw.length; i += 1) {
+    const red = redirTok(raw[i]);
+    if (red) { if (red.needsTarget) i += 1; continue; }
+    words.push(raw[i].replace(/^['"]|['"]$/g, ''));
+  }
+  const LEAD = new Set(['{', '}', '!', 'time', 'if', 'then', 'else', 'elif', 'fi', 'for', 'while', 'until', 'do', 'done', 'in', '[[', ']]']);
+  while (words.length && LEAD.has(words[0])) words.shift();
+  const parsed = unwrapCommand(words, 0);
+  if (!parsed.cmd) return [];
+  const cmd = parsed.cmd;
+  const args = parsed.args || [];
+  const shell = SHELLS.has(cmd) || cmd === 'dash';
+  const afterLiteral = (list) => {
+    const after = [];
+    let dynamic = false;
+    let took = false;
+    for (const a of list) {
+      if (!a || (a.startsWith('-') && !/[`$]/.test(a))) continue;
+      if (/[`$]/.test(a)) { dynamic = true; continue; }
+      if (!took) { if (!dynamic) took = true; continue; }
+      after.push(expand(a, cwd));
+    }
+    return took ? after : [];
+  };
+  if (cmd === 'source' || cmd === '.') {
+    let seen = false;
+    const after = [];
+    for (const a of args) {
+      if (!a || a.startsWith('-')) continue;
+      if (!seen) { seen = true; continue; }
+      after.push(expand(a, cwd));
+    }
+    return after;
+  }
+  if (shell || INTERPRETERS.has(cmd)) {
+    if (shell && args.some((a) => a === '--command' || /^-[A-Za-z]*c/.test(a))) return [];
+    if (INTERPRETERS.has(cmd) && args.some((a) => /^-[A-Za-z]*[ceEm]$/.test(a))) return [];
+    if (interpreterLeadingOption(args)) return [];
+    return afterLiteral(args);
+  }
+  if (parsed.raw && (String(parsed.raw).includes('/') || String(parsed.raw).startsWith('.'))) return afterLiteral(args);
+  return [];
+}
 function redirectScriptDecision(segment, here, depth, deadline) {
   const cwd = here.cwd || process.cwd();
   const cands = String(segment).split(/[\s<>|&;()'"`\\$]+/).filter(Boolean);
@@ -2128,11 +2544,34 @@ function redirectScriptDecision(segment, here, depth, deadline) {
   for (let i = 0; i < cands.length; i++) {
     if (isShell(cands[i], i)) continue;
     const p = expand(cands[i], cwd);
-    let st; try { st = fs.statSync(p); } catch { continue; } if (st.isFile() && !hangarBinSeatTool(p) && !rootSbinHelperSkip(p, cwd)) files.push(p);
+    let st; try { st = fs.statSync(p); } catch { continue; }
+    if (st.isFile() && !hangarBinSeatTool(p) && !rootSbinHelperSkip(p, cwd)) files.push(p);
   }
+  const dropArgs = new Set(trailingScriptArgPaths(segment, cwd));
+  // 守門修正
+  const plainOut = new Set();
+  const alsoUsed = new Set();
+  const rawRedir = redirAwareWords(segment);
+  for (let i = 0; i < rawRedir.length; i += 1) {
+    const red = redirTok(rawRedir[i]);
+    if (red) {
+      let target = red.target;
+      if (red.needsTarget) target = (rawRedir[++i] || '').replace(/^['"]|['"]$/g, '');
+      else target = String(target).replace(/^['"]|['"]$/g, '');
+      if (target) (red.op === '>' || red.op === '>>' ? plainOut : alsoUsed).add(expand(target, cwd));
+      continue;
+    }
+    const word = rawRedir[i].replace(/^['"]|['"]$/g, '');
+    if (word) alsoUsed.add(expand(word, cwd));
+  }
+  const judged = files.filter((p) => {
+    if (dropArgs.has(p)) return false;
+    if (plainOut.has(p) && !alsoUsed.has(p)) return false;
+    return true;
+  });
   if (cands.some((w) => INTERPRETERS.has(path.basename(w)) || path.basename(w) === 'ssh')) {
     const hit = textWriteDecision(segment, here); if (hit) return hit;
-    if (cands.some((w) => INTERPRETERS.has(path.basename(w)))) for (const p of files) {
+    if (cands.some((w) => INTERPRETERS.has(path.basename(w)))) for (const p of judged) {
       const content = readBounded(p); if (content === null) continue;
       const hit = textWriteDecision(content, here, { jsComments: !/^#!\s*\S*\/(?:env\s+)?(?:ba|z)?sh\b/.test(content) && (cands.some((w) => path.basename(w) === 'node') || /^#!\s*\S*\/(?:env\s+)?node\b/.test(content)) });
       if (hit) return hit;
@@ -2145,7 +2584,7 @@ function redirectScriptDecision(segment, here, depth, deadline) {
   // 同一支腳本不重複往下追，避免遞迴過深：key 含 cwd（相對路徑在不同 cwd 指到不同檔）與
   // 當下的 dotglob 狀態；看過且不淺於這次就不重判，較淺時要重判（深處跳過的展開淺處才判得出來）。
   if (!here.scriptSeen) here.scriptSeen = new Map();
-  for (const p of files) {
+  for (const p of judged) {
     const nextDepth = Math.min(depth + 1, 4);
     const key = `${p}\0${cwd}\0${cmdDotglob ? 1 : 0}`;
     const seenAt = here.scriptSeen.get(key);
@@ -2352,7 +2791,27 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
       if (hit) return hit;
     }
     // Interpreter -c/-e bodies and ssh remote commands: a body that names the path and writes.
-    if (INTERPRETERS.has(cmd) || cmd === 'ssh') { const hit = textWriteDecision(ws.slice(1).join(' '), here); if (hit) return hit; }
+    // 讀取守門修正: a multiline -c/-e body is judged whole, including a read on a later line.
+    if (INTERPRETERS.has(cmd) || cmd === 'ssh') {
+      const inline = ws.slice(1).join(' ');
+      const hit = textWriteDecision(inline, here) || (INTERPRETERS.has(cmd) && inline.includes('\n') ? textWriteDecision(inline, here, { reads: true }) : null);
+      if (hit) return hit;
+    }
+    if ((SHELLS.has(cmd) || INTERPRETERS.has(cmd)) && (segment.includes('<<<') || (si > 0 && parts[si - 1].sep === '|'))) {
+      const fed = fedLiteral(segment, si > 0 ? segments[si - 1] : '', si > 0 ? parts[si - 1].sep : '');
+      const take = fed && (fed.here ? programFromStdin(cmd, ws.slice(1)) : consumesStdin(cmd, ws.slice(1)));
+      if (take) {
+        if (!fed.opaque) {
+          const hit = SHELLS.has(cmd)
+            ? bashDecision(fed.body, here, depth + 1, deadline)
+            : (textWriteDecision(fed.body, here) || textWriteDecision(fed.body, here, { reads: true }));
+          if (hit) return hit;
+        } else {
+          const hit = textWriteDecision(fed.line, here, { reads: true });
+          if (hit) return hit;
+        }
+      }
+    }
     // Script bodies arriving on stdin (here-doc or pipe): judge the whole command text.
     // Inside a script FILE (depth > 0) judge only this here-doc body or the producer piped into it, not the whole file text.
     if (consumesStdin(cmd, ws.slice(1)) && (/<</.test(depth ? segment : command) || segments.length > 1)) {
@@ -2483,7 +2942,9 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
           // Inside an executed script body (depth > 0) a spent deadline stops glob walks: the word is judged as the literal
           // path it names. Otherwise a long script on a loaded host fails closed on any word with `[`/`{` (01M9KT26PG).
           const globWord = HAS_GLOB.test(variant) && !literalBracesOnly(variant);
-          const spent = globWord && depth > 0 && Date.now() >= deadline;
+          // 讀取守門修正: the literal fallback is only for a script file body. A function body or
+          // command substitution on the same command keeps the depth-0 rule and denies once the deadline is spent.
+          const spent = globWord && Boolean(payload.scriptPath) && Date.now() >= deadline;
           // Known trade-off (PM ruling on 01M9KT26PG): a glob that spells a config path inside a script body is let through
           // once the deadline is spent, never silently: one gate-mode row per script per call (path, lines, ms used).
           if (spent) logDeadlineLiteral(payload, deadline);
@@ -2557,7 +3018,7 @@ function denyExtra(payload, hit) { try {
 } catch { return ''; } }
 function deny(p, extra = '') {
   return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason:
-    `這個操作會讀到真正的 Claude 預設設定目錄（${p}）。依紅線要操作員本人的卡才能讀；自己這席的 session 檔案（~/.claude/projects/<本專案>/）不受限。 [claude-home-read-guard]`
+    `這個操作會讀到真正的 Claude 預設設定目錄（${p}）。依紅線要操作員本人的卡才能讀；直接讀自己這席的 session 檔（~/.claude/projects/<本專案>/）才不受限。 [claude-home-read-guard]`
     + require('./lib/gate-hint.js').gateHint('只讀自己專案的 session 檔（~/.claude/projects/<本專案>/）；要看別席設定就開 fleet task 請操作員處理', 'hooks/README.md') + extra } };
 }
 function handle(payload) {
@@ -2586,6 +3047,7 @@ function handle(payload) {
   }
   if (hit && name === 'Bash' && /^\s*(?:tar|find|sha256sum)\s/.test(input.command || '') &&
       cardGrants('copy', true).some((g) => copyCommandAllowed(input.command, payload, g))) hit = null;
+  if (hit && rule === 'fleetDrift') deniedTrigger.set(hit, 'fleet-drift');
   if (hit) recordDenyRow(rule, hit);
   return hit ? deny(hit, denyExtra(payload, hit)) : null;
 }

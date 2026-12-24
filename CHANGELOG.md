@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- 守門修正（Fleet-Task 01MAKJRY7SC9XXG2ZQSSFDNS3G，no version bump）。
 - 殘留掃描改 5 分鐘一次，沒掃完的結果讓同一個 repo 的看守共用（Fleet-Task 01MAKSPFZR0G504KZY341H1JW2，no version bump）：`residue.scan_interval_s` 預設 300（環境變數 `AUTOPILOT_RESIDUE_SCAN_INTERVAL_S`，錯值退回下一層）。沒掃完的報告只寫 `<git-common-dir>/autopilot-residue-scan-partial.json`，完整快取仍只放完整結果。指紋相同且 600 秒內的完整結果照舊沿用；否則兩個檔裡較新、年齡在間隔內的那份直接沿用、不比指紋。沿用後下一次掃描時間分別守住間隔與 600 秒上限。
 - 派工工具移除工作樹前，先確認已合併、乾淨、沒人用（Fleet-Task 01MAKP6EEE8W67TBQF5F5C1QWC，no version bump）：開工對帳的 `dead_clean_budget_reconcile` 與 `pending_crash_window` 改走 `safe-delete.js` 的 `deleteWorktree`（前置條件不變）；判留下的印一行原因並寫入移除紀錄 `kept`，沒人拿鎖且乾淨、分支沒動的死樹不佔名額。`reap_worktree_minimal` 只在提交仍等於 `BASE_SHA`、乾淨、沒人用時才移除；換候選時先 detach，分支參照與中止後的 `git branch -D` 都只在仍等於 `BASE_SHA` 時刪。推送後刪遠端分支只接受目標 `develop` 或 `main`。
 - 子代理不再每次重讀整份對話紀錄，兩支事前 hook 併進工具鏈（Fleet-Task 01MAKTHQKS6EC6NTG2ECNN02S3，no version bump）：`lease-progress-emit` 在旗標已存在時不再開啟子代理紀錄；`firstUserMessage` 每次讀 64KB、接到完整行才解析，找到第一則 user 就停；`context-budget` 的 live 目錄改走 `liveBase()`。`seat-test-direct-log` 與 `session-poll-warn` 併入 PreToolUse 工具鏈（`claude-home-read-guard` 之後、`lease-reclaim-guard` 之前），Bash 沒有相關字就不載入。

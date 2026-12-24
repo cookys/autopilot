@@ -50,7 +50,7 @@ function fakeRegistryDir() {
   return dir;
 }
 
-function run(cmd, { extra = {}, env = {} } = {}) {
+function run(cmd, { extra = {}, env = {}, repo } = {}) {
   const home = mk('blg-home-');
   const live = mk('blg-live-');
   // An ambient knob must not leak in: only the `env` argument may set it.
@@ -68,6 +68,7 @@ function run(cmd, { extra = {}, env = {} } = {}) {
       tool_input: { command: cmd }, ...extra,
     }),
     encoding: 'utf8',
+    cwd: repo,
     env: {
       ...baseEnv, HOME: home, AUTOPILOT_LIVE_DIR: live, AUTOPILOT_GATE_REGISTRY_DIR: fakeRegistryDir(), ...env,
     },
@@ -850,6 +851,134 @@ test('rule7 detects rm after a leading redirect or subscripted assignment', () =
   }
 });
 
+test('secret-print allows a tracked repo masker on the whole stream and keeps search patterns off the file list', () => {
+  const mask = path.join(process.cwd(), 'scripts/lib/mask-secrets.js');
+  const allow = [
+    `cat .env 2>&1 | ${mask}`,
+    `cat .env |& ${mask}`,
+    `cat .env 2>/dev/null | ${mask}`,
+    `${mask} < .env`,
+    'awk -v x=1 \'/.env/\' readme',
+    'awk -F : \'/id_ed25519/\' readme',
+    'grep --regexp=\'.env\' readme',
+    'rg -e id_ed25519 readme',
+    'git grep -e \'.env\' -- readme',
+    'sed -n \'/.env/p\' readme',
+  ];
+  for (const cmd of allow) {
+    const r = run(cmd);
+    assert.strictEqual(r.deny, false, `${cmd} -> ${r.reason}`);
+  }
+  const deny = [
+    'cat .env | ' + mask,
+    `cat .env | tee /tmp/x | ${mask}`,
+    `cat .env 2>&1 | ${path.join(os.tmpdir(), 'mask-secrets.js')}`,
+    'grep --file=.env readme',
+    'sed -n -f .env readme',
+    'awk -f .env readme',
+    'grep pattern -- .env',
+    'awk \'{print}\' .env',
+  ];
+  for (const cmd of deny) assert.strictEqual(run(cmd).deny, true, cmd);
+  // The modified-file case runs in its own throwaway repo; the checkout under test is never written.
+  const repo = fs.realpathSync(mk('blg-maskrepo-'));
+  const own = path.join(repo, 'scripts/lib/mask-secrets.js');
+  fs.mkdirSync(path.dirname(own), { recursive: true });
+  fs.copyFileSync(mask, own);
+  const git = (...a) => assert.strictEqual(spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', '-C', repo, ...a]).status, 0, a.join(' '));
+  git('init', '-q');
+  git('add', '.');
+  git('commit', '-qm', 'x');
+  assert.strictEqual(run(`cat .env 2>&1 | ${own}`, { repo }).deny, false);
+  fs.appendFileSync(own, '\n');
+  assert.strictEqual(run(`cat .env 2>&1 | ${own}`, { repo }).deny, true, 'modified tracked masker');
+});
+
+test('守門修正: mask coverage, relative mask paths, and awk/sed clusters', () => {
+  const mask = path.join(process.cwd(), 'scripts/lib/mask-secrets.js');
+  const allow = [
+    `cat .env |& ${mask}`,
+    `cat .env 2>&1 | ${mask}`,
+    `cat .env 2>/dev/null | ${mask}`,
+    "awk -Ff.env '{print $1}' readme",
+    "awk -F : '{print $1}' readme",
+  ];
+  for (const cmd of allow) assert.strictEqual(run(cmd).deny, false, cmd);
+  const sub = path.join(process.cwd(), 'subdir');
+  const deny = [
+    `cat .env > raw.log |& ${mask}`,
+    `cat .env > raw.log |& ./scripts/lib/mask-secrets.js`,
+    `cd ${sub} && cat .env 2>&1 | ./scripts/lib/mask-secrets.js`,
+    `cd subdir && cat .env 2>&1 | ./scripts/lib/mask-secrets.js`,
+    'awk -f.env x',
+    'sed -nf .env x',
+    'awk -f .env readme',
+  ];
+  for (const cmd of deny) assert.strictEqual(run(cmd).deny, true, cmd);
+});
+
+test('守門修正: scratchpad_dir is the only allow, and a shared pad under the same tmp root stays denied', () => {
+  const uid = process.getuid();
+  const tmpRoot = mk('blg-padroot-');
+  const pad = path.join(tmpRoot, `claude-${uid}`, 'proj', 'blg', 'scratchpad');
+  fs.mkdirSync(pad, { recursive: true });
+  fs.chmodSync(pad, 0o700);
+  const target = path.join(pad, 'note');
+  fs.writeFileSync(target, 'x');
+  const env = { CLAUDE_CODE_TMPDIR: tmpRoot };
+  const sub = { agent_id: 'sub-1', scratchpad_dir: pad };
+  assert.strictEqual(run(`rm -rf ${target}`, { extra: sub, env }).deny, false);
+  fs.chmodSync(pad, 0o777);
+  assert.strictEqual(run(`rm -rf ${target}`, { extra: sub, env }).deny, true);
+  fs.chmodSync(pad, 0o700);
+  const other = path.join(tmpRoot, `claude-${uid}`, 'proj', 'blg', 'scratchpad-other');
+  fs.mkdirSync(other, { recursive: true });
+  const elsewhere = path.join(other, 'note');
+  fs.writeFileSync(elsewhere, 'x');
+  assert.strictEqual(run(`rm -rf ${elsewhere}`, { extra: sub, env }).deny, true);
+  assert.strictEqual(run(`rm -rf ${target}`, { extra: { agent_id: 'sub-1' }, env }).deny, false);
+});
+
+test('rule6 allows a literal path inside a validated scratchpad_dir and denies the lookalikes', () => {
+  const uid = process.getuid();
+  const root = mk('blg-padfield-');
+  const pad = path.join(root, `claude-${uid}`, 'proj', 'blg', 'scratchpad');
+  fs.mkdirSync(pad, { recursive: true, mode: 0o700 });
+  fs.chmodSync(pad, 0o700);
+  const target = path.join(pad, 'note');
+  fs.writeFileSync(target, 'x');
+  const sub = { agent_id: 'sub-1', scratchpad_dir: pad };
+  const outsideTmp = { CLAUDE_CODE_TMPDIR: mk('blg-other-tmp-') };
+  const allow = run(`rm -rf ${target}`, { extra: sub, env: outsideTmp });
+  assert.strictEqual(allow.deny, false, allow.reason);
+  const allow2 = run(`rm -rf ${path.join(pad, 'nested', 'x')}`, { extra: sub, env: outsideTmp });
+  assert.strictEqual(allow2.deny, false, allow2.reason);
+  const other = path.join(root, `claude-${uid}`, 'proj', 'other-sid', 'scratchpad', 'x');
+  fs.mkdirSync(path.dirname(other), { recursive: true });
+  for (const cmd of [
+    `rm -rf ${other}`,
+    `rm -rf ${pad}/../blg/scratchpad/note`,
+    `rm -rf $PAD/note`,
+    `rm -rf ${pad}/*`,
+    `rm -rf ${pad}`,
+  ]) {
+    const r = run(cmd, { extra: sub, env: outsideTmp });
+    assert.strictEqual(r.deny, true, `expected deny for ${cmd}: ${r.reason}`);
+  }
+  const link = path.join(pad, 'esc');
+  const out = path.join(root, 'outside');
+  fs.mkdirSync(out);
+  fs.symlinkSync(out, link);
+  const jumped = run(`rm -rf ${link}/child`, { extra: sub, env: outsideTmp });
+  assert.strictEqual(jumped.deny, true, jumped.reason);
+  const noField = run(`rm -rf ${target}`, { extra: { agent_id: 'sub-1' }, env: outsideTmp });
+  assert.strictEqual(noField.deny, true, noField.reason);
+  fs.chmodSync(pad, 0o775);
+  const wide = run(`rm -rf ${target}`, { extra: sub, env: outsideTmp });
+  assert.strictEqual(wide.deny, true, wide.reason);
+  fs.chmodSync(pad, 0o700);
+});
+
 test('rule7 precedence & scratchpad exemption: subagent + shared dir outside scratch -> deny (rule 6 wins); shared dir inside scratch -> exempt', () => {
   const { tmpRoot, sandbox, scratch } = mkScratchSandbox('blg');
   const outsideShared = path.join(sandbox, 'shared-outside');
@@ -1436,6 +1565,40 @@ test('removed launch rules allow pkill, bare ls, and busy loop with empty output
       assert.strictEqual(r.status, 0, cmd);
     }
   }
+});
+
+test('守門修正 gf6-f', () => {
+  const repo = fs.realpathSync(mk('blg-maskrel-'));
+  const own = path.join(repo, 'scripts/lib/mask-secrets.js');
+  fs.mkdirSync(path.dirname(own), { recursive: true });
+  fs.copyFileSync(path.join(process.cwd(), 'scripts/lib/mask-secrets.js'), own);
+  const git = (...a) => assert.strictEqual(spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', '-C', repo, ...a]).status, 0, a.join(' '));
+  git('init', '-q');
+  git('add', '.');
+  git('commit', '-qm', 'x');
+  const cmd = 'cat .env 2>&1 | ./scripts/lib/mask-secrets.js';
+  const at = (command, cwd) => run(command, { extra: { cwd }, repo });
+  const ok = at(cmd, repo);
+  assert.strictEqual(ok.deny, false, ok.reason);
+  const r = at(cmd, undefined);
+  assert.strictEqual(r.deny, true, r.reason);
+  for (const moved of [`true; ${cmd}`, 'cat .env 2>&1 | env -C scripts ./scripts/lib/mask-secrets.js']) {
+    assert.strictEqual(at(moved, repo).deny, true, moved);
+  }
+});
+
+test('守門修正 gf6-f-tail', () => {
+  const root = path.resolve(__dirname, '..');
+  const r = run('cat .env 2>&1 | ./scripts/lib/mask-secrets.js; true', { extra: { cwd: root }, repo: root });
+  assert.strictEqual(r.deny, true, r.reason);
+});
+
+test('守門修正 gf6-f-root', () => {
+  const root = path.resolve(__dirname, '..');
+  const cmd = 'cat .env 2>&1 | ./scripts/lib/mask-secrets.js';
+  assert.strictEqual(run(cmd, { extra: { cwd: root }, repo: root }).deny, false);
+  const r = run(cmd, { extra: { cwd: undefined }, repo: root });
+  assert.strictEqual(r.deny, true, r.reason);
 });
 
 test('E class: rm-var still denies when bash-launch-guard is off (rm rules ignore the mode table)', () => {

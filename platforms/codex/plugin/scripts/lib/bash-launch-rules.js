@@ -136,7 +136,7 @@ function segments(text) {
     if (c === '|') {
       push(false, false, i);
       if (s[i + 1] === '|') { i += 1; condNext = true; orNext = true; continue; } // `||`
-      if (s[i + 1] === '&') i += 1; // `|&` (pipe stderr too)
+      if (s[i + 1] === '&') { i += 1; if (out.length) out[out.length - 1].pipeErr = true; } // `|&` pipes stderr too
       if (out.length) out[out.length - 1].pipe = true; // a pipeline member: `wait | cat` waits for nothing
       pipeNext = true; continue;
     }
@@ -1043,6 +1043,48 @@ function matchesSessionLayout(candidatePath, tmpBase, uid, sessionId, allowSessi
   return sid === sessionId;
 }
 
+// Subagent may delete a literal absolute path strictly inside hook field scratchpad_dir when that
+// directory is a real (not symlinked) directory owned by us, not group/world-writable, and shaped
+// …/claude-<uid>/<project>/<session_id>/scratchpad with session_id equal to the hook session.
+// Anything missing or unclear stays denied (the caller falls through).
+function scratchpadDirAllows(it, opts) {
+  if (!it || it.hasGlob || !it.resolved || !it.text || !path.isAbsolute(it.text)) return false;
+  if (/(^|\/)\.\.(\/|$)/.test(it.text)) return false;
+  const pad = opts && typeof opts.scratchpadDir === 'string' ? opts.scratchpadDir.trim() : '';
+  const sessionId = opts && typeof opts.sessionId === 'string' ? opts.sessionId.trim() : '';
+  const uid = opts && typeof opts.uid === 'number' ? opts.uid : (typeof process.getuid === 'function' ? process.getuid() : -1);
+  if (!pad || !path.isAbsolute(pad) || !sessionId || !/^[A-Za-z0-9._-]+$/.test(sessionId) || uid < 0) return false;
+  const fsImpl = (opts && opts.fs) || fs;
+  let st;
+  try { st = fsImpl.lstatSync(pad); } catch { return false; }
+  if (!st.isDirectory() || st.isSymbolicLink() || st.uid !== uid || (st.mode & 0o022)) return false;
+  const resolvedPad = path.resolve(pad);
+  const shape = new RegExp(`/claude-${uid}/[^/]+/${sessionId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/scratchpad$`);
+  if (!shape.test(resolvedPad)) return false;
+  let realPad;
+  try { realPad = fsImpl.realpathSync(pad); } catch { return false; }
+  // An ancestor symlink is fine when the resolved directory is still this scratchpad.
+  // A link that lands somewhere else fails the shape check.
+  if (!shape.test(realPad)) return false;
+  const targetLex = path.resolve(it.text);
+  if (targetLex === resolvedPad || !targetLex.startsWith(resolvedPad + path.sep)) return false;
+  let probe = targetLex;
+  for (;;) {
+    let lst;
+    try { lst = fsImpl.lstatSync(probe); } catch { lst = null; }
+    if (lst) {
+      if (lst.isSymbolicLink()) return false;
+      let real;
+      try { real = fsImpl.realpathSync(probe); } catch { return false; }
+      if (real !== realPad && !real.startsWith(realPad + path.sep)) return false;
+      const tail = targetLex.slice(probe.length);
+      return !tail || tail.startsWith(path.sep);
+    }
+    const parent = path.dirname(probe);
+    if (parent === probe || !parent.startsWith(resolvedPad)) return false;
+    probe = parent;
+  }
+}
 function isInsideSessionScratch(targetPath, opts = {}, flags = {}) {
   if (typeof targetPath !== 'string' || !targetPath) return false;
   const sessionId = typeof opts.sessionId === 'string' ? opts.sessionId.trim() : '';
@@ -1091,9 +1133,10 @@ function detectSubagentRmOutsideScratchUnguarded(cmd, opts = {}) {
   const uid = opts && typeof opts.uid === 'number' ? opts.uid : (typeof process.getuid === 'function' ? process.getuid() : -1);
   const sessionId = opts && typeof opts.sessionId === 'string' ? opts.sessionId.trim() : '';
   const scratchOpts = { sessionId, env, uid, fs: (opts && opts.fs) || fs };
+  const padGiven = !!(opts && typeof opts.scratchpadDir === 'string' && opts.scratchpadDir.trim());
   for (const it of items) {
     if (it.hasGlob) {
-      const ok = !it.climbAfterGlob && it.parentResolved
+      const ok = !padGiven && !it.climbAfterGlob && it.parentResolved
         && isInsideSessionScratch(it.parentResolved, scratchOpts, { allowSessionDirItself: true, trailingSlash: true });
       if (ok) continue;
       const shown = it.parentResolved || '(unresolved working directory)';
@@ -1110,7 +1153,10 @@ function detectSubagentRmOutsideScratchUnguarded(cmd, opts = {}) {
     }
     const ok = it.resolved
       && isInsideSessionScratch(it.resolved, scratchOpts, { allowSessionDirItself: false, trailingSlash: it.trailingSlash });
-    if (ok) continue;
+    // 守門修正
+    if (padGiven) {
+      if (scratchpadDirAllows(it, opts)) continue;
+    } else if (ok) continue;
     const shown = it.resolved || '(unresolved working directory)';
     return {
       rule: 'subagent-rm-outside-scratch',
@@ -1240,6 +1286,30 @@ function secretWords(head, args, depth, sanitized = false) {
       }
       if (options && a === '--') { options = false; continue; }
       if (options && a.startsWith('-') && !REDIR_RE.test(a)) {
+        // awk/sed value options are not the program and not a filename. Leaving them unconsumed
+        // shifted the program into the file list (`awk -v x=1 '/.env/' readme`).
+        if ((name === 'awk' || name === 'sed') && ['-v', '-F', '--assign', '--field-separator'].includes(a)) { i += 1; continue; }
+        if ((name === 'awk' || name === 'sed') && /^(?:--(?:assign|field-separator)=)/.test(a)) continue;
+        if ((name === 'sed' && a === '--expression') || (name === 'awk' && a === '--source')) { pattern = true; i += 1; continue; }
+        if ((name === 'sed' || name === 'awk') && /^--(?:expression|source)=/.test(a)) { pattern = true; continue; }
+        // 守門修正
+        if (a.startsWith('--file=')) { pattern = true; files.push(a.slice(7)); continue; }
+        // 守門修正
+        if ((name === 'awk' || name === 'sed') && /^-[A-Za-z]/.test(a)) {
+          const body = a.slice(1);
+          const valueOpts = name === 'awk' ? 'Fvfe' : 'efl';
+          for (let k = 0; k < body.length; k += 1) {
+            const ch = body[k];
+            if (!/[A-Za-z]/.test(ch)) break;
+            if (!valueOpts.includes(ch)) continue;
+            const inline = body.slice(k + 1);
+            const value = inline !== '' ? inline : (args[++i] || '');
+            if (ch === 'f') { pattern = true; files.push(value); }
+            else if (ch === 'e') pattern = true;
+            break;
+          }
+          continue;
+        }
         // -e/-f consume the rest of a short-option cluster, or the next word.
         // Their operands are never output flags (e.g. -e '-q|TOKEN').
         const shortPattern = SECRET_GREP.has(name) && /^-([a-zA-Z]*?)([ef])(.*)$/.exec(a);
@@ -1365,7 +1435,76 @@ function secretInvocation(words, depth, sanitized = false) {
   const pos = commandPosition('', { words, retain: SECRET_RETAIN, decode: true });
   return secretWords(pos.head, pos.rest, depth, sanitized);
 }
-function secretText(cmd, depth = 0) {
+// 守門修正
+function stageRedirects(segText) {
+  const masked = maskQuotes(String(segText || ''));
+  if (/<\(|>\(/.test(masked)) return ['procsub'];
+  const toks = tokens(masked).map((t) => t.masked);
+  const redirRe = /^(?:&>>|&>|(?:\d+|&)?(?:<<<|<<-|<<|>>|>\||>&|<&|<>|>|<))/;
+  const found = [];
+  for (let i = 0; i < toks.length; i += 1) {
+    const m = /^(?:&>>|&>|(?:\d+|&)?(?:<<<|<<-|<<|>>|>\||>&|<&|<>|>|<))(.*)$/.exec(toks[i]);
+    if (!m) continue;
+    let spec = toks[i];
+    if (m[1] === '' && i + 1 < toks.length && !redirRe.test(toks[i + 1])) spec += toks[++i];
+    found.push(spec);
+  }
+  return found;
+}
+function stderrCovered(segText, pipeErr) {
+  const redirs = stageRedirects(segText);
+  if (pipeErr) return redirs.length === 0;
+  return redirs.length === 1 && (redirs[0] === '2>&1' || redirs[0] === '2>/dev/null');
+}
+let repoRootCache;
+function repoRoot() {
+  if (repoRootCache !== undefined) return repoRootCache;
+  try {
+    const { execFileSync } = require('child_process');
+    repoRootCache = execFileSync('git', ['rev-parse', '--show-toplevel'], {
+      cwd: process.cwd(), encoding: 'utf8', timeout: 500,
+    }).trim() || null;
+  } catch { repoRootCache = null; }
+  return repoRootCache;
+}
+const maskTrustCache = new Map();
+// scripts/mask-secrets.py or this repo's scripts/lib/mask-secrets.js, tracked and byte-identical to HEAD.
+function repoMaskTrusted(head, baseDir) {
+  const base = path.posix.basename(String(head || ''));
+  if (base !== 'mask-secrets.py' && base !== 'mask-secrets.js') return false;
+  const cacheKey = `${baseDir || ''}\0${head}`;
+  if (maskTrustCache.has(cacheKey)) return maskTrustCache.get(cacheKey);
+  let ok = false;
+  try {
+    const { execFileSync } = require('child_process');
+    const top = repoRoot();
+    if (top) {
+      const abs = path.resolve(baseDir || process.cwd(), head);
+      const realTop = fs.realpathSync(top);
+      const real = fs.realpathSync(abs);
+      const rel = path.relative(realTop, real);
+      if ((rel === 'scripts/mask-secrets.py' || rel === 'scripts/lib/mask-secrets.js')
+        && real.startsWith(realTop + path.sep)) {
+        execFileSync('git', ['ls-files', '--error-unmatch', '--', rel], {
+          cwd: realTop, stdio: 'ignore', timeout: 500,
+        });
+        const committed = execFileSync('git', ['show', `HEAD:${rel}`], { cwd: realTop, timeout: 500 });
+        ok = committed.equals(fs.readFileSync(real));
+      }
+    }
+  } catch { ok = false; }
+  maskTrustCache.set(cacheKey, ok);
+  return ok;
+}
+// 守門修正
+function relativeMaskBlocked(segs, sinkIndex, hookCwd) {
+  if (typeof hookCwd !== 'string' || !hookCwd) return true;
+  if (path.resolve(hookCwd) !== path.resolve(process.cwd())) return true;
+  if (segs.length !== 2 || sinkIndex !== 1 || segs.slice(0, 2).some((s) => !s || s.sub || !String(s.lvl).endsWith(':0'))) return true;
+  const first = segs[1].text.split(/\s+/)[0];
+  return !first.includes('/') || commandPosition(segs[1].text, { decode: true }).head !== first;
+}
+function secretText(cmd, depth = 0, hookCwd = null) {
   if (depth > MAX_EXPAND_DEPTH) return false;
   const exec = executableText(typeof cmd === 'string' ? cmd : '');
   const text = stripArrayAssigns(stripArithmetic(rewriteProcSubst(exec)));
@@ -1378,11 +1517,23 @@ function secretText(cmd, depth = 0) {
     const sink = next && seg.pipe && next.pipe && !next.cond && next.lvl === seg.lvl && next.list === seg.list
       ? commandPosition(next.text, { decode: true }).head : null;
     const sanitized = !!sink && /^(?:mask-secrets|safe-inspect)(?:\.js)?$/.test(path.posix.basename(sink));
+    // A tracked, unmodified repo masker that receives this stage's stdout directly, with stderr
+    // merged or discarded, masks the whole command — not only grep. tee / a split stays denied.
+    const maskBase = hookCwd ? path.resolve(hookCwd) : process.cwd();
+    const sinkTrusted = sink && (path.isAbsolute(sink)
+      ? repoMaskTrusted(sink, maskBase)
+      : !relativeMaskBlocked(segs, i + 1, hookCwd) && repoMaskTrusted(sink, maskBase));
+    const fullyMasked = !!(sinkTrusted && stderrCovered(seg.text, seg.pipeErr));
+    if (fullyMasked) return false;
+    if (repoMaskTrusted(pos.head, maskBase)) return false;
     return secretWords(pos.head, pos.rest, depth, sanitized);
   });
 }
-function detectSecretPrint(cmd) {
-  try { return secretText(cmd) ? { rule: 'secret-print', why: SECRET_MESSAGE } : null; }
+function detectSecretPrint(cmd, opts) {
+  try {
+    const cwd = opts && typeof opts.cwd === 'string' && opts.cwd ? opts.cwd : null;
+    return secretText(cmd, 0, cwd) ? { rule: 'secret-print', why: SECRET_MESSAGE } : null;
+  }
   catch { return null; } // same bounded/fail-open policy as the other Bash guard rules
 }
 

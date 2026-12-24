@@ -120,6 +120,31 @@ _aee_resolve_task_id() {
   printf '%s' "$tid"
 }
 
+# Resolve the Fleet task a dispatch rail is bound to, for the live agent-event registration
+# (session_id fleet-<task>). Order (never reordered): --fleet-task ($3) -> env AS AT CALL
+# TIME ($5 AUTOPILOT_FLEET_TASK, $6 AUTOPILOT_UPSTREAM_TASK_ID — a caller that exports a
+# commit trailer into AUTOPILOT_UPSTREAM_TASK_ID before resolving must pass its PRE-export
+# values) -> the Fleet-Task line in the brief/spec file ($2) -> the commit's FORMAL
+# Fleet-Task trailer ($4, already read by the caller and reused verbatim; otherwise at most
+# ONE git read of the cwd head commit, via git's own trailer parsing — a "Fleet-Task:" line
+# in the commit body is not a trailer). ONE node call total: every source goes to the single
+# resolve-parent below (01MAM0R0VPY0HVC4S2QRNDB1TK review r2). Parsing is delegated to
+# lib/fleet-task-ref.js — no second id grammar here: a malformed id counts as absent, the
+# literal value `none` counts as unbound, and every unreadable source stays empty. Best
+# effort, never fatal, spawns nothing beyond that one git read and the one node call.
+agent_event_resolve_task_id() {
+  local self_dir="$1" prompt_file="${2:-}" fleet_task_arg="${3:-}" trailer="${4:-}" \
+    env_fleet="${5-${AUTOPILOT_FLEET_TASK:-}}" env_upstream="${6-${AUTOPILOT_UPSTREAM_TASK_ID:-}}" id=""
+  if [ -z "$trailer" ]; then
+    trailer="$(git log -1 --format='%(trailers:key=Fleet-Task,valueonly,unfold)' 2>/dev/null || true)"
+  fi
+  id="$(node "$self_dir/lib/fleet-task-ref.js" resolve-parent \
+    ${fleet_task_arg:+--fleet-task "$fleet_task_arg"} --prompt-file "$prompt_file" \
+    ${trailer:+--trailer "$trailer"} \
+    --env-fleet-task "$env_fleet" --env-upstream "$env_upstream" 2>/dev/null || true)"
+  printf '%s' "$id"
+}
+
 agent_event_emit_init() {
   local role="${1:-implementer}"
   local runner="${2:-claude}"

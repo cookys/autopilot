@@ -578,21 +578,32 @@ review_bind_upstream_task_from_head() {
   done
   return 0
 }
-# Reads the head commit's Fleet-Task trailer in ONE repo; succeeds (and exports) only on a match.
+# Reads the reviewed commit's FORMAL Fleet-Task trailer in ONE repo (git's own trailer
+# parsing: a "Fleet-Task:" line in the commit BODY is not a trailer); succeeds (and exports
+# it as AUTOPILOT_UPSTREAM_TASK_ID, recording it in _REVIEW_HEAD_TRAILER) only on a
+# 26-char ULID value (first match wins, same ULID grammar the writer validates).
 # $1: the repo directory to run git in (never the caller's cwd — the found repo may be elsewhere).
 review_bind_task_trailer() {
-  local _dir="$1" _msg _line
+  local _dir="$1" _values="" _line=""
   [ -n "${_dir:-}" ] || return 1
-  _msg="$(git -C "$_dir" log -1 --format=%B "$HEAD_SHA" 2>/dev/null)" || return 1
-  [ -n "$_msg" ] || return 1
+  _values="$(git -C "$_dir" log -1 --format='%(trailers:key=Fleet-Task,valueonly,unfold)' "$HEAD_SHA" 2>/dev/null)" || return 1
+  [ -n "$_values" ] || return 1
   while IFS= read -r _line; do
-    if [[ "$_line" =~ [Ff]leet-[Tt]ask:[[:space:]]*([0-9A-HJKMNP-TV-Z]{26}) ]]; then
+    if [[ "$_line" =~ ^[[:space:]]*([0-9A-HJKMNP-TV-Z]{26})[[:space:]]*$ ]]; then
+      _REVIEW_HEAD_TRAILER="${BASH_REMATCH[1]}"
       export AUTOPILOT_UPSTREAM_TASK_ID="${BASH_REMATCH[1]}"
       return 0
     fi
-  done <<< "$_msg"
+  done <<< "$_values"
   return 1
 }
+# Keep the ORIGINAL env values: the bind below exports the reviewed commit's trailer into
+# AUTOPILOT_UPSTREAM_TASK_ID for the usage ledger, but the agent-event resolution later must
+# treat that trailer as the LAST source (after the spec file) — it resolves against these
+# pre-export values, never the post-bind env (01MAM0R0VPY0HVC4S2QRNDB1TK review r2).
+_REVIEW_HEAD_TRAILER=""
+_REVIEW_ORIG_ENV_FLEET_TASK="${AUTOPILOT_FLEET_TASK:-}"
+_REVIEW_ORIG_ENV_UPSTREAM="${AUTOPILOT_UPSTREAM_TASK_ID:-}"
 review_bind_upstream_task_from_head || true
 
 # --- C5 head-sha pin (01MA1HY7AEYEPF35RGCFV7XERG) ----------------------------------------------------------------
@@ -715,7 +726,15 @@ review_head_sha_pin
 
 # shellcheck source=lib/agent-event-emit.sh
 [ -r "$_REVIEW_SELF_DIR/lib/agent-event-emit.sh" ] && . "$_REVIEW_SELF_DIR/lib/agent-event-emit.sh" && {
-  agent_event_emit_init "reviewer" "${RUNNER:-claude}" ""
+  # Bind the live agent-event registration to the Fleet task: --fleet-task -> the ORIGINAL
+  # env (AUTOPILOT_FLEET_TASK / AUTOPILOT_UPSTREAM_TASK_ID as at call time — the bind above
+  # may have exported the reviewed commit's trailer into the latter, and that trailer counts
+  # only LAST) -> the spec file's Fleet-Task line -> the commit trailer (the one the bind
+  # already read, reused without a second git call). Nothing found: still dispatch, say so
+  # once on stderr.
+  REVIEW_FLEET_TASK_ID="$(agent_event_resolve_task_id "$_REVIEW_SELF_DIR" "${SPEC_FILE:-}" "$FLEET_TASK_ARG" "${_REVIEW_HEAD_TRAILER:-}" "$_REVIEW_ORIG_ENV_FLEET_TASK" "$_REVIEW_ORIG_ENV_UPSTREAM")"
+  [ -n "$REVIEW_FLEET_TASK_ID" ] || echo "dispatch-review: 沒綁單：--fleet-task、環境變數、規格檔與 commit trailer 皆無單號；照常派工，活行程登記不掛單" >&2
+  agent_event_emit_init "reviewer" "${RUNNER:-claude}" "" "$REVIEW_FLEET_TASK_ID"
   agent_event_emit_accepted
   agent_event_emit_register_exit_trap
 } || true

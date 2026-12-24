@@ -8857,6 +8857,9 @@ _ticket_resolved
 # ONE resolution for every consumer: the per-ticket lock above, the [fill] claim (inside
 # _ticket_resolved), fleet-task-ref resolve-parent and the manifest attribution.
 HETERO_FLEET_TASK_ID="$FLEET_TASK_RESOLVED"
+# Unbound is not a stop condition: the dispatch runs as before, the live agent-event
+# registration just carries no task id (session_id falls back to the pid). One stderr line.
+[ -n "$HETERO_FLEET_TASK_ID" ] || echo "dispatch-hetero: 沒綁單：--fleet-task、環境變數、任務書與 fill 清單皆無單號；照常派工，活行程登記不掛單" >&2
 # One implementation per resolved ticket across every launcher. Keep the descriptor open across
 # the detached child too; flock is released when the run exits. Taken AFTER resolution so runs
 # that name the same ticket through different sources (--fleet-task vs AUTOPILOT_UPSTREAM_TASK_ID

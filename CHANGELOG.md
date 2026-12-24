@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- 審查派工的登記本機端點帶上共用解析的 x-lane 席位身分，避免流量記到主機帳上（Fleet-Task 01MAKKKJQP2B8J3Y1P95GPG4RC）。
 - 派工測試的管線卡住題，結束後收乾淨自己的行程（Fleet-Task 01MAK27HKQ1083818EA22XED1Z，no version bump）：`hooks/tests/dispatch-hetero-reuse-timeout.test.sh` 的 cont-addfail-lock 題改用 `timeout -k 2 60 <派工> &` 在背景起派工——GNU timeout 自任行程組長（pgid==pid），整棵樹在同一組裡，逾時自收整組，收尾必有上限，不再自記行程組編號；收尾只用起手存下的 `$!`：TERM 給 timeout、最多等 2 秒、KILL 給整組與行程、最後才 `wait`，wait 之後不再對該編號送任何訊號；正常路徑與 EXIT trap 共用同一個收尾函式並清空變數，收尾前後各一條行程組存活斷言（收尾前組內必有活行程、收尾後全空）。本單只改測試，產品碼沒有改：假 git 同步把派工的 stderr 管線寫滿之後才放鎖標記；cont-replay-mut-w 的 post-checkout hook 先同步寫滿 1 MB 才交給背景孤兒續寫；修正一處已對不到產品碼的負對照錨點；背景孤兒的補殺改為送訊號前先確認該編號仍是派工自己行程組內的活行程（pgid 比對），不是就不送；測試收掉自己的暫存目錄——EXIT trap 蓋掉 lib.sh 的 `trap cleanup_test_tmp EXIT` 處改為停掉自己開的派工、刪 T_ROOT 後呼叫 cleanup_test_tmp，TERM 會馬上走同一套收尾；中斷當下在前景跑的派工會自己跑到逾時，可能留下空目錄。
 - 登記表收 hangar 的兩項檢查（Fleet-Task 01MAFYD08M0SDPPTJMQZ045ZJD，no version bump）：`hooks/gates-registry.tsv` 新增 `hangar-lint-k47`（script，`bin/lint.sh`，單 01MA7THJKPRYSMWEVCX6CRFEJV）與 `tmux-server-guard-rha-one-line`（hook，`bin/tmux-server-guard.sh`），都是 2026-12-24 登記、2027-01-07 到期；platforms/codex 鏡像由 `bash scripts/sync-all.sh` 重生。
 - 樣本重錄跟著同一個合併（Fleet-Task 01M9V94HT5PSXH5PH9X1P428SF，no version bump）：規則寫在 `docs/dev/scripts-index.md` 的 `hookq-parity.sh` 段，`hooks/README.md` 的 fleet-hook-run 段有一行指過去；改了有原生版的 hook 的判定、結束碼或輸出文字即適用。

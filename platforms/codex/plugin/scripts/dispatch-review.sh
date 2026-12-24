@@ -246,6 +246,8 @@ git_env_sanitize
 # copy): --runner local resolves the endpoint from the registry instead of assuming one.
 # shellcheck source=lib/local-endpoint-for-model.sh
 . "$_REVIEW_SELF_DIR/lib/local-endpoint-for-model.sh"
+. "$_REVIEW_SELF_DIR/lib/local-sandbox-endpoint.sh"
+. "$_REVIEW_SELF_DIR/lib/local-lane.sh"
 # shellcheck source=/dev/null
 if [ -r "$_REVIEW_SELF_DIR/load-endpoints-env.sh" ]; then
   # shellcheck source=/dev/null
@@ -3332,6 +3334,12 @@ elif [[ "$RUNNER" = "cc-shim" ]]; then
   # both checks; never inline them). An inherited ANTHROPIC_CUSTOM_HEADERS never reaches the child:
   # env -u drops it first and the validated line is the only value set back. claude-native keeps no such header.
   _FT_HEADER="$(node "$_REVIEW_SELF_DIR/lib/fleet-task-header.js" --rail dispatch-review ${ENDPOINT:+--endpoint "$ENDPOINT"})"
+  if [ -n "$ENDPOINT" ] && local_sandbox_endpoint_listed "$ENDPOINT"; then
+    # The review prompt is generated, not a caller brief with a Lane header.
+    _review_resolve_lane() { local PROMPT_FILE=""; resolve_local_lane; }
+    _review_resolve_lane
+    _FT_HEADER="${_FT_HEADER:+${_FT_HEADER}$'\n'}x-lane: ${LOCAL_LANE}"
+  fi
   # Tokenless local endpoint (CCSHIM_TOKENLESS=1): the child gets the resolved loopback/private
   # ANTHROPIC_BASE_URL with a placeholder bearer (local-no-auth) and every host-login fallback
   # dropped — CLAUDE_CODE_OAUTH_TOKEN, its refresh token and its fd descriptor — so it can never

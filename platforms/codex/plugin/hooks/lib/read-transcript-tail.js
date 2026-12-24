@@ -102,14 +102,24 @@ function writeScanOffset(filePath, offset) {
 //   needle — Buffer or string. A line whose bytes do not contain it is never
 //     decoded to a string and onLine is not called for it (byte-level
 //     prefilter; oversized counting is unaffected).
-//   stopAt — ms timestamp (performance.timeOrigin-based). Checked after every
-//     chunk read: once it has passed, the scan stops as soon as the current line
-//     closes and returns stopped: true with nextOffset after the last complete
-//     line. If the budget runs out mid-line, that line — oversized or not — is
-//     finished first (still counted, never skipped): stranding the offset at the
-//     line's start would make the next call replay the same chunk forever. A
-//     call that has data always consumes at least one full chunk before the
-//     first check, so it never returns without having read.
+//   stopAt — ms timestamp (performance.timeOrigin-based). After every chunk
+//     read, once it has passed the scan stops by the first rule that holds:
+//       (a) a line closed this call (committed moved past the call's start):
+//           stop, nextOffset = committed. The trailing partial has no newline
+//           so it is incomplete JSON the caller drops; it is not delivered and
+//           is re-read next call.
+//       (b) still skipping an oversized line: stop, nextOffset = the byte just
+//           read. That line was already counted oversized when the skip began;
+//           the remainder is not complete JSON (the caller drops it) and a
+//           later call resumes mid-line, so the same line may be counted
+//           oversized again — intentionally tolerated.
+//       (c) neither: the first line is still short and not oversized, so read
+//           one more chunk — it must then close (a) or go oversized (b), so the
+//           scan always stops (and always advances, since every read consumes
+//           bytes).
+//     These rules apply only while there is more to read: a call that reaches
+//     EOF is complete (not an early stop) and uses the old no-options rule for
+//     nextOffset, returning stopped: false.
 function scanTranscriptLines(filePath, startOffset, onLine, chunkBytes, opts) {
   const chunk = chunkBytes > 0 ? chunkBytes : DEFAULT_MAX_BYTES;
   const stopAt = opts && Number.isFinite(opts.stopAt) ? opts.stopAt : null;
@@ -119,18 +129,17 @@ function scanTranscriptLines(filePath, startOffset, onLine, chunkBytes, opts) {
   const fd = fs.openSync(filePath, 'r');
   try {
     const size = fs.fstatSync(fd).size;
-    let offset = Number.isSafeInteger(startOffset) && startOffset >= 0 && startOffset <= size
+    const callStart = Number.isSafeInteger(startOffset) && startOffset >= 0 && startOffset <= size
       ? startOffset
       : 0;
+    let offset = callStart;
     let carry = Buffer.alloc(0);
     let skipping = false;
     let bytesScanned = 0;
     let oversizedLines = 0;
-    let committed = offset;
+    let committed = callStart;
     let stopped = false;
-    // Set to the open line's start when the budget runs out mid-line: the line
-    // is finished before the scan stops (see the stopAt note above).
-    let finishPast = -1;
+    let nextOffset = callStart;
     const absPos = (data, index) => offset - data.length + index;
     while (offset < size) {
       const len = Math.min(chunk, size - offset);
@@ -141,15 +150,21 @@ function scanTranscriptLines(filePath, startOffset, onLine, chunkBytes, opts) {
       offset += n;
       const data = buf.subarray(0, n);
       let i = 0;
+      // 1) Close out any carry left by the previous chunk.
       if (carry.length > 0) {
         const nl = data.indexOf(0x0a);
         if (nl < 0) {
           if (carry.length + data.length > chunk) {
-            if (!skipping) oversizedLines += 1;
-            skipping = true;
+            if (!skipping) { oversizedLines += 1; skipping = true; }
             carry = Buffer.alloc(0);
+            i = data.length;
           } else {
+            // No newline in this chunk and the line still fits: keep the bytes
+            // accumulated so far (a line spanning chunks must not lose its
+            // earlier chunks) and mark the whole chunk consumed so step 3 does
+            // not clobber the carry with only this chunk.
             carry = Buffer.concat([carry, data]);
+            i = data.length;
           }
         } else {
           if (carry.length + nl <= chunk) {
@@ -163,6 +178,7 @@ function scanTranscriptLines(filePath, startOffset, onLine, chunkBytes, opts) {
           i = nl + 1;
         }
       }
+      // 2) End an oversized skip once its newline arrives.
       if (skipping) {
         const nl = data.indexOf(0x0a, i);
         if (nl >= 0) {
@@ -171,6 +187,7 @@ function scanTranscriptLines(filePath, startOffset, onLine, chunkBytes, opts) {
           i = nl + 1;
         }
       }
+      // 3) Deliver complete lines in this chunk; keep the trailing partial.
       if (!skipping) {
         let lineStart = i;
         for (;;) {
@@ -182,24 +199,40 @@ function scanTranscriptLines(filePath, startOffset, onLine, chunkBytes, opts) {
           lineStart = nl + 1;
           committed = absPos(data, lineStart);
         }
-        if (lineStart < data.length) carry = Buffer.from(data.subarray(lineStart));
-      }
-      if (stopAt !== null && !stopped) {
-        const due = finishPast >= 0 ? committed > finishPast : Date.now() >= stopAt;
-        if (due) {
-          if (carry.length === 0 && !skipping || finishPast >= 0) {
-            stopped = true;
-            break;
-          }
-          finishPast = committed;
+        if (lineStart < data.length) {
+          const tail = Buffer.from(data.subarray(lineStart));
+          carry = carry.length > 0 ? Buffer.concat([carry, tail]) : tail;
         }
       }
+      // 4) Budget check, once per chunk read; acts only when the deadline passed
+      //    and the scan has not reached EOF (a call that reads to the end is
+      //    complete, not an early stop: it falls through to the EOF rule below).
+      if (stopAt !== null && !stopped && offset < size && Date.now() >= stopAt) {
+        if (committed > callStart) {
+          // (a) a line closed this call: resume right after it; the trailing
+          // partial is not delivered (see the stopAt note above).
+          stopped = true;
+          nextOffset = committed;
+          break;
+        }
+        if (skipping) {
+          // (b) budget ran out inside an oversized line (counted when it began);
+          // resume mid-line.
+          stopped = true;
+          nextOffset = offset;
+          break;
+        }
+        // (c) first line still short: read one more chunk; it then closes (a) or
+        // goes oversized (b), so the scan always stops and advances.
+      }
     }
-    if (finishPast >= 0) stopped = true;
-    if (!skipping && carry.length > 0) {
-      if (!needle || carry.includes(needle)) onLine(carry.toString('utf8'));
+    // Reached EOF without the budget stopping the scan: old no-options rule.
+    if (!stopped) {
+      if (!skipping && carry.length > 0) {
+        if (!needle || carry.includes(needle)) onLine(carry.toString('utf8'));
+      }
+      nextOffset = (skipping || carry.length === 0) ? size : committed;
     }
-    const nextOffset = stopped ? committed : (skipping || carry.length === 0 ? size : committed);
     return { bytesScanned, nextOffset, size, oversizedLines, stopped };
   } finally {
     fs.closeSync(fd);

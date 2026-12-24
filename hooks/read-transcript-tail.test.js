@@ -324,8 +324,8 @@ test('a stopped scan walks the file chunk by chunk until its items match one ful
     const seen = [];
     let off = 0;
     let calls = 0;
-    // Already past for this process: every call stops after its first chunk
-    // (plus the open line it must finish before the offset can advance).
+    // Already past for this process: every call stops after its first chunk at
+    // the last committed line (an open/partial line is left for the next call).
     const stopAt = performance.timeOrigin;
     while (off < fs.statSync(file).size) {
       const r = scanTranscriptLines(file, off, (l) => seen.push(l), chunk, {
@@ -334,7 +334,9 @@ test('a stopped scan walks the file chunk by chunk until its items match one ful
       });
       assert.ok(r.bytesScanned > 0, `call ${calls} must consume a full chunk`);
       assert.ok(r.nextOffset > off, `call ${calls} must advance the offset`);
-      assert.equal(r.stopped, true, `call ${calls} must stop`);
+      // A call stops early (stopped, offset < EOF) or reads to EOF (complete);
+      // this file ends with a newline, so EOF means nextOffset === size.
+      assert.equal(r.stopped, r.nextOffset < fs.statSync(file).size, `call ${calls} stops or completes`);
       off = r.nextOffset;
       calls += 1;
     }
@@ -347,7 +349,7 @@ test('a stopped scan walks the file chunk by chunk until its items match one ful
   }
 });
 
-test('stops inside spanning and oversized lines keep the later items and the oversized total identical to one full scan', () => {
+test('stops inside spanning and oversized lines keep the later items and never undercount oversized', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rtt-stop-big-'));
   const file = path.join(dir, 't.jsonl');
   try {
@@ -383,7 +385,10 @@ test('stops inside spanning and oversized lines keep the later items and the ove
       off = r.nextOffset;
     }
     assert.equal(off, fs.statSync(file).size);
-    assert.equal(oversized, ref.oversizedLines, 'oversizedLines total matches a full scan');
+    // The new stop rule (b) resumes mid-line, so a line split by a stop boundary
+    // may be counted oversized more than once; the total must at least cover a
+    // full scan (it can overcount, never undercount).
+    assert.ok(oversized >= ref.oversizedLines, 'oversizedLines total covers a full scan (may overcount)');
     assert.deepEqual(collectItems(seen), refItems, 'later items match a full scan');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -444,6 +449,229 @@ test('scan without the new options keeps the old exact output', () => {
     assert.equal(r.nextOffset, 60, 'the unterminated tail is not committed');
     assert.equal(r.size, 64);
     assert.equal(r.stopped, false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// ── nmrscan3-1225: simpler stop rule (a/b/c) + carry/EOF fixes ───────────────
+
+// Whole-file reference: the no-options contract is "split on newlines, count a
+// line (content, no newline) longer than the chunk as oversized, deliver the
+// rest; an unterminated tail is delivered only when not oversized and is never
+// committed". This is the 3c9be41274ef behaviour the scan must keep matching.
+function referenceWholeFile(buf, chunk) {
+  const size = buf.length;
+  const delivered = [];
+  let oversized = 0;
+  let committed = 0;
+  let pos = 0;
+  let tail = null;
+  for (;;) {
+    const nl = buf.indexOf(0x0a, pos);
+    if (nl < 0) { tail = buf.subarray(pos); break; }
+    const line = buf.subarray(pos, nl);
+    if (line.length > chunk) oversized += 1;
+    else delivered.push(line.toString('utf8'));
+    committed = nl + 1;
+    pos = nl + 1;
+    if (pos >= size) { tail = Buffer.alloc(0); break; }
+  }
+  let nextOffset;
+  if (tail && tail.length > 0) {
+    if (tail.length > chunk) { oversized += 1; nextOffset = size; }
+    else { delivered.push(tail.toString('utf8')); nextOffset = committed; }
+  } else {
+    nextOffset = size;
+  }
+  return { delivered, oversized, nextOffset, size };
+}
+
+test('no-options scan matches a whole-file reference across random line/chunk sizes (fixed seed)', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rtt-diff-'));
+  const file = path.join(dir, 't.jsonl');
+  try {
+    // Deterministic PRNG (fixed seed per the ticket).
+    let seed = 0x5eedc0de;
+    const rng = () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; };
+    const alpha = 'abcdefghijklmnopqrstuvwxyz0123456789';
+    const rline = (maxLen) => {
+      const len = Math.floor(rng() * (maxLen + 1));
+      let s = '';
+      for (let i = 0; i < len; i += 1) s += alpha[(rng() * alpha.length) | 0];
+      return s;
+    };
+    const ITER = 200;
+    for (let it = 0; it < ITER; it += 1) {
+      const n = 1 + Math.floor(rng() * 10);
+      const parts = [];
+      for (let k = 0; k < n; k += 1) parts.push(rline(320));
+      const trailingNL = rng() < 0.5;
+      const content = trailingNL
+        ? parts.map((p) => `${p}\n`).join('')
+        : parts.slice(0, -1).map((p) => `${p}\n`).join('') + parts[n - 1];
+      const buf = Buffer.from(content, 'utf8');
+      const chunk = 16 + Math.floor(rng() * (256 - 16)); // 16..255
+      fs.writeFileSync(file, buf);
+      const seen = [];
+      const r = scanTranscriptLines(file, 0, (l) => seen.push(l), chunk);
+      const ref = referenceWholeFile(buf, chunk);
+      assert.deepEqual(seen, ref.delivered, `iter ${it}: delivered lines (chunk ${chunk}, size ${buf.length})`);
+      assert.equal(r.nextOffset, ref.nextOffset, `iter ${it}: nextOffset (chunk ${chunk})`);
+      assert.equal(r.oversizedLines, ref.oversized, `iter ${it}: oversizedLines (chunk ${chunk})`);
+      assert.equal(r.stopped, false, `iter ${it}: no options never stops`);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('an unterminated line spanning chunks is delivered whole, not truncated to the last chunk (defect 1)', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rtt-carry-'));
+  const file = path.join(dir, 't.jsonl');
+  try {
+    // chunk 32: a 20-byte line, then a 30-byte line with no trailing newline.
+    // The tail crosses the 32-byte chunk boundary, so its first 11 bytes land in
+    // one chunk and the rest in the next.
+    const tail = 'T'.repeat(30);
+    fs.writeFileSync(file, `${'h'.repeat(20)}\n${tail}`);
+    const seen = [];
+    const r = scanTranscriptLines(file, 0, (l) => seen.push(l), 32);
+    assert.deepEqual(seen, ['h'.repeat(20), tail], 'the tail keeps every chunk of itself');
+    assert.equal(r.oversizedLines, 0);
+    assert.equal(r.nextOffset, 21, 'the unterminated tail is not committed');
+    assert.equal(r.stopped, false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('an early stop (before EOF) delivers no open line; only reaching EOF delivers the final tail (defect 2)', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rtt-half-'));
+  const file = path.join(dir, 't.jsonl');
+  try {
+    // Early stop: the 14-byte c-line is open in the first 16-byte chunk and its
+    // newline sits past it, so stopping after that chunk is NOT EOF — the open
+    // line must not be delivered.
+    fs.writeFileSync(file, `a\nb\ncdefghijklmnop\nend\n`);
+    const seen1 = [];
+    const r1 = scanTranscriptLines(file, 0, (l) => seen1.push(l), 16, { stopAt: performance.timeOrigin });
+    assert.deepEqual(seen1, ['a', 'b'], 'early stop: only complete lines are delivered');
+    assert.equal(r1.stopped, true);
+    assert.equal(r1.nextOffset, 4, 'resume after the last complete line, not the open one');
+    // EOF: a file whose final line has no newline; reading to the end delivers it.
+    fs.writeFileSync(file, `x\ntail`);
+    const seen2 = [];
+    const r2 = scanTranscriptLines(file, 0, (l) => seen2.push(l), 16);
+    assert.deepEqual(seen2, ['x', 'tail'], 'reaching EOF delivers the final unterminated line');
+    assert.equal(r2.nextOffset, 2, 'the tail is not committed');
+    assert.equal(r2.stopped, false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('an oversized line with no newline does not strand the offset at its start (defect 3)', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rtt-strand-'));
+  const file = path.join(dir, 't.jsonl');
+  try {
+    // A 100-byte line with no newline, chunk 32: the budget runs out while
+    // skipping it. The old finishPast path left nextOffset at 0 (stall).
+    fs.writeFileSync(file, 'x'.repeat(100));
+    let off = 0;
+    let guard = 0;
+    const stopAt = performance.timeOrigin;
+    while (off < 100 && guard < 10) {
+      const r = scanTranscriptLines(file, off, () => {}, 32, { stopAt });
+      assert.ok(r.nextOffset > off, `call from ${off} must advance (no stranded offset)`);
+      off = r.nextOffset;
+      guard += 1;
+    }
+    assert.equal(off, 100, 'the offset reaches EOF');
+    assert.ok(guard < 10, `no infinite rescan (took ${guard} calls)`);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('an early stop commits completed lines without reading to the end of a long line (defect 4)', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rtt-midline-'));
+  const file = path.join(dir, 't.jsonl');
+  try {
+    // A complete "item" line, then a 100-byte line (no newline until far past the
+    // first chunk). The budget runs out after the first chunk: the scan must stop
+    // at the committed boundary, not walk the long line to its end.
+    fs.writeFileSync(file, `item\n${'x'.repeat(100)}\ndone\n`);
+    const seen = [];
+    const r = scanTranscriptLines(file, 0, (l) => seen.push(l), 32, { stopAt: performance.timeOrigin });
+    assert.equal(r.stopped, true);
+    assert.equal(r.nextOffset, 5, 'stops at the committed boundary (after "item\\n")');
+    assert.equal(r.bytesScanned, 32, 'reads only the first chunk, not to the long line\'s end');
+    assert.deepEqual(seen, ['item'], 'the completed line is saved before stopping');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('with stopAt, continuation scans collect the same items as a full scan and advance every call', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rtt-cont-'));
+  const file = path.join(dir, 't.jsonl');
+  try {
+    const chunk = 32;
+    // Each unit is a 6-byte pad line then a 27-byte item line; the 26-byte item
+    // content straddles the 32-byte chunk boundary, so an item's bytes split
+    // across two stop points.
+    const itemContent = (k) => `I${k}queued_command${'x'.repeat(10)}`; // 26 bytes
+    let body = '';
+    for (let k = 0; k < 6; k += 1) body += `${'z'.repeat(5)}\n${itemContent(k)}\n`;
+    fs.writeFileSync(file, body);
+    const size = fs.statSync(file).size;
+    // Full scan (no opts): the item set.
+    const full = [];
+    const ref = scanTranscriptLines(file, 0, (l) => full.push(l), chunk);
+    assert.equal(ref.stopped, false);
+    const refItems = full.filter((l) => l.includes('queued_command'));
+    assert.equal(refItems.length, 6);
+    // Continuation scans: stopAt already past => one chunk per call.
+    const seen = [];
+    let off = 0;
+    let calls = 0;
+    const stopAt = performance.timeOrigin;
+    while (off < size) {
+      const r = scanTranscriptLines(file, off, (l) => seen.push(l), chunk, { needle: 'queued_command', stopAt });
+      assert.ok(r.bytesScanned > 0, `call ${calls} consumed bytes`);
+      assert.ok(r.nextOffset > off, `call ${calls} advanced the offset`);
+      off = r.nextOffset;
+      calls += 1;
+    }
+    assert.equal(off, size, 'offset reaches EOF');
+    assert.ok(calls > 2, `multiple continuation calls (${calls})`);
+    assert.deepEqual(seen, refItems, 'same items, in order, no miss and no duplicate');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a stop inside an oversized line may count it again on resume (tolerated overcount, never undercount)', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rtt-overcount-'));
+  const file = path.join(dir, 't.jsonl');
+  try {
+    const chunk = 32;
+    fs.writeFileSync(file, `${'x'.repeat(100)}\n`);
+    const ref = scanTranscriptLines(file, 0, () => {}, chunk);
+    assert.equal(ref.oversizedLines, 1);
+    let off = 0;
+    let oversized = 0;
+    const stopAt = performance.timeOrigin;
+    while (off < ref.size) {
+      const r = scanTranscriptLines(file, off, () => {}, chunk, { stopAt });
+      assert.ok(r.nextOffset > off, `call from ${off} advanced`);
+      oversized += r.oversizedLines;
+      off = r.nextOffset;
+    }
+    // Rule (b) resumes mid-line, so the line can be counted by both halves; it
+    // must at least cover the full scan's count.
+    assert.ok(oversized >= ref.oversizedLines, `stopped total ${oversized} covers full scan ${ref.oversizedLines}`);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

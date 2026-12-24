@@ -58,6 +58,7 @@ const { createLoadSourcePublisher, isolatedEnv } = require('./load-source');
 const { createReviewPublisher } = require('./review-input');
 const { createResiduePublisher } = require('./residue');
 const { cleanGitEnv } = require('./git-env');
+const { taskArtifactPath } = require('./task-runtime');
 const { createStageWalkPublisher } = require('./stage-walk');
 const { createSpendHistoryPublisher } = require('./spend-history');
 const { createCodeFingerprint, pluginIdentity } = require('./code-fingerprint');
@@ -75,6 +76,8 @@ const LOCKED_ENV = 'AUTOPILOT_RUNS_WATCH_LOCKED';
 const RENDER_DEBOUNCE_MS = 5000;
 const RENDER_RETRY_MS = 60000;
 const TASK_SETTLED_POLL_MS = 15000; // strictly between one and two default ticks: the 2nd tick after a poll always re-polls (poll <= 20 s + 5 s debounce < 30 s)
+const TASK_SLOW_POLL_MS = 2000; // a status-task poll at least this slow is reused, instead of run again, while its input is unchanged
+const TASK_SLOW_REUSE_MS = 60000; // reuse window measured from when that slow poll finished (not from the tick's start)
 const UNBOUND = '\u0000unbound';
 // Fields that change on every observation even when nothing happened; they do not make a payload "changed".
 const VOLATILE_ROW_FIELDS = ['observed_at', 'probe_age_s', 'elapsed_s', 'last_event_age_s'];
@@ -519,6 +522,7 @@ function createWatcher({
   key, env = process.env, cwd = process.cwd(), collect, now = Date.now,
   interval = DEFAULT_INTERVAL_S, enrichCap = 8, pid = process.pid, idleExitS = null, render = null,
   codeFingerprint = createCodeFingerprint(), isOrphaned = makeOrphanCheck(),
+  elapsed = () => Number(process.hrtime.bigint() / 1000000n),
 }) {
   const live = liveBaseOf(env);
   const runsDir = path.join(live, 'runs');
@@ -630,20 +634,34 @@ function createWatcher({
   // The same injectable `status task` call the renderer uses; one call per poll, cached for the publish.
   // A failed poll refreshes the cache clock too, so a failing root obeys the same re-poll interval as a good one (before, `at` stayed at the
   // first failure and a settled root re-polled, and re-logged, on every tick). The failure is logged here, once per transition into failing.
+  // A poll that took >= TASK_SLOW_POLL_MS is not run again for TASK_SLOW_REUSE_MS after it finished, while the task input file is unchanged.
+  // `nowMs` is the tick start and does not include the poll; cost and doneAt come from `elapsed`.
+  function taskInputStamp(root, gitEnv) {
+    try {
+      const st = fs.statSync(taskArtifactPath(root, gitEnv));
+      return `${st.ino}:${st.mtimeMs}:${st.size}`;
+    } catch (_error) { return '-'; }
+  }
   function pollTask(root, nowMs) {
     const cache = state.render.task.get(root);
+    const gitEnv = cleanGitEnv(env);
+    const input = taskInputStamp(root, gitEnv);
+    if (cache && cache.costMs >= TASK_SLOW_POLL_MS && cache.input === input && elapsed() - cache.doneAt < TASK_SLOW_REUSE_MS) return cache.digest;
     const { callTaskStatus } = require('../../scripts/render-review-page');
     let reason = null;
-    const res = callTaskStatus(root, repoDir(), cleanGitEnv(env), { onFail: (r) => { reason = r; } });
+    const t0 = elapsed();
+    const res = callTaskStatus(root, repoDir(), gitEnv, { onFail: (r) => { reason = r; } });
+    const doneAt = elapsed();
+    const costMs = doneAt - t0;
     if (!res) {
       if (!cache || !cache.failed) log(`render: ${reason || `status task unavailable for ${root}`}`);
-      if (cache) { state.render.task.set(root, { ...cache, at: nowMs, failed: true }); return cache.digest; } // a transient failure must not flip the signature twice
-      state.render.task.set(root, { at: nowMs, digest: 'unavailable', value: null, failed: true });
+      if (cache) { state.render.task.set(root, { ...cache, at: nowMs, failed: true, costMs, doneAt, input }); return cache.digest; } // a transient failure must not flip the signature twice
+      state.render.task.set(root, { at: nowMs, digest: 'unavailable', value: null, failed: true, costMs, doneAt, input });
       return 'unavailable';
     }
     const v = res.value;
     const digest = v && typeof v.receipt_digest === 'string' && v.receipt_digest ? v.receipt_digest : res.sha256;
-    state.render.task.set(root, { at: nowMs, digest, value: res, failed: false });
+    state.render.task.set(root, { at: nowMs, digest, value: res, failed: false, costMs, doneAt, input });
     return digest;
   }
 

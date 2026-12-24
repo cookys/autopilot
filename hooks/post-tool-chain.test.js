@@ -413,6 +413,56 @@ test('CLI: unknown member names fail open (exit 0, one stderr line) and run noth
   assert.strictEqual(r.stdout, '');
 });
 
+// An unknown name is skipped; a known neighbour still runs. All-unknown does not fall back to the default set.
+test('CLI: one unknown sequential name is skipped and the known member still runs', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ptc-skip-seq-'));
+  const payload = JSON.stringify({
+    hook_event_name: 'PostToolUse', tool_name: 'Bash', cwd: home,
+    tool_response: 'fatal error from the tool', is_error: true,
+  });
+  const r = spawnSync(process.execPath, [path.join(HOOKS, 'post-tool-chain.js'), 'rm-rf', 'log-error'], {
+    input: payload, encoding: 'utf8', env: { ...process.env, HOME: home, USERPROFILE: home },
+  });
+  try {
+    assert.strictEqual(r.status, 0);
+    assert.match(r.stderr, /unknown member\(s\): rm-rf/);
+    assert.ok(fs.existsSync(path.join(home, '.claude', 'error-log.md')), 'log-error still wrote the error log');
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
+});
+
+test('CLI: one unknown --parallel name is skipped and the known member still runs', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ptc-skip-par-'));
+  const payload = JSON.stringify({
+    hook_event_name: 'PostToolUse', tool_name: 'Bash', cwd: home,
+    tool_response: 'fatal error from the tool', is_error: true,
+  });
+  const r = spawnSync(process.execPath, [path.join(HOOKS, 'post-tool-chain.js'), '--parallel', 'not-a-member', 'log-error'], {
+    input: payload, encoding: 'utf8', env: { ...process.env, HOME: home, USERPROFILE: home },
+  });
+  try {
+    assert.strictEqual(r.status, 0);
+    assert.match(r.stderr, /unknown member\(s\): not-a-member/);
+    assert.ok(fs.existsSync(path.join(home, '.claude', 'error-log.md')), 'log-error still wrote the error log');
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
+});
+
+test('CLI: --parallel names that are all unknown run nothing and do not fall back to the default set', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ptc-skip-none-'));
+  const payload = JSON.stringify({
+    hook_event_name: 'PostToolUse', tool_name: 'Bash', cwd: home,
+    tool_response: 'fatal error from the tool', is_error: true,
+  });
+  const r = spawnSync(process.execPath, [path.join(HOOKS, 'post-tool-chain.js'), '--parallel', 'rm-rf', 'also-gone'], {
+    input: payload, encoding: 'utf8', env: { ...process.env, HOME: home, USERPROFILE: home },
+  });
+  try {
+    assert.strictEqual(r.status, 0);
+    assert.match(r.stderr, /unknown member\(s\): rm-rf, also-gone/);
+    assert.strictEqual(r.stdout, '');
+    assert.equal(fs.existsSync(path.join(home, '.claude', 'error-log.md')), false);
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
+});
+
 // --- wiring tripwires ---
 // One `.*` PostToolUse registration runs every chain member; none of them is also registered directly.
 function wiringOk(members, hooksJson) {

@@ -512,7 +512,8 @@ function perTurnGateNeedsSpawn(env, payload, userConfig) {
 
 /**
  * Entry used by hooks/stop-aggregator.js. Returns { stdout: string, exit: 0 }. Never throws.
- * opts.members: stems to run (default MEMBERS; unknown stems are refused as a mis-wiring, fail-open).
+ * opts.members: stems to run (default MEMBERS). Unknown stems are skipped after one patrol notice; the rest run in the given order.
+ * An explicit list that names nothing known returns an empty result (it does not fall back to every member).
  */
 async function run(stdinText, opts = {}) {
   const env = opts.env || process.env;
@@ -520,10 +521,13 @@ async function run(stdinText, opts = {}) {
   try {
     let payload = {};
     try { const p = JSON.parse(stdinText || '{}'); if (p && typeof p === 'object' && !Array.isArray(p)) payload = p; } catch { /* members see the raw bytes anyway */ }
-    const wanted = opts.members && opts.members.length ? opts.members : MEMBERS;
+    const given = opts.members && opts.members.length ? opts.members : null;
+    const wanted = given || MEMBERS;
     const bad = wanted.filter((s) => !MEMBERS.includes(s));
-    if (bad.length) { notifyPatrol(env, 'stop-aggregator', `unknown_member: ${bad.join(',')}`); return { stdout: '', exit: 0 }; }
-    const table = MEMBER_TABLE.filter((m) => wanted.includes(m.stem));
+    if (bad.length) notifyPatrol(env, 'stop-aggregator', `unknown_member: ${bad.join(',')}`);
+    const knownWanted = wanted.filter((s) => MEMBERS.includes(s));
+    if (given && knownWanted.length === 0) return { stdout: '', exit: 0 };
+    const table = MEMBER_TABLE.filter((m) => knownWanted.includes(m.stem));
     const optIn = require('./_shared/opt-in.js');
     const optInSet = optIn.loadOptInSet();
     const userConfig = table.some((m) => optInSet.has(m.stem)) ? optIn.readUserConfig({ env }) : null;

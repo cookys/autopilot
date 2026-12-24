@@ -11,7 +11,21 @@
 # reaped by the hangar tmp-gc timer, not here: the hot path forks no cleanup process (fork-storm finding, fleet 01MA8T4RNZBP3D9DQCRG5KWVT8).
 # AUTOPILOT_NATIVE_ENFORCE=0 stops defaulting decision-gate-guard/class-close-guard to enforce for the binary (see node_fallback).
 # FLEET_HOOK_OFF=1 (exactly) skips the binary. FLEET_HOOK_NODE=<name>[,..]|all is read inside the binary.
+CLAUDE_PLUGIN_ROOT=${CLAUDE_PLUGIN_ROOT:-$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)}
 name=$1
+# Filter only the pre-tool chain, preserving every other argument and its order.
+if [ "$name" = post-tool-chain ] && [ "${2-}" = --pre ] && [ -r "${CLAUDE_PLUGIN_ROOT}/hooks/_shared/pm-seat.sh" ]; then
+  . "${CLAUDE_PLUGIN_ROOT}/hooks/_shared/pm-seat.sh"
+  if [ -n "$seataddr" ] && [ -n "$m" ] && [ "$is_pm" = 0 ]; then
+    count=$#
+    while [ "$count" -gt 0 ]; do
+      arg=$1
+      shift
+      case $arg in pm-intake-c|pm-terminal-call-guard) : ;; *) set -- "$@" "$arg" ;; esac
+      count=$((count - 1))
+    done
+  fi
+fi
 bin=${FLEET_HOOK_BIN:-$HOME/.local/share/fleet/current/bin/fleet-hook}
 hookq=${FLEET_HOOKQ_BIN:-$HOME/.local/share/fleet/current/bin/fleet-hookq}
 

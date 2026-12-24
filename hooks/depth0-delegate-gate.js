@@ -68,6 +68,12 @@ const {
 
 if (require.main === module) require('./_shared/seat-cap.js').capSelf(__filename);
 require('./_shared/hook-log.js').armStats('depth0-delegate-gate', module);
+const { observeOnly, recordObserve } = require('./_shared/seat-cap.js');
+// Observe-only run (foundation seat inside the post-tool-chain): every blocking, warning or
+// printing exit records one seat-cap-observe.jsonl row instead — no block, no output, same codes.
+let observe = false;
+// 是否子代理：non-empty payload.agent_id, the same signal the subagent rm rule judges.
+const subOf = (p) => !!(p && typeof p.agent_id === 'string' && p.agent_id);
 
 function loadConfig() {
   const cfg = {
@@ -131,11 +137,17 @@ function classEventsEnv(env) {
 }
 
 function categoryEvent(category, result) {
+  // Observe mode: deny/warn events are replaced by the seat-cap-observe.jsonl row the caller writes.
+  if (observe && result !== 'allow') return;
   if (!category || !hookLogPayload) return;
   try { recordGateEvent(category, result, process.uptime() * 1000, JSON.stringify(hookLogPayload), classEventsEnv(process.env)); } catch { /* telemetry only */ }
 }
 
 function emitDeny(reason, category) {
+  if (observe) {
+    recordObserve({ hook: 'depth0-delegate-gate', rule: ruleOfText(reason), would: 'deny', sub: subOf(hookLogPayload) });
+    return;
+  }
   record({ hook: 'depth0-delegate-gate', rule: ruleOfText(reason), decision: 'block', intercepted: true, outcome: 'block', ...callFields(hookLogPayload) });
   categoryEvent(category, 'deny');
   process.stdout.write(`${JSON.stringify({
@@ -172,6 +184,7 @@ function classAllows(category, cmd) {
 (function main() {
   try {
     const cfg = loadConfig();
+    observe = observeOnly('depth0-delegate-gate');
 
     let raw = '';
     try { raw = fs.readFileSync(0, 'utf8'); } catch { raw = ''; }
@@ -264,19 +277,24 @@ function classAllows(category, cmd) {
       }
     }
     if (launchWarns.length) {
-      for (const l of launchWarns) record({ hook: 'depth0-delegate-gate', rule: ruleOfText(l), decision: 'warn', intercepted: false, outcome: 'warn', ...callFields(payload) });
-      const advisory = launchWarns.join('\n');
-      if (advisory) process.stderr.write(`${advisory}\n`);
-      const kept = [];
-      for (const l of launchWarns) {
-        const one = dedupe(payload, `depth0-delegate-gate:${ruleOfText(l)}`, l);
-        if (one) kept.push(one);
+      if (observe) {
+        // Observe mode: the warns are judged and counted, never printed and never logged as rows.
+        for (const l of launchWarns) recordObserve({ hook: 'depth0-delegate-gate', rule: ruleOfText(l), would: 'warn', sub: subOf(payload) });
+      } else {
+        for (const l of launchWarns) record({ hook: 'depth0-delegate-gate', rule: ruleOfText(l), decision: 'warn', intercepted: false, outcome: 'warn', ...callFields(payload) });
+        const advisory = launchWarns.join('\n');
+        if (advisory) process.stderr.write(`${advisory}\n`);
+        const kept = [];
+        for (const l of launchWarns) {
+          const one = dedupe(payload, `depth0-delegate-gate:${ruleOfText(l)}`, l);
+          if (one) kept.push(one);
+        }
+        // A PM-seat repeat drops the text and still ships the envelope.
+        const hookSpecificOutput = { hookEventName: 'PreToolUse' };
+        const shown = kept.join('\n');
+        if (shown) hookSpecificOutput.additionalContext = shown;
+        process.stdout.write(`${JSON.stringify({ hookSpecificOutput })}\n`);
       }
-      // A PM-seat repeat drops the text and still ships the envelope.
-      const hookSpecificOutput = { hookEventName: 'PreToolUse' };
-      const shown = kept.join('\n');
-      if (shown) hookSpecificOutput.additionalContext = shown;
-      process.stdout.write(`${JSON.stringify({ hookSpecificOutput })}\n`);
     }
     // Not blocked and not warned: a same-class action that PASSED records an allow for its own
     // category (registry-disabled categories record nothing). A warned command records no allow —
@@ -287,7 +305,13 @@ function classAllows(category, cmd) {
       }
     }
     process.exit(0);
-  } catch {
+  } catch (e) {
+    // In the chain process.exit is swapped for a throw that ends only this member: it is the
+    // exit itself, not an internal error — re-throw it instead of recording an incomplete row
+    // (and exiting a second time inside this catch). The class carries no name override, so
+    // the check goes by the constructor.
+    if (e && e.constructor && e.constructor.name === 'MemberExit') throw e;
+    if (observe) recordObserve({ hook: 'depth0-delegate-gate', rule: 'incomplete', would: 'deny', sub: subOf(hookLogPayload) });
     process.exit(0); // fail-open: a nudge must never wedge a tool call by crashing
   }
 })();

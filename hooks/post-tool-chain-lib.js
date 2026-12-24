@@ -34,6 +34,7 @@ const path = require('path');
 const vm = require('vm');
 const { parsePureContext } = require('./_shared/hook-output.js');
 const optIn = require('./_shared/opt-in.js');
+const seatCap = require('./_shared/seat-cap.js');
 
 // Design A members, in hooks/hooks.json registration order (the five `.*` PostToolUse observers that
 // precede opt-in-multiplexer.js). The chain's registered timeout must be the largest of theirs.
@@ -613,6 +614,7 @@ function runExecutor(units, stdin, dir, results, note) {
           stem: unit.stem,
           code: 0,
           ms: unit.timeoutMs,
+          timedOut: true,
           out: Buffer.alloc(0),
           err: Buffer.from(`post-tool-chain: ${unit.stem} timed out after ${unit.timeoutMs}ms\n`)
         };
@@ -692,10 +694,11 @@ async function runParallel({ stdin, members, event = 'PostToolUse', note = () =>
   const dir = process.env.AUTOPILOT_PTC_DIR || __dirname;
   let toolName = '';
   let bashCommand;
+  let parsedInput = null;
   try {
-    const payload = JSON.parse(stdin);
-    toolName = payload.tool_name || '';
-    if (event === 'PreToolUse' && payload.tool_input) bashCommand = payload.tool_input.command;
+    parsedInput = JSON.parse(stdin);
+    toolName = parsedInput.tool_name || '';
+    if (event === 'PreToolUse' && parsedInput.tool_input) bashCommand = parsedInput.tool_input.command;
   } catch { /* unreadable payload: only the '.*' members run */ }
   // The tool itself may have written to a task (accept, cancel, comment ...): a cached `task show` for any id in its
   // input predates that write, so drop it before any member reads (C2).
@@ -761,7 +764,11 @@ async function runParallel({ stdin, members, event = 'PostToolUse', note = () =>
   for (const arm of arms) arm();
   await Promise.all(pending);
   note('merge');
-  for (const { stem, code, out, ms } of results) {
+  for (const { stem, code, out, ms, timedOut } of results) {
+    // An observe guard that did not finish (timeout, crash) lets the call pass as before; it leaves one record row.
+    if ((timedOut || (code !== 0 && code !== 2)) && seatCap.observeIncomplete(stem)) {
+      seatCap.recordObserve({ hook: stem, rule: 'incomplete', would: 'deny', sub: !!(parsedInput && typeof parsedInput.agent_id === 'string' && parsedInput.agent_id) });
+    }
     if (lookup(stem) === 'run') recordGate(stem, gateResult(code, out), ms, stdin);
   }
   return mergeResults(results, event);

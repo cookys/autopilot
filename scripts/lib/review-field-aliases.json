@@ -1,0 +1,6 @@
+{
+  "comment": "Fixed Chinese label aliases for the three anchored review field names (fleet task 01MAHB15Z5J0B876MW1Z67MVT2). Read by scripts/dispatch-review.sh (validate_review_block: main rail + salvage) and scripts/dispatch-anthropic-review.js (parseVerdict) — never re-listed inline in either reader. Labels are exact-match: a label not listed here is not accepted, no fuzzy matching. Both colon widths (half-width ':' and full-width '：') are accepted after every label, including the English one. Verdict VALUES stay English-only (SHIP-AS-IS | FIX-THEN-SHIP, nothing else around them); the NO-FINDING-PROOF field names checked/evidence/conclusion are NOT aliased and stay as-is.",
+  "verdict": ["判決", "判定"],
+  "findings": ["發現", "發現問題"],
+  "no_finding_proof": ["無發現證明", "無問題證明"]
+}

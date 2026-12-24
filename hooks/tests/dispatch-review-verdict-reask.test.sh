@@ -190,12 +190,15 @@ assert_contains "$OUT" "prompt-text leakage" "q3 leakage: leakage reason preserv
 
 # Negative control (mutant): loosen the re-ask predicate to any no_verdict -> anti-gaming
 # results ARE re-asked and become reviewed, so the q3 assertions above would go red.
+# (anchor moved 01MAHB15Z5J0B876MW1Z67MVT2: the predicate now matches a Set of two re-askable
+# errors — the VERDICT-line error plus the missing-proof-fields error — so the loosening
+# mutation targets `REASKABLE.has(o.error)`, formerly the literal `o.error ===` comparison.)
 MUT_Q3="$TEST_TMP/mut-q3"
 make_mutant "$MUT_Q3"
 sed_mutate "$MUT_Q3/dispatch-review.sh" \
   's/o && o.status === "no_verdict" && o.format_reject === true/o \&\& o.status === "no_verdict" \&\& true/'
 sed_mutate "$MUT_Q3/dispatch-review.sh" \
-  's/&& o.error === "response wrapped block has no single valid anchored VERDICT line" ? 0 : 1);/\&\& true ? 0 : 1);/'
+  's/&& REASKABLE.has(o.error) ? 0 : 1);/\&\& true ? 0 : 1);/'
 DR_SCRIPT="$MUT_Q3/dispatch-review.sh" FAKE_SEQ=oversize_then_ok run_dr q3mut
 assert_eq "$COUNT" "2" "q3 negative control mutant: loose predicate re-asks the size-cap reject"
 assert_eq "$(json_field "$OUT_FILE" status)" "reviewed" "q3 negative control mutant: loose predicate turns the reject into reviewed (q3 goes red)"

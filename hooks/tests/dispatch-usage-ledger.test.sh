@@ -210,6 +210,15 @@ begin="$(printf '%s\n' "$prompt" | sed -n 's/^\(<<<AUTOPILOT-REVIEW-[0-9a-f]\{32
 end="$(printf '%s\n' "$prompt" | sed -n 's/^\(<<<AUTOPILOT-END-[0-9a-f]\{32\}>>>\)$/\1/p' | sed -n '1p')"
 if [ -z "$begin" ] || [ -z "$end" ]; then exit 0; fi
 if [ "${REVIEW_STUB_MODE:-ok}" = "garbage" ]; then printf '%s\nnot a verdict\n%s\n' "$begin" "$end"; exit 0; fi
+# garbage-once: first invocation garbage, later invocations a valid verdict. The count lives in a
+# FIXED file next to this script (no caller-side variable): the rail's auto re-ask invokes this
+# stub again as a separate child run, and the count must survive across those child runs.
+if [ "${REVIEW_STUB_MODE:-ok}" = "garbage-once" ]; then
+  STUB_CALLS_FILE="$(dirname "${BASH_SOURCE[0]:-$0}")/review-stub-calls"
+  n="$(cat "$STUB_CALLS_FILE" 2>/dev/null)"; case "$n" in ''|*[!0-9]*) n=0;; esac
+  n=$((n + 1)); printf '%s' "$n" > "$STUB_CALLS_FILE"
+  if [ "$n" = "1" ]; then printf '%s\nnot a verdict\n%s\n' "$begin" "$end"; exit 0; fi
+fi
 printf '%s\nVERDICT: SHIP-AS-IS\nFINDINGS: none\nNO-FINDING-PROOF: checked=fixture diff and acceptance contract; evidence=changed assignment is present in captured diff; conclusion=specified assignment change has no blocking failure\n%s\n' "$begin" "$end"
 EOF
 chmod +x "$TEST_TMP/review-stub.sh"
@@ -234,8 +243,27 @@ eq "none" "$(row_get 1 r.usage_source)" "review: no usage reported, so none"
 check_start "review"
 reset_rows
 REVIEW_STUB_MODE=garbage bash "$REPO_ROOT/scripts/dispatch-review.sh" --runner codex --model gpt-test --diff-file "$TEST_TMP/fixture.diff" --bin "$TEST_TMP/review-stub.sh" >/dev/null 2>&1
-eq "1" "$(nrows)" "review no_verdict: still one row"
-eq "no_verdict" "$(row_get 1 r.status)" "review no_verdict: status recorded"
+# no verdict on the first try: the rail auto re-asks the same engine once — two real calls, two rows
+eq "2" "$(nrows)" "review no_verdict: auto re-ask calls the engine twice, both calls ledgered"
+eq "no_verdict,no_verdict" "$(row_get 1 r.status),$(row_get 2 r.status)" "review no_verdict: both rows no_verdict"
+# garbage-then-good: the re-ask gets a verdict — two rows, no_verdict then reviewed. Gated on the rail
+# actually having run above (a sandbox without working bwrap cannot run it and every review assertion
+# here is already red for that reason); within the gate the assertions themselves stay unconditional.
+if [ "$REXIT" = "0" ]; then
+  printf '0' > "$TEST_TMP/review-stub-calls"   # fixed name, same file the stub self-derives
+  reset_rows
+  # AUTOPILOT_NONCLAUDE_HOME_DENY=0: this case verifies the ledger's re-ask accounting, not the
+  # home-deny isolation — under the deny bwrap (--ro-bind / /) $TEST_TMP is read-only for the
+  # stub child, the counter write silently fails, and both calls look like the first.
+  REVIEW_STUB_MODE=garbage-once AUTOPILOT_NONCLAUDE_HOME_DENY=0 bash "$REPO_ROOT/scripts/dispatch-review.sh" --runner codex --model gpt-test --diff-file "$TEST_TMP/fixture.diff" --bin "$TEST_TMP/review-stub.sh" >/dev/null 2>&1
+  eq "2" "$(cat "$TEST_TMP/review-stub-calls")" "review garbage-then-good: the stub engine was called twice"
+  eq "no_verdict,reviewed" "$(row_get 1 r.status),$(row_get 2 r.status)" "review garbage-then-good: first row no_verdict, second reviewed"
+  # negative control: drop one of the two entries from the ledger and the same row checks must flag it
+  for LEDGER in "$AUTOPILOT_STATE_DIR"/dispatch-usage-*.jsonl; do
+    sed -n '3,4p' "$LEDGER" > "$TEST_TMP/undercount.jsonl"; cat "$TEST_TMP/undercount.jsonl" > "$LEDGER"
+  done
+  if [ "$(nrows)" = "1" ]; then __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)); else fail "control: the row checks cannot tell a two-entry ledger from a one-entry one"; fi
+fi
 reset_rows
 AUTOPILOT_DISPATCH_USAGE=off bash "$REPO_ROOT/scripts/dispatch-review.sh" --runner codex --model gpt-test --diff-file "$TEST_TMP/fixture.diff" --bin "$TEST_TMP/review-stub.sh" >/dev/null 2>&1
 eq "0" "$(nrows)" "review off (negative control): no row written"

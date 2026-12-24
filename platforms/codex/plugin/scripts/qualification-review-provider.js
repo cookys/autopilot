@@ -1489,6 +1489,9 @@ function callCliOnce(kind, bin, model, effort, timeoutMs, prompt) {
   const path = require('path');
   const { spawn } = require('child_process');
   const examSandbox = require('./lib/exam-sandbox');
+  if (kind === 'claude' && /[\x00-\x1f\x7f]/.test(String(process.env.QRP_LANE || '') + String(model || ''))) {
+    fail('QRP_LANE and QRP_MODEL must not contain control characters');
+  }
   const eligibility = examSandbox.cliEligibility(kind, { env: process.env, model });
   if (!eligibility.eligible) throw new Error(eligibility.message);
   const bwrapPath = examSandbox.resolveBwrap(process.env);
@@ -1625,7 +1628,10 @@ function callCliOnce(kind, bin, model, effort, timeoutMs, prompt) {
         NO_COLOR: '1',
         ANTHROPIC_BASE_URL: `http://127.0.0.1:${examSandbox.PROXY_PORT}`,
         ANTHROPIC_AUTH_TOKEN: proxy.fakeKey,
+        ANTHROPIC_CUSTOM_MODEL_OPTION: model,
       };
+      const lane = String(process.env.QRP_LANE || '').trim();
+      if (lane) env.ANTHROPIC_CUSTOM_HEADERS = `x-lane: ${lane}`;
     } else {
       throw new Error(examSandbox.refusalMessage(kind, 'no sealed exam transport'));
     }

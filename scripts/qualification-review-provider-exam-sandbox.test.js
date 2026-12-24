@@ -165,6 +165,23 @@ async function main() {
       ok(!fs.existsSync(counter), 'stub engine is never started');
     }
 
+    for (const [name, values] of [
+      ['lane newline', { QRP_LANE: 'lane\n' }],
+      ['model control', { QRP_MODEL: 'model\x7f' }],
+    ]) {
+      const dir = fs.mkdtempSync(path.join(tempRoot, 'invalid-input-'));
+      const counter = path.join(dir, 'called');
+      const bin = path.join(dir, 'stub');
+      fs.writeFileSync(bin, `#!/usr/bin/env bash\necho called >> ${JSON.stringify(counter)}\n`, { mode: 0o755 });
+      const r = runProvider({ HOME: dir, TMPDIR: dir, QRP_TRANSPORT: 'cli',
+        QRP_CLI_KIND: 'claude', QRP_CLI_BIN: bin, QRP_BASE_URL: 'http://127.0.0.1:1',
+        QRP_AUTH_TOKEN: 'fake-token', ...values }, request());
+      eq(r.status, 1, `${name} rejected`);
+      ok(r.stderr.includes('control characters'), `${name} reports control character refusal`);
+      ok(!r.stderr.includes(Object.values(values)[0]), `${name} value not echoed`);
+      ok(!fs.existsSync(counter), `${name} engine never started`);
+    }
+
     const rootProbe = rootBindProbe();
     if (!rootProbe.ok) {
       console.log(`SKIP qualification-review-provider live sandbox: bwrap --unshare-net unavailable: ${rootProbe.error.slice(0, 300)}`);
@@ -196,7 +213,7 @@ async function main() {
 const http = require('http'), fs = require('fs');
 const s = http.createServer((req, res) => {
   const c = []; req.on('data', (x) => c.push(x)); req.on('end', () => {
-    fs.appendFileSync(process.env.UP_LOG, JSON.stringify({ authorization: req.headers.authorization || '', body: Buffer.concat(c).toString() }) + '\\n');
+    fs.appendFileSync(process.env.UP_LOG, JSON.stringify({ authorization: req.headers.authorization || '', lane: req.headers['x-lane'], body: Buffer.concat(c).toString() }) + '\\n');
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end('{"ok":true}');
   });
@@ -242,8 +259,12 @@ process.stdin.on('end', () => {
   report.rootMarker = find('/', 0);
   fs.writeFileSync('work-write.txt', 'kept');
   report.workWritable = fs.readFileSync('work-write.txt', 'utf8') === 'kept';
+  report.customModel = process.env.ANTHROPIC_CUSTOM_MODEL_OPTION;
+  report.customHeaders = process.env.ANTHROPIC_CUSTOM_HEADERS;
+  const customHeaders = {};
+  if (report.customHeaders) { const i = report.customHeaders.indexOf(':'); customHeaders[report.customHeaders.slice(0, i)] = report.customHeaders.slice(i + 1).trim(); }
   const req = http.request({ hostname: '127.0.0.1', port: 41999, path: '/v1/messages', method: 'POST',
-    headers: { authorization: 'Bearer ' + process.env.ANTHROPIC_AUTH_TOKEN, 'content-type': 'application/json' } }, (res) => {
+    headers: { authorization: 'Bearer ' + process.env.ANTHROPIC_AUTH_TOKEN, 'content-type': 'application/json', ...customHeaders } }, (res) => {
     res.resume();
     res.on('end', () => {
       report.proxyStatus = res.statusCode;
@@ -266,6 +287,7 @@ process.stdin.on('end', () => {
       QRP_PROMPT_MODE: 'lead',
       QRP_BASE_URL: `http://127.0.0.1:${port}`,
       QRP_AUTH_TOKEN: sentinel,
+      QRP_LANE: '  lane-alpha  ',
     }, request('lead', 'answer this'));
     eq(r.status, 0, `sealed claude provider succeeds (stderr ${r.stderr})`);
     const out = JSON.parse(r.stdout);
@@ -276,9 +298,20 @@ process.stdin.on('end', () => {
     eq(report.argvHas, false, 'engine argv has no real key');
     eq(report.workWritable, true, 'workdir is writable');
     eq(report.proxyStatus, 200, 'engine reached the host proxy');
+    eq(report.customModel, 'fake-model-exact', 'engine receives exact model');
+    eq(report.customHeaders, 'x-lane: lane-alpha', 'engine receives trimmed lane header');
     const up = fs.readFileSync(upLog, 'utf8');
+    eq(JSON.parse(up.trim()).lane, 'lane-alpha', 'upstream receives lane');
     ok(up.includes(`Bearer ${sentinel}`), 'upstream received the real bearer from the proxy');
     ok(!r.stdout.includes(sentinel) && !r.stderr.includes(sentinel), 'provider does not echo the real key');
+    const noLane = runProvider({ HOME: fakeHome, TMPDIR: dir, QRP_TRANSPORT: 'cli',
+      QRP_CLI_KIND: 'claude', QRP_CLI_BIN: stub, QRP_PROMPT_MODE: 'lead',
+      QRP_BASE_URL: `http://127.0.0.1:${port}`, QRP_AUTH_TOKEN: sentinel }, request('lead', 'answer this'));
+    eq(noLane.status, 0, `claude without lane succeeds: ${noLane.stderr}`);
+    const noLaneReport = JSON.parse(JSON.parse(noLane.stdout).output);
+    eq(noLaneReport.customHeaders, undefined, 'engine has no custom headers without lane');
+    eq(JSON.parse(fs.readFileSync(upLog, 'utf8').trim().split('\n').pop()).lane, undefined,
+      'upstream has no lane without lane');
     server.kill('SIGKILL');
   } finally {
     fs.rmSync(tempRoot, { recursive: true, force: true });

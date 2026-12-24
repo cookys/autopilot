@@ -890,12 +890,19 @@ scripts/offload-intake.js <fleet-task-id>
    Unreadable task, no parseable payload line, `schema != 1`, `kind != "hetero_dispatch"`,
    or a missing required field (branch, base, brief) → **declined**: the reason is written
    on the task (terminal line `declined` + one comment), the rail is NOT started, exit 2.
-2. Repo binding: the adapter runs in this host's clone of the payload's repo — the git root
+2. Seat proof by a real write (both kinds — the gate kind does it right after its own
+   payload validation): one `fleet task update <id> "offload-intake: 已接單 <run_id|task
+   id>"` through the same write path as the final report, before any engine or gate
+   command. Refused or failed → `fleet 認不出席位，不開始派工` plus fleet's first reply
+   line on stderr, exit 2 — the rail never starts and the task carries no record of the
+   attempt. The proof is a WRITE, not `fleet whoami`: whoami only reads the registration
+   table while a write is judged by the calling process's origin, and the two disagree.
+3. Repo binding: the adapter runs in this host's clone of the payload's repo — the git root
    of the cwd (or `OFFLOAD_INTAKE_REPO_ROOT`). The payload's `base_sha` (or the `base` ref
    when base_sha is absent) must resolve in that clone; one `git fetch --no-tags origin`
    happens when an origin remote exists and the sha is not there yet (stale clone of the
    SAME repo). Still unresolvable → declined — the adapter **never clones** a repo itself.
-3. The brief is written byte-for-byte to a scratch prompt file (inline `brief`, or
+4. The brief is written byte-for-byte to a scratch prompt file (inline `brief`, or
    `fleet fetch` of `brief_ref` for large briefs — a truncated body is never run), then
    `scripts/dispatch-hetero.sh` runs with the payload's fields as rail flags: `--branch`,
    `--base`, `--runner`, `--model`, `--effort`, `--size`, `--timeout` (timeouts.wall),
@@ -903,7 +910,7 @@ scripts/offload-intake.js <fleet-task-id>
    `--publish-branch`, `--run-id` (payload.run_id, so the result JSON's run_id binds to
    the ctl's submitted round) and `--prompt-file`. Unknown payload fields are ignored,
    never spliced into the command line.
-4. After the rail ends, on the SAME task, in this order: `fleet upload <result.json> --summary …`
+5. After the rail ends, on the SAME task, in this order: `fleet upload <result.json> --summary …`
    (ref = sha256) → terminal receipt line `[dispatch:offload-intake] <run_id> <status>
    sha=<sha|-> log=<path|->` via `fleet task update` (progress field; sha only for
    `status=committed`) → `[offload:json] <ref>` via `fleet task comment`. A rail crash that
@@ -912,7 +919,8 @@ scripts/offload-intake.js <fleet-task-id>
 
 Exit codes: 0 = relayed (the outcome status lives on the task / in the artifact, not in
 the exit code) · 1 = post-rail error (upload/terminal-line/comment failed — the ctl's
-watch times out and refuses; it never falls back to a local run) · 2 = declined · 64 = usage.
+watch times out and refuses; it never falls back to a local run) · 2 = declined (a seat
+refusal leaves no record on the task; every other decline writes its reason) · 64 = usage.
 
 Seams (env): `AUTOPILOT_FLEET_BIN`/`FLEET_BIN` · `OFFLOAD_INTAKE_DISPATCH_BIN` ·
 `OFFLOAD_INTAKE_REPO_ROOT`. Test: `scripts/offload-intake.test.sh` (fake fleet + fake

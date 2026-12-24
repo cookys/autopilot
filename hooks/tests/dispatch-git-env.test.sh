@@ -1593,6 +1593,7 @@ cat > "$OFFLOAD_FLEET/fleet" <<STUB
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >> "$FLEET_CALLS_LOG"
 case "\$1 \$2" in
+  "whoami "*) printf '{"address":"testns/build/intake--claude","member":"intake--claude"}\n' ;;
   "task show") cat "$TEST_TMP/offload-show.json" ;;
   "task update") exit 0 ;;
   "task comment") exit 0 ;;

@@ -2231,19 +2231,32 @@ _ticket_lock_release() {
   # kills the snapshot and the final defensive close fails with 2>/dev/null persisted.
   # So: record which named fds are actually open FIRST, snapshot fd2 second, close only
   # recorded fds, restore fd2, close the snapshot bare (a valid close cannot fail and a
-  # bare redirection-only exec persists nothing).
+  # bare redirection-only exec persists nothing). An early lane_busy refusal may reach
+  # cleanup with fd 2 ALREADY closed: duplicating it would fail (and under `set -u` the
+  # unset snapshot name aborts the shell, replacing the refusal's exit code). Probe fd2
+  # first and skip the snapshot/restore when it is closed — no error, same exit code.
   _tlr_open=""
   { : >&"${_ticket_lock_fd}"; } 2>/dev/null && _tlr_open="$_tlr_open $_ticket_lock_fd"
   if [ -n "${_ticket_meta_fd:-}" ] && [ "$_ticket_meta_fd" != "$_ticket_lock_fd" ]; then
     { : >&"${_ticket_meta_fd}"; } 2>/dev/null && _tlr_open="$_tlr_open $_ticket_meta_fd"
   fi
-  exec {_tlr_snap}>&2
+  _tlr_fd2_open=0
+  if [ -e /proc/self/fd/2 ] || [ -e /dev/fd/2 ]; then
+    _tlr_fd2_open=1
+  elif { : >&2; }; then
+    _tlr_fd2_open=1
+  fi
+  if [ "$_tlr_fd2_open" -eq 1 ]; then
+    exec {_tlr_snap}>&2
+  fi
   for _tlr_fd in $_tlr_open; do
     eval "exec $_tlr_fd>&-" 2>/dev/null || true
   done
-  exec 2>&"$_tlr_snap"
-  eval "exec $_tlr_snap>&-"
-  _tlr_snap=""; _tlr_fd=""; _tlr_open=""
+  if [ "$_tlr_fd2_open" -eq 1 ]; then
+    exec 2>&"$_tlr_snap"
+    eval "exec $_tlr_snap>&-"
+  fi
+  _tlr_snap=""; _tlr_fd=""; _tlr_open=""; _tlr_fd2_open=""
   # Every piece of owned metadata is cleared after the closes and before the fd
   # guard empties, so a re-entry cannot take the early return above and leave a
   # stale record behind.

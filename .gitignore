@@ -86,5 +86,7 @@ autopilot-test-*/
 # read-only TMPDIR can force these into the worktree — they are runtime state, not code.
 /.t/
 /.tmp-guard-sandbox/
+# Dispatch/test scratch TMPDIR (acceptance runs point TMPDIR here inside the worktree).
+/.scratch/
 # M6 false-block record is local evidence (use scripts/m6-false-block.js, audit log), never tracked.
 /.autopilot/evidence/m6-false-blocks.json

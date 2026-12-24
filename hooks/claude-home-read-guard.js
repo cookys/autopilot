@@ -97,7 +97,7 @@ function rawWords(src) {
   if (cur) out.push(cur);
   return out;
 }
-function realOrLexical(p, cwd = process.cwd()) {
+function realOrLexicalRaw(p, cwd) {
   let raw = String(p || '');
   if (!path.isAbsolute(raw)) raw = `${cwd}${path.sep}${raw}`;
   // Resolve component-by-component so symlinks are expanded BEFORE any following `..`
@@ -111,14 +111,14 @@ function realOrLexical(p, cwd = process.cwd()) {
     if (seg === '..') {
       resolved = path.dirname(resolved);
       if (!existing) {
-        try { fs.lstatSync(resolved); existing = true; } catch { existing = false; }
+        try { if (!cachedLstat(resolved)) throw new Error('missing'); existing = true; } catch { existing = false; }
       }
       continue;
     }
     const next = resolved === '/' ? `/${seg}` : `${resolved}/${seg}`;
     if (existing) {
       let st = null;
-      try { st = fs.lstatSync(next); } catch { st = null; }
+      try { st = cachedLstat(next); } catch { st = null; }
       if (st && st.isSymbolicLink()) {
         // A loop or a chain longer than 40 hops does not resolve. Fail closed: return the
         // sentinel so every caller denies, instead of the still-unresolved link path.
@@ -144,6 +144,34 @@ function realOrLexical(p, cwd = process.cwd()) {
 // An unresolvable symlink (hop limit or a loop) is not a path the guard may treat as "outside".
 // Callers see this sentinel and deny. A normal resolved path never carries the mark.
 const UNRESOLVED_MARK = '\0unresolved-symlink:';
+// Lookups remembered for the current handle() only. handle() clears these at entry; nothing is written to disk.
+const lstatByPath = new Map();
+const statByPath = new Map();
+const resolvedByPathKey = new Map();
+let protectedHomesCache = null;
+let protectedHomesCacheKey = '';
+function cachedLstat(filePath) {
+  if (lstatByPath.has(filePath)) return lstatByPath.get(filePath);
+  let stat = null;
+  try { stat = fs.lstatSync(filePath, { throwIfNoEntry: false }) || null; } catch { stat = null; }
+  lstatByPath.set(filePath, stat);
+  return stat;
+}
+function cachedStat(filePath) {
+  if (statByPath.has(filePath)) return statByPath.get(filePath);
+  let stat = null;
+  try { stat = fs.statSync(filePath, { throwIfNoEntry: false }) || null; } catch { stat = null; }
+  statByPath.set(filePath, stat);
+  return stat;
+}
+function realOrLexical(p, cwd = process.cwd()) {
+  const raw = String(p || '');
+  const key = path.isAbsolute(raw) ? raw : `${cwd}\0${raw}`;
+  if (resolvedByPathKey.has(key)) return resolvedByPathKey.get(key);
+  const resolved = realOrLexicalRaw(p, cwd);
+  resolvedByPathKey.set(key, resolved);
+  return resolved;
+}
 function unresolvedPath(p) { return UNRESOLVED_MARK + String(p); }
 function isUnresolvedPath(p) { return typeof p === 'string' && p.startsWith(UNRESOLVED_MARK); }
 // A `}` with no matching `{` is the closer of ${VAR:-path} / ${VAR:+path}, not a brace glob.
@@ -299,6 +327,13 @@ function expand(raw, cwd = process.cwd(), homeOverride = null) {
   return realOrLexical(expandHomeVars(unquote(raw), homeOverride), cwd);
 }
 function protectedHomes() {
+  const key = `${process.env.AUTOPILOT_CLAUDE_HOME_ROOTS}\0${process.env.HOME}`;
+  if (protectedHomesCache && protectedHomesCacheKey === key) return protectedHomesCache.slice();
+  protectedHomesCacheKey = key;
+  protectedHomesCache = protectedHomesRaw();
+  return protectedHomesCache.slice();
+}
+function protectedHomesRaw() {
   const roots = (process.env.AUTOPILOT_CLAUDE_HOME_ROOTS || '/home:/root').split(path.delimiter).filter(Boolean);
   const homes = new Set([path.resolve(process.env.HOME || require('node:os').homedir())]);
   for (const raw of roots) {
@@ -2544,8 +2579,7 @@ function redirectScriptDecision(segment, here, depth, deadline) {
   for (let i = 0; i < cands.length; i++) {
     if (isShell(cands[i], i)) continue;
     const p = expand(cands[i], cwd);
-    let st; try { st = fs.statSync(p); } catch { continue; }
-    if (st.isFile() && !hangarBinSeatTool(p) && !rootSbinHelperSkip(p, cwd)) files.push(p);
+    const st = cachedStat(p); if (!st) continue; if (st.isFile() && !hangarBinSeatTool(p) && !rootSbinHelperSkip(p, cwd)) files.push(p);
   }
   const dropArgs = new Set(trailingScriptArgPaths(segment, cwd));
   // 守門修正
@@ -3024,6 +3058,10 @@ function deny(p, extra = '') {
 function handle(payload) {
   if (payload?.hook_event_name !== 'PreToolUse') return null;
   cmdDotglob = false;
+  lstatByPath.clear();
+  statByPath.clear();
+  resolvedByPathKey.clear();
+  protectedHomesCache = null;
   deniedTrigger.clear(); deniedTrigger.started = performance.now();
   const name = payload.tool_name; const input = payload.tool_input || {}; let hit = null; let rule = 'targetDecision';
   if (name === 'Bash') {

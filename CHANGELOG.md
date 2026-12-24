@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- 工具鏈不再多開執行緒，讀取守門同一次判定內不重複查檔案（Fleet-Task 01MAKVS45QWJ9D7XM88F5M7D8M，no version bump）：`post-tool-chain` 的成員改在主執行緒依序跑，每支用 vm 時限打斷，逾時訊息與放行結果與原本相同；還原環境與監聽器在時限外面。選用子行程的計時等主執行緒成員跑完才開始，剩餘時限至少 1 秒，避免忙著跑成員時把子行程已經給出的擋丢掉。`claude-home-read-guard` 在一次 `handle()` 內記住路徑解析、lstat、stat 與受保護家目錄，呼叫一開始清空，不落檔、不跨呼叫。
 - 守門修正（Fleet-Task 01MAKJRY7SC9XXG2ZQSSFDNS3G，no version bump）。
 - 殘留掃描改 5 分鐘一次，沒掃完的結果讓同一個 repo 的看守共用（Fleet-Task 01MAKSPFZR0G504KZY341H1JW2，no version bump）：`residue.scan_interval_s` 預設 300（環境變數 `AUTOPILOT_RESIDUE_SCAN_INTERVAL_S`，錯值退回下一層）。沒掃完的報告只寫 `<git-common-dir>/autopilot-residue-scan-partial.json`，完整快取仍只放完整結果。指紋相同且 600 秒內的完整結果照舊沿用；否則兩個檔裡較新、年齡在間隔內的那份直接沿用、不比指紋。沿用後下一次掃描時間分別守住間隔與 600 秒上限。
 - 派工工具移除工作樹前，先確認已合併、乾淨、沒人用（Fleet-Task 01MAKP6EEE8W67TBQF5F5C1QWC，no version bump）：開工對帳的 `dead_clean_budget_reconcile` 與 `pending_crash_window` 改走 `safe-delete.js` 的 `deleteWorktree`（前置條件不變）；判留下的印一行原因並寫入移除紀錄 `kept`，沒人拿鎖且乾淨、分支沒動的死樹不佔名額。`reap_worktree_minimal` 只在提交仍等於 `BASE_SHA`、乾淨、沒人用時才移除；換候選時先 detach，分支參照與中止後的 `git branch -D` 都只在仍等於 `BASE_SHA` 時刪。推送後刪遠端分支只接受目標 `develop` 或 `main`。

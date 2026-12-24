@@ -3824,13 +3824,13 @@ test('interpreter bodies that open or list a protected config file are denied; d
   } finally { for (const f of made) fs.rmSync(f, { force: true }); }
 });
 
-// readhole2 (Fleet-Task 01MAKJRRJ4GY3V1K0XDS49SZ5S): 同一條命令先用 heredoc 覆寫「已存在」的腳本再執行時，
-// 守門要看執行當下的內容：> 只判 heredoc 內文（磁碟上的舊檔會被換掉），>> 新舊內容都判，任一該擋就擋。
-// heredoc 開頭逐行找；同一路徑寫多次取執行前最後一次。反例見下方 MUTANT：拿掉優先順序，a 題要紅。
-test('01MAKJRRJ4GY3V1K0XDS49SZ5S readhole2: same-command heredoc overwrite beats the stale disk copy', () => {
-  const dir = fs.mkdtempSync(path.join(temp, 'readhole2-'));
+// readhole3 (Fleet-Task 01MAKJRRJ4GY3V1K0XDS49SZ5S): 磁碟上讀得到的檔，與同一條命令裡每個寫到
+// 同一路徑的 heredoc 內文（> 與 >>、不論先後）全部各判一次，任一該擋就擋——守門無法從命令文字
+// 確定哪一次寫入真正生效。heredoc 開頭逐行找。反例見下方 MUTANT：只判最後一次，新增題要紅。
+test('01MAKJRRJ4GY3V1K0XDS49SZ5S readhole3: disk copy and every same-path heredoc body are all judged', () => {
+  const dir = fs.mkdtempSync(path.join(temp, 'readhole3-'));
   const X = path.join(operator, '.claude', 'settings.json');
-  fs.writeFileSync(X, 'READHOLE2-FAKE-SECRET\n');
+  fs.writeFileSync(X, 'READHOLE3-FAKE-SECRET\n');
   const badPy = `import pathlib\nprint(pathlib.Path("${X}").read_text())\n`;
   const okPy = 'print("hello")\n';
   // 磁碟現況：p.py 無害、bad.py 會讀設定檔、b.py 無害。
@@ -3838,21 +3838,31 @@ test('01MAKJRRJ4GY3V1K0XDS49SZ5S readhole2: same-command heredoc overwrite beats
   fs.writeFileSync(path.join(dir, 'bad.py'), badPy);
   fs.writeFileSync(path.join(dir, 'b.py'), okPy);
   const cases = [
-    // a. p.py 已存在且無害，heredoc > 覆寫成讀設定檔的內容再執行：擋（底版判磁碟舊內容，會放行）。
+    // a. p.py 已存在且無害，heredoc > 覆寫成讀設定檔的內容再執行：擋。
     ['a 覆寫成讀設定的內容', `cat > p.py <<'EOF'\n${badPy}EOF\npython3 p.py`, true],
     // b. 同 a 但用 >>：新舊內容都會進到檔裡，任一該擋就擋。
     ['b 附加讀設定的內容', `cat >> p.py <<'EOF'\n${badPy}EOF\npython3 p.py`, true],
     // c. 第一行是別的命令，第二行才是 heredoc：擋。
     ['c heredoc 不在第一行', `mkdir -p out\ncat > p.py <<'EOF'\n${badPy}EOF\npython3 p.py`, true],
-    // d. 磁碟上的 bad.py 會讀設定檔，命令用 > 覆寫成無害內容再執行：放。
-    ['d 覆寫成無害內容', `cat > bad.py <<'EOF'\n${okPy}EOF\npython3 bad.py`, false],
+    // d. 磁碟上的 bad.py 會讀設定檔，命令再用 > 寫入無害內容：擋——守門無法確定哪一次寫入真的生效，寧可照舊擋。
+    ['d 覆寫成無害內容', `cat > bad.py <<'EOF'\n${okPy}EOF\npython3 bad.py`, true],
     // e. heredoc 寫 a.py，執行的是另一支無害的 b.py：放。
     ['e 寫 a.py 跑 b.py', `cat > a.py <<'EOF'\n${badPy}EOF\npython3 b.py`, false],
-    // f. 只寫不執行：放（與底版相同）。
+    // f. 只寫不執行：放。
     ['f 只寫不執行', `cat > p.py <<'EOF'\n${badPy}EOF`, false],
-    // 同一路徑寫多次取執行前最後一次：最後一次無害→放，最後一次讀設定→擋。
-    ['g 寫兩次最後無害', `cat > p.py <<'EOF'\n${badPy}EOF\ncat > p.py <<'EOF'\n${okPy}EOF\npython3 p.py`, false],
+    // g. 同一路徑寫兩次（先壞後無害）再執行：擋——守門無法確定哪一次寫入真的生效，寧可照舊擋。
+    ['g 寫兩次最後無害', `cat > p.py <<'EOF'\n${badPy}EOF\ncat > p.py <<'EOF'\n${okPy}EOF\npython3 p.py`, true],
     ['h 寫兩次最後讀設定', `cat > p.py <<'EOF'\n${okPy}EOF\ncat > p.py <<'EOF'\n${badPy}EOF\npython3 p.py`, true],
+    // i. 先執行磁碟上的壞腳本，之後才覆寫成無害內容：擋（只判最後一次會放過磁碟上的壞內容）。
+    ['i 先跑壞檔再覆寫', `python3 bad.py\ncat > bad.py <<'EOF'\n${okPy}EOF`, true],
+    // j. 覆寫其實沒發生（false && 短路），跑的是磁碟上的壞腳本：擋。
+    ['j 覆寫被短路', `false && cat > bad.py <<'EOF'\n${okPy}EOF\npython3 bad.py`, true],
+    // k. 先 > 寫壞、再 >> 附加無害，然後執行：只看最後一次會放行，全部都判才擋。
+    ['k 先寫壞再附加無害', `cat > p.py <<'EOF'\n${badPy}EOF\ncat >> p.py <<'EOF'\n${okPy}EOF\npython3 p.py`, true],
+    // l. 寫壞 → 執行 → 再寫無害：執行當下檔裡是壞內容。
+    ['l 執行在兩次寫入之間', `cat > p.py <<'EOF'\n${badPy}EOF\npython3 p.py\ncat > p.py <<'EOF'\n${okPy}EOF`, true],
+    // 磁碟無害、寫兩次都無害：放。
+    ['m 全部無害', `cat > p.py <<'EOF'\nprint("one")\nEOF\ncat > p.py <<'EOF'\n${okPy}EOF\npython3 p.py`, false],
   ];
   for (const [name, command, shouldDeny] of cases) {
     if (shouldDeny) denied(call('Bash', { command }, {}, dir));
@@ -3860,20 +3870,21 @@ test('01MAKJRRJ4GY3V1K0XDS49SZ5S readhole2: same-command heredoc overwrite beats
   }
 });
 
-// 反例（negative control）：拿掉優先順序——回復 readhole1b「磁碟讀得到就不用 heredoc」——
-// a 題（把已存在的無害腳本覆寫成讀設定的內容再執行）就會放行；同一命令在正式版要擋。
-test('01MAKJRRJ4GY3V1K0XDS49SZ5S readhole2 MUTANT: without the overwrite priority case a goes red', () => {
+// 反例（negative control）：把規則改回「只判最後一次」——新增案例（先跑壞檔再覆寫、覆寫被短路、
+// 先寫壞再附加、執行夾在兩次寫入之間）至少 i 題會放行；同一命令在正式版要擋。
+test('01MAKJRRJ4GY3V1K0XDS49SZ5S readhole3 MUTANT: judging only the last body lets case i through', () => {
   const { spawnSync } = require('node:child_process');
   const src = fs.readFileSync(path.join(__dirname, 'claude-home-read-guard.js'), 'utf8');
-  const needle = 'if (heredoc && !heredoc.append) content = heredoc.body;';
-  assert.ok(src.includes(needle), 'overwrite priority line missing');
-  const mutantFile = path.join(__dirname, `.chrg-rh2-mutant-${process.pid}.js`);
-  fs.writeFileSync(mutantFile, src.replace(needle, 'if (heredoc && !heredoc.append && content === null) content = heredoc.body;'));
-  const dir = fs.mkdtempSync(path.join(temp, 'readhole2-mutant-'));
+  const needle = 'for (const text of [content, ...heredocWrites]) {';
+  assert.ok(src.includes(needle), 'all-bodies loop missing');
+  const mutantFile = path.join(__dirname, `.chrg-rh3-mutant-${process.pid}.js`);
+  fs.writeFileSync(mutantFile, src.replace(needle, 'for (const text of [content, ...heredocWrites].slice(-1)) {'));
+  const dir = fs.mkdtempSync(path.join(temp, 'readhole3-mutant-'));
   const X = path.join(operator, '.claude', 'settings.json');
   const badPy = `import pathlib\nprint(pathlib.Path("${X}").read_text())\n`;
-  fs.writeFileSync(path.join(dir, 'p.py'), 'print("hello")\n');
-  const command = `cat > p.py <<'EOF'\n${badPy}EOF\npython3 p.py`;
+  const okPy = 'print("hello")\n';
+  fs.writeFileSync(path.join(dir, 'bad.py'), badPy);
+  const command = `python3 bad.py\ncat > bad.py <<'EOF'\n${okPy}EOF`;
   const child = `
     const { handle } = require(process.argv[1]);
     const cwd = process.argv[2];
@@ -3884,8 +3895,8 @@ test('01MAKJRRJ4GY3V1K0XDS49SZ5S readhole2 MUTANT: without the overwrite priorit
   const env = { PATH: process.env.PATH, HOME: home, AUTOPILOT_CLAUDE_HOME_ROOTS: path.join(temp, 'homes'), AUTOPILOT_CLAUDE_HOME_REDLINE_ACCOUNTS: '*', CLAUDE_PROJECT_DIR: cwd };
   try {
     const r = spawnSync(process.execPath, ['-e', child, mutantFile, dir, command], { encoding: 'utf8', timeout: 15000, env });
-    assert.equal(String(r.stdout).trim(), 'ALLOW', `mutant（磁碟內容優先）必須放行 a 題——那正是優先順序修掉的紅燈\n${r.stderr || ''}`);
-    // 同一命令、同一磁碟現況，正式版要擋：紅燈差在優先順序，不是其他判法。
+    assert.equal(String(r.stdout).trim(), 'ALLOW', `mutant（只判最後一次）必須放行 i 題——那正是「全部都判」修掉的紅燈\n${r.stderr || ''}`);
+    // 同一命令、同一磁碟現況，正式版要擋：紅燈差在判斷範圍，不是其他判法。
     denied(call('Bash', { command }, {}, dir));
   } finally { fs.rmSync(mutantFile, { force: true }); }
 });

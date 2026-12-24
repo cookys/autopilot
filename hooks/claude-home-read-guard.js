@@ -2164,14 +2164,13 @@ function stdinBodyText(command, segment, previous) {
   return `${segment}\n${body.join('\n')}`;
 }
 // readhole1b: 同一條命令先用 heredoc 寫出一個檔、之後的段落以直譯器執行它
-// （cat > p.py <<'EOF' … EOF … python3 p.py）。PreToolUse 判斷時該檔還不存在，
-// 回傳寫入目標與被執行腳本相符的 heredoc 內文；不符或沒有 heredoc 寫檔回 null。
+// （cat > p.py <<'EOF' … EOF … python3 p.py）。PreToolUse 判斷時該檔還不存在。
 // readhole2: 逐行找 heredoc 開頭，不限于第一行（cd … && cat > p.py <<'EOF' 或前面先有
-// 別的命令行都算）；同一路徑寫多次時取最後一次。回傳 { body, append }，append 為 true
-// 表示 >>（舊內容還在檔裡），false 表示 >（舊內容被換掉）。
+// 別的命令行都算）。
+// readhole3: 回傳每個寫到該路徑的 heredoc 內文（> 與 >>、不論先後），沒有則空陣列。
 function heredocWriteBody(command, scriptPath, cwd) {
   const lines = String(command || '').split('\n');
-  let last = null;
+  const bodies = [];
   let i = 0;
   while (i < lines.length) {
     const line = lines[i];
@@ -2183,10 +2182,10 @@ function heredocWriteBody(command, scriptPath, cwd) {
     while (i < lines.length && lines[i].trim() !== hm[2]) { body.push(lines[i]); i += 1; }
     if (i < lines.length) i += 1;
     for (const m of line.matchAll(/(?:^|\s)(>>|>)\s*('[^']*'|"[^"]*"|\S+)/g)) {
-      if (expand(m[2].replace(/^['"]|['"]$/g, ''), cwd) === scriptPath) last = { body: body.join('\n'), append: m[1] === '>>' };
+      if (expand(m[2].replace(/^['"]|['"]$/g, ''), cwd) === scriptPath) bodies.push(body.join('\n'));
     }
   }
-  return last;
+  return bodies;
 }
 // Heredoc bodies are data to the outer command, but an unquoted body still runs $(...) and backticks.
 // Judge those substitutions as their own commands. Quoted delimiters are included: fail closed.
@@ -2945,11 +2944,10 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
       // program's body, and is judged like any other operand.
       skipBodyScan = Boolean(scriptPath) && rootSbinHelperSkip(scriptPath, cwd);
       let content = skipBodyScan ? null : (script ? readBounded(scriptPath) : null);
-      // readhole2: 同一條命令裡、執行之前有 heredoc 寫到同一個路徑（cat > p.py <<'EOF' … ; python3 p.py）時，
-      // 守門看的是執行當下的內容，不是磁碟上的舊檔：覆寫（>）把舊內容換掉，只判 heredoc 內文；附加（>>）
-      // 新舊內容都留在檔裡，兩者都判，任一該擋就擋。skipBodyScan 與 depth 條件照舊。
-      const heredoc = !skipBodyScan && script && depth === 0 ? heredocWriteBody(command, scriptPath, cwd) : null;
-      if (heredoc && !heredoc.append) content = heredoc.body;
+      // readhole3: 磁碟上讀得到的檔，與同一條命令裡每個寫到同一路徑的 heredoc 內文（> 與 >>、
+      // 不論先後）全部各判一次，任一該擋就擋：守門無法從命令文字確定哪一次寫入真正生效
+      // （覆寫可能被短路跳過，執行也可能排在覆寫之前）。skipBodyScan 與 depth 條件照舊。
+      const heredocWrites = !skipBodyScan && script && depth === 0 ? heredocWriteBody(command, scriptPath, cwd) : [];
       // Shell scripts are judged by the commands they run (bashDecision) and only that: a shell script may merely name the config dir
       // (read-only mask, comment) next to unrelated redirections. An interpreter script (python, node, ...) is NOT shell source: its
       // lines are never re-parsed as command lines (`rg = json.loads(...)` is an assignment, not a read of `/`), only the text write rule applies.
@@ -2968,10 +2966,13 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
             || (OPEN_BODY_HINT.test(text) && textWriteDecision(text, here, { home: childHome, jsComments: isJsScript, reads: true })));
       };
       {
-        const hit = heredoc && heredoc.append
-          ? (judgeBody(content) || judgeBody(heredoc.body))
-          : judgeBody(content);
-        if (hit) return hit;
+        const seen = new Set();
+        for (const text of [content, ...heredocWrites]) {
+          if (text === null || seen.has(text)) continue;
+          seen.add(text);
+          const hit = judgeBody(text);
+          if (hit) return hit;
+        }
       }
     }
     if (SHELLS.has(cmd) || cmd === 'ssh') continue;

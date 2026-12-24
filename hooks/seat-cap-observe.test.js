@@ -245,3 +245,71 @@ while (Date.now() < deadline) {}
   assert.match(lane.out, /"permissionDecision":"deny"/, 'a lane seat keeps the unfinished-guard deny');
   assert.strictEqual(fs.existsSync(observeFile(lane.state)), false, 'no observe rows for a lane seat');
 });
+
+// ---- counting accuracy (Fleet-Task 01M9V94HT5PSXH5PH9X1P428SF) ----
+// A stub dir replaces every PRE member: opt-in-multiplexer is disabled, the guard under test
+// crashes or hangs, everything else is an empty pass-through.
+
+function stubDir(name, guardStem, body) {
+  const dir = path.join(sandbox, name);
+  fs.mkdirSync(dir, { recursive: true });
+  for (const stem of PRE_MEMBERS) {
+    const stub = stem === 'opt-in-multiplexer' ? 'module.exports = { hasEnabled: () => false };' : '';
+    fs.writeFileSync(path.join(dir, `${stem}.js`), stem === guardStem ? body : stub);
+  }
+  return dir;
+}
+
+const PM_BASE = { AUTOPILOT_PTC_TIMEOUT_MS: '300' };
+
+test('a pm-seat guard crashing with a code that is neither 0 nor 2 passes, prints nothing and records exactly one incomplete row', () => {
+  const dir = stubDir('stub-crash', 'depth0-delegate-gate', 'process.exitCode = 1;');
+  const pm = runChain(bash('ls -la'), { ...PM_BASE, AUTOPILOT_PTC_DIR: dir, FLEET_ADDRESS: 'ns/host/pm--claude' });
+  assert.strictEqual(pm.code, 0, `pm must not block: ${pm.err}`);
+  assert.strictEqual(pm.out, '', 'stdout empty');
+  assert.strictEqual(pm.err, '', 'stderr empty');
+  const rows = observeRows(pm.state);
+  assert.strictEqual(rows.length, 1, `exactly one row: ${JSON.stringify(rows)}`);
+  assert.deepStrictEqual([rows[0].hook, rows[0].rule, rows[0].would], ['depth0-delegate-gate', 'incomplete', 'deny']);
+});
+
+test('a timed-out pm-seat guard records exactly one incomplete row', () => {
+  const hang = `'use strict';
+const deadline = Date.now() + 5000;
+while (Date.now() < deadline) {}
+`;
+  const dir = stubDir('stub-timeout', 'depth0-delegate-gate', hang);
+  const pm = runChain(bash('ls -la'), { ...PM_BASE, AUTOPILOT_PTC_DIR: dir, FLEET_ADDRESS: 'ns/host/pm--claude' });
+  assert.strictEqual(pm.code, 0, `pm must not block: ${pm.err}`);
+  assert.strictEqual(pm.out, '', 'stdout empty');
+  const rows = observeRows(pm.state);
+  assert.strictEqual(rows.length, 1, `exactly one row: ${JSON.stringify(rows)}`);
+  assert.deepStrictEqual([rows[0].hook, rows[0].rule, rows[0].would], ['depth0-delegate-gate', 'incomplete', 'deny']);
+});
+
+test('two bodies that would both block record exactly one deny row', () => {
+  const cmd = `fleet send ns/c/pm--claude '${RECALL_BODY}' ; fleet send ns/c/pm--claude '${RECALL_BODY}'`;
+  const pm = runChain(bash(cmd), { FLEET_ADDRESS: 'ns/host/pm--claude', ...RECALL_ENV });
+  assert.strictEqual(pm.code, 0, `pm must not block: ${pm.err}`);
+  assert.strictEqual(pm.out, '', 'stdout empty');
+  assert.strictEqual(pm.err, '', 'stderr empty');
+  const rows = observeRows(pm.state);
+  assert.strictEqual(rows.length, 1, `exactly one row: ${JSON.stringify(rows)}`);
+  assert.deepStrictEqual([rows[0].hook, rows[0].rule, rows[0].would], ['decision-recall-guard', 'decision-recall', 'deny']);
+});
+
+test('warnings only: exactly one warn row, stderr stays empty', () => {
+  const failBin = path.join(recallDir, 'fleet-fail');
+  fs.writeFileSync(failBin, '#!/usr/bin/env node\nprocess.exit(1);\n', { mode: 0o755 });
+  const pm = runChain(bash(`fleet send ns/c/pm--claude '${RECALL_BODY}'`), {
+    FLEET_ADDRESS: 'ns/host/pm--claude',
+    ...RECALL_ENV,
+    AUTOPILOT_DECISION_RECALL_FLEET_BIN: failBin,
+  });
+  assert.strictEqual(pm.code, 0, `exit ${pm.code}: ${pm.err}`);
+  assert.strictEqual(pm.out, '', 'stdout empty');
+  assert.strictEqual(pm.err, '', 'stderr must stay empty in observe mode');
+  const rows = observeRows(pm.state);
+  assert.strictEqual(rows.length, 1, `exactly one row: ${JSON.stringify(rows)}`);
+  assert.deepStrictEqual([rows[0].hook, rows[0].rule, rows[0].would], ['decision-recall-guard', 'decision-recall', 'warn']);
+});

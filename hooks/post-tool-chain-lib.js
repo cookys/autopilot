@@ -600,7 +600,15 @@ function guardTracker(stems, note, stdin) {
     // row with rule `incomplete` is written once, by the runParallel results loop.
     settle(stem, r) {
       const v = state.get(stem);
-      if (!v) return r;
+      if (!v) {
+        // Not a must-finish guard (e.g. decision-recall-guard): the result passes through as is.
+        // In observe mode one that died anyway still leaves the flag below for the results loop;
+        // these members have no settled report, so there is no "already judged" exception.
+        if (seatCap.observeIncomplete(stem) && (r.timedOut || (r.code !== 0 && r.code !== 2))) {
+          return { ...r, observedIncomplete: true };
+        }
+        return r;
+      }
       let result = r;
       if ((r.timedOut || (r.code !== 0 && r.code !== 2)) && !v.settled) {
         const observe = seatCap.observeIncomplete(stem);
@@ -610,6 +618,7 @@ function guardTracker(stems, note, stdin) {
           code: 0,
           out: Buffer.from(out),
           incomplete: observe ? undefined : { why: r.timedOut ? 'timeout' : 'crash', path_class: v.path_class },
+          observedIncomplete: observe || undefined,
         };
       }
       v.at = result.code === 2 || /"permissionDecision"\s*:\s*"deny"|"updatedToolOutput"/.test(result.out.toString()) ? 'deny' : 'free';
@@ -846,11 +855,12 @@ async function runParallel({ stdin, members, event = 'PostToolUse', note = () =>
   for (const arm of arms) arm();
   await Promise.all(pending);
   note('merge');
-  for (const { stem, code, out, ms, timedOut, incomplete, extra } of results) {
-    // An observe guard that did not finish (timeout, crash) is recorded, never blocking (the
-    // settle() conversion above already dropped the deny). A killed chain process keeps the
-    // shell's own =hold verdict — no exception is made for it here.
-    if (seatCap.observeIncomplete(stem) && !incomplete && (timedOut || (code !== 0 && code !== 2))) {
+  for (const { stem, code, out, ms, timedOut, incomplete, extra, observedIncomplete } of results) {
+    // An observe guard that did not finish (timeout, crash) is recorded, never blocking: settle()
+    // left observedIncomplete on the result (the conversion there already dropped the deny, so
+    // the code below no longer shows the accident). A killed chain process keeps the shell's own
+    // =hold verdict — no exception is made for it here.
+    if (observedIncomplete) {
       seatCap.recordObserve({ hook: stem, rule: 'incomplete', would: 'deny', sub: !!(parsedInput && typeof parsedInput.agent_id === 'string' && parsedInput.agent_id) });
     }
     if (incomplete) {

@@ -105,21 +105,27 @@ function main() {
   // and never print. rule is the guard's fixed rule name; the message text is not recorded.
   const observe = observeOnly('decision-recall-guard');
   const sub = !!(input && typeof input.agent_id === 'string' && input.agent_id);
+  let warned = false;
   for (const body of bodiesOf(input)) {
     const v = judge(body, (text) => {
       if (!on) return { hits: [] };
       const r = dr.recall(text.replace(HEADER, ''), { env: process.env });
-      for (const w of dr.warnings(r.notes)) if (!observe) process.stderr.write(`decision-recall-guard: ${w}\n`);
+      const ws = dr.warnings(r.notes);
+      if (observe && ws.length) warned = true;
+      for (const w of ws) if (!observe) process.stderr.write(`decision-recall-guard: ${w}\n`);
       return r;
     });
     if (v.block) {
       if (observe) {
+        // One deny row per call, then stop — the standalone run above leaves on its first block too.
         recordObserve({ hook: 'decision-recall-guard', rule: 'decision-recall', would: 'deny', sub });
-        continue;
+        break;
       }
       process.stderr.write(v.message); process.exit(2);
     }
   }
+  // The warnings an observe run swallowed: one row per call, whatever the warning count.
+  if (observe && warned) recordObserve({ hook: 'decision-recall-guard', rule: 'decision-recall', would: 'warn', sub });
 }
 
 if (require.main === module) {

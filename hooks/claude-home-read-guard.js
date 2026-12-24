@@ -38,6 +38,9 @@ function hangarBinSeatTool(resolved) {
 }
 // Words in an interpreter body / stdin script that mean the named path is being written, not just read.
 const WRITE_HINT = /(?:\bopen\s*\([^)]*,\s*['"][^'"]*[wax+]|\bwrite|appendFile|createWriteStream|\bunlink|\brename|\bcopyFile|\bshutil\.|\bos\.(?:remove|replace)|\bsed\s+(?:-\w*i|--in-place)|\btee\b|\bcp\b|\bmv\b|>|\binstall\b|\bln\b|\btruncate\b|\bdd\b|\brsync\b|\bperl\s+-\w*i|\.dump\b|\bsave\b)/;
+// Words in an interpreter body that mean a named path is being opened or listed, not merely mentioned
+// (readhole1b: a body executed as a program that open()/Path()/listdir()s a literal config-dir path).
+const OPEN_BODY_HINT = /\b(?:open\s*\(|Path\s*\(|listdir|scandir|iterdir|read_text|readFile(?:Sync)?\s*\(|readdir(?:Sync)?\s*\(|File\.read)/;
 // hooks-read grants (d-194fa034) cover only commands that cannot write: no sed/awk/perl/python/node -i, no find -delete/-exec, no fd -x, no xxd -r, no tree -o, rg/ugrep/ag --pre, file -C.
 const HOOKS_READ_SAFE = new Set('cat head tail grep egrep jq ls stat du diff strings wc'.split(' '));   // only commands with no output-file, exec or compile flag (review: tree -o, rg --pre, file -C wrote)
 
@@ -2160,6 +2163,160 @@ function stdinBodyText(command, segment, previous) {
   for (const l of command.slice(at + segment.length).split('\n').slice(1)) { if (l.trim() === m[2]) break; body.push(l); }
   return `${segment}\n${body.join('\n')}`;
 }
+// readhole1b: 同一條命令先用 heredoc 寫出一個檔、之後的段落以直譯器執行它
+// （cat > p.py <<'EOF' … EOF … python3 p.py）。PreToolUse 判斷時該檔還不存在。
+// readhole2: 逐行找 heredoc 開頭，不限于第一行（cd … && cat > p.py <<'EOF' 或前面先有
+// 別的命令行都算）。
+// readhole3: 回傳每個寫到該路徑的 heredoc 內文（> 與 >>、不論先後），沒有則空陣列。
+// readhole4: 同一行可以有兩個以上 heredoc 開頭（cat > p.py <<'A'; cat > p.py <<'B'），
+// 依序讀出每一段內文、全部讀完才往下一行；讀不到收尾就讀到結尾，照判。這一行只要有
+// 任何一個寫入目標（> >> >| 1> &> 與 tee／tee -a 後面的檔名）等於被執行的腳本，就把
+// 該行每一段內文全部放進結果，不去配對哪段屬於哪個目標。收尾字照 shell 規則：
+// <<- 的收尾字前可有 tab，<< 的收尾字要整行相同。
+// 一行裡的全部 heredoc 開頭，依序：<< 與 <<-。收尾字讀一個 shell 詞（readDelimWord）：
+// 可混合引號、反斜線與一般字元，到空白或 ; & | < > ( ) 為止，去掉引號與反斜線後當收尾字
+// （<<'EOF'、<<"\EOF"、<<\EOF 的收尾字都是 EOF）。收尾字詞裡引號開一段：段內空白與
+// ; | & < > ( ) 都屬於收尾字，同種引號出現才關（<<'END MARK' 的收尾字是 END MARK）；整行
+// 讀完引號還沒關，退回舊讀法（空白或那些字元就停、引號當字面字元）。引號裡的 << 是文字
+// 不是運算子；<<< 是 here-string，不算。純數字收尾字在 $(( 或 (( 裡是左移，不算；算術
+// 狀態只在引號外更新（引號裡未閉合的 $(( 是文字），ignoreQuotes 沒有引號狀態、照舊會數。
+// ignoreQuotes：同一行不看引號再數一次，引號字元當一般字元——heredocWriteBody 用兩種數法
+// 對比，判斷這一行是不是看不準；兩種數法共用同一個收尾字讀法。
+// readhole7：原始文字非空、去掉引號與反斜線後是空字串（<<'' 或 <<""）仍是合法開頭——
+// shell 規則是空字串也是收尾字，遇到第一個空行就結束；完全沒有收尾字的照舊略過。
+function lineHeredocOpeners(line, ignoreQuotes = false) {
+  const openers = [];
+  let quote = '';
+  let arith = 0;
+  let i = 0;
+  while (i < line.length) {
+    const c = line[i];
+    if (quote) { if (c === quote) quote = ''; i += 1; continue; }
+    if (c === '$' && line[i + 1] === '(' && line[i + 2] === '(') { arith += 1; i += 3; continue; }
+    if (c === '(' && line[i + 1] === '(') { arith += 1; i += 2; continue; }
+    if (c === ')' && arith > 0 && line[i + 1] === ')') { arith -= 1; i += 2; continue; }
+    if (c === '\\') { i += 2; continue; }
+    if (!ignoreQuotes && (c === "'" || c === '"')) { quote = c; i += 1; continue; }
+    if (c !== '<' || line[i + 1] !== '<') { i += 1; continue; }
+    if (line[i + 2] === '<') { i += 3; continue; }
+    let j = i + 2;
+    const stripTabs = line[j] === '-';
+    if (stripTabs) j += 1;
+    while (line[j] === ' ' || line[j] === '\t') j += 1;
+    const word = readDelimWord(line, j);
+    const raw = word.raw;
+    j = word.j;
+    if (!raw) { i += 1; continue; }
+    const delim = raw.replace(/['"\\]/g, '');
+    // readhole7: 原始文字非空、去掉引號與反斜線後是空字串（<<'' 或 <<"")仍是合法開頭——
+    // 收尾字是空字串，heredoc 遇到第一個空行就結束，照記（空收尾字由空字串收尾判定）。
+    // 完全沒有收尾字的（<< 後直接行尾或運算子）已在上方的 !raw 略過。
+    if (arith > 0 && /^[0-9]+$/.test(delim)) { i = j; continue; }
+    openers.push({ delim, stripTabs });
+    i = j;
+  }
+  return openers;
+}
+// readhole6 F1：收尾字詞的讀法帶引號狀態。引號內的空白與 ; | & < > ( ) 屬於收尾字，同種
+// 引號出現才關；整行讀完引號還沒關，退回舊讀法（空白或那些字元就停、引號當字面字元）。
+function readDelimWord(line, j) {
+  const start = j;
+  let raw = '';
+  let q = '';
+  while (j < line.length) {
+    const d = line[j];
+    if (q) { if (d === q) q = ''; raw += d; j += 1; continue; }
+    if (d === '\\') { raw += d; j += 1; if (j < line.length) { raw += line[j]; j += 1; } continue; }
+    if (d === "'" || d === '"') { q = d; raw += d; j += 1; continue; }
+    if (/\s/.test(d) || ';|&<>()'.includes(d)) break;
+    raw += d;
+    j += 1;
+  }
+  if (q) {
+    raw = '';
+    j = start;
+    while (j < line.length) {
+      const d = line[j];
+      if (d === '\\') { raw += d; j += 1; if (j < line.length) { raw += line[j]; j += 1; } continue; }
+      if (d === "'" || d === '"') { raw += d; j += 1; continue; }
+      if (/\s/.test(d) || ';|&<>()'.includes(d)) break;
+      raw += d;
+      j += 1;
+    }
+  }
+  return { raw, j };
+}
+// 收尾字判定：<<- 去掉行首 tab 後要整行等於收尾字；<< 要整行相同（行首空白或行尾
+// 其餘字元都是假收尾，內文繼續）。
+function heredocTerminatorHit(line, opener) {
+  return (opener.stripTabs ? line.replace(/^\t+/, '') : line) === opener.delim;
+}
+// 寫入目標運算子：> >> >| 1>（含 1>>、&>、&>>）後面接的檔名，以及 tee（含 tee -a）
+// 後面的檔名。運算子前面不要求空白或行首（cat>p.py<<EOF 照樣算）；沒加引號時檔名
+// 讀到空白或 ; & | < > ( ) 為止（>p.py<<EOF 的檔名是 p.py，>p.py) 的檔名是 p.py）。
+const HEREDOC_WRITE_TARGET_RE = /(&>>|&>|1>>|1>\||1>|>>|>\||>)\s*('[^']*'|"[^"]*"|[^\s;&|<>()]+)/g;
+// readhole6 F3：運算子前緊接著一個「獨立的檔案代號」（前面是行首、空白或 ; & | < > ( )，
+// 數字 2-9）時，那條重定向收的是那個 fd 的輸出，不是標準輸出——目標檔不算寫入。數字黏在
+// 字裡（x2>p.py 的 2 是字的一部分）照樣算。例外：同一行另有 >&N 或 1>&N、N 正是那個代號
+// （cat <<EOF 2>p.py 1>&2），標準輸出會複製進該檔，仍然算。
+function lineWritesScript(line, scriptPath, cwd) {
+  for (const m of line.matchAll(HEREDOC_WRITE_TARGET_RE)) {
+    const s = m.index;
+    const d = s > 0 ? line[s - 1] : '';
+    if (/[2-9]/.test(d)) {
+      const db = s - 2;
+      const standalone = db < 0 || /[\s;|&<>()]/.test(line[db]);
+      const dupStdout = new RegExp(`(?:^|[\\s;|&<>()])1?>&${d}(?![0-9])`).test(line);
+      if (standalone && !dupStdout) continue;
+    }
+    if (expand(m[2].replace(/^['"]|['"]$/g, ''), cwd) === scriptPath) return true;
+  }
+  const ws = words(line);
+  for (let k = 0; k < ws.length; k++) {
+    if (ws[k] !== 'tee') continue;
+    for (let j = k + 1; j < ws.length; j++) {
+      const w = ws[j];
+      if (w === '|' || w === '||' || w === '&&' || w === ';' || w === '&') break;
+      if (w.startsWith('-')) continue;
+      if (expand(w, cwd) === scriptPath) return true;
+    }
+  }
+  return false;
+}
+function heredocWriteBody(command, scriptPath, cwd) {
+  const lines = String(command || '').split('\n');
+  const bodies = [];
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    const openers = lineHeredocOpeners(line);
+    // 引號追蹤只看單行，前一沒關的引號會讓這行看不準。同一行再用「不管引號」的方式數
+    // 一次開頭：兩種數法相同就照逐段讀；不同（看不準）而這行又有寫入目標等於被執行的
+    // 腳本，就把下一行起到整條命令結尾的全文放進結果，只前進一行，後面的行照常再掃。
+    const plain = lineHeredocOpeners(line, true);
+    // 不是 heredoc 開頭的行：下一行。是 heredoc 開頭：依序讀出每一段內文，全部讀完才往下
+    // 一行；讀不到收尾就讀到結尾，照判。
+    if (!openers.length && !plain.length) { i += 1; continue; }
+    const same = openers.length === plain.length
+      && openers.every((o, k) => o.delim === plain[k].delim && o.stripTabs === plain[k].stripTabs);
+    if (!same) {
+      if (lineWritesScript(line, scriptPath, cwd)) bodies.push(lines.slice(i + 1).join('\n'));
+      i += 1;
+      continue;
+    }
+    i += 1;
+    const lineBodies = [];
+    for (const opener of openers) {
+      const body = [];
+      while (i < lines.length && !heredocTerminatorHit(lines[i], opener)) { body.push(lines[i]); i += 1; }
+      if (i < lines.length) i += 1;
+      lineBodies.push(body.join('\n'));
+    }
+    // 這一行只要有任何一個寫入目標等於被執行的腳本，每一段內文全部放進結果。
+    if (lineWritesScript(line, scriptPath, cwd)) bodies.push(...lineBodies);
+  }
+  return bodies;
+}
 // Heredoc bodies are data to the outer command, but an unquoted body still runs $(...) and backticks.
 // Judge those substitutions as their own commands. Quoted delimiters are included: fail closed.
 function heredocBodies(command) {
@@ -2871,9 +3028,13 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
     }
     // Interpreter -c/-e bodies and ssh remote commands: a body that names the path and writes.
     // 讀取守門修正: a multiline -c/-e body is judged whole, including a read on a later line.
+    // readhole1b: a single-line -c/-e body that opens or lists a literal protected path is a read
+    // of that file (the body IS the program), judged with the same reads pass; a body that only
+    // mentions the path (comment, printed string, data file) has no open/list and still passes.
     if (INTERPRETERS.has(cmd) || cmd === 'ssh') {
       const inline = ws.slice(1).join(' ');
-      const hit = textWriteDecision(inline, here) || (INTERPRETERS.has(cmd) && inline.includes('\n') ? textWriteDecision(inline, here, { reads: true }) : null);
+      const hit = textWriteDecision(inline, here)
+        || (INTERPRETERS.has(cmd) && (inline.includes('\n') || OPEN_BODY_HINT.test(inline)) ? textWriteDecision(inline, here, { reads: true }) : null);
       if (hit) return hit;
     }
     if ((SHELLS.has(cmd) || INTERPRETERS.has(cmd)) && (segment.includes('<<<') || (si > 0 && parts[si - 1].sep === '|'))) {
@@ -2912,20 +3073,36 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
       // strength of the helper's ownership — the argument is the user's word on the command line, not the
       // program's body, and is judged like any other operand.
       skipBodyScan = Boolean(scriptPath) && rootSbinHelperSkip(scriptPath, cwd);
-      const content = skipBodyScan ? null : (script ? readBounded(scriptPath) : null);
+      let content = skipBodyScan ? null : (script ? readBounded(scriptPath) : null);
+      // readhole3: 磁碟上讀得到的檔，與同一條命令裡每個寫到同一路徑的 heredoc 內文（> 與 >>、
+      // 不論先後）全部各判一次，任一該擋就擋：守門無法從命令文字確定哪一次寫入真正生效
+      // （覆寫可能被短路跳過，執行也可能排在覆寫之前）。skipBodyScan 與 depth 條件照舊。
+      const heredocWrites = !skipBodyScan && script && depth === 0 ? heredocWriteBody(command, scriptPath, cwd) : [];
       // Shell scripts are judged by the commands they run (bashDecision) and only that: a shell script may merely name the config dir
       // (read-only mask, comment) next to unrelated redirections. An interpreter script (python, node, ...) is NOT shell source: its
       // lines are never re-parsed as command lines (`rg = json.loads(...)` is an assignment, not a read of `/`), only the text write rule applies.
-      if (content !== null) {
-        const isShellScript = SHELLS.has(cmd) || cmd === 'source' || cmd === '.' || /^#!\s*\S*\/(?:env\s+)?(?:ba|z)?sh\b/.test(content);
-        const isJsScript = !isShellScript && (cmd === 'node' || /^#!\s*\S*\/(?:env\s+)?node\b/.test(content));
+      const judgeBody = (text) => {
+        if (text === null) return null;
+        const isShellScript = SHELLS.has(cmd) || cmd === 'source' || cmd === '.' || /^#!\s*\S*\/(?:env\s+)?(?:ba|z)?sh\b/.test(text);
+        const isJsScript = !isShellScript && (cmd === 'node' || /^#!\s*\S*\/(?:env\s+)?node\b/.test(text));
         const childHome = !isShellScript && parsed.homeOverride !== null
           ? resolveHomeOverride(parsed.homeOverride, cwd)
           : null;
-        const hit = isShellScript
-          ? bashDecision(content, { ...here, scriptPath, scriptLines: content.split('\n').length }, depth + 1, deadline)
-          : textWriteDecision(content, here, { home: childHome, jsComments: isJsScript });
-        if (hit) return hit;
+        return isShellScript
+          ? bashDecision(text, { ...here, scriptPath, scriptLines: text.split('\n').length }, depth + 1, deadline)
+          // readhole1b: an interpreter script body that opens or lists a literal protected path is
+          // judged for reads too, with the same candidates and exceptions as the write pass.
+          : (textWriteDecision(text, here, { home: childHome, jsComments: isJsScript })
+            || (OPEN_BODY_HINT.test(text) && textWriteDecision(text, here, { home: childHome, jsComments: isJsScript, reads: true })));
+      };
+      {
+        const seen = new Set();
+        for (const text of [content, ...heredocWrites]) {
+          if (text === null || seen.has(text)) continue;
+          seen.add(text);
+          const hit = judgeBody(text);
+          if (hit) return hit;
+        }
       }
     }
     if (SHELLS.has(cmd) || cmd === 'ssh') continue;

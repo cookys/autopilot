@@ -1117,6 +1117,9 @@ const secretDenied = [
   'bat credentials.local', 'grep PASSWORD app-secret.yml',
   'rg PASSWORD access.token', 'ugrep PASSWORD .netrc', 'cat .pgpass', 'cat my.cnf',
   "cat '/tmp/service secret.txt'", 'cat config/*.env',
+  // readhole1b: 版本物件裡的憑證類檔案
+  'git show HEAD:.env', 'git show HEAD:.env | wc -l', 'git show v3:config/auth.json',
+  'git cat-file -p HEAD:credentials.local', 'git cat-file -p HEAD:sub/deploy.token',
   'kubectl get secret db -o yaml', 'kubectl get secrets -ojson',
   "kubectl -n prod get secret db --output=jsonpath='{.data}'",
   "kubectl get secrets -o go-template='{{.data}}'", 'kubectl describe secret db',
@@ -1141,6 +1144,8 @@ for (const cmd of [
   'cat README.md', 'cat id_rsa.pub', 'cat /tmp/id_ed25519.pub',
   'echo "cat .env"', "cat <<'EOF'\ncat .env\nEOF", '# cat .env\necho ok',
   'kubectl get secrets', 'kubectl get pods -o yaml', 'docker compose ps',
+  // readhole1b: 一般路徑與純 metadata 照舊放行
+  'git show HEAD:README.md', 'git show HEAD:src/a.js', 'git show --stat HEAD',
 ]) {
   test(`secret-print allows: ${cmd}`, () => assert.strictEqual(run(cmd).deny, false));
 }

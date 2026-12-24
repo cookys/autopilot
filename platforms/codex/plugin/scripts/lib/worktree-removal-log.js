@@ -7,20 +7,37 @@
 //   - Rotates to .1 before appending when the file would exceed 2 MB (2097152 bytes).
 //   - Creates parent directories automatically; never throws or writes to stdout/stderr on log.
 //   - JSONL fields: ts (ISO), host, remover, path, branch, reason, lock (held_by_us|free|unavailable),
-//     live_pids (integer[]), outcome (pending|removed|skipped|failed|remove_failed).
+//     live_pids (integer[]), outcome (pending|removed|skipped|failed|remove_failed), and — on every
+//     row written by this file — head (the 40-hex commit the worktree at path pointed at when the row
+//     was written, or null) and head_on_remote_trunk (true|false|null, see head provenance below).
 //   - Decision/result phases (plan 2026-12-17 worktree-lifecycle, Fleet-Task 01MA1SX5R37CNEKBH2T86BMMTQ):
 //     a remover that DELETES appends the decision line with outcome "pending" and phase "decision"
 //     and fsyncs it BEFORE the delete (a crash then leaves a pending record); the delete must carry
 //     the non-null proof fields (task/develop/lock); after the delete the result line (outcome
 //     removed|remove_failed, phase "result") is appended, and a failed result write makes the
 //     caller stop later removes. `logWorktreeRemovalDurable` is that append+fsync, and returns
-//     false on any failure so the caller can refuse to delete. Lines WITHOUT phase keep the exact
-//     legacy key set (every caller that only skips or logs a legacy decision is unchanged).
+//     false on any failure so the caller can refuse to delete. Lines WITHOUT phase keep the legacy
+//     key set plus the two head-provenance fields (every caller that only skips or logs a legacy
+//     decision is unchanged in behaviour, output and exit codes).
 //   - Proof-row provenance (Fleet-Task 01MAEJZPS12MXH8TMRRM0ZJSE2, PM 01MAEKBCP6): decision and
 //     result rows additionally carry `mainline`/`mainline_sha` (the matched remote mainline and
 //     its sha at judgement time), `basis` (the verdict reason), `runner` ({seat, pid,
 //     parent_command} — who ran the removal) and `program` ({script, repo_commit} — which code
 //     did it). Missing values are null, never omitted; legacy rows are unchanged.
+//   - Head provenance (rmlog1-1225, Fleet-Task 01MAKP6EEE8W67TBQF5F5C1QWC): EVERY row carries
+//     `head` (the 40-hex commit the worktree at path pointed at when the row is written) and
+//     `head_on_remote_trunk` — true when head is an ancestor of a LOCAL remote trunk
+//     (refs/remotes/origin/develop or refs/remotes/origin/main), false when a trunk ref exists
+//     locally but carries no such commit, null when no remote trunk ref exists, head is
+//     unreadable, or a git call times out (a doubt is never true or false). The read runs at row
+//     build time — for the fsynced decision row that is BEFORE the delete; a row written after
+//     the delete re-reads the gone path and records nulls. Budget: at most TWO git spawns per
+//     row, 2 s each, clean env (no ambient GIT_* can steer the reads; neither command fetches or
+//     touches the network). When the trunk verdict comes back empty, "refs exist but miss"
+//     (false) vs "no refs at all" (null) is settled without git by reading the shared ref store
+//     (loose refs + packed-refs) of the worktree's common dir. The read is best-effort: it never
+//     changes a removal decision, output or exit code; a failed read only nulls the two fields.
+//     Rows written before this change lack both fields and stay readable by line-based readers.
 //   - Live-process discovery reads ONLY /proc/<pid>/cwd via readlinkSync (never environ or cmdline).
 //
 // CLI:
@@ -48,8 +65,9 @@ const VALID_DECISIONS = new Set(['remove', 'skip', 'error', 'would_remove']);
 
 // Full-spec decision/result row (plan 2026-12-17 worktree-lifecycle §audit-record). Every field is
 // present; missing values are null (never dropped), so a reader can tell "no merge evidence" from
-// "field omitted". Legacy rows (no phase) keep their exact legacy key set.
-function buildProofRow(entry, lock, outcome, decision, phase) {
+// "field omitted". Legacy rows (no phase) keep the legacy key set plus the two head-provenance
+// fields (rmlog1-1225); prov carries them, null-safe when the caller could not read them.
+function buildProofRow(entry, lock, outcome, decision, phase, prov) {
   const str = (v) => (typeof v === 'string' && v ? v : null);
   // Provenance sub-objects: every field present, null when the caller could not know it.
   const sub = (v, keys) => {
@@ -64,6 +82,8 @@ function buildProofRow(entry, lock, outcome, decision, phase) {
     path: typeof entry.path === 'string' ? entry.path : null,
     branch: normalizeBranch(entry.branch),
     tip: str(entry.tip),
+    head: prov && typeof prov.head === 'string' ? prov.head : null,
+    head_on_remote_trunk: prov && (prov.head_on_remote_trunk === true || prov.head_on_remote_trunk === false) ? prov.head_on_remote_trunk : null,
     task: str(entry.task),
     task_source: str(entry.task_source),
     merge_source: str(entry.merge_source),
@@ -108,10 +128,13 @@ function logWorktreeRemoval(entry = {}, env = process.env) {
     fs.mkdirSync(path.dirname(logPath), { recursive: true, mode: 0o700 });
     const lock = VALID_LOCKS.has(entry.lock) ? entry.lock : 'unavailable';
     const outcome = VALID_OUTCOMES.has(entry.outcome) ? entry.outcome : 'failed';
+    // Head provenance for THIS row, read at row-build time (pre-delete for the decision row).
+    // Best-effort: it never changes the outcome, the return value, or anything but its two fields.
+    const prov = readHeadProvenance(typeof entry.path === 'string' ? entry.path : '', env);
     let line;
     if (VALID_PHASES.has(entry.phase)) {
       const decision = VALID_DECISIONS.has(entry.decision) ? entry.decision : 'skip';
-      line = `${JSON.stringify(buildProofRow(entry, lock, outcome, decision, entry.phase))}\n`;
+      line = `${JSON.stringify(buildProofRow(entry, lock, outcome, decision, entry.phase, prov))}\n`;
     } else {
       const row = {
         ts: typeof entry.ts === 'string' && entry.ts ? entry.ts : new Date().toISOString(),
@@ -123,6 +146,8 @@ function logWorktreeRemoval(entry = {}, env = process.env) {
         lock,
         live_pids: normalizePids(entry.live_pids),
         outcome,
+        head: prov.head,
+        head_on_remote_trunk: prov.head_on_remote_trunk,
       };
       line = `${JSON.stringify(row)}\n`;
     }
@@ -145,7 +170,10 @@ function logWorktreeRemovalDurable(entry = {}, env = process.env) {
     const lock = VALID_LOCKS.has(entry.lock) ? entry.lock : 'unavailable';
     const outcome = VALID_OUTCOMES.has(entry.outcome) ? entry.outcome : 'failed';
     const decision = VALID_DECISIONS.has(entry.decision) ? entry.decision : 'skip';
-    const line = `${JSON.stringify(buildProofRow(entry, lock, outcome, decision, entry.phase))}\n`;
+    // For the pre-delete decision row this read happens BEFORE the delete (the row is fsynced
+    // first); for a post-delete result row the path is gone and both fields are null.
+    const prov = readHeadProvenance(typeof entry.path === 'string' ? entry.path : '', env);
+    const line = `${JSON.stringify(buildProofRow(entry, lock, outcome, decision, entry.phase, prov))}\n`;
     // Mandatory rotation: a durable line that cannot rotate out of the cap is refused, not oversized.
     let curSize = 0;
     try {
@@ -454,6 +482,101 @@ function dirIsGitLocked(dir, lockedSet) {
   return false;
 }
 
+// --- Head provenance (rmlog1-1225) ---------------------------------------------
+// The two per-row fields: the worktree's HEAD at row-build time and whether that commit is
+// already on a local remote trunk. At most TWO git spawns per row, 2 s each, in a clean env
+// (no ambient GIT_* can point the reads at another repo; neither command fetches or touches
+// the network). Every doubt is null, never true or false; the read never throws.
+const HEAD_PROV_TIMEOUT_MS = 2000;
+const TRUNK_BRANCH_LIST = ['origin/develop', 'origin/main']; // remote-tracking display names for `git branch -r --list`
+const TRUNK_REF_NAMES = ['refs/remotes/origin/develop', 'refs/remotes/origin/main'];
+
+// The ref store shared by the worktree: <wt>/.git when it is a directory, or the .git file's
+// gitdir plus its commondir file for a linked worktree. null when the layout is not readable.
+function resolveRefStoreDir(wtPath) {
+  let gitdir;
+  try {
+    const dotGit = path.join(wtPath, '.git');
+    const st = fs.statSync(dotGit);
+    if (st.isDirectory()) {
+      gitdir = dotGit;
+    } else if (st.isFile()) {
+      const m = /^gitdir:[ \t]*(.+?)\s*$/m.exec(fs.readFileSync(dotGit, 'utf8'));
+      if (!m) return null;
+      gitdir = path.resolve(wtPath, m[1]);
+    } else {
+      return null;
+    }
+  } catch {
+    return null;
+  }
+  try {
+    const common = fs.readFileSync(path.join(gitdir, 'commondir'), 'utf8').trim();
+    if (common) return path.resolve(gitdir, common);
+  } catch {
+    // A plain (non-worktree) git dir is its own common dir.
+  }
+  return gitdir;
+}
+
+// true = at least one trunk ref exists locally, false = neither exists, null = not decidable.
+function trunkRefsPresentLocally(wtPath) {
+  const common = resolveRefStoreDir(wtPath);
+  if (!common) return null;
+  for (const name of TRUNK_REF_NAMES) {
+    try {
+      if (fs.statSync(path.join(common, name)).isFile()) return true;
+    } catch {
+      // loose ref absent
+    }
+  }
+  try {
+    const packed = fs.readFileSync(path.join(common, 'packed-refs'), 'utf8');
+    for (const line of packed.split('\n')) {
+      if (!line || line[0] === '#' || line[0] === '^') continue;
+      const ref = line.replace(/^[0-9a-f]+\s+/, '');
+      if (ref === 'refs/remotes/origin/develop' || ref === 'refs/remotes/origin/main') return true;
+    }
+  } catch {
+    // no packed-refs
+  }
+  return false;
+}
+
+// { head, head_on_remote_trunk } for the row. Never throws, never blocks past the two 2 s git
+// caps, never writes to stdout/stderr. Unreadable path/commit, timeout or any git failure is
+// null — never true, never false.
+function readHeadProvenance(wtPath, env = process.env) {
+  const out = { head: null, head_on_remote_trunk: null };
+  if (typeof wtPath !== 'string' || !wtPath) return out;
+  try {
+    const flags = ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-C', wtPath];
+    const gitEnv = cleanGitEnv(env);
+    const headR = spawnSync('git', [...flags, 'rev-parse', 'HEAD'], {
+      encoding: 'utf8', timeout: HEAD_PROV_TIMEOUT_MS, env: gitEnv, maxBuffer: 64 * 1024,
+    });
+    const head = headR.status === 0 ? String(headR.stdout || '').trim() : '';
+    if (!/^[0-9a-f]{40}$/.test(head)) return out; // commit unreadable: both null
+    out.head = head;
+    // ONE spawn answers the OR over both trunks: it lists, among the two remote-tracking refs,
+    // the ones that carry the commit (contains is inclusive, so a tip equal to the ref counts).
+    const trunkR = spawnSync('git', [...flags, 'branch', '-r', '--contains', head, '--list', ...TRUNK_BRANCH_LIST], {
+      encoding: 'utf8', timeout: HEAD_PROV_TIMEOUT_MS, env: gitEnv, maxBuffer: 1024 * 1024,
+    });
+    if (trunkR.error || trunkR.status !== 0) return out; // timeout / git failure: null
+    if (String(trunkR.stdout || '').trim()) {
+      out.head_on_remote_trunk = true;
+      return out;
+    }
+    // Empty verdict: false only when a trunk ref exists locally and carries no such commit;
+    // no refs at all (or an unreadable ref store) is null.
+    out.head_on_remote_trunk = trunkRefsPresentLocally(wtPath) === true ? false : null;
+  } catch {
+    return { head: null, head_on_remote_trunk: null };
+  }
+  return out;
+}
+
 // Shared keep-check for every path that deletes a worktree directory. Seat table is the
 // caller's once-per-run snapshot (re-compared here). Process state and git worktree lock
 // are read at call time.
@@ -681,4 +804,5 @@ module.exports = {
   probeWorktreeLock,
   logWorktreeRemoval,
   logWorktreeRemovalDurable,
+  readHeadProvenance,
 };

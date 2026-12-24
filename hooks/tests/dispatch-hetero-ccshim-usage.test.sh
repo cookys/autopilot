@@ -6,6 +6,10 @@ export AUTOPILOT_TEST_CN_GATE_OFF=1  # cn-model gate: sentinel dispatch tests ca
 # keys — read from a file the worker never sees, not worker self-report and not the
 # plain worker log (which carries no token counts). Seam: a stub `claude` on PATH whose
 # stdout IS the envelope; own temp dirs; no real claude is started.
+# The usage cases (1-4) run through a listed local endpoint, so they cross the sealed
+# exam sandbox (the daily default): the shared fixture's fake bwrap maps the sealed
+# argv back onto the host (staged engine at /opt/exam-bin, key proxy, exam env file).
+. "$(dirname "$0")/lib/sealed-fixture.sh"
 . "$(dirname "$0")/lib.sh"
 pin_fake_build_host
 install_cli_sentinels
@@ -36,7 +40,7 @@ mkdir -p "$AUTOPILOT_TICKET_LOCK_DIR"; chmod 700 "$AUTOPILOT_TICKET_LOCK_DIR"
 export HOME="$TEST_TMP/home"; mkdir -p "$HOME"
 export CLAUDE_CONFIG_DIR="$TEST_TMP/claude-config"; mkdir -p "$CLAUDE_CONFIG_DIR"
 export AUTOPILOT_LIVE_DIR="$(mktemp -d -p /dev/shm autopilot-test-dhcu-XXXXXX)"
-trap 'rm -rf "$AUTOPILOT_LIVE_DIR"; cleanup_test_tmp' EXIT
+trap 'rm -rf "$AUTOPILOT_LIVE_DIR"; sealed_fixture_cleanup; cleanup_test_tmp' EXIT
 export AUTOPILOT_SESSION_MODE_DIR="$TEST_TMP/session-mode"; mkdir -p "$AUTOPILOT_SESSION_MODE_DIR"
 export ENGINE_CAPABILITY_DIR="$TEST_TMP/engine-capability"; mkdir -p "$ENGINE_CAPABILITY_DIR"
 export DISPATCH_QUIET=1
@@ -63,6 +67,7 @@ SBX="$TEST_TMP/repo"; mkdir -p "$SBX"; $GIT -C "$SBX" init -q; $GIT -C "$SBX" co
 PROMPT="$TEST_TMP/prompt.txt"; echo "say ok" > "$PROMPT"
 
 BINDIR="$TEST_TMP/bin"; mkdir -p "$BINDIR"
+sealed_fixture_install "$BINDIR"
 export CCSHIM_STUB_ARGV_FILE="$TEST_TMP/claude-argv.txt"   # one argv entry per line; the stub overwrites it on its one call
 export CCSHIM_STUB_ENV_FILE="$TEST_TMP/claude-env.txt"     # @UNSET@ | the ANTHROPIC_CUSTOM_HEADERS the child actually saw
 # stub claude: it records its argv (the assertion below reads what the rail actually put on the
@@ -71,8 +76,22 @@ export CCSHIM_STUB_ENV_FILE="$TEST_TMP/claude-env.txt"     # @UNSET@ | the ANTHR
 # "committed"/exit 0 like a real cc-shim hand) and its stdout is the harness envelope (claude
 # --output-format json) — the case's envelope text, verbatim. The prompt is read from stdin like
 # the real CLI; the worker never sees its own stdout back.
-cat > "$BINDIR/claude" <<'EOS'
+__sf_reap_q="$(printf '%q' "$BINDIR/sealed-fixture-reap-own-bridge")"
+__sf_log_q="$(printf '%q' "$BINDIR/.sealed-fixture-bridge-pids")"
+cat > "$BINDIR/claude" <<STUB_HEADER
 #!/usr/bin/env bash
+# Record and end THIS run's exam-key-proxy bridge (a child of this worker: the
+# worker bash execs the engine). Never a host-wide name search. The paths are
+# absolute: the worker env is env -i'd and the sealed PATH never carries this
+# suite's bin dir, so neither a fixture variable nor a bare name reaches here.
+# They are shell-quoted at generation time (printf %q into the assignments
+# below) and the trap references them double-quoted: TEST_TMP can contain
+# spaces, and a word-split trap command would lose the bridge reclamation.
+__sf_reap=$__sf_reap_q
+__sf_log=$__sf_log_q
+trap '"\$__sf_reap" "\$__sf_log"' EXIT
+STUB_HEADER
+cat >> "$BINDIR/claude" <<'EOS'
 printf '%s\n' "$@" > "${CCSHIM_STUB_ARGV_FILE:-/dev/null}"
 if [ -n "${CCSHIM_SCOPE_ENV_FILE:-}" ]; then
   printf '%s\n%s\n%s\n' "$HOME" "$CLAUDE_CONFIG_DIR" "${ANTHROPIC_BASE_URL:+set}" > "$CCSHIM_SCOPE_ENV_FILE"
@@ -83,22 +102,10 @@ echo edited > ccshim-usage-edit.txt
 printf '%s' "${CCSHIM_STUB_ENVELOPE:-ok}"
 EOS
 chmod +x "$BINDIR/claude"
-# User namespaces are blocked here; listed local endpoints imply --sandbox bwrap,
-# so the x-lane cases use this drop-flags bwrap stub (same as local-lane-auth).
-cat > "$BINDIR/bwrap" <<'EOS'
-#!/usr/bin/bash
-args=("$@")
-i=0
-while [ "$i" -lt "${#args[@]}" ]; do
-  case "${args[$i]}" in
-    bash|true) exec "${args[@]:$i}" ;;
-  esac
-  i=$((i + 1))
-done
-printf '%s\n' "bwrap stub found no command" >&2
-exit 2
-EOS
-chmod +x "$BINDIR/bwrap"
+# The sealed exam sandbox's fake bwrap comes from the shared fixture (sealed-fixture.sh):
+# it parses the real sealed argv and maps sandbox paths back to their host sources. The
+# old drop-flags bwrap stub here served the x-lane cases, which moved to
+# dispatch-hetero-local-sealed-default.test.sh when listed endpoints began to seal.
 
 # run_case <envelope-text> -> sets OUT (the one-line result JSON printed to stdout) + RC.
 # CCSHIM_EP (optional): pass --endpoint <name> (the named-endpoint X-Fleet-Task cases).
@@ -230,6 +237,12 @@ BINDIR="$ORIGINAL_BINDIR"; unset CCSHIM_SCOPE_ENV_FILE
 
 # case 1: a result envelope WITH usage -> the result JSON carries exactly that object.
 EN1='{"type":"result","is_error":false,"result":"ok","usage":{"input_tokens":120,"output_tokens":45,"cache_read_input_tokens":7,"cache_creation_input_tokens":0}}'
+# Cases 1-4 cross the sealed exam sandbox: qwen_local is a listed local endpoint
+# (scripts/lib/local-sandbox-endpoints.json), so a cc-shim run onto it seals
+# (engine staged at /opt/exam-bin, key proxy bearer, exam env file). qwen-local is
+# its roster model name; the fixture's fake bwrap plays the sealed argv.
+CCSHIM_EP=qwen_local
+CCSHIM_MODEL=qwen-local
 run_case "$EN1"
 assert_eq "$RC" "0" "case1: cc-shim run exits 0 (stderr: $(tail -c 300 "$TEST_TMP/stderr" 2>/dev/null))"
 # The cc-shim hand never gets the Task tools: the rail must pass --disallowedTools followed by
@@ -273,6 +286,9 @@ U4="$(printf '%s' "$OUT" | result_json | usage_field 2>/dev/null)" || U4="<no-re
 eq "$EXP1" "$U4" "case4: result usage is still exactly the envelope usage object (got: $U4)"
 NT4="$(printf '%s' "$OUT" | result_json | num_turns_field 2>/dev/null)" || NT4="<no-result-json>"
 eq "18" "$NT4" "case4: result num_turns is the envelope integer (got: $NT4)"
+# Back to the default model for the named-endpoint cases below (TESTEP is not a
+# listed local endpoint, so those runs stay unsealed, as before).
+unset CCSHIM_EP CCSHIM_MODEL
 
 # S2 X-Fleet-Task gateway join (2026-11-14) + S2 round 2 allowlist: cc-shim requests carry
 # X-Fleet-Task only when the run's NAMED endpoint is allowlisted as a fleet gateway
@@ -355,5 +371,73 @@ assert_eq "$RC" "0" "case13: cc-shim cloud endpoint dispatch exits 0 (stderr: $(
 eq "@UNSET@" "$(cat "$CCSHIM_STUB_ENV_FILE")" \
   "case13: unlisted cloud endpoint sends no x-lane and scrubs inherited headers (got: '$(cat "$CCSHIM_STUB_ENV_FILE")')"
 unset ANTHROPIC_CUSTOM_HEADERS CCSHIM_EP
+
+# Sealed fixture lib, repo-root derivation: the lib lives three levels below the
+# repo root. When the default temp candidate is judged unusable, the judge script
+# (scripts/lib/local-sandbox-parent.js) must still be FOUND and a usable sandbox
+# parent pinned. Red while the derivation stops at ../..: node is then pointed at
+# <repo>/hooks/scripts/lib/... which does not exist, every judge call fails and
+# the pin silently no-ops. The stub node answers only when the judge script file
+# really exists, so "found" is what the assertion proves; its first verdict marks
+# the default temp candidate unusable.
+SF6_BIN="$TEST_TMP/sf6-bin"; mkdir -p "$SF6_BIN"
+cat > "$SF6_BIN/node" <<EOF
+#!/usr/bin/env bash
+if [[ "\${1:-}" == */scripts/lib/local-sandbox-parent.js ]]; then
+  [ -f "\${1:-}" ] || exec "$(command -v node)" "\$@"
+  case "\${2:-}" in
+    /sf6-default-unusable) exit 1 ;;
+    *) printf '%s/autopilot-local-sbx-ok\n' "\${2:-}"; exit 0 ;;
+  esac
+fi
+exec "$(command -v node)" "\$@"
+EOF
+chmod +x "$SF6_BIN/node"
+SF6_PINNED="$(env -u AUTOPILOT_LOCAL_SANDBOX_PARENT PATH="$SF6_BIN:$PATH" XDG_RUNTIME_DIR=/sf6-default-unusable \
+  bash -c '. "$1/hooks/tests/lib/sealed-fixture.sh"; printf "%s" "${AUTOPILOT_LOCAL_SANDBOX_PARENT:-}"' \
+  _ "$REPO_ROOT" 2>/dev/null)"
+case "$SF6_PINNED" in
+  *autopilot-local-sbx-ok*) __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)) ;;
+  *) fail "sealed fixture lib: unusable default temp candidate still finds the judge script and pins a usable sandbox parent (got: '$SF6_PINNED')" ;;
+esac
+
+# Sealed fixture lib, bridge-swap fail-closed: the product's bridge start line
+# with one extra space (between the staged bridge path and `bridge`) is not the
+# exact substring the bwrap swaps, so the bwrap must fail closed with exit 2 and
+# a one-line reason instead of silently running the real bridge (or the script).
+# Negative control: without the post-swap check the token stays unswapped and
+# the `-c` command runs, creating the marker and failing both assertions.
+SF_BRIDGE_MARKER="$TEST_TMP/sf-bridge-marker"
+SF_BRIDGE_MARKER_Q="$(printf '%q' "$SF_BRIDGE_MARKER")"
+SF_BRIDGE_RC=0
+SF_BRIDGE_ERR="$TEST_TMP/sf-bridge.err"
+"$SEALED_FIXTURE_BIN/bwrap" -- /bin/bash -c \
+  "printf ran > $SF_BRIDGE_MARKER_Q; node /opt/bridge/exam-key-proxy.js  bridge --socket /run/examkey/proxy.sock --port 41999" \
+  >"$TEST_TMP/sf-bridge.out" 2>"$SF_BRIDGE_ERR" || SF_BRIDGE_RC=$?
+assert_eq "$SF_BRIDGE_RC" "2" "sealed fixture bwrap: extra space in the bridge start line fails closed with exit 2"
+assert_eq "$(grep -c . "$SF_BRIDGE_ERR" 2>/dev/null || true)" "1" "sealed fixture bwrap: the bridge-swap failure explains itself in one line"
+assert_contains "$(cat "$SF_BRIDGE_ERR" 2>/dev/null)" "bridge start in bash -c was not replaced" "sealed fixture bwrap: the failure reason names the unreplaced bridge start"
+assert_file_absent "$SF_BRIDGE_MARKER" "sealed fixture bwrap: the unreplaced bridge start never runs the command"
+
+# The fixture reaps only what it launched: every sealed case recorded its own
+# bridge PID in the fixture log and that PID is gone again (the port is free for
+# the next case). An UNRELATED process carrying the same cmdline string must
+# survive — the fixture never searches the host by name.
+if [ -s "$SEALED_FIXTURE_BRIDGE_PIDS" ]; then
+  __reaped_dead=0
+  while IFS= read -r __bp; do
+    [ -n "$__bp" ] || continue
+    if kill -0 "$__bp" 2>/dev/null; then __reaped_dead=1; fi
+  done < "$SEALED_FIXTURE_BRIDGE_PIDS"
+  eq "0" "$__reaped_dead" "sealed fixture: every recorded bridge pid is ended again after its run"
+else
+  fail "sealed fixture: no bridge pid recorded for the sealed cases (the own-bridge reap never ran)"
+fi
+
+# Sealed fixture leak guard: the fake bwrap's own record must list every shim
+# dir it built, each directly inside this suite's bin dir (the bwrap appends at
+# creation time, so other tests' concurrent dirs can neither trip nor mask it;
+# red again if the shim root leaves the bin dir).
+sealed_fixture_shim_leak_check ccshim-usage
 
 finalize_test

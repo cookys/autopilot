@@ -3,6 +3,12 @@ unset AUTOPILOT_TOKEN_SEAT
 # Implementer dispatch defaults to the local qwen seat.
 # Red on a dispatch-hetero.sh that still sends an omitted --runner to grok.
 # Stub claude / stub grok only. No live CLI and no HTTP endpoint.
+# Sealed fixture first: it repins TMPDIR before the test tree allocates TEST_TMP and
+# provides the fake bwrap that plays the sealed exam argv. Every local case here runs a
+# listed local endpoint (qwen_local / glm_local), so every local dispatch seals since
+# 2026-12-23: the engine is staged at /opt/exam-bin/claude behind the key proxy, and the
+# worker's endpoint view is the loopback bridge with the proxy's fake key.
+. "$(dirname "$0")/lib/sealed-fixture.sh"
 . "$(dirname "$0")/lib.sh"
 pin_fake_build_host
 install_cli_sentinels
@@ -88,46 +94,16 @@ TABLE_IMPL_ENDPOINT_EARLY="$(node -e 'process.stdout.write(String(JSON.parse(pro
 if [ -n "$TABLE_IMPL_ENDPOINT_EARLY" ]; then
   export "AUTOPILOT_ENDPOINT_${TABLE_IMPL_ENDPOINT_EARLY^^}_URL=http://127.0.0.1:${LEASE_PORT}"
 fi
-# This host blocks user namespaces (NoNewPrivs), so real bwrap cannot start and every local case
-# would die in sandbox_preflight. A pass-through shim (runner-smoke pattern) stands in: it consumes
-# the mount args, honours --chdir and exports the --setenv pairs, then execs the worker argv. The
-# rail's own sandbox checks (preflight probe, deny probe, argv shape) still run; only the kernel
-# namespace is substituted.
-mkdir -p "$TEST_TMP/bin"
-cat > "$TEST_TMP/bin/bwrap" <<'BWRAP_SHIM'
-#!/usr/bin/env bash
-# Consume every option, then exec the worker argv. Each arm below shifts exactly the arity
-# bwrap itself gives that flag; a wrong count desynchronises the loop and the shim ends up
-# exec'ing a mount PATH (e.g. `--dev /dev --proc /proc true` -> `exec /proc true`, exit 126),
-# which sandbox_preflight reads as "bwrap cannot start here" and fails the case closed.
-#   2 tokens: --ro-bind|--bind|--dev-bind|--rbind SRC DEST, --chdir DIR, --setenv K V, --unsetenv K, --perms MODE
-#   1 token:  --dev DIR, --proc DIR, --tmpfs DIR, --die-with-parent, --new-session
-workdir=""
-while [ "$#" -gt 0 ]; do
-  case "$1" in
-    --ro-bind|--bind|--dev-bind|--rbind|--setenv)
-      case "$1" in
-        --setenv) export "$2=$3" ;;
-      esac
-      shift 3 ;;
-    --dev|--proc|--tmpfs) shift 2 ;;
-    --chdir) workdir="$2"; shift 2 ;;
-    --unsetenv) unset "$2"; shift 2 ;;
-    --perms) shift 2 ;;
-    --die-with-parent|--new-session) shift 1 ;;
-    --) shift 1; break ;;
-    -*) shift 1 ;;
-    *) break ;;
-  esac
-done
-if [ -n "$workdir" ]; then cd "$workdir" || exit 9; fi
-exec "$@"
-BWRAP_SHIM
-chmod +x "$TEST_TMP/bin/bwrap"
-# The mount-isolation probe (worker-containment.sh) unshares a private mount namespace per worker;
-# this host's user namespaces are blocked, so the probe would fail closed. Force the no_root mode
-# the sibling dispatch suites use: the bwrap shim above is still the worker container.
-export WORKER_MOUNT_FORCE_MODE=no_root
+# The sealed exam sandbox's fake bwrap comes from the shared fixture (sealed-fixture.sh):
+# it parses the real sealed argv (binds, symlinks, --setenv, --chdir, the engine command
+# after --) and maps sandbox-internal paths back to their host sources. The old
+# drop-flags pass-through shim served the pre-seal mask argv; under the seal it
+# desynchronised on --symlink/--remount-ro and exec'd the wrong command. A real bwrap
+# cannot start here (user namespaces blocked); the fixture's shim is still the worker
+# container for the mount-isolation probe (the fixture pins WORKER_MOUNT_FORCE_MODE=no_root).
+sealed_fixture_install "$TEST_TMP/bin"
+# The mount-isolation probe override (WORKER_MOUNT_FORCE_MODE=no_root) is pinned by
+# the sealed fixture itself; the suite adds no second owner.
 mkdir -p "$AUTOPILOT_SESSION_MODE_DIR"
 unset AUTOPILOT_QUALIFICATION_OVERRIDE AUTOPILOT_DISPATCH_ROLE AUTOPILOT_TASK_CLASS 2>/dev/null || true
 
@@ -151,6 +127,12 @@ $GIT -C "$SBX" commit -q --allow-empty -m base
 LEASE_SLEEP_FILE="$TEST_TMP/lease-worker-sleep"
 : > "$LEASE_SLEEP_FILE"
 STUB_CLAUDE="$TEST_TMP/bin/claude"
+# Every sealed case's worker must record and end the exam-key-proxy bridge of its own
+# run (a fixed loopback port serves the sealed engine: a lingering bridge would keep
+# the next case's bridge from binding). Paths are baked absolute and shell-quoted: the
+# worker env is env -i'd, so no fixture variable can carry them.
+__sf_reap_q="$(printf '%q' "$TEST_TMP/bin/sealed-fixture-reap-own-bridge")"
+__sf_log_q="$(printf '%q' "$TEST_TMP/bin/.sealed-fixture-bridge-pids")"
 write_stub_claude() {
   # run_worker() launches children under `env -i` (worker env allowlist), so sleep
   # duration travels via a baked file path rather than an ambient env var.
@@ -162,6 +144,11 @@ write_stub_claude() {
   # one in-scope edit instead (append to ok.txt), which the wrapper commits.
   cat > "$STUB_CLAUDE" <<EOF
 #!/usr/bin/env bash
+# Record and end THIS run's exam-key-proxy bridge (a child of this worker: the
+# worker bash execs the engine). Never a host-wide name search.
+__sf_reap=$__sf_reap_q
+__sf_log=$__sf_log_q
+trap '"\$__sf_reap" "\$__sf_log"' EXIT
 printf 'called\n' >> "$TEST_TMP/claude-calls"
 cat > "$TEST_TMP/last-got-prompt.txt"
 pwd > "$TEST_TMP/last-worktree-pwd.txt"
@@ -198,6 +185,26 @@ if [[ " \$* " == *"cn-model-dispatch-gate.js check"* ]]; then
      || [[ " \$* " == *"--runner cc-shim"*"--model qwen"*"prompt-l3.txt"* ]]; then
     echo 'cn_model_dispatch_barred alibaba local_name_external_host (01M7E2A1, d-1dfcf757)' >&2
     exit 3
+  fi
+fi
+if [[ "\${1:-}" == */exam-key-proxy.js && "\${2:-}" == serve && -n "\${FAKE_KEY_PROBE:-}" ]]; then
+  # Proxy-side source of truth (lane-auth's approach): copy the fake key the
+  # proxy mints (its --fake-out file) so the suite hashes it INDEPENDENTLY of
+  # the worker probe. Only the cases that set FAKE_KEY_PROBE capture here.
+  __fake_out=""
+  __prev=""
+  for __a in "\$@"; do
+    [ "\$__prev" = "--fake-out" ] && [ -n "\$__a" ] && { __fake_out="\$__a"; break; }
+    __prev="\$__a"
+  done
+  if [ -n "\$__fake_out" ]; then
+    (
+      for __i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+        [ -s "\$__fake_out" ] && break
+        sleep 0.05
+      done
+      [ -s "\$__fake_out" ] && cat "\$__fake_out" > "\${FAKE_KEY_PROBE}" 2>/dev/null
+    ) &
   fi
 fi
 exec "$REAL_NODE" "\$@"
@@ -247,21 +254,10 @@ run_local() {
   local tag="$1"; shift
   local runs="$TEST_TMP/runs-$tag"
   mkdir -p "$runs"
-  # Local worktree parents refuse tmpfs/ramfs and masked paths, and the
-  # candidate chain falls through to read-only /tmp in this sandbox. When
-  # TEST_TMP itself is under a masked path, pin a non-tmpfs base under the
-  # sandbox's writable evidence dir ($AUTOPILOT_EVIDENCE_NOTES's directory,
-  # bound rw by the harness); elsewhere the default chain already qualifies.
-  case "$TEST_TMP" in
-    /dev/shm/*|/run/user/*)
-      if [ -n "${AUTOPILOT_EVIDENCE_NOTES:-}" ]; then
-        mkdir -p "$(dirname "$AUTOPILOT_EVIDENCE_NOTES")/local-sbx-base"
-        export AUTOPILOT_LOCAL_SANDBOX_PARENT="$(dirname "$AUTOPILOT_EVIDENCE_NOTES")/local-sbx-base"
-      else
-        unset AUTOPILOT_LOCAL_SANDBOX_PARENT
-      fi ;;
-    *) unset AUTOPILOT_LOCAL_SANDBOX_PARENT ;;
-  esac
+  # The local sandbox parent (AUTOPILOT_LOCAL_SANDBOX_PARENT) is pinned once by the
+  # sealed fixture through the product's own judge (local-sandbox-parent.js) — the
+  # ambient temp chain on this host is a .git ancestor / tmpfs, so a per-call pin or
+  # unset here would send every sealed worktree into the precondition grave.
   OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$runs" \
     XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-}" AUTOPILOT_ENDPOINT_GLM_LOCAL_URL="$AUTOPILOT_ENDPOINT_GLM_LOCAL_URL" AUTOPILOT_ENDPOINT_GLM_LOCAL_TOKEN="$AUTOPILOT_ENDPOINT_GLM_LOCAL_TOKEN" \
     "$SCRIPT" --no-verify-tip --context-window off \
@@ -511,9 +507,13 @@ REPO_TOP="$(git -C "$SBX" rev-parse --show-toplevel)"
 case "$WT_C" in
   "$REPO_TOP"|"$REPO_TOP"/*) fail "c: worktree $WT_C is inside the repo $REPO_TOP" ;;
 esac
+# Under the seal the 0700 parent is the product's own local sandbox parent: the pinned
+# AUTOPILOT_LOCAL_SANDBOX_PARENT (the ambient temp chain on this host is a .git
+# ancestor / tmpfs, so the fixture pins it) — the XDG candidate only when no pin exists.
+PARENT_BASE_C="${AUTOPILOT_LOCAL_SANDBOX_PARENT:-$XDG_RUNTIME_DIR}"
 case "$WT_C" in
-  "$XDG_RUNTIME_DIR"/*) ;;
-  *) fail "c: worktree $WT_C is not under XDG_RUNTIME_DIR $XDG_RUNTIME_DIR" ;;
+  "$PARENT_BASE_C"/*) ;;
+  *) fail "c: worktree $WT_C is not under the sealed local sandbox parent $PARENT_BASE_C" ;;
 esac
 PARENT_C="$(dirname "$WT_C")"
 assert_eq "$(stat -c '%a' "$PARENT_C")" "700" "c: worktree parent is mode 0700"
@@ -591,16 +591,19 @@ SLEEP_PID_WATCHER=$!
 printf '1\n' > "$LEASE_SLEEP_FILE"
 START_NS="$(date +%s%N)"
 OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" \
-  AUTOPILOT_LOCAL_LEASE_TTL_S=90 \
+  AUTOPILOT_LOCAL_LEASE_TTL_S=360 \
   "$SCRIPT" --no-verify-tip --context-window off --branch feat/local-f1 --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/f1.err")"
 EXIT=$?
 : > "$LEASE_SLEEP_FILE"
 ELAPSED_MS=$((($(date +%s%N) - START_NS) / 1000000))
 assert_eq "0" "$EXIT" "f1: granted lease command substitution succeeds"
-# The point is returning well before the heartbeat sleep (TTL 90 s -> 30 s interval). A dispatch round takes ~4 s idle and
-# ~8 s at host load 54 (c28 post-merge: 8020/8040 ms, red on base too); 20 s leaves room for load, while a real
-# regression (waiting out the 30 s heartbeat sleep) still fails.
-[ "$ELAPSED_MS" -lt 20000 ] && _f1_fast=true || _f1_fast=false
+# The point is returning well before the heartbeat sleep. The interval is TTL/3
+# (local_lease_heartbeat_loop floors it at 1 s; no upper cap), so TTL 360 s -> 120 s
+# interval. A sealed dispatch round takes ~4 s idle and ~24 s at host load 50 (24500 ms
+# red on base: it never waited out a heartbeat, the 20 s threshold sat too close to the old
+# 30 s interval); the 60 s threshold (half the interval) leaves room for load, while a real
+# regression (waiting out the 120 s heartbeat sleep) still fails.
+[ "$ELAPSED_MS" -lt 60000 ] && _f1_fast=true || _f1_fast=false
 assert_eq "true" "$_f1_fast" "f1: command substitution returns promptly after worker (${ELAPSED_MS}ms)"
 wait "$SLEEP_PID_WATCHER" 2>/dev/null || true
 F1_SLEEP_PID="$(cat "$SLEEP_PID_CAPTURE" 2>/dev/null || true)"
@@ -742,8 +745,11 @@ assert_contains "$FB_H2" '"reason":"no_free_slot"' "h2: lease denial reports no_
 assert_contains "$(cat "$TEST_TMP/h2.err")" 'engine-preflight:' "h2: unpinned no-free-slot fallback runs engine preflight"
 
 # (j) local worker reports endpoint busy; dispatch retries on cloud and releases its grant.
-cat > "$STUB_CLAUDE" <<'EOF'
+cat > "$STUB_CLAUDE" <<EOF
 #!/usr/bin/env bash
+__sf_reap=$__sf_reap_q
+__sf_log=$__sf_log_q
+trap '"\$__sf_reap" "\$__sf_log"' EXIT
 printf '%s\n' '{"type":"result","is_error":true,"terminal_reason":"api_error","result":"API Error: 503 Service Unavailable"}'
 exit 1
 EOF
@@ -793,6 +799,9 @@ assert_contains "$(node -e 'const o=JSON.parse(String(process.argv[1]).split(/\n
 # (j) explicit runner never asks the lease service.
 cat > "$STUB_CLAUDE" <<EOF
 #!/usr/bin/env bash
+__sf_reap=$__sf_reap_q
+__sf_log=$__sf_log_q
+trap '"\$__sf_reap" "\$__sf_log"' EXIT
 printf '%s\n' 'called' >> "$TEST_TMP/claude-calls"
 cat > "$TEST_TMP/last-got-prompt.txt"
 pwd > "$TEST_TMP/last-worktree-pwd.txt"
@@ -954,6 +963,7 @@ OUT="$(cd "$SBX" && env -u AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN -u AUTOPILOT_ENDP
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL= \
   AUTOPILOT_ENDPOINT_GLM_LOCAL_URL="http://127.0.0.1:${LEASE_PORT}" AUTOPILOT_ENDPOINT_GLM_LOCAL_TRANSPORT=plaintext-private \
   AUTOPILOT_ENDPOINT_GLM_LOCAL_MODEL=GLM-5.3-Flash-NVFP4 \
+  FAKE_KEY_PROBE="$TEST_TMP/fake-key-sm" \
   "$SCRIPT" --no-verify-tip --context-window off --branch feat/local-sm --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/sm.err")"; EXIT=$?
 ERR="$(cat "$TEST_TMP/sm.err" 2>/dev/null || true)"
 MF="$(manifest_in "$RUNS")"
@@ -965,8 +975,17 @@ assert_eq "glm_local" "$(node -e 'process.stdout.write(JSON.parse(require("fs").
 assert_eq "0" "$EXIT" "sm: tokenless loopback local run exits 0 (no bearer needed on 127.0.0.1)"
 SM_CALL="$(cat "$TEST_TMP/last-local-argv.txt" 2>/dev/null)"
 assert_contains "$SM_CALL" "$(printf -- '--model\nGLM-5.3-Flash-NVFP4')" "sm: the local worker is launched with the served id"
-assert_contains "$SM_CALL" "base=http://127.0.0.1:${LEASE_PORT}" "sm: the worker points at the loopback endpoint"
-assert_contains "$SM_CALL" "token=local-no-auth" "sm: tokenless placeholder, never a real bearer"
+# Under the seal the worker sees the exam bridge's loopback URL and the proxy's fake
+# key; the real endpoint URL and the tokenless placeholder stay host-side (the proxy
+# upstreams the endpoint, and a tokenless endpoint needs no upstream bearer).
+assert_contains "$SM_CALL" "base=http://127.0.0.1:41999" "sm: the worker points at the sealed exam bridge loopback"
+SM_TOKEN="$(sed -n 's/^token=//p' "$TEST_TMP/last-local-argv.txt" 2>/dev/null | tail -1)"
+# lane-auth's approach: hash the proxy's --fake-out artifact independently and
+# require EXACT equality with the worker bearer — "non-empty" is not enough.
+assert_file_exists "$TEST_TMP/fake-key-sm" "sm: the proxy fake key was captured at serve time"
+SM_FAKE_HASH="$(printf '%s' "$(cat "$TEST_TMP/fake-key-sm")" | sha256sum | awk '{print $1}')"
+SM_WORKER_HASH="$(printf '%s' "$SM_TOKEN" | sha256sum | awk '{print $1}')"
+assert_eq "$SM_FAKE_HASH" "$SM_WORKER_HASH" "sm: the tokenless worker carries exactly the proxy's fake key (independent hash equality)"
 # (sm-other) The configured id is absent from /models but the endpoint lists another model: reachable
 # (PM 01M9BRXSMN 3), and the unpinned run carries the served id to the worker.
 printf 'some-other-model\n' > "$LEASE_BUSY_FILE.models"
@@ -1014,6 +1033,9 @@ STUB_CALL_OUT="$TEST_TMP/sbxtmp-worker-out.txt"
 write_stub_claude_sbxtmp() {
   cat > "$STUB_CLAUDE" <<EOF
 #!/usr/bin/env bash
+__sf_reap=$__sf_reap_q
+__sf_log=$__sf_log_q
+trap '"\$__sf_reap" "\$__sf_log"' EXIT
 printf 'called\n' >> "$TEST_TMP/claude-calls"
 cat > "$TEST_TMP/last-got-prompt.txt"
 pwd > "$TEST_TMP/last-worktree-pwd.txt"
@@ -1338,4 +1360,9 @@ MUT_TMPDIR="$(sed -n 's/^tmpdir=//p' "$STUB_CALL_OUT" | head -1)"
 assert_eq "$HOOK_TMPDIR" "$MUT_TMPDIR" "sbxtmp-a7: mutant worker inherits the suite TMPDIR unchanged — the scratch setup is what redirects it (reverting it turns sbxtmp red)"
 assert_eq "1" "$(grep -c '^tmpdir-outside-worktree=1$' "$STUB_CALL_OUT")" "sbxtmp-a7: mutant worker TMPDIR is outside the worktree (the scratch-dir assertion is the one that fails)"
 
+# Sealed fixture leak guard: the fake bwrap's own record must list every shim
+# dir it built, each directly inside this suite's bin dir (the bwrap appends at
+# creation time, so other tests' concurrent dirs can neither trip nor mask it).
+sealed_fixture_shim_leak_check local-default
+sealed_fixture_cleanup
 finalize_test

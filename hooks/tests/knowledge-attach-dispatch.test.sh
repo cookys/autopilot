@@ -4,10 +4,13 @@
 # knowledge-attach-dispatch.test.sh — the knowledge-attach prompt temp lives until the whole
 # dispatch is done (Fleet-Task 01MAKR8EC7GDBWZSNM3TE6X9GZ).
 #
-# When the attached lookup IS the brief, PROMPT_FILE == $KNOWLEDGE_PROMPT_FILE until the
-# runner copies it, and the post-run scope check still re-reads a brief
-# (`write-scope.js scope --brief "$PROMPT_FILE"`, fail closed on an unreadable brief).
-# The attached temp is therefore owned by the WHOLE dispatch: reaped at the EXIT
+# When the attached lookup IS the brief, PROMPT_FILE == $KNOWLEDGE_PROMPT_FILE when the
+# engine starts. If EVIDENCE_NOTES_PATH is set, run_agent first copies PROMPT_FILE into
+# another temp (the evidence-notes section appended) and repoints PROMPT_FILE at that
+# copy, and the scope check (`write-scope.js scope --brief "$PROMPT_FILE"`, fail closed
+# on an unreadable brief) reads the COPY; only when no such copy exists does it read
+# this temp directly. Either way the engine-exit path does not track which one the check
+# will see, so the temp is uniformly kept until closeout: reaped at the EXIT
 # cleanup / by the detached child's tail, never right after the engine. All cases here
 # are sandboxed: a throwaway git repo, a fake grok engine, a scratch TMPDIR, no network.
 #
@@ -191,7 +194,10 @@ assert_contains "$(cat "$CAP1" 2>/dev/null)" "Prior-art sweep" "(1) engine recei
 # The dispatch is over: parent cleanup and the detached child's tail must have reaped
 # the knowledge temp between them (child owns it in detach; the parent clears its own
 # reference at the ownership transfer, never deleting the file first).
-poll_until 30 test -z "$(ls "$KTMP1"/dispatch-hetero-knowledge-prompt-* 2>/dev/null)" \
+no_knowledge_temp() { # re-runs ls on EVERY poll: a $( ) here would freeze one result
+  [ -z "$(ls "$KTMP1"/dispatch-hetero-knowledge-prompt-* 2>/dev/null)" ]
+}
+poll_until 30 no_knowledge_temp \
   || fail "(1) knowledge-prompt temp left after the dispatch: $(ls "$KTMP1"/dispatch-hetero-knowledge-prompt-* 2>/dev/null)"
 
 collect c2

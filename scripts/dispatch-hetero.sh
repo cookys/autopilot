@@ -18358,9 +18358,13 @@ fs.appendFileSync(logPath, out);
 NODE
   fi
   rm -f "$CCSHIM_PROMPT_FILE"
-  # The attached knowledge temp (if any) is NOT reaped here: between the engine and the
-  # closeout the brief is re-read (write-scope scope --brief "$PROMPT_FILE", fail closed),
-  # so it lives until the whole dispatch's cleanup() like the other prompt temps.
+  # The attached knowledge temp (if any) is NOT reaped here. When EVIDENCE_NOTES_PATH is
+  # set, run_agent repoints PROMPT_FILE at a fresh copy of the brief (evidence-notes
+  # section appended) before the engine starts, and the scope check (write-scope scope
+  # --brief "$PROMPT_FILE", fail closed) reads that COPY — only when no such copy exists
+  # does it read this temp directly. Engine exit does not track which of the two the
+  # check will see, so the temp lives until the whole dispatch's cleanup() like the
+  # other prompt temps.
   if [ "${SANDBOX:-off}" = "bwrap" ]; then
     sandbox_count_denied   # after the result text is in LOG
     sandbox_teardown

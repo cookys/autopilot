@@ -250,9 +250,12 @@ chain_read() {
 chain_finished() {
   [ "$chain_at" != done ] || return 0
   case $1 in
-    # Without a progress line (no file, or a chain that writes none) these codes say nothing.
+    # Without a progress line (no file, or a chain that writes none) these codes say nothing — except a 1, which in
+    # the --pre chain is only reachable without `done` when it died before finishing (the entry writes `done` right
+    # before every normal end): there it is never a normal end, so the caller runs chain_blocks
+    # (Fleet 01MAKQK7M6B8X0KF897WM3HM6Q). Other modes keep the old reading; a signal is matched by the last arm.
     0|2) [ -z "$chain_at" ] ;;
-    1) [ -z "$chain_log" ] ;;
+    1) [ -z "$chain_log" ] && [ "${chain_mode-}" != --pre ] ;;
     *) return 1 ;;
   esac
 }
@@ -354,11 +357,17 @@ run_chain() {
     # A background job gets /dev/null as stdin unless it is handed another fd. The restart reads the saved input from
     # fd 7, which nothing has read; fd 4 belongs to the records and may already be at its end.
     if [ -n "$chain_restarted" ]; then
+      chain_stdin0=
       "$@" <&7 >"$chain_out" 3<&- 4<&- 6<&- 7<&- &
     elif [ -n "$chain_out" ]; then
+      chain_stdin0=
       exec 3<&0
       "$@" <&3 >"$chain_out" 3<&- 4<&- 6<&- 7<&- &
     else
+      # No replay file can hold the input (the temp dir is broken): node reads this shell's own stdin. A chain that
+      # dies before reading it leaves the payload here for the judgement after the run (chain_blocks), which needs
+      # the tool name the early-exit scan could not save.
+      chain_stdin0=1
       exec 3<&0
       "$@" <&3 3<&- 4<&- 6<&- 7<&- &
     fi
@@ -375,7 +384,26 @@ run_chain() {
       exit "$node_rc"
     }
     pre_block=
-    [ "$chain_mode" = --pre ] && chain_blocks "$node_rc" && pre_block=1
+    if [ "$chain_mode" = --pre ]; then
+      # The judgement needs the payload: when it was not saved (broken temp dir) and this run read the shell's own
+      # stdin, take what is left of it — a chain that died at startup left it unread, a chain that consumed it
+      # leaves nothing, and an empty tool blocks as before (Fleet 01MAKQK7M6B8X0KF897WM3HM6Q).
+      [ -n "$chain_stdin0" ] && [ -z "$ptpayload" ] && {
+        ptpayload=$(cat 2>/dev/null)
+        pttool=
+        case $ptpayload in
+          *'"tool_name"'*)
+            ptrest=${ptpayload#*'"tool_name"'}
+            ptrest=${ptrest#*:}
+            ptrest=${ptrest#*\"}
+            case $ptrest in
+              *\"*) pttool=${ptrest%%\"*} ;;
+            esac
+            ;;
+        esac
+      }
+      chain_blocks "$node_rc" && pre_block=1
+    fi
     # Restart: the call must have been blocked, the run died with 1 before it said anything (no step, no `=` line),
     # the input is still in hand, nothing was printed, and less than 3 s passed since this run began. Once only.
     if [ -n "$pre_block" ] && [ -z "$chain_restarted" ] && [ "$node_rc" -eq 1 ] && [ -z "$chain_at" ] && [ -z "$chain_hold_before" ] \

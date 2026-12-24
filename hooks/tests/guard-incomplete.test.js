@@ -330,6 +330,47 @@ test('the chain cannot start: Bash is blocked, a tool only the read guard judges
   assert.ok(shell.includes(`"permissionDecisionReason":"${REASON}"`));
 });
 
+// A broken TMPDIR: the chain gets no progress file, so a start that dies ends 1 without writing anything. In the
+// --pre run that 1 is no longer a normal end: chain_blocks judges it — Bash is blocked, a tool only the read guard
+// judges passes with a row. A healthy chain that ends 0 or 2 still passes, and the --parallel run keeps the old
+// reading (Fleet 01MAKQK7M6B8X0KF897WM3HM6Q gtofix9).
+function brokenTmpdirChecks(root) {
+  withBox({}, (b) => {
+    blocked(run(b, { TMPDIR: path.join(b.base, 'missing') }), 'Bash');
+    const row = rows(b).find((x) => x.result === 'chain_abort');
+    assert.deepStrictEqual([row.stage, row.code, row.guard], ['unknown', 1, 'chain'], 'blocked, with the record');
+  }, root);
+  withBox({}, (b) => {
+    const r = run(b, { TMPDIR: path.join(b.base, 'missing') }, { tool: 'Read' });
+    passes(r, 'a tool only the read guard judges');
+    assert.strictEqual(r.status, 1, 'the chain still did not finish');
+    const row = rows(b).find((x) => x.result === 'chain_abort');
+    assert.deepStrictEqual([row.stage, row.code, row.guard], ['unknown', 1, undefined], 'allowed, with the record');
+  }, root);
+}
+test('the temp dir is broken: a chain that cannot start blocks Bash and passes the read tool with a row, a healthy chain passes', () => {
+  brokenTree('hooks/post-tool-chain.js', "'use strict';\n", "'use strict';\nthrow new Error('broken');\n", brokenTmpdirChecks);
+  withBox({}, (b) => {
+    const r = run(b, { TMPDIR: path.join(b.base, 'missing') });
+    passes(r, 'a healthy chain passes without a progress file');
+    assert.strictEqual(r.status, 0);
+    assert.strictEqual(rows(b).find((x) => x.result === 'chain_abort'), undefined, 'no abort row for a finished chain');
+  }, ROOT);
+});
+
+test('the temp dir is broken, the PostToolUse run: a 1 without a progress file is still a normal end (exit 1, no verdict, no row)', () => {
+  brokenTree('hooks/post-tool-chain.js', "'use strict';\n", "'use strict';\nthrow new Error('broken');\n", (root) => {
+    withBox({}, (b) => {
+      const input = JSON.stringify({ hook_event_name: 'PostToolUse', tool_name: 'Bash', session_id: 's', tool_input: { command: 'echo hi' } });
+      const r = spawnSync('sh', [path.join(b.root, 'hooks', 'fleet-hook-run.sh'), 'post-tool-chain', '--parallel'],
+        { input, env: env(b, { TMPDIR: path.join(b.base, 'missing') }), encoding: 'utf8', timeout: 60000 });
+      assert.strictEqual(r.status, 1, `the old end: ${r.stderr.slice(0, 300)}`);
+      assert.strictEqual(decision(r).permissionDecision, undefined, 'no verdict');
+      assert.strictEqual(rows(b).find((x) => x.result === 'chain_abort'), undefined, 'no abort row for a normal end');
+    }, root);
+  });
+});
+
 test('the guards themselves: an exception while judging blocks', () => {
   const env = { ...process.env, HOME: os.tmpdir(), AUTOPILOT_GATE_EVENTS: 'off', AUTOPILOT_HOOK_LOG: 'off' };
   const guard = (stem, input, pre = []) => spawnSync(process.execPath, [...pre, path.join(ROOT, 'hooks', `${stem}.js`)], { input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', ...input }), env, encoding: 'utf8' });
@@ -417,5 +458,13 @@ test('negative controls: broken copies are red on the same checks', () => {
   brokenTree('hooks/fleet-hook-run.sh', 'chain_blocks() {\n', 'chain_blocks() {\n  return 1\n', (root) => {
     assert.throws(() => chainDies(root), assert.AssertionError);
     assert.throws(() => chainCut(root), assert.AssertionError);
+  });
+  brokenTree('hooks/fleet-hook-run.sh', '    1) [ -z "$chain_log" ] && [ "${chain_mode-}" != --pre ] ;;', '    1) [ -z "$chain_log" ] ;;', (root) => {
+    // brokenTree always copies from the original ROOT, so the entry break is applied in this copy by hand.
+    const entry = path.join(root, 'hooks', 'post-tool-chain.js');
+    const text = fs.readFileSync(entry, 'utf8');
+    assert.ok(text.includes("'use strict';\n"), 'anchor in post-tool-chain.js');
+    fs.writeFileSync(entry, text.replace("'use strict';\n", () => "'use strict';\nthrow new Error('broken');\n"));
+    assert.throws(() => brokenTmpdirChecks(root), assert.AssertionError);
   });
 });

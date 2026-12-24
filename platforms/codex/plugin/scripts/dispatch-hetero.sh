@@ -1352,6 +1352,19 @@ reap_sandbox_config_dir() {
 # it when the run ends — the child releasing on its own end would free the name mid-run.
 DIGEST_LOCK_NAME=""   # non-empty while this process holds the digest:<ticket> fleet lock
 DIGEST_LOCK_HOLDER=""
+# _digest_lock_note <message> — the one loud record for every not-released outcome (lane
+# locklk1-1224). stderr alone is not enough: the detached child is spawned with its stderr
+# on /dev/null, so a "could not release" line printed only there vanished, and the closeout
+# record showed no digest-lock line at all while the name sat ACTIVE for the whole TTL. The
+# same line is therefore stamped into the run manifest (best effort, never changes the
+# outcome) when one exists for this process.
+_digest_lock_note() {
+  echo "digest-lock: $1" >&2
+  local mf="${MANIFEST_FILE:-}"
+  [ -n "$mf" ] && [ -f "$mf" ] || return 0
+  node -e 'const fs=require("fs"),f=process.argv[1];try{const j=JSON.parse(fs.readFileSync(f,"utf8"));const v=Array.isArray(j.digest_lock)?j.digest_lock:[];v.push(process.argv[2]);j.digest_lock=v;fs.writeFileSync(f,JSON.stringify(j)+"\n")}catch{}' "$mf" "$1" 2>/dev/null || true
+  return 0
+}
 _digest_lock_release() {
   [ -n "${DIGEST_LOCK_NAME:-}" ] || return 0
   local fleet
@@ -1359,12 +1372,19 @@ _digest_lock_release() {
   # Best effort, bounded: a failed release is reported once, and the TTL (86400 s) expires the
   # name. Reading stdout only — the shipped CLI puts `released: <name>` there.
   local out holder
+  # A stop signal must finish the whole exit inside 5s (engine stop already spent
+  # its grace). Shorten both hub calls and SIGKILL them if they ignore the stop
+  # (`timeout -k 0.5 1`); a release that does not land is recorded and the TTL is
+  # what frees the name. A normal exit keeps the plain 10s bound.
+  local -a _digest_rel_argv
+  _digest_rel_argv=(timeout 10)
+  if [ "${AFTER_RUN_SIGNALLED:-0}" -eq 1 ]; then _digest_rel_argv=(timeout -k 0.5 1); fi
   # Ownership is read from the hub row itself: `mine:true` (this member took it) or, when the
   # row does not say so, a holder equal to the one recorded at acquire. The real CLI's
   # `acquired:` line carries no `holder=` token, so requiring the recorded holder left every
   # lock this lane took on the hub for the whole 86400 s TTL (12-19 fkv/fp8/fla: same-ticket
   # fix rounds all answered lane_busy). Only OUR lock is released; someone else's stays.
-  holder="$(_fleet_run_nolock timeout 10 "$fleet" lock list --json 2>/dev/null | node -e '
+  holder="$(_fleet_run_nolock "${_digest_rel_argv[@]}" "$fleet" lock list --json 2>/dev/null | node -e '
     const s = require("fs").readFileSync(0, "utf8");
     let rows; try { const v = JSON.parse(s); rows = Array.isArray(v) ? v : [v]; }
     catch { try { rows = s.trim().split(/\n/).filter(l => l.trim().startsWith("{")).map(line => JSON.parse(line)); } catch { process.exit(1); } }
@@ -1376,14 +1396,14 @@ _digest_lock_release() {
     process.stdout.write("holder:" + row.holder);
   ' "$DIGEST_LOCK_NAME" 2>/dev/null)" || holder=""
   if [ "$holder" != "mine:" ] && { [ -z "$DIGEST_LOCK_HOLDER" ] || [ "$holder" != "holder:$DIGEST_LOCK_HOLDER" ]; }; then
-    echo "digest-lock: could not verify holder of $DIGEST_LOCK_NAME; leaving lock untouched" >&2
+    _digest_lock_note "could not verify holder of $DIGEST_LOCK_NAME; leaving lock untouched (list query failed or the row is not ours)"
     DIGEST_LOCK_NAME=""
     return 0
   fi
-  out="$(_fleet_run_nolock timeout 10 "$fleet" lock release "$DIGEST_LOCK_NAME" 2>/dev/null)"
+  out="$(_fleet_run_nolock "${_digest_rel_argv[@]}" "$fleet" lock release "$DIGEST_LOCK_NAME" 2>/dev/null)"
   case "$out" in
     "released:"*) : ;;
-    *) echo "digest-lock: could not release $DIGEST_LOCK_NAME; the TTL expires it" >&2 ;;
+    *) _digest_lock_note "could not release $DIGEST_LOCK_NAME; the TTL expires it (release answered: ${out:-<empty>})" ;;
   esac
   DIGEST_LOCK_NAME=""
   return 0
@@ -8897,11 +8917,30 @@ if [ -n "${FLEET_TASK_RESOLVED:-}" ] && [ "$ALLOW_PARALLEL" -eq 0 ] && [ "${FLEE
   # means "never ours" (the lane_busy refusal above exits before reaching here).
   _ticket_lock_owner_pid="$$"
 fi
-# digest_self_held_check <lock-list-json> <ticket> <this-run-id> <runs-dir>
-# Splits a same-member-held digest:<ticket> (the pre-acquire `lock list` row with
-# mine:true) into the two cases the acquire answer cannot tell apart:
+# digest_self_held_check <lock-list-json> <ticket> <this-run-id> <runs-dir> [seat-ids]
+# Splits a self-held digest:<ticket> (the pre-acquire `lock list` row that says mine:true,
+# or whose holder equals one of the newline-separated seat identity candidates in $5 —
+# the 12-24 rows carry the seat address as holder while mine stays session-relative) into
+# the two cases the acquire answer cannot tell apart:
 #   rc 0 — proceed: no self-held row, no live foreign run, or the runs dir is
 #          unreadable (degrade; never invent a refusal from a missing read).
+#          With a self-held row whose run is DEAD (no live pid, manifest terminal)
+#          the scan prints `self-dead <expires_at>` and the caller sets
+#          DIGEST_SELF_DEAD_LOCK=1: the name is ours but its run ended without
+#          releasing (lane locklk1-1224), so the caller releases the stale name and
+#          re-acquires instead of trusting a same-member refresh that the hub may
+#          refuse. 12-24 locklk2 tightening: `self-dead` additionally requires the
+#          lock to be PROVABLY the one that dead run took — the row carries
+#          expires_at (this lane acquires with a fixed --ttl 86400, so the take
+#          time is derivable), a terminal manifest whose start..end window covers
+#          that take time (120 s slack) and whose recorded process is gone, no
+#          same-ticket manifest unreadable or without an end record, and the row's
+#          member (when it names one) equal to this seat's identity — mine/holder
+#          can resolve at courier level, a sibling seat must not be steamrolled.
+#          Anything short of that prints nothing: no takeover, the acquire
+#          decides — the same fail-closed lane_busy as before.
+#          DIGEST_SELF_DEAD_EXPIRES_AT carries JSON.stringify(expires_at) so the
+#          caller can re-verify the same original string or number before releasing.
 #   rc 10 — refuse: a *.manifest.json in the runs dir names this ticket, a
 #          different run_id, is non-terminal (ended_at and final_status both
 #          empty) and its pid is alive (kill -0, EPERM = alive — the same
@@ -8914,11 +8953,73 @@ fi
 # skipped when there is no self-held row, so foreign holders and a missing
 # fleet answer keep their existing behaviour.
 DIGEST_SELF_BUSY_RUN="" DIGEST_SELF_BUSY_PID="" DIGEST_SELF_BUSY_HOLDER=""
+DIGEST_SELF_DEAD_LOCK=0 DIGEST_SELF_DEAD_EXPIRES_AT=""
+# _digest_seat_id_candidates <fleet-bin> — this seat's identity strings for the takeover
+# judgment (lane locklk1-1224), one per line: the env seat vars first (the caller already
+# knows its seat), then ONE bounded `fleet whoami --json` (address and member — the hub
+# records the seat address as the lock row's holder; 12-24: the stale rows carry
+# member `…/<seat>` while a re-dispatch from the same seat answers mine:false, so the
+# holder match is what keeps the takeover inside "same seat" without trusting the
+# session-relative mine). Empty output = no identity: the judgment stays mine:true-only,
+# never wider.
+_digest_seat_id_candidates() {
+  local bin="$1" out="" f
+  for f in "${FLEET_ADDRESS:-}" "${AUTOPILOT_FLEET_ADDRESS:-}" "${FLEET_MEMBER:-}" "${FLEET_SEAT:-}"; do
+    [ -n "$f" ] && printf '%s\n' "$f"
+  done
+  case "$bin" in
+    *[/.]*) [ -x "$bin" ] || return 0 ;;
+    *) command -v "$bin" >/dev/null 2>&1 || return 0 ;;
+  esac
+  out="$(timeout 5 "$bin" whoami --json 2>/dev/null)" || out=""
+  [ -n "$out" ] || return 0
+  printf '%s\n' "$out" | node -e '
+    const s = require("fs").readFileSync(0, "utf8");
+    try { const v = JSON.parse(s);
+      for (const k of ["address", "member"]) if (v && typeof v[k] === "string" && v[k]) process.stdout.write(v[k] + "\n");
+    } catch {}
+  ' 2>/dev/null || true
+  return 0
+}
+# digestExpiresEpoch — the ONE expiry parser (locklk5, locklk8). A positive
+# integer number, or a string that is YYYY-MM-DDTHH:MM:SS with an optional
+# fraction and a required trailing Z. A digit string is not a time: strings
+# are UTC timestamps ending in Z, nothing else. Every other shape is NaN, and
+# a takeover that cannot parse the expiry does not proceed. This function
+# answers "is this a usable time" and feeds the take-time window. It does not
+# decide whether two expires_at values are the same hold: the recheck compares
+# the original string or the original number.
+_DIGEST_EXPIRES_FN='function digestExpiresEpoch(v) {
+  if (typeof v === "number" && Number.isInteger(v) && v > 0) return v;
+  if (typeof v === "string" && /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?Z$/.test(v)) {
+    const t = Date.parse(v);
+    if (Number.isNaN(t)) return NaN;
+    // Calendar fields must survive a UTC round-trip. Date.parse accepts
+    // overflow (Feb 31, second 60) by rolling them forward; that is not the
+    // timestamp the row named. Year through second only — the fraction stays
+    // on the returned epoch for the window, and is not an equality key.
+    if (new Date(t).toISOString().slice(0, 19) !== v.slice(0, 19)) return NaN;
+    return t / 1000;
+  }
+  return NaN;
+}
+function digestMemberIsSelf(member, ids) {
+  // No value, an empty string, or a string equal to this seat. An array, a
+  // number, or any other type is not this seat (a recheck must not release).
+  if (member == null) return true;
+  if (typeof member !== "string") return false;
+  if (member === "") return true;
+  return ids.has(member);
+}
+'
 digest_self_held_check() {
-  _dsh_list="$1"; _dsh_ticket="$2"; _dsh_self="$3"; _dsh_dir="$4"
-  _dsh_out="$(node -e '
+  _dsh_list="$1"; _dsh_ticket="$2"; _dsh_self="$3"; _dsh_dir="$4"; _dsh_seats="$5"
+  DIGEST_SELF_DEAD_LOCK=0
+  DIGEST_SELF_DEAD_EXPIRES_AT=""
+  _dsh_out="$(node -e "${_DIGEST_EXPIRES_FN}"'
     const fs = require("fs"), path = require("path");
-    const [s, want, self, dir] = process.argv.slice(1);
+    const [s, want, self, dir, seatIds] = process.argv.slice(1);
+    const ids = new Set((seatIds || "").split(/\s+/).filter(Boolean));
     const alive = (pid) => {
       if (!Number.isInteger(pid) || pid <= 0) return false;
       try { process.kill(pid, 0); return true; }
@@ -8928,6 +9029,17 @@ digest_self_held_check() {
       if (typeof v === "number" && Number.isInteger(v) && v > 0) return v;
       if (typeof v === "string" && /^[0-9]+$/.test(v) && Number(v) > 0) return Number(v);
       return 0;
+    };
+    const one = (x) => String(x == null ? "?" : x).replace(/["\\]/g, "").replace(/[^\x21-\x7e]/g, "?").slice(0, 120);
+    // epoch seconds from a number, a digits string, or an ISO timestamp; NaN when unusable
+    const toEpoch = (v) => {
+      if (typeof v === "number" && Number.isFinite(v)) return v;
+      if (typeof v === "string") {
+        if (/^[0-9]+$/.test(v)) return Number(v);
+        const t = Date.parse(v);
+        if (!Number.isNaN(t)) return Math.round(t / 1000);
+      }
+      return NaN;
     };
     const name = "digest:" + want;
     let rows = [];
@@ -8940,20 +9052,48 @@ digest_self_held_check() {
         }
       }
     }
-    const selfHeld = rows.find((o) => o && o.name === name && o.mine === true && (!o.state || o.state === "ACTIVE"));
+    const selfHeld = rows.find((o) => o && o.name === name && (!o.state || o.state === "ACTIVE")
+      && (o.mine === true || (typeof o.holder === "string" && ids.has(o.holder))));
     if (!selfHeld) process.exit(0);
-    const one = (x) => String(x == null ? "?" : x).replace(/["\\]/g, "").replace(/[^\x21-\x7e]/g, "?").slice(0, 120);
     if (!dir) process.exit(0);
+    // lane locklk2-1224: the takeover must prove the lock is the one the dead run took.
+    // mine/holder can resolve at courier level, so a sibling seat of the same courier is
+    // excluded by the row member when it names one that is not this seat.
+    const memberOk = digestMemberIsSelf(selfHeld.member, ids);
+    const expExact = digestExpiresEpoch(selfHeld.expires_at);
+    const expiresOk = Number.isFinite(expExact) && expExact > 0;
+    // Equality keeps the fraction. The take window stays in whole seconds.
+    const exp = expiresOk ? Math.round(expExact) : expExact;
+    const lockTaken = expiresOk ? exp - 86400 : NaN; // this lane acquires with a fixed --ttl 86400
+    let sawTicketManifest = false;
+    let blocked = false;
+    let evidence = false;
     let names;
     try { names = fs.readdirSync(dir); } catch { process.exit(0); } // unreadable/missing runs dir: degrade
     for (const n of names) {
       if (!n.endsWith(".manifest.json")) continue;
+      // Unreadable, or readable but not a record: block only when the filename is
+      // this run own manifest. Another ticket broken file must not veto a takeover.
+      const namesThisRun = n === self + ".manifest.json";
       let m;
-      try { m = JSON.parse(fs.readFileSync(path.join(dir, n), "utf8")); } catch { continue; }
-      if (!m || typeof m !== "object" || Array.isArray(m)) continue;
-      if (String(m.fleet_task || "") !== want) continue;
-      if (m.ended_at !== null && m.ended_at !== undefined && String(m.ended_at) !== "") continue;
-      if (m.final_status !== null && m.final_status !== undefined && String(m.final_status) !== "") continue;
+      try { m = JSON.parse(fs.readFileSync(path.join(dir, n), "utf8")); } catch { if (namesThisRun) blocked = true; continue; }
+      if (!m || typeof m !== "object" || Array.isArray(m)) { if (namesThisRun) blocked = true; continue; }
+      if (String(m.fleet_task || "") !== want) continue; // readable, different ticket: not a veto
+      sawTicketManifest = true;
+      const terminal = (m.ended_at !== null && m.ended_at !== undefined && String(m.ended_at) !== "")
+        || (m.final_status !== null && m.final_status !== undefined && String(m.final_status) !== "");
+      if (!terminal) blocked = true; // same ticket, no end record
+      else {
+        // A missing or illegal pid is not evidence the process is gone.
+        const tpid = pidOf(m.pid);
+        if (!tpid) { blocked = true; continue; }
+        if (alive(tpid)) continue;
+        const startE = toEpoch(m.started_epoch != null ? m.started_epoch : m.started_at);
+        const endE = toEpoch(m.ended_epoch != null ? m.ended_epoch : m.ended_at);
+        if (!Number.isFinite(startE) || !Number.isFinite(endE)) { blocked = true; continue; }
+        if (Number.isFinite(lockTaken) && startE - 120 <= lockTaken && lockTaken <= endE + 120) evidence = true;
+        continue;
+      }
       const pid = pidOf(m.pid);
       if (!alive(pid)) continue;
       const rid = typeof m.run_id === "string" && m.run_id ? m.run_id : n.replace(/\.manifest\.json$/, "");
@@ -8961,9 +9101,24 @@ digest_self_held_check() {
       process.stdout.write(rid + "\t" + pid + "\t" + one(selfHeld.holder));
       process.exit(10);
     }
+    // A self-held row whose scan found a manifest for this ticket and no live run: the
+    // run ended without releasing (the 12-24 leak). `self-dead` tells the caller to
+    // release the stale name and re-acquire — but only when the hold is provably the
+    // dead run own take (window covers the derived take time, nothing unreadable or
+    // unended blocks it, the row member is this seat). NO manifest for the ticket,
+    // an unreadable or missing dir, and a corrupt record all print nothing: no
+    // takeover, the acquire decides — 查不出來照舊擋.
+    if (evidence && !blocked && memberOk && expiresOk) {
+      // JSON keeps a number a number and a string a string across the shell boundary.
+      process.stdout.write("self-dead " + JSON.stringify(selfHeld.expires_at));
+    }
     process.exit(0);
-  ' "$_dsh_list" "$_dsh_ticket" "$_dsh_self" "$_dsh_dir" 2>/dev/null)"
+  ' "$_dsh_list" "$_dsh_ticket" "$_dsh_self" "$_dsh_dir" "$_dsh_seats" 2>/dev/null)"
   _dsh_rc=$?
+  if [ "$_dsh_rc" -eq 0 ] && [ "${_dsh_out%% *}" = "self-dead" ] && [ "$_dsh_out" != "self-dead" ]; then
+    DIGEST_SELF_DEAD_LOCK=1
+    DIGEST_SELF_DEAD_EXPIRES_AT="${_dsh_out#* }"
+  fi
   if [ "$_dsh_rc" -eq 10 ]; then
     DIGEST_SELF_BUSY_RUN="${_dsh_out%%$'\t'*}"
     _dsh_rest="${_dsh_out#*$'\t'}"
@@ -9021,13 +9176,74 @@ if [ -n "${FLEET_TASK_RESOLVED:-}" ] && [ "$ALLOW_PARALLEL" -eq 0 ] && [ "${FLEE
     # unreadable runs dir is NOT rc 10: that check must never invent a
     # refusal from a missing read.
     _digest_pre="$(timeout 20 "$_digest_fleet" lock list --json 2>/dev/null)" || _digest_pre=""
+    # Same-seat identity for the self-held judgment: only resolved when the pre-list
+    # actually mentions this ticket's digest name, so a dispatch that holds no stale row
+    # never pays the whoami call. Empty candidates = mine:true-only judgment.
+    _digest_seat_ids=""
+    if printf '%s' "$_digest_pre" | grep -q "digest:${FLEET_TASK_RESOLVED}"; then
+      _digest_seat_ids="$(_digest_seat_id_candidates "$_digest_fleet")"
+    fi
     digest_self_held_check "$_digest_pre" "$FLEET_TASK_RESOLVED" "$DISPATCH_RUN_ID" \
-      "${MANIFEST_DIR_PATH:-${AUTOPILOT_DISPATCH_RUNS_DIR:-}}" ; _digest_pre_rc=$?
+      "${MANIFEST_DIR_PATH:-${AUTOPILOT_DISPATCH_RUNS_DIR:-}}" "$_digest_seat_ids" ; _digest_pre_rc=$?
     if [ "$_digest_pre_rc" -eq 10 ] && [ -n "$DIGEST_SELF_BUSY_RUN" ] && [ -n "$DIGEST_SELF_BUSY_PID" ]; then
       echo "digest-lock: digest:${FLEET_TASK_RESOLVED} already held by this seat's live run ${DIGEST_SELF_BUSY_RUN} (pid ${DIGEST_SELF_BUSY_PID}); refusing to start a second dispatch" >&2
       printf '{"status":"lane_busy","task":"%s","digest_holder":"%s","holder_run_id":"%s","holder_pid":%s}\n' \
         "$FLEET_TASK_RESOLVED" "$(_flat_json_escape "${DIGEST_SELF_BUSY_HOLDER:-self}")" "$(_flat_json_escape "$DIGEST_SELF_BUSY_RUN")" "${DIGEST_SELF_BUSY_PID:-null}"
       exit 75
+    fi
+    # Takeover (lane locklk1-1224): the row is provably ours — mine:true to THIS member, or
+    # its holder equals this seat's own identity — and the runs-dir scan found no live run:
+    # the previous execution ended without releasing (the 12-24 addfaillock3 leak:
+    # re-dispatch 3 min later answered lane_busy against our own dead lock, holder = this
+    # seat). lane locklk2-1224: the scan already proved the lock is that dead run's own —
+    # the row's expires_at derives a take time inside the dead run's manifest window, no
+    # same-ticket manifest is unreadable or unended, and the row member is this seat — so
+    # a lock a sibling seat or a still-live dispatch took is NOT released here. Release
+    # the stale name FIRST, then acquire fresh below: relying on a same-member refresh
+    # left the takeover at the mercy of the hub's same-member answer.
+    # A live run refused above; a row that is not provably ours, and a scan that cannot
+    # decide (no/unreadable runs dir), never reach this branch — the acquire below
+    # decides, exactly as before.
+    if [ "$_digest_pre_rc" -eq 0 ] && [ "${DIGEST_SELF_DEAD_LOCK:-0}" -eq 1 ]; then
+      # lane locklk2-1224: re-list BEFORE releasing — the takeover may only release the
+      # SAME hold it judged dead. An expires_at that changed (or a row gone) between the
+      # pre-list and now means the name changed hands; leave it alone, the acquire below
+      # decides.
+      _digest_recheck="$(_fleet_run_nolock timeout 10 "$_digest_fleet" lock list --json 2>/dev/null)" || _digest_recheck=""
+      # Same three judgments as the pre-list, on the fresh row: ours, member (when
+      # set) is this seat, and expires_at is the same original value. Two strings
+      # must be identical; two numbers compare as numbers; a string and a number
+      # are not the same hold. digestExpiresEpoch is not this comparison — it only
+      # decides whether the pre-list expiry is a usable time and where the window
+      # sits. All three, or the name is left for the acquire.
+      _digest_recheck_ok="$(printf '%s' "$_digest_recheck" | node -e "${_DIGEST_EXPIRES_FN}"'
+    const s = require("fs").readFileSync(0, "utf8");
+    const ids = new Set(String(process.argv[3] || "").split(/\s+/).filter(Boolean));
+    let rows = [];
+    try { const v = JSON.parse(s); rows = Array.isArray(v) ? v : [v]; }
+    catch { for (const line of s.split(/\n/)) { if (!line.trim()) continue; try { rows.push(JSON.parse(line)); } catch {} } }
+    const row = rows.find((o) => o && o.name === "digest:" + process.argv[1] && (!o.state || o.state === "ACTIVE"));
+    if (!row) process.exit(0);
+    const ours = row.mine === true || (typeof row.holder === "string" && ids.has(row.holder));
+    const memberOk = digestMemberIsSelf(row.member, ids);
+    const now = row.expires_at;
+    let was;
+    try { was = JSON.parse(process.argv[2]); } catch { was = undefined; }
+    const expiresSame = (typeof now === "number" && typeof was === "number" && now === was)
+      || (typeof now === "string" && typeof was === "string" && now === was);
+    if (ours && memberOk && expiresSame) process.stdout.write("1");
+  ' "$FLEET_TASK_RESOLVED" "$DIGEST_SELF_DEAD_EXPIRES_AT" "$_digest_seat_ids" 2>/dev/null)" || _digest_recheck_ok=""
+      if [ "$_digest_recheck_ok" = 1 ]; then
+        _digest_stale="$(_fleet_run_nolock timeout 10 "$_digest_fleet" lock release "digest:${FLEET_TASK_RESOLVED}" 2>/dev/null)"
+        case "$_digest_stale" in
+          "released:"*) : ;;
+          *) _digest_lock_note "could not take over the stale self-held digest:${FLEET_TASK_RESOLVED} (release answered: ${_digest_stale:-<empty>}); the acquire decides" ;;
+        esac
+        unset _digest_stale
+      else
+        _digest_lock_note "not taking over digest:${FLEET_TASK_RESOLVED}: the lock row changed between lists (seat, member, or expires_at no longer match ${DIGEST_SELF_DEAD_EXPIRES_AT:-<empty>}); the acquire decides"
+      fi
+      unset _digest_recheck _digest_recheck_ok
     fi
     # 86400 s TTL: a backstop for a killed process (the release in cleanup is the norm). It
     # must outlive the longest lane (the local hard timeout defaults to 4 h), and it bounds
@@ -20703,6 +20919,42 @@ detached_main() {
   fi
   set -uo pipefail
   IN_DETACHED_CHILD=1
+  # Every exit path of this child releases the digest lock it owns (lane locklk1-1224):
+  # the closeout's explicit release covers the post-result path, but a worker kill, an
+  # interrupt or an early return (stage-transfer failure) must not leave the name ACTIVE
+  # for the whole TTL — the child installs no cleanup EXIT trap of its own. The helper is
+  # idempotent (the first attempt clears DIGEST_LOCK_NAME), so composing with the closeout
+  # release and _ticket_lock_release's own digest pass is safe. INT/TERM/HUP funnel through
+  # `exit` because a default signal disposition kills the shell WITHOUT running the EXIT
+  # trap; AFTER_RUN_SIGNALLED marks the interrupt so the hook never runs on a dead run.
+  trap '_digest_lock_release' EXIT
+  # lane locklk2-1224: the INT/TERM/HUP traps used to only mark + exit — the engine tree
+  # kept running as an orphan until its own timeout. Each handler now stops the worker
+  # THIS dispatch started first (TERM the worker session, bounded grace, then KILL) and
+  # the heartbeat beat, THEN exits with the same code as before the change; the EXIT
+  # trap above still releases the digest lock. _detach_stop_engine/_detach_signal_exit
+  # are defined here so they cross the detach boundary inside detached_main itself.
+  _detach_stop_engine() {
+    [ -n "${WORKER_SID:-}" ] || return 0
+    declare -F _watchdog_signal_worker >/dev/null 2>&1 || return 0
+    _watchdog_signal_worker TERM || return 0
+    local i
+    for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+      kill -0 "${WORKER_RP:-}" 2>/dev/null || break
+      sleep 0.1
+    done
+    _watchdog_signal_worker KILL || true # sweep TERM-ignoring stragglers; a dead group errors harmlessly
+    return 0
+  }
+  _detach_signal_exit() { # <exit-code> — mark the interrupt, stop own engine, then exit
+    AFTER_RUN_SIGNALLED=1
+    _detach_stop_engine
+    [ -n "${hb_pid:-}" ] && kill "$hb_pid" 2>/dev/null
+    exit "$1"
+  }
+  trap '_detach_signal_exit 130' INT
+  trap '_detach_signal_exit 143' TERM
+  trap '_detach_signal_exit 129' HUP
   # The hook runs at most once per attempt, ever: the child snapshots AFTER_RUN_DONE=0 for its
   # own post-result call; the parent's cleanup (which also sources this state file) only writes
   # the unknown verdict when the child died before running it (receipt absent => no double call).
@@ -20832,6 +21084,14 @@ detached_main() {
   else
     _detach_exit_sidecar_write "$OUTCOME_EXIT"
   fi
+  # Digest release: UNCONDITIONAL in this child and OUTSIDE the hook gate below (lane
+  # locklk1-1224). The old placement inside `AFTER_RUN_CMD` + ticket-lock gates skipped it
+  # whenever no --after-run hook was configured or the ticket-lock file was already gone,
+  # and the name then sat ACTIVE for the whole TTL — silently, because the detached
+  # child's stderr is /dev/null. This child is the lock owner after detach (the parent
+  # cleared its copy at spawn); the helper is idempotent, so composing with
+  # _ticket_lock_release's own digest pass and the detached_main EXIT trap is safe.
+  _digest_lock_release
   # Lane hook (plan 2026-12-18-lane-launch.md): the detached child owns the hook. Result and
   # exit sidecar are now durable; persist the impl JSON, release this attempt's ticket lock
   # (MUST-FIX self-lock-still-fails: the parent still holds the inherited flock across
@@ -20855,7 +21115,6 @@ detached_main() {
       # its own copy after spawn and left digest + holder metadata in place until now.
       # Releasing here drops the last flock copy before the hook, so a fix-round
       # re-dispatch is not blocked by this attempt's own lock.
-      declare -F _digest_lock_release >/dev/null 2>&1 && _digest_lock_release || true
       _ticket_lock_release
     fi
     lane_after_run_hook || true
@@ -21094,7 +21353,7 @@ dispatch_detached_run() {
       _wt_has_control_chars _wt_resolve_repo_root _wt_read_marker_created_at _wt_json_escape _wt_is_live \
       _wt_read_schema2_marker _wt_record_retention _wt_residue_lease_hours \
       _wt_removal_log_script _wt_check_live_or_log_skip _wt_log_removal \
-      dispatch_residue_closeout target_release_step _target_release_record _lane_hook_state_dir _lane_hook_write_receipt lane_after_run_hook fleet_relay_step _ticket_lock_owned _ticket_lock_family_pid _ticket_lock_release _digest_lock_release _resume_on_timeout_eligible collapse_worktree_after_release _fleet_run_nolock 2>/dev/null || true
+      dispatch_residue_closeout target_release_step _target_release_record _lane_hook_state_dir _lane_hook_write_receipt lane_after_run_hook fleet_relay_step _ticket_lock_owned _ticket_lock_family_pid _ticket_lock_release _digest_lock_note _digest_lock_release _resume_on_timeout_eligible collapse_worktree_after_release _fleet_run_nolock 2>/dev/null || true
   } > "$state_file.tmp"
     # TEST-ONLY negative-control seam (applied ONLY here, honoured ONLY with
     # AUTOPILOT_TEST_ALLOW_HETERO_SEAMS=1 — the BL-0099 guard above drops it otherwise):
@@ -21319,7 +21578,12 @@ dispatch_detached_run() {
     fi
   else
     emit "failure" "" 0 0 0 "$WT" "detached worker produced no result file (run-id=$RUN_ID stage=$STAGE)"
-    out_rc=1
+    # No result file: only HUP/INT/TERM (129/130/143) pass through. SIGKILL is
+    # 137 and every other death returns 1. The status line above stays failure.
+    case "$wait_rc" in
+      129|130|143) out_rc="$wait_rc" ;;
+      *) out_rc=1 ;;
+    esac
     # No result file means the child died before its closeout — it never landed the
     # sidecar either; this terminal decision owes the waiter one (01MAF5TRCK0CETR6Q0D2DNC9CF).
     [ -f "$EXIT_FILE" ] || _detach_exit_sidecar_write "$out_rc"

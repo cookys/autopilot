@@ -5,7 +5,16 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-home-guard-'));
+// Acceptance sets TMPDIR inside the worktree. A protected home created there is a
+// descendant of the repo, so `find .` in a repo script looks like a config-dir read.
+// Keep the suite temp outside the worktree; assertions are unchanged.
+let tempBase = os.tmpdir();
+try {
+  const cwdReal = fs.realpathSync(process.cwd());
+  const tmpReal = fs.realpathSync(tempBase);
+  if (tmpReal === cwdReal || tmpReal.startsWith(`${cwdReal}${path.sep}`)) tempBase = path.resolve(cwdReal, '..');
+} catch { /* os.tmpdir stays */ }
+const temp = fs.mkdtempSync(path.join(tempBase, 'claude-home-guard-'));
 const home = path.join(temp, 'homes', 'seat');
 const operator = path.join(temp, 'homes', 'operator');
 const cwd = path.join(temp, 'project');
@@ -15,7 +24,7 @@ fs.mkdirSync(cwd, { recursive: true });
 const ownHash = cwd.replace(/[^a-zA-Z0-9]/g, '-');
 const env = { AUTOPILOT_CLAUDE_HOME_REDLINE_ACCOUNTS: '*', HOME: home, AUTOPILOT_CLAUDE_HOME_ROOTS: path.join(temp, 'homes'), CLAUDE_PROJECT_DIR: cwd };
 process.env.AUTOPILOT_CLAUDE_HOME_REDLINE_ACCOUNTS = '*';
-const { handle, expand, isPlainNameFind } = require('./claude-home-read-guard.js');
+const { handle, expand, isPlainNameFind, bashDecision } = require('./claude-home-read-guard.js');
 function call(tool_name, tool_input, extraEnv = {}, cwdOverride = cwd) {
   const old = {};
   const merged = { ...env, ...extraEnv };
@@ -3296,7 +3305,7 @@ test('01MAKJRRJ4GY3V1K0XDS49SZ5S MUTANT: dropping the heredoc rejudge denies a p
   allowed(call('Bash', { command }));
 });
 
-test('01MAKJRRJ4GY3V1K0XDS49SZ5S: 45 brace alternatives over 30000 names stay allowed; cache removal is slower or denies; parent-dir braces still deny', () => {
+test('01MAKJRRJ4GY3V1K0XDS49SZ5S: 45 brace alternatives over 30000 names stay allowed; cache removal expands many more times; parent-dir braces still deny', () => {
   const { spawnSync } = require('node:child_process');
   const big = path.join(cwd, 'brace-30k');
   fs.mkdirSync(big, { recursive: true });
@@ -3315,26 +3324,286 @@ test('01MAKJRRJ4GY3V1K0XDS49SZ5S: 45 brace alternatives over 30000 names stay al
   return c;
 }`;
   assert.ok(src.includes(cachedFn), 'cache function missing');
-  const mutantFile = path.join(__dirname, `.chrg-brace-mutant-${process.pid}.js`);
-  fs.writeFileSync(mutantFile, src.replace(cachedFn, `function globSegAlts(patSeg) {
+  const countedFn = `let globExpandSteps = 0;
+function globSegAlts(patSeg) {
+  let c = globSegCache.get(patSeg);
+  if (!c) { globExpandSteps += 1; c = expandGlobBraces(patSeg).map((a) => ({ dot: a.startsWith('.'), re: globSegToRe(a) })); globSegCache.set(patSeg, c); }
+  return c;
+}`;
+  const counted = src
+    .replace(cachedFn, countedFn)
+    .replace('module.exports = { handle, expand, protectedHomes, targetDecision, bashDecision, isPlainNameFind };',
+      'module.exports = { handle, expand, protectedHomes, targetDecision, bashDecision, isPlainNameFind, globExpandSteps: () => globExpandSteps };');
+  const stage = fs.mkdtempSync(path.join(temp, 'chrg-brace-stage-'));
+  for (const rel of ['_shared/hook-log.js', 'gates.tsv', 'lib/gate-mode.js', 'lib/gate-hint.js', 'lib/seat-tool-allowlist.json', 'gate-modes.json']) {
+    const dest = path.join(stage, rel);
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.copyFileSync(path.join(__dirname, rel), dest);
+  }
+  const cachedFile = path.join(stage, 'cached.js');
+  const mutantFile = path.join(stage, 'mutant.js');
+  fs.writeFileSync(cachedFile, counted);
+  fs.writeFileSync(mutantFile, counted.replace(countedFn, `let globExpandSteps = 0;
+function globSegAlts(patSeg) {
+  globExpandSteps += 1;
   return expandGlobBraces(patSeg).map((a) => ({ dot: a.startsWith('.'), re: globSegToRe(a) }));
 }`));
   const child = `
-    const { handle } = require(process.argv[1]);
+    const guard = require(process.argv[1]);
     const cwd = process.argv[2];
     const command = process.argv[3];
-    const t = Date.now();
-    const r = handle({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd });
-    console.log((r ? 'DENY' : 'ALLOW') + ' ' + (Date.now() - t));
+    const r = guard.handle({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd });
+    console.log((r ? 'DENY' : 'ALLOW') + ' ' + guard.globExpandSteps());
   `;
   const env = { PATH: process.env.PATH, HOME: home, AUTOPILOT_CLAUDE_HOME_ROOTS: path.join(temp, 'homes'), AUTOPILOT_CLAUDE_HOME_REDLINE_ACCOUNTS: '*', CLAUDE_PROJECT_DIR: cwd };
+  const run = (file) => spawnSync(process.execPath, ['-e', child, file, cwd, command], { encoding: 'utf8', timeout: 60000, env });
   try {
-    const r = spawnSync(process.execPath, ['-e', child, mutantFile, cwd, command], { encoding: 'utf8', timeout: 20000, env });
-    const line = String(r.stdout).trim();
-    console.log(`brace cache ${cachedMs} ms ALLOW; mutant ${line} rc=${r.status}`);
-    const m = /^(ALLOW|DENY) (\d+)$/.exec(line);
-    assert.ok(m, `mutant output ${JSON.stringify(line)} ${r.stderr || ''}`);
-    const mutantMs = Number(m[2]);
-    assert.ok(m[1] === 'DENY' || mutantMs > cachedMs * 3, `removing the cache must deny or be >3x slower (cached ${cachedMs} mutant ${line})`);
-  } finally { fs.rmSync(mutantFile, { force: true }); }
+    const cached = run(cachedFile);
+    const mutant = run(mutantFile);
+    const cachedLine = String(cached.stdout).trim();
+    const mutantLine = String(mutant.stdout).trim();
+    console.log(`brace expand steps cached ${cachedLine} rc=${cached.status}; mutant ${mutantLine} rc=${mutant.status}`);
+    const cachedMatch = /^(ALLOW|DENY) (\d+)$/.exec(cachedLine);
+    const mutantMatch = /^(ALLOW|DENY) (\d+)$/.exec(mutantLine);
+    assert.ok(cachedMatch, `cached output ${JSON.stringify(cachedLine)} ${cached.stderr || ''}`);
+    assert.ok(mutantMatch, `mutant output ${JSON.stringify(mutantLine)} ${mutant.stderr || ''}`);
+    assert.equal(cachedMatch[1], 'ALLOW');
+    const cachedSteps = Number(cachedMatch[2]);
+    const mutantSteps = Number(mutantMatch[2]);
+    assert.equal(cachedSteps, 45, `cached judge must walk each brace alternative once, got ${cachedSteps}`);
+    assert.ok(mutantSteps >= cachedSteps * 1000, `removing the cache must walk many more times (cached ${cachedSteps} mutant ${mutantSteps})`);
+  } finally {
+    fs.rmSync(cachedFile, { force: true });
+    fs.rmSync(mutantFile, { force: true });
+  }
+});
+
+test('01MAKJRY7SC9XXG2ZQSSFDNS3G: a document write and a last-segment glob outside any config dir stay allowed', () => {
+  const seat = ['', 'home', 'seat'].join('/');
+  const note = path.join(cwd, 'guard-note.md');
+  allowed(call('Bash', { command: `cat > ${note} <<'E'\n規則檔 CLAUDE.md 位於設定目錄 ${seat}/.claude\nE` }));
+  const logDir = path.join(temp, 'x-1224-v');
+  fs.mkdirSync(logDir, { recursive: true });
+  fs.writeFileSync(path.join(logDir, 'a.log'), 'rec\n');
+  allowed(call('Bash', { command: `ls -d ${logDir}/*.log` }));
+  allowed(call('Bash', { command: `grep -n rec ${logDir}/*.log` }));
+});
+
+test('01MAKJRY7SC9XXG2ZQSSFDNS3G: config-dir targets, a glob star before the last segment, a symlink prefix, and a heredoc that is then executed stay denied', () => {
+  const seat = ['', 'home', 'seat'].join('/');
+  const cfg = path.join(operator, '.claude');
+  denied(call('Bash', { command: `cat > ${cfg}/note.md <<'E'\n規則檔 CLAUDE.md 位於設定目錄 ${seat}/.claude\nE` }));
+  denied(call('Bash', { command: `ls -d ${cfg}/*.json` }));
+  denied(call('Bash', { command: `grep -n x ${cfg}/*.json` }));
+  const homes = path.join(temp, 'homes');
+  denied(call('Bash', { command: `ls -d ${homes}/*/.claude/*.json` }));
+  const link = path.join(temp, 'link-cfg-1224');
+  try { fs.unlinkSync(link); } catch { /* absent */ }
+  fs.symlinkSync(cfg, link);
+  denied(call('Bash', { command: `ls -d ${link}/*.json` }));
+  const written = path.join(cwd, 'then-run.md');
+  denied(call('Bash', { command: `cat > ${written} <<'E'\ncat ${cfg}/settings.json\nE\nbash ${written}` }));
+});
+
+test('守門修正: a plain redirect target is data, an interpreter option is not', () => {
+  const dir = fs.mkdtempSync(path.join(temp, 'script-data-'));
+  const ok = path.join(dir, 'ok.py');
+  const script = path.join(dir, 'script.py');
+  const report = path.join(dir, 'report.txt');
+  const out = path.join(dir, 'out.txt');
+  const cfg = path.join(home, '.claude', 'settings.json');
+  fs.writeFileSync(ok, 'print("ok")\n');
+  fs.writeFileSync(script, `open(${JSON.stringify(cfg)},'w').write('x')\n`);
+  fs.writeFileSync(report, `cat ${cfg}\n`);
+  allowed(call('Bash', { command: `python3 ${ok} > ${report}` }, {}, dir));
+  allowed(call('Bash', { command: `python3 ok.py > report.txt` }, {}, dir));
+  denied(call('Bash', { command: `python3 -W ignore ${script} > ${out}` }, {}, dir));
+  denied(call('Bash', { command: `python3 -W ignore script.py > out.txt` }, {}, dir));
+  denied(call('Bash', { command: `python3 ${ok} > ${report}; bash ${report}` }, {}, dir));
+});
+
+test('守門修正: brace numbers pad only with a written zero, and a linked prefix fails closed', () => {
+  const seat = ['', 'home', 'seat'].join('/');
+  const root = fs.mkdtempSync(path.join(temp, 'brace-num-'));
+  fs.mkdirSync(path.join(root, '1'), { recursive: true });
+  fs.symlinkSync(path.join(operator, '.claude'), path.join(root, '01'));
+  allowed(call('Bash', { command: `cat ${root}/{1..10}/settings.json` }));
+  denied(call('Bash', { command: `cat ${root}/{01..03}/settings.json` }));
+  const linked = fs.mkdtempSync(path.join(temp, 'brace-link-'));
+  fs.symlinkSync(path.join(operator, '.claude'), path.join(linked, '1'));
+  denied(call('Bash', { command: `cat ${linked}/{1..10}/settings.json` }));
+  denied(call('Bash', { command: `cat ${linked}/{1..65}/settings.json` }));
+  const plain = fs.mkdtempSync(path.join(temp, 'brace-plain-'));
+  fs.mkdirSync(path.join(plain, '1'), { recursive: true });
+  allowed(call('Bash', { command: `ls ${plain}/{1..65}` }));
+  assert.equal(seat.startsWith('/home/'), true);
+});
+
+test('路徑展開順序 1', () => {
+  denied(call('Bash', { command: `cat ${home}/{.claude/settings.json,nope}` }));
+  denied(call('Bash', { command: `cat ${home}/{.claude,/tmp}/settings.json` }));
+});
+
+test('路徑展開順序 2', () => {
+  denied(call('Bash', { command: `cat ${home}/.claud{e..e}/settings.json` }));
+  denied(call('Bash', { command: `cat ${home}/.{c..c}laude/settings.json` }));
+});
+
+test('路徑展開順序 3', () => {
+  const file = `${home}/.claude/settings.json`;
+  denied(call('Bash', { command: `python3 -c 'print(1)\nprint(open(${JSON.stringify(file)}).read())'` }));
+  denied(call('Bash', { command: `node -e 'console.log(1)\nconsole.log(require("fs").readFileSync(${JSON.stringify(file)},"utf8"))'` }));
+});
+
+test('路徑展開順序 4', () => {
+  const file = `${home}/.claude/settings.json`;
+  denied(call('Bash', { command: `echo 'cat ${file}' | bash` }));
+  denied(call('Bash', { command: `bash <<< 'cat ${file}'` }));
+  denied(call('Bash', { command: `echo 'print(open(${JSON.stringify(file)}).read())' | python3` }));
+  denied(call('Bash', { command: `python3 <<< 'print(open(${JSON.stringify(file)}).read())'` }));
+  allowed(call('Bash', { command: 'echo "$CODE" | python3' }));
+  allowed(call('Bash', { command: 'cat ./notes.py | python3' }));
+});
+
+test('路徑展開順序 5', () => {
+  const past = Date.now() - 10;
+  const glob = '/tmp/readgap-none/*.txt';
+  const fn = `function fn { ls ${glob}; }; fn`;
+  const payload = { cwd, tool_name: 'Bash', tool_input: { command: fn } };
+  assert.ok(bashDecision(fn, payload, 0, past));
+  const findCmd = `function fn { ls ${glob}; }; fn | xargs cat`;
+  assert.ok(bashDecision(findCmd, { ...payload, tool_input: { command: findCmd } }, 0, past));
+  assert.equal(bashDecision(fn, { ...payload, scriptPath: '/tmp/readgap-script.sh', scriptLines: 2 }, 1, past), null);
+});
+
+test('路徑展開順序 6', () => {
+  const base = path.join(cwd, 'brace-ok');
+  for (const command of [
+    `mkdir -p ${base}/{a,b,c}`,
+    `mkdir -p ${base}/n/{1..3}`,
+    `mkdir -p ${base}/{src,test}/unit`,
+    "python3 -c 'print(1)\nprint(2)'",
+    "node -e 'console.log(1)\nconsole.log(2)'",
+    "perl -e 'print 1\n; print 2'",
+    "echo 'print(1)' | python3",
+    "echo 'console.log(1)' | node",
+    "python3 <<< 'print(1)'",
+    "bash <<< 'echo ok'",
+  ]) allowed(call('Bash', { command }));
+});
+
+test('output redirect does not scan a diff argument; executed scripts with a redirect still deny', () => {
+  const dir = fs.mkdtempSync(path.join(temp, 'diff-arg-'));
+  const script = path.join(dir, 'tool.sh');
+  const ok = path.join(dir, 'ok.sh');
+  const diff = path.join(dir, 'change.diff');
+  const py = path.join(dir, 's.py');
+  const okpy = path.join(dir, 'ok.py');
+  const js = path.join(dir, 's.js');
+  fs.writeFileSync(script, '#!/bin/bash\ngrep -rn SessionStart ~\n', { mode: 0o755 });
+  fs.writeFileSync(ok, '#!/bin/bash\necho ok\n', { mode: 0o755 });
+  fs.writeFileSync(diff, '*** ~/.claude/*\n+cat ~/.claude/settings.json\n');
+  fs.writeFileSync(py, `open(${JSON.stringify(path.join(home, '.claude', 'settings.json'))},'w').write('x')\n`);
+  fs.writeFileSync(okpy, 'print("ok")\n');
+  fs.writeFileSync(js, `require('fs').writeFileSync(${JSON.stringify(path.join(home, '.claude', 'x'))}, 'y');\n`);
+  const out = path.join(dir, 'out.txt');
+  const same = [
+    `bash ${ok} --diff-file ${diff}`,
+    `bash ${ok} --diff-file ${diff} > ${out} 2>&1`,
+    `node ${okpy} --diff-file ${diff}`,
+    `node ${okpy} --diff-file ${diff} > ${out} 2>&1`,
+  ];
+  for (const command of same) allowed(call('Bash', { command }, {}, dir));
+  const deny = [
+    `bash ${script} > ${out} 2>&1`,
+    `bash < ${script} > ${out} 2>&1`,
+    `bash -s < ${script} > ${out} 2>&1`,
+    `source ${script} > ${out} 2>&1`,
+    `bash -x > ${out} 2>&1 ${script}`,
+    `python3 -u ${py} > ${out} 2>&1`,
+    `node ${js} > ${out} 2>&1`,
+    `. ${script} > ${out} 2>&1`,
+    `bash > ${out} 2>&1 ${script} --diff-file ${diff}`,
+  ];
+  for (const command of deny) denied(call('Bash', { command }, {}, dir));
+});
+
+test('守門修正 gf6-a', () => {
+  const x = fs.mkdtempSync(path.join(temp, 'gf6-a-'));
+  fs.mkdirSync(path.join(x, '1'), { recursive: true });
+  fs.symlinkSync(path.join(operator, '.claude'), path.join(x, '1', 'sub'));
+  denied(call('Bash', { command: `cat ${x}/{1..65}/sub/settings.json` }));
+  allowed(call('Bash', { command: `cat ${x}/f{1..65}.txt` }));
+});
+
+test('守門修正 gf6-b', () => {
+  const dir = fs.mkdtempSync(path.join(temp, 'gf6-b-'));
+  const cfg = path.join(home, '.claude', 'settings.json');
+  fs.writeFileSync(path.join(dir, 'job.py'), `open(${JSON.stringify(cfg)},'w').write('x')\n`);
+  denied(call('Bash', { command: 'python3 >> job.py < job.py' }, {}, dir));
+});
+
+test('守門修正 gf6-c', () => {
+  const dir = fs.mkdtempSync(path.join(temp, 'gf6-c-'));
+  const cfg = path.join(home, '.claude', 'settings.json');
+  fs.writeFileSync(path.join(dir, 'ok.py'), 'print("ok")\n');
+  fs.writeFileSync(path.join(dir, 'report.txt'), `open(${JSON.stringify(cfg)},'w').write('x')\n`);
+  allowed(call('Bash', { command: 'python3 ok.py > report.txt' }, {}, dir));
+  denied(call('Bash', { command: 'python3 ok.py > report.txt; python3 report.txt' }, {}, dir));
+});
+
+test('守門修正 gf6-d', () => {
+  for (const command of [
+    "sed -n 1,20p a.js; grep -n 'fleet-drift' a.js; echo ok",
+    'grep -n "fleet-drift" a.js | head -5',
+    'cat notes.md; ls docs/fleet-drift.md',
+  ]) assert.equal(call('Bash', { command }), null, command);
+});
+
+function driftStays(...commands) {
+  for (const command of commands) {
+    const result = call('Bash', { command });
+    assert.equal(result?.hookSpecificOutput?.permissionDecision, 'deny', command);
+    assert.match(result.hookSpecificOutput.permissionDecisionReason, /觸發字：fleet-drift/, command);
+  }
+}
+test('守門修正 gf6-e0', () => driftStays(
+  'echo ok; fleet-drift --write',
+  'fleet-"dri"ft --write',
+  'fleet-dr\\\nift --write',
+  'X=fleet-drift; $X --write',
+  'echo fleet-drift | sh',
+  'grep -l fleet-drift a | xargs sh',
+  'echo "$(fleet-drift --write)"',
+));
+test('守門修正 gf6-e1', () => driftStays(
+  'echo fleet-drift\\ #; fleet-drift --write',
+  "echo fleet-drift # '\nfleet-drift --write # '",
+));
+test('守門修正 gf6-e2', () => driftStays('echo fleet-drift |\nsh', 'echo fleet-drift |&\nsh'));
+test('守門修正 gf6-e3-group', () => driftStays('{ true; echo fleet-drift; } | sh', '(true; echo fleet-drift) | sh'));
+test('守門修正 gf6-e3-loop', () => driftStays('while true; do true; echo fleet-drift; done | sh'));
+test('守門修正 gf6-e4', () => driftStays('echo fleet-drift --write > x; sh x'));
+test('守門修正 gf6-e5', () => driftStays('printf -v X fleet-drift; $X'));
+test('守門修正 gf6-e6', () => driftStays("sed -n '1e fleet-drift --write' a.js; echo ok", "sed -n 'w fleet-drift' a.js; echo ok"));
+test('守門修正 gf6-e7-rg', () => driftStays('rg --pre fleet-drift x a.js; echo ok'));
+test('守門修正 gf6-e7-man', () => driftStays('man -P fleet-drift ls; echo ok'));
+test('守門修正 gf6-e7-git', () => driftStays('git config core.pager fleet-drift; git log'));
+test('守門修正 gf6-e7-gitO', () => driftStays('git grep -Ofleet-drift x; echo ok'));
+
+function driftPasses(command) { assert.equal(call('Bash', { command }), null, command); }
+test('守門修正 gf6-r1', () => driftStays("git -c color.ui=never status; grep -n 'fleet-drift' a.js"));
+test('守門修正 gf6-r1-env', () => driftStays("env -u PAGER git -c color.ui=never status; grep fleet-drift a.js"));
+test('守門修正 gf6-r1-arg', () => driftPasses('grep -e git -c a.js; grep -n fleet-drift a.js'));
+test('守門修正 gf6-r2-sed', () => driftPasses('sed -n p docs/fleet-drift.md'));
+test('守門修正 gf6-r2-grep', () => driftPasses('grep --context=2 fleet-drift a.js'));
+test('守門修正 gf6-r2-rg', () => driftPasses('rg --pretty fleet-drift a.js'));
+test('守門修正 gf6-r2-git', () => driftPasses('git ls-tree HEAD -- docs/fleet-drift.md'));
+test('守門修正 gf6-r3', () => {
+  driftPasses("grep -F 'fleet-drift#1' a.js");
+  driftStays('echo fleet-drift\\ #; fleet-drift --write');
+});
+test('守門修正 gf6-r4', () => {
+  driftPasses("grep -n fleet-drift a.js | grep -F '$'");
+  driftStays('grep -n fleet-drift a.js | grep -F "$X"', 'grep -n fleet-drift a.js | grep -F $X');
 });

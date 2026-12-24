@@ -191,7 +191,9 @@ function classAllows(category, cmd) {
     };
     const launchWarns = [];
     if (categoryActive('depth0-secret-print')) {
-      const secret = cfg.secretMode === 'off' ? null : detectSecretPrint(cmd);
+      const secret = cfg.secretMode === 'off' ? null : detectSecretPrint(cmd, {
+        cwd: typeof payload.cwd === 'string' ? payload.cwd : '',
+      });
       const secretReason = secret && `${secret.why} (${secret.rule})`;
       if (secret && cfg.secretMode === 'block') {
         emitDeny(secretReason + gateHint('改用 node scripts/safe-inspect.js 看秘密（自動遮罩），或 grep -c / -l 只數不讀', 'docs/guide/safe-inspect.md'), 'depth0-secret-print');
@@ -229,6 +231,7 @@ function classAllows(category, cmd) {
         agentId: typeof payload.agent_id === 'string' ? payload.agent_id : '',
         sessionId: typeof payload.session_id === 'string' ? payload.session_id : '',
         cwd: typeof payload.cwd === 'string' && payload.cwd ? payload.cwd : process.cwd(),
+        scratchpadDir: typeof payload.scratchpad_dir === 'string' ? payload.scratchpad_dir : '',
       };
       const sr = cfg.subagentRmMode === 'off' ? null : detectSubagentRmOutsideScratch(cmd, rmOpts);
       const srRewrite = sr && sr.rewrite ? `\n改寫後的指令（直接照抄）：${sr.rewrite}` : '';

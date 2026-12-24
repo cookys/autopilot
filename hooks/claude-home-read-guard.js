@@ -1023,13 +1023,19 @@ function cwdBeforeGroup(prefix, payload, homes) {
   }
   return entered || cwd;
 }
+const globSegCache = new Map();
+function globSegAlts(patSeg) {
+  let c = globSegCache.get(patSeg);
+  if (!c) { c = expandGlobBraces(patSeg).map((a) => ({ dot: a.startsWith('.'), re: globSegToRe(a) })); globSegCache.set(patSeg, c); }
+  return c;
+}
 function globSegMatches(patSeg, literal) {
   if (patSeg === '**') return true;
   if (/[!+@]\(/.test(patSeg)) return true;
-  const alts = expandGlobBraces(patSeg);
+  const alts = globSegAlts(patSeg);
   if (alts.length >= 64) return true;
   // Shell semantics: an alternative that does not start with a literal dot never matches a dot-name.
-  return alts.some((a) => (!globShellDots || !literal.startsWith('.') || a.startsWith('.')) && globSegToRe(a).test(literal));
+  return alts.some((a) => (!globShellDots || !literal.startsWith('.') || a.dot) && a.re.test(literal));
 }
 function globPathCanReach(patSegs, targetSegs, allowAncestor = false) {
   const seen = new Set();
@@ -2506,6 +2512,42 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
   }
   return null;
 }
+// Plain document writes: a command made ONLY of the lines below runs no text it writes, so a quoted here-doc body
+// saved to a .md/.txt file is data. Returns the command with those bodies removed, or null when any line is not listed.
+function stripDocHeredocs(command) {
+  if (/[\r\0]/.test(command)) return null;
+  const doc = '[A-Za-z0-9_./-]+\\.(?:md|txt)'; const w = '[A-Za-z0-9_./-]+';
+  const catRe = new RegExp(`^cat(?: >>? ?${doc})? ?<<'([A-Za-z_][A-Za-z0-9_]*)'(?: ?>>? ?${doc})?$`);
+  const closeRe = new RegExp(`^\\}(?: ?>>? ?${doc})?$`);
+  const plainRe = new RegExp(`^(?:mkdir -p(?: ${w})+|cd ${w}|ls(?: -[A-Za-z0-9]+)?(?: ${w})*|wc(?: -[lcw]+)?(?: ${w})+|git(?: -C ${w})? rev-parse(?: --short)? [0-9a-f]{4,40}|set -eu?)$`);
+  const callRe = new RegExp(`^([A-Za-z_][A-Za-z0-9_]*)(?: ?>>? ?${doc})?$`);
+  const lines = command.split('\n'); const out = []; const fns = new Set(); let open = 0; let bodies = 0;
+  for (let i = 0; i < lines.length; i++) {
+    let l = lines[i].trim(); out.push(l);
+    if (l === '' || l.startsWith('#')) continue;
+    const def = /^([A-Za-z_][A-Za-z0-9_]*)\(\) ?\{$/.exec(l);
+    if (def) { if (open || /^(?:cat|mkdir|cd|ls|wc|git|set)$/.test(def[1])) return null; fns.add(def[1]); open++; continue; }
+    if (l === '{') { open++; continue; }
+    if (closeRe.test(l)) { if (--open < 0) return null; continue; }
+    if (l.startsWith('{ ')) { open++; l = l.slice(2).trim(); }
+    const cmds = l.split(/ ?(?:;|&&) ?/);
+    for (let k = 0; k < cmds.length; k++) {
+      const c = cmds[k];
+      if (c === '' && k === cmds.length - 1 && k > 0) continue;
+      if (closeRe.test(c) && k > 0) { if (--open < 0) return null; continue; }
+      const h = catRe.exec(c);
+      if (h) {
+        if (k !== cmds.length - 1) return null;
+        let j = i + 1; while (j < lines.length && lines[j] !== h[1]) j++;
+        if (j >= lines.length) return null;
+        out.push(h[1]); i = j; bodies++; continue;
+      }
+      const call = callRe.exec(c);
+      if (!(plainRe.test(c) || (call && fns.has(call[1])))) return null;
+    }
+  }
+  return open === 0 && bodies ? out.join('\n') : null;
+}
 function denyExtra(payload, hit) { try {
   const raw = deniedTrigger.get(hit); let extra = raw === undefined ? '' : ` 觸發字：${String(raw).replace(/\r?\n/g, ' ').slice(0, 80)}`; if (payload.tool_name !== 'Bash') return extra;
   const orig = (payload.tool_input || {}).command || ''; if (orig.length > 16384 || performance.now() - (deniedTrigger.started ?? performance.now()) > 300) return extra; let s = orig;
@@ -2526,6 +2568,7 @@ function handle(payload) {
   if (name === 'Bash') {
     const command = input.command || '';
     hit = bashDecision(command, payload); rule = 'bashDecision';
+    if (hit) { const rest = stripDocHeredocs(command); if (rest !== null && !bashDecision(rest, payload)) hit = null; }
     if (mentionsFleetDrift(command)) {
       if (!(driftCommandExact(command) && driftGrantUsed())) { if (!hit) rule = 'fleetDrift'; hit = hit || driftMdPath(); }
       else hit = null;

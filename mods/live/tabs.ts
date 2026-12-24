@@ -20,7 +20,9 @@ import { consoleBarStrip, consoleStrip } from './consoletabs'
 import type { ConsoleNav, ConsoleTab } from './consoletabs'
 import { cardTitleOf } from './cardtitle'
 import { cleanTargets, NO_DECIDE, bandAsks, bandIsDecide, bandIsQuiet, bandIsStalled, bandIsWaiting, DEFAULT_PANE_COLS, NOT_WIRED_ID, PANE_TABS, QUOTA_KEYS, RECENT_EXPANDED_LINES, SECTION, TODO_TOOLS_ID, agoText, attentionReason, bgLabel, collapsedPrompt, commonDirOf, DECIDE_UNDO_MS, decideDialog, decideFixing, decideHeld, decideJobLocks, decideLine, decideOpen, decidePick, decideResendable, isStepCard, recommendedIndex, elapsedFrom, exitCodeOf, hygieneChip, oneLine, runAgedOut, runEndedMs, runSubject, slotUnit, staleSuffix, tabLabel, truncateToWidth, verdictOf, vetoStep, walkSegs, wrapLines } from './model'
-import type { AccountSnap, BandView, CodeReviewView, LiveDecision, LivePaneRow, LiveSnapshot, PaneCtx, PaneLine, PaneTab, PlanReviewView, QuotaWindow, RecentGroup, ReviewSeat, Seg, SpendView, VerdictKind } from './model'
+import { phaseOf } from './decidephase'
+import { pickKeys } from './v74/contract'
+import type { AccountSnap, BandView, CodeReviewView, DecideJob, LiveDecision, LivePaneRow, LiveSnapshot, PaneCtx, PaneLine, PaneTab, PlanReviewView, QuotaWindow, RecentGroup, ReviewSeat, Seg, SpendView, VerdictKind } from './model'
 import type { Ctx as UiCtx, Column as UiColumn, FactId, FmtKind, Frag, LineKind, RunSubject, SegRole, Stated, TableListRow as UiTableListRow } from './ui'
 
 // ================= Now =================
@@ -417,6 +419,13 @@ function nowLinesRaw(snap: LiveSnapshot, ctx: PaneCtx): PaneLine[] {
     recent: snap.recent === undefined ? [] : recentLines(snap.recent, ctx),
   })
 }
+// The notice of a frozen send another seat's answer beat: the card, that answer, and the owner's own answer that did not go out (undokey1224 必修1).
+export const takenText = (j: DecideJob, t: T): string => {
+  if (j.winner === undefined || j.winner === '') return t('decide.job.taken_unknown', { title: j.title })
+  const title = t('decide.answered_title', { title: j.title })
+  const own = 'option' in j.answer ? j.card.options.findIndex(o => o.label === j.answer.option) : -1
+  return own >= 0 ? t('decide.answered_first', { answer: j.winner, pick: pickKeys(j.card.options)[own] || String(own + 1), title }) : t('decide.answered_first_note', { answer: j.winner, title })
+}
 // ================= Decide (待決) =================
 // The owner's open questions under one section header (`▾ 待你回答  3 ───`), one card each. A card is the question (bold, wraps, never repeated), then rows in the pane's key/value
 // grammar (key at column 2, value at column 12): 背景 (why it is asked) → 卡住 (what stalls) → 選項 (Buttons; the recommended one starred, the picked one bold) → 建議
@@ -434,7 +443,7 @@ function decideCards(u: UiCtx, ctx: PaneCtx, snap: LiveSnapshot): PaneLine[] {
   // the frozen sends that did not get out (undomin1-1224), drawn from their jobs: visible on this section even when no card is left here
   const notices = (dv.pending ?? []).filter(j => j.stage === 'unsent').sort((a, b) => a.seq - b.seq).map(j => ui.jobNotice(
     j.taken === true
-      ? (j.winner !== undefined && j.winner !== '' ? t('decide.job.taken', { title: j.title, answer: j.winner }) : t('decide.job.taken_unknown', { title: j.title }))
+      ? takenText(j, t)
       : t('decide.job.unsent', { title: j.title }),
     F))
   // the resends the send press takes (undomin3-1224): the send button stays live for them even when no card is left in the list
@@ -459,11 +468,14 @@ function decideCards(u: UiCtx, ctx: PaneCtx, snap: LiveSnapshot): PaneLine[] {
     }
     if (d === null) return
     const id = d.id
-    const fixing = decideFixing(d, dv)
+    // rule 7: the phase is decidephase's to judge — every state word here (and the locked buttons) reads phaseOf / canSend, never the raw fields
+    const phase = id !== null ? phaseOf(id, dv) : 'idle'
     const held = decideHeld(d, dv)
+    const fixing = decideFixing(d, dv)
     const sent = id !== null && dv.sent[id] !== undefined && !fixing
     const locked = sent || held || decideJobLocks(dv, id) // no option Button and no field: waiting out its undo window, running, or already registered (the answer cannot change)
-    const meta = held ? t('decide.held') : sent ? t('decide.sent') : fixing ? t('decide.fixing') : undefined
+    const left = held && id !== null ? Math.max(0, Math.ceil(((dv.hold?.[id] ?? 0) - (dv.now ?? (dv.hold?.[id] ?? 0) - DECIDE_UNDO_MS)) / 1000)) : 0 // the seconds left, the same now clock the undo row and v74.d.held draw
+    const meta = held ? t('decide.held', { n: left }) : phase === 'claiming' ? t('v74.d.sending') : sent ? t('decide.sent') : fixing ? t('decide.fixing') : undefined
     out.push(...ui.cardTitle(u, locked ? sentState : needYou, num + '. ' + cardTitleOf(d) + staleSuffix(d, t), meta, { fact: F, sent: locked }))
     if (cardTitleOf(d) !== d.question) out.push(...ui.cardParaRows(u, t('decide.k_question'), ui.cardParas(d.question), { fact: F })) // the heading is the short title: the full question stays on the card
     if (d.background !== null) out.push(...ui.cardParaRows(u, t('decide.k_background'), ui.cardParas(d.background), { fact: F, subtle: true }))
@@ -481,7 +493,6 @@ function decideCards(u: UiCtx, ctx: PaneCtx, snap: LiveSnapshot): PaneLine[] {
       if (d.why !== null) out.push(...ui.cardRow(u, '', d.why, { fact: F }))
     }
     if (held && id !== null) {
-      const left = Math.max(0, Math.ceil(((dv.hold?.[id] ?? 0) - (dv.now ?? (dv.hold?.[id] ?? 0) - DECIDE_UNDO_MS)) / 1000))
       out.push(ui.buttonRow(u, t('decide.undo', { n: left }), { press: 'undo:' + id, fact: F }))
     }
     if (sent && id !== null && !dialog) out.push(ui.buttonRow(u, t('decide.fix'), { press: 'fix:' + id, fact: F })) // sent from here, no batch (the band): it can still be corrected

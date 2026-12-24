@@ -11,6 +11,9 @@ import type { ConsoleCard } from '../console'
 import { questionAfterTitle } from '../cardtitle'
 import { DECIDE_UNDO_MS, NO_DECIDE, TRACE_STALE_MIN, TRACE_STALE_MS, decideDialog, decideFillText, decideJobLocks, decideLine, decidePick, decideResendable, displayWidth, isStepCard, liveAgeMs, recommendedIndex, truncateToWidth } from '../model'
 import type { DecideJob, DecideState, DurableAwaiting, LiveDecision, Seg } from '../model'
+import { canSend, phaseOf } from '../decidephase'
+import { takenText } from '../tabs'
+import type { DecidePhase } from '../decidephase'
 import { damagedRow } from '../wide/decide'
 import { GLYPHS } from '../../tux/glyphs.ts'
 import { PALETTE } from '../../tux/palette.ts'
@@ -43,6 +46,9 @@ const recColor = (ctx: PageCtx): typeof PALETTE.attention => (ctx.lightBg === tr
 // DecideState (model.ts) carries picks, notes, sent and hold (the 10 s undo window, by card id); the rest is this page's own: which card shows in full, whether the others are folded, the note mode and its buffer, the focused option beyond a)–e)
 export type DecideNav = DecideState & { cursor: number; folded: boolean; textMode: boolean; textBuf: string; opt: number | null; detailOffset?: number; armed?: boolean; snap?: string; stale?: boolean; style?: 'D' | 'C'; bgOpen?: boolean; layoutMode?: DecideLayoutMode | null; compactExpanded?: boolean; asks?: AskRow[]; askCursor?: number; askExpanded?: boolean; tab?: 'card' | 'ask'; anchorGone?: boolean; anchorSent?: boolean }
 export const NO_NAV: DecideNav = { ...NO_DECIDE, cursor: 0, folded: false, textMode: false, textBuf: '', opt: null }
+
+// rule 7: every status word on this page (the countdown, 送出中, 已送出, 還沒送出, the lost banner, the locked buttons) comes from the one phase — decidephase's to judge — never from the raw fields.
+const cardPhase = (c: { id: string | null }, nav: DecideState): DecidePhase => (c.id === null ? 'idle' : phaseOf(c.id, nav))
 // Returning to the list layer clears the focused card's open-card state everywhere (the reducer and the register callers share it).
 export const LIST_LAYER_CLEAR = { compactExpanded: false, bgOpen: false, textMode: false, textBuf: '', armed: false } as const
 export type DecideCtx = PageCtx & { decide?: DecideNav }
@@ -122,7 +128,25 @@ const jobBusy = (nav: DecideNav, id: string | null): boolean => decideJobLocks(n
 // the seconds left in a card's countdown, for the 「N 秒後送出，按 u 收回」 row
 const heldLeft = (nav: DecideNav, id: string, nowMs: number): number => { const until = nav.hold?.[id]; return until === undefined ? 0 : Math.max(0, Math.ceil((until - nowMs) / 1000)) }
 // a resend counting down that no card on the list carries (undomin3-1224): the u key takes it back where the row says it can
-const resentHolding = (nav: DecideNav): DecideJob | null => (nav.pending ?? []).find(j => j.stage === 'holding' && j.resent === true) ?? null
+const resentHolding = (nav: DecideNav, nowMs: number): DecideJob | null => (nav.pending ?? []).find(j => j.stage === 'holding' && j.resent === true && nowMs < j.until) ?? null
+// undokey1224: which held card does u take back? The band draws 「送出中（k）· u 復原」 on the
+// cursor card only (renderBoxD's detail pane; the compact list draws no held row at all), so a
+// held cursor card is the one the user sees — take it. Otherwise the most recently sent card
+// still inside its 10 s window: with two sends 2 s apart the first u must take the LATER card,
+// while the old list-order pick took the earlier one and the later card went out anyway.
+// `hold[id]` is the deadline (the job's `until`), not the time of the send.
+const heldUndoTarget = (nav: DecideNav, cursorId: string | null, nowMs: number): string | null => {
+  const at = cursorId !== null ? nav.hold?.[cursorId] : undefined
+  if (at !== undefined && nowMs < at) return cursorId
+  let best: string | null = null
+  let bestAt = -Infinity
+  for (const [id, held] of Object.entries(nav.hold ?? {})) {
+    if (nowMs >= held || held <= bestAt) continue
+    best = id
+    bestAt = held
+  }
+  return best
+}
 
 // one key of routeKey's table applied to the page state. The host calls it with the cards of the current draw (`cards` = the seat's own decision cards and the console cards, in page order), and does the effect.
 export function decideReduce(nav: DecideNav, key: KeyAction, ctx: PageCtx, nowMs: number): { nav: DecideNav; effect: DecideEffect } {
@@ -131,6 +155,7 @@ export function decideReduce(nav: DecideNav, key: KeyAction, ctx: PageCtx, nowMs
   const cur = m.all[cursor]
   const d = cur !== undefined && cur.kind === 'own' && cur.d.id !== null ? cur.d : null
   const same = (patch: Partial<DecideNav>): { nav: DecideNav; effect: DecideEffect } => ({ nav: { ...nav, cursor, ...patch }, effect: null })
+  // the cursor card's undo-window and sent marks, the raw fields the job gates read (heldLeft/jobBusy judge the same marks)
   const heldNow = d !== null && d.id !== null && nav.hold?.[d.id] !== undefined
   const sentNow = d !== null && d.id !== null && nav.sent[d.id] !== undefined && nav.fixing?.[d.id] === undefined
   if (key.kind === 'disarm') return same({ armed: false, snap: undefined, stale: false })
@@ -151,6 +176,10 @@ export function decideReduce(nav: DecideNav, key: KeyAction, ctx: PageCtx, nowMs
     // the framed two-column box, so its e still opens the background (decide-wide).
     if (ctx.wide !== true && decideTwoColumn({ cols: ctx.modeCols ?? ctx.size.cols, effMaxRows: ctx.maxRows ?? ctx.size.rows }) && nav.style !== 'C') return same({})
     if (listMode) return same({ compactExpanded: true, bgOpen: false, detailOffset: 0 })
+    // undokey1224: under the withdrawn-card guard e only lifts the flag (register.ts clears it
+    // after this reduce) — the card the user never chose must not also jump to the
+    // background-only draw. The list layer above still opens: opening the card IS choosing it.
+    if (nav.anchorGone === true) return same({})
     const fromList = ctx.wide !== true && v74Cards(ctx) !== null && m.all.length >= 2 && nav.compactExpanded === true
     const bgMore = (): boolean => {
       if (d === null || !d.background) return false
@@ -168,9 +197,7 @@ export function decideReduce(nav: DecideNav, key: KeyAction, ctx: PageCtx, nowMs
   if (ctx.wide !== true && v74Cards(ctx) !== null && (listMode || nav.compactExpanded === true) && key.kind === 'fold') return same({ compactExpanded: nav.compactExpanded !== true, detailOffset: 0, bgOpen: false })
   if (v74Cards(ctx) !== null && listMode && (key.kind === 'pick' || key.kind === 'note')) return same({})
   if (v74Cards(ctx) !== null && listMode && key.kind === 'undo') {
-    const heldId = (id: string | null): string | null => (id !== null && nav.hold?.[id] !== undefined && nowMs - nav.hold[id] < DECIDE_UNDO_MS ? id : null)
-    const own = m.all.flatMap(it => (it.kind === 'own' && it.d.id !== null ? [it.d.id] : []))
-    const id = heldId(d !== null ? d.id : null) ?? own.find(x => heldId(x) !== null) ?? resentHolding(nav)?.id ?? null
+    const id = heldUndoTarget(nav, d !== null ? d.id : null, nowMs) ?? resentHolding(nav, nowMs)?.id ?? null
     if (id === null) return same({})
     const hold = { ...(nav.hold ?? {}) }
     delete hold[id]
@@ -187,7 +214,7 @@ export function decideReduce(nav: DecideNav, key: KeyAction, ctx: PageCtx, nowMs
     if (ready.length === 0 && again.length === 0) return same({ armed: false, snap: undefined, stale: false })
     // only jobs: the effect names the job; register.ts reads neither field of a send effect (holdDecide / commitV74Send)
     const first = ready[0] ?? { id: again[0].id, line: '' }
-    return { nav: { ...nav, cursor, armed: false, snap: undefined, stale: false, hold: { ...(nav.hold ?? {}), ...Object.fromEntries(ready.map(r => [r.id, nowMs])) } }, effect: { kind: 'send', id: first.id, line: first.line } }
+    return { nav: { ...nav, cursor, armed: false, snap: undefined, stale: false, hold: { ...(nav.hold ?? {}), ...Object.fromEntries(ready.map(r => [r.id, nowMs + DECIDE_UNDO_MS])) } }, effect: { kind: 'send', id: first.id, line: first.line } }
   }
   if (key.kind === 'copy_url') { // wide band `g`: the first URL in the card's background or question; no URL, no effect
     const url = d === null ? null : /https?:\/\/\S+/.exec(`${d.background ?? ''}\n${d.question}`)?.[0] ?? null
@@ -214,20 +241,24 @@ export function decideReduce(nav: DecideNav, key: KeyAction, ctx: PageCtx, nowMs
     case 'move': return same({ cursor: key.by === 1 ? Math.min(Math.max(0, m.all.length - 1), cursor + 1) : Math.max(0, cursor - 1), opt: null, detailOffset: 0 })
     case 'submit': {
       const line = d !== null && d.id !== null && !heldNow && !sentNow && !jobBusy(nav, d.id) ? decideLine(d, nav) : null
-      if (d !== null && d.id !== null && line !== null) return { nav: { ...nav, cursor, hold: { ...(nav.hold ?? {}), [d.id]: nowMs } }, effect: { kind: 'send', id: d.id, line } }
+      if (d !== null && d.id !== null && line !== null) return { nav: { ...nav, cursor, hold: { ...(nav.hold ?? {}), [d.id]: nowMs + DECIDE_UNDO_MS } }, effect: { kind: 'send', id: d.id, line } }
       // undomin3-1224: the cursor card cannot take the send (absent, locked, un-answered) — an unsent job still does (holdSend revives it)
       const again = decideResendable(nav)
       if (again.length === 0) return same({})
       return { nav: { ...nav, cursor }, effect: { kind: 'send', id: again[0].id, line: '' } } // the effect's line is unused by register.ts (holdDecide)
     }
     case 'undo': {
-      if (d !== null && d.id !== null && nav.hold?.[d.id] !== undefined && nowMs - nav.hold[d.id] < DECIDE_UNDO_MS) {
+      // undokey1224: the cursor may have moved off the held card since the send (j after Enter) —
+      // heldUndoTarget judges: the held cursor card the user sees, else the most recent send
+      // (the same judgment the list-mode branch uses).
+      const target = heldUndoTarget(nav, d !== null ? d.id : null, nowMs)
+      if (target !== null) {
         const hold = { ...nav.hold }
-        delete hold[d.id]
-        return { nav: { ...nav, cursor, hold }, effect: { kind: 'undo', id: d.id } }
+        delete hold[target]
+        return { nav: { ...nav, cursor, hold }, effect: { kind: 'undo', id: target } }
       }
-      // undomin3-1224: the cursor card is not held (absent or past the window) — a resent job counting down still takes the u back
-      const job = resentHolding(nav)
+      // undomin3-1224: no held card — a resent job counting down still takes the u back
+      const job = resentHolding(nav, nowMs)
       return job === null ? same({}) : { nav: { ...nav, cursor }, effect: { kind: 'undo', id: job.id } }
     }
     case 'prev': return same({ cursor: Math.max(0, cursor - 1), opt: null, detailOffset: 0 })
@@ -434,8 +465,9 @@ function ownCard(d: LiveDecision, pos: string, nav: DecideNav, ctx: PageCtx, wid
   const progress = '(' + [pos, age].filter(Boolean).join(' · ') + ')'
   if (wide) out.push(leftRight([mark, seg(id0 + ' ' + d.question + old)], (who === '' ? '' : t('page.decide.exec', { who }) + '  ') + progress, cols))
   else out.push(leftRight([mark, seg(d.question)], progress, cols), [dimSeg('  ' + [id0.trim(), who].filter(Boolean).join(' · ') + old)])
-  const sent = d.id !== null && nav.sent[d.id] !== undefined && nav.fixing?.[d.id] === undefined
-  const held = d.id !== null && nav.hold?.[d.id] !== undefined
+  const phase = cardPhase(d, nav)
+  const sent = phase === 'sent' || phase === 'claiming' // a registering card reads as sent here: its answer is the one going out (rule 7)
+  const held = phase === 'holding'
   const pick = decidePick(d, nav)
   if (sent || held) {
     const what = pick !== null ? t('page.decide.sent_opt', { k: letterOf(pick), label: d.options[pick].label }) : t('page.decide.sent_free', { text: d.id === null ? '' : nav.notes[d.id] ?? '' })
@@ -617,14 +649,13 @@ function actionRows(cur: Item, _cursor: number, nav: DecideNav, ctx: PageCtx, wi
   const fold = nav.folded ? t('page.decide.act_fold_open_c') : t('page.decide.act_fold_close_c')
   if (cur.kind === 'con') return R(t('page.decide.act_readonly', { seat: cur.c.executor_display ?? '-' }), navKeys, total > 1 ? fold : '')
   const d = cur.d
-  const sent = d.id !== null && nav.sent[d.id] !== undefined && nav.fixing?.[d.id] === undefined
-  const hold = d.id === null ? undefined : nav.hold?.[d.id]
+  const phase = cardPhase(d, nav)
+  const sent = phase === 'sent'
+  const held = phase === 'holding'
   const pick = decidePick(d, nav)
   const k = pick === null ? '' : letterOf(pick)
-  if (hold !== undefined) {
-    const left = Math.max(0, Math.ceil((hold + DECIDE_UNDO_MS - ctx.nowMs) / 1000))
-    return R(t('page.decide.act_held', { k, n: left }), navKeys)
-  }
+  if (held) return R(t('page.decide.act_held', { k, n: heldLeft(nav, d.id as string, ctx.nowMs) }), navKeys)
+  if (phase === 'claiming') return R(t('v74.d.sending'), navKeys) // rule 7: registering says 送出中, never 已送出
   if (sent) return R(t('page.decide.act_sent', { k }), navKeys)
   if (nav.textMode) return R(t('page.decide.act_text'), t('page.decide.act_text_keys'))
   if (decideDialog(d)) return R(navKeys)
@@ -718,8 +749,9 @@ function v74Card(c: DecideCard, i: number, selected: boolean, nav: DecideNav, ct
   else if (selected) out.push(...labelledBox(t('v74.d.bg'), bg, cols))
   else { const first = bg.split('\n')[0]; out.push(box ? [seg('    '), dimSeg(t('v74.d.bg')), seg('   ' + first)] : truncateSegs([seg('    '), dimSeg(t('v74.d.bg')), seg('   ' + first)], cols)) }
   const picked = picks[c.id]
-  const held = nav.hold?.[c.id] !== undefined
-  const sent = nav.sent[c.id] !== undefined && nav.fixing?.[c.id] === undefined
+  const phase = cardPhase(c, nav)
+  const held = phase === 'holding'
+  const sent = phase === 'sent'
   const room = Math.max(4, Math.floor(cols / 2))
   c.options.forEach((o, k) => {
     const rec = o.recommended ? ' ' + GLYPHS.structure.recommend : ''
@@ -739,8 +771,14 @@ function v74Card(c: DecideCard, i: number, selected: boolean, nav: DecideNav, ct
     const pad = ' '.repeat(Math.max(2, 14 - displayWidth(label)))
     out.push(truncateSegs([seg('      '), seg(label, { press, ...tone }), ...(o.detail === '' ? [] : [seg(pad), dimSeg(o.detail)])], cols))
   })
+  // undokey1224 必修3/4: the countdown (N follows the clock), then 送出中 while the courier claim is in flight,
+  // 已送出 only once it settled, and a card whose send did not go out says 這張還沒送出.
+  const unsent = phase === 'unsent'
+  const claiming = phase === 'claiming'
   if (held) out.push([seg('      '), dimSeg(t('v74.d.held', { k: picked === undefined ? '-' : pickDigit(c, picked), n: heldLeft(nav, c.id, ctx.nowMs) }))])
+  else if (claiming) out.push([seg('      '), dimSeg(t('v74.d.sending'))])
   else if (sent) out.push([seg('      '), dimSeg(t('v74.d.sent'))])
+  else if (unsent) out.push([seg('      '), dimSeg(t('decide.unsent'))])
   const note = notes[c.id] ?? ''
   const noteText = selected && nav.textMode ? nav.textBuf + CARET : note === '' ? t('v74.d.note_empty') : note
   const noteRow = selected
@@ -760,12 +798,13 @@ const labelledBox = (label: string, text: string, width: number): Row[] => text.
 function boxSummary(c: DecideCard, i: number, nav: DecideNav, ctx: PageCtx): Row {
   const { t } = ctx
   const picked = nav.picks[c.id]
-  const held = nav.hold?.[c.id] !== undefined
-  const sent = nav.sent[c.id] !== undefined && nav.fixing?.[c.id] === undefined
+  const status = listRowStatus(nav, c.id, ctx)
   const recIx = c.options.findIndex(o => o.recommended)
-  const tail = sent ? t('v74.d.sent') : held ? t('v74.d.sum_held') : picked !== undefined && c.options[picked] !== undefined
+  const answer = picked !== undefined && c.options[picked] !== undefined
     ? t('v74.d.sum_pick', { k: pickDigit(c, picked), label: c.options[picked].label })
     : recIx >= 0 ? t('v74.d.sum_rec', { label: c.options[recIx].label }) : ''
+  // an unsent answer can still be changed: its row keeps the pick next to the mark
+  const tail = status === '' ? answer : phaseOf(c.id, nav) === 'unsent' && picked !== undefined ? status + ' ' + DOT + ' ' + answer : status
   const lead = '   ' + String(i + 1) + '. '
   const q = c.title + questionAfterTitle(c.title, c.question)
   const tailText = tail === '' ? '' : '  ' + DOT + ' ' + tail
@@ -789,8 +828,9 @@ function boxOpen(c: DecideCard, i: number, nav: DecideNav, ctx: PageCtx, fit: Fi
   const gap = fit.loose ? [[seg('')]] : []
   const keys = pickKeys(c.options)
   const picked = nav.picks[c.id]
-  const held = nav.hold?.[c.id] !== undefined
-  const sent = nav.sent[c.id] !== undefined && nav.fixing?.[c.id] === undefined
+  const phase = cardPhase(c, nav)
+  const held = phase === 'holding'
+  const sent = phase === 'sent'
   const heading = wrapRow([seg(CURSOR_MARK, { color: PALETTE.here }), seg('  ' + String(i + 1) + '. '), seg(c.title, { here: true }), ...tailSegs(c)], ctx.pendingScroll === undefined ? ctx.size.cols : width, 5)
   const out: Row[] = [...(ctx.pendingScroll === undefined ? heading.slice(0, 1) : heading), ...gap]
   if (c.background) out.push(...labelledBox(t('v74.d.bg'), c.background, width), ...gap)
@@ -800,11 +840,15 @@ function boxOpen(c: DecideCard, i: number, nav: DecideNav, ctx: PageCtx, fit: Fi
     const tone = picked === k ? pickedTone() : o.recommended ? { color: recColor(ctx) } : {}
     const label = (k < THREE ? keys[k] + ': ' : DOT + ' ') + o.label
     const rec = o.recommended ? [seg('  ' + GLYPHS.structure.recommend + ' ' + t('v74.d.rec'), { color: recColor(ctx) })] : []
-    out.push([seg('    '), seg(label + mark, { ...tone, ...(ctx.pendingScroll !== undefined && !held && !sent && k < THREE ? { press: 'key:' + keys[k] } : {}) }), ...rec])
+    out.push([seg('    '), seg(label + mark, { ...tone, ...(ctx.pendingScroll !== undefined && canSend(c.id, nav) && k < THREE ? { press: 'key:' + keys[k] } : {}) }), ...rec])
     if (o.detail !== '' && fit.desc) out.push(...wrapRow([seg('       '), dimSeg(o.detail)], width, 7))
   })
+  const unsent = phase === 'unsent'
+  const claiming = phase === 'claiming'
   if (held) out.push([seg('    '), dimSeg(t('v74.d.held', { k: picked === undefined ? '-' : pickDigit(c, picked), n: heldLeft(nav, c.id, ctx.nowMs) }))])
+  else if (claiming) out.push([seg('    '), dimSeg(t('v74.d.sending'))])
   else if (sent) out.push([seg('    '), dimSeg(t('v74.d.sent'))])
+  else if (unsent) out.push([seg('    '), dimSeg(t('decide.unsent'))])
   const note = nav.notes[c.id] ?? ''
   const noteText = nav.textMode ? nav.textBuf + CARET : note === '' ? t('v74.d.note_empty') : note
   out.push(...gap, [seg('    m ' + t('v74.d.note')), seg(noteText)])
@@ -933,19 +977,24 @@ function renderBoxC(ctx: PageCtx, cards: DecideCard[], nav: DecideNav, cursor: n
     }
     const headEnd = out.length
     const picked = nav.picks[c.id]
-    const held = nav.hold?.[c.id] !== undefined
-    const sent = nav.sent[c.id] !== undefined && nav.fixing?.[c.id] === undefined
+    const phase = cardPhase(c, nav)
+    const held = phase === 'holding'
+    const sent = phase === 'sent'
     c.options.forEach((o, k) => {
       if (k > 0 && between) out.push([seg('')])
       const mark = picked === k ? ' ' + GLYPHS.structure.answer : ''
       const tone = picked === k ? pickedTone() : o.recommended ? { color: recColor(ctx) } : {}
       const label = (k < THREE ? keys[k] + ': ' : DOT + ' ') + o.label
       const rec = o.recommended ? [seg('  ' + GLYPHS.structure.recommend + ' ' + t('v74.d.rec'), { color: recColor(ctx) })] : []
-      out.push([seg('  '), seg(label + mark, { ...tone, ...(ctx.pendingScroll !== undefined && !held && !sent && k < THREE ? { press: 'key:' + keys[k] } : {}) }), ...rec])
+      out.push([seg('  '), seg(label + mark, { ...tone, ...(ctx.pendingScroll !== undefined && canSend(c.id, nav) && k < THREE ? { press: 'key:' + keys[k] } : {}) }), ...rec])
       if (o.detail !== '' && desc) out.push(...wrapRow([seg('     '), dimSeg(o.detail)], cols, 5))
     })
+    const unsent = phase === 'unsent'
+    const claiming = phase === 'claiming'
     if (held) out.push([seg('  '), dimSeg(t('v74.d.held', { k: picked === undefined ? '-' : pickDigit(c, picked), n: heldLeft(nav, c.id, ctx.nowMs) }))])
+    else if (claiming) out.push([seg('  '), dimSeg(t('v74.d.sending'))])
     else if (sent) out.push([seg('  '), dimSeg(t('v74.d.sent'))])
+    else if (unsent) out.push([seg('  '), dimSeg(t('decide.unsent'))])
     const note = nav.notes[c.id] ?? ''
     const noteText = nav.textMode ? nav.textBuf + CARET : note === '' ? t('v74.d.note_empty') : note
     if (showBg || out.length + 1 <= room) out.push([seg('  m ' + t('v74.d.note')), seg(noteText)])
@@ -957,8 +1006,6 @@ function renderBoxC(ctx: PageCtx, cards: DecideCard[], nav: DecideNav, cursor: n
   if (body.rows.length > room) body = build(false, false, true, false)
   if (body.rows.length > room) {
     const picked = nav.picks[c.id]
-    const held = nav.hold?.[c.id] !== undefined
-    const sent = nav.sent[c.id] !== undefined && nav.fixing?.[c.id] === undefined
     const qRow = truncateSegs([
       seg(CURSOR_MARK + ' '),
       dimSeg(`(${cursor + 1}/${cards.length}) `),
@@ -971,7 +1018,7 @@ function renderBoxC(ctx: PageCtx, cards: DecideCard[], nav: DecideNav, cursor: n
       const tone = picked === k ? pickedTone() : o.recommended ? { color: recColor(ctx) } : {}
       const label = (k < THREE ? optKeys[k] + ': ' : DOT + ' ') + o.label
       const rec = o.recommended ? [seg(' ' + GLYPHS.structure.recommend, { color: recColor(ctx) })] : []
-      return [seg(label + mark, { ...tone, ...(ctx.pendingScroll !== undefined && !held && !sent && k < THREE ? { press: 'key:' + optKeys[k] } : {}) }), ...rec]
+      return [seg(label + mark, { ...tone, ...(ctx.pendingScroll !== undefined && canSend(c.id, nav) && k < THREE ? { press: 'key:' + optKeys[k] } : {}) }), ...rec]
     }
     const stacked: Row[] = [qRow, ...c.options.map((o, k) => truncateSegs([seg('  '), ...optSegsOf(o, k)], cols))]
     if (stacked.length <= room) {
@@ -987,6 +1034,15 @@ function renderBoxC(ctx: PageCtx, cards: DecideCard[], nav: DecideNav, cursor: n
   return { body: [...topBanners, ...body.rows], actions: effActions }
 }
 
+// undokey1224 複審必修2: the per-card status tail every list row carries — the undo countdown, the in-flight
+// registration, sent, or the not-sent mark. One wording for every list (the compact draw and the
+// two-column left column), never a second set of strings.
+function listRowStatus(nav: DecideNav, id: string, ctx: PageCtx): string {
+  const phase = phaseOf(id, nav)
+  const isHeld = phase === 'holding'
+  const left = isHeld ? Math.max(0, Math.ceil(((nav.hold?.[id] ?? 0) - ctx.nowMs) / 1000)) : 0
+  return isHeld ? ctx.t('v74.d.compact_held', { n: left }) : phase === 'claiming' ? ctx.t('v74.d.sending') : phase === 'sent' ? ctx.t('v74.d.sent') : phase === 'unsent' ? ctx.t('v74.d.compact_unsent') : ''
+}
 // Compact 1-row-per-card list for the list layer: the newest open card first, one row per card; clicking a row or pressing e opens that card.
 function renderBoxCompactList(ctx: PageCtx, cards: DecideCard[], nav: DecideNav, cursor: number, actions: Row[], topBanners: Row[] = []): { body: Row[]; actions: Row[] } {
   const { t } = ctx
@@ -1029,9 +1085,11 @@ function renderBoxCompactList(ctx: PageCtx, cards: DecideCard[], nav: DecideNav,
     const mark = isCur ? CURSOR_MARK + ' ' : '  '
     const num = String(idx + 1).padStart(2, '0') + ' '
     const time = typeof item.openedAtMs === 'number' && Number.isFinite(item.openedAtMs) ? clock(item.openedAtMs, ctx.nowMs) + ' ' : ''
+    const status = listRowStatus(nav, item.id, ctx)
     const suffix = (expired ? ' ' + t('v74.d.expired') : '')
       + (hasRec ? ' ' + GLYPHS.structure.recommend : '')
       + (p !== undefined ? ' ' + GLYPHS.structure.answer + pickLetter(item, p) : ' ' + GLYPHS.state.pending)
+      + (status === '' ? '' : ' ' + status)
     const titleRoom = Math.max(4, cols - displayWidth(mark + num + time + suffix))
     const title = truncateToWidth(item.title, titleRoom)
     const pad = ' '.repeat(Math.max(0, cols - displayWidth(mark + num + time + title + suffix)))
@@ -1102,10 +1160,15 @@ function renderBoxD(ctx: PageCtx, cards: DecideCard[], nav: DecideNav, cursor: n
   const ageSuffix = (cardAge === '' ? '' : ' ' + DOT + ' ' + cardAge) + v74ExpiredText(c, ctx)
   const room = Math.max(1, ctx.size.rows - 1 - (cols < STRIP_SPLIT_COLS ? 2 : 1) - 1 - actions.length - topBanners.length)
   const picked = nav.picks[c.id]
-  const held = nav.hold?.[c.id] !== undefined
-  const sent = nav.sent[c.id] !== undefined && nav.fixing?.[c.id] === undefined
+  const phase = cardPhase(c, nav)
+  const held = phase === 'holding'
+  const sent = phase === 'sent'
   const recIx = c.options.findIndex(o => o.recommended)
-  const statusText = sent ? t('v74.d.sent') : held ? t('v74.d.sum_held') : picked !== undefined ? `${GLYPHS.structure.answer} ${pickLetter(c, picked)}` : GLYPHS.state.pending
+  const claiming = phase === 'claiming'
+  // undokey1224 複審必修3: during the undo window nothing is in flight — the title counts down
+  // (「N 秒後送出，按 u 收回」); it says 送出中 only while the claim runs, 已送出 once it settled.
+  const left = held ? Math.max(0, Math.ceil(((nav.hold?.[c.id] ?? 0) - ctx.nowMs) / 1000)) : 0
+  const statusText = claiming ? t('v74.d.sending') : sent ? t('v74.d.sent') : held ? t('v74.d.held', { n: left }) : picked !== undefined ? `${GLYPHS.structure.answer} ${pickLetter(c, picked)}` : GLYPHS.state.pending
   const recText = recIx >= 0 ? ` · ${GLYPHS.structure.recommend} ${pickLetter(c, recIx)}` : ''
   const single = cards.length === 1
   const v = ctx.v74 as NonNullable<PageCtx['v74']>
@@ -1134,11 +1197,14 @@ function renderBoxD(ctx: PageCtx, cards: DecideCard[], nav: DecideNav, cursor: n
       const tone = picked === k ? pickedTone() : o.recommended ? { color: recColor(ctx) } : {}
       const keyLabel = (k < PICK_KEYS.length ? keys[k] : letterOf(k))
       const rec = o.recommended ? [seg('  ' + GLYPHS.structure.recommend + ' ' + t('v74.d.rec'), { color: recColor(ctx) })] : []
-      out.push(...wrapRow([seg('  '), seg(`${keyLabel}: ${o.label}${mark}`, { ...tone, ...(ctx.pendingScroll !== undefined && !held && !sent && k < PICK_KEYS.length ? { press: 'key:' + keys[k] } : {}) }), ...rec], innerW, 6))
+      out.push(...wrapRow([seg('  '), seg(`${keyLabel}: ${o.label}${mark}`, { ...tone, ...(ctx.pendingScroll !== undefined && canSend(c.id, nav) && k < PICK_KEYS.length ? { press: 'key:' + keys[k] } : {}) }), ...rec], innerW, 6))
       if (o.detail !== '' && level < 2) out.push(...wrapRow([seg('      '), dimSeg(o.detail)], innerW, 6))
     })
+    const unsent = phase === 'unsent'
     if (held) out.push([seg('  '), dimSeg(t('v74.d.held', { k: picked === undefined ? '-' : pickDigit(c, picked), n: heldLeft(nav, c.id, ctx.nowMs) }))])
+    else if (claiming) out.push([seg('  '), dimSeg(t('v74.d.sending'))])
     else if (sent) out.push([seg('  '), dimSeg(t('v74.d.sent'))])
+    else if (unsent) out.push([seg('  '), dimSeg(t('decide.unsent'))])
     // PM 01M8KBE3 (2026-11-29): the card's operator-step lines are shown before the answer, not only after it moves to 等你動手.
     if (c.operator_steps !== undefined && c.operator_steps.length > 0) {
       out.push([seg('')], [dimSeg('  ' + t('v74.d.steps'))])
@@ -1343,7 +1409,9 @@ function renderBoxD(ctx: PageCtx, cards: DecideCard[], nav: DecideNav, cursor: n
     const p = nav.picks[item.id]
     const hasRec = item.options.some(o => o.recommended)
     const num = String(idx + 1).padStart(2, '0') + ' '
-    const suffix = (hasRec ? GLYPHS.structure.recommend : '') + (p !== undefined ? (hasRec ? ' ' : '') + GLYPHS.structure.answer + pickLetter(item, p) : (hasRec ? ' ' : '') + GLYPHS.state.pending)
+    // undokey1224 複審必修2: the left column carries the same status tail as the compact list (countdown / sending / sent / not sent)
+    const status = listRowStatus(nav, item.id, ctx)
+    const suffix = (hasRec ? GLYPHS.structure.recommend : '') + (p !== undefined ? (hasRec ? ' ' : '') + GLYPHS.structure.answer + pickLetter(item, p) : (hasRec ? ' ' : '') + GLYPHS.state.pending) + (status === '' ? '' : ' ' + status)
     const prefixW = 2 + displayWidth(num) // cursor mark (1) + one blank, or two blanks
     // exactly two cells between the title and the first marker: the two cells are
     // the separator seg, the title room leaves room for them plus the marker run
@@ -1440,14 +1508,17 @@ const narrowCards = (ctx: DecideCtx): DecideCtx => {
 // prompt (the answer is kept, sending again starts from the job), and the 已有人先答了 line when another seat's registration won. A resent
 // job counting down draws its 「N 秒後送出，按 u 收回」 row when no card on the list carries its undo row (undomin3-1224). The
 // elsewhere notices clear when the owner moves on or sends the next card (register.ts / decideundo.ts clearTaken); the unsent ones stay.
+// The card list names an unsent card on its own row (undokey1224 必修3), so there the notice draws only when that row can be off screen or the card left the list.
 const jobNoticeRows = (nav: DecideNav, ctx: PageCtx, rawCards: readonly DecideCard[] | null): Row[] => (nav.pending ?? []).filter(j => j.stage === 'unsent' || (j.stage === 'holding' && j.resent === true)).sort((a, b) => a.seq - b.seq).flatMap(j => {
   if (j.stage === 'holding') {
     if (rawCards !== null && rawCards.some(c => c.id === j.id)) return [] // the card is on the list: its own 撤回 row draws (the current rendering)
     const left = Math.max(0, Math.ceil((j.until - ctx.nowMs) / 1000))
     return [[seg(ctx.t('decide.job.holding', { title: j.title, n: left }), { color: PALETTE.attention })]] as Row[]
   }
+  const listRows = ctx.box === true && rawCards !== null && decideListMode({ effMaxRows: ctx.maxRows ?? ctx.size.rows, compactExpanded: nav.compactExpanded, cardCount: rawCards.length, wide: ctx.wide, cols: ctx.modeCols ?? ctx.size.cols })
+  if (j.taken !== true && listRows && rawCards.some(c => c.id === j.id) && rawCards.length + (nav.pending ?? []).length <= ctx.size.rows - 9) return [] // 9: the frame, the bar, the hint and the send rows
   const text = j.taken === true
-    ? (j.winner !== undefined && j.winner !== '' ? ctx.t('decide.job.taken', { title: j.title, answer: j.winner }) : ctx.t('decide.job.taken_unknown', { title: j.title }))
+    ? takenText(j, ctx.t)
     : ctx.t('decide.job.unsent', { title: j.title })
   return [[seg(text, { color: PALETTE.attention })]] as Row[]
 })

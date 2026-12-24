@@ -6522,17 +6522,18 @@ for (const surface of SURFACES) {
 
 // ---- the 待決 tab, mounted: the page is retired. One line points at the band. The pure half is decide.test.ts. ----
 // the undo window starts a claim through scripts/decision-claim.js ($.process.run) in the background; the default reply is the no-courier one (ok, no answer_id: a line without an id), a test sets `stdout`
-// to say more, or `hang` so the claim never settles. `limits` collects the process limit each claim was given. The pane no longer starts that claim; the band tests below still do.
+// to say more, or `hang` so the claim never settles. `limits` collects the process limit each claim was given; `exitCode`/`reject` simulate a non-zero exit and the host killing the process at its limit.
 const NO_COURIER = JSON.stringify({ ok: true, answer_id: null, reason: null }) + '\n'
-const claimHandle = (on: any): { stdout: string; hang: boolean; ran: string[][]; limits: unknown[] } => {
-  const h = { stdout: NO_COURIER, hang: false, ran: [] as string[][], limits: [] as unknown[] }
+const claimHandle = (on: any): { stdout: string; hang: boolean; ran: string[][]; limits: unknown[]; exitCode: number; reject: string } => {
+  const h = { stdout: NO_COURIER, hang: false, ran: [] as string[][], limits: [] as unknown[], exitCode: 0, reject: '' }
   on('process.run', async (_$: any, e: any) => {
     const argv = e.argv as string[]
     if (!argv.some(x => x.endsWith('scripts/decision-claim.js'))) return { value: { exitCode: 1, stdout: '', stderr: 'fleet: not here' } }
     h.ran.push(argv)
     h.limits.push(e.init?.timeoutMs)
     if (h.hang) await new Promise(() => undefined)
-    return { value: { exitCode: 0, stdout: h.stdout, stderr: '' } }
+    if (h.reject !== '') throw new Error(h.reject) // the host killed the claim at its process limit (register.ts CLAIM_MS): the call settles with an error
+    return { value: { exitCode: h.exitCode, stdout: h.stdout, stderr: '' } }
   })
   return h
 }
@@ -7722,6 +7723,8 @@ for (const surface of SURFACES) {
     claim.stdout = JSON.stringify({ ok: true, answer_id: CLAIM_AID, reason: null }) + '\n'
     await start($, surface)
     await rowsD($, ['tab:decide', 'opt:d-4290499d:1', 'submit'])
+    await rowsD($, ['tab:decide']) // a harmless re-press: the press's own engine dispatches drain here, so a claim started at the press would be visible now
+    await new Promise(r => setTimeout(r, 300))
     expect(claim.ran.length, 'nothing is claimed while the countdown runs').toBe(0)
     expect(submits.length).toBe(0)
     await w.clock.advance(10_000)
@@ -7731,6 +7734,8 @@ for (const surface of SURFACES) {
     expect(claim.limits).toEqual([8000])
     expect(submits.length).toBe(1)
     expect(submits[0].text.split('\n')[1].endsWith('｜' + CLAIM_AID)).toBe(true)
+    await w.clock.advance(10_000)
+    expect(claim.ran.length, 'no second registration').toBe(1)
   })
   test('claim in the window: undo throws the claim result away: nothing is sent, and the next send uses its own new claim, not the old id (' + surface + ')', async ($, on) => {
     const { w, submits, claim } = decideBand(on)
@@ -7774,6 +7779,133 @@ for (const surface of SURFACES) {
     await w.clock.advance(10_000)
     expect(submits[1].text).toBe('[待決回覆·更正] d-4290499d → OK')
     expect(claim.ran.length, 'no second claim for a correction').toBe(1)
+  })
+
+  // PM 2026-12-23 (fleet 01MAHJ9DP4NJ91ZB3VJ0AG12VJ): an answer changed inside the undo window is the only one registered — A was undone before anything was registered, so the
+  // window ending registers B, exactly once.
+  test('claim carries the changed answer: select A, undo, change to B — the window ending registers B, once (' + surface + ')', async ($, on) => {
+    const { w, submits, claim } = decideBand(on)
+    await start($, surface)
+    await rowsD($, ['tab:decide', 'opt:d-4290499d:1', 'submit'])
+    await rowsD($, ['undo:d-4290499d'])
+    await rowsD($, ['opt:d-4290499d:0', 'submit'])
+    await rowsD($, ['tab:decide']) // a harmless re-press: the presses' own engine dispatches drain here, so under the old rule the A press's registration would be visible now
+    await new Promise(r => setTimeout(r, 300))
+    await w.clock.advance(10_000)
+    expect(claim.ran.length, 'exactly one registration').toBe(1)
+    expect(claim.ran[0].slice(2), 'the registered answer is B: 完整顯示 was undone before anything was registered').toEqual(['d-4290499d', '--option', 'OK'])
+    expect(submits.length, 'one send: the B answer goes out').toBe(1)
+    expect(submits[0].text).toContain('→ OK')
+  })
+
+  // PM 2026-12-23 (fleet 01MAHJ9DP4NJ91ZB3VJ0AG12VJ): closing the band, a new session start and a session end inside the window lose nothing. With the band closed the send
+  // still goes out when the window ends; across a conversation boundary the main line's rule holds (undomin1-1224, 'undo window survives /clear'): the answer is kept, never
+  // sent by itself. A plugin reload without a session start keeps counting down (undomin1224.test.ts u4-8a).
+  test('the window outlives the closed band: send, the band stays closed, the window ending still sends once (' + surface + ')', async ($, on) => {
+    const { w, submits } = decideBand(on)
+    await start($, surface)
+    await rowsD($, ['tab:decide', 'opt:d-4290499d:1', 'submit'])
+    await w.clock.advance(2000) // the band is closed (rowsD unmounted it): the answer waits in $.state, nothing is lost
+    await w.clock.advance(10_000)
+    expect(submits.length, 'sent with no band open').toBe(1)
+  })
+  test('the window survives a session start inside it: send, the mod starts again, the held answer is kept unsent and one press sends it once (' + surface + ')', async ($, on) => {
+    const { w, submits } = decideBand(on)
+    await start($, surface)
+    await rowsD($, ['tab:decide', 'opt:d-4290499d:1', 'submit'])
+    await w.clock.advance(2000)
+    await start($, surface) // the plugin starts again while the hold is pending: no session.end in between
+    await w.clock.advance(10_000)
+    expect(submits.length, 'the revived answer never sends by itself').toBe(0)
+    expect((await rowsD($, ['tab:decide'])).rows.map(textD).join('\n'), 'it is kept and reads not sent').toContain('這張還沒送出')
+    await rowsD($, ['submit']) // no new pick: the kept answer goes out
+    await w.clock.advance(10_000)
+    expect(submits.length, 'one press sends it once').toBe(1)
+    expect(submits[0].text, 'with the answer that was held').toContain('→ 完整顯示')
+    await w.clock.advance(10_000)
+    expect(submits.length).toBe(1)
+  })
+  test('the window survives a session end: send, the conversation ends, the next one keeps the held answer unsent and one press sends it once (' + surface + ')', async ($, on) => {
+    const { w, submits } = decideBand(on)
+    await start($, surface)
+    await rowsD($, ['tab:decide', 'opt:d-4290499d:1', 'submit'])
+    await w.clock.advance(2000)
+    await $.session.end({ reason: 'exit', sessionId: SID_A, resume: {} } as never)
+    await start($, surface)
+    await w.clock.advance(10_000)
+    expect(submits.length, 'the revived answer never sends by itself').toBe(0)
+    expect((await rowsD($, ['tab:decide'])).rows.map(textD).join('\n'), 'it is kept and reads not sent').toContain('這張還沒送出')
+    await rowsD($, ['submit']) // no new pick: the kept answer goes out
+    await w.clock.advance(10_000)
+    expect(submits.length, 'one press sends it once').toBe(1)
+    expect(submits[0].text, 'with the answer that was held').toContain('→ 完整顯示')
+    await w.clock.advance(10_000)
+    expect(submits.length).toBe(1)
+  })
+
+  // The refused-prompt half of "not sent" (the post the session refuses takes the sent mark back) is pinned purely, at the seam:
+  // decide.test.ts 'sendNow: post rejection calls onSendFailed with reason and rolls back sent'. This engine's harness never settles a
+  // prompt.submit that is refused inside the window-ending tick's dispatch (a throwing hook is skipped and the call stays pending), so an
+  // integration test of it cannot assert the drawn state; the two claim-failure tests below pin the drawn 未送出 + re-send behaviour.
+
+  // PM 2026-12-23 (fleet 01MAHJ9DP4NJ91ZB3VJ0AG12VJ): a claim that fails after the send (non-zero exit, its process limit) takes the sent mark back — the card is shown not
+  // sent and can be sent again, never shown as sent.
+  test('a claim that exits non-zero takes the sent mark back: 這張還沒送出, and the card can be sent again (' + surface + ')', async ($, on) => {
+    const { w, submits, claim } = decideBand(on)
+    claim.stdout = JSON.stringify({ ok: true, answer_id: 'AIDokAIDokAIDokAIDok00', reason: null }) + '\n' // a valid print does not save a non-zero exit
+    claim.exitCode = 1
+    await start($, surface)
+    await rowsD($, ['tab:decide', 'opt:d-4290499d:1', 'submit'])
+    await w.clock.advance(10_000)
+    // rule 4: the reply is composed only from registrations that settled ok — the claim failed, so nothing goes out yet
+    expect(submits.length, 'the failed claim registered nothing: no reply line goes out').toBe(0)
+    await w.clock.advance(1500) // the claim settled after the send: its failure takes the mark back
+    const drawn = await rowsD($)
+    expect(drawn.rows.map(textD).join('\n'), 'the card says it was not sent').toContain('這張還沒送出')
+    expect(drawn.keys, 'the card takes a pick again: it is open').toContain('opt:d-4290499d:1')
+    expect(w.toasts.join(' | '), 'the failure is named, with the reason and the re-send hint').toContain('claim failed')
+    claim.exitCode = 0
+    await rowsD($, ['submit'])
+    await w.clock.advance(10_000)
+    expect(claim.ran.length, 'sent again: the claim runs once more').toBe(2)
+    expect(submits.length, 'the registered answer goes out as the one reply').toBe(1)
+  })
+  test('a claim that hits its process limit takes the sent mark back: 這張還沒送出, and the card can be sent again (' + surface + ')', async ($, on) => {
+    const { w, submits, claim } = decideBand(on)
+    claim.reject = 'the process timed out' // the host kills the claim at CLAIM_MS: the call settles with an error
+    await start($, surface)
+    await rowsD($, ['tab:decide', 'opt:d-4290499d:1', 'submit'])
+    await w.clock.advance(10_000)
+    // rule 4: the reply is composed only from registrations that settled ok — the claim never settled ok, so nothing goes out yet
+    expect(submits.length, 'the failed claim registered nothing: no reply line goes out').toBe(0)
+    await w.clock.advance(1500) // the claim settled after the send: its failure takes the mark back
+    const drawn = await rowsD($)
+    expect(drawn.rows.map(textD).join('\n'), 'the card says it was not sent').toContain('這張還沒送出')
+    expect(drawn.keys, 'the card takes a pick again: it is open').toContain('opt:d-4290499d:1')
+    claim.reject = ''
+    await rowsD($, ['submit'])
+    await w.clock.advance(10_000)
+    expect(claim.ran.length, 'sent again: the claim runs once more').toBe(2)
+    expect(submits.length, 'the registered answer goes out as the one reply').toBe(1)
+  })
+
+  // PM 2026-12-23 (fleet 01MAHJ9DP4NJ91ZB3VJ0AG12VJ): inside the window the card counts down 「N 秒後送出，按 u 收回」 with N running down; 已送出 appears only once the send went out.
+  test('undo countdown: 10, 5 and 1 秒後送出，按 u 收回 while the window runs; 已送出 once the send went out (' + surface + ')', async ($, on) => {
+    const { w, submits } = decideBand(on)
+    await start($, surface)
+    await rowsD($, ['tab:decide', 'opt:d-4290499d:1'])
+    await rowsD($, ['submit'])
+    const textsAt = async (): Promise<string> => (await rowsD($)).rows.map(textD).join('\n')
+    expect(await textsAt(), 'the countdown at 10 s').toContain('10 秒後送出，按 u 收回')
+    await w.clock.advance(5000)
+    expect(await textsAt(), 'the countdown at 5 s').toContain('5 秒後送出，按 u 收回')
+    await w.clock.advance(4000)
+    expect(await textsAt(), 'the countdown at 1 s').toContain('1 秒後送出，按 u 收回')
+    await w.clock.advance(1000)
+    expect(submits.length, 'the window ended: sent').toBe(1)
+    const done = await textsAt()
+    expect(done, 'sent: the card says so').toContain('已送出')
+    expect(done, 'no countdown once sent').not.toContain('秒後送出')
   })
 
   test('E1 待決: with nothing to answer the tab says so on one line (' + surface + ')', async ($, on) => {
@@ -8554,14 +8686,14 @@ for (const surface of SURFACES) {
   })
 
   // bandsent: the band's card view takes the pane's states (decidebatch.ts batchSync, decideundo.ts hold / sent / fixing): a sent card says 已送出 and greys, a card in its undo window says
-  // 即將送出，可撤回 and can be taken back, a card another session closed stays greyed in place saying 已在別處回答. A pressable option is a Button; none of these has one.
+  // 「N 秒後送出，按 u 收回」 (PM 2026-12-24: the old 即將送出，可撤回 became the countdown, the same string v74.d.held draws) and can be taken back, a card another session closed stays greyed in place saying 已在別處回答. A pressable option is a Button; none of these has one.
   const dimOf = (tree: Node, needle: string): boolean[] => walkTexts(tree).filter(x => textOf(x).includes(needle)).map(x => x.props?.color === 'inactive') // B114: grey = the `inactive` theme key, not SGR 2
   const sendWorld = (on: any) => {
     const sent: string[] = []
     const w = shellWorld(on)
     on('prompt.submit', ($$: any, e: any) => { sent.push(e.text); return { text: e.text } })
-    claimHandle(on)
-    return { w, sent }
+    const claim = claimHandle(on)
+    return { w, sent, claim }
   }
   const listDim = (tree: Node, needle: string, full: string): boolean[] => walkTexts(tree).filter(x => textOf(x).includes(needle) && !textOf(x).includes(full)).map(x => x.props?.color === 'inactive') // the left list row's name: the Text with the needle that is not the whole question (the main window has that); B114: grey = the `inactive` key
   const NO_OPT = (buttons: string[]) => buttons.filter(b => b.startsWith('opt:d-4290499d') || b === 'fill')
@@ -8610,7 +8742,7 @@ for (const surface of SURFACES) {
       for (const r of d.rows) expect(displayWidth(r), 'row width at ' + cols).toBeLessThanOrEqual(cols)
     }
   })
-  test('bandsent: a card in its undo window says 即將送出，可撤回, has no option Button, and the quick row takes it back; at 80, 100 and 160 columns (' + surface + ')', async ($, on) => {
+  test('bandsent: a card in its undo window says the countdown N 秒後送出，按 u 收回, has no option Button, and the quick row takes it back; at 80, 100 and 160 columns (' + surface + ')', async ($, on) => {
     sendWorld(on)
     await start($, surface)
     await drawShell($, 160, [], 40)
@@ -8618,7 +8750,8 @@ for (const surface of SURFACES) {
     for (const cols of [80, 100, 160]) {
       const d = await drawShell($, cols, [], 40)
       expect(d.rows.length).toBeLessThanOrEqual(40)
-      expect(d.rows.some(r => r.includes('即將送出，可撤回')), 'the held mark at ' + cols).toBe(true)
+      expect(d.rows.some(r => /秒後送出，按 u 收回/.test(r)), 'the countdown mark at ' + cols).toBe(true)
+      expect(d.rows.some(r => r.includes('即將送出，可撤回')), 'the old wording is gone at ' + cols).toBe(false)
       expect(d.rows[d.rows.length - 1], 'the quick row offers the undo at ' + cols).toContain('撤回')
       expect(d.buttons).toContain('undo')
       expect(NO_OPT(d.buttons), 'no option or fill Button in the window at ' + cols).toEqual([])
@@ -8626,8 +8759,119 @@ for (const surface of SURFACES) {
       for (const r of d.rows) expect(displayWidth(r), 'row width at ' + cols).toBeLessThanOrEqual(cols)
     }
     const back = await drawShell($, 160, ['undo'], 40)
-    expect(back.rows.some(r => r.includes('即將送出')), 'the undo clears the window').toBe(false)
+    expect(back.rows.some(r => r.includes('秒後送出')), 'the undo clears the window').toBe(false)
     expect(NO_OPT(back.buttons).length, 'the options are Buttons again').toBeGreaterThan(2)
+  })
+  // PM 2026-12-24 (fleet 01MAHJ9DP4NJ91ZB3VJ0AG12VJ 補 1): the third way a window can end — the person closes the panel while the countdown runs.
+  // Session and plugin stay up; the close (the active 待決 tab pressed again folds the band to its one row) clears neither the hold nor its
+  // engine-clock timer, so the window still ends behind the closed panel: the answer is registered exactly once and the card says 已送出.
+  // Pinned to the real behavior; the negative control cancelled the holdTimer in closePane and went red.
+  test('bandsent: closing the panel inside the undo window does not stop the countdown: the window still ends, the claim runs once and the card says 已送出 (' + surface + ')', async ($, on) => {
+    const { w, sent, claim } = sendWorld(on)
+    await start($, surface)
+    await drawShell($, 160, [], 40)
+    await drawShell($, 160, ['opt:d-4290499d:1', 'send'], 40) // the send: the undo window runs
+    await drawShell($, 160, ['tab:decide'], 40) // 關面板: the open 待決 tab pressed again folds the band; session and plugin stay up
+    const closed = await drawShell($, 160, [], 40, { observe: true }) // observe: the harness's reopen press is skipped
+    expect(closed.buttons.includes('send'), 'the panel is closed: the card quick row is gone').toBe(false)
+    await w.clock.advance(10_000) // the window ends while the panel is closed
+    expect(claim.ran.length, 'the answer is registered exactly once').toBe(1)
+    expect(sent.length, 'the reply went out').toBe(1)
+    const d = await drawShell($, 160, [], 40)
+    expect(d.rows.some(r => r.includes('已送出，等處理')), 'the card says sent after the reopen').toBe(true)
+  })
+  // PM 2026-12-23 (fleet 01MAHJ9DP4NJ91ZB3VJ0AG12VJ) + undokey1224 必修2: a card answered first elsewhere while its undo window ran says what the OTHER side registered (先答先贏) —
+  // the owner's own pick is never filled in — and the window ending sends nothing: the off-list card gets one read-only lookup instead (decision-claim.js --query).
+  test('bandsent: a card answered first elsewhere inside its undo window says 已有人先答了 with the answer registered elsewhere, and the window ending sends nothing (' + surface + ')', async ($, on) => {
+    const { w, sent, claim } = sendWorld(on)
+    claim.stdout = j({ ok: true, answer_id: 'A-ELSEWHERE', answered: { option: '要' } }) + '\n'
+    await start($, surface)
+    await drawShell($, 160, [])
+    await drawShell($, 160, ['opt:d-4290499d:1', 'send'], 40)
+    w.files[W_MODEL] = j(model({ needs_decision: true, decisions: [DQ2, DQ3] })) // another session answered d-4290499d first: it leaves the list
+    await w.clock.advance(5000) // a refresh takes the card off the list while its window still runs
+    const d = await drawShell($, 160, [], 40)
+    expect(d.rows.some(r => r.includes('已有人先答了')), 'no registered answer is confirmed yet: nothing claims somebody answered').toBe(false)
+    expect(d.rows.some(r => /已有人先答了.*完整顯示/.test(r)), 'the own pick is not named as the winner').toBe(false)
+    await w.clock.advance(10_000) // the window ends: the off-list card is looked up once, read-only
+    const after = await drawShell($, 160, [], 40)
+    expect(after.rows.some(r => r.includes('已有人先答了 要，你的 b 沒有送出')), 'the line names the answer registered elsewhere').toBe(true)
+    expect(after.rows.some(r => /已有人先答了.*完整顯示/.test(r)), 'the own pick is still not named as the winner').toBe(false)
+    expect(claim.ran.filter(a => a.includes('--query')).length, 'exactly one read-only lookup for the off-list card').toBe(1)
+    await w.clock.advance(10_000)
+    expect(sent.length, 'the window ending sends nothing: the card was answered elsewhere').toBe(0)
+  })
+  // undokey1224 必修2: a claim the courier rejects carries the registered answer — the card names it, reads neither sent nor 還沒送出, and nothing registers again (必修6; undomin1224 d, u4-4).
+  test('bandsent: a claim rejected as already answered names the winner registered elsewhere, the card is not sent and never registers twice (' + surface + ')', async ($, on) => {
+    const { w, sent, claim } = sendWorld(on)
+    claim.stdout = j({ ok: false, answer_id: null, reason: 'already answered', answered: { option: '要' } }) + '\n'
+    await start($, surface)
+    await drawShell($, 160, [])
+    await drawShell($, 160, ['opt:d-4290499d:1', 'send'], 40)
+    await w.clock.advance(10_000) // the window ends: the claim runs and is rejected
+    expect(claim.ran.length, 'the claim ran once').toBe(1)
+    const d = await drawShell($, 160, [], 40)
+    expect(d.rows.some(r => r.includes('已有人先答了 要，你的 b 沒有送出')), 'the line names the answer the courier registered').toBe(true)
+    expect(d.rows.some(r => r.includes('這張還沒送出') || r.includes('已送出，等處理')), 'answered elsewhere is neither not-sent nor sent').toBe(false)
+    expect(d.buttons.some(b => b.startsWith('opt:d-4290499d')), 'the card takes a pick again').toBe(true)
+    await drawShell($, 160, ['send'], 40) // a second press has nothing to send
+    w.files[W_MODEL] = j(model({ needs_decision: true, decisions: [DQ2, DQ3] })) // the session closes the card: it leaves the list
+    await w.clock.advance(5000)
+    const after = await drawShell($, 160, [], 40)
+    expect(after.rows.some(r => r.includes('已有人先答了 要，你的 b 沒有送出')), 'the line still names the winner').toBe(true)
+    expect(after.rows.some(r => /已有人先答了.*完整顯示/.test(r)), 'the own pick is never named as the winner').toBe(false)
+    await w.clock.advance(10_000)
+    expect(claim.ran.length, 'no second registration').toBe(1)
+    expect(sent.length, 'nothing was posted').toBe(0)
+  })
+  // undokey1224 必修3 (the countdown and the 這張還沒送出 mark on the real pending page) is pinned in pages/undokey1224.test.ts,
+  // whose host mounts the pane's decide page; the band shell here shows the same states through the card's meta line.
+  // undokey1224 必修4: the card says 送出中 while the courier claim is in flight, 已送出 only once it settled ok, and a failed claim leaves it not sent.
+  test('bandsent: the card says 送出中 while the claim is in flight, and only a settled claim says 已送出 (' + surface + ')', async ($, on) => {
+    const { w, claim } = sendWorld(on)
+    claim.hang = true // the registration never settles: the card must not read 已送出
+    await start($, surface)
+    await drawShell($, 160, [])
+    await drawShell($, 160, ['opt:d-4290499d:1', 'send'], 40)
+    await w.clock.advance(10_000) // the window ends, the send goes out, the claim hangs
+    const d = await drawShell($, 160, [], 40)
+    expect(d.rows.some(r => r.includes('送出中')), 'the card reads 送出中 while the registration is in flight').toBe(true)
+    expect(d.rows.some(r => r.includes('已送出，等處理')), 'the card does not read sent while the registration is in flight').toBe(false)
+  })
+  // undokey1224 必修1: the answer waiting in its undo window survives the conversation ending. The waiting
+  // answer is kept in $.store (`decide.pending`): $ state is per process, the store is not. The next start
+  // reads the leftover, marks the card 這張還沒送出, keeps the pick for a manual re-send, and registers nothing.
+  // Two engines: the writer runs the real send path; the reader is a NEW engine whose $ state is empty by
+  // construction — only the store the writer filled is carried over (the task's 結束對話 scenario).
+  test('bandsent: an answer pressed into its undo window is kept in $.store with its pick and the window end (' + surface + ')', async ($, on) => {
+    const store = new Map<string, unknown>()
+    on('store.get', (_$: any, e: any) => ({ value: store.get(e.key) }))
+    on('store.set', (_$: any, e: any) => { store.set(e.key, e.value); return { value: undefined } })
+    shellWorld(on)
+    await start($, surface)
+    await drawShell($, 160, [])
+    await drawShell($, 160, ['opt:d-4290499d:1', 'send'], 40)
+    const kept = JSON.parse(store.get('decide.pending') as string) as { id: string; answer: { option?: string }; until: number }[] // the frozen jobs, the main line's one store format
+    expect(kept.map(x => x.id)).toEqual(['d-4290499d'])
+    expect(kept[0].answer.option, 'the waiting answer is in the store with its pick').toBe('完整顯示')
+    expect(kept[0].until, 'the window end is kept').toBeGreaterThan(0)
+  })
+  test('bandsent: a new session with an empty $ state reads the store leftover, marks 這張還沒送出, keeps the pick, registers nothing (' + surface + ')', async ($, on) => {
+    const held = { id: 'd-4290499d', seq: 1, title: DQ1.question, card: { ...DQ1, title: null, why: null }, answer: { option: '完整顯示' }, entry: 'page', correction: false, until: NOW_FRESH + 5_000, stage: 'holding' }
+    const store = new Map<string, unknown>([['decide.pending', j([held])]])
+    on('store.get', (_$: any, e: any) => ({ value: store.get(e.key) }))
+    on('store.set', (_$: any, e: any) => { store.set(e.key, e.value); return { value: undefined } })
+    const sent: string[] = []
+    shellWorld(on)
+    on('prompt.submit', ($$: any, e: any) => { sent.push(e.text); return { text: e.text } })
+    const claim = claimHandle(on)
+    await start($, surface) // a fresh engine: the decide atom was never written in it — only the store carries the answer
+    const d = await drawShell($, 160, [], 40)
+    expect(d.rows.some(r => r.includes('這張還沒送出')), 'the leftover marks the card 還沒送出').toBe(true)
+    expect(d.rows.some(r => r.includes('→') && r.includes('完整顯示')), 'the answer content is kept for a manual re-send').toBe(true)
+    expect(d.buttons.some(b => b.startsWith('opt:d-4290499d')), 'the card is still answerable, never auto-sent').toBe(true)
+    expect(claim.ran.length, 'no registration was called by the restore').toBe(0)
+    expect(sent, 'nothing was posted by the restore').toEqual([])
   })
   test('bandsent: a card another session closed stays in its place, grey, saying 已在別處回答, with no Button; the open ones keep theirs; at 80, 100 and 160 columns (' + surface + ')', async ($, on) => {
     const w = shellWorld(on)

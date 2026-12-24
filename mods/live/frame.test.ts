@@ -356,7 +356,7 @@ test('gate G11: every key in a page key table has a Button with that hotkey and 
   const missing: string[] = []
   const need = (id: string, have: Map<string, string>, keys: string[]) => { for (const k of keys) if (!have.has(k)) missing.push(id + ':' + k) }
   const pickedTree = drawn('decide', { decide: { ...NO_NAV, picks: { 'd-aaaa0001': 0 } } })
-  const heldTree = drawn('decide', { decide: { ...NO_NAV, picks: { 'd-aaaa0001': 1 }, hold: { 'd-aaaa0001': NOW - 2000 } } })
+  const heldTree = drawn('decide', { decide: { ...NO_NAV, picks: { 'd-aaaa0001': 1 }, hold: { 'd-aaaa0001': NOW + 8000 } } })
   const cardKeys = ['a', 'b', 'c', 'd', 'e', 's', 'n', 'f', 'z', 'h', 'l', 'u']
   for (const [id, tree] of [['decide-picked', pickedTree], ['decide-held', heldTree]] as const) {
     const have = hotkeys(tree)

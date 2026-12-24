@@ -202,7 +202,7 @@ const CASES: Case[] = [
   { name: 'c80', ctx: ctxOf(80, 24, live(own80, step80), con80, nav({ picks: { 'd-89fe394f': 0 } })), gold: GOLD.c80 },
   { name: 'c80_folded', ctx: ctxOf(80, 24, live(own80, step80), con80, nav({ picks: { 'd-89fe394f': 0 }, folded: true })), gold: GOLD.c80_folded },
   { name: 'c80_open', ctx: ctxOf(80, 24, live(own80, step80), con80, nav({ picks: { 'd-89fe394f': 0 } })), gold: GOLD.c80_open },
-  { name: 'c80_sent', ctx: ctxOf(80, 24, live(own80), con80, nav({ picks: { 'd-89fe394f': 1 }, hold: { 'd-89fe394f': nowMs - 2000 } })), gold: GOLD.c80_sent },
+  { name: 'c80_sent', ctx: ctxOf(80, 24, live(own80), con80, nav({ picks: { 'd-89fe394f': 1 }, hold: { 'd-89fe394f': nowMs + 8000 } })), gold: GOLD.c80_sent },
   { name: 'c80_zero', ctx: ctxOf(80, 24, live(), con(null, []) && con([], [])), gold: GOLD.c80_zero },
   { name: 'c80_old6', ctx: ctxOf(80, 24, live(old6), con([], []), nav({ picks: { 'd-2b7710cc': 5 }, opt: 5 })), gold: GOLD.c80_old6 },
 ]
@@ -332,7 +332,7 @@ test('decide: option 6 of an old card, text mode and a held card draw their own 
   const o = decidePage.render(wide)
   expect(o.body).toEqual([])
   expect(o.actions.map(text).join('')).toBe('待決在 band 上（d）')
-  const held = decidePage.render(ctxOf(160, 40, live(own160), con([], []), nav({ picks: { 'd-89fe394f': 0 }, hold: { 'd-89fe394f': nowMs - 3500 } })))
+  const held = decidePage.render(ctxOf(160, 40, live(own160), con([], []), nav({ picks: { 'd-89fe394f': 0 }, hold: { 'd-89fe394f': nowMs + 6500 } })))
   expect(held.body).toEqual([])
   expect(held.actions.map(text).join('')).toBe('待決在 band 上（d）')
 })
@@ -352,7 +352,7 @@ test('decide keys: a-e pick an option of the focused card, a letter past its opt
   const sent = press('Enter', r.nav, C160)
   expect(sent.effect?.kind).toBe('send')
   expect((sent.effect as { line: string }).line.startsWith('d-89fe394f｜')).toBe(true)
-  expect(sent.nav.hold).toEqual({ 'd-89fe394f': nowMs })
+  expect(sent.nav.hold).toEqual({ 'd-89fe394f': nowMs + 10_000 })
   expect(press('Enter', sent.nav, C160).effect).toBe(null) // already held: no second send
   expect(press('a', sent.nav, C160).nav.picks).toEqual({ 'd-89fe394f': 1 }) // a held card takes no pick
   const late = press('u', sent.nav, C160, nowMs + 10000)

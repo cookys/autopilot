@@ -12,6 +12,9 @@ export AUTOPILOT_RUNS_WATCH_AUTOSTART=0
 export XDG_RUNTIME_DIR="$TEST_TMP/xdg"; mkdir -p "$XDG_RUNTIME_DIR"; chmod 700 "$XDG_RUNTIME_DIR"
 export AUTOPILOT_LIVE_DIR="$TEST_TMP/live"; mkdir -p "$AUTOPILOT_LIVE_DIR"; chmod 700 "$AUTOPILOT_LIVE_DIR"
 export AUTOPILOT_CLAIM_RETRY_MS=0
+# the stub changes behaviour through $STUB/mode without touching the binary, but the probe verdict is cached on disk keyed by the
+# binary (path + mtime + size) — a cached 'supported' would mask the probe_error / down / closed modes below. Keep the probe live.
+export AUTOPILOT_PROBE_CACHE=0
 prefer_ts_node   # real mods/live/model.ts need type stripping; a non-TS node first on PATH reds the pane driver
 OD="$REPO_ROOT/scripts/open-decision.js"; HOOK="$REPO_ROOT/hooks/advisory-relay.js"; CLAIM="$REPO_ROOT/scripts/decision-claim.js"
 GIT="git -c user.email=t@t -c user.name=t -c init.defaultBranch=develop -c commit.gpgsign=false"
@@ -47,12 +50,14 @@ if (sub === 'claim') {
   const v = i >= 0 ? a[i + 1] : a[j + 1];
   const won = rows().find((r) => r.card_id === card);
   if (m === 'console') { out(shape({ card_id: card, answer_id: 'CONSOLE0000000000000000000A', via: 'console', option: 'B' }, 'already_answered')); process.exit(3); }
+  if (m === 'bare') { out(shape({ card_id: card, answer_id: 'BARE00000000000000000000A', via: 'console' }, 'already_answered')); process.exit(3); } // rejected with NO answer content: the caller must ask decision show
   if (won && (won.option || won.free_text) !== v) { out(shape(won, 'already_answered')); process.exit(3); } // a different answer lost
   if (won) { out(shape(won, 'claimed')); process.exit(0); }              // identical repeat: same answer_id
   const r = { card_id: card, answer_id: m === 'noid' ? undefined : idOf(card, v), via: 'local', option: i >= 0 ? v : null, free_text: j >= 0 ? v : null };
   fs.appendFileSync(D + '/answers', JSON.stringify(r) + '\n');
   out(shape(r, 'claimed')); process.exit(0);
 }
+if (sub === 'show') { const r = rows().find((x) => x.card_id === card); if (!r) process.exit(7); out(shape(r, 'show')); process.exit(0); } // read-only lookup (decision-claim.js --query / rejected-claim fallback)
 if (sub === 'verify') {
   if (mode() === 'down') process.exit(9);
   const r = rows().find((x) => x.card_id === card && x.answer_id === a[3]);
@@ -73,7 +78,8 @@ Q="Should the panel claim before it sends?"
 # names not-a-duplicate (open card) or superseding it (answered card).
 open_card() {
   local a=(--category goal --executor ns/cc/exec--claude --cwd "$R" --root-run-id root-t --title '要改嗎' --question "$Q" --option "Alpha::a" --option "Beta::b" --recommendation Alpha --not-authorized irreversible) out id i
-  for i in 1 2 3 4 5 6 7 8; do
+  # (a2) and its mutant leave three more open same-question cards: one more declare-and-retry round each
+  for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
     out="$(node "$OD" open "${a[@]}" 2>"$TEST_TMP/oc.err" | head -1)"; [ -n "$out" ] && break
     id="$(grep -o '已有[已答卡]* d-[0-9a-f]*' "$TEST_TMP/oc.err" | head -1 | grep -o 'd-[0-9a-f]*')"; [ -n "$id" ] || break
     if grep -q '已有已答卡' "$TEST_TMP/oc.err"; then a+=(--supersede "$id" --supersede-reason "test fixture reopens one question")
@@ -116,6 +122,31 @@ sed_mutant "$TEST_TMP/claim-abs.js" "$TEST_TMP/mut-noclaim.js" "s/const r = fd.c
 M1="$(check_script "$TEST_TMP/mut-ok.js")"; M2="$(check_script "$TEST_TMP/mut-noclaim.js")"
 [ "$M1" -gt 0 ]; assert_eq "$?" 0 "(a) control: a script that reports ok on a failed claim is caught ($M1 expectations red)"
 [ "$M2" -gt 0 ]; assert_eq "$?" 0 "(a) control: a script that never claims (invented id) is caught ($M2 expectations red)"
+
+# --- (a2) undokey1224 必修2: a rejected claim carries the answer registered elsewhere — from the rejection response when it has
+# content, else from the read-only `fleet decision show` — and --query reads the registered answer without claiming anything.
+check_answered() {
+  local S="$1" bad=0 o n0 n1
+  exp() { [ "$2" = "$3" ] || { bad=$((bad+1)); [ -z "${DBG:-}" ] || echo "exp fail: [$2] != [$3]" >&2; }; }
+  jfj() { node -e 'const j=JSON.parse(process.argv[1]);const v=j[process.argv[2]];console.log(JSON.stringify(v===undefined?null:v))' "$1" "$2"; }
+  reset ok; C="$(open_card)"
+  o="$(node "$S" "$C" --option Alpha)"; exp x "$(jf "$o" ok)" true   # Alpha is the registered answer
+  n0="$(grep -c "decision claim $C" "$STUB/calls" || true)"
+  o="$(node "$S" "$C" --query)"; exp x "$(jf "$o" ok)" true; exp x "$(jfj "$o" answered)" '{"option":"Alpha"}'
+  n1="$(grep -c "decision claim $C" "$STUB/calls" || true)"
+  exp x "$n1" "$n0" # --query is read-only: no further claim
+  printf '%s' bare > "$STUB/mode" # a rejection whose response carries no answer content
+  o="$(node "$S" "$C" --option Beta)"; exp x "$(jf "$o" ok)" false; exp x "$(jf "$o" reason)" "already answered"
+  exp x "$(jfj "$o" answered)" '{"option":"Alpha"}' # the answer came from the read-only show, never the own pick
+  grep -q "decision show $C" "$STUB/calls" || bad=$((bad+1))
+  reset ok # leave the stub answering for the (b) round trip below
+  echo "$bad"
+}
+assert_eq "$(check_answered "$CLAIM")" 0 "(a2) decision-claim.js: the registered answer rides a rejected claim and --query, read-only"
+# negative control: a script that drops the registered answer is caught
+sed_mutant "$TEST_TMP/claim-abs.js" "$TEST_TMP/mut-noanswered.js" 's/answered: answerOf(r.json) ?? readRegistered(card)/answered: null/' || fail "mut-noanswered did not apply"
+M3="$(check_answered "$TEST_TMP/mut-noanswered.js")"
+[ "$M3" -gt 0 ]; assert_eq "$?" 0 "(a2) control: a script that drops the registered answer is caught ($M3 expectations red)"
 
 # --- (b) round trip. The pane side runs in node with the real model.ts decideLine / decideAnswer; its claim step runs the script given in $PANE_CLAIM.
 LDR="$TEST_TMP/ldr.mjs"
@@ -171,10 +202,29 @@ reset ok; C="$(open_card)"; P="$(pane "$C" "$Q" 0 '')"; LINE="$(node -e 'console
 FORGED="$(printf '%s' "$LINE" | sed 's/｜[^｜]*$/｜AFORGED000000000000000000X/')"
 hook "$(printf '[待決回覆]\n%s\n' "$FORGED")"; is_open "$C"; assert_eq "$?" 0 "(b) control: a forged answer_id does not close the card"
 assert_contains "$HOUT" "unverified" "(b) control: reported unverified"
-# control: a courier-less host (no id): the pane sends the line, the hook does not close
+# control: a courier-less host (no id): the pane sends the line, the hook does not close. Both the pane AND the hook sit on the
+# courier-less host — with a courier the hook re-claims an executor card's answer itself (verify-before-act) and closes it.
 reset ok; C="$(open_card)"; P="$(AUTOPILOT_FLEET_BIN="$TEST_TMP/no-such-fleet" pane "$C" "$Q" 0 '')"; LINE="$(node -e 'console.log(JSON.parse(process.argv[1]).text.split("\n")[1])' "$P")"
 assert_not_contains "$LINE" "｜A" "(b) control: no courier, no answer_id appended"
-hook "$(printf '[待決回覆]\n%s\n' "$LINE")"; is_open "$C"; assert_eq "$?" 0 "(b) control: a line without an id leaves the card open"
+AUTOPILOT_FLEET_BIN="$TEST_TMP/no-such-fleet" hook "$(printf '[待決回覆]\n%s\n' "$LINE")"; is_open "$C"; assert_eq "$?" 0 "(b) control: a line without an id leaves the card open"
+# mixed: only the pane has no courier. The line arrives without an id and the hook, whose courier works, registers the answer itself and only then closes the card
+# (a hook whose registration is refused leaves it open: the failed-claim case below).
+mixed_no_id() { # <hook>: prints how many expectations fail
+  local HOOK="$1" bad=0 C P LINE
+  reset ok; C="$(open_card)"; P="$(AUTOPILOT_FLEET_BIN="$TEST_TMP/no-such-fleet" pane "$C" "$Q" 0 '')"; LINE="$(node -e 'console.log(JSON.parse(process.argv[1]).text.split("\n")[1])' "$P")"
+  case "$LINE" in "$C"*"Alpha") ;; *) bad=$((bad+1)) ;; esac                         # the line carries the answer and no id
+  calls | grep -q "decision claim $C" && bad=$((bad+1))                             # the pane registered nothing
+  hook "$(printf '[待決回覆]\n%s\n' "$LINE")"
+  grep "\"card_id\":\"$C\"" "$STUB/answers" 2>/dev/null | grep -q '"option":"Alpha"' || bad=$((bad+1)) # the answer is registered
+  is_open "$C" && bad=$((bad+1))                                                    # and the card is closed
+  echo "$bad"
+}
+assert_eq "$(mixed_no_id "$HOOK")" 0 "(b) no courier on the pane only: the hook registers the answer, then closes the card"
+# negative control: a hook that closes an id-less line without registering the answer is caught
+mkdir -p "$TEST_TMP/hookmut"; ln -s "$REPO_ROOT/scripts" "$TEST_TMP/hookmut/scripts"; cp -r "$REPO_ROOT/hooks" "$TEST_TMP/hookmut/hooks"
+sed_mutant "$HOOK" "$TEST_TMP/hookmut/hooks/advisory-relay.js" 's/^    if (fd) {$/    if (fd \&\& \/｜[0-9A-Za-z]{20,40}$\/.test(idLine.get(id))) {/' || fail "mut-noclaim did not apply"
+M4="$(mixed_no_id "$TEST_TMP/hookmut/hooks/advisory-relay.js")"
+[ "$M4" -gt 0 ]; assert_eq "$?" 0 "(b) control: a hook that closes without registering is caught ($M4 expectations red)"
 # claim fails: the line still goes out (the claim never blocks the send), without an id, and the hook does not close the card
 reset closed; C="$(open_card)"; P="$(pane "$C" "$Q" 0 '')"; LINE="$(node -e 'console.log(JSON.parse(process.argv[1]).text.split("\n")[1])' "$P")"
 assert_not_contains "$LINE" "｜A" "(b) a failed claim: the line goes out without an id"

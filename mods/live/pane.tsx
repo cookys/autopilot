@@ -332,7 +332,9 @@ function framedView(el: { Box: El; Text: El; Button?: El }, page: Page, frame: F
       ? [['j', 1], ['k', -1]].filter(([l]) => !used.has(l as string)).map(([l, by]) => <Box key={'sk:' + l} width={0} height={0} overflow="hidden"><Button key={'ps:' + l + ep} plain hotkey={l as string} onPress={() => frame.onScroll?.(Math.min(bodyWin.max, Math.max(0, bodyWin.from + (by as number))))}>{l as string}</Button></Box>)
       : []
     const navHot = i === rows.length - 1 && !typing && Button !== undefined && (page.id === 'decide' || page.id === 'todo')
-      ? (page.id === 'decide' && frame.v74 !== undefined ? [['j', 1], ['k', -1], ['m', 0]] : [['j', 1], ['k', -1]]).filter(([l]) => !used.has(l as string)).map(([l, by]) => <Box key={'hk:' + l} width={0} height={0} overflow="hidden"><Button key={'pn:' + l + ep} plain hotkey={l as string} onPress={() => frame.onKey?.(keys[l as string] ?? { kind: 'move', by: by as 1 | -1 })}>{l as string}</Button></Box>)
+      // undokey1224: u rides along on the v74 待決 page — the held row promises 「u 復原」 but
+      // draws no [u] hint Button, so the key was handed to the prompt and the answer went out.
+      ? (page.id === 'decide' && frame.v74 !== undefined ? [['j', 1], ['k', -1], ['m', 0], ['u', 0]] : [['j', 1], ['k', -1]]).filter(([l]) => !used.has(l as string)).map(([l, by]) => <Box key={'hk:' + l} width={0} height={0} overflow="hidden"><Button key={'pn:' + l + ep} plain hotkey={l as string} onPress={() => frame.onKey?.(keys[l as string] ?? { kind: 'move', by: by as 1 | -1 })}>{l as string}</Button></Box>)
       : []
     return <Box key={'f' + i} {...(frame.pendingScroll !== undefined && page.id === 'decide' ? { width: cols, height: 1, overflow: 'hidden' as const } : {})}>{nodes}{i === rows.length - 1 ? [...(submitFocused ? [] : [focusAnchor(el, epoch)]), ...navHot, ...scrollHot] : null}</Box>
   }

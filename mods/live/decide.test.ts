@@ -86,6 +86,19 @@ test('DECIDE card: question, then rows in the key/value grammar (key at column 2
   expect(ls.length).toBeLessThan(28)
 })
 
+test('DECIDE undo window (PM 2026-12-24 補 2, fleet 01MAHJ9DP4NJ91ZB3VJ0AG12VJ): at 80 columns the held row counts down 「N 秒後送出，按 u 收回」 and the old 即將送出，可撤回 is gone', () => {
+  const until = 60_000
+  const held = { hold: { 'd-4290499d': until }, now: until - 4_000 } // the same now clock pages/decide.ts draws v74.d.held with: 4 s left
+  const zh = makeT('zh-TW')
+  const ls = decideTabLines(snapOf(THREE), ctxOf(zh, 80, view(held)))
+  const rows = texts(ls)
+  expect(rows.some(x => x.includes('4 秒後送出，按 u 收回')), 'the row counts the seconds left').toBe(true)
+  expect(rows.some(x => x.includes('即將送出，可撤回')), 'the old wording is gone').toBe(false)
+  const en = makeT('en')
+  const le = decideTabLines(snapOf(THREE), ctxOf(en, 80, view(held)))
+  expect(texts(le).some(x => x.includes('in 4s, press u to take it back')), 'the en row counts down too').toBe(true)
+})
+
 test('DECIDE title: the question is bold default text, wraps from column 2 and is never repeated; the glyph keeps the attention colour; a sent title is plain (negative controls)', () => {
   const zh = makeT('zh-TW')
   const q = '這個題目非常長所以一行放不下它必須換行而且續行要從第二欄開始不能再用角落符號把整題重複一次'

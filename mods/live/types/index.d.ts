@@ -4,10 +4,13 @@
 //   notes  decision id -> the text typed in its note / reply field
 //   sent   decision id -> clock ms the answer was submitted (the card says "sent" until the id leaves the decisions file)
 //   hold   decision id -> clock ms its undo window ends (send pressed, nothing sent yet)
+//   unsent decision id -> clock ms a send that did not go out was taken back (refused post, failed claim, or a leftover read from the store on the next start)
+//   claiming decision id -> clock ms the courier claim of its send is in flight (shown 送出中, never 已送出)
 //   fixing decision id -> clock ms a sent card was reopened with 改答案 to correct
 //   dismissed decision id -> clock ms a step / 給你看 card was dismissed from the pane
 //   pending  the frozen sends (DecideJob in mods/live/model.ts): one per card pressed send on, from the countdown through the send
 //   clean  residue worktree path -> what the 殘留 tab's cleanup button reported (ok, or the reason it was kept)
+//   answeredFirst decision id -> { answer, pick } another session answered first (answer null = unreadable)
 // mods/live/model.ts `DecideState` is the same shape; keep the two equal.
 export type LiveDecideJob = {
   id: string
@@ -29,10 +32,13 @@ export type LiveDecideState = {
   notes: Record<string, string>
   sent: Record<string, number>
   hold?: Record<string, number>
+  unsent?: Record<string, number>
+  claiming?: Record<string, number>
   fixing?: Record<string, number>
   dismissed?: Record<string, number>
   pending?: LiveDecideJob[]
   clean?: Record<string, { ok: boolean; note: string }>
+  answeredFirst?: Record<string, { answer: string | null; pick: number | null }>
 }
 
 // One timed model request (mods/live/speed.ts `Step`); the list keeps the last 200 under the shape tag `steps-2`.

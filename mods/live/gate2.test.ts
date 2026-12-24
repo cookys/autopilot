@@ -111,7 +111,7 @@ test('gate2 item 3: no drawn row has both hint forms ("x: label" and "[x] label"
   const live = { ...(LIVE0 as object), pending: [dec('d-aaaa0001'), dec('d-aaaa0002')] }
   const cases: [string, Record<string, unknown>][] = [
     ['decide', { decide: { ...NO_NAV, picks: { 'd-aaaa0001': 0 } } }],
-    ['decide', { decide: { ...NO_NAV, picks: { 'd-aaaa0001': 1 }, hold: { 'd-aaaa0001': NOW - 2000 } } }],
+    ['decide', { decide: { ...NO_NAV, picks: { 'd-aaaa0001': 1 }, hold: { 'd-aaaa0001': NOW + 8000 } } }],
     ['decide', {}], ['fleet', {}], ['spend', { console: consoleOf(POOLS.map(p => ({ ...p, switch_suggestion: 'personal -> team' }))) }], ['now', {}],
   ]
   const bad: string[] = []
@@ -196,7 +196,7 @@ test('gate2 item 9: the zh-TW decide nav hints split into [h] and [l] Buttons (s
   // W3: open, held and sent now share the compact navigation string. Verify
   // the rendered Buttons for all three states instead of retired locale ids.
   const live = { ...(LIVE0 as object), pending: [dec('d-aaaa0001'), dec('d-aaaa0002')] }
-  for (const state of [NO_NAV, { ...NO_NAV, picks: { 'd-aaaa0001': 0 }, hold: { 'd-aaaa0001': NOW - 2000 } }, { ...NO_NAV, sent: { 'd-aaaa0001': NOW - 12000 } }]) {
+  for (const state of [NO_NAV, { ...NO_NAV, picks: { 'd-aaaa0001': 0 }, hold: { 'd-aaaa0001': NOW + 8000 } }, { ...NO_NAV, sent: { 'd-aaaa0001': NOW - 12000 } }]) {
     const rows = hostRows('decide', 70, 24, { decide: state }, live)
     expect(rows.flatMap(r => r.buttons).filter(b => b.props.hotkey === 'h' || b.props.hotkey === 'l').map(b => b.props.hotkey)).toEqual([])
     expect(rows.map(r => r.text).join('\n')).toContain('待決在 band 上（d）')

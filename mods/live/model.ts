@@ -1948,8 +1948,12 @@ export type PaneCtx = { t: T; cols: number; expanded?: ReadonlySet<string>; fold
 // answered question `<id>｜<first 30 characters of the question> → <answer>[｜補充：<note>]`, or `→ 都不選｜補充：<note>` when the owner picked none of the options. These strings are a wire format the model reads back, so they are not
 // in the locale tables and do not change with the language. ----
 // `hold`: cards the owner pressed send on that still sit in the undo window (id -> the clock time the window ends); nothing is claimed or sent until then.
+// `pending` holds the frozen sends (DecideJob below): the one place a send's progress lives, mirrored to the store. `unsent`, `claiming`, `answeredFirst`, `seq`, `titles`
+// and `lostAck` are the marks decidephase.ts `step` moves for a state without jobs; the running pane writes jobs only.
 // `fixing`: sent cards the owner reopened with 改答案 (id -> the clock time it was reopened); their next send is a correction line, not a first answer.
-export type DecideState = { picks: Record<string, number>; notes: Record<string, string>; sent: Record<string, number>; clean?: Record<string, U.CleanResult>; hold?: Record<string, number>; fixing?: Record<string, number>; dismissed?: Record<string, number>; dismissConfirmId?: string; pending?: DecideJob[] }
+// `answeredFirst`: cards another session answered first while this one was holding an answer (id -> the OTHER side's registered answer, null = unreadable, and the owner's losing pick index).
+export type AnsweredFirst = { answer: string | null; pick: number | null; title?: string } // title: the card as it was last listed (undokey1224 必修1: the line names the card)
+export type DecideState = { picks: Record<string, number>; notes: Record<string, string>; sent: Record<string, number>; clean?: Record<string, U.CleanResult>; hold?: Record<string, number>; unsent?: Record<string, number>; claiming?: Record<string, number>; fixing?: Record<string, number>; dismissed?: Record<string, number>; dismissConfirmId?: string; answeredFirst?: Record<string, AnsweredFirst>; seq?: Record<string, number>; titles?: Record<string, string>; lostAck?: Record<string, true>; pending?: DecideJob[] }
 // One frozen send (undomin1-1224): everything the send needs, frozen when the owner pressed send, so every step after the countdown reads the job and never
 // re-checks the list, the picks or the snapshot (a card that left the list changes nothing; the registration result is the only verdict on "answered elsewhere").
 // `seq` rises once per freeze; an async result whose seq is no longer the current job of its card is dropped.

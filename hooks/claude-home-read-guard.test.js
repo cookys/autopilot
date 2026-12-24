@@ -4039,3 +4039,143 @@ test('01MAKJRRJ4GY3V1K0XDS49SZ5S readhole5 MUTANT: dropping the unclear-line fal
     denied(call('Bash', { command }, {}, dir));
   } finally { fs.rmSync(mutantFile, { force: true }); }
 });
+
+// readhole6 (Fleet-Task 01MAKJRRJ4GY3V1K0XDS49SZ5S): heredoc 收尾字與寫入目標的三處修法。
+// F1 帶空白的引號收尾字（<<'END MARK'）整詞讀，第二段的內文只屬它自己的目標；F2 引號內
+// 未閉合的 $(( 是文字，不再把 <<123 數成左移；F3 獨立檔案代號（2>p.py）不收標準輸出，
+// 除非同一行 1>&2 把標準輸出複製進該檔。x2>p.py 的 2 是字的一部分，照樣算寫入。反例見
+// 下方三個 MUTANT：三處修法各拿掉一處，對應的題要紅。
+test('01MAKJRRJ4GY3V1K0XDS49SZ5S readhole6: spaced quoted delims, quoted arith text and dedicated-fd redirects', () => {
+  const dir = fs.mkdtempSync(path.join(temp, 'readhole6-'));
+  const X = path.join(operator, '.claude', 'settings.json');
+  fs.writeFileSync(X, 'READHOLE6-FAKE-SECRET\n');
+  const badPy = `import pathlib\nprint(pathlib.Path("${X}").read_text())\n`;
+  const okPy = 'print("hello")\n';
+  fs.writeFileSync(path.join(dir, 'p.py'), okPy);
+  const cases = [
+    // a. F1 放：收尾字 END MARK 有空白，整詞讀；第二段內文只屬 note.txt，不進 p.py。
+    ['F1 帶空白收尾字放', `cat > p.py <<'END MARK'\nprint(1)\nEND MARK\ncat > note.txt <<'EOF'\nconfig at ${X}\nEOF\npython3 p.py`, false],
+    // b. F1 壞內文擋：同樣的收尾字，第一段內文讀設定檔 → 擋。
+    ['F1 帶空白收尾字壞內文擋', `cat > p.py <<'END MARK'\n${badPy}END MARK\ncat > note.txt <<'EOF'\nconfig at ${X}\nEOF\npython3 p.py`, true],
+    // c. F2 擋：單引號裡的 $(( 是文字，<<123 照樣是 heredoc 開頭。
+    ['F2 引號內算術文字', `echo '$(( '; cat > p.py <<123\n${badPy}123\npython3 p.py`, true],
+    // d. F3 放：2> 只收標準錯誤，內文（提到設定檔）沒寫進 p.py。
+    ['F3 獨立檔案代號放', `cat 2>p.py <<EOF\nconfig at ${X}\nEOF\npython3 p.py`, false],
+    // e. F3 放（壞內文版）：內文讀設定檔也一樣——2> 不送標準輸出，內文不進 p.py。
+    ['F3 獨立檔案代號壞內文仍放', `cat 2>p.py <<EOF\n${badPy}EOF\npython3 p.py`, false],
+    // f. F3 例外擋：同一行 1>&2 把標準輸出複製進 2 代號，內文進 p.py → 擋。
+    ['F3 例外 1>&2 擋', `cat <<EOF 2>p.py 1>&2\n${badPy}EOF\npython3 p.py`, true],
+    // g. x2 的 2 是字的一部分，> 照樣寫標準輸出 → 擋。
+    ['字尾數字仍算寫入', `echo hi x2>p.py <<'EOF'\n${badPy}EOF\npython3 p.py`, true],
+  ];
+  for (const [name, command, shouldDeny] of cases) {
+    if (shouldDeny) denied(call('Bash', { command }, {}, dir));
+    else allowed(call('Bash', { command }, {}, dir));
+  }
+});
+
+// 反例（negative control）：把算術狀態移回引號內也數——引號裡未閉合的 $(( 又壓掉 <<123，
+// F2 要放行；同一命令在正式版要擋。
+test('01MAKJRRJ4GY3V1K0XDS49SZ5S readhole6 MUTANT A: counting arith inside quotes re-opens the shift-masked write', () => {
+  const { spawnSync } = require('node:child_process');
+  const src = fs.readFileSync(path.join(__dirname, 'claude-home-read-guard.js'), 'utf8');
+  const needleA = [
+    "    if (quote) { if (c === quote) quote = ''; i += 1; continue; }",
+    "    if (c === '$' && line[i + 1] === '(' && line[i + 2] === '(') { arith += 1; i += 3; continue; }",
+    "    if (c === '(' && line[i + 1] === '(') { arith += 1; i += 2; continue; }",
+    "    if (c === ')' && arith > 0 && line[i + 1] === ')') { arith -= 1; i += 2; continue; }",
+  ].join('\n');
+  assert.ok(src.includes(needleA), 'fix-1 hunk missing');
+  const mutantFile = path.join(__dirname, `.chrg-rh6a-mutant-${process.pid}.js`);
+  fs.writeFileSync(mutantFile, src.replace(needleA, () => [
+    "    if (c === '$' && line[i + 1] === '(' && line[i + 2] === '(') { arith += 1; i += 3; continue; }",
+    "    if (c === '(' && line[i + 1] === '(') { arith += 1; i += 2; continue; }",
+    "    if (c === ')' && arith > 0 && line[i + 1] === ')') { arith -= 1; i += 2; continue; }",
+    "    if (quote) { if (c === quote) quote = ''; i += 1; continue; }",
+  ].join('\n')));
+  const dir = fs.mkdtempSync(path.join(temp, 'readhole6a-mutant-'));
+  const X = path.join(operator, '.claude', 'settings.json');
+  const badPy = `import pathlib\nprint(pathlib.Path("${X}").read_text())\n`;
+  fs.writeFileSync(path.join(dir, 'p.py'), 'print("hello")\n');
+  const command = `echo '$(( '; cat > p.py <<123\n${badPy}123\npython3 p.py`;
+  const child = `
+    const { handle } = require(process.argv[1]);
+    const cwd = process.argv[2];
+    const command = process.argv[3];
+    const r = handle({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd });
+    console.log(r ? 'DENY' : 'ALLOW');
+  `;
+  const env = { PATH: process.env.PATH, HOME: home, AUTOPILOT_CLAUDE_HOME_ROOTS: path.join(temp, 'homes'), AUTOPILOT_CLAUDE_HOME_REDLINE_ACCOUNTS: '*', CLAUDE_PROJECT_DIR: cwd };
+  try {
+    const r = spawnSync(process.execPath, ['-e', child, mutantFile, dir, command], { encoding: 'utf8', timeout: 15000, env });
+    assert.equal(String(r.stdout).trim(), 'ALLOW', `mutant（引號內也數算術）必須放行 F2——那正是修法一修掉的紅燈\n${r.stderr || ''}`);
+    // 同一命令、同一磁碟現況，正式版要擋：紅燈差在判斷範圍，不是其他判法。
+    denied(call('Bash', { command }, {}, dir));
+  } finally { fs.rmSync(mutantFile, { force: true }); }
+});
+
+// 反例（negative control）：收尾字退回舊讀法（不看引號狀態、空白就停）——END MARK 只讀到
+// END，F1 的內文吞掉後面整段（含提到設定檔的文字與寫入字樣）→ 要擋；正式版放。
+test('01MAKJRRJ4GY3V1K0XDS49SZ5S readhole6 MUTANT B: the quote-blind delim reader swallows the rest of the command', () => {
+  const { spawnSync } = require('node:child_process');
+  const src = fs.readFileSync(path.join(__dirname, 'claude-home-read-guard.js'), 'utf8');
+  const needleB = [
+    `    if (q) { if (d === q) q = ''; raw += d; j += 1; continue; }`,
+    `    if (d === '\\\\') { raw += d; j += 1; if (j < line.length) { raw += line[j]; j += 1; } continue; }`,
+    `    if (d === "'" || d === '"') { q = d; raw += d; j += 1; continue; }`,
+  ].join('\n');
+  assert.ok(src.includes(needleB), 'fix-2 hunk missing');
+  const mutantFile = path.join(__dirname, `.chrg-rh6b-mutant-${process.pid}.js`);
+  fs.writeFileSync(mutantFile, src.replace(needleB, () => [
+    `    if (d === '\\\\') { raw += d; j += 1; if (j < line.length) { raw += line[j]; j += 1; } continue; }`,
+    `    if (d === "'" || d === '"') { raw += d; j += 1; continue; }`,
+  ].join('\n')));
+  const dir = fs.mkdtempSync(path.join(temp, 'readhole6b-mutant-'));
+  const X = path.join(operator, '.claude', 'settings.json');
+  fs.writeFileSync(path.join(dir, 'p.py'), 'print("hello")\n');
+  const command = `cat > p.py <<'END MARK'\nprint(1)\nEND MARK\ncat > note.txt <<'EOF'\nconfig at ${X}\nEOF\npython3 p.py`;
+  const child = `
+    const { handle } = require(process.argv[1]);
+    const cwd = process.argv[2];
+    const command = process.argv[3];
+    const r = handle({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd });
+    console.log(r ? 'DENY' : 'ALLOW');
+  `;
+  const env = { PATH: process.env.PATH, HOME: home, AUTOPILOT_CLAUDE_HOME_ROOTS: path.join(temp, 'homes'), AUTOPILOT_CLAUDE_HOME_REDLINE_ACCOUNTS: '*', CLAUDE_PROJECT_DIR: cwd };
+  try {
+    const r = spawnSync(process.execPath, ['-e', child, mutantFile, dir, command], { encoding: 'utf8', timeout: 15000, env });
+    assert.equal(String(r.stdout).trim(), 'DENY', `mutant（收尾字不看引號）必須擋 F1——那正是修法二修掉的紅燈\n${r.stderr || ''}`);
+    // 同一命令、同一磁碟現況，正式版要放：紅燈差在內文範圍，不是其他判法。
+    allowed(call('Bash', { command }, {}, dir));
+  } finally { fs.rmSync(mutantFile, { force: true }); }
+});
+
+// 反例（negative control）：拿掉「獨立檔案代號不算寫入」——2>p.py 照樣算寫入目標，F3 的
+// 壞內文版要擋；正式版放。
+test('01MAKJRRJ4GY3V1K0XDS49SZ5S readhole6 MUTANT C: without the dedicated-fd rule the 2> write is judged', () => {
+  const { spawnSync } = require('node:child_process');
+  const src = fs.readFileSync(path.join(__dirname, 'claude-home-read-guard.js'), 'utf8');
+  const needleC = '      if (standalone && !dupStdout) continue;';
+  assert.ok(src.includes(needleC), 'fix-3 hunk missing');
+  const mutantFile = path.join(__dirname, `.chrg-rh6c-mutant-${process.pid}.js`);
+  fs.writeFileSync(mutantFile, src.replace(needleC, () => '      if (false) continue;'));
+  const dir = fs.mkdtempSync(path.join(temp, 'readhole6c-mutant-'));
+  const X = path.join(operator, '.claude', 'settings.json');
+  const badPy = `import pathlib\nprint(pathlib.Path("${X}").read_text())\n`;
+  fs.writeFileSync(path.join(dir, 'p.py'), 'print("hello")\n');
+  const command = `cat 2>p.py <<EOF\n${badPy}EOF\npython3 p.py`;
+  const child = `
+    const { handle } = require(process.argv[1]);
+    const cwd = process.argv[2];
+    const command = process.argv[3];
+    const r = handle({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd });
+    console.log(r ? 'DENY' : 'ALLOW');
+  `;
+  const env = { PATH: process.env.PATH, HOME: home, AUTOPILOT_CLAUDE_HOME_ROOTS: path.join(temp, 'homes'), AUTOPILOT_CLAUDE_HOME_REDLINE_ACCOUNTS: '*', CLAUDE_PROJECT_DIR: cwd };
+  try {
+    const r = spawnSync(process.execPath, ['-e', child, mutantFile, dir, command], { encoding: 'utf8', timeout: 15000, env });
+    assert.equal(String(r.stdout).trim(), 'DENY', `mutant（沒有獨立檔案代號規則）必須擋 F3 壞內文版——那正是修法三修掉的紅燈\n${r.stderr || ''}`);
+    // 同一命令、同一磁碟現況，正式版要放：紅燈差在寫入目標判斷，不是其他判法。
+    allowed(call('Bash', { command }, {}, dir));
+  } finally { fs.rmSync(mutantFile, { force: true }); }
+});

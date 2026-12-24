@@ -2173,11 +2173,15 @@ function stdinBodyText(command, segment, previous) {
 // 任何一個寫入目標（> >> >| 1> &> 與 tee／tee -a 後面的檔名）等於被執行的腳本，就把
 // 該行每一段內文全部放進結果，不去配對哪段屬於哪個目標。收尾字照 shell 規則：
 // <<- 的收尾字前可有 tab，<< 的收尾字要整行相同。
-// 一行裡的全部 heredoc 開頭，依序：<< 與 <<-。收尾字讀一個 shell 詞：可混合引號、反斜線
-// 與一般字元，到空白或 ; & | < > ( ) 為止，去掉引號與反斜線後當收尾字（<<'EOF'、<<"\EOF"
-// 、<<\EOF 的收尾字都是 EOF）。引號裡的 << 是文字不是運算子；<<< 是 here-string，不算。
-// 純數字收尾字在 $(( 或 (( 裡是左移，不算。ignoreQuotes：同一行不看引號再數一次，引號
-// 字元當一般字元——heredocWriteBody 用兩種數法對比，判斷這一行是不是看不準。
+// 一行裡的全部 heredoc 開頭，依序：<< 與 <<-。收尾字讀一個 shell 詞（readDelimWord）：
+// 可混合引號、反斜線與一般字元，到空白或 ; & | < > ( ) 為止，去掉引號與反斜線後當收尾字
+// （<<'EOF'、<<"\EOF"、<<\EOF 的收尾字都是 EOF）。收尾字詞裡引號開一段：段內空白與
+// ; | & < > ( ) 都屬於收尾字，同種引號出現才關（<<'END MARK' 的收尾字是 END MARK）；整行
+// 讀完引號還沒關，退回舊讀法（空白或那些字元就停、引號當字面字元）。引號裡的 << 是文字
+// 不是運算子；<<< 是 here-string，不算。純數字收尾字在 $(( 或 (( 裡是左移，不算；算術
+// 狀態只在引號外更新（引號裡未閉合的 $(( 是文字），ignoreQuotes 沒有引號狀態、照舊會數。
+// ignoreQuotes：同一行不看引號再數一次，引號字元當一般字元——heredocWriteBody 用兩種數法
+// 對比，判斷這一行是不是看不準；兩種數法共用同一個收尾字讀法。
 function lineHeredocOpeners(line, ignoreQuotes = false) {
   const openers = [];
   let quote = '';
@@ -2185,10 +2189,10 @@ function lineHeredocOpeners(line, ignoreQuotes = false) {
   let i = 0;
   while (i < line.length) {
     const c = line[i];
+    if (quote) { if (c === quote) quote = ''; i += 1; continue; }
     if (c === '$' && line[i + 1] === '(' && line[i + 2] === '(') { arith += 1; i += 3; continue; }
     if (c === '(' && line[i + 1] === '(') { arith += 1; i += 2; continue; }
     if (c === ')' && arith > 0 && line[i + 1] === ')') { arith -= 1; i += 2; continue; }
-    if (quote) { if (c === quote) quote = ''; i += 1; continue; }
     if (c === '\\') { i += 2; continue; }
     if (!ignoreQuotes && (c === "'" || c === '"')) { quote = c; i += 1; continue; }
     if (c !== '<' || line[i + 1] !== '<') { i += 1; continue; }
@@ -2197,15 +2201,9 @@ function lineHeredocOpeners(line, ignoreQuotes = false) {
     const stripTabs = line[j] === '-';
     if (stripTabs) j += 1;
     while (line[j] === ' ' || line[j] === '\t') j += 1;
-    let raw = '';
-    while (j < line.length) {
-      const d = line[j];
-      if (d === '\\') { raw += d; j += 1; if (j < line.length) { raw += line[j]; j += 1; } continue; }
-      if (d === "'" || d === '"') { raw += d; j += 1; continue; }
-      if (/\s/.test(d) || ';|&<>()'.includes(d)) break;
-      raw += d;
-      j += 1;
-    }
+    const word = readDelimWord(line, j);
+    const raw = word.raw;
+    j = word.j;
     if (!raw) { i += 1; continue; }
     const delim = raw.replace(/['"\\]/g, '');
     if (!delim) { i = j; continue; }
@@ -2214,6 +2212,35 @@ function lineHeredocOpeners(line, ignoreQuotes = false) {
     i = j;
   }
   return openers;
+}
+// readhole6 F1：收尾字詞的讀法帶引號狀態。引號內的空白與 ; | & < > ( ) 屬於收尾字，同種
+// 引號出現才關；整行讀完引號還沒關，退回舊讀法（空白或那些字元就停、引號當字面字元）。
+function readDelimWord(line, j) {
+  const start = j;
+  let raw = '';
+  let q = '';
+  while (j < line.length) {
+    const d = line[j];
+    if (q) { if (d === q) q = ''; raw += d; j += 1; continue; }
+    if (d === '\\') { raw += d; j += 1; if (j < line.length) { raw += line[j]; j += 1; } continue; }
+    if (d === "'" || d === '"') { q = d; raw += d; j += 1; continue; }
+    if (/\s/.test(d) || ';|&<>()'.includes(d)) break;
+    raw += d;
+    j += 1;
+  }
+  if (q) {
+    raw = '';
+    j = start;
+    while (j < line.length) {
+      const d = line[j];
+      if (d === '\\') { raw += d; j += 1; if (j < line.length) { raw += line[j]; j += 1; } continue; }
+      if (d === "'" || d === '"') { raw += d; j += 1; continue; }
+      if (/\s/.test(d) || ';|&<>()'.includes(d)) break;
+      raw += d;
+      j += 1;
+    }
+  }
+  return { raw, j };
 }
 // 收尾字判定：<<- 去掉行首 tab 後要整行等於收尾字；<< 要整行相同（行首空白或行尾
 // 其餘字元都是假收尾，內文繼續）。
@@ -2224,8 +2251,20 @@ function heredocTerminatorHit(line, opener) {
 // 後面的檔名。運算子前面不要求空白或行首（cat>p.py<<EOF 照樣算）；沒加引號時檔名
 // 讀到空白或 ; & | < > ( ) 為止（>p.py<<EOF 的檔名是 p.py，>p.py) 的檔名是 p.py）。
 const HEREDOC_WRITE_TARGET_RE = /(&>>|&>|1>>|1>\||1>|>>|>\||>)\s*('[^']*'|"[^"]*"|[^\s;&|<>()]+)/g;
+// readhole6 F3：運算子前緊接著一個「獨立的檔案代號」（前面是行首、空白或 ; & | < > ( )，
+// 數字 2-9）時，那條重定向收的是那個 fd 的輸出，不是標準輸出——目標檔不算寫入。數字黏在
+// 字裡（x2>p.py 的 2 是字的一部分）照樣算。例外：同一行另有 >&N 或 1>&N、N 正是那個代號
+// （cat <<EOF 2>p.py 1>&2），標準輸出會複製進該檔，仍然算。
 function lineWritesScript(line, scriptPath, cwd) {
   for (const m of line.matchAll(HEREDOC_WRITE_TARGET_RE)) {
+    const s = m.index;
+    const d = s > 0 ? line[s - 1] : '';
+    if (/[2-9]/.test(d)) {
+      const db = s - 2;
+      const standalone = db < 0 || /[\s;|&<>()]/.test(line[db]);
+      const dupStdout = new RegExp(`(?:^|[\\s;|&<>()])1?>&${d}(?![0-9])`).test(line);
+      if (standalone && !dupStdout) continue;
+    }
     if (expand(m[2].replace(/^['"]|['"]$/g, ''), cwd) === scriptPath) return true;
   }
   const ws = words(line);

@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- 新增母單工頭回覆 JSON 檢查器、提示範本與來源驗證負對照測試。
 - 登記表收 hangar 的兩項檢查（Fleet-Task 01MAFYD08M0SDPPTJMQZ045ZJD，no version bump）：`hooks/gates-registry.tsv` 新增 `hangar-lint-k47`（script，`bin/lint.sh`，單 01MA7THJKPRYSMWEVCX6CRFEJV）與 `tmux-server-guard-rha-one-line`（hook，`bin/tmux-server-guard.sh`），都是 2026-12-24 登記、2027-01-07 到期；platforms/codex 鏡像由 `bash scripts/sync-all.sh` 重生。
 - 樣本重錄跟著同一個合併（Fleet-Task 01M9V94HT5PSXH5PH9X1P428SF，no version bump）：規則寫在 `docs/dev/scripts-index.md` 的 `hookq-parity.sh` 段，`hooks/README.md` 的 fleet-hook-run 段有一行指過去；改了有原生版的 hook 的判定、結束碼或輸出文字即適用。
 - 停掉審查時自動重問裡面那層一起停（Fleet-Task 01MAHB15Z5J0B876MW1Z67MVT2，no version bump）：`scripts/dispatch-review.sh` 外層自動重問收到 TERM 等訊號時，把訊號轉送給自己開的裡層審查行程，等它結束、清掉暫存目錄，再以 128 加訊號編號結束。`hooks/tests/dispatch-review-verdict-reask.test.sh` 只驗：裡層審查行程在 5 秒內停掉、外層以 143 結束、暫存目錄不留；引擎本身在審查被停掉後仍會跑到逾時，線上版原本就這樣，另由單 01MAJZ25N3C41C5RSQTJP0AWWA 處理。`hooks/tests/dispatch-review-c.test.sh` kimi 大提示詞那題：第 3000 行在提醒之前，而且是整份提示裡最後一個差異行號。

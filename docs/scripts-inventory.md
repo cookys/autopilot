@@ -1,5 +1,7 @@
 # Scripts inventory — what each shipped script does
 
+| [`scripts/foreman-output-check.js`](../scripts/foreman-output-check.js) | Validate a foreman model JSON response against preparation data without executing actions; contract and prompt: [`references/foreman-prompt.md`](../references/foreman-prompt.md). Tests: `scripts/foreman-output-check.test.js`. |
+
 > Canonical descriptions for everything under `scripts/`. [`CLAUDE.md`](../CLAUDE.md) carries the
 > grouped name list so a session knows what to look for; this file says what each one actually does.
 >

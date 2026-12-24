@@ -95,7 +95,7 @@ function readPromptText(filePath) {
   }
 }
 
-function resolveParentTaskId({ fleetTaskArg = '', text = '', env = process.env } = {}) {
+function resolveParentTaskId({ fleetTaskArg = '', text = '', env = process.env, trailer = '' } = {}) {
   const cli = String(fleetTaskArg || '').trim();
   if (isValidTaskId(cli)) return cli;
   const envFleet = String(env.AUTOPILOT_FLEET_TASK || '').trim();
@@ -104,7 +104,12 @@ function resolveParentTaskId({ fleetTaskArg = '', text = '', env = process.env }
     const upstream = String(env.AUTOPILOT_UPSTREAM_TASK_ID || '').trim();
     if (isValidTaskId(upstream)) return upstream;
   }
-  return findTaskId(text);
+  const fromText = findTaskId(text);
+  if (fromText) return fromText;
+  // Last source: the commit's FORMAL Fleet-Task trailer (git trailer parsing only — the
+  // caller reads it, never a scan of the commit message). Malformed counts as absent.
+  // Several trailers: the first valid one, same as dispatch-review's binder.
+  return String(trailer || '').split('\n').map((v) => v.trim()).find((v) => isValidTaskId(v)) || null;
 }
 
 function emitProgressFailSoft(taskId, text) {
@@ -143,9 +148,19 @@ function cli(argv = process.argv.slice(2)) {
   }
   if (cmd === 'resolve-parent') {
     const f = parseCliFlags(argv.slice(1));
+    // --env-fleet-task / --env-upstream pin the env sample: a caller that has ALREADY
+    // exported a commit trailer into AUTOPILOT_UPSTREAM_TASK_ID (dispatch-review's usage-ledger
+    // bind) passes its PRE-export values, so the trailer stays the last source. Absent flags
+    // fall back to process.env (01MAM0R0VPY0HVC4S2QRNDB1TK review r2).
+    const env = {
+      AUTOPILOT_FLEET_TASK: f['env-fleet-task'] !== undefined ? f['env-fleet-task'] : process.env.AUTOPILOT_FLEET_TASK,
+      AUTOPILOT_UPSTREAM_TASK_ID: f['env-upstream'] !== undefined ? f['env-upstream'] : process.env.AUTOPILOT_UPSTREAM_TASK_ID,
+    };
     const id = resolveParentTaskId({
       fleetTaskArg: f['fleet-task'] || '',
       text: readPromptText(f['prompt-file'] || ''),
+      trailer: f['trailer'] || '',
+      env,
     });
     if (id) process.stdout.write(id + '\n');
     return 0;

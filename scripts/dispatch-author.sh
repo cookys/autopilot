@@ -289,7 +289,13 @@ done
 
 # shellcheck source=lib/agent-event-emit.sh
 [ -r "$_AUTHOR_SELF_DIR/lib/agent-event-emit.sh" ] && . "$_AUTHOR_SELF_DIR/lib/agent-event-emit.sh" && {
-  agent_event_emit_init "author" "${RUNNER:-claude}" ""
+  # Bind the live agent-event registration to the Fleet task: --fleet-task -> env
+  # (AUTOPILOT_FLEET_TASK / AUTOPILOT_UPSTREAM_TASK_ID as at call time) -> the brief's
+  # Fleet-Task line -> the cwd head commit's FORMAL trailer (git trailer parsing only).
+  # Nothing found: still dispatch, say so once on stderr.
+  AUTHOR_EMIT_TASK_ID="$(agent_event_resolve_task_id "$_AUTHOR_SELF_DIR" "${PROMPT_FILE:-}" "$FLEET_TASK_ARG" "" "${AUTOPILOT_FLEET_TASK:-}" "${AUTOPILOT_UPSTREAM_TASK_ID:-}")"
+  [ -n "$AUTHOR_EMIT_TASK_ID" ] || echo "dispatch-author: 沒綁單：--fleet-task、環境變數、任務書與 commit trailer 皆無單號；照常派工，活行程登記不掛單" >&2
+  agent_event_emit_init "author" "${RUNNER:-claude}" "" "$AUTHOR_EMIT_TASK_ID"
   agent_event_emit_accepted
   agent_event_emit_register_exit_trap
 } || true

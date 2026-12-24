@@ -1659,81 +1659,16 @@ run_live_check() {
   intake_comment "readback" "${HEAD_SHA12:--}" "$LAST_REVIEW" "-" "-" "$LAST_READBACK" "ticket"
 }
 
-# The merged stage event: one [stage:merged] progress line. Both are written: the `[land]`
-# line and the typed release wait (`waiting --waiting-on release:…`). A pure test/docs merge
-# still skips the wait. AUTOPILOT_TICKET_RUN_NO_COMMENT=1 suppresses
-# it with the [intake] comments. A missing script, timeout or non-zero exit is one stderr line
-# and never changes the terminal or the exit code.
-# obswait-1224: the merged stage event did NOT report a deliberate no-wait (a failed or
-# refused write, a timeout, a missing script, an unknown skip): the typed release wait is not
-# on the ticket, so the close must NOT fire. RELEASE_WAIT_PARKED withholds the close;
-# RELEASE_WAIT_UNWRITTEN makes close_merged_ticket say the wait is MISSING (nothing for
-# release-handin to read back) instead of "waits for the readback".
-stage_wait_unwritten() {
-  RELEASE_WAIT_PARKED=1
-  RELEASE_WAIT_UNWRITTEN=1
-}
-
-emit_merged_stage_event() { # $1 merge sha, $2 head sha (this run's reviewed tip)
-  local sha="${1:-}" head_sha="${2:-}"
-  if [ -z "$sha" ]; then
-    echo "ticket-run: stage event not written (no merge sha)" >&2
-    stage_wait_unwritten
-    return 0
+# Write the merged stage event; a failure does not change the merge result.
+emit_merged_stage_event() {
+  local sha="${1:-}"
+  if ! AUTOPILOT_HUB_BREAKER=0 timeout 15 node -e '
+    const [js, task, sha, repoRoot] = process.argv.slice(1);
+    const res = require(js).emitStage({ taskId: task, stage: "merged", sha, detail: sha, repoRoot });
+    if (!res.ok) process.exitCode = 1;
+  ' "$STAGE_EVENT_JS" "$FLEET_TASK" "$sha" "$REPO_ROOT"; then
+    echo "ticket-run: stage event not written" >&2
   fi
-  if [ ! -f "$STAGE_EVENT_JS" ]; then
-    echo "ticket-run: stage event not written (stage-event missing)" >&2
-    stage_wait_unwritten
-    return 0
-  fi
-  local rc=0 wait_parked=""
-  wait_parked="$(AUTOPILOT_HUB_BREAKER=0 timeout 15 node -e '
-    const [js, task, sha, repoRoot, headSha] = process.argv.slice(1);
-    const res = require(js).emitStage({ taskId: task, stage: "merged", sha, detail: sha, repoRoot, headSha });
-    // 1 = the typed release wait is parked (written, queued, or already there from an earlier
-    // pass) — the close must NOT fire. skip:<reason> = the wait was deliberately NOT written
-    // because the merge is a pure test/docs change (obsnorel-1224) — only that explicit
-    // answer may let the close fire. Everything else — a failed or refused write, fleet
-    // down, an unknown skip (obswait-1224) — is "the wait was NOT written": the close must
-    // not fire, so the answer is "fail", never "0". On a failure the reason rides stdout as
-    // fail:<reason> (newlines and runs of whitespace collapsed to one space, 200 chars max):
-    // the shell folds it into its one stderr line, so no scratch file is needed
-    // (obsprefix-1224). exitCode 3 marks the failure for the shell rc branch.
-    const parked = res.ok === true && (!res.skipped || res.skipped === "duplicate");
-    if (parked) {
-      process.stdout.write("1");
-    } else if (res.ok === true) {
-      process.stdout.write(`skip:${res.skipped}`);
-    } else {
-      const reason = String(res.error || res.skipped || "unknown").replace(/\s+/g, " ").trim().slice(0, 200);
-      process.stdout.write(reason ? `fail:${reason}` : "fail");
-      process.exitCode = 3;
-    }
-  ' "$STAGE_EVENT_JS" "$FLEET_TASK" "$sha" "$REPO_ROOT" "$head_sha" 2>/dev/null)" || rc=$?
-  # The node pass answers on stdout: 1, skip:<reason> or fail[:<reason>]. A fail reason (why
-  # the wait was not written) rides the same one stderr line below.
-  if [ "$rc" -ne 0 ]; then
-    case "$wait_parked" in
-      fail:*) echo "ticket-run: stage event not written (rc $rc, ${wait_parked#fail:})" >&2 ;;
-      *) echo "ticket-run: stage event not written (rc $rc)" >&2 ;;
-    esac
-    stage_wait_unwritten
-  elif [ "$wait_parked" = "1" ]; then
-    RELEASE_WAIT_PARKED=1
-  elif [ "$wait_parked" = "skip:no_product_files" ]; then
-    RELEASE_WAIT_SKIPPED="no_product_files"
-    echo "ticket-run: 純測試或文件改動，不寫上線等待，合併即結單（task $FLEET_TASK）" >&2
-  else
-    # Anything that is not an explicit, deliberate no-wait is an unwritten wait: the close
-    # must not fire (obswait-1224). The mapped fail reason (the fail: prefix stripped) rides
-    # the same stderr line.
-    case "$wait_parked" in
-      fail:*) echo "ticket-run: stage event not written (${wait_parked#fail:})" >&2 ;;
-      *) echo "ticket-run: stage event not written (${wait_parked:-no answer})" >&2 ;;
-    esac
-    stage_wait_unwritten
-  fi
-  return 0
 }
 
 # ---- delivery receipt (attach-receipt) ----
@@ -2127,35 +2062,25 @@ leave_close_note() { # <comment> <after>
 }
 close_merged_ticket() { # — called with the terminal; fires only on a merged, successfully written-back run
   [ "$1" = "merged" ] || return 0
-  # obsfin-1224: a MISSING release wait must be recorded even when the writeback was refused —
-  # the wait is absent from the ticket whether or not the result record landed, so this state
-  # is judged BEFORE the writeback verdict guard below, which returns early on a refusal and
-  # used to leave CLOSE_STATE at none with the wait loss unrecorded. Only this one case moved
-  # ahead of the guard; the release_wait path further down keeps its order.
-  if [ "${RELEASE_WAIT_PARKED:-0}" = "1" ] && [ "${RELEASE_WAIT_UNWRITTEN:-0}" = "1" ]; then
-    CLOSE_STATE="wait_unwritten"
-    echo "ticket-run: 上線等待沒寫成，單未結（task ${FLEET_TASK:-}）" >&2
-    return 0
-  fi
   [ "${WRITEBACK_VERDICT:-}" = "success" ] || return 0
   [ -n "$FLEET_TASK" ] || return 0
-  # A ticket with an online wait is NOT closed at merge: release-handin.js hands it in after
-  # the rollout readback (a closed ticket reads as handed_in there and is skipped forever —
-  # the Goal is 合併、上線讀回). Two signals, one criterion — release-handin's own sense of
-  # "parks on a release": this run just parked the typed release wait (RELEASE_WAIT_PARKED,
-  # written or queued by the merged stage event), or the writeback re-read found a release
-  # wait already declared on the ticket (release_wait in the record below). Only a run that
-  # needs no online readback auto-closes here. obswait-1224: when this run's stage event
-  # FAILED to write the wait, the close is withheld as wait_unwritten — the record must not
-  # claim a readback is coming when nothing was written for it to read.
-  if [ "${RELEASE_WAIT_PARKED:-0}" = "1" ]; then
-    CLOSE_STATE="release_wait"
-    echo "ticket-run: 合併了，但單要等上線讀回，不結單，留給 release-handin 讀回後交件（task $FLEET_TASK）" >&2
-    return 0
-  fi
   if [ "$(node -e 'try{process.stdout.write(JSON.parse(process.argv[1]).release_wait?"1":"0")}catch{process.stdout.write("0")}' "${WRITEBACK_JSON:-}" 2>/dev/null)" = "1" ]; then
     CLOSE_STATE="release_wait"
     echo "ticket-run: 合併了，但單要等上線讀回，不結單，留給 release-handin 讀回後交件（task $FLEET_TASK）" >&2
+    return 0
+  fi
+  # Classify only this run's merge, using the same gate as land writeback.
+  if ! node -e '
+    const { spawnSync } = require("child_process");
+    const [lib, repo, merge, head] = process.argv.slice(1);
+    if (!merge || !head) process.exit(1);
+    const git = args => spawnSync("git", ["-C", repo, ...args], { encoding: "utf8", timeout: 15000 });
+    const parent = git(["rev-parse", "--verify", `${merge}^2`]);
+    if (parent.status !== 0 || parent.stdout.trim() !== head) process.exit(1);
+    process.exit(require(lib).closeChangeListAllows(git, merge) ? 0 : 1);
+  ' "$SELF_DIR/lib/land-writeback.js" "$REPO_ROOT" "${MERGE_SHA:-}" "${HEAD_SHA:-}"; then
+    CLOSE_STATE="withheld"
+    echo "ticket-run: 合併包含產品碼或無法判定變更，單未結（task $FLEET_TASK）" >&2
     return 0
   fi
   local res_json state

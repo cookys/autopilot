@@ -204,7 +204,11 @@ function commentsSuppressed() {
 // The merge commit's change list against its first parent (merge^1 vs the
 // merge commit). --no-renames keeps a rename as a delete plus an add, so a
 // deleted product path counts. ok:false means the list is missing, empty, or
-// not entirely tests and docs — hand-in must not fire.
+// not entirely tests and docs — hand-in must not fire. ticket-run's close
+// judgment (close_merged_ticket) reuses THIS function as its test/docs-only
+// gate for a merged run: a merge it answers true for may auto-close, anything
+// else — product code, an unreadable list, a merge that is not this run's own
+// — must not. There is no second copy of the test/docs judgment.
 function closeChangeListAllows(git, merge) {
   if (typeof git !== 'function') return false;
   const listed = git(['diff', '--name-only', '--no-renames', `${merge}^1`, merge]);
@@ -376,21 +380,6 @@ function extractFleetTask(git, merge) {
   return null;
 }
 
-// One decision for "register the release wait": pushed, a task id, and a
-// component name that is not `unknown`. The local record's requested/skipped
-// and the caller's progress call both use this value. `unknown` is skipped
-// on both sides.
-function releaseWaitDecision(opts, taskId, component) {
-  if (!opts.recordReleaseWait) return null;
-  const named = typeof component === 'string' && component !== '' && component !== 'unknown';
-  const intent = (!opts.notPushed && taskId && named) ? 'requested' : 'skipped';
-  return {
-    releaseWaitIntent: intent,
-    releaseWaitTask: taskId || null,
-    releaseWaitComponent: named ? component : null,
-  };
-}
-
 // Write back merge result to fleet task and local record. Never fails the
 // land: a fleet or local-record problem only shows as writeback:
 // spooled|failed on the stdout JSON line. The [land] line is formatted and
@@ -401,8 +390,6 @@ function releaseWaitDecision(opts, taskId, component) {
 // hands the ticket in once after a successful comment — only when the merge
 // was pushed AND every changed file is a test or a doc; a --not-pushed merge
 // still writes the [land] line, but never calls `fleet task result`.
-// A failed local record does not clear releaseWaitIntent: the caller still
-// registers the wait when the decision is requested.
 // Returns { writeback: 'ok' | 'spooled' | 'failed' | 'skipped', handin?: 'failed', task?: 'unknown' }.
 function writebackMergeResult(opts, git, { merge, cleanup, target, checks }) {
   // Task ID: the --fleet-task arg when it is one 26-char id, else the trailer
@@ -413,16 +400,14 @@ function writebackMergeResult(opts, git, { merge, cleanup, target, checks }) {
     : null;
   if (!taskId) taskId = extractFleetTask(git, merge);
   if (!taskId) {
-    return { writeback: 'skipped', task: 'unknown', ...(releaseWaitDecision(opts, null, null) || {}) };
+    return { writeback: 'skipped', task: 'unknown' };
   }
 
   let fields;
   try {
     fields = resolveLandFields(opts, git, taskId, merge);
   } catch (error) {
-    const named = typeof opts.component === 'string' && opts.component.trim()
-      ? landFields.normalizeComponent(opts.component) : null;
-    return { writeback: 'failed', ...(releaseWaitDecision(opts, taskId, named) || {}) };
+    return { writeback: 'failed' };
   }
   // --backfill: a repair must never hand the ticket in, so a derived
   // kind=close is downgraded to ask (hosts stays as derived) with the
@@ -445,25 +430,19 @@ function writebackMergeResult(opts, git, { merge, cleanup, target, checks }) {
     next: fields.next,
     at: new Date().toISOString(),
   };
-  // land-branch only. The same decision is returned to the caller, which
-  // registers the wait from it. requested: pushed, task resolved, component
-  // name known (not unknown). Anything else is skipped. The line is append-only;
-  // a later progress result never rewrites it. Ticket-run leaves the field off.
-  const waitDecision = releaseWaitDecision(opts, taskId, fields.component);
-  if (waitDecision) record.release_wait = waitDecision.releaseWaitIntent;
   let commentLine;
   try {
     commentLine = landFields.formatLandLine(record);
   } catch {
-    return { writeback: 'failed', ...(waitDecision || {}) };
+    return { writeback: 'failed' };
   }
   const recordResult = appendLandRecord(record);
-  if (!recordResult.ok) return { writeback: 'failed', ...(waitDecision || {}) };
+  if (!recordResult.ok) return { writeback: 'failed' };
   if (commentsSuppressed()) {
-    return { writeback: 'ok', ...(waitDecision || {}) };
+    return { writeback: 'ok' };
   }
   const fleetResult = writeTaskComment(taskId, commentLine);
-  const outcome = { writeback: fleetResult.ok ? 'ok' : 'spooled', ...(waitDecision || {}) };
+  const outcome = { writeback: fleetResult.ok ? 'ok' : 'spooled' };
   if (fleetResult.ok && fields.kind === 'close' && !opts.notPushed && !opts.backfill) {
     const handin = handInClose(taskId, merge, target, checks, git);
     if (!handin.ok) outcome.handin = 'failed';
@@ -522,6 +501,7 @@ module.exports = {
   appendLandRecord,
   hasLandRecord,
   handInClose,
+  closeChangeListAllows,
   writeTaskComment,
   seatAddress,
   readDoneWhen,

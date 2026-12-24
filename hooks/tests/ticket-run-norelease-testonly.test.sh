@@ -258,10 +258,10 @@ STATE="$TEST_TMP/state-product.json"
 FAKE_FLEET_MODE=allow run_ticket "$WORK" "$STATE"
 assert_eq "0" "$TICKET_RC" "product: merged run exits 0"
 assert_eq "merged" "$(state_field "$STATE" terminal)" "product: terminal merged"
-assert_neq "0" "$(log_index "task progress")" "product: the release wait IS parked"
+assert_eq "0" "$(log_index "--waiting-on release:")" "product: no release wait written"
+assert_neq "0" "$(log_index "[land]")" "product: land comment written"
 assert_eq "0" "$(log_index "task result $FLEET_ID done")" "product: nothing closed the ticket"
-assert_eq "release_wait" "$(outbox_field "$STATE" "o => o.close")" "product: the close is withheld (release_wait)"
-assert_eq "合併了，但單要等上線讀回，留給 release-handin 讀回後交件" "$(outbox_field "$STATE" "o => o.note || ''")" "product: the result file says the ticket waits for the readback"
+assert_eq "withheld" "$(outbox_field "$STATE" "o => o.close")" "product: the close is withheld"
 # obsfin3-1224: the wait path returns BEFORE the close-gap judgment — no fleet tasks probe,
 # no close_note comment, exactly the pre-gap behavior.
 assert_eq "0" "$(log_index "tasks --all")" "product: the wait path never calls fleet tasks"

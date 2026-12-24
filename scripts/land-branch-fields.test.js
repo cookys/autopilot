@@ -219,7 +219,7 @@ test('landed merge posts the exact v:2 [land] line, a v:2 record, and one releas
     const out = JSON.parse(result.stdout);
     assert.strictEqual(out.status, 'landed');
     assert.strictEqual(out.writeback, 'ok');
-    assert.strictEqual(out.release_wait, 'ok');
+    assert.strictEqual(out.release_wait, undefined);
 
     const merge12 = out.sha.slice(0, 12);
     const expected = `[land] merge=${merge12} target=develop cleanup=ok train=none component=remote hosts=registered kind=readback next=git log -1 --format=%s => feature`;
@@ -227,20 +227,8 @@ test('landed merge posts the exact v:2 [land] line, a v:2 record, and one releas
     assert.strictEqual(comments.length, 1, `expected one comment, got: ${comments.join(' | ')}`);
     assert.strictEqual(comments[0], `task comment ${TASK_ID} ${expected}`);
 
-    const waits = allCalls(fleet.log).filter((call) => call.startsWith('task progress '));
-    const landWaits = waits.filter((call) => call.includes('land-branch: merged'));
-    assert.strictEqual(landWaits.length, 1, `expected one land-branch release wait, got: ${waits.join(' | ')}`);
-    assert.strictEqual(
-      landWaits[0],
-      `task progress ${TASK_ID} waiting --waiting-on release:remote@${merge12} land-branch: merged, awaiting rollout readback`,
-    );
-    const releaseWaits = waits.filter((call) => call.includes('--waiting-on release:'));
-    assert.strictEqual(
-      releaseWaits.length,
-      1,
-      `expected exactly one --waiting-on release: progress call, got: ${releaseWaits.join(' | ')}`,
-    );
-    assert.strictEqual(releaseWaits[0], landWaits[0]);
+    const releaseWaits = allCalls(fleet.log).filter((call) => call.includes('--waiting-on release:'));
+    assert.deepStrictEqual(releaseWaits, []);
     const stageMerged = allCalls(fleet.log).filter((call) => call.includes('[stage:merged]'));
     assert.strictEqual(
       stageMerged.length,
@@ -261,7 +249,7 @@ test('landed merge posts the exact v:2 [land] line, a v:2 record, and one releas
     assert.deepStrictEqual(record.hosts, ['registered']);
     assert.strictEqual(record.kind, 'readback');
     assert.strictEqual(record.next, 'git log -1 --format=%s => feature');
-    assert.strictEqual(record.release_wait, 'requested');
+    assert.strictEqual(record.release_wait, undefined);
     assert.ok(typeof record.at === 'string' && record.at.length > 0);
     // The v:2 record's fields round-trip through the parser.
     const parsed = require(LAND_FIELDS).parseLandLine(expected);
@@ -952,7 +940,7 @@ function useFleet(bin) {
   process.env.AUTOPILOT_FLEET_BIN = bin;
 }
 
-test('release wait still registers when the local record cannot be written', (t) => {
+test('no release wait when the local record cannot be written', (t) => {
   const dir = tempDir();
   try {
     const { work } = makeRepo(dir);
@@ -963,12 +951,12 @@ test('release wait still registers when the local record cannot be written', (t)
     assert.strictEqual(result.status, 0, result.stderr);
     const out = JSON.parse(result.stdout);
     assert.strictEqual(out.writeback, 'failed');
-    assert.strictEqual(out.release_wait, 'ok');
+    assert.strictEqual(out.release_wait, undefined);
     const waitingOn = allCalls(fleet.log).filter((line) => line.includes('--waiting-on release:')).map((line) => {
       const parts = line.split(' ');
       return parts[parts.indexOf('--waiting-on') + 1];
     });
-    assert.deepStrictEqual(waitingOn, [`release:remote@${out.sha.slice(0, 12)}`]);
+    assert.deepStrictEqual(waitingOn, []);
     assert.strictEqual(commentCalls(fleet.log).length, 0, 'a failed record still does not send the [land] comment');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -1152,8 +1140,8 @@ test('component unknown is skipped on the record and is not registered', (t) => 
     });
     assert.strictEqual(result.status, 0, result.stderr);
     const out = JSON.parse(result.stdout);
-    assert.strictEqual(out.release_wait, 'skipped');
-    assert.strictEqual(readRecord(stateDir).release_wait, 'skipped');
+    assert.strictEqual(out.release_wait, undefined);
+    assert.strictEqual(readRecord(stateDir).release_wait, undefined);
     assert.strictEqual(readRecord(stateDir).component, 'unknown');
     const waitingOn = allCalls(fleet.log).filter((line) => line.includes('--waiting-on release:')).map((line) => {
       const parts = line.split(' ');

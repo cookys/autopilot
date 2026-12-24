@@ -330,3 +330,17 @@ test('mergedWaitSkipReason: a failed history lookup writes the wait (fail-safe)'
     process.env.PATH = oldPath;
   }
 });
+test('emitStage merged writes one stage update and no release wait', () => {
+  const dir = tmpDir();
+  const logFile = path.join(dir, 'fleet-calls.log');
+  const stub = makeFleetStub(logFile);
+  const result = spawnSync(process.execPath, ['-e', `
+    const result = require(process.argv[1]).emitStage({ taskId: 'TASK123', stage: 'merged', sha: 'abcdef123456', detail: 'abcdef123456' });
+    if (!result.ok) process.exit(1);
+  `, SE_PATH], { encoding: 'utf8', env: { ...process.env, FLEET_BIN: stub, AUTOPILOT_SESSION_MODE_DIR: dir, XDG_RUNTIME_DIR: '' } });
+  assert.strictEqual(result.status, 0, result.stderr);
+  const calls = fs.readFileSync(logFile, 'utf8').trim().split('\n');
+  assert.strictEqual(calls.length, 1);
+  assert.match(calls[0], /task update TASK123 \[stage:merged\]/);
+  assert.doesNotMatch(calls[0], /--waiting-on/);
+});

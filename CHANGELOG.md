@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- 合併後只留下 [land] 紀錄，不再新增版本等待；產品碼合併仍保留單等待後續處理。
 - 舊做法附件僅提供給允許的引擎；超過 16,384 位元組（中文約 5,400 字）或含金鑰時整段不附（Fleet-Task 01MAMCNKVWJDNB2WNNX7Q6XH8S，no version bump）。
 - 整串 hook 檢查中途中斷會留一筆紀錄（Fleet-Task 01MAKQK7M6B8X0KF897WM3HM6Q，no version bump）：鏈的行程被殺、記憶體用光或當掉時，`gate-events.jsonl` 多一筆 `result: chain_abort`，記時間、席位、工具名、結束碼或訊號、停在哪支檢查；正常結束與正常擋下不多記，判定不變。
 - 設定目錄守門不再因資料參數中的 SQLite 資料庫內容誤擋一般指令（Fleet-Task 01MAKJRRJ4GY3V1K0XDS49SZ5S）。

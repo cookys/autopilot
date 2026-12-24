@@ -14945,7 +14945,11 @@ if [ "$EXAM" -ne 1 ] && [ "${SCRATCH:-0}" -ne 1 ] && [ "${FLEET_READONLY:-0}" -n
     KNOWLEDGE_LOOKUP_MANIFEST_JSON="$_kl_result_json"
     case "$_kl_result_json" in
       *'"result":"attached"'*) _kl_attached=1 ;;
-      *'"result":"scan_hit"'*) echo 'knowledge-lookup: attachment omitted: secret scan' >&2 ;;
+      *'"result":"scan_hit"'*)
+        # Rule names only (knowledge-attach.js restricts them to the scanner's fixed list).
+        _kl_rules="$(printf '%s' "$_kl_result_json" | sed -n 's/.*"rules":\["\([a-z0-9_",]*\)"\].*/\1/p' | tr -d '"')"
+        echo "knowledge-lookup: attachment omitted: secret scan (rule: ${_kl_rules:-unknown})" >&2
+        unset _kl_rules ;;
       *'"result":"too_large"'*) echo 'knowledge-lookup: attachment omitted: output exceeds 16384 bytes' >&2 ;;
     esac
   fi

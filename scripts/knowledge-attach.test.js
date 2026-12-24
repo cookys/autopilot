@@ -301,7 +301,10 @@ test('scan_hit_not_attached', () => {
   assert.equal(result.bytes, 0);
   assert.equal(fs.existsSync(out), false, 'no --out written');
   assert.ok(!run.stdout.includes(fakeToken), 'stdout never echoes the matched text');
-  assert.ok(!run.stdout.includes('bearer_token'), 'stdout never names the category');
+  assert.deepEqual(result.rules, ['bearer_token'], 'the record names the rule that hit');
+  for (let i = 0; i + 8 <= fakeToken.length; i += 8) {
+    assert.ok(!run.stdout.includes(fakeToken.slice(i, i + 8)), 'stdout never echoes a part of the matched text');
+  }
   assert.equal(fs.existsSync(`${out}.scan-${run.pid}`), false, 'scan probe temp removed');
   // 對照組：同一個夾具拿掉秘密就照常附上——scan_hit 是秘密造成的，不是夾具形狀。
   const cleanRepo = mkrepo();
@@ -312,6 +315,13 @@ test('scan_hit_not_attached', () => {
   const { result: cleanResult } = parseResult(runTool(cleanRepo, cleanBrief, cleanOut, {}));
   assert.equal(cleanResult, 'attached', 'same fixture without the secret attaches');
   assert.equal(fs.existsSync(cleanOut), true);
+});
+
+test('scan_rule_names_are_from_the_fixed_list', () => {
+  const { ruleNames } = require(TOOL);
+  assert.deepEqual(ruleNames('token_prefix,bearer_token,token_prefix\n'), ['bearer_token', 'token_prefix']);
+  assert.deepEqual(ruleNames('token_prefix,something else,unreadable\n'), ['token_prefix', 'unknown']);
+  assert.deepEqual(ruleNames(''), ['unknown']);
 });
 
 test('lookup_cannot_mutate_the_live_brief', () => {

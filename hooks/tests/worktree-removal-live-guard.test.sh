@@ -412,14 +412,28 @@ XDG_HET_SKIP="$TEST_TMP/xdg-het-skip"
 ) || true
 rm -rf "$COMMON_HET/autopilot-worktree-creation"
 assert_file_exists "$WT_HET/.git" "3c: dispatch-hetero startup sweep skips worktree with live sleep cwd"
-assert_audit_line "$XDG_HET_SKIP" 1 0 "dispatch-hetero.sh" "$WT_HET" "hetero/het-sweep" "skipped" "$SLP_HET" \
-  "3c: dispatch-hetero startup sweep writes 1 skipped JSONL line with live_pids"
+# Expectation change: the startup sweep now keeps via deleteWorktree (in_use)
+# and records outcome kept, not the old cwd-only skipped line.
+assert_audit_line "$XDG_HET_SKIP" 1 0 "dispatch-hetero.sh" "$WT_HET" "hetero/het-sweep" "kept" "$SLP_HET" \
+  "3c: dispatch-hetero startup sweep writes 1 kept JSONL line with live_pids"
 stop_live_sleep "$SLP_HET"
 
 XDG_HET_RM="$TEST_TMP/xdg-het-rm"
+# The dead tree is merged to the fixture origin. safe-delete keeps it when a
+# root process is unreadable, so this removal case supplies a clear root query.
+cat > "$TEST_TMP/het-root-query.sh" <<'EOF'
+#!/bin/sh
+tr '\0' '\n' | while IFS= read -r dir; do
+  [ -n "$dir" ] || continue
+  printf '{"v":1,"path":"%s","state":"clear"}\n' "$dir"
+done
+EOF
+chmod +x "$TEST_TMP/het-root-query.sh"
+printf '{"safe_delete":{"root_query_command":"%s"}}\n' "$TEST_TMP/het-root-query.sh" > "$TEST_TMP/het-safe-config.json"
 (
   cd "$R_HET"
   XDG_RUNTIME_DIR="$XDG_HET_RM" \
+  AUTOPILOT_CONFIG_FILE="$TEST_TMP/het-safe-config.json" \
   AUTOPILOT_WORKTREE_ROOT_RUN_ID="het-sweep-root" \
   AUTOPILOT_TEST_WORKTREE_CRASH_AT="after-pending" \
     bash "$REPO_ROOT/scripts/dispatch-hetero.sh" \
@@ -469,22 +483,28 @@ assert_audit_line "$XDG_WR1_RM" 1 0 "worktree-reap.sh" "$WT_WR1" "feat/wr-full" 
 start_live_sleep "$WT_WR2"
 SLP_WR2="$LIVE_SLEEP_PID"
 XDG_WR2_SKIP="$TEST_TMP/xdg-wr2-skip"
+# Expectation change: minimal reap keeps a live cwd via the shared in-use
+# check (outcome kept) and only removes a dead tree whose HEAD is BASE_SHA.
 (
   cd "$R_WR"
   export XDG_RUNTIME_DIR="$XDG_WR2_SKIP"
+  export AUTOPILOT_CONFIG_FILE="$TEST_TMP/het-safe-config.json"
+  export BASE_SHA="$(git -C "$WT_WR2" rev-parse HEAD)"
   ORPHAN_LOG="$TEST_TMP/wr2-orphans.log"
   . "$REPO_ROOT/scripts/lib/worktree-reap.sh"
   reap_worktree_minimal "$WT_WR2" 2>/dev/null
 ) < /dev/null
 assert_file_exists "$WT_WR2/.git" "3d: reap_worktree_minimal skips worktree with live sleep cwd"
-assert_audit_line "$XDG_WR2_SKIP" 1 0 "worktree-reap.sh" "$WT_WR2" "feat/wr-min" "skipped" "$SLP_WR2" \
-  "3d: reap_worktree_minimal writes 1 skipped JSONL line with live_pids"
+assert_audit_line "$XDG_WR2_SKIP" 1 0 "worktree-reap.sh" "$WT_WR2" "feat/wr-min" "kept" "$SLP_WR2" \
+  "3d: reap_worktree_minimal writes 1 kept JSONL line with live_pids"
 stop_live_sleep "$SLP_WR2"
 
 XDG_WR2_RM="$TEST_TMP/xdg-wr2-rm"
 (
   cd "$R_WR"
   export XDG_RUNTIME_DIR="$XDG_WR2_RM"
+  export AUTOPILOT_CONFIG_FILE="$TEST_TMP/het-safe-config.json"
+  export BASE_SHA="$(git -C "$WT_WR2" rev-parse HEAD)"
   ORPHAN_LOG="$TEST_TMP/wr2-orphans.log"
   . "$REPO_ROOT/scripts/lib/worktree-reap.sh"
   reap_worktree_minimal "$WT_WR2" 2>/dev/null

@@ -320,6 +320,98 @@ _wt_check_live_or_log_skip() {
   return 0
 }
 
+# _wt_announce_kept <path> <why>
+# One stderr line per path+reason for this process. The removal log is the
+# same key, outcome kept.
+_wt_announce_kept() {
+  local path="${1:-}" why="${2:-}" key
+  [ -n "$path" ] || return 0
+  [ -n "$why" ] || why="use_unknown"
+  declare -gA _WT_KEEP_SEEN
+  key="${path}"$'\x1f'"${why}"
+  if [ -n "${_WT_KEEP_SEEN[$key]:-}" ]; then
+    return 0
+  fi
+  _WT_KEEP_SEEN[$key]=1
+  printf '留著：%s 原因：%s\n' "$path" "$why" >&2
+}
+
+# One line per dispatch. Later batches in the same process stay quiet.
+_wt_note_safe_remove_ms() {
+  local ms="${1:-}"
+  [[ "$ms" =~ ^[0-9]+$ ]] || return 0
+  if [ -n "${_WT_SAFE_REMOVE_MS_PRINTED:-}" ]; then
+    return 0
+  fi
+  _WT_SAFE_REMOVE_MS_PRINTED=1
+  printf '派工多花：%s 毫秒\n' "$ms" >&2
+}
+
+# _wt_safe_remove_batch <repo> <mode> <base> <remover>
+# stdin JSON lines {path,branch,site,lock}. No stdin => no process scan.
+# Sets _WT_SAFE_LAST_<path-key> is not used; prints nothing. Caller reads
+# nothing: results are logged here. Associative results:
+#   _WT_SAFE_ACTION[path]=kept|removed|failed
+#   _WT_SAFE_REASONS[path]=comma-separated keep reasons
+# A kept tree is free of the dispatch slot only when _wt_safe_keep_is_free
+# says so: removed, or kept for not_merged alone. Dirty, in use, and unknown
+# keeps still occupy.
+_wt_safe_keep_is_free() {
+  local path="$1" action reasons
+  action="${_WT_SAFE_ACTION[$path]:-}"
+  [ "$action" = "removed" ] && return 0
+  [ "$action" = "kept" ] || return 1
+  reasons="${_WT_SAFE_REASONS[$path]:-}"
+  [ "$reasons" = "not_merged" ]
+}
+
+_wt_safe_remove_batch() {
+  local repo="${1:-}" mode="${2:-reconcile}" base="${3:-}" remover="${4:-dispatch-hetero.sh}"
+  local js line path action reasons pids site branch lock
+  local -a rows=()
+  js="$_WT_REAP_LIB_DIR/dispatch-wt-safe-remove.js"
+  [ -f "$js" ] || return 1
+  while IFS= read -r line || [ -n "$line" ]; do
+    [ -n "$line" ] || continue
+    rows+=("$line")
+  done
+  if [ "${#rows[@]}" -eq 0 ]; then
+    return 0
+  fi
+  declare -gA _WT_SAFE_ACTION
+  declare -gA _WT_SAFE_REASONS
+  local out ms=""
+  out="$(printf '%s\n' "${rows[@]}" | node "$js" --repo "$repo" --mode "$mode" ${base:+--base "$base"})" || return 1
+  # US (\x1f) keeps empty fields. A tab delimiter would collapse an empty pid list
+  # and record the branch name as the lock.
+  while IFS=$'\x1f' read -r action path reasons pids site branch lock; do
+    [ -n "$action" ] || continue
+    if [ "$action" = "MS" ]; then
+      ms="$path"
+      continue
+    fi
+    [ -n "$path" ] || continue
+    _WT_SAFE_REASONS["$path"]="$reasons"
+    case "$action" in
+      REMOVED)
+        _WT_SAFE_ACTION["$path"]="removed"
+        _wt_log_removal "$remover" "$path" "$branch" "${site:-safe_remove}" "${lock:-free}" "removed"
+        ;;
+      FAILED)
+        _WT_SAFE_ACTION["$path"]="failed"
+        _wt_log_removal "$remover" "$path" "$branch" "${site:-safe_remove}" "${lock:-free}" "failed" "$pids"
+        ;;
+      KEPT|*)
+        _WT_SAFE_ACTION["$path"]="kept"
+        _wt_announce_kept "$path" "${reasons:-use_unknown}"
+        _wt_log_removal "$remover" "$path" "$branch" "${site:-safe_remove}:${reasons:-use_unknown}" "${lock:-free}" "kept" "$pids"
+        ;;
+    esac
+  done <<< "$out"
+  _wt_note_safe_remove_ms "$ms"
+  return 0
+}
+
 # _wt_log_removal <remover> <path> <branch> <reason> [lock] <outcome> [live_pids]
 _wt_log_removal() {
   local remover="${1:-worktree-reap.sh}" path="${2:-}" branch="${3:-}" reason="${4:-}" lock="${5:-}" outcome="${6:-failed}" live_pids="${7:-}"
@@ -627,24 +719,69 @@ _wt_append_orphan_path() {
 # Signal-safe path: remove worktree only; on failure append path to ORPHAN_LOG.
 # Does NOT run the project hook. Does NOT delete a branch (caller does).
 reap_worktree_minimal() {
-  local wt="${1:-}" wt_branch="" wt_lock_state=""
+  local wt="${1:-}" wt_branch="" payload=""
   if [ -z "$wt" ]; then
     return 0
   fi
+  # The caller may still hold the lifetime lock. Drop it before the shared
+  # use check so our own fd is not mistaken for another user of the tree.
+  if [ -n "${WT_LOCK_FD:-}" ]; then
+    exec {WT_LOCK_FD}>&- || true
+    WT_LOCK_FD=""
+  fi
   wt_branch="$(git -C "$wt" symbolic-ref --quiet --short HEAD 2>/dev/null || true)"
-  [ -n "${WT_LOCK_FD:-}" ] && wt_lock_state="held_by_us"
-  if ! _wt_check_live_or_log_skip "worktree-reap.sh" "$wt" "$wt_branch" "live_process_cwd" "$wt_lock_state"; then
+  payload="$(node -e 'process.stdout.write(JSON.stringify({path:process.argv[1],branch:process.argv[2],site:"minimal_abort_reap",lock:"free"}))' "$wt" "$wt_branch")"
+  printf '%s\n' "$payload" | _wt_safe_remove_batch "${_wt_repo_root:-${repo:-.}}" fresh-base "${BASE_SHA:-}" "worktree-reap.sh" || true
+  if [ -d "$wt" ]; then
     _wt_append_orphan_path "$wt" || printf 'WARN: cannot record orphan worktree: %s\n' "$wt" >&2
+  fi
+  return 0
+}
+
+# After reap_worktree_minimal, before the engine starts.
+# True when any worktree currently has refs/heads/<branch> checked out.
+_wt_branch_checked_out() {
+  local branch="$1" line listing="" rc=0
+  [ -n "$branch" ] || return 1
+  # A failed listing is "someone may have it". Callers then keep the ref:
+  # retry returns 1, abort returns 0.
+  listing="$(git worktree list --porcelain 2>/dev/null)" || rc=$?
+  if [ "$rc" -ne 0 ]; then
     return 0
   fi
-  # Honor the WT_RM test seam (same as _wt_git_worktree_remove) so the failure
-  # branch is testable; array-exec keeps this signal-handler-safe (no subshell).
-  local _rm=(git); [ -n "${WT_RM:-}" ] && _rm=("$WT_RM")
-  if ! "${_rm[@]}" worktree remove --force "$wt" >/dev/null 2>&1; then
-    _wt_log_removal "worktree-reap.sh" "$wt" "$wt_branch" "remove_failed" "$wt_lock_state" "failed"
-    _wt_append_orphan_path "$wt" || printf 'WARN: cannot record orphan worktree: %s\n' "$wt" >&2
-  else
-    _wt_log_removal "worktree-reap.sh" "$wt" "$wt_branch" "minimal_abort_reap" "$wt_lock_state" "removed"
+  while IFS= read -r line; do
+    [ "$line" = "branch refs/heads/$branch" ] && return 0
+  done <<< "$listing"
+  return 1
+}
+
+# retry: if the tree stayed, detach so the branch name can be reused; delete
+# the branch ref only when it still equals base. checkout --detach failure
+# leaves the ref in place and returns 1 so the caller does not reuse the name.
+# abort: delete with update-ref -d <ref> <base> only when the tree is gone,
+# the ref still equals base, and no worktree has the branch checked out.
+_wt_finish_minimal_reap() {
+  local mode="${1:-abort}" wt="${2:-}" branch="${3:-}" base="${4:-}" tip=""
+  reap_worktree_minimal "$wt" || true
+  if [ "$mode" = "retry" ] && [ -n "$wt" ] && [ -d "$wt" ]; then
+    if ! git -C "$wt" checkout --detach >/dev/null 2>&1; then
+      return 1
+    fi
+  fi
+  if [ "$mode" = "abort" ] && [ -n "$wt" ] && [ -d "$wt" ]; then
+    return 0
+  fi
+  [ -n "$branch" ] && [ -n "$base" ] || return 0
+  tip="$(git rev-parse --verify --quiet "refs/heads/$branch" 2>/dev/null || true)"
+  if [ "$tip" = "$base" ]; then
+    if _wt_branch_checked_out "$branch"; then
+      [ "$mode" = "retry" ] && return 1
+      return 0
+    fi
+    if ! git update-ref -d "refs/heads/$branch" "$base" >/dev/null 2>&1; then
+      [ "$mode" = "retry" ] && return 1
+      return 0
+    fi
   fi
   return 0
 }

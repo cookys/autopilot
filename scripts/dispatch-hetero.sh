@@ -9784,9 +9784,10 @@ process.stdout.write(JSON.stringify(o));
     exec {WT_BUDGET_LOCK_FD}>&- || true
     WT_BUDGET_LOCK_FD=""
   fi
-  reap_worktree_minimal "$WT" || true
-  if [ ! -d "$WT" ]; then
-    git update-ref -d "refs/heads/$BRANCH" "$BASE_SHA" >/dev/null 2>&1 || true
+  if ! _wt_finish_minimal_reap retry "$WT" "$BRANCH" "$BASE_SHA"; then
+    OUTCOME_ERR="${OUTCOME_ERR:-}; local-busy fallback could not free branch ${BRANCH:-}"
+    printf 'local-busy-next: could not free branch %s; not retrying on that name\n' "${BRANCH:-}" >&2
+    return 1
   fi
   release_local_lease 2>/dev/null || true
   # Rebuild argv with the next candidate pinned; the same --branch travels, so the final
@@ -14845,8 +14846,10 @@ _wt_budget_reconcile_and_count() {
   local pending_dir="$common/autopilot-worktree-creation"
   local record fields=() record_root record_run record_loop record_branch record_base record_path
   local current_tip live_rc probe_fd wt marker line actual_branch actual_head marker_digest
-  local registered_rc worktree_list
+  local registered_rc worktree_list _safe_line _safe_path
   local -A pending_paths=()
+  local -a _safe_candidates=()
+  local -A _safe_defer=()
   WT_BUDGET_COUNT=0
 
   if [ -e "$pending_dir" ] || [ -L "$pending_dir" ]; then
@@ -14924,15 +14927,23 @@ try {
          && [ "$current_tip" = "$record_base" ] \
          && [ ! -e "$marker" ] && [ ! -L "$marker" ] \
          && _wt_is_clean "$record_path"; then
-        # No --force: git is the last compare/remove guard if dirt appears
-        # after the immediately preceding cleanliness read.
-        if _wt_check_live_or_log_skip "dispatch-hetero.sh" "$record_path" "$record_branch" "pending_crash_window" "held_by_us"; then
-          if git -C "$repo" worktree remove "$record_path" >/dev/null 2>&1; then
-            _wt_log_removal "dispatch-hetero.sh" "$record_path" "$record_branch" "pending_crash_window" "held_by_us" "removed"
-          else
-            _wt_log_removal "dispatch-hetero.sh" "$record_path" "$record_branch" "pending_crash_window" "held_by_us" "failed"
-          fi
-        fi
+        # Preconditions matched (same record, clean, branch unmoved, lock free).
+        # The shared rule decides; this probe lock must not look like a user.
+        [ -n "$probe_fd" ] && exec {probe_fd}>&- || true
+        probe_fd=""
+        _WT_PROBE_FD=""
+        _safe_candidates+=("$(node -e '
+const [p,b,site,head,root,run,loop,base,recordPath] = process.argv.slice(1);
+process.stdout.write(JSON.stringify({
+  path:p, branch:b, site, lock:"held_by_us",
+  markerAbsent:true,
+  expect:{head, branch:b},
+  record:{root, run, loop, branch:b, base},
+  recordPath
+}));
+' "$record_path" "$record_branch" pending_crash_window "$actual_head" \
+  "$record_root" "$record_run" "$record_loop" "$record_base" "$record")")
+        _safe_defer["$record_path"]=1
         _wt_is_registered_path "$repo" "$record_path"; registered_rc=$?
         [ "$registered_rc" -ne 2 ] || {
           [ -n "$probe_fd" ] && exec {probe_fd}>&- || true
@@ -14949,8 +14960,10 @@ try {
       [ -n "$probe_fd" ] && exec {probe_fd}>&- || true
       _WT_PROBE_FD=""
       if [ -e "$record" ] && [ "$record_root" = "$root_id" ]; then
-        WT_BUDGET_COUNT=$((WT_BUDGET_COUNT + 1))
         pending_paths["$record_path"]=1
+        if [ -z "${_safe_defer[$record_path]:-}" ]; then
+          WT_BUDGET_COUNT=$((WT_BUDGET_COUNT + 1))
+        fi
       fi
     else
       current_tip="$(git -C "$repo" rev-parse --verify --quiet "refs/heads/$record_branch" 2>/dev/null || true)"
@@ -15010,22 +15023,50 @@ try {
        && [ "$(git -C "$wt" rev-parse HEAD 2>/dev/null || true)" = "$actual_head" ] \
        && [ "$(git -C "$repo" rev-parse --verify --quiet "refs/heads/$_WT_MARKER_BRANCH" 2>/dev/null || true)" = "$actual_head" ] \
        && _wt_is_clean "$wt"; then
-      if _wt_check_live_or_log_skip "dispatch-hetero.sh" "$wt" "$actual_branch" "dead_clean_budget_reconcile" "held_by_us"; then
-        if git -C "$repo" worktree remove "$wt" >/dev/null 2>&1; then
-          _wt_log_removal "dispatch-hetero.sh" "$wt" "$actual_branch" "dead_clean_budget_reconcile" "held_by_us" "removed"
-        else
-          _wt_log_removal "dispatch-hetero.sh" "$wt" "$actual_branch" "dead_clean_budget_reconcile" "held_by_us" "failed"
-        fi
-      fi
+      [ -n "$probe_fd" ] && exec {probe_fd}>&- || true
+      probe_fd=""
+      _WT_PROBE_FD=""
+      _safe_candidates+=("$(node -e '
+const [p,b,site,head,sha,root,run,loop,base] = process.argv.slice(1);
+process.stdout.write(JSON.stringify({
+  path:p, branch:b, site, lock:"held_by_us",
+  expect:{head, branch:b, markerSha256:sha},
+  record:{root, run, loop, branch:b, base}
+}));
+' "$wt" "$actual_branch" dead_clean_budget_reconcile "$actual_head" "$marker_digest" \
+  "$_WT_MARKER_ROOT_RUN_ID" "$_WT_MARKER_RUN_ID" "$_WT_MARKER_LOOP_ID" "$_WT_MARKER_BASE_SHA")")
+      _safe_defer["$wt"]=1
     fi
     [ -n "$probe_fd" ] && exec {probe_fd}>&- || true
     _WT_PROBE_FD=""
     _wt_is_registered_path "$repo" "$wt"; registered_rc=$?
     [ "$registered_rc" -ne 2 ] || return 2
-    if [ "$registered_rc" -eq 0 ]; then
+    if [ "$registered_rc" -eq 0 ] && [ -z "${_safe_defer[$wt]:-}" ]; then
       WT_BUDGET_COUNT=$((WT_BUDGET_COUNT + 1))
     fi
   done < <(printf '%s\n' "$worktree_list" | sed -n '/^worktree /p')
+
+  # No candidate => do not start a process scan. One batch, one extra-ms line.
+  if [ "${#_safe_candidates[@]}" -gt 0 ]; then
+    # A pipe would run the batch in a subshell, so its result map would vanish
+    # and every deferred tree would look unknown. Feed stdin from a process
+    # substitution so the map stays in this shell.
+    _wt_safe_remove_batch "$repo" reconcile "" "dispatch-hetero.sh" < <(printf '%s\n' "${_safe_candidates[@]}") || return 2
+    for _safe_path in "${!_safe_defer[@]}"; do
+      # Only a keep whose sole reason is not_merged (clean, unused, branch
+      # unmoved, not yet on the remote trunk) is free. Dirty, in use, unknown,
+      # owner_changed and head_changed still occupy. A failed remove occupies.
+      # Removed does not.
+      if _wt_safe_keep_is_free "$_safe_path"; then
+        continue
+      fi
+      _wt_is_registered_path "$repo" "$_safe_path"; registered_rc=$?
+      [ "$registered_rc" -ne 2 ] || return 2
+      if [ "$registered_rc" -eq 0 ]; then
+        WT_BUDGET_COUNT=$((WT_BUDGET_COUNT + 1))
+      fi
+    done
+  fi
   return 0
 }
 
@@ -16321,8 +16362,7 @@ abort_dispatch() {
       fi
     fi
   else
-    reap_worktree_minimal "$WT"
-    [ ! -d "$WT" ] && git branch -D "$BRANCH" >/dev/null 2>&1
+    _wt_finish_minimal_reap abort "$WT" "$BRANCH" "$BASE_SHA"
   fi
   record_task_fail_line "precondition_failed" "${WT:-}" "abort"
   exit 2

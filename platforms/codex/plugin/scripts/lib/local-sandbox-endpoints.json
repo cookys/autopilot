@@ -27,7 +27,7 @@
       "bench_window": false,
       "kind": "engine",
       "context_cap": 254000,
-      "autocompact_tokens": 220000,
+      "autocompact_tokens": 200000,
       "aliases": ["qwen4", "qwen4-35b", "qwen4-35b-a3b", "qwen4-a3b", "qwen4_35b_local"]
     },
     "qwen_local": {
@@ -37,6 +37,8 @@
       "private_lane_ok": false,
       "bench_window": false,
       "kind": "engine",
+      "context_cap": 262144,
+      "autocompact_tokens": 200000,
       "aliases": ["qwen_local", "qwen-local"]
     },
     "llmgw": {

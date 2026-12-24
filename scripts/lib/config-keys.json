@@ -3458,6 +3458,19 @@
       "note": "Exactly 0 stops fleet-hook-run.sh defaulting AUTOPILOT_HOOK_MODE_DECISION_GATE_GUARD and AUTOPILOT_HOOK_MODE_CLASS_CLOSE_GUARD to enforce for the fleet-hook binary (shipped default: enforce, Rust judges and blocks, node twin not started). Roll back one hook by setting its AUTOPILOT_HOOK_MODE_* to shadow (node judges). The node fallback path never sees the default."
     },
     {
+      "name": "AUTOPILOT_NATIVE_MSG_SCAN_MS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": "2000",
+      "readers": [
+        "hooks/native-msg-record.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Positive integer only; shortens the Stop scan's stopAt budget (default: 2000 ms from process start, performance.timeOrigin-based) so tests exercise the early-stop/resume path without waiting. Non-integer, zero, or missing values keep the 2000 ms default."
+    },
+    {
       "name": "AUTOPILOT_GATE_EVENTS",
       "kind": "env",
       "audience": "internal",

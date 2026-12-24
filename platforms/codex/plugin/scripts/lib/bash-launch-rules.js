@@ -1224,16 +1224,223 @@ function detectRmSharedDirUnguarded(cmd, opts = {}) {
 const SECRET_RETAIN = new Set(['env', 'bash', 'sh', 'dash', 'zsh']);
 const SECRET_READERS = new Set(['cat', 'less', 'more', 'head', 'tail', 'bat', 'sed', 'awk', 'grep', 'egrep', 'rg', 'ugrep']);
 const SECRET_GREP = new Set(['grep', 'egrep', 'rg', 'ugrep']);
-const SECRET_GREP_NAME = /(?:^|[^A-Za-z0-9])(?:PASSWORD|PASSWD|SECRET|TOKEN|KEY)(?=$|[^A-Za-z0-9])/i;
+// A quote followed by a mandatory letter (`key"s"`) is a literal split word, not a key name.
+const SECRET_GREP_NAME = /(?:^|[^A-Za-z0-9])(?:PASSWORD|PASSWD|SECRET|TOKEN|KEY)(?=$|[^A-Za-z0-9])(?!["'][A-Za-z0-9](?![*?{\\]))/i;
+// Program source and documents. Data and settings formats (json, yaml, conf, txt, log, no extension) are not here.
+const SOURCE_EXT = '(?:m?js|cjs|tsx?|jsx|py|sh|bash|rs|go|rb|java|cc?|h|[ch]pp|md|rst|tsv|bats)';
+const SOURCE_EXT_RE = new RegExp(`\\.(?:${SOURCE_EXT}|\\{${SOURCE_EXT}(?:,${SOURCE_EXT})*\\})$`, 'i');
+const SECRET_STEM_RE = new RegExp(`^\\.?(?:secrets?|credentials?)(?:\\.(?!(?:test|spec|d)\\.).+)?\\.${SOURCE_EXT}$`, 'i');
 const SECRET_MESSAGE = '這個指令會印出秘密。要檢查設定，請用 safe-inspect（自動遮罩），或用 grep -c / -l 只看有沒有、在哪一行。整行指令一起判斷：同一行若也在建檔或寫檔，請把建檔和讀取拆成兩次執行。';
 function secretPath(word) {
   const base = path.posix.basename(word);
-  return /^(?:\.env(?:\..*)?|.*\.env|config_main\.php|dbdef\.h|.*\.(?:pem|key|token)|auth\.json|credentials.*|.*secret.*|\.netrc|\.pgpass|my\.cnf)$/i.test(base)
+  return /^(?:\.env(?:\..*)?|.*\.env|config_main\.php|dbdef\.h|.*\.(?:pem|key|token)|auth\.json|\.netrc|\.pgpass|my\.cnf)$/i.test(base)
+    // A source file or document that merely has the word in its name is not a credential file; secrets.py is.
+    || (/^(?:credentials.*|.*secret.*)$/i.test(base) && !SOURCE_EXT_RE.test(base))
+    || SECRET_STEM_RE.test(base)
     || (/^id_/.test(base) && !/\.pub$/.test(base))
     || /(?:^|\/)[^/]+\.service\.d\/[^/]+$/.test(word)
     || /(?:^|\/)systemd\/[^/]+\/[^/]+\.conf$/.test(word);
 }
-function secretWords(head, args, depth, sanitized = false) {
+// ---- What does a key-name search read? Positive list: anything not recognised here stays denied. ----
+// No file is opened; only the words of the command are judged.
+function isSourcePath(word) {
+  return /^(?:[^$`<>\n]|\$\w+|\$\{\w+\})+$/.test(word) && SOURCE_EXT_RE.test(word) && !namesSecret(word);
+}
+// A path or pathspec that may name a credential file (globs dropped, so `.env*` counts), with or without `rev:`.
+function namesSecret(word) {
+  return [word, word.replace(/^[^:]*:/, '')].some((w) => secretPath(w) || secretPath(w.replace(/[*?]+/g, '')));
+}
+// Is the pattern after the VALUE: a key name, then = or :, then a wildcard (within one alternation branch)?
+function seeksValue(pattern) {
+  const p = pattern.replace(/\[:\w+:\]/g, '').replace(/\(\?:/g, '(');
+  const branches = [''];
+  let depth = 0;
+  for (let i = 0; i < p.length; i += 1) {
+    const esc = p[i] === '\\' && i + 1 < p.length;
+    const c = esc ? p[i += 1] : p[i];
+    if (c === '(') depth += 1;
+    else if (c === ')') depth = Math.max(0, depth - 1);
+    if (c === '\n' || (c === '|' && depth === 0)) branches.push('');
+    else branches[branches.length - 1] += esc ? `\\${c}` : c;
+  }
+  return branches.some((b) => {
+    const m = /(?:PASSWORD|PASSWD|SECRET|TOKEN|KEY)[^=:]*[=:]([\s\S]*)$/i.exec(b);
+    return !!m && /\\|[.*+[(]/.test(m[1].replace(/\\[^SWDwd+]/g, ''));
+  });
+}
+const GREP_BOOL_LONG = new Set(['line-number', 'ignore-case', 'no-ignore-case', 'word-regexp', 'line-regexp', 'extended-regexp', 'fixed-strings',
+  'basic-regexp', 'perl-regexp', 'no-messages', 'with-filename', 'no-filename', 'invert-match', 'text', 'smart-case', 'case-sensitive',
+  'heading', 'no-heading', 'no-ignore', 'hidden', 'column', 'trim', 'color', 'colour', 'binary-files', 'line-buffered', 'initial-tab']);
+const GREP_GIT_LONG = new Set(['cached', 'break', 'full-name', 'show-function', 'function-context', 'all-match', 'and', 'or', 'not', 'recurse-submodules']);
+const GREP_NAMES_LONG = new Set(['files-with-matches', 'files-without-match', 'count', 'count-matches', 'quiet', 'silent', 'name-only']);
+const GREP_VALUE_LONG = new Set(['regexp', 'file', 'max-count', 'max-depth', 'after-context', 'before-context', 'context', 'max-columns',
+  'glob', 'iglob', 'type', 'type-not', 'include', 'exclude', 'exclude-dir']);
+// rg types that hold source or documents only. sh (.bashrc, .profile) and java (.properties) are wider, so they stay out.
+const RG_SOURCE_TYPES = new Set(['js', 'ts', 'py', 'python', 'rust', 'go', 'c', 'cpp', 'md', 'markdown']);
+// Options, patterns, files and scope of a grep-family command, or null when any option is not known.
+function grepScope(name, args, git = false) {
+  const rg = name === 'rg';
+  const bools = rg ? 'nNHIiSswxvFPUua0pL' : git ? 'nhHiwxvaIEFGPpWrz' : 'nHhiwxsvaEFGPIzZTbuU';
+  const namesOnly = rg ? 'lcq' : 'lLcq';
+  const values = `mABCef${rg ? 'gtTdM' : git ? '' : 'dD'}`;
+  const out = { files: [], patterns: [], scopes: [], recursive: rg, names: false, only: false };
+  const words = [];
+  let given = false;
+  const value = (key, v) => {
+    if (key === 'e' || key === 'regexp') { given = true; out.patterns.push(v); }
+    else if (key === 'f' || key === 'file') { given = true; out.files.push(v); }
+    else if (['g', 'glob', 'iglob', 'include'].includes(key)) { if (!v.startsWith('!')) out.scopes.push(isSourcePath(v)); }
+    else if (key === 't' || key === 'type') out.scopes.push(RG_SOURCE_TYPES.has(v));
+  };
+  let options = true;
+  for (let i = 0; i < args.length; i += 1) {
+    const a = args[i];
+    const redirect = REDIR_RE.exec(a);
+    if (redirect) {
+      const target = redirect[1] || args[i += 1] || '';
+      if (/^(?:\d+)?</.test(a)) out.files.push(target);
+      continue;
+    }
+    if (!options || !a.startsWith('-')) { words.push(a); continue; }
+    if (a === '--') { options = false; continue; }
+    if (a.startsWith('--')) {
+      const eq = a.indexOf('=');
+      const long = a.slice(2, eq < 0 ? undefined : eq);
+      if (GREP_VALUE_LONG.has(long)) value(long, eq < 0 ? args[i += 1] || '' : a.slice(eq + 1));
+      else if (GREP_NAMES_LONG.has(long)) out.names = true;
+      else if (long === 'only-matching') out.only = true;
+      else if (!rg && /^(?:dereference-)?recursive$/.test(long)) out.recursive = true;
+      else if (!GREP_BOOL_LONG.has(long) && !(git && GREP_GIT_LONG.has(long))) return null;
+      continue;
+    }
+    if (/^-\d+$/.test(a)) continue;
+    if (a === '-') return null;
+    for (let k = 1; k < a.length; k += 1) {
+      const ch = a[k];
+      if (values.includes(ch)) { value(ch, a.slice(k + 1) || args[i += 1] || ''); break; }
+      if (namesOnly.includes(ch)) out.names = true;
+      else if (ch === 'o') out.only = true;
+      else if (!rg && !git && /[rR]/.test(ch)) out.recursive = true;
+      else if (!bools.includes(ch)) return null;
+    }
+  }
+  if (!given && words.length) out.patterns.push(words.shift());
+  out.files.push(...words);
+  return out;
+}
+// Every place this grep reads is source: named files, or a walk that --include / -g / -t limits to source.
+function grepReadsSource(scope) {
+  if (scope.files.length && scope.files.every(isSourcePath)) return true;
+  return scope.recursive && scope.scopes.length > 0 && scope.scopes.every(Boolean)
+    && scope.files.every((f) => isSourcePath(f)
+      || (!/\$[({]|[`<>\n]/.test(f) && !namesSecret(f) && !/\.[A-Za-z]\w*$/.test(path.posix.basename(f))));
+}
+// The key-name search may run: it prints source lines or names, not values. ctx.feed() describes the piped input.
+function searchIsSafe(name, args, ctx) {
+  const scope = grepScope(name, args, !!ctx.git);
+  const feed = ctx.feed ? ctx.feed() : 'none';
+  if (!scope || scope.only || feed === 'xargs' || scope.patterns.some(seeksValue)) return false;
+  if (ctx.git) return !scope.files.some(namesSecret); // tracked files only: --no-index / --untracked are unknown options
+  if (!scope.files.length && feed !== 'none' && (name === 'rg' || !scope.recursive)) return feed === 'clean';
+  return grepReadsSource(scope);
+}
+const DATA_PATH_RE = /\.(?:json[lc5]?|ya?ml|toml|ini|conf|cfg|cnf|envrc|\w*rc|txt|log|xml|properties|plist|tfvars|php|bak|orig)~?$|\.\w+~$/i;
+// git output that carries names, messages or tracked source; a named data or credential file is not that.
+function gitStage(args) {
+  let i = 0;
+  for (; i < args.length && args[i].startsWith('-'); i += 1) {
+    if (args[i] === '-c') { if (!/^(?:color\.|core\.quotepath)/i.test(args[i += 1] || '')) return null; }
+    else if (['-C', '--git-dir', '--work-tree'].includes(args[i])) i += 1;
+    else if (!/^(?:-P|--no-pager|--git-dir=.*|--work-tree=.*)$/.test(args[i])) return null;
+  }
+  const sub = args[i];
+  const rest = args.slice(i + 1);
+  if (['ls-files', 'ls-tree', 'status', 'branch', 'tag', 'rev-parse', 'rev-list'].includes(sub)) return 'source';
+  if (sub === 'grep') {
+    const scope = grepScope('git', rest, true);
+    return scope && !scope.files.some(namesSecret) ? 'source' : null;
+  }
+  if (!['log', 'diff', 'show', 'diff-tree', 'cat-file'].includes(sub)) return null;
+  let paths = false;
+  let blobs = 0;
+  for (let k = 0; k < rest.length; k += 1) {
+    const a = rest[k];
+    const redirect = REDIR_RE.exec(a);
+    if (redirect) { if (!redirect[1]) k += 1; continue; }
+    if (a === '--') { paths = true; continue; }
+    if (!paths && a.startsWith('-')) {
+      if (a === '--no-index' || /^-L/.test(a)) return null;
+      continue;
+    }
+    const blob = /^[^:]*:([\s\S]+)$/.exec(a);
+    if (blob) { if (!isSourcePath(blob[1])) return null; blobs += 1; continue; }
+    if (namesSecret(a) || DATA_PATH_RE.test(a)) return null;
+    if (paths && !isSourcePath(a) && path.posix.basename(a).includes('.') && !/^\.{1,2}\/?$/.test(a)) return null;
+  }
+  return sub !== 'cat-file' || blobs ? 'source' : null;
+}
+// One stage in front of a grep: 'source' (its own output is names or source), 'filter' (passes stdin on), null (unknown).
+function pipeStage(segText) {
+  if (/\b(?:xargs|parallel)\b/.test(segText)) return null;
+  if (/^\s*(?!LC_|LANG=|TZ=)[A-Za-z_]\w*=|\bGIT_\w+=/.test(segText)) return null; // GIT_EXTERNAL_DIFF=… changes what runs
+  const { head, rest } = commandPosition(segText, { retain: SECRET_RETAIN, decode: true });
+  const name = path.posix.basename(head || '');
+  if (name === 'ls') return 'source';
+  if (name === 'find') return rest.some((a) => /^-(?:exec|ok)/.test(a)) ? null : 'source';
+  if (name === 'git') return gitStage(rest);
+  if (SECRET_GREP.has(name)) {
+    const scope = grepScope(name, rest);
+    if (!scope) return null;
+    if (scope.names) return 'source';
+    if (!scope.files.length && (name === 'rg' || !scope.recursive)) return 'filter';
+    return grepReadsSource(scope) ? 'source' : null;
+  }
+  if (!['cat', 'head', 'tail', 'sed', 'awk'].includes(name)) return null;
+  const files = [];
+  const words = [];
+  let quiet = false;
+  for (let i = 0; i < rest.length; i += 1) {
+    const a = rest[i];
+    const redirect = REDIR_RE.exec(a);
+    if (redirect) {
+      const target = redirect[1] || rest[i += 1] || '';
+      if (/^(?:\d+)?</.test(a)) files.push(target);
+      continue;
+    }
+    if (!a.startsWith('-')) { words.push(a); continue; }
+    if (name === 'cat' ? /^-[AbeEnstTv]+$/.test(a) : name === 'sed' ? /^-[nEr]+$/.test(a) : name !== 'awk' && /^-(?:[qv]|\d+|[nc][+-]?\d+)$/.test(a)) {
+      if (name === 'sed' && a.includes('n')) quiet = true;
+      continue;
+    }
+    if (name === 'awk' ? /^-[Fv]/.test(a) : /^(?:head|tail)$/.test(name) && /^-[nc]$/.test(a)) { if (a.length === 2) i += 1; continue; }
+    return null;
+  }
+  if (name === 'sed') { // print, delete, quit and line-number commands only: r, e and s///e reach other data
+    const addr = '(?:\\d+|\\$|/(?:[^/\\\\]|\\\\.)*/)';
+    if (!quiet || !new RegExp(`^(?:${addr}(?:,[+~]?${addr})?!?[pqd=][;\\s]*)+$`).test(words.shift() || '')) return null;
+  }
+  // An awk program can read the environment, other files and commands.
+  if (name === 'awk' && /ENVIRON|PROCINFO|ARGV|getline|system|@|print[^;}\n]*\|/.test(words.shift() || 'system')) return null;
+  files.push(...words);
+  if (!files.length) return 'filter';
+  return files.every(isSourcePath) ? 'source' : null;
+}
+// What reaches the stdin of segs[i]: 'none' (not a pipe target), 'clean', 'dirty', or 'xargs' (operands come from elsewhere).
+function pipeFeed(segs, i) {
+  if (/\b(?:xargs|parallel)\b/.test(segs[i].text)) return 'xargs';
+  const script = (s) => String(s.lvl).split(':')[0];
+  let first = null;
+  for (let k = i, steps = 0; ; steps += 1) {
+    let p = k - 1;
+    while (p >= 0 && script(segs[p]) !== script(segs[k])) p -= 1; // bodies of $(…) and bash -c are judged on their own
+    if (p < 0 || !segs[p].pipe || !segs[k].pipe || segs[k].cond || segs[p].list !== segs[k].list) break;
+    first = segs[p].lvl === segs[k].lvl && steps < CLOSER_SCAN_MAX ? pipeStage(segs[p].text) : null;
+    if (!first) return 'dirty';
+    k = p;
+  }
+  return first === null ? 'none' : first === 'source' ? 'clean' : 'dirty';
+}
+function secretWords(head, args, depth, sanitized = false, ctx = {}) {
   if (depth > MAX_EXPAND_DEPTH || !head) return false;
   const name = path.posix.basename(head);
   if (name === 'env') {
@@ -1246,12 +1453,12 @@ function secretWords(head, args, depth, sanitized = false) {
       if (options && ['--help', '--version'].includes(a)) return false;
       if (options && ['-u', '--unset', '-C', '--chdir'].includes(a)) { i += 1; continue; }
       if (options && (a === '-S' || a === '--split-string')) {
-        return secretWords('env', [...tokens(args[i + 1] || '').map((t) => dequote(t.raw)), ...args.slice(i + 2)], depth + 1, sanitized);
+        return secretWords('env', [...tokens(args[i + 1] || '').map((t) => dequote(t.raw)), ...args.slice(i + 2)], depth + 1, sanitized, ctx);
       }
       if ((options && a.startsWith('-')) || /^[A-Za-z_]\w*=/.test(a)) continue;
       break;
     }
-    return i >= args.length || secretInvocation(args.slice(i), depth + 1, sanitized);
+    return i >= args.length || secretInvocation(args.slice(i), depth + 1, sanitized, ctx);
   }
   if (['bash', 'sh', 'zsh', 'dash'].includes(name)) {
     const i = args.findIndex((a) => /^-[a-zA-Z]*c[a-zA-Z]*$/.test(a));
@@ -1267,7 +1474,7 @@ function secretWords(head, args, depth, sanitized = false) {
       if (['-C', '-c', '--git-dir', '--work-tree', '--namespace'].includes(args[i])) i += 1;
       i += 1;
     }
-    if (args[i] === 'grep') return secretWords('grep', args.slice(i + 1), depth + 1, sanitized);
+    if (args[i] === 'grep') return secretWords('grep', args.slice(i + 1), depth + 1, sanitized, { ...ctx, git: true });
     // 版本物件與工作樹的檔案同源：git show/cat-file 印出 <版本>:<路徑> 的內文，
     // 路徑是憑證類檔案就是一次秘密輸出，與 cat 同判。metadata 類（--stat、無 rev:path）照舊放行。
     if (args[i] === 'show' || args[i] === 'cat-file') {
@@ -1358,7 +1565,8 @@ function secretWords(head, args, depth, sanitized = false) {
       files.push(a);
     }
     return !safeOutput && !(sanitized && SECRET_GREP.has(name))
-      && (files.some(secretPath) || searchPatterns.some((p) => SECRET_GREP_NAME.test(p)));
+      && (files.some(secretPath)
+        || (searchPatterns.some((p) => SECRET_GREP_NAME.test(p)) && !searchIsSafe(name, args, ctx)));
   }
   if (name === 'systemctl') {
     // Options may precede the verb. Their values are not verbs (e.g. --host cat status).
@@ -1441,9 +1649,9 @@ function secretWords(head, args, depth, sanitized = false) {
   }
   return false;
 }
-function secretInvocation(words, depth, sanitized = false) {
+function secretInvocation(words, depth, sanitized = false, ctx = {}) {
   const pos = commandPosition('', { words, retain: SECRET_RETAIN, decode: true });
-  return secretWords(pos.head, pos.rest, depth, sanitized);
+  return secretWords(pos.head, pos.rest, depth, sanitized, ctx);
 }
 // 守門修正
 function stageRedirects(segText) {
@@ -1536,7 +1744,7 @@ function secretText(cmd, depth = 0, hookCwd = null) {
     const fullyMasked = !!(sinkTrusted && stderrCovered(seg.text, seg.pipeErr));
     if (fullyMasked) return false;
     if (repoMaskTrusted(pos.head, maskBase)) return false;
-    return secretWords(pos.head, pos.rest, depth, sanitized);
+    return secretWords(pos.head, pos.rest, depth, sanitized, { feed: () => pipeFeed(segs, i) });
   });
 }
 function detectSecretPrint(cmd, opts) {

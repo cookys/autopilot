@@ -3900,3 +3900,75 @@ test('01MAKJRRJ4GY3V1K0XDS49SZ5S readhole3 MUTANT: judging only the last body le
     denied(call('Bash', { command }, {}, dir));
   } finally { fs.rmSync(mutantFile, { force: true }); }
 });
+
+// readhole4 (Fleet-Task 01MAKJRRJ4GY3V1K0XDS49SZ5S): 同一行兩個以上 heredoc 依序全部讀完才往
+// 下一行；這一行任何寫入目標（> >> >| 1> &> 與 tee／tee -a 後面的檔名）等於被執行的腳本，
+// 每段內文全部照判。收尾字照 shell 規則：<<- 收尾字前可有 tab，<< 收尾字要整行相同，讀不到
+// 收尾就讀到結尾。反例見下方 MUTANT：只讀第一個 heredoc，同行兩段那題要紅。
+test('01MAKJRRJ4GY3V1K0XDS49SZ5S readhole4: every heredoc body on one line is judged; tee and |> targets counted', () => {
+  const dir = fs.mkdtempSync(path.join(temp, 'readhole4-'));
+  const X = path.join(operator, '.claude', 'settings.json');
+  fs.writeFileSync(X, 'READHOLE4-FAKE-SECRET\n');
+  const badPy = `import pathlib\nprint(pathlib.Path("${X}").read_text())\n`;
+  const okPy = 'print("hello")\n';
+  fs.writeFileSync(path.join(dir, 'p.py'), okPy);
+  const cases = [
+    // a. 同一行兩個 heredoc：A 無害、B 讀設定檔 → 擋。
+    ['a 同行兩段 B 讀設定', `cat > p.py <<'A'; cat > p.py <<'B'\n${okPy}A\n${badPy}B\npython3 p.py`, true],
+    // b. A 壞、B 無害：擋。
+    ['b 同行兩段 A 讀設定', `cat > p.py <<'A'; cat > p.py <<'B'\n${badPy}A\n${okPy}B\npython3 p.py`, true],
+    // c. 兩段都無害：放。
+    ['c 同行兩段無害', `cat > p.py <<'A'; cat > p.py <<'B'\n${okPy}A\n${okPy}B\npython3 p.py`, false],
+    // d. tee 寫入再執行：擋。
+    ['d tee 寫入', `tee p.py <<'EOF'\n${badPy}EOF\npython3 p.py`, true],
+    // e. tee -a 同樣擋。
+    ['e tee -a 寫入', `tee -a p.py <<'EOF'\n${badPy}EOF\npython3 p.py`, true],
+    // f. >| 同樣擋。
+    ['f >| 覆寫', `cat >| p.py <<'EOF'\n${badPy}EOF\npython3 p.py`, true],
+    // g. 1> 同樣擋。
+    ['g 1> 覆寫', `cat 1> p.py <<'EOF'\n${badPy}EOF\npython3 p.py`, true],
+    // h. &> 同樣擋。
+    ['h &> 覆寫', `cat &> p.py <<'EOF'\n${badPy}EOF\npython3 p.py`, true],
+    // i. 收尾字前有空白的假收尾行：後面才是壞內容，整段照判 → 擋。
+    ['i 假收尾行', `cat > p.py <<'EOF'\n  EOF\n${badPy}EOF\npython3 p.py`, true],
+    // j. heredoc 餵給程式的資料提到設定檔路徑，p.py 磁碟上無害：放。
+    ['j 資料 heredoc 提到設定檔', `python3 p.py <<'EOF'\nconfig at ${X}\nEOF`, false],
+    // k. <<< here-string 不是 heredoc 開頭，後面的行不被吃進內文。
+    ['k here-string 不受影響', `cat <<< "config at ${X}" > p.py\npython3 p.py`, false],
+  ];
+  for (const [name, command, shouldDeny] of cases) {
+    if (shouldDeny) denied(call('Bash', { command }, {}, dir));
+    else allowed(call('Bash', { command }, {}, dir));
+  }
+});
+
+// 反例（negative control）：把規則改回「只讀第一個 heredoc」——同行兩段、第二段讀設定檔的
+// a 題會放行；同一命令在正式版要擋。
+test('01MAKJRRJ4GY3V1K0XDS49SZ5S readhole4 MUTANT: reading only the first heredoc lets the second body through', () => {
+  const { spawnSync } = require('node:child_process');
+  const src = fs.readFileSync(path.join(__dirname, 'claude-home-read-guard.js'), 'utf8');
+  const needle = 'for (const opener of openers) {';
+  assert.ok(src.includes(needle), 'openers loop missing');
+  const mutantFile = path.join(__dirname, `.chrg-rh4-mutant-${process.pid}.js`);
+  fs.writeFileSync(mutantFile, src.replace(needle, 'for (const opener of openers.slice(0, 1)) {'));
+  const dir = fs.mkdtempSync(path.join(temp, 'readhole4-mutant-'));
+  const X = path.join(operator, '.claude', 'settings.json');
+  const badPy = `import pathlib\nprint(pathlib.Path("${X}").read_text())\n`;
+  const okPy = 'print("hello")\n';
+  fs.writeFileSync(path.join(dir, 'p.py'), okPy);
+  const command = `cat > p.py <<'A'; cat > p.py <<'B'\n${okPy}A\n${badPy}B\npython3 p.py`;
+  const child = `
+    const { handle } = require(process.argv[1]);
+    const cwd = process.argv[2];
+    const command = process.argv[3];
+    const r = handle({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd });
+    console.log(r ? 'DENY' : 'ALLOW');
+  `;
+  const env = { PATH: process.env.PATH, HOME: home, AUTOPILOT_CLAUDE_HOME_ROOTS: path.join(temp, 'homes'), AUTOPILOT_CLAUDE_HOME_REDLINE_ACCOUNTS: '*', CLAUDE_PROJECT_DIR: cwd };
+  try {
+    const r = spawnSync(process.execPath, ['-e', child, mutantFile, dir, command], { encoding: 'utf8', timeout: 15000, env });
+    assert.equal(String(r.stdout).trim(), 'ALLOW', `mutant（只讀第一個 heredoc）必須放行 a 題——那正是「每段內文都讀」修掉的紅燈\n${r.stderr || ''}`);
+    // 同一命令、同一磁碟現況，正式版要擋：紅燈差在判斷範圍，不是其他判法。
+    denied(call('Bash', { command }, {}, dir));
+  } finally { fs.rmSync(mutantFile, { force: true }); }
+});

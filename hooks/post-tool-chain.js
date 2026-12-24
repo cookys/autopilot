@@ -13,10 +13,11 @@
 'use strict';
 
 const {
-  MEMBERS, PARALLEL_MEMBERS, PRE_MEMBERS, runChain, runParallel, readStdin, writeAll
+  MEMBERS, PARALLEL_MEMBERS, PRE_MEMBERS, runChain, runParallel, readStdin, writeAll, openProgress
 } = require('./post-tool-chain-lib.js');
 
-const argv = process.argv.slice(2);
+// `--progress-fd=<n>` comes from fleet-hook-run.sh, which reads the lines when this process did not finish.
+const { argv, note } = openProgress(process.argv.slice(2));
 if (argv[0] === '--parallel' || argv[0] === '--pre') {
   const event = argv[0] === '--pre' ? 'PreToolUse' : 'PostToolUse';
   const known = event === 'PreToolUse' ? PRE_MEMBERS : PARALLEL_MEMBERS;
@@ -28,10 +29,11 @@ if (argv[0] === '--parallel' || argv[0] === '--pre') {
   // Names were given and none remain: run nothing. An empty list must not fall back to every member.
   const members = given.length ? given.filter((s) => known.includes(s)) : known;
   if (given.length && members.length === 0) process.exit(0);
-  runParallel({ stdin: readStdin(), members, event })
+  runParallel({ stdin: readStdin(), members, event, note })
     .then(({ code, out, err }) => {
       writeAll(1, out);
       writeAll(2, err);
+      note('done');
       process.exit(code);
     });
 } else {

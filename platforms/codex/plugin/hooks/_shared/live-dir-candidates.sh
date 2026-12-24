@@ -7,9 +7,12 @@
 #   live_cands     newline-separated live-state base candidates: the override alone
 #                  when AUTOPILOT_LIVE_DIR is set, else xdg / xdg-inferred / shm /
 #                  tmp, then ~/.autopilot (same order as the Node twin).
-#   live_cands_ok  1 when every candidate is named without a space and the uid is
-#                  known (the list is provably complete); 0 when a member cannot be
-#                  named (uid unknown) or word splitting is unsafe (a space) — a
+#   live_cands_ok  1 when the list is provably complete AND faithfully iterable: the uid
+#                  is known, and no member carries a character that would break the
+#                  callers' `for c in $live_cands` iteration — space, tab, glob
+#                  metachars (* ? [) anywhere in the list, or a newline in any
+#                  contributing input (a newline inside a candidate is
+#                  indistinguishable from the list's own separator). 0 otherwise: a
 #                  caller may only trust a lookup that found what it wanted, never
 #                  one that found nothing (fail open to the guarded hook).
 # Builtins only, except `id` when the status file yields no Uid line. <status-file>
@@ -54,7 +57,27 @@ live_dir_cands() {
     live_cands="$live_cands
 ${HOME:-}/.autopilot"
   fi
+  # Undecidable-list check (review candidate-splitting). Callers iterate as
+  # `for c in $live_cands` — default-IFS word splitting (space, tab, newline) then
+  # pathname expansion (* ? [). Space, tab and the glob metacharacters appear
+  # VERBATIM in the assembled list whatever their source, so the cases below over
+  # the whole list catch them. A newline CANNOT be checked there — it IS the list
+  # separator — so the inputs that could contribute one are tested directly (a uid
+  # field cannot carry one: `read` splits records on newlines; the fixed fragments
+  # are newline-free). Any unsafe member: the list is not faithfully iterable ->
+  # ok=0, the caller fails open to the guarded hook (same direction as an unknown
+  # uid). The literal tab and newline below stay in-source because the lib is
+  # builtins-only (no command substitution to manufacture them).
+  _lvc_nl='
+'
+  _lvc_tab='	'
+  case ${AUTOPILOT_LIVE_DIR:-}${XDG_RUNTIME_DIR:-}${HOME:-}${u:-} in
+    *"$_lvc_nl"*) live_cands_ok=0 ;;
+  esac
   case $live_cands in
     *' '*) live_cands_ok=0 ;;
   esac
+  # Single line on purpose: the negative control in per-turn-gate-subagent.test.sh removes this
+  # check (and its literal above) with one sed and the rest of the lib stays valid.
+  case $live_cands in *"$_lvc_tab"*|*[?*[]*) live_cands_ok=0 ;; esac
 }

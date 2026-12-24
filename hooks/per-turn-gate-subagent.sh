@@ -14,8 +14,13 @@
 # Soundness contract — node starts whenever anything is undecidable:
 #   - any *.gate.json in any candidate's per-turn-gate/ directory (over-approximation of the
 #     per-subagent file: the payload's session/agent ids are not parsed here), or
-#   - a candidate list that cannot be named completely (unknown uid, a space in a path —
-#     review per-turn-unknown-path / live-uid-lookup), or
+#   - a candidate list that cannot be named completely or iterated faithfully (unknown uid,
+#     whitespace or glob characters in a path — review per-turn-unknown-path /
+#     live-uid-lookup / candidate-splitting), or
+#   - a per-turn-gate/ directory that exists but cannot be LISTED: traversal (x) is not
+#     listing (r), and node can still open a known <session>.<agent>.gate.json by name, so
+#     the shell's glob finding nothing there is not a proven absence (review
+#     unreadable-gate-directory), or
 #   - the shared candidate lib itself missing.
 # stdin is NOT read: exec hands the original fd 0 to node untouched, and the idle path exits
 # without consuming it (the isEnabled-false early exit in a guard hook is the same shape).
@@ -36,12 +41,18 @@ fi
 if [ "$live_cands_ok" = 1 ]; then
   found=0
   for d in $live_cands; do
-    [ -d "$d/per-turn-gate" ] || continue
-    for f in "$d"/per-turn-gate/*.gate.json; do
-      [ -e "$f" ] || continue
-      found=1
-      break
-    done
+    ptg_dir="$d/per-turn-gate"
+    if [ -d "$ptg_dir" ]; then
+      # Exists but NOT listable: node opens gate files by NAME (traversal is enough), the
+      # glob below needs the directory's read bit — an unenumerable directory proves
+      # nothing, so fall through to node (review unreadable-gate-directory).
+      [ -r "$ptg_dir" ] || { found=1; break; }
+      for f in "$ptg_dir"/*.gate.json; do
+        [ -e "$f" ] || continue
+        found=1
+        break
+      done
+    fi
     [ "$found" = 1 ] && break
   done
   [ "$found" = 0 ] && exit 0

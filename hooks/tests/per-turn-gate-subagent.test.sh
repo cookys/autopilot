@@ -7,6 +7,12 @@
 #      violation: the wrapper's block decision is byte-identical to the direct per-turn-gate.js run.
 #   3. ptg_live_dir_unclear_starts — an unnameable candidate list (a space in the override path)
 #      starts node and hands it the original stdin byte-exact; stdout and exit code pass through.
+#   4. ptg_live_dir_tab_path_starts — a TAB in the override path: the unquoted iteration would
+#      split it and miss the armed gate, so tab/glob chars must read as undecidable (review
+#      candidate-splitting). Negative control: the shared lib's tab/glob check sed-ed out.
+#   5. ptg_unlistable_gate_dir_starts — per-turn-gate dir traversable but not listable: node opens
+#      gate files by name, so an unenumerable dir is undecidable, not absence (review
+#      unreadable-gate-directory). Negative control: the wrapper's -r guard sed-ed out.
 # Negative control (evidence-discipline §58): a broken copy with the idle skip disabled must start
 # node on the idle case — shown red-on-broken below.
 . "$(dirname "$0")/lib.sh"
@@ -98,8 +104,17 @@ assert_eq "$(cat "$OUT_A")" "$(cat "$OUT_B")" "armed: wrapper and direct node bl
 reset_fake
 export FAKE_NODE_RC=3
 OUT="$TEST_TMP/3.out"; ERR="$TEST_TMP/3.err"
-# A space in the override path: the candidate list cannot be word-split safely -> undecidable -> node.
-printf '%s' '{"digestme":1}' | env $HOOKENV PATH="$FAKE_BIN:$PATH" \
+# A space in the override path: the candidate list cannot be iterated safely -> undecidable -> node.
+# The override points at a FRESH EMPTY dir and the case-2 gate files are removed first, so the
+# only possible reason node starts is the unclear list — a broken fallback cannot pass on a
+# leftover gate (review unclear-path-test). Quoted env assignments on purpose: `env $HOOKENV`
+# word-splits, and a space-carrying path would never reach the hook.
+rm -rf "$AUTOPILOT_LIVE_DIR/per-turn-gate"
+UNCLEAR_LIVE="$TEST_TMP/live dir"
+mkdir -p "$UNCLEAR_LIVE"
+printf '%s' '{"digestme":1}' | \
+  env CLAUDE_PLUGIN_ROOT="$REPO_ROOT" HOME="$HOME" AUTOPILOT_CONFIG_FILE="$AUTOPILOT_CONFIG_FILE" \
+  AUTOPILOT_LIVE_DIR="$UNCLEAR_LIVE" PATH="$FAKE_BIN:$PATH" \
   sh -c "$REGISTERED" >"$OUT" 2>"$ERR"
 RC_UNCLEAR=$?
 unset FAKE_NODE_RC
@@ -111,5 +126,65 @@ assert_contains "$(cat "$FAKE_NODE_DIR/argv")" "per-turn-gate.js" "unclear: node
 printf '%s' '{"digestme":1}' >"$TEST_TMP/3.ref"
 cmp -s "$TEST_TMP/3.ref" "$FAKE_NODE_DIR/stdin" || fail "unclear: stdin is not the original payload byte-exact"
 assert_eq 0 0 "unclear: original stdin handed over untouched"
+
+# ── 4. ptg_live_dir_tab_path_starts (review candidate-splitting) ─────────────
+# A TAB in the override path used to pass the space-only list check; the unquoted
+# `for d in $live_cands` then split on the tab, the armed gate went unseen, and the wrapper
+# exited without running node. Tab and glob metachars must read as undecidable, like a space.
+reset_fake
+TAB_LIVE="$TEST_TMP/live$(printf '\t')dir"
+mkdir -p "$TAB_LIVE/per-turn-gate"
+printf '{}' >"$TAB_LIVE/per-turn-gate/s.a.gate.json"
+OUT="$TEST_TMP/4.out"; ERR="$TEST_TMP/4.err"
+printf '%s' '{"digestme":1}' | \
+  env CLAUDE_PLUGIN_ROOT="$REPO_ROOT" HOME="$HOME" AUTOPILOT_CONFIG_FILE="$AUTOPILOT_CONFIG_FILE" \
+  AUTOPILOT_LIVE_DIR="$TAB_LIVE" PATH="$FAKE_BIN:$PATH" \
+  sh -c "$REGISTERED" >"$OUT" 2>"$ERR"
+assert_eq "$?" 0 "tab: exit 0 (fake node rc 0)"
+assert_eq "$(starts)" 1 "tab: a tab in the path is undecidable -> node starts (a split would miss the gate)"
+assert_contains "$(cat "$OUT")" "PASSTHROUGH-OUT" "tab: node stdout passes through"
+
+# Negative control (evidence-discipline §58): a lib copy with the tab/glob check removed reverts
+# to the pre-fix space-only contract — the split loses the gate, node never starts (red on broken).
+sed '/_lvc_tab/d' "$HOOKS_DIR/_shared/live-dir-candidates.sh" >"$TEST_TMP/broken-lib.sh" || fail "sed on lib matched nothing"
+cmp -s "$HOOKS_DIR/_shared/live-dir-candidates.sh" "$TEST_TMP/broken-lib.sh" && fail "negative control sed matched nothing"
+BROKEN_ROOT="$TEST_TMP/brokenroot"; mkdir -p "$BROKEN_ROOT/hooks/_shared"
+cp "$TEST_TMP/broken-lib.sh" "$BROKEN_ROOT/hooks/_shared/live-dir-candidates.sh"
+sh -n "$BROKEN_ROOT/hooks/_shared/live-dir-candidates.sh" || fail "negative control lib is not valid sh"
+reset_fake
+printf '%s' '{"digestme":1}' | \
+  env CLAUDE_PLUGIN_ROOT="$BROKEN_ROOT" HOME="$HOME" AUTOPILOT_CONFIG_FILE="$AUTOPILOT_CONFIG_FILE" \
+  AUTOPILOT_LIVE_DIR="$TAB_LIVE" PATH="$FAKE_BIN:$PATH" \
+  sh "$WRAPPER" >"$TEST_TMP/4b.out" 2>"$TEST_TMP/4b.err"
+assert_eq "$(starts)" 0 "negative control: a space-only lib splits the tab path, never starts node (red on broken)"
+
+# ── 5. ptg_unlistable_gate_dir_starts (review unreadable-gate-directory) ─────
+# Traversal (x) is not listing (r): node opens gate files by NAME, so a per-turn-gate dir that
+# can be traversed but not listed can still hold a gate the glob cannot see — that is
+# undecidable, not absence, and node must run.
+reset_fake
+NLIVE="$TEST_TMP/live2"
+mkdir -p "$NLIVE/per-turn-gate"
+printf '{}' >"$NLIVE/per-turn-gate/s.a.gate.json"
+chmod 100 "$NLIVE/per-turn-gate"   # x (traverse) kept, r (list) removed
+OUT="$TEST_TMP/5.out"; ERR="$TEST_TMP/5.err"
+printf '%s' '{"digestme":1}' | \
+  env CLAUDE_PLUGIN_ROOT="$REPO_ROOT" HOME="$HOME" AUTOPILOT_CONFIG_FILE="$AUTOPILOT_CONFIG_FILE" \
+  AUTOPILOT_LIVE_DIR="$NLIVE" PATH="$FAKE_BIN:$PATH" \
+  sh -c "$REGISTERED" >"$OUT" 2>"$ERR"
+assert_eq "$?" 0 "unlistable: exit 0 (fake node rc 0)"
+assert_eq "$(starts)" 1 "unlistable: an unenumerable gate dir is undecidable -> node starts"
+
+# Negative control: a wrapper copy without the unreadable-dir guard globs the unlistable dir,
+# sees nothing, and exits without node (red on broken).
+sed 's#\[ -r "$ptg_dir" \] || { found=1; break; }#true #' "$WRAPPER" >"$TEST_TMP/broken-wrapper2.sh" || fail "sed on wrapper matched nothing"
+cmp -s "$WRAPPER" "$TEST_TMP/broken-wrapper2.sh" && fail "negative control sed matched nothing"
+reset_fake
+printf '%s' '{"digestme":1}' | \
+  env CLAUDE_PLUGIN_ROOT="$REPO_ROOT" HOME="$HOME" AUTOPILOT_CONFIG_FILE="$AUTOPILOT_CONFIG_FILE" \
+  AUTOPILOT_LIVE_DIR="$NLIVE" PATH="$FAKE_BIN:$PATH" \
+  sh "$TEST_TMP/broken-wrapper2.sh" >"$TEST_TMP/5b.out" 2>"$TEST_TMP/5b.err"
+assert_eq "$(starts)" 0 "negative control: a wrapper without the -r guard skips node on an unlistable dir (red on broken)"
+chmod 700 "$NLIVE/per-turn-gate"   # restorable for the sandbox cleanup trap
 
 finalize_test

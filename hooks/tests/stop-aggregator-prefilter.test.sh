@@ -31,8 +31,8 @@ printf '%s\n' "\$*" >>"$NODE_CALLS"
 EOF
 chmod +x "$STUBBIN/node"
 
-STEMS=(native-msg-record operator-quote-source-guard redo-on-reject owner-question-guard fleet-stop askpm-remind context-land-gate per-turn-gate pm-p0-stop-gate pm-backlog-stop-gate)
-FULL_ARGS="native-msg-record operator-quote-source-guard redo-on-reject owner-question-guard fleet-stop askpm-remind context-land-gate per-turn-gate pm-p0-stop-gate pm-backlog-stop-gate"
+STEMS=(native-msg-record redo-on-reject owner-question-guard fleet-stop askpm-remind context-land-gate per-turn-gate pm-p0-stop-gate pm-backlog-stop-gate)
+FULL_ARGS="native-msg-record redo-on-reject owner-question-guard fleet-stop askpm-remind context-land-gate per-turn-gate pm-p0-stop-gate pm-backlog-stop-gate"
 
 SID=bench-stop-agg
 XDG="$TEST_TMP/xdg"
@@ -143,7 +143,6 @@ mkdir -p "$pm_cwd/.claude" "$pm_cwd/.git"
 printf '%s\n' '{"schema":"autopilot.console/1","mode":"program"}' >"$pm_cwd/.claude/console.json"
 printf 'ref: refs/heads/main\n' >"$pm_cwd/.git/HEAD"
 run_stub "$clean_tp" "$pm_cwd"
-assert_contains "$(cat "$NODE_CALLS")" "operator-quote-source-guard" "program console.json: PM member kept"
 assert_contains "$(cat "$NODE_CALLS")" "askpm-remind" "program console.json: askpm-remind kept"
 
 # no seat env at all: the seat is unknowable, so the PM-seat members stay (node starts).
@@ -244,17 +243,18 @@ mkdir -p "$old_pm/.git" "$old_pm/.claude"
 printf 'ref: x\n' >"$old_pm/.git/HEAD"
 printf '%s\n' '{"schema":"autopilot.console/1","mode":"program"}' >"$old_pm/.claude/console.json"
 old_tp="$TEST_TMP/old-stop.jsonl"
-printf '%s\n' '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"操作員說已對調好了"}]}}' >"$old_tp"
+printf '%s\n' '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"請你確認是否要合併這個分支。"}]}}' >"$old_tp"
 printf '{"session_id":"%s","transcript_path":"%s","cwd":"%s","hook_event_name":"Stop","stop_hook_active":false}\n' \
   "old-stop-skip" "$old_tp" "$old_pm" >"$TEST_TMP/old-stdin.json"
 env -u FLEET_ADDRESS -u AUTOPILOT_FLEET_ADDRESS \
   HOME="$HOME" TMPDIR="$TEST_TMP" CLAUDE_PLUGIN_ROOT="$REPO_ROOT" \
   FLEET_BIN=/bin/false AUTOPILOT_HOOK_LOG=off AUTOPILOT_REPLY_LANGUAGE=off \
+  AUTOPILOT_GATE_ASSUME_BLOCK=1 \
   AUTOPILOT_PATROL_ROLLUP_MS=0 \
   sh "$FILTER" $OLD_STOP <"$TEST_TMP/old-stdin.json" >"$TEST_TMP/old-out" 2>"$TEST_TMP/old-err"
 exit_code=$?
 assert_eq "0" "$exit_code" "old Stop argv through the prefilter exits 0"
-grep -q 'operator-quote-source-guard' "$TEST_TMP/old-out" || fail "old Stop argv: remaining guard did not block: $(cat "$TEST_TMP/old-out") $(cat "$TEST_TMP/old-err")"
+grep -q 'owner-question-guard' "$TEST_TMP/old-out" || fail "old Stop argv: remaining guard did not block: $(cat "$TEST_TMP/old-out") $(cat "$TEST_TMP/old-err")"
 grep -q '"decision":"block"' "$TEST_TMP/old-out" || fail "old Stop argv: decision was not block"
 ok "old Stop registration skips removed names and still blocks"
 

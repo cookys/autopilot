@@ -26,7 +26,6 @@ mcp-health	autopilot		2026-12-19	2027-01-02	1	0	autopilot	hook	hooks/mcp-health.
 model-dyno-render-row-gate	llm-playground	01MA8YFP3D6P5D831R8M7ZXS5X	2026-12-20	2027-01-03	1	0	llm-playground	script	scripts/dashboard/render_row_gate.py
 native-msg-record	autopilot		2026-12-19	2027-01-02	1	1	autopilot	hook	hooks/native-msg-record.js
 no-op-rerun-guard	autopilot		2026-12-19	2027-01-02	1	0	autopilot	hook	hooks/no-op-rerun-guard.js
-operator-quote-source-guard	autopilot		2026-12-19	2027-01-02	1	0	autopilot	hook	hooks/operator-quote-source-guard.js
 orchestrator-edit-gate	autopilot		2026-12-19	2027-01-02	1	0	autopilot	hook	hooks/orchestrator-edit-gate.js
 owner-question-guard	autopilot		2026-12-19	2027-01-02	1	0	autopilot	hook	hooks/owner-question-guard.js
 patrol-retire-guard	autopilot		2026-12-19	2027-01-02	1	0	autopilot	hook	hooks/patrol-retire-guard.js

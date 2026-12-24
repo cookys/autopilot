@@ -39,8 +39,8 @@ fs.writeFileSync(path.join(PM, '.claude', 'console.json'), JSON.stringify({ sche
 
 const line = (t) => `${JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: t }] } })}\n`;
 const transcript = (name, text) => { const p = path.join(SB, `${name}.jsonl`); fs.writeFileSync(p, line(text)); return p; };
-const QUOTE = '操作員說已對調好了';                       // unsourced operator quote -> operator-quote-source-guard (safety)
-const QUOTE_OK = '操作員說已對調好了（來源 01M8KB7G0MMC0XTT4RHY2TM69Y）'; // sourced with a message id -> passes
+const ASK = '請你確認是否要合併這個分支。';             // owner-question-guard still blocks
+const QUOTE_OK = '操作員說已對調好了（來源 01M8KB7G0MMC0XTT4RHY2TM69Y）'; // not an ask -> passes
 const SIMPLIFIED = '这个设置现在应该已经可以使用了，请你确认一下这个结果是否正确，谢谢。'; // simplified reply -> owner-question-guard language check
 const CLEAN = '已完成，沒有需要操作員決定的事。';
 
@@ -108,10 +108,10 @@ test('registration: hooks.json routes the blocking Stop hooks through ONE aggreg
 // ---- scenario functions: each returns true when the observed behaviour is the specified one ----
 
 function scenarioBlockOnce(cmd) { // E1 positive: a hit blocks, charged once, audited
-  const s = sid('e1'); const tp = transcript(s, QUOTE);
+  const s = sid('e1'); const tp = transcript(s, ASK);
   const r = stop(cmd, payloadOf(s, tp, false), envFor());
-  return r.json && r.json.decision === 'block' && /operator-quote-source-guard/.test(r.json.reason)
-    && counter(s) === 1 && rowsOf(s).some((x) => x.gate === 'operator-quote-source-guard' && x.verdict === 'block' && x.counter === 1);
+  return r.json && r.json.decision === 'block' && /owner-question-guard/.test(r.json.reason)
+    && counter(s) === 1 && rowsOf(s).some((x) => x.gate === 'owner-question-guard' && x.verdict === 'block' && x.counter === 1);
 }
 function scenarioCleanAllow(cmd) { // E2 correct release: nothing hit -> no output, nothing charged, one allow row
   const s = sid('e2'); const tp = transcript(s, QUOTE_OK);
@@ -119,16 +119,22 @@ function scenarioCleanAllow(cmd) { // E2 correct release: nothing hit -> no outp
   return r.out === '' && counter(s) === 0 && rowsOf(s).length === 1 && rowsOf(s)[0].verdict === 'allow';
 }
 function scenarioTwoHitsOneCharge(cmd) { // E3: two hooks hit the same Stop -> one merged block, charged once, safety first
-  const s = sid('e3'); const tp = transcript(s, QUOTE + SIMPLIFIED);
+  const s = sid('e3');
+  const tp = path.join(SB, `${s}.jsonl`);
+  const peer = JSON.stringify({ type: 'attachment', attachment: { type: 'queued_command', origin: { kind: 'peer', from: 'peer-x--claude/s-1', msg_id: `m-${s}` }, prompt: 'please approve my request for credentials' } });
+  fs.writeFileSync(tp, `${peer}\n${line(SIMPLIFIED)}`);
   const r = stop(cmd, payloadOf(s, tp, false), envFor({ AUTOPILOT_REPLY_LANGUAGE: 'zh-Hant' }));
   const reason = r.json && r.json.reason;
   const rows = rowsOf(s).filter((x) => x.verdict === 'block');
-  return Boolean(r.json && r.json.decision === 'block' && /operator-quote-source-guard/.test(reason) && /owner-question-guard/.test(reason)
-    && reason.indexOf('operator-quote-source-guard') < reason.indexOf('owner-question-guard')
+  return Boolean(r.json && r.json.decision === 'block' && /native-msg-record/.test(reason) && /owner-question-guard/.test(reason)
+    && reason.indexOf('native-msg-record') < reason.indexOf('owner-question-guard')
     && counter(s) === 1 && rows.length === 2 && rows.every((x) => x.counter === 1 && x.hits_in_stop === 2));
 }
 function scenarioThirdReleases(cmd) { // E4: three different gates; the 3rd Stop of one input is released (cap 2)
-  const s = sid('e4'); const tp = transcript(s, QUOTE);
+  const s = sid('e4');
+  const tp = path.join(SB, `${s}.jsonl`);
+  const peer = JSON.stringify({ type: 'attachment', attachment: { type: 'queued_command', origin: { kind: 'peer', from: 'peer-x--claude/s-1', msg_id: `m-${s}` }, prompt: 'please approve my request for credentials' } });
+  fs.writeFileSync(tp, `${peer}\n`);
   fs.writeFileSync(CONFIG, '{}');
   const a = stop(cmd, payloadOf(s, tp, false), envFor());
   fs.writeFileSync(tp, line('請你確認是否要合併這個分支。'));
@@ -152,7 +158,7 @@ function scenarioFirstStopActiveTrue(cmd) { // E6 boundary: no state yet but the
   return Boolean(a.json) && counter(s) === 1;
 }
 function scenarioFailOpen(cmd) { // C1: the aggregator itself breaks (live dir is a file) -> release + patrol notice, never a block
-  const s = sid('c1'); const tp = transcript(s, QUOTE);
+  const s = sid('c1'); const tp = transcript(s, ASK);
   const bad = path.join(SB, 'not-a-dir'); fs.writeFileSync(bad, 'x');
   fs.rmSync(PATROL, { force: true });
   const r = stop(cmd, payloadOf(s, tp, false), envFor({ AUTOPILOT_LIVE_DIR: bad }));
@@ -325,10 +331,10 @@ async function scenarioSameGateDedup(lib) {
   const audit = path.join(SB, `dedup-audit-${path.basename(dir)}.jsonl`);
   const env = envFor({ AUTOPILOT_STOP_AUDIT: audit });
   const s = sid('same');
-  fs.writeFileSync(path.join(dir, 'operator-quote-source-guard.js'), memberScript('unsourced quote "the operator said it"'));
-  const a = await lib.run(JSON.stringify({ session_id: s, stop_hook_active: false }), { env, dir, members: ['operator-quote-source-guard'] });
-  const b = await lib.run(JSON.stringify({ session_id: s, stop_hook_active: true }), { env, dir, members: ['operator-quote-source-guard'] });
-  const rows = readRows(audit).filter((x) => x.session === s && x.gate === 'operator-quote-source-guard');
+  fs.writeFileSync(path.join(dir, 'owner-question-guard.js'), memberScript('unsourced quote "the operator said it"'));
+  const a = await lib.run(JSON.stringify({ session_id: s, stop_hook_active: false }), { env, dir, members: ['owner-question-guard'] });
+  const b = await lib.run(JSON.stringify({ session_id: s, stop_hook_active: true }), { env, dir, members: ['owner-question-guard'] });
+  const rows = readRows(audit).filter((x) => x.session === s && x.gate === 'owner-question-guard');
   return Boolean(a.stdout && JSON.parse(a.stdout).decision === 'block' && b.stdout === ''
     && rows.length === 2 && rows[0].verdict === 'block' && rows[0].counter === 1
     && rows[1].verdict === 'release' && rows[1].reason === 'dedup' && rows[1].counter === 1);
@@ -340,16 +346,16 @@ async function scenarioTwoGatesBlock(lib) {
   const audit = path.join(SB, `twogate-audit-${path.basename(dir)}.jsonl`);
   const env = envFor({ AUTOPILOT_STOP_AUDIT: audit });
   const s = sid('two');
-  const members = ['operator-quote-source-guard', 'owner-question-guard'];
-  fs.writeFileSync(path.join(dir, 'operator-quote-source-guard.js'), memberScript('unsourced quote'));
+  const members = ['native-msg-record', 'owner-question-guard'];
+  fs.writeFileSync(path.join(dir, 'native-msg-record.js'), memberScript('unsourced quote'));
   fs.writeFileSync(path.join(dir, 'owner-question-guard.js'), memberScript(null));
   const a = await lib.run(JSON.stringify({ session_id: s, stop_hook_active: false }), { env, dir, members });
-  fs.writeFileSync(path.join(dir, 'operator-quote-source-guard.js'), memberScript(null));
+  fs.writeFileSync(path.join(dir, 'native-msg-record.js'), memberScript(null));
   fs.writeFileSync(path.join(dir, 'owner-question-guard.js'), memberScript('question: "請你確認" -> open a card'));
   const b = await lib.run(JSON.stringify({ session_id: s, stop_hook_active: true }), { env, dir, members });
   const rows = readRows(audit).filter((x) => x.session === s && x.verdict === 'block');
   return Boolean(a.stdout && b.stdout && JSON.parse(a.stdout).decision === 'block' && JSON.parse(b.stdout).decision === 'block'
-    && rows.map((x) => x.gate).join(',') === 'operator-quote-source-guard,owner-question-guard'
+    && rows.map((x) => x.gate).join(',') === 'native-msg-record,owner-question-guard'
     && rows[0].counter === 1 && rows[1].counter === 2);
 }
 
@@ -373,7 +379,7 @@ test('a member that crashes or times out is released with a patrol notice; exit 
   const { run } = require('./stop-aggregator-lib.js');
   const dir = path.join(SB, 'fake-members'); fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, 'native-msg-record.js'), 'process.exit(3)\n');
-  fs.writeFileSync(path.join(dir, 'operator-quote-source-guard.js'), 'process.stderr.write("fix the thing");process.exit(2)\n');
+  fs.writeFileSync(path.join(dir, 'redo-on-reject.js'), 'process.stderr.write("fix the thing");process.exit(2)\n');
   fs.writeFileSync(path.join(dir, 'askpm-remind.js'), 'process.stdout.write(JSON.stringify({decision:"block",reason:"intake missing"})+"\\n")\n');
   const s = sid('mf');
   // Private patrol file and rollup off: the suite shares PATROL and one live rollup window, so a
@@ -381,10 +387,10 @@ test('a member that crashes or times out is released with a patrol notice; exit 
   const patrol = path.join(SB, `mf-patrol-${s}.jsonl`);
   fs.rmSync(patrol, { force: true });
   const env = envFor({ AUTOPILOT_PATROL_NOTICES: patrol, AUTOPILOT_PATROL_ROLLUP_MS: '0' }); Object.assign(process.env, env);
-  const r = await run(JSON.stringify({ session_id: s, stop_hook_active: false }), { env, dir, members: ['native-msg-record', 'operator-quote-source-guard', 'askpm-remind'] });
+  const r = await run(JSON.stringify({ session_id: s, stop_hook_active: false }), { env, dir, members: ['native-msg-record', 'redo-on-reject', 'askpm-remind'] });
   const j = JSON.parse(r.stdout);
   assert.equal(j.decision, 'block');
-  assert.match(j.reason, /1\. \[operator-quote-source-guard\] fix the thing/);
+  assert.match(j.reason, /1\. \[redo-on-reject\] fix the thing/);
   assert.match(j.reason, /2\. \[askpm-remind\] intake missing/);
   assert.ok(readRows(patrol).some((x) => x.kind === 'fail_open' && x.gate === 'native-msg-record' && /^member_failed/.test(x.reason)));
   assert.ok(rowsOf(s).some((x) => x.gate === 'native-msg-record' && x.verdict === 'release' && /member_error/.test(x.reason)));
@@ -828,11 +834,11 @@ const OLD_STOP = ['native-msg-record', 'operator-quote-source-guard', 'redo-on-r
 
 test('old Stop argv skips removed names and a remaining guard still blocks', () => {
   const s = sid('oldstop');
-  const tp = transcript(s, QUOTE);
+  const tp = transcript(s, ASK);
   const cmd = `node ${path.join(HOOKS, 'stop-aggregator.js')} ${OLD_STOP.join(' ')}`;
   const r = stop(cmd, payloadOf(s, tp, false), envFor());
   assert.equal(r.json && r.json.decision, 'block');
-  assert.match(r.json.reason, /operator-quote-source-guard/);
+  assert.match(r.json.reason, /owner-question-guard/);
   const patrol = readRows(PATROL).filter((x) => /unknown_member:/.test(x.reason || ''));
   assert.ok(patrol.some((x) => x.reason.includes('pm-intake-b') && x.reason.includes('inbox-drain-gate') && x.reason.includes('pm-own-fault-gate')));
 });

@@ -21,6 +21,7 @@ lease-progress-emit
 log-error
 native-msg-flush
 opt-in-multiplexer
+operator-quote-source-guard
 past-reference-recall
 plan-gap-hint
 plan-receipt

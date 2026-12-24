@@ -14921,15 +14921,32 @@ fi
 # contract — any non-"attached" result leaves PROMPT_FILE untouched and dispatches as before.
 if [ "$EXAM" -ne 1 ] && [ "${SCRATCH:-0}" -ne 1 ] && [ "${FLEET_READONLY:-0}" -ne 1 ] \
   && [ -z "$CAMPAIGN_PROMPT_FILE" ] && [ -n "$REPO_ROOT" ] && [ -n "${PROMPT_FILE:-}" ]; then
+  knowledge_engine_allowed() {
+    [ "${LOCAL_RUNNER:-0}" = 1 ] && return 0
+    [ "$RUNNER" = cc-shim ] && [ "${CCSHIM_LOCAL_LANE:-0}" = 1 ] && return 0
+    case "$RUNNER" in codex|grok|claude-native) ;; *) return 1 ;; esac
+    case "$(printf '%s' "$MODEL" | tr '[:upper:]' '[:lower:]')" in
+      *kimi*|*minimax*|*glm*|*deepseek*|*qwen*) return 1 ;;
+    esac
+    return 0
+  }
   KNOWLEDGE_PROMPT_FILE="$(mktemp -t 'dispatch-hetero-knowledge-prompt-XX''XX''XX')"
+  if ! knowledge_engine_allowed; then
+    _kl_result_json='{"result":"engine_not_allowed","bytes":0,"ms":0}'
+    _kl_rc=0
+    echo 'knowledge-lookup: attachment omitted: engine not allowed' >&2
+  else
   _kl_result_json="$(node "$SELF_DIR/lib/knowledge-attach.js" \
     --repo "$REPO_ROOT" --brief "$PROMPT_FILE" --out "$KNOWLEDGE_PROMPT_FILE" --timeout-ms 2000 2>/dev/null)" \
     && _kl_rc=0 || _kl_rc=$?
+  fi
   _kl_attached=0
   if [ "$_kl_rc" -eq 0 ] && [ -n "$_kl_result_json" ]; then
     KNOWLEDGE_LOOKUP_MANIFEST_JSON="$_kl_result_json"
     case "$_kl_result_json" in
       *'"result":"attached"'*) _kl_attached=1 ;;
+      *'"result":"scan_hit"'*) echo 'knowledge-lookup: attachment omitted: secret scan' >&2 ;;
+      *'"result":"too_large"'*) echo 'knowledge-lookup: attachment omitted: output exceeds 16384 bytes' >&2 ;;
     esac
   fi
   if [ "$_kl_attached" -eq 1 ]; then

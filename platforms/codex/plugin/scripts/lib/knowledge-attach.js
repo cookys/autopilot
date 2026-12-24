@@ -195,7 +195,7 @@ function main() {
       if (run.error && run.error.code === "ETIMEDOUT") return finish("timeout");
       if (run.signal) return finish("timeout"); // killed via killSignal at the timeout
       if (run.status !== 0) return finish("error");
-      if (fs.statSync(capFile).size > MAX_BUFFER) return finish("error"); // over the cap: attach nothing
+      if (fs.statSync(capFile).size > MAX_BUFFER) return finish("too_large"); // over the cap: attach nothing
       const lookupText = fs.readFileSync(capFile, "utf8");
       if (lookupText.trim().length === 0) return finish("empty");
 

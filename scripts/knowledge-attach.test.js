@@ -278,7 +278,7 @@ test('oversized_stdout_not_attached', () => {
   ], { encoding: 'utf8' });
   assert.equal(run.status, 0, 'tool exits 0 even over the cap');
   const { result } = parseResult(run.stdout);
-  assert.equal(result, 'error', 'over-cap stdout is not attached');
+  assert.equal(result, 'too_large', 'over-cap stdout is not attached');
   assert.equal(fs.existsSync(out), false, 'no --out written');
 });
 

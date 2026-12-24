@@ -2,22 +2,27 @@
 require('./lib/test-git-env'); // drop ambient GIT_DIR & co so fixture git cannot write into the launching repo
 // node --test scripts/dispatch-hetero-offload.test.js
 //
-// Plan 2026-12-20-ctl-dispatch-offload.md §4 P2 / §5 item 2. The offload rail in
+// Plan 2026-12-20-ctl-dispatch-offload.md §4 P2 / §5 item 2, plus the later publish
+// public guard / bundle readback / remote-reason rounds. The offload rail in
 // dispatch-hetero.sh: when the target seat resolves (env FLEET_TRAIN_BUILD_HOST >
 // operator config dispatch.train_build_host), the dispatch is sent to the target as
 // a fleet task carrying a structured payload, polled through `fleet task show`
 // (the real fleet has no `watch --task` usage), read back through the terminal
 // receipt line (task update = the progress field) plus the
 // `[offload:json] <ref>` comment, fetched back from origin WITHOUT force (head must
-// equal this round's receipt sha), re-derived locally, and printed as the standard
-// result JSON plus an appended `offload` block.
+// equal this round's receipt sha) or from the candidate fleet bundle when the
+// executor shipped one, re-derived locally, and printed as the standard result JSON
+// plus an appended `offload` block. Non-committed/failed receipts refuse with the
+// remote reason either in the JSON or on stderr; publish destinations are guarded
+// before any task is created (public-repo refusal, pushurl/alias checks).
 //
 // The fleet CLI is a stub (style: ticket-run-completion-gates.test.js — a script
 // answering only the verbs the rail calls, recording every call); a local bare repo
 // is the origin. The stub also simulates the build-host executor: on `dispatch`
-// it materialises the executor side (commit the branch on origin, push it, write the
-// result JSON artifact, answer on the task: terminal receipt line first, then the
-// `[offload:json]` comment — in that order).
+// it materialises the executor side (commit the branch on origin or ship a bundle,
+// write the result JSON artifact, answer on the task: terminal receipt line first,
+// then the `[offload:json]` comment — in that order), with refusal/error/control-code
+// variants for negative controls.
 
 const test = require('node:test');
 const assert = require('node:assert');
@@ -196,7 +201,12 @@ function executorScript(w, opts) {
   const reasonComment = opts.reasonComment || null;
   const showSilentFails = opts.showSilentFails === true;
   const declinedAtEol = opts.declinedAtEol === true;
-  const resultError = opts.resultError || null;  // pushControl: the executor ALSO pushes the branch to origin in bundle mode
+  const resultError = opts.resultError || null;
+  // resultErrorNull / resultErrorMissing: override the artifact's error field
+  // with null or omit the key entirely (the remote gave no reason).
+  const resultErrorNull = opts.resultErrorNull === true;
+  const resultErrorMissing = opts.resultErrorMissing === true;
+  // pushControl: the executor ALSO pushes the branch to origin in bundle mode
   // (the pre-bundle behaviour the push-count assertion guards against).
   const pushControl = opts.pushControl === true;
   return `#!/usr/bin/env node
@@ -220,8 +230,11 @@ const showRefAfterSuccess = ${JSON.stringify(showRefAfterSuccess)};
 const commentField = ${JSON.stringify(commentField)};
 const reasonComment = ${JSON.stringify(reasonComment)};
 const showSilentFails = ${JSON.stringify(showSilentFails)};
-const declinedAtEol = ${JSON.stringify(declinedAtEol)};const pushControl = ${JSON.stringify(pushControl)};
+const declinedAtEol = ${JSON.stringify(declinedAtEol)};
+const pushControl = ${JSON.stringify(pushControl)};
 const resultError = ${JSON.stringify(resultError)};
+const resultErrorNull = ${JSON.stringify(resultErrorNull)};
+const resultErrorMissing = ${JSON.stringify(resultErrorMissing)};
 const watchCountFile = w.calls + '.watch';
 
 const GIT_ID = ${JSON.stringify(GIT_ID)};
@@ -412,6 +425,8 @@ if (args[0] === 'dispatch') {
       doc.error = 'remote data class gate refused the run';
     }
     if (refused && resultError) doc.error = resultError;
+    if (resultErrorNull) doc.error = null;
+    if (resultErrorMissing) delete doc.error;
     // Bundle modes: the executor ships the candidate as a fleet bundle instead of
     // pushing the branch to origin. The bundle is created locally, logged with
     // the 'bundle ' marker, and the result doc carries offload_bundle. The
@@ -2662,6 +2677,88 @@ test('offload declined receipt: control codes in the remote comment are stripped
   assert.ok(line.includes('建置主機拒收：配額用完了'), `the Chinese reason must survive intact\n${JSON.stringify(line)}`);
   assert.ok(String(parsed.error || '').includes(hostile), `the machine record keeps the original comment verbatim\n${combined}`);
 });
+
+// A non-committed remote result that gave no reason (error null, or the key absent)
+// must print the no-reason fallback on the stderr verdict line, never the string
+// "null". The null case reaches the validated-result stderr line; an artifact that
+// omits the required error field is refused by the frozen-contract validator first,
+// and that refusal detail must not leak "null" or "undefined" either.
+test('offload remote failure: a missing remote error prints the no-reason fallback, never null', { timeout: 90000 }, () => {
+  // (a) error: null on a validated non-committed result.
+  {
+    const dir = mk('offload-err-null-');
+    const fx = setupFixture(dir, {
+      target: 'ns/build/courier', executor: 'refused', receiptStatus: 'failure',
+      resultErrorNull: true, pollInterval: 1,
+    });
+    const { env, cloneRepo } = fx;
+    const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-err-null');
+    const stderr = res.stderr || '';
+    const combined = `${res.stdout || ''}\n${stderr}`;
+    assert.strictEqual(res.status, 1, `a non-committed result exits 1\n${combined}`);
+    assert.ok(parsed, `expected JSON stdout\n${combined}`);
+    const line = stderr.split('\n').find((l) => l.includes('遠端結果 failure'));
+    assert.ok(line, `the remote-verdict stderr line must exist\n${combined}`);
+    assert.ok(line.includes('（遠端沒有給原因）'),
+      `a null remote error must use the no-reason fallback: ${JSON.stringify(line)}`);
+    assert.ok(!line.includes('null'), `the stderr line must never print the string null: ${JSON.stringify(line)}`);
+    assert.strictEqual(parsed.error, null, `the machine JSON keeps the error null\n${combined}`);
+  }
+  // (b) the artifact omits the error key entirely.
+  {
+    const dir = mk('offload-err-missing-');
+    const fx = setupFixture(dir, {
+      target: 'ns/build/courier', executor: 'refused', receiptStatus: 'failure',
+      resultErrorMissing: true, pollInterval: 1,
+    });
+    const { env, cloneRepo } = fx;
+    const { res, parsed } = dispatch(cloneRepo, env, 'feat/offload-err-missing');
+    const stderr = res.stderr || '';
+    const combined = `${res.stdout || ''}\n${stderr}`;
+    assert.notStrictEqual(res.status, 0, `an artifact missing error must be refused\n${combined}`);
+    assert.ok(parsed, `expected JSON stdout\n${combined}`);
+    assert.strictEqual(parsed.status, 'refused', combined);
+    assert.strictEqual(parsed.reason, 'offload_result_invalid', combined);
+    const line = stderr.split('\n').find((l) => l.includes('offload refused (offload_result_invalid)'));
+    assert.ok(line, `the refusal stderr line must exist\n${combined}`);
+    assert.ok(line.includes('missing:error'), `the refusal names the missing field\n${combined}`);
+    assert.ok(!line.includes('null'), `an absent error must never be printed as null: ${JSON.stringify(line)}`);
+    assert.ok(!line.includes('undefined'), `an absent error must never be printed as undefined: ${JSON.stringify(line)}`);
+  }
+});
+
+// Negative control: dropping the e==null guard from a mktemp copy of the rail
+// makes both no-reason cases leak their stringified value ("null" / "undefined")
+// and lose the fallback phrase — the test above goes red.
+test('offload remote failure negative control: dropping the e==null guard leaks null and undefined', { timeout: 90000 }, () => {
+  const negDir = mk('offload-err-null-neg-');
+  const negRail = writePatchedRail(negDir, 'e==null?"":', '', true);
+  const fx = setupFixture(negDir, {
+    target: 'ns/build/courier', executor: 'refused', receiptStatus: 'failure',
+    resultErrorNull: true, pollInterval: 1,
+  });
+  const { env, cloneRepo } = fx;
+  const { res } = dispatch(cloneRepo, env, 'feat/offload-err-null-neg', { railPath: negRail });
+  const stderr = res.stderr || '';
+  const combined = `${res.stdout || ''}\n${stderr}`;
+  const line = stderr.split('\n').find((l) => l.includes('遠端結果 failure'));
+  assert.ok(line, `the remote-verdict stderr line must exist\n${combined}`);
+  assert.ok(line.includes('null'), `without the guard the null error leaks as "null": ${JSON.stringify(line)}`);
+  assert.ok(!line.includes('（遠端沒有給原因）'), `without the guard the fallback must be gone: ${JSON.stringify(line)}`);
+
+  const negDir2 = mk('offload-err-missing-neg-');
+  const fx2 = setupFixture(negDir2, {
+    target: 'ns/build/courier', executor: 'refused', receiptStatus: 'failure',
+    resultErrorMissing: true, pollInterval: 1,
+  });
+  const { res: res2 } = dispatch(fx2.cloneRepo, fx2.env, 'feat/offload-err-missing-neg', { railPath: negRail });
+  const stderr2 = res2.stderr || '';
+  const combined2 = `${res2.stdout || ''}\n${stderr2}`;
+  const line2 = stderr2.split('\n').find((l) => l.includes('offload refused (offload_result_invalid)'));
+  assert.ok(line2, `the missing-field refusal stderr line must exist\n${combined2}`);
+  assert.ok(line2.includes('undefined'), `without the guard the absent error leaks as "undefined": ${JSON.stringify(line2)}`);
+  assert.ok(!line2.includes('null'), `the refusal line must never print the string null: ${JSON.stringify(line2)}`);
+});
 // ── publish public guard (fleet 01MA8BP95HTRAZFBRT3WK4MJRN) ──
 // A repo the data-class policy classifies `internal` (this table's label for PUBLIC) —
 // or an unregistered repo whose push destination host is github.com — never gains remote
@@ -2948,13 +3045,14 @@ function writeNamedLanesRegistry(dir, entries) {
 
 // A mktemp copy of the rail with one string replacement (style: the negative control
 // above), plus the sibling symlink scaffolding the rail resolves at runtime.
-function writePatchedRail(dir, replaceFrom, replaceTo) {
+function writePatchedRail(dir, replaceFrom, replaceTo, all = false) {
   const src = fs.readFileSync(HETERO, 'utf8');
   assert.ok(src.includes(replaceFrom), `patch anchor must exist in the rail: ${replaceFrom}`);
   const scriptsDir = path.join(dir, 'scripts');
   fs.mkdirSync(scriptsDir, { recursive: true });
   const rail = path.join(scriptsDir, 'dispatch-hetero-neg.sh');
-  fs.writeFileSync(rail, src.replace(replaceFrom, replaceTo), 'utf8');
+  const patched = all ? src.split(replaceFrom).join(replaceTo) : src.replace(replaceFrom, replaceTo);
+  fs.writeFileSync(rail, patched, 'utf8');
   for (const entry of fs.readdirSync(SCRIPTS, { withFileTypes: true })) {
     if (entry.name === 'dispatch-hetero-offload.test.js') continue;
     fs.symlinkSync(path.join(SCRIPTS, entry.name), path.join(scriptsDir, entry.name), entry.isDirectory() ? 'dir' : 'file');

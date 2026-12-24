@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 # offload-intake.test.sh — build-host offload intake adapter (scripts/offload-intake.js).
 #
-# Fake `fleet` stub (task show/update/comment/upload/fetch, call log in order) and a
-# fake dispatch-hetero (records its argv, emits a committed result JSON on stdout).
+# Fake `fleet` stub (task show/update/comment/upload/fetch, call log in order), a
+# fake dispatch-hetero (records argv, emits a committed result JSON on stdout), and
+# generated rail stubs for the failure/normalization cases (empty, non-JSON,
+# truncated, hint-line, array/number last lines; a real committing rail for p).
+# Endpoint cases pin a fake host model-pool cache under AUTOPILOT_HOME.
 #   (a) normal payload  -> rail flags exactly per the payload mapping, brief byte-for-byte,
 #                          terminal line posted BEFORE the [offload:json] comment
 #   (b) wrong kind      -> declined (exit 2), rail stub NOT executed (negative control)
@@ -23,6 +26,29 @@
 #   (j) trailer twice         -> declined (exit 2): only ONE trailer line is skipped
 #   (k) other text after JSON -> declined (exit 2): no free-form trailing lines
 #   (l) no trailer            -> accepted: the old format without fleet's appendage
+#   (m) ctl gate + bundle_ref -> fetch/verify the fleet bundle, run commands at its
+#                          commit, remove the temp ref
+#   (n) ctl gate + corrupted bundle -> declined (exit 2), verify failure, no command/verdict
+#   (o) ctl gate + bundle missing the named commit -> declined (exit 2), fetch failure,
+#                          no command/verdict, no refs/offload residue
+#   (p) real committing rail -> candidate shipped as a fleet bundle (upload marker +
+#                          offload_bundle in the result JSON), terminal line real sha
+#   (q) rail empty stdout, rc=0     -> published result failure, commit null, no bundle
+#   (r) rail non-JSON stdout, rc=0  -> published result failure, commit null, no bundle
+#   (s) rail truncated JSON, rc=0   -> published result failure, commit null, no bundle
+#   (t) hint line before result JSON -> committed result still read (last line wins)
+#   (u) truncated last line after a good JSON line -> failure, never fall back
+#   (v) last line is a JSON array   -> failure, no guess
+#   (w) last line is a JSON number  -> failure, no guess
+#   (x) payload endpoint vs this host's registry: xa llmgw+runner null -> cc-shim,
+#                          xb unknown -> local endpoint remap, xc unknown+no local
+#                          endpoint decline, xd address decline, xe endpoint+non-cc-shim
+#                          decline, xf no engine flags, xg runner local travels unchanged,
+#                          xh malformed endpoint declines without echoing raw value,
+#                          xi missing error -> null / object error -> JSON string,
+#                          xj committed result uploaded byte-identical
+#   (y) non-committed precondition_failed result normalized before upload (branch/
+#                          commit null, error verbatim, ctl-validator shape)
 #
 # Run:  timeout 300 env -u TMPDIR TMPDIR=<tmp> bash scripts/offload-intake.test.sh
 # Uses throwaway git repos under a mktemp dir (honors TMPDIR); never touches the real
@@ -1285,37 +1311,110 @@ fi
 
 # (xh) an endpoint field present but MALFORMED (newline, whitespace only, array,
 # number) is a decline — never a silent "not carried" — and the raw value is not
-# echoed back into the decline reason.
-XH_IDX=0
-for XH_JSON in '"line1\nline2"' '"   "' '[1,2]' '42'; do
-  XH_IDX=$((XH_IDX + 1))
+# echoed back into the decline reason. Every case checks its OWN comments.jsonl.
+xh_run_intake() { # xh_run_intake <intake-js> <cwd> <state> <rail-args-file>
+  local intake_js="$1" cwd="$2" state="$3" railargs="$4"
+  RC=0
+  ( cd "$cwd" && env \
+      AUTOPILOT_HOME="$POOL_HOME" \
+      AUTOPILOT_FLEET_BIN="$BIN/fleet" \
+      OFFLOAD_INTAKE_DISPATCH_BIN="$BIN/fake-rail" \
+      OFFLOAD_STATE="$state" \
+      FAKE_RAIL_ARGS="$railargs" \
+      FAKE_RAIL_PROMPT_COPY="$state/rail-prompt.md" \
+      node "$intake_js" "$TASK_ID" ) >/dev/null 2>"$state/intake-stderr.log" || RC=$?
+}
+XH_DECLINE_LINE="offload-intake declined: endpoint field is present but malformed (a non-empty single-line string is required)"
+xh_no_echo_ok() { # xh_no_echo_ok <kind> <comments-file> — 0 when the raw value is absent
+  local kind="$1" file="$2"
+  [ -f "$file" ] || return 1
+  case "$kind" in
+    newline)
+      ! grep -q -- "line1" "$file" && ! grep -q -- "line2" "$file" ;;
+    whitespace)
+      [ "$(cat "$file")" = "$XH_DECLINE_LINE" ] ;;
+    array)
+      ! grep -q -- "xhAlpha" "$file" && ! grep -q -- "xhBeta" "$file" ;;
+    number)
+      ! grep -q -- "987654321" "$file" ;;
+    *) return 1 ;;
+  esac
+}
+XH_KINDS=(newline whitespace array number)
+XH_JSONS=('"line1\nline2"' '"   "' '["xhAlpha","xhBeta"]' '987654321')
+for XH_IDX in 1 2 3 4; do
+  XH_KIND="${XH_KINDS[$((XH_IDX - 1))]}"
+  XH_JSON="${XH_JSONS[$((XH_IDX - 1))]}"
   STATE_XH="$(new_state "xh$XH_IDX")"
   PAYLOAD_XH="$(node -e '
 const p = {
   schema: 1, kind: "hetero_dispatch", task: "01MAA0KHVSD1AJB149AFZVGD5B",
-  run_id: "hetero-test-run-xh" + process.argv[2], branch: "feat/offload-x", base: "origin/develop",
+  run_id: "hetero-test-run-xh" + process.argv[3], branch: "feat/offload-x", base: "origin/develop",
   base_sha: process.argv[1], runner: "cc-shim", model: "glimmer-1.5",
   timeouts: { wall: "9m", idle: "5m", hard: null }, wall_seconds: 540,
   brief: "malformed endpoint\n", brief_ref: null, publish_branch: null,
   endpoint: JSON.parse(process.argv[2]), local_only: true,
 };
 process.stdout.write(JSON.stringify(p));
-' "$SHA_KNOWN" "$XH_JSON")"
+' "$SHA_KNOWN" "$XH_JSON" "$XH_IDX")"
   write_task "$STATE_XH" "$PAYLOAD_XH"
-  run_intake "$REPO_KNOWN" "$STATE_XH" "$STATE_XH/rail-args.txt"
+  xh_run_intake "$INTAKE" "$REPO_KNOWN" "$STATE_XH" "$STATE_XH/rail-args.txt"
   if [ "$RC" -eq 2 ] && [ ! -f "$STATE_XH/rail-args.txt" ] \
      && grep -q "endpoint field is present but malformed" "$STATE_XH/comments.jsonl"; then
-    pass "xh$XH_IDX: malformed endpoint $XH_JSON declined, rail not run"
+    pass "xh$XH_IDX ($XH_KIND): malformed endpoint $XH_JSON declined, rail not run"
   else
-    fail "xh$XH_IDX: malformed endpoint $XH_JSON declined (rc=$RC)"
+    fail "xh$XH_IDX ($XH_KIND): malformed endpoint $XH_JSON declined (rc=$RC)"
+  fi
+  if xh_no_echo_ok "$XH_KIND" "$STATE_XH/comments.jsonl"; then
+    pass "xh$XH_IDX ($XH_KIND): decline reason does not echo the raw endpoint value"
+  else
+    fail "xh$XH_IDX ($XH_KIND): decline reason echoes the raw endpoint value (comments: $(tr '\n' ';' < "$STATE_XH/comments.jsonl" 2>/dev/null))"
   fi
 done
-# The decline reason never carries the raw value (the newline case is string-shaped
-# enough to check: `line1` must not appear anywhere in the comment).
-if ! grep -q "line1" "$STATE_XH/comments.jsonl"; then
-  pass "xh: decline reason does not echo the raw endpoint value"
+# Reverse control: a scratch copy of the product code whose decline reason carries
+# the raw value must turn the no-echo assertion RED for all four cases, listed one
+# per case — proves the per-case assertion is not vacuous.
+XH_MUTANT_DIR="$WORK/xh-mutant"
+mkdir -p "$XH_MUTANT_DIR"
+cp "$INTAKE" "$XH_MUTANT_DIR/offload-intake.js"
+cp -R "$REPO_ROOT/scripts/lib" "$XH_MUTANT_DIR/lib"
+if node -e '
+const fs = require("fs");
+const f = process.argv[1];
+let s = fs.readFileSync(f, "utf8");
+const q = String.fromCharCode(39);
+const needle = "return { ok: false, reason: " + q + "endpoint field is present but malformed (a non-empty single-line string is required)" + q + " };";
+if (!s.includes(needle)) process.exit(1);
+const repl = "return { ok: false, reason: " + q + "endpoint field is present but malformed (a non-empty single-line string is required): " + q + " + String(p.endpoint) + " + q + " " + q + " + JSON.stringify(p.endpoint) };";
+fs.writeFileSync(f, s.replace(needle, repl));
+' "$XH_MUTANT_DIR/offload-intake.js"; then
+  for XH_IDX in 1 2 3 4; do
+    XH_KIND="${XH_KINDS[$((XH_IDX - 1))]}"
+    XH_JSON="${XH_JSONS[$((XH_IDX - 1))]}"
+    STATE_XH_MUT="$(new_state "xh-mutant$XH_IDX")"
+    PAYLOAD_XH_MUT="$(node -e '
+const p = {
+  schema: 1, kind: "hetero_dispatch", task: "01MAA0KHVSD1AJB149AFZVGD5B",
+  run_id: "hetero-test-run-xh-mutant" + process.argv[3], branch: "feat/offload-x", base: "origin/develop",
+  base_sha: process.argv[1], runner: "cc-shim", model: "glimmer-1.5",
+  timeouts: { wall: "9m", idle: "5m", hard: null }, wall_seconds: 540,
+  brief: "malformed endpoint\n", brief_ref: null, publish_branch: null,
+  endpoint: JSON.parse(process.argv[2]), local_only: true,
+};
+process.stdout.write(JSON.stringify(p));
+' "$SHA_KNOWN" "$XH_JSON" "$XH_IDX")"
+    write_task "$STATE_XH_MUT" "$PAYLOAD_XH_MUT"
+    xh_run_intake "$XH_MUTANT_DIR/offload-intake.js" "$REPO_KNOWN" "$STATE_XH_MUT" "$STATE_XH_MUT/rail-args.txt"
+    if [ "$RC" -eq 2 ] && [ ! -f "$STATE_XH_MUT/rail-args.txt" ] \
+       && grep -q "endpoint field is present but malformed" "$STATE_XH_MUT/comments.jsonl" \
+       && ! xh_no_echo_ok "$XH_KIND" "$STATE_XH_MUT/comments.jsonl"; then
+      pass "xh-reverse $XH_IDX ($XH_KIND): echoing mutant turns the no-echo check RED"
+    else
+      fail "xh-reverse $XH_IDX ($XH_KIND): echoing mutant NOT caught (rc=$RC, comments: $(tr '\n' ';' < "$STATE_XH_MUT/comments.jsonl" 2>/dev/null))"
+    fi
+  done
 else
-  fail "xh: decline reason echoes the raw endpoint value"
+  fail "xh-reverse: could not build the echoing mutant copy (needle not found)"
 fi
 
 # (xi) a non-committed result without a usable error STRING still normalizes:

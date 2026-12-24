@@ -2579,6 +2579,24 @@
       "type": "number"
     },
     {
+      "name": "residue.scan_interval_s",
+      "kind": "config_key",
+      "audience": "user",
+      "group": "residue",
+      "default": 300,
+      "readers": [
+        "scripts/lib/residue-config.js",
+        "src/status/runs-watch.js",
+        "src/status/residue.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "AUTOPILOT_RESIDUE_SCAN_INTERVAL_S"
+      ],
+      "summary": "Seconds between residue scans of one repo, and how long watchers on that repo share a partial or fingerprint-changed result. Positive number; a bad value falls back to the lower tier.",
+      "type": "number"
+    },
+    {
       "name": "residue.tmp_prune",
       "kind": "config_key",
       "audience": "user",
@@ -8545,6 +8563,21 @@
         "residue.lease_hours"
       ],
       "summary": "Positive number; environment override of residue.lease_hours."
+    },
+    {
+      "name": "AUTOPILOT_RESIDUE_SCAN_INTERVAL_S",
+      "kind": "env",
+      "audience": "user",
+      "group": "residue",
+      "default": null,
+      "readers": [
+        "scripts/lib/residue-config.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "residue.scan_interval_s"
+      ],
+      "summary": "Positive number; environment override of residue.scan_interval_s."
     },
     {
       "name": "AUTOPILOT_RESIDUE_TMP_PRUNE",

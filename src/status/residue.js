@@ -17,20 +17,24 @@
 //
 // The scan (scripts/repo-residue-sweep.js scan --json) can take seconds on a repo with many worktrees, so it is spawned
 // ASYNCHRONOUSLY, never on the tick's critical path, at most once per THROTTLE_S per publisher (= per project), and never
-// two at once. A scan result is shared across seats through <git-common-dir>/autopilot-residue-scan.json: a publisher
-// whose fingerprint matches an entry younger than MAX_AGE_S publishes from that cache instead of spawning. The
-// re-check and the scan for a fingerprint with no fresh cache entry run under the cache file's flock, so seats that
-// reach the same change together serialise: one spawns, the waiters publish from the entry it left behind (cpu4 S1,
+// two at once. THROTTLE_S is residue.scan_interval_s (default 300). A complete scan is shared across seats through
+// <git-common-dir>/autopilot-residue-scan.json: the same fingerprint, younger than MAX_AGE_S, is published instead of
+// spawning. A scan that stops early (`partial: true`) is written only to autopilot-residue-scan-partial.json, same
+// schema, report kept as-is. It never replaces the complete file. After the fingerprint match misses, the newer of
+// those two files is reused while its age is within the scan interval, fingerprint ignored, so every watcher on the
+// repo shares one partial result. The re-check (both rules) and the scan run under the cache file's flock, so seats
+// that arrive together serialise: one spawns, the waiter publishes the entry it left behind (cpu4 S1,
 // Fleet-Task 01MA2NT7CXBBXXWECXJG2EMNA3). Every spawn also carries `--deadline-ms SCAN_DEADLINE_MS`: the sweep classifies rows under a soft deadline
 // and prints a partial report (`partial: true`, one stderr line) when the repo's git blocks, so a wedged repo bounds the
-// run instead of burning a core for ever (Fleet-Task 01M9SEWDGX2VX7PZHN0W8Q1HAW). A partial report is still published
-// (fresher than the stale file) but is never cached and never counts as a successful scan: the next
-// publish scans again instead of being suppressed by the cache TTL. On any failure (spawn error, non-zero
+// run instead of burning a core for ever (Fleet-Task 01M9SEWDGX2VX7PZHN0W8Q1HAW). A partial report is still published.
+// Reusing either shared file sets the publisher's next start from that file's scanned_at (interval rule) or from the
+// MAX_AGE_S horizon (fingerprint rule), so the panel does not keep a result past that bound. On any failure (spawn error, non-zero
 // exit, unparseable output, timeout) the previous file is left in place
 // and one line is logged; the next attempt waits the throttle again. If the main worktree cannot be resolved the publish is skipped the same way
-// (scanning the supplied checkout instead would silently change what is counted).
+// (scanning the supplied checkout instead would silently change what is counted). A fingerprint that cannot be read always scans.
 
 const { cleanGitEnv } = require('./git-env');
+const { DEFAULTS } = require('../../scripts/lib/residue-config.js');
 const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
@@ -60,11 +64,14 @@ function repoFingerprint(commonDir) {
 }
 
 const SCHEMA = 'autopilot.residue/1';
-const THROTTLE_S = 60;
-// A scan costs 150-275 git execs. After the throttle, a scan is skipped while the repo's refs/worktrees fingerprint is unchanged,
-// but never for longer than MAX_AGE_S (dirty/clean state of a worktree is not part of the fingerprint). 600 s is also the
-// shared-cache TTL: a fingerprint-unchanged repo is scanned at most once per 10 minutes across ALL seats' publishers
-// (Fleet-Task 01MA2NT7CXBBXXWECXJG2EMNA3, cpu4 §1.5 S1).
+// The one copy of the default interval lives on residue-config DEFAULTS.scan_interval_s. Watchers pass the resolved
+// config value; this constant is the fallback when a caller does not.
+const THROTTLE_S = DEFAULTS.scan_interval_s;
+// A scan costs 150-275 git execs. A fingerprint-identical complete result is reused for at most MAX_AGE_S (dirty/clean
+// state of a worktree is not part of the fingerprint). 600 s is that complete-cache TTL: an unchanged repo is scanned
+// at most once per 10 minutes across ALL seats (Fleet-Task 01MA2NT7CXBBXXWECXJG2EMNA3, cpu4 §1.5 S1). A partial result,
+// or a complete one whose fingerprint no longer matches, is reused only while it is younger than the scan interval,
+// so a busy repo shares one truncated scan instead of repeating it on every watcher.
 const MAX_AGE_S = 600;
 const SCAN_TIMEOUT_MS = 45000;
 // The sweep's own soft deadline, passed as --deadline-ms on every spawn: it stops classifying further rows
@@ -74,11 +81,13 @@ const MAX_OUT_BYTES = 8 * 1024 * 1024;
 const AUTO_SCHEMA = 'autopilot.residue-auto/1';
 const AUTO_FILE = 'autopilot-residue-auto.json';
 // Cross-seat shared scan cache in the repo's git common dir (visible to every seat's watcher on this repo):
-// { schema, fingerprint, scanned_at, report } where report is the full `scan --json` body. A publisher whose
-// fingerprint matches and whose entry is younger than MAX_AGE_S publishes from the cache instead of spawning.
-// Written atomically (tmp + rename) under flock so two publishers racing a fingerprint change do not double-spawn.
+// { schema, fingerprint, scanned_at, report } where report is the `scan --json` body. The complete file holds only
+// a finished report and is reused on fingerprint match within MAX_AGE_S. The partial file holds an unfinished
+// report (`partial: true` kept) and is never copied over the complete file. The newer of the two is reused within
+// the scan interval without comparing fingerprints. Both are written atomically (tmp + rename).
 const SCAN_CACHE_SCHEMA = 'autopilot.residue-scan-cache/1';
 const SCAN_CACHE_FILE = 'autopilot-residue-scan.json';
+const SCAN_PARTIAL_FILE = 'autopilot-residue-scan-partial.json';
 // How long a publisher that must scan waits for another seat's lock before degrading. The holder runs a sweep
 // whose soft deadline is SCAN_DEADLINE_MS and whose hard bound is SCAN_TIMEOUT_MS; a waiter that cannot get in
 // within this window does not queue behind a wedged seat, it scans itself (worst case: two scans, the CPU cost
@@ -213,43 +222,69 @@ function readAutoRecord(common) {
 }
 
 // ---- cross-seat shared scan cache (Fleet-Task 01MA2NT7CXBBXXWECXJG2EMNA3, cpu4 §1.5 S1) --------------------------------
-// The cache lives in the git common dir so every seat's publisher on this repo sees the same file. Fail-closed:
-// anything unreadable, foreign-schema, fingerprint-mismatched, stale or malformed reads as "no usable cache" and the
-// caller scans. A scan that fails or exits non-zero never touches the cache, so a bad spawn cannot poison it.
+// Both files live in the git common dir so every seat's publisher on this repo sees them. Fail-closed: unreadable,
+// foreign-schema, a negative age (clock went backwards), a missing worktrees array, or a stale entry reads as
+// "no usable cache" and the caller scans. A failed scan never touches either file.
 
 function scanCachePath(common) {
   return common ? path.join(common, SCAN_CACHE_FILE) : null;
 }
+function partialCachePath(common) {
+  return common ? path.join(common, SCAN_PARTIAL_FILE) : null;
+}
 
-// -> { fingerprint, scanned_at, report } | null. `report` must be a scan body this module would accept (worktrees[]),
-// so a corrupt or old-format file can never feed wrong numbers to the panel.
-function readScanCache(common, fingerprint, maxAgeMs, nowMs) {
-  const p = scanCachePath(common);
-  if (!p) return null;
-  let doc;
-  try { doc = JSON.parse(fs.readFileSync(p, 'utf8')); } catch (_e) { return null; }
+// A parsed cache doc with a usable age, or null. Negative age, bad schema, a missing worktrees array, and a
+// fingerprint that is not a string are absent (bad file -> the caller scans). The interval rule skips comparing
+// fingerprint values; it does not skip this type check.
+function usableScanDoc(doc, nowMs) {
   if (!doc || typeof doc !== 'object' || doc.schema !== SCAN_CACHE_SCHEMA) return null;
-  if (typeof doc.fingerprint !== 'string' || doc.fingerprint !== fingerprint) return null;
+  if (typeof doc.fingerprint !== 'string') return null;
   if (typeof doc.scanned_at !== 'number' || !Number.isFinite(doc.scanned_at)) return null;
-  if (nowMs - doc.scanned_at >= maxAgeMs) return null; // stale (or a clock that moved backwards): scan
   if (!doc.report || typeof doc.report !== 'object' || !Array.isArray(doc.report.worktrees)) return null;
-  return doc;
+  const age = nowMs - doc.scanned_at;
+  if (!(age >= 0)) return null;
+  return { doc, age };
+}
+
+function readScanDoc(p) {
+  if (!p) return null;
+  try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch (_e) { return null; }
+}
+
+// Fingerprint match on the complete file within maxAgeMs wins. Otherwise the newer of the two files within
+// intervalMs is reused and the fingerprint is not compared. -> { doc, rule: 'fingerprint'|'interval' } | null.
+function readReusableScan(common, fingerprint, maxAgeMs, intervalMs, nowMs) {
+  if (!common || fingerprint == null) return null;
+  const complete = usableScanDoc(readScanDoc(scanCachePath(common)), nowMs);
+  if (complete && complete.doc.fingerprint === fingerprint && complete.doc.report.partial !== true && complete.age < maxAgeMs) {
+    return { doc: complete.doc, rule: 'fingerprint' };
+  }
+  const partial = usableScanDoc(readScanDoc(partialCachePath(common)), nowMs);
+  const ranked = [complete, partial].filter(Boolean).sort((a, b) => b.doc.scanned_at - a.doc.scanned_at);
+  if (ranked.length && ranked[0].age < intervalMs) return { doc: ranked[0].doc, rule: 'interval' };
+  return null;
 }
 
 // Atomic write: tmp file in the same dir, then rename. Best-effort: a failure here must not fail the publish
-// (the fact file was already written); the next publisher simply scans again.
-function writeScanCache(common, fingerprint, scannedAtMs, report) {
-  const p = scanCachePath(common);
-  if (!p) return false;
-  const tmp = `${p}.tmp-${process.pid}`;
+// (the fact file was already written); the next publisher simply scans again. `filePath` selects complete vs partial.
+function writeScanCacheFile(filePath, fingerprint, scannedAtMs, report) {
+  if (!filePath) return false;
+  const tmp = `${filePath}.tmp-${process.pid}`;
   try {
     fs.writeFileSync(tmp, `${JSON.stringify({ schema: SCAN_CACHE_SCHEMA, fingerprint, scanned_at: scannedAtMs, report })}\n`);
-    fs.renameSync(tmp, p);
+    fs.renameSync(tmp, filePath);
     return true;
   } catch (_e) {
     try { fs.unlinkSync(tmp); } catch (_cleanup) { /* best effort */ }
     return false;
   }
+}
+
+function writeScanCache(common, fingerprint, scannedAtMs, report) {
+  return writeScanCacheFile(scanCachePath(common), fingerprint, scannedAtMs, report);
+}
+function writePartialScanCache(common, fingerprint, scannedAtMs, report) {
+  return writeScanCacheFile(partialCachePath(common), fingerprint, scannedAtMs, report);
 }
 
 // Run `flock -w <s> <lockfile> node -e <program> <args...>` and await its exit. -> Promise<{ code, out } | null>
@@ -276,12 +311,13 @@ function runUnderFlock(lockPath, program, args, timeoutMs) {
 }
 
 // The whole scan window runs under the flock on the cache file (one `flock -w` per publisher that has to scan):
-//   1. re-check the cache — another seat may have scanned this fingerprint while we waited for the lock;
-//   2. print the cached report body when it is fresh ("cache" mode, the waiter then publishes it, no spawn);
-//   3. otherwise run the sweep ourselves. A COMPLETE report is cached atomically (tmp + rename) and printed on
-//      stdout (the parent publishes it). A PARTIAL report (the sweep's soft deadline passed: `partial: true`) is
-//      still printed — the parent publishes it, fresher than the stale file — but NEVER written to the cache:
-//      a partial that reached the shared entry would suppress the retry for every seat until the TTL.
+//   1. re-check both files — another seat may have finished or stored a partial while we waited for the lock.
+//      The same two rules as the parent: fingerprint match on a complete entry within maxAgeMs, else the newer
+//      file whose age is within the scan interval (fingerprint not compared);
+//   2. print the cached report body when either rule hits ("cache" mode, the waiter then publishes it, no spawn);
+//   3. otherwise run the sweep ourselves. A complete report is written atomically to the complete file and printed.
+//      A partial report (`partial: true`) is written atomically to the partial file only — the report body is kept
+//      as-is — and printed. It must not replace the complete file.
 // The lock is released by process exit, so a killed sweep cannot wedge the other seats. The program runs via
 // `node -e` as its own process: it must require fs and child_process itself (no path assumption).
 const SCAN_LOCK_PROGRAM = `
@@ -289,24 +325,41 @@ const fs = require('fs');
 const { spawn } = require('child_process');
 function done(r) { process.exitCode = r.code === null ? 1 : r.code; }
 try {
-  const [file, mode, fingerprint, maxAgeMs, nowMs, nodeBin, sweep, repo, deadlineMs, timeoutMs] = process.argv.slice(1);
-  const readFresh = () => {
+  const [file, mode, fingerprint, maxAgeMs, nowMs, nodeBin, sweep, repo, deadlineMs, timeoutMs, partialFile, intervalMs] = process.argv.slice(1);
+  const loadUsable = (p) => {
     try {
-      const doc = JSON.parse(fs.readFileSync(file, 'utf8'));
-      if (doc && doc.schema === 'autopilot.residue-scan-cache/1' && doc.fingerprint === fingerprint
-          && doc.report && Array.isArray(doc.report.worktrees)
-          && typeof doc.scanned_at === 'number' && Number.isFinite(doc.scanned_at)
-          && Number(nowMs) - doc.scanned_at < Number(maxAgeMs)) return doc;
-    } catch (_e) { /* absent or corrupt: no usable entry */ }
+      const doc = JSON.parse(fs.readFileSync(p, 'utf8'));
+      if (!doc || doc.schema !== 'autopilot.residue-scan-cache/1') return null;
+      if (typeof doc.fingerprint !== 'string') return null;
+      if (typeof doc.scanned_at !== 'number' || !Number.isFinite(doc.scanned_at)) return null;
+      if (!doc.report || !Array.isArray(doc.report.worktrees)) return null;
+      const age = Number(nowMs) - doc.scanned_at;
+      if (!(age >= 0)) return null;
+      return { doc, age };
+    } catch (_e) { return null; }
+  };
+  // Exit only from the write callback. process.exit right after write drops whatever is still
+  // sitting in the pipe when the report is larger than one pipe buffer (Fleet-Task hp2c).
+  const writeOut = (body, code) => {
+    process.stdout.write(body, () => { process.exit(code); });
+  };
+  const emit = (hit) => {
+    writeOut(JSON.stringify({ report: hit.doc.report, scanned_at: hit.doc.scanned_at, rule: hit.rule }), 0);
+  };
+  const readFresh = () => {
+    const complete = loadUsable(file);
+    if (complete && complete.doc.fingerprint === fingerprint && complete.doc.report.partial !== true && complete.age < Number(maxAgeMs)) return { doc: complete.doc, rule: 'fingerprint' };
+    const ranked = [complete, loadUsable(partialFile)].filter(Boolean).sort((a, b) => b.doc.scanned_at - a.doc.scanned_at);
+    if (ranked.length && ranked[0].age < Number(intervalMs)) return { doc: ranked[0].doc, rule: 'interval' };
     return null;
   };
-  if (mode === 'cache') {
-    const fresh = readFresh();
-    if (fresh) process.stdout.write(JSON.stringify(fresh.report));
-    process.exit(0);
-  }
   const fresh = readFresh();
-  if (fresh) { done({ code: 0 }); process.exit(0); }
+  if (mode === 'cache') {
+    if (fresh) emit(fresh);
+    else process.exit(0);
+  } else if (fresh) {
+    emit(fresh);
+  } else {
   let out = '';
   let settled = false;
   const child = spawn(nodeBin, [sweep, 'scan', '--repo', repo, '--json', '--deadline-ms', deadlineMs], { stdio: ['ignore', 'pipe', 'pipe'] });
@@ -323,16 +376,17 @@ try {
     let report;
     try { report = JSON.parse(out); } catch (_e) { done({ code: 1, err: 'sweep output unparseable' }); return; }
     if (!report || !Array.isArray(report.worktrees)) { done({ code: 1, err: 'sweep output has no worktrees[]' }); return; }
-    if (report.partial !== true) {
+    const dest = report.partial === true ? partialFile : file;
+    if (dest) {
       try {
-        const tmp = file + '.tmp-' + process.pid;
+        const tmp = dest + '.tmp-' + process.pid;
         fs.writeFileSync(tmp, JSON.stringify({ schema: 'autopilot.residue-scan-cache/1', fingerprint, scanned_at: Number(nowMs), report }) + '\\n');
-        fs.renameSync(tmp, file);
+        fs.renameSync(tmp, dest);
       } catch (_e) { /* the cache is best-effort; the report is on stdout and gets published */ }
     }
-    process.stdout.write(out);
-    done({ code: 0 });
+    writeOut(JSON.stringify({ report: report, scanned_at: Number(nowMs), rule: report.partial === true ? 'interval' : 'fingerprint' }), 0);
   });
+  }
 } catch (e) { try { process.stderr.write(String((e && e.message) || e)); } catch (_e2) { /* gone */ } process.exit(1); }
 `;
 
@@ -365,9 +419,8 @@ function createResiduePublisher({ runsDir, key, repo, writeAtomic, log = () => {
     return publishReport(report, auto);
   }
 
-  // A partial report (the sweep's soft deadline passed mid-scan: `partial: true`) is publishable — the
-  // file it writes is better than the stale one — but it is NOT a complete scan: it must not be cached, or the
-  // shared-cache gate would suppress the retry that is supposed to produce the full report for every seat.
+  // A partial report (the sweep's soft deadline passed mid-scan: `partial: true`) is publishable. It is stored
+  // in the partial shared file, not the complete one, so a later fingerprint match still serves a finished report.
   // Returns { published, partial }.
   function finishPartial(r, auto) {
     const ok = finish(r, auto);
@@ -394,42 +447,53 @@ function createResiduePublisher({ runsDir, key, repo, writeAtomic, log = () => {
         lastMainWhy = null;
         const common = await commonDirOf(main);
         const print = common ? repoFingerprint(common) : null;
-        // Cross-seat shared cache (cpu4 S1, Fleet-Task 01MA2NT7CXBBXXWECXJG2EMNA3): any seat's publisher with the
-        // SAME fingerprint within maxAgeS publishes from <git-common-dir>/autopilot-residue-scan.json instead of
-        // spawning. The fingerprint is the only freshness key now (the old in-memory lastMain/lastPrint gate is
-        // gone): a change forces a scan, throttleS stays the minimum interval, and a fingerprint that cannot be
-        // read (null) always scans.
+        // Shared cache (cpu4 S1, Fleet-Task 01MA2NT7CXBBXXWECXJG2EMNA3). First a complete entry with this fingerprint
+        // within maxAgeS. If that misses, the newer of the complete file and the partial file within throttleS,
+        // fingerprint not compared. A fingerprint that cannot be read (null) always scans. Reuse pins lastStartMs so
+        // the next scan is due at the end of the interval (partial / changed fingerprint) or by MAX_AGE_S (same fingerprint).
+        const adopt = (hit) => {
+          if (hit.rule === 'interval') lastStartMs = hit.doc.scanned_at;
+          else lastStartMs = Math.min(nowMs, hit.doc.scanned_at + (maxAgeS - throttleS) * 1000);
+        };
+        // The lock child returns { report, scanned_at, rule } for the entry it actually served or wrote.
+        // Scheduling uses that payload, not a cache read after the lock is gone.
+        const adoptLocked = (raw) => {
+          let payload;
+          try { payload = JSON.parse(raw); } catch (_e) { return null; }
+          const report = payload && payload.report;
+          if (!report || !Array.isArray(report.worktrees)) return null;
+          if (typeof payload.scanned_at !== 'number' || !Number.isFinite(payload.scanned_at)) return null;
+          if (payload.rule !== 'interval' && payload.rule !== 'fingerprint') return null;
+          adopt({ rule: payload.rule, doc: { scanned_at: payload.scanned_at } });
+          return publishReport(report, readAutoRecord(common));
+        };
         if (print !== null) {
-          const cached = readScanCache(common, print, maxAgeS * 1000, nowMs);
-          if (cached) return publishReport(cached.report, readAutoRecord(common));
+          const cached = readReusableScan(common, print, maxAgeS * 1000, throttleS * 1000, nowMs);
+          if (cached) { adopt(cached); return publishReport(cached.doc.report, readAutoRecord(common)); }
         }
-        // Two publishers (two seats) reaching the same fingerprint change together must not both spawn: under the
-        // cache file's flock the child re-checks the cache (the other seat may have written it while we waited),
-        // serves it when fresh, and otherwise runs the sweep INSIDE the lock and atomically rewrites the entry
-        // before exiting (the lock dies with the process). The wait is bounded: a waiter that cannot get the lock
-        // in SCAN_LOCK_WAIT_MS scans in-process anyway (worst case two scans — the CPU cost this cache exists to
-        // avoid — never wrong numbers; every reader re-checks the entry before serving it).
+        // Two publishers reaching a scan together must not both spawn: under the cache file's flock the child
+        // re-checks both files (the other seat may have written one while we waited), serves a hit, and otherwise
+        // runs the sweep INSIDE the lock and atomically writes the complete or partial file before exiting (the
+        // lock dies with the process). The wait is bounded: a waiter that cannot get the lock in SCAN_LOCK_WAIT_MS
+        // scans in-process anyway (worst case two scans — never wrong numbers; every reader re-checks before serving).
         const lockPath = common ? path.join(common, `${SCAN_CACHE_FILE}.lock`) : null;
-        const lockArgs = (mode) => [scanCachePath(common), mode, print, String(maxAgeS * 1000), String(nowMs), nodeBin, sweep, main, String(scanDeadlineMs), String(SCAN_TIMEOUT_MS)];
+        const lockArgs = (mode) => [scanCachePath(common), mode, print, String(maxAgeS * 1000), String(nowMs), nodeBin, sweep, main, String(scanDeadlineMs), String(SCAN_TIMEOUT_MS), partialCachePath(common), String(throttleS * 1000)];
         if (print !== null && lockPath) {
           const r = await runUnderFlock(lockPath, SCAN_LOCK_PROGRAM, lockArgs('scan'), SCAN_LOCK_WAIT_MS);
-          // code 0: the lock child either printed the report body (r.out) or found a fresh entry already cached
-          // (a seat won the race while we waited; empty stdout) — the re-check below serves either case.
+          // code 0 with stdout: the lock child printed the report it decided on, plus that report's own
+          // scanned_at and rule. Adopt those. Do not re-read the cache after the lock drops — another seat
+          // may have replaced the file with a newer entry, and the next scan time follows the report we got.
           // code null: flock could not run or the child died on its timeout — scan in-process.
           if (r && r.code === 0 && r.out) {
-            try {
-              const report = JSON.parse(r.out);
-              if (report && Array.isArray(report.worktrees)) return publishReport(report, readAutoRecord(common));
-            } catch (_e) { /* unreadable between lock and publish: fall through and scan in-process */ }
+            const published = adoptLocked(r.out);
+            if (published !== null) return published;
           }
           // The waiter's re-check (`cache` mode) also runs under the lock: the winner may have left a fresh entry
           // for this fingerprint the moment it released. A second waiter or a failed scan just finds nothing.
           const served = await runUnderFlock(lockPath, SCAN_LOCK_PROGRAM, lockArgs('cache'), SCAN_LOCK_WAIT_MS);
           if (served && served.code === 0 && served.out) {
-            try {
-              const report = JSON.parse(served.out);
-              if (report && Array.isArray(report.worktrees)) return publishReport(report, readAutoRecord(common));
-            } catch (_e) { /* nothing usable: fall through and scan in-process */ }
+            const published = adoptLocked(served.out);
+            if (published !== null) return published;
           }
         }
         const res = await scanAndPublish(main, common, print, nowMs);
@@ -440,15 +504,18 @@ function createResiduePublisher({ runsDir, key, repo, writeAtomic, log = () => {
   }
 
   // Spawn the sweep in-process (no lock: the caller could not get one — flock missing, or the child died
-  // unreadable), publish the fact, and cache a COMPLETE report with an atomic in-process write. A failed or
-  // partial scan never touches the cache, so a bad spawn cannot poison what the other seats read.
+  // unreadable) and publish the fact. A complete report is written to the complete shared file; a partial report
+  // is written to the partial file only, report body unchanged. A failed scan touches neither file. A truncated
+  // (MAX_OUT_BYTES-capped) stdout is not written, so a cut-off body cannot become what other seats read.
   async function scanAndPublish(main, common, print, nowMs) {
     const scanned = await capture(nodeBin, [sweep, 'scan', '--repo', main, '--json', '--deadline-ms', String(scanDeadlineMs)], SCAN_TIMEOUT_MS);
     const res = finishPartial(scanned, readAutoRecord(common));
-    // A cache entry is only worth writing when the report is complete AND within the in-process read cap: a
-    // truncated (MAX_OUT_BYTES-capped) or partial report must never become what every seat reads for maxAgeS.
-    if (res.published && !res.partial && print !== null && common && scanned.out.length < MAX_OUT_BYTES) {
-      try { writeScanCache(common, print, nowMs, JSON.parse(scanned.out)); } catch (_e) { /* best-effort; the fact file is already published */ }
+    if (res.published && print !== null && common && scanned.out.length < MAX_OUT_BYTES) {
+      try {
+        const report = JSON.parse(scanned.out);
+        if (res.partial) writePartialScanCache(common, print, nowMs, report);
+        else writeScanCache(common, print, nowMs, report);
+      } catch (_e) { /* best-effort; the fact file is already published */ }
     }
     return res;
   }

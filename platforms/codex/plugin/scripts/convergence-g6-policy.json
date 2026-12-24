@@ -75,10 +75,6 @@
       "owner": "autopilot--claude",
       "review_date": "2027-01-13"
     },
-    "config-protection": {
-      "owner": "autopilot--claude",
-      "review_date": "2027-01-13"
-    },
     "context-budget": {
       "owner": "autopilot--claude",
       "review_date": "2027-01-13"
@@ -127,10 +123,6 @@
       "owner": "autopilot--claude",
       "review_date": "2027-01-13"
     },
-    "fleet-stop": {
-      "owner": "autopilot--claude",
-      "review_date": "2027-01-13"
-    },
     "foreman-guard": {
       "owner": "autopilot--claude",
       "review_date": "2027-01-13"
@@ -160,10 +152,6 @@
       "review_date": "2027-01-13"
     },
     "log-error": {
-      "owner": "autopilot--claude",
-      "review_date": "2027-01-13"
-    },
-    "mcp-health": {
       "owner": "autopilot--claude",
       "review_date": "2027-01-13"
     },

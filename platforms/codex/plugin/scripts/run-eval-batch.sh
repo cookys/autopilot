@@ -96,7 +96,7 @@ extract_loaded_plugins() {
     if [[ -z "$loaded" ]]; then
       # 2. Check if any hook ran by scanning for hook files
       local hooks_found
-      hooks_found=$(grep -oE "[a-zA-Z0-9_-]+\.js" "$log_file" 2>/dev/null | grep -E "session-start|accumulator|audit-log|batch-format|branch-protection|capture-payload|check-console|commit-secret-scan|config-protection|cost-tracker|design-quality|failure-escalation|intent-capture|large-file-warner|log-error|mcp-health|reload-watch|session-handoff|session-summary|state-checkpoint|suggest-compact|test-runner|version-drift-check" | sort -u | tr '\n' ',' | sed 's/,$//' || true)
+      hooks_found=$(grep -oE "[a-zA-Z0-9_-]+\.js" "$log_file" 2>/dev/null | grep -E "session-start|accumulator|audit-log|batch-format|branch-protection|capture-payload|check-console|commit-secret-scan|cost-tracker|design-quality|failure-escalation|intent-capture|large-file-warner|log-error|reload-watch|session-handoff|session-summary|state-checkpoint|suggest-compact|test-runner|version-drift-check" | sort -u | tr '\n' ',' | sed 's/,$//' || true)
       if [[ -n "$hooks_found" ]]; then
         loaded="contaminated-hooks($hooks_found)"
       fi

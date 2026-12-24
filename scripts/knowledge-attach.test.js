@@ -9,7 +9,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { execFileSync } = require('node:child_process');
+const { execFileSync, spawnSync } = require('node:child_process');
 
 const TOOL = path.join(__dirname, 'lib', 'knowledge-attach.js');
 const MARKER = '<!-- knowledge-lookup -->';
@@ -154,6 +154,64 @@ test('symlink_or_untracked_script_not_run', () => {
     assert.equal(fs.existsSync(out), false, `${repo}: no --out written`);
   }
   assert.equal(fs.existsSync(fake.marker), false, 'python3 never spawned in any absent case');
+});
+
+test('scan_hit_not_attached', () => {
+  // 查詢輸出帶假秘密時整段不附：result scan_hit、bytes 0、--out 不寫、結束碼 0、
+  // stdout 不出現那段內容也不印是哪一類。假秘密用字串接出來，檔案裡不留完整樣子。
+  const fakeToken = 'Bearer ' + ['ab', 'c1', 'de', 'f2', 'gh', 'i3', 'jk', 'l4', 'mn', 'o5', 'pq', 'r6', 'st', 'u7', 'vw', 'x8'].join('');
+  const repo = mkrepo();
+  const body = `import sys\nsys.stdout.write("## 相關舊做法\\n\\n- prior art: ${fakeToken}\\n")\n`;
+  writeLookupScript(repo, body);
+  const brief = path.join(repo, 'brief.md');
+  fs.writeFileSync(brief, '# 任務\n\n做一件事。\n');
+  const out = path.join(repo, 'out.md');
+  const run = spawnSync(process.execPath, [
+    TOOL, '--repo', repo, '--brief', brief, '--out', out, '--timeout-ms', '2000',
+  ], { encoding: 'utf8' });
+  assert.equal(run.status, 0, 'tool exits 0 even on a scan hit');
+  const result = parseResult(run.stdout);
+  assert.equal(result.result, 'scan_hit');
+  assert.equal(result.bytes, 0);
+  assert.equal(fs.existsSync(out), false, 'no --out written');
+  assert.ok(!run.stdout.includes(fakeToken), 'stdout never echoes the matched text');
+  assert.ok(!run.stdout.includes('bearer_token'), 'stdout never names the category');
+  assert.equal(fs.existsSync(`${out}.scan-${run.pid}`), false, 'scan probe temp removed');
+  // 對照組：同一個夾具拿掉秘密就照常附上——scan_hit 是秘密造成的，不是夾具形狀。
+  const cleanRepo = mkrepo();
+  writeLookupScript(cleanRepo, 'import sys\nsys.stdout.write("## 相關舊做法\\n\\n- prior art A\\n")\n');
+  const cleanBrief = path.join(cleanRepo, 'brief.md');
+  fs.writeFileSync(cleanBrief, '# 任務\n\n做一件事。\n');
+  const cleanOut = path.join(cleanRepo, 'out.md');
+  const { result: cleanResult } = parseResult(runTool(cleanRepo, cleanBrief, cleanOut, {}));
+  assert.equal(cleanResult, 'attached', 'same fixture without the secret attaches');
+  assert.equal(fs.existsSync(cleanOut), true);
+});
+
+test('not_attached_leaves_no_temp', () => {
+  const src = fs.readFileSync(path.join(__dirname, 'dispatch-hetero.sh'), 'utf8');
+  const attachIdx = src.indexOf('lib/knowledge-attach.js');
+  assert.ok(attachIdx > 0, 'dispatch-hetero.sh calls knowledge-attach.js');
+  const blockEnd = src.indexOf('unset _kl_rc _kl_result_json _kl_attached', attachIdx);
+  assert.ok(blockEnd > attachIdx, 'attach block ends at its unset line');
+  const block = src.slice(attachIdx, blockEnd);
+  assert.ok(block.includes('*\'"result":"attached"\'*'), 'attached case still matched');
+  const attachedPoint = block.indexOf('PROMPT_FILE="$KNOWLEDGE_PROMPT_FILE"');
+  assert.ok(attachedPoint > 0, 'attached case keeps the temp as PROMPT_FILE');
+  const tail = block.slice(attachedPoint);
+  assert.ok(tail.includes('rm -f "$KNOWLEDGE_PROMPT_FILE"'), 'non-attached branch deletes the temp');
+  assert.ok(tail.includes('KNOWLEDGE_PROMPT_FILE=""'), 'non-attached branch clears the variable');
+  // attached：照 GROK／CCSHIM 暫存任務書的清理點一起清，背景派工狀態清單也要帶上。
+  const grokIdx = src.indexOf('\n  rm -f "$GROK_PROMPT_FILE"');
+  assert.ok(grokIdx > 0, 'grok runner cleanup site exists');
+  assert.ok(src.slice(grokIdx, grokIdx + 300).includes('rm -f "$KNOWLEDGE_PROMPT_FILE"'),
+    'grok cleanup site reaps the attached knowledge temp');
+  const ccshimIdx = src.indexOf('\n  rm -f "$CCSHIM_PROMPT_FILE"');
+  assert.ok(ccshimIdx > 0, 'cc-shim runner cleanup site exists');
+  assert.ok(src.slice(ccshimIdx, ccshimIdx + 300).includes('rm -f "$KNOWLEDGE_PROMPT_FILE"'),
+    'cc-shim cleanup site reaps the attached knowledge temp');
+  assert.ok(src.includes('CCSHIM_PROMPT_FILE KNOWLEDGE_PROMPT_FILE'),
+    'detach state list carries KNOWLEDGE_PROMPT_FILE');
 });
 
 test('dispatch_wires_attach_before_outbound_scan', () => {

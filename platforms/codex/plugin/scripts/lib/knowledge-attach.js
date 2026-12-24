@@ -19,9 +19,15 @@
 // that already carries the marker is "already" and nothing is written. Timeout, non-zero exit,
 // empty output or output over the cap write nothing to <out>.
 //
+// Before anything is written, the lookup output alone is scanned with the repo's own
+// scripts/lib/outbound-secret-scan.js (the same scanner the caller runs on the whole prompt,
+// so a hit there can never be caused by the attachment). The output is written to a private
+// temp file next to <out>, scanned, and the temp is removed. A scan hit — or a scan that
+// cannot run — attaches nothing: result "scan_hit", bytes 0, and no category is printed.
+//
 // The tool never fails the dispatch: it always exits 0 and prints exactly one JSON line on
 // stdout, no content:
-//   {"result":"attached|empty|timeout|error|absent|already","bytes":<appended bytes>,"ms":<ms>}
+//   {"result":"attached|empty|timeout|error|absent|already|scan_hit","bytes":<appended bytes>,"ms":<ms>}
 // Only "attached" means <out> now holds the brief plus the lookup; every other result leaves
 // the caller's PROMPT_FILE untouched.
 "use strict";
@@ -72,6 +78,29 @@ function lookupScriptUsable(repo) {
   return sameAsHead.status === 0;
 }
 
+// Scan ONLY the lookup output with the same outbound-secret-scan the caller runs on the
+// whole prompt. The text goes into a private temp file next to <out>, is scanned, and the
+// temp is removed; returns true when clean, false on a hit or when the scan cannot run
+// (fail closed: an unscannable attachment is not sent).
+function scanLookupOutput(out, lookupText) {
+  const probe = path.join(path.dirname(out), `${path.basename(out)}.scan-${process.pid}`);
+  let scan;
+  try {
+    fs.writeFileSync(probe, lookupText, { mode: 0o600 });
+    scan = spawnSync(
+      process.execPath,
+      [path.join(__dirname, "outbound-secret-scan.js"), "--categories", probe],
+      { timeout: 5000, killSignal: "SIGKILL", maxBuffer: MAX_BUFFER },
+    );
+  } catch {
+    return false;
+  } finally {
+    try { fs.unlinkSync(probe); } catch {}
+  }
+  if (scan.error) return false; // spawn failure or the 5s timeout: attach nothing
+  return scan.status === 0; // 1 = hit, 2 = unreadable, anything else counts as an error
+}
+
 function main() {
   const started = Date.now();
   const finish = (result, bytes) => {
@@ -111,6 +140,7 @@ function main() {
     if (lookupText.trim().length === 0) return finish("empty");
 
     const separator = briefText.endsWith("\n") ? "\n" : "\n\n";
+    if (!scanLookupOutput(out, lookupText)) return finish("scan_hit");
     const appended = Buffer.from(`${separator}${MARKER}\n${lookupText}`, "utf8");
     fs.writeFileSync(out, Buffer.concat([briefBytes, appended]));
     return finish("attached", appended.length);

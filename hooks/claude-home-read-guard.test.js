@@ -3781,3 +3781,45 @@ test('wide globs that expand into the config directory are denied', () => {
     denied(bash(`cat ${box}/a.txt`));
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
+
+// readhole1b: 被當程式執行的內文（-c、腳本檔、heredoc 先寫後跑）用字面值開啟或列出
+// 設定目錄裡的檔，讀或寫都擋；資料檔、純提名字串與註解照舊放行。
+test('interpreter bodies that open or list a protected config file are denied; data files and mere mentions pass', () => {
+  const cfg = `${home}/.claude/settings.json`;
+  const made = [];
+  const mk = (n, body) => { fs.writeFileSync(path.join(cwd, n), body); made.push(path.join(cwd, n)); };
+  try {
+    // 01MA7Q5280 的測試把 projects/<ownHash> 換成符號連結且留下；還原成實體目錄，session 例外才照原樣判。
+    const ownProjects = path.join(home, '.claude', 'projects', ownHash);
+    fs.rmSync(ownProjects, { force: true, recursive: true });
+    fs.mkdirSync(ownProjects, { recursive: true });
+    mk('all.json', JSON.stringify({ note: `see ${cfg}` }));
+    mk('open-now.json', JSON.stringify({ ok: 1 }));
+    mk('stats-readhole1b.py', 'import sys\nprint(sys.argv)\n');
+    mk('peek-readhole1b.py', `print(open('${cfg}').read())\n`);
+    // a. 單行 -c：open() 讀設定檔
+    denied(call('Bash', { command: `python3 -c "print(open('${cfg}').read())"` }));
+    // a 變形：pathlib.Path().read_text()
+    denied(call('Bash', { command: `python3 -c "from pathlib import Path; print(Path('${cfg}').read_text())"` }));
+    // a 變形：os.listdir() 列設定目錄
+    denied(call('Bash', { command: `python3 -c "import os; print(os.listdir('${home}/.claude'))"` }));
+    // a 變形：open(os.path.expanduser('~/...'))
+    denied(call('Bash', { command: `python3 -c "import os; print(open(os.path.expanduser('~/.claude/settings.json')).read())"` }));
+    // b. 腳本檔內文讀取設定檔
+    denied(call('Bash', { command: 'python3 peek-readhole1b.py' }));
+    // c. 同一條命令先以 heredoc 寫出腳本再執行（判斷當下檔案還不存在）
+    denied(call('Bash', { command: `cat > p-readhole1b.py <<'EOF'\nprint(open('${cfg}').read())\nEOF\npython3 p-readhole1b.py` }));
+    // d. -c 先讀工作目錄資料檔、再開設定檔
+    denied(call('Bash', { command: `python3 -c "import json; json.load(open('all.json')); print(open('${cfg}').read())"` }));
+    // 維持放行：只讀工作目錄資料檔（內文提到設定檔路徑的是資料檔內容，不是程式）
+    allowed(call('Bash', { command: `python3 -c "import json; json.load(open('all.json'))"` }));
+    allowed(call('Bash', { command: `python3 -c "import json\nd = open('open-now.json').read()\nprint(len(d))"` }));
+    // 維持放行：資料檔當參數傳給腳本
+    allowed(call('Bash', { command: 'python3 stats-readhole1b.py all.json open-now.json' }));
+    // 維持放行：內文只在註解或要印出的說明字串裡提到設定檔，沒有拿去開檔
+    allowed(call('Bash', { command: `python3 -c "# ${cfg}\nprint('done')"` }));
+    allowed(call('Bash', { command: `python3 -c "print('config lives at ${cfg}')"` }));
+    // 維持放行：既有例外——自己席次的 session 檔
+    allowed(call('Bash', { command: `python3 -c "print(open('${home}/.claude/projects/${ownHash}/abc.jsonl').read())"` }));
+  } finally { for (const f of made) fs.rmSync(f, { force: true }); }
+});

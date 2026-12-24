@@ -38,6 +38,9 @@ function hangarBinSeatTool(resolved) {
 }
 // Words in an interpreter body / stdin script that mean the named path is being written, not just read.
 const WRITE_HINT = /(?:\bopen\s*\([^)]*,\s*['"][^'"]*[wax+]|\bwrite|appendFile|createWriteStream|\bunlink|\brename|\bcopyFile|\bshutil\.|\bos\.(?:remove|replace)|\bsed\s+(?:-\w*i|--in-place)|\btee\b|\bcp\b|\bmv\b|>|\binstall\b|\bln\b|\btruncate\b|\bdd\b|\brsync\b|\bperl\s+-\w*i|\.dump\b|\bsave\b)/;
+// Words in an interpreter body that mean a named path is being opened or listed, not merely mentioned
+// (readhole1b: a body executed as a program that open()/Path()/listdir()s a literal config-dir path).
+const OPEN_BODY_HINT = /\b(?:open\s*\(|Path\s*\(|listdir|scandir|iterdir|read_text|readFile(?:Sync)?\s*\(|readdir(?:Sync)?\s*\(|File\.read)/;
 // hooks-read grants (d-194fa034) cover only commands that cannot write: no sed/awk/perl/python/node -i, no find -delete/-exec, no fd -x, no xxd -r, no tree -o, rg/ugrep/ag --pre, file -C.
 const HOOKS_READ_SAFE = new Set('cat head tail grep egrep jq ls stat du diff strings wc'.split(' '));   // only commands with no output-file, exec or compile flag (review: tree -o, rg --pre, file -C wrote)
 
@@ -2160,6 +2163,23 @@ function stdinBodyText(command, segment, previous) {
   for (const l of command.slice(at + segment.length).split('\n').slice(1)) { if (l.trim() === m[2]) break; body.push(l); }
   return `${segment}\n${body.join('\n')}`;
 }
+// readhole1b: 同一條命令先用 heredoc 寫出一個檔、之後的段落以直譯器執行它
+// （cat > p.py <<'EOF' … EOF … python3 p.py）。PreToolUse 判斷時該檔還不存在，
+// 回傳寫入目標與被執行腳本相符的 heredoc 內文；不符或沒有 heredoc 寫檔回 null。
+function heredocWriteBody(command, scriptPath, cwd) {
+  const lines = String(command || '').split('\n');
+  const head = lines[0] || '';
+  if (!head.includes('<<')) return null;
+  const hm = /<<-?\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1/.exec(head);
+  if (!hm) return null;
+  const body = [];
+  for (const l of lines.slice(1)) { if (l.trim() === hm[2]) break; body.push(l); }
+  const text = body.join('\n');
+  for (const m of head.matchAll(/(?:^|\s)(?:>>|>)\s*('[^']*'|"[^"]*"|\S+)/g)) {
+    if (expand(m[1].replace(/^['"]|['"]$/g, ''), cwd) === scriptPath) return text;
+  }
+  return null;
+}
 // Heredoc bodies are data to the outer command, but an unquoted body still runs $(...) and backticks.
 // Judge those substitutions as their own commands. Quoted delimiters are included: fail closed.
 function heredocBodies(command) {
@@ -2871,9 +2891,13 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
     }
     // Interpreter -c/-e bodies and ssh remote commands: a body that names the path and writes.
     // 讀取守門修正: a multiline -c/-e body is judged whole, including a read on a later line.
+    // readhole1b: a single-line -c/-e body that opens or lists a literal protected path is a read
+    // of that file (the body IS the program), judged with the same reads pass; a body that only
+    // mentions the path (comment, printed string, data file) has no open/list and still passes.
     if (INTERPRETERS.has(cmd) || cmd === 'ssh') {
       const inline = ws.slice(1).join(' ');
-      const hit = textWriteDecision(inline, here) || (INTERPRETERS.has(cmd) && inline.includes('\n') ? textWriteDecision(inline, here, { reads: true }) : null);
+      const hit = textWriteDecision(inline, here)
+        || (INTERPRETERS.has(cmd) && (inline.includes('\n') || OPEN_BODY_HINT.test(inline)) ? textWriteDecision(inline, here, { reads: true }) : null);
       if (hit) return hit;
     }
     if ((SHELLS.has(cmd) || INTERPRETERS.has(cmd)) && (segment.includes('<<<') || (si > 0 && parts[si - 1].sep === '|'))) {
@@ -2912,7 +2936,10 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
       // strength of the helper's ownership — the argument is the user's word on the command line, not the
       // program's body, and is judged like any other operand.
       skipBodyScan = Boolean(scriptPath) && rootSbinHelperSkip(scriptPath, cwd);
-      const content = skipBodyScan ? null : (script ? readBounded(scriptPath) : null);
+      let content = skipBodyScan ? null : (script ? readBounded(scriptPath) : null);
+      // readhole1b: 同一條命令先用 heredoc 寫出這個腳本再執行（cat > p.py <<'EOF' … ; python3 p.py）：
+      // 判斷當下檔案還不存在，被執行的程式本體就是 heredoc 內文；寫出後不在同一條命令裡執行的不在此判。
+      if (!skipBodyScan && script && content === null && depth === 0) content = heredocWriteBody(command, scriptPath, cwd);
       // Shell scripts are judged by the commands they run (bashDecision) and only that: a shell script may merely name the config dir
       // (read-only mask, comment) next to unrelated redirections. An interpreter script (python, node, ...) is NOT shell source: its
       // lines are never re-parsed as command lines (`rg = json.loads(...)` is an assignment, not a read of `/`), only the text write rule applies.
@@ -2924,7 +2951,10 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
           : null;
         const hit = isShellScript
           ? bashDecision(content, { ...here, scriptPath, scriptLines: content.split('\n').length }, depth + 1, deadline)
-          : textWriteDecision(content, here, { home: childHome, jsComments: isJsScript });
+          // readhole1b: an interpreter script body that opens or lists a literal protected path is
+          // judged for reads too, with the same candidates and exceptions as the write pass.
+          : (textWriteDecision(content, here, { home: childHome, jsComments: isJsScript })
+            || (OPEN_BODY_HINT.test(content) && textWriteDecision(content, here, { home: childHome, jsComments: isJsScript, reads: true })));
         if (hit) return hit;
       }
     }

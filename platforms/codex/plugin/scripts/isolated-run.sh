@@ -1094,7 +1094,7 @@ _iso_args+=(--)
 # and a forwarded INT must reach bwrap with its default disposition.
 if [ -e /proc/self/fd/0 ]; then
   exec 9<&0
-  ( trap - INT; exec "${_iso_args[@]}" "$@" ) <&9 &
+  ( trap - INT; exec "${_iso_args[@]}" "$@" ) <&9 9<&- &
   exec 9<&-
 else
   ( trap - INT; exec "${_iso_args[@]}" "$@" ) &

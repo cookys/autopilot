@@ -625,10 +625,10 @@ test('parallel: negative controls, a chain without the time cap or without conte
     fs.symlinkSync(path.join(HOOKS, '_shared'), path.join(d, '_shared'));
     return path.join(d, 'post-tool-chain.js');
   };
-  const noCap = mutant('timer = setTimeout(() => {\n            if (retired) return;', 'timer = setTimeout(() => {\n            return;');
+  const noCap = mutant('if (options.capMs) runMemberWithinCap(memberBody, options.capMs);\n    else memberBody();', 'memberBody();');
   assert.throws(() => assertSame(fakeRun({ 'intent-capture': FAKES['intent-capture'], 'secret-output-redact': FAKES['secret-output-redact'] }, noCap)));
-  // the executor must continue after a stuck member: without the relaunch the later member is lost
-  const noResume = mutant('worker.unref();\n            launch(first + current + 1);', 'worker.unref();\n            resolve();');
+  // the executor must continue after a stuck member: stopping the loop drops the later member
+  const noResume = mutant('        continue;\n      }\n      results[unit.index] = {\n        stem: unit.stem,\n        ms: Date.now() - start,', '        return;\n      }\n      results[unit.index] = {\n        stem: unit.stem,\n        ms: Date.now() - start,');
   assert.throws(() => assertSame(fakeRun({ 'secret-output-redact': FAKES['secret-output-redact'], 'pm-output-cap': FAKES['pm-output-cap'] }, noResume)));
   const noMerge = mutant("join(merged[key], hookKey, hookValue)", 'void 0');
   assert.throws(() => assertSame(fakeRun({ 'intent-capture': FAKES['intent-capture'], 'pm-output-cap': FAKES['pm-output-cap'] }, noMerge)));
@@ -741,4 +741,264 @@ test('parallel: a timeout whose process group already exited does not take the c
   assert.strictEqual(r.neu.status, 0, r.neu.stderr);
   assert.strictEqual(chainEffects(r.neu).context, 'first Bash');
   assert.match(r.neu.stderr, /opt-in-multiplexer timed out/);
+});
+
+test('parallel: a busy-loop member times out with the same message, and the members before and after still emit', () => {
+  const r = fakeRun({
+    'intent-capture': FAKES['intent-capture'],
+    'secret-output-redact': FAKES['secret-output-redact'],
+    'pm-output-cap': FAKES['pm-output-cap'],
+  });
+  assert.strictEqual(r.neu.signal, null, r.neu.stderr);
+  assert.strictEqual(r.neu.status, 0, r.neu.stderr);
+  assert.strictEqual(chainEffects(r.neu).context, 'first Bash\nlast');
+  assert.strictEqual(r.neu.stderr, 'post-tool-chain: secret-output-redact timed out after 1500ms\n');
+});
+
+test('parallel: a timed-out member does not leave env, listeners, or process.exit behind', () => {
+  const r = fakeRun({
+    'intent-capture': `const n=process.listeners('exit').length; process.stdout.write(JSON.stringify({hookSpecificOutput:{hookEventName:'PostToolUse',additionalContext:'exits '+n}}));`,
+    'secret-output-redact': `process.env.PTC_HP5_POISON='1'; process.on('exit',()=>{process.stderr.write('LEAK\\n')}); process.exit=()=>{process.stderr.write('HIJACK\\n')}; for(;;);`,
+    'pm-output-cap': `const n=process.listeners('exit').length; if(process.env.PTC_HP5_POISON) process.stderr.write('poisoned\\n'); process.stdout.write(JSON.stringify({hookSpecificOutput:{hookEventName:'PostToolUse',additionalContext:'exits '+n}})); process.exit(0);`,
+  });
+  assert.strictEqual(r.neu.signal, null, r.neu.stderr);
+  assert.strictEqual(r.neu.status, 0, r.neu.stderr);
+  assert.doesNotMatch(r.neu.stderr, /LEAK|HIJACK|poisoned/);
+  assert.match(r.neu.stderr, /post-tool-chain: secret-output-redact timed out after 1500ms\n/);
+  const parts = chainEffects(r.neu).context.split('\n');
+  assert.strictEqual(parts.length, 2, chainEffects(r.neu).context);
+  assert.strictEqual(parts[0], parts[1]);
+});
+
+function preRun(scripts, capMs = '1500') {
+  const dir = fakeDir(scripts);
+  const { env } = parEnv({ AUTOPILOT_PTC_DIR: dir, AUTOPILOT_PTC_TIMEOUT_MS: capMs });
+  const input = JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'true' }, session_id: 's' });
+  const members = ['opt-in-multiplexer', 'claude-home-read-guard'].filter((stem) => stem in scripts);
+  return spawnSync(process.execPath, [path.join(HOOKS, 'post-tool-chain.js'), '--pre', ...members], {
+    input, env, encoding: 'utf8', timeout: 20000,
+  });
+}
+
+test('parallel: an opt-in child that already denied is kept when another member burns its cap', () => {
+  const r = preRun({
+    'opt-in-multiplexer': `module.exports={hasEnabled:()=>true}; if (require.main===module) { process.stdout.write(JSON.stringify({hookSpecificOutput:{hookEventName:'PreToolUse',permissionDecision:'deny',permissionDecisionReason:'blocked-by-opt'}})); }`,
+    'claude-home-read-guard': 'for(;;);',
+  });
+  assert.strictEqual(r.signal, null, r.stderr);
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.match(r.stdout, /"permissionDecision":"deny"/);
+  assert.match(r.stdout, /blocked-by-opt/);
+  assert.match(r.stderr, /claude-home-read-guard timed out after 1500ms/);
+});
+
+test('parallel: an opt-in child that never exits still times out and allows', () => {
+  const r = preRun({
+    'opt-in-multiplexer': 'module.exports={hasEnabled:()=>true}; if (require.main===module) { for(;;); }',
+  });
+  assert.strictEqual(r.signal, null, r.stderr);
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.strictEqual(r.stdout, '');
+  assert.match(r.stderr, /opt-in-multiplexer timed out after 1500ms/);
+});
+
+test('parallel: spawnSync with no timeout is cut by the member cap and the next member still runs', () => {
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'ptc-sleep-'));
+  const pidFile = path.join(scratch, 'pid');
+  const dir = fakeDir({
+    'secret-output-redact': `const { spawnSync } = require('child_process'); spawnSync(process.execPath, ['-e', 'require("fs").writeFileSync(process.argv[1], String(process.pid)); setTimeout(()=>{}, 30000)', ${JSON.stringify(pidFile)}]);`,
+    'pm-output-cap': `if (require.main===module) { ${ctxScript('last')} }`,
+  });
+  const { env } = parEnv({ AUTOPILOT_PTC_DIR: dir, AUTOPILOT_PTC_TIMEOUT_MS: '500', AUTOPILOT_HOOK_PM_OUTPUT_CAP: '1' });
+  const started = Date.now();
+  const r = spawnSync(process.execPath, [path.join(HOOKS, 'post-tool-chain.js'), '--parallel', 'secret-output-redact', 'pm-output-cap'], {
+    input: BASH, env, encoding: 'utf8', timeout: 3000, killSignal: 'SIGKILL',
+  });
+  assert.ok(Date.now() - started < 3000, `chain took ${Date.now() - started}ms`);
+  assert.strictEqual(r.signal, null, r.stderr);
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.match(r.stderr, /post-tool-chain: secret-output-redact timed out after 500ms\n/);
+  assert.strictEqual(chainEffects(r).context, 'last');
+  const pid = Number(fs.readFileSync(pidFile, 'utf8'));
+  let alive = true;
+  try { process.kill(pid, 0); } catch (e) { alive = e.code !== 'ESRCH'; }
+  assert.strictEqual(alive, false, `child ${pid} still running`);
+});
+
+test('parallel: spawnSync(file, args, undefined) is cut by the member cap', () => {
+  const dir = fakeDir({
+    'secret-output-redact': `const { spawnSync } = require('child_process'); spawnSync(process.execPath, ['-e', 'setTimeout(()=>{}, 30000)'], undefined);`,
+    'pm-output-cap': `if (require.main===module) { ${ctxScript('last')} }`,
+  });
+  const { env } = parEnv({ AUTOPILOT_PTC_DIR: dir, AUTOPILOT_PTC_TIMEOUT_MS: '500', AUTOPILOT_HOOK_PM_OUTPUT_CAP: '1' });
+  const started = Date.now();
+  const r = spawnSync(process.execPath, [path.join(HOOKS, 'post-tool-chain.js'), '--parallel', 'secret-output-redact', 'pm-output-cap'], {
+    input: BASH, env, encoding: 'utf8', timeout: 3000, killSignal: 'SIGKILL',
+  });
+  assert.ok(Date.now() - started < 3000, `chain took ${Date.now() - started}ms`);
+  assert.strictEqual(r.signal, null, r.stderr);
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.match(r.stderr, /post-tool-chain: secret-output-redact timed out after 500ms\n/);
+  assert.strictEqual(chainEffects(r).context, 'last');
+});
+
+test('parallel: execFileSync(file, args, undefined) is cut by the member cap', () => {
+  const dir = fakeDir({
+    'secret-output-redact': `const { execFileSync } = require('child_process'); execFileSync(process.execPath, ['-e', 'setTimeout(()=>{}, 30000)'], undefined);`,
+    'pm-output-cap': `if (require.main===module) { ${ctxScript('last')} }`,
+  });
+  const { env } = parEnv({ AUTOPILOT_PTC_DIR: dir, AUTOPILOT_PTC_TIMEOUT_MS: '500', AUTOPILOT_HOOK_PM_OUTPUT_CAP: '1' });
+  const started = Date.now();
+  const r = spawnSync(process.execPath, [path.join(HOOKS, 'post-tool-chain.js'), '--parallel', 'secret-output-redact', 'pm-output-cap'], {
+    input: BASH, env, encoding: 'utf8', timeout: 3000, killSignal: 'SIGKILL',
+  });
+  assert.ok(Date.now() - started < 3000, `chain took ${Date.now() - started}ms`);
+  assert.strictEqual(r.signal, null, r.stderr);
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.match(r.stderr, /post-tool-chain: secret-output-redact timed out after 500ms\n/);
+  assert.strictEqual(chainEffects(r).context, 'last');
+});
+
+test('parallel: execSync(command, undefined) is cut by the member cap', () => {
+  const cmd = `${process.execPath} -e ${JSON.stringify('setTimeout(()=>{}, 30000)')}`;
+  const dir = fakeDir({
+    'secret-output-redact': `const { execSync } = require('child_process'); execSync(${JSON.stringify(cmd)}, undefined);`,
+    'pm-output-cap': `if (require.main===module) { ${ctxScript('last')} }`,
+  });
+  const { env } = parEnv({ AUTOPILOT_PTC_DIR: dir, AUTOPILOT_PTC_TIMEOUT_MS: '500', AUTOPILOT_HOOK_PM_OUTPUT_CAP: '1' });
+  const started = Date.now();
+  const r = spawnSync(process.execPath, [path.join(HOOKS, 'post-tool-chain.js'), '--parallel', 'secret-output-redact', 'pm-output-cap'], {
+    input: BASH, env, encoding: 'utf8', timeout: 3000, killSignal: 'SIGKILL',
+  });
+  assert.ok(Date.now() - started < 3000, `chain took ${Date.now() - started}ms`);
+  assert.strictEqual(r.signal, null, r.stderr);
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.match(r.stderr, /post-tool-chain: secret-output-redact timed out after 500ms\n/);
+  assert.strictEqual(chainEffects(r).context, 'last');
+});
+
+for (const api of ['spawnSync', 'execFileSync']) {
+  test(`parallel: ${api}(file, options, undefined) is cut by the member cap`, () => {
+    const dir = fakeDir({
+      'secret-output-redact': `require('child_process').${api}(process.execPath, { input: 'setTimeout(()=>{}, 30000)' }, undefined);`,
+      'pm-output-cap': `if (require.main===module) { ${ctxScript('last')} }`,
+    });
+    const { env } = parEnv({ AUTOPILOT_PTC_DIR: dir, AUTOPILOT_PTC_TIMEOUT_MS: '500', AUTOPILOT_HOOK_PM_OUTPUT_CAP: '1' });
+    const r = spawnSync(process.execPath, [path.join(HOOKS, 'post-tool-chain.js'), '--parallel', 'secret-output-redact', 'pm-output-cap'], {
+      input: BASH, env, encoding: 'utf8', timeout: 3000, killSignal: 'SIGKILL',
+    });
+    assert.strictEqual(r.signal, null, r.stderr);
+    assert.match(r.stderr, /post-tool-chain: secret-output-redact timed out after 500ms\n/);
+    assert.strictEqual(chainEffects(r).context, 'last');
+  });
+}
+
+test('parallel: opt-in-multiplexer alone keeps its own timeout, not a 1s floor', () => {
+  const dir = fakeDir({
+    'opt-in-multiplexer': `module.exports={hasEnabled:()=>true}; if (require.main===module) { setTimeout(() => { process.stdout.write(JSON.stringify({hookSpecificOutput:{hookEventName:'PostToolUse',permissionDecision:'deny',permissionDecisionReason:'late-deny'}})); }, 750); }`,
+  });
+  const { env } = parEnv({ AUTOPILOT_PTC_DIR: dir, AUTOPILOT_PTC_TIMEOUT_MS: '500' });
+  const r = spawnSync(process.execPath, [path.join(HOOKS, 'post-tool-chain.js'), '--parallel', 'opt-in-multiplexer'], {
+    input: BASH, env, encoding: 'utf8', timeout: 3000, killSignal: 'SIGKILL',
+  });
+  assert.strictEqual(r.signal, null, r.stderr);
+  assert.match(r.stderr, /post-tool-chain: opt-in-multiplexer timed out after 500ms\n/);
+  assert.doesNotMatch(r.stdout, /late-deny/);
+});
+
+test('parallel: HOOK_CHAIN=0 times the child from spawn with timeoutMs, not a 1s floor', () => {
+  const dir = fakeDir({
+    'secret-output-redact': `setTimeout(() => { process.stdout.write(${JSON.stringify(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PostToolUse', permissionDecision: 'deny', permissionDecisionReason: 'late-deny' } }))}); process.exit(0); }, 750);`,
+  });
+  const { env } = parEnv({ AUTOPILOT_PTC_DIR: dir, AUTOPILOT_PTC_TIMEOUT_MS: '500', AUTOPILOT_HOOK_CHAIN: '0' });
+  const started = Date.now();
+  const r = spawnSync(process.execPath, [path.join(HOOKS, 'post-tool-chain.js'), '--parallel', 'secret-output-redact'], {
+    input: BASH, env, encoding: 'utf8', timeout: 3000, killSignal: 'SIGKILL',
+  });
+  assert.ok(Date.now() - started < 3000, `chain took ${Date.now() - started}ms`);
+  assert.strictEqual(r.signal, null, r.stderr);
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.match(r.stderr, /post-tool-chain: secret-output-redact timed out after 500ms\n/);
+  assert.doesNotMatch(r.stdout, /late-deny/);
+});
+
+test('parallel: a sync child inside an exit listener that burns the cap is a timeout', () => {
+  const dir = fakeDir({
+    'secret-output-redact': `process.on('exit', () => { try { require('child_process').spawnSync(process.execPath, ['-e', 'setTimeout(()=>{}, 30000)']); } catch (e) {} }); ${ctxScript('should-drop')}`,
+    'pm-output-cap': `if (require.main===module) { ${ctxScript('last')} }`,
+  });
+  const { env } = parEnv({ AUTOPILOT_PTC_DIR: dir, AUTOPILOT_PTC_TIMEOUT_MS: '500', AUTOPILOT_HOOK_PM_OUTPUT_CAP: '1' });
+  const started = Date.now();
+  const r = spawnSync(process.execPath, [path.join(HOOKS, 'post-tool-chain.js'), '--parallel', 'secret-output-redact', 'pm-output-cap'], {
+    input: BASH, env, encoding: 'utf8', timeout: 3000, killSignal: 'SIGKILL',
+  });
+  assert.ok(Date.now() - started < 3000, `chain took ${Date.now() - started}ms`);
+  assert.strictEqual(r.signal, null, r.stderr);
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.match(r.stderr, /post-tool-chain: secret-output-redact timed out after 500ms\n/);
+  assert.doesNotMatch(r.stdout, /should-drop/);
+  assert.strictEqual(chainEffects(r).context, 'last');
+});
+
+test('parallel: a member timeout of 200ms is kept and is not lengthened to the cap', () => {
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'ptc-own-to-'));
+  const mark = path.join(scratch, 'ms');
+  const dir = fakeDir({
+    'secret-output-redact': `const { spawnSync } = require('child_process'); const t = Date.now(); spawnSync(process.execPath, ['-e', 'setTimeout(()=>{}, 30000)'], { timeout: 200 }); fs.writeFileSync(${JSON.stringify(mark)}, String(Date.now() - t));`,
+    'pm-output-cap': `if (require.main===module) { ${ctxScript('last')} }`,
+  });
+  const { env } = parEnv({ AUTOPILOT_PTC_DIR: dir, AUTOPILOT_PTC_TIMEOUT_MS: '1500', AUTOPILOT_HOOK_PM_OUTPUT_CAP: '1' });
+  const r = spawnSync(process.execPath, [path.join(HOOKS, 'post-tool-chain.js'), '--parallel', 'secret-output-redact', 'pm-output-cap'], {
+    input: BASH, env, encoding: 'utf8', timeout: 3000, killSignal: 'SIGKILL',
+  });
+  assert.strictEqual(r.signal, null, r.stderr);
+  assert.doesNotMatch(r.stderr, /timed out/);
+  assert.strictEqual(chainEffects(r).context, 'last');
+  const ms = Number(fs.readFileSync(mark, 'utf8'));
+  assert.ok(ms < 400, `member timeout ran for ${ms}ms`);
+});
+
+test('parallel: sync child_process functions are the original references after a member and after a throw', () => {
+  const cp = require('child_process');
+  const orig = { spawnSync: cp.spawnSync, execFileSync: cp.execFileSync, execSync: cp.execSync };
+  let seen;
+  const ran = capture(() => {
+    seen = require('child_process');
+    const { spawnSync, execFileSync, execSync } = seen;
+    assert.notStrictEqual(spawnSync, orig.spawnSync);
+    assert.notStrictEqual(execFileSync, orig.execFileSync);
+    assert.notStrictEqual(execSync, orig.execSync);
+    spawnSync(process.execPath, ['-e', 'process.exit(0)']);
+    return 0;
+  }, { script: true, capMs: 2000 });
+  assert.strictEqual(ran.timedOut, false);
+  assert.strictEqual(seen.spawnSync, orig.spawnSync);
+  assert.strictEqual(seen.execFileSync, orig.execFileSync);
+  assert.strictEqual(seen.execSync, orig.execSync);
+  let seenThrow;
+  const thrown = capture(() => {
+    seenThrow = require('child_process');
+    throw new Error('kaput');
+  }, { script: true, capMs: 500 });
+  assert.strictEqual(thrown.code, 1);
+  assert.match(thrown.err.toString(), /kaput/);
+  assert.strictEqual(seenThrow.spawnSync, orig.spawnSync);
+  assert.strictEqual(seenThrow.execFileSync, orig.execFileSync);
+  assert.strictEqual(seenThrow.execSync, orig.execSync);
+});
+
+test('CLI: an unknown pre member is skipped and a denying member still blocks', () => {
+  const dir = fakeDir({
+    'bash-workdir-prefix': `process.stdout.write(${JSON.stringify(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow' } }))});`,
+    'claude-home-read-guard': `process.stdout.write(${JSON.stringify(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'blocked' } }))});`,
+  });
+  const { env } = parEnv({ AUTOPILOT_PTC_DIR: dir, AUTOPILOT_PTC_TIMEOUT_MS: '1500' });
+  const input = JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'true' }, session_id: 's' });
+  const r = spawnSync(process.execPath, [path.join(HOOKS, 'post-tool-chain.js'), '--pre', 'removed-member', 'bash-workdir-prefix', 'claude-home-read-guard'], {
+    input, env, encoding: 'utf8', timeout: 20000,
+  });
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.match(r.stderr, /unknown member\(s\): removed-member/);
+  assert.match(r.stdout, /"permissionDecision":"deny"/);
+  assert.match(r.stdout, /blocked/);
 });

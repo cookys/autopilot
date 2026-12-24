@@ -31,6 +31,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const vm = require('vm');
 const { parsePureContext } = require('./_shared/hook-output.js');
 const optIn = require('./_shared/opt-in.js');
 
@@ -39,6 +40,7 @@ const optIn = require('./_shared/opt-in.js');
 const MEMBERS = ['intent-capture', 'reload-watch', 'audit-log', 'log-error', 'failure-escalation'];
 
 // Thrown by the swapped process.exit so a member that still calls process.exit directly ends only itself.
+class MemberCapCut extends Error {}
 class MemberExit extends Error {
   constructor(code) { super(`member called process.exit(${code})`); this.code = code; }
 }
@@ -115,9 +117,21 @@ function restoreProcess(snap) {
   purgeModules();
 }
 
-// Runs fn() with stdout/stderr/exit captured and process-wide state restored; returns { code, out, err }.
+// Runs fn() with stdout/stderr/exit captured and process-wide state restored; returns { code, out, err, timedOut }.
 // 'exit' listeners the member added run before the restore, as they would in its own process.
 // options.script: an uncaught error is that member's exit 1 (standalone behaviour) instead of fail-open.
+// options.capMs: the member body and its exit listeners run under a vm time cap. Restoring process-wide
+// state stays outside that cap: a timeout aborts the script without running finally blocks inside it.
+const memberCapKey = Symbol.for('autopilot.post-tool-chain.member-cap');
+const memberCapScript = new vm.Script('globalThis[Symbol.for("autopilot.post-tool-chain.member-cap")]()');
+function runMemberWithinCap(fn, timeoutMs) {
+  globalThis[memberCapKey] = fn;
+  try {
+    memberCapScript.runInThisContext({ timeout: timeoutMs });
+  } finally {
+    delete globalThis[memberCapKey];
+  }
+}
 function capture(fn, options = {}) {
   const out = [];
   const err = [];
@@ -183,11 +197,16 @@ function capture(fn, options = {}) {
     throw new MemberExit(code);
   };
 
-  try {
+  let timedOut = false;
+  let capState = null;
+  let restoreSyncChild = null;
+  const memberBody = () => {
     try {
       const result = fn();
+      if (capState && capState.cut) throw new MemberCapCut();
       if (!frozen) code = exitStatus(result);
     } catch (e) {
+      if (e instanceof MemberCapCut || (capState && capState.cut)) throw e instanceof MemberCapCut ? e : new MemberCapCut();
       if (!frozen) {
         if (e instanceof MemberExit) {
           code = e.code;
@@ -200,14 +219,35 @@ function capture(fn, options = {}) {
         }
       }
     }
+    if (capState && capState.cut) throw new MemberCapCut();
     if (!frozen) runExitListeners(code, false);
+    // An exit listener can swallow the sync-child cut (try/catch). The flag is the record; the same timeout path applies.
+    if (capState && capState.cut) throw new MemberCapCut();
+  };
+  try {
+    if (options.capMs) {
+      capState = { cut: false, deadline: Date.now() + options.capMs };
+      // require.cache was just purged, so a member that destructures the sync helpers at load binds these.
+      restoreSyncChild = patchSyncChildProcess(capState);
+    }
+    if (options.capMs) runMemberWithinCap(memberBody, options.capMs);
+    else memberBody();
+  } catch (e) {
+    if (e && e.code === 'ERR_SCRIPT_EXECUTION_TIMEOUT') {
+      frozen = true;
+      timedOut = true;
+    } else if (e instanceof MemberCapCut || (capState && capState.cut)) {
+      frozen = true;
+      timedOut = true;
+    } else throw e;
   } finally {
+    if (restoreSyncChild) restoreSyncChild();
     process.stdout.write = realOut;
     process.stderr.write = realErr;
     process.exit = realExit;
     restoreProcess(snap);
   }
-  return { code, out: Buffer.concat(out), err: Buffer.concat(err) };
+  return { code, out: Buffer.concat(out), err: Buffer.concat(err), timedOut };
 }
 
 /**
@@ -322,8 +362,70 @@ function preBashSkip(stem, toolName, command) {
 }
 const DECISION_RANK = { deny: 3, ask: 2, allow: 1 };
 
-const { Worker, isMainThread, parentPort, workerData } = require('worker_threads');
-const { spawn } = require('child_process');
+const childProcess = require('child_process');
+const { spawn } = childProcess;
+
+// The vm cap cannot interrupt a blocking spawnSync / execFileSync / execSync. While a member runs under
+// capMs, those three exports are the originals narrowed to the time still left (at least 1ms). Async spawn
+// stays the original. Restored in capture's finally, including when the member throws or times out.
+function patchSyncChildProcess(capState) {
+  const cp = require('child_process');
+  const saved = { spawnSync: cp.spawnSync, execFileSync: cp.execFileSync, execSync: cp.execSync };
+  const call = (orig, kind) => function cappedSync(...args) {
+    const remaining = capState.deadline - Date.now();
+    if (remaining <= 0) {
+      capState.cut = true;
+      throw new MemberCapCut();
+    }
+    const copy = args.slice();
+    // Options live in a fixed slot: execSync(command, options); spawnSync/execFileSync
+    // (file, args, options) or (file, options) when the second argument is not an array.
+    // An explicit undefined or null still occupies that slot — appending past it is ignored
+    // (or, for execFileSync, a non-array second argument is the options and a third is dropped).
+    const isOptionSlot = (value) => value === undefined || value === null || isPlainObject(value);
+    let optIndex = -1;
+    if (kind === 'exec') {
+      if (copy.length >= 2 && isOptionSlot(copy[1])) optIndex = 1;
+    } else if (copy.length >= 2 && isPlainObject(copy[1])) {
+      optIndex = 1;
+    } else if (copy.length >= 3 && isOptionSlot(copy[2])) {
+      optIndex = 2;
+    } else if (copy.length === 2 && !Array.isArray(copy[1]) && isOptionSlot(copy[1])) {
+      optIndex = 1;
+    }
+    const given = optIndex >= 0 && isPlainObject(copy[optIndex]) ? copy[optIndex] : {};
+    const callerTimeout = Number.isFinite(given.timeout) ? given.timeout : Infinity;
+    const timeout = Math.max(1, Math.min(callerTimeout, Math.floor(remaining)));
+    const imposed = callerTimeout > remaining;
+    const opts = { ...given, timeout };
+    if (opts.killSignal == null) opts.killSignal = 'SIGKILL';
+    if (optIndex >= 0) copy[optIndex] = opts;
+    else copy.push(opts);
+    try {
+      const result = orig.apply(this, copy);
+      if (imposed && result && result.error && result.error.code === 'ETIMEDOUT') {
+        capState.cut = true;
+        throw new MemberCapCut();
+      }
+      return result;
+    } catch (e) {
+      if (e instanceof MemberCapCut) throw e;
+      if (imposed && e && e.code === 'ETIMEDOUT') {
+        capState.cut = true;
+        throw new MemberCapCut();
+      }
+      throw e;
+    }
+  };
+  cp.spawnSync = call(saved.spawnSync, 'spawn');
+  cp.execFileSync = call(saved.execFileSync, 'execFile');
+  cp.execSync = call(saved.execSync, 'exec');
+  return () => {
+    cp.spawnSync = saved.spawnSync;
+    cp.execFileSync = saved.execFileSync;
+    cp.execSync = saved.execSync;
+  };
+}
 const CHAIN_MEMBERS = ['intent-capture', 'audit-log', 'log-error'];
 
 function isPlainObject(value) {
@@ -447,10 +549,12 @@ function mergeResults(results, event = 'PostToolUse') {
   return { code: 0, out: Buffer.from(`${JSON.stringify(merged)}\n`), err };
 }
 
-function workerBootstrap(data) {
+// One member after another on this thread. Each keeps its own cap: the vm watchdog stops a busy member,
+// its result is "timed out" (allow) and the next one runs. A member's fd 0/1/2 calls are redirected for the whole loop.
+function runExecutor(units, stdin, dir, results) {
   const originalRead = fs.readFileSync;
   const originalWrite = fs.writeSync;
-  const input = Buffer.from(data.stdin);
+  const input = Buffer.from(stdin);
   fs.readFileSync = function (file, options) {
     if (file !== 0 && file !== '/dev/stdin') return originalRead.apply(this, arguments);
     const encoding = typeof options === 'string' ? options : options && options.encoding;
@@ -471,131 +575,58 @@ function workerBootstrap(data) {
     (fd === 1 ? process.stdout : process.stderr).write(bytes);
     return bytes.length;
   };
-
-  for (let i = 0; i < data.units.length; i++) {
-    const unit = data.units[i];
-    const start = Date.now();
-    parentPort.postMessage({ start: i });
-    const script = path.join(data.dir, `${unit.stem}.js`);
-    let result;
-    if (CHAIN_MEMBERS.includes(unit.stem)) {
-      result = capture(() => require(script).runHook(data.stdin));
-    } else {
+  try {
+    for (const unit of units) {
+      const start = Date.now();
+      const script = path.join(dir, `${unit.stem}.js`);
       const argv = process.argv;
+      let memberResult;
       try {
-        process.argv = [process.execPath, script, ...unit.args];
-        result = capture(() => {
-          delete require.cache[script];
-          require('module')._load(script, null, true);
-          return process.exitCode || 0;
-        }, { script: true });
+        if (CHAIN_MEMBERS.includes(unit.stem)) {
+          memberResult = capture(() => require(script).runHook(stdin), { capMs: unit.timeoutMs });
+        } else {
+          process.argv = [process.execPath, script, ...unit.args];
+          memberResult = capture(() => {
+            delete require.cache[script];
+            require('module')._load(script, null, true);
+            return process.exitCode || 0;
+          }, { script: true, capMs: unit.timeoutMs });
+        }
       } finally {
         process.argv = argv;
       }
+      if (memberResult.timedOut) {
+        results[unit.index] = {
+          stem: unit.stem,
+          code: 0,
+          ms: unit.timeoutMs,
+          out: Buffer.alloc(0),
+          err: Buffer.from(`post-tool-chain: ${unit.stem} timed out after ${unit.timeoutMs}ms\n`)
+        };
+        continue;
+      }
+      results[unit.index] = {
+        stem: unit.stem,
+        ms: Date.now() - start,
+        code: memberResult.code,
+        out: memberResult.out,
+        err: memberResult.err
+      };
     }
-    parentPort.postMessage({ done: i, ms: Date.now() - start, ...result });
+  } finally {
+    fs.readFileSync = originalRead;
+    fs.writeSync = originalWrite;
   }
 }
 
-if (!isMainThread && workerData && workerData.ptc) {
-  workerBootstrap(workerData.ptc);
-}
-
-function runExecutor(units, stdin, dir, results) {
-  return new Promise((resolve) => {
-    const launch = (first) => {
-      if (first >= units.length) {
-        resolve();
-        return;
-      }
-
-      const remaining = units.slice(first);
-      let worker;
-      let current = 0;
-      let timer;
-      let retired = false;
-
-      const fail = (error) => {
-        if (retired) return;
-        retired = true;
-        clearTimeout(timer);
-        const unit = remaining[current];
-        if (unit) {
-          const message = error && error.stack ? error.stack : String(error);
-          results[unit.index] = {
-            stem: unit.stem,
-            code: 1,
-            out: Buffer.alloc(0),
-            err: Buffer.from(`${message}\n`)
-          };
-        }
-        if (worker) worker.unref();
-        launch(first + current + 1);
-      };
-
-      try {
-        worker = new Worker(__filename, {
-          workerData: { ptc: { stdin, dir, units: remaining } },
-          stdout: true,
-          stderr: true
-        });
-      } catch (error) {
-        fail(error);
-        return;
-      }
-
-      worker.stdout.resume();
-      worker.stderr.resume();
-      worker.on('message', (message) => {
-        if (retired) return;
-        if (message.start !== undefined) {
-          if (message.start !== current || timer) return;
-          const unit = remaining[current];
-          timer = setTimeout(() => {
-            if (retired) return;
-            retired = true;
-            results[unit.index] = {
-              stem: unit.stem,
-              code: 0, ms: unit.timeoutMs,
-              out: Buffer.alloc(0),
-              err: Buffer.from(`post-tool-chain: ${unit.stem} timed out after ${unit.timeoutMs}ms\n`)
-            };
-            worker.terminate();
-            worker.unref();
-            launch(first + current + 1);
-          }, unit.timeoutMs);
-        } else if (message.done !== undefined) {
-          if (message.done !== current || !timer) return;
-          clearTimeout(timer);
-          timer = undefined;
-          const unit = remaining[current];
-          results[unit.index] = {
-            stem: unit.stem,
-            ms: message.ms,
-            code: message.code,
-            out: Buffer.from(message.out),
-            err: Buffer.from(message.err)
-          };
-          current++;
-          if (current === remaining.length) {
-            retired = true;
-            worker.unref();
-            resolve();
-          }
-        }
-      });
-      worker.on('error', fail);
-      worker.on('exit', (code) => {
-        if (!retired) fail(new Error(`Executor worker exited before completing its units (code ${code})`));
-      });
-    };
-
-    launch(0);
-  });
-}
-
-function runMultiplexer(unit, stdin, dir, timeoutMs) {
-  return new Promise((resolve) => {
+// The cap's timer starts in arm(), after the members on this thread are done: while they hold the thread no result
+// of this child can be read, and a timer that fires first would drop an answer the child already gave.
+// That remaining-time wait (and its 1s floor) is only for that deferred arm. immediate starts the original
+// timeoutMs as soon as the child is spawned — the AUTOPILOT_HOOK_CHAIN=0 path, where every member is a child.
+function runMultiplexer(unit, stdin, dir, timeoutMs, immediate = false) {
+  let arm;
+  const done = new Promise((resolve) => {
+    const started = Date.now();
     const out = [];
     const err = [];
     const child = spawn(process.execPath, [path.join(dir, `${unit.stem}.js`), ...unit.args], {
@@ -604,13 +635,14 @@ function runMultiplexer(unit, stdin, dir, timeoutMs) {
     });
     let settled = false;
     let failed = false;
+    let timer;
     const finish = (code, output = out, errors = err) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       resolve({ stem: unit.stem, code, out: Buffer.concat(output), err: Buffer.concat(errors) });
     };
-    const timer = setTimeout(() => {
+    const killChild = () => {
       try {
         if (child.pid) process.kill(-child.pid, 'SIGKILL');
       } catch {}
@@ -619,7 +651,13 @@ function runMultiplexer(unit, stdin, dir, timeoutMs) {
       }
       try { child.unref(); } catch {}
       finish(0, [], [Buffer.from(`post-tool-chain: ${unit.stem} timed out after ${timeoutMs}ms\n`)]);
-    }, timeoutMs);
+    };
+    const startTimer = (delay) => {
+      if (settled || timer) return;
+      timer = setTimeout(killChild, delay);
+    };
+    arm = () => startTimer(Math.max(timeoutMs - (Date.now() - started), 1000));
+    if (immediate) startTimer(timeoutMs);
     child.stdout.on('data', (bytes) => out.push(bytes));
     child.stderr.on('data', (bytes) => err.push(bytes));
     child.stdin.on('error', () => {});
@@ -630,6 +668,7 @@ function runMultiplexer(unit, stdin, dir, timeoutMs) {
     child.on('close', (code) => finish(failed || code === null ? 1 : code));
     child.stdin.end(stdin);
   });
+  return { done, arm };
 }
 
 // AUTOPILOT_HOOK_CHAIN=0 (exactly): rollback switch. Every selected member runs as its own node process again
@@ -684,21 +723,28 @@ async function runParallel({ stdin, members, event = 'PostToolUse' }) {
   }
 
   const results = new Array(units.length);
+  // Nothing runs on this thread: no result is held back, so the children keep their own timeout from the start.
+  const immediate = process.env.AUTOPILOT_HOOK_CHAIN === '0' || units.every((unit) => unit.stem === 'opt-in-multiplexer');
   const executorUnits = [];
   const pending = [];
+  const arms = [];
   for (let index = 0; index < units.length; index++) {
     const unit = units[index];
     const timeoutMs = Math.min(unit.timeoutMs, cap);
     if (unit.stem === 'opt-in-multiplexer' || process.env.AUTOPILOT_HOOK_CHAIN === '0') {
       const start = Date.now();
-      pending.push(runMultiplexer(unit, stdin, dir, timeoutMs).then((result) => {
+      const child = runMultiplexer(unit, stdin, dir, timeoutMs, immediate);
+      arms.push(child.arm);
+      pending.push(child.done.then((result) => {
         results[index] = { ...result, ms: Date.now() - start };
       }));
     } else {
       executorUnits.push({ ...unit, index, timeoutMs });
     }
   }
-  pending.push(runExecutor(executorUnits, stdin, dir, results));
+  if (pending.length && executorUnits.length) await new Promise((done) => setImmediate(done));
+  runExecutor(executorUnits, stdin, dir, results);
+  for (const arm of arms) arm();
   await Promise.all(pending);
   for (const { stem, code, out, ms } of results) {
     if (lookup(stem) === 'run') recordGate(stem, gateResult(code, out), ms, stdin);

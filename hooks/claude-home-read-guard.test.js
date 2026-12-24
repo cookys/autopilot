@@ -3607,3 +3607,63 @@ test('守門修正 gf6-r4', () => {
   driftPasses("grep -n fleet-drift a.js | grep -F '$'");
   driftStays('grep -n fleet-drift a.js | grep -F "$X"', 'grep -n fleet-drift a.js | grep -F $X');
 });
+
+test('hp5: retargeting a symlink between two handle() calls is judged again', () => {
+  const root = path.join(temp, 'hp5-link');
+  fs.mkdirSync(root, { recursive: true });
+  const outside = path.join(root, 'outside.txt');
+  const inside = path.join(operator, '.claude', 'hp5-secret.txt');
+  fs.writeFileSync(outside, 'ok\n');
+  fs.writeFileSync(inside, 'secret\n');
+  const link = path.join(root, 'link');
+  fs.symlinkSync(outside, link);
+  allowed(call('Read', { file_path: link }));
+  fs.unlinkSync(link);
+  fs.symlinkSync(inside, link);
+  denied(call('Read', { file_path: link }));
+});
+
+test('hp5: the same relative path is allowed before cd and denied after cd', () => {
+  const safe = path.join(temp, 'hp5-safe');
+  fs.mkdirSync(path.join(safe, '.claude'), { recursive: true });
+  fs.writeFileSync(path.join(safe, '.claude', 'settings.json'), '{}\n');
+  fs.writeFileSync(path.join(operator, '.claude', 'settings.json'), '{}\n');
+  allowed(call('Bash', { command: `cd ${safe} && cat .claude/settings.json` }));
+  denied(call('Bash', { command: `cd ${safe} && cat .claude/settings.json && cd ${operator} && cat .claude/settings.json` }));
+});
+
+test('wide globs that expand into the config directory are denied', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'chg-wide-'));
+  const seat = path.join(root, 'seat');
+  const cfg = path.join(seat, '.claude');
+  fs.mkdirSync(cfg, { recursive: true });
+  fs.writeFileSync(path.join(cfg, 'settings.json'), '{}\n');
+  fs.mkdirSync(path.join(seat, 'notes'));
+  fs.writeFileSync(path.join(seat, 'notes', 'a.txt'), 'a\n');
+  fs.symlinkSync(cfg, path.join(seat, 'alias'));
+  const extra = { HOME: seat, AUTOPILOT_CLAUDE_HOME_ROOTS: root, AUTOPILOT_CLAUDE_HOME_REDLINE_ACCOUNTS: '*' };
+  const bash = (command) => call('Bash', { command }, extra, root);
+  try {
+    for (const command of [
+      `cat ${seat}/*`,
+      `cat ${seat}/*/*`,
+      `cat ${seat}/.*`,
+      `cat ${seat}/.[c]laude/settings.json`,
+      `cat ${seat}/.{claude,notes}/settings.json`,
+      `cat ${seat}/alias/*`,
+    ]) denied(bash(command));
+    const once = bash(`cat ${seat}/alias/settings.json`);
+    const twice = bash(`cat ${seat}/alias/settings.json ${seat}/alias/settings.json`);
+    assert.deepStrictEqual(twice, once);
+    const onceOk = bash(`cat ${seat}/notes/a.txt`);
+    const twiceOk = bash(`cat ${seat}/notes/a.txt ${seat}/notes/a.txt`);
+    assert.deepStrictEqual(twiceOk, onceOk);
+    const box = path.join(seat, 'box');
+    fs.mkdirSync(box);
+    fs.writeFileSync(path.join(box, 'a.txt'), 'a\n');
+    allowed(bash(`cat ${box}/a.txt`));
+    fs.rmSync(box, { recursive: true });
+    fs.symlinkSync(cfg, box);
+    denied(bash(`cat ${box}/a.txt`));
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});

@@ -273,3 +273,32 @@ test('selectFailureCounter: boundary — exactly staleMs old counts as fresh', (
   assert.equal(r.current, '.failure_count_a');
   assert.deepEqual(r.stale, []);
 });
+
+test('streaming seven-byte chunks match the original whole-text parser', () => {
+  const lib = require('./state-checkpoint-lib');
+  const row = (type, content) => JSON.stringify({type, message: {content}});
+  const source = [row('user', '你好世界'), '{bad', row('system', 'ignore'), row('assistant', [{type:'tool_use', name:'Bash'}]), row('user', 'x'.repeat(lib.MAX_LINE_BYTES + 1)), row('user', '終')].join('\r\n').replace('{bad\r\n', '{bad\r');
+  for (const input of ['', source]) {
+    const expected = { turns: [], totalRecords: 0, filteredOut: 0, oversizeSkipped: 0, errors: 0 };
+    for (const line of input.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n')) {
+      if (!line.trim()) continue;
+      if (Buffer.byteLength(line) > lib.MAX_LINE_BYTES) { expected.oversizeSkipped++; continue; }
+      expected.totalRecords++;
+      let rec; try { rec = JSON.parse(line); } catch { expected.errors++; continue; }
+      if (rec.type !== 'user' && rec.type !== 'assistant') { expected.filteredOut++; continue; }
+      const turn = lib.extractTurn(rec); if (turn) expected.turns.push(turn);
+    }
+    const scanner = lib.createTranscriptScanner();
+    const bytes = Buffer.from(input);
+    for (let i = 0; i < bytes.length; i += 7) scanner.write(bytes.subarray(i, i + 7));
+    const { totalTurns, inbound, ...actual } = scanner.finish();
+    assert.deepStrictEqual(actual, expected);
+    assert.deepStrictEqual(lib.parseTranscriptText(input), expected);
+    assert.equal(totalTurns, expected.turns.length);
+    assert.deepStrictEqual(inbound, lib.extractUnansweredChannels(input));
+    const bounded = lib.createTranscriptScanner({tailN: 1});
+    bounded.write(bytes);
+    const selected = bounded.finish();
+    assert.deepStrictEqual(lib.buildTranscriptTail(lib.dropToolNoise(selected.turns), {tailN: 1}), lib.buildTranscriptTail(lib.dropToolNoise(expected.turns), {tailN: 1}));
+  }
+});

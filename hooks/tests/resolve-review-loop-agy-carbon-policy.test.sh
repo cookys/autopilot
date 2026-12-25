@@ -18,6 +18,23 @@ jget() {
   node -e 'const d=JSON.parse(require("fs").readFileSync(0,"utf8"));const v=d[process.argv[1]];process.stdout.write(v===undefined?"":(typeof v==="string"?v:JSON.stringify(v)));' "$1"
 }
 
+# Same vendor mapping as the resolver's family_of (only the families a retreat can name).
+family_of() {
+  local e; e="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
+  case "$e" in
+    *minimax*|*abab*)                        echo minimax ;;
+    *kimi*|*moonshot*)                       echo moonshot ;;
+    *glm*|*zhipu*)                           echo zhipu ;;
+    *grok*|*composer*)                       echo xai ;;
+    *gpt*|*codex*|*o1*|*o3*|*o4*)            echo openai ;;
+    *claude*|*opus*|*sonnet*|*haiku*)        echo anthropic ;;
+    *qwen*|*qwq*)                            echo alibaba ;;
+    *deepseek*)                              echo deepseek ;;
+    *gemini*|*flash*|*bison*)                echo google ;;
+    *)                                       echo unknown ;;
+  esac
+}
+
 # $1 path, $2 engine, $3 runner, $4 extra reviewer lines (may be empty), $5 extra knobs
 write_cfg() {
   {
@@ -61,8 +78,13 @@ assert_eq "$E_RC" "0" "empty rung + unset policy resolves"
 E_OUT="$(cat "$TEST_TMP/empty.out")"
 assert_eq "$(printf '%s' "$E_OUT" | jget reviewer_on_engine_unavailable)" "cloud-fallback" \
   "unset policy becomes cloud-fallback when the rung is empty"
-assert_eq "$(printf '%s' "$E_OUT" | jget reviewer_cloud_fallback_rung)" "$NEON_RUNG" \
-  "empty rung is filled with neon-high@agy"
+assert_eq "$(printf '%s' "$E_OUT" | jget reviewer_engine)" "gemini-4-neon-high" \
+  "the written carbon seat resolves to the live id"
+# Fleet-Task 01MAPY2SXRVQSA1C3FJ4W1CZZQ: the seat was renamed, so the old neon fill would be the
+# seat retreating to itself. With no written retreat the rung is a seat of another family.
+E_RUNG_ENGINE="$(printf '%s' "$E_OUT" | node -e 'const d=JSON.parse(require("fs").readFileSync(0,"utf8"));const r=d.reviewer_cloud_fallback_rung;process.stdout.write(r&&r.engine?String(r.engine):"");')"
+assert_neq "$(family_of "$E_RUNG_ENGINE")" "google" \
+  "empty rung is filled with a different-family seat (${E_RUNG_ENGINE:-none})"
 
 # (b) explicit ask kept (global is also ask)
 B="$TEST_TMP/ask.md"

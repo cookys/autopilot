@@ -1070,13 +1070,13 @@ test('kind=close withholds when the merge commit rewrites a product path the bra
     });
     assert.strictEqual(cli.status, 0, `CLI failed: ${cli.stderr}\n${cli.stdout}`);
     assert.strictEqual(resultCalls(fleet.log).length, 0, allCalls(fleet.log).join(' | '));
-    assert.ok(commentCalls(fleet.log).some((line) => line.includes('有產品碼，等上線')), commentCalls(fleet.log).join(' | '));
+    assert.ok(commentCalls(fleet.log).some((line) => line.includes('分類未通過或分類讀不到（產品碼或先前合併），等上線')), commentCalls(fleet.log).join(' | '));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test('explicit kind=close with product files does not hand in and says 有產品碼，等上線', (t) => {
+test('explicit kind=close with product files does not hand in and says 分類未通過或分類讀不到（產品碼或先前合併），等上線', (t) => {
   const dir = tempDir();
   try {
     const { work } = makeRepo(dir);
@@ -1089,7 +1089,7 @@ test('explicit kind=close with product files does not hand in and says 有產品
     assert.strictEqual(result.status, 0, result.stderr);
     assert.strictEqual(JSON.parse(result.stdout).writeback, 'ok');
     assert.strictEqual(resultCalls(fleet.log).length, 0, allCalls(fleet.log).join(' | '));
-    assert.ok(commentCalls(fleet.log).some((line) => line.includes('有產品碼，等上線')), commentCalls(fleet.log).join(' | '));
+    assert.ok(commentCalls(fleet.log).some((line) => line.includes('分類未通過或分類讀不到（產品碼或先前合併），等上線')), commentCalls(fleet.log).join(' | '));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -1118,7 +1118,7 @@ test('kind=close with an unreadable change list does not hand in', (t) => {
     assert.strictEqual(outcome.writeback, 'ok');
     assert.strictEqual(outcome.handin, undefined);
     assert.strictEqual(resultCalls(fleet.log).length, 0);
-    assert.ok(commentCalls(fleet.log).some((line) => line.includes('有產品碼，等上線')));
+    assert.ok(commentCalls(fleet.log).some((line) => line.includes('分類讀不到，等上線')));
   } finally {
     process.env.PATH = savedPath;
     useFleet(FAIL_FLEET);

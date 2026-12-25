@@ -14,7 +14,9 @@
 //      test or a doc according to stage-event's shared classifier, with no prior
 //      merge for this ticket. Product paths, either side of a rename, or an
 //      unreadable classification do not hand in; a comment says
-//      有產品碼，等上線. An explicit kind=close (CLI or env) uses the same gate.
+//      分類未通過或分類讀不到（產品碼或先前合併），等上線 when the classifier
+//      ran and withheld, or 分類讀不到，等上線 when it could not run. An
+//      explicit kind=close (CLI or env) uses the same gate.
 // Hosts defaults still come from the merged branch (HEAD^1..HEAD^2). The
 // close gate compares the merge commit with its first parent, never the
 // current HEAD, so a later move of HEAD cannot change the hand-in. A writeback problem never fails the

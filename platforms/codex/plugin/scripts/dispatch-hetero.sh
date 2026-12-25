@@ -3556,7 +3556,9 @@ task_fail_line_mode() {
   local status="${1:-}" err="${2:-}"
   case "$status" in
     committed|attached|consumed) printf '%s' skip; return 0 ;;
-    verify_timeout) printf '%s' skip; return 0 ;;
+    # A timeout still comments once (01MADH1YJND6JC30JQXR4DP99G, uncounted: the work landed
+    # and the check was cut short by a slow environment, so it never strikes the ticket).
+    verify_timeout) printf '%s' uncounted; return 0 ;;
     # Preflight refusals (_pf_refuse) stop before any engine runs: not an implementation
     # failure, so no [fail:實作] line and no strike (PM 01M9PG7V95).
     already_merged) printf '%s' skip; return 0 ;;
@@ -22621,20 +22623,9 @@ node "$SELF_DIR/lib/dispatch-usage.js" start --role "${AUTOPILOT_DISPATCH_ROLE:-
   --size "${DISPATCH_SIZE_VALUE:-}" --run-id "${DISPATCH_RUN_ID:-}" --parent-run-id "${LINEAGE_PARENT:-}" --root-run-id "${LINEAGE_ROOT:-}" \
   --started-at "${DISPATCH_STARTED_EPOCH:-}" --runner "$(current_runner_name)" --model "${MODEL:-}" --endpoint "${ENDPOINT:-}" --brief-file "${PROMPT_FILE:-}" \
   --provider-session-id "${PROVIDER_SESSION_ID:-${CHILD_SESSION_ID:-}}" || true
-if [ -n "${HETERO_FLEET_TASK_ID:-}" ]; then
-  # Start note as a COMMENT (01MAAFWRG6WC769C2Z9JP4C0QX): the old `progress` write is a state
-  # update the live hub refuses (next_step_required; a waiting ticket is not running) and its
-  # stderr was swallowed, so patrols read no progress at all. `fleet task comment` is
-  # state-independent and lands. Fail-soft: a refusal is ONE stderr line; the dispatch goes on.
-  _ftn_branch="${BRANCH:--}"
-  _ftn_base="${BASE_SHA:0:12}"
-  [ -n "$_ftn_base" ] || _ftn_base="-"
-  _ftn_err="$(node "$SELF_DIR/lib/fleet-task-ref.js" comment "$HETERO_FLEET_TASK_ID" \
-    "[dispatch:${AUTOPILOT_DISPATCH_ROLE:-implementer}] run_id=${DISPATCH_RUN_ID:-unknown} engine=$(current_runner_name)/${MODEL:--} branch=${_ftn_branch} base=${_ftn_base} start" 2>&1 >/dev/null)"
-  if [ -n "$_ftn_err" ]; then
-    echo "dispatch-hetero: fleet-task start note failed: ${_ftn_err%%$'\n'*}" >&2
-  fi
-fi
+# Start notes to the fleet task are gone (01MADH1YJND6JC30JQXR4DP99G): a dispatch start
+# writes no ticket line — the run is located from the local usage ledger
+# (node lib/dispatch-usage.js list --task <id>); only the failure paths still comment.
 [ -n "${DISPATCH_QUIET:-}" ] || echo "dispatch-hetero: run_id=${DISPATCH_RUN_ID} manifest=${MANIFEST_FILE:-none} log=${LOG} (watch: scripts/dispatch-status.js --run ${DISPATCH_RUN_ID})" >&2
 if detach_on && [ -n "$LEDGER" ] && [ -n "$RUN_ID" ] && [ -n "$STAGE" ] && [ "${HAVE_SETSID:-0}" -eq 1 ]; then
   RESULTS_DIR="${LEDGER}.results"

@@ -98,7 +98,7 @@ fs.writeFileSync(process.argv[i + 1], process.env.STUB_OUTPUT);
   // a reviewer-role request to the lead mode is refused
   const bad = spawnSync(process.execPath, [require('../transport').PROVIDER], {
     input: JSON.stringify({ schema_version: 1, request_id: 'r', role: 'reviewer', payload: { format: 'case_content', content: 'x' } }),
-    env: { PATH: process.env.PATH, QRP_TRANSPORT: 'cli', QRP_CLI_KIND: 'codex', QRP_CLI_BIN: stub, QRP_MODEL: 'm', QRP_PROVIDER: 'p', QRP_PROMPT_MODE: 'lead' },
+    env: { PATH: process.env.PATH, AUTOPILOT_ACCOUNTS_DIR: path.join(tmp, 'no-such-accounts'), QRP_TRANSPORT: 'cli', QRP_CLI_KIND: 'codex', QRP_CLI_BIN: stub, QRP_MODEL: 'm', QRP_PROVIDER: 'p', QRP_PROMPT_MODE: 'lead' },
     encoding: 'utf8',
   });
   assert.notStrictEqual(bad.status, 0);

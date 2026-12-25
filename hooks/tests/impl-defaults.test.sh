@@ -5,7 +5,7 @@
 #   --runner grok, no --model       -> grok-4.7 @ low        (official:implementer:grok-4.7:grok:194)
 #   --runner codex                  -> gpt-6.1-terra @ low     (scorecard event 38)
 #   --runner opencode              -> opencode-go/beam-free, no variant (official:implementer:opencode-go/beam-free:opencode:339)
-#   --runner agy                   -> gemini-4-hydrogen-low @ low (official scorecard event 37)
+#   --runner agy                   -> gemini-helium-low @ low (the fleet pool runnerDefaults.agy.implementer)
 # An explicit --model / --effort always wins. Stub binaries only: never a real CLI.
 . "$(dirname "$0")/lib.sh"
 pin_fake_build_host
@@ -200,23 +200,26 @@ assert_eq "1" "$(grep -c -x -e opencode-go/beam-free "$OC_ARGV")" "opencode defa
 assert_eq "0" "$(grep -c -e '--variant' -e 'xhigh' "$OC_ARGV")" "opencode default: no --variant and no xhigh in argv"
 assert_recorded "opencode default" opencode-go/beam-free default
 
-# Case 4: --runner agy without --model -> gemini-4-hydrogen-low @ low (never carbon); explicit carbon still passes through.
+# Case 4: --runner agy without --model -> the fleet pool default gemini-helium-low @ low (never carbon);
+# an explicit gemini-4-carbon-* is renamed to gemini-4-neon-high with one notice line.
 # An explicit --runner never enters the implicit-local-default block, so this call never walks the
-# local-busy fallback: the seat comes from the agy runner default (dispatch-hetero.sh:10602), not a
-# published pool — no write_pool here.
+# local-busy fallback: the seat comes from the agy runner default (dispatch-hetero.sh agy_default_model),
+# not a published pool — no write_pool here.
 clear_pool
 : > "$AGY_SPAWN"
 run_case agy-default --runner agy --agy-bin "$STUB_AGY"
 assert_eq "0" "$EXIT" "agy default: exits 0 ($OUT)"
-assert_eq "1" "$(grep -c -x -e gemini-4-hydrogen-low "$AGY_SPAWN")" "agy default: argv carries gemini-4-hydrogen-low"
+assert_eq "1" "$(grep -c -x -e gemini-helium-low "$AGY_SPAWN")" "agy default: argv carries gemini-helium-low"
 assert_eq "0" "$(grep -ciE 'carbon|argon|astra|fable' "$AGY_SPAWN")" "agy default: argv never names carbon|argon|astra|fable"
-assert_recorded "agy default" gemini-4-hydrogen-low low
+assert_recorded "agy default" gemini-helium-low low
 clear_pool
 : > "$AGY_SPAWN"
 run_case agy-carbon --runner agy --model gemini-4-carbon-low --agy-bin "$STUB_AGY"
 assert_eq "0" "$EXIT" "agy explicit carbon: exits 0 ($OUT)"
-assert_eq "1" "$(grep -c -x -e gemini-4-carbon-low "$AGY_SPAWN")" "agy explicit --model gemini-4-carbon-low passes through"
-assert_recorded "agy explicit carbon" gemini-4-carbon-low low
+assert_eq "1" "$(grep -c -x -e gemini-4-neon-high "$AGY_SPAWN")" "agy explicit --model gemini-4-carbon-low is renamed to gemini-4-neon-high"
+assert_eq "0" "$(grep -c -x -e gemini-4-carbon-low "$AGY_SPAWN")" "agy explicit carbon: the old id never reaches argv"
+assert_contains "$OUT" "agy：gemini-4-carbon-low 已改用 gemini-4-neon-high" "agy explicit carbon: the rename notice is printed"
+assert_recorded "agy explicit carbon" gemini-4-neon-high high
 
 # Case 5: explicit grok model + effort pass through unchanged.
 clear_pool
@@ -255,9 +258,9 @@ AUTOPILOT_PACE_FILE="$PACE_AGY" run_case pace-agy --agy-bin "$STUB_AGY" --grok-b
 assert_eq "0" "$EXIT" "pace agy widest: exits 0 ($OUT)"
 assert_contains "$OUT" "local-busy-fallback: candidate source=cache (model-pool role_pools.implementer.cloud)" \
   "pace agy widest: the published pool, not the builtin list, decided the seat"
-assert_eq "1" "$(grep -c -x -e gemini-4-hydrogen-low "$AGY_SPAWN")" "pace agy widest: model gemini-4-hydrogen-low"
+assert_eq "1" "$(grep -c -x -e gemini-helium-low "$AGY_SPAWN")" "pace agy widest: model gemini-helium-low (pool row gemini-4-hydrogen-low renamed)"
 assert_eq "low" "$(awk 'prev=="--effort"{print; exit}{prev=$0}' "$AGY_SPAWN")" "pace agy widest: effort low"
-assert_recorded "pace agy widest" gemini-4-hydrogen-low low
+assert_recorded "pace agy widest" gemini-helium-low low
 assert_no_expensive "pace agy widest" "$AGY_SPAWN"
 clear_pool
 
@@ -348,7 +351,7 @@ clear_pool
 run_case agy-effort-sent --runner agy --model gemini-4-carbon-low --effort high --agy-bin "$STUB_AGY"
 assert_eq "0" "$EXIT" "agy effort sent: exits 0 ($OUT)"
 agy_eff="$(awk 'prev=="--effort"{print; exit}{prev=$0}' "$AGY_SPAWN")"
-assert_eq "low" "$agy_eff" "agy effort sent: stub received low (model suffix wins over --effort high)"
+assert_eq "high" "$agy_eff" "agy effort sent: stub received high (renamed id gemini-4-neon-high encodes the tier)"
 assert_eq "$agy_eff" "$(json_last_get "$OUT" effort)" "agy effort sent: recorded effort equals the stub"
 
 STUB_PI="$TEST_TMP/pi"

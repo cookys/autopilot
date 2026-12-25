@@ -341,7 +341,7 @@ function checkLaneStrict({ lane, engine, model, endpoint, dataClass, runner }, p
   const info = laneEntry(lane, lanesMap);
   const names = [];
   // Bare runner `agy` is the Antigravity/Gemini rail (references/hetero-dispatch.md); its default model is Gemini.
-  if (engine) names.push(String(engine).toLowerCase() === 'agy' ? 'gemini-4-hydrogen-low' : String(engine));
+  if (engine) names.push(String(engine).toLowerCase() === 'agy' ? 'gemini-helium-low' : String(engine));
   if (model && !names.includes(String(model))) names.push(String(model));
 
   if (modelPool.hardClosedClass(dataClass) && dataClass !== 'transcript') {
@@ -602,7 +602,7 @@ function examMaterialGate({ engine, model, endpoint, runner, promptFile, repoDir
 // releases of checkLaneStrict, gathered as one predicate).
 function engineIsLocal({ engine, model, endpoint, runner }) {
   const names = [];
-  if (engine) names.push(String(engine).toLowerCase() === 'agy' ? 'gemini-4-hydrogen-low' : String(engine));
+  if (engine) names.push(String(engine).toLowerCase() === 'agy' ? 'gemini-helium-low' : String(engine));
   if (model && !names.includes(String(model))) names.push(String(model));
   if (endpoint) {
     if (isLocalEndpointName(endpoint, names)) return true;

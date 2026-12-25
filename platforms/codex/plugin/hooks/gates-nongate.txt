@@ -16,6 +16,7 @@ cost-tracker
 design-quality
 dirty-protected-paths
 failure-escalation
+fleet-task-now
 intent-capture
 lead-judge-prefilter
 lease-progress-emit

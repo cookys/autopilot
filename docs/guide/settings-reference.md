@@ -96,6 +96,7 @@ Claude Code compacts when the context reaches **`autoCompactWindow` minus a fixe
 | `dispatch_runs_dir` (config.json) | Dispatch runs directory `convergence-metrics.js` reads when neither `--runs-dir` nor `AUTOPILOT_DISPATCH_RUNS_DIR` is set. Unset = the runtime default. | unset | `AUTOPILOT_DISPATCH_RUNS_DIR` |
 | `AUTOPILOT_BASH_WORKDIR` | Directory the `bash-workdir-prefix` hook runs every Bash call in; overrides config `bash_workdir`. | unset |  |
 | `AUTOPILOT_BASH_WORKDIR_PREFIX` | Set to "0" to disable the PreToolUse Bash workdir cd-prefix hook (`bash-workdir-prefix`). | on |  |
+| `AUTOPILOT_FLEET_TASK_NOW` | Set to "0" to disable the bare `fleet task show <id>` → `--now` rewrite hook (`fleet-task-now`). | on | `AUTOPILOT_BASH_WORKDIR_PREFIX` |
 | `bash_workdir` (config.json) | Map of a session cwd realpath to the directory Bash calls run in; the hook prepends `cd` so the seat need not type it. | unset | `AUTOPILOT_BASH_WORKDIR` |
 | `AUTOPILOT_DEP_CACHE` | Set to "0" to disable runtime dependency cache pruning in `scripts/affected-suites.js`. | on |  |
 | `AUTOPILOT_PRECOMPACT_STDOUT` | Set to "0" to stop the PreCompact hook printing its guidance text for the summarizer. | on |  |

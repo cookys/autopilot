@@ -2354,6 +2354,196 @@
         "41da9d9153f4b5149d8d829935b72284e463d55207e648e3ef00f7e48a6f15b1"
       ],
       "rationale": "P0 skills/dev-flow/SKILL.md:9: frontmatter description shortened for the seat-injection budget. Not-for pre-code design (brainstorm) and quality-pipeline kept. No body rule moved."
+    },
+    {
+      "content_hash": "cde86549ba74128fc6a7faf12c540c625f145d2f443743e091725424e9640553",
+      "disposition": "removed",
+      "rationale": "P0 skills/dev-flow/SKILL.md:85 ('| Behind | Ahead | Status | Action |'). 2026-12-26 slim (01MAPJVKYHJSPXXBVYZZX37ENZ): moved verbatim to skills/dev-flow/references/entry-gates.md."
+    },
+    {
+      "content_hash": "70371c697ff2bb8e9935709f8041fa89bde6600ad5bb443769674b45dccdcc87",
+      "disposition": "removed",
+      "rationale": "P0 skills/dev-flow/SKILL.md:87 ('| 0 | any | Up to date with main | Proceed |'). 2026-12-26 slim (01MAPJVKYHJSPXXBVYZZX37ENZ): moved verbatim to skills/dev-flow/references/entry-gates.md."
+    },
+    {
+      "content_hash": "69a70e2c154a928e65b7e8457916809945e402fe845c2b1d7df1a1fdd3ba41f4",
+      "disposition": "removed",
+      "rationale": "P0 skills/dev-flow/SKILL.md:88 ('| 1-5 | any | Slightly behind | Proceed with note |'). 2026-12-26 slim (01MAPJVKYHJSPXXBVYZZX37ENZ): moved verbatim to skills/dev-flow/references/entry-gates.md."
+    },
+    {
+      "content_hash": "2020d5db29632855165a7089322f24fee0e2c57e12ae197a700f0e3197bc6c73",
+      "disposition": "removed",
+      "rationale": "P0 skills/dev-flow/SKILL.md:89 ('| >5 | 0 | Behind, no local work | Warn user, recommend merg'). 2026-12-26 slim (01MAPJVKYHJSPXXBVYZZX37ENZ): moved verbatim to skills/dev-flow/references/entry-gates.md."
+    },
+    {
+      "content_hash": "462f316a88d0044738f2a640bb81bac5a1a71890ada028a09cebe0d8308f0daf",
+      "disposition": "removed",
+      "rationale": "P0 skills/dev-flow/SKILL.md:90 ('| >5 | >0 | DIVERGED | Flag to user before proceeding |'). 2026-12-26 slim (01MAPJVKYHJSPXXBVYZZX37ENZ): moved verbatim to skills/dev-flow/references/entry-gates.md."
+    },
+    {
+      "content_hash": "ceb2963ee79dc93c3e9e26987f2e8c801efe63938c585f06a2110228b95f15a4",
+      "disposition": "removed",
+      "rationale": "P0 skills/dev-flow/SKILL.md:169 ('| 答案 | 機械判定 | 路由 |'). 2026-12-26 slim (01MAPJVKYHJSPXXBVYZZX37ENZ): moved verbatim to skills/dev-flow/references/unit-loop.md."
+    },
+    {
+      "content_hash": "ca372f369a5c3d46974c1e8bb360d23467fcdcd43ab1bd0ef156c907769b9b53",
+      "disposition": "removed",
+      "rationale": "P0 skills/dev-flow/SKILL.md:172 ('| 命令,但未過紅綠(vacuous)或紅無法成立 | 自動降級 | 同「無驗證」列 |'). 2026-12-26 slim (01MAPJVKYHJSPXXBVYZZX37ENZ): moved verbatim to skills/dev-flow/references/unit-loop.md."
+    },
+    {
+      "content_hash": "8cbd6b46b6174a4a957516b8dd6c58a1fd4ad12f75e3e4180b902490a43cde4a",
+      "disposition": "removed",
+      "rationale": "P0 skills/dev-flow/SKILL.md:175 ('紅綠語意:'). 2026-12-26 slim (01MAPJVKYHJSPXXBVYZZX37ENZ): moved verbatim to skills/dev-flow/references/unit-loop.md."
+    },
+    {
+      "content_hash": "ce8191960a16d54d8a15f5569e19386c1284b76c913e4f12ec960a06b56d9574",
+      "disposition": "removed",
+      "rationale": "P0 skills/dev-flow/SKILL.md:177 ('- base-run = base 的產品碼 + diff 中的驗證 artifact 套上去跑,避免純新增 TDD a'). 2026-12-26 slim (01MAPJVKYHJSPXXBVYZZX37ENZ): moved verbatim to skills/dev-flow/references/unit-loop.md."
+    },
+    {
+      "content_hash": "659ff9b52f83442a6d76ac86b3ae6c89214006b03fd86a9642db70f6708dbb14",
+      "disposition": "removed",
+      "rationale": "P0 skills/dev-flow/SKILL.md:178 ('- 紅的資格 = assertion/行為失敗;基礎設施錯誤(檔案不存在、import error、collect 0)'). 2026-12-26 slim (01MAPJVKYHJSPXXBVYZZX37ENZ): moved verbatim to skills/dev-flow/references/unit-loop.md."
+    },
+    {
+      "content_hash": "9e61b165c62f44fa361d4c39cdc0bfbb500d7a486cee615a697d5c0a5ea4ab17",
+      "disposition": "removed",
+      "rationale": "P0 skills/dev-flow/SKILL.md:179 ('- 紅必須可重現(flaky base-fail 重跑一次確認;不可重現 → 降級)。'). 2026-12-26 slim (01MAPJVKYHJSPXXBVYZZX37ENZ): moved verbatim to skills/dev-flow/references/unit-loop.md."
+    },
+    {
+      "content_hash": "76e77f37a5293caf84569b1ceae1cdbfaa0433d3f254bbd6dd032d3b4ef6f037",
+      "disposition": "removed",
+      "rationale": "P0 skills/dev-flow/SKILL.md:298 ('CLAUDE.md and/or .claude/skill-routing.md for required skill'). 2026-12-26 slim (01MAPJVKYHJSPXXBVYZZX37ENZ): moved verbatim to skills/dev-flow/references/entry-gates.md."
+    },
+    {
+      "content_hash": "c3855d87d39611da6ae0bbee168b22e341bb9a226b77078e3330c64741842c07",
+      "disposition": "removed",
+      "rationale": "P0 skills/dev-flow/SKILL.md:299 ('skill via the Skill tool (reading the file is NOT invoking).'). 2026-12-26 slim (01MAPJVKYHJSPXXBVYZZX37ENZ): moved verbatim to skills/dev-flow/references/entry-gates.md."
+    },
+    {
+      "content_hash": "cada9d8b979afef6f310e108459dd60370ab6d4f43a07e7766157315d0d3f6ac",
+      "disposition": "removed",
+      "rationale": "P0 skills/dev-flow/SKILL.md:300 ('ONLY after:'). 2026-12-26 slim (01MAPJVKYHJSPXXBVYZZX37ENZ): moved verbatim to skills/dev-flow/references/entry-gates.md."
+    },
+    {
+      "content_hash": "34904e6a17c91ae931d222117c79ce233f16b62b3fde957754555e4ab88a49e8",
+      "disposition": "removed",
+      "rationale": "P0 skills/dev-flow/SKILL.md:301 ('(a) every required skill has been invoked via Skill tool, AN'). 2026-12-26 slim (01MAPJVKYHJSPXXBVYZZX37ENZ): moved verbatim to skills/dev-flow/references/entry-gates.md."
+    },
+    {
+      "content_hash": "f19daec7ed16a30c3705c0e5d86bb892d874c0f613457b04607d135424bf35d4",
+      "disposition": "removed",
+      "rationale": "P0 skills/dev-flow/SKILL.md:302 ('(b) one-line summary of \"what this skill told me for this ta'). 2026-12-26 slim (01MAPJVKYHJSPXXBVYZZX37ENZ): moved verbatim to skills/dev-flow/references/entry-gates.md."
+    },
+    {
+      "content_hash": "e3e6c7f362231476505f0b01b9e056eac58371f8cfdc6144d9c34fcd8d04436a",
+      "disposition": "removed",
+      "rationale": "P0 skills/dev-flow/SKILL.md:303 ('session context (either a note or a TaskCreate subtask).'). 2026-12-26 slim (01MAPJVKYHJSPXXBVYZZX37ENZ): moved verbatim to skills/dev-flow/references/entry-gates.md."
+    },
+    {
+      "content_hash": "bf161fbc93c6afc10d0f71513bda4a10dcf3084f89e46614fabc05de0cf7cad6",
+      "disposition": "removed",
+      "rationale": "P0 skills/dev-flow/SKILL.md:304 ('If a module has no skill routing entry, mark N/A with a one-'). 2026-12-26 slim (01MAPJVKYHJSPXXBVYZZX37ENZ): moved verbatim to skills/dev-flow/references/entry-gates.md."
+    },
+    {
+      "content_hash": "f9ff13a6af47533f8e0aff210bb25a8be154139d37674603601224149bdd510d",
+      "disposition": "removed",
+      "rationale": "P0 skills/dev-flow/SKILL.md:306 ('they cannot start until skill routing is confirmed done.'). 2026-12-26 slim (01MAPJVKYHJSPXXBVYZZX37ENZ): moved verbatim to skills/dev-flow/references/entry-gates.md."
+    },
+    {
+      "content_hash": "12210095f3ee1d35b5292899f77d26817a2522e3e703831c170f38f21c6ed042",
+      "disposition": "removed",
+      "rationale": "P0 skills/dev-flow/SKILL.md:340 ('> **Final goal**: [one sentence]'). 2026-12-26 slim (01MAPJVKYHJSPXXBVYZZX37ENZ): moved verbatim to skills/dev-flow/references/entry-gates.md."
+    },
+    {
+      "content_hash": "c5ccf3d913c7d2eaaedc706f0bae95345d00c3d686d277e12b730684a607432b",
+      "disposition": "removed",
+      "rationale": "P0 skills/dev-flow/SKILL.md:341 ('> **Success criteria**: [quantifiable conditions]'). 2026-12-26 slim (01MAPJVKYHJSPXXBVYZZX37ENZ): moved verbatim to skills/dev-flow/references/entry-gates.md."
+    },
+    {
+      "content_hash": "95b5bf8cce1c247598212347f9c71e20b31204c2c65d8b8aa3f05bee81f83ed7",
+      "disposition": "removed",
+      "rationale": "P0 skills/dev-flow/SKILL.md:342 ('> **Scope boundary**: [explicit include/exclude]'). 2026-12-26 slim (01MAPJVKYHJSPXXBVYZZX37ENZ): moved verbatim to skills/dev-flow/references/entry-gates.md."
+    },
+    {
+      "content_hash": "b52f2e033dd8d5995aa3c7fae709ac4481796016c5a184771e4a4f38f11f2780",
+      "disposition": "removed",
+      "rationale": "P0 skills/dev-flow/SKILL.md:368 ('scope boundary why it's explicitly out-of-scope. Do NOT mark'). 2026-12-26 slim (01MAPJVKYHJSPXXBVYZZX37ENZ): moved verbatim to skills/dev-flow/references/entry-gates.md."
+    },
+    {
+      "content_hash": "c7745eaf16330768f61b8a27fcb170d8ca8318c98a5342e7a31845eb5b2ec6ec",
+      "disposition": "removed",
+      "rationale": "P0 skills/dev-flow/SKILL.md:369 ('completed without dimension-by-dimension coverage recorded i'). 2026-12-26 slim (01MAPJVKYHJSPXXBVYZZX37ENZ): moved verbatim to skills/dev-flow/references/entry-gates.md."
+    },
+    {
+      "content_hash": "0f2639e175736bf59c4a584e29425a4a264548af13e8900c6ed1469381c2d015",
+      "disposition": "removed",
+      "rationale": "P0 skills/dev-flow/SKILL.md:374 ('| Dimension | Trigger |'). 2026-12-26 slim (01MAPJVKYHJSPXXBVYZZX37ENZ): moved verbatim to skills/dev-flow/references/entry-gates.md."
+    },
+    {
+      "content_hash": "a47309e2ff67e0e5963b3fb1c8f749a05833369e25d09740e831b5d449de4a28",
+      "disposition": "removed",
+      "rationale": "P0 skills/dev-flow/SKILL.md:376 ('| Source code + tests | Almost always |'). 2026-12-26 slim (01MAPJVKYHJSPXXBVYZZX37ENZ): moved verbatim to skills/dev-flow/references/entry-gates.md."
+    },
+    {
+      "content_hash": "0f9866e44a51c0ef9c8bead86b1ebf8e9f3005dd5a91aad953a9cf8b22b1bdfd",
+      "disposition": "removed",
+      "rationale": "P0 skills/dev-flow/SKILL.md:377 ('| User-facing docs (README, guides, help text) | Any user-vi'). 2026-12-26 slim (01MAPJVKYHJSPXXBVYZZX37ENZ): moved verbatim to skills/dev-flow/references/entry-gates.md."
+    },
+    {
+      "content_hash": "d52d9b9306ff85602e6183fa145a3c09cf023b7f6be59aba17d17569c0921f15",
+      "disposition": "removed",
+      "rationale": "P0 skills/dev-flow/SKILL.md:378 ('| API / interface reference | Any public interface change |'). 2026-12-26 slim (01MAPJVKYHJSPXXBVYZZX37ENZ): moved verbatim to skills/dev-flow/references/entry-gates.md."
+    },
+    {
+      "content_hash": "bfd7761d79cab5c7fd1c75abcabeb348b98f660077ab1cb71c3d4b16c944057f",
+      "disposition": "removed",
+      "rationale": "P0 skills/dev-flow/SKILL.md:379 ('| Config file templates / examples | Any new or changed conf'). 2026-12-26 slim (01MAPJVKYHJSPXXBVYZZX37ENZ): moved verbatim to skills/dev-flow/references/entry-gates.md."
+    },
+    {
+      "content_hash": "bfb01085cfe4b17d82002d8c69e34afe0cf294612e5c653cf8e19aed703f1da1",
+      "disposition": "removed",
+      "rationale": "P0 skills/dev-flow/SKILL.md:380 ('| CHANGELOG entry | Any release-worthy change to a versioned'). 2026-12-26 slim (01MAPJVKYHJSPXXBVYZZX37ENZ): moved verbatim to skills/dev-flow/references/entry-gates.md."
+    },
+    {
+      "content_hash": "7ab2771bc900c7129faba22c7026188d86a6c83ca8c7838d8c799846a7904a46",
+      "disposition": "removed",
+      "rationale": "P0 skills/dev-flow/SKILL.md:381 ('| Version bump (semver) | Any externally-visible change to a'). 2026-12-26 slim (01MAPJVKYHJSPXXBVYZZX37ENZ): moved verbatim to skills/dev-flow/references/entry-gates.md."
+    },
+    {
+      "content_hash": "39c77a96212627afb0f8ae50ac592d3c9dc0e8ab9c9e630ca004599bd14cd4ee",
+      "disposition": "removed",
+      "rationale": "P0 skills/dev-flow/SKILL.md:383 ('| Migration guide / notes | Any breaking change or schema ch'). 2026-12-26 slim (01MAPJVKYHJSPXXBVYZZX37ENZ): moved verbatim to skills/dev-flow/references/entry-gates.md."
+    },
+    {
+      "content_hash": "bb070e3bba25e906909eaa1c6a46bd7c98de80266fd81217cd027201eddb5d7e",
+      "disposition": "removed",
+      "rationale": "P0 skills/dev-flow/SKILL.md:384 ('| Dependent repos / external consumers | Any interface chang'). 2026-12-26 slim (01MAPJVKYHJSPXXBVYZZX37ENZ): moved verbatim to skills/dev-flow/references/entry-gates.md."
+    },
+    {
+      "content_hash": "f24e23d7b8ccb7a3ee4fcbf0bc1808373cd14fd2a17f514eb1c35a17867d4b3d",
+      "disposition": "removed",
+      "rationale": "P0 skills/dev-flow/SKILL.md:386 ('| Dogfood target | Any tooling/infra change (does it apply t'). 2026-12-26 slim (01MAPJVKYHJSPXXBVYZZX37ENZ): moved verbatim to skills/dev-flow/references/entry-gates.md."
+    },
+    {
+      "content_hash": "b0147d3d01a5ac48c1c695c1a77482d3926aa30d29bc95ca6cf202e7e8f3c31f",
+      "disposition": "removed",
+      "rationale": "P0 skills/dev-flow/SKILL.md:420 ('1. Does this change move us closer to the **final goal**?'). 2026-12-26 slim (01MAPJVKYHJSPXXBVYZZX37ENZ): moved verbatim to skills/dev-flow/references/unit-loop.md."
+    },
+    {
+      "content_hash": "abfc07f5f09826d92b806c97d3de9eb3037c780f143d4092ac524940c4399926",
+      "disposition": "removed",
+      "rationale": "P0 skills/dev-flow/SKILL.md:422 ('3. Does my understanding match the user's stated goal?'). 2026-12-26 slim (01MAPJVKYHJSPXXBVYZZX37ENZ): moved verbatim to skills/dev-flow/references/unit-loop.md."
+    },
+    {
+      "content_hash": "500f92bfc82bac5af8f0690c71fbfedbe43cd3cfae37136242aba4888ad421e6",
+      "disposition": "removed",
+      "rationale": "P0 skills/dev-flow/SKILL.md:449 ('- [ ] Goal check: all three verification questions answered '). 2026-12-26 slim (01MAPJVKYHJSPXXBVYZZX37ENZ): moved verbatim to skills/dev-flow/references/unit-loop.md."
+    },
+    {
+      "content_hash": "3eb515d53a9d35e0f59e3585dfae42a6f7d0aaddda5ad2c9371d5d59ee1e8951",
+      "disposition": "removed",
+      "rationale": "P0 skills/dev-flow/SKILL.md:450 ('- [ ] Tests pass: zero failures'). 2026-12-26 slim (01MAPJVKYHJSPXXBVYZZX37ENZ): moved verbatim to skills/dev-flow/references/unit-loop.md."
     }
   ]
 }

@@ -71,7 +71,7 @@ import { petTag, validSteps } from './speed'
 import type { Step } from './speed'
 import { COL_GAP, SPEED_ROWS, speedLabelParts, speedLayout } from './speedview'
 import { addrSuggestions, makeAddrFeed } from './addrcomplete'
-import { FLEET_SUMMARY_V, fleetSummary, fleetSummaryDocument, fleetSummaryPath, fleetView, makeFleetFeed, othersView, utf8Bytes } from './fleet'
+import { FLEET_SUMMARY_V, fleetArgv, fleetSummary, fleetSummaryDocument, fleetSummaryPath, fleetView, makeFleetFeed, othersView, utf8Bytes } from './fleet'
 import type { FleetSummary, FleetTask, FleetView } from './fleet'
 import type { BandPageId, BarTabId, ScrollView } from './tabs'
 import { BODY_ROWS, MAIN_CONTENT_ROWS, SHELL_MENUS, SHELL_MIN_ROWS, SHELL_ROWS, type ShellMenuId, type ShellPlan, cardRows, freshCount, isCompact, leftItems, leftTitle, legacyUsageRows, newestSeq, nextShellMenu, parseRoom, progressSegs, roomLines, shellContentRows, shellGeometry, shellPlan } from './shell'
@@ -566,7 +566,7 @@ function kickFleet($: EngineInterface, nowMs: number): void {
   void pollSeen($, nowMs).then(seen => { if (seen || (v74Open && fleetFeed.fetchedMs() === null)) kickFleetSeen($, nowMs) }, () => {}).catch(() => {})
 }
 function kickFleetSeen($: EngineInterface, nowMs: number): void {
-  void fleetFeed.refresh(cliRunner($), nowMs).then(async ran => {
+  void fleetFeed.refresh(cliRunner($), fleetArgv($.plugin.root), nowMs).then(async ran => {
     if (!ran) return
     const summary = fleetSummary(fleetView(fleetFeed, nowMs), fleetState)
     await update($, FLEET, () => summary) // P3 移除 atom
@@ -3148,7 +3148,7 @@ export function registerLive(on: Parameters<Register>[0]): void {
     // task-only band when no console snapshot has ever been available.
     // r10 #3: in the v7.4 band the 產線 counts are the 現況 page's own (v74PmCounts over fleet pm status), so the band and the page never disagree; before that feed answers, the older sources stay
     const pmNow = v74 ? pmFeed.status() : null
-    const fleetCounts = pmNow !== null ? v74LineCounts(pmNow) : consoleSnap !== null ? consoleFleetCounts(consoleSnap, t) : fleetNow.fetchedMs !== null
+    const fleetCounts = pmNow !== null ? v74LineCounts(pmNow) : consoleSnap !== null ? consoleFleetCounts(consoleSnap, t) : fleetNow.fetchedMs !== null && fleetNow.totals !== null
       ? { stuck: fleetNow.totals.stuck, running: fleetNow.totals.running, waiting: fleetNow.totals.waiting } : null
     const fleetSlot = snap !== null && snap.band !== null && (!consoleOn || v74) ? slotFleet(fleetCounts, t, v74) : null // v7.4: the band row carries the fleet counts in console mode too (design S1)
     if (fleetSlot !== null && snap !== null && snap.band !== null) {

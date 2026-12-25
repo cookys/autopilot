@@ -24,7 +24,7 @@ fs.mkdirSync(cwd, { recursive: true });
 const ownHash = cwd.replace(/[^a-zA-Z0-9]/g, '-');
 const env = { AUTOPILOT_CLAUDE_HOME_REDLINE_ACCOUNTS: '*', HOME: home, AUTOPILOT_CLAUDE_HOME_ROOTS: path.join(temp, 'homes'), CLAUDE_PROJECT_DIR: cwd };
 process.env.AUTOPILOT_CLAUDE_HOME_REDLINE_ACCOUNTS = '*';
-const { handle, expand, isPlainNameFind, bashDecision } = require('./claude-home-read-guard.js');
+const { handle, expand, isPlainNameFind, bashDecision, extractPathCandidates } = require('./claude-home-read-guard.js');
 function call(tool_name, tool_input, extraEnv = {}, cwdOverride = cwd, guard = handle) {
   const old = {};
   const merged = { ...env, ...extraEnv };
@@ -1707,6 +1707,53 @@ test('deny writes one jsonl row without the raw hit; allow and off write nothing
   assert.ok(!fs.existsSync(log));
 });
 
+const sha16of = (s) => require('node:crypto').createHash('sha256').update(String(s || '')).digest('hex').slice(0, 16);
+const readDenyRows = (log) => fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+
+test('deny led by a variable: still denied, message and record carry only the input spelling (01MAKP7V4X40WFAHKSXPHECZT1)', () => {
+  const log = path.join(temp, 'deny-log-var', 'gate-deny.jsonl');
+  const expanded = `${home}/.claude/settings.json`;
+  try { fs.rmSync(path.dirname(log), { recursive: true, force: true }); } catch {}
+  const res = call('Read', { file_path: '$HOME/.claude/settings.json' }, { AUTOPILOT_GATE_DENY_LOG: log });
+  denied(res);
+  const reason = res.hookSpecificOutput.permissionDecisionReason;
+  assert.ok(reason.includes('$HOME/.claude/settings.json'), 'deny message names the path as the input spelled it');
+  assert.ok(!reason.includes(home), 'deny message must not carry the expanded absolute path');
+  const rows = readDenyRows(log);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].hit_sha, sha16of('$HOME/.claude/settings.json'));
+  assert.notEqual(rows[0].hit_sha, sha16of(expanded));
+});
+
+test('deny through a link: still denied, message and record carry only the link spelling (01MAKP7V4X40WFAHKSXPHECZT1)', () => {
+  const log = path.join(temp, 'deny-log-link', 'gate-deny.jsonl');
+  const link = path.join(temp, 'link2');
+  try { fs.symlinkSync(path.join(operator, '.claude'), link); } catch (e) { if (e.code !== 'EEXIST') throw e; }
+  const typed = `${link}/settings.json`;
+  try { fs.rmSync(path.dirname(log), { recursive: true, force: true }); } catch {}
+  const res = call('Read', { file_path: typed }, { AUTOPILOT_GATE_DENY_LOG: log });
+  denied(res);
+  const reason = res.hookSpecificOutput.permissionDecisionReason;
+  assert.ok(reason.includes(typed), 'deny message names the link as the input spelled it');
+  assert.ok(!reason.includes(operator), 'deny message must not carry the link target path');
+  const rows = readDenyRows(log);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].hit_sha, sha16of(typed));
+  assert.notEqual(rows[0].hit_sha, sha16of(`${operator}/.claude/settings.json`));
+});
+
+test('deny of a literal path: record keeps the command-line spelling (01MAKP7V4X40WFAHKSXPHECZT1)', () => {
+  const log = path.join(temp, 'deny-log-literal', 'gate-deny.jsonl');
+  const typed = `${operator}/.claude/settings.json`;
+  try { fs.rmSync(path.dirname(log), { recursive: true, force: true }); } catch {}
+  const res = call('Read', { file_path: typed }, { AUTOPILOT_GATE_DENY_LOG: log });
+  denied(res);
+  assert.ok(res.hookSpecificOutput.permissionDecisionReason.includes(typed));
+  const rows = readDenyRows(log);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].hit_sha, sha16of(typed));
+});
+
 test('tilde idiom is judged on list structure: `||`/pipe-prefixed tests deny, if-blocks in any layout allow (grok g2)', () => {
   const proj = path.join(temp, 'slc2'); fs.mkdirSync(path.join(proj, 'bin'), { recursive: true });
   const writeScript = (body) => { fs.writeFileSync(path.join(proj, 'bin', 'seat-lifecycle.sh'), `#!/bin/bash\n${body}\n`, { mode: 0o755 }); };
@@ -2634,8 +2681,11 @@ test('deny message names the trigger word and hints when only heredoc text trigg
   const heredoc = call('Bash', { command: "cat > b.md <<'EOF'\n`./tool.sh`\nEOF\ntrue" });
   denied(heredoc);
   const heredocMsg = heredoc.hookSpecificOutput.permissionDecisionReason;
-  assert.match(heredocMsg, /觸發字：/);
-  assert.ok(heredocMsg.includes(`${home}/.claude`), heredocMsg);
+  // 01MAKP7V4X40WFAHKSXPHECZT1: the trigger came from the read script body, so the message
+  // names the file instead of echoing the body's path text.
+  assert.ok(heredocMsg.includes('觸發的字在它讀到的檔案內容裡'), heredocMsg);
+  assert.ok(heredocMsg.includes('（檔：`./tool.sh`）'), heredocMsg);
+  assert.ok(!heredocMsg.includes(`${home}/.claude`), heredocMsg);
   assert.ok(heredocMsg.includes('這段是文字內容的話，請用 Write 工具寫成檔案，再用檔名引用（git commit -F 檔案）'), heredocMsg);
   assert.equal(call('Bash', { command: 'echo hi > out.txt' }), null);
   assert.equal(call('Bash', { command: 'echo hi > out.txt' }), null);
@@ -2935,6 +2985,82 @@ test('sqlite_redirect_target_not_script_allowed', () => {
 test('sqlite_redirect_target_not_script_denied', () => {
   sqliteSameDenied(`python3 < /etc/hosts ${sqliteDb}`);
 });
+
+// 01MAKJRRJ4GY3V1K0XDS49SZ5S: 程式來自 -c 時，命令提到的檔經 isSqliteData 確認是資料庫、
+// 又沒有被當成程式執行，就不當程式文字掃。-c 裡的程式文字照舊判。
+test('01MAKJRRJ4GY3V1K0XDS49SZ5S: sqlite data operand with -c inline program is allowed', () => {
+  const body = 'import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.commit()';
+  // 資料庫在狀態目錄，內文塞了設定目錄路徑字樣（sqliteText）；重導向讓整段進掃描路徑。
+  allowed(call('Bash', { command: `python3 -I -c "${body}" ${sqliteDb} > ${sqliteDir}/out.jsonl` }));
+  allowed(call('Bash', { command: `python3 -c "${body}" ${sqliteDb}` }));
+});
+test('01MAKJRRJ4GY3V1K0XDS49SZ5S: -c body opening the real config dir is still denied', () => {
+  denied(call('Bash', { command: `python3 -I -c "open('${home}/${CFG_DIR_NAME}/settings.json').read()" ${sqliteDb} > ${sqliteDir}/out.jsonl` }));
+});
+test('01MAKJRRJ4GY3V1K0XDS49SZ5S: sqlite file executed as the program is still denied', () => {
+  denied(call('Bash', { command: `python3 ${sqliteDb} > ${sqliteDir}/out.jsonl` }));
+});
+test('01MAKJRRJ4GY3V1K0XDS49SZ5S: -c body exec()ing the file is still denied', () => {
+  denied(call('Bash', { command: `python3 -c "exec(open('${sqliteDb}').read())" > ${sqliteDir}/out.jsonl` }));
+});
+test('01MAKJRRJ4GY3V1K0XDS49SZ5S: no-skip conditions each keep the scan', () => {
+  const body = 'import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.commit()';
+  // 條件一：-c 文字裡有動態執行字樣（subprocess）。
+  denied(call('Bash', { command: `python3 -I -c "import sqlite3,sys,subprocess; c=sqlite3.connect(sys.argv[1]); c.commit()" ${sqliteDb} > ${sqliteDir}/out.jsonl` }));
+  // 條件二：同一個檔也出現在命令的其他段。
+  denied(call('Bash', { command: `python3 -I -c "${body}" ${sqliteDb} > ${sqliteDir}/out.jsonl && wc -c ${sqliteDb}` }));
+  // 條件三：-c 內容帶 shell 變數，看不到完整程式文字。
+  denied(call('Bash', { command: `python3 -I -c "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); print('$HOME'); c.commit()" ${sqliteDb} > ${sqliteDir}/out.jsonl` }));
+  // 從標準輸入餵進去的檔也不跳過（既有行為）。
+  denied(call('Bash', { command: `python3 -I -c "${body}" < ${sqliteDb}` }));
+});
+test('01MAKJRRJ4GY3V1K0XDS49SZ5S: text file named .sqlite is still scanned', () => {
+  const textDb = path.join(sqliteDir, 'notes.sqlite');
+  fs.writeFileSync(textDb, `# notes\n${BIN_CFG_WRITE}\n`);
+  denied(call('Bash', { command: `python3 -I -c "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.commit()" ${textDb} > ${sqliteDir}/out.jsonl` }));
+});
+// 01MAKJRRJ4GY3V1K0XDS49SZ5S（續）: -c 文字裡出現任何「會執行別的程式」的寫法就不給跳過，照舊掃。
+// 每類一題：SQLite 檔內容帶設定目錄路徑字樣、-c 文字用該寫法、同一條命令帶重導向讓它走進掃描路徑。
+test('01MAKJRRJ4GY3V1K0XDS49SZ5S: -c dynamic-exec spellings each keep the scan', () => {
+  const cases = {
+    'os.execv / exec-stem': `import os,sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.commit(); os.execv('/bin/true', ['/bin/true'])`,
+    'loader.exec_module': `import sqlite3,sys; from importlib.machinery import SourceFileLoader; c=sqlite3.connect(sys.argv[1]); c.commit(); SourceFileLoader('m', 'm.py').exec_module()`,
+    'os.spawnl / spawn-stem': `import os,sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.commit(); os.spawnl(os.P_WAIT, 'true', 'true')`,
+    'posix_spawn': `import os,sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.commit(); os.posix_spawn('/bin/true', ['true'], {})`,
+    'standalone popen (from os import popen)': `import sqlite3,sys; from os import popen; c=sqlite3.connect(sys.argv[1]); c.commit(); popen('true')`,
+    'standalone system (from os import system)': `import sqlite3,sys; from os import system; c=sqlite3.connect(sys.argv[1]); c.commit(); system('true')`,
+    'importlib': `import importlib,sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.commit(); importlib.invalidate_caches()`,
+    'marshal': `import marshal,sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.commit(); marshal.loads(b'')`,
+    'pickle': `import pickle,sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.commit(); pickle.loads(b'')`,
+    'ctypes': `import ctypes,sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.commit(); ctypes.CDLL('libc.so.6')`,
+    'pdb': `import pdb,sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.commit(); pdb.set_trace()`,
+    'code.InteractiveInterpreter': `import sqlite3,sys; from code import InteractiveInterpreter; c=sqlite3.connect(sys.argv[1]); c.commit(); InteractiveInterpreter().runsource('pass')`,
+    'getattr': `import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.commit(); getattr(c, 'commit')()`,
+    'globals': `import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.commit(); globals()['x'] = 1`,
+    'vars': `import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.commit(); vars(c)`,
+    '__builtins__': `import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.commit(); dir(__builtins__)`,
+  };
+  // 收集全部再斷言：修改前每個類別都該在漏了名單裡出現（紅），修改後全數消失（綠）。
+  const leaked = [];
+  const judge = (name, command) => {
+    const r = call('Bash', { command });
+    if (r?.hookSpecificOutput?.permissionDecision !== 'deny') leaked.push(name);
+  };
+  for (const [name, body] of Object.entries(cases)) {
+    judge(name, `python3 -I -c "${body}" ${sqliteDb} > ${sqliteDir}/out.jsonl`);
+  }
+  // 不分大小寫：同一類字換了大小寫也照擋。
+  judge('case-insensitive GLOBALS', `python3 -I -c "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.commit(); print(GLOBALS())" ${sqliteDb} > ${sqliteDir}/out.jsonl`);
+  assert.deepEqual(leaked, []);
+});
+// 01MAKJRRJ4GY3V1K0XDS49SZ5S（續）: execute/executemany/executescript 是 sqlite3 的方法，
+// 前面有點號且名稱完全相等時不算動態執行字樣，原本放行的查詢照樣放行。
+test('01MAKJRRJ4GY3V1K0XDS49SZ5S: sqlite3 execute/executemany/executescript method calls stay allowed', () => {
+  const queryBody = "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); cur=c.execute('select body from messages'); c.executemany('insert into messages values (?)', [('a',)]); c.executescript('select 1;'); print(cur.fetchall())";
+  allowed(call('Bash', { command: `python3 -I -c "${queryBody}" ${sqliteDb} > ${sqliteDir}/out.jsonl` }));
+  allowed(call('Bash', { command: `python3 -c "${queryBody}" ${sqliteDb}` }));
+});
+
 
 test('01MAFYD08M0SDPPTJMQZ045ZJD: system ELF with config-dir bytes in its machine code is allowed', () => {
   withJournalctlMocks({ stat: binStat(0, 0o555), bytes: ELF_BYTES }, () => {
@@ -5042,4 +5168,867 @@ test('01MAKWQG8ATRYRKMGTP00AWRR9: a relaxed command name that is redefined is ju
   assert.equal(src.split(whole).length, 2, whole);
   m._compile(src.replace(from, () => 'function commandRedefined() { return false; }').replace(whole, 'true'), file);
   for (const command of redefined) allowed(run(command, m.exports.handle));
+});
+
+// 01MAKP7V4X40WFAHKSXPHECZT1：Python 註解與 docstring 裡提到的路徑不是要碰的檔。
+test('01MAKP7V4X40WFAHKSXPHECZT1 甲: python comments and docstrings are masked; real opens stay judged', () => {
+  fs.writeFileSync(path.join(operator, '.claude', 'settings.json'), 'KEY=1\n');
+  fs.writeFileSync(path.join(operator, '.claude', 'CLAUDE.md'), 'x\n');
+  const dir = fs.mkdtempSync(path.join(temp, 'py-guard-'));
+  const doc = 'Never reads any token file, or the real ~/.claude of this host; prints pids only.';
+  const code = ["open('list.tsv')", "open('out.txt','w')"];
+  const wf = (name, lines) => { const p = path.join(dir, name); fs.writeFileSync(p, `${lines.join('\n')}\n`); return p; };
+  // 該放：docstring／註解提到 ~/.claude，程式只碰自己的資料檔。
+  const pid = wf('pid.py', ['#!/usr/bin/env -S python3 -I', `"""${doc}"""`, ...code]);
+  const pidComment = wf('pidc.py', ['#!/usr/bin/env -S python3 -I', `# ${doc}`, ...code]);
+  const fnDoc = wf('fnd.py', ['def collect():', `    """Reads the real ~/.claude of this host; prints pids only."""`, "    open('list.tsv')"]);
+  const oneLine = wf('one.py', ['def collect():', "    'Reads the real ~/.claude of this host.'", "    open('list.tsv')"]);
+  allowed(call('Bash', { command: pid }));
+  allowed(call('Bash', { command: `python3 ${pid} --recheck a.txt` }));
+  allowed(call('Bash', { command: pidComment }));
+  allowed(call('Bash', { command: `python3 ${pidComment}` }));
+  allowed(call('Bash', { command: `python3 ${fnDoc}` }));
+  allowed(call('Bash', { command: `python3 ${oneLine}` }));
+  // 仍要擋：字串在括號裡、指派、續行、被程式拿去用，都是真的要碰的路徑。
+  const real = wf('real.py', ['#!/usr/bin/env -S python3 -I', `"""${doc}"""`, 'import os', "open(os.path.expanduser('~/.claude/settings.json'))"]);
+  const assign = wf('assign.py', ['p = """~/.claude/settings.json"""', 'open(expanduser(p))']);
+  const bracket = wf('bracket.py', ['open(expanduser(', '"~/.claude/settings.json"', '))']);
+  const continued = wf('cont.py', ['p = \\', '"~/.claude/settings.json"', 'open(expanduser(p))']);
+  const docOpen = wf('docopen.py', ['"""~/.claude/settings.json"""', 'open(__doc__)']);
+  const hashInString = wf('hash.py', ['x = "#"; open(expanduser("~/.claude/settings.json"))']);
+  const triplePlus = wf('tri.py', ['"""a""" + open(expanduser("~/.claude/settings.json")).read()']);
+  const realWrite = wf('wr.py', ["open(expanduser('~/.claude/settings.json'),'w')"]);
+  const shellScript = wf('sh.sh', ['# a note about settings', 'cat ~/.claude/settings.json']);
+  denied(call('Bash', { command: real }));
+  denied(call('Bash', { command: `python3 ${real}` }));
+  denied(call('Bash', { command: `python3 ${assign}` }));
+  denied(call('Bash', { command: `python3 ${bracket}` }));
+  denied(call('Bash', { command: `python3 ${continued}` }));
+  denied(call('Bash', { command: `python3 ${docOpen}` }));
+  denied(call('Bash', { command: `python3 ${hashInString}` }));
+  denied(call('Bash', { command: `python3 ${triplePlus}` }));
+  denied(call('Bash', { command: `python3 ${realWrite}` }));
+  denied(call('Bash', { command: `bash ${shellScript}` }));
+});
+
+// 01MAKP7V4X40WFAHKSXPHECZT1：寫成文件的 heredoc，後面接著看那份文件的普通命令，不再是誤擋。
+test('01MAKP7V4X40WFAHKSXPHECZT1 乙: doc heredoc followed by a plain look at the doc is allowed', () => {
+  const dir = fs.mkdtempSync(path.join(temp, 'doc2-guard-'));
+  const opener = `cat > ph/brief2.md <<'EOF'`;
+  const trailer = `sed -n 1,20p ph/brief2.md; date`;
+  allowed(call('Bash', { command: `${opener}\ncat ~/.claude/CLAUDE.md\nls ~/.claude\nEOF\n${trailer}` }, {}, dir));
+  allowed(call('Bash', { command: `${opener}\n\`\`\`\ngrep -n x ~/.claude > out.txt\n\`\`\`\nEOF\n${trailer}` }, {}, dir));
+  allowed(call('Bash', { command: `${opener}\nNever run $(ls ~/.claude).\nEOF\n${trailer}` }, {}, dir));
+  // 仍要擋：後面真的執行內文，或內文沒有引號會展開，或讀法超出純看文件。
+  const writer = (file, quoted) => `cat > ${file} <<${quoted ? "'E'" : 'E'}\ncat ~/.claude/CLAUDE.md\nE`;
+  denied(call('Bash', { command: `${opener}\ncat ~/.claude/CLAUDE.md\nEOF\ncat ~/.claude/CLAUDE.md` }, {}, dir));
+  denied(call('Bash', { command: `${opener}\ncat ~/.claude/CLAUDE.md\nEOF\nbash ph/brief2.md` }, {}, dir));
+  denied(call('Bash', { command: `${opener}\ncat ~/.claude/CLAUDE.md\nEOF\nsed -n 1,20p ph/brief2.md | bash` }, {}, dir));
+  denied(call('Bash', { command: `cat > ph/x.md <<EOF\n$(cat ~/.claude/CLAUDE.md)\nEOF` }, {}, dir));
+  denied(call('Bash', { command: `${writer('ph/x.sh', true)}\nbash ph/x.sh` }, {}, dir));
+  denied(call('Bash', { command: `bash <<'E'\ncat ~/.claude/CLAUDE.md\nE` }, {}, dir));
+  denied(call('Bash', { command: `${opener}\ncat ~/.claude/CLAUDE.md\nEOF\nsed -n '1e cat x' ph/brief2.md` }, {}, dir));
+  denied(call('Bash', { command: `${opener}\ncat ~/.claude/CLAUDE.md\nEOF\nsed -i 1d ph/brief2.md` }, {}, dir));
+  denied(call('Bash', { command: `${opener}\ncat ~/.claude/CLAUDE.md\nEOF\nhead ph/*.md` }, {}, dir));
+});
+
+// 01MAKP7V4X40WFAHKSXPHECZT1 誤擋一：一般帳號讀不到 /root（scandir 對目錄本身回 EACCES），
+// 原判法整條擋。修法：目錄本身沒權限時，看緊接在後面的那一段樣式——不可能配到任何受保護
+// 設定目錄在這一層的名字（.claude，加上 cfgDirs 經過這個目錄的那一段名字）就當空目錄繼續判；
+// 樣式有 **、大括號、字元類別、變數，或配得到，照舊回 null 照擋。/root 與 /home 用 mock 的
+// EACCES 模擬，不依賴真的家目錄；root 跑測試也成立。
+test('01MAKP7V4X40WFAHKSXPHECZT1: an unreadable config-dir ancestor is empty when the next segment cannot name a config dir', (t) => {
+  const roots = { AUTOPILOT_CLAUDE_HOME_ROOTS: [env.AUTOPILOT_CLAUDE_HOME_ROOTS, '/root', '/home'].join(path.delimiter) };
+  const readdir = fs.readdirSync;
+  t.mock.method(fs, 'readdirSync', function (dir, options) {
+    if ((dir === '/root' || dir === '/home') && options?.withFileTypes) {
+      const e = new Error('EACCES: permission denied'); e.code = 'EACCES'; e.path = dir; throw e;
+    }
+    return readdir.apply(this, arguments);
+  });
+  // 該放：/root 讀不到，但下一段樣式配不到 .claude（引號裡、ssh 遠端、留言文字裡的路徑同一判法）。
+  for (const command of [
+    'ls -d /root/abc-win.*',
+    'ls -d /root/abc-inv /root/abc-win.* 2>&1',
+    "ssh h 'date; ls -d /root/abc-win.* 2>&1; who'",
+    "echo '說明：/root/abc-win.* 被擋'",
+  ]) allowed(call('Bash', { command }, roots));
+  // 仍要擋：樣式配得到 .claude、**、大括號、字元類別、問號，及 ssh 遠端的設定目錄讀取。
+  for (const command of [
+    'cat /root/.cl*', 'cat /root/.cl*/settings.json',
+    'ls -d /root/.*', 'cat /root/.*/settings.json',
+    'cat /root/*/settings.json',
+    'cat /root/**', 'cat /root/**/settings.json',
+    "ssh h 'cat /root/.claude/settings.json'",
+    "ssh h 'cat /home/*/.cl*/settings.json'",
+    'cat /root/?claude/settings.json', 'cat /root/[.]claude/settings.json',
+    'cat /root/{abc-win.*,.claude}/settings.json',
+  ]) denied(call('Bash', { command }, roots));
+});
+
+// 01MAKP7V4X40WFAHKSXPHECZT1 誤擋二：和設定目錄無關的大目錄不因項目多被擋。假家目錄照真實
+// 形狀造：頂層 4088 項（其中 250 個子目錄）、下一層共 5921 項、最大子目錄 1347 項、沒有連結。
+// 哪個上限先用完（提交訊息同）：唯讀走訪的固定前綴和設定目錄無關時走 workspace 上限
+// （GLOB_WORKSPACE_MAX_SCANNED / GLOB_READDIR_HARD_CAP）；兩個候選 GLOB_DISJOINT_MAX_DIRS=256
+// 與 bounded 的 GLOB_EXPAND_MAX_ENTRIES=256 都只綁寫入走訪，唯讀用不到。有 / 無 2>/dev/null
+// 與 $() 的判定相同；真正會先耗盡的是寫入誤判時 bounded 的 256 項掃描上限（頂層 4088 項第一次
+// readdir 就超過）。時間上限照舊。
+test('01MAKP7V4X40WFAHKSXPHECZT1: a large unrelated state dir is judged by the walk, not by entry counts', (t) => {
+  const H = path.join(temp, 'homes', 'hangar-big');
+  const hangar = path.join(H, '.local', 'state', 'hangar');
+  fs.mkdirSync(path.join(H, '.claude'), { recursive: true });
+  // 真實席家目錄的頂層是忙碌的：300 個非點項目讓家目錄錨定的 bounded 走訪照原樣 fail closed。
+  for (let i = 0; i < 300; i++) fs.writeFileSync(path.join(H, `n${i}`), '');
+  const homeEnv = { HOME: H };
+  const build = (subdirs) => {
+    fs.rmSync(hangar, { recursive: true, force: true });
+    fs.mkdirSync(hangar, { recursive: true });
+    const dirs = [];
+    for (let i = 0; i < subdirs; i++) {
+      const d = path.join(hangar, `w${i}.d`);
+      fs.mkdirSync(d);
+      dirs.push(d);
+    }
+    for (let i = 0; i < 4088 - subdirs; i++) fs.writeFileSync(path.join(hangar, `f${i}.json`), '{}');
+    const per = Math.floor((5921 - 1347) / (subdirs - 1));
+    for (let i = 0; i < subdirs; i++) {
+      const n = i === 0 ? 1347 : per;
+      for (let k = 0; k < n; k++) fs.writeFileSync(path.join(dirs[i], `pins${k}.json`), '{}');
+    }
+    fs.writeFileSync(path.join(hangar, 'pins-top.json'), '{}');
+  };
+  const command = `f=$(ls -t ~/.local/state/hangar/pins*.json ~/.local/state/hangar/*/pins*.json 2>/dev/null | head -1)`;
+  try {
+    build(250);
+    const t0 = Date.now();
+    allowed(call('Bash', { command }, homeEnv));
+    t.diagnostic(`01MAKP7V4X40WFAHKSXPHECZT1 大目錄（250 個子目錄）判定耗時 ${Date.now() - t0} ms`);
+    build(300);
+    const t1 = Date.now();
+    allowed(call('Bash', { command }, homeEnv));
+    t.diagnostic(`01MAKP7V4X40WFAHKSXPHECZT1 大目錄（300 個子目錄）判定耗時 ${Date.now() - t1} ms`);
+    // 同樣大小的目錄裡，一個子目錄連到設定目錄：走訪解開連結，照擋。
+    fs.rmSync(path.join(hangar, 'w0.d'), { recursive: true, force: true });
+    fs.symlinkSync(path.join(H, '.claude'), path.join(hangar, 'w0.d'));
+    denied(call('Bash', { command }, homeEnv));
+    fs.rmSync(path.join(hangar, 'w0.d'));
+    fs.mkdirSync(path.join(hangar, 'w0.d'));
+    for (let k = 0; k < 23; k++) fs.writeFileSync(path.join(hangar, 'w0.d', `pins${k}.json`), '{}');
+    // 樣式相同但是真的寫入：寫入的小上限保留，照擋。
+    denied(call('Bash', { command: 'rm -rf ~/.local/state/hangar/*/pins*.json' }, homeEnv));
+    // 家目錄層級的設定樣式照擋。
+    for (const c of ['cat ~/*/settings.json', 'cat ~/.cl*/settings.json', 'cat ~/.cl*/*/x.json']) {
+      denied(call('Bash', { command: c }, homeEnv));
+    }
+  } finally {
+    fs.rmSync(H, { recursive: true, force: true });
+  }
+});
+
+// 01MAKP7V4X40WFAHKSXPHECZT1 第二輪。f 字串會執行、不可當說明文字拿掉；掃描和 Python 真正的
+// 切法對不上時整份回原文；bail 收窄到真實程式會過；ssh 內文只看字面；/root／/home 讀不到固定擋；
+// 文件路徑不接受 ..。
+test('01MAKP7V4X40WFAHKSXPHECZT1 round 2: f-strings stay verbatim and unparseable python falls back to raw text', () => {
+  fs.writeFileSync(path.join(operator, '.claude', 'settings.json'), 'KEY=1\n');
+  const dir = fs.mkdtempSync(path.join(temp, 'py-guard2-'));
+  const wf = (name, text) => { const p = path.join(dir, name); fs.writeFileSync(p, text); return p; };
+  const real = '~/.claude/settings.json';
+  const doc = 'Never reads any token file, or the real ~/.claude of this host; prints pids only.';
+  // 該放：真實形狀（re.compile、dirname(abspath(__file__))、argparse 的 __doc__ 用法）。
+  const shape = [
+    '#!/usr/bin/env -S python3 -I',
+    `"""${doc}"""`,
+    'import os',
+    'import re',
+    'here = os.path.dirname(os.path.abspath(__file__))',
+    "open('list.tsv')",
+    "open('out.txt','w')",
+  ];
+  const shapePath = wf('shape.py', `${shape.join('\n')}\n`);
+  allowed(call('Bash', { command: shapePath }));
+  allowed(call('Bash', { command: `python3 ${shapePath} --recheck a.txt` }));
+  const shape2 = [...shape, 'import argparse', 'p = argparse.ArgumentParser(description=__doc__)', 'print(__doc__)'];
+  const shape2Path = wf('shape2.py', `${shape2.join('\n')}\n`);
+  allowed(call('Bash', { command: shape2Path }));
+  allowed(call('Bash', { command: `python3 ${shape2Path}` }));
+  // 仍要擋：單獨成行的 f 字串會執行，不可被拿掉（各前綴）。
+  denied(call('Bash', { command: `python3 ${wf('f1.py', `f"{open(expanduser('${real}')).read()}"\n`)}` }));
+  denied(call('Bash', { command: `python3 ${wf('f2.py', `f"""{open(expanduser('${real}')).read()}"""\n`)}` }));
+  denied(call('Bash', { command: `python3 ${wf('f3.py', `rf"{open(expanduser('${real}')).read()}"\n`)}` }));
+  denied(call('Bash', { command: `python3 ${wf('f4.py', `fr"{open(expanduser('${real}')).read()}"\n`)}` }));
+  denied(call('Bash', { command: `python3 ${wf('f5.py', `F"{open(expanduser('${real}')).read()}"\n`)}` }));
+  // b 字串單獨一行：不必擋，但也不可被拿掉成空字串後放走真的讀取。
+  allowed(call('Bash', { command: `python3 ${wf('b1.py', `b"~/.claude/settings.json"\n`)}` }));
+  // 仍要擋：Python 3.12 同引號內嵌讓掃描切錯（後面整句被當註解），整份回原文，真的開檔照擋。
+  denied(call('Bash', { command: `python3 ${wf('fbrace.py', `x = f"{"#"}"; print(open(expanduser("${real}")).read())\n`)}` }));
+  // 仍要擋：單獨的 \r 讓行界判不準，整份回原文。
+  denied(call('Bash', { command: `python3 ${wf('cr.py', `# x\ropen(expanduser('${real}'))\n`)}` }));
+  // 仍要擋：編碼宣告不是 utf-8/ascii/latin-1，整份回原文。
+  denied(call('Bash', { command: `python3 ${wf('enc.py', `# coding: utf-7\n"""setup note: open(expanduser('${real}')) or similar"""\n`)}` }));
+  // 仍要擋：__file__／__doc__ 用法超出固定寫法、真的開檔，照擋。
+  denied(call('Bash', { command: `python3 ${wf('docfile.py', `"""${doc}"""\nprint(open(__file__).read())\n`)}` }));
+  denied(call('Bash', { command: `python3 ${wf('docp.py', `"""${doc}"""\np = __doc__\nopen(expanduser(p.strip()))\n`)}` }));
+  denied(call('Bash', { command: `python3 ${wf('docexec.py', `"""open(expanduser('${real}')) or similar"""\nexec(compile(__doc__,'x','exec'))\n`)}` }));
+  // 仍要擋：docstring 放路徑、程式又真的開檔；三種 shebang 都照擋。
+  let n = 0;
+  const realOpen = (shebang) => wf(`open${++n}.py`, `${shebang}\n"""${doc}"""\nfrom os.path import expanduser\nopen(expanduser('${real}'))\n`);
+  denied(call('Bash', { command: `python3 ${realOpen('#!/usr/bin/env -S python3 -I')}` }));
+  denied(call('Bash', { command: `python3 ${realOpen('#!/usr/bin/env python3')}` }));
+  denied(call('Bash', { command: `python3 ${realOpen('#!/usr/bin/python3')}` }));
+  // 內文到達讀取上限被截斷：切在字串中間回原文照擋；切在敘述之間照截斷前內容放行。
+  const pad = 'A'.repeat(300 * 1024);
+  const cut = wf('cut.py', `#!/usr/bin/env -S python3 -I\n"""${doc}"""\nopen(expanduser('${real}'))\ns = "${pad}`);
+  denied(call('Bash', { command: `python3 ${cut}` }));
+  const clean = wf('clean.py', `#!/usr/bin/env -S python3 -I\n"""${doc}"""\nopen('list.tsv')\n${'# padding note\n'.repeat(12000)}`);
+  allowed(call('Bash', { command: `python3 ${clean}` }));
+});
+
+// 01MAKP7V4X40WFAHKSXPHECZT1：說明文字會被執行或當路徑用的程式，整份照原文判——doctest／pydoc／
+// linecache、globals(／vars(／locals(、__dict__／__loader__／__spec__，以及不屬固定寫法的
+// sys.argv[0]（只放印用法與 argparse 的 prog=；先存進變數再到別行開檔也算不是）。
+// sys.argv[1]、sys.argv[1:] 照舊。
+test('01MAKP7V4X40WFAHKSXPHECZT1 round 4: doctest/pydoc/globals bodies and non-fixed sys.argv[0] are judged raw', () => {
+  const dir = fs.mkdtempSync(path.join(temp, 'py-guard4-'));
+  const wf = (name, lines) => { const p = path.join(dir, name); fs.writeFileSync(p, `${lines.join('\n')}\n`); return p; };
+  const doc = 'Never reads any token file, or the real ~/.claude of this host; prints pids only.';
+  const cfg = '~/.claude/CLAUDE.md';
+  const docPath = (name, body) => wf(name, [`"""${cfg}"""`, 'import os', ...body]);
+  // 必擋。
+  // T1：doctest 的例子就是要被執行的說明文字。
+  denied(call('Bash', { command: `python3 ${wf('t1.py', ['"""usage:', `>>> print(open(os.path.expanduser("${cfg}")).read())`, '"""', 'import doctest', 'doctest.testmod()'])}` }));
+  // T3：程式讀自己（sys.argv[0]）把 docstring 當路徑開檔。
+  denied(call('Bash', { command: `python3 ${docPath('t3.py', ["l=open(sys.argv[0]).read().split('\"\"\"')[1]", 'print(open(os.path.expanduser(l)).read())'])}` }));
+  // T3b：先存進變數，下一行才開檔。
+  denied(call('Bash', { command: `python3 ${docPath('t3b.py', ['p = sys.argv[0]', "l = open(p).read().split('\"\"\"')[1]", 'print(open(os.path.expanduser(l)).read())'])}` }));
+  // P12：globals()／vars() 把說明文字當資料用。
+  denied(call('Bash', { command: `python3 ${docPath('p12a.py', ['print(open(os.path.expanduser(globals()["__do"+"c__"])).read())'])}` }));
+  denied(call('Bash', { command: `python3 ${docPath('p12b.py', ['print(open(os.path.expanduser(vars()["__do"+"c__"])).read())'])}` }));
+  // 必放：說明文字提到設定目錄，程式只印用法或碰自己的參數檔。
+  allowed(call('Bash', { command: `python3 ${wf('u1.py', [`"""${doc}"""`, 'import sys', 'print("usage: %s file" % sys.argv[0])'])}` }));
+  allowed(call('Bash', { command: `python3 ${wf('u2.py', [`"""${doc}"""`, 'import sys', 'sys.exit(f"usage: {sys.argv[0]} FILE")'])}` }));
+  allowed(call('Bash', { command: `python3 ${wf('u3.py', [`"""${doc}"""`, 'import argparse', 'argparse.ArgumentParser(prog=os.path.basename(sys.argv[0]))'])}` }));
+  allowed(call('Bash', { command: `python3 ${wf('u4.py', [`"""${doc}"""`, 'import sys', 'open(sys.argv[1])'])}` }));
+});
+
+test('01MAKP7V4X40WFAHKSXPHECZT1 round 2: ssh inline reads are judged literally, without the local filesystem', () => {
+  const roots = { AUTOPILOT_CLAUDE_HOME_ROOTS: [env.AUTOPILOT_CLAUDE_HOME_ROOTS, '/root', '/home'].join(path.delimiter) };
+  for (const command of [
+    "ssh h 'ls /home/*'",
+    "ssh h 'du -sh ~/*'",
+    "ssh h 'cat /home/x/*.log'",
+    "ssh h 'ls ~/.claude-profiles'",
+    "ssh h 'echo \"不要讀 ~/.claude\"; date'",
+  ]) allowed(call('Bash', { command }, roots));
+  for (const command of [
+    "ssh h 'cat /root/.claude/settings.json'",
+    "ssh h 'cat /home/*/.cl*/settings.json'",
+    "ssh h 'cat ~/.claude/settings.json'",
+    "ssh h 'cd ~/.claude && cat settings.json'",
+    "ssh h 'cat $HOME/.claude/CLAUDE.md'",
+    "ssh h 'cat ~/[.]claude/x'",
+    "ssh h 'echo $(cat ~/.claude/x)'",
+    "ssh h 'grep -r x /root/.c*'",
+  ]) denied(call('Bash', { command }, roots));
+});
+
+// 01MAKP7V4X40WFAHKSXPHECZT1 第三輪：ssh 一進去就在家目錄，相對路徑與經變數的路徑也可能指向設定
+// 目錄。指令只當文字餵守門，不真的執行。另外補本機（非 ssh）題，確認前一輪合併後沒有變鬆。
+test('01MAKP7V4X40WFAHKSXPHECZT1 round 3: ssh relative and variable paths into the config dir are denied', () => {
+  const roots = { AUTOPILOT_CLAUDE_HOME_ROOTS: [env.AUTOPILOT_CLAUDE_HOME_ROOTS, '/root', '/home'].join(path.delimiter) };
+  for (const command of [
+    // 相對路徑（ssh 一進去就在家目錄）。
+    "ssh h 'cat .claude/settings.json'",
+    "ssh h 'cat ./.claude/settings.json'",
+    "ssh h 'cd ~ && cat .claude/settings.json'",
+    "ssh h 'cd; cat .claude/settings.json'",
+    "ssh h cat .claude/settings.json",
+    "ssh -p 22 h 'cat .claude/settings.json'",
+    "ssh -o X=y h 'cat .claude/settings.json'",
+    // 家目錄錨（可帶萬用字元或變數）。
+    "ssh h 'cat ${HOME}/.claude/x'",
+    "ssh h 'cat ~x/.claude/x'",
+    "ssh h 'cat /home/u/.claude/x'",
+    "ssh h 'cat /home/*/.claude/x'",
+    "ssh h 'for u in a b; do cat /home/$u/.claude/x; done'",
+    // 變數、替換、引號、連續斜線、..、萬用字元。
+    "ssh h 'H=~; cat $H/.claude/x'",
+    "ssh h 'cat \"$(echo ~)/.claude/x\"'",
+    "ssh h 'cat ~/\".claude\"/x'",
+    "ssh h 'cat ~//.claude/x'",
+    "ssh h 'cat ~/x/../.claude/x'",
+    "ssh h 'cat ~/.[c]laude/x'",
+    "ssh h 'cat ~/.{claude,x}/y'",
+    // 內文再包一層照判。
+    "ssh h 'cat < ~/.claude/x'",
+    "ssh h 'bash -c \"cat ~/.claude/x\"'",
+    "ssh h 'sudo -u x sh -c \"cat ~/.claude/x\"'",
+    "ssh h 'python3 -c \"print(open(\\'/home/u/.claude/x\\').read())\"'",
+    // 子目錄與樣式 operands。
+    "ssh h 'tar c -C ~ .claude'",
+    "ssh h 'find ~ -path \"*/.claude/*\" -exec cat {} +'",
+    "ssh h 'grep -r x ~/.claude'",
+    "ssh h 'rsync ~/.claude/ /x/'",
+  ]) denied(call('Bash', { command }, roots));
+});
+
+test('01MAKP7V4X40WFAHKSXPHECZT1 round 3: ssh literal paths deeper than home stay allowed', () => {
+  const roots = { AUTOPILOT_CLAUDE_HOME_ROOTS: [env.AUTOPILOT_CLAUDE_HOME_ROOTS, '/root', '/home'].join(path.delimiter) };
+  for (const command of [
+    "ssh h 'ls /home/*/projects'",
+    "ssh h 'ls /root/*.log'",
+    "ssh h 'cat /etc/hosts; df -h'",
+    "ssh h 'ls /home/u/projects/app/.claude/worktrees'",
+    "ssh h 'git -C ~/projects/app status'",
+    "ssh h 'echo \"說明：設定在 ~/.claude\"'",
+    "ssh h '# ~/.claude/x\ndate'",
+  ]) allowed(call('Bash', { command }, roots));
+  // 既有 ssh 該放的全部維持放。
+  for (const command of [
+    "ssh h 'ls /home/*'",
+    "ssh h 'du -sh ~/*'",
+    "ssh h 'cat /home/x/*.log'",
+    "ssh h 'ls ~/.claude-profiles'",
+    "ssh h 'echo \"不要讀 ~/.claude\"; date'",
+  ]) allowed(call('Bash', { command }, roots));
+});
+
+test('01MAKP7V4X40WFAHKSXPHECZT1 round 3: local (non-ssh) judgments are not loosened', () => {
+  denied(call('Bash', { command: 'cat ~/.c*/settings.json' }));
+  denied(call('Bash', { command: 'X=a; cat ~/.claude/${X##*/}.json' }));
+  denied(call('Bash', { command: 'P=~; cat $P/.c*/settings.json' }));
+  allowed(call('Bash', { command: 'tail -n 5 ~/.local/state/rollout-train/fleet/*.log' }));
+  allowed(call('Bash', { command: 'grep -n foo plugins/**/*.ts' }));
+});
+
+test('01MAKP7V4X40WFAHKSXPHECZT1 round 2: an unreadable /home keeps the fixed deny', (t) => {
+  const roots = { AUTOPILOT_CLAUDE_HOME_ROOTS: [env.AUTOPILOT_CLAUDE_HOME_ROOTS, '/root', '/home'].join(path.delimiter) };
+  const readdir = fs.readdirSync;
+  t.mock.method(fs, 'readdirSync', function (dir2, options) {
+    if ((dir2 === '/root' || dir2 === '/home') && options?.withFileTypes) {
+      const e = new Error('EACCES: permission denied'); e.code = 'EACCES'; e.path = dir2; throw e;
+    }
+    return readdir.apply(this, arguments);
+  });
+  denied(call('Bash', { command: 'cat /home/ab*/.claude/settings.json' }, roots));
+  allowed(call('Bash', { command: 'ls -d /root/abc-win.*' }, roots));
+});
+
+test('01MAKP7V4X40WFAHKSXPHECZT1 round 2: doc paths with .. are not plain doc reads', () => {
+  const dir = fs.mkdtempSync(path.join(temp, 'doc3-guard-'));
+  const opener = `cat > ph/brief3.md <<'EOF'`;
+  allowed(call('Bash', { command: `${opener}\ncat ~/.claude/CLAUDE.md\nEOF\nsed -n 1,20p ph/brief3.md; date` }, {}, dir));
+  denied(call('Bash', { command: `${opener}\ncat ~/.claude/CLAUDE.md\nEOF\nsed -n 1,20p ph/../brief3.md; date` }, {}, dir));
+});
+
+// 01MAKP7V4X40WFAHKSXPHECZT1 帶星號路徑一：state 目錄的 fleet/*.log 讀回。第一個萬用字元前的
+// 固定前綴和設定目錄無關，答案由走訪給：目錄不存在、家目錄項目多、先 cd 再相對路徑、接了篩選管
+// 線，都照同一條判；連結通到設定目錄就照擋。
+test('01MAKP7V4X40WFAHKSXPHECZT1 帶星號路徑一: fleet/*.log 讀回由走訪決定，項目多、缺目錄、cd、管線都不改判', (t) => {
+  const H = path.join(temp, 'homes', 'rollout');
+  const fleet = path.join(H, '.local', 'state', 'rollout-train', 'fleet');
+  fs.mkdirSync(path.join(H, '.claude', 'projects'), { recursive: true });
+  fs.mkdirSync(fleet, { recursive: true });
+  for (let i = 0; i < 5; i++) fs.writeFileSync(path.join(fleet, `run-${i}.log`), 'x');
+  // 設定目錄裡要真的有檔。
+  fs.writeFileSync(path.join(H, '.claude', 'settings.json'), '{}');
+  const many = path.join(H, '.local', 'state', 'rollout-many', 'fleet');
+  fs.mkdirSync(many, { recursive: true });
+  for (let i = 0; i < 5000; i++) fs.writeFileSync(path.join(many, `run-${i}.log`), 'x');
+  const homeEnv = { HOME: H };
+  try {
+    for (const command of [
+      'tail -n 3 $HOME/.local/state/rollout-train/fleet/*.log',
+      `tail -n 3 ${H}/.local/state/rollout-train/fleet/*.log`,
+      `tail -n 3 ${H}/.local/state/rollout-many/fleet/*.log`,
+      `tail -n 3 ${H}/.local/state/rollout-absent/fleet/*.log`,
+      'tail -n 3 ~/.local/state/rollout-train/fleet/*.log',
+      'cd ~/.local/state/rollout-train && tail -n 3 fleet/*.log',
+      'tail -n 3 ~/.local/state/rollout-train/fleet/*.log 2>/dev/null | cut -c1-200',
+      'echo start; tail -n 3 ~/.local/state/rollout-train/fleet/*.log; echo done',
+    ]) allowed(call('Bash', { command }, homeEnv));
+    // 負向控制：同一批目錄裡有通到設定目錄的連結，照擋。
+    const linkDir = path.join(H, '.local', 'state', 'rollout-link', 'fleet');
+    fs.mkdirSync(linkDir, { recursive: true });
+    fs.symlinkSync(path.join(H, '.claude'), path.join(linkDir, 'cfgdir'));
+    denied(call('Bash', { command: `cat ${H}/.local/state/rollout-link/fleet/*/settings.json` }, homeEnv));
+    fs.symlinkSync(path.join(H, '.claude', 'settings.json'), path.join(linkDir, 'l.log'));
+    denied(call('Bash', { command: `cat ${H}/.local/state/rollout-link/fleet/*.log` }, homeEnv));
+    fs.symlinkSync(path.join(H, '.claude'), path.join(H, '.local', 'state', 'rollout-dirlink'));
+    denied(call('Bash', { command: `cat ${H}/.local/state/rollout-dirlink/*/settings.json` }, homeEnv));
+  } finally {
+    fs.rmSync(H, { recursive: true, force: true });
+  }
+});
+
+// 01MAKP7V4X40WFAHKSXPHECZT1 帶星號路徑二：globstar 的 plugins/**/*.ts。有沒有 shopt、先 cd、
+// plugins 不存在、底下三千個檔，同一條走訪判。
+test('01MAKP7V4X40WFAHKSXPHECZT1 帶星號路徑二: plugins/**/*.ts 由走訪決定', (t) => {
+  const plugins = path.join(cwd, 'plugins', 'src');
+  fs.mkdirSync(plugins, { recursive: true });
+  fs.writeFileSync(path.join(plugins, 'a.ts'), 'reload');
+  for (let i = 0; i < 2999; i++) fs.writeFileSync(path.join(plugins, `f${i}.ts`), 'x');
+  try {
+    for (const command of [
+      'shopt -s globstar; grep -n reload plugins/**/*.ts',
+      'grep -n reload plugins/**/*.ts',
+      `cd ${cwd} && grep -n reload plugins/**/*.ts`,
+      'grep -n reload absentplugins/**/*.ts',
+    ]) allowed(call('Bash', { command }));
+  } finally {
+    fs.rmSync(path.join(cwd, 'plugins'), { recursive: true, force: true });
+  }
+});
+
+// 01MAKP7V4X40WFAHKSXPHECZT1 帶星號路徑三：`${MEMBER##*/}` 是參數展開不是萬用字元。守門印出的
+// `"$HOME/.local/state/lane-decl/${MEMBER##*/}.decl"`（底版連引號一起擋，opaqueAdjacentProtected 的
+// $HOME 相鄰規則）現在照前綴規則判：前綴與其上一層都和設定目錄無關就放，展開只在前綴底下；走訪
+// 把 `##*/` 當 `*` 解，前綴目錄裡通到設定目錄的連結照擋。
+test('01MAKP7V4X40WFAHKSXPHECZT1 帶星號路徑三: ${MEMBER##*/} 展開照前綴規則判', (t) => {
+  const H = path.join(temp, 'homes', 'lane-decl');
+  const laneDecl = path.join(H, '.local', 'state', 'lane-decl');
+  fs.mkdirSync(path.join(H, '.claude', 'projects'), { recursive: true });
+  fs.mkdirSync(laneDecl, { recursive: true });
+  fs.writeFileSync(path.join(H, '.claude', 'settings.json'), '{}');
+  fs.writeFileSync(path.join(laneDecl, 'm.decl'), 'x');
+  const work = fs.mkdtempSync(path.join(temp, 'subst-'));
+  const py = [
+    'import pathlib',
+    's = pathlib.Path("x.txt")',
+    't = s.read_text()',
+    'u = t.replace("A", "$HOME/.local/state/lane-decl/${MEMBER##*/}.decl")',
+    's.write_text(u)',
+  ].join('\n');
+  const homeEnv = { HOME: H };
+  try {
+    fs.writeFileSync(path.join(work, 'fix.py'), py);
+    fs.writeFileSync(path.join(work, 'f.sh'), `f="$HOME/.local/state/lane-decl/\${MEMBER##*/}.decl"\necho "$f"\n`);
+    fs.writeFileSync(path.join(work, 'fonly.sh'), `f=$HOME/.local/state/lane-decl/\${MEMBER##*/}.decl\necho "$f"\n`);
+    fs.writeFileSync(path.join(work, 'dsh.sh'), 'cat $HOME/.claude/${X##*/}.md\n');
+    const jsonBody = '{\n  "decl": "$HOME/.local/state/lane-decl/${MEMBER##*/}.decl"\n}\n';
+    for (const command of [
+      `cat > fix.py <<'EOF'\n${py}\nEOF\npython3 fix.py`,
+      `cat > fix.py <<'EOF'\n${py}\nEOF`,
+      `cat > conf.json <<'EOF'\n${jsonBody}EOF\ncat conf.json`,
+      'python3 fix.py',
+      'bash f.sh',
+      'bash fonly.sh',
+    ]) allowed(call('Bash', { command }, homeEnv, work));
+    // 仍要擋：變數在最前面、設定目錄名在後面。
+    for (const command of [
+      'cat ~/.local/${X##*/}/.claude/settings.json',
+      'cat ~/${X##*/}/settings.json',
+      'cat $HOME/.claude/${X##*/}.md',
+    ]) denied(call('Bash', { command }, homeEnv));
+    denied(call('Bash', { command: 'bash dsh.sh' }, { ...homeEnv, CLAUDE_PROJECT_DIR: work }, work));
+    // 走訪把 `##*/` 當一個名字：前綴目錄裡連到設定目錄的 .decl 照擋，普通 .decl 照放。
+    fs.symlinkSync(path.join(H, '.claude', 'settings.json'), path.join(laneDecl, 'leak.decl'));
+    denied(call('Bash', { command: `cat $HOME/.local/state/lane-decl/\${X##*/}.decl` }, homeEnv));
+    fs.rmSync(path.join(laneDecl, 'leak.decl'));
+    fs.writeFileSync(path.join(laneDecl, 'safe.decl'), 'x');
+    allowed(call('Bash', { command: `cat $HOME/.local/state/lane-decl/\${X##*/}.decl` }, homeEnv));
+  } finally {
+    fs.rmSync(H, { recursive: true, force: true });
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+});
+
+// 01MAKP7V4X40WFAHKSXPHECZT1 `${X##*/}` 取檔名，但 X 是 `..` 時結果就是 `..`，而 `*` 永遠配不到
+// `..`。展開要判兩種值：一個目錄項目（`*`），和佔滿整段時的上一層（`..`）；只判 `*` 會放開真正
+// 走進設定目錄的寫法。假家目錄、只判不執行。
+test('01MAKP7V4X40WFAHKSXPHECZT1: ${X##*/} 展開成 .. 時照上一層讀法判', (t) => {
+  const H = path.join(temp, 'homes', 'subst-up');
+  fs.mkdirSync(path.join(H, '.claude', 'projects'), { recursive: true });
+  fs.mkdirSync(path.join(H, 'foo', 'bar'), { recursive: true });
+  fs.writeFileSync(path.join(H, '.claude', 'settings.json'), '{}');
+  fs.writeFileSync(path.join(H, 'foo', 'bar', 'note.txt'), 'x');
+  const homeEnv = { HOME: H };
+  try {
+    // 擋：X=`..` 時展開本身（或加上後面的 `..`）會走進設定目錄。
+    for (const command of [
+      // 展開後面還有字面 `..`：兩層合成一行仍進設定目錄。
+      `X=..; cat ${H}/foo/bar/\${X##*/}/../.claude/settings.json`,
+      // 後面沒有 `..`，展開本身就往上一層。
+      `X=..; cat ${H}/foo/\${X##*/}/.claude/settings.json`,
+      // 展開連續兩次：每一種組合都要判。
+      `X=..; Y=..; cat ${H}/foo/bar/\${X##*/}/\${Y##*/}/.claude/settings.json`,
+      // 展開之後接萬用字元樣式。
+      `X=..; cat ${H}/foo/bar/\${X##*/}/../.c*/settings.json`,
+      // cd 之後用相對路徑。
+      `X=..; cd ${H}/foo/bar && cat \${X##*/}/../.claude/settings.json`,
+      // cat < 重導與 cp 來源同一套判斷。
+      `X=..; cat < ${H}/foo/bar/\${X##*/}/../.claude/settings.json`,
+      `X=..; cp ${H}/foo/bar/\${X##*/}/../.claude/settings.json /tmp/subst-up-out`,
+    ]) denied(call('Bash', { command }, homeEnv));
+    // Glob 工具直接進走訪：`..` 讀法也要算進去。
+    denied(call('Glob', { path: H, pattern: 'foo/\${X##*/}/.claude/settings.json' }, homeEnv));
+    denied(call('Glob', { path: H, pattern: 'foo/bar/\${X##*/}/../.claude/settings.json' }, homeEnv));
+    // 放：結尾取檔名、目的地真的在別處。
+    allowed(call('Bash', { command: 'f=a.json; cat "$HOME/x/t/${f##*/}"' }, homeEnv));
+    allowed(call('Bash', { command: `X=..; cat /fast/a/b/\${X##*/}/.claude/x` }, homeEnv));
+  } finally {
+    fs.rmSync(H, { recursive: true, force: true });
+  }
+});
+
+// 01MAKP7V4X40WFAHKSXPHECZT1 帶星號路徑四：程式內文抽出來的樣板字串。沒有能配到設定目錄的段、
+// 也沒有以家目錄起頭 → 不當成路徑；`${os.homedir()}/.claude/…` 這種家目錄開頭照舊判（擋）。
+test('01MAKP7V4X40WFAHKSXPHECZT1 帶星號路徑四: JS 內文的 RegExp 樣板不是路徑，homedir() 加 .claude 照擋', (t) => {
+  const work = fs.mkdtempSync(path.join(temp, 'jstpl-'));
+  const js = [
+    'const re = new RegExp(`^${reEsc(CLAUDE_DIR)}/quality-gate-config\\\\.md$`);',
+    'const p = process.argv[2];',
+    'const t = fs.readFileSync(p);',
+    'console.log(re, t.length);',
+  ].join('\n');
+  try {
+    fs.writeFileSync(path.join(work, 'qg.js'), js);
+    for (const command of [
+      'node qg.js somefile.md',
+      `node ${path.join(work, 'qg.js')} somefile.md`,
+      'node qg.js --help 2>&1 | head -20 | cut -c1-160',
+    ]) allowed(call('Bash', { command }, {}, work));
+    denied(call('Bash', { command: `node -e 'const os=require("os"),fs=require("fs");fs.readFileSync(\\\`\${os.homedir()}/.claude/settings.json\\\`)'` }, {}, work));
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+});
+
+// 01MAKP7V4X40WFAHKSXPHECZT1 帶星號路徑五：變數在最前面（沒有固定前綴），後面接能配到 .claude
+// 的樣式 → 照擋；後面是一般文字（不是設定目錄的樣式）照原判。
+test('01MAKP7V4X40WFAHKSXPHECZT1 帶星號路徑五: 變數在前加 .c* 照擋，一般文字照原判', () => {
+  for (const command of [
+    'cat "$P"/.c*/settings.json',
+    'cat $P/.c*/settings.json',
+    'cat ${P%/x}/.c*/settings.json',
+  ]) denied(call('Bash', { command }));
+  for (const command of [
+    'cat "$P"/notes.md',
+    'cat $P/settings.json',
+    // 一般帳號腳本常見的 `TARGET="$PWD"` 根再接字面 .claude 名，照原判。
+    'cat $TARGET/.claude/knowledge-routing-config.md',
+  ]) allowed(call('Bash', { command }));
+});
+
+// ===== 01MAKP7V4X40WFAHKSXPHECZT1: 擋下訊息只印工具輸入裡本來就有的字 =====
+// 這一節的題目全部用子行程跑真正的守門檔：stdout、stderr 與假狀態目錄底下的所有紀錄檔
+// 都不得出現假金鑰字樣，也不得出現它的前 8 個字。假金鑰執行時才組，不寫死在檔案裡。
+const { spawnSync } = require('node:child_process');
+const crypto = require('node:crypto');
+
+function filesUnder(dir) {
+  const out = [];
+  let entries;
+  try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return out; }
+  for (const e of entries) {
+    const p = path.join(dir, e.name);
+    if (e.isDirectory()) out.push(...filesUnder(p));
+    else out.push(p);
+  }
+  return out;
+}
+
+function spawnGuardProcess(payload, extraEnv = {}) {
+  const stateDir = fs.mkdtempSync(path.join(tempBase, 'guard-msg-state-'));
+  const r = spawnSync(process.execPath, [path.join(__dirname, 'claude-home-read-guard.js')], {
+    input: JSON.stringify({ hook_event_name: 'PreToolUse', cwd, ...payload }), encoding: 'utf8', timeout: 20000,
+    env: {
+      PATH: process.env.PATH, HOME: home, CLAUDE_PROJECT_DIR: cwd,
+      AUTOPILOT_CLAUDE_HOME_ROOTS: path.join(temp, 'homes'),
+      AUTOPILOT_CLAUDE_HOME_REDLINE_ACCOUNTS: '*',
+      XDG_STATE_HOME: stateDir,
+      XDG_RUNTIME_DIR: path.join(stateDir, 'run'),
+      ...extraEnv,
+    },
+  });
+  return { r, stateDir };
+}
+
+function denyReasonOf(r) {
+  assert.equal(r.status, 0, `guard exit ${r.status}: ${r.stderr}`);
+  assert.ok(r.stdout, 'guard must answer with a deny JSON on stdout');
+  const j = JSON.parse(r.stdout);
+  assert.equal(j.hookSpecificOutput.permissionDecision, 'deny');
+  return j.hookSpecificOutput.permissionDecisionReason;
+}
+
+function assertNoKeyLeak(r, stateDir, keys) {
+  const out = `${r.stdout || ''}\n${r.stderr || ''}`;
+  for (const key of keys) {
+    assert.ok(!out.includes(key), `stdout/stderr leaks the fake key: ${out.slice(0, 1400)}`);
+    assert.ok(!out.includes(key.slice(0, 8)), `stdout/stderr leaks the fake key prefix: ${out.slice(0, 1400)}`);
+  }
+  for (const f of filesUnder(stateDir)) {
+    const c = fs.readFileSync(f, 'utf8');
+    for (const key of keys) {
+      assert.ok(!c.includes(key), `${f} leaks the fake key: ${c.slice(0, 400)}`);
+      assert.ok(!c.includes(key.slice(0, 8)), `${f} leaks the fake key prefix: ${c.slice(0, 400)}`);
+    }
+  }
+}
+
+function cleanupState(stateDir) { fs.rmSync(stateDir, { recursive: true, force: true }); }
+
+test('deny message: binary script bodies deny without echoing their content', () => {
+  const key = 'FK' + crypto.randomBytes(16).toString('hex') + 'LK';
+  const bin = path.join(cwd, 'msg-b.bin');
+  fs.writeFileSync(bin, Buffer.concat([
+    Buffer.from([0, 1, 2, 0]),
+    Buffer.from(`#!/bin/sh\ngrep -r x ${key}~/.claude/settings.json\0\0cat $HOME/.claude/x${key}\nopen("$HOME/.claude/x${key}").read()\n`),
+    Buffer.from([0, 0]),
+  ]));
+  try {
+    for (const command of [`bash ${bin}`, `timeout 5 ${bin}`, `./${path.basename(bin)}`, `python3 ${bin}`]) {
+      const { r, stateDir } = spawnGuardProcess({ tool_name: 'Bash', tool_input: { command } });
+      try {
+        const msg = denyReasonOf(r);
+        assertNoKeyLeak(r, stateDir, [key]);
+        assert.ok(msg.includes('觸發的字在它讀到的檔案內容裡'), msg);
+        assert.ok(msg.includes(`（檔：`) && msg.includes(path.basename(bin)), msg);
+        assert.ok(!msg.includes(`${home}/.claude/x`), `message must not print the expanded hit: ${msg}`);
+        assert.ok(msg.includes('規則 '), msg);
+        assert.ok(msg.includes('第 1 段'), msg);
+      } finally { cleanupState(stateDir); }
+    }
+  } finally { fs.rmSync(bin, { force: true }); }
+});
+
+test('deny message: text, .sh, .py and .js bodies with key-glued paths', () => {
+  const key = 'FK' + crypto.randomBytes(16).toString('hex') + 'LK';
+  const glue = [`${key}/../.claude/x`, `$HOME/.claude/${key}`, `"${key}$HOME/.claude/*`];
+  const bodies = [
+    // The unbalanced quote in the glue form swallows the rest of the file, so the deny line comes first.
+    ['txt', `#!/bin/sh\ncat $HOME/.claude/x${key}\ntext blob mentions ${glue[2]} here\n`, 'bash'],
+    ['sh', `#!/bin/sh\ngrep -r x ${glue[1]}\ncat "$HOME/${key}/../.claude/x"\n`, 'bash'],
+    ['py', `open("$HOME/.claude/x${key}").read()\n`, 'python3'],
+    ['js', `require("node:fs").readFileSync("$HOME/.claude/x${key}");\n`, 'node'],
+  ];
+  for (const [ext, body, runner] of bodies) {
+    const f = path.join(cwd, `msg-glue.${ext}`);
+    fs.writeFileSync(f, body, { mode: 0o755 });
+    try {
+      const { r, stateDir } = spawnGuardProcess({ tool_name: 'Bash', tool_input: { command: `${runner} ${f}` } });
+      try {
+        const msg = denyReasonOf(r);
+        assertNoKeyLeak(r, stateDir, [key]);
+        assert.ok(msg.includes('觸發的字在它讀到的檔案內容裡'), msg);
+        assert.ok(msg.includes(`（檔：`) && msg.includes(path.basename(f)), msg);
+        assert.ok(!msg.includes(`${home}/.claude/x`), `message must not print the expanded hit: ${msg}`);
+      } finally { cleanupState(stateDir); }
+    } finally { fs.rmSync(f, { force: true }); }
+  }
+});
+
+test('deny message: SQLite-header file body denies without echoing content', () => {
+  const key = 'FK' + crypto.randomBytes(16).toString('hex') + 'LK';
+  const sq = path.join(cwd, 'msg-d.sqlite');
+  fs.writeFileSync(sq, Buffer.concat([Buffer.from('SQLite format 3\0'), Buffer.from(`\ncat $HOME/.claude/x${key}\n\n${key}$HOME/.claude/x\n`)]));
+  try {
+    const { r, stateDir } = spawnGuardProcess({ tool_name: 'Bash', tool_input: { command: `bash ${sq}` } });
+    try {
+      const msg = denyReasonOf(r);
+      assertNoKeyLeak(r, stateDir, [key]);
+      assert.ok(msg.includes('觸發的字在它讀到的檔案內容裡'), msg);
+      assert.ok(msg.includes(`（檔：`) && msg.includes('msg-d.sqlite'), msg);
+    } finally { cleanupState(stateDir); }
+  } finally { fs.rmSync(sq, { force: true }); }
+});
+
+test('deny message: heredoc-written script prints command words, never the other read file', () => {
+  const keyH = 'FK' + crypto.randomBytes(16).toString('hex') + 'LK';
+  const keyO = 'FK' + crypto.randomBytes(16).toString('hex') + 'LK';
+  const other = path.join(cwd, 'msg-other.sh');
+  fs.writeFileSync(other, `#!/bin/sh\n# note other-${keyO}\ntrue\n`, { mode: 0o755 });
+  const command = `bash ${other}\ncat > msg-gen.sh <<'EOF'\ngrep -r x $HOME/.claude/gen-${keyH}\nEOF\nbash msg-gen.sh`;
+  try {
+    const { r, stateDir } = spawnGuardProcess({ tool_name: 'Bash', tool_input: { command } });
+    try {
+      const msg = denyReasonOf(r);
+      assertNoKeyLeak(r, stateDir, [keyO]);
+      // The heredoc body is part of the command, so its word may print.
+      assert.ok(msg.includes('$HOME/.claude/gen-'), msg);
+      assert.ok(msg.includes('觸發字：'), msg);
+      // The other read file's content (keyO) must not print anywhere.
+      assert.ok(!msg.includes('other-'), msg);
+    } finally { cleanupState(stateDir); }
+  } finally { fs.rmSync(other, { force: true }); }
+});
+
+test('deny message: symlinked config path prints the link spelling, not the real target', () => {
+  const link = path.join(cwd, 'msg-link');
+  try { fs.symlinkSync(path.join(operator, '.claude'), link); } catch (e) { if (e.code !== 'EEXIST') throw e; }
+  const { r, stateDir } = spawnGuardProcess({ tool_name: 'Bash', tool_input: { command: `cat ${path.basename(link)}/settings.json` } });
+  try {
+    const msg = denyReasonOf(r);
+    assertNoKeyLeak(r, stateDir, ['no-key-here']);
+    assert.ok(msg.includes(`msg-link/settings.json`), msg);
+    assert.ok(msg.includes('觸發字：msg-link/settings.json'), msg);
+    assert.ok(!msg.includes(`${operator}/.claude/settings.json`), `message must not print the resolved link target: ${msg}`);
+  } finally { cleanupState(stateDir); }
+});
+
+test('deny message: variable-expanded config path prints the pre-expansion word', () => {
+  const { r, stateDir } = spawnGuardProcess({ tool_name: 'Bash', tool_input: { command: 'P=$HOME/.claude; cat "$P/settings.json"' } });
+  try {
+    const msg = denyReasonOf(r);
+    assertNoKeyLeak(r, stateDir, ['no-key-here']);
+    assert.ok(msg.includes('$HOME/.claude'), msg);
+    assert.ok(!msg.includes(`${home}/.claude`), `message must not print the expanded value: ${msg}`);
+  } finally { cleanupState(stateDir); }
+});
+
+test('deny message: rule name and 1-based command segment', () => {
+  const { r, stateDir } = spawnGuardProcess({ tool_name: 'Bash', tool_input: { command: 'cat ~/.claude/settings.json' } });
+  try {
+    const msg = denyReasonOf(r);
+    assertNoKeyLeak(r, stateDir, ['no-key-here']);
+    assert.ok(msg.includes('~/.claude/settings.json'), msg);
+    assert.ok(msg.includes('規則 bashDecision'), msg);
+    assert.ok(msg.includes('第 1 段'), msg);
+  } finally { cleanupState(stateDir); }
+  const two = spawnGuardProcess({ tool_name: 'Bash', tool_input: { command: 'date; cat ~/.claude/x' } });
+  try {
+    const msg = denyReasonOf(two.r);
+    assertNoKeyLeak(two.r, two.stateDir, ['no-key-here']);
+    assert.ok(msg.includes('~/.claude/x'), msg);
+    assert.ok(msg.includes('第 2 段'), msg);
+  } finally { cleanupState(two.stateDir); }
+});
+
+test('deny message: Read, Grep, Glob and Edit print the words from their own input', () => {
+  const target = `${operator}/.claude/settings.json`;
+  const cases = [
+    ['Read', { file_path: target }],
+    ['Grep', { path: `${operator}/.claude`, pattern: 'SessionStart' }],
+    ['Glob', { path: `${operator}/.claude`, pattern: '**/settings.json' }],
+    ['Edit', { file_path: target }],
+  ];
+  for (const [tool, input] of cases) {
+    const { r, stateDir } = spawnGuardProcess({ tool_name: tool, tool_input: input });
+    try {
+      const msg = denyReasonOf(r);
+      assertNoKeyLeak(r, stateDir, ['no-key-here']);
+      const word = typeof input.file_path === 'string' ? input.file_path : input.path;
+      assert.ok(msg.includes(word), `${tool} must name the input word: ${msg}`);
+      assert.ok(!msg.includes('第 '), `${tool} must not print a segment number: ${msg}`);
+    } finally { cleanupState(stateDir); }
+  }
+});
+
+test('guard exceptions keep file and input content off stderr', () => {
+  const key = 'FK' + crypto.randomBytes(16).toString('hex') + 'LK';
+  const patch = path.join(fs.mkdtempSync(path.join(tempBase, 'guard-msg-patch-')), 'patch.js');
+  fs.writeFileSync(patch, `
+    const gp = require(${JSON.stringify(path.join(__dirname, '_shared', 'guard-progress.js'))});
+    gp.report = () => { throw new Error('boom ' + process.env.GUARD_THROW_KEY); };
+  `);
+  try {
+    const { r, stateDir } = spawnGuardProcess(
+      { tool_name: 'Bash', tool_input: { command: 'cat ~/.claude/settings.json' } },
+      { NODE_OPTIONS: `--require ${patch}`, GUARD_THROW_KEY: key },
+    );
+    try {
+      assert.ok((r.stdout || '').includes('permissionDecision'), 'guard must still answer the deny fallback on stdout');
+      assert.ok((r.stderr || '').length > 0, 'guard must report the internal error on stderr');
+      assert.ok((r.stderr || '').includes('Error'), `stderr must name the error class only: ${r.stderr}`);
+      assertNoKeyLeak(r, stateDir, [key]);
+    } finally { cleanupState(stateDir); }
+  } finally { fs.rmSync(path.dirname(patch), { recursive: true, force: true }); }
+});
+
+// ---------------------------------------------------------------------------
+// 01MAKP7V4X40WFAHKSXPHECZT1 — the path scan must stay linear in content length.
+// The leading-name quantifier used to be unbounded (`[A-Za-z0-9._+-]*`), so every start
+// position inside a long alnum run re-backtracked the whole remaining run: time grew with
+// the square of the content (64 KB ≈ 4 s, 256 KB > 1 min — over the hook time limit).
+// The bound {0,255} is one filename segment (a segment cannot exceed 255 bytes), so the
+// extracted candidates are unchanged; the legacy pattern is kept below as the oracle.
+
+// Legacy (pre-01MAKP7V4X40WFAHKSXPHECZT1) path-scan pattern, kept as the equivalence oracle.
+const LEGACY_PATH_URE = /(?:~[A-Za-z0-9_-]*|\$\{HOME\}|\$HOME(?![A-Za-z0-9_])|\.{1,2}|[A-Za-z0-9._+-]*)\/[^\s'"\`;|&()<>\\,]+|~[A-Za-z0-9_-]*|\$\{HOME\}|\$HOME(?![A-Za-z0-9_])/g;
+const legacyUre = () => new RegExp(LEGACY_PATH_URE.source, 'g'); // fresh /g state per call
+function timedMs(fn) {
+  const t0 = process.hrtime.bigint();
+  const value = fn();
+  return { value, ms: Number(process.hrtime.bigint() - t0) / 1e6 };
+}
+// A judged script body: prose naming the config dir plus one long alnum string literal.
+// The config-open line comes BEFORE the literal: the guard reads only the first 256 KB
+// (SCRIPT_SCAN_BYTES), and the literal must not push the judged read past that cut.
+function longConstScript(blob, { closeQuote = true, opensConfig = false } = {}) {
+  const lines = [
+    '#!/usr/bin/env python3',
+    '"""Notes: the config directory lives under the home dot dir; see its docs."""',
+  ];
+  if (opensConfig) lines.push(`print(open(expanduser('~/.claude/settings.json')).read())`);
+  lines.push(`KEY = "settings note ${blob}${closeQuote ? '"' : ''}`);
+  return `${lines.join('\n')}\n`;
+}
+const ALNUM_PAIR = 'z7'; // alnum only: no slash, no quote, no whitespace
+const perfDir = fs.mkdtempSync(path.join(temp, 'guardlong1-'));
+const perfScript = (name, text) => { const p = path.join(perfDir, name); fs.writeFileSync(p, text); return p; };
+const KB16 = ALNUM_PAIR.repeat(8192); // 16 KB of continuous alnum
+const KB256 = ALNUM_PAIR.repeat(131072); // 256 KB of continuous alnum
+
+test('01MAKP7V4X40WFAHKSXPHECZT1: 256 KB alnum run in a closed quoted string judges in <2 s with the 1 KB verdict', () => {
+  const small = timedMs(() => call('Bash', { command: perfScript('closed1k.py', longConstScript(KB16)) }));
+  const big = timedMs(() => call('Bash', { command: perfScript('closed256k.py', longConstScript(KB256)) }));
+  allowed(small.value);
+  allowed(big.value);
+  assert.equal(big.value, small.value);
+  assert.ok(big.ms < 2000, `256 KB closed-string scan took ${big.ms.toFixed(0)} ms (budget 2000 ms)`);
+});
+
+test('01MAKP7V4X40WFAHKSXPHECZT1: same body but it really opens the config dir denies in <2 s', () => {
+  const big = timedMs(() => call('Bash', { command: perfScript('open256k.py', longConstScript(KB256, { opensConfig: true })) }));
+  denied(big.value);
+  assert.ok(big.ms < 2000, `256 KB open-deny scan took ${big.ms.toFixed(0)} ms (budget 2000 ms)`);
+});
+
+test('01MAKP7V4X40WFAHKSXPHECZT1: unterminated string fails closed on the config-dir read in <2 s', () => {
+  const big = timedMs(() => call('Bash', { command: perfScript('unterm256k.py', longConstScript(KB256, { closeQuote: false, opensConfig: true })) }));
+  denied(big.value);
+  assert.ok(big.ms < 2000, `256 KB unterminated-string scan took ${big.ms.toFixed(0)} ms (budget 2000 ms)`);
+});
+
+test('01MAKP7V4X40WFAHKSXPHECZT1: a long string with a slash every 200 chars judges in <2 s', () => {
+  const blob = (`x${'y'.repeat(198)}/`).repeat(131072 / 200 + 1).slice(0, 262144);
+  const big = timedMs(() => call('Bash', { command: perfScript('slash200.py', longConstScript(blob)) }));
+  allowed(big.value);
+  assert.ok(big.ms < 2000, `slash-every-200 scan took ${big.ms.toFixed(0)} ms (budget 2000 ms)`);
+});
+
+test('01MAKP7V4X40WFAHKSXPHECZT1: a long string with a slash every 300 chars judges in <2 s', () => {
+  const blob = (`x${'y'.repeat(298)}/`).repeat(131072 / 300 + 1).slice(0, 262144);
+  const big = timedMs(() => call('Bash', { command: perfScript('slash300.py', longConstScript(blob)) }));
+  allowed(big.value);
+  assert.ok(big.ms < 2000, `slash-every-300 scan took ${big.ms.toFixed(0)} ms (budget 2000 ms)`);
+});
+
+test('01MAKP7V4X40WFAHKSXPHECZT1: bounded leading-name quantifier extracts the same candidates as the legacy scan', () => {
+  // Sample texts taken from the existing suite above (lines 70, 160-172, fn-consumer tests, ssh tests).
+  const samples = [
+    `cat ~/.claude/settings.json`,
+    `jq . $HOME/.claude/settings.json`,
+    `python3 -c 'print(1)' < ~/.claude/settings.json`,
+    `echo secret > ~/.claude/settings.json`,
+    `cd ~/.claude && cat settings.json`,
+    `bash -lc "cat ~/.claude/settings.json"`,
+    `sudo -u nobody cat ~/.claude/settings.json`,
+    `find /proc -path '/proc/[0-9]*/cwd/.claude/settings.json' -print`,
+    `ls ../.claude ../../*/.claude 2>/dev/null`,
+    `/* notes about .claude paths */ tar -C ~ .claude`,
+    `echo "~/.claude ~op .claude ../x \${HOME}/y $HOME/z"`,
+    `grep -r x ./a.b.c-d/e.f/f.g-h-1.2.3.json`,
+    `rsync -av \${DIR:-~}/.claude ./backup`,
+  ];
+  for (const s of samples) {
+    const legacy = extractPathCandidates(s, { ure: legacyUre() }).sort();
+    const modern = extractPathCandidates(s).sort();
+    assert.deepEqual(modern, legacy, `candidate drift on: ${s}`);
+  }
+  // Same claim on a body with a long (but ≤ 255-char-segment) alnum run.
+  const withBlob = longConstScript(KB16);
+  const legacyBlob = extractPathCandidates(withBlob, { ure: legacyUre() }).sort();
+  const modernBlob = extractPathCandidates(withBlob).sort();
+  assert.deepEqual(modernBlob, legacyBlob, 'candidate drift on the 16 KB alnum body');
 });

@@ -128,6 +128,8 @@ source "$SELF_DIR/lib/worktree-intent.sh"
 source "$SELF_DIR/lib/dispatch-detach.sh"
 # shellcheck source=lib/worker-containment.sh
 source "$SELF_DIR/lib/worker-containment.sh"
+# shellcheck source=lib/scope-memory.sh
+source "$SELF_DIR/lib/scope-memory.sh"
 source "$SELF_DIR/lib/foreman-backend.sh"
 # shellcheck source=lib/agent-event-emit.sh
 [ -r "$SELF_DIR/lib/agent-event-emit.sh" ] && . "$SELF_DIR/lib/agent-event-emit.sh" && {
@@ -626,7 +628,18 @@ run_turn() {
     FOREMAN_TURN_N=$(( ${FOREMAN_TURN_N:-0} + 1 ))
     candidate="foreman-${RUN_ID//[^A-Za-z0-9]/_}-${FOREMAN_TURN_N}-$$.scope"
     FOREMAN_TURN_SCOPE="$candidate"
-    ( cd "$WT" && exec setsid systemd-run --user --scope --quiet --unit="$candidate" -- env -i "${FOREMAN_CHILD_ENV[@]}" ${WORKER_MOUNT_PREFIX[@]+"${WORKER_MOUNT_PREFIX[@]}"} "$FOREMAN_BIN" "$@" ) >"$stream" 2>"$stream.stderr" &
+    # Memory cap (01MAKQK7M6B8X0KF897WM3HM6Q): additive only — the array is
+    # empty (and the launch below unchanged) whenever the cap is off, unset
+    # or unsupported.
+    local -a _mem_args=()
+    scope_memory_args_into _mem_args
+    # oom_kill counter (01MAMZ6M6HPM97Y6FGMZVQ1KW1): same shared sh outer shell
+    # as dispatch-hetero.sh — the count is captured while the scope still
+    # exists. Cap off → both stay empty → the launch below is unchanged.
+    local -a _oom_shell=()
+    local _oom_countfile=""
+    scope_memory_wrap_prepare _oom_countfile _oom_shell
+    ( cd "$WT" && exec setsid systemd-run --user --scope --quiet ${_mem_args[@]+"${_mem_args[@]}"} --unit="$candidate" -- ${_oom_shell[@]+"${_oom_shell[@]}"} env -i "${FOREMAN_CHILD_ENV[@]}" ${WORKER_MOUNT_PREFIX[@]+"${WORKER_MOUNT_PREFIX[@]}"} "$FOREMAN_BIN" "$@" ) >"$stream" 2>"$stream.stderr" &
     pid=$!
     FOREMAN_TURN_PID=$pid
     WORKER_SID=$pid
@@ -688,6 +701,7 @@ run_turn() {
   done
   wait "$pid" 2>/dev/null; TURN_EXIT=$?
   _foreman_reap_turn
+  [ -n "${_oom_countfile:-}" ] && rm -f "$_oom_countfile" || true
   cnt="$(count_bash_calls "$stream")"; TOOL_CALLS="${cnt%% *}"
   [ -n "${cnt#* }" ] && SESSION_ID="${cnt#* }"
   if [ "$TOOL_CALLS" -gt "$cap" ]; then TURN_STOP=cap; fi

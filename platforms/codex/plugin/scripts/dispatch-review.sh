@@ -2392,7 +2392,34 @@ emit_no_verdict() {
 # still read them, but that is the OS trust boundary (same UID = same trust); no temp-file mode
 # defends against it, and the files are removed on EXIT. (gpt-5.5 review: umask premise is moot.)
 PROMPT_FILE="$(mktemp -t dispatch-review-prompt-XXXXXX)"
-RAW_LOG="$(mktemp -t dispatch-review-log-XXXXXX)"
+# The raw log is NEVER removed by this script's EXIT trap — the caller reads `raw_log` after
+# this process ends, on the reviewed AND the no_verdict path — so it must not accumulate in
+# the temp root (Fleet-Task 01MAEJYRZ78J2R6PKNBTW3730B). It lives in review-logs/ under the
+# same runs directory the manifests use, mirroring dispatch-author.sh's author-logs/: the
+# directory is private (0700), mktemp's file is 0600 umask-independent, and every dispatch
+# start first prunes own-format files older than 3 days (regular files only, never symlinks,
+# never subdirectories, errors ignored — best-effort, the review is never blocked by it).
+RAW_LOG=""
+REVIEW_LOG_DIR=""
+if declare -F runs_dir_ensure >/dev/null 2>&1 && runs_dir_ensure; then
+  _review_log_dir="${RUNS_DIR_ENSURED%/}/review-logs"
+  if mkdir -p -- "$_review_log_dir" 2>/dev/null && [ -d "$_review_log_dir" ] \
+     && [ ! -L "$_review_log_dir" ] && [ -w "$_review_log_dir" ]; then
+    chmod 700 -- "$_review_log_dir" 2>/dev/null || true
+    REVIEW_LOG_DIR="$_review_log_dir"
+  fi
+  unset _review_log_dir
+fi
+if [ -n "$REVIEW_LOG_DIR" ]; then
+  declare -F prune_dispatch_run_logs >/dev/null 2>&1 && \
+    prune_dispatch_run_logs "$REVIEW_LOG_DIR" 'dispatch-review-log-??????' '^dispatch-review-log-[A-Za-z0-9]{6}$' 3 0 ""
+  RAW_LOG="$(mktemp "$REVIEW_LOG_DIR/dispatch-review-log-XXXXXX" 2>/dev/null || true)"
+fi
+if [ -z "$RAW_LOG" ]; then
+  # Runs directory unusable (no node / refused path): last-resort fallback, same shape as the
+  # author rail's; the registry's dispatch-review-* pattern still names the prefix.
+  RAW_LOG="$(mktemp "${TMPDIR:-/tmp}/dispatch-review-log-XXXXXX" 2>/dev/null || true)"
+fi
 BLOCK_FILE="$(mktemp -t dispatch-review-block-XXXXXX)"
 FRAME_CLOSE_FILE=""
 CODEX_OUT=""

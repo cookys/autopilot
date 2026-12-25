@@ -1894,25 +1894,13 @@ timeout_to_ms() {
 # Author logs live under the existing dispatch-runs directory in author-logs/ and are capped to
 # the newest 200 named files when residue.tmp_prune is on;
 # only this rail's own dispatch-author-log-XXXXXX format is ever pruned, and default off.
+# The sweep itself is the shared rail sweeper (lib/repo-identity.sh, Fleet-Task
+# 01MAEJYRZ78J2R6PKNBTW3730B): same newest-200 cap, same config gate — this wrapper only
+# pins the author-log name so the call site below is unchanged.
 AUTHOR_LOG_DIR=""
 prune_author_logs() {
-  local dir="$1" name keep=200 cfg enabled
-  [ -d "$dir" ] || return 0
-  cfg="$_AUTHOR_SELF_DIR/lib/residue-config.js"
-  [ -f "$cfg" ] || return 0
-  command -v node >/dev/null 2>&1 || return 0
-  enabled="$(node "$cfg" --field tmp_prune 2>/dev/null)" || return 0
-  [ "$enabled" = "true" ] || return 0
-  while IFS= read -r name; do
-    case "$name" in ''|*/*) continue ;; esac
-    [[ "$name" =~ ^dispatch-author-log-[A-Za-z0-9]{6}$ ]] || continue
-    rm -f -- "${dir%/}/$name" 2>/dev/null || true
-  done < <(
-    find "$dir" -mindepth 1 -maxdepth 1 -type f -name 'dispatch-author-log-??????' -printf '%T@\t%f\n' 2>/dev/null \
-      | LC_ALL=C sort -t $'\t' -k1,1nr -k2,2r \
-      | tail -n +$((keep + 1)) \
-      | cut -f2-
-  )
+  declare -F prune_dispatch_run_logs >/dev/null 2>&1 || return 0
+  prune_dispatch_run_logs "$1" 'dispatch-author-log-??????' '^dispatch-author-log-[A-Za-z0-9]{6}$' 0 200 tmp_prune
 }
 RAW_LOG=""
 _author_runs_dir=""

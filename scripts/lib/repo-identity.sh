@@ -315,3 +315,49 @@ runs_tmpdir_ensure() {
   fi
   return 0
 }
+
+# prune_dispatch_run_logs -- shared sweeper for the per-rail log directories under the runs
+# directory (author-logs/, review-logs/). The rails never delete their own raw log at exit
+# (the caller reads raw_log after the process ends), so the LOG DIRECTORY is what accumulates
+# and each rail sweeps it at dispatch start. One implementation, two policies:
+#
+#   prune_dispatch_run_logs <dir> <find-glob> <name-regex> <older-than-days|0> <keep-newest|0> <config-field|>
+#
+#     <dir>            existing log directory (a symlink is never trusted)
+#     <find-glob>      find -name pattern, e.g. 'dispatch-review-log-??????'
+#     <name-regex>     extra ERE shape filter applied to each name, e.g. '^dispatch-review-log-[A-Za-z0-9]{6}$'
+#     <older-than-days> N>0: only files last modified more than N*1440 minutes ago are removed
+#     <keep-newest>    N>0: always keep the N newest matching files, prune the rest (0 = no cap)
+#     <config-field>   when non-empty the sweep runs only if lib/residue-config.js reports that
+#                      field true; empty = unconditional
+#
+# Regular files only, never symlinks, only the invoking user's own; subdirectories are never
+# entered and every per-file error is ignored — a prune failure must never affect the dispatch.
+# Safe under a caller's `set -uo pipefail` (no expansion of unbound variables, rc always 0).
+prune_dispatch_run_logs() {
+  local dir="$1" fnglob="$2" namere="$3" age_days="$4" keep="$5" cfg_field="${6:-}"
+  local cfg enabled uid
+  { [ -d "$dir" ] && [ ! -L "$dir" ]; } || return 0
+  if [ -n "$cfg_field" ]; then
+    cfg="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/residue-config.js"
+    [ -f "$cfg" ] || return 0
+    command -v node >/dev/null 2>&1 || return 0
+    enabled="$(node "$cfg" --field "$cfg_field" 2>/dev/null)" || return 0
+    [ "$enabled" = "true" ] || return 0
+  fi
+  case "$age_days" in *[!0-9]*|"") age_days=0 ;; esac
+  case "$keep" in *[!0-9]*|"") keep=0 ;; esac
+  uid="$(id -u 2>/dev/null)" || return 0
+  while IFS= read -r name; do
+    case "$name" in ''|*/*) continue ;; esac
+    [[ "$name" =~ $namere ]] || continue
+    rm -f -- "${dir%/}/$name" 2>/dev/null || true
+  done < <(
+    find "$dir" -mindepth 1 -maxdepth 1 -type f -user "$uid" -name "$fnglob" \
+      ${age_days:+-mmin +"$((age_days * 1440))"} -printf '%T@\t%f\n' 2>/dev/null \
+      | LC_ALL=C sort -t $'\t' -k1,1nr -k2,2r \
+      | tail -n +"$((keep + 1))" \
+      | cut -f2-
+  )
+  return 0
+}

@@ -17,6 +17,7 @@ You own one dispatched item's progress, not its code. A case-owner spawns, check
 4. **No sub-dispatch.** No `Agent`/`Task` tool: every leg of the case is a hetero dispatch or a fleet message, and the main line spawns you — you do not spawn others.
 5. **Cite evidence.** Every status claim names its run id (`dispatch-hetero.sh` output) or fleet task id. If you could not verify, say `UNVERIFIED`.
 6. Never read or print credentials or the real `~/.claude`; anchor searches at `.` or a narrow subdirectory. Dispatch children get the throwaway config dir the rail provisions, never this session's.
+7. **Do not stop to wait on your own dispatches.** Never end your turn just to wait for a dispatch notification, and never poll with `sleep` or `until`. Immediately after dispatching, report the run id and the event to wait on; the caller waits with `fleet watch`.
 
 ## Output
 

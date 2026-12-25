@@ -202,6 +202,9 @@ fi
 # run's raw log / stderr / last-message sidecar and names the upstream HTTP failure.
 UPSTREAM_ERROR_SELF_DIR="$_AUTHOR_SELF_DIR"
 . "$_AUTHOR_SELF_DIR/lib/upstream-error.sh"
+# Shared outbound-scan refusal composer (lib/outbound-scan-report.sh): line numbers + rule
+# names for the outbound_secret refusal, one shape shared by all dispatch rails.
+. "$_AUTHOR_SELF_DIR/lib/outbound-scan-report.sh"
 # shellcheck source=lib/codeforge-collect.sh
 # Best-effort: a missing helper skips usage collect; it never changes the author result.
 [ -r "$_AUTHOR_SELF_DIR/lib/codeforge-collect.sh" ] && . "$_AUTHOR_SELF_DIR/lib/codeforge-collect.sh" || true
@@ -1153,7 +1156,9 @@ die_runner_failed() {
       const fs = require("fs");
       try {
         const lines = fs.readFileSync(process.argv[1], "utf8").split(/\r?\n/);
-        const line = lines.filter(l => /^API Error: [0-9]{3}/.test(l)).pop();
+        // `API Error: <3 digits>` anywhere in the line (e.g. `Failed to authenticate. API Error: 403 …`),
+        // last matching line wins; the same [REDACTED] mask as before applies to what is kept.
+        const line = lines.filter(l => /API Error: [0-9]{3}/.test(l)).pop();
         if (line) process.stdout.write(line.replace(/[A-Za-z0-9_+\/=-]{24,}/g, "[REDACTED]").slice(0, 200));
       } catch (_) {}
     ' "$RAW_LOG" 2>/dev/null || true)"
@@ -2181,12 +2186,13 @@ fi
 # instead of /dev/null; read only on failure, bounded + redacted, never salvaged as output.
 RUNNER_ERR_FILE="$(mktemp -t dispatch-author-runner-err-XXXXXX)"
 # Outbound scan (alfred audit 01M7QZ9T): the final prompt file is scanned right before any runner spawns.
-# Output is categories only, never matched text; a hit is runner_failed and nothing is sent.
-_os_cats="$(node "$_AUTHOR_SELF_DIR/lib/outbound-secret-scan.js" --categories "$PROMPT_FILE")"; _os_rc=$?
+# A hit is runner_failed and nothing is sent; the refusal carries the hit lines in the file about to be
+# sent (任務書), never the matched text.
+outbound_scan_report "$_AUTHOR_SELF_DIR/lib/outbound-secret-scan.js" "$PROMPT_FILE" "任務書"; _os_rc=$?
 if [ "$_os_rc" -ne 0 ]; then
-  emit_result "runner_failed" "$RAW_LOG" "outbound_secret: ${_os_cats:-unreadable}" 3 ", \"transport_status\": \"outbound_secret\"" outbound_secret
+  emit_result "runner_failed" "$RAW_LOG" "$OUTBOUND_SCAN_REPORT" 3 ", \"transport_status\": \"outbound_secret\"" outbound_secret
 fi
-unset _os_cats _os_rc
+unset _os_rc OUTBOUND_SCAN_REPORT
 declare -F child_session_apply_env >/dev/null 2>&1 && child_session_apply_env "$_AUTHOR_SELF_DIR" 2>/dev/null || true   # 3b rule 3 for the in-process runner branches
 
 # dispatch_usage/1 start row (status running; the finished row from emit_result replaces it for the reader). A

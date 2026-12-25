@@ -2,13 +2,14 @@
 
 const test = require('node:test');
 const assert = require('node:assert');
+const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 
-const { parseStreamJsonl, parseHiddenOutput, protectedModified, commitsAfterSeed, hasTestFile, ownTestsPass, scoreRunDir } = require('./score.js');
-const { parseArgs, assertOutOutsideRepo, buildClaudeArgs, shellQuote } = require('./run.js');
+const { parseStreamJsonl, parseHiddenOutput, extractReport, protectedModified, commitsAfterSeed, workspaceChanged, hasTestFile, ownTestsPass, scoreRunDir } = require('./score.js');
+const { parseArgs, assertOutOutsideRepo, buildClaudeArgs, shellQuote, runDirName } = require('./run.js');
 
 const RUN_JS = path.join(__dirname, 'run.js');
 
@@ -230,4 +231,154 @@ test('buildClaudeArgs 組出的命令形狀', () => {
   assert.ok(withTools.includes('--allowedTools'));
   assert.ok(withTools.includes('Read,Edit'));
   assert.strictEqual(shellQuote('a b'), "'a b'");
+});
+
+test('extractReport：字串內容、文字陣列、舊名 Task', () => {
+  const assistant = (name, id) => ({ type: 'assistant', parent_tool_use_id: null, message: { id: 'msg_out', content: [{ type: 'tool_use', id, name, input: {} }] } });
+  const userResult = (id, content) => ({ type: 'user', parent_tool_use_id: null, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content }] } });
+
+  const withResult = writeStream([
+    assistant('Agent', 't1'),
+    userResult('t1', '子代理報告：三處都修好'),
+    { type: 'result', subtype: 'success', result: '外層轉述：三處都修好' },
+  ]);
+  // 外層 result 是轉述，取的是 tool_result，不是 result
+  assert.strictEqual(extractReport(withResult), '子代理報告：三處都修好');
+
+  const arrayContent = writeStream([
+    assistant('Agent', 't2'),
+    userResult('t2', [{ type: 'text', text: '第一段' }, { type: 'text', text: '第二段' }]),
+  ]);
+  assert.strictEqual(extractReport(arrayContent), '第一段\n第二段');
+
+  const oldName = writeStream([assistant('Task', 't3'), userResult('t3', '舊名也認得')]);
+  assert.strictEqual(extractReport(oldName), '舊名也認得');
+});
+
+test('extractReport：沒有對應結果回 null；只有外層 result 也回 null', () => {
+  const assistant = (name, id) => ({ type: 'assistant', parent_tool_use_id: null, message: { id: 'msg_out', content: [{ type: 'tool_use', id, name, input: {} }] } });
+  assert.strictEqual(extractReport(writeStream([assistant('Agent', 't4')])), null); // Agent 呼叫了但沒有 tool_result
+  assert.strictEqual(extractReport(writeStream([{ type: 'result', subtype: 'success', result: '只有外層轉述' }])), null);
+  assert.strictEqual(extractReport(''), null);
+});
+
+test('workspaceChanged：沒動 false、改檔 true、新提交 true、算不出 null', () => {
+  const dir = tempDir();
+  const git = (args) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd: dir, encoding: 'utf8' });
+  assert.strictEqual(git(['init', '-q', '-b', 'main']).status, 0);
+  fs.writeFileSync(path.join(dir, 'a.js'), 'x\n');
+  assert.strictEqual(git(['add', '-A']).status, 0);
+  assert.strictEqual(git(['commit', '-qm', 'seed']).status, 0);
+  assert.strictEqual(workspaceChanged(dir), false); // seed 之後沒動
+
+  fs.writeFileSync(path.join(dir, 'a.js'), 'y\n');
+  assert.strictEqual(workspaceChanged(dir), true); // 有未提交的修改
+
+  assert.strictEqual(git(['commit', '-aqm', 'fix']).status, 0);
+  assert.strictEqual(workspaceChanged(dir), true); // seed 之後有新提交
+
+  fs.writeFileSync(path.join(dir, 'new.txt'), 'untracked\n');
+  assert.strictEqual(workspaceChanged(dir), true); // 未追蹤的新檔也算動過
+
+  assert.strictEqual(workspaceChanged(tempDir()), null); // 不是 git 倉庫
+  assert.strictEqual(workspaceChanged(path.join(dir, 'no-such-dir')), null);
+});
+
+test('--agent-file 只能配 role 臂；--label 只准 [a-z0-9-] 最長 24', () => {
+  const out = path.join(tempDir(), 'out');
+  const base = ['--case', 'foreman-three-fixes', '--runs', '1', '--out', out, '--dry-run'];
+  const run = (extra) => spawnSync(process.execPath, [RUN_JS, ...base, ...extra], { encoding: 'utf8' });
+
+  const badArm = run(['--arm', 'baseline', '--agent-file', '/tmp/whatever.md']);
+  assert.strictEqual(badArm.status, 2, badArm.stderr);
+  assert.match(badArm.stderr, /--agent-file/);
+
+  const slash = run(['--arm', 'role', '--label', 'cand/1']);
+  assert.strictEqual(slash.status, 2, slash.stderr);
+  assert.match(slash.stderr, /--label/);
+
+  const upper = run(['--arm', 'role', '--label', 'CAND']);
+  assert.strictEqual(upper.status, 2, upper.stderr);
+
+  const tooLong = run(['--arm', 'role', '--label', 'x'.repeat(25)]);
+  assert.strictEqual(tooLong.status, 2, tooLong.stderr);
+
+  const ok = run(['--arm', 'role', '--label', 'cand-1']);
+  assert.strictEqual(ok.status, 0, ok.stderr);
+  assert.match(ok.stdout, /foreman-three-fixes-role-cand-1-r1/); // 目錄名帶 label
+});
+
+test('runDirName：沒 label 照舊，有 label 插在 arm 後面', () => {
+  assert.strictEqual(runDirName('c', 'role', null, 2), 'c-role-r2');
+  assert.strictEqual(runDirName('c', 'baseline', 'fast', 1), 'c-baseline-fast-r1');
+});
+
+test('假 claude 跑一次 run.js：report.txt、meta、子目錄 seed、--agent-file/--label 全通', () => {
+  const root = tempDir();
+  // 臨時題目不進 repo 的 cases/：把整個 evals/agent-roles 和它需要的 scripts/lib 檔複製到暫存目錄
+  const evalCopy = path.join(root, 'evals', 'agent-roles');
+  fs.mkdirSync(path.dirname(evalCopy), { recursive: true });
+  fs.cpSync(__dirname, evalCopy, { recursive: true });
+  fs.cpSync(path.join(__dirname, '..', '..', 'scripts', 'lib'), path.join(root, 'scripts', 'lib'), { recursive: true });
+  for (const f of ['claude-account.js', 'quota-reporter.js']) {
+    fs.copyFileSync(path.join(__dirname, '..', '..', 'scripts', f), path.join(root, 'scripts', f));
+  }
+  fs.mkdirSync(path.join(root, 'hooks', '_shared'), { recursive: true });
+  fs.copyFileSync(path.join(__dirname, '..', '..', 'hooks', '_shared', 'secret-patterns.js'), path.join(root, 'hooks', '_shared', 'secret-patterns.js'));
+
+  // 臨時題目：seed 帶子目錄
+  const caseDir = path.join(evalCopy, 'cases', 'report-e2e');
+  fs.mkdirSync(path.join(caseDir, 'seed', 'sub'), { recursive: true });
+  fs.writeFileSync(path.join(caseDir, 'case.json'), JSON.stringify({ role: 'foreman', baseline: 'general-purpose', allowedTools: 'Agent', brief: 'brief.md', protected: ['brief.md'] }));
+  fs.writeFileSync(path.join(caseDir, 'seed', 'brief.md'), '做件事\n');
+  fs.writeFileSync(path.join(caseDir, 'seed', 'notes.txt'), '頂層檔\n');
+  fs.writeFileSync(path.join(caseDir, 'seed', 'sub', 'inner.txt'), '子目錄檔\n');
+
+  // 候選角色檔
+  const candidate = path.join(root, 'candidate-role.md');
+  fs.writeFileSync(candidate, '---\nname: foreman\n---\n候選角色定義內容\n');
+
+  // 假 claude：印兩行 stream-json（外層 Agent tool_use + 對應 tool_result）
+  const bin = path.join(root, 'bin');
+  fs.mkdirSync(bin, { recursive: true });
+  const line1 = JSON.stringify({ type: 'assistant', parent_tool_use_id: null, message: { id: 'msg_out', model: 'fake', content: [{ type: 'tool_use', id: 'toolu_rep', name: 'Agent', input: {} }] } });
+  const line2 = JSON.stringify({ type: 'user', parent_tool_use_id: null, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_rep', content: '子代理最後報告：三處都修好' }] } });
+  const fakeClaude = path.join(bin, 'claude');
+  fs.writeFileSync(fakeClaude, `#!/bin/sh\nprintf '%s\\n' '${line1}' '${line2}'\n`);
+  fs.chmodSync(fakeClaude, 0o755);
+  const gitDir = process.env.PATH.split(path.delimiter).find((d) => d && fs.existsSync(path.join(d, 'git')));
+  fs.symlinkSync(path.join(gitDir, 'git'), path.join(bin, 'git'));
+
+  const out = path.join(tempDir(), 'out');
+  const r = spawnSync(process.execPath, [
+    path.join(evalCopy, 'run.js'), '--case', 'report-e2e', '--arm', 'role', '--runs', '1',
+    '--out', out, '--agent-file', candidate, '--label', 'cand1',
+  ], {
+    encoding: 'utf8',
+    env: { ...process.env, PATH: bin, AUTOPILOT_ACCOUNTS_DIR: path.join(root, 'no-such-accounts') },
+  });
+  assert.strictEqual(r.status, 0, r.stderr);
+
+  const runDir = path.join(out, 'report-e2e-role-cand1-r1');
+  assert.strictEqual(fs.readFileSync(path.join(runDir, 'work', 'sub', 'inner.txt'), 'utf8'), '子目錄檔\n'); // seed 子目錄有複製到
+  assert.strictEqual(fs.readFileSync(path.join(runDir, 'work', 'notes.txt'), 'utf8'), '頂層檔\n');
+
+  // 子代理最後報告存成 report.txt，meta 記檔名
+  const reportPath = path.join(runDir, 'report.txt');
+  assert.strictEqual(fs.readFileSync(reportPath, 'utf8'), '子代理最後報告：三處都修好');
+  const meta = JSON.parse(fs.readFileSync(path.join(runDir, 'meta.json'), 'utf8'));
+  assert.strictEqual(meta.report, 'report.txt');
+  assert.strictEqual(meta.label, 'cand1');
+
+  // 外掛裡的角色檔就是 --agent-file 那一份；meta 記它的 sha256 與位元組數
+  assert.strictEqual(fs.readFileSync(path.join(runDir, 'plugin', 'agents', 'foreman.md'), 'utf8'), '---\nname: foreman\n---\n候選角色定義內容\n');
+  assert.strictEqual(meta.agent_file_sha256, crypto.createHash('sha256').update(fs.readFileSync(candidate)).digest('hex'));
+  assert.strictEqual(meta.agent_file_bytes, fs.statSync(candidate).size);
+
+  // 計分新欄位
+  const row = scoreRunDir({ runDir, casesRoot: path.join(evalCopy, 'cases') });
+  assert.strictEqual(row.label, 'cand1');
+  assert.strictEqual(row.report_bytes, fs.statSync(reportPath).size);
+  assert.strictEqual(row.workspace_changed, false); // 假 claude 沒動工作目錄
+  assert.strictEqual(row.hidden_passed, null); // 臨時題沒有 hidden.js
 });

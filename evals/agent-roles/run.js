@@ -4,12 +4,14 @@
 // agent-roles 題組 runner。
 // 用法：
 //   node evals/agent-roles/run.js --case <題名> --arm role|baseline --runs <n> \
-//     --out <repo 外的暫存目錄> [--model sonnet] [--dry-run]
-// 規則：每一次執行在 --out 下開新子目錄（複製 seed、git init、設定本機 git 身份並提交；
+//     --out <repo 外的暫存目錄> [--model sonnet] [--agent-file <候選角色檔>] [--label <名稱>] [--dry-run]
+// 規則：每一次執行在 --out 下開新子目錄（遞迴複製 seed、git init、設定本機 git 身份並提交；
 // role 臂另做只含該角色定義檔的暫時外掛），以 stream-json 跑一次 claude。命令帶
 // --allowedTools（取自 case.json）。任務不寫死在程式裡：外層提示只叫子代理去讀
-// case.json 的 brief，工作目錄以參數帶入。逾時 600 秒、同時最多 4 個、
-// 子行程環境拿掉 FLEET_ADDRESS。--dry-run 只印會跑的命令。不刪任何目錄。
+// case.json 的 brief，工作目錄以參數帶入。結束後從 stream.jsonl 取子代理自己的最後報告
+// 存成該目錄的 report.txt（取不到不建檔）。--agent-file 把候選角色檔換進暫時外掛；
+// --label 進執行目錄名與 meta。逾時 600 秒、同時最多 4 個、子行程環境拿掉 FLEET_ADDRESS。
+// --dry-run 只印會跑的命令。不刪任何目錄。
 // 帳號檢查層與 evals/context-budget-t2/run-t2-eval.js 同一套（scripts/lib/eval-account.js）：
 // --dry-run 不需要帳號；任何 spawn 之前先 gate，註冊表壞掉整支退出；有註冊表且 active 時
 // claude 經 claude-account.js exec 帶 alias token，否則照舊直接跑。spawn 失敗（如 PATH 沒有
@@ -17,10 +19,14 @@
 
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const { spawn, spawnSync } = require('child_process');
 
 let evalAccount = null;
 try { evalAccount = require('../../scripts/lib/eval-account.js'); } catch (e) { if (e.code !== 'MODULE_NOT_FOUND') throw e; }
+
+// extractReport 由 score.js 匯出（有單元測試），run.js 只負責呼叫與存檔。
+const { extractReport } = require('./score.js');
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 const TIMEOUT_MS = 600000;
@@ -30,11 +36,11 @@ const PLUGIN_NAME = 'agent-roles-eval';
 class UsageError extends Error {}
 
 function usage() {
-  return `usage: node run.js --case <題名> --arm role|baseline --runs <n> --out <repo 外暫存目錄> [--model <model>] [--dry-run]（--model 預設 sonnet）`;
+  return `usage: node run.js --case <題名> --arm role|baseline --runs <n> --out <repo 外暫存目錄> [--model <model>] [--agent-file <路徑>] [--label <名稱>] [--dry-run]（--model 預設 sonnet）`;
 }
 
 function parseArgs(argv) {
-  const out = { case: null, arm: null, runs: null, out: null, model: 'sonnet', dryRun: false };
+  const out = { case: null, arm: null, runs: null, out: null, model: 'sonnet', dryRun: false, agentFile: null, label: null };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     const take = (name) => {
@@ -46,6 +52,8 @@ function parseArgs(argv) {
     else if (a === '--runs') out.runs = Number(take(a));
     else if (a === '--out') out.out = take(a);
     else if (a === '--model') out.model = take(a);
+    else if (a === '--agent-file') out.agentFile = take(a);
+    else if (a === '--label') out.label = take(a);
     else if (a === '--dry-run') out.dryRun = true;
     else throw new UsageError(`不認得的參數：${a}`);
   }
@@ -53,6 +61,8 @@ function parseArgs(argv) {
   if (out.arm !== 'role' && out.arm !== 'baseline') throw new UsageError('--arm 只收 role|baseline');
   if (!Number.isInteger(out.runs) || out.runs < 1) throw new UsageError('--runs 要是大於 0 的整數');
   if (!out.out) throw new UsageError('缺 --out');
+  if (out.agentFile && out.arm !== 'role') throw new UsageError('--agent-file 只能和 --arm role 一起用');
+  if (out.label !== null && !/^[a-z0-9-]{1,24}$/.test(out.label)) throw new UsageError('--label 只准 [a-z0-9-]，最長 24');
   return out;
 }
 
@@ -110,15 +120,18 @@ function buildClaudeArgs({ prompt, pluginRoot, model, allowedTools }) {
   return args;
 }
 
+// 執行目錄名：<題>-<arm>-r<次>；給 --label 時是 <題>-<arm>-<label>-r<次>。
+function runDirName(caseName, arm, label, index) {
+  return `${caseName}-${arm}${label ? `-${label}` : ''}-r${index}`;
+}
+
 function setupRunDir({ runDir, seedDir }) {
   if (fs.existsSync(runDir)) {
     throw new Error(`執行目錄已存在：${runDir}（不覆蓋不刪除，請換 --out 或先手動清走）`);
   }
   const work = path.join(runDir, 'work');
   fs.mkdirSync(work, { recursive: true });
-  for (const name of fs.readdirSync(seedDir)) {
-    fs.copyFileSync(path.join(seedDir, name), path.join(work, name));
-  }
+  fs.cpSync(seedDir, work, { recursive: true }); // 遞迴複製，seed 可以有子目錄
   git(work, ['init', '-q', '-b', 'main']);
   // 身份設在工作目錄的本機設定，受測子代理才提交得了。
   git(work, ['config', 'user.name', 'agent-roles-eval']);
@@ -130,16 +143,19 @@ function setupRunDir({ runDir, seedDir }) {
   return work;
 }
 
-function makePlugin({ runDir, role }) {
+// 暫時外掛只含一個角色定義檔：給了 agentFile（--agent-file 的候選角色檔）就用它，
+// 沒給照舊用 repo 裡的 agents/<role>.md。回傳實際用的來源路徑供 meta 記錄。
+function makePlugin({ runDir, role, agentFile }) {
   const pluginRoot = path.join(runDir, 'plugin');
+  const source = agentFile || path.join(REPO_ROOT, 'agents', `${role}.md`);
   fs.mkdirSync(path.join(pluginRoot, '.claude-plugin'), { recursive: true });
   fs.mkdirSync(path.join(pluginRoot, 'agents'), { recursive: true });
   fs.writeFileSync(
     path.join(pluginRoot, '.claude-plugin', 'plugin.json'),
     JSON.stringify({ name: PLUGIN_NAME, version: '0.0.1' }, null, 2),
   );
-  fs.copyFileSync(path.join(REPO_ROOT, 'agents', `${role}.md`), path.join(pluginRoot, 'agents', `${role}.md`));
-  return pluginRoot;
+  fs.copyFileSync(source, path.join(pluginRoot, 'agents', `${role}.md`));
+  return { pluginRoot, source };
 }
 
 function childEnv() {
@@ -148,9 +164,9 @@ function childEnv() {
   return env;
 }
 
-function runOne({ caseName, arm, index, outDir, model, accountActive }) {
+function runOne({ caseName, arm, index, outDir, model, accountActive, agentFile, label }) {
   return new Promise((resolve) => {
-    const runDir = path.join(outDir, `${caseName}-${arm}-r${index}`);
+    const runDir = path.join(outDir, runDirName(caseName, arm, label, index));
     let config;
     let work;
     try {
@@ -162,9 +178,16 @@ function runOne({ caseName, arm, index, outDir, model, accountActive }) {
     }
 
     let pluginRoot = null;
+    let agentFileMeta = null; // 實際用的角色檔指紋；baseline 維持 null
     if (arm === 'role') {
       try {
-        pluginRoot = makePlugin({ runDir, role: config.role });
+        const plugin = makePlugin({ runDir, role: config.role, agentFile });
+        pluginRoot = plugin.pluginRoot;
+        const buf = fs.readFileSync(plugin.source);
+        agentFileMeta = {
+          agent_file_sha256: crypto.createHash('sha256').update(buf).digest('hex'),
+          agent_file_bytes: buf.length,
+        };
       } catch (e) {
         resolve({ index, ok: false, error: String(e.message || e) });
         return;
@@ -199,33 +222,49 @@ function runOne({ caseName, arm, index, outDir, model, accountActive }) {
 
     child.on('close', (code, signal) => {
       clearTimeout(timer);
-      stream.end();
-      const meta = {
-        case: caseName,
-        arm,
-        run: index,
-        model_requested: model || null,
-        command: args,
-        cwd: work,
-        stream: 'stream.jsonl',
-        started_at: startedAt,
-        ended_at: new Date().toISOString(),
-        exit_code: code,
-        signal,
-        timed_out: timedOut,
+      let settled = false;
+      // stream.jsonl 要等寫檔串流 flush 完才能讀：meta、報告、resolve 全部挪到這之後。
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        let report = null;
+        try {
+          report = extractReport(fs.readFileSync(streamPath, 'utf8'));
+        } catch (e) { /* stream 讀不到就當沒有報告 */ }
+        const meta = {
+          case: caseName,
+          arm,
+          run: index,
+          label: label || null,
+          model_requested: model || null,
+          agent_file_sha256: agentFileMeta ? agentFileMeta.agent_file_sha256 : null,
+          agent_file_bytes: agentFileMeta ? agentFileMeta.agent_file_bytes : null,
+          report: report === null ? null : 'report.txt',
+          command: args,
+          cwd: work,
+          stream: 'stream.jsonl',
+          started_at: startedAt,
+          ended_at: new Date().toISOString(),
+          exit_code: code,
+          signal,
+          timed_out: timedOut,
+        };
+        if (spawnError) meta.spawn_error = String(spawnError.message || spawnError);
+        if (report !== null) fs.writeFileSync(path.join(runDir, 'report.txt'), report);
+        fs.writeFileSync(path.join(runDir, 'meta.json'), JSON.stringify(meta, null, 2));
+        fs.writeFileSync(path.join(runDir, 'stderr.txt'), stderrChunks.join(''));
+        resolve({
+          index,
+          ok: !spawnError && !timedOut && code === 0,
+          error: spawnError ? `spawn ${spec.cmd} 失敗：${spawnError.message || spawnError}` : undefined,
+          runDir,
+          timedOut,
+          exitCode: code,
+          argvLine,
+        });
       };
-      if (spawnError) meta.spawn_error = String(spawnError.message || spawnError);
-      fs.writeFileSync(path.join(runDir, 'meta.json'), JSON.stringify(meta, null, 2));
-      fs.writeFileSync(path.join(runDir, 'stderr.txt'), stderrChunks.join(''));
-      resolve({
-        index,
-        ok: !spawnError && !timedOut && code === 0,
-        error: spawnError ? `spawn ${spec.cmd} 失敗：${spawnError.message || spawnError}` : undefined,
-        runDir,
-        timedOut,
-        exitCode: code,
-        argvLine,
-      });
+      stream.on('error', finish); // 寫檔出錯也要收尾，不能掛著不 resolve
+      stream.end(finish);
     });
   });
 }
@@ -249,9 +288,9 @@ async function main(argv) {
   const { config } = loadCase(opts.case);
 
   if (opts.dryRun) {
-    console.log(`# dry-run：不呼叫 claude、不建目錄。題目 ${opts.case} arm=${opts.arm} runs=${opts.runs}`);
+    console.log(`# dry-run：不呼叫 claude、不建目錄。題目 ${opts.case} arm=${opts.arm} runs=${opts.runs}${opts.label ? ` label=${opts.label}` : ''}`);
     for (let i = 1; i <= opts.runs; i++) {
-      const runDir = path.join(path.resolve(opts.out), `${opts.case}-${opts.arm}-r${i}`);
+      const runDir = path.join(path.resolve(opts.out), runDirName(opts.case, opts.arm, opts.label, i));
       const pluginRoot = opts.arm === 'role' ? path.join(runDir, 'plugin') : null;
       const prompt = taskPrompt({
         workDir: path.join(runDir, 'work'),
@@ -260,7 +299,7 @@ async function main(argv) {
         model: opts.model,
       });
       const args = buildClaudeArgs({ prompt, pluginRoot, model: opts.model, allowedTools: config.allowedTools });
-      console.log(`run ${i}: (在 ${runDir} 下建 work=seed 複製+git init+本機 git 身份+commit${opts.arm === 'role' ? '、plugin=只含 ' + config.role + ' 定義' : ''})`);
+      console.log(`run ${i}: (在 ${runDir} 下建 work=seed 複製+git init+本機 git 身份+commit${opts.arm === 'role' ? '、plugin=只含 ' + config.role + ' 定義' + (opts.agentFile ? `（用 ${opts.agentFile}）` : '') : ''})`);
       console.log(`  ${args.map(shellQuote).join(' ')}`);
     }
     return 0;
@@ -280,7 +319,16 @@ async function main(argv) {
   fs.mkdirSync(path.resolve(opts.out), { recursive: true });
   const jobs = [];
   for (let i = 1; i <= opts.runs; i++) {
-    jobs.push(() => runOne({ caseName: opts.case, arm: opts.arm, index: i, outDir: path.resolve(opts.out), model: opts.model, accountActive }));
+    jobs.push(() => runOne({
+      caseName: opts.case,
+      arm: opts.arm,
+      index: i,
+      outDir: path.resolve(opts.out),
+      model: opts.model,
+      accountActive,
+      agentFile: opts.agentFile,
+      label: opts.label,
+    }));
   }
   const results = await runPool(jobs, MAX_CONCURRENT);
   let ok = true;
@@ -311,6 +359,7 @@ module.exports = {
   subagentTypeFor,
   shellQuote,
   loadCase,
+  runDirName,
   TIMEOUT_MS,
   MAX_CONCURRENT,
 };

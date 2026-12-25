@@ -4839,9 +4839,11 @@ test('residued2 B: a tracked file changed inside a declared build dir is dirty (
   const judge = () => SD.judgeWorktree({ path: wt, repo: fx.repo, ctx: ctxFor(emptyProc(fx.base)) });
   const keep = path.join(wt, 'out', 'keep.txt');
 
-  // contrast (unchanged behavior): an UNTRACKED file inside the declared dir stays exempt
+  // sdgap1-1225 #2: an UNTRACKED file inside the declared dir is dirt now — the tree keeps
   fs.writeFileSync(path.join(wt, 'out', 'new.log'), 'untracked output\n');
-  assert.equal(judge().deletable, true, 'untracked content inside the declared dir is still exempt');
+  let juntracked = judge();
+  assert.equal(juntracked.deletable, false, JSON.stringify(juntracked));
+  assert.ok(juntracked.reasons.includes('dirty'), JSON.stringify(juntracked));
   fs.rmSync(path.join(wt, 'out', 'new.log'));
 
   // modified (unstaged)
@@ -4867,9 +4869,10 @@ test('residued2 B: a tracked file changed inside a declared build dir is dirty (
   assert.ok(j.reasons.includes('dirty'), JSON.stringify(j));
   git(fx.repo, ['worktree', 'remove', '--force', wt]);
 
-  // negative control: without the !!/?? guard the tracked modification is exempted again — red
+  // negative control: without the ignored-only guard the tracked modification is
+  // exempted again — red
   const mutant = mutantSafeDelete(t, 'residued2-no-xy-guard',
-    "if (xy !== '!!' && xy !== '??') return false;",
+    "if (xy !== '!!') return false;",
     '');
   const wt2 = addWorktree(fx, 'residued2-b2', 'feat/residued2-b2');
   fs.writeFileSync(path.join(wt2, 'out', 'keep.txt'), 'modified tracked input\n');
@@ -4898,21 +4901,24 @@ test('residued2 C: a private junk-exclude entry is not disposable build output; 
   assert.ok(j.reasons.includes('dirty'), `the private dir is dirt: ${JSON.stringify(j)}`);
   assert.ok(!j.reasons.includes('dirty_ignored'), JSON.stringify(j));
 
-  // the fixed names the dispatcher writes keep their exemption: drop the private dir and the
-  // tree is clean again (target/ untracked content is exempt through the junk-exclude line)
+  // sdgap1-1225 #2: untracked content inside the declared junk dir is dirt now —
+  // only IGNORED content keeps its exemption, so the tree keeps here.
   fs.rmSync(path.join(wt, 'private'), { recursive: true, force: true });
   const j2 = SD.judgeWorktree({ path: wt, repo: fx.repo, ctx: ctxFor(emptyProc(fx.base)) });
-  assert.equal(j2.deletable, true, JSON.stringify(j2));
+  assert.equal(j2.deletable, false, JSON.stringify(j2));
+  assert.ok(j2.reasons.includes('dirty'), JSON.stringify(j2));
 
-  // negative control: without the name restriction any /-ended line is honored — red
-  const mutant = mutantSafeDelete(t, 'residued2-no-name-filter',
-    'if (!DISPATCH_JUNK_DIR_SET.has(line)) continue;',
-    '');
+  // negative control: without the name restriction any /-ended line is honored, and
+  // without the ignored-only guard even untracked content reads exempt — red
+  const mutant = mutantSafeDeleteMutations(t, 'residued2-no-name-filter', [
+    ['if (!DISPATCH_JUNK_DIR_SET.has(line)) continue;', ''],
+    ["if (xy !== '!!') return false;", ''],
+  ]);
   fs.mkdirSync(path.join(wt, 'private'), { recursive: true });
   fs.writeFileSync(path.join(wt, 'private', 'note.txt'), 'my own private dir\n');
   const jm = mutant.judgeWorktree({ path: wt, repo: fx.repo, ctx: ctxFor(emptyProc(fx.base)) });
   assert.equal(jm.deletable, true,
-    `without the name filter the private dir reads disposable again — the fixed assertion above goes red: ${JSON.stringify(jm)}`);
+    `without the guards the private dir reads disposable again — the fixed assertions above go red: ${JSON.stringify(jm)}`);
 });
 
 test('residued2 C: the shipped DISPATCH_JUNK_DIRS equal the names dispatch-hetero.sh writes', () => {
@@ -5417,13 +5423,15 @@ test('residued7 #5 negative control: an unconditional whitelist exemption calls 
   }
 });
 
-// ── residued10-1224: the caller merge verdict applies ONLY to repos with no origin ──
-// A repo WITH an origin sits under the 8f8155794849 rule unchanged: the tip must be an
-// ancestor of the REMOTE trunk. A tip merged only into a LOCAL integration branch, an
-// origin that cannot be answered (ls-remote fails), or an origin whose config cannot be
-// read all keep the worktree/branch. The verdict is adopted only when the shared
-// repoOriginState judgment reads the remote list clean and finds no origin
-// (residued11-1224: an unreadable read is its own keep — merge_unknown, no remote leg).
+// ── sdgap1-1225 #1: a repo with no origin is NEVER deletable ──────────────────────
+// residued10-1224 used to adopt the caller merge verdict for no-origin repos; it no
+// longer does and the verdict parameters are gone. A repo WITH an origin sits under
+// the 8f8155794849 rule unchanged: the tip must be an ancestor of the REMOTE trunk —
+// a tip merged only into a LOCAL integration branch, an origin that cannot be
+// answered (ls-remote fails), or an origin whose config cannot be read all keep the
+// worktree/branch. A repo with NO origin keeps with no_remote_backup whatever a
+// caller verdict says (residued11-1224: an unreadable read is its own keep —
+// merge_unknown, no remote leg).
 
 function mergeIntoLocalIntegration(fx, branch, label) {
   const head = git(fx.repo, ['rev-parse', `refs/heads/${branch}`]);
@@ -5568,17 +5576,52 @@ test('residued10: with an origin, a tip already on the remote develop stays dele
   assert.equal(br.removed, true, JSON.stringify(br));
 });
 
-test('residued10: without an origin, a tip merged into the designated integration branch is deletable', (t) => {
-  const fx = fixture(t, 'r10-no-origin');
-  const wt = addWorktree(fx, 'r10-noo', 'feat/r10-noo');
-  const head = commitFile(wt, 'r10n.txt', 'no origin\n', 'r10 no-origin work');
+// sdgap1-1225 #1: the caller verdict no longer deletes a no-origin repo. Red on the
+// old rule (the verdict adopted there deleted both the worktree and the branch).
+test('sdgap1: without an origin, a worktree merged into the local integration branch keeps (no_remote_backup)', (t) => {
+  const fx = fixture(t, 'sdgap1-no-origin-wt');
+  const wt = addWorktree(fx, 'sdgap1-noo', 'feat/sdgap1-noo');
+  const head = commitFile(wt, 'sdgap1n.txt', 'no origin\n', 'sdgap1 no-origin work');
   git(fx.repo, ['remote', 'remove', 'origin']);
-  mergeIntoLocalIntegration(fx, 'feat/r10-noo', 'r10noo');
+  mergeIntoLocalIntegration(fx, 'feat/sdgap1-noo', 'sdgap1noo');
+  const ctx = ctxFor(emptyProc(fx.base));
+
+  const res = SD.deleteWorktree({ path: wt, repo: fx.repo, ctx, expect: { head }, mergedVerdict: true });
+  assert.equal(res.removed, false, JSON.stringify(res));
+  assert.ok(res.reasons.includes('no_remote_backup'), JSON.stringify(res));
+  assert.equal(fs.existsSync(wt), true, 'no remote backup keeps the worktree');
+});
+
+test('sdgap1: without an origin, a branch merged into the local integration branch keeps (no_remote_backup)', (t) => {
+  const fx = fixture(t, 'sdgap1-no-origin-br');
+  const wt = addWorktree(fx, 'sdgap1-nob', 'feat/sdgap1-nob');
+  const head = commitFile(wt, 'sdgap1b.txt', 'no origin\n', 'sdgap1 no-origin branch work');
+  git(fx.repo, ['remote', 'remove', 'origin']);
+  mergeIntoLocalIntegration(fx, 'feat/sdgap1-nob', 'sdgap1nob');
+  const ctx = ctxFor(emptyProc(fx.base));
+
+  fs.rmSync(path.join(wt, '.autopilot-worktree.lock'), { force: true });
+  git(fx.repo, ['worktree', 'remove', wt]);
+  const br = SD.deleteBranch({ repo: fx.repo, branch: 'feat/sdgap1-nob', ctx, expect: { tip: head }, mergedVerdict: true });
+  assert.equal(br.removed, false, JSON.stringify(br));
+  assert.ok(br.reasons.includes('no_remote_backup'), JSON.stringify(br));
+  assert.equal(git(fx.repo, ['rev-parse', '--verify', 'refs/heads/feat/sdgap1-nob']), head, 'the branch survives');
+});
+
+// 对照题 (green on the old rule too): with an origin and the tip on the remote trunk,
+// deletion stands — the verdict key is inert either way.
+test('sdgap1: with an origin, a tip on the remote trunk stays deletable (control)', (t) => {
+  const fx = fixture(t, 'sdgap1-origin-trunk');
+  const wt = addWorktree(fx, 'sdgap1-ot', 'feat/sdgap1-ot');
+  const head = commitFile(wt, 'sdgap1o.txt', 'pushed\n', 'sdgap1 pushed work');
+  git(fx.repo, ['merge', '--no-ff', 'feat/sdgap1-ot', '-m', 'merge sdgap1 pushed work']);
+  git(fx.repo, ['push', '-q', 'origin', 'develop']);
   const ctx = ctxFor(emptyProc(fx.base));
 
   const res = SD.deleteWorktree({ path: wt, repo: fx.repo, ctx, expect: { head }, mergedVerdict: true });
   assert.equal(res.removed, true, JSON.stringify(res));
-  const br = SD.deleteBranch({ repo: fx.repo, branch: 'feat/r10-noo', ctx, expect: { tip: head }, mergedVerdict: true });
+  fs.rmSync(path.join(fx.repo, '.autopilot-worktree.lock'), { force: true });
+  const br = SD.deleteBranch({ repo: fx.repo, branch: 'feat/sdgap1-ot', ctx, expect: { tip: head }, mergedVerdict: true });
   assert.equal(br.removed, true, JSON.stringify(br));
 });
 
@@ -5592,7 +5635,10 @@ function verdictAlwaysMutant(name) {
   ]);
 }
 
-test('residued10 negative control: dropping the no-origin gate makes the origin keeps deletable', (t) => {
+// sdgap1-1225 negative control: the mutant forces repoOriginState to 'no' for a repo
+// WITH an origin — the shared rule must keep the tree with no_remote_backup even though
+// the caller passed its merge verdict (red on the old rule: the mutant deleted).
+test('sdgap1 negative control: a repo forced to originState "no" keeps with no_remote_backup even with a caller verdict', (t) => {
   const fx = fixture(t, 'r10-negctl');
   const wt = addWorktree(fx, 'r10-nc', 'feat/r10-nc');
   const head = commitFile(wt, 'r10nc.txt', 'negctl\n', 'r10 negctl work');
@@ -5600,17 +5646,19 @@ test('residued10 negative control: dropping the no-origin gate makes the origin 
   const mutant = verdictAlwaysMutant('r10-verdict-always');
   const ctx = ctxFor(emptyProc(fx.base));
   const res = mutant.deleteWorktree({ path: wt, repo: fx.repo, ctx, expect: { head }, mergedVerdict: true });
-  assert.equal(res.removed, true, JSON.stringify(res));
-  assert.equal(fs.existsSync(wt), false, 'the gateless mutant deletes the local-only merge');
-  fs.rmSync(path.join(fx.repo, '.autopilot-worktree.lock'), { force: true });
+  assert.equal(res.removed, false, JSON.stringify(res));
+  assert.ok(res.reasons.includes('no_remote_backup'), JSON.stringify(res));
+  assert.equal(fs.existsSync(wt), true, 'the forced-no mutant keeps the worktree');
+  fs.rmSync(path.join(wt, '.autopilot-worktree.lock'), { force: true });
+  git(fx.repo, ['worktree', 'remove', wt]);
   const br = mutant.deleteBranch({ repo: fx.repo, branch: 'feat/r10-nc', ctx, expect: { tip: head }, mergedVerdict: true });
-  assert.equal(br.removed, true, JSON.stringify(br));
+  assert.equal(br.removed, false, JSON.stringify(br));
+  assert.ok(br.reasons.includes('no_remote_backup'), JSON.stringify(br));
 });
 
-// residued11-1224 negative control: the SAME gate-removal variant against an UNANSWERABLE
-// origin (the config entry stays readable, ls-remote fails) — the worktree/branch keeps
-// above must flip to deletable under it too, not only in the answerable-origin shape.
-test('residued11 negative control: the gateless mutant deletes against an unanswerable origin too', (t) => {
+// sdgap1-1225 negative control, unanswerable-origin shape: the SAME forced-'no' mutant
+// keeps with no_remote_backup (the verdict is inert), where the old rule deleted.
+test('sdgap1 negative control: the forced-no mutant keeps against an unanswerable origin too', (t) => {
   const fx = fixture(t, 'r11-dead-nc');
   const wt = addWorktree(fx, 'r11-dnc', 'feat/r11-dnc');
   const head = commitFile(wt, 'r11dnc.txt', 'dead origin\n', 'r11 dead-origin work');
@@ -5620,9 +5668,12 @@ test('residued11 negative control: the gateless mutant deletes against an unansw
   const mutant = verdictAlwaysMutant('r11-dead-always');
   const ctx = ctxFor(emptyProc(fx.base));
   const res = mutant.deleteWorktree({ path: wt, repo: fx.repo, ctx, expect: { head }, mergedVerdict: true });
-  assert.equal(res.removed, true, JSON.stringify(res));
-  assert.equal(fs.existsSync(wt), false, 'the gateless mutant deletes the unanswerable-origin keep');
-  fs.rmSync(path.join(fx.repo, '.autopilot-worktree.lock'), { force: true });
+  assert.equal(res.removed, false, JSON.stringify(res));
+  assert.ok(res.reasons.includes('no_remote_backup'), JSON.stringify(res));
+  assert.equal(fs.existsSync(wt), true, 'the forced-no mutant keeps the unanswerable-origin tree');
+  fs.rmSync(path.join(wt, '.autopilot-worktree.lock'), { force: true });
+  git(fx.repo, ['worktree', 'remove', wt]);
   const br = mutant.deleteBranch({ repo: fx.repo, branch: 'feat/r11-dnc', ctx, expect: { tip: head }, mergedVerdict: true });
-  assert.equal(br.removed, true, JSON.stringify(br));
+  assert.equal(br.removed, false, JSON.stringify(br));
+  assert.ok(br.reasons.includes('no_remote_backup'), JSON.stringify(br));
 });

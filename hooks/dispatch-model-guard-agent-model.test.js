@@ -61,12 +61,12 @@ test('allows dispatch when model is omitted and agent frontmatter declares model
   }
 });
 
-test('runs opus/fable cost and Model-Reason checks when model is omitted and agent frontmatter declares model: opus', () => {
+test('opus/fable Model-Reason check downgrades frontmatter opus to sonnet when no reason is given', () => {
   const cwd = makeTempRepo({
     'opus-reviewer': '---\nname: opus-reviewer\nmodel: opus\n---\nBody\n',
   });
   try {
-    const denied = runGuard({
+    const res = runGuard({
       tool_name: 'Agent',
       cwd,
       tool_input: {
@@ -74,8 +74,11 @@ test('runs opus/fable cost and Model-Reason checks when model is omitted and age
         prompt: 'Engine: opus (intentional: test)\nReview this.',
       },
     });
-    assert.equal(denied.status, 0);
-    assert.equal(denied.json?.hookSpecificOutput?.permissionDecision, 'deny');
+    assert.equal(res.status, 0);
+    assert.notEqual(res.json?.hookSpecificOutput?.permissionDecision, 'deny');
+    assert.equal(res.json?.hookSpecificOutput?.updatedInput?.model, 'sonnet');
+    assert.equal(res.json?.hookSpecificOutput?.updatedInput?.prompt, 'Engine: opus (intentional: test)\nReview this.');
+    assert.match(res.json?.hookSpecificOutput?.additionalContext || '', /真的需要 opus 就在前 8 行加 Model-Reason/);
   } finally {
     fs.rmSync(cwd, { recursive: true, force: true });
   }
@@ -102,7 +105,7 @@ test('falls back to worker-level default when agent frontmatter has no model and
   }
 });
 
-test('explicit caller model overrides agent frontmatter model and runs normal checks', () => {
+test('explicit caller model overrides agent frontmatter model and downgrades opus without Model-Reason', () => {
   const cwd = makeTempRepo({
     'sonnet-agent': '---\nname: sonnet-agent\nmodel: sonnet\n---\nBody\n',
   });
@@ -117,10 +120,12 @@ test('explicit caller model overrides agent frontmatter model and runs normal ch
       },
     });
     assert.equal(res.status, 0);
-    assert.equal(res.json?.hookSpecificOutput?.permissionDecision, 'deny');
+    assert.notEqual(res.json?.hookSpecificOutput?.permissionDecision, 'deny');
+    assert.equal(res.json?.hookSpecificOutput?.updatedInput?.model, 'sonnet');
+    assert.equal(res.json?.hookSpecificOutput?.updatedInput?.prompt, 'Engine: sonnet\nDo the task.');
     // h07 (e607fcff1d / b97005aef3) deleted the Engine-header mismatch deny; caller opus
-    // now fails the remaining Model-Reason / guarded-engine checks, which name model 'opus'.
-    assert.match(res.json?.hookSpecificOutput?.permissionDecisionReason || '', /model 'opus'/i);
+    // without a Model-Reason now downgrades to sonnet and names the original model 'opus'.
+    assert.match(res.json?.hookSpecificOutput?.additionalContext || '', /真的需要 opus /);
   } finally {
     fs.rmSync(cwd, { recursive: true, force: true });
   }

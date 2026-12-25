@@ -111,7 +111,7 @@ assert_advisory_stdout "PostToolUse" "reload-watch"
 # ── 5. dispatch-model-guard mode=warn (handleGuard) ───────────────────
 printf '%s\n' "- mode: warn" > "$TEST_TMP/dguard-warn.md"
 export DISPATCH_GUARD_CONFIG_OVERRIDE="$TEST_TMP/dguard-warn.md"
-DMG_PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"fable","prompt":"Engine: fable@agy effort=low\nDo work."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
+DMG_PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"fable","prompt":"Engine: fable@agy effort=low\nModel-Reason: advisory channel probe\nDo work."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
 run_hook dispatch-model-guard.js "$DMG_PAYLOAD"
 assert_eq 0 "$__RUN_EXIT" "dispatch-model-guard warn: exit 0"
 assert_contains "$__RUN_STDERR" "dispatch-model-guard" "dispatch-model-guard: stderr still has advisory"

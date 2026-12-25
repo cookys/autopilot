@@ -22,34 +22,40 @@ export FLEET_BIN="$TEST_TMP/fleet-noop"
 # This suite is about the other guards (the PM Console Fleet-Task gate was removed on PM ruling
 # 2026-12-19, 01MA7Q5280E081C83MCY7SBA7E), so it runs as an exempt caller.
 export AUTOPILOT_DISPATCH_ROLE=probe-model-guard-test
+# Missing Model-Reason only: allowed as sonnet via updatedInput with one advisory naming the original model.
+assert_downgraded() { # $1 label, $2 original model
+  assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "$1 allows via sonnet downgrade"
+  assert_contains "$__RUN_STDOUT" '"model":"sonnet"' "$1 rewrites model to sonnet"
+  assert_contains "$__RUN_STDOUT" "沒寫 Model-Reason，已改用 sonnet；真的需要 $2 就在前 8 行加 Model-Reason: <原因> 重派" "$1 carries downgrade advisory naming $2"
+}
 # Case 1: default-on since v2.35.15 — the opt-OUT env silences it; without it the guard fires
 PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"fable","prompt":"Engine: fable@agy effort=low\nRole: probe\n'"$COST_FABLE_OPUS"'\nDo work."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
 AUTOPILOT_DISPATCH_MODEL_GUARD_MODE=off run_hook dispatch-model-guard.js "$PAYLOAD"
 assert_eq 0 "$__RUN_EXIT" "case1-exit"
 assert_eq "" "$__RUN_STDOUT" "case1-silent (opt-out env)"
 run_hook dispatch-model-guard.js "$PAYLOAD"
-assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "case1b-default-on fires without any enable flag (remind = deny with reminder, v2.36.9)"
+assert_downgraded "case1b-default-on" fable
 assert_contains "$__RUN_STDOUT" "Model-Reason:" "case1b-reminder names the Model-Reason justification line"
 
 # Case 2: Enabled, model fable → remind (deny carrying the reminder; v2.36.9, was ask)
 PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"fable","prompt":"Engine: fable@agy effort=low\nRole: probe\n'"$COST_FABLE_OPUS"'\nDo work."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
 run_hook dispatch-model-guard.js "$PAYLOAD"
 assert_eq 0 "$__RUN_EXIT" "case2-exit"
-assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "case2-remind (deny with reminder, never a dialog)"
+assert_downgraded "case2-remind" fable
 assert_contains "$__RUN_STDOUT" "fable" "case2-reason"
 
 # Case 3: Enabled, model claude-fable-5 → ask (substring match)
 PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"claude-fable-5","prompt":"Engine: claude-fable-5@agy effort=low\nRole: probe\n'"$COST_FABLE_OPUS"'\nDo work."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
 run_hook dispatch-model-guard.js "$PAYLOAD"
 assert_eq 0 "$__RUN_EXIT" "case3-exit"
-assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "case3-remind (deny with reminder, never a dialog)"
+assert_downgraded "case3-remind" claude-fable-5
 assert_contains "$__RUN_STDOUT" "claude-fable-5" "case3-reason"
 
 # Case 4: Enabled, model FABLE (uppercase) → ask (case-insensitive)
 PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"FABLE","prompt":"Engine: FABLE@agy effort=low\nRole: probe\n'"$COST_FABLE_OPUS"'\nDo work."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
 run_hook dispatch-model-guard.js "$PAYLOAD"
 assert_eq 0 "$__RUN_EXIT" "case4-exit"
-assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "case4-remind (deny with reminder, never a dialog)"
+assert_downgraded "case4-remind" FABLE
 assert_contains "$__RUN_STDOUT" "FABLE" "case4-reason"
 
 # Case 5: Enabled, model haiku → silent
@@ -160,18 +166,18 @@ assert_contains "$__RUN_STDERR" "acknowledged as intentional" "case6e-stderr not
 # acknowledges a brain tier → deny naming the Model-Reason line.
 PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"fable","prompt":"Engine: fable (intentional: plan critique needs the strongest reader)\nRole: probe\n'"$COST_FABLE_OPUS"'\nDo work."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
 run_hook dispatch-model-guard.js "$PAYLOAD"
-assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "case6f-deny ((intentional:) alone no longer suffices for a brain tier)"
+assert_downgraded "case6f" fable
 assert_contains "$__RUN_STDOUT" "Model-Reason:" "case6f-denial names the Model-Reason line"
 
 # Case 6g: a Model-Reason further down the prompt does not count (first 8 lines only),
 # and an empty Model-Reason: does not count.
 PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"fable","prompt":"Engine: fable\nRole: probe\n'"$COST_FABLE_OPUS"'\n1\n2\n3\n4\n5\n6\nModel-Reason: too late\nDo work."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
 run_hook dispatch-model-guard.js "$PAYLOAD"
-assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "case6g-deny (Model-Reason on line 9 is outside the first 8 lines)"
-assert_contains "$__RUN_STDOUT" "first 8 lines" "case6g-denial names the 8-line window"
+assert_downgraded "case6g" fable
+assert_contains "$__RUN_STDOUT" "前 8 行" "case6g-denial names the 8-line window"
 PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"fable","prompt":"Engine: fable\nRole: probe\n'"$COST_FABLE_OPUS"'\nModel-Reason:\nDo work."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
 run_hook dispatch-model-guard.js "$PAYLOAD"
-assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "case6h-deny (empty Model-Reason is no justification)"
+assert_downgraded "case6h" fable
 
 # Case 6g (v2.36.9): mode: ask opts back into the interactive dialog for guarded engines (with Model-Reason present)
 printf '%s\n' "- mode: ask" > "$TEST_TMP/config6g.md"
@@ -199,7 +205,7 @@ export DISPATCH_GUARD_CONFIG_OVERRIDE="$TEST_TMP/config9.md"
 PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"opus","prompt":"Engine: opus@agy effort=low\nRole: probe\n'"$COST_FABLE_OPUS"'\nDo work."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
 run_hook dispatch-model-guard.js "$PAYLOAD"
 assert_eq 0 "$__RUN_EXIT" "case9a-exit"
-assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "case9a-remind (deny with reminder, never a dialog)"
+assert_downgraded "case9a" opus
 assert_contains "$__RUN_STDOUT" "opus" "case9a-reason"
 PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"sonnet","prompt":"Engine: sonnet@agy effort=low\nRole: probe\nDo work."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
 run_hook dispatch-model-guard.js "$PAYLOAD"
@@ -243,7 +249,7 @@ run_hook dispatch-model-guard.js "$PAYLOAD"
 assert_eq 0 "$__RUN_EXIT" "case12-exit"
 assert_contains "$__RUN_STDOUT" '"additionalContext"' "case12-stdout-advisory"
 assert_not_contains "$__RUN_STDOUT" '"permissionDecision"' "case12-warn never permissionDecision"
-assert_contains "$__RUN_STDERR" "dispatch-model-guard" "case12-stderr-carries-warn-advisory"
+assert_contains "$__RUN_STDERR" "沒寫 Model-Reason，已改用 sonnet" "case12-stderr-carries-warn-advisory"
 unset DISPATCH_GUARD_CONFIG_OVERRIDE
 
 # Case 13: Config garbage mode: yolo → model fable reminded/denied (fail-closed, no dialog)
@@ -252,7 +258,7 @@ export DISPATCH_GUARD_CONFIG_OVERRIDE="$TEST_TMP/config13.md"
 PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"fable","prompt":"Engine: fable@agy effort=low\nRole: probe\n'"$COST_FABLE_OPUS"'\nDo work."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
 run_hook dispatch-model-guard.js "$PAYLOAD"
 assert_eq 0 "$__RUN_EXIT" "case13-exit"
-assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "case13-remind (deny with reminder, never a dialog)"
+assert_downgraded "case13" fable
 unset DISPATCH_GUARD_CONFIG_OVERRIDE
 
 # Case 14: mode: "plan", model: "opus" with Model-Reason → allowed (no ask/deny)
@@ -267,13 +273,13 @@ assert_eq "" "$__RUN_STDOUT" "case14-silent (plan-mode opus allowed)"
 PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"opus","prompt":"Engine: opus@agy effort=low\nRole: probe\n'"$COST_FABLE_OPUS"'\nImplement this."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
 run_hook dispatch-model-guard.js "$PAYLOAD"
 assert_eq 0 "$__RUN_EXIT" "case15a-exit"
-assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "case15a-remind (deny with reminder, never a dialog)"
+assert_downgraded "case15a" opus
 assert_contains "$__RUN_STDOUT" "opus" "case15a-reason"
 
 PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"opus","mode":"default","prompt":"Engine: opus@agy effort=low\nRole: probe\n'"$COST_FABLE_OPUS"'\nImplement this."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
 run_hook dispatch-model-guard.js "$PAYLOAD"
 assert_eq 0 "$__RUN_EXIT" "case15b-exit"
-assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "case15b-remind (deny with reminder, never a dialog)"
+assert_downgraded "case15b" opus
 assert_contains "$__RUN_STDOUT" "opus" "case15b-reason"
 
 # Case 16: mode: "plan", model: "fable" → still asks
@@ -281,7 +287,7 @@ assert_contains "$__RUN_STDOUT" "opus" "case15b-reason"
 PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"fable","mode":"plan","prompt":"Engine: fable@agy effort=low\nRole: probe\n'"$COST_FABLE_OPUS"'\nPlan this."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
 run_hook dispatch-model-guard.js "$PAYLOAD"
 assert_eq 0 "$__RUN_EXIT" "case16-exit"
-assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "case16-remind (deny with reminder, never a dialog)"
+assert_downgraded "case16" fable
 assert_contains "$__RUN_STDOUT" "fable" "case16-reason"
 
 # Case 17: tool_input.prompt first line is "Engine: sonnet@agy effort=low" and model: "sonnet" → allowed
@@ -419,14 +425,14 @@ assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "hint-fable bu
 
 run_hook dispatch-model-guard.js "$(cat "$TEST_TMP/hint-fable-noreason.json")"
 assert_eq 0 "$__RUN_EXIT" "hint-fable-noreason-exit"
-assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "fable without Model-Reason is still denied"
+assert_downgraded "hint-fable-noreason" fable
 assert_contains "$__RUN_STDOUT" "Model-Reason:" "fable without Model-Reason names the missing line"
 
 # opus brief without Cost → deny, reason contains the exact line.
 PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"opus","prompt":"Engine: opus\nRole: probe\nLane: alpha\nDo the hard judgment."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
 run_hook dispatch-model-guard.js "$PAYLOAD"
 assert_eq 0 "$__RUN_EXIT" "costline-opus-missing-exit"
-assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "costline-opus-missing denies"
+assert_downgraded "costline-opus-missing" opus
 assert_contains "$__RUN_STDOUT" "Model-Reason:" "costline-opus-missing still names Model-Reason after cost-line deny removal"
 assert_not_contains "$__RUN_STDOUT" "require_cost_line" "costline-opus-missing is not a cost deny"
 
@@ -441,14 +447,14 @@ assert_not_contains "$__RUN_STDOUT" "require_cost_line" "costline-opus-present i
 PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"fable","prompt":"Engine: fable (intentional: x)\nRole: probe\nLane: alpha\nDo work."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
 run_hook dispatch-model-guard.js "$PAYLOAD"
 assert_eq 0 "$__RUN_EXIT" "costline-fable-intentional-exit"
-assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "costline-fable-intentional denies"
+assert_downgraded "costline-fable-intentional" fable
 assert_contains "$__RUN_STDOUT" "Model-Reason:" "costline-fable-intentional still names Model-Reason after cost-line deny removal"
 
 # full id claude-opus-5-5 is treated as opus.
 PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"claude-opus-5-5","prompt":"Engine: claude-opus-5-5\nRole: probe\nLane: alpha\nDo the hard judgment."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
 run_hook dispatch-model-guard.js "$PAYLOAD"
 assert_eq 0 "$__RUN_EXIT" "costline-full-id-exit"
-assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "costline-full-id denies"
+assert_downgraded "costline-full-id" claude-opus-5-5
 assert_contains "$__RUN_STDOUT" "Model-Reason:" "costline-full-id still names Model-Reason after cost-line deny removal"
 
 # sonnet and haiku without a Cost line → no deny from this check.
@@ -477,7 +483,7 @@ printf '%s\n' "- require_cost_line: maybe" > "$TEST_TMP/config-cost-garbage.md"
 export DISPATCH_GUARD_CONFIG_OVERRIDE="$TEST_TMP/config-cost-garbage.md"
 PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"opus","mode":"plan","prompt":"Engine: opus\nRole: probe\nLane: alpha\nReview."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
 run_hook dispatch-model-guard.js "$PAYLOAD"
-assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "costline-garbage still denies for Model-Reason"
+assert_downgraded "costline-garbage" opus
 assert_contains "$__RUN_STDOUT" "Model-Reason:" "costline-garbage names Model-Reason after cost-line deny removal"
 unset DISPATCH_GUARD_CONFIG_OVERRIDE
 
@@ -597,7 +603,7 @@ assert_eq "" "$__RUN_STDOUT" "d8b-no-lane untouched in deny mode"
 unset DISPATCH_GUARD_CONFIG_OVERRIDE
 
 
-# 8. Brain-tier dispatch JSONL ledger: opus with Model-Reason appends allowed:true; without Model-Reason appends allowed:false
+# 8. Brain-tier dispatch JSONL ledger: opus with Model-Reason appends allowed:true; without Model-Reason downgrades (allowed:false, downgraded:'sonnet')
 STATE_DIR_LEDGER="$TEST_TMP/ledger-state"
 mkdir -p "$STATE_DIR_LEDGER"
 PAYLOAD_OPUS_OK='{"session_id":"sess-ledger-1","tool_name":"Agent","tool_input":{"model":"opus","prompt":"Engine: opus\nRole: probe\nLane: core\n'"$COST_FABLE_OPUS"'\nModel-Reason: architecture decision\nSize: S\nUsed-by: e2e\nStages: build,review,merged\nDo work."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
@@ -606,13 +612,13 @@ assert_eq 0 "$__RUN_EXIT" "ledger-opus-ok-exit"
 assert_not_contains "$__RUN_STDOUT" '"permissionDecision"' "ledger-opus-ok-silent"
 PAYLOAD_OPUS_NO='{"session_id":"sess-ledger-1","tool_name":"Agent","tool_input":{"model":"opus","prompt":"Engine: opus\nRole: probe\nLane: core\n'"$COST_FABLE_OPUS"'\nSize: S\nUsed-by: e2e\nStages: build,review,merged\nDo work."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
 AUTOPILOT_STATE_DIR="$STATE_DIR_LEDGER" run_hook dispatch-model-guard.js "$PAYLOAD_OPUS_NO"
-assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "ledger-opus-no-deny"
+assert_downgraded "ledger-opus-no" opus
 LEDGER_CHECK="$(node -e '
   const fs = require("fs");
   const lines = fs.readFileSync(process.argv[1], "utf8").trim().split("\n").map((l) => JSON.parse(l));
   if (lines.length !== 2) process.exit(2);
   if (lines[0].lane !== "core" || lines[0].model !== "opus" || lines[0].reason !== "architecture decision" || lines[0].allowed !== true) process.exit(3);
-  if (lines[1].lane !== "core" || lines[1].model !== "opus" || lines[1].reason !== null || lines[1].allowed !== false) process.exit(4);
+  if (lines[1].lane !== "core" || lines[1].model !== "opus" || lines[1].reason !== null || lines[1].allowed !== false || lines[1].downgraded !== "sonnet") process.exit(4);
   process.stdout.write("ledger_ok");
 ' "$STATE_DIR_LEDGER/brain-tier-dispatch.jsonl")"
 assert_eq "ledger_ok" "$LEDGER_CHECK" "ledger-jsonl-entries"
@@ -701,7 +707,7 @@ assert_contains "$__RUN_STDOUT" "Claude pool is overloaded" "overloaded-claude-e
 PAYLOAD_TRIO_SEAT='{"tool_name":"Agent","tool_input":{"model":"fable","prompt":"Engine: fable\nRole: probe\n'"$COST_FABLE_OPUS"'\ntrio-seat: claude-fable-5-2\nDo work."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
 run_hook dispatch-model-guard.js "$PAYLOAD_TRIO_SEAT"
 assert_eq 0 "$__RUN_EXIT" "trio-seat-spoof-exit"
-assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "trio-seat marker does not skip Model-Reason"
+assert_downgraded "trio-seat-spoof" fable
 assert_contains "$__RUN_STDOUT" "Model-Reason:" "trio-seat spoof denial names Model-Reason"
 PAYLOAD_TRIO_OK='{"tool_name":"Agent","tool_input":{"model":"fable","prompt":"Engine: fable\nRole: probe\n'"$COST_FABLE_OPUS"'\ntrio-seat: claude-fable-5-2\nModel-Reason: hetero-panel in-session fable seat\nDo work."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
 run_hook dispatch-model-guard.js "$PAYLOAD_TRIO_OK"
@@ -709,7 +715,7 @@ assert_eq 0 "$__RUN_EXIT" "trio-seat-with-reason-exit"
 assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "trio-seat with Model-Reason and Engine: line 1 is acknowledged"
 PAYLOAD_NO_TRIO='{"tool_name":"Agent","tool_input":{"model":"fable","prompt":"Engine: fable\nRole: probe\n'"$COST_FABLE_OPUS"'\nDo work."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
 run_hook dispatch-model-guard.js "$PAYLOAD_NO_TRIO"
-assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "fable without trio-seat still requires Model-Reason"
+assert_downgraded "fable-no-trio" fable
 assert_contains "$__RUN_STDOUT" "Model-Reason:" "unmarked fable denial names Model-Reason"
 
 # ── RT(1) non-Claude chair inherit pin (moved from agent-dispatch-shed.test.sh, batch-C teardown 2026-12-25) ──

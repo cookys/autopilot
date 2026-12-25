@@ -1167,6 +1167,9 @@ fi
 . "$SELF_DIR/lib/token-seat.sh"
 # --role-kit: validator wrapper (claude-native only). Sourced hard like account-state.sh.
 . "$SELF_DIR/lib/role-kit.sh"
+# Shared outbound-scan refusal composer (lib/outbound-scan-report.sh): line numbers + rule
+# names for the outbound_secret refusal, one shape shared by all dispatch rails.
+. "$SELF_DIR/lib/outbound-scan-report.sh"
 # Unset TMPDIR defaults to the fast data disk when the host has one (never the small root fs; lib/fast-tmp.sh).
 [ -r "$SELF_DIR/lib/fast-tmp.sh" ] && . "$SELF_DIR/lib/fast-tmp.sh" && autopilot_fast_tmp_default || true
 # A TMPDIR that is set but missing is made before anything below uses it (BL-0336); a failure prints its reason and the run carries on.
@@ -7372,11 +7375,12 @@ die_resource_budget() {
 # (or the raw file, when that runner reads it unchanged). A hit refuses before spawn.
 # PROMPT_SHA256_SEALED is what write_manifest records, including the later finalize.
 seal_runner_prompt_bytes() {
-  local file="$1" cats="" rc=0 _psha=""
-  [ -n "$file" ] && [ -f "$file" ] || die_precondition "outbound_secret: unreadable"
-  cats="$(node "$SELF_DIR/lib/outbound-secret-scan.js" --categories "$file")"; rc=$?
+  local file="$1" rc=0 _psha=""
+  [ -n "$file" ] && [ -f "$file" ] || die_precondition "outbound_secret：unreadable"
+  outbound_scan_report "$SELF_DIR/lib/outbound-secret-scan.js" "$file" "任務書"; rc=$?
   if [ "$rc" -ne 0 ]; then
-    die_precondition "outbound_secret: ${cats:-unreadable}"
+    printf 'dispatch-hetero: %s\n' "$OUTBOUND_SCAN_REPORT" >&2
+    die_precondition "$OUTBOUND_SCAN_REPORT"
   fi
   _psha="$(sha256sum -- "$file" 2>/dev/null | awk 'NR==1 { print $1 }')"
   [[ "$_psha" =~ ^[0-9a-f]{64}$ ]] || die_precondition "outbound_secret: prompt digest failed"
@@ -15015,11 +15019,12 @@ if [ -n "${CODEX_TICKET_PREFETCH_FILE:-}" ]; then
     || die_precondition "cannot prefetch ticket for sandboxed readonly dispatch (could not assemble the prompt)"
   PROMPT_FILE="$CODEX_RO_PROMPT_FILE"
 fi
-_os_cats="$(node "$SELF_DIR/lib/outbound-secret-scan.js" --categories "$PROMPT_FILE")"; _os_rc=$?
+outbound_scan_report "$SELF_DIR/lib/outbound-secret-scan.js" "$PROMPT_FILE" "任務書"; _os_rc=$?
 if [ "$_os_rc" -ne 0 ]; then
-  die_precondition "outbound_secret: ${_os_cats:-unreadable}"
+  printf 'dispatch-hetero: %s\n' "$OUTBOUND_SCAN_REPORT" >&2
+  die_precondition "$OUTBOUND_SCAN_REPORT"
 fi
-unset _os_cats _os_rc
+unset _os_rc OUTBOUND_SCAN_REPORT
 
 # --- context-window gate ---
 # Placed AFTER skill-pack concatenation (the pack inflates PROMPT_FILE, and the engine

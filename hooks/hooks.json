@@ -526,7 +526,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/gate-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/per-turn-gate.js",
+            "command": "sh ${CLAUDE_PLUGIN_ROOT}/hooks/per-turn-gate-subagent.sh",
             "timeout": 60
           },
           {

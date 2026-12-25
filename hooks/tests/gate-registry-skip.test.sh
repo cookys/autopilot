@@ -260,7 +260,7 @@ for (const row of rows) {
 // 2027-01-02; the three ids absent from gates-nongate.txt) the same questions go red.
 const clockJan3 = registry(dir, '2027-01-03');
 for (const id of ['dispatch-model-guard', 'subagent-budget', 'pii-read-guard',
-  'large-file-warner', 'branch-protection', 'exec-boundary']) {
+  'branch-protection', 'exec-boundary']) {
   assert.equal(clockJan3(id), 'run', id);
 }
 for (const id of ['ask-decision', 'context-land-gate', 'per-turn-gate']) {

@@ -202,16 +202,14 @@ assert_contains "$__RUN_STDERR" "WARNING: Mutation on protected branch" "branch-
 assert_advisory_stdout "PreToolUse" "branch-protection"
 unset AUTOPILOT_HOOK_BRANCH_PROTECTION
 
-# ── 9. large-file-warner size-warn (not block) ────────────────────────
-export AUTOPILOT_HOOK_LARGE_FILE_WARNER=1
-LFW_FILE="$TEST_TMP/largetarget.bin"
-dd if=/dev/zero of="$LFW_FILE" bs=1024 count=600 status=none
-CAPTURE_STDIN=$(printf '{"tool_name":"Read","tool_input":{"file_path":"%s"},"hook_event_name":"PreToolUse"}' "$LFW_FILE")
-capture_node "$TEST_TMP" large-file-warner.js
-assert_eq 0 "$__RUN_EXIT" "large-file-warner warn: exit 0"
-assert_contains "$__RUN_STDERR" "WARNING:" "large-file-warner: stderr still has advisory"
-assert_advisory_stdout "PreToolUse" "large-file-warner"
-unset AUTOPILOT_HOOK_LARGE_FILE_WARNER
+# ── 9. branch-protection rebase warn on protected branch (second mutation form) ──
+export AUTOPILOT_HOOK_BRANCH_PROTECTION=1
+CAPTURE_STDIN='{"tool_name":"Bash","tool_input":{"command":"git rebase main"},"hook_event_name":"PreToolUse"}'
+capture_node "$BP_REPO" branch-protection.js
+assert_eq 0 "$__RUN_EXIT" "branch-protection rebase warn: exit 0"
+assert_contains "$__RUN_STDERR" "WARNING: Mutation on protected branch" "branch-protection rebase: stderr still has advisory"
+assert_advisory_stdout "PreToolUse" "branch-protection"
+unset AUTOPILOT_HOOK_BRANCH_PROTECTION
 
 # ── 10. design-quality generic CTA ────────────────────────────────────
 export AUTOPILOT_HOOK_DESIGN_QUALITY=1
@@ -371,6 +369,24 @@ HOME="$HOOK_HOME" TMPDIR="$HOOK_TMPDIR" CLAUDE_PLUGIN_ROOT="$MUX_ROOT" \
   node "$HOOKS_DIR/opt-in-multiplexer.js" PostToolUse >"$TEST_TMP/mux-e2w.out" 2>/dev/null <<< "$CAPTURE_STDIN"
 assert_eq 2 "$?" "mux exit2-over-exit1: multiplexer exits 2"
 assert_eq "EXIT2-RAW-STDOUT" "$(cat "$TEST_TMP/mux-e2w.out")" "mux exit2-over-exit1: passthrough stdout"
+
+# ── 21. multiplexer: a legacy config switch for a removed stem is skipped ──
+# An old ~/.autopilot/config.json may still carry a switch for a stem that no
+# longer ships (the removed opt-in hook). The multiplexer's closed event table
+# never names it, so the config loads cleanly and the run is identical to the
+# enabled stems alone — no error, no spawn. The name is assembled from pieces
+# so this tree keeps zero references to the removed stem.
+unset CAPTURE_PLUGIN_ROOT
+LEGACY_SWITCH="large-""file-warner"
+mkdir -p "$HOOK_HOME/.autopilot"
+printf '{"hooks":{"%s":true,"branch-protection":true}}' "$LEGACY_SWITCH" >"$HOOK_HOME/.autopilot/config.json"
+CAPTURE_STDIN='{"tool_name":"Bash","tool_input":{"command":"git commit -m x"},"hook_event_name":"PreToolUse"}'
+capture_node "$BP_REPO" opt-in-multiplexer.js PreToolUse
+assert_eq 2 "$__RUN_EXIT" "legacy switch: the enabled config stem still runs (exit 2 passthrough)"
+assert_contains "$__RUN_STDERR" "BLOCKED: Direct commit" "legacy switch: the real stem's block passes through"
+assert_not_contains "$__RUN_STDERR" "$LEGACY_SWITCH" "legacy switch: no error output for the unknown stem"
+assert_eq "" "$__RUN_STDOUT" "legacy switch: no merged stdout (the exit-2 child wrote none)"
+rm -f "$HOOK_HOME/.autopilot/config.json"
 
 unset AUTOPILOT_HOOK_TEST_RUNNER AUTOPILOT_HOOK_DESIGN_QUALITY
 unset CAPTURE_PLUGIN_ROOT

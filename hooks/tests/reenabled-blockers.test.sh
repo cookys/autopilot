@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # reenabled-blockers.test.sh — positive block/allow behavior for the hooks
-# re-enabled (opt-in) by the /dev/stdin → fd-0 read fix: the three PreToolUse
+# re-enabled (opt-in) by the /dev/stdin → fd-0 read fix: the two PreToolUse
 # blockers + session-summary (Stop).
 #
 # These hooks were parked by the v2.7.4 disable batch because opening the
@@ -17,30 +17,16 @@
 
 . "$(dirname "$0")/lib.sh"
 
-# These four hooks are opt-in (default-off, gated by _shared/opt-in.js since v2.26.2).
+# These three hooks are opt-in (default-off, gated by _shared/opt-in.js since v2.26.2).
 # This test verifies their block/allow BEHAVIOR, so enable them via the documented
 # ~/.autopilot/config.json switch (HOME is HOOK_HOME inside run_hook).
 mkdir -p "$HOOK_HOME/.autopilot"
 cat > "$HOOK_HOME/.autopilot/config.json" <<'JSON'
-{"hooks":{"large-file-warner":true,"branch-protection":true,"commit-secret-scan":true,"session-summary":true}}
+{"hooks":{"branch-protection":true,"commit-secret-scan":true,"session-summary":true}}
 JSON
 
 START_PWD="$PWD"
 mkgit() { mkdir -p "$1"; cd "$1"; git init -q -b "$2"; git config user.email t@t; git config user.name t; }
-
-# ---- large-file-warner: PreToolUse/Read ----
-BIG="$TEST_TMP/big.bin"; head -c $((3 * 1024 * 1024)) /dev/zero > "$BIG"
-SMALL="$TEST_TMP/small.txt"; echo "hi" > "$SMALL"
-
-run_hook "large-file-warner.js" "{\"tool_input\":{\"file_path\":\"$BIG\"}}"
-assert_exit_code "$__RUN_EXIT" "2" "large-file-warner blocks a 3MB Read"
-assert_contains "$__RUN_STDERR" "BLOCKED" "large-file-warner emits BLOCKED"
-
-run_hook "large-file-warner.js" "{\"tool_input\":{\"file_path\":\"$SMALL\"}}"
-assert_exit_code "$__RUN_EXIT" "0" "large-file-warner allows a small Read"
-
-run_hook "large-file-warner.js" "{\"tool_input\":{\"file_path\":\"$BIG\",\"offset\":0,\"limit\":10}}"
-assert_exit_code "$__RUN_EXIT" "0" "large-file-warner bypasses when offset/limit set"
 
 # ---- branch-protection: PreToolUse/Bash (runs git in cwd) ----
 mkgit "$TEST_TMP/repo-main" main

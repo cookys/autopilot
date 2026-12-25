@@ -1,7 +1,7 @@
 {
   "name": "autopilot",
   "version": "3.0.0-alpha.14",
-  "description": "Development autopilot — 33 lifecycle skills + 3 methodology agents + 66 hooks (49 default-on, 16 opt-in, 1 disabled) enforcing Three Red Lines discipline. Standalone-capable orchestration that coexists with Superpowers.",
+  "description": "Development autopilot — 33 lifecycle skills + 3 methodology agents + 65 hooks (49 default-on, 15 opt-in, 1 disabled) enforcing Three Red Lines discipline. Standalone-capable orchestration that coexists with Superpowers.",
   "author": {
     "name": "TWGS Team"
   },

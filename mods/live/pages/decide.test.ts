@@ -641,11 +641,10 @@ test('awaiting block: docked two-column list, 120x40 host box (13 rows), 17 rows
   }
 })
 
-// Fleet 01M9X56WY2 (2026-12-15): at ≥160 columns the host box is two columns — left sized
-// to the widest card row (panewidth 1223: 34..70) and the right column capped at 90; below
-// 160 the page is single-column (renderBoxC). The separator must land in the same display
-// column on every grid row.
-test('two columns (≥160 cols): the separator sits in one column on every grid row, left column 34..70; 159 is single-column', () => {
+// Fleet 01M9X56WY2, panel3a: at ≥160 columns the host box is three columns — left sized
+// to the widest card row (30..45); below 160 the page is single-column. Each separator
+// lands in the same display column on every grid row.
+test('three columns (≥160 cols): separators sit in fixed columns, left column 30..45; 159 is single-column', () => {
   const cards = Array.from({ length: 3 }, (_, i) => ({ id: 'd-3c' + i, title: '合併計畫 ' + i, question: '要不要合併這一輪的修正？', background: i === 0 ? '第 01 行：背景說明。\n第 02 行：更多背景，讓右欄有內容可捲。' : null, options: [{ label: '可以合併', detail: '', recommended: true }, { label: '先不要', detail: '', recommended: false }] }))
   const aw = [{ id: 'd-aw01', title: '插電', question: '插電？', operator_steps: ['到機櫃把第二槽電源線插好', '回到這張卡按完成'] }]
   const asks = [
@@ -663,11 +662,13 @@ test('two columns (≥160 cols): the separator sits in one column on every grid 
     const grid = texts.filter(x => x.includes('│'))
     expect(grid.length > 5, where + ': the grid is drawn on the head, the rule and every body row').toBe(true)
     const sepW = displayWidth(grid[0].slice(0, grid[0].indexOf('│')))
-    expect(sepW - 1, where + ': left column within 34..70').toBeGreaterThanOrEqual(34)
-    expect(sepW - 1, where + ': left column within 34..70').toBeLessThanOrEqual(70)
+    expect(sepW - 1, where + ': left column within 30..45').toBeGreaterThanOrEqual(30)
+    expect(sepW - 1, where + ': left column within 30..45').toBeLessThanOrEqual(45)
     for (const x of grid) {
-      expect(displayWidth(x.slice(0, x.indexOf('│'))), where + ': separator in one column').toBe(sepW)
-      expect(x.indexOf('│', x.indexOf('│') + 1), where + ': exactly one separator').toBe(-1)
+      expect(displayWidth(x.slice(0, x.indexOf('│'))), where + ': first separator in one column').toBe(sepW)
+      const second = x.indexOf('│', x.indexOf('│') + 1)
+      expect(second, where + ': second separator').toBeGreaterThan(sepW)
+      expect(displayWidth(x.slice(0, second)), where + ': second separator in one column').toBe(displayWidth(grid[0].slice(0, grid[0].indexOf('│', grid[0].indexOf('│') + 1))))
     }
     const flat = texts.join('\n')
     expect(flat, where + ': inner tab row is gone').not.toContain('待決 我問  t 切換')

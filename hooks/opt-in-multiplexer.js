@@ -28,7 +28,7 @@ const PLUGIN_ROOT = process.env.CLAUDE_PLUGIN_ROOT
 // hooks/opt-in-manifest.json except per-turn-gate, which stays a direct hooks.json
 // command (this multiplexer does not forward a Stop decision). askpm-log's
 // UserPromptSubmit half is hosted by advisory-relay.js (no extra process);
-// its Stop half is this table. 14 unique stems here; mcp-health on two events. askpm-log is `defaultOn` since G6 P3/P5 (explicit off still wins).
+// its Stop half is this table. 18 unique stems here. askpm-log is `defaultOn` since G6 P3/P5 (explicit off still wins).
 // context-budget, dispatch-model-guard and cost-tracker became default-on in
 // v2.35.15 and are wired directly in hooks.json.
 const EVENT_TABLE = {
@@ -41,8 +41,6 @@ const EVENT_TABLE = {
     { stem: 'exec-boundary', matcher: 'Bash', args: [] },
     { stem: 'commit-secret-scan', matcher: 'Bash', args: [] },
     { stem: 'large-file-warner', matcher: 'Read', args: [] },
-    { stem: 'config-protection', matcher: 'Write|Edit', args: [] },
-    { stem: 'mcp-health', matcher: 'mcp__.*', args: ['pre'] },
     { stem: 'orchestrator-edit-gate', matcher: 'Edit|Write|NotebookEdit', args: [] },
     { stem: 'run-approval-gate', matcher: 'Task|Agent|mcp__fleet__dispatch', args: ['PreToolUse'] },
     { stem: 'scheduled-wakeup-guard', matcher: 'ScheduleWakeup', args: [], timeoutMs: 5000 },
@@ -55,9 +53,6 @@ const EVENT_TABLE = {
     { stem: 'work-order-adopt', matcher: 'Bash|mcp__fleet__task_progress', args: [], timeoutMs: 5000 },
     { stem: 'reload-watch', matcher: '.*', args: [], timeoutMs: 10000 },
     { stem: 'run-approval-gate', matcher: 'Task|Agent', args: ['PostToolUse'] },
-  ],
-  PostToolUseFailure: [
-    { stem: 'mcp-health', matcher: 'mcp__.*', args: ['failure'] },
   ],
   Stop: [
     { stem: 'session-summary', matcher: '', args: [] },

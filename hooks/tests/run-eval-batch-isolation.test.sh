@@ -71,4 +71,24 @@ for variant in "slash:$WS/real-tmp/" "symlink:$WS/link-tmp" "symlink-slash:$WS/l
   assert_contains "$(cat "$WS/dump-$vn" 2>/dev/null)" "--strict-mcp-config" "run-eval-batch wrapper reaches the real claude with TMPDIR=$vn"
 done
 
+# 4. Removed-hook-name contamination: an old plugin version still writes the removed hook
+# (config-protection.js) into the log without a "[runner] Loaded plugins:" line — the hook-file
+# scan must still flag the baseline as contaminated. Negative control: drop config-protection
+# from the scan list in scripts/run-eval-batch.sh and this case turns red (baseline looks clean,
+# exit 0, no error line).
+REMOVED_HOOK_STUB="$TEST_TMP/removed_hook_stub_runner.sh"
+cat << 'EOF' > "$REMOVED_HOOK_STUB"
+#!/usr/bin/env bash
+echo '{"summary": {"passed": 1, "total": 1}}'
+# No "[runner] Loaded plugins:" line — only the old hook file name in the log.
+echo "ran hooks/config-protection.js" >&2
+exit 0
+EOF
+chmod +x "$REMOVED_HOOK_STUB"
+
+export RUN_EVAL_CMD="$REMOVED_HOOK_STUB"
+OUT=$("$SCRIPT" --selftest 2>&1); EXIT=$?
+assert_eq "1" "$EXIT" "Record with only config-protection.js is judged affected (exit 1)"
+assert_contains "$OUT" "ERROR: Baseline arm loaded plugins: contaminated-hooks(config-protection.js)" "Removed hook name config-protection.js flags the baseline"
+
 finalize_test

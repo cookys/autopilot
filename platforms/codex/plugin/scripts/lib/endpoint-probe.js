@@ -11,10 +11,12 @@
 //
 // Prints one JSON line: {endpoint, decision, class, status, ms, reason, url_host}.
 //   decision ok            200 and the model id is listed
-//   decision unreachable   no answer in time, refused, other non-200, or 200 without the model id
-//                          (class endpoint_unreachable)
+//   decision unreachable   no answer in time, refused, other non-200, 200 without the model id
+//                          (class endpoint_unreachable), or 401/403 on a keyless probe that
+//                          already carried x-lane (the formal call fails the same way)
 //   decision busy          503 or 429 (class endpoint_busy)
-//   decision inconclusive  401/403: the probe cannot tell, the worker run classifies auth itself
+//   decision inconclusive  other 401/403 (key-carrying probe, or no x-lane): the probe cannot
+//                          tell, the worker run classifies auth itself
 //   decision skipped       TLS endpoints (hosted vendors, /models not part of their contract),
 //                          or an endpoint the resolver does not call ready
 // Exit 0 always when it printed a line; 2 on a usage error.
@@ -106,17 +108,29 @@ const result = (decision, cls, status, reason) => ({
 const lib = url.protocol === 'https:' ? https : http;
 const headers = { accept: 'application/json' };
 if (token) { headers.authorization = `Bearer ${token}`; headers['x-api-key'] = token; }
-// A published local endpoint carries x-lane exactly like local-impl-slot's
-// health probe (Fleet-Task 01MAF5TRCK0CETR6Q0D2DNC9CF D): the gateway answers
-// 401 without it, and an inconclusive 401 would let an unusable seat through.
-// In-code no_token endpoints already send it through dispatch-hetero; this
-// probe is the pre-dispatch check, so it sends it too.
+// x-lane rides exactly like the formal call's header (Fleet-Task
+// 01MAKTWEPZ85GNT0Z1P04M7VP0): the gateway answers 401 without it, and an
+// inconclusive 401 would let an unusable seat through. Value order: PROBE_LANE
+// (the caller's already-resolved LOCAL_LANE, passed by endpoint-probe.sh)
+// verbatim, then local-impl-slot's shared probeLaneValue judgment (in-code
+// no_token roster records, then published pool rows), then the published-local
+// check that carried x-lane before this fix — either judgment true sends the
+// header, so not one case that carried x-lane before loses it; a name in
+// neither stays unmarked.
+let lane = process.env.PROBE_LANE || '';
+if (!lane) {
+  try { lane = require('./local-impl-slot').probeLaneValue(endpoint, process.env) || ''; } catch { lane = ''; }
+}
 try {
-  const publishedLocal = require('./published-local');
-  if (publishedLocal.isPublishedLocalEndpoint(endpoint, resolved.base_url, { env: process.env })) {
-    headers['x-lane'] = publishedLocal.seatLaneValue(process.env);
+  if (!lane) {
+    const publishedLocal = require('./published-local');
+    if (publishedLocal.isPublishedLocalEndpoint(endpoint, resolved.base_url, { env: process.env })) {
+      lane = publishedLocal.seatLaneValue(process.env);
+    }
   }
 } catch { /* unpublished / unreadable pool: no marking */ }
+if (lane) headers['x-lane'] = lane;
+const sentLane = Boolean(lane);
 const req = lib.request(url, { method: 'GET', headers }, (res) => {
   const chunks = [];
   res.on('data', (c) => chunks.push(c));
@@ -130,7 +144,15 @@ const req = lib.request(url, { method: 'GET', headers }, (res) => {
       const retry = res.headers['retry-after'];
       done(result('busy', 'endpoint_busy', code, `HTTP ${code}${retry ? ` retry-after ${retry}` : ''}`));
     }
-    if (code === 401 || code === 403) done(result('inconclusive', '', code, `HTTP ${code}: probe cannot tell`));
+    if (code === 401 || code === 403) {
+      // Lane auth refused a keyless request that already carried x-lane: the
+      // formal call would send the same header set and fail the same way, so
+      // the seat is unusable now (unreachable, the existing stop-or-switch
+      // path), not inconclusive. A key-carrying probe keeps inconclusive —
+      // the worker run classifies auth itself.
+      if (sentLane && !token) done(result('unreachable', 'endpoint_unreachable', code, `HTTP ${code} with x-lane on a no-token endpoint`));
+      done(result('inconclusive', '', code, `HTTP ${code}: probe cannot tell`));
+    }
     if (code !== 200) done(result('unreachable', 'endpoint_unreachable', code, `HTTP ${code} from /models`));
     const ids = listedModels(Buffer.concat(chunks).toString('utf8'));
     if (ids === null) done(result('unreachable', 'endpoint_unreachable', code, '200 but /models is not a model list'));

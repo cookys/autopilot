@@ -102,8 +102,16 @@ function rangeNames(repoRoot, base, head) {
 }
 
 // The diff a packet's seats review: base..head restricted to exactly the packet's files.
-function packetDiff(repoRoot, base, head, paths) {
-  const res = git(repoRoot, ['diff', '--no-renames', `${base}..${head}`, '--', ...paths]);
+// opts.abbrev (7–12) reproduces a pre---full-index receipt. Absent, the index line is the full
+// object id so the fingerprint does not follow core.abbrev as the repo grows.
+function packetDiff(repoRoot, base, head, paths, opts = {}) {
+  const lead = [];
+  const abbrev = opts && opts.abbrev != null ? opts.abbrev : null;
+  if (abbrev != null) lead.push('-c', `core.abbrev=${abbrev}`);
+  const args = [...lead, 'diff', '--no-renames'];
+  if (abbrev == null) args.push('--full-index');
+  args.push(`${base}..${head}`, '--', ...paths);
+  const res = git(repoRoot, args);
   if (res.status !== 0) throw new Error(`git diff ${base}..${head} (packet) failed: ${res.stderr || res.stdout}`);
   return res.stdout;
 }

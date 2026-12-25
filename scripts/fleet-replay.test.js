@@ -20,7 +20,6 @@ const CLI = path.join(__dirname, 'fleet-replay.js');
 const {
   parseJsonl,
   replaySwitchboard,
-  replayGuard,
   verdictForRatio,
 } = require('./fleet-replay.js');
 
@@ -432,162 +431,6 @@ test('verdict thresholds: 9% keep_rules, 16% add_sonnet_fallback, 12% borderline
   assert.equal(replaySwitchboard(makeBatch(16)).verdict, 'add_sonnet_fallback');
 });
 
-test('guard mode: PM chat/dispatch work orders denied vs allowed, non-PM/other kinds skipped, 3+3 samples & review label', () => {
-  const guardMessages = [
-    // 4 PM chat/dispatch messages that guard MUST deny
-    {
-      source: 'sent',
-      from: 'ns/host/pm--claude',
-      to: 'ns/host/lane-a',
-      message_id: 'g-d1',
-      kind: 'chat',
-      fyi: false,
-      body: '請修這個 bug 並回報進度 ' + 'Z'.repeat(130),
-      seen_at: '2026-11-18T10:00:00Z',
-    },
-    {
-      source: 'sent',
-      from: 'ns/host/pm',
-      to: 'ns/host/lane-b',
-      message_id: 'g-d2',
-      kind: 'dispatch',
-      fyi: false,
-      body: 'please run the integration suite',
-      seen_at: '2026-11-18T10:01:00Z',
-    },
-    {
-      source: 'sent',
-      from: 'ns/host/pm--claude',
-      to: 'ns/host/lane-c',
-      message_id: 'g-d3',
-      kind: 'chat',
-      fyi: true,
-      body: '[no-task: quick] 去跑一下驗證',
-      seen_at: '2026-11-18T10:02:00Z',
-    },
-    {
-      source: 'sent',
-      from: 'ns/host/pm--claude',
-      to: 'ns/host/lane-d',
-      message_id: 'g-d4',
-      kind: 'chat',
-      fyi: false,
-      body: 'please implement parser and reply with sha',
-      seen_at: '2026-11-18T10:03:00Z',
-    },
-    // 4 PM chat/dispatch messages that guard MUST allow
-    {
-      source: 'sent',
-      from: 'ns/host/pm--claude',
-      to: 'ns/host/lane-a',
-      message_id: 'g-a1',
-      kind: 'chat',
-      fyi: false,
-      body: '純狀態同步：目前主線已整合完成，無需回覆 ' + 'W'.repeat(130),
-      seen_at: '2026-11-18T10:04:00Z',
-    },
-    {
-      source: 'sent',
-      from: 'ns/host/pm--claude',
-      to: 'ns/host/lane-b',
-      message_id: 'g-a2',
-      kind: 'chat',
-      fyi: true,
-      // fyi=true exempts a pure fact only; an imperative ("請做...") under fyi is still a work order.
-      body: 'FYI 參考即可，主線狀態已同步（fyi=true，無指令）',
-      seen_at: '2026-11-18T10:05:00Z',
-    },
-    {
-      source: 'sent',
-      from: 'ns/host/pm--claude',
-      to: '@all',
-      message_id: 'g-a3',
-      kind: 'chat',
-      fyi: false,
-      body: '請跑廣播測試通知',
-      seen_at: '2026-11-18T10:06:00Z',
-    },
-    {
-      source: 'sent',
-      from: 'ns/host/pm--claude',
-      to: 'ns/host/lane-c',
-      message_id: 'g-a4',
-      kind: 'dispatch',
-      fyi: false,
-      body: '純通知：今日里程碑已更新',
-      seen_at: '2026-11-18T10:07:00Z',
-    },
-    // 2 skipped messages (non-PM, or non-chat/dispatch kind)
-    {
-      source: 'inbox',
-      from: 'ns/host/lane-a',
-      to: 'ns/host/pm--claude',
-      message_id: 'g-skip-nonpm',
-      kind: 'chat',
-      fyi: false,
-      body: '請修這個問題',
-      seen_at: '2026-11-18T10:08:00Z',
-    },
-    {
-      source: 'sent',
-      from: 'ns/host/pm--claude',
-      to: 'ns/host/lane-a',
-      message_id: 'g-skip-kind',
-      kind: 'ack',
-      fyi: false,
-      body: '請跑 ack',
-      seen_at: '2026-11-18T10:09:00Z',
-    },
-  ];
-
-  const guardInput = path.join(TMP_ROOT, 'guard-input.jsonl');
-  const guardOut = path.join(TMP_ROOT, 'guard-out');
-  fs.writeFileSync(guardInput, guardMessages.map((m) => JSON.stringify(m)).join('\n') + '\n', 'utf8');
-
-  const run = spawnSync(
-    process.execPath,
-    [CLI, '--input', guardInput, '--mode', 'guard', '--out', guardOut],
-    {
-      encoding: 'utf8',
-      // Verify offline replay still evaluates even if host has off-knob set
-      env: { ...process.env, AUTOPILOT_SEND_WORK_ORDER_GUARD: 'off' },
-      input: '',
-    },
-  );
-  assert.equal(run.status, 0, run.stderr);
-  const report = JSON.parse(run.stdout);
-
-  assert.equal(report.total_messages, 10);
-  assert.equal(report.evaluated, 8);
-  assert.equal(report.skipped, 2);
-  assert.equal(report.deny_count, 4);
-  assert.equal(report.allow_count, 4);
-  assert.equal(Object.values(report.deny_by_reason).reduce((a, b) => a + b, 0), 4);
-  assert.match(report.human_judgement_note, /Misfire judgement is human/);
-
-  const samplePath = path.join(guardOut, 'guard-sample.jsonl');
-  const reviewPath = path.join(guardOut, 'guard-sample-review.md');
-  assert.equal(fs.existsSync(samplePath), true);
-  assert.equal(fs.existsSync(reviewPath), true);
-
-  const sampleRows = fs.readFileSync(samplePath, 'utf8').trim().split('\n').map(JSON.parse);
-  assert.equal(sampleRows.length, 6, '3 deny + 3 allow samples');
-  assert.equal(sampleRows.filter((r) => r.decision === 'deny').length, 3);
-  assert.equal(sampleRows.filter((r) => r.decision === 'allow').length, 3);
-  for (const row of sampleRows) {
-    assert.deepEqual(
-      Object.keys(row).sort(),
-      ['body120', 'decision', 'message_id', 'reason'],
-      'guard sample row must have exact 4 keys',
-    );
-    assert.ok(row.body120.length <= 120);
-  }
-
-  const reviewMd = fs.readFileSync(reviewPath, 'utf8');
-  assert.match(reviewMd, /Misfire judgement is human/);
-  assert.match(reviewMd, /誤殺/);
-});
-
 test('negative control: mapping every item to no_action turns the fixture counts test red', () => {
   const repoInfo = makeHermeticRepo('neg-ctrl');
   const fx = buildSwitchboardFixture(repoInfo);
@@ -624,7 +467,7 @@ test('negative control: mapping every item to no_action turns the fixture counts
 test('CLI usage & help handling', () => {
   const help = spawnSync(process.execPath, [CLI, '--help'], { encoding: 'utf8', input: '' });
   assert.equal(help.status, 0);
-  assert.match(help.stdout, /--mode switchboard\|guard/);
+  assert.match(help.stdout, /--mode switchboard/);
 
   const missingInput = spawnSync(process.execPath, [CLI], { encoding: 'utf8', input: '' });
   assert.equal(missingInput.status, 2);

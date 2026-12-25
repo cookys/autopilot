@@ -1455,6 +1455,9 @@ CURSOR_FAST=0          # --cursor-fast opt-in (default non-fast); runner-scoped,
 SCAFFOLD_TIER_ARG="auto"      # --scaffold-tier auto|T0|T1|T2 (explicit may only ADD scaffolding)
 SCAFFOLD_TIER_EFFECTIVE="off" # recorded in the run manifest
 SCAFFOLD_PROMPT_FILE=""       # tier-envelope temp; init early for trap reap
+KNOWLEDGE_PROMPT_FILE=""      # knowledge-lookup attach temp; init early for trap reap
+KNOWLEDGE_NO_WEB=0            # 1 only when this dispatch actually attached; crosses detach
+KNOWLEDGE_LOOKUP_MANIFEST_JSON=null # knowledge-lookup one-line result; null until the tool ran
 AGY_ENVELOPE=""       # private native JSON stdout; never exposed as agent_log
 CCSHIM_ENVELOPE=""    # private claude -p --output-format json stdout; result text is what reaches LOG
 _NO_REDIRECT_RELAY_PID=""       # cc-shim named-endpoint loopback relay child pid
@@ -2811,6 +2814,9 @@ cleanup() {
   release_local_lease || true
   [ "${LOCAL_LEASE_GRANTED:-0}" -eq 1 ] && write_manifest "$$" 2>/dev/null || true
   [ -n "${PACKED_PROMPT_TEMP:-}" ] && rm -f "$PACKED_PROMPT_TEMP"
+  # The knowledge-attach temp is the brief while it is attached: the closeout is the first
+  # point where nothing reads it anymore (fleet 01MAKR8EC7GDBWZSNM3TE6X9GZ).
+  [ -n "${KNOWLEDGE_PROMPT_FILE:-}" ] && rm -f "$KNOWLEDGE_PROMPT_FILE"
   [ -n "${SPARSE_PROMPT_FILE:-}" ] && rm -f "$SPARSE_PROMPT_FILE"
   [ -n "${CAMPAIGN_PROMPT_FILE:-}" ] && rm -f "$CAMPAIGN_PROMPT_FILE"
   [ -n "${CODEX_TICKET_PREFETCH_FILE:-}" ] && rm -f "$CODEX_TICKET_PREFETCH_FILE"
@@ -7583,7 +7589,7 @@ write_manifest() {
       "$ledger_json" "$stage_json" "$ended_json" "$endep_json" "$final_json" "$usage_manifest_json" "$tip_verify_json" "$tip_verify_source_json" "$tip_verify_baseline_json" "$parent_json" "$root_json" "$depth_json" \
       "$mf_timeout_secs" "$(_flat_json_escape "$mf_timeout_source")" "$mf_timeout_enforced" "$strict_manifest_fields" "$strike_suppressed_fields" "$capability_suppressed_fields" "$effort_manifest_fields$role_kit_manifest_fields" "$campaign_scope_fields" "$REPO_IDENTITY_FIELDS$(declare -F dispatch_attr_fields >/dev/null 2>&1 && dispatch_attr_fields "${PROMPT_FILE:-}" "$runner" "${ENDPOINT:-}" "${MANIFEST_FINAL_STATUS:+${OUTCOME_COMMIT:-}}" "${DISPATCH_BRIEF_HEADER_JSON:-null}" "${DISPATCH_SIZE_VALUE:-}")" \
       "$(declare -F manifest_session_id_json >/dev/null 2>&1 && manifest_session_id_json || printf null)" \
-      "$(declare -F manifest_child_session_json >/dev/null 2>&1 && manifest_child_session_json || printf null), \"local_fallback\": ${LOCAL_FALLBACK_JSON:-null}, \"local_slots\": ${LOCAL_SLOTS_JSON:-null}, \"local_lease\": $(local_lease_json), \"shed\": ${SHED_ROUTE_MANIFEST_JSON:-null}" \
+      "$(declare -F manifest_child_session_json >/dev/null 2>&1 && manifest_child_session_json || printf null), \"local_fallback\": ${LOCAL_FALLBACK_JSON:-null}, \"local_slots\": ${LOCAL_SLOTS_JSON:-null}, \"local_lease\": $(local_lease_json), \"shed\": ${SHED_ROUTE_MANIFEST_JSON:-null}, \"knowledge_lookup\": ${KNOWLEDGE_LOOKUP_MANIFEST_JSON:-null}" \
       "$([ "${FLEET_READONLY:-0}" -eq 1 ] 2>/dev/null && printf true || printf false)" \
       "$(target_precommit_json)" "$scratch_manifest_field, \"sparse_excluded_dirs\": ${SPARSE_EXCLUDED_JSON:-[]}, \"worktree_collapsed\": $([ "${WORKTREE_COLLAPSED:-0}" = "1" ] && printf true || printf false), \"worktree_collapse_reason\": ${WORKTREE_COLLAPSE_MANIFEST_JSON:-null}, \"worktree_collapse_dirty_saved\": ${WORKTREE_COLLAPSE_DIRTY_SAVED_JSON:-null}" > "$tmp"
   } 2>/dev/null || { rm -f "$tmp" 2>/dev/null; return 0; }
@@ -12159,6 +12165,9 @@ const cmds = JSON.parse(process.argv[1] || "[]");
 process.stdout.write(JSON.stringify({
   schema: 1,
   kind: "hetero_ctl_gate",
+  // Without it two checks of one tip are the same text, and fleet refuses the second for 24 h
+  // while the first child is still open (dispatch_duplicate).
+  run_id: process.argv[8] || null,
   host: process.argv[2],
   repo: process.argv[3],
   commit: process.argv[4],
@@ -12167,14 +12176,16 @@ process.stdout.write(JSON.stringify({
   bundle_base: process.argv[7] || null,
   commands: cmds
 }));
-' "${TIP_VERIFY_CMDS_JSON:-[]}" "$host" "$repo_url" "${HEAD_SHA:-}" "${BRANCH:-}" "$bundle_ref" "$bundle_base")" || payload=""
+' "${TIP_VERIFY_CMDS_JSON:-[]}" "$host" "$repo_url" "${HEAD_SHA:-}" "${BRANCH:-}" "$bundle_ref" "$bundle_base" "${DISPATCH_RUN_ID:-}")" || payload=""
   if [ -z "$payload" ]; then
     TIP_VERIFY_RESULT_JSON='{"status":"fail","commit":"","source":"","commands":[{"cmd":"","rc":1,"duration_s":0,"tail":"ctl gate payload failed"}]}'
     return 1
   fi
   title="hetero ctl gate: ${BRANCH:-<branch>}"
   rc=0
-  offload_capture timeout 60 "$fleet_bin" dispatch "$host" --root new "${title}"$'\n\n'"${payload}" || rc=$?
+  # --size: fleet refuses a dispatch without one (size_missing). Always XS: running a few fixed
+  # commands is XS work whatever the size of the ticket whose tip they check.
+  offload_capture timeout 60 "$fleet_bin" dispatch "$host" --root new --size XS "${title}"$'\n\n'"${payload}" || rc=$?
   out="${OFFLOAD_CAP_OUT:-}"
   if [ "$rc" -ne 0 ]; then
     printf '%s\n' "dispatch-hetero: ctl gate dispatch to ${host} failed (rc=${rc}); not running gates locally" >&2
@@ -12209,6 +12220,8 @@ process.stdin.on("end", () => {
   # remote's reason in the failure record, never a pass.
   local _gate_bound="${VERIFY_TIMEOUT:-1800}"
   [[ "$_gate_bound" =~ ^[1-9][0-9]*$ ]] || _gate_bound=1800
+  # The same 300 s of courier grace as the offload wait: the child is picked up first, then it runs.
+  _gate_bound=$((_gate_bound + 300))
   _gate_rc=0
   offload_wait_for_task "$fleet_bin" "$task_id" "$_gate_bound" "ctl_gate" || _gate_rc=$?
   if [ "$_gate_rc" -eq 2 ]; then
@@ -12230,6 +12243,7 @@ process.stdin.on("end", () => {
   fi
   offload_parse_task_doc "${OFFLOAD_WAIT_DOC:-}"
   gate_rc="${CTL_GATE_RC:-}"
+  [ -z "$gate_rc" ] || offload_accept_child "$fleet_bin" "$task_id"
   if [ -z "$gate_rc" ]; then
     printf '%s\n' "dispatch-hetero: ctl gate result from ${host} is unreadable; not running gates locally" >&2
     TIP_VERIFY_RESULT_JSON="$(node -e 'process.stdout.write(JSON.stringify({status:"fail",commit:process.argv[1],source:process.argv[2],commands:[{cmd:"ctl-gate",rc:1,duration_s:0,tail:"ctl gate result unreadable"}]}))' -- "${HEAD_SHA:-}" "${TIP_VERIFY_SOURCE:-}")" \
@@ -12976,8 +12990,9 @@ fi
 #      fleet-fetched brief_ref artifact) to a prompt file for --prompt-file; unknown
 #      payload fields are ignored, never spliced into the command line;
 #   3. after the rail ends: `fleet upload <result.json> --summary …`, then answer on
-#      the SAME task — the terminal receipt line FIRST (`fleet task update`, the
-#      progress field), then the `[offload:json] <ref>` comment (`fleet task comment`).
+#      the SAME task — the terminal receipt line FIRST, then the `[offload:json] <ref>` line, both as
+#      comments (the progress field is replaced by the next report), then the close.
+#      A ctl also reads the receipt from the progress field: older intakes put it there.
 #      For the gate kind instead (no rail): a throwaway worktree of payload.commit,
 #      payload.commands in order, then the `[ctl-gate] rc=<n>` comment FIRST, the
 #      intake's own terminal line after, and the worktree removed.
@@ -13211,6 +13226,40 @@ process.stdin.on("end", () => {
     [ "$remaining" -lt 1 ] && return 1
     sleep $(( interval < remaining ? interval : remaining ))
   done
+}
+
+# offload_accept_child — the ctl has taken over the child's answer, so the child is finished:
+# `fleet task accept` (requester side) ends it `done`. The answer is on the task a moment before the
+# build host closes it — the intake's terminal comment, cleanup and close still run after the verdict —
+# so fleet says not_result_reported until that close lands. A fixed short retry count gives up while
+# the intake is still closing, and the finished child then stays result_reported with nobody having
+# accepted it (MUST-FIX premature-accept-timeout): keep retrying within a bounded wall deadline
+# (AUTOPILOT_OFFLOAD_ACCEPT_WAIT_SECONDS, default 300 s) instead. An older build host never closes;
+# the wait then expires and the child stays open, as before. Never changes the run's outcome.
+offload_accept_child() { # $1 fleet binary  $2 task id
+  local gap="" rc=0 wait_secs="" deadline="" now="" remaining=""
+  gap="$(offload_poll_seconds)"
+  [ "$gap" -le 5 ] || gap=5
+  wait_secs="${AUTOPILOT_OFFLOAD_ACCEPT_WAIT_SECONDS:-300}"
+  [[ "$wait_secs" =~ ^[0-9]+$ ]] || wait_secs=300
+  deadline=$(( $(date +%s) + wait_secs ))
+  while :; do
+    rc=0
+    offload_capture timeout 30 "$1" task accept "$2" --note "dispatch-hetero: 結果已收回" || rc=$?
+    [ "$rc" -ne 0 ] || return 0
+    case "${OFFLOAD_CAP_ERR:-}${OFFLOAD_CAP_OUT:-}" in
+      *already_accepted*) return 0 ;;
+      *not_result_reported*) ;;
+      *) break ;;
+    esac
+    now="$(date +%s)"
+    remaining=$((deadline - now))
+    [ "$remaining" -ge 1 ] || break
+    sleep "$(( gap < remaining ? gap : remaining ))"
+  done
+  printf 'dispatch-hetero: warn: offload: 子單 %s 沒有收掉（rc=%s）：%s\n' "$2" "$rc" \
+    "$(printf '%s' "${OFFLOAD_CAP_ERR:-${OFFLOAD_CAP_OUT:-}}" | head -n 1 | tr -d '[:cntrl:]' | cut -c1-200)" >&2
+  return 0
 }
 
 # Parse a task-show document: extract the last [dispatch:...] receipt line
@@ -14597,6 +14646,7 @@ process.stdout.write(JSON.stringify(doc) + "\n");
   # validator above already refused every artifact whose status disagrees with the
   # receipt, so a committed result reaching here is committed AND bound AND locally
   # re-derived.
+  offload_accept_child "$fleet_bin" "$task_id"
   case "$receipt_status" in
     committed) exit 0 ;;
     *) exit 1 ;;
@@ -14863,6 +14913,79 @@ if [ "$SCAFFOLD_TIER_ARG" != "off" ] \
   PROMPT_FILE="$SCAFFOLD_PROMPT_FILE"
   SCAFFOLD_TIER_EFFECTIVE="$_effective_tier"
   unset _resolved_tier _effective_tier
+fi
+
+# --- knowledge-lookup attach (Fleet-Task 01MAKR8EC7GDBWZSNM3TE6X9GZ) ---
+# Target repos that ship scripts/knowledge-lookup.py get one prior-art lookup appended
+# to the brief here: AFTER the scaffold envelope and BEFORE the outbound scans below,
+# so the attached text is scanned with everything else the engine reads. Best effort by
+# contract — any non-"attached" result leaves PROMPT_FILE untouched and dispatches as before.
+if [ "$EXAM" -ne 1 ] && [ "${SCRATCH:-0}" -ne 1 ] && [ "${FLEET_READONLY:-0}" -ne 1 ] \
+  && [ -z "$CAMPAIGN_PROMPT_FILE" ] && [ -n "$REPO_ROOT" ] && [ -n "${PROMPT_FILE:-}" ]; then
+  knowledge_engine_allowed() {
+    # Local seats attach only when the endpoint is non-empty and listed.
+    # local_sandbox_endpoint_listed: 0 listed, 1 not listed, 2 registry unreadable.
+    # Both 1 and 2 refuse the attachment (engine_not_allowed); the dispatch continues.
+    if [ "${LOCAL_RUNNER:-0}" = 1 ] || { [ "$RUNNER" = cc-shim ] && [ "${CCSHIM_LOCAL_LANE:-0}" = 1 ]; }; then
+      [ -n "${ENDPOINT:-}" ] || return 1
+      local _ke_listed=0
+      local_sandbox_endpoint_listed "$ENDPOINT" || _ke_listed=$?
+      [ "$_ke_listed" -eq 0 ] || return 1
+      # Same rule for every listed local endpoint, including llmgw: the model
+      # name must be non-empty and belong to this endpoint, with no warning.
+      # A mismatch or an unreadable roster skips the attachment only.
+      [ -n "${MODEL:-}" ] || return 1
+      local _ke_model_rc=0 _ke_model_out=""
+      _ke_model_out="$(node "$SELF_DIR/lib/local-model-names.js" check "$ENDPOINT" "$MODEL" 2>&1)" || _ke_model_rc=$?
+      [ "$_ke_model_rc" -eq 0 ] || return 1
+      case "$_ke_model_out" in *warning*) return 1 ;; esac
+      return 0
+    fi
+    # grok stays off this list: its CLI cannot record the request it actually
+    # sends, so an attachment cannot be shown to have web search disabled.
+    case "$RUNNER" in codex|claude-native) ;; *) return 1 ;; esac
+    case "$(printf '%s' "$MODEL" | tr '[:upper:]' '[:lower:]')" in
+      *kimi*|*minimax*|*glm*|*deepseek*|*qwen*) return 1 ;;
+    esac
+    return 0
+  }
+  KNOWLEDGE_PROMPT_FILE="$(mktemp -t 'dispatch-hetero-knowledge-prompt-XX''XX''XX')"
+  if ! knowledge_engine_allowed; then
+    _kl_result_json='{"result":"engine_not_allowed","bytes":0,"ms":0}'
+    _kl_rc=0
+    echo 'knowledge-lookup: attachment omitted: engine not allowed' >&2
+  else
+  _kl_result_json="$(node "$SELF_DIR/lib/knowledge-attach.js" \
+    --repo "$REPO_ROOT" --brief "$PROMPT_FILE" --out "$KNOWLEDGE_PROMPT_FILE" --timeout-ms 2000 2>/dev/null)" \
+    && _kl_rc=0 || _kl_rc=$?
+  fi
+  _kl_attached=0
+  if [ "$_kl_rc" -eq 0 ] && [ -n "$_kl_result_json" ]; then
+    KNOWLEDGE_LOOKUP_MANIFEST_JSON="$_kl_result_json"
+    case "$_kl_result_json" in
+      *'"result":"attached"'*) _kl_attached=1 ;;
+      *'"result":"scan_hit"'*)
+        # Rule names only (knowledge-attach.js restricts them to the scanner's fixed list).
+        _kl_rules="$(printf '%s' "$_kl_result_json" | sed -n 's/.*"rules":\["\([a-z0-9_",]*\)"\].*/\1/p' | tr -d '"')"
+        echo "knowledge-lookup: attachment omitted: secret scan (rule: ${_kl_rules:-unknown})" >&2
+        unset _kl_rules ;;
+      *'"result":"too_large"'*) echo 'knowledge-lookup: attachment omitted: output exceeds 16384 bytes' >&2 ;;
+    esac
+  fi
+  # Attached text must not leave via the engine's web search or web fetch.
+  # 0 on every other path, including a re-dispatch that judges again.
+  KNOWLEDGE_NO_WEB=0
+  if [ "$_kl_attached" -eq 1 ]; then
+    KNOWLEDGE_NO_WEB=1
+    PROMPT_FILE="$KNOWLEDGE_PROMPT_FILE"
+  else
+    # Not attached: the temp is an empty mktemp no engine reads — reap it now, so a
+    # non-attach leaves no temp behind (fleet 01MAKR8EC7GDBWZSNM3TE6X9GZ). An attached one
+    # IS the prompt and is reaped with the runner prompt temps at their cleanup sites.
+    [ -n "$KNOWLEDGE_PROMPT_FILE" ] && rm -f "$KNOWLEDGE_PROMPT_FILE"
+    KNOWLEDGE_PROMPT_FILE=""
+  fi
+  unset _kl_rc _kl_result_json _kl_attached
 fi
 
 if [ "${SCRATCH:-0}" -eq 1 ]; then
@@ -16395,6 +16518,7 @@ abort_dispatch() {
   [ "${SANDBOX:-off}" != bwrap ] || sandbox_teardown
   declare -F nonclaude_home_deny_cleanup >/dev/null 2>&1 && nonclaude_home_deny_cleanup
   [ -n "$SCAFFOLD_PROMPT_FILE" ] && rm -f "$SCAFFOLD_PROMPT_FILE"
+  [ -n "$KNOWLEDGE_PROMPT_FILE" ] && rm -f "$KNOWLEDGE_PROMPT_FILE"
   [ -n "$GROK_PROMPT_FILE" ] && rm -f "$GROK_PROMPT_FILE"
   [ -n "$CCSHIM_PROMPT_FILE" ] && rm -f "$CCSHIM_PROMPT_FILE"
   [ -n "${SCRATCH_DIR:-}" ] && rm -rf -- "$SCRATCH_DIR"
@@ -17906,12 +18030,15 @@ if [ "$IS_CODEX" -eq 1 ]; then
   # carried as two positionals so a read-only dispatch can never keep the bypass flag; ${9+"$9"} is
   # required because ${8+"$8"} alone expands to exactly one word and drops the value.
   seal_runner_prompt_bytes "$PROMPT_FILE"
+  # Empty when nothing was attached, so this exec line stays byte-identical.
+  _kl_codex_web=""
+  [ "${KNOWLEDGE_NO_WEB:-0}" = 1 ] && _kl_codex_web=' -c "web_search=\"disabled\""'
   run_worker bash -c 'cd "$1" && exec env -u TMUX -u TMUX_PANE -u TMUX_TMPDIR -u CODEX_THREAD_ID CODEX_HOME="$6" TMPDIR="$7" TMP="$7" TEMP="$7" \
       "$5" exec --ignore-user-config --model "$2" \
       ${8+"$8"} ${9+"$9"} \
       --dangerously-bypass-hook-trust \
       -c shell_environment_policy.inherit=all \
-      -c "model_reasoning_effort=\"$3\"" \
+      -c "model_reasoning_effort=\"$3\""'"$_kl_codex_web"' \
       --disable fast_mode --disable ultrafast_mode < "$4"' _ "$WT" "$MODEL" "$EFFORT" "$PROMPT_FILE" "$CODEX_BIN" "$MANAGED_CODEX_HOME" "$NONCLAUDE_HOME_DENY_TMPDIR" "${CODEX_RO_SANDBOX_ARG[@]+"${CODEX_RO_SANDBOX_ARG[@]}"}"
   if [ "${AGENT_EXIT:-0}" -ne 0 ] && [ "${MODEL_SUBSTITUTED_TRIED:-0}" -eq 0 ] && [ -r "${LOG:-}" ]; then
     _codex_err_cls="$(node "$SELF_DIR/engine-capability-state.js" classify-error --file "$LOG" 2>/dev/null || true)"
@@ -17927,7 +18054,7 @@ if [ "$IS_CODEX" -eq 1 ]; then
             ${8+"$8"} ${9+"$9"} \
             --dangerously-bypass-hook-trust \
             -c shell_environment_policy.inherit=all \
-            -c "model_reasoning_effort=\"$3\"" \
+            -c "model_reasoning_effort=\"$3\""'"$_kl_codex_web"' \
             --disable fast_mode --disable ultrafast_mode < "$4"' _ "$WT" "$MODEL" "$EFFORT" "$PROMPT_FILE" "$CODEX_BIN" "$MANAGED_CODEX_HOME" "$NONCLAUDE_HOME_DENY_TMPDIR" "${CODEX_RO_SANDBOX_ARG[@]+"${CODEX_RO_SANDBOX_ARG[@]}"}"
       fi
     fi
@@ -18032,6 +18159,7 @@ Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (l
         --strict-mcp-config --dangerously-skip-permissions ${CLAUDE_EFFORT_ARG:+--effort "$CLAUDE_EFFORT_ARG"}
         ${GATE_ARGV[@]+--settings "${GATE_ARGV[0]}"} --output-format json
         ${ROLE_KIT_ARGV[@]+"${ROLE_KIT_ARGV[@]}"})
+      [ "${KNOWLEDGE_NO_WEB:-0}" = 1 ] && CNATIVE_ARGV+=(--disallowedTools WebSearch,WebFetch)
       WORKER_ENV_CNATIVE_ACCOUNT=1
       run_worker env HOME="${SCRATCH_HOME:-$HOME}" CLAUDE_CONFIG_DIR="${SCRATCH_CONFIG_DIR:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}}" node "$SELF_DIR/claude-account.js" run --pin-default --purpose hetero-impl --cwd "${WORKER_CWD:-$WT}" \
         --stdin "$CCSHIM_PROMPT_FILE" --stdout "$CCSHIM_ENVELOPE" -- "${CNATIVE_ARGV[@]}"
@@ -18072,8 +18200,10 @@ Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (l
       # region/project tuning vars (inert without a selector).
       # HOME is the env of this bash, not a positional slot. An empty gate tail used to
       # slide "${SCRATCH_HOME:-$HOME}" into $8, so claude was launched with --settings "$HOME".
+      _kl_cn_web=""
+      [ "${KNOWLEDGE_NO_WEB:-0}" = 1 ] && _kl_cn_web=" --disallowedTools WebSearch,WebFetch"
       run_worker env HOME="${SCRATCH_HOME:-$HOME}" bash -c 'cd "$1" && for v in CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX CLAUDE_CODE_USE_FOUNDRY CLAUDE_CODE_USE_MANTLE CLAUDE_CODE_USE_ANTHROPIC_AWS CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD CLAUDE_CODE_USE_GATEWAY ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_FOUNDRY_API_KEY ANTHROPIC_FOUNDRY_AUTH_TOKEN AWS_BEARER_TOKEN_BEDROCK ANTHROPIC_BASE_URL ANTHROPIC_BEDROCK_BASE_URL ANTHROPIC_BEDROCK_MANTLE_BASE_URL ANTHROPIC_VERTEX_BASE_URL ANTHROPIC_FOUNDRY_BASE_URL ANTHROPIC_FOUNDRY_RESOURCE ANTHROPIC_CUSTOM_HEADERS; do unset "$v"; done && exec env HOME="$HOME" CLAUDE_CONFIG_DIR="$7" claude -p ${4:+--session-id "$4"} --model "$2" \
-          --strict-mcp-config --dangerously-skip-permissions ${5:+--effort "$5"} ${8:+--settings "$8"} --output-format json "${@:9}" < "$3" >"$6"' \
+          --strict-mcp-config --dangerously-skip-permissions'"$_kl_cn_web"' ${5:+--effort "$5"} ${8:+--settings "$8"} --output-format json "${@:9}" < "$3" >"$6"' \
           _ "${WORKER_CWD:-$WT}" "$MODEL" "$CCSHIM_PROMPT_FILE" "${CHILD_SESSION_ID:-}" "$CLAUDE_EFFORT_ARG" "$CCSHIM_ENVELOPE" "$CNATIVE_CONFIG_DIR" ${_CN_TAIL[@]+"${_CN_TAIL[@]}"}
     else
       CNATIVE_CONFIG_DIR=""
@@ -18212,6 +18342,9 @@ Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (l
         fi
         '
     fi
+    # No attachment: exactly the four Task tools. Attachment appends the web pair.
+    _kl_cc_deny="TaskCreate,TaskUpdate,TaskGet,TaskList"
+    [ "${KNOWLEDGE_NO_WEB:-0}" = 1 ] && _kl_cc_deny="${_kl_cc_deny},WebSearch,WebFetch"
     run_worker bash -c 'cd "$1" || exit 1
         _ccshim_env_file="$9"
         # ccshim-env-load
@@ -18234,7 +18367,7 @@ Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (l
         [ -n "${ANTHROPIC_AUTH_TOKEN:-}" ] && [ "$_ccshim_env_probe" = "1" ] || { printf "%s\n" "cc-shim 拒絕啟動：mount 隔離前綴不會保留環境變數，端點環境變數（ANTHROPIC_BASE_URL / ANTHROPIC_AUTH_TOKEN）將被清空" >&2; exit 2; }
         # ccshim-env-load-end
         '"$CCSHIM_EXAM_BRIDGE_SNIPPET"'exec env -u TMUX -u TMUX_PANE -u TMUX_TMPDIR -u ANTHROPIC_API_KEY -u CLAUDE_CODE_OAUTH_TOKEN -u CLAUDE_CODE_OAUTH_REFRESH_TOKEN -u CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR -u ANTHROPIC_CUSTOM_HEADERS HOME="${11:-$HOME}" CLAUDE_CONFIG_DIR="${12}" ${8:+ANTHROPIC_CUSTOM_HEADERS="$8"} ${10:+ENABLE_TOOL_SEARCH=false} claude -p ${4:+--session-id "$4"} --model "$2" \
-        --strict-mcp-config --dangerously-skip-permissions --disallowedTools TaskCreate,TaskUpdate,TaskGet,TaskList \
+        --strict-mcp-config --dangerously-skip-permissions --disallowedTools '"$_kl_cc_deny"' \
         ${5:+--effort "$5"} ${7:+--settings "$7"} ${14:+--autocompact "${14}"} --output-format json "${@:15}" < "$3" >"$6"' \
         _ "${WORKER_CWD:-$WT}" "$MODEL" "$CCSHIM_PROMPT_ARG" "${CHILD_SESSION_ID:-}" "$CLAUDE_EFFORT_ARG" "$CCSHIM_ENVELOPE" "${GATE_ARGV[0]-}" "$FLEET_TASK_HEADER" "$CCSHIM_ENV_FILE" "$([ "${LOCAL_RUNNER:-0}" -eq 1 ] && [ "${SANDBOX_ROOT:-host}" != "exam" ] && printf 1)" "${SCRATCH_HOME:-${EXAM_SEAL_HOME:-$HOME}}" "$_ccshim_config" "$([ "${SANDBOX_ROOT:-host}" != "exam" ] && printf '%s' "$CCSHIM_TOKENLESS")" "$CCSHIM_AUTOCOMPACT" ${ROLE_KIT_ARGV[@]+"${ROLE_KIT_ARGV[@]}"}
     if [ "${SANDBOX_ROOT:-host}" = "exam" ] && [ "${SANDBOX:-off}" = "bwrap" ]; then
@@ -18322,6 +18455,13 @@ fs.appendFileSync(logPath, out);
 NODE
   fi
   rm -f "$CCSHIM_PROMPT_FILE"
+  # The attached knowledge temp (if any) is NOT reaped here. When EVIDENCE_NOTES_PATH is
+  # set, run_agent repoints PROMPT_FILE at a fresh copy of the brief (evidence-notes
+  # section appended) before the engine starts, and the scope check (write-scope scope
+  # --brief "$PROMPT_FILE", fail closed) reads that COPY — only when no such copy exists
+  # does it read this temp directly. Engine exit does not track which of the two the
+  # check will see, so the temp lives until the whole dispatch's cleanup() like the
+  # other prompt temps.
   if [ "${SANDBOX:-off}" = "bwrap" ]; then
     sandbox_count_denied   # after the result text is in LOG
     sandbox_teardown
@@ -18373,6 +18513,8 @@ Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (l
         _ "$WT" "$GROK_BIN" "$GROK_PROMPT_FILE" "$MODEL" "$GROK_EFFORT" "$PROVIDER_SESSION_ID"
   fi
   rm -f "$GROK_PROMPT_FILE"
+  # The attached knowledge temp (if any) is NOT reaped here: it lives until the whole
+  # dispatch's cleanup() (fleet 01MAKR8EC7GDBWZSNM3TE6X9GZ), like the cc-shim branch.
 elif [ "$IS_QODER" -eq 1 ]; then
   EFFORT_SENT="$EFFORT"
   # Qoder CLI CN (qoderclicn 1.1.89). EDIT-ONLY + wrapper-commit, same rail as grok.
@@ -21216,6 +21358,7 @@ detached_main() {
   KEEP=1
   local packed_prompt_for_child="${PACKED_PROMPT_TEMP:-}"
   local campaign_prompt_for_child="${CAMPAIGN_PROMPT_FILE:-}"
+  local knowledge_prompt_for_child="${KNOWLEDGE_PROMPT_FILE:-}"
   # Decouple from the caller's prompt temp lifecycle: copy it into a child-owned file so the
   # parent's EXIT cleanup cannot yank it mid-run.
   local child_prompt="$RESULTS_DIR/${RUN_ID}.${STAGE}.prompt"
@@ -21382,6 +21525,9 @@ detached_main() {
   rm -f "$child_prompt" 2>/dev/null || true
   [ -n "$packed_prompt_for_child" ] && rm -f "$packed_prompt_for_child" 2>/dev/null || true
   [ -n "$campaign_prompt_for_child" ] && rm -f "$campaign_prompt_for_child" 2>/dev/null || true
+  # Same ownership as PACKED_PROMPT_TEMP above: the detached child reaps the attached
+  # knowledge temp with its prompt copies; the parent cleared its own reference at spawn.
+  [ -n "$knowledge_prompt_for_child" ] && rm -f "$knowledge_prompt_for_child" 2>/dev/null || true
   [ -n "${AGY_ENVELOPE:-}" ] && rm -f "$AGY_ENVELOPE" 2>/dev/null || true
   [ -n "${AGY_STDERR:-}" ] && rm -f "$AGY_STDERR" 2>/dev/null || true
   [ -n "${AGY_PARSED:-}" ] && rm -f "$AGY_PARSED" 2>/dev/null || true
@@ -21451,7 +21597,8 @@ dispatch_detached_run() {
   declare -p SPARSE_EXCLUDED_JSON MODEL BASE BASE_INPUT TIMEOUT AGY_BIN AGY_EDIT_ONLY_MODE GROK_BIN CODEX_BIN CURSOR_BIN OPENCODE_BIN OPENCODE_VER KIMI_BIN QODER_BIN QODER_CONFIG_DIR KEEP KEEP_FLAG_EXPLICIT RETENTION_OWNER RETENTION_REASON RETENTION_REASON_SHA256 RETENTION_EXPIRES_AT REUSE_WORKTREE RESUME_SESSION_ID PROVIDER_SESSION_ID PROVIDER_SESSION_REUSED WORKTREE_REUSED BRANCH PROMPT_FILE RUNNER ENDPOINT PACE_ROLE ENGINE_CHOICE_JSON PACE_CHOICE_JSON ENGINE_PREFLIGHT_JSON SHED_ROUTE_JSON SHED_ROUTE_MANIFEST_JSON SHED_ROUTE_TARGET EFFORT CLAUDE_EFFORT_ARG \
       SELF_DIR IS_CODEX IS_GROK IS_CCSHIM IS_PI IS_CURSOR IS_OPENCODE IS_KIMI IS_QODER IS_CNATIVE CNATIVE_CONFIG_DIR CNATIVE_CRED_SOURCE RUNNER_RESOLVED CURSOR_FAST CURSOR_LOCAL PI_BIN MANAGED_CODEX_HOME CONTAINMENT CONTAINED IDENTITY_DRIFT IDENTITY_PRE_NAME IDENTITY_PRE_EMAIL IDENTITY_SNAP_NAME IDENTITY_SNAP_EMAIL IDENTITY_REPO_ROOT GITCONFIG_SNAPSHOT_FILE GITCONFIG_DRIFT_KEYS EFFECTIVE_SKILL_MODE SKILLS_INJECTED_JSON \
       BROKER_TIMEOUT_S BROKER_RESULT BROKER_VERDICT BROKER_REASON BROKER_VERDICT_KIND BROKER_VERDICT_UNKNOWN BROKER_VERDICT_UNKNOWN_SET BROKER_RUNNER BIN_FLAG_KIMI \
-      WT LOG BASE_SHA DIFF_BASE_SHA CONTENT_BASE_SHA HAVE_CGROUP HAVE_SETSID SCOPE_UNIT WORKER_SID WORKER_FALLBACK_PGID WORKER_RP WORKER_RP_START GROK_PROMPT_FILE EFFORT_SENT CCSHIM_PROMPT_FILE OPENCODE_PROMPT_FILE KIMI_PROMPT_FILE QODER_PROMPT_FILE KIMI_EDIT_ONLY \
+      WT LOG BASE_SHA DIFF_BASE_SHA CONTENT_BASE_SHA HAVE_CGROUP HAVE_SETSID SCOPE_UNIT WORKER_SID WORKER_FALLBACK_PGID WORKER_RP WORKER_RP_START GROK_PROMPT_FILE EFFORT_SENT CCSHIM_PROMPT_FILE KNOWLEDGE_PROMPT_FILE KNOWLEDGE_NO_WEB OPENCODE_PROMPT_FILE KIMI_PROMPT_FILE QODER_PROMPT_FILE KIMI_EDIT_ONLY \
+      KNOWLEDGE_LOOKUP_MANIFEST_JSON \
       AGY_ENVELOPE AGY_STDERR AGY_PRINT_TIMED_OUT AGY_PARSED AGY_USAGE_JSON CCSHIM_ENVELOPE \
       PROVIDER_ERROR_RUNNER PROVIDER_ERROR_STATUS PROVIDER_ERROR_FIELD \
       PACKED_PROMPT_TEMP LEDGER RUN_ID STAGE RESULTS_DIR RESULT_FILE EXIT_FILE HEARTBEAT_SECS \
@@ -21586,6 +21733,23 @@ dispatch_detached_run() {
     # the end-sweep integration ref, the no-op classifier and the strict-contract JSON reader are all
     # called from inside the detached child; a missing name degrades them to "command not found".
     declare -f note_first_gateway_request _end_sweep_integration_ref _no_op_kind extract_file_json_value _job_control_on _job_control_off 2>/dev/null || true
+    # run_agent's own callees that only run inside the detached child (Fleet-Task
+    # 01MAKQK7M6B8X0KF897WM3HM6Q): without codex_notes_copyback the codex arm's
+    # `codex_notes_copyback || AGENT_EXIT=1` turns every clean background commit into
+    # status failure (command not found → AGENT_EXIT=1). The rest are the same class:
+    # _hetero_shortest_stop_seconds backs prepare_managed_codex_home and the cnative arm
+    # (the `|| echo 14400` fallback hides its absence behind a wrong hard deadline),
+    # cnative_account_state the cnative arm, local_scratch_tmpdir_setup (+ its
+    # _dispatch_tmpdir_* chain) the non-bwrap cc-shim arm, _wait_pid_no_spin the carried
+    # waits, _wt_junk_excludes_file the carried _wt_git, dispatch_is_review_class and
+    # review_verdict_from_log the carried record_task_fail_line, and the ctl group
+    # (dispatch_host_is_ctl → resolve_ctl_host_detection/_courier_* → run_tip_verify_remote
+    # → resolve_ctl_gate_host/offload_*) the run_tip_verify ctl-host branch.
+    # account_layer_state (scripts/lib/account-state.sh) backs cnative_account_state: the
+    # child sources the state file, never the lib, so without it the cnative arm's
+    # `$(cnative_account_state)` returns empty → "account registry not usable" and the
+    # worker never starts (Fleet-Task 01MAKQK7M6B8X0KF897WM3HM6Q).
+    declare -f codex_notes_copyback _hetero_shortest_stop_seconds cnative_account_state account_layer_state local_scratch_tmpdir_setup _dispatch_tmpdir_pick _dispatch_tmpdir_ok _tmpdir_fast_root_candidate _wait_pid_no_spin _wt_junk_excludes_file dispatch_is_review_class review_verdict_from_log dispatch_host_is_ctl resolve_ctl_host_detection _courier_from_address _courier_is_ctl _ctl_courier_from_whoami run_tip_verify_remote resolve_ctl_gate_host offload_fleet_bin offload_accept_child offload_capture offload_parse_task_doc offload_wait_for_task offload_poll_seconds offload_read_outer_timeout offload_refuse offload_resolve_target 2>/dev/null || true
     # The registry helpers the closeout calls from inside the detached child (all defined before
     # the state file is written; a missing name degrades the closeout to "command not found" and
     # the fail-open line, so they must cross like the rest).
@@ -21643,6 +21807,11 @@ dispatch_detached_run() {
   # The detached child now owns and removes this prompt copy.
   unset PACKED_PROMPT_TEMP
   unset CAMPAIGN_PROMPT_FILE
+  # The attached knowledge temp now belongs to the detached child (same transfer as
+  # PACKED_PROMPT_TEMP above). Cleared, NOT unset: cleanup() and the state readers
+  # dereference it directly, and the parent's EXIT cleanup must not delete the file
+  # out from under the child (fleet 01MAKR8EC7GDBWZSNM3TE6X9GZ).
+  KNOWLEDGE_PROMPT_FILE=""
   # Transfer continuation WO ownership to detached child: parent must NOT mark WO failed on EXIT
   # with a stale empty OUTCOME (child serializes/updates its own terminal state).
   # State file already snapshotted DISPATCH_CLOSEOUT_ARMED=1 for the child. Disarm the
@@ -21968,8 +22137,10 @@ if [ -n "${AFTER_RUN_CMD:-}" ] && [ "$AFTER_RUN_REEXEC" -eq 0 ]; then
 fi
 run_agent
 capture_scratch_files || { AGENT_EXIT=1; }
-[ -n "${PACKED_PROMPT_TEMP:-}" ] && rm -f "$PACKED_PROMPT_TEMP"
-[ -n "${CAMPAIGN_PROMPT_FILE:-}" ] && rm -f "$CAMPAIGN_PROMPT_FILE"
+# The prompt temps (PACKED_PROMPT_TEMP / CAMPAIGN_PROMPT_FILE / the knowledge-attach temp)
+# are deliberately NOT reaped here: readers between the engine and the closeout (the
+# write-scope brief parse in compute_artifacts / classify_outcome) still follow PROMPT_FILE.
+# The EXIT cleanup() owns their reap, same site for every path.
 trap 'AFTER_RUN_SIGNALLED=1; exit 130' INT
 trap 'AFTER_RUN_SIGNALLED=1; exit 143' TERM
 trap 'AFTER_RUN_SIGNALLED=1; exit 129' HUP

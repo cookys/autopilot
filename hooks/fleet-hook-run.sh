@@ -15,6 +15,12 @@
 CLAUDE_PLUGIN_ROOT=${CLAUDE_PLUGIN_ROOT:-$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)}
 name=$1
 
+# Removed hooks: a seat that changed versions without reloading still passes the old name. Drain stdin and stop here, so
+# neither the binary nor node runs it. Other registrations are separate processes and are not affected.
+case $name in
+  fleet-send-work-order-guard) cat >/dev/null 2>&1; exit 0 ;;
+esac
+
 # Wall limit of the whole run, counted from here: stages, kill grace, node, event records. It must not exceed the `timeout`
 # registered in hooks.json (hooks/tests/hook-timeout-budget.test.js compares the two); a registration with another value gets
 # its own line. 0 = registered without a timeout: node is not cut here (post-tool-chain caps its own members).
@@ -224,13 +230,272 @@ node_signal() {
   kill -"$1" $$
 }
 
+# chain_log_open <file>: a new file for the chain's progress lines, fd 5 to write and fd 6 to read. The caller removes the
+# name at once. Fails when the file cannot be made or opened; `command` keeps a failed exec from ending this shell.
+chain_log=
+chain_log_open() {
+  set -C
+  if printf '' >"$1"; then chain_log=1; fi 2>/dev/null
+  set +C
+  [ -n "$chain_log" ] || return 1
+  command exec 5>>"$1" 6<"$1" || { chain_log=; rm -f "$1"; return 1; }
+} 2>/dev/null
+
+# chain_read: chain_at = the last step the chain noted, chain_hold = its last `=` line (which guard still has to answer).
+chain_read() {
+  chain_at=
+  chain_hold=
+  [ -n "$chain_log" ] || return 0
+  while IFS= read -r chain_line <&6; do
+    case $chain_line in =*) chain_hold=${chain_line#=} ;; *) chain_at=$chain_line ;; esac
+  done
+}
+
+# chain_stdin_left: what is left of the hook's stdin, read within a second. A caller that wrote the payload but keeps
+# the pipe open must not hold the judgement of a chain that died before reading it (Fleet 01MAKQK7M6B8X0KF897WM3HM6Q).
+# A non-zero rc says the read did not end in time: the tool is then unknown and chain_blocks decides. Without
+# timeout(1) a watchdog kills the read one second in, so no host hangs here either.
+chain_stdin_left() {
+  if command -v timeout >/dev/null 2>&1; then
+    timeout -s KILL 1 cat 2>/dev/null
+    return $?
+  fi
+  # A background job gets /dev/null as stdin here (no job control), so cat is handed the shell's own
+  # stdin on fd 8 — 3-7 are taken elsewhere in this file, 8 is free — and the descriptor is closed
+  # again once the read ended; the watchdog runs with it closed, so nothing holds the payload's pipe.
+  exec 8<&0
+  cat <&8 2>/dev/null &
+  cat_pid=$!
+  # The watchdog keeps no copy of the substitution's pipe: an orphaned sleep would hold it open for its whole second.
+  ( sleep 1; kill -KILL "$cat_pid" 2>/dev/null ) >/dev/null 2>&1 8<&- &
+  watch_pid=$!
+  wait "$cat_pid" 2>/dev/null
+  cat_rc=$?
+  kill -KILL "$watch_pid" 2>/dev/null
+  wait "$watch_pid" 2>/dev/null
+  exec 8<&-
+  return "$cat_rc"
+}
+
+# chain_finished <exit code>: the chain writes the name of each member before it runs and `done` as its last line; a normal
+# end and a normal block both have `done`.
+# chain_done1_rc: the agreed code post-tool-chain.js sends for a --pre chain that finished normally with merged code 1
+# (a member that need not finish threw): a plain 1 without a progress file means "died before finishing", the wrapper
+# restores 1 for the caller (hooks/post-tool-chain.js's CHAIN_DONE_1_RC is the same number). Not 0, 1, 2 or 124-159.
+chain_done1_rc=160
+chain_finished() {
+  [ "$chain_at" != done ] || return 0
+  # The agreed code says the chain ended normally, even without a progress line to read it from.
+  [ "${node_done1-}" = 1 ] && return 0
+  case $1 in
+    # Without a progress line (no file, or a chain that writes none) these codes say nothing — except a 1, which in
+    # the --pre chain is only reachable without `done` when it died before finishing (the entry writes `done` right
+    # before every normal end): there it is never a normal end, so the caller runs chain_blocks
+    # (Fleet 01MAKQK7M6B8X0KF897WM3HM6Q). Other modes keep the old reading; a signal is matched by the last arm.
+    0|2) [ -z "$chain_at" ] ;;
+    1) [ -z "$chain_log" ] && [ "${chain_mode-}" != --pre ] ;;
+    *) return 1 ;;
+  esac
+}
+
+# Is there anything to record with? Without timeout(1) the record would have no bound.
+chain_records() {
+  [ -r "$gate_cli" ] && [ "${AUTOPILOT_GATE_EVENTS:-}" != off ] && command -v timeout >/dev/null 2>&1
+}
+
+# chain_abort <exit code | signal name> [<guard> <class>]: one chain_abort row in the gate events for a chain that did not
+# finish (killed, out of memory, crashed, cut). The guard is named when the call was blocked because of it.
+chain_abort() {
+  chain_records || return 0
+  [ -n "$chain_at" ] || { chain_at=start; [ -n "$chain_log" ] || chain_at=unknown; }
+  mono
+  chain_how=$1
+  shift
+  set -- chain_abort "$name" "$chain_at" "$chain_how" "$((mono_ms - began_ms))" "$@"
+  if [ -n "$payload_fd" ]; then exec 3<&4; else exec 3</dev/null; fi
+  timeout -s KILL 2 node "$gate_cli" "$@" <&3 >/dev/null 2>&1 || :
+}
+
+# chain_blocks <exit code>: must the call be blocked because the PreToolUse chain ended before the guards that must finish
+# (hooks/_shared/guard-progress.js) had answered, or after one of them said no? Without a `=` line the chain died before it
+# knew its members: then the tool decides — only the tools the must-finish guards cover (their matchers in
+# hooks/post-tool-chain-lib.js, read from hooks.json's registration) are blocked; a tool only the read guard covers
+# (Read, Grep, Glob, ...) is allowed, and the chain_abort row that follows is the record (PM 01MAMMZCG48GFQ4N274SKRSXD9).
+# An unreadable payload or tool name counts as matching. A missing node (126, 127) blocks nothing: no hook at all can run there.
+chain_blocks() {
+  case $1 in 2|126|127) return 1 ;; esac
+  case $chain_hold in
+    free) return 1 ;;
+    '') chain_hold='hold chain not_parsed'
+      case ${ptpayload-} in ''|*'"PreToolUse"'*) : ;; *) return 1 ;; esac
+      case ${pttool-} in ''|Bash) : ;; *) return 1 ;; esac ;;
+  esac
+}
+
+chain_signal() {
+  [ -z "$node_pid" ] || { kill -TERM "$node_pid"; wait "$node_pid"; } 2>/dev/null
+  trap '' HUP INT TERM
+  chain_read
+  chain_out_flush
+  chain_finished "SIG$1" || chain_abort "SIG$1"
+  trap - HUP INT TERM
+  kill -"$1" $$
+}
+
+# chain_covers <exit code>: the PostToolUse chain ended before the output was masked, or the masked output was lost with it:
+# print a replacement for the output. The hook itself decides whether there is one (tool, mode); when it cannot run either, a
+# fixed one is printed. Fails when nothing was printed. It reads its own descriptor (7): 4 is for the record that follows.
+chain_covers() {
+  case $1 in 126|127) return 1 ;; esac
+  [ "$chain_hold" != free ] || return 1
+  if [ -n "$payload_fd" ]; then
+    chain_cover=$(node "${CLAUDE_PLUGIN_ROOT}/hooks/secret-output-redact.js" --cover <&7 2>/dev/null) && {
+      [ -n "$chain_cover" ] || return 1
+      printf '%s\n' "$chain_cover"
+      return 0
+    }
+  fi
+  # Nothing known about the call: only the chain's own line says that there was an output to mask.
+  [ -n "$chain_hold" ] || return 1
+  printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PostToolUse","updatedToolOutput":{"stdout":"輸出遮罩沒有完成，這次的輸出不顯示。命令已經跑過；要看結果，請縮小輸出再查一次。","stderr":"","interrupted":false,"isImage":false}}}'
+}
+
+# The chain runs as a child so that this shell is still there when it dies. The PreToolUse chain is cut after chain_limit_s,
+# well before the host gives up on the hook and lets the call through.
+chain_limit_s=90
+# While a PreToolUse run may still be restarted, the chain's stdout is held in chain_out instead of going to the
+# caller; a restart is only offered while it is empty, so nothing the chain printed can be lost or taken back.
+chain_out=
+chain_out_flush() {
+  [ -n "$chain_out" ] || return 0
+  cat "$chain_out" 2>/dev/null || :
+  rm -f "$chain_out" 2>/dev/null
+  chain_out=
+}
+run_chain() {
+  chain_mode=$2
+  if [ -z "$chain_log" ] && chain_tmp=$(mktemp -u "${TMPDIR:-/tmp}/fleet-hook-replay.XXXXXX" 2>/dev/null); then
+    ! chain_log_open "$chain_tmp" || rm -f "$chain_tmp"
+  fi
+  [ -z "$chain_log" ] || set -- "$@" --progress-fd=5
+  set -- node "$@"
+  if [ "$chain_mode" = --pre ] && command -v timeout >/dev/null 2>&1; then set -- timeout -k 0.2 "$chain_limit_s" "$@"; fi
+  # A PreToolUse run that dies at startup (a version swap leaves the tree mixed for a moment, one module short) is
+  # restarted once, on the same saved input, after a little pause so the swap has settled.
+  chain_out=
+  if [ "$chain_mode" = --pre ] && chain_out=$(mktemp -u "${TMPDIR:-/tmp}/fleet-hook-replay.XXXXXX" 2>/dev/null); then
+    printf '' >"$chain_out" 2>/dev/null || chain_out=
+  fi
+  chain_restarted=
+  node_done1=
+  while :; do
+    node_pid=
+    node_done1=
+    trap 'chain_signal HUP' HUP
+    trap 'chain_signal INT' INT
+    trap 'chain_signal TERM' TERM
+    # A background job gets /dev/null as stdin unless it is handed another fd. The restart reads the saved input from
+    # fd 7, which nothing has read; fd 4 belongs to the records and may already be at its end.
+    if [ -n "$chain_restarted" ]; then
+      chain_stdin0=
+      "$@" <&7 >"$chain_out" 3<&- 4<&- 6<&- 7<&- &
+    elif [ -n "$chain_out" ]; then
+      chain_stdin0=
+      exec 3<&0
+      "$@" <&3 >"$chain_out" 3<&- 4<&- 6<&- 7<&- &
+    else
+      # No replay file can hold the input (the temp dir is broken): node reads this shell's own stdin. A chain that
+      # dies before reading it leaves the payload here for the judgement after the run (chain_blocks), which needs
+      # the tool name the early-exit scan could not save.
+      chain_stdin0=1
+      exec 3<&0
+      "$@" <&3 3<&- 4<&- 6<&- 7<&- &
+    fi
+    node_pid=$!
+    wait "$node_pid" 2>/dev/null
+    node_rc=$?
+    # A normal end with merged code 1 arrives as the agreed code and goes out as 1 again: node_done1 tells
+    # chain_finished that the chain ended normally even without a progress line, and everything downstream
+    # (records, signal replay, the caller) keeps seeing the old code.
+    if [ "$node_rc" = "$chain_done1_rc" ]; then node_rc=1; node_done1=1; fi
+    trap - HUP INT TERM
+    chain_read
+    chain_hold_before=$chain_hold
+    chain_finished "$node_rc" && {
+      chain_out_flush
+      # The restart left one start row so the rerun is visible; the first attempt is the one that died.
+      [ -z "$chain_restarted" ] || { chain_at=; chain_abort 1; }
+      exit "$node_rc"
+    }
+    pre_block=
+    if [ "$chain_mode" = --pre ]; then
+      # The judgement needs the payload: when it was not saved (broken temp dir) and this run read the shell's own
+      # stdin, take what is left of it — a chain that died at startup left it unread, a chain that consumed it
+      # leaves nothing, and an empty tool blocks as before (Fleet 01MAKQK7M6B8X0KF897WM3HM6Q). The read is
+      # bounded: a caller that keeps the pipe open leaves the tool unknown, and the block judgement runs.
+      [ -n "$chain_stdin0" ] && [ -z "$ptpayload" ] && {
+        ptpayload=$(chain_stdin_left) || ptpayload=
+        pttool=
+        case $ptpayload in
+          *'"tool_name"'*)
+            ptrest=${ptpayload#*'"tool_name"'}
+            ptrest=${ptrest#*:}
+            ptrest=${ptrest#*\"}
+            case $ptrest in
+              *\"*) pttool=${ptrest%%\"*} ;;
+            esac
+            ;;
+        esac
+      }
+      chain_blocks "$node_rc" && pre_block=1
+    fi
+    # Restart: the call must have been blocked, the run died with 1 before it said anything (no step, no `=` line),
+    # the input is still in hand, nothing was printed, and less than 3 s passed since this run began. Once only.
+    if [ -n "$pre_block" ] && [ -z "$chain_restarted" ] && [ "$node_rc" -eq 1 ] && [ -z "$chain_at" ] && [ -z "$chain_hold_before" ] \
+       && [ -n "$payload_fd" ] && [ -n "$chain_out" ] && [ ! -s "$chain_out" ]; then
+      mono
+      if [ $((mono_ms - began_ms)) -lt 3000 ]; then
+        chain_restarted=1
+        sleep 0.6 2>/dev/null || sleep 1
+        continue
+      fi
+    fi
+    break
+  done
+  if [ -n "$pre_block" ]; then
+    chain_out_flush
+    # Same text as guard-progress.js.
+    printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"檢查逾時，請把命令拆短或寫明確路徑再跑"}}'
+    chain_hold=${chain_hold#* }
+    chain_abort "$node_rc" "${chain_hold%% *}" "${chain_hold#* }"
+    exit 0
+  fi
+  if [ "$chain_mode" = --parallel ] && chain_covers "$node_rc"; then
+    chain_abort "$node_rc" secret-output-redact not_parsed
+    exit 0
+  fi
+  # The chain's caller used to see node's own signal. `wait` gives 128+n for it, the same number node can return by itself;
+  # only a chain without its `done` line is taken as killed, because a chain that ends by itself always writes that line.
+  chain_out_flush
+  chain_abort "$node_rc"
+  if [ "$node_rc" -gt 128 ]; then
+    case $((node_rc - 128)) in
+      # Stop, continue and ignored-by-default signals do not end a process.
+      17|18|19|20|21|22|23|28) : ;;
+      *) ulimit -c 0; kill -"$((node_rc - 128))" $$ ;;
+    esac 2>/dev/null
+  fi
+  exit "$node_rc"
+}
+
 # Run node as the last stage. Without a limit it replaces this shell. With one it runs under timeout: stdin, stdout, stderr
 # and the exit code are node's own; when the time is up the exit code is 0 and the cut is recorded. A decision node printed
 # before it hung is already on stdout and stays in force on purpose: a deny is kept, never taken back.
 run_node() {
   if [ "$limit_ms" -eq 0 ]; then
     record_cut_stages
-    exec node "$@" 4<&-
+    case "$name ${2-}" in 'post-tool-chain --pre'|'post-tool-chain --parallel') run_chain "$@" ;; esac
+    exec node "$@" 4<&- 7<&-
   fi
   time_left "$node_reserve_ms"
   node_cap_ms=$left_ms
@@ -243,7 +508,7 @@ run_node() {
     trap 'node_signal TERM' TERM
     # A background job gets /dev/null as stdin unless it is handed another fd.
     exec 3<&0
-    timeout -k 0.2 "$left_s" node "$@" <&3 3<&- 4<&- &
+    timeout -k 0.2 "$left_s" node "$@" <&3 3<&- 4<&- 7<&- &
     node_pid=$!
     wait "$node_pid"
     node_rc=$?
@@ -286,63 +551,17 @@ node_fallback() {
 # an exec'd node leaves no shell to run an EXIT trap.
 node_fallback_replay() {
   if [ -n "$ptreplay" ] && [ -f "$ptreplay" ] && [ -r "$ptreplay" ]; then
-    exec 0<"$ptreplay" 4<"$ptreplay"
+    exec 0<"$ptreplay" 4<"$ptreplay" 7<"$ptreplay"
     payload_fd=4
-    rm -f "$ptreplay"
+    if [ "$name" = post-tool-chain ] && chain_log_open "$ptreplay.p"; then
+      rm -f "$ptreplay" "$ptreplay.p"
+    else
+      rm -f "$ptreplay"
+    fi
     ptreplay=
   fi
   node_fallback "$@"
 }
-
-# hookcpu3: sh-side early exit for fleet-send-work-order-guard (top guard CPU on ctl: ~9.5 s / 10 min of node startups).
-# Only mcp__fleet__send and mcp__fleet__task_comment early-exit (reply and dispatch
-# always go to node; dispatch has its own plan guard). The guard can only deny a send/task_comment when the text
-# holds `.claude` (home-path rule) or, for send, one of its work-order phrases; so a payload with none of those
-# necessary substrings cannot be denied and exits 0 with no output, exactly what node would print. Every doubt goes
-# to node: any `\u` JSON escape, any trigger substring (English ones matched case-insensitively with bracket classes,
-# like the guard's toLowerCase). Needles are the guard's WORK_ORDER_PHRASES reduced to short stems; a drift test
-# (hooks/tests/fleet-send-guard-early-exit.test.sh) fails when a phrase is not covered by a stem.
-# AUTOPILOT_SH_EARLY_EXIT=0 is the rollback switch. Skipped calls no longer write a guard-stats "pass" row.
-if [ "$name" = fleet-send-work-order-guard ] && [ "${AUTOPILOT_SH_EARLY_EXIT:-1}" != 0 ]; then
-  ptreplay=$(mktemp "${TMPDIR:-/tmp}/fleet-hook-replay.XXXXXX" 2>/dev/null) || ptreplay=
-  if [ -n "$ptreplay" ] && ptpayload=$(tee "$ptreplay" 2>/dev/null); then
-    pttool=
-    case $ptpayload in
-      *'"tool_name"'*)
-        ptrest=${ptpayload#*'"tool_name"'}
-        ptrest=${ptrest#*:}
-        ptrest=${ptrest#*\"}
-        case $ptrest in
-          *\"*) pttool=${ptrest%%\"*} ;;
-        esac
-        ;;
-    esac
-    ptskip=
-    case $pttool in
-      mcp__fleet__task_comment) ptskip=1 ;;
-      mcp__fleet__send) ptskip=1 ;;
-    esac
-    if [ -n "$ptskip" ]; then
-      case $ptpayload in
-        *'\u'*|*'.'[Cc][Ll][Aa][Uu][Dd][Ee]*|*[Cc][Oo][Uu][Rr][Ii][Ee][Rr]*) ptskip= ;;
-      esac
-    fi
-    if [ -n "$ptskip" ] && [ "$pttool" = mcp__fleet__send ]; then
-      case $ptpayload in
-        *回*|*交件*|*去跑*|*開跑*|*請*|*要你*|*現在*) ptskip= ;;
-        *[Rr][Ee][Pp][Oo][Rr][Tt]' '[Bb]*|*[Rr][Ee][Pp][Ll][Yy]' '[Ww]*|*[Rr][Uu][Nn]' '[Ii]*|*[Pp][Ll][Ee][Aa][Ss][Ee]*) ptskip= ;;
-      esac
-    fi
-    if [ -n "$ptskip" ]; then
-      gate_event allow "$name" <"$ptreplay"
-      rm -f "$ptreplay" 2>/dev/null
-      exit 0
-    fi
-  else
-    rm -f "$ptreplay" 2>/dev/null
-    ptreplay=
-  fi
-fi
 
 # S5a/S5b sh-side early exit (cpu4-plan S5): post-tool-chain registrations (--pre and --parallel) reach here on EVERY
 # tool call, but each member only acts when tool_name matches its matcher. When the payload names a tool no member
@@ -632,7 +851,7 @@ case $status in
     ;;
 esac
 
-exec 0<"$tmp/in" 4<"$tmp/in"
+exec 0<"$tmp/in" 4<"$tmp/in" 7<"$tmp/in"
 payload_fd=4
 cleanup
 trap - EXIT HUP INT TERM

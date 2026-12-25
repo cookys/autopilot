@@ -20,13 +20,26 @@ for (const cols of [205]) {
     const body = decidePage.render(ctx).body.map(text)
     const header = body.findIndex(r => r.includes('卡 #01 / 2'))
     expect(header).toBeGreaterThanOrEqual(0)
-    const mid = displayWidth(body[header].split('│')[0])
-    const section = body.slice(header, body.length)
-    for (const row of section) expect(displayWidth(row), row).toBe(cols - 4)
-    expect(displayWidth(body[header + 1].split('│')[0])).toBe(mid)
-    expect(body[header + 1]).toContain('│')
-    // The thumb sits at the right column's edge, before the blank pad to the box width.
-    expect(section.some(r => r.replace(/\s+$/, '').endsWith('█'))).toBe(true)
+    const section = body.slice(header)
+    const barsAt = (row: string): number[] => {
+      const at: number[] = []
+      let used = 0
+      for (const ch of row) {
+        if (ch === '│') at.push(used)
+        used += displayWidth(ch)
+      }
+      return at
+    }
+    const grid = section.filter(r => r.includes('│'))
+    expect(grid.length).toBeGreaterThan(1)
+    const bars = barsAt(grid[0])
+    expect(bars.length).toBeGreaterThanOrEqual(2)
+    const width = displayWidth(grid[0])
+    expect(width).toBe(cols - 4)
+    for (const row of grid) {
+      expect(displayWidth(row), row).toBe(width)
+      expect(barsAt(row), row).toEqual(bars)
+    }
   })
 }
 

@@ -35,6 +35,7 @@ const cp = require('child_process');
 const SCRIPTS = __dirname;
 const REPO_ROOT = path.resolve(SCRIPTS, '..');
 const HETERO = path.join(SCRIPTS, 'dispatch-hetero.sh');
+const FAKE_TASK = path.join(REPO_ROOT, 'hooks', 'tests', 'lib', 'fake-fleet-task.js');
 
 const dirs = [];
 function mk(prefix) {
@@ -110,6 +111,7 @@ function railEnv(dir, opts = {}) {
   }
   if (opts.pollInterval !== undefined) env.AUTOPILOT_OFFLOAD_POLL_SECONDS = String(opts.pollInterval);
   if (opts.readTimeout !== undefined) env.AUTOPILOT_OFFLOAD_READ_TIMEOUT_SECONDS = String(opts.readTimeout);
+  if (opts.acceptWait !== undefined) env.AUTOPILOT_OFFLOAD_ACCEPT_WAIT_SECONDS = String(opts.acceptWait);
   const home = path.join(dir, 'home');
   const tmp = path.join(dir, 'tmp');
   const runsDir = path.join(dir, 'runs');
@@ -234,6 +236,10 @@ function executorScript(w, opts) {
   // pushControl: the executor ALSO pushes the branch to origin in bundle mode
   // (the pre-bundle behaviour the push-count assertion guards against).
   const pushControl = opts.pushControl === true;
+  // legacyIntake: a build host from before the receipt moved to a comment. The line is in the progress
+  // field and the task is never closed. Default: today's intake, receipt and ref as comments, then the
+  // close, which replaces the progress.
+  const legacyIntake = opts.legacyIntake === true;
   return `#!/usr/bin/env node
 'use strict';
 const fs = require('fs');
@@ -257,6 +263,7 @@ const reasonComment = ${JSON.stringify(reasonComment)};
 const showSilentFails = ${JSON.stringify(showSilentFails)};
 const declinedAtEol = ${JSON.stringify(declinedAtEol)};
 const pushControl = ${JSON.stringify(pushControl)};
+const legacyIntake = ${JSON.stringify(legacyIntake)};
 const digestLock = ${JSON.stringify(opts.digestLock === true)};
 const keptDoc = ${JSON.stringify(opts.keptDoc || null)};
 const resultError = ${JSON.stringify(resultError)};
@@ -546,13 +553,13 @@ if (args[0] === 'dispatch') {
       doc.offload_bundle = { ref: bundleRef, commit: head, base: base || null };
     }
     fs.writeFileSync(w.result, JSON.stringify(doc));
-    log('task update ' + taskId + ' ' + fs.readFileSync(w.receiptLine, 'utf8'));
+    log((legacyIntake ? 'task update ' : 'task comment ') + taskId + ' ' + fs.readFileSync(w.receiptLine, 'utf8'));
     if (!splitReceipt && showRefAfterSuccess === null) {
       log('task comment ' + taskId + ' [offload:json] ' + 'a'.repeat(64));
       fs.writeFileSync(w.ref, 'a'.repeat(64));
     }
   } else {
-    log('task update ' + taskId + ' ' + fs.readFileSync(w.receiptLine, 'utf8'));
+    log((legacyIntake ? 'task update ' : 'task comment ') + taskId + ' ' + fs.readFileSync(w.receiptLine, 'utf8'));
   }
   if (stderrNoise) {
     // A diagnostic ULID on stderr must never be taken as the created task id.
@@ -577,6 +584,12 @@ if (args[0] === 'task' && args[1] === 'update') {
 }
 if (args[0] === 'task' && args[1] === 'comment') {
   log('task comment ' + args.slice(2).join(' '));
+  process.exit(0);
+}
+if (args[0] === 'task' && args[1] === 'accept') {
+  log('task accept ' + args[2]);
+  if (legacyIntake || !fs.existsSync(w.ref)) { process.stderr.write('refused: not_result_reported\\n'); process.exit(1); }
+  fs.writeFileSync(w.ref + '.accepted', '');
   process.exit(0);
 }
 if (args[0] === 'task' && args[1] === 'show') {
@@ -614,7 +627,8 @@ if (args[0] === 'task' && args[1] === 'show') {
     process.exit(1);
   }
   let progressText = '';
-  if (fs.existsSync(w.receiptLine)) progressText = fs.readFileSync(w.receiptLine, 'utf8');
+  const receipt = fs.existsSync(w.receiptLine) ? fs.readFileSync(w.receiptLine, 'utf8') : '';
+  if (legacyIntake) progressText = receipt;
   let state = 'running';
   if (fs.existsSync(w.stateFile)) state = fs.readFileSync(w.stateFile, 'utf8').trim() || 'running';
   if (splitReceipt) {
@@ -640,6 +654,12 @@ if (args[0] === 'task' && args[1] === 'show') {
     }
   }
   if (reasonComment) comments.push({ [commentField]: reasonComment });
+  if (receipt && !legacyIntake) comments.push({ [commentField]: receipt });
+  if (!legacyIntake && state === 'running') progressText = 'offload-intake: 已接單';
+  if (!legacyIntake && fs.existsSync(w.ref)) {
+    state = fs.existsSync(w.ref + '.accepted') ? 'done' : 'result_reported';
+    progressText = 'offload-intake: 已回報\\n[stage:review/auto]';
+  }
   if (fs.existsSync(w.ref)) comments.push({ [commentField]: '[offload:json] ' + fs.readFileSync(w.ref, 'utf8').trim() });
   // The task body in the real format: title, blank line, one JSON line, and
   // the Fleet-Task trailer fleet appends on creation. stdout is prefixed
@@ -958,16 +978,15 @@ test('offload ordering: terminal receipt line precedes the [offload:json] commen
 
   // The stub logged the executor's task-side writes in order.
   const calls = fs.readFileSync(w.calls, 'utf8');
-  const updateIdx = calls.indexOf('task update ');
-  const commentIdx = calls.indexOf('task comment ');
-  assert.ok(updateIdx >= 0, `no task update (terminal line) recorded\n${calls}`);
+  const updateIdx = calls.search(/^task comment \S+ \[dispatch:/m);
+  const commentIdx = calls.search(/^task comment \S+ \[offload:json\]/m);
+  assert.ok(updateIdx >= 0, `no terminal line recorded\n${calls}`);
   assert.ok(commentIdx >= 0, `no task comment ([offload:json]) recorded\n${calls}`);
   assert.ok(updateIdx < commentIdx, `terminal line must precede the [offload:json] comment\n${calls}`);
 
   // The terminal line itself carries this round's receipt sha. (The stub logs the executor-side
-  // writes prefixed with the fleet call it mirrors — "task update <id> <line>" — the shape a real
-  // executor's progress update takes; strip that prefix before asserting on the line itself.)
-  const line = calls.slice(updateIdx).split('\n')[0].replace(/^task update \S+ /, '');
+  // writes prefixed with the fleet call it mirrors — "task comment <id> <line>"; strip that prefix before asserting on the line itself.)
+  const line = calls.slice(updateIdx).split('\n')[0].replace(/^task comment \S+ /, '');
   assert.match(line, /^\[dispatch:implementer\] /, combined);
   assert.match(line, /sha=[0-9a-f]{40}/, combined);
 });
@@ -2657,6 +2676,7 @@ const path = require('path');
 const state = process.env.INTAKE_STATE;
 const a = process.argv.slice(2);
 const log = (l) => fs.appendFileSync(path.join(state, 'calls.log'), l + '\\n');
+const fakeTask = require(${JSON.stringify(FAKE_TASK)});
 if (a[0] === 'whoami') {
   process.stdout.write(JSON.stringify({ address: 'testns/build/intake--claude', member: 'intake--claude' }) + '\\n');
   process.exit(0);
@@ -2665,19 +2685,15 @@ if (a[0] === 'task' && a[1] === 'show') {
   const text = fs.readFileSync(path.join(state, 'task-text.txt'), 'utf8');
   const nl = text.indexOf('\\n');
   process.stdout.write(JSON.stringify({
-    task_id: a[2], state: 'open',
-    title: text.slice(0, nl), body: text.slice(nl + 1),
-    progress: '', comments: [],
+    task_id: a[2], title: text.slice(0, nl), body: text.slice(nl + 1), ...fakeTask.row(state),
   }) + '\\n');
   process.exit(0);
 }
-if (a[0] === 'task' && a[1] === 'update') {
-  log('task update ' + (a[3] || ''));
-  process.exit(0);
-}
-if (a[0] === 'task' && a[1] === 'comment') {
-  log('task comment ' + (a[3] || ''));
-  process.exit(0);
+if (a[0] === 'task') {
+  log('task ' + a[1] + ' ' + (a[1] === 'close' ? a[4] || '' : a[3] || ''));
+  const w = fakeTask.taskWrite(state, a.slice(1));
+  process.stderr.write(w.err);
+  process.exit(w.rc);
 }
 if (a[0] === 'upload') {
   const ref = crypto.createHash('sha256').update(fs.readFileSync(a[1])).digest('hex');
@@ -3919,15 +3935,19 @@ test('intake: the offload child is reported back after the receipt pair', { time
     runner: 'grok', model: 'grok-4.5', endpoint: null, timeouts: {}, brief: 'x\n',
   });
   const log = path.join(intake.state, 'calls.log');
-  const stub = fs.readFileSync(intake.fleetBin, 'utf8');
-  for (const rc of [0, 3]) {
+  // The second run finds the task already handed in: its close is refused (already_reported).
+  for (const closed of [false, true]) {
     fs.rmSync(log, { force: true });
-    fs.writeFileSync(intake.fleetBin, stub.replace("if (a[0] === 'upload')", `if (a[1] === 'close') { log('task close ' + a[2]); process.exit(${rc}); }\nif (a[0] === 'upload')`));
+    fs.rmSync(path.join(intake.state, 'comments.jsonl'), { force: true });
     const res = runIntake(intake, fx.cloneRepo);
-    assert.strictEqual(res.status, 0, `a refused close (rc=${rc}) never changes the relay\n${res.stderr}`);
-    const calls = fs.readFileSync(log, 'utf8').trim().split('\n');
-    assert.match(calls[calls.length - 2], /^task comment \[offload:json\]/);
-    assert.strictEqual(calls[calls.length - 1], 'task close 01M0FF40ADTESTTASK0000000A');
+    assert.strictEqual(res.status, 0, `a refused close never changes the relay\n${res.stderr}`);
+    assert.strictEqual(/task close failed/.test(res.stderr), closed, res.stderr);
+    const calls = fs.readFileSync(log, 'utf8').trim().split('\n').slice(-3);
+    assert.deepStrictEqual(calls.map((c) => c.split(' ').slice(0, 3).join(' ')), ['task comment [dispatch:offload-intake]', 'task comment [offload:json]', 'task close offload-intake:'], calls.join('\n'));
+    // What the ctl reads after the close: both lines, although the progress was replaced.
+    const { row } = require(FAKE_TASK);
+    const { state, progress, comments } = row(intake.state);
+    assert.deepStrictEqual([state, progress.includes('[dispatch:'), comments.length], ['result_reported', false, 2]);
   }
 });
 
@@ -3943,4 +3963,237 @@ test('intake: the rail runs under the sender ticket even when the brief does not
   const res = runIntake(intake, fx.cloneRepo);
   assert.strictEqual(res.status, 0, res.stderr);
   assert.strictEqual(fs.readFileSync(seen, 'utf8'), ticket);
+});
+
+// ── §9: both real programs, one hub (Fleet-Task 01MAHJ9DHE0ZHNA2NJV09P8M1R) ───────────────
+// The control host's dispatch-hetero.sh and the build host's offload-intake.js talk through a
+// fake hub that behaves like the real one (hooks/tests/lib/fake-fleet-task.js). `dispatch` opens
+// a task and starts the real intake detached, in the build host's own clone.
+function walkFixture(prefix, opts = {}) {
+  const dir = mk(prefix);
+  const { mainRepo, cloneRepo, originDir, env: base } = setupFixture(dir, { pollInterval: 1 });
+  const hub = path.join(dir, 'hub');
+  const build = path.join(dir, 'build-clone');
+  for (const d of [hub, path.join(dir, 'ctl-locks'), path.join(dir, 'build-locks'), path.join(dir, 'build-runs')]) fs.mkdirSync(d, { recursive: true, mode: 0o700 });
+  git(dir, ['clone', '-q', originDir, build], base);
+  const ctl = {
+    ...base, WALK_SIDE: 'test-ctl', FLEET_ADDRESS: '', AUTOPILOT_FLEET_ADDRESS: '',
+    AUTOPILOT_TICKET_LOCK_DIR: path.join(dir, 'ctl-locks'),
+  };
+  const buildEnv = {
+    ...ctl, WALK_SIDE: 'test-build',
+    AUTOPILOT_TICKET_LOCK_DIR: path.join(dir, 'build-locks'), AUTOPILOT_DISPATCH_RUNS_DIR: path.join(dir, 'build-runs'),
+  };
+  fs.writeFileSync(path.join(dir, 'bin', 'grok'), `#!/usr/bin/env bash
+case "$1" in --version|models) echo 'grok 1.0'; exit 0 ;; esac
+echo walked > walked.txt; git add walked.txt
+git -c user.name=t -c user.email=t@t commit -q -m 'docs: walked'
+`, { mode: 0o755 });
+  fs.writeFileSync(path.join(dir, 'bin', 'fleet'), `#!/usr/bin/env node
+'use strict';
+const fs = require('fs'), path = require('path'), cp = require('child_process'), crypto = require('crypto');
+const { row, taskWrite } = require(${JSON.stringify(FAKE_TASK)});
+const hub = ${JSON.stringify(hub)}, side = process.env.WALK_SIDE, a = process.argv.slice(2);
+const at = (...p) => path.join(hub, ...p);
+fs.appendFileSync(at('calls.log'), side + ' ' + a.slice(0, 3).join(' ') + ' ' + JSON.stringify(a.slice(3).join(' ').slice(0, 300)) + '\\n');
+const die = (m) => { process.stderr.write(m + '\\n'); process.exit(1); };
+if (a[0] === 'whoami') { console.log(JSON.stringify({ address: 'ns/' + side + '/walk--claude', courier: side, member: 'walk--claude' })); process.exit(0); }
+if (a[0] === 'dispatch') {
+  if (!a.includes('--size')) die('refused: size_missing');
+  const n = fs.readdirSync(hub).filter((f) => /K000000[0-9]{2}$/.test(f)).length;
+  const id = '01M0FF40ADTESTTASK000000' + (n + 10);
+  fs.mkdirSync(at(id));
+  fs.writeFileSync(at(id, 'text'), a[a.length - 1] + '\\nFleet-Task: ' + id + ' (put this line as a git trailer on commits for this task)');
+  fs.writeFileSync(at(id, 'requester'), 'ns/' + side + '/walk--claude');
+  const log = fs.openSync(at(id, 'intake.log'), 'a');
+  cp.spawn('node', [${JSON.stringify(path.join(SCRIPTS, 'offload-intake.js'))}, id], { cwd: ${JSON.stringify(build)}, detached: true, stdio: ['ignore', log, log], env: JSON.parse(fs.readFileSync(at('build-env.json'), 'utf8')) }).unref();
+  console.log(JSON.stringify({ ok: true, message_id: id }));
+  process.exit(0);
+}
+if (a[0] === 'task') {
+  if (!fs.existsSync(at(a[2] || '-'))) die('error: unknown task');
+  if (a[1] === 'show') {
+    const t = fs.readFileSync(at(a[2], 'text'), 'utf8'), i = t.indexOf('\\n');
+    console.log(JSON.stringify({ task_id: a[2], title: t.slice(0, i), body: t.slice(i + 1), requester: fs.readFileSync(at(a[2], 'requester'), 'utf8'), ...row(at(a[2])) }));
+    process.exit(0);
+  }
+  if (a[1] === 'accept' && side !== 'test-ctl') die('refused: requester_not_local');
+  if (['update', 'close'].includes(a[1]) && side !== 'test-build') die('refused: not_assignee');
+  const w = taskWrite(at(a[2]), a.slice(1));
+  process.stderr.write(w.err);
+  process.exit(w.rc);
+}
+if (a[0] === 'upload') {
+  const b = fs.readFileSync(a[1]), h = crypto.createHash('sha256').update(b).digest('hex');
+  fs.writeFileSync(at('blob-' + h), b); console.log(h); process.exit(0);
+}
+if (a[0] === 'fetch') {
+  if (fs.existsSync(a[2])) die('refused: exists');
+  fs.copyFileSync(at('blob-' + a[1]), a[2]); process.exit(0);
+}
+if (a[0] === 'lock') {
+  const f = at('lock.json'), r = fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, 'utf8')) : null;
+  if (a[1] === 'list') console.log(JSON.stringify(r ? [{ ...r, mine: r.holder === side }] : []));
+  if (a[1] === 'acquire') {
+    if (r && r.holder !== side) die('held by ' + r.holder);
+    fs.writeFileSync(f, JSON.stringify({ name: a[2], holder: side, member: 'ns/' + side + '/walk--claude', state: 'ACTIVE' })); console.log('acquired: ' + a[2]);
+  }
+  if (a[1] === 'release') { fs.rmSync(f, { force: true }); console.log('released: ' + a[2]); }
+  process.exit(0);
+}
+process.exit(1);
+`, { mode: 0o755 });
+  fs.mkdirSync(path.join(hub, WALK_TICKET));
+  fs.writeFileSync(path.join(hub, WALK_TICKET, 'text'), 'the ticket\n');
+  fs.writeFileSync(path.join(hub, WALK_TICKET, 'requester'), 'ns/test-ctl/walk--claude');
+  fs.writeFileSync(path.join(hub, 'build-env.json'), JSON.stringify(buildEnv));
+  const children = () => fs.readdirSync(hub).filter((f) => /K000000[0-9]{2}$/.test(f)).sort().map((id) => ({ id, ...require(FAKE_TASK).row(path.join(hub, id)), text: fs.readFileSync(path.join(hub, id, 'text'), 'utf8') }));
+  const send = (branch, args, extra = {}) => {
+    const prompt = path.join(dir, 'walk-brief.md');
+    fs.writeFileSync(prompt, opts.brief || 'Add walked.txt.\n\n## Acceptance\n```bash\ngrep -qx walked walked.txt\n```\n');
+    const res = cp.spawnSync('bash', [HETERO, '--runner', 'grok', '--model', 'grok-4.5', '--pin-reason', 'test fixture', '--prompt-file', prompt,
+      '--branch', branch, '--base', 'origin/develop', '--effort', 'low', '--size', 'XS', '--timeout', '30s', '--context-window', 'off', '--scaffold-tier', 'off', '--skill-mode', 'off',
+      '--fleet-task', WALK_TICKET, ...args], { encoding: 'utf8', cwd: cloneRepo, timeout: 100000, env: { ...ctl, ...extra } });
+    let doc = null;
+    try { doc = JSON.parse(res.stdout.trim().split('\n').pop()); } catch { /* shown by the caller */ }
+    const logs = children().map((c) => `--- ${c.id} ${c.state}\n${fs.readFileSync(path.join(hub, c.id, 'intake.log'), 'utf8')}`).join('\n');
+    return { res, doc, all: `rc=${res.status}\n${res.stdout}\n${res.stderr}\n${logs}\n${fs.readFileSync(path.join(hub, 'calls.log'), 'utf8')}` };
+  };
+  return { dir, hub, build, mainRepo, cloneRepo, env: ctl, send, children };
+}
+const WALK_TICKET = '01M0FF40ADTESTTASK0000000C';
+const TO_BUILD = { FLEET_TRAIN_BUILD_HOST: 'ns/test-build/walk--claude' };
+
+test('walk: dispatch, intake, commit, bundle, readback, gate child, both children closed, lock freed', { timeout: 200000 }, () => {
+  const fx = walkFixture('offload-walk-');
+  // 1. the offloaded dispatch
+  const one = fx.send('feat/walk-one', ['--repo-root', fx.mainRepo], TO_BUILD);
+  assert.strictEqual(one.res.status, 0, one.all);
+  assert.deepStrictEqual([one.doc.status, one.doc.tip_verify.status, one.doc.repo_root_branch], ['committed', 'pass', 'feat/walk-one'], one.all);
+  assert.strictEqual(git(fx.cloneRepo, ['show', `${one.doc.commit}:walked.txt`], fx.env, { allowFail: true }) || git(fx.mainRepo, ['show', 'feat/walk-one:walked.txt'], fx.env), 'walked');
+  // 2. a dispatch the control host runs itself: its checks go to the build host as a second child
+  const two = fx.send('feat/walk-two', ['--gate-host', 'ns/test-build/walk--claude']);
+  assert.strictEqual(two.res.status, 0, two.all);
+  assert.deepStrictEqual([two.doc.status, two.doc.tip_verify.status], ['committed', 'pass'], two.all);
+  // 3. nothing left behind
+  const kids = fx.children();
+  assert.deepStrictEqual(kids.map((c) => c.state), ['done', 'done'], two.all);
+  assert.match(kids[1].text, /"kind":"hetero_ctl_gate"/);
+  assert.ok(!fs.existsSync(path.join(fx.hub, 'lock.json')), `the digest lock must be freed\n${two.all}`);
+});
+
+test('walk: an outcome that is not a commit still reaches the ctl with its reason, and the child is closed', { timeout: 600000 }, () => {
+  const lab = (name, opts = {}) => walkFixture(`offload-walk-${name}-`, opts);
+  const failing = 'Add walked.txt.\n\n## Acceptance\n```bash\ngrep -qx nothing-like-it walked.txt\n```\n';
+  const reported = (r) => [r.res.status, r.doc && r.doc.status, r.doc && r.doc.reason];
+  {
+    const fx = lab('verifyfail', { brief: failing });
+    const r = fx.send('feat/w', [], TO_BUILD);
+    assert.deepStrictEqual(reported(r), [1, 'verify_failed', undefined], r.all);
+    assert.match(r.doc.kept_result.commit, /^[0-9a-f]{40}$/, r.all);
+    assert.deepStrictEqual(fx.children().map((c) => c.state), ['done'], r.all);
+  }
+  {
+    // busy: another dispatch of the same ticket is running on the build host
+    const fx = lab('busy');
+    const lock = path.join(fx.dir, 'build-locks', `autopilot-ticket-${WALK_TICKET}.lock`);
+    const hold = cp.spawn('flock', [lock, 'sleep', '90'], { stdio: 'ignore', detached: true });
+    try {
+      cp.spawnSync('bash', ['-c', `until ! flock -n '${lock}' true; do sleep 0.05; done`], { timeout: 10000 });
+      const r = fx.send('feat/w', [], TO_BUILD);
+      assert.deepStrictEqual(reported(r), [1, 'lane_busy', undefined], r.all);
+      assert.deepStrictEqual(fx.children().map((c) => c.state), ['done'], r.all);
+    } finally { try { process.kill(-hold.pid); } catch { /* gone */ } }
+  }
+  {
+    // declined: the build host is not a clone of the sender's repo
+    const fx = lab('declined');
+    fs.writeFileSync(path.join(fx.cloneRepo, 'only-here.txt'), 'x\n');
+    git(fx.cloneRepo, ['add', '.'], fx.env);
+    git(fx.cloneRepo, ['commit', '-q', '-m', 'only here'], fx.env);
+    git(fx.cloneRepo, ['update-ref', 'refs/remotes/origin/develop', 'HEAD'], fx.env);
+    const r = fx.send('feat/w', [], TO_BUILD);
+    assert.deepStrictEqual(reported(r), [3, 'refused', 'offload_remote_failed'], r.all);
+    assert.match(r.doc.error, /was declined by the build host: offload-intake declined: .*not a known clone/, r.all);
+  }
+  {
+    // the result could not be uploaded: the run is over, the answer is not on the task
+    const fx = lab('noupload');
+    const bin = path.join(fx.dir, 'bin', 'fleet');
+    fs.writeFileSync(bin, fs.readFileSync(bin, 'utf8').replace("if (a[0] === 'upload') {", "if (a[0] === 'upload' && a[1].endsWith('result.json')) die('hub unreachable');\nif (a[0] === 'upload') {"));
+    const started = Date.now();
+    const r = fx.send('feat/w', [], TO_BUILD);
+    assert.deepStrictEqual(reported(r), [3, 'refused', 'offload_remote_failed'], r.all);
+    assert.match(r.doc.error, /offload-intake error: fleet upload of the result JSON failed/, r.all);
+    assert.ok(Date.now() - started < 60000, 'the ctl must not wait out its bound');
+  }
+  {
+    // the ctl's own run, checks sent away: the failing verdict comes back and the child is closed
+    const fx = lab('gatefail', { brief: failing });
+    const r = fx.send('feat/w', ['--gate-host', 'ns/test-build/walk--claude']);
+    assert.strictEqual(r.doc.status, 'verify_failed', r.all);
+    assert.strictEqual(r.doc.tip_verify.commands[0].tail, 'gate host reported failure', r.all);
+    assert.deepStrictEqual(fx.children().map((c) => c.state), ['done'], r.all);
+  }
+  {
+    // the checks could not start (the checkout fails): no verdict, and the ctl is told why
+    const fx = lab('gateerror');
+    const real = cp.spawnSync('bash', ['-c', 'command -v git'], { encoding: 'utf8', env: fx.env }).stdout.trim();
+    const shim = path.join(fx.dir, 'build-bin');
+    fs.mkdirSync(shim);
+    fs.writeFileSync(path.join(shim, 'git'), `#!/bin/sh\ncase "$*" in *gate-wt*) echo 'fatal: no room' >&2; exit 128 ;; esac\nexec ${real} "$@"\n`, { mode: 0o755 });
+    const envFile = path.join(fx.hub, 'build-env.json');
+    const buildEnv = JSON.parse(fs.readFileSync(envFile, 'utf8'));
+    fs.writeFileSync(envFile, JSON.stringify({ ...buildEnv, PATH: `${shim}:${buildEnv.PATH}` }));
+    const r = fx.send('feat/w', ['--gate-host', 'ns/test-build/walk--claude']);
+    assert.strictEqual(r.doc.status, 'verify_failed', r.all);
+    assert.match(r.doc.tip_verify.commands[0].tail, /without a \[ctl-gate\] verdict: offload-intake error: could not check out .*no room/, r.all);
+    assert.deepStrictEqual(fx.children().map((c) => c.state), ['result_reported'], r.all);
+  }
+});
+
+// MUST-FIX premature-accept-timeout: the gate verdict is on the task a moment before the
+// build host closes the child — its terminal comment, worktree cleanup and close still run
+// after the verdict — so `task accept` is refused not_result_reported until that close
+// lands. A fixed short retry count gives up while the intake is still closing, and the
+// finished child then stays result_reported with nobody having accepted it: the ctl must
+// wait the close out within a bounded deadline instead (the outcome never changes — a
+// child that is never closed is still only a warning, as the older-build-host test pins).
+test('walk: the child is closed seconds after its verdict — the ctl waits it out and still ends it done', { timeout: 200000 }, () => {
+  const fx = walkFixture('offload-walk-lateclose-');
+  const bin = path.join(fx.dir, 'bin', 'fleet');
+  // The build host's close lands 12 s late: the verdict is already visible when the ctl
+  // goes to accept, exactly the window the five quick accepts lost against a slow tail.
+  const src = fs.readFileSync(bin, 'utf8');
+  const patched = src.replace(
+    "if (a[1] === 'accept' && side !== 'test-ctl') die('refused: requester_not_local');",
+    "if (a[1] === 'close' && side === 'test-build') cp.spawnSync('sleep', ['12'], { stdio: 'ignore' });\n  if (a[1] === 'accept' && side !== 'test-ctl') die('refused: requester_not_local');"
+  );
+  assert.notStrictEqual(patched, src, 'the late-close patch must apply to the fake fleet');
+  fs.writeFileSync(bin, patched);
+  const r = fx.send('feat/w', ['--gate-host', 'ns/test-build/walk--claude']);
+  assert.strictEqual(r.res.status, 0, r.all);
+  assert.ok(!/沒有收掉/.test(r.res.stderr), `the bounded accept wait must outlast the slow close:\n${r.all}`);
+  assert.deepStrictEqual(fx.children().map((c) => c.state), ['done'], r.all);
+});
+
+test('offload readback from an older build host: the receipt in the progress field, child left open', { timeout: 90000 }, () => {
+  // The older intake never closes the child: the bounded accept wait (default 300 s) can
+  // only expire, so this fixture shortens it — the warning still fires, the child still
+  // stays open, and the test stays fast.
+  const fx = setupFixture(mk('offload-oldintake-'), { target: 'ns/build/courier', executor: 'bundle', legacyIntake: true, pollInterval: 1, acceptWait: 3 });
+  const { res, parsed } = dispatch(fx.cloneRepo, fx.env, 'feat/offload-oldintake');
+  assert.strictEqual(res.status, 0, res.stderr);
+  assert.strictEqual(parsed.status, 'committed');
+  assert.match(res.stderr, /沒有收掉.*not_result_reported/);
+});
+
+test('intake: run on a task that is not an offload, it refuses and leaves that task open', { timeout: 60000 }, () => {
+  const fx = localSeatFixture('offload-wrongtask-');
+  const intake = intakeFixture(fx.dir, { schema: 1, kind: 'something_else', branch: 'x' });
+  const res = runIntake(intake, fx.cloneRepo);
+  assert.strictEqual(res.status, 2, res.stderr);
+  const { state, comments } = require(FAKE_TASK).row(intake.state);
+  assert.strictEqual(state, 'running');
+  assert.match(comments.map((c) => c.text).join('\n'), /^offload-intake declined: .*\n\[dispatch:offload-intake\] - declined sha=- log=-$/);
 });

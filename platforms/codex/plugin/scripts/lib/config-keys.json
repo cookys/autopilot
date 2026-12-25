@@ -3458,6 +3458,19 @@
       "note": "Exactly 0 stops fleet-hook-run.sh defaulting AUTOPILOT_HOOK_MODE_DECISION_GATE_GUARD and AUTOPILOT_HOOK_MODE_CLASS_CLOSE_GUARD to enforce for the fleet-hook binary (shipped default: enforce, Rust judges and blocks, node twin not started). Roll back one hook by setting its AUTOPILOT_HOOK_MODE_* to shadow (node judges). The node fallback path never sees the default."
     },
     {
+      "name": "AUTOPILOT_NATIVE_MSG_SCAN_MS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": "2000",
+      "readers": [
+        "hooks/native-msg-record.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Positive integer only; shortens the Stop scan's stopAt budget (default: 2000 ms from process start, performance.timeOrigin-based) so tests exercise the early-stop/resume path without waiting. Non-integer, zero, or missing values keep the 2000 ms default."
+    },
+    {
       "name": "AUTOPILOT_GATE_EVENTS",
       "kind": "env",
       "audience": "internal",
@@ -3554,6 +3567,19 @@
       "doc": null,
       "relates": [],
       "note": "Seconds between bench window checks in dispatch-hetero. A non-number falls back to the default."
+    },
+    {
+      "name": "AUTOPILOT_OFFLOAD_ACCEPT_WAIT_SECONDS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "tuning",
+      "default": "300",
+      "readers": [
+        "scripts/dispatch-hetero.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Maximum seconds to wait for offloaded child acceptance. A non-number falls back to 300."
     },
     {
       "name": "AUTOPILOT_OFFLOAD_POLL_SECONDS",
@@ -7877,18 +7903,6 @@
       "note": "Tests only: replaces /proc/self/status with <file> in the prefilter uid lookup so a test can drive the uid-unknown live-dir branch (worker-containment.sh WORKER_MOUNT_PROC_STATUS precedent). Unset reads the real /proc/self/status."
     },
     {
-      "name": "AUTOPILOT_SEND_WORK_ORDER_GUARD",
-      "kind": "env",
-      "audience": "user",
-      "group": "hooks",
-      "default": "on",
-      "readers": [
-        "hooks/fleet-send-work-order-guard.js"
-      ],
-      "doc": "docs/guide/settings-reference.md",
-      "summary": "Set to off, false, 0 or no to disable the PreToolUse guard that denies a fleet send used as a work order."
-    },
-    {
       "name": "AUTOPILOT_SUBAGENT_BUDGET_MODE",
       "kind": "env",
       "audience": "user",
@@ -9654,6 +9668,19 @@
       "note": "Seat identity for hetero child start/end when FLEET_ADDRESS is unset. A full namespace/courier/member value is used as-is; a bare seat name is composed with fleet whoami namespace/courier. Consulted before whoami. A resolved member of fleet-cli is skipped."
     },
     {
+      "name": "PROBE_LANE",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/lib/endpoint-probe.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "The pre-dispatch probe's x-lane value, sent verbatim when non-empty. endpoint-probe.sh passes the formal call's already-resolved LOCAL_LANE so the probe carries the same lane header the dispatch would send; empty/unset falls back to local-impl-slot probeLaneValue's shared judgment (in-code no_token roster records, published pool rows, then the seat name). A lane name, not a credential."
+    },
+    {
       "name": "ROUNDTABLE_FLEET_BIN",
       "kind": "env",
       "audience": "internal",
@@ -11261,6 +11288,19 @@
       ],
       "doc": null,
       "relates": []
+    },
+    {
+      "name": "AUTOPILOT_SEAT_CAP_MODE",
+      "kind": "env",
+      "audience": "internal",
+      "class": "experiment_flag",
+      "default": "observe",
+      "readers": [
+        "hooks/_shared/seat-cap.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "enforce makes the two foundation-seat guards block for real inside the post-tool-chain; the file constant (observe) is the default and any other value maps to it."
     },
     {
       "name": "AUTOPILOT_SEAT_ROLE",

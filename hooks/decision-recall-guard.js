@@ -21,6 +21,8 @@ const fs = require('fs');
 if (require.main === module) require('./_shared/seat-cap.js').capSelf(__filename);
 require('./_shared/hook-log.js').armStats('decision-recall-guard', module);
 
+const { observeOnly, recordObserve } = require('./_shared/seat-cap.js');
+
 const HEADER = /^\s*\[操作員決定\]/;
 const MARK = /\[not-answered-before:\s*([^\]]*\S[^\]]*)\]/;
 
@@ -99,15 +101,31 @@ function main() {
   const on = dr.enabled(process.env);
   let input;
   try { input = JSON.parse(fs.readFileSync(0, 'utf8')); } catch { return; }
+  // Observe-only run (foundation seat inside the post-tool-chain): judge, count, never block
+  // and never print. rule is the guard's fixed rule name; the message text is not recorded.
+  const observe = observeOnly('decision-recall-guard');
+  const sub = !!(input && typeof input.agent_id === 'string' && input.agent_id);
+  let warned = false;
   for (const body of bodiesOf(input)) {
     const v = judge(body, (text) => {
       if (!on) return { hits: [] };
       const r = dr.recall(text.replace(HEADER, ''), { env: process.env });
-      for (const w of dr.warnings(r.notes)) process.stderr.write(`decision-recall-guard: ${w}\n`);
+      const ws = dr.warnings(r.notes);
+      if (observe && ws.length) warned = true;
+      for (const w of ws) if (!observe) process.stderr.write(`decision-recall-guard: ${w}\n`);
       return r;
     });
-    if (v.block) { process.stderr.write(v.message); process.exit(2); }
+    if (v.block) {
+      if (observe) {
+        // One deny row per call, then stop — the standalone run above leaves on its first block too.
+        recordObserve({ hook: 'decision-recall-guard', rule: 'decision-recall', would: 'deny', sub });
+        break;
+      }
+      process.stderr.write(v.message); process.exit(2);
+    }
   }
+  // The warnings an observe run swallowed: one row per call, whatever the warning count.
+  if (observe && warned) recordObserve({ hook: 'decision-recall-guard', rule: 'decision-recall', would: 'warn', sub });
 }
 
 if (require.main === module) {

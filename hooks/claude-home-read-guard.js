@@ -38,6 +38,9 @@ function hangarBinSeatTool(resolved) {
 }
 // Words in an interpreter body / stdin script that mean the named path is being written, not just read.
 const WRITE_HINT = /(?:\bopen\s*\([^)]*,\s*['"][^'"]*[wax+]|\bwrite|appendFile|createWriteStream|\bunlink|\brename|\bcopyFile|\bshutil\.|\bos\.(?:remove|replace)|\bsed\s+(?:-\w*i|--in-place)|\btee\b|\bcp\b|\bmv\b|>|\binstall\b|\bln\b|\btruncate\b|\bdd\b|\brsync\b|\bperl\s+-\w*i|\.dump\b|\bsave\b)/;
+// Words in an interpreter body that mean a named path is being opened or listed, not merely mentioned
+// (readhole1b: a body executed as a program that open()/Path()/listdir()s a literal config-dir path).
+const OPEN_BODY_HINT = /\b(?:open\s*\(|Path\s*\(|listdir|scandir|iterdir|read_text|readFile(?:Sync)?\s*\(|readdir(?:Sync)?\s*\(|File\.read)/;
 // hooks-read grants (d-194fa034) cover only commands that cannot write: no sed/awk/perl/python/node -i, no find -delete/-exec, no fd -x, no xxd -r, no tree -o, rg/ugrep/ag --pre, file -C.
 const HOOKS_READ_SAFE = new Set('cat head tail grep egrep jq ls stat du diff strings wc'.split(' '));   // only commands with no output-file, exec or compile flag (review: tree -o, rg --pre, file -C wrote)
 
@@ -643,11 +646,15 @@ function grantScopeBound(grant, verify, show) {
   }
   return true;
 }
+function cardDir() {
+  const os = require('node:os');
+  const dir = path.join(process.env.XDG_RUNTIME_DIR || os.tmpdir(), 'autopilot', 'card-exceptions');
+  return dir;
+}
 // All courier-verified grants for a mode (first one only unless `all`). copy grants also need items, dest and a future expiry.
 function cardGrants(wanted = 'usage', all = false) {
-  const os = require('node:os');
   const { spawnSync } = require('node:child_process');
-  const dir = path.join(process.env.XDG_RUNTIME_DIR || os.tmpdir(), 'autopilot', 'card-exceptions');
+  const dir = cardDir();
   let names; const found = [];
   try { names = fs.readdirSync(dir); } catch { return found; }
   for (const name of names) {
@@ -943,6 +950,25 @@ function ownProjectRoots(payload) {
   }
   return dirs.map((d) => path.join(cfg, 'projects', d.replace(/[^a-zA-Z0-9]/g, '-')));
 }
+// The kind of path seen so far, for the event rows: a name from this list, never the path. The last one that applies stays.
+const PATH_CLASSES = ['not_parsed', 'general', 'unresolved', 'ancestor', 'session', 'seat_config', 'operator_config', 'card_file', 'key_file'];
+let seenClass = 0;
+function pathClass(p, homes) {
+  if (isUnresolvedPath(p) || !path.isAbsolute(p)) return 'unresolved';
+  if (p === driftMdPath()) return 'card_file';
+  const home = configRoot(p, homes);
+  if (!home) return ancestorOfHome(p, homes) ? 'ancestor' : 'general';
+  if (CRED_NAME.test(path.basename(p))) return 'key_file';
+  const red = redlineAccounts();
+  if (red.includes('*') || red.includes(path.basename(home))) return 'operator_config';
+  return /\/projects(\/|$)/.test(p) ? 'session' : 'seat_config';
+}
+function noteClass(name) {
+  const at = PATH_CLASSES.indexOf(name);
+  if (at <= seenClass) return;
+  seenClass = at;
+  require('./_shared/guard-progress.js').report({ path_class: name });
+}
 function targetDecision(raw, payload, { write = false, hooksRead = true, homes = null, cfgDirs = null, resolved = false, variant = false, home = null, namesOnly = false } = {}) {
   if (typeof raw !== 'string' || !raw) return null;
   if (!resolved && !variant) {
@@ -954,10 +980,11 @@ function targetDecision(raw, payload, { write = false, hooksRead = true, homes =
     return null;
   }
   const p = resolved ? raw : expand(raw, payload.cwd || process.cwd(), home);
-  if (isUnresolvedPath(p)) return p;
+  if (isUnresolvedPath(p)) { noteClass('unresolved'); return p; }
   const resolvedHomes = homes || protectedHomes();
   const root = configRoot(p, resolvedHomes, cfgDirs);
-  if (!root) return null;
+  if (!root) { if (!seenClass) noteClass('general'); return null; }
+  noteClass(pathClass(p, resolvedHomes));
   if (ownSeatConfigRead(p, write, namesOnly)) return null;
   const mode = process.env.AUTOPILOT_CLAUDE_HOME_EXCEPTION;
   for (const own of ownProjectRoots(payload)) {
@@ -1577,20 +1604,40 @@ function makeUnrelatedDir(cfgDirs) {
 function scandirFailureOn(dir, e) {
   return Boolean(e) && e.path === dir;
 }
+// An entry that disappears while its directory is listed (a process under /proc that ends) makes the listing with types
+// throw for that entry alone. The names are then read and looked up one by one: an entry that is gone is left out, any
+// other failure means the directory could not be judged (null).
+function listEntryByEntry(dir, budget) {
+  const ents = [];
+  try {
+    for (const name of fs.readdirSync(dir)) {
+      if ((ents.length & 63) === 0 && Date.now() >= budget.deadline) return null;
+      let st;
+      try { st = fs.lstatSync(dir === '/' ? `/${name}` : `${dir}/${name}`); }
+      catch (e) { if (e && ['ENOENT', 'ENOTDIR', 'ESRCH'].includes(e.code)) continue; return null; }
+      ents.push({ name, isDirectory: () => st.isDirectory(), isSymbolicLink: () => st.isSymbolicLink(), isFile: () => st.isFile() });
+    }
+  } catch { return null; }
+  return ents;
+}
 function readGlobEntries(dir, budget, matchSeg) {
   if (Date.now() >= budget.deadline) return null;
   if (budget.dirs >= budget.maxDirs) return null;
   let ents;
   try { ents = fs.readdirSync(dir, { withFileTypes: true }); }
   catch (e) {
-    if (e && (e.code === 'ENOENT' || e.code === 'ENOTDIR')) return [];
+    const gone = Boolean(e) && ['ENOENT', 'ENOTDIR', 'ESRCH'].includes(e.code);
+    if (!scandirFailureOn(dir, e) && gone) {
+      ents = listEntryByEntry(dir, budget);
+      if (ents === null) return null;
+    } else if (gone && e.code !== 'ESRCH') return [];
     // EACCES/EPERM below: empty only when the failure is a scandir failure on the requested dir
     // itself (e.path === dir) AND the dir provably cannot reach a config dir. An entry-level
     // metadata failure keeps the fail-closed null: the listing exists, only one entry is unreadable.
     // The empty listing still owes the post-read deadline check and the directory counter below
     // (astra g3): repeated unreadable dirs must not escape maxDirs, and a permission failure
     // completing after the deadline must not be accepted as empty.
-    if (e && (e.code === 'EACCES' || e.code === 'EPERM') && scandirFailureOn(dir, e) && budget.unrelatedDir && budget.unrelatedDir(dir)) ents = [];
+    else if (e && (e.code === 'EACCES' || e.code === 'EPERM') && scandirFailureOn(dir, e) && budget.unrelatedDir && budget.unrelatedDir(dir)) ents = [];
     else return null;
   }
   if (Date.now() >= budget.deadline) return null;
@@ -2041,7 +2088,16 @@ function binaryContentSkip(file, buf, n) {
   try { st = fs.statSync(resolved); } catch { return false; }
   return st.isFile() && st.uid === 0 && !(st.mode & 0o022);
 }
-function readBounded(file) {
+function isSqliteData(buf, n) {
+  if (n < 100 || !buf.subarray(0, 16).equals(Buffer.from('SQLite format 3\0'))) return false;
+  const pageSize = buf.readUInt16BE(16);
+  return (pageSize === 1 || (pageSize >= 512 && pageSize <= 32768 && (pageSize & (pageSize - 1)) === 0)) &&
+    (buf[18] === 1 || buf[18] === 2) && (buf[19] === 1 || buf[19] === 2) &&
+    buf[21] === 64 && buf[22] === 32 && buf[23] === 32;
+}
+let bodiesRead = new Set(); // by the current handle()
+function readBounded(file, { dataArg = false } = {}) {
+  bodiesRead.add(file);
   try {
     if (!fs.statSync(file).isFile()) return null;
     const fd = fs.openSync(file, 'r');
@@ -2049,6 +2105,7 @@ function readBounded(file) {
       const buf = Buffer.alloc(SCRIPT_SCAN_BYTES);
       const n = fs.readSync(fd, buf, 0, SCRIPT_SCAN_BYTES, 0);
       if (binaryContentSkip(file, buf, n)) return null;
+      if (dataArg && isSqliteData(buf, n)) return null;
       return buf.toString('utf8', 0, n);
     } finally { fs.closeSync(fd); }
   } catch { return null; }
@@ -2151,6 +2208,160 @@ function stdinBodyText(command, segment, previous) {
   const body = [];
   for (const l of command.slice(at + segment.length).split('\n').slice(1)) { if (l.trim() === m[2]) break; body.push(l); }
   return `${segment}\n${body.join('\n')}`;
+}
+// readhole1b: 同一條命令先用 heredoc 寫出一個檔、之後的段落以直譯器執行它
+// （cat > p.py <<'EOF' … EOF … python3 p.py）。PreToolUse 判斷時該檔還不存在。
+// readhole2: 逐行找 heredoc 開頭，不限于第一行（cd … && cat > p.py <<'EOF' 或前面先有
+// 別的命令行都算）。
+// readhole3: 回傳每個寫到該路徑的 heredoc 內文（> 與 >>、不論先後），沒有則空陣列。
+// readhole4: 同一行可以有兩個以上 heredoc 開頭（cat > p.py <<'A'; cat > p.py <<'B'），
+// 依序讀出每一段內文、全部讀完才往下一行；讀不到收尾就讀到結尾，照判。這一行只要有
+// 任何一個寫入目標（> >> >| 1> &> 與 tee／tee -a 後面的檔名）等於被執行的腳本，就把
+// 該行每一段內文全部放進結果，不去配對哪段屬於哪個目標。收尾字照 shell 規則：
+// <<- 的收尾字前可有 tab，<< 的收尾字要整行相同。
+// 一行裡的全部 heredoc 開頭，依序：<< 與 <<-。收尾字讀一個 shell 詞（readDelimWord）：
+// 可混合引號、反斜線與一般字元，到空白或 ; & | < > ( ) 為止，去掉引號與反斜線後當收尾字
+// （<<'EOF'、<<"\EOF"、<<\EOF 的收尾字都是 EOF）。收尾字詞裡引號開一段：段內空白與
+// ; | & < > ( ) 都屬於收尾字，同種引號出現才關（<<'END MARK' 的收尾字是 END MARK）；整行
+// 讀完引號還沒關，退回舊讀法（空白或那些字元就停、引號當字面字元）。引號裡的 << 是文字
+// 不是運算子；<<< 是 here-string，不算。純數字收尾字在 $(( 或 (( 裡是左移，不算；算術
+// 狀態只在引號外更新（引號裡未閉合的 $(( 是文字），ignoreQuotes 沒有引號狀態、照舊會數。
+// ignoreQuotes：同一行不看引號再數一次，引號字元當一般字元——heredocWriteBody 用兩種數法
+// 對比，判斷這一行是不是看不準；兩種數法共用同一個收尾字讀法。
+// readhole7：原始文字非空、去掉引號與反斜線後是空字串（<<'' 或 <<""）仍是合法開頭——
+// shell 規則是空字串也是收尾字，遇到第一個空行就結束；完全沒有收尾字的照舊略過。
+function lineHeredocOpeners(line, ignoreQuotes = false) {
+  const openers = [];
+  let quote = '';
+  let arith = 0;
+  let i = 0;
+  while (i < line.length) {
+    const c = line[i];
+    if (quote) { if (c === quote) quote = ''; i += 1; continue; }
+    if (c === '$' && line[i + 1] === '(' && line[i + 2] === '(') { arith += 1; i += 3; continue; }
+    if (c === '(' && line[i + 1] === '(') { arith += 1; i += 2; continue; }
+    if (c === ')' && arith > 0 && line[i + 1] === ')') { arith -= 1; i += 2; continue; }
+    if (c === '\\') { i += 2; continue; }
+    if (!ignoreQuotes && (c === "'" || c === '"')) { quote = c; i += 1; continue; }
+    if (c !== '<' || line[i + 1] !== '<') { i += 1; continue; }
+    if (line[i + 2] === '<') { i += 3; continue; }
+    let j = i + 2;
+    const stripTabs = line[j] === '-';
+    if (stripTabs) j += 1;
+    while (line[j] === ' ' || line[j] === '\t') j += 1;
+    const word = readDelimWord(line, j);
+    const raw = word.raw;
+    j = word.j;
+    if (!raw) { i += 1; continue; }
+    const delim = raw.replace(/['"\\]/g, '');
+    // readhole7: 原始文字非空、去掉引號與反斜線後是空字串（<<'' 或 <<"")仍是合法開頭——
+    // 收尾字是空字串，heredoc 遇到第一個空行就結束，照記（空收尾字由空字串收尾判定）。
+    // 完全沒有收尾字的（<< 後直接行尾或運算子）已在上方的 !raw 略過。
+    if (arith > 0 && /^[0-9]+$/.test(delim)) { i = j; continue; }
+    openers.push({ delim, stripTabs });
+    i = j;
+  }
+  return openers;
+}
+// readhole6 F1：收尾字詞的讀法帶引號狀態。引號內的空白與 ; | & < > ( ) 屬於收尾字，同種
+// 引號出現才關；整行讀完引號還沒關，退回舊讀法（空白或那些字元就停、引號當字面字元）。
+function readDelimWord(line, j) {
+  const start = j;
+  let raw = '';
+  let q = '';
+  while (j < line.length) {
+    const d = line[j];
+    if (q) { if (d === q) q = ''; raw += d; j += 1; continue; }
+    if (d === '\\') { raw += d; j += 1; if (j < line.length) { raw += line[j]; j += 1; } continue; }
+    if (d === "'" || d === '"') { q = d; raw += d; j += 1; continue; }
+    if (/\s/.test(d) || ';|&<>()'.includes(d)) break;
+    raw += d;
+    j += 1;
+  }
+  if (q) {
+    raw = '';
+    j = start;
+    while (j < line.length) {
+      const d = line[j];
+      if (d === '\\') { raw += d; j += 1; if (j < line.length) { raw += line[j]; j += 1; } continue; }
+      if (d === "'" || d === '"') { raw += d; j += 1; continue; }
+      if (/\s/.test(d) || ';|&<>()'.includes(d)) break;
+      raw += d;
+      j += 1;
+    }
+  }
+  return { raw, j };
+}
+// 收尾字判定：<<- 去掉行首 tab 後要整行等於收尾字；<< 要整行相同（行首空白或行尾
+// 其餘字元都是假收尾，內文繼續）。
+function heredocTerminatorHit(line, opener) {
+  return (opener.stripTabs ? line.replace(/^\t+/, '') : line) === opener.delim;
+}
+// 寫入目標運算子：> >> >| 1>（含 1>>、&>、&>>）後面接的檔名，以及 tee（含 tee -a）
+// 後面的檔名。運算子前面不要求空白或行首（cat>p.py<<EOF 照樣算）；沒加引號時檔名
+// 讀到空白或 ; & | < > ( ) 為止（>p.py<<EOF 的檔名是 p.py，>p.py) 的檔名是 p.py）。
+const HEREDOC_WRITE_TARGET_RE = /(&>>|&>|1>>|1>\||1>|>>|>\||>)\s*('[^']*'|"[^"]*"|[^\s;&|<>()]+)/g;
+// readhole6 F3：運算子前緊接著一個「獨立的檔案代號」（前面是行首、空白或 ; & | < > ( )，
+// 數字 2-9）時，那條重定向收的是那個 fd 的輸出，不是標準輸出——目標檔不算寫入。數字黏在
+// 字裡（x2>p.py 的 2 是字的一部分）照樣算。例外：同一行另有 >&N 或 1>&N、N 正是那個代號
+// （cat <<EOF 2>p.py 1>&2），標準輸出會複製進該檔，仍然算。
+function lineWritesScript(line, scriptPath, cwd) {
+  for (const m of line.matchAll(HEREDOC_WRITE_TARGET_RE)) {
+    const s = m.index;
+    const d = s > 0 ? line[s - 1] : '';
+    if (/[2-9]/.test(d)) {
+      const db = s - 2;
+      const standalone = db < 0 || /[\s;|&<>()]/.test(line[db]);
+      const dupStdout = new RegExp(`(?:^|[\\s;|&<>()])1?>&${d}(?![0-9])`).test(line);
+      if (standalone && !dupStdout) continue;
+    }
+    if (expand(m[2].replace(/^['"]|['"]$/g, ''), cwd) === scriptPath) return true;
+  }
+  const ws = words(line);
+  for (let k = 0; k < ws.length; k++) {
+    if (ws[k] !== 'tee') continue;
+    for (let j = k + 1; j < ws.length; j++) {
+      const w = ws[j];
+      if (w === '|' || w === '||' || w === '&&' || w === ';' || w === '&') break;
+      if (w.startsWith('-')) continue;
+      if (expand(w, cwd) === scriptPath) return true;
+    }
+  }
+  return false;
+}
+function heredocWriteBody(command, scriptPath, cwd) {
+  const lines = String(command || '').split('\n');
+  const bodies = [];
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    const openers = lineHeredocOpeners(line);
+    // 引號追蹤只看單行，前一沒關的引號會讓這行看不準。同一行再用「不管引號」的方式數
+    // 一次開頭：兩種數法相同就照逐段讀；不同（看不準）而這行又有寫入目標等於被執行的
+    // 腳本，就把下一行起到整條命令結尾的全文放進結果，只前進一行，後面的行照常再掃。
+    const plain = lineHeredocOpeners(line, true);
+    // 不是 heredoc 開頭的行：下一行。是 heredoc 開頭：依序讀出每一段內文，全部讀完才往下
+    // 一行；讀不到收尾就讀到結尾，照判。
+    if (!openers.length && !plain.length) { i += 1; continue; }
+    const same = openers.length === plain.length
+      && openers.every((o, k) => o.delim === plain[k].delim && o.stripTabs === plain[k].stripTabs);
+    if (!same) {
+      if (lineWritesScript(line, scriptPath, cwd)) bodies.push(lines.slice(i + 1).join('\n'));
+      i += 1;
+      continue;
+    }
+    i += 1;
+    const lineBodies = [];
+    for (const opener of openers) {
+      const body = [];
+      while (i < lines.length && !heredocTerminatorHit(lines[i], opener)) { body.push(lines[i]); i += 1; }
+      if (i < lines.length) i += 1;
+      lineBodies.push(body.join('\n'));
+    }
+    // 這一行只要有任何一個寫入目標等於被執行的腳本，每一段內文全部放進結果。
+    if (lineWritesScript(line, scriptPath, cwd)) bodies.push(...lineBodies);
+  }
+  return bodies;
 }
 // Heredoc bodies are data to the outer command, but an unquoted body still runs $(...) and backticks.
 // Judge those substitutions as their own commands. Quoted delimiters are included: fail closed.
@@ -2585,19 +2796,56 @@ function redirectScriptDecision(segment, here, depth, deadline) {
   // 守門修正
   const plainOut = new Set();
   const alsoUsed = new Set();
+  const stdinPaths = new Set();
   const rawRedir = redirAwareWords(segment);
+  // Positional words with each redirect operator AND its target consumed (grok review
+  // redir-target-as-script, 01MAKJRRJ4GY3V1K0XDS49SZ5S): a bare filter would drop the operator
+  // but keep the target, so `python3 < /dev/null -I tool.py` would take /dev/null as the
+  // interpreter word and `python3 < /etc/hosts db` would take /etc/hosts as the script.
+  const positional = [];
   for (let i = 0; i < rawRedir.length; i += 1) {
     const red = redirTok(rawRedir[i]);
     if (red) {
       let target = red.target;
       if (red.needsTarget) target = (rawRedir[++i] || '').replace(/^['"]|['"]$/g, '');
       else target = String(target).replace(/^['"]|['"]$/g, '');
-      if (target) (red.op === '>' || red.op === '>>' ? plainOut : alsoUsed).add(expand(target, cwd));
+      if (target) {
+        const targetPath = expand(target, cwd);
+        (red.op === '>' || red.op === '>>' ? plainOut : alsoUsed).add(targetPath);
+        if (red.op.includes('<')) stdinPaths.add(targetPath);
+      }
       continue;
     }
     const word = rawRedir[i].replace(/^['"]|['"]$/g, '');
-    if (word) alsoUsed.add(expand(word, cwd));
+    if (word) {
+      positional.push(word);
+      alsoUsed.add(expand(word, cwd));
+    }
   }
+  // Only a direct, literal interpreter invocation with a distinct script can treat SQLite as data.
+  const words = positional;
+  const interpreter = path.basename(words[0] || '');
+  const python = /^python(?:3(?:\.\d+)?)?$/.test(interpreter);
+  let scriptIndex = 1;
+  if (python) while (/^-[IBuEsO]+$/.test(words[scriptIndex] || '')) scriptIndex++;
+  const script = words[scriptIndex];
+  const forbidden = (word) => {
+    const name = path.basename(word);
+    return INTERPRETERS.has(name) || /^python3\.\d+$/.test(name) ||
+      ['php', 'lua', 'dash', 'source', '.', 'exec', 'eval', 'xargs', 'env', 'ssh'].includes(name) || shells.has(name);
+  };
+  let scriptReal = null;
+  if ((python || interpreter === 'node') && script && !script.startsWith('-') &&
+      !words.some((word) => /[`$]/.test(word)) && !words.slice(1).some(forbidden)) {
+    try {
+      const scriptPath = expand(script, cwd);
+      if (fs.statSync(scriptPath).isFile()) scriptReal = fs.realpathSync(scriptPath);
+    } catch { /* ambiguous script: scan normally */ }
+  }
+  const dataArg = (p) => {
+    if (!scriptReal || stdinPaths.has(p) || /<\(/.test(segment)) return false;
+    try { return fs.realpathSync(p) !== scriptReal; } catch { return false; }
+  };
   const judged = files.filter((p) => {
     if (dropArgs.has(p)) return false;
     if (plainOut.has(p) && !alsoUsed.has(p)) return false;
@@ -2606,7 +2854,7 @@ function redirectScriptDecision(segment, here, depth, deadline) {
   if (cands.some((w) => INTERPRETERS.has(path.basename(w)) || path.basename(w) === 'ssh')) {
     const hit = textWriteDecision(segment, here); if (hit) return hit;
     if (cands.some((w) => INTERPRETERS.has(path.basename(w)))) for (const p of judged) {
-      const content = readBounded(p); if (content === null) continue;
+      const content = readBounded(p, { dataArg: dataArg(p) }); if (content === null) continue;
       const hit = textWriteDecision(content, here, { jsComments: !/^#!\s*\S*\/(?:env\s+)?(?:ba|z)?sh\b/.test(content) && (cands.some((w) => path.basename(w) === 'node') || /^#!\s*\S*\/(?:env\s+)?node\b/.test(content)) });
       if (hit) return hit;
     }
@@ -2623,7 +2871,7 @@ function redirectScriptDecision(segment, here, depth, deadline) {
     const key = `${p}\0${cwd}\0${cmdDotglob ? 1 : 0}`;
     const seenAt = here.scriptSeen.get(key);
     if (seenAt !== undefined && seenAt <= nextDepth) continue;
-    const content = readBounded(p); if (content === null) continue;
+    const content = readBounded(p, { dataArg: dataArg(p) }); if (content === null) continue;
     here.scriptSeen.set(key, nextDepth);
     const hit = bashDecision(content, { ...here, scriptPath: p, scriptLines: content.split('\n').length }, nextDepth, deadline);
     if (hit) return hit;
@@ -2826,9 +3074,13 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
     }
     // Interpreter -c/-e bodies and ssh remote commands: a body that names the path and writes.
     // 讀取守門修正: a multiline -c/-e body is judged whole, including a read on a later line.
+    // readhole1b: a single-line -c/-e body that opens or lists a literal protected path is a read
+    // of that file (the body IS the program), judged with the same reads pass; a body that only
+    // mentions the path (comment, printed string, data file) has no open/list and still passes.
     if (INTERPRETERS.has(cmd) || cmd === 'ssh') {
       const inline = ws.slice(1).join(' ');
-      const hit = textWriteDecision(inline, here) || (INTERPRETERS.has(cmd) && inline.includes('\n') ? textWriteDecision(inline, here, { reads: true }) : null);
+      const hit = textWriteDecision(inline, here)
+        || (INTERPRETERS.has(cmd) && (inline.includes('\n') || OPEN_BODY_HINT.test(inline)) ? textWriteDecision(inline, here, { reads: true }) : null);
       if (hit) return hit;
     }
     if ((SHELLS.has(cmd) || INTERPRETERS.has(cmd)) && (segment.includes('<<<') || (si > 0 && parts[si - 1].sep === '|'))) {
@@ -2867,20 +3119,47 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
       // strength of the helper's ownership — the argument is the user's word on the command line, not the
       // program's body, and is judged like any other operand.
       skipBodyScan = Boolean(scriptPath) && rootSbinHelperSkip(scriptPath, cwd);
-      const content = skipBodyScan ? null : (script ? readBounded(scriptPath) : null);
+      let content = skipBodyScan ? null : (script ? readBounded(scriptPath) : null);
+      // readhole3: 磁碟上讀得到的檔，與同一條命令裡每個寫到同一路徑的 heredoc 內文（> 與 >>、
+      // 不論先後）全部各判一次，任一該擋就擋：守門無法從命令文字確定哪一次寫入真正生效
+      // （覆寫可能被短路跳過，執行也可能排在覆寫之前）。skipBodyScan 與 depth 條件照舊。
+      const heredocWrites = !skipBodyScan && script && depth === 0 ? heredocWriteBody(command, scriptPath, cwd) : [];
       // Shell scripts are judged by the commands they run (bashDecision) and only that: a shell script may merely name the config dir
       // (read-only mask, comment) next to unrelated redirections. An interpreter script (python, node, ...) is NOT shell source: its
       // lines are never re-parsed as command lines (`rg = json.loads(...)` is an assignment, not a read of `/`), only the text write rule applies.
-      if (content !== null) {
-        const isShellScript = SHELLS.has(cmd) || cmd === 'source' || cmd === '.' || /^#!\s*\S*\/(?:env\s+)?(?:ba|z)?sh\b/.test(content);
-        const isJsScript = !isShellScript && (cmd === 'node' || /^#!\s*\S*\/(?:env\s+)?node\b/.test(content));
+      const judgeBody = (text) => {
+        if (text === null) return null;
+        const isShellScript = SHELLS.has(cmd) || cmd === 'source' || cmd === '.' || /^#!\s*\S*\/(?:env\s+)?(?:ba|z)?sh\b/.test(text);
+        const isJsScript = !isShellScript && (cmd === 'node' || /^#!\s*\S*\/(?:env\s+)?node\b/.test(text));
         const childHome = !isShellScript && parsed.homeOverride !== null
           ? resolveHomeOverride(parsed.homeOverride, cwd)
           : null;
-        const hit = isShellScript
-          ? bashDecision(content, { ...here, scriptPath, scriptLines: content.split('\n').length }, depth + 1, deadline)
-          : textWriteDecision(content, here, { home: childHome, jsComments: isJsScript });
-        if (hit) return hit;
+        // redirectScriptDecision may just have judged this same script with the same cwd and dotglob state: same key, same rule
+        // (seen at this depth or shallower is not judged twice). The skip AND the record apply ONLY to the
+        // disk-content copy (text === content): the key carries no content hash, so keying a heredoc body on
+        // the path alone would skip the very body the run executes — judge every heredoc body, deduped by
+        // content in the loop below.
+        const diskCopy = text === content;
+        const seenKey = `${scriptPath}\0${cwd}\0${cmdDotglob ? 1 : 0}`;
+        const seenAt = diskCopy && isShellScript && here.scriptSeen ? here.scriptSeen.get(seenKey) : undefined;
+        const judged = seenAt !== undefined && seenAt <= depth + 1;
+        if (diskCopy && isShellScript && here.scriptSeen && !judged) here.scriptSeen.set(seenKey, depth + 1);
+        const hit = judged ? null : isShellScript
+          ? bashDecision(text, { ...here, scriptPath, scriptLines: text.split('\n').length }, depth + 1, deadline)
+          // readhole1b: an interpreter script body that opens or lists a literal protected path is
+          // judged for reads too, with the same candidates and exceptions as the write pass.
+          : (textWriteDecision(text, here, { home: childHome, jsComments: isJsScript })
+            || (OPEN_BODY_HINT.test(text) && textWriteDecision(text, here, { home: childHome, jsComments: isJsScript, reads: true })));
+        return hit;
+      };
+      {
+        const seen = new Set();
+        for (const text of [content, ...heredocWrites]) {
+          if (text === null || seen.has(text)) continue;
+          seen.add(text);
+          const hit = judgeBody(text);
+          if (hit) return hit;
+        }
       }
     }
     if (SHELLS.has(cmd) || cmd === 'ssh') continue;
@@ -3063,6 +3342,8 @@ function handle(payload) {
   resolvedByPathKey.clear();
   protectedHomesCache = null;
   deniedTrigger.clear(); deniedTrigger.started = performance.now();
+  seenClass = 0;
+  bodiesRead = new Set();
   const name = payload.tool_name; const input = payload.tool_input || {}; let hit = null; let rule = 'targetDecision';
   if (name === 'Bash') {
     const command = input.command || '';
@@ -3086,7 +3367,7 @@ function handle(payload) {
   if (hit && name === 'Bash' && /^\s*(?:tar|find|sha256sum)\s/.test(input.command || '') &&
       cardGrants('copy', true).some((g) => copyCommandAllowed(input.command, payload, g))) hit = null;
   if (hit && rule === 'fleetDrift') deniedTrigger.set(hit, 'fleet-drift');
-  if (hit) recordDenyRow(rule, hit);
+  if (hit) { recordDenyRow(rule, hit); noteClass(pathClass(String(hit), protectedHomes())); }
   return hit ? deny(hit, denyExtra(payload, hit)) : null;
 }
 // A deny row for the 7-day count. Never throws; the verdict does not depend on it.
@@ -3097,8 +3378,49 @@ function recordDenyRow(rule, hit) {
     require('./lib/gate-mode.js').recordDeny('claude-home-read-guard', { rule, hit: text, operatorDir });
   } catch { /* logging must never change the verdict */ }
 }
+// The same command again within two minutes of a block (_shared/guard-resend.js).
+function resendKeyOf(payload) {
+  const guard = { expand, readScript: readBounded, isProtected: (p) => CRED_NAME.test(path.basename(p)) || Boolean(configRoot(p, protectedHomes())) };
+  return require('./_shared/guard-resend.js').resendKey(payload, guard, [__filename, path.join(__dirname, 'claude-home-redline-accounts.json'), cardDir()]);
+}
+// For whoever stopped this guard before it could answer: the chain, or the shell when the chain itself died.
+function rememberBlocked(payload) {
+  try { const id = resendKeyOf(payload); if (id) require('./_shared/guard-resend.js').remember(id.key); } catch { /* judged as usual next time */ }
+}
+// One run: a resend is blocked without judging. A new block is remembered when every script body that was read is part of
+// the key; otherwise a repaired script would stay blocked.
+function runGuard(payload) {
+  const resend = require('./_shared/guard-resend.js');
+  let id;
+  try {
+    if (payload.tool_name === 'Bash' && resend.anyRecent()) {
+      id = resendKeyOf(payload);
+      if (id && resend.isResend(id.key)) {
+        require('./_shared/hook-log.js').recordGate('claude-home-read-guard', 'resend_blocked', 0, JSON.stringify(payload));
+        return JSON.parse(require('./_shared/guard-progress.js').denyText(resend.RESEND_REASON));
+      }
+    }
+  } catch { id = undefined; }
+  const result = handle(payload);
+  if (result && payload.tool_name === 'Bash') try {
+    const read = bodiesRead;
+    bodiesRead = new Set();
+    if (id === undefined) id = resendKeyOf(payload);
+    if (id && [...read].every((f) => id.files.has(f))) resend.remember(id.key);
+  } catch { /* judged as usual next time */ }
+  return result;
+}
 if (require.main === module) {
-  try { const result = handle(JSON.parse(fs.readFileSync(0, 'utf8'))); if (result) process.stdout.write(JSON.stringify(result)); }
-  catch (e) { process.stderr.write(`claude-home-read-guard: internal error; allowing (${e.message})\n`); }
+  let payload = null;
+  try { payload = JSON.parse(fs.readFileSync(0, 'utf8')); }
+  catch (e) { process.stderr.write(`claude-home-read-guard: unreadable input; allowing (${e.message})\n`); }
+  if (payload) {
+    try { const result = runGuard(payload); if (result) process.stdout.write(JSON.stringify(result)); }
+    catch (e) {
+      process.stderr.write(`claude-home-read-guard: internal error (${e.message})\n`);
+      process.stdout.write(require('./_shared/guard-progress.js').denyText());
+    }
+  }
 }
 module.exports = { handle, expand, protectedHomes, targetDecision, bashDecision, isPlainNameFind };
+module.exports.rememberBlocked = rememberBlocked;

@@ -34,6 +34,8 @@ const path = require('path');
 const vm = require('vm');
 const { parsePureContext } = require('./_shared/hook-output.js');
 const optIn = require('./_shared/opt-in.js');
+const seatCap = require('./_shared/seat-cap.js');
+const { INCOMPLETE_DENIES, INCOMPLETE_COVERS, REPORTER, denyText } = require('./_shared/guard-progress.js');
 
 // Design A members, in hooks/hooks.json registration order (the five `.*` PostToolUse observers that
 // precede opt-in-multiplexer.js). The chain's registered timeout must be the largest of theirs.
@@ -329,7 +331,7 @@ const PRE_SPEC = {
   'decision-gate-guard': bashPre('Bash|mcp__fleet__send', 5000),
   'decision-recall-guard': bashPre('Bash|mcp__fleet__send|mcp__fleet__reply', 8000),
   'cn-cli-outbound-guard': bashPre('Bash', 5000),
-  'depth0-delegate-gate': bashPre('Bash'),
+  'depth0-delegate-gate': bashPre('Bash', 5000),
   'claude-home-read-guard': bashPre('Read|Grep|Glob|Bash|Edit|Write|MultiEdit|NotebookEdit', 5000),
   'seat-test-direct-log': bashPre('Bash', 5000),
   'session-poll-warn': bashPre('CronCreate|ScheduleWakeup|Bash', 5000),
@@ -540,6 +542,10 @@ function mergeResults(results, event = 'PostToolUse') {
     }
   }
 
+  // An output that could not be masked is replaced, whatever another member made of it.
+  const cover = jsons.find(({ result }) => result.stem === INCOMPLETE_COVERS && result.incomplete);
+  if (cover) merged.hookSpecificOutput.updatedToolOutput = cover.object.hookSpecificOutput.updatedToolOutput;
+
   for (const blocker of blockers) {
     merged.decision = 'block';
     const reason = blocker.err.toString('utf8').trim();
@@ -549,9 +555,97 @@ function mergeResults(results, event = 'PostToolUse') {
   return { code: 0, out: Buffer.from(`${JSON.stringify(merged)}\n`), err };
 }
 
+// The chain's progress for the shell that started it: one line per step, a member's name or `done`. Without the
+// argument, or when its number is not an open file, nothing is written.
+function openProgress(args) {
+  const FLAG = /^--progress-fd=(\d{1,3})$/;
+  const argv = args.filter((a) => !FLAG.test(a));
+  let fd = -1;
+  for (const a of args) if (FLAG.test(a)) fd = Number(FLAG.exec(a)[1]);
+  try { if (fd >= 0 && !fs.fstatSync(fd).isFile()) fd = -1; } catch { fd = -1; }
+  const note = (step) => { try { if (fd >= 0) fs.writeSync(fd, `${step}\n`); } catch { /* record only */ } };
+  return { argv, note };
+}
+
+// The hooks that must finish: an unfinished guard blocks the call, an unfinished output masking replaces the output.
+const mustFinish = (stem) => INCOMPLETE_DENIES.has(stem) || stem === INCOMPLETE_COVERS;
+
+// The verdict state of the members that must finish. Every change is one `=` line for the shell that
+// started the chain, so that it knows whether a chain that died there has to block:
+//   =hold <guard> <class>   not judged yet      =deny <guard> <class>   judged: block (or output rewritten)
+//   =free                   all judged, none blocks
+function guardTracker(stems, note, stdin) {
+  // Every member's judged class is tracked, so a block row names the class of the path and never the path itself.
+  // Only the members that must finish drive the `=` verdict lines and the unfinished replacement.
+  const state = new Map(stems.map((s) => [s, { must: mustFinish(s), at: mustFinish(s) ? 'hold' : 'free', path_class: 'not_parsed', settled: false }]));
+  let last = '';
+  const publish = () => {
+    let line = '=free';
+    for (const at of ['deny', 'hold']) {
+      const found = [...state].find(([, v]) => v.must && v.at === at);
+      if (found) { line = `=${at} ${found[0]} ${found[1].path_class}`; break; }
+    }
+    if (line !== last) note(last = line);
+  };
+  publish();
+  return {
+    report(stem, seen) {
+      const v = state.get(stem);
+      if (!v || !seen) return;
+      if (seen.settled) v.settled = true;
+      if (/^[a-z_]{1,32}$/.test(seen.path_class || '')) v.path_class = seen.path_class;
+      if (v.settled && v.at === 'hold') v.at = 'free';
+      publish();
+    },
+    // The member's result as the chain uses it: a guard that did not finish blocks the call.
+    // In observe mode (foundation seat, one of the two seat-cap guards) it must not block: the
+    // row with rule `incomplete` is written once, by the runParallel results loop.
+    settle(stem, r) {
+      const v = state.get(stem);
+      if (!v) {
+        // Not a must-finish guard (e.g. decision-recall-guard): the result passes through as is.
+        // In observe mode one that died anyway still leaves the flag below for the results loop;
+        // these members have no settled report, so there is no "already judged" exception.
+        if (seatCap.observeIncomplete(stem) && (r.timedOut || (r.code !== 0 && r.code !== 2))) {
+          return { ...r, observedIncomplete: true };
+        }
+        return r;
+      }
+      let result = r;
+      const unfinished = r.timedOut || (r.code !== 0 && r.code !== 2);
+      if (!v.must && unfinished && seatCap.observeIncomplete(stem)) {
+        // Tracked but not must-finish: the result passes through, as above; only the record flag is added.
+        result = { ...r, observedIncomplete: true };
+      } else if (v.must && unfinished && !v.settled) {
+        const observe = seatCap.observeIncomplete(stem);
+        const out = observe ? '' : (stem === INCOMPLETE_COVERS ? coverText(stdin) : denyText());
+        result = {
+          ...r,
+          code: 0,
+          out: Buffer.from(out),
+          incomplete: observe ? undefined : { why: r.timedOut ? 'timeout' : 'crash', path_class: v.path_class },
+          observedIncomplete: observe || undefined,
+        };
+      }
+      v.at = result.code === 2 || /"permissionDecision"\s*:\s*"deny"|"updatedToolOutput"/.test(result.out.toString()) ? 'deny' : 'free';
+      if (v.at === 'deny' && !result.incomplete && v.path_class !== 'not_parsed') result = { ...result, extra: { path_class: v.path_class } };
+      publish();
+      return result;
+    },
+    free() { state.clear(); publish(); }
+  };
+}
+
+function coverText(stdin) {
+  let payload = null;
+  try { payload = JSON.parse(stdin); } catch { /* nothing to replace */ }
+  const cover = require(`./${INCOMPLETE_COVERS}.js`).coverOutput(payload);
+  return cover ? JSON.stringify(cover) : '';
+}
+
 // One member after another on this thread. Each keeps its own cap: the vm watchdog stops a busy member,
-// its result is "timed out" (allow) and the next one runs. A member's fd 0/1/2 calls are redirected for the whole loop.
-function runExecutor(units, stdin, dir, results) {
+// its result is "timed out" (allow, except mustFinish) and the next one runs. A member's fd 0/1/2 calls are redirected for the whole loop.
+function runExecutor(units, stdin, dir, results, note, guards) {
   const originalRead = fs.readFileSync;
   const originalWrite = fs.writeSync;
   const input = Buffer.from(stdin);
@@ -577,10 +671,14 @@ function runExecutor(units, stdin, dir, results) {
   };
   try {
     for (const unit of units) {
+      note(unit.stem);
       const start = Date.now();
       const script = path.join(dir, `${unit.stem}.js`);
       const argv = process.argv;
       let memberResult;
+      // Every member may report: a block row names the class of the path (guard-progress.js), whatever the
+      // member's unfinished handling is. Only must-finish members drive the verdict lines.
+      globalThis[REPORTER] = (seen) => guards.report(unit.stem, seen);
       try {
         if (CHAIN_MEMBERS.includes(unit.stem)) {
           memberResult = capture(() => require(script).runHook(stdin), { capMs: unit.timeoutMs });
@@ -594,24 +692,26 @@ function runExecutor(units, stdin, dir, results) {
         }
       } finally {
         process.argv = argv;
+        delete globalThis[REPORTER];
       }
       if (memberResult.timedOut) {
-        results[unit.index] = {
+        results[unit.index] = guards.settle(unit.stem, {
           stem: unit.stem,
           code: 0,
           ms: unit.timeoutMs,
           out: Buffer.alloc(0),
-          err: Buffer.from(`post-tool-chain: ${unit.stem} timed out after ${unit.timeoutMs}ms\n`)
-        };
+          err: Buffer.from(`post-tool-chain: ${unit.stem} timed out after ${unit.timeoutMs}ms\n`),
+          timedOut: true
+        });
         continue;
       }
-      results[unit.index] = {
+      results[unit.index] = guards.settle(unit.stem, {
         stem: unit.stem,
         ms: Date.now() - start,
         code: memberResult.code,
         out: memberResult.out,
         err: memberResult.err
-      };
+      });
     }
   } finally {
     fs.readFileSync = originalRead;
@@ -623,34 +723,34 @@ function runExecutor(units, stdin, dir, results) {
 // of this child can be read, and a timer that fires first would drop an answer the child already gave.
 // That remaining-time wait (and its 1s floor) is only for that deferred arm. immediate starts the original
 // timeoutMs as soon as the child is spawned — the AUTOPILOT_HOOK_CHAIN=0 path, where every member is a child.
-function runMultiplexer(unit, stdin, dir, timeoutMs, immediate = false) {
+function runMultiplexer(unit, stdin, dir, timeoutMs, immediate = false, onReport = null) {
   let arm;
   const done = new Promise((resolve) => {
     const started = Date.now();
     const out = [];
     const err = [];
-    const child = spawn(process.execPath, [path.join(dir, `${unit.stem}.js`), ...unit.args], {
-      stdio: ['pipe', 'pipe', 'pipe'],
+    const child = spawn(process.execPath, [path.join(dir, `${unit.stem}.js`), ...unit.args, ...(onReport ? ['--progress-fd=3'] : [])], {
+      stdio: ['pipe', 'pipe', 'pipe', ...(onReport ? ['pipe'] : [])],
       detached: true
     });
     let settled = false;
     let failed = false;
     let timer;
-    const finish = (code, output = out, errors = err) => {
+    const finish = (code, output = out, errors = err, timedOut = false) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      resolve({ stem: unit.stem, code, out: Buffer.concat(output), err: Buffer.concat(errors) });
+      resolve({ stem: unit.stem, code, out: Buffer.concat(output), err: Buffer.concat(errors), timedOut });
     };
     const killChild = () => {
       try {
         if (child.pid) process.kill(-child.pid, 'SIGKILL');
       } catch {}
-      for (const stream of [child.stdout, child.stderr, child.stdin]) {
+      for (const stream of child.stdio) {
         try { if (stream) stream.destroy(); } catch {}
       }
       try { child.unref(); } catch {}
-      finish(0, [], [Buffer.from(`post-tool-chain: ${unit.stem} timed out after ${timeoutMs}ms\n`)]);
+      finish(0, [], [Buffer.from(`post-tool-chain: ${unit.stem} timed out after ${timeoutMs}ms\n`)], true);
     };
     const startTimer = (delay) => {
       if (settled || timer) return;
@@ -661,6 +761,15 @@ function runMultiplexer(unit, stdin, dir, timeoutMs, immediate = false) {
     child.stdout.on('data', (bytes) => out.push(bytes));
     child.stderr.on('data', (bytes) => err.push(bytes));
     child.stdin.on('error', () => {});
+    if (onReport) {
+      let text = '';
+      child.stdio[3].on('error', () => {});
+      child.stdio[3].on('data', (bytes) => {
+        const lines = (text + bytes).split('\n');
+        text = lines.pop();
+        for (const line of lines) try { onReport(JSON.parse(line)); } catch { /* not a report */ }
+      });
+    }
     child.on('error', (error) => {
       failed = true;
       err.push(Buffer.from(`${error.stack}\n`));
@@ -673,16 +782,17 @@ function runMultiplexer(unit, stdin, dir, timeoutMs, immediate = false) {
 
 // AUTOPILOT_HOOK_CHAIN=0 (exactly): rollback switch. Every selected member runs as its own node process again
 // (the pre-chain shape), outputs merged by the same rules.
-async function runParallel({ stdin, members, event = 'PostToolUse' }) {
+async function runParallel({ stdin, members, event = 'PostToolUse', note = () => {} }) {
   const SPEC = event === 'PreToolUse' ? PRE_SPEC : PARALLEL_SPEC;
   if (!members) members = event === 'PreToolUse' ? PRE_MEMBERS : PARALLEL_MEMBERS;
   const dir = process.env.AUTOPILOT_PTC_DIR || __dirname;
   let toolName = '';
   let bashCommand;
+  let parsedInput = null;
   try {
-    const payload = JSON.parse(stdin);
-    toolName = payload.tool_name || '';
-    if (event === 'PreToolUse' && payload.tool_input) bashCommand = payload.tool_input.command;
+    parsedInput = JSON.parse(stdin);
+    toolName = parsedInput.tool_name || '';
+    if (event === 'PreToolUse' && parsedInput.tool_input) bashCommand = parsedInput.tool_input.command;
   } catch { /* unreadable payload: only the '.*' members run */ }
   // The tool itself may have written to a task (accept, cancel, comment ...): a cached `task show` for any id in its
   // input predates that write, so drop it before any member reads (C2).
@@ -723,6 +833,7 @@ async function runParallel({ stdin, members, event = 'PostToolUse' }) {
   }
 
   const results = new Array(units.length);
+  const guards = guardTracker(units.map((unit) => unit.stem), note, stdin);
   // Nothing runs on this thread: no result is held back, so the children keep their own timeout from the start.
   const immediate = process.env.AUTOPILOT_HOOK_CHAIN === '0' || units.every((unit) => unit.stem === 'opt-in-multiplexer');
   const executorUnits = [];
@@ -733,26 +844,51 @@ async function runParallel({ stdin, members, event = 'PostToolUse' }) {
     const timeoutMs = Math.min(unit.timeoutMs, cap);
     if (unit.stem === 'opt-in-multiplexer' || process.env.AUTOPILOT_HOOK_CHAIN === '0') {
       const start = Date.now();
-      const child = runMultiplexer(unit, stdin, dir, timeoutMs, immediate);
+      const child = runMultiplexer(unit, stdin, dir, timeoutMs, immediate,
+        (seen) => guards.report(unit.stem, seen));
       arms.push(child.arm);
       pending.push(child.done.then((result) => {
-        results[index] = { ...result, ms: Date.now() - start };
+        results[index] = guards.settle(unit.stem, { ...result, ms: Date.now() - start });
       }));
     } else {
       executorUnits.push({ ...unit, index, timeoutMs });
     }
   }
+  // The members that must finish go first, so that no other member can use up the chain's time before them. Results keep
+  // the registration order.
+  executorUnits.sort((a, b) => mustFinish(b.stem) - mustFinish(a.stem));
   if (pending.length && executorUnits.length) await new Promise((done) => setImmediate(done));
-  runExecutor(executorUnits, stdin, dir, results);
+  runExecutor(executorUnits, stdin, dir, results, note, guards);
+  if (pending.length) note(units.filter((unit, index) => !results[index]).map((unit) => unit.stem).join(',') || 'merge');
   for (const arm of arms) arm();
   await Promise.all(pending);
-  for (const { stem, code, out, ms } of results) {
-    if (lookup(stem) === 'run') recordGate(stem, gateResult(code, out), ms, stdin);
+  note('merge');
+  for (const { stem, code, out, ms, timedOut, incomplete, extra, observedIncomplete } of results) {
+    // An observe guard that did not finish (timeout, crash) is recorded, never blocking: settle()
+    // left observedIncomplete on the result (the conversion there already dropped the deny, so
+    // the code below no longer shows the accident). A killed chain process keeps the shell's own
+    // =hold verdict — no exception is made for it here.
+    if (observedIncomplete) {
+      seatCap.recordObserve({ hook: stem, rule: 'incomplete', would: 'deny', sub: !!(parsedInput && typeof parsedInput.agent_id === 'string' && parsedInput.agent_id) });
+    }
+    if (incomplete) {
+      recordGate(stem, 'guard_incomplete', ms, stdin, undefined, incomplete);
+      // The guard was stopped before it could remember the command itself. Bounded: it reads the files the command names.
+      // A guard that did not finish blocks the call (mustFinish), so every one of them remembers the command: the
+      // unchanged resend is stopped by the same check, within the same window. The mask is the exception: it only
+      // withholds the output when it produced a replacement (masking on and something to mask); remembering the
+      // command otherwise would stop an unchanged rerun as a resend although nothing was withheld from it.
+      const withheld = stem !== INCOMPLETE_COVERS || /"updatedToolOutput"/.test(out.toString('utf8'));
+      if (mustFinish(stem) && withheld) {
+        capture(() => require('./claude-home-read-guard.js').rememberBlocked(JSON.parse(stdin)), { capMs: 1000 });
+      }
+    } else if (lookup(stem) === 'run') recordGate(stem, gateResult(code, out), ms, stdin, undefined, { ...extra, ...(timedOut ? { why: 'timeout' } : {}) });
   }
-  return mergeResults(results, event);
+  // onWritten: the caller has handed the output over; the shell must not add a verdict of its own after that.
+  return { ...mergeResults(results, event), onWritten: () => guards.free() };
 }
 
 module.exports = {
   MEMBERS, runChain, readStdin, capture, MemberExit, exitStatus,
-  writeAll, PARALLEL_MEMBERS, PARALLEL_SPEC, PRE_MEMBERS, PRE_SPEC, PRE_BASH_NEEDS, preBashSkip, mergeResults, runParallel
+  writeAll, openProgress, PARALLEL_MEMBERS, PARALLEL_SPEC, PRE_MEMBERS, PRE_SPEC, PRE_BASH_NEEDS, preBashSkip, mergeResults, runParallel
 };

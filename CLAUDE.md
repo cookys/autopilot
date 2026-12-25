@@ -50,7 +50,7 @@ Other agents: [`AGENTS.md`](AGENTS.md); [portability](references/multi-agent-por
 
 ## What this repo is
 
-[Overview](docs/dev/_archive/entry-docs/claude-md-detail.md#what-this-repo-is) · [context index](docs/dev/_archive/entry-docs/claude-md-detail.md#where-context-lives) · 33 skills, 3 methodology agents, 83 hooks (60 default-on, 23 opt-in).
+[Overview](docs/dev/_archive/entry-docs/claude-md-detail.md#what-this-repo-is) · [context index](docs/dev/_archive/entry-docs/claude-md-detail.md#where-context-lives) · 33 skills, 3 methodology agents, 79 hooks (59 default-on, 20 opt-in).
 
 ## Scripts (prefer over LLM judgment)
 

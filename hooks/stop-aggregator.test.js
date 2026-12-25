@@ -75,6 +75,7 @@ function mutant(name, from, to) {
     .replace(/require\('\.\/lib\/tri-state\.js'\)/g, `require(${JSON.stringify(path.join(HOOKS, 'lib', 'tri-state.js'))})`)
     .replace(/require\('\.\/_shared\/gate-registry\.js'\)/g, `require(${JSON.stringify(path.join(HOOKS, '_shared', 'gate-registry.js'))})`)
     .replace(/require\('\.\/_shared\/hook-log\.js'\)/g, `require(${JSON.stringify(path.join(HOOKS, '_shared', 'hook-log.js'))})`)
+    .replace(/require\('\.\/_shared\/retired-hooks\.js'\)/g, `require(${JSON.stringify(path.join(HOOKS, '_shared', 'retired-hooks.js'))})`)
     .replace(/require\('\.\/_shared\/opt-in\.js'\)/g, `require(${JSON.stringify(path.join(HOOKS, '_shared', 'opt-in.js'))})`)
     .replace(/require\('\.\/_shared\/gate-registry\.js'\)/g, `require(${JSON.stringify(path.join(HOOKS, '_shared', 'gate-registry.js'))})`)
     .replace(/require\('\.\.\/scripts\/lib\/live-state-dir\.js'\)/g, `require(${JSON.stringify(path.join(REPO, 'scripts', 'lib', 'live-state-dir.js'))})`)
@@ -320,6 +321,66 @@ test('negative control: auditing a capped release as a block is caught by the 3r
   assert.ok(!scenarioThirdReleases(mutant('norelease', "verdict: d.verdict === 'block' ? 'block' : 'release'", "verdict: 'block'")));
 });
 
+// ---- retired names (a seat that has not reloaded passes its old argument list to the new files) ----
+const { RETIRED_STOP_MEMBERS } = require('./_shared/retired-hooks.js');
+
+// The registered command with another member list, and a patrol file of its own so the once-per-day state starts empty.
+function withMembers(cmd, names) { return `${cmd.slice(0, cmd.length - MEMBERS.join(' ').length)}${names.join(' ')}`; }
+function ownPatrol(tag, extra = {}) {
+  const dir = fs.mkdtempSync(path.join(SB, `${tag}-`));
+  return { patrol: path.join(dir, 'patrol.jsonl'), env: envFor({ AUTOPILOT_PATROL_NOTICES: path.join(dir, 'patrol.jsonl'), ...extra }) };
+}
+const unknownRows = (f) => readRows(f).filter((r) => /unknown_member/.test(r.reason));
+
+function scenarioOldRegistration(cmd) {
+  const { patrol, env } = ownPatrol('retired');
+  const old = [...RETIRED_STOP_MEMBERS, ...MEMBERS];
+  const s = sid('retired'); const tp = transcript(s, ASK);
+  const r = stop(withMembers(cmd, old), payloadOf(s, tp, false), env);
+  return Boolean(r.json && r.json.decision === 'block' && /owner-question-guard/.test(r.json.reason)
+    && !/unknown_member/.test(r.stderr) && readRows(patrol).filter((x) => x.kind === 'fail_open').length === 0);
+}
+
+test('retired names in an old registration are skipped silently and the other members run', () => {
+  assert.equal(RETIRED_STOP_MEMBERS.length, 7);
+  assert.ok(scenarioOldRegistration(real()));
+});
+
+test('only retired names: empty output, exit 0, no notice', () => {
+  const { patrol, env } = ownPatrol('only-retired');
+  const s = sid('only'); const tp = transcript(s, ASK);
+  const r = stop(withMembers(real(), RETIRED_STOP_MEMBERS), payloadOf(s, tp, false), env);
+  assert.equal(r.out, '');
+  assert.deepEqual(readRows(patrol), []);
+});
+
+test('an unknown name is reported once per seat and day, naming only that name', () => {
+  const { patrol, env } = ownPatrol('unknown', { AUTOPILOT_FLEET_ADDRESS: 'ns/c/seat-a' });
+  const cmd = withMembers(real(), [...RETIRED_STOP_MEMBERS, 'no-such-hook', ...MEMBERS]);
+  const run = (e) => { const s = sid('unk'); return stop(cmd, payloadOf(s, transcript(s, QUOTE_OK), false), e); };
+  assert.match(run(env).stderr, /unknown_member: no-such-hook\n/);
+  assert.doesNotMatch(run(env).stderr, /unknown_member/);
+  assert.deepEqual(unknownRows(patrol).map((r) => r.reason), ['unknown_member: no-such-hook']);
+  run({ ...env, AUTOPILOT_FLEET_ADDRESS: 'ns/c/seat-b' });
+  assert.deepEqual(unknownRows(patrol).map((r) => r.reason), ['unknown_member: no-such-hook', 'unknown_member: no-such-hook']);
+});
+
+test('an unknown name is reported every time when its state cannot be stored', () => {
+  const { patrol, env } = ownPatrol('unk-ro');
+  fs.mkdirSync(path.join(path.dirname(patrol), 'stop-unknown-members.json'));
+  const cmd = withMembers(real(), ['no-such-hook', ...MEMBERS]);
+  for (let i = 0; i < 2; i += 1) { const s = sid('ro'); stop(cmd, payloadOf(s, transcript(s, QUOTE_OK), false), env); }
+  assert.equal(unknownRows(patrol).length, 2);
+});
+
+test('negative control: without the retired list an old registration reports unknown_member', () => {
+  assert.ok(!scenarioOldRegistration(mutant('noretired', ' && !RETIRED_STOP_MEMBERS.includes(s)', '')));
+});
+
+test('no retired name is a current member', () => {
+  assert.deepEqual(RETIRED_STOP_MEMBERS.filter((n) => MEMBERS.includes(n)), []);
+});
+
 function memberScript(reason) {
   if (!reason) return 'process.exit(0)\n';
   return `process.stdout.write(JSON.stringify({decision:"block",reason:${JSON.stringify(reason)}})+"\\n")\n`;
@@ -472,6 +533,7 @@ function mutantLib(name, from, to) {
     .replace(/require\('\.\/lib\/tri-state\.js'\)/g, `require(${JSON.stringify(path.join(HOOKS, 'lib', 'tri-state.js'))})`)
     .replace(/require\('\.\/_shared\/gate-registry\.js'\)/g, `require(${JSON.stringify(path.join(HOOKS, '_shared', 'gate-registry.js'))})`)
     .replace(/require\('\.\/_shared\/hook-log\.js'\)/g, `require(${JSON.stringify(path.join(HOOKS, '_shared', 'hook-log.js'))})`)
+    .replace(/require\('\.\/_shared\/retired-hooks\.js'\)/g, `require(${JSON.stringify(path.join(HOOKS, '_shared', 'retired-hooks.js'))})`)
     .replace(/require\('\.\/_shared\/opt-in\.js'\)/g, `require(${JSON.stringify(path.join(HOOKS, '_shared', 'opt-in.js'))})`)
     .replace(/require\('\.\.\/scripts\/lib\/live-state-dir\.js'\)/g, `require(${JSON.stringify(path.join(REPO, 'scripts', 'lib', 'live-state-dir.js'))})`);
   const file = path.join(dir, 'stop-aggregator-lib.js');
@@ -829,36 +891,20 @@ test('slow hub: Stop reminders share one short cold-read budget and never block'
   assert.equal(fs.existsSync(callsLog), false, 'spent shared deadline must not start any fleet read');
 });
 
-// hooks.json at 23ce19828 Stop argv. pm-intake-b, inbox-drain-gate and pm-own-fault-gate are gone; fleet-stop
-// went away with 01MAKR2MQWD241R4T6S3KGD50Q — it is an unknown member to the new aggregator and is skipped,
-// while the remaining guards still block (this is the stale-registration case).
-const OLD_STOP = ['native-msg-record', 'operator-quote-source-guard', 'redo-on-reject', 'owner-question-guard', 'fleet-stop', 'pm-intake-b', 'askpm-remind', 'context-land-gate', 'inbox-drain-gate', 'per-turn-gate', 'pm-p0-stop-gate', 'pm-own-fault-gate', 'pm-backlog-stop-gate'];
-
-test('old Stop argv skips removed names and a remaining guard still blocks', () => {
-  const s = sid('oldstop');
-  const tp = transcript(s, ASK);
-  const cmd = `node ${path.join(HOOKS, 'stop-aggregator.js')} ${OLD_STOP.join(' ')}`;
-  const r = stop(cmd, payloadOf(s, tp, false), envFor());
-  assert.equal(r.json && r.json.decision, 'block');
-  assert.match(r.json.reason, /owner-question-guard/);
-  const patrol = readRows(PATROL).filter((x) => /unknown_member:/.test(x.reason || ''));
-  assert.ok(patrol.some((x) => x.reason.includes('pm-intake-b') && x.reason.includes('inbox-drain-gate') && x.reason.includes('pm-own-fault-gate')));
-});
-
 test('an explicit list of only unknown names returns empty after one patrol notice', async () => {
   const { run } = require('./stop-aggregator-lib.js');
   const patrol = path.join(SB, 'unknown-only-patrol.jsonl');
   fs.rmSync(patrol, { force: true });
   const env = envFor({ AUTOPILOT_PATROL_NOTICES: patrol });
-  const r = await run('{}', { env, dir: HOOKS, members: ['pm-intake-b', 'inbox-drain-gate', 'pm-own-fault-gate'] });
+  const r = await run('{}', { env, dir: HOOKS, members: ['never-a-hook-1', 'never-a-hook-2'] });
   assert.equal(r.stdout, '');
   assert.equal(r.exit, 0);
   const rows = readRows(patrol);
   assert.equal(rows.length, 1);
-  assert.match(rows[0].reason, /unknown_member: pm-intake-b,inbox-drain-gate,pm-own-fault-gate/);
+  assert.match(rows[0].reason, /unknown_member: never-a-hook-1,never-a-hook-2/);
 });
 
-test('a stubbed remaining member still blocks when the argv also names a removed member', async () => {
+test('a stubbed remaining member still blocks when the argv also names an unknown member', async () => {
   const { run } = require('./stop-aggregator-lib.js');
   const dir = path.join(SB, 'skip-stub');
   fs.mkdirSync(dir, { recursive: true });
@@ -867,7 +913,7 @@ test('a stubbed remaining member still blocks when the argv also names a removed
   fs.rmSync(patrol, { force: true });
   const s = sid('skipstub');
   const env = envFor({ AUTOPILOT_PATROL_NOTICES: patrol });
-  const r = await run(JSON.stringify({ session_id: s, stop_hook_active: false }), { env, dir, members: ['pm-intake-b', 'askpm-remind'] });
+  const r = await run(JSON.stringify({ session_id: s, stop_hook_active: false }), { env, dir, members: ['never-a-hook-3', 'askpm-remind'] });
   const j = JSON.parse(r.stdout);
   assert.equal(j.decision, 'block');
   assert.match(j.reason, /askpm-remind/);

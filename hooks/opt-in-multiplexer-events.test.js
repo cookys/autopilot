@@ -29,6 +29,21 @@ const MUX = path.join(__dirname, 'opt-in-multiplexer.js');
 const { EVENT_TABLE } = require(MUX);
 const { parseChainCommand, unwrapHookCommand } = require('../scripts/lib/chain-command.js');
 
+// The whole-chain test (below) runs the REAL post-tool-chain-lib.js runParallel in this
+// process. The lib destructures `spawn` from child_process at LOAD time — one spawn per
+// multiplexer child — so the fork counter must sit on child_process.spawn BEFORE the lib
+// is required; every child the chain would start is one entry in CHAIN_SPAWNS. (With the
+// opt-in-multiplexer as the only member, all other members run in-process, so spawn is
+// the only fork the chain makes.)
+const childProcess = require('node:child_process');
+const REAL_SPAWN = childProcess.spawn;
+const CHAIN_SPAWNS = [];
+childProcess.spawn = function countedSpawn(file, args, options) {
+  CHAIN_SPAWNS.push(`${file} ${(Array.isArray(args) ? args : args == null ? [] : [args]).join(' ')}`);
+  return REAL_SPAWN.call(this, file, args, options);
+};
+const { runParallel } = require('./post-tool-chain-lib.js');
+
 // Sandboxed env: the multiplexer reads ~/.autopilot/config.json through
 // opt-in.js — point HOME at a throwaway dir, never the real seat config.
 function sandboxEnv() {
@@ -281,6 +296,114 @@ test('payload gate: work-order-adopt spawns only for payloads that do real work 
   }
 });
 
+// ---------------------------------------------------------------------------
+// Whole chain (hookcpu7-1226): runParallel is what hooks.json actually starts. The
+// chain-level pre-filter (hasEnabled called WITH the parsed payload) is what must keep
+// an ORDINARY Bash call from forking the multiplexer child at all; the per-child payload
+// gate inside the multiplexer is only the second line. Forks are counted two ways:
+// the multiplexer fork itself via CHAIN_SPAWNS (top of file), and the member children
+// via the counting stubs under a fake CLAUDE_PLUGIN_ROOT (the multiplexer resolves its
+// children from CLAUDE_PLUGIN_ROOT, while its needsRun predicate stays the real
+// in-repo hooks/work-order-adopt.js).
+// ---------------------------------------------------------------------------
+
+function makeChainSandbox() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mux-chain-'));
+  const home = path.join(root, 'home');
+  const markerDir = path.join(root, 'markers');
+  const fakeHooks = path.join(root, 'plugin', 'hooks');
+  const countFile = path.join(root, 'member-spawns.log');
+  fs.mkdirSync(path.join(home, '.autopilot'), { recursive: true });
+  fs.mkdirSync(markerDir, { recursive: true });
+  fs.mkdirSync(fakeHooks, { recursive: true });
+  fs.writeFileSync(path.join(home, '.autopilot', 'config.json'), '{}\n');
+  // Counting stubs for the member children the (real) multiplexer would spawn.
+  for (const stem of ['work-order-adopt', 'plan-gap-hint']) {
+    fs.writeFileSync(
+      path.join(fakeHooks, `${stem}.js`),
+      `'use strict';\nconst fs = require('fs');\nfs.appendFileSync(${JSON.stringify(countFile)}, ${JSON.stringify(stem + '\n')});\n`,
+      { mode: 0o755 },
+    );
+  }
+  return {
+    root,
+    home,
+    markerDir,
+    memberSpawns: () => (fs.existsSync(countFile) ? fs.readFileSync(countFile, 'utf8').split('\n').filter(Boolean) : []),
+    clearMemberSpawns: () => fs.rmSync(countFile, { force: true }),
+    cleanup: () => fs.rmSync(root, { recursive: true, force: true }),
+  };
+}
+
+test('whole chain: an ordinary Bash forks nothing when the payload gate says no (and the run equals the hook-off run)', async () => {
+  const sbx = makeChainSandbox();
+  // runParallel reads this process's env and the multiplexer child inherits it, so the
+  // seat vars are saved and deleted for the whole test (same discipline as hasEnabled below).
+  const ENVS = new Set([
+    ...Object.keys(process.env).filter((k) => /^(AUTOPILOT_|FLEET_|CLAUDE_CODE_SESSION|CLAUDE_SESSION|CODEX_)/.test(k)),
+    'HOME', 'USERPROFILE', 'XDG_STATE_HOME', 'XDG_CONFIG_HOME', 'CLAUDE_PLUGIN_ROOT',
+    'AUTOPILOT_SESSION_MODE_DIR', 'AUTOPILOT_HOOK_WORK_ORDER_ADOPT', 'AUTOPILOT_HOOK_PLAN_GAP_HINT',
+  ]);
+  const saved = {};
+  const bash = (command) => JSON.stringify({
+    hook_event_name: 'PostToolUse', session_id: 's-chain', tool_name: 'Bash', tool_input: { command },
+  });
+  const runChain = (payload) => runParallel({ stdin: payload, members: ['opt-in-multiplexer'], event: 'PostToolUse' })
+    .then((r) => ({ code: r.code, out: r.out.toString('utf8'), err: r.err.toString('utf8') }));
+  try {
+    for (const k of ENVS) { saved[k] = process.env[k]; delete process.env[k]; }
+    Object.assign(process.env, {
+      HOME: sbx.home,
+      USERPROFILE: sbx.home,
+      XDG_STATE_HOME: path.join(sbx.root, 'state'),
+      XDG_CONFIG_HOME: path.join(sbx.root, 'config'),
+      CLAUDE_PLUGIN_ROOT: path.join(sbx.root, 'plugin'),
+      AUTOPILOT_SESSION_MODE_DIR: sbx.markerDir,
+      AUTOPILOT_HOOK_PLAN_GAP_HINT: '0',
+    });
+
+    // 1. work-order-adopt ON, ordinary command: the chain forks NOTHING — no multiplexer
+    //    child (CHAIN_SPAWNS) and no member child under it (stub log).
+    process.env.AUTOPILOT_HOOK_WORK_ORDER_ADOPT = '1';
+    CHAIN_SPAWNS.length = 0;
+    sbx.clearMemberSpawns();
+    const rOn = await runChain(bash('git status'));
+    assert.deepEqual(CHAIN_SPAWNS, [], 'ordinary Bash: runParallel must not fork the multiplexer');
+    assert.deepEqual(sbx.memberSpawns(), [], 'ordinary Bash: and no member child under it');
+    assert.equal(rOn.code, 0, rOn.err);
+    assert.equal(rOn.out, '');
+    assert.equal(rOn.err, '');
+
+    // 2. The same run with work-order-adopt OFF: identical result, still zero forks.
+    process.env.AUTOPILOT_HOOK_WORK_ORDER_ADOPT = '0';
+    CHAIN_SPAWNS.length = 0;
+    sbx.clearMemberSpawns();
+    const rOff = await runChain(bash('git status'));
+    assert.deepEqual(CHAIN_SPAWNS, []);
+    assert.deepEqual(sbx.memberSpawns(), []);
+    assert.deepEqual(rOn, rOff, 'the gate-skip run is identical to the hook-off run');
+
+    // 3. Negative: a fleet command needsRun accepts — the chain forks the multiplexer and
+    //    the multiplexer forks work-order-adopt: both counters really count.
+    process.env.AUTOPILOT_HOOK_WORK_ORDER_ADOPT = '1';
+    CHAIN_SPAWNS.length = 0;
+    sbx.clearMemberSpawns();
+    const rFleet = await runChain(bash(`fleet task progress ${GATE_ID} working`));
+    assert.equal(rFleet.code, 0, rFleet.err);
+    assert.equal(rFleet.out, '');
+    assert.equal(CHAIN_SPAWNS.length, 1, 'fleet command: exactly one child forked by the chain');
+    assert.match(CHAIN_SPAWNS[0], /opt-in-multiplexer\.js PostToolUse( --progress-fd=3)?$/, 'it is the multiplexer');
+    assert.deepEqual(sbx.memberSpawns(), ['work-order-adopt'], 'the forked multiplexer spawns the gated member');
+  } finally {
+    childProcess.spawn = REAL_SPAWN;
+    for (const k of ENVS) {
+      if (saved[k] === undefined) delete process.env[k];
+      else process.env[k] = saved[k];
+    }
+    sbx.cleanup();
+  }
+});
+
 test('hasEnabled: the payload gate is the post-tool-chain boundary; a missing payload keeps the old answer', () => {
   const { hasEnabled } = require(MUX);
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mux-hasenabled-'));
@@ -290,11 +413,13 @@ test('hasEnabled: the payload gate is the post-tool-chain boundary; a missing pa
   fs.mkdirSync(markerDir, { recursive: true });
   fs.writeFileSync(path.join(home, '.autopilot', 'config.json'), JSON.stringify({ hooks: { 'work-order-adopt': true } }));
 
-  const ENVS = [
-    'AUTOPILOT_CONFIG_FILE', 'AUTOPILOT_SESSION_MODE_DIR', 'AUTOPILOT_PARENT_SESSION_ID',
-    'AUTOPILOT_SESSION_ID', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_SESSION_ID', 'CODEX_THREAD_ID',
+  // Every seat/harness var of the seat families, not a fixed list: a NEW
+  // AUTOPILOT_/FLEET_/CLAUDE_CODE_SESSION/CLAUDE_SESSION/CODEX_ var in the runner's
+  // environment must not leak a session or a config pointer into the predicate.
+  const ENVS = new Set([
+    ...Object.keys(process.env).filter((k) => /^(AUTOPILOT_|FLEET_|CLAUDE_CODE_SESSION|CLAUDE_SESSION|CODEX_)/.test(k)),
     'HOME', 'USERPROFILE', 'XDG_STATE_HOME', 'XDG_CONFIG_HOME',
-  ];
+  ]);
   const saved = {};
   try {
     for (const k of ENVS) { saved[k] = process.env[k]; delete process.env[k]; }

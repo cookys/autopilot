@@ -974,6 +974,7 @@ const RULE = { empty: /\(rm-var-target\)/, home: /\(rm-home-root\)/, wrapped: /\
 const RM_DENY = {
   empty: [
     // options that cannot be read
+    `rm "$FLAGS" "$X"`,
     `rm "$FLAGS" "$X/sub"`,
     `rm $FLAGS "$X/sub"`,
     `rm -f $FLAGS "$X/sub"`,

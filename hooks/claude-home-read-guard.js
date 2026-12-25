@@ -4100,16 +4100,16 @@ const PLAIN_WRITE_FILE = `[A-Za-z0-9_./-]+\\.(?:jsonl|json|txt|js|ts|py|tsv|csv|
 const PLAIN_WRITE_OPENERS = [
   new RegExp(`^cat[ \t]*(?:>>|>)[ \t]*(?<f>${PLAIN_WRITE_FILE})[ \t]*<<'(?<w>[A-Za-z_][A-Za-z0-9_]*)'$`),
   new RegExp(`^cat[ \t]*<<'(?<w>[A-Za-z_][A-Za-z0-9_]*)'[ \t]*(?:>>|>)[ \t]*(?<f>${PLAIN_WRITE_FILE})$`),
-  new RegExp(`^tee[ \t]*(?<f>${PLAIN_WRITE_FILE})[ \t]*>[ \t]*/dev/null[ \t]*<<'(?<w>[A-Za-z_][A-Za-z0-9_]*)'$`),
-  new RegExp(`^tee[ \t]*(?<f>${PLAIN_WRITE_FILE})[ \t]*<<'(?<w>[A-Za-z_][A-Za-z0-9_]*)'$`),
+  new RegExp(`^tee[ \t]+(?<f>${PLAIN_WRITE_FILE})[ \t]*>[ \t]*/dev/null[ \t]*<<'(?<w>[A-Za-z_][A-Za-z0-9_]*)'$`),
+  new RegExp(`^tee[ \t]+(?<f>${PLAIN_WRITE_FILE})[ \t]*<<'(?<w>[A-Za-z_][A-Za-z0-9_]*)'$`),
 ];
 const PLAIN_WRITE_CONT = [
   new RegExp(`^wc[ \t]+-[lc][ \t]+(${PLAIN_WRITE_FILE})$`),
   new RegExp(`^ls[ \t]+-la?[ \t]+(${PLAIN_WRITE_FILE})$`),
   new RegExp(`^ls[ \t]+(${PLAIN_WRITE_FILE})$`),
   new RegExp(`^cat[ \t]+(${PLAIN_WRITE_FILE})$`),
-  new RegExp(`^head[ \t]+-n?[ \t]*[0-9]+[ \t]+(${PLAIN_WRITE_FILE})$`),
-  new RegExp(`^tail[ \t]+-n?[ \t]*[0-9]+[ \t]+(${PLAIN_WRITE_FILE})$`),
+  new RegExp(`^head[ \t]+(?:-[0-9]+|-n[ \t]*[0-9]+)[ \t]+(${PLAIN_WRITE_FILE})$`),
+  new RegExp(`^tail[ \t]+(?:-[0-9]+|-n[ \t]*[0-9]+)[ \t]+(${PLAIN_WRITE_FILE})$`),
   new RegExp(`^sed[ \t]+-n[ \t]+(?:'[0-9]+(?:,[0-9]+)?p'|[0-9]+(?:,[0-9]+)?p)[ \t]+(${PLAIN_WRITE_FILE})$`),
   new RegExp(`^sha256sum[ \t]+(${PLAIN_WRITE_FILE})$`),
   new RegExp(`^git[ \t]+add[ \t]+(${PLAIN_WRITE_FILE})$`),

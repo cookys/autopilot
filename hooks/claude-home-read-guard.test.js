@@ -3610,6 +3610,13 @@ test('01MAKTWEPZ85GNT0Z1P04M7VP0: plain file heredoc writes keep the body as dat
     ['目的檔叫 d/cat', `cat > d/cat <<'E'\n${B}\nE`],
     ['目的檔叫 .git/x.txt', `cat > .git/x.txt <<'E'\nhi\nE\ncat ${X}`],
     ['開頭命令是 ./d/cat', `./d/cat > brief.json <<'E'\n${B}\nE`],
+    ['tee 直接接檔名', `tee/run.py <<'E'\n${B}\nE`],
+    ['tee 直接接檔名加 /dev/null', `tee/run.py > /dev/null <<'E'\n${B}\nE`],
+    ['cat 直接接檔名', `cat/run.py <<'E'\n${B}\nE`],
+    ['後續 wc 直接接檔名', `cat > brief.json <<'E'\n${B}\nE\nwc/x.py`],
+    ['後續 ls 直接接檔名', `cat > brief.json <<'E'\n${B}\nE\nls/x.py`],
+    ['後續 head 負號與數字間有空格', `cat > brief.json <<'E'\n${B}\nE\nhead - 10 brief.json`],
+    ['後續 tail 負號與數字間有空格', `cat > brief.json <<'E'\n${B}\nE\ntail - 10 brief.json`],
     ['x=$$$ 開頭下一行讀設定', `x=$$$'body'\ncat ${X}`],
   ];
   for (const [name, command] of bad) {

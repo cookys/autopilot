@@ -163,6 +163,9 @@ fi
 export FLEET_HOOK_OFF=1 AUTOPILOT_HOOK_BRANCH_PROTECTION=1
 ln -s "$hooks/../scripts" "$box/scripts"
 cp "$hooks"/{post-tool-chain,post-tool-chain-lib,opt-in-multiplexer,stop-aggregator-lib}.js "$box/hooks/"
+# post-tool-chain-lib requires _shared/seat-cap.js, which since the hookfold merge
+# requires ../lib/ask-guard.js: the chain fixture needs the repo's hooks/lib too.
+cp -R "$hooks/lib" "$box/hooks/lib"
 cp "$hooks/opt-in-manifest.json" "$box/hooks/"
 for stem in ask-decision foreman-guard branch-protection inbox-drain-gate; do
   cp "$box/hooks/probe.js" "$box/hooks/$stem.js"

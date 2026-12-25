@@ -25,6 +25,7 @@ opt-in-multiplexer
 operator-quote-source-guard
 past-reference-recall
 per-turn-gate
+per-turn-gate-subagent
 plan-gap-hint
 plan-receipt
 pm-backlog-stop-gate

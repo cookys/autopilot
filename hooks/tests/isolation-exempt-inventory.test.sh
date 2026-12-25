@@ -58,11 +58,9 @@ dispatch-hetero-sandbox-hide-paths
 dispatch-hetero-sandbox-notmux
 dispatch-hetero-watchdog-followups
 dispatch-kimi
-dispatch-lifecycle-residue-mission
 dispatch-plan-review
 dispatch-review-b
 dispatch-review-blind-kimi-agy
-dispatch-review-c
 dispatch-review-head-sha-lock
 dispatch-worker-pidns
 engine-qualify-a
@@ -100,7 +98,6 @@ scripts/engine-qualify-discuss.test.js
 scripts/engine-qualify-impl-cn.test.js
 scripts/engine-qualify-impl-concurrency.test.js
 scripts/engine-qualify-impl-hardening.test.js
-scripts/engine-qualify-impl.test.js
 scripts/engine-qualify-progress.test.js
 scripts/engine-qualify-resume.test.js
 scripts/engine-qualify-tool-attempt.test.js
@@ -170,7 +167,7 @@ CENSUS="$(printf '%s\n%s\n%s\n%s' "$ACTUAL_LIST" "$SCRIPTS_LIST" "$HOOKS_JS_LIST
 EXPECTED_SORTED="$(printf '%s\n' "$EXPECTED_LIST" | LC_ALL=C sort)"
 
 assert_contains "$EXPECTED_SORTED" "isolate-self" "expected list includes the isolation tooling's own test"
-assert_eq "$(printf '%s\n' "$EXPECTED_SORTED" | grep -c .)" "97" "expected list: 69 hooks/tests suites + 27 scripts suites + 1 evals suite"
+assert_eq "$(printf '%s\n' "$EXPECTED_SORTED" | grep -c .)" "94" "expected list: 67 hooks/tests suites + 26 scripts suites + 1 evals suite"
 
 MISSING="$(comm -23 <(printf '%s\n' "$EXPECTED_SORTED") <(printf '%s\n' "$CENSUS"))"
 EXTRA="$(comm -13 <(printf '%s\n' "$EXPECTED_SORTED") <(printf '%s\n' "$CENSUS"))"

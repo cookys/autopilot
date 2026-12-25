@@ -4,7 +4,9 @@
 // REVIEW/EXAM seat runs under (dispatch-review.sh opencode branch and
 // qualification-review-provider.js opencode kind). The implementer rail
 // (dispatch-hetero.sh) uses the write-capable `implement` profile from the same
-// buildPlan(); that profile still isolates plugin install off the checkout.
+// buildPlan(); that profile isolates plugin install off the checkout AND the writable
+// state (opencode.db + snapshot/) into a per-run XDG_DATA_HOME under the plan root
+// (stageDataHome) — previously it ran under the operator's real XDG_DATA_HOME.
 //
 // Facts (live adversarial probe 2026-10-16, opencode 1.19.2, model
 // opencode-go/muse-spark-1.3-contributor; permission docs
@@ -37,8 +39,10 @@
 // CLI:
 //   node opencode-containment.js version --bin <bin>       print v1|v2 (exit 1 + reason on an unknown major)
 //   node opencode-containment.js plan --bin B --model M [--effort E] --profile review|probe|implement
-//        [--root R] [--cwd D] [--version-string S] --out DIR
+//        [--root R] [--cwd D] [--version-string S] [--sealed] --out DIR
 //        write DIR/{argv.nul,env.nul,cwd,adaptor}; env.nul = `env(1)` operands (`-u K`, `K=V`)
+//        probe/implement need --root (per-run XDG_DATA_HOME under R/data carrying the login);
+//        --sealed stages nothing (OPENCODE_SEAL=1: the sandbox supplies the worker env)
 //   node opencode-containment.js assert-plan DIR             exit 0 iff DIR's argv/env/cwd are the locked shape
 //   node opencode-containment.js config               print the canonical OPENCODE_CONFIG_CONTENT JSON
 //   node opencode-containment.js agent                print the agent name
@@ -172,6 +176,29 @@ function filterAuthForCopy(parsed, model) {
   return { ok: true, filtered };
 }
 
+// Carry the opencode login (the v1 shape: an auth.json file) from <dataRoot>/opencode/ into
+// <destDataDir>/auth.json. Only entries that pass filterAuthForCopy travel; a refusal throws
+// BEFORE any byte is written (reason names the source path and cause only, never credential
+// content). A missing source is left absent (opencode reports the missing login). Shared by
+// the contained seat (prepareHome) and the write-capable profiles' per-run data home, so the
+// copy rules live in exactly one place. Returns true when a copy was written.
+function copyAuthForDataDir(dataRoot, destDataDir, model) {
+  const src = path.join(dataRoot || path.join(os.homedir(), '.local', 'share'), 'opencode', 'auth.json');
+  let raw;
+  try { raw = fs.readFileSync(src, 'utf8'); } catch { return false; } /* no credential: opencode will report it */
+  let parsed;
+  try { parsed = JSON.parse(raw); } catch {
+    throw new Error(`opencode auth.json at ${src} is not valid JSON — refusing to copy (see docs/dev/login-copies.md)`);
+  }
+  const verdict = filterAuthForCopy(parsed, model);
+  if (!verdict.ok) throw new Error(verdict.reason);
+  fs.mkdirSync(destDataDir, { recursive: true, mode: 0o700 });
+  const dst = path.join(destDataDir, 'auth.json');
+  fs.writeFileSync(dst, JSON.stringify(verdict.filtered) + '\n', { mode: 0o600 });
+  fs.chmodSync(dst, 0o600);
+  return true;
+}
+
 // Clean HOME/XDG tree under <root>/home holding only auth.json copied from dataRoot
 // (dataRoot = the XDG data dir that holds opencode/auth.json). Returns the env overrides.
 // `model` (provider/model) decides which provider the seat needs; without it, any
@@ -183,20 +210,7 @@ function prepareHome(root, dataRoot, model) {
   fs.mkdirSync(path.join(home, '.config'), { recursive: true });
   fs.mkdirSync(path.join(home, '.local', 'state'), { recursive: true });
   fs.mkdirSync(path.join(home, '.cache'), { recursive: true });
-  const src = path.join(dataRoot || path.join(os.homedir(), '.local', 'share'), 'opencode', 'auth.json');
-  let raw;
-  try { raw = fs.readFileSync(src, 'utf8'); } catch { /* no credential: opencode will report it */ }
-  if (raw !== undefined) {
-    let parsed;
-    try { parsed = JSON.parse(raw); } catch {
-      throw new Error(`opencode auth.json at ${src} is not valid JSON — refusing to copy (see docs/dev/login-copies.md)`);
-    }
-    const verdict = filterAuthForCopy(parsed, model);
-    if (!verdict.ok) throw new Error(verdict.reason);
-    const dst = path.join(dataDir, 'auth.json');
-    fs.writeFileSync(dst, JSON.stringify(verdict.filtered) + '\n', { mode: 0o600 });
-    fs.chmodSync(dst, 0o600);
-  }
+  copyAuthForDataDir(dataRoot, dataDir, model);
   return {
     HOME: home,
     XDG_CONFIG_HOME: path.join(home, '.config'),
@@ -353,38 +367,86 @@ function containsOauthEntry(value) {
   return Object.values(value).some(containsOauthEntry);
 }
 
-// v2 credentials live in opencode.db: export from the REAL environment, import under the
-// clean one, delete the export file whatever happens (it holds secrets in plaintext).
+// v2 credentials live in opencode.db, not a file: `auth export --standalone` runs under the
+// REAL environment into a 0600 file that the caller deletes whatever happens. The export
+// format has no reliable field schema: a credential object of type "oauth" anywhere in the
+// tree means an account login is present, even if unused. Stop instead of importing the
+// whole export (refusal messages name path + cause only, never credential content).
+function authExportV2(bin, realEnv, exp) {
+  const { spawnSync } = require('child_process');
+  const fd = fs.openSync(exp, 'w', 0o600);
+  let r;
+  try {
+    r = spawnSync(bin, ['auth', 'export', '--standalone'], { env: realEnv || process.env, stdio: ['ignore', fd, 'pipe'], encoding: 'utf8', timeout: 120000 });
+  } finally { fs.closeSync(fd); }
+  if (r.error || r.status !== 0) throw new Error(`opencode auth export failed: ${r.error ? r.error.message : `rc=${r.status} ${String(r.stderr || '').slice(0, 200)}`}`);
+  let exported;
+  try { exported = JSON.parse(fs.readFileSync(exp, 'utf8')); } catch {
+    throw new Error('opencode auth export is not valid JSON — refusing to import (see docs/dev/login-copies.md)');
+  }
+  if (containsOauthEntry(exported)) {
+    throw new Error('opencode auth export contains an account login item (type "oauth") — refusing to import (see docs/dev/login-copies.md)');
+  }
+}
+
+// `auth import --standalone` under realEnv plus the caller's env overrides. The contained
+// seat passes the clean HOME tree; the write-capable profiles pass only XDG_DATA_HOME so the
+// operator's HOME / config home stay in place (the implementer's tools need them). The
+// import's project dir is the empty `work` scratch (opencode 2.x works in $PWD, and the
+// caller's directory must not become its project dir); a git-worktree cwd refuses.
+function authImportV2(bin, realEnv, overrides, exp, work) {
+  const { spawnSync } = require('child_process');
+  const importEnv = { ...(realEnv || process.env), ...overrides };
+  for (const k of CLEARED_ENV) delete importEnv[k];
+  delete importEnv.OPENCODE_CONFIG_CONTENT;
+  importEnv.OPENCODE_DISABLE_PROJECT_CONFIG = '1';
+  if (insideGitWorktree(work)) throw new Error('opencode auth import cwd is under a git worktree');
+  importEnv.PWD = work;
+  const i = spawnSync(bin, ['auth', 'import', '--standalone', exp], { env: importEnv, stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8', timeout: 120000, cwd: work });
+  if (i.error || i.status !== 0) throw new Error(`opencode auth import failed: ${i.error ? i.error.message : `rc=${i.status} ${String(i.stderr || '').slice(0, 200)}`}`);
+}
+
+// The v2 contained seat: the clean HOME/XDG tree gets the credentials through the export ->
+// import dance; the export file (plaintext secrets) is deleted whatever happens.
 function prepareHomeV2(root, { bin, realEnv }) {
   const clean = makeCleanHome(root);
   const exp = path.join(root, 'auth-export.json');
-  const { spawnSync } = require('child_process');
   try {
-    const fd = fs.openSync(exp, 'w', 0o600);
-    let r;
-    try {
-      r = spawnSync(bin, ['auth', 'export', '--standalone'], { env: realEnv || process.env, stdio: ['ignore', fd, 'pipe'], encoding: 'utf8', timeout: 120000 });
-    } finally { fs.closeSync(fd); }
-    if (r.error || r.status !== 0) throw new Error(`opencode auth export failed: ${r.error ? r.error.message : `rc=${r.status} ${String(r.stderr || '').slice(0, 200)}`}`);
-    let exported;
-    try { exported = JSON.parse(fs.readFileSync(exp, 'utf8')); } catch {
-      throw new Error('opencode auth export is not valid JSON — refusing to import (see docs/dev/login-copies.md)');
-    }
-    if (containsOauthEntry(exported)) {
-      throw new Error('opencode auth export contains an account login item (type "oauth") — refusing to import (see docs/dev/login-copies.md)');
-    }
-    const cleanEnv = { ...(realEnv || process.env), ...clean };
-    for (const k of CLEARED_ENV) delete cleanEnv[k];
-    delete cleanEnv.OPENCODE_CONFIG_CONTENT;
-    cleanEnv.OPENCODE_DISABLE_PROJECT_CONFIG = '1';
-    // opencode 2.x works in $PWD: the caller's PWD (the dispatcher's own repo) must not become the import's project dir
-    const work = path.join(root, 'work');
-    if (insideGitWorktree(work)) throw new Error('opencode auth import cwd is under a git worktree');
-    cleanEnv.PWD = work;
-    const i = spawnSync(bin, ['auth', 'import', '--standalone', exp], { env: cleanEnv, stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8', timeout: 120000, cwd: path.join(root, 'work') });
-    if (i.error || i.status !== 0) throw new Error(`opencode auth import failed: ${i.error ? i.error.message : `rc=${i.status} ${String(i.stderr || '').slice(0, 200)}`}`);
+    authExportV2(bin, realEnv, exp);
+    authImportV2(bin, realEnv, clean, exp, path.join(root, 'work'));
   } finally { fs.rmSync(exp, { force: true }); }
   return clean;
+}
+
+// ── per-run data home for the write-capable profiles (implement / probe) ──────────────
+// opencode keeps its writable state under $XDG_DATA_HOME/opencode: opencode.db and
+// snapshot/ (v1 also auth.json). implement/probe used to run under the operator's real
+// XDG_DATA_HOME and grew it ~19 GB in three days. Every non-sealed plan now stages its own
+// data home under the plan root (mktemp -t at the caller: the existing temp-root selection,
+// on the big scratch disk, reaped with the run) and overrides ONLY XDG_DATA_HOME — HOME /
+// XDG_CONFIG_HOME stay the operator's. The login travels in through the same gates as the
+// contained seat (v1: the shared auth.json copy; v2: the prepareHomeV2 export/import dance
+// with only XDG_DATA_HOME moved); a refusal throws (path + cause, never credential content)
+// and there is NO fallback to the real data dir. Sealed plans (OPENCODE_SEAL=1) stage
+// nothing: the sandbox supplies the worker's env/home and the plan's env is never applied.
+function dataHomeDir(root) { return path.join(root, 'data'); }
+
+function stageDataHome({ root, adaptor, bin, base, dataRoot, model }) {
+  if (adaptor === 'v2') {
+    const exp = path.join(root, 'auth-export.json');
+    const work = path.join(root, 'work');
+    fs.mkdirSync(work, { recursive: true });
+    try {
+      authExportV2(bin, base, exp);
+      authImportV2(bin, base, { XDG_DATA_HOME: dataHomeDir(root) }, exp, work);
+    } finally { fs.rmSync(exp, { force: true }); }
+  } else {
+    copyAuthForDataDir(
+      dataRoot || base.XDG_DATA_HOME || path.join(base.HOME || os.homedir(), '.local', 'share'),
+      path.join(dataHomeDir(root), 'opencode'),
+      model);
+  }
+  return { XDG_DATA_HOME: dataHomeDir(root) };
 }
 
 function realHomeDir() { try { return os.userInfo().homedir; } catch { return os.homedir(); } }
@@ -479,10 +541,13 @@ function implementConfigV2(base) {
 
 // The one place that decides argv / env / cwd for an opencode call.
 //   profile review    contained deny-all seat (empty cwd, clean home)         -> root required
-//   profile probe     reachability probe; v1 = `--agent plan` as before; v2 = the contained seat
-//   profile implement write-capable implementer in `cwd` (no containment; not a review seat)
+//   profile probe     reachability probe; v1 = `--agent plan`; v2 = the contained seat;
+//                     root required (per-run data home, except sealed)
+//   profile implement write-capable implementer in `cwd` (no containment; not a review seat);
+//                     root required (per-run data home under root/data, except sealed: the
+//                     sandbox supplies the worker env and the plan stages nothing)
 // Returns { adaptor, version, profile, args, env:{set,unset}, cwd }.
-function buildPlan({ bin, model, effort, profile, root, cwd, baseEnv, versionString, dataRoot }) {
+function buildPlan({ bin, model, effort, profile, root, cwd, baseEnv, versionString, dataRoot, sealed }) {
   if (!['review', 'probe', 'implement'].includes(profile)) throw new Error(`unknown opencode profile "${profile}"`);
   if (!model) throw new Error('opencode model is required');
   const base = baseEnv || process.env;
@@ -492,9 +557,11 @@ function buildPlan({ bin, model, effort, profile, root, cwd, baseEnv, versionStr
   if (adaptor === 'v1') {
     if (profile === 'implement') {
       if (!cwd) throw new Error('implement profile needs a cwd');
+      if (!root) throw new Error('implement profile needs a root');
       plan.args = ['run', '--dir', cwd, '--pure', '-m', model, ...(variant ? ['--variant', variant] : []), '--format', 'json'];
       plan.env = {
         set: {
+          ...(!sealed ? stageDataHome({ root, adaptor, bin, base, dataRoot, model }) : {}),
           ...isolateImplementPluginInstall(cwd, root, base),
           OPENCODE_CONFIG_CONTENT: implementConfigV1(base),
         },
@@ -502,8 +569,10 @@ function buildPlan({ bin, model, effort, profile, root, cwd, baseEnv, versionStr
       };
     } else if (profile === 'probe') {
       if (!cwd) throw new Error('probe profile needs a cwd');
+      if (!root) throw new Error('probe profile needs a root');
       plan.args = ['run', '--dir', cwd, '--pure', '-m', model, '--agent', 'plan'];
       if (variant) plan.args.push('--variant', variant);
+      plan.env = { set: !sealed ? stageDataHome({ root, adaptor, bin, base, dataRoot, model }) : {}, unset: [] };
     } else {
       if (!root) throw new Error('review profile needs a root');
       const work = path.join(root, 'work');
@@ -518,8 +587,9 @@ function buildPlan({ bin, model, effort, profile, root, cwd, baseEnv, versionStr
   // v2
   if (profile === 'implement') {
     if (!cwd) throw new Error('implement profile needs a cwd');
+    if (!root) throw new Error('implement profile needs a root');
     plan.args = ['run', '--standalone', '-m', variant ? `${model}#${variant}` : model, '--format', 'json'];
-    plan.env = { set: { PWD: cwd, ...isolateImplementPluginInstall(cwd, root, base), OPENCODE_CONFIG_CONTENT: implementConfigV2(base) }, unset: [] };   // v2 resolves its project dir from $PWD, not getcwd() (spike 2026-10-18)
+    plan.env = { set: { ...(!sealed ? stageDataHome({ root, adaptor, bin, base, dataRoot, model }) : {}), PWD: cwd, ...isolateImplementPluginInstall(cwd, root, base), OPENCODE_CONFIG_CONTENT: implementConfigV2(base) }, unset: [] };   // v2 resolves its project dir from $PWD, not getcwd() (spike 2026-10-18)
     return plan;
   }
   if (!root) throw new Error(`${profile} profile needs a root`);
@@ -574,6 +644,7 @@ module.exports = {
   prepareHomeV2, insideGitWorktree, assertLocked, assertLockedV2, extractText, auditEvents, detectAdaptor,
   buildPlan, assertPlan, applyEnv, envOperands, parseEnvOperands, variantFor, filterAuthForCopy,
   isolateImplementPluginInstall, checkoutPluginInstallAllowed, CHECKOUT_PLUGIN_INSTALL_SEAM,
+  copyAuthForDataDir, authExportV2, authImportV2, dataHomeDir, stageDataHome,
 };
 
 if (require.main === module) {
@@ -593,6 +664,7 @@ if (require.main === module) {
       const plan = buildPlan({
         bin: opt('--bin'), model: opt('--model'), effort: opt('--effort'), profile: opt('--profile'),
         root: opt('--root'), cwd: opt('--cwd'), versionString: opt('--version-string'),
+        sealed: argv.includes('--sealed'),
       });
       fs.mkdirSync(out, { recursive: true });
       fs.writeFileSync(path.join(out, 'argv.nul'), plan.args.map((a) => `${a}\0`).join(''));

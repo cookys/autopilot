@@ -21,6 +21,19 @@ export AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS_DIR"
 export DISPATCH_QUIET=1
 ARGV_LOG="$TEST_TMP/argv.log"
 STDIN_LOG="$TEST_TMP/stdin.log"
+ENV_LOG="$TEST_TMP/env.log"
+# Fake HOME + TMPDIR for the whole suite (same pattern as dispatch-hetero-opencode-seal.test.sh):
+# the fake engines write their opencode.db exactly where the effective XDG_DATA_HOME points
+# (falling back to the home data dir, like the real CLI), so nothing may ever reach the
+# operator's real home, and the per-run data home (Fleet-Task 01MABH0WT8971NYHZPV4TY36HK)
+# must land under this TMPDIR, where the assertions can see it.
+OC_HOME="$TEST_TMP/home"
+OC_TMP="$TEST_TMP/tmp"
+mkdir -p "$OC_HOME/.local/share/opencode" "$OC_TMP"
+printf '%s\n' '{"opencode-go":{"type":"api","key":"FAKE-OC-API-KEY-NOT-REAL"}}' > "$OC_HOME/.local/share/opencode/auth.json"
+export HOME="$OC_HOME"
+export TMPDIR="$OC_TMP"
+unset XDG_DATA_HOME
 
 # Stub opencode: records argv + stdin, honors --dir, writes a file (committed path).
 STUB_OK="$TEST_TMP/opencode-ok"
@@ -29,6 +42,14 @@ cat > "$STUB_OK" <<__EOF1
 if [ "\$1" = "--version" ]; then echo 1.19.2; exit 0; fi
 printf '%s\n' "\$*" > "$ARGV_LOG"
 cat > "$STDIN_LOG"
+# The real opencode keeps its writable state (opencode.db + snapshot/) under
+# \$XDG_DATA_HOME/opencode, falling back to the home data dir — simulate that, and log the
+# effective locations (XDG_DATA_HOME must be the per-run data home, never the home data dir).
+dbhome="\${XDG_DATA_HOME:-\$HOME/.local/share}/opencode"
+mkdir -p "\$dbhome/snapshot"
+printf 'db' > "\$dbhome/opencode.db"
+printf 'x' > "\$dbhome/snapshot/s1"
+printf 'XDG_DATA_HOME=%s\nHOME=%s\nDB_DIR=%s\n' "\${XDG_DATA_HOME:-UNSET}" "\${HOME:-UNSET}" "\$dbhome" > "$ENV_LOG"
 dir=""
 while [ \$# -gt 0 ]; do case "\$1" in --dir) dir="\$2"; shift 2 ;; *) shift ;; esac; done
 [ -n "\$dir" ] || { echo "no --dir" >&2; exit 9; }
@@ -49,16 +70,33 @@ printf '%s\n' '{"type":"text","part":{"text":"nothing to do"}}'
 __EOF2
 chmod +x "$STUB_NOOP"
 
-# Stub opencode: exits non-zero.
+# Stub opencode: exits non-zero. Writes its db first (a failed run still leaves its
+# writable state behind — the rail must reap the per-run data home, not the home data dir).
 STUB_FAIL="$TEST_TMP/opencode-fail"
 cat > "$STUB_FAIL" <<'__EOF3'
 #!/usr/bin/env bash
 [ "$1" = "--version" ] && { echo 1.19.2; exit 0; }
 cat >/dev/null
+dbhome="${XDG_DATA_HOME:-$HOME/.local/share}/opencode"
+mkdir -p "$dbhome/snapshot"
+printf 'db' > "$dbhome/opencode.db"
 echo "provider error" >&2
 exit 1
 __EOF3
 chmod +x "$STUB_FAIL"
+
+# Stub opencode: writes its db, then hangs (timeout scenario: the watchdog kills it).
+STUB_HANG="$TEST_TMP/opencode-hang"
+cat > "$STUB_HANG" <<__EOFH
+#!/usr/bin/env bash
+[ "\$1" = "--version" ] && { echo 1.19.2; exit 0; }
+cat >/dev/null
+dbhome="\${XDG_DATA_HOME:-\$HOME/.local/share}/opencode"
+mkdir -p "\$dbhome/snapshot"
+printf 'db' > "\$dbhome/opencode.db"
+sleep 60
+__EOFH
+chmod +x "$STUB_HANG"
 
 # 1) committed path
 OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --runner opencode --model opencode-go/muse-spark-1.3-contributor --branch feat/oc-ok --prompt-file "$PROMPT" --opencode-bin "$STUB_OK" --context-window off 2>&1)"
@@ -112,9 +150,22 @@ STUB_V2="$TEST_TMP/opencode-v2"
 cat > "$STUB_V2" <<__EOFV2
 #!/usr/bin/env bash
 if [ "\$1" = "--version" ]; then echo v2.0.32; exit 0; fi
+# v2 credentials live in opencode.db under the effective XDG_DATA_HOME; the plan stages
+# them through export (real env) -> import (staged env), like the real CLI.
+if [ "\$1" = "auth" ] && [ "\$2" = "export" ]; then printf '{"credential":"FAKE-V2-CRED-NOT-REAL"}'; exit 0; fi
+if [ "\$1" = "auth" ] && [ "\$2" = "import" ]; then
+  mkdir -p "\${XDG_DATA_HOME}/opencode"
+  cp "\$4" "\${XDG_DATA_HOME}/opencode/imported.json"
+  exit 0
+fi
 printf '%s\n' "\$*" > "$ARGV_LOG"
 pwd > "$ARGV_LOG.cwd"
 cat > "$STDIN_LOG"
+dbhome="\${XDG_DATA_HOME:-\$HOME/.local/share}/opencode"
+mkdir -p "\$dbhome/snapshot"
+printf 'db' > "\$dbhome/opencode.db"
+printf 'x' > "\$dbhome/snapshot/s1"
+printf 'XDG_DATA_HOME=%s\nHOME=%s\nDB_DIR=%s\n' "\${XDG_DATA_HOME:-UNSET}" "\${HOME:-UNSET}" "\$dbhome" > "$ENV_LOG"
 echo opencode-v2-edited > oc_v2_out.txt
 printf '%s\n' '{"type":"step_start","timestamp":1}'
 __EOFV2
@@ -153,5 +204,41 @@ OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --runner auto --model opencode-go/
 assert_not_contains "$OUT" '"runner": "opencode"' "auto never routes a provider/model id to opencode"
 OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --runner bogus --model x --branch feat/oc-enum --prompt-file "$PROMPT" 2>&1)"
 assert_contains "$OUT" 'pi|cursor|opencode' "runner enum error names opencode"
+
+# 5) Per-run data home (Fleet-Task 01MABH0WT8971NYHZPV4TY36HK): the fake engines write
+# opencode.db + snapshot/ exactly where the effective XDG_DATA_HOME points (falling back to
+# the home data dir, like the real CLI). The plan must stage a per-run data home under the
+# temp root (mktemp -t -> this suite's TMPDIR) and reap it on complete / engine failure /
+# timeout; HOME is not overridden and the home data dir must never receive a db.
+oc_plan_residue() { find "$OC_TMP" -maxdepth 1 -name 'dispatch-hetero-opencode-plan-*' -print 2>/dev/null; }
+oc_home_db_gone() { [ ! -e "$OC_HOME/.local/share/opencode/opencode.db" ] && [ ! -e "$OC_HOME/.local/share/opencode/snapshot" ]; }
+
+# 5a) complete: the db lands in the per-run data home, the home data dir stays clean
+OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --runner opencode --model opencode-go/muse-spark-1.3-contributor --branch feat/oc-data-ok --prompt-file "$PROMPT" --opencode-bin "$STUB_OK" --context-window off 2>&1)"
+assert_contains "$OUT" '"status": "committed"' "data home: complete path still commits"
+assert_contains "$(cat "$ENV_LOG")" "XDG_DATA_HOME=$OC_TMP/dispatch-hetero-opencode-plan-" "data home: XDG_DATA_HOME is under the temp root"
+assert_contains "$(cat "$ENV_LOG")" "HOME=$OC_HOME" "data home: HOME unchanged"
+assert_contains "$(cat "$ENV_LOG")" "DB_DIR=$OC_TMP/dispatch-hetero-opencode-plan-" "data home: the engine's db landed in the per-run data home"
+oc_home_db_gone && assert_eq ok ok "data home: no opencode.db in the home data dir" || fail "opencode.db leaked into the home data dir"
+assert_eq "0" "$(oc_plan_residue | wc -l | tr -d ' ')" "data home: no plan/data dir left after a complete run"
+
+# 5b) engine failure: the data home is reaped as well
+OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --runner opencode --model opencode-go/muse-spark-1.3-contributor --branch feat/oc-data-fail --prompt-file "$PROMPT" --opencode-bin "$STUB_FAIL" --context-window off 2>&1)"
+assert_contains "$OUT" '"status": "question_suspected"' "data home: failure path still classifies question_suspected"
+oc_home_db_gone && assert_eq ok ok "data home (fail): no opencode.db in the home data dir" || fail "opencode.db leaked into the home data dir (failure path)"
+assert_eq "0" "$(oc_plan_residue | wc -l | tr -d ' ')" "data home: no plan/data dir left after an engine failure"
+
+# 5c) timeout: the watchdog kill still leaves no data home behind
+OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --runner opencode --model opencode-go/muse-spark-1.3-contributor --branch feat/oc-data-to --prompt-file "$PROMPT" --opencode-bin "$STUB_HANG" --context-window off --timeout 3s 2>&1)"
+assert_contains "$OUT" '"timed_out": true' "data home: the run is classified as a timeout"
+oc_home_db_gone && assert_eq ok ok "data home (timeout): no opencode.db in the home data dir" || fail "opencode.db leaked into the home data dir (timeout path)"
+assert_eq "0" "$(oc_plan_residue | wc -l | tr -d ' ')" "data home: no plan/data dir left after a timeout"
+
+# 5d) v2: the same isolation (the export/import stages into the data home, db never in the home)
+OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --runner opencode --model opencode-go/muse-spark-1.3-contributor --branch feat/oc-data-v2 --prompt-file "$PROMPT" --opencode-bin "$STUB_V2" --context-window off 2>&1)"
+assert_contains "$OUT" '"status": "committed"' "data home (v2): complete path still commits"
+assert_contains "$(cat "$ENV_LOG")" "XDG_DATA_HOME=$OC_TMP/dispatch-hetero-opencode-plan-" "data home (v2): XDG_DATA_HOME is under the temp root"
+oc_home_db_gone && assert_eq ok ok "data home (v2): no opencode.db in the home data dir" || fail "opencode.db leaked into the home data dir (v2)"
+assert_eq "0" "$(oc_plan_residue | wc -l | tr -d ' ')" "data home (v2): no plan/data dir left"
 
 finalize_test

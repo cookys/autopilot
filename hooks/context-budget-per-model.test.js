@@ -90,11 +90,6 @@ test('bad entries: unknown key, non-positive-integer value, non-object entry war
   assert.deepStrictEqual(read(top, {}, 'claude-fable-5').warnings, []);
 });
 
-test('a per_model pair with t1 >= t2 is named in warnings', () => {
-  const c = read({ context_budget: { per_model: { 'm-*': { t1: 300_000, t2: 200_000 } } } }, {}, 'm-1');
-  assert.ok(c.warnings.some((x) => /per_model "m-\*": t1 300000 >= t2 200000/.test(x)), String(c.warnings));
-});
-
 test('applyPerModel works on an already-read cfg (what the hook does once it learns the model)', () => {
   const base = read(top, {});
   assert.strictEqual(base.t2, 350_000);
@@ -123,9 +118,9 @@ function runHook(config, model, extraEnv = {}) {
   const cfgFile = path.join(dir, 'config.json');
   fs.writeFileSync(cfgFile, JSON.stringify(config));
   const tpath = path.join(dir, 't.jsonl');
-  fs.writeFileSync(tpath, `${usageLine(160_000)}\n`);
+  fs.writeFileSync(tpath, `${usageLine(210_000)}\n`);
   const sid = 'pm-session';
-  const seed = { calls: 0, lastT1Context: 0, lastT2Context: 0, lastContext: 0, observedMax: 0, knownWindow: 1_000_000 };
+  const seed = { calls: 0, lastT1Context: 0, lastT2Context: 0, lastContext: 0, observedMax: 0 };
   if (model) seed.knownModel = model;
   fs.writeFileSync(path.join(dir, `${sid}.json`), JSON.stringify(seed));
   const env = {
@@ -135,17 +130,16 @@ function runHook(config, model, extraEnv = {}) {
   };
   for (const k of ['AUTOPILOT_CONTEXT_BUDGET_MODE', 'AUTOPILOT_CONTEXT_BUDGET_T1', 'AUTOPILOT_CONTEXT_BUDGET_T2']) delete env[k];
   Object.assign(env, extraEnv);
-  return spawnSync('node', [HOOK], { input: JSON.stringify({ transcript_path: tpath, session_id: sid }), encoding: 'utf8', env });
+  return { ...spawnSync('node', [HOOK], { input: JSON.stringify({ transcript_path: tpath, session_id: sid }), encoding: 'utf8', env }), dir };
 }
 
-test('hook: the remembered model picks the tiers (fable T1 150k fires at 160k; opus 200k stays quiet)', () => {
-  const cfg = { context_budget: { t1: 200_000, t2: 250_000, per_model: PER_MODEL } };
-  const fable = runHook(cfg, 'claude-fable-5');
-  assert.match(fable.stderr, /Context budget T1: .*threshold 150k/);
-  // negative controls: another model, no model id, and env T1 all keep T1 from firing at 160k
+test('hook: the remembered model picks the tiers (fable T2 200k fires at 210k; opus 250k stays quiet)', () => {
+  const cfg = { context_budget: { t2: 250_000, soft_trigger: 0, per_model: PER_MODEL } };
+  assert.match(runHook(cfg, 'claude-fable-5').stderr, /Context budget T2/);
+  // negative controls: another model, no model id, and env T2 all stay quiet at 210k
   assert.doesNotMatch(runHook(cfg, 'claude-opus-4-8[1m]').stderr, /Context budget T/);
   assert.doesNotMatch(runHook(cfg, undefined).stderr, /Context budget T/);
-  assert.doesNotMatch(runHook(cfg, 'claude-fable-5', { AUTOPILOT_CONTEXT_BUDGET_T1: '300000', AUTOPILOT_CONTEXT_BUDGET_T2: '400000' }).stderr, /Context budget T/);
+  assert.doesNotMatch(runHook(cfg, 'claude-fable-5', { AUTOPILOT_CONTEXT_BUDGET_T2: '400000' }).stderr, /Context budget T/);
 });
 
 test('hook: model.id of the fresh statusline live file picks the tiers', () => {
@@ -160,8 +154,10 @@ test('hook: model.id of the fresh statusline live file picks the tiers', () => {
       model: { id: modelId },
       context_window: { context_window_size: 1_000_000, total_input_tokens: 160_000 },
     }));
-    return runHook(cfg, undefined, { AUTOPILOT_LIVE_DIR: live });
+    const r = runHook(cfg, undefined, { AUTOPILOT_LIVE_DIR: live });
+    return { ...r, state: JSON.parse(fs.readFileSync(path.join(r.dir, 'pm-session.json'), 'utf8')) };
   };
-  assert.match(run('claude-fable-5[1m]').stderr, /Context budget T1: .*threshold 150k/);
-  assert.doesNotMatch(run('claude-opus-4-8[1m]').stderr, /Context budget T/);
+  const r = run('claude-fable-5[1m]');
+  assert.strictEqual(r.state.knownModel, 'claude-fable-5[1m]');
+  assert.doesNotMatch(r.stderr, /Context budget T1/);
 });

@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- 子代理開場少付 token（Fleet-Task 01M9G8VWFXS9HMZE51VMNN6F2W，no version bump）：新增 `autopilot:implementer`，能改檔和跑指令，沒有 Skill 和 Agent 工具；不需要技能的派工說明改指向它。context-budget 第一級（10 萬）的提醒和紀錄整個拿掉（模型本來就看不到），連同原本附在上面的 autoCompactWindow 建議；150k 以上的提醒不變。
 - 設定目錄守門：同一命令裡用字面絕對路徑變數指到的腳本，後面的參數照字面腳本處理、腳本本身照判（Fleet-Task 01MAQ4QTMH4FV66MDP80AZC4H5，no version bump）。
 - hangar 的按鍵工具 ops-keys.sh 加進不看內文的工具名單（Fleet-Task 01MAQ4QTMH4FV66MDP80AZC4H5，no version bump）。
 - 閒置看守 `scripts/lib/idle-watch.sh` 改呼叫 fleet 隨行的 `ap-watch-idle` 事件喚醒執行檔（找到時先試 `--help` 再 exec，126/127 或「not supported on this platform」回 bash 版；找不到、`AUTOPILOT_AP_WATCH_FORCE_BASH=1`、秒數非正整數或第三參非 `--` 時照舊跑 bash 迴圈，行為一字不改；找法照 `dispatch-hetero.sh` 的 `_ap_watch_commit_bin`：`AUTOPILOT_AP_WATCH_IDLE` → `AUTOPILOT_NATIVE_BIN_DIR` → `fleet` 同目錄）。新變數登記進 `scripts/lib/config-keys.json`；新測試 `hooks/tests/idle-watch.test.sh` 用 shell 假執行檔驗三種找法、優先序、強制 bash、全部找不到、127／unsupported 各只跑一次（Fleet-Task 01MAKQK7M6B8X0KF897WM3HM6Q, no version bump）。

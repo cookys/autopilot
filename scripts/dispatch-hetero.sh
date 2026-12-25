@@ -22158,6 +22158,13 @@ dispatch_detached_run() {
       _wt_read_schema2_marker _wt_record_retention _wt_residue_lease_hours \
       _wt_removal_log_script _wt_check_live_or_log_skip _wt_log_removal \
       dispatch_residue_closeout target_release_step _target_release_record _lane_hook_state_dir _lane_hook_write_receipt lane_after_run_hook fleet_relay_step _ticket_lock_owned _ticket_lock_family_pid _ticket_lock_release _digest_lock_note _digest_lock_release _resume_on_timeout_eligible collapse_worktree_after_release _fleet_run_nolock 2>/dev/null || true
+    # Memory cap (01MAKQK7M6B8X0KF897WM3HM6Q, oom counter 01MAMZ6M6HPM97Y6FGMZVQ1KW1):
+    # run_worker calls scope_memory_args_into / scope_memory_wrap_prepare /
+    # scope_memory_read_oom_kills inside the detached child, and the child sources this
+    # state file, not the lib — the helpers and the lib's top-level state cross here too
+    # (a missing name degrades the cap to "command not found" mid-worker-start).
+    declare -p SCOPE_MEMORY_RESOLVED SCOPE_MEMORY_GB SCOPE_MEMORY_ARGS SCOPE_MEMORY_WRAP SCOPE_MEMORY_SHELL_SCRIPT SCOPE_MEMORY_CGROUP_ROOT 2>/dev/null || true
+    declare -f _scope_memory_resolve _scope_memory_probe scope_memory_args_into scope_memory_wrap_prepare scope_memory_read_oom_kills scope_memory_stderr scope_memory_gb_is_valid scope_memory_default_gb scope_memory_config_gb 2>/dev/null || true
   } > "$state_file.tmp"
     # TEST-ONLY negative-control seam (applied ONLY here, honoured ONLY with
     # AUTOPILOT_TEST_ALLOW_HETERO_SEAMS=1 — the BL-0099 guard above drops it otherwise):

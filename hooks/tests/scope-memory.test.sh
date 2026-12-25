@@ -364,4 +364,39 @@ rm -f "$cf"' 2>&1 || true)"
 }
 assert_real_oom_count_via_shell
 
+# ── 8. detach transport: the serialized state alone must run the wrap ───────
+# dispatch_detached_run carries the scope-memory helpers into the detached child as
+# declare -f / declare -p lines in the state file; the child sources that state file,
+# never the lib (01MAMZ6M6HPM97Y6FGMZVQ1KW1). Reproduce the boundary: serialize the
+# same names the detach block carries, then call scope_memory_args_into +
+# scope_memory_wrap_prepare in a clean `env -i bash` that has sourced ONLY the state
+# file. The assembled prefix must run the command after it and preserve its status.
+SM_STATE="$TEST_TMP/detach-state.sh"
+# The serializer needs the definitions in this shell — exactly like the dispatcher,
+# which serializes from its own already-sourced state. The block redirect is the
+# dispatch_detached_run shape: the state file carries the OUTPUT of declare -p /
+# declare -f, and the child sources that output as code.
+. "$LIB"
+{
+  declare -p SCOPE_MEMORY_RESOLVED SCOPE_MEMORY_GB SCOPE_MEMORY_ARGS SCOPE_MEMORY_WRAP SCOPE_MEMORY_SHELL_SCRIPT SCOPE_MEMORY_CGROUP_ROOT 2>/dev/null || true
+  declare -f _scope_memory_resolve _scope_memory_probe scope_memory_args_into scope_memory_wrap_prepare scope_memory_read_oom_kills scope_memory_stderr scope_memory_gb_is_valid scope_memory_default_gb scope_memory_config_gb scope_memory_json_fields 2>/dev/null || true
+} > "$SM_STATE"
+SM_INNER="$TEST_TMP/detach-inner.sh"
+cat > "$SM_INNER" <<EOF
+set -uo pipefail
+. '$SM_STATE'
+a=(); AUTOPILOT_DISPATCH_MEM_MAX_GB=6 scope_memory_args_into a
+cf=''; s=(); scope_memory_wrap_prepare cf s || exit 9
+[ "\${#s[@]}" -gt 0 ] || { echo 'wrap prefix empty in detached state'; exit 9; }
+"\${s[@]}" sh -c 'echo marker-ok > $TEST_TMP/detach-marker; exit 7'
+rc=\$?
+printf 'rc=%s args=%s' "\$rc" "\${a[*]}"
+EOF
+out="$(env -i TMPDIR="$TEST_TMP" PATH="$TEST_TMP/bin:$PATH" SCOPE_MEMORY_TEST_REC="$TEST_TMP/detach-probe-rec" \
+  bash "$SM_INNER" 2>&1 || true)"
+assert_contains "$out" "rc=7" "detach state: the wrap prefix runs the worker command and preserves its exit status"
+assert_contains "$out" "args=-p MemoryMax=6G" "detach state: args_into resolves the cap from the serialized state alone"
+assert_file_exists "$TEST_TMP/detach-marker" "detach state: the command after the prefix really executed"
+rm -f "$SM_STATE" "$SM_INNER" "$TEST_TMP/detach-marker" "$TEST_TMP/detach-probe-rec"
+
 finalize_test

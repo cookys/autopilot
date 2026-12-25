@@ -191,6 +191,12 @@ function serve(opts) {
 
   const upstream = upstreamForService(service, opts.upstream);
   const transport = upstream.protocol === 'https:' ? https : http;
+  // An https upstream (a remote endpoint) is always certificate-verified: the option is
+  // set explicitly so an ambient NODE_TLS_REJECT_UNAUTHORIZED=0 in the caller's
+  // environment cannot turn the proxy's one outbound connection into an unverified one.
+  // The proxy never follows an upstream redirect (the response is relayed without its
+  // location header), so the sandbox can only ever reach this one endpoint.
+  const tlsVerify = upstream.protocol === 'https:' ? { rejectUnauthorized: true } : {};
   const parent = process.ppid;
 
   const server = http.createServer((req, res) => {
@@ -253,6 +259,7 @@ function serve(opts) {
         path: `${upstream.pathname.replace(/\/$/, '')}${service === 'anthropic' ? rawUrl : urlPath}`,
         method: req.method,
         headers,
+        ...tlsVerify,
       }, (ures) => {
         const status = ures.statusCode || 502;
         ures.on('error', failTransport);

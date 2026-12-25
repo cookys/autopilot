@@ -52,6 +52,7 @@ dispatch-hetero-local-sealed-default
 dispatch-hetero-opencode-seal
 dispatch-hetero-part5
 dispatch-hetero-provider-error
+dispatch-hetero-remote-sealed
 dispatch-hetero-sandbox
 dispatch-hetero-sandbox-hide
 dispatch-hetero-sandbox-hide-paths
@@ -170,7 +171,7 @@ CENSUS="$(printf '%s\n%s\n%s\n%s' "$ACTUAL_LIST" "$SCRIPTS_LIST" "$HOOKS_JS_LIST
 EXPECTED_SORTED="$(printf '%s\n' "$EXPECTED_LIST" | LC_ALL=C sort)"
 
 assert_contains "$EXPECTED_SORTED" "isolate-self" "expected list includes the isolation tooling's own test"
-assert_eq "$(printf '%s\n' "$EXPECTED_SORTED" | grep -c .)" "97" "expected list: 69 hooks/tests suites + 27 scripts suites + 1 evals suite"
+assert_eq "$(printf '%s\n' "$EXPECTED_SORTED" | grep -c .)" "98" "expected list: 70 hooks/tests suites + 27 scripts suites + 1 evals suite"
 
 MISSING="$(comm -23 <(printf '%s\n' "$EXPECTED_SORTED") <(printf '%s\n' "$CENSUS"))"
 EXTRA="$(comm -13 <(printf '%s\n' "$EXPECTED_SORTED") <(printf '%s\n' "$CENSUS"))"

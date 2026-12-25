@@ -319,8 +319,14 @@ EOS
     local runs="$TEST_TMP/runs-rb-$tag" out="$TEST_TMP/out-rb-$tag" err="$TEST_TMP/err-rb-$tag"
     mkdir -p "$runs"
     RB_RC=0
+    # AUTOPILOT_HETERO_FELL_BACK=1 pins the seat this suite is about: a remote cc-shim
+    # route that brings --sandbox bwrap now SEALS (Fleet-Task 01MAEA6AGY0KW7Y5V3JM6HWT3K,
+    # dispatch-hetero-remote-sealed.test.sh), and the sealed sandbox never binds the host
+    # root at all. The cloud-fallback re-dispatch still rides the whole-root mask, so these
+    # mask negative controls keep their subject.
     (cd "$SBX" && timeout 90 env PATH="$REAL_BIN:$PATH" HOME="$FAKE_HOME" \
         AUTOPILOT_TEST_CN_GATE_OFF=1 AUTOPILOT_ENDPOINT_PREPROBE=off \
+        AUTOPILOT_HETERO_FELL_BACK=1 \
         AUTOPILOT_ENDPOINTS_ENV="$EP_CUSTOM_FILE" \
         AUTOPILOT_GATEWAY_TOKEN_DIR="$CUSTOM_LANE_DIR" \
         AUTOPILOT_ENDPOINT_GPU1_URL="http://127.0.0.1:9" \
@@ -347,9 +353,10 @@ EOS
   assert_not_contains "$RB_PROBES" "FAKE_LANE_CUSTOM_SENTINEL" "real bwrap: custom lane sentinel absent"
 
   # Mutant negative control: remove the sandbox-hide-creds block -> all 3 become readable (red)
-  # The subject is the REMOTE cc-shim route (--endpoint gpu1): registered local
-  # endpoints now default to the sealed exam root (Fleet-Task 01MAEA6AGY), so the
-  # old whole-root mask is remote cc-shim only and this pins exactly that seat.
+  # The subject is the cloud-fallback re-dispatch seat (AUTOPILOT_HETERO_FELL_BACK=1, see
+  # run_real_bwrap): a remote cc-shim route that brings --sandbox bwrap now runs the sealed
+  # exam root (Fleet-Task 01MAEA6AGY0KW7Y5V3JM6HWT3K), which never binds the host root, so the
+  # old whole-root mask is pinned here on the one remote seat that still rides it.
   MUT_TREE="$TEST_TMP/mut-hide"; make_pre_tree "$MUT_TREE"
   rm -f "$MUT_TREE/scripts/dispatch-hetero.sh"
   sed_mutant "$SCRIPT" "$MUT_TREE/scripts/dispatch-hetero.sh" \

@@ -1644,7 +1644,8 @@ test('rm-home-root: foundation seats are blocked inside the chain while their ot
   };
   for (const extra of [{}, { agent_id: 'a1' }]) {
     for (const cmd of ['rm -rf ~', 'rm -rf /', 'rm -rf ""']) assert.match(chain(cmd, extra), /rm-home-root/, cmd);
-    for (const cmd of ['rm -rf "$D"', 'tmux kill-server']) assert.strictEqual(chain(cmd, extra), '', cmd);
+    for (const cmd of ['rm -rf "$HOME"', 'rm -rf "$X"/build', 'tmux kill-server; rm -rf "$HOME"']) assert.match(chain(cmd, extra), /rm-var-target/, cmd);
+    for (const cmd of ["bash -c 'rm -rf /srv/build/out'", 'tmux kill-server']) assert.strictEqual(chain(cmd, extra), '', cmd);
   }
 });
 test('rm-home-root negative control: a hook copy without the check lets the main seat through', () => {

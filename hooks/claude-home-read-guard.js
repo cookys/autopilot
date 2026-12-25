@@ -2702,6 +2702,10 @@ function isSqliteData(buf, n) {
     buf[21] === 64 && buf[22] === 32 && buf[23] === 32;
 }
 let bodiesRead = new Set(); // by the current handle()
+// guardmsg1: LIFO chain of files whose on-disk content the current handle() is judging,
+// outermost first; the real trigger file is the top entry at the moment a hit is produced.
+let contentChain = [];
+let hitChainSnapshot = null; // chain copied at the first innermost hit; null until then
 function readBounded(file, { dataArg = false } = {}) {
   bodiesRead.add(file);
   try {
@@ -3690,7 +3694,7 @@ function redirectScriptDecision(segment, here, depth, deadline, fullCommand) {
     const hit = textWriteDecision(segment, here, { outerText: readerOnly }); if (hit) return hit;
     if (cands.some((w) => INTERPRETERS.has(path.basename(w)))) for (const p of judged) {
       const content = readBounded(p, { dataArg: dataArg(p) }); if (content === null) continue;
-      const hit = textWriteDecision(content, here, { jsComments: !/^#!\s*\S*\/(?:env\s+)?(?:ba|z)?sh\b/.test(content) && (cands.some((w) => path.basename(w) === 'node') || /^#!\s*\S*\/(?:env\s+)?node\b/.test(content)) });
+      const hit = withFileJudgment(p, content, () => textWriteDecision(content, here, { jsComments: !/^#!\s*\S*\/(?:env\s+)?(?:ba|z)?sh\b/.test(content) && (cands.some((w) => path.basename(w) === 'node') || /^#!\s*\S*\/(?:env\s+)?node\b/.test(content)) }));
       if (hit) return hit;
     }
   }
@@ -3708,7 +3712,7 @@ function redirectScriptDecision(segment, here, depth, deadline, fullCommand) {
     if (seenAt !== undefined && seenAt <= nextDepth) continue;
     const content = readBounded(p, { dataArg: dataArg(p) }); if (content === null) continue;
     here.scriptSeen.set(key, nextDepth);
-    const hit = bashDecision(content, { ...here, scriptPath: p, scriptLines: content.split('\n').length }, nextDepth, deadline);
+    const hit = withFileJudgment(p, content, () => bashDecision(content, { ...here, scriptPath: p, scriptLines: content.split('\n').length }, nextDepth, deadline));
     if (hit) return hit;
   }
   return null;
@@ -3995,13 +3999,15 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
         const seenAt = diskCopy && isShellScript && here.scriptSeen ? here.scriptSeen.get(seenKey) : undefined;
         const judged = seenAt !== undefined && seenAt <= depth + 1;
         if (diskCopy && isShellScript && here.scriptSeen && !judged) here.scriptSeen.set(seenKey, depth + 1);
-        const hit = judged ? null : isShellScript
+        const judge = () => (judged ? null : isShellScript
           ? bashDecision(text, { ...here, scriptPath, scriptLines: text.split('\n').length }, depth + 1, deadline)
           // readhole1b: an interpreter script body that opens or lists a literal protected path is
           // judged for reads too, with the same candidates and exceptions as the write pass.
           : (textWriteDecision(text, here, { home: childHome, jsComments: isJsScript, pyComments: isPyScript })
-            || (OPEN_BODY_HINT.test(text) && textWriteDecision(text, here, { home: childHome, jsComments: isJsScript, pyComments: isPyScript, reads: true })));
-        return hit;
+            || (OPEN_BODY_HINT.test(text) && textWriteDecision(text, here, { home: childHome, jsComments: isJsScript, pyComments: isPyScript, reads: true }))));
+        // guardmsg1: only a DISK copy joins the chain — a heredoc body is the command's own
+        // text, already covered by the command-line-visible presentation.
+        return scriptPath && diskCopy ? withFileJudgment(scriptPath, text, judge) : judge();
       };
       {
         const seen = new Set();
@@ -4379,6 +4385,83 @@ function referencedBodyFileWord(payload, texts) {
   }
   return null;
 }
+// guardmsg1: judging happens inside these wrappers only where a file's ON-DISK content is
+// opened and judged (never the command's own text). The innermost frame that produces a hit
+// copies the chain at that moment; outer frames keep it (a later post-hit re-judgment cannot
+// clobber it). Push/pop is balanced, so a null result leaves the chain exactly as before.
+function withFileJudgment(file, text, fn) {
+  const top = contentChain[contentChain.length - 1];
+  const pushed = !top || top.file !== file;
+  if (pushed) contentChain.push({ file, text });
+  try {
+    const hit = fn();
+    if (hit !== null && hit !== undefined && hitChainSnapshot === null) hitChainSnapshot = contentChain.slice();
+    return hit;
+  } finally { if (pushed) contentChain.pop(); }
+}
+function lineOfWord(text, word) {
+  const w = String(word === undefined || word === null ? '' : word);
+  if (!w) return null;
+  const needle = w.includes('\n') ? (w.split('\n').find((l) => l.trim()) || '') : w;
+  if (!needle) return null;
+  const lines = String(text || '').split('\n');
+  for (let i = 0; i < lines.length; i += 1) if (lines[i].includes(needle)) return i + 1;
+  return null;
+}
+// Called only after a deny decision (allow paths must not pay for it). 500 ms timeout; any
+// failure or timeout counts as "not under version control" (no line text shown).
+function fileUnderGit(file, cwd) {
+  try {
+    const { spawnSync } = require('node:child_process');
+    const rel = path.isAbsolute(file) ? path.relative(cwd || process.cwd(), file) : file;
+    const r = spawnSync('git', ['ls-files', '--error-unmatch', rel], { cwd: cwd || process.cwd(), timeout: 500 });
+    return r.status === 0;
+  } catch { return false; }
+}
+// The repo's existing masker; a load or throw failure means "no line text".
+function maskedLineText(line) {
+  try {
+    const { maskSecrets } = require('../scripts/lib/mask-secrets.js');
+    return maskSecrets(String(line).replace(/\r?\n/g, ' ')).slice(0, 160);
+  } catch { return null; }
+}
+// The line text is withheld (file name + line number only) when: the file is not under git
+// version control; the name is .env* or *.env; the extension is a config/credential shape;
+// the name contains credential or secret; the file sits inside a protected config directory
+// (its content must NEVER be printed); or the mask cannot be produced.
+function lineTextOf(file, cwd, rawLine) {
+  try {
+    const base = path.basename(file);
+    if (/^\.env/.test(base) || /\.env$/.test(base)) return null;
+    if ({ '.json': 1, '.yaml': 1, '.yml': 1, '.toml': 1, '.ini': 1, '.conf': 1, '.cnf': 1, '.cfg': 1, '.properties': 1, '.pem': 1, '.key': 1 }[path.extname(file).toLowerCase()]) return null;
+    if (/credential|secret/i.test(base)) return null;
+    if (configRoot(file, protectedHomes())) return null;
+    if (!fileUnderGit(file, cwd)) return null;
+    return maskedLineText(rawLine);
+  } catch { return null; }
+}
+// The real trigger file (innermost chain entry), the 1-based line of the trigger word in it,
+// and the route (outermost → trigger). Called only on the deny path; every uncertainty
+// degrades to a missing detail, never to a changed verdict.
+function contentTrigger(hit, payload) {
+  const chain = hitChainSnapshot || [];
+  if (!chain.length) return null;
+  const top = chain[chain.length - 1];
+  const raw = deniedTrigger.get(String(hit));
+  let line = lineOfWord(top.text, raw);
+  if (line === null) line = lineOfWord(top.text, String(hit));
+  const route = chain.map((e) => e.file);
+  if (line === null) return { file: top.file, line: null, lineText: null, chain: route };
+  const rawLine = String(String(top.text).split('\n')[line - 1] || '').trim();
+  return { file: top.file, line, lineText: lineTextOf(top.file, payload.cwd || process.cwd(), rawLine), chain: route };
+}
+function contentHitPhrase(t) {
+  let core;
+  if (t.line && t.lineText !== null) core = `觸發的字在 ${t.file} 第 ${t.line} 行：${t.lineText}`;
+  else if (t.line) core = `觸發的字在 ${t.file} 第 ${t.line} 行`;
+  else core = `觸發的字在 ${t.file} 裡`;
+  return core + (t.chain.length > 1 ? `。走法：${t.chain.join(' → ')}` : '');
+}
 // The exit-side presentation of a deny: which path and trigger word may be printed, the rule
 // and segment tag, and whether the hit came from file content (recorded as a fixed literal).
 function denyPresentation(payload, hit, rule) {
@@ -4390,9 +4473,13 @@ function denyPresentation(payload, hit, rule) {
   const shown = hitIn ? hitText : rawIn ? String(raw) : null;
   let fileWord = null;
   let pathText = shown;
+  let trigger = null;
   if (!shown) {
+    // fileWord still feeds the segment tag below exactly as before; the message prefers the
+    // real trigger file (with line) when the chain knows it, else the old fixed wording.
     fileWord = referencedBodyFileWord(payload, texts);
-    pathText = `${FILE_CONTENT_PHRASE}${fileWord ? `（檔：${fileWord}）` : ''}`;
+    trigger = contentTrigger(hit, payload);
+    pathText = trigger ? contentHitPhrase(trigger) : `${FILE_CONTENT_PHRASE}${fileWord ? `（檔：${fileWord}）` : ''}`;
   }
   const extra = rawIn ? ` 觸發字：${String(raw).replace(/\r?\n/g, ' ').slice(0, 80)}` : '';
   const tagParts = [`規則 ${rule}`];
@@ -4400,7 +4487,7 @@ function denyPresentation(payload, hit, rule) {
     const seg = commandSegmentOf(String((payload.tool_input || {}).command || ''), shown || fileWord);
     if (seg) tagParts.push(`第 ${seg} 段`);
   }
-  return { pathText, extra, tag: `（${tagParts.join(' ')}）`, fromContent: !shown };
+  return { pathText, extra, tag: `（${tagParts.join(' ')}）`, fromContent: !shown, trigger, hitSha: shown ? pathText : (trigger ? trigger.file : 'file-content') };
 }
 function denyExtra(payload, hit, extra) { try {
   if (payload.tool_name !== 'Bash') return extra;
@@ -4425,6 +4512,8 @@ function handle(payload) {
   deniedTrigger.clear(); deniedTrigger.started = performance.now();
   seenClass = 0;
   bodiesRead = new Set();
+  contentChain = [];
+  hitChainSnapshot = null;
   const name = payload.tool_name; const input = payload.tool_input || {}; let hit = null; let rule = 'targetDecision';
   if (name === 'Bash') {
     const command = input.command || '';
@@ -4439,7 +4528,10 @@ function handle(payload) {
       }
     }
     if (mentionsFleetDrift(command)) {
-      if (!(driftCommandExact(command) && driftGrantUsed())) { if (!hit) rule = 'fleetDrift'; hit = hit || driftMdPath(); }
+      if (!(driftCommandExact(command) && driftGrantUsed())) {
+        if (!hit) { rule = 'fleetDrift'; hitChainSnapshot = null; }
+        hit = hit || driftMdPath();
+      }
       else hit = null;
     }
   } else if (name === 'Read') {
@@ -4458,19 +4550,39 @@ function handle(payload) {
   if (hit && rule === 'fleetDrift') deniedTrigger.set(hit, 'fleet-drift');
   if (hit) {
     const shown = denyPresentation(payload, hit, rule);
-    recordDenyRow(rule, shown.fromContent ? 'file-content' : shown.pathText, hit);
+    recordDenyRow(rule, shown, hit);
     noteClass(pathClass(String(hit), protectedHomes()));
     return deny(shown.pathText, denyExtra(payload, hit, shown.extra), shown.tag);
   }
   return null;
 }
-// A deny row for the 7-day count. Never throws; the verdict does not depend on it.
-function recordDenyRow(rule, hit, operatorDirHit) {
+// A deny row for the 7-day count. Same shape as the gate-mode row (ts, seat, gate, rule,
+// hit_sha, operator_dir); hit_sha is the fingerprint of what the deny named — for a
+// content hit that is the real trigger file, not a fixed literal. file/line ride along
+// only when a trigger file is known. Never throws; the verdict does not depend on it.
+function recordDenyRow(rule, shown, hit) {
   try {
+    const gm = require('./lib/gate-mode.js');
+    if (gm.gateMode('claude-home-read-guard') === 'off') return;
     const text = String(hit);
-    const src = String(operatorDirHit === undefined ? text : operatorDirHit);
+    const src = shown.fromContent ? text : String(shown.pathText);
     const operatorDir = !isUnresolvedPath(src) && /(^|\/)\.claude(\/|$)/.test(src);
-    require('./lib/gate-mode.js').recordDeny('claude-home-read-guard', { rule, hit: text, operatorDir });
+    const file = gm.denyLogPath();
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    const row = {
+      ts: new Date().toISOString(),
+      seat: (process.env.FLEET_ADDRESS || '').trim(),
+      gate: 'claude-home-read-guard',
+      rule: String(rule || 'unknown'),
+      hit_sha: require('node:crypto').createHash('sha256').update(String(shown.hitSha)).digest('hex').slice(0, 16),
+      operator_dir: operatorDir,
+    };
+    const trigger = shown.trigger;
+    if (trigger) {
+      row.file = trigger.file;
+      if (trigger.line !== null && trigger.line !== undefined) row.line = trigger.line;
+    }
+    fs.appendFileSync(file, `${JSON.stringify(row)}\n`, { mode: 0o600 });
   } catch { /* logging must never change the verdict */ }
 }
 // The same command again within two minutes of a block (_shared/guard-resend.js).

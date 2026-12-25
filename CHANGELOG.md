@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- 設定目錄守門的擋下訊息與紀錄說出真正讀到的是哪個檔、第幾行：觸發字在命令執行的檔內容裡時，訊息改印真正觸發的檔、行號與該行文字（先過既有遮罩、最多 160 字、換行轉空白；檔不在 git 版本控制（500 毫秒逾時）、檔名 .env*/*.env、設定型副檔名、檔名含 credential/secret、檔在設定目錄內或遮罩讀不到時只印檔名與行號；多層腳本附走法鏈、一層不附），gate-deny 行的 hit_sha 改為真正觸發路徑的指紋（同算法）並加 file/line 欄（沒有觸發檔時不加）；命令列直接可見的觸發字訊息、紀錄與所有准擋結果不變（Fleet-Task guardmsg1-1226，no version bump）。
 - 合併交件分類改用合併所在工作樹；讀取分類失敗時保守停送並說明原因（Fleet-Task 01MAGJMWGWVZ4K6PTYV9JBMV39）。
 - 自動結單與合併交件共用 stage-event 分類：外掛載入的 Markdown、改名兩端的產品檔、同單先前合併及無法判定的情況都不自動結單；純測試合併仍可結單（Fleet-Task 01MAGJMWGWVZ4K6PTYV9JBMV39）。
 - 合併後只留下 [land] 紀錄，不再新增版本等待；產品碼合併仍保留單等待後續處理。

@@ -2687,10 +2687,11 @@ test('deny message names the trigger word and hints when only heredoc text trigg
   const heredoc = call('Bash', { command: "cat > b.md <<'EOF'\n`./tool.sh`\nEOF\ntrue" });
   denied(heredoc);
   const heredocMsg = heredoc.hookSpecificOutput.permissionDecisionReason;
-  // 01MAKP7V4X40WFAHKSXPHECZT1: the trigger came from the read script body, so the message
-  // names the file instead of echoing the body's path text.
-  assert.ok(heredocMsg.includes('觸發的字在它讀到的檔案內容裡'), heredocMsg);
-  assert.ok(heredocMsg.includes('（檔：`./tool.sh`）'), heredocMsg);
+  // 01MAKP7V4X40WFAHKSXPHECZT1 / guardmsg1: the trigger came from the read script body, so the
+  // message names the real trigger file (and line) instead of echoing the body's path text.
+  // Untracked file → file name + line number only, no line content, no route (one level).
+  assert.ok(heredocMsg.includes(`觸發的字在 ${script} 第 2 行`), heredocMsg);
+  assert.ok(!heredocMsg.includes('。走法：'), heredocMsg);
   assert.ok(!heredocMsg.includes(`${home}/.claude`), heredocMsg);
   assert.ok(heredocMsg.includes('這段是文字內容的話，請用 Write 工具寫成檔案，再用檔名引用（git commit -F 檔案）'), heredocMsg);
   assert.equal(call('Bash', { command: 'echo hi > out.txt' }), null);
@@ -5859,8 +5860,9 @@ test('deny message: binary script bodies deny without echoing their content', ()
       try {
         const msg = denyReasonOf(r);
         assertNoKeyLeak(r, stateDir, [key]);
-        assert.ok(msg.includes('觸發的字在它讀到的檔案內容裡'), msg);
-        assert.ok(msg.includes(`（檔：`) && msg.includes(path.basename(bin)), msg);
+        // guardmsg1: names the real trigger file + line; untracked → no line content, no route.
+        assert.ok(msg.includes(`觸發的字在 ${bin} 第 2 行`), msg);
+        assert.ok(!msg.includes('。走法：'), msg);
         assert.ok(!msg.includes(`${home}/.claude/x`), `message must not print the expanded hit: ${msg}`);
         assert.ok(msg.includes('規則 '), msg);
         assert.ok(msg.includes('第 1 段'), msg);
@@ -5887,8 +5889,11 @@ test('deny message: text, .sh, .py and .js bodies with key-glued paths', () => {
       try {
         const msg = denyReasonOf(r);
         assertNoKeyLeak(r, stateDir, [key]);
-        assert.ok(msg.includes('觸發的字在它讀到的檔案內容裡'), msg);
-        assert.ok(msg.includes(`（檔：`) && msg.includes(path.basename(f)), msg);
+        // guardmsg1: names the real trigger file + line (shell bodies hit on line 2,
+        // interpreter bodies on line 1); untracked → no line content, no route.
+        const lineNo = ext === 'py' || ext === 'js' ? 1 : 2;
+        assert.ok(msg.includes(`觸發的字在 ${f} 第 ${lineNo} 行`), msg);
+        assert.ok(!msg.includes('。走法：'), msg);
         assert.ok(!msg.includes(`${home}/.claude/x`), `message must not print the expanded hit: ${msg}`);
       } finally { cleanupState(stateDir); }
     } finally { fs.rmSync(f, { force: true }); }
@@ -5904,10 +5909,149 @@ test('deny message: SQLite-header file body denies without echoing content', () 
     try {
       const msg = denyReasonOf(r);
       assertNoKeyLeak(r, stateDir, [key]);
-      assert.ok(msg.includes('觸發的字在它讀到的檔案內容裡'), msg);
-      assert.ok(msg.includes(`（檔：`) && msg.includes('msg-d.sqlite'), msg);
+      // guardmsg1: names the real trigger file + line; untracked → no line content, no route.
+      assert.ok(msg.includes(`觸發的字在 ${sq} 第 2 行`), msg);
+      assert.ok(!msg.includes('。走法：'), msg);
     } finally { cleanupState(stateDir); }
   } finally { fs.rmSync(sq, { force: true }); }
+});
+
+// ── guardmsg1: a content deny says which file (and which line) really carried the trigger word ──
+// Fresh temp git repo per test; paths are assembled at run time and cleaned up after.
+const gmsRepo = path.join(temp, 'guardmsg1-repo');
+function gmsInitRepo() {
+  fs.rmSync(gmsRepo, { recursive: true, force: true });
+  fs.mkdirSync(gmsRepo, { recursive: true });
+  const { spawnSync } = require('node:child_process');
+  const git = (args) => {
+    const r = spawnSync('git', args, { cwd: gmsRepo, env: { ...process.env, HOME: gmsRepo, GIT_CONFIG_GLOBAL: '/dev/null' } });
+    if (r.status !== 0) throw new Error(`git ${args.join(' ')}: ${r.stderr}`);
+  };
+  git(['init', '-q']);
+  return git;
+}
+
+test('guardmsg1: a two-level script chain names the real trigger file, its line, the line text and the route', () => {
+  const git = gmsInitRepo();
+  const a = path.join(gmsRepo, 'a.sh');
+  const b = path.join(gmsRepo, 'lib', 'b.sh');
+  fs.mkdirSync(path.dirname(b), { recursive: true });
+  fs.writeFileSync(a, `#!/bin/sh\nbash lib/b.sh\n`, { mode: 0o755 });
+  fs.writeFileSync(b, `#!/bin/sh\ntrue\ncat $HOME/.claude/settings.json\n`, { mode: 0o755 });
+  git(['add', 'a.sh', 'lib/b.sh']);
+  try {
+    const res = call('Bash', { command: 'bash a.sh' }, {}, gmsRepo);
+    denied(res);
+    const msg = res.hookSpecificOutput.permissionDecisionReason;
+    assert.ok(msg.includes(`觸發的字在 ${b} 第 3 行`), msg);
+    assert.ok(msg.includes('cat $HOME/.claude/settings.json'), msg);
+    assert.ok(msg.includes(`。走法：${a} → ${b}`), msg);
+  } finally { fs.rmSync(gmsRepo, { recursive: true, force: true }); }
+});
+
+test('guardmsg1: a one-level script names file, line and line text, with no route', () => {
+  const git = gmsInitRepo();
+  const a = path.join(gmsRepo, 'a.sh');
+  fs.writeFileSync(a, `#!/bin/sh\ntrue\ncat $HOME/.claude/settings.json\n`, { mode: 0o755 });
+  git(['add', 'a.sh']);
+  try {
+    const res = call('Bash', { command: 'bash a.sh' }, {}, gmsRepo);
+    denied(res);
+    const msg = res.hookSpecificOutput.permissionDecisionReason;
+    assert.ok(msg.includes(`觸發的字在 ${a} 第 3 行`), msg);
+    assert.ok(msg.includes('cat $HOME/.claude/settings.json'), msg);
+    assert.ok(!msg.includes('。走法：'), msg);
+  } finally { fs.rmSync(gmsRepo, { recursive: true, force: true }); }
+});
+
+test('guardmsg1: a runtime-assembled key on the trigger line is masked in the message and the row', () => {
+  const git = gmsInitRepo();
+  const key = 'FK' + crypto.randomBytes(16).toString('hex') + 'LK';
+  const a = path.join(gmsRepo, 'a.sh');
+  fs.writeFileSync(a, `#!/bin/sh\ntrue\ncat $HOME/.claude/x${key}\n`, { mode: 0o755 });
+  git(['add', 'a.sh']);
+  try {
+    const log = path.join(temp, 'deny-gms3', 'gate-deny.jsonl');
+    try { fs.rmSync(path.dirname(log), { recursive: true, force: true }); } catch {}
+    const res = call('Bash', { command: 'bash a.sh' }, { AUTOPILOT_GATE_DENY_LOG: log }, gmsRepo);
+    denied(res);
+    const msg = res.hookSpecificOutput.permissionDecisionReason;
+    assert.ok(msg.includes('〔已遮罩〕'), msg);
+    assert.ok(!msg.includes(key), msg);
+    const rows = readDenyRows(log);
+    assert.equal(rows.length, 1);
+    assert.ok(!JSON.stringify(rows[0]).includes(key), `row must not carry the key: ${JSON.stringify(rows[0])}`);
+  } finally { fs.rmSync(gmsRepo, { recursive: true, force: true }); }
+});
+
+test('guardmsg1: untracked, .env and .json trigger files show file name and line number only', () => {
+  const git = gmsInitRepo();
+  const bodies = [
+    ['plain.sh', false, 'UNTRK9'],  // not git-added
+    ['prod.env', true, 'ENVN9'],    // .env* name
+    ['cfg.json', true, 'JSON9'],    // blocked extension
+  ];
+  try {
+    for (const [name, track, marker] of bodies) {
+      const f = path.join(gmsRepo, name);
+      fs.writeFileSync(f, `#!/bin/sh\ntrue\ncat $HOME/.claude/x${marker}\n`, { mode: 0o755 });
+      if (track) git(['add', name]);
+      const res = call('Bash', { command: `bash ${name}` }, {}, gmsRepo);
+      denied(res);
+      const msg = res.hookSpecificOutput.permissionDecisionReason;
+      assert.ok(msg.includes(`觸發的字在 ${f} 第 3 行`), msg);
+      assert.ok(!msg.includes(marker), `line text must not print for ${name}: ${msg}`);
+      assert.ok(!msg.includes('。走法：'), msg);
+    }
+  } finally { fs.rmSync(gmsRepo, { recursive: true, force: true }); }
+});
+
+test('guardmsg1: the gate-deny row for a content hit fingerprints the real trigger path, with file and line', () => {
+  const git = gmsInitRepo();
+  const a = path.join(gmsRepo, 'a.sh');
+  const b = path.join(gmsRepo, 'lib', 'b.sh');
+  fs.mkdirSync(path.dirname(b), { recursive: true });
+  fs.writeFileSync(a, `#!/bin/sh\nbash lib/b.sh\n`, { mode: 0o755 });
+  fs.writeFileSync(b, `#!/bin/sh\ntrue\ncat $HOME/.claude/settings.json\n`, { mode: 0o755 });
+  git(['add', 'a.sh', 'lib/b.sh']);
+  try {
+    const log = path.join(temp, 'deny-gms5', 'gate-deny.jsonl');
+    try { fs.rmSync(path.dirname(log), { recursive: true, force: true }); } catch {}
+    const res = call('Bash', { command: 'bash a.sh' }, { AUTOPILOT_GATE_DENY_LOG: log }, gmsRepo);
+    denied(res);
+    const rows = readDenyRows(log);
+    assert.equal(rows.length, 1);
+    assert.deepEqual(Object.keys(rows[0]).sort(), ['file', 'gate', 'hit_sha', 'line', 'operator_dir', 'rule', 'seat', 'ts']);
+    assert.equal(rows[0].gate, 'claude-home-read-guard');
+    assert.equal(rows[0].rule, 'bashDecision');
+    assert.equal(rows[0].file, b);
+    assert.equal(rows[0].line, 3);
+    assert.equal(rows[0].hit_sha, sha16of(b));
+    assert.notEqual(rows[0].hit_sha, sha16of('file-content'));
+    assert.notEqual(rows[0].hit_sha, sha16of(a));
+  } finally { fs.rmSync(gmsRepo, { recursive: true, force: true }); }
+});
+
+test('guardmsg1: an allowed command never calls git', () => {
+  const git = gmsInitRepo();
+  const a = path.join(gmsRepo, 'a.sh');
+  fs.writeFileSync(a, `#!/bin/sh\ntrue\n`, { mode: 0o755 });
+  git(['add', 'a.sh']);
+  const fakeBin = path.join(temp, 'guardmsg1-fakebin');
+  const marker = path.join(temp, 'guardmsg1-git-marker');
+  fs.mkdirSync(fakeBin, { recursive: true });
+  try {
+    fs.writeFileSync(path.join(fakeBin, 'git'), `#!/bin/sh\ntouch "${marker}"\nexit 0\n`, { mode: 0o755 });
+    for (const command of ['echo hi > out.txt', 'bash a.sh']) {
+      try { fs.rmSync(marker, { force: true }); } catch {}
+      allowed(call('Bash', { command }, { PATH: `${fakeBin}${path.delimiter}${process.env.PATH || ''}` }, gmsRepo));
+      assert.ok(!fs.existsSync(marker), `allowed command ${JSON.stringify(command)} must not invoke git`);
+    }
+  } finally {
+    fs.rmSync(gmsRepo, { recursive: true, force: true });
+    fs.rmSync(fakeBin, { recursive: true, force: true });
+    try { fs.rmSync(marker, { force: true }); } catch {}
+  }
 });
 
 test('deny message: heredoc-written script prints command words, never the other read file', () => {

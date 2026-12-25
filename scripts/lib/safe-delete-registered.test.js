@@ -186,6 +186,31 @@ process.exit(3);
   return bin;
 }
 
+// ── fake git: the remote get-url answer ─────────────────────────────────────
+// The registered remote leg refuses a remote whose URL resolves to a path on
+// THIS machine. Every fixture remote is a local path, so the CLI harness runs
+// safe-delete with a shim `git` at the front of PATH that answers
+// `remote get-url` with a non-local URL from a side file and passes every
+// other invocation to the real git. The shim is a test affordance only —
+// safe-delete itself gets no env-var backdoor.
+const REAL_GIT = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim();
+const FAKE_GIT_BIN = path.join(SANDBOX, 'fake-git-bin');
+fs.mkdirSync(FAKE_GIT_BIN, { recursive: true });
+fs.writeFileSync(path.join(FAKE_GIT_BIN, 'remote-url.txt'), 'ssh://private.example/hub.git\n');
+fs.writeFileSync(path.join(FAKE_GIT_BIN, 'git'), `#!/usr/bin/env node
+const { spawnSync } = require('child_process');
+const fs = require('fs');
+const path = require('path');
+const args = process.argv.slice(2);
+const i = args.indexOf('remote');
+if (i !== -1 && args[i + 1] === 'get-url') {
+  process.stdout.write(fs.readFileSync(path.join(__dirname, 'remote-url.txt'), 'utf8'));
+  process.exit(0);
+}
+process.exit(spawnSync(${JSON.stringify(REAL_GIT)}, args, { stdio: 'inherit' }).status || 0);
+`);
+fs.chmodSync(path.join(FAKE_GIT_BIN, 'git'), 0o755);
+
 // ── list + CLI ───────────────────────────────────────────────────────────────
 
 function writeList(dir, entries, { mutate } = {}) {
@@ -208,7 +233,11 @@ function runCli(args) {
     encoding: 'utf8',
     // AUTOPILOT_FLEET_BIN for safe-delete's own ask, FLEET_BIN for the
     // fleet-task ownerAddress() helper.
-    env: { ...ENV, ...(FLEET_BIN ? { AUTOPILOT_FLEET_BIN: FLEET_BIN, FLEET_BIN } : {}) },
+    env: {
+      ...ENV,
+      PATH: `${FAKE_GIT_BIN}:${ENV.PATH}`,
+      ...(FLEET_BIN ? { AUTOPILOT_FLEET_BIN: FLEET_BIN, FLEET_BIN } : {}),
+    },
     timeout: 120000,
     maxBuffer: 8 << 20,
   });
@@ -588,5 +617,136 @@ test('scope carrying other time text: exactly the one 到 deadline is read', (t)
   const { rows } = parseRows(r);
   assert.equal(rows[0].deletable, true, JSON.stringify(rows[0]));
   assert.equal(rows[0].registration.valid, true);
+  assert.equal(fs.existsSync(wt.path), true);
+});
+
+// ── remote_repo: verify the registered remote from ANOTHER repo ────────────
+// A worktree whose own repo cannot reach the private hub (local-path or
+// missing origin) is still deletable when the row names a repo that can.
+
+// fixture + a second clone of the same private hub.
+function remoteRepoFixture(label) {
+  const fx = fixture(label);
+  const wt = addWorktree(fx, 'rr', `feat/${label}`);
+  const rrepo = path.join(fx.base, 'verify-repo');
+  git(fx.base, ['clone', '-q', fx.origin, rrepo]);
+  return { fx, wt, rrepo };
+}
+
+function installValidFleet(fx, sha16) {
+  installFleet(fx.base, {
+    rows: [approvalRow({
+      sha16,
+      atMs: Date.now() - 60_000,
+      deadlineMs: Date.now() + 24 * 3600 * 1000,
+    })],
+  });
+}
+
+test('remote_repo given and the commit is on its remote branch: deletable, row names the repo', (t) => {
+  const g = remoteRepoFixture('rrepo-ok');
+  t.after(() => { fs.rmSync(g.fx.base, { recursive: true, force: true }); });
+  const withField = writeList(g.fx.base, [{
+    repo: g.fx.repo, path: g.wt.path, head: g.wt.head, remote: 'origin', remote_branch: 'feat/rrepo-ok',
+    remote_repo: g.rrepo,
+  }]);
+  installValidFleet(g.fx, withField.sha16);
+  const r = runCli(registeredArgs({
+    list: withField.file, repo: g.fx.repo, command: 'judge', procRoot: emptyProc(g.fx.base), yes: false,
+  }));
+  assert.equal(r.status, 0, r.stderr);
+  const { rows } = parseRows(r);
+  assert.equal(rows[0].deletable, true, JSON.stringify(rows[0]));
+  assert.deepEqual(rows[0].reasons, []);
+  assert.equal(rows[0].remote_repo, g.rrepo);
+  // Without the field the output row stays without it.
+  const noField = writeList(g.fx.base, [{
+    repo: g.fx.repo, path: g.wt.path, head: g.wt.head, remote: 'origin', remote_branch: 'feat/rrepo-ok',
+  }]);
+  installValidFleet(g.fx, noField.sha16);
+  const r2 = runCli(registeredArgs({
+    list: noField.file, repo: g.fx.repo, command: 'judge', procRoot: emptyProc(g.fx.base), yes: false,
+  }));
+  assert.equal(r2.status, 0, r2.stderr);
+  const rows2 = parseRows(r2).rows;
+  assert.equal(rows2[0].deletable, true, JSON.stringify(rows2[0]));
+  assert.equal('remote_repo' in rows2[0], false);
+});
+
+test('remote_repo remote lacks the commit: the tree stays', (t) => {
+  const g = remoteRepoFixture('rrepo-lack');
+  t.after(() => { fs.rmSync(g.fx.base, { recursive: true, force: true }); });
+  // A commit pushed nowhere: neither the hub nor the verify repo has it.
+  fs.writeFileSync(path.join(g.wt.path, 'late.txt'), 'late\n');
+  git(g.wt.path, ['add', 'late.txt']);
+  git(g.wt.path, ['commit', '-qm', 'late']);
+  const head = git(g.wt.path, ['rev-parse', 'HEAD']);
+  const { file, sha16 } = writeList(g.fx.base, [{
+    repo: g.fx.repo, path: g.wt.path, head, remote: 'origin', remote_branch: 'feat/rrepo-lack',
+    remote_repo: g.rrepo,
+  }]);
+  installValidFleet(g.fx, sha16);
+  const r = runCli(registeredArgs({ list: file, repo: g.fx.repo, procRoot: emptyProc(g.fx.base) }));
+  assert.equal(r.status, 0, r.stderr);
+  const { rows, summary } = parseRows(r);
+  assert.equal(rows[0].deletable, false, JSON.stringify(rows[0]));
+  assert.ok(rows[0].reasons.includes('not_on_registered_branch'), JSON.stringify(rows[0]));
+  assert.equal(rows[0].removed, false);
+  assert.equal(summary.deleted, 0);
+  assert.equal(fs.existsSync(g.wt.path), true);
+});
+
+test('remote_repo format: a relative path or a non-string rejects the whole list', (t) => {
+  const g = remoteRepoFixture('rrepo-fmt');
+  t.after(() => { fs.rmSync(g.fx.base, { recursive: true, force: true }); });
+  for (const bad of ['relative/verify-repo', 42]) {
+    const { file } = writeList(g.fx.base, [{
+      repo: g.fx.repo, path: g.wt.path, head: g.wt.head, remote: 'origin', remote_branch: 'feat/rrepo-fmt',
+      remote_repo: bad,
+    }]);
+    const r = runCli(['judge', '--repo', g.fx.repo, '--registered-list', file,
+      '--registration', 'REG1', '--task', 'TASK1']);
+    assert.equal(r.status, 2, r.stderr);
+    assert.match(r.stderr, /--registered-list rejected: list_bad_remote_repo/);
+    assert.equal(r.stdout, '');
+    assert.equal(fs.existsSync(g.wt.path), true);
+  }
+});
+
+test('remote_repo is a symlink: that tree is not on a registered branch', (t) => {
+  const g = remoteRepoFixture('rrepo-link');
+  t.after(() => { fs.rmSync(g.fx.base, { recursive: true, force: true }); });
+  const link = path.join(g.fx.base, 'verify-link');
+  fs.symlinkSync(g.rrepo, link);
+  const { file, sha16 } = writeList(g.fx.base, [{
+    repo: g.fx.repo, path: g.wt.path, head: g.wt.head, remote: 'origin', remote_branch: 'feat/rrepo-link',
+    remote_repo: link,
+  }]);
+  installValidFleet(g.fx, sha16);
+  const r = runCli(registeredArgs({ list: file, repo: g.fx.repo, procRoot: emptyProc(g.fx.base) }));
+  assert.equal(r.status, 0, r.stderr);
+  const { rows, summary } = parseRows(r);
+  assert.equal(rows[0].deletable, false, JSON.stringify(rows[0]));
+  assert.ok(rows[0].reasons.includes('not_on_registered_branch'), JSON.stringify(rows[0]));
+  assert.equal(summary.deleted, 0);
+  assert.equal(fs.existsSync(g.wt.path), true);
+});
+
+test('local-path remote URL: refused with the seam off, deletable with it on', (t) => {
+  const sd = require('./safe-delete.js');
+  const fx = fixture('rrepo-local');
+  t.after(() => { fs.rmSync(fx.base, { recursive: true, force: true }); });
+  const wt = addWorktree(fx, 'loc', 'feat/rrepo-local');
+  const item = {
+    repo: fx.repo, path: wt.path, head: wt.head, remote: 'origin', remote_branch: 'feat/rrepo-local',
+  };
+  // The fixture remote IS a local path; the CLI ctx never carries the seam.
+  const off = sd.judgeRegisteredWorktree({ item, ctx: { procRoot: emptyProc(fx.base) } });
+  assert.equal(off.deletable, false, JSON.stringify(off));
+  assert.ok(off.reasons.includes('not_on_registered_branch'), JSON.stringify(off));
+  // The ctx-only test seam: same row, same local remote, judged backed up.
+  const on = sd.judgeRegisteredWorktree({ item, ctx: { procRoot: emptyProc(fx.base), allowLocalRemote: true } });
+  assert.equal(on.deletable, true, JSON.stringify(on));
+  assert.deepEqual(on.reasons, []);
   assert.equal(fs.existsSync(wt.path), true);
 });

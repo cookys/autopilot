@@ -205,6 +205,10 @@ function createContext(opts = {}) {
     // tests inject a short value so a hanging git shim times out fast.
     // Not a judgment bypass: it never changes what is deletable.
     removeTimeoutMs: opts.removeTimeoutMs || 60000,
+    // Test seam for the registered-list remote leg: a remote URL that
+    // resolves to a path on this machine judges NOT backed up. Only direct
+    // callers (tests) may set it; no CLI flag turns it on.
+    allowLocalRemote: false,
     remoteCache: new Map(),
     defaultBranchCache: new Map(),
     junkCache: new Map(),
@@ -3365,9 +3369,12 @@ function blockedOnlyByUnreadable(items) {
 // changes — the shared rule keeps its exact shape and output.
 
 // Validate a --registered-list file: a strict JSON array, every row
-// {repo, path, head, remote, remote_branch} — path absolute, head 40-hex,
-// remote a remote NAME (never a URL), remote_branch a branch name. One bad
-// row rejects the whole list before a single tree is judged.
+// {repo, path, head, remote, remote_branch, remote_repo?} — path absolute,
+// head 40-hex, remote a remote NAME (never a URL), remote_branch a branch
+// name, and the optional remote_repo an absolute path naming ANOTHER repo to
+// verify the registered remote from (for worktrees whose own repo cannot
+// reach the private hub). One bad row rejects the whole list before a single
+// tree is judged.
 function parseRegisteredList(raw) {
   let items;
   const trimmed = String(raw).trim();
@@ -3386,6 +3393,10 @@ function parseRegisteredList(raw) {
     if (typeof item.remote_branch !== 'string' || !item.remote_branch || /\s/.test(item.remote_branch)
       || item.remote_branch.startsWith('-')) {
       return { error: 'list_bad_remote_branch' };
+    }
+    if (item.remote_repo !== undefined
+      && (typeof item.remote_repo !== 'string' || !item.remote_repo || !path.isAbsolute(item.remote_repo))) {
+      return { error: 'list_bad_remote_repo' };
     }
   }
   return { items };
@@ -3524,6 +3535,47 @@ function registeredBranchContains(repo, remote, remoteBranch, head) {
   return { ok: anc.status === 0, remoteSha };
 }
 
+// A remote URL that names a path on THIS machine — absolute, relative or
+// file:// — means the "backup" lives on the same disk the worktree does: not
+// a backup, the leg refuses it. allowLocalRemote is a ctx test seam (the CLI
+// has no flag for it): the test fixtures' throwaway remotes are local paths.
+function remoteUrlIsLocalPath(url) {
+  const u = String(url || '').trim();
+  if (!u) return true; // unreadable answers as same-machine, fail closed
+  if (/^file:/i.test(u)) return true;
+  if (path.isAbsolute(u)) return true;
+  if (/^[a-z][a-z0-9+.-]*:/i.test(u)) return false; // a real transport: https:, ssh:, ...
+  if (/^[^/]*@[^/]*:/.test(u)) return false; // scp-like user@host:path
+  if (/^[^/:]+:[^/]/.test(u)) return false; // scp-like host:path
+  return true; // a relative path
+}
+
+// The row named ANOTHER repo to verify from: it must exist right now as a
+// real directory — never through a link — and be a working git repo.
+function registeredRemoteRepoUsable(remoteRepo) {
+  let st;
+  try { st = fs.lstatSync(remoteRepo); } catch { return false; }
+  if (st.isSymbolicLink() || !st.isDirectory()) return false;
+  return gitRepoAvailable(remoteRepo);
+}
+
+// The whole registered-remote leg for ONE row. When the row carries
+// remote_repo, every remote-side step — the remote-name check, the URL
+// locality check, ls-remote, the object fetch and the ancestry verdict — runs
+// in that other repo; without it, all of them run in repo itself and the
+// judgment is exactly what it was before the field existed. Every other leg
+// (path, HEAD, branch, clean, processes, mounts) keeps using repo either way.
+function registeredRemoteLeg({ repo, remote, remoteBranch, head, remoteRepo, allowLocalRemote } = {}) {
+  const legRepo = remoteRepo || repo;
+  if (remoteRepo && !registeredRemoteRepoUsable(remoteRepo)) return { ok: false, remoteSha: null };
+  if (!registeredRemoteListed(legRepo, remote, remoteBranch)) return { ok: false, remoteSha: null };
+  if (!allowLocalRemote) {
+    const u = git(legRepo, ['remote', 'get-url', remote]);
+    if (u.status !== 0 || remoteUrlIsLocalPath(u.stdout)) return { ok: false, remoteSha: null };
+  }
+  return registeredBranchContains(legRepo, remote, remoteBranch, head);
+}
+
 // The list path must BE the path git registered for the worktree — exactly,
 // never through a link — and must be a real directory right now.
 function registeredPathExact(repo, itemPath) {
@@ -3569,9 +3621,14 @@ function judgeRegisteredWorktree({ item, ctx } = {}) {
     const tip = classifiedRefProbe(item.repo, `refs/heads/${judged.branch}`);
     if (tip.state !== 'ok' || tip.sha !== item.head) reasons.push('head_changed');
   }
-  const remote = registeredRemoteListed(item.repo, item.remote, item.remote_branch)
-    ? registeredBranchContains(item.repo, item.remote, item.remote_branch, item.head)
-    : { ok: false, remoteSha: null };
+  const remote = registeredRemoteLeg({
+    repo: item.repo,
+    remote: item.remote,
+    remoteBranch: item.remote_branch,
+    head: item.head,
+    remoteRepo: item.remote_repo,
+    allowLocalRemote: c.allowLocalRemote === true,
+  });
   if (!remote.ok) reasons.push('not_on_registered_branch');
   return finish(result, reasons);
 }
@@ -3592,6 +3649,8 @@ function runRegisteredList({ items, listSha256, registration, task, repo, yes, c
     const row = {
       path: path.resolve(item.path),
       head: item.head,
+      // The row echoes the optional second repo it was verified from.
+      ...(item.remote_repo !== undefined ? { remote_repo: item.remote_repo } : {}),
       deletable: false,
       reasons: [],
       removed: false,

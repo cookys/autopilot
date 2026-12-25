@@ -18,13 +18,13 @@
 //    0 = never); otherwise the caller restores a full checkout, so an edit outside the source's
 //    range still reaches the commit.
 // 2. Checkout estimate: bytes of every file that will be written. An LFS pointer counts as the
-//    size it names only where that path's own `filter` attribute is lfs — asked for every path in
-//    ONE `git check-attr --stdin --source` of the base commit (the commit's tree, so a source
-//    checkout that did not check the .gitattributes out still answers); a git without
-//    `check-attr --source` resolves the commit's .gitattributes itself. A path whose attribute
-//    cannot be determined keeps an unknown size: counting it as the pointer's own small size
-//    understates the checkout. Nothing is fetched (GIT_NO_LAZY_FETCH=1): a blob that is not
-//    local is counted as unknown, never as zero bytes that look measured.
+//    size it names only where that path's own `filter` attribute is lfs, asked once with
+//    `git check-attr --stdin --source` for every small blob. If that ask fails, every small
+//    candidate's attribute is unknown. A .gitattributes blob that is not in this clone makes
+//    the attribute unknown for paths under its directory (the root file covers the whole tree).
+//    Unknown and pointer content stays an unknown size (checkout_estimate_unknown); any other
+//    content keeps its own size. Nothing is fetched (GIT_NO_LAZY_FETCH=1): a blob that is not
+//    local is unknown, never zero.
 //
 // Output, one value per line: excluded dirs (JSON), source (inherited|none), reason, estimated
 // bytes, number of files of unknown size. Exit 0 with an answer, 1 when git failed, 2 usage.
@@ -91,8 +91,7 @@ function readBlobs(cwd, oids, onBlob) {
 // The `filter` attribute of every path in ONE `git check-attr` against the base commit.
 // --source answers from the commit's tree, so the worktree's own .gitattributes (present,
 // missing or sparse) never leaks in. Returns a path -> 'lfs'|'notlfs' map, or null when the
-// answer cannot be trusted (a git without --source, malformed output) and the caller must
-// fall back to the commit's .gitattributes.
+// answer cannot be trusted (check-attr failed, or the output is not one row per path).
 function checkFilters(cwd, commit, paths) {
   const r = spawnSync('git', ['-C', cwd, 'check-attr', '--stdin', '-z', `--source=${commit}`, 'filter'],
     { env: gitEnv(), input: Buffer.from(paths.map((p) => `${p}\0`).join(''), 'latin1'), timeout: 60000, maxBuffer: 1024 * MIB });
@@ -107,120 +106,34 @@ function checkFilters(cwd, commit, paths) {
   return got;
 }
 
-// A git-attributes glob (wildmatch: `*`/`?` never cross a slash, [classes]) as an anchored regex.
-function globRe(g) {
-  let re = '';
-  for (let i = 0; i < g.length; i++) {
-    const c = g[i];
-    if (c === '*') re += '[^/]*';
-    else if (c === '?') re += '[^/]';
-    else if (c === '[') {
-      let j = i + 1, cls = '';
-      if (g[j] === '!' || g[j] === '^') { cls = '^'; j++; }
-      if (g[j] === ']') { cls += ']'; j++; }
-      while (j < g.length && g[j] !== ']') { cls += g[j] === '\\' ? '\\\\' : g[j]; j++; }
-      if (j >= g.length) re += '\\[';
-      else { re += `[${cls}]`; i = j; }
-    }
-    else re += /[\\^$.*+?()|{}[\]-]/.test(c) ? `\\${c}` : c;
-  }
-  return new RegExp(`^${re}$`);
-}
-
-// git-attributes pattern match against the path relative to the .gitattributes' directory:
-// a pattern without a slash matches the file name in any subdirectory; one with a slash is
-// relative to that directory (a leading / anchors it, which relative paths already are); a
-// trailing slash matches a directory and everything below it.
-function patternMatches(pattern, rel) {
-  let p = pattern;
-  if (p.startsWith('/')) p = p.slice(1);
-  if (p.endsWith('/')) {
-    p = p.replace(/\/+$/, '');
-    return p === '' || rel === p || rel.startsWith(`${p}/`);
-  }
-  if (!p.includes('/')) return globRe(p).test(rel.slice(rel.lastIndexOf('/') + 1));
-  return globRe(p).test(rel);
-}
-
-// The `filter` rules of one .gitattributes, in file order. A bare `filter` and `!filter` are a
-// decisive "not lfs"; only `filter=lfs` is lfs.
-function filterRules(text) {
-  const rules = [];
-  for (const line of text.split(/\r?\n/)) {
-    if (!line || line[0] === '#' || line[0] === ' ' || line[0] === '\t') continue;
-    let pattern, rest;
-    const q = /^"((?:[^"\\]|\\.)*)"\s*(.*)$/.exec(line);
-    if (q) { pattern = q[1].replace(/\\(.)/g, '$1'); rest = q[2]; }
-    else {
-      const sp = line.search(/\s/);
-      pattern = sp < 0 ? line : line.slice(0, sp);
-      rest = sp < 0 ? '' : line.slice(sp);
-    }
-    let value = null;
-    for (const t of rest.trim().split(/\s+/)) {
-      if (t === '!filter' || t === 'filter') value = 'notlfs';
-      else if (t.startsWith('filter=')) value = t.slice(7) === 'lfs' ? 'lfs' : 'notlfs';
-    }
-    if (pattern && value) rules.push({ pattern, value });
-  }
-  return rules;
-}
-
-// A git without `check-attr --source` (pre-2.5): resolve the attribute from the commit's
-// .gitattributes the way the tree holds them. Deepest file wins, last matching line within a
-// file wins, no rule anywhere is an unspecified (not lfs). A blob this clone does not have
-// makes the attribute unknown for every path it covers.
-function treeFilter(cwd, files) {
-  const isAttr = (p) => p === '.gitattributes' || p.endsWith('/.gitattributes');
-  const dir = (p) => p.slice(0, -16);
-  const chain = new Map();   // dir ('' for the root) -> rules[] | null (blob not local)
-  for (const f of files) if (isAttr(f.path)) chain.set(dir(f.path), null);
-  const read = files.filter((f) => isAttr(f.path) && f.size !== null);
-  if (read.length) {
-    const byOid = new Map();
-    for (const f of read) {
-      if (!byOid.has(f.oid)) byOid.set(f.oid, []);
-      byOid.get(f.oid).push(f);
-    }
-    readBlobs(cwd, [...byOid.keys()], (oid, text) => {
-      for (const f of byOid.get(oid)) chain.set(dir(f.path), filterRules(text));
-    });
-  }
-  const dirs = [...chain.keys()].sort((a, b) => b.length - a.length);   // deepest first
-  return (path) => {
-    for (const d of dirs) {
-      if (d !== '' && !path.startsWith(d)) continue;
-      const rules = chain.get(d);
-      if (rules === null) return 'unknown';   // unreadable .gitattributes: it may set the attribute
-      for (let i = rules.length - 1; i >= 0; i--) {
-        if (patternMatches(rules[i].pattern, path.slice(d.length))) return rules[i].value;
-      }
-    }
-    return 'notlfs';
-  };
+// Directory prefix of a .gitattributes path, including the trailing slash ('' at the root).
+// The file name is 14 characters; slicing more eats into the directory.
+function attrDir(path) {
+  return path.slice(0, -'.gitattributes'.length);
 }
 
 // Replace the size of every LFS pointer with the size it names — per path, by that path's own
 // `filter` attribute, so a pointer-like file outside the LFS scope keeps its own size. A path
-// whose attribute is undecidable keeps an unknown size (null): it goes to
-// checkout_estimate_unknown, never to the pointer's small own size.
+// whose attribute is undecidable keeps an unknown size (null) when its content is a pointer:
+// it goes to checkout_estimate_unknown, never to the pointer's small own size. Content that is
+// not a pointer keeps its own size.
 function resolveLfs(cwd, commit, files) {
   // Only a local small blob can be a pointer; everything else is its own size whatever the
   // attribute says.
   const small = files.filter((f) => f.size > 0 && f.size < LFS_POINTER_MAX);
   if (!small.length) return;
-  let attrOf;
+  const isAttr = (p) => p === '.gitattributes' || p.endsWith('/.gitattributes');
   const answer = checkFilters(cwd, commit, small.map((f) => f.path));
-  if (answer) {
-    // check-attr exits 0 with "unspecified" when a .gitattributes blob is missing here: the
-    // attribute of every path that file covers is undecidable, whatever the answer says.
-    const missing = files
-      .filter((f) => f.size === null && (f.path === '.gitattributes' || f.path.endsWith('/.gitattributes')))
-      .map((f) => f.path.slice(0, -16));
-    attrOf = (p) => missing.some((d) => d === '' || p.startsWith(d)) ? 'unknown' : answer.get(p);
-  } else {
-    attrOf = treeFilter(cwd, files);
-  }
+  // check-attr exits 0 with "unspecified" when a .gitattributes blob is missing: every path
+  // that file covers is undecidable. When the ask itself fails, every small candidate is.
+  const missing = answer
+    ? files.filter((f) => f.size === null && isAttr(f.path)).map((f) => attrDir(f.path))
+    : null;
+  const attrOf = (p) => {
+    if (!answer) return 'unknown';
+    if (missing.some((d) => d === '' || p.startsWith(d))) return 'unknown';
+    return answer.get(p);
+  };
   const toRead = [];
   for (const f of small) if (attrOf(f.path) !== 'notlfs') toRead.push(f);
   if (!toRead.length) return;

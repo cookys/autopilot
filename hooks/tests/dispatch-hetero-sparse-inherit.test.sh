@@ -158,6 +158,49 @@ rm "$SBX/assets/.gitattributes"   # a sparse source would not have checked it ou
 sub="$(git -C "$SBX" ls-tree -r -l HEAD | awk '$5!="assets/model.bin" {n+=$4} END {print n+3000000000}')"
 assert_eq "$(plan | sed -n 4p)" "$sub" "lfs sub-attr: the attribute comes from the commit tree, not the worktree"
 
+# --- check-attr itself fails: a pointer is unknown, a non-pointer keeps its own size.
+# A git that errors only on check-attr (other commands reach the real git) must not fall
+# back to reading .gitattributes by hand and counting the pointer as the size it names.
+new_repo lfsattrfail 500
+printf 'version https://git-lfs.github.com/spec/v1\noid sha256:%064d\nsize 3000000000\n' 0 > "$SBX/assets/model.bin"
+echo 'not a pointer' > "$SBX/code/plain.bin"
+echo '*.bin filter=lfs' > "$SBX/.gitattributes"
+git -C "$SBX" add -A; git -C "$SBX" commit -qm attrfail
+attrfail_bytes="$(git -C "$SBX" ls-tree -r -l HEAD | awk '$5 != "assets/model.bin" { n += $4 } END { print n + 0 }')"
+REAL_GIT="$(command -v git)"
+mkdir -p "$TEST_TMP/fakegit"
+cat > "$TEST_TMP/fakegit/git" <<EOF
+#!/bin/sh
+for a in "\$@"; do
+  if [ "\$a" = check-attr ]; then
+    echo "check-attr failed" >&2
+    exit 1
+  fi
+done
+exec $(printf '%q' "$REAL_GIT") "\$@"
+EOF
+chmod +x "$TEST_TMP/fakegit/git"
+attrfail_out="$(PATH="$TEST_TMP/fakegit:$PATH" plan)"
+assert_eq "$(printf '%s\n' "$attrfail_out" | sed -n 4p)" "$attrfail_bytes" "check-attr fail: the pointer is not counted as a small file"
+assert_eq "$(printf '%s\n' "$attrfail_out" | sed -n 5p)" 1 "check-attr fail: only the pointer size is unknown"
+
+# --- a subdirectory .gitattributes blob that is not in this clone covers only that
+# directory. The directory name is one character so the old slice(0, -16) (the name is
+# 14 characters) eats the directory and the slash and marks every other path unknown.
+new_repo lfsmissdir 500
+mkdir -p "$SBX/d" "$SBX/data"
+printf 'version https://git-lfs.github.com/spec/v1\noid sha256:%064d\nsize 3000000000\n' 0 > "$SBX/d/model.bin"
+printf 'version https://git-lfs.github.com/spec/v1\noid sha256:%064d\nsize 4000000000\n' 0 > "$SBX/code/notes.bin"
+printf 'version https://git-lfs.github.com/spec/v1\noid sha256:%064d\nsize 5000000000\n' 0 > "$SBX/data/keep.bin"
+printf '*.bin filter=lfs\n# only d\n' > "$SBX/d/.gitattributes"
+printf '*.bin filter=lfs\n' > "$SBX/code/.gitattributes"
+git -C "$SBX" add -A; git -C "$SBX" commit -qm missdir
+missdir_bytes="$(git -C "$SBX" ls-tree -r -l HEAD | awk '$5 == "d/model.bin" || $5 == "d/.gitattributes" { next } $5 == "code/notes.bin" { n += 4000000000; next } { n += $4 } END { print n + 0 }')"
+miss_oid="$(git -C "$SBX" rev-parse 'HEAD:d/.gitattributes')"
+rm "$SBX/.git/objects/${miss_oid:0:2}/${miss_oid:2}"
+assert_eq "$(plan | sed -n 4p)" "$missdir_bytes" "missing subdir attr: other directories keep their own sizes"
+assert_eq "$(plan | sed -n 5p)" 2 "missing subdir attr: only that directory's paths are unknown"
+
 # --- a partial clone: sizes that are not local are unknown and nothing is fetched
 git -C "$SBX" config uploadpack.allowFilter true
 git clone -q --no-checkout --filter=blob:none "file://$SBX" "$TEST_TMP/pclone"

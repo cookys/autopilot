@@ -950,9 +950,11 @@ cn_gate_reviewer_ok() {
 }
 
 # $1 engine  $2 effort  $3 runner  $4 resolved JSON  $5 endpoint (optional)
+# $6 exclude (optional): a model to skip — the post-failure retreat passes the failed model
+#    so the re-selection can only land on a DIFFERENT seat (Fleet-Task 01MAPY2SXRVQSA1C3FJ4W1CZZQ).
 # Sets _FG_ENGINE _FG_EFFORT _FG_RUNNER _FG_ENDPOINT _FG_DEMOTED_JSON. return 0 when a cross-family rung is chosen.
 family_guard_select() {
-  local eng="$1" eff="$2" run="$3" resolved="$4" rung_ep="${5:-}" prefs item e f r ep fam dem
+  local eng="$1" eff="$2" run="$3" resolved="$4" rung_ep="${5:-}" exclude="${6:-}" prefs item e f r ep fam dem x_live x_fam ex_fam
   local has_override="0" custom_prefs="0" custom_rung="0"
   _FG_ENGINE=""
   _FG_EFFORT=""
@@ -963,17 +965,21 @@ family_guard_select() {
   family_guard_bind "$resolved"
 
   # Detect explicit non-template reviewer overrides (preserves custom test/repo pins without ever picking codex).
+  # The template rung/preference lists the agy seat by its pre-rename name; the fleet model pool
+  # (Fleet-Task 01MAPY2SXRVQSA1C3FJ4W1CZZQ) renames gemini-4-hydrogen-high to gemini-helium-high,
+  # so a config carrying EITHER spelling is the template, not a custom pin.
   IFS='|' read -r has_override custom_rung custom_prefs <<< "$(node -e '
 let j = null; try { j = JSON.parse(process.argv[1]); } catch {}
 const overrides = Array.isArray(j && j.roster_overrides) ? j.roster_overrides : [];
 const hasOv = overrides.some(o => o && o.group === "reviewer") ? "1" : "0";
 const rung = j && j.reviewer_cloud_fallback_rung;
-const rungCustom = (rung && rung.runner && rung.runner !== "codex" && rung.engine !== "gemini-4-hydrogen-high") ? "1" : "0";
+const rungCustom = (rung && rung.runner && rung.runner !== "codex" && rung.engine !== "gemini-4-hydrogen-high" && rung.engine !== "gemini-helium-high") ? "1" : "0";
 const prefs = Array.isArray(j && j.reviewer_fallback_preference) ? j.reviewer_fallback_preference : [];
 const dfltNew = ["gemini-4-hydrogen-high", "grok-4.7", "GLM-5.3", "claude-opus-5-5-medium"];
+const dfltNewRenamed = ["gemini-helium-high", "grok-4.7", "GLM-5.3", "claude-opus-5-5-medium"];
 const dfltOld = ["gpt-6.1-sol", "GLM-5.3"];
 const eq = (a, b) => a.length === b.length && a.every((v, i) => String(v) === b[i]);
-const prefsCustom = (prefs.length > 0 && !eq(prefs, dfltNew) && !eq(prefs, dfltOld) && prefs.some(x => String(x).includes("@"))) ? "1" : "0";
+const prefsCustom = (prefs.length > 0 && !eq(prefs, dfltNew) && !eq(prefs, dfltNewRenamed) && !eq(prefs, dfltOld) && prefs.some(x => String(x).includes("@"))) ? "1" : "0";
 process.stdout.write([hasOv, rungCustom, prefsCustom].join("|"));
 ' "$resolved" 2>/dev/null)" || true
 
@@ -1021,6 +1027,22 @@ for (const x of a) process.stdout.write(String(x).replace(/\n/g, " ") + "\n");
         fam="$(_review_family_of "$e")"
         echo "family-guard: skipping rung ${e}/${f}@${r} (family ${fam} equals implementer family ${IMPLEMENTER_FAMILY})" >&2
         continue
+      fi
+      if [ -n "${exclude:-}" ]; then
+        # The fleet model pool may rename an old-name prefs entry onto the failed live model;
+        # compare the effective (renamed) id, not the config spelling. In re-selection mode the
+        # retreat must land on a DIFFERENT family, so a same-family seat is skipped too.
+        x_live="$(_agy_rename_apply "$e")"
+        if [ "$x_live" = "$exclude" ]; then
+          echo "family-guard: skipping rung ${e}/${f}@${r} (fleet-renamed to the failed model ${exclude})" >&2
+          continue
+        fi
+        x_fam="$(_review_family_of "$e")"
+        ex_fam="$(_review_family_of "$exclude")"
+        if [ -n "$x_fam" ] && [ "$x_fam" != "unknown" ] && [ "$x_fam" = "$ex_fam" ]; then
+          echo "family-guard: skipping rung ${e}/${f}@${r} (family ${x_fam} is the failed model's family)" >&2
+          continue
+        fi
       fi
       cn_gate_reviewer_ok "$r" "$e" "$ep" || continue
       _FG_ENGINE="$e"
@@ -1070,6 +1092,22 @@ for (const r of plan.chain) {
   while IFS='|' read -r e f r ep dem; do
     [ -n "${e:-}" ] && [ -n "${r:-}" ] || continue
     [ "$r" = "codex" ] && continue
+    if [ -n "${exclude:-}" ]; then
+      # Re-selection after a fleet-renamed failure: the chain may list the failed seat under its
+      # config spelling, or a same-family seat (e.g. the hydrogen rung for a neon failure) — the
+      # retreat lands on a DIFFERENT family (Fleet-Task 01MAPY2SXRVQSA1C3FJ4W1CZZQ).
+      x_live="$(_agy_rename_apply "$e")"
+      if [ "$x_live" = "$exclude" ]; then
+        echo "family-guard: skipping rung ${e}/${f}@${r} (fleet-renamed to the failed model ${exclude})" >&2
+        continue
+      fi
+      x_fam="$(_review_family_of "$e")"
+      ex_fam="$(_review_family_of "$exclude")"
+      if [ -n "$x_fam" ] && [ "$x_fam" != "unknown" ] && [ "$x_fam" = "$ex_fam" ]; then
+        echo "family-guard: skipping rung ${e}/${f}@${r} (family ${x_fam} is the failed model's family)" >&2
+        continue
+      fi
+    fi
     cn_gate_reviewer_ok "$r" "$e" "${ep:-}" || continue
     _FG_ENGINE="$e"
     _FG_EFFORT="${f:-high}"
@@ -1352,6 +1390,14 @@ if [ "$MAX_TOKENS_SUPPLIED" -eq 1 ]; then
     anthropic-compatible|qoderclicn) ;;
     *) die_precondition "--max-tokens is unsupported for runner '$RUNNER': current rail has no verified enforceable output-token mapping" ;;
   esac
+fi
+# Fleet-Task 01MAPY2SXRVQSA1C3FJ4W1CZZQ: an agy review without --model takes the fleet model
+# pool's runnerDefaults.agy.reviewer (builtin gemini-4-neon-high; the feed may name another).
+# The pool default is a live id: the rename for a named (possibly old) model happens later,
+# right before the first usage record, so the pre-probe seat comparison above/below keeps
+# judging the seat the caller named.
+if [[ "$RUNNER" = "agy" && -z "$MODEL" ]]; then
+  MODEL="$(agy_default_model reviewer)"
 fi
 [[ -n "$MODEL" ]] || die_precondition "--model is required"
 if [[ "$RUNNER" = "cursor" ]]; then
@@ -2173,11 +2219,27 @@ if (rung && typeof rung === "object") { re = s(rung.engine); rf = s(rung.effort)
 const clean = (v) => String(v).replace(/[|\n]/g, " ");
 process.stdout.write([s(j.reviewer_engine), s(j.reviewer_runner), s(j.reviewer_endpoint), policy, re, rf, rr, rep].map(clean).join("|"));
 ' "$_rv_resolved" 2>/dev/null)" || _rv_parsed=""
-  local _rv_eng _rv_run _rv_ep _rv_pol _rv_re _rv_rf _rv_rr _rv_rep
+  local _rv_eng _rv_run _rv_ep _rv_pol _rv_re _rv_rf _rv_rr _rv_rep _rv_eng_live _rv_fg_live
   IFS='|' read -r _rv_eng _rv_run _rv_ep _rv_pol _rv_re _rv_rf _rv_rr _rv_rep <<< "${_rv_parsed}"
-  [[ "$_rv_pol" == "cloud-fallback" && "$MODEL" == "$_rv_eng" && "$RUNNER" == "$_rv_run" && "$ENDPOINT" == "$_rv_ep" ]] || return 0
+  # Fleet-Task 01MAPY2SXRVQSA1C3FJ4W1CZZQ: the seat may carry a config (pre-rename) name while
+  # the run used the fleet-renamed live model — the tuple rule compares the effective id.
+  _rv_eng_live="$(_agy_rename_apply "${_rv_eng:-}")"
+  [[ "$_rv_pol" == "cloud-fallback" && "$MODEL" == "${_rv_eng_live:-}" && "$RUNNER" == "$_rv_run" && "$ENDPOINT" == "$_rv_ep" ]] || return 0
   if ! family_guard_select "$_rv_re" "$_rv_rf" "$_rv_rr" "$_rv_resolved" "$_rv_rep"; then
     return 0
+  fi
+  # The cloud rung can be the very model that just failed: the fleet rename lands a carbon
+  # reviewer on neon-high, and the carbon reviewer's default rung IS neon — re-dispatching it
+  # once is a guaranteed second failure. Retreat to a DIFFERENT family instead (the re-selection
+  # skips the custom rung and excludes the failed model); with no other family, emit this
+  # failure as-is (return 0) rather than burning a second dispatch on the same seat.
+  _rv_fg_live="$(_agy_rename_apply "${_FG_ENGINE:-}")"
+  if [ -n "$_rv_fg_live" ] && [ "$_rv_fg_live" = "$MODEL" ]; then
+    echo "dispatch-review: fallback rung ${_FG_ENGINE}@${_FG_RUNNER} is the failed model ${MODEL} (fleet rename); retreating to a different family" >&2
+    if ! family_guard_select "" "" "" "$_rv_resolved" "" "$MODEL"; then
+      echo "dispatch-review: no cross-family reviewer left; emitting the ${classification} failure as-is" >&2
+      return 0
+    fi
   fi
   passive_capture "no_verdict"
   local served="${_FG_ENGINE}/${_FG_EFFORT}@${_FG_RUNNER}${_FG_ENDPOINT:+#${_FG_ENDPOINT}}"
@@ -2915,6 +2977,16 @@ unset _os_rc _hf_local _hf_flags OUTBOUND_SCAN_REPORT
 # bwrap refuses before the worker starts.
 if ! nonclaude_home_deny_prepare "$RUNNER" "$MODEL" "${REVIEW_RUN_ID:-}"; then
   die_precondition "$NONCLAUDE_HOME_DENY_ERR"
+fi
+# Fleet-Task 01MAPY2SXRVQSA1C3FJ4W1CZZQ: the fleet model pool renames a configured agy seat
+# (carbon/argon/hydrogen/flash -> live id) immediately before the first usage record, so the
+# ledger row and the run both carry the renamed model. Late on purpose: the pre-probe block
+# above may have swapped the seat, and the seat/tuple comparisons must keep judging the
+# caller's name. Effort is recomputed from the renamed id unless the caller pinned --effort.
+# Exam/qualification paths (AUTOPILOT_AGY_POOL_RENAME=off) may name old models: never rename.
+if [[ "$RUNNER" = "agy" ]] && [ "${AUTOPILOT_AGY_POOL_RENAME:-}" != "off" ] && [ -n "$MODEL" ]; then
+  MODEL="$(agy_rename_model "$MODEL")"
+  [ "$EFFORT_EXPLICIT" -eq 1 ] || EFFORT="$(agy_effort_for_model "$MODEL" "$EFFORT")"
 fi
 record_dispatch_usage_start   # dispatch_usage/1 start row; the finished row replaces it for the reader
 if [[ "$RUNNER" = "codex" ]]; then

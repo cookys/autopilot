@@ -1589,8 +1589,16 @@ case "$RUNNER" in cc-shim|claude-native) declare -F child_session_mint >/dev/nul
 # else pace.unpinned_seats.<runner>.model) — the same table pace-select emits for an unpinned dispatch.
 # A runner with no roster entry (cursor, cc-shim, ...) still fails closed below.
 if [[ -z "$MODEL" && -n "$RUNNER" ]]; then
-  MODEL="$(node -e 'const p=require(process.argv[1]).pace()||{};const r=process.argv[2];const m=((p.role_models||{}).author||{})[r]||((p.unpinned_seats||{})[r]||{}).model||"";process.stdout.write(m)' "$_AUTHOR_SELF_DIR/lib/routing-table.js" "$RUNNER" 2>/dev/null || true)"
-  [[ -z "$MODEL" ]] || echo "dispatch-author: no --model; using roster default ${RUNNER}/${MODEL}" >&2
+  if [[ "$RUNNER" = "agy" ]] && [ "${AUTOPILOT_AGY_POOL_RENAME:-}" != "off" ]; then
+    # Fleet-Task 01MAPY2SXRVQSA1C3FJ4W1CZZQ: the agy default is the fleet model pool's
+    # runnerDefaults.agy.author (builtin gemini-4-neon-high), never the roster row (a stale
+    # seat name). Exam/qualification paths keep the roster behavior.
+    MODEL="$(agy_default_model author)"
+    [[ -n "$MODEL" ]] || echo "dispatch-author: no --model; agy pool default unavailable" >&2
+  else
+    MODEL="$(node -e 'const p=require(process.argv[1]).pace()||{};const r=process.argv[2];const m=((p.role_models||{}).author||{})[r]||((p.unpinned_seats||{})[r]||{}).model||"";process.stdout.write(m)' "$_AUTHOR_SELF_DIR/lib/routing-table.js" "$RUNNER" 2>/dev/null || true)"
+    [[ -z "$MODEL" ]] || echo "dispatch-author: no --model; using roster default ${RUNNER}/${MODEL}" >&2
+  fi
 fi
 [[ -n "$MODEL" ]] || die_precondition "--model is required"
 # Fleet-Task 01M9K9EM79K96S5PTNVZQ6WQER: a local endpoint's roster rejects an unknown model name
@@ -1673,6 +1681,15 @@ fi
 if [ "$RUNNER" = "agy" ]; then
   AGY_BIN="$(runner_bin_fallback "${BIN:-agy}")"
   command -v "$AGY_BIN" >/dev/null 2>&1 || die_precondition "agy binary not found: $AGY_BIN"
+  # Fleet-Task 01MAPY2SXRVQSA1C3FJ4W1CZZQ: the fleet model pool renames a configured agy
+  # seat (carbon/argon/hydrogen/flash -> live id) before it is used — before the alias
+  # resolution below and before the first usage record (the ledger row carries the renamed
+  # name). Effort is recomputed from the renamed id unless the caller pinned --effort.
+  # Exam/qualification paths (AUTOPILOT_AGY_POOL_RENAME=off) may name old models: never rename.
+  if [ "${AUTOPILOT_AGY_POOL_RENAME:-}" != "off" ] && [ -n "$MODEL" ]; then
+    MODEL="$(agy_rename_model "$MODEL")"
+    [ "$EFFORT_EXPLICIT" -eq 1 ] || EFFORT="$(agy_effort_for_model "$MODEL" "$EFFORT")"
+  fi
   # `|| die` in the PARENT — the resolver never dies inside `$( )` (a die there would be
   # captured into MODEL instead of exiting).
   MODEL="$(agy_resolve_model_alias "$MODEL" "$AGY_BIN" "$EFFORT")" \

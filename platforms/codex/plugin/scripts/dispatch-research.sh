@@ -64,6 +64,10 @@ fi
 SEAT1="${SEAT_ARR[0]}"
 SEAT2="${SEAT_ARR[1]}"
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=lib/agy-model-alias.sh
+. "$SCRIPT_DIR/lib/agy-model-alias.sh"
+
 # Resolve seat name -> "runner|model|family"
 resolve_seat() {
   local seat="$1"
@@ -73,7 +77,10 @@ resolve_seat() {
     gpt-*|codex*)
       echo "codex|${seat}|openai" ;;
     carbon)
-      echo "agy|gemini-4-carbon-high|anthropic" ;;
+      # Fleet-Task 01MAPY2SXRVQSA1C3FJ4W1CZZQ: the research agy seat follows the fleet
+      # model pool's runnerDefaults.agy.research (builtin gemini-4-neon-high — the carbon
+      # rename target) instead of a hardcoded seat name.
+      echo "agy|$(agy_default_model research)|anthropic" ;;
     sonnet|opus|haiku|claude*)
       echo "claude-native|${seat}|anthropic" ;;
     hydrogen|neon|gemini*)
@@ -112,7 +119,6 @@ if [[ "$FAMILY1" == "$FAMILY2" ]]; then
   exit 2
 fi
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DISPATCH_HETERO="${SCRIPT_DIR}/dispatch-hetero.sh"
 
 run_one() {

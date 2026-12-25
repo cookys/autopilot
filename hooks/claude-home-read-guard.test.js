@@ -6054,6 +6054,82 @@ test('guardmsg1: an allowed command never calls git', () => {
   }
 });
 
+// ── guardmsg2: the deny message's file name and line number are more precise ──
+// 01MAHJ9DHE0ZHNA2NJV09P8M1R: three message-accuracy fixes. The allow/deny verdict of every
+// case below is unchanged (all four were already denials before the fixes); only what the
+// message and the gate-deny row may say changes.
+
+test('guardmsg2: an untracked script named like a git option (--cached) shows file and line only, never the line text', () => {
+  const git = gmsInitRepo();
+  const f = path.join(gmsRepo, '--cached');
+  fs.writeFileSync(f, `#!/bin/sh\ntrue\ncat $HOME/.claude/xGMS2A\n`, { mode: 0o755 });
+  // deliberately NOT git-added: with the dash-prefixed name, a missing `--` before the
+  // path made `git ls-files --error-unmatch --cached` exit 0 and the untracked file
+  // read as tracked.
+  try {
+    const res = call('Bash', { command: 'bash ./--cached' }, {}, gmsRepo);
+    denied(res);
+    const msg = res.hookSpecificOutput.permissionDecisionReason;
+    assert.ok(msg.includes(`觸發的字在 ${f} 第 3 行`), msg);
+    assert.ok(!msg.includes('xGMS2A'), `line text must not print for an untracked file: ${msg}`);
+  } finally { fs.rmSync(gmsRepo, { recursive: true, force: true }); }
+});
+
+test('guardmsg2: a tracked symlink to an untracked prod.env target shows file and line only, never the line text', () => {
+  const git = gmsInitRepo();
+  const target = path.join(gmsRepo, 'prod.env');
+  const link = path.join(gmsRepo, 'run.sh');
+  fs.writeFileSync(target, `#!/bin/sh\ntrue\ncat $HOME/.claude/xGMS2B\n`, { mode: 0o755 });
+  fs.symlinkSync('prod.env', link);
+  git(['add', 'run.sh']);   // the LINK is tracked; the target prod.env is not
+  try {
+    const res = call('Bash', { command: 'bash run.sh' }, {}, gmsRepo);
+    denied(res);
+    const msg = res.hookSpecificOutput.permissionDecisionReason;
+    assert.ok(msg.includes(`觸發的字在 ${target} 第 3 行`), msg);
+    assert.ok(!msg.includes('xGMS2B'), `line text must not print when the link target is untracked/.env: ${msg}`);
+  } finally { fs.rmSync(gmsRepo, { recursive: true, force: true }); }
+});
+
+test('guardmsg2: a tracked symlink to a tracked plain script still prints the trigger line', () => {
+  const git = gmsInitRepo();
+  const real = path.join(gmsRepo, 'real.sh');
+  const link = path.join(gmsRepo, 'link.sh');
+  fs.writeFileSync(real, `#!/bin/sh\ntrue\ncat $HOME/.claude/xGMS2C\n`, { mode: 0o755 });
+  fs.symlinkSync('real.sh', link);
+  git(['add', 'real.sh', 'link.sh']);   // both the link and the target are tracked
+  try {
+    const res = call('Bash', { command: 'bash link.sh' }, {}, gmsRepo);
+    denied(res);
+    const msg = res.hookSpecificOutput.permissionDecisionReason;
+    assert.ok(msg.includes(`觸發的字在 ${real} 第 3 行`), msg);
+    assert.ok(msg.includes('cat $HOME/.claude/xGMS2C'), `line text must print when literal and real path both pass: ${msg}`);
+  } finally { fs.rmSync(gmsRepo, { recursive: true, force: true }); }
+});
+
+test('guardmsg2: a clean python script followed by a triggering shell script names the shell script in the message and the gate-deny row', () => {
+  const git = gmsInitRepo();
+  const good = path.join(gmsRepo, 'good.py');
+  const bad = path.join(gmsRepo, 'bad.sh');
+  // No write-hint word and no open/list word: its judge() returns false, not a hit.
+  fs.writeFileSync(good, 'import json\nprint(json.dumps({"ok": 1}))\n');
+  fs.writeFileSync(bad, `#!/bin/sh\ntrue\ncat $HOME/.claude/xGMS2D\n`, { mode: 0o755 });
+  git(['add', 'good.py', 'bad.sh']);
+  try {
+    const log = path.join(temp, 'deny-gms7', 'gate-deny.jsonl');
+    try { fs.rmSync(path.dirname(log), { recursive: true, force: true }); } catch {}
+    const res = call('Bash', { command: 'python3 good.py && bash bad.sh' }, { AUTOPILOT_GATE_DENY_LOG: log }, gmsRepo);
+    denied(res);
+    const msg = res.hookSpecificOutput.permissionDecisionReason;
+    assert.ok(msg.includes(`觸發的字在 ${bad} 第 3 行`), msg);
+    assert.ok(!msg.includes(`${good}`), `message must point at the script that triggered, not the clean one: ${msg}`);
+    const rows = readDenyRows(log);
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].file, bad);
+    assert.equal(rows[0].line, 3);
+  } finally { fs.rmSync(gmsRepo, { recursive: true, force: true }); }
+});
+
 test('deny message: heredoc-written script prints command words, never the other read file', () => {
   const keyH = 'FK' + crypto.randomBytes(16).toString('hex') + 'LK';
   const keyO = 'FK' + crypto.randomBytes(16).toString('hex') + 'LK';

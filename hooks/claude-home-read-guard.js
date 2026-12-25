@@ -4389,13 +4389,15 @@ function referencedBodyFileWord(payload, texts) {
 // opened and judged (never the command's own text). The innermost frame that produces a hit
 // copies the chain at that moment; outer frames keep it (a later post-hit re-judgment cannot
 // clobber it). Push/pop is balanced, so a null result leaves the chain exactly as before.
+// guardmsg2: only a TRUTHY hit snapshots — a judge that returns false (a clean script) is
+// not a hit, and snapshotting it would point a later real trigger's message at this file.
 function withFileJudgment(file, text, fn) {
   const top = contentChain[contentChain.length - 1];
   const pushed = !top || top.file !== file;
   if (pushed) contentChain.push({ file, text });
   try {
     const hit = fn();
-    if (hit !== null && hit !== undefined && hitChainSnapshot === null) hitChainSnapshot = contentChain.slice();
+    if (hit && hitChainSnapshot === null) hitChainSnapshot = contentChain.slice();
     return hit;
   } finally { if (pushed) contentChain.pop(); }
 }
@@ -4409,12 +4411,14 @@ function lineOfWord(text, word) {
   return null;
 }
 // Called only after a deny decision (allow paths must not pay for it). 500 ms timeout; any
-// failure or timeout counts as "not under version control" (no line text shown).
+// failure or timeout counts as "not under version control" (no line text shown). The `--`
+// ends option parsing: a file name that looks like a git option (--cached) is a pathspec,
+// not a flag, or an untracked file would read as tracked (guardmsg2).
 function fileUnderGit(file, cwd) {
   try {
     const { spawnSync } = require('node:child_process');
     const rel = path.isAbsolute(file) ? path.relative(cwd || process.cwd(), file) : file;
-    const r = spawnSync('git', ['ls-files', '--error-unmatch', rel], { cwd: cwd || process.cwd(), timeout: 500 });
+    const r = spawnSync('git', ['ls-files', '--error-unmatch', '--', rel], { cwd: cwd || process.cwd(), timeout: 500 });
     return r.status === 0;
   } catch { return false; }
 }
@@ -4425,18 +4429,26 @@ function maskedLineText(line) {
     return maskSecrets(String(line).replace(/\r?\n/g, ' ')).slice(0, 160);
   } catch { return null; }
 }
-// The line text is withheld (file name + line number only) when: the file is not under git
-// version control; the name is .env* or *.env; the extension is a config/credential shape;
-// the name contains credential or secret; the file sits inside a protected config directory
-// (its content must NEVER be printed); or the mask cannot be produced.
+// The line text is withheld (file name + line number only) when the LITERAL path or the REAL
+// path (what the file resolves to as a link; an unresolvable real path withholds the text
+// too) fails any of: the name is .env* or *.env; the extension is a config/credential
+// shape; the name contains credential or secret; the file sits inside a protected config
+// directory (its content must NEVER be printed); the file is not under git version control;
+// or the mask cannot be produced.
 function lineTextOf(file, cwd, rawLine) {
   try {
-    const base = path.basename(file);
-    if (/^\.env/.test(base) || /\.env$/.test(base)) return null;
-    if ({ '.json': 1, '.yaml': 1, '.yml': 1, '.toml': 1, '.ini': 1, '.conf': 1, '.cnf': 1, '.cfg': 1, '.properties': 1, '.pem': 1, '.key': 1 }[path.extname(file).toLowerCase()]) return null;
-    if (/credential|secret/i.test(base)) return null;
-    if (configRoot(file, protectedHomes())) return null;
-    if (!fileUnderGit(file, cwd)) return null;
+    // A link may point anywhere: every check runs on the literal path and on the real path
+    // (guardmsg2); one failure withholds the line.
+    let real;
+    try { real = fs.realpathSync(file); } catch { return null; }
+    for (const p of new Set([file, real])) {
+      const base = path.basename(p);
+      if (/^\.env/.test(base) || /\.env$/.test(base)) return null;
+      if ({ '.json': 1, '.yaml': 1, '.yml': 1, '.toml': 1, '.ini': 1, '.conf': 1, '.cnf': 1, '.cfg': 1, '.properties': 1, '.pem': 1, '.key': 1 }[path.extname(p).toLowerCase()]) return null;
+      if (/credential|secret/i.test(base)) return null;
+      if (configRoot(p, protectedHomes())) return null;
+      if (!fileUnderGit(p, cwd)) return null;
+    }
     return maskedLineText(rawLine);
   } catch { return null; }
 }

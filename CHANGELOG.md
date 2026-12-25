@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+- 執行檔檔頭的檢查收緊（Fleet-Task 01MAHJ9DHE0ZHNA2NJV09P8M1R，no version bump）。
+- 設定目錄守門少三種誤擋（Fleet-Task 01MAHJ9DHE0ZHNA2NJV09P8M1R，no version bump）。
 - 合併交件分類改用合併所在工作樹；讀取分類失敗時保守停送並說明原因（Fleet-Task 01MAGJMWGWVZ4K6PTYV9JBMV39）。
 - 自動結單與合併交件共用 stage-event 分類：外掛載入的 Markdown、改名兩端的產品檔、同單先前合併及無法判定的情況都不自動結單；純測試合併仍可結單（Fleet-Task 01MAGJMWGWVZ4K6PTYV9JBMV39）。
 - 合併後只留下 [land] 紀錄，不再新增版本等待；產品碼合併仍保留單等待後續處理。

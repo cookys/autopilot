@@ -411,6 +411,7 @@
   "hygiene.auto_done": "刪了 {wt} 個 worktree、封存 {br} 條分支",
   "now.sum_residue_judge": "{n} 個要你看",
   "now.sum_residue_clean": "{n} 個可清",
+  "residue.measured_at": "{time} 量",
   "src.dev": "開發目錄",
   "src.cache": "快取版 {v}",
   "src.unknown": "讀不到外掛來源",

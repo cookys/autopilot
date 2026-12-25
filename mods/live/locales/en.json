@@ -411,6 +411,7 @@
   "hygiene.auto_done": "removed {wt} worktrees, archived {br} branches",
   "now.sum_residue_judge": "{n} to look at",
   "now.sum_residue_clean": "{n} to clear",
+  "residue.measured_at": "as of {time}",
   "src.dev": "Dev directory",
   "src.cache": "Cache copy {v}",
   "src.unknown": "Plugin source unreadable",

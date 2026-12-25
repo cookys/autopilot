@@ -223,7 +223,7 @@ test('CLI: prints the full config as JSON; --field prints one raw value', () => 
     archive_branch_days: 14,
     archive_remind_days: 90,
     branch_prefixes: [],
-    scan_interval_s: 300,
+    scan_interval_s: 1800,
   });
 
   const field = run(['--field', 'lease_hours']);
@@ -248,7 +248,7 @@ test('CLI: prints the full config as JSON; --field prints one raw value', () => 
   assert.equal(prefixes.stdout, '["feat/"]');
 });
 
-test('scan_interval_s: config 120 applies, env overrides config, abc/0/-1 fall back to 300', () => {
+test('scan_interval_s: config 120 applies, env overrides config, abc/0/-1 fall back to 1800', () => {
   const home = fakeHome('scan-interval');
   writeConfig(home, { residue: { scan_interval_s: 120, lease_hours: 24 } });
   assert.equal(loadResidueConfig({ env: {}, home }).scan_interval_s, 120);
@@ -257,10 +257,10 @@ test('scan_interval_s: config 120 applies, env overrides config, abc/0/-1 fall b
     assert.equal(loadResidueConfig({ env: { AUTOPILOT_RESIDUE_SCAN_INTERVAL_S: bad }, home }).scan_interval_s, 120, bad);
   }
   writeConfig(home, { residue: { scan_interval_s: 'abc' } });
-  assert.equal(loadResidueConfig({ env: {}, home }).scan_interval_s, 300);
+  assert.equal(loadResidueConfig({ env: {}, home }).scan_interval_s, 1800);
   writeConfig(home, { residue: { scan_interval_s: 0 } });
-  assert.equal(loadResidueConfig({ env: {}, home }).scan_interval_s, 300);
+  assert.equal(loadResidueConfig({ env: {}, home }).scan_interval_s, 1800);
   writeConfig(home, { residue: { scan_interval_s: -1 } });
-  assert.equal(loadResidueConfig({ env: {}, home }).scan_interval_s, 300);
-  assert.equal(loadResidueConfig({ env: { AUTOPILOT_RESIDUE_SCAN_INTERVAL_S: 'abc' }, home }).scan_interval_s, 300);
+  assert.equal(loadResidueConfig({ env: {}, home }).scan_interval_s, 1800);
+  assert.equal(loadResidueConfig({ env: { AUTOPILOT_RESIDUE_SCAN_INTERVAL_S: 'abc' }, home }).scan_interval_s, 1800);
 });

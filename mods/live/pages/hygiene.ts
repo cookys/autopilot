@@ -4,7 +4,7 @@
 //
 // Import order: pages/frame.ts imports ./index, which imports this file; import ./frame (or ./index) before ./hygiene in tests.
 import type { LoadSourceView, NeedsHumanEntry, ResidueView } from '../model'
-import { DEFAULT_VALID_FOR_S, TRACE_STALE_MIN, TRACE_STALE_MS, displayWidth, liveAgeMs, residueTally } from '../model'
+import { DEFAULT_VALID_FOR_S, TRACE_STALE_MIN, TRACE_STALE_MS, displayWidth, liveAgeMs, residueTally, RESIDUE_STALE_MIN } from '../model'
 import { GLYPHS } from '../../tux/glyphs.ts'
 import { PALETTE } from '../../tux/palette.ts'
 import { residueNameOf, residueWhy, wrapPlain } from '../ui'
@@ -211,8 +211,8 @@ export function hygieneView(ctx: HygieneCtx, _view?: Partial<HygieneView>): { bo
   const resAge = isoAgeMs(residue.at, nowMs)
   const needHead = resAge === null ? needTitle : needTitle + ' · ' + ageAgo(t, resAge)
   body.push(openRule(needHead, wide))
-  if (resAge !== null && resAge > TRACE_STALE_MS) {
-    body.push(...brokenRows(GLYPHS.state.failed + ' ' + t('trace.hygiene_src_stale', { source: 'residue.json', age: ageUnit(t, resAge), limit: TRACE_STALE_MIN }), cols))
+  if (resAge !== null && resAge > RESIDUE_STALE_MIN * 60_000) {
+    body.push(...brokenRows(GLYPHS.state.failed + ' ' + t('trace.hygiene_src_stale', { source: 'residue.json', age: ageUnit(t, resAge), limit: RESIDUE_STALE_MIN }), cols))
   }
   if (tl.cleanCount > 0) {
     body.push([{ text: ' ' + t('trace.hygiene_total_breakdown', { total: residue.needs_human_count, judge: tl.judgeCount, clean: tl.cleanCount }), dim: true }])

@@ -349,7 +349,7 @@ test('S1 residue: two publishers on the same repo spawn ONE scan while the finge
     fs.writeFileSync(stub, `require('fs').appendFileSync(${JSON.stringify(counter)}, 'x'); process.stdout.write(JSON.stringify({ worktrees: [], needs_human: [] }));`);
     const cacheFile = path.join(ctx.common, 'autopilot-residue-scan.json');
     // Seat A (key A) and seat B (key B) — different project keys, different fact files, ONE shared cache.
-    const a = publisherOf(ctx, { sweep: stub, repo: () => ctx.repo });
+    const a = publisherOf(ctx, { sweep: stub, repo: () => ctx.repo, maxAgeS: 600 });
     const bRuns = path.join(ctx.base, 'runs-b');
     fs.mkdirSync(bRuns, { recursive: true });
     const bLogs = [];
@@ -413,7 +413,7 @@ test('S1 residue: a corrupt or old-format shared cache falls back to a full scan
     // The stub report carries a marker the fact file must show when it comes from a real scan.
     fs.writeFileSync(stub, `require('fs').appendFileSync(${JSON.stringify(counter)}, 'x'); process.stdout.write(JSON.stringify({ worktrees: [{ class: 'dirty' }], needs_human: [] }));`);
     const cacheFile = path.join(ctx.common, 'autopilot-residue-scan.json');
-    const { pub, logs } = publisherOf(ctx, { sweep: stub, repo: () => ctx.repo });
+    const { pub, logs } = publisherOf(ctx, { sweep: stub, repo: () => ctx.repo, maxAgeS: 600 });
     const scans = () => (fs.existsSync(counter) ? fs.readFileSync(counter, 'utf8').length : 0);
     const fact = () => JSON.parse(fs.readFileSync(pub.file, 'utf8'));
     // 1. Corrupt JSON: full scan, correct numbers, no wrong numbers from the broken file.
@@ -957,7 +957,7 @@ test('hp2 residue: the watcher passes scan_interval_s (120 s scans at 121 s and 
     }
     assert.notEqual(path.resolve(seats[0].live), path.resolve(seats[1].live));
     assert.notEqual(path.resolve(seats[0].fact), path.resolve(seats[1].fact));
-    // Red if runs-watch.js drops `throttleS: loadResidueConfig({ env }).scan_interval_s`: the publisher keeps the 300 s default, so the 121 s tick does not scan. AssertionError: Expected values to be strictly equal: 1 !== 2
+    // Red if runs-watch.js drops `throttleS: loadResidueConfig({ env }).scan_interval_s`: the publisher keeps the 1800 s default, so the 121 s tick does not scan. AssertionError: Expected values to be strictly equal: 1 !== 2
   } finally { for (const ctx of seats) ctx.cleanup(); }
 });
 
@@ -1289,4 +1289,82 @@ test('C spend history: a write failure is logged once and the tick survives', ()
   assert.equal(pub.publish({ nowMs: Date.now(), usd: 4 }), false);
   assert.equal(logs.length, 1);
   assert.match(logs[0], /EROFS/);
+});
+
+// ---- scan frequency: 30 min interval, 5 min retry, 60 min complete-cache cap, `at` = when the scan finished ----------------
+const MIN_MS = 60000;
+// A publisher with the default interval over a stub sweep; `mode` is complete | partial | fail, read at each spawn.
+function intervalFixture(extra = {}) {
+  const ctx = mk();
+  const counter = path.join(ctx.base, 'scans.count');
+  const mode = path.join(ctx.base, 'mode');
+  const stub = path.join(ctx.base, 'sweep-stub.js');
+  fs.writeFileSync(mode, 'complete');
+  fs.writeFileSync(stub, `const fs = require('fs'); fs.appendFileSync(${JSON.stringify(counter)}, 'x'); const m = fs.readFileSync(${JSON.stringify(mode)}, 'utf8'); if (m === 'fail') process.exit(1); process.stdout.write(JSON.stringify({ worktrees: [], needs_human: [], ...(m === 'partial' ? { partial: true } : {}) }));`);
+  const { pub } = publisherOf(ctx, { sweep: stub, repo: () => ctx.repo, throttleS: undefined, ...extra });
+  const t0 = ctx.now;
+  return {
+    ctx, pub,
+    set: (m) => fs.writeFileSync(mode, m),
+    scans: () => (fs.existsSync(counter) ? fs.readFileSync(counter, 'utf8').length : 0),
+    at: (min) => { const p = pub.publish({ nowMs: t0 + min * MIN_MS }); return p; },
+    age: () => Date.parse(JSON.parse(fs.readFileSync(pub.file, 'utf8')).at) - t0,
+  };
+}
+
+test('residue interval: a changed repo is not rescanned inside 30 minutes, and is just after', async () => {
+  const f = intervalFixture();
+  try {
+    assert.equal(await f.at(0), true);
+    git(f.ctx.repo, 'branch', 'changed');
+    assert.equal(f.at(29.9), null);
+    assert.equal(await f.at(30.1), true);
+    assert.equal(f.scans(), 2);
+  } finally { f.ctx.cleanup(); }
+});
+
+for (const how of ['fail', 'partial']) {
+  test(`residue interval: after a ${how} scan the retry is 5 minutes, not 30`, async () => {
+    const f = intervalFixture();
+    try {
+      f.set(how);
+      assert.equal(await f.at(0), how === 'partial');
+      assert.equal(f.at(4.9), null, 'not before 5 minutes');
+      f.set('complete');
+      const before = f.scans(); // a failed attempt spawns twice: under the lock, then in-process
+      assert.equal(await f.at(5.1), true);
+      assert.equal(f.scans(), before + 1);
+      assert.equal(f.at(34), null, 'a success goes back to the whole interval');
+    } finally { f.ctx.cleanup(); }
+  });
+}
+
+test('residue interval: an unchanged repo is scanned at most once an hour, and `at` stays the time that scan finished', async () => {
+  const f = intervalFixture();
+  try {
+    assert.equal(await f.at(0), true);
+    const first = f.age();
+    assert.ok(first >= 0 && first < MIN_MS, `at is the scan's end: ${first}`);
+    assert.equal(await f.at(30.1), true);
+    assert.equal(f.scans(), 1, 'served from the complete file');
+    assert.equal(f.age(), first, 'republishing does not move `at`');
+    assert.equal(f.at(59), null);
+    assert.equal(await f.at(60.1), true);
+    assert.equal(f.scans(), 2);
+    assert.ok(f.age() >= 60 * MIN_MS);
+  } finally { f.ctx.cleanup(); }
+});
+
+test('residue interval: a configured interval longer than the default still wins, and failure still retries at 5 minutes', async () => {
+  const f = intervalFixture({ throttleS: 7200 });
+  try {
+    assert.equal(await f.at(0), true);
+    git(f.ctx.repo, 'branch', 'changed');
+    await f.at(119); // the hourly cap lets it read the shared file again, not scan
+    assert.equal(f.scans(), 1);
+    f.set('fail');
+    assert.equal(await f.at(121), false);
+    assert.equal(f.at(125), null);
+    assert.ok(f.at(126.1));
+  } finally { f.ctx.cleanup(); }
 });

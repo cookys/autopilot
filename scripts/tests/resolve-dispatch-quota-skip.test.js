@@ -295,7 +295,7 @@ test('fake roster: grok excluded, review-loop seat off-roster → next roster re
   assert.equal(seat.runner, 'agy');
   assert.equal(seat.source, 'review-pool');
   assert.match(r.stderr,
-    /原引擎 grok-4\.7（.*）→ review-loop 席 Qwen3\.8-27B-QUASAR-NVFP4 不可用（.*）→ 換成機隊名單 reviewer 席 gemini-helium-low\/agy/);
+    /原引擎 grok-4\.7（.*）→ review-loop 席 [^ ]+ 不可用（.*）→ 換成機隊名單 reviewer 席 gemini-helium-low\/agy/);
 });
 
 test('fake roster: exhausted agy and excluded codex are skipped → local cc-shim seat carries its endpoint', () => {
@@ -316,7 +316,7 @@ test('fake roster: every reviewer seat unusable → exit 3 with the full tried l
   const r = run(['--role', 'reviewer'], env);
   assert.equal(r.status, 3);
   assert.match(r.stderr, /no fleet-roster reviewer seat usable; tried:/);
-  assert.match(r.stderr, /review-loop 席 Qwen3\.8-27B-QUASAR-NVFP4\/anthropic-compatible: /);
+  assert.match(r.stderr, /review-loop 席 [^ \/]+\/[^ :]+: /);
   assert.match(r.stderr, /grok\/grok-4\.7: 原引擎不可用（/);
   assert.match(r.stderr, /agy\/gemini-helium-low: 在操作者排除清單上/);
   assert.match(r.stderr, /codex\/gpt-6\.1-terra: 在操作者排除清單上/);

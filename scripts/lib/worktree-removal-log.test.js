@@ -290,6 +290,59 @@ test('rmlog2-1225: same path deleted and recreated at a different commit -> the 
   } finally { fx.cleanup(); }
 });
 
+test('rmlog3-1225: a worktree reached through a symlink still carries head (real-path compare on both sides)', () => {
+  const fx = makeHeadProvFixture();
+  try {
+    gitIn(fx.repo, fx.env, 'update-ref', 'refs/remotes/origin/develop', fx.base);
+    const real = fx.addWorktree('linked', fx.base);
+    const link = path.join(fx.root, 'wt-link');
+    fs.symlinkSync(real, link);
+    const headBefore = gitIn(real, fx.env, 'rev-parse', 'HEAD');
+    assert.equal(logWorktreeRemoval({ remover: 't', path: link, branch: 'lane/linked', reason: 'link', lock: 'free', live_pids: [], outcome: 'removed' }, fx.env), true);
+    const row = fx.rows()[0];
+    assert.equal(row.head, headBefore, 'the symlinked path resolves to the same worktree: head is read, not nulled');
+    assert.equal(row.head_on_remote_trunk, true);
+  } finally { fx.cleanup(); }
+});
+
+test('rmlog3-1225: worktree inside the repo removed and rebuilt as an empty dir -> both null, memory keeps the last real read (red without the root check)', () => {
+  const fx = makeHeadProvFixture();
+  try {
+    gitIn(fx.repo, fx.env, 'update-ref', 'refs/remotes/origin/develop', fx.base);
+    // The worktree lives INSIDE the outer repo's working tree: once the path stops being a
+    // worktree, git walks UP and would answer with the OUTER repo's root and HEAD.
+    const wt = path.join(fx.repo, 'inside');
+    gitIn(fx.repo, fx.env, 'worktree', 'add', '-q', '-b', 'lane/inside', wt, fx.base);
+    const wtHead = gitIn(wt, fx.env, 'rev-parse', 'HEAD');
+    gitIn(fx.repo, fx.env, 'commit', '-q', '--allow-empty', '-m', 'outer moves on');
+    const outerHead = gitIn(fx.repo, fx.env, 'rev-parse', 'HEAD');
+    assert.notEqual(outerHead, wtHead, 'fixture sanity: the outer repo HEAD differs from the worktree head');
+    const entry = { remover: 't', path: wt, branch: 'lane/inside', reason: 'rm', lock: 'held_by_us', pids: [] };
+    assert.equal(logWorktreeRemovalDurable({ ...entry, phase: 'decision', outcome: 'pending', decision: 'remove' }, fx.env), true);
+    gitIn(fx.repo, fx.env, 'worktree', 'remove', '--force', wt);
+    // Rebuild the SAME path as an empty directory: it exists, so it is re-read — but it is no
+    // longer a worktree, so both fields are null and the memory must NOT be overwritten with
+    // the outer repo's HEAD.
+    fs.mkdirSync(wt);
+    assert.equal(logWorktreeRemovalDurable({ ...entry, phase: 'result', outcome: 'removed', decision: 'remove' }, fx.env), true);
+    // Now delete the empty dir too: the remembered provenance is the last CORRECT read (the
+    // real worktree head), never the outer repo's HEAD picked up through the empty directory.
+    fs.rmSync(wt, { recursive: true, force: true });
+    assert.equal(logWorktreeRemoval({ ...entry, outcome: 'removed' }, fx.env), true);
+    const [dec, resEmpty, resGone] = fx.rows();
+    assert.equal(dec.phase, 'decision');
+    assert.equal(dec.head, wtHead, 'the pre-delete decision row carries the real worktree head');
+    assert.equal(resEmpty.phase, 'result');
+    assert.equal(resEmpty.head, null, 'an existing path that is no longer a worktree reads as null, not the outer repo head');
+    assert.equal(resEmpty.head_on_remote_trunk, null);
+    assert.notEqual(resEmpty.head, outerHead);
+    assert.equal(resGone.phase, undefined, 'the last row is the legacy shape (no phase)');
+    assert.equal(resGone.head, wtHead, 'the post-delete read remembers the last correct read, not the outer repo head');
+    assert.equal(resGone.head_on_remote_trunk, true, 'the trunk verdict is remembered with the head');
+    assert.notEqual(resGone.head, outerHead);
+  } finally { fx.cleanup(); }
+});
+
 test('rmlog1-1225: rows written before the change (without the two fields) stay readable alongside new rows', () => {
   const fx = makeHeadProvFixture();
   try {

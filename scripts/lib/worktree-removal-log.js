@@ -35,7 +35,13 @@
 //     same absolute path (normally the decision row's pre-delete read), so both rows of one
 //     removal carry the SAME head; with no earlier read in the process the fields stay null.
 //     A path that still exists is ALWAYS re-read — the same path can be deleted and recreated
-//     at a different commit — and the memory is overwritten with the fresh read. At most 256
+//     at a different commit — and the memory is overwritten with the fresh read. A path that
+//     still exists but is no longer a worktree (rmlog3-1225: a half-finished removal that lost
+//     .git first, or the same path rebuilt as an empty directory) reads as BOTH NULL, never the
+//     enclosing repo's HEAD: the first git call asks `git rev-parse --show-toplevel HEAD` (one
+//     spawn, two lines) and the worktree root's real path must equal the queried path's real
+//     path (symlinks resolved on both sides); such a read is not remembered, so the memory
+//     keeps the path's last correctly read provenance. At most 256
 //     paths are remembered; past that the oldest entry is dropped. Budget: at most TWO git spawns per
 //     row, 2 s each, clean env (no ambient GIT_* can steer the reads; neither command fetches or
 //     touches the network). When the trunk verdict comes back empty, "refs exist but miss"
@@ -520,6 +526,16 @@ function pathGone(abs) {
   }
 }
 
+// Real path of an existing filesystem entry, or null when unresolvable: the caller cannot
+// compare and treats it as "not the queried directory".
+function realDir(p) {
+  try {
+    return fs.realpathSync(p);
+  } catch {
+    return null;
+  }
+}
+
 // Record a successful read (40-hex head) as the path's last known provenance; FIFO-evict past
 // the cap. Returns the input unchanged so callers can wrap their return value with it.
 function rememberHeadProv(abs, out) {
@@ -586,9 +602,10 @@ function trunkRefsPresentLocally(wtPath) {
 }
 
 // { head, head_on_remote_trunk } for the row. Never throws, never blocks past the two 2 s git
-// caps, never writes to stdout/stderr. Unreadable path/commit, timeout or any git failure is
-// null — never true, never false — except that a path no longer present answers from the
-// in-process memory of its last successful read (see headProvCache, rmlog2-1225).
+// caps, never writes to stdout/stderr. Unreadable path/commit, a path inside the repo bounds
+// but no longer a worktree (rmlog3-1225), timeout or any git failure is null — never true,
+// never false — except that a path no longer present answers from the in-process memory of its
+// last successful read (see headProvCache, rmlog2-1225).
 function readHeadProvenance(wtPath, env = process.env) {
   const out = { head: null, head_on_remote_trunk: null };
   if (typeof wtPath !== 'string' || !wtPath) return out;
@@ -603,11 +620,21 @@ function readHeadProvenance(wtPath, env = process.env) {
   try {
     const flags = ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-C', wtPath];
     const gitEnv = cleanGitEnv(env);
-    const headR = spawnSync('git', [...flags, 'rev-parse', 'HEAD'], {
+    // ONE spawn asks BOTH things (rmlog3-1225): the root of the worktree containing the path,
+    // and its HEAD. A directory that still exists but is no longer a worktree (a half-finished
+    // removal that lost .git first, or the same path rebuilt as an empty directory) would
+    // otherwise make git walk UP and answer with the ENCLOSING repo's root and HEAD — the outer
+    // repo's head must never be recorded for this path. So the root's real path must equal the
+    // queried directory's real path (both sides realpathed: either one may carry symlinks);
+    // anything else leaves both fields null and is NOT remembered (the memory keeps the path's
+    // last correctly read provenance).
+    const headR = spawnSync('git', [...flags, 'rev-parse', '--show-toplevel', 'HEAD'], {
       encoding: 'utf8', timeout: HEAD_PROV_TIMEOUT_MS, env: gitEnv, maxBuffer: 64 * 1024,
     });
-    const head = headR.status === 0 ? String(headR.stdout || '').trim() : '';
-    if (!HEAD_RE.test(head)) return out; // commit unreadable: both null, nothing to remember
+    const lines = headR.status === 0 ? String(headR.stdout || '').trim().split('\n').map((l) => l.trim()) : [];
+    const head = lines.length === 2 ? lines[1] : '';
+    const rootReal = lines.length === 2 ? realDir(lines[0]) : null;
+    if (!HEAD_RE.test(head) || rootReal === null || rootReal !== realDir(abs)) return out; // both null, nothing to remember
     out.head = head;
     // ONE spawn answers the OR over both trunks: it lists, among the two remote-tracking refs,
     // the ones that carry the commit (contains is inclusive, so a tip equal to the ref counts).

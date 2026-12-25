@@ -1811,6 +1811,12 @@ test('registered hangar bin seat tool is allowed; a copy outside hangar/bin and 
   allowed(call('Bash', { command: `${live}/seat-lifecycle.sh open --dry-run` }));
   denied(call('Bash', { command: `bash ${outside} --help` }));
   denied(call('Bash', { command: `bash ${hangar}/seat-fresh-restart.sh --help; cat ~/.claude/projects/x/y.jsonl` }));
+  fs.writeFileSync(path.join(hangar, 'ops-keys.sh'), body, { mode: 0o755 });
+  const otherKeys = path.join(temp, 'ops-keys.sh');
+  fs.writeFileSync(otherKeys, body, { mode: 0o755 });
+  allowed(call('Bash', { command: `${hangar}/ops-keys.sh capture` }));
+  denied(call('Bash', { command: `${otherKeys} capture` }));
+  denied(call('Bash', { command: `${hangar}/ops-keys.sh capture; cat ~/.claude/projects/x/y.jsonl` }));
 });
 
 // Fleet-Task 01MA4NE690VCZ1JR0YAKQ6YHEA (做法 B): the ONE relaxation of the executed-program body scan.

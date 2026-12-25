@@ -25,6 +25,7 @@ function initRepo(dir) {
       encoding: 'utf8',
       env: {
         PATH: process.env.PATH,
+        AUTOPILOT_ACCOUNTS_DIR: path.join(TMP, 'no-such-accounts'),
         HOME: TMP,
         TMPDIR: TMP,
         GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL,

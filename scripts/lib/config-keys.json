@@ -2297,7 +2297,7 @@
       "kind": "config_key",
       "audience": "user",
       "group": "residue",
-      "default": 300,
+      "default": 1800,
       "readers": [
         "scripts/lib/residue-config.js",
         "src/status/runs-watch.js",
@@ -2307,7 +2307,7 @@
       "relates": [
         "AUTOPILOT_RESIDUE_SCAN_INTERVAL_S"
       ],
-      "summary": "Seconds between residue scans of one repo, and how long watchers on that repo share a partial or fingerprint-changed result. Positive number; a bad value falls back to the lower tier.",
+      "summary": "Seconds between residue scans of one repo, and how long watchers on that repo share a partial or fingerprint-changed result. A failed or partial scan is retried after 300 s (or this, when shorter). Positive number; a bad value falls back to the lower tier.",
       "type": "number"
     },
     {

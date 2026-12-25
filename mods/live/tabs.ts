@@ -12,7 +12,7 @@ import * as ui from './ui'
 import * as U from './ui'
 import { cellWidth, displayWidth } from '../tux/width.ts'
 import { isStale, stateOf } from './ui'
-import { residueTally } from './model'
+import { measuredAt, residueTally } from './model'
 import type { NeedsHumanEntry } from './model'
 import type { FleetLane, FleetTask, FleetView, OthersView } from './fleet'
 import { actionable, cardKey } from './decidebatch'
@@ -348,6 +348,11 @@ function tabsPart(u: UiCtx, ctx: PaneCtx, snap: LiveSnapshot): PaneLine[] {
         const parts: Frag[] = [ui.stateLead(u, tl.judgeCount > 0 ? ui.stateOf('residueGroup', 'dirty') : ui.worst([])), ui.val('  ')]
         bits.forEach((x, i) => parts.push(...(i > 0 ? [dotFrag()] : []), x))
         if (rs.needs_human_bytes !== null) parts.push(dotFrag(), ui.fmtd('size', ui.size(rs.needs_human_bytes)))
+        if (tl.cleanCount > 0) {
+          const used = ui.KEY_W + displayWidth(parts.flatMap(f => f.segs.map(s => s.text)).join(''))
+          const when = measuredAt(t, rs.at, ctx.cols - 1 - used - 3)
+          if (when !== '') parts.push(dotFrag(), ui.val(when, { role: 'prose', tone: 'dim' }))
+        }
         body.push(ui.kv(u, t('tab.hygiene'), parts, { fact: 'residue.groups', goto: 'hygiene' }))
       }
     }
@@ -984,7 +989,11 @@ function residueCleanable(u: UiCtx, ctx: PaneCtx, residue: LiveSnapshot['detail'
   const results = ctx.decide === undefined ? undefined : ctx.decide.clean ?? {}
   const entries = residueEntries(tl.clean)
   const body = U.residueRows(u, 'residue.cleanable', entries, { judge: false, ...(results === undefined ? {} : { buttons: results }) })
-  return hygSection(u, ctx, 'cleanable', ctx.t('hygiene.cleanable'), body, { right: ui.cat(ui.plainCount(tl.cleanCount, 'residue.groups'), ...sizeTail(tl.cleanBytes)), fact: 'residue.groups' })
+  const title = ctx.t('hygiene.cleanable')
+  const chip = [ui.plainCount(tl.cleanCount, 'residue.groups'), ...sizeTail(tl.cleanBytes)]
+  // the header row also holds the fold mark, two gaps and a rule of at least 3 cells; the time goes before the title or a number would be cut
+  const when = measuredAt(t, residue.at, ctx.cols - 1 - 3 - 5 - displayWidth(title + chip.flatMap(f => f.segs.map(s => s.text)).join('')) - 3)
+  return hygSection(u, ctx, 'cleanable', title, body, { right: ui.cat(...chip, ...(when === '' ? [] : [dotFrag(), ui.val(when, { role: 'prose', tone: 'dim' })])), fact: 'residue.groups' })
 }
 function residueAuto(u: UiCtx, ctx: PaneCtx, snap: LiveSnapshot): PaneLine[] {
   const t = ctx.t

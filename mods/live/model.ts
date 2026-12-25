@@ -1389,6 +1389,16 @@ export const RESIDUE_SCHEMA = 'autopilot.residue/1'
 // Residue auto-reap R4 (evidence/2026-10-09-residue-auto-reap/contract.md): the band's `wt N` and the Hygiene tab show
 // needs_human_*, the residue a person must act on. Fields absent from an older fact read as 0 / null / [].
 export type NeedsHumanEntry = { branch?: string | null; kind: string; target: string; class: string; age_days: number | null; bytes: number | null; reason: string | null; command: string | null }
+// residue.json's `at` is when its scan finished: an unchanged repo is rescanned once an hour, so it is stale only past that
+export const RESIDUE_STALE_MIN = 65
+// The short "measured at" words for that time, host local. Given the cells left on the row it shortens to the bare time, then to nothing, so the
+// time never pushes a number off the row. No readable time: nothing.
+export function measuredAt(t: (key: string, p?: Record<string, string>) => string, at: string | null, room = Infinity): string {
+  const ms = at === null ? NaN : Date.parse(at)
+  if (!Number.isFinite(ms)) return ''
+  const time = hhmm(ms)
+  return [t('residue.measured_at', { time }), time].find(s => displayWidth(s) <= room) ?? ''
+}
 export type ResidueView = {
   reapable: number; by_class: Record<string, number>; at: string | null
   needs_human_count: number; needs_human_bytes: number | null; needs_human: NeedsHumanEntry[]

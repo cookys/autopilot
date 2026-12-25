@@ -87,7 +87,7 @@ function main() {
         let hit = null;
         if (!own && !isAutomatedSender(from)) hit = sensitiveHit(text);
         const refusal = hit !== null;
-        const msgId = typeof a.origin.msg_id === 'string' && a.origin.msg_id ? a.origin.msg_id : null;
+        const msgId = typeof a.origin.msg_id === 'string' && a.origin.msg_id ? a.origin.msg_id : typeof a.origin.msg_id === 'number' && Number.isFinite(a.origin.msg_id) ? String(a.origin.msg_id) : null;
         items.push({ from, to: process.env.AUTOPILOT_FLEET_ADDRESS || 'unknown', summary: text, dedupeKey: key, refusal, hit, msgId });
       }, undefined, {
         // Byte-level prefilter: lines without the marker are never decoded.

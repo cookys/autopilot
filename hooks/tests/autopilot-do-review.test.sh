@@ -255,6 +255,63 @@ assert_exit_code "$RC" 0 "review: --base is accepted"
 assert_contains "$(cat "$ARGS_REVIEW")" "--diff-file" "review: with --base the rail still runs with the diff"
 
 # ── help �──────────────────────────────────────────────────────────────────────
+# ── fixes (Fleet-Task 01MAQ031YN7KN6CV80WHQQY7DN, round two) ─────────────────
+
+# 1) The review staging dir never survives the run, and the tmp-residue gate reads
+#    scripts/lib/cli-do-review.js clean (allocation first in try, finally removes it).
+mkdir -p "$TEST_TMP/tmpdir"
+export TMPDIR="$TEST_TMP/tmpdir"
+export FAKE_REVIEW_STDOUT="$ship_json"
+export FAKE_REVIEW_RC=0
+run_review_in "$REPO" feat/change
+assert_exit_code "$RC" 0 "tmp: SHIP-AS-IS review still exits 0"
+[ -z "$(find "$TEST_TMP/tmpdir" -maxdepth 1 -name 'autopilot-review-*' -print -quit)" ] \
+  || fail "tmp: an autopilot-review-* staging dir survived the run"
+(cd "$REPO_ROOT" && node scripts/check-tmp-residue-registry.js --files scripts/lib/cli-do-review.js >/dev/null 2>&1) \
+  || fail "tmp: check-tmp-residue-registry flags scripts/lib/cli-do-review.js"
+
+# 2) A ~2 MB diff reaches the rail: the 1 MB default spawnSync maxBuffer would fail.
+git -C "$REPO" switch -q -c feat/big-diff
+awk 'BEGIN{for(i=1;i<=20000;i++) printf "line %d: %s\n", i, "0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789"}' > "$REPO/big.txt"
+git -C "$REPO" add big.txt
+git -C "$REPO" commit -q -m big
+run_review_in "$REPO" feat/big-diff
+assert_exit_code "$RC" 0 "maxBuffer: a ~2 MB diff still reviews"
+big_size="$(wc -c < "$DIFF_OBS")"
+[ "$big_size" -ge 1500000 ] || fail "maxBuffer: observed diff is only $big_size bytes; the case must exceed the old 1 MB default"
+git -C "$REPO" switch -q feat/change
+
+# 3) Object findings render from their fields, never as [object Object]; an object
+#    counts as must-fix when its severity reads critical/major (🔴/🟠 included),
+#    and one finding is never counted twice even when its line says MUST-FIX.
+export FAKE_REVIEW_STDOUT='{"runner":"codex","model":"m","status":"reviewed","verdict":"FIX-THEN-SHIP","findings":[{"severity":"Critical","file":"src/a.js","line":3,"summary":"boom"},{"severity":"🟠 Major","file":"src/b.js","summary":"MUST-FIX: dup"},"MUST-FIX: plain string",{"severity":"minor","summary":"nit"},{"note":"no renderable fields"}]}'
+export FAKE_REVIEW_RC=0
+run_review_in "$REPO" feat/change
+assert_exit_code "$RC" 3 "findings: object findings keep the FIX exit"
+assert_contains "$OUT" "must-fix: 3" "findings: critical/major objects + MUST-FIX string count 3, no double count"
+assert_contains "$OUT" "Critical src/a.js:3 boom" "findings: an object prints severity, file:line, summary"
+assert_contains "$OUT" "🟠 Major src/b.js MUST-FIX: dup" "findings: the 🟠 major object prints on one line"
+assert_not_contains "$OUT" "object Object" "findings: nothing prints as [object Object]"
+assert_contains "$OUT" '{"note":"no renderable fields"}' "findings: an object with no renderable fields prints as JSON"
+
+# 4) SHIP-AS-IS on top of a failing rail: the rail's non-zero code wins and the
+#    next: hint flags the disagreement instead of reading as a pass.
+export FAKE_REVIEW_STDOUT="$ship_json"
+export FAKE_REVIEW_RC=5
+run_review_in "$REPO" feat/change
+assert_exit_code "$RC" 5 "verdict: SHIP-AS-IS with rail rc 5 exits 5"
+assert_contains "$OUT" "verdict: SHIP-AS-IS" "verdict: the verdict still prints"
+assert_contains "$OUT" "disagree" "verdict: the next hint flags the verdict/exit-code disagreement"
+assert_contains "$OUT" "stderr" "verdict: the next hint points at stderr"
+
+# 5) A second positional is a usage error that names it, for both wrappers.
+run_do "$PROMPT" "$TEST_TMP/extra-brief.md"
+assert_exit_code "$RC" 2 "positional: do rejects a second positional"
+assert_contains "$ERR" "extra-brief.md" "positional: do names the extra argument"
+run_review_in "$REPO" feat/change second-branch
+assert_exit_code "$RC" 2 "positional: review rejects a second positional"
+assert_contains "$ERR" "second-branch" "positional: review names the extra argument"
+
 do_help_lines="$(node "$CLI" do --help | wc -l)"
 review_help_lines="$(node "$CLI" review --help | wc -l)"
 [ "$do_help_lines" -le 25 ] || fail "do --help must stay within 25 lines (got $do_help_lines)"

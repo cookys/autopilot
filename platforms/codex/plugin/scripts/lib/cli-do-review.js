@@ -8,9 +8,10 @@
 //
 // Exit codes (`do`):      0 committed; 75 lane_busy; 1 no parseable result / rail rc 0
 //                         without a commit; the rail's own non-zero code otherwise; 2 usage.
-// Exit codes (`review`):  0 SHIP-AS-IS; 3 a verdict that asks for changes; 2 usage /
-//                         nothing to review / no base ref; the rail's non-zero code when
-//                         no verdict was parsed, else 1.
+// Exit codes (`review`):  0 SHIP-AS-IS (a non-zero rail rc wins over the verdict, with a
+//                         next: note on the disagreement); 3 a verdict that asks for
+//                         changes; 2 usage / nothing to review / no base ref; the rail's
+//                         non-zero code when no verdict was parsed, else 1.
 // `--json` prints only the rail's result object; the exit rules are unchanged.
 
 const fs = require('fs');
@@ -28,8 +29,10 @@ function railPath(envValue, defaultRelative) {
 }
 
 // Parse wrapper args up to `--`. Everything after `--` is passed through verbatim;
-// an unknown option before `--` is a usage error that names the option.
-function parseArgs(rawArgs, valuedFlags, { firstPositional }) {
+// an unknown option before `--` is a usage error that names the option. Both
+// wrappers take at most one positional: a second one is a usage error that names
+// it (`do a.md b.md` used to drop b.md silently).
+function parseArgs(rawArgs, valuedFlags) {
   const out = {
     positional: [],
     passthrough: [],
@@ -72,7 +75,7 @@ function parseArgs(rawArgs, valuedFlags, { firstPositional }) {
       continue;
     }
     if (arg.startsWith('-')) return { error: `unknown option: ${arg}` };
-    if (out.positional.length && !firstPositional) {
+    if (out.positional.length) {
       return { error: `unexpected extra argument: ${arg}` };
     }
     out.positional.push(arg);
@@ -157,7 +160,7 @@ function runDo(rawArgs, io) {
     '--runner': 'runner',
     '--model': 'model',
     '--write-only': 'writeOnly',
-  }, { firstPositional: true });
+  });
   if (parsed.error) {
     io.stderr.write(`ERROR: ${parsed.error}\nRun autopilot do --help for usage.\n`);
     return 2;
@@ -187,6 +190,7 @@ function runDo(rawArgs, io) {
     cwd: io.cwd,
     env: io.env,
     stdio: ['ignore', 'pipe', 'inherit'], // stderr passes through live, untouched
+    maxBuffer: 256 * 1024 * 1024, // the default 1 MB truncates ordinary git diffs
   });
   if (run.error) {
     io.stderr.write(`ERROR: cannot run ${rail}: ${run.error.message}\n`);
@@ -240,11 +244,11 @@ function reviewHelp(io) {
 function resolveBase(branch, io) {
   for (const ref of ['origin/develop', 'origin/main', 'origin/master', 'develop', 'main', 'master']) {
     const probe = spawnSync('git', ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], {
-      cwd: io.cwd, env: io.env, stdio: ['ignore', 'pipe', 'ignore'],
+      cwd: io.cwd, env: io.env, stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 256 * 1024 * 1024,
     });
     if (probe.status !== 0) continue;
     const mb = spawnSync('git', ['merge-base', branch, ref], {
-      cwd: io.cwd, env: io.env, stdio: ['ignore', 'pipe', 'pipe'],
+      cwd: io.cwd, env: io.env, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 256 * 1024 * 1024,
     });
     if (mb.status === 0) {
       return { base: ref, mergeBase: mb.stdout.toString().trim() };
@@ -258,6 +262,7 @@ function git(args, io, capture) {
     cwd: io.cwd,
     env: io.env,
     stdio: capture ? ['ignore', 'pipe', 'pipe'] : ['ignore', 'pipe', 'ignore'],
+    maxBuffer: 256 * 1024 * 1024, // the default 1 MB truncates ordinary git diffs
   });
 }
 
@@ -269,7 +274,7 @@ function runReview(rawArgs, io) {
     '--runner': 'runner',
     '--model': 'model',
     '--timeout': 'timeout',
-  }, { firstPositional: true });
+  });
   if (parsed.error) {
     io.stderr.write(`ERROR: ${parsed.error}\nRun autopilot review --help for usage.\n`);
     return 2;
@@ -320,8 +325,11 @@ function runReview(rawArgs, io) {
   }
 
   // Private staging file: a 0700 mkdtemp outside the repo, removed afterwards.
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'autopilot-review-'), { mode: 0o700 });
+  // The allocation is the first statement of the try and the finally removes the
+  // variable, so check-tmp-residue-registry reads it as guaranteed cleanup.
+  let tmpDir = null;
   try {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'autopilot-review-'), { mode: 0o700 });
     const diffFile = path.join(tmpDir, 'review.diff');
     fs.writeFileSync(diffFile, diffText, { mode: 0o600 });
     const railArgs = ['--diff-file', diffFile, '--head-sha', headSha];
@@ -337,6 +345,7 @@ function runReview(rawArgs, io) {
       cwd: io.cwd,
       env: io.env,
       stdio: ['ignore', 'pipe', 'inherit'], // stderr passes through live, untouched
+      maxBuffer: 256 * 1024 * 1024, // the default 1 MB truncates ordinary git diffs
     });
     if (run.error) {
       io.stderr.write(`ERROR: cannot run ${rail}: ${run.error.message}\n`);
@@ -352,12 +361,15 @@ function runReview(rawArgs, io) {
       io,
     });
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    if (tmpDir) fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 }
 
-function reviewNextHint(result, verdict, branch) {
+function reviewNextHint(result, verdict, branch, railRc) {
   if (verdict === 'SHIP-AS-IS') {
+    if (railRc) {
+      return `verdict is SHIP-AS-IS but the rail exited ${railRc}: the verdict and the exit code disagree; read the stderr above before merging`;
+    }
     return `verdict is SHIP-AS-IS: ${branch} can ship (merge it)`;
   }
   if (verdict) {
@@ -377,18 +389,22 @@ function emitReview(result, railRc, { json, baseSha, headSha, branch, io }) {
     else io.stderr.write('autopilot review: the rail printed no result JSON\n');
   } else {
     const findingsText = reviewFindingsText(result);
-    const mustFixCount = findingsText.split('\n')
-      .filter((line) => line.includes('MUST-FIX')).length;
+    const mustFixCount = reviewMustFixCount(result);
     io.stdout.write(`status: ${status}\n`);
     io.stdout.write(`verdict: ${verdict || 'none'}\n`);
     io.stdout.write(`reviewer: ${display(result && result.runner)}/${display(result && result.model)}\n`);
     io.stdout.write(`range: ${shortSha(baseSha)}..${shortSha(headSha)}\n`);
     io.stdout.write(`must-fix: ${mustFixCount}\n`);
     if (findingsText) io.stdout.write(`${findingsText}${findingsText.endsWith('\n') ? '' : '\n'}`);
-    io.stdout.write(`next: ${reviewNextHint(result, verdict, branch)}\n`);
+    io.stdout.write(`next: ${reviewNextHint(result, verdict, branch, railRc)}\n`);
   }
 
-  if (verdict === 'SHIP-AS-IS') return 0;
+  if (verdict === 'SHIP-AS-IS') {
+    // A SHIP-AS-IS on top of a failed rail is not a pass: the rail's own non-zero
+    // code wins, and the next: line above flags the disagreement.
+    if (railRc !== 0) return railRc;
+    return 0;
+  }
   if (verdict) return 3; // FIX-THEN-SHIP and every other explicit verdict asks for changes
   // Fail-closed: no verdict must never read as a pass. --json keeps its stdout
   // pure (only the result object), so the explicit marker goes to stderr there.
@@ -397,16 +413,56 @@ function emitReview(result, railRc, { json, baseSha, headSha, branch, io }) {
   return 1;
 }
 
-// `findings` is a string (print as-is) or an array (one finding per element,
-// each element printed verbatim). Anything else reads as no findings.
+// One object finding renders as a single line from the fields it has: severity,
+// file:line, summary. An object with none of them falls back to its JSON, so a
+// finding never prints as `[object Object]`.
+function findingLine(item) {
+  const severity = item.severity === undefined || item.severity === null ? '' : String(item.severity);
+  const file = item.file === undefined || item.file === null ? '' : String(item.file);
+  const line = item.line === undefined || item.line === null ? '' : String(item.line);
+  const summary = item.summary === undefined || item.summary === null ? '' : String(item.summary);
+  const where = file && line ? `${file}:${line}` : file;
+  const parts = [severity, where, summary].filter((part) => part !== '');
+  return parts.length ? parts.join(' ') : JSON.stringify(item);
+}
+
+// `findings` is a string (print as-is) or an array (one finding per element: a
+// string prints verbatim, an object renders one line via findingLine). Anything
+// else reads as no findings.
 function reviewFindingsText(result) {
   if (!result) return '';
   if (typeof result.findings === 'string') return result.findings;
   if (Array.isArray(result.findings)) {
-    return result.findings.filter((f) => f !== null && f !== undefined && f !== '')
+    return result.findings
+      .filter((f) => f !== null && f !== undefined && f !== '')
+      .map((f) => (f && typeof f === 'object' ? findingLine(f) : String(f)))
       .join('\n');
   }
   return '';
+}
+
+// must-fix count: a string finding contributes its MUST-FIX lines (unchanged); an
+// object finding contributes one when its severity reads critical or major (case
+// insensitive, or the 🔴/🟠 marks). Each finding counts at most once, so an object
+// whose rendered line also says MUST-FIX is not counted twice.
+function findingIsMustFix(item) {
+  const severity = typeof item.severity === 'string' ? item.severity : '';
+  return /critical|major/i.test(severity) || severity.includes('🔴') || severity.includes('🟠');
+}
+
+function reviewMustFixCount(result) {
+  const findings = result && result.findings;
+  if (typeof findings === 'string') {
+    return findings.split('\n').filter((line) => line.includes('MUST-FIX')).length;
+  }
+  if (Array.isArray(findings)) {
+    return findings.reduce((n, item) => {
+      if (typeof item === 'string') return n + item.split('\n').filter((l) => l.includes('MUST-FIX')).length;
+      if (item && typeof item === 'object') return n + (findingIsMustFix(item) ? 1 : 0);
+      return n;
+    }, 0);
+  }
+  return 0;
 }
 
 // ---- entry ----

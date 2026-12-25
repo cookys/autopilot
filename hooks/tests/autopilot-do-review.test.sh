@@ -319,4 +319,200 @@ review_help_lines="$(node "$CLI" review --help | wc -l)"
 assert_contains "$(node "$CLI" do --help)" "scripts/dispatch-hetero.sh" "do --help names the wrapped rail"
 assert_contains "$(node "$CLI" review --help)" "scripts/dispatch-review.sh" "review --help names the wrapped rail"
 
+# ── review record (Fleet-Task 01MAQ031YN7KN6CV80WHQQY7DN) ─────────────────────
+# A review that reached a verdict leaves one result file per round plus one record per
+# reviewed commit under the git directory every worktree of the repo shares.
+
+json_field() { # json_field <file> <key> — the field as text ("" for null/undefined)
+  node -e '
+    const obj = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+    const value = obj[process.argv[2]];
+    process.stdout.write(value === undefined || value === null ? "" : String(value));
+  ' "$1" "$2"
+}
+json_keys() { # json_keys <file> — the field names in order, comma separated
+  node -e '
+    const obj = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+    process.stdout.write(Object.keys(obj).join(","));
+  ' "$1"
+}
+
+# A repo of its own so the round numbers start at 1: three branches off main, two of them
+# with a slash in the name.
+REC_REPO="$TEST_TMP/rec-repo"
+mkdir -p "$REC_REPO"
+git -C "$REC_REPO" init -q -b main
+git -C "$REC_REPO" config user.email test@example.test
+git -C "$REC_REPO" config user.name test
+printf 'base\n' > "$REC_REPO/base.txt"
+git -C "$REC_REPO" add base.txt
+git -C "$REC_REPO" commit -q -m base
+git -C "$REC_REPO" switch -q -c feat/rec
+printf 'one\n' > "$REC_REPO/one.txt"
+git -C "$REC_REPO" add one.txt
+git -C "$REC_REPO" commit -q -m one
+git -C "$REC_REPO" switch -q -c other/rec
+printf 'two\n' > "$REC_REPO/two.txt"
+git -C "$REC_REPO" add two.txt
+git -C "$REC_REPO" commit -q -m two
+git -C "$REC_REPO" switch -q -c blk/rec
+printf 'three\n' > "$REC_REPO/three.txt"
+git -C "$REC_REPO" add three.txt
+git -C "$REC_REPO" commit -q -m three
+git -C "$REC_REPO" switch -q feat/rec
+
+REC_COMMON="$(git -C "$REC_REPO" rev-parse --path-format=absolute --git-common-dir)"
+REC_DIR="$REC_COMMON/autopilot/reviews/feat%2Frec"
+OTHER_DIR="$REC_COMMON/autopilot/reviews/other%2Frec"
+BLK_DIR="$REC_COMMON/autopilot/reviews/blk%2Frec"
+REC_HEAD1="$(git -C "$REC_REPO" rev-parse feat/rec)"
+REC_BASE1="$(git -C "$REC_REPO" merge-base feat/rec main)"
+
+# 1) One review: both files, every field, generation 1, and the result file holds exactly
+#    what the rail printed.
+export FAKE_REVIEW_STDOUT="$ship_json"
+export FAKE_REVIEW_RC=0
+run_review_in "$REC_REPO" feat/rec
+assert_exit_code "$RC" 0 "record: a SHIP-AS-IS review exits 0"
+assert_file_exists "$REC_DIR/$REC_HEAD1-r1.result.json" "record: the round 1 result file is written"
+assert_file_exists "$REC_DIR/$REC_HEAD1.json" "record: the record file is written"
+assert_eq "$(json_keys "$REC_DIR/$REC_HEAD1.json")" \
+  "schema,branch,head_sha,base_sha,verdict,reviewer,generation,result_file,rail_rc,reviewed_at" \
+  "record: the record's fields are fixed"
+assert_eq "$(json_field "$REC_DIR/$REC_HEAD1.json" schema)" "autopilot-review-record/1" "record: schema"
+assert_eq "$(json_field "$REC_DIR/$REC_HEAD1.json" branch)" "feat/rec" "record: branch is the short name"
+assert_eq "$(json_field "$REC_DIR/$REC_HEAD1.json" head_sha)" "$REC_HEAD1" "record: head_sha is the reviewed commit"
+assert_eq "$(json_field "$REC_DIR/$REC_HEAD1.json" base_sha)" "$REC_BASE1" "record: base_sha is the merge-base"
+assert_eq "$(json_field "$REC_DIR/$REC_HEAD1.json" verdict)" "SHIP-AS-IS" "record: verdict"
+assert_eq "$(json_field "$REC_DIR/$REC_HEAD1.json" reviewer)" "grok/grok-4.7" "record: reviewer is <runner>/<model>"
+assert_eq "$(json_field "$REC_DIR/$REC_HEAD1.json" generation)" "1" "record: the first round is generation 1"
+assert_eq "$(json_field "$REC_DIR/$REC_HEAD1.json" result_file)" "$REC_DIR/$REC_HEAD1-r1.result.json" \
+  "record: result_file is the absolute path of this round's result file"
+assert_eq "$(json_field "$REC_DIR/$REC_HEAD1.json" rail_rc)" "0" "record: rail_rc"
+rec_at="$(json_field "$REC_DIR/$REC_HEAD1.json" reviewed_at)"
+case "$rec_at" in
+  [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].*Z) : ;;
+  *) fail "record: reviewed_at is not a UTC ISO timestamp: $rec_at" ;;
+esac
+assert_eq "$(cat "$REC_DIR/$REC_HEAD1-r1.result.json")" "$ship_json" \
+  "record: the result file holds the rail's JSON verbatim"
+assert_eq "$(stat -c '%a' "$REC_DIR/$REC_HEAD1.json")" "600" "record: the record file is 0600"
+assert_eq "$(stat -c '%a' "$REC_DIR/$REC_HEAD1-r1.result.json")" "600" "record: the result file is 0600"
+assert_eq "$(stat -c '%a' "$REC_DIR")" "700" "record: the branch directory is 0700"
+assert_eq "$(find "$REC_DIR" -maxdepth 1 -name '.*.tmp' | wc -l | tr -d ' ')" "0" \
+  "record: the same-directory temp files are renamed away"
+assert_contains "$OUT" "record: $REC_DIR/$REC_HEAD1.json" "record: the short output names the record"
+rec_ln="$(printf '%s\n' "$OUT" | grep -n '^record: ' | head -1 | cut -d: -f1)"
+mf_ln="$(printf '%s\n' "$OUT" | grep -n '^must-fix: ' | head -1 | cut -d: -f1)"
+[ -n "$rec_ln" ] && [ -n "$mf_ln" ] && [ "$rec_ln" -lt "$mf_ln" ] \
+  || fail "record: the record: line must come before must-fix: (record=$rec_ln must-fix=$mf_ln)"
+last_line="$(printf '%s\n' "$OUT" | tail -n 1)"
+case "$last_line" in
+  next:*) : ;;
+  *) fail "record: next: must be the last line (got: $last_line)" ;;
+esac
+assert_not_contains "$OUT" "autopilot land" "record: a passing review must not name a command that does not exist"
+
+# 2) A second commit on the same branch is generation 2; re-reviewing the same commit adds
+#    one more round and still leaves exactly one record for it.
+git -C "$REC_REPO" switch -q feat/rec
+printf 'more\n' > "$REC_REPO/more.txt"
+git -C "$REC_REPO" add more.txt
+git -C "$REC_REPO" commit -q -m more
+REC_HEAD2="$(git -C "$REC_REPO" rev-parse feat/rec)"
+run_review_in "$REC_REPO" feat/rec
+assert_exit_code "$RC" 0 "record: the second commit reviews fine"
+assert_file_exists "$REC_DIR/$REC_HEAD2-r2.result.json" "record: the second commit's round is 2"
+assert_eq "$(json_field "$REC_DIR/$REC_HEAD2.json" generation)" "2" "record: a second commit on the same branch is generation 2"
+assert_eq "$(json_field "$REC_DIR/$REC_HEAD2.json" head_sha)" "$REC_HEAD2" "record: the new record names the new commit"
+assert_eq "$(json_field "$REC_DIR/$REC_HEAD1.json" generation)" "1" "record: the earlier commit's record is untouched"
+
+run_review_in "$REC_REPO" feat/rec
+assert_exit_code "$RC" 0 "record: re-reviewing the same commit exits 0"
+assert_eq "$(json_field "$REC_DIR/$REC_HEAD2.json" generation)" "3" "record: re-reviewing the same commit bumps the generation"
+assert_eq "$(json_field "$REC_DIR/$REC_HEAD2.json" result_file)" "$REC_DIR/$REC_HEAD2-r3.result.json" \
+  "record: the record points at the newest round"
+assert_file_exists "$REC_DIR/$REC_HEAD2-r3.result.json" "record: the third round keeps its own result file"
+assert_eq "$(find "$REC_DIR" -maxdepth 1 -name "$REC_HEAD2.json" | wc -l | tr -d ' ')" "1" \
+  "record: re-reviewing the same commit leaves exactly one record"
+
+# 3) A review from another worktree lands in the same shared git directory.
+REC_WT="$TEST_TMP/rec-wt"
+git -C "$REC_REPO" worktree add -q --detach "$REC_WT" "$REC_HEAD2"
+assert_eq "$(git -C "$REC_WT" rev-parse --path-format=absolute --git-common-dir)" "$REC_COMMON" \
+  "record: the linked worktree shares the main git directory"
+run_review_in "$REC_WT" feat/rec
+assert_exit_code "$RC" 0 "record: a review from a linked worktree exits 0"
+assert_file_exists "$REC_DIR/$REC_HEAD2-r4.result.json" "record: the worktree review lands in the shared git directory"
+assert_eq "$(json_field "$REC_DIR/$REC_HEAD2.json" generation)" "4" \
+  "record: the worktree review continues the same branch generation"
+assert_eq "$(json_field "$REC_DIR/$REC_HEAD2.json" result_file)" "$REC_DIR/$REC_HEAD2-r4.result.json" \
+  "record: the worktree review's result file is in the shared git directory"
+
+# refs/heads/<branch> and <branch> share one directory.
+run_review_in "$REC_REPO" refs/heads/feat/rec
+assert_exit_code "$RC" 0 "record: a refs/heads/<branch> input reviews fine"
+assert_file_exists "$REC_DIR/$REC_HEAD2-r5.result.json" "record: refs/heads/x and x land in the same directory"
+assert_eq "$(json_field "$REC_DIR/$REC_HEAD2.json" generation)" "5" "record: the refs/heads input continues the same generation"
+assert_eq "$(json_field "$REC_DIR/$REC_HEAD2.json" branch)" "feat/rec" "record: the record keeps the short branch name"
+
+# --json keeps stdout to the one result object and still writes the record.
+run_review_in "$REC_REPO" feat/rec --json
+assert_exit_code "$RC" 0 "record --json: SHIP exits 0"
+assert_eq "$(printf '%s\n' "$OUT" | wc -l | tr -d ' ')" "1" "record --json: stdout is still exactly one line"
+printf '%s' "$OUT" | node -e 'JSON.parse(require("fs").readFileSync(0,"utf8"));' \
+  || fail "record --json: stdout is not valid JSON"
+assert_eq "$(json_field "$REC_DIR/$REC_HEAD2.json" generation)" "6" "record --json: the record is still written"
+
+# A commit id names no branch: no record, one stderr line, exit code unchanged.
+run_review_in "$REC_REPO" "$REC_HEAD2"
+assert_exit_code "$RC" 0 "record: a commit id still reviews and exits 0"
+assert_contains "$ERR" "no review record written" "record: a commit id says why no record was written"
+assert_contains "$OUT" "record: none" "record: a commit id prints record: none"
+assert_eq "$(json_field "$REC_DIR/$REC_HEAD2.json" generation)" "6" "record: a commit id leaves the branch record alone"
+
+# 4) No verdict: nothing is written at all.
+files_before="$(find "$REC_DIR" -maxdepth 1 -type f | sort | wc -l | tr -d ' ')"
+export FAKE_REVIEW_STDOUT='{"runner":"codex","model":"m","status":"no_verdict","verdict":null,"findings":"","error":"seat died"}'
+export FAKE_REVIEW_RC=1
+run_review_in "$REC_REPO" feat/rec
+assert_exit_code "$RC" 1 "record: a verdict-less review still exits 1"
+assert_eq "$(find "$REC_DIR" -maxdepth 1 -type f | sort | wc -l | tr -d ' ')" "$files_before" \
+  "record: a verdict-less review writes no file"
+assert_contains "$OUT" "record: none" "record: a verdict-less review prints record: none"
+assert_eq "$(json_field "$REC_DIR/$REC_HEAD2.json" generation)" "6" "record: a verdict-less review leaves the record alone"
+
+# 5) Two branches with a slash in the name: each has its own directory and its own count.
+export FAKE_REVIEW_STDOUT="$ship_json"
+export FAKE_REVIEW_RC=0
+run_review_in "$REC_REPO" other/rec
+assert_exit_code "$RC" 0 "record: a second branch with a slash reviews fine"
+OTHER_HEAD="$(git -C "$REC_REPO" rev-parse other/rec)"
+assert_file_exists "$OTHER_DIR/$OTHER_HEAD-r1.result.json" "record: a branch name with a slash gets its own directory"
+assert_eq "$(json_field "$OTHER_DIR/$OTHER_HEAD.json" generation)" "1" "record: the second branch starts at generation 1"
+assert_eq "$(json_field "$OTHER_DIR/$OTHER_HEAD.json" branch)" "other/rec" "record: the second branch's record names it"
+assert_eq "$(json_field "$REC_DIR/$REC_HEAD2.json" generation)" "6" "record: the first branch's generation is untouched"
+assert_file_absent "$OTHER_DIR/$REC_HEAD2.json" "record: the two branches do not share records"
+
+# 6) The directory cannot be created (a regular file of the same name is in the way): the
+#    exit code is what it was, stderr says why, and the verdict still prints.
+run_review_in "$REC_REPO" blk/rec
+blk_rc_before="$RC"
+BLK_HEAD="$(git -C "$REC_REPO" rev-parse blk/rec)"
+assert_eq "$(json_field "$BLK_DIR/$BLK_HEAD.json" generation)" "1" "record: the third branch has a record before the block"
+rm -rf "$BLK_DIR"
+mkdir -p "$REC_COMMON/autopilot/reviews"
+printf 'not a directory\n' > "$BLK_DIR"
+run_review_in "$REC_REPO" blk/rec
+assert_exit_code "$RC" "$blk_rc_before" "record: a blocked directory leaves the exit code as it was"
+assert_contains "$ERR" "no review record written" "record: a blocked directory explains itself on stderr"
+assert_contains "$OUT" "verdict: SHIP-AS-IS" "record: a blocked directory does not eat the verdict"
+assert_contains "$OUT" "record: none" "record: a blocked directory prints record: none"
+[ -f "$BLK_DIR" ] || fail "record: the blocking file must still be a regular file"
+last_line="$(printf '%s\n' "$OUT" | tail -n 1)"
+case "$last_line" in
+  next:*) : ;;
+  *) fail "record: next: must stay the last line when no record could be written (got: $last_line)" ;;
+esac
+
 finalize_test

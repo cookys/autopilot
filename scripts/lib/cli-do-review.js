@@ -13,6 +13,25 @@
 //                         changes; 2 usage / nothing to review / no base ref; the rail's
 //                         non-zero code when no verdict was parsed, else 1.
 // `--json` prints only the rail's result object; the exit rules are unchanged.
+//
+// Review record: a review that reached a verdict leaves two files in the git directory every
+// worktree of the repo shares (`git rev-parse --path-format=absolute --git-common-dir`), under
+// `autopilot/reviews/<encodeURIComponent(branch)>/`:
+//   <head sha>-r<generation>.result.json  the rail's result JSON line, verbatim; one file per
+//                                          round, kept
+//   <head sha>.json                       the record the merge step reads; re-reviewing the same
+//                                          commit overwrites it with the newest round
+// Record fields: schema (`autopilot-review-record/1`), branch (the short name
+// `git rev-parse --abbrev-ref` gives, so `refs/heads/x` and `x` share one directory),
+// head_sha, base_sha, verdict, reviewer (`<runner>/<model>`), generation (the largest N in an
+// existing `<sha>-r<N>.result.json` of that branch directory plus one, starting at 1),
+// result_file (absolute path of this round's result file), rail_rc, reviewed_at (UTC ISO).
+// Files are 0600 and the directory 0700; each file is written through a temp file in the same
+// directory and renamed, so a reader never sees a half-written one. No verdict writes nothing.
+// An input that does not name a branch (a commit id) and a record that cannot be written each
+// say so on stderr (`autopilot review: no review record written: <reason>`) and change neither
+// the verdict, the output nor the exit code. The short output prints `record: <path>` (or
+// `record: none`) before `must-fix:`; `--json` stdout stays the result object alone.
 
 const fs = require('fs');
 const os = require('os');
@@ -87,7 +106,8 @@ function parseArgs(rawArgs, valuedFlags) {
 // The rails print one result JSON object on stdout (junk lines can precede it).
 // Scan from the back and take the LAST line that parses to an object with a
 // string `status`; a trailing partial line never masks a good earlier one.
-function lastStatusJson(stdout) {
+// The line itself is returned too: the review record keeps what the rail printed.
+function lastStatusJsonLine(stdout) {
   const lines = String(stdout || '').split('\n');
   for (let i = lines.length - 1; i >= 0; i -= 1) {
     const line = lines[i].trim();
@@ -95,11 +115,16 @@ function lastStatusJson(stdout) {
     try {
       const obj = JSON.parse(line);
       if (obj && typeof obj === 'object' && !Array.isArray(obj) && typeof obj.status === 'string') {
-        return obj;
+        return { obj, line };
       }
     } catch { /* not this line; keep scanning backwards */ }
   }
   return null;
+}
+
+function lastStatusJson(stdout) {
+  const hit = lastStatusJsonLine(stdout);
+  return hit ? hit.obj : null;
 }
 
 function display(value) {
@@ -266,6 +291,101 @@ function git(args, io, capture) {
   });
 }
 
+// ---- review record ----
+
+const REVIEW_RECORD_SCHEMA = 'autopilot-review-record/1';
+
+// The short branch name behind the input (`refs/heads/x` and `x` both answer `x`), or a
+// reason when the input names no branch: a commit id answers nothing, a tag answers a name
+// that is not a branch. A record is never keyed by something that is not a local branch
+// pointing at the reviewed commit.
+function resolveReviewedBranch(branch, headSha, io) {
+  const named = git(['rev-parse', '--abbrev-ref', branch], io, true);
+  const name = named.status === 0 ? named.stdout.toString().trim() : '';
+  if (!name || name === 'HEAD') return { reason: `${branch} is not a branch name` };
+  const ref = git(['rev-parse', '--verify', '--quiet', `refs/heads/${name}^{commit}`], io);
+  if (ref.status !== 0 || ref.stdout.toString().trim() !== headSha) {
+    return { reason: `${branch} does not name a local branch at the reviewed commit` };
+  }
+  return { name };
+}
+
+// The next round of this branch: the largest N in an existing `<sha>-r<N>.result.json` plus
+// one. The rounds themselves are the count; there is no counter file.
+function nextGeneration(dir) {
+  let entries;
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return 1; // no directory yet (or nothing readable in it): the first round
+  }
+  let max = 0;
+  for (const entry of entries) {
+    if (!entry.isFile()) continue;
+    const hit = /-r(\d+)\.result\.json$/.exec(entry.name);
+    if (!hit) continue;
+    const round = Number(hit[1]);
+    if (Number.isSafeInteger(round) && round > max) max = round;
+  }
+  return max + 1;
+}
+
+// Same-directory temp file, then rename: a reader never sees a half-written file.
+// 0600 file, 0700 directory. Throws whatever went wrong; the caller reports it.
+function writeFileAtomic(file, content) {
+  const dir = path.dirname(file);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  fs.chmodSync(dir, 0o700);
+  const tmp = path.join(dir, `.${path.basename(file)}.${process.pid}.${Date.now().toString(36)}.tmp`);
+  try {
+    fs.writeFileSync(tmp, content, { mode: 0o600 });
+    fs.chmodSync(tmp, 0o600);
+    fs.renameSync(tmp, file);
+  } catch (err) {
+    try { fs.rmSync(tmp, { force: true }); } catch { /* the reason the caller prints is what matters */ }
+    throw err;
+  }
+}
+
+// This round's result file plus the record the merge step reads. Returns
+// { recordPath } or { reason }; it never throws, so a record that cannot be written can
+// never eat the verdict or change the exit code.
+function writeReviewRecord({ resultLine, result, verdict, railRc, baseSha, headSha, branch, io }) {
+  const named = resolveReviewedBranch(branch, headSha, io);
+  if (!named.name) return { reason: named.reason };
+  const common = git(['rev-parse', '--path-format=absolute', '--git-common-dir'], io, true);
+  const commonDir = common.status === 0 ? common.stdout.toString().trim() : '';
+  if (!commonDir) return { reason: 'the shared git directory could not be read' };
+
+  const dir = path.join(commonDir, 'autopilot', 'reviews', encodeURIComponent(named.name));
+  const generation = nextGeneration(dir);
+  const resultFile = path.join(dir, `${headSha}-r${generation}.result.json`);
+  const recordFile = path.join(dir, `${headSha}.json`);
+  try {
+    writeFileAtomic(resultFile, `${resultLine}\n`);
+  } catch (err) {
+    return { reason: `cannot write ${resultFile}: ${err.message}` };
+  }
+  const record = {
+    schema: REVIEW_RECORD_SCHEMA,
+    branch: named.name,
+    head_sha: headSha,
+    base_sha: baseSha,
+    verdict,
+    reviewer: `${display(result && result.runner)}/${display(result && result.model)}`,
+    generation,
+    result_file: resultFile,
+    rail_rc: railRc,
+    reviewed_at: new Date().toISOString(),
+  };
+  try {
+    writeFileAtomic(recordFile, `${JSON.stringify(record, null, 2)}\n`);
+  } catch (err) {
+    return { reason: `cannot write ${recordFile}: ${err.message}` };
+  }
+  return { recordPath: recordFile };
+}
+
 function runReview(rawArgs, io) {
   const parsed = parseArgs(rawArgs, {
     '--base': 'base',
@@ -352,12 +472,14 @@ function runReview(rawArgs, io) {
       return 2;
     }
     const railRc = run.status === null ? 1 : run.status;
-    const result = lastStatusJson(run.stdout);
+    const hit = lastStatusJsonLine(run.stdout);
+    const result = hit ? hit.obj : null;
     return emitReview(result, railRc, {
       json: parsed.json,
       baseSha,
       headSha,
       branch,
+      resultLine: hit ? hit.line : '',
       io,
     });
   } finally {
@@ -378,11 +500,26 @@ function reviewNextHint(result, verdict, branch, railRc) {
   return `no verdict was parsed; see status: and error: ${display(result && result.error)} or the reviewer log (raw_log: ${display(result && result.raw_log)})`;
 }
 
-function emitReview(result, railRc, { json, baseSha, headSha, branch, io }) {
+function emitReview(result, railRc, { json, baseSha, headSha, branch, resultLine, io }) {
   const verdict = result && typeof result.verdict === 'string' && result.verdict.trim()
     ? result.verdict.trim()
     : null;
   const status = result ? result.status : 'no_result';
+
+  // The record is written before anything is printed, and only for a verdict. A record
+  // that cannot be written says why on stderr and changes nothing else: the verdict, the
+  // output and the exit code stay exactly what the rail produced.
+  let recordPath = null;
+  if (verdict) {
+    const written = writeReviewRecord({
+      resultLine, result, verdict, railRc, baseSha, headSha, branch, io,
+    });
+    if (written.recordPath) {
+      recordPath = written.recordPath;
+    } else {
+      io.stderr.write(`autopilot review: no review record written: ${firstLine(written.reason)}\n`);
+    }
+  }
 
   if (json) {
     if (result) io.stdout.write(`${JSON.stringify(result)}\n`);
@@ -394,6 +531,7 @@ function emitReview(result, railRc, { json, baseSha, headSha, branch, io }) {
     io.stdout.write(`verdict: ${verdict || 'none'}\n`);
     io.stdout.write(`reviewer: ${display(result && result.runner)}/${display(result && result.model)}\n`);
     io.stdout.write(`range: ${shortSha(baseSha)}..${shortSha(headSha)}\n`);
+    io.stdout.write(`record: ${recordPath || 'none'}\n`);
     io.stdout.write(`must-fix: ${mustFixCount}\n`);
     if (findingsText) io.stdout.write(`${findingsText}${findingsText.endsWith('\n') ? '' : '\n'}`);
     io.stdout.write(`next: ${reviewNextHint(result, verdict, branch, railRc)}\n`);

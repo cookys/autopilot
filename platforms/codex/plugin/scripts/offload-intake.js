@@ -1254,7 +1254,10 @@ function main() {
   reportTaskBack(taskId, `offload-intake: 已回報 ${published}`);
   process.stdout.write(`offload-intake: task ${taskId} relayed status=${published} sha=see-receipt ref=${ref}\n`);
   cleanup();
-  process.exit(0);
+  // A lane_busy result is a fully reported-back run (the receipt, the artifact and
+  // the terminal line are all out), but it is not success: exit 75 so a sender that
+  // reads the exit code can retry later instead of reading lane_busy as committed.
+  process.exit(published === 'lane_busy' ? 75 : 0);
 }
 
 // Testable pure surface: the result-document repair the ctl's validator consumes.

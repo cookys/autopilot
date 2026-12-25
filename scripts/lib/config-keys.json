@@ -4405,6 +4405,30 @@
       "relates": []
     },
     {
+      "name": "AUTOPILOT_DO_RAIL",
+      "kind": "env",
+      "audience": "internal",
+      "class": "path_seam",
+      "default": null,
+      "readers": [
+        "scripts/lib/cli-do-review.js"
+      ],
+      "doc": null,
+      "relates": []
+    },
+    {
+      "name": "AUTOPILOT_REVIEW_RAIL",
+      "kind": "env",
+      "audience": "internal",
+      "class": "path_seam",
+      "default": null,
+      "readers": [
+        "scripts/lib/cli-do-review.js"
+      ],
+      "doc": null,
+      "relates": []
+    },
+    {
       "name": "AUTOPILOT_DISPATCH_DEPTH",
       "kind": "env",
       "audience": "internal",

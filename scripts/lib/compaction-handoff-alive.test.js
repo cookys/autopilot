@@ -9,7 +9,7 @@ const { spawn, spawnSync, execFileSync } = require('node:child_process');
 const { dispatchSection } = require('./compaction-handoff.js');
 
 const STATUS = path.join(__dirname, '..', 'dispatch-status.js');
-const DEAD_PID = spawnSync(process.execPath, ['-e', ''], { timeout: 10000 }).pid;
+const DEAD_PID = 2 ** 30; // above any pid_max: the pid of a finished process can be given out again
 
 function runsDir(t, manifests) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-alive-'));
@@ -24,7 +24,7 @@ const ask = (dir, ids) => {
   assert.equal(r.status, 0, `--alive exit ${r.status} ${r.signal} ${r.stderr}`);
   return r.stdout.trim().split('\n').map((l) => JSON.parse(l));
 };
-const section = (dir, statusScript) => dispatchSection({ sessionId: 's', roots: new Set(), now: Date.now(), dirs: { dispatchRuns: dir }, statusScript, deadlineAt: Date.now() + 20000 });
+const section = (dir, statusScript, leftMs = 20000) => dispatchSection({ sessionId: 's', roots: new Set(), now: Date.now(), dirs: { dispatchRuns: dir }, statusScript, deadlineAt: Date.now() + leftMs });
 const stub = (dir, body) => { const file = path.join(dir, 'status-stub.js'); fs.writeFileSync(file, body); return file; };
 
 test('--alive gives the same answer as --run for every kind of signal', async (t) => {
@@ -68,15 +68,15 @@ test('five open runs cost one --list and one --alive call, and each state lands 
   assert.deepEqual([...out.matchAll(/^ {2}- (\S+) (\S+)/gm)].map((m) => `${m[1]} ${m[2]}`), ['r3 RUNNING', 'r0 RUNNING']);
 });
 
-test('a probe that hangs loses only its own answer, and a line cut half-way is asked again', (t) => {
+test('3 s left: a run that hangs is unknown at once and the healthy run after it still gets its answer', (t) => {
   const dir = runsDir(t, []);
-  // Asked newest first: r3, slow, hangs, r0. `slow` is cut half-way through its line unless it is first in the call.
+  // Asked newest first: first, hangs, healthy. The hanging one leaves half a line behind.
   const out = section(dir, stub(dir, `const fs = require('fs'); const a = process.argv.slice(2);
-    if (a[0] === '--list') fs.writeSync(1, JSON.stringify(['r0', 'hangs', 'slow', 'r3'].map((run_id) => ({ run_id, session_id: 's' }))));
-    else a.filter((x, i) => a[i - 1] === '--alive').forEach((id, i) => {
-      if (id === 'hangs' || (id === 'slow' && i > 0)) { fs.writeSync(1, '{"run_id":"'); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 15000); }
+    if (a[0] === '--list') fs.writeSync(1, JSON.stringify(['healthy', 'hangs', 'first'].map((run_id) => ({ run_id, session_id: 's' }))));
+    else for (const id of a.filter((x, i) => a[i - 1] === '--alive')) {
+      if (id === 'hangs') { fs.writeSync(1, '{"run_id":"'); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 15000); }
       fs.writeSync(1, JSON.stringify({ run_id: id, alive: true }) + '\\n');
-    });`));
-  assert.match(out, /^dispatches: 4 without ended_at \(3 running, 1 state unknown, 0 process gone\)/m);
-  assert.deepEqual([...out.matchAll(/^ {2}- (\S+) (\S+)/gm)].map((m) => `${m[1]} ${m[2]}`), ['r3 RUNNING', 'slow RUNNING', 'r0 RUNNING']);
+    }`), 3000);
+  assert.match(out, /^dispatches: 3 without ended_at \(2 running, 1 state unknown, 0 process gone\)/m);
+  assert.deepEqual([...out.matchAll(/^ {2}- (\S+) (\S+)/gm)].map((m) => `${m[1]} ${m[2]}`), ['first RUNNING', 'healthy RUNNING']);
 });

@@ -267,19 +267,21 @@ function dispatchSection({ sessionId, roots, now, dirs, statusScript, deadlineAt
   // "No ended_at" is not "running": a crashed run never writes it. The shown rows are asked to dispatch-status in one
   // call (`--alive`: lock, manifest pid, scope unit; no log read) and each answer is true / false / null. null (no lock,
   // no pid) and a probe that cannot finish in time stay UNKNOWN, never RUNNING. A call cut or failed part-way keeps the
-  // answers already written; the rest are asked again, and a run that is first in a call and gets no answer is null.
+  // answers already written; the first run without one is null and never retried (it may be the one that hangs and would
+  // eat the time of the runs after it), and the next call starts behind it.
   const probeAll = (ids) => {
     const answers = [];
     while (answers.length < ids.length && msLeft(deadlineAt) > 0) {
       const rest = ids.slice(answers.length);
       const pr = spawnSync(process.execPath, [script, ...rest.flatMap((id) => ['--alive', id]), '--dir', dir], { timeout: boundedTimeout(PROBE_TIMEOUT_MS, deadlineAt), encoding: 'utf8' });
       const lines = String(pr.stdout || '').split('\n');
-      if (pr.error || pr.status !== 0) lines.pop(); // the last line may be cut
+      const cut = Boolean(pr.error) || pr.status !== 0;
+      if (cut) lines.pop(); // the last line may be half written
       const got = lines.filter(Boolean).slice(0, rest.length);
-      if (!got.length) answers.push(null);
       for (const line of got) {
         try { const o = JSON.parse(line); answers.push(o && typeof o.alive === 'boolean' ? o.alive : null); } catch { answers.push(null); }
       }
+      if ((cut || !got.length) && answers.length < ids.length) answers.push(null);
     }
     return answers;
   };

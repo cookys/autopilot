@@ -3,9 +3,15 @@
 export AUTOPILOT_TEST_CN_GATE_OFF=1  # cn-model gate: sentinel dispatch tests carry no Size/Role/Scope
 unset AUTOPILOT_TOKEN_SEAT AUTOPILOT_SESSION_ID
 # hooks/tests/outbound-secret-scan.test.sh
-# scripts/lib/outbound-secret-scan.js + its wiring in dispatch-review.sh / dispatch-author.sh.
+# scripts/lib/outbound-secret-scan.js + its wiring in dispatch-review.sh / dispatch-author.sh /
+# dispatch-hetero.sh.
 # Every fake token is built at runtime so no fixture in the repo looks like a real credential.
 # Nothing real is sent: runners are stubs that touch a sentinel when invoked.
+# The local-seat dispatch-hetero case below runs the real sealed exam sandbox shape (a listed
+# local endpoint forces --sandbox-root exam), so the shared fixture is sourced BEFORE lib.sh:
+# it repins TMPDIR before the test tree allocates TEST_TMP and provides the fake bwrap that
+# plays the sealed argv (a real bwrap cannot start on this host: user namespaces blocked).
+. "$(dirname "$0")/lib/sealed-fixture.sh"
 . "$(dirname "$0")/lib.sh"
 pin_fake_build_host
 
@@ -509,6 +515,103 @@ HT_HF2_OUT="$(cd "$HREPO" && env -u AUTOPILOT_GROK_EFFORT_PROBE \
   --scaffold-tier off --skill-mode off 2>&1)"; HT_HF2_RC=$?
 assert_contains "$HT_HF2_OUT" "主機名單沒有載入，這次沒有查名字" "hostfact hetero rc3: the unset-list warning is on stderr"
 assert_file_exists "$SENTINEL" "hostfact hetero rc3: the rail warns and sends anyway"
+
+# ── dispatch-hetero.sh, LOCAL seat (--runner local): the SAME host-fact brief the external
+# engine above was refused on passes the outbound scan unscanned — the fake engine runs and
+# the output carries no host_fact (the rail's local judgments skip --host-facts; the list env
+# is set here, which without the flag the scanner never consults). A listed local endpoint
+# forces the sealed exam sandbox, so the shared fake bwrap (installed before lib.sh) plays
+# the sealed argv and the stub claude is the engine; every path is assembled at runtime.
+export AUTOPILOT_ENDPOINTS_ENV="$TEST_TMP/absent-endpoints.env"
+: > "$AUTOPILOT_ENDPOINTS_ENV"
+chmod 600 "$AUTOPILOT_ENDPOINTS_ENV"
+mkdir -p "$TEST_TMP/bin" "$TEST_TMP/no-gw-tokens" "$TEST_TMP/hf-worktrees"
+sealed_fixture_install "$TEST_TMP/bin"
+HF_REAP_Q="$(printf '%q' "$TEST_TMP/bin/sealed-fixture-reap-own-bridge")"
+HF_LOG_Q="$(printf '%q' "$TEST_TMP/bin/.sealed-fixture-bridge-pids")"
+HF_SENTINEL_Q="$(printf '%q' "$SENTINEL")"
+cat > "$TEST_TMP/bin/claude" <<STUB_HEADER
+#!/usr/bin/env bash
+# Record and end THIS run's exam-key-proxy bridge (a child of this worker). The paths are
+# baked in: the worker env is env -i'd, so no fixture variable reaches this script.
+__sf_reap=$HF_REAP_Q
+__sf_log=$HF_LOG_Q
+hf_sentinel=$HF_SENTINEL_Q
+trap '"\$__sf_reap" "\$__sf_log"' EXIT
+STUB_HEADER
+cat >> "$TEST_TMP/bin/claude" <<'STUB'
+cat >/dev/null
+touch "$hf_sentinel"
+echo done > hf-local-probe.txt
+git add hf-local-probe.txt
+git -c user.name=fixture -c user.email=fixture commit -q -m "hostfact local probe"
+printf '%s' '{"type":"result","is_error":false,"result":"ok"}'
+STUB
+chmod +x "$TEST_TMP/bin/claude"
+hf_hetero_local_run() { # hf_hetero_local_run RUNS_DIR RUN_ID BRANCH SCRIPT -> HF_LM_OUT/HF_LM_RC
+  HF_LM_OUT="$(cd "$HREPO" && env -u AUTOPILOT_GROK_EFFORT_PROBE \
+    -u AUTOPILOT_FLEET_TASK -u AUTOPILOT_UPSTREAM_TASK_ID -u AUTOPILOT_PARENT_RUN_ID \
+    -u AUTOPILOT_ROOT_RUN_ID -u ANTHROPIC_CUSTOM_HEADERS \
+    AUTOPILOT_OUTBOUND_HOST_NAMES="$HF_NAMES" \
+    AUTOPILOT_DISPATCH_ROLE=probe-outbound-secret-scan \
+    AUTOPILOT_TEST_CN_GATE_OFF=1 FLEET_BIN="$FLEET_SENTINEL_DIR/fleet" \
+    AUTOPILOT_FLEET_BIN="$FLEET_SENTINEL_DIR/fleet" \
+    AUTOPILOT_LANE=probe-lane \
+    AUTOPILOT_ENDPOINT_GLM_LOCAL_URL="http://127.0.0.1:9" \
+    AUTOPILOT_ENDPOINT_GLM_LOCAL_TOKEN="glm-local-fake-token" \
+    AUTOPILOT_ENDPOINT_GLM_LOCAL_TRANSPORT=plaintext-private \
+    AUTOPILOT_ENDPOINT_PREPROBE=off \
+    AUTOPILOT_GATEWAY_TOKEN_DIR="$TEST_TMP/no-gw-tokens" \
+    AUTOPILOT_DISPATCH_RUNS_DIR="$1" \
+    XDG_RUNTIME_DIR= DISPATCH_DETACH=0 AUTOPILOT_SETTLE_MS=0 DISPATCH_QUIET=1 \
+    PATH="$TEST_TMP/bin:$HSTUB_DIR:$_keep_path" \
+    bash "$4" --no-verify-tip --runner local --endpoint glm_local --model GLM-5.3-Flash \
+    --worktree-parent "$TEST_TMP/hf-worktrees" --allow-parallel --run-id "$2" \
+    --pin-reason "test fixture" --prompt-file "$TEST_TMP/hf-hetero-leak.txt" \
+    --branch "$3" --context-window off \
+    --scaffold-tier off --skill-mode off 2>&1)"; HF_LM_RC=$?
+}
+HF_LM_RUNS="$TEST_TMP/runs-hf-lm"; mkdir -p "$HF_LM_RUNS"; chmod 700 "$HF_LM_RUNS"
+rm -f "$SENTINEL"
+hf_hetero_local_run "$HF_LM_RUNS" hf-local-1 hands/outbound-local "$HETERO"
+assert_eq "0" "$HF_LM_RC" "hostfact hetero local: the local seat sends a host-fact brief (exit 0)"
+assert_file_exists "$SENTINEL" "hostfact hetero local: the fake engine ran"
+assert_contains "$HF_LM_OUT" '"runner": "local"' "hostfact hetero local: the result records the local seat"
+assert_not_contains "$HF_LM_OUT" "host_fact" "hostfact hetero local: no host_fact refusal in the output"
+assert_not_contains "$HF_LM_OUT" "$HF_SUFFIXED" "hostfact hetero local: the host-fact text is not echoed"
+
+# 變異 negative control: copy the rail into this test's temp dir (symlinked siblings, so the
+# copy's SELF_DIR still resolves its libs) and make the LOCAL seat carry --host-facts too.
+# The same dispatch must then refuse before the spawn: the case above goes red on this
+# mutation, so it really pins the local-seat exemption and not an accident of the stub.
+HF_MUT="$TEST_TMP/hetero-mut"
+HF_MUT_SCRIPTS="$HF_MUT/scripts"
+mkdir -p "$HF_MUT_SCRIPTS"
+for _hf_e in "$REPO_ROOT/"*; do
+  _hf_b="$(basename "$_hf_e")"
+  [ "$_hf_b" = "scripts" ] && continue
+  ln -s "$_hf_e" "$HF_MUT/$_hf_b"
+done
+for _hf_e in "$REPO_ROOT/scripts/"*; do
+  _hf_b="$(basename "$_hf_e")"
+  [ "$_hf_b" = "dispatch-hetero.sh" ] && continue
+  ln -s "$_hf_e" "$HF_MUT_SCRIPTS/$_hf_b"
+done
+cp "$HETERO" "$HF_MUT_SCRIPTS/dispatch-hetero.sh"
+node -e 'const fs=require("fs"),[f,from,to]=process.argv.slice(1);const s=fs.readFileSync(f,"utf8");if(!s.includes(from))process.exit(3);fs.writeFileSync(f,s.replace(from,to));' \
+  "$HF_MUT_SCRIPTS/dispatch-hetero.sh" \
+  '_HF_FLAGS=""; [ "$_hf_local" -eq 0 ] && _HF_FLAGS="--host-facts"' \
+  '_HF_FLAGS="--host-facts"'
+assert_eq "0" "$?" "hostfact hetero local: the mutation landed on the copied rail"
+HF_MUT_RUNS="$TEST_TMP/runs-hf-lm-mut"; mkdir -p "$HF_MUT_RUNS"; chmod 700 "$HF_MUT_RUNS"
+rm -f "$SENTINEL"
+hf_hetero_local_run "$HF_MUT_RUNS" hf-local-mut hands/outbound-local-mut "$HF_MUT_SCRIPTS/dispatch-hetero.sh"
+assert_eq "2" "$HF_LM_RC" "hostfact hetero local mutant: the local seat refuses on a host fact (exit 2)"
+assert_file_absent "$SENTINEL" "hostfact hetero local mutant: the engine is never invoked"
+assert_contains "$HF_LM_OUT" "outbound_secret：送出檔（任務書）" "hostfact hetero local mutant: the reason names the sent brief"
+assert_contains "$HF_LM_OUT" "行: host_fact" "hostfact hetero local mutant: the reason carries the host_fact rule"
+sealed_fixture_shim_leak_check outbound-hostfact-local
+sealed_fixture_cleanup
 
 # ── tripwire negative control: a deliberate fleet call under the guarded PATH ──
 # Runs after the last case that uses the guarded PATH. Proves the end-of-suite tripwire

@@ -207,7 +207,7 @@
         {
           "key": "hydrogen",
           "runner": "agy",
-          "model": "gemini-4-hydrogen-high",
+          "model": "gemini-helium-high",
           "effort": "high",
           "family": "google"
         },
@@ -237,24 +237,24 @@
     },
     "role_models": {
       "implementer": {
-        "agy": "gemini-4-hydrogen-low",
+        "agy": "gemini-helium-low",
         "codex": "gpt-6.1-terra",
         "grok": "grok-4.7",
         "deepseek-flash": "opencode-go/deepseek-v4.1-flash"
       },
       "reviewer": {
-        "agy": "gemini-4-hydrogen-low",
+        "agy": "gemini-4-neon-high",
         "codex": "gpt-6.1-terra",
         "grok": "grok-4.7"
       },
       "author": {
-        "agy": "gemini-4-hydrogen-low",
+        "agy": "gemini-4-neon-high",
         "codex": "gpt-6.1-terra",
         "grok": "grok-4.7"
       }
     },
     "unpinned_seats": {
-      "agy": { "runner": "agy", "model": "gemini-4-hydrogen-low", "effort": "low" },
+      "agy": { "runner": "agy", "model": "gemini-helium-low", "effort": "low" },
       "codex": { "runner": "codex", "model": "gpt-6.1-terra", "effort": "low" },
       "grok": { "runner": "grok", "model": "grok-4.7", "effort": "low" }
     },
@@ -319,7 +319,7 @@
     "pools": ["singularaion"],
     "roles": ["hands", "fast-worker", "test-runner"],
     "engines": [
-      { "engine": "agy", "pool": "agy", "runner": "agy", "model": "gemini-4-carbon-high" },
+      { "engine": "agy", "pool": "agy", "runner": "agy", "model": "gemini-4-neon-high" },
       { "engine": "codex", "pool": "codex A", "runner": "codex", "model": "gpt-6.1-sol" },
       { "engine": "codex", "pool": "codex B", "runner": "codex", "model": "gpt-6.1-sol" }
     ],
@@ -331,7 +331,7 @@
       "roles": ["implementer", "hands", "fast-worker", "test-runner"],
       "engines": [
         { "engine": "grok", "pool": "grok", "runner": "grok", "model": "grok-4.7" },
-        { "engine": "agy", "pool": "agy", "runner": "agy", "model": "gemini-4-carbon-high" },
+        { "engine": "agy", "pool": "agy", "runner": "agy", "model": "gemini-4-neon-high" },
         { "engine": "codex", "pool": "codex A", "runner": "codex", "model": "gpt-6.1-sol" },
         { "engine": "codex", "pool": "codex B", "runner": "codex", "model": "gpt-6.1-sol" }
       ]

@@ -78,6 +78,7 @@ EMIT_PROMPT=""
 EMIT_BRANCH=""
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DATA_CLASS_JS="$SCRIPT_DIR/lib/data-class-policy.js"
+QUOTA_SKIP_JS="$SCRIPT_DIR/lib/quota-skip.js"
 
 # Print the resolved JSON. When --data-class is set, refuse first (exit 3, reason on stderr).
 # The gate reads only the policy file. A non-zero node status is this script's status.
@@ -380,6 +381,39 @@ if [[ "$local_first" == 1 ]]; then
   exit 0
 fi
 
+# Time-limited role order (scripts/lib/role-order-temp.json, fleet 01MAHKD57QE2GQD5DT809D976X):
+# after the project override and before every other resolution, an entry whose `until` is in
+# the future pins that role to the entry's seat (source "temp-order"). An expired or unreadable
+# file changes nothing. A temp seat on the operator exclusion list stops with exit 3 and does
+# NOT fall through (on_unavailable "stop"): the entry is an explicit operator instruction, and
+# silently resolving to the next candidate would override it. AUTOPILOT_ROLE_ORDER_TEMP_FILE
+# overrides the file path (test seam; default is the shipped file).
+ROLE_ORDER_TEMP_FILE="${AUTOPILOT_ROLE_ORDER_TEMP_FILE:-$SCRIPT_DIR/lib/role-order-temp.json}"
+if [[ -f "$ROLE_ORDER_TEMP_FILE" ]]; then
+  _temp_entry="$(node -e '
+    const fs = require("fs");
+    let data;
+    try { data = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); } catch { process.exit(0); }
+    const now = Date.now();
+    for (const e of (Array.isArray(data && data.entries) ? data.entries : [])) {
+      if (!e || e.role !== process.argv[2]) continue;
+      const until = Date.parse(e.until || "");
+      if (Number.isNaN(until) || until <= now) continue;
+      if (!e.seat || typeof e.seat !== "object" || !e.seat.model) continue;
+      process.stdout.write(JSON.stringify(e.seat));
+      process.exit(0);
+    }
+  ' "$ROLE_ORDER_TEMP_FILE" "$ROLE")" && [[ -n "$_temp_entry" ]] || _temp_entry=""
+  if [[ -n "$_temp_entry" ]]; then
+    if seat_excluded --json "$_temp_entry"; then
+      printf 'engine_excluded: temp-order seat for %s is on the operator exclusion list; not falling through (on_unavailable=stop)\n' "$ROLE" >&2
+      exit 3
+    fi
+    _temp_model="$(node -p 'JSON.parse(process.argv[1]).model' "$_temp_entry")"
+    finish_ok "$_temp_model" "${_temp_entry%\}},\"source\":\"temp-order\"}"
+  fi
+fi
+
 # Load-aware routing (fleet 01M8S50M04MGC2515NJ8TM2BBX): on any pool, implementer and the mechanical
 # roles go to grok (then agy, codex) when the Claude 5H usage read from `fleet seats --quota --json` is over the threshold
 # (default 70). Unreadable usage or a low reading falls through to the table default.
@@ -388,8 +422,16 @@ if routed="$(node "$POOL_ROUTE_JS" route --load --role "$ROLE" 2>/dev/null)"; th
   if seat_excluded --json "$routed"; then
     echo "warning: load route names an excluded engine for ${ROLE}; using defaults" >&2
   else
-    _routed_engine="$(printf '%s' "$routed" | sed -n 's/.*"model":"\([^"]*\)".*/\1/p')"
-    finish_ok "$_routed_engine" "$routed"
+    # Quota skip (fleet 01MAHKD57QE2GQD5DT809D976X): a load route onto an exhausted
+    # engine (grok under Claude 5h pressure) is treated as no result — the route
+    # falls through to the table default instead of dispatching into a 402.
+    _load_runner="$(printf '%s' "$routed" | sed -n 's/.*"runner":"\([^"]*\)".*/\1/p')"
+    if _load_quota="$(node "$QUOTA_SKIP_JS" check --runner "$_load_runner" 2>/dev/null)"; then
+      echo "warning: load route skipped for ${ROLE} (${_load_quota}); using defaults" >&2
+    else
+      _routed_engine="$(printf '%s' "$routed" | sed -n 's/.*"model":"\([^"]*\)".*/\1/p')"
+      finish_ok "$_routed_engine" "$routed"
+    fi
   fi
 fi
 
@@ -407,6 +449,13 @@ if [[ "$ROLE" == "foreman" ]]; then
     if [[ "$_rung_runner" == grok ]]; then _rung_bin="${GROK_BIN:-grok}"; else _rung_bin="${CURSOR_AGENT_BIN:-cursor-agent}"; fi
     [[ "$_skip" == *,${_rung_runner},* ]] && continue
     command -v "$_rung_bin" >/dev/null 2>&1 || continue
+    # Quota skip (fleet 01MAHKD57QE2GQD5DT809D976X): a rung whose quota is exhausted
+    # (7d/5h at 100%, reset in the future) is skipped like a missing binary — one line
+    # on stderr, then the next rung. Unreadable quota never blocks (check exits 1).
+    if _rung_quota="$(node "$QUOTA_SKIP_JS" check --runner "$_rung_runner" --model "$_rung_model" 2>/dev/null)"; then
+      printf 'quota-skip: 工頭跳過 %s（%s）\n' "$_rung_runner" "$_rung_quota" >&2
+      continue
+    fi
     # Check the rung's runner (engine name), not its model: the model may carry the
     # excluded engine's prefix (grok-4.7-low) while the runner is a different engine.
     if seat_excluded --json "{\"runner\":\"${_rung_runner}\"}"; then
@@ -431,7 +480,41 @@ fi
 # Fall back to defaults
 result="$(node "$ROUTING_TABLE_JS" role "$ROLE")" || exit $?
 _legacy_model="$(printf '%s' "$result" | sed -n 's/.*"model":"\([^"]*\)".*/\1/p')"
-if seat_excluded --json "$result"; then
+_legacy_runner="$(printf '%s' "$result" | sed -n 's/.*"runner":"\([^"]*\)".*/\1/p')"
+_review_reason=""
+if [[ "$_legacy_runner" == "grok" ]]; then
+  # Review-seat fallback (fleet 01MAHKD57QE2GQD5DT809D976X): the grok review default is
+  # skipped when the operator excludes it or its quota is exhausted, and the review-loop
+  # roster's reviewer seat takes over. Only when that alternative is also missing does
+  # the resolution still end in exit 3.
+  if seat_excluded --json "$result"; then
+    _review_reason="on the operator exclusion list"
+  elif _quota_reason="$(node "$QUOTA_SKIP_JS" check --runner grok --model "$_legacy_model" 2>/dev/null)"; then
+    _review_reason="$_quota_reason"
+  fi
+  if [[ -n "$_review_reason" ]]; then
+    _rl_json="$(bash "$SCRIPT_DIR/resolve-review-loop.sh" 2>/dev/null || true)"
+    _alt_engine="$(printf '%s' "$_rl_json" | sed -n 's/.*"reviewer_engine":[ ]*"\([^"]*\)".*/\1/p')"
+    _alt_runner="$(printf '%s' "$_rl_json" | sed -n 's/.*"reviewer_runner":[ ]*"\([^"]*\)".*/\1/p')"
+    _alt_effort="$(printf '%s' "$_rl_json" | sed -n 's/.*"reviewer_effort":[ ]*"\([^"]*\)".*/\1/p')"
+    _alt_endpoint="$(printf '%s' "$_rl_json" | sed -n 's/.*"reviewer_endpoint":[ ]*"\([^"]*\)".*/\1/p')"
+    if [[ -z "$_alt_engine" ]]; then
+      printf 'engine_excluded: review default %s for %s unusable (%s) and no review-loop alternative\n' "$_legacy_model" "$ROLE" "$_review_reason" >&2
+      exit 3
+    fi
+    _alt_mode="$(printf '%s' "$result" | sed -n 's/.*"mode":"\([^"]*\)".*/\1/p')"
+    _alt_mode="${_alt_mode:-default}"
+    _alt_endpoint_part=""
+    if [[ -n "$_alt_endpoint" ]]; then _alt_endpoint_part=",\"endpoint\":\"${_alt_endpoint}\""; fi
+    _alt_seat="{\"model\":\"${_alt_engine}\",\"mode\":\"${_alt_mode}\",\"agent\":\"\",\"runner\":\"${_alt_runner}\",\"effort\":\"${_alt_effort}\"${_alt_endpoint_part}}"
+    if seat_excluded --json "$_alt_seat"; then
+      printf 'engine_excluded: review alternative %s for %s is also on the operator exclusion list\n' "$_alt_engine" "$ROLE" >&2
+      exit 3
+    fi
+    printf 'reviewer: 原引擎 %s（%s）→ 換成 review-loop 審查席 %s/%s/%s\n' "$_legacy_model" "$_review_reason" "$_alt_engine" "${_alt_runner:-auto}" "${_alt_effort:-default}" >&2
+    finish_ok "$_alt_engine" "${_alt_seat%\}},\"source\":\"review-loop\"}" "$_alt_endpoint"
+  fi
+elif seat_excluded --json "$result"; then
   printf 'engine_excluded: default %s for %s is on the operator exclusion list\n' "$_legacy_model" "$ROLE" >&2
   exit 3
 fi

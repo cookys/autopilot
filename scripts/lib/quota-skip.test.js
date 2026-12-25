@@ -1,0 +1,157 @@
+'use strict';
+
+/**
+ * Tests for scripts/lib/quota-skip.js — the pre-dispatch quota skip check
+ * (fleet 01MAHKD57QE2GQD5DT809D976X).
+ * Run: node --test scripts/lib/quota-skip.test.js
+ *
+ * Red baseline: every case below was run against the tree WITHOUT quota-skip.js /
+ * resolve-dispatch.sh wiring and failed there (module missing, foreman never skipped
+ * an exhausted rung, reviewer never switched). See the delivery notes.
+ *
+ * Hermetic: the fleet quota read goes through engine-quota.js's own seams
+ * (--fleet-json / --fleet-cmd, AUTOPILOT_FLEET_QUOTA_JSON_FILE) and the capability
+ * store is pinned with ENGINE_CAPABILITY_FILE — never the host's real state.
+ */
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { execFileSync, spawnSync } = require('node:child_process');
+
+const ROOT = path.resolve(__dirname, '..', '..');
+const QUOTA_SKIP = path.join(ROOT, 'scripts', 'lib', 'quota-skip.js');
+
+const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'quota-skip-test-'));
+test.after(() => fs.rmSync(TMP, { recursive: true, force: true }));
+
+function write(name, body) {
+  const p = path.join(TMP, name);
+  fs.writeFileSync(p, body);
+  return p;
+}
+
+const future = new Date(Date.now() + 86400000).toISOString();
+const past = new Date(Date.now() - 86400000).toISOString();
+const nowIso = new Date().toISOString();
+
+const FLEET_GROK_100 = write('fleet-grok-100.json',
+  JSON.stringify([{ engine: 'grok', used_7d: 100, reset_at: future }]));
+const FLEET_GROK_RESET = write('fleet-grok-reset.json',
+  JSON.stringify([{ engine: 'grok', used_7d: 100, reset_at: past }]));
+const FLEET_GROK_LOW = write('fleet-grok-low.json',
+  JSON.stringify([{ engine: 'grok', used_7d: 42, reset_at: future }]));
+const FLEET_GROK_5H = write('fleet-grok-5h.json',
+  JSON.stringify([{ engine: 'grok', used_7d: 50, used_5h: 100, reset_at: future }]));
+const FLEET_GROK_NORESET = write('fleet-grok-noreset.json',
+  JSON.stringify([{ engine: 'grok', used_7d: 100, reset_at: '' }]));
+
+// Hermetic capability store paths: "missing" = no store, "exhausted" = live record.
+const CAP_MISSING = path.join(TMP, 'no-such-capability.jsonl');
+const CAP_EXHAUSTED = write('cap-exhausted.jsonl',
+  `${JSON.stringify({ event_id: 1, runner: 'cursor', role: 'reviewer', observed_at: nowIso,
+    capability: { quota: { status: 'exhausted', confidence: 'high', ttl_seconds: 3600 } } })}\n`);
+const CAP_GROK_EXHAUSTED = write('cap-grok-exhausted.jsonl',
+  `${JSON.stringify({ event_id: 1, runner: 'grok', role: 'reviewer', observed_at: nowIso,
+    capability: { quota: { status: 'exhausted', confidence: 'high', ttl_seconds: 3600 } } })}\n`);
+const CAP_EXPIRED = write('cap-expired.jsonl',
+  `${JSON.stringify({ event_id: 1, runner: 'cursor', role: 'reviewer', observed_at: past,
+    capability: { quota: { status: 'exhausted', confidence: 'high', ttl_seconds: 60 } } })}\n`);
+
+function check(args, env = {}) {
+  return spawnSync(process.execPath, [QUOTA_SKIP, 'check', ...args], {
+    cwd: ROOT,
+    encoding: 'utf8',
+    env: { ...process.env, ENGINE_CAPABILITY_FILE: CAP_MISSING, ...env },
+  });
+}
+
+test('quota 100% with a future reset: skip with one reason line (exit 0)', () => {
+  const r = check(['--runner', 'grok', '--fleet-json', FLEET_GROK_100]);
+  assert.equal(r.status, 0);
+  const line = r.stdout.trim();
+  assert.match(line, /^grok 7 日額度 100%，\d{2}-\d{2} \d{2}:\d{2} 重置$/);
+});
+
+test('reset time already past: not skipped (exit 1, no output)', () => {
+  const r = check(['--runner', 'grok', '--fleet-json', FLEET_GROK_RESET]);
+  assert.equal(r.status, 1);
+  assert.equal(r.stdout.trim(), '');
+});
+
+test('usage below 100: not skipped', () => {
+  const r = check(['--runner', 'grok', '--fleet-json', FLEET_GROK_LOW]);
+  assert.equal(r.status, 1);
+});
+
+test('5h window at 100 also skips, named as the 5h window', () => {
+  const r = check(['--runner', 'grok', '--fleet-json', FLEET_GROK_5H]);
+  assert.equal(r.status, 0);
+  assert.match(r.stdout, /5 小時額度 100%/);
+});
+
+test('unreadable quota never skips and never blocks: missing file, bad JSON, dead cmd', () => {
+  for (const args of [
+    ['--runner', 'grok', '--fleet-json', path.join(TMP, 'missing.json')],
+    ['--runner', 'grok', '--fleet-cmd', path.join(TMP, 'no-such-binary')],
+  ]) {
+    const r = check(args);
+    assert.equal(r.status, 1, args.join(' '));
+    assert.equal(r.stdout.trim(), '');
+  }
+  const bad = write('fleet-bad.json', '{not json');
+  const r = check(['--runner', 'grok', '--fleet-json', bad]);
+  assert.equal(r.status, 1);
+});
+
+test('opencode (incl. a grok-named model) is never the grok engine: exit 1 at 100%', () => {
+  const r = check(['--runner', 'opencode', '--model', 'opencode-go/grok-4.7',
+    '--fleet-json', FLEET_GROK_100]);
+  assert.equal(r.status, 1);
+});
+
+test('cursor reads capability records only: live exhausted record skips, expired or missing does not', () => {
+  const live = check(['--runner', 'cursor'], { ENGINE_CAPABILITY_FILE: CAP_EXHAUSTED });
+  assert.equal(live.status, 0);
+  assert.match(live.stdout, /cursor 額度用完/);
+  const expired = check(['--runner', 'cursor'], { ENGINE_CAPABILITY_FILE: CAP_EXPIRED });
+  assert.equal(expired.status, 1);
+  const none = check(['--runner', 'cursor']);
+  assert.equal(none.status, 1);
+});
+
+test('grok at 100% with empty reset_at: only an unexpired capability record confirms', () => {
+  const confirmed = check(['--runner', 'grok', '--fleet-json', FLEET_GROK_NORESET],
+    { ENGINE_CAPABILITY_FILE: CAP_GROK_EXHAUSTED });
+  assert.equal(confirmed.status, 0);
+  const unconfirmed = check(['--runner', 'grok', '--fleet-json', FLEET_GROK_NORESET]);
+  assert.equal(unconfirmed.status, 1);
+});
+
+test('the whole check stays inside its 2s budget even with a hanging fleet command', () => {
+  const slow = write('slow-fleet.sh', '#!/bin/sh\nsleep 5\n');
+  fs.chmodSync(slow, 0o755);
+  const started = Date.now();
+  const r = check(['--runner', 'grok', '--fleet-cmd', slow]);
+  assert.equal(r.status, 1);
+  assert.ok(Date.now() - started < 4500, `elapsed ${Date.now() - started}ms`);
+});
+
+test('env seam AUTOPILOT_FLEET_QUOTA_JSON_FILE works without flags', () => {
+  const r = check(['--runner', 'grok'], { AUTOPILOT_FLEET_QUOTA_JSON_FILE: FLEET_GROK_100 });
+  assert.equal(r.status, 0);
+});
+
+test('module contract: runner→engine mapping exports and CLI wiring', () => {
+  const mod = require(QUOTA_SKIP);
+  assert.equal(mod.runnerToEngine('grok'), 'grok');
+  assert.equal(mod.runnerToEngine('opencode'), null);
+  assert.equal(mod.runnerToEngine('cursor'), null);
+  // A missing --runner is a usage error that still never blocks (exit 1).
+  const r = spawnSync(process.execPath, [QUOTA_SKIP, 'check'], {
+    encoding: 'utf8', env: { ...process.env, ENGINE_CAPABILITY_FILE: CAP_MISSING },
+  });
+  assert.equal(r.status, 1);
+});

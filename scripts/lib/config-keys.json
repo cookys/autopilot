@@ -1187,6 +1187,19 @@
       "note": "Append-only JSON audit file for root-scan refusals (created mode 0600). Unset means stderr only."
     },
     {
+      "name": "AUTOPILOT_ROLE_ORDER_TEMP_FILE",
+      "kind": "env",
+      "audience": "internal",
+      "class": "path_seam",
+      "default": null,
+      "readers": [
+        "scripts/resolve-dispatch.sh"
+      ],
+      "doc": "docs/scripts-inventory.md",
+      "relates": [],
+      "note": "Test seam: path of the time-limited role order (role-order-temp.json) to read instead of the shipped one."
+    },
+    {
       "name": "AUTOPILOT_CURSOR_BROKER_SOCK",
       "kind": "env",
       "audience": "internal",

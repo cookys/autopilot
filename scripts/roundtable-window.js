@@ -14,6 +14,7 @@ const fs = require('fs');
 const path = require('path');
 const readline = require('readline');
 const roomLog = require('./lib/room-log');
+const { tmuxEnv } = require('./lib/tmux-env');
 
 const USAGE = `roundtable-window.js — window A (tmux)
 
@@ -313,7 +314,8 @@ function cmdTail(room, once, env, argv) {
 
 function cmdOpen(room, env) {
   roomLog.roomPath(room, env);
-  if (!env.TMUX) {
+  const terminalEnv = tmuxEnv(env);
+  if (!terminalEnv.TMUX) {
     process.stderr.write('roundtable-window: open must run inside tmux (TMUX is unset). Scrolling is tmux scrollback and copy mode.\n');
     return 2;
   }
@@ -321,12 +323,12 @@ function cmdOpen(room, env) {
   const self = path.resolve(process.argv[1]);
   const node = process.execPath;
   const name = `rt-${room}`;
-  const created = spawnSync(tmux, ['new-window', '-n', name, node, self, 'tail', room], { encoding: 'utf8' });
+  const created = spawnSync(tmux, ['new-window', '-n', name, node, self, 'tail', room], { encoding: 'utf8', env: terminalEnv });
   if (created.error || created.status !== 0) {
     process.stderr.write(created.stderr || (created.error && created.error.message) || 'tmux new-window failed\n');
     return created.status || 1;
   }
-  const split = spawnSync(tmux, ['split-window', '-t', name, '-v', '-l', '3', node, self, 'input', room], { encoding: 'utf8' });
+  const split = spawnSync(tmux, ['split-window', '-t', name, '-v', '-l', '3', node, self, 'input', room], { encoding: 'utf8', env: terminalEnv });
   if (split.error || split.status !== 0) {
     process.stderr.write(split.stderr || (split.error && split.error.message) || 'tmux split-window failed\n');
     return split.status || 1;

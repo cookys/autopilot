@@ -1071,7 +1071,13 @@ ccshim_scratch_setup() {
     if [ -n "${_AP_HOST_TMUX_TMPDIR:-}" ] && [ -d "${_AP_HOST_TMUX_TMPDIR}/tmux-$(id -u)" ]; then
       _local_tmux_args+=(--tmpfs "${_AP_HOST_TMUX_TMPDIR}/tmux-$(id -u)")
     fi
-    _LOCAL_WRAP=(bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs /dev/shm --tmpfs /run/user ${_local_tmux_args[@]+"${_local_tmux_args[@]}"} --bind "$CCSHIM_CWD" "$CCSHIM_CWD" --unshare-pid --die-with-parent)
+    # Same fleet socket covers as dispatch-hetero. No-op when the three are unset,
+    # and a no-op when this function is extracted without the deny lib (declare -F).
+    local -a _local_fleet_args=()
+    if declare -F ap_fleet_tmux_mask_into >/dev/null 2>&1; then
+      ap_fleet_tmux_mask_into _local_fleet_args
+    fi
+    _LOCAL_WRAP=(bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs /dev/shm --tmpfs /run/user ${_local_tmux_args[@]+"${_local_tmux_args[@]}"} --bind "$CCSHIM_CWD" "$CCSHIM_CWD" ${_local_fleet_args[@]+"${_local_fleet_args[@]}"} --unshare-pid --die-with-parent)
   else
     _LOCAL_WRAP=()
   fi

@@ -1,9 +1,9 @@
 # Changelog
 
 ## Unreleased
-- 刪檔守門只留最危險的：擋路徑可能是空的，以及指到家目錄或根目錄的刪除（沒帶 `-r` 的 `rm` 只在用萬用字元、整批清單或直接指到這兩處時才判）；寫明路徑、沒改過 HOME 的 `$HOME/x`、`${X:?}`、同一條命令裡先設好的變數都放行，包進 `sh -c`／迴圈／`xargs`／`find` 的照同樣標準判。拿掉「子代理只能刪暫存區」與「共用目錄」兩條，連同設定鍵 `subagent_rm`、`shared_rm` 與對應環境變數；設定檔裡留著舊鍵不會出錯（Fleet-Task 01MAKP7V4X40WFAHKSXPHECZT1，no version bump）。
 - 看一般原始碼與文件不再誤擋，憑證檔與會印出值的照擋（Fleet-Task 01MAHJ9DHE0ZHNA2NJV09P8M1R，no version bump）。
 - 寬螢幕待決改三欄並用滿寬度與高度（Fleet-Task 01MAMYW4NADBTXNDF99J83XJ4D，no version bump）：可用寬度至少 160 且高度夠兩欄時，外框不再停在清單加 90 欄，右邊整片空白、選項卻要捲才看得到。左欄跟著最長標題（30～45），中欄放題目、選項、說明與建議（約 80、最多 90），右欄放背景、卡住、誰執行、不授權、步驟與附註（剩下的寬、最多 90）。放得下就不捲、不用省略號截說明；放不下先拿掉選項間空行，再捲右欄，中欄最後才捲。一張卡也是三欄。低於 160 欄畫法和以前每個字元相同。三欄再收：右欄不印 waiting task 與 not-answered-before（含折到空白行前的後續行），卡片原文不動；按鍵說明只留框底；左欄標題折行不截，記號留在第一行，全部折行放不下時選中的卡維持完整、其餘改一行；題目只印一次，標題是題目開頭（含截短開頭）就只印完整題目，不同則標題自成一行、放得下不截；背景標籤自成一行、內文只縮兩欄，中欄放得下時右欄加寬到每行仍不超過 90；剩餘列先給選項說明再給背景，放得下不畫捲軸，放不下才捲並留「還有 N 行」。三欄左清單在標題是題目開頭（含截成省略號的開頭）時改畫題目第一行全文、折行最多三行，第三行放不下才加省略號；自寫標題、欄寬、中欄、右欄、兩欄與一欄的每個字元都不改。清單整欄放不下時仍每張一行，游標那張維持全文。
+- 刪檔守門只留最危險的：擋路徑可能是空的，以及指到家目錄或根目錄的刪除（沒帶 `-r` 的 `rm` 只在用萬用字元、整批清單或直接指到這兩處時才判）；寫明路徑、沒改過 HOME 的 `$HOME/x`、`${X:?}`、同一條命令裡先設好的變數都放行，包進 `sh -c`／迴圈／`xargs`／`find` 的照同樣標準判。拿掉「子代理只能刪暫存區」與「共用目錄」兩條，連同設定鍵 `subagent_rm`、`shared_rm` 與對應環境變數；設定檔裡留著舊鍵不會出錯（Fleet-Task 01MAKP7V4X40WFAHKSXPHECZT1，no version bump）。
 - 拆掉 fleet-send-work-order-guard（含選用的 pm-dispatch-plan-guard）：send／reply／task_comment／dispatch 不再檢查訊息裡的真正設定目錄路徑，dispatch 不再要求 Size／Plan；沒重載外掛的席位傳進舊名字時直接放行，operator-quote-source-guard 照常。`fleet-replay.js --mode guard` 一併移除（Fleet-Task 01MAKP7V4X40WFAHKSXPHECZT1，no version bump）。
 - 拆掉三支沒有真擋過的守門（mcp-health、config-protection、fleet-stop）：沒重開的席位拿到的是直接放行的空殼，設定檔裡留著舊開關不會出錯，要退回就用上一版（Fleet-Task 01MAKR2MQWD241R4T6S3KGD50Q，no version bump）。
 - 壓縮前存進度只讀新增的對話紀錄（Fleet-Task 01M9V94HT5PSXH5PH9X1P428SF，no version bump）：`state-checkpoint` 在 `~/.autopilot/compaction-cursor-<session>.json`（0600，換檔寫入，七天沒動就清）記下讀到哪裡、計數與要保留的輪次和未回訊息的位置，不存對話內容；換檔、變短、前段改過、游標壞掉（含內容被改、校驗值對不上）或版本不同就整份重讀。第一次整份讀也省：工具輸出的行不再做兩次 UTF-8 解碼，只用 latin1 解析一次判斷類型。進度檔內容不變。

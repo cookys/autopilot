@@ -3,7 +3,20 @@
 # suite-timeout-secs: 900
 # fast-gate: full-only (heavy part; runs in post-merge-suite, deferred by affected-suites --fast)
 # dispatch-hetero.sh integration test, part split out of dispatch-hetero.test.sh so the parts run in parallel (shared fixtures: lib/dispatch-hetero-prelude.sh)
+# Sealed fixture FIRST: it repins TMPDIR before the test tree allocates TEST_TMP, pins
+# WORKER_MOUNT_FORCE_MODE=no_root for the whole suite, and provides the fake bwrap that
+# plays the sealed exam argv (the daily default for listed local endpoints since
+# 2026-12-23) where a real bwrap cannot start. The local/cc-shim cases install it into
+# hetero-local-bin below; the fake bwrap is how the fake claude is reached under the seal.
+. "$(dirname "$0")/lib/sealed-fixture.sh"
 . "$(dirname "$0")/lib/dispatch-hetero-prelude.sh"
+# The non-Claude home-deny sandbox (agy/grok/codex worker containment) needs a real bwrap.
+# On a host where none can start (nested sandbox, isolation-exempt), take the product's own
+# documented seam so the agy/grok/codex cases still run: they assert argv shapes and probe
+# files, not the home-deny mask. A host with a working bwrap keeps the deny active.
+if ! bwrap --die-with-parent --unshare-pid --bind / / --dev /dev --proc /proc true >/dev/null 2>&1; then
+  export AUTOPILOT_NONCLAUDE_HOME_DENY=0
+fi
 # --- agy effort follows resolved model id (v2.36.55) ---
 agy_effort_from_argv() {
   awk '$0=="--effort"{getline; print; exit}' "$1"
@@ -11,12 +24,17 @@ agy_effort_from_argv() {
 count_fold_notes() {
   printf '%s\n' "$1" | grep -c 'model id encodes the tier' || true
 }
+# TEST_TMP / SBX are matched BEFORE the generic /tmp rule: lib/sealed-fixture.sh repins TMPDIR
+# when the host's own temp root is unusable (hooks/tests/lib/sealed-fixture.sh:70-89, e.g.
+# /dev/shm/autopilot-sealed-<uid>/tmp), so a TEST_TMP that merely CONTAINS /tmp would
+# otherwise be cut at the inner "/tmp/" and leave the repinned prefix behind
+# ("/dev/shm/autopilot-sealed-1002PATH" instead of "PATH").
 normalize_argv() {
   sed -E \
     -e 's#[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}#UUID#g' \
-    -e 's#/tmp/[^[:space:]]+#PATH#g' \
     -e 's#'"$TEST_TMP"'[^[:space:]]*#PATH#g' \
-    -e 's#'"$SBX"'[^[:space:]]*#PATH#g'
+    -e 's#'"$SBX"'[^[:space:]]*#PATH#g' \
+    -e 's#/tmp/[^[:space:]]+#PATH#g'
 }
 
 STUB_EFFORT_ARGV="$TEST_TMP/agy-effort-argv"
@@ -108,21 +126,30 @@ assert_eq "$(normalize_argv < "$HETERO_GROK_ARGV")" "$(printf '%s\n' \
   "hetero grok argv matches frozen literal (preservation, green at base)"
 
 STUB_CODEX_ARGV="$TEST_TMP/codex-argv"
-HETERO_CODEX_ARGV="$TEST_TMP/hetero-codex.argv"
+# The argv probe lives in the WORKTREE, not in TEST_TMP: a codex worker always runs under the
+# non-Claude Claude-home deny bwrap prefix, whose root is `--ro-bind / /` with only the
+# worktree, the managed CODEX_HOME and the private TMPDIR writable
+# (scripts/lib/nonclaude-home-deny.sh:175 nonclaude_home_deny_build_prefix, codex branch
+# `--ro-bind / /` at :311). A probe file under TEST_TMP is EROFS there, so the stub never
+# recorded argv on a host where bwrap starts. The wrapper commit folds the worktree file into
+# the branch (same seam as dispatch-hetero.test.sh's codex_uncommitted.txt read-back).
+CODEX_ARGV_FILE="codex-argv-full.txt"
 cat > "$STUB_CODEX_ARGV" <<EOF
 #!/usr/bin/env bash
 case "\$*" in
   *"exec --help"*) printf -- '--dangerously-bypass-approvals-and-sandbox\n--dangerously-bypass-hook-trust\n'; exit 0 ;;
   *"--version"*)   echo "codex-cli 9.9.9 (test stub)"; exit 0 ;;
 esac
-printf '%s\n' "\$@" > "$HETERO_CODEX_ARGV"
+printf '%s\n' "\$@" > "$CODEX_ARGV_FILE"
 printf 'codex argv\n' > codex-argv.txt
 EOF
 chmod +x "$STUB_CODEX_ARGV"
 OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner codex --pin-reason "test fixture" --model gpt-5.3-codex-spark --effort high \
   --codex-bin "$STUB_CODEX_ARGV" --branch feat/codex-argv --prompt-file "$PROMPT" 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT" "hetero codex argv capture exit 0"
-assert_eq "$(normalize_argv < "$HETERO_CODEX_ARGV")" "$(printf '%s\n' \
+CODEX_ARGV_TXT="$(git -C "$SBX" show "feat/codex-argv:$CODEX_ARGV_FILE" 2>/dev/null || true)"
+assert_neq "" "$CODEX_ARGV_TXT" "hetero codex worker argv reached the worktree probe (committed by the wrapper)"
+assert_eq "$(printf '%s\n' "$CODEX_ARGV_TXT" | normalize_argv)" "$(printf '%s\n' \
   exec --ignore-user-config --model gpt-5.3-codex-spark \
   --dangerously-bypass-approvals-and-sandbox --dangerously-bypass-hook-trust \
   -c shell_environment_policy.inherit=all \
@@ -213,17 +240,17 @@ if (result.hint) process.stderr.write(result.hint + '\n');
 process.exit(result.ok ? 0 : 2);
 NODE
 mkdir -p "$TEST_TMP/hetero-roster-bin"
-cat > "$TEST_TMP/hetero-roster-bin/node" <<EOF
-#!/usr/bin/env bash
-if [[ "\${1:-}" == */local-model-names.js && "\${2:-}" == check ]]; then
-  exec "$REAL_NODE" "$TEST_TMP/local-model-names-fixture.js" "\$@"
-fi
-exec "$REAL_NODE" "\$@"
-EOF
-chmod +x "$TEST_TMP/hetero-roster-bin/node"
+# The roster node wrapper itself is written further below (after the local stub), where it
+# also carries the exam-key-proxy serve interception the sealed cases need.
 # Empty token dir: these cases must not stat the real ~/.config gateway token dir.
 mkdir -p "$TEST_TMP/no-gw-tokens"
 export AUTOPILOT_GATEWAY_TOKEN_DIR="$TEST_TMP/no-gw-tokens"
+# Sealed exam sandbox: --runner local on a listed endpoint forces --sandbox bwrap with the
+# engine staged at /opt/exam-bin/claude (scripts/dispatch-hetero.sh ccshim_exam_seal_setup).
+# The fixture's fake bwrap plays that sealed argv; the probe files below record what the
+# child ACTUALLY sees under the seal: the bearer is the key proxy's fake key (the endpoint
+# and lane tokens stay on the host proxy, never enter the sandbox), and the base URL is the
+# proxy's loopback bridge URL (dispatch-hetero.sh exam arm: ANTHROPIC_BASE_URL=http://127.0.0.1:41999).
 STUB_LOCAL="$TEST_TMP/cc-local"
 cat > "$STUB_LOCAL" <<EOF
 #!/usr/bin/env bash
@@ -242,26 +269,66 @@ printf '%s\n' "\$@" > local-argv.txt
 printf '%s\n' "\${ANTHROPIC_CUSTOM_HEADERS-}" | grep -E '^x-lane: ' > local-lane.txt || true
 # Header names only, in order. Values never land in the worktree.
 printf '%s\n' "\${ANTHROPIC_CUSTOM_HEADERS-}" | awk -F: '{ gsub(/\r/, "", \$1); if (\$1 != "") print \$1 }' > local-header-names.txt
-if [ -n "\${AUTOPILOT_TEST_AUTH_EXPECT_FILE:-}" ] && [ -r "\${AUTOPILOT_TEST_AUTH_EXPECT_FILE}" ]; then
-  _exp=\$(cat "\${AUTOPILOT_TEST_AUTH_EXPECT_FILE}")
-  if [ "\${ANTHROPIC_AUTH_TOKEN-}" = "\$_exp" ]; then
-    printf 'match\n' > local-auth.txt
-  else
-    printf 'mismatch\n' > local-auth.txt
-  fi
-  unset _exp
-fi
+# Bearer evidence: hash only, never the value. Under the sealed exam arm this is the
+# key proxy's fake key; the suite compares the hash against the proxy's own --fake-out
+# capture (FAKE_KEY_PROBE), the way dispatch-hetero-local-lane-auth.test.sh does.
+printf 'auth:%s\n' "\$(printf '%s' "\${ANTHROPIC_AUTH_TOKEN-}" | sha256sum | awk '{print \$1}')" > local-auth.txt
+printf 'base:%s\n' "\${ANTHROPIC_BASE_URL-}" > local-base.txt
 printf '%s' '{"type":"result","is_error":false,"result":"ok"}'
 EOF
 chmod +x "$STUB_LOCAL"
 mkdir -p "$TEST_TMP/hetero-local-bin" "$TEST_TMP/local-wts"
 ln -sf "$STUB_LOCAL" "$TEST_TMP/hetero-local-bin/claude"
+# The fake bwrap that plays the sealed exam argv lands next to the fake claude: both are
+# reached through the sealed PATH mapping, and the local cases' PATH already leads here.
+sealed_fixture_install "$TEST_TMP/hetero-local-bin"
+# Capture the proxy's fake key at serve time: the seal's key proxy (host side) writes its
+# --fake-out file via the REAL node, so the roster node wrapper below records a copy the
+# suite can hash INDEPENDENTLY of the worker probe (same seam as
+# dispatch-hetero-local-lane-auth.test.sh's FAKE_KEY_PROBE).
+mkdir -p "$TEST_TMP/hetero-roster-bin"
+cat > "$TEST_TMP/hetero-roster-bin/node" <<EOF
+#!/usr/bin/env bash
+if [[ "\${1:-}" == */local-model-names.js && "\${2:-}" == check ]]; then
+  exec "$REAL_NODE" "$TEST_TMP/local-model-names-fixture.js" "\$@"
+fi
+if [[ "\${1:-}" == */exam-key-proxy.js && "\${2:-}" == serve ]]; then
+  if [ -n "\${FAKE_KEY_PROBE:-}" ]; then
+    __fake_out=""
+    __prev=""
+    for __a in "\$@"; do
+      [ "\$__prev" = "--fake-out" ] && [ -n "\$__a" ] && { __fake_out="\$__a"; break; }
+      __prev="\$__a"
+    done
+    if [ -n "\$__fake_out" ]; then
+      (
+        for __i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+          [ -s "\$__fake_out" ] && break
+          sleep 0.05
+        done
+        [ -s "\$__fake_out" ] && cat "\$__fake_out" > "\${FAKE_KEY_PROBE}" 2>/dev/null
+      ) &
+    fi
+  fi
+fi
+exec "$REAL_NODE" "\$@"
+EOF
+chmod +x "$TEST_TMP/hetero-roster-bin/node"
+# Hash of the endpoint credential the local cases hand to the endpoint env: under the seal
+# this value must NEVER reach the child (only the proxy fake key does).
+EP_TOKEN_HASH="$(printf '%s' 'fake-test-token' | sha256sum | awk '{print $1}')"
 mkdir -p "$TEST_TMP/local-runs"
+# A harness seat carries its own lane identity in the environment (x-lane in
+# ANTHROPIC_CUSTOM_HEADERS). The local cases below assert the x-lane the dispatch
+# ITSELF resolves, so drop the inherited session headers exactly like
+# dispatch-hetero-local-lane-auth.test.sh does before its local dispatches.
+unset ANTHROPIC_CUSTOM_HEADERS 2>/dev/null || true
 OUT="$(cd "$SBX" && env PATH="$TEST_TMP/hetero-roster-bin:$TEST_TMP/hetero-local-bin:$PATH" \
   AUTOPILOT_TEST_CN_GATE_OFF=1 AUTOPILOT_ENDPOINT_PREPROBE=off \
   AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/local-runs" \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL=http://127.0.0.1:9 \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN=fake-test-token \
+  AUTOPILOT_LANE=autopilot \
   "$REAL_SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner local --pin-reason "test fixture" --model mini \
   --worktree-parent "$TEST_TMP/local-wts" \
   --branch feat/local-runner --prompt-file "$PROMPT" 2>"$TEST_TMP/local-runner.err")"; EXIT=$?
@@ -275,13 +342,20 @@ PROBE_SHA="$(git -C "$SBX" rev-parse feat/local-runner)"
 LOCAL_ARGV="$(git -C "$SBX" show "${PROBE_SHA}:local-argv.txt" | tr '\n' ' ')"
 assert_contains "$LOCAL_ARGV" "-p " "hetero local claude argv is the cc-shim -p form"
 PROBE_TXT="$(git -C "$SBX" show "${PROBE_SHA}:local-runner-probe.txt")"
-assert_contains "$PROBE_TXT" "TOOL_SEARCH=false" "hetero local child sets ENABLE_TOOL_SEARCH=false"
+# Under the sealed exam root the local child no longer gets ENABLE_TOOL_SEARCH=false: the
+# cc-shim worker only sets it when SANDBOX_ROOT != exam (dispatch-hetero.sh cc-shim worker
+# exec line, the ${10:+ENABLE_TOOL_SEARCH=false} slot fed by
+# `[ "${LOCAL_RUNNER:-0}" -eq 1 ] && [ "${SANDBOX_ROOT:-host}" != "exam" ]`).
+assert_contains "$PROBE_TXT" "TOOL_SEARCH=<unset>" "hetero local sealed child does not set ENABLE_TOOL_SEARCH"
 assert_contains "$PROBE_TXT" "DISABLE_TRAFFIC=unset" "hetero local child does not set CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"
 LANE_TXT="$(git -C "$SBX" show "${PROBE_SHA}:local-lane.txt")"
 assert_eq "x-lane: autopilot" "$LANE_TXT" "hetero local default child x-lane is autopilot"
 LOCAL_MF="$(find "$TEST_TMP/local-runs" -name '*.manifest.json' | head -1)"
-assert_contains "$(cat "$LOCAL_MF")" '"runner": "local"' "hetero local manifest runner is local"
-assert_contains "$(cat "$LOCAL_MF")" '"resolved_runner": "cc-shim"' "hetero local manifest resolved_runner is cc-shim"
+# The manifest on disk is COMPACT JSON: the dispatcher's initial spaced write
+# (dispatch-hetero.sh:7637) is re-serialized without spaces by the manifest
+# rewrite at dispatch-hetero.sh:1387 (JSON.stringify), so assert the compact form.
+assert_contains "$(cat "$LOCAL_MF")" '"runner":"local"' "hetero local manifest runner is local"
+assert_contains "$(cat "$LOCAL_MF")" '"resolved_runner":"cc-shim"' "hetero local manifest resolved_runner is cc-shim"
 # (m) No --endpoint: the endpoint follows --model via local-sandbox-endpoints.json models/aliases.
 # qwen4-a3b lists qwen4_35b_local; qwen-local lists qwen_local.
 # Stub endpoints only (pre-probe off, dead ports, fake tokens): no live gateway.
@@ -336,7 +410,7 @@ assert_contains "$OUT" '"endpoint": "glm_local"' "hetero local glm result endpoi
 GLM_SHA="$(git -C "$SBX" rev-parse feat/local-glm)"
 assert_eq "x-lane: fleet-glm" "$(git -C "$SBX" show "${GLM_SHA}:local-lane.txt")" "hetero local glm child sees x-lane"
 GLM_MF="$TEST_TMP/local-runs/local-glm.manifest.json"
-assert_contains "$(cat "$GLM_MF")" '"endpoint": "glm_local"' "hetero local glm manifest endpoint is glm_local"
+assert_contains "$(cat "$GLM_MF")" '"endpoint":"glm_local"' "hetero local glm manifest endpoint is glm_local"
 # (c) unlisted glm_cloud is noted and still dispatched.
 OUT="$(cd "$SBX" && env PATH="$TEST_TMP/hetero-roster-bin:$TEST_TMP/hetero-local-bin:$PATH" \
   AUTOPILOT_TEST_CN_GATE_OFF=1 AUTOPILOT_ENDPOINT_PREPROBE=off \
@@ -445,14 +519,12 @@ mkdir -p "$GW_DIR"
 GW_LANE="gw-lane"
 GW_SENTINEL='lane-file-sentinel-7f3a'
 printf '%s\n' "  ${GW_SENTINEL}  " > "$GW_DIR/$GW_LANE"
-GW_EXPECT="$TEST_TMP/gw-expect"
-printf '%s' "$GW_SENTINEL" > "$GW_EXPECT"
 OUT="$(cd "$SBX" && env PATH="$TEST_TMP/hetero-roster-bin:$TEST_TMP/hetero-local-bin:$PATH" \
   AUTOPILOT_TEST_CN_GATE_OFF=1 AUTOPILOT_ENDPOINT_PREPROBE=off \
   AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/local-runs" \
   AUTOPILOT_GATEWAY_TOKEN_DIR="$GW_DIR" \
+  FAKE_KEY_PROBE="$TEST_TMP/fake-key-gw" \
   AUTOPILOT_LANE="$GW_LANE" \
-  AUTOPILOT_TEST_AUTH_EXPECT_FILE="$GW_EXPECT" \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL=http://127.0.0.1:9 \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN=fake-test-token \
   "$REAL_SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner local --pin-reason "test fixture" --model mini \
@@ -461,10 +533,19 @@ OUT="$(cd "$SBX" && env PATH="$TEST_TMP/hetero-roster-bin:$TEST_TMP/hetero-local
 [ "$EXIT" -eq 0 ] || printf 'dispatch-hetero diagnostic (local gateway token): %s\n%s\n' "$OUT" "$(cat "$TEST_TMP/local-gw.err" 2>/dev/null)" >&2
 assert_eq "0" "$EXIT" "hetero local lane gateway token exits 0"
 GW_SHA="$(git -C "$SBX" rev-parse feat/local-gw)"
-assert_eq "match" "$(git -C "$SBX" show "${GW_SHA}:local-auth.txt")" "hetero local child auth token matches the lane file"
+# Sealed exam arm: the child bearer is EXACTLY the key proxy's fake key — hashed
+# independently from the proxy's own --fake-out artifact. Neither the lane token file
+# value nor the endpoint token reaches the worker (dispatch-hetero.sh exam arm writes
+# ANTHROPIC_AUTH_TOKEN="$EXAM_KEY_PROXY_FAKE_KEY" into the endpoint env file).
+assert_file_exists "$TEST_TMP/fake-key-gw" "the gateway case's proxy fake key was captured at serve time"
+GW_FAKE_HASH="$(printf '%s' "$(cat "$TEST_TMP/fake-key-gw")" | sha256sum | awk '{print $1}')"
+assert_contains "$(git -C "$SBX" show "${GW_SHA}:local-auth.txt")" "auth:$GW_FAKE_HASH" "hetero local child bearer is exactly the proxy fake key (independent hash equality)"
+assert_not_contains "$(git -C "$SBX" show "${GW_SHA}:local-auth.txt")" "auth:$EP_TOKEN_HASH" "hetero local child bearer is not the endpoint credential"
+assert_not_contains "$(git -C "$SBX" show "${GW_SHA}:local-auth.txt")" "$GW_SENTINEL" "hetero local child bearer is not the lane file token"
+assert_eq "base:http://127.0.0.1:41999" "$(git -C "$SBX" show "${GW_SHA}:local-base.txt")" "hetero local sealed child base URL is the proxy bridge"
 assert_contains "$OUT" '"gateway_token": "lane-file"' "hetero local result records gateway_token lane-file"
 GW_MF="$TEST_TMP/local-runs/local-gw.manifest.json"
-assert_contains "$(cat "$GW_MF")" '"gateway_token": "lane-file"' "hetero local manifest records gateway_token lane-file"
+assert_contains "$(cat "$GW_MF")" '"gateway_token":"lane-file"' "hetero local manifest records gateway_token lane-file"
 # The sentinel must not appear in the result, the manifest, the stderr log, the agent log,
 # or the files this child wrote. The sandbox tree also contains a copy of this test, which
 # names the sentinel, so the search is limited to the probe files.
@@ -480,16 +561,14 @@ if [ -n "$GW_LOG" ] && [ -f "$GW_LOG" ]; then
   grep -F -q -- "$GW_SENTINEL" "$GW_LOG" && GW_WHERE="${GW_WHERE} agent-log"
 fi
 assert_eq "$GW_WHERE" "" "hetero local lane token value is absent from result, manifest, stderr and the commit"
-# (b) no lane file: the endpoint key remains, recorded as endpoint.
-# The child compares ANTHROPIC_AUTH_TOKEN to the endpoint token. Neither value is printed.
-EP_EXPECT="$TEST_TMP/ep-expect"
-printf '%s' 'fake-test-token' > "$EP_EXPECT"
+# (b) no lane file: the endpoint key remains the upstream credential at the proxy, recorded
+# as endpoint. The child still sees only the proxy fake key — never the endpoint token.
 OUT="$(cd "$SBX" && env PATH="$TEST_TMP/hetero-roster-bin:$TEST_TMP/hetero-local-bin:$PATH" \
   AUTOPILOT_TEST_CN_GATE_OFF=1 AUTOPILOT_ENDPOINT_PREPROBE=off \
   AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/local-runs" \
   AUTOPILOT_GATEWAY_TOKEN_DIR="$TEST_TMP/no-gw-tokens" \
   AUTOPILOT_LANE=missing-lane \
-  AUTOPILOT_TEST_AUTH_EXPECT_FILE="$EP_EXPECT" \
+  FAKE_KEY_PROBE="$TEST_TMP/fake-key-gw-absent" \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL=http://127.0.0.1:9 \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN=fake-test-token \
   "$REAL_SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner local --pin-reason "test fixture" --model mini \
@@ -498,9 +577,14 @@ OUT="$(cd "$SBX" && env PATH="$TEST_TMP/hetero-roster-bin:$TEST_TMP/hetero-local
 [ "$EXIT" -eq 0 ] || printf 'dispatch-hetero diagnostic (local gateway absent): %s\n%s\n' "$OUT" "$(cat "$TEST_TMP/local-gw-absent.err" 2>/dev/null)" >&2
 assert_eq "0" "$EXIT" "hetero local absent lane token file exits 0"
 ABSENT_SHA="$(git -C "$SBX" rev-parse feat/local-gw-absent)"
-assert_eq "match" "$(git -C "$SBX" show "${ABSENT_SHA}:local-auth.txt")" "hetero local absent lane file leaves the endpoint token on the child"
+# Sealed exam arm: even with the lane file absent the child bearer is the proxy fake key;
+# the endpoint token stays on the host side of the proxy (dispatch-hetero.sh exam arm).
+assert_file_exists "$TEST_TMP/fake-key-gw-absent" "the absent-lane case's proxy fake key was captured at serve time"
+ABSENT_FAKE_HASH="$(printf '%s' "$(cat "$TEST_TMP/fake-key-gw-absent")" | sha256sum | awk '{print $1}')"
+assert_contains "$(git -C "$SBX" show "${ABSENT_SHA}:local-auth.txt")" "auth:$ABSENT_FAKE_HASH" "hetero local absent lane file still bears the proxy fake key"
+assert_not_contains "$(git -C "$SBX" show "${ABSENT_SHA}:local-auth.txt")" "auth:$EP_TOKEN_HASH" "hetero local absent lane file child never sees the endpoint token"
 assert_contains "$OUT" '"gateway_token": "endpoint"' "hetero local absent lane file records gateway_token endpoint"
-assert_contains "$(cat "$TEST_TMP/local-runs/local-gw-absent.manifest.json")" '"gateway_token": "endpoint"' "hetero local absent manifest records gateway_token endpoint"
+assert_contains "$(cat "$TEST_TMP/local-runs/local-gw-absent.manifest.json")" '"gateway_token":"endpoint"' "hetero local absent manifest records gateway_token endpoint"
 # Non-local cc-shim with the same endpoint ignores a present lane token file
 # and does not forward an inherited ANTHROPIC_CUSTOM_HEADERS name.
 NL_LANE="nl-lane"
@@ -510,7 +594,7 @@ OUT="$(cd "$SBX" && env PATH="$TEST_TMP/hetero-roster-bin:$TEST_TMP/hetero-local
   AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/local-runs" \
   AUTOPILOT_GATEWAY_TOKEN_DIR="$GW_DIR" \
   AUTOPILOT_LANE="$NL_LANE" \
-  AUTOPILOT_TEST_AUTH_EXPECT_FILE="$EP_EXPECT" \
+  FAKE_KEY_PROBE="$TEST_TMP/fake-key-nl" \
   ANTHROPIC_CUSTOM_HEADERS=$'X-Not-For-Child: hidden' \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL=http://127.0.0.1:9 \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN=fake-test-token \
@@ -520,7 +604,12 @@ OUT="$(cd "$SBX" && env PATH="$TEST_TMP/hetero-roster-bin:$TEST_TMP/hetero-local
 [ "$EXIT" -eq 0 ] || printf 'dispatch-hetero diagnostic (nonlocal gateway): %s\n%s\n' "$OUT" "$(cat "$TEST_TMP/local-gw-nonlocal.err" 2>/dev/null)" >&2
 assert_eq "0" "$EXIT" "hetero cc-shim ignores a lane token file and exits 0"
 NL_SHA="$(git -C "$SBX" rev-parse feat/local-gw-nonlocal)"
-assert_eq "match" "$(git -C "$SBX" show "${NL_SHA}:local-auth.txt")" "hetero cc-shim child auth token matches the endpoint token"
+# Sealed exam arm on the listed endpoint: the cc-shim child bearer is the proxy fake key,
+# not the endpoint token (the lane token file is ignored on the non-local rail).
+assert_file_exists "$TEST_TMP/fake-key-nl" "the nonlocal case's proxy fake key was captured at serve time"
+NL_FAKE_HASH="$(printf '%s' "$(cat "$TEST_TMP/fake-key-nl")" | sha256sum | awk '{print $1}')"
+assert_contains "$(git -C "$SBX" show "${NL_SHA}:local-auth.txt")" "auth:$NL_FAKE_HASH" "hetero cc-shim child bearer is the proxy fake key under the seal"
+assert_not_contains "$(git -C "$SBX" show "${NL_SHA}:local-auth.txt")" "auth:$EP_TOKEN_HASH" "hetero cc-shim child never sees the endpoint token under the seal"
 assert_not_contains "$(git -C "$SBX" show "${NL_SHA}:local-header-names.txt")" "X-Not-For-Child" "hetero cc-shim child does not receive an inherited ANTHROPIC_CUSTOM_HEADERS name"
 NL_MF_GW="$(node -e '
   const fs = require("fs");
@@ -545,7 +634,8 @@ OUT="$(cd "$SBX" && env AUTOPILOT_DISPATCH_RUNS_DIR="$PACE_RUNS_DIR" \
 assert_eq "0" "$EXIT" "hetero --pace-role implementer selects codex and exits 0"
 assert_contains "$OUT" '"runner": "codex"' "hetero --pace-role stdout reports chosen runner codex"
 assert_contains "$OUT" '"model": "gpt-6.1-terra"' "hetero --pace-role stdout reports chosen model gpt-6.1-terra"
-assert_contains "$(tr '\n' ' ' < "$HETERO_CODEX_ARGV")" "--model gpt-6.1-terra " "hetero --pace-role passes chosen model to codex"
+PACE_CODEX_ARGV_TXT="$(git -C "$SBX" show "feat/pace-codex-pick:$CODEX_ARGV_FILE" 2>/dev/null || true)"
+assert_contains "$(printf '%s\n' "$PACE_CODEX_ARGV_TXT" | tr '\n' ' ')" "--model gpt-6.1-terra " "hetero --pace-role passes chosen model to codex"
 PACE_MF_CHECK="$(node -e '
   const fs = require("fs");
   const mf = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
@@ -670,7 +760,16 @@ assert_contains "$HT_ARGV" " log=" "hetero end progress line carries sha= and lo
 assert_not_contains "$HT_ARGV" " sha=- " "hetero committed end progress line records real commit sha"
 assert_not_contains "$HT_ARGV" "task done" "hetero never auto-marks done"
 assert_not_contains "$HT_ARGV" "task result" "hetero never calls task result"
-assert_eq "$HT_TASK_ID" "$(cat "$HT_ENV_LOG" 2>/dev/null)" "hetero exports AUTOPILOT_FLEET_TASK to child env"
+# The worker spawn is `env -i` over the centralized allowlist (worker_env_build; the allowlists
+# are scripts/dispatch-hetero.sh:17714 WORKER_ENV_ALLOWLIST_BASE and :17831
+# WORKER_ENV_ALLOWLIST_GROK, applied at the `env -i "${WORKER_ENV_ARGS[@]}"` spawn :18088/:18097);
+# AUTOPILOT_FLEET_TASK is on neither, so the child no longer sees the task id. The parent keeps
+# it: the progress notes above and the manifest carry the inheritance.
+# Positive control first: the grok stub must have run and written its env probe, so an absent
+# probe file cannot pass this case by accident (the stub writes it under the grok arm, whose
+# deny prefix is `--bind / /`, so TEST_TMP stays writable there).
+assert_file_exists "$HT_ENV_LOG" "hetero child env probe was written (the grok stub ran)"
+assert_eq "" "$(cat "$HT_ENV_LOG" 2>/dev/null)" "hetero child env does not carry AUTOPILOT_FLEET_TASK (allowlist spawn)"
 
 # (b) No task id writes no progress line
 rm -f "$HT_FLEET_LOG"

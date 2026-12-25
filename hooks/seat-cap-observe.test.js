@@ -80,7 +80,7 @@ const RECALL_BODY = '[操作員決定]\nquestion: PM 新地址換授權表';
 const RECALL_CMD = `fleet send ns/c/pm--claude '${RECALL_BODY}'`;
 // [name, payload, the observe rule the case records (null: records nothing)]
 const CASES = [
-  ['tmux', bash('tmux kill-server'), 'default-server-kill'],
+  ['tmux', bash('tmux ' + 'kill-server'), 'default-server-kill'],
   ['secret', bash(SECRET_CMD), 'secret-print'],
   ['recall', bash(RECALL_CMD), 'decision-recall'],
   ['harmless', bash('ls -la'), null],
@@ -157,14 +157,26 @@ test('observe mode: lane blocks three and passes one; pm and hangar pass all fou
   }
 });
 
-test('observe mode: a recursive rm of a variable or home target is a real block on foundation seats, with no observe row', () => {
-  for (const seat of FOUNDATION) {
-    for (const [cmd, rule] of [['rm -rf $BUILD_DIR', /rm-var-target/], ['rm -rf ~', /rm-home-root/]]) {
-      const r = runChain(bash(cmd), { FLEET_ADDRESS: seat });
-      assert.match(r.out, /"permissionDecision":"deny"/, `${seat} ${cmd}`);
-      assert.match(r.out, rule, `${seat} ${cmd}`);
-      assert.strictEqual(fs.existsSync(observeFile(r.state)), false, `${seat} ${cmd}`);
+// A delete whose path may be empty, or that names home or root, blocks on every seat (PM ruling 2026-12-25).
+const DELETES = [
+  ['rm -rf $BUILD_DIR', 'rm-var-target'], ['rm -rf ""', 'rm-home-root'], ['rm -rf ~', 'rm-home-root'], ['rm -rf /', 'rm-home-root'],
+  ["sh -c 'rm -rf \"$X\"'", 'rm-wrapped'], ['for d in a; do rm -rf "$X/$d"; done', 'rm-wrapped'], ['cat l | xargs rm -rf', 'rm-wrapped'],
+  ['find "$X" -exec rm -rf {} +', 'rm-wrapped'],
+];
+test('foundation seats block a dangerous delete in the chain, main line and subagent, and still record it', () => {
+  for (const seat of ['pm', 'ops', 'hangar', 'updater', 'capacity'].map((s) => `ns/host/${s}--claude`)) {
+    for (const [cmd, rule] of seat.includes('/pm-') ? DELETES : DELETES.slice(0, 3)) {
+      for (const extra of [{}, { agent_id: 'sub-1' }]) {
+        const r = runChain(bash(cmd, extra), { FLEET_ADDRESS: seat });
+        assert.strictEqual(r.code, 0, `${seat} ${cmd}: ${r.err}`);
+        assert.match(r.out, /"permissionDecision":"deny"/, `${seat} ${cmd}`);
+        assert.ok(r.out.includes(`(${rule})`), `${seat} ${cmd} names ${rule}`);
+        assert.deepStrictEqual(observeRows(r.state).map((x) => [x.rule, x.would, x.sub]), [[`bash-launch-guard:${rule}`, 'deny', !!extra.agent_id]]);
+      }
     }
+    const ok = runChain(bash('rm -rf /srv/x/build'), { FLEET_ADDRESS: seat });
+    assert.strictEqual(ok.out, '', `${seat} written-out path`);
+    assert.strictEqual(fs.existsSync(observeFile(ok.state)), false);
   }
 });
 
@@ -204,7 +216,7 @@ test('standalone: all three seats block as before', () => {
   }
 });
 
-test('observe file unwritable: pm still passes, no error', () => {
+test('observe file unwritable: pm still passes a record-only rule, no error', () => {
   const h = path.join(sandbox, `ro${runs++}`);
   const state = path.join(h, 'state');
   fs.mkdirSync(path.join(h, 'tmp'), { recursive: true });
@@ -213,7 +225,7 @@ test('observe file unwritable: pm still passes, no error', () => {
   try {
     const e = { ...process.env, HOME: h, USERPROFILE: h, TMPDIR: path.join(h, 'tmp'), CLAUDE_PLUGIN_ROOT: path.dirname(HOOKS), XDG_STATE_HOME: state, FLEET_ADDRESS: 'ns/host/pm--claude' };
     for (const k of Object.keys(e)) if (/^(AUTOPILOT_|FLEET_)/.test(k) && !(k in { FLEET_ADDRESS: e.FLEET_ADDRESS })) delete e[k];
-    const r = spawnSync(process.execPath, [ENTRY, '--pre'], { input: JSON.stringify(bash('tmux kill-server')), env: e, cwd: h, encoding: 'utf8' });
+    const r = spawnSync(process.execPath, [ENTRY, '--pre'], { input: JSON.stringify(bash(SECRET_CMD)), env: e, cwd: h, encoding: 'utf8' });
     assert.strictEqual(r.status, 0, `exit ${r.status}: ${r.stderr}`);
     assert.strictEqual(r.stdout, '', 'stdout');
     assert.strictEqual(r.stderr, '', 'stderr');

@@ -2840,6 +2840,10 @@ cleanup() {
   reap_cnative_config_dir || true
   [ -n "${SCRATCH_CONFIG_DIR:-}" ] && rm -rf -- "$SCRATCH_CONFIG_DIR"
   [ -n "${SCRATCH_HOME:-}" ] && rm -rf -- "$SCRATCH_HOME"
+  # opencode plan + per-run data home (Fleet-Task 01MABH0WT8971NYHZPV4TY36HK): the rail's
+  # post-run rm frees it on complete / engine failure / timeout; this process-wide exit funnel
+  # covers an interrupt or early exit before the rail reaches that rm.
+  [ -n "${OC_PLAN_DIR:-}" ] && rm -rf -- "$OC_PLAN_DIR"
   reap_sandbox_config_dir || true
   codex_notes_copyback || true
   declare -F nonclaude_home_deny_cleanup >/dev/null 2>&1 && nonclaude_home_deny_cleanup
@@ -18584,9 +18588,16 @@ Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (l
   # argv/env come from lib/opencode-containment.js (`plan --profile implement`): v1 =
   # `run --dir <wt> --pure -m M --variant V --format json`; v2 (opencode 2.x removed those flags) =
   # `run --standalone -m M#V --format json` with the worktree as cwd. Max→xhigh in both.
+  # The env also stages a per-run XDG_DATA_HOME under $OC_PLAN_DIR (the login travels in with
+  # the same refusal gates as the review seat): opencode.db + snapshot/ stay in this temp dir —
+  # reaped below on complete / failure / timeout and by cleanup() on an interrupt — and never
+  # touch the operator's data dir. Sealed (OPENCODE_SEAL=1) passes --sealed: the sandbox
+  # supplies the worker env/home, so the host plan stages nothing (behaviour unchanged).
   OC_PLAN_DIR="$(mktemp -d -t dispatch-hetero-opencode-plan-XXXXXX)"
+  OC_SEAL_PLAN_ARGS=()
+  [ "${OPENCODE_SEAL:-0}" -eq 1 ] && OC_SEAL_PLAN_ARGS+=(--sealed)
   if node "$SELF_DIR/lib/opencode-containment.js" plan --bin "$OPENCODE_BIN" --model "$MODEL" --effort "$EFFORT" \
-       --profile implement --cwd "$WT" --root "$OC_PLAN_DIR" --version-string "$OPENCODE_VER" --out "$OC_PLAN_DIR" >"$OC_PLAN_DIR/err" 2>&1; then
+       --profile implement --cwd "$WT" --root "$OC_PLAN_DIR" --version-string "$OPENCODE_VER" ${OC_SEAL_PLAN_ARGS[@]+"${OC_SEAL_PLAN_ARGS[@]}"} --out "$OC_PLAN_DIR" >"$OC_PLAN_DIR/err" 2>&1; then
     mapfile -d '' -t OC_ARGV < "$OC_PLAN_DIR/argv.nul"
     mapfile -d '' -t OC_ENV < "$OC_PLAN_DIR/env.nul"
     if [ "${OPENCODE_SEAL:-0}" -eq 1 ]; then
@@ -21343,6 +21354,9 @@ detached_main() {
     AFTER_RUN_SIGNALLED=1
     _detach_stop_engine
     [ -n "${hb_pid:-}" ] && kill "$hb_pid" 2>/dev/null
+    # This child has no cleanup(): drop the opencode per-run data home (it holds a login copy;
+    # Fleet-Task 01MABH0WT8971NYHZPV4TY36HK). After the engine stop, so nothing rewrites it.
+    [ -z "${OC_PLAN_DIR:-}" ] || rm -rf -- "$OC_PLAN_DIR"
     exit "$1"
   }
   trap '_detach_signal_exit 130' INT

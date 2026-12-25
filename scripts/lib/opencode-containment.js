@@ -379,7 +379,7 @@ function authExportV2(bin, realEnv, exp) {
   try {
     r = spawnSync(bin, ['auth', 'export', '--standalone'], { env: realEnv || process.env, stdio: ['ignore', fd, 'pipe'], encoding: 'utf8', timeout: 120000 });
   } finally { fs.closeSync(fd); }
-  if (r.error || r.status !== 0) throw new Error(`opencode auth export failed: ${r.error ? r.error.message : `rc=${r.status} ${String(r.stderr || '').slice(0, 200)}`}`);
+  if (r.error || r.status !== 0) throw new Error(`opencode auth export failed: ${r.error ? r.error.message : `rc=${r.status} (engine output withheld)`}`);
   let exported;
   try { exported = JSON.parse(fs.readFileSync(exp, 'utf8')); } catch {
     throw new Error('opencode auth export is not valid JSON — refusing to import (see docs/dev/login-copies.md)');
@@ -403,7 +403,7 @@ function authImportV2(bin, realEnv, overrides, exp, work) {
   if (insideGitWorktree(work)) throw new Error('opencode auth import cwd is under a git worktree');
   importEnv.PWD = work;
   const i = spawnSync(bin, ['auth', 'import', '--standalone', exp], { env: importEnv, stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8', timeout: 120000, cwd: work });
-  if (i.error || i.status !== 0) throw new Error(`opencode auth import failed: ${i.error ? i.error.message : `rc=${i.status} ${String(i.stderr || '').slice(0, 200)}`}`);
+  if (i.error || i.status !== 0) throw new Error(`opencode auth import failed: ${i.error ? i.error.message : `rc=${i.status} (engine output withheld)`}`);
 }
 
 // The v2 contained seat: the clean HOME/XDG tree gets the credentials through the export ->
@@ -436,6 +436,7 @@ function stageDataHome({ root, adaptor, bin, base, dataRoot, model }) {
     const exp = path.join(root, 'auth-export.json');
     const work = path.join(root, 'work');
     fs.mkdirSync(work, { recursive: true });
+    fs.mkdirSync(dataHomeDir(root), { recursive: true, mode: 0o700 });
     try {
       authExportV2(bin, base, exp);
       authImportV2(bin, base, { XDG_DATA_HOME: dataHomeDir(root) }, exp, work);

@@ -21354,6 +21354,9 @@ detached_main() {
     AFTER_RUN_SIGNALLED=1
     _detach_stop_engine
     [ -n "${hb_pid:-}" ] && kill "$hb_pid" 2>/dev/null
+    # This child has no cleanup(): drop the opencode per-run data home (it holds a login copy;
+    # Fleet-Task 01MABH0WT8971NYHZPV4TY36HK). After the engine stop, so nothing rewrites it.
+    [ -z "${OC_PLAN_DIR:-}" ] || rm -rf -- "$OC_PLAN_DIR"
     exit "$1"
   }
   trap '_detach_signal_exit 130' INT

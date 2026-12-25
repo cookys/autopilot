@@ -1187,7 +1187,7 @@ class Walker {
     for (const f of fields) {
       for (const v of f.alts) {
         // In a trap an empty value alone is `rm -rf ""`, which deletes nothing; with more path after it, it is not.
-        const j = v === '' || (this.trap && v === M) ? null : this.judge(v, st.cwd);
+        const j = v === '' ? recursive && { why: '路徑是空的' } : this.trap && v === M ? null : this.judge(v, st.cwd);
         if (!j) continue;
         this.hit(j.home ? 'rm-home-root' : this.wrap ? 'rm-wrapped' : 'rm-var-target', f.raw, j.why, src, recursive);
         break;
@@ -1345,7 +1345,7 @@ function advice(h) {
     return { how: '變數改用 :? 寫法，空的時候會停下來不刪。', rewrite: `${rm} ${t.replace(/\$(?:(\w+)|\{(\w+)\})/g, (_, a, b) => `\${${a || b}:?}`)}` };
   }
   // Only a plain word is safe to show again: no substitution, separator or redirect.
-  const plain = /^(?:"[^"`\\]*"|[^\s"'`\\;&|<>()#])+$/.test(t) && !/\$\(|[<>…\n\uE000-\uE02F]/.test(t);
+  const plain = !/^["']*$/.test(t) && /^(?:"[^"`\\]*"|[^\s"'`\\;&|<>()#])+$/.test(t) && !/\$\(|[<>…\n\uE000-\uE02F]/.test(t);
   return { how: '先用下面的指令看目標是什麼，再把要刪的子目錄寫成完整路徑去刪。', rewrite: plain ? `ls -d -- ${t}` : 'ls -la' };
 }
 

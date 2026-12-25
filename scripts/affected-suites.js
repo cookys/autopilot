@@ -951,10 +951,11 @@ function fastPick(changed, headTree) {
   // Eval and foreman mock-exam suites stay off the fast list unless select() itself kept them
   // (evals/ change, or a foreman path / the suite's own subject). Skill-onoff stays release-only.
   const gated = full.fullReasons.length ? [] : full.suites.filter((p) => isEvalSuite(p) || isForemanExamSuite(p));
-  const suites = [...new Set([...strongSuites, ...forced.keys(), ...alwaysRun, ...gated])].sort();
+  const mustRun = mustRunSuites(changed, headTree, present);
+  const suites = [...new Set([...strongSuites, ...forced.keys(), ...mustRun, ...alwaysRun, ...gated])].sort();
   const total = allSuites(headTree).length;
   const fullCount = full.fullReasons.length > 0 ? total : full.suites.length;
-  return { suites, alwaysRun, total, fullCount };
+  return { suites, alwaysRun, mustRun, total, fullCount };
 }
 
 // A suite whose first 40 lines carry `fast-gate: full-only` (as `#` or `//`, whichever its own syntax allows — see
@@ -967,13 +968,18 @@ function fullOnlyHeader(tree, rel) {
 
 // Drop suites over the per-suite cap, serial suites with no recorded duration, then the slowest
 // remaining until sum(pool)/jobs + serial tail fits the budget. Missing duration counts as 0 in
-// the estimate (only a serial suite with no record is dropped up front).
-function applyFastDeferral(root, tree, suites, jobs, maxSuite, budget) {
+// the estimate (only a serial suite with no record is dropped up front). A must-run suite is
+// never deferred: not by the full-only marker, not by the cap, not by the budget drop — but its
+// recorded duration still counts into the budget estimate.
+function applyFastDeferral(root, tree, suites, jobs, maxSuite, budget, mustRun = []) {
+  const must = new Set(mustRun);
   const serial = loadSerialSuites(root);
   const hist = durationsApply(root) ? readDurations(durationsFile()) : new Map();
   const deferred = [];
+  const mustKeep = [];
   const keep = [];
   for (const s of suites) {
+    if (must.has(s)) { mustKeep.push(s); continue; }
     const has = hist.has(s);
     const secs = has ? hist.get(s) : null;
     if (fullOnlyHeader(tree, s) || (has && secs > maxSuite)) { deferred.push({ path: s, secs }); continue; }
@@ -991,14 +997,14 @@ function applyFastDeferral(root, tree, suites, jobs, maxSuite, budget) {
   const ranked = keep.slice().sort((a, b) => dur(b) - dur(a) || (a < b ? -1 : a > b ? 1 : 0));
   const dropped = new Set();
   let live = keep.slice();
-  while (live.length && estimate(live) > budget) {
+  while (live.length && estimate(live.concat(mustKeep)) > budget) {
     const next = ranked.find((s) => !dropped.has(s));
     if (!next) break;
     dropped.add(next);
     deferred.push({ path: next, secs: hist.has(next) ? hist.get(next) : null });
     live = live.filter((s) => !dropped.has(s));
   }
-  return { run: live.slice().sort(), deferred };
+  return { run: mustKeep.concat(live).sort(), deferred };
 }
 
 function writeFastPlan(plan) {
@@ -1130,6 +1136,46 @@ function forcedSuites(changed, present) {
   return out;
 }
 
+// Must-run map (mustrun): source files -> suites that must run whenever one of the sources
+// changes, in every mode. --fast may neither skip nor defer them: the `fast-gate: full-only`
+// marker, the per-suite seconds cap and the budget drop do not apply to a must-run suite.
+// Table, not flow: a source gains a dedicated guard suite -> add a row here; the selection
+// flow only consults mustRunSuites(). The dispatch row covers dispatch-hetero.sh, its
+// platforms/ mirrors (same prefix strip as forcedSuites) and the scripts/lib/*.sh modules it
+// sources — the sourcing check reads dispatch-hetero.sh from the same head tree as the
+// selection, so a newly sourced lib module is covered without editing the row.
+const MUST_RUN_SUITES = [
+  {
+    sources(p, tree) {
+      const n = p.replace(/^platforms\/[^/]+\/plugin\//, '');
+      if (n === 'scripts/dispatch-hetero.sh') return true;
+      if (n.startsWith('scripts/lib/') && n.endsWith('.sh')) {
+        const text = dispatchHeteroText(tree);
+        return text != null && text.includes(`$SELF_DIR/lib/${n.slice('scripts/lib/'.length)}`);
+      }
+      return false;
+    },
+    suites: [`${HOOK_TESTS_DIR}/dispatch-detach-functions.test.sh`],
+  },
+];
+
+const mustRunTextCache = new WeakMap();
+function dispatchHeteroText(tree) {
+  if (tree == null || typeof tree.read !== 'function') return null;
+  if (!mustRunTextCache.has(tree)) mustRunTextCache.set(tree, tree.read('scripts/dispatch-hetero.sh'));
+  return mustRunTextCache.get(tree);
+}
+
+// Suites from MUST_RUN_SUITES that `changed` forces in (present-filtered, sorted, maybe empty).
+function mustRunSuites(changed, tree, present) {
+  const out = new Set();
+  for (const row of MUST_RUN_SUITES) {
+    if (!changed.some((p) => row.sources(p, tree))) continue;
+    for (const s of row.suites) if (present.has(s)) out.add(s);
+  }
+  return [...out].sort();
+}
+
 function select(changed, headTree, maxWeak = DEFAULT_MAX_WEAK) {
   const fullReasons = changed.filter((p) => FULL_TRIGGERS.some((re) => re.test(p))).map((p) => `unjudgeable change: ${p}`);
   const graph = buildGraph(headTree);
@@ -1189,12 +1235,14 @@ function select(changed, headTree, maxWeak = DEFAULT_MAX_WEAK) {
   // narrowing can drop them. Added after the graph walk and never read by `unreferenced`, so they only add.
   const forced = forcedSuites(changed, present);
   for (const [f, why] of forced) if (!chains[f]) chains[f] = [f, ...why];
+  const mustRun = mustRunSuites(changed, headTree, present);
+  for (const f of mustRun) if (!chains[f]) chains[f] = [f];
   const forcedFiltered = [...forced.keys()].filter((p) => !isSkillOnOffSuite(p) && !isForemanExamSuite(p)
     && (!isEvalSuite(p) || evalChange)
     && (!isForemanExamSuite(p) || foremanExamChange || ownForemanExamChange(p)));
   const tuxSuites = changed.some((p) => p.startsWith('mods/'))
     ? [...present].filter((p) => /^mods\/tux\/[^/]+\.test\.js$/.test(p)) : [];
-  const all = [...new Set([...suites, ...alwaysRun, ...packSuites, ...forcedFiltered, ...tuxSuites])].sort();
+  const all = [...new Set([...suites, ...alwaysRun, ...packSuites, ...forcedFiltered, ...mustRun, ...tuxSuites])].sort();
   Object.defineProperty(chains, '__hops', { value: shortestHops(changed, graph), enumerable: false });
   const result = { suites: all, alwaysRun, chains, fullReasons, unreferenced, graphFiles: graph.refs.size };
   const walks = new Map();
@@ -1215,6 +1263,7 @@ function select(changed, headTree, maxWeak = DEFAULT_MAX_WEAK) {
     if (alwaysRun.includes(suite) && !isProse(file)) reasons.add('whole_tree');
     if (packed.get(suite)?.has(file)) reasons.add('eval_pack');
     if (forcedSuites([file], present).has(suite)) reasons.add(suite === file ? 'self' : 'same_name');
+    if (mustRun.includes(suite)) reasons.add('must_run');
     if (foremanExamSuites.includes(suite) && (file.startsWith('evals/foreman-') || /^scripts\/engine-qualify/.test(file))) reasons.add('foreman_exam');
     if (tuxSuites.includes(suite) && file.startsWith('mods/')) reasons.add('mods_tree');
     return [...reasons].sort();
@@ -2402,7 +2451,7 @@ async function main(argv) {
       if (!tree) tree = gitTree(root, doc.head);
       if (!changed) changed = doc.changed;
       const picked = fastPick(changed, tree);
-      const deferred = applyFastDeferral(root, tree, picked.suites, a.jobs, a.fastMax == null ? 10 : a.fastMax, a.fastBudget == null ? 300 : a.fastBudget);
+      const deferred = applyFastDeferral(root, tree, picked.suites, a.jobs, a.fastMax == null ? 10 : a.fastMax, a.fastBudget == null ? 300 : a.fastBudget, picked.mustRun);
       fastPlan = { ...deferred, total: picked.total, fullCount: picked.fullCount };
       const alwaysSet = new Set(picked.alwaysRun);
       doc.mode = 'selective';

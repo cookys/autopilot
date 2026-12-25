@@ -10760,13 +10760,16 @@ if [ "${IS_OPENCODE:-0}" -eq 1 ]; then
     MODEL_IS_DEFAULT=0
   fi
 fi
-# agy implementer default (2026-11-19 implementer exam, scorecard event 37, 24/24 at low): a --runner agy call
-# without --model is gemini-4-hydrogen-low at low. The old carbon default is gone (expensive seat); agy is never
-# the unpinned (no --runner) default, that order is grok-4.7 low first. Explicit --model/--effort win.
+# agy implementer default (Fleet-Task 01MAPY2SXRVQSA1C3FJ4W1CZZQ): a --runner agy call
+# without --model takes the fleet model pool's runnerDefaults.agy.implementer (builtin
+# gemini-helium-low; the feed may name another live id) — the old hardcoded hydrogen seat is
+# gone (expensive seat, fleet-renamed). agy is never the unpinned (no --runner) default, that
+# order is grok-4.7 low first. Explicit --model/--effort win (explicit models are renamed
+# below, never defaulted).
 if [ "${RUNNER_RESOLVED:-0}" -eq 1 ] \
   && [ "${IS_CODEX:-0}${IS_GROK:-0}${IS_CCSHIM:-0}${IS_PI:-0}${IS_CURSOR:-0}${IS_OPENCODE:-0}${IS_KIMI:-0}${IS_QODER:-0}${IS_CNATIVE:-0}" = "000000000" ]; then
   if [ "$MODEL_IS_DEFAULT" -eq 1 ]; then
-    MODEL="gemini-4-hydrogen-low"
+    MODEL="$(agy_default_model implementer)"
     MODEL_IS_DEFAULT=0
     [ "$EFFORT_EXPLICIT" -eq 1 ] || EFFORT="$(runner_default_effort agy "$MODEL" 1 "$EFFORT")"
   fi
@@ -10976,6 +10979,17 @@ fi
 
 if [ "$IS_CODEX" -eq 0 ] && [ "$IS_GROK" -eq 0 ] && [ "$IS_CCSHIM" -eq 0 ] \
    && [ "$IS_PI" -eq 0 ] && [ "$IS_CURSOR" -eq 0 ] && [ "$IS_OPENCODE" -eq 0 ] && [ "$IS_KIMI" -eq 0 ] && [ "$IS_QODER" -eq 0 ] && [ "$IS_CNATIVE" -eq 0 ]; then
+  # Fleet-Task 01MAPY2SXRVQSA1C3FJ4W1CZZQ: the fleet model pool renames a configured agy
+  # seat (carbon/argon/hydrogen/flash -> live id) BEFORE it is used — so before the alias
+  # resolution below and before the first usage record (the ledger row carries the renamed
+  # name). Effort is recomputed from the renamed id (the id encodes the tier) unless the
+  # caller pinned --effort. Exam and qualification paths may name old models deliberately:
+  # --exam, the formal exam program (--sandbox-root exam), or AUTOPILOT_AGY_POOL_RENAME=off
+  # (qualification-sweep probes) never rename.
+  if [ "${EXAM:-0}" != "1" ] && [ "${SANDBOX_ROOT_EXAM_EXPLICIT:-0}" != "1" ] && [ "${AUTOPILOT_AGY_POOL_RENAME:-}" != "off" ]; then
+    MODEL="$(agy_rename_model "$MODEL")"
+    [ "$EFFORT_EXPLICIT" -eq 1 ] || EFFORT="$(agy_effort_for_model "$MODEL" "$EFFORT")"
+  fi
   # `|| die` in the PARENT: agy_resolve_model_alias deliberately never dies inside `$( )`,
   # where die_precondition's JSON would be captured into MODEL instead of exiting.
   MODEL="$(agy_resolve_model_alias "$MODEL" "$AGY_BIN" "$EFFORT")" \

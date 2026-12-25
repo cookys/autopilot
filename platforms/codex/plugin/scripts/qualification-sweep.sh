@@ -473,7 +473,10 @@ EOF
     fi
   fi
   local out
-  out=$(cd "$pd" && timeout 320 bash "$REPO_ROOT/scripts/dispatch-hetero.sh" \
+  # Fleet-Task 01MAPY2SXRVQSA1C3FJ4W1CZZQ: the probe measures THIS seat (runner, model,
+  # effort) — the fleet agy rename must not redirect it onto another model, or the
+  # qualification would record one seat and test another.
+  out=$(cd "$pd" && AUTOPILOT_AGY_POOL_RENAME=off timeout 320 bash "$REPO_ROOT/scripts/dispatch-hetero.sh" \
     --branch probe-1 --prompt-file "$pd/.prompt.txt" --runner "$runner" --model "$model" \
     --effort "$effort" --base HEAD --timeout 240s --scaffold-tier off --no-verify-tip \
     --no-verify-reason "exam scores its own output" \

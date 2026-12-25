@@ -9988,6 +9988,22 @@
       "note": "Test runners pin AUTOPILOT_ACCOUNTS_DIR to a path that does not exist so no suite reads the operator's real account registry; 1 keeps the caller's value (only the isolation negative control in scripts/account-rails.test.js uses it)."
     },
     {
+      "name": "AUTOPILOT_AGY_POOL_RENAME",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-hetero.sh",
+        "scripts/dispatch-review.sh",
+        "scripts/dispatch-author.sh",
+        "scripts/qualification-sweep.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Set to off by the qualification-sweep stage-0 probe (and available to any caller that names its own agy model): the dispatch rails then skip the fleet model-pool rename (and pool default fill for dispatch-author), so a dispatch may deliberately name an old seat name (Fleet-Task 01MAPY2SXRVQSA1C3FJ4W1CZZQ). Exam paths are additionally gated on --exam / --sandbox-root exam in dispatch-hetero.sh."
+    },
+    {
       "name": "AUTOPILOT_AGY_REVIEW_RETREATED",
       "kind": "env",
       "audience": "internal",

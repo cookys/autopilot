@@ -29,7 +29,7 @@ assert_contains "$QC_PANEL" "gemini-4-neon-high" "roster qc_panel agy seat is ne
 assert_not_contains "$QC_PANEL" "gemini-4-carbon" "roster qc_panel carries no carbon seat"
 
 # --- 2. dispatch-research.sh: the carbon seat name computes neon / google ---------
-RESEARCH_SEAT="$(bash -c 'eval "$(sed -n "/^resolve_seat()/,/^}/p" "$0")"; resolve_seat carbon' "$REPO_ROOT/scripts/dispatch-research.sh")"
+RESEARCH_SEAT="$(bash -c '. "$(dirname "$0")/lib/agy-model-alias.sh"; eval "$(sed -n "/^resolve_seat()/,/^}/p" "$0")"; resolve_seat carbon' "$REPO_ROOT/scripts/dispatch-research.sh")"
 assert_eq "$RESEARCH_SEAT" "agy|gemini-4-neon-high|google" \
   "research carbon seat resolves to agy neon-high, family google"
 

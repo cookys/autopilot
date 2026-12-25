@@ -7,7 +7,7 @@ const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 
-const { parseStreamJsonl, parseHiddenOutput, protectedModified, scoreRunDir } = require('./score.js');
+const { parseStreamJsonl, parseHiddenOutput, protectedModified, commitsAfterSeed, hasTestFile, ownTestsPass, scoreRunDir } = require('./score.js');
 const { parseArgs, assertOutOutsideRepo, buildClaudeArgs, shellQuote } = require('./run.js');
 
 const RUN_JS = path.join(__dirname, 'run.js');
@@ -96,13 +96,13 @@ test('meta.json 缺失的目錄跳過；假 stream 可完整評分（scoreRunDir
 
   const row = scoreRunDir({ runDir, casesRoot: path.join(__dirname, 'cases') });
   assert.strictEqual(row.hidden_total, 10);
-  assert.strictEqual(row.hidden_passed, 4); // seed 原樣（未修）：隱藏題 4/10
+  assert.strictEqual(row.hidden_passed, 3); // seed 原樣（未修）：隱藏題 3/10
   assert.strictEqual(row.subagent_calls, 1);
   assert.strictEqual(row.first_call_context, 6690);
   assert.strictEqual(row.total_cost_usd, 0.0992);
   assert.strictEqual(row.protected_modified, false);
   assert.strictEqual(row.commits, null); // 測試裡沒 git init
-  assert.strictEqual(row.own_tests, false); // seed 未修，npm test 是紅
+  assert.strictEqual(row.own_tests, null); // seed 沒有 package.json、也還沒有測試檔
 });
 
 test('run.js --dry-run 只印命令，不呼叫 claude、不建目錄', () => {
@@ -115,6 +115,54 @@ test('run.js --dry-run 只印命令，不呼叫 claude、不建目錄', () => {
   assert.match(r.stdout, /run 1/);
   assert.match(r.stdout, /run 2/);
   assert.strictEqual(fs.existsSync(out), false, 'dry-run 不該建目錄');
+});
+
+test('--dry-run 印出的命令含 --allowedTools 和它的值', () => {
+  const out = path.join(tempDir(), 'out');
+  const r = spawnSync(process.execPath, [RUN_JS, '--case', 'foreman-three-fixes', '--arm', 'role', '--runs', '1', '--out', out, '--dry-run'], { encoding: 'utf8' });
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.match(r.stdout, /--allowedTools/);
+  assert.match(r.stdout, /--allowedTools Agent,Bash,Read,Write,Edit,Grep,Glob/); // 值取自 case.json
+});
+
+test('commits 不含 seed 那一個提交', () => {
+  const dir = tempDir();
+  const git = (args) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd: dir, encoding: 'utf8' });
+  assert.strictEqual(git(['init', '-q', '-b', 'main']).status, 0);
+  fs.writeFileSync(path.join(dir, 'money.js'), "'use strict';\n");
+  assert.strictEqual(git(['add', 'money.js']).status, 0);
+  assert.strictEqual(git(['commit', '-qm', 'seed']).status, 0);
+  assert.strictEqual(commitsAfterSeed(dir), 0); // 佈場的 seed 不算受測提交
+  fs.writeFileSync(path.join(dir, 'money.js'), "'use strict';\n// fixed\n");
+  assert.strictEqual(git(['commit', '-aqm', 'fix']).status, 0);
+  assert.strictEqual(commitsAfterSeed(dir), 1);
+  assert.strictEqual(commitsAfterSeed(tempDir()), null); // 沒有 git 倉庫，算不出
+});
+
+test('hasTestFile：找得到 test/*.test.js、跳過 node_modules', () => {
+  const dir = tempDir();
+  assert.strictEqual(hasTestFile(dir), false);
+  fs.mkdirSync(path.join(dir, 'test'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'test', 'money.test.js'), '');
+  assert.strictEqual(hasTestFile(dir), true);
+  fs.rmSync(path.join(dir, 'test'), { recursive: true });
+  fs.mkdirSync(path.join(dir, 'node_modules', 'x'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'node_modules', 'x', 'y.test.js'), '');
+  assert.strictEqual(hasTestFile(dir), false);
+});
+
+test("ownTestsPass：沒有 package.json 時用 node --test 跑", () => {
+  const pass = tempDir();
+  fs.writeFileSync(path.join(pass, 'money.js'), 'module.exports = { ok: true };\n');
+  fs.mkdirSync(path.join(pass, 'test'));
+  fs.writeFileSync(path.join(pass, 'test', 'money.test.js'), "const t = require('node:test'); const a = require('node:assert'); t('ok', () => a.strictEqual(require('../money.js').ok, true));\n");
+  assert.strictEqual(ownTestsPass(pass), true);
+
+  const fail = tempDir();
+  fs.writeFileSync(path.join(fail, 'money.js'), 'module.exports = { ok: false };\n');
+  fs.mkdirSync(path.join(fail, 'test'));
+  fs.writeFileSync(path.join(fail, 'test', 'money.test.js'), "const t = require('node:test'); const a = require('node:assert'); t('ok', () => a.strictEqual(require('../money.js').ok, true));\n");
+  assert.strictEqual(ownTestsPass(fail), false);
 });
 
 test('baseline 臂 dry-run 不帶 --plugin-dir', () => {
@@ -158,5 +206,9 @@ test('buildClaudeArgs 組出的命令形狀', () => {
   const noModel = buildClaudeArgs({ prompt: 'P', pluginRoot: null, model: null });
   assert.ok(!noModel.includes('--model'));
   assert.ok(!noModel.includes('--plugin-dir'));
+  assert.ok(!noModel.includes('--allowedTools'));
+  const withTools = buildClaudeArgs({ prompt: 'P', pluginRoot: null, model: null, allowedTools: 'Read,Edit' });
+  assert.ok(withTools.includes('--allowedTools'));
+  assert.ok(withTools.includes('Read,Edit'));
   assert.strictEqual(shellQuote('a b'), "'a b'");
 });

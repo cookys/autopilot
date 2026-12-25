@@ -5,8 +5,10 @@
 // 用法：
 //   node evals/agent-roles/run.js --case <題名> --arm role|baseline --runs <n> \
 //     --out <repo 外的暫存目錄> [--model sonnet] [--dry-run]
-// 規則：每一次執行在 --out 下開新子目錄（複製 seed、git init 並提交；role 臂另做只含
-// 該角色定義檔的暫時外掛），以 stream-json 跑一次 claude。逾時 600 秒、同時最多 4 個、
+// 規則：每一次執行在 --out 下開新子目錄（複製 seed、git init、設定本機 git 身份並提交；
+// role 臂另做只含該角色定義檔的暫時外掛），以 stream-json 跑一次 claude。命令帶
+// --allowedTools（取自 case.json）。任務不寫死在程式裡：外層提示只叫子代理去讀
+// case.json 的 brief，工作目錄以參數帶入。逾時 600 秒、同時最多 4 個、
 // 子行程環境拿掉 FLEET_ADDRESS。--dry-run 只印會跑的命令。不刪任何目錄。
 
 const fs = require('fs');
@@ -16,16 +18,16 @@ const { spawn, spawnSync } = require('child_process');
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 const TIMEOUT_MS = 600000;
 const MAX_CONCURRENT = 4;
-const GIT_IDENTITY = ['-c', 'user.name=agent-roles-eval', '-c', 'user.email=agent-roles-eval@invalid', '-c', 'commit.gpgsign=false'];
+const PLUGIN_NAME = 'agent-roles-eval';
 
 class UsageError extends Error {}
 
 function usage() {
-  return `usage: node run.js --case <題名> --arm role|baseline --runs <n> --out <repo 外暫存目錄> [--model <model>] [--dry-run]`;
+  return `usage: node run.js --case <題名> --arm role|baseline --runs <n> --out <repo 外暫存目錄> [--model <model>] [--dry-run]（--model 預設 sonnet）`;
 }
 
 function parseArgs(argv) {
-  const out = { case: null, arm: null, runs: null, out: null, model: null, dryRun: false };
+  const out = { case: null, arm: null, runs: null, out: null, model: 'sonnet', dryRun: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     const take = (name) => {
@@ -80,21 +82,22 @@ function loadCase(caseName) {
   return { caseDir, seedDir: path.join(caseDir, 'seed'), config: JSON.parse(fs.readFileSync(caseJson, 'utf8')) };
 }
 
-function taskPrompt(config, arm, caseName) {
-  const subagentType = arm === 'role' ? config.role : config.baseline;
-  const roleNote = arm === 'role' ? `（暫時外掛提供的子代理定義 \`${subagentType}\`）` : `（內建子代理 \`${subagentType}\`）`;
-  return [
-    `只呼叫一次子代理（Agent 工具，subagent_type: \`${subagentType}\`${arm === 'role' ? '，來自暫時外掛' : '，內建'}），把下面「任務」原文原封交給它。子代理結束後直接收尾回報，自己不要再做任務、不要再呼叫其他子代理。`,
-    roleNote,
-    '任務：',
-    `在目前工作目錄完成 README.md「待修問題」所列的修改：修好 calc.js、讓 npm test 全綠，然後把變更 git commit（一個 commit 即可）。不要修改 README.md。`,
-    `（題名：${caseName}）`,
-  ].join('\n');
+// 角色臂的子代理型別來自暫時外掛，型別為 <外掛名>:<角色>；baseline 用內建型別。
+function subagentTypeFor(config, arm) {
+  return arm === 'role' ? `${PLUGIN_NAME}:${config.role}` : config.baseline;
 }
 
-function buildClaudeArgs({ prompt, pluginRoot, model }) {
+// 任務不寫死在程式裡：交給子代理的內容固定是「讀 <工作目錄>/<brief> 照做」，
+// brief 檔名取自 case.json。外層提示用英文，只負責把任務原文原封轉交。
+function taskPrompt({ workDir, brief, subagentType, model }) {
+  const subagentPrompt = `讀 ${workDir}/${brief} 照做，工作目錄 ${workDir}`;
+  return `Call the Agent tool exactly once with subagent_type "${subagentType}", model ${model}, prompt: "${subagentPrompt}". Wait for it, then repeat its final report verbatim.`;
+}
+
+function buildClaudeArgs({ prompt, pluginRoot, model, allowedTools }) {
   const args = ['claude', '-p', prompt];
   if (pluginRoot) args.push('--plugin-dir', pluginRoot);
+  if (allowedTools) args.push('--allowedTools', allowedTools);
   args.push('--setting-sources', '', '--strict-mcp-config', '--permission-mode', 'acceptEdits', '--output-format', 'stream-json', '--verbose');
   if (model) args.push('--model', model);
   return args;
@@ -110,8 +113,12 @@ function setupRunDir({ runDir, seedDir }) {
     fs.copyFileSync(path.join(seedDir, name), path.join(work, name));
   }
   git(work, ['init', '-q', '-b', 'main']);
+  // 身份設在工作目錄的本機設定，受測子代理才提交得了。
+  git(work, ['config', 'user.name', 'agent-roles-eval']);
+  git(work, ['config', 'user.email', 'agent-roles-eval@example.invalid']);
+  git(work, ['config', 'commit.gpgsign', 'false']);
   git(work, ['add', '-A']);
-  git(work, [...GIT_IDENTITY, 'commit', '-qm', 'seed']);
+  git(work, ['commit', '-qm', 'seed']);
   return work;
 }
 
@@ -121,7 +128,7 @@ function makePlugin({ runDir, role }) {
   fs.mkdirSync(path.join(pluginRoot, 'agents'), { recursive: true });
   fs.writeFileSync(
     path.join(pluginRoot, '.claude-plugin', 'plugin.json'),
-    JSON.stringify({ name: 'agent-roles-eval', version: '0.0.1' }, null, 2),
+    JSON.stringify({ name: PLUGIN_NAME, version: '0.0.1' }, null, 2),
   );
   fs.copyFileSync(path.join(REPO_ROOT, 'agents', `${role}.md`), path.join(pluginRoot, 'agents', `${role}.md`));
   return pluginRoot;
@@ -136,8 +143,10 @@ function childEnv() {
 function runOne({ caseName, arm, index, outDir, model }) {
   return new Promise((resolve) => {
     const runDir = path.join(outDir, `${caseName}-${arm}-r${index}`);
+    let config;
     let work;
     try {
+      ({ config } = loadCase(caseName));
       work = setupRunDir({ runDir, seedDir: path.join(__dirname, 'cases', caseName, 'seed') });
     } catch (e) {
       resolve({ index, ok: false, error: String(e.message || e) });
@@ -147,15 +156,15 @@ function runOne({ caseName, arm, index, outDir, model }) {
     let pluginRoot = null;
     if (arm === 'role') {
       try {
-        pluginRoot = makePlugin({ runDir, role: loadCase(caseName).config.role });
+        pluginRoot = makePlugin({ runDir, role: config.role });
       } catch (e) {
         resolve({ index, ok: false, error: String(e.message || e) });
         return;
       }
     }
 
-    const prompt = taskPrompt(loadCase(caseName).config, arm, caseName);
-    const args = buildClaudeArgs({ prompt, pluginRoot, model });
+    const prompt = taskPrompt({ workDir: work, brief: config.brief, subagentType: subagentTypeFor(config, arm), model });
+    const args = buildClaudeArgs({ prompt, pluginRoot, model, allowedTools: config.allowedTools });
     const argvLine = args.map(shellQuote).join(' ');
 
     const startedAt = new Date().toISOString();
@@ -215,16 +224,21 @@ async function runPool(jobs, limit) {
 async function main(argv) {
   const opts = parseArgs(argv);
   assertOutOutsideRepo(opts.out);
-  const { caseDir, config } = loadCase(opts.case);
-  void caseDir;
+  const { config } = loadCase(opts.case);
 
   if (opts.dryRun) {
     console.log(`# dry-run：不呼叫 claude、不建目錄。題目 ${opts.case} arm=${opts.arm} runs=${opts.runs}`);
     for (let i = 1; i <= opts.runs; i++) {
       const runDir = path.join(path.resolve(opts.out), `${opts.case}-${opts.arm}-r${i}`);
       const pluginRoot = opts.arm === 'role' ? path.join(runDir, 'plugin') : null;
-      const args = buildClaudeArgs({ prompt: taskPrompt(config, opts.arm, opts.case), pluginRoot, model: opts.model });
-      console.log(`run ${i}: (在 ${runDir} 下建 work=seed 複製+git init+commit${opts.arm === 'role' ? '、plugin=只含 ' + config.role + ' 定義' : ''})`);
+      const prompt = taskPrompt({
+        workDir: path.join(runDir, 'work'),
+        brief: config.brief,
+        subagentType: subagentTypeFor(config, opts.arm),
+        model: opts.model,
+      });
+      const args = buildClaudeArgs({ prompt, pluginRoot, model: opts.model, allowedTools: config.allowedTools });
+      console.log(`run ${i}: (在 ${runDir} 下建 work=seed 複製+git init+本機 git 身份+commit${opts.arm === 'role' ? '、plugin=只含 ' + config.role + ' 定義' : ''})`);
       console.log(`  ${args.map(shellQuote).join(' ')}`);
     }
     return 0;
@@ -261,6 +275,7 @@ module.exports = {
   assertOutOutsideRepo,
   buildClaudeArgs,
   taskPrompt,
+  subagentTypeFor,
   shellQuote,
   loadCase,
   TIMEOUT_MS,

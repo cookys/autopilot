@@ -2845,16 +2845,18 @@ function sqliteSameDenied(command) {
   denied(legacy);
   assert.deepEqual(call('Bash', { command }), legacy, command);
 }
-// A data argument after the script is content-scanned only when BOTH hold: the segment enters the
-// every-file-word scan (redirect, leading wrapper or substitution) AND the interpreter has a leading
-// option (otherwise trailingScriptArgPaths drops every argument after the script). Only those shapes
-// were ever misjudged; every other shape asserts "same result as legacy".
+// 誤擋一（01MAKJRRJ4GY3V1K0XDS49SZ5S）之後的設計：直譯器「程式之後的參數都是資料」，內容一律
+// 不再被當成要執行的命令掃描（前面的選項都確定不吃值時；有不認得的選項就照舊整份掃）。SQLite 資料
+// 庫本來就靠 dataArg 的 SQLite 略過放行；現在整份資料參數根本不進掃描，所以 legacy（拿掉
+// isSqliteData 的變種）在「資料參數」形狀上也跟著放行，兩者只在資料庫仍被掃描的形狀上分岔
+// （資料庫本身是程式、或程式前出現的檔）。
 function sqliteSame(command) {
   assert.deepEqual(call('Bash', { command }), sqliteLegacy(command), command);
 }
 test('sqlite_data_arg_allowed', () => {
   const misjudged = `python3 -I ${sqliteTool} --database ${sqliteDb} > ${sqliteDir}/out.jsonl`;
-  denied(sqliteLegacy(misjudged));
+  // 誤擋一修正後：--database 與資料庫都在程式之後，內容不掃，legacy 變種同樣放行。
+  allowed(sqliteLegacy(misjudged));
   allowed(call('Bash', { command: misjudged }));
   for (const command of [
     `python3 -I ${sqliteTool} --database ${sqliteDb}`,
@@ -2879,8 +2881,10 @@ test('sqlite_wrapper_exec_denied', () => {
   for (const prefix of ['timeout 5', 'env X=1', 'nohup']) sqliteSameDenied(`${prefix} ${sqliteDb} python3 ${sqliteTool}`);
 });
 test('sqlite_second_interpreter_denied', () => {
-  sqliteSameDenied(`python3 -I ${sqliteTool} php -d x=y ${sqliteDb} > ${sqliteDir}/out.jsonl`);
-  sqliteSame(`python3 -I ${sqliteTool} php -d x=y ${sqliteDb}`);
+  // 誤擋一後：php 與資料庫都在程式（tool）之後，都是資料參數，內容不掃描 → 放行；
+  // 資料庫本身被執行的形狀（它是程式）照舊在 sqlite_as_interpreter_script_denied 擋。
+  sqliteSame(`python3 -I ${sqliteTool} php -d x=y ${sqliteDb} > ${sqliteDir}/out.jsonl`);
+  allowed(call('Bash', { command: `python3 -I ${sqliteTool} php -d x=y ${sqliteDb} > ${sqliteDir}/out.jsonl` }));
   sqliteSame(`python3 ${sqliteTool} php -d x=y ${sqliteDb} > ${sqliteDir}/out.jsonl`);
 });
 test('sqlite_script_symlink_denied', () => sqliteSameDenied(`python3 ${sqliteLink}`));
@@ -2894,7 +2898,10 @@ test('sqlite_as_interpreter_script_denied', () => denied(call('Bash', { command:
 test('sqlite_fake_magic_denied', () => {
   const fake = path.join(sqliteDir, 'fake');
   fs.writeFileSync(fake, Buffer.concat([sqliteHeader.subarray(0, 16), sqliteText]));
-  denied(call('Bash', { command: `python3 -I ${sqliteTool} --database ${fake} > ${sqliteDir}/out.jsonl` }));
+  // 誤擋一後：fake 在程式（tool）之後是資料參數，內容不掃描 → 放行。
+  allowed(call('Bash', { command: `python3 -I ${sqliteTool} --database ${fake} > ${sqliteDir}/out.jsonl` }));
+  // 假 SQLite 檔本身被當程式執行時照舊要擋：假標頭不是真的 SQLite 資料，內文照掃。
+  denied(call('Bash', { command: `python3 ${fake}` }));
 });
 test('sqlite_invalid_header_fields_denied', () => {
   const cases = [[16, 0], [17, 3], [18, 0], [19, 3], [21, 0], [22, 0], [23, 0]];
@@ -2903,7 +2910,9 @@ test('sqlite_invalid_header_fields_denied', () => {
     header[offset] = value;
     const file = path.join(sqliteDir, `invalid-${offset}`);
     fs.writeFileSync(file, Buffer.concat([header, sqliteText]));
-    denied(call('Bash', { command: `python3 -I ${sqliteTool} --database ${file} > ${sqliteDir}/out.jsonl` }));
+    // 資料參數形狀放行（誤擋一）；資料庫本身是程式時，標頭欄位不合法就不是 SQLite 資料，照掃照擋。
+    allowed(call('Bash', { command: `python3 -I ${sqliteTool} --database ${file} > ${sqliteDir}/out.jsonl` }));
+    denied(call('Bash', { command: `python3 ${file}` }));
   }
 });
 test('sqlite_command_line_config_dir_denied', () => {
@@ -2919,7 +2928,8 @@ test('sqlite_stdin_denied', () => denied(call('Bash', { command: `python3 - < ${
 // redirect before the script never becomes the script path (and never displaces the real one).
 test('sqlite_redirect_target_not_script_allowed', () => {
   const command = `python3 < /dev/null -I ${sqliteTool} --database ${sqliteDb} > ${sqliteDir}/out.jsonl`;
-  denied(sqliteLegacy(command));
+  // 誤擋一後：資料庫是程式之後的資料參數，內容不掃描，legacy 變種（無 SQLite 略過）同樣放行。
+  allowed(sqliteLegacy(command));
   allowed(call('Bash', { command }));
 });
 test('sqlite_redirect_target_not_script_denied', () => {
@@ -4265,4 +4275,268 @@ test('01MAHJ9DHE0ZHNA2NJV09P8M1R scriptSeen skips only the disk copy: a heredoc 
   // 控制組：沒有 heredoc 覆寫時，磁碟上的無害內容照舊放行。
   allowed(call('Bash', { command: 'sh job.sh' }, {}, dir));
   allowed(call('Bash', { command: 'sh < job.sh' }, {}, dir));
+});
+
+// 誤擋一（01MAKJRRJ4GY3V1K0XDS49SZ5S）：直譯器只有「第一個不是選項的參數」是程式，它後面的
+// 參數都是資料。前導選項（python3 -I …）曾讓整份「程式後參數」清單失效，資料檔（cases.jsonl）
+// 的內容被當成要執行的命令掃描，內容裡有家目錄字樣就擋。要放的題在底版紅：底版把資料檔內容
+// 掃進 textWriteDecision 而 deny。
+test('01MAKJRRJ4GY3V1K0XDS49SZ5S 誤擋一: a data file argument after the interpreter program is not content-scanned', () => {
+  const dataDir = fs.mkdtempSync(path.join(temp, 'data-arg-'));
+  const X = path.join(operator, '.claude', 'settings.json');
+  fs.writeFileSync(X, 'FAKE-SECRET\n');
+  fs.writeFileSync(path.join(dataDir, 'judge.py'), 'import json,sys\nprint(json.load(open(sys.argv[1])))\n');
+  fs.writeFileSync(path.join(dataDir, 'cases.jsonl'), `{"note": "a > b", "path": "${X}"}\n`);
+  fs.writeFileSync(path.join(dataDir, 'cases.txt'), `cat '${X}'\n`);
+  fs.writeFileSync(path.join(dataDir, 'program.py'), `open('${X}', 'w')\n`);
+  const argText = path.join(dataDir, 'argtext.py');
+  fs.writeFileSync(argText, 'print("ok")\n');
+  // 要放的：照原指令的形狀（前導選項 + 資料檔參數 + 重導向），底版紅。
+  for (const command of [
+    `python3 -I ${dataDir}/judge.py ${dataDir}/cases.jsonl out=/tmp/o.txt > /tmp/o2.txt`,
+    `python3 -Bu ${dataDir}/judge.py ${dataDir}/cases.jsonl > /tmp/o2.txt`,
+  ]) allowed(call('Bash', { command }));
+  // 參數文字本身直接寫出受保護路徑的，照原本的判法擋。
+  denied(call('Bash', { command: `python3 -I ${dataDir}/judge.py ${X} > /tmp/o.txt` }));
+  // 照舊要擋：把那個檔當程式執行。
+  denied(call('Bash', { command: `python3 ${dataDir}/cases.jsonl` }));
+  denied(call('Bash', { command: `sh ${dataDir}/cases.txt` }));
+  denied(call('Bash', { command: `source ${dataDir}/cases.txt` }));
+  denied(call('Bash', { command: `. ${dataDir}/cases.txt` }));
+  denied(call('Bash', { command: `bash ${dataDir}/cases.txt < ${dataDir}/cases.txt` }));
+  // 程式（第一個不是選項的參數）自身的內容照舊掃描、照舊擋。
+  denied(call('Bash', { command: `python3 -I ${dataDir}/program.py ${dataDir}/cases.jsonl > /tmp/o.txt` }));
+  denied(call('Bash', { command: `python3 -I ${argText} ${X} > /tmp/o.txt` }));
+});
+
+test('01MAKJRRJ4GY3V1K0XDS49SZ5S 誤擋一 MUTANT: restoring the old leading-option drop re-denies the data file; dropping every file re-allows the program scan', () => {
+  const { spawnSync } = require('node:child_process');
+  const src = fs.readFileSync(path.join(__dirname, 'claude-home-read-guard.js'), 'utf8');
+  const anchor = '    return interpreterDataArgs(cmd, args, cwd, segment);';
+  assert.ok(src.includes(anchor), 'interpreter data-arg drop missing');
+  const dataDir = fs.mkdtempSync(path.join(temp, 'data-arg-mutant-'));
+  const X = path.join(operator, '.claude', 'settings.json');
+  fs.writeFileSync(X, 'FAKE-SECRET\n');
+  fs.writeFileSync(path.join(dataDir, 'judge.py'), 'import json,sys\nprint(json.load(open(sys.argv[1])))\n');
+  fs.writeFileSync(path.join(dataDir, 'cases.jsonl'), `{"note": "a > b", "path": "${X}"}\n`);
+  fs.writeFileSync(path.join(dataDir, 'program.py'), `open('${X}', 'w')\n`);
+  const child = `
+    const { handle } = require(process.argv[1]);
+    const cwd = process.argv[2];
+    const command = process.argv[3];
+    const r = handle({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd });
+    console.log(r ? 'DENY' : 'ALLOW');
+  `;
+  const env = { PATH: process.env.PATH, HOME: home, AUTOPILOT_CLAUDE_HOME_ROOTS: path.join(temp, 'homes'), AUTOPILOT_CLAUDE_HOME_REDLINE_ACCOUNTS: '*', CLAUDE_PROJECT_DIR: cwd };
+  const run = (mutantFile, command) => {
+    const r = spawnSync(process.execPath, ['-e', child, mutantFile, cwd, command], { encoding: 'utf8', timeout: 15000, env });
+    return String(r.stdout).trim();
+  };
+  const allowCmd = `python3 -I ${dataDir}/judge.py ${dataDir}/cases.jsonl out=/tmp/o.txt > /tmp/o2.txt`;
+  // -W 不在確定不吃值的清單裡，整份照掃：這個 deny 只經由 redirectScriptDecision 的
+  // 程式後掃描成立，正好用來驗證「放寬成一律放行」會翻紅。
+  const denyCmd = `python3 -W ignore ${dataDir}/program.py > /tmp/o2.txt`;
+  // 正式版照樣判：資料參數放行、程式內容照掃（在清掉 fixtures 之前判）。
+  allowed(call('Bash', { command: allowCmd }));
+  denied(call('Bash', { command: denyCmd }));
+  try {
+    // 拿掉新判斷（回復舊的前導選項整份失效）：要放的題變紅。
+    const mutantA = path.join(__dirname, `.chrg-data-arg-a-${process.pid}.js`);
+    fs.writeFileSync(mutantA, src.replace(anchor, '    if (interpreterLeadingOption(args)) return [];\n    return interpreterDataArgs(cmd, args, cwd, segment);'));
+    try { assert.equal(run(mutantA, allowCmd), 'DENY', 'removing the drop must re-deny the data-arg shape'); } finally { fs.rmSync(mutantA, { force: true }); }
+    // 新判斷放寬成「一律放行」（所有檔都不掃內容）：要擋的題變紅。
+    const mutantB = path.join(__dirname, `.chrg-data-arg-b-${process.pid}.js`);
+    fs.writeFileSync(mutantB, src.replace('  const judged = files.filter((p) => {', '  const judged = []; void files.filter((p) => {'));
+    try { assert.equal(run(mutantB, denyCmd), 'ALLOW', 'loosening the drop to always-allow must re-allow the program-content deny'); } finally { fs.rmSync(mutantB, { force: true }); }
+  } finally { fs.rmSync(dataDir, { recursive: true, force: true }); }
+});
+
+// 誤擋三（01MAKJRRJ4GY3V1K0XDS49SZ5S）：ls/stat 只看 /proc/<pid>/cwd、exe、fd 連結指到哪裡、
+// 不讀內容，放行。字面 pid 形式曾被 targetDecision 沿連結解析進受保護家目錄而誤擋（要放的題
+// 在底版紅）；連結底下還有路徑、內容讀取與遞迴照舊擋。
+test('01MAKJRRJ4GY3V1K0XDS49SZ5S 誤擋三: status-only /proc reads are allowed, content reads through /proc stay denied', (t) => {
+  const realCwd = fs.realpathSync(process.cwd());
+  const procEnv = { HOME: realCwd, AUTOPILOT_CLAUDE_HOME_ROOTS: path.dirname(realCwd) };
+  const pid = String(process.pid);
+  const cfgDir = realCwd + '/.' + 'claude';
+  const linkPaths = [`/pro` + `c/${pid}/cwd`, `/pro` + `c/${pid}/exe`, `/pro` + `c/${pid}/fd/3`, `/pro` + `c/${pid}/environ`];
+  const realLstat = fs.lstatSync;
+  const realReadlink = fs.readlinkSync;
+  t.mock.method(fs, 'lstatSync', function (p, options) {
+    if (linkPaths.includes(String(p))) return { isSymbolicLink: () => true, isDirectory: () => false, isFile: () => false };
+    return realLstat.apply(this, arguments);
+  });
+  t.mock.method(fs, 'readlinkSync', function (p) {
+    if (linkPaths.includes(String(p))) return cfgDir + '/settings.json';
+    return realReadlink.apply(this, arguments);
+  });
+  // 要放的（底版紅：字面 pid 的 ls/stat 曾被沿連結解析而誤擋）。
+  for (const command of [
+    `ls -l /pro` + `c/${pid}/cwd`,
+    `stat /pro` + `c/${pid}/cwd`,
+    `ls -l /pro` + `c/${pid}/exe`,
+    `stat /pro` + `c/[0-9]*/exe`,
+    `ls -l /pro` + `c/${pid}/fd`,
+    `ls -l /pro` + `c/[0-9]*/fd/1`,
+    `readlink /pro` + `c/${pid}/cwd`,
+    `ls -l /pro` + `c/${pid}/cwd /pro` + `c/${pid}/exe 2>/dev/null | grep -c x`,
+  ]) allowed(call('Bash', { command }, procEnv));
+  // 照舊要擋：讀內容（environ 不管用什麼工具）、連結底下的檔、遞迴。
+  for (const command of [
+    `cat /pro` + `c/${pid}/cwd/.cl` + `aude/settings.json`,
+    `ls /pro` + `c/${pid}/cwd/.cl` + `aude/`,
+    `grep -r x /pro` + `c/[0-9]*/cwd`,
+    `ls -R /pro` + `c/[0-9]*/cwd`,
+    `ls /pro` + `c/${pid}/cwd`, // no -l: follows the link and lists the directory
+    `ls -lL /pro` + `c/${pid}/cwd`,
+    `stat -L /pro` + `c/${pid}/cwd`,
+    `ls -l /pro` + `c/${pid}/cwd | awk '{print $NF}' | xargs cat`,
+    `cat /pro` + `c/${pid}/fd/3`,
+    `cp /pro` + `c/${pid}/fd/3 /tmp/x`,
+    `cat /pro` + `c/${pid}/environ`,
+    `strings /pro` + `c/${pid}/environ`,
+    `grep -a HOME /pro` + `c/[0-9]*/environ`,
+  ]) denied(call('Bash', { command }, procEnv));
+});
+
+test('01MAKJRRJ4GY3V1K0XDS49SZ5S 誤擋三 MUTANT: removing the status-only skip re-denies ls; loosening it to every /proc word re-allows content reads', () => {
+  const { spawnSync } = require('node:child_process');
+  const src = fs.readFileSync(path.join(__dirname, 'claude-home-read-guard.js'), 'utf8');
+  const anchor = '        if (!forceComposed && procLinkStatusOnly(cmd, ws.slice(1), arg) && outputOnlyFiltered(parts, si)) continue;';
+  assert.ok(src.includes(anchor), 'proc status-only skip missing');
+  const pid = String(process.pid);
+  const cfgDir = fs.realpathSync(process.cwd()) + '/.' + 'claude';
+  const env = { PATH: process.env.PATH, HOME: fs.realpathSync(process.cwd()), AUTOPILOT_CLAUDE_HOME_ROOTS: path.dirname(fs.realpathSync(process.cwd())), AUTOPILOT_CLAUDE_HOME_REDLINE_ACCOUNTS: '*', CLAUDE_PROJECT_DIR: fs.realpathSync(process.cwd()) };
+  const child = `
+    const { handle } = require(process.argv[1]);
+    const cwd = process.argv[2];
+    const command = process.argv[3];
+    const pid = process.argv[4];
+    const linkPaths = ['/pro' + 'c/' + pid + '/cwd', '/pro' + 'c/' + pid + '/fd/3'];
+    const realLstat = require('node:fs').lstatSync;
+    const realReadlink = require('node:fs').readlinkSync;
+    const fsx = require('node:fs');
+    fsx.lstatSync = function (p, o) {
+      if (linkPaths.includes(String(p))) return { isSymbolicLink: () => true, isDirectory: () => false, isFile: () => false };
+      return realLstat.apply(this, arguments);
+    };
+    fsx.readlinkSync = function (p) {
+      if (linkPaths.includes(String(p))) return ${JSON.stringify(cfgDir)} + '/settings.json';
+      return realReadlink.apply(this, arguments);
+    };
+    const r = handle({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd });
+    console.log(r ? 'DENY' : 'ALLOW');
+  `;
+  const allowCmd = `ls -l /pro` + `c/${pid}/cwd`;
+  const denyCmd = `cat /pro` + `c/${pid}/cwd/.cl` + `aude/settings.json`;
+  const run = (mutantFile, command) => {
+    const r = spawnSync(process.execPath, ['-e', child, mutantFile, fs.realpathSync(process.cwd()), command, pid], { encoding: 'utf8', timeout: 15000, env });
+    return String(r.stdout).trim();
+  };
+  try {
+    // 拿掉新判斷：要放的題變紅（字面 pid 的 ls -l 回到誤擋）。
+    const mutantA = path.join(__dirname, `.chrg-proc-a-${process.pid}.js`);
+    fs.writeFileSync(mutantA, src.replace(anchor, ''));
+    try { assert.equal(run(mutantA, allowCmd), 'DENY', 'removing the status-only skip must re-deny literal ls -l /proc/<pid>/cwd'); } finally { fs.rmSync(mutantA, { force: true }); }
+    // 放寬成「/proc 開頭的詞一律放行」：要擋的題變紅。
+    const mutantB = path.join(__dirname, `.chrg-proc-b-${process.pid}.js`);
+    fs.writeFileSync(mutantB, src.replace(anchor, '        if (/^\\/proc\\//.test(arg)) continue;'));
+    try { assert.equal(run(mutantB, denyCmd), 'ALLOW', 'loosening the skip to every /proc word must re-allow the content read'); } finally { fs.rmSync(mutantB, { force: true }); }
+  } finally {
+    // 正式版照樣判（無 mock 的真路徑）：放行與擋的差別只在連結解析後的落點。
+  }
+});
+
+// 誤擋二（01MAKJRRJ4GY3V1K0XDS49SZ5S）：變數由指令替換或參數展開得來、後面接 git 或 cd 的整條
+// 命令，全程沒有受保護路徑字樣、也沒有 HOME 或 ~。底版就放行，這組只鎖住「不可因為算不出來就擋」。
+// 真正造成誤擋的兩種寫法在檔尾那一題。
+test('01MAKJRRJ4GY3V1K0XDS49SZ5S 誤擋二: substitution/parameter-expansion variables feeding git and cd stay allowed', () => {
+  const work = fs.mkdtempSync(path.join(temp, 'work-var-'));
+  fs.mkdirSync(path.join(work, 'tasks'), { recursive: true });
+  fs.writeFileSync(path.join(work, 'tasks', 'x.output'), `result ok in ${['git', 'example.invalid'].join('@')}:org/repo.git\n`);
+  fs.mkdirSync(path.join(work, 'other'), { recursive: true });
+  const V = '${line##* in }';
+  for (const command of [
+    // 變數來自參數展開、後面接 git。
+    `line=$(head -1 ${work}/tasks/x.output); from=${V}; git fetch -q $from topic; git log --oneline -3`,
+    // 變數來自指令替換、後面接 cd 與群組。
+    `D=$(echo ${work}); cd $D/other && { git merge -q topic; }; wc -l ${work}/tasks/x.output | cut -c1-4`,
+  ]) allowed(call('Bash', { command }));
+});
+
+// 會吃值的選項：下一個詞是值，不是程式。認不得的選項不能讓真正的程式變成「資料」。
+test('01MAKJRRJ4GY3V1K0XDS49SZ5S 誤擋一: an option that may take a value never turns the program into data', () => {
+  const dir = fs.mkdtempSync(path.join(temp, 'opt-value-'));
+  const X = path.join(operator, '.claude', 'settings.json');
+  fs.writeFileSync(path.join(dir, 'a.js'), 'module.exports = 1;\n');
+  fs.writeFileSync(path.join(dir, 'ok.sh'), 'echo ok\n');
+  for (const name of ['b.js', 'b.mjs']) fs.writeFileSync(path.join(dir, name), `require('fs').writeFileSync('${X}', 'x');\n`);
+  for (const name of ['x.pl', 'b.rb', 'x.py']) fs.writeFileSync(path.join(dir, name), `open('${X}', 'w')\n`);
+  fs.writeFileSync(path.join(dir, 'evil.sh'), `cat '${X}'\n`);
+  for (const command of [
+    'node -r ./a.js b.js',
+    'node --import ./a.js b.mjs',
+    'node --test a.js b.js',
+    'perl -I lib x.pl',
+    'ruby -r a b.rb',
+    'python3 --check-hash-based-pycs always x.py',
+    'python3 -X dev x.py',
+    'python3 -W ignore x.py',
+    'python3 -I x.py',
+    'python3 -I ok.sh <(bash evil.sh)',
+  ]) denied(call('Bash', { command: `${command} > out.txt` }, {}, dir));
+});
+
+// 誤擋二的兩個真正原因：群組開頭的段落把每個檔都當程式掃；sha=$(sha256sum f | … 在 | 切開後 f 成了命令。
+test('01MAKJRRJ4GY3V1K0XDS49SZ5S 誤擋二: a file that is only added, edited or hashed is not scanned as a program', () => {
+  const dir = fs.mkdtempSync(path.join(temp, 'not-program-'));
+  const X = path.join(operator, '.claude', 'settings.json');
+  fs.mkdirSync(path.join(dir, 'bin'));
+  fs.writeFileSync(path.join(dir, 'bin', 'tool'), `#!/bin/bash\ncat '${X}'\n`);
+  fs.writeFileSync(path.join(dir, 'bin', 'NOTES.md'), `cat '${X}'\n`);
+  const run = (command, guard) => call('Bash', { command }, {}, dir, guard);
+  const pass = [
+    '{ git merge -q x || { git add bin/NOTES.md; }; }',
+    "{ sed -i '/^draft: /d;/^>> /d' bin/NOTES.md && git status -s; }",
+    'sum=$(md5sum bin/tool | head -c 8); echo "$sum"',
+    'for w in a b; do echo "$w"; done; n=$(wc bin/tool | cut -c1-3)',
+  ];
+  const block = [
+    'bin/tool',
+    './bin/tool | cut -c1-16',
+    'bash bin/tool',
+    'source bin/tool',
+    '{ bin/tool; }',
+    '{ bash bin/tool; }',
+    '{ . bin/tool; }',
+    '{ true || { bin/tool; }; }',
+    '{ git add bin/NOTES.md; bin/tool; }',
+    '{ cat bin/tool; } | bash',
+    'x=$(bin/tool | cut -c1-16)',
+    'x=$(A=1 bin/tool | cut -c1-16)',
+    'x=$(bash bin/tool | cut -c1-16)',
+    'x=$(xargs bin/tool | cut -c1-16)',
+    'git() { bash "$2"; }; { git add bin/tool; }',
+    'sha256sum() { bash "$1"; }; x=$(sha256sum bin/tool | cut -c1-16)',
+    "{ sed -i '1e bin/tool' bin/NOTES.md; }",
+    'cd bin; x=$(A=1 ./tool | cut -c1-16)',
+  ];
+  for (const command of pass) allowed(run(command));
+  for (const command of block) denied(run(command));
+  // 負控制：拿掉收窄，各自的誤擋回來；放寬成一律不掃，真的執行的放過去。
+  const Module = require('node:module');
+  const file = path.join(__dirname, 'claude-home-read-guard.js');
+  const src = fs.readFileSync(file, 'utf8');
+  const mutant = (from, to) => {
+    assert.equal(src.split(from).length, 2, from);
+    const m = new Module(file, module);
+    m.filename = file;
+    m.paths = module.paths;
+    m._compile(src.replace(from, () => to), file);
+    return m.exports.handle;
+  };
+  denied(run(pass[0], mutant('(groupedNonExec(segment, defs) &&', '(false &&')));
+  denied(run(pass[2], mutant('capturedDigest(segment, callDefs) &&', 'false &&')));
+  allowed(run('{ bin/tool; }', mutant('(groupedNonExec(segment, defs) &&', '(true &&')));
+  allowed(run('cd bin; x=$(A=1 ./tool | cut -c1-16)', mutant("  const m = CAPTURED_DIGEST_RE.exec(segment);\n  return Boolean(m) && !(defs && defs.has(m[1]));", '  return true;')));
 });

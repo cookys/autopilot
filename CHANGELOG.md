@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- 派工收尾的 wrapper 提交不再把引擎留下的暫存目錄（`.*-scratch`、含 `CACHEDIR.TAG` 的目錄）和超過 20 MiB 的未追蹤檔掃進歷史；略過的檔留在原地並列在結果 JSON 的 `skipped_untracked`（Fleet-Task 01MAKQK7M6B8X0KF897WM3HM6Q，no version bump）。
 - 面板的背景殘留掃描降次數（Fleet-Task 01MAKQK7M6B8X0KF897WM3HM6Q，no version bump）：每個 repo 的間隔 5 分鐘改 30 分鐘、沒變動的上限 10 分鐘改 60 分鐘，失敗或只掃到一部分仍在 5 分鐘後重試；`residue.json` 的 `at` 改成掃描完成時間，面板的可清數字後面顯示「11:35 量」，過期警告由 5 分鐘改 65 分鐘。
 - 背景派工的子行程補帶 outbound_scan_report，少了它派工會沒有結果檔就停掉（Fleet-Task 01MAKP7V4X40WFAHKSXPHECZT1，no version bump）。
 - 設定目錄守門重新放寬，補回兩個判斷（Fleet-Task 01MAKWQG8ATRYRKMGTP00AWRR9，no version bump）。

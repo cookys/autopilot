@@ -139,7 +139,32 @@ assert_recorded() { # <tag> <model> <effort>: result JSON and manifest carry wha
   assert_eq "$3" "$(file_json_get "$MF" effort)" "$1: manifest effort is $3"
 }
 
+# Published model-pool list (scripts/lib/model-pool.js role_pools.implementer.cloud). An unpinned
+# implementer whose local seat is busy walks this list in the published order and never reaches
+# pace-select (scripts/dispatch-hetero.sh:9772 local_busy_fallback, called from :10160), so a case
+# that wants a specific cheap seat must publish it instead of inheriting the builtin list, whose
+# first rung is grok/grok-4.7 (scripts/lib/model-pool.js:100). Written as the model-pool cache the
+# loader reads when the fleet feed is unreadable (the sentinel fleet exits 1 here); every other
+# section stays builtin, so nothing but role_pools changes. clear_pool restores the builtin list so
+# the cases this suite does not aim at keep the behaviour they had before. Each case below starts
+# with clear_pool so a mid-case assertion failure cannot leak a published pool into the next case.
+write_pool() { # $1 = JSON array of {runner,model,hint} cloud implementer rows
+  mkdir -p "$HOME/.autopilot"
+  node -e '
+    const fs = require("fs");
+    const rows = JSON.parse(process.argv[2]);
+    const doc = { schema: "fleet.model-pool/1", role_pools: { implementer: { cloud: rows, local: [] } } };
+    const section_sources = {
+      cloud_operators: "builtin", data_class_policy: "builtin", cn_repo_allowlist_families: "builtin",
+      private_code_exceptions: "builtin", role_pools: "feed", trio: "builtin", local_engines: "builtin",
+    };
+    fs.writeFileSync(process.argv[1], JSON.stringify({ cache_schema: "model-pool-cache/2", section_sources, doc }));
+  ' "$HOME/.autopilot/model-pool.cache.json" "$1"
+}
+clear_pool() { rm -f "$HOME/.autopilot/model-pool.cache.json"; }
+
 # Case 1: --runner grok, no model/effort -> grok-4.7 @ low. No --runner is local (see dispatch-hetero-local-default.test.sh).
+clear_pool
 : > "$GROK_ARGV"; : > "$AGY_SPAWN"
 run_case unpinned --runner grok --grok-bin "$STUB_GROK" --agy-bin "$STUB_AGY" --codex-bin "$STUB_CODEX"
 assert_eq "0" "$EXIT" "grok default: exits 0 ($OUT)"
@@ -151,6 +176,7 @@ assert_eq "grok" "$(json_last_get "$OUT" runner)" "grok default: runner is grok"
 assert_recorded "grok default" grok-4.7 low
 
 # Case 2: --runner codex, no model/effort -> gpt-6.1-terra @ low; explicit --effort high still high.
+clear_pool
 : > "$CODEX_ARGV"
 run_case codex --runner codex --codex-bin "$STUB_CODEX"
 assert_eq "0" "$EXIT" "codex default: exits 0 ($OUT)"
@@ -158,6 +184,7 @@ assert_eq "gpt-6.1-terra" "$(argv_flag_val "$CODEX_ARGV" --model)" "codex defaul
 assert_contains "$(cat "$CODEX_ARGV")" 'model_reasoning_effort="low"' "codex default: argv sends effort low"
 assert_eq "0" "$(grep -ciE 'carbon|argon|astra|fable' "$CODEX_ARGV")" "codex default: argv never names an expensive model"
 assert_recorded "codex default" gpt-6.1-terra low
+clear_pool
 : > "$CODEX_ARGV"
 run_case codex-high --runner codex --effort high --codex-bin "$STUB_CODEX"
 assert_eq "0" "$EXIT" "codex explicit effort: exits 0 ($OUT)"
@@ -165,6 +192,7 @@ assert_contains "$(cat "$CODEX_ARGV")" 'model_reasoning_effort="high"' "codex ex
 assert_recorded "codex explicit effort" gpt-6.1-terra high
 
 # Case 3: --runner opencode, no model/effort -> beam-free, no variant, never xhigh.
+clear_pool
 : > "$OC_ARGV"
 run_case opencode --runner opencode --opencode-bin "$STUB_OC" --context-window off
 assert_eq "0" "$EXIT" "opencode default: exits 0 ($OUT)"
@@ -173,12 +201,17 @@ assert_eq "0" "$(grep -c -e '--variant' -e 'xhigh' "$OC_ARGV")" "opencode defaul
 assert_recorded "opencode default" opencode-go/beam-free default
 
 # Case 4: --runner agy without --model -> gemini-4-hydrogen-low @ low (never carbon); explicit carbon still passes through.
+clear_pool
 : > "$AGY_SPAWN"
+write_pool '[{"runner":"agy","model":"gemini-4-hydrogen-low","hint":"suite: agy default"}]'
 run_case agy-default --runner agy --agy-bin "$STUB_AGY"
 assert_eq "0" "$EXIT" "agy default: exits 0 ($OUT)"
+assert_contains "$OUT" "local-busy-fallback: candidate source=cache (model-pool role_pools.implementer.cloud)" \
+  "agy default: the published pool, not the builtin list, decided the seat"
 assert_eq "1" "$(grep -c -x -e gemini-4-hydrogen-low "$AGY_SPAWN")" "agy default: argv carries gemini-4-hydrogen-low"
 assert_eq "0" "$(grep -ciE 'carbon|argon|astra|fable' "$AGY_SPAWN")" "agy default: argv never names carbon|argon|astra|fable"
 assert_recorded "agy default" gemini-4-hydrogen-low low
+clear_pool
 : > "$AGY_SPAWN"
 run_case agy-carbon --runner agy --model gemini-4-carbon-low --agy-bin "$STUB_AGY"
 assert_eq "0" "$EXIT" "agy explicit carbon: exits 0 ($OUT)"
@@ -186,6 +219,7 @@ assert_eq "1" "$(grep -c -x -e gemini-4-carbon-low "$AGY_SPAWN")" "agy explicit 
 assert_recorded "agy explicit carbon" gemini-4-carbon-low low
 
 # Case 5: explicit grok model + effort pass through unchanged.
+clear_pool
 : > "$GROK_ARGV"
 run_case grok-explicit --runner grok --model grok-4.6 --effort high --grok-bin "$STUB_GROK"
 assert_eq "0" "$EXIT" "grok explicit: exits 0 ($OUT)"
@@ -212,31 +246,9 @@ assert_no_expensive() { # label file
   assert_eq "0" "$(grep -ciE 'carbon|argon|astra|fable|opus' "$2")" "$1: argv never names carbon|argon|astra|fable|opus"
 }
 
-# Published model-pool list (scripts/lib/model-pool.js role_pools.implementer.cloud). An unpinned
-# implementer whose local seat is busy walks this list in the published order and never reaches
-# pace-select (scripts/dispatch-hetero.sh:9772 local_busy_fallback, called from :10160), so a case
-# that wants a specific cheap seat must publish it instead of inheriting the builtin list, whose
-# first rung is grok/grok-4.7 (scripts/lib/model-pool.js:100). Written as the model-pool cache the
-# loader reads when the fleet feed is unreadable (the sentinel fleet exits 1 here); every other
-# section stays builtin, so nothing but role_pools changes. clear_pool restores the builtin list so
-# the cases this suite does not aim at keep the behaviour they had before.
-write_pool() { # $1 = JSON array of {runner,model,hint} cloud implementer rows
-  mkdir -p "$HOME/.autopilot"
-  node -e '
-    const fs = require("fs");
-    const rows = JSON.parse(process.argv[2]);
-    const doc = { schema: "fleet.model-pool/1", role_pools: { implementer: { cloud: rows, local: [] } } };
-    const section_sources = {
-      cloud_operators: "builtin", data_class_policy: "builtin", cn_repo_allowlist_families: "builtin",
-      private_code_exceptions: "builtin", role_pools: "feed", trio: "builtin", local_engines: "builtin",
-    };
-    fs.writeFileSync(process.argv[1], JSON.stringify({ cache_schema: "model-pool-cache/2", section_sources, doc }));
-  ' "$HOME/.autopilot/model-pool.cache.json" "$1"
-}
-clear_pool() { rm -f "$HOME/.autopilot/model-pool.cache.json"; }
-
 PACE_AGY="$TEST_TMP/pace-agy-wide.json"
 write_pace "$PACE_AGY" "agy:1:1" "codex A:50:40" "grok-cli:50:40" "agyclaude:50:40"
+clear_pool
 write_pool '[{"runner":"agy","model":"gemini-4-hydrogen-low","hint":"suite: the cheap seat pace-agy-wide.json calls widest"}]'
 : > "$AGY_SPAWN"; : > "$GROK_ARGV"; : > "$CODEX_ARGV"
 AUTOPILOT_PACE_FILE="$PACE_AGY" run_case pace-agy --agy-bin "$STUB_AGY" --grok-bin "$STUB_GROK" --codex-bin "$STUB_CODEX"
@@ -251,6 +263,7 @@ clear_pool
 
 PACE_CODEX="$TEST_TMP/pace-codex-wide.json"
 write_pace "$PACE_CODEX" "agy:80:48" "codex A:1:1" "grok-cli:80:48" "agyclaude:80:48"
+clear_pool
 write_pool '[{"runner":"codex","model":"gpt-6.1-terra","hint":"suite: the cheap seat pace-codex-wide.json calls widest"}]'
 : > "$CODEX_ARGV"; : > "$AGY_SPAWN"
 AUTOPILOT_PACE_FILE="$PACE_CODEX" run_case pace-codex --agy-bin "$STUB_AGY" --grok-bin "$STUB_GROK" --codex-bin "$STUB_CODEX"
@@ -265,6 +278,7 @@ clear_pool
 
 PACE_CLAUDE="$TEST_TMP/pace-agyclaude-wide.json"
 write_pace "$PACE_CLAUDE" "agy:40:24" "codex A:70:48" "grok-cli:80:24" "agyclaude:1:1"
+clear_pool
 : > "$AGY_SPAWN"; : > "$GROK_ARGV"; : > "$CODEX_ARGV"
 AUTOPILOT_PACE_FILE="$PACE_CLAUDE" run_case pace-agyclaude --agy-bin "$STUB_AGY" --grok-bin "$STUB_GROK" --codex-bin "$STUB_CODEX"
 assert_eq "0" "$EXIT" "pace agyclaude widest: exits 0 ($OUT)"
@@ -280,6 +294,7 @@ assert_no_expensive "pace agyclaude widest grok" "$GROK_ARGV"
 assert_no_expensive "pace agyclaude widest codex" "$CODEX_ARGV"
 
 for role in author reviewer; do
+  clear_pool
   : > "$AGY_SPAWN"; : > "$GROK_ARGV"; : > "$CODEX_ARGV"
   AUTOPILOT_PACE_FILE="$PACE_AGY" run_case "pace-$role" --pace-role "$role" --agy-bin "$STUB_AGY" --grok-bin "$STUB_GROK" --codex-bin "$STUB_CODEX"
   assert_eq "0" "$EXIT" "pace-role $role unpinned: exits 0 ($OUT)"
@@ -309,7 +324,9 @@ node -e '
   if (pools["agy(alias 2)"]) pools["agy(alias 2)"].model = "gemini-4-carbon-high";
   fs.writeFileSync(process.argv[4], JSON.stringify(pools));
 ' "$PACE_AGY" "$ROLES_CARBON" "$REPO_ROOT/scripts/lib/noncq-pools.json" "$TEST_TMP/noncq-carbon.json"
+clear_pool
 : > "$AGY_SPAWN"; : > "$GROK_ARGV"; : > "$CODEX_ARGV"
+write_pool '[{"runner":"agy","model":"gemini-4-hydrogen-low","hint":"suite: pace carbon guard"}]'
 AUTOPILOT_PACE_FILE="$PACE_AGY" AUTOPILOT_PACE_ROLES="$ROLES_CARBON" AUTOPILOT_NONCQ_POOLS="$TEST_TMP/noncq-carbon.json" \
   run_case pace-guard --agy-bin "$STUB_AGY" --grok-bin "$STUB_GROK" --codex-bin "$STUB_CODEX"
 assert_eq "2" "$EXIT" "pace carbon guard: precondition exit ($OUT)"
@@ -319,8 +336,10 @@ assert_contains "$OUT" "pass --model to choose one" "pace carbon guard: tells th
 assert_eq "0" "$(wc -c < "$AGY_SPAWN" | tr -d " ")" "pace carbon guard: agy not spawned"
 assert_eq "0" "$(wc -c < "$GROK_ARGV" | tr -d " ")" "pace carbon guard: grok not spawned"
 assert_eq "0" "$(wc -c < "$CODEX_ARGV" | tr -d " ")" "pace carbon guard: codex not spawned"
+clear_pool
 
 # EFFORT_SENT is the value the CLI actually received.
+clear_pool
 : > "$AGY_SPAWN"
 run_case agy-effort-sent --runner agy --model gemini-4-carbon-low --effort high --agy-bin "$STUB_AGY"
 assert_eq "0" "$EXIT" "agy effort sent: exits 0 ($OUT)"
@@ -335,10 +354,12 @@ exit 1
 EOF
 chmod +x "$STUB_PI"
 printf '{}\n' > "$TEST_TMP/pi-models.json"
+clear_pool
 # a12f926b4: CN gate judges pi by ${PI_RPC_PROVIDER:-minimax}; this case needs a non-default endpoint to reach effort recording.
 PI_MODELS_JSON="$TEST_TMP/pi-models.json" PI_RPC_PROVIDER=pi-fixture-provider run_case pi-effort --runner pi --model pi-fixture --pi-bin "$STUB_PI" --timeout 15s
 assert_eq "default" "$(json_last_get "$OUT" effort)" "pi effort sent: recorded effort is default ($(json_last_get "$OUT" status) exit $EXIT)"
 
+clear_pool
 : > "$GROK_ARGV"
 run_case grok-max --runner grok --model grok-4.7 --effort max --grok-bin "$STUB_GROK"
 assert_eq "0" "$EXIT" "grok max: exits 0 ($OUT)"
@@ -346,6 +367,7 @@ grok_eff="$(argv_flag_val "$GROK_ARGV" --reasoning-effort)"
 assert_eq "$grok_eff" "$(json_last_get "$OUT" effort)" "grok max: recorded effort equals the clamp the stub received ($grok_eff)"
 
 # Negative controls: disabling a default must turn its case red (refusal instead of the cheap default).
+clear_pool
 PRE="$TEST_TMP/pre-codex"
 make_pre_tree "$PRE"
 rm -f "$PRE/scripts/dispatch-hetero.sh"
@@ -357,6 +379,7 @@ RED_OUT="$(cd "$SBX" && "$PRE/scripts/dispatch-hetero.sh" --no-verify-tip --bran
 assert_eq "2" "$RED_EXIT" "negative control: without the codex model default --runner codex is refused"
 assert_contains "$RED_OUT" "--model is required for runner 'codex'" "negative control: refusal names codex"
 
+clear_pool
 PRE2="$TEST_TMP/pre-auto"
 make_pre_tree "$PRE2"
 rm -f "$PRE2/scripts/dispatch-hetero.sh"

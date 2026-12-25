@@ -1582,6 +1582,12 @@ assert_contains "$AB9M_OUT" "diff_sha256 mismatch for generation 1" "abbrev (mut
 AB10M_OUT=$(node "$M_AB/scripts/check-phase-review-receipt.js" --ledger "$LEDGER" --phase ab10 --branch fp-h1 --phase-base "$FP_BASE" --repo-root "$FP_REPO" 2>&1); AB10M_RC=$?
 assert_exit_code "$AB10M_RC" "1" "abbrev (mutation): 10-digit receipt is red without the retry"
 assert_contains "$AB10M_OUT" "diff_sha256 mismatch for generation 1" "abbrev (mutation): 10-digit failure keeps the mismatch text"
+# Same mutant, mixed generations (9 then 10). Parameters match the ABCH_OUT run; repo must be on work.
+git -C "$FP_REPO" checkout -q work
+test "$(git -C "$FP_REPO" rev-parse --abbrev-ref HEAD)" = "work" || fail "abbrev (mutation): FP_REPO is not on work before the mixed chain"
+ABCHM_OUT=$(node "$M_AB/scripts/check-phase-review-receipt.js" --ledger "$LEDGER" --phase abchain --branch work --phase-base "$FP_BASE" --repo-root "$FP_REPO" 2>&1); ABCHM_RC=$?
+assert_exit_code "$ABCHM_RC" "1" "abbrev (mutation): mixed 9-then-10 chain is red without the retry"
+assert_contains "$ABCHM_OUT" "diff_sha256 mismatch for generation 1" "abbrev (mutation): mixed chain names generation 1"
 
 finalize_test
 

@@ -51,6 +51,9 @@ function report(dir, now, days) {
 const PENDING = '待量';
 const SUCCESS_STATUSES = ['committed', 'no_op', 'reviewed', 'success', 'authored'];
 const USAGE_TOKEN_KEYS = ['input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens', 'reasoning_tokens'];
+// A total sums the four columns below and never reasoning_tokens: that column is a share of
+// output_tokens (agy's thinking_tokens, measured), so adding it again counts the thinking twice.
+const TOTAL_TOKEN_KEYS = USAGE_TOKEN_KEYS.filter((k) => k !== 'reasoning_tokens');
 
 function reportByRole(dir, now, days) {
   const cutoff = now - days * 86400000;
@@ -113,7 +116,7 @@ function reportByRole(dir, now, days) {
     }
 
     const usage = row.usage && typeof row.usage === 'object' ? row.usage : {};
-    for (const k of USAGE_TOKEN_KEYS) {
+    for (const k of TOTAL_TOKEN_KEYS) {
       const v = usage[k];
       if (typeof v === 'number' && Number.isFinite(v) && v >= 0) {
         out.totals.tokens += v;

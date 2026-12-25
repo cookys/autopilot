@@ -772,10 +772,16 @@ emit_result() {
     # The endpoint is whatever the routing table's implementer row resolved to, not a literal.
     extra_fields="${extra_fields}, \"resolved_runner\": \"cc-shim\", \"endpoint\": \"$(json_escape "${ENDPOINT:-}")\""
   fi
-  _au_json="$(printf '{ "runner": "%s", "model": "%s", "status": "%s", "raw_log": %s, "error": %s, "selection_source": "%s", "selection_path": %s, "verification_author": %s%s }' \
+  # usage: only a runner that measured it sets AUTHOR_USAGE_JSON (the agy rail: the envelope's own
+  # usage object, or null when it could not be read); every other runner emits no usage field at all.
+  local _au_usage=""
+  if [ -n "${AUTHOR_USAGE_JSON:-}" ]; then
+    _au_usage=", \"usage\": ${AUTHOR_USAGE_JSON}"
+  fi
+  _au_json="$(printf '{ "runner": "%s", "model": "%s", "status": "%s", "raw_log": %s, "error": %s, "selection_source": "%s", "selection_path": %s, "verification_author": %s%s%s }' \
     "$(json_escape "$_pub_runner")" "$(json_escape "$MODEL")" "$(json_escape "$status")" \
     "$raw_log_json" "$error_json" "$(json_escape "$SELECTION_SOURCE")" "$selection_path_json" \
-    "$verification_author_json" "$extra_fields")"
+    "$verification_author_json" "$_au_usage" "$extra_fields")"
   printf '%s\n' "$_au_json"
   # dispatch_usage/1 ledger row (never affects the result or the exit code; lib/dispatch-usage.js). A run that was
   # refused before any model call (precondition_failed) has no run and writes no row.
@@ -2099,6 +2105,8 @@ GITCONFIG_DRIFT_KEYS=""
 GROK_CWD=""
 CCSHIM_CWD=""
 AGY_CWD=""
+AGY_ENVELOPE=""
+AGY_USAGE_FILE=""
 CNATIVE_CWD=""
 CNATIVE_ACCOUNT=0
 CNATIVE_CFG=""   # seeded credentials-only CLAUDE_CONFIG_DIR for claude-native (BL-0290)
@@ -2119,6 +2127,8 @@ cleanup() {
   declare -F codeforge_collect_claude_dir >/dev/null 2>&1 && [ -n "$CCSHIM_CWD" ] && codeforge_collect_claude_dir "$CCSHIM_CWD/.claude" || true
   [ -n "$CCSHIM_CWD" ] && rm -rf "$CCSHIM_CWD" || true
   [ -n "$AGY_CWD" ] && rm -rf "$AGY_CWD" || true
+  [ -n "$AGY_ENVELOPE" ] && rm -f "$AGY_ENVELOPE" || true
+  [ -n "$AGY_USAGE_FILE" ] && rm -f "$AGY_USAGE_FILE" || true
   [ -n "$CNATIVE_CWD" ] && rm -rf "$CNATIVE_CWD" || true
   [ -n "$CNATIVE_CFG" ] && rm -rf "$CNATIVE_CFG" || true
   [ -n "$CURSOR_CWD" ] && rm -rf "$CURSOR_CWD" || true
@@ -2774,16 +2784,46 @@ else
   if [ "${NONCLAUDE_HOME_DENY_ACTIVE:-0}" -eq 1 ] && [ "${#NONCLAUDE_HOME_DENY_BWRAP_ARGS[@]}" -gt 0 ]; then
     printf -v _agy_deny_args ' %q' "${NONCLAUDE_HOME_DENY_BWRAP_ARGS[@]}"
   fi
+  # The agy result's usage (input / output / thinking) reaches the result JSON's `usage` field, so
+  # the dispatch_usage/1 ledger row carries it. `null` until the envelope has been read; an agy run
+  # whose usage cannot be read still authors exactly as before.
+  AUTHOR_USAGE_JSON="null"
+  AGY_ENVELOPE="$(mktemp -t dispatch-author-agy-envelope-XXXXXX)" || die_precondition "cannot create the agy envelope temp file"
+  AGY_USAGE_FILE="$(mktemp -t dispatch-author-agy-usage-XXXXXX)" || die_precondition "cannot create the agy usage temp file"
+  _AGY_ENVELOPE_JS='
+const fs = require("fs");
+let env = null;
+try {
+  const line = fs.readFileSync(process.argv[1], "utf8").split("\n").filter((l) => l.trim()).pop();
+  if (line) env = JSON.parse(line);
+} catch (e) { env = null; }
+if (env && typeof env === "object" && typeof env.response === "string") {
+  const buf = Buffer.from(env.response, "utf8");
+  let off = 0;
+  while (off < buf.length) off += fs.writeSync(1, buf, off, buf.length - off);
+}
+let usage = null;
+if (env && env.usage && typeof env.usage === "object" && !Array.isArray(env.usage)) usage = env.usage;
+try { fs.writeFileSync(process.argv[2], JSON.stringify(usage)); } catch (e) { /* usage is optional */ }
+'
   {
     printf '#!/usr/bin/env bash\n'
     printf 'cd %q || exit 9\n' "$AGY_CWD"
     # The prompt travels on STDIN as stream-json (lib/agy-stream-json.js appends the stream flags and
-    # unwraps the `result` event), so there is no argv-size ceiling; the helper prints result.response.
-    printf 'exec node %q run --prompt-file %q -- bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs /dev/shm --tmpfs /run/user --bind %q %q --tmpfs %q --tmpfs %q --tmpfs %q%s --unshare-pid --die-with-parent --chdir %q %q --model %q %s --dangerously-skip-permissions --print-timeout %q\n' \
+    # re-emits the `result` event as the legacy json envelope, like dispatch-review.sh), so there is
+    # no argv-size ceiling. The envelope goes to a side file and the wrapper then prints
+    # result.response on stdout byte for byte, exactly as the response emit did, so the captured
+    # draft is unchanged; the envelope's usage lands next to it for the result JSON. The helper's
+    # exit status stays the wrapper's.
+    printf 'node %q run --prompt-file %q --emit envelope -- bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs /dev/shm --tmpfs /run/user --bind %q %q --tmpfs %q --tmpfs %q --tmpfs %q%s --unshare-pid --die-with-parent --chdir %q %q --model %q %s --dangerously-skip-permissions --print-timeout %q > %q\n' \
       "$_AUTHOR_SELF_DIR/lib/agy-stream-json.js" "$PROMPT_FILE" \
       "$AGY_CWD" "$AGY_CWD" "$AGY_STATE_LOG" "$AGY_STATE_CRASHES" "$AGY_STATE_BIN" \
       "$_agy_deny_args" \
-      "$AGY_CWD" "$AGY_BIN" "$MODEL" "${AGY_EFFORT:+--effort $AGY_EFFORT}" "$AGY_PRINT_TIMEOUT"
+      "$AGY_CWD" "$AGY_BIN" "$MODEL" "${AGY_EFFORT:+--effort $AGY_EFFORT}" "$AGY_PRINT_TIMEOUT" \
+      "$AGY_ENVELOPE"
+    printf '_agy_rc=$?\n'
+    printf 'node -e %q %q %q\n' "$_AGY_ENVELOPE_JS" "$AGY_ENVELOPE" "$AGY_USAGE_FILE"
+    printf 'exit "$_agy_rc"\n'
   } > "$RUN_SH"
   chmod +x "$RUN_SH"
   # agy ignores SIGTERM. The shared kill-after (author_kill_grace /
@@ -2798,6 +2838,21 @@ else
   author_remap_kill_exit "$AGY_TIMEOUT_START"
   set -e
   rm -rf "$RUN_SH"
+  # Usage from the envelope (never a guess): an object or null, nothing else reaches the result JSON.
+  if [ -s "$AGY_USAGE_FILE" ]; then
+    _agy_usage="$(node -e '
+      const fs = require("fs");
+      let u = null;
+      try {
+        const v = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+        if (v && typeof v === "object" && !Array.isArray(v)) u = v;
+      } catch (e) { u = null; }
+      process.stdout.write(JSON.stringify(u));
+    ' "$AGY_USAGE_FILE" 2>/dev/null || true)"
+    if [ -n "$_agy_usage" ]; then
+      AUTHOR_USAGE_JSON="$_agy_usage"
+    fi
+  fi
 fi
 
 author_note_watch

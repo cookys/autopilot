@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- 背景派工的子行程補帶 outbound_scan_report，少了它派工會沒有結果檔就停掉（Fleet-Task 01MAKP7V4X40WFAHKSXPHECZT1，no version bump）。
 - 設定目錄守門重新放寬，補回兩個判斷（Fleet-Task 01MAKWQG8ATRYRKMGTP00AWRR9，no version bump）。
 - 設定目錄守門退回前一版：「減少幾種誤擋」那次改動補審未過，先退回，其餘改動都保留（Fleet-Task 01MAKP7V4X40WFAHKSXPHECZT1，no version bump）。
 - 關卡登記表加一列別的專案的關卡 `twgame-brand-builds`，只登記、未啟用（Fleet-Task 01MAKEBFZJK854C6CSSVZQD2D9，no version bump）。

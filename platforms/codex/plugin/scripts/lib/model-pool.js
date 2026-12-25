@@ -60,7 +60,14 @@ const SECTION_KEYS = Object.freeze([
   'role_pools',
   'trio',
   'local_engines',
+  'runner_defaults',
+  'model_renames',
 ]);
+
+// Cache-forward compat: sections added after the cache format was published. An older
+// cache carries no section_sources entry for them; a missing key reads as builtin so
+// the cache stays usable (same rule local_engines got at its launch, Fleet 01MAEC9WN3).
+const CACHE_BUILTIN_MISSING = Object.freeze(['local_engines', 'runner_defaults', 'model_renames']);
 
 // fleet.model-pool/1 local_engines[].dispatch — the published local-engine row
 // (Fleet-Task 01MAEC9WN3ZTB4RSVJZH0F7F47). endpoint is a resolve-endpoint name
@@ -148,6 +155,45 @@ const BUILTIN_ROLE_POOLS = Object.freeze({
     local: [],
   },
 });
+
+// runner_defaults / model_renames (Fleet-Task 01MAPY2SXRVQSA1C3FJ4W1CZZQ): the fleet's
+// per-runner default model per role, and the published rename table. These two sections
+// degrade PER SECTION: a section that is present but broken (wrong type, an illegal model
+// id, a `from` pattern with a `*` in the middle) falls back to the builtin section with
+// one warning line and never rejects the whole feed — so neither key adds a
+// whole-document rejection condition to validate().
+const BUILTIN_RUNNER_DEFAULTS = Object.freeze({
+  agy: Object.freeze({
+    implementer: 'gemini-helium-low',
+    reviewer: 'gemini-4-neon-high',
+    author: 'gemini-4-neon-high',
+    research: 'gemini-4-neon-high',
+    'plan-review': 'gemini-4-neon-high',
+    default: 'gemini-helium-low',
+  }),
+});
+
+// `from` is either a full id or a prefix ending in exactly one `*`. First match
+// top-down wins; the rename is applied once and never chained.
+const BUILTIN_MODEL_RENAMES = Object.freeze({
+  agy: Object.freeze([
+    { from: 'gemini-4-carbon*', to: 'gemini-4-neon-high' },
+    { from: 'gemini-4-argon*', to: 'gemini-4-neon-high' },
+    { from: 'gemini-4-hydrogen-low', to: 'gemini-helium-low' },
+    { from: 'gemini-4-hydrogen-medium', to: 'gemini-helium-medium' },
+    { from: 'gemini-4-hydrogen-high', to: 'gemini-helium-high' },
+    { from: 'gemini-4-hydrogen-xhigh', to: 'gemini-helium-xhigh' },
+    { from: 'gemini-flash*', to: 'gemini-4-neon-high' },
+  ]),
+});
+
+function builtinRunnerDefaults() {
+  return JSON.parse(JSON.stringify(BUILTIN_RUNNER_DEFAULTS));
+}
+
+function builtinModelRenames() {
+  return JSON.parse(JSON.stringify(BUILTIN_MODEL_RENAMES));
+}
 
 let memo = null;
 let sourceTracePrinted = false;
@@ -431,6 +477,8 @@ function builtinSection(key) {
     case 'private_code_exceptions': return [];
     case 'role_pools': return JSON.parse(JSON.stringify(BUILTIN_ROLE_POOLS));
     case 'local_engines': return [];
+    case 'runner_defaults': return builtinRunnerDefaults();
+    case 'model_renames': return builtinModelRenames();
     case 'trio': {
       const seats = builtinTrioSeats();
       return seats ? { general: seats } : undefined;
@@ -566,9 +614,10 @@ function unpackCache(raw) {
     const doc = { ...raw.doc };
     const section_sources = {};
     for (const key of SECTION_KEYS) {
-      // Caches written before local_engines became a section carry no entry for it:
-      // a missing key reads as builtin so an older cache stays usable (Fleet 01MAEC9WN3).
-      const kind = src[key] == null && key === 'local_engines' ? 'builtin' : src[key];
+      // Caches written before a section became a section carry no entry for it: a
+      // missing key reads as builtin so an older cache stays usable
+      // (Fleet 01MAEC9WN3; runner_defaults/model_renames 01MAPY2SXRVQSA1C3FJ4W1CZZQ).
+      const kind = src[key] == null && CACHE_BUILTIN_MISSING.includes(key) ? 'builtin' : src[key];
       if (kind !== 'feed' && kind !== 'builtin') return null;
       section_sources[key] = kind;
       if (kind === 'builtin') {
@@ -814,6 +863,103 @@ function dataClassPolicy(opts = {}) {
 function repoAllowlistFamilies(opts = {}) {
   const listed = loadModelPool(opts).doc.cn_repo_allowlist_families.repo_allowlist_families;
   return Array.isArray(listed) ? listed.map(String) : [];
+}
+
+// --- runner_defaults / model_renames readers (Fleet-Task 01MAPY2SXRVQSA1C3FJ4W1CZZQ) ---
+// Per-section degradation only: a broken section warns once and falls back to the
+// builtin section; the rest of the document stays authoritative. validate() never
+// rejects a document over these two keys.
+
+const sectionWarnsPrinted = new Set();
+
+function warnSectionOnce(key, line) {
+  if (sectionWarnsPrinted.has(key)) return;
+  sectionWarnsPrinted.add(key);
+  warn(line);
+}
+
+// Model ids and runner keys are model tokens; `from` is a token or a token prefix
+// followed by exactly one trailing `*` (a `*` anywhere else is broken).
+function runnerDefaultsProblem(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return 'shape';
+  for (const runner of Object.keys(value)) {
+    if (!modelTokenOk(runner)) return 'runner';
+    const block = value[runner];
+    if (!block || typeof block !== 'object' || Array.isArray(block)) return 'runner_block';
+    for (const role of Object.keys(block)) {
+      if (!modelTokenOk(block[role])) return 'model';
+    }
+  }
+  return '';
+}
+
+function modelRenamesProblem(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return 'shape';
+  for (const runner of Object.keys(value)) {
+    if (!modelTokenOk(runner)) return 'runner';
+    const rows = value[runner];
+    if (!Array.isArray(rows)) return 'rows';
+    for (const row of rows) {
+      if (!row || typeof row !== 'object' || Array.isArray(row)) return 'row';
+      if (typeof row.from !== 'string' || typeof row.to !== 'string') return 'row';
+      if (!modelTokenOk(row.to)) return 'model';
+      if (row.from.endsWith('*')) {
+        if (!modelTokenOk(row.from.slice(0, -1))) return 'from';
+      } else if (!modelTokenOk(row.from)) {
+        return 'from';
+      }
+    }
+  }
+  return '';
+}
+
+function runnerDefaultsSection(opts = {}) {
+  const loaded = loadModelPool(opts);
+  const value = loaded.doc.runner_defaults;
+  const why = runnerDefaultsProblem(value);
+  if (why) {
+    warnSectionOnce('runner_defaults', `model-pool: warn runner_defaults invalid (${why}); using builtin`);
+    return builtinRunnerDefaults();
+  }
+  return value;
+}
+
+/**
+ * The runner's default model for <role>: the role's row first, then the runner's
+ * `default` row, else '' (the caller keeps its own default).
+ */
+function runnerDefaultModel(runner, role, opts = {}) {
+  const section = runnerDefaultsSection(opts);
+  const block = section && typeof section === 'object' ? section[String(runner || '').trim().toLowerCase()] : null;
+  if (!block || typeof block !== 'object' || Array.isArray(block)) return '';
+  const r = String(role || '').trim();
+  if (r && isNonEmptyString(block[r])) return block[r];
+  return isNonEmptyString(block.default) ? block.default : '';
+}
+
+/**
+ * The fleet rename applied to <model> for <runner>: { model, renamed_from }. First
+ * matching rule top-down wins; the rename is applied once, never chained. No match
+ * (or no usable table) returns the model unchanged with renamed_from === model.
+ */
+function renameModel(runner, model, opts = {}) {
+  const m = String(model == null ? '' : model);
+  const loaded = loadModelPool(opts);
+  let table = loaded.doc.model_renames;
+  const why = modelRenamesProblem(table);
+  if (why) {
+    warnSectionOnce('model_renames', `model-pool: warn model_renames invalid (${why}); using builtin`);
+    table = builtinModelRenames();
+  }
+  const rows = table && typeof table === 'object' ? table[String(runner || '').trim().toLowerCase()] : null;
+  if (Array.isArray(rows)) {
+    for (const row of rows) {
+      const from = String(row.from);
+      const hit = from.endsWith('*') ? m.startsWith(from.slice(0, -1)) : m === from;
+      if (hit) return { model: String(row.to), renamed_from: m };
+    }
+  }
+  return { model: m, renamed_from: m };
 }
 
 // --- local_engines[].dispatch (Fleet-Task 01MAEC9WN3ZTB4RSVJZH0F7F47) --------
@@ -1445,6 +1591,8 @@ module.exports = {
   cloudOperators,
   dataClassPolicy,
   repoAllowlistFamilies,
+  runnerDefaultModel,
+  renameModel,
   localEngines,
   dispatchCandidates,
   poolEndpoint,

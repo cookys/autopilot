@@ -105,6 +105,12 @@ function unwrapHookCommand(cmd) {
   if (typeof cmd !== 'string') return '';
   const pf = cmd.match(/^(\s*)sh\s+("(?:[^"]*\/)?hooks\/stop-aggregator-prefilter\.sh"|(?:[^\s"]*\/)?hooks\/stop-aggregator-prefilter\.sh)([\s\S]*)$/);
   if (pf) return `${pf[1]}node ${pf[2].replace('hooks/stop-aggregator-prefilter.sh', 'hooks/stop-aggregator.js')}${pf[3]}`;
+  // `sh <p>hooks/per-turn-gate-subagent.sh` is the pure-sh prefilter in front of
+  // hooks/per-turn-gate.js on SubagentStop (01MAMBYYHVJHKS97K6BDK39DBR): it execs the hook
+  // with the original stdin whenever a gate file may exist, so the line unwraps to the same
+  // node command and still counts as the hook.
+  const ps = cmd.match(/^(\s*)sh\s+("(?:[^"]*\/)?hooks\/per-turn-gate-subagent\.sh"|(?:[^\s"]*\/)?hooks\/per-turn-gate-subagent\.sh)([\s\S]*)$/);
+  if (ps) return `${ps[1]}node ${ps[2].replace('hooks/per-turn-gate-subagent.sh', 'hooks/per-turn-gate.js')}${ps[3]}`;
   const dt = cmd.match(/^(\s*)sh\s+("(?:[^"]*\/)?hooks\/dirty-protected-paths\.sh"|(?:[^\s"]*\/)?hooks\/dirty-protected-paths\.sh)([\s\S]*)$/);
   if (dt) return `${dt[1]}node ${dt[2].replace('hooks/dirty-protected-paths.sh', 'hooks/dirty-protected-paths.js')}${dt[3]}`;
   const pi = cmd.match(/^(\s*)sh\s+("(?:[^"]*\/)?hooks\/pm-intake-a\.sh"|(?:[^\s"]*\/)?hooks\/pm-intake-a\.sh)([\s\S]*)$/);

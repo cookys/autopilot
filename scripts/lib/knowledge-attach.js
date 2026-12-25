@@ -26,6 +26,11 @@
 // inline mention inside a sentence does not count). Timeout, non-zero exit, empty output or
 // stdout over the cap write nothing to <out>.
 //
+// The lookup has no machine-readable no-hit marker: its documented "nothing found" output is
+// the fixed paragraph starting with 沒有找到. When the WHOLE output is that one paragraph the
+// result is "empty" — nothing is attached and the brief stays byte-identical. A second
+// paragraph (any blank-line-separated text beyond the fixed one) is content and attaches.
+//
 // Before anything is written, the lookup output alone is scanned with the repo's own
 // scripts/lib/outbound-secret-scan.js (the same scanner the caller runs on the whole prompt,
 // so a hit there can never be caused by the attachment). The output is written to a private
@@ -118,6 +123,16 @@ function lookupScriptUsable(repo) {
 // merely mentions it inside a sentence has no marker line and must still get the lookup.
 function hasMarkerLine(text) {
   return text.split("\n").some((line) => line.trim() === MARKER);
+}
+
+// The lookup's no-hit sentence (fleet 01MAKR8EC7GDBWZSNM3TE6X9GZ): the output counts as
+// "nothing found" only when it starts with the fixed 沒有找到 prefix AND is that one
+// paragraph — a blank-line-separated second paragraph means there is real content.
+const NOT_FOUND_PREFIX = "沒有找到";
+
+function isNoHitParagraph(text) {
+  const t = text.trim();
+  return t.startsWith(NOT_FOUND_PREFIX) && !/\n[ \t]*\n/.test(t);
 }
 
 // Scan ONLY the lookup output with the same outbound-secret-scan the caller runs on the
@@ -213,6 +228,7 @@ function main() {
       if (run.status !== 0) return finish("error");
       if (fs.statSync(capFile).size > MAX_BUFFER) return finish("too_large"); // over the cap: attach nothing
       const lookupText = fs.readFileSync(capFile, "utf8");
+      if (isNoHitParagraph(lookupText)) return finish("empty");
       if (lookupText.trim().length === 0) return finish("empty");
 
       const separator = briefText.endsWith("\n") ? "\n" : "\n\n";

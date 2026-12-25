@@ -15004,9 +15004,47 @@ fi
 # to the brief here: AFTER the scaffold envelope and BEFORE the outbound scans below,
 # so the attached text is scanned with everything else the engine reads. Best effort by
 # contract — any non-"attached" result leaves PROMPT_FILE untouched and dispatches as before.
-if [ "$EXAM" -ne 1 ] && [ "${SCRATCH:-0}" -ne 1 ] && [ "${FLEET_READONLY:-0}" -ne 1 ] \
-  && [ -z "$CAMPAIGN_PROMPT_FILE" ] && [ -n "$REPO_ROOT" ] && [ -n "${PROMPT_FILE:-}" ]; then
+# Every skip path leaves a record — {"result":"skipped","reason":"<code>","bytes":0,"ms":0},
+# code exam|scratch|fleet_readonly|campaign|no_repo|no_brief (the lib adds lookup_failed) —
+# so the manifest's knowledge_lookup is never null once this section has run.
+_kl_reason=""
+if [ "$EXAM" -eq 1 ]; then _kl_reason="exam"
+elif [ "${SCRATCH:-0}" -eq 1 ]; then _kl_reason="scratch"
+elif [ "${FLEET_READONLY:-0}" -eq 1 ]; then _kl_reason="fleet_readonly"
+elif [ -n "$CAMPAIGN_PROMPT_FILE" ]; then _kl_reason="campaign"
+elif [ -z "${PROMPT_FILE:-}" ]; then _kl_reason="no_brief"
+fi
+if [ -z "$_kl_reason" ]; then
+  # The lookup's repo is --repo-root when given. Without it the rail never cd'd, so cwd
+  # is still the caller's working directory and its checkout is the repo. The resolution
+  # lives only in this local: REPO_ROOT itself stays empty — the worktree, containment
+  # and identity gates all key on that emptiness.
+  _kl_repo="$REPO_ROOT"
+  if [ -z "$_kl_repo" ]; then
+    _kl_repo="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+  fi
+  if [ -z "$_kl_repo" ]; then
+    _kl_reason="no_repo"
+  else
+  # knowledge_engine_allowed — the engine allowlist the attachment needs: one rule, one
+  # copy. The shared text lives in lib/knowledge-attach.sh (the rails that attach — this
+  # one, and dispatch-author.sh in its follow-up ticket — call the lib's); the definition
+  # kept here is byte-identical to the lib's, because
+  # hooks/tests/knowledge-attach-dispatch.test.sh extracts and exercises the rule text from
+  # this file directly. The source below activates the lib's copy; the call passes this
+  # rail's own runner state as the five arguments.
   knowledge_engine_allowed() {
+    # <runner> <local-runner> <cc-shim-local> <endpoint> <model>: the caller passes its
+    # own runner state (its LOCAL_RUNNER / RUNNER / CCSHIM_LOCAL_LANE / ENDPOINT / MODEL);
+    # an absent argument falls back to the caller's own variable of the same name, so a
+    # zero-argument call from the caller's shell state judges the same. SELF_DIR resolves
+    # to the caller's scripts dir when the caller carries one, else to this rule's own
+    # scripts dir (_KL_SELF_DIR in the lib copy).
+    local RUNNER="${1:-${RUNNER-}}" LOCAL_RUNNER="${2:-${LOCAL_RUNNER-}}" CCSHIM_LOCAL_LANE="${3:-${CCSHIM_LOCAL_LANE-}}" ENDPOINT="${4:-${ENDPOINT-}}" MODEL="${5:-${MODEL-}}"
+    local SELF_DIR="${SELF_DIR:-$_KL_SELF_DIR}"
+    # local_sandbox_endpoint_listed is loaded by the caller (scripts/lib/local-sandbox-endpoint.sh);
+    # absent here, the local seat cannot be judged listed — refuse the attachment, do not error.
+    declare -F local_sandbox_endpoint_listed >/dev/null 2>&1 || return 1
     # Local seats attach only when the endpoint is non-empty and listed.
     # local_sandbox_endpoint_listed: 0 listed, 1 not listed, 2 registry unreadable.
     # Both 1 and 2 refuse the attachment (engine_not_allowed); the dispatch continues.
@@ -15033,44 +15071,36 @@ if [ "$EXAM" -ne 1 ] && [ "${SCRATCH:-0}" -ne 1 ] && [ "${FLEET_READONLY:-0}" -n
     esac
     return 0
   }
+  # shellcheck source=/dev/null
+  . "$SELF_DIR/lib/knowledge-attach.sh"
+  _kl_engine_allowed=0
+  knowledge_engine_allowed "$RUNNER" "${LOCAL_RUNNER:-0}" "${CCSHIM_LOCAL_LANE:-0}" "${ENDPOINT:-}" "${MODEL:-}" && _kl_engine_allowed=1
+  # The temp is registered for the trap reap before the attach window (same as before
+  # the split): a signal mid-attach must not leave a prompt temp behind.
   KNOWLEDGE_PROMPT_FILE="$(mktemp -t 'dispatch-hetero-knowledge-prompt-XX''XX''XX')"
-  if ! knowledge_engine_allowed; then
-    _kl_result_json='{"result":"engine_not_allowed","bytes":0,"ms":0}'
-    _kl_rc=0
-    echo 'knowledge-lookup: attachment omitted: engine not allowed' >&2
-  else
-  _kl_result_json="$(node "$SELF_DIR/lib/knowledge-attach.js" \
-    --repo "$REPO_ROOT" --brief "$PROMPT_FILE" --out "$KNOWLEDGE_PROMPT_FILE" --timeout-ms 2000 2>/dev/null)" \
-    && _kl_rc=0 || _kl_rc=$?
-  fi
-  _kl_attached=0
-  if [ "$_kl_rc" -eq 0 ] && [ -n "$_kl_result_json" ]; then
-    KNOWLEDGE_LOOKUP_MANIFEST_JSON="$_kl_result_json"
-    case "$_kl_result_json" in
-      *'"result":"attached"'*) _kl_attached=1 ;;
-      *'"result":"scan_hit"'*)
-        # Rule names only (knowledge-attach.js restricts them to the scanner's fixed list).
-        _kl_rules="$(printf '%s' "$_kl_result_json" | sed -n 's/.*"rules":\["\([a-z0-9_",]*\)"\].*/\1/p' | tr -d '"')"
-        echo "knowledge-lookup: attachment omitted: secret scan (rule: ${_kl_rules:-unknown})" >&2
-        unset _kl_rules ;;
-      *'"result":"too_large"'*) echo 'knowledge-lookup: attachment omitted: output exceeds 16384 bytes' >&2 ;;
-    esac
-  fi
+  knowledge_attach_brief "$_kl_repo" "$PROMPT_FILE" "$SELF_DIR/lib" "$_kl_engine_allowed" "$KNOWLEDGE_PROMPT_FILE"
+  unset _kl_engine_allowed
+  [ -n "$KL_RESULT_JSON" ] && KNOWLEDGE_LOOKUP_MANIFEST_JSON="$KL_RESULT_JSON"
   # Attached text must not leave via the engine's web search or web fetch.
   # 0 on every other path, including a re-dispatch that judges again.
   KNOWLEDGE_NO_WEB=0
-  if [ "$_kl_attached" -eq 1 ]; then
+  if [ "$KL_ATTACHED" -eq 1 ]; then
     KNOWLEDGE_NO_WEB=1
-    PROMPT_FILE="$KNOWLEDGE_PROMPT_FILE"
+    KNOWLEDGE_PROMPT_FILE="$KL_NEW_PROMPT_FILE"
+    PROMPT_FILE="$KL_NEW_PROMPT_FILE"
   else
-    # Not attached: the temp is an empty mktemp no engine reads — reap it now, so a
-    # non-attach leaves no temp behind (fleet 01MAKR8EC7GDBWZSNM3TE6X9GZ). An attached one
-    # IS the prompt and is reaped with the runner prompt temps at their cleanup sites.
-    [ -n "$KNOWLEDGE_PROMPT_FILE" ] && rm -f "$KNOWLEDGE_PROMPT_FILE"
+    # Not attached: knowledge_attach_brief already reaped the temp (a non-attach
+    # leaves no temp behind); an attached one IS the prompt and is reaped with the
+    # runner prompt temps at their cleanup sites.
     KNOWLEDGE_PROMPT_FILE=""
   fi
-  unset _kl_rc _kl_result_json _kl_attached
+  unset KL_ATTACHED KL_NEW_PROMPT_FILE KL_RESULT_JSON
+  fi
 fi
+if [ -n "$_kl_reason" ]; then
+  KNOWLEDGE_LOOKUP_MANIFEST_JSON="{\"result\":\"skipped\",\"reason\":\"$_kl_reason\",\"bytes\":0,\"ms\":0}"
+fi
+unset _kl_reason _kl_repo
 
 if [ "${SCRATCH:-0}" -eq 1 ]; then
   SCRATCH_FINAL_PROMPT="$SCRATCH_WORK_DIR/final-prompt.md"

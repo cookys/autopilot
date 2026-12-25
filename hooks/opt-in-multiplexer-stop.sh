@@ -59,8 +59,9 @@ while :; do case $r in :*|' '*|"$tab"*) r=${r#?} ;; *) break ;; esac; done
 case $r in \"*) cwd=${r#\"}; cwd=${cwd%%\"*} ;; esac
 case $cwd in ''|*[\\]*) idle=0 ;; esac
 case $cwd in /*) ;; *) idle=0 ;; esac
-if [ "$idle" = 1 ] && [ -r "$ROOT/hooks/_shared/pm-seat.sh" ] \
-  && [ -r "$ROOT/hooks/_shared/pm-console-walk.sh" ]; then
+# Either shared helper unreadable: the seat/console judgment cannot run — doubt, node.
+[ -r "$ROOT/hooks/_shared/pm-seat.sh" ] && [ -r "$ROOT/hooks/_shared/pm-console-walk.sh" ] || idle=0
+if [ "$idle" = 1 ]; then
   . "$ROOT/hooks/_shared/pm-seat.sh"
   . "$ROOT/hooks/_shared/pm-console-walk.sh"
   pm_console_walk "$cwd"

@@ -194,4 +194,31 @@ else
   assert_eq "$(node_starts)" 1 "f2 unreadable config: node starts"
 fi
 
+# --- shared helpers unreadable: doubt, node starts ---------------------------------
+# The multiplexer gate's last condition reads two shared files. A copy of the plugin tree
+# (hooks/tests/lib/plugin-copy.js, the fresh-host-boot.test.sh practice) loses one file at a
+# time; every other "no node" condition holds, and the spec's "any doubt starts node" must
+# still hold. The copy with both helpers intact is the control: it is no doubt.
+PLG="$TEST_TMP/plugin-copy"
+node -e 'require(process.argv[1] + "/hooks/tests/lib/plugin-copy").copyPlugin(process.argv[1], process.argv[2]);' \
+  "$REPO_ROOT" "$PLG"
+run2 "$P2" CLAUDE_PLUGIN_ROOT="$PLG"
+assert_eq "$(node_starts)" 0 "plugin copy with helpers intact: no node (the copy itself is no doubt)"
+
+rm "$PLG/hooks/_shared/pm-seat.sh"
+run2 "$P2" CLAUDE_PLUGIN_ROOT="$PLG"
+assert_eq "$(node_starts)" 1 "f2 pm-seat.sh missing: node starts"
+cp "$REPO_ROOT/hooks/_shared/pm-seat.sh" "$PLG/hooks/_shared/pm-seat.sh"
+
+rm "$PLG/hooks/_shared/pm-console-walk.sh"
+run2 "$P2" CLAUDE_PLUGIN_ROOT="$PLG"
+assert_eq "$(node_starts)" 1 "f2 pm-console-walk.sh missing: node starts"
+
+# Filter 1 pins the same rule for its shared helper: live-dir-candidates.sh missing is
+# doubt even with a fresh stamp (the one case that otherwise exits 0 without node).
+stamp fresh "scan-0123456789abcdef-$SID.json"
+rm "$PLG/hooks/_shared/live-dir-candidates.sh"
+run1 "$P1" CLAUDE_PLUGIN_ROOT="$PLG"
+assert_eq "$(node_starts)" 1 "f1 live-dir-candidates.sh missing: node starts"
+
 finalize_test

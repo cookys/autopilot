@@ -3,12 +3,19 @@
 // hook-usage-report.js — read-only report over the pulled hook_usage/1 packs (Node built-ins only, no network, no writes).
 //
 //   node scripts/hook-usage-report.js [--hours 24] [--dir <dir>] [--by-seat] [--json]
+//   node scripts/hook-usage-report.js --daily [--days 30] [--dir <dir>] [--json]
 //
 // Reads every hook-usage-*.jsonl in --dir and (one level down) in its subdirectories; with no --dir, the usage-inbox-pull.js
 // inbox (<state dir>/usage-inbox, one subdirectory per host). One line = one hour x one seat x one hook
 // (schema hook_usage/1; pulled from `hook-usage <host> <YYYY-MM-DD> ref=<sha256>` messages). One report row per
 // (host, account=os_user, hook[, seat when --by-seat]): runs, blocked, timeouts, fail_open (沒判完放行), CPU seconds,
 // median ms, p95 ms; --by-seat inserts the seat column after the account. Rows sort by host, then CPU seconds descending.
+//
+// --daily reads the local daily rows instead (schema hook_daily/1, <UTC-date>.jsonl written by hook-usage-rollup.js; with
+// no --dir, <state dir>/hook-usage/daily): one line per hook over the last --days N days — runs, blocked, warned, median ms,
+// max ms and the number of days that actually have a row for the hook (fewer than N print as-is). A blocked/warned the
+// process rows cannot show stays null and prints 量不到; median/max without duration data are null too (never 0). The
+// median is the median of the days' grouped-approximation medians — itself an ESTIMATE (估計值), see below.
 //
 // Overlapping day packs: the same (host, account, seat, hook, hour, in_chain) appears in several pulled packs; the row with
 // the LARGER runs wins — rows are never added across packs. Rows for different hours or in_chain values do add up.
@@ -33,7 +40,9 @@ const STALE_MS = 26 * 3600000;
 const NO_DATA = '無資料';
 
 function parseArgs(argv) {
-  const o = { hours: 24, dir: null, bySeat: false, json: false };
+  const o = { hours: 24, dir: null, bySeat: false, json: false, daily: false, days: 30 };
+  let hoursGiven = false;
+  let daysGiven = false;
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     const next = () => { const v = argv[i + 1]; if (v === undefined || v.startsWith('--')) throw new RangeError(`${a} needs a value`); i += 1; return v; };
@@ -41,11 +50,21 @@ function parseArgs(argv) {
       const v = next();
       if (!/^\d+$/.test(v)) throw new RangeError('--hours must be a non-negative integer');
       o.hours = Number(v);
+      hoursGiven = true;
     } else if (a === '--dir') o.dir = next();
     else if (a === '--by-seat') o.bySeat = true;
     else if (a === '--json') o.json = true;
-    else throw new RangeError(`unknown argument ${a}`);
+    else if (a === '--daily') o.daily = true;
+    else if (a === '--days') {
+      const v = next();
+      if (!/^\d+$/.test(v) || Number(v) < 1) throw new RangeError('--days must be a positive integer');
+      o.days = Number(v);
+      daysGiven = true;
+    } else throw new RangeError(`unknown argument ${a}`);
   }
+  if (o.daily && hoursGiven) throw new RangeError('use --hours or --daily, not both');
+  if (daysGiven && !o.daily) throw new RangeError('--days needs --daily');
+  if (o.daily && o.bySeat) throw new RangeError('--daily reports per hook; --by-seat does not apply');
   return o;
 }
 
@@ -214,6 +233,102 @@ function build(dir, hours, bySeat, now) {
 const fmtMs = (v) => (v === null ? NO_DATA : String(r1(v)));
 const fmtCpu = (v) => String(r2(v));
 
+// ---- --daily: per-hook totals over the local hook_daily/1 day files ----------------------------------------
+
+// Parse one hook_daily/1 line, or null when bad (unparseable / wrong schema / missing fields).
+function parseDailyRow(line) {
+  if (!line.trim()) return null;
+  let r;
+  try { r = JSON.parse(line); } catch (_) { return null; }
+  if (!r || typeof r !== 'object' || r.schema !== 'hook_daily/1') return null;
+  if (typeof r.day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(r.day) || Number.isNaN(Date.parse(`${r.day}T00:00:00Z`))) return null;
+  if (typeof r.hook !== 'string' || !r.hook || typeof r.host !== 'string' || !r.host || typeof r.os_user !== 'string' || !r.os_user) return null;
+  const numOrNull = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+  return {
+    day: r.day, host: r.host, os_user: r.os_user, hook: r.hook,
+    seat: typeof r.seat === 'string' && r.seat ? r.seat : '(unknown)',
+    runs: numOrNull(r.runs) || 0, blocked: numOrNull(r.blocked), warned: numOrNull(r.warned),
+    median_ms: numOrNull(r.median_ms), max_ms: numOrNull(r.max_ms),
+  };
+}
+
+function readDaily(dir) {
+  const rows = [];
+  let bad = 0;
+  let names = [];
+  try { names = fs.readdirSync(dir); } catch (_) { return { rows, bad }; }
+  for (const name of names.sort()) {
+    if (!/^\d{4}-\d{2}-\d{2}\.jsonl$/.test(name)) continue;
+    let text;
+    try { text = fs.readFileSync(path.join(dir, name), 'utf8'); } catch (_) { continue; }
+    for (const line of text.split('\n')) {
+      if (!line.trim()) continue;
+      const row = parseDailyRow(line);
+      if (row) rows.push(row); else bad += 1;
+    }
+  }
+  return { rows, bad };
+}
+
+// Median (nearest-rank) of plain numbers, or null without any.
+function medianOf(values) {
+  if (values.length === 0) return null;
+  const s = [...values].sort((a, b) => a - b);
+  return s[Math.max(1, Math.ceil(0.5 * s.length)) - 1];
+}
+
+// One row per hook over the last `days` day buckets (the newest day in the data, or today, ends the
+// window). blocked/warned stay null when every day's row is null (the process rows carry no
+// verdict); median/max over the days' non-null values, null without any.
+function buildDaily(dir, days, now) {
+  const { rows, bad } = readDaily(dir);
+  if (rows.length === 0) return { no_data: true, bad_lines: bad };
+  const horizon = rows.reduce((m, r) => (r.day > m ? r.day : m), new Date(now).toISOString().slice(0, 10));
+  const from = new Date(`${horizon}T00:00:00Z`);
+  from.setUTCDate(from.getUTCDate() - (days - 1));
+  const fromDay = from.toISOString().slice(0, 10);
+  const inWindow = rows.filter((r) => r.day >= fromDay && r.day <= horizon);
+  if (inWindow.length === 0) return { no_data: true, bad_lines: bad };
+  const groups = new Map();
+  for (const r of inWindow) {
+    let g = groups.get(r.hook);
+    if (!g) { g = { hook: r.hook, runs: 0, blocked: null, warned: null, medians: [], max: null, days: new Set() }; groups.set(r.hook, g); }
+    g.runs += r.runs;
+    if (r.blocked !== null) g.blocked = (g.blocked || 0) + r.blocked;
+    if (r.warned !== null) g.warned = (g.warned || 0) + r.warned;
+    if (r.median_ms !== null) g.medians.push(r.median_ms);
+    if (r.max_ms !== null && (g.max === null || r.max_ms > g.max)) g.max = r.max_ms;
+    g.days.add(r.day);
+  }
+  const hooks = [...groups.values()].map((g) => {
+    const median = medianOf(g.medians);
+    return {
+      hook: g.hook, runs: g.runs, blocked: g.blocked, warned: g.warned,
+      median_ms: median === null ? null : r1(median), max_ms: g.max === null ? null : r1(g.max),
+      days: g.days.size,
+    };
+  });
+  hooks.sort((a, b) => b.runs - a.runs || (a.hook < b.hook ? -1 : a.hook > b.hook ? 1 : 0));
+  return {
+    no_data: false, bad_lines: bad, days,
+    window: { from: fromDay, to: horizon },
+    covered_days: Math.min(days, [...new Set(inWindow.map((r) => r.day))].length),
+    hooks,
+  };
+}
+
+function renderDaily(rep) {
+  if (rep.no_data) return `${NO_DATA}\n`;
+  const L = [];
+  L.push(`hook 每日用量報告（近 ${rep.days} 天：${rep.window.from} ～ ${rep.window.to} UTC，實際 ${rep.covered_days} 天有資料；中位為每日分組近似值的中位）`);
+  L.push('hook\t次數\t擋下\t警告\t中位ms\t最久ms\t天數');
+  for (const g of rep.hooks) {
+    L.push([g.hook, g.runs, g.blocked === null ? '量不到' : g.blocked, g.warned === null ? '量不到' : g.warned,
+      g.median_ms === null ? '量不到' : g.median_ms, g.max_ms === null ? '量不到' : g.max_ms, g.days].join('\t'));
+  }
+  return `${L.join('\n')}\n`;
+}
+
 function renderText(rep, bySeat) {
   if (rep.no_data) return `${NO_DATA}\n`;
   const L = [];
@@ -242,8 +357,19 @@ function main(argv, env) {
   let o;
   try { o = parseArgs(argv); } catch (e) { process.stderr.write(`hook-usage-report: ${e.message}\n`); return 2; }
   const now = /^\d+$/.test(String(env.HOOK_USAGE_REPORT_NOW || '')) ? Number(env.HOOK_USAGE_REPORT_NOW) : Date.now();
+  let rep;
+  if (o.daily) {
+    const dir = o.dir || path.join(stateDir(env), 'hook-usage', 'daily');
+    rep = buildDaily(dir, o.days, now);
+    if (o.json) process.stdout.write(`${JSON.stringify(rep)}\n`);
+    else {
+      process.stdout.write(renderDaily(rep));
+      if (rep.bad_lines > 0) process.stderr.write(`hook-usage-report: 略過壞列 ${rep.bad_lines} 行\n`);
+    }
+    return rep.no_data ? 2 : 0;
+  }
   const dir = o.dir || path.join(stateDir(env), 'usage-inbox');
-  const rep = build(dir, o.hours, o.bySeat, now);
+  rep = build(dir, o.hours, o.bySeat, now);
   if (o.json) process.stdout.write(`${JSON.stringify(rep)}\n`);
   else {
     process.stdout.write(renderText(rep, o.bySeat));
@@ -252,6 +378,6 @@ function main(argv, env) {
   return rep.no_data ? 2 : 0;
 }
 
-module.exports = { main, build, quantile, parseRow };
+module.exports = { main, build, buildDaily, quantile, parseRow, parseDailyRow };
 
 if (require.main === module) process.exitCode = main(process.argv.slice(2), process.env);

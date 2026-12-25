@@ -196,7 +196,11 @@ test('no content leaks: fake commands, paths, sessions and digests stay out of t
   ]);
   rollup.roll(env, now);
   const dir = path.join(auto, 'hook-usage');
-  const text = fs.readdirSync(dir).map((n) => fs.readFileSync(path.join(dir, n), 'utf8')).join('');
+  const walk = (d) => fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => {
+    const p = path.join(d, e.name);
+    return e.isDirectory() ? walk(p) : [p];
+  });
+  const text = walk(dir).map((p) => fs.readFileSync(p, 'utf8')).join('');
   for (const needle of ['/srv/fake/secret-project', '/etc/passwd', 'sess-abc123', 'Bash', 'deadbeef', '0123456789abcdef']) {
     assert.equal(text.includes(needle), false, `output must not contain ${needle}`);
   }
@@ -234,11 +238,21 @@ test('run twice: byte-identical day files', () => {
     { hook: 'g', result: 'block', seconds: 3, at: isoAt(now, 2) },
   ]);
   writeRows(auto, 'gate-events.jsonl', [{ at, gate: 'g', seat: '', result: 'deny', ms: 100 }]);
+  // Every file under hook-usage/ (hourly day files and the daily/ rows), not the directory entries.
+  const snapshot = (root) => {
+    const out = [];
+    for (const entry of fs.readdirSync(root, { withFileTypes: true }).sort((a, b) => a.name < b.name ? -1 : 1)) {
+      const p = path.join(root, entry.name);
+      if (entry.isDirectory()) out.push(...snapshot(p).map(([n, c]) => [`${entry.name}/${n}`, c]));
+      else out.push([entry.name, fs.readFileSync(p, 'utf8')]);
+    }
+    return out;
+  };
   rollup.roll(env, now);
-  const dir = path.join(auto, 'hook-usage');
-  const before = fs.readdirSync(dir).sort().map((n) => [n, fs.readFileSync(path.join(dir, n), 'utf8')]);
+  const before = snapshot(path.join(auto, 'hook-usage'));
+  assert.ok(before.some(([n]) => n.startsWith('daily/')), 'the roll wrote daily rows too');
   rollup.roll(env, now);
-  const after = fs.readdirSync(dir).sort().map((n) => [n, fs.readFileSync(path.join(dir, n), 'utf8')]);
+  const after = snapshot(path.join(auto, 'hook-usage'));
   assert.deepEqual(after, before);
   // 反例: accumulating into the stored row (runs += instead of the per-row max merge) makes the
   // second run double every counter and the byte comparison red.
@@ -546,4 +560,330 @@ test('legacy rows without a pid: members of one chain process are one counter, o
   assert.equal(total(rollup, m1, m2, 60000), 3, 'a minute apart: two chain processes');
   assert.equal(total(rollup, 'solo-a', 'solo-b', 500), 3, 'not chain members: two processes');
   assert.equal(total(mutantRollup(': legacyGroup(hook);', ': `h:${hook}`;'), m1, m2, 500), 3, 'negative control: grouping by hook adds the snapshots');
+});
+
+// ---- daily rows (單 01MA6CR59EE13MR5XBR6A7CWF4) ----------------------------------------------------------------------
+
+function readDailyRows(auto) {
+  const dir = path.join(auto, 'hook-usage', 'daily');
+  const out = [];
+  let names = [];
+  try { names = fs.readdirSync(dir); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+  for (const name of names.filter((n) => /^\d{4}-\d{2}-\d{2}\.jsonl$/.test(n))) {
+    for (const line of fs.readFileSync(path.join(dir, name), 'utf8').split('\n')) {
+      if (line.trim()) out.push(JSON.parse(line));
+    }
+  }
+  return out.sort((a, b) => `${a.day}\u0000${a.hook}\u0000${a.seat}`.localeCompare(`${b.day}\u0000${b.hook}\u0000${b.seat}`));
+}
+
+test('daily rows: one per day × hook × seat, numbers and names only, hourly rows keep their shape', () => {
+  const { auto, env } = sandbox();
+  const now = Date.UTC(2026, 11, 25, 12, 0, 0); // 23:30 UTC on the 24th and 00:30 UTC on the 25th: two day files
+  const late = new Date(now - 13 * 3600000); late.setUTCMinutes(30, 0, 0);
+  const early = new Date(now - 12 * 3600000); early.setUTCMinutes(30, 0, 0);
+  writeRows(auto, 'guard-stats.jsonl', [
+    { hook: 'g', result: 'block', seconds: 2, at: late.toISOString(), seat: 's1' },
+    { hook: 'g', result: 'allow', seconds: 1, at: early.toISOString(), seat: 's1' },
+  ]);
+  rollup.roll(env, now);
+  const daily = readDailyRows(auto);
+  assert.deepEqual([...new Set(daily.map((r) => r.day))].sort(), ['2026-12-24', '2026-12-25'], 'the UTC day boundary splits the rows');
+  const day24 = daily.find((r) => r.day === '2026-12-24');
+  assert.equal(day24.runs, 1);
+  assert.equal(day24.blocked, 1);
+  assert.equal(day24.schema, 'hook_daily/1');
+  assert.equal(day24.seat, 's1');
+  assert.match(day24.day, /^\d{4}-\d{2}-\d{2}$/);
+  const text = JSON.stringify(daily);
+  assert.equal(/T\d{2}:/.test(text), false, 'daily rows carry the date only, no hour/minute fields');
+  // The hourly rows still carry their own shape (schema hook_usage/1, hour field).
+  const hourly = readAllRows(auto);
+  assert.equal(hourly.filter((r) => r.schema === 'hook_usage/1').length, 2);
+  assert.equal(hourly.reduce((a, r) => a + r.runs, 0), 2);
+  // 反例: bucketing by local time (or by the raw row's hour only) puts both rows in one day file.
+});
+
+test('daily rows for the process-row-only hooks: runs from the member names, verdicts and durations null (never 0)', () => {
+  const { auto, env } = sandbox();
+  const now = Date.now();
+  const at = isoAt(now, 1);
+  // The ten hooks the guard/gate rows do not record: state-checkpoint runs standalone (its own
+  // process row names itself), the chain process names the members that ran.
+  writeRows(auto, 'guard-stats.jsonl', [
+    { kind: 'proc', hook: 'state-checkpoint', at, pid: 1, cpu_s: 0.1, child_cpu_s: 0, members: ['state-checkpoint'] },
+    { kind: 'proc', hook: 'post-tool-chain', at, pid: 2, cpu_s: 1, child_cpu_s: 0, members: ['intent-capture', 'log-error', 'audit-log', 'context-budget', 'lease-progress-emit', 'opt-in-multiplexer', 'failure-escalation', 'suggest-compact', 'cost-tracker'] },
+  ]);
+  rollup.roll(env, now);
+  const daily = readDailyRows(auto);
+  const runsOf = (hook) => daily.find((r) => r.hook === hook).runs;
+  for (const hook of ['state-checkpoint', 'intent-capture', 'log-error', 'audit-log', 'context-budget', 'lease-progress-emit', 'opt-in-multiplexer', 'failure-escalation', 'suggest-compact', 'cost-tracker']) {
+    assert.equal(runsOf(hook), 1, `${hook} ran once and its daily row says so`);
+  }
+  const procOnly = daily.find((r) => r.hook === 'intent-capture');
+  assert.equal(procOnly.blocked, null, 'process rows carry no verdict: null');
+  assert.equal(procOnly.warned, null, 'process rows carry no verdict: null');
+  assert.equal(procOnly.median_ms, null, 'no duration data: null, not 0');
+  assert.equal(procOnly.max_ms, null, 'no duration data: null, not 0');
+  // The fast path's rows carry members: [] and count nothing; a hook skipped without loading has no
+  // runs (a process row without a members field counts none either — no default to [hook]).
+  // 反例: defaulting a proc row's members to [hook] (or counting the empty array) turns this red.
+  const again = (() => {
+    const { auto: a2, env: e2 } = sandbox();
+    writeRows(a2, 'guard-stats.jsonl', [{ kind: 'proc', hook: 'fleet-send-work-order-guard', at, pid: 9, cpu_s: 0.1, child_cpu_s: 0 }]);
+    rollup.roll(e2, now);
+    return readDailyRows(a2).find((r) => r.hook === 'fleet-send-work-order-guard');
+  })();
+  assert.equal(again.runs, 0, 'a process row without member names counts no run');
+  // 反例: reading blocked off the proc row's exit code (or writing 0 instead of null) breaks the null assertions.
+});
+
+test('daily runs: guard rows and process rows together count once (negative control: always adding the members doubles)', () => {
+  const now = Date.now(); const at = isoAt(now, 1);
+  const proc = (hook, members) => ({ kind: 'proc', hook, at, pid: 1, cpu_s: 0.1, child_cpu_s: 0, members });
+  const read = (lib) => {
+    const { auto, env } = sandbox();
+    // secret-output-redact writes its own guard rows AND is named in the chain's proc row.
+    writeRows(auto, 'guard-stats.jsonl', [
+      proc('post-tool-chain', ['secret-output-redact', 'intent-capture']),
+      { hook: 'secret-output-redact', result: 'allow', seconds: 0.1, at },
+      { hook: 'secret-output-redact', result: 'block', seconds: 0.1, at },
+    ]);
+    lib.roll(env, now);
+    const daily = readDailyRows(auto);
+    return [daily.find((r) => r.hook === 'secret-output-redact').runs, daily.find((r) => r.hook === 'intent-capture').runs];
+  };
+  assert.deepEqual(read(rollup), [2, 1], 'the guard rows already cover the executions: the member name adds nothing');
+  assert.deepEqual(read(mutantRollup('? row.runs : procN;', '? row.runs + procN : procN;')), [3, 1], 'negative control: adding member names on top of guard runs double counts');
+});
+
+test('daily rows across rotation and reruns: counts never shrink, reruns are byte-identical', () => {
+  const { auto, env } = sandbox();
+  const now = Date.UTC(2026, 11, 25, 23, 0, 0); // both hours land on 2026-12-25 UTC
+  const h1 = isoAt(now, 20, 10);
+  const h2 = isoAt(now, 5, 10);
+  const proc = (hook, members, at) => JSON.stringify({ kind: 'proc', hook, at, pid: 1, cpu_s: 0.1, child_cpu_s: 0, members });
+  // intent-capture ran twice at h1 (the chain named it), once at h2 — one day, three runs.
+  fs.writeFileSync(path.join(auto, 'guard-stats.jsonl'), [
+    proc('post-tool-chain', ['intent-capture', 'audit-log'], h1),
+    proc('post-tool-chain', ['intent-capture', 'audit-log'], h1),
+    proc('post-tool-chain', ['intent-capture'], h2),
+  ].join('\n') + '\n');
+  rollup.roll(env, now);
+  const day = readDailyRows(auto).find((r) => r.hook === 'intent-capture');
+  assert.equal(day.runs, 3);
+  // Both raw files rotate away (the rows exist only in the stored day/daily files now).
+  fs.renameSync(path.join(auto, 'guard-stats.jsonl'), path.join(auto, 'guard-stats.jsonl.1'));
+  fs.renameSync(path.join(auto, 'guard-stats.jsonl.1'), path.join(auto, 'guard-stats.jsonl.1.bak'));
+  rollup.roll(env, now);
+  const kept = readDailyRows(auto).find((r) => r.hook === 'intent-capture');
+  assert.equal(kept.runs, 3, 'the stored daily row survives the rotation untouched');
+  // A rerun on unchanged input stays byte-identical (the merge keeps the stored row).
+  const file = path.join(auto, 'hook-usage', 'daily', '2026-12-25.jsonl');
+  const before = fs.readFileSync(file, 'utf8');
+  rollup.roll(env, now);
+  assert.equal(fs.readFileSync(file, 'utf8'), before);
+  // 反例: rebuilding the daily file from the empty recompute (no max-merge against the stored rows)
+  // drops the day to runs 0 — exactly what the rotation forbids.
+});
+
+test('daily retention: own daily files older than 30 days are deleted, foreign files and the hourly files stay', () => {
+  const { auto, env } = sandbox();
+  const now = Date.now();
+  const hourlyDir = path.join(auto, 'hook-usage');
+  const dailyDir = path.join(hourlyDir, 'daily');
+  fs.mkdirSync(dailyDir, { recursive: true });
+  const oldDay = new Date(now - 40 * 86400000).toISOString().slice(0, 10);
+  const recentDay = new Date(now - 3 * 86400000).toISOString().slice(0, 10);
+  const dailyRow = (day) => JSON.stringify({ schema: 'hook_daily/1', day, host: 'h', os_user: 'u', seat: 's', hook: 'g', runs: 1, blocked: null, warned: null, median_ms: null, max_ms: null }) + '\n';
+  fs.writeFileSync(path.join(dailyDir, `${oldDay}.jsonl`), dailyRow(oldDay));
+  fs.writeFileSync(path.join(dailyDir, `${recentDay}.jsonl`), dailyRow(recentDay));
+  fs.writeFileSync(path.join(dailyDir, `${oldDay}.notes.jsonl`), 'not ours\n');
+  fs.writeFileSync(path.join(dailyDir, `${oldDay}-foreign.jsonl`), 'not ours\n');
+  // An hourly file at the same old date: the 14-day hourly rule deletes it — the daily prune must
+  // not keep it alive and the hourly prune must not touch the daily directory.
+  fs.writeFileSync(path.join(hourlyDir, `${oldDay}.jsonl`), JSON.stringify({ schema: 'hook_usage/1', hour: `${oldDay}T00:00:00Z` }) + '\n');
+  rollup.roll(env, now);
+  assert.equal(fs.existsSync(path.join(dailyDir, `${oldDay}.jsonl`)), false, 'own daily file, 40 days old: deleted at 30');
+  assert.equal(fs.existsSync(path.join(dailyDir, `${recentDay}.jsonl`)), true, 'recent: kept');
+  assert.equal(fs.existsSync(path.join(dailyDir, `${oldDay}.notes.jsonl`)), true, 'not a day-file name: untouched');
+  assert.equal(fs.existsSync(path.join(dailyDir, `${oldDay}-foreign.jsonl`)), true, 'not a day-file name: untouched');
+  assert.equal(fs.existsSync(path.join(hourlyDir, `${oldDay}.jsonl`)), false, 'the hourly file is 40 days old: the 14-day hourly prune deletes it');
+  // 反例: pruning the daily directory by name only (no schema check) would delete a foreign file.
+});
+
+test('hourly max_ms and the daily maximum: measured values only, old rows without the field stay null', () => {
+  const { auto, env } = sandbox();
+  const now = Date.now();
+  const at1 = isoAt(now, 1); // hour H: guard rows 100 ms and 1500 ms, gate row 800 ms (dropped under rule a)
+  const at2 = isoAt(now, 2); // hour H-1: gate row 500 ms under another hook
+  writeRows(auto, 'guard-stats.jsonl', [
+    { hook: 'g', result: 'allow', seconds: 0.1, at: at1 },
+    { hook: 'g', result: 'allow', seconds: 1.5, at: at1 },
+    { hook: 'g2', result: 'allow', seconds: 0.2, at: at1 },
+  ]);
+  writeRows(auto, 'gate-events.jsonl', [
+    { at: at1, gate: 'g', seat: '', result: 'deny', ms: 800 },
+    { at: at2, gate: 'g3', seat: '', result: 'allow', ms: 500 },
+  ]);
+  rollup.roll(env, now);
+  const hourly = readAllRows(auto);
+  const g = hourly.find((r) => r.hook === 'g');
+  assert.equal(g.max_ms, 1500, 'the hourly max is the measured maximum (rule a: only the guard rows count)');
+  const g3 = hourly.find((r) => r.hook === 'g3');
+  assert.equal(g3.max_ms, 500);
+  const daily = readDailyRows(auto);
+  assert.equal(daily.find((r) => r.hook === 'g').max_ms, 1500, 'the daily max is the day\'s largest hourly max');
+  assert.equal(daily.find((r) => r.hook === 'g3').max_ms, 500);
+  assert.equal(daily.find((r) => r.hook === 'g').median_ms, 98.70149282610821, 'median from the merged hist (buckets 26 and 42), geometric bucket midpoint');
+  // A stored hourly row and a stored daily row without max_ms (written by the previous version):
+  // the merge keeps them null when no measurement exists, and the measured value when it does.
+  const { auto: a2, env: e2 } = sandbox();
+  const now2 = Date.UTC(2026, 11, 25, 12, 0, 0);
+  const hour2 = rollup.hourOf(isoAt(now2, 1));
+  const day2 = new Date(now2).toISOString().slice(0, 10);
+  fs.mkdirSync(path.join(a2, 'hook-usage'), { recursive: true });
+  fs.writeFileSync(path.join(a2, 'hook-usage', `${day2}.jsonl`), `${JSON.stringify({ schema: 'hook_usage/1', hour: hour2, host: 'h', os_user: 'u', seat: '(unknown)', hook: 'old-row', runs: 1, blocked: 0, warned: 0, timeouts: 0, fail_open: 0, cpu_s: 0, timed_runs: 0, hist: {}, in_chain: false })}\n`);
+  fs.mkdirSync(path.join(a2, 'hook-usage', 'daily'), { recursive: true });
+  fs.writeFileSync(path.join(a2, 'hook-usage', 'daily', `${day2}.jsonl`), `${JSON.stringify({ schema: 'hook_daily/1', day: day2, host: 'h', os_user: 'u', seat: '(unknown)', hook: 'old-row', runs: 1, blocked: 0, warned: 0, median_ms: null, max_ms: null })}\n`);
+  // A recompute row for the same key without any duration: nothing may turn into 0.
+  writeRows(a2, 'guard-stats.jsonl', [{ hook: 'old-row', result: 'allow', at: isoAt(now2, 1) }]);
+  rollup.roll(e2, now2);
+  const mergedHourly = readAllRows(a2).find((r) => r.hook === 'old-row');
+  assert.equal(mergedHourly.max_ms, null, 'no measurement anywhere: the hourly row stays null (no guessing)');
+  const mergedDaily = readDailyRows(a2).find((r) => r.hook === 'old-row');
+  assert.equal(mergedDaily.max_ms, null, 'no measurement anywhere: the daily row stays null');
+  assert.equal(mergedDaily.runs, 1, 'its counts survive');
+  // 反例: treating a missing max_ms as 0 (or deriving the max from the hist buckets) breaks the null.
+});
+
+// ---- round 2 (same 單 01MA6CR59EE13MR5XBR6A7CWF4): daily rows sum the merged hourly rows ----------
+
+test('daily totals across two raw rotations: the day row sums every segment, max_ms is the day maximum', () => {
+  const { auto, env } = sandbox();
+  const now = Date.UTC(2026, 11, 25, 23, 0, 0); // every segment lands on 2026-12-25 UTC
+  const rotate = () => {
+    fs.renameSync(path.join(auto, 'guard-stats.jsonl'), path.join(auto, 'guard-stats.jsonl.1'));
+    fs.renameSync(path.join(auto, 'guard-stats.jsonl.1'), path.join(auto, 'guard-stats.jsonl.1.bak'));
+  };
+  // Segment 1 (hours 01:00/02:00): 3 allow + 1 block, the day's slowest run among them.
+  writeRows(auto, 'guard-stats.jsonl', [
+    { hook: 'g', result: 'allow', seconds: 0.5, at: isoAt(now, 22, 10) },
+    { hook: 'g', result: 'allow', seconds: 0.5, at: isoAt(now, 22, 20) },
+    { hook: 'g', result: 'allow', seconds: 4, at: isoAt(now, 21, 10) },
+    { hook: 'g', result: 'block', seconds: 0.5, at: isoAt(now, 21, 20) },
+  ]);
+  rollup.roll(env, now);
+  rotate();
+  // Segment 2 (hours 10:00/11:00): 2 allow + 1 block — segment 1 now lives only in the stored day file.
+  writeRows(auto, 'guard-stats.jsonl', [
+    { hook: 'g', result: 'allow', seconds: 0.5, at: isoAt(now, 13, 10) },
+    { hook: 'g', result: 'allow', seconds: 0.5, at: isoAt(now, 13, 20) },
+    { hook: 'g', result: 'block', seconds: 0.5, at: isoAt(now, 12, 10) },
+  ]);
+  rollup.roll(env, now);
+  rotate();
+  // Segment 3 (hour 22:00): no roll ever sees segments 1+2 in the raw files again.
+  writeRows(auto, 'guard-stats.jsonl', [
+    { hook: 'g', result: 'allow', seconds: 0.5, at: isoAt(now, 1, 10) },
+    { hook: 'g', result: 'allow', seconds: 0.5, at: isoAt(now, 1, 20) },
+  ]);
+  rollup.roll(env, now);
+  const day = readDailyRows(auto).find((r) => r.hook === 'g');
+  assert.equal(day.runs, 9, '4 + 3 + 2 executions: the whole day, not the one segment a recompute saw');
+  assert.equal(day.blocked, 2, 'the blocks of every segment sum');
+  assert.equal(day.max_ms, 4000, 'the day maximum survives in the merged hourly rows');
+  // 反例: the previous daily row took the max over per-roll partial sums (4, then 3, then 2) —
+  // no single roll saw the whole day, so runs/blocked ended below the day total.
+  const dailyFile = path.join(auto, 'hook-usage', 'daily', '2026-12-25.jsonl');
+  const before = fs.readFileSync(dailyFile, 'utf8');
+  rollup.roll(env, now);
+  assert.equal(fs.readFileSync(dailyFile, 'utf8'), before, 'a rerun on unchanged input is byte-identical');
+});
+
+test('seatless guard row and seated process row, same hour and hook: the execution counts once', () => {
+  const now = Date.now();
+  const at = isoAt(now, 1);
+  const read = (lib) => {
+    const { auto, env } = sandbox();
+    // The gate row carries no seat (stored as (unknown)); the chain's process row names the same
+    // hook under its own seat s1.
+    writeRows(auto, 'gate-events.jsonl', [{ at, gate: 'g', seat: '', result: 'allow', ms: 5 }]);
+    writeRows(auto, 'guard-stats.jsonl', [
+      { kind: 'proc', hook: 'post-tool-chain', seat: 's1', at, pid: 1, cpu_s: 0.1, child_cpu_s: 0, members: ['g'] },
+    ]);
+    lib.roll(env, now);
+    const rows = readDailyRows(auto).filter((r) => r.hook === 'g');
+    return rows.reduce((a, r) => a + r.runs, 0);
+  };
+  assert.equal(read(rollup), 1, 'one execution, however the seat names disagree');
+  // 反例: deciding per (hour, seat, hook) — the old rule — counts the gate run under (unknown) and
+  // the process name under s1 as two.
+  assert.equal(read(mutantRollup('? row.runs : procN;', '? row.runs + procN : procN;')), 2, 'negative control: per-key adoption double counts');
+});
+
+test('proc-only hourly rows: runs 0 with proc_runs, the daily row counts them, the usage-report totals do not move', () => {
+  const { auto, env } = sandbox();
+  const now = Date.now();
+  const at = isoAt(now, 1);
+  writeRows(auto, 'guard-stats.jsonl', [
+    { kind: 'proc', hook: 'post-tool-chain', at, pid: 1, cpu_s: 1.5, child_cpu_s: 0, members: ['intent-capture', 'audit-log'] },
+    { hook: 'guard-a', result: 'allow', seconds: 0.1, at },
+  ]);
+  rollup.roll(env, now);
+  const hourly = readAllRows(auto);
+  const ic = byKey(hourly, 'intent-capture')[0];
+  assert.equal(ic.runs, 0, 'no guard/gate row: runs 0');
+  assert.equal(ic.proc_runs, 1, 'the member count travels in proc_runs');
+  assert.equal(ic.cpu_s, 0, 'the CPU stays on the chain row');
+  assert.equal(ic.blocked, 0);
+  // 反例: the previous rollup wrote no hourly row for a member the guard/gate rows never recorded.
+  const daily = readDailyRows(auto);
+  const icDay = daily.find((r) => r.hook === 'intent-capture');
+  assert.equal(icDay.runs, 1);
+  assert.equal(icDay.blocked, null, 'no verdict data: null, never 0');
+  assert.equal(icDay.warned, null);
+  // The usage-report totals (合計): adding the proc-only rows changes no sum — their numbers are 0.
+  const report = require('./hook-usage-report');
+  const totals = (rows) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hook-usage-report-'));
+    fs.writeFileSync(path.join(dir, 'hook-usage-pack.jsonl'), rows.map((r) => JSON.stringify(r)).join('\n') + '\n');
+    const h = report.build(dir, 24, false, Date.now()).hosts[0];
+    return [h.runs, h.blocked, h.timeouts, h.fail_open, h.cpu_s];
+  };
+  const procOnly = hourly.filter((r) => r.runs === 0 && r.proc_runs > 0);
+  assert.equal(procOnly.length, 2, 'one synthetic row per member the guard/gate rows never recorded');
+  assert.deepEqual(totals(hourly.filter((r) => !(r.runs === 0 && r.proc_runs > 0))), totals(hourly), 'the proc-only rows add nothing to the report totals');
+  // An old hourly row without proc_runs (previous version) merges as 0, never NaN.
+  const { auto: a2, env: e2 } = sandbox();
+  const now2 = Date.UTC(2026, 11, 25, 12, 0, 0);
+  const day2 = new Date(now2).toISOString().slice(0, 10);
+  fs.mkdirSync(path.join(a2, 'hook-usage'), { recursive: true });
+  fs.writeFileSync(path.join(a2, 'hook-usage', `${day2}.jsonl`), `${JSON.stringify({ schema: 'hook_usage/1', hour: rollup.hourOf(isoAt(now2, 1)), host: 'h', os_user: 'u', seat: '(unknown)', hook: 'old-row', runs: 2, blocked: 0, warned: 0, timeouts: 0, fail_open: 0, cpu_s: 0, timed_runs: 0, hist: {}, in_chain: false })}\n`);
+  writeRows(a2, 'guard-stats.jsonl', [{ hook: 'old-row', result: 'allow', seconds: 0.1, at: isoAt(now2, 1) }]);
+  rollup.roll(e2, now2);
+  const merged = readAllRows(a2).find((r) => r.hook === 'old-row');
+  assert.equal(merged.runs, 2, 'the stored runs survive the merge');
+  assert.equal(merged.proc_runs, 0, 'a row without the field counts as 0');
+  assert.equal(readDailyRows(a2).find((r) => r.hook === 'old-row').runs, 2, 'the daily sum reads the merged hourly rows');
+});
+
+test('a day whose hourly file is purged keeps its stored daily rows untouched', () => {
+  const { auto, env } = sandbox();
+  const now = Date.UTC(2026, 11, 25, 23, 0, 0);
+  writeRows(auto, 'guard-stats.jsonl', [
+    { hook: 'g', result: 'allow', seconds: 1, at: isoAt(now, 5, 10) },
+    { hook: 'g', result: 'block', seconds: 2, at: isoAt(now, 4, 10) },
+  ]);
+  rollup.roll(env, now);
+  const file = path.join(auto, 'hook-usage', 'daily', '2026-12-25.jsonl');
+  const before = fs.readFileSync(file, 'utf8');
+  // The day file is deleted (as the 14-day prune does) and the raw rows rotate away: nothing left
+  // to recompute from — the stored daily rows must not be rewritten from nothing.
+  fs.unlinkSync(path.join(auto, 'hook-usage', '2026-12-25.jsonl'));
+  fs.renameSync(path.join(auto, 'guard-stats.jsonl'), path.join(auto, 'guard-stats.jsonl.1'));
+  fs.renameSync(path.join(auto, 'guard-stats.jsonl.1'), path.join(auto, 'guard-stats.jsonl.1.bak'));
+  rollup.roll(env, now);
+  assert.equal(fs.readFileSync(file, 'utf8'), before, 'no hourly file: the daily file is not touched');
+  // 反例: rebuilding the daily file from an empty recompute would zero the day.
 });

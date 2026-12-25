@@ -108,6 +108,7 @@ Shared Cursor/Kimi broker transport and clone rail use the cursor-named helpers;
 
 **Review family gate (cont.)** — `lib/qualification-cn-precheck.js` `qualification-cn-precheck.test.js` `engine-qualify-impl-cn.test.js` `lib/review-path-lane.js` `lib/review-supplier-preflight.sh` `lib/review-diff-generated-filter.js` `review-diff-generated-filter.test.js`
 **Transcript data class** — `lib/data-class-policy.js` `lib/exam-repo-recompute.js` `lib/exam-material.js` `lib/dispatch-command.js` `lib/data-class-policy.json` `pm-offline-estimate.js` `pm-offline-estimate.test.js` `pm-replay-slice.js` `pm-replay-fake-run.js` `lib/replay-api-proxy.js` `lib/replay-model-runner.js` `pm-replay-slice.test.js` `decided-no-task-bind.js` `decided-no-task-bind.test.js` `pm-replay-dryrun.js` `pm-replay-dryrun.test.js` `pm-replay-run.js` `pm-replay-run.test.js` `lib/replay-sandbox.js` `lib/replay-sandbox.test.js` `lib/replay-stub.js` `lib/replay-stub.test.js` `lib/replay-score.js` `lib/replay-score.test.js` `lib/replay-budget.js` `lib/replay-budget.test.js` `lib/replay-pool.js` `lib/replay-pool.test.js` `qualification-review-provider-cn-gate.test.js`
+**Transcript data class (cont.)** — `lib/exam-material-paths.example.json`
 
 **Shared JSON & store primitives (cont.)** — `lib/quota-mirror-dirs.js` `lib/decision-answer.js` `lib/ts-ext-hooks.js` `lib/ts-ext-register.js`
 

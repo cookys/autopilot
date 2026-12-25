@@ -735,7 +735,7 @@ const v74QcWord = (ctx: PageCtx, q: QcView): string => {
 type V74NowTrace = {
   pmError?: string | null
   fleetError?: string | null
-  fleetSummary?: { fetchedMs: number | null; error: string | null; totals: { stuck: number; running: number; waiting: number; failed: number } } | null
+  fleetSummary?: { fetchedMs: number | null; error: string | null; totals: { stuck: number; running: number; waiting: number; failed: number } | null } | null
   // now = PM feed error message (aligned with V74Ctx.errors / ages keyed by page id).
   errors?: { now?: string | null; fleet?: string | null }
 }
@@ -792,7 +792,7 @@ function v74FleetSection(ctx: PageCtx, wide: boolean): Row[] {
       }
       rows.push(summary)
       for (const r of mergedPoolRows(ctx, con, wide)) rows.push(r)
-    } else if (fleetSum !== null && fleetSum.fetchedMs !== null) {
+    } else if (fleetSum !== null && fleetSum.fetchedMs !== null && fleetSum.totals !== null) {
       const fAgeMs = Math.max(0, nowMs - fleetSum.fetchedMs)
       rows.push([dim(wide ? '  ' : ''), plain(t('trace.now_fallback_src', { source: t('fleet.source_cmd') }) + ' · ' + ageOf(t, fAgeMs))])
       if (fAgeMs > TRACE_STALE_MS) {

@@ -70,16 +70,15 @@ test('log-error tombstone drains a socket payload and writes no error log', () =
   assert.equal(fs.existsSync(path.join(home, '.claude', 'error-log.md')), false, 'error-log.md must not be written');
 });
 
-test('intent-capture records tool_name from a socket payload', () => {
+test('intent-capture tombstone drains a socket payload and writes no intent file (removed 2026-12-25)', () => {
   const { home, r } = run('intent-capture.js',
     { tool_name: 'Edit', tool_input: { file_path: '/x/y.js' }, hook_event_name: 'PostToolUse' }, {});
   assert.strictEqual(r.status, 0);
-  const dir = path.join(home, '.autopilot', 'intent');
-  const files = fs.existsSync(dir) ? fs.readdirSync(dir) : [];
-  assert.ok(files.length > 0, 'no intent file written');
-  const body = fs.readFileSync(path.join(dir, files[0]), 'utf8');
-  assert.match(body, /"Edit"/);
-  assert.match(body, /"last_tool_source": "stdin"/);
+  assert.strictEqual(r.stdout, '');
+  assert.strictEqual(r.stderr, '');
+  assert.equal(fs.existsSync(path.join(home, '.autopilot', 'intent')), false, 'intent dir must not be created');
+  assert.equal(fs.existsSync(path.join(home, '.autopilot', 'intent-capture.disabled')), false, 'disable flag must not be written');
+  assert.equal(fs.existsSync(path.join(home, '.autopilot', '.intent-capture-failures')), false, 'failure counter must not be written');
 });
 
 test('capture-payload captures the raw socket payload', () => {

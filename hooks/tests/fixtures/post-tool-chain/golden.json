@@ -1,17 +1,11 @@
 {
- "source_ref": "1b4923736 minus log-error (task 01MAKQK7M6B8X0KF897WM3HM6Q, 2026-12-25)",
- "source_sha": "1b492373636ab2ce9396db0c81a5c0b4cc887eb6",
+ "source_ref": "cur (pinned sha a9dd33c89 absent) minus log-error and intent-capture (task 01MA6CR59EE13MR5XBR6A7CWF4, 2026-12-25)",
+ "source_sha": "144e235ac8f8835e667933c20d0314afb1a43ce4",
  "fixtures": {
   "quiet-bash-success": {
    "steps": [
     {
      "per": [
-      {
-       "hook": "intent-capture",
-       "code": 0,
-       "stdout": "",
-       "stderr": ""
-      },
       {
        "hook": "reload-watch",
        "code": 0,
@@ -48,33 +42,11 @@
     "home/.autopilot/": {
      "mode": "700"
     },
-    "home/.autopilot/.intent-capture-failures": {
-     "mode": "600",
-     "content": "0"
-    },
-    "home/.autopilot/intent/": {
-     "mode": "700"
-    },
-    "home/.autopilot/intent/86a2450258f8ca4df7cd58ffa535d8e2755054bb.json": {
-     "mode": "600",
-     "content": "{\n  \"session_id\": \"86a2450258f8\",\n  \"hostname\": \"frozen-host\",\n  \"last_updated\": \"2026-01-01T00:00:00.000Z\",\n  \"last_tool\": \"Bash\",\n  \"last_tool_source\": \"stdin\",\n  \"last_tool_input_summary\": \"Bash echo ok\",\n  \"tool_count_session\": 1,\n  \"cwd\": \"/tmp/ptc-fixed-sandbox/cwd\",\n  \"git_branch\": null\n}\n"
-    },
-    "home/.claude/": {
-     "mode": "755"
-    },
-    "home/.claude/bash-commands.log": {
-     "mode": "644",
-     "content": "[2026-01-01T00:00:00.000Z] [/tmp/ptc-fixed-sandbox/cwd] echo ok\n"
-    },
     "run/": {
      "mode": "755"
     },
     "tmp/": {
      "mode": "755"
-    },
-    "tmp/claude-intent-tool-count-86a2450258f8": {
-     "mode": "600",
-     "content": "1"
     }
    }
   },
@@ -83,12 +55,6 @@
     {
      "per": [
       {
-       "hook": "intent-capture",
-       "code": 0,
-       "stdout": "",
-       "stderr": ""
-      },
-      {
        "hook": "reload-watch",
        "code": 0,
        "stdout": "",
@@ -116,12 +82,6 @@
     {
      "per": [
       {
-       "hook": "intent-capture",
-       "code": 0,
-       "stdout": "",
-       "stderr": ""
-      },
-      {
        "hook": "reload-watch",
        "code": 0,
        "stdout": "",
@@ -136,25 +96,19 @@
       {
        "hook": "failure-escalation",
        "code": 0,
-       "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUse\",\"additionalContext\":\"[Autopilot Failure Escalation — L1]\\n\\nConsecutive Bash failure detected (2nd). You MUST switch to a fundamentally different approach — not parameter tweaking, not retrying the same command with minor changes.\\n\\nConsider invoking autopilot:debug (or superpowers:systematic-debugging if installed) if you haven't already.\"}}\n",
+       "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUse\",\"additionalContext\":\"[Autopilot Failure Escalation \u2014 L1]\\n\\nConsecutive Bash failure detected (2nd). You MUST switch to a fundamentally different approach \u2014 not parameter tweaking, not retrying the same command with minor changes.\\n\\nConsider invoking autopilot:debug (or superpowers:systematic-debugging if installed) if you haven't already.\"}}\n",
        "stderr": ""
       }
      ],
      "agg": {
       "code": 0,
-      "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUse\",\"additionalContext\":\"[Autopilot Failure Escalation — L1]\\n\\nConsecutive Bash failure detected (2nd). You MUST switch to a fundamentally different approach — not parameter tweaking, not retrying the same command with minor changes.\\n\\nConsider invoking autopilot:debug (or superpowers:systematic-debugging if installed) if you haven't already.\"}}\n",
+      "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUse\",\"additionalContext\":\"[Autopilot Failure Escalation \u2014 L1]\\n\\nConsecutive Bash failure detected (2nd). You MUST switch to a fundamentally different approach \u2014 not parameter tweaking, not retrying the same command with minor changes.\\n\\nConsider invoking autopilot:debug (or superpowers:systematic-debugging if installed) if you haven't already.\"}}\n",
       "stderr": ""
      }
     },
     {
      "per": [
       {
-       "hook": "intent-capture",
-       "code": 0,
-       "stdout": "",
-       "stderr": ""
-      },
-      {
        "hook": "reload-watch",
        "code": 0,
        "stdout": "",
@@ -169,25 +123,19 @@
       {
        "hook": "failure-escalation",
        "code": 0,
-       "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUse\",\"additionalContext\":\"[Autopilot Failure Escalation — L2]\\n\\nThird consecutive Bash failure. MANDATORY investigation steps:\\n1. Read the error message word by word — 90% of answers are in the error text\\n2. Search (WebSearch / Grep) for the core problem\\n3. Read the original context around the failure (50 lines up/down)\\n4. List 3 fundamentally different hypotheses\\n5. Reverse your main assumption — what if the problem is NOT where you think it is?\"}}\n",
+       "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUse\",\"additionalContext\":\"[Autopilot Failure Escalation \u2014 L2]\\n\\nThird consecutive Bash failure. MANDATORY investigation steps:\\n1. Read the error message word by word \u2014 90% of answers are in the error text\\n2. Search (WebSearch / Grep) for the core problem\\n3. Read the original context around the failure (50 lines up/down)\\n4. List 3 fundamentally different hypotheses\\n5. Reverse your main assumption \u2014 what if the problem is NOT where you think it is?\"}}\n",
        "stderr": ""
       }
      ],
      "agg": {
       "code": 0,
-      "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUse\",\"additionalContext\":\"[Autopilot Failure Escalation — L2]\\n\\nThird consecutive Bash failure. MANDATORY investigation steps:\\n1. Read the error message word by word — 90% of answers are in the error text\\n2. Search (WebSearch / Grep) for the core problem\\n3. Read the original context around the failure (50 lines up/down)\\n4. List 3 fundamentally different hypotheses\\n5. Reverse your main assumption — what if the problem is NOT where you think it is?\"}}\n",
+      "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUse\",\"additionalContext\":\"[Autopilot Failure Escalation \u2014 L2]\\n\\nThird consecutive Bash failure. MANDATORY investigation steps:\\n1. Read the error message word by word \u2014 90% of answers are in the error text\\n2. Search (WebSearch / Grep) for the core problem\\n3. Read the original context around the failure (50 lines up/down)\\n4. List 3 fundamentally different hypotheses\\n5. Reverse your main assumption \u2014 what if the problem is NOT where you think it is?\"}}\n",
       "stderr": ""
      }
     },
     {
      "per": [
       {
-       "hook": "intent-capture",
-       "code": 0,
-       "stdout": "",
-       "stderr": ""
-      },
-      {
        "hook": "reload-watch",
        "code": 0,
        "stdout": "",
@@ -202,25 +150,19 @@
       {
        "hook": "failure-escalation",
        "code": 0,
-       "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUse\",\"additionalContext\":\"[Autopilot Failure Escalation — L3]\\n\\nFourth consecutive Bash failure. Complete ALL items before proceeding:\\n- [ ] Read failure signal word by word?\\n- [ ] Searched core problem with tools?\\n- [ ] Read original context around failure?\\n- [ ] All assumptions verified with tools?\\n- [ ] Tried the opposite assumption?\\n- [ ] Reproduced in minimal scope?\\n- [ ] Switched tools/methods/angles/stack?\\n\\nDo not skip any item. Each must have a concrete answer, not just a checkmark.\"}}\n",
+       "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUse\",\"additionalContext\":\"[Autopilot Failure Escalation \u2014 L3]\\n\\nFourth consecutive Bash failure. Complete ALL items before proceeding:\\n- [ ] Read failure signal word by word?\\n- [ ] Searched core problem with tools?\\n- [ ] Read original context around failure?\\n- [ ] All assumptions verified with tools?\\n- [ ] Tried the opposite assumption?\\n- [ ] Reproduced in minimal scope?\\n- [ ] Switched tools/methods/angles/stack?\\n\\nDo not skip any item. Each must have a concrete answer, not just a checkmark.\"}}\n",
        "stderr": ""
       }
      ],
      "agg": {
       "code": 0,
-      "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUse\",\"additionalContext\":\"[Autopilot Failure Escalation — L3]\\n\\nFourth consecutive Bash failure. Complete ALL items before proceeding:\\n- [ ] Read failure signal word by word?\\n- [ ] Searched core problem with tools?\\n- [ ] Read original context around failure?\\n- [ ] All assumptions verified with tools?\\n- [ ] Tried the opposite assumption?\\n- [ ] Reproduced in minimal scope?\\n- [ ] Switched tools/methods/angles/stack?\\n\\nDo not skip any item. Each must have a concrete answer, not just a checkmark.\"}}\n",
+      "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUse\",\"additionalContext\":\"[Autopilot Failure Escalation \u2014 L3]\\n\\nFourth consecutive Bash failure. Complete ALL items before proceeding:\\n- [ ] Read failure signal word by word?\\n- [ ] Searched core problem with tools?\\n- [ ] Read original context around failure?\\n- [ ] All assumptions verified with tools?\\n- [ ] Tried the opposite assumption?\\n- [ ] Reproduced in minimal scope?\\n- [ ] Switched tools/methods/angles/stack?\\n\\nDo not skip any item. Each must have a concrete answer, not just a checkmark.\"}}\n",
       "stderr": ""
      }
     },
     {
      "per": [
       {
-       "hook": "intent-capture",
-       "code": 0,
-       "stdout": "",
-       "stderr": ""
-      },
-      {
        "hook": "reload-watch",
        "code": 0,
        "stdout": "",
@@ -235,25 +177,19 @@
       {
        "hook": "failure-escalation",
        "code": 0,
-       "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUse\",\"additionalContext\":\"[Autopilot Failure Escalation — L4]\\n\\nFive or more consecutive Bash failures. You MUST produce a structured failure report NOW:\\n\\n1. **Verified facts** — what do you KNOW with evidence?\\n2. **Excluded possibilities** — what have you ruled out, with evidence for each?\\n3. **Narrowed problem scope** — where exactly is the problem?\\n4. **Recommended next steps** — what should be tried next?\\n5. **Approaches tried** — list each approach and why it failed\\n\\nIf you are genuinely stuck after exhausting all approaches, this report IS the deliverable. A well-documented dead end is more valuable than continued spinning.\"}}\n",
+       "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUse\",\"additionalContext\":\"[Autopilot Failure Escalation \u2014 L4]\\n\\nFive or more consecutive Bash failures. You MUST produce a structured failure report NOW:\\n\\n1. **Verified facts** \u2014 what do you KNOW with evidence?\\n2. **Excluded possibilities** \u2014 what have you ruled out, with evidence for each?\\n3. **Narrowed problem scope** \u2014 where exactly is the problem?\\n4. **Recommended next steps** \u2014 what should be tried next?\\n5. **Approaches tried** \u2014 list each approach and why it failed\\n\\nIf you are genuinely stuck after exhausting all approaches, this report IS the deliverable. A well-documented dead end is more valuable than continued spinning.\"}}\n",
        "stderr": ""
       }
      ],
      "agg": {
       "code": 0,
-      "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUse\",\"additionalContext\":\"[Autopilot Failure Escalation — L4]\\n\\nFive or more consecutive Bash failures. You MUST produce a structured failure report NOW:\\n\\n1. **Verified facts** — what do you KNOW with evidence?\\n2. **Excluded possibilities** — what have you ruled out, with evidence for each?\\n3. **Narrowed problem scope** — where exactly is the problem?\\n4. **Recommended next steps** — what should be tried next?\\n5. **Approaches tried** — list each approach and why it failed\\n\\nIf you are genuinely stuck after exhausting all approaches, this report IS the deliverable. A well-documented dead end is more valuable than continued spinning.\"}}\n",
+      "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUse\",\"additionalContext\":\"[Autopilot Failure Escalation \u2014 L4]\\n\\nFive or more consecutive Bash failures. You MUST produce a structured failure report NOW:\\n\\n1. **Verified facts** \u2014 what do you KNOW with evidence?\\n2. **Excluded possibilities** \u2014 what have you ruled out, with evidence for each?\\n3. **Narrowed problem scope** \u2014 where exactly is the problem?\\n4. **Recommended next steps** \u2014 what should be tried next?\\n5. **Approaches tried** \u2014 list each approach and why it failed\\n\\nIf you are genuinely stuck after exhausting all approaches, this report IS the deliverable. A well-documented dead end is more valuable than continued spinning.\"}}\n",
       "stderr": ""
      }
     },
     {
      "per": [
       {
-       "hook": "intent-capture",
-       "code": 0,
-       "stdout": "",
-       "stderr": ""
-      },
-      {
        "hook": "reload-watch",
        "code": 0,
        "stdout": "",
@@ -268,13 +204,13 @@
       {
        "hook": "failure-escalation",
        "code": 0,
-       "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUse\",\"additionalContext\":\"[Autopilot Failure Escalation — L4]\\n\\nFive or more consecutive Bash failures. You MUST produce a structured failure report NOW:\\n\\n1. **Verified facts** — what do you KNOW with evidence?\\n2. **Excluded possibilities** — what have you ruled out, with evidence for each?\\n3. **Narrowed problem scope** — where exactly is the problem?\\n4. **Recommended next steps** — what should be tried next?\\n5. **Approaches tried** — list each approach and why it failed\\n\\nIf you are genuinely stuck after exhausting all approaches, this report IS the deliverable. A well-documented dead end is more valuable than continued spinning.\"}}\n",
+       "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUse\",\"additionalContext\":\"[Autopilot Failure Escalation \u2014 L4]\\n\\nFive or more consecutive Bash failures. You MUST produce a structured failure report NOW:\\n\\n1. **Verified facts** \u2014 what do you KNOW with evidence?\\n2. **Excluded possibilities** \u2014 what have you ruled out, with evidence for each?\\n3. **Narrowed problem scope** \u2014 where exactly is the problem?\\n4. **Recommended next steps** \u2014 what should be tried next?\\n5. **Approaches tried** \u2014 list each approach and why it failed\\n\\nIf you are genuinely stuck after exhausting all approaches, this report IS the deliverable. A well-documented dead end is more valuable than continued spinning.\"}}\n",
        "stderr": ""
       }
      ],
      "agg": {
       "code": 0,
-      "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUse\",\"additionalContext\":\"[Autopilot Failure Escalation — L4]\\n\\nFive or more consecutive Bash failures. You MUST produce a structured failure report NOW:\\n\\n1. **Verified facts** — what do you KNOW with evidence?\\n2. **Excluded possibilities** — what have you ruled out, with evidence for each?\\n3. **Narrowed problem scope** — where exactly is the problem?\\n4. **Recommended next steps** — what should be tried next?\\n5. **Approaches tried** — list each approach and why it failed\\n\\nIf you are genuinely stuck after exhausting all approaches, this report IS the deliverable. A well-documented dead end is more valuable than continued spinning.\"}}\n",
+      "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUse\",\"additionalContext\":\"[Autopilot Failure Escalation \u2014 L4]\\n\\nFive or more consecutive Bash failures. You MUST produce a structured failure report NOW:\\n\\n1. **Verified facts** \u2014 what do you KNOW with evidence?\\n2. **Excluded possibilities** \u2014 what have you ruled out, with evidence for each?\\n3. **Narrowed problem scope** \u2014 where exactly is the problem?\\n4. **Recommended next steps** \u2014 what should be tried next?\\n5. **Approaches tried** \u2014 list each approach and why it failed\\n\\nIf you are genuinely stuck after exhausting all approaches, this report IS the deliverable. A well-documented dead end is more valuable than continued spinning.\"}}\n",
       "stderr": ""
      }
     }
@@ -293,33 +229,18 @@
      "mode": "600",
      "content": "6"
     },
-    "home/.autopilot/.intent-capture-failures": {
-     "mode": "600",
-     "content": "0"
-    },
-    "home/.autopilot/intent/": {
-     "mode": "700"
-    },
-    "home/.autopilot/intent/86a2450258f8ca4df7cd58ffa535d8e2755054bb.json": {
-     "mode": "600",
-     "content": "{\n  \"session_id\": \"86a2450258f8\",\n  \"hostname\": \"frozen-host\",\n  \"last_updated\": \"2026-01-01T00:00:00.000Z\",\n  \"last_tool\": \"Bash\",\n  \"last_tool_source\": \"stdin\",\n  \"last_tool_input_summary\": \"Bash false 6\",\n  \"tool_count_session\": 6,\n  \"cwd\": \"/tmp/ptc-fixed-sandbox/cwd\",\n  \"git_branch\": null\n}\n"
-    },
-    "home/.claude/": {
-     "mode": "755"
-    },
-    "home/.claude/bash-commands.log": {
-     "mode": "644",
-     "content": "[2026-01-01T00:00:00.000Z] [/tmp/ptc-fixed-sandbox/cwd] false 1\n[2026-01-01T00:00:00.000Z] [/tmp/ptc-fixed-sandbox/cwd] false 2\n[2026-01-01T00:00:00.000Z] [/tmp/ptc-fixed-sandbox/cwd] false 3\n[2026-01-01T00:00:00.000Z] [/tmp/ptc-fixed-sandbox/cwd] false 4\n[2026-01-01T00:00:00.000Z] [/tmp/ptc-fixed-sandbox/cwd] false 5\n[2026-01-01T00:00:00.000Z] [/tmp/ptc-fixed-sandbox/cwd] false 6\n"
-    },
     "run/": {
      "mode": "755"
     },
     "tmp/": {
      "mode": "755"
     },
-    "tmp/claude-intent-tool-count-86a2450258f8": {
+    "LIVE:fleet-identity-cache/": {
+     "mode": "700"
+    },
+    "LIVE:fleet-identity-cache/13bffec56eaa1a34c7949af871f76768.json.fail": {
      "mode": "600",
-     "content": "6"
+     "content": "{\"at\":1767225600000,\"sid\":\"sess-ptc\",\"fleet_address\":\"\",\"reason\":\"error\"}"
     }
    }
   },
@@ -328,12 +249,6 @@
     {
      "per": [
       {
-       "hook": "intent-capture",
-       "code": 0,
-       "stdout": "",
-       "stderr": ""
-      },
-      {
        "hook": "reload-watch",
        "code": 0,
        "stdout": "",
@@ -361,12 +276,6 @@
     {
      "per": [
       {
-       "hook": "intent-capture",
-       "code": 0,
-       "stdout": "",
-       "stderr": ""
-      },
-      {
        "hook": "reload-watch",
        "code": 0,
        "stdout": "",
@@ -381,24 +290,18 @@
       {
        "hook": "failure-escalation",
        "code": 0,
-       "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUse\",\"additionalContext\":\"[Autopilot Failure Escalation — L1]\\n\\nConsecutive Bash failure detected (2nd). You MUST switch to a fundamentally different approach — not parameter tweaking, not retrying the same command with minor changes.\\n\\nConsider invoking autopilot:debug (or superpowers:systematic-debugging if installed) if you haven't already.\"}}\n",
+       "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUse\",\"additionalContext\":\"[Autopilot Failure Escalation \u2014 L1]\\n\\nConsecutive Bash failure detected (2nd). You MUST switch to a fundamentally different approach \u2014 not parameter tweaking, not retrying the same command with minor changes.\\n\\nConsider invoking autopilot:debug (or superpowers:systematic-debugging if installed) if you haven't already.\"}}\n",
        "stderr": ""
       }
      ],
      "agg": {
       "code": 0,
-      "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUse\",\"additionalContext\":\"[Autopilot Failure Escalation — L1]\\n\\nConsecutive Bash failure detected (2nd). You MUST switch to a fundamentally different approach — not parameter tweaking, not retrying the same command with minor changes.\\n\\nConsider invoking autopilot:debug (or superpowers:systematic-debugging if installed) if you haven't already.\"}}\n",
+      "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUse\",\"additionalContext\":\"[Autopilot Failure Escalation \u2014 L1]\\n\\nConsecutive Bash failure detected (2nd). You MUST switch to a fundamentally different approach \u2014 not parameter tweaking, not retrying the same command with minor changes.\\n\\nConsider invoking autopilot:debug (or superpowers:systematic-debugging if installed) if you haven't already.\"}}\n",
       "stderr": ""
      }
     },
     {
      "per": [
-      {
-       "hook": "intent-capture",
-       "code": 0,
-       "stdout": "",
-       "stderr": ""
-      },
       {
        "hook": "reload-watch",
        "code": 0,
@@ -426,12 +329,6 @@
     },
     {
      "per": [
-      {
-       "hook": "intent-capture",
-       "code": 0,
-       "stdout": "",
-       "stderr": ""
-      },
       {
        "hook": "reload-watch",
        "code": 0,
@@ -472,33 +369,18 @@
      "mode": "600",
      "content": "1"
     },
-    "home/.autopilot/.intent-capture-failures": {
-     "mode": "600",
-     "content": "0"
-    },
-    "home/.autopilot/intent/": {
-     "mode": "700"
-    },
-    "home/.autopilot/intent/86a2450258f8ca4df7cd58ffa535d8e2755054bb.json": {
-     "mode": "600",
-     "content": "{\n  \"session_id\": \"86a2450258f8\",\n  \"hostname\": \"frozen-host\",\n  \"last_updated\": \"2026-01-01T00:00:00.000Z\",\n  \"last_tool\": \"Bash\",\n  \"last_tool_source\": \"stdin\",\n  \"last_tool_input_summary\": \"Bash false\",\n  \"tool_count_session\": 4,\n  \"cwd\": \"/tmp/ptc-fixed-sandbox/cwd\",\n  \"git_branch\": null\n}\n"
-    },
-    "home/.claude/": {
-     "mode": "755"
-    },
-    "home/.claude/bash-commands.log": {
-     "mode": "644",
-     "content": "[2026-01-01T00:00:00.000Z] [/tmp/ptc-fixed-sandbox/cwd] false\n[2026-01-01T00:00:00.000Z] [/tmp/ptc-fixed-sandbox/cwd] false\n[2026-01-01T00:00:00.000Z] [/tmp/ptc-fixed-sandbox/cwd] true\n[2026-01-01T00:00:00.000Z] [/tmp/ptc-fixed-sandbox/cwd] false\n"
-    },
     "run/": {
      "mode": "755"
     },
     "tmp/": {
      "mode": "755"
     },
-    "tmp/claude-intent-tool-count-86a2450258f8": {
+    "LIVE:fleet-identity-cache/": {
+     "mode": "700"
+    },
+    "LIVE:fleet-identity-cache/13bffec56eaa1a34c7949af871f76768.json.fail": {
      "mode": "600",
-     "content": "4"
+     "content": "{\"at\":1767225600000,\"sid\":\"sess-ptc\",\"fleet_address\":\"\",\"reason\":\"error\"}"
     }
    }
   },
@@ -507,12 +389,6 @@
     {
      "per": [
       {
-       "hook": "intent-capture",
-       "code": 0,
-       "stdout": "",
-       "stderr": ""
-      },
-      {
        "hook": "reload-watch",
        "code": 0,
        "stdout": "",
@@ -540,12 +416,6 @@
     {
      "per": [
       {
-       "hook": "intent-capture",
-       "code": 0,
-       "stdout": "",
-       "stderr": ""
-      },
-      {
        "hook": "reload-watch",
        "code": 0,
        "stdout": "",
@@ -560,13 +430,13 @@
       {
        "hook": "failure-escalation",
        "code": 0,
-       "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUse\",\"additionalContext\":\"[Autopilot Failure Escalation — L1]\\n\\nConsecutive Bash failure detected (2nd). You MUST switch to a fundamentally different approach — not parameter tweaking, not retrying the same command with minor changes.\\n\\nConsider invoking autopilot:debug (or superpowers:systematic-debugging if installed) if you haven't already.\"}}\n",
+       "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUse\",\"additionalContext\":\"[Autopilot Failure Escalation \u2014 L1]\\n\\nConsecutive Bash failure detected (2nd). You MUST switch to a fundamentally different approach \u2014 not parameter tweaking, not retrying the same command with minor changes.\\n\\nConsider invoking autopilot:debug (or superpowers:systematic-debugging if installed) if you haven't already.\"}}\n",
        "stderr": ""
       }
      ],
      "agg": {
       "code": 0,
-      "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUse\",\"additionalContext\":\"[Autopilot Failure Escalation — L1]\\n\\nConsecutive Bash failure detected (2nd). You MUST switch to a fundamentally different approach — not parameter tweaking, not retrying the same command with minor changes.\\n\\nConsider invoking autopilot:debug (or superpowers:systematic-debugging if installed) if you haven't already.\"}}\n",
+      "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUse\",\"additionalContext\":\"[Autopilot Failure Escalation \u2014 L1]\\n\\nConsecutive Bash failure detected (2nd). You MUST switch to a fundamentally different approach \u2014 not parameter tweaking, not retrying the same command with minor changes.\\n\\nConsider invoking autopilot:debug (or superpowers:systematic-debugging if installed) if you haven't already.\"}}\n",
       "stderr": ""
      }
     }
@@ -585,33 +455,18 @@
      "mode": "600",
      "content": "2"
     },
-    "home/.autopilot/.intent-capture-failures": {
-     "mode": "600",
-     "content": "0"
-    },
-    "home/.autopilot/intent/": {
-     "mode": "700"
-    },
-    "home/.autopilot/intent/86a2450258f8ca4df7cd58ffa535d8e2755054bb.json": {
-     "mode": "600",
-     "content": "{\n  \"session_id\": \"86a2450258f8\",\n  \"hostname\": \"frozen-host\",\n  \"last_updated\": \"2026-01-01T00:00:00.000Z\",\n  \"last_tool\": \"Bash\",\n  \"last_tool_source\": \"stdin\",\n  \"last_tool_input_summary\": \"Bash x\",\n  \"tool_count_session\": 2,\n  \"cwd\": \"/tmp/ptc-fixed-sandbox/cwd\",\n  \"git_branch\": null\n}\n"
-    },
-    "home/.claude/": {
-     "mode": "755"
-    },
-    "home/.claude/bash-commands.log": {
-     "mode": "644",
-     "content": "[2026-01-01T00:00:00.000Z] [/tmp/ptc-fixed-sandbox/cwd] x\n[2026-01-01T00:00:00.000Z] [/tmp/ptc-fixed-sandbox/cwd] x\n"
-    },
     "run/": {
      "mode": "755"
     },
     "tmp/": {
      "mode": "755"
     },
-    "tmp/claude-intent-tool-count-86a2450258f8": {
+    "LIVE:fleet-identity-cache/": {
+     "mode": "700"
+    },
+    "LIVE:fleet-identity-cache/13bffec56eaa1a34c7949af871f76768.json.fail": {
      "mode": "600",
-     "content": "2"
+     "content": "{\"at\":1767225600000,\"sid\":\"sess-ptc\",\"fleet_address\":\"\",\"reason\":\"error\"}"
     }
    }
   },
@@ -620,12 +475,6 @@
     {
      "per": [
       {
-       "hook": "intent-capture",
-       "code": 0,
-       "stdout": "",
-       "stderr": ""
-      },
-      {
        "hook": "reload-watch",
        "code": 0,
        "stdout": "",
@@ -658,29 +507,11 @@
     "home/": {
      "mode": "755"
     },
-    "home/.autopilot/": {
-     "mode": "700"
-    },
-    "home/.autopilot/.intent-capture-failures": {
-     "mode": "600",
-     "content": "0"
-    },
-    "home/.autopilot/intent/": {
-     "mode": "700"
-    },
-    "home/.autopilot/intent/86a2450258f8ca4df7cd58ffa535d8e2755054bb.json": {
-     "mode": "600",
-     "content": "{\n  \"session_id\": \"86a2450258f8\",\n  \"hostname\": \"frozen-host\",\n  \"last_updated\": \"2026-01-01T00:00:00.000Z\",\n  \"last_tool\": \"Read\",\n  \"last_tool_source\": \"stdin\",\n  \"last_tool_input_summary\": \"Read /x\",\n  \"tool_count_session\": 1,\n  \"cwd\": \"/tmp/ptc-fixed-sandbox/cwd\",\n  \"git_branch\": null\n}\n"
-    },
     "run/": {
      "mode": "755"
     },
     "tmp/": {
      "mode": "755"
-    },
-    "tmp/claude-intent-tool-count-86a2450258f8": {
-     "mode": "600",
-     "content": "1"
     }
    }
   },
@@ -689,16 +520,10 @@
     {
      "per": [
       {
-       "hook": "intent-capture",
+       "hook": "reload-watch",
        "code": 0,
        "stdout": "",
        "stderr": ""
-      },
-      {
-       "hook": "reload-watch",
-       "code": 0,
-       "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUse\",\"additionalContext\":\"⚠ Plugin catalog signal changed (dispatch chain config) — run /reload-plugins before next routing query so the skill catalog reflects on-disk state.\"}}\n",
-       "stderr": "⚠ Plugin catalog signal changed (dispatch chain config) — run /reload-plugins before next routing query so the skill catalog reflects on-disk state.\n"
       },
       {
        "hook": "audit-log",
@@ -715,18 +540,12 @@
      ],
      "agg": {
       "code": 0,
-      "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUse\",\"additionalContext\":\"⚠ Plugin catalog signal changed (dispatch chain config) — run /reload-plugins before next routing query so the skill catalog reflects on-disk state.\"}}\n",
-      "stderr": "⚠ Plugin catalog signal changed (dispatch chain config) — run /reload-plugins before next routing query so the skill catalog reflects on-disk state.\n"
+      "stdout": "",
+      "stderr": ""
      }
     },
     {
      "per": [
-      {
-       "hook": "intent-capture",
-       "code": 0,
-       "stdout": "",
-       "stderr": ""
-      },
       {
        "hook": "reload-watch",
        "code": 0,
@@ -767,20 +586,6 @@
     "home/": {
      "mode": "755"
     },
-    "home/.autopilot/": {
-     "mode": "700"
-    },
-    "home/.autopilot/.intent-capture-failures": {
-     "mode": "600",
-     "content": "0"
-    },
-    "home/.autopilot/intent/": {
-     "mode": "700"
-    },
-    "home/.autopilot/intent/86a2450258f8ca4df7cd58ffa535d8e2755054bb.json": {
-     "mode": "600",
-     "content": "{\n  \"session_id\": \"86a2450258f8\",\n  \"hostname\": \"frozen-host\",\n  \"last_updated\": \"2026-01-01T00:00:00.000Z\",\n  \"last_tool\": \"Read\",\n  \"last_tool_source\": \"stdin\",\n  \"last_tool_input_summary\": \"Read /x\",\n  \"tool_count_session\": 2,\n  \"cwd\": \"/tmp/ptc-fixed-sandbox/cwd\",\n  \"git_branch\": null\n}\n"
-    },
     "home/.claude/": {
      "mode": "755"
     },
@@ -789,17 +594,13 @@
     },
     "home/.claude/plugins/.reload-watch-state.json": {
      "mode": "644",
-     "content": "{\n  \"/tmp/ptc-fixed-sandbox/home/.claude/plugins/installed_plugins.json\": null,\n  \"/tmp/ptc-fixed-sandbox/cwd/.claude/dispatch-config.md\": 1700000000000,\n  \"/tmp/ptc-fixed-sandbox/cwd/.claude/settings.local.json\": null\n}"
+     "content": "{\n  \"/tmp/ptc-fixed-sandbox/home/.claude/plugins/installed_plugins.json\": null,\n  \"/tmp/ptc-fixed-sandbox/cwd/.claude/dispatch-config.md\": 1699999995000,\n  \"/tmp/ptc-fixed-sandbox/cwd/.claude/settings.local.json\": null\n}"
     },
     "run/": {
      "mode": "755"
     },
     "tmp/": {
      "mode": "755"
-    },
-    "tmp/claude-intent-tool-count-86a2450258f8": {
-     "mode": "600",
-     "content": "2"
     }
    }
   },
@@ -808,16 +609,10 @@
     {
      "per": [
       {
-       "hook": "intent-capture",
+       "hook": "reload-watch",
        "code": 0,
        "stdout": "",
        "stderr": ""
-      },
-      {
-       "hook": "reload-watch",
-       "code": 0,
-       "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUse\",\"additionalContext\":\"⚠ Plugin catalog signal changed (dispatch chain config) — run /reload-plugins before next routing query so the skill catalog reflects on-disk state.\"}}\n",
-       "stderr": "⚠ Plugin catalog signal changed (dispatch chain config) — run /reload-plugins before next routing query so the skill catalog reflects on-disk state.\n"
       },
       {
        "hook": "audit-log",
@@ -828,14 +623,14 @@
       {
        "hook": "failure-escalation",
        "code": 0,
-       "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUse\",\"additionalContext\":\"[Autopilot Failure Escalation — L1]\\n\\nConsecutive Bash failure detected (2nd). You MUST switch to a fundamentally different approach — not parameter tweaking, not retrying the same command with minor changes.\\n\\nConsider invoking autopilot:debug (or superpowers:systematic-debugging if installed) if you haven't already.\"}}\n",
+       "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUse\",\"additionalContext\":\"[Autopilot Failure Escalation \u2014 L1]\\n\\nConsecutive Bash failure detected (2nd). You MUST switch to a fundamentally different approach \u2014 not parameter tweaking, not retrying the same command with minor changes.\\n\\nConsider invoking autopilot:debug (or superpowers:systematic-debugging if installed) if you haven't already.\"}}\n",
        "stderr": ""
       }
      ],
      "agg": {
       "code": 0,
-      "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUse\",\"additionalContext\":\"⚠ Plugin catalog signal changed (dispatch chain config) — run /reload-plugins before next routing query so the skill catalog reflects on-disk state.\\n[Autopilot Failure Escalation — L1]\\n\\nConsecutive Bash failure detected (2nd). You MUST switch to a fundamentally different approach — not parameter tweaking, not retrying the same command with minor changes.\\n\\nConsider invoking autopilot:debug (or superpowers:systematic-debugging if installed) if you haven't already.\"}}\n",
-      "stderr": "⚠ Plugin catalog signal changed (dispatch chain config) — run /reload-plugins before next routing query so the skill catalog reflects on-disk state.\n"
+      "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUse\",\"additionalContext\":\"[Autopilot Failure Escalation \u2014 L1]\\n\\nConsecutive Bash failure detected (2nd). You MUST switch to a fundamentally different approach \u2014 not parameter tweaking, not retrying the same command with minor changes.\\n\\nConsider invoking autopilot:debug (or superpowers:systematic-debugging if installed) if you haven't already.\"}}\n",
+      "stderr": ""
      }
     }
    ],
@@ -860,30 +655,15 @@
      "mode": "600",
      "content": "2"
     },
-    "home/.autopilot/.intent-capture-failures": {
-     "mode": "600",
-     "content": "0"
-    },
-    "home/.autopilot/intent/": {
-     "mode": "700"
-    },
-    "home/.autopilot/intent/86a2450258f8ca4df7cd58ffa535d8e2755054bb.json": {
-     "mode": "600",
-     "content": "{\n  \"session_id\": \"86a2450258f8\",\n  \"hostname\": \"frozen-host\",\n  \"last_updated\": \"2026-01-01T00:00:00.000Z\",\n  \"last_tool\": \"Bash\",\n  \"last_tool_source\": \"stdin\",\n  \"last_tool_input_summary\": \"Bash false\",\n  \"tool_count_session\": 1,\n  \"cwd\": \"/tmp/ptc-fixed-sandbox/cwd\",\n  \"git_branch\": null\n}\n"
-    },
     "home/.claude/": {
      "mode": "755"
-    },
-    "home/.claude/bash-commands.log": {
-     "mode": "644",
-     "content": "[2026-01-01T00:00:00.000Z] [/tmp/ptc-fixed-sandbox/cwd] false\n"
     },
     "home/.claude/plugins/": {
      "mode": "755"
     },
     "home/.claude/plugins/.reload-watch-state.json": {
      "mode": "644",
-     "content": "{\n  \"/tmp/ptc-fixed-sandbox/home/.claude/plugins/installed_plugins.json\": null,\n  \"/tmp/ptc-fixed-sandbox/cwd/.claude/dispatch-config.md\": 1700000000000,\n  \"/tmp/ptc-fixed-sandbox/cwd/.claude/settings.local.json\": null\n}"
+     "content": "{\n  \"/tmp/ptc-fixed-sandbox/home/.claude/plugins/installed_plugins.json\": null,\n  \"/tmp/ptc-fixed-sandbox/cwd/.claude/dispatch-config.md\": 1699999995000,\n  \"/tmp/ptc-fixed-sandbox/cwd/.claude/settings.local.json\": null\n}"
     },
     "run/": {
      "mode": "755"
@@ -891,9 +671,12 @@
     "tmp/": {
      "mode": "755"
     },
-    "tmp/claude-intent-tool-count-86a2450258f8": {
+    "LIVE:fleet-identity-cache/": {
+     "mode": "700"
+    },
+    "LIVE:fleet-identity-cache/13bffec56eaa1a34c7949af871f76768.json.fail": {
      "mode": "600",
-     "content": "1"
+     "content": "{\"at\":1767225600000,\"sid\":\"sess-ptc\",\"fleet_address\":\"\",\"reason\":\"error\"}"
     }
    }
   },
@@ -901,12 +684,6 @@
    "steps": [
     {
      "per": [
-      {
-       "hook": "intent-capture",
-       "code": 0,
-       "stdout": "",
-       "stderr": ""
-      },
       {
        "hook": "reload-watch",
        "code": 0,
@@ -947,20 +724,6 @@
     "home/": {
      "mode": "755"
     },
-    "home/.autopilot/": {
-     "mode": "700"
-    },
-    "home/.autopilot/.intent-capture-failures": {
-     "mode": "600",
-     "content": "0"
-    },
-    "home/.autopilot/intent/": {
-     "mode": "700"
-    },
-    "home/.autopilot/intent/86a2450258f8ca4df7cd58ffa535d8e2755054bb.json": {
-     "mode": "600",
-     "content": "{\n  \"session_id\": \"86a2450258f8\",\n  \"hostname\": \"frozen-host\",\n  \"last_updated\": \"2026-01-01T00:00:00.000Z\",\n  \"last_tool\": \"Read\",\n  \"last_tool_source\": \"stdin\",\n  \"last_tool_input_summary\": \"Read /x\",\n  \"tool_count_session\": 1,\n  \"cwd\": \"/tmp/ptc-fixed-sandbox/cwd\",\n  \"git_branch\": null\n}\n"
-    },
     "home/.claude/": {
      "mode": "755"
     },
@@ -976,10 +739,6 @@
     },
     "tmp/": {
      "mode": "755"
-    },
-    "tmp/claude-intent-tool-count-86a2450258f8": {
-     "mode": "600",
-     "content": "1"
     }
    }
   },
@@ -987,12 +746,6 @@
    "steps": [
     {
      "per": [
-      {
-       "hook": "intent-capture",
-       "code": 0,
-       "stdout": "",
-       "stderr": ""
-      },
       {
        "hook": "reload-watch",
        "code": 0,
@@ -1026,29 +779,11 @@
     "home/": {
      "mode": "755"
     },
-    "home/.autopilot/": {
-     "mode": "700"
-    },
-    "home/.autopilot/.intent-capture-failures": {
-     "mode": "600",
-     "content": "0"
-    },
-    "home/.autopilot/intent/": {
-     "mode": "700"
-    },
-    "home/.autopilot/intent/86a2450258f8ca4df7cd58ffa535d8e2755054bb.json": {
-     "mode": "600",
-     "content": "{\n  \"session_id\": \"86a2450258f8\",\n  \"hostname\": \"frozen-host\",\n  \"last_updated\": \"2026-01-01T00:00:00.000Z\",\n  \"last_tool\": \"<unknown>\",\n  \"last_tool_source\": \"stdin\",\n  \"last_tool_input_summary\": \"<unknown>\",\n  \"tool_count_session\": 1,\n  \"cwd\": \"/tmp/ptc-fixed-sandbox/cwd\",\n  \"git_branch\": null\n}\n"
-    },
     "run/": {
      "mode": "755"
     },
     "tmp/": {
      "mode": "755"
-    },
-    "tmp/claude-intent-tool-count-86a2450258f8": {
-     "mode": "600",
-     "content": "1"
     }
    }
   },
@@ -1056,12 +791,6 @@
    "steps": [
     {
      "per": [
-      {
-       "hook": "intent-capture",
-       "code": 0,
-       "stdout": "",
-       "stderr": ""
-      },
       {
        "hook": "reload-watch",
        "code": 0,
@@ -1095,29 +824,11 @@
     "home/": {
      "mode": "755"
     },
-    "home/.autopilot/": {
-     "mode": "700"
-    },
-    "home/.autopilot/.intent-capture-failures": {
-     "mode": "600",
-     "content": "0"
-    },
-    "home/.autopilot/intent/": {
-     "mode": "700"
-    },
-    "home/.autopilot/intent/86a2450258f8ca4df7cd58ffa535d8e2755054bb.json": {
-     "mode": "600",
-     "content": "{\n  \"session_id\": \"86a2450258f8\",\n  \"hostname\": \"frozen-host\",\n  \"last_updated\": \"2026-01-01T00:00:00.000Z\",\n  \"last_tool\": \"<unknown>\",\n  \"last_tool_source\": \"stdin\",\n  \"last_tool_input_summary\": \"<unknown>\",\n  \"tool_count_session\": 1,\n  \"cwd\": \"/tmp/ptc-fixed-sandbox/cwd\",\n  \"git_branch\": null\n}\n"
-    },
     "run/": {
      "mode": "755"
     },
     "tmp/": {
      "mode": "755"
-    },
-    "tmp/claude-intent-tool-count-86a2450258f8": {
-     "mode": "600",
-     "content": "1"
     }
    }
   },
@@ -1125,12 +836,6 @@
    "steps": [
     {
      "per": [
-      {
-       "hook": "intent-capture",
-       "code": 0,
-       "stdout": "",
-       "stderr": ""
-      },
       {
        "hook": "reload-watch",
        "code": 0,
@@ -1164,29 +869,11 @@
     "home/": {
      "mode": "755"
     },
-    "home/.autopilot/": {
-     "mode": "700"
-    },
-    "home/.autopilot/.intent-capture-failures": {
-     "mode": "600",
-     "content": "0"
-    },
-    "home/.autopilot/intent/": {
-     "mode": "700"
-    },
-    "home/.autopilot/intent/86a2450258f8ca4df7cd58ffa535d8e2755054bb.json": {
-     "mode": "600",
-     "content": "{\n  \"session_id\": \"86a2450258f8\",\n  \"hostname\": \"frozen-host\",\n  \"last_updated\": \"2026-01-01T00:00:00.000Z\",\n  \"last_tool\": \"<unknown>\",\n  \"last_tool_source\": \"stdin\",\n  \"last_tool_input_summary\": \"<unknown>\",\n  \"tool_count_session\": 1,\n  \"cwd\": \"/tmp/ptc-fixed-sandbox/cwd\",\n  \"git_branch\": null\n}\n"
-    },
     "run/": {
      "mode": "755"
     },
     "tmp/": {
      "mode": "755"
-    },
-    "tmp/claude-intent-tool-count-86a2450258f8": {
-     "mode": "600",
-     "content": "1"
     }
    }
   },
@@ -1194,12 +881,6 @@
    "steps": [
     {
      "per": [
-      {
-       "hook": "intent-capture",
-       "code": 0,
-       "stdout": "",
-       "stderr": ""
-      },
       {
        "hook": "reload-watch",
        "code": 0,
@@ -1233,29 +914,11 @@
     "home/": {
      "mode": "755"
     },
-    "home/.autopilot/": {
-     "mode": "700"
-    },
-    "home/.autopilot/.intent-capture-failures": {
-     "mode": "600",
-     "content": "0"
-    },
-    "home/.autopilot/intent/": {
-     "mode": "700"
-    },
-    "home/.autopilot/intent/86a2450258f8ca4df7cd58ffa535d8e2755054bb.json": {
-     "mode": "600",
-     "content": "{\n  \"session_id\": \"86a2450258f8\",\n  \"hostname\": \"frozen-host\",\n  \"last_updated\": \"2026-01-01T00:00:00.000Z\",\n  \"last_tool\": \"<unknown>\",\n  \"last_tool_source\": \"stdin\",\n  \"last_tool_input_summary\": \"<unknown>\",\n  \"tool_count_session\": 1,\n  \"cwd\": \"/tmp/ptc-fixed-sandbox/cwd\",\n  \"git_branch\": null\n}\n"
-    },
     "run/": {
      "mode": "755"
     },
     "tmp/": {
      "mode": "755"
-    },
-    "tmp/claude-intent-tool-count-86a2450258f8": {
-     "mode": "600",
-     "content": "1"
     }
    }
   },
@@ -1263,12 +926,6 @@
    "steps": [
     {
      "per": [
-      {
-       "hook": "intent-capture",
-       "code": 0,
-       "stdout": "",
-       "stderr": ""
-      },
       {
        "hook": "reload-watch",
        "code": 0,
@@ -1309,33 +966,11 @@
      "mode": "600",
      "content": "1"
     },
-    "home/.autopilot/.intent-capture-failures": {
-     "mode": "600",
-     "content": "0"
-    },
-    "home/.autopilot/intent/": {
-     "mode": "700"
-    },
-    "home/.autopilot/intent/86a2450258f8ca4df7cd58ffa535d8e2755054bb.json": {
-     "mode": "600",
-     "content": "{\n  \"session_id\": \"86a2450258f8\",\n  \"hostname\": \"frozen-host\",\n  \"last_updated\": \"2026-01-01T00:00:00.000Z\",\n  \"last_tool\": \"Bash\",\n  \"last_tool_source\": \"stdin\",\n  \"last_tool_input_summary\": \"Bash cat big\",\n  \"tool_count_session\": 1,\n  \"cwd\": \"/tmp/ptc-fixed-sandbox/cwd\",\n  \"git_branch\": null\n}\n"
-    },
-    "home/.claude/": {
-     "mode": "755"
-    },
-    "home/.claude/bash-commands.log": {
-     "mode": "644",
-     "content": "[2026-01-01T00:00:00.000Z] [/tmp/ptc-fixed-sandbox/cwd] cat big\n"
-    },
     "run/": {
      "mode": "755"
     },
     "tmp/": {
      "mode": "755"
-    },
-    "tmp/claude-intent-tool-count-86a2450258f8": {
-     "mode": "600",
-     "content": "1"
     }
    }
   },
@@ -1344,12 +979,6 @@
     {
      "per": [
       {
-       "hook": "intent-capture",
-       "code": 0,
-       "stdout": "",
-       "stderr": ""
-      },
-      {
        "hook": "reload-watch",
        "code": 0,
        "stdout": "",
@@ -1382,29 +1011,11 @@
     "home/": {
      "mode": "755"
     },
-    "home/.autopilot/": {
-     "mode": "700"
-    },
-    "home/.autopilot/.intent-capture-failures": {
-     "mode": "600",
-     "content": "0"
-    },
-    "home/.autopilot/intent/": {
-     "mode": "700"
-    },
-    "home/.autopilot/intent/86a2450258f8ca4df7cd58ffa535d8e2755054bb.json": {
-     "mode": "600",
-     "content": "{\n  \"session_id\": \"86a2450258f8\",\n  \"hostname\": \"frozen-host\",\n  \"last_updated\": \"2026-01-01T00:00:00.000Z\",\n  \"last_tool\": \"AskUserQuestion\",\n  \"last_tool_source\": \"stdin\",\n  \"last_tool_input_summary\": \"AskUserQuestion\",\n  \"tool_count_session\": 1,\n  \"cwd\": \"/tmp/ptc-fixed-sandbox/cwd\",\n  \"git_branch\": null\n}\n"
-    },
     "run/": {
      "mode": "755"
     },
     "tmp/": {
      "mode": "755"
-    },
-    "tmp/claude-intent-tool-count-86a2450258f8": {
-     "mode": "600",
-     "content": "1"
     }
    }
   },
@@ -1413,12 +1024,6 @@
     {
      "per": [
       {
-       "hook": "intent-capture",
-       "code": 0,
-       "stdout": "",
-       "stderr": ""
-      },
-      {
        "hook": "reload-watch",
        "code": 0,
        "stdout": "",
@@ -1451,29 +1056,11 @@
     "home/": {
      "mode": "755"
     },
-    "home/.autopilot/": {
-     "mode": "700"
-    },
-    "home/.autopilot/.intent-capture-failures": {
-     "mode": "600",
-     "content": "0"
-    },
-    "home/.autopilot/intent/": {
-     "mode": "700"
-    },
-    "home/.autopilot/intent/86a2450258f8ca4df7cd58ffa535d8e2755054bb.json": {
-     "mode": "600",
-     "content": "{\n  \"session_id\": \"86a2450258f8\",\n  \"hostname\": \"frozen-host\",\n  \"last_updated\": \"2026-01-01T00:00:00.000Z\",\n  \"last_tool\": \"AskUserQuestion\",\n  \"last_tool_source\": \"stdin\",\n  \"last_tool_input_summary\": \"AskUserQuestion\",\n  \"tool_count_session\": 1,\n  \"cwd\": \"/tmp/ptc-fixed-sandbox/cwd\",\n  \"git_branch\": null\n}\n"
-    },
     "run/": {
      "mode": "755"
     },
     "tmp/": {
      "mode": "755"
-    },
-    "tmp/claude-intent-tool-count-86a2450258f8": {
-     "mode": "600",
-     "content": "1"
     },
     "LIVE:attention/": {
      "mode": "700"
@@ -1485,12 +1072,6 @@
     {
      "per": [
       {
-       "hook": "intent-capture",
-       "code": 0,
-       "stdout": "",
-       "stderr": ""
-      },
-      {
        "hook": "reload-watch",
        "code": 0,
        "stdout": "",
@@ -1526,33 +1107,11 @@
     "home/.autopilot/": {
      "mode": "700"
     },
-    "home/.autopilot/.intent-capture-failures": {
-     "mode": "600",
-     "content": "0"
-    },
-    "home/.autopilot/intent/": {
-     "mode": "700"
-    },
-    "home/.autopilot/intent/86a2450258f8ca4df7cd58ffa535d8e2755054bb.json": {
-     "mode": "600",
-     "content": "{\n  \"session_id\": \"86a2450258f8\",\n  \"hostname\": \"frozen-host\",\n  \"last_updated\": \"2026-01-01T00:00:00.000Z\",\n  \"last_tool\": \"Bash\",\n  \"last_tool_source\": \"stdin\",\n  \"last_tool_input_summary\": \"Bash echo \\\"token=<redacted-secret>\\\"\\nsecond line\",\n  \"tool_count_session\": 1,\n  \"cwd\": \"/tmp/ptc-fixed-sandbox/cwd\",\n  \"git_branch\": null\n}\n"
-    },
-    "home/.claude/": {
-     "mode": "755"
-    },
-    "home/.claude/bash-commands.log": {
-     "mode": "644",
-     "content": "[2026-01-01T00:00:00.000Z] [/tmp/ptc-fixed-sandbox/cwd] echo \"token=<REDACTED>\"\\nsecond line\n"
-    },
     "run/": {
      "mode": "755"
     },
     "tmp/": {
      "mode": "755"
-    },
-    "tmp/claude-intent-tool-count-86a2450258f8": {
-     "mode": "600",
-     "content": "1"
     }
    }
   },
@@ -1561,12 +1120,6 @@
     {
      "per": [
       {
-       "hook": "intent-capture",
-       "code": 0,
-       "stdout": "",
-       "stderr": ""
-      },
-      {
        "hook": "reload-watch",
        "code": 0,
        "stdout": "",
@@ -1593,12 +1146,6 @@
     },
     {
      "per": [
-      {
-       "hook": "intent-capture",
-       "code": 0,
-       "stdout": "",
-       "stderr": ""
-      },
       {
        "hook": "reload-watch",
        "code": 0,
@@ -1632,29 +1179,11 @@
     "home/": {
      "mode": "755"
     },
-    "home/.autopilot/": {
-     "mode": "700"
-    },
-    "home/.autopilot/.intent-capture-failures": {
-     "mode": "600",
-     "content": "0"
-    },
-    "home/.autopilot/intent/": {
-     "mode": "700"
-    },
-    "home/.autopilot/intent/86a2450258f8ca4df7cd58ffa535d8e2755054bb.json": {
-     "mode": "600",
-     "content": "{\n  \"session_id\": \"86a2450258f8\",\n  \"hostname\": \"frozen-host\",\n  \"last_updated\": \"2026-01-01T00:00:00.000Z\",\n  \"last_tool\": \"Edit\",\n  \"last_tool_source\": \"stdin\",\n  \"last_tool_input_summary\": \"Edit /y\",\n  \"tool_count_session\": 2,\n  \"cwd\": \"/tmp/ptc-fixed-sandbox/cwd\",\n  \"git_branch\": null\n}\n"
-    },
     "run/": {
      "mode": "755"
     },
     "tmp/": {
      "mode": "755"
-    },
-    "tmp/claude-intent-tool-count-86a2450258f8": {
-     "mode": "600",
-     "content": "2"
     }
    }
   },
@@ -1662,12 +1191,6 @@
    "steps": [
     {
      "per": [
-      {
-       "hook": "intent-capture",
-       "code": 0,
-       "stdout": "",
-       "stderr": ""
-      },
       {
        "hook": "reload-watch",
        "code": 0,
@@ -1708,13 +1231,6 @@
      "mode": "644",
      "content": "{\"disabled_at\":\"2026-01-01T00:00:00.000Z\",\"reason\":\"x\",\"plugin_version\":\"unknown\"}"
     },
-    "home/.claude/": {
-     "mode": "755"
-    },
-    "home/.claude/bash-commands.log": {
-     "mode": "644",
-     "content": "[2026-01-01T00:00:00.000Z] [/tmp/ptc-fixed-sandbox/cwd] echo hi\n"
-    },
     "run/": {
      "mode": "755"
     },
@@ -1728,12 +1244,6 @@
     {
      "per": [
       {
-       "hook": "intent-capture",
-       "code": 0,
-       "stdout": "",
-       "stderr": "[intent-capture] disabled after 10 consecutive failures — see /tmp/ptc-fixed-sandbox/home/.autopilot/intent-capture.disabled\n"
-      },
-      {
        "hook": "reload-watch",
        "code": 0,
        "stdout": "",
@@ -1755,17 +1265,11 @@
      "agg": {
       "code": 0,
       "stdout": "",
-      "stderr": "[intent-capture] disabled after 10 consecutive failures — see /tmp/ptc-fixed-sandbox/home/.autopilot/intent-capture.disabled\n"
+      "stderr": ""
      }
     },
     {
      "per": [
-      {
-       "hook": "intent-capture",
-       "code": 0,
-       "stdout": "",
-       "stderr": ""
-      },
       {
        "hook": "reload-watch",
        "code": 0,
@@ -1804,32 +1308,17 @@
     },
     "home/.autopilot/.intent-capture-failures": {
      "mode": "644",
-     "content": "10"
+     "content": "9"
     },
     "home/.autopilot/intent": {
      "mode": "644",
      "content": "not a dir"
-    },
-    "home/.autopilot/intent-capture.disabled": {
-     "mode": "600",
-     "content": "{\n  \"disabled_at\": \"2026-01-01T00:00:00.000Z\",\n  \"reason\": \"10 consecutive failures: ENOTDIR: not a directory, open '/tmp/ptc-fixed-sandbox/home/.autopilot/intent/86a2450258f8ca4df7cd58ffa535d8e2755054bb.json.4242.tmp'\",\n  \"plugin_version\": \"unknown\",\n  \"manual_reset\": \"rm /tmp/ptc-fixed-sandbox/home/.autopilot/intent-capture.disabled\"\n}"
-    },
-    "home/.claude/": {
-     "mode": "755"
-    },
-    "home/.claude/bash-commands.log": {
-     "mode": "644",
-     "content": "[2026-01-01T00:00:00.000Z] [/tmp/ptc-fixed-sandbox/cwd] echo hi\n[2026-01-01T00:00:00.000Z] [/tmp/ptc-fixed-sandbox/cwd] echo again\n"
     },
     "run/": {
      "mode": "755"
     },
     "tmp/": {
      "mode": "755"
-    },
-    "tmp/claude-intent-tool-count-86a2450258f8": {
-     "mode": "600",
-     "content": "1"
     }
    }
   },
@@ -1837,12 +1326,6 @@
    "steps": [
     {
      "per": [
-      {
-       "hook": "intent-capture",
-       "code": 0,
-       "stdout": "",
-       "stderr": ""
-      },
       {
        "hook": "reload-watch",
        "code": 0,
@@ -1853,7 +1336,7 @@
        "hook": "audit-log",
        "code": 0,
        "stdout": "",
-       "stderr": "audit-log error: EEXIST: file already exists, mkdir '/tmp/ptc-fixed-sandbox/home/.claude'\n"
+       "stderr": ""
       },
       {
        "hook": "failure-escalation",
@@ -1865,7 +1348,7 @@
      "agg": {
       "code": 0,
       "stdout": "",
-      "stderr": "audit-log error: EEXIST: file already exists, mkdir '/tmp/ptc-fixed-sandbox/home/.claude'\n"
+      "stderr": ""
      }
     }
    ],
@@ -1878,17 +1361,6 @@
     },
     "home/.autopilot/": {
      "mode": "700"
-    },
-    "home/.autopilot/.intent-capture-failures": {
-     "mode": "600",
-     "content": "0"
-    },
-    "home/.autopilot/intent/": {
-     "mode": "700"
-    },
-    "home/.autopilot/intent/86a2450258f8ca4df7cd58ffa535d8e2755054bb.json": {
-     "mode": "600",
-     "content": "{\n  \"session_id\": \"86a2450258f8\",\n  \"hostname\": \"frozen-host\",\n  \"last_updated\": \"2026-01-01T00:00:00.000Z\",\n  \"last_tool\": \"Bash\",\n  \"last_tool_source\": \"stdin\",\n  \"last_tool_input_summary\": \"Bash echo err\",\n  \"tool_count_session\": 1,\n  \"cwd\": \"/tmp/ptc-fixed-sandbox/cwd\",\n  \"git_branch\": null\n}\n"
     },
     "home/.claude": {
      "mode": "644",
@@ -1899,10 +1371,6 @@
     },
     "tmp/": {
      "mode": "755"
-    },
-    "tmp/claude-intent-tool-count-86a2450258f8": {
-     "mode": "600",
-     "content": "1"
     }
    }
   },
@@ -1910,12 +1378,6 @@
    "steps": [
     {
      "per": [
-      {
-       "hook": "intent-capture",
-       "code": 0,
-       "stdout": "",
-       "stderr": ""
-      },
       {
        "hook": "reload-watch",
        "code": 0,
@@ -1944,12 +1406,6 @@
     {
      "per": [
       {
-       "hook": "intent-capture",
-       "code": 0,
-       "stdout": "",
-       "stderr": ""
-      },
-      {
        "hook": "reload-watch",
        "code": 0,
        "stdout": "",
@@ -1964,13 +1420,13 @@
       {
        "hook": "failure-escalation",
        "code": 0,
-       "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUse\",\"additionalContext\":\"[Autopilot Failure Escalation — L1]\\n\\nConsecutive Bash failure detected (2nd). You MUST switch to a fundamentally different approach — not parameter tweaking, not retrying the same command with minor changes.\\n\\nConsider invoking autopilot:debug (or superpowers:systematic-debugging if installed) if you haven't already.\"}}\n",
+       "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUse\",\"additionalContext\":\"[Autopilot Failure Escalation \u2014 L1]\\n\\nConsecutive Bash failure detected (2nd). You MUST switch to a fundamentally different approach \u2014 not parameter tweaking, not retrying the same command with minor changes.\\n\\nConsider invoking autopilot:debug (or superpowers:systematic-debugging if installed) if you haven't already.\"}}\n",
        "stderr": ""
       }
      ],
      "agg": {
       "code": 0,
-      "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUse\",\"additionalContext\":\"[Autopilot Failure Escalation — L1]\\n\\nConsecutive Bash failure detected (2nd). You MUST switch to a fundamentally different approach — not parameter tweaking, not retrying the same command with minor changes.\\n\\nConsider invoking autopilot:debug (or superpowers:systematic-debugging if installed) if you haven't already.\"}}\n",
+      "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUse\",\"additionalContext\":\"[Autopilot Failure Escalation \u2014 L1]\\n\\nConsecutive Bash failure detected (2nd). You MUST switch to a fundamentally different approach \u2014 not parameter tweaking, not retrying the same command with minor changes.\\n\\nConsider invoking autopilot:debug (or superpowers:systematic-debugging if installed) if you haven't already.\"}}\n",
       "stderr": ""
      }
     }
@@ -1989,23 +1445,8 @@
      "mode": "600",
      "content": "2"
     },
-    "home/.autopilot/.intent-capture-failures": {
-     "mode": "600",
-     "content": "0"
-    },
-    "home/.autopilot/intent/": {
-     "mode": "700"
-    },
-    "home/.autopilot/intent/86a2450258f8ca4df7cd58ffa535d8e2755054bb.json": {
-     "mode": "600",
-     "content": "{\n  \"session_id\": \"dddd0000-1111-2222-3333-444455556666\",\n  \"hostname\": \"frozen-host\",\n  \"last_updated\": \"2026-01-01T00:00:00.000Z\",\n  \"last_tool\": \"Bash\",\n  \"last_tool_source\": \"transcript\",\n  \"last_tool_input_summary\": \"Bash echo from-transcript\",\n  \"tool_count_session\": 2,\n  \"cwd\": \"/tmp/ptc-fixed-sandbox/cwd\",\n  \"git_branch\": null\n}\n"
-    },
     "home/.claude/": {
      "mode": "755"
-    },
-    "home/.claude/bash-commands.log": {
-     "mode": "644",
-     "content": "[2026-01-01T00:00:00.000Z] [/tmp/ptc-fixed-sandbox/cwd] echo from-transcript\n[2026-01-01T00:00:00.000Z] [/tmp/ptc-fixed-sandbox/cwd] echo from-transcript\n"
     },
     "home/.claude/projects/": {
      "mode": "755"
@@ -2023,9 +1464,12 @@
     "tmp/": {
      "mode": "755"
     },
-    "tmp/claude-intent-tool-count-dddd0000-1111-2222-3333-444455556666": {
+    "LIVE:fleet-identity-cache/": {
+     "mode": "700"
+    },
+    "LIVE:fleet-identity-cache/2ebeda6bf17b27b7f219411031441fd7.json.fail": {
      "mode": "600",
-     "content": "2"
+     "content": "{\"at\":1767225600000,\"sid\":\"dddd0000-1111-2222-3333-444455556666\",\"fleet_address\":\"\",\"reason\":\"error\"}"
     }
    }
   },
@@ -2033,12 +1477,6 @@
    "steps": [
     {
      "per": [
-      {
-       "hook": "intent-capture",
-       "code": 0,
-       "stdout": "",
-       "stderr": ""
-      },
       {
        "hook": "reload-watch",
        "code": 0,
@@ -2067,12 +1505,6 @@
     {
      "per": [
       {
-       "hook": "intent-capture",
-       "code": 0,
-       "stdout": "",
-       "stderr": ""
-      },
-      {
        "hook": "reload-watch",
        "code": 0,
        "stdout": "",
@@ -2087,13 +1519,13 @@
       {
        "hook": "failure-escalation",
        "code": 0,
-       "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUse\",\"additionalContext\":\"[Autopilot Failure Escalation — L1]\\n\\nConsecutive Bash failure detected (2nd). You MUST switch to a fundamentally different approach — not parameter tweaking, not retrying the same command with minor changes.\\n\\nConsider invoking autopilot:debug (or superpowers:systematic-debugging if installed) if you haven't already.\"}}\n",
+       "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUse\",\"additionalContext\":\"[Autopilot Failure Escalation \u2014 L1]\\n\\nConsecutive Bash failure detected (2nd). You MUST switch to a fundamentally different approach \u2014 not parameter tweaking, not retrying the same command with minor changes.\\n\\nConsider invoking autopilot:debug (or superpowers:systematic-debugging if installed) if you haven't already.\"}}\n",
        "stderr": ""
       }
      ],
      "agg": {
       "code": 0,
-      "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUse\",\"additionalContext\":\"[Autopilot Failure Escalation — L1]\\n\\nConsecutive Bash failure detected (2nd). You MUST switch to a fundamentally different approach — not parameter tweaking, not retrying the same command with minor changes.\\n\\nConsider invoking autopilot:debug (or superpowers:systematic-debugging if installed) if you haven't already.\"}}\n",
+      "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUse\",\"additionalContext\":\"[Autopilot Failure Escalation \u2014 L1]\\n\\nConsecutive Bash failure detected (2nd). You MUST switch to a fundamentally different approach \u2014 not parameter tweaking, not retrying the same command with minor changes.\\n\\nConsider invoking autopilot:debug (or superpowers:systematic-debugging if installed) if you haven't already.\"}}\n",
       "stderr": ""
      }
     }
@@ -2112,33 +1544,11 @@
      "mode": "600",
      "content": "2"
     },
-    "home/.autopilot/.intent-capture-failures": {
-     "mode": "600",
-     "content": "0"
-    },
-    "home/.autopilot/intent/": {
-     "mode": "700"
-    },
-    "home/.autopilot/intent/86a2450258f8ca4df7cd58ffa535d8e2755054bb.json": {
-     "mode": "600",
-     "content": "{\n  \"session_id\": \"86a2450258f8\",\n  \"hostname\": \"frozen-host\",\n  \"last_updated\": \"2026-01-01T00:00:00.000Z\",\n  \"last_tool\": \"Bash\",\n  \"last_tool_source\": \"stdin\",\n  \"last_tool_input_summary\": \"Bash f\",\n  \"tool_count_session\": 2,\n  \"cwd\": \"/tmp/ptc-fixed-sandbox/cwd\",\n  \"git_branch\": null\n}\n"
-    },
-    "home/.claude/": {
-     "mode": "755"
-    },
-    "home/.claude/bash-commands.log": {
-     "mode": "644",
-     "content": "[2026-01-01T00:00:00.000Z] [/tmp/ptc-fixed-sandbox/cwd] f\n[2026-01-01T00:00:00.000Z] [/tmp/ptc-fixed-sandbox/cwd] f\n"
-    },
     "run/": {
      "mode": "755"
     },
     "tmp/": {
      "mode": "755"
-    },
-    "tmp/claude-intent-tool-count-86a2450258f8": {
-     "mode": "600",
-     "content": "2"
     }
    }
   },
@@ -2146,12 +1556,6 @@
    "steps": [
     {
      "per": [
-      {
-       "hook": "intent-capture",
-       "code": 0,
-       "stdout": "",
-       "stderr": ""
-      },
       {
        "hook": "reload-watch",
        "code": 0,
@@ -2187,13 +1591,6 @@
     },
     "home/.autopilot/": {
      "mode": "700"
-    },
-    "home/.claude/": {
-     "mode": "755"
-    },
-    "home/.claude/bash-commands.log": {
-     "mode": "644",
-     "content": "[2026-01-01T00:00:00.000Z] [/tmp/ptc-fixed-sandbox/cwd] echo hi\n"
     },
     "run/": {
      "mode": "755"
@@ -2208,12 +1605,6 @@
     {
      "per": [
       {
-       "hook": "intent-capture",
-       "code": 0,
-       "stdout": "",
-       "stderr": ""
-      },
-      {
        "hook": "reload-watch",
        "code": 0,
        "stdout": "",
@@ -2249,33 +1640,11 @@
     "home/.autopilot/": {
      "mode": "700"
     },
-    "home/.autopilot/.intent-capture-failures": {
-     "mode": "600",
-     "content": "0"
-    },
-    "home/.autopilot/intent/": {
-     "mode": "700"
-    },
-    "home/.autopilot/intent/86a2450258f8ca4df7cd58ffa535d8e2755054bb.json": {
-     "mode": "600",
-     "content": "{\n  \"session_id\": \"86a2450258f8\",\n  \"hostname\": \"frozen-host\",\n  \"last_updated\": \"2026-01-01T00:00:00.000Z\",\n  \"last_tool\": \"Bash\",\n  \"last_tool_source\": \"stdin\",\n  \"last_tool_input_summary\": \"Bash echo \\\"2026-01-01T00:00:00.123Z build-host-1 f.4242.tmp\\\"\",\n  \"tool_count_session\": 1,\n  \"cwd\": \"/tmp/ptc-fixed-sandbox/cwd\",\n  \"git_branch\": null\n}\n"
-    },
-    "home/.claude/": {
-     "mode": "755"
-    },
-    "home/.claude/bash-commands.log": {
-     "mode": "644",
-     "content": "[2026-01-01T00:00:00.000Z] [/tmp/ptc-fixed-sandbox/cwd] echo \"2026-01-01T00:00:00.123Z build-host-1 f.4242.tmp\"\n"
-    },
     "run/": {
      "mode": "755"
     },
     "tmp/": {
      "mode": "755"
-    },
-    "tmp/claude-intent-tool-count-86a2450258f8": {
-     "mode": "600",
-     "content": "1"
     }
    }
   },
@@ -2284,12 +1653,6 @@
     {
      "per": [
       {
-       "hook": "intent-capture",
-       "code": 0,
-       "stdout": "",
-       "stderr": ""
-      },
-      {
        "hook": "reload-watch",
        "code": 0,
        "stdout": "",
@@ -2322,29 +1685,11 @@
     "home/": {
      "mode": "755"
     },
-    "home/.autopilot/": {
-     "mode": "700"
-    },
-    "home/.autopilot/.intent-capture-failures": {
-     "mode": "600",
-     "content": "0"
-    },
-    "home/.autopilot/intent/": {
-     "mode": "700"
-    },
-    "home/.autopilot/intent/86a2450258f8ca4df7cd58ffa535d8e2755054bb.json": {
-     "mode": "600",
-     "content": "{\n  \"session_id\": \"86a2450258f8\",\n  \"hostname\": \"frozen-host\",\n  \"last_updated\": \"2026-01-01T00:00:00.000Z\",\n  \"last_tool\": \"Read\",\n  \"last_tool_source\": \"stdin\",\n  \"last_tool_input_summary\": \"Read /x\",\n  \"tool_count_session\": 1,\n  \"cwd\": \"/tmp/ptc-fixed-sandbox/cwd\",\n  \"git_branch\": null\n}\n"
-    },
     "run/": {
      "mode": "755"
     },
     "tmp/": {
      "mode": "755"
-    },
-    "tmp/claude-intent-tool-count-86a2450258f8": {
-     "mode": "600",
-     "content": "1"
     }
    }
   },
@@ -2353,12 +1698,6 @@
     {
      "per": [
       {
-       "hook": "intent-capture",
-       "code": 0,
-       "stdout": "",
-       "stderr": ""
-      },
-      {
        "hook": "reload-watch",
        "code": 0,
        "stdout": "",
@@ -2391,29 +1730,11 @@
     "home/": {
      "mode": "755"
     },
-    "home/.autopilot/": {
-     "mode": "700"
-    },
-    "home/.autopilot/.intent-capture-failures": {
-     "mode": "600",
-     "content": "0"
-    },
-    "home/.autopilot/intent/": {
-     "mode": "700"
-    },
-    "home/.autopilot/intent/86a2450258f8ca4df7cd58ffa535d8e2755054bb.json": {
-     "mode": "600",
-     "content": "{\n  \"session_id\": \"86a2450258f8\",\n  \"hostname\": \"frozen-host\",\n  \"last_updated\": \"2026-01-01T00:00:00.000Z\",\n  \"last_tool\": \"Read\",\n  \"last_tool_source\": \"stdin\",\n  \"last_tool_input_summary\": \"Read /x\",\n  \"tool_count_session\": 1,\n  \"cwd\": \"/tmp/ptc-fixed-sandbox/cwd\",\n  \"git_branch\": null\n}\n"
-    },
     "run/": {
      "mode": "755"
     },
     "tmp/": {
      "mode": "755"
-    },
-    "tmp/claude-intent-tool-count-86a2450258f8": {
-     "mode": "600",
-     "content": "1"
     }
    }
   },
@@ -2421,12 +1742,6 @@
    "steps": [
     {
      "per": [
-      {
-       "hook": "intent-capture",
-       "code": 0,
-       "stdout": "",
-       "stderr": ""
-      },
       {
        "hook": "reload-watch",
        "code": 0,
@@ -2467,33 +1782,11 @@
      "mode": "600",
      "content": "1"
     },
-    "home/.autopilot/.intent-capture-failures": {
-     "mode": "600",
-     "content": "0"
-    },
-    "home/.autopilot/intent/": {
-     "mode": "700"
-    },
-    "home/.autopilot/intent/86a2450258f8ca4df7cd58ffa535d8e2755054bb.json": {
-     "mode": "600",
-     "content": "{\n  \"session_id\": \"86a2450258f8\",\n  \"hostname\": \"frozen-host\",\n  \"last_updated\": \"2026-01-01T00:00:00.000Z\",\n  \"last_tool\": \"Bash\",\n  \"last_tool_source\": \"stdin\",\n  \"last_tool_input_summary\": \"Bash echo \\\"<ROOT> <LIVE> <CWDSHA1> <CWDSHA12> <TS> <HOST> /tmp/ptc-fixed-sandbox/h...\",\n  \"tool_count_session\": 1,\n  \"cwd\": \"/tmp/ptc-fixed-sandbox/cwd\",\n  \"git_branch\": null\n}\n"
-    },
-    "home/.claude/": {
-     "mode": "755"
-    },
-    "home/.claude/bash-commands.log": {
-     "mode": "644",
-     "content": "[2026-01-01T00:00:00.000Z] [/tmp/ptc-fixed-sandbox/cwd] echo \"<ROOT> <LIVE> <CWDSHA1> <CWDSHA12> <TS> <HOST> /tmp/ptc-fixed-sandbox/home /dev/shm/ptc-fixed-live\"\n"
-    },
     "run/": {
      "mode": "755"
     },
     "tmp/": {
      "mode": "755"
-    },
-    "tmp/claude-intent-tool-count-86a2450258f8": {
-     "mode": "600",
-     "content": "1"
     }
    }
   },
@@ -2502,12 +1795,6 @@
     {
      "per": [
       {
-       "hook": "intent-capture",
-       "code": 0,
-       "stdout": "",
-       "stderr": ""
-      },
-      {
        "hook": "reload-watch",
        "code": 0,
        "stdout": "",
@@ -2540,29 +1827,11 @@
     "home/": {
      "mode": "755"
     },
-    "home/.autopilot/": {
-     "mode": "700"
-    },
-    "home/.autopilot/.intent-capture-failures": {
-     "mode": "600",
-     "content": "0"
-    },
-    "home/.autopilot/intent/": {
-     "mode": "700"
-    },
-    "home/.autopilot/intent/86a2450258f8ca4df7cd58ffa535d8e2755054bb.json": {
-     "mode": "600",
-     "content": "{\n  \"session_id\": \"86a2450258f8\",\n  \"hostname\": \"frozen-host\",\n  \"last_updated\": \"2026-01-01T00:00:00.000Z\",\n  \"last_tool\": \"Read\",\n  \"last_tool_source\": \"stdin\",\n  \"last_tool_input_summary\": \"Read /x\",\n  \"tool_count_session\": 1,\n  \"cwd\": \"/tmp/ptc-fixed-sandbox/cwd\",\n  \"git_branch\": null\n}\n"
-    },
     "run/": {
      "mode": "755"
     },
     "tmp/": {
      "mode": "755"
-    },
-    "tmp/claude-intent-tool-count-86a2450258f8": {
-     "mode": "600",
-     "content": "1"
     }
    }
   },
@@ -2571,12 +1840,6 @@
     {
      "per": [
       {
-       "hook": "intent-capture",
-       "code": 0,
-       "stdout": "",
-       "stderr": ""
-      },
-      {
        "hook": "reload-watch",
        "code": 0,
        "stdout": "",
@@ -2612,33 +1875,11 @@
     "home/.autopilot/": {
      "mode": "700"
     },
-    "home/.autopilot/.intent-capture-failures": {
-     "mode": "600",
-     "content": "0"
-    },
-    "home/.autopilot/intent/": {
-     "mode": "700"
-    },
-    "home/.autopilot/intent/86a2450258f8ca4df7cd58ffa535d8e2755054bb.json": {
-     "mode": "600",
-     "content": "{\n  \"session_id\": \"86a2450258f8\",\n  \"hostname\": \"frozen-host\",\n  \"last_updated\": \"2026-01-01T00:00:00.000Z\",\n  \"last_tool\": \"Bash\",\n  \"last_tool_source\": \"stdin\",\n  \"last_tool_input_summary\": \"Bash echo hi\",\n  \"tool_count_session\": 1,\n  \"cwd\": \"/tmp/ptc-fixed-sandbox/cwd\",\n  \"git_branch\": \"main\"\n}\n"
-    },
-    "home/.claude/": {
-     "mode": "755"
-    },
-    "home/.claude/bash-commands.log": {
-     "mode": "644",
-     "content": "[2026-01-01T00:00:00.000Z] [/tmp/ptc-fixed-sandbox/cwd] echo hi\n"
-    },
     "run/": {
      "mode": "755"
     },
     "tmp/": {
      "mode": "755"
-    },
-    "tmp/claude-intent-tool-count-86a2450258f8": {
-     "mode": "600",
-     "content": "1"
     }
    }
   }

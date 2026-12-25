@@ -2,7 +2,7 @@
 
 Every hook knob (config.json keys and environment variables) is indexed in [docs/guide/settings-reference.md](../docs/guide/settings-reference.md).
 
-79 Claude Code hooks for runtime enforcement of development discipline: **59 default-on** (Tier A) + **20 opt-in** (Tier B). Active hooks are wired in `hooks.json` (the only place `${CLAUDE_PLUGIN_ROOT}` expands and where the path auto-tracks plugin updates); the 20 opt-in ones **self-gate default-OFF** via `_shared/opt-in.js` and do nothing until enabled in `~/.autopilot/config.json`. (Two Tier-A hooks are also inert by default: `session-handoff` needs handoff enabled; `version-drift-check` is silent outside a behind-upstream dev clone.) The canonical tally is derived from `hooks.json` (all wired hooks) + `opt-in-manifest.json` (which are opt-in) by [`../scripts/check-hook-inventory.js`](../scripts/check-hook-inventory.js) — run it to regenerate these tables, `--check` gates drift.
+78 Claude Code hooks for runtime enforcement of development discipline: **58 default-on** (Tier A) + **20 opt-in** (Tier B). Active hooks are wired in `hooks.json` (the only place `${CLAUDE_PLUGIN_ROOT}` expands and where the path auto-tracks plugin updates); the 20 opt-in ones **self-gate default-OFF** via `_shared/opt-in.js` and do nothing until enabled in `~/.autopilot/config.json`. (Two Tier-A hooks are also inert by default: `session-handoff` needs handoff enabled; `version-drift-check` is silent outside a behind-upstream dev clone.) The canonical tally is derived from `hooks.json` (all wired hooks) + `opt-in-manifest.json` (which are opt-in) by [`../scripts/check-hook-inventory.js`](../scripts/check-hook-inventory.js) — run it to regenerate these tables, `--check` gates drift.
 
 ## Fleet process counts
 
@@ -37,9 +37,9 @@ transcript JSONL** via [`transcript-reader-lib.js`](transcript-reader-lib.js)
 
 | Hook | Event | Recovered from transcript |
 |------|-------|---------------------------|
-| intent-capture | PostToolUse .* | `last_tool` (+ `last_tool_source`) |
-| audit-log | PostToolUse .* | `tool_input.command` → bash-commands.log |
 | failure-escalation | PostToolUse .* | Bash `is_error` → escalation counter |
+
+(2026-12-25: the bash-commands.log audit trail was removed from `audit-log` and the `intent-capture` hook was removed entirely — no program read either file. Both stems remain accepted by the chain as tombstones.)
 
 **Re-enabled via fd-0 read (opt-in):** the v2.7.4 PreToolUse blockers + `session-summary`
 were NOT permanently unrecoverable — they only needed to read fd 0 instead of the
@@ -73,27 +73,28 @@ Claude Code binds its PostToolUse **dispatch table** once at process boot. After
 re-initialised — so every PostToolUse hook silently stops firing for the rest of
 that session, with no error. (Verified; tracked in `project/backlog/BACKLOG.md`.) An automatic
 SessionStart detector for this is **deferred** — a SessionStart hook cannot reliably
-distinguish "dead dispatch" from "fresh start with a stale intent file" (see the
+distinguish "dead dispatch" from a fresh start (see the
 BACKLOG spike entry). Until then, here is a **deterministic** manual check.
 
 **Check (run from the session you're unsure about):**
 
-1. Run any **`Bash`** tool call (the `bash-commands.log` signal only fires on the
-   `Bash` matcher — a Write/Edit-only test would false-read "dead").
-2. Check whether **`~/.claude/bash-commands.log` gained a new line** — this is the
-   **primary** signal (`audit-log` has no self-disable, so a missing line means the
-   PostToolUse subsystem itself didn't run).
-   - Secondary: whether `~/.autopilot/intent/<sha1(realpath(cwd))>.json`'s
-     `last_updated` advanced. Treat this as confirmatory only — `intent-capture` can
-     self-disable via its circuit breaker, which would freeze `last_updated` even on
-     a live dispatch (a false "dead").
+1. Run any **`Bash`** tool call (the guard-stats signal below fires on the `Bash`
+   matcher of the chain members — a Write/Edit-only test would false-read "dead").
+2. Check whether **`~/.local/state/autopilot/guard-stats.jsonl`** (honours
+   `XDG_STATE_HOME`; `AUTOPILOT_GUARD_STATS` overrides) gained a new row with
+   `"hook":"secret-output-redact"` — this is the **primary** signal: that member
+   sits in the `.*` PostToolUse chain on every Bash call and writes one guard-stats
+   row per run (no self-disable), so a missing row means the PostToolUse subsystem
+   itself didn't run.
+   - Secondary: whether `~/.local/state/autopilot/hook-log.jsonl` gained a decision
+     row from a PostToolUse-era guard. Treat this as confirmatory only — guards that
+     had nothing to decide write no row.
 3. If **neither advanced** after a Bash call, the PostToolUse hook subsystem is dead
    for this session.
 
 This probe proves the **hook subsystem** is alive (or not) — not that any one hook
-behaves correctly. It is valid only on **v2.8.0+** installs (`bash-commands.log`
-did not exist before the transcript pivot, so its absence pre-v2.8.0 is not a "dead"
-signal).
+behaves correctly. It is valid only on installs where the guard-stats file exists
+(`_shared/hook-log.js` era); on older installs fall back to that version's own signal.
 
 **Recover:** fully **exit and relaunch `claude`**. `/clear` and `/reload-plugins`
 do **not** re-init the dispatch table — only a fresh process does.
@@ -148,7 +149,6 @@ hooks/
   commit-secret-scan.js    # Tier B (opt-in)
   branch-protection.js     # Tier B (opt-in)
   reload-watch.js          # Tier B (opt-in) — drift detection (v2.7.1+)
-  intent-capture.js        # Tier A — per-cwd resume hint (v2.7.2+)
   check-console.js         # Tier B (opt-in)
   accumulator.js           # Tier B (opt-in)
   batch-format.js          # Tier B (opt-in)
@@ -197,7 +197,7 @@ The queue/relay path uses `additionalContext` on UserPromptSubmit: it is the sam
 
 **Wording rule:** a model-facing advisory must name what it counted (a cumulative sum is not a level) and carry the contradicting-axis number when it is cheaply available (e.g. cost-tracker's cache-read sum prints the real context % from the live file) — a bare proxy gets relayed to the operator as fact.
 
-## Tier A — Default-On (59 hooks)
+## Tier A — Default-On (58 hooks)
 
 Registered in `hooks.json`. Active for all autopilot users. Register each new guard in `hooks.json`; the executor skips guards that are not registered. All are non-destructive and safe for any project. (Two are wired here but **inert by default** — `session-handoff` no-ops unless handoff is enabled, `version-drift-check` is silent outside a behind-upstream dev clone — yet they MUST be wired in `hooks.json` because `${CLAUDE_PLUGIN_ROOT}` does not expand in a user's `settings.json`.)
 
@@ -216,9 +216,8 @@ Grants expire after 600 seconds unless reverified; remove one with `node scripts
 | secret-output-redact | PostToolUse | Bash | Replaces PHP secret `define()` values, env/systemd secret assignment values and shared service tokens with `[REDACTED]` in stdout/stderr. Preserves names, surrounding text and response metadata; returns the `tool_response`-shaped object in `hookSpecificOutput.updatedToolOutput` only when changed. Uses `depth0_delegate_gate.secret_print` / `AUTOPILOT_BASH_GUARD_SECRET_MODE`: `block` and `warn` redact, `off` does nothing (default `block`). No transcript fallback. |
 | pii-read-guard | PreToolUse | Read\|Grep | Personal-data coverage for tools whose output a hook cannot be shown to rewrite (repo probe covers only Bash and MCP). Denies `Read` of a file and `Grep` in `content` mode over a file or directory when it holds a checksum-valid TW national ID, a TW mobile, a Luhn-valid card number, or 3+ emails; the zh-TW reason names the categories and counts (never the values) and points to `node scripts/safe-inspect.js file <path>`, which masks them. `Grep` `count` / `files_with_matches` return no content and pass; `Glob` returns paths only and is not covered. Bash output is masked by `secret-output-redact` (`[PII:<category>]` per value plus `[masked: tw_national_id x12, ...]`). Same `secret_print` knob (`off` skips). Tests: `node --test hooks/pii-output-mask.test.js`. |
 | state-checkpoint | PreCompact, PostCompact | * | A fleet-seat session first writes a `precompact` handoff to the seat store (`scripts/handoff-write.js`: fresh machine section, model section carried; subagent payloads skipped; fail-open). On PreCompact the checkpoint file is built by `scripts/lib/compaction-handoff.js` in injection order: repo state, this session's dispatches, marker/decision-ledger lines, the model's own handoff note (`<live-dir>/handoff/<sid>.md` or `AUTOPILOT_MODEL_HANDOFF_DIR`), machine state, then a short transcript tail; each section is `unavailable: <reason>` when unreadable, body capped (~6 KB). session-start (any source) warns when `context_budget.t2` + `context_budget.gap` (default 17000; env `AUTOPILOT_CONTEXT_BUDGET_GAP`) exceeds the resolved auto-compact window minus 33000, and on `compact` appends the last `compact_boundary` preTokens + window + CC version to `~/.autopilot/calibration/compaction-points.jsonl` (`AUTOPILOT_COMPACTION_POINTS_FILE`). On PostCompact it only checks that `compact_summary` names the session's branch and stage and raises a `compact-summary-lost-state` advisory otherwise (log `postcompact_ok` / `postcompact_summary_missing`; never blocks). On PreCompact it writes `~/.autopilot/compaction-state-<session_id>.md` (no LLM compliance dependency; session-start injects it only on `compact` for the same session id, then deletes it). The file leads with `## Workflow Snapshot` (`scripts/lib/workflow-snapshot.js`, 6000 bytes: stage, next legal node, branch, task card, tasks, review, ledger tail, dispatches, subagents; a missing source is a named `absent` line), then machine state, then a short Node JSONL transcript tail (6 text-bearing turns / 3 KB, tool placeholders dropped). **stdout** (exit 0) is merged by Claude Code into the compaction summarizer's custom instructions (2.1.296 binary), so it carries the 3000-byte snapshot addressed to the summarizer; `AUTOPILOT_PRECOMPACT_STDOUT=0` silences it. Contract: `references/workflow-snapshot.md`; JSONL log at `~/.autopilot/.state-checkpoint.log` (rotate 1MB); visible failure diag inline + stderr (v2.7.2) |
-| session-start | SessionStart | startup\|clear\|compact | `session-start.js` priming: prints cross-session resume hint (reads intent-capture file) + `⚠ intent-capture hook disabled` warning when the self-disable flag is active |
-| intent-capture | PostToolUse | .* | Per-cwd intent file at `~/.autopilot/intent/<sha1(realpath(cwd))>.json` for cross-session resume hint (read by `session-start.js`). Tier A but env opt-out via `AUTOPILOT_INTENT_CAPTURE=false`. Circuit breaker: 10 consecutive fails → `~/.autopilot/intent-capture.disabled` flag (auto-clears at 24h or plugin version bump; manual clear: `rm` the flag) (v2.7.2) |
-| audit-log | PostToolUse | .* | Appends to `~/.claude/bash-commands.log`. Uses `_shared/secret-patterns.js`. **Also hosts (BL-0327) the PostToolUse ensure**: after `awaiting-owner`'s leg it calls `runs-watch-autostart.js` `run(payload)` in its own try (fail-open, one stderr line), so a project watcher that idle-exited during a long tool-only stretch restarts on the next tool call; zero-spawn fast path when alive, full path (git, flock probe) throttled to once per 60 s per session (stamp `<live>/autostart/<sid>.ensure`), isolated environments skip it, knob `AUTOPILOT_RUNS_WATCH_AUTOSTART=0`. Accepted gap: one tool call longer than the idle window has no PostToolUse. **Also the PostToolUse host (mods P1W PERF+STAMP)** for `awaiting-owner`'s end-of-wait work and the subagent last-tool stamp, run in this same process (no extra node spawn per tool call); their knobs (`AUTOPILOT_AWAITING_OWNER`, `AUTOPILOT_AGENT_ACTIVITY`) are read inside those modules, audit-log itself still has none. **Also hosts (mods P1W HOOKQ)** `ask-decision.js` `onPostToolUse` (closes the decision file after depth-0's `AskUserQuestion`; knob `AUTOPILOT_ASK_DECISION=off`) and `merge-task-status-lib.js`: for a session whose marker has a `root_run_id`, a successful Bash `git merge` / `git pull` / `gh pr merge` / `git push … develop` (quotes and heredoc bodies ignored; `merge --abort` ignored) that leaves the repo on its integration branch (origin/HEAD name, else local develop/main) runs `scripts/write-task-status-input.js --repo <top> --root-run-id <root>` DETACHED, at most once per (root, HEAD sha) (stamp `<live>/merge-task-status/<root>.json`). Depth-0 and subagents alike. Knob `AUTOPILOT_MERGE_TASK_STATUS=off`; fail-open. **Also hosts** `prune-merged-branch-lib.js`: when a successful Bash segment pushes `<x>:<target>` or `<target>` to the integration branch, parses merged head branches from merge commits in `<old remote target>..<new tip>` and runs `scripts/prune-merged-branch.js` DETACHED, writing `<live>/prune-merged-branch/<repo-key>.jsonl` and one stderr line per result (knob `AUTOPILOT_PRUNE_MERGED_BRANCH=off`; fail-open). |
+| session-start | SessionStart | startup\|clear\|compact | `session-start.js` priming |
+| audit-log | PostToolUse | .* | PostToolUse HOST for the live-state writers (no logging of its own since 2026-12-25: the bash-commands.log audit trail had no reader). **Hosts (BL-0327) the PostToolUse ensure**: `runs-watch-autostart.js` `run(payload)` in its own try (fail-open, one stderr line), so a project watcher that idle-exited during a long tool-only stretch restarts on the next tool call; zero-spawn fast path when alive, full path (git, flock probe) throttled to once per 60 s per session (stamp `<live>/autostart/<sid>.ensure`), isolated environments skip it, knob `AUTOPILOT_RUNS_WATCH_AUTOSTART=0`. Accepted gap: one tool call longer than the idle window has no PostToolUse. **Also the PostToolUse host (mods P1W PERF+STAMP)** for `awaiting-owner`'s end-of-wait work and the subagent last-tool stamp, run in this same process (no extra node spawn per tool call); their knobs (`AUTOPILOT_AWAITING_OWNER`, `AUTOPILOT_AGENT_ACTIVITY`) are read inside those modules, audit-log itself still has none. **Also hosts (mods P1W HOOKQ)** `ask-decision.js` `onPostToolUse` (closes the decision file after depth-0's `AskUserQuestion`; knob `AUTOPILOT_ASK_DECISION=off`) and `merge-task-status-lib.js`: for a session whose marker has a `root_run_id`, a successful Bash `git merge` / `git pull` / `gh pr merge` / `git push … develop` (quotes and heredoc bodies ignored; `merge --abort` ignored) that leaves the repo on its integration branch (origin/HEAD name, else local develop/main) runs `scripts/write-task-status-input.js --repo <top> --root-run-id <root>` DETACHED, at most once per (root, HEAD sha) (stamp `<live>/merge-task-status/<root>.json`). Depth-0 and subagents alike. Knob `AUTOPILOT_MERGE_TASK_STATUS=off`; fail-open. **Also hosts** `prune-merged-branch-lib.js`: when a successful Bash segment pushes `<x>:<target>` or `<target>` to the integration branch, parses merged head branches from merge commits in `<old remote target>..<new tip>` and runs `scripts/prune-merged-branch.js` DETACHED, writing `<live>/prune-merged-branch/<repo-key>.jsonl` and one stderr line per result (knob `AUTOPILOT_PRUNE_MERGED_BRANCH=off`; fail-open). |
 | native-msg-record | PostToolUse | SendMessage | Records native peer messages in the outbox. |
 | native-msg-flush | PostToolUse | mcp__fleet__.* | Flushes pending native-message records to the hub; also sends this seat's queued fleet write-outbox rows (flushSeat, superseding queued `task update`s of the task the firing tool just wrote) and kicks the detached drainer for identity-free rows. |
 | failure-escalation | PostToolUse | Bash | Tracks consecutive Bash failures per session; escalates to user (was undocumented in README pre-v2.7.2) |
@@ -274,7 +273,7 @@ Grants expire after 600 seconds unless reverified; remove one with `node scripts
 
 ### Hook order on PostToolUse
 
-Intra-`.*` matcher order is deterministic: `intent-capture → reload-watch → audit-log → failure-escalation` (per `hooks.json`).
+Intra-`.*` matcher order is deterministic: `reload-watch → audit-log → failure-escalation` (per `hooks.json`).
 
 `suggest-compact` runs in a separate `Write|Edit` matcher block — Claude Code may execute different matcher blocks in parallel / non-deterministic order. Only intra-matcher sequencing is guaranteed.
 
@@ -295,26 +294,15 @@ miss".) To exercise extraction deterministically, prefer the unit test
 
 `hooks/tests/run.sh` defaults to a disposable git snapshot of the clone (`TMPDIR/autopilot-test-snapshot.*`) so a full suite cannot persist writes into the operator repo: the child runs inside the copy with origin neutered. That protects working-tree and object mutation by isolation; it does not prevent a child that writes the real repo by absolute path — G6's outer config-drift guard detects and restores local config drift (failing the suite) and only warns on refs/worktrees/status, while G7's polluted-baseline check refuses a test-identity `user.email` without editing it. Identity-gate hooks (`pre-commit` / `pre-merge-commit` / `pre-push`) still judge author/committer ident against the canonical email rule. Opt out of snapshotting with `AUTOPILOT_TEST_SNAPSHOT=0` (one stderr line), when `rsync` is missing (in-place with the same line plus reason), when `flock` is missing (same line plus reason), when the parent command line is `suite-oracle-lock.test.sh` (same line plus reason), or by running a single `*.test.sh` file which is never snapshotted.
 
-### Self-Disable Recovery (intent-capture)
-
-If `intent-capture.js` hits 10 consecutive failures, it writes `~/.autopilot/intent-capture.disabled` and subsequent runs silently skip. The flag is **automatically cleared** by:
-- (a) plugin version bump — flag stores `plugin_version`; next run detects mismatch and clears
-- (b) flag age > 24 hours — stale flag treated as resolvable, auto-cleared
-- (c) manual `rm ~/.autopilot/intent-capture.disabled`
-
-SessionStart prints a `⚠ intent-capture hook disabled` warning when the flag is active. Inspect `~/.autopilot/.state-checkpoint.log` for diagnostic JSONL records (also written by intent-capture's sibling state-checkpoint).
-
 ### v2.7.2 Rollback
 
-If `state-checkpoint.js` or `intent-capture.js` misbehaves, downgrade plugin + clean sibling state:
+If `state-checkpoint.js` misbehaves, downgrade plugin + clean sibling state:
 
 ```bash
 # 1. Reinstall previous version via marketplace
 /plugin update autopilot   # to v2.7.1 tag
 
 # 2. Clean v2.7.2 sibling files (they're tolerated by v2.7.1 but stale)
-rm -rf ~/.autopilot/intent/
-rm -f ~/.autopilot/intent-capture.disabled
 rm -f ~/.autopilot/.state-checkpoint.log
 
 # 3. v2.7.1's bash state-checkpoint.sh resumes
@@ -362,7 +350,7 @@ Per-hook env override also works: `AUTOPILOT_HOOK_BRANCH_PROTECTION=1` (stem upp
 | run-approval-gate | PreToolUse + PostToolUse | Task\|Agent | **Opt-in (Tier B), default-off** (`hooks.run-approval-gate` or `AUTOPILOT_HOOK_RUN_APPROVAL_GATE=1`, plus `run_approval.mode=ask-once` / `AUTOPILOT_RUN_APPROVAL_MODE=ask-once`); routed via `opt-in-multiplexer.js`. One permission `ask` on the FIRST depth-0 dispatch of a `/l3`-`/l6` run, then silent for the rest of it. The PostToolUse half promotes the ask's `pending` record to the approval receipt. Skipped for subagents (`agent_id` present) and without an active session-mode marker. Headless auto-denies `ask`, so leave it off for unattended runs. |
 | scheduled-wakeup-guard | UserPromptSubmit + PreToolUse | — ; `ScheduleWakeup` | **Opt-in (Tier B), default-off** (`hooks.scheduled-wakeup-guard` or `AUTOPILOT_HOOK_SCHEDULED_WAKEUP_GUARD=1`); routed via `opt-in-multiplexer.js`. A self-scheduled wakeup is not a fresh authorisation. UserPromptSubmit injects one `additionalContext` line on scheduled wakeups; PreToolUse `ScheduleWakeup` injects one advisory when `tool_input.prompt` matches `\bgo\b`, 核准, 批准, 授權, `PM go`, or a card id (`d-` + 8 hex); never sets `permissionDecision`. Off: `AUTOPILOT_SCHEDULED_WAKEUP_GUARD=off`. Fail-open. |
 
-Note: `pm-dispatch-plan-guard` (`hooks.pm-dispatch-plan-guard` / `AUTOPILOT_HOOK_PM_DISPATCH_PLAN_GUARD=1`, inside `fleet-send-work-order-guard`) and `subagent-refill-hint` (`hooks.subagent-refill-hint` / `AUTOPILOT_HOOK_SUBAGENT_REFILL_HINT=1`, inside `subagent-refill`) are opt-in sub-stems recorded under `opt_in_sub_stems` in `opt-in-manifest.json`. Both are evaluated inside their default-on host hook scripts rather than as separate hook files, so they add zero standalone hook processes and leave the wired hook tally at 82 (59 default-on, 23 opt-in).
+Note: `pm-dispatch-plan-guard` (`hooks.pm-dispatch-plan-guard` / `AUTOPILOT_HOOK_PM_DISPATCH_PLAN_GUARD=1`, inside `fleet-send-work-order-guard`) and `subagent-refill-hint` (`hooks.subagent-refill-hint` / `AUTOPILOT_HOOK_SUBAGENT_REFILL_HINT=1`, inside `subagent-refill`) are opt-in sub-stems recorded under `opt_in_sub_stems` in `opt-in-manifest.json`. Both are evaluated inside their default-on host hook scripts rather than as separate hook files, so they add zero standalone hook processes and leave the wired hook tally at 81 (58 default-on, 23 opt-in).
 
 > The three PreToolUse blockers + `session-summary` were re-enabled (opt-in) once the `/dev/stdin`→fd-0 fix landed — they read `fs.readFileSync(0)` instead of opening the broken `/dev/stdin` path. The PreToolUse blockers ship opt-in rather than default-on because hard-blocking commits/reads is a per-project policy call.
 

@@ -35,7 +35,7 @@ cat >"$FX/hooks/post-tool-chain-lib.js" <<'EOF'
 // literals (no regex metacharacters), so the sh side can decide membership with plain globbing.
 // PARALLEL_SPEC keeps one `.*` member on purpose (case 3: the refusal rule).
 const PARALLEL_SPEC = {
-  'intent-capture': { matcher: '.*', timeoutMs: 60000, args: [] },
+  'failure-escalation': { matcher: '.*', timeoutMs: 60000, args: [] },
   'audit-log': { matcher: 'Bash|Write', timeoutMs: 60000, args: [] },
   'suggest-compact': { matcher: 'mcp__fleet__task_accept', timeoutMs: 60000, args: [] }
 };

@@ -43,14 +43,14 @@ const WHITELIST = {
   'hooks/_transcript-timing-probe.js': 1,
   'hooks/agent-dispatch-shed.js': 2, // default-param / argument env for in-process readers
   'hooks/ask-decision.js': 4, // argument to ask-guard readers, in-process
-  'hooks/audit-log.js': 1,
+  'hooks/audit-log.js': 0, // tombstoned command logging gone (2026-12-25): a pure host of the PostToolUse legs, no env use
   'hooks/capture-payload.js': 1,
   'hooks/cost-tracker.js': 3, // runtime dir, member and attribution readers pick named keys
   'hooks/dirty-protected-paths.js': 1,
   'hooks/dispatch-model-guard.js': 6,
   'hooks/failure-escalation.js': 1,
   'hooks/fleet-send-work-order-guard.js': 1,
-  'hooks/intent-capture.js': 2,
+  'hooks/intent-capture.js': 0, // tombstone (removed 2026-12-25): drains stdin, exits 0, no env use
   'hooks/lib/ask-guard.js': 2,
   'hooks/lib/owner-question-rules.js': 3,
   'hooks/lib/pm-resume.js': 1,

@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 /**
  * audit-log — PostToolUse for all tools (matcher `.*`)
- * Logs bash commands to ~/.claude/bash-commands.log with auto secret redaction.
- * Uses _shared/secret-patterns.js for consistent redaction.
- * Runs on PostToolUse for all tools and no-ops (exit 0) when the event carries no bash command.
+ * HOST for the live-state writers: this hook no longer logs commands itself (the bash-commands.log
+ * audit trail was removed 2026-12-25, Fleet-Task 01MA6CR59EE13MR5XBR6A7CWF4 — no program read it);
+ * the file's job is to host the PostToolUse legs below at zero extra node spawn.
  *
  * Also the PostToolUse HOST for the live-state writers (mods P1W PERF+STAMP): awaiting-owner's
  * PostToolUse work (end a permission/question wait) and the subagent last-tool stamp run in THIS
@@ -16,26 +16,23 @@
  * PostToolUse watcher ensure (knob AUTOPILOT_RUNS_WATCH_AUTOSTART=0, read inside). Sixth hosted leg: stuck-hand-lib.js handle(payload), which tells the
  * dispatching session once that a running dispatched hand went quiet (knob AUTOPILOT_STUCK_HAND_MINUTES, 0/off disables, read inside). Seventh hosted leg:
  * prune-merged-branch-lib.js onPostToolUse(payload), which prunes merged remote head branches detached after a push to the integration branch
- * (knob AUTOPILOT_PRUNE_MERGED_BRANCH, off disables, read inside). Eighth hosted leg: scripts/lib/skill-usage.js onPostToolUse(payload), one skill-usage-YYYY-MM.jsonl row per Skill call (knob AUTOPILOT_SKILL_USAGE, off disables, read inside). Fail-open and independent of the audit logging below.
+ * (knob AUTOPILOT_PRUNE_MERGED_BRANCH, off disables, read inside). Eighth hosted leg: scripts/lib/skill-usage.js onPostToolUse(payload), one skill-usage-YYYY-MM.jsonl row per Skill call (knob AUTOPILOT_SKILL_USAGE, off disables, read inside). Fail-open and independent for every leg.
  */
 
 'use strict';
 
 const fs = require('fs');
-const os = require('os');
-const path = require('path');
-const secrets = require('./_shared/secret-patterns');
-const { getToolEvent } = require('./transcript-reader-lib.js');
 
 // CLI stdin read. stdin pipe is broken for tool-event hooks (ENXIO; upstream #6305) — an empty
-// result makes runHook() recover the tool from the transcript instead. stdin-first keeps it future-proof.
+// result is the no-payload path and still exits 0.
 function readStdinCli() {
   try { return fs.readFileSync(0, 'utf8'); }
-  catch { try { return fs.readFileSync('/dev/stdin', 'utf8'); } catch { return ''; /* ENXIO → transcript */ } }
+  catch { try { return fs.readFileSync('/dev/stdin', 'utf8'); } catch { return ''; } }
 }
 
 // Exported body (post-tool-chain runs it in-process): `stdin` is the payload text; returns the exit
-// status and never calls process.exit.
+// status and never calls process.exit. No hosted leg applies to a non-PostToolUse event, so the
+// hook ends right there.
 function runHook(stdin) {
   try {
     try {
@@ -63,21 +60,6 @@ function runHook(stdin) {
     } catch (e) {
       process.stderr.write(`audit-log: live-state hosting fail-open: ${e && e.message ? e.message : e}\n`);
     }
-    const ev = getToolEvent({ stdin, env: process.env });
-    const command = (ev.tool_input && ev.tool_input.command) || '';
-
-    if (!command) return 0;
-
-    const redacted = secrets.redact(command);
-    const ts = new Date().toISOString();
-    const cwd = process.cwd();
-
-    const logDir = path.join(os.homedir(), '.claude');
-    fs.mkdirSync(logDir, { recursive: true });
-
-    const entry = `[${ts}] [${cwd}] ${redacted.replace(/\n/g, '\\n')}\n`;
-    fs.appendFileSync(path.join(logDir, 'bash-commands.log'), entry);
-
     return 0;
   } catch (e) {
     process.stderr.write(`audit-log error: ${e.message}\n`);

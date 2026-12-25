@@ -39,12 +39,12 @@ const { INCOMPLETE_DENIES, INCOMPLETE_COVERS, REPORTER, denyText } = require('./
 
 // Design A members, in hooks/hooks.json registration order (the five `.*` PostToolUse observers that
 // precede opt-in-multiplexer.js). The chain's registered timeout must be the largest of theirs.
-const MEMBERS = ['intent-capture', 'reload-watch', 'audit-log', 'failure-escalation'];
+const MEMBERS = ['reload-watch', 'audit-log', 'failure-escalation'];
 
-// Removed hooks whose stems still arrive in the argv of a seat that has not reloaded (log-error, 2026-12-25).
-// post-tool-chain.js accepts them as known (no "unknown member" line) and drops them silently; the member file
-// itself is a tombstone that exits 0 without output.
-const TOMBSTONED_MEMBERS = ['log-error'];
+// Removed hooks whose stems still arrive in the argv of a seat that has not reloaded (log-error and
+// intent-capture, 2026-12-25). post-tool-chain.js accepts them as known (no "unknown member" line)
+// and drops them silently; each member file itself is a tombstone that exits 0 without output.
+const TOMBSTONED_MEMBERS = ['log-error', 'intent-capture'];
 
 // Thrown by the swapped process.exit so a member that still calls process.exit directly ends only itself.
 class MemberCapCut extends Error {}
@@ -306,13 +306,12 @@ function readStdin() {
 // would be lost. context-budget (own exit listener), subagent-refill, native-msg-flush, work-order-adopt and
 // lease-progress-emit (async/spawning code in their require closure) keep their own hooks.json registration.
 const PARALLEL_MEMBERS = [
-  'intent-capture', 'audit-log',
+  'audit-log',
   'failure-escalation', 'opt-in-multiplexer', 'secret-output-redact',
   'suggest-compact', 'pm-output-cap'
 ];
 
 const PARALLEL_SPEC = {
-  'intent-capture': { matcher: '.*', timeoutMs: 60000, args: [] },
   'audit-log': { matcher: '.*', timeoutMs: 60000, args: [] },
   'failure-escalation': { matcher: '.*', timeoutMs: 60000, args: [] },
   'opt-in-multiplexer': { matcher: '.*', timeoutMs: 590000, args: ['PostToolUse'] },
@@ -432,7 +431,7 @@ function patchSyncChildProcess(capState) {
     cp.execSync = saved.execSync;
   };
 }
-const CHAIN_MEMBERS = ['intent-capture', 'audit-log'];
+const CHAIN_MEMBERS = ['audit-log'];
 
 function isPlainObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);

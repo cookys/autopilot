@@ -233,7 +233,7 @@ oc_probe() {
   local bin="${OPENCODE_BIN:-opencode}" repo="${PREFLIGHT_OPENCODE_REPO:-$REPO}"
   OC_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/preflight-oc-XXXXXX")
   OC_PROBE_JSON=$(node "$REPO/scripts/lib/opencode-discovery-probe.js" --bin "$bin" --repo "$repo" --root "$OC_ROOT" \
-    --skill "${OC_SKILL:-dev-flow}" --env AUTOPILOT_INTENT_CAPTURE=false 2>&1)
+    --skill "${OC_SKILL:-dev-flow}" 2>&1)
   OC_PROBE_RC=$?
   rm -rf "$OC_ROOT"
   [ "$OC_PROBE_RC" -eq 0 ] || echo "  opencode probe failed (rc=$OC_PROBE_RC): $OC_PROBE_JSON" >&2

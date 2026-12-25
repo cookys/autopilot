@@ -3320,6 +3320,52 @@ _fleet_run_nolock() (
 # recorded, plus one restore hint on the original stderr.
 WT_COLLAPSE_KEEP_FILE="deploy/collapse-keep.txt"  # fixed keep-list path; absent from HEAD = empty list
 
+# clean_worktree_artifacts — at closeout, after commit/validate/deliver and BEFORE the
+# collapse step, strip the re-creatable build outputs (target, .target-local,
+# node_modules, __pycache__, .pytest_cache, .next — a closed list, .venv included among the
+# absent by design) from a KEPT dispatch worktree: the tree itself lives until merge, but
+# its build output is never reused and is most of the 9–19 GB/day the sandbox worktrees
+# add. The directory list is closed and every keep-leg (symlink / owner / mountpoint /
+# git-ignored / no tracked file / build marker / process in use) is enforced inside the
+# module. Two run-level gates stand in front of the legs, BOTH of which must pass:
+# the module's own record gate (only the worktree THIS run's manifest names, run_id
+# matched, is cleaned — else every candidate is kept `not_this_run`) and this caller's
+# stand-downs (a --reuse-worktree tree is not ours, a lane-pipe tree is owned end to end by
+# the pipe's closeout). The clean switch is opt-in and read on the spot inside the module
+# at this closeout (never cached): unset or explicitly off, nothing is cleaned and the
+# report says `disabled`. Fail-soft end to end: the result status, the exit code and
+# OUTCOME_* are never touched — only ARTIFACTS_CLEANED_JSON is recorded: one record line
+# (time, run_id, the removed directories, freed bytes, the kept reasons) in the result
+# JSON's existing closeout field, or null on timeout, failure, or a worktree that is
+# removed entirely or not ours. One call per closeout, 60 s cap.
+clean_worktree_artifacts() {
+  ARTIFACTS_CLEANED_JSON="null"
+  # A --reuse-worktree tree is not ours (its owner's build output stays); in lane-pipe
+  # mode the pipe's own closeout owns this tree end to end (same stand-down as collapse).
+  # These stand-downs and the module's run-record gate BOTH have to pass before a clean.
+  [ "${WORKTREE_REUSED:-0}" = "1" ] && return 0
+  [ -n "${LANE_PIPE_CONFIG:-}" ] && return 0
+  local wt="${OUTCOME_WT:-${WT:-}}"
+  # A worktree removed entirely by the closeout has nothing left to clean.
+  [ -n "$wt" ] && [ -d "$wt" ] || return 0
+  # The run record the module's gate checks against: this run's manifest (the START-time
+  # record rewritten after the worktree exists, carrying run_id, worktree and started_epoch).
+  # The gate is ALWAYS on — the module needs BOTH the run id and the record file to match;
+  # a missing run id, a missing/unreadable manifest, or a mismatch keeps everything
+  # (not_this_run). Passing both here is what makes the closeout clean at all.
+  local rec_args=()
+  [ -n "${DISPATCH_RUN_ID:-}" ] && rec_args+=(--run-id "$DISPATCH_RUN_ID")
+  [ -n "${MANIFEST_FILE:-}" ] && [ -f "${MANIFEST_FILE:-}" ] && rec_args+=(--record "$MANIFEST_FILE")
+  local out rc=0
+  out="$(timeout 60 node "$SELF_DIR/lib/worktree-artifacts.js" clean "$wt" ${rec_args[@]+"${rec_args[@]}"} 2>/dev/null)" || rc=$?
+  [ "$rc" -eq 0 ] && [ -n "$out" ] || return 0
+  # The one record line per closeout: time, run_id, which directories were removed, how
+  # many bytes were freed, and why each kept directory was kept.
+  ARTIFACTS_CLEANED_JSON="$(printf '%s' "$out" | RUN_ID="${DISPATCH_RUN_ID:-}" node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{const o=JSON.parse(s);if(o&&typeof o==="object"){const out={at:new Date().toISOString(),run_id:process.env.RUN_ID||null,removed:Array.isArray(o.removed)?o.removed.filter((r)=>r&&typeof r.path==="string").map((r)=>r.path):[],freed_bytes:typeof o.freed_bytes==="number"?o.freed_bytes:0,kept:Array.isArray(o.kept)?o.kept.filter((k)=>k&&typeof k.path==="string").map((k)=>{const e={path:k.path,reason:typeof k.reason==="string"?k.reason:""};if(Array.isArray(k.procs)){e.procs=[];for(const p of k.procs){if(p&&typeof p==="object"){e.procs.push({pid:typeof p.pid==="number"?p.pid:null,comm:typeof p.comm==="string"?p.comm:null})}}}return e;}):[],ms:typeof o.ms==="number"?o.ms:0};process.stdout.write(JSON.stringify(out))}}catch{}})')" || true
+  [ -n "$ARTIFACTS_CLEANED_JSON" ] || ARTIFACTS_CLEANED_JSON="null"
+  return 0
+}
+
 collapse_worktree_after_release() {
   WORKTREE_COLLAPSED=0
   WORKTREE_COLLAPSE_REASON=""
@@ -4193,7 +4239,7 @@ NODE
     "$run_id_json" "$usage_json" "$num_turns_json" "$wall_json" "$duplex_json" \
     "$provider_session_json" "$provider_reused_json" "$worktree_reused_json" "$retention_lease_json" \
     "$strict_fields" "$campaign_fields" "$strict_boundary_fields" "$boundary_reject_fields$secret_reject_fields$scope_reject_fields$boundary_warning_fields" "$identity_fields" \
-    "$provider_error_fields" "$timeout_fields" ", \"error_category\": $error_category_json$agent_last_suffix$no_op_kind_suffix" "$unavail_reason_fields" "$effort_fields$role_kit_fields" "$probe_fields" "$sandbox_fields$fell_back_fields" "$tip_verify_fields" "${per_request_tokens_fields}${repo_root_branch_fields}${closeout_fields}${preflight_fields}${cred_source_fields}${SCRATCH_SKIP_FIELDS:-}${memory_fields}" "$gate_bins_fields$resume_fields, \"sparse_excluded_dirs\": ${SPARSE_EXCLUDED_JSON:-[]}, $(sparse_result_fields), \"worktree_collapsed\": ${worktree_collapsed_json}, \"worktree_collapse_reason\": ${worktree_collapse_reason_json}, \"worktree_collapse_dirty_saved\": ${worktree_collapse_dirty_saved_json}")"
+    "$provider_error_fields" "$timeout_fields" ", \"error_category\": $error_category_json$agent_last_suffix$no_op_kind_suffix" "$unavail_reason_fields" "$effort_fields$role_kit_fields" "$probe_fields" "$sandbox_fields$fell_back_fields" "$tip_verify_fields" "${per_request_tokens_fields}${repo_root_branch_fields}${closeout_fields}${preflight_fields}${cred_source_fields}${SCRATCH_SKIP_FIELDS:-}${memory_fields}" "$gate_bins_fields$resume_fields, \"sparse_excluded_dirs\": ${SPARSE_EXCLUDED_JSON:-[]}, $(sparse_result_fields), \"worktree_collapsed\": ${worktree_collapsed_json}, \"worktree_collapse_reason\": ${worktree_collapse_reason_json}, \"worktree_collapse_dirty_saved\": ${worktree_collapse_dirty_saved_json}, \"artifacts_cleaned\": ${ARTIFACTS_CLEANED_JSON:-null}")"
   printf '%s\n' "$_emit_json"
   # Lane end line (plan 2026-12-19 P1): name the sandbox outbox when this dispatch made one, so
   # the main line knows where the worker's readback waits. stderr only; never part of the JSON.
@@ -22079,6 +22125,7 @@ detached_main() {
   # Worktree collapse (Fleet-Task 01MAEFWF7YH3SYDDV7XKWK91DG): the target-release sweep
   # has read the tree, the result is settled — fold the released worktree before the
   # result JSON is written. Fail-soft; never changes this function's outcome.
+  clean_worktree_artifacts || true
   collapse_worktree_after_release || true
   local json; json="$(emit "$OUTCOME_STATUS" "$OUTCOME_COMMIT" "$OUTCOME_FILES" "$OUTCOME_INS" "$OUTCOME_DEL" "$OUTCOME_WT" "$OUTCOME_ERR")"
   # usage is parsed by emit(); re-stamp the manifest with it (finalize ran before the parse).
@@ -22393,7 +22440,7 @@ dispatch_detached_run() {
       _wt_has_control_chars _wt_resolve_repo_root _wt_read_marker_created_at _wt_json_escape _wt_is_live \
       _wt_read_schema2_marker _wt_record_retention _wt_residue_lease_hours \
       _wt_removal_log_script _wt_check_live_or_log_skip _wt_log_removal \
-      dispatch_residue_closeout target_release_step _target_release_record _lane_hook_state_dir _lane_hook_write_receipt lane_after_run_hook fleet_relay_step _ticket_lock_owned _ticket_lock_family_pid _ticket_lock_release _digest_lock_note _digest_lock_release _resume_on_timeout_eligible collapse_worktree_after_release _fleet_run_nolock 2>/dev/null || true
+      dispatch_residue_closeout target_release_step _target_release_record _lane_hook_state_dir _lane_hook_write_receipt lane_after_run_hook fleet_relay_step _ticket_lock_owned _ticket_lock_family_pid _ticket_lock_release _digest_lock_note _digest_lock_release _resume_on_timeout_eligible clean_worktree_artifacts collapse_worktree_after_release _fleet_run_nolock 2>/dev/null || true
     # Memory cap (01MAKQK7M6B8X0KF897WM3HM6Q, oom counter 01MAMZ6M6HPM97Y6FGMZVQ1KW1):
     # run_worker calls scope_memory_args_into / scope_memory_wrap_prepare /
     # scope_memory_read_oom_kills inside the detached child, and the child sources this
@@ -22843,6 +22890,7 @@ fi
 # Inline mirror of the detached flow: the target-release sweep reads the tree one last
 # time, then the released worktree is folded (fail-soft) BEFORE the result JSON is out.
 target_release_step || true
+clean_worktree_artifacts || true
 collapse_worktree_after_release || true
 emit "$OUTCOME_STATUS" "$OUTCOME_COMMIT" "$OUTCOME_FILES" "$OUTCOME_INS" "$OUTCOME_DEL" "$OUTCOME_WT" "$OUTCOME_ERR"
 # Lane hook (plan 2026-12-18-lane-launch.md): persist the final result JSON the hook receives,

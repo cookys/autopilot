@@ -11,12 +11,12 @@ const { parseChainCommand, unwrapHookCommand } = require('./chain-command.js');
 const REPO = path.resolve(__dirname, '..', '..');
 
 test('plain, quoted and escaped script paths parse to the same ordered members', () => {
-  const want = { members: ['intent-capture', 'audit-log', 'log-error'] };
-  assert.deepEqual(parseChainCommand('node ${CLAUDE_PLUGIN_ROOT}/hooks/post-tool-chain.js intent-capture audit-log log-error'), want);
-  assert.deepEqual(parseChainCommand('node "/tmp/my dir/post-tool-chain.js" intent-capture audit-log log-error'), want);
-  assert.deepEqual(parseChainCommand("node '/tmp/post-tool-chain.js' intent-capture 'audit-log' log-error"), want);
-  assert.deepEqual(parseChainCommand('node /tmp/my\\ dir/post-tool-chain.js intent-capture audit-log log-error'), want);
-  assert.deepEqual(parseChainCommand('node --no-warnings /x/post-tool-chain.js intent-capture audit-log log-error'), want);
+  const want = { members: ['intent-capture', 'reload-watch', 'audit-log'] };
+  assert.deepEqual(parseChainCommand('node ${CLAUDE_PLUGIN_ROOT}/hooks/post-tool-chain.js intent-capture reload-watch audit-log'), want);
+  assert.deepEqual(parseChainCommand('node "/tmp/my dir/post-tool-chain.js" intent-capture reload-watch audit-log'), want);
+  assert.deepEqual(parseChainCommand("node '/tmp/post-tool-chain.js' intent-capture 'reload-watch' audit-log"), want);
+  assert.deepEqual(parseChainCommand('node /tmp/my\\ dir/post-tool-chain.js intent-capture reload-watch audit-log'), want);
+  assert.deepEqual(parseChainCommand('node --no-warnings /x/post-tool-chain.js intent-capture reload-watch audit-log'), want);
 });
 
 test('other commands return null (the chain is recognised by the executed script, not by a substring)', () => {

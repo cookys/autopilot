@@ -123,7 +123,7 @@ const postAsk = (repo, sid, over = {}) => ({
 
 const { parseChainCommand, unwrapHookCommand } = require('../scripts/lib/chain-command.js');
 // A hook command "hosts" a stem when it is that hook's own script or a post-tool-chain registration naming it
-// (the shared parser expands the chain; the depth-0 ruling of the guard port folds intent-capture, audit-log and log-error into one process).
+// (the shared parser expands the chain; the depth-0 ruling of the guard port folds intent-capture and audit-log into one process).
 // Wrapped forms (`sh <p>hooks/fleet-hook-run.sh post-tool-chain ...`) unwrap first: the wrapper's node fallback
 // runs hooks/<name>.js, so the registration hosts exactly what the unwrapped command names.
 const hostsStem = (cmd, stem) => {
@@ -465,13 +465,12 @@ test('B: integration target follows origin/HEAD (a repo whose default is main)',
   assert.ok(fs.existsSync(stampFile(e, 'job-b9')), 'on main with origin/HEAD=main: the target');
 });
 
-test('B: the audit log still records the command and the hosted legs never fail the hook (garbage cwd)', () => {
+test('B: the hosted legs never fail the hook on a garbage cwd, and no command log is written (removed 2026-12-25)', () => {
   const e = mkEnv(); const repo = mkRepo();
   marker(e, 'sess-b10', 'job-b10');
   const r = run(AUDIT, bashPost(path.join(repo, 'does-not-exist'), 'sess-b10', 'git merge feat'), e.env);
   assert.strictEqual(r.status, 0);
-  const log = path.join(e.home, '.claude', 'bash-commands.log');
-  assert.ok(fs.existsSync(log) && fs.readFileSync(log, 'utf8').includes('git merge feat'));
+  assert.equal(fs.existsSync(path.join(e.home, '.claude', 'bash-commands.log')), false, 'no bash-commands.log is written');
 });
 
 test('wiring: audit-log.js sits in the `.*` PostToolUse group (the AskUserQuestion close leg is hosted there); README matcher wording agrees', () => {

@@ -604,7 +604,7 @@ node_fallback_replay() {
 # can never diverge from what the chain actually runs. Fail-safe, every doubt falls through to node (one extra node
 # startup beats a missed guard): only post-tool-chain early-exits; only a PreToolUse payload with a parseable
 # tool_name; only when the derived matcher set is non-empty and no entry matches. The --parallel set carries `.*`
-# matchers (intent-capture, audit-log, log-error, failure-escalation, opt-in-multiplexer), so that event can never
+# matchers (audit-log, failure-escalation, opt-in-multiplexer), so that event can never
 # declare a match-less tool. AUTOPILOT_SH_EARLY_EXIT=0 is the rollback switch (pre-S5 shape: everything goes to node).
 if [ "$name" = post-tool-chain ] && [ "${AUTOPILOT_SH_EARLY_EXIT:-1}" != 0 ]; then
   # Read stdin into a temp file (preserving every byte, including trailing newlines that $(cat) strips),

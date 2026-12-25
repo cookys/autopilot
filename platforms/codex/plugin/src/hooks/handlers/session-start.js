@@ -272,8 +272,6 @@ function guardKeepTail(context, tail, keep) {
 function composeWithRecoveryObject({
   compactionRecovery,
   handoffInjected = '',
-  intentHint = '',
-  disableWarning = '',
   budgetWarning = '',
   updateNotice = '',
   injectHandoffSection,
@@ -292,11 +290,9 @@ function composeWithRecoveryObject({
   const applySections = (recoveryText) => {
     let context = base;
     if (recoveryText) context += recoveryText;
-    if (!handoffInjected && intentHint) context += intentHint;
     if (handoffInjected && typeof injectHandoffSection === 'function') {
       context = injectHandoffSection(context, handoffInjected);
     }
-    if (disableWarning) context += disableWarning;
     if (budgetWarning) {
       const budgetBlock = `\n\n${budgetWarning}`;
       if (context.length + budgetBlock.length < limit) context += budgetBlock;
@@ -372,8 +368,6 @@ function composeWithRecoveryObject({
 function composeSessionStartContext({
   compactionRecovery = '',
   handoffInjected = '',
-  intentHint = '',
-  disableWarning = '',
   budgetWarning = '',
   updateNotice = '',
   injectHandoffSection,
@@ -388,8 +382,6 @@ function composeSessionStartContext({
     return composeWithRecoveryObject({
       compactionRecovery,
       handoffInjected,
-      intentHint,
-      disableWarning,
       budgetWarning,
       updateNotice,
       injectHandoffSection,
@@ -407,14 +399,8 @@ function composeSessionStartContext({
   if (compactionRecovery) {
     context += compactionRecovery;
   }
-  if (!handoffInjected && intentHint) {
-    context += intentHint;
-  }
   if (handoffInjected && typeof injectHandoffSection === 'function') {
     context = injectHandoffSection(context, handoffInjected);
-  }
-  if (disableWarning) {
-    context += disableWarning;
   }
   if (budgetWarning) {
     const budgetBlock = `\n\n${budgetWarning}`;

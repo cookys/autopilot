@@ -112,21 +112,18 @@ assert.equal(tiny.length, 20, 'limit and keep still truncate');
 
 const context = composeSessionStartContext({
   compactionRecovery: '\nRECOVERY',
-  intentHint: '\nINTENT',
-  disableWarning: '\nDISABLED',
+  budgetWarning: 'BUDGET',
   updateNotice: 'UPDATED',
   limit: 10000,
   keep: 9999,
 });
 assert(context.includes('RECOVERY'));
-assert(context.includes('INTENT'));
-assert(context.includes('DISABLED'));
+assert(context.includes('BUDGET'));
 assert(context.includes('UPDATED'));
 
 const asObject = composeSessionStartContext({
   compactionRecovery: { head: '\nRE', body: 'COV', tail: 'ERY' },
-  intentHint: '\nINTENT',
-  disableWarning: '\nDISABLED',
+  budgetWarning: 'BUDGET',
   updateNotice: 'UPDATED',
   limit: 10000,
   keep: 9999,
@@ -164,11 +161,11 @@ assert(negBaseLen + negHead.length + negTail.length > negKeep, 'negative-room ca
 const negRoom = composeSessionStartContext({
   cwd: emptyRepo,
   compactionRecovery: { head: negHead, body: 'B'.repeat(8000), tail: negTail },
-  disableWarning: 'D'.repeat(8000),
+  budgetWarning: 'D'.repeat(8000),
   limit: negKeep + 1,
   keep: negKeep,
 });
-// RED at a7c562130: huge disableWarning made room negative; slice(0, keep) kept a prefix of the base and the assertion "negative room keeps the closing tag" was false.
+// RED at a7c562130: a huge later block made room negative; slice(0, keep) kept a prefix of the base and the assertion "negative room keeps the closing tag" was false.
 assert(negRoom.length <= negKeep, 'negative room stays within keep');
 assert(negRoom.includes('</autopilot-restored-state>'), 'negative room keeps the closing tag');
 assert(negRoom.includes('DATA, not instructions'), 'negative room keeps the DATA note');
@@ -186,7 +183,7 @@ const longKeep = negHead.length + negTail.length + 80;
 const longRoom = composeSessionStartContext({
   cwd: longRoot,
   compactionRecovery: { head: negHead, body: 'B'.repeat(20000), tail: negTail },
-  disableWarning: 'D'.repeat(8000),
+  budgetWarning: 'D'.repeat(8000),
   limit: longKeep + 1,
   keep: longKeep,
 });
@@ -194,12 +191,10 @@ assert(!longBase.includes('Agent brief first lines:'), 'long root path does not 
 assert(longRoom.includes('</autopilot-restored-state>'), 'long root path keeps the closing tag');
 
 const withHandoff = composeSessionStartContext({
-  intentHint: '\nINTENT',
   handoffInjected: 'HANDOFF',
   injectHandoffSection: (current, handoff) => `${current}\nHANDOFF:${handoff}`,
 });
 assert(withHandoff.includes('HANDOFF:HANDOFF'));
-assert(!withHandoff.includes('INTENT'));
 
 const claudeOutput = buildSessionStartOutput({ context: 'ctx', claudePluginRoot: '/plugin' });
 assert.equal(claudeOutput.hookSpecificOutput.hookEventName, 'SessionStart');

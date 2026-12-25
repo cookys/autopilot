@@ -42,7 +42,7 @@ const WHITELIST = {
   'hooks/_shared/gate-registry.js': 2, // default-param env for register()/registry(), in-process
   'hooks/_transcript-timing-probe.js': 1,
   'hooks/ask-decision.js': 4, // argument to ask-guard readers, in-process
-  'hooks/audit-log.js': 1,
+  'hooks/audit-log.js': 0, // tombstoned command logging gone (2026-12-25): a pure host of the PostToolUse legs, no env use
   'hooks/capture-payload.js': 1,
   'hooks/cost-tracker.js': 3, // runtime dir, member and attribution readers pick named keys
   'hooks/dirty-protected-paths.js': 1,
@@ -52,7 +52,7 @@ const WHITELIST = {
   'hooks/lib/ask-guard.js': 2,
   'hooks/lib/owner-question-rules.js': 3,
   'hooks/lib/pm-resume.js': 1,
-  'hooks/log-error.js': 1,
+  'hooks/log-error.js': 0, // tombstone (removed 2026-12-25): drains stdin, exits 0, no env use
   'hooks/merge-task-status-lib.js': 1,
   'hooks/native-msg-flush.js': 1, // local `const env = process.env` alias; named reads and the drainer hand-over go through it
   'hooks/opt-in-multiplexer.js': 1,

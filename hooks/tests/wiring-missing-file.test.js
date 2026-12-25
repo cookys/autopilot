@@ -18,7 +18,12 @@
  *                      code, no extra process — a file that exits 2 must still block
  *                      (negative control: the let-through must not swallow a real block);
  *   4. PreToolUse guard wiring is deliberately untouched: a missing gate file must NOT become a
- *                      let-through, so no PreToolUse command carries the 已放行 marker.
+ *                      let-through, so no PreToolUse command carries the 已放行 marker — with ONE
+ *                      deliberate exception (單 01MA6CR59EE13MR5XBR6A7CWF4): the
+ *                      operator-quote-source-guard.sh wrapper, because that guard is a
+ *                      reminder-only advisory whose own contract is fail-open ("any error exits
+ *                      0, no stdout"), so a missing advisory file letting the call through matches
+ *                      the advisory's contract instead of silently disabling a gate.
  *
  * The check lives in the wiring command string itself (the wrapper file may be missing too, so no
  * helper script may host it). Hermetic: temp plugin root with no hooks dir, temp HOME, temp
@@ -134,6 +139,42 @@ test('PreToolUse guard wiring is untouched: no let-through marker in any PreTool
   const cmds = (HOOKS.PreToolUse || []).flatMap((g) => (g.hooks || []).map((h) => String(h.command || '')));
   assert.ok(cmds.length > 0, 'PreToolUse wiring expected');
   for (const c of cmds) {
-    assert.doesNotMatch(c, /已放行/, `a missing gate file must not become a let-through: ${c.slice(0, 100)}`);
+    if (c.includes('hooks/operator-quote-source-guard.sh')) {
+      assert.match(c, /已放行/, 'the advisory wrapper carries the deliberate let-through marker');
+    } else {
+      assert.doesNotMatch(c, /已放行/, `a missing gate file must not become a let-through: ${c.slice(0, 100)}`);
+    }
   }
+});
+
+test('PreToolUse advisory wrapper: missing operator-quote-source-guard.sh lets the call through (exit 0, one stderr line, one log row)', () => {
+  const cmd = (HOOKS.PreToolUse || []).flatMap((g) => (g.hooks || []).map((h) => String(h.command || '')))
+    .find((c) => c.includes('hooks/operator-quote-source-guard.sh'));
+  assert.ok(cmd, 'advisory wrapper expected in PreToolUse wiring');
+  const s = sandbox();
+  const r = run(cmd, s);
+  assert.equal(r.status, 0, `missing advisory file must let through, got exit ${r.status}: ${r.stderr}`);
+  assert.match(r.stderr.trim(), new RegExp(`^${MARK} operator-quote-source-guard.sh$`), 'the 已放行 line names the file');
+  assert.equal(r.stderr.trim().split('\n').length, 1, 'exactly one line on stderr');
+  const rows = fs.readFileSync(path.join(s.state, LOG_REL), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.equal(rows.length, 1, 'exactly one hook-log row expected');
+  assert.equal(rows[0].event, 'PreToolUse');
+  assert.equal(rows[0].file, 'operator-quote-source-guard.sh');
+  assert.equal(rows[0].result, 'missing_file');
+  fs.rmSync(s.d, { recursive: true, force: true });
+});
+
+test('PreToolUse advisory wrapper: present file keeps its exit code and stdin (exit 2 still blocks)', () => {
+  const cmd = (HOOKS.PreToolUse || []).flatMap((g) => (g.hooks || []).map((h) => String(h.command || '')))
+    .find((c) => c.includes('hooks/operator-quote-source-guard.sh'));
+  assert.ok(cmd, 'advisory wrapper expected in PreToolUse wiring');
+  const s = sandbox();
+  fs.mkdirSync(path.join(s.plugin, 'hooks'), { recursive: true });
+  fs.writeFileSync(path.join(s.plugin, 'hooks', 'operator-quote-source-guard.sh'), 'cat\nexit 2\n');
+  const payload = '{"session_id":"s1"}';
+  const r = run(cmd, s, {}, payload);
+  assert.equal(r.status, 2, `a blocking file must still block (exit 2), got ${r.status}: ${r.stderr}`);
+  assert.equal(r.stdout, payload, 'stdin is handed to the file untouched');
+  assert.ok(!fs.existsSync(path.join(s.state, LOG_REL)), 'no missing_file row when the file is present');
+  fs.rmSync(s.d, { recursive: true, force: true });
 });

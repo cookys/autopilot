@@ -1135,7 +1135,7 @@ for (const cmd of secretDenied) {
   });
 }
 for (const cmd of [
-  'grep -c PASSWORD .env', 'grep -l DB_PASS -r config/', 'rg -rl PASSWORD .env',
+  'grep -c PASSWORD .env', 'grep -l DB_PASS -r config/', 'rg -l PASSWORD .env',
   'ugrep -ic PASSWORD .env', 'grep -L PASSWORD .env', 'rg -q PASSWORD .env',
   'grep --files-with-matches PASSWORD .env', 'rg --count PASSWORD .env',
   'env FOO=1 node x.js', 'env -i FOO=1 node x.js', 'set -e', 'export FOO=1',
@@ -1296,6 +1296,27 @@ test('secret-print: a recursive search proves its x.js operand is a file', () =>
   for (const cmd of ['grep -rn TOKEN a.js', 'rg TOKEN a.js', `cd / && grep -rn TOKEN ${dir}/a.js`, `cd ${dir}/d.js && grep -Rn TOKEN b.js`, 'grep -n TOKEN gone.js']) assert.strictEqual(hit(cmd), false, cmd);
   for (const cmd of ['grep -rn TOKEN d.js', 'grep -Rn TOKEN a.js d.js', 'rg TOKEN d.js', 'grep -n TOKEN d.js', 'grep -rn TOKEN gone.js', 'grep -rn TOKEN *.js', 'cd "$X" && grep -rn TOKEN a.js',
     'cd d.js; grep -rn TOKEN a.js', 'env -C d.js grep -rn TOKEN a.js', 'grep -n TOKEN link.js', 'cat link.js | grep TOKEN', "rg -g '*.js' TOKEN config"]) assert.strictEqual(hit(cmd), true, cmd);
+});
+// PM ruling 01MAN8CR9GZ9C22GR4PV1A3M1S: a credential file named in the command is never searched or printed.
+const namedFiles = ['secrets.js', 'src/secrets.js', 'secrets.yaml', 'secrets.json', '.env', 'config/.env.local', 'prod.env', 'tls.pem', 'id_rsa', '~/.ssh/id_ed25519'];
+const namedReads = [
+  (f) => `grep -n TOKEN ${f}`, (f) => `grep -rn TOKEN ${f}`, (f) => `grep -n mode a.js ${f}`, (f) => `grep -rn --include='*.js' TOKEN ${f}`, (f) => `grep -nF TOKEN ${f}`,
+  (f) => `rg TOKEN ${f}`, (f) => `rg -L TOKEN ${f}`, (f) => `rg -rl TOKEN ${f}`, (f) => `rg -tcpp TOKEN ${f}`, (f) => `rg -t js mode ${f}`,
+  (f) => `cat ${f}`, (f) => `cat a.js ${f}`, (f) => `cat ${f} | grep TOKEN`, (f) => `cat < ${f}`, (f) => `head -5 ${f}`,
+  (f) => `sed -n '1,5p' ${f}`, (f) => `sed 's/a/b/' ${f}`, (f) => `sed 5q ${f}`, (f) => `sed -n '1,5p' ${f} | grep TOKEN`, (f) => `awk '{print}' ${f}`,
+  (f) => `bash -c "cat ${f}"`,
+];
+const namedSettings = [ // an ordinary settings file: searching it for a key name
+  'grep -n TOKEN app.yaml', 'rg TOKEN app.yml', 'cat app.yaml | grep TOKEN', "sed -n '1,5p' app.yaml | grep TOKEN", "sed 's/a/b/' app.yaml | grep TOKEN", 'git show HEAD:app.yaml | grep TOKEN',
+];
+test('secret-print: a credential or settings file named in the command stays denied', () => {
+  const rules = require(RULES_FILE);
+  for (const f of namedFiles) for (const read of namedReads) assert.strictEqual(secretHit(rules, read(f)), true, read(f));
+  for (const f of ['secrets.js', 'secrets.yaml', '.env', 'tls.pem', 'id_rsa']) {
+    for (const cmd of [`git show HEAD:${f}`, `git show :${f}`, `git show :0:${f}`, `git grep TOKEN -- ${f}`]) assert.strictEqual(secretHit(rules, cmd), true, cmd);
+  }
+  for (const cmd of namedSettings) assert.strictEqual(secretHit(rules, cmd), true, cmd);
+  for (const cmd of ["sed -i 's/a/b/' .env", "sed 's/a/b/' README.md", 'rg -L mode src', 'grep -L TOKEN .env', 'rg -il TOKEN .env']) assert.strictEqual(secretHit(rules, cmd), false, cmd);
 });
 test('secret-print: source searches pass, credential files and unknown input stay denied', () => {
   const rules = require(RULES_FILE);

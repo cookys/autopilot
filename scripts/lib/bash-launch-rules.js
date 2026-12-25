@@ -1485,6 +1485,16 @@ function pipeFeed(segs, i, kind) {
   }
   return first === null ? 'none' : first === 'source' ? 'clean' : 'dirty';
 }
+// Does a short-option cluster ask for names or counts only? Letters behind an option that takes a value belong to the value;
+// rg -L follows links and rg -r replaces text, both still print the lines.
+function namesOnlyCluster(name, cluster) {
+  const rg = name === 'rg';
+  for (const ch of cluster) {
+    if ((rg ? 'mABCgtTdMjrEef' : 'mABCdDef').includes(ch) || !/[A-Za-z]/.test(ch)) return false;
+    if ((rg ? 'lcq' : 'lLcq').includes(ch)) return true;
+  }
+  return false;
+}
 // Working directory of segs[i] after the literal `cd`s in front of it, or null when it is not certain.
 function segmentCwd(segs, i, base) {
   let cwd = base;
@@ -1568,14 +1578,16 @@ function secretWords(head, args, depth, sanitized = false, ctx = {}) {
     if (args[i] === 'show' || args[i] === 'cat-file') {
       return args.slice(i + 1).some((a) => {
         if (!a || a.startsWith('-')) return false;
-        const m = /^[^:]+:(.+)$/.exec(a);
+        const m = /^[^:]*:(?:\d:)?(.+)$/.exec(a); // rev:path, :path and :0:path
         return !!m && secretPath(m[1]);
       });
     }
     return false;
   }
   if (SECRET_READERS.has(name)) {
-    if (name === 'sed' && !args.some((a) => /^-[a-zA-Z]*n/.test(a) || a === '--quiet' || a === '--silent')) return false;
+    // Without -n sed prints the whole file; only an in-place edit prints nothing.
+    if (name === 'sed' && args.some((a) => /^(?:-[Ersuz]*i|--in-place)/.test(a))
+      && !args.some((a) => /^-[a-zA-Z]*n/.test(a) || a === '--quiet' || a === '--silent')) return false;
     const files = [];
     const searchPatterns = [];
     let options = true;
@@ -1619,7 +1631,7 @@ function secretWords(head, args, depth, sanitized = false, ctx = {}) {
         // Their operands are never output flags (e.g. -e '-q|TOKEN').
         const shortPattern = SECRET_GREP.has(name) && /^-([a-zA-Z]*?)([ef])(.*)$/.exec(a);
         if (shortPattern) {
-          if (/[lLcq]/.test(shortPattern[1])) safeOutput = true;
+          if (namesOnlyCluster(name, shortPattern[1])) safeOutput = true;
           const value = shortPattern[3] || args[++i] || '';
           (shortPattern[2] === 'e' ? searchPatterns : files).push(value);
           pattern = true;
@@ -1637,7 +1649,7 @@ function secretWords(head, args, depth, sanitized = false, ctx = {}) {
           if (SECRET_GREP.has(name) && a.startsWith('--regexp=')) searchPatterns.push(a.slice(9));
           continue;
         }
-        if (SECRET_GREP.has(name) && (/^-[a-zA-Z]*[lLcq]/.test(a)
+        if (SECRET_GREP.has(name) && ((/^-[a-zA-Z]/.test(a) && namesOnlyCluster(name, a.slice(1)))
           || /^--(?:files-with-matches|files-without-match|count(?:-matches)?|quiet|silent)$/.test(a)
           || (name === 'rg' && a === '--files'))) safeOutput = true;
         // rg's -t/-T take a type; grep's -T is a boolean tab-alignment flag.

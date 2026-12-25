@@ -56,6 +56,8 @@ const { observeOnly, recordObserve } = require('./_shared/seat-cap.js');
 // Observe-only run (foundation seat inside the post-tool-chain): every blocking, warning or
 // printing exit records one seat-cap-observe.jsonl row instead — no block, no output, same codes.
 let observe = false;
+// The recursive-delete family blocks on a foundation seat too (PM ruling 2026-12-25); the other families only record there.
+const DELETE_CATEGORY = 'depth0-recursive-delete';
 // 是否子代理：non-empty payload.agent_id.
 const subOf = (p) => !!(p && typeof p.agent_id === 'string' && p.agent_id);
 
@@ -114,7 +116,7 @@ function classEventsEnv(env) {
 
 function categoryEvent(category, result) {
   // Observe mode: deny/warn events are replaced by the seat-cap-observe.jsonl row the caller writes.
-  if (observe && result !== 'allow') return;
+  if (observe && result !== 'allow' && !(category === DELETE_CATEGORY && result === 'deny')) return;
   if (!category || !hookLogPayload) return;
   try { recordGateEvent(category, result, process.uptime() * 1000, JSON.stringify(hookLogPayload), classEventsEnv(process.env)); } catch { /* telemetry only */ }
 }
@@ -122,7 +124,7 @@ function categoryEvent(category, result) {
 function emitDeny(reason, category) {
   if (observe) {
     recordObserve({ hook: 'depth0-delegate-gate', rule: ruleOfText(reason), would: 'deny', sub: subOf(hookLogPayload) });
-    return;
+    if (category !== DELETE_CATEGORY) return;
   }
   record({ hook: 'depth0-delegate-gate', rule: ruleOfText(reason), decision: 'block', intercepted: true, outcome: 'block', ...callFields(hookLogPayload) });
   categoryEvent(category, 'deny');

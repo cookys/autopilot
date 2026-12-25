@@ -18,6 +18,8 @@
 // source to detach THEMSELVES (setsid supervisor + durable result file). Nothing to allow here.
 
 const fs = require('fs');
+const os = require('os');
+
 const path = require('path');
 const { executableText } = require('./bash-wait-rules.js');
 
@@ -605,6 +607,136 @@ function stripArrayAssigns(text) {
 }
 
 const REDIR_RE = /^(?:\d+|&)?(?:>>|>\||>&|&>|>|<&|<)(.*)$/;
+
+// Rule 5 (rm-var-target): a recursive `rm` (-r -R -rf -fr -Rf --recursive, flags before or after the targets, any
+// prefix command such as sudo/env/nice) with a target word that expands at run time: `$VAR`, `${VAR}`, `$(…)`,
+// a backtick. The deletion then depends on state the reader of the command cannot see. Rules run on EXECUTABLE
+// text: quoted-heredoc bodies, comments, single-quoted and ANSI-C words are inert and never count; `$(…)` bodies,
+// `bash -c` strings and function-less segments are scanned like any other segment. Non-recursive `rm $F` passes.
+// The advice never says to mv a target into a trash dir: moving frees no disk. An infra sweeper clears scratchpad trash
+// dirs, but that is a last line of defence, not a normal way to delete.
+function wordExpands(raw) {
+  // Drop what the shell never expands: `\$`, `\``, single-quoted spans, ANSI-C `$'…'`; what is left is live text.
+  const live = raw.replace(/\\[\s\S]/g, '').replace(/\$'[^']*'/g, '').replace(/'[^']*'/g, '');
+  return /\$[A-Za-z_{(0-9@*#?!$-]|`/.test(live);
+}
+
+// A redirection word: `>`, `>>`, `2>`, `&>`, `<`, `<<<`, `>&2`, `2>&1`, `>"$LOG"`. Returns null when the word is not one,
+// else { target: true } when the operator stands alone and the NEXT word is its file (not an rm target).
+function redirectWord(raw) {
+  return commandRedirect(raw);
+}
+
+// Parse a non-expanding target token (`!wordExpands(raw)`): expand a leading unquoted `~` (`~` or `~/…`), strip
+// quotes/escapes, and detect unquoted glob characters (`*`, `?`, `[`).
+function parseRmLiteralWord(raw, homedir) {
+  const cleanHome = typeof homedir === 'string' && homedir.length > 1 ? homedir.replace(/\/+$/, '') : (homedir || '');
+  const segs = [{ text: '', glob: false }];
+  const appendStr = (s, isGlob) => {
+    for (let k = 0; k < s.length; k += 1) {
+      const ch = s[k];
+      if (ch === '/') segs.push({ text: '', glob: false });
+      else {
+        const cur = segs[segs.length - 1];
+        cur.text += ch;
+        if (isGlob) cur.glob = true;
+      }
+    }
+  };
+  let i = 0;
+  if (raw === '~' && cleanHome) {
+    appendStr(cleanHome, false);
+    i = 1;
+  } else if (raw.startsWith('~/') && cleanHome) {
+    appendStr(cleanHome, false);
+    segs.push({ text: '', glob: false });
+    i = 2;
+  }
+  while (i < raw.length) {
+    const c = raw[i];
+    if (c === '$' && raw[i + 1] === "'") {
+      i += 2;
+      while (i < raw.length && raw[i] !== "'") {
+        if (raw[i] === '\\' && i + 1 < raw.length) i += 1;
+        appendStr(raw[i], false);
+        i += 1;
+      }
+      i += 1;
+      continue;
+    }
+    if (c === "'") {
+      const end = raw.indexOf("'", i + 1);
+      const stop = end < 0 ? raw.length : end;
+      appendStr(raw.slice(i + 1, stop), false);
+      i = stop + 1;
+      continue;
+    }
+    if (c === '"') {
+      i += 1;
+      while (i < raw.length && raw[i] !== '"') {
+        if (raw[i] === '\\' && /["\\$`]/.test(raw[i + 1] || '')) i += 1;
+        appendStr(raw[i], false);
+        i += 1;
+      }
+      i += 1;
+      continue;
+    }
+    if (c === '\\' && i + 1 < raw.length) {
+      i += 1;
+      appendStr(raw[i], false);
+      i += 1;
+      continue;
+    }
+    if (c === '/') {
+      segs.push({ text: '', glob: false });
+      i += 1;
+      continue;
+    }
+    appendStr(c, c === '*' || c === '?' || c === '[');
+    i += 1;
+  }
+  const text = segs.map((s) => s.text).join('/');
+  const trailingSlash = text.length > 1 && text.endsWith('/');
+  const gi = segs.findIndex((s) => s.glob);
+  if (gi < 0) {
+    return { raw, text, trailingSlash, hasGlob: false, literalParent: null, climbAfterGlob: false };
+  }
+  const climbAfterGlob = segs.slice(gi + 1).some((s) => s.text === '..');
+  const prefix = segs.slice(0, gi).map((s) => s.text);
+  let literalParent;
+  if (prefix.length === 0) literalParent = '.';
+  else if (prefix.length === 1 && prefix[0] === '') literalParent = '/';
+  else literalParent = prefix.join('/');
+  return { raw, text, trailingSlash, hasGlob: true, literalParent, climbAfterGlob };
+}
+
+function stepCd(seg, curCwd, homedir) {
+  const { head, rest } = commandPosition(seg.text);
+  if (!head) return curCwd;
+  const name = dequote(head);
+  if (name === 'popd') return null;
+  if (name !== 'cd' && name !== 'pushd') return curCwd;
+  const rawRest = rest.length ? tokens(seg.text).map((t) => t.raw).slice(-rest.length) : [];
+  let afterDd = false;
+  let skipNext = false;
+  const args = [];
+  for (const w of rawRest) {
+    if (skipNext) { skipNext = false; continue; }
+    const redir = redirectWord(w);
+    if (redir) { skipNext = redir.target; continue; }
+    const bare = dequote(w);
+    if (!afterDd && bare === '--') { afterDd = true; continue; }
+    if (!afterDd && bare.length > 1 && bare.startsWith('-')) continue;
+    args.push(w);
+  }
+  if (args.length === 0) return name === 'cd' ? (homedir || null) : null;
+  const target = args[0];
+  if (dequote(target) === '-' || wordExpands(target)) return null;
+  const parsed = parseRmLiteralWord(target, homedir);
+  if (!parsed.text || parsed.hasGlob) return null;
+  if (path.isAbsolute(parsed.text)) return path.resolve(parsed.text);
+  return curCwd ? path.resolve(curCwd, parsed.text) : null;
+}
 
 // Reuse the guard's lexer, segment expansion and prefix handling. No files or commands are opened here.
 const SECRET_RETAIN = new Set(['env', 'bash', 'sh', 'dash', 'zsh']);

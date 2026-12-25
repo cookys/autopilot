@@ -19,8 +19,11 @@
 #     runs only where bwrap can create a namespace, i.e. the full-gate host):
 #     (a') a review without --model dispatches the pool's reviewer default
 #     (c') an explicit carbon review: the sent model AND the usage-ledger row are neon, one stderr line
-#     (f)  after a rename, a failed review never re-dispatches the same model: the fallback rung that
-#          the rename lands back on is skipped, the retreat takes a DIFFERENT family
+#     (f)  after a rename, a failed review never re-dispatches the same model: with the same-tier
+#          neon rung spelled in the config, the rung the rename lands back on is skipped and the
+#          retreat takes a DIFFERENT family
+#     (f2) with no written rung, resolve fills a cross-family rung directly: the retreat still
+#          lands on a DIFFERENT family, the failed model exactly once
 #   LAYER 3 — the hetero rail (dispatch-hetero.sh, agy runs without bwrap; runs on every host):
 #     (e) exam/qualification paths with an explicit carbon are NOT renamed (the formal exam root
 #        refuses login-bound engines before any dispatch; AUTOPILOT_AGY_POOL_RENAME=off passes carbon;
@@ -467,11 +470,19 @@ PIN
     || fail "(c') the usage record does not carry the renamed model: $(head -c 400 "$C_LEDGER")"
 
   # --- (f) after a rename, no second dispatch to the same model --------------------------------
-  # neon (the renamed carbon) is rate-limited; the configured fallback rung IS neon (the rename
-  # target) — re-dispatching it once is a guaranteed second failure. The retreat must land on a
-  # DIFFERENT family (the grok stub answers), and the failed model runs exactly once.
+  # neon (the renamed carbon) is rate-limited; the config SPELLS the same-tier neon rung as the
+  # fallback (reviewer_cloud_fallback_rung — the field resolve-review-loop.sh keeps verbatim when
+  # written), so the fallback rung IS the rename target: re-dispatching it once is a guaranteed
+  # second failure. The retreat must land on a DIFFERENT family (the grok stub answers), and the
+  # failed model runs exactly once.
+  CFG_F="$TEST_TMP/reviewer-f.md"
+  review_cfg "$CFG_F" "- reviewer_engine: gemini-4-carbon-high
+- reviewer_runner: agy
+- reviewer_effort: high
+- reviewer_on_engine_unavailable: cloud-fallback
+- reviewer_cloud_fallback_rung: gemini-4-neon-high/high@agy"
   make_pool_case frail "$DOC_POOL"
-  review_run f "$CFG_C" neon-limited --model gemini-4-carbon-high --effort high
+  review_run f "$CFG_F" neon-limited --model gemini-4-carbon-high --effort high
   assert_eq "$RUN_RC" "1" "(f) exit 1 (the grok seat answers no_verdict in this sandbox)"
   assert_eq "$(jget "$RUN_OUT" status)" "no_verdict" "(f) the final status is the cross-family seat's"
   assert_eq "$(jget "$RUN_OUT" served_by)" "grok-4.7/high@grok" "(f) served_by names the different-family rung"
@@ -486,9 +497,27 @@ PIN
   F_ROW="$(head -n 1 "$RUN_CAP/cloud-fallbacks.jsonl" 2>/dev/null || printf '{}')"
   assert_eq "$(jget "$F_ROW" to_rung)" "grok-4.7/high@grok" "(f) the fallback row names the different-family rung"
   assert_eq "$(jget "$F_ROW" error_class)" "rate_limited" "(f) the fallback row carries the failure class"
+
+  # --- (f2) with NO written fallback rung, the retreat still lands on a different family --------
+  # CFG_C leaves reviewer_cloud_fallback_rung unset: resolve-review-loop.sh fills the carbon
+  # seat's retreat with the first cross-family rung directly, so the same-model branch never
+  # fires. The failed model (the renamed carbon) still runs exactly once and the grok seat takes
+  # the retreat.
+  make_pool_case frail2 "$DOC_POOL"
+  review_run f2 "$CFG_C" neon-limited --model gemini-4-carbon-high --effort high
+  assert_eq "$RUN_RC" "1" "(f2) exit 1 (the grok seat answers no_verdict in this sandbox)"
+  assert_eq "$(jget "$RUN_OUT" status)" "no_verdict" "(f2) the final status is the cross-family seat's"
+  assert_eq "$(jget "$RUN_OUT" served_by)" "grok-4.7/high@grok" "(f2) served_by names the different-family rung"
+  assert_eq "$(grep -c -- "--model gemini-4-neon-high" "$RUN_LOG" || true)" "1" "(f2) the failed model ran exactly once"
+  assert_eq "$(grep -c -- "--model gemini-4-carbon-high" "$RUN_LOG" || true)" "0" "(f2) the config seat never ran"
+  assert_eq "$(line_count "$RUN_LOG")" "1" "(f2) no second agy dispatch at all"
+  assert_contains "$(cat "$GROK_ARGV_LOG")" "--model grok-4.7" "(f2) the different-family seat was dispatched"
+  F2_ROW="$(head -n 1 "$RUN_CAP/cloud-fallbacks.jsonl" 2>/dev/null || printf '{}')"
+  assert_eq "$(jget "$F2_ROW" to_rung)" "grok-4.7/high@grok" "(f2) the fallback row names the different-family rung"
+  assert_eq "$(jget "$F2_ROW" error_class)" "rate_limited" "(f2) the fallback row carries the failure class"
 else
   echo "SKIP [agy-pool-defaults] layer 2 (review rail): bwrap cannot create a namespace on this host" \
-    "(the agy review sandbox is unavailable); cases (a')/(c')/(f) run in the full-gate host."
+    "(the agy review sandbox is unavailable); cases (a')/(c')/(f)/(f2) run in the full-gate host."
 fi
 
 finalize_test

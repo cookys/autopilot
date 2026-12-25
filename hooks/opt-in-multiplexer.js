@@ -44,7 +44,12 @@ const EVENT_TABLE = {
     { stem: 'test-runner', matcher: 'Write|Edit', args: [] },
     { stem: 'design-quality', matcher: 'Write|Edit', args: [] },
     { stem: 'plan-gap-hint', matcher: 'Bash', args: [] },
-    { stem: 'work-order-adopt', matcher: 'Bash|mcp__fleet__task_progress', args: [], timeoutMs: 5000 },
+    // Payload gate (01MA6CR59EE13MR5XBR6A7CWF4): real work only happens for a `fleet task progress <id>`
+    // payload or a due hub-recovery retry — the other Bash calls would exit having done nothing. The
+    // predicate lives in the member and is required lazily, so a seat that has not enabled
+    // work-order-adopt loads no module for this row.
+    { stem: 'work-order-adopt', matcher: 'Bash|mcp__fleet__task_progress', args: [], timeoutMs: 5000,
+      needsRun: (payload) => require('./work-order-adopt.js').needsRun(payload) },
     { stem: 'reload-watch', matcher: '.*', args: [], timeoutMs: 10000 },
   ],
   Stop: [
@@ -79,11 +84,28 @@ function matcherHits(matcher, toolName) {
   }
 }
 
+// The per-registration "ask first" gate (01MA6CR59EE13MR5XBR6A7CWF4): only consulted after the stem
+// is enabled and the matcher hit, so a seat without the stem loads nothing extra. The predicate is
+// fail-open: any error in it (including the lazy require itself) keeps the old behaviour, run it.
+function regNeedsRun(reg, payload) {
+  try {
+    return reg.needsRun(payload) !== false;
+  } catch (_e) {
+    return true;
+  }
+}
+
 // post-tool-chain asks this first: with nothing enabled for this tool the multiplexer is not started at all.
-function hasEnabled(eventName, toolName) {
+// `payload` (the parsed hook payload) is optional: a gated registration only counts when it says it would
+// run on this payload; a missing payload keeps the old answer (assume it runs).
+function hasEnabled(eventName, toolName, payload) {
   const userConfig = optIn.readUserConfig();
-  return (EVENT_TABLE[eventName] || []).some((reg) => isEnabled(reg.stem, userConfig, reg.defaultOn)
-    && matcherHits(reg.matcher, toolName));
+  return (EVENT_TABLE[eventName] || []).some((reg) => {
+    if (!isEnabled(reg.stem, userConfig, reg.defaultOn)) return false;
+    if (!matcherHits(reg.matcher, toolName)) return false;
+    if (payload && typeof reg.needsRun === 'function' && !regNeedsRun(reg, payload)) return false;
+    return true;
+  });
 }
 
 function main() {
@@ -96,9 +118,13 @@ function main() {
 
   const payloadBuf = fs.readFileSync(0);
   let toolName = '';
+  let payloadObj = null;
   try {
-    const payload = JSON.parse(payloadBuf.toString('utf8') || '{}');
-    toolName = payload.tool_name || payload.toolName || '';
+    const parsed = JSON.parse(payloadBuf.toString('utf8') || '{}');
+    if (parsed && typeof parsed === 'object') {
+      payloadObj = parsed;
+      toolName = parsed.tool_name || parsed.toolName || '';
+    }
   } catch (_e) { /* unmatched matchers treated carefully below */ }
 
   const lookup = require('./_shared/gate-registry.js').registry(path.join(PLUGIN_ROOT, 'hooks'));
@@ -109,6 +135,9 @@ function main() {
   for (const reg of EVENT_TABLE[eventName]) {
     if (!isEnabled(reg.stem, userConfig, reg.defaultOn)) continue;
     if (!matcherHits(reg.matcher, toolName)) continue;
+    // Payload gate: a "no" is a quiet skip — no spawn and no event row. No usable payload
+    // (unparseable stdin) keeps the old behaviour: run it.
+    if (payloadObj && typeof reg.needsRun === 'function' && !regNeedsRun(reg, payloadObj)) continue;
     const script = path.join(PLUGIN_ROOT, 'hooks', `${reg.stem}.js`);
     if (!fs.existsSync(script)) continue;
     const action = lookup(reg.stem);

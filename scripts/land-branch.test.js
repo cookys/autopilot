@@ -237,7 +237,7 @@ test('landed merge writes one fleet comment and one local record', (t) => {
     const out = JSON.parse(result.stdout);
     assert.strictEqual(out.status, 'landed');
     assert.strictEqual(out.writeback, 'ok');
-    assert.strictEqual(out.release_wait, 'ok');
+    assert.strictEqual(out.release_wait, undefined);
 
     // Exactly one fleet comment, in the fixed one-line format.
     const calls = fs.readFileSync(fleet.log, 'utf8').trim().split('\n').filter(Boolean);
@@ -262,7 +262,7 @@ test('landed merge writes one fleet comment and one local record', (t) => {
     assert.strictEqual(record.target, 'develop');
     assert.strictEqual(record.cleanup, 'ok');
     assert.strictEqual(record.train, 'none');
-    assert.strictEqual(record.release_wait, 'requested');
+    assert.strictEqual(record.release_wait, undefined);
     assert.strictEqual(record.component, 'remote');
     assert.deepStrictEqual(record.hosts, ['registered']);
     assert.strictEqual(record.kind, 'ask');
@@ -423,7 +423,7 @@ test('no --push: merged_not_pushed with cleanup=partial:not-pushed', (t) => {
     const out = JSON.parse(result.stdout);
     assert.strictEqual(out.status, 'merged_not_pushed');
     assert.strictEqual(out.writeback, 'ok');
-    assert.strictEqual(out.release_wait, 'skipped');
+    assert.strictEqual(out.release_wait, undefined);
 
     const calls = fs.readFileSync(fleet.log, 'utf8').trim().split('\n').filter(Boolean);
     assert.strictEqual(calls.length, 1, `expected one fleet call, got: ${calls.join(' | ')}`);

@@ -16,6 +16,14 @@
       ]
     },
     {
+      "file": "evals/agent-roles/run.js",
+      "status": "wired",
+      "group": "A12",
+      "covered_by": [
+        "scripts/eval-account-rails.test.js"
+      ]
+    },
+    {
       "file": "evals/orchestration/run-orchestration-eval.sh",
       "status": "wired",
       "group": "A12",

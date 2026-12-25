@@ -12,6 +12,8 @@
  *
  * Contract:
  *   - Default-off; self-gated via hooks/_shared/opt-in.js (`isEnabled('work-order-adopt')`).
+ *   - `needsRun(payload, opts)` is the payload-only spawn gate for the multiplexer: it judges from the
+ *     payload alone (no writes, no spawns); `handle`'s behaviour is unchanged.
  *   - Never blocks, never writes to stdout, always exits 0 on any error.
  *
  * Node >= 20.10, built-ins only.
@@ -89,23 +91,70 @@ function defaultRunAdopt({ taskId, sessionId, cwd }) {
 // is re-judged on a later Bash call once HUB_RETRY_MS has passed, so nobody has to remember to re-adopt it.
 const HUB_RETRY_MS = 60 * 1000;
 
-function retryHubUnreadable(payload, opts) {
-  if (!payload || payload.tool_name !== 'Bash') return { adopted: false, reason: 'not_task_progress' };
+// One judgment, two consumers (retryHubUnreadable and needsRun), so the condition lives in one place.
+// States:
+//   'due'        marker carries a hub-unreadable, unresolved work order and HUB_RETRY_MS has passed
+//                (carries `target` and `record`);
+//   'wait'       same flag, inside the retry window;
+//   'unreadable' the marker file exists but does not parse — a broken state the hook must see for itself;
+//   'absent'     nothing to retry (not Bash, no writable target, or no flagged record).
+// Pure read: no writes, no spawns.
+function hubRetryState(payload, opts) {
+  if (!payload || payload.tool_name !== 'Bash') return { state: 'absent' };
   const payloadSid =
     typeof payload.session_id === 'string' && payload.session_id.trim() ? payload.session_id.trim() : undefined;
   const target = sessionMode.resolveMarkerWriteTarget({ payloadId: payloadSid });
-  if (target.refused || !target.id) return { adopted: false, reason: 'not_task_progress' };
+  if (target.refused || !target.id) return { state: 'absent' };
   const current = sessionMode.readSessionRecord(target.id);
-  if (!current || current.wo_hub_unreadable !== true || current.wo_state !== 'unresolved' || !isValidTaskId(current.fleet_task_id)) {
-    return { adopted: false, reason: 'not_task_progress' };
+  if (!current) {
+    // readSessionRecord conflates absent, corrupt and expired; only the corrupt case must fail open.
+    let corrupt = false;
+    try {
+      const raw = fs.readFileSync(
+        path.join(sessionMode.markerDir(), `${sessionMode.normalizeSessionId(target.id)}.json`),
+        'utf8',
+      );
+      JSON.parse(raw);
+    } catch (e) {
+      corrupt = e && e.code !== 'ENOENT';
+    }
+    if (corrupt) return { state: 'unreadable' };
+    return { state: 'absent' };
   }
-  const now = typeof opts.now === 'number' ? opts.now : Date.now();
+  if (current.wo_hub_unreadable !== true || current.wo_state !== 'unresolved' || !isValidTaskId(current.fleet_task_id)) {
+    return { state: 'not_flagged' };
+  }
+  const now = opts && typeof opts.now === 'number' ? opts.now : Date.now();
   const last = Date.parse(current.wo_fetched_at || '');
-  if (Number.isFinite(last) && now - last < HUB_RETRY_MS) return { adopted: false, reason: 'hub_retry_wait' };
+  if (Number.isFinite(last) && now - last < HUB_RETRY_MS) return { state: 'wait' };
+  return { state: 'due', target, record: current };
+}
+
+function retryHubUnreadable(payload, opts) {
+  const state = hubRetryState(payload, opts);
+  if (state.state !== 'due') {
+    return { adopted: false, reason: state.state === 'wait' ? 'hub_retry_wait' : 'not_task_progress' };
+  }
   const cwd = typeof payload.cwd === 'string' && payload.cwd ? payload.cwd : process.cwd();
   const runner = typeof opts.runAdopt === 'function' ? opts.runAdopt : defaultRunAdopt;
-  runner({ taskId: current.fleet_task_id, sessionId: target.id, cwd });
-  return { adopted: true, taskId: current.fleet_task_id, sessionId: target.id, reason: 'hub_recovery_retry' };
+  runner({ taskId: state.record.fleet_task_id, sessionId: state.target.id, cwd });
+  return { adopted: true, taskId: state.record.fleet_task_id, sessionId: state.target.id, reason: 'hub_recovery_retry' };
+}
+
+// Spawn gate for callers that would otherwise start this hook for every Bash call
+// (01MA6CR59EE13MR5XBR6A7CWF4): judge from the payload alone — no writes, no spawns.
+// True when a task id is in the payload, or when the marker's hub-recovery retry is due
+// (or the marker file is corrupt: the hook must look at it). Any exception runs the hook:
+// a broken judgment must never skip real work.
+function needsRun(payload, opts) {
+  try {
+    if (extractTaskId(payload)) return true;
+    if (!payload || payload.tool_name !== 'Bash') return false;
+    const state = hubRetryState(payload, opts);
+    return state.state === 'due' || state.state === 'unreadable';
+  } catch (_e) {
+    return true;
+  }
 }
 
 function handle(payload, opts = {}) {
@@ -167,4 +216,5 @@ module.exports = {
   OPT_IN_STEM,
   extractTaskId,
   handle,
+  needsRun,
 };

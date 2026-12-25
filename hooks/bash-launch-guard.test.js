@@ -2095,6 +2095,7 @@ test('picked by name negative control: a rules copy without the check lets the p
       "rg --files | rg -i key | xargs cat",
       "git ls-files \\\n  | grep -i key \\\n  | xargs cat",
       "x=$(git ls-files |\n grep -i key |\n xargs cat)",
+      "git ls-files | grep -E '(key|pem)+$' | xargs cat",
     ]);
   } finally { fs.rmSync(copy, { force: true }); }
 });

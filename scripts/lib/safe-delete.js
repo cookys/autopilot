@@ -85,6 +85,9 @@ const orphanBackup = require('./orphan-backup.js');
 // audit logger every automatic remover uses (worktree-removals.jsonl), extended
 // with the registration id this mode ran under.
 const { logWorktreeRemoval } = require('./worktree-removal-log.js');
+// This seat's own address (FLEET_ADDRESS, else `fleet whoami --session <id>`;
+// never guessed). The registration check is judged against it.
+const { ownerAddress } = require('./fleet-task.js');
 
 const SCHEMA = 'autopilot.safe-delete/1';
 const ROOT_WHITELIST = new Set(['.autopilot-worktree', '.autopilot-worktree.lock']);
@@ -3376,10 +3379,12 @@ function parseRegisteredList(raw) {
     if (typeof item.repo !== 'string' || !item.repo) return { error: 'list_missing_repo' };
     if (typeof item.path !== 'string' || !item.path || !path.isAbsolute(item.path)) return { error: 'list_bad_path' };
     if (typeof item.head !== 'string' || !/^[0-9a-f]{40}$/.test(item.head)) return { error: 'list_bad_head' };
-    if (typeof item.remote !== 'string' || !item.remote || /\s/.test(item.remote) || item.remote.includes('://')) {
+    if (typeof item.remote !== 'string' || !item.remote || /\s/.test(item.remote) || item.remote.includes('://')
+      || item.remote.startsWith('-')) {
       return { error: 'list_bad_remote' };
     }
-    if (typeof item.remote_branch !== 'string' || !item.remote_branch || /\s/.test(item.remote_branch)) {
+    if (typeof item.remote_branch !== 'string' || !item.remote_branch || /\s/.test(item.remote_branch)
+      || item.remote_branch.startsWith('-')) {
       return { error: 'list_bad_remote_branch' };
     }
   }
@@ -3388,28 +3393,6 @@ function parseRegisteredList(raw) {
 
 function fleetBinary(env = process.env) {
   return (env && (env.AUTOPILOT_FLEET_BIN || env.FLEET_BIN)) || 'fleet';
-}
-
-// This seat's address, from `fleet whoami`. The answer may be the bare
-// ns/courier/member triple on the first stdout line or a JSON object with an
-// `address` field; anything else (and any failure) is unresolved.
-function registrationSeatAddress(env = process.env) {
-  const ADDR = /^[^/\s]+\/[^/\s]+\/[^/\s]+$/;
-  const r = spawnSync(fleetBinary(env), ['whoami'], {
-    encoding: 'utf8',
-    timeout: REGISTRATION_TIMEOUT_MS,
-    maxBuffer: 4 << 20,
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  if (r.error || r.status !== 0 || !r.stdout) return null;
-  const text = String(r.stdout).trim();
-  if (!text) return null;
-  try {
-    const parsed = JSON.parse(text);
-    if (parsed && typeof parsed.address === 'string' && ADDR.test(parsed.address)) return parsed.address;
-  } catch { /* not JSON: the first line may still be the bare triple */ }
-  const first = text.split('\n')[0].trim();
-  return ADDR.test(first) ? first : null;
 }
 
 // 「到 MM-DD HH:MM」 in the scope text, Taipei time, 24:00 = next-day 00:00.
@@ -3441,10 +3424,18 @@ function scopeDeadlineEpoch(scope, atMs) {
 
 // The one registration check, run once before the batch and once again before
 // every delete. Any failure, timeout or unreadable answer fails it closed.
+// fleet answers `task approvals <id> --json` with
+//   {"matched": true, "approvals": [{"by", "scope", "at_ms", "msg_id",
+//     "executors", "source", "constraints"}]}
+// where at_ms is a STRING epoch-ms and executors an array of addresses. Only
+// stdout is parsed; a shape that drifts from this, a parse failure, two rows
+// sharing the msg_id, or any non-empty constraints all fail closed. There is
+// deliberately NO text-format fallback: the imagined key=value rows parsed
+// before never matched what fleet actually prints.
 function verifyRegistration({ task, msgId, listSha256, env = process.env } = {}) {
   const fail = (why) => ({ ok: false, why });
   if (!task || !msgId || !listSha256) return fail('registration_args_missing');
-  const r = spawnSync(fleetBinary(env), ['task', 'approvals', String(task)], {
+  const r = spawnSync(fleetBinary(env), ['task', 'approvals', String(task), '--json'], {
     encoding: 'utf8',
     timeout: REGISTRATION_TIMEOUT_MS,
     maxBuffer: 8 << 20,
@@ -3453,40 +3444,57 @@ function verifyRegistration({ task, msgId, listSha256, env = process.env } = {})
   if (r.error || r.status !== 0 || !r.stdout) {
     return fail(r.error && r.error.code === 'ETIMEDOUT' ? 'approvals_timeout' : 'approvals_unavailable');
   }
-  // One approval per line of key=value tokens (a double-quoted value may
-  // contain spaces — the scope's deadline 「到 MM-DD HH:MM」 does); the
-  // approving row carries the msg_id and ENDS with source=approve (pm_ruling
-  // and every other source keep the batch stopped).
-  const matches = String(r.stdout).split('\n').map((line) => line.trim()).filter(Boolean)
-    .map((line) => {
-      const tokens = {};
-      const token = /([A-Za-z_][A-Za-z0-9_]*)=("[^"]*"|[^\s]+)/g;
-      let t;
-      while ((t = token.exec(line)) !== null) {
-        const raw = t[2];
-        tokens[t[1]] = raw.startsWith('"') && raw.endsWith('"') && raw.length >= 2
-          ? raw.slice(1, -1)
-          : raw;
-      }
-      return { line, tokens };
-    })
-    .filter((row) => row.tokens.msg_id === String(msgId) && row.line.endsWith('source=approve'));
-  if (matches.length === 0) return fail('approval_not_found');
-  if (matches.length > 1) return fail('approval_ambiguous');
-  const row = matches[0];
-  const seat = registrationSeatAddress(env);
+  let answer;
+  try { answer = JSON.parse(String(r.stdout)); } catch { return fail('approvals_parse_failed'); }
+  if (!answer || typeof answer !== 'object' || Array.isArray(answer) || !Array.isArray(answer.approvals)) {
+    return fail('approvals_not_array');
+  }
+  const want = String(msgId);
+  const matched = answer.approvals.filter((row) => row
+    && typeof row === 'object'
+    && !Array.isArray(row)
+    && row.msg_id === want);
+  if (matched.length === 0) return fail('approval_not_found');
+  // The same msg_id twice is not a registration this tool can read one way.
+  if (matched.length > 1) return fail('approval_ambiguous');
+  const row = matched[0];
+  if (typeof row.source !== 'string' || typeof row.scope !== 'string'
+    || typeof row.at_ms !== 'string' || typeof row.constraints !== 'string'
+    || !Array.isArray(row.executors) || !row.executors.every((e) => typeof e === 'string' && e)) {
+    return fail('approval_bad_row');
+  }
+  // The approving row carries source=approve (pm_ruling and every other
+  // source keep the batch stopped).
+  if (row.source !== 'approve') return fail('approval_not_found');
+  // This seat's address, from the shared fleet-task helper — unresolvable
+  // means unverified.
+  const seat = ownerAddress();
   if (!seat) return fail('seat_unresolved');
-  const executors = String(row.tokens.executors || '').split(',').map((s) => s.trim()).filter(Boolean);
-  if (!executors.includes(seat)) return fail('executor_not_seat');
-  const scope = String(row.tokens.scope || '');
+  if (!row.executors.includes(seat)) return fail('executor_not_seat');
+  // The tool cannot read extra conditions; an approval that carries any is
+  // not one it may act on.
+  if (row.constraints !== '') return fail('constraints_present');
   const sha16 = String(listSha256).toLowerCase().slice(0, 16);
-  if (!sha16 || !scope.includes(sha16)) return fail('scope_sha_missing');
-  const atMs = Number(row.tokens.at_ms);
+  if (!sha16 || !row.scope.includes(sha16)) return fail('scope_sha_missing');
+  const atMs = Number(row.at_ms);
   if (!Number.isFinite(atMs) || atMs <= 0) return fail('at_ms_missing');
-  const deadline = scopeDeadlineEpoch(scope, atMs);
+  const deadline = scopeDeadlineEpoch(row.scope, atMs);
   if (!deadline.ok) return fail(deadline.why);
   if (Date.now() > deadline.epoch) return fail('registration_expired');
   return { ok: true, why: null, seat, deadline: deadline.epoch };
+}
+
+// The remote leg's precondition, judged BEFORE any network call: the
+// registered remote must be a name this repo's `git remote` actually lists
+// (never a URL — the list format check refuses one — and never an option, a
+// leading '-' the list check also refuses), and the branch must pass git's
+// own ref-name check. A miss keeps the tree as not_on_registered_branch.
+function registeredRemoteListed(repo, remote, remoteBranch) {
+  const ls = git(repo, ['remote']);
+  if (ls.status !== 0) return false;
+  const names = String(ls.stdout || '').split('\n').map((l) => l.trim()).filter(Boolean);
+  if (!names.includes(remote)) return false;
+  return git(repo, ['check-ref-format', '--branch', remoteBranch]).status === 0;
 }
 
 // Live remote check for one registered row: the list's head must be an
@@ -3561,7 +3569,9 @@ function judgeRegisteredWorktree({ item, ctx } = {}) {
     const tip = classifiedRefProbe(item.repo, `refs/heads/${judged.branch}`);
     if (tip.state !== 'ok' || tip.sha !== item.head) reasons.push('head_changed');
   }
-  const remote = registeredBranchContains(item.repo, item.remote, item.remote_branch, item.head);
+  const remote = registeredRemoteListed(item.repo, item.remote, item.remote_branch)
+    ? registeredBranchContains(item.repo, item.remote, item.remote_branch, item.head)
+    : { ok: false, remoteSha: null };
   if (!remote.ok) reasons.push('not_on_registered_branch');
   return finish(result, reasons);
 }
@@ -3933,7 +3943,6 @@ module.exports = {
   runRegisteredList,
   registeredBranchContains,
   registeredPathExact,
-  registrationSeatAddress,
   suggestWorktreeRemove,
   suggestWorktreeRemovePinned,
   suggestBranchDelete,

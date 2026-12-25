@@ -173,17 +173,20 @@ test('base 2997a67801 matchers still reach their hooks via hooks.json and the co
 test('review matchers start the multiplexer exactly once for that event', () => {
   const current = JSON.parse(fs.readFileSync(path.join(ROOT, 'hooks/hooks.json'), 'utf8')).hooks;
   const cases = [
-    ['PreToolUse', 'ScheduleWakeup', 'scheduled-wakeup-guard'],
-    ['PreToolUse', 'Task', 'run-approval-gate'],
-    ['PreToolUse', 'Agent', 'run-approval-gate'],
-    ['PostToolUse', 'Task', 'run-approval-gate'],
-    ['PostToolUse', 'Agent', 'run-approval-gate'],
+    // No member left in the multiplexer for these three tools; it must still start once, not twice.
+    ['PreToolUse', 'ScheduleWakeup', null],
+    ['PreToolUse', 'Task', null],
+    ['PreToolUse', 'Agent', null],
+    ['PreToolUse', 'Bash', 'exec-boundary'],
+    ['PreToolUse', 'Read', 'large-file-warner'],
+    ['PostToolUse', 'Task', 'reload-watch'],
+    ['PostToolUse', 'Agent', 'reload-watch'],
     ['PostToolUse', 'Read', 'reload-watch'],
     ['PostToolUse', 'Bash', 'work-order-adopt'],
     ['PostToolUse', 'mcp__fleet__task_progress', 'work-order-adopt'],
   ];
   for (const [event, tool, stem] of cases) {
-    assert.ok(reachedStems(current, event, tool).has(stem), `${event} ${tool} must reach ${stem}`);
+    if (stem) assert.ok(reachedStems(current, event, tool).has(stem), `${event} ${tool} must reach ${stem}`);
     const starters = (current[event] || []).filter((group) => matcherHits(group.matcher, tool))
       .flatMap((group) => group.hooks || [])
       .filter((hook) => startsMultiplexer(hook.command || ''));

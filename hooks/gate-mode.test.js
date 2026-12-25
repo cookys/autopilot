@@ -23,7 +23,8 @@ function isolated(extra = {}) {
 test('unlisted id defaults to block; table ids match the file', () => {
   resetGateModeCache();
   assert.equal(gateMode('secret-print-guard'), 'block');
-  assert.equal(gateMode('owner-question-guard'), 'off');
+  // Unlisted since its wiring was removed; scripts/replay-stop-guard.js still runs its decide().
+  assert.equal(gateMode('owner-question-guard'), 'block');
   assert.equal(gateMode('fleet-dispatch-role'), 'off');
   assert.equal(gateMode('commit-needs-object-id'), 'off');
   assert.equal(gateMode('size-m-plan'), 'off');
@@ -53,14 +54,14 @@ test('A: bash-launch-guard is not registered; subagent-refill is off the Stop ch
   assert.equal(src.includes('本席可開工'), false);
 });
 
-test('B: owner-question log, then block', () => {
+test('B: owner-question off stays silent, then block', () => {
   const box = isolated();
   process.env.AUTOPILOT_GATE_MODE_LOG = box.log;
   const tp = path.join(box.home, 't.jsonl');
   fs.writeFileSync(tp, '');
   const { decide } = require('./owner-question-guard.js');
   const input = { session_id: 's', transcript_path: tp, last_assistant_message: 'Shall I deploy this now?', stop_hook_active: false };
-  delete process.env.AUTOPILOT_GATE_MODE_OWNER_QUESTION_GUARD;
+  process.env.AUTOPILOT_GATE_MODE_OWNER_QUESTION_GUARD = 'off';
   assert.equal(decide(input, { guardOn: true }), null);
   assert.equal(fs.existsSync(box.log) && fs.readFileSync(box.log, 'utf8').includes('owner-question-guard'), false);
   process.env.AUTOPILOT_GATE_MODE_OWNER_QUESTION_GUARD = 'block';

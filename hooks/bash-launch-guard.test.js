@@ -50,8 +50,7 @@ function fakeRegistryDir() {
   return dir;
 }
 
-function run(cmd, { extra = {}, env = {}, repo } = {}) {
-  const home = mk('blg-home-');
+function run(cmd, { extra = {}, env = {}, repo, hook = HOOK, home = mk('blg-home-') } = {}) {
   const live = mk('blg-live-');
   // An ambient knob must not leak in: only the `env` argument may set it.
   const baseEnv = { ...process.env };
@@ -60,7 +59,7 @@ function run(cmd, { extra = {}, env = {}, repo } = {}) {
   delete baseEnv.AUTOPILOT_BASH_GUARD_SECRET_MODE;
   delete baseEnv.AUTOPILOT_CONFIG_FILE;
   delete baseEnv.CLAUDE_CODE_TMPDIR;
-  const r = spawnSync('node', [HOOK], {
+  const r = spawnSync('node', [hook], {
     input: JSON.stringify({
       tool_name: 'Bash', session_id: 'blg', hook_event_name: 'PreToolUse', cwd: home,
       tool_input: { command: cmd }, ...extra,
@@ -974,6 +973,17 @@ for (const cmd of ['systemctl --user cat x', 'systemctl show -p Environment x', 
 const RULE = { empty: /\(rm-var-target\)/, home: /\(rm-home-root\)/, wrapped: /\(rm-wrapped\)/ };
 const RM_DENY = {
   empty: [
+    // a failed mktemp, with more path after the variable
+    `T=$(mktemp -d); trap 'rm -rf "$T"/build' EXIT`,
+    `T=$(mktemp -d); trap 'rm -rf "$T"/*' EXIT`,
+    `T=$(mktemp -d); trap 'rm -rf $T/x' EXIT`,
+    `T=$(mktemp -d); trap 'rm -rf "$T/"' EXIT`,
+    `T=$(mktemp -d); trap 'cd "$T"; rm -rf ./*' EXIT`,
+    `T=$(mktemp -d); trap "rm -rf $T/x" EXIT`,
+    `T=$(mktemp -d); c() { rm -rf "$T"/build; }; trap c EXIT`,
+    `T=$(mktemp -d); rm -rf "$T"/build`,
+    `T=$(mktemp -d); rm -rf "$T"/*`,
+    `T=$(mktemp -d); rm -rf $T/x`,
     // find output, -execdir, functions judged at the call
     'f() { rm -rf "$1"; }; f',
     'f() { rm -rf "$1"; }; f ""',
@@ -1000,7 +1010,6 @@ const RM_DENY = {
     'eval "unset HOME"; rm -rf "$HOME/x"',
     'X=/tmp/a; (( X=0 )); rm -rf "$X"', 'X=/tmp/a; let X=0; rm -rf "$X"', 'X=/tmp/a; let "X += 1"; rm -rf "$X"', 'X=/tmp/a; echo $((X=0)); rm -rf "$X"', 'X=/tmp/a; ((X++)); rm -rf "$X"', 'X=/tmp/a; for ((X=0;X<2;X++)); do :; done; rm -rf "$X"',
     'rm -rf "$HOME/x"; export HOME=/tmp/h; rm -rf "$HOME/y"', 'f() { rm -rf "$HOME/x"; export HOME=/tmp/h; }; f', "trap 'rm -rf \"$HOME/x\"' EXIT; export HOME=/tmp/h", '((HOME=0)); rm -rf "$HOME/x"',
-    'rm -rf ""', "rm -rf ''", 'rm -rf /tmp/a ""',
     'n=HOME; eval "export $n=/tmp"; rm -rf "$HOME/x"',
     '$(echo rm) -r -f "$X"',
     'do_rm() { command rm "$@"; }; do_rm -rf "$X"',
@@ -1025,14 +1034,14 @@ const RM_DENY = {
     'export HOME=/tmp/h; rm -rf ~/x',
     'cd "$X" && rm -rf *',
     // set, but not certainly, or changed afterwards
-    'X=$(mktemp -d); rm -rf "$X"',
-    'X=$(mktemp -d) && echo ok; rm -rf "$X"',
-    'export X=$(mktemp -d) && rm -rf "$X"',
+    'X=$(mktemp -d); rm -rf "$X"/a',
+    'X=$(mktemp -d) && echo ok; rm -rf "$X"/a',
+    'export X=$(mktemp -d) && rm -rf "$X"/a',
     'X=$(mktemp -d | head -1) && rm -rf "$X"',
     'X=$(mktemp -d)/s; rm -rf "$X"',
-    'X=$(mktemp -d) || true; rm -rf "$X"',
-    'X=$(mktemp -d); set -e; rm -rf "$X"',
-    'set -e; X=$(mktemp -d) && true; rm -rf "$X"',
+    'X=$(mktemp -d) || true; rm -rf "$X"/a',
+    'X=$(mktemp -d); set -e; rm -rf "$X"/a',
+    'set -e; X=$(mktemp -d) && true; rm -rf "$X"/a',
     'if [ -d a ]; then X=/tmp/a; fi; rm -rf "$X"',
     '( X=/tmp/a ); rm -rf "$X"',
     'true || X=/tmp/a; rm -rf "$X"',
@@ -1049,6 +1058,7 @@ const RM_DENY = {
     'rm -rf *(/)',
   ],
   home: [
+    'rm -rf ""', "rm -rf ''", 'rm -rf /tmp/a ""',
     // find output, -execdir, functions judged at the call
     'a() { rm "$@"; }; b() { a -r "$1"; }; b /',
     `find /tmp/a -maxdepth 0 -printf '<HOME>\\0' | xargs -0 rm -rf`,
@@ -1114,6 +1124,20 @@ const RM_DENY = {
   ],
 };
 const RM_ALLOW = [
+  // the mktemp variable is the whole target, or a failed mktemp cannot get there
+  `T=$(mktemp -d); trap 'rm -rf "$T"' EXIT`,
+  `set -e; T=$(mktemp -d); trap 'rm -rf "$T"/build' EXIT`,
+  `T=$(mktemp -d) && trap 'rm -rf "$T"/build' EXIT`,
+  `T=$(mktemp -d); trap 'rm -rf "\${T:?}"/build' EXIT`,
+  `set -e; T=$(mktemp -d); rm -rf "$T"/build`,
+  `T=$(mktemp -d) && rm -rf "$T"/build`,
+  `T=$(mktemp -d); rm -rf "\${T:?}"/build`,
+  'X=$(mktemp -d); rm -rf "$X"',
+  'X=$(mktemp -d) && echo ok; rm -rf "$X"',
+  'export X=$(mktemp -d) && rm -rf "$X"',
+  'X=$(mktemp -d) || true; rm -rf "$X"',
+  'X=$(mktemp -d); set -e; rm -rf "$X"',
+  'set -e; X=$(mktemp -d) && true; rm -rf "$X"',
   // find output, -execdir, functions judged at the call
   `find /tmp/a -name x -printf '%p\\0' | xargs -0 rm -rf`,
   `find /tmp/a -name '*.o' -printf '%h\\n' | xargs rm -rf`,
@@ -1203,7 +1227,7 @@ test('recursive rm negative control: with one check taken out, its sample is no 
   const opts = { cwd: '/usr', homedir: '/srv/fake-home' };
   for (const [from, to, cmd] of [
     ['if (/[\\uE010\\uE014]/.test(value)) return', 'if (/[\\uE010\\uE014]/.test(value)) return null; if (false) return', 'rm -rf "$X"'],
-    ['if (value.includes(M)) return', 'if (value.includes(M)) return null; if (false) return', 'X=$(mktemp -d); rm -rf "$X"'],
+    ['if (value.includes(M)) return', 'if (value.includes(M)) return null; if (false) return', 'X=$(mktemp -d); rm -rf "$X"/a'],
     ['else this.plain(targets, st, src);', '', 'rm -f "$X"/*'],
     ['if (bad(lex.comps)) return why;', 'return null;', 'rm -rf /'],
     ["if (strs.some((a) => /^-[dfiIrRv]*[rR]", "if (false && strs.some((a) => /^-[dfiIrRv]*[rR]", '$(echo rm) -r -f /'],
@@ -1215,7 +1239,7 @@ test('recursive rm negative control: with one check taken out, its sample is no 
     ['if (acts.every((x) => x.print)) return', 'if (true) return', "find /tmp/a -maxdepth 0 -printf '/\\0' | xargs -0 rm -rf"],
     ['if (dir) { // runs in', 'if (false) { // runs in', "find /srv -maxdepth 0 -execdir sh -c 'rm -rf ./*' \\;"],
     ['if (this.blind.has(name) &&', 'if (false &&', 'f() { rm -rf "$1"; }; "$C" /tmp/a'],
-    ["v === '' ? recursive && { why: '路徑是空的' }", "v === '' ? null", 'rm -rf ""'],
+    ["v === '' ? recursive && { home: true, why: '路徑是空的' }", "v === '' ? null", 'rm -rf ""'],
     ['if (!w.touched) break;', 'break;', 'for i in a b; do rm -rf "$HOME/x"; export HOME=/tmp/h; done'],
     ['return this.homeTouched || st.homeChanged;', 'return this.homeTouched;', 'export HOME=/tmp/h; rm -rf ~/x'],
     ['      st.set(m[1] || m[2], [U]);', '', 'X=/tmp/a; (( X=0 )); rm -rf "$X"'],
@@ -1372,4 +1396,63 @@ test('E class: rm-var still denies when bash-launch-guard is off (rm rules ignor
   const r = run('rm -rf "$D"', { env: { AUTOPILOT_GATE_MODE_BASH_LAUNCH_GUARD: 'off' } });
   assert.strictEqual(r.deny, true, r.reason);
   assert.match(r.reason, /rm-var-target/);
+});
+
+// ---- rm-home-root and the foundation-seat rm-var-target block (Fleet-Task 01MAKP7V4X40WFAHKSXPHECZT1) ----
+// Commands are hook input only, never executed. Every list runs through the real PreToolUse chain as all four identities.
+const RM_IDENTITIES = [
+  { name: 'lane main', seat: 'autopilot--claude', extra: {} },
+  { name: 'lane subagent', seat: 'autopilot--claude', extra: { agent_id: 'a1' } },
+  { name: 'foundation main', seat: 'pm--claude', extra: {}, foundation: true },
+  { name: 'foundation subagent', seat: 'pm--claude', extra: { agent_id: 'a1' }, foundation: true },
+];
+function rmChain(command, { seat, extra }, home, cwd = home) {
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(AUTOPILOT_|FLEET_|CLAUDE_)/.test(k)));
+  Object.assign(env, { HOME: home, XDG_STATE_HOME: path.join(home, 'state'), AUTOPILOT_GATE_REGISTRY_DIR: fakeRegistryDir(), FLEET_ADDRESS: `ns/host/${seat}` });
+  const r = spawnSync('node', [path.join(__dirname, 'post-tool-chain.js'), '--pre', 'depth0-delegate-gate'], {
+    input: JSON.stringify({ tool_name: 'Bash', session_id: 'blg', hook_event_name: 'PreToolUse', cwd, tool_input: { command }, ...extra }), encoding: 'utf8', env, cwd: home,
+  });
+  assert.strictEqual(r.status, 0, `${command}: ${r.stderr}`);
+  const h = r.stdout.trim() ? JSON.parse(r.stdout).hookSpecificOutput || {} : {};
+  return h.permissionDecision === 'deny' ? h.permissionDecisionReason : '';
+}
+const homeRootDenied = (home) => [
+  'rm -rf ~', 'rm -rf ~/', `rm -rf ${home}`, `rm -rf ${home}/`, `rm -rf "${home}"`, 'rm -rf /', 'rm -rf //', `rm -rf ${home}/proj/..`, 'rm -rf /tmp/..',
+  'rm -rf ~/x/..', 'rm -rf ""', "rm -rf ''", 'rm -r -f ~', 'rm --recursive /', 'rm ~ -R', 'sudo rm -rf /', 'env A=1 rm -rf ~', 'command rm -rf /', '/bin/rm -rf ~',
+  'rm -rf .', 'rm -rf ./x/..', 'cd /tmp && rm -rf ..', 'cd / ; rm -rf .', 'ls; rm -rf /tmp/x ~', 'rm -rf -- /',
+];
+const varTargetDenied = ['rm -rf "$X"/build', 'cd "$X"; rm -rf .'];
+// Written-out paths, and commands that delete nothing recursively: these pass for every identity.
+const recursiveSame = (home) => ['rm -rf ~/x', `rm -rf ${home}/x`, 'rm -rf /tmp/x', 'rm -rf /srv/build/out', 'rm -rf x', "rm -rf '~'"];
+const otherSame = ['rmdir ~', 'echo "rm -rf ~"', 'ls /', 'git rm -rf .'];
+// Home, root and everything in them through a glob, a pipe or another user's ~name; and a plain rm that names them.
+const homeRootFull = ['rm -rf "$HOME"', 'rm -rf ~/*', 'rm -rf /*', 'rm -rf ~bob', 'rm -rf ~bob/', 'echo ~ | xargs rm -rf', `printf '%s' "$HOME" | xargs rm -rf`, 'printf / | xargs rm -rf', 'rm ~', 'rm -f /'];
+for (const who of RM_IDENTITIES) {
+  test(`rm-home-root: the whole deny and allow lists as ${who.name}`, () => {
+    const home = mk('blg-hr-');
+    for (const cmd of [...homeRootDenied(home), ...homeRootFull]) assert.match(rmChain(cmd, who, home), /rm-home-root/, cmd);
+    for (const cmd of varTargetDenied) assert.match(rmChain(cmd, who, home), /rm-var-target/, cmd);
+    for (const cmd of recursiveSame(home)) assert.strictEqual(rmChain(cmd, who, home), '', cmd);
+    for (const cmd of otherSame) assert.strictEqual(rmChain(cmd, who, home), '', cmd);
+    if (who.foundation) {
+      // An observe-only hit earlier in the command does not hide the delete, and the other rules stay observe-only.
+      assert.match(rmChain('tmux kill-server; rm -rf "$X"', who, home), /rm-var-target/);
+      for (const cmd of ["bash -c 'rm -rf /srv/build/out'", 'tmux kill-server']) assert.strictEqual(rmChain(cmd, who, home), '', cmd);
+    }
+  });
+}
+test('rm-home-root: no knob turns it off', () => {
+  const off = { AUTOPILOT_BASH_GUARD_RMVAR_MODE: 'off', AUTOPILOT_BASH_GUARD_SUBAGENT_RM_MODE: 'off', AUTOPILOT_BASH_GUARD_SHARED_RM_MODE: 'off', AUTOPILOT_BASH_GUARD_RM_WRAPPED_MODE: 'off' };
+  assert.match(run('rm -rf ~', { env: off }).reason, /rm-home-root/);
+});
+test('rm-home-root negative control: a hook copy without the check lets the main seat through', () => {
+  const src = fs.readFileSync(HOOK, 'utf8');
+  const mutated = src.replace('    if (homeHit) denyDelete(homeHit);', '').replace("(rule === 'rm-home-root' ? 'deny'", "(rule === 'rm-home-root' ? 'off'");
+  assert.notStrictEqual(mutated, src, 'mutation anchor not found');
+  const copy = path.join(__dirname, 'depth0-delegate-gate.homeroot-negcopy.js');
+  fs.writeFileSync(copy, mutated);
+  try {
+    const home = mk('blg-hrn-');
+    for (const cmd of ['rm -rf ~', 'rm -rf ""']) assert.strictEqual(run(cmd, { home, hook: copy }).deny, false, cmd);
+  } finally { fs.rmSync(copy, { force: true }); }
 });

@@ -6,10 +6,10 @@
 // Denied (operator ruling 2026-12-25):
 //   rm-var-target  the path may be empty: a variable, $(…) or backtick the same command does not prove non-empty.
 //   (a plain rm is held to the same rules only when it names a glob, a list, or home / root itself)
-//   rm-home-root   the path is the home directory, the root directory, a parent of home, or everything directly in them.
+//   rm-home-root   the path is the home directory, the root directory, a parent of home, everything directly in them, or "".
 //   rm-wrapped     the same two questions inside sh -c / a heredoc fed to a shell / a loop / xargs / find, still unanswered.
 // Allowed: a written-out path; $HOME/x while HOME is not changed; ${X:?}; a variable set earlier on the same level to a fixed path, or to mktemp when a
-// failed mktemp cannot reach the rm (`X=$(mktemp -d) && …`, or `set -e` before it). A trap body is judged with the values
+// failed mktemp cannot reach the rm (`X=$(mktemp -d) && …`, or `set -e` before it) or the variable is the whole target. A trap body is judged with the values
 // at the trap command; a variable changed after it counts as unknown. A function body is judged at each call, with that
 // call's arguments; one that is only defined passes unless it names home or root, or something unread may call it. Text the
 // parser cannot read is denied when it seems to hold a recursive delete.
@@ -591,7 +591,6 @@ class Walker {
     this.homeValued = new Set(); // variables given a home / root value somewhere
     this.wrap = 0;
     this.scripts = 0;
-    this.trap = false;
     this.funcText = '';
     this.pending = [];
   }
@@ -633,15 +632,15 @@ class Walker {
 
   // Judge a trap body with the values it was set under, less whatever changed since.
   atTrap(t) {
-    const was = [this.trap, this.wrap];
-    [this.trap, this.wrap] = [true, t.wrap];
+    const was = this.wrap;
+    this.wrap = t.wrap;
     const st = t.st.clone();
     st.traps = [];
     if (t.all) st.forget();
     for (const n of t.changed) { if (n === CWD) st.cwd = null; else st.vars.delete(n); }
     if (t.changed.has('HOME')) st.homeChanged = true;
     this.unordered(() => this.script(t.texts, st, t.src));
-    [this.trap, this.wrap] = was;
+    this.wrap = was;
   }
 
   wrapped(fn) { this.wrap += 1; try { return fn(); } finally { this.wrap -= 1; } }
@@ -1318,8 +1317,8 @@ class Walker {
   targets(fields, st, src, recursive = true) {
     for (const f of fields) {
       for (const v of f.alts) {
-        // In a trap an empty value alone is `rm -rf ""`, which deletes nothing; with more path after it, it is not.
-        const j = v === '' ? recursive && { why: '路徑是空的' } : this.trap && v === M ? null : this.judge(v, st.cwd);
+        // A failed mktemp leaves `rm -rf ""`, which deletes nothing, when the variable is the whole target; with more path after it, it is not.
+        const j = v === '' ? recursive && { home: true, why: '路徑是空的' } : v === M && !/\$\(|`/.test(f.raw) ? null : this.judge(v, st.cwd);
         if (!j) continue;
         this.hit(j.home ? 'rm-home-root' : this.wrap ? 'rm-wrapped' : 'rm-var-target', f.raw, j.why, src, recursive);
         break;

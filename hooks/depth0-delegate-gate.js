@@ -14,7 +14,7 @@
  *   - recursive rm (scripts/lib/recursive-rm-rules.js, every depth, subagents included): only the two
  *            cases that can wipe a home or the disk. rm-var-target: the path may be empty (a variable or
  *            $(…) the same command does not prove non-empty). rm-home-root: the path is home, /, a parent
- *            of home, or everything directly in them; no knob. rm-wrapped: the first question, asked inside
+ *            of home, everything directly in them, or ""; no knob, no expiry. rm-wrapped: the first question, asked inside
  *            sh -c / heredoc / loop / xargs / find. A written-out path, ${X:?}, and a variable set just
  *            before to a fixed path or a checked mktemp pass. Knobs: depth0_delegate_gate.rm_var_target /
  *            rm_wrapped or AUTOPILOT_BASH_GUARD_RMVAR_MODE / _RM_WRAPPED_MODE = off|warn|deny (default
@@ -173,6 +173,15 @@ function classAllows(category, cmd) {
     if (!payload || typeof payload !== 'object') process.exit(0);
     if (payload.tool_name !== 'Bash' || !payload.tool_input || typeof payload.tool_input.command !== 'string') process.exit(0);
     const cmd = payload.tool_input.command;
+    let hits = [];
+    try { hits = detectRecursiveRm(cmd, { cwd: typeof payload.cwd === 'string' && payload.cwd ? payload.cwd : process.cwd() }); } catch { /* the rules below still run */ }
+    const denyDelete = (h) => {
+      emitDeny(`bash-launch-guard (${h.rule}): ${h.why}` + gateHint('先展開變數確認範圍，再對顯式路徑執行 rm -r', 'hooks/README.md') + `\n改寫後的指令（直接照抄）：${h.rewrite}`, DELETE_CATEGORY);
+      process.exit(0);
+    };
+    // First and unconditional: before the registry, the knobs and the observe-only exits below.
+    const homeHit = hits.find((h) => h.rule === 'rm-home-root');
+    if (homeHit) denyDelete(homeHit);
     unsettled = true;
     // One registry read per call. Only skipped_expired/skipped_disabled retires a category; a broken
     // or unreadable table, or a missing row, keeps judging (prefer blocking).
@@ -183,6 +192,10 @@ function classAllows(category, cmd) {
       return status !== 'skipped_expired' && status !== 'skipped_disabled';
     };
     const launchWarns = [];
+    const modeOf = (rule) => (rule === 'rm-home-root' ? 'deny' : rule === 'rm-wrapped' ? cfg.rmWrappedMode : cfg.rmVarMode);
+    const deleteHit = categoryActive(DELETE_CATEGORY) ? hits.find((h) => modeOf(h.rule) === 'deny') : null;
+    // A foundation seat is blocked by these for real; judged here because an observe-only hit below ends the run.
+    if (observe && deleteHit) denyDelete(deleteHit);
     if (categoryActive('depth0-secret-print')) {
       const secret = cfg.secretMode === 'off' ? null : detectSecretPrint(cmd, {
         cwd: typeof payload.cwd === 'string' ? payload.cwd : '',
@@ -213,14 +226,8 @@ function classAllows(category, cmd) {
         categoryEvent('depth0-tmux-server', 'warn');
       }
     }
-    if (categoryActive('depth0-recursive-delete')) {
-      const modeOf = (rule) => (rule === 'rm-home-root' ? 'deny' : rule === 'rm-wrapped' ? cfg.rmWrappedMode : cfg.rmVarMode);
-      const hits = detectRecursiveRm(cmd, { cwd: typeof payload.cwd === 'string' && payload.cwd ? payload.cwd : process.cwd() });
-      const rv = hits.find((h) => modeOf(h.rule) === 'deny');
-      if (rv) {
-        emitDeny(`bash-launch-guard (${rv.rule}): ${rv.why}` + gateHint('先展開變數確認範圍，再對顯式路徑執行 rm -r', 'hooks/README.md') + `\n改寫後的指令（直接照抄）：${rv.rewrite}`, 'depth0-recursive-delete');
-        process.exit(0);
-      }
+    if (categoryActive(DELETE_CATEGORY)) {
+      if (deleteHit) denyDelete(deleteHit);
       for (const h of hits.filter((x) => modeOf(x.rule) === 'warn')) {
         categoryEvent('depth0-recursive-delete', 'warn');
         launchWarns.push(`bash-launch-guard (${h.rule}): ${h.why}\n改寫後的指令（直接照抄）：${h.rewrite}`);

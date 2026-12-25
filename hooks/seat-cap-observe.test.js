@@ -151,7 +151,7 @@ test('observe mode: lane blocks three and passes one; pm and hangar pass all fou
       assert.deepStrictEqual(Object.keys(row).sort(), ['at', 'hook', 'rule', 'seat', 'sub', 'would'], 'row fields');
     }
     const text = fs.readFileSync(file, 'utf8');
-    for (const needle of ['$BUILD_DIR', '.en' + 'v', RECALL_BODY, 'fleet send']) {
+    for (const needle of ['tmux', '.en' + 'v', RECALL_BODY, 'fleet send']) {
       assert.ok(!text.includes(needle), `${seat} observe file must not carry command text: ${needle}`);
     }
   }
@@ -159,7 +159,7 @@ test('observe mode: lane blocks three and passes one; pm and hangar pass all fou
 
 // A delete whose path may be empty, or that names home or root, blocks on every seat (PM ruling 2026-12-25).
 const DELETES = [
-  ['rm -rf $BUILD_DIR', 'rm-var-target'], ['rm -rf ""', 'rm-var-target'], ['rm -rf ~', 'rm-home-root'], ['rm -rf /', 'rm-home-root'],
+  ['rm -rf $BUILD_DIR', 'rm-var-target'], ['rm -rf ""', 'rm-home-root'], ['rm -rf ~', 'rm-home-root'], ['rm -rf /', 'rm-home-root'],
   ["sh -c 'rm -rf \"$X\"'", 'rm-wrapped'], ['for d in a; do rm -rf "$X/$d"; done', 'rm-wrapped'], ['cat l | xargs rm -rf', 'rm-wrapped'],
   ['find "$X" -exec rm -rf {} +', 'rm-wrapped'],
 ];

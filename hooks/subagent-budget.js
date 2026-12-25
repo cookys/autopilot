@@ -10,7 +10,7 @@
  * COUNTS come from the session's subagents dir (<dirname(transcript_path)>/<session_id>/subagents, or the dir of
  * transcript_path itself when a subagent is the dispatcher), agent-*.jsonl, on every call (never costs.jsonl, which
  * misses in-flight background agents). The hook only READS transcripts. Persisted state: a parse cache keyed by
- * (path, inode, size, mtimeMs) and the card pointers, both under the live-state dir.
+ * (path, inode, size, mtimeMs, ctimeMs) and the card pointers, both under the live-state dir.
  *
  * PARSE CACHE: an unchanged transcript is not opened. One that GREW is read from the last complete line only: its entry
  * carries `cur` (inode, byte offset, prefix anchor, one 6-byte key hash per turn, the token counts of the last few
@@ -1237,14 +1237,16 @@ function collect(payload) {
     let st;
     try { st = fs.statSync(file); } catch (e) { if (e && e.code === 'ENOENT') continue; throw e; }
     const hit = intact(cached[name]) ? cached[name] : null;
-    if (hit && hit.size === st.size && hit.mtimeMs === st.mtimeMs && hit.ino === st.ino) {
+    // ctime: a same-size rewrite that puts the old mtime back is still a change. The meta.json sidecar is on purpose not
+    // re-read while its transcript is unchanged: the decisions must stay the ones made before the cursor existed.
+    if (hit && hit.size === st.size && hit.mtimeMs === st.mtimeMs && hit.ino === st.ino && hit.ctimeMs === st.ctimeMs) {
       next[name] = hit;
       continue;
     }
     const meta = path.join(dir, name.replace(/\.jsonl$/, '.meta.json'));
-    // Same or smaller size with a new mtime is a rewrite, not an append: no cursor.
+    // Same or smaller size with a new mtime or ctime is a rewrite, not an append: no cursor.
     const prev = hit && st.size > hit.size ? hit : null;
-    next[name] = { size: st.size, mtimeMs: st.mtimeMs, ino: st.ino, ...parseTranscript(file, meta, prev) };
+    next[name] = { size: st.size, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs, ino: st.ino, ...parseTranscript(file, meta, prev) };
     next[name].sum = entrySum(next[name]);
     dirty = true;
   }

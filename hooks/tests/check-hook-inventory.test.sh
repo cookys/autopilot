@@ -183,6 +183,11 @@ sed -i 's|post-tool-chain --parallel intent-capture audit-log log-error|post-too
 OUT="$(node "$SCRIPT" --check 2>&1)"; assert_eq "1" "$?" "chain: a member listed twice fails --check"
 assert_contains "$OUT" "registered more than once" "chain: duplicate registration is named"
 restore "hooks/hooks.json"
+# A folded member keeps its own command only behind the fold switch; without the switch it would run twice.
+sed -i 's@ || exit 0; exec node @ || true; exec node @' "$SBX/hooks/hooks.json"
+OUT="$(node "$SCRIPT" --check 2>&1)"; assert_eq "1" "$?" "chain: a folded member registered without the switch fails --check"
+assert_contains "$OUT" '"context-budget" registered more than once' "chain: the unguarded folded member is named"
+restore "hooks/hooks.json"
 sed -i 's|post-tool-chain --parallel intent-capture audit-log log-error|post-tool-chain --parallel intent-capture audit-log log-error foreman-guard|' "$SBX/hooks/hooks.json"
 OUT="$(node "$SCRIPT" --check 2>&1)"; assert_eq "1" "$?" "chain: a stem outside the chain's MEMBERS fails --check"
 restore "hooks/hooks.json"

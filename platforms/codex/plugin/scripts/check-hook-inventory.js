@@ -118,11 +118,23 @@ function chainMembersList(kind, parallel, pre) {
   return [...lit[1].matchAll(/'([A-Za-z0-9_-]+)'/g)].map((x) => x[1]);
 }
 
+// The one allowed double registration: a post-tool-chain FOLDED_MEMBERS hook may also keep its own command when that
+// command starts with exactly this switch, which makes it exit unless the chain leaves the member out.
+const FOLD_GUARD = '[ "${AUTOPILOT_HOOK_FOLD:-1}" = 0 ] || [ "${AUTOPILOT_HOOK_CHAIN:-}" = 0 ] || exit 0; exec ';
+function foldedMembers() {
+  try {
+    const lit = fs.readFileSync(path.join(REPO, POST_TOOL_CHAIN_LIB), 'utf8').match(/const FOLDED_MEMBERS = \[([^\]]*)\]/);
+    return lit ? [...lit[1].matchAll(/'([A-Za-z0-9_-]+)'/g)].map((x) => x[1]) : [];
+  } catch { return []; }
+}
+
 function stemsFromHookBlock(eventMap, problems) {
   const out = new Set();
   for (const event of Object.keys(eventMap || {})) {
-    const seen = new Map(); // stem -> how it was registered in this event ('direct' | 'chain')
+    const seen = new Map(); // stem -> how it was registered in this event ('direct' | 'chain' | 'fallback' | 'folded')
     const note = (stem, how) => {
+      const before = seen.get(stem);
+      if ((before === 'chain' && how === 'fallback') || (before === 'fallback' && how === 'chain')) { seen.set(stem, 'folded'); return; }
       if (problems && seen.has(stem)) problems.push(`${HOOKS_JSON}: ${event}: "${stem}" registered more than once (${seen.get(stem)} and ${how})`);
       seen.set(stem, how);
     };
@@ -149,7 +161,7 @@ function stemsFromHookBlock(eventMap, problems) {
         }
         const s = stemFromCommand(h.command || '');
         if (!s) continue;
-        note(s, 'direct');
+        note(s, String(h.command).startsWith(FOLD_GUARD) && foldedMembers().includes(s) ? 'fallback' : 'direct');
         if (s === 'opt-in-multiplexer') {
           // Expand multiplexed opt-in membership for this event.
           for (const stem of (MULTIPLEXER_EVENT_TABLE[event] || [])) out.add(stem);

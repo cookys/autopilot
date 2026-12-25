@@ -730,6 +730,12 @@ if [ "$name" = post-tool-chain ] && [ "${AUTOPILOT_SH_EARLY_EXIT:-1}" != 0 ]; th
   esac
 fi
 
+# context-budget / lease-progress-emit as --parallel members: only the node chain is known to run them, so a
+# registration that lists them never takes a native stage while they are folded (hooks/post-tool-chain-lib.js).
+if [ "$name" = post-tool-chain ] && [ "${2-}" = --parallel ] && [ "${AUTOPILOT_HOOK_FOLD:-1}" != 0 ]; then
+  case " $* " in *' context-budget '*|*' lease-progress-emit '*) node_fallback_replay "$@" ;; esac
+fi
+
 # Native chains expose only an aggregate verdict. Use the member-aware runner
 # when a member needs filtering or when a tool payload needs per-gate events.
 if [ "$name" = post-tool-chain ] && [ -r "$gate_cli" ]; then

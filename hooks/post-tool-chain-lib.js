@@ -299,13 +299,23 @@ function readStdin() {
 
 // Formerly parallel PostToolUse registrations (reload-watch now registers separately via fleet-hook-run.sh), in registration order (the `--parallel` set). Only hooks that finish all
 // their work synchronously belong here: the executor takes a returned load as completion, so a pending timer or I/O
-// would be lost. context-budget (own exit listener), subagent-refill, native-msg-flush, work-order-adopt and
-// lease-progress-emit (async/spawning code in their require closure) keep their own hooks.json registration.
+// would be lost. subagent-refill, native-msg-flush and work-order-adopt keep their own hooks.json registration.
+// context-budget and lease-progress-emit are members (FOLDED_MEMBERS): on the paths they take, everything they wait for is
+// synchronous (spawnSync, capped per member), context-budget's exit listener is run by capture(), and the only
+// processes they leave behind are detached (outbox drainer, seat auto-restart), which the chain's exit does not
+// touch. They stay last, so a slow send holds no other member back. lease-progress-emit's PostToolUseFailure and
+// SubagentStart registrations are unchanged.
 const PARALLEL_MEMBERS = [
   'intent-capture', 'audit-log', 'log-error',
   'failure-escalation', 'opt-in-multiplexer', 'secret-output-redact',
-  'suggest-compact', 'pm-output-cap'
+  'suggest-compact', 'pm-output-cap', 'context-budget', 'lease-progress-emit'
 ];
+
+// The two PostToolUse members that had their own registration. AUTOPILOT_HOOK_FOLD=0 (and AUTOPILOT_HOOK_CHAIN=0)
+// puts them back: the chain leaves them out and their own hooks.json commands, which test the same two values, run
+// them. Exactly one of the two sides runs a member.
+const FOLDED_MEMBERS = ['context-budget', 'lease-progress-emit'];
+const unfolded = (env) => env.AUTOPILOT_HOOK_FOLD === '0' || env.AUTOPILOT_HOOK_CHAIN === '0';
 
 const PARALLEL_SPEC = {
   'intent-capture': { matcher: '.*', timeoutMs: 60000, args: [] },
@@ -315,7 +325,9 @@ const PARALLEL_SPEC = {
   'opt-in-multiplexer': { matcher: '.*', timeoutMs: 590000, args: ['PostToolUse'] },
   'secret-output-redact': { matcher: 'Bash', timeoutMs: 5000, args: [] },
   'suggest-compact': { matcher: 'Write|Edit', timeoutMs: 60000, args: [] },
-  'pm-output-cap': { matcher: 'Bash|mcp__.*', timeoutMs: 5000, args: [] }
+  'pm-output-cap': { matcher: 'Bash|mcp__.*', timeoutMs: 5000, args: [] },
+  'context-budget': { matcher: '.*', timeoutMs: 60000, args: [] },
+  'lease-progress-emit': { matcher: 'Bash', timeoutMs: 10000, args: [] }
 };
 
 // PreToolUse chain (`post-tool-chain.js --pre`): the synchronous guards that fire on Bash, in hooks.json order. Each keeps
@@ -796,7 +808,8 @@ async function runParallel({ stdin, members, event = 'PostToolUse', note = () =>
   const capText = process.env.AUTOPILOT_PTC_TIMEOUT_MS || '';
   const cap = /^[1-9]\d*$/.test(capText) ? Number(capText) : Infinity;
   const selected = members.filter((stem) =>
-    new RegExp(`^(?:${SPEC[stem].matcher})$`).test(toolName));
+    !(event === 'PostToolUse' && FOLDED_MEMBERS.includes(stem) && unfolded(process.env))
+    && new RegExp(`^(?:${SPEC[stem].matcher})$`).test(toolName));
   const optInSet = optIn.loadOptInSet();
   const userConfig = selected.some((stem) => optInSet.has(stem)) ? optIn.readUserConfig() : null;
   const lookup = require('./_shared/gate-registry.js').registry(dir);
@@ -881,5 +894,5 @@ async function runParallel({ stdin, members, event = 'PostToolUse', note = () =>
 
 module.exports = {
   MEMBERS, runChain, readStdin, capture, MemberExit, exitStatus,
-  writeAll, openProgress, PARALLEL_MEMBERS, PARALLEL_SPEC, PRE_MEMBERS, PRE_SPEC, PRE_BASH_NEEDS, preBashSkip, mergeResults, runParallel
+  writeAll, openProgress, FOLDED_MEMBERS, PARALLEL_MEMBERS, PARALLEL_SPEC, PRE_MEMBERS, PRE_SPEC, PRE_BASH_NEEDS, preBashSkip, mergeResults, runParallel
 };

@@ -224,11 +224,11 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh post-tool-chain --parallel intent-capture audit-log log-error failure-escalation opt-in-multiplexer secret-output-redact suggest-compact pm-output-cap"
+            "command": "sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh post-tool-chain --parallel intent-capture audit-log log-error failure-escalation opt-in-multiplexer secret-output-redact suggest-compact pm-output-cap context-budget lease-progress-emit"
           },
           {
             "type": "command",
-            "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/proc-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/context-budget.js"
+            "command": "[ \"${AUTOPILOT_HOOK_FOLD:-1}\" = 0 ] || [ \"${AUTOPILOT_HOOK_CHAIN:-}\" = 0 ] || exit 0; exec node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/proc-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/context-budget.js"
           }
         ]
       },
@@ -296,7 +296,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/proc-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/lease-progress-emit.js",
+            "command": "[ \"${AUTOPILOT_HOOK_FOLD:-1}\" = 0 ] || [ \"${AUTOPILOT_HOOK_CHAIN:-}\" = 0 ] || exit 0; exec node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/proc-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/lease-progress-emit.js",
             "timeout": 10,
             "onFailure": "continue"
           }

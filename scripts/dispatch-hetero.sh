@@ -3818,7 +3818,26 @@ emit() { # status commit files ins del worktree error
   local retention_lease_json="null"
   [ -n "${2:-}" ] && commit_json="\"$2\""
   [ -n "${6:-}" ] && wt_json="\"$(_flat_json_escape "$6")\""
-  [ -n "${7:-}" ] && err_json="\"$(_flat_json_escape "$7")\""
+  # The result message must agree with what the closeout actually did to the worktree:
+  # dispatch_residue_closeout runs BEFORE every terminal emit, so a "worktree kept" claim on a
+  # tree the closeout removed is a false statement in the same receipt that carries
+  # closeout.worktree.kept=false. Text only — the removal conditions themselves
+  # (scripts/lib/dispatch-residue.js decide/closeout) are not touched here. An unreadable or
+  # absent closeout JSON leaves the text alone: nothing was observed, so nothing is claimed.
+  local _err_text="${7:-}"
+  if [ -n "$_err_text" ] && [ -n "${CLOSEOUT_EMIT_JSON:-}" ] \
+     && [ "$_err_text" != "${_err_text#*worktree kept}" ]; then
+    _err_text="$(CLOSE_ERR="$_err_text" CLOSE_JSON="$CLOSEOUT_EMIT_JSON" node -e '
+      const text = process.env.CLOSE_ERR || "";
+      let c;
+      try { c = JSON.parse(process.env.CLOSE_JSON || ""); } catch { process.stdout.write(text); process.exit(0); }
+      const w = c && c.worktree && typeof c.worktree.kept === "boolean" ? c.worktree : null;
+      if (!w || w.kept !== false) { process.stdout.write(text); process.exit(0); }
+      const reasons = Array.isArray(c.reasons) && c.reasons.length ? c.reasons.join(",") : "unspecified";
+      process.stdout.write(text.split("worktree kept").join("worktree removed at closeout (reasons: " + reasons + ")"));
+    ' 2>/dev/null || printf '%s' "${7:-}")"
+  fi
+  [ -n "$_err_text" ] && err_json="\"$(_flat_json_escape "$_err_text")\""
   [ -n "${OUTCOME_ORPHAN:-}" ] && orphan_json="\"$(_flat_json_escape "$OUTCOME_ORPHAN")\""
   [ -n "${PROVIDER_SESSION_ID:-}" ] \
     && provider_session_json="\"$(_flat_json_escape "$PROVIDER_SESSION_ID")\""

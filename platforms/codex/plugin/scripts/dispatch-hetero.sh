@@ -14967,6 +14967,10 @@ fi
 # contract — any non-"attached" result leaves PROMPT_FILE untouched and dispatches as before.
 if [ "$EXAM" -ne 1 ] && [ "${SCRATCH:-0}" -ne 1 ] && [ "${FLEET_READONLY:-0}" -ne 1 ] \
   && [ -z "$CAMPAIGN_PROMPT_FILE" ] && [ -n "$REPO_ROOT" ] && [ -n "${PROMPT_FILE:-}" ]; then
+  # knowledge_engine_allowed keeps judging the runner state it belongs to (LOCAL_RUNNER,
+  # RUNNER, CCSHIM_LOCAL_LANE, ENDPOINT, MODEL) — the allowlist is this rail's policy;
+  # the shared mechanics take that verdict as an argument and report the attach result
+  # on the KL_* names (lib/knowledge-attach.sh; the next rail to join calls the same).
   knowledge_engine_allowed() {
     # Local seats attach only when the endpoint is non-empty and listed.
     # local_sandbox_endpoint_listed: 0 listed, 1 not listed, 2 registry unreadable.
@@ -14994,43 +14998,30 @@ if [ "$EXAM" -ne 1 ] && [ "${SCRATCH:-0}" -ne 1 ] && [ "${FLEET_READONLY:-0}" -n
     esac
     return 0
   }
+  # shellcheck source=/dev/null
+  . "$SELF_DIR/lib/knowledge-attach.sh"
+  _kl_engine_allowed=0
+  knowledge_engine_allowed && _kl_engine_allowed=1
+  # The temp is registered for the trap reap before the attach window (same as before
+  # the split): a signal mid-attach must not leave a prompt temp behind.
   KNOWLEDGE_PROMPT_FILE="$(mktemp -t 'dispatch-hetero-knowledge-prompt-XX''XX''XX')"
-  if ! knowledge_engine_allowed; then
-    _kl_result_json='{"result":"engine_not_allowed","bytes":0,"ms":0}'
-    _kl_rc=0
-    echo 'knowledge-lookup: attachment omitted: engine not allowed' >&2
-  else
-  _kl_result_json="$(node "$SELF_DIR/lib/knowledge-attach.js" \
-    --repo "$REPO_ROOT" --brief "$PROMPT_FILE" --out "$KNOWLEDGE_PROMPT_FILE" --timeout-ms 2000 2>/dev/null)" \
-    && _kl_rc=0 || _kl_rc=$?
-  fi
-  _kl_attached=0
-  if [ "$_kl_rc" -eq 0 ] && [ -n "$_kl_result_json" ]; then
-    KNOWLEDGE_LOOKUP_MANIFEST_JSON="$_kl_result_json"
-    case "$_kl_result_json" in
-      *'"result":"attached"'*) _kl_attached=1 ;;
-      *'"result":"scan_hit"'*)
-        # Rule names only (knowledge-attach.js restricts them to the scanner's fixed list).
-        _kl_rules="$(printf '%s' "$_kl_result_json" | sed -n 's/.*"rules":\["\([a-z0-9_",]*\)"\].*/\1/p' | tr -d '"')"
-        echo "knowledge-lookup: attachment omitted: secret scan (rule: ${_kl_rules:-unknown})" >&2
-        unset _kl_rules ;;
-      *'"result":"too_large"'*) echo 'knowledge-lookup: attachment omitted: output exceeds 16384 bytes' >&2 ;;
-    esac
-  fi
+  knowledge_attach_brief "$REPO_ROOT" "$PROMPT_FILE" "$SELF_DIR/lib" "$_kl_engine_allowed" "$KNOWLEDGE_PROMPT_FILE"
+  unset _kl_engine_allowed
+  [ -n "$KL_RESULT_JSON" ] && KNOWLEDGE_LOOKUP_MANIFEST_JSON="$KL_RESULT_JSON"
   # Attached text must not leave via the engine's web search or web fetch.
   # 0 on every other path, including a re-dispatch that judges again.
   KNOWLEDGE_NO_WEB=0
-  if [ "$_kl_attached" -eq 1 ]; then
+  if [ "$KL_ATTACHED" -eq 1 ]; then
     KNOWLEDGE_NO_WEB=1
-    PROMPT_FILE="$KNOWLEDGE_PROMPT_FILE"
+    KNOWLEDGE_PROMPT_FILE="$KL_NEW_PROMPT_FILE"
+    PROMPT_FILE="$KL_NEW_PROMPT_FILE"
   else
-    # Not attached: the temp is an empty mktemp no engine reads — reap it now, so a
-    # non-attach leaves no temp behind (fleet 01MAKR8EC7GDBWZSNM3TE6X9GZ). An attached one
-    # IS the prompt and is reaped with the runner prompt temps at their cleanup sites.
-    [ -n "$KNOWLEDGE_PROMPT_FILE" ] && rm -f "$KNOWLEDGE_PROMPT_FILE"
+    # Not attached: knowledge_attach_brief already reaped the temp (a non-attach
+    # leaves no temp behind); an attached one IS the prompt and is reaped with the
+    # runner prompt temps at their cleanup sites.
     KNOWLEDGE_PROMPT_FILE=""
   fi
-  unset _kl_rc _kl_result_json _kl_attached
+  unset KL_ATTACHED KL_NEW_PROMPT_FILE KL_RESULT_JSON
 fi
 
 if [ "${SCRATCH:-0}" -eq 1 ]; then

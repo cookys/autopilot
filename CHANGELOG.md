@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- knowledge 共用段搬成一支檔，dispatch-hetero 改呼叫它（Fleet-Task 01MAKR8EC7GDBWZSNM3TE6X9GZ，no version bump）：`lib/knowledge-attach.js` 呼叫、一行結果解讀與三種「attachment omitted」stderr 原因（engine 不允許、祕密掃描命中、超過 16,384 位元組）收進新檔 `scripts/lib/knowledge-attach.sh` 的 `knowledge_attach_brief <repo-root> <brief-file> <lib-dir> <engine-allowed> <prompt-temp>`：輸入全走參數（engine 白名單判定跟隨呼叫端的 runner 狀態，以 0/1 傳入；prompt 暫存檔由呼叫端建好並先登記給 trap 收掉再傳入，與拆分前相同，不靠兩支腳本同名全域變數），函式回報 `KL_ATTACHED`（有沒有附）、`KL_NEW_PROMPT_FILE`（新的任務書路徑，未附為空）、`KL_RESULT_JSON`（給紀錄用的一行 JSON，無紀錄內容時為空），未附時自己收掉暫存檔。`dispatch-hetero.sh` 改呼叫它，行為、訊息與紀錄內容一字未變；engine 白名單函式 `knowledge_engine_allowed` 留在 `dispatch-hetero.sh`（現有測試以 awk 從該檔抽出它、負對照要求那段分支原文在檔中，故只搬機械段）；背景子行程的 declare -f/-p 清單不變（attach 在 parent 端 spawn 前完成，子行程不重跑）。`dispatch-author.sh` 下一張單接。測試：`hooks/tests/knowledge-attach-dispatch.test.sh` 內容不改全過、`hooks/tests/dispatch-detach-functions.test.sh` 全過。
 - 背景派工的子行程補帶 outbound_scan_report，少了它派工會沒有結果檔就停掉（Fleet-Task 01MAKP7V4X40WFAHKSXPHECZT1，no version bump）。
 - 設定目錄守門重新放寬，補回兩個判斷（Fleet-Task 01MAKWQG8ATRYRKMGTP00AWRR9，no version bump）。
 - 設定目錄守門退回前一版：「減少幾種誤擋」那次改動補審未過，先退回，其餘改動都保留（Fleet-Task 01MAKP7V4X40WFAHKSXPHECZT1，no version bump）。

@@ -230,7 +230,7 @@ function writeDumpStub(filePath, outFile, kind) {
 function runDispatch(railPath, world, args) {
   const res = cp.spawnSync('bash', [
     railPath,
-    '--no-verify-tip',
+    '--no-verify-tip', '--no-verify-reason', 'test-stub-scores-own-output',
     '--no-campaign',
     '--context-window', 'off',
     '--scaffold-tier', 'off',

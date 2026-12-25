@@ -103,20 +103,20 @@ run_case abad env "$AUTHOR" --runner agy --model $M --prompt-file "$SMALL" --har
 run_case r900 env "$REVIEW" --runner agy --model $M --diff-file "$DIFFSMALL" --timeout 900 --bin "$(mk_stub r900 AGY_STUB_CAPTURE=1 AGY_STUB_RESULT=error)"
 run_case r9m  env "$REVIEW" --runner agy --model $M --diff-file "$DIFFSMALL" --timeout 9m --bin "$(mk_stub r9m AGY_STUB_CAPTURE=1 AGY_STUB_RESULT=error)"
 run_case rbad env "$REVIEW" --runner agy --model $M --diff-file "$DIFFSMALL" --timeout 9x --bin "$(mk_stub rbad AGY_STUB_CAPTURE=1 AGY_STUB_RESULT=error)"
-run_case h900 env -C "$TEST_TMP/sbx-h900" "$HETERO" --no-verify-tip --branch t/h900 --prompt-file "$SMALL" --timeout 900 --agy-bin "$(mk_stub h900 AGY_STUB_CAPTURE=1)" --model $M --runner agy
-run_case h9m  env -C "$TEST_TMP/sbx-h9m"  "$HETERO" --no-verify-tip --branch t/h9m  --prompt-file "$SMALL" --timeout 9m  --agy-bin "$(mk_stub h9m AGY_STUB_CAPTURE=1)" --model $M --runner agy
-run_case hbad env -C "$TEST_TMP/sbx-hbad" "$HETERO" --no-verify-tip --branch t/hbad --prompt-file "$SMALL" --timeout 9x  --agy-bin "$(mk_stub hbad AGY_STUB_CAPTURE=1)" --model $M --runner agy
-run_case hcap env -C "$TEST_TMP/sbx-hcap" "$HETERO" --no-verify-tip --branch t/hcap --prompt-file "$SMALL" --timeout 5m --idle-timeout 2m --hard-timeout 30m --agy-bin "$(mk_stub hcap AGY_STUB_CAPTURE=1)" --model $M --runner agy
+run_case h900 env -C "$TEST_TMP/sbx-h900" "$HETERO" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch t/h900 --prompt-file "$SMALL" --timeout 900 --agy-bin "$(mk_stub h900 AGY_STUB_CAPTURE=1)" --model $M --runner agy
+run_case h9m  env -C "$TEST_TMP/sbx-h9m"  "$HETERO" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch t/h9m  --prompt-file "$SMALL" --timeout 9m  --agy-bin "$(mk_stub h9m AGY_STUB_CAPTURE=1)" --model $M --runner agy
+run_case hbad env -C "$TEST_TMP/sbx-hbad" "$HETERO" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch t/hbad --prompt-file "$SMALL" --timeout 9x  --agy-bin "$(mk_stub hbad AGY_STUB_CAPTURE=1)" --model $M --runner agy
+run_case hcap env -C "$TEST_TMP/sbx-hcap" "$HETERO" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch t/hcap --prompt-file "$SMALL" --timeout 5m --idle-timeout 2m --hard-timeout 30m --agy-bin "$(mk_stub hcap AGY_STUB_CAPTURE=1)" --model $M --runner agy
 # detached child (ledger coords => dispatch-hetero re-execs into a setsid child with an allow-listed function set):
 # an invalid --timeout must fail closed with the clear precondition JSON, not "command not found".
 LEDGER_SH="$REPO_ROOT/scripts/run-ledger.sh"
 mk_sbx "$TEST_TMP/sbx-dbad"; mkdir -p "$TEST_TMP/dbad"
 bash "$LEDGER_SH" init --ledger "$TEST_TMP/dbad/ledger.jsonl" >/dev/null
-run_case dbad env -C "$TEST_TMP/sbx-dbad" DISPATCH_HEARTBEAT_SECS=1 "$HETERO" --no-verify-tip --branch t/dbad --prompt-file "$SMALL" --timeout 9x --agy-bin "$(mk_stub dbad AGY_STUB_CAPTURE=1)" --model $M --runner agy --ledger "$TEST_TMP/dbad/ledger.jsonl" --run-id rdb --stage implement
-run_case d900 env -C "$TEST_TMP/sbx-dbad" DISPATCH_HEARTBEAT_SECS=1 "$HETERO" --no-verify-tip --branch t/d900 --prompt-file "$SMALL" --timeout 900 --agy-bin "$(mk_stub d900 AGY_STUB_CAPTURE=1)" --model $M --runner agy --ledger "$TEST_TMP/dbad/ledger.jsonl" --run-id rd9 --stage implement
+run_case dbad env -C "$TEST_TMP/sbx-dbad" DISPATCH_HEARTBEAT_SECS=1 "$HETERO" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch t/dbad --prompt-file "$SMALL" --timeout 9x --agy-bin "$(mk_stub dbad AGY_STUB_CAPTURE=1)" --model $M --runner agy --ledger "$TEST_TMP/dbad/ledger.jsonl" --run-id rdb --stage implement
+run_case d900 env -C "$TEST_TMP/sbx-dbad" DISPATCH_HEARTBEAT_SECS=1 "$HETERO" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch t/d900 --prompt-file "$SMALL" --timeout 900 --agy-bin "$(mk_stub d900 AGY_STUB_CAPTURE=1)" --model $M --runner agy --ledger "$TEST_TMP/dbad/ledger.jsonl" --run-id rd9 --stage implement
 # agy 1.5.23 exits 0 on --print-timeout and sets result.finished_reason=print_timeout (response may be partial).
 mk_sbx "$TEST_TMP/sbx-hpto"
-run_case hpto env -C "$TEST_TMP/sbx-hpto" "$HETERO" --no-verify-tip --branch t/hpto --prompt-file "$SMALL" --timeout 900 --agy-bin "$(mk_stub hpto AGY_STUB_FINISHED_REASON=print_timeout AGY_STUB_PARTIAL_RESPONSE='cut off here')" --model $M --runner agy
+run_case hpto env -C "$TEST_TMP/sbx-hpto" "$HETERO" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch t/hpto --prompt-file "$SMALL" --timeout 900 --agy-bin "$(mk_stub hpto AGY_STUB_FINISHED_REASON=print_timeout AGY_STUB_PARTIAL_RESPONSE='cut off here')" --model $M --runner agy
 # explore runs agy straight (no bwrap), so a recording stub on a side channel is enough.
 EXREC="$TEST_TMP/explore-argv"
 EXSTUB="$TEST_TMP/explore-stub"

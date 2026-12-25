@@ -160,7 +160,7 @@ function dispatch(cwd, env, branch, opts = {}) {
     '--context-window', 'off',
     '--scaffold-tier', 'off',
     '--skill-mode', 'off',
-    '--no-verify-tip',
+    '--no-verify-tip', '--no-verify-reason', 'test-stub-scores-own-output',
   ];
   if (opts.repoRoot) {
     args.push('--repo-root', opts.repoRoot);

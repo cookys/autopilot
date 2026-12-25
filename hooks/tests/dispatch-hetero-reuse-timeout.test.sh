@@ -240,7 +240,7 @@ run_case() { # <case-name> <pre-created-branch> [extra dispatch flags...]
   out="$(cd "$TARGET" && env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
     PATH="$BINDIR:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/runs-$name" \
     AUTOPILOT_WORKTREE_ROOT="$TEST_TMP/wts-$name" STUB_CONTENT="${CONTENT:-clean edit}" \
-    timeout 30 "${CASE_SCRIPT:-$SCRIPT}" --no-verify-tip --runner grok --pin-reason "test fixture" --model cursor-grok-4.6 --grok-bin "$BINDIR/grok" \
+    timeout 30 "${CASE_SCRIPT:-$SCRIPT}" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner grok --pin-reason "test fixture" --model cursor-grok-4.6 --grok-bin "$BINDIR/grok" \
     --branch "$branch" --prompt-file "$PROMPT" --timeout 15s "$@" 2>"$TEST_TMP/$name.err")" || rc=$?
   OUT="$out"; RC="$rc"; JSON="$(last_json "$OUT")"
   [ -n "$JSON" ] || fail "$name: missing result JSON (rc=$RC) stderr=$(cat "$TEST_TMP/$name.err")"
@@ -258,7 +258,7 @@ run_case_mut() { # <case-name> <pre-created-branch> <script> [extra dispatch fla
   out="$(cd "$TARGET" && env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
     PATH="$BINDIR:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/runs-$name" \
     AUTOPILOT_WORKTREE_ROOT="$TEST_TMP/wts-$name" STUB_CONTENT="${CONTENT:-clean edit}" \
-    timeout 30 "$script" --no-verify-tip --runner grok --pin-reason "test fixture" --model cursor-grok-4.6 --grok-bin "$BINDIR/grok" \
+    timeout 30 "$script" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner grok --pin-reason "test fixture" --model cursor-grok-4.6 --grok-bin "$BINDIR/grok" \
     --branch "$branch" --prompt-file "$PROMPT" --timeout 15s "$@" 2>"$TEST_TMP/$name.err")" || rc=$?
   OUT="$out"; RC="$rc"; JSON="$(last_json "$OUT")"
   [ -n "$JSON" ] || fail "$name: missing result JSON (rc=$RC) stderr=$(cat "$TEST_TMP/$name.err")"
@@ -501,7 +501,7 @@ chmod +x "$FAKE_BIN/git"
 out="$(cd "$TARGET" && env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
   PATH="$FAKE_BIN:$BINDIR:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/runs-cont-addfail" \
   AUTOPILOT_WORKTREE_ROOT="$TEST_TMP/wts-cont-addfail" \
-  timeout 30 "$SCRIPT" --no-verify-tip --runner grok --pin-reason "test fixture" --model cursor-grok-4.6 --grok-bin "$BINDIR/grok" \
+  timeout 30 "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner grok --pin-reason "test fixture" --model cursor-grok-4.6 --grok-bin "$BINDIR/grok" \
   --branch "$BRANCH_holder" --prompt-file "$PROMPT" --timeout 15s --reuse-branch 2>"$TEST_TMP/cont-addfail.err")" || rc=$?
 OUT="$out"; JSON="$(last_json "$OUT")"
 [ -n "$JSON" ] || fail "cont-addfail: missing result JSON (rc=$rc) stderr=$(cat "$TEST_TMP/cont-addfail.err")"
@@ -564,7 +564,7 @@ cp "$FAKE_BIN/git" "$FAKE_BIN_MUT/git"
 out="$(cd "$TARGET" && env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
   PATH="$FAKE_BIN_MUT:$BINDIR:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/runs-cont-addfail-mutant" \
   AUTOPILOT_WORKTREE_ROOT="$TEST_TMP/wts-cont-addfail-mutant" \
-  timeout 30 "$MUT_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner grok --pin-reason "test fixture" --model cursor-grok-4.6 --grok-bin "$BINDIR/grok" \
+  timeout 30 "$MUT_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner grok --pin-reason "test fixture" --model cursor-grok-4.6 --grok-bin "$BINDIR/grok" \
   --branch "$BRANCH_holder" --prompt-file "$PROMPT" --timeout 15s --reuse-branch 2>"$TEST_TMP/cont-addfail-mutant.err")" || rc=$?
 OUT="$out"; JSON="$(last_json "$OUT")"
 [ -n "$JSON" ] || fail "cont-addfail-mutant: missing result JSON (rc=$rc) stderr=$(cat "$TEST_TMP/cont-addfail-mutant.err")"
@@ -712,7 +712,7 @@ launch_wedged_dispatch() {
       PATH="$2:$3:$PATH" \
       AUTOPILOT_DISPATCH_RUNS_DIR="$4" AUTOPILOT_WORKTREE_ROOT="$5" \
       FAKE_GIT_LOCK_MARKER="$6" FAKE_GIT_FILL_FIFO="$7" \
-      "$8" --no-verify-tip --runner grok --pin-reason "test fixture" \
+      "$8" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner grok --pin-reason "test fixture" \
       --model cursor-grok-4.6 --grok-bin "$3/grok" \
       --branch "$9" --prompt-file "${10}" --timeout 15s --reuse-branch \
       2>"$7" >"${11}"
@@ -829,7 +829,7 @@ out="$(cd "$TARGET" && env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
   PATH="$FAKE_BIN:$BINDIR:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/runs-cont-locale" \
   AUTOPILOT_WORKTREE_ROOT="$TEST_TMP/wts-cont-locale" \
   LC_ALL=fr_FR.UTF-8 LANG=fr_FR.UTF-8 \
-  timeout 30 "$SCRIPT" --no-verify-tip --runner grok --pin-reason "test fixture" --model cursor-grok-4.6 --grok-bin "$BINDIR/grok" \
+  timeout 30 "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner grok --pin-reason "test fixture" --model cursor-grok-4.6 --grok-bin "$BINDIR/grok" \
   --branch "$BRANCH_holder" --prompt-file "$PROMPT" --timeout 15s --reuse-branch 2>"$TEST_TMP/cont-locale.err")" || rc=$?
 OUT="$out"; JSON="$(last_json "$OUT")"
 [ -n "$JSON" ] || fail "cont-locale: missing result JSON (rc=$rc) stderr=$(cat "$TEST_TMP/cont-locale.err")"
@@ -870,7 +870,7 @@ out="$(cd "$TARGET" && env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
   PATH="$FAKE_BIN_MUT:$BINDIR:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/runs-cont-locale-mutant" \
   AUTOPILOT_WORKTREE_ROOT="$TEST_TMP/wts-cont-locale-mutant" \
   LC_ALL=fr_FR.UTF-8 LANG=fr_FR.UTF-8 \
-  timeout 30 "$MUT_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner grok --pin-reason "test fixture" --model cursor-grok-4.6 --grok-bin "$BINDIR/grok" \
+  timeout 30 "$MUT_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner grok --pin-reason "test fixture" --model cursor-grok-4.6 --grok-bin "$BINDIR/grok" \
   --branch "$BRANCH_holder" --prompt-file "$PROMPT" --timeout 15s --reuse-branch 2>"$TEST_TMP/cont-locale-mutant.err")" || rc=$?
 OUT="$out"; JSON="$(last_json "$OUT")"
 [ -n "$JSON" ] || fail "cont-locale-mutant: missing result JSON (rc=$rc) stderr=$(cat "$TEST_TMP/cont-locale-mutant.err")"
@@ -973,7 +973,7 @@ run_case_env() { # <case-name> <pre-created-branch> <script> [extra dispatch fla
     PATH="$BINDIR:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/runs-$name" \
     AUTOPILOT_WORKTREE_ROOT="$TEST_TMP/wts-$name" AUTOPILOT_HETERO_REUSE_BRANCH=1 \
     STUB_CONTENT="${CONTENT:-clean edit}" \
-    timeout 30 "$script" --no-verify-tip --runner grok --pin-reason "test fixture" --model cursor-grok-4.6 --grok-bin "$BINDIR/grok-editonly" \
+    timeout 30 "$script" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner grok --pin-reason "test fixture" --model cursor-grok-4.6 --grok-bin "$BINDIR/grok-editonly" \
     --branch "$branch" --prompt-file "$PROMPT" --timeout 15s "$@" 2>"$TEST_TMP/$name.err")" || rc=$?
   OUT="$out"; RC="$rc"; JSON="$(last_json "$OUT")"
   [ -n "$JSON" ] || fail "$name: missing result JSON (rc=$RC) stderr=$(cat "$TEST_TMP/$name.err")"
@@ -1127,7 +1127,7 @@ out="$(cd "$TARGET" && env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
   PATH="$BINDIR:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/runs-wrapper-committed-secret" \
   AUTOPILOT_WORKTREE_ROOT="$TEST_TMP/wts-wrapper-committed-secret" \
   AUTOPILOT_TICKET_LOCK_DIR="$T_ROOT/locks-wrapper-committed-secret" \
-  timeout 30 "$SCRIPT" --no-verify-tip --runner grok --pin-reason "test fixture" --model cursor-grok-4.6 --grok-bin "$BINDIR/grok-secret-clean" \
+  timeout 30 "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner grok --pin-reason "test fixture" --model cursor-grok-4.6 --grok-bin "$BINDIR/grok-secret-clean" \
   --branch "$BRANCH_holder" --prompt-file "$PROMPT" --timeout 15s --reuse-branch 2>"$TEST_TMP/wrapper-committed-secret.err")" || RC=$?
 OUT="$out"; JSON="$(last_json "$OUT")"
 [ -n "$JSON" ] || fail "wrapper-committed-secret: missing result JSON (rc=$RC) stderr=$(cat "$TEST_TMP/wrapper-committed-secret.err")"
@@ -1164,7 +1164,7 @@ out="$(cd "$TARGET" && env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
   PATH="$BINDIR:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/runs-head-unmoved-secret" \
   AUTOPILOT_WORKTREE_ROOT="$TEST_TMP/wts-head-unmoved-secret" \
   AUTOPILOT_TICKET_LOCK_DIR="$T_ROOT/locks-head-unmoved-secret" \
-  timeout 30 "$SCRIPT" --no-verify-tip --runner grok --pin-reason "test fixture" --model cursor-grok-4.6 --grok-bin "$BINDIR/grok-noop" \
+  timeout 30 "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner grok --pin-reason "test fixture" --model cursor-grok-4.6 --grok-bin "$BINDIR/grok-noop" \
   --branch "$BRANCH_holder" --prompt-file "$PROMPT" --timeout 15s --reuse-branch 2>"$TEST_TMP/head-unmoved-secret.err")" || RC=$?
 OUT="$out"; JSON="$(last_json "$OUT")"
 [ -n "$JSON" ] || fail "head-unmoved-secret: missing result JSON (rc=$RC) stderr=$(cat "$TEST_TMP/head-unmoved-secret.err")"
@@ -1262,7 +1262,7 @@ strict_run_case() { # <case-name> <script> <branch>
     AUTOPILOT_WORKTREE_ROOT="$TEST_TMP/wts-$name" \
     ENGINE_SCORECARD_DIR="$STRICT_SCORES" ENGINE_CAPABILITY_DIR="$STRICT_CAPS" \
     AUTOPILOT_DISPATCH_MANIFEST=0 DISPATCH_QUIET=1 AUTOPILOT_TEST_CN_GATE_OFF=1 \
-    timeout 60 "$script" --no-verify-tip --strict-contract --contract-file "$STRICT_CONTRACT_FILE" \
+    timeout 60 "$script" --no-verify-tip --no-verify-reason test-stub-scores-own-output --strict-contract --contract-file "$STRICT_CONTRACT_FILE" \
     --runner codex --pin-reason "test fixture" --model gpt-5.3-codex-spark --codex-bin "$BINDIR/codex-revert" \
     --branch "$branch" --prompt-file "$PROMPT" --timeout 30s --reuse-branch 2>"$TEST_TMP/$name.err")" || rc=$?
   OUT="$out"; RC="$rc"; JSON="$(last_json "$OUT")"
@@ -1383,7 +1383,7 @@ out="$(cd "$TARGET" && env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
   SCRIPT_PATH="$SCRIPT" G_ROK="$BINDIR/grok" P_FILE="$PROMPT" \
   python3 -c '
 import os, subprocess, sys
-cmd = [os.environ["SCRIPT_PATH"], "--no-verify-tip", "--runner", "grok",
+cmd = [os.environ["SCRIPT_PATH"], "--no-verify-tip", "--no-verify-reason", "test fixture", "--runner", "grok",
        "--pin-reason", "test fixture", "--model", "cursor-grok-4.6",
        "--grok-bin", os.environ["G_ROK"],
        "--branch", sys.argv[1], "--prompt-file", os.environ["P_FILE"],
@@ -1457,7 +1457,7 @@ out="$(cd "$TARGET" && env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
   SCRIPT_PATH="${CASE_SCRIPT:-$SCRIPT}" G_ROK="$BINDIR/grok" P_FILE="$PROMPT" STDOUT_FILE="$STDOUT_FILE" \
   timeout 30 python3 -c '
 import os, signal, subprocess, sys
-cmd = [os.environ["SCRIPT_PATH"], "--no-verify-tip", "--runner", "grok",
+cmd = [os.environ["SCRIPT_PATH"], "--no-verify-tip", "--no-verify-reason", "test fixture", "--runner", "grok",
        "--pin-reason", "test fixture", "--model", "cursor-grok-4.6",
        "--grok-bin", os.environ["G_ROK"],
        "--branch", sys.argv[1], "--prompt-file", os.environ["P_FILE"],
@@ -1526,7 +1526,7 @@ rc=0
 out="$(cd "$TARGET" && env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
   PATH="$FAKE_BIN_MUT:$BINDIR:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/runs-cont-replay-mut" \
   AUTOPILOT_WORKTREE_ROOT="$TEST_TMP/wts-cont-replay-mut" \
-  timeout 30 "$MUT_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner grok --pin-reason "test fixture" --model cursor-grok-4.6 --grok-bin "$BINDIR/grok" \
+  timeout 30 "$MUT_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner grok --pin-reason "test fixture" --model cursor-grok-4.6 --grok-bin "$BINDIR/grok" \
   --branch "$BRANCH_holder" --prompt-file "$PROMPT" --timeout 15s --reuse-branch 2>"$TEST_TMP/cont-replay-mut-a.err")" || rc=$?
 [ "$rc" -ne 0 ] || fail "cont-replay-mut (a): the failed add did not die non-zero (rc=0)"
 _a_err="$(cat "$TEST_TMP/cont-replay-mut-a.err")"
@@ -1573,7 +1573,7 @@ out="$(cd "$TARGET" && env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
   SCRIPT_PATH="$MUT_ROOT/scripts/dispatch-hetero.sh" G_ROK="$BINDIR/grok" P_FILE="$PROMPT" STDOUT_FILE="$STDOUT_FILE_W" DISPIDS_W="$DISPIDS_W" \
   timeout 20 python3 -c '
 import os, signal, subprocess, sys
-cmd = [os.environ["SCRIPT_PATH"], "--no-verify-tip", "--runner", "grok",
+cmd = [os.environ["SCRIPT_PATH"], "--no-verify-tip", "--no-verify-reason", "test fixture", "--runner", "grok",
        "--pin-reason", "test fixture", "--model", "cursor-grok-4.6",
        "--grok-bin", os.environ["G_ROK"],
        "--branch", sys.argv[1], "--prompt-file", os.environ["P_FILE"],
@@ -1729,7 +1729,7 @@ rc=0
 out="$(cd "$TARGET" && env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
   PATH="$FAKE_BIN:$BINDIR:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/runs-cont-scanfail" \
   AUTOPILOT_WORKTREE_ROOT="$TEST_TMP/wts-cont-scanfail" \
-  timeout 30 "$SCRIPT" --no-verify-tip --runner grok --pin-reason "test fixture" --model cursor-grok-4.6 --grok-bin "$BINDIR/grok" \
+  timeout 30 "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner grok --pin-reason "test fixture" --model cursor-grok-4.6 --grok-bin "$BINDIR/grok" \
   --branch "$BRANCH_holder" --prompt-file "$PROMPT" --timeout 15s --reuse-branch 2>"$TEST_TMP/cont-scanfail.err")" || rc=$?
 OUT="$out"; JSON="$(last_json "$OUT")"
 [ -n "$JSON" ] || fail "cont-scanfail: missing result JSON (rc=$rc) stderr=$(cat "$TEST_TMP/cont-scanfail.err")"

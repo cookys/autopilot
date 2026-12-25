@@ -115,7 +115,7 @@ status_line() {
   printf '%s\n' "$1" | grep '^{ "status"' | tail -1
 }
 
-OUT="$(cd "$SBX" && "$SCRIPT" --branch mu --prompt-file "$PROMPT" --agy-bin "$STUB" --runner agy --pin-reason "test fixture" --no-verify-tip 2>&1)"
+OUT="$(cd "$SBX" && "$SCRIPT" --branch mu --prompt-file "$PROMPT" --agy-bin "$STUB" --runner agy --pin-reason "test fixture" --no-verify-tip --no-verify-reason test-stub-scores-own-output 2>&1)"
 RC=$?
 assert_eq "0" "$RC" "agy manifest-usage dispatch exits 0: $OUT"
 RESULT_JSON="$(status_line "$OUT")"
@@ -166,7 +166,7 @@ assert_eq "111" "$TOKENS_IN" "usage report sums tokens_in 111 from the manifest"
 # nonexistent binary, so the Fleet-Task gate fails open here and the run reaches the
 # --worktree-parent check.
 PRE_OUT="$(cd "$SBX" && "$SCRIPT" --branch mu-pre --prompt-file "$PROMPT" --agy-bin "$STUB" --runner agy \
-  --worktree-parent "$TEST_TMP/nonexistent-parent" --pin-reason "test fixture" --no-verify-tip 2>&1)"
+  --worktree-parent "$TEST_TMP/nonexistent-parent" --pin-reason "test fixture" --no-verify-tip --no-verify-reason test-stub-scores-own-output 2>&1)"
 PRE_RC=$?
 assert_eq "2" "$PRE_RC" "nonexistent --worktree-parent dispatch exits 2 (precondition_failed): $PRE_OUT"
 PRE_RESULT="$(status_line "$PRE_OUT")"

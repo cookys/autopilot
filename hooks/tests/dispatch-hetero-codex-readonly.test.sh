@@ -111,7 +111,7 @@ run_ro() { # run_ro <branch> [extra flags...]; prints the result, writes its exi
   local out rc
   # The call site runs this in $( ), so the exit code crosses back through a file, not a var.
   rm -f "$RC_FILE"
-  out="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --context-window off --timeout 60s \
+  out="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --timeout 60s \
     --worktree-parent "$WTPARENT" --codex-bin "$CODEX_STUB" --branch "$branch" \
     --prompt-file "$PROMPT" "$@" 2>"$TEST_TMP/stderr.txt")" || rc=$?
   printf '%s' "${rc:-0}" > "$RC_FILE"
@@ -162,7 +162,7 @@ if [ -s "$CODEX_ARGV" ]; then fail "negative control: the refused dispatch never
 
 # --- red 2: cc-shim + --sandbox read-only is refused; bwrap stays that seat's sandbox.
 OUT="$(AUTOPILOT_FLEET_BIN="$FLEET_BIN/fleet" FLEET_BIN="$FLEET_BIN/fleet" \
-  bash -c "cd \"\$1\" && \"\$2\" --no-verify-tip --context-window off --timeout 60s \
+  bash -c "cd \"\$1\" && \"\$2\" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --timeout 60s \
     --worktree-parent \"\$3\" --branch feat/ro-ccshim --prompt-file \"\$4\" \
     --runner cc-shim --pin-reason 'test fixture' --fleet-task \"\$5\" --fleet-readonly --sandbox read-only" \
   _ "$SBX" "$SCRIPT" "$WTPARENT" "$PROMPT" "$TASK" 2>"$TEST_TMP/stderr.txt")"
@@ -172,7 +172,7 @@ assert_contains "$(status_line "$OUT")" '"status": "precondition_failed"' "cc-sh
 assert_contains "$(status_line "$OUT")" "--sandbox read-only applies only to --runner codex" "cc-shim refusal names the runner rule"
 # Keep: cc-shim + bwrap is still accepted (the flag value the seat already used).
 OUT="$(AUTOPILOT_FLEET_BIN="$FLEET_BIN/fleet" FLEET_BIN="$FLEET_BIN/fleet" \
-  bash -c "cd \"\$1\" && \"\$2\" --no-verify-tip --context-window off --timeout 60s \
+  bash -c "cd \"\$1\" && \"\$2\" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --timeout 60s \
     --worktree-parent \"\$3\" --branch feat/ro-ccshim-bwrap --prompt-file \"\$4\" \
     --runner cc-shim --pin-reason 'test fixture' --fleet-task \"\$5\" --sandbox bwrap" \
   _ "$SBX" "$SCRIPT" "$WTPARENT" "$PROMPT" "$TASK" 2>"$TEST_TMP/stderr.txt")"

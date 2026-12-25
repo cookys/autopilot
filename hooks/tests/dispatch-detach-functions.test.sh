@@ -94,7 +94,7 @@ run_dispatch() { # <script> <run-id> <stub> [extras...]
   bash "$LEDGER_SH" init --ledger "$LEDGER" >/dev/null
   (
     cd "$SBX" && DISPATCH_HEARTBEAT_SECS=1 bash "$script" \
-      --no-verify-tip --branch "feat/$run_id" --prompt-file "$PROMPT" \
+      --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch "feat/$run_id" --prompt-file "$PROMPT" \
       --runner codex --model gpt-5.3-codex-spark --codex-bin "$stub" \
       --ledger "$LEDGER" --run-id "$run_id" --stage implement \
       "$@" > "$TEST_TMP/$run_id.out" 2> "$TEST_TMP/$run_id.err"
@@ -308,6 +308,7 @@ _gc_allowed_keys|scripts/lib/gitconfig-containment.sh:176|emit re-sources the li
 _gc_project_without|scripts/lib/gitconfig-containment.sh:195|emit re-sources the lib at the call site (dispatch-hetero.sh:3796)
 gitconfig_containment_restore|scripts/lib/gitconfig-containment.sh:206|emit re-sources the lib at the call site (dispatch-hetero.sh:3796)
 _gc_values_keys|scripts/lib/gitconfig-containment.sh:261|emit re-sources the lib at the call site (dispatch-hetero.sh:3796)
+agy_bind_target|scripts/lib/agy-timeout.sh:44|the dispatch-hetero.sh mention is the agy_bind_target lesson comment in sandbox_setup (6285); the real callers are dispatch-author.sh (2736-2739) and dispatch-review.sh (3891, 3912), outside this audit corpus
 "
 audit_detach_functions() { # <dispatch-hetero.sh> → rc 0 when nothing non-exempt is missing
   local out rc

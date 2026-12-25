@@ -46,7 +46,7 @@ run_kimi_dispatch() {
   (
     cd "$SBX" && env AUTOPILOT_KIMI_BROKER_SOCK="$sock" "$@" \
       bash "$REPO_ROOT/scripts/dispatch-hetero.sh" \
-        --no-campaign --no-verify-tip --context-window off \
+        --no-campaign --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off \
         --branch "kimi-$label" --base develop --timeout 60s \
         --prompt-file "$TEST_TMP/prompt" \
         --runner kimi --model kimi-code/kimi-for-coding

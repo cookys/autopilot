@@ -127,7 +127,7 @@ file_json_get() {
 run_case() {
   local tag="$1"; shift
   RUNS="$TEST_TMP/runs-$tag"; mkdir -p "$RUNS"
-  OUT="$(cd "$SBX" && AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" "$HETERO" --no-verify-tip \
+  OUT="$(cd "$SBX" && AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" "$HETERO" --no-verify-tip --no-verify-reason test-stub-scores-own-output \
     --branch "feat/impl-$tag" --prompt-file "$PROMPT" "$@" --timeout 30s </dev/null 2>&1)"; EXIT=$?
   MF="$(find "$RUNS" -name '*.manifest.json' | head -1)"
 }
@@ -378,7 +378,7 @@ rm -f "$PRE/scripts/dispatch-hetero.sh"
 sed_mutant "$HETERO" "$PRE/scripts/dispatch-hetero.sh" \
   's/\[ "${IS_CODEX:-0}" -eq 1 \] && \[ "$MODEL_IS_DEFAULT" -eq 1 \]/[ "${IS_CODEX:-0}" -eq 99 ] \&\& [ "$MODEL_IS_DEFAULT" -eq 1 ]/'
 chmod +x "$PRE/scripts/dispatch-hetero.sh"
-RED_OUT="$(cd "$SBX" && "$PRE/scripts/dispatch-hetero.sh" --no-verify-tip --branch feat/impl-red-codex \
+RED_OUT="$(cd "$SBX" && "$PRE/scripts/dispatch-hetero.sh" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/impl-red-codex \
   --prompt-file "$PROMPT" --runner codex --codex-bin "$STUB_CODEX" --timeout 30s </dev/null 2>&1)"; RED_EXIT=$?
 assert_eq "2" "$RED_EXIT" "negative control: without the codex model default --runner codex is refused"
 assert_contains "$RED_OUT" "--model is required for runner 'codex'" "negative control: refusal names codex"
@@ -397,7 +397,7 @@ sed_mutant "$HETERO" "$PRE2/scripts/dispatch-hetero.sh" \
 sed_mutate "$PRE2/scripts/dispatch-hetero.sh" \
   '0,/      elif \[ "$MODEL_IS_DEFAULT" -eq 1 \]; then/s//      elif [ "$MODEL_IS_DEFAULT" -eq 99 ]; then/'
 chmod +x "$PRE2/scripts/dispatch-hetero.sh"
-RED_OUT2="$(cd "$SBX" && "$PRE2/scripts/dispatch-hetero.sh" --no-verify-tip --branch feat/impl-red-auto \
+RED_OUT2="$(cd "$SBX" && "$PRE2/scripts/dispatch-hetero.sh" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/impl-red-auto \
   --prompt-file "$PROMPT" --agy-bin "$STUB_AGY" --grok-bin "$STUB_GROK" --timeout 30s </dev/null 2>&1)"; RED_EXIT2=$?
 assert_eq "agy" "$(json_last_get "$RED_OUT2" runner)" "negative control: without the local default and the unpinned grok route an unpinned call lands on agy"
 assert_eq "0" "$(printf '%s' "$RED_OUT2" | grep -c 'local-busy-fallback:' || true)" \

@@ -201,3 +201,16 @@ test('hygiene registry: replaces the shell at key 6 with a framed page', () => {
   expect(p?.title).toBe('殘留')
   expect(p?.framed).toBe(true)
 })
+
+test('residue.json measured half an hour ago is normal; past the hourly rescan cap it is called stale', () => {
+  const rows = (ageMin: number): string => {
+    const at = new Date(NOW - ageMin * 60_000).toISOString()
+    const l = liveOf()
+    const ctx = ctxOf(160, 40, { ...l, detail: { ...l.detail, residue: { ...l.detail.residue!, at } } })
+    return hygieneView(ctx).body.map(text).join('\n')
+  }
+  const stale = (s: string): boolean => s.includes('residue.json') && s.includes('65')
+  expect(stale(rows(30))).toBe(false)
+  expect(stale(rows(64))).toBe(false)
+  expect(stale(rows(70))).toBe(true)
+})

@@ -16,7 +16,7 @@ const DEFAULT_CAP_MS = 5000;
 // SEAT_CAP_MODE=enforce switches to real blocking early, every other value keeps the constant.
 const DEFAULT_SEAT_CAP_MODE = 'observe';
 const MEMBER_CAP = Symbol.for('autopilot.post-tool-chain.member-cap');
-const OBSERVE_HOOKS = new Set(['depth0-delegate-gate', 'decision-recall-guard']);
+const OBSERVE_HOOKS = new Set(['depth0-delegate-gate']);
 const OBSERVE_MAX_BYTES = 5 * 1024 * 1024;
 
 function seatCapMode(env) {
@@ -28,7 +28,7 @@ function inChain() {
   return typeof globalThis[MEMBER_CAP] === 'function';
 }
 
-// 基礎席 + in the chain + one of the two guards: judge as usual, but never block, print or
+// 基礎席 + in the chain + a guard of OBSERVE_HOOKS: judge as usual, but never block, print or
 // log — the exit records one seat-cap-observe.jsonl row instead.
 function observeOnly(hook, env) {
   if (seatCapMode(env) !== 'observe' || !OBSERVE_HOOKS.has(hook) || !inChain()) return false;
@@ -124,12 +124,6 @@ function writeCaptured(child) {
   if (child.stderr && child.stderr.length) fs.writeSync(2, child.stderr);
 }
 
-// decision-recall-guard refuses with a finished BLOCKED line on stderr, then exit 2.
-function decisionRecallBlocked(stderr) {
-  if (!stderr || !stderr.length) return false;
-  return /^BLOCKED: .*\n/m.test(stderr.toString('utf8'));
-}
-
 // Re-exec this hook under a wall clock so a foundation seat cannot hold the turn open.
 // Not a foundation seat, already the capped child, or a post-tool-chain member (the chain
 // caps its members itself and hands them the payload through fd 0): return immediately.
@@ -154,10 +148,6 @@ function capSelf(scriptPath) {
     // Exited 2, but a grandchild still holds the pipes, so spawnSync reports ETIMEDOUT.
     if (child.status === 2) {
       writeCaptured(child);
-      process.exit(2);
-    }
-    if (gate === 'decision-recall-guard' && decisionRecallBlocked(child.stderr)) {
-      if (child.stderr && child.stderr.length) fs.writeSync(2, child.stderr);
       process.exit(2);
     }
     if (stdoutIsRefusal(child.stdout)) {

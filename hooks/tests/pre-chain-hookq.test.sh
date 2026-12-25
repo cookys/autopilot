@@ -39,6 +39,6 @@ for answer in inapplicable decision unsupported failure; do
     decision) [ "$rc" -eq 2 ] && [ ! -e "$tmp/node.calls" ] && [ "$(cat "$tmp/out")" = denied ] ;;
     unsupported|failure) [ "$rc" -eq 0 ] && [ -f "$tmp/node.calls" ] && [ "$(cat "$tmp/node.input")" = payload ] ;;
   esac || { echo "$answer: unexpected result" >&2; exit 1; }
-  grep -q '^post-tool-chain --pre .*lease-progress-emit .*lease-reclaim-guard$' "$tmp/q.args"
+  grep -q '^post-tool-chain --pre .*lease-progress-emit .*session-poll-warn$' "$tmp/q.args"
 done
 printf 'pre-chain hookq routing: ok\n'

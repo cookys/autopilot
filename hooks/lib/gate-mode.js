@@ -15,7 +15,6 @@ const TABLE = path.join(__dirname, '..', 'gate-modes.json');
 const MODES = new Set(['block', 'log', 'off']);
 // Former gate-modes.json "log" keys. Absent from the table they are off, never block.
 const RETIRED_LOG_IDS = new Set([
-  'owner-question-guard',
   'fleet-dispatch-role',
   'commit-needs-object-id',
   'size-m-plan',

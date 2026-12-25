@@ -5,7 +5,7 @@
 // A broken or missing source is a red row with the reason (§5): the number stays beside it, never replaced by a dash. Colours go through PALETTE only.
 import type { ConsoleItem, ConsoleSnapshot } from '../console'
 import type { LiveSnapshot, QcView, Seg } from '../model'
-import { DEFAULT_VALID_FOR_S, TRACE_STALE_MIN, TRACE_STALE_MS, displayWidth, isStepCard, liveAgeMs, truncateToWidth } from '../model'
+import { DEFAULT_VALID_FOR_S, TRACE_STALE_MIN, TRACE_STALE_MS, displayWidth, isStepCard, liveAgeMs, measuredAt, truncateToWidth } from '../model'
 import { GLYPHS } from '../../tux/glyphs.ts'
 import { PALETTE } from '../../tux/palette.ts'
 import { fleetLines, sortDecideCards, type PmStatus } from '../v74/contract'
@@ -357,7 +357,11 @@ function seatRows(ctx: PageCtx, live: LiveSnapshot, wide: boolean): Row[] {
     if (dispatch.length > 0) out.push(labelled(t('page.now.l_dispatch'), true, ...dispatch))
     if (bits.length > 0) out.push(labelled(t('page.now.l_review'), true, plain(bits.join(' · '))))
     out.push(labelled(t('page.now.l_spend'), true, ...spendSegs(ctx, live, true)))
-    if (d.residue !== null && d.residue.reapable > 0) out.push(labelled(t('page.now.l_residue'), true, plain(t('page.now.residue_n', { n: d.residue.reapable }))))
+    if (d.residue !== null && d.residue.reapable > 0) {
+      const row = labelled(t('page.now.l_residue'), true, plain(t('page.now.residue_n', { n: d.residue.reapable })))
+      const when = measuredAt(t, d.residue.at, ctx.size.cols - displayWidth(row.map(s => s.text).join('')) - 3)
+      out.push(when === '' ? row : [...row, dim(' · ' + when)])
+    }
   } else {
     // 80 columns: dispatch, review and spend share one row (the residue count is the action row below)
     const parts: Seg[][] = []
@@ -971,7 +975,11 @@ function render(ctx: PageCtx): { body: Row[]; actions: Row[] } {
   // the pending sentence is the first body row; the action row is only the jump (item 5: one sentence, not two)
   if (decisions > 0) actions.push([plain(GLYPHS.structure.answer + ' ' + t('page.now.jump_decide')), plain('  '), { text: '[2]', press: 'tab:2:decide', color: PALETTE.action }])
   const residue = live?.detail.residue?.reapable ?? 0
-  if (wide && residue > 0) actions.push([plain(GLYPHS.structure.answer + ' ' + t('page.now.go_residue', { n: residue })), plain('  '), { text: '[6]', press: 'tab:6:hygiene', color: PALETTE.action }]) // X2: narrow panes use the fixed tab 6 Button.
+  if (wide && residue > 0) { // X2: narrow panes use the fixed tab 6 Button.
+    const jump = GLYPHS.structure.answer + ' ' + t('page.now.go_residue', { n: residue })
+    const when = measuredAt(t, live?.detail.residue?.at ?? null, size.cols - displayWidth(jump) - 8) // ' · ' and '  [6]'
+    actions.push([plain(jump), ...(when === '' ? [] : [dim(' · ' + when)]), plain('  '), { text: '[6]', press: 'tab:6:hygiene', color: PALETTE.action }])
+  }
 
   const stripLen = size.cols < STRIP_SPLIT_COLS ? Math.min(2, size.rows) : Math.min(1, size.rows)
   const avail = Math.max(0, size.rows - 2 - stripLen)

@@ -92,15 +92,14 @@ function stemFromCommand(cmd) {
 // wired for an event, each listed stem counts as wired (direct registrations are
 // removed to avoid spawning disabled opt-in handlers on every tool call).
 const MULTIPLEXER_EVENT_TABLE = {
-  UserPromptSubmit: ['scheduled-wakeup-guard', 'lane-misroute-guard'],
+  UserPromptSubmit: [], // batch-E teardown (2026-12-25): the multiplexer registration stays, the table is empty
   PreToolUse: [
     'branch-protection', 'exec-boundary', 'commit-secret-scan', 'large-file-warner',
-    'dispatch-model-guard', 'orchestrator-edit-gate',
-    'run-approval-gate', 'scheduled-wakeup-guard',
+    'dispatch-model-guard',
   ],
   PostToolUse: [
     'context-budget', 'accumulator', 'test-runner', 'design-quality', 'plan-gap-hint',
-    'work-order-adopt', 'reload-watch', 'run-approval-gate',
+    'work-order-adopt', 'reload-watch',
   ],
   Stop: [
     'cost-tracker', 'session-summary', 'check-console', 'batch-format', 'askpm-log',
@@ -395,7 +394,9 @@ function runCheck(inv) {
   checkTally(errors, '.claude-plugin/plugin.json', /"description"/, inv, ['total', 'defaultOn', 'optIn', 'disabled']);
   checkTally(errors, 'plugin.json', /"description"/, inv, ['total', 'defaultOn', 'optIn', 'disabled']);
   checkTally(errors, '.claude-plugin/marketplace.json', /"description"/, inv, ['total', 'defaultOn', 'optIn', 'disabled']);
-  checkTally(errors, 'CLAUDE.md', /default-on/, inv, ['total', 'defaultOn', 'optIn', 'disabled']);
+  // CLAUDE.md (byte-capped) carries only the short pointer "N hooks (M wired, K disabled)";
+  // the default-on/opt-in split is asserted on the plugin manifests above and hooks/README.md below.
+  checkTally(errors, 'CLAUDE.md', /\d+ hooks \(/, inv, ['total']);
   // README badges (total) only. As of v2.25.12 the README pair is a slim onboarding
   // surface — the hooks Tier tables + intro tally + Tier-A membership were relocated to
   // hooks/README.md, which is now the SOLE doc whose hook BODY is asserted here. Both

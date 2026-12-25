@@ -3,11 +3,6 @@
  "version": 1,
  "entries": [
   {
-   "file": "hooks/depth0-delegate-gate.js",
-   "match": "session scratchpad（$TMPDIR/claude-*/<sid>/）",
-   "reason": "Hint message names the session scratchpad path; it allocates nothing."
-  },
-  {
    "file": "hooks/subagent-budget.js",
    "match": "const tmpDir = os.tmpdir();",
    "reason": "Read-only containment check for a brief's prompt-file path; it allocates nothing."
@@ -380,14 +375,29 @@
    "reason": "runs_tmpdir_ensure only tests whether the user's TMPDIR is a root-owned sticky shared root before delegating its check to scripts/lib/runtime-paths.js; it allocates nothing."
   },
   {
-   "file": "scripts/lib/bash-launch-rules.js",
-   "match": "os.tmpdir()",
-   "reason": "Path policy: resolves the Claude Code session scratchpad root (CLAUDE_CODE_TMPDIR || TMPDIR || os.tmpdir()) to guard recursive rm; allocates nothing."
+   "file": "scripts/lib/recursive-rm-rules.js",
+   "match": "// the path mktemp made",
+   "reason": "Comment on the marker for a path mktemp printed; allocates nothing."
   },
   {
-   "file": "scripts/lib/bash-launch-rules.js",
-   "match": "with paths under the scratchpad or $TMPDIR",
-   "reason": "Guidance text in the rm-wrapped deny message naming $TMPDIR as an allowed standalone rm root; allocates nothing."
+   "file": "scripts/lib/recursive-rm-rules.js",
+   "match": "// the same, but a failed mktemp",
+   "reason": "Comment on the marker for an unchecked mktemp value; allocates nothing."
+  },
+  {
+   "file": "scripts/lib/recursive-rm-rules.js",
+   "match": "this.funcs.has('mktemp')",
+   "reason": "Recognises the word mktemp in a command being judged; allocates nothing."
+  },
+  {
+   "file": "scripts/lib/recursive-rm-rules.js",
+   "match": "mktemp$/.test(words[0].raw)",
+   "reason": "Recognises the word mktemp in a command being judged; allocates nothing."
+  },
+  {
+   "file": "scripts/lib/recursive-rm-rules.js",
+   "match": "mktemp 失敗時這個變數是空的",
+   "reason": "Text of the deny message; allocates nothing."
   },
   {
    "file": "scripts/dispatch-foreman.sh",

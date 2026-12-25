@@ -1,35 +1,21 @@
 id	owner_repo	incident	added_at	expires	enabled	hard_exempt	repo	kind	source
-agent-dispatch-shed	autopilot		2026-12-19	2027-01-02	1	0	autopilot	hook	hooks/agent-dispatch-shed.js
-ask-decision	autopilot		2026-12-19	2027-01-02	1	0	autopilot	hook	hooks/ask-decision.js
-branch-protection	autopilot		2026-12-19	2027-01-02	1	0	autopilot	hook	hooks/branch-protection.js
-class-close-guard	autopilot		2026-12-19	2027-01-02	1	0	autopilot	hook	hooks/class-close-guard.js
+branch-protection	autopilot	01MAKP7V4X40WFAHKSXPHECZT1	2026-12-19	2027-01-16	1	0	autopilot	hook	hooks/branch-protection.js
 claude-home-read-guard	autopilot	01M7YMZ06ZQRH4QAQF30XCMTNZ	2026-12-19	2027-01-02	1	1	autopilot	hook	hooks/claude-home-read-guard.js
 cn-cli-outbound-guard	autopilot		2026-12-19	2027-01-02	1	1	autopilot	hook	hooks/cn-cli-outbound-guard.js
 commit-secret-scan	autopilot		2026-12-19	2027-01-02	1	1	autopilot	hook	hooks/commit-secret-scan.js
-context-land-gate	autopilot		2026-12-19	2027-01-02	1	0	autopilot	hook	hooks/context-land-gate.js
-decision-gate-guard	autopilot		2026-12-19	2027-01-02	1	0	autopilot	hook	hooks/decision-gate-guard.js
-decision-recall-guard	autopilot		2026-12-19	2027-01-02	1	0	autopilot	hook	hooks/decision-recall-guard.js
 depth0-delegate-gate	autopilot		2026-12-19	2027-01-02	1	1	autopilot	hook	hooks/depth0-delegate-gate.js
-depth0-recursive-delete	autopilot	無	2026-12-23	2027-01-06	1	0	autopilot	hook	hooks/depth0-delegate-gate.js
+depth0-recursive-delete	autopilot	無	2026-12-23	2027-01-16	1	0	autopilot	hook	hooks/depth0-delegate-gate.js
 depth0-secret-print	autopilot	01M7KW98HVPK9B9Y73DTDFP251	2026-12-23	2027-01-06	1	1	autopilot	hook	hooks/depth0-delegate-gate.js
-depth0-tmux-server	autopilot	01M9RRCQKPACQR749D8V118C4N	2026-12-23	2027-01-06	1	0	autopilot	hook	hooks/depth0-delegate-gate.js
-dispatch-model-guard	autopilot		2026-12-19	2027-01-02	1	0	autopilot	hook	hooks/dispatch-model-guard.js
-exec-boundary	autopilot		2026-12-19	2027-01-02	1	0	autopilot	hook	hooks/exec-boundary.js
-fleet-dispatch-class	autopilot		2026-12-19	2027-01-02	1	0	autopilot	hook	hooks/fleet-dispatch-class.js
-lane-rule-landing-guard	autopilot		2026-12-19	2027-01-02	1	0	autopilot	hook	hooks/lane-rule-landing-guard.js
-large-file-warner	autopilot		2026-12-19	2027-01-02	1	0	autopilot	hook	hooks/large-file-warner.js
-lease-reclaim-guard	autopilot		2026-12-19	2027-01-02	1	0	autopilot	hook	hooks/lease-reclaim-guard.js
+depth0-tmux-server	autopilot	01M9RRCQKPACQR749D8V118C4N	2026-12-23	2027-01-16	1	0	autopilot	hook	hooks/depth0-delegate-gate.js
+dispatch-model-guard	autopilot		2026-12-19	2027-01-16	1	0	autopilot	hook	hooks/dispatch-model-guard.js
+exec-boundary	autopilot	01MAKP7V4X40WFAHKSXPHECZT1	2026-12-19	2027-01-16	1	0	autopilot	hook	hooks/exec-boundary.js
+large-file-warner	autopilot		2026-12-19	2027-01-16	1	0	autopilot	hook	hooks/large-file-warner.js
 model-dyno-render-row-gate	llm-playground	01MA8YFP3D6P5D831R8M7ZXS5X	2026-12-20	2027-01-03	1	0	llm-playground	script	scripts/dashboard/render_row_gate.py
 native-msg-record	autopilot		2026-12-19	2027-01-02	1	1	autopilot	hook	hooks/native-msg-record.js
-no-op-rerun-guard	autopilot		2026-12-19	2027-01-02	1	0	autopilot	hook	hooks/no-op-rerun-guard.js
-orchestrator-edit-gate	autopilot		2026-12-19	2027-01-02	1	0	autopilot	hook	hooks/orchestrator-edit-gate.js
-owner-question-guard	autopilot		2026-12-19	2027-01-02	1	0	autopilot	hook	hooks/owner-question-guard.js
-patrol-retire-guard	autopilot		2026-12-19	2027-01-02	1	0	autopilot	hook	hooks/patrol-retire-guard.js
-per-turn-gate	autopilot		2026-12-19	2027-01-02	1	0	autopilot	hook	hooks/per-turn-gate.js
-pii-read-guard	autopilot		2026-12-19	2027-01-02	1	0	autopilot	hook	hooks/pii-read-guard.js
-pm-terminal-call-guard	autopilot		2026-12-19	2027-01-02	1	0	autopilot	hook	hooks/pm-terminal-call-guard.js
-subagent-budget	autopilot		2026-12-19	2027-01-02	1	0	autopilot	hook	hooks/subagent-budget.js
+pii-read-guard	autopilot		2026-12-19	2027-01-16	1	0	autopilot	hook	hooks/pii-read-guard.js
+subagent-budget	autopilot		2026-12-19	2027-01-16	1	0	autopilot	hook	hooks/subagent-budget.js
 check-merge-review	fleet	01MAC41PBTWFJYBJ4SAQ2R9Q6Y	2026-12-21	2027-01-04	1	0	fleet	script	deploy/check-merge-review.sh
 reopen-sid-check	hangar	01MAD3WH9H4FGKWFCME0H944AR	2026-12-23	2027-01-06	1	0	hangar	script	bin/lib/sid-gate.sh
 hangar-lint-k47	hangar	01MA7THJKPRYSMWEVCX6CRFEJV	2026-12-24	2027-01-07	1	0	hangar	script	bin/lint.sh
 tmux-server-guard-rha-one-line	hangar	01MAFYD08M0SDPPTJMQZ045ZJD	2026-12-24	2027-01-07	1	0	hangar	hook	bin/tmux-server-guard.sh
+twgame-brand-builds	twgameproject	01MAKEBFZJK854C6CSSVZQD2D9	2026-12-25	2027-01-08	0	0	twgameproject	script	scripts/check-brand-builds.sh

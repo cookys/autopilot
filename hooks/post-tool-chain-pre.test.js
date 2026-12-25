@@ -94,7 +94,7 @@ const NEG = (stem, body) => ({ [stem]: body });
 
 test('negative control: one member blocking (exit 2) makes the chain block, and the other members cannot rescue it', () => {
   const dir = stubDir({
-    ...NEG('pm-terminal-call-guard', "process.stderr.write('BLOCKED-BY-STUB\\n'); process.exit(2);"),
+    ...NEG('depth0-delegate-gate', "process.stderr.write('BLOCKED-BY-STUB\\n'); process.exit(2);"),
     'lease-progress-emit': "process.stdout.write(JSON.stringify({hookSpecificOutput:{hookEventName:'PreToolUse',additionalContext:'ctx'}}));"
   });
   const on = run(bash('ls'), { AUTOPILOT_PTC_DIR: dir });
@@ -107,7 +107,7 @@ test('negative control: one member blocking (exit 2) makes the chain block, and 
 });
 
 test('negative control: the blocking stub is not run for a tool outside its matcher (matcher respected)', () => {
-  const dir = stubDir(NEG('pm-terminal-call-guard', "process.stderr.write('X'); process.exit(2);"));
+  const dir = stubDir(NEG('bash-workdir-prefix', "process.stderr.write('X'); process.exit(2);"));
   assert.strictEqual(run({ hook_event_name: 'PreToolUse', tool_name: 'Read', tool_input: {} }, { AUTOPILOT_PTC_DIR: dir }).code, 0);
 });
 
@@ -116,7 +116,7 @@ test('permissionDecision: deny beats ask beats allow; additionalContext is joine
     decision ? `permissionDecision:'${decision}',permissionDecisionReason:'${reason}',` : ''}additionalContext:'${ctx}'}}));`;
   const dir = stubDir({
     'lease-progress-emit': j('allow', 'r-allow', 'c1'),
-    'pm-terminal-call-guard': j('deny', 'r-deny', 'c2'),
+    'depth0-delegate-gate': j('deny', 'r-deny', 'c2'),
     'bash-workdir-prefix': j('ask', 'r-ask', 'c3')
   });
   const r = run(bash('fleet ls'), { AUTOPILOT_PTC_DIR: dir, AUTOPILOT_HOOK_BASH_WORKDIR_PREFIX: '1' });
@@ -281,7 +281,7 @@ test('folded pre hooks match chain-plus-two-processes on block, permission, warn
 
 test('a blocking member keeps exit 2 and drops the session-poll-warn stderr', () => {
   const dir = stubDir({
-    ...NEG('pm-terminal-call-guard', "process.stderr.write('BLOCKED-BY-STUB\\n'); process.exit(2);"),
+    ...NEG('depth0-delegate-gate', "process.stderr.write('BLOCKED-BY-STUB\\n'); process.exit(2);"),
     'session-poll-warn': "process.stderr.write('POLL-WARN\\n'); process.stdout.write(JSON.stringify({hookSpecificOutput:{hookEventName:'PreToolUse',additionalContext:'POLL-WARN'}}));",
   });
   const on = run(bash('while true; do sleep 1; done'), { AUTOPILOT_PTC_DIR: dir });
@@ -337,4 +337,137 @@ test('retired foreman guard cannot deny a foreground sleep polling loop', () => 
   assert.ok(!PRE_MEMBERS.includes('foreman-guard'));
   const result = run(bash('while true; do sleep 30; done'));
   assert.doesNotMatch(result.out.toString() + result.err.toString(), /foreman-guard/i);
+});
+
+// ---- batch-A teardown (Fleet-Task 01MAKP7V4X40WFAHKSXPHECZT1): the pre-chain wiring changed
+// (six guards removed). The old registration (with the six removed names) against the new files
+// must keep working: unknown members warn, the rest judges.
+
+// A fixed home the settings samples read into: the guard judges the run's own HOME, so payload and
+// HOME must name the same directory (env() lets extra HOME override its fresh per-run one).
+// 'cookys' is the shipped redline account (hooks/claude-home-redline-accounts.json): reading its
+// .claude dir is exactly what the guard denies.
+const SETTINGS_HOME = path.join(sandbox, 'cookys');
+fs.mkdirSync(path.join(SETTINGS_HOME, '.claude'), { recursive: true });
+
+test('negative control: dropping claude-home-read-guard from the chain loses the settings deny', () => {
+  const payload = bash(`cat ${SETTINGS_HOME}/.claude/settings.json`);
+  const withGuard = run(payload, { HOME: SETTINGS_HOME, USERPROFILE: SETTINGS_HOME });
+  assert.strictEqual(withGuard.code, 0);
+  assert.match(withGuard.out.toString(), /"permissionDecision":"deny"/, 'the settings read is denied while the guard is on the chain');
+  const without = spawnSync(process.execPath, [ENTRY, '--pre', ...PRE_MEMBERS.filter((s) => s !== 'claude-home-read-guard')], {
+    input: JSON.stringify(payload), env: env({ HOME: SETTINGS_HOME, USERPROFILE: SETTINGS_HOME }), cwd: sandbox,
+  });
+  assert.doesNotMatch(without.stdout.toString(), /"permissionDecision"/, 'removing the guard must lose the deny (else the equivalence test above is vacuous)');
+});
+
+test('the old hooks.json registration (with removed names) against the new files still judges', () => {
+  const payload = bash(`cat ${SETTINGS_HOME}/.claude/settings.json`);
+  const extra = { HOME: SETTINGS_HOME, USERPROFILE: SETTINGS_HOME };
+  const withOldList = spawnSync(process.execPath, [ENTRY, '--pre', ...OLD_PRE], {
+    input: JSON.stringify(payload), env: env(extra), cwd: sandbox, encoding: 'utf8',
+  });
+  assert.equal(withOldList.status, 0);
+  assert.match(withOldList.stderr, /unknown member\(s\): /);
+  assert.strictEqual(JSON.parse(withOldList.stdout.toString()).hookSpecificOutput.permissionDecision, 'deny');
+  // and the same old list through the wrapper: a removed name must not error or misblock
+  const via = spawnSync('sh', [path.join(HOOKS, 'fleet-hook-run.sh'), 'post-tool-chain', '--pre', ...OLD_PRE], {
+    input: JSON.stringify(payload), env: env({ ...extra, FLEET_HOOK_BIN: path.join(sandbox, 'no-such-fleet-hook'), FLEET_HOOKQ_BIN: path.join(sandbox, 'no-such-fleet-hookq'), AUTOPILOT_HOOKQ: '0' }), cwd: sandbox, encoding: 'utf8',
+  });
+  assert.equal(via.status, 0, via.stderr.toString());
+  assert.strictEqual(JSON.parse(via.stdout.toString()).hookSpecificOutput.permissionDecision, 'deny');
+});
+
+// ---- retained-gate behavior parity (Fleet-Task 01MAKP7V4X40WFAHKSXPHECZT1): each of the three
+// kept guards (cn-cli-outbound-guard, depth0-delegate-gate, claude-home-read-guard) judges through
+// the chain exactly as it does alone — one block sample and one allow sample per gate, compared on
+// exit code, stdout permissionDecision and stderr bytes. Sample paths and the fake intranet address
+// are composed at run time from the sandbox; HOME is the in-file SETTINGS_HOME (or a fresh sandbox
+// home), never the real config dir. A fixed leak-guard host list keeps the cn guard's stderr free
+// of per-run home paths, so chain and alone stderr compare byte for byte.
+
+const HOST_LIST = path.join(sandbox, 'leak-guard-hosts.json');
+fs.writeFileSync(HOST_LIST, JSON.stringify({ strong: ['probe-host-a'], contextual: [] }));
+const octet = (sandbox.length % 250) + 1;
+const FAKE_INTRANET = `10.${octet}.${(octet * 3) % 250 + 1}.${(octet * 7) % 250 + 1}`;
+
+function aloneRun(stem, payload, extra = {}) {
+  const r = spawnSync(process.execPath, [path.join(HOOKS, `${stem}.js`)], {
+    input: JSON.stringify(payload), env: env(extra), cwd: sandbox,
+  });
+  return { code: r.status, out: r.stdout, err: r.stderr };
+}
+
+// An "allow" sample must actually PASS through the chain — exit 0, a non-deny decision and a
+// BLOCKED-free stderr — not merely agree with the alone run (two broken shapes can agree).
+function allowFailures(r) {
+  const fails = [];
+  if (r.code !== 0) fails.push(`exit ${r.code}`);
+  if (shapeOf(r).decision === 'deny') fails.push('permissionDecision deny');
+  if (/BLOCKED/.test(r.err.toString('utf8'))) fails.push('stderr BLOCKED');
+  return fails;
+}
+
+function parityOf(stem, samples, extra = {}) {
+  for (const [name, payload] of samples) {
+    const alone = aloneRun(stem, payload, extra);
+    const chain = run(payload, extra);
+    assert.strictEqual(chain.code, alone.code, `${name}: exit code\nchain ${chain.code} alone ${alone.code}`);
+    assert.strictEqual(shapeOf(chain).decision, shapeOf(alone).decision, `${name}: permissionDecision\nchain ${chain.out}\nalone ${alone.out}`);
+    assert.ok(chain.err.equals(alone.err), `${name}: stderr\nchain: ${chain.err}\nalone: ${alone.err}`);
+    if (name === 'allow') assert.deepStrictEqual(allowFailures(chain), [], `${name}: the allow sample must pass through the chain\nchain: code ${chain.code} out ${chain.out} err ${chain.err}`);
+  }
+  // Negative control: a fake gate that blocks BOTH samples turns the allow assertions red.
+  // A blocking member's stdout is dropped by the chain, so the failure list is exactly
+  // exit 2 + BLOCKED stderr (no deny JSON can surface).
+  const blocker = "process.stderr.write('BLOCKED-BY-STUB\\n'); process.exit(2);";
+  const red = run(samples.find(([n]) => n === 'allow')[1], { ...extra, AUTOPILOT_PTC_DIR: stubDir({ [stem]: blocker }) });
+  assert.deepStrictEqual(allowFailures(red), ['exit 2', 'stderr BLOCKED'], `${stem}: a blocks-both fake gate must trip the allow assertions`);
+}
+
+test('cn-cli-outbound-guard judges through the chain exactly as alone', () => {
+  const extra = { AUTOPILOT_LEAK_GUARD_HOSTS: HOST_LIST };
+  const samples = [
+    ['block', bash(`kimi probe ${FAKE_INTRANET}`)],
+    ['allow', bash('kimi --version')],
+  ];
+  parityOf('cn-cli-outbound-guard', samples, extra);
+  const [blockName, blockPayload] = samples[0];
+  assert.strictEqual(run(blockPayload, extra).code, 2, `${blockName}: the sample must block through the chain`);
+  // negative control: an empty shell for this gate loses the block, so the block above is this gate's own
+  const shell = run(blockPayload, { ...extra, AUTOPILOT_PTC_DIR: stubDir({ 'cn-cli-outbound-guard': 'process.exit(0);' }) });
+  assert.strictEqual(shell.code, 0, 'empty shell must not block');
+  assert.doesNotMatch(shell.err.toString(), /BLOCKED:/);
+});
+
+test('depth0-delegate-gate judges through the chain exactly as alone', () => {
+  const samples = [
+    ['block', bash('rm -rf $UNSET_VAR_PROBE')],
+    ['allow', bash(`rm -rf ${path.join(sandbox, 'gone-depth0')}`)],
+  ];
+  parityOf('depth0-delegate-gate', samples);
+  const [blockName, blockPayload] = samples[0];
+  const chain = run(blockPayload);
+  assert.strictEqual(chain.code, 0, blockName);
+  assert.strictEqual(shapeOf(chain).decision, 'deny', `${blockName}: the sample must deny through the chain`);
+  assert.match(chain.out.toString(), /rm-var-target/);
+  // negative control: an empty shell for this gate loses the deny, so the deny above is this gate's own
+  const shell = run(blockPayload, { AUTOPILOT_PTC_DIR: stubDir({ 'depth0-delegate-gate': 'process.exit(0);' }) });
+  assert.strictEqual(shapeOf(shell).decision, null, 'empty shell must not deny');
+});
+
+test('claude-home-read-guard judges through the chain exactly as alone', () => {
+  const extra = { HOME: SETTINGS_HOME, USERPROFILE: SETTINGS_HOME };
+  const samples = [
+    ['block', bash(`cat ${SETTINGS_HOME}/.claude/settings.json`)],
+    ['allow', bash(`cat ${SETTINGS_HOME}/notes.txt`)],
+  ];
+  parityOf('claude-home-read-guard', samples, extra);
+  const [blockName, blockPayload] = samples[0];
+  const chain = run(blockPayload, extra);
+  assert.strictEqual(chain.code, 0, blockName);
+  assert.strictEqual(shapeOf(chain).decision, 'deny', `${blockName}: the sample must deny through the chain`);
+  // negative control: an empty shell for this gate loses the deny, so the deny above is this gate's own
+  const shell = run(blockPayload, { ...extra, AUTOPILOT_PTC_DIR: stubDir({ 'claude-home-read-guard': 'process.exit(0);' }) });
+  assert.strictEqual(shapeOf(shell).decision, null, 'empty shell must not deny');
 });

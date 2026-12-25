@@ -45,6 +45,15 @@ case "$FAKE_MODE" in
   rate)
     printf 'API Error: 429 {"error":{"message":"rate limit reached for model"}}\n'
     ;;
+  forbidden)
+    # 403 is neither quota nor rate: the rail keeps the legacy backend: cause path, which
+    # must recognize `API Error: <code>` when it is NOT at the start of the line.
+    if [ "$FAKE_KEY" = 1 ]; then
+      printf 'Failed to authenticate. API Error: 403 token %s\n' "$(cat "$KEYLIKE_FILE")"
+    else
+      printf 'Failed to authenticate. API Error: 403 {"error":{"message":"forbidden for identity x"}}\n'
+    fi
+    ;;
 esac
 if [ "$FAKE_KEY" = 1 ]; then
   # Key-like token rides the SAME last line as the error: the masked cause is what
@@ -136,6 +145,50 @@ c5_rc=$?
 assert_neq "0" "$c5_rc" "case5: chrome-only failure still exits non-zero"
 c5_json="$(grep '^{' "$TEST_TMP/c5.out" | tail -n 1)"
 assert_neq "upstream HTTP" "$(jget "$c5_json" error | cut -c1-13)" "case5: chrome line alone is not reported as an upstream HTTP cause"
+
+# --- Case 6: `API Error: <code>` mid-line (Failed to authenticate. …) reaches the error field ---
+# The legacy backend: cause extraction used to anchor the pattern to the start of the line and
+# missed this shape entirely; it must match anywhere in the line and keep the same mask.
+run_case "$TEST_TMP/c6.out" "$TEST_TMP/c6.err" 1 forbidden 0
+assert_eq "3" "$(cat "$TEST_TMP/c6.out.rc")" "case6: exit non-zero (403 is other -> runner_failed=3)"
+c6_error="$(jget "$(cat "$TEST_TMP/c6.out.json")" error)"
+assert_contains "$c6_error" "backend: Failed to authenticate. API Error: 403" "case6: mid-line API Error 403 becomes the backend cause"
+assert_contains "$c6_error" "forbidden for identity x" "case6: the whole cause line is carried"
+
+# --- Case 7: the original line-start form still works ------------------------------
+cat > "$TEST_TMP/claude-503" <<'STUB'
+#!/usr/bin/env bash
+printf 'API Error: 503 service unavailable\n'
+exit 1
+STUB
+chmod +x "$TEST_TMP/claude-503"
+DISPATCH_QUIET=1 "$REPO_ROOT/scripts/dispatch-author.sh" \
+  --runner cc-shim --model claude-fable-5-1 \
+  --prompt-file "$TEST_TMP/prompt" --bin "$TEST_TMP/claude-503" --timeout 10s \
+  > "$TEST_TMP/c7.out" 2> "$TEST_TMP/c7.err"
+assert_eq "3" "$?" "case7: 503 exits runner_failed=3"
+c7_error="$(jget "$(grep '^{' "$TEST_TMP/c7.out" | tail -n 1)" error)"
+assert_contains "$c7_error" "backend: API Error: 503" "case7: line-start API Error still becomes the backend cause"
+
+# --- Case 8: the key-like token in the mid-line cause is masked like before ---------
+# A dedicated stub: the shared stub's trailing FAKE_KEY=1 block would add a 429 line that
+# takes over the cause (upstream override), which is case 4's business, not this case's.
+cat > "$TEST_TMP/claude-403-key" <<'STUB'
+#!/usr/bin/env bash
+printf 'Failed to authenticate. API Error: 403 token %s\n' "$(cat "$KEYLIKE_FILE")"
+exit 1
+STUB
+chmod +x "$TEST_TMP/claude-403-key"
+DISPATCH_QUIET=1 KEYLIKE_FILE="$KEYLIKE_PATH" "$REPO_ROOT/scripts/dispatch-author.sh" \
+  --runner cc-shim --model claude-fable-5-1 \
+  --prompt-file "$TEST_TMP/prompt" --bin "$TEST_TMP/claude-403-key" --timeout 10s \
+  > "$TEST_TMP/c8.out" 2> "$TEST_TMP/c8.err"
+c8_rc=$?
+assert_eq "3" "$c8_rc" "case8: 403 is other -> runner_failed=3"
+c8_all="$(cat "$TEST_TMP/c8.out")$(cat "$TEST_TMP/c8.err")"
+assert_not_contains "$c8_all" "$KEYLIKE" "case8: key-like string is masked out of every surface"
+assert_contains "$c8_all" "API Error: 403" "case8: the mid-line cause itself still surfaces"
+assert_contains "$c8_all" "token [REDACTED]" "case8: the key rides the cause line masked"
 
 # Both shipped classifier copies must distinguish rate limits and unrelated failures
 # from explicit quota and billing exhaustion.

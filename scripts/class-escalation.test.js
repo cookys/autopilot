@@ -151,19 +151,6 @@ test('stage-advance gate: escalated marker without measured baseline refuses imp
   assert.equal(next.result.out.code, 'PLAN_RECEIPT_REQUIRED', 'an L ticket still needs the frozen plan receipt');
 });
 
-test('hook class-close-guard: escalated task close without class is blocked, with class allowed', () => {
-  const hook = require('../hooks/class-close-guard.js');
-  const show = (task) => () => ({ ok: true, task });
-  const input = (text) => ({ tool_name: 'mcp__fleet__task_result', tool_input: { message_id: ID, result: 'done', content: text } });
-  const escalatedNoClass = { task_id: ID, escalation: { level: 'class_ticket' } };
-  const blocked = hook.decide(input('done'), {}, { show: show(escalatedNoClass), tasks: () => [] });
-  assert.ok(blocked && /故障類別/.test(blocked[0]));
-  const ok = hook.decide(input('done\nClass: recurring-patch'), {}, { show: show(escalatedNoClass), tasks: () => [] });
-  assert.equal(ok, null);
-  const plain = hook.decide(input('done'), {}, { show: show({ task_id: ID, title: 'x' }), tasks: () => [] });
-  assert.equal(plain, null);
-});
-
 test('NEGATIVE CONTROL: hook adopt route (work-order-adopt) on an escalated [S] ticket still floors to L and arms the baseline gate', () => {
   const sbx = sandbox(Object.assign({}, HUB, { measured: undefined }));
   try {

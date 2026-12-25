@@ -24,12 +24,17 @@ agy_effort_from_argv() {
 count_fold_notes() {
   printf '%s\n' "$1" | grep -c 'model id encodes the tier' || true
 }
+# TEST_TMP / SBX are matched BEFORE the generic /tmp rule: lib/sealed-fixture.sh repins TMPDIR
+# when the host's own temp root is unusable (hooks/tests/lib/sealed-fixture.sh:70-89, e.g.
+# /dev/shm/autopilot-sealed-<uid>/tmp), so a TEST_TMP that merely CONTAINS /tmp would
+# otherwise be cut at the inner "/tmp/" and leave the repinned prefix behind
+# ("/dev/shm/autopilot-sealed-1002PATH" instead of "PATH").
 normalize_argv() {
   sed -E \
     -e 's#[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}#UUID#g' \
-    -e 's#/tmp/[^[:space:]]+#PATH#g' \
     -e 's#'"$TEST_TMP"'[^[:space:]]*#PATH#g' \
-    -e 's#'"$SBX"'[^[:space:]]*#PATH#g'
+    -e 's#'"$SBX"'[^[:space:]]*#PATH#g' \
+    -e 's#/tmp/[^[:space:]]+#PATH#g'
 }
 
 STUB_EFFORT_ARGV="$TEST_TMP/agy-effort-argv"
@@ -121,21 +126,30 @@ assert_eq "$(normalize_argv < "$HETERO_GROK_ARGV")" "$(printf '%s\n' \
   "hetero grok argv matches frozen literal (preservation, green at base)"
 
 STUB_CODEX_ARGV="$TEST_TMP/codex-argv"
-HETERO_CODEX_ARGV="$TEST_TMP/hetero-codex.argv"
+# The argv probe lives in the WORKTREE, not in TEST_TMP: a codex worker always runs under the
+# non-Claude Claude-home deny bwrap prefix, whose root is `--ro-bind / /` with only the
+# worktree, the managed CODEX_HOME and the private TMPDIR writable
+# (scripts/lib/nonclaude-home-deny.sh:175 nonclaude_home_deny_build_prefix, codex branch
+# `--ro-bind / /` at :311). A probe file under TEST_TMP is EROFS there, so the stub never
+# recorded argv on a host where bwrap starts. The wrapper commit folds the worktree file into
+# the branch (same seam as dispatch-hetero.test.sh's codex_uncommitted.txt read-back).
+CODEX_ARGV_FILE="codex-argv-full.txt"
 cat > "$STUB_CODEX_ARGV" <<EOF
 #!/usr/bin/env bash
 case "\$*" in
   *"exec --help"*) printf -- '--dangerously-bypass-approvals-and-sandbox\n--dangerously-bypass-hook-trust\n'; exit 0 ;;
   *"--version"*)   echo "codex-cli 9.9.9 (test stub)"; exit 0 ;;
 esac
-printf '%s\n' "\$@" > "$HETERO_CODEX_ARGV"
+printf '%s\n' "\$@" > "$CODEX_ARGV_FILE"
 printf 'codex argv\n' > codex-argv.txt
 EOF
 chmod +x "$STUB_CODEX_ARGV"
 OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --runner codex --pin-reason "test fixture" --model gpt-5.3-codex-spark --effort high \
   --codex-bin "$STUB_CODEX_ARGV" --branch feat/codex-argv --prompt-file "$PROMPT" 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT" "hetero codex argv capture exit 0"
-assert_eq "$(normalize_argv < "$HETERO_CODEX_ARGV")" "$(printf '%s\n' \
+CODEX_ARGV_TXT="$(git -C "$SBX" show "feat/codex-argv:$CODEX_ARGV_FILE" 2>/dev/null || true)"
+assert_neq "" "$CODEX_ARGV_TXT" "hetero codex worker argv reached the worktree probe (committed by the wrapper)"
+assert_eq "$(printf '%s\n' "$CODEX_ARGV_TXT" | normalize_argv)" "$(printf '%s\n' \
   exec --ignore-user-config --model gpt-5.3-codex-spark \
   --dangerously-bypass-approvals-and-sandbox --dangerously-bypass-hook-trust \
   -c shell_environment_policy.inherit=all \
@@ -620,7 +634,8 @@ OUT="$(cd "$SBX" && env AUTOPILOT_DISPATCH_RUNS_DIR="$PACE_RUNS_DIR" \
 assert_eq "0" "$EXIT" "hetero --pace-role implementer selects codex and exits 0"
 assert_contains "$OUT" '"runner": "codex"' "hetero --pace-role stdout reports chosen runner codex"
 assert_contains "$OUT" '"model": "gpt-6.1-terra"' "hetero --pace-role stdout reports chosen model gpt-6.1-terra"
-assert_contains "$(tr '\n' ' ' < "$HETERO_CODEX_ARGV")" "--model gpt-6.1-terra " "hetero --pace-role passes chosen model to codex"
+PACE_CODEX_ARGV_TXT="$(git -C "$SBX" show "feat/pace-codex-pick:$CODEX_ARGV_FILE" 2>/dev/null || true)"
+assert_contains "$(printf '%s\n' "$PACE_CODEX_ARGV_TXT" | tr '\n' ' ')" "--model gpt-6.1-terra " "hetero --pace-role passes chosen model to codex"
 PACE_MF_CHECK="$(node -e '
   const fs = require("fs");
   const mf = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
@@ -745,10 +760,15 @@ assert_contains "$HT_ARGV" " log=" "hetero end progress line carries sha= and lo
 assert_not_contains "$HT_ARGV" " sha=- " "hetero committed end progress line records real commit sha"
 assert_not_contains "$HT_ARGV" "task done" "hetero never auto-marks done"
 assert_not_contains "$HT_ARGV" "task result" "hetero never calls task result"
-# The worker spawn is `env -i` over the centralized allowlist (worker_env_build,
-# WORKER_ENV_ALLOWLIST_BASE in scripts/dispatch-hetero.sh); AUTOPILOT_FLEET_TASK is not on
-# it, so the child no longer sees the task id. The parent keeps it: the progress notes
-# above and the manifest carry the inheritance.
+# The worker spawn is `env -i` over the centralized allowlist (worker_env_build; the allowlists
+# are scripts/dispatch-hetero.sh:17714 WORKER_ENV_ALLOWLIST_BASE and :17831
+# WORKER_ENV_ALLOWLIST_GROK, applied at the `env -i "${WORKER_ENV_ARGS[@]}"` spawn :18088/:18097);
+# AUTOPILOT_FLEET_TASK is on neither, so the child no longer sees the task id. The parent keeps
+# it: the progress notes above and the manifest carry the inheritance.
+# Positive control first: the grok stub must have run and written its env probe, so an absent
+# probe file cannot pass this case by accident (the stub writes it under the grok arm, whose
+# deny prefix is `--bind / /`, so TEST_TMP stays writable there).
+assert_file_exists "$HT_ENV_LOG" "hetero child env probe was written (the grok stub ran)"
 assert_eq "" "$(cat "$HT_ENV_LOG" 2>/dev/null)" "hetero child env does not carry AUTOPILOT_FLEET_TASK (allowlist spawn)"
 
 # (b) No task id writes no progress line

@@ -80,7 +80,7 @@ const RECALL_BODY = '[操作員決定]\nquestion: PM 新地址換授權表';
 const RECALL_CMD = `fleet send ns/c/pm--claude '${RECALL_BODY}'`;
 // [name, payload, the observe rule the case records (null: records nothing)]
 const CASES = [
-  ['rmvar', bash('rm -rf $BUILD_DIR'), 'bash-launch-guard:rm-var-target'],
+  ['tmux', bash('tmux kill-server'), 'default-server-kill'],
   ['secret', bash(SECRET_CMD), 'secret-print'],
   ['recall', bash(RECALL_CMD), 'decision-recall'],
   ['harmless', bash('ls -la'), null],
@@ -151,8 +151,19 @@ test('observe mode: lane blocks three and passes one; pm and hangar pass all fou
       assert.deepStrictEqual(Object.keys(row).sort(), ['at', 'hook', 'rule', 'seat', 'sub', 'would'], 'row fields');
     }
     const text = fs.readFileSync(file, 'utf8');
-    for (const needle of ['$BUILD_DIR', '.en' + 'v', RECALL_BODY, 'fleet send']) {
+    for (const needle of ['tmux', '.en' + 'v', RECALL_BODY, 'fleet send']) {
       assert.ok(!text.includes(needle), `${seat} observe file must not carry command text: ${needle}`);
+    }
+  }
+});
+
+test('observe mode: a recursive rm of a variable or home target is a real block on foundation seats, with no observe row', () => {
+  for (const seat of FOUNDATION) {
+    for (const [cmd, rule] of [['rm -rf $BUILD_DIR', /rm-var-target/], ['rm -rf ~', /rm-home-root/]]) {
+      const r = runChain(bash(cmd), { FLEET_ADDRESS: seat });
+      assert.match(r.out, /"permissionDecision":"deny"/, `${seat} ${cmd}`);
+      assert.match(r.out, rule, `${seat} ${cmd}`);
+      assert.strictEqual(fs.existsSync(observeFile(r.state)), false, `${seat} ${cmd}`);
     }
   }
 });
@@ -202,7 +213,7 @@ test('observe file unwritable: pm still passes, no error', () => {
   try {
     const e = { ...process.env, HOME: h, USERPROFILE: h, TMPDIR: path.join(h, 'tmp'), CLAUDE_PLUGIN_ROOT: path.dirname(HOOKS), XDG_STATE_HOME: state, FLEET_ADDRESS: 'ns/host/pm--claude' };
     for (const k of Object.keys(e)) if (/^(AUTOPILOT_|FLEET_)/.test(k) && !(k in { FLEET_ADDRESS: e.FLEET_ADDRESS })) delete e[k];
-    const r = spawnSync(process.execPath, [ENTRY, '--pre'], { input: JSON.stringify(bash('rm -rf $BUILD_DIR')), env: e, cwd: h, encoding: 'utf8' });
+    const r = spawnSync(process.execPath, [ENTRY, '--pre'], { input: JSON.stringify(bash('tmux kill-server')), env: e, cwd: h, encoding: 'utf8' });
     assert.strictEqual(r.status, 0, `exit ${r.status}: ${r.stderr}`);
     assert.strictEqual(r.stdout, '', 'stdout');
     assert.strictEqual(r.stderr, '', 'stderr');

@@ -14,12 +14,15 @@
  *   - rm-var-target (2c): DENY a recursive rm whose target word expands at run time ($VAR, ${VAR},
  *            $(…), backtick); literal targets, non-recursive rm and quoted data pass. Knob:
  *            depth0_delegate_gate.rm_var_target or env AUTOPILOT_BASH_GUARD_RMVAR_MODE =
- *            off|warn|deny (default deny). Runs at every depth, subagents included.
+ *            off|warn|deny (default deny). Runs at every depth, subagents included; its deny also blocks
+ *            foundation seats (not observe-only).
  *   - subagent-rm-outside-scratch (2d): DENY (subagents only: non-empty payload.agent_id) a
  *            recursive rm whose literal target resolves outside the session scratchpad
  *            (<tmp-root>/claude-<uid>/<project>/<session_id>/, tmp-root = CLAUDE_CODE_TMPDIR ||
  *            TMPDIR || system temp dir). Knob: depth0_delegate_gate.subagent_rm or env
  *            AUTOPILOT_BASH_GUARD_SUBAGENT_RM_MODE = off|warn|deny (default deny; garbage ⇒ deny).
+ *   - rm-home-root: DENY a recursive rm of the home directory, `/` or the empty string, for every seat and depth.
+ *            No knob, no registry row, and foundation seats are blocked too (not observe-only).
  *   - rm-shared-dir (2e): WARN (every session, main or subagent) a recursive rm whose literal
  *            non-glob target exists outside the session scratchpad and is a group/world-writable
  *            directory (mode & 0o022) or owned by another uid. Knob: depth0_delegate_gate.shared_rm
@@ -63,7 +66,7 @@ const guardProgress = require('./_shared/guard-progress.js');
 let hookLogPayload = null;
 // Bash-launch hazards (BL-0019): recursive rm guards, secret-print.
 const {
-  detectRecursiveRmVar, detectSubagentRmOutsideScratch, detectRmSharedDir,
+  detectRecursiveRmVar, detectSubagentRmOutsideScratch, detectRmSharedDir, detectRmHomeOrRoot,
   detectSecretPrint, detectWrappedRm,
 } = require('../scripts/lib/bash-launch-rules.js');
 
@@ -196,6 +199,13 @@ function classAllows(category, cmd) {
     if (!payload || typeof payload !== 'object') process.exit(0);
     if (payload.tool_name !== 'Bash' || !payload.tool_input || typeof payload.tool_input.command !== 'string') process.exit(0);
     const cmd = payload.tool_input.command;
+    // First and unconditional: before the registry, the knobs and the observe-only exits below.
+    const hr = detectRmHomeOrRoot(cmd, { cwd: payload.cwd });
+    if (hr) {
+      observe = false;
+      emitDeny(`bash-launch-guard (${hr.rule}): ${hr.why}` + gateHint('只刪確定要刪的子目錄，把它的完整路徑寫出來', 'hooks/README.md'), 'depth0-recursive-delete');
+      process.exit(0);
+    }
     unsettled = true;
     // One registry read per call. Only skipped_expired/skipped_disabled retires a category; a broken
     // or unreadable table, or a missing row, keeps judging (prefer blocking).
@@ -206,6 +216,16 @@ function classAllows(category, cmd) {
       return status !== 'skipped_expired' && status !== 'skipped_disabled';
     };
     const launchWarns = [];
+    const rmVar = () => (cfg.rmVarMode === 'off' || !categoryActive('depth0-recursive-delete') ? null : detectRecursiveRmVar(cmd));
+    const denyRmVar = (rv) => emitDeny(`bash-launch-guard (${rv.rule}): ${rv.why}` + gateHint('先展開變數確認範圍，再對顯式路徑執行 rm -r', 'hooks/README.md')
+      + (rv.rewrite ? `\n改寫後的指令（直接照抄）：${rv.rewrite}` : ''), 'depth0-recursive-delete');
+    // A foundation seat is blocked by this rule for real; judged here because an observe-only hit below ends the run.
+    const seatRmVar = observe && cfg.rmVarMode === 'deny' ? rmVar() : null;
+    if (seatRmVar) {
+      observe = false;
+      denyRmVar(seatRmVar);
+      process.exit(0);
+    }
     if (categoryActive('depth0-secret-print')) {
       const secret = cfg.secretMode === 'off' ? null : detectSecretPrint(cmd, {
         cwd: typeof payload.cwd === 'string' ? payload.cwd : '',
@@ -237,10 +257,10 @@ function classAllows(category, cmd) {
       }
     }
     if (categoryActive('depth0-recursive-delete')) {
-      const rv = cfg.rmVarMode === 'off' ? null : detectRecursiveRmVar(cmd);
+      const rv = rmVar();
       const rvRewrite = rv && rv.rewrite ? `\n改寫後的指令（直接照抄）：${rv.rewrite}` : '';
       if (rv && cfg.rmVarMode === 'deny') {
-        emitDeny(`bash-launch-guard (${rv.rule}): ${rv.why}` + gateHint('先展開變數確認範圍，再對顯式路徑執行 rm -r', 'hooks/README.md') + rvRewrite, 'depth0-recursive-delete');
+        denyRmVar(rv);
         process.exit(0);
       }
       if (rv) {

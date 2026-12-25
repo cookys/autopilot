@@ -43,6 +43,7 @@
 //        write DIR/{argv.nul,env.nul,cwd,adaptor}; env.nul = `env(1)` operands (`-u K`, `K=V`)
 //        probe/implement need --root (per-run XDG_DATA_HOME under R/data carrying the login);
 //        --sealed stages nothing (OPENCODE_SEAL=1: the sandbox supplies the worker env)
+//   node opencode-containment.js engine-log --root R  masked, capped tail to keep from a failed run
 //   node opencode-containment.js assert-plan DIR             exit 0 iff DIR's argv/env/cwd are the locked shape
 //   node opencode-containment.js config               print the canonical OPENCODE_CONFIG_CONTENT JSON
 //   node opencode-containment.js agent                print the agent name
@@ -379,6 +380,7 @@ function authExportV2(bin, realEnv, exp) {
   try {
     r = spawnSync(bin, ['auth', 'export', '--standalone'], { env: realEnv || process.env, stdio: ['ignore', fd, 'pipe'], encoding: 'utf8', timeout: 120000 });
   } finally { fs.closeSync(fd); }
+  if (r.error || r.status !== 0) keepEngineStderr(path.dirname(exp), 'export', r, loginValues(exp));
   if (r.error || r.status !== 0) throw new Error(`opencode auth export failed: ${r.error ? r.error.message : `rc=${r.status} (engine output withheld)`}`);
   let exported;
   try { exported = JSON.parse(fs.readFileSync(exp, 'utf8')); } catch {
@@ -403,7 +405,71 @@ function authImportV2(bin, realEnv, overrides, exp, work) {
   if (insideGitWorktree(work)) throw new Error('opencode auth import cwd is under a git worktree');
   importEnv.PWD = work;
   const i = spawnSync(bin, ['auth', 'import', '--standalone', exp], { env: importEnv, stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8', timeout: 120000, cwd: work });
+  if (i.error || i.status !== 0) keepEngineStderr(path.dirname(exp), 'import', i, loginValues(exp));
   if (i.error || i.status !== 0) throw new Error(`opencode auth import failed: ${i.error ? i.error.message : `rc=${i.status} (engine output withheld)`}`);
+}
+
+// ── what a failed run leaves behind, masked and capped ───────────────────────────────
+// The per-run data home is removed with the run; before that the dispatch log gets the tail of
+// opencode's own log and of a failed auth export/import. Masked first, cut second (a cut must
+// not leave half a value); a masking failure writes nothing but a note.
+const ENGINE_LOG_CAP = 65536;
+const ENGINE_STDERR_FILE = 'engine-stderr.txt';
+
+// Every string value in a login file except the "type" field.
+function loginValues(file) {
+  const out = [];
+  const walk = (v, key) => {
+    if (typeof v === 'string') { if (key !== 'type' && v.length >= 6) out.push(v); return; }
+    if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) walk(x, k);
+  };
+  try { walk(JSON.parse(fs.readFileSync(file, 'utf8'))); } catch { /* absent or partial: the pattern masks still apply */ }
+  return out;
+}
+
+function maskEngineText(text, values) {
+  try {
+    let t = String(text);
+    for (const v of [...values].sort((a, b) => b.length - a.length)) t = t.split(v).join('[REDACTED:login]');
+    t = require('./ar-redact-rules').redactText(t).text;
+    // key-shaped runs the named rules miss (v2 keeps its login in the db, so there is no file to match)
+    t = t.replace(/[A-Za-z0-9_+=-]{24,}/g, (m) => (/[A-Za-z]/.test(m) && /\d/.test(m) ? '[REDACTED:token]' : m));
+    return t.slice(-ENGINE_LOG_CAP);
+  } catch { return '(masking failed: engine output withheld)\n'; }
+}
+
+function tailOf(file, bytes) {
+  const size = fs.statSync(file).size;
+  const buf = Buffer.alloc(Math.min(size, bytes));
+  const fd = fs.openSync(file, 'r');
+  try { fs.readSync(fd, buf, 0, buf.length, size - buf.length); } finally { fs.closeSync(fd); }
+  return buf.toString('utf8');
+}
+
+function keepEngineStderr(dir, step, r, values) {
+  try {
+    fs.writeFileSync(path.join(dir, ENGINE_STDERR_FILE),
+      `opencode auth ${step} stderr (masked tail):\n${maskEngineText(r.stderr || '', values)}\n`, { mode: 0o600 });
+  } catch { /* the thrown error still reports the step and rc */ }
+}
+
+// Text for the dispatch log; '' when the run left nothing to keep.
+function engineLogTail(root) {
+  const parts = [];
+  try { parts.push(fs.readFileSync(path.join(root, ENGINE_STDERR_FILE), 'utf8')); } catch { /* none */ }
+  const dataDir = path.join(dataHomeDir(root), 'opencode');
+  const logDir = path.join(dataDir, 'log');
+  let logs = [];
+  try {
+    logs = fs.readdirSync(logDir).map((n) => path.join(logDir, n))
+      .filter((p) => fs.lstatSync(p).isFile())
+      .sort((a, b) => fs.statSync(a).mtimeMs - fs.statSync(b).mtimeMs);
+  } catch { /* no log dir */ }
+  if (logs.length) {
+    const raw = logs.map((p) => tailOf(p, 4 * ENGINE_LOG_CAP)).join('\n').slice(-4 * ENGINE_LOG_CAP);
+    parts.push(`opencode log (masked tail):\n${maskEngineText(raw, loginValues(path.join(dataDir, 'auth.json')))}`);
+  }
+  return parts.join('\n').slice(-ENGINE_LOG_CAP);
 }
 
 // The v2 contained seat: the clean HOME/XDG tree gets the credentials through the export ->
@@ -646,6 +712,7 @@ module.exports = {
   buildPlan, assertPlan, applyEnv, envOperands, parseEnvOperands, variantFor, filterAuthForCopy,
   isolateImplementPluginInstall, checkoutPluginInstallAllowed, CHECKOUT_PLUGIN_INSTALL_SEAM,
   copyAuthForDataDir, authExportV2, authImportV2, dataHomeDir, stageDataHome,
+  engineLogTail, maskEngineText,
 };
 
 if (require.main === module) {
@@ -695,5 +762,10 @@ if (require.main === module) {
   } else if (cmd === 'audit' && process.argv[3]) {
     const b = auditEvents(fs.readFileSync(process.argv[3], 'utf8'), process.argv[4] === 'v2' ? 'v2' : 'v1');
     if (b.length) { process.stderr.write(`opencode containment breach: ${b.join('; ')}\n`); process.exit(1); }
-  } else { process.stderr.write('usage: opencode-containment.js version|plan|assert-plan <dir>|config|agent|assert <argv...>|prepare-home <root>|audit <file> [v1|v2]\n'); process.exit(2); }
+  } else if (cmd === 'engine-log') {
+    const root = opt('--root');
+    if (!root) fail('engine-log needs --root');
+    const text = engineLogTail(root);
+    if (text) process.stdout.write(`\n[dispatch: the opencode per-run data dir is removed; kept from it]\n${text}\n`);
+  } else { process.stderr.write('usage: opencode-containment.js version|plan|engine-log --root <dir>|assert-plan <dir>|config|agent|assert <argv...>|prepare-home <root>|audit <file> [v1|v2]\n'); process.exit(2); }
 }

@@ -2758,6 +2758,25 @@ no_redirect_relay_start() {
   return 0
 }
 
+# opencode per-run data home. A failed, timed-out or interrupted run first leaves the masked
+# tail of the engine's own log in the dispatch log (lib/opencode-containment.js engine-log).
+oc_plan_drop() { # <keep 0|1>
+  [ -n "${OC_PLAN_DIR:-}" ] || return 0
+  if [ "$1" = 1 ] && [ -n "${LOG:-}" ]; then
+    node "$SELF_DIR/lib/opencode-containment.js" engine-log --root "$OC_PLAN_DIR" >>"$LOG" 2>/dev/null || true
+  fi
+  rm -rf -- "$OC_PLAN_DIR"
+  OC_PLAN_DIR=""
+}
+oc_interrupted_drop() {
+  [ -n "${OC_PLAN_DIR:-}" ] || return 0
+  if declare -F _watchdog_signal_worker >/dev/null 2>&1 && _watchdog_signal_worker TERM; then
+    sleep 1
+    _watchdog_signal_worker KILL || true
+  fi
+  oc_plan_drop 1
+}
+
 cleanup() {
   _cleanup_entry_rc=$?
   trap - EXIT
@@ -2840,10 +2859,9 @@ cleanup() {
   reap_cnative_config_dir || true
   [ -n "${SCRATCH_CONFIG_DIR:-}" ] && rm -rf -- "$SCRATCH_CONFIG_DIR"
   [ -n "${SCRATCH_HOME:-}" ] && rm -rf -- "$SCRATCH_HOME"
-  # opencode plan + per-run data home (Fleet-Task 01MABH0WT8971NYHZPV4TY36HK): the rail's
-  # post-run rm frees it on complete / engine failure / timeout; this process-wide exit funnel
-  # covers an interrupt or early exit before the rail reaches that rm.
-  [ -n "${OC_PLAN_DIR:-}" ] && rm -rf -- "$OC_PLAN_DIR"
+  # opencode plan + per-run data home (Fleet-Task 01MABH0WT8971NYHZPV4TY36HK): the rail drops it
+  # after the run. Still set here = interrupt or early exit: stop the engine, keep its log, drop.
+  oc_interrupted_drop
   reap_sandbox_config_dir || true
   codex_notes_copyback || true
   declare -F nonclaude_home_deny_cleanup >/dev/null 2>&1 && nonclaude_home_deny_cleanup
@@ -18620,7 +18638,9 @@ Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (l
   else
     run_worker bash -c 'echo "opencode plan failed: $(cat "$1")" >&2; exit 2' _ "$OC_PLAN_DIR/err"
   fi
-  rm -rf "$OC_PLAN_DIR"
+  _oc_keep=0
+  if [ "${AGENT_EXIT:-0}" -ne 0 ] || [ "${WORKER_TIMED_OUT:-0}" -eq 1 ] || grep -q '"type":"error"' "$LOG" 2>/dev/null; then _oc_keep=1; fi
+  oc_plan_drop "$_oc_keep"
   rm -f "$OPENCODE_PROMPT_FILE"
   if [ "${OPENCODE_SEAL:-0}" -eq 1 ]; then
     # Trusted classification only: the host-side signal file written by the proxy (outside the
@@ -21356,7 +21376,7 @@ detached_main() {
     [ -n "${hb_pid:-}" ] && kill "$hb_pid" 2>/dev/null
     # This child has no cleanup(): drop the opencode per-run data home (it holds a login copy;
     # Fleet-Task 01MABH0WT8971NYHZPV4TY36HK). After the engine stop, so nothing rewrites it.
-    [ -z "${OC_PLAN_DIR:-}" ] || rm -rf -- "$OC_PLAN_DIR"
+    oc_plan_drop 1
     exit "$1"
   }
   trap '_detach_signal_exit 130' INT
@@ -21739,7 +21759,7 @@ dispatch_detached_run() {
     declare -p NONCLAUDE_HOME_DENY_LIB_DIR NONCLAUDE_HOME_DENY_JS NONCLAUDE_HOME_DENY_ACTIVE NONCLAUDE_HOME_DENY_DISABLED NONCLAUDE_HOME_DENY_PREPARED NONCLAUDE_HOME_DENY_RUNNER NONCLAUDE_HOME_DENY_BWRAP_BIN NONCLAUDE_HOME_DENY_BWRAP_ARGS NONCLAUDE_HOME_DENY_WRITABLE NONCLAUDE_HOME_DENY_PREFIX NONCLAUDE_HOME_DENY_TARGETS NONCLAUDE_HOME_DENY_ORIG_CLAUDE_CONFIG_DIR NONCLAUDE_HOME_DENY_TMPDIR NONCLAUDE_HOME_DENY_CODEX_HOME NONCLAUDE_HOME_DENY_ERR CLAUDE_HOME_DENY_HITS CLAUDE_HOME_DENY_SCANNED 2>/dev/null || true
     declare -f nonclaude_home_deny_is_claude_runner _nonclaude_home_deny_real_dir nonclaude_home_deny_prepare_scratch_tmp nonclaude_home_deny_require_regular_auth nonclaude_home_deny_prepare_codex_home nonclaude_home_deny_cleanup nonclaude_home_deny_build_prefix nonclaude_home_deny_prepare nonclaude_home_deny_scan_logs 2>/dev/null || true
     declare -f wt_gitfile_resolve wt_gitfile_check _wt_safe_run _wt_git target_precommit_setting host_tip_verify_mode target_precommit_json run_target_precommit 2>/dev/null || true
-    declare -f current_runner_name sandbox_preflight sandbox_nested_repo sandbox_outbox_setup sandbox_outbox_end_line sandbox_setup sandbox_teardown sandbox_count_denied sandbox_count_blocked sandbox_json sandbox_gate_bins_json _gb_json_escape _gb_abs_path reap_cnative_config_dir reap_sandbox_config_dir codeforge_collect_claude_dir opencode_seal_auth_path opencode_seal_mount_ok opencode_seal_step_fail opencode_seal_short_sock_root opencode_seal_base_mount_args opencode_seal_resolve_exec opencode_seal_ensure_node_mounts opencode_seal_preflight opencode_seal_version_probe opencode_seal_git_setup opencode_seal_proxy_alive opencode_seal_proxy_err_last opencode_seal_add_bind opencode_seal_state_under opencode_seal_setup ccshim_exam_seal_setup local_sandbox_endpoint_no_token 2>/dev/null || true
+    declare -f oc_plan_drop oc_interrupted_drop current_runner_name sandbox_preflight sandbox_nested_repo sandbox_outbox_setup sandbox_outbox_end_line sandbox_setup sandbox_teardown sandbox_count_denied sandbox_count_blocked sandbox_json sandbox_gate_bins_json _gb_json_escape _gb_abs_path reap_cnative_config_dir reap_sandbox_config_dir codeforge_collect_claude_dir opencode_seal_auth_path opencode_seal_mount_ok opencode_seal_step_fail opencode_seal_short_sock_root opencode_seal_base_mount_args opencode_seal_resolve_exec opencode_seal_ensure_node_mounts opencode_seal_preflight opencode_seal_version_probe opencode_seal_git_setup opencode_seal_proxy_alive opencode_seal_proxy_err_last opencode_seal_add_bind opencode_seal_state_under opencode_seal_setup ccshim_exam_seal_setup local_sandbox_endpoint_no_token 2>/dev/null || true
     # token_seat_guard (lib/token-seat.sh) is called inside run_agent's claude branches; without it the
     # detached child dies with "command not found" before the claude worker starts.
     declare -f token_seat_guard _reap_ccshim_env_dir no_redirect_relay_start no_redirect_relay_stop no_redirect_relay_finish _proc_stat_start_ppid _proc_pid_live _no_redirect_relay_identity_ok _detach_exit_sidecar_write _detach_exit_sidecar_skip _endpoint_error_class 2>/dev/null || true

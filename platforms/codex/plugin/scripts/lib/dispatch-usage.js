@@ -54,7 +54,10 @@ const ROLES = ['reviewer', 'implementer', 'consult', 'exam', 'author', 'plan-rev
 const USAGE_SOURCES = ['provider_response', 'transcript', 'none'];
 const SEAT_SOURCES = ['env', 'session', 'upstream_assignee'];
 const USAGE_KEYS = ['input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens', 'reasoning_tokens'];
-const USAGE_ALIASES = { cache_read_tokens: 'cache_read_input_tokens', cache_write_tokens: 'cache_creation_input_tokens' };
+// thinking_tokens is agy's name for the reasoning share. It is recorded as its own column and never
+// added into a total: agy's output_tokens already contains the thinking (measured), so any sum that
+// adds both would count it twice.
+const USAGE_ALIASES = { cache_read_tokens: 'cache_read_input_tokens', cache_write_tokens: 'cache_creation_input_tokens', thinking_tokens: 'reasoning_tokens' };
 // Runners that run the claude CLI: their child session id is the dedupe key against the Claude transcript.
 const CLAUDE_FAMILY = ['claude', 'claude-native', 'cc-shim', 'claude-code'];
 const ACCOUNT_RE = /^[A-Za-z0-9_.-]+(:[A-Za-z0-9_.@-]+)?$/;
@@ -95,9 +98,16 @@ function normalizeUsage(u) {
   const out = {};
   for (const k of USAGE_KEYS) out[k] = null;
   if (u && typeof u === 'object' && !Array.isArray(u)) {
-    for (const k of Object.keys(u)) {
-      const target = USAGE_KEYS.includes(k) ? k : USAGE_ALIASES[k];
-      if (target && isInt(u[k])) out[target] = u[k];
+    const keys = Object.keys(u);
+    // Canonical keys first, aliases second: an alias (thinking_tokens -> reasoning_tokens) only fills a
+    // field the canonical key left empty. A reasoning_tokens value already present in the same usage
+    // is never overwritten by the alias, whatever the key order.
+    for (const k of keys) {
+      if (USAGE_KEYS.includes(k) && isInt(u[k])) out[k] = u[k];
+    }
+    for (const k of keys) {
+      const target = USAGE_ALIASES[k];
+      if (target && out[target] === null && isInt(u[k])) out[target] = u[k];
     }
   }
   return out;

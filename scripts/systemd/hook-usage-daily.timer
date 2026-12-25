@@ -1,0 +1,12 @@
+# autopilot:hook-usage-daily/1
+# Template only: the updater installs the timer on each host.
+[Unit]
+Description=Pull and report the autopilot hook usage daily
+
+[Timer]
+Unit=hook-usage-daily.service
+OnCalendar=daily
+Persistent=true
+
+[Install]
+WantedBy=timers.target

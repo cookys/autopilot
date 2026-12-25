@@ -464,7 +464,9 @@ test('CLI: --parallel names that are all unknown run nothing and do not fall bac
 });
 
 // --- wiring tripwires ---
-// One `.*` PostToolUse registration runs every chain member; none of them is also registered directly.
+// One `.*` PostToolUse registration runs every chain member; none of them is also registered directly, except a
+// FOLDED_MEMBERS command behind the switch that makes it exit while the chain runs the member.
+const FOLD_GUARD = '[ "${AUTOPILOT_HOOK_FOLD:-1}" = 0 ] || [ "${AUTOPILOT_HOOK_CHAIN:-}" = 0 ] || exit 0; exec ';
 function wiringOk(members, hooksJson) {
   const { unwrapHookCommand } = require(path.join(HOOKS, '..', 'scripts', 'lib', 'chain-command.js'));
   const cmds = hooksJson.hooks.PostToolUse.flatMap((m) => m.hooks.map((h) => h.command));
@@ -473,7 +475,9 @@ function wiringOk(members, hooksJson) {
   if (chain.length !== 1) return false;
   const argv = unwrapHookCommand(chain[0]).replace(/^.*post-tool-chain\.js/, '').trim().split(/\s+/).filter(Boolean);
   if (JSON.stringify(argv) !== JSON.stringify(['--parallel', ...members])) return false;
-  return !cmds.some((c) => members.some((m) => new RegExp(`hooks/${m}\\.js`).test(c)));
+  const folded = require(LIB).FOLDED_MEMBERS;
+  return !cmds.some((c) => members.some((m) => new RegExp(`hooks/${m}\\.js`).test(c)
+    && !(folded.includes(m) && c.startsWith(FOLD_GUARD))));
 }
 
 test('hooks.json registers one parallel chain for every PARALLEL_MEMBERS hook', () => {
@@ -487,6 +491,9 @@ test('hooks.json registers one parallel chain for every PARALLEL_MEMBERS hook', 
   const dup = JSON.parse(JSON.stringify(hooksJson));
   dup.hooks.PostToolUse[0].hooks.push({ type: 'command', command: 'node ${CLAUDE_PLUGIN_ROOT}/hooks/log-error.js' });
   assert.ok(!wiringOk(members, dup));
+  // a folded member's own command without the switch would run it twice
+  const unguarded = JSON.parse(JSON.stringify(hooksJson).split(JSON.stringify(FOLD_GUARD).slice(1, -1)).join(''));
+  assert.ok(!wiringOk(members, unguarded));
 });
 
 // --- parallel mode: one process per tool call, each hook in its own worker (the hooks.json registration) ---
@@ -646,15 +653,16 @@ test('parallel: when both rewrite the Bash output, truncation and redaction both
 });
 
 // --- review class 1: work that is still pending when a script returns ---
-const STANDALONE = ['context-budget', 'subagent-refill', 'native-msg-flush', 'work-order-adopt', 'lease-progress-emit'];
-// Runs every hooks.json PostToolUse registration for Bash, with the hook scripts replaced by the fakes in `dir`.
-function runWiring(scripts) {
+const STANDALONE = ['subagent-refill', 'native-msg-flush', 'work-order-adopt'];
+// Runs every hooks.json PostToolUse registration for `tool`, with the hook scripts replaced by the fakes in `dir`.
+function runWiring(scripts, tool = 'Bash') {
+  const input = JSON.stringify({ ...JSON.parse(BASH), tool_name: tool });
   const dir = fakeDir(scripts);
   const { env } = parEnv({ AUTOPILOT_PTC_DIR: dir, AUTOPILOT_PTC_TIMEOUT_MS: '1500' });
   const { parseChainCommand, unwrapHookCommand } = require('../scripts/lib/chain-command.js');
   const results = [];
   for (const g of require('./hooks.json').hooks.PostToolUse) {
-    if (!new RegExp(`^(?:${g.matcher})$`).test('Bash')) continue;
+    if (!new RegExp(`^(?:${g.matcher})$`).test(tool)) continue;
     for (const h of g.hooks) {
       // Wrapped forms (`sh <p>hooks/fleet-hook-run.sh post-tool-chain ...`) unwrap first: the wrapper's node
       // fallback runs hooks/<name>.js, so the chain the registration hosts is the unwrapped command's chain.
@@ -667,8 +675,8 @@ function runWiring(scripts) {
         continue;
       }
       const stem = /hooks\/([\w-]+)\.js/.exec(h.command)?.[1];
-      if (!(stem in scripts)) continue;
-      const r = spawnSync(process.execPath, [path.join(dir, `${stem}.js`)], { input: BASH, env, encoding: 'utf8', timeout: 20000 });
+      if (!(stem in scripts) || h.command.startsWith(FOLD_GUARD)) continue; // unset switch: it exits before node
+      const r = spawnSync(process.execPath, [path.join(dir, `${stem}.js`)], { input, env, encoding: 'utf8', timeout: 20000 });
       results.push({ code: r.status, out: r.stdout, err: r.stderr });
     }
   }
@@ -677,8 +685,9 @@ function runWiring(scripts) {
 
 test('parallel: delayed output (pending timer / async I/O after load) is not lost for the hooks that do async work', () => {
   const later = (t) => `setTimeout(()=>{${ctxScript(t)}},50);`;
-  assert.strictEqual(runWiring({ 'context-budget': later('late-timer') }).context, 'late-timer'); // subagent-refill left PostToolUse (hook-slim C3)
-  assert.strictEqual(runWiring({ 'lease-progress-emit': `fs.readFile(__filename,()=>{${ctxScript('late-io')}});` }).context, 'late-io');
+  const tool = 'mcp__fleet__send';
+  assert.strictEqual(runWiring({ 'native-msg-flush': later('late-timer') }, tool).context, 'late-timer');
+  assert.strictEqual(runWiring({ 'native-msg-flush': `fs.readFile(__filename,()=>{${ctxScript('late-io')}});` }, tool).context, 'late-io');
 });
 
 // A chain script member (the observers are the pre-existing runHook chain) must hold no async or exit-listener code.
@@ -702,8 +711,15 @@ function asyncHits(stem) {
 }
 
 test('parallel: every chain script member is synchronous; the others keep their own registration', () => {
-  const chained = PARALLEL_MEMBERS.filter((s) => !OBSERVERS.includes(s));
+  // FOLDED_MEMBERS require libraries that hold async code on paths they do not take, so the closure scan cannot
+  // judge them: their own file is scanned here, their behaviour in post-tool-chain-fold.test.js.
+  const { FOLDED_MEMBERS } = require(LIB);
+  const chained = PARALLEL_MEMBERS.filter((s) => !OBSERVERS.includes(s) && !FOLDED_MEMBERS.includes(s));
   for (const stem of chained) assert.deepStrictEqual(asyncHits(stem), [], stem);
+  const own = (stem) => fs.readFileSync(path.join(HOOKS, `${stem}.js`), 'utf8').split('\n')
+    .filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l) && ASYNC_RE.test(l)).map((l) => l.trim());
+  assert.deepStrictEqual(own('lease-progress-emit'), []);
+  assert.deepStrictEqual(own('context-budget'), ["process.on('exit', releaseLock);"]);
   for (const stem of STANDALONE) assert.ok(!PARALLEL_MEMBERS.includes(stem), `${stem} is not chained`);
   assert.ok(asyncHits('context-budget').length, 'negative control: the scan sees an exit listener');
 });

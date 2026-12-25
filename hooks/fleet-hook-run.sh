@@ -13,17 +13,26 @@
 # FLEET_HOOK_OFF=1 (exactly) skips the binary. FLEET_HOOK_NODE=<name>[,..]|all is read inside the binary.
 CLAUDE_PLUGIN_ROOT=${CLAUDE_PLUGIN_ROOT:-$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)}
 name=$1
+# One stats row for the exits below that never start node (or whose node died). The file next to this script wins, so a
+# partial plugin root still has it; without it there is no row and nothing else changes.
+proc_row_fast() { :; }
+if [ -r "${0%/*}/_shared/proc-row.sh" ]; then
+  . "${0%/*}/_shared/proc-row.sh"
+elif [ -r "$CLAUDE_PLUGIN_ROOT/hooks/_shared/proc-row.sh" ]; then
+  . "$CLAUDE_PLUGIN_ROOT/hooks/_shared/proc-row.sh"
+fi
 # Old registrations can still invoke removed guards until the plugin reloads.
 case $name in
   pm-terminal-call-guard|class-close-guard|patrol-retire-guard|decision-gate-guard|decision-recall-guard|lease-reclaim-guard|no-op-rerun-guard|agent-dispatch-shed|lane-rule-landing-guard|run-approval-gate|lane-misroute-guard|scheduled-wakeup-guard|orchestrator-edit-gate)
     while IFS= read -r _discard || [ -n "$_discard" ]; do :; done
+    proc_row_fast "$name" '' ''
     exit 0 ;;
 esac
 
 # Removed hooks: a seat that changed versions without reloading still passes the old name. Drain stdin and stop here, so
 # neither the binary nor node runs it. Other registrations are separate processes and are not affected.
 case $name in
-  fleet-send-work-order-guard) cat >/dev/null 2>&1; exit 0 ;;
+  fleet-send-work-order-guard) cat >/dev/null 2>&1; proc_row_fast "$name" '' ''; exit 0 ;;
 esac
 
 # Wall limit of the whole run, counted from here: stages, kill grace, node, event records. It must not exceed the `timeout`
@@ -132,7 +141,7 @@ if [ -n "$name" ] && [ -r "$opt_in_manifest" ]; then
       else
         node "$opt_in_gate" "$name" </dev/null >/dev/null 2>&1 || opt_in_rc=$?
       fi
-      case $opt_in_rc in 0|124|137) : ;; *) exit 0 ;; esac
+      case $opt_in_rc in 0|124|137) : ;; *) proc_row_fast "$name" '' ''; exit 0 ;; esac
     fi
   fi
 fi
@@ -147,6 +156,10 @@ if [ ! -r "$gate_shared/gate-registry.js" ] && [ -r "${0%/*}/_shared/gate-regist
 fi
 gate_cli="$gate_shared/gate-registry.js"
 gate_preload="$gate_shared/gate-preload.js"
+# Per-process {"kind":"proc"} rows (單 01M9V94HT5PSXH5PH9X1P428SF): every node stage of this wrapper
+# loads the preload, whatever the gate-events switch says. Missing file (a reduced install) = no row.
+proc_preload="$gate_shared/proc-preload.js"
+[ -r "$proc_preload" ] || proc_preload=
 gate_event() {
   [ -r "$gate_cli" ] && [ "$gate_action" != observer ] && [ "${AUTOPILOT_GATE_EVENTS:-}" != off ] || return 0
   if [ "$limit_ms" -gt 0 ]; then
@@ -161,10 +174,11 @@ gate_lookup() {
   [ -f "$gate_dir/gates-registry.tsv" ] || return 1
   gate_observers="$gate_dir/gates-nongate.txt"
   [ -f "$gate_observers" ] && [ -r "$gate_observers" ] || gate_observers=/dev/null
-  gate_today=$(date +%F) || return 1
-  # Columns are located by header name, independent of their order.
+  # Today's date is computed inside the awk that already reads the table. A separate date(1)
+  # would be an extra process on every node-less fast path (/bin/sh has no builtin clock).
   gate_header="id\towner_repo\tincident\tadded_at\texpires\tenabled\thard_exempt"
-  LC_ALL=C awk -F '\t' -v today="$gate_today" -v names="$*" -v want="$gate_header" '
+  LC_ALL=C awk -F '\t' -v names="$*" -v want="$gate_header" '
+    BEGIN { today = strftime("%Y-%m-%d") }
     { sub(/\r$/, "") }
     FILENAME == ARGV[1] { observers[$0]=1; next }
     FNR == 1 {
@@ -201,7 +215,7 @@ gate_lookup() {
 }
 gate_action=$(gate_lookup "$@" 2>/dev/null) || gate_action=run
 case $gate_action in
-  skipped_*) gate_event "$gate_action" "$name"; exit 0 ;;
+  skipped_*) gate_event "$gate_action" "$name"; proc_row_fast "$name" '' ''; exit 0 ;;
 esac
 
 # Native enforce default (單 01MA6CR59E): removed with the batch-A guard teardown — the two guards it
@@ -299,6 +313,19 @@ chain_finished() {
 # Is there anything to record with? Without timeout(1) the record would have no bound.
 chain_records() {
   [ -r "$gate_cli" ] && [ "${AUTOPILOT_GATE_EVENTS:-}" != off ] && command -v timeout >/dev/null 2>&1
+}
+
+# chain_row <exit code going out>: the {"kind":"proc"} row of a chain that left none. Node writes its own row on every exit
+# it makes itself; a chain that was killed (124 from timeout, 128+n) or died before its first progress line did not. The
+# children's CPU (the dead node's) is counted only when it is certain that node wrote no row, so nothing is counted twice.
+chain_row() {
+  chain_kids=
+  case $node_rc in
+    124) chain_kids=1 ;;
+    *) if [ "$node_rc" -gt 128 ]; then chain_kids=1; elif [ -n "$chain_at" ]; then return 0; else chain_kids=$chain_log; fi ;;
+  esac
+  case $chain_mode in --pre) chain_event=PreToolUse ;; *) chain_event=PostToolUse ;; esac
+  proc_row_fast "$name" "${pttool-}" "$chain_event" "$1" abort "$chain_kids"
 }
 
 # chain_abort <exit code | signal name> [<guard> <class>]: one chain_abort row in the gate events for a chain that did not
@@ -464,17 +491,20 @@ run_chain() {
     chain_out_flush
     # Same text as guard-progress.js.
     printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"檢查逾時，請把命令拆短或寫明確路徑再跑"}}'
+    chain_row 0
     chain_hold=${chain_hold#* }
     chain_abort "$node_rc" "${chain_hold%% *}" "${chain_hold#* }"
     exit 0
   fi
   if [ "$chain_mode" = --parallel ] && chain_covers "$node_rc"; then
+    chain_row 0
     chain_abort "$node_rc" secret-output-redact not_parsed
     exit 0
   fi
   # The chain's caller used to see node's own signal. `wait` gives 128+n for it, the same number node can return by itself;
   # only a chain without its `done` line is taken as killed, because a chain that ends by itself always writes that line.
   chain_out_flush
+  chain_row "$node_rc"
   chain_abort "$node_rc"
   if [ "$node_rc" -gt 128 ]; then
     case $((node_rc - 128)) in
@@ -493,6 +523,9 @@ run_node() {
   if [ "$limit_ms" -eq 0 ]; then
     record_cut_stages
     case "$name ${2-}" in 'post-tool-chain --pre'|'post-tool-chain --parallel') run_chain "$@" ;; esac
+    if [ -n "$proc_preload" ]; then
+      exec node --require="$proc_preload" "$@" 4<&- 7<&-
+    fi
     exec node "$@" 4<&- 7<&-
   fi
   time_left "$node_reserve_ms"
@@ -506,7 +539,11 @@ run_node() {
     trap 'node_signal TERM' TERM
     # A background job gets /dev/null as stdin unless it is handed another fd.
     exec 3<&0
-    timeout -k 0.2 "$left_s" node "$@" <&3 3<&- 4<&- 7<&- &
+    if [ -n "$proc_preload" ]; then
+      timeout -k 0.2 "$left_s" node --require="$proc_preload" "$@" <&3 3<&- 4<&- 7<&- &
+    else
+      timeout -k 0.2 "$left_s" node "$@" <&3 3<&- 4<&- 7<&- &
+    fi
     node_pid=$!
     wait "$node_pid"
     node_rc=$?
@@ -684,12 +721,19 @@ if [ "$name" = post-tool-chain ] && [ "${AUTOPILOT_SH_EARLY_EXIT:-1}" != 0 ]; th
             # No trap is installed yet at this point: unlink the replay file here or every early-exit
             # leaves the hook payload in TMPDIR (the sweeper only removes autopilot-fleet-hook.* dirs).
             rm -f "$ptreplay" 2>/dev/null
+            proc_row_fast "$name" "$pttool" PreToolUse
             exit 0
           fi
         fi
       fi
       ;;
   esac
+fi
+
+# context-budget / lease-progress-emit as --parallel members: only the node chain is known to run them, so a
+# registration that lists them never takes a native stage while they are folded (hooks/post-tool-chain-lib.js).
+if [ "$name" = post-tool-chain ] && [ "${2-}" = --parallel ] && [ "${AUTOPILOT_HOOK_FOLD:-1}" != 0 ]; then
+  case " $* " in *' context-budget '*|*' lease-progress-emit '*) node_fallback_replay "$@" ;; esac
 fi
 
 # Native chains expose only an aggregate verdict. Use the member-aware runner
@@ -751,6 +795,7 @@ if [ -n "$ptreplay" ] && [ -f "$ptreplay" ]; then
   if ! cat "$ptreplay" >"$save_to"; then
     rm -f "$ptreplay"
     printf '%s\n' "fleet-hook-run: $name: could not save hook input (disk full?); allowed without checking" >&2
+    proc_row_fast "$name" '' ''
     exit 0
   fi
   rm -f "$ptreplay"
@@ -758,6 +803,7 @@ if [ -n "$ptreplay" ] && [ -f "$ptreplay" ]; then
 elif ! cat >"$save_to"; then
   # stdin is partly consumed and cannot be replayed: allow the call and leave one line, never block on a full disk.
   printf '%s\n' "fleet-hook-run: $name: could not save hook input (disk full?); allowed without checking" >&2
+  proc_row_fast "$name" '' ''
   exit 0
 fi
 

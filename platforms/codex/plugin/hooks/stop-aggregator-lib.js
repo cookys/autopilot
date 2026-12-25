@@ -390,6 +390,9 @@ function runMember(member, stdin, dir, env, lookup = registry(dir)) {
     try {
       child = spawn(process.execPath, [path.join(dir, `${member.stem}.js`)], { stdio: ['pipe', 'pipe', 'pipe'], env });
     } catch (e) { finish({ kind: 'error', detail: `spawn: ${e.message}` }); return; }
+    // The member runs as a child process of this aggregator, so its CPU is accounted once in the
+    // aggregator's own {"kind":"proc"} row (child_cpu_s); the row's members[] names it here.
+    require('./_shared/proc-row.js').member(member.stem);
     const out = [];
     const err = [];
     let timedOut = false;

@@ -54,10 +54,10 @@ test('wiring: hooks.json has ONE SubagentStop group', () => {
   // subagent-fleet-task.js and subagent-budget.js and subagent-refill.js are later default-on members of the same group.
   assert.deepStrictEqual(g[0].hooks.map((h) => h.command), [
     'sh ${CLAUDE_PLUGIN_ROOT}/hooks/per-turn-gate-subagent.sh',
-    'node ${CLAUDE_PLUGIN_ROOT}/hooks/awaiting-owner.js',
-    'node ${CLAUDE_PLUGIN_ROOT}/hooks/subagent-fleet-task.js',
+    'node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/proc-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/awaiting-owner.js',
+    'node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/proc-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/subagent-fleet-task.js',
     'node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/gate-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/subagent-budget.js',
-    'node ${CLAUDE_PLUGIN_ROOT}/hooks/subagent-refill.js',
+    'node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/proc-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/subagent-refill.js',
   ]);
 });
 

@@ -183,6 +183,11 @@ sed -i 's|post-tool-chain --parallel intent-capture audit-log log-error|post-too
 OUT="$(node "$SCRIPT" --check 2>&1)"; assert_eq "1" "$?" "chain: a member listed twice fails --check"
 assert_contains "$OUT" "registered more than once" "chain: duplicate registration is named"
 restore "hooks/hooks.json"
+# A folded member keeps its own command only behind the fold switch; without the switch it would run twice.
+sed -i 's@ || exit 0; exec node @ || true; exec node @' "$SBX/hooks/hooks.json"
+OUT="$(node "$SCRIPT" --check 2>&1)"; assert_eq "1" "$?" "chain: a folded member registered without the switch fails --check"
+assert_contains "$OUT" '"context-budget" registered more than once' "chain: the unguarded folded member is named"
+restore "hooks/hooks.json"
 sed -i 's|post-tool-chain --parallel intent-capture audit-log log-error|post-tool-chain --parallel intent-capture audit-log log-error foreman-guard|' "$SBX/hooks/hooks.json"
 OUT="$(node "$SCRIPT" --check 2>&1)"; assert_eq "1" "$?" "chain: a stem outside the chain's MEMBERS fails --check"
 restore "hooks/hooks.json"
@@ -201,7 +206,7 @@ chain_mutate() { restore "hooks/hooks.json"; sed -i "$1" "$SBX/hooks/hooks.json"
 # The chain registration runs through the wrapper (`sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh post-tool-chain
 # --parallel ...`); unwrapHookCommand turns it into the node form before parseChainCommand reads it. The member-less
 # mutation drops the mode flag and every member from the wrapped command (the parser reports it directly).
-chain_mutate 's|fleet-hook-run.sh post-tool-chain --parallel intent-capture audit-log log-error failure-escalation opt-in-multiplexer secret-output-redact suggest-compact pm-output-cap|fleet-hook-run.sh post-tool-chain|'
+chain_mutate 's|fleet-hook-run.sh post-tool-chain --parallel intent-capture audit-log log-error failure-escalation opt-in-multiplexer secret-output-redact suggest-compact pm-output-cap context-budget lease-progress-emit|fleet-hook-run.sh post-tool-chain|'
 OUT="$(node "$SCRIPT" --check 2>&1)"; assert_eq "$?" "1" "chain: a wrapper command naming no members fails --check"
 assert_contains "$OUT" "names no members" "chain: the member-less chain is named"
 chain_mutate 's|post-tool-chain --parallel intent-capture audit-log log-error|post-tool-chain --parallel audit-log intent-capture log-error|'

@@ -346,7 +346,7 @@ test('PostCompact: no marker and no git work tree means nothing to check, nothin
 test('hooks.json wires PostCompact to the same state-checkpoint hook', () => {
   const hooks = JSON.parse(fs.readFileSync(path.join(__dirname, 'hooks.json'), 'utf8')).hooks;
   const cmds = (hooks.PostCompact || []).flatMap((g) => g.hooks.map((h) => h.command));
-  assert.deepStrictEqual(cmds, ['node ${CLAUDE_PLUGIN_ROOT}/hooks/state-checkpoint.js']);
+  assert.deepStrictEqual(cmds, ['node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/proc-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/state-checkpoint.js']);
 });
 
 test('full: 400 MiB transcript keeps checkpoint peak RSS below 200 MiB', { skip: process.env.FULL_TEST !== '1', timeout: 120000 }, () => {

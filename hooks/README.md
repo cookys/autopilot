@@ -196,6 +196,42 @@ The queue/relay path uses `additionalContext` on UserPromptSubmit: it is the sam
 
 **Wording rule:** a model-facing advisory must name what it counted (a cumulative sum is not a level) and carry the contradicting-axis number when it is cheaply available (e.g. cost-tracker's cache-read sum prints the real context % from the live file) — a bare proxy gets relayed to the operator as fact.
 
+## Guard stats, gate events and the hourly rollup
+
+Three content-free JSONL logs under the XDG state dir (each a plain measurement, never a gate; `AUTOPILOT_HOOK_LOG=off` / `AUTOPILOT_GUARD_STATS=off` / `AUTOPILOT_GATE_EVENTS=off` disable):
+
+- `hook-log.jsonl` — one row per guard decision (`hook-log.js record`).
+- `guard-stats.jsonl` — one row per guard run with wall/CPU/RSS (`recordStat`, rotated to `.1` at 20 MB).
+- `gate-events.jsonl` — one row per gate verdict, skip, incomplete run or chain abort (`recordGate`).
+
+Since 單 01M9V94HT5PSXH5PH9X1P428SF, `guard-stats.jsonl` also carries one `{"kind":"proc"}` row per
+hook **node process** (`hooks/_shared/proc-row.js`, armed by the `hooks.json` `--require` preload
+`proc-preload.js`, by `gate-preload.js`, and by the chain entries): `{hook, event, tool, pid, at, ms,
+cpu_s, child_cpu_s, max_rss_kb, exit, members}` — the whole process's CPU once (`cpu_s` =
+`process.cpuUsage` user+sys), reaped children on Linux via `/proc/self/stat` (`child_cpu_s`, null when
+unreadable), and the `members` that ran inside the process (chain members; a plain hook names itself).
+The sh exits that never start node (`fleet-hook-run.sh`'s fast paths and removed names, and
+`stop-aggregator-prefilter.sh` when every Stop member is idle) write the same shape with `"path":"fast"`
+through one shared function, `hooks/_shared/proc-row.sh`; a chain whose node was killed or never started gets
+`"path":"abort"`. A failed write never changes the hook's output or exit code. The rollup sums CPU from
+`kind:proc` rows only (`cpu_s` + `child_cpu_s`); hours without proc rows keep the legacy per-process
+increment (cumulative guard rows are not added; a `pid` separates processes), and every other
+guard-stats reader skips `kind:proc` rows so they are never counted as a guard pass.
+`scripts/hook-cpu-window.sh` prints the two totals side by side (proc-row sum vs deduped guard rows). Guard rows
+carry no `pid` today, so for hours before the proc rows it tells processes apart by time (same process: a
+non-decreasing CPU within 2 s).
+
+Known to leave no row:
+
+- `pm-intake-a.sh` on a seat that is not PM, and the three early exits of `dirty-protected-paths.sh`;
+- a verdict from the native binaries (`fleet-hookq`, `fleet-hook`), which end `fleet-hook-run.sh` without node;
+- any other process killed by SIGKILL or a signal that skips the `exit` event, including a single guard cut at its
+  time limit and a wrapper stopped by a signal; and the first attempt of a chain that was restarted.
+
+Rows carry a `seat` name resolved from the environment only — `AUTOPILOT_FLEET_ADDRESS`, else `FLEET_ADDRESS` (the `@suffix` dropped, last `ns/courier/member` segment), else `FLEET_SEAT`; with none set the field is omitted and the row keeps its previous key shape. No extra process, no hub connection, no config read.
+
+`scripts/hook-usage-rollup.js roll` aggregates guard-stats + gate-events (and each `.1`) into hourly per-hook rows under `hook-usage/<UTC-date>.jsonl` (numbers and names only), safe to rerun across rotations; `export --hours N` is what `scripts/dispatch-usage-push.sh` sends to the fleet. See the rollup's header for the summation rules and the rerun policy.
+
 ## Tier A — Default-On (49 hooks)
 
 Registered in `hooks.json`. Active for all autopilot users. Register each new guard in `hooks.json`; the executor skips guards that are not registered. All are non-destructive and safe for any project. (Two are wired here but **inert by default** — `session-handoff` no-ops unless handoff is enabled, `version-drift-check` is silent outside a behind-upstream dev clone — yet they MUST be wired in `hooks.json` because `${CLAUDE_PLUGIN_ROOT}` does not expand in a user's `settings.json`.)

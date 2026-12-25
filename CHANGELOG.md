@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- 執行檔檔頭的檢查收緊（Fleet-Task 01MAHJ9DHE0ZHNA2NJV09P8M1R，no version bump）。
 - 設定目錄守門少三種誤擋（Fleet-Task 01MAHJ9DHE0ZHNA2NJV09P8M1R，no version bump）。
 - 子代理開場少付 token（Fleet-Task 01M9G8VWFXS9HMZE51VMNN6F2W，no version bump）：新增 `autopilot:implementer`，能改檔和跑指令，沒有 Skill 和 Agent 工具；不需要技能的派工說明改指向它。context-budget 第一級（10 萬）的提醒和紀錄整個拿掉（模型本來就看不到），連同原本附在上面的 autoCompactWindow 建議；150k 以上的提醒不變。
 - 設定目錄守門：同一命令裡用字面絕對路徑變數指到的腳本，後面的參數照字面腳本處理、腳本本身照判（Fleet-Task 01MAQ4QTMH4FV66MDP80AZC4H5，no version bump）。

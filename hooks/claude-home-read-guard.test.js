@@ -6256,10 +6256,47 @@ const elfHeader = (cls, data, ver, phoffOverride = null) => {
 // Garbage with the wildcard characters that used to be picked out and matched under the home,
 // plus one open/list spelling that makes the text scan judge it as reading the config dir.
 const ELF_GARBAGE = '\x00\x01q? ~* [a-z] z9\nopen(~/.[c]l?ude*)\n';
+// Same builder shape as elfHeader, with the program header table given explicitly:
+// one entry per phdr {type, offset, filesz, tail}. `tail: true` points the entry's p_offset
+// at the bytes appended after the table (the `tail` argument, written verbatim); entries
+// without an explicit filesz cover the whole buffer (the PT_LOAD shape elfHeader emits).
+const elfHeaderPhdrs = (cls, data, phdrs, tail = null) => {
+  const ehsize = cls === 1 ? 52 : 64;
+  const phentsize = cls === 1 ? 32 : 56;
+  const phoff = ehsize;
+  const tailOff = phoff + phentsize * phdrs.length;
+  const tailBuf = tail === null ? null : Buffer.from(tail, 'utf8');
+  const b = Buffer.alloc(tailOff + (tailBuf ? tailBuf.length : 0));
+  b[0] = 0x7f; b[1] = 0x45; b[2] = 0x4c; b[3] = 0x46;
+  b[4] = cls; b[5] = data; b[6] = 1; b[7] = 0;
+  const le = data === 1;
+  const u16 = (o, v) => (le ? b.writeUInt16LE(v, o) : b.writeUInt16BE(v, o));
+  const u32 = (o, v) => (le ? b.writeUInt32LE(v, o) : b.writeUInt32BE(v, o));
+  const u64 = (o, v) => (le ? b.writeBigUInt64LE(BigInt(v), o) : b.writeBigUInt64BE(BigInt(v), o));
+  u16(16, 2); u16(18, ELF_MACHINE[process.arch] || 0); u32(20, 1);
+  if (cls === 1) u32(28, phoff); else u64(32, phoff);
+  u16(cls === 1 ? 40 : 52, ehsize);
+  u16(cls === 1 ? 42 : 54, phentsize);
+  u16(cls === 1 ? 44 : 56, phdrs.length);
+  phdrs.forEach((p, i) => {
+    const at = phoff + i * phentsize;
+    u32(at, p.type);
+    const off = p.tail ? tailOff : (p.offset ?? 0);
+    const filesz = p.filesz ?? b.length;
+    if (cls === 1) { u32(at + 4, off); u32(at + 16, filesz); }
+    else { u64(at + 8, off); u64(at + 32, filesz); }
+  });
+  if (tailBuf) tailBuf.copy(b, tailOff);
+  return b;
+};
+// The judged body of every header round below: a direct-exec command whose file also spells
+// a config read — scanned text means denied, a skipped scan means allowed.
+const elfBodyAfter = (head) => (cfg) => Buffer.concat([head, Buffer.from(`\nopen('${cfg}')\n`)]);
 
 test('01MAHJ9DHE0ZHNA2NJV09P8M1R ELF: a directly executed file with a valid ELF header is not scanned as text', () => {
   const x = path.join(elfDir, 'x');
-  fs.writeFileSync(x, Buffer.concat([elfHeader(2, 2, 1), Buffer.from(`\n${ELF_GARBAGE}`)]));
+  // 小端（data 1）：收緊後 EI_DATA 只收 1，原本這題用的大端檔頭改到下面要擋的題目。
+  fs.writeFileSync(x, Buffer.concat([elfHeader(2, 1, 1), Buffer.from(`\n${ELF_GARBAGE}`)]));
   allowed(call('Bash', { command: `cd ~; ${path.join('~', '.local', 'bin', 'x')} doctor` }));
   allowed(call('Bash', { command: `${x} doctor` }));
 });
@@ -6395,6 +6432,117 @@ test('01MAHJ9DHE0ZHNA2NJV09P8M1R ELF: a real ELF executable the kernel loads is 
   if (fs.statSync(process.execPath).size <= 32 * 1024 * 1024) fs.copyFileSync(process.execPath, realElf);
   else fs.writeFileSync(realElf, Buffer.concat([elfHeader(2, 1, 1), Buffer.from(ELF_GARBAGE)]));
   allowed(call('Bash', { command: `${realElf} doctor` }));
+});
+
+// 第三輪收緊（同一單）：EI_DATA 只收小端 1、EI_CLASS 綁執行架構、整張程式標頭表走完才回，
+// 在場的 PT_INTERP 至多一個且大小 2..4096、整段落在已讀位元組內、首字元 '/'、尾位元組 NUL。
+// 要擋的題目每題都是假 ELF 檔頭加會讀設定檔的內文、直接執行：檔頭被拒，內文照掃，照擋。
+
+test('01MAHJ9DHE0ZHNA2NJV09P8M1R ELF: a big-endian header the kernel would not load is scanned as text', () => {
+  const cfg = path.join(home, CFG_DIR_NAME, 'settings.json');
+  const be = path.join(elfDir, 'be');
+  // 大端（EI_DATA 2）：支援的三種架構都是小端，核心不載入，shell 退回當文字跑，內文照掃。
+  fs.writeFileSync(be, elfBodyAfter(elfHeader(2, 2, 1))(cfg));
+  denied(call('Bash', { command: `${be} doctor` }));
+});
+
+test('01MAHJ9DHE0ZHNA2NJV09P8M1R ELF: a class-1 header carrying this architecture machine code is scanned as text', () => {
+  if (process.arch === 'ia32') {
+    console.log('skip: ia32 demands EI_CLASS 1, so the header is genuinely valid there');
+    return;
+  }
+  if (!ELF_MACHINE[process.arch]) {
+    console.log(`skip: no e_machine code for ${process.arch}`);
+    return;
+  }
+  const cfg = path.join(home, CFG_DIR_NAME, 'settings.json');
+  const c1 = path.join(elfDir, 'c1');
+  // 位元數綁架構：這個架構的機器碼配上 32 位元類別（x64/arm64 要 2），核心不載入，內文照掃。
+  fs.writeFileSync(c1, elfBodyAfter(elfHeader(1, 1, 1))(cfg));
+  denied(call('Bash', { command: `${c1} doctor` }));
+});
+
+test('01MAHJ9DHE0ZHNA2NJV09P8M1R ELF: a PT_INTERP shorter than two bytes is scanned as text', () => {
+  const cfg = path.join(home, CFG_DIR_NAME, 'settings.json');
+  const sz1 = path.join(elfDir, 'sz1');
+  fs.writeFileSync(sz1, elfBodyAfter(elfHeaderPhdrs(2, 1, [
+    { type: 1 },
+    { type: 3, tail: true, filesz: 1 },
+  ], '/bin/sh\0'))(cfg));
+  denied(call('Bash', { command: `${sz1} doctor` }));
+});
+
+test('01MAHJ9DHE0ZHNA2NJV09P8M1R ELF: a PT_INTERP whose last byte is not NUL is scanned as text', () => {
+  const cfg = path.join(home, CFG_DIR_NAME, 'settings.json');
+  const nonul = path.join(elfDir, 'nonul');
+  // 尾字元是 's' 不是 NUL：規格上 interp 段以 NUL 結尾，不符核心不載入，內文照掃。
+  fs.writeFileSync(nonul, elfBodyAfter(elfHeaderPhdrs(2, 1, [
+    { type: 1 },
+    { type: 3, tail: true, filesz: 7 },
+  ], '/bin/sh'))(cfg));
+  denied(call('Bash', { command: `${nonul} doctor` }));
+});
+
+test('01MAHJ9DHE0ZHNA2NJV09P8M1R ELF: a PT_INTERP reaching past the file is scanned as text', () => {
+  const cfg = path.join(home, CFG_DIR_NAME, 'settings.json');
+  const far2 = path.join(elfDir, 'far2');
+  fs.writeFileSync(far2, elfBodyAfter(elfHeaderPhdrs(2, 1, [
+    { type: 1 },
+    { type: 3, offset: 100000, filesz: 16 },
+  ], '/bin/sh\0'))(cfg));
+  denied(call('Bash', { command: `${far2} doctor` }));
+});
+
+test('01MAHJ9DHE0ZHNA2NJV09P8M1R ELF: a qualifying PT_LOAD does not end the walk — a bad PT_INTERP after it still scans', () => {
+  const cfg = path.join(home, CFG_DIR_NAME, 'settings.json');
+  const late = path.join(elfDir, 'late');
+  // PT_LOAD 在前且合格（放行版在這裡就提早回 true），排在後面的 PT_INTERP 大小 1 不合格：
+  // 整張表走完才回，內文照掃。
+  fs.writeFileSync(late, elfBodyAfter(elfHeaderPhdrs(2, 1, [
+    { type: 1 },
+    { type: 3, tail: true, filesz: 1 },
+  ], '/bin/sh\0'))(cfg));
+  denied(call('Bash', { command: `${late} doctor` }));
+});
+
+test('01MAHJ9DHE0ZHNA2NJV09P8M1R ELF: two PT_INTERP entries are scanned as text', () => {
+  const cfg = path.join(home, CFG_DIR_NAME, 'settings.json');
+  const two = path.join(elfDir, 'two');
+  fs.writeFileSync(two, elfBodyAfter(elfHeaderPhdrs(2, 1, [
+    { type: 1 },
+    { type: 3, tail: true, filesz: 8 },
+    { type: 3, offset: 100000, filesz: 8 },
+  ], '/bin/sh\0'))(cfg));
+  denied(call('Bash', { command: `${two} doctor` }));
+});
+
+test('01MAHJ9DHE0ZHNA2NJV09P8M1R ELF: a header with a well-formed PT_INTERP is not scanned as text', () => {
+  const cfg = path.join(home, CFG_DIR_NAME, 'settings.json');
+  const wi = path.join(elfDir, 'wi');
+  // 合格 interp：'/…' 開頭、NUL 結尾、大小在 2..4096、整段在已讀位元組內、只有一個。
+  fs.writeFileSync(wi, elfBodyAfter(elfHeaderPhdrs(2, 1, [
+    { type: 1 },
+    { type: 3, tail: true, filesz: 8 },
+  ], '/bin/sh\0'))(cfg));
+  allowed(call('Bash', { command: `${wi} doctor` }));
+});
+
+test('01MAHJ9DHE0ZHNA2NJV09P8M1R ELF: a real system executable copied beside the home is not scanned as text', () => {
+  if (!ELF_MACHINE[process.arch]) {
+    console.log(`skip: no e_machine code for ${process.arch}, the guard rightly rejects every header there`);
+    return;
+  }
+  const candidates = ['/bin/true', '/usr/bin/true', '/bin/false', '/bin/echo', '/bin/cat'];
+  const src = candidates.find((c) => {
+    try { const st = fs.statSync(c); return st.isFile() && st.size <= 32 * 1024 * 1024; } catch { return false; }
+  });
+  if (!src) {
+    console.log('skip: no small real system executable available to copy');
+    return;
+  }
+  const copy = path.join(elfDir, 'true-copy');
+  fs.copyFileSync(src, copy);
+  allowed(call('Bash', { command: `${copy} doctor` }));
 });
 
 test('01MAHJ9DHE0ZHNA2NJV09P8M1R self-owned locked dir: the command may chmod it open, so the wildcard is judged, not proven missed', () => {

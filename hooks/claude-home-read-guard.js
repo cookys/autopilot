@@ -2771,33 +2771,41 @@ function binaryContentSkip(file, buf, n) {
   return st.isFile() && st.uid === 0 && !(st.mode & 0o022);
 }
 // 01MAHJ9DHE0ZHNA2NJV09P8M1R 誤擋一: a file the command executes directly is not script
-// text when the kernel would really load it as ELF. The four magic bytes, class 1 or 2,
-// data 1 or 2 and version 1 are still required; so are the rest of e_ident (bytes 7-8
-// below 0x20 and not 0x0a, bytes 9-15 zero), the class-sized header (52/64 bytes, the file
+// text when the kernel would really load it as ELF. The four magic bytes, little-endian
+// e_ident (EI_DATA 1 — every supported architecture is little-endian, so the big-endian
+// read path is gone) and version 1 are required; so are the rest of e_ident (bytes 7-8
+// below 0x20 and not 0x0a, bytes 9-15 zero), the bitness the running architecture demands
+// (EI_CLASS 2 for x64/arm64, 1 for ia32 — the class is bound to the architecture, a header
+// claiming the wrong bitness is not loadable), the class-sized header (52/64 bytes, the file
 // at least that long), e_type 2 or 3, e_machine equal to this architecture (x64→62,
 // arm64→183, ia32→3; any other architecture never qualifies), e_version 1, e_ehsize equal
-// to the header size, e_phentsize 32/56, e_phnum 1..512, the whole program header table
-// inside the file (fstat size) AND inside the bytes read, and one PT_LOAD whose file range
-// stays inside the file with a non-zero file size. Any miss means the kernel rejects the
-// image and the shell falls back to running the file as text, so the body scan runs as
-// before — a file fed to bash/sh/python/node/source/. is scanned no matter what its header
-// says, and ELF magic with an otherwise invalid header is still scanned.
+// to the header size, e_phentsize 32/56, e_phnum 1..512, and the whole program header table
+// inside the file (fstat size) AND inside the bytes read. The whole program header table is
+// walked before any verdict — no early return on the first qualifying PT_LOAD: at least one
+// PT_LOAD must have a file range inside the file with a non-zero file size, and PT_INTERP
+// (type 3) is judged wherever it sits in the table: at most one entry, and when present its
+// file size is 2..4096, the whole segment lies inside the bytes read, the first byte is '/'
+// and the last is NUL. Any miss means the kernel rejects the image and the shell falls back
+// to running the file as text, so the body scan runs as before — a file fed to
+// bash/sh/python/node/source/. is scanned no matter what its header says, and ELF magic with
+// an otherwise invalid header is still scanned.
 const ELF_MACHINE = { x64: 62, arm64: 183, ia32: 3 };
 function validElfHeader(buf, n, fileSize) {
   if (n < 64) return false;
   if (buf[0] !== 0x7f || buf[1] !== 0x45 || buf[2] !== 0x4c || buf[3] !== 0x46) return false;
+  // Bitness bound to the running architecture: x64/arm64 demand EI_CLASS 2, ia32 demands 1.
   const cls = buf[4];
-  if (cls !== 1 && cls !== 2) return false;
-  const data = buf[5];
-  if (data !== 1 && data !== 2) return false;
+  if (cls !== (process.arch === 'ia32' ? 1 : 2)) return false;
+  // Little-endian only (EI_DATA 1): all supported architectures are little-endian.
+  if (buf[5] !== 1) return false;
   if (buf[6] !== 1) return false;
   if (buf[7] >= 0x20 || buf[7] === 0x0a || buf[8] >= 0x20 || buf[8] === 0x0a) return false;
   for (let i = 9; i <= 15; i++) if (buf[i] !== 0) return false;
   const ehsize = cls === 1 ? 52 : 64;
   if (!Number.isFinite(fileSize) || fileSize < ehsize) return false;
-  const u16 = (o) => (data === 1 ? buf.readUInt16LE(o) : buf.readUInt16BE(o));
-  const u32 = (o) => (data === 1 ? buf.readUInt32LE(o) : buf.readUInt32BE(o));
-  const u64 = (o) => Number(data === 1 ? buf.readBigUInt64LE(o) : buf.readBigUInt64BE(o));
+  const u16 = (o) => buf.readUInt16LE(o);
+  const u32 = (o) => buf.readUInt32LE(o);
+  const u64 = (o) => Number(buf.readBigUInt64LE(o));
   const eType = u16(16);
   if (eType !== 2 && eType !== 3) return false;
   const wantMachine = ELF_MACHINE[process.arch];
@@ -2811,14 +2819,28 @@ function validElfHeader(buf, n, fileSize) {
   const phoff = cls === 1 ? u32(28) : u64(32);
   const tableEnd = phoff + phnum * phentsize;
   if (tableEnd > fileSize || tableEnd > n) return false;
+  // Walk the whole table; only then return. A qualifying PT_LOAD does not end the scan —
+  // a PT_INTERP later in the table can still disqualify the header.
+  let sawLoad = false;
+  let interpAt = -1;
   for (let i = 0; i < phnum; i++) {
     const at = phoff + i * phentsize;
-    if (u32(at) !== 1) continue;   // PT_LOAD
-    const pOffset = cls === 1 ? u32(at + 4) : u64(at + 8);
-    const pFilesz = cls === 1 ? u32(at + 16) : u64(at + 32);
-    if (pFilesz > 0 && pOffset <= fileSize && pFilesz <= fileSize - pOffset) return true;
+    const type = u32(at);
+    if (type === 1) { // PT_LOAD
+      const pOffset = cls === 1 ? u32(at + 4) : u64(at + 8);
+      const pFilesz = cls === 1 ? u32(at + 16) : u64(at + 32);
+      if (pFilesz > 0 && pOffset <= fileSize && pFilesz <= fileSize - pOffset) sawLoad = true;
+    } else if (type === 3) { // PT_INTERP
+      if (interpAt >= 0) return false; // more than one PT_INTERP: the kernel would not load it
+      interpAt = at;
+      const pOffset = cls === 1 ? u32(at + 4) : u64(at + 8);
+      const pFilesz = cls === 1 ? u32(at + 16) : u64(at + 32);
+      if (pFilesz < 2 || pFilesz > 4096) return false;
+      if (pOffset > n || pFilesz > n - pOffset) return false; // whole segment inside the bytes read
+      if (buf[pOffset] !== 0x2f || buf[pOffset + pFilesz - 1] !== 0) return false; // '/…\0'
+    }
   }
-  return false;
+  return sawLoad;
 }
 function isSqliteData(buf, n) {
   if (n < 100 || !buf.subarray(0, 16).equals(Buffer.from('SQLite format 3\0'))) return false;

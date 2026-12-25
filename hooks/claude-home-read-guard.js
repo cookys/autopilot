@@ -1076,7 +1076,10 @@ function ownProjectRoots(payload) {
   const cfg = seatConfigDir();
   const dirs = [];
   if (process.env.CLAUDE_PROJECT_DIR) dirs.push(path.resolve(process.env.CLAUDE_PROJECT_DIR));
-  let cur = path.resolve(payload.cwd || process.cwd());
+  // 01MAHJ9DHE0ZHNA2NJV09P8M1R: baseCwd is the tool call's starting cwd (stamped by bashDecision).
+  // Walking up from it keeps the own-project set fixed for the whole command — a cd neither adds
+  // another project's roots nor loses the caller's own.
+  let cur = path.resolve(payload.baseCwd || payload.cwd || process.cwd());
   const stop = path.resolve(home);
   for (;;) {
     dirs.push(cur);
@@ -3864,6 +3867,10 @@ function redirectScriptDecision(segment, here, depth, deadline, fullCommand) {
   return null;
 }
 function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_EXPAND_TIMEOUT_MS, forceComposed = false) {
+  // 01MAHJ9DHE0ZHNA2NJV09P8M1R: the own project is decided by the tool call's starting payload
+  // (CLAUDE_PROJECT_DIR and the cwd it started with), never by a cd inside the command. Nested
+  // calls spread this payload, so the stamp survives every depth.
+  if (payload.baseCwd === undefined) payload.baseCwd = payload.cwd || process.cwd();
   // Latch dotglob from the outer text before judging substitutions, so a glob inside $(...) sees it.
   if (depth === 0) { cmdDotglob = false; cfgDirVars.clear(); fnDefsAtDepth0 = null; payload.scriptSeen = new Map(); redefinedNames = new Set(); }
   noteRedefinitions(String(command || ''));
@@ -4019,7 +4026,12 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
       if (!target) { cwd = realOrLexical(process.env.HOME || require('node:os').homedir()); if (!hasRedir) continue; }
       else if (!/^(?:&>>?|\d*>[>|]?|\d*<)/.test(target)) {
         const p = expand(target, cwd);
-        if (configRoot(p, homes)) entered = p; else cwd = p;
+        // 01MAHJ9DHE0ZHNA2NJV09P8M1R 誤擋二: a cd into the own project's memory (or below) rides the
+        // same read exception a full-path read already gets, instead of the enter-and-block; relative
+        // paths after it keep the existing rules. The roots come from baseCwd, so a cd cannot switch
+        // projects. No other exception is consulted here.
+        const cdOwnRead = ownProjectRoots(payload).some((o) => exceptionAllows(p, o, false, process.env.AUTOPILOT_CLAUDE_HOME_EXCEPTION));
+        if (configRoot(p, homes) && !cdOwnRead) entered = p; else cwd = p;
         if (!hasRedir) continue;
       }
     }

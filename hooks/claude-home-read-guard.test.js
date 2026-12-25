@@ -3662,7 +3662,7 @@ function globSegAlts(patSeg) {
     .replace('module.exports = { handle, expand, protectedHomes, targetDecision, bashDecision, isPlainNameFind };',
       'module.exports = { handle, expand, protectedHomes, targetDecision, bashDecision, isPlainNameFind, globExpandSteps: () => globExpandSteps };');
   const stage = fs.mkdtempSync(path.join(temp, 'chrg-brace-stage-'));
-  for (const rel of ['_shared/hook-log.js', 'gates.tsv', 'lib/gate-mode.js', 'lib/gate-hint.js', 'lib/seat-tool-allowlist.json', 'gate-modes.json']) {
+  for (const rel of ['_shared/hook-log.js', '_shared/guard-progress.js', 'gates.tsv', 'lib/gate-mode.js', 'lib/gate-hint.js', 'lib/seat-tool-allowlist.json', 'gate-modes.json']) {
     const dest = path.join(stage, rel);
     fs.mkdirSync(path.dirname(dest), { recursive: true });
     fs.copyFileSync(path.join(__dirname, rel), dest);
@@ -6649,4 +6649,47 @@ test('01MAHJ9DHE0ZHNA2NJV09P8M1R locked parent of the config dir: ls <parent>/*/
   try {
     denied(call('Bash', { command: `ls ${home}/*/x` }));
   } finally { fs.readdirSync = realReaddir; }
+});
+
+// 01MAHJ9DHE0ZHNA2NJV09P8M1R 誤擋二：cd 進自己專案的 memory 目錄要照讀取例外放行；「自己的專案」
+// 只由這次工具呼叫一開始的 payload（CLAUDE_PROJECT_DIR 與起始 cwd）決定，不因同一條命令裡的 cd 改變。
+const ownMemory = path.join(home, '.claude', 'projects', ownHash, 'memory');
+const otherProject = path.join(temp, 'project-other');
+const otherHash = otherProject.replace(/[^a-zA-Z0-9]/g, '-');
+const otherMemory = path.join(home, '.claude', 'projects', otherHash, 'memory');
+fs.mkdirSync(otherProject, { recursive: true });
+fs.mkdirSync(otherMemory, { recursive: true });
+const memHeredoc = (body) => `cat > a.md <<'EOF'\n${body}\nEOF`;
+test('01MAHJ9DHE0ZHNA2NJV09P8M1R: cd into the own project memory rides the read exception', () => {
+  const allowedCases = [
+    `cd ${ownMemory} && ls`,
+    `cd ${ownMemory} && ls | head; ${memHeredoc('# note')}\necho '- a' >> MEMORY.md`,
+    `ls ${ownMemory}`,
+    `cat > ${ownMemory}/a.md <<'EOF'\n# note\nEOF`,
+  ];
+  const deniedCases = [
+    `cd ${otherMemory} && ls`,
+    `cd ${otherMemory} && ls; ${memHeredoc('# note')}`,
+    `cd ${ownMemory} && cat ../../${otherHash}/memory/x.md`,
+    `cd ${ownMemory} && cat ../../../settings.json`,
+    `cd ${ownMemory} && cat ../../../.credentials.json`,
+    `cd ${ownMemory} && echo x > ../a.jsonl`,
+    `cd ${otherProject} && cat > ${otherMemory}/a.md <<'EOF'\n# note\nEOF`,
+  ];
+  for (const projectDirEnv of [{}, { CLAUDE_PROJECT_DIR: '' }]) {
+    for (const command of allowedCases) allowed(call('Bash', { command }, projectDirEnv));
+    for (const command of deniedCases) denied(call('Bash', { command }, projectDirEnv));
+  }
+});
+test('01MAHJ9DHE0ZHNA2NJV09P8M1R: a memory dir linking elsewhere or to the config root stays denied for cd', () => {
+  const linkProject = path.join(temp, 'project-link');
+  const linkHash = linkProject.replace(/[^a-zA-Z0-9]/g, '-');
+  const linkProjectsDir = path.join(home, '.claude', 'projects', linkHash);
+  fs.mkdirSync(linkProjectsDir, { recursive: true });
+  fs.symlinkSync(otherMemory, path.join(linkProjectsDir, 'memory'));
+  fs.symlinkSync(path.join(home, '.claude'), path.join(linkProjectsDir, 'memory-root'));
+  for (const projectDirEnv of [{ CLAUDE_PROJECT_DIR: linkProject }, { CLAUDE_PROJECT_DIR: '' }]) {
+    denied(call('Bash', { command: `cd ${linkProjectsDir}/memory && ls` }, projectDirEnv));
+    denied(call('Bash', { command: `cd ${linkProjectsDir}/memory-root && ls` }, projectDirEnv));
+  }
 });

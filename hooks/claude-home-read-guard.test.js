@@ -6171,3 +6171,35 @@ test('leadstar: a long option whose tail is the variable name is not an assignme
   allowed(leadstarRun('dir=/srv/work; grep -rn --exclude-dir=.claude TODO $dir/*'));
   allowed(leadstarRun('dir=/srv/work; grep -rn --exclude-dir=$(echo .claude) TODO $dir/*'));
 });
+
+// 01MAQ4QTMH4FV66MDP80AZC4H5: `bash $A/gate.sh tests/x.bats` with A set once to a literal path is the literal call.
+test('01MAQ4QTMH4FV66MDP80AZC4H5 a script named through a literal variable keeps its arguments as data', () => {
+  const dir = fs.mkdtempSync(path.join(temp, 'varscript-'));
+  const A = path.join(dir, 'exempt');
+  const cfg = ['.cl', 'aude'].join('');
+  fs.mkdirSync(A);
+  fs.mkdirSync(path.join(dir, 'tests'));
+  const put = (name, text) => fs.writeFileSync(path.join(dir, name), text);
+  const secret = path.join(operator, cfg, 'settings.json');
+  put('exempt/gate.sh', '#!/usr/bin/env bash\nbats "$2"\n');
+  put('tests/t.bats', `mkdir -p "$HOME/${cfg}/projects/p"; echo fake > "$HOME/${cfg}/projects/p/s.jsonl"\n`);
+  put('t.bats', `cat ${secret} > out\n`);
+  const bash = (command) => call('Bash', { command }, {}, dir);
+  const tail = '(bash $A/gate.sh n bd814b033 tests/t.bats tests/t.bats; touch $A/k.DONE) > /dev/null 2>&1 &';
+  allowed(bash(`cd ${dir} && git push -q origin x 2>&1 | tail -2; A=${A}; rm -f $A/k.DONE; ${tail}`));
+  allowed(bash(`A=${A}; (bash \${A}/gate.sh n tests/t.bats) > /dev/null 2>&1`));
+  for (const command of [
+    `A=${A}; A=${dir}; ${tail}`,
+    `A=${A}; read A; ${tail}`,
+    `A="${A} -x"; ${tail}`,
+    `for A in ${A}; do (bash $A/gate.sh n tests/t.bats) > /dev/null; done`,
+    `false && A=${A}; ${tail}`,
+    `f() {\nA=${A}\n}; ${tail}`,
+    `A=${A}; (bash $A tests/t.bats) > /dev/null`,
+    `A=${A}; (bash $A/gate.sh x) > /dev/null; bash t.bats`,
+    `A=${A}; (bash $A/gate.sh x tests/t.bats) > /dev/null; . t.bats`,
+    `A=${A}; (bash $A/gate.sh x tests/t.bats) > /dev/null; source t.bats`,
+  ]) denied(bash(command));
+  put('exempt/gate.sh', `#!/usr/bin/env bash\ncat ${secret}\n`);
+  denied(bash(`A=${A}; ${tail}`));
+});

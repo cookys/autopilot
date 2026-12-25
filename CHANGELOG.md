@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- 設定目錄守門：同一命令裡用字面絕對路徑變數指到的腳本，後面的參數照字面腳本處理、腳本本身照判（Fleet-Task 01MAQ4QTMH4FV66MDP80AZC4H5，no version bump）。
 - hangar 的按鍵工具 ops-keys.sh 加進不看內文的工具名單（Fleet-Task 01MAQ4QTMH4FV66MDP80AZC4H5，no version bump）。
 - 設定目錄守門少一種誤擋（Fleet-Task 01MAKP7V4X40WFAHKSXPHECZT1，no version bump）。
 - 派工起的 claude 一律關掉自動更新（Fleet-Task 01MAD3WH9H4FGKWFCME0H944AR，no version bump）：本機審查用 `claude -p --setting-sources project` 起子行程，不讀使用者設定，帳號設定裡的「關自動更新」沒作用，15 秒後新版被裝進共用主機、釘住的舊版被清掉。`scripts/dispatch-review.sh`、`scripts/dispatch-author.sh`、`scripts/dispatch-hetero.sh` 檔頭（任何起子行程之前）各 `export DISABLE_AUTOUPDATER=1`；會清環境的起動路徑照既有寫法補帶——dispatch-hetero 的 worker `env -i` allowlist（`WORKER_ENV_ALLOWLIST_BASE`）與 cc-shim exam seal 的 bwrap `--setenv` 名單、G37 帳號層 `scripts/lib/account-env.js` 的 `ALLOW_NAMES`；其餘起 claude 的路徑靠繼承收到。三支自己起 claude 的 JS 補 `DISABLE_AUTOUPDATER: '1'`：`scripts/kimi-clean-dispatch.js`、`scripts/qualification-review-provider.js`（exam seal 的 env，經 `--setenv` 進沙箱）、`scripts/verify-tasks.js`。行為、訊息、紀錄其他不變。測試：新 `hooks/tests/dispatch-no-autoupdate.test.sh`（假 claude 實跑 review/author 的 cc-shim 斷言收到 1、hetero 假 claude 實跑 worker `env -i` 路徑、反面控制把 export 拿掉的副本變紅、三支 JS 的靜態斷言）。

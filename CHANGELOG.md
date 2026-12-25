@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- 啟用一條外部登記的推送檢查（Fleet-Task 01MAKEBFZJK854C6CSSVZQD2D9，no version bump）。
 - 設定目錄守門少幾種誤擋（Fleet-Task 01MAKP7V4X40WFAHKSXPHECZT1，no version bump）。
 - 設定目錄守門擋下時不再印出掃過的檔案內容（Fleet-Task 01MAKP7V4X40WFAHKSXPHECZT1，no version bump）。
 - 刪掉兩個空轉的 opt-in-multiplexer 登記（Fleet-Task 01M9V94HT5PSXH5PH9X1P428SF，no version bump）：`hooks.json` 的 `opt-in-multiplexer.js UserPromptSubmit`（EVENT_TABLE 該事件是空陣列）與 `opt-in-multiplexer.js PostToolUseFailure`（EVENT_TABLE 沒有這個事件）每次事件白起一支 node、零動作零輸出，登記移除（PostToolUseFailure 的 `.*` 組整組移除，同事件的 Bash、Agent|Task 組不動）；`opt-in-multiplexer.js` 本體與 EVENT_TABLE 不動，換版前未重載的舊席照舊呼叫，兩個事件名各以結束碼 0、無輸出結束。`check-hook-inventory.js` 的派生盤點不受影響（multiplexer 是基礎設施，本來就不計入各層）。新測試 `hooks/opt-in-multiplexer-events.test.js`：舊登記相容兩題（含 garbage stdin）與「每個呼叫 multiplexer 的事件在 EVENT_TABLE 都有至少一項」的涵蓋檢查，負向控制把 UserPromptSubmit 登記加回記憶體內的副本會紅。`hooks/README.md` 移除 PostToolUseFailure multiplexer 那一列；`hook-hosting.test.js`、`askpm-log.test.js` 的接線斷言跟著改。codex 鏡像以 `sync-codex-plugin-skills.sh` 同步。

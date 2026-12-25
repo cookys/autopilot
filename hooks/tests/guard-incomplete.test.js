@@ -18,7 +18,8 @@ const ROOT = path.resolve(__dirname, '..', '..');
 const DENIES = ['cn-cli-outbound-guard', 'depth0-delegate-gate']; // must finish: an unfinished call is blocked
 const GUARD = 'claude-home-read-guard'; // no longer in the set: an unfinished call is allowed with a timeout record
 const GUARDS = [...DENIES, GUARD];
-const PRE = ['--pre', 'lease-progress-emit', ...GUARDS, 'lease-reclaim-guard'];
+const PRE = ['--pre', 'lease-progress-emit', ...GUARDS, 'session-poll-warn'];
+const LATER = 'while true; do sleep 1; done && echo hi'; // session-poll-warn is loaded only for a command with sleep and while/until
 const REASON = '檢查逾時，請把命令拆短或寫明確路徑再跑';
 
 // Behaviour comes from <stem>.js.mode; the guard's reports go through the real module.
@@ -67,12 +68,12 @@ function env(b, extra = {}) {
 }
 
 function run(b, extra = {}, { tool = 'Bash', event = 'PreToolUse', wrapper } = {}) {
-  const input = JSON.stringify({ hook_event_name: event, tool_name: tool, session_id: 's', tool_input: { command: 'echo hi' } });
+  const input = JSON.stringify({ hook_event_name: event, tool_name: tool, session_id: 's', tool_input: { command: LATER } });
   return spawnSync('sh', [wrapper || path.join(b.root, 'hooks', 'fleet-hook-run.sh'), 'post-tool-chain', ...PRE], { input, env: env(b, extra), encoding: 'utf8', timeout: 60000 });
 }
 // The async twin: restoreAt runs 300 ms into the run, while the synchronous run above would already be stuck.
 function runAsync(b, extra = {}, { tool = 'Bash', event = 'PreToolUse', wrapper, restoreAt } = {}) {
-  const input = JSON.stringify({ hook_event_name: event, tool_name: tool, session_id: 's', tool_input: { command: 'echo hi' } });
+  const input = JSON.stringify({ hook_event_name: event, tool_name: tool, session_id: 's', tool_input: { command: LATER } });
   const child = spawn('sh', [wrapper || path.join(b.root, 'hooks', 'fleet-hook-run.sh'), 'post-tool-chain', ...PRE], { env: env(b, extra) });
   const timer = restoreAt ? setTimeout(restoreAt, 300) : undefined;
   let out = '', err = '';
@@ -181,22 +182,24 @@ function chainCut(root) {
     const row = rows(b).find((x) => x.result === 'chain_abort');
     assert.deepStrictEqual([row.code, row.guard], [124, undefined], 'the row names the member, not a guard');
   }, root);
-  withBox({ 'cn-cli-outbound-guard': 'exit2', 'lease-reclaim-guard': 'fifo' }, (b) => blocked(run(b, {}, { wrapper: shortLimit(b) }), 'denied, then a later member is stuck'), root);
+  withBox({ 'cn-cli-outbound-guard': 'exit2', 'session-poll-warn': 'fifo' }, (b) => blocked(run(b, {}, { wrapper: shortLimit(b) }), 'denied, then a later member is stuck'), root);
 }
 test('the whole chain is cut: blocked when a guard that must finish is stuck or said no', () => chainCut(ROOT));
 
 test('all guards passed: a later member that is stuck, killed, timed out or crashed blocks nothing', () => {
-  for (const mode of ['fifo', 'sigkill']) withBox({ 'lease-reclaim-guard': mode }, (b) => {
+  for (const mode of ['fifo', 'sigkill']) withBox({ 'session-poll-warn': mode }, (b) => {
     passes(run(b, {}, { wrapper: shortLimit(b) }), mode);
     assert.strictEqual(rows(b).find((x) => x.result === 'chain_abort').guard, undefined);
   });
-  for (const chain of ['1', '0']) withBox({ 'lease-reclaim-guard': 'spin' }, (b) => {
+  for (const chain of ['1', '0']) withBox({ 'session-poll-warn': 'spin' }, (b) => {
     const r = run(b, { ...SHORT, AUTOPILOT_HOOK_CHAIN: chain });
     passes(r, 'timeout');
-    assert.match(r.stderr, /lease-reclaim-guard timed out after 500ms/);
-    assert.strictEqual(rows(b).find((x) => x.gate === 'lease-reclaim-guard').why, 'timeout');
+    assert.match(r.stderr, /session-poll-warn timed out after 500ms/);
+    // session-poll-warn is an observer (gates-nongate.txt), so it writes no member row of its own;
+    // the timeout is visible in the chain's stderr line above, and the call still passes.
+    assert.deepStrictEqual(rows(b).filter((x) => x.gate === 'session-poll-warn'), []);
   });
-  withBox({ 'lease-reclaim-guard': 'throw' }, (b) => passes(run(b), 'crash'));
+  withBox({ 'session-poll-warn': 'throw' }, (b) => passes(run(b), 'crash'));
 });
 
 test('depth0: once the part that must finish is judged, the rest may time out or crash', () => {
@@ -210,7 +213,7 @@ test('the guards that must finish run first; normal verdicts and texts stay', ()
     const r = run(b);
     assert.deepStrictEqual([r.status, r.stdout], [0, '']);
     assert.deepStrictEqual(fs.readFileSync(path.join(b.base, 'order'), 'utf8').trim().split('\n'),
-      ['cn-cli-outbound-guard', 'depth0-delegate-gate', 'lease-progress-emit', GUARD, 'lease-reclaim-guard']);
+      ['cn-cli-outbound-guard', 'depth0-delegate-gate', 'lease-progress-emit', GUARD, 'session-poll-warn']);
     assert.deepStrictEqual(rows(b).filter((x) => /incomplete|abort/.test(x.result) || x.why), []);
   });
   withBox({ 'claude-home-read-guard': 'deny' }, (b) => assert.strictEqual(decision(run(b)).permissionDecisionReason, 'stub said no'));

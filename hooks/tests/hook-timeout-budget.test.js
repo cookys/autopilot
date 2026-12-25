@@ -101,12 +101,16 @@ test('registered_not_shorter_than_wrapper', () => {
   assert.strictEqual(budgetViolations({ command: direct, timeout: 2 }, script).length, 1);
   assert.strictEqual(budgetViolations({ command: direct, timeout: 3 }, script).length, 0);
   assert.strictEqual(budgetViolations({ command: '"$HOME/bin/fleet-hookq" some-guard', timeout: 5 }, script).length, 1, 'no timeout at all');
-  // The direct calls inside a real registration are seen as well, not only its wrapper starts.
-  const mixed = limited.filter((entry) => entry.command.includes('fleet-hookq'));
-  assert.ok(mixed.length >= 1);
-  for (const entry of mixed) {
-    assert.strictEqual(commandPaths(entry.command, script).filter((p) => p.via === 'hookq').length, 2, 'the probe and the call');
-  }
+  // The direct calls inside a registration are seen as well, not only its wrapper starts.
+  // Fixed sample in the shape of the retired no-op-rerun-guard registration (the hookq probe,
+  // then the hookq call, then the fallback to the outer wrapper) — no live registration calls
+  // fleet-hookq any more, so the sample stands in.
+  const sample = 'q="${FLEET_HOOKQ_BIN:-$HOME/.local/share/fleet/current/bin/fleet-hookq}"; '
+    + 'if timeout -k 0.2 1 "$q" no-op-rerun-guard >/dev/null 2>&1; then "$q" no-op-rerun-guard; '
+    + 'else sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh no-op-rerun-guard; fi';
+  const samplePaths = commandPaths(sample, script);
+  assert.strictEqual(samplePaths.filter((p) => p.via === 'hookq').length, 2, 'the probe and the call');
+  assert.strictEqual(samplePaths.filter((p) => p.via === 'wrapper').length, 1, 'the outer fallback');
 });
 
 // ---- runtime tests: temp plugin root, temp home/state/tmp, fake hookq / fleet-hook / guard ----

@@ -304,7 +304,7 @@ To enable the **session-handoff** snapshot feature (write a machine handoff on `
 
 ### Enabling opt-in hooks
 
-The 15 **opt-in** hooks (Tier B — accumulator, askpm-log, askpm-remind, batch-format, branch-protection, check-console, commit-secret-scan, design-quality, exec-boundary, large-file-warner, orchestrator-edit-gate, per-turn-gate, pm-output-cap, session-summary, test-runner; `scripts/check-hook-inventory.js` is the source of truth) are wired in the plugin's `hooks.json` but **default-OFF**. As of v2.26.2 you enable them via `~/.autopilot/config.json` — **not** by copying anything into your `settings.json` (where `${CLAUDE_PLUGIN_ROOT}` would not expand):
+The 16 **opt-in** hooks (Tier B — accumulator, bash-workdir-prefix, batch-format, branch-protection, check-console, commit-secret-scan, design-quality, exec-boundary, large-file-warner, per-turn-gate, plan-gap-hint, pm-output-cap, reload-watch, session-summary, test-runner, work-order-adopt; `scripts/check-hook-inventory.js` is the source of truth) are wired in the plugin's `hooks.json` but **default-OFF**. As of v2.26.2 you enable them via `~/.autopilot/config.json` — **not** by copying anything into your `settings.json` (where `${CLAUDE_PLUGIN_ROOT}` would not expand):
 
 ```json
 { "hooks": { "branch-protection": true, "commit-secret-scan": true, "test-runner": true } }

@@ -712,4 +712,75 @@ run_hook dispatch-model-guard.js "$PAYLOAD_NO_TRIO"
 assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "fable without trio-seat still requires Model-Reason"
 assert_contains "$__RUN_STDOUT" "Model-Reason:" "unmarked fable denial names Model-Reason"
 
+# ── RT(1) non-Claude chair inherit pin (moved from agent-dispatch-shed.test.sh, batch-C teardown 2026-12-25) ──
+# resolveSubagentModel moved verbatim to hooks/lib/chair.js: the haiku row exists only with a Claude chair.
+SHED_INHERIT_PROMPT=$'Engine: sonnet\nRole: inventory\nSize: S\nLane: alpha\nInventory files.'
+resolve_model() { # $1 chair family
+  AUTOPILOT_CHAIR_FAMILY="$1" node -e '
+    const { resolveSubagentModel } = require(process.argv[1]);
+    process.stdout.write(String(resolveSubagentModel({ prompt: process.argv[2] })));
+  ' "$REPO_ROOT/hooks/lib/chair.js" "$SHED_INHERIT_PROMPT" 2>/dev/null
+}
+assert_eq "$(resolve_model local)" "inherit" "rt-1: local chair, no model -> inherit"
+assert_eq "$(resolve_model glm-5)" "inherit" "rt-1: non-Claude chair, no model -> inherit"
+assert_eq "$(resolve_model claude)" "haiku" "rt-1: Claude chair keeps the haiku row"
+
+# End-to-end through this hook: non-Claude chair + no explicit model -> allow + updatedInput.model=inherit
+# (the rewrite agent-dispatch-shed used to own), same output shape as the retired shed hook.
+PAYLOAD_INHERIT='{"tool_name":"Agent","tool_input":{"prompt":"Engine: sonnet\nRole: inventory\nSize: S\nLane: alpha\nInventory files."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
+AUTOPILOT_CHAIR_FAMILY=glm-5 run_hook dispatch-model-guard.js "$PAYLOAD_INHERIT"
+assert_eq 0 "$__RUN_EXIT" "rt-1-e2e-exit"
+assert_contains "$__RUN_STDOUT" '"permissionDecision":"allow"' "rt-1-e2e-allow"
+assert_contains "$__RUN_STDOUT" '"model":"inherit"' "rt-1-e2e: non-Claude chair, no model -> inherit pin"
+assert_not_contains "$__RUN_STDOUT" '"model":"sonnet"' "rt-1-e2e: no sonnet rewrite on a non-Claude chair"
+
+# Explicit model on the call is never rewritten (non-Claude chair included).
+PAYLOAD_INHERIT_EXPLICIT='{"tool_name":"Agent","tool_input":{"model":"haiku","prompt":"Engine: sonnet\nRole: inventory\nSize: S\nLane: alpha\nInventory files."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
+AUTOPILOT_CHAIR_FAMILY=glm-5 run_hook dispatch-model-guard.js "$PAYLOAD_INHERIT_EXPLICIT"
+assert_not_contains "$__RUN_STDOUT" "updatedInput" "rt-1-e2e: explicit model untouched on a non-Claude chair"
+
+# Claude chair keeps the worker-level sonnet default (no inherit pin).
+AUTOPILOT_CHAIR_FAMILY=claude run_hook dispatch-model-guard.js "$PAYLOAD_INHERIT"
+assert_contains "$__RUN_STDOUT" '"model":"sonnet"' "rt-1-e2e: Claude chair keeps the sonnet default"
+
+# A deny still wins over the pin (mechanical reroute on the PM seat runs before the model default).
+AUTOPILOT_SEAT_ROLE=pm AUTOPILOT_CHAIR_FAMILY=glm-5 run_hook dispatch-model-guard.js "$PAYLOAD_INHERIT"
+assert_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "rt-1-e2e: deny wins over the inherit pin"
+
+# Negative control: mutant guard without the pin step -> the first e2e case goes RED, the real hook stays GREEN.
+# The mutant runs from a hooks/ copy so its relative requires (./lib, ./_shared, ../scripts) keep resolving.
+MUTANT_HOOKS="$TEST_TMP/mutant-hooks"
+mkdir -p "$MUTANT_HOOKS"
+cp -a "$HOOKS_DIR/." "$MUTANT_HOOKS/"
+ln -sfn "$REPO_ROOT/scripts" "$TEST_TMP/scripts"
+node -e '
+  const fs = require("fs");
+  const src = fs.readFileSync(process.argv[1], "utf8");
+  const mutated = src.replace("if (!chairIsClaude()) {", "if (false) { // mutant: inherit pin removed");
+  if (mutated === src) process.exit(2);
+  fs.writeFileSync(process.argv[1], mutated, "utf8");
+' "$MUTANT_HOOKS/dispatch-model-guard.js"
+assert_eq "$?" 0 "rt-1: built no-inherit-pin mutant"
+MUTANT_OUT="$(AUTOPILOT_CHAIR_FAMILY=glm-5 HOME="$HOOK_HOME" TMPDIR="$HOOK_TMPDIR" CLAUDE_PLUGIN_ROOT="$REPO_ROOT" AUTOPILOT_STATE_DIR="$TEST_TMP/btr-state" node "$MUTANT_HOOKS/dispatch-model-guard.js" <<< "$PAYLOAD_INHERIT")"
+assert_not_contains "$MUTANT_OUT" '"model":"inherit"' "rt-1: negative-control RED without the pin step"
+assert_contains "$MUTANT_OUT" '"model":"sonnet"' "rt-1: mutant falls through to the sonnet default (ran at all)"
+AUTOPILOT_CHAIR_FAMILY=glm-5 run_hook dispatch-model-guard.js "$PAYLOAD_INHERIT"
+assert_contains "$__RUN_STDOUT" '"model":"inherit"' "rt-1: GREEN on the real hook"
+
+# rmgateD2 (2026-12-25): the seat allow used to exit before the inherit pin, so a non-Claude
+# seat on a non-Claude chair never got the model rewrite. Pin now runs first; the worker-level
+# inherit hint is kept on the pin path.
+ANTHROPIC_MODEL=glm-5 AUTOPILOT_CHAIR_FAMILY=glm-5 run_hook dispatch-model-guard.js "$PAYLOAD_INHERIT"
+assert_eq 0 "$__RUN_EXIT" "rt-1-e2e-seat-exit"
+assert_contains "$__RUN_STDOUT" '"permissionDecision":"allow"' "rt-1-e2e-seat: non-Claude seat on a non-Claude chair is allowed"
+assert_contains "$__RUN_STDOUT" '"model":"inherit"' "rt-1-e2e-seat: non-Claude seat + non-Claude chair, no model -> updatedInput.model=inherit"
+assert_not_contains "$__RUN_STDOUT" '"model":"sonnet"' "rt-1-e2e-seat: no sonnet rewrite on the seat+chair pin path"
+assert_contains "$__RUN_STDERR" "預設 worker 等級 inherit" "rt-1-e2e-seat: worker-level inherit hint kept"
+# A Claude chair keeps the pre-rmgateD2 output verbatim: advisory only, no updatedInput rewrite.
+ANTHROPIC_MODEL=glm-5 AUTOPILOT_CHAIR_FAMILY=claude run_hook dispatch-model-guard.js "$PAYLOAD_INHERIT"
+assert_eq 0 "$__RUN_EXIT" "rt-1-e2e-claude-chair-exit"
+assert_not_contains "$__RUN_STDOUT" '"updatedInput"' "rt-1-e2e: Claude chair, non-Claude seat output unchanged (no rewrite)"
+assert_contains "$__RUN_STDERR" "預設 worker 等級 inherit" "rt-1-e2e: Claude chair, non-Claude seat keeps the inherit advisory"
+assert_not_contains "$__RUN_STDOUT" '"model":"inherit"' "rt-1-e2e: Claude chair, non-Claude seat never pins inherit"
+
 finalize_test

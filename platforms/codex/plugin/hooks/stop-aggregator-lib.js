@@ -53,14 +53,13 @@ const CLASS_ORDER = ['safety', 'consistency', 'backlog'];
 // (state of the work and the reply), then backlog (M1: pm-backlog-stop-gate; it must stay last).
 const MEMBERS = [
   'native-msg-record', // safety
-  'redo-on-reject', 'owner-question-guard', 'askpm-remind', 'context-land-gate', 'per-turn-gate', 'pm-p0-stop-gate', // consistency
+  'redo-on-reject', 'askpm-remind', 'context-land-gate', 'per-turn-gate', 'pm-p0-stop-gate', // consistency
   'pm-backlog-stop-gate', // backlog (M1): must stay last
 ];
-// timeoutMs mirrors the member's former hooks.json timeout (owner-question-guard had none; R8 caps the fleet-reading members at 3 s: their own fleet budget is 1 s).
+// timeoutMs mirrors the member's former hooks.json timeout (R8 caps the fleet-reading members at 3 s: their own fleet budget is 1 s).
 const META = {
   'native-msg-record': { cls: 'safety', timeoutMs: 5000 },
   'redo-on-reject': { cls: 'consistency', timeoutMs: 5000 },
-  'owner-question-guard': { cls: 'consistency', timeoutMs: 3000 },
   'askpm-remind': { cls: 'consistency', timeoutMs: 5000 },
   'context-land-gate': { cls: 'consistency', timeoutMs: 5000 },
   'per-turn-gate': { cls: 'consistency', timeoutMs: 60000 },

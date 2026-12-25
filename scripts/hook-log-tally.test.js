@@ -59,7 +59,7 @@ const fixture = [
   row('depth0-delegate-gate', 'read-counter', null, 4), // no outcome field -> none
   row('depth0-delegate-gate', 'read-counter', 'block', 5), // duplicate tuple -> count 2 (constant-control)
   row('fleet-send-work-order-guard', 'send-work-order', 'block', 20), // outside the window
-  row('no-op-rerun-guard', 'noop', 'hit', 1),
+  row('sample-hook', 'noop', 'hit', 1),
   JSON.stringify({ hook: 'depth0-delegate-gate', rule: `secret note ${FAKE_PATH}`, decision: 'block', intercepted: true, outcome: 'appeal', at: iso(NOW - DAY_MS) }),
   JSON.stringify({ hook: 'foreign-outcome-guard', rule: 'foreign', decision: 'warn', intercepted: false, outcome: 'maybe', at: iso(NOW - DAY_MS) }), // foreign outcome -> unknown
   '{torn line',
@@ -89,7 +89,7 @@ test('counts by hook x rule x outcome inside the window; out-of-window rows are 
   // Constant-count control: the duplicate read-counter/block tuple must count 2 while
   // bash-rewrite/override stays a singleton — an accumulator hardwired to 1 goes red here.
   assert.strictEqual(find('depth0-delegate-gate', 'read-counter', 'block').n, 2, 'duplicate tuple counts 2');
-  assert.strictEqual(find('no-op-rerun-guard', 'noop', 'hit').n, 1);
+  assert.strictEqual(find('sample-hook', 'noop', 'hit').n, 1);
   assert.strictEqual(counts.some((c) => c.hook === 'fleet-send-work-order-guard'), false);
   // The text table renders the same window header.
   const t = run(['--file', logFile, '--now', iso(NOW)]);
@@ -215,7 +215,7 @@ test('filtered-torn-count: --hook keeps the torn-line skipped count (the main fi
   // Malformed rows are counted BEFORE the hook filter (filtered-torn-count).
   const unfiltered = json(run(['--file', logFile, '--now', iso(NOW), '--json']));
   assert.strictEqual(unfiltered.skipped, 2, 'torn line + out-of-window row');
-  const filtered = json(run(['--file', logFile, '--now', iso(NOW), '--json', '--hook', 'no-op-rerun-guard']));
+  const filtered = json(run(['--file', logFile, '--now', iso(NOW), '--json', '--hook', 'sample-hook']));
   assert.strictEqual(filtered.rows, 1, 'the hook row is kept');
   assert.strictEqual(filtered.skipped, 1, 'the torn line is still counted with --hook');
   // A filter that matches nothing keeps the torn count too.
@@ -225,11 +225,11 @@ test('filtered-torn-count: --hook keeps the torn-line skipped count (the main fi
 });
 
 test('--hook filters; --days and usage errors behave', () => {
-  const r = run(['--file', logFile, '--now', iso(NOW), '--json', '--hook', 'no-op-rerun-guard']);
+  const r = run(['--file', logFile, '--now', iso(NOW), '--json', '--hook', 'sample-hook']);
   assert.strictEqual(r.status, 0);
   const { counts } = json(r);
   assert.strictEqual(counts.length, 1);
-  assert.strictEqual(counts[0].hook, 'no-op-rerun-guard');
+  assert.strictEqual(counts[0].hook, 'sample-hook');
   assert.strictEqual(run(['--file', logFile, '--days', '0']).status, 2);
   assert.strictEqual(run(['--file', logFile, '--now', 'garbage']).status, 2);
   assert.strictEqual(run(['--bogus']).status, 2);
@@ -299,10 +299,10 @@ test('negative control: without the torn-count the --hook filter loses the torn 
   test.after(() => { fs.rmSync(mutDir, { recursive: true, force: true }); });
   const bad = path.join(mutDir, 'hook-log-tally-torn-mutated.js');
   fs.writeFileSync(bad, mutated);
-  const m = json(run(['--file', logFile, '--now', iso(NOW), '--json', '--hook', 'no-op-rerun-guard'], bad));
+  const m = json(run(['--file', logFile, '--now', iso(NOW), '--json', '--hook', 'sample-hook'], bad));
   assert.strictEqual(m.skipped, 0, 'mutated copy loses the torn-line count under --hook');
   // The real script on the same fixture keeps it (green half of the control).
-  const real = json(run(['--file', logFile, '--now', iso(NOW), '--json', '--hook', 'no-op-rerun-guard']));
+  const real = json(run(['--file', logFile, '--now', iso(NOW), '--json', '--hook', 'sample-hook']));
   assert.strictEqual(real.skipped, 1, 'real script counts the torn line under --hook');
 });
 

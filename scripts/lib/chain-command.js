@@ -98,12 +98,17 @@ function parseChainCommand(cmd) {
 // hooks/dirty-protected-paths.js (01M9V94HT5PSXH5PH9X1P428SF): it execs the .js with the
 // original stdin on every path it cannot prove silent, so the line unwraps to the same
 // node command and still counts as the hook.
+// `sh <p>hooks/pm-intake-a.sh` is the pure-sh PM-seat prefilter in front of
+// hooks/pm-intake-a.js: it execs the .js with the original stdin unless the seat is
+// not PM, so the line unwraps to the same node command and still counts as the hook.
 function unwrapHookCommand(cmd) {
   if (typeof cmd !== 'string') return '';
   const pf = cmd.match(/^(\s*)sh\s+("(?:[^"]*\/)?hooks\/stop-aggregator-prefilter\.sh"|(?:[^\s"]*\/)?hooks\/stop-aggregator-prefilter\.sh)([\s\S]*)$/);
   if (pf) return `${pf[1]}node ${pf[2].replace('hooks/stop-aggregator-prefilter.sh', 'hooks/stop-aggregator.js')}${pf[3]}`;
   const dt = cmd.match(/^(\s*)sh\s+("(?:[^"]*\/)?hooks\/dirty-protected-paths\.sh"|(?:[^\s"]*\/)?hooks\/dirty-protected-paths\.sh)([\s\S]*)$/);
   if (dt) return `${dt[1]}node ${dt[2].replace('hooks/dirty-protected-paths.sh', 'hooks/dirty-protected-paths.js')}${dt[3]}`;
+  const pi = cmd.match(/^(\s*)sh\s+("(?:[^"]*\/)?hooks\/pm-intake-a\.sh"|(?:[^\s"]*\/)?hooks\/pm-intake-a\.sh)([\s\S]*)$/);
+  if (pi) return `${pi[1]}node ${pi[2].replace('hooks/pm-intake-a.sh', 'hooks/pm-intake-a.js')}${pi[3]}`;
   const direct = cmd.match(/^(\s*)q="\$\{FLEET_HOOKQ_BIN:-[^"]*\/fleet-hookq\}";\s*if \[\s*"\$\{AUTOPILOT_HOOKQ:-1\}" = 0 \]\s*\|\|\s*\[\s*"\$\{FLEET_HOOK_OFF:-\}" = 1 \]\s*\|\|\s*\[\s*!\s*-x\s*"\$q"\s*\];\s*then exec sh \$\{CLAUDE_PLUGIN_ROOT\}\/hooks\/fleet-hook-run\.sh [A-Za-z0-9_-]+;\s*fi;\s*p=\$\(timeout -k 0\.2 0\.5 "\$q" --capabilities <\/dev\/null 2>\/dev\/null\);\s*s=\$\?;\s*if \[\s*"\$s" -ne 0\s*\];\s*then export AUTOPILOT_HOOKQ=0;\s*export FLEET_HOOK_RUN_BUDGET_MS=1900;\s*exec sh \$\{CLAUDE_PLUGIN_ROOT\}\/hooks\/fleet-hook-run\.sh [A-Za-z0-9_-]+;\s*fi;\s*\[\s*"\$p"\s*=\s*wrapper-duties\/1\s*\]\s*\|\|\s*\{\s*export AUTOPILOT_HOOKQ=0;\s*(?:^|[\s;&|({])exec sh \$\{CLAUDE_PLUGIN_ROOT\}\/hooks\/fleet-hook-run\.sh [A-Za-z0-9_-]+;\s*\};\s*i=\$\(cat; printf \.\);\s*i=\$\{i%\.\};\s*printf %s "\$i"\s*\|\s*timeout -k 0\.2 1\.8 "\$q"\s+([A-Za-z0-9_-]+)(?=[\s;])([^;]*);\s*r=\$\?;\s*case \$r in 0\|2\) exit \$r;; esac;/);
   if (direct) {
     const args = direct[3].trim();

@@ -296,7 +296,7 @@ function readStdin() {
   catch { try { return fs.readFileSync('/dev/stdin', 'utf8'); } catch { return ''; } }
 }
 
-// Formerly parallel PostToolUse registrations (reload-watch and no-op-rerun-guard now register separately via fleet-hook-run.sh for fleet-hookq), in registration order (the `--parallel` set). Only hooks that finish all
+// Formerly parallel PostToolUse registrations (reload-watch now registers separately via fleet-hook-run.sh), in registration order (the `--parallel` set). Only hooks that finish all
 // their work synchronously belong here: the executor takes a returned load as completion, so a pending timer or I/O
 // would be lost. context-budget (own exit listener), subagent-refill, native-msg-flush, work-order-adopt and
 // lease-progress-emit (async/spawning code in their require closure) keep their own hooks.json registration.
@@ -325,35 +325,24 @@ const PRE_SPEC = {
   'opt-in-multiplexer': { matcher: '.*', timeoutMs: 5000, args: ['PreToolUse'] },
   'lease-progress-emit': bashPre('.*', 10000),
   'bash-workdir-prefix': bashPre('Bash', 5000),
-  'pm-terminal-call-guard': bashPre('Bash|mcp__fleet__task_cancel|mcp__fleet__task_accept|mcp__fleet__task_reject', 5000),
-  'class-close-guard': bashPre('Bash|mcp__fleet__task_result', 5000),
-  'patrol-retire-guard': bashPre('Bash|CronDelete', 5000),
-  'decision-gate-guard': bashPre('Bash|mcp__fleet__send', 5000),
-  'decision-recall-guard': bashPre('Bash|mcp__fleet__send|mcp__fleet__reply', 8000),
   'cn-cli-outbound-guard': bashPre('Bash', 5000),
   'depth0-delegate-gate': bashPre('Bash', 5000),
   'claude-home-read-guard': bashPre('Read|Grep|Glob|Bash|Edit|Write|MultiEdit|NotebookEdit', 5000),
   'seat-test-direct-log': bashPre('Bash', 5000),
-  'session-poll-warn': bashPre('CronCreate|ScheduleWakeup|Bash', 5000),
-  'lease-reclaim-guard': bashPre('.*', 5000)
+  'session-poll-warn': bashPre('CronCreate|ScheduleWakeup|Bash', 5000)
 };
 // literal list: scripts/check-hook-inventory.js reads it as text; post-tool-chain-pre.test.js pins it to PRE_SPEC's keys
 const PRE_MEMBERS = [
   'opt-in-multiplexer', 'lease-progress-emit',
-  'bash-workdir-prefix', 'pm-terminal-call-guard', 'class-close-guard', 'patrol-retire-guard',
-  'decision-gate-guard', 'decision-recall-guard', 'cn-cli-outbound-guard', 'depth0-delegate-gate',
-  'claude-home-read-guard', 'seat-test-direct-log', 'session-poll-warn', 'lease-reclaim-guard'
+  'bash-workdir-prefix', 'cn-cli-outbound-guard', 'depth0-delegate-gate',
+  'claude-home-read-guard', 'seat-test-direct-log', 'session-poll-warn'
 ];
 // hookcpu5: Bash-command prefilter. A PRE member that is registered for Bash but only acts on a command carrying certain
-// words is not loaded or run at all when the command lacks them (module load + lex was the CPU, ~36 rows per window for
-// decision-gate-guard / class-close-guard). Each predicate is a NECESSARY condition: it is the member's own first gate (or a
-// superset of it), tested on the command with quotes/backslashes removed so `f"leet" se'nd'` still counts. Every doubt runs
-// the member. A skipped member writes no pass row. AUTOPILOT_PRE_PREFILTER=0 is the rollback switch.
+// words is not loaded or run at all when the command lacks them (module load + lex was the CPU). Each predicate is a
+// NECESSARY condition: it is the member's own first gate (or a superset of it), tested on the command with quotes/backslashes
+// removed so `f"leet" se'nd'` still counts. Every doubt runs the member. A skipped member writes no pass row.
+// AUTOPILOT_PRE_PREFILTER=0 is the rollback switch.
 const PRE_BASH_NEEDS = {
-  'decision-gate-guard': (c) => c.includes('fleet') && c.includes('send'),
-  'decision-recall-guard': (c) => c.includes('fleet') && (c.includes('send') || c.includes('reply')),
-  'class-close-guard': (c) => c.includes('fleet') && c.includes('task') && (c.includes('result') || c.includes('close')),
-  'patrol-retire-guard': (c) => c.includes('systemctl'),
   'seat-test-direct-log': (c) => c.includes('bats') || c.includes('cargo') || c.includes('npm') || c.includes('yarn'),
   'session-poll-warn': (c) => c.includes('sleep') && (c.includes('while') || c.includes('until')),
 };
@@ -603,7 +592,7 @@ function guardTracker(stems, note, stdin) {
     settle(stem, r) {
       const v = state.get(stem);
       if (!v) {
-        // Not a must-finish guard (e.g. decision-recall-guard): the result passes through as is.
+        // Not a must-finish guard: the result passes through as is.
         // In observe mode one that died anyway still leaves the flag below for the results loop;
         // these members have no settled report, so there is no "already judged" exception.
         if (seatCap.observeIncomplete(stem) && (r.timedOut || (r.code !== 0 && r.code !== 2))) {

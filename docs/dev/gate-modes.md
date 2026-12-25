@@ -9,7 +9,7 @@
 | subagent-refill | Stop 路徑已移除 | off | 2168 |
 | bash-launch-guard | `hooks/depth0-delegate-gate.js`（不是獨立註冊；2026-12-23 起只剩秘密輸出、tmux 預設 server、遞迴 rm 三類規則，rm 規則不看這張表。三類在 gates-registry.tsv 各有一列：`depth0-secret-print`、`depth0-tmux-server`、`depth0-recursive-delete`，各自算 14 天到期與停用；`depth0-delegate-gate` 本列只是 hard_exempt 載體，讓執行器照常叫起 hook） | off | 見 gate-block-count |
 | owner-question-guard | `hooks/owner-question-guard.js` | log | 1309 |
-| size-m-plan | `hooks/fleet-send-work-order-guard.js` | log | 見 gate-block-count |
+| size-m-plan | 守門已移除（2026-12-25），id 保留在 RETIRED_LOG_IDS | off | 不適用 |
 | bash-footgun-guard | `hooks/depth0-delegate-gate.js`（zsh 規則已於 2026-12-23 刪除，id 保留在 RETIRED_LOG_IDS） | log | 見 gate-block-count |
 | tmux-server-guard | `hooks/lib/gate-mode.js` `judgeTmux`，由 depth0 呼叫（depth0 現在唯一使用此表的規則） | block | 見 gate-block-count |
 | pm-terminal-call-guard | `hooks/pm-terminal-call-guard.js`（只放寬 hub 狀態未知與管線寫法） | log | 見 gate-block-count |

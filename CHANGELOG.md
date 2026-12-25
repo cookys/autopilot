@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- 拆掉 fleet-send-work-order-guard（含選用的 pm-dispatch-plan-guard）：send／reply／task_comment／dispatch 不再檢查訊息裡的真正設定目錄路徑，dispatch 不再要求 Size／Plan；沒重載外掛的席位傳進舊名字時直接放行，operator-quote-source-guard 照常。`fleet-replay.js --mode guard` 一併移除（Fleet-Task 01MAKP7V4X40WFAHKSXPHECZT1，no version bump）。
 - 拆掉三支沒有真擋過的守門（mcp-health、config-protection、fleet-stop）：沒重開的席位拿到的是直接放行的空殼，設定檔裡留著舊開關不會出錯，要退回就用上一版（Fleet-Task 01MAKR2MQWD241R4T6S3KGD50Q，no version bump）。
 - 訊息紀錄的 Stop 掃描改成有時間預算（Fleet-Task 01MAKQK7M6B8X0KF897WM3HM6Q，no version bump）：`scanTranscriptLines` 找換行改走 `Buffer.indexOf`，並新增選用參數 `needle`（位元組預過濾，不含該行的不轉字串、不呼叫 `onLine`）與 `stopAt`（每讀完一塊檢查，超過就停在最後一個完整行、回 `stopped: true`；停在行中間會先把那一行讀完才算數，不跳行也不在原地重播同一塊，每次呼叫至少推進一個塊）。`native-msg-record` 的 Stop 路徑帶 `needle: 'queued_command'` 與行程起點加 2000 毫秒的 `stopAt`（`AUTOPILOT_NATIVE_MSG_SCAN_MS` 只接受正整數、供測試縮短），提早停也寫進度、下個回合從那裡接，超時本身不擋回合；敏感請求擋下、超長行回報與無新項目不讀紀錄檔照舊。
 

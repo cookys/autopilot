@@ -18,8 +18,10 @@ function run(hook, payload, logFile, home = fs.mkdtempSync(path.join(tmp, 'home-
   if (logFile) env.AUTOPILOT_HOOK_LOG = logFile; else delete env.AUTOPILOT_HOOK_LOG;
   return spawnSync('node', [path.join(HOOKS, hook)], { input: JSON.stringify(payload), env, encoding: 'utf8' });
 }
-const workOrder = { tool_name: 'mcp__fleet__send', tool_input: { to: 'a/b/c', content: '請做 X 然後回報' } };
-const fact = { tool_name: 'mcp__fleet__send', tool_input: { to: 'a/b/c', content: 'fyi 純資訊', fyi: true } };
+// Carrier for the hook-log mechanics below: depth0-delegate-gate's default-server tmux deny (gate table: block).
+// `to` is not a Bash field; it is here so the recipient column of callFields stays covered.
+const blockedA = { tool_name: 'Bash', tool_input: { command: 'tmux kill-server', to: 'a/b/c' } };
+const blockedB = { tool_name: 'Bash', tool_input: { command: 'tmux kill-session -t x', to: 'a/b/c' } };
 const lines = (f) => fs.readFileSync(f, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
 
 test('logDecision writes one line with hook, rule, decision, intercepted, at', () => {
@@ -56,50 +58,23 @@ test('negative control: unwritable path makes logDecision throw', () => {
     { path: path.join(tmp, 'no-such-dir', 'x.jsonl') }));
 });
 
-test('fleet-send-work-order-guard logs block with intercepted=true', () => {
-  const f = path.join(tmp, 'fleet.jsonl');
-  const r = run('fleet-send-work-order-guard.js', workOrder, f);
-  assert.strictEqual(r.status, 0);
-  assert.match(r.stdout, /deny/);
-  const [row] = lines(f);
-  assert.strictEqual(row.hook, 'fleet-send-work-order-guard');
-  assert.strictEqual(row.rule, 'send-work-order');
-  assert.strictEqual(row.decision, 'block');
-  assert.strictEqual(row.intercepted, true);
-});
-
-test('fleet-send-work-order-guard logs allow with intercepted=false', () => {
-  const f = path.join(tmp, 'fleet-allow.jsonl');
-  const r = run('fleet-send-work-order-guard.js', fact, f);
-  assert.strictEqual(r.status, 0);
-  const [row] = lines(f);
-  assert.strictEqual(row.decision, 'allow');
-  assert.strictEqual(row.intercepted, false);
-});
-
-test('fleet guard exits non-zero when the log path is unwritable (never silent)', () => {
-  const r = run('fleet-send-work-order-guard.js', workOrder, path.join(tmp, 'missing', 'x.jsonl'));
-  assert.notStrictEqual(r.status, 0);
-  assert.match(r.stderr, /hook-log: cannot record/);
-});
-
 test('default-on: no env at all appends one line under the sandbox HOME state dir', () => {
   const home = fs.mkdtempSync(path.join(tmp, 'home-default-'));
   const file = path.join(home, '.local', 'state', 'autopilot', 'hook-log.jsonl');
   assert.ok(!fs.existsSync(file));
-  const r = run('fleet-send-work-order-guard.js', workOrder, null, home);
+  const r = run('depth0-delegate-gate.js', blockedA, null, home);
   assert.strictEqual(r.status, 0);
   assert.match(r.stdout, /deny/);
   assert.strictEqual(lines(file).length, 1);
-  run('fleet-send-work-order-guard.js', fact, null, home);
+  run('depth0-delegate-gate.js', blockedB, null, home);
   assert.strictEqual(lines(file).length, 2);
 });
 
 test('default path honours XDG_STATE_HOME', () => {
   const home = fs.mkdtempSync(path.join(tmp, 'home-xdg-'));
   const xdg = path.join(home, 'xdg');
-  const r = spawnSync('node', [path.join(HOOKS, 'fleet-send-work-order-guard.js')], {
-    input: JSON.stringify(fact), encoding: 'utf8',
+  const r = spawnSync('node', [path.join(HOOKS, 'depth0-delegate-gate.js')], {
+    input: JSON.stringify(blockedA), encoding: 'utf8',
     env: { ...process.env, HOME: home, XDG_STATE_HOME: xdg, AUTOPILOT_HOOK_LOG: '' },
   });
   assert.strictEqual(r.status, 0);
@@ -108,7 +83,7 @@ test('default path honours XDG_STATE_HOME', () => {
 
 test('AUTOPILOT_HOOK_LOG=off writes nothing', () => {
   const home = fs.mkdtempSync(path.join(tmp, 'home-off-'));
-  const r = run('fleet-send-work-order-guard.js', workOrder, 'off', home);
+  const r = run('depth0-delegate-gate.js', blockedA, 'off', home);
   assert.strictEqual(r.status, 0);
   assert.ok(!fs.existsSync(path.join(home, '.local', 'state', 'autopilot', 'hook-log.jsonl'))); // guard-stats may still create .local
 });
@@ -116,7 +91,7 @@ test('AUTOPILOT_HOOK_LOG=off writes nothing', () => {
 test('negative control: default path that cannot be created exits non-zero', () => {
   const home = fs.mkdtempSync(path.join(tmp, 'home-ro-'));
   fs.writeFileSync(path.join(home, '.local'), 'a file, so .local/state cannot be created');
-  const r = run('fleet-send-work-order-guard.js', workOrder, null, home);
+  const r = run('depth0-delegate-gate.js', blockedA, null, home);
   assert.notStrictEqual(r.status, 0);
   assert.match(r.stderr, /hook-log: cannot record/);
 });
@@ -136,14 +111,14 @@ test('depth0 gate logs decisions, and fails loudly on unwritable path', () => {
   assert.notStrictEqual(bad.status, 0);
 });
 
-test('tool and recipient are logged for a fleet send; absent or non-string values are omitted', () => {
+test('tool and recipient are logged for a call; absent or non-string values are omitted', () => {
   const f = path.join(tmp, 'fields.jsonl');
-  run('fleet-send-work-order-guard.js', workOrder, f);
-  run('fleet-send-work-order-guard.js', fact, f);
+  run('depth0-delegate-gate.js', blockedA, f);
+  run('depth0-delegate-gate.js', blockedB, f);
   for (const row of lines(f)) {
-    assert.strictEqual(row.tool, 'mcp__fleet__send');
+    assert.strictEqual(row.tool, 'Bash');
     assert.strictEqual(row.recipient, 'a/b/c');
-    assert.ok(!JSON.stringify(row).includes('純資訊'), 'message content is never logged');
+    assert.ok(!JSON.stringify(row).includes('tmux kill'), 'command text is never logged');
   }
   const g = path.join(tmp, 'fields-omit.jsonl');
   logDecision({ hook: 'depth0-delegate-gate', rule: 'r', decision: 'warn', intercepted: false, tool: 7, recipient: '' }, { path: g });
@@ -154,20 +129,20 @@ test('hook-log.jsonl and guard-stats.jsonl automatically include session, tool, 
   const sentinel = 'CANARY_RAW_SECRET_PAYLOAD_XYZZY_42';
   const payloadA = {
     session_id: 'sess-fields-001',
-    tool_name: 'mcp__fleet__send',
+    tool_name: 'Bash',
     tool_input: {
       z_meta: { b: 2, a: [1, { d: sentinel, c: true }] },
       to: 'a/b/c',
-      content: `fyi 純資訊 ${sentinel}`,
-      fyi: true,
+      command: `tmux kill-server ${sentinel}`,
+      timeout: 1000,
     },
   };
   const payloadB = {
     session_id: 'sess-fields-001',
-    tool_name: 'mcp__fleet__send',
+    tool_name: 'Bash',
     tool_input: {
-      fyi: true,
-      content: `fyi 純資訊 ${sentinel}`,
+      timeout: 1000,
+      command: `tmux kill-server ${sentinel}`,
       to: 'a/b/c',
       z_meta: { a: [1, { c: true, d: sentinel }], b: 2 },
     },
@@ -186,8 +161,8 @@ test('hook-log.jsonl and guard-stats.jsonl automatically include session, tool, 
   delete env.AUTOPILOT_SESSION_ID;
   delete env.XDG_STATE_HOME;
 
-  const rA = spawnSync('node', [path.join(HOOKS, 'fleet-send-work-order-guard.js')], { input: JSON.stringify(payloadA), env, encoding: 'utf8' });
-  const rB = spawnSync('node', [path.join(HOOKS, 'fleet-send-work-order-guard.js')], { input: JSON.stringify(payloadB), env, encoding: 'utf8' });
+  const rA = spawnSync('node', [path.join(HOOKS, 'depth0-delegate-gate.js')], { input: JSON.stringify(payloadA), env, encoding: 'utf8' });
+  const rB = spawnSync('node', [path.join(HOOKS, 'depth0-delegate-gate.js')], { input: JSON.stringify(payloadB), env, encoding: 'utf8' });
   assert.strictEqual(rA.status, 0, rA.stderr);
   assert.strictEqual(rB.status, 0, rB.stderr);
 
@@ -203,7 +178,7 @@ test('hook-log.jsonl and guard-stats.jsonl automatically include session, tool, 
 
   for (const row of [...logRows, ...statsRows]) {
     assert.strictEqual(row.session, 'sess-fields-001');
-    assert.strictEqual(row.tool, 'mcp__fleet__send');
+    assert.strictEqual(row.tool, 'Bash');
     assert.ok(row.digest && typeof row.digest === 'object', 'digest object present');
     assert.deepStrictEqual(Object.keys(row.digest).sort(), ['len', 'sha16']);
     assert.match(row.digest.sha16, /^[0-9a-f]{16}$/);

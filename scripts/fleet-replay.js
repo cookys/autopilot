@@ -3,14 +3,13 @@
 
 // fleet-replay.js — offline replay of fleet inbox/sent JSONL messages through:
 //   1. scripts/pm-switchboard.js (`classifyItem`) for switchboard rule evaluation
-//   2. hooks/fleet-send-work-order-guard.js (`decide`) for PM send work-order guard evaluation
 //
 // Reads only local JSONL/JSON files and writes to stdout / local --out dir.
 // Never makes network or fleet calls. Node built-ins only.
 //
 // Usage:
-//   node scripts/fleet-replay.js --input <file.jsonl> [--mode switchboard|guard]
-//                                [--operator <addr>...] [--pm <addr>...] [--member <addr>]
+//   node scripts/fleet-replay.js --input <file.jsonl> [--mode switchboard]
+//                                [--operator <addr>...] [--member <addr>]
 //                                [--tasks <tasks.json>] [--out <dir>] [--human]
 //
 // Exit codes: 0 ok | 1 runtime error | 2 CLI usage or unreadable input.
@@ -20,9 +19,7 @@ const path = require('path');
 const { classifyItem } = require('./pm-switchboard.js');
 
 const SWITCHBOARD_SCHEMA = 'autopilot.fleet-replay.switchboard/1';
-const GUARD_SCHEMA = 'autopilot.fleet-replay.guard/1';
 const SAMPLE_LIMIT_SWITCHBOARD = 50;
-const SAMPLE_LIMIT_GUARD_EACH = 3;
 const TOP_FROM_LIMIT = 20;
 const ONE_HOUR_MS = 3600 * 1000;
 const TASK_LINE_RE = /^\s*(?:[-*]\s*)?(?:task|task[-_]id|fleet[-_]task)\s*[:=：]\s*(\S+)\s*$/im;
@@ -36,15 +33,14 @@ function usageError(message) {
 function usageText() {
   return [
     'Usage:',
-    '  node scripts/fleet-replay.js --input <file.jsonl> [--mode switchboard|guard]',
-    '                               [--operator <addr>...] [--pm <addr>...] [--member <addr>]',
+    '  node scripts/fleet-replay.js --input <file.jsonl> [--mode switchboard]',
+    '                               [--operator <addr>...] [--member <addr>]',
     '                               [--tasks <tasks.json>] [--out <dir>] [--human]',
     '',
     'Options:',
     '  --input <file.jsonl>    Local JSONL file of fleet messages (required)',
-    '  --mode <mode>           switchboard (default) or guard',
+    '  --mode <mode>           switchboard (default, the only mode)',
     '  --operator <addr>       Operator sender address or * glob (repeatable)',
-    '  --pm <addr>             Extra PM sender address or * glob for guard mode (repeatable)',
     '  --member <addr>         PM handle for waiting_on / PM sender matching (default: pm--claude)',
     '  --tasks <tasks.json>    Optional task metadata JSON for task_result auto-accept checks',
     '  --out <dir>             Directory for deterministic sample JSONL files',
@@ -59,7 +55,6 @@ function parseArgs(argv) {
     input: null,
     mode: 'switchboard',
     operators: [],
-    pms: [],
     member: 'pm--claude',
     tasksFile: null,
     outDir: null,
@@ -82,7 +77,7 @@ function parseArgs(argv) {
       if (!val) throw usageError('--input requires a file path');
       opts.input = path.resolve(val);
     } else if (arg === '--mode') {
-      if (i + 1 >= argv.length || !argv[i + 1]) throw usageError('--mode requires switchboard or guard');
+      if (i + 1 >= argv.length || !argv[i + 1]) throw usageError('--mode requires switchboard');
       opts.mode = argv[++i].trim().toLowerCase();
     } else if (arg.startsWith('--mode=')) {
       opts.mode = arg.slice('--mode='.length).trim().toLowerCase();
@@ -93,13 +88,6 @@ function parseArgs(argv) {
       const val = arg.slice('--operator='.length).trim();
       if (!val) throw usageError('--operator requires an address pattern');
       opts.operators.push(val);
-    } else if (arg === '--pm') {
-      if (i + 1 >= argv.length || !argv[i + 1]) throw usageError('--pm requires an address pattern');
-      opts.pms.push(argv[++i].trim());
-    } else if (arg.startsWith('--pm=')) {
-      const val = arg.slice('--pm='.length).trim();
-      if (!val) throw usageError('--pm requires an address pattern');
-      opts.pms.push(val);
     } else if (arg === '--member') {
       if (i + 1 >= argv.length || !argv[i + 1]) throw usageError('--member requires a handle');
       opts.member = argv[++i].trim();
@@ -129,8 +117,8 @@ function parseArgs(argv) {
   if (!opts.input) {
     throw usageError('missing required --input <file.jsonl>');
   }
-  if (opts.mode !== 'switchboard' && opts.mode !== 'guard') {
-    throw usageError(`invalid --mode "${opts.mode}" (expected switchboard or guard)`);
+  if (opts.mode !== 'switchboard') {
+    throw usageError(`invalid --mode "${opts.mode}" (expected switchboard)`);
   }
   return opts;
 }
@@ -181,18 +169,6 @@ function matchesAny(addr, matchers) {
   const low = String(addr || '').trim().toLowerCase();
   if (!low || matchers.length === 0) return false;
   return matchers.some((fn) => fn(low));
-}
-
-function isPmSender(from, opts = {}) {
-  const raw = String(from || '').trim().toLowerCase();
-  if (!raw) return false;
-  if (opts.pmMatchers && matchesAny(raw, opts.pmMatchers)) return true;
-  const noSess = raw.replace(/@[^/]*$/, '');
-  const tail = noSess.includes('/') ? noSess.slice(noSess.lastIndexOf('/') + 1) : noSess;
-  if (tail === 'pm' || tail.startsWith('pm--')) return true;
-  const member = String(opts.member || '').trim().toLowerCase();
-  if (member && (raw === member || noSess === member || tail === member)) return true;
-  return false;
 }
 
 function normalizeTaskRecord(raw, fallbackTaskId) {
@@ -643,146 +619,6 @@ function replaySwitchboard(messages, opts = {}) {
   };
 }
 
-function loadGuardDecide() {
-  const hookPath = path.resolve(__dirname, '..', 'hooks', 'fleet-send-work-order-guard.js');
-  if (!fs.existsSync(hookPath)) {
-    throw usageError(`work-order guard hook not found at ${hookPath}`);
-  }
-  return require(hookPath).decide;
-}
-
-function buildGuardSendInput(msg) {
-  const body = extractBody(msg);
-  const to = msg && typeof msg.to === 'string'
-    ? msg.to
-    : (msg && typeof msg.recipient === 'string'
-      ? msg.recipient
-      : (msg && typeof msg.target === 'string' ? msg.target : ''));
-  return {
-    tool_name: 'mcp__fleet__send',
-    tool_input: {
-      content: body,
-      fyi: Boolean(msg && msg.fyi === true),
-      to,
-    },
-  };
-}
-
-function renderGuardReviewMarkdown(denySample, allowSample) {
-  const lines = [
-    '# Guard 誤殺人工標記樣本（Misfire judgement is human）',
-    '',
-    '請人工審閱以下 `deny`（疑似派工阻擋）與 `allow`（放行）抽樣訊息，勾選是否誤殺（misfire）：',
-    '- `deny` 樣本若其實是純通知／非派工，請標記 `[x] 誤殺 (false_positive)`。',
-    '- `allow` 樣本若其實是偷偷派工，請標記 `[x] 漏放 (false_negative)`。',
-    '',
-  ];
-
-  const appendGroup = (title, rows, promptLabel) => {
-    lines.push(`## ${title}（${rows.length} 筆）`, '');
-    if (rows.length === 0) {
-      lines.push('（無樣本）', '');
-      return;
-    }
-    for (let i = 0; i < rows.length; i += 1) {
-      const r = rows[i];
-      lines.push(
-        `### ${i + 1}. \`${r.message_id || '(no-id)'}\` — decision=${r.decision}`,
-        `- 判定標記：\`[ ] 正常 (ok)\`  \`[ ] ${promptLabel}\``,
-        `- 阻擋原因：${r.reason || '（放行，無阻擋原因）'}`,
-        `- 內容前 120 字：\`${String(r.body120 || '').replace(/[\r\n]+/g, ' ').replace(/`/g, "'")}\``,
-        '- 備註：',
-        '',
-      );
-    }
-  };
-
-  appendGroup('Deny 抽樣', denySample, '誤殺 (false_positive)');
-  appendGroup('Allow 抽樣', allowSample, '漏放 (false_negative)');
-  return `${lines.join('\n')}\n`;
-}
-
-function replayGuard(messages, opts = {}) {
-  messages = messages.map(normalizeInboxMessage);
-  const decideFn = typeof opts.decideFn === 'function' ? opts.decideFn : loadGuardDecide();
-  const pmMatchers = buildMatchers(opts.pms || []);
-  const member = opts.member || 'pm--claude';
-  const badLines = Number.isInteger(opts.bad_lines) ? opts.bad_lines : 0;
-
-  let evaluated = 0;
-  let skipped = 0;
-  const denyRecords = [];
-  const allowRecords = [];
-  const denyByReason = {};
-
-  for (const msg of messages) {
-    const kind = msg && typeof msg.kind === 'string' ? msg.kind.trim().toLowerCase() : '';
-    const from = msg && typeof msg.from === 'string' ? msg.from : '';
-    if ((kind !== 'chat' && kind !== 'dispatch') || !isPmSender(from, { pmMatchers, member })) {
-      skipped += 1;
-      continue;
-    }
-
-    evaluated += 1;
-    const hookInput = buildGuardSendInput(msg);
-    // Pass clean env so host AUTOPILOT_* off-knobs cannot disable offline rule evaluation.
-    const res = decideFn(hookInput, {});
-    const messageId = msg && msg.message_id != null ? String(msg.message_id) : '';
-    const body120 = hookInput.tool_input.content.slice(0, 120);
-
-    if (res && res.hookSpecificOutput && res.hookSpecificOutput.permissionDecision === 'deny') {
-      const reason = String(res.hookSpecificOutput.permissionDecisionReason || 'denied');
-      denyByReason[reason] = (denyByReason[reason] || 0) + 1;
-      denyRecords.push({
-        message_id: messageId,
-        decision: 'deny',
-        reason,
-        body120,
-      });
-    } else {
-      allowRecords.push({
-        message_id: messageId,
-        decision: 'allow',
-        reason: null,
-        body120,
-      });
-    }
-  }
-
-  let samplesInfo = null;
-  if (opts.outDir) {
-    const outDir = path.resolve(opts.outDir);
-    const denySample = deterministicSample(denyRecords, SAMPLE_LIMIT_GUARD_EACH);
-    const allowSample = deterministicSample(allowRecords, SAMPLE_LIMIT_GUARD_EACH);
-    const sampleFile = path.join(outDir, 'guard-sample.jsonl');
-    const reviewFile = path.join(outDir, 'guard-sample-review.md');
-    writeJsonl(sampleFile, [...denySample, ...allowSample]);
-    fs.mkdirSync(outDir, { recursive: true });
-    fs.writeFileSync(reviewFile, renderGuardReviewMarkdown(denySample, allowSample), 'utf8');
-    samplesInfo = {
-      dir: outDir,
-      sample_file: sampleFile,
-      review_file: reviewFile,
-      deny_count: denySample.length,
-      allow_count: allowSample.length,
-    };
-  }
-
-  return {
-    schema: GUARD_SCHEMA,
-    mode: 'guard',
-    total_messages: messages.length,
-    bad_lines: badLines,
-    evaluated,
-    skipped,
-    allow_count: allowRecords.length,
-    deny_count: denyRecords.length,
-    deny_by_reason: denyByReason,
-    human_judgement_note: 'Misfire judgement is human: inspect guard-sample.jsonl and mark guard-sample-review.md for false positives/negatives.',
-    samples: samplesInfo,
-  };
-}
-
 function formatHumanSwitchboard(report) {
   const pct = (n) => `${(n * 100).toFixed(2)}%`;
   const opText = report.operator_patterns.length === 0
@@ -836,27 +672,6 @@ function formatHumanSwitchboard(report) {
   return lines.join('\n');
 }
 
-function formatHumanGuard(report) {
-  const lines = [
-    '=== Fleet Work-Order Guard 離線重播報告 ===',
-    `總有效訊息：${report.total_messages} | 壞行 (bad_lines)：${report.bad_lines}`,
-    `受測 PM chat/dispatch：${report.evaluated} | 略過：${report.skipped}`,
-    `放行 (allow)：${report.allow_count} | 阻擋 (deny)：${report.deny_count}`,
-    '',
-    '依阻擋原因統計：',
-  ];
-  const entries = Object.entries(report.deny_by_reason);
-  if (entries.length === 0) {
-    lines.push('  （無阻擋）');
-  } else {
-    for (const [reason, count] of entries) {
-      lines.push(`  - ${count} 筆：${reason}`);
-    }
-  }
-  lines.push('', '人工誤殺判斷：Misfire judgement is human — 請檢視 guard-sample.jsonl 與 guard-sample-review.md 並標記誤殺/漏放。');
-  return lines.join('\n');
-}
-
 function runCli(argv = process.argv.slice(2)) {
   const opts = parseArgs(argv);
   if (opts.help) {
@@ -871,23 +686,16 @@ function runCli(argv = process.argv.slice(2)) {
   }
 
   const parsed = parseJsonl(raw);
-  const report = opts.mode === 'guard'
-    ? replayGuard(parsed.messages, {
-      bad_lines: parsed.bad_lines,
-      pms: opts.pms,
-      member: opts.member,
-      outDir: opts.outDir,
-    })
-    : replaySwitchboard(parsed.messages, {
-      bad_lines: parsed.bad_lines,
-      operators: opts.operators,
-      member: opts.member,
-      tasksFile: opts.tasksFile,
-      outDir: opts.outDir,
-    });
+  const report = replaySwitchboard(parsed.messages, {
+    bad_lines: parsed.bad_lines,
+    operators: opts.operators,
+    member: opts.member,
+    tasksFile: opts.tasksFile,
+    outDir: opts.outDir,
+  });
 
   if (opts.human) {
-    return opts.mode === 'guard' ? formatHumanGuard(report) : formatHumanSwitchboard(report);
+    return formatHumanSwitchboard(report);
   }
   return JSON.stringify(report, null, 2);
 }
@@ -910,23 +718,17 @@ if (require.main === module) {
 
 module.exports = {
   SWITCHBOARD_SCHEMA,
-  GUARD_SCHEMA,
   SAMPLE_LIMIT_SWITCHBOARD,
-  SAMPLE_LIMIT_GUARD_EACH,
   parseArgs,
   parseJsonl,
   compileAddressMatcher,
-  isPmSender,
   mapMessageToSwitchboardItem,
   normalizeInboxMessage,
   classOfDecision,
   computeWakesPerHour,
   deterministicSample,
   verdictForRatio,
-  buildGuardSendInput,
   replaySwitchboard,
-  replayGuard,
   formatHumanSwitchboard,
-  formatHumanGuard,
   runCli,
 };

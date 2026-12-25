@@ -30,7 +30,7 @@ Rule for every Stop member, whatever its class: an unknown state never holds a S
 | `decision-gate-guard` | PreToolUse | action-guard | not changed in C1 to C5 | C6 |
 | `dispatch-model-guard` | PreToolUse | action-guard | not changed in C1 to C5 | C6 |
 | `subagent-budget` | PreToolUse | reminder (advises, counts) | not changed in C1 to C5 | C6 |
-| `fleet-send-work-order-guard`, `depth0-delegate-gate`, `no-op-rerun-guard`, `patrol-retire-guard`,  `cn-cli-outbound-guard` | PreToolUse | action-guard | judge the call itself or local files; not changed in C1 to C5 | not touched |
+| `depth0-delegate-gate`, `no-op-rerun-guard`, `patrol-retire-guard`,  `cn-cli-outbound-guard` | PreToolUse | action-guard | judge the call itself or local files; not changed in C1 to C5 | not touched |
 | `pm-p0-stop-gate` (P0 gate) | Stop | reminder | allow and log `unknown_allow`; a stalled P0 is a hint, never a block | C2 |
 | `pm-backlog-stop-gate` (acceptance backlog, wait_untyped, open asks) | Stop | reminder | allow and log `unknown_allow`; RED items are a hint (wake turn) or a systemMessage (operator turn), never a block | C2 |
 | `subagent-refill` (child start/end report + opt-in `subagent-refill-hint`) | SubagentStop, dispatch PreToolUse, SubagentStart | reminder (refill hint opt-in) | no longer on Stop, UserPromptSubmit or PostToolUse; child start/end outbox reporting and Fleet-Task registration stay default-on (Tier A, local files only); refill calculation, advisory hint queuing, and PreToolUse refill/pressure-stop delivery are default-off behind opt-in sub-stem `subagent-refill-hint` (`hooks.subagent-refill-hint` / `AUTOPILOT_HOOK_SUBAGENT_REFILL_HINT=1`); when enabled, an unreadable console writes one audit line and no hint | C3 + subagent-refill-hint opt-in |

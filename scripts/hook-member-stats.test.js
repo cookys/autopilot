@@ -223,8 +223,8 @@ test('pairs new {session, tool, digest: {sha16, len}} rows within 60s across gua
 
   fs.writeFileSync(path.join(dir, 'hook-log.jsonl'), [
     // Exact 60s boundary match on hook-log.jsonl
-    { at: iso(0), hook: 'fleet-send-work-order-guard', decision: 'block', intercepted: true, session: 's9', tool: 'mcp__fleet__send', digest: { sha16: '0123456789abcdef', len: 64 } },
-    { at: iso(60000), hook: 'fleet-send-work-order-guard', decision: 'allow', intercepted: false, session: 's9', tool: 'mcp__fleet__send', digest: { sha16: '0123456789abcdef', len: 64 } },
+    { at: iso(0), hook: 'commit-secret-scan', decision: 'block', intercepted: true, session: 's9', tool: 'Bash', digest: { sha16: '0123456789abcdef', len: 64 } },
+    { at: iso(60000), hook: 'commit-secret-scan', decision: 'allow', intercepted: false, session: 's9', tool: 'Bash', digest: { sha16: '0123456789abcdef', len: 64 } },
   ].map(r => JSON.stringify(r)).join('\n') + '\n');
 
   const env = { HOME: home, AUTOPILOT_LIVE_DIR: path.join(home, 'live'), PATH: process.env.PATH };
@@ -232,45 +232,36 @@ test('pairs new {session, tool, digest: {sha16, len}} rows within 60s across gua
     '--days', '2', '--json'], { env }));
   const get = name => report.members.find(r => r.member === name);
   assert.deepEqual(get('exec-boundary').retry, { matched: 1, total: 5, ratio: 0.2 });
-  assert.deepEqual(get('fleet-send-work-order-guard').retry, { matched: 1, total: 1, ratio: 1 });
+  assert.deepEqual(get('commit-secret-scan').retry, { matched: 1, total: 1, ratio: 1 });
 
   const md = execFileSync(process.execPath, [path.join(__dirname, 'hook-member-stats.js'), '--days', '2'], { env, encoding: 'utf8' });
   assert.match(md, /exec-boundary：1\/5（20\.0%）/);
-  assert.match(md, /fleet-send-work-order-guard：1\/1（100\.0%）/);
+  assert.match(md, /commit-secret-scan：1\/1（100\.0%）/);
 });
 
 test('e2e: real guard-stats emitted by hook-log armStats pairs cleanly in hook-member-stats', t => {
+  const { spawnSync } = require('node:child_process');
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hook-e2e-pair-'));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
-  // 3154cc728b (p0-audit-w3-hooks, 單 01MA7RFXMA8ZG3DVJ1KD75PP69) removed the
-  // work-order blocking from fleet-send-work-order-guard, so the block→allow
-  // transition now goes through the still-live dispatch Size check: the same
-  // dispatch (same session, tool, tool_input => same digest) is blocked with
-  // the pm-dispatch-plan-guard opt-in on and allowed with it off.
-  const pmwork = path.join(home, 'pmwork');
-  fs.mkdirSync(path.join(pmwork, '.git'), { recursive: true });
-  fs.writeFileSync(path.join(pmwork, '.git', 'HEAD'), 'ref: refs/heads/develop\n');
-  fs.mkdirSync(path.join(pmwork, '.claude'), { recursive: true });
-  fs.writeFileSync(path.join(pmwork, '.claude', 'console.json'),
-    JSON.stringify({ schema: 'autopilot.console/1', mode: 'program' }));
   const env = { HOME: home, AUTOPILOT_LIVE_DIR: path.join(home, 'live'), PATH: process.env.PATH };
-  const hook = path.join(__dirname, '..', 'hooks', 'fleet-send-work-order-guard.js');
-  const payload = JSON.stringify({
-    session_id: 'e2e-pair-session',
-    cwd: pmwork,
-    tool_name: 'mcp__fleet__dispatch',
-    tool_input: { to: 'a/b/c', task: 'Engine: claude | Role: implementer | Lane: e2e\n\nE2E_CANARY_NO_LEAK' },
-  });
-  // First call: opt-in on, no Size -> blocked by guard
-  execFileSync(process.execPath, [hook], { input: payload, env: { ...env, AUTOPILOT_HOOK_PM_DISPATCH_PLAN_GUARD: '1' }, encoding: 'utf8' });
-  // Second call: opt-in off, same digest -> allowed
-  execFileSync(process.execPath, [hook], { input: payload, env, encoding: 'utf8' });
+  const hook = path.join(__dirname, '..', 'hooks', 'large-file-warner.js');
+  const big = path.join(home, 'E2E_CANARY_NO_LEAK.bin');
+  const payload = JSON.stringify({ session_id: 'e2e-pair-session', tool_name: 'Read', tool_input: { file_path: big } });
+  const run = () => spawnSync(process.execPath, [hook],
+    { input: payload, env: { ...env, AUTOPILOT_HOOK_LARGE_FILE_WARNER: '1' }, encoding: 'utf8', timeout: 30000 });
+  // First call: the file is over the 2MB limit -> blocked. Second: same input, file now small -> allowed.
+  fs.writeFileSync(big, Buffer.alloc(3 * 1024 * 1024));
+  const blocked = run();
+  assert.equal(blocked.status, 2, blocked.stderr);
+  fs.writeFileSync(big, 'small');
+  const allowed = run();
+  assert.equal(allowed.status, 0, allowed.stderr);
 
   const statsRaw = fs.readFileSync(path.join(home, '.local/state/autopilot/guard-stats.jsonl'), 'utf8');
   assert.ok(!statsRaw.includes('E2E_CANARY_NO_LEAK'));
 
   const report = JSON.parse(execFileSync(process.execPath, [path.join(__dirname, 'hook-member-stats.js'),
-    '--days', '2', '--json'], { env }));
-  const row = report.members.find(r => r.member === 'fleet-send-work-order-guard');
+    '--days', '2', '--json'], { env, timeout: 30000 }));
+  const row = report.members.find(r => r.member === 'large-file-warner');
   assert.deepEqual(row.retry, { matched: 1, total: 1, ratio: 1 });
 });

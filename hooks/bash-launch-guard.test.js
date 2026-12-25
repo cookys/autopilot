@@ -871,6 +871,15 @@ const lsRemoteDenied = [
   // only 2>&1 and 2>/dev/null are allowed: any other redirection (output, append, 2>, input) is not a filter
   'git ls-remote origin | sort >out | grep token', 'git ls-remote origin | cut -f2 >>out | grep token',
   'git ls-remote origin | sort 2>err | grep token',
+  // closed form: an option value that the shell expands into several words (brace / glob) no longer matches
+  'git ls-remote origin | sort -k {1,list} | grep token', 'git ls-remote origin | cut -f {1,list} | grep token',
+  'git ls-remote origin | cut -f [1l]* | grep token', 'git ls-remote origin | sort -k{1,list} | grep token',
+  // closed form: a redirection or process substitution glued onto an option no longer matches
+  'git ls-remote origin | cut -f1<list | grep token', 'git ls-remote origin | sort -k1>out | grep token',
+  'git ls-remote origin | sort -t :<list | grep token', 'git ls-remote origin | cut --output-delimiter=>(export) -f1 | grep token',
+  // closed form: a delimiter / separator outside the one-character set, and a value that is a file operand
+  "git ls-remote origin | cut -d'{' | grep token", "git ls-remote origin | sort -t '*' | grep token",
+  'git ls-remote origin | sort -k 1 list | grep token', 'git ls-remote origin | cut -f 1 list | grep token',
 ];
 test('secret-print: a literal-remote ls-remote is a name list; the rest of the line is judged as before', () => {
   const rules = require(RULES_FILE);

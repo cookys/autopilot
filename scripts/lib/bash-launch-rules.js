@@ -1034,38 +1034,42 @@ function pipeStage(segText, kind = unknownKind) {
   if (name === 'ls') return 'source';
   if (name === 'find') return rest.some((a, k) => /^-(?:exec|ok)/.test(a) || (/^-printf$/.test(a) && (rest[k + 1] || '').includes('$'))) ? null : 'source';
   if (name === 'git') return gitStage(rest);
-  // cut/sort/wc on piped stdin reorder, cut or count the lines they receive and print nothing else. Only the
-  // listed options are allowed: any other flag (an output name sort -o / --out=, a file list wc --files0-from,
-  // a GNU long-option abbreviation, …) reads or writes other data: judged. A file operand, input from a file (<)
-  // and every word after -- are names, not a filter.
+  // cut/sort/wc on piped stdin reorder, cut or count the lines they receive and print nothing else. Closed form:
+  // every word must be exactly one of the listed options (its value glued on, or a following word) or one of the
+  // two stderr sinks. A file operand, `--`, any unlisted option (sort -o / --out=, wc --files0-from, cut
+  // --output-delimiter=, …) or any other redirection reads or writes other data: judged.
   if (['cut', 'sort', 'wc'].includes(name)) {
-    for (const a of rest) if (/\$|`/.test(a)) return null; // an option, value or redirection target that expands at run time
-    let file = false;
-    let afterDd = false;
+    const FIELDS = /^[0-9,-]+$/; // cut -f/-c/-b: a list of fields/characters/bytes
+    const KEY = /^[0-9.,bdfghinrMRV]+$/; // sort -k: a key spec
+    const SEP = /^[-\/:,.=_ \t]$/; // cut -d / sort -t: exactly one delimiter character
+    // true: the word is a complete option. a RegExp: the option takes a following word that must match it.
+    // null: an unlisted option.
+    const opt = (a) => {
+      if (name === 'cut') {
+        if (a === '-s' || /^-[fcb][0-9,-]+$/.test(a) || /^-d[-\/:,.=_ \t]$/.test(a)) return true; // value glued on
+        if (/^-[fcb]$/.test(a)) return FIELDS; // value follows
+        if (a === '-d') return SEP;
+        return null;
+      }
+      if (name === 'sort') {
+        if (/^-[bdfghiMnRruVzcCm]+$/.test(a) || /^--(?:reverse|unique|numeric-sort|version-sort|stable)$/.test(a)) return true;
+        if (/^-k[0-9.,bdfghinrMRV]+$/.test(a) || /^-t[-\/:,.=_ \t]$/.test(a)) return true; // value glued on
+        if (a === '-k') return KEY;
+        if (a === '-t') return SEP;
+        return null;
+      }
+      if (/^-[clmwL]+$/.test(a) || a === '--lines' || a === '--words' || a === '--bytes' || a === '--chars') return true;
+      return null;
+    };
     for (let i = 0; i < rest.length; i += 1) {
       const a = rest[i];
-      const redirect = REDIR_RE.exec(a);
-      if (redirect) { if (a !== '2>&1' && a !== '2>/dev/null') return null; continue; }
-      if (!afterDd && a === '--') { afterDd = true; continue; } // after -- every word is a file name
-      if (!afterDd && a.startsWith('-')) {
-        const ok = name === 'cut'
-          ? a === '-s' || a === '--complement' || /^-[bcdf]/.test(a) || /^(?:--output-delimiter|--delimiter|--fields|--characters|--bytes)=/.test(a)
-          : name === 'sort'
-            ? /^-[bdfghiMnRrsuVzcCm]+$/.test(a) || /^-[kSt]/.test(a) || /^(?:--key|--field-separator)=/.test(a)
-              || ['--reverse', '--unique', '--numeric-sort', '--version-sort', '--stable'].includes(a)
-            : /^-[clmwL]+$/.test(a) || ['--lines', '--words', '--bytes', '--chars'].includes(a);
-        if (!ok) return null;
-        const valueLetters = name === 'cut' ? 'bcdf' : name === 'sort' ? 'kSt' : '';
-        if (a.length === 2 && valueLetters.includes(a[1])) {
-          const v = rest[i + 1];
-          if (v === undefined || REDIR_RE.test(v)) return null; // the value must be a present, non-redirection word
-          i += 1; // the value follows
-        }
-        continue;
-      }
-      file = true;
+      if (a === '2>&1' || a === '2>/dev/null') continue;
+      if (REDIR_RE.test(a) || !a.startsWith('-')) return null; // any other redirection, or a file operand
+      const v = opt(a);
+      if (v === null) return null;
+      if (v !== true) { i += 1; const n = rest[i]; if (n === undefined || !v.test(n)) return null; } // the value follows
     }
-    return file ? null : 'filter';
+    return 'filter';
   }
   if (SECRET_GREP.has(name)) {
     const scope = grepScope(name, rest);

@@ -95,6 +95,23 @@ proc_row_fast() {
   pf_seat=${pf_seat%%@*}
   pf_seat=${pf_seat##*/}
   [ -n "$pf_seat" ] || pf_seat=${FLEET_SEAT:-}
+  # The seat name is free text from the environment: quote and backslash are escaped, control characters dropped.
+  case $pf_seat in
+    *[\"\\]*|*[[:cntrl:]]*)
+      pf_left=$pf_seat
+      pf_seat=
+      while [ -n "$pf_left" ]; do
+        pf_tail=${pf_left#?}
+        pf_c=${pf_left%"$pf_tail"}
+        pf_left=$pf_tail
+        case $pf_c in
+          [\"\\]) pf_seat=$pf_seat\\$pf_c ;;
+          [[:cntrl:]]) ;;
+          *) pf_seat=$pf_seat$pf_c ;;
+        esac
+      done
+      ;;
+  esac
   case $pf_event in '') pf_event=null ;; *) pf_event="\"$pf_event\"" ;; esac
   # The tool name is cut out of the payload, not parsed: anything but a plain name would break the JSON line.
   case $pf_tool in ''|*[!A-Za-z0-9_.:-]*) pf_tool=null ;; *) pf_tool="\"$pf_tool\"" ;; esac

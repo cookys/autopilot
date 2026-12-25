@@ -200,6 +200,7 @@ function capture(fn, options = {}) {
   };
 
   let timedOut = false;
+  let threw = false; // fn itself threw (process.exit is not a throw)
   let capState = null;
   let restoreSyncChild = null;
   const memberBody = () => {
@@ -213,9 +214,11 @@ function capture(fn, options = {}) {
         if (e instanceof MemberExit) {
           code = e.code;
         } else if (options.script) {
+          threw = true;
           code = 1;
           err.push(Buffer.from(`${e && e.stack ? e.stack : e}\n`));
         } else {
+          threw = true;
           code = 0;
           err.push(Buffer.from(`post-tool-chain: member fail-open: ${e && e.message ? e.message : e}\n`));
         }
@@ -249,7 +252,7 @@ function capture(fn, options = {}) {
     process.exit = realExit;
     restoreProcess(snap);
   }
-  return { code, out: Buffer.concat(out), err: Buffer.concat(err), timedOut };
+  return { code, out: Buffer.concat(out), err: Buffer.concat(err), timedOut, threw };
 }
 
 /**
@@ -268,12 +271,12 @@ function runChain({ stdin, members = MEMBERS, load, writeOut, writeErr } = {}) {
   const held = []; // pure additionalContext objects, merged into one after the last member (BL-0304)
   for (const stem of members) {
     if (optInSet.has(stem) && !optIn.isEnabled(stem, { config: userConfig })) continue;
-    require('./_shared/proc-row.js').member(stem); // ran in this process: named in the proc row
     const r = capture(() => {
       const mod = loader(stem);
       if (!mod || typeof mod.runHook !== 'function') throw new Error(`${stem} exports no runHook`);
       return mod.runHook(text);
     });
+    if (!r.threw) require('./_shared/proc-row.js').member(stem); // ran in this process: named in the proc row
     const ctx = r.out.length ? parsePureContext(r.out) : null;
     if (ctx) held.push({ out: r.out, ...ctx });
     else if (r.out.length) emitOut(r.out);
@@ -662,7 +665,6 @@ function runExecutor(units, stdin, dir, results, note, guards) {
   try {
     for (const unit of units) {
       note(unit.stem);
-      require('./_shared/proc-row.js').member(unit.stem); // ran in this process: named in the proc row
       const start = Date.now();
       const script = path.join(dir, `${unit.stem}.js`);
       const argv = process.argv;
@@ -685,6 +687,7 @@ function runExecutor(units, stdin, dir, results, note, guards) {
         process.argv = argv;
         delete globalThis[REPORTER];
       }
+      if (!memberResult.threw) require('./_shared/proc-row.js').member(unit.stem); // ran in this process: named in the proc row
       if (memberResult.timedOut) {
         results[unit.index] = guards.settle(unit.stem, {
           stem: unit.stem,

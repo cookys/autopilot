@@ -228,6 +228,16 @@ printf '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"comman
   AUTOPILOT_PTC_DIR="$T/members" AUTOPILOT_GATE_EVENTS=off node --require="$PRELOAD" "$ROOT/hooks/post-tool-chain.js" --pre session-poll-warn >/dev/null 2>&1; rc=$?
 got="$rc $(proc_rows "$AUTOPILOT_GUARD_STATS" 2>/dev/null | grep -o '"exit":[0-9]*')" # 160 = the internal code: the entry itself did not crash
 [ "$got" = '160 "exit":1' ] && ok chain-exit-code-preloaded || no "chain-exit-code-preloaded: $got"
+# a member that threw is not named (反例: recording before the member runs names session-poll-warn here)
+grep -q '"members":\["post-tool-chain"\]' "$AUTOPILOT_GUARD_STATS" && ok thrown-member-not-named || no "thrown-member-not-named: $(cat "$AUTOPILOT_GUARD_STATS")"
+# a seat name with a quote and a backslash still gives one parsable row from the sh writer, under sh and bash
+# (反例: the unescaped name breaks the JSON line)
+for shell in sh bash; do
+  rm -f "$AUTOPILOT_GUARD_STATS"
+  env -u AUTOPILOT_FLEET_ADDRESS -u FLEET_ADDRESS FLEET_SEAT='a"b\c d*' "$shell" -c '. "$1"; proc_row_fast probe "" ""' _ "$ROOT/hooks/_shared/proc-row.sh"
+  got="$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).seat)' "$AUTOPILOT_GUARD_STATS" 2>&1)"
+  [ "$got" = 'a"b\c d*' ] && ok "seat-escaped-$shell" || no "seat-escaped-$shell: $got"
+done
 # a stats file that cannot be written changes neither output nor exit code of the abort path
 out="$(printf '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"true"}}' | \
   { printf '#!/bin/sh\nkill -9 $$\n' >"$T/dead/node"; PATH="$T/dead:$PATH" AUTOPILOT_GATE_EVENTS=off AUTOPILOT_GUARD_STATS="$T/probe.js/x" sh "$ROOT/hooks/fleet-hook-run.sh" post-tool-chain --pre session-poll-warn 2>"$T/abort.err"; })"; rc=$?

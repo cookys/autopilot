@@ -3401,6 +3401,21 @@ elif [[ "$RUNNER" = "opencode" ]]; then
   cat "$OPENCODE_OUT" > "$RAW_LOG"
   printf '\n--- opencode stderr (chrome, not parsed) ---\n' >> "$RAW_LOG"
   cat "$OPENCODE_ERR" >> "$RAW_LOG"
+  # Usage (01M9V94HT5PSXH5PH9X1P428SF): the NDJSON in OPENCODE_OUT is still raw at this point —
+  # the text extraction below OVERWRITES it, and RAW_LOG has already gained stderr chrome — so
+  # this is the only point the jsonl-opencode parser can read the step_finish tokens (summed
+  # across steps by dispatch-status.js). The emitted object is the shared usage shape every
+  # other engine carries: no cost key (the shared shape has no slot for one), and opencode
+  # events never name the responding model, so served_model stays null. Best-effort: a run
+  # with no step_finish, or output the parser cannot read, leaves REVIEW_USAGE_JSON=null and
+  # never changes the verdict, the result shape, or the exit code — including the no_verdict
+  # paths below, which now carry whatever usage landed before the failure.
+  _oc_usage="$(node "$_REVIEW_SELF_DIR/dispatch-status.js" --log "$OPENCODE_OUT" --usage-only --format jsonl-opencode 2>/dev/null)" || _oc_usage=""
+  case "$_oc_usage" in
+    null|'{'*'}') REVIEW_USAGE_JSON="$_oc_usage" ;;   # the parser's one-line `null` or a single-line JSON object
+    *) REVIEW_USAGE_JSON="null" ;;
+  esac
+  unset _oc_usage
   if [ "$OPENCODE_QUOTA" -eq 1 ]; then
     printf '\n[dispatch-review: opencode quota/rate-limit error detected — child killed, engine_quota_exhausted]\n' >> "$RAW_LOG"
     SALVAGE_CAPTURE=/dev/null

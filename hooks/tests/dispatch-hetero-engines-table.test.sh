@@ -72,14 +72,14 @@ NOW="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 TABLE="$TEST_TMP/engines.json"; BURN="$TEST_TMP/burn.json"; burn_table "$BURN"
 PACE="$TEST_TMP/pace.json"
 node -e 'const fs=require("fs"),d=new Date().toISOString();fs.writeFileSync(process.argv[1],JSON.stringify({schema:"capacity.pace/1",generated_at:d,rows:[{pool:"agy",class:"other",stale:false,used_pct:5,expected_pct:40,hours_to_reset:24},{pool:"grok-cli",class:"other",stale:false,used_pct:30,expected_pct:40,hours_to_reset:24},{pool:"glm",class:"other",stale:false,used_pct:40,expected_pct:40,hours_to_reset:24}]}))' "$PACE"
-fresh_table "$TABLE" '[{"harness":"agy","model":"gemini-4-hydrogen-low","availability":"已用完","suggest":"不派"},{"harness":"grok","model":"grok-4.7","availability":"可用","suggest":"派"},{"harness":"cc-shim","model":"glm-5.3","availability":"暫停","suggest":"不派"},{"harness":"kimi","model":"kimi-code/kimi-for-coding","availability":"可用","suggest":"建議多用"}]'
+fresh_table "$TABLE" '[{"harness":"agy","model":"gemini-helium-low","availability":"已用完","suggest":"不派"},{"harness":"grok","model":"grok-4.7","availability":"可用","suggest":"派"},{"harness":"cc-shim","model":"glm-5.3","availability":"暫停","suggest":"不派"},{"harness":"kimi","model":"kimi-code/kimi-for-coding","availability":"可用","suggest":"建議多用"}]'
 
 # (a) Spent agy is skipped and the next implicit candidate is called; decision is logged and manifested.
 : > "$RUNNER_CALLS"
 run_case agy-spent "$TABLE" "$PACE"
 assert_eq 0 "$RC" 'a: dispatch exits 0 after spent candidate'
 assert_eq grok "$(json_get "$OUT" runner)" 'a: next candidate selected'
-assert_contains "$ERR" 'skipped agy:gemini-4-hydrogen-low (capacity:已用完/不派)' 'a: skipped row logged'
+assert_contains "$ERR" 'skipped agy:gemini-helium-low (capacity:已用完/不派)' 'a: skipped row logged'
 assert_contains "$(cat "$MF")" '"engine_preflight"' 'a: manifest carries engine_preflight'
 assert_contains "$(cat "$MF")" '"chosen":{"runner":"grok","model":"grok-4.7"}' 'a: manifest records chosen fallback'
 LOG_PATH="$(printf '%s\n' "$ERR" | sed -n 's/.* log=\([^ ]*\) .*/\1/p' | tail -1)"
@@ -90,7 +90,7 @@ assert_contains "$(cat "$LOG_PATH")" 'engine-preflight:' 'a: preflight line reac
 cat > "$TEST_TMP/bin/node" <<'SH'
 #!/usr/bin/env bash
 if [ "${1:-}" = "$REPO_ROOT/scripts/pace-select.js" ]; then
-  printf '%s\n' 'agy' 'gemini-4-hydrogen-low' '' '{"runner":"agy","model":"gemini-4-hydrogen-low","effort":"high","ranked_candidates":[{"runner":"agy","model":"gemini-4-hydrogen-low"},{"runner":"grok","model":"grok-4.7"}]}' '{}'
+  printf '%s\n' 'agy' 'gemini-helium-low' '' '{"runner":"agy","model":"gemini-helium-low","effort":"high","ranked_candidates":[{"runner":"agy","model":"gemini-helium-low"},{"runner":"grok","model":"grok-4.7"}]}' '{}'
   exit 0
 fi
 exec "$REAL_NODE" "$@"
@@ -100,7 +100,7 @@ export REPO_ROOT REAL_NODE="$(command -v node)"
 LOCAL_PACE_RUNS="$TEST_TMP/runs-local-first"; mkdir -p "$LOCAL_PACE_RUNS"
 : > "$RUNNER_CALLS"
 LOCAL_TABLE="$TEST_TMP/local-first-engines.json"
-fresh_table "$LOCAL_TABLE" '[{"harness":"agy","model":"gemini-4-hydrogen-low","availability":"已用完","suggest":"不派"},{"harness":"grok","model":"grok-4.7","availability":"可用","suggest":"派"}]'
+fresh_table "$LOCAL_TABLE" '[{"harness":"agy","model":"gemini-helium-low","availability":"已用完","suggest":"不派"},{"harness":"grok","model":"grok-4.7","availability":"可用","suggest":"派"}]'
 OUT="$( (export PATH="$TEST_TMP/bin:$PATH"; cd "$SBX" && env AUTOPILOT_LOCAL_FALLBACK_PRESET=null AUTOPILOT_PACE_FILE="$PACE" AUTOPILOT_DISPATCH_RUNS_DIR="$LOCAL_PACE_RUNS" AUTOPILOT_ENGINES_TABLE="$LOCAL_TABLE" AUTOPILOT_BURN_MORE="$BURN" \
   ANTHROPIC_COMPATIBLE_BASE_URL=https://example.invalid ANTHROPIC_COMPATIBLE_AUTH_TOKEN=test-token \
   "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --grok-bin "$TEST_TMP/bin/grok" --agy-bin "$TEST_TMP/bin/agy" \

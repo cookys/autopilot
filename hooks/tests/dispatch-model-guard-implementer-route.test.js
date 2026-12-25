@@ -177,7 +177,7 @@ t('pool: grok exhausted -> codex, then agy', () => {
   assert.ok(codex.includes('--runner codex --model gpt-6.1-terra --effort low'), codex);
   assert.ok(codex.includes('grok: over ceiling, used 97%'), codex);
   const agy = routeFor({ 'grok-cli': 97, 'codex A': 90, agy: 20 });
-  assert.ok(agy.includes('--runner agy --model gemini-4-hydrogen-low --effort low'), agy);
+  assert.ok(agy.includes('--runner agy --model gemini-helium-low --effort low'), agy);
 });
 t('pool: all exhausted -> labelled sonnet fallback, no rail command', () => {
   const block = routeFor({ 'grok-cli': 97, 'codex A': 90, agy: 88, glm: 99 });

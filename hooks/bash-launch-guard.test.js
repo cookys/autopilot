@@ -1561,3 +1561,459 @@ test('rm-home-root negative control: a hook copy without the check lets the main
     for (const cmd of ['rm -rf ~', 'rm -rf ""']) assert.strictEqual(run(cmd, { home, hook: copy }).deny, false, cmd);
   } finally { fs.rmSync(copy, { force: true }); }
 });
+
+// ---- files picked by a credential-like name and then printed (Fleet-Task 01MAHJ9DHE0ZHNA2NJV09P8M1R) ----
+// Commands are judged as text only, never executed.
+const PICKED_DENIED = [
+  "git ls-files | grep -i key | xargs cat",
+  "git ls-files | grep -i secret | xargs cat",
+  "git ls-files | grep -i token | xargs head -50",
+  "ls | grep -i key | xargs cat",
+  "for f in $(git ls-files | grep -i key); do cat \"$f\"; done",
+  "git ls-files | grep -i secret | while read f; do cat \"$f\"; done",
+  "git ls-files | grep env | xargs cat",
+  "git ls-files | grep pem | xargs cat",
+  "git ls-files | grep '\\.env' | xargs cat",
+  "find . -name '*key*' | xargs cat",
+  "git ls-files -z | grep -zi key | xargs -0 cat",
+  "git ls-files | grep -i key | xargs -I{} cat {}",
+  "git ls-files | grep -i key | xargs -I % sed -n '1,20p' %",
+  "git ls-files | grep -i key | xargs -n1 tail -5",
+  "git ls-files | grep -i key | xargs -n 1 tail -5",
+  "find . -name '*secret*' -exec cat {} \\;",
+  "find . -type f -iname '*token*' -exec head -20 {} +",
+  "git ls-files | grep -i token | while IFS= read -r f; do echo \"== $f\"; sed -n '1,5p' \"$f\"; done",
+  "while read -r f; do cat \"$f\"; done < <(git ls-files | grep -i key)",
+  "cat $(git ls-files | grep -i key)",
+  "cat `git ls-files | grep -i secret`",
+  "files=$(git ls-files | grep -i key); cat $files",
+  "files=$(git ls-files | grep -i key); for f in $files; do head -3 \"$f\"; done",
+  "git ls-files | grep -iE 'key|token|secret' | sort | head -5 | xargs cat",
+  "git ls-files | grep -i key | xargs grep -n 'x'",
+  "git ls-files | grep -i key | xargs sh -c 'cat \"$@\"' _",
+  "find . -name '*key*' -exec sh -c 'cat \"$1\"' _ {} \\;",
+  "git ls-files '*key*' | xargs cat",
+  "git ls-files | grep -i key | grep -v test | xargs cat",
+  "git ls-files | awk '/key/' | xargs cat",
+  "git ls-files | grep 'ke[y]' | xargs cat",
+  "git ls-files | grep deploy_key | xargs cat",
+  "bash -c 'git ls-files | grep -i key | xargs cat'",
+  "git ls-files | grep -i key | xargs -I{} git show HEAD:{}",
+  "cd sub && git ls-files | grep -i key | sudo xargs cat",
+  "git ls-files | grep -i secret | grep '\\.py$' | xargs cat",
+  "mapfile -t a < <(git ls-files | grep -i key); cat \"${a[@]}\"",
+  "files=$(ls | grep -i key); echo \"$files\" | xargs cat",
+  "rg --files | rg -i key | xargs cat",
+  "(git ls-files | grep -i key) | xargs cat",
+  "git ls-files | grep -i key | while read f; do echo \"== $f\"; cat \"$f\"; done | head -100",
+  "find . \\( -name '*key*' -o -name '*.pem' \\) -print0 | xargs -0 cat",
+  "git ls-files | grep -i 'key\\|token' | xargs cat",
+  "git ls-files | egrep '(key|token)' | xargs cat",
+  "git ls-files | grep -e key -e token | xargs cat",
+  "git ls-files | grep -i key | xargs --max-args 1 cat",
+  "git ls-files | grep -i key | xargs -r -d '\\n' cat",
+  "git ls-files | grep -i key | xargs -r cat 2>/dev/null",
+  "git ls-files | grep -i key 2>/dev/null | xargs cat",
+  "git -C /srv/x ls-files | grep -i key | xargs cat",
+  "for f in $(find . -name '*token*'); do echo $f; head -5 $f; done",
+  "for f in `ls | grep pem`; do cat $f; done",
+  "git ls-files | grep -i key | while read f\ndo\n  cat \"$f\"\ndone",
+  "for f in $(git ls-files | grep -i key)\ndo\n  if [ -f \"$f\" ]; then cat \"$f\"; fi\ndone",
+  "git ls-files | grep -i key |\n  xargs cat",
+  "git ls-files | grep -i key | tee /tmp/l | xargs cat",
+  "git ls-files | grep -i key | xargs bash -c 'for f in \"$@\"; do cat \"$f\"; done' _",
+  "git ls-files | grep -i key | xargs awk '{print}'",
+  "git ls-files | grep '\\.key$' | xargs cat",
+  "find . -name '*.pem' -exec grep -H . {} \\;",
+  "find . -type f | grep -i secret | xargs cat",
+  "git ls-files | grep -i key | while read -r f; do cat < \"$f\"; done",
+  "git ls-files | grep -i key | xargs cat | head -20",
+  "git ls-files | grep -i key | parallel cat {}",
+  "while read f; do cat \"$f\"; done <<< \"$(git ls-files | grep -i key)\"",
+  "xargs cat < <(git ls-files | grep -i key)",
+  "ls -a | grep '^\\.env' | xargs cat",
+  "files=($(git ls-files | grep -i key)); cat \"${files[@]}\"",
+  "for f in $(git ls-files | grep -i key); do while read -r l; do echo $l; done < x; cat \"$f\"; done",
+  "git ls-files | grep client_secret | xargs cat",
+  "git ls-files | grep secrets.py | xargs cat",
+  "git ls-files | grep client-secret | xargs cat",
+  "git ls-files '*.ts' | grep -i client_secret | xargs cat",
+  "find . -name '*_credentials*.py' | xargs cat",
+  "git ls-files | grep -iE 'token|secret' | grep '\\.ts$' | xargs cat",
+  "find . -name '*.md' -o -name '*key*' -exec cat {} \\;",
+  "find . \\( -name '*key*' -o -name '*.md' \\) -exec cat {} \\;",
+  "find . -name '*key*' -exec cat {} \\; -o -name '*.md' -print",
+  "find . -name '*.md' -o -type f -name '*key*' -exec cat {} +",
+  "find . -name '*key*' -o -name '*.md' | xargs cat",
+  "find . ! -name '*key*' -o -exec cat {} \\;",
+  "find . -type f \\( -name '*.md' -o \\( -name '*key*' \\) \\) -exec cat {} \\;",
+  "find . \\( -name '*key*' -o -name '*.md' -exec cat {} \\;",
+  "find . ! ! -name '*key*' -exec cat {} \\;",
+  "find . ! \\( ! -name '*key*' \\) -exec cat {} \\;",
+  "find . -name '*key*' , -name '*.pem' -exec cat {} \\;",
+  "find . \\( -name '*.key' -or -name '*.md' \\) -a -type f -print0 | xargs -0 cat",
+  "git ls-files \\\n  | grep -i key \\\n  | xargs cat",
+  "x=$(git ls-files |\n grep -i key |\n xargs cat)",
+  "git ls-files | grep secret_config | xargs cat",
+  "git ls-files | grep -i credentials_backup | xargs head -5",
+  "git ls-files | grep secret-config | xargs cat",
+  "find . -name '*secret_config*' -exec cat {} \\;",
+  "git ls-files '*.ts' | grep secret_config | xargs cat",
+  "git ls-files | grep -E '(key|pem)+$' | xargs cat",
+  "find . -regex '.*\\(key\\)+' -exec cat {} \\;",
+  "git ls-files | grep -E '(.*/)?api_key(\\.txt)?$' | xargs cat",
+  "git ls-files | grep key | grep '\\.ts' | xargs cat",
+  "git ls-files | grep key | grep -E '\\.(ts|js)' | xargs cat",
+  "git ls-files | grep -i token | grep -F .ts | xargs cat",
+  "git ls-files | grep key | grep '.ts$' | xargs cat",
+  "git ls-files | grep key | grep '\\.ts\\$' | xargs cat",
+  "git ls-files | grep 'key.*\\.ts' | xargs cat",
+  "git ls-files | grep 'key.*\\.ts$' | xargs cat",
+  "git ls-files | grep key | grep -E 'foo|\\.ts$' | xargs cat",
+  "find . -name '*key*' -name '*.ts*' -exec cat {} \\;",
+  "git ls-files | grep key | awk '/\\.ts/' | xargs cat",
+  "git ls-files | awk '/key/ || /\\.ts$/' | xargs cat",
+  "git ls-files | grep key | awk '/\\.ts$/{next} 1' | xargs cat",
+  "git ls-files | grep key | sed -n '/\\.ts/p' | xargs cat",
+  "git ls-files | grep key | sed '/\\.ts$/d' | xargs cat",
+  "git ls-files | sed -n '/key/p' | xargs cat",
+  "fd 'key.*\\.ts' | xargs cat",
+  "fd -t f key | xargs cat",
+  "find . -regex '.*key.*\\.ts.*' | xargs cat",
+  "for f in $(git ls-files | grep key; true); do cat \"$f\"; done",
+  "cat $(git ls-files | grep key && true)",
+  "{ git ls-files | grep key; echo done; } | xargs cat",
+  "(git ls-files | grep key; true) | xargs cat",
+  "pick() { git ls-files | grep key; }; pick | xargs cat",
+  "show() { cat \"$1\"; }; for f in $(git ls-files | grep key); do show \"$f\"; done",
+  "pick() ( git ls-files | grep key ); cat $(pick)",
+  "git ls-files | grep key |\n\n  xargs cat",
+  "git ls-files |\n  \n\t\n# only the keys\n  grep key |\n\n\n  xargs cat",
+  "while read f; do cat \"$f\"; done <    <(git ls-files | grep key)",
+  "xargs cat <\t<(git ls-files | grep key)",
+  "xargs cat <<<\"$(git ls-files | grep key)\"",
+  "while read f; do cat \"$f\"; done <<<\"$(git ls-files | grep key; true)\"",
+  "{ xargs cat; } <  <(git ls-files | grep key)",
+  "(xargs cat) < <(git ls-files | grep key)",
+  "git ls-files | grep key | (cd sub && xargs cat)",
+  "git ls-files | grep key | { echo list; while read f; do cat \"$f\"; done; }",
+  "for f in $(git ls-files | grep key); do (cd sub; cat \"$f\"); done",
+  "for f in $(git ls-files | grep key); do echo \"$f\"; done | xargs cat",
+  "git ls-files | grep key | bash -c 'xargs cat'",
+  "git grep -l foo | grep key | xargs cat",
+  "sort <(git ls-files | grep key) | xargs cat",
+  "show() { cat \"$1\"; }; for f in $(git ls-files | grep pem); do show \"$f\"; done",
+  "pick() { git ls-files | grep pem; }; pick | xargs cat",
+  "{ git ls-files | grep pem; true; } | xargs cat",
+];
+const PICKED_ALLOWED = [
+  "git ls-files | grep -i key",
+  "find . -name '*key*'",
+  "git ls-files | grep -i key | wc -l",
+  "git ls-files | grep -i secret | sort",
+  "git ls-files | grep -i token | head -20",
+  "git ls-files | grep -i key | xargs ls -la",
+  "git ls-files | grep -i key | xargs wc -l",
+  "git ls-files | grep -i key | xargs grep -l foo",
+  "for f in $(git ls-files | grep -i key); do echo \"$f\"; done",
+  "git ls-files | grep -i secret | while read f; do git log -1 --format=%h -- \"$f\"; done",
+  "git ls-files | grep keyboard | xargs cat",
+  "git ls-files | grep tokenizer | xargs head -50",
+  "git ls-files | grep SecretRoomScene | xargs sed -n '1,60p'",
+  "git ls-files '*.ts' | grep -i token | xargs head -50",
+  "find src -name '*key*.js' | xargs cat",
+  "git ls-files | grep -v secret | grep src/ | xargs head -5",
+  "git ls-files | grep '\\.json$' | xargs cat",
+  "find . -name '*key*' -exec ls -l {} \\;",
+  "for f in $(git ls-files | grep -i key); do echo $f; done; for f in a.md b.md; do cat $f; done",
+  "n=$(git ls-files | grep -i key | wc -l); head -n $n README.md",
+  "files=$(git ls-files | grep -i key); echo \"$files\" | head -3; cat README.md",
+  "find . -name .env -prune -o -name '*.md' -print | xargs cat",
+  "files=$(git ls-files | grep -i key); grep -c js <<< \"$files\"",
+  "git ls-files | grep -i key | sed 's/^/- /'",
+  "git status --short; git ls-files | grep src | xargs cat",
+  "git ls-files | grep -i key | xargs -n1 basename",
+  "git ls-files | grep -i key | xargs git log --oneline -3 --",
+  "git ls-files | grep -i key | xargs stat -c '%n %s'",
+  "git ls-files | grep -i key | xargs sed -i 's/a/b/'",
+  "git ls-files | grep -i key | xargs -I{} grep -n {} README.md",
+  "git ls-files | grep -E 'hooks/.*\\.js$' | xargs cat",
+  "git ls-files | grep _ | xargs cat",
+  "git ls-files | grep environment | xargs cat",
+  "git ls-files | grep -vE 'key|secret|\\.env' | xargs cat",
+  "find . -type f ! -name '*.key' | xargs cat",
+  "find . -name '*.md' -exec cat {} +",
+  "for f in $(git ls-files | grep -i key); do if grep -q foo \"$f\"; then echo \"$f\"; fi; done; cat notes.md",
+  "for f in $(ls hooks/*.js); do head -5 $f; done",
+  "git ls-files | grep monkey | xargs cat",
+  "cat README.md | while read l; do echo $l; done; git ls-files | grep key",
+  "git log --oneline | grep -i key | while read h m; do git show --stat $h; done",
+  "git ls-files | grep -i key | xargs ls -la | awk '{print $5}'",
+  "git ls-files | grep -i key > list.txt; cat README.md",
+  "git ls-files | grep nonsecret | xargs cat",
+  "git ls-files | grep mytokens | xargs cat",
+  "git ls-files | grep -i secretary | xargs cat",
+  "find . -name '*SecretRoom*' | xargs head -20",
+  "git ls-files '*.ts' | grep -i api_token | xargs cat",
+  "git ls-files '*.ts' | grep SecretRoomScene | xargs cat",
+  "find . -name '*key*' -o -name '*.md' -exec cat {} \\;",
+  "find . -name '*key*' -print -o -name '*.md' -exec cat {} \\;",
+  "find . \\( -name '*key*' -print \\) -o \\( -name '*.md' -exec cat {} \\; \\)",
+  "find . -name '*key*' -o -name '*.md' -print | xargs cat",
+  "find . ! \\( -name '*key*' -o -name '*.pem' \\) -type f -exec cat {} \\;",
+  "find . -name .git -prune -o -name '*.md' -exec cat {} \\;",
+  "find . -name '*.key' -o -name '*.md' -exec cat {} \\; -exec echo {} \\;",
+  "git ls-files | grep -i key\nls | xargs cat",
+  "git ls-files | grep -i key ||\n  ls | xargs cat",
+  "git ls-files | grep -i key | xargs bash -c 'for f in \"$@\"; do echo \"$f\"; done' _",
+  "xargs ls -l < <(git ls-files | grep -i key)",
+  "files=($(git ls-files | grep -i key)); echo \"${#files[@]}\"; cat README.md",
+  "git ls-files | grep token_count | xargs cat",
+  "git ls-files | grep key_file | xargs cat",
+  "git ls-files | grep key_map | xargs cat",
+  "git ls-files | grep SecretRoomScene | xargs cat",
+  "git ls-files | grep -E '(.*){100}X' | xargs cat",
+  "git ls-files | grep -E '(a+)+$' | xargs cat",
+  "git ls-files | grep -E '(.)(.)\\1\\2X' | xargs cat",
+  "git ls-files | grep '\\(.*\\)\\{100\\}X' | xargs cat",
+  "git ls-files | grep '.*.*.*.*.*.*.*.*.*.*.*.*.*.*.*.*.*.*.*.*.*.*.*.*.*.*.*.*.*.*X' | xargs cat",
+  "git ls-files | grep -E '.?.?.?.?.?.?.?.?.?.?.?.?.?.?.?.?.?.?.?.?.?.?.?.?.?.?.?.?.?.?X' | xargs cat",
+  "git ls-files | grep -E '(.|.|.|.)(.|.|.|.)(.|.|.|.)(.|.|.|.)(.|.|.|.)(.|.|.|.)(.|.|.|.)(.|.|.|.)(.|.|.|.)(.|.|.|.)(.|.|.|.)(.|.|.|.)(.|.|.|.)X' | xargs cat",
+  "find . -regex '\\(.*\\)*X' -exec cat {} \\;",
+  "find . -regextype posix-extended -regex '(.*){100}X' | xargs cat",
+  "find . -name '*?*?*?*?*?*?*?*?*?*?*?*?*?*?*?*?*X' | xargs cat",
+  "git ls-files '*?*?*?*?*?*?*?*?*?*?*?*?*?*?*?*?*X' | xargs cat",
+  "git ls-files | awk '/(.*)(.*)(.*)(.*)(.*)(.*)(.*)(.*)(.*)(.*)(.*)(.*)(.*)(.*)(.*)(.*)X/' | xargs cat",
+  "fd '(a+)+$' | xargs cat",
+  "git ls-files | grep key | grep '\\.ts$' | xargs cat",
+  "git ls-files | grep key | grep -E '\\.(ts|js)$' | xargs cat",
+  "git ls-files | grep key | grep '\\.\\(ts\\|js\\)$' | xargs cat",
+  "git ls-files | grep '\\.ts' | xargs cat",
+  "git ls-files | grep src/ | grep -E '\\.(ts|js)' | xargs head -20",
+  "git ls-files '*.ts' | grep key | xargs cat",
+  "find . -name '*.ts' | grep key | xargs cat",
+  "rg --files -g '*.ts' | grep '\\.ts$' | xargs head -3",
+  "find . -name '*key*' -name '*.ts' -exec cat {} \\;",
+  "git ls-files | grep key | awk '/\\.ts$/' | xargs cat",
+  "git ls-files | awk '/key/ && /\\.ts$/ {print}' | xargs cat",
+  "git ls-files | grep key | sed -n '/\\.ts$/p' | xargs cat",
+  "git ls-files | sed '/key/d' | xargs cat",
+  "fd 'key.*\\.ts$' | xargs cat",
+  "fd -e ts key | xargs cat",
+  "find . -regex '.*key.*\\.ts' | xargs cat",
+  "find . -regex '.*key.*\\.\\(ts\\|js\\)' | xargs cat",
+  "for f in $(git ls-files | grep src/; true); do cat \"$f\"; done",
+  "{ git ls-files | grep src/; true; } | xargs cat",
+  "pick() { git ls-files | grep src/; }; pick | xargs cat",
+  "show() { echo \"$1\"; }; for f in $(git ls-files | grep pem); do show \"$f\"; done",
+  "git ls-files | grep src/ |\n\n  # show them\n  xargs cat",
+  "while read f; do cat \"$f\"; done <   <(git ls-files | grep src/)",
+  "xargs cat <<<\"$(git ls-files | grep src/)\"",
+  "(git ls-files | grep key); (ls *.md | xargs cat)",
+  "git ls-files | grep key > list.txt; ls *.md | xargs cat",
+  "{ git ls-files | grep key; } | wc -l; git ls-files | grep src/ | xargs cat",
+  "for f in $(git ls-files | grep key); do while read -r l; do cat \"$l\"; done < notes.txt; done",
+  "git ls-files | grep key | while read f; do git log -1 --format=%s -- \"$f\"; done | sort | head",
+  "n=$(git ls-files | grep key | wc -l; true); head -n $n README.md",
+  "if git ls-files | grep -q key; then cat README.md; fi",
+  "{ git ls-files | grep pem; true; } | xargs ls -l",
+];
+// No name filter at all: not ruled on, so the verdict stays what it was.
+const PICKED_UNRULED = [
+  "git ls-files | xargs cat",
+  "git grep -l TOKEN | xargs cat",
+  "grep -rl TOKEN src | xargs cat",
+];
+const PICKED_ALREADY_DENIED = [
+  "cat .env",
+  "find . -type f | xargs cat .env",
+  "git ls-files | xargs grep -n TOKEN",
+];
+test('picked by name, then printed: denied; lists of names and unrelated picks pass', () => {
+  const { detectSecretPrint } = require(path.join(__dirname, '..', 'scripts', 'lib', 'bash-launch-rules.js'));
+  const hit = (cmd) => !!detectSecretPrint(cmd, { cwd: '/nonexistent/work', strict: true });
+  for (const cmd of [...PICKED_DENIED, ...PICKED_ALREADY_DENIED]) assert.strictEqual(hit(cmd), true, cmd);
+  for (const cmd of [...PICKED_ALLOWED, ...PICKED_UNRULED]) assert.strictEqual(hit(cmd), false, cmd);
+  // Through the hook as well: one denied, one allowed.
+  assert.match(run(PICKED_DENIED[0]).reason, /secret-print/);
+  assert.strictEqual(run(PICKED_ALLOWED[0]).deny, false);
+});
+test('picked by name: a pattern that backtracks without end is never run, and is judged within 50 ms', () => {
+  const { detectSecretPrint } = require(path.join(__dirname, '..', 'scripts', 'lib', 'bash-launch-rules.js'));
+  const judge = (cmd) => !!detectSecretPrint(cmd, { cwd: '/nonexistent/work', strict: true });
+  judge(PICKED_DENIED[0]); // load and warm up
+  for (const [pattern, want] of [['(.*){100}X', false], ['(a+)+$', false], ['(key|pem)+$', true]]) {
+    const cmd = `git ls-files | grep -E '${pattern}' | xargs cat`;
+    let best = Infinity; // the fastest of three: a busy host must not turn this red
+    for (let i = 0; i < 3 && best >= 50; i += 1) {
+      const t = process.hrtime.bigint();
+      assert.strictEqual(judge(cmd), want, cmd);
+      best = Math.min(best, Number(process.hrtime.bigint() - t) / 1e6);
+    }
+    assert.ok(best < 50, `${pattern}: ${best} ms`);
+  }
+});
+test('picked by name negative control: a rules copy without the check lets the picked reads through', () => {
+  const lib = path.join(__dirname, '..', 'scripts', 'lib');
+  const src = fs.readFileSync(path.join(lib, 'bash-launch-rules.js'), 'utf8');
+  const mutated = src.replace('if (picked && picked.has(i)) return true;', '');
+  assert.notStrictEqual(mutated, src, 'mutation anchor not found');
+  const copy = path.join(lib, 'bash-launch-rules.picked-negcopy.js');
+  fs.writeFileSync(copy, mutated);
+  try {
+    const { detectSecretPrint } = require(copy);
+    // These were denied before this check for another reason (a key-word search with no known input).
+    const before = PICKED_DENIED.filter((cmd) => detectSecretPrint(cmd, { cwd: '/nonexistent/work', strict: true }));
+    assert.deepStrictEqual(before, [
+      "cat `git ls-files | grep -i secret`",
+      "rg --files | rg -i key | xargs cat",
+      "git ls-files \\\n  | grep -i key \\\n  | xargs cat",
+      "x=$(git ls-files |\n grep -i key |\n xargs cat)",
+      "git ls-files | grep -E '(key|pem)+$' | xargs cat",
+      "git ls-files | grep 'key.*\\.ts' | xargs cat",
+      "git ls-files | grep 'key.*\\.ts$' | xargs cat",
+      "pick() { git ls-files | grep key; }; pick | xargs cat",
+      "show() { cat \"$1\"; }; for f in $(git ls-files | grep key); do show \"$f\"; done",
+      "git ls-files |\n  \n\t\n# only the keys\n  grep key |\n\n\n  xargs cat",
+    ]);
+  } finally { fs.rmSync(copy, { force: true }); }
+});
+
+// ---- the same commands in other shapes: a command added at the end, other white space and line breaks, subshells, groups, functions ----
+// [the list, the command that receives it]; every shape means the same as `list | reader`.
+function pickedShapes(list, reader) {
+  return [
+    `${list} | ${reader}; true`, `( ${list} | ${reader} )`, `if true; then ${list} | ${reader}; fi`,
+    `( ${list}; true ) | ${reader}`, `{ ${list}; true; } | ${reader}`, `{ ${list} && true; } | ${reader}`, `if true; then ${list}; fi | ${reader}`,
+    `g() { ${list}; }; g | ${reader}`, `g() {\n  ${list}\n  true\n}\ng | ${reader}`, `g() ( ${list}; true ); g | ${reader}`, `bash -c "${list}" | ${reader}`,
+    `${list} |\n${reader}`, `${list} |\n\n\n  ${reader}`, `${list} |\n   \n\t${reader}`, `${list} |\n# note\n\n  # more\n  ${reader}`, `${list} \\\n  | ${reader}`,
+    `${list} | (cd sub && ${reader})`, `${list} | { echo x; ${reader}; }`, `h() { ${reader}; }; ${list} | h`, `${list} | bash -c '${reader}'`,
+    `${reader} < <(${list})`, `${reader} <\t<(${list})`, `${reader} <    <(${list})`, `${reader} <<<"$(${list})"`, `${reader} <<< "$(${list}; true)"`, `( ${reader} ) < <(${list})`,
+    `${reader.replace(/^xargs /, '')} $(${list}; true)`, `${reader.replace(/^xargs /, '')} $(${list} && true)`,
+    `for f in $(${list}; true); do ${reader.replace(/^xargs /, '')} "$f"; done`, `while read -r f; do ${reader.replace(/^xargs /, '')} "$f"; done <  <(${list}; true)`,
+  ];
+}
+const PICKED_SHAPES = [
+  ['git ls-files | grep pem', 'xargs cat', true], ["git ls-files | grep '\\.env'", 'xargs head -5', true], ["find . -name '*secret*'", 'xargs cat', true],
+  ["ls | grep -i 'pem$'", 'xargs tail -3', true],
+  ['git ls-files | grep src/', 'xargs cat', false], ['git ls-files | grep keyboard', 'xargs head -5', false], ['git ls-files | grep pem', 'xargs ls -l', false],
+];
+const shapeCases = PICKED_SHAPES.flatMap(([list, reader, denied]) => pickedShapes(list, reader).map((cmd) => [cmd, denied]));
+test('picked by name: every shape of the same command gets the same verdict', () => {
+  const { detectSecretPrint } = require(path.join(__dirname, '..', 'scripts', 'lib', 'bash-launch-rules.js'));
+  for (const [cmd, denied] of shapeCases) assert.strictEqual(!!detectSecretPrint(cmd, { cwd: '/nonexistent/work', strict: true }), denied, cmd);
+});
+test('picked by name negative controls: each of the three shape fixes taken out lets a picked read through', () => {
+  const lib = path.join(__dirname, '..', 'scripts', 'lib');
+  const src = fs.readFileSync(path.join(lib, 'bash-launch-rules.js'), 'utf8');
+  for (const [name, anchor, without, cmd] of [
+    ['tail', 'state: anyPicks(first.frames[0].out)', 'state: first.frames[0].out[first.frames[0].out.length - 1]', 'for f in $(git ls-files | grep pem; true); do cat "$f"; done'],
+    ['group', 'state: frame.func ? null : anyPicks(frame.out)', 'state: frame.func ? null : frame.out[frame.out.length - 1]', '{ git ls-files | grep pem; true; } | xargs cat'],
+    ['lines', String.raw`(\|&?)(\s+)/g`, String.raw`(\|&?)([ \t]*\n[ \t]*(?=\S))/g`, 'git ls-files | grep pem |\n\n  xargs cat'],
+    ['space', String.raw`0?<(?![<&>(])\s*/`, '0?<(?![<&>(]) {2}(?! )/', 'xargs cat <    <(git ls-files | grep pem)'],
+  ]) {
+    assert.strictEqual(src.split(anchor).length, 2, `${name}: mutation anchor not found once`);
+    const copy = path.join(lib, `bash-launch-rules.${name}-negcopy.js`);
+    fs.writeFileSync(copy, src.replace(anchor, () => without));
+    try {
+      const { detectSecretPrint } = require(copy);
+      assert.strictEqual(!!detectSecretPrint(cmd, { cwd: '/nonexistent/work', strict: true }), false, `${name}: ${cmd}`);
+    } finally { fs.rmSync(copy, { force: true }); }
+  }
+});
+
+// ---- a redirection sign that is only text (quoted or escaped) does not replace the piped input, nor name a file ----
+const QUOTED_SIGN_DENIED = [
+  "git ls-files | grep pem | xargs grep -n '<<<<<<<'",
+  'git ls-files | grep pem | xargs grep -n "<<<<<<<"',
+  "git ls-files | grep pem | xargs grep -n \\<\\<\\<",
+  "git ls-files | grep pem | xargs grep -n \\<",
+  "git ls-files | grep pem | xargs grep -n -e '<<<<<<<' -e '>>>>>>>'",
+  "git ls-files | grep pem | xargs grep -n '>>>>>>>'",
+  "git ls-files | grep pem | xargs grep -n '>'",
+  "git ls-files | grep pem | parallel grep -n '<<<<<<<'",
+  "git ls-files | grep pem | xargs -I{} grep -n '<<<<<<<' {}",
+  "for f in $(git ls-files | grep pem); do grep -n '<<<<<<<' \"$f\"; done",
+  "find . -name '*secret*' | xargs grep -n '<<< HEAD'",
+];
+const REAL_SIGN_ALLOWED = [
+  "git ls-files | grep pem | xargs cat <<< README.md",
+  "git ls-files | grep pem | xargs cat < list.txt",
+  "git ls-files | grep pem | xargs grep -n '<<<<<<<' < list.txt",
+  "git ls-files | grep src/ | xargs grep -n '<<<<<<<'",
+  "git ls-files | grep pem | xargs ls -l '<<<'",
+  "git ls-files | grep pem | xargs grep -c '<<<<<<<'",
+];
+test('picked by name: a quoted or escaped redirection sign is ordinary text; a real one still replaces the input', () => {
+  const { detectSecretPrint } = require(path.join(__dirname, '..', 'scripts', 'lib', 'bash-launch-rules.js'));
+  const hit = (cmd) => !!detectSecretPrint(cmd, { cwd: '/nonexistent/work', strict: true });
+  for (const cmd of QUOTED_SIGN_DENIED) assert.strictEqual(hit(cmd), true, cmd);
+  for (const cmd of REAL_SIGN_ALLOWED) assert.strictEqual(hit(cmd), false, cmd);
+});
+test('picked by name negative control: reading quoted signs as redirections again lets the picked reads through', () => {
+  const lib = path.join(__dirname, '..', 'scripts', 'lib');
+  const src = fs.readFileSync(path.join(lib, 'bash-launch-rules.js'), 'utf8');
+  for (const [name, anchor, without, cmd] of [
+    ['herestring', "const at = syntaxOnly(text).indexOf('<<<');", "const at = text.indexOf('<<<');", "git ls-files | grep pem | xargs grep -n '<<<<<<<'"],
+    ['escaped', '.exec(syntaxOnly(text));', '.exec(maskQuotes(text));', 'git ls-files | grep pem | xargs grep -n \\<'],
+    ['words', 'const literal = literalWords(spelled);', 'const literal = spelled;', "git ls-files | grep pem | xargs grep -n '>'"],
+  ]) {
+    assert.strictEqual(src.split(anchor).length, 2, `${name}: mutation anchor not found once`);
+    const copy = path.join(lib, `bash-launch-rules.${name}-negcopy.js`);
+    fs.writeFileSync(copy, src.replace(anchor, () => without));
+    try {
+      const { detectSecretPrint } = require(copy);
+      assert.strictEqual(!!detectSecretPrint(cmd, { cwd: '/nonexistent/work', strict: true }), false, `${name}: ${cmd}`);
+    } finally { fs.rmSync(copy, { force: true }); }
+  }
+});
+
+// The two rule files share helpers. One taken out while the other still used it (Fleet-Task 01MAKP7V4X40WFAHKSXPHECZT1)
+// showed up only as "judging timed out" or as a silent pass, so every sample above is judged here with nothing swallowed.
+const EVERY_SAMPLE = [
+  MSG2, RMVAR_DENY, RMVAR_PASS, RM_PARSE_DENY, RM_PARSE_ALLOW, RM_WRAPPED_ALLOW, Object.values(RM_DENY).flat(), RM_ALLOW,
+  secretDenied, searchAllowed, namedAllowed, searchDenied, credentialDenied, splitWordDenied, hiddenSeparatorDenied, borrowedDenied,
+  namedReads, namedSettings, namedElsewhere, namedNowhere, PICKED_DENIED, PICKED_ALLOWED, PICKED_UNRULED, PICKED_ALREADY_DENIED,
+  shapeCases.map(([cmd]) => cmd), QUOTED_SIGN_DENIED, REAL_SIGN_ALLOWED,
+  // a script file written and then run, and programs started from an interpreter
+  "cat > job <<'EOF'\nls\nEOF\nbash job; grep -n TOKEN a.js",
+  `python3 -c "import subprocess; p = subprocess.Popen(['ls', 'a']); p.wait()"`,
+  `node -e "require('child_process').spawn('ls', ['a']).unref()"`,
+].flat().filter((cmd) => typeof cmd === 'string');
+// Judge samples with a copy of the rule files in which an error of the code itself is thrown instead of read as odd syntax.
+function judgeStrictly(edit = (text) => text) {
+  const lib = path.join(__dirname, '..', 'scripts', 'lib');
+  const dir = mk('blg-strict-');
+  const swallow = 'if (looksRecursive(raw)) w.hits.push(';
+  for (const name of ['bash-wait-rules.js', 'bash-launch-rules.js', 'recursive-rm-rules.js']) {
+    const text = fs.readFileSync(path.join(lib, name), 'utf8');
+    if (name === 'recursive-rm-rules.js') assert.strictEqual(text.split(swallow).length, 2, 'anchor');
+    fs.writeFileSync(path.join(dir, name), edit(text.replace(swallow, () => `if (e instanceof ReferenceError || e instanceof TypeError) throw e; ${swallow}`), name));
+  }
+  const { detectSecretPrint } = require(path.join(dir, 'bash-launch-rules.js'));
+  const { detectRecursiveRm } = require(path.join(dir, 'recursive-rm-rules.js'));
+  return (cmd) => {
+    detectSecretPrint(cmd, { cwd: '/nonexistent/work', strict: true });
+    detectRecursiveRm(cmd, { cwd: '/usr', homedir: HOME_ELSEWHERE });
+  };
+}
+test('both rule files: no sample reaches a name that is not defined', () => {
+  const judge = judgeStrictly();
+  for (const cmd of EVERY_SAMPLE) assert.doesNotThrow(() => judge(cmd), cmd);
+});
+test('both rule files negative control: a shared helper taken out turns the check above red', () => {
+  for (const [file, from] of [
+    ['bash-launch-rules.js', 'function runHeredocBodies('],
+    ['bash-launch-rules.js', 'function executesFile('],
+    ['bash-launch-rules.js', 'const RM_SHELL_NAMES ='],
+    ['recursive-rm-rules.js', 'function procLink('],
+    ['recursive-rm-rules.js', 'function findFormat('],
+  ]) {
+    const judge = judgeStrictly((text, name) => {
+      if (name !== file) return text;
+      assert.strictEqual(text.split(from).length, 2, `anchor: ${from}`);
+      return text.replace(from, () => from.replace(/(\w+)(\(| =)$/, 'gone_$1$2'));
+    });
+    assert.throws(() => EVERY_SAMPLE.forEach(judge), ReferenceError, from);
+  }
+});

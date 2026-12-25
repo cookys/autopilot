@@ -261,6 +261,84 @@ codex_transport_scan_fd_holders() {
   ' "$caller_pid" "$stdout_path" "$stderr_path" "$sidecar_path"
 }
 
+# ap-watch-commit: env path, then AUTOPILOT_NATIVE_BIN_DIR, then the same
+# directory as the real `fleet` on PATH. Prints the path or returns 1.
+codex_transport_watch_bin() {
+  local cand="" fleet_bin=""
+  if [ -n "${AUTOPILOT_AP_WATCH_COMMIT:-}" ] && [ -x "${AUTOPILOT_AP_WATCH_COMMIT}" ]; then
+    printf '%s\n' "$AUTOPILOT_AP_WATCH_COMMIT"
+    return 0
+  fi
+  if [ -n "${AUTOPILOT_NATIVE_BIN_DIR:-}" ] && [ -x "${AUTOPILOT_NATIVE_BIN_DIR%/}/ap-watch-commit" ]; then
+    printf '%s\n' "${AUTOPILOT_NATIVE_BIN_DIR%/}/ap-watch-commit"
+    return 0
+  fi
+  fleet_bin="$(command -v fleet 2>/dev/null || true)"
+  if [ -n "$fleet_bin" ]; then
+    fleet_bin="$(readlink -f -- "$fleet_bin" 2>/dev/null || true)"
+    case "$fleet_bin" in
+      /*)
+        cand="$(dirname -- "$fleet_bin")/ap-watch-commit"
+        if [ -x "$cand" ]; then
+          printf '%s\n' "$cand"
+          return 0
+        fi
+        ;;
+    esac
+  fi
+  return 1
+}
+
+# Block until pid exits (exit 0) or ms elapses (exit 1). Uses ap-watch-commit
+# pidfd+timerfd when codex_transport_watch_bin finds it. Otherwise one sleep
+# of the same duration (exit 1). A watcher that exists but errors (rc>=2)
+# falls back to the same timed sleep: returning the error to the supervision
+# loop would make it retry immediately and spin.
+codex_transport_wait_event() {
+  local pid="$1" ms="$2" bin=""
+  local fallback_rc=1
+  case "$pid" in ''|*[!0-9]*) return 1 ;; esac
+  case "$ms" in ''|*[!0-9]*) ms=1 ;; esac
+  [ "$ms" -ge 1 ] || ms=1
+  bin="$(codex_transport_watch_bin)" || bin=""
+  if [ -n "$bin" ]; then
+    "$bin" block --pid "$pid" --ms "$ms"
+    fallback_rc=$?
+    case "$fallback_rc" in
+      0|1) return "$fallback_rc" ;;
+    esac
+  fi
+  # Never longer than a second: this sleep cannot see the worker exit.
+  [ "$ms" -le 1000 ] || ms=1000
+  sleep "$(awk -v m="$ms" 'BEGIN { printf "%.3f", (m < 1 ? 1 : m) / 1000 }')"
+  return 1
+}
+
+# Read the report `ap-watch-commit hold` leaves when the tree is settled.
+# Prints one word: clean, reaped (descendants outlived the worker and were
+# ended), or left (some could not be ended; their pids follow, one per line,
+# only while the starttime still matches). No report: prints missing.
+codex_transport_read_tree_report() {
+  local file="$1" word="" pid start rest
+  if [ ! -f "$file" ] || [ -L "$file" ]; then
+    printf 'missing\n'
+    return 0
+  fi
+  {
+    read -r word || true
+    case "$word" in clean|reaped|left) printf '%s\n' "$word" ;; *) printf 'missing\n' ;; esac
+    while read -r pid start; do
+      case "$pid" in ''|*[!0-9]*) continue ;; esac
+      rest=""
+      { IFS= read -r rest < "/proc/$pid/stat"; } 2>/dev/null || continue
+      # shellcheck disable=SC2086
+      set -- ${rest##*) }
+      [ "${20:-}" = "$start" ] && printf '%s\n' "$pid"
+    done
+  } < "$file"
+  return 0
+}
+
 # Reap remaining members of the worker tree within a fixed cleanup budget (seconds).
 # Snapshots descendants∪pgid before signalling; TERM first, then KILL after 1s;
 # hard stop at budget. Returns 0 if clean (no live survivors in the same set).
@@ -528,6 +606,26 @@ codex_transport_run() {
     fi
   fi
 
+  # With the native watcher the worker is started by `ap-watch-commit hold`
+  # instead of setsid(1). It makes the new session itself, so its pid is still
+  # the group id, and it is the child subreaper of everything below it: when
+  # the worker exits first, the kernel gives its orphans, setsid ones too, to
+  # `hold` and not to init. `hold` exits only when it has no child left (or
+  # after the same TERM, 1s, KILL, 10s budget as reap_tree), then says in the
+  # report whether any descendant had to be ended. No snapshot timing is
+  # involved, so nothing is missed between two wakes.
+  local watch_bin="" tree_report=""
+  local -a _session_cmd=(setsid)
+  if watch_bin="$(codex_transport_watch_bin)" \
+    && watch_bin="$(readlink -f -- "$watch_bin" 2>/dev/null)" \
+    && "$watch_bin" hold --probe >/dev/null 2>&1; then
+    tree_report="$sidecar_path.tree"
+    rm -f -- "$tree_report"
+    _session_cmd=("$watch_bin" hold --report "$tree_report" --)
+  else
+    watch_bin=""
+  fi
+
   if [ "$CODEX_CONTAINMENT" = "cgroup" ]; then
     # Memory cap (01MAKQK7M6B8X0KF897WM3HM6Q): additive only — the array is
     # empty (and both launches below unchanged) whenever the cap is off,
@@ -536,7 +634,7 @@ codex_transport_run() {
     scope_memory_args_into _mem_args
     scope_memory_wrap_prepare _oom_countfile _oom_shell
     if [ -n "$trusted_cwd" ]; then
-      systemd-run --user --scope --quiet ${_mem_args[@]+"${_mem_args[@]}"} --unit="$CODEX_CGROUP_UNIT" -- ${_oom_shell[@]+"${_oom_shell[@]}"} env -C "$trusted_cwd" setsid ${WORKER_MOUNT_PREFIX[@]+"${WORKER_MOUNT_PREFIX[@]}"} ${NONCLAUDE_HOME_DENY_PREFIX[@]+"${NONCLAUDE_HOME_DENY_PREFIX[@]}"} "$bin" exec --model "$model" \
+      systemd-run --user --scope --quiet ${_mem_args[@]+"${_mem_args[@]}"} --unit="$CODEX_CGROUP_UNIT" -- ${_oom_shell[@]+"${_oom_shell[@]}"} env -C "$trusted_cwd" "${_session_cmd[@]}" ${WORKER_MOUNT_PREFIX[@]+"${WORKER_MOUNT_PREFIX[@]}"} ${NONCLAUDE_HOME_DENY_PREFIX[@]+"${NONCLAUDE_HOME_DENY_PREFIX[@]}"} "$bin" exec --model "$model" \
         --sandbox "$_codex_sandbox_mode" \
         -c 'approval_policy="never"' \
         -c 'shell_environment_policy.inherit=all' \
@@ -548,7 +646,7 @@ codex_transport_run() {
         < "$prompt" > "$stdout_path" 2> "$stderr_path" &
     else
       systemd-run --user --scope --quiet ${_mem_args[@]+"${_mem_args[@]}"} --unit="$CODEX_CGROUP_UNIT" -- ${_oom_shell[@]+"${_oom_shell[@]}"} \
-        setsid ${WORKER_MOUNT_PREFIX[@]+"${WORKER_MOUNT_PREFIX[@]}"} ${NONCLAUDE_HOME_DENY_PREFIX[@]+"${NONCLAUDE_HOME_DENY_PREFIX[@]}"} "$bin" exec --model "$model" \
+        "${_session_cmd[@]}" ${WORKER_MOUNT_PREFIX[@]+"${WORKER_MOUNT_PREFIX[@]}"} ${NONCLAUDE_HOME_DENY_PREFIX[@]+"${NONCLAUDE_HOME_DENY_PREFIX[@]}"} "$bin" exec --model "$model" \
         --sandbox "$_codex_sandbox_mode" \
         -c 'approval_policy="never"' \
         -c 'shell_environment_policy.inherit=all' \
@@ -561,7 +659,7 @@ codex_transport_run() {
     fi
   else
     if [ -n "$trusted_cwd" ]; then
-      env -C "$trusted_cwd" setsid ${WORKER_MOUNT_PREFIX[@]+"${WORKER_MOUNT_PREFIX[@]}"} ${NONCLAUDE_HOME_DENY_PREFIX[@]+"${NONCLAUDE_HOME_DENY_PREFIX[@]}"} "$bin" exec --model "$model" \
+      env -C "$trusted_cwd" "${_session_cmd[@]}" ${WORKER_MOUNT_PREFIX[@]+"${WORKER_MOUNT_PREFIX[@]}"} ${NONCLAUDE_HOME_DENY_PREFIX[@]+"${NONCLAUDE_HOME_DENY_PREFIX[@]}"} "$bin" exec --model "$model" \
         --sandbox "$_codex_sandbox_mode" \
         -c 'approval_policy="never"' \
         -c 'shell_environment_policy.inherit=all' \
@@ -572,7 +670,7 @@ codex_transport_run() {
         --output-last-message "$sidecar_path" \
         < "$prompt" > "$stdout_path" 2> "$stderr_path" &
     else
-      setsid ${WORKER_MOUNT_PREFIX[@]+"${WORKER_MOUNT_PREFIX[@]}"} ${NONCLAUDE_HOME_DENY_PREFIX[@]+"${NONCLAUDE_HOME_DENY_PREFIX[@]}"} "$bin" exec --model "$model" \
+      "${_session_cmd[@]}" ${WORKER_MOUNT_PREFIX[@]+"${WORKER_MOUNT_PREFIX[@]}"} ${NONCLAUDE_HOME_DENY_PREFIX[@]+"${NONCLAUDE_HOME_DENY_PREFIX[@]}"} "$bin" exec --model "$model" \
         --sandbox "$_codex_sandbox_mode" \
         -c 'approval_policy="never"' \
         -c 'shell_environment_policy.inherit=all' \
@@ -716,15 +814,44 @@ codex_transport_run() {
       timed_out=1
       break
     fi
-    # Accumulate descendant∪pgid snapshots during supervision so a setsid
-    # escapee reparented to init after the worker exits is still remembered.
-    # Every ~5 polls (~250ms at 50ms sleep) keeps /proc walk cost bounded.
-    if [ $((poll_i % 5)) -eq 0 ]; then
-      seen_set="$(codex_transport_merge_pidsets "$seen_set" \
-        "$(codex_transport_snapshot_tree_pids "$worker_pid" "$pgid")")"
+    # With the native watcher, sleep until the next sample or deadline on
+    # pidfd+timerfd (no 50ms poll) and take no snapshot: `hold` accounts for
+    # the descendants, and `ps -g` reads every process on the host. If `hold`
+    # itself is killed, the run is reported as an incomplete tree and hold's
+    # session is ended, but not a descendant that had already left it.
+    # Without the watcher, keep the 50ms loop and accumulate descendant∪pgid
+    # snapshots, so a setsid escapee reparented to init after the worker exits
+    # is still remembered.
+    if [ -n "$watch_bin" ]; then
+      local wake_ms=250 soon=0 delta=0
+      if [ "$idle_watch" -eq 1 ]; then
+        soon="$next_sample"
+        [ "$idle_deadline" -lt "$soon" ] && soon="$idle_deadline"
+        [ "$hard_deadline" -lt "$soon" ] && soon="$hard_deadline"
+        delta=$((soon - now))
+      else
+        delta=$((deadline_secs - (now - start)))
+      fi
+      [ "$delta" -lt 0 ] && delta=0
+      wake_ms=$((delta * 1000))
+      [ "$wake_ms" -lt 1 ] && wake_ms=1
+      local wr=0
+      codex_transport_wait_event "$worker_pid" "$wake_ms" || wr=$?
+      if [ "$wr" -eq 0 ]; then
+        break
+      fi
+      if [ "$wr" -ne 1 ]; then
+        # Watcher error: the original timed wait, never an immediate retry-spin.
+        sleep "$(awk -v m="$wake_ms" 'BEGIN { printf "%.3f", (m < 1 ? 1 : m) / 1000 }')"
+      fi
+    else
+      if [ $((poll_i % 5)) -eq 0 ]; then
+        seen_set="$(codex_transport_merge_pidsets "$seen_set" \
+          "$(codex_transport_snapshot_tree_pids "$worker_pid" "$pgid")")"
+      fi
+      poll_i=$((poll_i + 1))
+      sleep 0.05
     fi
-    poll_i=$((poll_i + 1))
-    sleep 0.05
   done
 
   if [ "$timed_out" -eq 1 ]; then
@@ -736,6 +863,7 @@ codex_transport_run() {
     # (no seen-set / fd-holder extension — those are normal-exit path only).
     codex_transport_reap_tree "$pgid" 10 "$worker_pid" || CODEX_INCOMPLETE_TREE=1
     wait "$worker_pid" 2>/dev/null || true
+    [ -z "$tree_report" ] || rm -f -- "$tree_report"
     # Canonical deadline status for consumers (matches GNU timeout).
     RUNNER_EXIT=124
     # Final survivor check after wait (descendants ∪ pgid, including setsid escapees).
@@ -752,6 +880,19 @@ codex_transport_run() {
   # Caller-scope global (consumed by sourcing scripts/dispatch-author.sh).
   # shellcheck disable=SC2034
   RUNNER_EXIT=$?
+
+  if [ -n "$tree_report" ]; then
+    local tree_state=""
+    tree_state="$(codex_transport_read_tree_report "$tree_report")"
+    rm -f -- "$tree_report"
+    # No report means `hold` was killed: containment is unproven.
+    case "$tree_state" in
+      clean) ;;
+      missing) CODEX_INCOMPLETE_TREE=1 ;;
+      # shellcheck disable=SC2034
+      *) CODEX_INCOMPLETE_TREE=1; seen_set="$(printf '%s\n' "$tree_state" | tail -n +2)" ;;
+    esac
+  fi
 
   # Normal-exit incomplete-tree detection (two complementary sources):
   #   1) supervision-time seen-set ∪ post-wait snapshot ∪ pgid (FAST path —

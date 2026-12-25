@@ -391,16 +391,12 @@ try {
   } else {
   let out = '';
   let settled = false;
-<<<<<<< a403291978f5656da0e521cf05f453f9f1afec4d
   const started = Date.now();
-  const child = spawn(nodeBin, [sweep, 'scan', '--repo', repo, '--json', '--deadline-ms', deadlineMs], { stdio: ['ignore', 'pipe', 'pipe'] });
-=======
-  const apScan = process.argv[13] || '';
-  const nativeTimeout = process.argv[14] || '';
+  const apScan = process.argv[14] || '';
+  const nativeTimeout = process.argv[15] || '';
   const child = apScan
     ? spawn(apScan, ['residue', '--repo', repo, '--json', '--deadline-ms', '${NATIVE_DEADLINE_MS}'], { stdio: ['ignore', 'pipe', 'pipe'] })
     : spawn(nodeBin, [sweep, 'scan', '--repo', repo, '--json', '--deadline-ms', deadlineMs], { stdio: ['ignore', 'pipe', 'pipe'] });
->>>>>>> 186e07b94e60812965d49ef8378f29a90f63b8b3
   const fail = (r) => { if (!settled) { settled = true; clearTimeout(timer); try { child.kill('SIGKILL'); } catch (_e) { /* gone */ } done(r); } };
   const timer = setTimeout(() => fail({ code: null }), Number(apScan ? (nativeTimeout || ${NATIVE_TIMEOUT_MS}) : timeoutMs));
   timer.unref();
@@ -460,13 +456,9 @@ function createResiduePublisher({ runsDir, key, repo, writeAtomic, log = () => {
     let report;
     try { report = JSON.parse(r.out); } catch (e) { return scanFailed(`residue scan output unparseable (${e.message})`); }
     if (!report || !Array.isArray(report.worktrees)) return scanFailed('residue scan output has no worktrees[]');
-<<<<<<< a403291978f5656da0e521cf05f453f9f1afec4d
-    return publishReport(report, auto, measuredMs);
-=======
     // ap-scan replays an old report when another scan holds its lock. It is not this scan's answer.
     if (report.stale === true) return scanFailed('residue scan replayed an old report');
-    return publishReport(report, auto);
->>>>>>> 186e07b94e60812965d49ef8378f29a90f63b8b3
+    return publishReport(report, auto, measuredMs);
   }
 
   // A partial report (the sweep's soft deadline passed mid-scan: `partial: true`) is publishable. It is stored
@@ -530,12 +522,8 @@ function createResiduePublisher({ runsDir, key, repo, writeAtomic, log = () => {
         // lock dies with the process). The wait is bounded: a waiter that cannot get the lock in SCAN_LOCK_WAIT_MS
         // scans in-process anyway (worst case two scans — never wrong numbers; every reader re-checks before serving).
         const lockPath = common ? path.join(common, `${SCAN_CACHE_FILE}.lock`) : null;
-<<<<<<< a403291978f5656da0e521cf05f453f9f1afec4d
-        const lockArgs = (mode) => [scanCachePath(common), mode, print, String(maxAgeS * 1000), String(nowMs), nodeBin, sweep, main, String(scanDeadlineMs), String(SCAN_TIMEOUT_MS), partialCachePath(common), String(throttleS * 1000), String(RETRY_S * 1000)];
-=======
         const apScan = resolveApScan();
-        const lockArgs = (mode) => [scanCachePath(common), mode, print, String(maxAgeS * 1000), String(nowMs), nodeBin, sweep, main, String(scanDeadlineMs), String(SCAN_TIMEOUT_MS), partialCachePath(common), String(throttleS * 1000), apScan || '', String(NATIVE_TIMEOUT_MS)];
->>>>>>> 186e07b94e60812965d49ef8378f29a90f63b8b3
+        const lockArgs = (mode) => [scanCachePath(common), mode, print, String(maxAgeS * 1000), String(nowMs), nodeBin, sweep, main, String(scanDeadlineMs), String(SCAN_TIMEOUT_MS), partialCachePath(common), String(throttleS * 1000), String(RETRY_S * 1000), apScan || '', String(NATIVE_TIMEOUT_MS)];
         if (print !== null && lockPath) {
           const r = await runUnderFlock(lockPath, SCAN_LOCK_PROGRAM, lockArgs('scan'), SCAN_LOCK_WAIT_MS);
           // code 0 with stdout: the lock child printed the report it decided on, plus that report's own
@@ -572,21 +560,16 @@ function createResiduePublisher({ runsDir, key, repo, writeAtomic, log = () => {
   // is written to the partial file only, report body unchanged. A failed scan touches neither file. A truncated
   // (MAX_OUT_BYTES-capped) stdout is not written, so a cut-off body cannot become what other seats read.
   async function scanAndPublish(main, common, print, nowMs) {
-<<<<<<< a403291978f5656da0e521cf05f453f9f1afec4d
-    const started = Date.now();
-    const scanned = await capture(nodeBin, [sweep, 'scan', '--repo', main, '--json', '--deadline-ms', String(scanDeadlineMs)], SCAN_TIMEOUT_MS);
-    const measuredMs = nowMs + (Date.now() - started);
-    const res = finishPartial(scanned, readAutoRecord(common), measuredMs);
-=======
     const apScan = resolveApScan();
+    const started = Date.now();
     const scanned = apScan
       ? await capture(apScan, ['residue', '--repo', main, '--json', '--deadline-ms', NATIVE_DEADLINE_MS], NATIVE_TIMEOUT_MS)
       : await capture(nodeBin, [sweep, 'scan', '--repo', main, '--json', '--deadline-ms', String(scanDeadlineMs)], SCAN_TIMEOUT_MS);
+    const measuredMs = nowMs + (Date.now() - started);
     if (apScan && (scanned.code === 3 || scanned.code === 4)) {
       try { process.stderr.write(`residue: ap-scan exit ${scanned.code}; keeping the previous file\n`); } catch (_e) { /* gone */ }
     }
-    const res = finishPartial(scanned, readAutoRecord(common));
->>>>>>> 186e07b94e60812965d49ef8378f29a90f63b8b3
+    const res = finishPartial(scanned, readAutoRecord(common), measuredMs);
     if (res.published && print !== null && common && scanned.out.length < MAX_OUT_BYTES) {
       try {
         const report = JSON.parse(scanned.out);

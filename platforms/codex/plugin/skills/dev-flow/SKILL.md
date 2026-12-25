@@ -63,29 +63,20 @@ If no project config above, use defaults from [references/model-routing.md](refe
 If no project config above, autopilot's own fallback skills are primary for methodology; `native` Task dispatch for parallel; `autopilot:reviewer` for code review. See [project-config-template/dispatch-config.md](../../project-config-template/dispatch-config.md) for the schema. Which hetero rail: the intent table in [`references/hetero-dispatch.md`](../../references/hetero-dispatch.md).
 
 ---
-
 ## Session Start
 
-Run before any code change. Steps 1 and 4 run at every size (bug, urgent included); step 1 precedes any research or
-question, so every session has a marker. `references/stage-graph.json` alone defines which nodes run; this skill
-says what to do inside each. Script contract and exits: [references/stage-graph.md](references/stage-graph.md).
+Commands below are `scripts/<name>` of the autopilot plugin: outside this repo, run them from `<skill base dir>/../../scripts/`.
 
 ```
-1. Size the task (table below), then record it — the flags are separate, never `--size M!`:
-   node scripts/session-mode.js set --size <XS|S|M|L|XL> [--urgent] [--bug]
-2. Read your node sequence (never copy it from prose):
-   node scripts/stage-graph.js nodes --size <size> [--bug] [--urgent]
-3. Run the start gates (table below). M, L, XL also owe the Entry gates (§ intent) before the first `implement`.
-4. Enter the first node: node scripts/stage-advance.js --to <entry from step 2>
+1. node scripts/session-mode.js set --size <XS|S|M|L|XL> [--urgent] [--bug]     # before research, questions or edits
+2. node scripts/stage-graph.js nodes --size <size> [--bug] [--urgent]           # your node sequence; never from prose
+3. Start gates (below). L, XL: also Read references/entry-gates.md and references/unit-loop.md now, before step 4 (M: unit-loop.md).
+4. node scripts/stage-advance.js --to <entry from step 2>
 ```
 
-**No human available** (headless `-p`, a just-results level `/l3`–`/l6`, CEO mode): never stop to ask. Wherever this
-skill says ask, confirm, pick or "unsure ⇒ ask", take the recommended option (within DOA when one is set), record it
-as a decision taken on the owner's behalf, and continue: `node scripts/decision-ledger.js append --kind decision
---json '{"decision_id":"<node>-<n>","class":"tactical","rationale":"<question → choice, why>","reversibility":"two-way"}'`
-(the default ledger the status band counts as ◆; the owner vetoes with `decision-ledger.js veto --id`; ceo-agent
-`references/depth0-control-loop.md` §6). Board-class stops stay stops: scope expansion, a DOA boundary, and the
-User Override Protocol's cannot-be-overridden list.
+**No human available** (headless `-p`, `/l3`–`/l6`, CEO mode): never stop to ask. Take the recommended option (within DOA), record it
+with `node scripts/decision-ledger.js append --kind decision --json '{"decision_id":"<node>-<n>","class":"tactical","rationale":"<question → choice, why>","reversibility":"two-way"}'`,
+and continue. Still a stop: scope expansion, a DOA boundary, the cannot-be-overridden list at the end.
 
 ### Sizing
 
@@ -97,397 +88,78 @@ User Override Protocol's cannot-be-overridden list.
 | **S** | One module, one commit, no interface change beyond an additive flag; fits `stage-graph.js limits --size S` |
 | **XS** | One spot (a value, a message, one condition) plus the test that pins it; fits `stage-graph.js limits --size XS` |
 
-| Modifier | Predicate | Flag |
-|----------|-----------|------|
-| bug | The task is to make existing wrong behavior right. Size it by the fix's footprint: a cause that spans several modules, or is not yet located among several, is at least M; module count alone never makes a bug L | `--bug` (entry node `diagnose`) |
-| urgent | Production is broken, or the user says it must ship now / today / within hours | `--urgent` (written `S!` / `S急` in prose and backlog) |
+- `--bug`: existing behavior is wrong. Size the fix's footprint: a cause across several modules, or not yet located among several, is at least M; never L by module count alone.
+- `--urgent` (`S!` in prose): production is broken, or it must ship today. Urgency and risk never change the size; risk raises review strength.
+- Size only moves up (exit 4 below); a resumed session keeps its size ([context-continuation](references/context-continuation.md)). A new task after a finished one: `set --new-task --size <size> [flags]`.
+- Ticket with `escalation.level: class_ticket` or `Class: recurring-patch`: at least L ⇒ [session-rules](references/session-rules.md#class-escalation) first.
 
-- Pick the smaller size only when two sizes genuinely fit their predicates: the E1 bump (`stage-advance.js` exit 4)
-  moves the size up when the diff outgrows it. L and XL are decided by structure, not by diff size.
-- Urgency never lowers the size: the urgent "smallest change" is about the diff, not the size flag.
-- Risk (money/points, auth/security, production protocol) does not change the size. It raises review strength:
-  `scripts/resolve-review-loop.sh` reads it from `classify-diff-risk.sh` (`review_risk`).
-- Size moves only up (`set --size` refuses a downward move). A resumed session never re-sizes.
-- Class escalation: a hub ticket carrying `escalation.level: class_ticket` (or a `Class: recurring-patch` body line) is sized
-  at least L whatever its SizeTag says; `session-mode.js set --fleet-task` stores `wo_size` and `wo_escalation` for it. It takes the L
-  path: a `Measured:` baseline (hub `measured` or body line) before implement (`stage-advance.js` refuses `BASELINE_REQUIRED`),
-  trio plan, frozen plan loop, trio code loop with at least one non-Google seat, at most two rounds per stage (the lead/PM rules at the cap).
-  Small class (one lane, no architecture change, fix <= S): one hetero engine writes the root cause and the lead signs; no trio.
-  `node scripts/class-escalation.js classify --task <id>` prints the route. Fields: `scripts/lib/class-escalation.js` `INTERFACE`.
-- New task after the previous one finished (the marker still has its `stage`): step 1 is
-  `set --new-task --size <size> [--urgent] [--bug]`, not `set --size` (which keeps the old stage). Size moves only up
-  within a task, so the new size may be lower. Urgent and bug do not carry over; pass them again. Then steps 2–4 from
-  the entry node. Resuming the same task never uses `--new-task`.
+### Start gates (every size)
 
-### Start gates
-
-| Gate | Sizes | How | Enforcer |
-|------|-------|-----|----------|
-| Confirm task | all | Restate what will be done in one sentence (bug: the symptom and, when known, the root cause) | documented-only |
-| Branch check | all | `git branch --show-current`; bug ⇒ `git checkout -b fix/<description>`; production broken ⇒ `git checkout -b hotfix/<description> main` | documented-only |
-| First commit | all | The first commit on a new branch carries the trailer `Fleet-Task: <26-char id>`. No ticket ⇒ open one before that commit, or name the branch `explore/<slug>` and archive it within 1 day (`git tag archive/<branch>` before delete when the work is unmerged). One task, one branch, one worktree. Hand worktrees live at `<repo>/.worktrees/<branch>`; subagent and dispatch worktrees live under `.claude/worktrees/` or `.worktrees/`. Both directories are gitignored. The main checkout integrates only | documented-only |
-| Skill routing | all | Project skills for the target code area (CLAUDE.md, `.claude/skill-routing.md`) are invoked before code is written; L/XL via the skill-routing TaskCreate at `intent` | TaskCreate + blockedBy (L/XL); documented-only (XS–M) |
-| TaskCreate tools | all | TaskCreate missing from the tool list (Claude 5-era models are gated off by default since CC 2.1.233) ⇒ warn the user once to set `CLAUDE_CODE_ENABLE_TODO_TOOLS=1` via `.claude/settings.json` `env` and continue — advisory, never a blocker (`references/multi-agent-portability.md`, task-persistence row) | documented-only |
-
-Branch freshness:
-
-| Behind | Ahead | Status | Action |
-|--------|-------|--------|--------|
-| 0 | any | Up to date with main | Proceed |
-| 1-5 | any | Slightly behind | Proceed with note |
-| >5 | 0 | Behind, no local work | Warn user, recommend merge |
-| >5 | >0 | DIVERGED | Flag to user before proceeding |
-
-### Context Continuation (Resuming Prior Work)
-
-Resuming a feature branch with an active project → the 5-step procedure in
-[references/context-continuation.md](references/context-continuation.md). The size is the original session's;
-the walk resumes at the recorded node, never re-sized.
-
----
+1. Say in one sentence what will be done (bug: the symptom and, when known, the root cause).
+2. `git branch --show-current`. Bug ⇒ `git checkout -b fix/<description>` before the first edit; production broken ⇒ `hotfix/<description>` from `main`. Otherwise one task = one branch.
+3. The first commit on a new branch carries `Fleet-Task: <26-char id>`; no ticket ⇒ open one, or name the branch `explore/<slug>` and leave the trailer out. Never make up an id. Worktree placement: [session-rules](references/session-rules.md#start-gates).
+4. Invoke the project skills for the target area (CLAUDE.md, `.claude/skill-routing.md`) with the Skill tool before writing code. Reading the file is not invoking.
 
 ## Stage protocol
 
-| Situation | Do |
-|-----------|----|
-| Calling `stage-advance` / `next` | One node per Bash call, output visible: no `>/dev/null`, no `\| head`/`tail`, no loop over nodes, no `&&`/`;` work chained after it. Read the exit code and JSON before the node's work. Write a node only when you start its work |
-| The walk | Done only when `--to finish` exits 0. Every node `nodes` printed runs: a small diff, passing tests or a commit already made never skips one (only the User Override Protocol does) |
-| Entering any node | `node scripts/stage-advance.js --to <node>` before its work, except `plan-review` and `code-review` (those rails write the node) and `implement` at /l5–/l6. merge and `[stage:finish]` are written by `land-branch.js` and `--to finish` |
-| Entering `implement` when `nodes` prints a non-null `unit_kind` | Add `--unit <unit_kind>:<i>/<N>:<label>` (`phase:` or `deliverable:`). Same `<i>` = repair of that unit; `<i>+1` = next unit; leaving the loop needs `<i> = <N>` |
-| Choosing the next node | `node scripts/stage-graph.js next --from <stage> --size <size> [--bug] [--urgent] [--research]`. `implement` in that list is the repair / next-unit edge; otherwise take the forward node |
-| Leaving the last `verify` of an urgent M, L or XL session | Not `next` (the risk is sampled only on this move): `stage-advance.js --to code-review`. Exit 0 ⇒ high risk, normal order. Exit 3 with `qc-gate` in `legal_next` ⇒ urgent-low: go to `qc-gate`; finish-flow runs the code-review after `finish`. XS/S: urgency is a mark only — take `next` as usual; no `code-review` before or after `finish` |
-| Exit 3 | Illegal move: read `legal_next`, go to one of those. Never retry the refused `--to`, never force |
-| Exit 4 | E1 bump: `session-mode.js set --size <bump_to>`, then advance to the forward node of `stage-graph.js next --from <current stage> --size <bump_to>`. Never retry the original `--to` |
-| Exit 2 / 5 | No marker / no size: run Session Start step 1, then retry the same call |
+- `node scripts/stage-advance.js --to <node>` before each node's work, except `plan-review` and `code-review` (their rails write the node).
+- One node per Bash call, output visible: no `>/dev/null`, no `| head`/`tail`, no loop over nodes, no work chained after it. Write a node only when you start its work: a written node without its work is a skipped step.
+- The walk is done only when `--to finish` exits 0. Every node `nodes` printed runs: a small diff, passing tests or a commit already made never skips one (only the User Override Protocol does).
+- Next node: `node scripts/stage-graph.js next --from <stage> --size <size> [flags]`.
 
-`/l3`–`/l6` decide who implements and who authors verification; they never change which nodes run.
+| Exit | Do |
+|------|----|
+| 3 | Illegal move: go to a node in `legal_next`; never retry or force the refused one |
+| 4 | The diff outgrew the size: `session-mode.js set --size <bump_to>`, then `next` from the current stage |
+| 2 / 5 | No marker / no size: run step 1, retry |
 
----
+`implement` takes `--unit <unit_kind>:<i>/<N>:<label>` when `nodes` prints a `unit_kind`. Urgent M/L/XL: the move out of the last `verify` is
+`--to code-review`, not `next` ([stage-graph](references/stage-graph.md#urgent-placement)). Script exits and units: same file.
 
 ## Nodes
 
-### intent
+| Node | Do | Read first |
+|------|----|-----------|
+| intent (L, XL) | Entry gates 1–7 (below), all before the first `implement` | [entry-gates](references/entry-gates.md) |
+| diagnose (bug) | See it fail (test or reproduction) before editing. `autopilot:debug` unless the cause is known. State the root cause in one sentence before leaving. L/XL also run the entry gates | L/XL: [entry-gates](references/entry-gates.md) |
+| research, proposal | Only what the probe's `eligible_max` calls for; then 2–3 options with a recommendation; the user picks | [entry-gates](references/entry-gates.md#research-when-classify-reports-eligible_max-above-u0) |
+| plan | M: entry gates 1–5, then unit list, verify command, acceptance, written to a file. L, XL: plan file under `<plans_dir>`, no code before it | [entry-gates](references/entry-gates.md#plan) |
+| plan-review | Invoke `autopilot:hetero-review` with the plan file; `scripts/check-phase-review-receipt.js` exits 0 or a valid opt-out. A missing seat follows `on_engine_unavailable` (`scripts/resolve-review-loop.sh`), never a silent skip | [unit-loop](references/unit-loop.md) |
+| implement | Before the first edit answer 「這個任務做完，跑什麼命令能客觀證明？」 Do not ask "continue?" between units | M, L, XL: [unit-loop](references/unit-loop.md) |
+| verify | Run that command and read its output. Each unit: goal still served, zero test failures, `scripts/completeness-scan.sh` clean, a verifier other than the implementer passed it, docs row updated; then commit the unit | M, L, XL: [unit-loop](references/unit-loop.md#verify) |
+| code-review (M, L, XL) | Invoke `autopilot:hetero-review` on the full diff, low risk at least one fresh-context reviewer; missing seat: as plan-review. Fixes go back to `implement` | [unit-loop](references/unit-loop.md) |
+| qc-gate | XS, S: project gate (default lint + test), no feature beyond the goal; money, auth/security or production protocol ⇒ `autopilot:quality-pipeline`. M, L, XL: `autopilot:quality-pipeline`, at most 3 fix rounds. Then commit; a bug's message states root cause, what was wrong, how it is fixed | |
+| finish | Invoke `autopilot:finish-flow`; it owns merge, archive and branch/worktree cleanup (`scripts/finish-hygiene-check.sh` exits 0). Never inline it | [unit-loop](references/unit-loop.md#finish) |
 
-`node scripts/stage-advance.js --to intent`, then work the Entry gates; leave `intent` only when gates 1–7 pass.
+**Entry gates** (M: 1–5 at `plan`; L, XL: 1–7 at `intent`, bugs at `diagnose`):
 
-**Entry gates** (M, L, XL): all must pass before the first `implement`; a blocked gate ⇒ surface to the
-decision-maker. M runs 1–5 at `plan`; L/XL bugs run 1–7 at `diagnose`.
+1. `mkdir -p .claude && git rev-parse HEAD > .claude/session-start-sha`
+2. `git log HEAD..main --oneline | wc -l` (behind; no `main` ⇒ skip): over 5 ⇒ say so before proceeding
+3. Prior learnings in `.claude/knowledge/`
+4. Active project for this work (`bash scripts/resolve-project-paths.sh --field index`) ⇒ [resume it](references/context-continuation.md) instead of a new walk
+5. Draft plan overlap: `d=$(bash scripts/resolve-project-paths.sh --field plans_dir); d=${d%/}; ls "${d:?}"/*.md`
+6. (L, XL) Project README with final goal, success criteria (each measurable, each with how it is verified) and scope boundary; the scope audit below; two parent tasks, "Skill routing — invoke required skills for all affected code areas" (unit tasks are `blockedBy` it) and "finish: Invoke autopilot:finish-flow"
+7. (L, XL) `node scripts/probe-unknown.js classify --work-unit <task-id> [--terms <what you would have to look up>]`, always: `eligible_max` `U0` ⇒ `proposal`, above ⇒ `research`
 
-1. Session start SHA: `mkdir -p .claude && git rev-parse HEAD > .claude/session-start-sha`
-2. Branch freshness: `git log HEAD..main --oneline | wc -l` (behind), `git log main..HEAD --oneline | wc -l`
-   (ahead) → freshness table (Session Start); no `main` ⇒ skip
-3. Knowledge: `.claude/knowledge/` for prior learnings; unprocessed session digests
-4. In-progress projects: the INDEX from `bash scripts/resolve-project-paths.sh --field index` — an active project for this work ⇒
-   Context Continuation instead of a new walk
-5. Draft plan overlap: `d=$(bash scripts/resolve-project-paths.sh --field plans_dir); d=${d%/}; ls "${d:?}"/*.md`: same feature / module / user story ⇒
-   normal mode asks the user whether to adopt the draft; CEO mode decides within DOA
-6. (L, XL) Goal in the project README (below), both parent tasks created, Scope Completeness Audit done
-7. (L, XL) Ladder probe run — always, even when nothing looks unknown; its `eligible_max` picks `research` or `proposal`
-8. (M, L, XL) Plan file on disk before `plan-review` (§ plan)
-
-Record the goal in the project README; CEO mode skips the confirmation (the OKR was confirmed at CEO startup).
-
-```markdown
-## Project Goal
-
-> **Final goal**: [one sentence]
-> **Success criteria**: [quantifiable conditions]
-> **Scope boundary**: [explicit include/exclude]
-```
-
-Each success criterion carries (a) a measurable threshold — number, percentage, boolean state, or named command
-output — AND (b) how it will be verified. A criterion without both = incomplete, do not proceed. Pick acceptance
-patterns (ids + evidence incl. negative controls) from [acceptance-patterns.md](../../references/acceptance-patterns.md).
-
-**Task tracking (MANDATORY at intent)**: create both parent tasks. Missing either = failed intent gate; if one is
-found missing later, STOP, create it retroactively (skill routing: pause the current unit, invoke the missing
-skills, resume).
-
-```
-TaskCreate: "Skill routing — invoke required skills for all affected code areas"
-  description: MANDATORY before any implement node. Input: the module/surface list
-  produced by the Scope Completeness Audit. For each affected area, consult project
-  CLAUDE.md and/or .claude/skill-routing.md for required skills. Invoke each required
-  skill via the Skill tool (reading the file is NOT invoking). Mark this task completed
-  ONLY after:
-    (a) every required skill has been invoked via Skill tool, AND
-    (b) one-line summary of "what this skill told me for this task" is captured in
-        session context (either a note or a TaskCreate subtask).
-  If a module has no skill routing entry, mark N/A with a one-line justification.
-  Unit implementation tasks MUST be created with blockedBy=[this task] so
-  they cannot start until skill routing is confirmed done.
-
-TaskCreate: "finish: Invoke autopilot:finish-flow"
-  description: MANDATORY completion. At the finish node invoke autopilot:finish-flow,
-  which expands into its size-keyed sub-tasks. Do not mark this completed until the
-  skill has run and every sub-task reaches completed.
-```
-
-Rationale for both: [references/historical-rationale.md](references/historical-rationale.md).
+Mutating campaigns enter through `engine implement-review --campaign-contract <campaign.json>`.
 
 #### Scope Completeness Audit (MANDATORY before phase TaskCreate)
 
-```
-TaskCreate: "Scope completeness audit — enumerate all affected surfaces"
-  description: Before unit TaskCreate. Walk the dimensions checklist below.
-  For each "yes" row, either add a unit task for it OR document in README
-  scope boundary why it's explicitly out-of-scope. Do NOT mark this task
-  completed without dimension-by-dimension coverage recorded in README.
-```
-
-| Dimension | Trigger |
-|-----------|---------|
-| Source code + tests | Almost always |
-| User-facing docs (README, guides, help text) | Any user-visible behavior change |
-| API / interface reference | Any public interface change |
-| Config file templates / examples | Any new or changed config format |
-| CHANGELOG entry | Any release-worthy change to a versioned artifact |
-| Version bump (semver) | Any externally-visible change to a versioned artifact |
-| Version sync verification (grep) | Any version bump — `grep` the old version string across **all tracked files** (no extension pre-filter); N hits ⇒ the edit list touches all N. Never enumerate the file list from memory |
-| Migration guide / notes | Any breaking change or schema change |
-| Dependent repos / external consumers | Any interface change with downstream consumers |
-| Credit / attribution | Any feature absorbing external OSS, prior art, or third-party design — README's `Inspired By` / credits section lists the source(s) |
-| Dogfood target | Any tooling/infra change (does it apply to itself?) |
-
-- **User-stated requirements ledger**: list EVERY requirement the user stated (verbatim quote each) → map each to a
-  unit/task. finish-flow's goal review checks every row. An accepted requirement that maps to nothing = audit FAILS.
-- Every "Source code + tests" module found here is cross-referenced against `.claude/skill-routing.md` (or the
-  project equivalent) — it is the skill-routing task's input.
-- CEO mode: the CEO runs the audit and records coverage in the README; it does not ask the user to enumerate.
-
-**Ladder probe** (Entry gate 7, at the end of `intent`; L/XL bugs at the end of `diagnose`): `node scripts/probe-unknown.js
-classify --ledger <ledger> --work-unit <task-id> [--terms <terms>]`. Ledger: `<project>/ledger/decisions.jsonl`
-(omitted ⇒ `~/.autopilot/ladder/<repo-hash>.jsonl`). Terms → references/card-relocated.md#ladder-probe-terms. Nothing qualifies
-⇒ run `classify` without `--terms`; expect `U0` → `proposal` unless another signal fires.
-
-`eligible_max` picks the node; `recommend` only picks the rail inside `research`:
-
-| `eligible_max` | Next |
-|----------------|------|
-| `U0` | No unknown: read the local hits it lists; propose from your own knowledge → `proposal` |
-| `U1`–`U4` | An unknown exists, whatever `recommend` says → `research` (`--research` on `stage-graph.js next`); `recommend: none` there means the rung is skipped, not that nothing is unknown |
-
-Sizes without a `research` node (XS–M bugs) work an unknown cause inside `diagnose` (`autopilot:debug` step 4).
-
-### diagnose
-
-`node scripts/stage-advance.js --to diagnose`, then invoke `autopilot:debug` unless the root cause is already known; either way, state the
-root cause in one sentence before leaving the node. L/XL bugs also run Entry gates 1–7 (§ intent) here.
-
-### research (when `classify` reports `eligible_max` above `U0`)
-
-`node scripts/stage-advance.js --to research`, then act on `recommend` from the latest `classify`; re-run `classify` after each receipt until it says `U0` / `none`,
-then advance to `proposal`. Budgets per work unit: U1 2 · U2 1 · U3 1 · U4 1 — a spent rung is never repeated.
-
-| `recommend` | Rail, then receipt |
-|-------------|--------------------|
-| `U1` | `bash scripts/dispatch-consult.sh --question-file <q> --artifact <a> --ladder-receipt <ledger> --ladder-terms <terms> --ladder-unknown-type <unknown_type> --ladder-signals <ids> --ladder-work-unit <unit>` (writes its own receipt) |
-| `U2` | `autopilot:survey` (`issue-search` mode for a `why` unknown), then `node scripts/probe-unknown.js receipt --ledger <ledger> --rung U2 --unknown-type <unknown_type> --terms <terms> --signals <ids> --work-unit <unit>` |
-| `U3` | The `rail` classify names: `dispatch-discuss` (qualified discuss seat), else `autopilot:think-tank` (`whether`) / `autopilot:debugger` PUA (`why`); receipt `--rung U3 --rail <rail> --families <a,b>` (non-heterogeneous rail: add `--heterogeneous false`, no `--reason`) |
-| `U4` | A spike in a throwaway worktree; receipt `--rung U4 --question <q> --criterion <c> --result pass\|fail\|inconclusive` |
-| `none` (rung skipped, e.g. `not-heterogeneous`, or budget spent) | Research with local means (repo, docs, knowledge); record what stays assumed, then advance to `proposal`, which lists it |
-
-An unknown still open once its rungs are spent or skipped is the research result, not a stop: it goes into
-`proposal` as an assumption. U5 (owner) is never recommended: it is reached only by a board-class stop
-(Session Start) or the stall fuse, carrying the ladder receipts — never by an unknown research could not close.
-
-### proposal
-
-`node scripts/stage-advance.js --to proposal`, then publish a web page (Artifact tool) with the assumptions (from research, or your own knowledge at U0) and 2–3
-illustrated options, each with its trade-off and a recommendation; the user picks. An owner choice here uses the decision card in [`skills/ceo-agent/SKILL.md`](../ceo-agent/SKILL.md) (`open-decision.js`). Record the pick and the
-assumptions in the plan. No Artifact tool ⇒ write the page as a local `.html` file and list the options in the
-reply. No human available ⇒ take the recommended option and record it (Session Start), then continue to `plan`.
-
-### plan
-
-`node scripts/stage-advance.js --to plan`, then:
-
-| Size | Plan |
-|------|------|
-| M | Entry gates 1–5 (§ intent) first. In-session: unit list (one task each), the verify command, acceptance. Write the in-session plan to a file so the rail can review it, then go to `plan-review` |
-| L, XL | User-provided plan ⇒ use it. Needs design ⇒ EnterPlanMode → design → ExitPlanMode → user approval. Write it to `<plans_dir>/YYYY-MM-DD-<feature-name>.md` (`<plans_dir>` is `bash scripts/resolve-project-paths.sh --field plans_dir`, without a trailing `/`) per [references/plan-template.md](../../references/plan-template.md) and confirm it is on disk (`ls`) before `--to plan-review` — no code before it. Project setup is mandatory even with a user-provided plan: project directory, branch, project index (bootstrap commands per project config) |
-
-**Consult before design (L, XL; the ladder's U1 at this call site)**: `node scripts/probe-unknown.js classify
---ledger <ledger> --work-unit <phase> --terms <dependency terms, as at intent>`; call `bash scripts/dispatch-consult.sh --question-file
-<design-question> --artifact <plan-draft> --ladder-receipt <ledger> --ladder-terms <terms> --ladder-unknown-type
-<unknown_type> --ladder-signals <ids> --ladder-work-unit <phase>` **only on `recommend: U1`**. Any other
-`recommend` follows the research table; a skipped U1 (`not-heterogeneous`, `consult_dispatch: off`) never invokes
-`dispatch-consult.sh`. From here on the work unit is the phase id. Rail details:
-[references/hetero-loops.md#consult-before-design](references/hetero-loops.md#consult-before-design).
-
-L/XL unit tasks are created with `blockedBy=[Skill routing]` (Mission routing: one per admitted graph node).
-
-### plan-review (the rail writes the stage)
-
-Invoke `autopilot:hetero-review` with the plan file (plan loop). Gate: a frozen rubric plus `node
-scripts/check-phase-review-receipt.js --plan-artifact <file> --dispositions <file>` exiting 0, or a valid opt-out
-receipt when the `plan_review` knob resolves to off. Enforcer: `scripts/check-phase-review-receipt.js`
-([references/hetero-loops.md#plan-review-gate--frozen-rubrics](references/hetero-loops.md#plan-review-gate--frozen-rubrics)).
-
-### implement
-
-`node scripts/stage-advance.js --to implement [--unit <unit_kind>:<i>/<N>:<label>]` (at /l5–/l6 the engine
-writes it). Before the first implement, answer the verification contract (驗證合約, below). Before each unit
-(M, L, XL):
-
-1. Does this change move us closer to the **final goal**?
-2. Is this unit essential — would skipping it prevent the final goal?
-3. Does my understanding match the user's stated goal?
-
-Any "no" or "unsure" = blocked; surface to the decision-maker. CEO mode answers them itself and escalates to the
-Board only when the answer is "no" AND the response is a strategic pivot (goal change, scope expansion).
-
-Drift signals (STOP table) → references/card-relocated.md#drift-signals
-
-Continuous execution: proceed between units without asking "continue?". Stop only for: staging gate, build/test
-failure, a design decision, context near limit.
-
-### verify
-
-`node scripts/stage-advance.js --to verify` (exit 4 = E1 bump). Each unit is verified by a qualified verifier: a seat `node scripts/engine-scorecard.js current --role verifier`
-reports qualified (at /l6 the verification-author dispatch; in a campaign the engine's per-deliverable review). It
-reads artifacts only (`references/blind-dispatch.md` § Verifier isolation). No qualified seat ⇒ the
-`on_engine_unavailable` policy from `scripts/resolve-review-loop.sh`, never a silent skip.
-
-**驗證合約(必答)** —「這個任務做完,跑什麼命令能客觀證明?」
-
-| 答案 | 機械判定 | 路由 |
-|------|---------|------|
-| 命令,且通過**紅綠驗證** | 見下方紅綠語意 | 紅綠通過 ⇒ **驗證錨定恆成立**(ratchet + 一輪 advisory review)。review 降為**非 gating** 需三條件**同時**:紅綠通過 **且** implementer scorecard-qualified(`engine-scorecard.js` status=qualified,由 `engine-qualify.sh` 的 known-bad 零漏放 bar 產生)**且** risk=low |
-| 命令,但未過紅綠(vacuous)或紅無法成立 | 自動降級 | 同「無驗證」列 |
-| 「沒有客觀驗證」(合法誠實答案) | 記入 run summary | **審查 gating 常駐**,不分模型強弱(模型強只降輪數 ≤2,不降為零);優先派工具可執行的原生 reviewer,而非 diff-text 軌 |
-
-紅綠語意:
-- base = dispatcher 釘死的 immutable base SHA(engine `--base`;dev-flow inline = marker `base_ref`);dirty tree 不是 base。
-- base-run = base 的產品碼 + diff 中的驗證 artifact 套上去跑,避免純新增 TDD artifact 被誤降級。
-- 紅的資格 = assertion/行為失敗;基礎設施錯誤(檔案不存在、import error、collect 0)不算紅。
-- 紅必須可重現(flaky base-fail 重跑一次確認;不可重現 → 降級)。
-
-Engine wiring: the answer flows to `engine implement-review --verify-cmd`; non-gating only per the conjunction,
-else keep `--no-verify-first`. Campaign identity requires `engine implement-review --campaign-contract
-<campaign.json>`, which owns the durable ledger/resume. verify-cmd is dispatcher-authored, isolated-worktree,
-read-only expectation.
-
-**Unit advance gate** (M, L, XL) — TaskCreate these five as discrete sub-tasks of the unit task, named verbatim:
-
-- [ ] Goal check: all three verification questions answered "yes"
-- [ ] Tests pass: zero failures
-- [ ] Completeness scan: `bash scripts/completeness-scan.sh` — no placeholder markers or stub implementations
-- [ ] Verifier verdict: the qualified verifier passed this unit (artifacts, not the implementer's report)
-- [ ] Project docs: progress row updated to reflect unit completion
-
-Then commit the unit. CEO mode verifies the gate itself; no user confirmation for passing gates.
-
-**Backlog safety** (before deferring anything): affects the final goal ⇒ do NOT defer; goal unreachable without
-it ⇒ do NOT defer; unsure ⇒ ask the user. A passing deferral = one backlog row per
-[`references/backlog-entry.md`](../../references/backlog-entry.md), evidence at the pointer, unit marked "Deferred".
-
-**Scope expansion** (L, XL — after every unit): new subsystem not in the README, larger public API, estimate
-doubled, or requirements beyond the OKR ⇒ STOP. Board decision (user; CEO escalates): update the README scope
-boundary first, proceed only after explicit approval, record it in the project decision log.
-
-**Leaving the last unit of an urgent M, L or XL session**: `--to code-review`, never `next` (Stage protocol row; XS/S: urgency is a mark only).
-
-### code-review (the rail writes the stage)
-
-After all units, invoke `autopilot:hetero-review` (code loop) on the full diff, `--phase full --phase-base
-<base_ref>`. Strength = the distinct model families `bash scripts/resolve-review-loop.sh --field
-required_review_families` resolves from risk and roster — low risk defaults to one family with a fresh-context
-reviewer; a shortfall goes through `on_engine_unavailable`, never silently lowered. Gate: `node
-scripts/check-phase-review-receipt.js --ledger <ledger> --phase full --branch <b> --phase-base "$(cat
-<ledger>/phase-full.base)"` exits 0 (SHIP-AS-IS chain or explicit opt-out). `FIX-THEN-SHIP` ⇒ back to `implement`
-(not on the urgent-low path, where each finding opens a new `S` task instead).
-
-### qc-gate
-
-`node scripts/stage-advance.js --to qc-gate` (exit 4 = E1 bump), then:
-
-| Size | Gate |
-|------|------|
-| XS, S | Project-config gate (default: lint + test); risk flags (money, auth/security, production protocol) ⇒ `autopilot:quality-pipeline` instead. Before committing, check no feature was added beyond the original goal — if one was, stop and ask |
-| M, L, XL | `autopilot:quality-pipeline` (per-size flags from project config), at most 3 fix-review rounds; requires a valid code-review receipt (urgent-low excepted) and, for L/XL, the plan-review receipt |
-
-A failure loops back to `implement`. XS/S commit after the gate (bug: message states root cause + what was wrong +
-how it is fixed).
-
-### finish
-
-`node scripts/stage-advance.js --to finish`, then invoke `autopilot:finish-flow`; it owns the size-keyed closing checklist (merge, archive,
-session end, the urgent-low code-review). Never inline it, never mark the parent task done while its sub-tasks are
-pending. CEO mode: every finish sub-task is within DOA — execute all, then report.
-
-The merge step deletes the local branch, the remote branch, and the matching worktree, then prunes, using the command block marked `finish-hygiene-commands` in `skills/finish-flow/SKILL.md`. Confirm with `bash scripts/finish-hygiene-check.sh "$(git rev-parse --show-toplevel)"` (exit 0: no branch besides trunk `develop` or `main`, no worktree besides the main checkout).
-
----
+L, XL: walk the dimension checklist in [entry-gates](references/entry-gates.md#scope-completeness-audit--checklist), and map every requirement the user stated to a unit. One that maps to nothing fails the audit.
 
 ## Session Rules (persist throughout)
 
-**Unrelated work runs in parallel by default.** A new item that does not depend on the one in hand gets its own worker (subagent, hetero seat or member) at once; mechanical and read-only items go to a light seat. "Queued behind X" is valid only for a real dependency or the same scarce resource, named.
-
-These apply to all subsequent work in this session, whichever skills are invoked.
-
-| Activity | Read first (if it exists) | Contains |
-|----------|---------------------------|----------|
-| Debugging | `.claude/debug-config.md` | Debug tools, Docker commands, known gotchas |
-| Writing or running tests | `.claude/test-strategy-config.md` | Framework, commands, coverage thresholds |
-| Parallel task dispatch | `.claude/team-config.md` | Role templates, tech stack, team size |
-| Performance profiling | `.claude/profiling-config.md` | Profiling tools, baseline commands |
-| Comparison audit | `.claude/audit-config.md` | By-design divergences, audit scope |
-| Methodology / reviewer / parallel routing | `.claude/dispatch-config.md` | Preference chains (also injected above) |
-
-### Background Wait Rule
-
-A turn must NEVER end waiting only on a background-task notification.
-
-→ references/card-relocated.md#background-wait-rule-rationale
-
-| Expected wait | Do this |
-|---------------|---------|
-| ≤ 2 min | foreground `Bash` with an explicit `timeout`. |
-| > 2 min | use the `Monitor` tool with an end condition; or `run_in_background`, but only if the output path is written down in the same turn AND a second background dead-man timer (`sleep <deadline>; echo WAKE`) is started. Work whose result the next step depends on keeps `run_in_background`; non-urgent work (post-merge suites, post-pin checks) uses `scripts/bg-quiet.sh`, which wakes only on failure or timeout. |
-
-An orchestrator handing off a long unit starts its dead-man timer before ending the turn. A wait ends only on a landed `<run_id>.<stage>.exit` file or a receipt that passes its validator; the mere existence of a draft RECEIPT file is never completion. Foremen under
-`/l4`–`/l6` keep their stricter no-polling clause: the dead-man timer is itself a background task — never
-foreground `sleep`, never `Monitor`.
-
-### 長時間工作（超過 15 分鐘）
-
-預期超過 15 分鐘的工作在背景起跑,並綁定到對應的 fleet 任務:開跑後用
-`fleet watch --pid <pid> --log <abs log> --task <fleet task id>`(session 內用 fleet MCP 的
-`watch` tool,傳 pid、log 路徑與 task id),讓 courier 在程序結束、檔案出現、指令 exit 0 或
-timeout 時喚醒席位;絕不 sleep、不輪詢。完整參數與用法以 fleet plugin 的 `fleet-usage` skill 為準。
-
-### Urgent
-
-- Smallest possible diff, fastest path to stable; the size stays what Sizing says. A DB migration ⇒ STOP:
-  `session-mode.js set --size L`.
-- Production broken ⇒ the `hotfix/` branch from `main`; finish-flow merges back to `main` and makes the
-  post-incident `autopilot:learn` mandatory. Rollback: invoke finish-flow once the rollback is verified stable.
-
-### Staging Gate
-
-Trigger: a unit awaits user review, or the session ends with undeployed committed changes. Deploy per project
-config (default: build + restart).
-
-### Session End Rule
-
-Work finished ⇒ the `finish` node. Session ends mid-work ⇒ `autopilot:handoff`; record knowledge if something was
-surprising or took more than one retry (`autopilot:learn`). Long or degraded session ⇒
-[Context Health Check](references/hetero-loops.md#context-health-check-reference). After code changes, the
-doc-sync mapping in [references/post-feature-doc-sync.md](references/post-feature-doc-sync.md) applies (skip for bug
-fixes, value tweaks, log messages).
-
----
+- **Unrelated work runs in parallel by default.** "Queued behind X" needs a real dependency or the same scarce resource, named.
+- **Deferring**: affects the final goal, or unsure ⇒ do not defer. Otherwise one backlog row ([backlog-entry](../../references/backlog-entry.md)).
+- **Scope expansion** (new subsystem, larger public API, estimate doubled) ⇒ stop for the owner's approval.
+- **Waiting**: never end a turn waiting only on a background-task notification. ≤ 2 min: foreground with a timeout. Longer, or over 15 minutes with a fleet task: [session-rules](references/session-rules.md#background-wait-rule).
+- **Urgent**: smallest possible diff. A DB migration ⇒ stop, `session-mode.js set --size L`. Production broken: merge back to `main` and a mandatory `autopilot:learn`, both in finish-flow; a rollback counts as done once verified stable.
+- **Session ends mid-work** ⇒ `autopilot:handoff`; something surprising or retried more than once ⇒ `autopilot:learn`; undeployed commits or a unit awaiting user review ⇒ [staging gate](references/session-rules.md#staging-gate). Interface or behavior changed ⇒ [doc sync](references/post-feature-doc-sync.md).
+- Read the matching config first when it exists: `.claude/debug-config.md`, `.claude/test-strategy-config.md`, `.claude/team-config.md`, `.claude/profiling-config.md`, `.claude/audit-config.md`, `.claude/dispatch-config.md`.
+- Mistakes seen before, and the script index: [card-relocated](references/card-relocated.md).
 
 ## Skill Routing (project-specific)
 !`cat .claude/skill-routing.md 2>/dev/null || true`
-
-## Completeness Principle
-→ references/card-relocated.md#completeness-principle
-
-## Anti-patterns
-
-→ references/card-relocated.md#anti-patterns
 
 ## User Override Protocol
 
@@ -502,38 +174,7 @@ User may request skipping process steps. When overridden:
 - Completeness scan on new handlers/routes (invisible data loss)
 - Code review Critical-severity findings (security/correctness)
 
-## Capability-adaptive compatibility
-
-→ references/card-relocated.md#capability-adaptive-compatibility
-
 ## Mission Routing Override
 
-When project governance configures `mission_convergence`, this section overrides every unit-enumeration rule above.
-
-Before any TaskCreate, branch, worktree, runner, or model effect:
-
-```bash
-node <autopilot-source>/scripts/mission-routing-admission.js \
-  --repo-root "$(git rev-parse --show-toplevel)" --level <l3|l4|l5|l6>
-```
-
-- `READY` is the only enforce-mode admission. Create one implementation TaskCreate per admitted
-  graph node, plus the parent forcing-function tasks.
-- `SHADOW` is observation only. Record `admitted`/`would_block` honestly and continue through the
-  unit workflow without claiming an enforced receipt or grant.
-- `LEGACY` means project Mission policy is off.
-- Source `Phase`/`P0..PN` headings, modules, reviewer seats, tests, retries, repairs, and fallbacks
-  remain coverage or gates inside a caller-authored bounded deliverable. They never become tasks
-  one-for-one.
-- In `READY`, every unit above means an admitted graph node, and instructions to extract units from
-  source headings are disabled. Admitted implementation tasks remain blocked by the skill-routing task.
-- Topology fallback reuses the same admission and owning gate-attempt budget; it does not create a
-  second graph or reset authority.
-- The project README keeps historical completed phases in a non-executable ledger and reports only
-  current admitted deliverables as executable work.
-- **Resume projection**: on resume, Mission nodes are remaining deliverables only — see
-  [references/context-continuation.md](references/context-continuation.md#resume-projection-mission).
-
-## Available Scripts
-
-→ references/card-relocated.md#available-scripts
+Project governance configures `mission_convergence` ⇒ read [session-rules](references/session-rules.md#mission-routing-override) and run `scripts/mission-routing-admission.js` before any
+TaskCreate, branch, worktree, runner or model effect; it overrides every unit rule above.

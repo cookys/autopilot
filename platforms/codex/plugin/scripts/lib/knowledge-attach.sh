@@ -40,9 +40,14 @@
 #       Sets (in the caller's shell; no other global is read or written):
 #         KL_ATTACHED         1 only when the lookup IS attached
 #         KL_NEW_PROMPT_FILE  the new task-file path when attached (prompt-temp), "" otherwise
-#         KL_RESULT_JSON      the one-line result JSON for records, "" when the tool
-#                             produced nothing to record
-#       Stderr: the "attachment omitted" reasons (engine verdict, secret scan, size cap).
+#         KL_RESULT_JSON      the one-line result JSON for records — ALWAYS set on return:
+#                             the tool's verdict, or the shared skip record
+#                             {"result":"skipped","reason":"lookup_failed","bytes":0,"ms":0}
+#                             when the tool itself failed (non-zero exit, no output, or an
+#                             "error" verdict — the lookup's own non-zero exit or an
+#                             unusable brief). Records never show null once the section ran.
+#       Stderr: the "attachment omitted" reasons (engine verdict, secret scan, size cap,
+#       lookup failed).
 #       On every non-attach the temp is reaped here (a non-attach leaves no temp behind);
 #       the attached one IS the prompt and is reaped with the runner prompt temps at the
 #       caller's cleanup sites.
@@ -103,6 +108,15 @@ knowledge_attach_brief() {
       && _kl_rc=0 || _kl_rc=$?
   fi
   if [ "$_kl_rc" -eq 0 ] && [ -n "$_kl_result_json" ]; then
+    case "$_kl_result_json" in
+      *'"result":"error"'*)
+        # No verdict from the lookup pipeline (its own non-zero exit or an unusable
+        # brief): the shared skip record — the dispatch continues and the record names
+        # the reason instead of vanishing (fleet 01MAKR8EC7GDBWZSNM3TE6X9GZ).
+        _kl_result_json='{"result":"skipped","reason":"lookup_failed","bytes":0,"ms":0}'
+        echo 'knowledge-lookup: attachment omitted: lookup failed' >&2
+        ;;
+    esac
     KL_RESULT_JSON="$_kl_result_json"
     case "$_kl_result_json" in
       *'"result":"attached"'*) KL_ATTACHED=1 ;;
@@ -113,6 +127,11 @@ knowledge_attach_brief() {
         unset _kl_rules ;;
       *'"result":"too_large"'*) echo 'knowledge-lookup: attachment omitted: output exceeds 16384 bytes' >&2 ;;
     esac
+  else
+    # The tool itself failed (non-zero exit or no output at all): the same skip record,
+    # so every path leaves a record.
+    KL_RESULT_JSON='{"result":"skipped","reason":"lookup_failed","bytes":0,"ms":0}'
+    echo 'knowledge-lookup: attachment omitted: lookup failed' >&2
   fi
   if [ "$KL_ATTACHED" -eq 1 ]; then
     KL_NEW_PROMPT_FILE="$_kl_out"

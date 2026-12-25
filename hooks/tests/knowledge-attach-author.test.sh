@@ -25,10 +25,12 @@
 #       original brief with no marker and no key material, the lookup ran exactly once.
 #   (5) lookup_degraded_never — lookup too slow (>2s), output one byte over the cap, broken
 #       script, and a repo without the script: no attachment, dispatch proceeds; the manifest
-#       records timeout / too_large / error / absent.
+#       records timeout / too_large / skipped(lookup_failed) / absent.
 #   (6) switch_engine_rejudge — the first (allowlisted, local) engine fails after receiving the
 #       attachment; the follow-up dispatch onto a disallowed engine re-judges and its brief
 #       carries NO attachment.
+#   (7) norepo_local_attach — NO --repo-root: the caller's cwd checkout is the lookup repo;
+#       the local seat receives the attachment and the manifest records attached.
 #
 # The dispatches are independent (own repo, runs dir, TMPDIR) and run in the background
 # together; the switch case runs after its first leg. Assertions stay in the main shell.
@@ -146,6 +148,26 @@ run_grok() {
     --prompt-file "$pf" "$@" >"$runs/out.json" 2>"$runs/stderr")
 }
 
+# run_local_norepo <runs> <ktmp> <bin-dir> <repo> <prompt> [extra author args...] — run_local
+# WITHOUT --repo-root: the rail never moves, so the cwd checkout is the lookup's repo.
+run_local_norepo() {
+  local runs="$1" ktmp="$2" bin="$3" repo="$4" pf="$5"; shift 5
+  mkdir -p "$runs" "$ktmp"
+  (cd "$repo" && \
+    PATH="$bin:$PATH" HOME="$TEST_TMP/home" \
+    TMPDIR="$ktmp" AUTOPILOT_DISPATCH_RUNS_DIR="$runs" \
+    AUTOPILOT_TEST_CN_GATE_OFF=1 AUTOPILOT_ENDPOINT_PREPROBE=off AUTOPILOT_LANE=kt-local \
+    AUTOPILOT_ENDPOINTS_ENV="$ktmp/no-endpoints.env" \
+    AUTOPILOT_GATEWAY_TOKEN_DIR="$ktmp/gw-tokens" \
+    AUTOPILOT_ENDPOINT_GLM_LOCAL_URL="http://127.0.0.1:9" \
+    AUTOPILOT_ENDPOINT_GLM_LOCAL_TOKEN="fake-kt-token" \
+    AUTOPILOT_ENDPOINT_GLM_LOCAL_TRANSPORT=plaintext-private \
+    env -u AUTOPILOT_FLEET_TASK -u HETERO_FLEET_TASK_ID \
+    "$SCRIPT" --runner local  --model GLM-5.3-Flash \
+    --timeout 30s --context-window off \
+    --prompt-file "$pf" --endpoint glm_local "$@" >"$runs/out.json" 2>"$runs/stderr")
+}
+
 # Local claude stand-in: stdin IS the full prompt. Captures it, echoes a clean AUTHOR frame
 # (mode ok) or dies after the capture (mode fail). Records its argv for the web-tool asserts.
 kt_local_bin() { # <bin-dir> <capture-file> <argv-file> <mode:ok|fail>
@@ -248,7 +270,7 @@ start c4 run_local "$R4/runs" "$R4/tmp" "$BIN4" "$R4/repo" "$BRIEF"
 for _d in sleep broken capover noscript; do
   case "$_d" in
     sleep)    _mode="sleep";  _want="timeout" ;;
-    broken)   _mode="broken"; _want="error" ;;
+    broken)   _mode="broken"; _want="skipped" ;;
     capover)  _mode="capover"; _want="too_large" ;;
     noscript) _mode="-";      _want="absent" ;;
   esac
@@ -270,6 +292,13 @@ run_local "$R6/runs-a" "$R6/tmp-a" "$BIN6" "$R6/repo" "$BRIEF" >"$R6/rc-a" 2>&1 
 CAP6B="$TEST_TMP/captured-c6b.txt"; : > "$CAP6B"
 STUB6B="$(kt_grok_stub "$TEST_TMP/grok-c6b" "$CAP6B")"
 run_grok "$R6/runs-b" "$R6/tmp-b" "$STUB6B" "$R6/repo" kimi-k2.5 "$BRIEF" >"$R6/rc-b" 2>&1 || true
+
+# ── (7) no --repo-root: the cwd checkout is the lookup repo ────────────────────
+R7="$TEST_TMP/c7"; setup_repo "$R7/repo" py
+CAP7="$TEST_TMP/captured-c7.txt"; : > "$CAP7"
+ARGV7="$TEST_TMP/c7-claude.argv"
+BIN7="$TEST_TMP/bin-c7"; kt_local_bin "$BIN7" "$CAP7" "$ARGV7" ok
+start c7 run_local_norepo "$R7/runs" "$R7/tmp" "$BIN7" "$R7/repo" "$BRIEF"
 
 # ── assertions (main shell, after the wait) ───────────────────────────────────
 
@@ -328,6 +357,8 @@ for _d in sleep broken capover noscript; do
   assert_not_contains "$(cat "$_CAP" 2>/dev/null)" "knowledge-lookup" "(5:$_d) no attachment marker reaches the engine"
 done
 unset _d _want _R _CAP
+# The broken lookup's skip record names the reason (the shared skip shape, fleet 01MAKR8EC7GDBWZSNM3TE6X9GZ).
+assert_eq "$(manifest_get "$TEST_TMP/c5-broken/runs" knowledge_lookup.reason 2>/dev/null)" "lookup_failed" "(5:broken) manifest records reason lookup_failed"
 
 assert_contains "$(cat "$CAP6A" 2>/dev/null)" "knowledge-lookup" "(6) the first, allowlisted engine received the attachment"
 assert_eq "$(manifest_get "$R6/runs-a" knowledge_lookup.result 2>/dev/null)" "attached" "(6) the first leg records attached"
@@ -335,5 +366,12 @@ assert_eq "$(out_status "$R6/runs-a/out.json")" "quota_exhausted" "(6) the first
 assert_not_contains "$(cat "$CAP6B" 2>/dev/null)" "knowledge-lookup" "(6) the fallback engine receives NO attachment"
 assert_eq "$(manifest_get "$R6/runs-b" knowledge_lookup.result 2>/dev/null)" "engine_not_allowed" "(6) the fallback leg re-judged the allowlist"
 assert_contains "$(cat "$CAP6B" 2>/dev/null)" "add a file" "(6) the fallback engine still receives the brief"
+
+collect c7
+assert_eq "$(out_status "$R7/runs/out.json")" "authored" "(7) no-repo-root dispatch proceeds ($(tail -c 300 "$R7/runs/stderr" 2>/dev/null | tr '\n' ' '))"
+assert_eq "$(manifest_get "$R7/runs" knowledge_lookup.result 2>/dev/null)" "attached" "(7) manifest records attached"
+assert_contains "$(cat "$CAP7" 2>/dev/null)" "<!-- knowledge-lookup -->" "(7) engine received the attachment marker"
+assert_contains "$(cat "$CAP7" 2>/dev/null)" "Prior-art sweep" "(7) engine received the lookup output"
+assert_contains "$(cat "$CAP7" 2>/dev/null)" "add a file" "(7) engine still received the original brief"
 
 finalize_test

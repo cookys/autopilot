@@ -2207,7 +2207,24 @@ RUNNER_ERR_FILE="$(mktemp -t dispatch-author-runner-err-XXXXXX)"
 # verification-question author's polarity receipt; dispatch-author.sh has no exam mode —
 # hetero's --exam rail never routes here) attaches nothing and the manifest records why.
 if [ "${STRICT_CONTRACT:-0}" -ne 1 ] && [ -z "${POLARITY_RECEIPT:-}" ]; then
-  if [ -n "$REPO_ROOT" ] && [ -n "${PROMPT_FILE:-}" ]; then
+  # Every skip path leaves a record — {"result":"skipped","reason":"<code>","bytes":0,"ms":0},
+  # code no_brief|no_repo here (the lib adds lookup_failed; content_fixed below) — so the
+  # manifest's knowledge_lookup is never null once this section has run.
+  _kl_reason=""
+  [ -n "${PROMPT_FILE:-}" ] || _kl_reason="no_brief"
+  # Same repo resolution as dispatch-hetero.sh: --repo-root when given; without it the
+  # rail never moved, so cwd is the caller's working directory and its checkout is the
+  # repo. The resolution lives only in this local: REPO_ROOT itself stays empty — other
+  # gates key on that emptiness.
+  _kl_repo="$REPO_ROOT"
+  if [ -z "$_kl_repo" ]; then
+    _kl_repo="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+  fi
+  [ -n "$_kl_repo" ] || _kl_reason="no_repo"
+  if [ -n "$_kl_reason" ]; then
+    KNOWLEDGE_LOOKUP_MANIFEST_JSON="{\"result\":\"skipped\",\"reason\":\"$_kl_reason\",\"bytes\":0,\"ms\":0}"
+    unset _kl_reason _kl_repo
+  else
     # shellcheck source=/dev/null
     . "$_AUTHOR_SELF_DIR/lib/knowledge-attach.sh"
     _kl_engine_allowed=0
@@ -2231,7 +2248,7 @@ if [ "${STRICT_CONTRACT:-0}" -ne 1 ] && [ -z "${POLARITY_RECEIPT:-}" ]; then
     # from its own runner state — a fallback engine never inherits an attachment it is not
     # allowed to carry.
     KNOWLEDGE_PROMPT_FILE="$(mktemp -t 'dispatch-author-knowledge-prompt-XX''XX''XX')"
-    knowledge_attach_brief "$REPO_ROOT" "$PROMPT_FILE" "$_AUTHOR_SELF_DIR/lib" "$_kl_engine_allowed" "$KNOWLEDGE_PROMPT_FILE"
+    knowledge_attach_brief "$_kl_repo" "$PROMPT_FILE" "$_AUTHOR_SELF_DIR/lib" "$_kl_engine_allowed" "$KNOWLEDGE_PROMPT_FILE"
     if [ -n "$KL_RESULT_JSON" ]; then KNOWLEDGE_LOOKUP_MANIFEST_JSON="$KL_RESULT_JSON"; fi
     # Attached text must not leave via the engine's web search or web fetch. 0 on every
     # other path, including a re-dispatch that judges again.
@@ -2247,6 +2264,7 @@ if [ "${STRICT_CONTRACT:-0}" -ne 1 ] && [ -z "${POLARITY_RECEIPT:-}" ]; then
       KNOWLEDGE_PROMPT_FILE=""
     fi
     unset KL_ATTACHED KL_NEW_PROMPT_FILE KL_RESULT_JSON _kl_engine_allowed
+    unset _kl_reason _kl_repo
   fi
 else
   KNOWLEDGE_LOOKUP_MANIFEST_JSON='{"result":"content_fixed","bytes":0,"ms":0}'

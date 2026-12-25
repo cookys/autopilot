@@ -14965,8 +14965,28 @@ fi
 # to the brief here: AFTER the scaffold envelope and BEFORE the outbound scans below,
 # so the attached text is scanned with everything else the engine reads. Best effort by
 # contract — any non-"attached" result leaves PROMPT_FILE untouched and dispatches as before.
-if [ "$EXAM" -ne 1 ] && [ "${SCRATCH:-0}" -ne 1 ] && [ "${FLEET_READONLY:-0}" -ne 1 ] \
-  && [ -z "$CAMPAIGN_PROMPT_FILE" ] && [ -n "$REPO_ROOT" ] && [ -n "${PROMPT_FILE:-}" ]; then
+# Every skip path leaves a record — {"result":"skipped","reason":"<code>","bytes":0,"ms":0},
+# code exam|scratch|fleet_readonly|campaign|no_repo|no_brief (the lib adds lookup_failed) —
+# so the manifest's knowledge_lookup is never null once this section has run.
+_kl_reason=""
+if [ "$EXAM" -eq 1 ]; then _kl_reason="exam"
+elif [ "${SCRATCH:-0}" -eq 1 ]; then _kl_reason="scratch"
+elif [ "${FLEET_READONLY:-0}" -eq 1 ]; then _kl_reason="fleet_readonly"
+elif [ -n "$CAMPAIGN_PROMPT_FILE" ]; then _kl_reason="campaign"
+elif [ -z "${PROMPT_FILE:-}" ]; then _kl_reason="no_brief"
+fi
+if [ -z "$_kl_reason" ]; then
+  # The lookup's repo is --repo-root when given. Without it the rail never cd'd, so cwd
+  # is still the caller's working directory and its checkout is the repo. The resolution
+  # lives only in this local: REPO_ROOT itself stays empty — the worktree, containment
+  # and identity gates all key on that emptiness.
+  _kl_repo="$REPO_ROOT"
+  if [ -z "$_kl_repo" ]; then
+    _kl_repo="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+  fi
+  if [ -z "$_kl_repo" ]; then
+    _kl_reason="no_repo"
+  else
   # knowledge_engine_allowed — the engine allowlist the attachment needs: one rule, one
   # copy. The shared text lives in lib/knowledge-attach.sh (the rails that attach — this
   # one, and dispatch-author.sh in its follow-up ticket — call the lib's); the definition
@@ -15019,7 +15039,7 @@ if [ "$EXAM" -ne 1 ] && [ "${SCRATCH:-0}" -ne 1 ] && [ "${FLEET_READONLY:-0}" -n
   # The temp is registered for the trap reap before the attach window (same as before
   # the split): a signal mid-attach must not leave a prompt temp behind.
   KNOWLEDGE_PROMPT_FILE="$(mktemp -t 'dispatch-hetero-knowledge-prompt-XX''XX''XX')"
-  knowledge_attach_brief "$REPO_ROOT" "$PROMPT_FILE" "$SELF_DIR/lib" "$_kl_engine_allowed" "$KNOWLEDGE_PROMPT_FILE"
+  knowledge_attach_brief "$_kl_repo" "$PROMPT_FILE" "$SELF_DIR/lib" "$_kl_engine_allowed" "$KNOWLEDGE_PROMPT_FILE"
   unset _kl_engine_allowed
   [ -n "$KL_RESULT_JSON" ] && KNOWLEDGE_LOOKUP_MANIFEST_JSON="$KL_RESULT_JSON"
   # Attached text must not leave via the engine's web search or web fetch.
@@ -15036,7 +15056,12 @@ if [ "$EXAM" -ne 1 ] && [ "${SCRATCH:-0}" -ne 1 ] && [ "${FLEET_READONLY:-0}" -n
     KNOWLEDGE_PROMPT_FILE=""
   fi
   unset KL_ATTACHED KL_NEW_PROMPT_FILE KL_RESULT_JSON
+  fi
 fi
+if [ -n "$_kl_reason" ]; then
+  KNOWLEDGE_LOOKUP_MANIFEST_JSON="{\"result\":\"skipped\",\"reason\":\"$_kl_reason\",\"bytes\":0,\"ms\":0}"
+fi
+unset _kl_reason _kl_repo
 
 if [ "${SCRATCH:-0}" -eq 1 ]; then
   SCRATCH_FINAL_PROMPT="$SCRATCH_WORK_DIR/final-prompt.md"

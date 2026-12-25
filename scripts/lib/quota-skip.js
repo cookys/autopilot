@@ -79,9 +79,12 @@ function readFleetQuota(opts, nowMs) {
   return { ok: true, data };
 }
 
-// Unexpired quota.status=exhausted records for this runner in the capability store.
-// Expiry mirrors mergeCurrentState: observed_at + ttl_seconds vs now; a missing
-// ttl_seconds yields NaN <= now = false (never expires), exactly like the merge.
+// The runner's LATEST quota record decides — max event_id, ties (or a missing id)
+// broken by file order, matching how appends land in strictly increasing event_id
+// order. A newer status=ok recovery record therefore supersedes an older unexpired
+// exhausted one. Only after the record is picked is it judged: exhausted and not
+// expired. Expiry mirrors mergeCurrentState: observed_at + ttl_seconds vs now; a
+// missing ttl_seconds yields NaN <= now = false (never expires), exactly like the merge.
 function capabilityExhausted(runner, nowMs) {
   const { resolveStoreConfig } = require('../engine-capability-state.js');
   const store = resolveStoreConfig({});
@@ -103,14 +106,16 @@ function capabilityExhausted(runner, nowMs) {
     }
     if (!row || typeof row !== 'object' || row.runner !== runner) continue;
     const q = row.capability && row.capability.quota;
-    if (!q || q.status !== 'exhausted') continue;
-    const observedMs = Date.parse(row.observed_at || '');
-    const observed = Number.isNaN(observedMs) ? nowMs : observedMs;
-    const ttlMs = (typeof q.ttl_seconds === 'number' ? q.ttl_seconds : NaN) * 1000;
-    const expired = observed + ttlMs <= nowMs;
-    if (expired) continue;
-    if (!best || (row.event_id || 0) > (best.event_id || 0)) best = row;
+    if (!q) continue;
+    if (!best || (row.event_id || 0) >= (best.event_id || 0)) best = row;
   }
+  if (!best) return null;
+  const q = best.capability.quota;
+  if (q.status !== 'exhausted') return null;
+  const observedMs = Date.parse(best.observed_at || '');
+  const observed = Number.isNaN(observedMs) ? nowMs : observedMs;
+  const ttlMs = (typeof q.ttl_seconds === 'number' ? q.ttl_seconds : NaN) * 1000;
+  if (observed + ttlMs <= nowMs) return null; // expired
   return best;
 }
 
@@ -128,7 +133,11 @@ function exhaustedReason(opts, nowMs) {
   const fleet = readFleetQuota(opts, nowMs);
   const q = fleet.ok ? quotaFromEntry(entryFor(fleet.data, engine)) : null;
   if (!q) return null;
-  const used = q.used_7d === null ? null : q.used_5h === null ? q.used_7d : Math.max(q.used_7d, q.used_5h);
+  // Whichever window carries a number decides (the larger one); only when BOTH read
+  // as null is the quota unreadable. used_7d=null + used_5h=100 is an exhausted 5h
+  // window, not a missing reading.
+  const readings = [q.used_7d, q.used_5h].filter((v) => typeof v === 'number' && Number.isFinite(v));
+  const used = readings.length ? Math.max(...readings) : null;
   if (used === null || used < 100) return null;
   const resetMs = parseResetMs(q.reset_at);
   if (resetMs === null) {

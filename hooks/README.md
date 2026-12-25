@@ -194,11 +194,12 @@ The queue/relay path uses `additionalContext` on UserPromptSubmit: it is the sam
 
 ## Guard stats, gate events and the hourly rollup
 
-Three content-free JSONL logs under the XDG state dir (each a plain measurement, never a gate; `AUTOPILOT_HOOK_LOG=off` / `AUTOPILOT_GUARD_STATS=off` / `AUTOPILOT_GATE_EVENTS=off` disable):
+Four content-free JSONL logs under the XDG state dir (each a plain measurement, never a gate; `AUTOPILOT_HOOK_LOG=off` / `AUTOPILOT_GUARD_STATS=off` / `AUTOPILOT_GATE_EVENTS=off` disable):
 
 - `hook-log.jsonl` — one row per guard decision (`hook-log.js record`).
 - `guard-stats.jsonl` — one row per guard run with wall/CPU/RSS (`recordStat`, rotated to `.1` at 20 MB).
 - `gate-events.jsonl` — one row per gate verdict, skip, incomplete run or chain abort (`recordGate`).
+- `gate-hits.jsonl` — the `deny`/`warn` rows of `gate-events.jsonl` copied beside it (same row plus a `test` flag; content-free columns only), kept 14 days and rotated at 50 MB, so block/warn evidence outlives gate-events' fast rotation (`recordGate`).
 
 Since 單 01M9V94HT5PSXH5PH9X1P428SF, `guard-stats.jsonl` also carries one `{"kind":"proc"}` row per
 hook **node process** (`hooks/_shared/proc-row.js`, armed by the `hooks.json` `--require` preload

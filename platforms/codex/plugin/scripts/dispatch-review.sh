@@ -615,6 +615,44 @@ _REVIEW_ORIG_ENV_FLEET_TASK="${AUTOPILOT_FLEET_TASK:-}"
 _REVIEW_ORIG_ENV_UPSTREAM="${AUTOPILOT_UPSTREAM_TASK_ID:-}"
 review_bind_upstream_task_from_head || true
 
+# Two MORE ledger sources after the head bind above, same fail-soft shape (01MAPY2SXRVQSA1C3FJ4W1CZZQ):
+# (e) the task brief (--spec-file) may carry a `Fleet-Task:` line naming the ticket this review
+# serves (same ULID grammar as fleet-task-ref.js find-in-file: first match wins); (f) the task id
+# the dispatching parent already carries — AUTOPILOT_FLEET_TASK as captured pre-export in
+# _REVIEW_ORIG_ENV_FLEET_TASK above (01MAM0R0V: the agent-event resolution keeps reading these
+# pre-export values, so exporting here cannot reorder its sources). The precedence of (a)-(d)
+# above is untouched: this fires only when the bind above left AUTOPILOT_UPSTREAM_TASK_ID empty.
+# When BOTH new sources speak and disagree, no guess is made and the binding stays empty (one
+# stderr line says so); when neither speaks the run proceeds with one stderr line asking for
+# --fleet-task. Best effort throughout: a missing/unreadable spec file changes nothing.
+review_bind_upstream_task_from_spec_and_parent() {
+  [ -n "${AUTOPILOT_UPSTREAM_TASK_ID:-}" ] && return 0
+  local _spec_id="" _parent_id="" _bound=""
+  if [ -n "${SPEC_FILE:-}" ] && [ -r "$SPEC_FILE" ]; then
+    _spec_id="$(node "$_REVIEW_SELF_DIR/lib/fleet-task-ref.js" find-in-file "$SPEC_FILE" 2>/dev/null || true)"
+  fi
+  case "${_REVIEW_ORIG_ENV_FLEET_TASK:-}" in
+    none) _parent_id="" ;;
+    *)
+      if [[ "${_REVIEW_ORIG_ENV_FLEET_TASK:-}" =~ ^[0-9A-HJKMNP-TV-Z]{26}$ ]]; then
+        _parent_id="$_REVIEW_ORIG_ENV_FLEET_TASK"
+      fi
+      ;;
+  esac
+  if [ -n "$_spec_id" ] && [ -n "$_parent_id" ] && [ "$_spec_id" != "$_parent_id" ]; then
+    echo "dispatch-review: 規格檔與派工上層帶了不同單號（${_spec_id} / ${_parent_id}），不猜，留空；請帶 --fleet-task" >&2
+    return 0
+  fi
+  _bound="${_spec_id:-${_parent_id:-}}"
+  if [ -n "$_bound" ]; then
+    export AUTOPILOT_UPSTREAM_TASK_ID="$_bound"
+    return 0
+  fi
+  echo "dispatch-review: 這次審查沒有單號，請帶 --fleet-task" >&2
+  return 0
+}
+review_bind_upstream_task_from_spec_and_parent || true
+
 # --- C5 head-sha pin (01MA1HY7AEYEPF35RGCFV7XERG) ----------------------------------------------------------------
 # --head-sha used to be echoed only: the review read whatever sat in the caller's cwd, so a
 # stale worktree reviewed stale code while the receipt claimed the caller's head. When
@@ -2234,6 +2272,22 @@ review_scan_claude_home_deny() {
   fi
 }
 
+# 01MAPY2SXRVQSA1C3FJ4W1CZZQ: an agy failure's classify-error verdict rides the result JSON as
+# `error_category` (and from there into the usage-ledger row — lib/dispatch-usage.js rowFromResult
+# reads it off the result). Only the ERROR channel is classified (RAW_LOG as the runner branches
+# write it); review content is never scanned, and a successful review never reaches here. status
+# stays `no_verdict` — readers key on that word (hetero-review-loop.js's seat handling and this
+# script's own format_reject re-exit) — the quota signal lives in error_category. Empty output
+# keeps the previous JSON shape (no field) for every non-agy or unclassifiable failure.
+review_agy_error_category() {
+  [ "$RUNNER" = "agy" ] || return 0
+  [ -n "${RAW_LOG:-}" ] && [ -r "$RAW_LOG" ] || return 0
+  local _cat
+  _cat="$("$_REVIEW_SELF_DIR/engine-capability-state.js" classify-error --file "$RAW_LOG" --exit-code "${AGY_RC:-1}" 2>/dev/null)" || return 0
+  [ "$_cat" = "unknown" ] && _cat=""
+  printf '%s' "$_cat"
+}
+
 emit_no_verdict() {
   review_scan_claude_home_deny
   agy_post_failure_retreat
@@ -2257,9 +2311,10 @@ emit_no_verdict() {
   [ "${ROLE_KIT_ACTIVE:-0}" -eq 1 ] && nv_json="$nv_json, \"role_kit\": $ROLE_KIT_JSON"
   passive_capture "no_verdict"
   salvage_unratified_verdict "${SALVAGE_CAPTURE:-${PARSE_INPUT:-}}" "${BEGIN:-}" "${END:-}"
-  local _rv_json
-  _rv_json="$(printf '{ "runner": "%s", "model": "%s", "status": "no_verdict", "verdict": null, "findings": "", "no_finding_proof": null, "raw_log": "%s", "error": "%s", "usage": %s, "unratified_verdict": %s, "claude_home_deny_hits": %s%s%s%s%s }' \
-    "$RUNNER" "$(json_escape "$MODEL")" "$(json_escape "$RAW_LOG")" "$(json_escape "$reason")" "$REVIEW_USAGE_JSON" "$UNRATIFIED_VERDICT" "${CLAUDE_HOME_DENY_HITS:-0}" "$format_reject_json" "$nv_json" "$(review_probe_suffix)" "$(_local_runner_fields)")"
+  local _rv_json _agy_error_category
+  _agy_error_category="$(review_agy_error_category)"
+  _rv_json="$(printf '{ "runner": "%s", "model": "%s", "status": "no_verdict", "verdict": null, "findings": "", "no_finding_proof": null, "raw_log": "%s", "error": "%s", "usage": %s, "unratified_verdict": %s, "claude_home_deny_hits": %s%s%s%s%s%s }' \
+    "$RUNNER" "$(json_escape "$MODEL")" "$(json_escape "$RAW_LOG")" "$(json_escape "$reason")" "$REVIEW_USAGE_JSON" "$UNRATIFIED_VERDICT" "${CLAUDE_HOME_DENY_HITS:-0}" "$format_reject_json" "$nv_json" "$(review_probe_suffix)" "$(_local_runner_fields)" "${_agy_error_category:+, \"error_category\": \"$(json_escape "$_agy_error_category")\"}")"
   printf '%s\n' "$_rv_json"
   review_log_fallback "no_verdict"
   record_dispatch_usage "$_rv_json"

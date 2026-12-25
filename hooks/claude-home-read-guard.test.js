@@ -4402,7 +4402,7 @@ test('01MAKJRRJ4GY3V1K0XDS49SZ5S 誤擋三: status-only /proc reads are allowed,
 test('01MAKJRRJ4GY3V1K0XDS49SZ5S 誤擋三 MUTANT: removing the status-only skip re-denies ls; loosening it to every /proc word re-allows content reads', () => {
   const { spawnSync } = require('node:child_process');
   const src = fs.readFileSync(path.join(__dirname, 'claude-home-read-guard.js'), 'utf8');
-  const anchor = '        if (!forceComposed && procLinkStatusOnly(cmd, procLinks || ws.slice(1), arg) && outputOnlyFiltered(parts, si)) continue;';
+  const anchor = '        if (!forceComposed && (cmd === \'readlink\' ? !commandRedefined(cmd) : depth === 0 && procStatusCommand(command)) && procLinkStatusOnly(cmd, procLinks || ws.slice(1), arg) && outputOnlyFiltered(parts, si)) continue;';
   assert.ok(src.includes(anchor), 'proc status-only skip missing');
   const pid = String(process.pid);
   const cfgDir = fs.realpathSync(process.cwd()) + '/.' + 'claude';
@@ -4548,12 +4548,12 @@ test('01MAKJRRJ4GY3V1K0XDS49SZ5S 誤擋二: a file that is only added, edited or
     m._compile(src.replace(from, () => to), file);
     return m.exports.handle;
   };
-  denied(run(pass[0], mutant('(groupedNonExec(segment, defs) &&', '(false &&')));
-  denied(run(pass[2], mutant('capturedDigest(segment, callDefs) &&', 'false &&')));
+  denied(run(pass[0], mutant('(groupedNonExec(segment) &&', '(false &&')));
+  denied(run(pass[2], mutant('capturedDigest(segment) &&', 'false &&')));
   const anyOption = mutant("const OPERAND = '\\\\s+[A-Za-z0-9_./+:@%,=][A-Za-z0-9_./+:@%,=-]*';", "const OPERAND = '\\\\s+[A-Za-z0-9_./+:@%,=-]+';");
   for (const command of optionFile) allowed(run(command, anyOption));
-  allowed(run('{ bin/tool; }', mutant('(groupedNonExec(segment, defs) &&', '(true &&')));
-  allowed(run('cd bin; x=$(A=1 ./tool | cut -c1-16)', mutant("  const m = CAPTURED_DIGEST_RE.exec(segment);\n  return Boolean(m) && !(defs && defs.has(m[1]));", '  return true;')));
+  allowed(run('{ bin/tool; }', mutant('(groupedNonExec(segment) &&', '(true &&')));
+  allowed(run('cd bin; x=$(A=1 ./tool | cut -c1-16)', mutant("  const m = CAPTURED_DIGEST_RE.exec(segment);\n  return Boolean(m) && !commandRedefined(m[1]);", '  return true;')));
 });
 
 // 誤擋四：case 的樣式在 | 切開後，前面的樣式看起來像要執行的程式。樣式不執行，不掃它的內文。
@@ -4607,7 +4607,7 @@ test('01MAKJRRJ4GY3V1K0XDS49SZ5S 誤擋四: a file named by a case pattern is no
 });
 
 // 本席自己的對話檔當資料參數交給腳本（操作員的卡 d-522f32f4，唯讀）。
-test('01MAKJRRJ4GY3V1K0XDS49SZ5S: own transcripts may be script data, nothing else in the projects directory', () => {
+test('01MAKJRRJ4GY3V1K0XDS49SZ5S: own transcripts are script data only without any redirect or capture', () => {
   const top = fs.mkdtempSync(path.join(temp, 'own-data-'));
   const work = path.join(top, 'work');
   const projects = path.join(home, '.claude', 'projects');
@@ -4624,14 +4624,22 @@ test('01MAKJRRJ4GY3V1K0XDS49SZ5S: own transcripts may be script data, nothing el
   const run = (command, guard) => call('Bash', { command }, { CLAUDE_PROJECT_DIR: work }, work, guard);
   const nice = (target) => `nice -n 10 python3 -I count.py ${target} --subs --since 2026-12-24T04:00:00Z --until 2026-12-25T04:00:00Z --seat demo--seat --out friction-x.json`;
   const a = `${own}/a.jsonl`;
-  // 前 6 條修正前會擋，後面的本來就放。
-  const pass = [
+  // 帶導出、包在 $( ) 裡或同名函式：看不出會不會寫它，照擋。
+  const redirected = [
     `python3 count.py ${a} > out.txt`,
     `python3 count.py ${a} ${own}/b.jsonl 2>&1 | tail -3`,
     `cd ${top} && python3 -I ${work}/count.py ${a} --out x.json 2>/dev/null`,
     `${nice(a)} 2> err.log`,
     `python3 count.py ~/.claude/projects/${path.basename(own)}/a.jsonl > out.txt`,
     `n=$(python3 count.py ${a} | head -1)`,
+    `python3 count.py ${a} >> log`,
+    `python3 count.py ${a} &> log`,
+    `> log python3 count.py ${a}`,
+    `python3() { cat > "$2"; }; python3 count.py ${a} > log`,
+    `python3 count.py ${own}/new.jsonl > log`,
+  ];
+  const pass = [
+    `python3 count.py ${a}`,
     nice(a),
     `python3 count.py ${own}/s1/subagents/agent-1.jsonl`,
     `cat ${a} | python3 count.py`,
@@ -4665,10 +4673,10 @@ test('01MAKJRRJ4GY3V1K0XDS49SZ5S: own transcripts may be script data, nothing el
     `n=$(bash ${a})`,
   ];
   for (const command of pass) allowed(run(command));
-  for (const command of block) denied(run(command));
+  for (const command of [...redirected, ...block]) denied(run(command));
   // 分不出是不是本席（沒有專案目錄，也不在專案底下跑）就照擋。
   denied(call('Bash', { command: `python3 ${work}/count.py ${a} > out.txt` }, { CLAUDE_PROJECT_DIR: '' }, top));
-  // 負控制：拿掉放行，前 6 條變擋；拿掉用法限制，前 9 條變放。
+  // 負控制：拿掉用法限制，前 9 條變放。
   const Module = require('node:module');
   const file = path.join(__dirname, 'claude-home-read-guard.js');
   const src = fs.readFileSync(file, 'utf8');
@@ -4680,8 +4688,6 @@ test('01MAKJRRJ4GY3V1K0XDS49SZ5S: own transcripts may be script data, nothing el
     m._compile(src.replace(from, () => to), file);
     return m.exports.handle;
   };
-  const noAllow = mutant("if (!text.includes('.jsonl') || /[`()]/.test(text)) return null;", 'return null;');
-  for (const command of pass.slice(0, 6)) denied(run(command, noAllow));
   const noLimit = mutant('if (misuse) return misuse;', '');
   for (const command of block.slice(0, 9)) allowed(run(command, noLimit));
 });
@@ -4956,4 +4962,84 @@ test('01MAKJRRJ4GY3V1K0XDS49SZ5S: a glob inside program text over a large unrela
     const anyPrefix = mutant('path.isAbsolute(pat) && !/[{}]/.test(pat) && !rest.some((x) => /claud/i.test(x)) && ', '');
     for (const command of template) if (command.includes('print(')) allowed(run(command, anyPrefix));
   } finally { fs.rmSync(H, { recursive: true, force: true }); }
+});
+
+// 只認命令名的放寬：同名函式或 alias 蓋掉命令時不放寬。
+test('01MAKWQG8ATRYRKMGTP00AWRR9: a relaxed command name that is redefined is judged without the relaxation', (t) => {
+  const P = '/proc/4242';
+  const cfg = path.join(operator, '.claude');
+  const links = new Map([['cwd', cfg], ['exe', `${cfg}/settings.json`], ['fd/3', `${cfg}/settings.json`]].map(([k, v]) => [`${P}/${k}`, v]));
+  const realLstat = fs.lstatSync;
+  const realReadlink = fs.readlinkSync;
+  const kind = (link) => ({ isSymbolicLink: () => link, isDirectory: () => !link, isFile: () => false });
+  t.mock.method(fs, 'lstatSync', function (p) {
+    if (links.has(String(p))) return kind(true);
+    if (String(p) === P || String(p) === `${P}/fd`) return kind(false);
+    return realLstat.apply(this, arguments);
+  });
+  t.mock.method(fs, 'readlinkSync', function (p) { return links.get(String(p)) || realReadlink.apply(this, arguments); });
+  const work = fs.mkdtempSync(path.join(temp, 'redefined-'));
+  const put = (name, text) => fs.writeFileSync(path.join(work, name), text);
+  for (const n of ['ls', 'stat', 'readlink']) put(`${n}.sh`, `${n}() { cat "$@"; }\n`);
+  put('plain.sh', 'g() { :; }\n');
+  put('reads.sh', `#!/bin/sh\ncat ${cfg}/settings.json\n`);
+  put('ok.py', 'print(1)\n');
+  const run = (command, guard) => call('Bash', { command }, { CLAUDE_PROJECT_DIR: work }, work, guard);
+  const uses = { ls: `ls -l ${P}/fd/3`, stat: `stat ${P}/fd/3`, readlink: `readlink ${P}/exe` };
+  const cover = [
+    (n, use) => `${n}() { cat "$@"; }; ${use}`,
+    (n, use) => `function ${n} { cat "$@"; }\n${use}`,
+    (n, use) => `${n}() ( cat "$@" ); ${use}`,
+    (n, use) => `shopt -s expand_aliases\nalias ${n}=cat\n${use}`,
+    (n, use) => `shopt -s expand_aliases\nalias x='a;b' "${n}"='cat'\n${use}`,
+    (n, use) => `${n}() { cat "$@"; }; export -f ${n}; bash -c '${use}'`,
+    (n, use) => `${n}() { cat "$@"; }; export -f ${n}; bash -c 'g() { :; }; g; ${use}'`,
+    (n, use) => `bash -c '${n}() { cat "$@"; }; ${use}'`,
+    (n, use) => `f() { ${use}; }; ${n}() { cat "$@"; }; f`,
+    (n, use) => `eval '${n}() { cat "$@"; }'; ${use}`,
+    (n, use) => `hash -p /bin/cat ${n}; ${use}`,
+    (n, use) => `. ./${n}.sh; ${use}`,
+    (n, use) => `source ./missing.sh; ${use}`,
+  ];
+  const redefined = Object.entries(uses).flatMap(([n, use]) => cover.map((c) => c(n, use)));
+  for (const command of redefined) denied(run(command));
+  denied(run(`grep() { xargs cat; }; ${uses.ls} | grep x`));
+  for (const use of Object.values(uses)) allowed(run(use));
+  for (const before of ['g() { :; }; g; ', '. ./plain.sh; ', 'alias ll=pwd\n']) allowed(run(before + uses.readlink));
+  // 只看連結指到哪裡的 find 放行；會執行、寫檔、跟著連結走，或前後有看不懂的東西就照擋。
+  const lname = `find ${P}/cwd ${P}/exe ${P}/fd -lname '/tmp/demo*' 2>/dev/null | wc -l`;
+  allowed(run(lname));
+  allowed(run(`find ${P}/cwd -maxdepth 0 -printf '%l\\n'`));
+  const unclear = [
+    `find() { cat "$1"; }; ${lname}`,
+    `find -L ${P}/cwd -name '*.json'`,
+    `find ${P}/cwd '-follow' -name '*.json'`,
+    ...['-exec cat {} +', '-execdir cat {} +', '-ok cat {} ;', '-delete', "-fprintf out '%l'", '-fls out', '-follow'].map((x) => `find ${P}/cwd ${x}`),
+    `${lname}; cat x`,
+    ...[uses.ls, uses.stat].flatMap((use) => [`PATH=./bin:$PATH; ${use}`, `PATH=./bin ${use}`, `x=1; ${use}`, `bash -c '${use}'`, `${use} > out`, `${use} | sort -o out`, `${use} | xargs cat`]),
+  ];
+  for (const command of unclear) denied(run(command));
+  // 其餘認命令名的放寬。
+  const other = {
+    git: '{ git add reads.sh; }',
+    sed: "{ sed -i '/x/d' reads.sh; }",
+    sha256sum: 'sum=$(sha256sum ./reads.sh | cut -c1-16)',
+  };
+  for (const [n, use] of Object.entries(other)) {
+    allowed(run(use));
+    for (const command of [`${n}() { bash "\${@: -1}"; }; ${use}`, `${n}() ( bash "\${@: -1}" ); ${use}`, `shopt -s expand_aliases\nalias ${n}=bash\n${use}`]) denied(run(command));
+  }
+  // 負控制：不問有沒有被蓋掉、整條命令看不看得懂，上面蓋掉的每一條都放過去。
+  const Module = require('node:module');
+  const file = path.join(__dirname, 'claude-home-read-guard.js');
+  const src = fs.readFileSync(file, 'utf8');
+  const from = "function commandRedefined(name) { return redefinedNames.has(name) || redefinedNames.has('*'); }";
+  assert.equal(src.split(from).length, 2, from);
+  const m = new Module(file, module);
+  m.filename = file;
+  m.paths = module.paths;
+  const whole = 'depth === 0 && procStatusCommand(command)';
+  assert.equal(src.split(whole).length, 2, whole);
+  m._compile(src.replace(from, () => 'function commandRedefined() { return false; }').replace(whole, 'true'), file);
+  for (const command of redefined) allowed(run(command, m.exports.handle));
 });

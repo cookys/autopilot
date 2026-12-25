@@ -2624,6 +2624,19 @@
       "note": "Test-only list of extra tmp roots accepted by repo placement resolution. Tests only."
     },
     {
+      "name": "AUTOPILOT_TEST_PROC_ROOT",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "scripts/lib/worktree-artifacts.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Test-only: points the CLI's process-in-use scan (reused from safe-delete) at a fake proc root instead of the host /proc, so tests never depend on the host /proc being quiet. Honoured only with AUTOPILOT_TEST_ALLOW_HETERO_SEAMS=1; production always scans /proc. Tests only."
+    },
+    {
       "name": "AUTOPILOT_NOW",
       "kind": "env",
       "audience": "internal",

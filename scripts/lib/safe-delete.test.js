@@ -4881,6 +4881,69 @@ test('residued2 B: a tracked file changed inside a declared build dir is dirty (
     `without the guard the tracked modification reads clean — the assertions above go red: ${JSON.stringify(jm)}`);
 });
 
+// ── sdgap1-1225: a declared disposable dir excuses only IGNORED (`!!`) content ───────────────────
+
+test('sdgap1: an untracked file in a declared disposable dir keeps the worktree (dirty)', (t) => {
+  const fx = fixture(t, 'sdgap1-untracked', { ignore: ['*.log'] });
+  fs.mkdirSync(path.join(fx.repo, '.autopilot'), { recursive: true });
+  fs.mkdirSync(path.join(fx.repo, 'out'), { recursive: true });
+  fs.writeFileSync(path.join(fx.repo, '.autopilot', 'build-artifacts.json'), '{"paths":["out"]}\n');
+  fs.writeFileSync(path.join(fx.repo, 'out', 'keep.txt'), 'tracked input\n');
+  git(fx.repo, ['add', '-f', '.autopilot/build-artifacts.json', 'out/keep.txt']);
+  git(fx.repo, ['commit', '-qm', 'declare out']);
+  git(fx.repo, ['push', '-q', 'origin', 'develop']);
+  const judge = (wt) => SD.judgeWorktree({ path: wt, repo: fx.repo, ctx: ctxFor(emptyProc(fx.base)) });
+  const wt = addWorktree(fx, 'sdgap1-a', 'feat/sdgap1-a');
+  // notes.txt matches no ignore pattern, so git reports `??` — dirt under the
+  // sdgap1 rule even though the tree declares out/ disposable.
+  fs.writeFileSync(path.join(wt, 'out', 'notes.txt'), 'work in progress\n');
+  const j = judge(wt);
+  assert.equal(j.deletable, false, JSON.stringify(j));
+  assert.ok(j.reasons.includes('dirty'), JSON.stringify(j));
+  git(fx.repo, ['worktree', 'remove', '--force', wt]);
+
+  // negative control: without the ignored-only guard the untracked file inside the
+  // declared dir is exempted again — the OLD rule reads the tree clean — red
+  const mutant = mutantSafeDelete(t, 'sdgap1-no-xy-guard',
+    "if (xy !== '!!') return false;",
+    '');
+  const wt2 = addWorktree(fx, 'sdgap1-a2', 'feat/sdgap1-a2');
+  fs.writeFileSync(path.join(wt2, 'out', 'notes.txt'), 'work in progress\n');
+  const jm = mutant.judgeWorktree({ path: wt2, repo: fx.repo, ctx: ctxFor(emptyProc(fx.base)) });
+  assert.equal(jm.deletable, true,
+    `without the guard the untracked file in the declared dir reads clean — the assertions above go red: ${JSON.stringify(jm)}`);
+  git(fx.repo, ['worktree', 'remove', '--force', wt2]);
+});
+
+test('sdgap1: a declared disposable dir holding only ignored files is clean and deletable', (t) => {
+  const fx = fixture(t, 'sdgap1-ignored', { ignore: ['*.log'] });
+  fs.mkdirSync(path.join(fx.repo, '.autopilot'), { recursive: true });
+  fs.mkdirSync(path.join(fx.repo, 'out'), { recursive: true });
+  fs.writeFileSync(path.join(fx.repo, '.autopilot', 'build-artifacts.json'), '{"paths":["out"]}\n');
+  fs.writeFileSync(path.join(fx.repo, 'out', 'keep.txt'), 'tracked input\n');
+  git(fx.repo, ['add', '-f', '.autopilot/build-artifacts.json', 'out/keep.txt']);
+  git(fx.repo, ['commit', '-qm', 'declare out']);
+  git(fx.repo, ['push', '-q', 'origin', 'develop']);
+  const judge = (wt) => SD.judgeWorktree({ path: wt, repo: fx.repo, ctx: ctxFor(emptyProc(fx.base)) });
+  // build.log matches the ignore pattern, so git reports `!!` — exempt under the
+  // sdgap1 rule: only ignored content keeps its exemption inside a declared dir.
+  const wt = addWorktree(fx, 'sdgap1-b', 'feat/sdgap1-b');
+  fs.writeFileSync(path.join(wt, 'out', 'build.log'), 'ignored build output\n');
+  const j = judge(wt);
+  assert.equal(j.deletable, true, JSON.stringify(j));
+  git(fx.repo, ['worktree', 'remove', '--force', wt]);
+
+  // the old rule (no ignored-only guard) exempts the same content — green there too
+  const mutant = mutantSafeDelete(t, 'sdgap1-b-no-xy-guard',
+    "if (xy !== '!!') return false;",
+    '');
+  const wt2 = addWorktree(fx, 'sdgap1-b2', 'feat/sdgap1-b2');
+  fs.writeFileSync(path.join(wt2, 'out', 'build.log'), 'ignored build output\n');
+  const jm = mutant.judgeWorktree({ path: wt2, repo: fx.repo, ctx: ctxFor(emptyProc(fx.base)) });
+  assert.equal(jm.deletable, true, JSON.stringify(jm));
+  git(fx.repo, ['worktree', 'remove', '--force', wt2]);
+});
+
 // ── residued2-1224 C: the junk-exclude file only honors what dispatch-hetero.sh itself writes ────
 
 test('residued2 C: a private junk-exclude entry is not disposable build output; the dispatcher names are', (t) => {

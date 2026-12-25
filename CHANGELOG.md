@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- safe-delete 自動刪除把關收緊兩條：沒有遠端（origin）的 repo 一律留下（理由 `no_remote_backup`），呼叫者自己的合併判定不能替代遠端核對；宣告的可丟目錄只放過被忽略的檔，未追蹤檔照算髒。`scripts/lib/safe-delete.test.js` 補 `sdgap1:` 兩題：宣告目錄裡的未追蹤檔讓工作樹留下（理由 dirty；舊規則會紅）、只有被忽略檔的宣告目錄照算乾淨可刪（新舊都綠）（Fleet-Task 01MAKKTNTHV2H9ADW4B36NT1QN，no version bump）。
 - `safe-delete.js` 新增登記清單模式：fleet 審批登記的清單可照登記刪工作樹，批次開始前與每棵刪除前各核對一次登記。
 - 啟用一條外部登記的推送檢查（Fleet-Task 01MAKEBFZJK854C6CSSVZQD2D9，no version bump）。
 - 設定目錄守門少幾種誤擋（Fleet-Task 01MAKP7V4X40WFAHKSXPHECZT1，no version bump）。

@@ -4605,3 +4605,83 @@ test('01MAKJRRJ4GY3V1K0XDS49SZ5S 誤擋四: a file named by a case pattern is no
   allowed(run('(echo a\nbin/tool|cat)', mutant('if (!parts[i].armStart && !(head', 'if (false && !(head')));
   allowed(run("(cat <<''\n;;\n\nbin/tool|cat)", mutant('if (odd) return new Set();', '')));
 });
+
+// 本席自己的對話檔當資料參數交給腳本（操作員的卡 d-522f32f4，唯讀）。
+test('01MAKJRRJ4GY3V1K0XDS49SZ5S: own transcripts may be script data, nothing else in the projects directory', () => {
+  const top = fs.mkdtempSync(path.join(temp, 'own-data-'));
+  const work = path.join(top, 'work');
+  const projects = path.join(home, '.claude', 'projects');
+  const own = path.join(projects, work.replace(/[^a-zA-Z0-9]/g, '-'));
+  const other = path.join(projects, '-demo-other');
+  for (const d of [work, path.join(own, 's1', 'subagents'), path.join(own, 'memory'), other]) fs.mkdirSync(d, { recursive: true });
+  // 對話內文會提到設定檔與寫入字樣；當資料時不判內文。
+  const line = `${JSON.stringify({ cmd: `cat ${operator}/.claude/settings.json > x` })}\n`;
+  for (const n of ['a.jsonl', 'b.jsonl', 's1/subagents/agent-1.jsonl']) fs.writeFileSync(path.join(own, n), line);
+  fs.writeFileSync(path.join(own, 'plain.jsonl'), '{}\n');
+  fs.writeFileSync(path.join(other, 'a.jsonl'), '{}\n');
+  fs.symlinkSync(path.join(other, 'a.jsonl'), path.join(own, 'link.jsonl'));
+  fs.writeFileSync(path.join(work, 'count.py'), 'import sys\nfor p in sys.argv[1:]:\n    print(len(open(p).read()))\n');
+  const run = (command, guard) => call('Bash', { command }, { CLAUDE_PROJECT_DIR: work }, work, guard);
+  const nice = (target) => `nice -n 10 python3 -I count.py ${target} --subs --since 2026-12-24T04:00:00Z --until 2026-12-25T04:00:00Z --seat demo--seat --out friction-x.json`;
+  const a = `${own}/a.jsonl`;
+  // 前 6 條修正前會擋，後面的本來就放。
+  const pass = [
+    `python3 count.py ${a} > out.txt`,
+    `python3 count.py ${a} ${own}/b.jsonl 2>&1 | tail -3`,
+    `cd ${top} && python3 -I ${work}/count.py ${a} --out x.json 2>/dev/null`,
+    `${nice(a)} 2> err.log`,
+    `python3 count.py ~/.claude/projects/${path.basename(own)}/a.jsonl > out.txt`,
+    `n=$(python3 count.py ${a} | head -1)`,
+    nice(a),
+    `python3 count.py ${own}/s1/subagents/agent-1.jsonl`,
+    `cat ${a} | python3 count.py`,
+    `python3 count.py ${own}/memory`,
+  ];
+  // 前 9 條修正前會放。
+  const block = [
+    nice(own),
+    `python3 count.py ${own}/s1/`,
+    `python3 count.py ${own}/*.jsonl`,
+    `python3 count.py --dir=${own}`,
+    `python3 count.py ${a} --out ${own}/b.jsonl`,
+    `python3 count.py ${a} --output=${own}/b.jsonl`,
+    `python3 ${own}/plain.jsonl`,
+    `bash ${own}/plain.jsonl`,
+    `cat ${own}/plain.jsonl | bash`,
+    `python3 - < ${own}/plain.jsonl`,
+    nice(`${other}/a.jsonl`),
+    `${nice(`${other}/a.jsonl`)} > log.txt`,
+    `python3 count.py ${projects}`,
+    `python3 count.py ${projects}/*/a.jsonl`,
+    `python3 count.py ${own}/link.jsonl > out.txt`,
+    `python3 count.py ${a} ${other}/a.jsonl > out.txt`,
+    `python3 count.py ${a} ${own}/../-demo-other/a.jsonl > out.txt`,
+    `python3 count.py ${a} ~/.claude/settings.json > out.txt`,
+    `python3 count.py ${a} ~/.claude/.credentials.json > out.txt`,
+    `python3 count.py ${a} ${operator}/.claude/settings.json > out.txt`,
+    `python3 count.py ${a} > ${own}/b.jsonl`,
+    `python3 count.py ${a} >> ${a}`,
+    `cp out.txt ${a}`,
+    `n=$(bash ${a})`,
+  ];
+  for (const command of pass) allowed(run(command));
+  for (const command of block) denied(run(command));
+  // 分不出是不是本席（沒有專案目錄，也不在專案底下跑）就照擋。
+  denied(call('Bash', { command: `python3 ${work}/count.py ${a} > out.txt` }, { CLAUDE_PROJECT_DIR: '' }, top));
+  // 負控制：拿掉放行，前 6 條變擋；拿掉用法限制，前 9 條變放。
+  const Module = require('node:module');
+  const file = path.join(__dirname, 'claude-home-read-guard.js');
+  const src = fs.readFileSync(file, 'utf8');
+  const mutant = (from, to) => {
+    assert.equal(src.split(from).length, 2, from);
+    const m = new Module(file, module);
+    m.filename = file;
+    m.paths = module.paths;
+    m._compile(src.replace(from, () => to), file);
+    return m.exports.handle;
+  };
+  const noAllow = mutant("if (!text.includes('.jsonl') || /[`()]/.test(text)) return null;", 'return null;');
+  for (const command of pass.slice(0, 6)) denied(run(command, noAllow));
+  const noLimit = mutant('if (misuse) return misuse;', '');
+  for (const command of block.slice(0, 9)) allowed(run(command, noLimit));
+});

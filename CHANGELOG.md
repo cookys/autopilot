@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- 讀取守門放行腳本統計本席自己的對話檔，只限明寫檔名、唯讀當資料（Fleet-Task 01MAKJRRJ4GY3V1K0XDS49SZ5S，no version bump）。
 - 讀取守門不再誤擋合併前閘門腳本（Fleet-Task 01MAKJRRJ4GY3V1K0XDS49SZ5S，no version bump）。
 - 讀取守門減少三種誤擋（Fleet-Task 01MAKJRRJ4GY3V1K0XDS49SZ5S，no version bump）。
 - 停下時的同儕訊息守門不再誤擋自家子代理，擋下也写明是哪一則（Fleet-Task 01MAKR2MQWD241R4T6S3KGD50Q，no version bump）：`native-msg-record` 的 Stop 分支把寄件者判成「本席這個 session 自己的子代理」時（寄件者編號須符合 `^[A-Za-z0-9_-]{1,64}$`，且 `transcript_path` 去掉 `.jsonl` 後的目錄下有 `subagents/agent-<編號>.jsonl`），不算同儕請求——進度回報提到憑證類字眼不再擋 Stop，照舊記錄且不带 `refusal`；對不到檔的名字照舊當同儕，`../` 之類的寄件者名過不了正規表示式，檢查跑不出目錄外。擋下的訊息現在写明命中者：寄件者、訊息編號（有才寫）、命中的那個詞（只寫詞，不寫前後文、不印整則內文），多則列前 3 則加總數；「回覆對方改走 hub（fleet task）」的指示與 gateHint 尾巴保留。測試（`native-msg-hooks.test.sh`）：自家子代理含敏感詞不擋仍有記錄、檔不存在照擋、別的 session 照擋、`../` 寄件者名不讓檢查跑到目錄外（canary 檔放著也不被讀）、訊息含寄件者與命中詞而沒有內文，負對照：拿掉自家子代理判斷該題重新變紅。`stop-aggregator-prefilter.test.sh` 補上 `AUTOPILOT_STATE_DIR` 釘值（同 `stop-aggregator.test.js` 的做法）：實跑題的成員繼承流程環境，狀態目錄沒有釘住時訊息匣落到全域 `XDG_STATE_HOME`，第一次跑寫下的 `id:m1` 会让之後每次跑的 would-block 題被去重放走。

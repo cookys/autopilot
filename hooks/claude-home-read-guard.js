@@ -2794,13 +2794,105 @@ const NO_VALUE_OPTION = {
   perl: /^-w$/,
   ruby: /^-w$/,
 };
-function interpreterDataArgs(cmd, args, cwd, segment) {
+// 程式是第幾個參數；分不出來回 -1。
+function interpreterProgramIndex(cmd, args) {
   let i = 0;
   while (i < args.length && (!args[i] || NO_VALUE_OPTION[cmd].test(args[i]))) i += 1;
-  if (i >= args.length || /[`$]/.test(args[i]) || (args[i].startsWith('-') && args[i] !== '-')) return [];
+  if (i >= args.length || /[`$]/.test(args[i]) || (args[i].startsWith('-') && args[i] !== '-')) return -1;
+  return i;
+}
+function interpreterDataArgs(cmd, args, cwd, segment) {
+  const i = interpreterProgramIndex(cmd, args);
+  if (i < 0) return [];
   // 同一段裡還有替換時，參數可能是替換裡執行的檔：有選項的照舊整份不排除。
   if ((interpreterLeadingOption(args) || args.some((a) => /^-[A-Za-z]*[ceEm]$/.test(a))) && /`|[$<>]\(/.test(segment)) return [];
   return args.slice(i + 1).map((a) => expand(a, cwd));
+}
+// 本席自己的對話檔交給直譯器程式當資料（操作員的卡 d-522f32f4，唯讀）。是不是本席沿用 ownProjectRoots 與
+// isOwnProject，不另立判法。回傳 p 在本專案目錄底下的相對路徑，不在就回 null。
+function ownProjectRel(p, payload) {
+  if (isUnresolvedPath(p)) return null;
+  for (const own of ownProjectRoots(payload)) if (isOwnProject(p, own)) return path.relative(own, p);
+  return null;
+}
+function isOwnTranscript(raw, here) {
+  if (!raw || HAS_GLOB.test(raw) || /[`\\]|\$(?!HOME\/|\{HOME\}\/)/.test(raw)) return false;
+  const p = expand(raw, here.cwd || process.cwd());
+  if (!p.endsWith('.jsonl') || !ownProjectRel(p, here)) return false;
+  const st = cachedStat(p);
+  return !st || st.isFile();
+}
+const OUTPUT_OPTION_RE = /^(?:-o|--out(?:put)?(?:-(?:file|path))?)$/;
+// 一段命令去掉重導向與它的目標：words 是其餘的詞，at 是各詞在原詞串的位置，stdin 是 < 的目標。
+function splitRedirects(raw) {
+  const out = { words: [], at: [], stdin: [] };
+  const bare = (w) => String(w || '').replace(/^(['"])(.*)\1$/, '$2');
+  for (let i = 0; i < raw.length; i++) {
+    const red = redirTok(raw[i]);
+    if (!red) { out.words.push(bare(raw[i])); out.at.push(i); continue; }
+    const target = bare(red.needsTarget ? raw[++i] : red.target);
+    if (red.stdinFile) out.stdin.push(target);
+  }
+  return out;
+}
+// `直譯器 程式 … 本席對話檔 …`（可帶重導向，或存進變數）裡，當資料參數的本席對話檔：paths 是那些檔，
+// rest 是拿掉那幾個詞之後的命令。重導向目標與輸出選項的值不算資料，留在 rest 裡照判。看不懂就回 null。
+function ownTranscriptArgs(segment, here) {
+  let text = String(segment);
+  const capture = /^\s*[A-Za-z_][A-Za-z0-9_]*="?\$\(\s*/.exec(text);
+  if (capture) text = text.slice(capture[0].length).replace(/\)"?\s*$/, '');
+  if (!text.includes('.jsonl') || /[`()]/.test(text)) return null;
+  const raw = redirAwareWords(text);
+  const { words: ws, at } = splitRedirects(raw);
+  const parsed = unwrapCommand(ws, 0);
+  if (!INTERPRETERS.has(parsed.cmd)) return null;
+  const program = interpreterProgramIndex(parsed.cmd, parsed.args);
+  if (program < 0) return null;
+  const cwd = here.cwd || process.cwd();
+  const programPath = expand(parsed.args[program], cwd);
+  const paths = new Set(); const drop = new Set();
+  for (let i = program + 1; i < parsed.args.length; i++) {
+    if (OUTPUT_OPTION_RE.test(parsed.args[i - 1]) || !isOwnTranscript(parsed.args[i], here)) continue;
+    const p = expand(parsed.args[i], cwd);
+    if (p === programPath) return null;
+    paths.add(p); drop.add(at[parsed.commandIndex + 1 + i]);
+  }
+  return paths.size ? { paths, rest: raw.filter((_, i) => !drop.has(i)).join(' ') } : null;
+}
+// 同一張卡不含的用法：把本席對話檔當程式執行、用輸出選項寫進去、把整個目錄或萬用字元交給直譯器程式。
+function ownTranscriptMisuse(cmd, rawCmd, segment, previous, here) {
+  const cwd = here.cwd || process.cwd();
+  const { words: ws, stdin } = splitRedirects(redirAwareWords(segment));
+  const args = unwrapCommand(ws, 0).args;
+  const program = scriptOperand(cmd, rawCmd, args);
+  if (program && isOwnTranscript(program, here)) return expand(program, cwd);
+  if (consumesStdin(cmd, args) && cmd !== 'ssh') {
+    const fed = [...stdin];
+    if (previous && previous.sep === '|') {
+      const producer = unwrapCommand(words(previous.text), 0);
+      if (['cat', 'head', 'tail'].includes(producer.cmd)) fed.push(...producer.args);
+    }
+    const hit = fed.find((a) => isOwnTranscript(a, here));
+    if (hit) return expand(hit, cwd);
+  }
+  if (!INTERPRETERS.has(cmd)) return null;
+  const projects = path.join(seatConfigDir(), 'projects');
+  for (let i = 0; i < args.length; i++) {
+    const eq = args[i].startsWith('-') ? args[i].indexOf('=') : -1;
+    if (args[i].startsWith('-') && eq < 0) continue;
+    const value = args[i].slice(eq + 1);
+    if (!value || /[\s'"`();]/.test(value)) continue;
+    if (OUTPUT_OPTION_RE.test(eq < 0 ? args[i - 1] || '' : args[i].slice(0, eq))) {
+      const hit = targetDecision(value, here, { write: true }); if (hit) return hit;
+      continue;
+    }
+    const glob = value.search(/[*?[\]{}]/);
+    const p = expand(glob < 0 ? value : value.slice(0, value.lastIndexOf('/', glob) + 1) || '.', cwd);
+    const rel = ownProjectRel(p, here);
+    if (rel === null ? !(glob >= 0 && p === projects) : /^memory(?:\/|$)/.test(rel)) continue;
+    if (glob >= 0 || cachedStat(p)?.isDirectory()) return p;
+  }
+  return null;
 }
 function trailingScriptArgPaths(segment, cwd) {
   const raw = redirAwareWords(segment);
@@ -2887,6 +2979,8 @@ function redirectScriptDecision(segment, here, depth, deadline, defs = null) {
     const st = cachedStat(p); if (!st) continue; if (st.isFile() && !hangarBinSeatTool(p) && !rootSbinHelperSkip(p, cwd)) files.push(p);
   }
   const dropArgs = new Set(trailingScriptArgPaths(segment, cwd));
+  const ownData = ownTranscriptArgs(segment, here);
+  if (ownData) for (const p of ownData.paths) dropArgs.add(p);
   // 守門修正
   const plainOut = new Set();
   const alsoUsed = new Set();
@@ -2946,7 +3040,7 @@ function redirectScriptDecision(segment, here, depth, deadline, defs = null) {
     return true;
   });
   if (cands.some((w) => INTERPRETERS.has(path.basename(w)) || path.basename(w) === 'ssh')) {
-    const hit = textWriteDecision(segment, here); if (hit) return hit;
+    const hit = textWriteDecision(ownData ? ownData.rest : segment, here); if (hit) return hit;
     if (cands.some((w) => INTERPRETERS.has(path.basename(w)))) for (const p of judged) {
       const content = readBounded(p, { dataArg: dataArg(p) }); if (content === null) continue;
       const hit = textWriteDecision(content, here, { jsComments: !/^#!\s*\S*\/(?:env\s+)?(?:ba|z)?sh\b/.test(content) && (cands.some((w) => path.basename(w) === 'node') || /^#!\s*\S*\/(?:env\s+)?node\b/.test(content)) });
@@ -3163,6 +3257,8 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
       }
     }
     const here = { ...payload, cwd };
+    const misuse = ownTranscriptMisuse(cmd, parsed.raw, segment, parts[si - 1], here);
+    if (misuse) return misuse;
     if (/[<>]/.test(segment) || LEAD_WRAP_RE.test(segment) || /\$\(|`|\\\n/.test(segment)) {
       const hit = redirectScriptDecision(segment, here, depth, deadline, callDefs);
       if (hit) return hit;
@@ -3173,7 +3269,7 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
     // of that file (the body IS the program), judged with the same reads pass; a body that only
     // mentions the path (comment, printed string, data file) has no open/list and still passes.
     if (INTERPRETERS.has(cmd) || cmd === 'ssh') {
-      const inline = ws.slice(1).join(' ');
+      const inline = ownTranscriptArgs(segment, here)?.rest ?? ws.slice(1).join(' ');
       const hit = textWriteDecision(inline, here)
         || (INTERPRETERS.has(cmd) && (inline.includes('\n') || OPEN_BODY_HINT.test(inline)) ? textWriteDecision(inline, here, { reads: true }) : null);
       if (hit) return hit;

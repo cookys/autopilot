@@ -1973,7 +1973,7 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Effort**: M
 - **Source**: PM 單 01M8PT994S（noncq-empty 通知 01M8PT70VW）
 - **Pointer**: none
-- **Context**: pace 判斷不一致的根因與修法（2026-12-25）：drain 只看 `stale === false` 和 `hours_to_reset`，不看讀數多舊、重置時間是否已過，缺數值型 `used_pct` 時還拿 `waste_pct_if_unused` 頂替，才會把已用 99% 的池說成閒置 100%。已改：`rowRemaining` 只認數值型 `used_pct`；qualification 跳過 `reset_at` 已過、`hours_to_reset < 0`、`seen_at` 超 24 小時的列，整份 `generated_at` 超 1 小時不用；通知寫出是哪一個 pool 名稱。某台主機的 pace 檔待查。backlog 自動挑列的腳本仍待做，狀態維持 open。
+- **Context**: 根因：不看讀數時間，缺值拿 waste 頂替。已改（2026-12-25）。實際是哪台的檔待查；自動挑列腳本仍待做。
 
 ### model×role 重派報告（mechanical-reroute-report）七日帳結論
 - **Id**: BL-0544

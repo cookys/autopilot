@@ -18017,6 +18017,7 @@ run_worker() { # "$@" = argv of the worker; redirects to LOG; sets AGENT_EXIT + 
     if [ "${#GROK_BOUNDARY_PREFIX[@]}" -gt 0 ]; then set -- "${GROK_BOUNDARY_PREFIX[@]}" "$@"; fi
   fi
   WORKER_TIMED_OUT=0
+  SCOPE_MEMORY_UNIT=""  # systemd scope name of the capped setsid wrap (run_worker); empty = no wrap
   : >"$LOG"
   if [ -n "${ENGINE_PREFLIGHT_LOG_LINE:-}" ]; then printf '%s\n' "$ENGINE_PREFLIGHT_LOG_LINE" >> "$LOG"; fi
   WATCHDOG_PID=""
@@ -18035,8 +18036,31 @@ run_worker() { # "$@" = argv of the worker; redirects to LOG; sets AGENT_EXIT + 
     # Detached child is already a setsid session; still put the worker in its own
     # group so the watchdog never signals the dispatcher session.
     CONTAINMENT="setsid"
+    # Memory cap on the setsid path (01MAMZ6M6HPM97Y6FGMZVQ1KW1): when a cap
+    # resolved, wrap the worker in `systemd-run --user --scope` so the budget is
+    # enforced here too. --scope execs in place and the session/pids are
+    # unchanged, so WORKER_SID / WORKER_RP, the watchdog and the reaping below
+    # are untouched and CONTAINMENT stays "setsid". The bus prefix (when the
+    # seat's env lacks the two variables) applies to the systemd-run call only;
+    # the worker's env is still wiped by env -i. Cap off → the launch below is
+    # unchanged word for word.
+    local -a _mem_args=() _bus_pfx=() _oom_shell=()
+    local _oom_countfile=""
+    scope_memory_args_into _mem_args
+    scope_memory_bus_prefix_into _bus_pfx
     if [ "${HETERO_TEST_NO_SETSID:-}" != "1" ] && command -v setsid >/dev/null 2>&1; then
-      setsid env -i ${WORKER_ENV_ARGS[@]+"${WORKER_ENV_ARGS[@]}"} "$@" >>"$LOG" 2>&1 &
+      if [ "${#_mem_args[@]}" -gt 0 ]; then
+        scope_memory_wrap_prepare _oom_countfile _oom_shell
+        # SCOPE_MEMORY_UNIT, not SCOPE_UNIT: the watchdog and reap_container key
+        # on SCOPE_UNIT to take the systemctl/cgroup paths, which need the user
+        # bus — on the seats this fix targets (no bus variables) those would
+        # degrade. Leaving SCOPE_UNIT empty keeps every watchdog/reap decision
+        # on the unchanged session path; the unit name only feeds the oom read.
+        SCOPE_MEMORY_UNIT="hetero-${BRANCH//\//-}-bg-$$.scope"
+        setsid ${_bus_pfx[@]+"${_bus_pfx[@]}"} systemd-run --user --scope --quiet --expand-environment=no ${_mem_args[@]+"${_mem_args[@]}"} --unit="$SCOPE_MEMORY_UNIT" -- ${_oom_shell[@]+"${_oom_shell[@]}"} env -i ${WORKER_ENV_ARGS[@]+"${WORKER_ENV_ARGS[@]}"} "$@" >>"$LOG" 2>&1 &
+      else
+        setsid env -i ${WORKER_ENV_ARGS[@]+"${WORKER_ENV_ARGS[@]}"} "$@" >>"$LOG" 2>&1 &
+      fi
       rp=$!
       WORKER_SID="$rp"
       # psfix round 3: record the forked leader's starttime IMMEDIATELY.
@@ -18087,7 +18111,22 @@ run_worker() { # "$@" = argv of the worker; redirects to LOG; sets AGENT_EXIT + 
     _wait_worker_with_watchdog "$rp"
   elif [ "$HAVE_SETSID" -eq 1 ]; then
     CONTAINMENT="setsid"
-    setsid --wait env -i ${WORKER_ENV_ARGS[@]+"${WORKER_ENV_ARGS[@]}"} "$@" >>"$LOG" 2>&1 &
+    # Memory cap on the foreground setsid path (01MAMZ6M6HPM97Y6FGMZVQ1KW1):
+    # the same systemd-run --user --scope wrap as the detached child's setsid
+    # launch — in-place exec, session/pids unchanged, CONTAINMENT stays
+    # "setsid", and no cap → the launch below is unchanged word for word.
+    local -a _mem_args=() _bus_pfx=() _oom_shell=()
+    local _oom_countfile=""
+    scope_memory_args_into _mem_args
+    scope_memory_bus_prefix_into _bus_pfx
+    if [ "${#_mem_args[@]}" -gt 0 ]; then
+      scope_memory_wrap_prepare _oom_countfile _oom_shell
+      # Same SCOPE_MEMORY_UNIT reasoning as the background branch above.
+      SCOPE_MEMORY_UNIT="hetero-${BRANCH//\//-}-fg-$$.scope"
+      setsid --wait ${_bus_pfx[@]+"${_bus_pfx[@]}"} systemd-run --user --scope --quiet --expand-environment=no ${_mem_args[@]+"${_mem_args[@]}"} --unit="$SCOPE_MEMORY_UNIT" -- ${_oom_shell[@]+"${_oom_shell[@]}"} env -i ${WORKER_ENV_ARGS[@]+"${WORKER_ENV_ARGS[@]}"} "$@" >>"$LOG" 2>&1 &
+    else
+      setsid --wait env -i ${WORKER_ENV_ARGS[@]+"${WORKER_ENV_ARGS[@]}"} "$@" >>"$LOG" 2>&1 &
+    fi
     rp=$!
     WORKER_SID="$(_setsid_wait_worker_sid "$rp")"
     [ -z "$WORKER_SID" ] && WORKER_SID="$rp"
@@ -18127,9 +18166,22 @@ run_worker() { # "$@" = argv of the worker; redirects to LOG; sets AGENT_EXIT + 
   # it was captured while the group still existed, which the post-hoc
   # systemctl read below cannot do once systemd removed the empty scope.
   WORKER_OOM_KILLS=""
-  if [ "${CONTAINMENT:-}" = "cgroup" ] && [ -n "${SCOPE_UNIT:-}" ]; then
-    scope_memory_read_oom_kills "$SCOPE_UNIT" "${_oom_countfile:-}"
-  fi
+  # cgroup: the launch's own scope (SCOPE_UNIT). setsid: the capped wrap named
+  # its scope in SCOPE_MEMORY_UNIT (01MAMZ6M6HPM97Y6FGMZVQ1KW1); the unwrapped
+  # setsid paths leave it empty and the read degrades to no field, never a
+  # failure. The count file (in-scope shell) is authoritative in both cases.
+  case "${CONTAINMENT:-}" in
+    cgroup)
+      if [ -n "${SCOPE_UNIT:-}" ]; then
+        scope_memory_read_oom_kills "$SCOPE_UNIT" "${_oom_countfile:-}"
+      fi
+      ;;
+    setsid)
+      if [ -n "${SCOPE_MEMORY_UNIT:-}" ]; then
+        scope_memory_read_oom_kills "$SCOPE_MEMORY_UNIT" "${_oom_countfile:-}"
+      fi
+      ;;
+  esac
   [ -n "${_oom_countfile:-}" ] && rm -f "$_oom_countfile" || true
   reap_container   # reap on the NORMAL exit path too (catch escaped survivors), set CONTAINED
   # The proof covers the worker only. mirror_sync / target pre-commit later run worker-edited code outside the sandbox.
@@ -22163,8 +22215,8 @@ dispatch_detached_run() {
     # scope_memory_read_oom_kills inside the detached child, and the child sources this
     # state file, not the lib — the helpers and the lib's top-level state cross here too
     # (a missing name degrades the cap to "command not found" mid-worker-start).
-    declare -p SCOPE_MEMORY_RESOLVED SCOPE_MEMORY_GB SCOPE_MEMORY_ARGS SCOPE_MEMORY_WRAP SCOPE_MEMORY_SHELL_SCRIPT SCOPE_MEMORY_CGROUP_ROOT 2>/dev/null || true
-    declare -f _scope_memory_resolve _scope_memory_probe scope_memory_args_into scope_memory_wrap_prepare scope_memory_read_oom_kills scope_memory_stderr scope_memory_gb_is_valid scope_memory_default_gb scope_memory_config_gb 2>/dev/null || true
+    declare -p SCOPE_MEMORY_RESOLVED SCOPE_MEMORY_GB SCOPE_MEMORY_ARGS SCOPE_MEMORY_WRAP SCOPE_MEMORY_SHELL_SCRIPT SCOPE_MEMORY_CGROUP_ROOT SCOPE_MEMORY_BUS_PREFIX SCOPE_MEMORY_UNIT 2>/dev/null || true
+    declare -f _scope_memory_resolve _scope_memory_probe scope_memory_args_into scope_memory_bus_prefix_into scope_memory_wrap_prepare scope_memory_read_oom_kills scope_memory_stderr scope_memory_gb_is_valid scope_memory_default_gb scope_memory_config_gb 2>/dev/null || true
   } > "$state_file.tmp"
     # TEST-ONLY negative-control seam (applied ONLY here, honoured ONLY with
     # AUTOPILOT_TEST_ALLOW_HETERO_SEAMS=1 — the BL-0099 guard above drops it otherwise):

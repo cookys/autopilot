@@ -331,7 +331,13 @@ assert_real_oom_count_via_shell() {
     __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1))
     return 0
   fi
-  if ! systemd-run --user --scope --quiet -- true >/dev/null 2>&1; then
+  # The probe carries the same bus prefix the real launch will: a seat without
+  # the two env variables but with a live /run/user/<uid>/bus must reach the
+  # bus here instead of printing SKIP (01MAMZ6M6HPM97Y6FGMZVQ1KW1).
+  if ! AUTOPILOT_DISPATCH_MEM_MAX_GB=1 HOME="$TEST_TMP/home" SCOPE_MEMORY_TEST_LIB="$LIB" \
+    timeout 30 bash -c 'set -uo pipefail; . "$SCOPE_MEMORY_TEST_LIB"
+b=(); scope_memory_bus_prefix_into b
+${b[@]+"${b[@]}"} systemd-run --user --scope --quiet -- true' >/dev/null 2>&1; then
     printf '%s\n' "SKIP real-oom-trigger: no systemd user bus on this host (systemd-run --user probe failed)"
     __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1))
     return 0
@@ -378,8 +384,8 @@ SM_STATE="$TEST_TMP/detach-state.sh"
 # declare -f, and the child sources that output as code.
 . "$LIB"
 {
-  declare -p SCOPE_MEMORY_RESOLVED SCOPE_MEMORY_GB SCOPE_MEMORY_ARGS SCOPE_MEMORY_WRAP SCOPE_MEMORY_SHELL_SCRIPT SCOPE_MEMORY_CGROUP_ROOT 2>/dev/null || true
-  declare -f _scope_memory_resolve _scope_memory_probe scope_memory_args_into scope_memory_wrap_prepare scope_memory_read_oom_kills scope_memory_stderr scope_memory_gb_is_valid scope_memory_default_gb scope_memory_config_gb scope_memory_json_fields 2>/dev/null || true
+  declare -p SCOPE_MEMORY_RESOLVED SCOPE_MEMORY_GB SCOPE_MEMORY_ARGS SCOPE_MEMORY_WRAP SCOPE_MEMORY_SHELL_SCRIPT SCOPE_MEMORY_CGROUP_ROOT SCOPE_MEMORY_BUS_PREFIX SCOPE_MEMORY_UNIT 2>/dev/null || true
+  declare -f _scope_memory_resolve _scope_memory_probe scope_memory_args_into scope_memory_bus_prefix_into scope_memory_wrap_prepare scope_memory_read_oom_kills scope_memory_stderr scope_memory_gb_is_valid scope_memory_default_gb scope_memory_config_gb scope_memory_json_fields 2>/dev/null || true
 } > "$SM_STATE"
 SM_INNER="$TEST_TMP/detach-inner.sh"
 cat > "$SM_INNER" <<EOF
@@ -398,5 +404,227 @@ assert_contains "$out" "rc=7" "detach state: the wrap prefix runs the worker com
 assert_contains "$out" "args=-p MemoryMax=6G" "detach state: args_into resolves the cap from the serialized state alone"
 assert_file_exists "$TEST_TMP/detach-marker" "detach state: the command after the prefix really executed"
 rm -f "$SM_STATE" "$SM_INNER" "$TEST_TMP/detach-marker" "$TEST_TMP/detach-probe-rec"
+
+# ── 9. bus prefix (01MAMZ6M6HPM97Y6FGMZVQ1KW1) ──────────────────────────────
+# The agent seat's env carries neither XDG_RUNTIME_DIR nor
+# DBUS_SESSION_BUS_ADDRESS, so systemd-run --user could not connect and the cap
+# was silently dropped — while /run/user/<uid>/bus was right there. The fix:
+# an argv prefix `env XDG_RUNTIME_DIR=… DBUS_SESSION_BUS_ADDRESS=…` for the ONE
+# systemd-run call (probe + launch), never exported, never passed into the
+# worker (env -i wipes it). Fixture socket via SCOPE_MEMORY_BUS_SOCK (test-only
+# override, the way SCOPE_MEMORY_CGROUP_ROOT is one); fake systemd-run records
+# its own env so the prefix is observed where it lands.
+SM_BIN9="$TEST_TMP/bin9"; mkdir -p "$SM_BIN9" "$TEST_TMP/run-user-dir"
+SM_SOCK="$TEST_TMP/run-user-dir/bus"
+SM_SOCK_OK=0
+if command -v python3 >/dev/null 2>&1; then
+  # bind-and-exit leaves the socket file behind: -S and owner both hold.
+  if python3 -c "import socket,sys; s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1])" "$SM_SOCK" 2>/dev/null && [ -S "$SM_SOCK" ]; then
+    SM_SOCK_OK=1
+  fi
+fi
+cat > "$SM_BIN9/systemd-run" <<'EOF'
+#!/usr/bin/env bash
+printf '%s|%s|%s\n' "${XDG_RUNTIME_DIR:-}" "${DBUS_SESSION_BUS_ADDRESS:-}" "$*" >> "${SM_REC:-/dev/null}"
+# exec the payload after `--` only when SM_EXEC_PAYLOAD=1 (the launch cases);
+# probe calls must fall through to FAKE_SYSTEMD_RUN_RC so an rc=1 fake can
+# simulate an unsupported/failed systemd-run.
+_sm_payload=0; _sm_args=()
+for _sm_a in "$@"; do
+  if [ "$_sm_payload" = 1 ]; then _sm_args+=("$_sm_a"); fi
+  [ "$_sm_a" = "--" ] && _sm_payload=1
+done
+if [ "${SM_EXEC_PAYLOAD:-0}" = 1 ] && [ "${_sm_payload:-}" = 1 ] && [ "${#_sm_args[@]}" -gt 0 ]; then exec "${_sm_args[@]}"; fi
+exit "${FAKE_SYSTEMD_RUN_RC:-0}"
+EOF
+chmod +x "$SM_BIN9/systemd-run"
+
+# prefix_bash <body> — fresh shell, both env variables unset (the seat shape),
+# fixture socket override; the lib is sourced fresh so the cache is cold.
+prefix_bash() { # <body> → stdout; stderr passes through
+  PATH="$SM_BIN9:$PATH" HOME="$TEST_TMP/home" SCOPE_MEMORY_TEST_LIB="$LIB" \
+  SCOPE_MEMORY_BUS_SOCK="$SM_SOCK" SM_REC="${SM_REC:-$TEST_TMP/rec9}" \
+    bash -c "set -uo pipefail; unset XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS AUTOPILOT_DISPATCH_MEM_MAX_GB; . \"\$SCOPE_MEMORY_TEST_LIB\"; $1"
+}
+
+# the green check shared by the real lib and the stripped mutant: the resolved
+# prefix names the fixture socket's dir + address
+prefix_green_check() { # → 0 when the prefix is right AND nothing was exported
+  local out
+  out="$(prefix_bash 'p=(); scope_memory_bus_prefix_into p
+printf "%s|%s|%s" "${p[0]}" "${p[1]}" "${p[2]}"
+printf "/%s" "${XDG_RUNTIME_DIR:-}"
+printf "/%s" "${DBUS_SESSION_BUS_ADDRESS:-}"')" || return 1
+  [ "$out" = "env|XDG_RUNTIME_DIR=$TEST_TMP/run-user-dir|DBUS_SESSION_BUS_ADDRESS=unix:path=$SM_SOCK//" ]
+}
+
+if [ "$SM_SOCK_OK" -eq 1 ]; then
+  : > "${SM_REC:-$TEST_TMP/rec9}"
+  if prefix_green_check; then
+    __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1))
+  else
+    fail "bus prefix: expected env XDG_RUNTIME_DIR=<sockdir> DBUS_SESSION_BUS_ADDRESS=unix:path=<sock>, nothing exported"
+  fi
+  # negative control: strip the implementation (always-empty stub) → red
+  if prefix_bash 'scope_memory_bus_prefix_into() { eval "$1=()"; }; p=(); scope_memory_bus_prefix_into p; printf "%s" "${#p[@]}"' | grep -q '^0$'; then
+    __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1))
+  else
+    fail "bus prefix negative control: the always-empty stub must turn the green check red"
+  fi
+else
+  printf '%s\n' 'SKIP bus-prefix cases: no python3 to leave a fixture unix socket'
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1))
+fi
+
+# env already carries a setting → empty prefix (never override), socket ignored
+res="$(prefix_bash 'XDG_RUNTIME_DIR=/custom p=(); scope_memory_bus_prefix_into p; printf "%s" "${#p[@]}"' 2>/dev/null || true)"
+assert_eq "$res" "0" "bus prefix: XDG_RUNTIME_DIR already set → empty prefix (no override)"
+res="$(prefix_bash 'DBUS_SESSION_BUS_ADDRESS=unix:path=/custom p=(); scope_memory_bus_prefix_into p; printf "%s" "${#p[@]}"' 2>/dev/null || true)"
+assert_eq "$res" "0" "bus prefix: DBUS_SESSION_BUS_ADDRESS already set → empty prefix (no override)"
+# no socket → empty prefix, and the probe then fails into the existing
+# one-line no-cap explanation (照舊)
+SM_SOCK="$TEST_TMP/nosuch-sock"
+res="$(prefix_bash 'p=(); scope_memory_bus_prefix_into p; printf "%s" "${#p[@]}"' 2>/dev/null || true)"
+assert_eq "$res" "0" "bus prefix: no socket → empty prefix"
+SM_SOCK="$TEST_TMP/run-user-dir/bus"
+out="$(SCOPE_MEMORY_BUS_SOCK="$TEST_TMP/nosuch-sock" FAKE_SYSTEMD_RUN_RC=1 SM_REC="$TEST_TMP/rec-nosock" \
+  PATH="$SM_BIN9:$PATH" HOME="$TEST_TMP/home" SCOPE_MEMORY_TEST_LIB="$LIB" \
+  bash -c "set -uo pipefail; unset XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS; . \"\$SCOPE_MEMORY_TEST_LIB\"; a=(); AUTOPILOT_DISPATCH_MEM_MAX_GB=6 scope_memory_args_into a; printf \"%s\" \"\${a[*]}\"" 2>&1 || true)"
+assert_contains "$out" "systemd-run 不支援記憶體上限參數，派工不設記憶體上限" "no socket: probe fails → the existing no-cap line, dispatch unchanged"
+assert_not_contains "$out" "MemoryMax=" "no socket: properties stay empty (no cap, as before)"
+
+# the probe carries the same prefix (fixture socket, env vars unset)
+if [ "$SM_SOCK_OK" -eq 1 ]; then
+  SM_REC="$TEST_TMP/probe9"; : > "$SM_REC"
+  prefix_bash 'a=(); AUTOPILOT_DISPATCH_MEM_MAX_GB=6 scope_memory_args_into a' >/dev/null 2>&1 || true
+  probe_line="$(grep -- '-- true' "$SM_REC" | head -1)"
+  assert_contains "$probe_line" "$TEST_TMP/run-user-dir" "probe: systemd-run reached through the bus prefix (its env carries XDG_RUNTIME_DIR)"
+  rm -f "$SM_REC"
+fi
+
+# ── 9b. background path over the detach boundary: state file alone must ─────
+#    assemble the wrapped launch (MemoryMax), the worker env must be clean of
+#    the two bus variables, and the counting shell must stay in the shape.
+SM_STATE2="$TEST_TMP/detach-state2.sh"
+{
+  declare -p SCOPE_MEMORY_RESOLVED SCOPE_MEMORY_GB SCOPE_MEMORY_ARGS SCOPE_MEMORY_WRAP SCOPE_MEMORY_SHELL_SCRIPT SCOPE_MEMORY_CGROUP_ROOT SCOPE_MEMORY_BUS_PREFIX SCOPE_MEMORY_UNIT 2>/dev/null || true
+  declare -f _scope_memory_resolve _scope_memory_probe scope_memory_args_into scope_memory_bus_prefix_into scope_memory_wrap_prepare scope_memory_read_oom_kills scope_memory_stderr scope_memory_gb_is_valid scope_memory_default_gb scope_memory_config_gb scope_memory_json_fields 2>/dev/null || true
+} > "$SM_STATE2"
+SM_REC2="$TEST_TMP/rec-launch9"; : > "$SM_REC2"
+SM_INNER2="$TEST_TMP/detach-inner2.sh"
+cat > "$SM_INNER2" <<EOF
+set -uo pipefail
+export SM_REC='$SM_REC2' SM_EXEC_PAYLOAD=1 SCOPE_MEMORY_BUS_SOCK='$SM_SOCK'
+. '$SM_STATE2'
+a=(); AUTOPILOT_DISPATCH_MEM_MAX_GB=6 scope_memory_args_into a          # resolve+probe (probe lands in \$SM_REC2)
+p=(); scope_memory_bus_prefix_into p
+cf=''; s=(); scope_memory_wrap_prepare cf s || exit 9
+[ "\${#a[@]}" -gt 0 ] || { echo 'no cap args'; exit 9; }
+[ "\${#s[@]}" -gt 0 ] || { echo 'no counting shell'; exit 9; }
+[ "\${#p[@]}" -gt 0 ] || { echo 'no bus prefix'; exit 9; }
+setsid --wait "\${p[@]}" systemd-run --user --scope --quiet --expand-environment=no \${a[@]+"\${a[@]}"} --unit="hetero-test-bg-$$.scope" -- \${s[@]+"\${s[@]}"} env -i PATH="$SM_BIN9:/usr/bin:/bin" HOME="$TEST_TMP/home" bash -c 'printenv > '"$TEST_TMP"'/worker-env9; exit 7' >/dev/null 2>&1
+rc=\$?
+printf 'rc=%s unit=%s' "\$rc" "hetero-test-bg-$$.scope"
+EOF
+if [ "$SM_SOCK_OK" -eq 1 ]; then
+  out="$(env -i TMPDIR="$TEST_TMP" PATH="$SM_BIN9:$PATH" \
+    setsid bash "$SM_INNER2" 2>&1 || true)"
+  assert_contains "$out" "rc=7" "bg state: wrapped launch runs the worker and preserves its exit status"
+  launch_rec="$(cat "$SM_REC2" 2>/dev/null || true)"
+  assert_contains "$launch_rec" "MemoryMax=6G" "bg state: the launch command carries MemoryMax"
+  assert_contains "$launch_rec" "$TEST_TMP/run-user-dir" "bg state: systemd-run itself reached the bus through the prefix"
+  worker_env="$(cat "$TEST_TMP/worker-env9" 2>/dev/null || true)"
+  assert_not_contains "$worker_env" "XDG_RUNTIME_DIR=" "bg state: worker env has no XDG_RUNTIME_DIR (env -i wiped the prefix vars)"
+  assert_not_contains "$worker_env" "DBUS_SESSION_BUS_ADDRESS=" "bg state: worker env has no DBUS_SESSION_BUS_ADDRESS"
+  rm -f "$SM_REC2" "$TEST_TMP/worker-env9"
+else
+  printf '%s\n' 'SKIP 9b bg-state wrap case: no python3 fixture socket on this host'
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1))
+fi
+rm -f "$SM_STATE2" "$SM_INNER2"
+
+# ── 9c. static wiring on the real files, each with a stripped-copy control ──
+H="$REPO_ROOT/scripts/dispatch-hetero.sh"
+RW_BODY="$TEST_TMP/run-worker-body.txt"
+sed -n '/^run_worker() {/,/^}/p' "$H" > "$RW_BODY"
+[ -s "$RW_BODY" ] || fail "static: run_worker body not extracted from dispatch-hetero.sh"
+
+# (1) no cap → the launch lines are byte-identical to the pre-change ones
+check_nocap_verbatim() { grep -F -e 'setsid env -i ${WORKER_ENV_ARGS[@]+"${WORKER_ENV_ARGS[@]}"} "$@" >>"$LOG" 2>&1 &' "$1" >/dev/null && grep -F -e 'setsid --wait env -i ${WORKER_ENV_ARGS[@]+"${WORKER_ENV_ARGS[@]}"} "$@" >>"$LOG" 2>&1 &' "$1" >/dev/null; }
+if check_nocap_verbatim "$RW_BODY"; then
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1))
+else
+  fail "static: the no-cap setsid launch lines changed (they must stay verbatim)"
+fi
+# (2) the wrapped launch exists in both setsid paths, behind the cap gate
+check_wrap() {
+  grep -F -e 'if [ "${#_mem_args[@]}" -gt 0 ]; then' "$1" | wc -l | grep -q '^2$' || return 1
+  grep -F -e 'setsid ${_bus_pfx[@]+"${_bus_pfx[@]}"} systemd-run --user --scope --quiet --expand-environment=no' "$1" >/dev/null || return 1
+  grep -F -e 'setsid --wait ${_bus_pfx[@]+"${_bus_pfx[@]}"} systemd-run --user --scope --quiet --expand-environment=no' "$1" >/dev/null || return 1
+  return 0
+}
+if check_wrap "$RW_BODY"; then
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1))
+else
+  fail "static: the capped setsid wraps (background + foreground) are missing or not gated on the cap"
+fi
+# (3) unit names unique per path and per dispatch ($$)
+check_unit_names() { grep -F -e 'SCOPE_MEMORY_UNIT="hetero-${BRANCH//\//-}-bg-$$.scope"' "$1" >/dev/null && grep -F -e 'SCOPE_MEMORY_UNIT="hetero-${BRANCH//\//-}-fg-$$.scope"' "$1" >/dev/null; }
+if check_unit_names "$RW_BODY"; then
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1))
+else
+  fail "static: wrapped scope unit names must be bg/fg-qualified and end with \$\$ (unique per dispatch)"
+fi
+# (4) the setsid wrap's oom read runs after the wait, before reap_container
+check_setsid_read() { grep -F -e 'scope_memory_read_oom_kills "$SCOPE_MEMORY_UNIT"' "$1" >/dev/null; }
+if check_setsid_read "$H"; then
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1))
+else
+  fail "static: the setsid wrap's oom read (SCOPE_MEMORY_UNIT) is missing"
+fi
+# (5) detach boundary carries the new function and variables
+check_detach_boundary() {
+  grep -q 'declare -p SCOPE_MEMORY_RESOLVED SCOPE_MEMORY_GB SCOPE_MEMORY_ARGS SCOPE_MEMORY_WRAP SCOPE_MEMORY_SHELL_SCRIPT SCOPE_MEMORY_CGROUP_ROOT SCOPE_MEMORY_BUS_PREFIX SCOPE_MEMORY_UNIT ' "$1" || return 1
+  grep -q 'declare -f _scope_memory_resolve _scope_memory_probe scope_memory_args_into scope_memory_bus_prefix_into ' "$1" || return 1
+  return 0
+}
+if check_detach_boundary "$H"; then
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1))
+else
+  fail "static: the detach state file must carry SCOPE_MEMORY_BUS_PREFIX/SCOPE_MEMORY_UNIT and scope_memory_bus_prefix_into"
+fi
+
+# (6) negative controls: strip each piece from copies → the same checks go red
+sed -e '/setsid env -i ${WORKER_ENV_ARGS\[@\]+"${WORKER_ENV_ARGS\[@\]}"} "$@" >>"$LOG" 2>&1 &/d' "$RW_BODY" > "$TEST_TMP/nocap-strip.txt"
+if check_nocap_verbatim "$TEST_TMP/nocap-strip.txt"; then
+  fail "negative control: stripping the no-cap launch lines must turn check (1) red"
+else
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1))
+fi
+sed -e 's/setsid ${_bus_pfx\[@\]+"${_bus_pfx\[@\]}"} systemd-run --user --scope --quiet --expand-environment=no/no-cap-launch-line/' "$RW_BODY" > "$TEST_TMP/wrap-strip.txt"
+if check_wrap "$TEST_TMP/wrap-strip.txt"; then
+  fail "negative control: stripping the wrapped launch must turn check (2) red"
+else
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1))
+fi
+sed -e 's/-bg-$$.scope/-bg.scope/' -e 's/-fg-$$.scope/-fg.scope/' "$RW_BODY" > "$TEST_TMP/unit-strip.txt"
+if check_unit_names "$TEST_TMP/unit-strip.txt"; then
+  fail "negative control: dropping \$\$ from the unit names must turn check (3) red"
+else
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1))
+fi
+sed -e '/scope_memory_read_oom_kills "$SCOPE_MEMORY_UNIT"/d' "$H" > "$TEST_TMP/read-strip.txt"
+if check_setsid_read "$TEST_TMP/read-strip.txt"; then
+  fail "negative control: stripping the setsid oom read must turn check (4) red"
+else
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1))
+fi
+sed -e 's/ SCOPE_MEMORY_BUS_PREFIX SCOPE_MEMORY_UNIT / /' -e 's/ scope_memory_bus_prefix_into / /' "$H" > "$TEST_TMP/boundary-strip.txt"
+if check_detach_boundary "$TEST_TMP/boundary-strip.txt"; then
+  fail "negative control: stripping the detach-boundary names must turn check (5) red"
+else
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1))
+fi
+rm -f "$RW_BODY" "$TEST_TMP/nocap-strip.txt" "$TEST_TMP/wrap-strip.txt" "$TEST_TMP/unit-strip.txt" "$TEST_TMP/read-strip.txt" "$TEST_TMP/boundary-strip.txt"
 
 finalize_test

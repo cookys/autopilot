@@ -32,6 +32,15 @@
 # SCOPE_MEMORY_GB and prints the operator stderr line when the cap killed a
 # worker. Empty unless oom_kill > 0.
 #
+# scope_memory_bus_prefix_into <array_name> fills <array_name> with the argv
+# prefix that lets `systemd-run --user` reach the user bus on seats whose
+# environment carries neither XDG_RUNTIME_DIR nor DBUS_SESSION_BUS_ADDRESS
+# (01MAMZ6M6HPM97Y6FGMZVQ1KW1: the agent seat lacks both, the probe could not
+# connect and the cap was silently dropped — while /run/user/<uid>/bus is right
+# there). The two variables are NEVER exported: the dispatcher derives worktree
+# and temp locations from XDG_RUNTIME_DIR, so the prefix applies to the one
+# systemd-run invocation only, and the worker's own env is cleaned by env -i.
+#
 # No side effects at source time beyond initializing two globals.
 
 # Once-per-dispatch probe cache: SCOPE_MEMORY_RESOLVED=1 after the first
@@ -43,6 +52,10 @@ SCOPE_MEMORY_RESOLVED=0
 SCOPE_MEMORY_GB=""
 SCOPE_MEMORY_ARGS=()
 SCOPE_MEMORY_WRAP=0
+# SCOPE_MEMORY_BUS_PREFIX (scope_memory_bus_prefix_into's once-per-process
+# cache) is deliberately NOT initialized here: the function treats "unset" as
+# not-yet-computed, and a source-time empty array would cache the empty prefix
+# before the environment was ever looked at.
 
 scope_memory_stderr() { printf 'scope-memory: %s\n' "$1" >&2; }
 
@@ -105,7 +118,48 @@ _scope_memory_resolve() {
   return 0
 }
 
+# scope_memory_bus_prefix_into <array_name> — the argv prefix for the ONE
+# `systemd-run --user` invocation (01MAMZ6M6HPM97Y6FGMZVQ1KW1). Fills
+# <array_name> with
+#     env XDG_RUNTIME_DIR=<busdir> DBUS_SESSION_BUS_ADDRESS=unix:path=<bus>
+# when the environment carries neither variable and the user bus socket exists
+# and is owned by this uid (production path: /run/user/$(id -u)/bus; the
+# test-only override SCOPE_MEMORY_BUS_SOCK points at a fixture socket and the
+# XDG value follows its dirname). Empty when the environment already carries a
+# usable setting (either variable set — caller-provided values are never
+# overridden) or no owned socket exists (the probe then fails and the cap is
+# dropped with the existing one-line explanation, exactly as before). The
+# variables are never exported: the dispatcher derives worktree and temp
+# locations from XDG_RUNTIME_DIR, so touching the process environment would
+# move them; the prefix applies to the systemd-run call only and the worker's
+# own env is cleaned by env -i. Resolved once per process and cached in the
+# SCOPE_MEMORY_BUS_PREFIX global (which crosses the detach boundary via
+# declare -p like the rest of this lib's state).
+scope_memory_bus_prefix_into() {
+  if [ -z "${SCOPE_MEMORY_BUS_PREFIX[@]+x}" ]; then
+    SCOPE_MEMORY_BUS_PREFIX=()
+    if [ -z "${XDG_RUNTIME_DIR:-}" ] && [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
+      local uid="" bus=""
+      uid="$(id -u 2>/dev/null || true)"
+      case "$uid" in
+        ''|*[!0-9]*) uid="" ;;
+      esac
+      if [ -n "$uid" ]; then
+        bus="${SCOPE_MEMORY_BUS_SOCK:-/run/user/$uid/bus}"
+        if [ -S "$bus" ] && [ "$(stat -c %u "$bus" 2>/dev/null || true)" = "$uid" ]; then
+          SCOPE_MEMORY_BUS_PREFIX=(env "XDG_RUNTIME_DIR=${bus%/*}" "DBUS_SESSION_BUS_ADDRESS=unix:path=$bus")
+        fi
+      fi
+    fi
+  fi
+  eval "$1=(\"\${SCOPE_MEMORY_BUS_PREFIX[@]}\")"
+  return 0
+}
+
 # _scope_memory_probe — try the properties once; unsupported → drop the cap.
+# The probe carries the same bus prefix the real launch will (a seat without
+# the two env vars but with a live /run/user/<uid>/bus must not fail the probe
+# and lose the cap), and clears the cap when the probe fails either way.
 _scope_memory_probe() {
   [ "${#SCOPE_MEMORY_ARGS[@]}" -gt 0 ] || return 0
   if ! command -v systemd-run >/dev/null 2>&1; then
@@ -114,7 +168,9 @@ _scope_memory_probe() {
     SCOPE_MEMORY_GB=""
     return 0
   fi
-  if ! systemd-run --user --scope --quiet ${SCOPE_MEMORY_ARGS[@]+"${SCOPE_MEMORY_ARGS[@]}"} -- true >/dev/null 2>&1; then
+  local -a _sm_bus_pfx=()
+  scope_memory_bus_prefix_into _sm_bus_pfx
+  if ! ${_sm_bus_pfx[@]+"${_sm_bus_pfx[@]}"} systemd-run --user --scope --quiet ${SCOPE_MEMORY_ARGS[@]+"${SCOPE_MEMORY_ARGS[@]}"} -- true >/dev/null 2>&1; then
     scope_memory_stderr "systemd-run 不支援記憶體上限參數，派工不設記憶體上限"
     SCOPE_MEMORY_ARGS=()
     SCOPE_MEMORY_GB=""

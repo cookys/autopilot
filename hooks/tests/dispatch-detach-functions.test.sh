@@ -439,7 +439,7 @@ grep -qE '^    declare -f _scope_memory_resolve ' "$MUTANT3_SCRIPT" || fail "neg
 sed -i 's/^    declare -f _scope_memory_resolve .*$/    declare -f 2>\/dev\/null || true/' "$MUTANT3_SCRIPT"
 grep -qE '^    declare -f _scope_memory_resolve ' "$MUTANT3_SCRIPT" && fail "negative control setup: sed did not drop the scope-memory helpers from the declare -f list"
 AUDIT_OUT="$(audit_detach_functions "$MUTANT3_SCRIPT" 2>&1)" && fail "static-audit negative control: dropping the scope-memory helpers must turn the audit red"
-for sfn in scope_memory_args_into scope_memory_wrap_prepare scope_memory_read_oom_kills; do
+for sfn in scope_memory_args_into scope_memory_bus_prefix_into scope_memory_wrap_prepare scope_memory_read_oom_kills; do
   printf '%s\n' "$AUDIT_OUT" | grep -q "^MISSING $sfn " || fail "static-audit negative control: red output must name $sfn, got: $AUDIT_OUT"
 done
 

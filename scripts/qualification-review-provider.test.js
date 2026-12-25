@@ -1,7 +1,14 @@
 #!/usr/bin/env node
 // fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 'use strict';
-require('../hooks/tests/isolate-self.js');
+// `--only-2b` runs section 2b alone, outside the process-isolation layer, so its
+// real-bwrap broker run can execute (bwrap cannot nest inside the layer). That path
+// signals no process from test code and never touches tmux; every other invocation
+// is still re-executed through isolate-self.
+//   env HOME="$(mktemp -d)" node scripts/qualification-review-provider.test.js --only-2b
+// exit 0 = 2b ran in full; exit 3 = broker part not run (no usable bwrap).
+const ONLY_2B = process.argv.includes('--only-2b');
+if (!ONLY_2B) require('../hooks/tests/isolate-self.js');
 
 // # RED at 572041858: AssertionError [ERR_ASSERTION]: claude reviewer run succeeds (stderr: model call failed: claude CLI identity unverifiable: JSON envelope has no string `result`) with 1 !== 0 at scripts/qualification-review-provider.test.js:99 via line 470.
 
@@ -17,7 +24,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
-require('./lib/test-reaper.js').installReaper(); // no child outlives this file: reaped on exit and on TERM/INT/HUP
+if (!ONLY_2B) require('./lib/test-reaper.js').installReaper(); // no child outlives this file: reaped on exit and on TERM/INT/HUP
 // ORACLE_ONLY_STRINGS is deliberately not exported by the generator (its file
 // hash is triple-pinned; exporting for a test would force a re-pin). Extract the
 // pinned projection from the source text so this suite tracks the real list.
@@ -91,7 +98,8 @@ const SEMANTIC_LEAK_TOKENS = ['missing-null-guard', 'null-guard', 'null guard', 
 }
 
 const PROVIDER = path.join(__dirname, 'qualification-review-provider.js');
-const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'autopilot-qrp-test-'));
+// --only-2b has no private /tmp; a long TMPDIR would overflow the broker's unix socket path.
+const tempRoot = fs.mkdtempSync(path.join(ONLY_2B ? '/tmp' : os.tmpdir(), 'autopilot-qrp-test-'));
 const childHome = fs.mkdtempSync(path.join(tempRoot, 'home-'));
 const childState = path.join(childHome, '.autopilot');
 const childConfig = path.join(childHome, '.config');
@@ -103,14 +111,46 @@ for (const dir of [childState, childConfig, childData, childRuntime]) {
 let assertions = 0;
 let brokerSkipped = false;
 
-function check(value, message) {
+// A failed assertion prints the first 300 characters of the stderr it was judging:
+// the one read while evaluating it, else the latest provider run's.
+let readStderr = null;
+let spawnedStderr = null;
+
+function trackStderr(owner) {
+  const raw = String(owner.stderr || '');
+  spawnedStderr = raw;
+  Object.defineProperty(owner, 'stderr', { get() { readStderr = raw; return raw; }, enumerable: true });
+}
+
+function excerpt(text) {
+  return String(text)
+    .replace(/\b(sk-[A-Za-z0-9_-]{8,}|Bearer\s+\S+)/gu, '<redacted>')
+    .replace(/((?:TOKEN|KEY|SECRET|PASSWORD)[A-Z_]*\s*[=:]\s*)\S+/giu, '$1<redacted>')
+    .slice(0, 300);
+}
+
+function judge(message, assertion) {
+  const stderr = readStderr === null ? spawnedStderr : readStderr;
+  readStderr = null;
   assertions += 1;
-  assert.ok(value, message);
+  try {
+    assertion(message);
+  } catch (error) {
+    if (stderr === null) throw error;
+    const label = stderr ? String(message).split(stderr).join('<below>') : String(message);
+    error.message = `${label}\nstderr[0..300]: ${excerpt(stderr)}`;
+    error.stack = `AssertionError: ${error.message}\n${String(error.stack).split('\n').filter((l) => /^\s+at /u.test(l)).join('\n')}`;
+    error.generatedMessage = false;
+    throw error;
+  }
+}
+
+function check(value, message) {
+  judge(message, (text) => assert.ok(value, text));
 }
 
 function equal(actual, expected, message) {
-  assertions += 1;
-  assert.deepStrictEqual(actual, expected, message);
+  judge(message, (text) => assert.deepStrictEqual(actual, expected, text));
 }
 
 // ── stub CLI binaries ──────────────────────────────────────────────────────────
@@ -391,6 +431,7 @@ function runProvider({ env = {}, request, stubOutput, stubExit, stubSleepMs }) {
   if (fs.existsSync(capture)) {
     try { captured = JSON.parse(fs.readFileSync(capture, 'utf8')); } catch { captured = null; }
   }
+  trackStderr(child);
   return { child, captured };
 }
 
@@ -401,14 +442,14 @@ function parseResponse(child) {
 }
 
 // ── 1. HTTP-mode env contract is unchanged ─────────────────────────────────────
-{
+if (!ONLY_2B) {
   const { child } = runProvider({ request: reviewerRequest() });
   equal(child.status, 1, 'http mode without base url/token exits 1');
   check(/QRP_BASE_URL/.test(child.stderr), 'http mode names the missing env family');
 }
 
 // ── 2. CLI transport usage gates ───────────────────────────────────────────────
-{
+if (!ONLY_2B) {
   const { child } = runProvider({
     env: { QRP_TRANSPORT: 'cli' },
     request: reviewerRequest(),
@@ -416,21 +457,21 @@ function parseResponse(child) {
   equal(child.status, 1, 'cli transport without QRP_CLI_KIND exits 1');
   check(/QRP_CLI_KIND/.test(child.stderr), 'cli transport names QRP_CLI_KIND');
 }
-{
+if (!ONLY_2B) {
   const { child } = runProvider({
     env: { QRP_TRANSPORT: 'cli', QRP_CLI_KIND: 'gemini', QRP_CLI_BIN: stubCodex },
     request: reviewerRequest(),
   });
   equal(child.status, 1, 'unknown QRP_CLI_KIND exits 1');
 }
-{
+if (!ONLY_2B) {
   const { child } = runProvider({
     env: { QRP_TRANSPORT: 'carrier-pigeon' },
     request: reviewerRequest(),
   });
   equal(child.status, 1, 'unknown QRP_TRANSPORT exits 1');
 }
-{
+if (!ONLY_2B) {
   const { child } = runProvider({
     env: {
       QRP_TRANSPORT: 'cli', QRP_CLI_KIND: 'codex', QRP_CLI_BIN: stubCodex,
@@ -457,6 +498,8 @@ function parseResponse(child) {
   // Pass-through bwrap: interprets the sealed argv (binds/setenv/clearenv/chdir),
   // replicates the bridge wrapper host-side (staged bridge on the loopback, staged
   // engine by its bind target) and exits with the engine's status.
+  const exitOnEof = path.join(tempRoot, '2b-exit-on-eof.js');
+  fs.writeFileSync(exitOnEof, "process.stdin.on('end', () => process.exit(0));\nprocess.stdin.resume();\n");
   const fakeBwrap = path.join(tempRoot, '2b-fake-bwrap');
   writeExec(fakeBwrap, `
 'use strict';
@@ -504,7 +547,7 @@ freePortServer.listen(0, '127.0.0.1', () => {
   const freePort = freePortServer.address().port;
   freePortServer.close();
 env.ANTHROPIC_BASE_URL = 'http://127.0.0.1:' + freePort;
-const bridge = spawn(process.execPath, [stagedBridge, 'bridge', '--socket', path.join(sockDir, 'proxy.sock'), '--port', String(freePort)], { stdio: 'ignore', env: { ...process.env, ...env } });
+const bridge = spawn(process.execPath, ['--require', ${JSON.stringify(exitOnEof)}, stagedBridge, 'bridge', '--socket', path.join(sockDir, 'proxy.sock'), '--port', String(freePort)], { stdio: ['pipe', 'ignore', 'ignore'], env: { ...process.env, ...env } });
 let bridgeAlive = true;
 bridge.on('exit', () => { bridgeAlive = false; });
 let bridgeUp = false;
@@ -514,9 +557,9 @@ for (let i = 0; i < 60 && !bridgeUp; i += 1) {
   bridgeUp = probe.status === 0;
   if (!bridgeUp) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
 }
-if (!bridgeUp) { try { bridge.kill('SIGTERM'); } catch { } process.exit(4); }
+if (!bridgeUp) { bridge.stdin.end(); process.exit(4); }
 const result = spawnSync(stagedEngine, engineArgs, { stdio: 'inherit', env, cwd });
-try { bridge.kill('SIGTERM'); } catch { }
+bridge.stdin.end();
 process.exit(result.status === null ? 1 : result.status);
 });
 `);
@@ -614,7 +657,7 @@ function readHits() {
   } catch { return []; }
 }
 async function main() {
-  const upstream = spawn(process.execPath, [UPSTREAM_SCRIPT, PORT_FILE, UPSTREAM_LOG], { stdio: 'ignore' });
+  const upstream = spawn(process.execPath, ['--require', ${JSON.stringify(exitOnEof)}, UPSTREAM_SCRIPT, PORT_FILE, UPSTREAM_LOG], { stdio: ['pipe', 'ignore', 'ignore'] });
   try {
     let port = 0;
     for (let i = 0; i < 100 && !port; i += 1) {
@@ -662,7 +705,7 @@ async function main() {
   } catch (error) {
     out.fatal = String(error.message || error);
   } finally {
-    try { upstream.kill('SIGTERM'); } catch { /* gone */ }
+    upstream.stdin.end();
   }
   process.stdout.write(JSON.stringify(out));
 }
@@ -703,6 +746,7 @@ main();
   check(runnerOut && typeof runnerOut === 'object', `2b runner produced a verdict object (rc ${runnerResult.status}, stderr: ${runnerResult.stderr})`);
   check(!runnerOut.fatal, `2b runner had no fatal error (${runnerOut && runnerOut.fatal})`);
   if (runnerOut) {
+    trackStderr(runnerOut.provider);
     check(runnerOut.provider.status === 0,
       `2b provider run with QRP_ENDPOINT succeeds (stderr: ${runnerOut.provider.stderr})`);
     check(Array.isArray(runnerOut.upstreamHits) && runnerOut.upstreamHits.length >= 1,
@@ -734,18 +778,31 @@ main();
     }
   }
 }
+if (ONLY_2B) {
+  fs.rmSync(tempRoot, { recursive: true, force: true });
+  process.stdout.write(`2b only: ${assertions} assertions passed; broker ${brokerSkipped ? '未跑' : 'ran'}\n`);
+  process.exit(brokerSkipped ? 3 : 0);
+}
 {
   // (b) 沒給 QRP_ENDPOINT 時，CN gate 照舊擋下被禁家族——不因這次修改放寬。
+  // moonshot is on the repo allowlist (d-68d55b35), which passes it from a
+  // cookys/autopilot checkout; an empty list keeps this case independent of the
+  // checkout's origin and of the published model pool. The missing bwrap shows the
+  // refusal comes before any sandbox is opened.
+  const noAllowlist = path.join(tempRoot, '2b-no-allowlist.json');
+  fs.writeFileSync(noAllowlist, '{"repo_allowlist_families":[]}\n');
   const { child } = runProvider({
     env: {
       QRP_TRANSPORT: 'cli', QRP_CLI_KIND: 'claude', QRP_CLI_BIN: stubClaude,
       QRP_BASE_URL: 'http://127.0.0.1:9', QRP_AUTH_TOKEN: 'pair-key',
       QRP_MODEL: 'moonshot/v1-8k',
+      AUTOPILOT_CN_REPO_ALLOWLIST_FAMILIES_FILE: noAllowlist,
+      QRP_BWRAP_BIN: path.join(tempRoot, 'no-such-bwrap'),
     },
     request: reviewerRequest(),
   });
   equal(child.status, 1, 'without QRP_ENDPOINT a barred model family is still refused');
-  check(/^cn_model_dispatch_barred moonshot /.test(child.stderr),
+  check(/^cn_model_dispatch_barred moonshot /mu.test(child.stderr),
     'the refusal is the cn_model_dispatch_barred line');
 }
 {

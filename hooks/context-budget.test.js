@@ -91,18 +91,10 @@ test('budgetDecision: below t1 ⇒ no fire', () => {
   assert.strictEqual(d.tier, null);
 });
 
-test('budgetDecision: t1 fires, then throttles until context grows by step (default 50k)', () => {
-  const cfg = { t1: 100_000, t2: 150_000 };
-  const first = budgetDecision({ contextTokens: 120_000, calls: 30 }, cfg);
-  assert.strictEqual(first.tier, 't1');
-  assert.match(first.message, /120k/);
-  // Many calls later but context barely moved => still throttled (calls no longer matter).
-  const throttled = budgetDecision({ contextTokens: 121_000, calls: 400, lastT1Context: 120_000 }, cfg);
-  assert.strictEqual(throttled.tier, null);
-  const justShort = budgetDecision({ contextTokens: 119_999, calls: 401, lastT1Context: 70_000 + 50_000 }, cfg);
-  assert.strictEqual(justShort.tier, null);
-  const refire = budgetDecision({ contextTokens: 170_000, calls: 31, lastT1Context: 120_000 }, { t1: 100_000, t2: 0 });
-  assert.strictEqual(refire.tier, 't1');
+test('budgetDecision: there is no T1 tier: between t1 and t2 nothing fires', () => {
+  const d = budgetDecision({ contextTokens: 120_000, calls: 30 }, { t1: 100_000, t2: 150_000 });
+  assert.deepStrictEqual(d, { tier: null, message: null });
+  assert.strictEqual(budgetDecision({ contextTokens: 170_000, calls: 31 }, { t1: 100_000, t2: 0 }).tier, null);
 });
 
 test('budgetDecision: t2 outranks t1, refires per token step, message directs handoff', () => {
@@ -244,36 +236,17 @@ test('wrapper: below t1 ⇒ exit 0 silent', () => {
   assert.strictEqual(r.stderr.trim(), '');
 });
 
-test('wrapper: t1 crossing ⇒ exit 0 with nudge on stderr', () => {
-  const p = tmpFile([usageLine(50_000, 60_000, 1_000, 10)]); // 111k ≥ 100k default t1
-  const r = runHook({ transcript_path: p }, freshEnv());
-  assert.strictEqual(r.status, 0);
-  assert.match(r.stderr, /context/i);
-});
-
-// P7a advisory bridge: T1 is an owner nudge. Default: no additionalContext, exactly one advisory row (text = the stderr copy);
-// AUTOPILOT_ADVISORY_BRIDGE_CONTEXT_BUDGET=inject restores the injection.
-test('wrapper: t1 bridge default ⇒ no additionalContext, one advisory row with the stderr text', () => {
-  const p = tmpFile([usageLine(50_000, 60_000, 1_000, 10)]);
+test('wrapper: past 100k and below t2 ⇒ no text, no advisory row, no remind log, no T1 state', () => {
+  const p = tmpFile([usageLine(50_000, 60_000, 1_000, 10)]); // 111k
   const env = freshEnv();
-  const r = runHook({ transcript_path: p, session_id: 'bridge-t1' }, env);
+  const r = runHook({ transcript_path: p, session_id: 'no-t1' }, env);
   assert.strictEqual(r.status, 0);
-  assert.match(r.stderr, /context/i);
-  assert.strictEqual(r.stdout.trim(), '', 'no stdout JSON / additionalContext');
-  const rows = fs.readFileSync(path.join(env.AUTOPILOT_LIVE_DIR, 'advisories', 'bridge-t1.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l));
-  assert.strictEqual(rows.length, 1);
-  assert.strictEqual(rows[0].kind, 'context-budget-t1');
-  assert.ok(rows[0].id && rows[0].at && rows[0].severity);
-  assert.strictEqual(rows[0].text, r.stderr.trim());
-});
-
-test('wrapper: t1 knob inject ⇒ additionalContext restored, no advisory row', () => {
-  const p = tmpFile([usageLine(50_000, 60_000, 1_000, 10)]);
-  const env = freshEnv({ AUTOPILOT_ADVISORY_BRIDGE_CONTEXT_BUDGET: 'inject' });
-  const r = runHook({ transcript_path: p, session_id: 'bridge-t1-inj' }, env);
-  assert.strictEqual(r.status, 0);
-  assert.strictEqual(JSON.parse(r.stdout).hookSpecificOutput.additionalContext, r.stderr.trim());
-  assert.ok(!fs.existsSync(path.join(env.AUTOPILOT_LIVE_DIR, 'advisories', 'bridge-t1-inj.jsonl')));
+  assert.strictEqual(r.stderr.trim(), '');
+  assert.strictEqual(r.stdout.trim(), '');
+  assert.ok(!fs.existsSync(path.join(env.AUTOPILOT_LIVE_DIR, 'advisories', 'no-t1.jsonl')));
+  assert.ok(!fs.existsSync(path.join(env.AUTOPILOT_CONTEXT_BUDGET_DIR, 'no-t1.remind.log')));
+  const st = JSON.parse(fs.readFileSync(path.join(env.AUTOPILOT_CONTEXT_BUDGET_DIR, 'no-t1.json'), 'utf8'));
+  assert.ok(!('lastT1Context' in st) && !st.nag?.t1);
 });
 
 test('wrapper: t2 crossing, unknown window ⇒ exit 0 advisory on stderr (model-visible), no directive', () => {
@@ -293,7 +266,7 @@ test('wrapper: corrupt state file ⇒ reset-and-continue, exit 0/2 not crash', (
 
 test('wrapper: env threshold override respected', () => {
   const p = tmpFile([usageLine(30_000, 30_000, 0, 10)]); // 60k
-  const r = runHook({ transcript_path: p }, freshEnv({ AUTOPILOT_CONTEXT_BUDGET_T1: '50000' }));
+  const r = runHook({ transcript_path: p }, freshEnv({ AUTOPILOT_CONTEXT_BUDGET_T2: '50000' }));
   assert.strictEqual(r.status, 0);
   assert.match(r.stderr, /context/i);
 });
@@ -598,14 +571,6 @@ test('dropping below a tier threshold resets it: T2 reminds again on the next cl
   assert.match(again.stderr, /T2/);
 });
 
-test('dropping below a tier threshold resets it: T1 reminds again on the next climb (compaction cycle)', () => {
-  const call = stepSession({});
-  const first = call(120_000);
-  assert.match(first.stderr, /Context budget T1/, 'first T1');
-  assert.strictEqual(call(125_000).stderr.trim(), '', 'parked');
-  assert.strictEqual(call(40_000).stderr.trim(), '', 'compacted below T1');
-  assert.match(call(120_000).stderr, /Context budget T1/, 'new cycle: T1 reminds again');
-});
 
 test('step from config file applies; env AUTOPILOT_CONTEXT_BUDGET_STEP overrides the config file', () => {
   const home = mkTmp(os.tmpdir(), 'ctxbud-home-');
@@ -690,14 +655,13 @@ test('lag guard: NEWER transcript row ⇒ transcript value used even when the li
   // (larger) live total.
   const rowTs = new Date(writtenAt.getTime() + 5_000).toISOString();
   const p = tmpFile([usageLine(10_000, 119_000, 1_000, 10, rowTs)]); // 130k total, newer row
-  const r = runHook(
-    { transcript_path: p, session_id: sid },
-    freshEnv({ AUTOPILOT_LIVE_DIR: liveDir, AUTOPILOT_CONTEXT_BUDGET_T2: '150000' }),
-  );
+  const env = freshEnv({ AUTOPILOT_LIVE_DIR: liveDir, AUTOPILOT_CONTEXT_BUDGET_T2: '150000' });
+  const r = runHook({ transcript_path: p, session_id: sid }, env);
   assert.strictEqual(r.status, 0, 'fresher transcript row (130k) is below t2 ⇒ no T2, even though live total (160k) is above it');
-  assert.match(r.stderr, /Context budget T1/, 'still ≥ t1 (100k) so T1 fires');
-  assert.match(r.stderr, /is 130k tokens/, 'contextTokens must be the fresher transcript value, not the live total');
-  assert.match(r.stderr, /\(statusline\)/, 'the live path must still be the one that ran (guards a vacuous pass where /dev/shm is absent)');
+  assert.strictEqual(r.stderr.trim(), '');
+  const st = JSON.parse(fs.readFileSync(path.join(env.AUTOPILOT_CONTEXT_BUDGET_DIR, `${sid}.json`), 'utf8'));
+  assert.strictEqual(st.lastContext, 130_000, 'contextTokens must be the fresher transcript value, not the live total');
+  assert.strictEqual(st.lastLive.used, true, 'the live path must still be the one that ran (guards a vacuous pass where /dev/shm is absent)');
 });
 
 test('lag guard: OLDER transcript row with a LOWER total ⇒ contextTokens = live total (max, not "trust transcript")', () => {
@@ -743,18 +707,16 @@ for (const bad of [0, -1]) {
       },
     }));
     // The transcript (120k) and the live total (153k) DISAGREE on purpose: the live path would
-    // take the live total and fire T2; the inference path reads the transcript and fires T1
-    // only. (The inference path at a 200K window prints no window clause and pre-fix `0`
+    // take the live total and fire T2; the inference path reads the transcript and stays
+    // quiet. (The inference path at a 200K window prints no window clause and pre-fix `0`
     // printed none either — `win ? … : ''` — so the message text alone cannot discriminate.)
-    const p = tmpFile([usageLine(1_000, 118_000, 1_000, 10)]); // 120k via transcript ⇒ T1 only
-    const r = runHook(
-      { transcript_path: p, session_id: sid },
-      freshEnv({ AUTOPILOT_LIVE_DIR: liveDir, AUTOPILOT_CONTEXT_BUDGET_T2: '150000' }),
-    );
-    assert.strictEqual(r.status, 0, 'inference path at 120k ⇒ T1 only (the live path would have fired T2 off its 153k total)');
-    assert.match(r.stderr, /Context budget T1: context is 120k tokens/, 'the transcript value must be used, not the live total');
-    assert.doesNotMatch(r.stderr, /\(statusline\)/, 'a non-positive window must not be attributed to the statusline');
-    assert.doesNotMatch(r.stderr, /~-|-0k|-\d+%/, 'no negative-window arithmetic may leak into the message');
+    const p = tmpFile([usageLine(1_000, 118_000, 1_000, 10)]); // 120k via transcript ⇒ silent
+    const env = freshEnv({ AUTOPILOT_LIVE_DIR: liveDir, AUTOPILOT_CONTEXT_BUDGET_T2: '150000' });
+    const r = runHook({ transcript_path: p, session_id: sid }, env);
+    assert.strictEqual(r.status, 0, 'inference path at 120k ⇒ silent (the live path would have fired T2 off its 153k total)');
+    assert.strictEqual(r.stderr.trim(), '', 'no reminder and no negative-window arithmetic');
+    const st = JSON.parse(fs.readFileSync(path.join(env.AUTOPILOT_CONTEXT_BUDGET_DIR, `${sid}.json`), 'utf8'));
+    assert.strictEqual(st.lastLive.used, false, 'a non-positive window must not be attributed to the statusline');
   });
 }
 
@@ -849,7 +811,7 @@ test('state file lands under the tmpfs live base when no AUTOPILOT_CONTEXT_BUDGE
 });
 
 test('absent live (no AUTOPILOT_LIVE_DIR override, no live file) ⇒ exit/stdout/stderr identical to the pre-P2 fixture', () => {
-  // The develop fixture: below-t1 silent, t1 nudge, t2 escalated-advisory — reproduced here
+  // The develop fixture: below-t1 silent, 111k silent, t2 escalated-advisory — reproduced here
   // against a repo build with NO live file present anywhere the resolver could find one for
   // this fresh, never-used session id. This is the compatibility contract (plan §2.6): with
   // no usable live file, behaviour is byte-for-byte v2.36.0.
@@ -861,8 +823,7 @@ test('absent live (no AUTOPILOT_LIVE_DIR override, no live file) ⇒ exit/stdout
   const t1P = tmpFile([usageLine(50_000, 60_000, 1_000, 10)]);
   const t1R = runHook({ transcript_path: t1P }, freshEnv());
   assert.strictEqual(t1R.status, 0);
-  assert.match(t1R.stderr, /Context budget T1/);
-  assert.doesNotMatch(t1R.stderr, /\(statusline\)/, 'no live file ⇒ never attributed to the statusline');
+  assert.strictEqual(t1R.stderr.trim(), '', 'no T1 reminder');
 
   const t2P = tmpFile([usageLine(80_000, 80_000, 1_000, 10)]);
   const t2R = runHook({ transcript_path: t2P }, freshEnv());
@@ -908,14 +869,13 @@ test('lib: usage row written after the compact_boundary is returned normally', (
 });
 
 // --- mode "once" (BL-0309 gap 6): each tier speaks at most once per session ---
-test('mode=once: T1 and T2 each fire exactly once, not again after growth by step or after a compaction cycle', () => {
+test('mode=once: T2 fires exactly once, not again after growth by step or after a compaction cycle', () => {
   const call = stepSession({ AUTOPILOT_CONTEXT_BUDGET_MODE: 'once' });
-  assert.match(call(120_000).stderr, /Context budget T1/, 'first T1 fires');
+  assert.strictEqual(call(120_000).stderr.trim(), '', 'no T1 tier');
   { const r = call(180_000); assert.strictEqual(r.status, 0); assert.match(r.stderr, /T2|handoff/); }
   { const r = call(260_000); assert.strictEqual(r.status, 0); assert.strictEqual(r.stderr.trim(), ''); }
   assert.strictEqual(call(260_000).stderr.trim(), '');
   assert.strictEqual(call(40_000).status, 0, 'compacted below both tiers');
-  assert.strictEqual(call(120_000).stderr.trim(), '', 'T1 does not remind again in the new cycle');
   { const r = call(180_000); assert.strictEqual(r.status, 0); assert.strictEqual(r.stderr.trim(), ''); }
 });
 
@@ -940,10 +900,10 @@ test('mode=once: a delivered non-advisory T2 spends the T2 reminder; an undelive
   const call = stepSession({ AUTOPILOT_CONTEXT_BUDGET_MODE: 'once' });
   { const r = call(180_000); assert.strictEqual(r.status, 0); assert.match(r.stderr, /T2|handoff/); }
   { const r = call(300_000); assert.strictEqual(r.status, 0); assert.strictEqual(r.stderr.trim(), ''); }
-  // A fresh session whose first decisions are below T1 never spends anything: T1 then T2 still each fire once.
+  // A fresh session whose first decisions are below T2 never spends anything: T2 still fires once.
   const fresh = stepSession({ AUTOPILOT_CONTEXT_BUDGET_MODE: 'once' });
   assert.strictEqual(fresh(50_000).status, 0);
-  assert.match(fresh(120_000).stderr, /Context budget T1/, 'T1 not pre-spent by silence');
+  assert.strictEqual(fresh(120_000).stderr.trim(), '');
   { const r = fresh(180_000); assert.strictEqual(r.status, 0); assert.match(r.stderr, /T2|handoff/); }
 });
 

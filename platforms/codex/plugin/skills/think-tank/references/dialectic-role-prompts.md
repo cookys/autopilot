@@ -4,7 +4,7 @@
 
 The 6 roles split into two types:
 - **4 職能 roles** — dispatched via voltagent `subagent_type`, domain expertise baked into the subagent
-- **2 adversarial roles** — dispatched via `general-purpose`, identity injected through inline prompt (front-weighted anti-drift anchor)
+- **2 adversarial roles** — dispatched via `autopilot:implementer`, identity injected through inline prompt (front-weighted anti-drift anchor)
 
 ---
 
@@ -168,13 +168,13 @@ ANTITHESIS: {antithesis}
 
 ---
 
-## The 2 Adversarial Roles (general-purpose + inline identity)
+## The 2 Adversarial Roles (autopilot:implementer + inline identity)
 
 These are the structurally most important roles in dialectic. Their entire value is **refusing to find middle ground**. Front-weighted anti-drift anchors are mandatory.
 
 ### Role 5: Falsifier (Popper-style Red Team)
 
-**subagent_type**: `general-purpose`
+**subagent_type**: `autopilot:implementer`
 
 **FULL ROLE PROMPT** (copy verbatim into R1 dispatch, and re-inject in R2):
 
@@ -236,7 +236,7 @@ the experiment or observation that would prove it wrong.
 
 ### Role 6: Inverter (Munger-style Inversion)
 
-**subagent_type**: `general-purpose`
+**subagent_type**: `autopilot:implementer`
 
 **FULL ROLE PROMPT** (copy verbatim into R1 dispatch, and re-inject in R2):
 
@@ -304,7 +304,7 @@ scenarios and work backward to eliminate them.
 
 ### R1 Dispatch (parallel, 6 agents)
 
-Send all 6 Agent tool calls in a **single message** for parallel execution. For voltagent roles, pass `subagent_type` and the R1 role-specific prompt. For adversarial roles, pass `subagent_type: general-purpose` and the full role prompt above (copy-paste verbatim) plus the R1 common structure.
+Send all 6 Agent tool calls in a **single message** for parallel execution. For voltagent roles, pass `subagent_type` and the R1 role-specific prompt. For adversarial roles, pass `subagent_type: autopilot:implementer` (add "do not edit files") and the full role prompt above (copy-paste verbatim) plus the R1 common structure.
 
 Increment `dispatched_count += 6` before dispatch.
 

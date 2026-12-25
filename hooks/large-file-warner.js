@@ -5,7 +5,8 @@
  */
 
 'use strict';
-require('./_shared/hook-log.js').armStats('large-file-warner', module);
+const hookLog = require('./_shared/hook-log.js');
+hookLog.armStats('large-file-warner', module);
 
 const fs = require('fs');
 const { isEnabled } = require('./_shared/opt-in');
@@ -16,6 +17,18 @@ const { gateHint } = require('./lib/gate-hint.js');
 
 const WARN_BYTES = 500 * 1024;
 const BLOCK_BYTES = 2 * 1024 * 1024;
+
+// Content-free stat columns for the guard-stats row (01MAMBYYHVJHKS97K6BDK39DBR): the file's
+// byte size and an extension tag — lowercase, only [a-z0-9]{1,8} is kept verbatim, anything
+// else is 'other', no extension is 'none'. Never a path, filename or content.
+function extTag(p) {
+  const base = String(p).split(/[\\/]/).pop() || '';
+  const dot = base.lastIndexOf('.');
+  if (dot <= 0) return 'none'; // no extension; a leading dot is the filename's, not one
+  const ext = base.slice(dot + 1).toLowerCase();
+  if (!ext) return 'none';
+  return /^[a-z0-9]{1,8}$/.test(ext) ? ext : 'other';
+}
 
 function formatSize(bytes) {
   if (bytes >= 1024 * 1024) return (bytes / (1024 * 1024)).toFixed(1) + 'MB';
@@ -49,6 +62,7 @@ try {
   const size = stat.size;
 
   if (size >= BLOCK_BYTES) {
+    hookLog.setStatFields({ size, ext: extTag(filePath) });
     process.stderr.write(
       `BLOCKED: ${filePath} is ${formatSize(size)} (limit: ${formatSize(BLOCK_BYTES)}). ` +
       `Use offset/limit to read specific sections.\n` +
@@ -58,6 +72,7 @@ try {
   }
 
   if (size >= WARN_BYTES) {
+    hookLog.setStatFields({ size, ext: extTag(filePath) });
     const text =
       `WARNING: ${filePath} is ${formatSize(size)}. Consider using offset/limit for large files.\n`;
     process.stderr.write(text);

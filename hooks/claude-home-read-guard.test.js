@@ -6659,6 +6659,9 @@ const otherHash = otherProject.replace(/[^a-zA-Z0-9]/g, '-');
 const otherMemory = path.join(home, '.claude', 'projects', otherHash, 'memory');
 fs.mkdirSync(otherProject, { recursive: true });
 fs.mkdirSync(otherMemory, { recursive: true });
+const ownSub = path.join(cwd, 'sub');
+fs.mkdirSync(ownSub, { recursive: true });
+const cfgSettings = path.join(home, '.claude', 'settings.json');
 const memHeredoc = (body) => `cat > a.md <<'EOF'\n${body}\nEOF`;
 test('01MAHJ9DHE0ZHNA2NJV09P8M1R: cd into the own project memory rides the read exception', () => {
   const allowedCases = [
@@ -6666,6 +6669,9 @@ test('01MAHJ9DHE0ZHNA2NJV09P8M1R: cd into the own project memory rides the read 
     `cd ${ownMemory} && ls | head; ${memHeredoc('# note')}\necho '- a' >> MEMORY.md`,
     `ls ${ownMemory}`,
     `cat > ${ownMemory}/a.md <<'EOF'\n# note\nEOF`,
+    `cd ${ownMemory} && grep -n foo *.md`,
+    `cd ${ownSub} && cd ${ownMemory} && ls`,
+    `cd ${ownMemory} && ls -la | head -20`,
   ];
   const deniedCases = [
     `cd ${otherMemory} && ls`,
@@ -6675,6 +6681,16 @@ test('01MAHJ9DHE0ZHNA2NJV09P8M1R: cd into the own project memory rides the read 
     `cd ${ownMemory} && cat ../../../.credentials.json`,
     `cd ${ownMemory} && echo x > ../a.jsonl`,
     `cd ${otherProject} && cat > ${otherMemory}/a.md <<'EOF'\n# note\nEOF`,
+    // cd 之後再換目錄、或以其他寫法換目錄/讀檔的形狀，不跟著例外放行（X = cfgSettings）。
+    `cd ${ownMemory} && (cd ../../.. && cat ${cfgSettings})`,
+    `cd ${ownMemory} && pushd ../../.. && cat ${cfgSettings}`,
+    `cd ${ownMemory} && git -C ../../.. log`,
+    `cd ${ownMemory} && xargs cat < list`,
+    `cd ${ownMemory} && D=../../.. && cat $D/settings.json`,
+    `cd ${ownMemory} && env -C ../../.. cat ${cfgSettings}`,
+    `cd ${ownMemory} && eval 'cd ../../..; cat ${cfgSettings}'`,
+    `cd ${ownMemory} && cat .\\./.\\./.\\./settings.json`,
+    `cd ${ownMemory} && cat ".".""./../../settings.json`,
   ];
   for (const projectDirEnv of [{}, { CLAUDE_PROJECT_DIR: '' }]) {
     for (const command of allowedCases) allowed(call('Bash', { command }, projectDirEnv));

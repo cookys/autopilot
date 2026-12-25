@@ -3866,6 +3866,28 @@ function redirectScriptDecision(segment, here, depth, deadline, fullCommand) {
   }
   return null;
 }
+// 01MAHJ9DHE0ZHNA2NJV09P8M1R: the cd-into-own-memory read exception holds only for a fixed shape, any
+// doubt failing closed to enter-and-block. (1) The target rides the own-project read exception AND is the
+// `memory` dir or below, never the project root itself. (2) The cd is a top-level segment (depth 0, no
+// grouping, substitution or redirect in its own segment). (3) Everything after the cd — heredoc bodies and
+// their closer lines stripped — is segments led by plain reader commands, with no `..`, backslash, `$`,
+// backtick, paren, brace or `<(` outside heredoc bodies (a plain `*.md` is fine); a second cd leads no
+// allowed segment, so it is barred too.
+const CD_READER_CMDS = new Set(['ls', 'cat', 'head', 'tail', 'wc', 'grep', 'echo', 'printf', 'stat']);
+function cdOwnReadFixedShape(p, payload, command, depth, cdPart) {
+  if (depth !== 0) return false;
+  const roots = ownProjectRoots(payload);
+  if (!roots.some((o) => exceptionAllows(p, o, false, process.env.AUTOPILOT_CLAUDE_HOME_EXCEPTION))) return false;
+  if (!roots.some((o) => { const m = path.join(o, 'memory'); return p === m || p.startsWith(m + path.sep); })) return false;
+  if (/[(){}$`<>\\]/.test(cdPart.text)) return false;
+  let after = command.slice(cdPart.end);
+  for (const s of heredocBodySpans(after).sort((a, b) => b.start - a.start)) {
+    const term = after.indexOf('\n', s.end);
+    after = after.slice(0, s.start) + after.slice(term < 0 ? after.length : term + 1);
+  }
+  if (/[\\$`(){}]|\.\.|<\(/.test(after)) return false;
+  return splitCommandsWithSeps(after).every((s) => CD_READER_CMDS.has(words(s.text)[0]));
+}
 function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_EXPAND_TIMEOUT_MS, forceComposed = false) {
   // 01MAHJ9DHE0ZHNA2NJV09P8M1R: the own project is decided by the tool call's starting payload
   // (CLAUDE_PROJECT_DIR and the cwd it started with), never by a cd inside the command. Nested
@@ -4030,7 +4052,7 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
         // same read exception a full-path read already gets, instead of the enter-and-block; relative
         // paths after it keep the existing rules. The roots come from baseCwd, so a cd cannot switch
         // projects. No other exception is consulted here.
-        const cdOwnRead = ownProjectRoots(payload).some((o) => exceptionAllows(p, o, false, process.env.AUTOPILOT_CLAUDE_HOME_EXCEPTION));
+        const cdOwnRead = cdOwnReadFixedShape(p, payload, command, depth, parts[si]);
         if (configRoot(p, homes) && !cdOwnRead) entered = p; else cwd = p;
         if (!hasRedir) continue;
       }

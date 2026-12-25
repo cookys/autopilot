@@ -186,7 +186,7 @@ function assessLanding(st, paths, cwd) {
 // Runs under the state lock with `st` freshly read from disk. The owner of the clear is decided here: when this Stop
 // takes it, clearDefer is removed and written back BEFORE the request, so a worker (which re-reads under the same
 // lock) sees it gone and exits. A deferral whose worker died (pid gone or heartbeat stale) gets a new worker.
-function deferClear(st, stateFile, sid, tier, fireAt, stateDir, cfg, handoffAt, backgroundPayload = null) {
+function deferClear(st, stateFile, sid, tier, fireAt, stateDir, cfg, handoffAt, backgroundPayload = null, carry = null) {
   let spawned = false;
   let wrote = false; // we put a clearDefer without a confirmed worker on disk
   let R = null;
@@ -227,6 +227,9 @@ function deferClear(st, stateFile, sid, tier, fireAt, stateDir, cfg, handoffAt, 
     const cur = cd || { since: last && Number.isFinite(last.since) ? last.since : Date.now(), fireAt, tier };
     cur.fireAt = fireAt;
     cur.handoffAt = handoffAt;
+    // The running list travels with the deferral, so the worker's clear can still put it in the handoff.
+    if (carry && Array.isArray(carry.background_tasks)) cur.carry = { background_tasks: carry.background_tasks };
+    else delete cur.carry;
     if (backgroundPayload) { cur.backgroundSince = bgSince; cur.backgroundPayload = backgroundPayload; }
     else {
       // No background work on this Stop: a snapshot left by an earlier one would keep deferred-clear.js deferring
@@ -389,8 +392,8 @@ function main() {
       // deferred-clear.js (detached) forces the clear on idle, on defer_max_s or on the hard trigger. Never gives the clear up.
       const handoffAt = gate ? Date.parse(gate.ts) : mtimeMs(landed);
       let backgroundTimedOut = false;
-      if (cfg.autoRestart === true && require('./lib/seat-auto-restart.js').hasRunningBackgroundWork(payload, sid)) {
-        if (deferClear(st, stateFile, sid, pending[0], newestFireAt, stateDirOf(live.base), cfg, handoffAt, payload)) {
+      if (cfg.autoRestart === true && require('./lib/seat-auto-restart.js').hasRunningBackgroundWork(payload, sid, process.env, { survivesClear: cfg.autoAction !== 'restart' })) {
+        if (deferClear(st, stateFile, sid, pending[0], newestFireAt, stateDirOf(live.base), cfg, handoffAt, payload, payload)) {
           st.autoRestart = { at: new Date().toISOString(), tier: pending[0], outcome: 'deferred', reason: 'background-work' };
           fs.writeFileSync(stateFile, JSON.stringify(st));
           // One spelling, one line: the state row and the log both say background-work; the spool line below
@@ -403,7 +406,7 @@ function main() {
         backgroundTimedOut = !!(last && last.forcedBy === 'background-timeout' && pending.includes(last.tier)
           && Number.isFinite(last.forcedAt) && fires[last.tier].at <= last.forcedAt);
       }
-      if (!backgroundTimedOut && cfg.autoRestart === true && deferClear(st, stateFile, sid, pending[0], newestFireAt, stateDirOf(live.base), cfg, handoffAt)) { restartLog('deferred: recent human input'); require('./lib/seat-auto-restart.js').logDecision(stateDirOf(live.base), sid, 'skipped', 'recent-human-input'); return; }
+      if (!backgroundTimedOut && cfg.autoRestart === true && deferClear(st, stateFile, sid, pending[0], newestFireAt, stateDirOf(live.base), cfg, handoffAt, null, payload)) { restartLog('deferred: recent human input'); require('./lib/seat-auto-restart.js').logDecision(stateDirOf(live.base), sid, 'skipped', 'recent-human-input'); return; }
       const ar = requestAfterHandoff({ tier: pending[0], sid, state: st, stateDir: stateDirOf(live.base), config: cfg, payload, forceBackground: backgroundTimedOut, handoffAt });
       const logDecision = require('./lib/seat-auto-restart.js').logDecision;
       const reason = backgroundTimedOut ? 'background-timeout' : 'handoff-landed';

@@ -646,26 +646,97 @@ test('a closed fire timeout cannot force background work when deferral fails ope
   } finally { rm(t.sb); }
 });
 
-test('a background shell still defers the landed clear until the survival readback (PM 01M9SM119P)', () => {
+test('running background shells and subagents no longer defer the landed clear', () => {
+  for (const type of ['shell', 'bash', 'subagent']) {
+    const t = deferSandbox({ promptAgeMs: 5000, idleS: 1 });
+    try {
+      t.state('bg-survives');
+      const r = t.stopAt('bg-survives', undefined, { background_tasks: [{ id: 'w1', type, status: 'running', description: `做 ${type} 的事` }] });
+      assert.strictEqual(r.status, 0);
+      assert.ok(t.argv().some((l) => /^seat clear /.test(l)), `${type}: the clear goes to the courier, got ${JSON.stringify(t.argv())}`);
+      assert.strictEqual(t.read('bg-survives').autoRestart.outcome, 'requested');
+      const list = JSON.parse(fs.readFileSync(path.join(t.sb.work, 'hroot', t.seat, 'BACKGROUND.json'), 'utf8'));
+      assert.deepStrictEqual(list.rows, [{ id: 'w1', type, description: `做 ${type} 的事` }]);
+    } finally { rm(t.sb); }
+  }
+});
+
+test('the handoff read after a clear carries the running background list, full and compact', () => {
   const t = deferSandbox({ promptAgeMs: 5000, idleS: 1 });
   try {
-    const sid = 'bg-shell-only';
+    t.state('bg-readback');
+    t.stopAt('bg-readback', undefined, { background_tasks: [
+      { id: 'bsh1', type: 'shell', status: 'running', description: '跑整套測試' },
+      { id: 'ag1', type: 'subagent', status: 'running', description: '盤點 hook' },
+      { id: 'old', type: 'shell', status: 'completed', description: '已結束的那件' },
+    ] });
+    const hread = require('../scripts/lib/handoff-read.js');
+    const env = { ...t.sb.env, ...t.env };
+    const full = hread.readHandoff({ seat: t.seat, address: t.env.FLEET_ADDRESS, source: 'clear', env }).text;
+    for (const want of ['bsh1', '跑整套測試', 'ag1', 'subagent', '盤點 hook']) assert.ok(full.includes(want), `full block misses ${want}:\n${full}`);
+    assert.ok(!full.includes('已結束的那件'), 'a finished row is not listed');
+    const later = hread.readHandoff({ seat: t.seat, address: t.env.FLEET_ADDRESS, source: 'clear', env, now: Date.now() + 2 * 3600 * 1000 }).text;
+    assert.ok(!later.includes('bsh1'), 'a list from an hour-old clear is not shown');
+    const rows = Array.from({ length: 60 }, (_, i) => `01M9JRP5TH85W6NATP2DBSAT${String(i).padStart(2, '0')} running ${'x'.repeat(60)}`).join('\n');
+    const built = require('./lib/pm-resume.js').buildResumeParts({ source: 'clear', session_id: 's-new' },
+      { env, runner: (a) => (a[0] === 'pm' ? { status: 0, stdout: rows, stderr: '' } : { status: 0, stdout: '', stderr: '' }) });
+    const compact = built.parts[0].pack(2400, built.parts).handoff;
+    for (const want of ['bsh1', '跑整套測試', 'ag1']) assert.ok(compact.includes(want), `compact block misses ${want}:\n${compact}`);
+  } finally { rm(t.sb); }
+});
+
+test('a later clear with nothing running removes the old background list', () => {
+  const t = deferSandbox({ promptAgeMs: 5000, idleS: 1 });
+  try {
+    const file = path.join(t.sb.work, 'hroot', t.seat, 'BACKGROUND.json');
+    fs.writeFileSync(file, JSON.stringify({ at: Date.now(), rows: [{ id: 'gone', type: 'shell', description: 'x' }] }));
+    t.state('bg-none');
+    t.stopAt('bg-none', undefined, { background_tasks: [] });
+    assert.strictEqual(fs.existsSync(file), false);
+  } finally { rm(t.sb); }
+});
+
+test('the list survives a deferral for human typing and reaches the handoff when the worker clears', () => {
+  const t = deferSandbox({ maxS: 600, idleS: 120 });
+  try {
+    const sid = 'bg-typing';
     t.state(sid);
-    // The human spoke 5 s ago (idleS 1): without the background branch this Stop would defer for human input.
-    // A running shell must NOT count as bound work: the clear goes to the courier now.
-    const r = t.stopAt(sid, undefined, { background_tasks: [{ id: 'sh1', type: 'shell', status: 'running', command: 'sleep 40' }] });
-    assert.strictEqual(r.status, 0);
-    assert.strictEqual(t.argv().length, 0, 'a background shell holds the handoff until the readback');
-    assert.strictEqual(t.read(sid).autoRestart.outcome, 'deferred');
-    // negative control: an agent-kind row in the same payload does defer (revert the classification and this fails)
-    const t2 = deferSandbox({ promptAgeMs: 5000, idleS: 1 });
+    t.stopAt(sid, undefined, { background_tasks: [{ id: 'sh9', type: 'shell', status: 'running', description: '長指令' }] });
+    assert.strictEqual(t.argv().length, 0, 'the human is typing: no clear yet');
+    const file = path.join(t.sb.stateDir, `${sid}.json`);
+    const st = t.read(sid);
+    process.kill(st.clearDefer.pid);
+    st.clearDefer.pid = null;
+    st.clearDefer.since = Date.now() - 700000;
+    fs.writeFileSync(file, JSON.stringify(st));
+    spawnSync(process.execPath, [path.join(__dirname, 'lib/deferred-clear.js'), file, sid, 't2', t.sb.stateDir], { env: { ...t.sb.env, ...t.env }, timeout: 8000 });
+    assert.ok(t.argv().some((l) => /^seat clear /.test(l)));
+    const list = JSON.parse(fs.readFileSync(path.join(t.sb.work, 'hroot', t.seat, 'BACKGROUND.json'), 'utf8'));
+    assert.deepStrictEqual(list.rows.map((r) => r.id), ['sh9']);
+  } finally { rm(t.sb); }
+});
+
+test('an unrecognised background type still defers, and so does a restart action', () => {
+  for (const [row, extra] of [[{ id: 'm1', type: 'monitor', status: 'running' }, {}], [{ id: 'sh1', type: 'shell', status: 'running' }, { auto_action: 'restart' }]]) {
+    const t = deferSandbox({ promptAgeMs: 5000, idleS: 1 });
     try {
-      t2.state('bg-agent-ctl');
-      const r2 = t2.stopAt('bg-agent-ctl', undefined, { background_tasks: [{ id: 'ag1', type: 'subagent', status: 'running' }] });
-      assert.strictEqual(r2.status, 0);
-      assert.strictEqual(t2.argv().length, 0, 'an in-session subagent must hold the handoff');
-      assert.strictEqual(t2.read('bg-agent-ctl').autoRestart.outcome, 'deferred');
-    } finally { rm(t2.sb); }
+      const c = JSON.parse(fs.readFileSync(t.sb.configFile, 'utf8'));
+      Object.assign(c.context_budget, extra);
+      fs.writeFileSync(t.sb.configFile, JSON.stringify(c));
+      t.state('bg-held');
+      t.stopAt('bg-held', undefined, { background_tasks: [row] });
+      assert.strictEqual(t.argv().length, 0, JSON.stringify(row));
+      assert.strictEqual(t.read('bg-held').autoRestart.reason, 'background-work');
+    } finally { rm(t.sb); }
+  }
+});
+
+test('no handoff note: background work never causes a clear', () => {
+  const t = restartSandbox({ valid: false });
+  try {
+    t.state('s1');
+    stop(t.sb, 's1', t.env, { background_tasks: [{ id: 'sh1', type: 'shell', status: 'running' }] });
+    assert.strictEqual(t.argv().length, 0);
   } finally { rm(t.sb); }
 });
 
@@ -674,7 +745,7 @@ test('one background deferral records exactly one auto-restart.log line, spelled
   try {
     const sid = 'bg-one-line';
     t.state(sid);
-    const r = t.stopAt(sid, undefined, { background_tasks: [{ id: 'ag1', type: 'subagent', status: 'running' }] });
+    const r = t.stopAt(sid, undefined, { background_tasks: [{ id: 'ag1', type: 'monitor', status: 'running' }] });
     assert.strictEqual(r.status, 0);
     assert.strictEqual(t.read(sid).autoRestart.outcome, 'deferred');
     assert.strictEqual(t.read(sid).autoRestart.reason, 'background-work');

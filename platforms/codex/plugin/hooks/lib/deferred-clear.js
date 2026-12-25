@@ -88,7 +88,7 @@ function round(ctx) {
   const cfg = readContextBudget();
   const background = Number.isFinite(st.clearDefer.backgroundSince);
   const expired = background && Date.now() - st.clearDefer.backgroundSince >= rc.maxS * 1000;
-  const busy = background && require('./seat-auto-restart.js').hasRunningBackgroundWork(st.clearDefer.backgroundPayload, sid);
+  const busy = background && require('./seat-auto-restart.js').hasRunningBackgroundWork(st.clearDefer.backgroundPayload, sid, process.env, { survivesClear: cfg.autoAction !== 'restart' });
   const d = busy && !expired ? { defer: true, reason: 'background-work' } : expired ? { defer: false, reason: 'background-timeout' } : R.deferDecision({
     now: Date.now(), lastPromptMs: R.lastPromptMs(rollFile), since: st.clearDefer.since,
     idleS: rc.idleS, maxS: rc.maxS, ctx: st.lastContext, hard: cfg.hardTrigger,
@@ -106,7 +106,7 @@ function round(ctx) {
     const pending = openFires(cur);
     if (pending.length === 0) { delete cur.clearDefer; fs.writeFileSync(stateFile, JSON.stringify(cur)); return true; }
     beat(stateFile);
-    const ar = requestAfterHandoff({ tier: pending[0] || tier, sid, state: cur, stateDir, config: cfg, payload: cur.clearDefer.backgroundPayload, forceBackground: expired, handoffAt: cur.clearDefer.handoffAt || 0 });
+    const ar = requestAfterHandoff({ tier: pending[0] || tier, sid, state: cur, stateDir, config: cfg, payload: cur.clearDefer.backgroundPayload || cur.clearDefer.carry, forceBackground: expired, handoffAt: cur.clearDefer.handoffAt || 0 });
     beat(stateFile);
     const retry = ar && !ar.gaveUp && (ar.outcome === 'failed' || ar.outcome === 'error' || ar.outcome === 'skip-backoff');
     if (ar && ar.outcome === 'deferred') {

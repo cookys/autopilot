@@ -243,43 +243,52 @@ test('N5: a pre-upgrade stamp keyed with the @suffix still holds the cooldown; n
   }
 });
 
-test('an in-session subagent defers the request without cooldown and retries after completion', () => {
+const RUNNING = [
+  { id: 'sh1', type: 'shell', status: 'running', command: 'sleep 40' },
+  { id: 'bash1', type: 'bash', status: 'running' },
+  { id: 'agent1', type: 'subagent', status: 'running' },
+];
+
+test('a landed-handoff clear is not deferred by running shells or subagents, stamps included', () => {
   const fleet = fakeFleet();
   try {
-    const running = { background_tasks: [{ id: 'agent1', type: 'subagent', status: 'running' }] };
-    const first = call(fleet, { autoRestart: true }, { payload: running });
-    assert.equal(first.out.outcome, 'deferred');
-    assert.equal(first.state.autoRestart.reason, 'background-work');
-    assert.equal(first.state.autoRestart.count, 1);
-    assert.equal(first.state.autoRestart.deferred, true);
-    assert.deepEqual(fleet.argv(), []);
-    assert.equal(fs.existsSync(path.join(fleet.dir, 'state', 'autorestart-worker--claude.stamp')), false);
-    const done = call(fleet, { autoRestart: true }, { payload: { background_tasks: [{ id: 'agent1', type: 'subagent', status: 'completed' }] } });
-    assert.equal(done.out.outcome, 'requested');
-    assert.equal(fleet.argv().length, 3); // pause + clear + the handoff-level finally resume
+    const live = path.join(fleet.dir, 'live');
+    fs.mkdirSync(path.join(live, 'agents', 'sid1'), { recursive: true });
+    fs.writeFileSync(path.join(live, 'agents', 'sid1', 'agent1.json'), JSON.stringify({ session_id: 'sid1', agent_id: 'agent1' }));
+    const r = call(fleet, { autoRestart: true }, { payload: { background_tasks: RUNNING }, env: { ...process.env, AUTOPILOT_LIVE_DIR: live, AUTOPILOT_HANDOFF_ROOT: path.join(fleet.dir, 'hroot'), FLEET_BIN: fleet.bin, FLEET_ADDRESS: 'cookys/testhost/worker--claude', AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '0' } });
+    assert.equal(r.out.outcome, 'requested');
   } finally { fs.rmSync(fleet.dir, { recursive: true, force: true }); }
 });
 
-test('a background shell or monitor still defers the handoff until the survival readback (PM 01M9SM119P)', () => {
+test('a monitor beside shells still defers, and counts only the monitor', () => {
   const fleet = fakeFleet();
   try {
-    const shells = { background_tasks: [
-      { id: 'sh1', type: 'shell', status: 'running', command: 'sleep 40' },
-      { id: 'mon1', type: 'monitor', status: 'pending', description: 'watch' },
-      { id: 'bash1', type: 'bash', status: 'running' },
-    ] };
-    const r = call(fleet, { autoRestart: true }, { payload: shells });
+    const r = call(fleet, { autoRestart: true }, { payload: { background_tasks: [...RUNNING, { id: 'mon1', type: 'monitor', status: 'pending' }] } });
     assert.equal(r.out.outcome, 'deferred');
-    assert.equal(fleet.argv().length, 0);
-    // negative control: an agent-kind row in the same payload still defers (revert the classification and this goes green-by-accident)
-    const fleet2 = fakeFleet();
-    try {
-      const mixed = { background_tasks: [...shells.background_tasks, { id: 'agent2', type: 'subagent', status: 'running' }] };
-      const d = call(fleet2, { autoRestart: true }, { payload: mixed });
-      assert.equal(d.out.outcome, 'deferred');
-      assert.equal(d.state.autoRestart.count, 4);
-    } finally { fs.rmSync(fleet2.dir, { recursive: true, force: true }); }
+    assert.equal(r.state.autoRestart.count, 1);
+    assert.deepEqual(fleet.argv(), []);
+    assert.equal(fs.existsSync(path.join(fleet.dir, 'state', 'autorestart-worker--claude.stamp')), false);
   } finally { fs.rmSync(fleet.dir, { recursive: true, force: true }); }
+});
+
+test('restart and the boundary clear (no handoff) still hold shells and subagents', () => {
+  const { requestAtBoundary } = require('./seat-auto-restart.js');
+  const fleet = fakeFleet();
+  const prev = process.env.FLEET_ADDRESS;
+  try {
+    for (const row of RUNNING) {
+      const r = call(fleet, { autoRestart: true, autoAction: 'restart' }, { payload: { background_tasks: [row] } });
+      assert.equal(r.out.outcome, 'deferred', row.type);
+      process.env.FLEET_ADDRESS = 'cookys/testhost/worker--claude';
+      const stateDir = path.join(fleet.dir, 'state');
+      const out = requestAtBoundary({ sid: 'sid1', state: {}, stateDir, contextTokens: 150000, payload: { background_tasks: [row] }, config: { autoRestart: true, autoRestartInclude: ['worker--claude'] }, env: { ...process.env, FLEET_BIN: fleet.bin } });
+      assert.equal(out.outcome, 'deferred', row.type);
+    }
+    assert.deepEqual(fleet.argv(), []);
+  } finally {
+    if (prev === undefined) delete process.env.FLEET_ADDRESS; else process.env.FLEET_ADDRESS = prev;
+    fs.rmSync(fleet.dir, { recursive: true, force: true });
+  }
 });
 
 test('an unrecognised background task type counts as bound (conservative)', () => {

@@ -25,6 +25,7 @@
     { "stem": "design-quality", "class": "guidance", "profiles": ["guided"] },
     { "stem": "dispatch-model-guard", "class": "invariant_effect" },
     { "stem": "failure-escalation", "class": "invariant_effect" },
+    { "stem": "fleet-task-now", "class": "guidance", "profiles": ["guided", "autonomous"] },
     { "stem": "intent-capture", "class": "invariant_effect" },
     { "stem": "lease-progress-emit", "class": "invariant_effect" },
     { "stem": "log-error", "class": "invariant_effect" },

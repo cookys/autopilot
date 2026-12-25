@@ -30,7 +30,9 @@ Model-Reason: <why>
 
 ### 工頭怎麼等、何時回報
 
-工頭指帶背景工作的子代理。主線不適用：主線照舊結束回合，用 `fleet watch` 等。
+派通用子代理（不是 `agents/implementer.md`、`agents/test-runner.md`、`agents/case-owner.md`、`agents/foreman.md` 四種定義，它們的規則清單已帶這節第 1～4 點）時，把這節第 1～4 點寫進任務書。
+
+工頭指帶背景工作的子代理。工頭優先用 `autopilot:foreman`（`agents/foreman.md`）；其他引用工頭子代理型別的地方以這裡為正本。主線不適用：主線照舊結束回合，用 `fleet watch` 等。
 
 1. 只有四種情況才收尾回報：交件、被擋、要主線裁定、有期限會趕不上。其餘不單獨收尾。同一時間到的背景通知一次處理完，回報合成一則。
 2. 沒有別的事可做、只能等背景行程時，用一次前景阻塞指令等：`timeout 590 waitpid <pid>`（util-linux 內建，不耗 CPU；工具逾時設 600000 毫秒）。逾時（rc=124）就先處理手上其他事，再等一次。同時等多個用 `timeout 590 waitpid -c 1 <pid> <pid>`，有一個結束就回來。背景指令不給 pid 時，不要用 `pgrep` 猜，照這一行啟動：`(nohup bash -c '(<指令>); echo $? > <rc 檔>' > <紀錄檔> 2>&1 < /dev/null & echo $! > <pid 檔>)`。這樣啟動的工作沒有完成通知，只能用 `waitpid` 等。

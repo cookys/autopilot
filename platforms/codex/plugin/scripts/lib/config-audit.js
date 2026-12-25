@@ -16,7 +16,6 @@
 //   unknown_key         a key the registry does not list; `suggestion` is the closest known key (catches typos)
 //   bad_type            value type differs from the registry `type`
 //   bad_value           value is not one of the registry `allowed` values; `invalid_effect` says what that does
-//   t1_not_below_t2     effective context_budget.t1 >= t2 (both on): T2 outranks T1, so T1 never fires
 //   t2_gap_over_window  t2 + gap > autoCompactWindow - 33000: Claude Code compacts before the T2 reminder has room
 //   no_autocompact_window  compaction is on but no window is set: a 1M-window session compacts only near 1M
 //   defaults_changed    registry `changed_in` entries newer than the config_schema_version you last reviewed
@@ -130,9 +129,6 @@ function contradictions(opts, userCfg, findings) {
   const env = opts.env || process.env;
   const b = readContextBudget({ env, home: opts.home });
   if (b.mode === 'off') return;
-  if (b.t1 > 0 && b.t2 > 0 && b.t1 >= b.t2) {
-    findings.push({ rule: 't1_not_below_t2', key: 'context_budget.t1', detail: `t1 ${b.t1} is not below t2 ${b.t2}, so the T1 reminder never fires (T2 outranks it)`, suggestion: `lower t1 under ${b.t2} or raise t2` });
-  }
   let win = null;
   try {
     const resolve = opts.resolve || require('./autocompact-window.js').resolve;

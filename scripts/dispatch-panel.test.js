@@ -693,7 +693,7 @@ test('cross-runner model mismatch and unknown models on known runners are barred
     const calls = readCalls(sb.logDir);
     assert.equal(calls.length, 2);
     const pairs = calls.map((c) => `${c.runner}:${c.model}`).sort();
-    assert.deepEqual(pairs, ['agy:gemini-4-hydrogen-high', 'claude-native:opus']);
+    assert.deepEqual(pairs, ['agy:gemini-helium-low', 'claude-native:opus']);
   } finally {
     sb.cleanup();
   }

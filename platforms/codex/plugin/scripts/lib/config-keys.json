@@ -1001,6 +1001,21 @@
       "summary": "Set to 0 to disable the PreToolUse Bash workdir cd-prefix hook (bash-workdir-prefix)."
     },
     {
+      "kind": "env",
+      "audience": "user",
+      "group": "Hook switches",
+      "doc": "docs/guide/settings-reference.md",
+      "name": "AUTOPILOT_FLEET_TASK_NOW",
+      "default": "1",
+      "readers": [
+        "hooks/fleet-task-now.js"
+      ],
+      "relates": [
+        "AUTOPILOT_BASH_WORKDIR_PREFIX"
+      ],
+      "summary": "Set to 0 to disable the bare `fleet task show` --now rewrite hook (fleet-task-now)."
+    },
+    {
       "kind": "config_key",
       "audience": "user",
       "group": "Hook switches",
@@ -1398,7 +1413,7 @@
       "relates": [
         "AUTOPILOT_CONTEXT_BUDGET_MODE"
       ],
-      "summary": "\"off\" silences the context-budget reminders and the SessionStart window check; \"warn\" keeps them; \"once\" keeps them but each tier (T1, T2) speaks at most once per session.",
+      "summary": "\"off\" silences the context-budget reminders and the SessionStart window check; \"warn\" keeps them; \"once\" keeps them but each tier (T2, T3) speaks at most once per session.",
       "type": "enum",
       "allowed": [
         "off",
@@ -1496,7 +1511,7 @@
         "AUTOPILOT_CONTEXT_BUDGET_T1",
         "context_budget.t2"
       ],
-      "summary": "Context size (tokens) at which the first reminder fires: plan a checkpoint and avoid loading large files inline.",
+      "summary": "No reminder is tied to this value any more. From this size on the hook reads the transcript on every tool call instead of every fifth one.",
       "type": "number"
     },
     {
@@ -11110,7 +11125,7 @@
       "relates": [
         "AUTOPILOT_MECHANICAL_REROUTE"
       ],
-      "summary": "Read-only Role on a general-purpose subagent: off, shadow (default, logs to the hook log) or enforce (denies, naming the read-only type to use)."
+      "summary": "Read-only Role on a general-purpose or autopilot:implementer subagent: off, shadow (default, logs to the hook log) or enforce (denies, naming the read-only type to use)."
     },
     {
       "name": "AUTOPILOT_MECHANICAL_REROUTE",
@@ -12023,6 +12038,19 @@
       "doc": null,
       "relates": [],
       "note": "Array of host/owner/name origin pins; a source repo whose normalized origin matches one infers that lane (name segment) for the CN data-class gate. Unreadable or invalid -> built-in defaults."
+    },
+    {
+      "name": "AUTOPILOT_AFTER_STOP_DELAYS_MS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "tuning",
+      "default": "5000,15000,40000",
+      "readers": [
+        "hooks/lib/deferred-clear.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Waits (ms, comma separated) before each try of an auto-clear the courier refused as busy during the Stop; the number of entries is the number of tries."
     },
     {
       "name": "AUTOPILOT_DEFER_POLL_MS",

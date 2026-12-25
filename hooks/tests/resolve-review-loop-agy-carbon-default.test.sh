@@ -6,7 +6,7 @@
 # global on_engine_unavailable, default cloud-fallback). An explicitly spelled
 # gemini-4-carbon-* reviewer is renamed to its live id and, with no written retreat,
 # retreats to a seat of another family (see resolve-review-loop-agy-carbon-policy.test.sh).
-# The roster loop reviewer stays the local qwen and its rung is gemini-4-hydrogen-high/high@agy
+# The roster loop reviewer stays the local qwen and its rung is gemini-helium-high/high@agy
 # (never codex). The roster qc google seat is neon-high.
 . "$(dirname "$0")/lib.sh"
 
@@ -70,8 +70,8 @@ assert_eq "$STUB_RC" "0" "roster stub resolves"
 assert_eq "$(printf '%s' "$STUB_OUT" | jget reviewer_engine)" "Qwen3.8-27B-QUASAR-NVFP4" \
   "roster loop reviewer stays the local qwen"
 assert_eq "$(printf '%s' "$STUB_OUT" | jget reviewer_cloud_fallback_rung)" \
-  '{"engine":"gemini-4-hydrogen-high","effort":"high","runner":"agy"}' \
-  "qwen reviewer_cloud_fallback_rung follows picker order gemini-4-hydrogen-high/high@agy"
+  '{"engine":"gemini-helium-high","effort":"high","runner":"agy"}' \
+  "qwen reviewer_cloud_fallback_rung follows picker order gemini-helium-high/high@agy"
 assert_eq "$(printf '%s' "$STUB_OUT" | jget qc_panel)" \
   '["gpt-6-astra","gpt-6.1-sol","GLM-5.3","gemini-4-neon-high"]' \
   "roster qc google seat is neon-high"

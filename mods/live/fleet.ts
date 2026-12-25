@@ -32,9 +32,14 @@ export const OPEN_UNACCEPTED_MS = 3_600_000
 export const QUIET_MS = 4 * 3_600_000
 // a running or stalled row with no progress newer than this is drawn stale, after the other rows, and left out of those counts (PM 01M78C2N)
 export const STALE_NO_PROGRESS_MS = 24 * 3_600_000
-export const FLEET_ARGV = ['fleet', 'tasks', '--tree', '--json'] as const
+// The feed no longer runs `fleet` directly: the raw `fleet tasks --tree --json` is ~20 MB, almost all of it per-task
+// comments, and anything over FLEET_MAX_BYTES is refused — every poll read nothing and the summary drew zeros. It runs
+// the slimming script through node instead; the script path is built at the caller from the plugin root, the way
+// register.ts builds its other script argv (`$.plugin.root + '/scripts/pm-ask.js'`), so the argv is a refresh argument.
+export const FLEET_SCRIPT = 'scripts/fleet-rows.js'
+export const fleetArgv = (pluginRoot: string): string[] => ['node', pluginRoot + '/' + FLEET_SCRIPT]
 // bounds on what one fetch may cost a render (G23 review g1): an output over FLEET_MAX_BYTES (or one the engine cut at its 4 MiB) is refused and the last rows stay;
-// past FLEET_MAX_ROWS work rows the rest are counted, not kept. Today's hub: ~180 KB, ~260 rows of which ~20 are work rows.
+// past FLEET_MAX_ROWS work rows the rest are counted, not kept. The slimming script keeps the feed far under the bound (scripts/fleet-rows.js).
 export const FLEET_MAX_BYTES = 2_000_000
 export const FLEET_MAX_ROWS = 300
 
@@ -173,10 +178,11 @@ export function fleetLanes(rows: readonly FleetRow[], nowMs: number, staleMs = S
 
 // ---- the feed: one CLI run at a time, at most once per TTL, never awaited by a render ----
 export type FleetRunner = (argv: readonly string[]) => Promise<{ exitCode: number; stdout: string; stderr: string; isStdoutTruncated?: boolean }>
-export type FleetFeed = { rows: () => readonly FleetRow[]; capped: () => number; fetchedMs: () => number | null; error: () => string | null; refresh: (run: FleetRunner, nowMs: number, force?: boolean) => Promise<boolean> }
+export type FleetFeed = { rows: () => readonly FleetRow[]; capped: () => number; fetchedMs: () => number | null; error: () => string | null; refresh: (run: FleetRunner, argv: readonly string[], nowMs: number, force?: boolean) => Promise<boolean> }
 
 // `refresh` resolves true when it ran the CLI (the caller redraws), false when it skipped (in flight, or the data is younger than the TTL). A failed run keeps the last good
-// rows and their time, so the pane shows old data with its age and the error, never a blank fleet. The runner comes with each call: a hooks module may not keep `$`.
+// rows and their time, so the pane shows old data with its age and the error, never a blank fleet. The runner and the argv come with each call (register.ts passes
+// `fleetArgv($.plugin.root)`); a hooks module may not keep `$`.
 export function makeFleetFeed(ttlMs = FLEET_TTL_MS): FleetFeed {
   let rows: FleetRow[] = []
   let capped = 0
@@ -189,13 +195,13 @@ export function makeFleetFeed(ttlMs = FLEET_TTL_MS): FleetFeed {
     capped: () => capped,
     fetchedMs: () => fetchedMs,
     error: () => error,
-    refresh: async (run: FleetRunner, nowMs: number, force = false) => {
+    refresh: async (run: FleetRunner, argv: readonly string[], nowMs: number, force = false) => {
       if (busy) return false
       if (!force && triedMs !== null && nowMs - triedMs < ttlMs) return false
       busy = true
       triedMs = nowMs
       try {
-        const r = await run(FLEET_ARGV)
+        const r = await run(argv)
         if (r.exitCode !== 0) throw new Error(firstLine(r.stderr) || 'exit ' + r.exitCode)
         if (r.isStdoutTruncated === true || r.stdout.length > FLEET_MAX_BYTES || utf8Bytes(r.stdout) > FLEET_MAX_BYTES) throw new Error('output over ' + FLEET_MAX_BYTES + ' bytes, not read')
         const parsed = parseFleetTasks(r.stdout)
@@ -229,7 +235,8 @@ export type FleetSummary = {
   fetchedMs: number | null
   error: string | null
   capped: number
-  totals: FleetCounts
+  // null when the last fetch failed: unreadable is not zero, a reader draws the error instead of an empty fleet
+  totals: FleetCounts | null
   lanes: ({ lane: string; host: string } & FleetCounts)[]
   topStuck: { lane: string; host: string; title: string; ageMs: number | null; rule: StuckReason } | null
 }
@@ -244,6 +251,8 @@ export function capTitle(title: string): string {
 }
 
 export function fleetSummary(view: FleetView, classify: FleetClassifier): FleetSummary {
+  // an unreadable fleet publishes no counts at all: totals null and no lanes, so a reader shows the error instead of zeros (PM 01MAC952Q)
+  if (view.error !== null) return { v: FLEET_SUMMARY_V, fetchedMs: view.fetchedMs, error: view.error, capped: view.capped, totals: null, lanes: [], topStuck: null }
   const totals = noCounts()
   let topStuck: FleetSummary['topStuck'] = null
   const lanes = view.lanes.map(l => {

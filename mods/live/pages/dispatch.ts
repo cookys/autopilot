@@ -196,7 +196,7 @@ function fleetLineSummaryRows(ctx: PageCtx): Row[] {
     return out
   }
 
-  if (fleetSum !== null && fleetSum.fetchedMs !== null) {
+  if (fleetSum !== null && fleetSum.fetchedMs !== null && fleetSum.totals !== null) {
     const fAgeMs = nowMs > 0 ? Math.max(0, nowMs - fleetSum.fetchedMs) : 0
     const tot = fleetSum.totals
     const srcName = t('fleet.source_cmd')

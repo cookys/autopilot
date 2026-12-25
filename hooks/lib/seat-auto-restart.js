@@ -86,6 +86,33 @@ function logDecision(stateDir, sid, outcome, reason) {
   } catch { /* diagnostics are best effort */ }
 }
 
+// Which conversation the seat is on, written by SessionStart. A send that waited in the background compares it with
+// the conversation that triggered the clear.
+function currentSessionFile(stateDir, member) { return path.join(stateDir, `current-session-${member}.json`); }
+function writeCurrentSession(stateDir, addr, sid) {
+  try {
+    fs.mkdirSync(stateDir, { recursive: true });
+    fs.writeFileSync(currentSessionFile(stateDir, normMember(addr)), JSON.stringify({ sid, at: Date.now() }));
+  } catch { /* without a record the background path does not send */ }
+}
+function readCurrentSession(stateDir, member) {
+  try { return JSON.parse(fs.readFileSync(currentSessionFile(stateDir, member), 'utf8')).sid || null; } catch { return null; }
+}
+
+// What `fleet seat clear` said. skipped = nothing was sent; unknown = it may have been pressed. The result line decides:
+// the courier answers a clear it did not send with ok=false, which the CLI prints as `refused:skipped:<why>`, exit 2.
+function clearReply(r) {
+  const result = (/\bresult=(\S+)/.exec(String(r.stdout || '')) || [])[1] || '';
+  if (r.error) return { result, kind: r.error.code === 'ETIMEDOUT' ? 'unknown' : 'failed' };
+  const why = result.replace(/^refused:/, '');
+  if (why.startsWith('skipped')) return { result, kind: 'skipped', busy: why === 'skipped:busy' };
+  if (result.startsWith('failed') || result.includes('end_audit_failed')) return { result, kind: 'unknown' };
+  if (result === 'ok' && r.status === 0) return { result, kind: 'sent' };
+  if (result) return { result, kind: 'failed' };
+  const unsure = r.status === 0 || r.status === null || /outcome unknown/.test(String(r.stderr || ''));
+  return { result, kind: unsure ? 'unknown' : 'failed' };
+}
+
 function fingerprintPath(stateDir, sid) {
   return path.join(stateDir, `fingerprint-${sid}.json`);
 }
@@ -125,27 +152,38 @@ function boundaryDecision(config, contextTokens) {
   return contextTokens >= min ? { clear: true, reason: 'at-boundary' } : { clear: false, reason: 'below-min' };
 }
 
-// Work that is genuinely bound to this session and would be lost by a handoff: an in-session subagent
-// (background_tasks row of an agent kind, or a session agent stamp without ended_at). A background shell
-// or monitor is NOT bound — the dispatch rail is its own process and the result lands on the ticket and
-// in the work dir — so it never defers the handoff. An unrecognised row type counts as bound (conservative).
-// PM 01M9SM119P: empty until a clear/restart readback shows background shells survive a handoff;
-// until then every running row stays bound.
-const BG_DETACHED_TYPES = new Set([]);
-function isBoundBackgroundRow(row) {
-  if (!row || !row.id) return false;
-  const type = String(row.type || '').trim().toLowerCase();
-  if (!type) return true; // no type: cannot tell, stay conservative
-  return !BG_DETACHED_TYPES.has(type);
+// Which running background_tasks rows hold a clear. A shell or in-session subagent survives `seat clear` and its
+// completion notice lands in the new conversation (hangar readback 2026-12-26 00:51, one seat, once; Fleet-Task
+// 01MAPK8T7Z66BY1H4NH3ZA7KK6). That only covers the clear AFTER a landed handoff (`survivesClear`): a restart ends the
+// process and the task-boundary clear has no handoff, so both still hold every running row. Any other or missing
+// type counts as bound (conservative).
+const BG_CLEAR_SURVIVES = new Set(['shell', 'bash', 'subagent']);
+const BG_DONE = new Set(['completed', 'failed', 'killed', 'stopped', 'cancelled', 'error']);
+const rowType = (row) => String((row && row.type) || '').trim().toLowerCase();
+function runningRows(payload) {
+  return (Array.isArray(payload && payload.background_tasks) ? payload.background_tasks : [])
+    .filter((row) => row && row.id && !BG_DONE.has(String(row.status || '').toLowerCase()));
 }
 
-// Count the distinct bound works from the Stop payload and the session's agent stamps.
-function hasRunningBackgroundWork(payload, sid, env = process.env) {
+// The running work the new conversation has to pick up again: id, type, description.
+function backgroundList(payload) {
+  const scrub = require('../../scripts/lib/handoff-scrub.js');
+  const one = (v, max) => String(v || '').replace(/[\s<>]+/g, ' ').trim().slice(0, max);
+  return runningRows(payload).map((row) => {
+    let description = one(row.description, 100);
+    if (scrub.scan(description, 'background').length) description = '（說明含主機或路徑，略）';
+    return { id: one(row.id, 64), type: one(rowType(row), 32), description };
+  });
+}
+
+// Count the distinct bound works from the Stop payload and the session's agent stamps. Under survivesClear the stamps
+// (subagents only) are skipped, but only when the payload carries background_tasks to judge and list them from.
+function hasRunningBackgroundWork(payload, sid, env = process.env, { survivesClear = false } = {}) {
   const ids = new Set();
-  const done = new Set(['completed', 'failed', 'killed', 'stopped', 'cancelled', 'error']);
-  for (const row of (Array.isArray(payload && payload.background_tasks) ? payload.background_tasks : [])) {
-    if (row && row.id && isBoundBackgroundRow(row) && !done.has(String(row.status || '').toLowerCase())) ids.add(String(row.id));
+  for (const row of runningRows(payload)) {
+    if (!(survivesClear && BG_CLEAR_SURVIVES.has(rowType(row)))) ids.add(String(row.id));
   }
+  if (survivesClear && Array.isArray(payload && payload.background_tasks)) return ids.size;
   if (sid) {
     try {
       const { resolveLiveDir, sanitizeSessionId } = require('../../scripts/lib/live-state-dir.js');
@@ -295,7 +333,7 @@ function appendHandoffEvent(stateDir, seat, event, session, rc, ts, stderr) {
   } catch { /* telemetry must never interrupt delivery */ }
 }
 
-function dispatch({ tier, state, stateDir, config, env = process.env, sid, action, memberGate, payload, forceBackground = false, handoffAt = 0, spawnImpl = spawn } = {}) {
+function dispatch({ tier, state, stateDir, config, env = process.env, sid, action, memberGate, payload, forceBackground = false, handoffAt = 0, waited = false, retryBusy = false, spawnImpl = spawn } = {}) {
   try {
     if (!config || config.autoRestart !== true) return remember(state, tier, action, { outcome: 'disabled' });
     const ft = require('../../scripts/lib/fleet-task.js');
@@ -325,14 +363,23 @@ function dispatch({ tier, state, stateDir, config, env = process.env, sid, actio
       const lastFail = Math.max(failAge(failStamp), legacy !== member ? failAge(path.join(stateDir, `autorestart-${legacy}.fail`)) : 0);
       if (lastFail && Date.now() - lastFail < Math.min(30 * 60 * 1000, FAIL_BACKOFF_MS * 2 ** Math.max(0, (failures.count || 1) - 1))) return remember(state, tier, action, { outcome: 'skip-backoff' });
     } catch { /* no recent failure */ }
-    const count = hasRunningBackgroundWork(payload, sid, env);
+    const handoff = tier !== 'boundary';
+    const survivesClear = handoff && action === 'clear';
+    const count = hasRunningBackgroundWork(payload, sid, env, { survivesClear });
     if (count && !forceBackground) return remember(state, tier, action, { outcome: 'deferred', deferred: true, reason: 'background-work', count });
+    // A reply that may have been a press is resent only for the same trigger, and only while still over its threshold.
+    const fire = (state && state.landFire && state.landFire[tier]) || {};
+    const unsure = state && state.clearUnknown && state.clearUnknown.fireAt === (fire.at || 0) ? state.clearUnknown : null;
+    if (unsure && Number.isFinite(fire.thr) && Number(state.lastContext) < fire.thr) return remember(state, tier, action, { outcome: 'skip-below-threshold' });
     const fp = fingerprintPath(stateDir, sid);
     const target = fullMemberAddress(addr);
     const args = action === 'restart'
       ? ['seat', 'restart', '--member', target, '--mode', 'fresh', '--source', 'hook', '--reason', `autopilot context-land-gate ${tier}`]
       : ['seat', 'clear', target, '--reason', `autopilot handoff-landed ${tier} fp=${fp}`];
-    const handoff = tier !== 'boundary';
+    if (survivesClear) {
+      // The handoff the new session reads must name what is still running. Best effort: never holds the clear.
+      try { require('../../scripts/lib/handoff-store.js').writeBackground(member, addr, backgroundList(payload), sid, env); } catch { /* list only */ }
+    }
     // Pause before the clear, then the courier request. The section below ALWAYS lifts the pause in the
     // SAME trip — the handoff-level finally guarantees a resume whatever the outcome (accepted clear,
     // rejected clear, exception, or a pause whose outcome is unknown): a pause on a seat about to be
@@ -349,14 +396,33 @@ function dispatch({ tier, state, stateDir, config, env = process.env, sid, actio
     const pauseThenClear = () => {
       if (handoff) seatControl('pause', env, stateDir, addr, sid); // records pause_ok INSIDE the lock
       try {
+        // Last look before the send: the clear is for the conversation that triggered it, no other.
+        const current = readCurrentSession(stateDir, member);
+        if (current && current !== sid) return { outcome: 'skip-other-session' };
+        if (!current && waited) return { outcome: 'skip-session-unknown' };
         const r = courier(args, env);
         const rc = r.error ? `error:${r.error.code || r.error.message}` : r.status;
-        accepted = !r.error && r.status === 0;
+        const reply = action === 'clear' ? clearReply(r) : { result: '', kind: !r.error && r.status === 0 ? 'sent' : 'failed' };
+        accepted = reply.kind === 'sent' || reply.kind === 'unknown';
         const out = {
-          outcome: accepted ? 'requested' : 'failed', rc,
-          stderr: String(r.stderr || '').split('\n')[0].slice(0, 200),
+          outcome: { sent: 'requested', unknown: 'unknown', skipped: 'courier-skipped', failed: 'failed' }[reply.kind], rc,
+          stderr: (String(r.stderr || '').split('\n')[0] || reply.result).slice(0, 200),
+          ...(reply.result ? { courier: reply.result } : {}),
         };
-        // Cooldown starts only after the courier accepted the request. A failure is retried on the next Stop.
+        // Nothing was sent: wait one cooldown and try again on a later Stop. Not a failure. A busy pane with a caller
+        // that still has a try coming (retryBusy) starts no cooldown: that try must not be held back by it.
+        if (reply.kind === 'skipped') {
+          if (reply.busy) out.busy = true;
+          if (!(reply.busy && retryBusy)) { try { fs.writeFileSync(stamp, String(Date.now())); } catch { /* best effort */ } }
+          return out;
+        }
+        if (state && typeof state === 'object') {
+          if (reply.kind === 'unknown') {
+            state.clearUnknown = { at: Date.now(), fireAt: fire.at || 0, count: (unsure ? unsure.count : 0) + 1 };
+            if (state.clearUnknown.count >= 2) out.final = true;
+          } else delete state.clearUnknown;
+        }
+        // Cooldown starts after a request that was, or may have been, pressed. A failure is retried on the next Stop.
         // A failure writes a short backoff stamp so a down courier costs one spawn a minute, not one per Stop.
         if (accepted) {
           if (handoff) {
@@ -434,4 +500,4 @@ function requestAtBoundary(opts = {}) {
   return dispatch({ ...opts, tier: 'boundary', action: 'clear', memberGate: (m) => (seatIncluded(opts.config, m) ? null : 'skip-not-included') });
 }
 
-module.exports = { appendHandoffEvent, seatControl, hasRunningBackgroundWork, requestFreshRestart, requestAfterHandoff, requestAtBoundary, boundaryDecision, seatIncluded, memberOf, logDecision, COOLDOWN_MS, watchdogSpawnSeconds, spawnClearWatchdog, withHandoffLock };
+module.exports = { writeCurrentSession, readCurrentSession, appendHandoffEvent, seatControl, hasRunningBackgroundWork, requestFreshRestart, requestAfterHandoff, requestAtBoundary, boundaryDecision, seatIncluded, memberOf, logDecision, COOLDOWN_MS, watchdogSpawnSeconds, spawnClearWatchdog, withHandoffLock };

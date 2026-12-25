@@ -9,7 +9,7 @@
 // the two cannot disagree on t2, gap or whether the feature is off. hooks/foreman-guard.js (the subagent context
 // ceiling) reads it too, so context_budget.mode=off switches that off as well.
 // A tier <= 0 means "that tier is off" from BOTH config and env (the decision code tests `t > 0`); a non-numeric
-// or empty value is ignored. `cfg.warnings` lists one-line config problems (unknown mode, t1 >= t2) for the caller to print.
+// or empty value is ignored. `cfg.warnings` lists one-line config problems (unknown mode) for the caller to print.
 //
 // Per-model tiers (BL-0205): context_budget.per_model = { "<glob>": { t1, t2 } }. The model id (the statusline live
 // file's model.id) is matched against each glob (`*` any run, `?` one char); the pattern with the most literal
@@ -155,9 +155,6 @@ function applyPerModel(cfg, modelId) {
   if (m.t1 !== undefined && !cfg.envT1) { out.t1 = m.t1; out.explicitT1 = true; }
   if (m.t2 !== undefined && !cfg.envT2) { out.t2 = m.t2; out.explicitT2 = true; }
   out.perModelMatch = m.pattern;
-  if ((out.t1 !== cfg.t1 || out.t2 !== cfg.t2) && out.t1 > 0 && out.t2 > 0 && out.t1 >= out.t2) {
-    out.warnings.push(`context_budget per_model "${m.pattern}": t1 ${out.t1} >= t2 ${out.t2}: T2 outranks T1, so T1 never fires (set t1 below t2)`);
-  }
   return out;
 }
 
@@ -235,9 +232,6 @@ function readContextBudget(opts) {
   if (Number.isFinite(envGap) && envGap >= 0) cfg.gap = envGap;
   const em = normMode(env.AUTOPILOT_CONTEXT_BUDGET_MODE, 'env AUTOPILOT_CONTEXT_BUDGET_MODE', cfg.warnings);
   if (em) cfg.mode = em;
-  if (cfg.t1 > 0 && cfg.t2 > 0 && cfg.t1 >= cfg.t2) {
-    cfg.warnings.push(`context_budget t1 ${cfg.t1} >= t2 ${cfg.t2}: T2 outranks T1, so T1 never fires (set t1 below t2)`);
-  }
   // Opt-out for the live-context-file writer only (the hook keeps nudging).
   if (env.AUTOPILOT_AUTO_RESTART === '1') cfg.autoRestart = true;
   else if (env.AUTOPILOT_AUTO_RESTART === '0') cfg.autoRestart = false;

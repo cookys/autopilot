@@ -3499,6 +3499,89 @@ function capturedDigest(segment) {
   const m = CAPTURED_DIGEST_RE.exec(segment);
   return Boolean(m) && !commandRedefined(m[1]);
 }
+// `bash $A/gate.sh …` where this same command set A once, earlier, to a literal absolute path is the
+// literal script call: returns { script, rest } or null. Only the statement shapes listed here may
+// surround it; every other shape returns null.
+const VAR_SCRIPT_RE = /^("?)\$(?:([A-Z])|\{([A-Z])\})((?:\/[A-Za-z0-9_.-]+)+)\1$/;
+const VAR_NULL_REDIRECT_RE = /(?:(?:&|2)?>\s*\/dev\/null|2>&1)(?=[\s)};]|$)/g;
+const VAR_LITERAL_DIR_RE = /^[A-Za-z0-9_./-]+$/;
+const VAR_PLAIN_WORD_RE = /^[A-Za-z0-9_][A-Za-z0-9_./-]*$/;
+function literalVarScript(segment, command) {
+  const argv = redirAwareWords(String(segment).replace(/^\s*(?:[({]\s*)+/, ''));
+  if (!SHELLS.has(argv[0]) && argv[0] !== 'dash') return null;
+  const m = VAR_SCRIPT_RE.exec(argv[1] || '');
+  const text = String(command || '');
+  if (!m || /`|[<>]\(|<</.test(text)) return null;
+  const name = m[2] || m[3];
+  // No other `$` anywhere in the command: only `$A` and `${A}` of this one letter.
+  if (new RegExp(`\\$(?!${name}(?![A-Za-z0-9_])|\\{${name}\\})`).test(text)) return null;
+  const parts = splitCommandsWithSeps(text);
+  const assign = new RegExp(`^${name}=(/[A-Za-z0-9_./-]+)$`);
+  const at = parts.findIndex((part) => assign.test(part.text));
+  // A statement of its own: not after && || | &, not itself piped or backgrounded, not inside a group.
+  const plainSep = (sep) => sep === ';' || sep === '\n' || sep === '';
+  if (at < 0 || !plainSep(parts[at].sep) || (at > 0 && !plainSep(parts[at - 1].sep))) return null;
+  if (parts.slice(0, at).some((part) => /[(){}]/.test(part.text))) return null;
+  if (parts.filter((part) => part.text === segment).length !== 1 || parts.findIndex((part) => part.text === segment) < at) return null;
+  const value = assign.exec(parts[at].text)[1];
+  const script = path.normalize(value + m[4]);
+  const dir = realOrLexical(value);
+  const within = (child, parent) => child === parent || child.startsWith(`${parent.replace(/\/$/, '')}/`);
+  // The script is a regular file, not a link, really under the directory, and nowhere near a .git.
+  if (value.split('/').includes('..') || m[4].split('/').includes('..') || !cachedLstat(script)?.isFile()) return null;
+  const real = realOrLexical(script);
+  if (!within(real, dir) || [value, script, dir, real].some((file) => file.split('/').includes('.git'))) return null;
+  // The script call alone may send its output to a literal log file outside the directory, never appending.
+  const logOutside = (file) => !file.split('/').includes('..') && !/^\/(?:dev|proc)\//.test(file)
+    && !within(path.normalize(file), path.normalize(value)) && !within(realOrLexical(file), dir);
+  const writes = (part, call) => {
+    let bare = part.replace(/\\.|'[^']*'|"(?:\\.|[^"\\])*"/g, 'Q').replace(VAR_NULL_REDIRECT_RE, ' ');
+    if (call) bare = bare.replace(/(?:&|1|2)?>\s*(\/[A-Za-z0-9_./-]+)(?=[\s)};]|$)/g, (all, file) => (logOutside(file) ? ' ' : all));
+    return bare.includes('>');
+  };
+  const marker = new RegExp(`^\\$(?:${name}|\\{${name}\\})/([A-Za-z0-9_.-]+\\.DONE)$`);
+  const markers = (list) => list.length > 0 && list.every((word) => {
+    const found = marker.exec(word);
+    return Boolean(found) && path.join(value, found[1]) !== script;
+  });
+  const shapes = {
+    cd: (args) => args.length === 1 && args[0].startsWith('/') && VAR_LITERAL_DIR_RE.test(args[0]),
+    git: (args) => {
+      const rest = args[0] === '-C' ? args.slice(2) : args;
+      if (args[0] === '-C' && !VAR_LITERAL_DIR_RE.test(args[1] || '')) return false;
+      return rest[0] === 'push' && rest.slice(1).every((w) => w === '-q' || w === '--quiet' || VAR_PLAIN_WORD_RE.test(w));
+    },
+    tail: (args) => args.every((w) => /^-\d+$/.test(w)),
+    head: (args) => args.every((w) => /^-\d+$/.test(w)),
+    rm: (args) => args[0] === '-f' && markers(args.slice(1)),
+    touch: markers,
+    echo: (args) => args.every((w) => VAR_PLAIN_WORD_RE.test(w)),
+    true: (args) => args.length === 0,
+  };
+  const safe = (part, i) => {
+    if (i === at) return true;
+    const call = part.text === segment;
+    if (writes(part.text, call)) return false;
+    if (call) return !words(part.text).some((w) => /^[({]*[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=/.test(w));
+    const ws = [];
+    const raw = redirAwareWords(part.text.replace(/^\s*(?:[({]\s*)+/, ''));
+    for (let k = 0; k < raw.length; k += 1) {
+      const red = redirTok(raw[k]);
+      if (red) { if (red.needsTarget) k += 1; continue; }
+      const word = raw[k].replace(/[)}]+$/, '').replace(/^"(.*)"$/, '$1');
+      if (word) ws.push(word);
+    }
+    return Object.hasOwn(shapes, ws[0]) && shapes[ws[0]](ws.slice(1));
+  };
+  if (!parts.every(safe)) return null;
+  // A redirect and its target are not arguments: the target keeps being judged.
+  const rest = [];
+  for (let i = 2; i < argv.length; i += 1) {
+    const red = redirTok(argv[i]);
+    if (red) { if (red.needsTarget) i += 1; } else rest.push(argv[i]);
+  }
+  return { script, rest };
+}
 function redirectScriptDecision(segment, here, depth, deadline, fullCommand) {
   const cwd = here.cwd || process.cwd();
   const cands = String(segment).split(/[\s<>|&;()'"`\\$]+/).filter(Boolean);
@@ -3512,6 +3595,13 @@ function redirectScriptDecision(segment, here, depth, deadline, fullCommand) {
     const st = cachedStat(p); if (!st) continue; if (st.isFile() && !hangarBinSeatTool(p) && !rootSbinHelperSkip(p, cwd)) files.push(p);
   }
   const dropArgs = new Set(trailingScriptArgPaths(segment, cwd));
+  const viaVar = literalVarScript(segment, fullCommand);
+  if (viaVar) {
+    // Its arguments are data like a literal script call's; the script itself is opened and judged.
+    for (const a of viaVar.rest) if (!a.startsWith('-') && !/[`$<>]/.test(a)) dropArgs.add(expand(a.replace(/^['"]|['"]$/g, ''), cwd));
+    dropArgs.delete(viaVar.script);
+    if (!files.includes(viaVar.script) && !hangarBinSeatTool(viaVar.script) && !rootSbinHelperSkip(viaVar.script, cwd)) files.push(viaVar.script);
+  }
   // 守門修正
   const plainOut = new Set();
   const alsoUsed = new Set();
@@ -4089,6 +4179,72 @@ function stripDocHeredocs(command) {
   }
   return open === 0 && bodies ? out.join('\n') : null;
 }
+// 01MAKTWEPZ85GNT0Z1P04M7VP0: heredoc 把文字寫成檔案（任務書、設定檔）——內文提到設定目錄
+// 不該被當指令判。只有整條命令每一行（去行尾空白後）都屬於下列固定句型才回傳可略過的
+// 內文行範圍 [start, end)（含收尾行）；任何一行不屬於、讀不到收尾行，回 null，判法一字不改。
+// 逐行整行錨定（^…$）比對；不解析引號、跳脫、管線。收尾行要整行剛好等於收尾字，不去空白。
+// 副檔名白名單不含 md 與 sh：md 已由 stripDocHeredocs 負責（既有 MUTANT 題把「沒有該行
+// 就必須拒」釘死）；sh 被既有題釘死為「heredoc 寫 .sh 且內文是讀設定檔」要拒（寫 a.sh）。
+// 本單禁止改既有的題，所以這兩個副檔名不進這裡，其余照單子。
+const PLAIN_WRITE_FILE = `[A-Za-z0-9_./-]+\\.(?:jsonl|json|txt|js|ts|py|tsv|csv|yml|yaml|sql)`;
+const PLAIN_WRITE_OPENERS = [
+  new RegExp(`^cat[ \t]*(?:>>|>)[ \t]*(?<f>${PLAIN_WRITE_FILE})[ \t]*<<'(?<w>[A-Za-z_][A-Za-z0-9_]*)'$`),
+  new RegExp(`^cat[ \t]*<<'(?<w>[A-Za-z_][A-Za-z0-9_]*)'[ \t]*(?:>>|>)[ \t]*(?<f>${PLAIN_WRITE_FILE})$`),
+  new RegExp(`^tee[ \t]+(?<f>${PLAIN_WRITE_FILE})[ \t]*>[ \t]*/dev/null[ \t]*<<'(?<w>[A-Za-z_][A-Za-z0-9_]*)'$`),
+  new RegExp(`^tee[ \t]+(?<f>${PLAIN_WRITE_FILE})[ \t]*<<'(?<w>[A-Za-z_][A-Za-z0-9_]*)'$`),
+];
+const PLAIN_WRITE_CONT = [
+  new RegExp(`^wc[ \t]+-[lc][ \t]+(${PLAIN_WRITE_FILE})$`),
+  new RegExp(`^ls[ \t]+-la?[ \t]+(${PLAIN_WRITE_FILE})$`),
+  new RegExp(`^ls[ \t]+(${PLAIN_WRITE_FILE})$`),
+  new RegExp(`^cat[ \t]+(${PLAIN_WRITE_FILE})$`),
+  new RegExp(`^head[ \t]+(?:-[0-9]+|-n[ \t]*[0-9]+)[ \t]+(${PLAIN_WRITE_FILE})$`),
+  new RegExp(`^tail[ \t]+(?:-[0-9]+|-n[ \t]*[0-9]+)[ \t]+(${PLAIN_WRITE_FILE})$`),
+  new RegExp(`^sed[ \t]+-n[ \t]+(?:'[0-9]+(?:,[0-9]+)?p'|[0-9]+(?:,[0-9]+)?p)[ \t]+(${PLAIN_WRITE_FILE})$`),
+  new RegExp(`^sha256sum[ \t]+(${PLAIN_WRITE_FILE})$`),
+  new RegExp(`^git[ \t]+add[ \t]+(${PLAIN_WRITE_FILE})$`),
+  new RegExp(`^grep[ \t]+-c[ \t]+[A-Za-z0-9_][A-Za-z0-9_-]*[ \t]+(${PLAIN_WRITE_FILE})$`),
+];
+const PLAIN_WRITE_ECHO_WORD = /^[A-Za-z0-9_./:=\u4e00-\u9fff-]+$/;
+function plainFileWriteBodies(command) {
+  if (typeof command !== 'string' || /[\r\0]/.test(command)) return null;
+  // 檔名只有這些字、不以 - 開頭、沒有 ..、任何一段不以 . 開頭（./ 開頭的 . 除外）、
+  // 副檔名在白名單；json 檔不准叫 settings.json、settings.local.json。
+  const fileOk = (f) => f && f[0] !== '-' && !f.includes('..') &&
+    !/^(?:settings\.local|settings)\.json$/.test(f.split('/').pop()) &&
+    f.split('/').every((s, i) => !s.startsWith('.') || (i === 0 && s === '.'));
+  const lines = command.split('\n');
+  const files = new Set();
+  const ranges = [];
+  for (let i = 0; i < lines.length;) {
+    const l = lines[i].replace(/[ \t]+$/, '');
+    if (l === '') { i += 1; continue; }
+    let m = null;
+    for (const re of PLAIN_WRITE_OPENERS) { m = re.exec(l); if (m) break; }
+    if (m) {
+      if (!fileOk(m.groups.f)) return null;
+      files.add(m.groups.f);
+      let j = i + 1;
+      while (j < lines.length && lines[j] !== m.groups.w) j += 1;
+      if (j >= lines.length) return null;
+      ranges.push([i + 1, j + 1]); // 內文到收尾行（含）為止
+      i = j + 1;
+      continue;
+    }
+    if (l.startsWith('echo')) {
+      if (!/^echo[ \t]/.test(l)) return null;
+      const ws = l.slice(4).trim().split(/\s+/);
+      if (!ws.length || !ws.every((w) => PLAIN_WRITE_ECHO_WORD.test(w))) return null;
+      i += 1; continue;
+    }
+    m = null;
+    for (const re of PLAIN_WRITE_CONT) { m = re.exec(l); if (m) break; }
+    // 後續行的檔要就是這條命令某個開頭行寫的檔，字串完全一樣。
+    if (!m || !files.has(m[1])) return null;
+    i += 1;
+  }
+  return files.size ? ranges : null;
+}
 // 01MAKP7V4X40WFAHKSXPHECZT1: the deny message and the recorded hit may only carry words the
 // tool input already had. Anything else (script body text, a link's real target, an expanded
 // variable, a directory listing) is replaced by fixed wording, never echoed.
@@ -4274,6 +4430,14 @@ function handle(payload) {
     const command = input.command || '';
     hit = bashDecision(command, payload); rule = 'bashDecision';
     if (hit) { const rest = stripDocHeredocs(command); if (rest !== null && !bashDecision(rest, payload)) hit = null; }
+    if (hit) {
+      const bodies = plainFileWriteBodies(command);
+      if (bodies) {
+        const stripped = command.split('\n');
+        for (const [s, e] of bodies) for (let k = s; k < e; k++) stripped[k] = '';
+        if (!bashDecision(stripped.join('\n'), payload)) hit = null;
+      }
+    }
     if (mentionsFleetDrift(command)) {
       if (!(driftCommandExact(command) && driftGrantUsed())) { if (!hit) rule = 'fleetDrift'; hit = hit || driftMdPath(); }
       else hit = null;
@@ -4356,3 +4520,4 @@ if (require.main === module) {
 module.exports = { handle, expand, protectedHomes, targetDecision, bashDecision, isPlainNameFind };
 module.exports.extractPathCandidates = extractPathCandidates;
 module.exports.rememberBlocked = rememberBlocked;
+module.exports.plainFileWriteBodies = plainFileWriteBodies;

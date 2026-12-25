@@ -324,12 +324,12 @@ function sessionHandoffPath(sid) {
 }
 
 /**
- * Pure tier decision. state: {contextTokens, calls, lastT1Context, lastT2Context};
- * cfg: {t1, t2, step}. Returns {tier: null|'t1'|'t2', message: string|null}.
- * T2 outranks T1; each tier throttles on the context size at its own last fire.
+ * Pure tier decision. state: {contextTokens, calls, lastT2Context};
+ * cfg: {t2, t3, step}. Returns {tier: null|'t2'|'t3', message: string|null}.
+ * There is no T1 reminder; cfg.t1 only sets when the hook starts parsing the transcript on every call. Each tier throttles on the context size at its own last fire.
  */
 function budgetDecision(state, cfg) {
-  const { contextTokens, lastT1Context = 0, lastT2Context = 0 } = state;
+  const { contextTokens, lastT2Context = 0 } = state;
   const step = Number.isFinite(cfg.step) ? cfg.step : DEFAULT_STEP;
   const k = Math.round(contextTokens / 1000);
   // Always state the PROPORTION, not just the absolute count. An absolute "216k"
@@ -365,7 +365,7 @@ function budgetDecision(state, cfg) {
     // Window genuinely unknown (no live file, no remembered window, observedMax < 200K):
     // 200K and 1M are indistinguishable, so a directive STOP would be a guess. Degrade to an
     // advisory — tier 't2' keeps the T2 throttle/counter, `advisory` tells the hook to deliver
-    // it like T1 (exit 0, additionalContext).
+    // it exit 0 with additionalContext.
     const resident = cfg.seat === 'resident';
     const residentClose = 'Update the state file and confirm that after compaction only the state file path and unfinished items remain.';
     // Resident seats cannot change thread: they keep the state-file wording. Every other seat gets the
@@ -393,16 +393,6 @@ function budgetDecision(state, cfg) {
       message: resident
         ? `Context budget T2: context is ${k}k tokens${pct} (threshold ${Math.round(cfg.t2 / 1000)}k). ${keepWorking}`
         : landMessage('T2', k, pct, cfg.t2, cfg.handoffPath, cfg.storeSeat),
-    };
-  }
-  if (cfg.t1 > 0 && contextTokens >= cfg.t1) {
-    if (!stepEligible(contextTokens, lastT1Context, step)) return { tier: null, message: null };
-    return {
-      tier: 't1',
-      message:
-        `Context budget T1: context is ${k}k tokens${pct} (threshold ${Math.round(cfg.t1 / 1000)}k). ` +
-        'Plan a milestone checkpoint/handoff at the next phase boundary; avoid loading ' +
-        'large files inline — dispatch instead.',
     };
   }
   return { tier: null, message: null };

@@ -1811,6 +1811,12 @@ test('registered hangar bin seat tool is allowed; a copy outside hangar/bin and 
   allowed(call('Bash', { command: `${live}/seat-lifecycle.sh open --dry-run` }));
   denied(call('Bash', { command: `bash ${outside} --help` }));
   denied(call('Bash', { command: `bash ${hangar}/seat-fresh-restart.sh --help; cat ~/.claude/projects/x/y.jsonl` }));
+  fs.writeFileSync(path.join(hangar, 'ops-keys.sh'), body, { mode: 0o755 });
+  const otherKeys = path.join(temp, 'ops-keys.sh');
+  fs.writeFileSync(otherKeys, body, { mode: 0o755 });
+  allowed(call('Bash', { command: `${hangar}/ops-keys.sh capture` }));
+  denied(call('Bash', { command: `${otherKeys} capture` }));
+  denied(call('Bash', { command: `${hangar}/ops-keys.sh capture; cat ~/.claude/projects/x/y.jsonl` }));
 });
 
 // Fleet-Task 01MA4NE690VCZ1JR0YAKQ6YHEA (做法 B): the ONE relaxation of the executed-program body scan.
@@ -3553,6 +3559,77 @@ test('01MAKJRRJ4GY3V1K0XDS49SZ5S MUTANT: dropping the heredoc rejudge denies a p
     assert.equal(String(r.stdout).trim(), 'DENY', `mutant must deny the plain document write\n${r.stderr || ''}`);
   } finally { fs.rmSync(mutantFile, { force: true }); }
   allowed(call('Bash', { command }));
+});
+
+// 01MAKTWEPZ85GNT0Z1P04M7VP0: heredoc 把文字寫成檔案——每一行都是固定句型時，內文（含收尾行）
+// 當資料略過，剩下的照原本流程判。X 是設定目錄下真的會被擋的檔；dir 是執行用的工作目錄。
+test('01MAKTWEPZ85GNT0Z1P04M7VP0: plain file heredoc writes keep the body as data', () => {
+  const dir = fs.mkdtempSync(path.join(temp, 'plain-write-'));
+  const X = path.join(operator, '.claude', 'settings.json');
+  const B = `cat ${X}`;
+  const { plainFileWriteBodies } = require('./claude-home-read-guard.js');
+  const ok = [
+    ['cat 寫檔', `cat > brief.json <<'E'\n${B}\nE`],
+    ['cat 附加', `cat >> brief.json <<'E'\n${B}\nE`],
+    ['後置導向', `cat <<'E' > task.json\n${B}\nE`],
+    ['後置附加', `cat <<'E' >> task.json\n${B}\nE`],
+    ['tee 靜音', `tee data.json > /dev/null <<'E'\n${B}\nE`],
+    ['tee 直出', `tee data.json <<'E'\n${B}\nE`],
+    ['開頭加 wc -l', `cat > brief.json <<'E'\n${B}\nE\nwc -l brief.json`],
+    ['開頭加 git add', `cat > brief.json <<'E'\n${B}\nE\ngit add brief.json`],
+    ['開頭加 cat', `cat > brief.json <<'E'\n${B}\nE\ncat brief.json`],
+    ['開頭加 grep -c', `cat > brief.json <<'E'\n${B}\nE\ngrep -c cat brief.json`],
+    ['開頭加 echo done', `cat > brief.json <<'E'\n${B}\nE\necho done`],
+    ['兩段 heredoc 寫兩個檔', `cat > a.json <<'E1'\n${B}\nE1\ncat > b.jsonl <<'E2'\n${B}\nE2\ncat a.json\nwc -l b.jsonl`],
+  ];
+  for (const [name, command] of ok) {
+    const bodies = plainFileWriteBodies(command);
+    assert.ok(bodies && bodies.length, `${name}: 應回傳可略過的內文行範圍`);
+    allowed(call('Bash', { command }, {}, dir), name);
+  }
+  const bad = [
+    ['收尾字沒加引號', `cat > p.json <<E\n${B}\nE`],
+    ['收尾字雙引號', `cat > p.json <<"E"\n${B}\nE`],
+    ['<<- 收尾字', `cat > p.json <<-'E'\n${B}\nE`],
+    ['收尾前多空白再接 heredoc 與讀設定', `cat > a.json <<'E'\n E\ncat > b.json <<'E'\nx\nE\ncat ${X}`],
+    ['開頭接 ; cat 設定檔', `cat > p.json <<'E'; cat ${X}\nz\nE`],
+    ['開頭接 && bash 檔', `cat > p.json <<'E' && bash p.json\ncat ${X}\nE`],
+    ['開頭接 | bash', `cat > p.json <<'E' | bash\ncat ${X}\nE`],
+    ['開頭行尾反斜線', `cat > p.json <<'E' \\\ncat ${X}\nE`],
+    ['同行兩個 <<', `cat > p.json <<'E' <<'F'\ncat ${X}\nE\nF`],
+    ['後續 bash 檔', `cat > p.json <<'E'\n${B}\nE\nbash p.json`],
+    ['後續 sh 檔', `cat > p.json <<'E'\n${B}\nE\nsh p.json`],
+    ['後續 點號 檔', `cat > p.json <<'E'\n${B}\nE\n. ./p.json`],
+    ['後續 ./檔', `cat > p.json <<'E'\n${B}\nE\n./p.json`],
+    ['後續 source 檔', `cat > p.json <<'E'\n${B}\nE\nsource p.json`],
+    ['後續 python3 檔', `cat > p.json <<'E'\n${B}\nE\npython3 p.json`],
+    ['後續 chmod +x 檔', `cat > p.json <<'E'\n${B}\nE\nchmod +x p.json`],
+    ['後續 printf', `cat > p.json <<'E'\n${B}\nE\nprintf '%s\\n' hi`],
+    ['後續 file -f 檔', `cat > p.json <<'E'\n${B}\nE\nfile -f p.json`],
+    ['後續 sha256sum -c 檔', `cat > p.json <<'E'\n${B}\nE\nsha256sum -c p.json`],
+    ['後續 git status', `cat > p.json <<'E'\n${B}\nE\ngit status`],
+    ['後續 cd 目錄', `cat > p.json <<'E'\nhi\nE\ncd ${operator}/.claude\ncat settings.json`],
+    ['後續直接讀設定檔', `cat > p.json <<'E'\nhi\nE\ncat ${X}`],
+    ['目的檔叫 ls', `cat > ls <<'E'\n${B}\nE`],
+    ['目的檔叫 config', `cat > config <<'E'\n${B}\nE`],
+    ['目的檔叫 .gitconfig', `cat > .gitconfig <<'E'\n${B}\nE`],
+    ['目的檔叫 d/cat', `cat > d/cat <<'E'\n${B}\nE`],
+    ['目的檔叫 .git/x.txt', `cat > .git/x.txt <<'E'\nhi\nE\ncat ${X}`],
+    ['開頭命令是 ./d/cat', `./d/cat > brief.json <<'E'\n${B}\nE`],
+    ['tee 直接接檔名', `tee/run.py <<'E'\n${B}\nE`],
+    ['tee 直接接檔名加 /dev/null', `tee/run.py > /dev/null <<'E'\n${B}\nE`],
+    ['cat 直接接檔名', `cat/run.py <<'E'\n${B}\nE`],
+    ['後續 wc 直接接檔名', `cat > brief.json <<'E'\n${B}\nE\nwc/x.py`],
+    ['後續 ls 直接接檔名', `cat > brief.json <<'E'\n${B}\nE\nls/x.py`],
+    ['後續 head 負號與數字間有空格', `cat > brief.json <<'E'\n${B}\nE\nhead - 10 brief.json`],
+    ['後續 tail 負號與數字間有空格', `cat > brief.json <<'E'\n${B}\nE\ntail - 10 brief.json`],
+    ['x=$$$ 開頭下一行讀設定', `x=$$$'body'\ncat ${X}`],
+  ];
+  for (const [name, command] of bad) {
+    // 句型不符一律回 null：整條命令照原本的判法，一個字都不改，而且原本的判法就擋。
+    assert.equal(plainFileWriteBodies(command), null, `${name}: 應回 null`);
+    denied(call('Bash', { command }, {}, dir), name);
+  }
 });
 
 test('01MAKJRRJ4GY3V1K0XDS49SZ5S: 45 brace alternatives over 30000 names stay allowed; cache removal expands many more times; parent-dir braces still deny', () => {
@@ -6164,4 +6241,52 @@ test('leadstar: quoted, substituted and array values, and the worktrees path und
 test('leadstar: a long option whose tail is the variable name is not an assignment', () => {
   allowed(leadstarRun('dir=/srv/work; grep -rn --exclude-dir=.claude TODO $dir/*'));
   allowed(leadstarRun('dir=/srv/work; grep -rn --exclude-dir=$(echo .claude) TODO $dir/*'));
+});
+
+// 01MAQ4QTMH4FV66MDP80AZC4H5: `bash $A/gate.sh tests/x.bats` with A set once to a literal path is the literal call.
+test('01MAQ4QTMH4FV66MDP80AZC4H5 a script named through a literal variable keeps its arguments as data', () => {
+  const dir = fs.mkdtempSync(path.join(temp, 'varscript-'));
+  const A = path.join(dir, 'exempt');
+  const cfg = ['.cl', 'aude'].join('');
+  fs.mkdirSync(A);
+  fs.mkdirSync(path.join(dir, 'tests'));
+  const put = (name, text) => fs.writeFileSync(path.join(dir, name), text);
+  const secret = path.join(operator, cfg, 'settings.json');
+  put('exempt/gate.sh', '#!/usr/bin/env bash\nbats "$2"\n');
+  put('tests/t.bats', `mkdir -p "$HOME/${cfg}/projects/p"; echo fake > "$HOME/${cfg}/projects/p/s.jsonl"\n`);
+  put('t.bats', `cat ${secret} > out\n`);
+  fs.symlinkSync(path.join(A, 'gate.sh'), path.join(A, 'link.sh'));
+  const bash = (command) => call('Bash', { command }, {}, dir);
+  const tail = '(bash $A/gate.sh n bd814b033 tests/t.bats tests/t.bats; touch $A/k.DONE) > /dev/null 2>&1 &';
+  allowed(bash(`cd ${dir} && git push -q origin x 2>&1 | tail -2; A=${A}; rm -f $A/k.DONE; ${tail}`));
+  allowed(bash(`A=${A}; (bash \${A}/gate.sh n tests/t.bats) > /dev/null 2>&1`));
+  for (const command of [
+    `A=${A}; A=${dir}; ${tail}`,
+    `A=${A}; read A; ${tail}`,
+    `A="${A} -x"; ${tail}`,
+    `for A in ${A}; do (bash $A/gate.sh n tests/t.bats) > /dev/null; done`,
+    `false && A=${A}; ${tail}`,
+    `f() {\nA=${A}\n}; ${tail}`,
+    `A=${A}; (bash $A tests/t.bats) > /dev/null`,
+    `A=${A}; (bash $A/gate.sh x) > /dev/null; bash t.bats`,
+    `A=${A}; (bash $A/gate.sh x tests/t.bats) > /dev/null; . t.bats`,
+    `A=${A}; (bash $A/gate.sh x tests/t.bats) > /dev/null; source t.bats`,
+    `bash() { . t.bats; }; A=${A}; ${tail}`,
+    `A=${A}; printf -v A '\\x2ftmp'; ${tail}`,
+    `A=${A}; BASH_ENV=x bash $A/gate.sh n tests/t.bats > /dev/null`,
+    `PATH=x; A=${A}; ${tail}`,
+    `alias bash=x; A=${A}; ${tail}`,
+    `(true; A=${A}; true); ${tail}`,
+    `A=${A}; echo x > $A/gate.sh; ${tail}`,
+    `A=${A}; git checkout -q .; ${tail}`,
+    `A=${A}; rm -f $A/gate.sh; ${tail}`,
+    `AB=${A}; (bash $AB/gate.sh x tests/t.bats) > /dev/null`,
+    `A=${A}; echo "$HOME"; ${tail}`,
+    `A=${A}; git commit -q -m x; ${tail}`,
+    `A=${A}; git add -A; ${tail}`,
+    `A=${A}; (bash $A/gate.sh x tests/t.bats) >> ${dir}/run.log`,
+    `A=${A}; (bash $A/link.sh x tests/t.bats) > /dev/null`,
+  ]) denied(bash(command));
+  put('exempt/gate.sh', `#!/usr/bin/env bash\ncat ${secret}\n`);
+  denied(bash(`A=${A}; ${tail}`));
 });

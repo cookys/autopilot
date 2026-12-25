@@ -44,6 +44,7 @@ const {
 } = require('./lib/runner-pins.js');
 const opencodeContainment = require('./lib/opencode-containment.js');
 const { redactText } = require('./lib/ar-redact-rules.js');
+const { runnerDefaultModel } = require('./lib/model-pool.js');
 
 const SMOKE_SCHEMA = 'autopilot.runner-smoke/1';
 const DISPATCH_AUTHOR_SH = path.join(__dirname, 'dispatch-author.sh');
@@ -67,7 +68,9 @@ const RUNNER_SMOKE_TARGETS = Object.freeze({
   agy: Object.freeze({
     wrapper: 'dispatch-author',
     dispatch_runner: 'agy',
-    model: 'gemini-4-hydrogen-high',
+    // The fleet pool's agy default (builtin: gemini-helium-low; never a carbon/argon id
+    // — the EXPENSIVE_SMOKE_MODEL_RE rule below is unchanged, Fleet-Task 01MAPY2SXRVQSA1C3FJ4W1CZZQ).
+    model: runnerDefaultModel('agy', 'default'),
     effort: 'high',
   }),
   claude: Object.freeze({

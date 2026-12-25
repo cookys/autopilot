@@ -10,10 +10,17 @@
 // --allowedTools（取自 case.json）。任務不寫死在程式裡：外層提示只叫子代理去讀
 // case.json 的 brief，工作目錄以參數帶入。逾時 600 秒、同時最多 4 個、
 // 子行程環境拿掉 FLEET_ADDRESS。--dry-run 只印會跑的命令。不刪任何目錄。
+// 帳號檢查層與 evals/context-budget-t2/run-t2-eval.js 同一套（scripts/lib/eval-account.js）：
+// --dry-run 不需要帳號；任何 spawn 之前先 gate，註冊表壞掉整支退出；有註冊表且 active 時
+// claude 經 claude-account.js exec 帶 alias token，否則照舊直接跑。spawn 失敗（如 PATH 沒有
+// claude）記成該次執行 ok:false，不讓整支程式垮掉。
 
 const fs = require('fs');
 const path = require('path');
 const { spawn, spawnSync } = require('child_process');
+
+let evalAccount = null;
+try { evalAccount = require('../../scripts/lib/eval-account.js'); } catch (e) { if (e.code !== 'MODULE_NOT_FOUND') throw e; }
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 const TIMEOUT_MS = 600000;
@@ -140,7 +147,7 @@ function childEnv() {
   return env;
 }
 
-function runOne({ caseName, arm, index, outDir, model }) {
+function runOne({ caseName, arm, index, outDir, model, accountActive }) {
   return new Promise((resolve) => {
     const runDir = path.join(outDir, `${caseName}-${arm}-r${index}`);
     let config;
@@ -168,7 +175,12 @@ function runOne({ caseName, arm, index, outDir, model }) {
     const argvLine = args.map(shellQuote).join(' ');
 
     const startedAt = new Date().toISOString();
-    const child = spawn(args[0], args.slice(1), { cwd: work, env: childEnv(), stdio: ['ignore', 'pipe', 'pipe'] });
+    // active 時與 run-t2-eval.js 同一寫法：claude 經 claude-account.js exec 帶 alias token。
+    const spec = accountActive ? evalAccount.wrap('claude', args.slice(1), 'agent-roles-eval') : { cmd: args[0], args: args.slice(1) };
+    let spawnError = null;
+    const child = spawn(spec.cmd, spec.args, { cwd: work, env: childEnv(), stdio: ['ignore', 'pipe', 'pipe'] });
+    // spawn 失敗（例如 PATH 裡沒有 claude）：記成這一次的失敗原因，不讓整支程式垮掉。
+    child.on('error', (e) => { spawnError = e; });
     const streamPath = path.join(runDir, 'stream.jsonl');
     const stream = fs.createWriteStream(streamPath);
     const stderrChunks = [];
@@ -201,9 +213,18 @@ function runOne({ caseName, arm, index, outDir, model }) {
         signal,
         timed_out: timedOut,
       };
+      if (spawnError) meta.spawn_error = String(spawnError.message || spawnError);
       fs.writeFileSync(path.join(runDir, 'meta.json'), JSON.stringify(meta, null, 2));
       fs.writeFileSync(path.join(runDir, 'stderr.txt'), stderrChunks.join(''));
-      resolve({ index, ok: !timedOut && code === 0, runDir, timedOut, exitCode: code, argvLine });
+      resolve({
+        index,
+        ok: !spawnError && !timedOut && code === 0,
+        error: spawnError ? `spawn ${spec.cmd} 失敗：${spawnError.message || spawnError}` : undefined,
+        runDir,
+        timedOut,
+        exitCode: code,
+        argvLine,
+      });
     });
   });
 }
@@ -244,10 +265,21 @@ async function main(argv) {
     return 0;
   }
 
+  // 帳號檢查層（與 run-t2-eval.js 同一套、同樣的拒絕方式）：任何 spawn 之前 gate。
+  // helper 缺失或註冊表壞掉都在這裡退出，什麼都不啟動；--dry-run 在上面已先返回，不需要帳號。
+  let accountActive = false;
+  if (!evalAccount) {
+    console.error('eval-account: the account-layer helper is missing; refusing to start (nothing was spawned)');
+    return 2;
+  }
+  const g = evalAccount.gate('agent-roles-eval');
+  if (g.state === 'broken') return g.exit;
+  accountActive = g.state === 'active';
+
   fs.mkdirSync(path.resolve(opts.out), { recursive: true });
   const jobs = [];
   for (let i = 1; i <= opts.runs; i++) {
-    jobs.push(() => runOne({ caseName: opts.case, arm: opts.arm, index: i, outDir: path.resolve(opts.out), model: opts.model }));
+    jobs.push(() => runOne({ caseName: opts.case, arm: opts.arm, index: i, outDir: path.resolve(opts.out), model: opts.model, accountActive }));
   }
   const results = await runPool(jobs, MAX_CONCURRENT);
   let ok = true;

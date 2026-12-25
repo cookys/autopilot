@@ -46,7 +46,7 @@ const crypto = require('node:crypto');
   console.log('PASS report, empty pool rejection, and probe status');
   const { spawnSync } = require('node:child_process');
   const cliDir = path.join(root, 'cli');
-  const cli = spawnSync(process.execPath, [path.join(__dirname, 'pm-replay-dryrun.js'), '--out', cliDir], { encoding: 'utf8', env: { PATH: process.env.PATH, HOME: root, TMPDIR: root } });
+  const cli = spawnSync(process.execPath, [path.join(__dirname, 'pm-replay-dryrun.js'), '--out', cliDir], { encoding: 'utf8', env: { PATH: process.env.PATH, AUTOPILOT_ACCOUNTS_DIR: path.join(root, 'no-such-accounts'), HOME: root, TMPDIR: root } });
   assert.equal(cli.status, 0, cli.stderr);
   assert.equal(cli.stdout.trim().split('\n').at(-1), sha(fs.readFileSync(path.join(cliDir, 'report.json'))));
   console.log('PASS CLI report hash');

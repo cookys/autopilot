@@ -181,6 +181,25 @@ test('--out 在 repo 內被拒', () => {
   assert.strictEqual(fs.existsSync(inside), false);
 });
 
+test('PATH 沒有 claude：那次執行記成失敗，整支程式正常回報不當掉', () => {
+  const root = tempDir();
+  const bin = path.join(root, 'bin');
+  fs.mkdirSync(bin, { recursive: true });
+  // PATH 裡只放 git（佈場的 git init/commit 要能跑）、沒有 claude：spawn claude 得 ENOENT
+  const gitDir = process.env.PATH.split(path.delimiter).find((d) => d && fs.existsSync(path.join(d, 'git')));
+  fs.symlinkSync(path.join(gitDir, 'git'), path.join(bin, 'git'));
+  const out = path.join(root, 'out');
+  const r = spawnSync(process.execPath, [RUN_JS, '--case', 'foreman-three-fixes', '--arm', 'baseline', '--runs', '1', '--out', out], {
+    encoding: 'utf8',
+    env: { ...process.env, PATH: bin, AUTOPILOT_ACCOUNTS_DIR: path.join(root, 'no-such-accounts') },
+  });
+  assert.strictEqual(r.status, 1, r.stderr);
+  assert.match(r.stderr, /run 1 失敗/); // 有「那次執行失敗」的回報，而不是未捕捉錯誤的堆疊
+  assert.match(r.stderr, /ENOENT/);
+  const meta = JSON.parse(fs.readFileSync(path.join(out, 'foreman-three-fixes-baseline-r1', 'meta.json'), 'utf8'));
+  assert.match(meta.spawn_error, /ENOENT/);
+});
+
 test('assertOutOutsideRepo 與參數檢查', () => {
   assert.throws(() => assertOutOutsideRepo(path.join(__dirname, 'x')), /repo/);
   assert.doesNotThrow(() => assertOutOutsideRepo(path.join(os.tmpdir(), 'x')));

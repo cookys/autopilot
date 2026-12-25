@@ -4413,12 +4413,15 @@ function lineOfWord(text, word) {
 // Called only after a deny decision (allow paths must not pay for it). 500 ms timeout; any
 // failure or timeout counts as "not under version control" (no line text shown). The `--`
 // ends option parsing: a file name that looks like a git option (--cached) is a pathspec,
-// not a flag, or an untracked file would read as tracked (guardmsg2).
+// not a flag, or an untracked file would read as tracked (guardmsg2). `--literal-pathspecs`
+// keeps `*`, `?`, `[...]` and leading `:(...)` in the name literal: as a pathspec pattern an
+// untracked file named like a glob could match a different tracked file and read as versioned,
+// and its line text would be printed (guardmsg3).
 function fileUnderGit(file, cwd) {
   try {
     const { spawnSync } = require('node:child_process');
     const rel = path.isAbsolute(file) ? path.relative(cwd || process.cwd(), file) : file;
-    const r = spawnSync('git', ['ls-files', '--error-unmatch', '--', rel], { cwd: cwd || process.cwd(), timeout: 500 });
+    const r = spawnSync('git', ['--literal-pathspecs', 'ls-files', '--error-unmatch', '--', rel], { cwd: cwd || process.cwd(), timeout: 500 });
     return r.status === 0;
   } catch { return false; }
 }

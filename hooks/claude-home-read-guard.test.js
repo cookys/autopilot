@@ -6130,6 +6130,61 @@ test('guardmsg2: a clean python script followed by a triggering shell script nam
   } finally { fs.rmSync(gmsRepo, { recursive: true, force: true }); }
 });
 
+// ── guardmsg3: the version-control check compares the file name literally ──
+// 01MAHJ9DHE0ZHNA2NJV09P8M1R: fileUnderGit passed the name to `git ls-files` as a
+// pathspec, where `*`, `?` and `[...]` are patterns. An untracked script whose NAME is
+// a pattern could match a different, tracked file and be read as versioned, so the deny
+// message printed that file's line text. `--literal-pathspecs` makes git compare the name
+// byte for byte. All three are denials before and after; only the message's line text changes.
+
+test('guardmsg3: an untracked script literally named *.sh is denied, and the message never prints its line text', () => {
+  const git = gmsInitRepo();
+  const real = path.join(gmsRepo, 'real.sh');
+  const star = path.join(gmsRepo, '*.sh');
+  fs.writeFileSync(real, `#!/bin/sh\ntrue\n`, { mode: 0o755 });
+  fs.writeFileSync(star, `#!/bin/sh\ntrue\ncat $HOME/.claude/xGMS3A\n`, { mode: 0o755 });
+  git(['add', 'real.sh']);   // the file literally named *.sh is deliberately NOT tracked;
+  // without --literal-pathspecs the pathspec *.sh matched the tracked real.sh and the
+  // untracked script read as versioned.
+  try {
+    const res = call('Bash', { command: `bash './*.sh'` }, {}, gmsRepo);
+    denied(res);
+    const msg = res.hookSpecificOutput.permissionDecisionReason;
+    assert.ok(msg.includes(`觸發的字在 ${star} 第 3 行`), msg);
+    assert.ok(!msg.includes('xGMS3A'), `line text must not print for an untracked pattern-named file: ${msg}`);
+  } finally { fs.rmSync(gmsRepo, { recursive: true, force: true }); }
+});
+
+test('guardmsg3: an untracked script literally named [r]eal.sh is denied, and the message never prints its line text', () => {
+  const git = gmsInitRepo();
+  const real = path.join(gmsRepo, 'real.sh');
+  const bracket = path.join(gmsRepo, '[r]eal.sh');
+  fs.writeFileSync(real, `#!/bin/sh\ntrue\n`, { mode: 0o755 });
+  fs.writeFileSync(bracket, `#!/bin/sh\ntrue\ncat $HOME/.claude/xGMS3B\n`, { mode: 0o755 });
+  git(['add', 'real.sh']);   // the file literally named [r]eal.sh is deliberately NOT tracked
+  try {
+    const res = call('Bash', { command: `bash '[r]eal.sh'` }, {}, gmsRepo);
+    denied(res);
+    const msg = res.hookSpecificOutput.permissionDecisionReason;
+    assert.ok(msg.includes(`觸發的字在 ${bracket} 第 3 行`), msg);
+    assert.ok(!msg.includes('xGMS3B'), `line text must not print for an untracked pattern-named file: ${msg}`);
+  } finally { fs.rmSync(gmsRepo, { recursive: true, force: true }); }
+});
+
+test('guardmsg3: a tracked script whose name holds [1] still prints the trigger line', () => {
+  const git = gmsInitRepo();
+  const f = path.join(gmsRepo, 's[1]t.sh');
+  fs.writeFileSync(f, `#!/bin/sh\ntrue\ncat $HOME/.claude/xGMS3C\n`, { mode: 0o755 });
+  git(['add', 's[1]t.sh']);   // tracked: the literal-pathspec check must still match the name itself
+  try {
+    const res = call('Bash', { command: `bash 's[1]t.sh'` }, {}, gmsRepo);
+    denied(res);
+    const msg = res.hookSpecificOutput.permissionDecisionReason;
+    assert.ok(msg.includes(`觸發的字在 ${f} 第 3 行`), msg);
+    assert.ok(msg.includes('cat $HOME/.claude/xGMS3C'), `line text must print when the pattern-named file itself is tracked: ${msg}`);
+  } finally { fs.rmSync(gmsRepo, { recursive: true, force: true }); }
+});
+
 test('deny message: heredoc-written script prints command words, never the other read file', () => {
   const keyH = 'FK' + crypto.randomBytes(16).toString('hex') + 'LK';
   const keyO = 'FK' + crypto.randomBytes(16).toString('hex') + 'LK';

@@ -80,7 +80,7 @@ resolve_seat() {
       # Fleet-Task 01MAPY2SXRVQSA1C3FJ4W1CZZQ: the research agy seat follows the fleet
       # model pool's runnerDefaults.agy.research (builtin gemini-4-neon-high — the carbon
       # rename target) instead of a hardcoded seat name.
-      echo "agy|$(agy_default_model research)|anthropic" ;;
+      echo "agy|$(agy_default_model research)|google" ;;
     sonnet|opus|haiku|claude*)
       echo "claude-native|${seat}|anthropic" ;;
     hydrogen|neon|gemini*)

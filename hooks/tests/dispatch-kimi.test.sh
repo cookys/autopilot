@@ -121,7 +121,7 @@ __EOF3
 chmod +x "$STUB_FAIL"
 
 # 1) committed path
-OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --runner kimi --model kimi-code/k3 --branch feat/kimi-ok --prompt-file "$PROMPT" --kimi-bin "$STUB_OK" --context-window off 2>&1)"
+OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner kimi --model kimi-code/k3 --branch feat/kimi-ok --prompt-file "$PROMPT" --kimi-bin "$STUB_OK" --context-window off 2>&1)"
 RC=$?
 assert_eq "0" "$RC" "kimi committed path exit 0"
 assert_contains "$OUT" '"status": "committed"' "kimi committed status"
@@ -154,12 +154,12 @@ assert_eq "kimi" "$(printf '%s' "$KIMI_MF" | node -e 'let s="";process.stdin.on(
 assert_eq "plain" "$(printf '%s' "$KIMI_MF" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>process.stdout.write(JSON.parse(s).log_format??""))')" "manifest log_format plain (kimi stream-json has no usage today)"
 
 # 2) no_op path
-OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --runner kimi --model kimi-code/k3 --branch feat/kimi-noop --prompt-file "$PROMPT" --kimi-bin "$STUB_NOOP" --context-window off 2>&1)"
+OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner kimi --model kimi-code/k3 --branch feat/kimi-noop --prompt-file "$PROMPT" --kimi-bin "$STUB_NOOP" --context-window off 2>&1)"
 assert_contains "$OUT" '"status": "no_op"' "no edit → no_op"
 assert_contains "$OUT" '"runner": "kimi"' "no_op keeps runner provenance"
 
 # 3) failure path
-OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --runner kimi --model kimi-code/k3 --branch feat/kimi-fail --prompt-file "$PROMPT" --kimi-bin "$STUB_FAIL" --context-window off 2>&1)"
+OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner kimi --model kimi-code/k3 --branch feat/kimi-fail --prompt-file "$PROMPT" --kimi-bin "$STUB_FAIL" --context-window off 2>&1)"
 RC=$?
 # Capture RC right after the call: the old `[ "$RC" -ne 0 ] && ... || fail` idiom could read a
 # stale RC when an earlier assertion's failure branch left $RC holding a previous value.
@@ -177,7 +177,7 @@ PYBIG
 for outcome in success failure; do
   rm -f "$ARGV_LOG" "$TEST_TMP/parts-dir" "$TEST_TMP/reassembled"
   rm -f "$TEST_TMP/kimi-fail-flag"; [ "$outcome" = success ] || : > "$TEST_TMP/kimi-fail-flag"
-  OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --runner kimi --model kimi-code/k3 --branch "feat/kimi-big-$outcome" --prompt-file "$BIG_PROMPT" --kimi-bin "$STUB_OK" --context-window off 2>&1)"
+  OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner kimi --model kimi-code/k3 --branch "feat/kimi-big-$outcome" --prompt-file "$BIG_PROMPT" --kimi-bin "$STUB_OK" --context-window off 2>&1)"
   RC=$?
   if [ "$outcome" = success ]; then
     assert_eq "$RC" 0 'large prompt accepted'
@@ -219,19 +219,19 @@ __EOFE
 chmod +x "$STUB_ENV"
 for e in low high max; do
   rm -f "$ENV_LOG"
-  OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --runner kimi --model kimi-code/k3 --effort "$e" --branch "feat/kimi-eff-$e" --prompt-file "$PROMPT" --kimi-bin "$STUB_ENV" --context-window off 2>&1)"
+  OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner kimi --model kimi-code/k3 --effort "$e" --branch "feat/kimi-eff-$e" --prompt-file "$PROMPT" --kimi-bin "$STUB_ENV" --context-window off 2>&1)"
   assert_eq "SET:$e" "$(cat "$ENV_LOG" 2>/dev/null)" "kimi --effort $e reaches the CLI as KIMI_MODEL_THINKING_EFFORT=$e"
   assert_not_contains "$(cat "$ARGV_LOG")" "--effort" "kimi effort travels in the env, not argv"
 done
 rm -f "$ENV_LOG"
-OUT="$(cd "$SBX" && KIMI_MODEL_THINKING_EFFORT=max "$SCRIPT" --no-verify-tip --runner kimi --model kimi-code/k3 --effort default --branch feat/kimi-eff-default --prompt-file "$PROMPT" --kimi-bin "$STUB_ENV" --context-window off 2>&1)"
+OUT="$(cd "$SBX" && KIMI_MODEL_THINKING_EFFORT=max "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner kimi --model kimi-code/k3 --effort default --branch feat/kimi-eff-default --prompt-file "$PROMPT" --kimi-bin "$STUB_ENV" --context-window off 2>&1)"
 assert_eq "UNSET" "$(cat "$ENV_LOG" 2>/dev/null)" "kimi --effort default sends no effort variable (an ambient one is scrubbed)"
 rm -f "$ENV_LOG"
-OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --runner kimi --model kimi-code/k3 --branch feat/kimi-eff-unset --prompt-file "$PROMPT" --kimi-bin "$STUB_ENV" --context-window off 2>&1)"
+OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner kimi --model kimi-code/k3 --branch feat/kimi-eff-unset --prompt-file "$PROMPT" --kimi-bin "$STUB_ENV" --context-window off 2>&1)"
 assert_eq "UNSET" "$(cat "$ENV_LOG" 2>/dev/null)" "kimi without an explicit --effort sends no effort variable (the xhigh script default is not a seat decision)"
 for e in medium xhigh; do
   rm -f "$ENV_LOG"
-  OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --runner kimi --model kimi-code/k3 --effort "$e" --branch "feat/kimi-eff-bad-$e" --prompt-file "$PROMPT" --kimi-bin "$STUB_ENV" --context-window off 2>&1)"
+  OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner kimi --model kimi-code/k3 --effort "$e" --branch "feat/kimi-eff-bad-$e" --prompt-file "$PROMPT" --kimi-bin "$STUB_ENV" --context-window off 2>&1)"
   RC=$?
   assert_eq "2" "$RC" "kimi --effort $e fails closed (kimi supports low|high|max only)"
   assert_contains "$OUT" '"status": "precondition_failed"' "kimi --effort $e reports precondition_failed"
@@ -240,12 +240,12 @@ for e in medium xhigh; do
 done
 
 # 5) preconditions: missing binary; auto never selects kimi; --model required; runner enum names kimi
-OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --runner kimi --model kimi-code/x --branch feat/kimi-nobin --prompt-file "$PROMPT" --kimi-bin "$TEST_TMP/does-not-exist" --context-window off 2>&1)"
+OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner kimi --model kimi-code/x --branch feat/kimi-nobin --prompt-file "$PROMPT" --kimi-bin "$TEST_TMP/does-not-exist" --context-window off 2>&1)"
 assert_contains "$OUT" '"status": "precondition_failed"' "missing kimi binary fails closed"
 assert_contains "$OUT" 'kimi binary not found' "missing binary names the fix"
-OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --runner auto --model kimi-code/k3 --branch feat/kimi-auto --prompt-file "$PROMPT" --agy-bin "$TEST_TMP/does-not-exist" --context-window off 2>&1)"
+OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner auto --model kimi-code/k3 --branch feat/kimi-auto --prompt-file "$PROMPT" --agy-bin "$TEST_TMP/does-not-exist" --context-window off 2>&1)"
 assert_not_contains "$OUT" '"runner": "kimi"' "auto never routes a provider/alias id to kimi"
-OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --runner bogus --model x --branch feat/kimi-enum --prompt-file "$PROMPT" 2>&1)"
+OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner bogus --model x --branch feat/kimi-enum --prompt-file "$PROMPT" 2>&1)"
 assert_contains "$OUT" 'opencode|kimi' "runner enum error names kimi"
 
 finalize_test

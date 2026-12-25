@@ -240,7 +240,7 @@ run_case() { # <branch> <runs-dir> <run-id> <expect-file> <extra env assignments
     AUTOPILOT_GATEWAY_TOKEN_DIR="$TEST_TMP/no-gw-tokens" \
     NO_TOKEN_EXPECT_FILE="$expect" \
     "${extra[@]}" \
-    "$REAL_SCRIPT" --no-verify-tip --context-window off --runner local --allow-parallel \
+    "$REAL_SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner local --allow-parallel \
     --run-id "$run_id" \
     --pin-reason "test fixture" --model mini \
     --worktree-parent "$TEST_TMP/worktrees" \

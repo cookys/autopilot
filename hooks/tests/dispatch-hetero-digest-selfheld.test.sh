@@ -151,7 +151,7 @@ start_case() { # <branch> <run-id> <lock-dir> [--script <path>] [--out <file>] [
   (cd "$TEST_TMP/repo" && exec setsid env FLEET_ADDRESS="$FLEET_ADDRESS" \
     AUTOPILOT_FLEET_BIN="$FAKE_DIR/fleet" \
     AUTOPILOT_FLEET_TASK="$TASK" AUTOPILOT_TICKET_LOCK_DIR="$lock_dir" \
-    timeout 60 bash "$script" --no-verify-tip --runner grok \
+    timeout 60 bash "$script" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner grok \
     --pin-reason test --model grok-4.5 --effort high --grok-bin "$TEST_TMP/runner" \
     --branch "$branch" --run-id "$run_id" --prompt-file "$TEST_TMP/prompt" \
     --timeout 50s "${extra[@]}") </dev/null >"$out" 2>"$err" &
@@ -261,7 +261,7 @@ FAKE_MEMBER=direct "$FAKE_DIR/fleet" lock acquire "digest:$TASK" --ttl 86400 >/d
 mkdir -m 700 "$T_ROOT/locks-1"
 (cd "$TEST_TMP/repo" && AUTOPILOT_FLEET_BIN="$FAKE_DIR/fleet" AUTOPILOT_FLEET_TASK="$TASK" \
   AUTOPILOT_TICKET_LOCK_DIR="$T_ROOT/locks-1" \
-  timeout 60 "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner grok \
+  timeout 60 "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner grok \
   --pin-reason test --model grok-4.5 --effort high --grok-bin "$TEST_TMP/runner" \
   --branch feat/selfheld1 --run-id second-run-1 --prompt-file "$TEST_TMP/prompt" --timeout 50s) \
   > "$TEST_TMP/selfheld1.out" 2> "$TEST_TMP/selfheld1.err"
@@ -332,7 +332,7 @@ make_always_alive_copy "$mut_b"
 mkdir -m 700 "$T_ROOT/locks-3b"
 (cd "$TEST_TMP/repo" && exec setsid env FLEET_ADDRESS="$FLEET_ADDRESS" AUTOPILOT_FLEET_BIN="$FAKE_DIR/fleet" \
   AUTOPILOT_FLEET_TASK="$TASK" AUTOPILOT_TICKET_LOCK_DIR="$T_ROOT/locks-3b" \
-  timeout 60 bash "$mut_b" --no-verify-tip --runner grok \
+  timeout 60 bash "$mut_b" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner grok \
   --pin-reason test --model grok-4.5 --effort high --grok-bin "$TEST_TMP/runner" \
   --branch feat/selfheld3b --run-id third-run-3b --prompt-file "$TEST_TMP/prompt" --timeout 50s) \
   > "$TEST_TMP/selfheld3b.out" 2> "$TEST_TMP/selfheld3b.err"
@@ -404,7 +404,7 @@ node -e '
 mkdir -m 700 "$T_ROOT/locks-4b"
 (cd "$TEST_TMP/repo" && AUTOPILOT_FLEET_BIN="$FAKE_DIR/fleet" AUTOPILOT_FLEET_TASK="$TASK" \
   AUTOPILOT_TICKET_LOCK_DIR="$T_ROOT/locks-4b" \
-  timeout 60 "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner grok \
+  timeout 60 "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner grok \
   --pin-reason test --model grok-4.5 --effort high --grok-bin "$TEST_TMP/runner" \
   --branch feat/selfheld4b --run-id fourth-run-4b --prompt-file "$TEST_TMP/prompt" --timeout 50s) \
   > "$TEST_TMP/selfheld4b.out" 2> "$TEST_TMP/selfheld4b.err"

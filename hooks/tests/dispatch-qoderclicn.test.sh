@@ -67,7 +67,7 @@ ARGV="$TEST_TMP/impl.argv"
 STDIN="$TEST_TMP/impl.stdin"
 rm -f "$ARGV" "$STDIN"
 OUT="$(cd "$SBX" && timeout 90 env QODER_ARGV_FILE="$ARGV" QODER_STDIN_FILE="$STDIN" \
-  "$HETERO" --no-verify-tip --runner qoderclicn --model qwen3-coder --effort high \
+  "$HETERO" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner qoderclicn --model qwen3-coder --effort high \
   --qoder-bin "$STUB" --branch "feat/qoder-$RANDOM" --prompt-file "$PROMPT" --timeout 30s \
   2>&1)" || true
 assert_file_exists "$ARGV" "implementer stub was invoked"
@@ -86,19 +86,19 @@ ARGV2="$TEST_TMP/impl2.argv"
 STDIN2="$TEST_TMP/impl2.stdin"
 rm -f "$ARGV2" "$STDIN2"
 OUT="$(cd "$SBX" && timeout 90 env QODER_ARGV_FILE="$ARGV2" QODER_STDIN_FILE="$STDIN2" \
-  "$HETERO" --no-verify-tip --runner qoderclicn --model qwen3-coder --effort high \
+  "$HETERO" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner qoderclicn --model qwen3-coder --effort high \
   --qoder-bin "$STUB" --qoder-config-dir "$CFG" --branch "feat/qoder-cfg-$RANDOM" \
   --prompt-file "$PROMPT" --timeout 30s 2>&1)" || true
 assert_file_exists "$ARGV2" "implementer stub invoked with config dir"
 has_arg "$ARGV2" "--config-dir" || fail "implementer argv missing --config-dir"
 has_arg "$ARGV2" "$CFG" || fail "implementer argv missing config dir path"
 
-OUT="$(cd "$SBX" && timeout 30 "$HETERO" --no-verify-tip --runner auto --model Qwen3-Coder \
+OUT="$(cd "$SBX" && timeout 30 "$HETERO" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner auto --model Qwen3-Coder \
   --branch "feat/qoder-auto-$RANDOM" --prompt-file "$PROMPT" 2>&1)" || true
 assert_contains "$OUT" "auto-routing cannot route Qwen model id 'Qwen3-Coder' (no Qwen cloud runner) — pass --runner cc-shim --endpoint <name> explicitly" \
   "auto + qwen still dies with the fail-closed message"
 
-OUT="$(cd "$SBX" && timeout 30 "$HETERO" --no-verify-tip --runner qoderclicn --model qwen3-coder \
+OUT="$(cd "$SBX" && timeout 30 "$HETERO" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner qoderclicn --model qwen3-coder \
   --qoder-bin "$TEST_TMP/no-such-qoderclicn" --branch "feat/qoder-miss-$RANDOM" \
   --prompt-file "$PROMPT" 2>&1)" || true
 assert_contains "$OUT" "qoder binary not found: $TEST_TMP/no-such-qoderclicn (install Qoder CLI CN or pass --qoder-bin)" \

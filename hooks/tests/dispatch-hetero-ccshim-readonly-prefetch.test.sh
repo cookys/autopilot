@@ -123,7 +123,7 @@ run_ro() { # run_ro <branch> [extra flags...]; prints the result, writes its exi
   # The call site runs this in $( ), so the exit code crosses back through a file, not a var.
   rm -f "$TEST_TMP/dispatch-rc.txt"
   out="$(cd "$SBX" && timeout 120 env PATH="$BWBIN:$BINDIR:$PATH" \
-    "$SCRIPT" --no-verify-tip --context-window off --timeout 60s \
+    "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --timeout 60s \
     --worktree-parent "$WTPARENT" --branch "$branch" \
     --prompt-file "$PROMPT" "$@" 2>"$TEST_TMP/stderr.txt")" || rc=$?
   printf '%s' "${rc:-0}" > "$TEST_TMP/dispatch-rc.txt"
@@ -142,7 +142,7 @@ run_ro_env() { # run_ro_env <branch> <VAR=value...> -- [extra flags...]
   local out rc
   rm -f "$TEST_TMP/dispatch-rc.txt"
   out="$(cd "$SBX" && env "${envs[@]}" timeout 120 env PATH="$BWBIN:$BINDIR:$PATH" \
-    "$SCRIPT" --no-verify-tip --context-window off --timeout 60s \
+    "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --timeout 60s \
     --worktree-parent "$WTPARENT" --branch "$branch" \
     --prompt-file "$PROMPT" "$@" 2>"$TEST_TMP/stderr.txt")" || rc=$?
   printf '%s' "${rc:-0}" > "$TEST_TMP/dispatch-rc.txt"

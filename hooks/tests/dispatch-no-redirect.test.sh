@@ -394,7 +394,7 @@ run_dispatch() { # <script> <branch> [extra flags...]
   LAST_ERR_FILE="$CASE_DIR/err-$RUN_N.txt"
   LAST_RC=0
   ( cd "$SBX" && timeout "${DISPATCH_TIMEOUT_SECS:-30}" env PATH="$CLAUDE_BIN_DIR:$PATH" "$script" \
-      --no-verify-tip --context-window off --runner cc-shim --pin-reason "test fixture" \
+      --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner cc-shim --pin-reason "test fixture" \
       --endpoint relaytest --model mini --branch "$branch" --prompt-file "$PROMPT" \
       "$@" ) </dev/null >"$LAST_OUT_FILE" 2>"$LAST_ERR_FILE" || LAST_RC=$?
   LAST_OUT="$(cat "$LAST_OUT_FILE")"
@@ -839,7 +839,8 @@ except FileNotFoundError:
 env = os.environ.copy()
 env["PATH"] = claude_bin + os.pathsep + env.get("PATH", "")
 cmd = [
-    script, "--no-verify-tip", "--context-window", "off", "--runner", "cc-shim",
+    script, "--no-verify-tip", "--no-verify-reason", "test fixture",
+    "--context-window", "off", "--runner", "cc-shim",
     "--pin-reason", "test fixture", "--endpoint", "relaytest", "--model", "mini",
     "--branch", "feat/relay-interrupt", "--prompt-file", prompt,
 ]

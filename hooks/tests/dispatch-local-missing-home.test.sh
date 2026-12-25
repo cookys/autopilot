@@ -92,7 +92,7 @@ run_case() { # run_case <branch> [extra args...] -> OUT + RC
   local branch="$1"; shift
   RC=0
   OUT="$(cd "$SBX" && timeout 120 env -u REPO_ROOT -u CONSUMING_REPO_ROOT PATH="$BINDIR:$PATH" \
-    "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner cc-shim --pin-reason "test fixture" \
+    "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner cc-shim --pin-reason "test fixture" \
     --model MiniMax-M3 --prompt-file "$PROMPT" --context-window off --branch "$branch" \
     --worktree-parent "$WTPARENT" "$@" 2>"$TEST_TMP/stderr")" || RC=$?
   # A non-zero dispatch prints its stderr tail: whether the worker was ever

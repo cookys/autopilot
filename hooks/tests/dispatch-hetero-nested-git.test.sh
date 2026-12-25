@@ -37,7 +37,7 @@ printf '%s\\n' '{"type":"result","is_error":false,"result":"ok"}'
 STUB
   chmod +x "$TEST_TMP/bin/claude"
   OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" ANTHROPIC_BASE_URL=http://127.0.0.1:9 ANTHROPIC_AUTH_TOKEN=test-token \
-    "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner cc-shim --pin-reason fixture --model mini \
+    "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner cc-shim --pin-reason fixture --model mini \
     --branch "fix/nested-$kind" --prompt-file "$TEST_TMP/prompt" --context-window off 2>&1)" || true
   JSON="$(printf '%s\n' "$OUT" | grep '^{' | tail -n 1)"
   STATUS="$(node -e 'const o=JSON.parse(process.argv[1]); console.log(o.status + ":" + o.boundary_code)' "$JSON")"

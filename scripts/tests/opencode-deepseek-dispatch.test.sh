@@ -50,7 +50,7 @@ BAD="$TEST_TMP/bad"
 
 # Allowlisted repo: explicit deepseek model is kept through the CN gate.
 make_repo "$OK" "https://github.com/cookys/autopilot.git"
-OUT="$(cd "$OK" && AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/runs-ok" "$SCRIPT" --no-verify-tip \
+OUT="$(cd "$OK" && AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/runs-ok" "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output \
   --runner opencode --model opencode-go/deepseek-v4.1-flash --pin-reason "test fixture" --branch feat/oc-ds \
   --prompt-file "$PROMPT" --opencode-bin "$STUB" --context-window off --timeout 30s </dev/null 2>&1)"
 assert_not_contains "$OUT" "cn_model_dispatch_barred" "allowlisted opencode deepseek is not CN-barred"
@@ -59,14 +59,14 @@ assert_not_contains "$OUT" "opencode-go/beam-free" "explicit --model is not over
 
 # Negative: no --model still defaults to beam-free.
 make_repo "$OK" "https://github.com/cookys/autopilot.git"
-OUT="$(cd "$OK" && AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/runs-def" "$SCRIPT" --no-verify-tip \
+OUT="$(cd "$OK" && AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/runs-def" "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output \
   --runner opencode --pin-reason "test fixture" --branch feat/oc-def --prompt-file "$PROMPT" --opencode-bin "$STUB" \
   --context-window off --timeout 30s </dev/null 2>&1)"
 assert_eq "$(json_model "$OUT")" "opencode-go/beam-free" "unpinned opencode still defaults to beam-free"
 
 # Non-allowlisted origin: deepseek is refused before spawn.
 make_repo "$BAD" "https://github.com/other/x.git"
-OUT="$(cd "$BAD" && AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/runs-bad" "$SCRIPT" --no-verify-tip \
+OUT="$(cd "$BAD" && AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/runs-bad" "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output \
   --runner opencode --model opencode-go/deepseek-v4.1-flash --pin-reason "test fixture" --branch feat/oc-ds-bad \
   --prompt-file "$PROMPT" --opencode-bin "$STUB" --context-window off --timeout 30s </dev/null 2>&1)"
 RC=$?

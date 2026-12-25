@@ -309,7 +309,7 @@ assert_jsonl_has_hit() {
 rm -f "$DENY_JSONL"
 R1="$TEST_TMP/report-hetero-codex.txt"
 OUT1="$(cd "$SBX_REPO" && PROBE_REPORT_OUT="$R1" "$REPO_ROOT/scripts/dispatch-hetero.sh" \
-  --no-verify-tip --no-campaign --runner codex --pin-reason "test fixture" --model gpt-5.5 \
+  --no-verify-tip --no-verify-reason test-stub-scores-own-output --no-campaign --runner codex --pin-reason "test fixture" --model gpt-5.5 \
   --codex-bin "$CODEX_HETERO_STUB" --branch feat/deny-codex --prompt-file "$PROMPT" \
   --context-window off 2>"$TEST_TMP/err-hetero-codex.txt")" || true
 J1="$(last_json "$OUT1")"
@@ -325,7 +325,7 @@ assert_jsonl_has_hit "codex" "hetero-codex"
 rm -f "$DENY_JSONL"
 R2="$TEST_TMP/report-hetero-agy.txt"
 OUT2="$(cd "$SBX_REPO" && PROBE_REPORT_OUT="$R2" "$REPO_ROOT/scripts/dispatch-hetero.sh" \
-  --no-verify-tip --no-campaign --runner agy --pin-reason "test fixture" --model gemini-3.7-flash-high \
+  --no-verify-tip --no-verify-reason test-stub-scores-own-output --no-campaign --runner agy --pin-reason "test fixture" --model gemini-3.7-flash-high \
   --agy-bin "$AGY_HETERO_STUB" --branch feat/deny-agy --prompt-file "$PROMPT" \
   --context-window off 2>"$TEST_TMP/err-hetero-agy.txt")" || true
 J2="$(last_json "$OUT2")"
@@ -398,7 +398,7 @@ assert_jsonl_has_hit "agy" "review-agy"
 rm -f "$DENY_JSONL"
 R7="$TEST_TMP/report-disabled.txt"
 OUT7="$(cd "$SBX_REPO" && AUTOPILOT_NONCLAUDE_HOME_DENY=0 PROBE_REPORT_OUT="$R7" "$REPO_ROOT/scripts/dispatch-hetero.sh" \
-  --no-verify-tip --no-campaign --runner codex --pin-reason "test fixture" --model gpt-5.5 \
+  --no-verify-tip --no-verify-reason test-stub-scores-own-output --no-campaign --runner codex --pin-reason "test fixture" --model gpt-5.5 \
   --codex-bin "$CODEX_HETERO_STUB" --branch feat/deny-disabled --prompt-file "$PROMPT" \
   --context-window off 2>"$TEST_TMP/err-disabled.txt")" || true
 assert_contains "$(cat "$TEST_TMP/err-disabled.txt")" "AUTOPILOT_NONCLAUDE_HOME_DENY=0" "disabled switch: stderr warning printed"
@@ -426,7 +426,7 @@ CALLED_NB="$TEST_TMP/called-nobwrap.txt"
 rm -f "$CALLED_NB"
 RC_NB=0
 OUT_NB="$(cd "$SBX_REPO" && PATH="$NOBWRAP_BIN" STUB_CALLED_FILE="$CALLED_NB" PROBE_REPORT_OUT="$TEST_TMP/r-nb.txt" \
-  "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --no-campaign --runner codex --pin-reason "test fixture" --model gpt-5.5 \
+  "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --no-verify-reason test-stub-scores-own-output --no-campaign --runner codex --pin-reason "test fixture" --model gpt-5.5 \
   --codex-bin "$CODEX_HETERO_STUB" --branch feat/deny-no-sandbox --prompt-file "$PROMPT" \
   --context-window off 2>"$TEST_TMP/err-nb.txt")" || RC_NB=$?
 assert_neq "0" "$RC_NB" "missing bwrap (hetero): exits non-zero"
@@ -584,7 +584,7 @@ rm -f "$CALLED_BB"
 
 RC_BB_HET=0
 OUT_BB_HET="$(cd "$SBX_REPO" && PATH="$BROKEN_BWRAP_BIN:$PATH" STUB_CALLED_FILE="$CALLED_BB" PROBE_REPORT_OUT="$TEST_TMP/r-bb-het.txt" \
-  "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --no-campaign --runner codex --pin-reason "test fixture" --model gpt-5.5 \
+  "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --no-verify-reason test-stub-scores-own-output --no-campaign --runner codex --pin-reason "test fixture" --model gpt-5.5 \
   --codex-bin "$CODEX_HETERO_STUB" --branch feat/deny-broken-bwrap --prompt-file "$PROMPT" \
   --context-window off 2>"$TEST_TMP/err-bb-het.txt")" || RC_BB_HET=$?
 assert_neq "0" "$RC_BB_HET" "broken bwrap probe (hetero): exits non-zero"

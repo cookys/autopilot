@@ -240,6 +240,39 @@ test('CLI: appends one row, exit 0 even when it cannot write, off switch writes 
   assert.match(missing.stderr, /dispatch-usage: warn/);
 });
 
+test('list --task: every row attributed to the fleet task, one JSON line each; other tasks, torn lines and a missing dir are skipped', () => {
+  const dir = mk();
+  const live = path.join(dir, 'state');
+  fs.mkdirSync(live, { mode: 0o700 });
+  const rowLine = (runId, task) => JSON.stringify({ schema: 1, run_id: runId, fleet_task: task, upstream: { task_id: task, message_id: null } });
+  fs.writeFileSync(path.join(live, 'dispatch-usage-202610.jsonl'), [rowLine('r-1', 't-1'), rowLine('r-2', 't-2'), '{"torn":', ''].join('\n') + '\n');
+  // rows written before fleet_task existed carry only upstream.task_id — still attributed
+  fs.writeFileSync(path.join(live, 'dispatch-usage-202611.jsonl'), [rowLine('r-3', 't-1'), JSON.stringify({ run_id: 'r-4', upstream: { task_id: 't-1' } })].join('\n') + '\n');
+  const cli = path.join(__dirname, 'dispatch-usage.js');
+  const run = (task, stateDir) => spawnSync(process.execPath, [cli, 'list', '--task', task], {
+    env: Object.assign({}, process.env, { AUTOPILOT_STATE_DIR: stateDir || live }),
+    encoding: 'utf8',
+  });
+  const r1 = run('t-1');
+  assert.strictEqual(r1.status, 0, r1.stderr);
+  assert.deepStrictEqual(JSON.parse(`[${r1.stdout.trim().split('\n').join(',')}]`).map((r) => r.run_id), ['r-1', 'r-3', 'r-4']);
+  const r2 = run('t-2');
+  assert.strictEqual(r2.status, 0);
+  assert.strictEqual(JSON.parse(r2.stdout).run_id, 'r-2');
+  // negative controls: an unknown task and a missing state dir both read as empty, exit 0
+  const none = run('t-9');
+  assert.strictEqual(none.status, 0);
+  assert.strictEqual(none.stdout, '');
+  const absent = run('t-1', path.join(dir, 'no-such-state'));
+  assert.strictEqual(absent.status, 0);
+  assert.strictEqual(absent.stdout, '');
+  // no --task: usage line on stderr, exit 0, nothing on stdout
+  const noArg = spawnSync(process.execPath, [cli, 'list'], { encoding: 'utf8' });
+  assert.strictEqual(noArg.status, 0);
+  assert.strictEqual(noArg.stdout, '');
+  assert.match(noArg.stderr, /usage: dispatch-usage\.js list --task/);
+});
+
 test('usage_json (raw, missing keys null) wins over the result usage a rail zero-filled', () => {
   const zeroFilled = { input_tokens: 120, output_tokens: 45, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 };
   const raw = { input_tokens: 120, output_tokens: 45, cache_read_input_tokens: null, cache_creation_input_tokens: null };

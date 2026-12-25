@@ -99,9 +99,31 @@ else
   bad "impl path failed with worktree:null returned commit (rc=$IMPL_RC): $IMPL_OUT"
 fi
 if grep -qx -- '--no-verify-tip' "$TMP/hetero-argv"; then
-  ok "impl path passes --no-verify-tip"
+  bad "impl path must not pass --no-verify-tip: $(cat "$TMP/hetero-argv" 2>/dev/null)"
 else
-  bad "impl path did not pass --no-verify-tip: $(cat "$TMP/hetero-argv" 2>/dev/null)"
+  ok "impl path does not pass --no-verify-tip"
+fi
+if grep -qx -- '--verify-cmd' "$TMP/hetero-argv"; then
+  bad "impl path without --gate-cmd must not pass --verify-cmd: $(cat "$TMP/hetero-argv" 2>/dev/null)"
+else
+  ok "impl path without --gate-cmd passes no verify flag"
+fi
+set +e
+GATE_OUT="$(cd "$IMPL_SBX" && "$IMPL_BIN/ladder-run.sh" run --task-class doc-sync --change-id impl-gate-argv \
+  --repo testrepo --base-sha "$IMPL_BASE" --head-sha "$IMPL_BASE" --impl-prompt-file "$IMPL_PROMPT" \
+  --branch feat/impl-gate-argv --state-file "$IMPL_STATE" --mock-verdict SHIP-AS-IS --dry-run \
+  --gate-cmd 'true # ladder-gate-marker' 2>&1)"
+GATE_RC=$?
+set -e
+if [ "$GATE_RC" = "0" ] && grep -q 'DRY-RUN: would emit' <<<"$GATE_OUT"; then
+  ok "impl path with --gate-cmd completes the cycle"
+else
+  bad "impl path with --gate-cmd failed (rc=$GATE_RC): $GATE_OUT"
+fi
+if grep -qx -- '--verify-cmd' "$TMP/hetero-argv" && grep -Fqx 'true # ladder-gate-marker' "$TMP/hetero-argv"; then
+  ok "impl path passes --gate-cmd to the rail as --verify-cmd"
+else
+  bad "impl path did not pass --gate-cmd as --verify-cmd: $(cat "$TMP/hetero-argv" 2>/dev/null)"
 fi
 set +e
 STALE_OUT="$(cd "$IMPL_SBX" && FAKE_IMPL_MODE=stale-tip "$IMPL_BIN/ladder-run.sh" run --task-class doc-sync --change-id impl-stale-tip \

@@ -192,7 +192,7 @@ function dispatch(cwd, env, branch, stubMode, opts = {}) {
     '--context-window', 'off',
     '--scaffold-tier', 'off',
     '--skill-mode', 'off',
-    '--no-verify-tip',
+    '--no-verify-tip', '--no-verify-reason', 'test-stub-scores-own-output',
   ];
   if (opts.resumeOnTimeout) args.push('--resume-on-timeout');
   if (opts.afterRun) {
@@ -410,7 +410,7 @@ test('negative control: env markers alone cannot skip --keep-worktree', { timeou
     '--runner', 'grok', '--pin-reason', 'test fixture', '--model', 'grok-4.5',
     '--prompt-file', prompt, '--branch', 'feat/resume-lease', '--effort', 'low',
     '--timeout', '30s', '--idle-timeout', '4s', '--commit-quiet-secs', '0',
-    '--context-window', 'off', '--scaffold-tier', 'off', '--skill-mode', 'off', '--no-verify-tip',
+    '--context-window', 'off', '--scaffold-tier', 'off', '--skill-mode', 'off', '--no-verify-tip', '--no-verify-reason', 'test-stub-scores-own-output',
     '--reuse-worktree', repo, '--expected-worktree-instance', 'a'.repeat(64),
   ], { cwd: repo, env, encoding: 'utf8', timeout: 30000 });
   const combined = `${r.stdout || ''}\n${r.stderr || ''}`;
@@ -473,7 +473,7 @@ function dispatchDetached(dir, env, branch, stubMode, opts = {}) {
     '--context-window', 'off',
     '--scaffold-tier', 'off',
     '--skill-mode', 'off',
-    '--no-verify-tip',
+    '--no-verify-tip', '--no-verify-reason', 'test-stub-scores-own-output',
     '--ledger', ledger,
     '--run-id', `hetero-detach-${branch.replace(/[^A-Za-z0-9_-]/g, '_')}`,
     '--stage', 'implement',

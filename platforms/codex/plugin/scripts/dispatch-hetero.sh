@@ -1142,6 +1142,7 @@ EFFORT_EXPLICIT=0
 SIZE_ARG=""
 SIZE_ARG_SUPPLIED=0
 ENDPOINT=""          # optional named endpoint (cc-shim only) → resolve-endpoint.sh
+ENDPOINT_TRANSPORT=""  # the endpoint's transport_security once resolved (loopback / plaintext_private / tls / "")
 ENDPOINT_SUPPLIED=0
 CCSHIM_CONFIG_TMP=""
 CCSHIM_TOKENLESS=0
@@ -7426,7 +7427,9 @@ die_resource_budget() {
 seal_runner_prompt_bytes() {
   local file="$1" rc=0 _psha=""
   [ -n "$file" ] && [ -f "$file" ] || die_precondition "outbound_secret：unreadable"
-  outbound_scan_report "$SELF_DIR/lib/outbound-secret-scan.js" "$file" "任務書"; rc=$?
+  # ${_HF_FLAGS:-}: the detached child gets the parent's decision via the state file; empty there
+  # would mean no host-fact scan, which is why the variable is carried explicitly below.
+  outbound_scan_report "$SELF_DIR/lib/outbound-secret-scan.js" "$file" "任務書" "${_HF_FLAGS:-}"; rc=$?
   if [ "$rc" -ne 0 ]; then
     printf 'dispatch-hetero: %s\n' "$OUTBOUND_SCAN_REPORT" >&2
     die_precondition "$OUTBOUND_SCAN_REPORT"
@@ -10882,6 +10885,9 @@ if [ -n "$ENDPOINT" ]; then
   BENCH_EP_URL="$_ep_url"
   _ep_tokenv="$(printf '%s' "$_ep_json" | sed -n 's/.*"token_env":"\([^"]*\)".*/\1/p')"
   _ep_source="$(printf '%s' "$_ep_json" | sed -n 's/.*"source":"\([^"]*\)".*/\1/p')"
+  # Kept as ENDPOINT_TRANSPORT (not unset below): the outbound scan's --host-facts decision
+  # reads it — a loopback / plaintext-private (private-range) endpoint is local, no host-fact scan.
+  ENDPOINT_TRANSPORT="$(printf '%s' "$_ep_json" | sed -n 's/.*"transport_security":"\([^"]*\)".*/\1/p')"
   # fail closed if extraction yielded nothing — never silently fall through to ambient env (R6)
   { [ -n "$_ep_url" ] && [ -n "$_ep_tokenv" ]; } || die_precondition "--endpoint '$ENDPOINT' resolved an empty base_url/token_env"
   _ep_no_token=0
@@ -15099,7 +15105,18 @@ if [ -n "${CODEX_TICKET_PREFETCH_FILE:-}" ]; then
     || die_precondition "cannot prefetch ticket for sandboxed readonly dispatch (could not assemble the prompt)"
   PROMPT_FILE="$CODEX_RO_PROMPT_FILE"
 fi
-outbound_scan_report "$SELF_DIR/lib/outbound-secret-scan.js" "$PROMPT_FILE" "任務書"; _os_rc=$?
+# --host-facts for external targets only. Local judgments this rail already has: --runner local
+# (LOCAL_RUNNER), the listed local-sandbox endpoints, and an endpoint whose resolved transport is
+# loopback or plaintext-private (a private-range address). Undeterminable stays external (scanned).
+# _HF_FLAGS crosses to the detached child (declare -p in the state file): seal_runner_prompt_bytes
+# re-runs the scan with the same flag there.
+_hf_local=0
+[ "${LOCAL_RUNNER:-0}" -eq 1 ] && _hf_local=1
+if [ "$_hf_local" -eq 0 ] && [ -n "${ENDPOINT:-}" ] && local_sandbox_endpoint_listed "$ENDPOINT"; then _hf_local=1; fi
+case "${ENDPOINT_TRANSPORT:-}" in loopback|plaintext_private) _hf_local=1 ;; esac
+_HF_FLAGS=""; [ "$_hf_local" -eq 0 ] && _HF_FLAGS="--host-facts"
+unset _hf_local
+outbound_scan_report "$SELF_DIR/lib/outbound-secret-scan.js" "$PROMPT_FILE" "任務書" "$_HF_FLAGS"; _os_rc=$?
 if [ "$_os_rc" -ne 0 ]; then
   printf 'dispatch-hetero: %s\n' "$OUTBOUND_SCAN_REPORT" >&2
   die_precondition "$OUTBOUND_SCAN_REPORT"
@@ -21996,6 +22013,10 @@ dispatch_detached_run() {
     # this state file, not the lib, so the function and its memo cross here: the memo answers
     # without re-resolving runtime-paths.js next to BASH_SOURCE (which would be the state file).
     declare -p _RUNS_DIR_MEMO _RUNS_DIR_FAILED 2>/dev/null || true
+    # The outbound scan's --host-facts decision: seal_runner_prompt_bytes re-runs the scan inside
+    # the detached child and needs the same local/external verdict the parent computed (empty
+    # means local endpoint / no host-fact scan, NOT "unjudged").
+    declare -p _HF_FLAGS 2>/dev/null || true
     declare -f runs_dir_ensure 2>/dev/null || true
     # Variables write_manifest reads that nothing above carries: under set -u one missing name
     # ends the child before it can write a result.

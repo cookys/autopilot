@@ -247,6 +247,269 @@ assert_neq "0" "$RV7_RC" "review: 7 fake hits still refuse the dispatch"
 assert_contains "$RV7_OUT" "（另有 2 筆）" "review: hits beyond five collapse into 另有 N 筆"
 assert_not_contains "$RV7_OUT" "ghp_$(rep g 36)" "review: no hit value is ever printed"
 
+# ── host facts (--host-facts): private IPv4, ssh targets, .lan/.local/.internal, name list ──
+# Every sample is assembled at runtime from fake octets and fake names: no real host, account
+# or address lives in this file. Exit-code map (one test each below): 0 clean, 1 hit, 2
+# unreadable (or bad flag value), 3 --host-facts with the list env unset (warn and send),
+# 4 list env set but the file missing/unreadable/empty (refuse).
+unset AUTOPILOT_OUTBOUND_HOST_NAMES
+HF_IP="$(printf '192.168.%d.%d' 7 33)"
+HF_USER="deployer-""42"
+HF_HOST="build-host""42"
+HF_SSH="ssh ${HF_USER}@${HF_HOST}"
+HF_SCP="scp data.tgz ${HF_USER}@${HF_HOST}:/srv/spool"
+HF_SUFFIXED="nas""42".lan
+HF_LISTNAME="buildhost-""seven"
+HF_NAMES="$TEST_TMP/hf-names.txt"
+printf '# fake host names, not real ones\n%s\nNAS-SITE\n' "$HF_LISTNAME" > "$HF_NAMES"
+
+hf_file() { # hf_file NAME CONTENT -> path (one content line unless $3.. carry more)
+  local f="$TEST_TMP/hf-$1.txt"; shift
+  printf '%s\n' "$@" > "$f"
+  printf '%s' "$f"
+}
+
+# Four categories, each: the old scan (no flag) lets it through, the flagged scan blocks.
+for hf_case in \
+  "ip|gateway ${HF_IP} at runtime" \
+  "ssh|run ${HF_SSH}" \
+  "scp|${HF_SCP}" \
+  "suffix|backups land on ${HF_SUFFIXED} nightly" \
+  "list|ping ${HF_LISTNAME} before the build"; do
+  hf_kind="${hf_case%%|*}"; hf_body="${hf_case#*|}"
+  hf_f="$(hf_file "$hf_kind" "$hf_body")"
+  node "$SCAN" "$hf_f" >/dev/null 2>&1
+  assert_eq "0" "$?" "hostfact $hf_kind: without the flag the old scan is clean"
+  HF_OUT="$(AUTOPILOT_OUTBOUND_HOST_NAMES="$HF_NAMES" node "$SCAN" --host-facts "$hf_f" 2>&1)"
+  assert_eq "1" "$?" "hostfact $hf_kind: flagged scan exits 1"
+  assert_contains "$HF_OUT" ":1: host_fact" "hostfact $hf_kind: category host_fact on line 1"
+  assert_not_contains "$HF_OUT" "$HF_IP" "hostfact $hf_kind: matched text never printed"
+done
+
+# Exclusions: every 「不算」 shape from the ticket in one file stays clean under the flag.
+# Every address and mail-shaped string is assembled at runtime from fragments (leak-guard):
+# this source carries no complete address and no email-shaped literal.
+HF_LOOPBACK="$(printf '127.0.0.%d' 1)"
+HF_DOC_A="$(printf '192.0.2.%d' 9)"
+HF_DOC_B="$(printf '198.51.100.%d' 7)"
+HF_DOC_C="$(printf '203.0.113.%d' 5)"
+HF_PUB_IP="$(printf '9.9.9.%d' 9)"
+HF_MASKED_NETS="$(printf '10.0.0.%d/%d and 172.16.0.%d/%d and 192.168.0.%d/%d and 100.64.0.%d/%d' 0 8 0 12 0 16 0 10)"
+HF_VER5="$(printf '1.2.3.4.%d' 5)"
+HF_MAIL_EX='ops-team''@''ourcompany.example'
+HF_FORGE_CLONE='git''@''github.com:org/repo.git'
+HF_PKG_OLD='left-pad''@''1.3.0'
+HF_MAIL_EXCOM='admin''@''example.com'
+HF_MAIL_TEST='admin''@''db.test'
+HF_MAIL_INVALID='admin''@''db.invalid'
+HF_EXCL="$(hf_file excl \
+  "loopback ${HF_LOOPBACK}, docs ${HF_DOC_A} and ${HF_DOC_B} and ${HF_DOC_C}, public ${HF_PUB_IP}" \
+  "nets ${HF_MASKED_NETS}, version ${HF_VER5}" \
+  "mail ${HF_MAIL_EX}, clone ${HF_FORGE_CLONE}, pkg ${HF_PKG_OLD}, deco @dataclass" \
+  "paths ~/.local/share and \$HOME/.local/share and /.local/state, attrs obj.local() ns.internal(" \
+  "reserved ssh ${HF_MAIL_EXCOM} and ${HF_MAIL_TEST} and ${HF_MAIL_INVALID}")"
+node "$SCAN" "$HF_EXCL" >/dev/null 2>&1
+assert_eq "0" "$?" "hostfact excl: old scan clean"
+HF_OUT="$(AUTOPILOT_OUTBOUND_HOST_NAMES="$HF_NAMES" node "$SCAN" --host-facts "$HF_EXCL" 2>&1)"
+assert_eq "0" "$?" "hostfact excl: no false positive on any excluded shape"
+
+# List file missing: one warning line, and the three built-in kinds still scan.
+HF_OUT="$(AUTOPILOT_OUTBOUND_HOST_NAMES="$TEST_TMP/hf-absent" node "$SCAN" --host-facts \
+  "$(hf_file mixed "gateway ${HF_IP} then ${HF_SSH} then ${HF_SUFFIXED}")" 2>&1)"
+assert_contains "$HF_OUT" "主機名單沒有載入，這次沒有查名字" "hostfact: a missing list file is never silent"
+assert_contains "$HF_OUT" ":1: host_fact" "hostfact: built-in kinds still scan without the list"
+
+# Without the flag, host-fact-laden content behaves exactly like the old scanner: clean, silent.
+HF_BOTH="$(hf_file both "gateway ${HF_IP}, ${HF_SSH}, ${HF_SUFFIXED}, ${HF_LISTNAME}")"
+node "$SCAN" "$HF_BOTH" >/dev/null 2>&1
+assert_eq "0" "$?" "hostfact: no-flag run of host-fact content is clean"
+HF_OUT="$(node "$SCAN" "$HF_BOTH" 2>&1)"
+assert_eq "" "$HF_OUT" "hostfact: no-flag run prints nothing"
+
+# The five exit codes, one each (2 also outranks 1/3/4; 1 outranks 3/4).
+HF_CLEAN="$(hf_file clean "just prose, nothing here")"
+AUTOPILOT_OUTBOUND_HOST_NAMES="$HF_NAMES" node "$SCAN" --host-facts "$HF_CLEAN" >/dev/null 2>&1
+assert_eq "0" "$?" "hostfact rc0: clean with the list loaded"
+HF_OUT="$(AUTOPILOT_OUTBOUND_HOST_NAMES="$HF_NAMES" node "$SCAN" --host-facts "$HF_BOTH" 2>&1)"
+assert_eq "1" "$?" "hostfact rc1: hit"
+node "$SCAN" --host-facts "$TEST_TMP/hf-missing-file.txt" >/dev/null 2>&1
+assert_eq "2" "$?" "hostfact rc2: unreadable file"
+env -u AUTOPILOT_OUTBOUND_HOST_NAMES node "$SCAN" --host-facts "$TEST_TMP/hf-missing-file.txt" >/dev/null 2>&1
+assert_eq "2" "$?" "hostfact rc2: unreadable outranks the unset-list case"
+env -u AUTOPILOT_OUTBOUND_HOST_NAMES node "$SCAN" --host-facts "$HF_CLEAN" >/dev/null 2>&1
+assert_eq "3" "$?" "hostfact rc3: flag on, list env unset, clean content"
+AUTOPILOT_OUTBOUND_HOST_NAMES="$TEST_TMP/hf-absent" node "$SCAN" --host-facts "$HF_CLEAN" >/dev/null 2>&1
+assert_eq "4" "$?" "hostfact rc4: list env set but the file is missing"
+node "$SCAN" --host-facts=banana "$HF_CLEAN" >/dev/null 2>&1
+assert_eq "2" "$?" "hostfact: a flag value that is neither empty nor strict is a usage error"
+
+# Strict vs lenient: a list name inside a /home/<name>/ or /fast/<name>/ worktree path.
+HF_PATH="$(hf_file path "worktree /home/${HF_LISTNAME}/src and /fast/NAS-SITE/run")"
+HF_OUT="$(AUTOPILOT_OUTBOUND_HOST_NAMES="$HF_NAMES" node "$SCAN" --host-facts "$HF_PATH" 2>&1)"
+assert_eq "0" "$?" "hostfact lenient: a worktree path mention is not a hit"
+assert_contains "$HF_OUT" "名單內主機名出現在工作樹路徑" "hostfact lenient: the path mention warns on stderr"
+HF_OUT="$(AUTOPILOT_OUTBOUND_HOST_NAMES="$HF_NAMES" node "$SCAN" --host-facts=strict "$HF_PATH" 2>&1)"
+assert_eq "1" "$?" "hostfact strict: the same path mention is a hit"
+assert_contains "$HF_OUT" ":1: host_fact" "hostfact strict: category host_fact"
+
+# ── kind 4, whole-word boundary: a boundary is any neighbour that is not an ASCII letter ──
+# or digit (no minimum length). A shorter second list name so substring shapes are testable.
+# The hit cases are red on the old rules, which treated - _ and a following . as token chars.
+HF_SHORT_NAME="bar"
+HF_SHORT_NAMES="$TEST_TMP/hf-names-short.txt"
+printf '%s\n' "$HF_SHORT_NAME" > "$HF_SHORT_NAMES"
+hf_list_run() { # hf_list_run NAMES_FILE CONTENT -> flagged lenient scan, output in HF_OUT
+  hf_file listcase "$2" > /dev/null
+  HF_OUT="$(AUTOPILOT_OUTBOUND_HOST_NAMES="$1" node "$SCAN" --host-facts "$TEST_TMP/hf-listcase.txt" 2>&1)"
+}
+for hf_bnd in "hyphen|${HF_SHORT_NAME}-1" "underscore|${HF_SHORT_NAME}_x" "dot|${HF_SHORT_NAME}.example"; do
+  hf_kind="${hf_bnd%%|*}"; hf_shape="${hf_bnd#*|}"
+  hf_list_run "$HF_SHORT_NAMES" "reboot ${hf_shape} first"
+  assert_eq "1" "$?" "hostfact boundary $hf_kind: $hf_shape is a whole-word hit"
+  assert_contains "$HF_OUT" ":1: host_fact" "hostfact boundary $hf_kind: category host_fact"
+done
+# 反面題: a name inside a longer word is not a match — foobar is not bar, nor bar1 or 1bar2.
+hf_list_run "$HF_SHORT_NAMES" "the foobar bar1 1bar2 shapes stay whole"
+assert_eq "0" "$?" "hostfact boundary: a name embedded in a longer word is not a match"
+
+# ── kind 4, account path exception: only the FIRST segment after /home/ or /fast/ ──
+# A name that is only part of the segment still warns (red on the old rules, which needed the
+# name to be the whole segment AND the next character to be a slash).
+# The home prefix itself is assembled from fragments at runtime — no /home/<account> path
+# literal in this source (same leak-guard as the addresses above).
+HF_HOME_PFX='/ho''me/'
+hf_list_run "$HF_SHORT_NAMES" "worktree ${HF_HOME_PFX}foo-${HF_SHORT_NAME}/src"
+assert_eq "0" "$?" "hostfact account-path: a name inside the first segment only warns"
+assert_contains "$HF_OUT" "名單內主機名出現在工作樹路徑" "hostfact account-path: the partial-segment mention warns on stderr"
+HF_STRICT_OUT="$(AUTOPILOT_OUTBOUND_HOST_NAMES="$HF_SHORT_NAMES" node "$SCAN" --host-facts=strict "$TEST_TMP/hf-listcase.txt" 2>&1)"
+assert_eq "1" "$?" "hostfact account-path: the same partial mention is a hit under strict"
+assert_contains "$HF_STRICT_OUT" ":1: host_fact" "hostfact account-path: strict category host_fact"
+# The segment may also end at end of line — no trailing slash needed.
+hf_list_run "$HF_SHORT_NAMES" "worktree /home/${HF_SHORT_NAME}"
+assert_eq "0" "$?" "hostfact account-path: the segment may end at end of line"
+# ... and /fast/ behaves the same as /home/.
+hf_list_run "$HF_SHORT_NAMES" "worktree /fast/x-${HF_SHORT_NAME}/y"
+assert_eq "0" "$?" "hostfact account-path: /fast/ first-segment partial mention warns"
+# 反面題: the exception is only valid in the first segment — a later segment is a real hit.
+hf_list_run "$HF_SHORT_NAMES" "worktree ${HF_HOME_PFX}team/${HF_SHORT_NAME}/run"
+assert_eq "1" "$?" "hostfact account-path: a second-segment mention is a real hit"
+assert_contains "$HF_OUT" ":1: host_fact" "hostfact account-path: second-segment category host_fact"
+# 反面題: a mention after the segment end (quote or whitespace closed it) is a real hit too.
+hf_list_run "$HF_SHORT_NAMES" "worktree \"${HF_HOME_PFX}foo\" ${HF_SHORT_NAME} now"
+assert_eq "1" "$?" "hostfact account-path: a mention after the segment end is a real hit"
+
+# ── kind 2, ssh target with a dotted-quad address: public ones count, doc ranges do not ──
+HF_NUMPUB="$(printf '9.9.9.%d' 9)"
+HF_DOC_SSH="$(printf '192.0.2.%d' 9)"
+HF_PKGVER='pkg''@''1.2.3'
+HF_CJKVER='套件''@''1.2.3'
+for hf_num in \
+  "cmd|run ssh ${HF_USER}@${HF_NUMPUB} then exit" \
+  "path|${HF_USER}@${HF_NUMPUB}:/srv/spool" \
+  "digit-user|ssh 42ops@${HF_NUMPUB}"; do
+  hf_kind="${hf_num%%|*}"; hf_body="${hf_num#*|}"
+  hf_file "sshnum-$hf_kind" "$hf_body" > /dev/null
+  node "$SCAN" "$TEST_TMP/hf-sshnum-$hf_kind.txt" > /dev/null 2>&1
+  assert_eq "0" "$?" "hostfact sshnum $hf_kind: the old letter-host rules stay clean (red on old)"
+  HF_OUT="$(AUTOPILOT_OUTBOUND_HOST_NAMES="$HF_NAMES" node "$SCAN" --host-facts "$TEST_TMP/hf-sshnum-$hf_kind.txt" 2>&1)"
+  assert_eq "1" "$?" "hostfact sshnum $hf_kind: a dotted-quad ssh target is a hit"
+  assert_contains "$HF_OUT" ":1: host_fact" "hostfact sshnum $hf_kind: category host_fact"
+done
+# 反面題: the documentation example ranges are skipped, and version-like user@1.2.3 (even
+# with a CJK package name) is not an ssh target.
+hf_file sshnum-excl "ssh admin@${HF_DOC_SSH} docs, upgrade ${HF_PKGVER} and ${HF_CJKVER} nightly" > /dev/null
+node "$SCAN" "$TEST_TMP/hf-sshnum-excl.txt" > /dev/null 2>&1
+assert_eq "0" "$?" "hostfact sshnum excl: old scan clean"
+HF_OUT="$(AUTOPILOT_OUTBOUND_HOST_NAMES="$HF_NAMES" node "$SCAN" --host-facts "$TEST_TMP/hf-sshnum-excl.txt" 2>&1)"
+assert_eq "0" "$?" "hostfact sshnum excl: doc ranges and package versions are not hits"
+# 反面題: each of the three documentation example /24s as an ssh target stays clean. The third
+# (203.0.113.0/24) is red while isDocRangeV4 still writes that range's second number as 2.
+for hf_doc in "docA|${HF_DOC_A}" "docB|${HF_DOC_B}" "docC|${HF_DOC_C}"; do
+  hf_kind="${hf_doc%%|*}"; hf_addr="${hf_doc#*|}"
+  hf_file "sshnum-doc-$hf_kind" "run ssh ${HF_USER}@${hf_addr} then exit" > /dev/null
+  node "$SCAN" "$TEST_TMP/hf-sshnum-doc-$hf_kind.txt" > /dev/null 2>&1
+  assert_eq "0" "$?" "hostfact sshnum doc $hf_kind: the old scan stays clean"
+  HF_OUT="$(AUTOPILOT_OUTBOUND_HOST_NAMES="$HF_NAMES" node "$SCAN" --host-facts "$TEST_TMP/hf-sshnum-doc-$hf_kind.txt" 2>&1)"
+  assert_eq "0" "$?" "hostfact sshnum doc $hf_kind: a doc-range ssh target is not a hit"
+done
+# 對照題 (negative control): the same shape whose second number is 2 — not a documentation
+# range, so the identical ssh target is a real hit.
+HF_DOC_203X="$(printf '203.%d.%d.%d' 2 113 9)"
+hf_file sshnum-doc203x "run ssh ${HF_USER}@${HF_DOC_203X} then exit" > /dev/null
+node "$SCAN" "$TEST_TMP/hf-sshnum-doc203x.txt" > /dev/null 2>&1
+assert_eq "0" "$?" "hostfact sshnum doc203x: the old scan stays clean"
+HF_OUT="$(AUTOPILOT_OUTBOUND_HOST_NAMES="$HF_NAMES" node "$SCAN" --host-facts "$TEST_TMP/hf-sshnum-doc203x.txt" 2>&1)"
+assert_eq "1" "$?" "hostfact sshnum doc203x: a 203.2.113.x ssh target is a hit"
+assert_contains "$HF_OUT" ":1: host_fact" "hostfact sshnum doc203x: category host_fact"
+
+# dispatch-review.sh, external engine: a host fact in the diff refuses the dispatch, stub never invoked.
+# The list env is set here (the operator's list is configured): with it unset the scanner exits
+# 3 — warn and send — which the hetero rc-3 case below covers.
+printf 'diff --git a/x.sh b/x.sh\n--- a/x.sh\n+++ b/x.sh\n@@ -1 +1 @@\n-old\n+%s\n' "$HF_SSH" > "$TEST_TMP/hf-leak.diff"
+rm -f "$SENTINEL"
+HF_RV="$(AUTOPILOT_OUTBOUND_HOST_NAMES="$HF_NAMES" DISPATCH_QUIET=1 bash "$REPO_ROOT/scripts/dispatch-review.sh" --runner codex --model gpt-test --diff-file "$TEST_TMP/hf-leak.diff" --bin "$REVIEW_STUB" 2>&1)"; HF_RV_RC=$?
+assert_neq "0" "$HF_RV_RC" "hostfact review: external engine refuses on a host fact"
+assert_file_absent "$SENTINEL" "hostfact review: stub runner never invoked"
+assert_contains "$HF_RV" "行: host_fact" "hostfact review: reason carries the host_fact rule name"
+assert_not_contains "$HF_RV" "$HF_USER" "hostfact review: the user@host text is never printed"
+
+# dispatch-review.sh, local endpoint (--runner local → llmgw): no flag, no host-fact scan, sent on.
+HF_RL="$(AUTOPILOT_ENDPOINT_LLMGW_URL="http://127.0.0.1:18642" AUTOPILOT_ENDPOINT_LLMGW_TOKEN="test-token" \
+  AUTOPILOT_ENDPOINT_PREPROBE=off DISPATCH_QUIET=1 bash "$REPO_ROOT/scripts/dispatch-review.sh" \
+  --runner local --model glimmer-1.5 --diff-file "$TEST_TMP/hf-leak.diff" --bin "$REVIEW_STUB" 2>&1)"
+assert_contains "$HF_RL" '"endpoint": "llmgw"' "hostfact review local: resolved past endpoint setup"
+assert_not_contains "$HF_RL" "host_fact" "hostfact review local: the host fact did not block"
+assert_not_contains "$HF_RL" "outbound_secret" "hostfact review local: no outbound-scan refusal"
+assert_not_contains "$HF_RL" "主機名單沒有載入" "hostfact review local: the flag is not passed, so no list warning"
+
+# dispatch-author.sh: external engine refuses; local endpoint sends the same prompt through.
+printf 'Deploy to %s tonight.\n' "$HF_SUFFIXED" > "$TEST_TMP/hf-prompt.txt"
+rm -f "$SENTINEL"
+HF_AU="$(AUTOPILOT_OUTBOUND_HOST_NAMES="$HF_NAMES" DISPATCH_QUIET=1 bash "$REPO_ROOT/scripts/dispatch-author.sh" --runner codex --model gpt-test --prompt-file "$TEST_TMP/hf-prompt.txt" --bin "$REVIEW_STUB" 2>&1)"; HF_AU_RC=$?
+assert_eq "3" "$HF_AU_RC" "hostfact author: external engine is runner_failed (exit 3)"
+assert_file_absent "$SENTINEL" "hostfact author: stub runner never invoked"
+assert_contains "$HF_AU" "host_fact" "hostfact author: reason names the host_fact rule"
+HF_AL="$(AUTOPILOT_ENDPOINT_LLMGW_URL="http://127.0.0.1:18642" AUTOPILOT_ENDPOINT_LLMGW_TOKEN="test-token" \
+  AUTOPILOT_ENDPOINT_PREPROBE=off DISPATCH_QUIET=1 bash "$REPO_ROOT/scripts/dispatch-author.sh" \
+  --runner local --model glimmer-1.5 --prompt-file "$TEST_TMP/hf-prompt.txt" --bin "$REVIEW_STUB" 2>&1)"
+assert_contains "$HF_AL" '"endpoint": "llmgw"' "hostfact author local: resolved past endpoint setup"
+assert_not_contains "$HF_AL" "host_fact" "hostfact author local: the host fact did not block"
+assert_not_contains "$HF_AL" "outbound_secret" "hostfact author local: no outbound-scan refusal"
+
+# dispatch-hetero.sh: external engine (grok) refuses on a host-fact brief, no spawn; and with the
+# list env unset a clean brief warns (rc 3 → the rail sends anyway) and the stub runs.
+printf 'Deploy to %s tonight.\n' "$HF_SUFFIXED" > "$TEST_TMP/hf-hetero-leak.txt"
+rm -f "$SENTINEL"
+HT_HF_OUT="$(cd "$HREPO" && env -u AUTOPILOT_GROK_EFFORT_PROBE \
+  -u AUTOPILOT_FLEET_TASK -u AUTOPILOT_UPSTREAM_TASK_ID -u AUTOPILOT_PARENT_RUN_ID \
+  -u AUTOPILOT_ROOT_RUN_ID AUTOPILOT_OUTBOUND_HOST_NAMES="$HF_NAMES" \
+  AUTOPILOT_DISPATCH_ROLE=probe-outbound-secret-scan \
+  AUTOPILOT_TEST_CN_GATE_OFF=1 FLEET_BIN="$FLEET_SENTINEL_DIR/fleet" \
+  AUTOPILOT_FLEET_BIN="$FLEET_SENTINEL_DIR/fleet" \
+  DISPATCH_QUIET=1 PATH="$HSTUB_DIR:$_keep_path" \
+  bash "$HETERO" --no-verify-tip --runner grok --model grok-test \
+  --grok-bin "$HSTUB_DIR/grok" --prompt-file "$TEST_TMP/hf-hetero-leak.txt" \
+  --branch hands/outbound-hostfact --context-window off \
+  --scaffold-tier off --skill-mode off 2>&1)"; HT_HF_RC=$?
+assert_eq "2" "$HT_HF_RC" "hostfact hetero: leaked host fact is precondition_failed (exit 2), no spawn"
+assert_file_absent "$SENTINEL" "hostfact hetero: stub runner never invoked"
+assert_contains "$HT_HF_OUT" "host_fact" "hostfact hetero: reason names the host_fact rule"
+printf 'Just compile the list and stop.\n' > "$TEST_TMP/hf-hetero-clean.txt"
+rm -f "$SENTINEL"
+HT_HF2_OUT="$(cd "$HREPO" && env -u AUTOPILOT_GROK_EFFORT_PROBE \
+  -u AUTOPILOT_FLEET_TASK -u AUTOPILOT_UPSTREAM_TASK_ID -u AUTOPILOT_PARENT_RUN_ID \
+  -u AUTOPILOT_ROOT_RUN_ID -u AUTOPILOT_OUTBOUND_HOST_NAMES \
+  AUTOPILOT_DISPATCH_ROLE=probe-outbound-secret-scan \
+  AUTOPILOT_TEST_CN_GATE_OFF=1 FLEET_BIN="$FLEET_SENTINEL_DIR/fleet" \
+  AUTOPILOT_FLEET_BIN="$FLEET_SENTINEL_DIR/fleet" \
+  DISPATCH_QUIET=1 PATH="$HSTUB_DIR:$_keep_path" \
+  bash "$HETERO" --no-verify-tip --runner grok --model grok-test \
+  --grok-bin "$HSTUB_DIR/grok" --prompt-file "$TEST_TMP/hf-hetero-clean.txt" \
+  --branch hands/outbound-hostfact-clean --context-window off \
+  --scaffold-tier off --skill-mode off 2>&1)"; HT_HF2_RC=$?
+assert_contains "$HT_HF2_OUT" "主機名單沒有載入，這次沒有查名字" "hostfact hetero rc3: the unset-list warning is on stderr"
+assert_file_exists "$SENTINEL" "hostfact hetero rc3: the rail warns and sends anyway"
+
 # ── tripwire negative control: a deliberate fleet call under the guarded PATH ──
 # Runs after the last case that uses the guarded PATH. Proves the end-of-suite tripwire
 # check CAN red: the fake-fleet subprocess really runs (marker on stdout, exit exactly 1)
@@ -320,7 +583,7 @@ assert_eq "0" "$SCAN_RC" "urlcred: reserved host with a normal path is exempt"
 
 check_hit urlcred-reserved-suffix "$(urlcred_host 'example.com.evil.com/x')" url_credentials "$U_BADPW"
 check_hit urlcred-reserved-notexample "$(urlcred_host 'notexample.com/x')" url_credentials "$U_BADPW"
-check_hit urlcred-reserved-private "$(urlcred_host '203.0.113.10/x')" url_credentials "$U_BADPW"
+check_hit urlcred-reserved-private "$(urlcred_host "$(printf '203.0.113.%d/x' 10)")" url_credentials "$U_BADPW"
 check_hit urlcred-reserved-at "$(urlcred_host 'example.com@evilhost/x')" url_credentials "$U_BADPW"
 check_hit urlcred-reserved-percent "$(urlcred_host 'ex%61mple.com/x')" url_credentials "$U_BADPW"
 # Negative control: a key-shaped password on a reserved host still hits its own rule.

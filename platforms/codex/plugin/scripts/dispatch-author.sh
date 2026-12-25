@@ -2194,11 +2194,18 @@ RUNNER_ERR_FILE="$(mktemp -t dispatch-author-runner-err-XXXXXX)"
 # Outbound scan (alfred audit 01M7QZ9T): the final prompt file is scanned right before any runner spawns.
 # A hit is runner_failed and nothing is sent; the refusal carries the hit lines in the file about to be
 # sent (任務書), never the matched text.
-outbound_scan_report "$_AUTHOR_SELF_DIR/lib/outbound-secret-scan.js" "$PROMPT_FILE" "任務書"; _os_rc=$?
+# --host-facts for external targets only: a local endpoint (--runner local / LOCAL_RUNNER, or an endpoint
+# resolved to a loopback / plaintext-private address) is sent unscanned; an unjudged target stays external.
+_hf_local=0
+[ "${LOCAL_RUNNER:-0}" -eq 1 ] && _hf_local=1
+case "${RUNNER:-}" in local) _hf_local=1 ;; esac
+case "${EP_TRANSPORT:-}" in loopback|plaintext_private) _hf_local=1 ;; esac
+_hf_flags=""; [ "$_hf_local" -eq 0 ] && _hf_flags="--host-facts"
+outbound_scan_report "$_AUTHOR_SELF_DIR/lib/outbound-secret-scan.js" "$PROMPT_FILE" "任務書" "$_hf_flags"; _os_rc=$?
 if [ "$_os_rc" -ne 0 ]; then
   emit_result "runner_failed" "$RAW_LOG" "$OUTBOUND_SCAN_REPORT" 3 ", \"transport_status\": \"outbound_secret\"" outbound_secret
 fi
-unset _os_rc OUTBOUND_SCAN_REPORT
+unset _os_rc _hf_local _hf_flags OUTBOUND_SCAN_REPORT
 declare -F child_session_apply_env >/dev/null 2>&1 && child_session_apply_env "$_AUTHOR_SELF_DIR" 2>/dev/null || true   # 3b rule 3 for the in-process runner branches
 
 # dispatch_usage/1 start row (status running; the finished row from emit_result replaces it for the reader). A

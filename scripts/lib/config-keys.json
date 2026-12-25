@@ -1043,6 +1043,19 @@
       "kind": "env",
       "audience": "internal",
       "doc": "references/hetero-dispatch.md",
+      "name": "AUTOPILOT_OUTBOUND_HOST_NAMES",
+      "class": "path_seam",
+      "default": null,
+      "readers": [
+        "scripts/lib/outbound-secret-scan.js"
+      ],
+      "relates": [],
+      "note": "Host-name backstop list for the outbound scan's --host-facts (one name per line, '#' comments, not tracked): whole-word, case-insensitive; names it does not list pass, and a name in a /home/<n>/ or /fast/<n>/ worktree path warns instead of hitting (a hit under =strict)."
+    },
+    {
+      "kind": "env",
+      "audience": "internal",
+      "doc": "references/hetero-dispatch.md",
       "name": "AUTOPILOT_REVIEW_BASE",
       "class": "plumbing",
       "default": "develop, origin/develop, main, origin/main, master (first that resolves)",

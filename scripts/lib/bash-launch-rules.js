@@ -450,6 +450,70 @@ function dequote(w) {
   return out;
 }
 
+const SHELL_RE = '(?:\\S*\\/)?(?:bash|sh|zsh|dash)';
+const SAME_FILE = (a, b) => a.replace(/^\.\//, '') === b.replace(/^\.\//, '');
+
+// Does some segment of the call execute `file` (`./f`, `bash f`, `source f`, `. f`)?
+function executesFile(segs, file) {
+  return segs.some((sg) => {
+    const w = tokens(sg.text).map((t) => dequote(t.raw));
+    const k = w.findIndex((x) => !/^[A-Za-z_]\w*=/.test(x));
+    if (k < 0) return false;
+    if (SAME_FILE(w[k], file)) return true;
+    const h = w[k].replace(/^.*\//, '');
+    if (['bash', 'sh', 'zsh', 'dash'].includes(h) || w[k] === 'source' || w[k] === '.') {
+      return w.slice(k + 1).some((x) => !x.startsWith('-') && SAME_FILE(x, file));
+    }
+    return false;
+  });
+}
+
+// Heredoc bodies the call RUNS: fed straight to a shell (`bash <<EOF`, `cat <<EOF | bash`), or written to a file
+// (`cat > f <<EOF`) that another segment then executes. A heredoc that is only data (never run) is not returned.
+function runHeredocBodies(raw, segs) {
+  return runHeredocBodiesMeta(raw, segs).map((h) => h.body);
+}
+
+// Does this heredoc intro line feed its body to a shell? Judged on the quote-aware segments of the line: the segment that
+// carries the (unquoted) `<<` must itself start with the shell word (so a `bash` inside quotes, `$( )` or before a
+// quoted `;` never counts), or a later member of its pipeline must be a shell (`cat <<EOF | bash`).
+function introRunsShell(intro) {
+  const segs = segments(intro);
+  const k = segs.findIndex((sg) => /<<(?!<)/.test(maskQuotes(sg.text)));
+  if (k < 0) return false;
+  const direct = new RegExp(`^(?:(?:sudo|env|time|exec|nohup|setsid)\\s+)*${SHELL_RE}\\b(?![^<]*\\s-c\\b)[^<|;&]*<<`);
+  if (direct.test(maskQuotes(segs[k].text))) return true;
+  const piped = new RegExp(`^(?:(?:sudo|env|exec)\\s+)*${SHELL_RE}\\b`);
+  for (let j = k + 1; j < segs.length && segs[j - 1].pipe; j += 1) if (piped.test(maskQuotes(segs[j].text))) return true;
+  return false;
+}
+
+function heredocRuns(intro, segs) {
+  if (introRunsShell(intro)) return { runs: true, file: null };
+  const fm = /(?:>>?|\btee(?:\s+-a)?)\s*(?:"([^"]+)"|'([^']+)'|([^\s<>|;&]+))/.exec(intro);
+  const file = (fm && (fm[1] || fm[2] || fm[3])) || null;
+  return { runs: !!file && executesFile(segs, file), file };
+}
+
+// Same, with where the body is run from: `op` is the `<<TAG` operator text, `file` the script file it was written to
+// (null when fed straight to a shell), so the caller can find the segment that runs it.
+function runHeredocBodiesMeta(raw, segs) {
+  const out = [];
+  const lines = String(raw).split('\n');
+  for (let i = 0; i < lines.length; i += 1) {
+    const m = /<<(-?)[ \t]*(?:'([^']+)'|"([^"]+)"|\\?([A-Za-z_]\w*))/.exec(lines[i]);
+    if (!m || lines[i][m.index + 2] === '<') continue;
+    const tag = m[2] || m[3] || m[4];
+    const body = [];
+    let j = i + 1;
+    for (; j < lines.length; j += 1) { if ((m[1] ? lines[j].replace(/^\t+/, '') : lines[j]) === tag) break; body.push(lines[j]); }
+    const { runs, file } = heredocRuns(lines[i], segs);
+    if (runs) out.push({ body: body.join('\n'), op: m[0], file });
+    i = j;
+  }
+  return out;
+}
+
 // Array assignment bodies (spanning lines) hold words, not commands: blank them out, but keep the
 // command substitutions inside (`a=( $(…) )`, backticks, `<(…)` already rewritten to `$(`).
 // One linear pass, no regex backtracking and no fixed look-back: a small state machine recognises the target

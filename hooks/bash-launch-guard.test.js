@@ -390,7 +390,8 @@ for (const cmd of RM_PARSE_DENY) {
   test(`rm-parse denies: ${JSON.stringify(cmd)}`, () => {
     const r = run(cmd);
     assert.strictEqual(r.deny, true, r.reason);
-    assert.match(r.reason, /rm-(?:var-target|wrapped)/);
+    // The sandbox home may sit in /tmp; naming /tmp itself is then refused as a parent of home, which is reported first.
+    assert.match(r.reason, / \/tmp$/.test(cmd) ? /rm-(?:var-target|home-root)/ : /rm-(?:var-target|wrapped)/);
   });
 }
 
@@ -1275,8 +1276,7 @@ const RM_ALLOW = [
   'find /tmp/a -name x -delete', 'find /tmp/a -name x -exec rm -rf {} +', 'find /tmp/a -print0 | xargs -0 rm -rf',
   "find /tmp/a -exec sh -c 'rm -rf \"$1\"' _ {} \\;",
 ];
-function rmRun(cmd, extra = {}) { // <HOME> stands for the sandbox home of this run
-  const home = mk('blg-rmhome-');
+function rmRun(cmd, extra = {}, home = mk('blg-rmhome-')) { // <HOME> stands for the sandbox home of this run
   const text = cmd.replaceAll('<HOMEBASE>', path.basename(home)).replaceAll('<HOME>', home);
   return run(text, { extra: { cwd: '/usr', ...extra }, env: { HOME: home } });
 }
@@ -1291,15 +1291,30 @@ for (const [kind, cmds] of Object.entries(RM_DENY)) {
     });
   }
 }
+// The samples name paths in /tmp. A sandbox home made in /tmp would turn /tmp into a parent of home, so whether they pass
+// would depend on TMPDIR: use a home elsewhere, as on a real host. It does not have to exist.
+const HOME_ELSEWHERE = '/srv/fake-home';
 for (const cmd of RM_ALLOW) {
   test(`recursive rm allows: ${JSON.stringify(cmd)}`, () => {
     for (const extra of [{}, { agent_id: 'sub-1' }]) { // a subagent is judged the same way
-      const r = rmRun(cmd, extra);
+      const r = rmRun(cmd, extra, HOME_ELSEWHERE);
       assert.strictEqual(r.deny, false, r.reason);
       assert.strictEqual(r.ctx, '');
     }
   });
 }
+
+test('recursive rm: paths in /tmp pass unless home itself is in /tmp', () => {
+  const { detectRecursiveRm } = require('../scripts/lib/recursive-rm-rules.js');
+  const rules = (cmd, homedir) => detectRecursiveRm(cmd, { cwd: '/usr', homedir }).map((h) => h.rule);
+  const glob = 'rm -rf /tmp/{a..c}*';
+  const above = (from) => `find ${from} -name '*.o' -printf '%h\\n' | xargs rm -rf`;
+  assert.deepStrictEqual(rules(glob, HOME_ELSEWHERE), []);
+  assert.deepStrictEqual(rules(above('/tmp/a'), HOME_ELSEWHERE), []);
+  assert.deepStrictEqual(rules(glob, '/tmp/blg-home'), ['rm-home-root']);
+  assert.deepStrictEqual(rules(above('/tmp/a'), '/tmp/blg-home'), ['rm-home-root']);
+  for (const from of ['~', '/', '"$X"']) assert.strictEqual(rules(above(from), HOME_ELSEWHERE).length, 1, from);
+});
 
 test('recursive rm negative control: with one check taken out, its sample is no longer caught', () => {
   const lib = path.join(__dirname, '..', 'scripts', 'lib');

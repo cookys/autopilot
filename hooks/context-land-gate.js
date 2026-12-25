@@ -57,7 +57,7 @@ const { requestAfterHandoff } = require('./lib/seat-auto-restart.js');
 const { inFlightSource, inFlightBusy } = require('../scripts/lib/handoff-profiles/common.js');
 const { gateStatus, noteBody, parse, classifyLandingRow } = require('../scripts/lib/handoff-note-validate.js');
 
-const TIERS = ['t3', 't2', 'soft']; // highest first; soft asks only at Stop and only with nothing in flight
+const TIERS = ['t3', 't2', 'soft']; // highest first; soft asks only at Stop and only with nothing in flight (a written handoff clears anyway)
 const HOOK_LIMIT_MS = 5000;
 const GIT_BUDGET_MS = HOOK_LIMIT_MS - 500; // one shared budget, under the hook limit
 const MIN_GIT_MS = 200;
@@ -360,14 +360,6 @@ function main() {
       return;
     }
     if (!fires || pending.length === 0) return;
-    // Soft trigger waits until the turn ends and nothing is in flight. Hard (t2/t3) prompts now.
-    if (pending.every((t) => t === 'soft')) {
-      let busy = false;
-      try {
-        busy = inFlightBusy(inFlightSource({ timeoutMs: 1500, cwd, env: process.env, sessionId: sid }));
-      } catch { busy = false; }
-      if (busy) { require('./lib/seat-auto-restart.js').logDecision(stateDirOf(live.base), sid, 'skipped', 'in-flight'); return; }
-    }
     const newestFireAt = Math.max(...pending.map((t) => fires[t].at));
     // A seat with a fleet address is judged on its store: LATEST_WITH_NOTE must hold a valid, freshly written model
     // section newer than the last open_ids change (no mtime). A session without a fleet seat keeps the old file check.
@@ -421,6 +413,15 @@ function main() {
       return;
     }
 
+    // Not landed: the soft trigger's ASK waits until nothing is in flight (hard t2/t3 asks now). A landed handoff
+    // is cleared above whatever is in flight; only unrecognised background rows hold it (hasRunningBackgroundWork).
+    if (pending.every((t) => t === 'soft')) {
+      let busy = false;
+      try {
+        busy = inFlightBusy(inFlightSource({ timeoutMs: 1500, cwd, env: process.env, sessionId: sid }));
+      } catch { busy = false; }
+      if (busy) { require('./lib/seat-auto-restart.js').logDecision(stateDirOf(live.base), sid, 'skipped', 'in-flight'); return; }
+    }
     require('./lib/seat-auto-restart.js').logDecision(stateDirOf(live.base), sid, 'skipped', 'not-landed');
     // Prompt once per session per tier: `st.tierPrompted.<tier>` records the fire this session was already
     // prompted for. A repeated Stop for the same tier is silent; the prompt is never a block (2026-12,

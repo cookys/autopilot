@@ -489,10 +489,14 @@ function deferSandbox({ maxS = 600, idleS = 120, promptAgeMs = 0 } = {}) {
   fs.mkdirSync(path.join(sb.home, '.autopilot', 'rolling'), { recursive: true });
   fs.writeFileSync(path.join(sb.home, '.autopilot', 'rolling', `${seat}.jsonl`), `${JSON.stringify({ text: '繼續', ts: Date.now() - promptAgeMs })}\n`);
   const argv = () => (fs.existsSync(calls) ? fs.readFileSync(calls, 'utf8').trim().split('\n').filter(Boolean) : []);
+  const writeNote = () => spawnSync(process.execPath, [NOTE_JS, '--seat', seat, '--role', 'worker', '--trigger', 'stop', '--cwd', sb.work],
+    { env: { ...sb.env, ...env }, encoding: 'utf8', input: JSON.stringify({ ...good, traps: ['again'] }) });
+  // The fleet board shows one ticket in a typed wait: "in flight" for the soft tier.
+  const waitingOn = () => fs.writeFileSync(stub, '#!/bin/sh\ncase "$1" in\n  seat) echo "$*" >> ' + JSON.stringify(calls) + ' ;;\n  tasks) echo \'[{"task_id":"' + RID2 + '","waiting_on":{"kind":"person"}}]\' ;;\nesac\nexit 0\n', { mode: 0o755 });
   const state = (sid, extra) => writeState(sb, sid, { calls: 1, lastContext: 200000, landFire: { t2: { at: 1000, thr: 150000, blocks: 0 } }, ...extra });
   const read = (sid) => JSON.parse(fs.readFileSync(path.join(sb.stateDir, `${sid}.json`), 'utf8'));
   const stopAt = (sid, extraEnv, payload) => stop(sb, sid, { ...env, ...extraEnv }, payload);
-  return { sb, env, state, read, argv, stopAt, seat };
+  return { sb, env, state, read, argv, stopAt, seat, writeNote, waitingOn };
 }
 
 test('deferred clear logs disabled when auto restart is turned off', () => {
@@ -737,6 +741,71 @@ test('no handoff note: background work never causes a clear', () => {
     t.state('s1');
     stop(t.sb, 's1', t.env, { background_tasks: [{ id: 'sh1', type: 'shell', status: 'running' }] });
     assert.strictEqual(t.argv().length, 0);
+  } finally { rm(t.sb); }
+});
+
+const softFire = (at) => ({ lastContext: 210000, landFire: { soft: { at, thr: 200000, blocks: 0, done: false } } });
+
+test('soft tier with a waiting_on ticket: a written handoff is cleared', () => {
+  const t = deferSandbox({ promptAgeMs: 5000, idleS: 1 });
+  try {
+    t.waitingOn();
+    t.state('soft-wait', softFire(1000));
+    t.stopAt('soft-wait', undefined, { background_tasks: [{ id: 'sh1', type: 'shell', status: 'running' }] });
+    assert.ok(t.argv().some((l) => /^seat clear /.test(l)), JSON.stringify(t.argv()));
+    assert.strictEqual(t.read('soft-wait').autoRestart.outcome, 'requested');
+  } finally { rm(t.sb); }
+});
+
+test('soft tier with a waiting_on ticket and no handoff for this fire: no prompt, no clear', () => {
+  const t = deferSandbox({ promptAgeMs: 5000, idleS: 1 });
+  try {
+    t.waitingOn();
+    t.state('soft-unwritten', softFire(Date.now() + 100000));
+    const r = t.stopAt('soft-unwritten');
+    assert.strictEqual(prompts(r), 0);
+    assert.strictEqual(t.argv().length, 0);
+    assert.strictEqual(t.read('soft-unwritten').landFire.soft.done, false);
+    assert.match(fs.readFileSync(path.join(t.sb.stateDir, 'auto-restart.log'), 'utf8'), /skipped: in-flight/);
+  } finally { rm(t.sb); }
+});
+
+test('soft tier with a waiting_on ticket and a written handoff: an unknown background type still defers', () => {
+  const t = deferSandbox({ promptAgeMs: 5000, idleS: 1 });
+  try {
+    t.waitingOn();
+    t.state('soft-unknown', softFire(1000));
+    t.stopAt('soft-unknown', undefined, { background_tasks: [{ id: 'm1', type: 'monitor', status: 'running' }] });
+    assert.strictEqual(t.argv().length, 0);
+    assert.strictEqual(t.read('soft-unknown').autoRestart.reason, 'background-work');
+  } finally { rm(t.sb); }
+});
+
+test('the 260k hard prompt under the seat T2 records 260000 and reaches the clear', () => {
+  const t = deferSandbox({ promptAgeMs: 5000, idleS: 1 });
+  try {
+    t.waitingOn();
+    const sid = 'hard-under-t2';
+    fs.mkdirSync(path.join(t.sb.live, 'context'), { recursive: true });
+    fs.writeFileSync(path.join(t.sb.live, 'context', `${sid}.json`), JSON.stringify({
+      schema_version: 1, session_id: sid, agent_id: null, written_at: new Date().toISOString(),
+      context_window: { context_window_size: 1_000_000, total_input_tokens: 265_000 },
+    }));
+    const transcript = path.join(t.sb.work, 't.jsonl');
+    fs.writeFileSync(transcript, `${JSON.stringify({ type: 'assistant', message: { role: 'assistant', usage: { input_tokens: 1000, cache_read_input_tokens: 264000, cache_creation_input_tokens: 0, output_tokens: 10 } } })}\n`);
+    const b = spawnSync(process.execPath, [BUDGET], { input: JSON.stringify({ session_id: sid, transcript_path: transcript, cwd: t.sb.work }), encoding: 'utf8', timeout: 8000,
+      env: { ...t.sb.env, ...t.env, AUTOPILOT_CONTEXT_BUDGET_T2: '300000', AUTOPILOT_CONTEXT_BUDGET_T3: '990000' } });
+    assert.match(b.stderr, /threshold 260k/, b.stderr);
+    assert.strictEqual(t.read(sid).landFire.soft.thr, 260000);
+    t.stopAt(sid);
+    assert.strictEqual(t.argv().length, 0, 'the handoff on file is older than the fire');
+    // The note writer checks ids against the live board; give it the plain stub, then put the waiting ticket back.
+    fs.writeFileSync(t.env.FLEET_BIN, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    const w = t.writeNote();
+    assert.strictEqual(w.status, 0, w.stderr);
+    t.waitingOn();
+    t.stopAt(sid);
+    assert.ok(t.argv().some((l) => /^seat clear .*handoff-landed soft/.test(l)), JSON.stringify(t.argv()));
   } finally { rm(t.sb); }
 });
 

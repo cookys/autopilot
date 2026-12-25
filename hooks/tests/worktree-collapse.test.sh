@@ -64,7 +64,7 @@ new_repo() {
 run_case_script() {
   local script="$1"; shift
   local rc=0
-  OUT="$(cd "$SBX" && "$script" --branch fix/collapse-test --prompt-file "$PROMPT" --agy-bin "$STUB" --runner agy --pin-reason fixture --no-verify-tip "$@" 2>&1)" || rc=$?
+  OUT="$(cd "$SBX" && "$script" --branch fix/collapse-test --prompt-file "$PROMPT" --agy-bin "$STUB" --runner agy --pin-reason fixture --no-verify-tip --no-verify-reason test-stub-scores-own-output "$@" 2>&1)" || rc=$?
   EXIT="$rc"; J="$(last_json "$OUT")"
 }
 run_case() { run_case_script "$SCRIPT" "$@"; }
@@ -153,7 +153,7 @@ assert_contains "$(git -C "$wt_sp" sparse-checkout list 2>/dev/null)" "data" "sp
 #    module CLI (the collapsed state a later reuse meets; case 1 covers the rail-side fold).
 new_repo reuse no
 reuse_rc=0
-OUT="$(cd "$SBX" && env AUTOPILOT_WORKTREE_ROOT_RUN_ID=collapse-root "$SCRIPT" --branch fix/collapse-test --prompt-file "$PROMPT" --agy-bin "$STUB" --runner agy --pin-reason fixture --no-verify-tip --keep-worktree "${RET_ARGS[@]}" 2>&1)" || reuse_rc=$?
+OUT="$(cd "$SBX" && env AUTOPILOT_WORKTREE_ROOT_RUN_ID=collapse-root "$SCRIPT" --branch fix/collapse-test --prompt-file "$PROMPT" --agy-bin "$STUB" --runner agy --pin-reason fixture --no-verify-tip --no-verify-reason test-stub-scores-own-output --keep-worktree "${RET_ARGS[@]}" 2>&1)" || reuse_rc=$?
 J="$(last_json "$OUT")"; EXIT="$reuse_rc"
 assert_eq "$EXIT" 0 "reuse round1 succeeds: $OUT"
 wt_r1="$(jget "$J" worktree)"; commit_r1="$(jget "$J" commit)"
@@ -163,7 +163,7 @@ assert_eq "$([ -e "$wt_r1/root.txt" ] && echo present || echo absent)" "absent" 
 instance_r1="$(wt_instance_sha "$wt_r1")"
 touch "$TEST_TMP/round2.flag"
 reuse_rc=0
-OUT="$(cd "$SBX" && env TMPDIR="$HOME_TMP" AUTOPILOT_DISPATCH_RUNS_DIR="$HOME_TMP/runs" AUTOPILOT_FAST_ROOT="$HOME_TMP/fast" ENGINE_CAPABILITY_DIR="$HOME_TMP/capability" AUTOPILOT_SESSION_MODE_DIR="$HOME_TMP/session" AUTOPILOT_WORKTREE_ROOT_RUN_ID=collapse-root "$SCRIPT" --branch fix/collapse-test --base "$commit_r1" --prompt-file "$PROMPT" --agy-bin "$STUB" --runner agy --pin-reason fixture --no-verify-tip --keep-worktree "${RET_ARGS[@]}" --reuse-worktree "$wt_r1" --expected-worktree-instance "$instance_r1" 2>&1)" || reuse_rc=$?
+OUT="$(cd "$SBX" && env TMPDIR="$HOME_TMP" AUTOPILOT_DISPATCH_RUNS_DIR="$HOME_TMP/runs" AUTOPILOT_FAST_ROOT="$HOME_TMP/fast" ENGINE_CAPABILITY_DIR="$HOME_TMP/capability" AUTOPILOT_SESSION_MODE_DIR="$HOME_TMP/session" AUTOPILOT_WORKTREE_ROOT_RUN_ID=collapse-root "$SCRIPT" --branch fix/collapse-test --base "$commit_r1" --prompt-file "$PROMPT" --agy-bin "$STUB" --runner agy --pin-reason fixture --no-verify-tip --no-verify-reason test-stub-scores-own-output --keep-worktree "${RET_ARGS[@]}" --reuse-worktree "$wt_r1" --expected-worktree-instance "$instance_r1" 2>&1)" || reuse_rc=$?
 J2="$(last_json "$OUT")"; EXIT="$reuse_rc"
 rm -f "$TEST_TMP/round2.flag"
 assert_eq "$reuse_rc" 0 "reuse round2 succeeds: $OUT"
@@ -174,7 +174,7 @@ assert_eq "$(git -C "$SBX" show "$(jget "$J2" commit):observed.txt" 2>/dev/null)
 # expand failure: a fresh index.lock in the worktree git dir -> die_precondition, no worker
 new_repo reusefail no
 reuse_rc=0
-OUT="$(cd "$SBX" && env AUTOPILOT_WORKTREE_ROOT_RUN_ID=collapse-root "$SCRIPT" --branch fix/collapse-test --prompt-file "$PROMPT" --agy-bin "$STUB" --runner agy --pin-reason fixture --no-verify-tip --keep-worktree "${RET_ARGS[@]}" 2>&1)" || reuse_rc=$?
+OUT="$(cd "$SBX" && env AUTOPILOT_WORKTREE_ROOT_RUN_ID=collapse-root "$SCRIPT" --branch fix/collapse-test --prompt-file "$PROMPT" --agy-bin "$STUB" --runner agy --pin-reason fixture --no-verify-tip --no-verify-reason test-stub-scores-own-output --keep-worktree "${RET_ARGS[@]}" 2>&1)" || reuse_rc=$?
 J="$(last_json "$OUT")"; EXIT="$reuse_rc"
 assert_eq "$EXIT" 0 "reuse-fail round1 succeeds: $OUT"
 wt_f1="$(jget "$J" worktree)"
@@ -183,7 +183,7 @@ gd="$(git -C "$wt_f1" rev-parse --absolute-git-dir)"
 printf 'x' > "$gd/index.lock"
 reuse_rc=99
 OUT="$(cd "$SBX" && env TMPDIR="$HOME_TMP" AUTOPILOT_DISPATCH_RUNS_DIR="$HOME_TMP/runs" AUTOPILOT_FAST_ROOT="$HOME_TMP/fast" ENGINE_CAPABILITY_DIR="$HOME_TMP/capability" AUTOPILOT_SESSION_MODE_DIR="$HOME_TMP/session" AUTOPILOT_TEST_ALLOW_HETERO_SEAMS=1 HETERO_TEST_WT_COLLAPSE_LOCK_WAIT_MS=1 \
-  "$SCRIPT" --branch fix/collapse-test --base "$(jget "$J" commit)" --prompt-file "$PROMPT" --agy-bin "$STUB" --runner agy --pin-reason fixture --no-verify-tip --keep-worktree "${RET_ARGS[@]}" --reuse-worktree "$wt_f1" --expected-worktree-instance "$(wt_instance_sha "$wt_f1")" 2>&1)" || reuse_rc=$?
+  "$SCRIPT" --branch fix/collapse-test --base "$(jget "$J" commit)" --prompt-file "$PROMPT" --agy-bin "$STUB" --runner agy --pin-reason fixture --no-verify-tip --no-verify-reason test-stub-scores-own-output --keep-worktree "${RET_ARGS[@]}" --reuse-worktree "$wt_f1" --expected-worktree-instance "$(wt_instance_sha "$wt_f1")" 2>&1)" || reuse_rc=$?
 rm -f "$gd/index.lock"
 assert_neq "$reuse_rc" 0 "locked expand refuses the dispatch"
 assert_contains "$OUT" "retained worktree expand failed" "expand failure names die_precondition"
@@ -230,7 +230,7 @@ chmod +x "$FAKE_FLEET/fleet"
 run_fleet_dispatch() {
   local script="$1" dest="$2"
   (cd "$SBX" && env TMPDIR="$HOME_TMP" AUTOPILOT_DISPATCH_RUNS_DIR="$HOME_TMP/runs" AUTOPILOT_FAST_ROOT="$HOME_TMP/fast" ENGINE_CAPABILITY_DIR="$HOME_TMP/capability" AUTOPILOT_SESSION_MODE_DIR="$HOME_TMP/session" AUTOPILOT_FLEET_BIN="$FAKE_FLEET/fleet" \
-    "$script" --branch fix/collapse-test --prompt-file "$PROMPT" --agy-bin "$STUB" --runner agy --pin-reason fixture --no-verify-tip --keep-worktree "${RET_ARGS[@]}" --fleet-task 01MAEFWF7YH3SYDDV7XKWK91DG >"$dest" 2>&1)
+    "$script" --branch fix/collapse-test --prompt-file "$PROMPT" --agy-bin "$STUB" --runner agy --pin-reason fixture --no-verify-tip --no-verify-reason test-stub-scores-own-output --keep-worktree "${RET_ARGS[@]}" --fleet-task 01MAEFWF7YH3SYDDV7XKWK91DG >"$dest" 2>&1)
 }
 kill_lingering() {
   if [ -f "$FAKE_FLEET/lingering.pid" ]; then
@@ -268,7 +268,7 @@ rm -f "$NEG_SCRIPT"
 #    never reap_failed, and the inline collapse still folds the tree.
 new_repo inline no
 inline_rc=0
-OUT="$(cd "$SBX" && env DISPATCH_DETACH=0 "$SCRIPT" --branch fix/collapse-test --prompt-file "$PROMPT" --agy-bin "$STUB" --runner agy --pin-reason fixture --no-verify-tip 2>&1)" || inline_rc=$?
+OUT="$(cd "$SBX" && env DISPATCH_DETACH=0 "$SCRIPT" --branch fix/collapse-test --prompt-file "$PROMPT" --agy-bin "$STUB" --runner agy --pin-reason fixture --no-verify-tip --no-verify-reason test-stub-scores-own-output 2>&1)" || inline_rc=$?
 JI="$(last_json "$OUT")"
 assert_eq "$inline_rc" 0 "inline dispatch succeeds: $OUT"
 wt_in="$(jget "$JI" worktree)"
@@ -310,7 +310,7 @@ assert_neq "$(jget "$J" worktree_collapsed)" "true" \
 new_repo lanepipe no
 printf 'lane-pipe env\n' > "$TEST_TMP/lane-pipe.env"
 lanepipe_rc=0
-OUT="$(cd "$SBX" && env LANE_PIPE_CONFIG="$TEST_TMP/lane-pipe.env" "$SCRIPT" --branch fix/collapse-test --prompt-file "$PROMPT" --agy-bin "$STUB" --runner agy --pin-reason fixture --no-verify-tip 2>&1)" || lanepipe_rc=$?
+OUT="$(cd "$SBX" && env LANE_PIPE_CONFIG="$TEST_TMP/lane-pipe.env" "$SCRIPT" --branch fix/collapse-test --prompt-file "$PROMPT" --agy-bin "$STUB" --runner agy --pin-reason fixture --no-verify-tip --no-verify-reason test-stub-scores-own-output 2>&1)" || lanepipe_rc=$?
 J="$(last_json "$OUT")"; EXIT="$lanepipe_rc"
 assert_eq "$EXIT" 0 "lane-pipe dispatch succeeds: $OUT"
 wt_lp="$(jget "$J" worktree)"

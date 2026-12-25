@@ -4765,7 +4765,7 @@ function prepareImplCase({
     argv.push('--sandbox', 'bwrap', '--worktree-parent', worktreeParent);
     // The exam grades git, not the consuming repo's ## Test Command. A prose
     // Test Command must not run, and a missing fenced acceptance must not refuse the seat.
-    argv.push('--no-verify-tip');
+    argv.push('--no-verify-tip', '--no-verify-reason', 'exam scores its own output');
     if (cnExam) argv.push('--exam', '--source-repo', cnSourceRepo);
     // Constructed allowlist env — NOT inherited-minus-N (G1-F3). The canary is
     // the sole intentional secret; session/mission markers never enter, except

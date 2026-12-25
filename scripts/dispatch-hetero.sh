@@ -339,9 +339,22 @@
 #                                               #   exit 124 is recorded as timeout.
 #       [--no-verify-tip]                      # skip tip verification. Result JSON is
 #                                               #   "tip_verify": "skipped_by_flag".
+#                                               #   Exam/eval dispatches that carry
+#                                               #   their own scoring only; other
+#                                               #   dispatches must not add it.
 #                                               #   Refused together with --verify-cmd.
 #                                               #   Ignored under --strict-contract
 #                                               #   (that path does not emit tip_verify).
+#       [--no-verify-reason <text>]            # required with --no-verify-tip: why the
+#                                               #   tip is not re-verified (exam/eval
+#                                               #   dispatches that score their own
+#                                               #   output). Recorded as
+#                                               #   "tip_verify_reason" in the result
+#                                               #   JSON and the manifest. A missing or
+#                                               #   blank reason refuses (exit 2)
+#                                               #   before the worktree is built; giving
+#                                               #   it without --no-verify-tip also
+#                                               #   refuses.
 #       [--gate-host <ns/courier/member>]      # build-host seat that runs tip-verify /
 #                                               #   suite gates when this host is ctl.
 #                                               #   Wins over FLEET_TRAIN_BUILD_HOST /
@@ -542,7 +555,11 @@
 #      AUTOPILOT_TIP_VERIFY_GRACE_FILE is a test-only path override of the grace
 #      list (unset reads the file next to this script; not a user knob).
 #      --no-verify-tip opts out and records tip_verify:"skipped_by_flag"
-#      (no commands run).
+#      (no commands run). Exam/eval dispatches that carry their own scoring
+#      only; other dispatches must not add it. --no-verify-tip requires
+#      --no-verify-reason <text> naming why the tip is not re-verified; the
+#      reason is recorded as "tip_verify_reason" next to tip_verify in the
+#      result JSON and the manifest.
 #      Host-level default: env AUTOPILOT_DISPATCH_TIP_VERIFY or config
 #      dispatch.tip_verify=skip (nested under "dispatch" in
 #      ${AUTOPILOT_CONFIG_FILE:-$HOME/.autopilot/config.json}; env wins) skips
@@ -647,7 +664,11 @@
 #   When no source yields a command and the grace list is non-empty,
 #   "tip_verify" is the string "no_source" (not an object). An empty grace
 #   list, and AUTOPILOT_TIP_VERIFY_REQUIRE=1, refuse that case instead (exit 2).
-#   --no-verify-tip sets the string "skipped_by_flag"; a host setting
+#   --no-verify-tip sets the string "skipped_by_flag" (exam/eval dispatches
+#   that carry their own scoring only; other dispatches must not add it); the
+#   required --no-verify-reason <text> rides next to it as the string
+#   "tip_verify_reason" (absent on every run that does not skip); a
+#   host setting
 #   AUTOPILOT_DISPATCH_TIP_VERIFY / dispatch.tip_verify=skip (with no
 #   --verify-cmd) sets "skipped_by_host".
 # A non-zero rc that baseline comparison did not accept → dispatch status
@@ -1591,6 +1612,7 @@ STRICT_POSTCHECK_STATUS=""
 STRICT_POSTCHECK_ERROR=""
 # Tip verification (default on). Arrays exist before detach's declare -p.
 NO_VERIFY_TIP=0
+NO_VERIFY_REASON=""
 RECLAIM=0            # --reclaim: disk-cleanup dispatch; lowers the disk-guard bar to 1 GiB free
 VERIFY_TIMEOUT_DEFAULT=1800
 VERIFY_TIMEOUT="$VERIFY_TIMEOUT_DEFAULT"
@@ -4085,6 +4107,11 @@ NODE
   local tip_verify_fields=""
   if [ -n "${TIP_VERIFY_RESULT_JSON:-}" ]; then
     tip_verify_fields=", \"tip_verify\": ${TIP_VERIFY_RESULT_JSON}"
+    # The skip reason rides next to the skip scalar, and only there: a run that
+    # re-verified the tip has no tip_verify_reason (01MAKQK7M6B8X0KF897WM3HM6Q).
+    if [ "${NO_VERIFY_TIP:-0}" -eq 1 ] && [ -n "${NO_VERIFY_REASON:-}" ]; then
+      tip_verify_fields="$tip_verify_fields, \"tip_verify_reason\": \"$(json_escape "$NO_VERIFY_REASON")\""
+    fi
   fi
   local broker_fields=""
   if [ -n "${BROKER_RESULT:-}" ] && [ -f "$BROKER_RESULT" ]; then
@@ -7659,6 +7686,13 @@ write_manifest() {
     printf '%s\n' "$tip_verify_source_json" | grep -Eq '^(null|"flag"|"brief"|"repo_config")$' || tip_verify_source_json="null"
     printf '%s\n' "$tip_verify_baseline_json" | grep -Eq '^(null|\[.*\])$' || tip_verify_baseline_json="null"
   fi
+  # The --no-verify-tip skip reason, verbatim (json_escape keeps quotes,
+  # backslashes and newlines valid JSON). The field is omitted entirely on
+  # every run that does not skip (01MAKQK7M6B8X0KF897WM3HM6Q).
+  local tip_verify_reason_field=""
+  if [ "${NO_VERIFY_TIP:-0}" -eq 1 ] && [ -n "${NO_VERIFY_REASON:-}" ]; then
+    tip_verify_reason_field=", \"tip_verify_reason\": \"$(json_escape "$NO_VERIFY_REASON")\""
+  fi
   # sha256 of the bytes this runner actually reads (banner + prompt when the runner
   # gets a banner). Sealed just before spawn. Before that, the scanned PROMPT_FILE.
   # Absent file stays JSON null. The digest is hex, so it needs no further escaping.
@@ -7673,13 +7707,13 @@ write_manifest() {
     fi
   fi
   {
-    printf '{ "schema": 1, "run_id": "%s", "role": "implementer", "runner": "%s", "model": "%s", "branch": "%s", "base": "%s", "base_sha": "%s", "base_input": "%s", "worktree": "%s", "lock_path": "%s", "log_path": "%s", "log_format": "%s", "duplex": %s, "aux_log": null, "pid": %s, "scope_unit": %s, "containment_planned": "%s", "started_at": "%s", "started_epoch": %s, "prompt_file": "%s", "prompt_sha256": %s, "lane": %s, "seat": %s, "seat_source": %s, "scaffold_tier": "%s", "ledger": %s, "stage": %s, "ended_at": %s, "ended_epoch": %s, "final_status": %s, "usage": %s, "tip_verify": %s, "tip_verify_source": %s, "tip_verify_baseline": %s, "parent_run_id": %s, "root_run_id": %s, "depth": %s, "timeout_seconds": %s, "timeout_source": "%s", "timeout_enforced": %s%s%s%s%s%s, %s, "session_id": %s, "child_session_id": %s, "fleet_readonly": %s, "target_precommit": %s%s }\n' \
+    printf '{ "schema": 1, "run_id": "%s", "role": "implementer", "runner": "%s", "model": "%s", "branch": "%s", "base": "%s", "base_sha": "%s", "base_input": "%s", "worktree": "%s", "lock_path": "%s", "log_path": "%s", "log_format": "%s", "duplex": %s, "aux_log": null, "pid": %s, "scope_unit": %s, "containment_planned": "%s", "started_at": "%s", "started_epoch": %s, "prompt_file": "%s", "prompt_sha256": %s, "lane": %s, "seat": %s, "seat_source": %s, "scaffold_tier": "%s", "ledger": %s, "stage": %s, "ended_at": %s, "ended_epoch": %s, "final_status": %s, "usage": %s, "tip_verify": %s, "tip_verify_source": %s, "tip_verify_baseline": %s, "parent_run_id": %s, "root_run_id": %s, "depth": %s, "timeout_seconds": %s, "timeout_source": "%s", "timeout_enforced": %s%s%s%s%s%s%s, %s, "session_id": %s, "child_session_id": %s, "fleet_readonly": %s, "target_precommit": %s%s }\n' \
       "$(_flat_json_escape "$DISPATCH_RUN_ID")" "$runner" "$(_flat_json_escape "$MODEL")" "$(_flat_json_escape "$BRANCH")" "$(_flat_json_escape "$BASE")" \
       "${BASE_SHA:-}" "$(_flat_json_escape "$BASE_INPUT")" "$(_flat_json_escape "${WT:-}")" "$(_flat_json_escape "${WT:-}/.autopilot-worktree.lock")" "$(_flat_json_escape "${LOG:-}")" \
       "$log_format" "$duplex_json" "$pid_json" "$scope_json" "${MANIFEST_CONTAINMENT:-plain}" \
       "$DISPATCH_STARTED_AT" "${DISPATCH_STARTED_EPOCH:-null}" "$(_flat_json_escape "${PROMPT_FILE:-}")" "$prompt_sha_json" "${DISPATCH_LANE_JSON:-null}" "${DISPATCH_SEAT_JSON:-null}" "${DISPATCH_SEAT_SOURCE:-null}" "${SCAFFOLD_TIER_EFFECTIVE:-off}" \
       "$ledger_json" "$stage_json" "$ended_json" "$endep_json" "$final_json" "$usage_manifest_json" "$tip_verify_json" "$tip_verify_source_json" "$tip_verify_baseline_json" "$parent_json" "$root_json" "$depth_json" \
-      "$mf_timeout_secs" "$(_flat_json_escape "$mf_timeout_source")" "$mf_timeout_enforced" "$strict_manifest_fields" "$strike_suppressed_fields" "$capability_suppressed_fields" "$effort_manifest_fields$role_kit_manifest_fields" "$campaign_scope_fields" "$REPO_IDENTITY_FIELDS$(declare -F dispatch_attr_fields >/dev/null 2>&1 && dispatch_attr_fields "${PROMPT_FILE:-}" "$runner" "${ENDPOINT:-}" "${MANIFEST_FINAL_STATUS:+${OUTCOME_COMMIT:-}}" "${DISPATCH_BRIEF_HEADER_JSON:-null}" "${DISPATCH_SIZE_VALUE:-}")" \
+      "$mf_timeout_secs" "$(_flat_json_escape "$mf_timeout_source")" "$mf_timeout_enforced" "$tip_verify_reason_field" "$strict_manifest_fields" "$strike_suppressed_fields" "$capability_suppressed_fields" "$effort_manifest_fields$role_kit_manifest_fields" "$campaign_scope_fields" "$REPO_IDENTITY_FIELDS$(declare -F dispatch_attr_fields >/dev/null 2>&1 && dispatch_attr_fields "${PROMPT_FILE:-}" "$runner" "${ENDPOINT:-}" "${MANIFEST_FINAL_STATUS:+${OUTCOME_COMMIT:-}}" "${DISPATCH_BRIEF_HEADER_JSON:-null}" "${DISPATCH_SIZE_VALUE:-}")" \
       "$(declare -F manifest_session_id_json >/dev/null 2>&1 && manifest_session_id_json || printf null)" \
       "$(declare -F manifest_child_session_json >/dev/null 2>&1 && manifest_child_session_json || printf null), \"local_fallback\": ${LOCAL_FALLBACK_JSON:-null}, \"local_slots\": ${LOCAL_SLOTS_JSON:-null}, \"local_lease\": $(local_lease_json), \"shed\": ${SHED_ROUTE_MANIFEST_JSON:-null}, \"knowledge_lookup\": ${KNOWLEDGE_LOOKUP_MANIFEST_JSON:-null}" \
       "$([ "${FLEET_READONLY:-0}" -eq 1 ] 2>/dev/null && printf true || printf false)" \
@@ -7872,6 +7906,9 @@ while [ $# -gt 0 ]; do
       [ $# -ge 2 ] && [[ "${2:-}" =~ ^[1-9][0-9]*$ ]] || die_precondition "--verify-timeout requires a positive integer number of seconds"
       VERIFY_TIMEOUT="$2"; shift 2 ;;
     --no-verify-tip) NO_VERIFY_TIP=1; shift ;;
+    --no-verify-reason)
+      [ $# -ge 2 ] && [ -n "${2:-}" ] || die_precondition "--no-verify-reason requires a non-empty reason text"
+      NO_VERIFY_REASON="$2"; shift 2 ;;
     --gate-host)
       [ $# -ge 2 ] && [ -n "${2:-}" ] && [[ "${2:-}" != -* ]] \
         || die_precondition "--gate-host requires a non-empty ns/courier/member seat address"
@@ -8170,6 +8207,15 @@ fi
 
 if [ "$NO_VERIFY_TIP" -eq 1 ] && [ "${#VERIFY_CMDS[@]}" -gt 0 ]; then
   die_precondition "--no-verify-tip cannot be combined with --verify-cmd"
+fi
+# A skip without a stated why refuses before any worktree build or engine spawn:
+# an unexplained --no-verify-tip is exactly the dispatch that must re-run tip verify.
+if [ "$NO_VERIFY_TIP" -eq 1 ]; then
+  if [ -z "$(printf '%s' "${NO_VERIFY_REASON:-}" | tr -d '[:space:]')" ]; then
+    die_precondition "--no-verify-tip requires --no-verify-reason <text>: state why this dispatch scores its own output and the tip is not re-verified"
+  fi
+elif [ -n "${NO_VERIFY_REASON:-}" ]; then
+  die_precondition "--no-verify-reason requires --no-verify-tip: it only records a skip reason and has no effect when tip verification runs"
 fi
 
 # Test double without an isolated store (2026-10-19). A --*-bin whose realpath is
@@ -11862,7 +11908,11 @@ tip_verify_no_source() {
 }
 
 tip_verify_refuse() {
-  die_precondition "no tip-verify command: pass --verify-cmd, or put acceptance commands in a fenced block under ## Acceptance, or set a fenced or whole-line command under ## Test Command in .claude/quality-gate-config.md, or pass --no-verify-tip"
+  die_precondition "no tip-verify command: pass --verify-cmd, or put acceptance commands in a fenced block under ## Acceptance, or set a fenced or whole-line command under ## Test Command in .claude/quality-gate-config.md. Paste into the brief, replacing <path/to/the/test/you/changed> with the test your change actually runs:
+## Acceptance
+\`\`\`bash
+bash <path/to/the/test/you/changed>
+\`\`\`"
 }
 
 # resolve_tip_verify_commands — pick the command list before the worker starts.
@@ -22081,7 +22131,7 @@ dispatch_detached_run() {
       LOCAL_HEALTH_LEASE_JSON LOCAL_LEASE_ID LOCAL_LEASE_URL LOCAL_LEASE_TOKEN_ENV LOCAL_LEASE_STATUS LOCAL_LEASE_GRANTED LOCAL_LEASE_RELEASED LOCAL_LEASE_RELEASE_ATTEMPTED LOCAL_LEASE_DETAIL LOCAL_LEASE_HEARTBEATS LOCAL_LEASE_HEARTBEAT_PID LOCAL_LEASE_HEARTBEAT_FILE \
       MANIFEST_SCOPE_UNIT MANIFEST_MOUNT_CONTAINMENT WORKER_MOUNT_MODE WORKER_MOUNT_PREFIX MANIFEST_PID_RECORDED MANIFEST_ENDED_AT MANIFEST_ENDED_EPOCH MANIFEST_FINAL_STATUS \
       TIMEOUT_SOURCE TIMEOUT_SUPPLIED WORKER_TIMED_OUT IDLE_TIMEOUT IDLE_TIMEOUT_SUPPLIED IDLE_TIMEOUT_SOURCE HARD_TIMEOUT HARD_TIMEOUT_SUPPLIED HARD_TIMEOUT_SOURCE LOCAL_PROGRESS_DEFAULTS WATCHDOG_IDLE_S WATCHDOG_HARD_S WATCHDOG_SAMPLE_S WATCHDOG_SOFT_S WORKER_TIMEOUT_KIND KILLED_ELAPSED_S KILLED_LAST_PROGRESS_S COMMIT_QUIET_SECS COMMIT_QUIET_ENDED REPO_IDENTITY_FIELDS _REPO_IDENTITY_FIELDS_KEY CHILD_SESSION_ID SANDBOX_GATE_PATH RESUME_ON_TIMEOUT RESUME_COUNT RESUMED_FROM_RUN 2>/dev/null
-    declare -p NO_VERIFY_TIP VERIFY_TIMEOUT TIP_VERIFY_SKIP TIP_VERIFY_SOURCE TIP_VERIFY_CMDS_JSON TIP_VERIFY_RESULT_JSON VERIFY_CMDS WRITE_SCOPE_ARG WRITERESOLVE_DONE 2>/dev/null || true
+    declare -p NO_VERIFY_TIP NO_VERIFY_REASON VERIFY_TIMEOUT TIP_VERIFY_SKIP TIP_VERIFY_SOURCE TIP_VERIFY_CMDS_JSON TIP_VERIFY_RESULT_JSON VERIFY_CMDS WRITE_SCOPE_ARG WRITERESOLVE_DONE 2>/dev/null || true
     # ctl-host detection resolved by the pre-worker check: the detached child's
     # run_tip_verify must reuse the parent's verdict, never re-ask whoami.
     declare -p CTL_HOST_DETECTION_DONE CTL_HOST_DETECTED CTL_HOST_SOURCE 2>/dev/null || true

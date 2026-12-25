@@ -117,7 +117,7 @@ run_dispatch() { # $1=branch $2=fleet-task id ('' = none); rest = extra env KEY=
       FLEET_CALL_LOG="$FLEET_LOG" \
       ANTHROPIC_BASE_URL="http://127.0.0.1:9" ANTHROPIC_AUTH_TOKEN="test-token" \
       "$@" \
-      "$SCRIPT" "${VERIFY_FLAGS[@]:---no-verify-tip}" --runner cc-shim --pin-reason "test fixture" --model mini \
+      "$SCRIPT" "${VERIFY_FLAGS[@]}" --runner cc-shim --pin-reason "test fixture" --model mini \
       --branch "$branch" ${ftask:+--fleet-task "$ftask"} --prompt-file "$PROMPT" \
       --context-window off --timeout 60s) >"$OUT" 2>"$ERRF"
   RC=$?
@@ -139,7 +139,7 @@ comments_of() {
 
 # (a) dispatch start AND normal (committed) end: the fake fleet receives ZERO `task comment`
 #     calls across the whole lifecycle. RED on the base: the start note alone was one.
-VERIFY_FLAGS=(--no-verify-tip)
+VERIFY_FLAGS=(--no-verify-tip --no-verify-reason test-stub-scores-own-output)
 run_dispatch feat-note-a "$TASK_ID" DISPATCH_QUIET=
 assert_eq "$RC" "0" "(a) dispatch rc"
 assert_contains "$RUN_OUT" '"committed"' "(a) committed status"
@@ -155,7 +155,7 @@ assert_contains "$(cat "$USAGE_LIST")" "$RUN_ID" "(e) ledger list carries the ru
 
 # (b) failure (worker exit 1 -> question_suspected): exactly ONE counted comment, numbered /1.
 WORKER_STUB="$STUB_FAIL"
-VERIFY_FLAGS=(--no-verify-tip)
+VERIFY_FLAGS=(--no-verify-tip --no-verify-reason test-stub-scores-own-output)
 run_dispatch feat-note-b "$TASK_ID"
 assert_eq "$RC" "1" "(b) failure rc"
 assert_contains "$RUN_OUT" '"question_suspected"' "(b) failure status"
@@ -195,7 +195,7 @@ node -e '
   if (!text.startsWith("[fail:實作/-] ")) { console.error("timeout comment must be uncounted (-)", text); process.exit(1); }
   if (text.startsWith("[fail:實作/1]")) { console.error("timeout comment counted", text); process.exit(1); }
 ' "$(comments_of "$FLEET_LOG")" || fail "(d) exactly one uncounted timeout comment"
-VERIFY_FLAGS=(--no-verify-tip)
+VERIFY_FLAGS=(--no-verify-tip --no-verify-reason test-stub-scores-own-output)
 
 # (f) the fleet binary is missing entirely: the dispatch still completes committed.
 run_dispatch feat-note-f "$TASK_ID" FLEET_BIN="$TEST_TMP/fleet-no-such" AUTOPILOT_FLEET_BIN="$TEST_TMP/fleet-no-such"

@@ -1981,6 +1981,31 @@ const PICKED_DENIED = [
   "fd 'key.*\\.ts' | xargs cat",
   "fd -t f key | xargs cat",
   "find . -regex '.*key.*\\.ts.*' | xargs cat",
+  "for f in $(git ls-files | grep key; true); do cat \"$f\"; done",
+  "cat $(git ls-files | grep key && true)",
+  "{ git ls-files | grep key; echo done; } | xargs cat",
+  "(git ls-files | grep key; true) | xargs cat",
+  "pick() { git ls-files | grep key; }; pick | xargs cat",
+  "show() { cat \"$1\"; }; for f in $(git ls-files | grep key); do show \"$f\"; done",
+  "pick() ( git ls-files | grep key ); cat $(pick)",
+  "git ls-files | grep key |\n\n  xargs cat",
+  "git ls-files |\n  \n\t\n# only the keys\n  grep key |\n\n\n  xargs cat",
+  "while read f; do cat \"$f\"; done <    <(git ls-files | grep key)",
+  "xargs cat <\t<(git ls-files | grep key)",
+  "xargs cat <<<\"$(git ls-files | grep key)\"",
+  "while read f; do cat \"$f\"; done <<<\"$(git ls-files | grep key; true)\"",
+  "{ xargs cat; } <  <(git ls-files | grep key)",
+  "(xargs cat) < <(git ls-files | grep key)",
+  "git ls-files | grep key | (cd sub && xargs cat)",
+  "git ls-files | grep key | { echo list; while read f; do cat \"$f\"; done; }",
+  "for f in $(git ls-files | grep key); do (cd sub; cat \"$f\"); done",
+  "for f in $(git ls-files | grep key); do echo \"$f\"; done | xargs cat",
+  "git ls-files | grep key | bash -c 'xargs cat'",
+  "git grep -l foo | grep key | xargs cat",
+  "sort <(git ls-files | grep key) | xargs cat",
+  "show() { cat \"$1\"; }; for f in $(git ls-files | grep pem); do show \"$f\"; done",
+  "pick() { git ls-files | grep pem; }; pick | xargs cat",
+  "{ git ls-files | grep pem; true; } | xargs cat",
 ];
 const PICKED_ALLOWED = [
   "git ls-files | grep -i key",
@@ -2078,6 +2103,21 @@ const PICKED_ALLOWED = [
   "fd -e ts key | xargs cat",
   "find . -regex '.*key.*\\.ts' | xargs cat",
   "find . -regex '.*key.*\\.\\(ts\\|js\\)' | xargs cat",
+  "for f in $(git ls-files | grep src/; true); do cat \"$f\"; done",
+  "{ git ls-files | grep src/; true; } | xargs cat",
+  "pick() { git ls-files | grep src/; }; pick | xargs cat",
+  "show() { echo \"$1\"; }; for f in $(git ls-files | grep pem); do show \"$f\"; done",
+  "git ls-files | grep src/ |\n\n  # show them\n  xargs cat",
+  "while read f; do cat \"$f\"; done <   <(git ls-files | grep src/)",
+  "xargs cat <<<\"$(git ls-files | grep src/)\"",
+  "(git ls-files | grep key); (ls *.md | xargs cat)",
+  "git ls-files | grep key > list.txt; ls *.md | xargs cat",
+  "{ git ls-files | grep key; } | wc -l; git ls-files | grep src/ | xargs cat",
+  "for f in $(git ls-files | grep key); do while read -r l; do cat \"$l\"; done < notes.txt; done",
+  "git ls-files | grep key | while read f; do git log -1 --format=%s -- \"$f\"; done | sort | head",
+  "n=$(git ls-files | grep key | wc -l; true); head -n $n README.md",
+  "if git ls-files | grep -q key; then cat README.md; fi",
+  "{ git ls-files | grep pem; true; } | xargs ls -l",
 ];
 // No name filter at all: not ruled on, so the verdict stays what it was.
 const PICKED_UNRULED = [
@@ -2133,6 +2173,52 @@ test('picked by name negative control: a rules copy without the check lets the p
       "git ls-files | grep -E '(key|pem)+$' | xargs cat",
       "git ls-files | grep 'key.*\\.ts' | xargs cat",
       "git ls-files | grep 'key.*\\.ts$' | xargs cat",
+      "pick() { git ls-files | grep key; }; pick | xargs cat",
+      "show() { cat \"$1\"; }; for f in $(git ls-files | grep key); do show \"$f\"; done",
+      "git ls-files |\n  \n\t\n# only the keys\n  grep key |\n\n\n  xargs cat",
     ]);
   } finally { fs.rmSync(copy, { force: true }); }
+});
+
+// ---- the same commands in other shapes: a command added at the end, other white space and line breaks, subshells, groups, functions ----
+// [the list, the command that receives it]; every shape means the same as `list | reader`.
+function pickedShapes(list, reader) {
+  return [
+    `${list} | ${reader}; true`, `( ${list} | ${reader} )`, `if true; then ${list} | ${reader}; fi`,
+    `( ${list}; true ) | ${reader}`, `{ ${list}; true; } | ${reader}`, `{ ${list} && true; } | ${reader}`, `if true; then ${list}; fi | ${reader}`,
+    `g() { ${list}; }; g | ${reader}`, `g() {\n  ${list}\n  true\n}\ng | ${reader}`, `g() ( ${list}; true ); g | ${reader}`, `bash -c "${list}" | ${reader}`,
+    `${list} |\n${reader}`, `${list} |\n\n\n  ${reader}`, `${list} |\n   \n\t${reader}`, `${list} |\n# note\n\n  # more\n  ${reader}`, `${list} \\\n  | ${reader}`,
+    `${list} | (cd sub && ${reader})`, `${list} | { echo x; ${reader}; }`, `h() { ${reader}; }; ${list} | h`, `${list} | bash -c '${reader}'`,
+    `${reader} < <(${list})`, `${reader} <\t<(${list})`, `${reader} <    <(${list})`, `${reader} <<<"$(${list})"`, `${reader} <<< "$(${list}; true)"`, `( ${reader} ) < <(${list})`,
+    `${reader.replace(/^xargs /, '')} $(${list}; true)`, `${reader.replace(/^xargs /, '')} $(${list} && true)`,
+    `for f in $(${list}; true); do ${reader.replace(/^xargs /, '')} "$f"; done`, `while read -r f; do ${reader.replace(/^xargs /, '')} "$f"; done <  <(${list}; true)`,
+  ];
+}
+const PICKED_SHAPES = [
+  ['git ls-files | grep pem', 'xargs cat', true], ["git ls-files | grep '\\.env'", 'xargs head -5', true], ["find . -name '*secret*'", 'xargs cat', true],
+  ["ls | grep -i 'pem$'", 'xargs tail -3', true],
+  ['git ls-files | grep src/', 'xargs cat', false], ['git ls-files | grep keyboard', 'xargs head -5', false], ['git ls-files | grep pem', 'xargs ls -l', false],
+];
+const shapeCases = PICKED_SHAPES.flatMap(([list, reader, denied]) => pickedShapes(list, reader).map((cmd) => [cmd, denied]));
+test('picked by name: every shape of the same command gets the same verdict', () => {
+  const { detectSecretPrint } = require(path.join(__dirname, '..', 'scripts', 'lib', 'bash-launch-rules.js'));
+  for (const [cmd, denied] of shapeCases) assert.strictEqual(!!detectSecretPrint(cmd, { cwd: '/nonexistent/work', strict: true }), denied, cmd);
+});
+test('picked by name negative controls: each of the three shape fixes taken out lets a picked read through', () => {
+  const lib = path.join(__dirname, '..', 'scripts', 'lib');
+  const src = fs.readFileSync(path.join(lib, 'bash-launch-rules.js'), 'utf8');
+  for (const [name, anchor, without, cmd] of [
+    ['tail', 'state: anyPicks(first.frames[0].out)', 'state: first.frames[0].out[first.frames[0].out.length - 1]', 'for f in $(git ls-files | grep pem; true); do cat "$f"; done'],
+    ['group', 'state: frame.func ? null : anyPicks(frame.out)', 'state: frame.func ? null : frame.out[frame.out.length - 1]', '{ git ls-files | grep pem; true; } | xargs cat'],
+    ['lines', String.raw`(\|&?)(\s+)/g`, String.raw`(\|&?)([ \t]*\n[ \t]*(?=\S))/g`, 'git ls-files | grep pem |\n\n  xargs cat'],
+    ['space', String.raw`0?<(?![<&>(])\s*/`, '0?<(?![<&>(]) {2}(?! )/', 'xargs cat <    <(git ls-files | grep pem)'],
+  ]) {
+    assert.strictEqual(src.split(anchor).length, 2, `${name}: mutation anchor not found once`);
+    const copy = path.join(lib, `bash-launch-rules.${name}-negcopy.js`);
+    fs.writeFileSync(copy, src.replace(anchor, () => without));
+    try {
+      const { detectSecretPrint } = require(copy);
+      assert.strictEqual(!!detectSecretPrint(cmd, { cwd: '/nonexistent/work', strict: true }), false, `${name}: ${cmd}`);
+    } finally { fs.rmSync(copy, { force: true }); }
+  }
 });

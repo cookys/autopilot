@@ -1954,6 +1954,15 @@ function mergePicks(list, state) {
   return out;
 }
 const pickedState = (st) => !!st && st.picks && (!st.source || st.stem);
+const NO_PICK = Object.freeze({ picks: false, stem: false, source: false });
+const PICK = Object.freeze({ picks: true, stem: false, source: false });
+// Several commands write to one stream: the stream is picked when any of them is.
+function anyPicks(states) {
+  const list = states.filter(Boolean);
+  const hot = list.filter(pickedState);
+  const source = list.length > 0 && list.every((x) => x.source);
+  return hot.length ? { picks: true, stem: hot.some((x) => x.stem), source: false } : { picks: source && list.some((x) => x.picks), stem: false, source };
+}
 // find: which names reach the listing and each -exec. Every primary is joined by "and", -o and "," open another branch, ( ) nest.
 // Returns { state, execs: [{ from, to, state }] }; a branch is a list of the name filters that hold there.
 const FIND_ARG_RE = /^-(?:i?(?:name|path|wholename|regex|lname)|type|xtype|size|user|group|uid|gid|perm|links|inum|samefile|fstype|context|used|printf|fls|fprint0?|regextype|(?:max|min)depth|[acm](?:min|time)|(?:a|c)?newer\w*)$/;
@@ -2010,12 +2019,7 @@ function findPicks(args) {
   };
   const all = parse([[]], false);
   const every = args.flatMap((a, k) => (nameTest(a) ? [{ ...pickOf(a, args[k + 1] || ''), source: false }] : []));
-  const stateOf = (alts) => {
-    const states = (unsure ? every.map((p) => [p]) : alts).map((alt) => mergePicks(alt, null));
-    const source = states.length > 0 && states.every((x) => x.source);
-    const hot = states.filter(pickedState);
-    return hot.length ? { picks: true, stem: hot.some((x) => x.stem), source: false } : { picks: source && states.some((x) => x.picks), stem: false, source };
-  };
+  const stateOf = (alts) => anyPicks((unsure ? every.map((p) => [p]) : alts).map((alt) => mergePicks(alt, null)));
   return { state: stateOf(acts ? listed : all), execs: execs.map((e) => ({ from: e.from, to: e.to, state: stateOf(e.alts) })) };
 }
 // What one pipeline stage does to the list of names: `before` is the state it receives (null when nothing is piped in).
@@ -2065,89 +2069,244 @@ function pickStage(name, args, before) {
   }
   return before;
 }
-// A pipe or a backslash at the end of a line goes on to the next one. Same length and same segments, so indexes line up.
+// A pipe or a backslash at the end of a line goes on to the next command, over blank lines too (comments are gone already).
+// Same length and same segments, so indexes line up.
 function joinedSegments(text, segs, depth = 0) {
-  const joined = text.replace(/\\\n/g, '  ').replace(/(^|[^|])(\|&?[ \t]*)\n(?=\s*\S)/g, '$1$2 ');
+  const joined = text.replace(/\\\n/g, '  ').replace(/(^|[^|])(\|&?)(\s+)/g, (m, a, b, c) => a + b + c.replace(/\n/g, ' '));
   if (joined === text) return segs;
   const out = expandSegments(joined, depth);
   return out.length === segs.length ? out : segs;
 }
-// Judge the segments of one script in order. Returns { hits: indexes of segments that print a picked file, output: is the
-// output of the last pipeline a picked list }. `vars` holds the shell variables that carry picked names.
-function pickedReads(segs, vars = new Set(), depth = 0) {
+const GROUP_END = { '{': '}', if: 'fi', while: 'done', until: 'done', for: 'done', select: 'done', case: 'esac' };
+const STDIN_FILTERS = new Set(['cat', 'head', 'tail', 'sort', 'uniq', 'tee', 'grep', 'egrep', 'rg', 'ugrep', 'sed', 'awk', 'cut', 'tr', 'tac', 'xargs']);
+// Shell words in front of the command of one segment: { ends: closed groups, opens: opened groups (each with the
+// function it is the body of), func: a function whose body has not started, body: what is left }.
+function groupWords(text) {
+  const out = { ends: [], opens: [], func: null, body: text };
+  let m;
+  while ((m = /^(\}|done|fi|esac)(?=[\s<>&)]|$)\s*/.exec(out.body))) { out.ends.push(m[1]); out.body = out.body.slice(m[0].length); }
+  if (out.ends.length) return out;
+  for (;;) {
+    m = /^(?:function\s+([\w.-]+)\s*(?:\(\s*\))?|([\w.-]+)\s*\(\s*\))\s*/.exec(out.body);
+    if (m) { out.func = m[1] || m[2]; out.body = out.body.slice(m[0].length); continue; }
+    m = /^(\{|if|while|until|for|select|case|do|then|else|elif|!)(?=\s|$)\s*/.exec(out.body);
+    if (!m) return out;
+    if (GROUP_END[m[1]]) out.opens.push({ kind: m[1], func: m[1] === '{' ? out.func : null });
+    if (m[1] === '{') out.func = null;
+    if (/^(?:for|select|case)$/.test(m[1])) return out;
+    out.body = out.body.slice(m[0].length);
+  }
+}
+// Judge the segments of one script in order. Returns { hits: indexes of segments that print a picked file, state: what the whole
+// script writes }. `vars` holds the shell variables that carry picked names, `input` is what the script reads on stdin.
+// Groups ( … ), { …; }, loops, if and case are frames: a frame reads what is piped into it and writes what any command in it writes.
+function pickedReads(segs, vars = new Set(), depth = 0, input = null, run = { left: 4000, funcs: new Map(), seen: new Map(), version: 0 }) {
+  if ((run.left -= 1) < 0) throw new Error('too many nested scripts to judge');
   const hits = new Set();
-  const states = [];
-  const script = (x) => String(x.lvl).split(':')[0];
+  const scripts = new Map();
+  const reads = []; // the stdin of each segment
+  const id = (x) => String(x.lvl).split(':')[0];
+  // The same body with the same variables, stdin and functions is judged once; a function that calls itself adds nothing.
+  const once = (what, stdin, body) => {
+    const memo = JSON.stringify([run.version, what, stdin, [...vars]]);
+    if (!run.seen.has(memo)) {
+      run.seen.set(memo, { hits: new Set(), state: null });
+      if (depth < MAX_EXPAND_DEPTH) run.seen.set(memo, pickedReads(body(), new Set(vars), depth + 1, stdin, run));
+    }
+    return run.seen.get(memo);
+  };
+  const nested = (body, stdin) => {
+    const text = rewriteProcSubst(body);
+    return once(`$ ${text}`, stdin, () => joinedSegments(text, expandSegments(text, depth + 1), depth + 1));
+  };
+  const define = (name, body) => {
+    const text = body.map((x) => x.text).join('\n');
+    if ((run.funcs.get(name) || {}).text === text) return;
+    run.funcs.set(name, { text, body });
+    run.version += 1;
+  };
   // Replace every reference to picked names in a text by PICKED; a $(…) that yields something else disappears.
   const resolve = (text) => {
     let out = text;
     for (const body of findSubstitutions(text)) {
-      const inner = executableText(body);
-      const yields = depth < MAX_EXPAND_DEPTH
-        && pickedReads(joinedSegments(inner, expandSegments(inner, depth + 1), depth + 1), new Set(vars), depth + 1).output;
+      const yields = pickedState(nested(executableText(body), null).state);
       for (const form of [`$(${body})`, `\`${body}\``]) out = out.split(form).join(yields ? PICKED : '_');
     }
     return out.replace(/\$(?:\{!?([A-Za-z_]\w*)[^}]*\}|([A-Za-z_]\w*))/g, (m, a, b) => (vars.has(a || b) ? PICKED : m));
   };
-  // The redirection behind the `done` of the loop that starts at segs[i].
-  const loopInput = (i) => {
-    for (let k = i + 1, open = 1; k < segs.length; k += 1) {
-      if (script(segs[k]) !== script(segs[i])) continue;
-      if (/^(?:(?:do|then|else|\{)\s+)*(?:for|while|until|select)\s/.test(segs[k].text)) open += 1;
-      if (/^done\b/.test(segs[k].text) && (open -= 1) === 0) return segs[k].text.slice(4);
-    }
-    return '';
+  // The stdin a redirection gives (`<<< word`, `< file`, `< <(list)`), or undefined without one.
+  const redirectedInput = (text) => {
+    const here = /<<<\s*("[^"]*"|'[^']*'|\S+)/.exec(text);
+    if (here) return here[1].includes(PICKED) ? PICK : NO_PICK;
+    const m = /(?:^|[^<\d&])0?<(?![<&>(])\s*/.exec(maskQuotes(text));
+    return m ? (/^["']?[^\s"']*\/picked\/\.env/.test(text.slice(m.index + m[0].length)) ? PICK : NO_PICK) : undefined;
   };
-  const top = segs.length ? script(segs[0]) : null;
-  let output = false;
+  const words = segs.map((seg) => groupWords(seg.text));
+  // What follows the end of each opened group (its redirections), by `segment:number of the group in it`.
+  const tails = new Map();
+  const open = new Map();
+  words.forEach((w, i) => {
+    const key = id(segs[i]);
+    if (!open.has(key)) open.set(key, []);
+    w.ends.forEach(() => { const from = open.get(key).pop(); if (from) tails.set(from, w.body); });
+    w.opens.forEach((g, n) => open.get(key).push(`${i}:${n}`));
+  });
+  const settle = (frame) => { if (frame.prev) frame.out.push(frame.prev.state); frame.prev = null; };
+  const popFrame = (frames, seg) => { // close the innermost frame; its output becomes the last command of the frame around it
+    const frame = frames.pop();
+    settle(frame);
+    const outer = frames[frames.length - 1];
+    outer.prev = { state: frame.func ? null : anyPicks(frame.out), list: seg.list, pipe: seg.pipe };
+    return frame;
+  };
   segs.forEach((seg, i) => {
-    let p = i - 1;
-    while (p >= 0 && script(segs[p]) !== script(seg)) p -= 1;
-    const piped = p >= 0 && segs[p].pipe && seg.pipe && !seg.cond && (segs[p].lvl !== seg.lvl || segs[p].list === seg.list);
-    const text = resolve(seg.text);
-    const redirected = text.replace(/<<<\s*("[^"]*"|\S+)/g, ' ').includes(`<  ${PICKED}`); // `< <(list)`, rewritten to `<  $(list)`
-    const before = piped ? states[p] : redirected ? { picks: true } : null;
-    const plain = text.replace(/^(?:(?:do|then|else|elif|if|while|until|\{|!|\()\s+)+/, '');
-    const here = /<<<\s*("[^"]*"|\S+)/.exec(text);
-    const fed = pickedState(before) || (!!here && here[1].includes(PICKED));
+    const key = id(seg);
+    if (!scripts.has(key)) { // a `bash -c` or $(…) body reads the stdin of the command it belongs to
+      let owner = i - 1;
+      while (owner >= 0 && segs[owner].sourceDepth >= seg.sourceDepth) owner -= 1;
+      scripts.set(key, { frames: [{ lvl: null, input: i === 0 ? input : owner >= 0 ? reads[owner] : null, out: [], prev: null }], last: null, func: null });
+    }
+    const script = scripts.get(key);
+    const { frames } = script;
+    const w = words[i];
+    const base = String(segs[i].lvl).endsWith(':0');
+    // Leave the ( … ) that ended in front of this segment, enter the ones that start here.
+    let left = false;
+    const parens = () => frames.filter((x) => x.lvl);
+    while (parens().length && (base || !parens().some((x) => x.lvl === seg.lvl)) && parens()[parens().length - 1].lvl !== seg.plvl) {
+      while (!frames[frames.length - 1].lvl) popFrame(frames, script.last);
+      popFrame(frames, script.last);
+      left = true;
+    }
+    while (parens().some((x) => x.lvl === seg.lvl) && parens()[parens().length - 1].lvl !== seg.lvl) {
+      while (!frames[frames.length - 1].lvl) popFrame(frames, script.last);
+      popFrame(frames, script.last);
+      left = true;
+    }
+    script.last = seg;
+    let cur = frames[frames.length - 1];
+    if (left && /^\d*[<>]/.test(seg.text) && cur.prev && cur.prev.list === seg.list && !commandPosition(seg.text, { decode: true }).head) {
+      cur.prev.pipe = seg.pipe; // the redirections of the ( … ) that just ended
+      reads[i] = null;
+      return;
+    }
+    if (w.ends.length) {
+      for (const end of w.ends) {
+        let n = frames.length - 1;
+        while (n > 0 && !frames[n].lvl && GROUP_END[frames[n].kind] !== end) n -= 1;
+        if (n <= 0 || frames[n].lvl) continue;
+        while (frames.length > n + 1) popFrame(frames, seg);
+        const frame = popFrame(frames, seg);
+        if (frame.func) define(frame.func, [{ ...segs[frame.from], text: frame.text || ':' }, ...segs.slice(frame.from + 1, i)]);
+      }
+      reads[i] = null;
+      return;
+    }
+    const piped = !!cur.prev && cur.prev.pipe && seg.pipe && !seg.cond && cur.prev.list === seg.list;
+    let stdin = piped ? cur.prev.state || NO_PICK : cur.input;
+    if (piped) cur.prev = null; else settle(cur);
+    let direct = piped;
+    const enter = (frame, tail) => {
+      const redirected = tail ? redirectedInput(resolve(tail)) : undefined;
+      if (redirected !== undefined) stdin = redirected;
+      cur = { lvl: null, input: stdin, out: [], prev: null, ...frame };
+      frames.push(cur);
+      direct = false;
+    };
+    if (!base && !parens().some((x) => x.lvl === seg.lvl)) {
+      const next = segs.find((x, k) => k > i && x.lvl === seg.plvl);
+      const tail = next && /^\d*</.test(next.text) ? next.text : '';
+      if (!String(seg.plvl).endsWith(':0') && !parens().some((x) => x.lvl === seg.plvl)) enter({ lvl: seg.plvl }, '');
+      enter({ lvl: seg.lvl }, tail);
+    }
+    w.opens.forEach(({ kind, func: own }, n) => {
+      const func = own || (kind === '{' ? script.func : null);
+      if (func) stdin = null;
+      enter({ kind, func, from: i, text: w.body }, tails.get(`${i}:${n}`));
+      if (func) script.func = null;
+    });
+    if (w.func) script.func = w.func;
+    // The command itself.
+    if (script.func && w.body.startsWith('(')) { // name() ( … )
+      define(script.func, expandSegments(w.body.slice(1, closeParen(w.body, 1) < 0 ? undefined : closeParen(w.body, 1)), depth + 1));
+      script.func = null;
+      reads[i] = null;
+      return;
+    }
+    const text = resolve(w.body);
+    const redirected = redirectedInput(text);
+    if (redirected !== undefined) { stdin = redirected; direct = true; }
+    reads[i] = stdin;
+    const done = (state) => { // names written to a file do not reach the pipe
+      const toFile = /(?:^|[^\d&<>])(?:1|&)?>>?\|?(?![>&(])/.test(maskQuotes(text));
+      cur.prev = { state: toFile ? null : state, list: seg.list, pipe: seg.pipe };
+    };
+    if (w.body.startsWith('(')) { // `do ( … )`, `{ ( … )`: one segment for the lexer
+      const end = closeParen(w.body, 1);
+      const sub = nested(w.body.slice(1, end < 0 ? undefined : end), stdin);
+      if (sub.hits.size) hits.add(i);
+      done(sub.state);
+      return;
+    }
     const mark = (name, on) => { if (on) vars.add(name); else vars.delete(name); };
-    const loop = /^(?:for|select)\s+([A-Za-z_]\w*)\s+in\s([\s\S]*)$/.exec(plain);
-    const assign = /^(?:(?:export|local|declare|readonly|typeset)\s+(?:-\w+\s+)*)?([A-Za-z_]\w*)\+?=(\S*|\s{2,}[\s\S]*)$/.exec(plain); // name=(…) arrives as `name=  …`
-    if (loop) mark(loop[1], loop[2].includes(PICKED));
-    else if (assign) mark(assign[1], assign[2].includes(PICKED));
+    const loop = /^(?:for|select)\s+([A-Za-z_]\w*)\s+in\s([\s\S]*)$/.exec(text);
+    const assign = /^(?:(?:export|local|declare|readonly|typeset)\s+(?:-\w+\s+)*)?([A-Za-z_]\w*)\+?=(\S*|\s{2,}[\s\S]*)$/.exec(text); // name=(…) arrives as `name=  …`
+    if (loop || assign) {
+      const [, name, value] = loop || assign;
+      mark(name, value.includes(PICKED));
+      done(null);
+      return;
+    }
     const { head, rest } = commandPosition(text.replace(/<<<\s*("[^"]*"|\S+)/, ' ').replace(/(\s--(?:max-(?:args|procs|lines|chars)|delimiter|arg-file))\s+(?=\S)/g, '$1='),
       { retain: SECRET_RETAIN, decode: true });
     const name = path.posix.basename(head || '');
+    const fed = pickedState(stdin);
     if (['read', 'mapfile', 'readarray'].includes(name)) {
-      const names = rest.filter((w) => /^[A-Za-z_]\w*$/.test(w));
-      const on = fed || rest.includes(PICKED) || (/^(?:(?:do|then|else|\{)\s+)*(?:while|until)\s/.test(text) && resolve(loopInput(i)).includes(PICKED));
-      (names.length ? names : [name === 'read' ? 'REPLY' : 'MAPFILE']).forEach((n) => mark(n, on));
+      const names = rest.filter((x) => /^[A-Za-z_]\w*$/.test(x));
+      (names.length ? names : [name === 'read' ? 'REPLY' : 'MAPFILE']).forEach((n) => mark(n, fed));
+      done(null);
+      return;
     }
-    const judge = (words) => words.length > 0 && secretInvocation(words, depth + 1);
-    const inScript = (w) => w.replace(/\$(?:[@*0-9]|\{[@*0-9]\})/g, PICKED);
+    const judge = (list) => list.length > 0 && secretInvocation(list, depth + 1);
+    const inScript = (x) => x.replace(/\$(?:[@*0-9]|\{[@*0-9]\})/g, PICKED);
+    const hasPick = rest.some((x) => x.includes(PICKED));
     const xargs = /(?:^|[\s/])(?:xargs|parallel)\s/.exec(maskQuotes(text));
-    let state = pickStage(name, rest, before);
+    let state = pickStage(name, rest, direct || STDIN_FILTERS.has(name) ? stdin : null);
     if (xargs) {
       state = null; // the output of the command xargs runs; echo, ls and the like still print names
       if (fed && head) {
         const option = /\s(?:-I\s*|-i|--replace=)([^\s'"]+|'[^']*'|"[^"]*")/.exec(text.slice(xargs.index));
-        const token = option ? dequote(option[1]) : '{}';
-        const replaces = !!option || /\s(?:-i|--replace)\s/.test(text.slice(xargs.index)) || (/parallel/.test(xargs[0]) && rest.some((w) => w.includes('{}')));
-        const words = [head, ...(replaces ? rest.map((w) => w.split(token).join(PICKED)) : [...rest, PICKED])].map(inScript);
-        if (judge(words)) hits.add(i);
+        const mark1 = option ? dequote(option[1]) : '{}';
+        const replaces = !!option || /\s(?:-i|--replace)\s/.test(text.slice(xargs.index)) || (/parallel/.test(xargs[0]) && rest.some((x) => x.includes('{}')));
+        if (judge([head, ...(replaces ? rest.map((x) => x.split(mark1).join(PICKED)) : [...rest, PICKED])].map(inScript))) hits.add(i);
         const names = SECRET_GREP.has(name) && (grepScope(name, rest) || {}).names;
-        if (names || ['echo', 'printf', 'ls', 'realpath', 'readlink', 'dirname', 'basename'].includes(name)) state = before || { picks: true };
+        if (names || ['echo', 'printf', 'ls', 'realpath', 'readlink', 'dirname', 'basename'].includes(name)) state = stdin;
       }
+    } else if (run.funcs.has(name)) {
+      const { body } = run.funcs.get(name);
+      const sub = once(`f ${hasPick} ${name}`, stdin, () => body.map((x) => (hasPick ? { ...x, text: inScript(x.text) } : x)));
+      if (sub.hits.size) hits.add(i);
+      state = sub.state;
+    } else if (RM_SHELL_NAMES.has(name)) {
+      const k = rest.findIndex((a) => /^-[a-zA-Z]*c[a-zA-Z]*$/.test(a));
+      const body = k >= 0 ? rest[k + 1] || '' : '';
+      const sub = body ? nested(executableText(hasPick ? inScript(body) : body), stdin) : null;
+      if (sub && sub.hits.size) hits.add(i);
+      if (hasPick && judge([head, ...rest.map(inScript)])) hits.add(i);
+      state = sub && sub.state;
     } else if (name === 'find') {
       for (const e of findPicks(rest).execs) {
-        if (pickedState(e.state) && judge(rest.slice(e.from, e.to).map((w) => inScript(w.split('{}').join(PICKED))))) hits.add(i);
+        if (pickedState(e.state) && judge(rest.slice(e.from, e.to).map((x) => inScript(x.split('{}').join(PICKED))))) hits.add(i);
       }
-    } else if (head && text !== seg.text && rest.some((w) => w.includes(PICKED)) && judge([head, ...rest])) hits.add(i);
-    if (rest.includes(PICKED) && ['echo', 'printf', 'ls'].includes(name)) state = { picks: true };
-    states[i] = state;
-    if (script(seg) === top) output = pickedState(state);
+    } else if (head && hasPick && judge([head, ...rest])) hits.add(i);
+    if (rest.includes(PICKED) && ['echo', 'printf', 'ls', 'sort', 'uniq', 'comm', 'cut', 'paste', 'shuf'].includes(name)) state = PICK;
+    done(state);
   });
-  return { hits, output };
+  const first = segs.length ? scripts.get(id(segs[0])) : null;
+  if (!first) return { hits, state: null };
+  while (first.frames.length > 1) popFrame(first.frames, first.last);
+  settle(first.frames[0]);
+  return { hits, state: anyPicks(first.frames[0].out) };
 }
 function detectSecretPrint(cmd, opts) {
   try {

@@ -77,7 +77,7 @@ const RUNNER_ALIASES = Object.freeze({
   'grok-cli': { runner: 'grok' },
   agyclaude: { runner: 'agy' },
   hydrogen: { runner: 'agy', defaultModel: 'gemini-4-hydrogen-high' },
-  carbon: { runner: 'agy', defaultModel: 'gemini-4-carbon-high' },
+  carbon: { runner: 'agy', defaultModel: 'gemini-4-neon-high' },
   glm: { runner: 'cc-shim', endpoint: 'glm' },
   minimax: { runner: 'cc-shim', endpoint: 'minimax' },
   deepseek: { runner: 'anthropic-compatible', endpoint: 'deepseek' },
@@ -85,7 +85,7 @@ const RUNNER_ALIASES = Object.freeze({
 });
 const MODEL_ALIASES = Object.freeze({
   hydrogen: 'gemini-4-hydrogen-high',
-  carbon: 'gemini-4-carbon-high',
+  carbon: 'gemini-4-neon-high',
   astra: 'gpt-6.3-astra', // rollback: set back to 'gpt-6.2-astra'
 });
 const CLAUDE_CLI_ALIASES = new Set(SEAT_CLAUDE_ALIASES);

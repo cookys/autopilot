@@ -1896,19 +1896,26 @@ function secretText(cmd, depth = 0, hookCwd = null, named = () => namesCredentia
 const PICKED = '/picked/.env';
 const PICK_HINT_RE = /\b(?:xargs|parallel|read|mapfile|readarray)\b|-(?:exec|ok)|\$\(|`|\/picked\/\.env/;
 // The word stands alone: behind a non-letter or a usual compound (clientSecret, api_key), and not glued to more of a longer word.
+// secret_config still counts; token_count and key_map are ordinary code names.
 const pickWord = (words) => new RegExp('(?:^|[^a-z]|api|app|private|ssh|access|auth|refresh|bearer|deploy|sign|signing|master|session|client|host|service|user)'
-  + `(?:${words})(?=$|[^a-z0-9_/-])|(?:^|[^a-z])(?:secret|credential)s?/`, 'i');
+  + `(?:(?:${words})(?=$|[^a-z0-9_/-])|(?:secret|credential)s?[_-])|(?:^|[^a-z])(?:secret|credential)s?/`, 'i');
 const PICK_WORD_RE = pickWord('(?:key|secret|token|credential)s?|pem|env|creds?|passwd|passwords?|p12|pfx|jks|netrc|pgpass|id_(?:rsa|dsa|ecdsa|ed25519)');
 const PICK_STEM_RE = pickWord('(?:secret|credential)s?');
 // Name, and the same name with the credential word reversed: a pattern that takes both does not pick by that word.
 const PICK_SAMPLES = [['.', 'env', ''], ['server.', 'key', ''], ['api_', 'key', '.txt'], ['', 'keys', '.json'], ['', 'secret', ''], ['', 'secrets', '.json'],
   ['', 'token', ''], ['', 'tokens', '.json'], ['auth-', 'token', '.txt'], ['server.', 'pem', ''], ['', 'credentials', ''], ['', 'id_rsa', '']];
 const SOURCE_END_RE = new RegExp(`\\.(?:${SOURCE_EXT}|[({]${SOURCE_EXT}(?:[|,]${SOURCE_EXT})*[)}])\\$?$`, 'i');
+// A pattern from the command is run against the samples only when it cannot backtrack for long: no quantified group, no {n,m},
+// no back reference, and few quantifiers and alternatives. Any other pattern is judged by its literal text alone.
+function cheapPattern(src) {
+  const bare = src.replace(/\\[1-9k]/g, '{').replace(/\\[\s\S]/g, '_').replace(/\(\?:/g, '(');
+  return src.length <= 256 && !/[{]|\)[*+?]/.test(bare) && (bare.match(/[*+?|]/g) || []).length <= 5;
+}
 // Judge one name filter: { picks, stem, source }. source: it keeps program source and documents only. stem: it picks by the
 // word secret or credential, which stays a credential file even with a source extension (secrets.py).
-function namePick(text, regex, glob) {
+function namePick(regex, glob) {
   const re = (src) => { try { return new RegExp(src, 'i'); } catch { return null; } };
-  const r = text.length <= 256 ? re(glob ? `^(?:${regex})$` : regex) : null;
+  const r = cheapPattern(regex) ? re(glob ? `^(?:${regex})$` : regex) : null;
   const literal = regex.replace(/\\[A-Za-z<>]/g, ' ').replace(/\\/g, '');
   const picks = PICK_WORD_RE.test(literal) || !!r && PICK_SAMPLES.some(([a, w, b]) => {
     const m = r.exec(a + w + b);
@@ -1924,13 +1931,13 @@ function grepPick(pattern, fixed, extended) {
   const esc = /[.*+?^${}()|[\]\\]/g;
   const js = fixed ? pattern.replace(esc, '\\$&')
     : (extended ? pattern : pattern.replace(/\\([|(){}+?])|([|(){}+?])/g, (m, a, b) => a || `\\${b}`)).replace(/\[:(?:alpha|alnum|lower|upper):\]/g, 'a-z');
-  return namePick(pattern, js, false);
+  return namePick(js, false);
 }
 function globPick(word) {
   const base = path.posix.basename(word);
   const js = base.replace(/[.+^$()|\\]/g, '\\$&').replace(/\{([^{}]*)\}/g, (m, a) => `(${a.replace(/,/g, '|')})`)
     .replace(/\*+/g, '.*').replace(/\?/g, '.').replace(/\[!/g, '[^');
-  const out = namePick(base, js, true);
+  const out = namePick(js, true);
   return { ...out, picks: /[*?[{]/.test(base) ? out.picks : secretPath(word) };
 }
 // All filters hold together: one of them picks, and none keeps source only (unless secrets.<ext> still gets through).
@@ -1948,7 +1955,7 @@ const pickedState = (st) => !!st && st.picks && (!st.source || st.stem);
 const FIND_ARG_RE = /^-(?:i?(?:name|path|wholename|regex|lname)|type|xtype|size|user|group|uid|gid|perm|links|inum|samefile|fstype|context|used|printf|fls|fprint0?|regextype|(?:max|min)depth|[acm](?:min|time)|(?:a|c)?newer\w*)$/;
 function findPicks(args) {
   const nameTest = (a) => /^-i?(?:name|path|wholename|regex)$/.test(a);
-  const pickOf = (a, v) => (/regex$/.test(a) ? namePick(v, v, false) : globPick(v));
+  const pickOf = (a, v) => (/regex$/.test(a) ? namePick(v, false) : globPick(v));
   const execs = [];
   const listed = [];
   let acts = false;
@@ -2018,7 +2025,7 @@ function pickStage(name, args, before) {
   };
   if (name === 'ls' || name === 'echo' || name === 'printf') return globs(operands);
   if (name === 'git') return args.includes('ls-files') || args.includes('--name-only') ? globs(operands.slice(operands.indexOf('ls-files') + 1)) : null;
-  if (name === 'fd' || name === 'fdfind') return mergePicks(operands.slice(0, 1).map((p) => namePick(p, p, false)), null);
+  if (name === 'fd' || name === 'fdfind') return mergePicks(operands.slice(0, 1).map((p) => namePick(p, false)), null);
   if (name === 'rg' && args.includes('--files')) {
     return globs(args.flatMap((a, k) => (/^(?:-g|--i?glob)$/.test(a) ? [args[k + 1] || ''] : /^(?:-g.|--i?glob=)/.test(a) ? [a.replace(/^(?:-g|--i?glob=)/, '')] : []))
       .filter((g) => !g.startsWith('!')));
@@ -2038,7 +2045,7 @@ function pickStage(name, args, before) {
   if (name === 'awk' || name === 'sed') {
     const program = operands[0] || '';
     if (name === 'sed' && !/^\s*\//.test(program)) return before;
-    const found = [...program.replace(/!\s*~?\s*\/(?:[^/\\]|\\.)*\/|\/(?:[^/\\]|\\.)*\/I?!/g, '').matchAll(/\/((?:[^/\\]|\\.)+)\//g)].map((m) => m[1]);
+    const found = [...program.replace(/!\s*(?:~\s*)?\/(?:[^/\\]|\\.)*\/|\/(?:[^/\\]|\\.)*\/I?!/g, '').matchAll(/\/((?:[^/\\]|\\.)+)\//g)].map((m) => m[1]);
     return mergePicks(found.map((p) => grepPick(p, false, name === 'awk')), before);
   }
   return before;

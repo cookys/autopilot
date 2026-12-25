@@ -1955,6 +1955,14 @@ const PICKED_DENIED = [
   "find . \\( -name '*.key' -or -name '*.md' \\) -a -type f -print0 | xargs -0 cat",
   "git ls-files \\\n  | grep -i key \\\n  | xargs cat",
   "x=$(git ls-files |\n grep -i key |\n xargs cat)",
+  "git ls-files | grep secret_config | xargs cat",
+  "git ls-files | grep -i credentials_backup | xargs head -5",
+  "git ls-files | grep secret-config | xargs cat",
+  "find . -name '*secret_config*' -exec cat {} \\;",
+  "git ls-files '*.ts' | grep secret_config | xargs cat",
+  "git ls-files | grep -E '(key|pem)+$' | xargs cat",
+  "find . -regex '.*\\(key\\)+' -exec cat {} \\;",
+  "git ls-files | grep -E '(.*/)?api_key(\\.txt)?$' | xargs cat",
 ];
 const PICKED_ALLOWED = [
   "git ls-files | grep -i key",
@@ -2018,6 +2026,23 @@ const PICKED_ALLOWED = [
   "git ls-files | grep -i key | xargs bash -c 'for f in \"$@\"; do echo \"$f\"; done' _",
   "xargs ls -l < <(git ls-files | grep -i key)",
   "files=($(git ls-files | grep -i key)); echo \"${#files[@]}\"; cat README.md",
+  "git ls-files | grep token_count | xargs cat",
+  "git ls-files | grep key_file | xargs cat",
+  "git ls-files | grep key_map | xargs cat",
+  "git ls-files | grep SecretRoomScene | xargs cat",
+  "git ls-files | grep -E '(.*){100}X' | xargs cat",
+  "git ls-files | grep -E '(a+)+$' | xargs cat",
+  "git ls-files | grep -E '(.)(.)\\1\\2X' | xargs cat",
+  "git ls-files | grep '\\(.*\\)\\{100\\}X' | xargs cat",
+  "git ls-files | grep '.*.*.*.*.*.*.*.*.*.*.*.*.*.*.*.*.*.*.*.*.*.*.*.*.*.*.*.*.*.*X' | xargs cat",
+  "git ls-files | grep -E '.?.?.?.?.?.?.?.?.?.?.?.?.?.?.?.?.?.?.?.?.?.?.?.?.?.?.?.?.?.?X' | xargs cat",
+  "git ls-files | grep -E '(.|.|.|.)(.|.|.|.)(.|.|.|.)(.|.|.|.)(.|.|.|.)(.|.|.|.)(.|.|.|.)(.|.|.|.)(.|.|.|.)(.|.|.|.)(.|.|.|.)(.|.|.|.)(.|.|.|.)X' | xargs cat",
+  "find . -regex '\\(.*\\)*X' -exec cat {} \\;",
+  "find . -regextype posix-extended -regex '(.*){100}X' | xargs cat",
+  "find . -name '*?*?*?*?*?*?*?*?*?*?*?*?*?*?*?*?*X' | xargs cat",
+  "git ls-files '*?*?*?*?*?*?*?*?*?*?*?*?*?*?*?*?*X' | xargs cat",
+  "git ls-files | awk '/(.*)(.*)(.*)(.*)(.*)(.*)(.*)(.*)(.*)(.*)(.*)(.*)(.*)(.*)(.*)(.*)X/' | xargs cat",
+  "fd '(a+)+$' | xargs cat",
 ];
 // No name filter at all: not ruled on, so the verdict stays what it was.
 const PICKED_UNRULED = [
@@ -2038,6 +2063,21 @@ test('picked by name, then printed: denied; lists of names and unrelated picks p
   // Through the hook as well: one denied, one allowed.
   assert.match(run(PICKED_DENIED[0]).reason, /secret-print/);
   assert.strictEqual(run(PICKED_ALLOWED[0]).deny, false);
+});
+test('picked by name: a pattern that backtracks without end is never run, and is judged within 50 ms', () => {
+  const { detectSecretPrint } = require(path.join(__dirname, '..', 'scripts', 'lib', 'bash-launch-rules.js'));
+  const judge = (cmd) => !!detectSecretPrint(cmd, { cwd: '/nonexistent/work', strict: true });
+  judge(PICKED_DENIED[0]); // load and warm up
+  for (const [pattern, want] of [['(.*){100}X', false], ['(a+)+$', false], ['(key|pem)+$', true]]) {
+    const cmd = `git ls-files | grep -E '${pattern}' | xargs cat`;
+    let best = Infinity; // the fastest of three: a busy host must not turn this red
+    for (let i = 0; i < 3 && best >= 50; i += 1) {
+      const t = process.hrtime.bigint();
+      assert.strictEqual(judge(cmd), want, cmd);
+      best = Math.min(best, Number(process.hrtime.bigint() - t) / 1e6);
+    }
+    assert.ok(best < 50, `${pattern}: ${best} ms`);
+  }
 });
 test('picked by name negative control: a rules copy without the check lets the picked reads through', () => {
   const lib = path.join(__dirname, '..', 'scripts', 'lib');

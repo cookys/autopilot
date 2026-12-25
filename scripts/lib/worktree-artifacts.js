@@ -21,13 +21,14 @@
 //     config false/0/"off") keeps everything as `disabled`; unset everywhere is the same
 //     no-clean `disabled` state; only an explicit on (env 1/on/true/yes or config
 //     true/1/"on") enables the clean.
-//   - the run record (opts.runId non-empty): the dispatch record for THIS run — the manifest
+//   - the run record (ALWAYS on): the dispatch record for THIS run — the manifest
 //     or result JSON the caller points --record at — must carry this run's run_id AND a
-//     worktree path that, resolved to a real path, is exactly the target worktree. An
-//     unreadable or unparsable record, a missing run_id/worktree field, or a mismatch keeps
-//     everything as `not_this_run`: only the worktree this dispatch itself created is ever
-//     cleaned. Without opts.runId the module is usable outside a dispatch and the record
-//     gate does not run.
+//     worktree path that, resolved to a real path, is exactly the target worktree. The
+//     gate always runs: BOTH the run id and the record file must be present. A missing
+//     run id, a missing record file, an unreadable or unparsable record, a missing
+//     run_id/worktree field, or a mismatch keeps everything as `not_this_run`: only the
+//     worktree this dispatch itself created is ever cleaned. There is no
+//     outside-a-dispatch backdoor — without both, nothing is ever cleaned.
 //
 // A candidate directory is removed only when EVERY leg holds; if any leg fails (or cannot
 // be read) the directory is kept and the failing leg becomes its reason. Legs, in order:
@@ -48,15 +49,23 @@
 //     classification (reuse, not re-implementation), with this policy on its unknowns:
 //     a definite user keeps it (in_use) — including a configured root query answering
 //     "in use"; an own-account process whose open-file list cannot be read passes only if
-//     its working directory is readable AND outside the tree (an unreadable cwd keeps it,
-//     proc_cwd_unreadable; a cwd inside the tree keeps it as in_use); a process that exited
-//     mid-check (a gone cwd read) is not "unreadable" and is tolerated; an unreadable
-//     root-process unknown is tolerated too (the list is proven re-creatable, so a wrong
-//     deletion costs one rebuild); any other unknown — an unreadable uid, an unexcludable
-//     other-account process, a failed snapshot — keeps it (use_unknown).
+//     its working directory is readable AND outside the WHOLE worktree (the tree root
+//     counts as inside — a process sitting anywhere in this tree keeps the directory as
+//     in_use); an unreadable cwd keeps it (proc_cwd_unreadable) EXCEPT the three PM-ruled
+//     system processes — a --user systemd, its (sd-pam) child and an ssh-agent, each with
+//     an exact comm, both uids this account and a start at least 2 s before the tree's
+//     birth (PM 01MAPWPZ5): an unexcluded one is kept with its name and pid listed in the
+//     kept entry; a process that exited mid-check (a gone cwd read) is not "unreadable"
+//     and is tolerated; an unreadable root-process unknown is tolerated too (the list is
+//     proven re-creatable, so a wrong deletion costs one rebuild); any other unknown — an
+//     unreadable uid, an unexcludable other-account process, a failed snapshot — keeps it
+//     (use_unknown).
 // Deletion is fs.rmSync on the resolved absolute path, re-verified right before removal to
-// still sit under the worktree and still not be a symlink. Synchronous and exception-free:
-// cleanArtifacts never throws; an unexpected error keeps what it has not yet removed.
+// still sit under the worktree and still not be a symlink, and STILL passing the same
+// process-in-use leg on a FRESH scan (never the initial snapshot): a process that entered
+// the tree after the judgment, or whose cwd became unreadable in the window, keeps the
+// directory. Synchronous and exception-free: cleanArtifacts never throws; an unexpected
+// error keeps what it has not yet removed.
 //
 // The caller (dispatch-hetero.sh) keeps its own "not a reused worktree" stand-downs — a
 // --reuse-worktree tree and a lane-pipe tree are never handed to this module — so the
@@ -217,17 +226,25 @@ function readCleanSwitch() {
   return false;
 }
 
-// The run-record gate: the dispatch record for THIS run (the manifest, or the result
-// JSON, at recordFile) must carry exactly this run's run_id and a worktree path that,
-// resolved to a real path, is exactly the target worktree. Only the worktree this
-// dispatch itself created is ever cleaned. Any missing piece — unreadable file, bad
-// JSON, missing run_id/worktree field, a path that does not resolve, a mismatch —
-// is a refusal, never a guess.
+// The dispatch record at recordFile, parsed once. null when the file is missing,
+// unreadable, unparsable, or not a plain object — a refusal, never a guess.
+function readRecord(recordFile) {
+  if (!recordFile) return null;
+  let rec;
+  try { rec = JSON.parse(fs.readFileSync(recordFile, 'utf8')); } catch { return null; }
+  return rec && typeof rec === 'object' && !Array.isArray(rec) ? rec : null;
+}
+
+// The run-record gate: the record must carry exactly this run's run_id and a worktree
+// path that, resolved to a real path, is exactly the target worktree. Only the worktree
+// this dispatch itself created is ever cleaned. Any missing piece — no run id, no record
+// file, unreadable file, bad JSON, missing run_id/worktree field, a path that does not
+// resolve, a mismatch — is a refusal, never a guess. The gate ALWAYS runs: there is no
+// no-runId backdoor that skips it.
 function recordMatches(worktree, runId, recordFile) {
   if (!runId || !recordFile) return false;
-  let rec;
-  try { rec = JSON.parse(fs.readFileSync(recordFile, 'utf8')); } catch { return false; }
-  if (!rec || typeof rec !== 'object' || Array.isArray(rec)) return false;
+  const rec = readRecord(recordFile);
+  if (!rec) return false;
   if (typeof rec.run_id !== 'string' || rec.run_id !== runId) return false;
   if (typeof rec.worktree !== 'string' || rec.worktree.trim() === '') return false;
   let a;
@@ -235,6 +252,19 @@ function recordMatches(worktree, runId, recordFile) {
   try { a = fs.realpathSync(worktree); } catch { return false; }
   try { b = fs.realpathSync(rec.worktree); } catch { return false; }
   return a === b;
+}
+
+// The dispatch record's start time (epoch seconds — the manifest's started_epoch): the
+// moment this dispatch began, i.e. when the worktree it created came into being. The
+// system-process exclusion compares a process's start time against it. null when the
+// record carries no usable positive integer — the exclusion's birth proof then fails
+// closed and the exclusion cannot apply.
+function recordStartEpoch(recordFile) {
+  const rec = readRecord(recordFile);
+  if (!rec) return null;
+  const v = rec.started_epoch;
+  const n = typeof v === 'string' ? Number(v) : v;
+  return Number.isSafeInteger(n) && n > 0 ? n : null;
 }
 
 // The process's working directory, via safe-delete's established reader (same
@@ -245,28 +275,148 @@ function procCwd(procRoot, pid) {
   return SAFE_DELETE.procCwdState(procRoot, pid);
 }
 
+// ---- the PM-ruled system-process exclusion (PM 01MAPWPZ5 ruling) ----
+// An own-account process whose working directory cannot be read keeps the tree
+// (proc_cwd_unreadable) — EXCEPT three kinds of system processes, treated as NOT using
+// the tree when EVERY one of these holds; any single condition unmet or unreadable
+// keeps the directory as proc_cwd_unreadable, with the process's name and pid listed in
+// the kept entry:
+//   - the program name (/proc/<pid>/comm) is EXACTLY `systemd`, `(sd-pam)` or
+//     `ssh-agent`;
+//   - the real AND the effective uid are both this account;
+//   - it started at least 2 seconds before this worktree came into being: its start time
+//     is /proc/<pid>/stat field 22 turned into seconds with /proc/stat's btime (the name
+//     field 2 may hold spaces and parentheses, so the fields are taken from after the
+//     LAST ')'); the tree's birth is this dispatch record's start time — an unreadable
+//     time, or a gap under 2 seconds, fails the condition;
+//   - a `systemd` is a USER session manager: `--user` is among its cmdline args;
+//   - a `(sd-pam)`'s parent process is such an approved `--user` systemd.
+// No process pid is ever hard-coded here. Once the ap-dir-users process-probe root shim
+// is installed, ask it first and delete this whole exclusion.
+
+// /proc/<pid>/comm trimmed (the kernel's comm may carry a trailing newline), or null
+// when unreadable.
+function procComm(procRoot, pid) {
+  try {
+    return fs.readFileSync(path.join(procRoot, String(pid), 'comm'), 'utf8').trim();
+  } catch { return null; }
+}
+
+// The cmdline args (NUL-separated, empties dropped), or null when unreadable.
+function procCmdlineArgs(procRoot, pid) {
+  try {
+    const raw = fs.readFileSync(path.join(procRoot, String(pid), 'cmdline'), 'utf8');
+    return raw.split('\0').filter((a) => a !== '');
+  } catch { return null; }
+}
+
+// The system boot time (epoch seconds) from <procRoot>/stat's btime line, or null.
+function procBtime(procRoot) {
+  try {
+    const m = /^btime\s+(\d+)\s*$/m.exec(fs.readFileSync(path.join(procRoot, 'stat'), 'utf8'));
+    if (!m) return null;
+    const n = Number(m[1]);
+    return Number.isSafeInteger(n) && n > 0 ? n : null;
+  } catch { return null; }
+}
+
+// USER_HZ: /proc/<pid>/stat field 22 counts 100 Hz clock ticks on the mainstream Linux
+// architectures (x86_64, arm64, ...). A process's start epoch is btime + ticks / USER_HZ.
+const USER_HZ = 100;
+
+// Is `pid` an approved `--user` systemd session manager — exact comm, BOTH uids this
+// account, started at least 2 seconds before the tree's birth? Read straight from the
+// proc root (a (sd-pam)'s parent is not necessarily in the process snapshot). Any
+// unreadable or failing leg is "no".
+function approvedUserSystemd(procRoot, pid, wtBorn) {
+  const myUidVal = myUid();
+  if (typeof pid !== 'number' || pid <= 0 || myUidVal == null) return false;
+  if (procComm(procRoot, pid) !== 'systemd') return false;
+  let uids;
+  try {
+    const m = /^Uid:\s+(\d+)\s+(\d+)/m.exec(fs.readFileSync(path.join(procRoot, String(pid), 'status'), 'utf8'));
+    if (!m) return false;
+    uids = { real: Number(m[1]), eff: Number(m[2]) };
+  } catch { return false; }
+  if (uids.real !== myUidVal || uids.eff !== myUidVal) return false;
+  let startTime;
+  try {
+    const text = fs.readFileSync(path.join(procRoot, String(pid), 'stat'), 'utf8');
+    // Field 2 (the name) may hold spaces and parentheses: take the fields from after the
+    // LAST closing paren. Field 22 (start time) is index 19 of that slice.
+    const close = text.lastIndexOf(')');
+    if (close < 0) return false;
+    startTime = Number(text.slice(close + 2).trim().split(/\s+/)[19]);
+  } catch { return false; }
+  if (!Number.isSafeInteger(startTime) || startTime < 0) return false;
+  const btime = procBtime(procRoot);
+  if (btime == null) return false;
+  if (wtBorn == null || wtBorn - (btime + startTime / USER_HZ) < 2) return false;
+  const args = procCmdlineArgs(procRoot, pid);
+  return Array.isArray(args) && args.includes('--user');
+}
+
+// The exclusion itself, for one snapshot process whose cwd just proved unreadable. Every
+// condition must hold and be readable; any miss is "not excluded".
+function systemProcessExcluded(procRoot, proc, wtBorn) {
+  const myUidVal = myUid();
+  if (myUidVal == null) return false;
+  const comm = procComm(procRoot, proc.pid);
+  if (comm !== 'systemd' && comm !== '(sd-pam)' && comm !== 'ssh-agent') return false;
+  // Real AND effective uid are both this account (an unreadable uid fails).
+  if (!proc.uids || proc.uids.real !== myUidVal || proc.uids.eff !== myUidVal) return false;
+  // Started at least 2 seconds before the worktree came into being (the record's start
+  // time). An unreadable start time, an unreadable btime, a missing tree birth, or a gap
+  // under 2 seconds fails.
+  if (proc.startTime == null) return false;
+  const btime = procBtime(procRoot);
+  if (btime == null || wtBorn == null) return false;
+  if (wtBorn - (btime + proc.startTime / USER_HZ) < 2) return false;
+  if (comm === 'systemd') {
+    const args = procCmdlineArgs(procRoot, proc.pid);
+    return Array.isArray(args) && args.includes('--user');
+  }
+  if (comm === '(sd-pam)') {
+    const ppid = proc.stat && Number.isSafeInteger(proc.stat.ppid) ? proc.stat.ppid : null;
+    if (ppid == null) return false;
+    return approvedUserSystemd(procRoot, ppid, wtBorn);
+  }
+  return true; // ssh-agent
+}
+
 // The process-in-use leg. The per-process classification is safe-delete's established
 // check (reused, not re-implemented); this adds ONLY the policy for its unknowns:
 //   - a definite user (a readable process holding a path in the directory, a namespace
 //     mount, or a configured root query answering "in use") keeps it: in_use;
 //   - an own-account process whose open-file list cannot be read passes only when its
-//     working directory is readable AND outside the tree; an unreadable cwd keeps the
-//     directory (proc_cwd_unreadable), a cwd inside the tree keeps it (in_use), a process
-//     that exited mid-check is tolerated;
+//     working directory is readable AND outside the WHOLE worktree (the tree root counts
+//     as inside: a process sitting anywhere in this tree keeps the directory as in_use);
+//     an unreadable cwd keeps the directory (proc_cwd_unreadable) except the PM-ruled
+//     system processes — an unexcluded one is listed in the kept entry by name and pid —
+//     a process that exited mid-check is tolerated;
 //   - an unreadable root process is tolerated, as before: the list is proven re-creatable
 //     (git-ignored, no tracked file, owned by this account, build-marker carry), so a
 //     wrong deletion costs one rebuild;
 //   - every other unknown — an unreadable uid, an unexcludable other-account process, a
 //     failed or empty snapshot — keeps the directory (use_unknown).
-function processInUse(dir, ctx, snapshot) {
+// `tree` is the resolved worktree root (the scope of the unreadable-cwd rule); `wtBorn`
+// the dispatch record's start time (epoch seconds) for the system-process exclusion
+// (null = the exclusion cannot apply).
+function processInUse(dir, tree, ctx, snapshot, wtBorn) {
   const procRoot = ctx && ctx.procRoot;
   if (!snapshot || !Array.isArray(snapshot.processes)) return { inUse: true, reason: 'use_unknown' };
   if (snapshot.unknown === true) return { inUse: true, reason: 'use_unknown' };
+  // The definite-user judgment is scoped at the candidate directory (a path a readable
+  // process really holds: the deletion must not break it); the unreadable-cwd rule is
+  // scoped at the WHOLE worktree — a process that may sit anywhere in this tree (the
+  // tree root included) keeps every candidate.
   const prefixes = SAFE_DELETE.targetPrefixes(dir);
-  const underTree = (p) => prefixes.some((fx) => (fx === '/' ? p.startsWith('/') : p === fx || p.startsWith(`${fx}/`)));
+  const treePrefixes = SAFE_DELETE.targetPrefixes(tree);
+  const underTree = (p) => treePrefixes.some((fx) => (fx === '/' ? p.startsWith('/') : p === fx || p.startsWith(`${fx}/`)));
   const myUidVal = myUid();
   let definite = false;
   let cwdUnreadable = false;
+  const keepers = [];
   let otherUnknown = false;
   for (const proc of snapshot.processes) {
     let verdict;
@@ -281,7 +431,15 @@ function processInUse(dir, ctx, snapshot) {
     const own = myUidVal != null && uids && (uids.real === myUidVal || uids.eff === myUidVal);
     if (own) {
       const cwd = procCwd(procRoot, proc.pid);
-      if (cwd.state === 'unreadable') { cwdUnreadable = true; continue; }
+      if (cwd.state === 'unreadable') {
+        // PM 01MAPWPZ5: the three system processes may pass only when EVERY exclusion
+        // condition holds; anything unmet or unreadable keeps the directory and the
+        // result names the process (comm and pid).
+        if (systemProcessExcluded(procRoot, proc, wtBorn)) continue;
+        keepers.push({ pid: proc.pid, comm: procComm(procRoot, proc.pid) });
+        cwdUnreadable = true;
+        continue;
+      }
       if (cwd.state === 'ok' && underTree(cwd.path)) return { inUse: true, reason: 'in_use' };
       continue; // readable cwd outside the tree, or a process that exited mid-check (gone)
     }
@@ -290,14 +448,16 @@ function processInUse(dir, ctx, snapshot) {
     otherUnknown = true; // unreadable uid or another account: fail closed, as before
   }
   if (definite) return { inUse: true, reason: 'in_use' };
-  if (cwdUnreadable) return { inUse: true, reason: 'proc_cwd_unreadable' };
+  if (cwdUnreadable) return { inUse: true, reason: 'proc_cwd_unreadable', procs: keepers };
   if (otherUnknown) return { inUse: true, reason: 'use_unknown' };
   return { inUse: false };
 }
 
-// Judge one candidate directory. Returns { delete: true, bytes } or { delete: false, reason }.
-// `worktree` is the resolved worktree root; `d` the absolute candidate path.
-function judgeDir(worktree, d, ctx, snapshot) {
+// Judge one candidate directory. Returns { delete: true, bytes } or { delete: false,
+// reason } (plus the keeping process list on proc_cwd_unreadable). `worktree` is the
+// resolved worktree root; `d` the absolute candidate path; `wtBorn` the dispatch record's
+// start time (epoch seconds, or null).
+function judgeDir(worktree, d, ctx, snapshot, wtBorn) {
   const myUidVal = myUid();
   let st;
   try { st = fs.lstatSync(d); } catch { return { delete: false, reason: 'absent' }; }
@@ -334,8 +494,8 @@ function judgeDir(worktree, d, ctx, snapshot) {
     if (!MARKERS.some((m) => exists(path.join(d, m)))) return { delete: false, reason: 'no_marker' };
   }
 
-  const proc = processInUse(d, ctx, snapshot);
-  if (proc.inUse) return { delete: false, reason: proc.reason };
+  const proc = processInUse(d, worktree, ctx, snapshot, wtBorn);
+  if (proc.inUse) return proc.procs ? { delete: false, reason: proc.reason, procs: proc.procs } : { delete: false, reason: proc.reason };
 
   return { delete: true, bytes: dirSize(d) };
 }
@@ -344,9 +504,11 @@ function judgeDir(worktree, d, ctx, snapshot) {
 // re-verified on the live tree — still a real directory, still owned by this account, still
 // not mount-covered (the mount table is re-read now, never cached: a mount point that
 // appeared at or inside the directory in the judgment window keeps it), still holding no
-// tracked file. Anything that changed between the judgment and the removal keeps the
-// directory.
-function preRemoveCheck(worktree, d, procRoot) {
+// tracked file — and still passing the process-in-use leg on a FRESH scan of the live
+// process table (never the initial judgment's snapshot: a process that moved in during
+// the window, or whose fd list became unreadable, keeps the directory). Anything that
+// changed between the judgment and the removal keeps the directory.
+function preRemoveCheck(worktree, d, ctx, wtBorn) {
   const rel = path.relative(worktree, d);
   if (rel === '' || rel.startsWith('..') || path.isAbsolute(rel)) return { ok: false, reason: 'path_escaped' };
   let st;
@@ -355,12 +517,21 @@ function preRemoveCheck(worktree, d, procRoot) {
   if (!st.isDirectory()) return { ok: false, reason: 'not_a_dir' };
   const myUidVal = myUid();
   if (myUidVal != null && st.uid !== myUidVal) return { ok: false, reason: 'foreign_owner' };
+  const procRoot = ctx && ctx.procRoot ? ctx.procRoot : '/proc';
   const mount = SAFE_DELETE.ownMountInsideTarget(procRoot, d);
   if (mount === true) return { ok: false, reason: 'mountpoint' };
   if (mount === null) return { ok: false, reason: 'fs_unknown' };
   const lf = runGit(worktree, ['ls-files', '--', rel]);
   if (!lf.ok || lf.status !== 0) return { ok: false, reason: 'git_unknown' };
   if (lf.stdout.trim() !== '') return { ok: false, reason: 'has_tracked_files' };
+  let snapshot;
+  try {
+    snapshot = SAFE_DELETE.scanProcesses(procRoot);
+  } catch {
+    return { ok: false, reason: 'use_unknown' };
+  }
+  const proc = processInUse(d, worktree, ctx, snapshot, wtBorn);
+  if (proc.inUse) return proc.procs ? { ok: false, reason: proc.reason, procs: proc.procs } : { ok: false, reason: proc.reason };
   return { ok: true };
 }
 
@@ -382,14 +553,16 @@ function cleanArtifacts(worktree, opts = {}) {
     for (const cand of findArtifactDirs(wt)) result.kept.push({ path: cand.path, reason: 'disabled' });
     return done();
   }
-  // Gate 2 — the run record: only the worktree this dispatch itself created is cleaned.
-  // (Outside a dispatch opts.runId is empty and this gate does not run.)
-  if (opts.runId) {
-    if (!recordMatches(wt, opts.runId, opts.recordFile)) {
-      for (const cand of findArtifactDirs(wt)) result.kept.push({ path: cand.path, reason: 'not_this_run' });
-      return done();
-    }
+  // Gate 2 — the run record (ALWAYS on, no backdoor): only the worktree this dispatch
+  // itself created is cleaned. BOTH the run id and the record file must be present and
+  // agree; a missing run id, a missing record file, or a mismatch keeps everything as
+  // `not_this_run` — a clean call outside a dispatch (or with a lost record) never
+  // deletes anything.
+  if (!recordMatches(wt, opts.runId, opts.recordFile)) {
+    for (const cand of findArtifactDirs(wt)) result.kept.push({ path: cand.path, reason: 'not_this_run' });
+    return done();
   }
+  const wtBorn = recordStartEpoch(opts.recordFile);
 
   // One process scan shared by every candidate (safe-delete's check, reused verbatim).
   let ctx = null;
@@ -404,12 +577,12 @@ function cleanArtifacts(worktree, opts = {}) {
   for (const cand of candidates) {
     let verdict;
     try {
-      verdict = judgeDir(wt, cand.path, ctx, snapshot);
+      verdict = judgeDir(wt, cand.path, ctx, snapshot, wtBorn);
     } catch {
       verdict = { delete: false, reason: 'unknown' };
     }
     if (!verdict.delete) {
-      result.kept.push({ path: cand.path, reason: verdict.reason });
+      result.kept.push(verdict.procs ? { path: cand.path, reason: verdict.reason, procs: verdict.procs } : { path: cand.path, reason: verdict.reason });
       continue;
     }
     if (dryRun) {
@@ -419,9 +592,9 @@ function cleanArtifacts(worktree, opts = {}) {
       result.freed_bytes += bytes;
       continue;
     }
-    const guard = preRemoveCheck(wt, cand.path, ctx && ctx.procRoot);
+    const guard = preRemoveCheck(wt, cand.path, ctx, wtBorn);
     if (!guard.ok) {
-      result.kept.push({ path: cand.path, reason: guard.reason });
+      result.kept.push(guard.procs ? { path: cand.path, reason: guard.reason, procs: guard.procs } : { path: cand.path, reason: guard.reason });
       continue;
     }
     try {

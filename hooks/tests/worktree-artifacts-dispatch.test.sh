@@ -75,9 +75,14 @@ no_command_not_found() { # <out>: a run must never degrade to command not found
     *) return 0 ;;
   esac
 }
-# The module's own verdict on a surviving target, for the failure message.
+# The module's own verdict on a surviving target, for the failure message. It takes the
+# worktree AND this run's id: the module's record gate is always on, so the diagnostic must
+# carry --run-id and the run's manifest (derived from the id, as write_manifest names it) or
+# it would report not_this_run instead of the real keep reason.
 kept_reasons() {
-  TMPDIR="$TEST_TMP" node "$REPO_ROOT/scripts/lib/worktree-artifacts.js" clean "$1" --dry-run 2>&1 | \
+  local wt="$1" rid="$2"
+  local rec="$AUTOPILOT_DISPATCH_RUNS_DIR/$(printf '%s' "$rid" | tr -c 'A-Za-z0-9._-' '-').manifest.json"
+  TMPDIR="$TEST_TMP" node "$REPO_ROOT/scripts/lib/worktree-artifacts.js" clean "$wt" --dry-run --run-id "$rid" --record "$rec" 2>&1 | \
     node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{const o=JSON.parse(s);process.stdout.write((o.kept||[]).map(k=>k.path+"="+k.reason).join(" "))}catch{process.stdout.write("unparseable")}})'
 }
 new_repo() {
@@ -111,7 +116,7 @@ no_command_not_found "$OUT" || fail "run hit a command not found: $OUT"
 assert_neq "$(jget "$J" commit)" "" "case 1 reports a commit"
 wt1="$(jget "$J" worktree)"
 assert_neq "$wt1" "" "case 1 reports a worktree"
-assert_eq "$([ -d "$wt1/target" ] && echo present || echo absent)" "absent" "the build output is stripped from the kept worktree (kept reasons: $(kept_reasons "$wt1"))"
+assert_eq "$([ -d "$wt1/target" ] && echo present || echo absent)" "absent" "the build output is stripped from the kept worktree (kept reasons: $(kept_reasons "$wt1" "$(jget "$J" run_id)"))"
 assert_eq "$([ -f "$wt1/root.txt" ] && echo present || echo absent)" "present" "tracked files stay in the kept worktree"
 assert_eq "$([ -f "$wt1/data/tracked.txt" ] && echo present || echo absent)" "present" "other data stays in the kept worktree"
 assert_eq "$([ -f "$wt1/prompt-copy.txt" ] && echo present || echo absent)" "present" "the stub's own output stays in the kept worktree"
@@ -133,7 +138,7 @@ assert_eq "$(jget "$J" status)" "verify_failed" "status stays verify_failed"
 no_command_not_found "$OUT" || fail "fail-mode run hit a command not found: $OUT"
 wt2="$(jget "$J" worktree)"
 assert_neq "$wt2" "" "case 2 reports a worktree"
-assert_eq "$([ -d "$wt2/target" ] && echo present || echo absent)" "absent" "the build output is stripped after a failed dispatch too (kept reasons: $(kept_reasons "$wt2"))"
+assert_eq "$([ -d "$wt2/target" ] && echo present || echo absent)" "absent" "the build output is stripped after a failed dispatch too (kept reasons: $(kept_reasons "$wt2" "$(jget "$J" run_id)"))"
 assert_eq "$([ -f "$wt2/root.txt" ] && echo present || echo absent)" "present" "tracked files stay after a failed dispatch too"
 ac2="$(jget "$J" artifacts_cleaned)"
 assert_contains "$(jget "$ac2" removed)" "/target" "the failed run's result JSON names the removal"
@@ -150,7 +155,7 @@ assert_eq "$EXIT" 0 "ledger-detached dispatch succeeds: $OUT"
 no_command_not_found "$OUT" || fail "detached run hit a command not found: $OUT"
 wt3="$(jget "$J" worktree)"
 assert_neq "$wt3" "" "case 3 reports a worktree"
-assert_eq "$([ -d "$wt3/target" ] && echo present || echo absent)" "absent" "the detached child stripped the build output (kept reasons: $(kept_reasons "$wt3"))"
+assert_eq "$([ -d "$wt3/target" ] && echo present || echo absent)" "absent" "the detached child stripped the build output (kept reasons: $(kept_reasons "$wt3" "$(jget "$J" run_id)"))"
 ac3="$(jget "$J" artifacts_cleaned)"
 assert_contains "$(jget "$ac3" removed)" "/target" "the detached child's result JSON names the removal"
 assert_eq "$(jget "$ac3" kept)" "[]" "the detached child's result JSON keeps no directory"

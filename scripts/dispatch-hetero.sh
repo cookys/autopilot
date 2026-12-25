@@ -3316,8 +3316,10 @@ clean_worktree_artifacts() {
   # A worktree removed entirely by the closeout has nothing left to clean.
   [ -n "$wt" ] && [ -d "$wt" ] || return 0
   # The run record the module's gate checks against: this run's manifest (the START-time
-  # record rewritten after the worktree exists, carrying run_id and worktree). With a
-  # run id but no readable manifest the module keeps everything (not_this_run).
+  # record rewritten after the worktree exists, carrying run_id, worktree and started_epoch).
+  # The gate is ALWAYS on — the module needs BOTH the run id and the record file to match;
+  # a missing run id, a missing/unreadable manifest, or a mismatch keeps everything
+  # (not_this_run). Passing both here is what makes the closeout clean at all.
   local rec_args=()
   [ -n "${DISPATCH_RUN_ID:-}" ] && rec_args+=(--run-id "$DISPATCH_RUN_ID")
   [ -n "${MANIFEST_FILE:-}" ] && [ -f "${MANIFEST_FILE:-}" ] && rec_args+=(--record "$MANIFEST_FILE")

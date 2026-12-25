@@ -11,6 +11,7 @@
 - opencode 派工、探測與 `acp-usage-probe.js` 改用每次一份的臨時資料目錄，跑完即刪（派工失敗、逾時或中斷時先把遮罩後的引擎記錄尾段留進派工紀錄；派工程式被 KILL 或崩潰由清理行程收掉，整個 cgroup 被砍時留到下一次派工清掉，只支援 Linux），不再寫使用者的 opencode 資料庫與 snapshot；修掉 bash 在 `read -t` 中收到訊號會崩潰、收尾不執行的舊問題（Fleet-Task 01MABH0WT8971NYHZPV4TY36HK，no version bump）。
 - 派工收尾的 wrapper 提交不再把引擎留下的暫存目錄（`.*-scratch`、含 `CACHEDIR.TAG` 的目錄）和超過 20 MiB 的未追蹤檔掃進歷史；略過的檔留在原地並列在結果 JSON 的 `skipped_untracked`（Fleet-Task 01MAKQK7M6B8X0KF897WM3HM6Q，no version bump）。
 - 面板的背景殘留掃描降次數（Fleet-Task 01MAKQK7M6B8X0KF897WM3HM6Q，no version bump）：每個 repo 的間隔 5 分鐘改 30 分鐘、沒變動的上限 10 分鐘改 60 分鐘，失敗或只掃到一部分仍在 5 分鐘後重試；`residue.json` 的 `at` 改成掃描完成時間，面板的可清數字後面顯示「11:35 量」，過期警告由 5 分鐘改 65 分鐘。
+- 改到派工腳本時一定會跑背景派工的函式檢查；兩支測試改成不受主機忙碌與清單順序影響（Fleet-Task 01MAKP7V4X40WFAHKSXPHECZT1，no version bump）。
 - 背景派工的子行程補帶 outbound_scan_report，少了它派工會沒有結果檔就停掉（Fleet-Task 01MAKP7V4X40WFAHKSXPHECZT1，no version bump）。
 - 設定目錄守門重新放寬，補回兩個判斷（Fleet-Task 01MAKWQG8ATRYRKMGTP00AWRR9，no version bump）。
 - 設定目錄守門退回前一版：「減少幾種誤擋」那次改動補審未過，先退回，其餘改動都保留（Fleet-Task 01MAKP7V4X40WFAHKSXPHECZT1，no version bump）。

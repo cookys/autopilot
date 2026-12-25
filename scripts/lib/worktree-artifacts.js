@@ -64,8 +64,13 @@
 // still sit under the worktree and still not be a symlink, and STILL passing the same
 // process-in-use leg on a FRESH scan (never the initial snapshot): a process that entered
 // the tree after the judgment, or whose cwd became unreadable in the window, keeps the
-// directory. Synchronous and exception-free: cleanArtifacts never throws; an unexpected
-// error keeps what it has not yet removed.
+// directory. The LAST step of that re-verification — after the fresh scan, in both the
+// judgment and the guard — is the real-path check: both ends resolved with fs.realpathSync,
+// the target's real path must equal the worktree's real path plus the target's ORIGINAL
+// relative path; a middle directory swapped for a link pointing outside the tree in the
+// window (or an unreadable real path) keeps the directory as path_escaped. Synchronous and
+// exception-free: cleanArtifacts never throws; an unexpected error keeps what it has not
+// yet removed.
 //
 // The caller (dispatch-hetero.sh) keeps its own "not a reused worktree" stand-downs — a
 // --reuse-worktree tree and a lane-pipe tree are never handed to this module — so the
@@ -453,6 +458,24 @@ function processInUse(dir, tree, ctx, snapshot, wtBorn) {
   return { inUse: false };
 }
 
+// The real-path escape check — the LAST step of both judgeDir and preRemoveCheck, after the
+// process scan and immediately before any deletion. A path-STRING comparison cannot stop the
+// race it guards: between the judgment and the removal a middle directory (e.g. `pkg`) may be
+// swapped for a symlink pointing OUTSIDE the worktree, and rmSync would then walk the link
+// and delete the outside target. Both ends are resolved to real paths; the target's real
+// path must equal the worktree's real path plus the target's ORIGINAL relative path. A
+// mismatch — or an unreadable real path on either end — keeps the directory (path_escaped):
+// never delete what cannot be placed.
+function realPathStillUnder(worktree, d) {
+  const rel = path.relative(worktree, d);
+  if (rel === '' || rel.startsWith('..') || path.isAbsolute(rel)) return false;
+  let wtReal;
+  let dReal;
+  try { wtReal = fs.realpathSync(worktree); } catch { return false; }
+  try { dReal = fs.realpathSync(d); } catch { return false; }
+  return dReal === path.join(wtReal, rel);
+}
+
 // Judge one candidate directory. Returns { delete: true, bytes } or { delete: false,
 // reason } (plus the keeping process list on proc_cwd_unreadable). `worktree` is the
 // resolved worktree root; `d` the absolute candidate path; `wtBorn` the dispatch record's
@@ -497,6 +520,10 @@ function judgeDir(worktree, d, ctx, snapshot, wtBorn) {
   const proc = processInUse(d, worktree, ctx, snapshot, wtBorn);
   if (proc.inUse) return proc.procs ? { delete: false, reason: proc.reason, procs: proc.procs } : { delete: false, reason: proc.reason };
 
+  // Last step: the real path must still sit where the original relative path says — a middle
+  // directory swapped for a link outside the tree in the window keeps the directory.
+  if (!realPathStillUnder(worktree, d)) return { delete: false, reason: 'path_escaped' };
+
   return { delete: true, bytes: dirSize(d) };
 }
 
@@ -506,8 +533,11 @@ function judgeDir(worktree, d, ctx, snapshot, wtBorn) {
 // appeared at or inside the directory in the judgment window keeps it), still holding no
 // tracked file — and still passing the process-in-use leg on a FRESH scan of the live
 // process table (never the initial judgment's snapshot: a process that moved in during
-// the window, or whose fd list became unreadable, keeps the directory). Anything that
-// changed between the judgment and the removal keeps the directory.
+// the window, or whose fd list became unreadable, keeps the directory) — and, as the last
+// step after that scan, still sitting at the real path the original relative path says
+// (realPathStillUnder: a middle directory swapped for a link outside the tree escapes as
+// path_escaped). Anything that changed between the judgment and the removal keeps the
+// directory.
 function preRemoveCheck(worktree, d, ctx, wtBorn) {
   const rel = path.relative(worktree, d);
   if (rel === '' || rel.startsWith('..') || path.isAbsolute(rel)) return { ok: false, reason: 'path_escaped' };
@@ -532,6 +562,9 @@ function preRemoveCheck(worktree, d, ctx, wtBorn) {
   }
   const proc = processInUse(d, worktree, ctx, snapshot, wtBorn);
   if (proc.inUse) return proc.procs ? { ok: false, reason: proc.reason, procs: proc.procs } : { ok: false, reason: proc.reason };
+  // Last step, right before rmSync: the real path must still sit where the original relative
+  // path says (a middle directory swapped for a link outside the tree in the window escapes).
+  if (!realPathStillUnder(worktree, d)) return { ok: false, reason: 'path_escaped' };
   return { ok: true };
 }
 

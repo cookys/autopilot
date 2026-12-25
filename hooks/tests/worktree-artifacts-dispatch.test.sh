@@ -178,4 +178,36 @@ assert_neq "$wt4" "" "case 4 reports a worktree"
 assert_eq "$([ -d "$wt4/target" ] && echo present || echo absent)" "present" "without the function the build output survives"
 assert_contains "$(printf '%s' "$J" | tr -d '[:space:]')" '"artifacts_cleaned":null' "without the function the field is explicit null"
 
+# 5) a keep that names its keeping processes: the record line keeps procs (pid and comm)
+#    next to the kept reason — a proc_cwd_unreadable keep without the process list would
+#    leave the operator no way to see which process must be asked to move. The fake root
+#    holds one own-uid process with an unreadable fd list AND an unreadable cwd (never a
+#    PM-approved system name), so the keep is deterministic: the target survives and the
+#    module names the process.
+UNREAD_PROC="$TEST_TMP/unread-proc"
+UID_N="$(id -u)"
+mkdir -p "$UNREAD_PROC/7777" "$UNREAD_PROC/self"
+printf '73 48 9:127 / / rw,noatime shared:103 - xfs /dev/md127 rw,inode64\n' > "$UNREAD_PROC/self/mountinfo"
+printf 'btime %s\n' "$(date +%s)" > "$UNREAD_PROC/stat"
+printf '7777 (bash) S 1 7777 7777 0 -1 4194304 0 0 0 0 0 0 0 20 0 1 0 123456 1000 10 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n' > "$UNREAD_PROC/7777/stat"
+printf 'Uid:\t%s\t%s\t0\t0\nGid:\t0\t0\t0\t0\n' "$UID_N" "$UID_N" > "$UNREAD_PROC/7777/status"
+printf 'bash\n' > "$UNREAD_PROC/7777/comm"
+printf 'EACCES' > "$UNREAD_PROC/7777/fd.err"
+printf 'EACCES' > "$UNREAD_PROC/7777/cwd.err"
+# Case 4 unset the seam switch for its negative control: re-arm it, or the module
+# scans the live host /proc and the keep below becomes host-dependent.
+export AUTOPILOT_TEST_ALLOW_HETERO_SEAMS=1 AUTOPILOT_TEST_PROC_ROOT="$UNREAD_PROC"
+new_repo keeper no
+run_case --keep-worktree "${RET_ARGS[@]}" --no-verify-tip
+assert_eq "$EXIT" 0 "kept-process dispatch succeeds: $OUT"
+no_command_not_found "$OUT" || fail "keeper run hit a command not found: $OUT"
+wt5="$(jget "$J" worktree)"
+assert_neq "$wt5" "" "case 5 reports a worktree"
+assert_eq "$([ -d "$wt5/target" ] && echo present || echo absent)" "present" "an own process with an unreadable cwd keeps the target"
+ac5="$(jget "$J" artifacts_cleaned)"
+assert_neq "$ac5" "" "case 5's result JSON carries artifacts_cleaned"
+assert_eq "$(jget "$ac5" removed)" "[]" "the kept run removes nothing"
+assert_contains "$(jget "$ac5" kept)" '"reason":"proc_cwd_unreadable"' "the kept reason is recorded"
+assert_contains "$(jget "$ac5" kept)" '"procs":[{"pid":7777,"comm":"bash"}]' "the keeping process is recorded by pid and comm"
+
 finalize_test

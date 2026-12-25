@@ -18,7 +18,9 @@
 // read the REAL host /proc on purpose: the regression this suite once missed (a normal account
 // always sees unreadable root processes, which used to fail closed to "keep" and made every
 // real-host clean a no-op; an own-account unreadable cwd keeps as proc_cwd_unreadable, the one
-// other retryable keep) and a live child holding a file open. The CLI is pointed at the fake
+// other retryable keep) and a live child holding a file open. Both carry the record's
+// started_epoch as the current time: with a pinned 2023 birth the PM-ruled system-process
+// exclusion could never fire on a live host. The CLI is pointed at the fake
 // root through the module's test seam (AUTOPILOT_TEST_ALLOW_HETERO_SEAMS=1 +
 // AUTOPILOT_TEST_PROC_ROOT).
 //
@@ -655,9 +657,13 @@ test('real /proc: an ignored target and __pycache__ nobody uses are both removed
     // unreadable process fails closed to use_unknown, an own-account unreadable cwd keeps
     // as proc_cwd_unreadable (listed by name and pid). Those are the retryable keeps; five
     // attempts, then the expectation really fails.
+    // The record's started_epoch is NOW: with the pinned 2023 birth the PM-ruled
+    // system-process exclusion could never fire on a live host, and a host whose ssh-agent
+    // (or user systemd) sits in a deleted cwd would keep the tree for all five attempts.
+    const born = Math.floor(Date.now() / 1000);
     const done = new Map([[t, false], [py, false]]);
     for (let attempt = 0; attempt < 5 && [...done.values()].some((v) => !v); attempt += 1) {
-      const r = A.cleanArtifacts(repo, recOpts(repo)); // the host /proc, no fake root
+      const r = A.cleanArtifacts(repo, recOpts(repo, { startedEpoch: born })); // the host /proc, no fake root
       for (const rm of r.removed) if (done.has(rm.path)) done.set(rm.path, true);
       for (const k of r.kept) {
         if (done.has(k.path) && !done.get(k.path)) {
@@ -693,7 +699,7 @@ test('a real child process holding a file open inside target keeps it (in_use) �
       child.on('exit', () => resolve());
       setTimeout(resolve, 2000);
     });
-    const r = A.cleanArtifacts(repo, recOpts(repo)); // the host /proc: the child really holds the fd
+    const r = A.cleanArtifacts(repo, recOpts(repo, { startedEpoch: Math.floor(Date.now() / 1000) })); // the host /proc: the child really holds the fd
     assert.strictEqual(reasonFor(r, '/target'), 'in_use', `got ${JSON.stringify(r)}`);
     assert.strictEqual(fs.existsSync(t), true, 'the target with the live fd is not removed');
     assert.strictEqual(fs.existsSync(held), true);
@@ -731,6 +737,43 @@ test('preRemoveCheck re-asks owner and tracked files right before the removal', 
     }
   } finally {
     fs.rmSync(repo, { recursive: true, force: true });
+    fs.rmSync(quiet, { recursive: true, force: true });
+    unpin();
+  }
+});
+
+test('preRemoveCheck keeps a target whose middle directory was swapped for a link outside the tree (path_escaped)', () => {
+  const unpin = pinEmptyConfig();
+  const repo = mkrepo();
+  const quiet = emptyProc();
+  const quietCtx = { procRoot: quiet };
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-outside-'));
+  try {
+    // pkg/target: a real, ignored, marked build output — the judgment passes.
+    const t = path.join(repo, 'pkg', 'target');
+    fs.mkdirSync(t, { recursive: true });
+    fs.writeFileSync(path.join(t, 'CACHEDIR.TAG'), '# see https://cachedir.org\n');
+    write(path.join(t, 'deps', 'big.o'), 'x'.repeat(5000));
+    fs.writeFileSync(path.join(repo, '.gitignore'), 'target/\n');
+    assert.deepStrictEqual(A.preRemoveCheck(repo, t, quietCtx, TEST_WT_BORN), { ok: true },
+      'the untouched target passes the pre-removal guard');
+    // The swap: pkg is replaced by a symlink to an outside tree holding its own target.
+    // The path string still says "inside the worktree"; only the real path knows better —
+    // and the guard is the last step before rmSync, so it is the one that must see it.
+    const outsideTarget = path.join(outside, 'target');
+    fs.mkdirSync(outsideTarget, { recursive: true });
+    write(path.join(outsideTarget, 'precious.o'), 'y'.repeat(1000));
+    fs.rmSync(path.join(repo, 'pkg'), { recursive: true });
+    fs.symlinkSync(outside, path.join(repo, 'pkg'));
+    const guard = A.preRemoveCheck(repo, t, quietCtx, TEST_WT_BORN);
+    assert.strictEqual(guard.ok, false, `expected a keep, got ${JSON.stringify(guard)}`);
+    assert.strictEqual(guard.reason, 'path_escaped', `expected path_escaped, got ${JSON.stringify(guard)}`);
+    assert.strictEqual(fs.existsSync(outsideTarget), true, 'the outside target survives the escaped path');
+    assert.strictEqual(fs.existsSync(path.join(outsideTarget, 'precious.o')), true,
+      'nothing outside the worktree is ever deleted');
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true });
+    fs.rmSync(outside, { recursive: true, force: true });
     fs.rmSync(quiet, { recursive: true, force: true });
     unpin();
   }
@@ -873,10 +916,14 @@ function writeRecord(file, { run_id, worktree, started_epoch = TEST_WT_BORN }) {
 
 // The gate always runs — there is no "not given, don't check" backdoor — so every clean call
 // in this suite carries the pair: this repo named as the worktree under TEST_RUN_ID, born at
-// TEST_WT_BORN. The record lives inside the repo so it dies with the repo cleanup.
+// TEST_WT_BORN (the pinned fake-proc btime's counterpart). The record lives inside the repo so
+// it dies with the repo cleanup. The two real-/proc cases pass startedEpoch explicitly: the
+// current time, because with the pinned 2023 birth the PM-ruled system-process exclusion could
+// never fire on a live host (no still-running process started 2 s before 2023).
 function recOpts(repo, extra = {}) {
-  const recordFile = writeRecord(path.join(repo, 'record.json'), { run_id: TEST_RUN_ID, worktree: repo });
-  return { runId: TEST_RUN_ID, recordFile, ...extra };
+  const { startedEpoch = TEST_WT_BORN, ...rest } = extra;
+  const recordFile = writeRecord(path.join(repo, 'record.json'), { run_id: TEST_RUN_ID, worktree: repo, started_epoch: startedEpoch });
+  return { runId: TEST_RUN_ID, recordFile, ...rest };
 }
 
 test('no run id, or a run id without its record file, keeps everything (not_this_run) — no backdoor', () => {

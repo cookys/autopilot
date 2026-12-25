@@ -2,6 +2,9 @@
 
 ## Unreleased
 - 派工收尾的 wrapper 提交不再把引擎留下的暫存目錄（`.*-scratch`、含 `CACHEDIR.TAG` 的目錄）和超過 20 MiB 的未追蹤檔掃進歷史；略過的檔留在原地並列在結果 JSON 的 `skipped_untracked`（Fleet-Task 01MAKQK7M6B8X0KF897WM3HM6Q，no version bump）。
+- 面板的背景殘留掃描降次數（Fleet-Task 01MAKQK7M6B8X0KF897WM3HM6Q，no version bump）：每個 repo 的間隔 5 分鐘改 30 分鐘、沒變動的上限 10 分鐘改 60 分鐘，失敗或只掃到一部分仍在 5 分鐘後重試；`residue.json` 的 `at` 改成掃描完成時間，面板的可清數字後面顯示「11:35 量」，過期警告由 5 分鐘改 65 分鐘。
+- 背景派工的子行程補帶 outbound_scan_report，少了它派工會沒有結果檔就停掉（Fleet-Task 01MAKP7V4X40WFAHKSXPHECZT1，no version bump）。
+- 設定目錄守門重新放寬，補回兩個判斷（Fleet-Task 01MAKWQG8ATRYRKMGTP00AWRR9，no version bump）。
 - 設定目錄守門退回前一版：「減少幾種誤擋」那次改動補審未過，先退回，其餘改動都保留（Fleet-Task 01MAKP7V4X40WFAHKSXPHECZT1，no version bump）。
 - 關卡登記表加一列別的專案的關卡 `twgame-brand-builds`，只登記、未啟用（Fleet-Task 01MAKEBFZJK854C6CSSVZQD2D9，no version bump）。
 - 外送掃描擋下時印出行號與規則名，規則名不再被輸出遮罩吃掉（Fleet-Task 01MAKR2MQWD241R4T6S3KGD50Q，no version bump）：`dispatch-review.sh`、`dispatch-author.sh`、`dispatch-hetero.sh`（含 seal_runner_prompt_bytes，共四個呼叫點）被 `scripts/lib/outbound-secret-scan.js` 擋下時，錯誤訊息（stderr 與結果 JSON 的 error）改附最多 5 筆「第 N 行: 規則名」，更多的寫「另有 N 筆」，行號是「送出去的那份檔」的行號並寫明是任務書（author、hetero）還是差異檔（review）。訊息由新共用函式 `scripts/lib/outbound-scan-report.sh` 的 `outbound_scan_report` 組成（三支共用一份，不各寫一份）：它改跑不帶 `--categories` 的掃描、用其原生「檔:行: 規則」輸出，命中內容照舊不印。規則名不再緊跟在 ASCII `outbound_secret: ` 後（鍵含 SECRET，輸出遮罩把該形狀當鍵值對，規則名因此被遮成 ***）：新訊息用全形冒號斷開鍵值形狀，`outbound_secret` 裸 token 保留，`dispatch-gate-names.js` 的 outbound-scan 歸類不變；要不要擋、擋哪些規則、結束碼全部不變。`dispatch-author.sh` 的 `die_runner_failed` 後端錯誤抽取原本只認行首的 `API Error: <三位數>`，改成行內任何位置都認（如 `Failed to authenticate. API Error: 403 …`），仍取最後一筆符合的行、照舊過現有遮罩。測試（新題在舊程式紅）：`hooks/tests/outbound-secret-scan.test.sh` 三支各一題（仍擋、訊息帶行號與規則名、無命中值，假值執行時才組）、另有 2 筆截斷題、規則名過輸出遮罩（redactOutput）仍看得見一題、無鍵值對形狀三題；`hooks/tests/dispatch-author-upstream-429.test.sh` 行中 403 進 error 欄、行首寫法照舊、金鑰形字串照樣遮掉三題。

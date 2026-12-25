@@ -25,10 +25,11 @@
 // the sweep still reaps worktrees and tmp, and lists the branches it would have deleted. Env other than
 // 0/1 is ignored and falls back to config; use AUTOPILOT_RESIDUE_DELETE_BRANCHES=0 to turn off an enabled
 // config value.
-// Defaults: { auto_reap: false, tmp_prune: false, delete_branches: false, lease_hours: 72, scan_interval_s: 300, archive_branch_days: 14, archive_remind_days: 90, branch_prefixes: [] }.
+// Defaults: { auto_reap: false, tmp_prune: false, delete_branches: false, lease_hours: 72, scan_interval_s: 1800, archive_branch_days: 14, archive_remind_days: 90, branch_prefixes: [] }.
 // scan_interval_s: how often a runs watcher may scan one repo for residue, and how long a partial or
 // fingerprint-changed shared result may be reused by every watcher on that repo. Positive number; a bad
-// config or env value falls back to the lower tier (default 300).
+// config or env value falls back to the lower tier (default 1800). A failed or partial scan is retried after
+// at most 300 s (src/status/residue.js RETRY_S), whatever this is set to above that.
 // archive_remind_days: a refs/archive/<date>/... ref older than this is only LISTED in needs_human (never deleted).
 //
 // Consumers: scripts/repo-residue-sweep.js (auto mode), scripts/lib/worktree-reap.sh
@@ -39,7 +40,7 @@ const os = require('os');
 const path = require('path');
 const { configPath } = require('./config-path.js');
 
-const DEFAULTS = Object.freeze({ auto_reap: false, tmp_prune: false, delete_branches: false, lease_hours: 72, scan_interval_s: 300, archive_branch_days: 14, archive_remind_days: 90, branch_prefixes: Object.freeze([]) });
+const DEFAULTS = Object.freeze({ auto_reap: false, tmp_prune: false, delete_branches: false, lease_hours: 72, scan_interval_s: 1800, archive_branch_days: 14, archive_remind_days: 90, branch_prefixes: Object.freeze([]) });
 
 function posNum(v) { return typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : null; }
 function envNum(v) { if (v === undefined || v === '') return null; const n = Number(v); return posNum(n); }

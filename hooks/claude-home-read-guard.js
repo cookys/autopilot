@@ -54,6 +54,8 @@ function splitCommands(src) {
 // one's output); a bare `;` or newline does not — `cat a; ls b` leaves ls's stdout on the terminal.
 function splitCommandsWithSeps(src) {
   const out = []; let cur = ''; let quote = ''; let escaped = false;
+  // armStart: this item directly follows an unquoted `;;` (see casePatternItems).
+  let armStart = false; let lastSemi = -2;
   for (let i = 0; i < src.length; i++) {
     const c = src[i];
     if (escaped) { cur += c; escaped = false; continue; }
@@ -64,15 +66,42 @@ function splitCommandsWithSeps(src) {
     if (c === "'" || c === '"') { quote = c; cur += c; continue; }
     if ((c === '|' && cur.endsWith('>')) || (c === '&' && (cur.endsWith('>') || src[i + 1] === '>'))) { cur += c; continue; }
     if (c === ';' || c === '\n' || c === '|' || c === '&') {
-      if (cur.trim()) out.push({ text: cur.trim(), sep: c });
+      if (cur.trim()) { out.push({ text: cur.trim(), sep: c, armStart, end: i }); armStart = false; }
+      else if (c === ';' && lastSemi === i - 1) armStart = !src.slice(src.lastIndexOf('\n', i) + 1, i).includes('#');
+      if (c === ';') lastSemi = i;
       cur = '';
       if ((c === '|' || c === '&') && src[i + 1] === c) i++;
       continue;
     }
     cur += c;
   }
-  if (cur.trim()) out.push({ text: cur.trim(), sep: '' });
+  if (cur.trim()) out.push({ text: cur.trim(), sep: '', armStart, end: src.length });
   return out;
+}
+// 01MAKJRRJ4GY3V1K0XDS49SZ5S 誤擋四：case 的樣式 `docs/a.md|docs/b/*) …` 在 | 切開，docs/a.md 看起來像
+// 要執行的程式。回傳確定是樣式的那幾段（索引）。只認得出位置的：緊接在 ;; 或 `case 詞 in` 之後，一路用 |
+// 接到 `樣式)`，每個樣式都是沒有引號、替換與空白的一個詞。那一行前面有 #（可能是註解），或 heredoc 的收尾字
+// 不是一般識別字（;; 可能是內文或收尾行）時看不準，不算。
+const CASE_HEAD_RE = /^(?:(?:then|do|else)\s+)?case\s+(?:"[^"\n]*"|'[^'\n]*'|[^\s'"]+)\s+in$/;
+const CASE_PATTERN_RE = /^[^\s'"`$()<>\\;&|{}#]+$/;
+const ODD_HEREDOC_RE = /(?<!<)<<(?!<)(?!-?[ \t]*(['"]?)[A-Za-z_][A-Za-z0-9_]*\1(?:[\s;|&)<>]|$))/;
+function casePatternItems(src, parts) {
+  const items = new Set();
+  let odd = null;
+  for (let i = 0; i < parts.length; i++) {
+    if (parts[i].sep !== '|' || !CASE_PATTERN_RE.test(parts[i].text)) continue;
+    const head = parts[i - 1];
+    if (!parts[i].armStart && !(head && head.sep === '\n' && CASE_HEAD_RE.test(head.text)
+      && !src.slice(src.lastIndexOf('\n', head.end - 1) + 1, head.end).includes('#'))) continue;
+    let j = i;
+    while (j < parts.length && parts[j].sep === '|' && CASE_PATTERN_RE.test(parts[j].text)) j++;
+    const close = j < parts.length ? parts[j].text.indexOf(')') : -1;
+    if (close <= 0 || !CASE_PATTERN_RE.test(parts[j].text.slice(0, close))) continue;
+    if (odd === null) odd = ODD_HEREDOC_RE.test(src);
+    if (odd) return new Set();
+    for (; i < j; i++) items.add(i);
+  }
+  return items;
 }
 function words(src) {
   const out = []; let cur = ''; let q = ''; let escaped = false;
@@ -996,6 +1025,62 @@ function targetDecision(raw, payload, { write = false, hooksRead = true, homes =
   return p;
 }
 const HAS_GLOB = /[*?[\]{}]|[!+@]\(/;
+// 01MAKJRRJ4GY3V1K0XDS49SZ5S 誤擋三（行程狀態唯讀查詢）：只看 /proc/<pid>/cwd、exe、fd/<n> 這條連結
+// 指到哪裡、不跟過去的 ls 與 stat。ls 要帶 -l 或 -d 才不跟連結；-L、-H、-R、結尾斜線與連結底下的
+// 路徑都不算，照原本的判法。fd 目錄本身列出來的也只是連結。
+const PROC_LINK_RE = /^\/proc\/[0-9*?[\]!-]+\/(?:cwd|exe|fd\/[0-9*]+)$/;
+const PROC_FD_DIR_RE = /^\/proc\/[0-9*?[\]!-]+\/fd\/?$/;
+function procLinkStatusOnly(cmd, args, arg) {
+  const opts = args.filter((a) => a.startsWith('-'));
+  if (cmd === 'readlink') return args.length > 0 && args.every((a) => PROC_LINK_RE.test(a));
+  if (cmd === 'stat') return PROC_LINK_RE.test(arg) && !opts.some((o) => /^-[A-Za-z]*L|^--d/.test(o));
+  if (cmd === 'find') return PROC_FD_DIR_RE.test(arg) || PROC_LINK_RE.test(arg);
+  if (cmd !== 'ls' || !opts.every((o) => /^-[ldaAhnogtrS1iU]+$/.test(o))) return false;
+  return PROC_FD_DIR_RE.test(arg) || (PROC_LINK_RE.test(arg) && opts.some((o) => /[ld]/.test(o)));
+}
+// 上面的例外只給「整條命令看得懂」的：只由 ls、stat、readlink、不執行也不寫檔的 find，和純文字篩選組成。
+// 有函式、alias、變數、替換、括號、別的命令、巢狀 shell，或任何認不得的，都不給例外。
+const FIND_STATUS_OPTIONS = new Set('-lname -ilname -name -iname -path -ipath -type -printf -print -print0 -ls -maxdepth -mindepth -mount -xdev -o -a -not'.split(' '));
+function procStatusCommand(command) {
+  let quotedOption = false;
+  const text = String(command).replace(/'([^']*)'|"([^"$`\\]*)"/g, (m, a, b) => { if (/^-/.test(a ?? b)) quotedOption = true; return 'Q'; })
+    .replace(/(^|\s)(?:2>&1|[12&]?>{1,2}\s*\/dev\/null)(?=[\s;|&]|$)/g, '$1 ');
+  if (quotedOption || /[`$(){}<>\\'"#]|(?:^|[^&])&(?:[^&]|$)/.test(text)) return false;
+  return text.split(/&&|\|\||[;|\n]/).filter((part) => part.trim()).every((part) => {
+    const [name, ...args] = part.trim().split(/\s+/);
+    if (name === 'find') return args.every((a) => !a.startsWith('-') || /^-\d+$/.test(a) || FIND_STATUS_OPTIONS.has(a));
+    if (TEXT_FILTERS.has(name)) return !args.some((a) => /^(?:-[A-Za-z]*o|--out|--files0)/.test(a) && name !== 'grep' && name !== 'egrep');
+    return ['ls', 'stat', 'readlink'].includes(name);
+  });
+}
+// 這次判定看過的 shell 文字（整條命令、替換、巢狀 -c、被載入或執行的腳本）裡，被函式或 alias 蓋掉的命令名。
+// 只認命令名的放寬都要先問它：名字被蓋掉，就不知道實際跑什麼，照沒有放寬時判。'*' 是有載入檔讀不到。
+let redefinedNames = new Set();
+function noteRedefinitions(command) {
+  const src = command.replace(/\\\n/g, '').replace(/['"\\]/g, '');
+  for (const m of src.matchAll(/(?:^|[^\w.$-])([A-Za-z_][\w-]*)\s*\(\s*\)/g)) redefinedNames.add(m[1]);
+  for (const m of src.matchAll(/\bfunction\s+([\w-]+)/g)) redefinedNames.add(m[1]);
+  if (/\balias\b|\bBASH_ALIASES\b/.test(src)) for (const m of src.matchAll(/([\w-]+)\]?\+?=/g)) redefinedNames.add(m[1]);
+  for (const m of src.matchAll(/\bhash\s+-\w*p\b([^\n;|&]*)/g)) for (const w of words(m[1])) redefinedNames.add(w);
+}
+function commandRedefined(name) { return redefinedNames.has(name) || redefinedNames.has('*'); }
+// readlink 只印連結指到哪裡。只有運算元是別的行程的 /proc 連結時才判：輸出再交給別的命令時，等於讀那個檔。
+// 有這種運算元就回傳全部運算元（絕對路徑，結尾斜線保留），沒有回 null。
+function readlinkProcOperands(args, cwd) {
+  const all = splitRedirects(args).words.filter((a) => a && !a.startsWith('-'))
+    .map((a) => path.resolve(cwd, a) + (a.endsWith('/') ? '/' : ''));
+  return all.some((a) => /^\/proc\/[0-9*?[\]!-]+\//.test(a)) ? all : null;
+}
+// 這一段的輸出只給終端機，或只經過下列篩選與計數（不會被拿去當路徑再讀一次）。
+const TEXT_FILTERS = new Set(['grep', 'egrep', 'wc', 'head', 'tail', 'sort', 'uniq', 'cut']);
+function outputOnlyFiltered(parts, si) {
+  for (let i = si; i < parts.length; i++) {
+    const text = parts[i].text.replace(/(?:^|\s)(?:2>&1|[12&]?>\s*\/dev\/null)(?=\s|$)/g, ' ');
+    if (/[<>`]|\$\(/.test(text) || (i > si && (!TEXT_FILTERS.has(words(text)[0]) || commandRedefined(words(text)[0])))) return false;
+    if (parts[i].sep !== '|') return true;
+  }
+  return true;
+}
 // Bash brace-expands `{...}` only when it holds a top-level `,` or `..`; `try{a()}catch{}` or a `${V:+x` fragment is a literal word.
 // Such a word is judged as the exact path it names, never walked as a glob (a walk past its deadline fails closed).
 const deadlineLogged = new Set();
@@ -1059,8 +1144,11 @@ let globShellDots = true;
 // that assemble a command, or shell options set in a way the text does not show; the real boundary is the sandbox.
 // A command that turns on dotglob (shopt / set -o / SHELLOPTS / BASHOPTS) makes a bare `*` match dot-names.
 let cmdDotglob = false;
-const DOTGLOB_RE = /(?:\bshopt\b[^;\n&|]*\s-s\b[^;\n&|]*\bdotglob\b|\bset\b[^;\n&|]*-o\s+dotglob\b|\b(?:SHELLOPTS|BASHOPTS)=[^\s;]*dotglob)/;
-function dotglobOn(command) { return DOTGLOB_RE.test(command) || /dotglob/.test(`${process.env.SHELLOPTS || ''}:${process.env.BASHOPTS || ''}`); }
+const DOTGLOB_RE = /(?:\bshopt\b[^;\n&|]*\s-s\b[^;\n&|]*\bdotglob\b|\bset\b[^;\n&|]*-o\s+dotglob\b|\bbash\b[^;\n&|]*\s-[A-Za-z]*O\s+dotglob\b|\b(?:SHELLOPTS|BASHOPTS)=[^\s;]*dotglob)/;
+// The shell drops quotes and backslashes before it reads the option name ('dotglob', dot"glob", $'dotglob'), so the
+// text is also tested without them.
+function bareShellText(command) { return String(command).replace(/\\\n/g, '').replace(/\$(?=['"])|['"\\]/g, ''); }
+function dotglobOn(command) { return DOTGLOB_RE.test(command) || DOTGLOB_RE.test(bareShellText(command)) || /dotglob/.test(`${process.env.SHELLOPTS || ''}:${process.env.BASHOPTS || ''}`); }
 // True when some command's stdout may feed another reader: a pipe, process substitution, or command substitution
 // (outside single quotes). The names-only exemptions (ls of the own config dir, find over the own home) never apply then,
 // since `find ... | xargs cat` would turn listed names into reads.
@@ -1535,7 +1623,12 @@ function globReachesConfigOne(pattern, root, homes, payload = null, targetOpts =
     // An absolute prefix disjoint from every protected config dir uses the
     // disjoint read limits: one directory's size is not a deny, and a symlink
     // into the config dir is still denied by the walk below.
-    const writeAnchored = Boolean(targetOpts?.write) && !ownRecord && (
+    // 01MAKJRRJ4GY3V1K0XDS49SZ5S：從程式內文挑出來的萬用字元，「寫入」只是從程式外面的重導推的（見 withoutShellRedirects）。固定前綴
+    // 和設定目錄無關時，走訪結果就是答案（連結照樣解開判），不因目錄項目多就擋。只限寫死的絕對路徑：
+    // 樣板（{home}/…）解不開、萬用字元之後帶 claud 的，和命令直接寫入的運算元一樣仍用小上限。
+    const textGlob = Boolean(targetOpts?.fromText) && disjoint && path.isAbsolute(pat) && !/[{}]/.test(pat) && !rest.some((x) => /claud/i.test(x)) && !rest.includes('**') && !rest.includes('..');
+    const looseWrite = ownRecord || textGlob;
+    const writeAnchored = Boolean(targetOpts?.write) && !looseWrite && (
       /claud/i.test(pat) ||
       /^\/(?:home|root)(?:\/|$)/.test(pat) ||
       homes.some((h) => pat === h || pat.startsWith(`${h}/`))
@@ -1543,18 +1636,23 @@ function globReachesConfigOne(pattern, root, homes, payload = null, targetOpts =
     // a1-config-prefix: workspace reads (/fast, /tmp, repo) are not home-anchored, so a
     // large listing is walked under the hard readdir cap instead of being labelled a
     // config dir at 256 entries. Home/config walks keep the tight fail-closed caps.
-    const workspaceRead = (!targetOpts?.write || ownRecord) && !homeAnchored;
+    // 01MAKJRRJ4GY3V1K0XDS49SZ5S：唯讀查 `<家目錄>/*/bin` 或 `<家目錄>/*/bin/*`。沒開 dotglob 時 * 不展開
+    // 點開頭的目錄，走訪結果就是答案（連結照樣解開判），所以不因家目錄項目多就擋；逾時仍擋。
+    const homeToolDirs = !targetOpts?.write && Boolean(payload) && globShellDots && homes.some((h) => cur === h || cur === realOrLexical(h))
+      && (rest.length === 2 || rest.length === 3) && rest[1] === 'bin' && !rest[0].startsWith('.') && !rest.includes('**') && !rest.includes('..');
+    const workspaceRead = ((!targetOpts?.write || looseWrite) && !homeAnchored) || homeToolDirs;
     const bounded = Boolean(writeAnchored || (!workspaceRead && (!disjoint || rest.includes('**') || rest.includes('..'))));
     const budget = {
       bounded,
       descend,
       scanned: 0,
-      maxScanned: bounded ? GLOB_EXPAND_MAX_ENTRIES : (workspaceRead ? GLOB_READDIR_HARD_CAP : GLOB_DISJOINT_MAX_SCANNED),
+      maxScanned: bounded ? GLOB_EXPAND_MAX_ENTRIES : (workspaceRead ? GLOB_WORKSPACE_MAX_SCANNED : GLOB_DISJOINT_MAX_SCANNED),
       dirs: 0,
       maxDirs: bounded ? GLOB_EXPAND_MAX_ENTRIES : (workspaceRead ? GLOB_READDIR_HARD_CAP : GLOB_DISJOINT_MAX_DIRS),
       visited: 0,
       maxVisited: bounded ? GLOB_EXPAND_MAX_ENTRIES * 2 : GLOB_DISJOINT_MAX_VISITED,
       workspaceRead,
+      homeToolDirs,
       deadline: targetOpts?.deadline ?? (Date.now() + GLOB_EXPAND_TIMEOUT_MS),
       seen: new Set(),
       // depth0-D (01M9SR0FB3BSVNRP8ZT2NPXARR): an unreadable dir the walk cannot prove misses a
@@ -1571,6 +1669,10 @@ const GLOB_EXPAND_MAX_ENTRIES = 256;
 // A single readdir is capped even when only matching names are charged. Past this
 // the walk cannot finish inside the hook budget, so it fails closed.
 const GLOB_READDIR_HARD_CAP = 100000;
+// Entries over ALL directories of one workspace read. `<tmp>/*/rev*/run*.sh` lists every child directory, and a temp
+// root with 40000 of them passes 100000 in 0.2 s without touching a config dir (01MAKJRRJ4GY3V1K0XDS49SZ5S). The
+// deadline bounds the time and still fails closed.
+const GLOB_WORKSPACE_MAX_SCANNED = 1000000;
 const GLOB_EXPAND_MAX_DEPTH = 8;
 const GLOB_DISJOINT_MAX_DIRS = 256;
 const GLOB_DISJOINT_MAX_VISITED = 8192;
@@ -1713,7 +1815,8 @@ function globWildReaches(cur, rest, depth, budget, inProtected, matchLeaf = inPr
     try { curIsLink = fs.lstatSync(cur).isSymbolicLink(); } catch { curIsLink = false; }
   }
   if (!budget.workspaceRead || curIsLink) budget.visited += 1;
-  if (budget.descend && inProtected(cur)) return true;
+  // `find ~/*/bin`: the start is only listed for names, never descended into.
+  if (budget.descend && !(budget.homeToolDirs && depth === 0) && inProtected(cur)) return true;
   if (!rest.length) return namesOnlyLeaf ? false : matchLeaf(cur);
   const seg = rest[0];
   const tail = rest.slice(1);
@@ -1998,12 +2101,54 @@ function extractPathCandidates(text, { jsComments = false, masked = false } = {}
 }
 // Interpreter bodies and stdin scripts name the path inside text. Only a text that also looks like a write is judged (low false positives).
 // Every candidate path is decided canonically (same realpath/normalize and glob rules as direct tool calls).
-function textWriteDecision(text, payload, { home = null, jsComments = false, reads = false } = {}) {
+// 01MAKJRRJ4GY3V1K0XDS49SZ5S：拿掉程式外面的一般重導（2>&1、>/dev/null、> out.txt），剩下的字給 WRITE_HINT 判。
+// 引號裡的字和 heredoc 內文一字不動。看不懂的引號、註解、heredoc 記號回 null，呼叫端當成有寫入。
+function withoutShellRedirects(src) {
+  let out = '';
+  const bodies = [];
+  for (let i = 0; i < src.length;) {
+    const rest = src.slice(i);
+    const c = src[i];
+    if (c === '\n' && bodies.length) {
+      const { tabs, delim } = bodies.shift();
+      let end = i + 1;
+      for (;;) {
+        const nl = src.indexOf('\n', end);
+        const line = src.slice(end, nl < 0 ? src.length : nl);
+        end = nl < 0 ? src.length : nl;
+        if (nl < 0 || (tabs ? line.replace(/^\t+/, '') : line) === delim) break;
+        end += 1;
+      }
+      out += src.slice(i, end); i = end; continue;
+    }
+    if (c === '`' || (c === '$' && /^\$['"]/.test(rest)) || (c === '#' && (!i || /[\s;|&(){}]/.test(src[i - 1])))) return null;
+    if (c === '\\') { out += src.slice(i, i + 2); i += 2; continue; }
+    if (c === "'" || c === '"') {
+      const q = (c === "'" ? /^'[^']*'/ : /^"(?:[^"\\`$]|\\[\s\S]|\$(?!\())*"/).exec(rest);
+      if (!q) return null;
+      out += q[0]; i += q[0].length; continue;
+    }
+    if (rest.startsWith('<<') && !rest.startsWith('<<<')) {
+      const h = /^<<(-?)[ \t]*(?:'([A-Za-z_]\w*)'|"([A-Za-z_]\w*)"|([A-Za-z_]\w*))(?=[\s;|&)<>]|$)/.exec(rest);
+      if (!h) return null;
+      bodies.push({ tabs: h[1] === '-', delim: h[2] || h[3] || h[4] });
+      out += h[0]; i += h[0].length; continue;
+    }
+    const red = /^(?:>&\d(?=[\s;|&)]|$)|&?>>?[ \t]*[A-Za-z0-9_.\/][A-Za-z0-9_.\/-]*(?=[\s;|&)]|$))/.exec(rest);
+    if (red) { out += ' '; i += red[0].length; continue; }
+    out += rest.startsWith('<<<') ? '<<<' : c; i += rest.startsWith('<<<') ? 3 : 1;
+  }
+  return out;
+}
+// outerText：text 是整段 shell 命令，要跑的內文都看得到。只有這種、而且拿掉外面的重導後沒有寫入字樣，才放寬萬用字元的上限。
+function textWriteDecision(text, payload, { home = null, jsComments = false, reads = false, outerText = false } = {}) {
   if (typeof text !== 'string') return null;
   const body = jsComments ? maskJsComments(text) : text;
   if (!reads && !WRITE_HINT.test(body)) return null;
   const cwd = payload.cwd || process.cwd();
   const homes = protectedHomes();
+  const program = outerText && !reads ? withoutShellRedirects(text) : null;
+  const fromText = program !== null && !WRITE_HINT.test(program);
   for (const cand of extractPathCandidates(body, { jsComments: false, masked: jsComments })) {
     if (opaqueAdjacentProtected(cand)) return cand;
     if (HAS_GLOB.test(cand)) {
@@ -2013,7 +2158,7 @@ function textWriteDecision(text, payload, { home = null, jsComments = false, rea
         || homes.some((h) => exp === h || exp.startsWith(`${h}/`))
         || /^\/(?:home|root)(?:\/|$)/.test(exp)
         || homes.includes(realOrLexical(cwd));
-      if (anchored && globReachesConfig(cand, cwd, homes, payload, { write: !reads, hooksRead: false, home })) return expand(cand, cwd, home);
+      if (anchored && globReachesConfig(cand, cwd, homes, payload, { write: !reads, hooksRead: false, home, fromText })) return expand(cand, cwd, home);
       continue;
     }
     const t = targetDecision(cand, payload, { write: !reads, hooksRead: false, home });
@@ -2734,6 +2879,93 @@ function interpreterLeadingOption(args) {
   }
   return false;
 }
+// 01MAKJRRJ4GY3V1K0XDS49SZ5S 誤擋一：直譯器的程式是第一個不是選項的參數，它後面的都是資料。
+// 前面有選項時，只認得下列確定不吃值的；遇到別的選項就不知道下一個詞是值還是程式，整份不排除。
+// node --test 不在內：它後面每個檔都會執行。
+const NO_VALUE_OPTION = {
+  python: /^-[IuBsSEObqv]+$/,
+  python3: /^-[IuBsSEObqv]+$/,
+  node: /^--(?:no-warnings|enable-source-maps|trace-warnings|trace-uncaught|expose-gc)$/,
+  perl: /^-w$/,
+  ruby: /^-w$/,
+};
+// 程式是第幾個參數；分不出來回 -1。
+function interpreterProgramIndex(cmd, args) {
+  let i = 0;
+  while (i < args.length && (!args[i] || NO_VALUE_OPTION[cmd].test(args[i]))) i += 1;
+  if (i >= args.length || /[`$]/.test(args[i]) || (args[i].startsWith('-') && args[i] !== '-')) return -1;
+  return i;
+}
+function interpreterDataArgs(cmd, args, cwd, segment) {
+  const i = interpreterProgramIndex(cmd, args);
+  if (i < 0) return [];
+  // 同一段裡還有替換時，參數可能是替換裡執行的檔：有選項的照舊整份不排除。
+  if (interpreterLeadingOption(args) && commandRedefined(cmd)) return [];
+  if ((interpreterLeadingOption(args) || args.some((a) => /^-[A-Za-z]*[ceEm]$/.test(a))) && /`|[$<>]\(/.test(segment)) return [];
+  return args.slice(i + 1).map((a) => expand(a, cwd));
+}
+// 本席自己的對話檔交給直譯器程式當資料（操作員的卡 d-522f32f4，唯讀）。是不是本席沿用 ownProjectRoots 與
+// isOwnProject，不另立判法。回傳 p 在本專案目錄底下的相對路徑，不在就回 null。
+function ownProjectRel(p, payload) {
+  if (isUnresolvedPath(p)) return null;
+  for (const own of ownProjectRoots(payload)) if (isOwnProject(p, own)) return path.relative(own, p);
+  return null;
+}
+function isOwnTranscript(raw, here) {
+  if (!raw || HAS_GLOB.test(raw) || /[`\\]|\$(?!HOME\/|\{HOME\}\/)/.test(raw)) return false;
+  const p = expand(raw, here.cwd || process.cwd());
+  if (!p.endsWith('.jsonl') || !ownProjectRel(p, here)) return false;
+  const st = cachedStat(p);
+  return !st || st.isFile();
+}
+const OUTPUT_OPTION_RE = /^(?:-o|--out(?:put)?(?:-(?:file|path))?)$/;
+// 一段命令去掉重導向與它的目標：words 是其餘的詞，stdin 是 < 的目標。
+function splitRedirects(raw) {
+  const out = { words: [], stdin: [] };
+  const bare = (w) => String(w || '').replace(/^(['"])(.*)\1$/, '$2');
+  for (let i = 0; i < raw.length; i++) {
+    const red = redirTok(raw[i]);
+    if (!red) { out.words.push(bare(raw[i])); continue; }
+    const target = bare(red.needsTarget ? raw[++i] : red.target);
+    if (red.stdinFile) out.stdin.push(target);
+  }
+  return out;
+}
+// 操作員的卡（d-522f32f4，唯讀）不含的用法：把本席對話檔當程式執行、用輸出選項寫進去、把整個目錄或萬用字元交給直譯器程式。
+function ownTranscriptMisuse(cmd, rawCmd, segment, previous, here) {
+  const cwd = here.cwd || process.cwd();
+  const { words: ws, stdin } = splitRedirects(redirAwareWords(segment));
+  const args = unwrapCommand(ws, 0).args;
+  const program = scriptOperand(cmd, rawCmd, args);
+  if (program && isOwnTranscript(program, here)) return expand(program, cwd);
+  if (consumesStdin(cmd, args) && cmd !== 'ssh') {
+    const fed = [...stdin];
+    if (previous && previous.sep === '|') {
+      const producer = unwrapCommand(words(previous.text), 0);
+      if (['cat', 'head', 'tail'].includes(producer.cmd)) fed.push(...producer.args);
+    }
+    const hit = fed.find((a) => isOwnTranscript(a, here));
+    if (hit) return expand(hit, cwd);
+  }
+  if (!INTERPRETERS.has(cmd)) return null;
+  const projects = path.join(seatConfigDir(), 'projects');
+  for (let i = 0; i < args.length; i++) {
+    const eq = args[i].startsWith('-') ? args[i].indexOf('=') : -1;
+    if (args[i].startsWith('-') && eq < 0) continue;
+    const value = args[i].slice(eq + 1);
+    if (!value || /[\s'"`();]/.test(value)) continue;
+    if (OUTPUT_OPTION_RE.test(eq < 0 ? args[i - 1] || '' : args[i].slice(0, eq))) {
+      const hit = targetDecision(value, here, { write: true }); if (hit) return hit;
+      continue;
+    }
+    const glob = value.search(/[*?[\]{}]/);
+    const p = expand(glob < 0 ? value : value.slice(0, value.lastIndexOf('/', glob) + 1) || '.', cwd);
+    const rel = ownProjectRel(p, here);
+    if (rel === null ? !(glob >= 0 && p === projects) : /^memory(?:\/|$)/.test(rel)) continue;
+    if (glob >= 0 || cachedStat(p)?.isDirectory()) return p;
+  }
+  return null;
+}
 function trailingScriptArgPaths(segment, cwd) {
   const raw = redirAwareWords(segment);
   const words = [];
@@ -2772,13 +3004,39 @@ function trailingScriptArgPaths(segment, cwd) {
     return after;
   }
   if (shell || INTERPRETERS.has(cmd)) {
-    if (shell && args.some((a) => a === '--command' || /^-[A-Za-z]*c/.test(a))) return [];
-    if (INTERPRETERS.has(cmd) && args.some((a) => /^-[A-Za-z]*[ceEm]$/.test(a))) return [];
-    if (interpreterLeadingOption(args)) return [];
-    return afterLiteral(args);
+    if (shell) {
+      if (args.some((a) => a === '--command' || /^-[A-Za-z]*c/.test(a))) return [];
+      // A shell with a leading option keeps the old whole-list drop: which word is the script stays ambiguous.
+      if (interpreterLeadingOption(args)) return [];
+      return afterLiteral(args);
+    }
+    return interpreterDataArgs(cmd, args, cwd, segment);
   }
   if (parsed.raw && (String(parsed.raw).includes('/') || String(parsed.raw).startsWith('.'))) return afterLiteral(args);
   return [];
+}
+// 01MAKJRRJ4GY3V1K0XDS49SZ5S 誤擋二。兩種寫法會讓一般檔案被當成要執行的程式：
+//   { git add f        段落以 { 或 ( 開頭，redirectScriptDecision 把段裡每個檔都當程式掃；
+//   sha=$(sha256sum f  段落在 | 切開，sha=$(sha256sum 看起來像環境變數設定，下一個詞 f 就成了命令。
+// 只放掉整段都看得懂、而且那個命令不執行也不印出檔案內容的；同名函式存在時不算。
+// 運算元不可以 - 開頭：有些選項會從檔案讀路徑或指令，看不懂的選項一律照舊掃描。git 只認下列明列的選項。
+const OPERAND = '\\s+[A-Za-z0-9_./+:@%,=][A-Za-z0-9_./+:@%,=-]*';
+const BARE_WORDS = `(?:${OPERAND})+`;
+const GIT_PLAIN_OPTIONS = {
+  add: '-A|--all|-u|--update|--',
+  rm: '--cached|-r|-f|-q|--quiet|--',
+  status: '-s|--short|--porcelain|--',
+  commit: '-q|--quiet|-a|--all|--no-edit|-m|--',
+};
+const GROUPED_GIT_RE = new RegExp(`^\\s*(?:[({]\\s*)+git\\s+(?:${Object.entries(GIT_PLAIN_OPTIONS).map(([sub, opts]) => `${sub}(?:\\s+(?:${opts})(?=\\s|$)|${OPERAND})+`).join('|')})\\s*$`);
+const GROUPED_SED_DELETE_RE = new RegExp(`^\\s*(?:[({]\\s*)+sed\\s+-i\\s+'(?:/[^/'\\\\[\\n]+/d;?)+'${BARE_WORDS}\\s*$`);
+const CAPTURED_DIGEST_RE = new RegExp(`^\\s*[A-Za-z_][A-Za-z0-9_]*=\\$\\(\\s*(sha256sum|sha1sum|sha512sum|md5sum|wc|stat)${BARE_WORDS}\\s*$`);
+function groupedNonExec(segment) {
+  return (GROUPED_GIT_RE.test(segment) && !commandRedefined('git')) || (GROUPED_SED_DELETE_RE.test(segment) && !commandRedefined('sed'));
+}
+function capturedDigest(segment) {
+  const m = CAPTURED_DIGEST_RE.exec(segment);
+  return Boolean(m) && !commandRedefined(m[1]);
 }
 function redirectScriptDecision(segment, here, depth, deadline) {
   const cwd = here.cwd || process.cwd();
@@ -2852,14 +3110,16 @@ function redirectScriptDecision(segment, here, depth, deadline) {
     return true;
   });
   if (cands.some((w) => INTERPRETERS.has(path.basename(w)) || path.basename(w) === 'ssh')) {
-    const hit = textWriteDecision(segment, here); if (hit) return hit;
+    // 只讀命令（grep、cat 這類）的樣式裡剛好有 ssh 這個字：不是在跑程式，寫入字樣只看命令本身。
+    const readerOnly = HOOKS_READ_SAFE.has(words[0]) && !commandRedefined(words[0]) && !cands.some((w) => INTERPRETERS.has(path.basename(w))) && !/\$\(|`|[<>]\(/.test(segment);
+    const hit = textWriteDecision(segment, here, { outerText: readerOnly }); if (hit) return hit;
     if (cands.some((w) => INTERPRETERS.has(path.basename(w)))) for (const p of judged) {
       const content = readBounded(p, { dataArg: dataArg(p) }); if (content === null) continue;
       const hit = textWriteDecision(content, here, { jsComments: !/^#!\s*\S*\/(?:env\s+)?(?:ba|z)?sh\b/.test(content) && (cands.some((w) => path.basename(w) === 'node') || /^#!\s*\S*\/(?:env\s+)?node\b/.test(content)) });
       if (hit) return hit;
     }
   }
-  if (!leadWrap && !cands.some(isShell)) return null;
+  if (!cands.some(isShell) && (!leadWrap || (groupedNonExec(segment) && !files.some((p) => targetDecision(p, here, { write: true }))))) return null;
   const toks = [...String(segment).matchAll(/[^\s<>|&;()'"`\\$]+/g)];
   const shellToks = toks.filter((m, i) => isShell(m[0], i));
   if (shellToks.length && shellToks.every((m) => /^\s+-n(?:\s|$)/.test(segment.slice(m.index + m[0].length)))) return null;
@@ -2880,7 +3140,8 @@ function redirectScriptDecision(segment, here, depth, deadline) {
 }
 function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_EXPAND_TIMEOUT_MS, forceComposed = false) {
   // Latch dotglob from the outer text before judging substitutions, so a glob inside $(...) sees it.
-  if (depth === 0) { cmdDotglob = false; fnDefsAtDepth0 = null; payload.scriptSeen = new Map(); }
+  if (depth === 0) { cmdDotglob = false; fnDefsAtDepth0 = null; payload.scriptSeen = new Map(); redefinedNames = new Set(); }
+  noteRedefinitions(String(command || ''));
   if (dotglobOn(command)) cmdDotglob = true;
   // Function bodies defined in THIS text, collected once: a call of the name is re-judged against its body
   // (grok review fn-consumer-skips-pattern, 01MA2PNGPK87CS0JBGD2CXVKJ3). Definitions do not run, so the
@@ -2974,6 +3235,7 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
   const homes = protectedHomes(); let cwd = payload.cwd || process.cwd(); let entered = null;
   const parts = splitCommandsWithSeps(command);
   const segments = parts.map((p) => p.text);
+  const casePatterns = casePatternItems(command, parts);
   // Composition is a property of ONE command, not of the whole text (01MA2PNGPK87CS0JBGD2CXVKJ3). Testing the
   // joined text marked every segment composed as soon as any OTHER command on the line had a pipe or a
   // `$(...)`: a shell script full of unrelated pipelines (hangar train-cleanup.sh has 76) made its own
@@ -3068,6 +3330,8 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
       }
     }
     const here = { ...payload, cwd };
+    const misuse = ownTranscriptMisuse(cmd, parsed.raw, segment, parts[si - 1], here);
+    if (misuse) return misuse;
     if (/[<>]/.test(segment) || LEAD_WRAP_RE.test(segment) || /\$\(|`|\\\n/.test(segment)) {
       const hit = redirectScriptDecision(segment, here, depth, deadline);
       if (hit) return hit;
@@ -3102,12 +3366,12 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
     // Inside a script FILE (depth > 0) judge only this here-doc body or the producer piped into it, not the whole file text.
     if (consumesStdin(cmd, ws.slice(1)) && (/<</.test(depth ? segment : command) || segments.length > 1)) {
       const text = depth ? stdinBodyText(command, segment, segments[si - 1]) : command;
-      const hit = textWriteDecision(text, here); if (hit) return hit;
+      const hit = textWriteDecision(text, here, { outerText: true }); if (hit) return hit;
     }
     // A script file that runs: scan its content (first 256 KB) with the same rules; an unreadable path is not blocked here.
     let skipBodyScan = false;
     if (depth < 3) {
-      const script = scriptOperand(cmd, parsed.raw, ws.slice(1));
+      const script = casePatterns.has(si) || (capturedDigest(segment) && !targetDecision(parsed.raw, here)) ? null : scriptOperand(cmd, parsed.raw, ws.slice(1));
       const scriptPath = script ? expand(script, cwd) : null;
       // Registered hangar bin tool: do not scan the script body. A direct read on this command line is judged above and in other segments.
       if (scriptPath && hangarBinSeatTool(scriptPath)) continue;
@@ -3120,6 +3384,7 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
       // program's body, and is judged like any other operand.
       skipBodyScan = Boolean(scriptPath) && rootSbinHelperSkip(scriptPath, cwd);
       let content = skipBodyScan ? null : (script ? readBounded(scriptPath) : null);
+      if ((cmd === 'source' || cmd === '.') && content === null) redefinedNames.add('*');
       // readhole3: 磁碟上讀得到的檔，與同一條命令裡每個寫到同一路徑的 heredoc 內文（> 與 >>、
       // 不論先後）全部各判一次，任一該擋就擋：守門無法從命令文字確定哪一次寫入真正生效
       // （覆寫可能被短路跳過，執行也可能排在覆寫之前）。skipBodyScan 與 depth 條件照舊。
@@ -3182,7 +3447,8 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
     const excluded = ws.some((x) => x === '--exclude-dir=.claude' || (x === '-g' && ws[ws.indexOf(x) + 1] === '!.claude'))
       || /-not\s+-path\s+['"]?\*\/\.claude\*/.test(segment) || /(?:^|\s)-prune\b/.test(segment) && /\.claude/.test(segment);
     const descend = (recursive || descendFlag) && !excluded;
-    const read = READ_COMMANDS.has(cmd); const write = WRITE_COMMANDS.has(cmd) || inPlace;
+    const procLinks = cmd === 'readlink' ? readlinkProcOperands(ws.slice(1), cwd) : null;
+    const read = READ_COMMANDS.has(cmd) || Boolean(procLinks); const write = WRITE_COMMANDS.has(cmd) || inPlace;
     if (read || write) {
       let pathArgs;
       if (cmd === 'find' && plainNameFind) {
@@ -3239,7 +3505,7 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
           for (const pat of patterns) pathArgs.push(unquote(pat));
         }
       } else {
-        pathArgs = classifyOperands(cmd, ws.slice(1)).paths;
+        pathArgs = procLinks ? procLinks.filter((a) => a.startsWith('/proc/')) : classifyOperands(cmd, ws.slice(1)).paths;
       }
       for (const arg of pathArgs) {
         if (/^(?:\d*[<>])/.test(arg)) continue;
@@ -3250,6 +3516,7 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
         // target is a seat home) leaks no setting content, so the walk treats such a leaf as a miss. find is
         // excluded: -printf/-exec can emit content. Content readers keep the full leaf check.
         const namesOnly = !write && !descend && !segComposed && ['ls', 'stat'].includes(cmd);
+        if (!forceComposed && (cmd === 'readlink' ? !commandRedefined(cmd) : depth === 0 && procStatusCommand(command)) && procLinkStatusOnly(cmd, procLinks || ws.slice(1), arg) && outputOnlyFiltered(parts, si)) continue;
         const opts = { write, hooksRead: HOOKS_READ_SAFE.has(cmd), descend, deadline, variant: true, namesOnly };
         for (const variant of expandArgVariants(arg)) {
           // Inside an executed script body (depth > 0) a spent deadline stops glob walks: the word is judged as the literal

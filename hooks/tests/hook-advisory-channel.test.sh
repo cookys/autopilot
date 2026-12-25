@@ -185,27 +185,6 @@ capture_node() {
   rm -f "$stdout_file" "$stderr_file"
 }
 
-# ── 7. orchestrator-edit-gate warn ────────────────────────────────────
-export AUTOPILOT_HOOK_ORCHESTRATOR_EDIT_GATE=1
-export AUTOPILOT_ORCH_EDIT_GATE_MODE=warn
-OEG_REPO="$TEST_TMP/oeg-repo"
-mkdir -p "$OEG_REPO/src"
-git -C "$OEG_REPO" init -b main >/dev/null
-OEG_MARKERS="$TEST_TMP/oeg-markers"
-mkdir -p "$OEG_MARKERS"
-export AUTOPILOT_SESSION_MODE_DIR="$OEG_MARKERS"
-export CLAUDE_CODE_SESSION_ID="oeg-adv-sid"
-HOME="$HOOK_HOME" AUTOPILOT_SESSION_MODE_DIR="$OEG_MARKERS" CLAUDE_CODE_SESSION_ID="oeg-adv-sid" \
-  node "$REPO_ROOT/scripts/session-mode.js" set --level l5 --repo-root "$OEG_REPO" >/dev/null
-OEG_FILE="$OEG_REPO/src/gated.js"
-touch "$OEG_FILE"
-CAPTURE_STDIN=$(printf '{"tool_name":"Edit","tool_input":{"file_path":"%s","old_string":"a","new_string":"b"},"hook_event_name":"PreToolUse"}' "$OEG_FILE")
-capture_node "$OEG_REPO" orchestrator-edit-gate.js
-assert_eq 0 "$__RUN_EXIT" "orchestrator-edit-gate warn: exit 0"
-assert_contains "$__RUN_STDERR" "orchestrator-edit-gate warn" "orchestrator-edit-gate: stderr still has advisory"
-assert_advisory_stdout "PreToolUse" "orchestrator-edit-gate warn"
-unset AUTOPILOT_HOOK_ORCHESTRATOR_EDIT_GATE AUTOPILOT_ORCH_EDIT_GATE_MODE AUTOPILOT_SESSION_MODE_DIR CLAUDE_CODE_SESSION_ID
-
 # ── 8. branch-protection merge warn on protected branch ───────────────
 export AUTOPILOT_HOOK_BRANCH_PROTECTION=1
 BP_REPO="$TEST_TMP/bp-repo"

@@ -3,11 +3,6 @@
  "version": 1,
  "entries": [
   {
-   "file": "hooks/depth0-delegate-gate.js",
-   "match": "session scratchpad（$TMPDIR/claude-*/<sid>/）",
-   "reason": "Hint message names the session scratchpad path; it allocates nothing."
-  },
-  {
    "file": "hooks/subagent-budget.js",
    "match": "const tmpDir = os.tmpdir();",
    "reason": "Read-only containment check for a brief's prompt-file path; it allocates nothing."

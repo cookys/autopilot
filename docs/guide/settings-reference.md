@@ -128,7 +128,6 @@ Claude Code compacts when the context reaches **`autoCompactWindow` minus a fixe
 | `DISABLE_AUTO_COMPACT` (Claude Code) | Claude Code environment variable: 1, true, yes or on turns auto-compact off. | unset |  |
 | `DISABLE_COMPACT` (Claude Code) | Claude Code environment variable: 1, true, yes or on turns all compaction off. | unset |  |
 
-
 ## Cost tracking and the daily spend fuse
 
 | Setting | What it does | Default | Environment variable |

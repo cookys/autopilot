@@ -247,7 +247,6 @@ const RMVAR_DENY = [
   'bash -c \'rm -rf "$D"\'',
   'echo $(rm -rf "$D")',
   'x=$(rm -rf "$D")',
-  'rm -rf $HOME/x',
   'rm -rf ~/"$D"',
   'rm -rf "$D" > log',
   'rm -rf "$D" 2>&1',
@@ -882,11 +881,14 @@ const RM_DENY = {
     'rm -rf "${X:-/tmp/a}"',
     'rm -rf /tmp/a "$X"',
     'X= ; rm -rf "$X"/sub',
-    'rm -rf "$HOME/x"',
+    'unset HOME; rm -rf "$HOME/x"',
+    'env -i sh -c true; rm -rf "$HOME/x"',
+    'rm -f "$X"/*',
+    'X=$(mktemp -d); rm -f "$X"/*',
+    'cd "$X"; rm -f *',
     'HOME=/tmp/h cmd && rm -rf "$HOME/x"',
     'export HOME=/tmp/h; rm -rf "${HOME:?}/x"',
     'export HOME=/tmp/h; rm -rf ~/x',
-    'rm -rf ~root',
     'cd "$X" && rm -rf *',
     // set, but not certainly, or changed afterwards
     'X=$(mktemp -d); rm -rf "$X"',
@@ -913,6 +915,7 @@ const RM_DENY = {
     'rm -rf *(/)',
   ],
   home: [
+    'rm -rf ~root', 'rm -rf "$HOME"/', 'rm -rf $HOME/.', 'rm -rf $HOME/*', 'rm -rf $HOME/..', 'rm -rf $HOME/x/..', 'rm -f $HOME/*', 'rm -f /*', 'rm -f ~/*',
     'rm -rf ~', 'rm -rf ~/', 'rm -rf ~/*', 'rm -rf $HOME', 'rm -rf "${HOME}"', 'rm -rf "${HOME:?}"',
     'rm -rf /', 'rm -rf /*', 'rm -rf //', 'rm -rf /.', 'rm -rf /tmp/..', 'rm -r -f -- /', 'sudo rm -rf /', '\\rm -rf /',
     'rm -rf <HOME>', 'rm -rf <HOME>/x/..', 'rm -rf <HOME>/../<HOMEBASE>', 'rm -rf ~/x/..',
@@ -926,7 +929,7 @@ const RM_DENY = {
   ],
   wrapped: [
     "bash -c 'rm -rf \"$X\"'", 'bash -c "rm -rf $X/sub"', "X=/tmp/a; bash -c 'rm -rf \"$X\"'",
-    'cat list | xargs rm -rf', 'for d in a b; do rm -rf "$X/$d"; done', 'while read -r d; do rm -rf "$d"; done < list',
+    'cat list | xargs rm -rf', 'cat list | xargs rm -f', 'cat list | xargs sh -c \'rm -f "$@"\' _', 'for d in a b; do rm -f "$X"/*; done', 'for d in a b; do rm -rf "$X/$d"; done', 'while read -r d; do rm -rf "$d"; done < list',
     "bash <<'EOF'\nrm -rf \"$X\"\nEOF", 'bash <<EOF\nrm -rf $X/sub\nEOF',
     'find "$X" -exec rm -rf {} \\;', 'find "$X" -name y | xargs rm -rf', 'find "$X" -delete', "find /tmp/a -exec sh -c 'rm -rf \"$X\"' \\;",
   ],
@@ -937,6 +940,7 @@ const RM_ALLOW = [
   'X=/tmp/a; rm -rf "$X"', 'X=/tmp/a && rm -rf "$X/sub"', 'export X=/tmp/a; rm -rf "$X"', 'X=~/p/build; rm -rf "$X"',
   'if [ -d a ]; then X=/tmp/a; rm -rf "$X"; fi',
   'rm -rf "${X:?}"', 'rm -rf "${X:?沒有設定}"', 'rm -rf ${X:?}/sub', 'rm -rf "${X:?}"/*', 'rm -rf "${HOME:?}/x"',
+  'rm -rf "$HOME/x"', 'rm -rf $HOME/x/*', 'X="$HOME/x"; rm -rf "$X"', 'rm -f "$F"', 'rm -f "$X/a.txt"', 'rm -f /tmp/a/*', 'for f in a b; do rm -f "$f"; done',
   'rm -rf /tmp/a', 'rm -rf ~/x', 'rm -rf <HOME>/x/y', 'rm -rf /tmp/a/*', 'rm -rf /tmp/a/../b', 'rm -rf /tmp/{a,b}', 'rm -rf ""',
   'cd /tmp/a && rm -rf *', 'rm -rf /tmp/a.$$',
   "sh -c 'rm -rf /tmp/a'", "bash -c 'rm -rf \"${X:?}\"'", 'X=/tmp/a; bash -c "rm -rf $X"', "sh -c 'rm -rf \"$1\"' _ /tmp/a",
@@ -957,7 +961,7 @@ for (const [kind, cmds] of Object.entries(RM_DENY)) {
       const r = rmRun(cmd);
       assert.strictEqual(r.deny, true, r.stderr);
       assert.match(r.reason, RULE[kind]);
-      assert.match(r.reason, /遞迴刪除 .+：.+/s); // which target, and why
+      assert.match(r.reason, /刪除 .+：.+/s); // which target, and why
       assert.match(r.reason, /改寫後的指令（直接照抄）：\S/);
     });
   }
@@ -985,8 +989,9 @@ test('recursive rm negative control: with one check taken out, its sample is no 
   const { detectRecursiveRm } = require('../scripts/lib/recursive-rm-rules.js');
   const opts = { cwd: '/usr', homedir: '/srv/fake-home' };
   for (const [from, to, cmd] of [
-    ['if (value.includes(U)) return', 'if (value.includes(U)) return null; if (false) return', 'rm -rf "$X"'],
+    ['if (/[\\uE010\\uE014]/.test(value)) return', 'if (/[\\uE010\\uE014]/.test(value)) return null; if (false) return', 'rm -rf "$X"'],
     ['if (value.includes(M)) return', 'if (value.includes(M)) return null; if (false) return', 'X=$(mktemp -d); rm -rf "$X"'],
+    ['else this.plain(targets, st, src);', '', 'rm -f "$X"/*'],
     ['if (bad(lex.comps)) return why;', 'return null;', 'rm -rf /'],
     ['this.homeTouched = ', 'this.homeTouched = false && ', 'export HOME=/tmp/h; rm -rf ~/x'],
     ['if (SHELLS.has(base)) return', 'if (SHELLS.has(base)) return null; if (false) return', "sh -c 'rm -rf /'"],
@@ -1018,7 +1023,7 @@ test('recursive rm knobs: warn advises, off passes, garbage stays deny; home and
 });
 
 test('recursive rm rewrite line passes the guard itself', () => {
-  for (const cmd of ['rm -rf "$X"', 'rm -rf $X/sub', 'rm -rf "$HOME/x"']) {
+  for (const cmd of ['rm -rf "$X"', 'rm -rf $X/sub', 'rm -f "$X"/*']) {
     const m = /\n改寫後的指令（直接照抄）：([^\n]+)$/.exec(run(cmd).reason);
     assert.ok(m, cmd);
     assert.strictEqual(run(m[1]).deny, false, m[1]);

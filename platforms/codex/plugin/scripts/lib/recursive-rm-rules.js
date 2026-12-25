@@ -5,9 +5,10 @@
 //
 // Denied (operator ruling 2026-12-25):
 //   rm-var-target  the path may be empty: a variable, $(…) or backtick the same command does not prove non-empty.
+//   (a plain rm is held to the same rules only when it names a glob, a list, or home / root itself)
 //   rm-home-root   the path is the home directory, the root directory, a parent of home, or everything directly in them.
 //   rm-wrapped     the same two questions inside sh -c / a heredoc fed to a shell / a loop / xargs / find, still unanswered.
-// Allowed: a written-out path; ${X:?}; a variable set earlier on the same level to a fixed path, or to mktemp when a
+// Allowed: a written-out path; $HOME/x while HOME is not changed; ${X:?}; a variable set earlier on the same level to a fixed path, or to mktemp when a
 // failed mktemp cannot reach the rm (`X=$(mktemp -d) && …`, or `set -e` before it). Text the parser cannot read is
 // denied when it seems to hold a recursive delete.
 //
@@ -16,7 +17,7 @@ const U = '\uE010'; // unknown, may be empty
 const S = '\uE011'; // the path mktemp made
 const M = '\uE012'; // the same, but a failed mktemp (empty) can still reach this point
 const G = '\uE013'; // unknown but not empty: ${X:?}
-const H = '\uE014'; // $HOME, not checked for emptiness
+const L = '\uE014'; // a list of paths read from somewhere, may be empty
 const T = '\uE015'; // ~user, ~+, ~-, or ~ after HOME was changed
 const STAR = '\uE000'; const QM = '\uE001'; const LB = '\uE002'; // live glob characters
 const OB = '\uE003'; const CB = '\uE004'; const CM = '\uE005'; const TL = '\uE006'; // live { } , ~
@@ -538,6 +539,7 @@ class Walker {
     this.homes = opts.homes;
     // A bare HOME= (or unset / read / for HOME …) anywhere: ~ and $HOME no longer name the directory the guard knows.
     this.homeTouched = /(?<![\w${])HOME\s*\+?=/.test(cmd)
+      || /\benv\s[^;\n&|]*(?:\s-\s|-[a-z]*i\b|--ignore-environment|-u\s*HOME\b|--unset[= ]HOME\b)/.test(` ${cmd}`)
       || /\b(?:unset|read|for|select|printf|mapfile|readarray|getopts|local|declare|typeset)\b[^;\n&|]*(?<![\w${])HOME\b/.test(cmd);
     this.ifsTouched = /(?<![\w${])IFS=/.test(cmd) && !/^[^;&|\n]*\bIFS=\S*\s+read\b/.test(cmd.slice(cmd.search(/(?<![\w${])IFS=/)));
     this.funcs = new Set();
@@ -600,16 +602,16 @@ class Walker {
     const n = p.name;
     let v;
     if (/^[#?$]$/.test(n)) return ['0'];
+    if (n === 'HOME' && this.homeTouched) return [T]; // whatever value it was given
     if (st.vars.has(n)) v = st.vars.get(n).map((x) => (x === '' ? U : x));
     else if (/^\d$/.test(n) && st.params) v = st.params[Number(n)] || [U];
     else if (/^[@*]$/.test(n) && st.params) v = st.params.length > 1 ? st.params.slice(1).flat() : [U];
-    else if (n === 'HOME') v = [this.homeTouched ? U : p.must ? this.home : H];
+    else if (n === 'HOME') v = [this.home];
     else if (n === 'PWD' && p.must && st.cwd) v = st.cwd;
     else v = [U];
     if (!p.must) return v;
     // ${X:?} stops on an empty value, so what is left is not empty. The variable is still refused when this command
-    // gives it a home or root value somewhere, or changes HOME.
-    if (n === 'HOME' && this.homeTouched) return [T];
+    // gives it a home or root value somewhere.
     return v.map((x) => (x !== U && x !== M ? x : this.homeValued.has(n) ? T : G));
   }
 
@@ -758,7 +760,7 @@ class Walker {
     st.become(merge(st, run));
   }
 
-  isHome(v, st) { return v !== '' && (v.includes(H) || (!unknown(v) && !!this.judge(v, st.cwd))); }
+  isHome(v, st) { return v !== '' && !!(this.judge(v, st.cwd) || {}).home; }
 
   assign(name, sub, plus, vals, st) {
     let v = vals;
@@ -989,7 +991,7 @@ class Walker {
       if (XARGS_VALUE_FLAGS.has(a) || /^-[0rtpx]+[LnPsadE]$/.test(a)) i += 1;
     }
     let cmd = args.slice(i);
-    let items = [U];
+    let items = [L];
     let roots = null;
     const sep = base === 'parallel' ? strs.indexOf(':::', i) : -1;
     if (sep >= 0) { items = args.slice(sep + 1).flatMap((f) => f.alts); cmd = args.slice(i, sep); }
@@ -1031,7 +1033,7 @@ class Walker {
         outs.push(words);
       }
     }
-    const found = follow ? [U] : roots;
+    const found = follow ? [L] : roots;
     this.wrapped(() => {
       for (const words of outs) {
         if (!words) this.targets([{ raw, alts: found }], st, src);
@@ -1062,34 +1064,42 @@ class Walker {
       targets.push(f);
     }
     if (recursive) this.targets(targets, st, src);
-    else if (maybe) this.targets(targets.filter((f) => !f.alts.some((v) => /[\uE010-\uE015]/.test(v))), st, src);
+    else this.plain(targets, st, src);
+    if (recursive) return null;
+    if (maybe) this.targets(targets.filter((f) => !f.alts.some((v) => /[\uE010-\uE015]/.test(v))), st, src);
     return null;
   }
 
-  targets(fields, st, src) {
+  // rm without -r: one named file passes even when the name is unread. A glob or a list on an unread path, and anything
+  // that is home or root, does not.
+  plain(fields, st, src) {
+    for (const f of fields) {
+      const alts = f.alts.filter((v) => /[\uE000-\uE002\uE014]/.test(v) || (this.judge(v, st.cwd) || {}).home);
+      this.targets([{ raw: f.raw, alts }], st, src, false);
+    }
+  }
+
+  targets(fields, st, src, recursive = true) {
     for (const f of fields) {
       for (const v of f.alts) {
         const j = v === '' ? null : this.judge(v, st.cwd);
         if (!j) continue;
-        this.hit(j.home ? 'rm-home-root' : this.wrap ? 'rm-wrapped' : 'rm-var-target', f.raw, j.why, src);
+        this.hit(j.home ? 'rm-home-root' : this.wrap ? 'rm-wrapped' : 'rm-var-target', f.raw, j.why, src, recursive);
         break;
       }
     }
   }
 
-  hit(rule, target, why, src) {
+  hit(rule, target, why, src, recursive = true) {
     if (this.trap && rule !== 'rm-home-root') return;
-    this.hits.push({ rule, target, why, src });
+    this.hits.push({ rule, target, why, src, recursive });
   }
 
   // null = safe; else { home, why }.
   judge(value, cwd) {
     if (value.includes(M)) return { why: 'mktemp 失敗時這個變數是空的，後面的刪除仍會執行' };
-    if (value.includes(U)) return { why: '用到的變數、$(…) 或讀進來的內容，在這條命令裡看不出一定有值' };
+    if (/[\uE010\uE014]/.test(value)) return { why: '用到的變數、$(…) 或讀進來的內容，在這條命令裡看不出一定有值' };
     if (value.includes(T)) return { home: /^\uE015\/*$/.test(value), why: '~帳號、~+、~-，或這條命令改過 HOME／把這個變數設成家目錄，實際路徑看不出來' };
-    if (value.includes(H)) {
-      return this.judge(value.replaceAll(H, this.home), cwd) || { why: '$HOME 空的時候會刪到根目錄底下' };
-    }
     if (/^[/\uE011\uE013]/.test(value)) return this.place(value);
     const rel = steps(value);
     // Unknown directory: a named child is fine, the directory itself or everything in it is not.
@@ -1183,9 +1193,8 @@ const looksRecursive = (text) => /\s-[a-zA-Z]*[rR]|\s--r|xargs|\bfind\b/.test(te
 function rewriteOf(h, home) {
   if (h.rule === 'rm-home-root') return `rm -rf ${home}/<寫明要刪的子目錄>`;
   const t = h.target;
-  if (/\$HOME\b|\$\{HOME\}/.test(t) && /^"?\$\{?HOME\}?"?\/?[\w./"-]*$/.test(t)) return `rm -rf ${t.replace(/"/g, '').replace(/\$\{?HOME\}?/, home)}`;
   if (/mktemp/.test(h.why)) return `X=$(mktemp -d) && … && rm -rf "\${X:?}"`;
-  if (/\$/.test(t) && !/\$\(|`|\$\{\w+[^\w}]|\$[@*]/.test(t)) return `rm -rf ${t.replace(/\$(?:(\w+)|\{(\w+)\})/g, (_, a, b) => `\${${a || b}:?}`)}`;
+  if (/\$/.test(t) && !/HOME/.test(h.why) && !/\$\(|`|\$\{\w+[^\w}]|\$[@*]/.test(t)) return `rm -rf ${t.replace(/\$(?:(\w+)|\{(\w+)\})/g, (_, a, b) => `\${${a || b}:?}`)}`;
   return 'rm -rf <寫明的絕對路徑>';
 }
 
@@ -1210,7 +1219,7 @@ function detectRecursiveRm(cmd, opts = {}) {
   }
   const seen = new Set();
   return w.hits.filter((h) => { const k = `${h.rule}\0${h.target}`; if (seen.has(k)) return false; seen.add(k); return true; })
-    .map((h) => ({ rule: h.rule, target: h.target, why: `遞迴刪除 ${h.target}：${h.why}。`, rewrite: rewriteOf(h, homedir) }));
+    .map((h) => ({ rule: h.rule, target: h.target, why: `${h.recursive === false ? '刪除' : '遞迴刪除'} ${h.target}：${h.why}。`, rewrite: h.recursive === false ? rewriteOf(h, homedir).replaceAll('rm -rf', 'rm -f') : rewriteOf(h, homedir) }));
 }
 
 module.exports = { detectRecursiveRm };

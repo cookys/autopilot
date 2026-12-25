@@ -31,7 +31,7 @@ setTimeout(() => {}, 120000);
   const r = spawnSync(process.execPath, [RUN, '--seed', 's', '--out-dir', out, '--kind', 'claude', '--model', 'm', '--name', 'n', '--config-dir', cfg], {
     encoding: 'utf8', timeout: 30000,
     env: {
-      PATH: process.env.PATH, HOME: path.join(tmp, 'fakehome'),
+      PATH: process.env.PATH, AUTOPILOT_ACCOUNTS_DIR: path.join(tmp, 'no-such-accounts'), HOME: path.join(tmp, 'fakehome'),
       LEAD_EXAM_PROVIDER_BIN: stub, LEAD_EXAM_ROUND_TIMEOUT_MS: '300', LEAD_EXAM_HARD_STOP_MS: '400', LEAD_EXAM_KILL_GRACE_MS: '600',
     },
   });

@@ -14,6 +14,7 @@ export AUTOPILOT_DEFER_POLL_MS=60000
 cat > "$FLEET_BIN" <<'STUB'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$FLEET_LOG"
+[ "$2" = clear ] && printf 'seat_clear seat=x result=ok\n'
 exit 0
 STUB
 chmod +x "$FLEET_BIN"
@@ -28,7 +29,9 @@ fire() {
 }
 note() { printf '%s' "$NOTE" | node "$ROOT/scripts/handoff-note.js" --seat ops--claude --role worker --trigger stop --cwd "$TMP/project" >/dev/null; }
 stop() { printf '{"session_id":"%s","cwd":"%s","background_tasks":%s}' "$SID" "$TMP/project" "${1:-[]}" | node "$ROOT/hooks/context-land-gate.js" >/dev/null; }
-reset_case() { rm -rf "$TMP/state" "$TMP/store" "$FLEET_LOG"; mkdir -p "$TMP/state"; }
+# SessionStart's record of the seat's conversation: the background path sends nothing without it.
+conversation() { printf '{"sid":"%s"}' "$SID" > "$TMP/state/current-session-ops--claude.json"; }
+reset_case() { rm -rf "$TMP/state" "$TMP/store" "$FLEET_LOG"; mkdir -p "$TMP/state"; conversation; }
 # (a) Recovery reads a fire written by the actual budget hook; removing the product state must still request clear.
 fire
 note

@@ -32,11 +32,16 @@
  *     and cannot be selected automatically.
  *   - priority.<role> is only a tie-breaker, never a preference before quota.
  *   - WARN_*_low readings remain visible in low_keys; quota score sets rank.
- *   - The emitted `model` comes from routing-table.json#pace `role_models.<role>.<key>`
- *     when present (agy -> gemini-4-hydrogen-low; codex -> gpt-6.1-terra), else
+ *   - The emitted `model` for agy comes from the fleet pool's runner default for the
+ *     role first (`runnerDefaultModel('agy', <role>)`; builtin reviewer/author ->
+ *     gemini-4-neon-high, implementer/default -> gemini-helium-low), else
+ *     routing-table.json#pace `role_models.<role>.<key>`, else the pool entry's
+ *     model; the fleet rename table applies to agy output last, and an explicitly
+ *     named `--model` seat never takes the default (it is only renamed). Other keys
+ *     emit `role_models.<role>.<key>` when present (codex -> gpt-6.1-terra), else
  *     the pool entry's model. An unpinned `--dispatch` (no named runner/model/
  *     endpoint) may only emit `unpinned_seats` (grok-4.7/low, gpt-6.1-terra/low,
- *     gemini-4-hydrogen-low/low, opencode-go/beam-free/default) and sets `effort`.
+ *     gemini-helium-low/low, opencode-go/beam-free/default) and sets `effort`.
  *   - `reviewer_exclude` (implementer role only) lists the chosen key's family keys that a reviewer
  *     must not share. agy and agyclaude are different families (google vs
  *     anthropic), so choosing agy emits ["agy"] and never excludes agyclaude;
@@ -103,6 +108,7 @@ const {
 const { sameEngine, isChineseFamily } = require('./lib/engine-spelling.js');
 const { BEHIND_PACE_KEYS, evaluateBehindSignal } = require('./lib/broker-run-pace.js');
 const { pace: loadRoutingPace } = require('./lib/routing-table.js');
+const { renameModel, runnerDefaultModel } = require('./lib/model-pool.js');
 
 const EXIT_OK = 0;
 const EXIT_USAGE = 2;
@@ -1001,11 +1007,22 @@ function selectEngine({
     ? resolvedRoles.role_models[role]
     : {};
   const cheapSeat = cheapSeats && cheapSeats[chosen.key];
-  const modelOut = cheapSeat && typeof cheapSeat.model === 'string' && cheapSeat.model.trim() !== ''
+  let modelOut = cheapSeat && typeof cheapSeat.model === 'string' && cheapSeat.model.trim() !== ''
     ? cheapSeat.model.trim()
     : (typeof roleModelMap[chosen.key] === 'string' && roleModelMap[chosen.key].trim() !== ''
       ? roleModelMap[chosen.key].trim()
       : (chosen.entry.model ?? null));
+  // agy emits the fleet pool's default model for the role first (Fleet-Task
+  // 01MAPY2SXRVQSA1C3FJ4W1CZZQ); the routing-table value resolved above is the
+  // fallback and the fleet rename applies last. An explicitly named --model seat
+  // never takes the default (named seats emit no model here), and an unpinned
+  // cheap seat keeps its own model/effort pairing — the rail's rename gate and
+  // expensive-model guard see that model verbatim.
+  if (chosen.key === 'agy' && !cheapSeat) {
+    const fleetDefault = runnerDefaultModel('agy', role);
+    if (fleetDefault) modelOut = fleetDefault;
+    modelOut = renameModel('agy', modelOut == null ? '' : modelOut).model || modelOut;
+  }
   const effortOut = cheapSeat && typeof cheapSeat.effort === 'string' && cheapSeat.effort.trim() !== ''
     ? cheapSeat.effort.trim()
     : null;

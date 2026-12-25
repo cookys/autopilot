@@ -108,21 +108,21 @@ These overlap with standard `think-tank` roles intentionally — domain context 
 > **voltagent is optional — degrade gracefully (autopilot is standalone-capable).** The `voltagent-*`
 > subagent_types are a *preferred* dispatch, not a dependency. If voltagent is **not installed** (no
 > `voltagent-*` agents available — autopilot ships only `reviewer`/`debugger`/`planner`), dispatch each
-> 職能 role as **`general-purpose` with the role's Focus inlined as a prompt** (the same mechanism the 2
+> 職能 role as **`autopilot:implementer` (no Skill tool; tell it not to edit files) with the role's Focus inlined as a prompt** (the same mechanism the 2
 > adversarial roles already use). The dialectic must run with zero voltagent agents present — never let a
 > hard-named `voltagent-*` subtype break the panel. Mirror the reviewer chain's fallback discipline
 > (`.claude/dispatch-config.md` → first-available, `autopilot:*` default).
 
-### 2 對抗性 Roles (general-purpose + inline prompts)
+### 2 對抗性 Roles (autopilot:implementer + inline prompts)
 
 | Role | subagent_type | Source | Purpose |
 |------|---------------|--------|---------|
-| **Falsifier** | `general-purpose` | Popper-style (see dialectic-role-prompts.md) | Find what would prove the consensus wrong |
-| **Inverter** | `general-purpose` | Munger-style (see dialectic-role-prompts.md) | Invert — what would guarantee this fails? |
+| **Falsifier** | `autopilot:implementer` | Popper-style (see dialectic-role-prompts.md) | Find what would prove the consensus wrong |
+| **Inverter** | `autopilot:implementer` | Munger-style (see dialectic-role-prompts.md) | Invert — what would guarantee this fails? |
 
-**Why not voltagent for these?** No voltagent subagent maps to "pure red team" or "inversion specialist". Using `general-purpose` + inline prompt keeps the skill self-contained (no global agent file dependencies).
+**Why not voltagent for these?** No voltagent subagent maps to "pure red team" or "inversion specialist". Using `autopilot:implementer` (no Skill tool; the brief says not to edit files) + inline prompt keeps the role identity in the skill.
 
-**Structural weakness + mitigation**: `general-purpose` subagents lack the system-prompt-level role anchoring that voltagent subtypes provide. Over 2 rounds, adversarial roles drift toward neutrality. Mitigated by:
+**Structural weakness + mitigation**: inline-prompt subagents lack the system-prompt-level role anchoring that voltagent subtypes provide. Over 2 rounds, adversarial roles drift toward neutrality. Mitigated by:
 
 1. **R2 full prompt re-injection** — don't just pass R1 outputs; re-send the entire role prompt at R2 (mechanical — done in the execution sequence below)
 2. **Concrete example moves** — role-prompts.md includes 2-3 specific actions per role (not abstract "be adversarial")

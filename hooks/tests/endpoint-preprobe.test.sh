@@ -273,14 +273,14 @@ assert_contains "$R_A_ENG" "calls=2" "(a) the engine retreats once"
 assert_contains "$R_A_ENG" "status=committed" "(a) the cloud double's result is the run result"
 # PM 01M7AHAM: the roster's codex rung is ignored; the engine retreats to the first pace-roles implementer rung.
 assert_contains "$R_A_ENG" "second_runner=agy second_endpoint=false" "(a) the retreat goes to the picker rung (never codex) without --endpoint"
-assert_contains "$R_A_ENG" "log=endpoint_unreachable|gpu1|gemini-4-hydrogen-low/high@agy|committed|probe=unreachable/null|served_by=gemini-4-hydrogen-low/high@agy" "(a) the log row names the probe and the rung that answered"
+assert_contains "$R_A_ENG" "log=endpoint_unreachable|gpu1|gemini-helium-low/high@agy|committed|probe=unreachable/null|served_by=gemini-helium-low/high@agy" "(a) the log row names the probe and the rung that answered"
 # --- (b) -------------------------------------------------------------------------------------------------
 assert_contains "$R_B_ERR" "engine unavailable (endpoint_busy)" "(b) 503 + Retry-After is endpoint_busy"
 assert_eq "busy" "$R_B_PROBE" "(b) probe decision busy"
 assert_contains "$R_B_REASON" "retry-after 1" "(b) the Retry-After is in the probe reason"
 assert_eq "no" "$R_B_WORKER" "(b) no worker was started"
 assert_contains "$R_B_ENG" "calls=2" "(b) busy retreats to the cloud rung"
-assert_contains "$R_B_ENG" "log=endpoint_busy|gpu1|gemini-4-hydrogen-low/high@agy|committed|probe=busy/503|served_by=gemini-4-hydrogen-low/high@agy" "(b) the log row carries busy/503"
+assert_contains "$R_B_ENG" "log=endpoint_busy|gpu1|gemini-helium-low/high@agy|committed|probe=busy/503|served_by=gemini-helium-low/high@agy" "(b) the log row carries busy/503"
 assert_not_contains "$R_M_ERR" "endpoint_unreachable" "model not in /models: reachability still ok (PM #11, no pin)"
 assert_eq "yes" "$R_M_WORKER" "model not in /models: worker still starts"
 assert_eq "unreachable" "$R_H_PROBE" "a hung /models is unreachable"
@@ -365,13 +365,13 @@ sed_mutant "$REPO_ROOT/src/engine/autopilot-engine.js" "$T/src/engine/autopilot-
   's/^          served_by: toRung,$/          served_by: null,/'
 use_endpoint "$DEAD_PORT"
 N6_ENG="$(engine_run "$T" "$TEST_TMP/first-good-dead.json" cloud-fallback mutN6)"
-case "$N6_ENG" in *"served_by=gemini-4-hydrogen-high/high@agy"*) fail "mutant N6 must lose served_by in the log row" ;; esac
+case "$N6_ENG" in *"served_by=gemini-helium-low/high@agy"*) fail "mutant N6 must lose served_by in the log row" ;; esac
 # N7: the log writer drops the probe object
 T="$(mk_tree mutN7)"
 sed_mutant "$REPO_ROOT/scripts/engine-capability-state.js" "$T/scripts/engine-capability-state.js" \
   's/^        served_by: str(input.served_by) ? input.served_by : null,$/        served_by: null,/'
 N7_ENG="$(engine_run "$T" "$TEST_TMP/first-good-dead.json" cloud-fallback mutN7)"
-case "$N7_ENG" in *"served_by=gemini-4-hydrogen-high/high@agy"*) fail "mutant N7 (writer drops served_by) must be visible in the log row" ;; esac
+case "$N7_ENG" in *"served_by=gemini-helium-low/high@agy"*) fail "mutant N7 (writer drops served_by) must be visible in the log row" ;; esac
 
 # N8: the probe-failure result carries an empty containment -> the real runner parse rejects it
 T="$(mk_tree mutN8)"

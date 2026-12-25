@@ -216,4 +216,21 @@ function commit(opts) {
   });
 }
 
-module.exports = { commit, root, seatDir, normAddress, v2Key, v2Dir, handoffFiles, resolveDir, writeMigratedMarker, readMigratedAddress, withLock, mkdir0700, validSeat, readIndex, readPointer, sha16, MAX_BYTES, TRIGGERS };
+// Background work still running when the seat was last cleared. A sidecar, not a handoff file: it must not change
+// seq, pointers or open_ids. Written (or removed) by every clear trip; read by handoff-read on source=clear.
+const BACKGROUND_FILE = 'BACKGROUND.json';
+function writeBackground(seat, address, rows, session, env = process.env) {
+  const dir = resolveDir(seat, address, env);
+  const file = path.join(dir, BACKGROUND_FILE);
+  if (!rows.length) { fs.rmSync(file, { force: true }); return; }
+  mkdir0700(dir);
+  writeAtomic(file, JSON.stringify({ at: Date.now(), session, rows }));
+}
+function readBackground(dir) {
+  try {
+    const v = JSON.parse(fs.readFileSync(path.join(dir, BACKGROUND_FILE), 'utf8'));
+    return v && Number.isFinite(v.at) && Array.isArray(v.rows) ? v : null;
+  } catch { return null; }
+}
+
+module.exports = { writeBackground, readBackground, BACKGROUND_FILE, commit, root, seatDir, normAddress, v2Key, v2Dir, handoffFiles, resolveDir, writeMigratedMarker, readMigratedAddress, withLock, mkdir0700, validSeat, readIndex, readPointer, sha16, MAX_BYTES, TRIGGERS };

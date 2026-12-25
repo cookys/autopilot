@@ -3499,6 +3499,89 @@ function capturedDigest(segment) {
   const m = CAPTURED_DIGEST_RE.exec(segment);
   return Boolean(m) && !commandRedefined(m[1]);
 }
+// `bash $A/gate.sh …` where this same command set A once, earlier, to a literal absolute path is the
+// literal script call: returns { script, rest } or null. Only the statement shapes listed here may
+// surround it; every other shape returns null.
+const VAR_SCRIPT_RE = /^("?)\$(?:([A-Z])|\{([A-Z])\})((?:\/[A-Za-z0-9_.-]+)+)\1$/;
+const VAR_NULL_REDIRECT_RE = /(?:(?:&|2)?>\s*\/dev\/null|2>&1)(?=[\s)};]|$)/g;
+const VAR_LITERAL_DIR_RE = /^[A-Za-z0-9_./-]+$/;
+const VAR_PLAIN_WORD_RE = /^[A-Za-z0-9_][A-Za-z0-9_./-]*$/;
+function literalVarScript(segment, command) {
+  const argv = redirAwareWords(String(segment).replace(/^\s*(?:[({]\s*)+/, ''));
+  if (!SHELLS.has(argv[0]) && argv[0] !== 'dash') return null;
+  const m = VAR_SCRIPT_RE.exec(argv[1] || '');
+  const text = String(command || '');
+  if (!m || /`|[<>]\(|<</.test(text)) return null;
+  const name = m[2] || m[3];
+  // No other `$` anywhere in the command: only `$A` and `${A}` of this one letter.
+  if (new RegExp(`\\$(?!${name}(?![A-Za-z0-9_])|\\{${name}\\})`).test(text)) return null;
+  const parts = splitCommandsWithSeps(text);
+  const assign = new RegExp(`^${name}=(/[A-Za-z0-9_./-]+)$`);
+  const at = parts.findIndex((part) => assign.test(part.text));
+  // A statement of its own: not after && || | &, not itself piped or backgrounded, not inside a group.
+  const plainSep = (sep) => sep === ';' || sep === '\n' || sep === '';
+  if (at < 0 || !plainSep(parts[at].sep) || (at > 0 && !plainSep(parts[at - 1].sep))) return null;
+  if (parts.slice(0, at).some((part) => /[(){}]/.test(part.text))) return null;
+  if (parts.filter((part) => part.text === segment).length !== 1 || parts.findIndex((part) => part.text === segment) < at) return null;
+  const value = assign.exec(parts[at].text)[1];
+  const script = path.normalize(value + m[4]);
+  const dir = realOrLexical(value);
+  const within = (child, parent) => child === parent || child.startsWith(`${parent.replace(/\/$/, '')}/`);
+  // The script is a regular file, not a link, really under the directory, and nowhere near a .git.
+  if (value.split('/').includes('..') || m[4].split('/').includes('..') || !cachedLstat(script)?.isFile()) return null;
+  const real = realOrLexical(script);
+  if (!within(real, dir) || [value, script, dir, real].some((file) => file.split('/').includes('.git'))) return null;
+  // The script call alone may send its output to a literal log file outside the directory, never appending.
+  const logOutside = (file) => !file.split('/').includes('..') && !/^\/(?:dev|proc)\//.test(file)
+    && !within(path.normalize(file), path.normalize(value)) && !within(realOrLexical(file), dir);
+  const writes = (part, call) => {
+    let bare = part.replace(/\\.|'[^']*'|"(?:\\.|[^"\\])*"/g, 'Q').replace(VAR_NULL_REDIRECT_RE, ' ');
+    if (call) bare = bare.replace(/(?:&|1|2)?>\s*(\/[A-Za-z0-9_./-]+)(?=[\s)};]|$)/g, (all, file) => (logOutside(file) ? ' ' : all));
+    return bare.includes('>');
+  };
+  const marker = new RegExp(`^\\$(?:${name}|\\{${name}\\})/([A-Za-z0-9_.-]+\\.DONE)$`);
+  const markers = (list) => list.length > 0 && list.every((word) => {
+    const found = marker.exec(word);
+    return Boolean(found) && path.join(value, found[1]) !== script;
+  });
+  const shapes = {
+    cd: (args) => args.length === 1 && args[0].startsWith('/') && VAR_LITERAL_DIR_RE.test(args[0]),
+    git: (args) => {
+      const rest = args[0] === '-C' ? args.slice(2) : args;
+      if (args[0] === '-C' && !VAR_LITERAL_DIR_RE.test(args[1] || '')) return false;
+      return rest[0] === 'push' && rest.slice(1).every((w) => w === '-q' || w === '--quiet' || VAR_PLAIN_WORD_RE.test(w));
+    },
+    tail: (args) => args.every((w) => /^-\d+$/.test(w)),
+    head: (args) => args.every((w) => /^-\d+$/.test(w)),
+    rm: (args) => args[0] === '-f' && markers(args.slice(1)),
+    touch: markers,
+    echo: (args) => args.every((w) => VAR_PLAIN_WORD_RE.test(w)),
+    true: (args) => args.length === 0,
+  };
+  const safe = (part, i) => {
+    if (i === at) return true;
+    const call = part.text === segment;
+    if (writes(part.text, call)) return false;
+    if (call) return !words(part.text).some((w) => /^[({]*[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=/.test(w));
+    const ws = [];
+    const raw = redirAwareWords(part.text.replace(/^\s*(?:[({]\s*)+/, ''));
+    for (let k = 0; k < raw.length; k += 1) {
+      const red = redirTok(raw[k]);
+      if (red) { if (red.needsTarget) k += 1; continue; }
+      const word = raw[k].replace(/[)}]+$/, '').replace(/^"(.*)"$/, '$1');
+      if (word) ws.push(word);
+    }
+    return Object.hasOwn(shapes, ws[0]) && shapes[ws[0]](ws.slice(1));
+  };
+  if (!parts.every(safe)) return null;
+  // A redirect and its target are not arguments: the target keeps being judged.
+  const rest = [];
+  for (let i = 2; i < argv.length; i += 1) {
+    const red = redirTok(argv[i]);
+    if (red) { if (red.needsTarget) i += 1; } else rest.push(argv[i]);
+  }
+  return { script, rest };
+}
 function redirectScriptDecision(segment, here, depth, deadline, fullCommand) {
   const cwd = here.cwd || process.cwd();
   const cands = String(segment).split(/[\s<>|&;()'"`\\$]+/).filter(Boolean);
@@ -3512,6 +3595,13 @@ function redirectScriptDecision(segment, here, depth, deadline, fullCommand) {
     const st = cachedStat(p); if (!st) continue; if (st.isFile() && !hangarBinSeatTool(p) && !rootSbinHelperSkip(p, cwd)) files.push(p);
   }
   const dropArgs = new Set(trailingScriptArgPaths(segment, cwd));
+  const viaVar = literalVarScript(segment, fullCommand);
+  if (viaVar) {
+    // Its arguments are data like a literal script call's; the script itself is opened and judged.
+    for (const a of viaVar.rest) if (!a.startsWith('-') && !/[`$<>]/.test(a)) dropArgs.add(expand(a.replace(/^['"]|['"]$/g, ''), cwd));
+    dropArgs.delete(viaVar.script);
+    if (!files.includes(viaVar.script) && !hangarBinSeatTool(viaVar.script) && !rootSbinHelperSkip(viaVar.script, cwd)) files.push(viaVar.script);
+  }
   // 守門修正
   const plainOut = new Set();
   const alsoUsed = new Set();

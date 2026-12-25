@@ -478,10 +478,12 @@ function buildClearPacker({ member, role, out, wrapped, file }) {
   }
   const noSecOrdered = noSec.map((e, i) => ({ ...e, i })).sort((a, b) => ((b.status === 'running') - (a.status === 'running')) || a.i - b.i);
   const sections = secIds.has('IN_FLIGHT') ? ['IN_FLIGHT', ...secOrder.filter((s) => s !== 'IN_FLIGHT')] : secOrder;
-  let tags = null, intent = null; const steps = [], other = [];
+  let tags = null, intent = null; const steps = [], other = [], bg = [];
   if (wrapped) {
     const lines = String(wrapped).replace(/\s+$/, '').split('\n'), last = lines[lines.length - 1].trim(), close = /^<\/[A-Za-z-]+>$/.test(last) ? last : '';
     tags = { open: lines[0], close };
+    const bi = lines.findIndex((l) => l.startsWith(handoffRead.BG_HEAD));
+    if (bi >= 0) for (let i = bi + 1; i < lines.length && lines[i].startsWith('- '); i++) bg.push(lines[i]);
     const mi = lines.findIndex((l) => l.startsWith(MODEL_SECTION_HEAD)); let cur = '';
     if (mi >= 0) for (let i = mi + 1; i < lines.length; i++) {
       const l = lines[i], hm = /^### (\S+)/.exec(l);
@@ -521,6 +523,13 @@ function buildClearPacker({ member, role, out, wrapped, file }) {
     };
     if (want.has('resume')) { put(resL, readback); for (const r of omissions) rowPut(resL, r); for (const r of unlanded) rowPut(resL, r); }
     if (want.has('handoff') && file) put(handL, `完整內容：讀此檔 ${file}`);
+    // Running background work goes before intent: nothing else in the compact shape (or the file it names) lists it.
+    if (want.has('handoff') && file && bg.length) {
+      put(handL, '清除時還在跑的背景工作（做完會通知你）：');
+      let n = 0;
+      while (n < bg.length && put(handL, bg[n], (t, m) => clipPrefix(t, m)?.text, 120)) n += 1;
+      if (n < bg.length) put(handL, `另有 ${bg.length - n} 件背景工作`);
+    }
     let firstDone = false, firstStepSlot = null;
     if (want.has('handoff') && file && (intent || steps.length)) {
       const st = steps[0] || null;

@@ -1867,6 +1867,7 @@ function secretText(cmd, depth = 0, hookCwd = null, named = () => namesCredentia
   const exec = executableText(typeof cmd === 'string' ? cmd : '');
   const text = stripArrayAssigns(stripArithmetic(rewriteProcSubst(exec)));
   const segs = expandSegments(text);
+  const picked = PICK_HINT_RE.test(text) ? pickedReads(joinedSegments(text, segs)).hits : null;
   return segs.some((seg, i) => {
     const pos = commandPosition(seg.text, { retain: SECRET_RETAIN, decode: true });
     const next = segs[i + 1];
@@ -1884,9 +1885,459 @@ function secretText(cmd, depth = 0, hookCwd = null, named = () => namesCredentia
     const fullyMasked = !!(sinkTrusted && stderrCovered(seg.text, seg.pipeErr));
     if (fullyMasked) return false;
     if (repoMaskTrusted(pos.head, maskBase)) return false;
+    if (picked && picked.has(i)) return true;
     const kind = operandKind(segs, i, depth === 0 ? maskBase : null);
     return secretWords(pos.head, pos.rest, depth, sanitized, { named, kind, feed: () => pipeFeed(segs, i, kind), rewritten: () => readsOwnOutput(segs) });
   });
+}
+// ---- Files picked by a credential-like NAME, then printed: `git ls-files | grep key | xargs cat`, a loop over that list, find -exec ----
+// The list alone is harmless. The word that receives a picked name is replaced by PICKED, a path every reader rule already
+// treats as a credential file, and the ordinary judge (secretWords) decides whether that command prints it.
+const PICKED = '/picked/.env';
+const PICK_HINT_RE = /\b(?:xargs|parallel|read|mapfile|readarray)\b|-(?:exec|ok)|\$\(|`|\/picked\/\.env/;
+// The word stands alone: behind a non-letter or a usual compound (clientSecret, api_key), and not glued to more of a longer word.
+// secret_config still counts; token_count and key_map are ordinary code names.
+const pickWord = (words) => new RegExp('(?:^|[^a-z]|api|app|private|ssh|access|auth|refresh|bearer|deploy|sign|signing|master|session|client|host|service|user)'
+  + `(?:(?:${words})(?=$|[^a-z0-9_/-])|(?:secret|credential)s?[_-])|(?:^|[^a-z])(?:secret|credential)s?/`, 'i');
+const PICK_WORD_RE = pickWord('(?:key|secret|token|credential)s?|pem|env|creds?|passwd|passwords?|p12|pfx|jks|netrc|pgpass|id_(?:rsa|dsa|ecdsa|ed25519)');
+const PICK_STEM_RE = pickWord('(?:secret|credential)s?');
+// Name, and the same name with the credential word reversed: a pattern that takes both does not pick by that word.
+const PICK_SAMPLES = [['.', 'env', ''], ['server.', 'key', ''], ['api_', 'key', '.txt'], ['', 'keys', '.json'], ['', 'secret', ''], ['', 'secrets', '.json'],
+  ['', 'token', ''], ['', 'tokens', '.json'], ['auth-', 'token', '.txt'], ['server.', 'pem', ''], ['', 'credentials', ''], ['', 'id_rsa', '']];
+// "Source only" holds when the extension is the END of the name: a glob and find -regex match the whole name, any other regex
+// needs its own $ (server.key.ts.env also contains .ts).
+const sourceEnd = (end) => new RegExp(`(?:^|[^\\\\])\\\\\\.(?:${SOURCE_EXT}|\\(${SOURCE_EXT}(?:\\|${SOURCE_EXT})*\\))${end}$`, 'i');
+const SOURCE_END_RE = { glob: sourceEnd(''), path: sourceEnd('\\$?'), regex: sourceEnd('\\$') };
+// A pattern from the command is run against the samples only when it cannot backtrack for long: no quantified group, no {n,m},
+// no back reference, and few quantifiers and alternatives. Any other pattern is judged by its literal text alone.
+function cheapPattern(src) {
+  const bare = src.replace(/\\[1-9k]/g, '{').replace(/\\[\s\S]/g, '_').replace(/\(\?:/g, '(');
+  return src.length <= 256 && !/[{]|\)[*+?]/.test(bare) && (bare.match(/[*+?|]/g) || []).length <= 5;
+}
+// Judge one name filter: { picks, stem, source }. source: it keeps program source and documents only. stem: it picks by the
+// word secret or credential, which stays a credential file even with a source extension (secrets.py).
+function namePick(regex, kind = 'regex') { // kind: 'regex', 'glob' (already turned into a regex) or 'path' (find -regex)
+  const re = (src) => { try { return new RegExp(src, 'i'); } catch { return null; } };
+  const r = cheapPattern(regex) ? re(kind === 'glob' ? `^(?:${regex})$` : regex) : null;
+  const literal = regex.replace(/\\[A-Za-z<>]/g, ' ').replace(/\\/g, '');
+  const picks = PICK_WORD_RE.test(literal) || !!r && PICK_SAMPLES.some(([a, w, b]) => {
+    const m = r.exec(a + w + b);
+    if (!m || r.test(a + [...w].reverse().join('') + b)) return false;
+    const covered = Math.min(a.length + w.length, m.index + m[0].length) - Math.max(a.length, m.index);
+    return covered >= Math.min(4, w.length);
+  });
+  const tail = (kind === 'path' ? regex.replace(/\\([(|)])/g, '$1') : regex).replace(/\(\?:/g, '(').replace(/\[\.\]/g, '\\.');
+  const source = SOURCE_END_RE[kind].test(tail) && !/\|/.test(tail.replace(/\([^()]*\)\$?$/, ''));
+  const stem = PICK_STEM_RE.test(literal) || !!r && ['secret', 'secrets', 'credentials'].some((w) => ['js', 'ts', 'py', 'sh', 'md'].some((e) => r.test(`${w}.${e}`)));
+  return { picks, stem, source };
+}
+function grepPick(pattern, fixed, extended) {
+  const esc = /[.*+?^${}()|[\]\\]/g;
+  const js = fixed ? pattern.replace(esc, '\\$&')
+    : (extended ? pattern : pattern.replace(/\\([|(){}+?])|([|(){}+?])/g, (m, a, b) => a || `\\${b}`)).replace(/\[:(?:alpha|alnum|lower|upper):\]/g, 'a-z');
+  return namePick(js);
+}
+function globPick(word) {
+  const base = path.posix.basename(word);
+  const js = base.replace(/[.+^$()|\\]/g, '\\$&').replace(/\{([^{}]*)\}/g, (m, a) => `(${a.replace(/,/g, '|')})`)
+    .replace(/\*+/g, '.*').replace(/\?/g, '.').replace(/\[!/g, '[^');
+  const out = namePick(js, 'glob');
+  return { ...out, picks: /[*?[{]/.test(base) ? out.picks : secretPath(word) };
+}
+// All filters hold together: one of them picks, and none keeps source only (unless secrets.<ext> still gets through).
+function mergePicks(list, state) {
+  const out = state ? { ...state } : { picks: false, stem: false, source: false };
+  for (const p of list) {
+    if (p.picks) { out.picks = true; out.stem = out.stem || p.stem; }
+    if (p.source) out.source = true;
+  }
+  return out;
+}
+const pickedState = (st) => !!st && st.picks && (!st.source || st.stem);
+const NO_PICK = Object.freeze({ picks: false, stem: false, source: false });
+const PICK = Object.freeze({ picks: true, stem: false, source: false });
+// Several commands write to one stream: the stream is picked when any of them is.
+function anyPicks(states) {
+  const list = states.filter(Boolean);
+  const hot = list.filter(pickedState);
+  const source = list.length > 0 && list.every((x) => x.source);
+  return hot.length ? { picks: true, stem: hot.some((x) => x.stem), source: false } : { picks: source && list.some((x) => x.picks), stem: false, source };
+}
+// find: which names reach the listing and each -exec. Every primary is joined by "and", -o and "," open another branch, ( ) nest.
+// Returns { state, execs: [{ from, to, state }] }; a branch is a list of the name filters that hold there.
+const FIND_ARG_RE = /^-(?:i?(?:name|path|wholename|regex|lname)|type|xtype|size|user|group|uid|gid|perm|links|inum|samefile|fstype|context|used|printf|fls|fprint0?|regextype|(?:max|min)depth|[acm](?:min|time)|(?:a|c)?newer\w*)$/;
+function findPicks(args) {
+  const nameTest = (a) => /^-i?(?:name|path|wholename|regex)$/.test(a);
+  const pickOf = (a, v) => (/regex$/.test(a) ? namePick(v, 'path') : globPick(v));
+  const execs = [];
+  const listed = [];
+  let acts = false;
+  let unsure = false;
+  let i = 0;
+  const parse = (prefix, nested) => {
+    const branches = [];
+    let start = prefix; // a branch behind -o also runs for whatever a negated name in front of it left over
+    let cur = prefix;
+    let not = false;
+    let left = [];
+    const with1 = (alts, p) => alts.map((alt) => [...alt, p]);
+    for (; i < args.length; i += 1) {
+      const a = args[i];
+      if (a === '!' || a === '-not') { not = !not; continue; }
+      if (a === ')') { if (!nested) unsure = true; break; }
+      if (['-o', '-or', ','].includes(a)) {
+        branches.push(...cur);
+        for (const p of left) start = with1(start, p);
+        cur = start; left = []; not = false;
+        continue;
+      }
+      if (a === '(') {
+        i += 1;
+        const from = i;
+        const inner = parse(cur, true);
+        if (args[i] !== ')') unsure = true;
+        if (not) { if (args.slice(from, i).some((w) => w === '!' || w === '-not')) unsure = true; } else cur = inner;
+        if (cur.length > 64) { unsure = true; cur = cur.slice(0, 64); }
+      } else if (nameTest(a)) {
+        const p = pickOf(a, args[i += 1] || '');
+        if (!not) cur = with1(cur, p);
+        else if (p.picks) left.push({ ...p, source: false });
+      } else if (/^-(?:exec|ok)(?:dir)?$/.test(a)) {
+        const end = args.findIndex((w, n) => n > i && (w === ';' || (w === '+' && args[n - 1] === '{}')));
+        const to = end < 0 ? args.length : end;
+        execs.push({ from: i + 1, to, alts: cur });
+        acts = true;
+        i = to;
+      } else if (/^-(?:print|print0|printf|ls|fls|fprint\w*|delete)$/.test(a)) {
+        acts = true;
+        if (/^-print/.test(a)) listed.push(...cur);
+        if (FIND_ARG_RE.test(a)) i += 1;
+      } else if (FIND_ARG_RE.test(a)) i += 1;
+      if (a !== '-a' && a !== '-and') not = false;
+    }
+    return [...branches, ...cur];
+  };
+  const all = parse([[]], false);
+  const every = args.flatMap((a, k) => (nameTest(a) ? [{ ...pickOf(a, args[k + 1] || ''), source: false }] : []));
+  const stateOf = (alts) => anyPicks((unsure ? every.map((p) => [p]) : alts).map((alt) => mergePicks(alt, null)));
+  return { state: stateOf(acts ? listed : all), execs: execs.map((e) => ({ from: e.from, to: e.to, state: stateOf(e.alts) })) };
+}
+// What one pipeline stage does to the list of names: `before` is the state it receives (null when nothing is piped in).
+function pickStage(name, args, before) {
+  if (name === 'find') return findPicks(args).state;
+  const operands = args.filter((a) => a && !a.startsWith('-') && !/^:[!^(]/.test(a));
+  const globs = (words) => {
+    const list = words.map(globPick);
+    const all = list.length > 0 && list.every((p) => p.source);
+    return mergePicks(list.map((p) => ({ ...p, source: all })), null);
+  };
+  if (name === 'ls' || name === 'echo' || name === 'printf') return globs(operands);
+  if (name === 'git') return args.includes('ls-files') || args.includes('--name-only') ? globs(operands.slice(operands.indexOf('ls-files') + 1)) : null;
+  if (name === 'fd' || name === 'fdfind') {
+    const ext = args.flatMap((a, k) => (/^(?:-e|--extension)$/.test(a) ? [globPick(`*.${args[k + 1] || ''}`)] : []));
+    const pattern = args.filter((a, k) => !a.startsWith('-') && !/^(?:-[etdESoj]|--(?:extension|type|(?:max-|min-|exact-)?depth|exclude|size|owner|threads))$/.test(args[k - 1] || ''));
+    const all = ext.length > 0 && ext.every((p) => p.source);
+    return mergePicks([...ext.map((p) => ({ ...p, source: all })), ...pattern.slice(0, 1).map((p) => namePick(p))], null);
+  }
+  if (name === 'rg' && args.includes('--files')) {
+    return globs(args.flatMap((a, k) => (/^(?:-g|--i?glob)$/.test(a) ? [args[k + 1] || ''] : /^(?:-g.|--i?glob=)/.test(a) ? [a.replace(/^(?:-g|--i?glob=)/, '')] : []))
+      .filter((g) => !g.startsWith('!')));
+  }
+  if (!before) return null;
+  if (name === 'wc') return null;
+  if (SECRET_GREP.has(name)) {
+    const scope = grepScope(name, args);
+    if (!scope) return before;
+    if (scope.names || scope.files.length) return null; // counts, or the lines of other files
+    if (args.some((a) => a === '--invert-match' || /^-[a-zA-Z]*v/.test(a))) return before;
+    const extended = name !== 'grep' || args.some((a) => /^-[a-zA-Z]*[EP]/.test(a) || /^--(?:extended|perl)-regexp$/.test(a));
+    const list = scope.patterns.flatMap((p) => p.split('\n')).map((p) => grepPick(p, scope.fixed, extended));
+    const all = list.length > 0 && list.every((p) => p.source);
+    return mergePicks(list.map((p) => ({ ...p, source: all })), before);
+  }
+  const program = (operands[0] || '').replace(/\s+/g, ' ');
+  if (name === 'sed') { // `/re/p` with -n and `/re/!d` keep the matching names; anything else does not pick
+    const m = /^\s*\/((?:[^/\\]|\\.)+)\/I?\s*(p|!\s*d|\{)/.exec(program);
+    if (!m || (!m[2].startsWith('!') && !args.some((a) => /^-[a-zA-Z]*n/.test(a) || a === '--quiet' || a === '--silent'))) return before;
+    const p = grepPick(m[1], false, args.some((a) => /^-[a-zA-Z]*[Er]/.test(a)));
+    return mergePicks([/^\s*[;}]?\s*$/.test(program.slice(m[0].length)) && m[2] !== '{' ? p : { ...p, source: false }], before);
+  }
+  if (name === 'awk') {
+    const all = /^\s*\/(?:[^/\\]|\\.)+\/\s*(?:&&\s*\/(?:[^/\\]|\\.)+\/\s*)*(?:\{\s*print(?:\s+\$0)?\s*;?\s*\})?\s*$/.test(program); // every test must hold
+    const found = [...program.replace(/!\s*(?:~\s*)?\/(?:[^/\\]|\\.)*\//g, '').matchAll(/\/((?:[^/\\]|\\.)+)\//g)].map((m) => grepPick(m[1], false, true));
+    return mergePicks(found.map((p) => ({ ...p, source: all && p.source })), before);
+  }
+  return before;
+}
+// A pipe or a backslash at the end of a line goes on to the next command, over blank lines too (comments are gone already).
+// Same length and same segments, so indexes line up.
+function joinedSegments(text, segs, depth = 0) {
+  const joined = text.replace(/\\\n/g, '  ').replace(/(^|[^|])(\|&?)(\s+)/g, (m, a, b, c) => a + b + c.replace(/\n/g, ' '));
+  if (joined === text) return segs;
+  const out = expandSegments(joined, depth);
+  return out.length === segs.length ? out : segs;
+}
+const GROUP_END = { '{': '}', if: 'fi', while: 'done', until: 'done', for: 'done', select: 'done', case: 'esac' };
+const STDIN_FILTERS = new Set(['cat', 'head', 'tail', 'sort', 'uniq', 'tee', 'grep', 'egrep', 'rg', 'ugrep', 'sed', 'awk', 'cut', 'tr', 'tac', 'xargs']);
+// Shell words in front of the command of one segment: { ends: closed groups, opens: opened groups (each with the
+// function it is the body of), func: a function whose body has not started, body: what is left }.
+function groupWords(text) {
+  const out = { ends: [], opens: [], func: null, body: text };
+  let m;
+  while ((m = /^(\}|done|fi|esac)(?=[\s<>&)]|$)\s*/.exec(out.body))) { out.ends.push(m[1]); out.body = out.body.slice(m[0].length); }
+  if (out.ends.length) return out;
+  for (;;) {
+    m = /^(?:function\s+([\w.-]+)\s*(?:\(\s*\))?|([\w.-]+)\s*\(\s*\))\s*/.exec(out.body);
+    if (m) { out.func = m[1] || m[2]; out.body = out.body.slice(m[0].length); continue; }
+    m = /^(\{|if|while|until|for|select|case|do|then|else|elif|!)(?=\s|$)\s*/.exec(out.body);
+    if (!m) return out;
+    if (GROUP_END[m[1]]) out.opens.push({ kind: m[1], func: m[1] === '{' ? out.func : null });
+    if (m[1] === '{') out.func = null;
+    if (/^(?:for|select|case)$/.test(m[1])) return out;
+    out.body = out.body.slice(m[0].length);
+  }
+}
+// Judge the segments of one script in order. Returns { hits: indexes of segments that print a picked file, state: what the whole
+// script writes }. `vars` holds the shell variables that carry picked names, `input` is what the script reads on stdin.
+// Groups ( … ), { …; }, loops, if and case are frames: a frame reads what is piped into it and writes what any command in it writes.
+function pickedReads(segs, vars = new Set(), depth = 0, input = null, run = { left: 4000, funcs: new Map(), seen: new Map(), version: 0 }) {
+  if ((run.left -= 1) < 0) throw new Error('too many nested scripts to judge');
+  const hits = new Set();
+  const scripts = new Map();
+  const reads = []; // the stdin of each segment
+  const id = (x) => String(x.lvl).split(':')[0];
+  // The same body with the same variables, stdin and functions is judged once; a function that calls itself adds nothing.
+  const once = (what, stdin, body) => {
+    const memo = JSON.stringify([run.version, what, stdin, [...vars]]);
+    if (!run.seen.has(memo)) {
+      run.seen.set(memo, { hits: new Set(), state: null });
+      if (depth < MAX_EXPAND_DEPTH) run.seen.set(memo, pickedReads(body(), new Set(vars), depth + 1, stdin, run));
+    }
+    return run.seen.get(memo);
+  };
+  const nested = (body, stdin) => {
+    const text = rewriteProcSubst(body);
+    return once(`$ ${text}`, stdin, () => joinedSegments(text, expandSegments(text, depth + 1), depth + 1));
+  };
+  const define = (name, body) => {
+    const text = body.map((x) => x.text).join('\n');
+    if ((run.funcs.get(name) || {}).text === text) return;
+    run.funcs.set(name, { text, body });
+    run.version += 1;
+  };
+  // Replace every reference to picked names in a text by PICKED; a $(…) that yields something else disappears.
+  const resolve = (text) => {
+    let out = text;
+    for (const body of findSubstitutions(text)) {
+      const yields = pickedState(nested(executableText(body), null).state);
+      for (const form of [`$(${body})`, `\`${body}\``]) out = out.split(form).join(yields ? PICKED : '_');
+    }
+    return out.replace(/\$(?:\{!?([A-Za-z_]\w*)[^}]*\}|([A-Za-z_]\w*))/g, (m, a, b) => (vars.has(a || b) ? PICKED : m));
+  };
+  // Redirection signs count only as shell syntax: quoted or backslash-escaped ones are ordinary text.
+  const syntaxOnly = (text) => {
+    if (!/[<>]/.test(text)) return text; // nothing to tell apart, and most segments are like this
+    const q = quoteMask(text);
+    return text.split('').map((c, k) => (q[k] ? 'x' : c)).join('');
+  };
+  const hereString = (text) => {
+    const at = syntaxOnly(text).indexOf('<<<');
+    const m = at < 0 ? null : /^<<<\s*("[^"]*"|'[^']*'|\S+)/.exec(text.slice(at));
+    return m ? { at, word: m[1] } : null;
+  };
+  // A quoted or escaped word such as '<<<<<<<' is an argument; the word judge must not read it as a redirection.
+  const literalWords = (text) => {
+    if (!/[<>]/.test(text)) return text;
+    const syn = syntaxOnly(text);
+    let out = '';
+    let last = 0;
+    for (const t of tokens(text)) {
+      if (!commandRedirect(dequote(t.raw)) || commandRedirect(syn.slice(t.start, t.start + t.raw.length))) continue;
+      out += `${text.slice(last, t.start)}_`;
+      last = t.start;
+    }
+    return out + text.slice(last);
+  };
+  // The stdin a redirection gives (`<<< word`, `< file`, `< <(list)`), or undefined without one.
+  const redirectedInput = (text) => {
+    const here = hereString(text);
+    if (here) return here.word.includes(PICKED) ? PICK : NO_PICK;
+    const m = /(?:^|[^<\d&])0?<(?![<&>(])\s*/.exec(syntaxOnly(text));
+    return m ? (/^["']?[^\s"']*\/picked\/\.env/.test(text.slice(m.index + m[0].length)) ? PICK : NO_PICK) : undefined;
+  };
+  const words = segs.map((seg) => groupWords(seg.text));
+  // What follows the end of each opened group (its redirections), by `segment:number of the group in it`.
+  const tails = new Map();
+  const open = new Map();
+  words.forEach((w, i) => {
+    const key = id(segs[i]);
+    if (!open.has(key)) open.set(key, []);
+    w.ends.forEach(() => { const from = open.get(key).pop(); if (from) tails.set(from, w.body); });
+    w.opens.forEach((g, n) => open.get(key).push(`${i}:${n}`));
+  });
+  const settle = (frame) => { if (frame.prev) frame.out.push(frame.prev.state); frame.prev = null; };
+  const popFrame = (frames, seg) => { // close the innermost frame; its output becomes the last command of the frame around it
+    const frame = frames.pop();
+    settle(frame);
+    const outer = frames[frames.length - 1];
+    outer.prev = { state: frame.func ? null : anyPicks(frame.out), list: seg.list, pipe: seg.pipe };
+    return frame;
+  };
+  segs.forEach((seg, i) => {
+    const key = id(seg);
+    if (!scripts.has(key)) { // a `bash -c` or $(…) body reads the stdin of the command it belongs to
+      let owner = i - 1;
+      while (owner >= 0 && segs[owner].sourceDepth >= seg.sourceDepth) owner -= 1;
+      scripts.set(key, { frames: [{ lvl: null, input: i === 0 ? input : owner >= 0 ? reads[owner] : null, out: [], prev: null }], last: null, func: null });
+    }
+    const script = scripts.get(key);
+    const { frames } = script;
+    const w = words[i];
+    const base = String(segs[i].lvl).endsWith(':0');
+    // Leave the ( … ) that ended in front of this segment, enter the ones that start here.
+    let left = false;
+    const parens = () => frames.filter((x) => x.lvl);
+    while (parens().length && (base || !parens().some((x) => x.lvl === seg.lvl)) && parens()[parens().length - 1].lvl !== seg.plvl) {
+      while (!frames[frames.length - 1].lvl) popFrame(frames, script.last);
+      popFrame(frames, script.last);
+      left = true;
+    }
+    while (parens().some((x) => x.lvl === seg.lvl) && parens()[parens().length - 1].lvl !== seg.lvl) {
+      while (!frames[frames.length - 1].lvl) popFrame(frames, script.last);
+      popFrame(frames, script.last);
+      left = true;
+    }
+    script.last = seg;
+    let cur = frames[frames.length - 1];
+    if (left && /^\d*[<>]/.test(seg.text) && cur.prev && cur.prev.list === seg.list && !commandPosition(seg.text, { decode: true }).head) {
+      cur.prev.pipe = seg.pipe; // the redirections of the ( … ) that just ended
+      reads[i] = null;
+      return;
+    }
+    if (w.ends.length) {
+      for (const end of w.ends) {
+        let n = frames.length - 1;
+        while (n > 0 && !frames[n].lvl && GROUP_END[frames[n].kind] !== end) n -= 1;
+        if (n <= 0 || frames[n].lvl) continue;
+        while (frames.length > n + 1) popFrame(frames, seg);
+        const frame = popFrame(frames, seg);
+        if (frame.func) define(frame.func, [{ ...segs[frame.from], text: frame.text || ':' }, ...segs.slice(frame.from + 1, i)]);
+      }
+      reads[i] = null;
+      return;
+    }
+    const piped = !!cur.prev && cur.prev.pipe && seg.pipe && !seg.cond && cur.prev.list === seg.list;
+    let stdin = piped ? cur.prev.state || NO_PICK : cur.input;
+    if (piped) cur.prev = null; else settle(cur);
+    let direct = piped;
+    const enter = (frame, tail) => {
+      const redirected = tail ? redirectedInput(resolve(tail)) : undefined;
+      if (redirected !== undefined) stdin = redirected;
+      cur = { lvl: null, input: stdin, out: [], prev: null, ...frame };
+      frames.push(cur);
+      direct = false;
+    };
+    if (!base && !parens().some((x) => x.lvl === seg.lvl)) {
+      const next = segs.find((x, k) => k > i && x.lvl === seg.plvl);
+      const tail = next && /^\d*</.test(next.text) ? next.text : '';
+      if (!String(seg.plvl).endsWith(':0') && !parens().some((x) => x.lvl === seg.plvl)) enter({ lvl: seg.plvl }, '');
+      enter({ lvl: seg.lvl }, tail);
+    }
+    w.opens.forEach(({ kind, func: own }, n) => {
+      const func = own || (kind === '{' ? script.func : null);
+      if (func) stdin = null;
+      enter({ kind, func, from: i, text: w.body }, tails.get(`${i}:${n}`));
+      if (func) script.func = null;
+    });
+    if (w.func) script.func = w.func;
+    // The command itself.
+    if (script.func && w.body.startsWith('(')) { // name() ( … )
+      define(script.func, expandSegments(w.body.slice(1, closeParen(w.body, 1) < 0 ? undefined : closeParen(w.body, 1)), depth + 1));
+      script.func = null;
+      reads[i] = null;
+      return;
+    }
+    const text = resolve(w.body);
+    const redirected = redirectedInput(text);
+    if (redirected !== undefined) { stdin = redirected; direct = true; }
+    reads[i] = stdin;
+    const done = (state) => { // names written to a file do not reach the pipe
+      const toFile = /(?:^|[^\d&<>])(?:1|&)?>>?\|?(?![>&(])/.test(maskQuotes(text));
+      cur.prev = { state: toFile ? null : state, list: seg.list, pipe: seg.pipe };
+    };
+    if (w.body.startsWith('(')) { // `do ( … )`, `{ ( … )`: one segment for the lexer
+      const end = closeParen(w.body, 1);
+      const sub = nested(w.body.slice(1, end < 0 ? undefined : end), stdin);
+      if (sub.hits.size) hits.add(i);
+      done(sub.state);
+      return;
+    }
+    const mark = (name, on) => { if (on) vars.add(name); else vars.delete(name); };
+    const loop = /^(?:for|select)\s+([A-Za-z_]\w*)\s+in\s([\s\S]*)$/.exec(text);
+    const assign = /^(?:(?:export|local|declare|readonly|typeset)\s+(?:-\w+\s+)*)?([A-Za-z_]\w*)\+?=(\S*|\s{2,}[\s\S]*)$/.exec(text); // name=(…) arrives as `name=  …`
+    if (loop || assign) {
+      const [, name, value] = loop || assign;
+      mark(name, value.includes(PICKED));
+      done(null);
+      return;
+    }
+    const here = hereString(text);
+    const bare = here ? text.slice(0, here.at) + text.slice(here.at).replace(/^<<<\s*("[^"]*"|\S+)/, ' ') : text;
+    const spelled = bare.replace(/(\s--(?:max-(?:args|procs|lines|chars)|delimiter|arg-file))\s+(?=\S)/g, '$1=');
+    const { head, rest } = commandPosition(spelled, { retain: SECRET_RETAIN, decode: true });
+    // Same words, for the judge of a command that is not a shell (a shell's script keeps its own redirections).
+    const literal = literalWords(spelled);
+    const args = literal === spelled ? rest : commandPosition(literal, { retain: SECRET_RETAIN, decode: true }).rest;
+    const name = path.posix.basename(head || '');
+    const fed = pickedState(stdin);
+    if (['read', 'mapfile', 'readarray'].includes(name)) {
+      const names = rest.filter((x) => /^[A-Za-z_]\w*$/.test(x));
+      (names.length ? names : [name === 'read' ? 'REPLY' : 'MAPFILE']).forEach((n) => mark(n, fed));
+      done(null);
+      return;
+    }
+    const judge = (list) => list.length > 0 && secretInvocation(list, depth + 1);
+    const inScript = (x) => x.replace(/\$(?:[@*0-9]|\{[@*0-9]\})/g, PICKED);
+    const hasPick = rest.some((x) => x.includes(PICKED));
+    const xargs = /(?:^|[\s/])(?:xargs|parallel)\s/.exec(maskQuotes(text));
+    let state = pickStage(name, rest, direct || STDIN_FILTERS.has(name) ? stdin : null);
+    if (xargs) {
+      state = null; // the output of the command xargs runs; echo, ls and the like still print names
+      if (fed && head) {
+        const option = /\s(?:-I\s*|-i|--replace=)([^\s'"]+|'[^']*'|"[^"]*")/.exec(text.slice(xargs.index));
+        const mark1 = option ? dequote(option[1]) : '{}';
+        const replaces = !!option || /\s(?:-i|--replace)\s/.test(text.slice(xargs.index)) || (/parallel/.test(xargs[0]) && rest.some((x) => x.includes('{}')));
+        const own = RM_SHELL_NAMES.has(name) ? rest : args;
+        if (judge([head, ...(replaces ? own.map((x) => x.split(mark1).join(PICKED)) : [...own, PICKED])].map(inScript))) hits.add(i);
+        const names = SECRET_GREP.has(name) && (grepScope(name, rest) || {}).names;
+        if (names || ['echo', 'printf', 'ls', 'realpath', 'readlink', 'dirname', 'basename'].includes(name)) state = stdin;
+      }
+    } else if (run.funcs.has(name)) {
+      const { body } = run.funcs.get(name);
+      const sub = once(`f ${hasPick} ${name}`, stdin, () => body.map((x) => (hasPick ? { ...x, text: inScript(x.text) } : x)));
+      if (sub.hits.size) hits.add(i);
+      state = sub.state;
+    } else if (RM_SHELL_NAMES.has(name)) {
+      const k = rest.findIndex((a) => /^-[a-zA-Z]*c[a-zA-Z]*$/.test(a));
+      const body = k >= 0 ? rest[k + 1] || '' : '';
+      const sub = body ? nested(executableText(hasPick ? inScript(body) : body), stdin) : null;
+      if (sub && sub.hits.size) hits.add(i);
+      if (hasPick && judge([head, ...rest.map(inScript)])) hits.add(i);
+      state = sub && sub.state;
+    } else if (name === 'find') {
+      for (const e of findPicks(rest).execs) {
+        const own = RM_SHELL_NAMES.has(path.posix.basename(rest[e.from] || '')) ? rest : args;
+        if (pickedState(e.state) && judge(own.slice(e.from, e.to).map((x) => inScript(x.split('{}').join(PICKED))))) hits.add(i);
+      }
+    } else if (head && hasPick && judge([head, ...args])) hits.add(i);
+    if (rest.includes(PICKED) && ['echo', 'printf', 'ls', 'sort', 'uniq', 'comm', 'cut', 'paste', 'shuf'].includes(name)) state = PICK;
+    done(state);
+  });
+  const first = segs.length ? scripts.get(id(segs[0])) : null;
+  if (!first) return { hits, state: null };
+  while (first.frames.length > 1) popFrame(first.frames, first.last);
+  settle(first.frames[0]);
+  return { hits, state: anyPicks(first.frames[0].out) };
 }
 function detectSecretPrint(cmd, opts) {
   try {

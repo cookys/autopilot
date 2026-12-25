@@ -43,6 +43,12 @@ function beat(stateFile) {
   try { fs.writeFileSync(`${stateFile}.defer-hb`, String(Date.now())); } catch { /* heartbeat is best effort */ }
 }
 
+// Waits before each try after a Stop whose clear found the pane busy: bounded at their sum (60 s), then given up.
+function afterStopDelays() {
+  const env = String(process.env.AUTOPILOT_AFTER_STOP_DELAYS_MS || '').split(',').map(Number).filter((n) => n > 0);
+  return env.length ? env : [5000, 15000, 40000];
+}
+
 function round(ctx) {
   const { R, readContextBudget, lockStateFile, requestAfterHandoff, stateFile, sid, tier, stateDir, rollFile } = ctx;
   if (stateMissing(stateFile)) {
@@ -89,7 +95,25 @@ function round(ctx) {
   const background = Number.isFinite(st.clearDefer.backgroundSince);
   const expired = background && Date.now() - st.clearDefer.backgroundSince >= rc.maxS * 1000;
   const busy = background && require('./seat-auto-restart.js').hasRunningBackgroundWork(st.clearDefer.backgroundPayload, sid, process.env, { survivesClear: cfg.autoAction !== 'restart' });
-  const d = busy && !expired ? { defer: true, reason: 'background-work' } : expired ? { defer: false, reason: 'background-timeout' } : R.deferDecision({
+  const after = st.clearDefer.afterStop;
+  const delays = afterStopDelays();
+  if (after) {
+    // A tool call or a new prompt since that Stop: the seat is working again, the next Stop takes it from here.
+    if ((st.calls || 0) !== after.calls || (R.lastPromptMs(rollFile) || 0) > after.at) {
+      const rel = lockStateFile(stateFile);
+      if (!rel) return false;
+      try {
+        const cur = readState(stateFile);
+        if (!cur) return false;
+        delete cur.clearDefer;
+        fs.writeFileSync(stateFile, JSON.stringify(cur));
+      } finally { try { rel(); } catch { /* ignore */ } }
+      require('./seat-auto-restart.js').logDecision(stateDir, sid, 'left-pending', 'seat-working-again');
+      return true;
+    }
+    if (Date.now() < after.at + delays.slice(0, after.tries + 1).reduce((a, b) => a + b, 0)) return false;
+  }
+  const d = after ? { defer: false, reason: 'after-stop' } : busy && !expired ? { defer: true, reason: 'background-work' } : expired ? { defer: false, reason: 'background-timeout' } : R.deferDecision({
     now: Date.now(), lastPromptMs: R.lastPromptMs(rollFile), since: st.clearDefer.since,
     idleS: rc.idleS, maxS: rc.maxS, ctx: st.lastContext, hard: cfg.hardTrigger,
   });
@@ -106,8 +130,13 @@ function round(ctx) {
     const pending = openFires(cur);
     if (pending.length === 0) { delete cur.clearDefer; fs.writeFileSync(stateFile, JSON.stringify(cur)); return true; }
     beat(stateFile);
-    const ar = requestAfterHandoff({ tier: pending[0] || tier, sid, state: cur, stateDir, config: cfg, payload: cur.clearDefer.backgroundPayload || cur.clearDefer.carry, forceBackground: expired, waited: true, handoffAt: cur.clearDefer.handoffAt || 0 });
+    const ar = requestAfterHandoff({ tier: pending[0] || tier, sid, state: cur, stateDir, config: cfg, payload: cur.clearDefer.backgroundPayload || cur.clearDefer.carry, forceBackground: expired, waited: true, handoffAt: cur.clearDefer.handoffAt || 0, retryBusy: !!after && after.tries + 1 < delays.length });
     beat(stateFile);
+    if (after && ar && ar.outcome === 'courier-skipped' && ar.busy && after.tries + 1 < delays.length) {
+      cur.clearDefer.afterStop = { ...after, tries: after.tries + 1 };
+      fs.writeFileSync(stateFile, JSON.stringify(cur));
+      return false;
+    }
     const retry = ar && !ar.gaveUp && (ar.outcome === 'failed' || ar.outcome === 'error' || ar.outcome === 'skip-backoff');
     // Cooldown too: the worker ends here, so it can never fire later at a conversation cleared meanwhile.
     const leave = ['deferred', 'skip-cooldown', 'courier-skipped', 'skip-other-session', 'skip-session-unknown'];

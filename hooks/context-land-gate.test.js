@@ -870,10 +870,10 @@ test('courier ok: the fire is closed and never sent again', () => {
 });
 
 test('courier skipped:*: nothing was sent, so it stays pending and goes again after the cooldown', () => {
-  for (const result of ['skipped:busy', 'skipped:menu_open:unknown_menu', 'skipped:draft']) {
+  for (const result of ['refused:skipped:menu_open:unknown_menu', 'refused:skipped:draft', 'skipped:clear_not_allowlisted']) {
     const t = deferSandbox({ promptAgeMs: 5000, idleS: 1 });
     try {
-      courierAnswers(t, result);
+      courierAnswers(t, result, result.startsWith('refused:') ? 2 : 0);
       t.state('skip');
       t.stopAt('skip');
       t.stopAt('skip');
@@ -929,6 +929,81 @@ test('courier refusal: the failure path (backoff, counted), as before', () => {
     assert.strictEqual(t.read('ref').autoRestart.outcome, 'failed');
     assert.notStrictEqual(t.read('ref').landFire.t2.done, true);
   } finally { rm(t.sb); }
+});
+
+// Replies in order; the last one repeats. The real reply for a busy pane is `refused:skipped:busy`, exit 2.
+function courierReplies(t, ...replies) {
+  const calls = path.join(t.sb.work, 'calls.log');
+  const count = path.join(t.sb.work, 'clear-count');
+  const arms = replies.map(([result, rc], i) => `${i === replies.length - 1 ? '*' : i + 1}) echo "seat_clear seat=x result=${result}"; exit ${rc} ;;`).join('\n');
+  fs.writeFileSync(t.env.FLEET_BIN, `#!/bin/sh\n[ "$1" = seat ] || exit 0\necho "$*" >> ${JSON.stringify(calls)}\n[ "$2" = clear ] || exit 0\nn=$(( $(cat ${JSON.stringify(count)} 2>/dev/null || echo 0) + 1 ))\necho $n > ${JSON.stringify(count)}\ncase $n in\n${arms}\nesac\n`, { mode: 0o755 });
+}
+const BUSY = ['refused:skipped:busy', 2];
+// One Stop whose clear is answered busy, then the worker it started, run here with short delays.
+function busyStop(t, sid, between = () => {}) {
+  sessionStarts(t, sid, 'startup');
+  t.state(sid);
+  Object.assign(t.env, { AUTOPILOT_AFTER_STOP_DELAYS_MS: '600000', AUTOPILOT_DEFER_POLL_MS: '50' });
+  t.stopAt(sid);
+  assert.strictEqual(clears(t), 1);
+  const file = path.join(t.sb.stateDir, `${sid}.json`);
+  const st = t.read(sid);
+  assert.ok(st.clearDefer && st.clearDefer.afterStop, 'handed to the background timer');
+  assert.ok(!fs.existsSync(stampFile(t)), 'no cooldown while the timer still owes the send');
+  assert.strictEqual(st.autoRestart.outcome, 'courier-skipped');
+  if (st.clearDefer.pid) { try { process.kill(st.clearDefer.pid); } catch { /* already gone */ } }
+  st.clearDefer.pid = null;
+  fs.writeFileSync(file, JSON.stringify(st));
+  between(file);
+  const r = spawnSync(process.execPath, [path.join(__dirname, 'lib/deferred-clear.js'), file, sid, 't2', t.sb.stateDir],
+    { env: { ...t.sb.env, ...t.env, AUTOPILOT_AFTER_STOP_DELAYS_MS: '50,100,150' }, timeout: 8000 });
+  assert.strictEqual(r.status, 0);
+  return t.read(sid);
+}
+function busySandbox(replies, check) {
+  const t = deferSandbox({ promptAgeMs: 5000, idleS: 1 });
+  try { courierReplies(t, ...replies); check(t); } finally { rm(t.sb); }
+}
+
+test('busy during the Stop: the timer sends once the Stop is over', () => {
+  busySandbox([BUSY, BUSY, ['ok', 0]], (t) => {
+    const st = busyStop(t, 'busy-ok');
+    assert.strictEqual(clears(t), 3);
+    assert.strictEqual(st.landFire.t2.done, true);
+    assert.ok(!st.clearDefer);
+  });
+});
+
+test('still busy at every try: bounded, then left for the next Stop after the cooldown', () => {
+  busySandbox([BUSY], (t) => {
+    const st = busyStop(t, 'busy-all');
+    assert.strictEqual(clears(t), 4, 'the Stop plus three tries');
+    assert.notStrictEqual(st.landFire.t2.done, true);
+    assert.ok(!st.clearDefer);
+    assert.ok(fs.existsSync(stampFile(t)), 'cooldown');
+    assert.ok(!fs.existsSync(path.join(t.sb.stateDir, 'autorestart-failure-busy-all.json')), 'not a failure');
+  });
+});
+
+test('the seat started working again, or the conversation changed: the timer sends nothing', () => {
+  const tool = (file) => { const s = JSON.parse(fs.readFileSync(file, 'utf8')); s.calls += 1; fs.writeFileSync(file, JSON.stringify(s)); };
+  for (const [name, between] of [['tool', () => tool], ['human', (t) => () => fs.appendFileSync(path.join(t.sb.home, '.autopilot', 'rolling', `${t.seat}.jsonl`), `${JSON.stringify({ text: '等等', ts: Date.now() + 1000 })}\n`)], ['conv', (t) => () => sessionStarts(t, 'other')]]) {
+    busySandbox([BUSY, ['ok', 0]], (t) => {
+      const st = busyStop(t, `gone-${name}`, between(t));
+      assert.strictEqual(clears(t), 1, name);
+      assert.notStrictEqual(st.landFire && st.landFire.t2.done, true, name);
+      assert.ok(!st.clearDefer, name);
+    });
+  }
+});
+
+test('a reply that may have been a press ends the timer: no second try from it', () => {
+  busySandbox([BUSY, ['failed:sid_unchanged', 10]], (t) => {
+    const st = busyStop(t, 'busy-unsure');
+    assert.strictEqual(clears(t), 2);
+    assert.strictEqual(st.clearUnknown.count, 1);
+    assert.ok(!st.clearDefer);
+  });
 });
 
 // What SessionStart writes; run through the real hook so the two sides agree on the file.

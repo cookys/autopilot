@@ -99,12 +99,13 @@ function readCurrentSession(stateDir, member) {
   try { return JSON.parse(fs.readFileSync(currentSessionFile(stateDir, member), 'utf8')).sid || null; } catch { return null; }
 }
 
-// What `fleet seat clear` said. skipped = nothing was sent; unknown = it may have been pressed. Exit 0 covers both
-// `ok` and `skipped:*`, so the result line decides.
+// What `fleet seat clear` said. skipped = nothing was sent; unknown = it may have been pressed. The result line decides:
+// the courier answers a clear it did not send with ok=false, which the CLI prints as `refused:skipped:<why>`, exit 2.
 function clearReply(r) {
   const result = (/\bresult=(\S+)/.exec(String(r.stdout || '')) || [])[1] || '';
   if (r.error) return { result, kind: r.error.code === 'ETIMEDOUT' ? 'unknown' : 'failed' };
-  if (result.startsWith('skipped')) return { result, kind: 'skipped' };
+  const why = result.replace(/^refused:/, '');
+  if (why.startsWith('skipped')) return { result, kind: 'skipped', busy: why === 'skipped:busy' };
   if (result.startsWith('failed') || result.includes('end_audit_failed')) return { result, kind: 'unknown' };
   if (result === 'ok' && r.status === 0) return { result, kind: 'sent' };
   if (result) return { result, kind: 'failed' };
@@ -332,7 +333,7 @@ function appendHandoffEvent(stateDir, seat, event, session, rc, ts, stderr) {
   } catch { /* telemetry must never interrupt delivery */ }
 }
 
-function dispatch({ tier, state, stateDir, config, env = process.env, sid, action, memberGate, payload, forceBackground = false, handoffAt = 0, waited = false, spawnImpl = spawn } = {}) {
+function dispatch({ tier, state, stateDir, config, env = process.env, sid, action, memberGate, payload, forceBackground = false, handoffAt = 0, waited = false, retryBusy = false, spawnImpl = spawn } = {}) {
   try {
     if (!config || config.autoRestart !== true) return remember(state, tier, action, { outcome: 'disabled' });
     const ft = require('../../scripts/lib/fleet-task.js');
@@ -408,9 +409,11 @@ function dispatch({ tier, state, stateDir, config, env = process.env, sid, actio
           stderr: (String(r.stderr || '').split('\n')[0] || reply.result).slice(0, 200),
           ...(reply.result ? { courier: reply.result } : {}),
         };
-        // Nothing was sent: wait one cooldown and try again on a later Stop. Not a failure.
+        // Nothing was sent: wait one cooldown and try again on a later Stop. Not a failure. A busy pane with a caller
+        // that still has a try coming (retryBusy) starts no cooldown: that try must not be held back by it.
         if (reply.kind === 'skipped') {
-          try { fs.writeFileSync(stamp, String(Date.now())); } catch { /* best effort */ }
+          if (reply.busy) out.busy = true;
+          if (!(reply.busy && retryBusy)) { try { fs.writeFileSync(stamp, String(Date.now())); } catch { /* best effort */ } }
           return out;
         }
         if (state && typeof state === 'object') {

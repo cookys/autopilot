@@ -186,7 +186,7 @@ function assessLanding(st, paths, cwd) {
 // Runs under the state lock with `st` freshly read from disk. The owner of the clear is decided here: when this Stop
 // takes it, clearDefer is removed and written back BEFORE the request, so a worker (which re-reads under the same
 // lock) sees it gone and exits. A deferral whose worker died (pid gone or heartbeat stale) gets a new worker.
-function deferClear(st, stateFile, sid, tier, fireAt, stateDir, cfg, handoffAt, backgroundPayload = null, carry = null) {
+function deferClear(st, stateFile, sid, tier, fireAt, stateDir, cfg, handoffAt, backgroundPayload = null, carry = null, afterStop = false) {
   let spawned = false;
   let wrote = false; // we put a clearDefer without a confirmed worker on disk
   let R = null;
@@ -208,7 +208,8 @@ function deferClear(st, stateFile, sid, tier, fireAt, stateDir, cfg, handoffAt, 
     const bgSince = (cd && Number.isFinite(cd.backgroundSince) && cd.backgroundSince)
       || (last && Number.isFinite(last.backgroundSince) && last.backgroundSince)
       || Date.now();
-    const d = backgroundPayload && Date.now() - bgSince < rc.maxS * 1000
+    // afterStop: the courier found the pane busy, which it is while this Stop runs. The worker sends once it is over.
+    const d = afterStop ? { defer: true, reason: 'seat-busy' } : backgroundPayload && Date.now() - bgSince < rc.maxS * 1000
       ? { defer: true, reason: 'background-work' }
       : backgroundPayload ? { defer: false, reason: 'background-timeout' }
         : R.deferDecision({ now: Date.now(), lastPromptMs: lp, since: cd ? cd.since : (last ? last.since : null), idleS: rc.idleS, maxS: rc.maxS, ctx: st.lastContext, hard: cfg.hardTrigger });
@@ -227,6 +228,9 @@ function deferClear(st, stateFile, sid, tier, fireAt, stateDir, cfg, handoffAt, 
     const cur = cd || { since: last && Number.isFinite(last.since) ? last.since : Date.now(), fireAt, tier };
     cur.fireAt = fireAt;
     cur.handoffAt = handoffAt;
+    // `calls` moves with every tool call: a changed value means the seat went back to work.
+    if (afterStop) cur.afterStop = { at: Date.now(), calls: st.calls || 0, tries: 0 };
+    else delete cur.afterStop;
     // The running list travels with the deferral, so the worker's clear can still put it in the handoff.
     if (carry && Array.isArray(carry.background_tasks)) cur.carry = { background_tasks: carry.background_tasks };
     else delete cur.carry;
@@ -399,7 +403,8 @@ function main() {
           && Number.isFinite(last.forcedAt) && fires[last.tier].at <= last.forcedAt);
       }
       if (!backgroundTimedOut && cfg.autoRestart === true && deferClear(st, stateFile, sid, pending[0], newestFireAt, stateDirOf(live.base), cfg, handoffAt, null, payload)) { restartLog('deferred: recent human input'); require('./lib/seat-auto-restart.js').logDecision(stateDirOf(live.base), sid, 'skipped', 'recent-human-input'); return; }
-      const ar = requestAfterHandoff({ tier: pending[0], sid, state: st, stateDir: stateDirOf(live.base), config: cfg, payload, forceBackground: backgroundTimedOut, handoffAt });
+      const ar = requestAfterHandoff({ tier: pending[0], sid, state: st, stateDir: stateDirOf(live.base), config: cfg, payload, forceBackground: backgroundTimedOut, handoffAt, retryBusy: cfg.autoAction !== 'restart' });
+      if (ar.outcome === 'courier-skipped' && ar.busy) deferClear(st, stateFile, sid, pending[0], newestFireAt, stateDirOf(live.base), cfg, handoffAt, null, payload, true);
       const logDecision = require('./lib/seat-auto-restart.js').logDecision;
       const reason = backgroundTimedOut ? 'background-timeout' : 'handoff-landed';
       logDecision(stateDirOf(live.base), sid, ar.outcome === 'disabled' || ar.outcome.startsWith('skip-') && ar.outcome !== 'skip-backoff' ? 'skipped' : ar.outcome, ar.outcome === 'failed' || ar.outcome === 'unknown' || ar.outcome === 'courier-skipped' ? `${reason} rc=${ar.rc} ${ar.stderr}` : ar.outcome.startsWith('skip-') || ar.outcome === 'disabled' ? ar.outcome.replace(/^skip-/, '') : reason);

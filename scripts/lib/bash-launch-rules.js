@@ -1039,15 +1039,13 @@ function pipeStage(segText, kind = unknownKind) {
   // a GNU long-option abbreviation, …) reads or writes other data: judged. A file operand, input from a file (<)
   // and every word after -- are names, not a filter.
   if (['cut', 'sort', 'wc'].includes(name)) {
+    for (const a of rest) if (/\$|`/.test(a)) return null; // an option, value or redirection target that expands at run time
     let file = false;
     let afterDd = false;
     for (let i = 0; i < rest.length; i += 1) {
       const a = rest[i];
       const redirect = REDIR_RE.exec(a);
-      if (redirect) {
-        if (/^(?:\d+)?</.test(a)) file = true; // input from a file
-        continue;
-      }
+      if (redirect) { if (a !== '2>&1' && a !== '2>/dev/null') return null; continue; }
       if (!afterDd && a === '--') { afterDd = true; continue; } // after -- every word is a file name
       if (!afterDd && a.startsWith('-')) {
         const ok = name === 'cut'
@@ -1058,7 +1056,11 @@ function pipeStage(segText, kind = unknownKind) {
             : /^-[clmwL]+$/.test(a) || ['--lines', '--words', '--bytes', '--chars'].includes(a);
         if (!ok) return null;
         const valueLetters = name === 'cut' ? 'bcdf' : name === 'sort' ? 'kSt' : '';
-        if (a.length === 2 && valueLetters.includes(a[1])) i += 1; // the value follows
+        if (a.length === 2 && valueLetters.includes(a[1])) {
+          const v = rest[i + 1];
+          if (v === undefined || REDIR_RE.test(v)) return null; // the value must be a present, non-redirection word
+          i += 1; // the value follows
+        }
         continue;
       }
       file = true;

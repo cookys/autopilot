@@ -838,6 +838,10 @@ const lsRemoteAllowed = [
   // the listed option forms of the cut/sort/wc filter stages
   'git ls-remote origin | cut -c1-40 | grep exam-token', 'git ls-remote origin | cut -d / -f3 | grep exam-token',
   'git ls-remote origin | sort -k2 | grep exam-token', 'git ls-remote origin | sort -u -t / -k3 | grep exam-token',
+  // stderr sinks after the cut/sort/wc stage: 2>&1 and 2>/dev/null still pass
+  'git ls-remote origin | cut -f2 2>&1 | grep exam-token', 'git ls-remote origin | cut -f2 2>/dev/null | grep exam-token',
+  'git ls-remote origin | sort 2>&1 | grep exam-token', 'git ls-remote origin | sort 2>/dev/null | grep exam-token',
+  'git ls-remote origin | wc -l 2>&1', 'git ls-remote origin | wc -l 2>/dev/null',
 ];
 const lsRemoteDenied = [
   'git remote -v | grep token',
@@ -858,6 +862,15 @@ const lsRemoteDenied = [
   'git ls-remote origin | cut -n | grep token', 'git ls-remote origin | wc --total-lines | grep token',
   // uniq was never a recognized filter stage: no new exception
   'git ls-remote origin | sort | uniq | grep token',
+  // an option value (glued or separated) or a redirection target that expands at run time: $ or a backtick
+  // (single-quoted so it evades the top-level $( / backtick check; the per-word check is what must catch it)
+  'git ls-remote origin | cut --output-delimiter=$X | grep token', 'git ls-remote origin | cut -f $X 2>&1 | grep token',
+  'git ls-remote origin | sort -k $X 2>&1 | grep token', 'git ls-remote origin | sort -S $X 2>&1 | grep token',
+  'git ls-remote origin | sort -t $X 2>&1 | grep token',
+  "git ls-remote origin | cut -d '`cmd`' | grep token", "git ls-remote origin | cut -d '$(cmd)' | grep token",
+  // only 2>&1 and 2>/dev/null are allowed: any other redirection (output, append, 2>, input) is not a filter
+  'git ls-remote origin | sort >out | grep token', 'git ls-remote origin | cut -f2 >>out | grep token',
+  'git ls-remote origin | sort 2>err | grep token',
 ];
 test('secret-print: a literal-remote ls-remote is a name list; the rest of the line is judged as before', () => {
   const rules = require(RULES_FILE);

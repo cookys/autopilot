@@ -92,7 +92,7 @@ function stemFromCommand(cmd) {
 // wired for an event, each listed stem counts as wired (direct registrations are
 // removed to avoid spawning disabled opt-in handlers on every tool call).
 const MULTIPLEXER_EVENT_TABLE = {
-  UserPromptSubmit: [], // batch-E teardown (2026-12-25): the multiplexer registration stays, the table is empty
+  UserPromptSubmit: [], // batch-E teardown (2026-12-25) emptied the table; the idle registration was removed (01M9V94HT5PSXH5PH9X1P428SF). The key stays so a re-added registration expands to the same (empty) membership.
   PreToolUse: [
     'branch-protection', 'exec-boundary', 'commit-secret-scan', 'large-file-warner',
     'dispatch-model-guard',

@@ -106,13 +106,15 @@ function round(ctx) {
     const pending = openFires(cur);
     if (pending.length === 0) { delete cur.clearDefer; fs.writeFileSync(stateFile, JSON.stringify(cur)); return true; }
     beat(stateFile);
-    const ar = requestAfterHandoff({ tier: pending[0] || tier, sid, state: cur, stateDir, config: cfg, payload: cur.clearDefer.backgroundPayload || cur.clearDefer.carry, forceBackground: expired, handoffAt: cur.clearDefer.handoffAt || 0 });
+    const ar = requestAfterHandoff({ tier: pending[0] || tier, sid, state: cur, stateDir, config: cfg, payload: cur.clearDefer.backgroundPayload || cur.clearDefer.carry, forceBackground: expired, waited: true, handoffAt: cur.clearDefer.handoffAt || 0 });
     beat(stateFile);
     const retry = ar && !ar.gaveUp && (ar.outcome === 'failed' || ar.outcome === 'error' || ar.outcome === 'skip-backoff');
     // Cooldown too: the worker ends here, so it can never fire later at a conversation cleared meanwhile.
-    if (ar && (ar.outcome === 'deferred' || ar.outcome === 'skip-cooldown')) {
+    const leave = ['deferred', 'skip-cooldown', 'courier-skipped', 'skip-other-session', 'skip-session-unknown'];
+    if (ar && (leave.includes(ar.outcome) || (ar.outcome === 'unknown' && !ar.final))) {
       delete cur.clearDefer;
       fs.writeFileSync(stateFile, JSON.stringify(cur));
+      try { require('./seat-auto-restart.js').logDecision(stateDir, sid, 'left-pending', `${ar.outcome} ${ar.stderr || ''}`.trim()); } catch { /* best effort */ }
       return true; // leave the fire open for the next Stop
     }
     cur.clearDefer.forcedBy = d.reason;

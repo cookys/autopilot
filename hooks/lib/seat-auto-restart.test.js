@@ -36,6 +36,7 @@ const fs = require('fs');
 fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(process.argv.slice(2)) + '\\n');
 const verb = process.argv[2] === 'seat' ? process.argv[3] : process.argv[2];
 if (process.env.FAIL_ACTION === verb) process.exit(7);
+if (process.argv[2] === 'seat' && process.argv[3] === 'clear') process.stdout.write('seat_clear seat=x result=ok\\n');
 if (process.argv[2] === 'pm' && process.argv[3] === 'resume') process.stdout.write('no tasks\\n');
 `, { mode: 0o755 });
   return {
@@ -316,6 +317,7 @@ fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(process.argv.slice(2)) 
 const a = process.argv.slice(2);
 const member = a[1] === 'restart' ? a[3] : a[1];
 if (member && member.includes('@')) { process.stderr.write('member_not_full_address ... (the full namespace/courier/member address is required)\\n'); process.exit(2); }
+if (a[1] === 'clear') process.stdout.write('seat_clear seat=x result=ok\\n');
 `, { mode: 0o755 });
   const addr = 'cookys/testhost/worker--claude@gen2';
   const previous = process.env.FLEET_ADDRESS; process.env.FLEET_ADDRESS = addr;
@@ -423,8 +425,8 @@ for (const action of ['clear', 'restart']) {
 
 // (a) An exception between the pause and the accepted branch (anything dispatch's try body throws on) must
 // still lift the pause: the finally resumes in the same trip. Model the throw with a courier stub that
-// kills itself with a signal — spawnSync reports signal, rc!=0, the clear is not accepted.
-test('clear killed by a signal (not accepted) resumes in the same trip', (t) => {
+// kills itself with a signal — the press may or may not have happened, so it is not resent at once.
+test('clear killed by a signal (may have been pressed) resumes in the same trip', (t) => {
   const fleet = fakeFleet();
   t.after(() => fs.rmSync(fleet.dir, { recursive: true, force: true }));
   const bin = path.join(fleet.dir, 'fleet-signal');
@@ -434,11 +436,11 @@ fs.appendFileSync(${JSON.stringify(path.join(fleet.dir, 'argv.log'))}, JSON.stri
 if (process.argv[2] === 'seat' && process.argv[3] === 'clear') process.kill(process.pid, 'SIGKILL');
 `, { mode: 0o755 });
   const result = call(fleet, { autoRestart: true }, { env: { ...process.env, FLEET_BIN: bin, FLEET_ADDRESS: 'cookys/testhost/worker--claude' } });
-  assert.equal(result.out.outcome, 'failed');
+  assert.equal(result.out.outcome, 'unknown');
   const verbs = fleet.argv().map(a => a[1]);
   assert.deepEqual(verbs, ['pause', 'clear', 'resume']);
   const rows = rowsOf(fleet.dir);
-  assert.deepEqual(rows.map((r) => r.event), ['pause_ok', 'resume_ok']);
+  assert.deepEqual(rows.map((r) => r.event), ['pause_ok', 'clear_sent', 'resume_ok']);
 });
 
 // PM 缺陷 01M9W0JH0N (the updater stalled 10 and 20 min): the handoff-level finally must resume even
@@ -542,6 +544,7 @@ if (process.argv[2] === 'seat' && process.argv[3] === 'resume') {
   fs.writeFileSync(${JSON.stringify(path.join(fleet.dir, 'resumes'))}, String(n));
   if (n === 1) process.exit(7);
 }
+if (process.argv[2] === 'seat' && process.argv[3] === 'clear') process.stdout.write('seat_clear seat=x result=ok\\n');
 if (process.argv[2] === 'pm' && process.argv[3] === 'resume') process.stdout.write('no tasks\\n');
 `, { mode: 0o755 });
   const env = { ...process.env, HOME: home, XDG_RUNTIME_DIR: home, FLEET_BIN: bin, FLEET_ADDRESS: 'cookys/testhost/worker--claude',

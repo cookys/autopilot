@@ -330,20 +330,6 @@ function main() {
       }
       if (dropped) fs.writeFileSync(stateFile, JSON.stringify(st));
     }
-    // An accepted clear that did not happen: this conversation is still stopping, still above the threshold, a whole
-    // cooldown later, and no SessionStart has read the handoff since. Its fires go back to pending.
-    const sent = st.clearSent;
-    if (fires && sent && Date.now() - sent.at >= require('./lib/seat-auto-restart.js').COOLDOWN_MS) {
-      if (!require('./lib/seat-auto-restart.js').sessionReadSince(stateDirOf(live.base), sent.member, sent.at)) {
-        for (const t of TIERS) {
-          const f = fires[t];
-          if (!f || f.done !== true) continue;
-          if (ctxNow >= (Number.isFinite(f.thr) ? f.thr : cfg[t])) f.done = false;
-        }
-      }
-      delete st.clearSent;
-      fs.writeFileSync(stateFile, JSON.stringify(st));
-    }
     const pending = fires ? TIERS.filter((t) => fires[t] && fires[t].done !== true) : [];
 
     const cwd = typeof payload.cwd === 'string' && payload.cwd ? payload.cwd : process.cwd();
@@ -392,8 +378,8 @@ function main() {
 
     if (landed) {
       // Handoff note written and valid: ask the courier (opt-in; fail-open; never in the give-up path).
-      // Fires close on every outcome except a courier call that failed (failed / error / skip-backoff): those stay
-      // open and the next Stop retries, at most once a minute. disabled / skip-* close, so nothing re-runs per Stop.
+      // Fires stay open when nothing was sent (failed / error / backoff / cooldown / courier skipped:*) and on the first
+      // unknown reply (failed:* / timeout), which may be resent once. ok, the second unknown and the other skip-* close.
       // In-presence deferral: the human spoke less than defer_idle_s ago, so the clear waits for a pause. The fire stays open;
       // deferred-clear.js (detached) forces the clear on idle, on defer_max_s or on the hard trigger. Never gives the clear up.
       const handoffAt = gate ? Date.parse(gate.ts) : mtimeMs(landed);
@@ -416,10 +402,11 @@ function main() {
       const ar = requestAfterHandoff({ tier: pending[0], sid, state: st, stateDir: stateDirOf(live.base), config: cfg, payload, forceBackground: backgroundTimedOut, handoffAt });
       const logDecision = require('./lib/seat-auto-restart.js').logDecision;
       const reason = backgroundTimedOut ? 'background-timeout' : 'handoff-landed';
-      logDecision(stateDirOf(live.base), sid, ar.outcome === 'disabled' || ar.outcome.startsWith('skip-') && ar.outcome !== 'skip-backoff' ? 'skipped' : ar.outcome, ar.outcome === 'failed' ? `${reason} rc=${ar.rc} ${ar.stderr}` : ar.outcome.startsWith('skip-') || ar.outcome === 'disabled' ? ar.outcome.replace(/^skip-/, '') : reason);
+      logDecision(stateDirOf(live.base), sid, ar.outcome === 'disabled' || ar.outcome.startsWith('skip-') && ar.outcome !== 'skip-backoff' ? 'skipped' : ar.outcome, ar.outcome === 'failed' || ar.outcome === 'unknown' || ar.outcome === 'courier-skipped' ? `${reason} rc=${ar.rc} ${ar.stderr}` : ar.outcome.startsWith('skip-') || ar.outcome === 'disabled' ? ar.outcome.replace(/^skip-/, '') : reason);
       if (ar.gaveUp) logDecision(stateDirOf(live.base), sid, 'gave-up', reason);
       restartLog(`${ar.outcome}: ${ar.reason || ar.rc || 'handoff landed'}`);
-      const retry = ar && !ar.gaveUp && (ar.outcome === 'failed' || ar.outcome === 'error' || ar.outcome === 'skip-backoff' || ar.outcome === 'skip-cooldown' || ar.outcome === 'deferred');
+      const retry = ar && !ar.gaveUp && (ar.outcome === 'failed' || ar.outcome === 'error' || ar.outcome === 'skip-backoff' || ar.outcome === 'skip-cooldown' || ar.outcome === 'deferred'
+        || ar.outcome === 'courier-skipped' || (ar.outcome === 'unknown' && !ar.final));
       if (!retry) {
         for (const t of pending) fires[t].done = true;
       }

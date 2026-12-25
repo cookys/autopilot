@@ -86,6 +86,32 @@ function logDecision(stateDir, sid, outcome, reason) {
   } catch { /* diagnostics are best effort */ }
 }
 
+// Which conversation the seat is on, written by SessionStart. A send that waited in the background compares it with
+// the conversation that triggered the clear.
+function currentSessionFile(stateDir, member) { return path.join(stateDir, `current-session-${member}.json`); }
+function writeCurrentSession(stateDir, addr, sid) {
+  try {
+    fs.mkdirSync(stateDir, { recursive: true });
+    fs.writeFileSync(currentSessionFile(stateDir, normMember(addr)), JSON.stringify({ sid, at: Date.now() }));
+  } catch { /* without a record the background path does not send */ }
+}
+function readCurrentSession(stateDir, member) {
+  try { return JSON.parse(fs.readFileSync(currentSessionFile(stateDir, member), 'utf8')).sid || null; } catch { return null; }
+}
+
+// What `fleet seat clear` said. skipped = nothing was sent; unknown = it may have been pressed. Exit 0 covers both
+// `ok` and `skipped:*`, so the result line decides.
+function clearReply(r) {
+  const result = (/\bresult=(\S+)/.exec(String(r.stdout || '')) || [])[1] || '';
+  if (r.error) return { result, kind: r.error.code === 'ETIMEDOUT' ? 'unknown' : 'failed' };
+  if (result.startsWith('skipped')) return { result, kind: 'skipped' };
+  if (result.startsWith('failed') || result.includes('end_audit_failed')) return { result, kind: 'unknown' };
+  if (result === 'ok' && r.status === 0) return { result, kind: 'sent' };
+  if (result) return { result, kind: 'failed' };
+  const unsure = r.status === 0 || r.status === null || /outcome unknown/.test(String(r.stderr || ''));
+  return { result, kind: unsure ? 'unknown' : 'failed' };
+}
+
 function fingerprintPath(stateDir, sid) {
   return path.join(stateDir, `fingerprint-${sid}.json`);
 }
@@ -306,19 +332,7 @@ function appendHandoffEvent(stateDir, seat, event, session, rc, ts, stderr) {
   } catch { /* telemetry must never interrupt delivery */ }
 }
 
-// Did a new session of this seat read the handoff at or after `since`? (pm-resume appends session_read on SessionStart.)
-function sessionReadSince(stateDir, seat, since) {
-  try {
-    return fs.readFileSync(path.join(stateDir, 'handoff-clear.jsonl'), 'utf8').split('\n').some((line) => {
-      try {
-        const row = JSON.parse(line);
-        return row.seat === seat && row.event === 'session_read' && Date.parse(row.ts) >= since;
-      } catch { return false; }
-    });
-  } catch { return false; }
-}
-
-function dispatch({ tier, state, stateDir, config, env = process.env, sid, action, memberGate, payload, forceBackground = false, handoffAt = 0, spawnImpl = spawn } = {}) {
+function dispatch({ tier, state, stateDir, config, env = process.env, sid, action, memberGate, payload, forceBackground = false, handoffAt = 0, waited = false, spawnImpl = spawn } = {}) {
   try {
     if (!config || config.autoRestart !== true) return remember(state, tier, action, { outcome: 'disabled' });
     const ft = require('../../scripts/lib/fleet-task.js');
@@ -352,6 +366,10 @@ function dispatch({ tier, state, stateDir, config, env = process.env, sid, actio
     const survivesClear = handoff && action === 'clear';
     const count = hasRunningBackgroundWork(payload, sid, env, { survivesClear });
     if (count && !forceBackground) return remember(state, tier, action, { outcome: 'deferred', deferred: true, reason: 'background-work', count });
+    // A reply that may have been a press is resent only for the same trigger, and only while still over its threshold.
+    const fire = (state && state.landFire && state.landFire[tier]) || {};
+    const unsure = state && state.clearUnknown && state.clearUnknown.fireAt === (fire.at || 0) ? state.clearUnknown : null;
+    if (unsure && Number.isFinite(fire.thr) && Number(state.lastContext) < fire.thr) return remember(state, tier, action, { outcome: 'skip-below-threshold' });
     const fp = fingerprintPath(stateDir, sid);
     const target = fullMemberAddress(addr);
     const args = action === 'restart'
@@ -377,14 +395,31 @@ function dispatch({ tier, state, stateDir, config, env = process.env, sid, actio
     const pauseThenClear = () => {
       if (handoff) seatControl('pause', env, stateDir, addr, sid); // records pause_ok INSIDE the lock
       try {
+        // Last look before the send: the clear is for the conversation that triggered it, no other.
+        const current = readCurrentSession(stateDir, member);
+        if (current && current !== sid) return { outcome: 'skip-other-session' };
+        if (!current && waited) return { outcome: 'skip-session-unknown' };
         const r = courier(args, env);
         const rc = r.error ? `error:${r.error.code || r.error.message}` : r.status;
-        accepted = !r.error && r.status === 0;
+        const reply = action === 'clear' ? clearReply(r) : { result: '', kind: !r.error && r.status === 0 ? 'sent' : 'failed' };
+        accepted = reply.kind === 'sent' || reply.kind === 'unknown';
         const out = {
-          outcome: accepted ? 'requested' : 'failed', rc,
-          stderr: String(r.stderr || '').split('\n')[0].slice(0, 200),
+          outcome: { sent: 'requested', unknown: 'unknown', skipped: 'courier-skipped', failed: 'failed' }[reply.kind], rc,
+          stderr: (String(r.stderr || '').split('\n')[0] || reply.result).slice(0, 200),
+          ...(reply.result ? { courier: reply.result } : {}),
         };
-        // Cooldown starts only after the courier accepted the request. A failure is retried on the next Stop.
+        // Nothing was sent: wait one cooldown and try again on a later Stop. Not a failure.
+        if (reply.kind === 'skipped') {
+          try { fs.writeFileSync(stamp, String(Date.now())); } catch { /* best effort */ }
+          return out;
+        }
+        if (state && typeof state === 'object') {
+          if (reply.kind === 'unknown') {
+            state.clearUnknown = { at: Date.now(), fireAt: fire.at || 0, count: (unsure ? unsure.count : 0) + 1 };
+            if (state.clearUnknown.count >= 2) out.final = true;
+          } else delete state.clearUnknown;
+        }
+        // Cooldown starts after a request that was, or may have been, pressed. A failure is retried on the next Stop.
         // A failure writes a short backoff stamp so a down courier costs one spawn a minute, not one per Stop.
         if (accepted) {
           if (handoff) {
@@ -392,8 +427,6 @@ function dispatch({ tier, state, stateDir, config, env = process.env, sid, actio
             // pause_ok (above) and clear_sent travel inside this one section: an older watchdog taking the
             // lock either sees both rows of this cycle or neither, never a half-written one.
             appendHandoffEvent(stateDir, member, 'clear_sent', sid, undefined, ts);
-            // Kept on the session: context-land-gate reopens the fires if this conversation is never replaced.
-            if (state && typeof state === 'object') state.clearSent = { at: Date.parse(ts), member };
             // Accepted clear: the same-trip finally resume is the guarantee; this watchdog is the backstop
             // for the case where no session ever starts (the 06:03 updater leak): it resumes the seat
             // after the deadline unless a resume_ok at or after this clear lifted the pause. Read-only
@@ -464,4 +497,4 @@ function requestAtBoundary(opts = {}) {
   return dispatch({ ...opts, tier: 'boundary', action: 'clear', memberGate: (m) => (seatIncluded(opts.config, m) ? null : 'skip-not-included') });
 }
 
-module.exports = { sessionReadSince, appendHandoffEvent, seatControl, hasRunningBackgroundWork, requestFreshRestart, requestAfterHandoff, requestAtBoundary, boundaryDecision, seatIncluded, memberOf, logDecision, COOLDOWN_MS, watchdogSpawnSeconds, spawnClearWatchdog, withHandoffLock };
+module.exports = { writeCurrentSession, readCurrentSession, appendHandoffEvent, seatControl, hasRunningBackgroundWork, requestFreshRestart, requestAfterHandoff, requestAtBoundary, boundaryDecision, seatIncluded, memberOf, logDecision, COOLDOWN_MS, watchdogSpawnSeconds, spawnClearWatchdog, withHandoffLock };

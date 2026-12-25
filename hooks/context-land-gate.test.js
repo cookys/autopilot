@@ -305,7 +305,7 @@ function restartSandbox({ enabled = true, exclude, valid = true } = {}) {
   const sb = sandbox();
   const calls = path.join(sb.work, 'calls.log');
   const stub = path.join(sb.work, 'fleet');
-  fs.writeFileSync(stub, `#!/bin/sh\ncase "$1" in\n  seat) echo "$*" >> "${calls}" ;;\nesac\nexit 0\n`, { mode: 0o755 });
+  fs.writeFileSync(stub, `#!/bin/sh\ncase "$1" in\n  seat) echo "$*" >> "${calls}"; [ "$2" = clear ] && echo "seat_clear seat=$3 result=ok" ;;\nesac\nexit 0\n`, { mode: 0o755 });
   const cb = { t1: 100000, t2: 150000, step: 50000, auto_restart: enabled };
   if (exclude) cb.auto_restart_exclude = exclude;
   fs.writeFileSync(sb.configFile, JSON.stringify({ context_budget: cb }));
@@ -475,7 +475,7 @@ function deferSandbox({ maxS = 600, idleS = 120, promptAgeMs = 0 } = {}) {
   const sb = sandbox();
   const calls = path.join(sb.work, 'calls.log');
   const stub = path.join(sb.work, 'fleet');
-  fs.writeFileSync(stub, '#!/bin/sh\ncase "$1" in\n  seat) echo "$*" >> ' + JSON.stringify(calls) + ' ;;\nesac\nexit 0\n', { mode: 0o755 });
+  fs.writeFileSync(stub, '#!/bin/sh\ncase "$1" in\n  seat) echo "$*" >> ' + JSON.stringify(calls) + '; [ "$2" = clear ] && echo "seat_clear seat=$3 result=ok" ;;\nesac\nexit 0\n', { mode: 0o755 });
   fs.writeFileSync(sb.configFile, JSON.stringify({
     context_budget: { t1: 100000, t2: 150000, step: 50000, auto_restart: true, defer_max_s: maxS, defer_idle_s: idleS },
   }));
@@ -492,7 +492,7 @@ function deferSandbox({ maxS = 600, idleS = 120, promptAgeMs = 0 } = {}) {
   const writeNote = () => spawnSync(process.execPath, [NOTE_JS, '--seat', seat, '--role', 'worker', '--trigger', 'stop', '--cwd', sb.work],
     { env: { ...sb.env, ...env }, encoding: 'utf8', input: JSON.stringify({ ...good, traps: ['again'] }) });
   // The fleet board shows one ticket in a typed wait: "in flight" for the soft tier.
-  const waitingOn = () => fs.writeFileSync(stub, '#!/bin/sh\ncase "$1" in\n  seat) echo "$*" >> ' + JSON.stringify(calls) + ' ;;\n  tasks) echo \'[{"task_id":"' + RID2 + '","waiting_on":{"kind":"person"}}]\' ;;\nesac\nexit 0\n', { mode: 0o755 });
+  const waitingOn = () => fs.writeFileSync(stub, '#!/bin/sh\ncase "$1" in\n  seat) echo "$*" >> ' + JSON.stringify(calls) + '; [ "$2" = clear ] && echo "seat_clear seat=$3 result=ok" ;;\n  tasks) echo \'[{"task_id":"' + RID2 + '","waiting_on":{"kind":"person"}}]\' ;;\nesac\nexit 0\n', { mode: 0o755 });
   const state = (sid, extra) => writeState(sb, sid, { calls: 1, lastContext: 200000, landFire: { t2: { at: 1000, thr: 150000, blocks: 0 } }, ...extra });
   const read = (sid) => JSON.parse(fs.readFileSync(path.join(sb.stateDir, `${sid}.json`), 'utf8'));
   const stopAt = (sid, extraEnv, payload) => stop(sb, sid, { ...env, ...extraEnv }, payload);
@@ -516,6 +516,7 @@ test('deferred clear retries a gave-up session after a newer handoff', () => {
   const t = deferSandbox();
   try {
     const sid = 'defer-new-handoff';
+    fs.writeFileSync(path.join(t.sb.stateDir, `current-session-${t.seat}.json`), JSON.stringify({ sid, at: Date.now() }));
     t.state(sid);
     fs.writeFileSync(path.join(t.sb.stateDir, `autorestart-failure-${sid}.json`), JSON.stringify({ sid, count: 3, gaveUp: Date.now() - 60000 }));
     assert.strictEqual(t.stopAt(sid).status, 0);
@@ -704,6 +705,7 @@ test('the list survives a deferral for human typing and reaches the handoff when
   const t = deferSandbox({ maxS: 600, idleS: 120 });
   try {
     const sid = 'bg-typing';
+    fs.writeFileSync(path.join(t.sb.stateDir, `current-session-${t.seat}.json`), JSON.stringify({ sid, at: Date.now() }));
     t.state(sid);
     t.stopAt(sid, undefined, { background_tasks: [{ id: 'sh9', type: 'shell', status: 'running', description: '長指令' }] });
     assert.strictEqual(t.argv().length, 0, 'the human is typing: no clear yet');
@@ -839,20 +841,136 @@ test('no second clear is sent while the cooldown runs', () => {
   } finally { rm(t.sb); }
 });
 
-test('an accepted clear that never replaced the conversation is sent again after the cooldown', () => {
-  for (const newSessionRead of [false, true]) {
+// The real CLI prints `seat_clear seat=<addr> result=<r>`; exit 0 for ok and skipped:*, 10 failed, 2 refused.
+function courierAnswers(t, result, rc = 0) {
+  const calls = path.join(t.sb.work, 'calls.log');
+  const say = result === 'timeout' ? 'sleep 6' : `echo "seat_clear seat=x result=${result} op=01OP"; exit ${rc}`;
+  fs.writeFileSync(t.env.FLEET_BIN, `#!/bin/sh\n[ "$1" = seat ] || exit 0\necho "$*" >> ${JSON.stringify(calls)}\n[ "$2" = clear ] || exit 0\n${say}\n`, { mode: 0o755 });
+}
+// A cooldown later: the accept / reply stamp and the recorded unknown reply both age.
+function cooldownPasses(t, sid) {
+  const file = path.join(t.sb.stateDir, `${sid}.json`);
+  const st = t.read(sid);
+  if (st.clearUnknown) st.clearUnknown.at -= 11 * 60 * 1000;
+  fs.writeFileSync(file, JSON.stringify(st));
+  if (fs.existsSync(stampFile(t))) ageFile(stampFile(t), 11 * 60 * 1000);
+}
+
+test('courier ok: the fire is closed and never sent again', () => {
+  const t = deferSandbox({ promptAgeMs: 5000, idleS: 1 });
+  try {
+    courierAnswers(t, 'ok');
+    t.state('ok');
+    t.stopAt('ok');
+    assert.strictEqual(t.read('ok').landFire.t2.done, true);
+    cooldownPasses(t, 'ok');
+    t.stopAt('ok');
+    assert.strictEqual(clears(t), 1);
+  } finally { rm(t.sb); }
+});
+
+test('courier skipped:*: nothing was sent, so it stays pending and goes again after the cooldown', () => {
+  for (const result of ['skipped:busy', 'skipped:menu_open:unknown_menu', 'skipped:draft']) {
     const t = deferSandbox({ promptAgeMs: 5000, idleS: 1 });
     try {
-      t.state('unrun');
-      t.stopAt('unrun');
-      assert.strictEqual(clears(t), 1);
-      const st = t.read('unrun');
-      st.clearSent.at -= 11 * 60 * 1000;
-      fs.writeFileSync(path.join(t.sb.stateDir, 'unrun.json'), JSON.stringify(st));
-      ageFile(stampFile(t), 11 * 60 * 1000);
-      if (newSessionRead) fs.appendFileSync(path.join(t.sb.stateDir, 'handoff-clear.jsonl'), `${JSON.stringify({ seat: t.seat, event: 'session_read', ts: new Date().toISOString(), session: 'next' })}\n`);
-      t.stopAt('unrun');
-      assert.strictEqual(clears(t), newSessionRead ? 1 : 2);
+      courierAnswers(t, result);
+      t.state('skip');
+      t.stopAt('skip');
+      t.stopAt('skip');
+      assert.strictEqual(clears(t), 1, `${result}: not before the cooldown`);
+      assert.notStrictEqual(t.read('skip').landFire.t2.done, true, result);
+      assert.match(fs.readFileSync(path.join(t.sb.stateDir, 'auto-restart.log'), 'utf8'), new RegExp(`courier-skipped: .*${result}`));
+      for (let i = 0; i < 3; i += 1) { cooldownPasses(t, 'skip'); t.stopAt('skip'); }
+      assert.strictEqual(clears(t), 4, `${result}: a skip never counts as a failure`);
+    } finally { rm(t.sb); }
+  }
+});
+
+test('courier failed / end_audit_failed / no answer: may have been pressed, resent at most once after the cooldown', () => {
+  for (const [result, rc] of [['failed:nonce_missing', 10], ['refused:end_audit_failed', 2], ['timeout', 0]]) {
+    const t = deferSandbox({ promptAgeMs: 5000, idleS: 1 });
+    try {
+      courierAnswers(t, result, rc);
+      t.state('unk');
+      t.stopAt('unk');
+      t.stopAt('unk');
+      assert.strictEqual(clears(t), 1, `${result}: no immediate resend`);
+      cooldownPasses(t, 'unk');
+      t.stopAt('unk');
+      assert.strictEqual(clears(t), 2, result);
+      cooldownPasses(t, 'unk');
+      t.stopAt('unk');
+      assert.strictEqual(clears(t), 2, `${result}: only once more`);
+    } finally { rm(t.sb); }
+  }
+});
+
+test('an unknown reply is not resent once the context has dropped', () => {
+  const t = deferSandbox({ promptAgeMs: 5000, idleS: 1 });
+  try {
+    courierAnswers(t, 'failed:sid_unchanged', 10);
+    t.state('low');
+    t.stopAt('low');
+    const st = t.read('low');
+    st.lastContext = 1000;
+    fs.writeFileSync(path.join(t.sb.stateDir, 'low.json'), JSON.stringify(st));
+    cooldownPasses(t, 'low');
+    t.stopAt('low');
+    assert.strictEqual(clears(t), 1);
+  } finally { rm(t.sb); }
+});
+
+test('courier refusal: the failure path (backoff, counted), as before', () => {
+  const t = deferSandbox({ promptAgeMs: 5000, idleS: 1 });
+  try {
+    courierAnswers(t, 'refused:handoff_incomplete', 2);
+    t.state('ref');
+    t.stopAt('ref');
+    assert.strictEqual(t.read('ref').autoRestart.outcome, 'failed');
+    assert.notStrictEqual(t.read('ref').landFire.t2.done, true);
+  } finally { rm(t.sb); }
+});
+
+// What SessionStart writes; run through the real hook so the two sides agree on the file.
+function sessionStarts(t, sid, source = 'clear') {
+  const r = spawnSync(process.execPath, [path.join(__dirname, 'session-start.js')], {
+    input: JSON.stringify({ session_id: sid, cwd: t.sb.work, source }), encoding: 'utf8', timeout: 20000, env: { ...t.sb.env, ...t.env },
+  });
+  assert.strictEqual(r.status, 0, r.stderr);
+}
+function deferredThenWorker(t, sid, between) {
+  t.state(sid);
+  t.stopAt(sid);
+  assert.strictEqual(clears(t), 0, 'the human is typing: deferred');
+  const file = path.join(t.sb.stateDir, `${sid}.json`);
+  const st = t.read(sid);
+  process.kill(st.clearDefer.pid);
+  st.clearDefer.pid = null;
+  st.clearDefer.since = Date.now() - 700000;
+  fs.writeFileSync(file, JSON.stringify(st));
+  between();
+  spawnSync(process.execPath, [path.join(__dirname, 'lib/deferred-clear.js'), file, sid, 't2', t.sb.stateDir], { env: { ...t.sb.env, ...t.env }, timeout: 8000 });
+}
+
+test('the conversation changed while the worker waited: nothing is sent', () => {
+  const t = deferSandbox({ maxS: 600, idleS: 120 });
+  try {
+    sessionStarts(t, 'conv-a', 'startup');
+    deferredThenWorker(t, 'conv-a', () => sessionStarts(t, 'conv-b'));
+    assert.strictEqual(clears(t), 0);
+    assert.strictEqual(t.read('conv-a').autoRestart.outcome, 'skip-other-session');
+    assert.notStrictEqual(t.read('conv-a').landFire.t2.done, true, 'the old conversation sends nothing; its fire is left alone');
+  } finally { rm(t.sb); }
+});
+
+test('the worker sends when the conversation is still the same, and not at all without a record of it', () => {
+  for (const known of [true, false]) {
+    const t = deferSandbox({ maxS: 600, idleS: 120 });
+    try {
+      if (known) sessionStarts(t, 'conv-a', 'startup');
+      deferredThenWorker(t, 'conv-a', () => {});
+      assert.strictEqual(clears(t), known ? 1 : 0);
+      if (!known) assert.notStrictEqual(t.read('conv-a').landFire.t2.done, true, 'left for the next Stop');
     } finally { rm(t.sb); }
   }
 });

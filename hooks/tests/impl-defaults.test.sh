@@ -201,13 +201,13 @@ assert_eq "0" "$(grep -c -e '--variant' -e 'xhigh' "$OC_ARGV")" "opencode defaul
 assert_recorded "opencode default" opencode-go/beam-free default
 
 # Case 4: --runner agy without --model -> gemini-4-hydrogen-low @ low (never carbon); explicit carbon still passes through.
+# An explicit --runner never enters the implicit-local-default block, so this call never walks the
+# local-busy fallback: the seat comes from the agy runner default (dispatch-hetero.sh:10602), not a
+# published pool — no write_pool here.
 clear_pool
 : > "$AGY_SPAWN"
-write_pool '[{"runner":"agy","model":"gemini-4-hydrogen-low","hint":"suite: agy default"}]'
 run_case agy-default --runner agy --agy-bin "$STUB_AGY"
 assert_eq "0" "$EXIT" "agy default: exits 0 ($OUT)"
-assert_contains "$OUT" "local-busy-fallback: candidate source=cache (model-pool role_pools.implementer.cloud)" \
-  "agy default: the published pool, not the builtin list, decided the seat"
 assert_eq "1" "$(grep -c -x -e gemini-4-hydrogen-low "$AGY_SPAWN")" "agy default: argv carries gemini-4-hydrogen-low"
 assert_eq "0" "$(grep -ciE 'carbon|argon|astra|fable' "$AGY_SPAWN")" "agy default: argv never names carbon|argon|astra|fable"
 assert_recorded "agy default" gemini-4-hydrogen-low low
@@ -327,8 +327,12 @@ node -e '
 clear_pool
 : > "$AGY_SPAWN"; : > "$GROK_ARGV"; : > "$CODEX_ARGV"
 write_pool '[{"runner":"agy","model":"gemini-4-hydrogen-low","hint":"suite: pace carbon guard"}]'
+# AUTOPILOT_LOCAL_FALLBACK_PRESET=null skips the implicit local default (the switch the busy
+# redispatch path exports, dispatch-hetero.sh:7177; same use as codex-effort-cap.test.sh): an
+# unpinned case is otherwise routed by the local-busy fallback list before pace-select runs,
+# and the expensive-seat refusal under test here would never fire.
 AUTOPILOT_PACE_FILE="$PACE_AGY" AUTOPILOT_PACE_ROLES="$ROLES_CARBON" AUTOPILOT_NONCQ_POOLS="$TEST_TMP/noncq-carbon.json" \
-  run_case pace-guard --agy-bin "$STUB_AGY" --grok-bin "$STUB_GROK" --codex-bin "$STUB_CODEX"
+  AUTOPILOT_LOCAL_FALLBACK_PRESET=null run_case pace-guard --agy-bin "$STUB_AGY" --grok-bin "$STUB_GROK" --codex-bin "$STUB_CODEX"
 assert_eq "2" "$EXIT" "pace carbon guard: precondition exit ($OUT)"
 assert_contains "$OUT" "unpinned dispatch never uses an expensive model" "pace carbon guard: names the rule"
 assert_contains "$OUT" "gemini-4-carbon-high" "pace carbon guard: names the model"
@@ -383,13 +387,20 @@ clear_pool
 PRE2="$TEST_TMP/pre-auto"
 make_pre_tree "$PRE2"
 rm -f "$PRE2/scripts/dispatch-hetero.sh"
+# An unpinned call has two load-bearing cheap defaults: the implicit local default (entry gate
+# dispatch-hetero.sh:10010) whose local-busy fallback lands on the builtin pool's grok rung, and
+# the parse-time unpinned grok route (:8426). Disable both in the copy: with the local default
+# still on, this sandbox's unpinned run re-lands on grok either way (via the fallback list, not
+# the grok route) and the control would prove nothing. With both off, the same call lands on agy.
 sed_mutant "$HETERO" "$PRE2/scripts/dispatch-hetero.sh" \
-  's/RUNNER="local"/RUNNER="auto"/'
+  's/\[ "\$_impl_role" = "implementer" \]/[ "$_impl_role" = "suite-off" ]/'
 sed_mutate "$PRE2/scripts/dispatch-hetero.sh" \
   '0,/      elif \[ "$MODEL_IS_DEFAULT" -eq 1 \]; then/s//      elif [ "$MODEL_IS_DEFAULT" -eq 99 ]; then/'
 chmod +x "$PRE2/scripts/dispatch-hetero.sh"
 RED_OUT2="$(cd "$SBX" && "$PRE2/scripts/dispatch-hetero.sh" --no-verify-tip --branch feat/impl-red-auto \
   --prompt-file "$PROMPT" --agy-bin "$STUB_AGY" --grok-bin "$STUB_GROK" --timeout 30s </dev/null 2>&1)"; RED_EXIT2=$?
-assert_eq "agy" "$(json_last_get "$RED_OUT2" runner)" "negative control: without the unpinned grok route an unpinned call lands on agy"
+assert_eq "agy" "$(json_last_get "$RED_OUT2" runner)" "negative control: without the local default and the unpinned grok route an unpinned call lands on agy"
+assert_eq "0" "$(printf '%s' "$RED_OUT2" | grep -c 'local-busy-fallback:' || true)" \
+  "negative control: with the local default off the run never walks the local-busy fallback"
 
 finalize_test

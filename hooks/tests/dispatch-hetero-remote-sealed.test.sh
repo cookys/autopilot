@@ -193,7 +193,7 @@ run_remote() { # <tag> [extra args...]: one cc-shim dispatch to the fake remote 
       "AUTOPILOT_ENDPOINT_${EP^^}_TOKEN=$REAL_KEY" \
       AUTOPILOT_FLEET_BIN="$FLEET_STUB" \
       PATH="$BIN:$PATH" \
-      "$SCRIPT" --no-verify-tip --no-campaign --runner cc-shim --model mini \
+      "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --no-campaign --runner cc-shim --model mini \
       --endpoint "$EP" --pin-reason "test fixture" \
       --prompt-file "$PROMPT" --context-window off --branch "feat/rsealed-$tag" \
       --timeout 60s --worktree-parent "$WTPARENT" \
@@ -256,7 +256,7 @@ FB_RC=0
     "AUTOPILOT_ENDPOINT_${EP^^}_TOKEN=$REAL_KEY" \
     AUTOPILOT_HETERO_FELL_BACK=1 \
     PATH="$BIN:$PATH" \
-    "$SCRIPT" --no-verify-tip --no-campaign --runner cc-shim --model mini \
+    "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --no-campaign --runner cc-shim --model mini \
     --endpoint "$EP" --sandbox bwrap --pin-reason "test fixture" \
     --prompt-file "$PROMPT" --context-window off --branch "feat/rsealed-fellback" \
     --timeout 60s --worktree-parent "$WTPARENT" \
@@ -288,7 +288,7 @@ BROKEN_RC=0
     "AUTOPILOT_ENDPOINT_${EP^^}_TOKEN=$REAL_KEY" \
     AUTOPILOT_FLEET_BIN="$FLEET_STUB" \
     PATH="$BIN:$PATH" \
-    bash "$BROKEN_SCRIPTS/dispatch-hetero.sh" --no-verify-tip --no-campaign --runner cc-shim --model mini \
+    bash "$BROKEN_SCRIPTS/dispatch-hetero.sh" --no-verify-tip --no-verify-reason test-stub-scores-own-output --no-campaign --runner cc-shim --model mini \
     --endpoint "$EP" --sandbox bwrap --fleet-readonly --fleet-task "$TICKET" --pin-reason "test fixture" \
     --prompt-file "$PROMPT" --context-window off --branch "feat/rsealed-brokenlist-ro" \
     --timeout 60s --worktree-parent "$WTPARENT" \
@@ -309,7 +309,7 @@ BROKEN_RC=0
     "AUTOPILOT_ENDPOINT_${EP^^}_TOKEN=$REAL_KEY" \
     AUTOPILOT_HETERO_FELL_BACK=1 \
     PATH="$BIN:$PATH" \
-    bash "$BROKEN_SCRIPTS/dispatch-hetero.sh" --no-verify-tip --no-campaign --runner cc-shim --model mini \
+    bash "$BROKEN_SCRIPTS/dispatch-hetero.sh" --no-verify-tip --no-verify-reason test-stub-scores-own-output --no-campaign --runner cc-shim --model mini \
     --endpoint "$EP" --sandbox bwrap --pin-reason "test fixture" \
     --prompt-file "$PROMPT" --context-window off --branch "feat/rsealed-brokenlist-fb" \
     --timeout 60s --worktree-parent "$WTPARENT" \

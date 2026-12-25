@@ -1988,6 +1988,29 @@ function readGlobEntries(dir, budget, matchSeg, nextSeg) {
   if (budget.bounded ? budget.scanned > budget.maxScanned : (budget.dirs > 1 && budget.scanned > budget.maxScanned)) return null;
   return ents;
 }
+// 01MAHJ9DHE0ZHNA2NJV09P8M1R 誤擋二: the lstat of `p` failed with EACCES/EPERM, so some
+// ancestor along the way is not searchable by this uid. lstat does not need any permission
+// on `p` itself, so with every proper prefix of the failing component stat-able, the missing
+// search bit sits on the DEEPEST stat-able prefix — that prefix is the unreadable layer.
+// A vanished path, an error code that is not EACCES/EPERM, or a path that is fully
+// stat-able now (the error no longer holds) makes the layer unjudgeable: return null.
+function unreadableLayer(p) {
+  let cur = '';
+  let deepest = null;
+  for (const seg of p.split('/')) {
+    if (!seg) continue;
+    cur = cur === '/' ? `/${seg}` : `${cur}/${seg}`;
+    let st;
+    try { st = fs.lstatSync(cur, { throwIfNoEntry: false }) || null; }
+    catch (e) {
+      if (!(e && (e.code === 'EACCES' || e.code === 'EPERM'))) return null;
+      return deepest;
+    }
+    if (!st) return null;
+    deepest = cur;
+  }
+  return null;
+}
 // Walk a purely literal tail beneath a plain (non-symlink) directory during a disjoint,
 // non-descending read without charging plain entries against budget.visited; any symlink
 // segment (e.g. /proc/<pid>/cwd or a planted leaf symlink) still counts against visited
@@ -2004,6 +2027,17 @@ function literalTailReaches(base, tail, depth, budget, inProtected, matchLeaf, n
     let st = null;
     try { st = fs.lstatSync(next, { throwIfNoEntry: false }) || null; }
     catch (e) {
+      if (e && (e.code === 'EACCES' || e.code === 'EPERM')) {
+        // 01MAHJ9DHE0ZHNA2NJV09P8M1R 誤擋二: the command runs as this same uid, so a subtree
+        // its parent dir cannot search is invisible to it too — no expandable entry, no
+        // reachable symlink. When the unreadable layer is provably unrelated to every
+        // protected config dir, the literal tail (no `..`, no glob, per its caller) can hit
+        // nothing: treat it as a miss. The layer being a config dir, a config-dir ancestor,
+        // or anything unjudgeable keeps the fail-closed hit.
+        const layer = unreadableLayer(next);
+        if (layer && budget.unrelatedDir && budget.unrelatedDir(layer)) return false;
+        return true;
+      }
       if (e && e.code !== 'ENOENT' && e.code !== 'ENOTDIR' && e.code !== 'ESRCH') return true;
       st = null;
     }
@@ -2048,7 +2082,17 @@ function globWildReaches(cur, rest, depth, budget, inProtected, matchLeaf = inPr
   }
   if (!budget.workspaceRead || curIsLink) budget.visited += 1;
   // `find ~/*/bin`: the start is only listed for names, never descended into.
-  if (budget.descend && !(budget.homeToolDirs && depth === 0) && inProtected(cur)) return true;
+  // 01MAHJ9DHE0ZHNA2NJV09P8M1R 誤擋三: `du -sh ~/.fleet*` used to hit on the START (the
+  // protected home) before any name was compared, although a single pattern segment that
+  // provably cannot name a protected entry (`preciseGlobSeg` + `segMissesCfgNames`) can
+  // only ever match what is listed below. In exactly that shape the start is not a hit and
+  // the matched entries are judged one by one as before; two or more segments, imprecise
+  // segments (braces, classes, variables) and a segment that could name a protected entry
+  // keep the start hit.
+  if (budget.descend && !(budget.homeToolDirs && depth === 0) && inProtected(cur)) {
+    const singleProvablyMiss = rest.length === 1 && preciseGlobSeg(rest[0]) && segMissesCfgNames(rest[0], cur, budget);
+    if (!singleProvablyMiss) return true;
+  }
   if (!rest.length) return namesOnlyLeaf ? false : matchLeaf(cur);
   const seg = rest[0];
   const tail = rest.slice(1);
@@ -2694,6 +2738,19 @@ function binaryContentSkip(file, buf, n) {
   try { st = fs.statSync(resolved); } catch { return false; }
   return st.isFile() && st.uid === 0 && !(st.mode & 0o022);
 }
+// 01MAHJ9DHE0ZHNA2NJV09P8M1R 誤擋一: a file the command executes directly is not script
+// text when its head is a valid ELF header: the four magic bytes, class 1 or 2, data 1 or 2,
+// version 1, and the file at least as long as the (64-byte) header. The header check is on
+// the bytes only — a file fed to bash/sh/python/node/source/. is still scanned no matter
+// what its header says, and ELF magic with an otherwise invalid header is still scanned.
+function validElfHeader(buf, n) {
+  if (n < 64) return false;
+  if (buf[0] !== 0x7f || buf[1] !== 0x45 || buf[2] !== 0x4c || buf[3] !== 0x46) return false;
+  if (buf[4] !== 1 && buf[4] !== 2) return false;
+  if (buf[5] !== 1 && buf[5] !== 2) return false;
+  if (buf[6] !== 1) return false;
+  return true;
+}
 function isSqliteData(buf, n) {
   if (n < 100 || !buf.subarray(0, 16).equals(Buffer.from('SQLite format 3\0'))) return false;
   const pageSize = buf.readUInt16BE(16);
@@ -2702,7 +2759,7 @@ function isSqliteData(buf, n) {
     buf[21] === 64 && buf[22] === 32 && buf[23] === 32;
 }
 let bodiesRead = new Set(); // by the current handle()
-function readBounded(file, { dataArg = false } = {}) {
+function readBounded(file, { dataArg = false, directExec = false } = {}) {
   bodiesRead.add(file);
   try {
     if (!fs.statSync(file).isFile()) return null;
@@ -2711,6 +2768,7 @@ function readBounded(file, { dataArg = false } = {}) {
       const buf = Buffer.alloc(SCRIPT_SCAN_BYTES);
       const n = fs.readSync(fd, buf, 0, SCRIPT_SCAN_BYTES, 0);
       if (binaryContentSkip(file, buf, n)) return null;
+      if (directExec && validElfHeader(buf, n)) return null;
       if (dataArg && isSqliteData(buf, n)) return null;
       return buf.toString('utf8', 0, n);
     } finally { fs.closeSync(fd); }
@@ -3965,7 +4023,12 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
       // strength of the helper's ownership — the argument is the user's word on the command line, not the
       // program's body, and is judged like any other operand.
       skipBodyScan = Boolean(scriptPath) && rootSbinHelperSkip(scriptPath, cwd);
-      let content = skipBodyScan ? null : (script ? readBounded(scriptPath) : null);
+      // 01MAHJ9DHE0ZHNA2NJV09P8M1R 誤擋一: the file the command executes DIRECTLY may be a
+      // binary (valid ELF header) whose bytes are not script text. A file a shell or an
+      // interpreter (bash/sh/python/node/source/.) reads is judged from its text regardless
+      // of the header, so directExec is true only for the non-shell, non-interpreter form.
+      const directExec = Boolean(script) && !SHELLS.has(cmd) && !INTERPRETERS.has(cmd) && cmd !== 'source' && cmd !== '.';
+      let content = skipBodyScan ? null : (script ? readBounded(scriptPath, { directExec }) : null);
       if ((cmd === 'source' || cmd === '.') && content === null) redefinedNames.add('*');
       // readhole3: 磁碟上讀得到的檔，與同一條命令裡每個寫到同一路徑的 heredoc 內文（> 與 >>、
       // 不論先後）全部各判一次，任一該擋就擋：守門無法從命令文字確定哪一次寫入真正生效

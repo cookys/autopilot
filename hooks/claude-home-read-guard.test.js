@@ -6219,3 +6219,108 @@ test('01MAQ4QTMH4FV66MDP80AZC4H5 a script named through a literal variable keeps
   put('exempt/gate.sh', `#!/usr/bin/env bash\ncat ${secret}\n`);
   denied(bash(`A=${A}; ${tail}`));
 });
+
+// 01MAHJ9DHE0ZHNA2NJV09P8M1R: 設定目錄守門的三種誤擋，成因各自獨立，各以一個題目驗：
+// (1) 直接執行的檔檔頭是有效 ELF 時，其二進位內容被當文字掃，亂碼裡的萬用字元被拿去家目錄比對；
+// (2) 讀不到的別人目錄（EACCES）被當成「會碰到」；(3) 家目錄下只有一段、且確定配不到保護名稱的
+// 萬用字元，起點（家目錄）還沒比對名字就先回命中。路徑一律用本題的暫存家目錄組。
+
+const elfDir = path.join(home, '.local', 'bin');
+fs.mkdirSync(elfDir, { recursive: true });
+// A 64-byte header whose first eight bytes are the only ones the guard may judge:
+// magic, class 1/2, data 1/2, version 1, and the file at least as long as the header.
+const elfHeader = (cls, data, ver) => {
+  const b = Buffer.alloc(64);
+  b[0] = 0x7f; b[1] = 0x45; b[2] = 0x4c; b[3] = 0x46;
+  b[4] = cls; b[5] = data; b[6] = ver; b[7] = 1;
+  return b;
+};
+// Garbage with the wildcard characters that used to be picked out and matched under the home,
+// plus one open/list spelling that makes the text scan judge it as reading the config dir.
+const ELF_GARBAGE = '\x00\x01q? ~* [a-z] z9\nopen(~/.[c]l?ude*)\n';
+
+test('01MAHJ9DHE0ZHNA2NJV09P8M1R ELF: a directly executed file with a valid ELF header is not scanned as text', () => {
+  const x = path.join(elfDir, 'x');
+  fs.writeFileSync(x, Buffer.concat([elfHeader(2, 2, 1), Buffer.from(`\n${ELF_GARBAGE}`)]));
+  allowed(call('Bash', { command: `cd ~; ${path.join('~', '.local', 'bin', 'x')} doctor` }));
+  allowed(call('Bash', { command: `${x} doctor` }));
+});
+
+test('01MAHJ9DHE0ZHNA2NJV09P8M1R ELF: an ELF head does not stop the scan of a script fed to a shell or read from disk by one', () => {
+  const cfg = path.join(home, CFG_DIR_NAME, 'settings.json');
+  // A shell script run by path that reads the config dir: denied —
+  const y = path.join(elfDir, 'y');
+  const yBody = `#!/bin/bash\ncp ${cfg} /tmp/cfgdump\n`;
+  fs.writeFileSync(y, yBody);
+  denied(call('Bash', { command: y }));
+  // and still denied when the first four bytes look like ELF while the rest of the
+  // header is invalid (class/data/version are script text, not 1/2/1): the scan runs.
+  const y2 = path.join(elfDir, 'y2');
+  const y2Buf = Buffer.from(yBody, 'utf8');
+  y2Buf[0] = 0x7f; y2Buf[1] = 0x45; y2Buf[2] = 0x4c; y2Buf[3] = 0x46;
+  fs.writeFileSync(y2, y2Buf);
+  denied(call('Bash', { command: y2 }));
+  // A file fed to bash that opens with a valid ELF header and carries a line reading
+  // the config file: files a shell reads are scanned no matter what their header says.
+  const bx = path.join(elfDir, 'bx');
+  fs.writeFileSync(bx, Buffer.concat([elfHeader(2, 2, 1), Buffer.from(`\ncat ${cfg}\n`)]));
+  denied(call('Bash', { command: `bash ${bx}` }));
+});
+
+test('01MAHJ9DHE0ZHNA2NJV09P8M1R run/user: an unreadable other user\'s run/user child is not a config hit', () => {
+  if (typeof process.getuid === 'function' && process.getuid() === 0) {
+    console.log('skip: running as root, a mode-700 dir is still readable, so the EACCES shape cannot hold');
+    return;
+  }
+  const runUser = path.join(temp, 'run', 'user');
+  fs.mkdirSync(path.join(runUser, '1000', 'systemd'), { recursive: true });
+  const locked = path.join(runUser, '1001');
+  fs.mkdirSync(path.join(locked, 'systemd'), { recursive: true });
+  // The shape is "a child dir the judging uid cannot search". A real one is a mode-700
+  // dir owned by another uid; where chown is unavailable the same EACCES is stood in for
+  // with a targeted lstat/stat mock (the hook and the judged command share the uid either way).
+  const lockBelow = (dir) => {
+    const realLstat = fs.lstatSync, realStat = fs.statSync;
+    const hit = (p) => String(p).startsWith(dir + path.sep);
+    const boom = () => { const e = new Error(`EACCES, permission denied: '${dir}'`); e.code = 'EACCES'; throw e; };
+    fs.lstatSync = (p, ...rest) => (hit(p) ? boom() : realLstat(p, ...rest));
+    fs.statSync = (p, ...rest) => (hit(p) ? boom() : realStat(p, ...rest));
+    return () => { fs.lstatSync = realLstat; fs.statSync = realStat; };
+  };
+  let unlock = null;
+  try { fs.chownSync(locked, 0, 0); fs.chmodSync(locked, 0o700); } catch { unlock = lockBelow(locked); }
+  try {
+    allowed(call('Bash', { command: `ls ${runUser}/*/systemd` }));
+  } finally {
+    if (unlock) unlock();
+  }
+  // The locked layer being the config dir itself, or an ancestor of a config dir, stays denied.
+  const lockCfg = lockBelow(path.join(operator, CFG_DIR_NAME));
+  try {
+    denied(call('Bash', { command: `ls ${operator}/${CFG_DIR_NAME}/*/x` }));
+  } finally { lockCfg(); }
+  const lockCfgAncestor = lockBelow(operator);
+  try {
+    denied(call('Bash', { command: `ls ${operator}/${CFG_DIR_NAME}/*/x` }));
+  } finally { lockCfgAncestor(); }
+  fs.rmSync(path.join(temp, 'run'), { recursive: true, force: true });
+});
+
+test('01MAHJ9DHE0ZHNA2NJV09P8M1R fleet*: a one-segment home glob that provably misses protected names is judged per entry', () => {
+  // The pattern cannot name a protected entry, so the start (the home) is not a hit by itself.
+  allowed(call('Bash', { command: 'du -sh ~/.fleet*' }));
+  allowed(call('Bash', { command: 'ls -d ~/.fleet*' }));
+  // A symlink matching the pattern, into the config dir or into the home, is still a hit.
+  const link = path.join(home, '.fleet-x');
+  for (const target of [path.join(home, CFG_DIR_NAME), home]) {
+    try { fs.symlinkSync(target, link); } catch (e) { if (e.code !== 'EEXIST') throw e; }
+    try {
+      denied(call('Bash', { command: 'du -sh ~/.fleet*' }));
+      denied(call('Bash', { command: 'grep -r x ~/.fleet*' }));
+    } finally { fs.rmSync(link, { force: true }); }
+  }
+  // Patterns that can name a protected entry keep the start hit.
+  for (const command of ['du -sh ~/.*', 'du -sh ~/**', 'du -sh ~/.cl*', 'du -sh ~/.c?aude', 'grep -r x ~/.cl*']) {
+    denied(call('Bash', { command }));
+  }
+});

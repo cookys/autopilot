@@ -3230,6 +3230,37 @@
       "note": "Path of the ap-watch-commit binary. When it is executable it wins over AUTOPILOT_NATIVE_BIN_DIR and a copy beside the real fleet binary. Unset or unusable falls through those later lookups, then the bash commit-quiet loop."
     },
     {
+      "name": "AUTOPILOT_AP_WATCH_IDLE",
+      "kind": "env",
+      "audience": "internal",
+      "class": "path_seam",
+      "default": null,
+      "readers": [
+        "scripts/lib/idle-watch.sh"
+      ],
+      "doc": null,
+      "relates": [
+        "AUTOPILOT_NATIVE_BIN_DIR",
+        "AUTOPILOT_AP_WATCH_FORCE_BASH"
+      ],
+      "note": "Path of the ap-watch-idle binary (the event-driven idle watcher). When it is executable it wins over AUTOPILOT_NATIVE_BIN_DIR and a copy beside the real fleet binary; after a one-shot --help probe (rc 126/127 or its own 'not supported on this platform' line fall back) idle-watch.sh execs it instead of the bash stat/sleep loop. Unset or unusable falls through those later lookups, then the bash loop."
+    },
+    {
+      "name": "AUTOPILOT_AP_WATCH_FORCE_BASH",
+      "kind": "env",
+      "audience": "internal",
+      "class": "probe_toggle",
+      "default": null,
+      "readers": [
+        "scripts/lib/idle-watch.sh"
+      ],
+      "doc": null,
+      "relates": [
+        "AUTOPILOT_AP_WATCH_IDLE"
+      ],
+      "note": "Exactly 1 forces idle-watch.sh to keep the bash stat/sleep loop even when a usable ap-watch-idle binary is reachable; anything else (or unset) lets the native lookup run."
+    },
+    {
       "name": "AUTOPILOT_NATIVE_BIN_DIR",
       "kind": "env",
       "audience": "internal",
@@ -3237,13 +3268,14 @@
       "default": null,
       "readers": [
         "scripts/dispatch-hetero.sh",
-        "scripts/lib/dispatch-author-codex-transport.sh"
+        "scripts/lib/dispatch-author-codex-transport.sh",
+        "scripts/lib/idle-watch.sh"
       ],
       "doc": null,
       "relates": [
         "AUTOPILOT_AP_WATCH_COMMIT"
       ],
-      "note": "Directory of fleet native binaries. Empty means none. Used only when AUTOPILOT_AP_WATCH_COMMIT is unset or not executable: an executable ap-watch-commit in this directory is preferred, else the copy beside the real fleet binary, else the bash commit-quiet loop."
+      "note": "Directory of fleet native binaries. Empty means none. Used only when AUTOPILOT_AP_WATCH_COMMIT is unset or not executable: an executable ap-watch-commit in this directory is preferred, else the copy beside the real fleet binary, else the bash commit-quiet loop. The same directory is probed for ap-watch-idle by scripts/lib/idle-watch.sh when AUTOPILOT_AP_WATCH_IDLE is unset or not executable."
     },
     {
       "name": "AUTOPILOT_NATIVE_MSG_SCAN_MS",

@@ -10,7 +10,7 @@
  *     >= context_budget.boundary_clear_min (default 120000; 0 disables), ask the courier for `fleet seat clear`.
  *     Busy, or the in-flight probe throws / times out / returns a non-object / lacks an array (or the unconfigured-source 'unknown')
  *     in either key (fail-closed = busy): the mark stays and the next Stop retries. A `sentAt` flag is written under the lock before
- *     the courier call so one mark is sent at most once (a kill in between never re-sends). The mark is also kept on outcomes failed, error, skip-cooldown, skip-backoff; every other outcome drops it
+ *     the courier call so one mark is sent at most once (a kill in between never re-sends). The mark is also kept on outcomes failed, error, skip-cooldown, skip-backoff, courier-skipped; every other outcome drops it
  *     (only if the mark's `at` is unchanged, so a mark written meanwhile survives).
  * The request goes through hooks/lib/seat-auto-restart.js (auto_restart switch, auto_restart_exclude, the positive whitelist
  * auto_restart_include for this early path, 10 min cooldown). Only `result: "done"` marks. Subagent payloads are skipped.
@@ -90,7 +90,7 @@ function onStop(payload) {
   });
   if (!claimed) return;
   const out = requestAtBoundary({ sid: p.sid, state: st, stateDir: p.stDir, config: cfg, contextTokens: tokens, payload });
-  const KEEP = ['failed', 'error', 'skip-cooldown', 'skip-backoff', 'deferred'];
+  const KEEP = ['failed', 'error', 'skip-cooldown', 'skip-backoff', 'deferred', 'courier-skipped'];
   const keep = !out || KEEP.includes(out.outcome);
   const beforeObj = JSON.parse(before);
   updateState(p.lib, p.file, (cur) => {

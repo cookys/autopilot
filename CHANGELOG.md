@@ -1,6 +1,10 @@
 # Changelog
 
 ## Unreleased
+- 自動清除改看 `fleet seat clear` 的回覆：`skipped:*` 是沒送出，保留到冷卻後再送；`ok` 結案；`failed:*`、`end_audit_failed`、逾時可能已送出，同一段對話仍超過門檻時最多再送一次。背景等待後才送的清除，先核對這席目前的對話仍是觸發的那段（開場時記下），不是或沒有紀錄就不送。被別的 Stop hook 擋下後的續跑停下，交接已寫也能清（Fleet-Task 01MAPK8T7Z66BY1H4NH3ZA7KK6，no version bump）。
+- Stop 掛鉤送清除時席位必然被判忙（`refused:skipped:busy`），現在視為沒送出，交給背景計時器在停下結束後分三次試送（5、15、40 秒間隔）；席位又開始工作就放棄，留給下一次停下（Fleet-Task 01MAPK8T7Z66BY1H4NH3ZA7KK6，no version bump）。
+- 交接寫好之後就照清，不再因為單子在等人、派工或排程在跑而略過（20 萬與 26 萬提示都一樣）；這些只影響要不要提示寫交接（Fleet-Task 01MAPK8T7Z66BY1H4NH3ZA7KK6，no version bump）。
+- 寫完交接後的自動清對話，不再因為背景指令或子代理還在跑而延後；新對話的交接內容會列出它們的編號、類型和說明（認不得的類型、重開模式、沒寫交接的收單清除照舊不清）（Fleet-Task 01MAPK8T7Z66BY1H4NH3ZA7KK6，no version bump）。
 - 子代理開場少付 token（Fleet-Task 01M9G8VWFXS9HMZE51VMNN6F2W，no version bump）：新增 `autopilot:implementer`，能改檔和跑指令，沒有 Skill 和 Agent 工具；不需要技能的派工說明改指向它。context-budget 第一級（10 萬）的提醒和紀錄整個拿掉（模型本來就看不到），連同原本附在上面的 autoCompactWindow 建議；150k 以上的提醒不變。
 - 設定目錄守門：同一命令裡用字面絕對路徑變數指到的腳本，後面的參數照字面腳本處理、腳本本身照判（Fleet-Task 01MAQ4QTMH4FV66MDP80AZC4H5，no version bump）。
 - hangar 的按鍵工具 ops-keys.sh 加進不看內文的工具名單（Fleet-Task 01MAQ4QTMH4FV66MDP80AZC4H5，no version bump）。

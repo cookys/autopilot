@@ -315,6 +315,8 @@ test('scanSince: shorter file, new inode, rewritten head, broken or old cursor a
   assert.equal(rewritten.length, base.length);
   fs.writeFileSync(file, rewritten);
   check('same size, other head', saved);
+  fs.appendFileSync(file, more); // grown as well: only the anchor tells
+  check('grown, other head', saved);
   const noAnchor = mutatedLib('prefixAnchor(fd, saved.offset) === saved.anchor', 'true');
   assert.ok(bytesRead(() => noAnchor.scanSince(file, saved, 3)).bytes < base.length, 'control: without the anchor check the rewritten file is resumed');
 
@@ -458,7 +460,7 @@ test('hook: the Stop that finds the lock held has another transcript of the sess
   assert.deepEqual(sb.rows().map((r) => r.input_tokens), [1, 2]);
 });
 
-test('runExclusive: no request is lost between marker and lock, and redo is bounded', (t) => {
+test('runExclusive: no request is lost between marker and lock, and no marker is left without a holder', (t) => {
   const base = path.join(tmpDir(t), 'c.json');
   const request = (file = 't', at = '1') => fs.writeFileSync(`${base}.again.${file}`, JSON.stringify({ session: 's', at, file }));
   const markers = () => fs.readdirSync(path.dirname(base)).filter((n) => n.includes('.again.')).map((n) => path.join(path.dirname(base), n));
@@ -491,9 +493,10 @@ test('runExclusive: no request is lost between marker and lock, and redo is boun
   assert.deepEqual(markers().map((m) => Object.keys(JSON.parse(fs.readFileSync(m, 'utf8')))), [['session', 'at', 'file']]);
   unlock(other);
 
-  // A request during every pass: one run plus two redos, then the lock is free.
-  runExclusive(base, 's', 't', () => { runs++; request(); });
-  assert.equal(runs, 3);
+  // A request during every one of the first five passes: all are served, then lock and markers are gone.
+  runExclusive(base, 's', 't', () => { runs++; if (runs <= 5) request(); });
+  assert.equal(runs, 6);
+  assert.deepEqual(markers(), []);
 
   // Each transcript is scanned: left over from earlier Stops first, then the caller's own, then those asked for meanwhile.
   const seen = [];
@@ -590,4 +593,17 @@ test('tryLock: a slow taker never displaces a newer holder; a dead taker is succ
   assert.equal(tryLock(lock), null);
   unlock(next);
   assert.deepEqual(fs.readdirSync(dir), []);
+});
+
+test('hook: same size with a new mtime is read whole, main transcript and subagent alike', (t) => {
+  // The rewritten line sits outside both anchors, so only size and mtime tell.
+  const text = (id) => [user('x'.repeat(9000)), keyed('1', u(1, 1)), keyed(id, u(1, 1)), user('y'.repeat(9000))].join('\n') + '\n';
+  assert.equal(text('1').length, text('2').length);
+  const sb = hookSandbox(t);
+  const files = [sb.main, sb.agent('a1')];
+  for (const f of files) { fs.writeFileSync(f, text('1')); fs.utimesSync(f, 1700000000, 1700000000); }
+  sb.stop();
+  for (const f of files) { fs.writeFileSync(f, text('2')); fs.utimesSync(f, 1700000001, 1700000001); }
+  sb.stop();
+  assert.deepEqual(sb.rows().map((r) => [r.agent_id || null, r.turns]), [[null, 1], ['a1', 1], [null, 1], ['a1', 1]]);
 });

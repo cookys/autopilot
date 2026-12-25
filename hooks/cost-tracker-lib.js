@@ -225,15 +225,18 @@ function intact(entry) {
 
 // Turns of `file` not logged yet. `saved` is the `cursor` a previous call returned, `count` the turns already logged.
 // Only the bytes past saved.offset are read while saved still describes this file (version, inode, size, prefix anchor)
-// and this count; otherwise the whole file is read and the count rule of aggregateSince decides. Both ways give the
+// and this count; a new mtime at the same size is a rewrite, not an append. Otherwise the whole file is read and the count rule of aggregateSince decides. Both ways give the
 // same totalTurns and deltas: saved.keys holds every (message.id, requestId) already counted, so a response whose
 // lines straddle two reads is one turn, logged with the values of the first read (as the count rule does).
 function scanSince(file, saved, count) {
   let resumed = false;
+  let seen;
   const scan = scanTranscript(file, (fd, stat) => {
+    seen = stat;
     resumed = !!saved && typeof saved === 'object' && saved.v === CURSOR_VERSION && saved.ino === stat.ino &&
       Number.isInteger(saved.offset) && saved.offset >= 0 && stat.size >= saved.offset &&
       typeof saved.keys === 'string' && saved.keys.length % 12 === 0 && saved.turns === count &&
+      (stat.size !== saved.size || stat.mtimeMs === saved.mtimeMs) &&
       prefixAnchor(fd, saved.offset) === saved.anchor;
     return resumed ? { offset: saved.offset, keys: new Set(saved.keys.match(/.{12}/g) || []) } : null;
   });
@@ -242,7 +245,7 @@ function scanSince(file, saved, count) {
     : aggregateSince(scan.turns, count);
   return {
     totalTurns, deltas,
-    cursor: { v: CURSOR_VERSION, ino: scan.ino, offset: scan.offset, anchor: scan.anchor, keys: [...scan.keys].join(''), turns: totalTurns },
+    cursor: { size: seen.size, mtimeMs: seen.mtimeMs, v: CURSOR_VERSION, ino: scan.ino, offset: scan.offset, anchor: scan.anchor, keys: [...scan.keys].join(''), turns: totalTurns },
   };
 }
 
@@ -303,8 +306,6 @@ function unlock(files) {
   for (const file of files) try { fs.unlinkSync(file); } catch { /* already gone */ }
 }
 
-const MAX_REDO = 2;
-
 // Markers left for the holder: <base>.again.<hash of the transcript path>, one per path so two callers with different
 // transcripts never overwrite each other.
 const markersOf = (base) => {
@@ -324,8 +325,8 @@ function takeMarkers(base) {
 }
 
 // Run pass(file) under <base>.lock, never waiting for it. A caller that finds it held leaves a marker
-// ({session, at, file}) and returns: the holder runs pass on the marker's file, in up to MAX_REDO more rounds. No
-// request falls between the two: the caller tries the lock once more after writing the marker, and the holder looks for
+// ({session, at, file}) and returns: the holder runs pass on the marker's file and leaves only when no marker is left
+// or another process holds the lock, which then does the same. No request falls between the two: the caller tries the lock once more after writing the marker, and the holder looks for
 // markers once more after unlocking. The passes are the ones the same Stops would have made one after another.
 // Returns whether this process ran pass().
 function runExclusive(base, session, file, pass) {
@@ -338,7 +339,6 @@ function runExclusive(base, session, file, pass) {
     held = tryLock(lockFile);
     if (!held) return false;
   }
-  let rounds = 0;
   let own = [file];
   while (held) {
     try {
@@ -347,11 +347,10 @@ function runExclusive(base, session, file, pass) {
       own = [];
       while (files.length) {
         for (const f of files) pass(f);
-        rounds++;
-        files = rounds <= MAX_REDO ? takeMarkers(base) : [];
+        files = takeMarkers(base);
       }
     } finally { unlock(held); }
-    held = rounds <= MAX_REDO && markersOf(base).length ? tryLock(lockFile) : null;
+    held = markersOf(base).length ? tryLock(lockFile) : null;
   }
   return true;
 }

@@ -226,7 +226,7 @@ function logNewTurns({ input, session, tpath, cursorFile, costsFile }) {
         if (seen && seen.v === CURSOR_VERSION && seen.ino === st.ino && seen.size === st.size && seen.mtimeMs === st.mtimeMs && m[1] in agentCursor) continue;
         const agg = scanSince(aPath, seen, Number(agentCursor[m[1]]) || 0);
         agentCursor[m[1]] = agg.totalTurns;
-        fileCursor[m[1]] = seal({ size: st.size, mtimeMs: st.mtimeMs, ...agg.cursor });
+        fileCursor[m[1]] = seal(agg.cursor);
         // Agent tree (parent link / depth / type) from the sidecar agent-<id>.meta.json; read only for files
         // that were actually parsed. Missing or malformed sidecar → no extra fields (rows as before).
         const tree = readAgentTree(path.join(subDir, `agent-${m[1]}.meta.json`));

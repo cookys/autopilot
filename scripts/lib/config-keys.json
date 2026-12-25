@@ -2439,6 +2439,19 @@
       "note": "Timeout in ms for the fleet call that writes a dispatch ending line to the parent Fleet-Task; on timeout the hook swallows it and exits 0. Tests shorten it."
     },
     {
+      "name": "AUTOPILOT_AP_SCAN",
+      "kind": "env",
+      "audience": "internal",
+      "class": "path_seam",
+      "default": null,
+      "readers": [
+        "src/status/residue.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Absolute path of the ap-scan binary for the read-only residue scan in src/status/residue.js. When unset or not an executable absolute path, residue looks for ap-scan beside the realpath of fleet on PATH, then bin/native/ap-scan, and otherwise runs the node sweep."
+    },
+    {
       "name": "AUTOPILOT_FLEET_BIN",
       "kind": "env",
       "audience": "internal",

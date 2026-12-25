@@ -6184,6 +6184,7 @@ test('01MAQ4QTMH4FV66MDP80AZC4H5 a script named through a literal variable keeps
   put('exempt/gate.sh', '#!/usr/bin/env bash\nbats "$2"\n');
   put('tests/t.bats', `mkdir -p "$HOME/${cfg}/projects/p"; echo fake > "$HOME/${cfg}/projects/p/s.jsonl"\n`);
   put('t.bats', `cat ${secret} > out\n`);
+  fs.symlinkSync(path.join(A, 'gate.sh'), path.join(A, 'link.sh'));
   const bash = (command) => call('Bash', { command }, {}, dir);
   const tail = '(bash $A/gate.sh n bd814b033 tests/t.bats tests/t.bats; touch $A/k.DONE) > /dev/null 2>&1 &';
   allowed(bash(`cd ${dir} && git push -q origin x 2>&1 | tail -2; A=${A}; rm -f $A/k.DONE; ${tail}`));
@@ -6208,6 +6209,12 @@ test('01MAQ4QTMH4FV66MDP80AZC4H5 a script named through a literal variable keeps
     `A=${A}; echo x > $A/gate.sh; ${tail}`,
     `A=${A}; git checkout -q .; ${tail}`,
     `A=${A}; rm -f $A/gate.sh; ${tail}`,
+    `AB=${A}; (bash $AB/gate.sh x tests/t.bats) > /dev/null`,
+    `A=${A}; echo "$HOME"; ${tail}`,
+    `A=${A}; git commit -q -m x; ${tail}`,
+    `A=${A}; git add -A; ${tail}`,
+    `A=${A}; (bash $A/gate.sh x tests/t.bats) >> ${dir}/run.log`,
+    `A=${A}; (bash $A/link.sh x tests/t.bats) > /dev/null`,
   ]) denied(bash(command));
   put('exempt/gate.sh', `#!/usr/bin/env bash\ncat ${secret}\n`);
   denied(bash(`A=${A}; ${tail}`));

@@ -3500,25 +3500,21 @@ function capturedDigest(segment) {
   return Boolean(m) && !commandRedefined(m[1]);
 }
 // `bash $A/gate.sh …` where this same command set A once, earlier, to a literal absolute path is the
-// literal script call: returns { script, rest } or null. Every unclear shape returns null.
-const VAR_SCRIPT_RE = /^("?)\$(?:([A-Za-z_]\w*)|\{([A-Za-z_]\w*)\})((?:\/[A-Za-z0-9_.-]+)+)\1$/;
-// A positive list: every other statement of the command must be one that cannot change the variable or
-// what `bash` means, and the text may hold no function definition, substitution, here-doc or $'…'.
-const VAR_OTHER_COMMANDS = new Set('cd git rm touch echo tail head mkdir sleep true'.split(' '));
-const VAR_UNSAFE_RE = /\(\s*\)|(?:^|[\s;&|({])function\s|\$'|`|\$\(|[<>]\(|<<|\$\{\w+:?=/;
-// git subcommands that leave the working tree files alone.
-const VAR_GIT_COMMANDS = new Set('add commit push status log diff rev-parse show fetch ls-remote'.split(' '));
+// literal script call: returns { script, rest } or null. Only the statement shapes listed here may
+// surround it; every other shape returns null.
+const VAR_SCRIPT_RE = /^("?)\$(?:([A-Z])|\{([A-Z])\})((?:\/[A-Za-z0-9_.-]+)+)\1$/;
 const VAR_NULL_REDIRECT_RE = /(?:(?:&|2)?>\s*\/dev\/null|2>&1)(?=[\s)};]|$)/g;
-// Names the shell itself sets or reads.
-const VAR_SHELL_NAME_RE = /^(?:_|PATH|CDPATH|PWD|OLDPWD|IFS|HOME|ENV|RANDOM|SECONDS|LINENO|(?:BASH|GIT_|LD_)\w*)$/;
+const VAR_LITERAL_DIR_RE = /^[A-Za-z0-9_./-]+$/;
+const VAR_PLAIN_WORD_RE = /^[A-Za-z0-9_][A-Za-z0-9_./-]*$/;
 function literalVarScript(segment, command) {
   const argv = redirAwareWords(String(segment).replace(/^\s*(?:[({]\s*)+/, ''));
   if (!SHELLS.has(argv[0]) && argv[0] !== 'dash') return null;
   const m = VAR_SCRIPT_RE.exec(argv[1] || '');
   const text = String(command || '');
-  if (!m || VAR_UNSAFE_RE.test(text)) return null;
+  if (!m || /`|[<>]\(|<</.test(text)) return null;
   const name = m[2] || m[3];
-  if (VAR_SHELL_NAME_RE.test(name)) return null;
+  // No other `$` anywhere in the command: only `$A` and `${A}` of this one letter.
+  if (new RegExp(`\\$(?!${name}(?![A-Za-z0-9_])|\\{${name}\\})`).test(text)) return null;
   const parts = splitCommandsWithSeps(text);
   const assign = new RegExp(`^${name}=(/[A-Za-z0-9_./-]+)$`);
   const at = parts.findIndex((part) => assign.test(part.text));
@@ -3526,59 +3522,58 @@ function literalVarScript(segment, command) {
   const plainSep = (sep) => sep === ';' || sep === '\n' || sep === '';
   if (at < 0 || !plainSep(parts[at].sep) || (at > 0 && !plainSep(parts[at - 1].sep))) return null;
   if (parts.slice(0, at).some((part) => /[(){}]/.test(part.text))) return null;
-  if (!parts.some((part, i) => i > at && part.text === segment)) return null;
+  if (parts.filter((part) => part.text === segment).length !== 1 || parts.findIndex((part) => part.text === segment) < at) return null;
   const value = assign.exec(parts[at].text)[1];
-  if (value.split('/').includes('..') || m[4].split('/').includes('..')) return null;
   const script = path.normalize(value + m[4]);
   const dir = realOrLexical(value);
   const within = (child, parent) => child === parent || child.startsWith(`${parent.replace(/\/$/, '')}/`);
-  // The script call alone may send its output to a literal log file outside the variable's directory.
+  // The script is a regular file, not a link, really under the directory, and nowhere near a .git.
+  if (value.split('/').includes('..') || m[4].split('/').includes('..') || !cachedLstat(script)?.isFile()) return null;
+  const real = realOrLexical(script);
+  if (!within(real, dir) || [value, script, dir, real].some((file) => file.split('/').includes('.git'))) return null;
+  // The script call alone may send its output to a literal log file outside the directory, never appending.
   const logOutside = (file) => !file.split('/').includes('..') && !/^\/(?:dev|proc)\//.test(file)
     && !within(path.normalize(file), path.normalize(value)) && !within(realOrLexical(file), dir);
   const writes = (part, call) => {
-    let text = part.replace(/\\.|'[^']*'|"(?:\\.|[^"\\])*"/g, 'Q').replace(VAR_NULL_REDIRECT_RE, ' ');
-    if (call) text = text.replace(/(?:&|1|2)?>>?\s*(\/[A-Za-z0-9_./-]+)(?=[\s)};]|$)/g, (all, file) => (logOutside(file) ? ' ' : all));
-    return text.includes('>');
+    let bare = part.replace(/\\.|'[^']*'|"(?:\\.|[^"\\])*"/g, 'Q').replace(VAR_NULL_REDIRECT_RE, ' ');
+    if (call) bare = bare.replace(/(?:&|1|2)?>\s*(\/[A-Za-z0-9_./-]+)(?=[\s)};]|$)/g, (all, file) => (logOutside(file) ? ' ' : all));
+    return bare.includes('>');
   };
-  // rm, touch and mkdir may not reach the directory; a `$A/<name>.DONE` marker (rm, touch) is the one exception.
   const marker = new RegExp(`^\\$(?:${name}|\\{${name}\\})/([A-Za-z0-9_.-]+\\.DONE)$`);
-  const operandOk = (cmd, word) => {
-    if (word.startsWith('-')) return true;
-    const mark = cmd !== 'mkdir' && marker.exec(word);
-    if (mark) return path.join(value, mark[1]) !== script;
-    if (!/^\/[A-Za-z0-9_./-]+$/.test(word) || word.split('/').includes('..')) return false;
-    const real = realOrLexical(word);
-    return !within(real, dir) && !within(dir, real);
-  };
-  const gitOk = (args) => {
-    let i = 0;
-    while (args[i] === '-C') i += 2;
-    const sub = args[i];
-    return VAR_GIT_COMMANDS.has(sub) && !args.slice(i + 1).some((w) => w === '-c'
-      || /^--(?:ou|up|rec|ex|config-env)/.test(w) || ((sub === 'fetch' || sub === 'ls-remote') && w.startsWith('-u')));
+  const markers = (list) => list.length > 0 && list.every((word) => {
+    const found = marker.exec(word);
+    return Boolean(found) && path.join(value, found[1]) !== script;
+  });
+  const shapes = {
+    cd: (args) => args.length === 1 && args[0].startsWith('/') && VAR_LITERAL_DIR_RE.test(args[0]),
+    git: (args) => {
+      const rest = args[0] === '-C' ? args.slice(2) : args;
+      if (args[0] === '-C' && !VAR_LITERAL_DIR_RE.test(args[1] || '')) return false;
+      return rest[0] === 'push' && rest.slice(1).every((w) => w === '-q' || w === '--quiet' || VAR_PLAIN_WORD_RE.test(w));
+    },
+    tail: (args) => args.every((w) => /^-\d+$/.test(w)),
+    head: (args) => args.every((w) => /^-\d+$/.test(w)),
+    rm: (args) => args[0] === '-f' && markers(args.slice(1)),
+    touch: markers,
+    echo: (args) => args.every((w) => VAR_PLAIN_WORD_RE.test(w)),
+    true: (args) => args.length === 0,
   };
   const safe = (part, i) => {
     if (i === at) return true;
-    const call = i > at && part.text === segment;
-    const bare = part.text.replace(/^\s*(?:[({]\s*)+/, '');
-    if (words(bare).some((w) => /^[({]*[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=/.test(w))) return false;
+    const call = part.text === segment;
     if (writes(part.text, call)) return false;
-    if (call) return true;
+    if (call) return !words(part.text).some((w) => /^[({]*[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=/.test(w));
     const ws = [];
-    const raw = redirAwareWords(bare);
+    const raw = redirAwareWords(part.text.replace(/^\s*(?:[({]\s*)+/, ''));
     for (let k = 0; k < raw.length; k += 1) {
       const red = redirTok(raw[k]);
       if (red) { if (red.needsTarget) k += 1; continue; }
       const word = raw[k].replace(/[)}]+$/, '').replace(/^"(.*)"$/, '$1');
       if (word) ws.push(word);
     }
-    if (!VAR_OTHER_COMMANDS.has(ws[0])) return false;
-    if (ws[0] === 'git') return gitOk(ws.slice(1));
-    if (ws[0] === 'rm' || ws[0] === 'touch' || ws[0] === 'mkdir') return ws.slice(1).every((w) => operandOk(ws[0], w));
-    return true;
+    return Object.hasOwn(shapes, ws[0]) && shapes[ws[0]](ws.slice(1));
   };
   if (!parts.every(safe)) return null;
-  if (!cachedStat(script)?.isFile()) return null;
   // A redirect and its target are not arguments: the target keeps being judged.
   const rest = [];
   for (let i = 2; i < argv.length; i += 1) {

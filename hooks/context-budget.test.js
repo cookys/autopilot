@@ -967,22 +967,108 @@ test('T3 rides above the window-derived T2: 1M without autoCompactWindow T2 850k
   assert.strictEqual(budgetDecision({ contextTokens: 960_000, calls: 9, lastT1Context: 0, lastT2Context: 0 }, base).tier, 't3');
 });
 
-test('soft trigger records landFire and does not ask for a handoff; hard trigger follows T2', () => {
+test('ctxsoft1: soft trigger prompts the land checklist at the soft threshold; hard trigger keys the fire to landFire.soft', () => {
   const liveDir = shmTmp('ctxbud-soft-');
   const env = freshEnv({ AUTOPILOT_LIVE_DIR: liveDir, AUTOPILOT_CONTEXT_BUDGET_T3: '990000' });
   const sid = 'soft-sid';
   writeLiveMain(liveDir, sid, liveMainFixture());
   const soft = runHook({ transcript_path: tmpFile([usageLine(1_000, 209_000, 0, 10, new Date().toISOString())]), session_id: sid }, env);
-  assert.notStrictEqual(soft.status, 2, soft.stderr);
-  assert.doesNotMatch(soft.stderr, /Context budget T2/);
+  assert.strictEqual(soft.status, 0, soft.stderr); // T2 is a prompt now (Fleet-Task 01MA7R9VKDB3BBTVEJJW4R13CZ)
+  assert.match(soft.stderr, /Context budget T2/);
+  assert.match(soft.stderr, /threshold 200k/);
   const st = JSON.parse(fs.readFileSync(path.join(env.AUTOPILOT_CONTEXT_BUDGET_DIR, `${sid}.json`), 'utf8'));
   assert.strictEqual(st.landFire.soft.done, false);
-  assert.ok(st.landFire.soft.thr >= 200000);
+  assert.strictEqual(st.landFire.soft.thr, 200000);
+  assert.strictEqual(st.landFire.t2, undefined);
   const sidHard = 'hard-sid';
   writeLiveMain(liveDir, sidHard, liveMainFixture());
   const hard = runHook({ transcript_path: tmpFile([usageLine(1_000, 269_000, 0, 10, new Date().toISOString())]), session_id: sidHard }, env);
   assert.strictEqual(hard.status, 0, hard.stderr); // T2 is a prompt now (Fleet-Task 01MA7R9VKDB3BBTVEJJW4R13CZ)
   assert.match(hard.stderr, /Context budget T2/);
+  assert.match(hard.stderr, /threshold 260k/);
+  const stHard = JSON.parse(fs.readFileSync(path.join(env.AUTOPILOT_CONTEXT_BUDGET_DIR, `${sidHard}.json`), 'utf8'));
+  assert.strictEqual(stHard.landFire.soft.thr, 260000);
+  assert.strictEqual(stHard.landFire.t2, undefined);
+});
+
+test('ctxsoft1: at 205k with land T2 300k the checklist fires with the soft threshold and no landFire.t2', () => {
+  const liveDir = shmTmp('ctxbud-ctxsoft1-a-');
+  const sid = 'ctxsoft1-soft-sid';
+  const env = freshEnv({ AUTOPILOT_LIVE_DIR: liveDir, AUTOPILOT_CONTEXT_BUDGET_T2: '300000' });
+  writeLiveMain(liveDir, sid, liveMainFixture({ context_window: { context_window_size: 1_000_000, total_input_tokens: 205_000 } }));
+  const r = runHook({ transcript_path: tmpFile([usageLine(1_000, 204_000, 0, 10, new Date().toISOString())]), session_id: sid }, env);
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.match(r.stderr, /Context budget T2/);
+  assert.match(r.stderr, /threshold 200k/);
+  const st = JSON.parse(fs.readFileSync(path.join(env.AUTOPILOT_CONTEXT_BUDGET_DIR, `${sid}.json`), 'utf8'));
+  assert.strictEqual(st.landFire.soft.thr, 200000);
+  assert.strictEqual(st.landFire.t2, undefined);
+});
+
+test('ctxsoft1: at 265k with no earlier fire the prompt and landFire.soft.thr carry the hard threshold', () => {
+  const liveDir = shmTmp('ctxbud-ctxsoft1-b-');
+  const sid = 'ctxsoft1-hard-sid';
+  const env = freshEnv({ AUTOPILOT_LIVE_DIR: liveDir, AUTOPILOT_CONTEXT_BUDGET_T2: '300000' });
+  writeLiveMain(liveDir, sid, liveMainFixture({ context_window: { context_window_size: 1_000_000, total_input_tokens: 265_000 } }));
+  const r = runHook({ transcript_path: tmpFile([usageLine(1_000, 264_000, 0, 10, new Date().toISOString())]), session_id: sid }, env);
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.match(r.stderr, /Context budget T2/);
+  assert.match(r.stderr, /threshold 260k/);
+  const st = JSON.parse(fs.readFileSync(path.join(env.AUTOPILOT_CONTEXT_BUDGET_DIR, `${sid}.json`), 'utf8'));
+  assert.strictEqual(st.landFire.soft.thr, 260000);
+  assert.strictEqual(st.landFire.t2, undefined);
+});
+
+test('ctxsoft1: soft-keyed nag throttle — full text at 205k, quiet at 210k, one line at 226k', () => {
+  const liveDir = shmTmp('ctxbud-ctxsoft1-c-');
+  const sid = 'ctxsoft1-nag-sid';
+  const env = freshEnv({ AUTOPILOT_LIVE_DIR: liveDir, AUTOPILOT_CONTEXT_BUDGET_T2: '300000' });
+  const call = (tokens) => {
+    writeLiveMain(liveDir, sid, liveMainFixture({ context_window: { context_window_size: 1_000_000, total_input_tokens: tokens } }));
+    return runHook({ transcript_path: tmpFile([usageLine(1_000, tokens - 1_000, 0, 10, new Date().toISOString())]), session_id: sid }, env);
+  };
+  const first = call(205_000);
+  assert.strictEqual(first.status, 0, first.stderr);
+  assert.match(first.stderr, /threshold 200k/);
+  assert.strictEqual(call(210_000).stderr.trim(), '', '5k growth is inside the nag interval');
+  const again = call(226_000);
+  assert.strictEqual(again.status, 0, again.stderr);
+  assert.match(again.stderr, /T2 目前 226k tokens，還沒交 handoff/);
+  assert.doesNotMatch(again.stderr, /threshold 200k/, 'the repeat is the one-line nag, not the checklist');
+});
+
+test('ctxsoft1 controls: 190k silent; soft_trigger 0 silent at 205k; past the land T2 still writes landFire.t2', () => {
+  const liveDir = shmTmp('ctxbud-ctxsoft1-ctl-');
+  // 190k: under soft_trigger — no checklist, no soft fire.
+  const sid190 = 'ctxsoft1-c190';
+  const env190 = freshEnv({ AUTOPILOT_LIVE_DIR: liveDir, AUTOPILOT_CONTEXT_BUDGET_T2: '300000' });
+  writeLiveMain(liveDir, sid190, liveMainFixture({ context_window: { context_window_size: 1_000_000, total_input_tokens: 190_000 } }));
+  const r190 = runHook({ transcript_path: tmpFile([usageLine(1_000, 189_000, 0, 10, new Date().toISOString())]), session_id: sid190 }, env190);
+  assert.strictEqual(r190.status, 0, r190.stderr);
+  assert.doesNotMatch(r190.stderr, /Context budget T2/);
+  const st190 = JSON.parse(fs.readFileSync(path.join(env190.AUTOPILOT_CONTEXT_BUDGET_DIR, `${sid190}.json`), 'utf8'));
+  assert.strictEqual(st190.landFire, undefined);
+  // soft_trigger 0: 205k gets no prompt and no soft fire (the record-only behaviour).
+  const home0 = mkTmp(os.tmpdir(), 'ctxbud-ctxsoft1-cfg-');
+  fs.mkdirSync(path.join(home0, '.autopilot'), { recursive: true });
+  fs.writeFileSync(path.join(home0, '.autopilot', 'config.json'), JSON.stringify({ context_budget: { soft_trigger: 0 } }));
+  const env0 = freshEnv({ AUTOPILOT_LIVE_DIR: liveDir, AUTOPILOT_CONTEXT_BUDGET_T2: '300000', HOME: home0, AUTOPILOT_CONFIG_FILE: path.join(home0, '.autopilot', 'config.json') });
+  const sid0 = 'ctxsoft1-cfg0';
+  writeLiveMain(liveDir, sid0, liveMainFixture({ context_window: { context_window_size: 1_000_000, total_input_tokens: 205_000 } }));
+  const r0 = runHook({ transcript_path: tmpFile([usageLine(1_000, 204_000, 0, 10, new Date().toISOString())]), session_id: sid0 }, env0);
+  assert.strictEqual(r0.status, 0, r0.stderr);
+  assert.doesNotMatch(r0.stderr, /Context budget T2/);
+  const st0 = JSON.parse(fs.readFileSync(path.join(env0.AUTOPILOT_CONTEXT_BUDGET_DIR, `${sid0}.json`), 'utf8'));
+  assert.strictEqual(st0.landFire, undefined);
+  // Past the land T2 the plain T2 path writes landFire.t2 with the land threshold.
+  const sidT2 = 'ctxsoft1-t2';
+  const envT2 = freshEnv({ AUTOPILOT_LIVE_DIR: liveDir, AUTOPILOT_CONTEXT_BUDGET_T2: '300000' });
+  writeLiveMain(liveDir, sidT2, liveMainFixture({ context_window: { context_window_size: 1_000_000, total_input_tokens: 310_000 } }));
+  const rT2 = runHook({ transcript_path: tmpFile([usageLine(1_000, 309_000, 0, 10, new Date().toISOString())]), session_id: sidT2 }, envT2);
+  assert.strictEqual(rT2.status, 0, rT2.stderr);
+  assert.match(rT2.stderr, /threshold 300k/);
+  const stT2 = JSON.parse(fs.readFileSync(path.join(envT2.AUTOPILOT_CONTEXT_BUDGET_DIR, `${sidT2}.json`), 'utf8'));
+  assert.strictEqual(stT2.landFire.t2.thr, 300000);
 });
 
 test('fresh grace holds T2 only while context is under soft_trigger', () => {

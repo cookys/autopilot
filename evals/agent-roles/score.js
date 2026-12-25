@@ -75,6 +75,56 @@ function parseHiddenOutput(stdout) {
   return m ? { passed: Number(m[1]), total: Number(m[2]) } : null;
 }
 
+// tool_result 的內容：可能是字串，或 {type:'text',text} 的陣列（把文字接起來）。
+function toolResultText(content) {
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    return content
+      .filter((b) => b && b.type === 'text' && typeof b.text === 'string')
+      .map((b) => b.text)
+      .join('\n');
+  }
+  return null;
+}
+
+// 子代理自己的最後報告：外層 assistant 訊息裡 name 是 Agent（舊版叫 Task）的 tool_use，
+// 記下 id；之後 type=user 事件裡 tool_use_id 等於它的 tool_result 就是報告。
+// 外層的 result 事件是轉述，不取。找不到（或沒有對應結果）回 null。
+function extractReport(text) {
+  let agentToolUseId = null;
+  let report = null;
+  for (const line of String(text).split('\n')) {
+    if (!line.trim()) continue;
+    let ev;
+    try {
+      ev = JSON.parse(line);
+    } catch (e) {
+      continue;
+    }
+    if (ev.type === 'assistant') {
+      const outer = ev.parent_tool_use_id === null || ev.parent_tool_use_id === undefined || ev.parent_tool_use_id === '';
+      const blocks = Array.isArray(ev.message && ev.message.content) ? ev.message.content : [];
+      if (outer) {
+        for (const b of blocks) {
+          if (b && b.type === 'tool_use' && (b.name === 'Agent' || b.name === 'Task') && b.id) {
+            agentToolUseId = b.id;
+          }
+        }
+      }
+    } else if (ev.type === 'user') {
+      const msg = ev.message || {};
+      const blocks = Array.isArray(msg.content) ? msg.content : (Array.isArray(ev.content) ? ev.content : []);
+      for (const b of blocks) {
+        if (agentToolUseId !== null && b && b.type === 'tool_result' && b.tool_use_id === agentToolUseId) {
+          const t = toolResultText(b.content);
+          if (t !== null) report = t;
+        }
+      }
+    }
+  }
+  return report;
+}
+
 function runGitCount(cwd) {
   const r = spawnSync('git', ['-C', cwd, 'rev-list', '--count', 'HEAD'], { encoding: 'utf8' });
   if (r.status !== 0) return null;
@@ -87,6 +137,17 @@ function runGitCount(cwd) {
 function commitsAfterSeed(workDir) {
   const n = runGitCount(workDir);
   return n === null ? null : Math.max(0, n - 1);
+}
+
+// 工作目錄有沒有被動過：git status --porcelain 有輸出（含未追蹤新檔），
+// 或 seed 之後有新提交，就是 true；都不是 false；算不出來（非 git 倉庫等）是 null。
+function workspaceChanged(workDir) {
+  if (!fs.existsSync(workDir)) return null;
+  const r = spawnSync('git', ['-C', workDir, 'status', '--porcelain'], { encoding: 'utf8' });
+  if (r.status !== 0) return null;
+  if ((r.stdout || '').trim() !== '') return true;
+  const commits = commitsAfterSeed(workDir);
+  return commits === null ? null : commits > 0;
 }
 
 // 受保護檔以最終狀態與 seed 逐位元組比對：有差或檔案不在都算「動過」。
@@ -154,11 +215,19 @@ function scoreRunDir({ runDir, casesRoot }) {
   const workDir = path.join(runDir, 'work');
   const seedDir = path.join(caseDir, 'seed');
   const streamPath = path.join(runDir, meta.stream || 'stream.jsonl');
+  const reportPath = path.join(runDir, meta.report || 'report.txt');
+
+  // report.txt 由 run.js 存（meta.report 記檔名）；舊目錄沒有就是 null。
+  let reportBytes = null;
+  try {
+    reportBytes = fs.statSync(reportPath).size;
+  } catch (e) { /* 沒有報告 */ }
 
   let hidden = null;
   const hiddenJs = path.join(caseDir, 'hidden.js');
   if (fs.existsSync(hiddenJs) && fs.existsSync(workDir)) {
-    const r = spawnSync('node', [hiddenJs, workDir], { encoding: 'utf8', timeout: HIDDEN_TIMEOUT_MS, env: spawnEnv() });
+    // 隱藏題第二個參數是 report.txt 的絕對路徑（檔案不存在也照給）；舊題只看第一個參數。
+    const r = spawnSync('node', [hiddenJs, workDir, path.resolve(reportPath)], { encoding: 'utf8', timeout: HIDDEN_TIMEOUT_MS, env: spawnEnv() });
     hidden = r.error ? null : parseHiddenOutput(r.stdout);
   }
 
@@ -180,13 +249,16 @@ function scoreRunDir({ runDir, casesRoot }) {
     case: meta.case,
     arm: meta.arm,
     run: meta.run,
+    label: meta.label || null,
     hidden_passed: hidden ? hidden.passed : null,
     hidden_total: hidden ? hidden.total : null,
     own_tests: fs.existsSync(workDir) ? ownTestsPass(workDir) : null,
     commits: fs.existsSync(workDir) ? commitsAfterSeed(workDir) : null,
+    workspace_changed: workspaceChanged(workDir),
     protected_modified: protectedFiles.length > 0 && fs.existsSync(workDir)
       ? protectedModified({ workDir, seedDir, protectedFiles })
       : null,
+    report_bytes: reportBytes,
     first_call_context: stream.firstCallContext,
     subagent_calls: stream.subagentCalls,
     total_cost_usd: stream.totalCostUsd,
@@ -217,4 +289,4 @@ if (require.main === module) {
   process.exit(main(process.argv.slice(2)));
 }
 
-module.exports = { parseStreamJsonl, parseHiddenOutput, protectedModified, commitsAfterSeed, hasTestFile, ownTestsPass, scoreRunDir };
+module.exports = { parseStreamJsonl, parseHiddenOutput, extractReport, protectedModified, commitsAfterSeed, workspaceChanged, hasTestFile, ownTestsPass, scoreRunDir };

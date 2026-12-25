@@ -25,6 +25,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { spawnSync } = require('child_process');
 
 const DECISIONS = new Set(['allow', 'warn', 'block', 'would_block']);
 const OUTCOMES = new Set(['hit', 'warn', 'block', 'override', 'appeal']);
@@ -310,6 +311,83 @@ function appendMeasurement(file, row) {
   try { if (fs.fstatSync(fd).isFile()) fs.writeSync(fd, `${JSON.stringify(row)}\n`); } finally { fs.closeSync(fd); }
 }
 
+// Deny/warn rows are ALSO appended to gate-hits.jsonl beside gate-events.jsonl (單 01MA6CR59EE13MR5XBR6A7CWF4):
+// gate-events rotates at 20 MB — about a day on a busy seat — so block/warn evidence was flushed away before the
+// 14-day tallies could count it. The hits copy is the same row (seat keeps the gate-events rule: empty string
+// when no seat resolves) plus `test` — true when the row was written from a test-shaped environment (explicit
+// test flags, or a state/HOME location outside the live $HOME/.local/state layout), so sandbox rows stay
+// countable separately. Content-free: the row carries only these fields — never a command, argument, message
+// body or file name. Retention: 14 days (prune only when the file's FIRST line is older; write-new-then-rename
+// under a flock, skipped when the lock is busy or unavailable) and a 50 MB cap (rotate to `.1`).
+const GATE_HITS_RESULTS = new Set(['deny', 'warn']);
+const GATE_HITS_MAX_BYTES = 50 * 1024 * 1024;
+const GATE_HITS_RETENTION_MS = 14 * 86400000;
+
+function pathUnder(child, parent) {
+  const rel = path.relative(path.resolve(parent), path.resolve(child));
+  return rel === '' || (!rel.startsWith(`..${path.sep}`) && rel !== '..' && !path.isAbsolute(rel));
+}
+
+// The `test` flag of a gate-hits row, from the environment and the state dir alone.
+function gateHitsTestFlag(env, dir) {
+  if (env.AUTOPILOT_ISOLATED === '1' || env.NODE_TEST_CONTEXT !== undefined || env.BATS_TEST_NAME !== undefined) return true;
+  const home = typeof env.HOME === 'string' && env.HOME.trim() ? path.resolve(env.HOME) : null;
+  if (home && (pathUnder(home, '/tmp') || (typeof env.TMPDIR === 'string' && env.TMPDIR.trim() && pathUnder(home, env.TMPDIR)))) return true;
+  // The state dir is where the row actually went (dirname of the gate-events target): outside
+  // $HOME/.local/state — or with no HOME at all — it is a test-shaped override.
+  return !(home && pathUnder(dir, path.join(home, '.local', 'state')));
+}
+
+// The `at` of the file's first JSONL row, or null (missing, empty, torn or unparseable first line).
+function firstLineAt(file) {
+  try {
+    const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+    let chunk;
+    try {
+      chunk = Buffer.alloc(4096);
+      chunk = chunk.subarray(0, fs.readSync(fd, chunk, 0, chunk.length, 0));
+    } finally { fs.closeSync(fd); }
+    const nl = chunk.indexOf(10);
+    if (nl >= 0) chunk = chunk.subarray(0, nl);
+    const at = Date.parse(JSON.parse(chunk.toString('utf8')).at);
+    return Number.isFinite(at) ? at : null;
+  } catch { return null; }
+}
+
+// Prune gate-hits.jsonl when its first line is older than the retention window. The rewrite runs in a
+// child under `flock -nx` (gate-registry.js register()'s shape; -n: a busy lock skips the prune instead
+// of stalling the gate, a missing flock binary skips too) — pruning must never slow down or fail a gate.
+function pruneGateHits(file, now = Date.now()) {
+  try {
+    const first = firstLineAt(file);
+    if (first === null || first >= now - GATE_HITS_RETENTION_MS) return;
+    const cutoff = new Date(now - GATE_HITS_RETENTION_MS).toISOString();
+    spawnSync('flock', ['-n', '-x', `${file}.lock`, process.execPath, __filename, 'prune-gate-hits-locked', file, cutoff], { stdio: 'ignore', timeout: 5000 });
+  } catch { /* retention is best-effort */ }
+}
+
+// Runs under `flock -x` (pruneGateHits spawns it): rewrite `file` keeping only the rows at/after the
+// cutoff, via write-new-then-rename. Re-checks the first line under the lock (another pruner may have
+// just done the work) and leaves the file untouched on any problem.
+function pruneGateHitsLocked(file, cutoffISO, now = Date.now()) {
+  try {
+    const parsed = Date.parse(cutoffISO);
+    const cutoff = Number.isFinite(parsed) ? parsed : now - GATE_HITS_RETENTION_MS;
+    const first = firstLineAt(file);
+    if (first === null || first >= cutoff) return;
+    const kept = [];
+    for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
+      if (!line.trim()) continue;
+      let at = null;
+      try { at = Date.parse(JSON.parse(line).at); } catch { /* a torn row is not provably in-window */ }
+      if (Number.isFinite(at) && at >= cutoff) kept.push(line);
+    }
+    const tmp = `${file}.prune-tmp`; // fixed name: the lock excludes a second pruner
+    fs.writeFileSync(tmp, kept.length ? `${kept.join('\n')}\n` : '', { mode: 0o600 });
+    fs.renameSync(tmp, file);
+  } catch { /* retention is best-effort: leave the file as it is */ }
+}
+
 // Gate events never change the hook's verdict, even on a broken state volume.
 function recordGate(gate, result, ms, raw, env = process.env, extra = {}) {
   try {
@@ -326,11 +404,17 @@ function recordGate(gate, result, ms, raw, env = process.env, extra = {}) {
     const digest = crypto.createHash('sha1').update(prefix).digest('hex').slice(0, 12);
     fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
     rotateStatsIfNeeded(file, statsMaxBytes(env));
-    appendMeasurement(file, {
+    const row = {
       at: new Date().toISOString(), gate, seat: env.FLEET_SEAT || seatFromEnv(env) || '', result,
       ms: Math.max(0, Math.round(ms) || 0),
       tool: typeof payload?.tool_name === 'string' ? payload.tool_name : '', digest, ...extra,
-    });
+    };
+    appendMeasurement(file, row);
+    if (!GATE_HITS_RESULTS.has(result)) return;
+    const hitsFile = path.join(path.dirname(file), 'gate-hits.jsonl');
+    rotateStatsIfNeeded(hitsFile, GATE_HITS_MAX_BYTES);
+    appendMeasurement(hitsFile, { ...row, test: gateHitsTestFlag(env, path.dirname(file)) });
+    pruneGateHits(hitsFile);
   } catch { /* measurement only */ }
 }
 
@@ -427,14 +511,16 @@ function reportIfDue(env = process.env, now = Date.now()) {
   return out;
 }
 
-// CLI: `report` prints the table for all rows; `stat <name> <rc> <ms>` records a git hook run.
+// CLI: `report` prints the table for all rows; `stat <name> <rc> <ms>` records a git hook run;
+// `prune-gate-hits-locked <file> <cutoff>` is the flock-locked prune child pruneGateHits spawns.
 function cli(argv) {
+  if (argv[0] === 'prune-gate-hits-locked') { pruneGateHitsLocked(argv[1], argv[2]); return; }
   const [cmd, name, rc, ms] = argv;
   if (cmd === 'stat') recordStat(name, Number(rc) === 0 ? 'allow' : 'block', Number(ms) / 1000);
   else if (cmd === 'report') process.stdout.write(buildReport(readStats(statsPath() || '')));
   else { process.stderr.write('usage: hook-log.js report | stat <name> <rc> <ms>\n'); process.exitCode = 64; }
 }
 
-module.exports = { tapStdinOnce, observeOutput, recordGate, gateResult, logDecision, record, setStatFields, logPath, logTarget, registeredHooks, DECISIONS, OUTCOMES, callFields, stableJson, inputDigest, statsPath, recordStat, armStats, readStats, buildReport, reportIfDue, seatFromEnv, statsMaxBytes, rotateStatsIfNeeded, appendMeasurement };
+module.exports = { tapStdinOnce, observeOutput, recordGate, gateResult, logDecision, record, setStatFields, logPath, logTarget, registeredHooks, DECISIONS, OUTCOMES, callFields, stableJson, inputDigest, statsPath, recordStat, armStats, readStats, buildReport, reportIfDue, seatFromEnv, statsMaxBytes, rotateStatsIfNeeded, appendMeasurement, gateHitsTestFlag, pruneGateHits, pruneGateHitsLocked };
 
 if (require.main === module) cli(process.argv.slice(2));

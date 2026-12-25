@@ -1867,7 +1867,7 @@ function secretText(cmd, depth = 0, hookCwd = null, named = () => namesCredentia
   const exec = executableText(typeof cmd === 'string' ? cmd : '');
   const text = stripArrayAssigns(stripArithmetic(rewriteProcSubst(exec)));
   const segs = expandSegments(text);
-  const picked = PICK_HINT_RE.test(text) ? pickedReads(segs).hits : null;
+  const picked = PICK_HINT_RE.test(text) ? pickedReads(joinedSegments(text, segs)).hits : null;
   return segs.some((seg, i) => {
     const pos = commandPosition(seg.text, { retain: SECRET_RETAIN, decode: true });
     const next = segs[i + 1];
@@ -1894,27 +1894,30 @@ function secretText(cmd, depth = 0, hookCwd = null, named = () => namesCredentia
 // The list alone is harmless. The word that receives a picked name is replaced by PICKED, a path every reader rule already
 // treats as a credential file, and the ordinary judge (secretWords) decides whether that command prints it.
 const PICKED = '/picked/.env';
-const PICK_HINT_RE = /\b(?:xargs|parallel|read|mapfile|readarray)\b|-(?:exec|ok)|\$\(|`/;
-const PICK_WORD_RE = new RegExp('(?:(?:^|[^a-z]|api|private|ssh|access|auth|deploy|sign|signing|master|session|client|host|service)keys?'
-  + '|(?:secret|token|credential)s?|(?:^|[^a-z])(?:pem|env|creds?|passwd|passwords?|p12|pfx|jks|netrc|pgpass|id_(?:rsa|dsa|ecdsa|ed25519)))'
-  + '(?=$|[^a-z0-9_/-])|(?:secret|credential)s?/', 'i');
+const PICK_HINT_RE = /\b(?:xargs|parallel|read|mapfile|readarray)\b|-(?:exec|ok)|\$\(|`|\/picked\/\.env/;
+// The word stands alone: behind a non-letter or a usual compound (clientSecret, api_key), and not glued to more of a longer word.
+const pickWord = (words) => new RegExp('(?:^|[^a-z]|api|app|private|ssh|access|auth|refresh|bearer|deploy|sign|signing|master|session|client|host|service|user)'
+  + `(?:${words})(?=$|[^a-z0-9_/-])|(?:^|[^a-z])(?:secret|credential)s?/`, 'i');
+const PICK_WORD_RE = pickWord('(?:key|secret|token|credential)s?|pem|env|creds?|passwd|passwords?|p12|pfx|jks|netrc|pgpass|id_(?:rsa|dsa|ecdsa|ed25519)');
+const PICK_STEM_RE = pickWord('(?:secret|credential)s?');
 // Name, and the same name with the credential word reversed: a pattern that takes both does not pick by that word.
 const PICK_SAMPLES = [['.', 'env', ''], ['server.', 'key', ''], ['api_', 'key', '.txt'], ['', 'keys', '.json'], ['', 'secret', ''], ['', 'secrets', '.json'],
   ['', 'token', ''], ['', 'tokens', '.json'], ['auth-', 'token', '.txt'], ['server.', 'pem', ''], ['', 'credentials', ''], ['', 'id_rsa', '']];
 const SOURCE_END_RE = new RegExp(`\\.(?:${SOURCE_EXT}|[({]${SOURCE_EXT}(?:[|,]${SOURCE_EXT})*[)}])\\$?$`, 'i');
-// Judge one name filter: { picks, stem, source }. source: it keeps program source and documents only. stem: it can still
-// take secrets.py and the like, which secretPath counts as a credential file.
+// Judge one name filter: { picks, stem, source }. source: it keeps program source and documents only. stem: it picks by the
+// word secret or credential, which stays a credential file even with a source extension (secrets.py).
 function namePick(text, regex, glob) {
   const re = (src) => { try { return new RegExp(src, 'i'); } catch { return null; } };
   const r = text.length <= 256 ? re(glob ? `^(?:${regex})$` : regex) : null;
-  const picks = PICK_WORD_RE.test(regex.replace(/\\[A-Za-z<>]/g, ' ').replace(/\\/g, '')) || !!r && PICK_SAMPLES.some(([a, w, b]) => {
+  const literal = regex.replace(/\\[A-Za-z<>]/g, ' ').replace(/\\/g, '');
+  const picks = PICK_WORD_RE.test(literal) || !!r && PICK_SAMPLES.some(([a, w, b]) => {
     const m = r.exec(a + w + b);
     if (!m || r.test(a + [...w].reverse().join('') + b)) return false;
     const covered = Math.min(a.length + w.length, m.index + m[0].length) - Math.max(a.length, m.index);
     return covered >= Math.min(4, w.length);
   });
   const source = SOURCE_END_RE.test(regex.replace(/\\\./g, '.').replace(/\(\?:/g, '(')) && !/\|/.test(regex.replace(/\([^()]*\)\$?$/, ''));
-  const stem = !!r && ['secret', 'secrets', 'credentials'].some((w) => ['js', 'ts', 'py', 'sh', 'md'].some((e) => r.test(`${w}.${e}`)));
+  const stem = PICK_STEM_RE.test(literal) || !!r && ['secret', 'secrets', 'credentials'].some((w) => ['js', 'ts', 'py', 'sh', 'md'].some((e) => r.test(`${w}.${e}`)));
   return { picks, stem, source };
 }
 function grepPick(pattern, fixed, extended) {
@@ -1940,13 +1943,73 @@ function mergePicks(list, state) {
   return out;
 }
 const pickedState = (st) => !!st && st.picks && (!st.source || st.stem);
+// find: which names reach the listing and each -exec. Every primary is joined by "and", -o and "," open another branch, ( ) nest.
+// Returns { state, execs: [{ from, to, state }] }; a branch is a list of the name filters that hold there.
+const FIND_ARG_RE = /^-(?:i?(?:name|path|wholename|regex|lname)|type|xtype|size|user|group|uid|gid|perm|links|inum|samefile|fstype|context|used|printf|fls|fprint0?|regextype|(?:max|min)depth|[acm](?:min|time)|(?:a|c)?newer\w*)$/;
+function findPicks(args) {
+  const nameTest = (a) => /^-i?(?:name|path|wholename|regex)$/.test(a);
+  const pickOf = (a, v) => (/regex$/.test(a) ? namePick(v, v, false) : globPick(v));
+  const execs = [];
+  const listed = [];
+  let acts = false;
+  let unsure = false;
+  let i = 0;
+  const parse = (prefix, nested) => {
+    const branches = [];
+    let start = prefix; // a branch behind -o also runs for whatever a negated name in front of it left over
+    let cur = prefix;
+    let not = false;
+    let left = [];
+    const with1 = (alts, p) => alts.map((alt) => [...alt, p]);
+    for (; i < args.length; i += 1) {
+      const a = args[i];
+      if (a === '!' || a === '-not') { not = !not; continue; }
+      if (a === ')') { if (!nested) unsure = true; break; }
+      if (['-o', '-or', ','].includes(a)) {
+        branches.push(...cur);
+        for (const p of left) start = with1(start, p);
+        cur = start; left = []; not = false;
+        continue;
+      }
+      if (a === '(') {
+        i += 1;
+        const from = i;
+        const inner = parse(cur, true);
+        if (args[i] !== ')') unsure = true;
+        if (not) { if (args.slice(from, i).some((w) => w === '!' || w === '-not')) unsure = true; } else cur = inner;
+        if (cur.length > 64) { unsure = true; cur = cur.slice(0, 64); }
+      } else if (nameTest(a)) {
+        const p = pickOf(a, args[i += 1] || '');
+        if (!not) cur = with1(cur, p);
+        else if (p.picks) left.push({ ...p, source: false });
+      } else if (/^-(?:exec|ok)(?:dir)?$/.test(a)) {
+        const end = args.findIndex((w, n) => n > i && (w === ';' || (w === '+' && args[n - 1] === '{}')));
+        const to = end < 0 ? args.length : end;
+        execs.push({ from: i + 1, to, alts: cur });
+        acts = true;
+        i = to;
+      } else if (/^-(?:print|print0|printf|ls|fls|fprint\w*|delete)$/.test(a)) {
+        acts = true;
+        if (/^-print/.test(a)) listed.push(...cur);
+        if (FIND_ARG_RE.test(a)) i += 1;
+      } else if (FIND_ARG_RE.test(a)) i += 1;
+      if (a !== '-a' && a !== '-and') not = false;
+    }
+    return [...branches, ...cur];
+  };
+  const all = parse([[]], false);
+  const every = args.flatMap((a, k) => (nameTest(a) ? [{ ...pickOf(a, args[k + 1] || ''), source: false }] : []));
+  const stateOf = (alts) => {
+    const states = (unsure ? every.map((p) => [p]) : alts).map((alt) => mergePicks(alt, null));
+    const source = states.length > 0 && states.every((x) => x.source);
+    const hot = states.filter(pickedState);
+    return hot.length ? { picks: true, stem: hot.some((x) => x.stem), source: false } : { picks: source && states.some((x) => x.picks), stem: false, source };
+  };
+  return { state: stateOf(acts ? listed : all), execs: execs.map((e) => ({ from: e.from, to: e.to, state: stateOf(e.alts) })) };
+}
 // What one pipeline stage does to the list of names: `before` is the state it receives (null when nothing is piped in).
 function pickStage(name, args, before) {
-  if (name === 'find') {
-    const list = args.flatMap((a, k) => (/^-i?(?:name|path|wholename|regex)$/.test(a) && !/^(?:!|-not)$/.test(args[k - 1] || '') && args[k + 2] !== '-prune'
-      ? [/regex$/.test(a) ? namePick(args[k + 1] || '', args[k + 1] || '', false) : globPick(args[k + 1] || '')] : []));
-    return mergePicks(args.some((a) => /^-(?:o|or)$/.test(a)) ? list.map((p) => ({ ...p, source: false })) : list, null);
-  }
+  if (name === 'find') return findPicks(args).state;
   const operands = args.filter((a) => a && !a.startsWith('-') && !/^:[!^(]/.test(a));
   const globs = (words) => {
     const list = words.map(globPick);
@@ -1980,6 +2043,13 @@ function pickStage(name, args, before) {
   }
   return before;
 }
+// A pipe or a backslash at the end of a line goes on to the next one. Same length and same segments, so indexes line up.
+function joinedSegments(text, segs, depth = 0) {
+  const joined = text.replace(/\\\n/g, '  ').replace(/(^|[^|])(\|&?[ \t]*)\n(?=\s*\S)/g, '$1$2 ');
+  if (joined === text) return segs;
+  const out = expandSegments(joined, depth);
+  return out.length === segs.length ? out : segs;
+}
 // Judge the segments of one script in order. Returns { hits: indexes of segments that print a picked file, output: is the
 // output of the last pipeline a picked list }. `vars` holds the shell variables that carry picked names.
 function pickedReads(segs, vars = new Set(), depth = 0) {
@@ -1990,7 +2060,9 @@ function pickedReads(segs, vars = new Set(), depth = 0) {
   const resolve = (text) => {
     let out = text;
     for (const body of findSubstitutions(text)) {
-      const yields = depth < MAX_EXPAND_DEPTH && pickedReads(expandSegments(executableText(body), depth + 1), new Set(vars), depth + 1).output;
+      const inner = executableText(body);
+      const yields = depth < MAX_EXPAND_DEPTH
+        && pickedReads(joinedSegments(inner, expandSegments(inner, depth + 1), depth + 1), new Set(vars), depth + 1).output;
       for (const form of [`$(${body})`, `\`${body}\``]) out = out.split(form).join(yields ? PICKED : '_');
     }
     return out.replace(/\$(?:\{!?([A-Za-z_]\w*)[^}]*\}|([A-Za-z_]\w*))/g, (m, a, b) => (vars.has(a || b) ? PICKED : m));
@@ -2010,14 +2082,15 @@ function pickedReads(segs, vars = new Set(), depth = 0) {
     let p = i - 1;
     while (p >= 0 && script(segs[p]) !== script(seg)) p -= 1;
     const piped = p >= 0 && segs[p].pipe && seg.pipe && !seg.cond && (segs[p].lvl !== seg.lvl || segs[p].list === seg.list);
-    const before = piped ? states[p] : null;
     const text = resolve(seg.text);
+    const redirected = text.replace(/<<<\s*("[^"]*"|\S+)/g, ' ').includes(`<  ${PICKED}`); // `< <(list)`, rewritten to `<  $(list)`
+    const before = piped ? states[p] : redirected ? { picks: true } : null;
     const plain = text.replace(/^(?:(?:do|then|else|elif|if|while|until|\{|!|\()\s+)+/, '');
     const here = /<<<\s*("[^"]*"|\S+)/.exec(text);
     const fed = pickedState(before) || (!!here && here[1].includes(PICKED));
     const mark = (name, on) => { if (on) vars.add(name); else vars.delete(name); };
     const loop = /^(?:for|select)\s+([A-Za-z_]\w*)\s+in\s([\s\S]*)$/.exec(plain);
-    const assign = /^(?:(?:export|local|declare|readonly|typeset)\s+(?:-\w+\s+)*)?([A-Za-z_]\w*)\+?=(\S*)$/.exec(plain);
+    const assign = /^(?:(?:export|local|declare|readonly|typeset)\s+(?:-\w+\s+)*)?([A-Za-z_]\w*)\+?=(\S*|\s{2,}[\s\S]*)$/.exec(plain); // name=(…) arrives as `name=  …`
     if (loop) mark(loop[1], loop[2].includes(PICKED));
     else if (assign) mark(assign[1], assign[2].includes(PICKED));
     const { head, rest } = commandPosition(text.replace(/<<<\s*("[^"]*"|\S+)/, ' ').replace(/(\s--(?:max-(?:args|procs|lines|chars)|delimiter|arg-file))\s+(?=\S)/g, '$1='),
@@ -2043,12 +2116,10 @@ function pickedReads(segs, vars = new Set(), depth = 0) {
         const names = SECRET_GREP.has(name) && (grepScope(name, rest) || {}).names;
         if (names || ['echo', 'printf', 'ls', 'realpath', 'readlink', 'dirname', 'basename'].includes(name)) state = before || { picks: true };
       }
-    } else if (name === 'find' && pickedState(state)) {
-      rest.forEach((a, k) => {
-        if (!/^-(?:exec|ok)(?:dir)?$/.test(a)) return;
-        const end = rest.findIndex((w, n) => n > k && (w === ';' || (w === '+' && rest[n - 1] === '{}')));
-        if (judge(rest.slice(k + 1, end < 0 ? undefined : end).map((w) => inScript(w.split('{}').join(PICKED))))) hits.add(i);
-      });
+    } else if (name === 'find') {
+      for (const e of findPicks(rest).execs) {
+        if (pickedState(e.state) && judge(rest.slice(e.from, e.to).map((w) => inScript(w.split('{}').join(PICKED))))) hits.add(i);
+      }
     } else if (head && text !== seg.text && rest.some((w) => w.includes(PICKED)) && judge([head, ...rest])) hits.add(i);
     if (rest.includes(PICKED) && ['echo', 'printf', 'ls'].includes(name)) state = { picks: true };
     states[i] = state;

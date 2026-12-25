@@ -126,8 +126,8 @@ function driveProbe(dir, w) {
 const CALLERS = [
   { name: 'A4 probe-engine-capability.sh', file: 'probe-engine-capability.sh', stdout: REVIEW_ENVELOPE, drive: driveProbe, argv0: '-p',
     wire: ['        legacy)\n', '        legacy|active)\n'], failOpen: ['        legacy)\n', '        legacy|*)\n'], inject: 'sh' },
-  { name: 'A5 qualification-review-provider.js (claude kind)', file: 'qualification-review-provider.js', stdout: REVIEW_ENVELOPE, drive: driveProvider, argv0: '-p',
-    wire: ["useAccount = layer.state === 'active';", 'useAccount = false;'], failOpen: ["if (layer.state === 'invalid') throw", 'if (false) throw'], inject: 'js' },
+  // A5 (qualification-review-provider.js, claude kind) has its own block below: the subscription-login rule
+  // refuses every claude-kind run before any spawn, so the good/broken/legacy templates do not apply to it.
   { name: 'A6 qc-panel.js', file: 'qc-panel.js', stdout: 'ACHIEVED: goal-1 done\n', drive: driveQc, argv0: '-p',
     wire: ["accountActive = layer.state === 'active';", 'accountActive = false;'], failOpen: ["if (layer.state === 'invalid') {", 'if (false) {'], inject: 'js' },
   { name: 'A7 probe-todo-tools-pin.js', file: 'probe-todo-tools-pin.js', stdout: TODO_STREAM, drive: driveTodo, argv0: '-p',
@@ -243,6 +243,85 @@ for (const c of CALLERS) {
     } finally { w.fx.cleanup(); }
   });
 }
+
+// ---------------------------------------------------------------- A5: the claude kind never reaches claude
+// Current rule: a subscription-login claude cannot stay outside the sealed networkless exam sandbox, so EVERY
+// claude-kind run is refused before anything spawns — registry present, broken or absent alike. The refusal is
+// decided at scripts/lib/exam-sandbox.js:167 (`subscription login cannot stay outside the sandbox`, wrapped by
+// refusalMessage at scripts/lib/exam-sandbox.js:23) and enforced fail-closed at
+// scripts/qualification-review-provider.js:1498. The two mutations below each remove that rejection at its own
+// layer (the rule in lib/exam-sandbox.js, the fail-closed enforcement in the provider) and must turn the same
+// assertions red.
+const A5_REFUSAL_DETAIL = 'claude: subscription login cannot stay outside the sandbox';
+
+/** The claude-kind refusal predicate: non-zero exit, the subscription-login detail on stderr, zero shim spawns. */
+function a5RefusalHolds(w, res) {
+  if (res.code === 0) return false;
+  if (!res.stderr.includes(A5_REFUSAL_DETAIL)) return false;
+  return w.fx.shim.calls().length === 0; // the fake claude is never started, so the decoy is never read either
+}
+
+function a5RefusalTest(mode, title) {
+  const w = world(mode, REVIEW_ENVELOPE);
+  try {
+    const res = driveProvider(SCRIPTS, w);
+    assert.ok(a5RefusalHolds(w, res), `${title}: expected the subscription-login refusal (code ${res.code}) calls=${JSON.stringify(w.fx.shim.calls())} stderr=${res.stderr.slice(0, 400)}`);
+  } finally { w.fx.cleanup(); }
+}
+
+test('N9 good: A5 qualification-review-provider.js (claude kind): registry present -> refused before any spawn (subscription login), decoy never read', () => {
+  a5RefusalTest('good', 'registry present');
+});
+
+test('N9 broken: A5 qualification-review-provider.js (claude kind): broken registry -> refused before any spawn, decoy never read', () => {
+  a5RefusalTest('broken', 'broken registry');
+});
+
+test('A5 qualification-review-provider.js (claude kind): no registry -> refused before any spawn too (the legacy claude path is gone)', () => {
+  a5RefusalTest('none', 'no registry');
+});
+
+test('N9 mutation: A5 qualification-review-provider.js (claude kind): the subscription-login rejection removed from cliEligibility -> the refusal assertions turn red', () => {
+  const dir = mutatedScripts('lib/exam-sandbox.js', (s) => s.replace(
+    "    if (!upstream) {\n      return { eligible: false, message: refusalMessage(kind, 'subscription login cannot stay outside the sandbox') };",
+    "    if (false) { // mutation: the subscription-login refusal is gone\n      return { eligible: false, message: refusalMessage(kind, 'subscription login cannot stay outside the sandbox') };",
+  ));
+  const w = world('good', REVIEW_ENVELOPE);
+  try {
+    const res = driveProvider(dir, w);
+    assert.ok(!a5RefusalHolds(w, res), 'with the rejection removed the refusal predicate must fail');
+    // right reason: the refusal no longer reaches stderr — the run gets past the gate and fails (or spawns) elsewhere
+    assert.ok(!res.stderr.includes(A5_REFUSAL_DETAIL), `the refusal message must be gone from stderr; stderr=${res.stderr.slice(0, 300)}`);
+  } finally { w.fx.cleanup(); }
+});
+
+test('N9 mutation: A5 qualification-review-provider.js (claude kind): the provider stops failing closed on the refusal -> the refusal assertions turn red', () => {
+  // the refusal is enforced twice (main gate fail() at :1899, callCliOnce throw at :1498) — both go, or the
+  // other site still fails closed and the control cannot turn red
+  const dir = mutatedScripts('qualification-review-provider.js', (s) => s.replace(
+    'if (!eligibility.eligible) throw new Error(eligibility.message);',
+    'if (false) throw new Error(eligibility.message); // mutation: the refusal is not enforced',
+  ).replace(
+    'if (!examGate.eligible) fail(examGate.message);',
+    'if (false) fail(examGate.message); // mutation: the main gate lets the refusal through',
+  ));
+  const w = world('good', REVIEW_ENVELOPE);
+  try {
+    const res = driveProvider(dir, w);
+    assert.ok(!a5RefusalHolds(w, res), 'with the enforcement gone the refusal predicate must fail');
+    assert.ok(!res.stderr.includes(A5_REFUSAL_DETAIL), `the refusal message must be gone from stderr; stderr=${res.stderr.slice(0, 300)}`);
+  } finally { w.fx.cleanup(); }
+});
+
+test('N9 mutation: A5 qualification-review-provider.js (claude kind): decoy credentials copy re-added -> still refused, decoy never read', () => {
+  const copy = "require('fs').copyFileSync(process.env.G37_DECOY, require('path').join(process.env.AUTOPILOT_ACCOUNTS_DIR, 'a', 'claude', '.credentials.json'));\n";
+  const dir = mutatedScripts('qualification-review-provider.js', (s) => s.replace(/^(#![^\n]*\n)/, `$1${copy}`));
+  const w = world('good', REVIEW_ENVELOPE);
+  try {
+    const res = driveProvider(dir, w);
+    assert.ok(a5RefusalHolds(w, res), `the poisoned config dir must not change the outcome: still refused before any spawn (code ${res.code}, stderr ${res.stderr.slice(0, 300)})`);
+  } finally { w.fx.cleanup(); }
+});
 
 test('A8: with a registry the benchmark neither needs nor copies a credentials file', () => {
   const w = world('good', REVIEW_ENVELOPE);

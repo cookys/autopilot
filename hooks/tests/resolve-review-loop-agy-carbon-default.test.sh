@@ -1,8 +1,13 @@
 #!/usr/bin/env bash
-# The agy reviewer default resolves to gemini-4-carbon-high, and the existing
-# reviewer_cloud_fallback_rung (empty in the config) is filled with
-# gemini-4-neon-high/high@agy. The roster loop reviewer stays the local qwen
-# and its rung is gemini-4-hydrogen-high/high@agy (never codex). The roster qc google seat is carbon-high.
+# The agy reviewer default (the gemini-flash alias) resolves to gemini-4-neon-high.
+# The same-tier neon rung fill and the forced cloud-fallback policy are carbon-seat
+# behaviour only: a neon reviewer with an empty reviewer_cloud_fallback_rung keeps it
+# empty (null) and an empty reviewer_on_engine_unavailable stays empty (follows the
+# global on_engine_unavailable, default cloud-fallback). An explicitly spelled
+# gemini-4-carbon-* reviewer still gets the carbon fill (see
+# resolve-review-loop-agy-carbon-policy.test.sh). The roster loop reviewer stays the
+# local qwen and its rung is gemini-4-hydrogen-high/high@agy (never codex). The roster
+# qc google seat is neon-high.
 . "$(dirname "$0")/lib.sh"
 
 unset REVIEW_LOOP_CONFIG_OVERRIDE ENGINE_CAPABILITY_DIR ENGINE_CAPABILITY_FILE ENGINE_SCORECARD_DIR AUTOPILOT_QUALIFICATION_OVERRIDE
@@ -26,15 +31,14 @@ EOF
 OUT="$(REVIEW_LOOP_CONFIG_OVERRIDE="$CFG" bash "$SCRIPT" 2>"$TEST_TMP/agy.err")"
 RC=$?
 assert_eq "$RC" "0" "agy reviewer default resolves (exit 0)"
-assert_eq "$(printf '%s' "$OUT" | jget reviewer_engine)" "gemini-4-carbon-high" \
-  "agy reviewer default (gemini-flash) resolves to carbon-high"
+assert_eq "$(printf '%s' "$OUT" | jget reviewer_engine)" "gemini-4-neon-high" \
+  "agy reviewer default (gemini-flash) resolves to neon-high"
 assert_eq "$(printf '%s' "$OUT" | jget reviewer_runner)" "agy" "runner stays agy"
 assert_eq "$(printf '%s' "$OUT" | jget reviewer_effort)" "high" "effort stays high"
-assert_eq "$(printf '%s' "$OUT" | jget reviewer_cloud_fallback_rung)" \
-  '{"engine":"gemini-4-neon-high","effort":"high","runner":"agy"}' \
-  "empty rung is filled with neon-high@agy"
-assert_eq "$(printf '%s' "$OUT" | jget reviewer_on_engine_unavailable)" "cloud-fallback" \
-  "empty reviewer policy becomes cloud-fallback so the existing retreat uses the rung"
+assert_eq "$(printf '%s' "$OUT" | jget reviewer_cloud_fallback_rung)" "null" \
+  "empty rung stays null: the same-tier fill is carbon-seat behaviour only"
+assert_eq "$(printf '%s' "$OUT" | jget reviewer_on_engine_unavailable)" "" \
+  "empty reviewer policy stays empty and follows the global on_engine_unavailable"
 assert_eq "$(printf '%s' "$OUT" | jget on_engine_unavailable)" "cloud-fallback" \
   "global on_engine_unavailable defaults to cloud-fallback"
 
@@ -51,13 +55,13 @@ EOF
 KEEP_OUT="$(REVIEW_LOOP_CONFIG_OVERRIDE="$KEEP" bash "$SCRIPT" 2>"$TEST_TMP/keep.err")"
 KEEP_RC=$?
 assert_eq "$KEEP_RC" "0" "explicit rung still resolves"
-assert_eq "$(printf '%s' "$KEEP_OUT" | jget reviewer_engine)" "gemini-4-carbon-high" \
+assert_eq "$(printf '%s' "$KEEP_OUT" | jget reviewer_engine)" "gemini-4-neon-high" \
   "alias still normalizes when a rung is explicit"
 assert_eq "$(printf '%s' "$KEEP_OUT" | jget reviewer_cloud_fallback_rung)" \
   '{"engine":"gpt-6.1-sol","effort":"high","runner":"codex"}' \
-  "an explicit rung is not overwritten with neon"
+  "an explicit rung is not overwritten"
 
-# Roster: qc google seat is carbon-high; the qwen reviewer's rung is unchanged.
+# Roster: qc google seat is neon-high; the qwen reviewer's rung is unchanged.
 STUB="$TEST_TMP/stub.md"
 printf '# stub\n\n- loop_max_rounds: 5\n' > "$STUB"
 STUB_OUT="$(REVIEW_LOOP_CONFIG_OVERRIDE="$STUB" bash "$SCRIPT" 2>/dev/null)"
@@ -69,8 +73,8 @@ assert_eq "$(printf '%s' "$STUB_OUT" | jget reviewer_cloud_fallback_rung)" \
   '{"engine":"gemini-4-hydrogen-high","effort":"high","runner":"agy"}' \
   "qwen reviewer_cloud_fallback_rung follows picker order gemini-4-hydrogen-high/high@agy"
 assert_eq "$(printf '%s' "$STUB_OUT" | jget qc_panel)" \
-  '["gpt-6-astra","gpt-6.1-sol","GLM-5.3","gemini-4-carbon-high"]' \
-  "roster qc google seat is carbon-high"
+  '["gpt-6-astra","gpt-6.1-sol","GLM-5.3","gemini-4-neon-high"]' \
+  "roster qc google seat is neon-high"
 
 # agy implementer carbon-low, ladder left empty: rung 0 is carbon-low, rung 1 is neon-low.
 IMPL="$TEST_TMP/agy-impl.md"

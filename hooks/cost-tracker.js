@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * cost-tracker — Stop (default-on since v2.35.15; opt-in before)
+ * cost-tracker — Stop + SubagentStop (default-on since v2.35.15; opt-in before)
  * Logs per-session token usage + estimated cost to $AUTOPILOT_COSTS_FILE, else <XDG_STATE_HOME or ~/.local/state>/autopilot/costs/<profile>.jsonl (profile = `default` without
  * CLAUDE_CONFIG_DIR, else `p-` + 12 hex of sha256 of the config dir; outside the config dir, dir mode 0700). The legacy
  * <config dir>/metrics/costs.jsonl is no longer written; readers still merge it when cost-ledgers.list registered it.
@@ -21,6 +21,9 @@
  * <transcript minus .jsonl>/subagents/agent-<id>.jsonl. Each Stop also reads those files (turn count in cursor.agents,
  * read position in cursor.agent_files: an unchanged file is skipped, a grown one is read from its offset) and appends rows with `sidechain:true` + `agent_id`; every row (main or sidechain) carries `account`
  * (scripts/lib/account-alias.js hash, never the email or uuid); rows written before it have none. scripts/cost-digest.js reads the flag (--by agent).
+ * Also wired to SubagentStop: the payload's `transcript_path` is the mainline transcript (a path under `subagents/` is remapped to the
+ * mainline it belongs to; no mainline → nothing is written), the same `subagents/` dir is booked with the same cursor and row fields
+ * (sidechain, agent_id, seat, task), and the main transcript is left for the next Stop — so is the cache-read warning and its `cache_read_warned` threshold.
  *
  * Two Stops of one session running at once: the first holds <cursor>.lock from the cursor read to the last write, the
  * other never waits: it leaves a marker with its transcript path (<cursor>.again.<hash>) and exits, and the holder scans
@@ -102,6 +105,13 @@ function sanitizeSession(s) {
   return String(s || 'unknown').replace(/[^A-Za-z0-9._-]/g, '_') || 'unknown';
 }
 
+// <main minus .jsonl>/subagents/agent-<id>.jsonl → <main>.jsonl; null when the path is not a subagent file.
+function mainTranscriptOf(p) {
+  const subDir = path.dirname(p);
+  if (path.basename(subDir) !== 'subagents') return null;
+  return path.dirname(subDir) + '.jsonl';
+}
+
 // Real window fill, read the way context-budget reads it: the statusline live file
 // (<live-dir>/context/<sid>.json), fresh <=120s and schema-valid, else null (unknown).
 // Never throws.
@@ -122,7 +132,7 @@ function readContextNow(sid) {
 
 // One pass: append a row for every turn past the cursor. Runs under the cursor lock; leaves by returning, never by
 // process.exit, which would keep the lock.
-function logNewTurns({ input, session, tpath, cursorFile, costsFile }) {
+function logNewTurns({ input, session, tpath, cursorFile, costsFile, subagentOnly = false }) {
   let cursor = {};
   let cursorExists = true;
   let corrupt = false;
@@ -178,14 +188,23 @@ function logNewTurns({ input, session, tpath, cursorFile, costsFile }) {
   // Incremental read: only bytes past main.offset, valid only while main still describes the same file and the same
   // cursor state (an older plugin version moves turns/ts but preserves main). Otherwise full scan + the count rule.
   // No batching: every Stop appends its own rows. Cursor first, then ledger (a crash between loses, never doubles).
-  let scan;
-  try {
-    const main = intact(cursor.main);
-    const usable = main && main.path === tpath && main.stamp === cursor.ts ? main : null;
-    scan = scanSince(tpath, usable, Number(cursor.turns) || 0);
-  } catch { return; }
-  const { totalTurns, deltas } = scan;
-  if (totalTurns === 0) return;
+  // SubagentStop does not scan the main transcript: its job is the `subagents/` dir below, and the main turns are
+  // the next Stop's to book. cursor.turns / cursor.main carry over untouched (the cursor write re-stamps the
+  // carried position, so the next Stop still resumes incrementally).
+  let totalTurns = 0;
+  let deltas = [];
+  let mainScan = null;
+  if (!subagentOnly) {
+    let scan;
+    try {
+      const main = intact(cursor.main);
+      const usable = main && main.path === tpath && main.stamp === cursor.ts ? main : null;
+      scan = scanSince(tpath, usable, Number(cursor.turns) || 0);
+    } catch { return; }
+    mainScan = scan;
+    ({ totalTurns, deltas } = scan);
+    if (totalTurns === 0) return;
+  }
 
   // KNOWN, ACCEPTED (one-time): cursors written before dedup-by-(message.id, requestId) count RAW transcript
   // lines, while `cursor.turns` is now compared against deduped turns. A session in progress at upgrade time
@@ -269,13 +288,26 @@ function logNewTurns({ input, session, tpath, cursorFile, costsFile }) {
     fs.mkdirSync(path.dirname(costsFile), { recursive: true, mode: 0o700 });
   }
 
-  writeCursor({
-    turns: totalTurns, ts, agents: agentCursor, agent_files: fileCursor,
-    main: seal({ path: tpath, ...scan.cursor, stamp: ts }),
-    totals, totals_stamp: ts,
-  });
+  if (subagentOnly) {
+    // The main was not scanned: carry its intact position forward (re-stamped); a cursor without one (the first
+    // event was a SubagentStop) simply has none yet — the next Stop scans the main whole and baselines.
+    const carried = intact(cursor.main);
+    writeCursor({
+      ts, agents: agentCursor, agent_files: fileCursor,
+      ...(carried ? { main: seal({ ...carried, stamp: ts }) } : {}),
+      totals, totals_stamp: ts,
+    });
+  } else {
+    writeCursor({
+      turns: totalTurns, ts, agents: agentCursor, agent_files: fileCursor,
+      main: seal({ path: tpath, ...mainScan.cursor, stamp: ts }),
+      totals, totals_stamp: ts,
+    });
+  }
   if (!rows) return; // nothing new since last Stop
   fs.appendFileSync(costsFile, rows);
+  // SubagentStop books and leaves: no cache-read warning, and cache_read_warned stays with the next Stop's judgment.
+  if (subagentOnly) return;
   // Cumulative cache-read report (v2.35.15, <host> digest #6): the money is in cache_read
   // on long-lived sessions, and nobody saw it accumulate. Sum THIS session's rows and
   // print one stderr line the first time the total crosses the threshold and at each
@@ -396,7 +428,17 @@ try {
   // payload's session_id (what `session` above uses) over the env var, else a
   // payload with session_id but an unusable transcript_path silently loses its
   // metrics when CLAUDE_CODE_SESSION_ID is unset.
+  // SubagentStop: the mainline transcript is what the cursor and the `subagents/`
+  // dir key off. The payload's `transcript_path` is it — or the ended agent's own
+  // file under it, remapped to its mainline. No mainline to book into → write nothing.
+  const isSubagentStop = input.hook_event_name === 'SubagentStop';
   let tpath = input.transcript_path;
+  if (isSubagentStop && tpath) {
+    const main = mainTranscriptOf(tpath);
+    if (main !== null) {
+      if (fs.existsSync(main)) tpath = main; else process.exit(0);
+    }
+  }
   if (!tpath || !fs.existsSync(tpath)) {
     tpath = resolveTranscriptPath({
       sessionId: input.session_id || process.env.CLAUDE_CODE_SESSION_ID,
@@ -411,7 +453,7 @@ try {
   registerLedger(path.resolve(costsFile));
 
   fs.mkdirSync(cursorDir, { recursive: true });
-  runExclusive(cursorFile, session, tpath, (file) => logNewTurns({ input, session, tpath: file, cursorFile, costsFile }));
+  runExclusive(cursorFile, session, tpath, (file) => logNewTurns({ input, session, tpath: file, cursorFile, costsFile, subagentOnly: isSubagentStop }));
   process.exit(0);
 } catch (e) {
   process.stderr.write(`cost-tracker error: ${e.message}\n`);

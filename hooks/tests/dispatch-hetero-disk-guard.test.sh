@@ -95,7 +95,7 @@ status_line() {
 
 run_dispatch() {
   rm -f "$RAN"
-  (cd "$SBX" && "$SCRIPT" --no-verify-tip --prompt-file "$PROMPT" --agy-bin "$STUB" --runner agy --pin-reason "test fixture" "$@")
+  (cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --prompt-file "$PROMPT" --agy-bin "$STUB" --runner agy --pin-reason "test fixture" "$@")
 }
 
 # The disk-guard refusal stderr line lands on the caller's stderr, which $( ) does not capture;
@@ -173,7 +173,7 @@ DG_RECLAIM_ERR="$TEST_TMP/dg-reclaim.stderr"
 # run_dispatch hardcodes --prompt-file "$PROMPT"; the reclaim cases need their own brief.
 run_dispatch_reclaim() {
   rm -f "$RAN"
-  (cd "$SBX" && "$SCRIPT" --no-verify-tip --prompt-file "$DG_RECLAIM_PROMPT" --agy-bin "$STUB" --runner agy --pin-reason "test fixture" "$@")
+  (cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --prompt-file "$DG_RECLAIM_PROMPT" --agy-bin "$STUB" --runner agy --pin-reason "test fixture" "$@")
 }
 
 # (a) brief marker alone: free 3% / 5 GiB + "Reclaim: disk" line dispatches (the default guard would refuse).

@@ -203,7 +203,7 @@ function runHetero(sbx, repo, extraEnv, withTask) {
   const prompt = path.join(sbx.dir, 'hetero-prompt.txt');
   fs.writeFileSync(prompt, 'update repo file\n');
   const args = [
-    '--no-verify-tip', '--runner', 'cc-shim', '--pin-reason', 'test fixture', '--model', 'mini',
+    '--no-verify-tip', '--no-verify-reason', 'test-stub-scores-own-output', '--runner', 'cc-shim', '--pin-reason', 'test fixture', '--model', 'mini',
     '--branch', `b-${path.basename(sbx.dir)}`,
     '--prompt-file', prompt, '--context-window', 'off', '--timeout', '60s',
   ];
@@ -286,7 +286,7 @@ test('brief_line_used', (t) => {
   const prompt = path.join(sbx.dir, 'hetero-prompt.txt');
   fs.writeFileSync(prompt, `update repo file\n\nFleet-Task: ${TASK_ID}\n`);
   const args = [
-    '--no-verify-tip', '--runner', 'cc-shim', '--pin-reason', 'test fixture', '--model', 'mini',
+    '--no-verify-tip', '--no-verify-reason', 'test-stub-scores-own-output', '--runner', 'cc-shim', '--pin-reason', 'test fixture', '--model', 'mini',
     '--branch', `b-${path.basename(sbx.dir)}`,
     '--prompt-file', prompt, '--context-window', 'off', '--timeout', '60s',
   ];

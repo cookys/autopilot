@@ -242,8 +242,7 @@ function tapStdinOnce(onRead) {
 }
 
 // ---- guard stats: one line per guard run {hook, result, seconds, at} plus optional {session, tool, digest} and {size, ext}; plain measurement, never affects the guard ----
-// (size/ext: set by the guard via setStatFields when it warns or blocks — large-file-warner's
-// file byte size and extension tag; content-free, like digest.)
+// (size/ext: set by the guard via setStatFields when it warns or blocks; content-free, like digest.)
 // AUTOPILOT_GUARD_STATS=<file>|off; default ${XDG_STATE_HOME:-$HOME/.local/state}/autopilot/guard-stats.jsonl.
 // Test runs (AUTOPILOT_TEST_RUN_GUARD=1) record only when the file is named explicitly.
 const REPORT_AFTER_DAYS = 14;

@@ -1,0 +1,12 @@
+{
+  "schema": "fleet-skill-source/1",
+  "note": "Fleet 說明正本指紋清單：成員版 skills/fleet-usage 與 PM 版 pm-skills/fleet-pm 共五檔的 sha256。正本在 fleet repo；此 repo 內的副本以這一份為準，hooks/tests/fleet-usage-smoke.test.sh 核對指紋，不符就紅並提示重新同步。重新同步時以 fleet repo 來源提交的五檔覆寫本 repo 對應路徑，再更新本清單。",
+  "source_commit": "4b4c70ac554f",
+  "files": {
+    "skills/fleet-usage/SKILL.md": "5fcb52329d2f2b5f3712ceb71e6ea3df682ca9bc99dd1c2a222f9b3a0e0a1391",
+    "skills/fleet-usage/messaging.md": "0befc19c88b7d3cddfb3b163f170e7109ff429222193223af268af1d76424c20",
+    "skills/fleet-usage/decisions.md": "39f3d63cc349eb3c7ab4dd8134ecbd013a7651097bd50d6f1190435673129003",
+    "pm-skills/fleet-pm/SKILL.md": "719f7e5cd01c7c02508050105af596f79623b18a0c8deffc4b73b2cacaac5b27",
+    "pm-skills/fleet-pm/seats.md": "51518fda6cb75a71a243b9278dcc552cad6d78d8f270ae31204c1e63e27a2f4f"
+  }
+}

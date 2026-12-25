@@ -258,7 +258,7 @@ run_ep_case() {
       ENGINE_CAPABILITY_DIR="$cap" \
       REVIEW_LOOP_CONFIG_OVERRIDE="$CFG_FB" \
       AUTOPILOT_DISPATCH_RUNS_DIR="$runs" \
-      "$SCRIPT" --no-verify-tip --no-campaign \
+      "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --no-campaign \
       --runner cc-shim --model mini --effort high \
       --branch "feat/ep-$tag" --prompt-file "$PROMPT" --context-window off \
       --endpoint gpu1 --sandbox bwrap --worktree-parent "$WTS" \
@@ -326,7 +326,7 @@ EOS
         AUTOPILOT_ENDPOINT_GPU1_URL="http://127.0.0.1:9" \
         AUTOPILOT_ENDPOINT_GPU1_TOKEN="fake-token" \
         AUTOPILOT_DISPATCH_RUNS_DIR="$runs" \
-        "$script_path" --no-verify-tip --no-campaign --runner cc-shim --pin-reason "test fixture" \
+        "$script_path" --no-verify-tip --no-verify-reason test-stub-scores-own-output --no-campaign --runner cc-shim --pin-reason "test fixture" \
         --model mini --endpoint gpu1 --sandbox bwrap --worktree-parent "$WTS" \
         --prompt-file "$PROMPT" --context-window off --branch "feat/rb-$tag" \
         >"$out" 2>"$err" < /dev/null) || RB_RC=$?

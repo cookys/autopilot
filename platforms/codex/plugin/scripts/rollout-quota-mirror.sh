@@ -32,6 +32,10 @@
 # check fall back to quota_out_newest_age_s (older pinned tick). That field
 # stays the newest mtime of any file under quota/ except tick-last.json and
 # its in-progress temp name.
+# tick-last.json also carries state: "nothing_applicable" (every step skipped, no
+# quota source) or "ok". The old format has no state field; there, "ok":0 is an
+# all-skip heartbeat. Either one means the verdict is nothing_applicable — no data
+# source, never fresh — even when the tick itself is recent.
 # When that age check would say stale, and the last quota-mirror.service journal
 # line that starts with "quota-mirror-tick: " is
 # "quota-mirror-tick: nothing_applicable", the verdict is nothing_applicable.
@@ -236,6 +240,21 @@ tick_last_age() {
   printf '%s' "$((now - ts))"
 }
 
+# 0 when tick-last.json says the pass had no data source: the state field
+# "nothing_applicable", or the old format (no state field) with "ok":0, which
+# was an all-skip heartbeat. Absent or unparsable files say nothing.
+tick_last_no_source() {
+  local file="$1" state ok_n
+  [ -f "$file" ] || return 1
+  state="$(sed -n 's/.*"state"[[:space:]]*:[[:space:]]*"\([A-Za-z_]*\)".*/\1/p' "$file" | head -n 1)"
+  if [ -n "$state" ]; then
+    [ "$state" = "nothing_applicable" ]
+    return
+  fi
+  ok_n="$(sed -n 's/.*"ok"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$file" | head -n 1)"
+  [ -n "$ok_n" ] && [ "$ok_n" -eq 0 ]
+}
+
 # 0 when the quota half of the verdict is stale.
 quota_freshness_stale() {
   local tick_age="$1" quota_age="$2"
@@ -285,7 +304,7 @@ last_tick_marker() {
 
 # Prints verdict on stdout.
 verdict_of() {
-  local snap_dir_exists="$1" snap_age="$2" quota_age="$3" tick_age="$4" marker
+  local snap_dir_exists="$1" snap_age="$2" quota_age="$3" tick_age="$4" tick_file="$5" marker
   if ! timer_installed; then
     printf 'no_timer'
     return
@@ -296,6 +315,10 @@ verdict_of() {
   fi
   if [ "$snap_dir_exists" != "1" ] || [ -z "$snap_age" ]; then
     printf 'no_snapshot'
+    return
+  fi
+  if tick_last_no_source "$tick_file"; then
+    printf 'nothing_applicable'
     return
   fi
   if [ "$snap_age" -gt "$SNAPSHOT_STALE_S" ] || quota_freshness_stale "$tick_age" "$quota_age"; then
@@ -322,7 +345,7 @@ emit_inventory() {
   snap_age="$(age_of "$snap_m" "$now")"
   quota_age="$(age_of "$quota_m" "$now")"
   tick_age="$(tick_last_age "$quota_dir/tick-last.json" "$now")"
-  verdict="$(verdict_of "$snap_exists" "$snap_age" "$quota_age" "$tick_age")"
+  verdict="$(verdict_of "$snap_exists" "$snap_age" "$quota_age" "$tick_age" "$quota_dir/tick-last.json")"
   tick="$(last_tick)"
   host="$(hostname)"
   user="$(id -un)"

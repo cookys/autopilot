@@ -134,7 +134,7 @@ run_cc() {
       ANTHROPIC_BASE_URL="http://127.0.0.1:9" ANTHROPIC_AUTH_TOKEN="test-token" \
       AUTOPILOT_STAGE_EVENT_JS="${AUTOPILOT_STAGE_EVENT_JS:-$FAKE}" \
       "$@" \
-      "$SCRIPT" --no-verify-tip --runner cc-shim --pin-reason "test fixture" --model mini \
+      "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner cc-shim --pin-reason "test fixture" --model mini \
       --branch "$branch" --fleet-task "$TASK_ID" --prompt-file "$PROMPT" --context-window off \
       --timeout 60s) >"$out" 2>"$err"
   rc=$?
@@ -232,7 +232,7 @@ run_cc_prompt() {
       ANTHROPIC_BASE_URL="http://127.0.0.1:9" ANTHROPIC_AUTH_TOKEN="test-token" \
       AUTOPILOT_STAGE_EVENT_JS="${AUTOPILOT_STAGE_EVENT_JS:-$FAKE}" \
       "$@" \
-      "$SCRIPT" --no-verify-tip --runner cc-shim --pin-reason "test fixture" --model mini \
+      "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner cc-shim --pin-reason "test fixture" --model mini \
       --branch "$branch" --fleet-task "$TASK_ID" --prompt-file "$prompt_file" --context-window off \
       --timeout 60s) >"$out" 2>"$err"
   rc=$?

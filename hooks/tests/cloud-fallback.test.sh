@@ -65,7 +65,7 @@ hetero() {
   mkdir -p "$cap"
   (cd "$SBX" && env PATH="$bindir:$PATH" ENGINE_CAPABILITY_DIR="$cap" \
       ANTHROPIC_BASE_URL="http://127.0.0.1:9" ANTHROPIC_AUTH_TOKEN="FAKE-token-not-real" \
-      "$sdir/dispatch-hetero.sh" --no-verify-tip --runner cc-shim --model mini --branch "$branch" \
+      "$sdir/dispatch-hetero.sh" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner cc-shim --model mini --branch "$branch" \
       --prompt-file "$PROMPT" --context-window off "$@" 2>&1 < /dev/null) | grep '^{' | tail -n 1
 }
 

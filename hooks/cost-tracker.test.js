@@ -365,6 +365,16 @@ function hookSandbox(t, fleetSleep = 0) {
       p.on('exit', resolve);
       p.stdin.end(stdin);
     }),
+    // SubagentStop helpers: the payload the way Claude Code sends it (hook_event_name + transcript_path,
+    // which may be the main transcript or the ended agent's own file under <main minus .jsonl>/subagents/).
+    subInput: (over = {}) => JSON.stringify({ session_id: 'ct-unit', hook_event_name: 'SubagentStop', cwd: dir, transcript_path: main, ...over }),
+    substop: (stdin) => {
+      const r = spawnSync(process.execPath, [HOOK], { env, input: stdin, encoding: 'utf8' });
+      assert.equal(r.status, 0);
+      return r;
+    },
+    // Like stop() but without asserting on stderr (for the cache-read warning cases).
+    raw: (stdin = input) => spawnSync(process.execPath, [HOOK], { env, input: stdin, encoding: 'utf8' }),
   };
 }
 const rowOf = (r) => ({
@@ -606,4 +616,149 @@ test('hook: same size with a new mtime is read whole, main transcript and subage
   for (const f of files) { fs.writeFileSync(f, text('2')); fs.utimesSync(f, 1700000001, 1700000001); }
   sb.stop();
   assert.deepEqual(sb.rows().map((r) => [r.agent_id || null, r.turns]), [[null, 1], ['a1', 1], [null, 1], ['a1', 1]]);
+});
+
+// ── subcost1: SubagentStop books the ended agent's usage immediately ──
+
+test('subcost1: hooks.json wires cost-tracker.js for SubagentStop (red on the base)', () => {
+  const hooksJson = JSON.parse(fs.readFileSync(path.join(__dirname, 'hooks.json'), 'utf8'));
+  const groups = hooksJson.hooks.SubagentStop || [];
+  const entry = groups.flatMap((g) => g.hooks || []).find((h) => /hooks\/cost-tracker\.js/.test(h.command || ''));
+  assert.ok(entry, 'SubagentStop must run hooks/cost-tracker.js');
+  assert.match(entry.command, /--require=.*proc-preload\.js/, 'same proc-preload form as the Stop entry');
+  assert.equal(entry.timeout, 5);
+  assert.equal(entry.onFailure, 'continue');
+});
+
+test('subcost1: the main never Stops; each of two subagents finishing in turn books its own usage exactly once', (t) => {
+  const sb = hookSandbox(t);
+  const a = keyed('sa', u(11, 2, 111, 3));
+  const b = keyed('sb', u(22, 4, 222, 6));
+  fs.writeFileSync(sb.main, `${keyed('m1', u(5, 1, 55))}\n`); // present, but the main never Stops
+  fs.writeFileSync(sb.agent('a'), `${a}\n`);
+  const r1 = sb.substop(sb.subInput({ transcript_path: sb.agent('a') }));
+  assert.equal(r1.stderr, '');
+  let rows = sb.rows();
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].agent_id, 'a');
+  assert.equal(rows[0].sidechain, true);
+  assert.equal(rows[0].input_tokens, 11);
+  assert.equal(rows[0].output_tokens, 2);
+  assert.equal(rows[0].cache_read_tokens, 111);
+  assert.equal(rows[0].cache_write_tokens, 3);
+  assert.equal(rows[0].cost_usd, costOf({ model: 'claude-opus-4-8', input: 11, output: 2, cacheRead: 111, cacheWrite: 3 }));
+  // B's file appears when B finishes; its stop books exactly B's usage, no re-booking of A.
+  fs.writeFileSync(sb.agent('b'), `${b}\n`);
+  const r2 = sb.substop(sb.subInput({ transcript_path: sb.agent('b') }));
+  assert.equal(r2.stderr, '');
+  rows = sb.rows();
+  assert.equal(rows.length, 2);
+  assert.equal(rows[1].agent_id, 'b');
+  assert.equal(rows[1].input_tokens, 22);
+  // The main's turns stay with the mainline: no unattributed rows until the main Stops.
+  assert.ok(rows.every((x) => x.agent_id));
+});
+
+test('subcost1: after the subagent stops, the main Stop books the main turns; nothing is double-counted, a second Stop adds nothing', (t) => {
+  const sb = hookSandbox(t);
+  const a = keyed('sa', u(11, 2, 111, 3));
+  const b = keyed('sb', u(22, 4, 222, 6));
+  fs.writeFileSync(sb.main, `${keyed('m1', u(5, 1, 55))}\n`);
+  fs.writeFileSync(sb.agent('a'), `${a}\n`);
+  sb.substop(sb.subInput({ transcript_path: sb.agent('a') }));
+  fs.writeFileSync(sb.agent('b'), `${b}\n`);
+  sb.substop(sb.subInput({ transcript_path: sb.agent('b') }));
+  fs.appendFileSync(sb.main, `${keyed('m2', u(30, 6, 333, 9))}\n`);
+  sb.stop();
+  let rows = sb.rows();
+  // Per-item sum: A and B from the two SubagentStops, the main turns from the Stop (grouped by model).
+  assert.deepEqual(rows.map((r) => r.agent_id || null), ['a', 'b', null]);
+  assert.equal(rows.reduce((s, r) => s + r.turns, 0), 4);
+  assert.equal(rows.reduce((s, r) => s + r.input_tokens, 0), 5 + 11 + 22 + 30);
+  assert.equal(rows.reduce((s, r) => s + r.cache_read_tokens, 0), 55 + 111 + 222 + 333);
+  const n = rows.length;
+  sb.stop();
+  assert.equal(sb.rows().length, n, 'a second Stop adds nothing');
+  // The total equals a one-shot full re-read of all three files, split over the real event order.
+  const oneShot = [sb.main, sb.agent('a'), sb.agent('b')].reduce((s, f) => {
+    const agg = aggregateSince(parseAssistantTurns(fs.readFileSync(f, 'utf8')), 0);
+    return s + agg.deltas.reduce((x, d) => x + d.input, 0);
+  }, 0);
+  assert.equal(rows.reduce((s, r) => s + r.input_tokens, 0), oneShot);
+});
+
+test('subcost1: two SubagentStops running at once double-count nothing and drop nothing (final total checked)', async (t) => {
+  const sb = hookSandbox(t, 0.5);
+  const a = keyed('sa', u(11, 2, 111, 3));
+  const b = keyed('sb', u(22, 4, 222, 6));
+  fs.writeFileSync(sb.main, `${keyed('m1', u(5, 1, 55))}\n`);
+  fs.writeFileSync(sb.agent('a'), `${a}\n`);
+  fs.writeFileSync(sb.agent('b'), `${b}\n`);
+  const stdinA = sb.subInput({ transcript_path: sb.agent('a') });
+  const stdinB = sb.subInput({ transcript_path: sb.agent('b') });
+  await Promise.all([sb.stopAsync([], stdinA), sb.stopAsync([], stdinB)]);
+  let rows = sb.rows();
+  assert.equal(rows.reduce((s, r) => s + r.turns, 0), 2);
+  assert.equal(rows.reduce((s, r) => s + r.input_tokens, 0), 33);
+  assert.deepEqual(rows.map((r) => r.agent_id).sort(), ['a', 'b']);
+  // A late third stop adds nothing: whatever the race left was picked up, not re-added.
+  sb.substop(sb.subInput({ transcript_path: sb.agent('b') }));
+  rows = sb.rows();
+  assert.equal(rows.reduce((s, r) => s + r.input_tokens, 0), 33);
+  assert.equal(rows.reduce((s, r) => s + r.turns, 0), 2);
+});
+
+test('subcost1: a SubagentStop whose subagent path has no mainline transcript writes nothing', (t) => {
+  const sb = hookSandbox(t);
+  const orphanDir = path.join(sb.dir, 'orphan.jsonl', 'subagents');
+  fs.mkdirSync(orphanDir, { recursive: true });
+  const orphan = path.join(orphanDir, 'agent-x.jsonl');
+  fs.writeFileSync(orphan, `${keyed('sx', u(10, 1, 100))}\n`);
+  const r = sb.substop(sb.subInput({ transcript_path: orphan }));
+  assert.equal(r.stderr, '');
+  assert.equal(sb.rows().length, 0);
+  assert.ok(!fs.existsSync(path.join(sb.cursorDir, 'ct-unit.json')), 'no cursor is written');
+});
+
+test('subcost1: SubagentStop prints no cache-read warning and moves no cache_read_warned; the next Stop does', (t) => {
+  const sb = hookSandbox(t);
+  sb.env.AUTOPILOT_COST_TRACKER_CACHE_READ_WARN = '1000000';
+  const cursorFile = path.join(sb.cursorDir, 'ct-unit.json');
+  // A main turn under the threshold, booked by an ordinary Stop (quiet).
+  fs.writeFileSync(sb.main, `${keyed('m1', u(5, 1, 100))}\n`);
+  let r = sb.raw();
+  assert.equal(r.status, 0);
+  assert.equal(r.stderr, '');
+  // The subagent's cumulative read crosses the threshold: its stop books it, stays quiet, moves no threshold.
+  fs.writeFileSync(sb.agent('a'), `${keyed('sa', u(11, 2, 5000000, 3))}\n`);
+  r = sb.substop(sb.subInput({ transcript_path: sb.agent('a') }));
+  assert.equal(r.stderr, '', 'SubagentStop prints no warning');
+  const cursorMid = JSON.parse(fs.readFileSync(cursorFile, 'utf8'));
+  assert.equal(cursorMid.cache_read_warned, undefined, 'the warned threshold is left for the next Stop');
+  // The next Stop (a new main turn) warns as usual and records the doubled threshold.
+  fs.appendFileSync(sb.main, `${keyed('m2', u(30, 6, 50))}\n`);
+  r = sb.raw();
+  assert.equal(r.status, 0);
+  assert.match(r.stderr, /cost-tracker: session ct-unit has read 5,000,150 cache tokens/);
+  const cursorAfter = JSON.parse(fs.readFileSync(cursorFile, 'utf8'));
+  assert.equal(cursorAfter.cache_read_warned, 4000000, 'warned at the threshold, doubled while the sum keeps passing');
+});
+
+test('subcost1: an unfinished final line of the subagent file is not counted this time; the next stop picks it up once', (t) => {
+  const sb = hookSandbox(t);
+  fs.writeFileSync(sb.main, `${keyed('m1', u(5, 1, 55))}\n`);
+  const l1 = keyed('sa1', u(10, 1, 100));
+  const l2 = keyed('sa2', u(20, 2, 200));
+  const cut = l2.length - 12;
+  fs.writeFileSync(sb.agent('a'), `${l1}\n${l2.slice(0, cut)}`); // last line half written, no trailing newline
+  sb.substop(sb.subInput({ transcript_path: sb.agent('a') }));
+  let rows = sb.rows();
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].input_tokens, 10, 'the unfinished line is not counted yet');
+  fs.appendFileSync(sb.agent('a'), `${l2.slice(cut)}\n`);
+  sb.substop(sb.subInput({ transcript_path: sb.agent('a') }));
+  rows = sb.rows();
+  assert.equal(rows.length, 2);
+  assert.equal(rows[1].input_tokens, 20, 'the completed line is picked up');
+  assert.equal(rows.reduce((s, x) => s + x.turns, 0), 2, 'and exactly once');
 });

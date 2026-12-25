@@ -94,7 +94,7 @@ function stemFromCommand(cmd) {
 const MULTIPLEXER_EVENT_TABLE = {
   UserPromptSubmit: [], // batch-E teardown (2026-12-25) emptied the table; the idle registration was removed (01M9V94HT5PSXH5PH9X1P428SF). The key stays so a re-added registration expands to the same (empty) membership.
   PreToolUse: [
-    'branch-protection', 'exec-boundary', 'commit-secret-scan', 'large-file-warner',
+    'branch-protection', 'exec-boundary', 'commit-secret-scan',
     'dispatch-model-guard',
   ],
   PostToolUse: [

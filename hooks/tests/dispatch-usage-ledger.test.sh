@@ -83,7 +83,7 @@ run_hetero() {
   RC=0
   OUT="$(cd "$SBX" && timeout 90 env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
       CCSHIM_STUB_ARGV_FILE="$HARGV" CCSHIM_STUB_ENVELOPE="$env_text" PATH="$BINDIR:$PATH" \
-      "$@" "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner cc-shim --model MiniMax-M3 \
+      "$@" "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner cc-shim --model MiniMax-M3 \
       --prompt-file "$PROMPT" --context-window off --branch "feat/ledger-$RANDOM$RANDOM" 2>"$TEST_TMP/hetero.err")" || RC=$?
 }
 reset_rows

@@ -8,8 +8,8 @@ depth0-recursive-delete	autopilot	無	2026-12-23	2027-01-16	1	0	autopilot	hook	h
 depth0-secret-print	autopilot	01M7KW98HVPK9B9Y73DTDFP251	2026-12-23	2027-01-06	1	1	autopilot	hook	hooks/depth0-delegate-gate.js
 depth0-tmux-server	autopilot	01M9RRCQKPACQR749D8V118C4N	2026-12-23	2027-01-16	1	0	autopilot	hook	hooks/depth0-delegate-gate.js
 dispatch-model-guard	autopilot		2026-12-19	2027-01-16	1	0	autopilot	hook	hooks/dispatch-model-guard.js
+exam-material	autopilot	01MAMPAH2085MP3ZNQFBYG3AG0	2026-12-25	2027-01-08	1	0	autopilot	script	scripts/lib/exam-material.js
 exec-boundary	autopilot	01MAKP7V4X40WFAHKSXPHECZT1	2026-12-19	2027-01-16	1	0	autopilot	hook	hooks/exec-boundary.js
-large-file-warner	autopilot		2026-12-19	2027-01-16	1	0	autopilot	hook	hooks/large-file-warner.js
 model-dyno-render-row-gate	llm-playground	01MA8YFP3D6P5D831R8M7ZXS5X	2026-12-20	2027-01-03	1	0	llm-playground	script	scripts/dashboard/render_row_gate.py
 native-msg-record	autopilot		2026-12-19	2027-01-02	1	1	autopilot	hook	hooks/native-msg-record.js
 pii-read-guard	autopilot		2026-12-19	2027-01-16	1	0	autopilot	hook	hooks/pii-read-guard.js

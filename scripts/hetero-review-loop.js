@@ -757,7 +757,7 @@ function openCapFollowupTicket({ phase, generation, decisions, flags }) {
     return { error: `fleet dispatch failed: ${res.error.message || String(res.error)}` };
   }
   if (res.status !== 0) {
-    const detail = String(res.stderr || res.stdout || '').trim();
+    const detail = spawnFailureDetail(res);
     return { error: `fleet dispatch exited ${res.status}${detail ? `: ${detail.split('\n')[0].slice(0, 300)}` : ''}` };
   }
   const out = String(res.stdout || '').trim();
@@ -904,13 +904,32 @@ function extractFindings(seatId, findingsText, seenFindingIds = new Set()) {
   });
 }
 
+// One short line describing a failed spawnSync result, for error messages. On ENOBUFS (output
+// over maxBuffer) the child is killed with status null, stderr empty, and stdout holding the whole
+// overflow — echoing stdout is how a 67 MB record file happened. So: the spawn error's code and
+// message, then the first 500 chars of trimmed stderr, then the exit code or signal. Never stdout.
+function spawnFailureDetail(res) {
+  const r = res || {};
+  const parts = [];
+  if (r.error) {
+    const code = r.error.code ? `${r.error.code}: ` : '';
+    parts.push(`${code}${r.error.message || String(r.error)}`);
+  }
+  const stderr = String(r.stderr == null ? '' : r.stderr).trim();
+  if (stderr) parts.push(stderr.slice(0, 500));
+  if (parts.length === 0) {
+    parts.push(r.status != null ? `exit code ${r.status}` : (r.signal ? `signal ${r.signal}` : 'spawn failed with no detail'));
+  }
+  return parts.join(' ').replace(/\s+/g, ' ').trim();
+}
+
 function runGitRevParse(branch, repoRoot) {
   const res = spawnSync('git', ['rev-parse', branch], {
     encoding: 'utf8',
     cwd: repoRoot || process.cwd(),
   });
   if (res.status !== 0 || !res.stdout) {
-    throw new Error(`git rev-parse ${branch} failed: ${res.stderr || res.stdout}`);
+    throw new Error(`git rev-parse ${branch} failed: ${spawnFailureDetail(res)}`);
   }
   return res.stdout.trim();
 }
@@ -929,7 +948,7 @@ function runGitDiff(base, head, repoRoot, excludes = []) {
     maxBuffer: 64 * 1024 * 1024,
   });
   if (res.status !== 0) {
-    throw new Error(`git diff ${base}..${head} failed: ${res.stderr || res.stdout}`);
+    throw new Error(`git diff ${base}..${head} failed: ${spawnFailureDetail(res)}`);
   }
   return res.stdout;
 }

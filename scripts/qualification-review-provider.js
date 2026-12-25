@@ -1631,6 +1631,9 @@ function callCliOnce(kind, bin, model, effort, timeoutMs, prompt, env = process.
         ANTHROPIC_BASE_URL: `http://127.0.0.1:${examSandbox.PROXY_PORT}`,
         ANTHROPIC_AUTH_TOKEN: proxy.fakeKey,
         ANTHROPIC_CUSTOM_MODEL_OPTION: model,
+        // auto-update off: no user settings are read inside the seal
+        // (Fleet-Task 01MAD3WH9H4FGKWFCME0H944AR).
+        DISABLE_AUTOUPDATER: '1',
       };
       const lane = String(process.env.QRP_LANE || '').trim();
       if (lane) env.ANTHROPIC_CUSTOM_HEADERS = `x-lane: ${lane}`;

@@ -236,7 +236,7 @@ function runDispatch(railPath, w, extraEnv, args) {
   // runs the rail from the clone for the same reason.
   const res = cp.spawnSync('bash', [
     railPath,
-    '--no-verify-tip',
+    '--no-verify-tip', '--no-verify-reason', 'test-stub-scores-own-output',
     '--no-campaign',
     '--context-window', 'off',
     '--scaffold-tier', 'off',
@@ -790,7 +790,7 @@ function runDispatchIntake(railPath, w, extraArgs) {
   // checkout (the dispatch clone); --intake-repo-root names the hook's intake root.
   const res = cp.spawnSync('bash', [
     railPath,
-    '--no-verify-tip',
+    '--no-verify-tip', '--no-verify-reason', 'test-stub-scores-own-output',
     '--no-campaign',
     '--context-window', 'off',
     '--scaffold-tier', 'off',
@@ -966,7 +966,7 @@ function waitUntil(pred, ms) {
 function spawnDispatch(railPath, w, extraEnv, args) {
   const child = cp.spawn('bash', [
     railPath,
-    '--no-verify-tip',
+    '--no-verify-tip', '--no-verify-reason', 'test-stub-scores-own-output',
     '--no-campaign',
     '--context-window', 'off',
     '--scaffold-tier', 'off',
@@ -1212,7 +1212,7 @@ setTimeout(() => process.exit(0), 60000);
   const lane = laneArgs(w);
   const child = cp.spawn('bash', [
     HETERO,
-    '--no-verify-tip', '--no-campaign', '--context-window', 'off', '--scaffold-tier', 'off', '--skill-mode', 'off',
+    '--no-verify-tip', '--no-verify-reason', 'test-stub-scores-own-output', '--no-campaign', '--context-window', 'off', '--scaffold-tier', 'off', '--skill-mode', 'off',
     '--timeout', '20s', '--prompt-file', w.prompt,
     '--runner', 'grok', '--pin-reason', 'test fixture', '--model', 'grok-4.5', '--effort', 'low',
     '--fleet-task', TASK, '--repo-root', w.repo, '--worktree-parent', w.worktrees,

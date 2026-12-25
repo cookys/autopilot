@@ -22,6 +22,9 @@
 #   (f) claude-native stub + background dispatch → status committed (the cnative arm's
 #       $(cnative_account_state) needs account_layer_state across the boundary; without
 #       it the child reports "account registry not usable" and no worker starts)
+#   (g) static-audit negative control: a copy whose declare -f list drops the three
+#       scope-memory helpers run_worker calls turns (d) red naming exactly them
+#       (01MAMZ6M6HPM97Y6FGMZVQ1KW1: without them the memory cap dies mid-worker-start)
 #
 # Sandbox everything: throwaway HOME, throwaway repo, stub engines, no network, no live LLM.
 . "$(dirname "$0")/lib.sh"
@@ -91,7 +94,7 @@ run_dispatch() { # <script> <run-id> <stub> [extras...]
   bash "$LEDGER_SH" init --ledger "$LEDGER" >/dev/null
   (
     cd "$SBX" && DISPATCH_HEARTBEAT_SECS=1 bash "$script" \
-      --no-verify-tip --branch "feat/$run_id" --prompt-file "$PROMPT" \
+      --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch "feat/$run_id" --prompt-file "$PROMPT" \
       --runner codex --model gpt-5.3-codex-spark --codex-bin "$stub" \
       --ledger "$LEDGER" --run-id "$run_id" --stage implement \
       "$@" > "$TEST_TMP/$run_id.out" 2> "$TEST_TMP/$run_id.err"
@@ -203,7 +206,12 @@ BEGIN {
     while ((rc = getline line < f) > 0) {
       ln++
       if (match(line, /^[A-Za-z_][A-Za-z0-9_]*[ \t]*\(\)[ \t]*\{/)) {
-        fn = line; sub(/[ \t]*\(\)[ \t]*\{$/, "", fn)
+      # A def line may carry a trailing comment (run_worker, emit, reap_container do):
+      # the name ends at "()", everything from "{" on is def-line noise. Anchoring the
+      # strip at end-of-line registered those functions under their whole def line and
+      # never expanded them — the worker path was invisible to this audit and the
+      # scope-memory helpers slipped through uncarried (01MAMZ6M6HPM97Y6FGMZVQ1KW1).
+      fn = line; sub(/[ \t]*\(\)[ \t]*\{.*/, "", fn)
         if (!(fn in DEFFILE)) { DEFFILE[fn] = f; DEFLINE[fn] = ln; ORDER[++nfn] = fn }
         if (line ~ /}[ \t]*$/) { BODY[fn] = BODY[fn] line "\n"; fn = "" }  # one-liner
         continue
@@ -288,6 +296,18 @@ _wt_note_safe_remove_ms|scripts/lib/worktree-reap.sh:340|called only by _wt_safe
 _wt_safe_remove_batch|scripts/lib/worktree-reap.sh:368|real callers _wt_budget_reconcile_and_count (15235) and reap_worktree_minimal (734) hang off the parent-only reap path
 _wt_branch_checked_out|scripts/lib/worktree-reap.sh:743|called only by _wt_finish_minimal_reap (777)
 _wt_finish_minimal_reap|scripts/lib/worktree-reap.sh:763|callers local_busy_next_retry (9836) and abort_dispatch (16547) are parent-only
+usage|scripts/dispatch-hetero.sh:2972|prints the script's own header comment; real calls are parent CLI-error paths, the child-run mentions are comments/heredoc tokens (21848)
+_detach_chain_successor_exit_sidecar|scripts/dispatch-hetero.sh:2658|only caller is cleanup (2809), itself parent-only (row above); the child arms no successor-exit sidecar chain
+_gc_lower|scripts/lib/gitconfig-containment.sh:51|emit re-sources the lib at the call site (dispatch-hetero.sh:3796) before the family runs, so the child has it without it crossing
+gitconfig_key_on_denylist|scripts/lib/gitconfig-containment.sh:55|emit re-sources the lib at the call site (dispatch-hetero.sh:3796)
+_gc_write_projection|scripts/lib/gitconfig-containment.sh:104|emit re-sources the lib at the call site (dispatch-hetero.sh:3796)
+_gc_values_blob|scripts/lib/gitconfig-containment.sh:136|emit re-sources the lib at the call site (dispatch-hetero.sh:3796)
+_gc_diff_keys|scripts/lib/gitconfig-containment.sh:147|emit re-sources the lib at the call site (dispatch-hetero.sh:3796)
+_gc_allowlist_file|scripts/lib/gitconfig-containment.sh:173|emit re-sources the lib at the call site (dispatch-hetero.sh:3796)
+_gc_allowed_keys|scripts/lib/gitconfig-containment.sh:176|emit re-sources the lib at the call site (dispatch-hetero.sh:3796)
+_gc_project_without|scripts/lib/gitconfig-containment.sh:195|emit re-sources the lib at the call site (dispatch-hetero.sh:3796)
+gitconfig_containment_restore|scripts/lib/gitconfig-containment.sh:206|emit re-sources the lib at the call site (dispatch-hetero.sh:3796)
+_gc_values_keys|scripts/lib/gitconfig-containment.sh:261|emit re-sources the lib at the call site (dispatch-hetero.sh:3796)
 "
 audit_detach_functions() { # <dispatch-hetero.sh> → rc 0 when nothing non-exempt is missing
   local out rc
@@ -400,6 +420,28 @@ else
   printf 'SKIP (f): bwrap/unprivileged-userns unavailable on this kernel; the cnative preflight refuses before detach (runs on bwrap-capable hosts)\n'
 fi
 
+
+# =========================================================================================
+# (g) static-audit negative control: a copy of the script whose declare -f list drops the
+#     scope-memory helpers run_worker calls in the child turns (d) red naming exactly
+#     them (01MAMZ6M6HPM97Y6FGMZVQ1KW1 — the memory cap must cross the setsid boundary
+#     with the worker that arms it, and the audit is what pins that).
+# =========================================================================================
+MUTANT3="$TEST_TMP/mutant-scope-memory"
+mkdir -p "$MUTANT3/scripts"
+for e in "$REPO_ROOT"/*; do [ "${e##*/}" = scripts ] || ln -s "$e" "$MUTANT3/${e##*/}"; done
+for e in "$REPO_ROOT"/scripts/*; do
+  [ "${e##*/}" = dispatch-hetero.sh ] || ln -s "$e" "$MUTANT3/scripts/${e##*/}"
+done
+cp "$SCRIPT" "$MUTANT3/scripts/dispatch-hetero.sh"
+MUTANT3_SCRIPT="$MUTANT3/scripts/dispatch-hetero.sh"
+grep -qE '^    declare -f _scope_memory_resolve ' "$MUTANT3_SCRIPT" || fail "negative control setup: mutated copy does not carry the scope-memory declare -f line"
+sed -i 's/^    declare -f _scope_memory_resolve .*$/    declare -f 2>\/dev\/null || true/' "$MUTANT3_SCRIPT"
+grep -qE '^    declare -f _scope_memory_resolve ' "$MUTANT3_SCRIPT" && fail "negative control setup: sed did not drop the scope-memory helpers from the declare -f list"
+AUDIT_OUT="$(audit_detach_functions "$MUTANT3_SCRIPT" 2>&1)" && fail "static-audit negative control: dropping the scope-memory helpers must turn the audit red"
+for sfn in scope_memory_args_into scope_memory_bus_prefix_into scope_memory_wrap_prepare scope_memory_read_oom_kills; do
+  printf '%s\n' "$AUDIT_OUT" | grep -q "^MISSING $sfn " || fail "static-audit negative control: red output must name $sfn, got: $AUDIT_OUT"
+done
 
 # --- reap the worktrees the detached runs kept ---
 for wt in "${LEAKED_WTS[@]}"; do

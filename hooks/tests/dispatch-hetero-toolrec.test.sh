@@ -123,7 +123,7 @@ run_case() {
   RC=0
   OUT="$(cd "$SBX" && timeout 90 env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
       CCSHIM_STUB_ENVELOPE="$EN1" PATH="$bindir:$PATH" \
-      "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner cc-shim --pin-reason "test fixture" --model MiniMax-M3 \
+      "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner cc-shim --pin-reason "test fixture" --model MiniMax-M3 \
       --prompt-file "$PROMPT" --context-window off --branch "$branch" 2>"$TEST_TMP/stderr")" || RC=$?
 }
 

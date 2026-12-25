@@ -340,6 +340,9 @@ fire_w() {  # run the hook without the env T2 pin; prints the exit code
   printf '%s' "$PAYLOAD" | env -u AUTOPILOT_CONTEXT_BUDGET_T2 node "$BUDGET" >/dev/null 2>"$TMP/fire.err"; echo $?
 }
 t2fired() { node -e 'const s=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write((s.landFire&&(s.landFire.T2||s.landFire.t2))?"yes":"no")' "$STATE" 2>/dev/null || echo no; }
+# A prompt below the seat's land T2 (soft/hard trigger) keys its fire to landFire.soft with thr = the
+# threshold actually used; landFire.T2/t2 stay unset for it. $1 = expected thr.
+t2softfired() { node -e 'const s=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const f=s.landFire||{};process.stdout.write(f.soft&&f.soft.thr===+process.argv[2]&&!(f.T2||f.t2)?"yes":"no")' "$STATE" "${1:-0}" 2>/dev/null || echo no; }
 set_window() {  # $1 = window size of the live file
   node -e 'const f=process.argv[1],j=JSON.parse(require("fs").readFileSync(f,"utf8"));j.context_window.context_window_size=+process.argv[2];require("fs").writeFileSync(f,JSON.stringify(j))' "$LIVE/context/$SID.json" "$1"
 }
@@ -362,7 +365,7 @@ reset; use_context 272000
 rc="$(fire_w)"; [ "$rc" = 0 ] && [ "$(t2fired)" = yes ] && ok "(n4) autoCompactWindow 320k seat at 272k: T2 fires" || bad "(n4) rc=$rc fired=$(t2fired)"
 rm -f "$TMP/home/.autopilot/config.json"
 reset; use_context 269000
-rc="$(fire_w)"; [ "$rc" = 0 ] && [ "$(t2fired)" = yes ] && has "$(cat "$TMP/fire.err")" 'threshold 260k' && ok "(n4c) autoCompactWindow 320k seat at 269k (default hard_trigger 260k): T2 fires at 260k" || bad "(n4c) rc=$rc fired=$(t2fired) err=$(cat "$TMP/fire.err")"
+rc="$(fire_w)"; [ "$rc" = 0 ] && [ "$(t2softfired 260000)" = yes ] && has "$(cat "$TMP/fire.err")" 'threshold 260k' && ok "(n4c) autoCompactWindow 320k seat at 269k (default hard_trigger 260k): below-land-T2 prompt recorded in landFire.soft (thr 260k), no landFire.T2" || bad "(n4c) rc=$rc soft=$(t2softfired 260000) err=$(cat "$TMP/fire.err")"
 reset; use_context 272000; printf '{"context_budget":{"t2_ratio":0.5}}\n' > "$TMP/home/.autopilot/config.json"
 rc="$(fire_w)"; [ "$rc" = 0 ] && [ "$(t2fired)" = yes ] && ok "(n5) context_budget.t2_ratio is read (0.5 of 320k = 160k)" || bad "(n5) rc=$rc"
 reset; use_context 150000
@@ -376,7 +379,7 @@ printf '{"context_budget":{"hard_trigger":0}}\n' > "$TMP/home/.autopilot/config.
 reset; use_context 269000; rc="$(fire_w)"; [ "$rc" = 0 ] && [ "$(t2fired)" = no ] && ok "(n7a) per-model autoCompactWindow 320k at 269k (hard_trigger off): below the capped 270k, no T2" || bad "(n7a) rc=$rc"
 reset; use_context 272000; rc="$(fire_w)"; [ "$rc" = 0 ] && [ "$(t2fired)" = yes ] && ok "(n7) per-model autoCompactWindow 320k at 272k: T2 fires" || bad "(n7) rc=$rc"
 rm -f "$TMP/home/.autopilot/config.json"
-reset; use_context 269000; rc="$(fire_w)"; [ "$rc" = 0 ] && [ "$(t2fired)" = yes ] && has "$(cat "$TMP/fire.err")" 'threshold 260k' && ok "(n7b) per-model autoCompactWindow 320k at 269k (default hard_trigger 260k): T2 fires at 260k" || bad "(n7b) rc=$rc fired=$(t2fired) err=$(cat "$TMP/fire.err")"
+reset; use_context 269000; rc="$(fire_w)"; [ "$rc" = 0 ] && [ "$(t2softfired 260000)" = yes ] && has "$(cat "$TMP/fire.err")" 'threshold 260k' && ok "(n7b) per-model autoCompactWindow 320k at 269k (default hard_trigger 260k): below-land-T2 prompt recorded in landFire.soft (thr 260k), no landFire.T2" || bad "(n7b) rc=$rc soft=$(t2softfired 260000) err=$(cat "$TMP/fire.err")"
 rm -f "$TMP/claude/settings.json" "$TMP/home/.autopilot/config.json"
 
 # (o) store freshness: an old valid store note does not land a newer fire (one canonical handoff = the store)

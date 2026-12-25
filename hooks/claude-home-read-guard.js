@@ -329,6 +329,9 @@ function substSuffixProtected(right) {
   for (const seg of r.split('/')) {
     if (!seg) continue;
     if (/[${]/.test(seg)) return true;
+    // Without dotglob a bare `*`/`**` never matches a dot-name, so it cannot reach `.claude`;
+    // every other pattern (`.c*`, `.[c]laude`, `?claude`, …) keeps the conservative match.
+    if ((seg === '*' || seg === '**') && !cmdDotglob) continue;
     const saved = globShellDots;
     globShellDots = false;
     try { if (globSegMatches(seg, '.' + 'claude')) return true; } finally { globShellDots = saved; }
@@ -363,9 +366,17 @@ function leadingExpansionProtected(text) {
   if (m[1] === '$HOME' || m[1] === '${HOME}') return false;
   const homeExpr = HOME_EXPR_RE.test(m[1]);
   if (!homeExpr && !/^\$[A-Za-z_][A-Za-z0-9_]*$/.test(m[1]) && !/^\$\{[A-Za-z_][A-Za-z0-9_]*\}$/.test(m[1]) && !substForm(m[1])) return false;
+  // Without dotglob a bare `*`/`**` never matches a dot-name — unless the leading variable is one
+  // this text assigned the config dir (cfgDirVars): its wildcard then really lists the entries.
+  const leadingVar = homeExpr ? null : (/^\$\{?([A-Za-z_][A-Za-z0-9_]*)/.exec(m[1]) || [])[1] || null;
+  const cfgVar = Boolean(leadingVar) && (leadingVar === 'CLAUDE_CONFIG_DIR' || cfgDirVars.has(leadingVar));
   for (const seg of String(text).slice(m[0].length).split('/')) {
     if (!seg || /[$`{]/.test(seg)) continue;
     if (!HAS_GLOB.test(seg) && !homeExpr) continue;
+    if (seg === '*' || seg === '**') {
+      if (cfgVar) return true;
+      if (!homeExpr && !cmdDotglob) continue;
+    }
     const saved = globShellDots;
     globShellDots = false;
     try { if (globSegMatches(seg, '.' + 'claude')) return true; } finally { globShellDots = saved; }
@@ -1240,6 +1251,50 @@ let globShellDots = true;
 // that assemble a command, or shell options set in a way the text does not show; the real boundary is the sandbox.
 // A command that turns on dotglob (shopt / set -o / SHELLOPTS / BASHOPTS) makes a bare `*` match dot-names.
 let cmdDotglob = false;
+// Variables the text being judged assigns a protected config dir: an assignment word (`D=…`, with or
+// without `export`/`local`/`readonly`/`declare`) whose right side — quotes and backslashes dropped —
+// names the config dir, a `for` loop variable whose value list names it, or a re-hand (`E=$D`) from a
+// name already here. Cleared with cmdDotglob at the start of each judgment. While a name is here, a
+// path-leading expansion of it keeps its bare `*`/`**` segments fail closed (leadingExpansionProtected),
+// because the wildcard then really lists the config dir's entries.
+const cfgDirVars = new Set();
+const PROJECT_WORKTREES_RE = new RegExp('(?<=[^\\s/~}]/)\\.' + 'claude/worktrees(?=/|$)', 'g');
+function cfgDirVarRefs(rhs) {
+  return [...String(rhs).matchAll(/\$(?:\{([A-Za-z_][A-Za-z0-9_]*)|([A-Za-z_][A-Za-z0-9_]*))/g)].map((m) => m[1] || m[2]);
+}
+// A project's own `<repo>/.claude/worktrees/...` is not the config dir; `..` could climb out of it, so then nothing is dropped.
+function namesCfgDir(value) {
+  const v = String(value);
+  if (/\bCLAUDE_CONFIG_DIR\b/.test(v)) return true;
+  // The seat's own home is not a project: a path right under it keeps its name.
+  const underHome = (at) => /\$HOME\/$/.test(v.slice(0, at)) || (process.env.HOME && v.slice(0, at).endsWith(`${process.env.HOME.replace(/\/+$/, '')}/`));
+  return (v.includes('..') ? v : v.replace(PROJECT_WORKTREES_RE, (m, at) => (underHome(at) ? m : ''))).includes('.' + 'claude');
+}
+function collectCfgDirVars(command) {
+  const text = String(command || '');
+  if (!text.includes('=') && !/\bfor\b/.test(text)) return;
+  const clean = (v) => v.replace(/['"\\]/g, '');
+  const assigns = [];
+  for (const raw of text.split(/[\s;&|()]+/)) {
+    const a = /^([A-Za-z_][A-Za-z0-9_]*)\+?=(.*)$/s.exec(clean(raw));
+    if (a) assigns.push([a[1], a[2]]);
+  }
+  // The same assignments as whole shell words: quoted parts with spaces, `$(…)`, `(…)` and what follows them.
+  for (const m of text.matchAll(/(?<![A-Za-z0-9_-])([A-Za-z_][A-Za-z0-9_]*)\+?=((?:"[^"]*"|'[^']*'|`[^`]*`|\$?\([^)]*\)|\\.|[^\s;&|()"'`\\])+)/g)) assigns.push([m[1], clean(m[2])]);
+  // `for D in <list>`: the whole list is one value, so a re-hand (`for E in $D`) is followed like an assignment.
+  for (const m of text.matchAll(/\bfor\s+([A-Za-z_][A-Za-z0-9_]*)\s+in\s+([^;\n]*)/g)) assigns.push([m[1], clean(m[2])]);
+  // `D=$(echo <dir>)`: the split above cuts the value at the parenthesis, so the substitution text is read whole.
+  for (const m of text.matchAll(/(?<![A-Za-z0-9_-])([A-Za-z_][A-Za-z0-9_]*)\+?=["']?(?:\$\(|`)([^)`]*)/g)) assigns.push([m[1], clean(m[2])]);
+  // `E=$D` re-hands a listed name to a new one; chains (`F=$E`) need the fixpoint.
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const [n, rhs] of assigns) {
+      if (cfgDirVars.has(n)) continue;
+      if (namesCfgDir(rhs) || cfgDirVarRefs(rhs).some((v) => cfgDirVars.has(v))) { cfgDirVars.add(n); grew = true; }
+    }
+  }
+}
 const DOTGLOB_RE = /(?:\bshopt\b[^;\n&|]*\s-s\b[^;\n&|]*\bdotglob\b|\bset\b[^;\n&|]*-o\s+dotglob\b|\bbash\b[^;\n&|]*\s-[A-Za-z]*O\s+dotglob\b|\b(?:SHELLOPTS|BASHOPTS)=[^\s;]*dotglob)/;
 // The shell drops quotes and backslashes before it reads the option name ('dotglob', dot"glob", $'dotglob'), so the
 // text is also tested without them.
@@ -3570,9 +3625,10 @@ function redirectScriptDecision(segment, here, depth, deadline, fullCommand) {
 }
 function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_EXPAND_TIMEOUT_MS, forceComposed = false) {
   // Latch dotglob from the outer text before judging substitutions, so a glob inside $(...) sees it.
-  if (depth === 0) { cmdDotglob = false; fnDefsAtDepth0 = null; payload.scriptSeen = new Map(); redefinedNames = new Set(); }
+  if (depth === 0) { cmdDotglob = false; cfgDirVars.clear(); fnDefsAtDepth0 = null; payload.scriptSeen = new Map(); redefinedNames = new Set(); }
   noteRedefinitions(String(command || ''));
   if (dotglobOn(command)) cmdDotglob = true;
+  collectCfgDirVars(command);
   // Function bodies defined in THIS text, collected once: a call of the name is re-judged against its body
   // (grok review fn-consumer-skips-pattern, 01MA2PNGPK87CS0JBGD2CXVKJ3). Definitions do not run, so the
   // definition segment itself is skipped; the body is judged at the call site, composed when a consumer
@@ -4205,6 +4261,7 @@ function deny(p, extra = '', tag = '') {
 function handle(payload) {
   if (payload?.hook_event_name !== 'PreToolUse') return null;
   cmdDotglob = false;
+  cfgDirVars.clear();
   lstatByPath.clear();
   statByPath.clear();
   resolvedByPathKey.clear();

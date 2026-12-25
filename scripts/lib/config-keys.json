@@ -1059,6 +1059,19 @@
       "kind": "env",
       "audience": "internal",
       "doc": "references/hetero-dispatch.md",
+      "name": "AUTOPILOT_OUTBOUND_HOST_NAMES",
+      "class": "path_seam",
+      "default": null,
+      "readers": [
+        "scripts/lib/outbound-secret-scan.js"
+      ],
+      "relates": [],
+      "note": "Host-name backstop list for the outbound scan's --host-facts (one name per line, '#' comments, not tracked): whole-word, case-insensitive; names it does not list pass, and a name in a /home/<n>/ or /fast/<n>/ worktree path warns instead of hitting (a hit under =strict)."
+    },
+    {
+      "kind": "env",
+      "audience": "internal",
+      "doc": "references/hetero-dispatch.md",
       "name": "AUTOPILOT_REVIEW_BASE",
       "class": "plumbing",
       "default": "develop, origin/develop, main, origin/main, master (first that resolves)",
@@ -2442,6 +2455,19 @@
       "note": "Timeout in ms for the fleet call that writes a dispatch ending line to the parent Fleet-Task; on timeout the hook swallows it and exits 0. Tests shorten it."
     },
     {
+      "name": "AUTOPILOT_AP_SCAN",
+      "kind": "env",
+      "audience": "internal",
+      "class": "path_seam",
+      "default": null,
+      "readers": [
+        "src/status/residue.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Absolute path of the ap-scan binary for the read-only residue scan in src/status/residue.js. When unset or not an executable absolute path, residue looks for ap-scan beside the realpath of fleet on PATH, then bin/native/ap-scan, and otherwise runs the node sweep."
+    },
+    {
       "name": "AUTOPILOT_FLEET_BIN",
       "kind": "env",
       "audience": "internal",
@@ -3716,6 +3742,19 @@
       "note": "Hours of recent on-disk activity that keep a clean worktree out of every removal path (default 24); 0 turns it off for fixtures that age nothing."
     },
     {
+      "name": "AUTOPILOT_RESIDUE_SWEEP",
+      "kind": "env",
+      "audience": "internal",
+      "class": "path_seam",
+      "default": null,
+      "readers": [
+        "src/status/residue.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Path of repo-residue-sweep.js that the watcher hands to the ap-scan binary so printed commands carry an absolute script path."
+    },
+    {
       "name": "AUTOPILOT_AGY_FILE_FALLBACK",
       "kind": "env",
       "audience": "user",
@@ -4489,6 +4528,18 @@
       "default": null,
       "readers": [
         "scripts/load-endpoints-env.sh"
+      ],
+      "doc": null,
+      "relates": []
+    },
+    {
+      "name": "AUTOPILOT_EXAM_MATERIAL_PATHS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "path_seam",
+      "default": "~/.config/autopilot/exam-material-paths.json",
+      "readers": [
+        "scripts/lib/exam-material.js"
       ],
       "doc": null,
       "relates": []
@@ -13388,6 +13439,38 @@
       "relates": [],
       "type": "string",
       "note": "Optional read-only batch command for safe-delete root-process checks. It receives symlink-resolved absolute directory paths NUL-separated on stdin (at most 200 per invocation, 20 s timeout) and answers one JSON line per directory in input order: {\"v\":1,\"path\":\"...\",\"state\":\"in_use|clear|unknown\",\"users\":[{\"pid\":1,\"comm\":\"x\"}],\"reason\":\"\"}. Any non-zero exit, timeout, line-count mismatch, invalid JSON, or path mismatch makes the whole batch unknown. Unset means no query: unreadable root processes then block deletion with needs_root_query. Run as root by the operator; never set it to a command that writes."
+    },
+    {
+      "name": "AUTOPILOT_DISPATCH_MEM_MAX_GB",
+      "kind": "env",
+      "audience": "user",
+      "group": "dispatch",
+      "default": "",
+      "readers": [
+        "scripts/lib/scope-memory.sh"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "dispatch.mem_max_gb"
+      ],
+      "summary": "Memory cap in GiB for dispatch systemd-run --user --scope groups (MemoryMax). Beats dispatch.mem_max_gb. \"off\" disables the cap; a value that is not an integer in 1..4096 falls back to the default (a quarter of total RAM, clamped to 4..32) with one stderr line."
+    },
+    {
+      "name": "dispatch.mem_max_gb",
+      "kind": "config_key",
+      "audience": "user",
+      "group": "dispatch",
+      "default": null,
+      "readers": [
+        "scripts/lib/scope-memory.sh"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "AUTOPILOT_DISPATCH_MEM_MAX_GB"
+      ],
+      "summary": "Memory cap in GiB for dispatch systemd-run --user --scope groups (MemoryMax), used when AUTOPILOT_DISPATCH_MEM_MAX_GB is unset. \"off\" disables the cap; a value that is not an integer in 1..4096 falls back to the default (a quarter of total RAM, clamped to 4..32) with one stderr line.",
+      "type": "number",
+      "invalid_effect": "A non-integer or out-of-range value is ignored; the cap falls back to the computed default and one stderr line is printed."
     }
   ]
 }

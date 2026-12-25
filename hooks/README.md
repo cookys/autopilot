@@ -2,7 +2,7 @@
 
 Every hook knob (config.json keys and environment variables) is indexed in [docs/guide/settings-reference.md](../docs/guide/settings-reference.md).
 
-66 hooks shipped: 65 wired (**49 default-on** (Tier A) + **16 opt-in** (Tier B)), 1 disabled — Claude Code hooks for runtime enforcement of development discipline, with `owner-question-guard` the one disabled hook (shipped but unwired, 2026-12-25). Active hooks are wired in `hooks.json` (the only place `${CLAUDE_PLUGIN_ROOT}` expands and where the path auto-tracks plugin updates); the 16 opt-in ones **self-gate default-OFF** via `_shared/opt-in.js` and do nothing until enabled in `~/.autopilot/config.json`. (Two Tier-A hooks are also inert by default: `session-handoff` needs handoff enabled; `version-drift-check` is silent outside a behind-upstream dev clone.) The canonical tally is derived from `hooks.json` (all wired hooks) + `opt-in-manifest.json` (which are opt-in) by [`../scripts/check-hook-inventory.js`](../scripts/check-hook-inventory.js) — run it to regenerate these tables, `--check` gates drift.
+65 hooks shipped: 64 wired (**49 default-on** (Tier A) + **15 opt-in** (Tier B)), 1 disabled — Claude Code hooks for runtime enforcement of development discipline, with `owner-question-guard` the one disabled hook (shipped but unwired, 2026-12-25). Active hooks are wired in `hooks.json` (the only place `${CLAUDE_PLUGIN_ROOT}` expands and where the path auto-tracks plugin updates); the 15 opt-in ones **self-gate default-OFF** via `_shared/opt-in.js` and do nothing until enabled in `~/.autopilot/config.json`. (Two Tier-A hooks are also inert by default: `session-handoff` needs handoff enabled; `version-drift-check` is silent outside a behind-upstream dev clone.) The canonical tally is derived from `hooks.json` (all wired hooks) + `opt-in-manifest.json` (which are opt-in) by [`../scripts/check-hook-inventory.js`](../scripts/check-hook-inventory.js) — run it to regenerate these tables, `--check` gates drift.
 
 ## Fleet process counts
 
@@ -52,11 +52,10 @@ does not expand in user/project `settings.json`; corrected v2.26.1–2.26.2):
 
 | Hook | Event | Fix |
 |------|-------|-----|
-| large-file-warner | PreToolUse Read | `fs.readFileSync(0)` + `/dev/stdin` fallback |
 | branch-protection | PreToolUse Bash | `fs.readFileSync(0)` + `/dev/stdin` fallback |
 | commit-secret-scan | PreToolUse Bash | `fs.readFileSync(0)` + `/dev/stdin` fallback |
 | session-summary | Stop | `fs.readFileSync(0)` (content discarded; needs only git + env) |
-| cost-tracker | Stop | reads `transcript_path` from the Stop payload + sums per-turn `usage` (v2.25.2 — the Stop payload itself has no `usage` field) |
+| cost-tracker | Stop + SubagentStop | reads `transcript_path` from the payload + sums per-turn `usage` (v2.25.2 — the Stop payload itself has no `usage` field); on SubagentStop the path may be the ended agent's file under `<main minus .jsonl>/subagents/`, remapped to its mainline |
 
 > `suggest-compact` (PostToolUse `Write\|Edit`) was re-enabled in **v2.8.1** — it only counts tool calls (no `tool_name` needed, so no transcript recovery), the matcher does the filtering. The one fix was isolating the broken `/dev/stdin` read so the counter increments under ENXIO. See the Tier A table below.
 
@@ -111,7 +110,6 @@ hooks/
   session-handoff.js       # Tier A (default-on wiring, inert unless handoff enabled) — SessionEnd, writes a machine handoff to ~/.autopilot on /clear (no repo writes)
   session-mode-end.js      # Tier A (default-on, session-mode lifecycle A) — SessionEnd: `endSession()` — plain/expired marker deleted, unexpired l5/l6 with campaign_roots kept, unexpired l3–l6 clamped in place to now+20 min (knob AUTOPILOT_SESSION_END_CLEANUP=0)
   session-mode-refresh.js  # Tier A (default-on, session-mode lifecycle A) — UserPromptSubmit: re-arms a still-unexpired clamped l3–l6 marker to prompt time+24 h (/clear fallback; expired never revived)
-  large-file-warner.js     # Tier B (opt-in)
   suggest-compact.js       # Tier A
   session-poll-warn.js     # Tier A (advisory)
   waiting-on-remind.js     # Tier A (advisory)
@@ -171,7 +169,7 @@ hooks/
 |------|---------|---------|
 | `0` | Allow / info only | All hooks |
 | `1` | Warning (context injection) | branch-protection (mutations) |
-| `2` | Hard block | large-file-warner, branch-protection, commit-secret-scan |
+| `2` | Hard block | branch-protection, commit-secret-scan |
 
 ## Hook Output Channels
 
@@ -350,7 +348,7 @@ Maintainer-side rollback (within this repo): `git revert <merge-sha>` on `develo
 | pm-intake-a | UserPromptSubmit | — | **Default-on, PM seat only.** Runs `$PM_INTAKE_BIN --query -` (prompt on stdin) and injects markdown as `additionalContext`. Constraints stay whole; `## hits` is capped at 10. Skips an empty prompt and a prompt that starts with `<channel` or `[SYSTEM NOTIFICATION`. Other seats exit 0 with no stdout. Timeout 8, `onFailure: continue`, fail-open. |
 | pm-backlog-stop-gate | Stop | — | **Default-on, PM seat only; runs inside `stop-aggregator` as its last member (class `backlog`); reminder class: it never blocks a Stop (hook-slim C2).** Reads `fleet pm status --json` and `fleet task show <id> --json` per RED task, both through the shared read cache (RED = state `stuck`/`result_reported`, the boolean `overdue`/`stuck` flag, or `wait_untyped`: a waiting task without a typed self-triggering `waiting_on` or a future `next_evidence_due`); only tasks this PM requested count, and at most 25 RED rows are inspected (`另有 N 張未檢` names the rest). A RED task is open until the PM extended its evidence or deadline, reassigned it, or wrote a typed `waiting_on` after it went RED (`wait_untyped` is released only by fixing the wait). An operator ask in the ask log older than 30 minutes with no disposition is RED too. With open items: an operator-typed turn gets a `systemMessage`; a fleet wake-up turn gets the list as a hint in the session's advisory queue (handed over on the next UserPromptSubmit, the same list at most once per 10 minutes per session), ending with the evidence line `依據：… 產生於 HH:MM:SS（N 秒前）`; more than 5 awaiting-accept tasks add the `pm-accept-drain.sh` Agent calls. Unknown fleet state (exit 3/4, timeout, bad JSON, missing `projects[]`, an unread task show, or a read older than 60 s) allows the Stop and writes one audit row `verdict: unknown_allow`; open asks are still hinted then. `AUTOPILOT_PM_BACKLOG_GATE=off\|0\|false\|no` skips it (audited). |
 
-## Tier B — Opt-In (16 hooks)
+## Tier B — Opt-In (15 hooks)
 
 Wired in `hooks.json` but **default-OFF** — each self-gates via `_shared/opt-in.js` and no-ops until you opt in. **Enable** by adding the stem to `~/.autopilot/config.json`:
 
@@ -369,7 +367,6 @@ Per-hook env override also works: `AUTOPILOT_HOOK_BRANCH_PROTECTION=1` (stem upp
 | branch-protection | PreToolUse | Bash | Hard-blocks commit/force-push on `^(main\|master)$`; override `AUTOPILOT_PROTECTED_BRANCHES`. The advisory also reaches the model via `hookSpecificOutput.additionalContext` on the same event. |
 | exec-boundary | PreToolUse | Bash | Non-LLM deny gate at the execution boundary (four-layer K2): protected-ref force-push (defense-in-depth with branch-protection), recursive `rm` outside sanctioned roots, raw `DROP TABLE`/`TRUNCATE`, `sudo rm`. Allow-by-default; per-project config `.claude/execution-boundary-config.md` |
 | commit-secret-scan | PreToolUse | Bash | Hard-blocks `git commit` when added staged hunk content contains secrets (`_shared/secret-patterns.js`); deletion-only cleanup passes, diff metadata is excluded, and diagnostics expose pattern names rather than secret values |
-| large-file-warner | PreToolUse | Read | >500KB warn, >2MB block. Bypasses if offset/limit set. The advisory also reaches the model via `hookSpecificOutput.additionalContext` on the same event. |
 | session-summary | Stop | — | Appends cwd / git status / recent commits to `~/.claude/sessions/{date}-{sid}.md` |
 | check-console | Stop | — | Warns about `console.log` in modified JS/TS. The advisory is also queued for `advisory-relay` to deliver on the next prompt. |
 | accumulator | PostToolUse | Write\|Edit | Collects edited file paths for batch-format |
@@ -383,7 +380,7 @@ Per-hook env override also works: `AUTOPILOT_HOOK_BRANCH_PROTECTION=1` (stem upp
 | bash-workdir-prefix | PreToolUse | Bash | **Opt-in (Tier B), default-off** (`hooks.bash-workdir-prefix` or `AUTOPILOT_HOOK_BASH_WORKDIR_PREFIX=1`). Also requires a configured workdir (`AUTOPILOT_BASH_WORKDIR` or config `bash_workdir`); prepends `cd <workdir> &&` so the seat need not type it (`AUTOPILOT_BASH_WORKDIR_PREFIX=0` disables). A hand-typed `cd <workdir> &&`/`;` to the same dir only gets a one-line advice (no rewrite, no block; AR c01). Skipped in `post-tool-chain --pre` when off. |
 | reload-watch | PostToolUse | .* | **Opt-in (Tier B), default-off** (`hooks.reload-watch` or `AUTOPILOT_HOOK_RELOAD_WATCH=1`); routed via `opt-in-multiplexer.js PostToolUse`. Detects on-disk catalog drift (`installed_plugins.json`, `dispatch-config.md`, `settings.local.json`); injects `/reload-plugins` reminder via stderr and `hookSpecificOutput.additionalContext`. Idempotent state at `~/.claude/plugins/.reload-watch-state.json`. |
 
-Note: `subagent-refill-hint` (`hooks.subagent-refill-hint` / `AUTOPILOT_HOOK_SUBAGENT_REFILL_HINT=1`, inside `subagent-refill`) is an opt-in sub-stem recorded under `opt_in_sub_stems` in `opt-in-manifest.json`. It is evaluated inside its default-on host hook script rather than as a separate hook file, so it adds zero standalone hook processes and leaves the wired hook tally at 65 (49 default-on, 16 opt-in).
+Note: `subagent-refill-hint` (`hooks.subagent-refill-hint` / `AUTOPILOT_HOOK_SUBAGENT_REFILL_HINT=1`, inside `subagent-refill`) is an opt-in sub-stem recorded under `opt_in_sub_stems` in `opt-in-manifest.json`. It is evaluated inside its default-on host hook script rather than as a separate hook file, so it adds zero standalone hook processes and leaves the wired hook tally at 64 (49 default-on, 15 opt-in).
 
 > The three PreToolUse blockers + `session-summary` were re-enabled (opt-in) once the `/dev/stdin`→fd-0 fix landed — they read `fs.readFileSync(0)` instead of opening the broken `/dev/stdin` path. The PreToolUse blockers ship opt-in rather than default-on because hard-blocking commits/reads is a per-project policy call.
 
@@ -495,7 +492,7 @@ gate pass. Knobs: `AUTOPILOT_LIVE_DIR` (override base, still probed), `AUTOPILOT
 | SessionStart | `runs-watch-autostart.js` | runs-watch-autostart (mods P1W W1c): default-on. Writes the live pointer and ensures the ONE project watcher (flock -n probe, same launch path as session-mode.js set) so dev-flow and plain sessions get a live band. No-op outside a git repo; fail-open; never blocks. AUTOPILOT_RUNS_WATCH_AUTOSTART=0 to opt out. |
 | SessionEnd | `session-handoff.js` | session-handoff (writer): OPT-IN behaviour gated at runtime — no-ops unless handoff is enabled (env AUTOPILOT_HANDOFF_INJECT=1 OR ~/.autopilot/config.json {"handoff_inject":true}); the SAME switch enables the session-start reader/inject half. Wired here — NOT in settings.example.json — because ${CLAUDE_PLUGIN_ROOT} only expands inside the plugin's own hooks.json, never in a user's settings.json (so the old copy-into-settings.json instruction produced a literal unresolved path). |
 | UserPromptSubmit | `advisory-relay.js` | advisory-relay: deferred-relay half of the group-S Stop advisory queue (cost-tracker / check-console / batch-format). Default-on; AUTOPILOT_ADVISORY_RELAY=off to opt out. Inert on an absent/empty queue (safe default-on). Also hosts opt-in askpm-log's UserPromptSubmit half when that hook is enabled (no second node process). |
-| PreToolUse | `opt-in-multiplexer.js PreToolUse` | D6: single per-event opt-in multiplexer. Spawns only enabled opt-in handlers (branch-protection, exec-boundary, commit-secret-scan, large-file-warner). Disabled stems start zero children. |
+| PreToolUse | `opt-in-multiplexer.js PreToolUse` | D6: single per-event opt-in multiplexer. Spawns only enabled opt-in handlers (branch-protection, exec-boundary, commit-secret-scan). Disabled stems start zero children. |
 | PreToolUse | `ask-decision.js` | mods P1W HOOKQ: depth-0 asking the owner (AskUserQuestion, exact matcher so no other tool pays) adds an entry to the scope's decision/2 file; the answer closes it from audit-log.js's PostToolUse process and SessionEnd from awaiting-owner.js. AUTOPILOT_ASK_DECISION=off to opt out. |
 | PreToolUse | `dispatch-model-guard.js` | dispatch-model-guard (default-on; `AUTOPILOT_DISPATCH_MODEL_GUARD_MODE=off` to opt out). |
 | PreToolUse | `run-approval-gate.js PreToolUse` | v2.36.17 wired default-on but INERT until configured: run-approval-gate — one confirmation per /l3-/l6 run, then autonomous to the end of it. Fires only at depth-0 (skipped when payload.agent_id is present) with an active session-mode marker and run_approval.mode=ask-once; the PostToolUse half records the approval receipt (the tool ran ⇒ the human allowed it). Default off; ~/.autopilot/config.json {"run_approval":{"mode":"ask-once"}} or AUTOPILOT_RUN_APPROVAL_MODE to enable. |
@@ -510,6 +507,7 @@ gate pass. Knobs: `AUTOPILOT_LIVE_DIR` (override base, still probed), `AUTOPILOT
 | PostToolUseFailure | `agent-usage-close.js` | Closes a failed Agent/Task (`status: failed`) so the run does not stay `running`. Matcher `Agent\|Task`. Timeout 5, fail-open, no stdout. |
 | Stop | `opt-in-multiplexer.js Stop` | D6: Stop opt-in multiplexer (session-summary, check-console, batch-format, askpm-log). |
 | Stop | `cost-tracker.js` | v2.35.15 default-on (was opt-in): cost-tracker — per-session cost rows + cumulative cache-read warning; AUTOPILOT_COST_TRACKER=false to opt out. |
+| SubagentStop | `cost-tracker.js` | cost-tracker on SubagentStop (lane subcost1-1225): books the ended subagent's usage as soon as it stops (same cursor, row and lock as the Stop entry; timeout 5, fail-open) so a mainline that never Stops does not leave subagent spend unbooked. It does not scan the main transcript and does not print the cache-read warning or move its `cache_read_warned` threshold — both stay with the next Stop. |
 | Stop | `dirty-protected-paths.js` | v2.36.11 default-on: dirty-protected-paths — turn-end reminder when uncommitted work under protected_paths passes min_files/min_lines; systemMessage only, never a Stop decision; AUTOPILOT_DIRTY_TREE_REMINDER=false to opt out. |
 | Stop | `context-land-gate.js` | default-on: context-land-gate — blocks stopping (max 2 per fire) after a context-budget T2/T3 fire until a handoff file newer than the fire exists; a landed handoff (any tier, any seat) is then allowed with no stdout and no restart dispatch. Also blocks once per session when learn/distill/handoff/dev-flow ran (or a T2/T3 model section is open) and `landing` is missing or a `path@sha` is not in git; the next Stop allows and appends `$XDG_RUNTIME_DIR/autopilot/landing-spool.jsonl`. A session started fresh gets no T2 for 30 minutes. Timeout 5, fail-open, no network. |
 | PostToolUse | `pm-output-cap.js` | opt-in (`hooks.pm-output-cap` / `AUTOPILOT_HOOK_PM_OUTPUT_CAP=1`) + `isPmConsole`: caps bulky `Bash` (`updatedToolOutput`) and `mcp__*` (`updatedMCPToolOutput`) outputs at 40 lines in PM console sessions (30 lines when non-empty `pm_output_cap.ledger_search_pattern` matches a `Bash` command or `mcp__*` tool name; empty/unset = off). Timeout 5, fail-open. |

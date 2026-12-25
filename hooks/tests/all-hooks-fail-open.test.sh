@@ -23,7 +23,6 @@ HOOK_FILES=(
   hooks/design-quality.js
   hooks/failure-escalation.js
   hooks/intent-capture.js
-  hooks/large-file-warner.js
   hooks/log-error.js
   hooks/per-turn-gate.js
   hooks/reload-watch.js

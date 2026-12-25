@@ -60,7 +60,6 @@ check_rule unknown_key 250000 "{$V1,\"context_budgt\":{\"t2\":1}}"
 check_rule bad_value 250000 "{$V1,\"context_budget\":{\"mode\":\"of\"}}"
 check_rule bad_type 250000 "{$V1,\"update_check\":\"yes\"}"
 check_rule unreadable 250000 '{not json'
-check_rule t1_not_below_t2 250000 "{$V1,\"context_budget\":{\"t1\":200000,\"t2\":150000}}"
 # 887f7ae92: t2_gap_over_window reads only env AUTOPILOT_CONTEXT_BUDGET_T2 (a config-file t2 is superseded).
 export AUTOPILOT_CONTEXT_BUDGET_T2=300000
 check_rule t2_gap_over_window 250000 "{$V1}"

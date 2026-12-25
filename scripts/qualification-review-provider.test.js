@@ -101,6 +101,7 @@ for (const dir of [childState, childConfig, childData, childRuntime]) {
   fs.mkdirSync(dir, { recursive: true });
 }
 let assertions = 0;
+let brokerSkipped = false;
 
 function check(value, message) {
   assertions += 1;
@@ -439,6 +440,340 @@ function parseResponse(child) {
     stubOutput: REVIEWER_MODEL_OUTPUT,
   });
   equal(child.status, 1, 'cli transport still requires QRP_PROVIDER');
+}
+
+// ── 2b. QRP_ENDPOINT rides the provider-computed gate env (01MAMMGF6H823VN3M6Y222E02G) ────────
+// The case broker strips every AUTOPILOT_* name from the provider environment, so the
+// exam gate's claudeUpstream must receive the named endpoint's URL as a PARAMETER
+// (main() → callCli → callCliOnce → cliEligibility), never via process.env. The chain
+// below is the real one: provider → sealed-sandbox argv (pass-through fake bwrap; the
+// namespace isolation itself is the proxy-death suite's and the real-bwrap broker
+// run's coverage) → stub claude → in-sandbox bridge → host key proxy → fake upstream
+// on 127.0.0.1 → the upstream answer round-trips into the case response.
+{
+  const ENDPOINT_MARKER = 'ENDPOINT-2B-UPSTREAM-ANSWER';
+  const writeExec = (file, body) => fs.writeFileSync(file, `#!${process.execPath}\n${body}`, { mode: 0o755 });
+
+  // Pass-through bwrap: interprets the sealed argv (binds/setenv/clearenv/chdir),
+  // replicates the bridge wrapper host-side (staged bridge on the loopback, staged
+  // engine by its bind target) and exits with the engine's status.
+  const fakeBwrap = path.join(tempRoot, '2b-fake-bwrap');
+  writeExec(fakeBwrap, `
+'use strict';
+const fs = require('fs');
+const path = require('path');
+const { spawn, spawnSync } = require('child_process');
+const args = process.argv.slice(2);
+const sep = args.indexOf('--');
+const before = sep >= 0 ? args.slice(0, sep) : args;
+const command = sep >= 0 ? args.slice(sep + 1) : [];
+const binds = new Map();
+const env = {};
+let cwd = process.cwd();
+for (let i = 0; i < before.length; i += 1) {
+  const arg = before[i];
+  if (arg === '--ro-bind' || arg === '--bind' || arg === '--ro-bind-try') {
+    binds.set(before[i + 2], before[i + 1]);
+    i += 2;
+  } else if (arg === '--symlink') {
+    i += 2;
+  } else if (arg === '--setenv') {
+    env[before[i + 1]] = before[i + 2];
+    i += 2;
+  } else if (arg === '--chdir') {
+    cwd = before[i + 1];
+    i += 1;
+  } else if (arg === '--dir' || arg === '--proc' || arg === '--dev' || arg === '--tmpfs' || arg === '--die-with-parent' || arg === '--new-session' || arg === '--unshare-pid' || arg === '--unshare-ipc' || arg === '--unshare-uts' || arg === '--unshare-net' || arg === '--clearenv') {
+    // flags without operands, or handled above
+  }
+}
+if (command[0] === 'true') process.exit(0);
+if (command[0] !== 'bash' || command[1] !== '-c') process.exit(2);
+const stagedBridge = binds.get('/opt/bridge/exam-key-proxy.js');
+const sockDir = binds.get('/run/examkey');
+const stagedEngine = binds.get(command[4]);
+if (!stagedBridge || !sockDir || !stagedEngine) process.exit(3);
+const engineArgs = command.slice(5);
+const nodeDir = path.dirname(process.execPath);
+env.PATH = [env.PATH || '', nodeDir].filter(Boolean).join(':');
+// The real sandbox runs the bridge on the fixed 41999 inside its private netns;
+// the pass-through fake shares the host loopback, so it takes a free port
+// instead (a concurrent exam may hold 41999) and points the child at it.
+const freePortServer = require('net').createServer();
+freePortServer.listen(0, '127.0.0.1', () => {
+  const freePort = freePortServer.address().port;
+  freePortServer.close();
+env.ANTHROPIC_BASE_URL = 'http://127.0.0.1:' + freePort;
+const bridge = spawn(process.execPath, [stagedBridge, 'bridge', '--socket', path.join(sockDir, 'proxy.sock'), '--port', String(freePort)], { stdio: 'ignore', env: { ...process.env, ...env } });
+let bridgeAlive = true;
+bridge.on('exit', () => { bridgeAlive = false; });
+let bridgeUp = false;
+for (let i = 0; i < 60 && !bridgeUp; i += 1) {
+  if (!bridgeAlive) break;
+  const probe = spawnSync(process.execPath, ['-e', 'const n=require("net");const s=n.connect(' + freePort + ',"127.0.0.1",()=>{s.end();process.exit(0)});s.on("error",()=>process.exit(1))'], { timeout: 2000 });
+  bridgeUp = probe.status === 0;
+  if (!bridgeUp) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+}
+if (!bridgeUp) { try { bridge.kill('SIGTERM'); } catch { } process.exit(4); }
+const result = spawnSync(stagedEngine, engineArgs, { stdio: 'inherit', env, cwd });
+try { bridge.kill('SIGTERM'); } catch { }
+process.exit(result.status === null ? 1 : result.status);
+});
+`);
+
+  // Stub claude: rides the bridge like the real CLI (ANTHROPIC_BASE_URL inside the
+  // sandbox is the bridge port), posts the captured fake key to it, and embeds the
+  // upstream's answer in the envelope the provider parses.
+  const stubUpstreamClaude = path.join(tempRoot, '2b-stub-claude');
+  fs.writeFileSync(stubUpstreamClaude, `#!/usr/bin/python3 -I
+import json
+import os
+import sys
+import urllib.error
+import urllib.request
+
+stdin = sys.stdin.read()
+try:
+    with open(os.environ['STUB_CAPTURE'], 'w') as capture:
+        json.dump({'argv': sys.argv[1:], 'env': dict(os.environ), 'stdin': stdin}, capture)
+except Exception:
+    pass
+base = os.environ.get('ANTHROPIC_BASE_URL', '')
+key = os.environ.get('ANTHROPIC_AUTH_TOKEN', '')
+body = json.dumps({'model': os.environ.get('ANTHROPIC_CUSTOM_MODEL_OPTION', 'x'), 'max_tokens': 16, 'messages': [{'role': 'user', 'content': 'ping'}]}).encode()
+request = urllib.request.Request(base + '/v1/messages', data=body, headers={'content-type': 'application/json', 'x-api-key': key}, method='POST')
+try:
+    with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request) as response:
+        resp = response.read().decode()
+        if response.status != 200:
+            raise urllib.error.HTTPError(request.full_url, response.status, resp, response.headers, None)
+except urllib.error.HTTPError as error:
+    sys.stderr.write('2b stub: upstream ' + str(error.code) + ' ' + (error.read().decode() if error.fp else str(error.reason)))
+    sys.exit(3)
+except Exception as error:
+    sys.stderr.write('2b stub: upstream call failed: ' + str(error))
+    sys.exit(3)
+model_at = sys.argv.index('--model') if '--model' in sys.argv else -1
+model = sys.argv[model_at + 1] if model_at != -1 else ''
+model_usage = {model: {'inputTokens': 1, 'outputTokens': 1}} if model else {}
+sys.stdout.write(json.dumps({'result': json.dumps({'verdict': 'pass', 'findings': [], 'upstream': resp}), 'modelUsage': model_usage}))
+`, { mode: 0o755 });
+
+  // Fake upstream: its own process, because the runner blocks in spawnSync while
+  // the provider child runs. Every request is logged as one JSONL line.
+  const upstreamScript = path.join(tempRoot, '2b-upstream.js');
+  fs.writeFileSync(upstreamScript, `
+'use strict';
+const fs = require('fs');
+const http = require('http');
+const portFile = process.argv[2];
+const logFile = process.argv[3];
+const server = http.createServer((req, res) => {
+  let body = '';
+  req.on('data', (c) => { body += c; });
+  req.on('end', () => {
+    const hit = { method: req.method, path: req.url, auth: req.headers.authorization || '', key: req.headers['x-api-key'] || '', bytes: body.length };
+    fs.appendFileSync(logFile, JSON.stringify(hit) + '\\n');
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ ok: true, upstream_marker: '${ENDPOINT_MARKER}' }));
+  });
+});
+server.listen(0, '127.0.0.1', () => {
+  fs.writeFileSync(portFile, String(server.address().port));
+});
+`);
+
+  // The runner: starts the upstream, drives the provider through the endpoint
+  // chain, then (when the host's real bwrap can isolate) the whole case-broker
+  // path, and prints one JSON verdict object.
+  const endpointRunner = path.join(tempRoot, '2b-runner.js');
+  fs.writeFileSync(endpointRunner, `
+'use strict';
+const fs = require('fs');
+const path = require('path');
+const { spawn, spawnSync } = require('child_process');
+const PROVIDER_PATH = process.argv[2];
+const UPSTREAM_SCRIPT = process.argv[3];
+const PORT_FILE = process.argv[4];
+const UPSTREAM_LOG = process.argv[5];
+const REQUEST_FILE = process.argv[6];
+const BROKER_MODULE = process.argv[7];
+const DIFF = ${JSON.stringify(REVIEWER_DIFF)};
+const out = {
+  provider: { status: null, stdout: '', stderr: '' },
+  capture: null,
+  upstreamHits: [],
+  upstreamHitsFinal: [],
+  broker: { attempted: false, usableProbe: false, ok: false, result: null, code: '', message: '' },
+  fatal: '',
+};
+function sleepMs(ms) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); }
+function readHits() {
+  try {
+    return fs.readFileSync(UPSTREAM_LOG, 'utf8').trim().split('\\n').filter(Boolean).map(JSON.parse);
+  } catch { return []; }
+}
+async function main() {
+  const upstream = spawn(process.execPath, [UPSTREAM_SCRIPT, PORT_FILE, UPSTREAM_LOG], { stdio: 'ignore' });
+  try {
+    let port = 0;
+    for (let i = 0; i < 100 && !port; i += 1) {
+      try { port = Number(fs.readFileSync(PORT_FILE, 'utf8').trim()); } catch { /* not yet */ }
+      if (!port) sleepMs(50);
+    }
+    if (!port) throw new Error('fake upstream never wrote its port');
+    out.upstreamPort = port;
+    process.env.ANTHROPIC_BASE_URL = 'http://127.0.0.1:' + port;
+    const child = spawnSync(process.execPath, [PROVIDER_PATH], {
+      input: fs.readFileSync(REQUEST_FILE, 'utf8'),
+      encoding: 'utf8',
+      timeout: 60_000,
+      env: process.env,
+    });
+    out.provider = { status: child.status, stdout: child.stdout || '', stderr: child.stderr || '' };
+    try { out.capture = JSON.parse(fs.readFileSync(process.env.STUB_CAPTURE, 'utf8')); } catch { /* best effort */ }
+    out.upstreamHits = readHits();
+    const probe = spawnSync(process.env.QRP_REAL_BWRAP || '/usr/bin/bwrap',
+      ['--unshare-pid', '--ro-bind', '/', '/', '--', 'true'], { encoding: 'utf8', timeout: 10_000 });
+    out.broker.usableProbe = probe.status === 0 && !probe.error;
+    out.broker.probeStderr = (probe.stderr || String(probe.error || '')).slice(0, 200);
+    if (out.broker.usableProbe) {
+      out.broker.attempted = true;
+      try {
+        const { runBrokerCase } = require(BROKER_MODULE);
+        out.broker.result = await runBrokerCase({
+          role: 'reviewer',
+          provider: 'fake-provider',
+          model: 'fake-model-exact',
+          providerCmd: process.execPath + ' ' + PROVIDER_PATH,
+          providerEnvironment: [
+            'ANTHROPIC_BASE_URL', 'QRP_CLI_BIN', 'QRP_CLI_KIND', 'QRP_ENDPOINT',
+            'QRP_MODEL', 'QRP_PROVIDER', 'QRP_TRANSPORT', 'STUB_CAPTURE',
+          ],
+          timeoutMs: 120_000,
+        }, DIFF);
+        out.broker.ok = true;
+      } catch (error) {
+        out.broker.code = error.code || '';
+        out.broker.message = String(error.message || '').slice(0, 300);
+      }
+    }
+    out.upstreamHitsFinal = readHits();
+  } catch (error) {
+    out.fatal = String(error.message || error);
+  } finally {
+    try { upstream.kill('SIGTERM'); } catch { /* gone */ }
+  }
+  process.stdout.write(JSON.stringify(out));
+}
+main();
+`);
+
+  const runnerEnv = {
+    PATH: process.env.PATH,
+    HOME: childHome,
+    TMPDIR: tempRoot,
+    XDG_CONFIG_HOME: childConfig,
+    XDG_DATA_HOME: childData,
+    XDG_STATE_HOME: path.join(childHome, '.local', 'state'),
+    XDG_CACHE_HOME: path.join(childHome, '.cache'),
+    AUTOPILOT_ACCOUNTS_DIR: path.join(childState, 'no-accounts'),
+    AUTOPILOT_LIVE_DIR: path.join(childState, 'live'),
+    AUTOPILOT_STATE_DIR: childState,
+    AUTOPILOT_CONFIG: path.join(childConfig, 'autopilot.json'),
+    QRP_PROVIDER: 'fake-provider',
+    QRP_MODEL: 'fake-model-exact',
+    QRP_TRANSPORT: 'cli',
+    QRP_CLI_KIND: 'claude',
+    QRP_CLI_BIN: stubUpstreamClaude,
+    QRP_ENDPOINT: 'llmgw', // listed, no_token: the exam lane needs no credential
+    QRP_BWRAP_BIN: fakeBwrap,
+    STUB_CAPTURE: path.join(tempRoot, '2b-capture.json'),
+  };
+  const requestFile = path.join(tempRoot, '2b-request.json');
+  fs.writeFileSync(requestFile, `${JSON.stringify(reviewerRequest())}\n`);
+  const portFile = path.join(tempRoot, '2b-port');
+  const upstreamLog = path.join(tempRoot, '2b-upstream.jsonl');
+  const runnerResult = spawnSync(process.execPath, [
+    endpointRunner, PROVIDER, upstreamScript, portFile, upstreamLog, requestFile,
+    path.join(__dirname, 'qualification-case-broker.js'),
+  ], { encoding: 'utf8', timeout: 300_000, env: runnerEnv });
+  let runnerOut = null;
+  try { runnerOut = JSON.parse(runnerResult.stdout); } catch { /* surfaced below */ }
+  check(runnerOut && typeof runnerOut === 'object', `2b runner produced a verdict object (rc ${runnerResult.status}, stderr: ${runnerResult.stderr})`);
+  check(!runnerOut.fatal, `2b runner had no fatal error (${runnerOut && runnerOut.fatal})`);
+  if (runnerOut) {
+    check(runnerOut.provider.status === 0,
+      `2b provider run with QRP_ENDPOINT succeeds (stderr: ${runnerOut.provider.stderr})`);
+    check(Array.isArray(runnerOut.upstreamHits) && runnerOut.upstreamHits.length >= 1,
+      '2b fake upstream saw the claude chain');
+    check(runnerOut.upstreamHits[0] && runnerOut.upstreamHits[0].path === '/v1/messages',
+      '2b upstream hit is the messages POST');
+    check(runnerOut.upstreamHits[0] && runnerOut.upstreamHits[0].auth === '' && runnerOut.upstreamHits[0].key === '',
+      '2b no_token lane carries no credential to the upstream');
+    check(String(runnerOut.provider.stdout).includes(ENDPOINT_MARKER),
+      '2b upstream answer round-trips into the provider output');
+    const bridgeUrl = runnerOut.capture && runnerOut.capture.env ? runnerOut.capture.env.ANTHROPIC_BASE_URL || '' : '';
+    check(/^http:\/\/127\.0\.0\.1:\d+$/.test(bridgeUrl) && bridgeUrl !== 'http://127.0.0.1:' + runnerOut.upstreamPort,
+      '2b claude child rides an in-sandbox bridge, not the upstream directly');
+    check(runnerOut.capture && runnerOut.capture.env
+      && !Object.keys(runnerOut.capture.env).some((k) => k.startsWith('AUTOPILOT_ENDPOINT_')),
+    '2b child env carries no injected endpoint URL');
+    const fakeKey = runnerOut.capture && runnerOut.capture.env ? runnerOut.capture.env.ANTHROPIC_AUTH_TOKEN || '' : '';
+    check(fakeKey !== '' && !String(runnerOut.provider.stdout).includes(fakeKey) && !String(runnerOut.provider.stderr).includes(fakeKey),
+      '2b fake key value never reaches output or errors');
+    if (runnerOut.broker.usableProbe) {
+      check(runnerOut.broker.ok && runnerOut.broker.result && runnerOut.broker.result.status === 'ok',
+        `2b broker case completes (code ${runnerOut.broker.code || (runnerOut.broker.result && runnerOut.broker.result.code) || ''} ${runnerOut.broker.message || (runnerOut.broker.result && runnerOut.broker.result.message) || ''})`);
+      check(runnerOut.broker.result && typeof runnerOut.broker.result.output === 'string'
+        && runnerOut.broker.result.output.includes(ENDPOINT_MARKER),
+      '2b broker output carries the upstream answer');
+    } else {
+      brokerSkipped = true;
+      process.stderr.write(`2b: 隔離層內不能再開 bwrap（或主機不支援），broker 整段未跑: ${runnerOut.broker.probeStderr}\n`);
+    }
+  }
+}
+{
+  // (b) 沒給 QRP_ENDPOINT 時，CN gate 照舊擋下被禁家族——不因這次修改放寬。
+  const { child } = runProvider({
+    env: {
+      QRP_TRANSPORT: 'cli', QRP_CLI_KIND: 'claude', QRP_CLI_BIN: stubClaude,
+      QRP_BASE_URL: 'http://127.0.0.1:9', QRP_AUTH_TOKEN: 'pair-key',
+      QRP_MODEL: 'moonshot/v1-8k',
+    },
+    request: reviewerRequest(),
+  });
+  equal(child.status, 1, 'without QRP_ENDPOINT a barred model family is still refused');
+  check(/^cn_model_dispatch_barred moonshot /.test(child.stderr),
+    'the refusal is the cn_model_dispatch_barred line');
+}
+{
+  // (c) 端點名稱不認得時照舊失敗，訊息列出可用名稱。
+  const { child } = runProvider({
+    env: {
+      QRP_TRANSPORT: 'cli', QRP_CLI_KIND: 'claude',
+      QRP_ENDPOINT: 'not_listed', ANTHROPIC_BASE_URL: 'http://127.0.0.1:9',
+    },
+    request: reviewerRequest(),
+  });
+  equal(child.status, 1, 'an unknown endpoint name still fails');
+  check(child.stderr.includes("QRP_ENDPOINT 'not_listed' is not listed in local-sandbox-endpoints.json"),
+    'the refusal names the endpoint and the registry file');
+  check(child.stderr.includes('llmgw'), 'the refusal lists the listed names');
+}
+{
+  // (d) claudeUpstream 只讀呼叫端給的環境：傳入凍結物件（strict mode 下任何
+  // 寫入都會丟 TypeError），process.env 不被需要也不被改動。
+  const sandboxLib = require('./lib/exam-sandbox');
+  const frozenNoToken = Object.freeze({ QRP_ENDPOINT: 'llmgw', AUTOPILOT_ENDPOINT_LLMGW_URL: 'http://127.0.0.1:9' });
+  const resolved = sandboxLib.claudeUpstream(frozenNoToken);
+  check(resolved && resolved.url === 'http://127.0.0.1:9' && resolved.noAuth === true,
+    'claudeUpstream resolves a named endpoint from a caller-provided env without mutating it');
+  const frozenPair = Object.freeze({ QRP_ENDPOINT: 'x', AUTOPILOT_ENDPOINT_X_URL: 'http://127.0.0.1:9', AUTOPILOT_ENDPOINT_X_TOKEN: 'secret-value' });
+  const resolvedPair = sandboxLib.claudeUpstream(frozenPair);
+  check(resolvedPair && resolvedPair.url === 'http://127.0.0.1:9' && resolvedPair.token === 'secret-value' && resolvedPair.noAuth === false,
+    'claudeUpstream reads the paired credential from the caller env without writing it back');
 }
 
 // ── 3. codex CLI reviewer happy path ───────────────────────────────────────────
@@ -2971,5 +3306,6 @@ server.listen(0, '127.0.0.1', () => fs.writeFileSync(process.env.STUB_PORT_FILE,
 }
 
 fs.rmSync(tempRoot, { recursive: true, force: true });
-if (assertions !== 961) throw new Error(`qualification-review-provider: expected exactly 961 assertions (count pin moved here from hooks/tests/qualification-review-provider.test.sh so the L1 run enforces it), got ${assertions}`);
+const expectedAssertions = brokerSkipped ? 978 : 980;
+if (assertions !== expectedAssertions) throw new Error(`qualification-review-provider: expected exactly ${expectedAssertions} assertions (count pin moved here from hooks/tests/qualification-review-provider.test.sh so the L1 run enforces it), got ${assertions}`);
 process.stdout.write(`${assertions} assertions passed\n`);

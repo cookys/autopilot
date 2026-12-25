@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- 停下時的同儕訊息守門不再誤擋自家子代理，擋下也写明是哪一則（Fleet-Task 01MAKR2MQWD241R4T6S3KGD50Q，no version bump）：`native-msg-record` 的 Stop 分支把寄件者判成「本席這個 session 自己的子代理」時（寄件者編號須符合 `^[A-Za-z0-9_-]{1,64}$`，且 `transcript_path` 去掉 `.jsonl` 後的目錄下有 `subagents/agent-<編號>.jsonl`），不算同儕請求——進度回報提到憑證類字眼不再擋 Stop，照舊記錄且不带 `refusal`；對不到檔的名字照舊當同儕，`../` 之類的寄件者名過不了正規表示式，檢查跑不出目錄外。擋下的訊息現在写明命中者：寄件者、訊息編號（有才寫）、命中的那個詞（只寫詞，不寫前後文、不印整則內文），多則列前 3 則加總數；「回覆對方改走 hub（fleet task）」的指示與 gateHint 尾巴保留。測試（`native-msg-hooks.test.sh`）：自家子代理含敏感詞不擋仍有記錄、檔不存在照擋、別的 session 照擋、`../` 寄件者名不讓檢查跑到目錄外（canary 檔放著也不被讀）、訊息含寄件者與命中詞而沒有內文，負對照：拿掉自家子代理判斷該題重新變紅。`stop-aggregator-prefilter.test.sh` 補上 `AUTOPILOT_STATE_DIR` 釘值（同 `stop-aggregator.test.js` 的做法）：實跑題的成員繼承流程環境，狀態目錄沒有釘住時訊息匣落到全域 `XDG_STATE_HOME`，第一次跑寫下的 `id:m1` 会让之後每次跑的 would-block 題被去重放走。
 - 拆掉三支沒有真擋過的守門（mcp-health、config-protection、fleet-stop）：沒重開的席位拿到的是直接放行的空殼，設定檔裡留著舊開關不會出錯，要退回就用上一版（Fleet-Task 01MAKR2MQWD241R4T6S3KGD50Q，no version bump）。
 - 訊息紀錄的 Stop 掃描改成有時間預算（Fleet-Task 01MAKQK7M6B8X0KF897WM3HM6Q，no version bump）：`scanTranscriptLines` 找換行改走 `Buffer.indexOf`，並新增選用參數 `needle`（位元組預過濾，不含該行的不轉字串、不呼叫 `onLine`）與 `stopAt`（每讀完一塊檢查，超過就停在最後一個完整行、回 `stopped: true`；停在行中間會先把那一行讀完才算數，不跳行也不在原地重播同一塊，每次呼叫至少推進一個塊）。`native-msg-record` 的 Stop 路徑帶 `needle: 'queued_command'` 與行程起點加 2000 毫秒的 `stopAt`（`AUTOPILOT_NATIVE_MSG_SCAN_MS` 只接受正整數、供測試縮短），提早停也寫進度、下個回合從那裡接，超時本身不擋回合；敏感請求擋下、超長行回報與無新項目不讀紀錄檔照舊。
 

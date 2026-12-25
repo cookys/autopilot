@@ -17,7 +17,12 @@ NEEDLES="$REPO_ROOT/hooks/stop-aggregator-needles.txt"
 RULES="$REPO_ROOT/hooks/lib/owner-question-rules.js"
 export TMPDIR="$TEST_TMP"
 export HOME="$TEST_TMP/home"
-mkdir -p "$HOME"
+# The real-node cases inherit this process's env into the members: without a pinned state dir,
+# native-msg-record's outbox falls back to the inherited XDG_STATE_HOME (a host-wide writable
+# dir in exam sandboxes), where the first run's `id:m1` row dedupes the would-block message away
+# on every later run. Pin it like stop-aggregator.test.js does (envFor -> SB/xdg).
+export AUTOPILOT_STATE_DIR="$TEST_TMP/state"
+mkdir -p "$HOME" "$AUTOPILOT_STATE_DIR"
 
 # A stub node that records its argv and exits with the aggregator's all-pass shape (0, no output):
 # every "did the filter start node / with which members" question is answered by the stub, so the

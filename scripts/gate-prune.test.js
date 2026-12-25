@@ -846,7 +846,7 @@ function incidentFixture(sb) {
   shiftClassEvents(sb, Math.round((Date.now() - (Date.parse(OFFICIAL_NOW) - 21 * 86400000)) / 60000));
   fs.writeFileSync(path.join(sb.state, 'gate-events.jsonl'), JSON.stringify({
     at: new Date(Date.parse(OFFICIAL_NOW) - 2 * 3600000).toISOString(),
-    gate: 'agent-dispatch-shed', seat: 'seat-1', result: 'deny', ms: 120000, tool: 'Edit',
+    gate: 'dispatch-model-guard', seat: 'seat-1', result: 'deny', ms: 120000, tool: 'Edit',
   }) + '\n');
   return registryFile;
 }
@@ -880,7 +880,7 @@ test('both classes due with true blocks on the same fixture still renew as usual
   runHookCmd(sb, registryFile, 'tmux kill-server', 'seat-1');
   fs.writeFileSync(path.join(sb.state, 'gate-events.jsonl'), JSON.stringify({
     at: new Date(Date.parse(OFFICIAL_NOW) - 2 * 3600000).toISOString(),
-    gate: 'agent-dispatch-shed', seat: 'seat-1', result: 'deny', ms: 120000, tool: 'Edit',
+    gate: 'dispatch-model-guard', seat: 'seat-1', result: 'deny', ms: 120000, tool: 'Edit',
   }) + '\n');
   // The two renewable classes pulled back to yesterday — rewritten per column after the hook has
   // judged (an already-expired class is not judged at all), never by replacing a literal date.

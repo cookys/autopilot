@@ -250,6 +250,41 @@ for (const row of rows) {
     'commit-secret-scan', 'native-msg-record', 'depth0-delegate-gate', 'depth0-secret-print'].includes(id), id);
   names.add(id);
 }
+// Expiry-clock matrix (Fleet-Task 01MAKP7V4X40WFAHKSXPHECZT1): with the clock at
+// 2027-01-03 every registered guard still judges and the three nongate ids are
+// observers, not expired; at 2027-01-07 the two depth0 classes still judge.
+// Negative control: on the pre-renewal data (dispatch-model-guard expiring
+// 2027-01-02; the three ids absent from gates-nongate.txt) the same questions go red.
+const clockJan3 = registry(dir, '2027-01-03');
+for (const id of ['dispatch-model-guard', 'subagent-budget', 'pii-read-guard',
+  'large-file-warner', 'branch-protection', 'exec-boundary']) {
+  assert.equal(clockJan3(id), 'run', id);
+}
+for (const id of ['ask-decision', 'context-land-gate', 'per-turn-gate']) {
+  assert.equal(clockJan3(id), 'observer', id);
+}
+const clockJan7 = registry(dir, '2027-01-07');
+for (const id of ['depth0-recursive-delete', 'depth0-tmux-server']) {
+  assert.equal(clockJan7(id), 'run', id);
+}
+const os = require('node:os');
+const path = require('node:path');
+const orig = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-clock-orig-'));
+try {
+  fs.writeFileSync(path.join(orig, 'gates-registry.tsv'), fs.readFileSync(dir + '/gates-registry.tsv', 'utf8')
+    .split('\n').map((line) => {
+      const cols = line.split('\t');
+      if (cols[0] === 'dispatch-model-guard') cols[4] = '2027-01-02'; // the pre-renewal expires
+      return cols.join('\t');
+    }).join('\n'));
+  fs.writeFileSync(path.join(orig, 'gates-nongate.txt'), fs.readFileSync(dir + '/gates-nongate.txt', 'utf8')
+    .split('\n').filter((line) => !['ask-decision', 'context-land-gate', 'per-turn-gate'].includes(line.trim())).join('\n'));
+  const origLookup = registry(orig, '2027-01-03');
+  assert.equal(origLookup('dispatch-model-guard'), 'skipped_expired', 'negative control: pre-renewal expires');
+  assert.equal(origLookup('ask-decision'), 'skipped_unregistered', 'negative control: nongate entry removed');
+} finally {
+  fs.rmSync(orig, { recursive: true, force: true });
+}
 for (const groups of Object.values(require(dir + '/hooks.json').hooks)) {
   for (const {hooks} of groups) for (const {command} of hooks) {
     const words = command.split('/hooks/').pop().split(' ');
@@ -304,14 +339,16 @@ JS
 # in gate-prune's friction rule, so the two cases use separate files.)
 rm -f "$note_events"
 "${note_cli[@]}" note-probe block --reason "fixture block" || { echo "FAIL note-block-only rc"; failures=$((failures+1)); }
+# --now must trail the events the note subcommand just wrote with the real clock
+# (a pinned instant fell out of the 14-day window the day after it was written).
 node scripts/gate-prune.js --dry-run --registry "$box/note-hooks/gates-registry.tsv" --events "$note_events" \
-  --now 2026-12-24T12:00:00Z --state-dir "$box/note-state" --fleet-bin /bin/true 2>/dev/null \
+  --now "$(date -u -d '+1 second' +%Y-%m-%dT%H:%M:%S.000Z)" --state-dir "$box/note-state" --fleet-bin /bin/true 2>/dev/null \
   | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);const g=j.per_gate.find(x=>x.id==='note-probe');if(!g||g.blocks!==1||g.true_blocks!==1){console.error('block-only blocks/true_blocks',g);process.exit(1)}})" \
   || { echo "FAIL note-counted"; failures=$((failures+1)); }
 rm -f "$note_events"
 "${note_cli[@]}" note-probe allow || { echo "FAIL note-allow-only rc"; failures=$((failures+1)); }
 node scripts/gate-prune.js --dry-run --registry "$box/note-hooks/gates-registry.tsv" --events "$note_events" \
-  --now 2026-12-24T12:00:00Z --state-dir "$box/note-state" --fleet-bin /bin/true 2>/dev/null \
+  --now "$(date -u -d '+1 second' +%Y-%m-%dT%H:%M:%S.000Z)" --state-dir "$box/note-state" --fleet-bin /bin/true 2>/dev/null \
   | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);const g=j.per_gate.find(x=>x.id==='note-probe');if(!g||g.blocks!==0||g.true_blocks!==0){console.error('allow-only blocks/true_blocks',g);process.exit(1)}})" \
   || { echo "FAIL note-allow-not-counted"; failures=$((failures+1)); }
 # Restore the two-row file for the rejection checks below.

@@ -145,7 +145,12 @@ rm -f "$SENTINEL"
 RV_OUT="$(DISPATCH_QUIET=1 bash "$REPO_ROOT/scripts/dispatch-review.sh" --runner codex --model gpt-test --diff-file "$TEST_TMP/leak.diff" --bin "$REVIEW_STUB" 2>&1)"; RV_RC=$?
 assert_neq "0" "$RV_RC" "review: leaked token refuses the dispatch"
 assert_file_absent "$SENTINEL" "review: stub runner never invoked"
-assert_contains "$RV_OUT" "outbound_secret: token_prefix" "review: reason names the category"
+# The refusal names the sent file (差異檔), the hit line IN that assembled prompt file, and the
+# rule — and no rule name sits after an ASCII `outbound_secret: ` key (output maskers treat that
+# shape as key-value and masked the rule name to ***).
+assert_contains "$RV_OUT" "outbound_secret：送出檔（差異檔）" "review: reason names the sent file (差異檔)"
+assert_contains "$RV_OUT" "行: token_prefix" "review: reason carries 第 N 行: 規則名"
+assert_not_contains "$RV_OUT" "outbound_secret: " "review: no key-value shaped outbound_secret prefix"
 assert_not_contains "$RV_OUT" "$GHP" "review: token text not in output"
 
 # regression: a clean diff of padding filler (150000 repeated letters) reaches the runner, a PNG-bearing prompt too
@@ -161,8 +166,18 @@ AU_OUT="$(DISPATCH_QUIET=1 bash "$REPO_ROOT/scripts/dispatch-author.sh" --runner
 assert_eq "3" "$AU_RC" "author: leaked token is runner_failed (exit 3)"
 assert_file_absent "$SENTINEL" "author: stub runner never invoked"
 assert_contains "$AU_OUT" "\"status\": \"runner_failed\"" "author: status runner_failed"
-assert_contains "$AU_OUT" "outbound_secret: token_prefix" "author: reason names the category"
+# codex keeps exact prompt bytes: the fake token sits on line 1 of the scanned file
+assert_contains "$AU_OUT" "outbound_secret：送出檔（任務書）第 1 行: token_prefix" "author: reason names 任務書, line 1 and the rule"
+assert_not_contains "$AU_OUT" "outbound_secret: " "author: no key-value shaped outbound_secret prefix"
 assert_not_contains "$AU_OUT" "$GHP" "author: token text not in output"
+
+# 規則名過輸出遮罩後仍看得見：the actual refusal, run through the same mask the
+# secret-output-redact hook applies to Bash tool output, keeps 第 N 行: 規則名.
+AU_MASKED="$(printf '%s' "$AU_OUT" | node -e '
+  let s = ""; process.stdin.on("data", d => s += d).on("end", () => {
+    try { const { redactOutput } = require(process.argv[1]); process.stdout.write(redactOutput(s)); } catch (e) { process.exit(1); }
+  });' "$REPO_ROOT/hooks/_shared/secret-patterns.js")"
+assert_contains "$AU_MASKED" "第 1 行: token_prefix" "author: rule name survives the output mask"
 
 # --- dispatch-hetero.sh: brief with a fake token is a no-spawn failure; stub never runs ---
 # The guarded PATH below leads with the stub dir and never contains a whole bin dir: the
@@ -217,8 +232,20 @@ HT_OUT="$(cd "$HREPO" && env -u AUTOPILOT_GROK_EFFORT_PROBE \
   --scaffold-tier off --skill-mode off 2>&1)"; HT_RC=$?
 assert_eq "2" "$HT_RC" "hetero: leaked token is precondition_failed (exit 2), no spawn"
 assert_file_absent "$SENTINEL" "hetero: stub runner never invoked"
-assert_contains "$HT_OUT" "outbound_secret: token_prefix" "hetero: reason names the category"
+assert_contains "$HT_OUT" "outbound_secret：送出檔（任務書）" "hetero: reason names the sent file (任務書)"
+assert_contains "$HT_OUT" "行: token_prefix" "hetero: reason carries 第 N 行: 規則名"
+assert_not_contains "$HT_OUT" "outbound_secret: " "hetero: no key-value shaped outbound_secret prefix"
 assert_not_contains "$HT_OUT" "$GHP" "hetero: token text not in output"
+
+# --- 7 fake hits: the refusal lists the first 5 lines and collapses the rest into 另有 N 筆 ---
+{ printf 'diff --git a/x.js b/x.js\n--- a/x.js\n+++ b/x.js\n@@ -1,7 +1,7 @@\n'
+  for _c in a b c d e f g; do printf '+const t = "%s"\n' "ghp_$(rep "$_c" 36)"; done
+} > "$TEST_TMP/leak7.diff"
+rm -f "$SENTINEL"
+RV7_OUT="$(DISPATCH_QUIET=1 bash "$REPO_ROOT/scripts/dispatch-review.sh" --runner codex --model gpt-test --diff-file "$TEST_TMP/leak7.diff" --bin "$REVIEW_STUB" 2>&1)"; RV7_RC=$?
+assert_neq "0" "$RV7_RC" "review: 7 fake hits still refuse the dispatch"
+assert_contains "$RV7_OUT" "（另有 2 筆）" "review: hits beyond five collapse into 另有 N 筆"
+assert_not_contains "$RV7_OUT" "ghp_$(rep g 36)" "review: no hit value is ever printed"
 
 # ── tripwire negative control: a deliberate fleet call under the guarded PATH ──
 # Runs after the last case that uses the guarded PATH. Proves the end-of-suite tripwire

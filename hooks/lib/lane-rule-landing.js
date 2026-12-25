@@ -1,22 +1,18 @@
-#!/usr/bin/env node
-/**
- * lane-rule-landing-guard — PreToolUse(Write|Edit) for the PM seat (G6 sample 6, plan project/plans/2026-12-04-g6-leak-gates.md).
- * Blocks a PM memory file that holds an operator long-term rule for a lane unless it is re-derivably landed:
- * `規則: <phrase>`, `lane: <name>` (a key of AUTOPILOT_LANE_REPO_MAP) and `落地: <repo>@<sha>` (git show: that lane's
- * CLAUDE.md gains the phrase) or `落地: task:<id>` (fleet show: live, assignee = lane, phrase in title/done_when).
- * `落地: pm-only:<理由>` only when there is no `lane:` line. Missing/unreadable lane map with a `lane:` line = block with a hint.
- * show timeout/other failure = fail-open + audit row. Off: AUTOPILOT_LANE_RULE_LANDING_GUARD=off|0|false|no (audited).
- */
 'use strict';
-require('./_shared/hook-log.js').armStats('lane-rule-landing-guard', module);
+// Lane long-term rule landing check. Moved verbatim from lane-rule-landing-guard.js when
+// that hook was dismantled (batch C, 2026-12-25); the hook's seat/path/off wiring died with
+// it — this module is the rule itself, shared by scripts/lane-rule-landing-scan.js and
+// scripts/g6-reverse-probe.sh. evaluate(content, env, deps) -> { block, reasons, notes }:
+// a PM memory file holding an operator long-term rule for a lane must be re-derivably landed
+// (`落地: <repo>@<sha>` — git show: that lane's CLAUDE.md gains the phrase — or
+// `落地: task:<id>` — live task, assignee = lane, phrase in title/done_when).
 const { spawnSync } = require('child_process');
-const { classifyFleetRead } = require('../scripts/lib/pm-readback.js');
+const { classifyFleetRead } = require('../../scripts/lib/pm-readback.js');
 const fs = require('fs');
 const path = require('path');
 const TERMINAL = new Set(['done', 'accepted', 'cancelled', 'rejected', 'failed', 'declined']);
 const SHA_RE = /^[0-9a-f]{7,40}$/i;
 const TASK_RE = /^[0-9A-HJKMNP-TV-Z]{26}$/;
-const MEM_RE = /\/memory\/[^/]+\.md$/;
 
 function loadLaneMap(env) {
   const p = env && env.AUTOPILOT_LANE_REPO_MAP;
@@ -35,7 +31,7 @@ function realGit(repoPath, args) {
 // 即時，因為 task show 沒有 --max-age，落地比對要看當下的 assignee 與內文；同一次評估對同一個 task id 只讀一次。
 function realShowTask(id, env, showOnce) {
   if (showOnce.has(id)) return showOnce.get(id);
-  const r = require('../scripts/lib/task-show-cache.js').readTaskShow(id, { env: env || process.env, bin: (env && env.FLEET_BIN) || 'fleet', spawn: () => spawnSync((env && env.FLEET_BIN) || 'fleet', ['task', 'show', id, '--json'], {
+  const r = require('../../scripts/lib/task-show-cache.js').readTaskShow(id, { env: env || process.env, bin: (env && env.FLEET_BIN) || 'fleet', spawn: () => spawnSync((env && env.FLEET_BIN) || 'fleet', ['task', 'show', id, '--json'], {
     encoding: 'utf8', timeout: 8000, env: env, maxBuffer: 16 * 1024 * 1024,
   }) });
   const err = String(r.stderr || '');
@@ -180,67 +176,4 @@ function evaluate(content, env, deps) {
   } else reasons.push('落地格式無法辨識');
   return { block: reasons.length > 0, reasons: reasons, notes: notes };
 }
-function synthesize(input) {
-  if (!input || (input.tool_name !== 'Write' && input.tool_name !== 'Edit')) return null;
-  const ti = input.tool_input || {};
-  const filePath = ti.file_path || '';
-  if (!MEM_RE.test(filePath) || path.basename(filePath) === 'MEMORY.md') return null;
-  if (input.tool_name === 'Write') return String(ti.content == null ? '' : ti.content);
-  let cur = '';
-  try { cur = fs.readFileSync(filePath, 'utf8'); } catch (e) { cur = ''; }
-  const a = ti.old_string == null ? '' : String(ti.old_string);
-  const b = ti.new_string == null ? '' : String(ti.new_string);
-  if (ti.replace_all) return cur.split(a).join(b);
-  const i = cur.indexOf(a);
-  return i < 0 ? cur : cur.slice(0, i) + b + cur.slice(i + a.length);
-}
-function decide(input, env, deps) {
-  const text = synthesize(input);
-  if (text == null) return null;
-  const ev = evaluate(text, env, deps);
-  decide.notes = ev.notes || [];
-  return ev.block ? ev.reasons : null;
-}
-function memberOf(env) {
-  const addr = (env && (env.AUTOPILOT_FLEET_ADDRESS || env.FLEET_ADDRESS)) || '';
-  return String(addr).split('/').pop().replace(/@.*$/, '');
-}
-function isOff(env) {
-  const v = String((env && env.AUTOPILOT_LANE_RULE_LANDING_GUARD) || '').toLowerCase();
-  return v === 'off' || v === '0' || v === 'false' || v === 'no';
-}
-function audit(env, row) {
-  try {
-    const lib = require('./stop-aggregator-lib.js');
-    lib.appendRow(lib.auditPath(env), row);
-  } catch (e) { /* fail-open */ }
-}
-function main() {
-  try {
-    let input;
-    try { input = JSON.parse(fs.readFileSync(0, 'utf8')); }
-    catch (e) { return; }
-    const env = process.env;
-    const ti = (input && input.tool_input) || {};
-    const fp = ti.file_path || '';
-    const isMem = input && (input.tool_name === 'Write' || input.tool_name === 'Edit') && MEM_RE.test(fp) && path.basename(fp) !== 'MEMORY.md';
-    if (isOff(env)) {
-      if (isMem) audit(env, { at: new Date().toISOString(), gate: 'lane-rule-landing-guard', verdict: 'skipped', reason: 'off' });
-      process.exit(0);
-    }
-    if (memberOf(env) !== 'pm--claude') return;
-    const reasons = decide(input, env);
-    for (const note of (decide.notes || [])) {
-      audit(env, { at: new Date().toISOString(), gate: 'lane-rule-landing-guard', verdict: 'fail-open', reason: note });
-    }
-    if (reasons && reasons.length) {
-      process.stderr.write('BLOCKED: lane 長期規則寫入 PM memory 但尚未落地：' + reasons.join('；') + '。補法：請各佔一行寫上 規則:、lane:、落地:（落地為 <repo>@<sha> 或 task:<id>；沒有 lane: 時用 落地: pm-only:<理由>）。\n');
-      process.exit(2);
-    }
-  } catch (e) {
-    process.stderr.write('lane-rule-landing-guard: ' + (e && e.message ? e.message : String(e)) + '\n');
-    process.exit(0);
-  }
-}
-if (require.main === module) main();
-module.exports = { evaluate: evaluate, decide: decide, loadLaneMap: loadLaneMap };
+module.exports = { evaluate: evaluate, loadLaneMap: loadLaneMap };

@@ -11,32 +11,14 @@
  *            for masked inspection; docs/guide/safe-inspect.md.
  *   - tmux-server-guard: only the DEFAULT server's kill-server, or a destructive subcommand
  *            without -L/-S (hooks/lib/gate-mode.js judgeTmux; gate-mode table id tmux-server-guard).
- *   - rm-var-target (2c): DENY a recursive rm whose target word expands at run time ($VAR, ${VAR},
- *            $(…), backtick); literal targets, non-recursive rm and quoted data pass. Knob:
- *            depth0_delegate_gate.rm_var_target or env AUTOPILOT_BASH_GUARD_RMVAR_MODE =
- *            off|warn|deny (default deny). Runs at every depth, subagents included; its deny also blocks
- *            foundation seats (not observe-only).
- *   - subagent-rm-outside-scratch (2d): DENY (subagents only: non-empty payload.agent_id) a
- *            recursive rm whose literal target resolves outside the session scratchpad
- *            (<tmp-root>/claude-<uid>/<project>/<session_id>/, tmp-root = CLAUDE_CODE_TMPDIR ||
- *            TMPDIR || system temp dir). Knob: depth0_delegate_gate.subagent_rm or env
- *            AUTOPILOT_BASH_GUARD_SUBAGENT_RM_MODE = off|warn|deny (default deny; garbage ⇒ deny).
- *   - rm-home-root: DENY a recursive rm of the home directory, `/` or the empty string, for every seat and depth.
- *            No knob, no registry row, and foundation seats are blocked too (not observe-only).
- *   - rm-shared-dir (2e): WARN (every session, main or subagent) a recursive rm whose literal
- *            non-glob target exists outside the session scratchpad and is a group/world-writable
- *            directory (mode & 0o022) or owned by another uid. Knob: depth0_delegate_gate.shared_rm
- *            or env AUTOPILOT_BASH_GUARD_SHARED_RM_MODE = off|warn|deny (default warn; garbage ⇒
- *            warn). Rule 2d's deny wins when both apply.
- *   - rm-wrapped (2g): DENY `rm` wrapped in `sh -c` / `bash -c` / `zsh -c` (including standalone
- *            `rm` prose inside a heredoc inside `-c`), in an executed heredoc (`bash <<EOF`,
- *            `cat > f <<EOF && bash f`), in a `for`/`while` loop, or via `xargs rm` / `find -exec rm` /
- *            `find -delete`. Rule: "To delete files, use one standalone rm command whose targets are
- *            literal paths under the scratchpad or $TMPDIR. Never put rm inside sh -c / bash -c /
- *            zsh -c, a heredoc, or a for/while loop. Write briefs and other text files with the Write
- *            tool, not a heredoc inside bash -c." Knob: depth0_delegate_gate.rm_wrapped or env
- *            AUTOPILOT_BASH_GUARD_RM_WRAPPED_MODE = off|warn|deny (default deny; garbage ⇒ deny).
- *            Runs at every depth, subagents included.
+ *   - recursive rm (scripts/lib/recursive-rm-rules.js, every depth, subagents included): only the two
+ *            cases that can wipe a home or the disk. rm-var-target: the path may be empty (a variable or
+ *            $(…) the same command does not prove non-empty). rm-home-root: the path is home, /, a parent
+ *            of home, everything directly in them, or ""; no knob, no expiry. rm-wrapped: the first question, asked inside
+ *            sh -c / heredoc / loop / xargs / find. A written-out path, ${X:?}, and a variable set just
+ *            before to a fixed path or a checked mktemp pass. Knobs: depth0_delegate_gate.rm_var_target /
+ *            rm_wrapped or AUTOPILOT_BASH_GUARD_RMVAR_MODE / _RM_WRAPPED_MODE = off|warn|deny (default
+ *            deny; garbage ⇒ deny).
  *
  * Registry (hooks/gates-registry.tsv): this hook is registered as FOUR rows. `depth0-delegate-gate`
  * is only a carrier row (hard_exempt=1): it exists so the executor keeps invoking this hook forever;
@@ -64,11 +46,9 @@ const { dedupe } = require('./_shared/hook-output.js');
 const guardProgress = require('./_shared/guard-progress.js');
 // Set where the payload is parsed so record sites (including ones not edited at the call) keep tool/recipient.
 let hookLogPayload = null;
-// Bash-launch hazards (BL-0019): recursive rm guards, secret-print.
-const {
-  detectRecursiveRmVar, detectSubagentRmOutsideScratch, detectRmSharedDir, detectRmHomeOrRoot,
-  detectSecretPrint, detectWrappedRm,
-} = require('../scripts/lib/bash-launch-rules.js');
+// Bash-launch hazards (BL-0019): secret-print, recursive rm.
+const { detectSecretPrint } = require('../scripts/lib/bash-launch-rules.js');
+const { detectRecursiveRm } = require('../scripts/lib/recursive-rm-rules.js');
 
 if (require.main === module) require('./_shared/seat-cap.js').capSelf(__filename);
 require('./_shared/hook-log.js').armStats('depth0-delegate-gate', module);
@@ -76,14 +56,14 @@ const { observeOnly, recordObserve } = require('./_shared/seat-cap.js');
 // Observe-only run (foundation seat inside the post-tool-chain): every blocking, warning or
 // printing exit records one seat-cap-observe.jsonl row instead — no block, no output, same codes.
 let observe = false;
-// 是否子代理：non-empty payload.agent_id, the same signal the subagent rm rule judges.
+// The recursive-delete family blocks on a foundation seat too (PM ruling 2026-12-25); the other families only record there.
+const DELETE_CATEGORY = 'depth0-recursive-delete';
+// 是否子代理：non-empty payload.agent_id.
 const subOf = (p) => !!(p && typeof p.agent_id === 'string' && p.agent_id);
 
 function loadConfig() {
   const cfg = {
     rmVarMode: 'deny',
-    subagentRmMode: 'deny',
-    sharedRmMode: 'warn',
     rmWrappedMode: 'deny',
     secretMode: 'block',
   };
@@ -94,8 +74,6 @@ function loadConfig() {
       const g = j && j.depth0_delegate_gate;
       if (g && typeof g === 'object') {
         if (['off', 'warn', 'deny'].includes(g.rm_var_target)) cfg.rmVarMode = g.rm_var_target;
-        if (['off', 'warn', 'deny'].includes(g.subagent_rm)) cfg.subagentRmMode = g.subagent_rm;
-        if (['off', 'warn', 'deny'].includes(g.shared_rm)) cfg.sharedRmMode = g.shared_rm;
         if (['off', 'warn', 'deny'].includes(g.rm_wrapped)) cfg.rmWrappedMode = g.rm_wrapped;
         if (['block', 'warn', 'off'].includes(g.secret_print)) cfg.secretMode = g.secret_print;
       }
@@ -104,10 +82,6 @@ function loadConfig() {
   // Env wins over config; unset/empty leaves config alone, a garbage value maps to the rule's safe default.
   const envRv = process.env.AUTOPILOT_BASH_GUARD_RMVAR_MODE;
   if (envRv !== undefined && envRv !== '') cfg.rmVarMode = ['off', 'warn', 'deny'].includes(envRv) ? envRv : 'deny';
-  const envSr = process.env.AUTOPILOT_BASH_GUARD_SUBAGENT_RM_MODE;
-  if (envSr !== undefined && envSr !== '') cfg.subagentRmMode = ['off', 'warn', 'deny'].includes(envSr) ? envSr : 'deny';
-  const envSh = process.env.AUTOPILOT_BASH_GUARD_SHARED_RM_MODE;
-  if (envSh !== undefined && envSh !== '') cfg.sharedRmMode = ['off', 'warn', 'deny'].includes(envSh) ? envSh : 'warn';
   const envRw = process.env.AUTOPILOT_BASH_GUARD_RM_WRAPPED_MODE;
   if (envRw !== undefined && envRw !== '') cfg.rmWrappedMode = ['off', 'warn', 'deny'].includes(envRw) ? envRw : 'deny';
   const envSecret = process.env.AUTOPILOT_BASH_GUARD_SECRET_MODE;
@@ -142,7 +116,7 @@ function classEventsEnv(env) {
 
 function categoryEvent(category, result) {
   // Observe mode: deny/warn events are replaced by the seat-cap-observe.jsonl row the caller writes.
-  if (observe && result !== 'allow') return;
+  if (observe && result !== 'allow' && !(category === DELETE_CATEGORY && result === 'deny')) return;
   if (!category || !hookLogPayload) return;
   try { recordGateEvent(category, result, process.uptime() * 1000, JSON.stringify(hookLogPayload), classEventsEnv(process.env)); } catch { /* telemetry only */ }
 }
@@ -150,7 +124,7 @@ function categoryEvent(category, result) {
 function emitDeny(reason, category) {
   if (observe) {
     recordObserve({ hook: 'depth0-delegate-gate', rule: ruleOfText(reason), would: 'deny', sub: subOf(hookLogPayload) });
-    return;
+    if (category !== DELETE_CATEGORY) return;
   }
   record({ hook: 'depth0-delegate-gate', rule: ruleOfText(reason), decision: 'block', intercepted: true, outcome: 'block', ...callFields(hookLogPayload) });
   categoryEvent(category, 'deny');
@@ -199,13 +173,15 @@ function classAllows(category, cmd) {
     if (!payload || typeof payload !== 'object') process.exit(0);
     if (payload.tool_name !== 'Bash' || !payload.tool_input || typeof payload.tool_input.command !== 'string') process.exit(0);
     const cmd = payload.tool_input.command;
-    // First and unconditional: before the registry, the knobs and the observe-only exits below.
-    const hr = detectRmHomeOrRoot(cmd, { cwd: payload.cwd });
-    if (hr) {
-      observe = false;
-      emitDeny(`bash-launch-guard (${hr.rule}): ${hr.why}` + gateHint('只刪確定要刪的子目錄，把它的完整路徑寫出來', 'hooks/README.md'), 'depth0-recursive-delete');
+    let hits = [];
+    try { hits = detectRecursiveRm(cmd, { cwd: typeof payload.cwd === 'string' && payload.cwd ? payload.cwd : process.cwd() }); } catch { /* the rules below still run */ }
+    const denyDelete = (h) => {
+      emitDeny(`bash-launch-guard (${h.rule}): ${h.why}` + gateHint('先展開變數確認範圍，再對顯式路徑執行 rm -r', 'hooks/README.md') + `\n改寫後的指令（直接照抄）：${h.rewrite}`, DELETE_CATEGORY);
       process.exit(0);
-    }
+    };
+    // First and unconditional: before the registry, the knobs and the observe-only exits below.
+    const homeHit = hits.find((h) => h.rule === 'rm-home-root');
+    if (homeHit) denyDelete(homeHit);
     unsettled = true;
     // One registry read per call. Only skipped_expired/skipped_disabled retires a category; a broken
     // or unreadable table, or a missing row, keeps judging (prefer blocking).
@@ -216,16 +192,10 @@ function classAllows(category, cmd) {
       return status !== 'skipped_expired' && status !== 'skipped_disabled';
     };
     const launchWarns = [];
-    const rmVar = () => (cfg.rmVarMode === 'off' || !categoryActive('depth0-recursive-delete') ? null : detectRecursiveRmVar(cmd));
-    const denyRmVar = (rv) => emitDeny(`bash-launch-guard (${rv.rule}): ${rv.why}` + gateHint('先展開變數確認範圍，再對顯式路徑執行 rm -r', 'hooks/README.md')
-      + (rv.rewrite ? `\n改寫後的指令（直接照抄）：${rv.rewrite}` : ''), 'depth0-recursive-delete');
-    // A foundation seat is blocked by this rule for real; judged here because an observe-only hit below ends the run.
-    const seatRmVar = observe && cfg.rmVarMode === 'deny' ? rmVar() : null;
-    if (seatRmVar) {
-      observe = false;
-      denyRmVar(seatRmVar);
-      process.exit(0);
-    }
+    const modeOf = (rule) => (rule === 'rm-home-root' ? 'deny' : rule === 'rm-wrapped' ? cfg.rmWrappedMode : cfg.rmVarMode);
+    const deleteHit = categoryActive(DELETE_CATEGORY) ? hits.find((h) => modeOf(h.rule) === 'deny') : null;
+    // A foundation seat is blocked by these for real; judged here because an observe-only hit below ends the run.
+    if (observe && deleteHit) denyDelete(deleteHit);
     if (categoryActive('depth0-secret-print')) {
       const secret = cfg.secretMode === 'off' ? null : detectSecretPrint(cmd, {
         cwd: typeof payload.cwd === 'string' ? payload.cwd : '',
@@ -256,51 +226,11 @@ function classAllows(category, cmd) {
         categoryEvent('depth0-tmux-server', 'warn');
       }
     }
-    if (categoryActive('depth0-recursive-delete')) {
-      const rv = rmVar();
-      const rvRewrite = rv && rv.rewrite ? `\n改寫後的指令（直接照抄）：${rv.rewrite}` : '';
-      if (rv && cfg.rmVarMode === 'deny') {
-        denyRmVar(rv);
-        process.exit(0);
-      }
-      if (rv) {
+    if (categoryActive(DELETE_CATEGORY)) {
+      if (deleteHit) denyDelete(deleteHit);
+      for (const h of hits.filter((x) => modeOf(x.rule) === 'warn')) {
         categoryEvent('depth0-recursive-delete', 'warn');
-        launchWarns.push(`bash-launch-guard (${rv.rule}): ${rv.why}${rvRewrite}`);
-      }
-      const rmOpts = {
-        agentId: typeof payload.agent_id === 'string' ? payload.agent_id : '',
-        sessionId: typeof payload.session_id === 'string' ? payload.session_id : '',
-        cwd: typeof payload.cwd === 'string' && payload.cwd ? payload.cwd : process.cwd(),
-        scratchpadDir: typeof payload.scratchpad_dir === 'string' ? payload.scratchpad_dir : '',
-      };
-      const sr = cfg.subagentRmMode === 'off' ? null : detectSubagentRmOutsideScratch(cmd, rmOpts);
-      const srRewrite = sr && sr.rewrite ? `\n改寫後的指令（直接照抄）：${sr.rewrite}` : '';
-      if (sr && cfg.subagentRmMode === 'deny') {
-        emitDeny(`bash-launch-guard (${sr.rule}): ${sr.why}` + gateHint('要刪的目錄先建在 session scratchpad（$TMPDIR/claude-*/<sid>/）內再刪', 'hooks/README.md') + srRewrite, 'depth0-recursive-delete');
-        process.exit(0);
-      }
-      if (sr) {
-        categoryEvent('depth0-recursive-delete', 'warn');
-        launchWarns.push(`bash-launch-guard (${sr.rule}): ${sr.why}${srRewrite}`);
-      }
-      const sh = cfg.sharedRmMode === 'off' ? null : detectRmSharedDir(cmd, rmOpts);
-      const shRewrite = sh && sh.rewrite ? `\n改寫後的指令（直接照抄）：${sh.rewrite}` : '';
-      if (sh && cfg.sharedRmMode === 'deny') {
-        emitDeny(`bash-launch-guard (${sh.rule}): ${sh.why}` + gateHint('只刪自己擁有且非 world-writable 的目錄；共用目錄先回報操作員', 'hooks/README.md') + shRewrite, 'depth0-recursive-delete');
-        process.exit(0);
-      }
-      if (sh) {
-        categoryEvent('depth0-recursive-delete', 'warn');
-        launchWarns.push(`bash-launch-guard (${sh.rule}): ${sh.why}${shRewrite}`);
-      }
-      const rw = cfg.rmWrappedMode === 'off' ? null : detectWrappedRm(cmd);
-      if (rw && cfg.rmWrappedMode === 'deny') {
-        emitDeny(`bash-launch-guard (${rw.rule}): ${rw.why}` + gateHint('把 rm -r 從 sh -c / heredoc / 迴圈 / xargs 拉出來，用顯式路徑單獨執行', 'hooks/README.md'), 'depth0-recursive-delete');
-        process.exit(0);
-      }
-      if (rw) {
-        categoryEvent('depth0-recursive-delete', 'warn');
-        launchWarns.push(`bash-launch-guard (${rw.rule}): ${rw.why}`);
+        launchWarns.push(`bash-launch-guard (${h.rule}): ${h.why}\n改寫後的指令（直接照抄）：${h.rewrite}`);
       }
     }
     if (launchWarns.length) {

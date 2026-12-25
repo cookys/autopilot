@@ -4,10 +4,7 @@
  * pm-readback — compaction epoch and read-back credentials for the PM tracking-loss plan v3, M2 (C1).
  * Fleet-Task 01M8NBBPZ1E5H01C4AD0X41TD6.
  *
- * Failure it prevents: after a context compaction a seat cancels/accepts/rejects a task from a stale summary,
- * without having read its current state (next_step, waiting_on, unchecked items, latest comments), so open
- * conditions are lost. A credential is `(epoch, task id, version)`; it is recorded only by scripts/pm-task-readback.js
- * after `fleet task show --json` succeeded and its text was printed into the session.
+ * Shared task-read classification and session epoch helpers.
  *
  * State lives in the live (tmpfs) dir under pm-readback/, keyed by session id: <sid>.json = { epoch, creds }.
  */

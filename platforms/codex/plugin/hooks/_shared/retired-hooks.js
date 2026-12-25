@@ -19,6 +19,8 @@ const RETIRED_STOP_MEMBERS = Object.freeze([
   // Removed hooks (29c6d0ac4).
   'mcp-health',
   'config-protection',
+  // Wiring removed, the file stays for scripts/replay-stop-guard.js (01MAKP7V4X40WFAHKSXPHECZT1).
+  'owner-question-guard',
 ]);
 
 module.exports = { RETIRED_STOP_MEMBERS };

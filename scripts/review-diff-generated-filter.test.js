@@ -49,6 +49,8 @@ function review(sb, diff) {
   return { rc: r.status, out, captured };
 }
 function git(cwd, ...a) { assert.strictEqual(cp.spawnSync('git', a, { cwd }).status, 0); }
+// a refusal names the file sent, the line in it and the rule
+const REFUSED = /outbound_secret：送出檔（差異檔）第 \d+ 行: long_base64/;
 
 test('generated *_pb.ts line is skipped, noted, and the other file still reviewed', () => {
   const sb = sandbox();
@@ -63,7 +65,7 @@ test('negative control: same base64 in src/config.ts is still refused', () => {
   const sb = sandbox();
   const r = review(sb, hunk('src/config.ts', B64) + hunk('gen/ts/x_pb.ts', 'ok'));
   assert.strictEqual(r.rc, 2);
-  assert.match(r.out, /outbound_secret: long_base64/);
+  assert.match(r.out, REFUSED);
   assert.strictEqual(r.captured, null);
 });
 
@@ -92,7 +94,7 @@ test('.gitattributes linguist-generated=true committed in the review base skips 
   baseRepo(sb2, null);
   const r2 = review(sb2, DIFF2());
   assert.strictEqual(r2.rc, 2);
-  assert.match(r2.out, /outbound_secret: long_base64/);
+  assert.match(r2.out, REFUSED);
 });
 
 test('negative control: attribute only on the branch / worktree / info/attributes is NOT honoured', () => {
@@ -105,7 +107,7 @@ test('negative control: attribute only on the branch / worktree / info/attribute
     if (where === 'branch-commit') commitAll(sb.repo, 'branch attr');
     const r = review(sb, DIFF2());
     assert.strictEqual(r.rc, 2, `${where}: ${r.out}`);
-    assert.match(r.out, /outbound_secret: long_base64/, where);
+    assert.match(r.out, REFUSED, where);
     assert.strictEqual(r.captured, null, where);
   }
 });
@@ -117,7 +119,7 @@ test('no review base resolvable: attribute skip is off, default patterns still a
   commitAll(sb.repo, 'only');
   const r = review(sb, DIFF2());
   assert.strictEqual(r.rc, 2, r.out);
-  assert.match(r.out, /outbound_secret: long_base64/);
+  assert.match(r.out, REFUSED);
 });
 
 test('diff of generated files only is refused, no empty diff reaches the reviewer', () => {

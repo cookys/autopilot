@@ -9,15 +9,24 @@ const path = require('path');
 const { spawnSync, spawn } = require('child_process');
 
 const CAP = path.join(__dirname, '_shared/seat-cap.js');
-const LINE = "if (require.main === module) require('./_shared/seat-cap.js').capSelf(__filename);";
+// Discovery matches the call-site substring, not a whole formatted line, so a hook that
+// calls capSelf through a destructured require (brace style) is listed too.
+const MARK = 'capSelf(__filename)';
 const HOOKS = [
-  'decision-recall-guard.js',
   'pii-read-guard.js',
   'dispatch-model-guard.js',
-  'run-approval-gate.js',
-  'agent-dispatch-shed.js',
   'depth0-delegate-gate.js',
 ];
+
+// Every git-tracked .js under root (recursively), test files excluded, as absolute paths.
+function trackedHookScripts(root) {
+  const r = spawnSync('git', ['-C', root, 'ls-files', '--', '.'], { encoding: 'utf8' });
+  assert.strictEqual(r.status, 0, r.stderr);
+  return r.stdout.trim().split('\n').filter(Boolean)
+    .filter((f) => f.endsWith('.js') && !f.endsWith('.test.js'))
+    .map((f) => path.join(root, f))
+    .sort();
+}
 
 function seatEnv(address) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'seat-cap-'));
@@ -94,10 +103,26 @@ process.exit(0);
   assert.strictEqual(r.stdout, payload);
 });
 
-test('seven hooks call capSelf when run as main', () => {
-  for (const name of HOOKS) {
-    const text = fs.readFileSync(path.join(__dirname, name), 'utf8');
-    assert.ok(text.includes(LINE), name);
+test('the hooks calling capSelf as main are exactly the HOOKS list (git-tracked, substring match)', () => {
+  const carrying = trackedHookScripts(__dirname)
+    .filter((f) => fs.readFileSync(f, 'utf8').includes(MARK))
+    .map((f) => path.relative(__dirname, f))
+    .sort();
+  assert.deepStrictEqual(carrying, [...HOOKS].sort());
+});
+
+test('negative control: a brace-style capSelf caller staged in a scratch repo is still discovered', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cap-discovery-'));
+  const fake = path.join(dir, 'fake-brace-hook.js');
+  fs.writeFileSync(fake, `'use strict';\nconst { capSelf } = require('./_shared/seat-cap.js');\ncapSelf(__filename);\n`);
+  const git = (...args) => spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8' });
+  try {
+    assert.strictEqual(git('init', '-q').status, 0, 'scratch git init');
+    assert.strictEqual(git('add', 'fake-brace-hook.js').status, 0, 'stage the fake hook');
+    const carrying = trackedHookScripts(dir).filter((f) => fs.readFileSync(f, 'utf8').includes(MARK));
+    assert.deepStrictEqual(carrying, [fake], 'the brace-style caller must be found');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
@@ -139,22 +164,6 @@ test('timeout keeps a complete ask JSON and writes no patrol row', () => {
   const r = runScript(home, env, hangBody('process.stdout.write(' + JSON.stringify(payload) + ');'));
   assert.strictEqual(r.status, 0, r.stderr);
   assert.strictEqual(r.stdout, payload);
-  assert.strictEqual(fs.existsSync(notices), false);
-});
-
-test('timeout keeps decision-recall-guard BLOCKED stderr as exit 2', () => {
-  const { home, env } = seatEnv('ns/host/ops--claude');
-  const notices = armCap(home, env);
-  const r = runScript(
-    home,
-    env,
-    hangBody('process.stderr.write(' + JSON.stringify('BLOCKED: recalled\n') + ');'),
-    undefined,
-    'decision-recall-guard.js',
-  );
-  assert.strictEqual(r.status, 2, r.stdout + r.stderr);
-  assert.match(r.stderr, /^BLOCKED: .*\n/m);
-  assert.doesNotMatch(r.stderr, /fail-open/);
   assert.strictEqual(fs.existsSync(notices), false);
 });
 

@@ -4,11 +4,13 @@
  *
  * Covers:
  *  - Shared shadow-mode helper + hook-log `would_block` decision
- *  - All 5 shadow-mode guards: default allows (no deny) + records `would_block` in hook-log;
+ *  - The remaining shadow-mode guards: default allows (no deny) + records `would_block` in hook-log;
  *    switching to `enforce` via config (`<stem>.mode=enforce` / `no_op_rerun.mode=enforce`) blocks
- *  - All 5 opt-in hooks: default off does not run / emits nothing (direct + dispatch layer);
+ *  - The live opt-in hooks: default off does not run / emits nothing (direct + dispatch layer);
  *    enabling via config (`hooks.<stem>=true`) or `AUTOPILOT_HOOK_<STEM>=1` restores prior behavior
- *  - patrol-retire-guard is not shadow: it blocks by default when configured (PM 01M9CY9KYP)
+ *  - The retired opt-in hooks (lane-misroute-guard, scheduled-wakeup-guard, run-approval-gate —
+ *    dismantled 2026-12-25): the tombstone emits nothing on every layer whether enabled or not,
+ *    so a stale `hooks.<stem>=true` cannot resurrect behavior that no longer exists
  *
  * Uses sandboxed HOME / XDG_* / TMPDIR only — never reads real ~/.claude or ~/.autopilot.
  */
@@ -94,194 +96,27 @@ test('shared: hook-log accepts would_block and shadow-mode resolves shadow/enfor
     const shadowMode = require('./_shared/shadow-mode.js');
 
     assert.ok(hookLog.DECISIONS.has('would_block'), 'DECISIONS must include would_block');
-    assert.equal(shadowMode.resolveMode('class-close-guard', sbx.env), 'shadow');
+    assert.equal(shadowMode.resolveMode('dispatch-model-guard', sbx.env), 'shadow');
 
-    sbx.writeConfig({ 'class-close-guard': { mode: 'enforce' } });
-    assert.equal(shadowMode.resolveMode('class-close-guard', sbx.env), 'enforce');
+    sbx.writeConfig({ 'dispatch-model-guard': { mode: 'enforce' } });
+    assert.equal(shadowMode.resolveMode('dispatch-model-guard', sbx.env), 'enforce');
 
     assert.equal(
-      shadowMode.resolveMode('class-close-guard', { ...sbx.env, AUTOPILOT_HOOK_MODE_CLASS_CLOSE_GUARD: 'off' }),
+      shadowMode.resolveMode('dispatch-model-guard', { ...sbx.env, AUTOPILOT_HOOK_MODE_DISPATCH_MODEL_GUARD: 'off' }),
       'off',
     );
     assert.equal(
-      shadowMode.resolveMode('class-close-guard', { ...sbx.env, AUTOPILOT_HOOK_MODE_CLASS_CLOSE_GUARD: 'block' }),
+      shadowMode.resolveMode('dispatch-model-guard', { ...sbx.env, AUTOPILOT_HOOK_MODE_DISPATCH_MODEL_GUARD: 'block' }),
       'enforce',
     );
 
-    shadowMode.recordWouldBlock('class-close-guard', 'class_close', { tool_name: 'Bash' }, 'test reason', sbx.env);
+    shadowMode.recordWouldBlock('dispatch-model-guard', 'class_close', { tool_name: 'Bash' }, 'test reason', sbx.env);
     const rows = sbx.readHookLog();
     assert.equal(rows.length, 1);
-    assert.equal(rows[0].hook, 'class-close-guard');
+    assert.equal(rows[0].hook, 'dispatch-model-guard');
     assert.equal(rows[0].decision, 'would_block');
     assert.equal(rows[0].intercepted, false);
     assert.equal(rows[0].tool, 'Bash');
-  } finally {
-    sbx.cleanup();
-  }
-});
-
-// ---------------------------------------------------------------------------
-// 2. Shadow guards (5): default shadow (no deny + would_block), enforce blocks
-//    (patrol-retire-guard stays a plain blocker — PM 01M9CY9KYP)
-// ---------------------------------------------------------------------------
-test('shadow: agent-dispatch-shed allows & logs would_block by default, denies in enforce', () => {
-  const sbx = makeSandbox('ads');
-  try {
-    const bmFile = path.join(sbx.root, 'burn_more.v1.json');
-    fs.writeFileSync(bmFile, JSON.stringify({
-      schema: 'capacity.burn_more/1',
-      run_id: 'bm-shadow-001',
-      generated_at: new Date(Date.now() - 60000).toISOString(),
-      shed: { pools: [], rules: { mechanical_classes: ['inventory'], targets_in_order: ['grok'], undispatchable: [] } },
-    }));
-    const lanesFile = path.join(sbx.root, 'lanes.json');
-    fs.writeFileSync(lanesFile, JSON.stringify({ lanes: { alpha: { data_class: 'internal', origin: 'manual' } } }));
-
-    const payload = {
-      hook_event_name: 'PreToolUse',
-      tool_name: 'Task',
-      tool_input: {
-        description: 'run inventory',
-        prompt: 'Engine: sonnet\nRole: inventory\nSize: S\nLane: alpha\nInventory files.',
-        subagent_type: 'general-purpose',
-      },
-    };
-    const env = {
-      ...sbx.env,
-      AUTOPILOT_BURN_MORE: bmFile,
-      AUTOPILOT_DATA_CLASS_LANES_PATH: lanesFile,
-      AUTOPILOT_DATA_CLASS_LANE_MODE: 'enforce',
-    };
-
-    const rShadow = runHook('agent-dispatch-shed', payload, env);
-    assert.equal(rShadow.status, 0, rShadow.stderr);
-    assert.ok(!rShadow.stdout.includes('"deny"'), `shadow must not deny: ${rShadow.stdout}`);
-    const rows = sbx.readHookLog();
-    assert.equal(rows.length, 1, 'shadow must write one would_block row');
-    assert.equal(rows[0].hook, 'agent-dispatch-shed');
-    assert.equal(rows[0].decision, 'would_block');
-    assert.equal(rows[0].intercepted, false);
-
-    sbx.writeConfig({ 'agent-dispatch-shed': { mode: 'enforce' } });
-    const rEnforce = runHook('agent-dispatch-shed', payload, env);
-    assert.equal(rEnforce.status, 0, rEnforce.stderr);
-    const out = JSON.parse(rEnforce.stdout);
-    assert.equal(out.hookSpecificOutput.permissionDecision, 'deny');
-  } finally {
-    sbx.cleanup();
-  }
-});
-
-test('shadow: class-close-guard allows & logs would_block by default, blocks in enforce', () => {
-  const sbx = makeSandbox('ccg');
-  try {
-    const ID = '01M9C1ASSC0SECHECK00000099';
-    const task = { task_id: ID, escalation: { level: 'class_ticket' } };
-    const frc = require('../scripts/lib/fleet-read-cache.js');
-    frc.storeEntry(['task', 'show', ID, '--json'], { env: sbx.env, bin: 'fleet' }, { status: 0, stdout: JSON.stringify(task) });
-
-    const payload = {
-      hook_event_name: 'PreToolUse',
-      tool_name: 'mcp__fleet__task_result',
-      tool_input: { message_id: ID, result: 'done', content: 'done without class' },
-    };
-
-    const rShadow = runHook('class-close-guard', payload, sbx.env);
-    assert.equal(rShadow.status, 0, `shadow must exit 0: ${rShadow.stderr}`);
-    assert.ok(!rShadow.stderr.includes('BLOCKED:'), `shadow must not print BLOCKED: ${rShadow.stderr}`);
-    const rows = sbx.readHookLog();
-    assert.equal(rows.length, 1);
-    assert.equal(rows[0].hook, 'class-close-guard');
-    assert.equal(rows[0].decision, 'would_block');
-    assert.equal(rows[0].intercepted, false);
-
-    sbx.writeConfig({ 'class-close-guard': { mode: 'enforce' } });
-    const rEnforce = runHook('class-close-guard', payload, sbx.env);
-    assert.equal(rEnforce.status, 2);
-    assert.match(rEnforce.stderr, /BLOCKED:/);
-  } finally {
-    sbx.cleanup();
-  }
-});
-
-test('shadow: decision-gate-guard allows & logs would_block by default, blocks in enforce', () => {
-  const sbx = makeSandbox('dgg');
-  try {
-    const fakeScript = path.join(sbx.root, 'fake_gate.py');
-    fs.writeFileSync(fakeScript, "import sys\nprint('unbound decision d-1', file=sys.stderr)\nsys.exit(3)\n");
-    sbx.writeConfig({ decision_gate_guard: true, decision_gate_script: fakeScript });
-
-    const payload = {
-      hook_event_name: 'PreToolUse',
-      tool_name: 'mcp__fleet__send',
-      tool_input: { to: 'a/b/c', content: 'REJECT this' },
-    };
-
-    const rShadow = runHook('decision-gate-guard', payload, sbx.env);
-    assert.equal(rShadow.status, 0, rShadow.stderr);
-    assert.ok(!rShadow.stderr.includes('BLOCKED:'));
-    const rows = sbx.readHookLog();
-    assert.equal(rows.length, 1);
-    assert.equal(rows[0].hook, 'decision-gate-guard');
-    assert.equal(rows[0].decision, 'would_block');
-    assert.equal(rows[0].intercepted, false);
-
-    sbx.writeConfig({ decision_gate_guard: true, decision_gate_script: fakeScript, 'decision-gate-guard': { mode: 'enforce' } });
-    const rEnforce = runHook('decision-gate-guard', payload, sbx.env);
-    assert.equal(rEnforce.status, 2);
-    assert.match(rEnforce.stderr, /BLOCKED:/);
-  } finally {
-    sbx.cleanup();
-  }
-});
-
-test('patrol-retire-guard blocks by default when configured (PM 01M9CY9KYP: A 類維持擋, not shadow)', () => {
-  const sbx = makeSandbox('prg');
-  try {
-    const reg = path.join(sbx.root, 'reg.json');
-    const hb = path.join(sbx.root, 'hb.json');
-    fs.writeFileSync(reg, JSON.stringify({ jobs: [{ id: 'OLD', kind: 'cron', covers: 'S-events', period_s: 600, retired_by_operator: false }] }));
-    fs.writeFileSync(hb, JSON.stringify({ _runs: {} }));
-    sbx.writeConfig({ patrol_retire_guard: true, patrol_registry: reg, patrol_heartbeat_state: hb });
-
-    const payload = { hook_event_name: 'PreToolUse', tool_name: 'CronDelete', tool_input: { id: 'OLD' } };
-
-    const rBlock = runHook('patrol-retire-guard', payload, sbx.env);
-    assert.equal(rBlock.status, 2);
-    assert.match(rBlock.stderr, /BLOCKED:/);
-    // No shadow-mode plumbing: the hook never writes a would_block row to hook-log.
-    assert.equal(sbx.readHookLog().length, 0);
-  } finally {
-    sbx.cleanup();
-  }
-});
-
-test('shadow: no-op-rerun-guard allows & logs would_block by default, blocks in enforce', () => {
-  const sbx = makeSandbox('nor');
-  try {
-    const cmd = 'npm test -- src/zero-cls.test.js';
-    const pre = { hook_event_name: 'PreToolUse', tool_name: 'Bash', cwd: REPO, tool_input: { command: cmd } };
-    const post = { hook_event_name: 'PostToolUse', tool_name: 'Bash', cwd: REPO, tool_input: { command: cmd }, tool_response: { exit_code: 0 } };
-
-    // Seed green receipt (default shadow mode still records receipts)
-    assert.equal(runHook('no-op-rerun-guard', pre, sbx.env).status, 0);
-    assert.equal(runHook('no-op-rerun-guard', post, sbx.env).status, 0);
-
-    // Repeat in default shadow mode: allows, logs would_block, no deny/exit 2
-    const rShadow = runHook('no-op-rerun-guard', pre, sbx.env);
-    assert.equal(rShadow.status, 0, rShadow.stderr);
-    assert.equal(rShadow.stdout.trim(), '');
-    const rows = sbx.readHookLog();
-    assert.equal(rows.length, 1);
-    assert.equal(rows[0].hook, 'no-op-rerun-guard');
-    assert.equal(rows[0].decision, 'would_block');
-    assert.equal(rows[0].intercepted, false);
-
-    // Switch to enforce via config
-    sbx.writeConfig({ no_op_rerun: { mode: 'enforce' } });
-    const rEnforce = runHook('no-op-rerun-guard', pre, sbx.env);
-    assert.equal(rEnforce.status, 2);
-    assert.match(rEnforce.stderr, /BLOCKED:/);
   } finally {
     sbx.cleanup();
   }
@@ -356,7 +191,7 @@ test('opt-in: reload-watch is off by default (direct + opt-in-multiplexer), work
   }
 });
 
-test('opt-in: lane-misroute-guard is off by default (direct + opt-in-multiplexer UserPromptSubmit), works when enabled', () => {
+test('opt-in: lane-misroute-guard is retired (tombstone) — direct + opt-in-multiplexer UserPromptSubmit emit nothing, on or off', () => {
   const sbx = makeSandbox('opt-lmg');
   try {
     const payload = {
@@ -374,16 +209,22 @@ test('opt-in: lane-misroute-guard is off by default (direct + opt-in-multiplexer
     assert.equal(mOff.status, 0);
     assert.equal(mOff.stdout.trim(), '');
 
+    // Retired (dismantled 2026-12-25): enabling the stem must not resurrect behavior —
+    // the tombstone drains stdin, exits 0 and emits nothing on both layers.
     sbx.writeConfig({ hooks: { 'lane-misroute-guard': true } });
+    const rOn = runHook('lane-misroute-guard', payload, env);
+    assert.equal(rOn.status, 0, rOn.stderr);
+    assert.equal(rOn.stdout.trim(), '', 'retired lane-misroute-guard must emit nothing even when enabled');
+
     const mOn = runHook('opt-in-multiplexer', payload, env, ['UserPromptSubmit']);
     assert.equal(mOn.status, 0, mOn.stderr);
-    assert.match(JSON.parse(mOn.stdout).hookSpecificOutput.additionalContext, /codeforge.*misroute/s);
+    assert.equal(mOn.stdout.trim(), '', 'retired lane-misroute-guard must not route through the multiplexer');
   } finally {
     sbx.cleanup();
   }
 });
 
-test('opt-in: scheduled-wakeup-guard is off by default (UserPromptSubmit + PreToolUse), works when enabled', () => {
+test('opt-in: scheduled-wakeup-guard is retired (tombstone) — UserPromptSubmit + PreToolUse emit nothing, on or off', () => {
   const sbx = makeSandbox('opt-swg');
   try {
     const upsPayload = { hook_event_name: 'UserPromptSubmit', turnOrigin: 'scheduled', prompt: 'PM go switch pool' };
@@ -393,20 +234,21 @@ test('opt-in: scheduled-wakeup-guard is off by default (UserPromptSubmit + PreTo
     assert.equal(runHook('opt-in-multiplexer', upsPayload, sbx.env, ['UserPromptSubmit']).stdout.trim(), '');
     assert.equal(runHook('opt-in-multiplexer', prePayload, sbx.env, ['PreToolUse']).stdout.trim(), '');
 
+    // Retired (dismantled 2026-12-25): enabling the stem must not resurrect behavior.
     sbx.writeConfig({ hooks: { 'scheduled-wakeup-guard': true } });
     const mUps = runHook('opt-in-multiplexer', upsPayload, sbx.env, ['UserPromptSubmit']);
     assert.equal(mUps.status, 0, mUps.stderr);
-    assert.match(JSON.parse(mUps.stdout).hookSpecificOutput.additionalContext, /喚醒/);
+    assert.equal(mUps.stdout.trim(), '', 'retired scheduled-wakeup-guard must emit nothing even when enabled');
 
     const mPre = runHook('opt-in-multiplexer', prePayload, sbx.env, ['PreToolUse']);
     assert.equal(mPre.status, 0, mPre.stderr);
-    assert.match(JSON.parse(mPre.stdout).hookSpecificOutput.additionalContext, /排程/);
+    assert.equal(mPre.stdout.trim(), '', 'retired scheduled-wakeup-guard must not route through the multiplexer');
   } finally {
     sbx.cleanup();
   }
 });
 
-test('opt-in: run-approval-gate is off by default (direct + opt-in-multiplexer), asks when enabled with ask-once', () => {
+test('opt-in: run-approval-gate is retired (tombstone) — direct + opt-in-multiplexer emit nothing, on or off', () => {
   const sbx = makeSandbox('opt-rag');
   try {
     const sid = 'rag-opt-s1';
@@ -437,10 +279,11 @@ test('opt-in: run-approval-gate is off by default (direct + opt-in-multiplexer),
     assert.equal(mOff.status, 0);
     assert.equal(mOff.stdout.trim(), '');
 
+    // Retired (dismantled 2026-12-25): enabling the stem must not resurrect the ask.
     sbx.writeConfig({ hooks: { 'run-approval-gate': true }, run_approval: { mode: 'ask-once' } });
     const mOn = runHook('opt-in-multiplexer', pre, env, ['PreToolUse']);
     assert.equal(mOn.status, 0, mOn.stderr);
-    assert.equal(JSON.parse(mOn.stdout).hookSpecificOutput.permissionDecision, 'ask');
+    assert.equal(mOn.stdout.trim(), '', 'retired run-approval-gate must emit nothing even when enabled');
   } finally {
     sbx.cleanup();
   }

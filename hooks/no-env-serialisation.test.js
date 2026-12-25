@@ -41,7 +41,6 @@ const WHITELIST = {
   'hooks/_shared/fleet-seat.js': 1,
   'hooks/_shared/gate-registry.js': 2, // default-param env for register()/registry(), in-process
   'hooks/_transcript-timing-probe.js': 1,
-  'hooks/agent-dispatch-shed.js': 2, // default-param / argument env for in-process readers
   'hooks/ask-decision.js': 4, // argument to ask-guard readers, in-process
   'hooks/audit-log.js': 1,
   'hooks/capture-payload.js': 1,
@@ -66,33 +65,26 @@ const WHITELIST = {
   'hooks/transcript-reader-lib.js': 4,
   'hooks/unmerged-ship-advisory.js': 1,
   'hooks/_shared/seat-cap.js': 3, // seat lookups read single keys; one is the env of the re-exec of the same hook
-  'hooks/decision-gate-guard.js': 1, // local alias, single keys read
-  'hooks/decision-recall-guard.js': 2, // argument to enabled() and recall(), in-process
   'hooks/lib/implementer-pick.js': 1, // default-param env; only passed on as a probe child env
   'hooks/lib/implementer-route.js': 1, // default-param env for in-process readers
   'hooks/lib/shed-routing.js': 2, // readBurnMoreSignal env + orderTargets env (the AUTOPILOT_SHED_ROUTE switch reads a single key, not counted)
-  'hooks/patrol-retire-guard.js': 1, // local alias, single keys read
+  'hooks/lib/chair.js': 2, // default-param env for in-process readers (moved from agent-dispatch-shed.js)
+  'hooks/lib/lane-rule-landing.js': 1, // realShowTask in-process reader env
   'hooks/pm-backlog-stop-gate.js': 2, // argument to main() and notifyPatrol(), in-process
-  'hooks/pm-terminal-call-guard.js': 1, // local alias in main(), single keys read (mainPost removed with --post in 01MA7R9VKD)
   'hooks/stop-aggregator-lib.js': 1, // opts.env test seam fallback; member hooks get it as their child env
   'hooks/_shared/hook-log.js': 7, // default-param/local env for in-process readers
-  'hooks/class-close-guard.js': 1, // default-param/local env for in-process readers
-  'hooks/lane-rule-landing-guard.js': 2, // default-param/local env for in-process readers
   'hooks/lease-progress-emit.js': 6, // default-param/local env for in-process readers
-  'hooks/lease-reclaim-guard.js': 4, // default-param/local env for in-process readers
   'hooks/lib/lease-lib.js': 2, // default-param/local env for in-process readers
   'hooks/_shared/hook-output.js': 3,
   'hooks/_shared/slim-prefix.js': 1,
   'hooks/agent-usage-close.js': 2,
   'hooks/context-land-gate.js': 3,
-  'hooks/lib/pm-force.js': 3,
   'hooks/lib/pm-seat.js': 7,
   'hooks/lib/rolling-input.js': 4,
   'hooks/lib/seat-auto-restart.js': 2,
   'hooks/lib/startup-fingerprint.js': 2,
   'hooks/lib/tri-state.js': 2,
   'hooks/lib/wake-digest.js': 5,
-  'hooks/no-op-rerun-guard.js': 4,
   'hooks/plan-receipt.js': 6,
   'hooks/pm-p0-stop-gate.js': 2,
   'hooks/seat-test-direct-log.js': 2,
@@ -229,8 +221,7 @@ test('NEG: a default parameter of the whole process.env is still one use', () =>
   assert.deepStrictEqual(uses(src), [1]);
 });
 
-// Reverse of the pm-terminal-call-guard denylist rewrite: the same pattern as a regex literal is still
-// one use, and the built pattern still matches the loader word.
+// A regex literal that names process is still one use, and the built pattern still matches the loader word.
 test('NEG: a regex literal that names process is counted, and the denylist still matches that word', () => {
   assert.deepStrictEqual(uses('const re = /function|process|spawn/i;\n'), [1]);
   const denylist = new RegExp(

@@ -13,8 +13,6 @@
 . "$(dirname "$0")/lib.sh"
 
 FILTER="$REPO_ROOT/hooks/stop-aggregator-prefilter.sh"
-NEEDLES="$REPO_ROOT/hooks/stop-aggregator-needles.txt"
-RULES="$REPO_ROOT/hooks/lib/owner-question-rules.js"
 export TMPDIR="$TEST_TMP"
 export HOME="$TEST_TMP/home"
 # The real-node cases inherit this process's env into the members: without a pinned state dir,
@@ -36,8 +34,8 @@ printf '%s\n' "\$*" >>"$NODE_CALLS"
 EOF
 chmod +x "$STUBBIN/node"
 
-STEMS=(native-msg-record redo-on-reject owner-question-guard askpm-remind context-land-gate per-turn-gate pm-p0-stop-gate pm-backlog-stop-gate)
-FULL_ARGS="native-msg-record redo-on-reject owner-question-guard askpm-remind context-land-gate per-turn-gate pm-p0-stop-gate pm-backlog-stop-gate"
+STEMS=(native-msg-record redo-on-reject askpm-remind context-land-gate per-turn-gate pm-p0-stop-gate pm-backlog-stop-gate)
+FULL_ARGS="native-msg-record redo-on-reject askpm-remind context-land-gate per-turn-gate pm-p0-stop-gate pm-backlog-stop-gate"
 
 SID=bench-stop-agg
 XDG="$TEST_TMP/xdg"
@@ -126,19 +124,7 @@ assert_eq 1 "$(wc -l <"$NODE_CALLS")" "channel: one node start"
 assert_contains "$(cat "$NODE_CALLS")" "redo-on-reject" "channel: redo-on-reject kept"
 assert_not_contains "$(cat "$NODE_CALLS")" "native-msg-record" "channel: idle native-msg-record dropped"
 
-# --- 5. owner-question-guard needles --------------------------------------------
-question_tp="$TEST_TMP/question.jsonl"
-printf '%s\n' '{"type":"user","message":{"role":"user","content":"要你批准的事還在等。"},"sessionId":"bench-stop-agg"}' >"$question_tp"
-run_stub "$question_tp"
-assert_contains "$(cat "$NODE_CALLS")" "owner-question-guard" "question text: owner-question-guard kept"
-
-# reply_language configured keeps the member even on a needle-free transcript
-printf '%s\n' '{"reply_language":"zh-Hant"}' >"$HOME/.autopilot/config.json"
-run_stub "$clean_tp"
-assert_contains "$(cat "$NODE_CALLS")" "owner-question-guard" "reply_language config: owner-question-guard kept"
-rm -f "$HOME/.autopilot/config.json"
-
-# --- 6. PM seat: env-defined non-pm seat drops the PM members -------------------
+# --- 5. PM seat: env-defined non-pm seat drops the PM members -------------------
 run_stub "$clean_tp"
 assert_not_contains "$(cat "$NODE_CALLS")" "pm-p0-stop-gate" "non-PM seat: pm-p0-stop-gate dropped"
 assert_not_contains "$(cat "$NODE_CALLS")" "pm-backlog-stop-gate" "non-PM seat: pm-backlog-stop-gate dropped"
@@ -205,51 +191,17 @@ rm -f "$STUBBIN/id"
 run_stub "$TEST_TMP/missing-transcript.jsonl"
 assert_contains "$(cat "$NODE_CALLS")" "$FULL_ARGS" "unreadable transcript: full argv, no drops"
 
-# needle file missing: the owner-question-guard condition is unknowable, so the member is
-# kept (node starts). Negative control: the pre-dead-code version dropped it and started no
-# node at all, which this assert turns red.
-mv "$NEEDLES" "$NEEDLES.absent"
-run_stub "$clean_tp"
-assert_contains "$(cat "$NODE_CALLS")" "owner-question-guard" "needle file missing: owner-question-guard kept (node starts)"
-mv "$NEEDLES.absent" "$NEEDLES"
-
-# --- 9. needle drift tripwire ----------------------------------------------------
-# Every pattern line in owner-question-rules.js that the guard can hit must contain at least one
-# needle as a literal substring; a new pattern whose text carries none of them turns this red and
-# the author adds a needle (hooks/stop-aggregator-needles.txt).
-needle_hit() {
-  local line=$1 n
-  while IFS= read -r n; do
-    case $n in ''|\#*) continue ;; esac
-    case $line in *"$n"*) return 0 ;; esac
-  done <"$NEEDLES"
-  return 1
-}
-awk '/^const HIT_PATTERNS = \{/ {inblk = 1; next} inblk && /^\};/ {inblk = 0} inblk && /\/.*\//' "$RULES" |
-while IFS= read -r pattern_line; do
-  case $pattern_line in *[[:blank:]]'//'*|'// '*) continue ;; esac
-  needle_hit "$pattern_line" || fail "needle drift: no needle covers: $pattern_line"
-done
-for constant in 'STEP_CUE = ' 'PHYSICAL_VERB = ' 'DUTY = ' 'EN_STEP = ' 'BARE_IMPERATIVE = ' \
-  'OPERATOR_ASK = ' 'CONDITION_ON_OWNER = ' 'BARE_PAIBAN = ' 'RULE_OWNERSHIP = ' \
-  'RULE_CONSEQUENCE = ' 'BARE_DECIDE_TAIL = '; do
-  line=$(grep -F "$constant" "$RULES" | head -1)
-  [ -n "$line" ] || { fail "needle drift: $constant not found in owner-question-rules.js"; continue; }
-  needle_hit "$line" || fail "needle drift: no needle covers $constant"
-done
-ok "needle drift tripwire walked the rule constants"
-
-# --- 10. removed names from hooks.json 23ce19828 are kept for node, and a live member still blocks
-# pm-intake-b, inbox-drain-gate, pm-own-fault-gate are no longer members, and fleet-stop went away with
-# 01MAKR2MQWD241R4T6S3KGD50Q. The filter does not know the member table; it forwards them.
-# stop-aggregator then skips only the removed names and still blocks.
+# --- 9. removed names from hooks.json 23ce19828 are kept for node, and a live member still blocks
+# pm-intake-b, inbox-drain-gate, pm-own-fault-gate — and now also fleet-stop
+# (01MAKR2MQWD241R4T6S3KGD50Q) and owner-question-guard (batch-D teardown) — are no longer members. The filter does not know the member table; it forwards them.
+# stop-aggregator then skips only those and runs the rest.
 OLD_STOP="native-msg-record operator-quote-source-guard redo-on-reject owner-question-guard fleet-stop pm-intake-b askpm-remind context-land-gate inbox-drain-gate per-turn-gate pm-p0-stop-gate pm-own-fault-gate pm-backlog-stop-gate"
 old_pm="$TEST_TMP/old-pm"
 mkdir -p "$old_pm/.git" "$old_pm/.claude"
 printf 'ref: x\n' >"$old_pm/.git/HEAD"
 printf '%s\n' '{"schema":"autopilot.console/1","mode":"program"}' >"$old_pm/.claude/console.json"
 old_tp="$TEST_TMP/old-stop.jsonl"
-printf '%s\n' '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"請你確認是否要合併這個分支。"}]}}' >"$old_tp"
+printf '%s\n' '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"已完成，沒有需要操作員決定的事。"}]}}' >"$old_tp"
 printf '{"session_id":"%s","transcript_path":"%s","cwd":"%s","hook_event_name":"Stop","stop_hook_active":false}\n' \
   "old-stop-skip" "$old_tp" "$old_pm" >"$TEST_TMP/old-stdin.json"
 env -u FLEET_ADDRESS -u AUTOPILOT_FLEET_ADDRESS \
@@ -260,8 +212,7 @@ env -u FLEET_ADDRESS -u AUTOPILOT_FLEET_ADDRESS \
   sh "$FILTER" $OLD_STOP <"$TEST_TMP/old-stdin.json" >"$TEST_TMP/old-out" 2>"$TEST_TMP/old-err"
 exit_code=$?
 assert_eq "0" "$exit_code" "old Stop argv through the prefilter exits 0"
-grep -q 'owner-question-guard' "$TEST_TMP/old-out" || fail "old Stop argv: remaining guard did not block: $(cat "$TEST_TMP/old-out") $(cat "$TEST_TMP/old-err")"
-grep -q '"decision":"block"' "$TEST_TMP/old-out" || fail "old Stop argv: decision was not block"
-ok "old Stop registration skips removed names and still blocks"
+assert_eq "" "$(cat "$TEST_TMP/old-out")" "old Stop argv: retired name skipped silently, remaining members allow"
+ok "old Stop registration forwards removed names; stop-aggregator skips them"
 
 finalize_test

@@ -78,7 +78,7 @@ const { memberFor } = require('../scripts/lib/event-attribution.js');
 const { checkLane, loadPolicy, loadLanes } = require('../scripts/lib/data-class-policy.js');
 const { implementerRoute } = require('./lib/implementer-route.js');
 const { advise: adviseRoute } = require('../scripts/lib/route-fallback.js');
-const { chairIsClaude } = require('./agent-dispatch-shed.js');
+const { chairIsClaude, inheritForNonClaudeChair } = require('./lib/chair.js');
 // default-on since v2.35.15 (was opt-in). Opt out: AUTOPILOT_DISPATCH_MODEL_GUARD_MODE=off
 // (or `- mode: off` in .claude/dispatch-guard-config.md). Set AUTOPILOT_DISPATCH_MODEL_GUARD_MODE=warn
 // to downgrade overloaded-Claude mechanical blocks to warnings. The 2026-09-04 cuda quota digest:
@@ -989,7 +989,7 @@ try {
   // Advisory exit: the dispatch proceeds; warnings/hints ride additionalContext (and stderr).
   // Implementer default route (hooks/lib/implementer-route.js). It lives in THIS hook because
   // parallel PreToolUse updatedInput rewrites on one matcher do not merge. Skipped on a
-  // non-Claude seat/chair, where agent-dispatch-shed owns the model rewrite.
+  // non-Claude seat/chair: the non-Claude-chair inherit pin below owns the model rewrite.
   const explicitSonnet = toolName === 'Agent' && costLineFor(toolInput.model) === costLineFor('sonnet');
   let routed = explicitSonnet || mainSeatIsNonClaude() || !chairIsClaude() ? null : implementerRoute(toolInput, { cwd });
   if (routed) {
@@ -1029,6 +1029,29 @@ try {
     checkReportCapRule(promptAbsent, advisories, input);
     applyCpRoute(promptAbsent, 'sonnet', advisories, config.mode);
     flushDenials();
+    // Non-Claude chair with no explicit model: pin `inherit` instead of the Claude
+    // worker-level sonnet default — the rewrite agent-dispatch-shed used to own
+    // (batch-C teardown 2026-12-25): allow + updatedInput, the shed's output shape,
+    // with any accumulated advisories on the usual stderr/additionalContext channel.
+    // Runs BEFORE the non-Claude-seat allow below (rmgateD2, 2026-12-25): that allow
+    // exits, so on a non-Claude seat AND a non-Claude chair the pin must come first
+    // or the model rewrite never happens. The worker-level inherit hint is kept.
+    if (!chairIsClaude()) {
+      const pin = inheritForNonClaudeChair(toolInput);
+      if (pin) {
+        recordAgentDispatchUsage(input, toolInput, promptAbsent, null);
+        if (mainSeatIsNonClaude()) advisories.push('預設 worker 等級 inherit（主席是本地／非 Claude 模型）');
+        const pinMsg = advisories.join('\n');
+        if (pinMsg) process.stderr.write(pinMsg + '\n');
+        process.stdout.write(`${JSON.stringify({
+          hookSpecificOutput: {
+            ...pin.hookSpecificOutput,
+            ...(pinMsg ? { additionalContext: pinMsg } : {}),
+          },
+        })}\n`);
+        process.exit(0);
+      }
+    }
     // One advisory line for the default; it rides the same stderr + additionalContext
     // channel as every other advisory of this hook.
     if (mainSeatIsNonClaude()) {

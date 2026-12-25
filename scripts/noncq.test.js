@@ -225,6 +225,7 @@ function paceRow(over = {}) {
     status: 'ALERT_behind',
     hours_to_reset: 6,
     stale: false,
+    used_pct: 26,
     waste_pct_if_unused: 42,
     ...over,
   };
@@ -717,7 +718,7 @@ test('(f) empty queue with ALERT pool → one [noncq-empty] then none within 6 h
   const work = mkTmp('noncq-w-');
   const rails = makeRails(work);
   const fleet = makeFleetBin(work);
-  const pace = writePace(work, [paceRow({ waste_pct_if_unused: 55 })]);
+  const pace = writePace(work, [paceRow({ used_pct: 45, waste_pct_if_unused: 55 })]);
 
   let d = drain(q, pace, rails.dir, fleet.bin, [], {
     AUTOPILOT_NONCQ_REPORT_TO: 'ns/courier/pm-bot',
@@ -1362,13 +1363,13 @@ test('(5) empty report names lane backlog items tagged noncq-ok', () => {
   const work = mkTmp('noncq-w-');
   const rails = makeRails(work);
   const fleet = makeFleetBin(work);
-  const pace = writePace(work, [paceRow({ waste_pct_if_unused: 55 })]);
+  const pace = writePace(work, [paceRow({ used_pct: 45, waste_pct_if_unused: 55 })]);
   const d = drain(q, pace, rails.dir, fleet.bin, [], {
     AUTOPILOT_NONCQ_REPORT_TO: 'ns/courier/pm-bot',
   });
   assert.equal(d.status, 0, d.stderr);
   const log = fs.readFileSync(fleet.log, 'utf8');
-  assert.match(log, /\[noncq-empty\] grok waste_pct_if_unused=55\nlane backlog items tagged `noncq-ok`/);
+  assert.match(log, /\[noncq-empty\] grok waste_pct_if_unused=55 pool=grok-cli\nlane backlog items tagged `noncq-ok`/);
   assert.equal(log.includes('project/backlog'), false);
   assert.equal(log.includes('/home/'), false);
 });
@@ -1393,7 +1394,7 @@ test('(6) needs_shell item preferring agy,grok reports [noncq-empty] for agy and
   assert.equal(add.status, 0, add.stderr);
   const id = add.stdout.trim();
   // agy qualifies; grok does not.
-  const pace = writePace(work, [paceRow({ pool: 'agy', waste_pct_if_unused: 55 })], 'pace-agy-shell.json');
+  const pace = writePace(work, [paceRow({ pool: 'agy', used_pct: 45, waste_pct_if_unused: 55 })], 'pace-agy-shell.json');
   const d = drain(q, pace, rails.dir, fleet.bin, ['--dry-run']);
   assert.equal(d.status, 0, d.stderr);
   const out = JSON.parse(d.stdout);
@@ -1532,4 +1533,144 @@ test('replay 2026-11-12 23:00 pace dry-run dispatches to a pool with quota', () 
   assert.ok(!out.qualifying.includes('grok'), 'stale grok row must not be read as quota');
   const after = snapshotTree(q);
   assertTreeUnchanged(before, after, 'dry-run replay');
+});
+
+// ---------------------------------------------------------------------------
+// BL-0543 — an idle-quota reading must be current: no waste_pct substitute,
+// no rows whose window rolled over, no readings older than the freshness
+// windows, and the empty report names the pool the number came from.
+// Groups a/b are red on the pre-fix code (it qualified all of these).
+// ---------------------------------------------------------------------------
+test('bl0543 (a) used_pct null or string with waste_pct_if_unused 100 does not qualify', () => {
+  const pools = loadPools();
+  for (const used_pct of [null, '99']) {
+    const row = paceRow({ used_pct, waste_pct_if_unused: 100 });
+    const got = qualifyingEngines({ schema: 'capacity.pace/1', rows: [row] }, pools);
+    assert.equal(got.size, 0, `used_pct ${JSON.stringify(used_pct)} must not fall back to waste_pct_if_unused`);
+  }
+});
+
+test('bl0543 (b) used_pct 0 with a passed reset_at, an old seen_at, or an old generated_at does not qualify', () => {
+  const pools = loadPools();
+  const now = Date.parse('2026-12-20T08:00:00.000Z');
+  const isoAgo = (ms) => new Date(now - ms).toISOString();
+  const base = {
+    pool: 'grok-cli',
+    class: 'standard',
+    status: 'ok',
+    stale: false,
+    used_pct: 0,
+    hours_to_reset: 6,
+  };
+
+  // reset_at already passed (negative control: a future reset_at still qualifies).
+  const resetPassed = qualifyingEngines({
+    schema: 'capacity.pace/1',
+    rows: [{ ...base, reset_at: isoAgo(3600 * 1000) }],
+  }, pools, { now });
+  assert.equal(resetPassed.size, 0, 'a row whose reset_at has passed must not qualify');
+  const resetAhead = qualifyingEngines({
+    schema: 'capacity.pace/1',
+    rows: [{ ...base, reset_at: isoAgo(-3600 * 1000) }],
+  }, pools, { now });
+  assert.equal(resetAhead.size, 1, 'negative control: a fresh row with a future reset_at qualifies');
+
+  // hours_to_reset < 0
+  const negativeHours = qualifyingEngines({
+    schema: 'capacity.pace/1',
+    rows: [{ ...base, hours_to_reset: -0.5 }],
+  }, pools, { now });
+  assert.equal(negativeHours.size, 0, 'a negative hours_to_reset must not qualify');
+
+  // seen_at older than 24 h (a row without seen_at keeps the stale-flag rule).
+  const oldSeen = qualifyingEngines({
+    schema: 'capacity.pace/1',
+    rows: [{ ...base, seen_at: isoAgo(25 * 3600 * 1000) }],
+  }, pools, { now });
+  assert.equal(oldSeen.size, 0, 'a seen_at older than 24 h must not qualify');
+  const freshSeen = qualifyingEngines({
+    schema: 'capacity.pace/1',
+    rows: [{ ...base, seen_at: isoAgo(3600 * 1000) }],
+  }, pools, { now });
+  assert.equal(freshSeen.size, 1, 'negative control: a row with a fresh seen_at qualifies');
+
+  // generated_at older than 1 h → the whole file is not used.
+  const staleFile = qualifyingEngines({
+    schema: 'capacity.pace/1',
+    generated_at: isoAgo(2 * 3600 * 1000),
+    rows: [{ ...base }],
+  }, pools, { now });
+  assert.equal(staleFile.size, 0, 'a file generated over 1 h ago must not qualify any row');
+  const freshFile = qualifyingEngines({
+    schema: 'capacity.pace/1',
+    generated_at: isoAgo(60 * 1000),
+    rows: [{ ...base }],
+  }, pools, { now });
+  assert.equal(freshFile.size, 1, 'negative control: a file generated within the hour qualifies');
+});
+
+test('bl0543 (c) a fresh used_pct 99 row leaves 1', () => {
+  const pools = loadPools();
+  const row = paceRow({ status: 'ok', used_pct: 99, waste_pct_if_unused: 0 });
+  const got = qualifyingEngines({ schema: 'capacity.pace/1', rows: [row] }, pools);
+  assert.ok(got.has('grok'), 'used_pct 99 still has quota left');
+  assert.equal(got.get('grok').waste_pct_if_unused, 1);
+});
+
+test('bl0543 (d) a fresh used_pct 0 row still dispatches and the empty report names the pool', () => {
+  const q = mkTmp('noncq-q-');
+  const work = mkTmp('noncq-w-');
+  const rails = makeRails(work);
+  const fleet = makeFleetBin(work);
+  const brief = briefFile(work);
+  const add = cli(['add', '--lane', 'ns/courier/lane-a', '--kind', 'research', '--brief', brief, '--accept', 'ok', '--prefer', 'grok'], {
+    AUTOPILOT_NONCQ_DIR: q, AUTOPILOT_NONCQ_RAIL_DIR: rails.dir, AUTOPILOT_FLEET_BIN: fleet.bin,
+  });
+  assert.equal(add.status, 0, add.stderr);
+  const id = add.stdout.trim();
+  const pace = writePace(work, [paceRow({ status: 'ok', used_pct: 0 })], 'pace-zero.json');
+  const d = drain(q, pace, rails.dir, fleet.bin);
+  assert.equal(d.status, 0, d.stderr);
+  const out = JSON.parse(d.stdout);
+  assert.equal(out.dispatched.length, 1, 'a fresh used_pct 0 row still dispatches');
+  assert.equal(out.dispatched[0].id, id);
+  assert.ok(waitFor(() => fs.existsSync(path.join(q, 'items', id, 'rail.exit')), 8000));
+
+  // Empty queue: the [noncq-empty] text names the pool the number came from.
+  const q2 = mkTmp('noncq-q2-');
+  const work2 = mkTmp('noncq-w2-');
+  const fleet2 = makeFleetBin(work2);
+  const d2 = drain(q2, pace, rails.dir, fleet2.bin, [], {
+    AUTOPILOT_NONCQ_REPORT_TO: 'ns/courier/pm-bot',
+  });
+  assert.equal(d2.status, 0, d2.stderr);
+  const out2 = JSON.parse(d2.stdout);
+  assert.equal(out2.empty_reported.length, 1);
+  assert.equal(out2.empty_reported[0].pool, 'grok-cli');
+  const log = fs.readFileSync(fleet2.log, 'utf8');
+  assert.match(log, /\[noncq-empty\] grok waste_pct_if_unused=100 pool=grok-cli/);
+});
+
+test('bl0543 (e) an alias row with headroom names the alias pool, not the main name', () => {
+  const q = mkTmp('noncq-q-');
+  const work = mkTmp('noncq-w-');
+  const rails = makeRails(work);
+  const fleet = makeFleetBin(work);
+  // Main row nearly exhausted, alias row has 90 points left.
+  const pace = writePace(work, [
+    paceRow({ used_pct: 99 }),
+    paceRow({ pool: 'grok-cli(alias 2)', used_pct: 10 }),
+  ], 'pace-alias.json');
+  const d = drain(q, pace, rails.dir, fleet.bin, [], {
+    AUTOPILOT_NONCQ_REPORT_TO: 'ns/courier/pm-bot',
+  });
+  assert.equal(d.status, 0, d.stderr);
+  const out = JSON.parse(d.stdout);
+  assert.equal(out.empty_reported.length, 1);
+  assert.equal(out.empty_reported[0].engine, 'grok');
+  assert.equal(out.empty_reported[0].waste_pct_if_unused, 90);
+  assert.equal(out.empty_reported[0].pool, 'grok-cli(alias 2)');
+  const log = fs.readFileSync(fleet.log, 'utf8');
+  assert.match(log, /\[noncq-empty\] grok waste_pct_if_unused=90 pool=grok-cli\(alias 2\)/);
+  assert.ok(!log.includes('pool=grok-cli\n'), 'the main pool name must not be reported for an alias row');
 });

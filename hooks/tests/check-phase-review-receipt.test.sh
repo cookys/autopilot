@@ -1406,5 +1406,188 @@ assert_exit_code "$SB_MOVED_RC" "1" "symbase: Mode A rejects moved symbolic --ph
 assert_contains "$SB_MOVED_OUT" "$SB_NEW" "symbase: error names resolved sha of moved symbolic --phase-base"
 assert_contains "$SB_MOVED_OUT" "$SB_OLD" "symbase: error names stored phase base sha"
 
+# Index-line abbrev: old receipts hashed `git diff` at core.abbrev 7..12; new receipts pin --full-index.
+# diff_bytes is the byte length of the same stdout the hash came from.
+fp_sha() {
+  git -C "$1" "${@:2}" | node -e 'const c=require("crypto"); const b=[]; process.stdin.on("data",d=>b.push(d)); process.stdin.on("end",()=>{process.stdout.write(c.createHash("sha256").update(Buffer.concat(b)).digest("hex"))})'
+}
+fp_bytes() {
+  git -C "$1" "${@:2}" | node -e 'const b=[]; process.stdin.on("data",d=>b.push(d)); process.stdin.on("end",()=>{process.stdout.write(String(Buffer.concat(b).length))})'
+}
+fp_one_char() { # sha256 of the abbrev-9 diff with one body character changed
+  git -C "$1" -c core.abbrev=9 diff "$2..$3" | node -e 'const c=require("crypto"); const b=[]; process.stdin.on("data",d=>b.push(d)); process.stdin.on("end",()=>{let s=Buffer.concat(b).toString("utf8"); if (!s.includes("ABBREV_BODY")) { console.error("marker missing"); process.exit(2); } s=s.replace("ABBREV_BODY","ABBREV_BODX"); process.stdout.write(c.createHash("sha256").update(s,"utf8").digest("hex"))})'
+}
+write_fp_phase() { # <phase> <repo> <base> <head> <gens-json-array-of-base,head,abbrev or full>
+  local phase="$1" repo="$2"
+  shift 2
+  local chain_disk="" chain_receipt="" gen=0
+  while [ $# -gt 0 ]; do
+    gen=$((gen + 1))
+    local b="$1" h="$2" kind="$3"
+    shift 3
+    local dsha bytes
+    if [ "$kind" = "full" ]; then
+      dsha=$(fp_sha "$repo" diff --full-index "$b..$h")
+      bytes=$(fp_bytes "$repo" diff --full-index "$b..$h")
+    elif [ "$kind" = "tamper" ]; then
+      dsha=$(fp_one_char "$repo" "$b" "$h")
+      bytes=$(fp_bytes "$repo" -c core.abbrev=9 diff "$b..$h")
+    else
+      dsha=$(fp_sha "$repo" -c core.abbrev="$kind" diff "$b..$h")
+      bytes=$(fp_bytes "$repo" -c core.abbrev="$kind" diff "$b..$h")
+    fi
+    mkdir -p "$LEDGER/review-$phase/g$gen"
+    cat > "$LEDGER/review-$phase/g$gen/range.json" << EOF
+{
+  "base": "$b",
+  "head": "$h",
+  "diff_sha256": "$dsha",
+  "diff_bytes": $bytes
+}
+EOF
+    local disp findings seat
+    disp=$(write_gen_artifacts "$phase" "$gen")
+    findings=$(node -e "const crypto=require('crypto'), fs=require('fs'); process.stdout.write(crypto.createHash('sha256').update(fs.readFileSync(process.argv[1])).digest('hex'))" "$LEDGER/review-$phase/g$gen/findings.json")
+    seat=$(write_seat_artifact "$phase" "$gen" "s0")
+    local entry
+    entry=$(cat << EOF
+{
+    "generation": $gen,
+    "base": "$b",
+    "head": "$h",
+    "status": "finalized",
+    "implementer_engine": "claude-sonnet-5",
+    "seats": [{ "id": "s0", "status": "reviewed", "engine": "gpt-5" }],
+    "dispositions_sha256": "$disp",
+    "findings_sha256": "$findings",
+    "seat_artifact_sha256": { "s0": "$seat" }
+  }
+EOF
+)
+    chain_disk="${chain_disk}${chain_disk:+,}$entry"
+    chain_receipt="$chain_disk"
+  done
+  printf '[\n%s\n]\n' "$chain_disk" > "$LEDGER/review-$phase/chain.json"
+  write_receipt_json "$phase" "{
+  \"kind\": \"review\",
+  \"phase\": \"$phase\",
+  \"branch\": \"work\",
+  \"phase_base_sha\": \"$FP_BASE\",
+  \"chain\": [
+$chain_receipt
+  ],
+  \"verdict\": \"SHIP-AS-IS\",
+  \"open_findings\": [],
+  \"resolved_from\": \"test\",
+  \"written_at\": \"2026-09-04T00:00:00Z\"
+}"
+}
+
+FP_REPO="$TEST_TMP/abbrev_repo"
+mkdir -p "$FP_REPO"
+(
+  cd "$FP_REPO"
+  git init -q
+  git config user.email "test@example.com"
+  git config user.name "Test User"
+  echo "initial" > file.txt
+  git add file.txt
+  git commit -q -m "c1"
+)
+FP_BASE=$(git -C "$FP_REPO" rev-parse HEAD)
+(
+  cd "$FP_REPO"
+  git checkout -q -b work
+  echo "ABBREV_BODY one" >> file.txt
+  git add file.txt
+  git commit -q -m "c2"
+)
+FP_H1=$(git -C "$FP_REPO" rev-parse HEAD)
+(
+  cd "$FP_REPO"
+  echo "ABBREV_BODY two" >> file.txt
+  git add file.txt
+  git commit -q -m "c3"
+)
+FP_H2=$(git -C "$FP_REPO" rev-parse HEAD)
+git -C "$FP_REPO" branch fp-h1 "$FP_H1"
+
+write_fp_phase ab9 "$FP_REPO" "$FP_BASE" "$FP_H1" 9
+AB9_OUT=$(node "$SCRIPT" --ledger "$LEDGER" --phase ab9 --branch fp-h1 --phase-base "$FP_BASE" --repo-root "$FP_REPO" 2>&1); AB9_RC=$?
+assert_exit_code "$AB9_RC" "0" "abbrev: a 9-digit old receipt passes"
+assert_contains "$AB9_OUT" "core.abbrev 9" "abbrev: 9-digit match names the length"
+
+write_fp_phase ab10 "$FP_REPO" "$FP_BASE" "$FP_H1" 10
+AB10_OUT=$(node "$SCRIPT" --ledger "$LEDGER" --phase ab10 --branch fp-h1 --phase-base "$FP_BASE" --repo-root "$FP_REPO" 2>&1); AB10_RC=$?
+assert_exit_code "$AB10_RC" "0" "abbrev: a 10-digit old receipt passes"
+assert_contains "$AB10_OUT" "core.abbrev 10" "abbrev: 10-digit match names the length"
+
+write_fp_phase abchain "$FP_REPO" "$FP_BASE" "$FP_H1" 9 "$FP_H1" "$FP_H2" 10
+git -C "$FP_REPO" checkout -q work
+ABCH_OUT=$(node "$SCRIPT" --ledger "$LEDGER" --phase abchain --branch work --phase-base "$FP_BASE" --repo-root "$FP_REPO" 2>&1); ABCH_RC=$?
+assert_exit_code "$ABCH_RC" "0" "abbrev: one chain with generation 9 then 10 passes"
+assert_contains "$ABCH_OUT" "generation 1 matched with core.abbrev 9" "abbrev: generation 1 used 9"
+assert_contains "$ABCH_OUT" "generation 2 matched with core.abbrev 10" "abbrev: generation 2 used 10"
+
+write_fp_phase abbad "$FP_REPO" "$FP_BASE" "$FP_H1" tamper
+ABBAD_FULL=$(fp_sha "$FP_REPO" diff --full-index "$FP_BASE..$FP_H1")
+ABBAD_OUT=$(node "$SCRIPT" --ledger "$LEDGER" --phase abbad --branch fp-h1 --phase-base "$FP_BASE" --repo-root "$FP_REPO" 2>&1); ABBAD_RC=$?
+assert_exit_code "$ABBAD_RC" "1" "abbrev: a one-character content change fails"
+assert_contains "$ABBAD_OUT" "diff_sha256 mismatch for generation 1: expected '$(node -e 'const fs=require("fs"); const r=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); process.stdout.write(r.diff_sha256)' "$LEDGER/review-abbad/g1/range.json")', computed '$ABBAD_FULL'" "abbrev: mismatch text is the full-index hash, unchanged"
+
+# New receipt: producer pins --full-index, so a later core.abbrev does not move the fingerprint.
+FP_NEW="$TEST_TMP/abbrev_new_repo"
+mkdir -p "$FP_NEW"
+(
+  cd "$FP_NEW"
+  git init -q
+  git config user.email "test@example.com"
+  git config user.name "Test User"
+  git config core.abbrev 12
+  echo "initial" > file.txt
+  git add file.txt
+  git commit -q -m "c1"
+)
+FPN_BASE=$(git -C "$FP_NEW" rev-parse HEAD)
+(
+  cd "$FP_NEW"
+  git checkout -q -b work
+  echo "ABBREV_BODY new" >> file.txt
+  git add file.txt
+  git commit -q -m "c2"
+)
+FPN_HEAD=$(git -C "$FP_NEW" rev-parse HEAD)
+FPN_LEDGER="$TEST_TMP/abbrev_new_ledger"
+export STUB_SEAT_RESPONSE='{"status": "reviewed", "verdict": "SHIP-AS-IS", "findings": "", "no_finding_proof": "checked=all; evidence=clean diff; conclusion=safe"}'
+FPN_COL=$(node "$HETERO_SCRIPT" collect --implementer-engine claude-sonnet-5 --repo-root "$FP_NEW" --ledger "$FPN_LEDGER" --phase abnew --generation 1 --branch work --phase-base "$FPN_BASE" --seats "gpt-m1/low@codex" 2>&1); FPN_COL_RC=$?
+assert_exit_code "$FPN_COL_RC" "0" "abbrev: collect of a new receipt exits 0"
+FPN_EXPECT=$(fp_sha "$FP_NEW" diff --full-index "$FPN_BASE..$FPN_HEAD")
+FPN_SHORT=$(fp_sha "$FP_NEW" -c core.abbrev=12 diff "$FPN_BASE..$FPN_HEAD")
+FPN_GOT=$(node -e 'const r=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); process.stdout.write(r.diff_sha256)' "$FPN_LEDGER/review-abnew/g1/range.json")
+assert_eq "$FPN_GOT" "$FPN_EXPECT" "abbrev: new range.json is the --full-index hash"
+assert_neq "$FPN_GOT" "$FPN_SHORT" "abbrev: that hash is not the core.abbrev 12 hash"
+echo '{"schema_version": 1, "phase": "abnew", "generation": 1, "findings": []}' > "$TEST_TMP/abnew_disp.json"
+FPN_FIN=$(node "$HETERO_SCRIPT" finalize --repo-root "$FP_NEW" --ledger "$FPN_LEDGER" --phase abnew --generation 1 --branch work --dispositions "$TEST_TMP/abnew_disp.json" 2>&1); FPN_FIN_RC=$?
+assert_exit_code "$FPN_FIN_RC" "0" "abbrev: finalize of the new receipt exits 0"
+git -C "$FP_NEW" config core.abbrev 7
+FPN_OUT=$(node "$SCRIPT" --ledger "$FPN_LEDGER" --phase abnew --branch work --phase-base "$FPN_BASE" --repo-root "$FP_NEW" 2>&1); FPN_RC=$?
+assert_exit_code "$FPN_RC" "0" "abbrev: new receipt still passes after core.abbrev changes"
+assert_not_contains "$FPN_OUT" "core.abbrev" "abbrev: the matching new receipt does not take the abbrev fallback"
+
+# Negative control: without the 7..12 retry, the 9- and 10-digit receipts are red again.
+M_AB=$(cm_mutant abbrev_off check-phase-review-receipt.js "for (let abbrev = 7; abbrev <= 12; abbrev++) {" "for (let abbrev = 7; abbrev <= 6; abbrev++) {") || fail "mutation setup failed (abbrev fallback)"
+AB9M_OUT=$(node "$M_AB/scripts/check-phase-review-receipt.js" --ledger "$LEDGER" --phase ab9 --branch fp-h1 --phase-base "$FP_BASE" --repo-root "$FP_REPO" 2>&1); AB9M_RC=$?
+assert_exit_code "$AB9M_RC" "1" "abbrev (mutation): 9-digit receipt is red without the retry"
+assert_contains "$AB9M_OUT" "diff_sha256 mismatch for generation 1" "abbrev (mutation): 9-digit failure keeps the mismatch text"
+AB10M_OUT=$(node "$M_AB/scripts/check-phase-review-receipt.js" --ledger "$LEDGER" --phase ab10 --branch fp-h1 --phase-base "$FP_BASE" --repo-root "$FP_REPO" 2>&1); AB10M_RC=$?
+assert_exit_code "$AB10M_RC" "1" "abbrev (mutation): 10-digit receipt is red without the retry"
+assert_contains "$AB10M_OUT" "diff_sha256 mismatch for generation 1" "abbrev (mutation): 10-digit failure keeps the mismatch text"
+# Same mutant, mixed generations (9 then 10). Parameters match the ABCH_OUT run; repo must be on work.
+git -C "$FP_REPO" checkout -q work
+test "$(git -C "$FP_REPO" rev-parse --abbrev-ref HEAD)" = "work" || fail "abbrev (mutation): FP_REPO is not on work before the mixed chain"
+ABCHM_OUT=$(node "$M_AB/scripts/check-phase-review-receipt.js" --ledger "$LEDGER" --phase abchain --branch work --phase-base "$FP_BASE" --repo-root "$FP_REPO" 2>&1); ABCHM_RC=$?
+assert_exit_code "$ABCHM_RC" "1" "abbrev (mutation): mixed 9-then-10 chain is red without the retry"
+assert_contains "$ABCHM_OUT" "diff_sha256 mismatch for generation 1" "abbrev (mutation): mixed chain names generation 1"
+
 finalize_test
 

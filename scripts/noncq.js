@@ -6,15 +6,17 @@
  *
  * Lanes file items (review-seat1 / research / replay / data / draft). When a
  * capacity.pace/1 row for a mapped non-Claude pool is fresh (stale === false),
- * hours_to_reset is under 24 h, and the row still has quota (used_pct < 100,
- * or ALERT_behind with waste_pct_if_unused > 0), `drain` dispatches queued
+ * hours_to_reset is under 24 h and not negative, a present reset_at has not
+ * passed, a present seen_at is within 24 h, the file's generated_at is within
+ * the last hour, and the row still has quota (a numeric used_pct < 100;
+ * waste_pct_if_unused is never a substitute), `drain` dispatches queued
  * items whose prefer list names that pool's engine key through the read-only
  * rails (dispatch-review / dispatch-author), then reaps finished runs and
  * notifies the filing lane. A stale or missing reading is unknown: it does
  * not qualify and it does not cancel another row that shows headroom. Status
  * `ok` (in use, not only `ALERT_behind`) still counts when quota remains.
- * An empty qualifying pool is reported once per 6 h; the queue is never filled
- * with busy-work.
+ * An empty qualifying pool is reported once per 6 h, naming the pool the
+ * number came from; the queue is never filled with busy-work.
  *
  * Author prompts list each input by absolute path, byte size and sha256.
  * Input contents are never inlined. `add` refuses (exit 2) when that prompt,
@@ -66,6 +68,7 @@ const {
   PACE_SCHEMA,
   finiteNum,
   isFreshRow,
+  isSeenAtFresh,
   rowRemaining,
 } = require('./lib/pace-reading.js');
 // Fleet-Task 01MAHPMW90WMMF1HA1F2N3W4RA: clear the repo-selecting git env (GIT_DIR,
@@ -81,6 +84,8 @@ const STATES = Object.freeze(['queued', 'dispatched', 'done', 'failed', 'expired
 const MAX_ATTEMPTS = 2;
 const PROMPT_MAX_BYTES = 150000;
 const EMPTY_COOLDOWN_MS = 6 * 60 * 60 * 1000;
+// A pace file generated over an hour ago is a stale snapshot, not a reading.
+const GENERATED_AT_MAX_AGE_MS = 3600 * 1000;
 const EMPTY_SOURCE_LINE = 'lane backlog items tagged `noncq-ok`';
 const DEFAULT_WALL_MIN = 20;
 const DEFAULT_EXPIRES_H = 72;
@@ -519,13 +524,29 @@ function cmdList(flags, env = process.env) {
   return 0;
 }
 
-/** Qualifying pace rows → Map engineKey → { profile, waste_pct_if_unused, pools[] } */
+/**
+ * Qualifying pace rows → Map engineKey → { profile, waste_pct_if_unused,
+ * waste_pool, pools[] }. `waste_pool` names the pool the reported number came
+ * from (an alias row must not be reported under the main pool's name).
+ * `opts.now` pins the clock (ms or Date) so tests are deterministic.
+ */
 function qualifyingEngines(pace, pools, opts = {}) {
   const requireHoursLt24 = opts.requireHoursLt24 !== false;
+  const now = opts.now === undefined
+    ? Date.now()
+    : (opts.now instanceof Date ? opts.now.getTime() : Number(opts.now));
   if (!pace || pace.schema !== PACE_SCHEMA || !Array.isArray(pace.rows)) {
     usage(`pace file must have schema ${JSON.stringify(PACE_SCHEMA)} and rows[]`);
   }
   const byKey = new Map();
+  // A file generated over an hour ago is a stale snapshot: none of its rows is
+  // a current reading. No generated_at is unknown — judge rows as before.
+  const generatedAt = typeof pace.generated_at === 'string' && pace.generated_at.trim() !== ''
+    ? Date.parse(pace.generated_at.trim())
+    : Number.NaN;
+  if (Number.isFinite(generatedAt) && Number.isFinite(now) && now - generatedAt > GENERATED_AT_MAX_AGE_MS) {
+    return byKey;
+  }
   for (const row of pace.rows) {
     // stale missing / null / true or non-object row: unknown (shared pace-reading).
     // Do not qualify and do not cancel a sibling alias row with fresh headroom.
@@ -542,8 +563,18 @@ function qualifyingEngines(pace, pools, opts = {}) {
     if (status !== 'ALERT_behind' && status !== 'ok') continue;
     const hours = finiteNum(row.hours_to_reset);
     if (hours === null) continue;
+    if (hours < 0) continue; // the reset already came around
     if (requireHoursLt24 && !(hours < 24)) continue;
-    const remaining = rowRemaining(row, status);
+    // reset_at already passed: the window rolled over, this reading is void.
+    const resetAt = typeof row.reset_at === 'string' && row.reset_at.trim() !== ''
+      ? Date.parse(row.reset_at.trim())
+      : Number.NaN;
+    if (Number.isFinite(resetAt) && Number.isFinite(now) && now >= resetAt) continue;
+    // A seen_at older than 24 h is an old reading; a row without seen_at
+    // keeps the stale-flag rule above.
+    const hasSeenAt = typeof row.seen_at === 'string' && row.seen_at.trim() !== '';
+    if (hasSeenAt && !isSeenAtFresh(row, now)) continue;
+    const remaining = rowRemaining(row);
     if (remaining === null) continue;
     // Known exhaustion does not qualify and does not clear another alias.
     if (!(remaining > 0)) continue;
@@ -555,10 +586,14 @@ function qualifyingEngines(pace, pools, opts = {}) {
         key,
         profile: entry,
         waste_pct_if_unused: remaining,
+        waste_pool: poolName,
         pools: [poolName],
       });
     } else {
-      cur.waste_pct_if_unused = Math.max(cur.waste_pct_if_unused, remaining);
+      if (remaining > cur.waste_pct_if_unused) {
+        cur.waste_pct_if_unused = remaining;
+        cur.waste_pool = poolName;
+      }
       cur.pools.push(poolName);
     }
   }
@@ -1024,15 +1059,17 @@ function loadEmptyStamps(root) {
   }
 }
 
-function reportEmpty(root, engineKey, waste, atMs, dryRun, actions, env) {
+function reportEmpty(root, engineKey, waste, pool, atMs, dryRun, actions, env) {
   const stamps = loadEmptyStamps(root);
   const prev = stamps[engineKey] ? Date.parse(stamps[engineKey]) : NaN;
   if (Number.isFinite(prev) && (atMs - prev) < EMPTY_COOLDOWN_MS) {
     actions.empty_suppressed.push(engineKey);
     return;
   }
-  const msg = `[noncq-empty] ${engineKey} waste_pct_if_unused=${waste}\n${EMPTY_SOURCE_LINE}`;
-  actions.empty_reported.push({ engine: engineKey, waste_pct_if_unused: waste });
+  // Name the pool the number came from: an alias row must not be reported
+  // under the main pool's name only.
+  const msg = `[noncq-empty] ${engineKey} waste_pct_if_unused=${waste} pool=${pool}\n${EMPTY_SOURCE_LINE}`;
+  actions.empty_reported.push({ engine: engineKey, waste_pct_if_unused: waste, pool });
   if (dryRun) return;
 
   const to = (env.AUTOPILOT_NONCQ_REPORT_TO || env.AUTOPILOT_PM_ADDRESS || '').trim();
@@ -1082,7 +1119,7 @@ function cmdDrain(flags, env = process.env, opts = {}) {
   };
 
   const requireHoursLt24 = opts.requireHoursLt24 !== false;
-  const qualified = qualifyingEngines(pace, pools, { requireHoursLt24, env });
+  const qualified = qualifyingEngines(pace, pools, { requireHoursLt24, env, now: atMs });
   actions.qualifying = [...qualified.keys()];
 
   const runBody = () => {
@@ -1115,7 +1152,7 @@ function cmdDrain(flags, env = process.env, opts = {}) {
           && !pickedIds.has(item.id)).length;
         const inFlight = dispatchedCount;
         if (eligibleQueued === 0 && inFlight === 0) {
-          reportEmpty(root, engineKey, info.waste_pct_if_unused, atMs, dryRun, actions, env);
+          reportEmpty(root, engineKey, info.waste_pct_if_unused, info.waste_pool, atMs, dryRun, actions, env);
         }
         continue;
       }

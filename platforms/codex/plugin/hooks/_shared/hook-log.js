@@ -184,6 +184,16 @@ function record(entry, opts = {}) {
   }
 }
 
+// Guard-specific, content-free stat columns (01MAMBYYHVJHKS97K6BDK39DBR): a guard calls
+// setStatFields before it exits and recordStat merges them into its guard-stats row.
+// Accepted keys are the ones recordStat sanitises: size (non-negative safe integer, bytes)
+// and ext (lowercase extension tag [a-z0-9]{1,8}, 'none' or 'other'). Never a path, name
+// or content — the row already carries digest {sha16, len} for that.
+let extraStatFields = null;
+function setStatFields(fields) {
+  extraStatFields = fields && typeof fields === 'object' ? fields : null;
+}
+
 // Extracts session_id, tool_name, tool_input.to, and content-free digest of tool_input. Null or missing payload yields {}.
 function callFields(payload) {
   const out = {};
@@ -229,7 +239,9 @@ function tapStdinOnce(onRead) {
   });
 }
 
-// ---- guard stats: one line per guard run {hook, result, seconds, at}; plain measurement, never affects the guard ----
+// ---- guard stats: one line per guard run {hook, result, seconds, at} plus optional {session, tool, digest} and {size, ext}; plain measurement, never affects the guard ----
+// (size/ext: set by the guard via setStatFields when it warns or blocks — large-file-warner's
+// file byte size and extension tag; content-free, like digest.)
 // AUTOPILOT_GUARD_STATS=<file>|off; default ${XDG_STATE_HOME:-$HOME/.local/state}/autopilot/guard-stats.jsonl.
 // Test runs (AUTOPILOT_TEST_RUN_GUARD=1) record only when the file is named explicitly.
 const REPORT_AFTER_DAYS = 14;
@@ -258,6 +270,8 @@ function statsPath(env = process.env) {
   return path.join(state, 'autopilot', 'guard-stats.jsonl');
 }
 
+const EXT_RE = /^[a-z0-9]{1,8}$/;
+
 function recordStat(hook, result, seconds, env = process.env, fields = null) {
   try {
     const file = statsPath(env);
@@ -269,12 +283,16 @@ function recordStat(hook, result, seconds, env = process.env, fields = null) {
     const tool = clip(meta && meta.tool);
     const digest = sanitizeDigest(meta && meta.digest);
     const seat = seatFromEnv(env);
+    const size = meta && Number.isSafeInteger(meta.size) && meta.size >= 0 ? meta.size : undefined;
+    const ext = meta && typeof meta.ext === 'string' && EXT_RE.test(meta.ext) ? meta.ext : undefined;
     const row = {
       hook, result, seconds: Math.round(seconds * 1000) / 1000, at: new Date().toISOString(),
       ...(seat ? { seat } : {}),
       ...(session !== undefined ? { session } : {}),
       ...(tool !== undefined ? { tool } : {}),
       ...(digest !== undefined ? { digest } : {}),
+      ...(size !== undefined ? { size } : {}),
+      ...(ext !== undefined ? { ext } : {}),
     };
     // self-reported CPU and peak RSS (S0 measurement; resourceUsage is in microseconds and KiB)
     const ru = process.resourceUsage();
@@ -336,7 +354,10 @@ function armStats(hook, mod) {
   if (require.main !== mod) return;
   tapStdinOnce();
   if (!statsPath()) return;
-  observeOutput((code, out) => recordStat(hook, classify(code, out), process.uptime(), process.env, capturedFields));
+  observeOutput((code, out) => {
+    const meta = { ...(capturedFields || {}), ...(extraStatFields || {}) };
+    recordStat(hook, classify(code, out), process.uptime(), process.env, meta);
+  });
 }
 
 function observeOutput(onExit) {
@@ -413,6 +434,6 @@ function cli(argv) {
   else { process.stderr.write('usage: hook-log.js report | stat <name> <rc> <ms>\n'); process.exitCode = 64; }
 }
 
-module.exports = { tapStdinOnce, observeOutput, recordGate, gateResult, logDecision, record, logPath, logTarget, registeredHooks, DECISIONS, OUTCOMES, callFields, stableJson, inputDigest, statsPath, recordStat, armStats, readStats, buildReport, reportIfDue, seatFromEnv, statsMaxBytes, rotateStatsIfNeeded, appendMeasurement };
+module.exports = { tapStdinOnce, observeOutput, recordGate, gateResult, logDecision, record, setStatFields, logPath, logTarget, registeredHooks, DECISIONS, OUTCOMES, callFields, stableJson, inputDigest, statsPath, recordStat, armStats, readStats, buildReport, reportIfDue, seatFromEnv, statsMaxBytes, rotateStatsIfNeeded, appendMeasurement };
 
 if (require.main === module) cli(process.argv.slice(2));

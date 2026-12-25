@@ -73,7 +73,7 @@ resolve_seat() {
     gpt-*|codex*)
       echo "codex|${seat}|openai" ;;
     carbon)
-      echo "agy|gemini-4-carbon-high|anthropic" ;;
+      echo "agy|gemini-4-neon-high|google" ;;
     sonnet|opus|haiku|claude*)
       echo "claude-native|${seat}|anthropic" ;;
     hydrogen|neon|gemini*)

@@ -777,7 +777,7 @@ family_of() {
 # closed when the host has no match. This case arm is the only copy of the slug.
 normalize_agy_alias() {
   case "$1" in
-    gemini-flash) printf '%s' 'gemini-4-carbon-high' ;;
+    gemini-flash) printf '%s' 'gemini-4-neon-high' ;;
     *) printf '%s' "$1" ;;
   esac
 }

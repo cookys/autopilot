@@ -93,9 +93,14 @@ chmod +x "$AGY_FIXTURE_HELPER"
 export AGY_FIXTURE_HELPER
 STUB_AGY="$TEST_TMP/agy"
 export AGY_SPAWN="$TEST_TMP/agy.spawned"
-cat > "$STUB_AGY" <<'EOF'
+# The stub records its argv through a path baked into its body, like the grok/codex stubs above:
+# the worker is spawned through `env -i` plus the per-runner allowlist
+# (scripts/dispatch-hetero.sh:17714 WORKER_ENV_ALLOWLIST_BASE / :17838 WORKER_ENV_ALLOWLIST_AGY),
+# which forwards AGY_FIXTURE_HELPER but not AGY_SPAWN, so an env-read $AGY_SPAWN leaves
+# $AGY_SPAWN empty in the child and every agy argv assertion reads an empty file.
+cat > "$STUB_AGY" <<EOF
 #!/usr/bin/env bash
-printf '%s\n' "$@" >> "$AGY_SPAWN"
+printf '%s\n' "\$@" >> "$AGY_SPAWN"
 printf 'agy fixture\n' >> impl-defaults-fixture.txt
 "$AGY_FIXTURE_HELPER"
 EOF
@@ -207,25 +212,56 @@ assert_no_expensive() { # label file
   assert_eq "0" "$(grep -ciE 'carbon|argon|astra|fable|opus' "$2")" "$1: argv never names carbon|argon|astra|fable|opus"
 }
 
+# Published model-pool list (scripts/lib/model-pool.js role_pools.implementer.cloud). An unpinned
+# implementer whose local seat is busy walks this list in the published order and never reaches
+# pace-select (scripts/dispatch-hetero.sh:9772 local_busy_fallback, called from :10160), so a case
+# that wants a specific cheap seat must publish it instead of inheriting the builtin list, whose
+# first rung is grok/grok-4.7 (scripts/lib/model-pool.js:100). Written as the model-pool cache the
+# loader reads when the fleet feed is unreadable (the sentinel fleet exits 1 here); every other
+# section stays builtin, so nothing but role_pools changes. clear_pool restores the builtin list so
+# the cases this suite does not aim at keep the behaviour they had before.
+write_pool() { # $1 = JSON array of {runner,model,hint} cloud implementer rows
+  mkdir -p "$HOME/.autopilot"
+  node -e '
+    const fs = require("fs");
+    const rows = JSON.parse(process.argv[2]);
+    const doc = { schema: "fleet.model-pool/1", role_pools: { implementer: { cloud: rows, local: [] } } };
+    const section_sources = {
+      cloud_operators: "builtin", data_class_policy: "builtin", cn_repo_allowlist_families: "builtin",
+      private_code_exceptions: "builtin", role_pools: "feed", trio: "builtin", local_engines: "builtin",
+    };
+    fs.writeFileSync(process.argv[1], JSON.stringify({ cache_schema: "model-pool-cache/2", section_sources, doc }));
+  ' "$HOME/.autopilot/model-pool.cache.json" "$1"
+}
+clear_pool() { rm -f "$HOME/.autopilot/model-pool.cache.json"; }
+
 PACE_AGY="$TEST_TMP/pace-agy-wide.json"
 write_pace "$PACE_AGY" "agy:1:1" "codex A:50:40" "grok-cli:50:40" "agyclaude:50:40"
+write_pool '[{"runner":"agy","model":"gemini-4-hydrogen-low","hint":"suite: the cheap seat pace-agy-wide.json calls widest"}]'
 : > "$AGY_SPAWN"; : > "$GROK_ARGV"; : > "$CODEX_ARGV"
 AUTOPILOT_PACE_FILE="$PACE_AGY" run_case pace-agy --agy-bin "$STUB_AGY" --grok-bin "$STUB_GROK" --codex-bin "$STUB_CODEX"
 assert_eq "0" "$EXIT" "pace agy widest: exits 0 ($OUT)"
+assert_contains "$OUT" "local-busy-fallback: candidate source=cache (model-pool role_pools.implementer.cloud)" \
+  "pace agy widest: the published pool, not the builtin list, decided the seat"
 assert_eq "1" "$(grep -c -x -e gemini-4-hydrogen-low "$AGY_SPAWN")" "pace agy widest: model gemini-4-hydrogen-low"
 assert_eq "low" "$(awk 'prev=="--effort"{print; exit}{prev=$0}' "$AGY_SPAWN")" "pace agy widest: effort low"
 assert_recorded "pace agy widest" gemini-4-hydrogen-low low
 assert_no_expensive "pace agy widest" "$AGY_SPAWN"
+clear_pool
 
 PACE_CODEX="$TEST_TMP/pace-codex-wide.json"
 write_pace "$PACE_CODEX" "agy:80:48" "codex A:1:1" "grok-cli:80:48" "agyclaude:80:48"
+write_pool '[{"runner":"codex","model":"gpt-6.1-terra","hint":"suite: the cheap seat pace-codex-wide.json calls widest"}]'
 : > "$CODEX_ARGV"; : > "$AGY_SPAWN"
 AUTOPILOT_PACE_FILE="$PACE_CODEX" run_case pace-codex --agy-bin "$STUB_AGY" --grok-bin "$STUB_GROK" --codex-bin "$STUB_CODEX"
 assert_eq "0" "$EXIT" "pace codex widest: exits 0 ($OUT)"
+assert_contains "$OUT" "local-busy-fallback: candidate source=cache (model-pool role_pools.implementer.cloud)" \
+  "pace codex widest: the published pool, not the builtin list, decided the seat"
 assert_eq "gpt-6.1-terra" "$(argv_flag_val "$CODEX_ARGV" --model)" "pace codex widest: model gpt-6.1-terra"
 assert_contains "$(cat "$CODEX_ARGV")" 'model_reasoning_effort="low"' "pace codex widest: effort low"
 assert_recorded "pace codex widest" gpt-6.1-terra low
 assert_no_expensive "pace codex widest" "$CODEX_ARGV"
+clear_pool
 
 PACE_CLAUDE="$TEST_TMP/pace-agyclaude-wide.json"
 write_pace "$PACE_CLAUDE" "agy:40:24" "codex A:70:48" "grok-cli:80:24" "agyclaude:1:1"

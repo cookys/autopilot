@@ -212,7 +212,7 @@ OUT="$(cd "$SBX" && env \
   ANTHROPIC_BASE_URL="http://127.0.0.1:$HOST_PORT" \
   ANTHROPIC_AUTH_TOKEN="fake-whitelist-probe-token-$$" \
   PATH="$CC_PROBE_BIN:$PATH" \
-  "$SCRIPT" --no-verify-tip --context-window off --runner cc-shim --pin-reason "test fixture" \
+  "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner cc-shim --pin-reason "test fixture" \
   --model fake-model-exact --prompt-file "$PROMPT" \
   --branch feat/whitelist-probe --sandbox-root exam --sandbox bwrap \
   --worktree-parent "$WTPARENT" 2>"$TEST_TMP/probe.err")" || RC=$?

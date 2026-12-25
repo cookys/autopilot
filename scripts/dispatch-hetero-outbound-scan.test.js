@@ -183,7 +183,7 @@ function dispatch(dir, env, promptBody, branch) {
     // This suite tests the outbound scan and the prompt sha, not tip verification. Without the flag the
     // no-source case is host-state dependent: fatal when AUTOPILOT_TIP_VERIFY_REQUIRE=1 is set on the
     // machine, non-fatal otherwise.
-    '--no-verify-tip',
+    '--no-verify-tip', '--no-verify-reason', 'test-stub-scores-own-output',
   ], {
     encoding: 'utf8',
     cwd: dir,

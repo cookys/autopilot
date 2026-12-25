@@ -183,7 +183,7 @@ mkdir -p "$SBX"
 git -C "$SBX" init -q -b develop
 git -C "$SBX" -c user.email=t@t -c user.name=t commit -q --allow-empty -m base
 HETERO="$REPO_ROOT/scripts/dispatch-hetero.sh"
-run_cc_raw() { (cd "$SBX" && "$HETERO" --no-verify-tip --runner cc-shim --model claude-sonnet-4-6 --effort low --prompt-file "$PROMPT" --context-window off --branch "$1" 2>&1); }
+run_cc_raw() { (cd "$SBX" && "$HETERO" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner cc-shim --model claude-sonnet-4-6 --effort low --prompt-file "$PROMPT" --context-window off --branch "$1" 2>&1); }
 run_cc() { ANTHROPIC_BASE_URL="$FAKE_URL" ANTHROPIC_AUTH_TOKEN="$FAKE_AUTH" run_cc_raw "$1"; }
 reset_stub
 OUT="$(CLAUDE_CODE_OAUTH_TOKEN="$TOKEN_A" run_cc feat/cc-inherit)"; RC=$?
@@ -318,7 +318,7 @@ assert_not_contains "$OUT" "$TOKEN_A" "(skill-opt token present) does not print 
 # hetero cc-shim + tokenless local endpoint (loopback, no bearer): not refused; the child gets the local
 # base_url and never the oauth token (no host-login fallback). Without --endpoint the same env stays refused.
 export AUTOPILOT_ENDPOINT_QWEN4_35B_LOCAL_URL="http://127.0.0.1:9"
-run_cc_local() { (cd "$SBX" && AUTOPILOT_TEST_CN_GATE_OFF=1 "$HETERO" --no-verify-tip --runner cc-shim --model Qwen4-35B-A3B --effort low --endpoint qwen4_35b_local --sandbox bwrap --prompt-file "$PROMPT" --context-window off --branch "$1" 2>&1); }
+run_cc_local() { (cd "$SBX" && AUTOPILOT_TEST_CN_GATE_OFF=1 "$HETERO" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner cc-shim --model Qwen4-35B-A3B --effort low --endpoint qwen4_35b_local --sandbox bwrap --prompt-file "$PROMPT" --context-window off --branch "$1" 2>&1); }
 reset_stub
 OUT="$(AUTOPILOT_TOKEN_SEAT=1 run_cc_local feat/cc-local-tokenless)"; RC=$?
 assert_not_contains "$OUT" "token seat refused" "(hetero cc-shim tokenless local endpoint) not refused"

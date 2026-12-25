@@ -283,7 +283,7 @@ DISP_OUT="$(env -i PATH="$PATH" HOME="$POOL_DIR/home" AUTOPILOT_HOME="$POOL_DIR/
   AUTOPILOT_DATA_CLASS_LANE_MODE=off AUTOPILOT_CARD_PREGATE=off AUTOPILOT_HOOK_LOG=off AUTOPILOT_GATE_EVENTS=off \
   AUTOPILOT_FAST_ROOT=off AUTOPILOT_ENDPOINT_EDGE_EP_URL="$POOL_DIRECT_URL" AUTOPILOT_ENDPOINT_EDGE_EP_TOKEN="$POOL_FAKE_TOKEN" \
   bash "$DH" --runner cc-shim --model edge-1 --branch feat/direct-refuse --base HEAD --prompt-file "$POOL_DIR/noop" \
-  --endpoint edge_ep --context-window off --no-verify-tip --no-campaign 2>"$POOL_DIR/disp.err")"; DISP_RC=$?
+  --endpoint edge_ep --context-window off --no-verify-tip --no-verify-reason test-stub-scores-own-output --no-campaign 2>"$POOL_DIR/disp.err")"; DISP_RC=$?
 assert_exit_code "$DISP_RC" 2 "dispatcher direct env differs: precondition/refusal exit"
 assert_contains "$DISP_OUT" '"status": "precondition_failed"' "dispatcher direct env differs: precondition_failed JSON"
 assert_contains "$DISP_OUT" 'direct_endpoint_refused' "dispatcher direct env differs: JSON error names marker"
@@ -406,7 +406,7 @@ INH_DISP_OUT="$(timeout 20 env -i PATH="$PATH" HOME="$POOL_DIR/home" AUTOPILOT_H
     . "$1/load-endpoints-env.sh" || exit 99
     autopilot_load_endpoints_env >/dev/null 2>&1 || exit 98
     bash "$1/dispatch-hetero.sh" --runner cc-shim --model edge-1 --branch feat/inherit-drift --base HEAD \
-      --prompt-file "$2" --endpoint edge_ep --context-window off --no-verify-tip --no-campaign
+      --prompt-file "$2" --endpoint edge_ep --context-window off --no-verify-tip --no-verify-reason test-stub-scores-own-output --no-campaign
   ' _ "$REPO_ROOT/scripts" "$POOL_DIR/noop" 2>&1)"; INH_DISP_RC=$?
 assert_not_contains "$INH_DISP_OUT" 'direct_endpoint_refused' "inherited legacy: dispatch child not refused"
 assert_contains "$INH_DISP_OUT" 'DRIFT AUTOPILOT_ENDPOINT_EDGE_EP_URL' "inherited legacy: dispatch reports DRIFT"
@@ -428,7 +428,7 @@ MUT_INH_OUT="$(timeout 20 env -i PATH="$PATH" HOME="$POOL_DIR/home" AUTOPILOT_HO
     . "$1/load-endpoints-env.sh" || exit 99
     autopilot_load_endpoints_env >/dev/null 2>&1 || exit 98
     bash "$1/dispatch-hetero.sh" --runner cc-shim --model edge-1 --branch feat/inherit-drift --base HEAD \
-      --prompt-file "$2" --endpoint edge_ep --context-window off --no-verify-tip --no-campaign
+      --prompt-file "$2" --endpoint edge_ep --context-window off --no-verify-tip --no-verify-reason test-stub-scores-own-output --no-campaign
   ' _ "$POOL_DIR/mut-inherit/scripts" "$POOL_DIR/noop" 2>&1)"; MUT_INH_RC=$?
 assert_contains "$MUT_INH_OUT" 'direct_endpoint_refused' "NEG inherited legacy: without retention dispatch refuses"
 assert_not_contains "$MUT_INH_OUT" 'DRIFT AUTOPILOT_ENDPOINT_EDGE_EP_URL' "NEG inherited legacy: no DRIFT when direct refusal fires"
@@ -474,7 +474,7 @@ kimi_run() { # <dispatch-script>
     AUTOPILOT_ACCOUNTS_DIR="$POOL_DIR/noacct" AUTOPILOT_DATA_CLASS_LANE_MODE=off AUTOPILOT_CARD_PREGATE=off \
     AUTOPILOT_HOOK_LOG=off AUTOPILOT_GATE_EVENTS=off AUTOPILOT_FAST_ROOT=off \
     bash "$script" --runner cc-shim --model kimi-for-coding --branch feat/kimi-direct \
-      --base HEAD --prompt-file "$POOL_DIR/noop" --endpoint kimi --context-window off --no-verify-tip --no-campaign 2>&1)
+      --base HEAD --prompt-file "$POOL_DIR/noop" --endpoint kimi --context-window off --no-verify-tip --no-verify-reason test-stub-scores-own-output --no-campaign 2>&1)
 }
 KIMI_OUT="$(kimi_run "$KIMI_STUB/dispatch-hetero.sh")"; KIMI_RC=$?
 assert_exit_code "$KIMI_RC" 2 "kimi direct refusal: precondition exit"

@@ -139,7 +139,7 @@ process.stdout.write(best);
 RUNS="$TEST_TMP/runs-preprobe"; mkdir -p "$RUNS"
 (cd "$SBX" && timeout 90 env PATH="$BINDIR:$PATH" REVIEW_LOOP_CONFIG_OVERRIDE="$CFG_FB" \
   AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" \
-  "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --allow-cloud-fallback \
+  "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --no-verify-reason test-stub-scores-own-output --allow-cloud-fallback \
   --runner cc-shim --model mini --effort high --endpoint gpu1 --sandbox off \
   --branch feat/reexec-preprobe --prompt-file "$PROMPT" --context-window off --scaffold-tier off --skill-mode off \
   --grok-bin "$STUB_GROK" >"$TEST_TMP/preprobe.out" 2>"$TEST_TMP/preprobe.err") || true
@@ -153,7 +153,7 @@ assert_not_contains "$(cat "$TEST_TMP/preprobe.out")" "lane_busy" "(1) pre-probe
 RUNS="$TEST_TMP/runs-busy"; mkdir -p "$RUNS"
 (cd "$SBX" && timeout 90 env PATH="$BINDIR:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" \
   AUTOPILOT_ALLOW_CLOUD_FALLBACK=1 \
-  "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip \
+  "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --no-verify-reason test-stub-scores-own-output \
   --branch feat/reexec-busy --prompt-file "$PROMPT" --context-window off --scaffold-tier off --skill-mode off \
   --grok-bin "$STUB_GROK" >"$TEST_TMP/busy.out" 2>"$TEST_TMP/busy.err") || true
 assert_contains "$(cat "$TEST_TMP/busy.out")" "actual_engine: grok/grok-4.7" "(2) implicit local busy re-dispatches to grok (err=$(tail -c 400 "$TEST_TMP/busy.err"))"
@@ -179,7 +179,7 @@ EOS
 chmod +x "$RESUME_STUB"
 RUNS="$TEST_TMP/runs-resume"; mkdir -p "$RUNS"
 (cd "$SBX" && timeout 90 env PATH="$BINDIR:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" \
-  "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --resume-on-timeout \
+  "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --no-verify-reason test-stub-scores-own-output --resume-on-timeout \
   --runner grok --pin-reason "test fixture" --model grok-4.5 --effort low \
   --grok-bin "$RESUME_STUB" \
   --branch feat/reexec-resume --prompt-file "$PROMPT" \

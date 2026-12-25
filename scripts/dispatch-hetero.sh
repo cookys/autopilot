@@ -339,6 +339,9 @@
 #                                               #   exit 124 is recorded as timeout.
 #       [--no-verify-tip]                      # skip tip verification. Result JSON is
 #                                               #   "tip_verify": "skipped_by_flag".
+#                                               #   Exam/eval dispatches that carry
+#                                               #   their own scoring only; other
+#                                               #   dispatches must not add it.
 #                                               #   Refused together with --verify-cmd.
 #                                               #   Ignored under --strict-contract
 #                                               #   (that path does not emit tip_verify).
@@ -542,7 +545,8 @@
 #      AUTOPILOT_TIP_VERIFY_GRACE_FILE is a test-only path override of the grace
 #      list (unset reads the file next to this script; not a user knob).
 #      --no-verify-tip opts out and records tip_verify:"skipped_by_flag"
-#      (no commands run).
+#      (no commands run). Exam/eval dispatches that carry their own scoring
+#      only; other dispatches must not add it.
 #      Host-level default: env AUTOPILOT_DISPATCH_TIP_VERIFY or config
 #      dispatch.tip_verify=skip (nested under "dispatch" in
 #      ${AUTOPILOT_CONFIG_FILE:-$HOME/.autopilot/config.json}; env wins) skips
@@ -647,7 +651,9 @@
 #   When no source yields a command and the grace list is non-empty,
 #   "tip_verify" is the string "no_source" (not an object). An empty grace
 #   list, and AUTOPILOT_TIP_VERIFY_REQUIRE=1, refuse that case instead (exit 2).
-#   --no-verify-tip sets the string "skipped_by_flag"; a host setting
+#   --no-verify-tip sets the string "skipped_by_flag" (exam/eval dispatches
+#   that carry their own scoring only; other dispatches must not add it); a
+#   host setting
 #   AUTOPILOT_DISPATCH_TIP_VERIFY / dispatch.tip_verify=skip (with no
 #   --verify-cmd) sets "skipped_by_host".
 # A non-zero rc that baseline comparison did not accept → dispatch status
@@ -11852,7 +11858,11 @@ tip_verify_no_source() {
 }
 
 tip_verify_refuse() {
-  die_precondition "no tip-verify command: pass --verify-cmd, or put acceptance commands in a fenced block under ## Acceptance, or set a fenced or whole-line command under ## Test Command in .claude/quality-gate-config.md, or pass --no-verify-tip"
+  die_precondition "no tip-verify command: pass --verify-cmd, or put acceptance commands in a fenced block under ## Acceptance, or set a fenced or whole-line command under ## Test Command in .claude/quality-gate-config.md. Paste into the brief:
+## Acceptance
+\`\`\`bash
+bash hooks/tests/dispatch-hetero-tip-verify.test.sh
+\`\`\`"
 }
 
 # resolve_tip_verify_commands — pick the command list before the worker starts.

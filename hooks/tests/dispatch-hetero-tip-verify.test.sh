@@ -193,7 +193,9 @@ assert_eq "$(jget "$J" status)" "precondition_failed" "require=1 is precondition
 assert_contains "$OUT" "--verify-cmd" "require=1 names --verify-cmd"
 assert_contains "$OUT" "## Acceptance" "require=1 names ## Acceptance"
 assert_contains "$OUT" "## Test Command" "require=1 names ## Test Command"
-assert_contains "$OUT" "--no-verify-tip" "require=1 names --no-verify-tip"
+assert_contains "$OUT" '```bash' "require=1 shows a paste-ready bash block"
+assert_contains "$OUT" "bash hooks/tests/dispatch-hetero-tip-verify.test.sh" "require=1 shows a paste-ready acceptance command"
+assert_eq "$(printf '%s\n' "$OUT" | grep -F -c -- "--no-verify-tip")" "0" "require=1 does not teach --no-verify-tip"
 assert_eq "$(printf '%s\n' "$OUT" | grep -F -c "$NOSRC_LINE")" "0" "require=1 does not print the no_source line"
 assert_file_absent "$MARKER" "require=1: runner stub never ran"
 
@@ -207,7 +209,9 @@ assert_eq "$(jget "$J" status)" "precondition_failed" "empty grace is preconditi
 assert_contains "$OUT" "--verify-cmd" "empty grace names --verify-cmd"
 assert_contains "$OUT" "## Acceptance" "empty grace names ## Acceptance"
 assert_contains "$OUT" "## Test Command" "empty grace names ## Test Command"
-assert_contains "$OUT" "--no-verify-tip" "empty grace names --no-verify-tip"
+assert_contains "$OUT" '```bash' "empty grace shows a paste-ready bash block"
+assert_contains "$OUT" "bash hooks/tests/dispatch-hetero-tip-verify.test.sh" "empty grace shows a paste-ready acceptance command"
+assert_eq "$(printf '%s\n' "$OUT" | grep -F -c -- "--no-verify-tip")" "0" "empty grace does not teach --no-verify-tip"
 assert_eq "$(printf '%s\n' "$OUT" | grep -F -c "$NOSRC_LINE")" "0" "empty grace does not print the no_source line"
 assert_file_absent "$MARKER" "empty grace: runner stub never ran"
 

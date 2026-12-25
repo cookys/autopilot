@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Verify that depth0-delegate-gate remains pinned on both native routes, preserving
-# caller overrides, stdin and output. The fixture isolates the gate registry and
-# includes negative controls for the pin export and a disabled registry entry.
+# Verify that the node-judgement pin list (depth0-delegate-gate and, since 單 01MA6CR59EE13MR5XBR6A7CWF4,
+# claude-home-read-guard — its native twin is not yet verified against the same rules) remains pinned on
+# both native routes, preserving caller overrides, stdin and output. The fixture isolates the gate registry
+# and includes negative controls for the pin export and a disabled registry entry.
 . "$(dirname "$0")/lib.sh"
 
 fail=0
@@ -19,7 +20,7 @@ mkdir -p "$XDG_RUNTIME_DIR"
 cd "$TEST_TMP" || exit 1
 
 WRAP_SRC="${FLEET_HOOK_RUN_UNDER_TEST:-$REPO_ROOT/hooks/fleet-hook-run.sh}"
-PIN=depth0-delegate-gate
+PIN='depth0-delegate-gate,claude-home-read-guard'
 
 # Fixture plugin root: the wrapper under test and the negative-control mutant are copied INTO
 # $FX/hooks, with every file the wrapper references through CLAUDE_PLUGIN_ROOT beside them —

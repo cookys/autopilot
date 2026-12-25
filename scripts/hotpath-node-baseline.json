@@ -34,7 +34,6 @@
     "hooks/lane-misroute-guard.js",
     "hooks/lease-progress-emit.js",
     "hooks/live-session-lib.js",
-    "hooks/log-error.js",
     "hooks/merge-task-status-lib.js",
     "hooks/native-msg-flush.js",
     "hooks/native-msg-record.js",

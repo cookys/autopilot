@@ -120,7 +120,7 @@ const entries = (event, tool) => {
 
 const { parseChainCommand, unwrapHookCommand } = require('../scripts/lib/chain-command.js');
 // A hook command "hosts" a stem when it is that hook's own script or a post-tool-chain registration naming it
-// (the shared parser expands the chain; the depth-0 ruling of the guard port folds intent-capture, audit-log and log-error into one process).
+// (the shared parser expands the chain; the depth-0 ruling of the guard port folds intent-capture and audit-log into one process).
 // Wrapped forms (`sh <p>hooks/fleet-hook-run.sh post-tool-chain ...`) unwrap first: the wrapper's node fallback
 // runs hooks/<name>.js, so the registration hosts exactly what the unwrapped command names.
 const hostsStem = (cmd, stem) => {

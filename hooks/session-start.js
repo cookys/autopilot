@@ -1076,18 +1076,6 @@ function run() {
       }
     }
 
-    // Resume Hint is not injected. git branch and the checkpoint already name where the seat was.
-    let intentHint = '';
-
-    // --- intent-capture disabled warning ---
-    const disableFlag = path.join(homeDir, '.autopilot', 'intent-capture.disabled');
-    let disableWarning = '';
-    try {
-      if (fs.existsSync(disableFlag)) {
-        disableWarning = `\n\n⚠ intent-capture hook disabled due to repeated failures.\n  Diagnostics: ~/.autopilot/.state-checkpoint.log\n  Re-enable: rm ${disableFlag}`;
-      }
-    } catch { /* ignore */ }
-
     startPricesFetch(homeDir);
 
     let updateNotice = '';
@@ -1240,7 +1228,7 @@ function run() {
     const resumeTextForPointer = resumeBlock;
     let parked = '';
     if (moveVolatile) {
-      const parts = [volatileBaseLines(cwd), intentHint, handoffInjected, disableWarning, budgetWarning ? `\n\n${budgetWarning}` : '', updateNotice ? `\n\n${updateNotice}` : '', resumeBlock];
+      const parts = [volatileBaseLines(cwd), handoffInjected, budgetWarning ? `\n\n${budgetWarning}` : '', updateNotice ? `\n\n${updateNotice}` : '', resumeBlock];
       parked = parts.filter(Boolean).join('');
       // A failed park (unwritable runtime dir) would make the blocks vanish: keep the full output in that case.
       if (!parkVolatile(payload.session_id, parked)) moveVolatile = false;
@@ -1252,8 +1240,6 @@ function run() {
       resumeParts = null;
       budgetWarning = '';
       handoffInjected = '';
-      intentHint = '';
-      disableWarning = '';
       updateNotice = '';
     }
     // Opt-in three-layer seat rules (single-seat canary; default off unless seat is allowlisted).
@@ -1270,8 +1256,6 @@ function run() {
     const composedPrefix = composeSessionStartContext({
       budgetWarning,
       handoffInjected,
-      intentHint,
-      disableWarning,
       updateNotice,
       injectHandoffSection,
       limit: EXTRA_CONTEXT_LIMIT,

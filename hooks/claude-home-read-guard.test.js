@@ -6565,3 +6565,363 @@ test('01MAQ4QTMH4FV66MDP80AZC4H5 a script named through a literal variable keeps
   put('exempt/gate.sh', `#!/usr/bin/env bash\ncat ${secret}\n`);
   denied(bash(`A=${A}; ${tail}`));
 });
+
+// 01MAHJ9DHE0ZHNA2NJV09P8M1R: 設定目錄守門的三種誤擋，成因各自獨立，各以一個題目驗：
+// (1) 直接執行的檔檔頭是有效 ELF 時，其二進位內容被當文字掃，亂碼裡的萬用字元被拿去家目錄比對；
+// (2) 讀不到的別人目錄（EACCES）被當成「會碰到」；(3) 家目錄下只有一段、且確定配不到保護名稱的
+// 萬用字元，起點（家目錄）還沒比對名字就先回命中。路徑一律用本題的暫存家目錄組。
+
+const elfDir = path.join(home, '.local', 'bin');
+fs.mkdirSync(elfDir, { recursive: true });
+// A complete, kernel-loadable ELF: e_ident with bytes 7-8 below 0x20 and not 0x0a and bytes
+// 9-15 zero, the class-sized fixed header (e_type ET_EXEC, e_machine of this architecture,
+// e_version 1, e_ehsize, e_phentsize, e_phnum 1) and one PT_LOAD program header whose file
+// range covers the header. The bytes after the program header are junk the guard must not
+// scan as text while the header holds. phoffOverride displaces the program header table
+// (a header that is otherwise fully legal but that the kernel cannot load).
+const ELF_MACHINE = { x64: 62, arm64: 183, ia32: 3 };
+const elfHeader = (cls, data, ver, phoffOverride = null) => {
+  const ehsize = cls === 1 ? 52 : 64;
+  const phentsize = cls === 1 ? 32 : 56;
+  const b = Buffer.alloc(ehsize + phentsize);
+  b[0] = 0x7f; b[1] = 0x45; b[2] = 0x4c; b[3] = 0x46;
+  b[4] = cls; b[5] = data; b[6] = ver; b[7] = 0;
+  const le = data === 1;
+  const u16 = (o, v) => (le ? b.writeUInt16LE(v, o) : b.writeUInt16BE(v, o));
+  const u32 = (o, v) => (le ? b.writeUInt32LE(v, o) : b.writeUInt32BE(v, o));
+  const u64 = (o, v) => (le ? b.writeBigUInt64LE(BigInt(v), o) : b.writeBigUInt64BE(BigInt(v), o));
+  u16(16, 2); u16(18, ELF_MACHINE[process.arch] || 0); u32(20, 1);
+  if (cls === 1) u32(28, phoffOverride ?? ehsize); else u64(32, phoffOverride ?? ehsize);
+  u16(cls === 1 ? 40 : 52, ehsize);
+  u16(cls === 1 ? 42 : 54, phentsize);
+  u16(cls === 1 ? 44 : 56, 1);
+  if (cls === 1) { u32(ehsize, 1); u32(ehsize + 4, 0); u32(ehsize + 16, b.length); }
+  else { u32(ehsize, 1); u64(ehsize + 8, 0); u64(ehsize + 32, b.length); }
+  return b;
+};
+// Garbage with the wildcard characters that used to be picked out and matched under the home,
+// plus one open/list spelling that makes the text scan judge it as reading the config dir.
+const ELF_GARBAGE = '\x00\x01q? ~* [a-z] z9\nopen(~/.[c]l?ude*)\n';
+// Same builder shape as elfHeader, with the program header table given explicitly:
+// one entry per phdr {type, offset, filesz, tail}. `tail: true` points the entry's p_offset
+// at the bytes appended after the table (the `tail` argument, written verbatim); entries
+// without an explicit filesz cover the whole buffer (the PT_LOAD shape elfHeader emits).
+const elfHeaderPhdrs = (cls, data, phdrs, tail = null) => {
+  const ehsize = cls === 1 ? 52 : 64;
+  const phentsize = cls === 1 ? 32 : 56;
+  const phoff = ehsize;
+  const tailOff = phoff + phentsize * phdrs.length;
+  const tailBuf = tail === null ? null : Buffer.from(tail, 'utf8');
+  const b = Buffer.alloc(tailOff + (tailBuf ? tailBuf.length : 0));
+  b[0] = 0x7f; b[1] = 0x45; b[2] = 0x4c; b[3] = 0x46;
+  b[4] = cls; b[5] = data; b[6] = 1; b[7] = 0;
+  const le = data === 1;
+  const u16 = (o, v) => (le ? b.writeUInt16LE(v, o) : b.writeUInt16BE(v, o));
+  const u32 = (o, v) => (le ? b.writeUInt32LE(v, o) : b.writeUInt32BE(v, o));
+  const u64 = (o, v) => (le ? b.writeBigUInt64LE(BigInt(v), o) : b.writeBigUInt64BE(BigInt(v), o));
+  u16(16, 2); u16(18, ELF_MACHINE[process.arch] || 0); u32(20, 1);
+  if (cls === 1) u32(28, phoff); else u64(32, phoff);
+  u16(cls === 1 ? 40 : 52, ehsize);
+  u16(cls === 1 ? 42 : 54, phentsize);
+  u16(cls === 1 ? 44 : 56, phdrs.length);
+  phdrs.forEach((p, i) => {
+    const at = phoff + i * phentsize;
+    u32(at, p.type);
+    const off = p.tail ? tailOff : (p.offset ?? 0);
+    const filesz = p.filesz ?? b.length;
+    if (cls === 1) { u32(at + 4, off); u32(at + 16, filesz); }
+    else { u64(at + 8, off); u64(at + 32, filesz); }
+  });
+  if (tailBuf) tailBuf.copy(b, tailOff);
+  return b;
+};
+// The judged body of every header round below: a direct-exec command whose file also spells
+// a config read — scanned text means denied, a skipped scan means allowed.
+const elfBodyAfter = (head) => (cfg) => Buffer.concat([head, Buffer.from(`\nopen('${cfg}')\n`)]);
+
+test('01MAHJ9DHE0ZHNA2NJV09P8M1R ELF: a directly executed file with a valid ELF header is not scanned as text', () => {
+  const x = path.join(elfDir, 'x');
+  // 小端（data 1）：收緊後 EI_DATA 只收 1，原本這題用的大端檔頭改到下面要擋的題目。
+  fs.writeFileSync(x, Buffer.concat([elfHeader(2, 1, 1), Buffer.from(`\n${ELF_GARBAGE}`)]));
+  allowed(call('Bash', { command: `cd ~; ${path.join('~', '.local', 'bin', 'x')} doctor` }));
+  allowed(call('Bash', { command: `${x} doctor` }));
+});
+
+test('01MAHJ9DHE0ZHNA2NJV09P8M1R ELF: an ELF head does not stop the scan of a script fed to a shell or read from disk by one', () => {
+  const cfg = path.join(home, CFG_DIR_NAME, 'settings.json');
+  // A shell script run by path that reads the config dir: denied —
+  const y = path.join(elfDir, 'y');
+  const yBody = `#!/bin/bash\ncp ${cfg} /tmp/cfgdump\n`;
+  fs.writeFileSync(y, yBody);
+  denied(call('Bash', { command: y }));
+  // and still denied when the first four bytes look like ELF while the rest of the
+  // header is invalid (class/data/version are script text, not 1/2/1): the scan runs.
+  const y2 = path.join(elfDir, 'y2');
+  const y2Buf = Buffer.from(yBody, 'utf8');
+  y2Buf[0] = 0x7f; y2Buf[1] = 0x45; y2Buf[2] = 0x4c; y2Buf[3] = 0x46;
+  fs.writeFileSync(y2, y2Buf);
+  denied(call('Bash', { command: y2 }));
+  // A file fed to bash that opens with a valid ELF header and carries a line reading
+  // the config file: files a shell reads are scanned no matter what their header says.
+  const bx = path.join(elfDir, 'bx');
+  fs.writeFileSync(bx, Buffer.concat([elfHeader(2, 2, 1), Buffer.from(`\ncat ${cfg}\n`)]));
+  denied(call('Bash', { command: `bash ${bx}` }));
+});
+
+test('01MAHJ9DHE0ZHNA2NJV09P8M1R run/user: an unreadable other user\'s run/user child is not a config hit', () => {
+  if (typeof process.getuid === 'function' && process.getuid() === 0) {
+    console.log('skip: running as root, a mode-700 dir is still readable, so the EACCES shape cannot hold');
+    return;
+  }
+  const runUser = path.join(temp, 'run', 'user');
+  fs.mkdirSync(path.join(runUser, '1000', 'systemd'), { recursive: true });
+  const locked = path.join(runUser, '1001');
+  fs.mkdirSync(path.join(locked, 'systemd'), { recursive: true });
+  // The shape is "a child dir the judging uid cannot search". A real one is a mode-700
+  // dir owned by another uid; where chown is unavailable the same EACCES is stood in for
+  // with a targeted lstat/stat mock (the hook and the judged command share the uid either way).
+  const lockBelow = (dir) => {
+    const realLstat = fs.lstatSync, realStat = fs.statSync;
+    const hit = (p) => String(p).startsWith(dir + path.sep);
+    const boom = () => { const e = new Error(`EACCES, permission denied: '${dir}'`); e.code = 'EACCES'; throw e; };
+    fs.lstatSync = (p, ...rest) => (hit(p) ? boom() : realLstat(p, ...rest));
+    fs.statSync = (p, ...rest) => (hit(p) ? boom() : realStat(p, ...rest));
+    return () => { fs.lstatSync = realLstat; fs.statSync = realStat; };
+  };
+  let unlock = null;
+  try { fs.chownSync(locked, 0, 0); fs.chmodSync(locked, 0o700); } catch {
+    // chown unavailable: the locked layer is self-owned here, so fake the layer's stat uid
+    // to another user (same replacement style as lockBelow) — the miss-proof holds only for
+    // an other-owned unreadable layer.
+    unlock = lockBelow(locked);
+    const realStat = fs.statSync;
+    let layer = locked;
+    try { layer = fs.realpathSync(locked); } catch { /* lexical path stands in */ }
+    const foreignUid = (typeof process.geteuid === 'function' ? process.geteuid() : 0) + 1;
+    fs.statSync = (p, ...rest) => (String(p) === layer
+      ? { isFile: () => false, isDirectory: () => true, isSymbolicLink: () => false, uid: foreignUid, mode: 0o40755 }
+      : realStat(p, ...rest));
+    const unlockUnder = unlock;
+    unlock = () => { fs.statSync = realStat; unlockUnder(); };
+  }
+  try {
+    allowed(call('Bash', { command: `ls ${runUser}/*/systemd` }));
+  } finally {
+    if (unlock) unlock();
+  }
+  // The locked layer being the config dir itself, or an ancestor of a config dir, stays denied.
+  const lockCfg = lockBelow(path.join(operator, CFG_DIR_NAME));
+  try {
+    denied(call('Bash', { command: `ls ${operator}/${CFG_DIR_NAME}/*/x` }));
+  } finally { lockCfg(); }
+  const lockCfgAncestor = lockBelow(operator);
+  try {
+    denied(call('Bash', { command: `ls ${operator}/${CFG_DIR_NAME}/*/x` }));
+  } finally { lockCfgAncestor(); }
+  fs.rmSync(path.join(temp, 'run'), { recursive: true, force: true });
+});
+
+test('01MAHJ9DHE0ZHNA2NJV09P8M1R fleet*: a one-segment home glob that provably misses protected names is judged per entry', () => {
+  // The pattern cannot name a protected entry, so the start (the home) is not a hit by itself.
+  allowed(call('Bash', { command: 'du -sh ~/.fleet*' }));
+  allowed(call('Bash', { command: 'ls -d ~/.fleet*' }));
+  // A symlink matching the pattern, into the config dir or into the home, is still a hit.
+  const link = path.join(home, '.fleet-x');
+  for (const target of [path.join(home, CFG_DIR_NAME), home]) {
+    try { fs.symlinkSync(target, link); } catch (e) { if (e.code !== 'EEXIST') throw e; }
+    try {
+      denied(call('Bash', { command: 'du -sh ~/.fleet*' }));
+      denied(call('Bash', { command: 'grep -r x ~/.fleet*' }));
+    } finally { fs.rmSync(link, { force: true }); }
+  }
+  // Patterns that can name a protected entry keep the start hit.
+  for (const command of ['du -sh ~/.*', 'du -sh ~/**', 'du -sh ~/.cl*', 'du -sh ~/.c?aude', 'grep -r x ~/.cl*']) {
+    denied(call('Bash', { command }));
+  }
+});
+
+// 第二輪收緊（同一單）：放寬版各有一處過頭——ELF 檔頭只看前 7 個位元組、讀不到的層沒看擁有者、
+// 起點豁免沒看起點與保護目錄的相對位置。要擋的題目在放寬版上紅，收緊後綠；原本要放的照舊放行。
+
+test('01MAHJ9DHE0ZHNA2NJV09P8M1R ELF: an ELF-imitating head the kernel would not load is still scanned as text', () => {
+  const cfg = path.join(home, CFG_DIR_NAME, 'settings.json');
+  // 內文用 open() 讀設定檔：直接執行的非直譯器稿，內文只在 open/list 這類讀法上判讀。
+  const body = (extra) => Buffer.from(`\n${extra || ''}open('${cfg}')\n`);
+  // 前 7 個位元組像有效 ELF、第 8 個是換行：核心不載入，shell 退回當腳本執行，內文照掃。
+  const nl = path.join(elfDir, 'nl');
+  const nlHead = Buffer.alloc(8);
+  nlHead[0] = 0x7f; nlHead[1] = 0x45; nlHead[2] = 0x4c; nlHead[3] = 0x46;
+  nlHead[4] = 2; nlHead[5] = 1; nlHead[6] = 1; nlHead[7] = 0x0a;
+  fs.writeFileSync(nl, Buffer.concat([nlHead, body()]));
+  denied(call('Bash', { command: `${nl} doctor` }));
+  // 前 16 個位元組完整合法、其餘是文字：欄位不是數字，核心不載入，內文照掃。
+  const id16 = path.join(elfDir, 'id16');
+  const ident = Buffer.alloc(16);
+  ident[0] = 0x7f; ident[1] = 0x45; ident[2] = 0x4c; ident[3] = 0x46;
+  ident[4] = 2; ident[5] = 1; ident[6] = 1;
+  fs.writeFileSync(id16, Buffer.concat([ident, body('he was here\n')]));
+  denied(call('Bash', { command: `${id16} doctor` }));
+  // 檔頭每個欄位都合法、但程式標頭表位移超出檔案：核心讀不到程式標頭表，不載入，內文照掃。
+  const far = path.join(elfDir, 'far');
+  fs.writeFileSync(far, Buffer.concat([elfHeader(2, 1, 1, 100000), body()]));
+  denied(call('Bash', { command: `${far} doctor` }));
+});
+
+test('01MAHJ9DHE0ZHNA2NJV09P8M1R ELF: a real ELF executable the kernel loads is not scanned as text', () => {
+  if (!ELF_MACHINE[process.arch]) {
+    console.log(`skip: no e_machine code for ${process.arch}, the guard rightly rejects every header there`);
+    return;
+  }
+  const realElf = path.join(elfDir, 'real');
+  // process.execPath is far over 100 MB here, so the task's fallback applies: the minimal
+  // valid ELF assembled above plus junk bytes. Copy the real binary only when it is small.
+  if (fs.statSync(process.execPath).size <= 32 * 1024 * 1024) fs.copyFileSync(process.execPath, realElf);
+  else fs.writeFileSync(realElf, Buffer.concat([elfHeader(2, 1, 1), Buffer.from(ELF_GARBAGE)]));
+  allowed(call('Bash', { command: `${realElf} doctor` }));
+});
+
+// 第三輪收緊（同一單）：EI_DATA 只收小端 1、EI_CLASS 綁執行架構、整張程式標頭表走完才回，
+// 在場的 PT_INTERP 至多一個且大小 2..4096、整段落在已讀位元組內、首字元 '/'、尾位元組 NUL。
+// 要擋的題目每題都是假 ELF 檔頭加會讀設定檔的內文、直接執行：檔頭被拒，內文照掃，照擋。
+
+test('01MAHJ9DHE0ZHNA2NJV09P8M1R ELF: a big-endian header the kernel would not load is scanned as text', () => {
+  const cfg = path.join(home, CFG_DIR_NAME, 'settings.json');
+  const be = path.join(elfDir, 'be');
+  // 大端（EI_DATA 2）：支援的三種架構都是小端，核心不載入，shell 退回當文字跑，內文照掃。
+  fs.writeFileSync(be, elfBodyAfter(elfHeader(2, 2, 1))(cfg));
+  denied(call('Bash', { command: `${be} doctor` }));
+});
+
+test('01MAHJ9DHE0ZHNA2NJV09P8M1R ELF: a class-1 header carrying this architecture machine code is scanned as text', () => {
+  if (process.arch === 'ia32') {
+    console.log('skip: ia32 demands EI_CLASS 1, so the header is genuinely valid there');
+    return;
+  }
+  if (!ELF_MACHINE[process.arch]) {
+    console.log(`skip: no e_machine code for ${process.arch}`);
+    return;
+  }
+  const cfg = path.join(home, CFG_DIR_NAME, 'settings.json');
+  const c1 = path.join(elfDir, 'c1');
+  // 位元數綁架構：這個架構的機器碼配上 32 位元類別（x64/arm64 要 2），核心不載入，內文照掃。
+  fs.writeFileSync(c1, elfBodyAfter(elfHeader(1, 1, 1))(cfg));
+  denied(call('Bash', { command: `${c1} doctor` }));
+});
+
+test('01MAHJ9DHE0ZHNA2NJV09P8M1R ELF: a PT_INTERP shorter than two bytes is scanned as text', () => {
+  const cfg = path.join(home, CFG_DIR_NAME, 'settings.json');
+  const sz1 = path.join(elfDir, 'sz1');
+  fs.writeFileSync(sz1, elfBodyAfter(elfHeaderPhdrs(2, 1, [
+    { type: 1 },
+    { type: 3, tail: true, filesz: 1 },
+  ], '/bin/sh\0'))(cfg));
+  denied(call('Bash', { command: `${sz1} doctor` }));
+});
+
+test('01MAHJ9DHE0ZHNA2NJV09P8M1R ELF: a PT_INTERP whose last byte is not NUL is scanned as text', () => {
+  const cfg = path.join(home, CFG_DIR_NAME, 'settings.json');
+  const nonul = path.join(elfDir, 'nonul');
+  // 尾字元是 's' 不是 NUL：規格上 interp 段以 NUL 結尾，不符核心不載入，內文照掃。
+  fs.writeFileSync(nonul, elfBodyAfter(elfHeaderPhdrs(2, 1, [
+    { type: 1 },
+    { type: 3, tail: true, filesz: 7 },
+  ], '/bin/sh'))(cfg));
+  denied(call('Bash', { command: `${nonul} doctor` }));
+});
+
+test('01MAHJ9DHE0ZHNA2NJV09P8M1R ELF: a PT_INTERP reaching past the file is scanned as text', () => {
+  const cfg = path.join(home, CFG_DIR_NAME, 'settings.json');
+  const far2 = path.join(elfDir, 'far2');
+  fs.writeFileSync(far2, elfBodyAfter(elfHeaderPhdrs(2, 1, [
+    { type: 1 },
+    { type: 3, offset: 100000, filesz: 16 },
+  ], '/bin/sh\0'))(cfg));
+  denied(call('Bash', { command: `${far2} doctor` }));
+});
+
+test('01MAHJ9DHE0ZHNA2NJV09P8M1R ELF: a qualifying PT_LOAD does not end the walk — a bad PT_INTERP after it still scans', () => {
+  const cfg = path.join(home, CFG_DIR_NAME, 'settings.json');
+  const late = path.join(elfDir, 'late');
+  // PT_LOAD 在前且合格（放行版在這裡就提早回 true），排在後面的 PT_INTERP 大小 1 不合格：
+  // 整張表走完才回，內文照掃。
+  fs.writeFileSync(late, elfBodyAfter(elfHeaderPhdrs(2, 1, [
+    { type: 1 },
+    { type: 3, tail: true, filesz: 1 },
+  ], '/bin/sh\0'))(cfg));
+  denied(call('Bash', { command: `${late} doctor` }));
+});
+
+test('01MAHJ9DHE0ZHNA2NJV09P8M1R ELF: two PT_INTERP entries are scanned as text', () => {
+  const cfg = path.join(home, CFG_DIR_NAME, 'settings.json');
+  const two = path.join(elfDir, 'two');
+  fs.writeFileSync(two, elfBodyAfter(elfHeaderPhdrs(2, 1, [
+    { type: 1 },
+    { type: 3, tail: true, filesz: 8 },
+    { type: 3, offset: 100000, filesz: 8 },
+  ], '/bin/sh\0'))(cfg));
+  denied(call('Bash', { command: `${two} doctor` }));
+});
+
+test('01MAHJ9DHE0ZHNA2NJV09P8M1R ELF: a header with a well-formed PT_INTERP is not scanned as text', () => {
+  const cfg = path.join(home, CFG_DIR_NAME, 'settings.json');
+  const wi = path.join(elfDir, 'wi');
+  // 合格 interp：'/…' 開頭、NUL 結尾、大小在 2..4096、整段在已讀位元組內、只有一個。
+  fs.writeFileSync(wi, elfBodyAfter(elfHeaderPhdrs(2, 1, [
+    { type: 1 },
+    { type: 3, tail: true, filesz: 8 },
+  ], '/bin/sh\0'))(cfg));
+  allowed(call('Bash', { command: `${wi} doctor` }));
+});
+
+test('01MAHJ9DHE0ZHNA2NJV09P8M1R ELF: a real system executable copied beside the home is not scanned as text', () => {
+  if (!ELF_MACHINE[process.arch]) {
+    console.log(`skip: no e_machine code for ${process.arch}, the guard rightly rejects every header there`);
+    return;
+  }
+  const candidates = ['/bin/true', '/usr/bin/true', '/bin/false', '/bin/echo', '/bin/cat'];
+  const src = candidates.find((c) => {
+    try { const st = fs.statSync(c); return st.isFile() && st.size <= 32 * 1024 * 1024; } catch { return false; }
+  });
+  if (!src) {
+    console.log('skip: no small real system executable available to copy');
+    return;
+  }
+  const copy = path.join(elfDir, 'true-copy');
+  fs.copyFileSync(src, copy);
+  allowed(call('Bash', { command: `${copy} doctor` }));
+});
+
+test('01MAHJ9DHE0ZHNA2NJV09P8M1R self-owned locked dir: the command may chmod it open, so the wildcard is judged, not proven missed', () => {
+  if (typeof process.getuid === 'function' && process.getuid() === 0) {
+    console.log('skip: running as root, a mode-0000 dir stays searchable, so the EACCES shape cannot hold');
+    return;
+  }
+  const base = path.join(cwd, 'self-locked');
+  const locked = path.join(base, 'locked');
+  fs.mkdirSync(locked, { recursive: true });
+  fs.writeFileSync(path.join(locked, 'name'), 'x');
+  fs.chmodSync(locked, 0o000);
+  try {
+    // 同一條命令先解鎖再讀：讀得到，所以「必定落空」的證明不成立，照擋。
+    denied(call('Bash', { command: `chmod 700 ${locked} && cat ${base}/*/name` }));
+    // 只有讀、沒有 chmod：沒有證明，照樣失閉擋下。
+    denied(call('Bash', { command: `cat ${base}/*/name` }));
+  } finally { fs.chmodSync(locked, 0o755); }
+});
+
+test('01MAHJ9DHE0ZHNA2NJV09P8M1R cwd inside the config dir: single-segment wildcards there are judged, not exempted', () => {
+  // 目前目錄就是設定目錄：a? 配到的就是在設定目錄底下的項目，起點照樣算命中。
+  denied(call('Bash', { command: 'cat a?' }, {}, path.join(home, CFG_DIR_NAME)));
+  denied(call('Bash', { command: 'find /tmp -name a?' }, {}, path.join(home, CFG_DIR_NAME)));
+});
+
+test('01MAHJ9DHE0ZHNA2NJV09P8M1R locked parent of the config dir: ls <parent>/*/x stays denied without naming the config dir', () => {
+  // 上鎖的目錄是設定目錄的上一層；命令上不寫設定目錄名。列出上鎖層失敗（EACCES）時，
+  // 該層是設定目錄的上層、而且 * 在允許點名的這側配得到 .claude，所以照樣從起點命中。
+  const realReaddir = fs.readdirSync;
+  const boom = () => { const e = new Error('EACCES, permission denied'); e.code = 'EACCES'; throw e; };
+  fs.readdirSync = (p, ...rest) => (String(p) === home ? boom() : realReaddir(p, ...rest));
+  try {
+    denied(call('Bash', { command: `ls ${home}/*/x` }));
+  } finally { fs.readdirSync = realReaddir; }
+});

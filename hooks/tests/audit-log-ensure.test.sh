@@ -4,8 +4,8 @@
 # next prompt. Same sandbox rules as runs-watch-autostart.test.sh: HOME, CLAUDE_CONFIG_DIR, XDG_RUNTIME_DIR, AUTOPILOT_LIVE_DIR
 # (a /dev/shm tmpdir), session-mode dir all under a mktemp dir; every watcher started is killed BY PID in the trap.
 # Negative controls: watcher alive -> no git and no spawn; not-opted-in git repo / non-git dir -> no git; knob 0 -> nothing;
-# throttle -> the second tool call inside 60 s does not take the full path; a throwing ensure leaves audit-log exiting 0 with its
-# own bash-commands.log entry intact.
+# throttle -> the second tool call inside 60 s does not take the full path; a throwing ensure leaves audit-log exiting 0.
+# The bash-commands.log audit trail was removed (2026-12-25): the tests assert the file is NOT written.
 . "$(dirname "$0")/lib.sh"
 
 eq() { assert_eq "$2" "$1" "$3"; } # eq <expected> <actual> <msg>
@@ -100,7 +100,7 @@ wait_writer
 eq "yes" "$([ -n "$W_PID" ] && echo yes || echo no)" "PostToolUse on an onboarded repo with no watcher starts one (envelope with writer.pid)"
 FIRST_PID="$W_PID"
 eq "1" "$(count_watchers)" "exactly one watcher"
-eq "yes" "$(grep -q 'ale-ale-sess' "$FAKE_CLAUDE/../home/.claude/bash-commands.log" 2> /dev/null && echo yes || echo no)" "audit-log's own bash-commands.log entry is still written"
+eq "no" "$([ -e "$FAKE_HOME/.claude/bash-commands.log" ] && echo yes || echo no)" "audit-log writes no bash-commands.log (audit trail removed 2026-12-25)"
 
 # --- 2. negative control: watcher alive -> no spawn, no git -----------------------------------------------------
 rm -rf "$LIVE/autostart/ale-sess.ensure"
@@ -197,7 +197,7 @@ rm -f "$FAKE_HOME/.claude/bash-commands.log"
 NODE_OPTIONS="--require $SB/throw.js" run_ptu "$REPO" ale-throw
 eq "0" "$HOOK_RC" "throwing ensure: audit-log exits 0"
 eq "yes" "$(grep -q 'boom-ensure' <<<"$HOOK_ERR" && echo yes || echo no)" "throwing ensure: one stderr line names it"
-eq "yes" "$(grep -q 'ale-ale-throw' "$FAKE_HOME/.claude/bash-commands.log" 2> /dev/null && echo yes || echo no)" "throwing ensure: bash-commands.log entry still written"
+eq "no" "$([ -e "$FAKE_HOME/.claude/bash-commands.log" ] && echo yes || echo no)" "throwing ensure: no bash-commands.log even so"
 
 # --- 7. docs --------------------------------------------------------------------------------------------------------
 eq "yes" "$(grep -q 'PostToolUse ensure' "$REPO_ROOT/hooks/README.md" && echo yes || echo no)" "hooks/README.md documents the PostToolUse ensure"

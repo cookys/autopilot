@@ -973,6 +973,19 @@ for (const cmd of ['systemctl --user cat x', 'systemctl show -p Environment x', 
 const RULE = { empty: /\(rm-var-target\)/, home: /\(rm-home-root\)/, wrapped: /\(rm-wrapped\)/ };
 const RM_DENY = {
   empty: [
+    // options that cannot be read
+    `rm "$FLAGS" "$X/sub"`,
+    `rm $FLAGS "$X/sub"`,
+    `rm -f $FLAGS "$X/sub"`,
+    `rm "$X/sub" $OPTS`,
+    `rm -$F "$X/sub"`,
+    `rm -f"$F" "$X/sub"`,
+    `rm --$F "$X/sub"`,
+    `rm $(cat flags) "$X/sub"`,
+    `rm -f \${R:+-r} "$X/sub"`,
+    `rm "\${FLAGS:?}" "$X/sub"`,
+    `FLAGS=-rf; rm "$FLAGS" "$X/sub"`,
+    `f() { rm "$@"; }; f "$FLAGS" "$X/sub"`,
     // a glob directly in root or home
     `cd "$X"; rm -rf {a..z}*`,
     // a failed mktemp, with more path after the variable
@@ -1060,6 +1073,9 @@ const RM_DENY = {
     'rm -rf *(/)',
   ],
   home: [
+    // options that cannot be read
+    `rm "$FLAGS" /a*`,
+    `rm -$F ~/a*`,
     // a glob directly in root or home
     `rm -rf /{a..z}*`,
     `rm -rf /a*`,
@@ -1146,6 +1162,8 @@ const RM_DENY = {
     "trap 'rm -rf ~' EXIT", 'rm -rf /{a..z}*', 'rm -rf /tmp/{1..3}/../..',
   ],
   wrapped: [
+    // options that cannot be read
+    `sh -c 'rm $FLAGS "$X/sub"'`,
     // find output, -execdir, functions judged at the call
     `find /tmp/a -printf '%s\\n' | xargs rm -rf`,
     `find /tmp/a -printf '%p' | xargs rm -rf`,
@@ -1164,6 +1182,19 @@ const RM_DENY = {
   ],
 };
 const RM_ALLOW = [
+  // unread words that are files, options with a known value, or written-out paths
+  `rm $FILES`,
+  `rm "$FILE"`,
+  `rm -f "$LOCK" "$X/pid"`,
+  `rm -f "$TMP/a" "$TMP/b"`,
+  `rm "$TMP/a" "$TMP/b"`,
+  `rm "$FLAGS" /tmp/a`,
+  `rm -$F /tmp/a`,
+  `FLAGS=-f; rm "$FLAGS" "$X/sub"`,
+  `FLAGS=; rm $FLAGS "$X/sub"`,
+  `FLAGS=-rf; rm $FLAGS /tmp/a`,
+  `rm -- "$FLAGS" "$X/sub"`,
+  `rm "$FLAGS" "\${X:?}/sub"`,
   // a glob with a fixed part, or not directly in root or home
   `rm -f ~/a*`,
   `rm -rf ~/build*`,
@@ -1301,6 +1332,7 @@ test('recursive rm negative control: with one check taken out, its sample is no 
     ['      st.set(m[1] || m[2], [U]);', '', 'X=/tmp/a; (( X=0 )); rm -rf "$X"'],
     ['st.homeGone = true;', '', "env -i sh -c 'rm -rf \"$HOME/x\"'"],
     ['const names = braceRange(run[1]);', "const names = ['x'];", 'rm -rf /{a..z}rv/fake-home'],
+    ['if (hidden.size) {', 'if (false) {', 'rm "$FLAGS" "$X/sub"'],
     ['const wide = recursive && broad(comps);', 'const wide = null;', 'rm -rf /a*'],
     ['if (!names) return [U];', "if (!names) return ['/x'];", 'rm -rf /tmp/a{1..999}'],
     ['      this.atTrap(t);\n      st.traps', '      st.traps', "trap 'rm -rf \"$X\"' EXIT"],

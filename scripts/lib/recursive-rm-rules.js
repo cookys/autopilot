@@ -1290,19 +1290,33 @@ class Walker {
     let recursive = wide;
     let maybe = false; // an unread word might hold -r
     let options = true;
+    let given = false; // an option was written out before this word
+    const hidden = new Map(); // words that may be options holding -r -> true when written or named as one
     const targets = [];
     for (const f of args) {
       const flags = options && f.alts.every((v) => /^-./.test(v));
       if (options && f.alts.length === 1 && f.alts[0] === '--') { options = false; continue; }
       if (options && f.alts.some((v) => /^-[a-zA-Z]*[rR]|^--r/.test(v))) recursive = true;
-      if (flags) continue;
+      if (flags) {
+        given = true;
+        if (f.alts.some((v) => /[\uE010-\uE015]/.test(v))) hidden.set(f, true);
+        continue;
+      }
+      // An unread word is an option when it comes first, or is named or written like one; after a written option it is a file.
+      if (options && f.alts.some((v) => /^[\uE010\uE013][^/]*$/.test(v)) && ((!given && !targets.length) || OPTION_WORD.test(f.raw)) && !emptyVar(f.raw, st)) hidden.set(f, OPTION_WORD.test(f.raw));
       if (options && f.alts.some((v) => /^[\uE010\uE013]/.test(v))) maybe = true;
       targets.push(f);
     }
     if (recursive) this.targets(targets, st, src);
     else this.plain(targets, st, src);
     if (recursive) return null;
-    if (maybe) this.targets(targets.filter((f) => !f.alts.some((v) => /[\uE010-\uE015]/.test(v))), st, src);
+    if (hidden.size) {
+      const at = this.hits.length;
+      // `rm "$F" "$G"` reads as two files: when only its place makes the first an option, a lone variable after it passes.
+      const sure = [...hidden.values()].some(Boolean);
+      this.targets(targets.filter((f) => !hidden.has(f) && (sure || !f.alts.every((v) => v === U))), st, src);
+      for (const h of this.hits.slice(at)) { h.recursive = false; h.why += '；選項看不出來，可能帶 -r'; }
+    } else if (maybe) this.targets(targets.filter((f) => !f.alts.some((v) => /[\uE010-\uE015]/.test(v))), st, src);
     return null;
   }
 
@@ -1398,6 +1412,10 @@ function findFormat(format, roots, depth) {
   return [...out];
 }
 
+// $FLAGS, "${RM_OPTS}", ${R:+-r}
+const OPTION_WORD = /^"?\$\{?\w*(?:flag|opt|arg|param)s?\w*\}?"?$|^"?\$\{\w+:?[-+=]["']?-/i;
+// A variable this command set to nothing: neither an option nor a path.
+const emptyVar = (raw, st) => { const m = /^"?\$(?:(\w+)|\{(\w+)\})"?$/.exec(raw); const v = m && st.vars.get(m[1] || m[2]); return !!v && v.every((x) => x === ''); };
 const BRACKET = /\uE002[!^]?\]?(?:\uE002:\w+:\]|[^\]])*\]/g; // [a-z], []x], [[:alpha:]]
 const isAll = (c) => c.length > 1024 || /[\uE000-\uE002]/.test(c) && /^\.?$/.test(c.replace(BRACKET, '').replace(/[\uE000-\uE002.]/g, ''));
 // A path that ends in a glob (after dropping any `/*` behind it): the directory it is in and how many characters are fixed.

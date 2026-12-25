@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- `safe-delete.js` 新增登記清單模式：`judge`/`delete` 加 `--registered-list <file> --registration <msg-id> --task <id>`（三個同給，不與 `--list`/`--worktree`/`--branch` 混用），對已由 fleet 審批登記（`msg_id=` + `source=approve`、本席在 `executors=`、`scope=` 帶清單 sha256 前 16 碼與一個「到 MM-DD HH:MM」台北期限）的清單照登記刪除：開始前與每棵刪除前各核對一次登記，每棵另需登記路徑完全相同（非連結）、現場 HEAD 與分支頂等於清單 head、且 head 是當場查得的遠端 `refs/heads/<remote_branch>` 祖先或就是它（新原因碼 `not_on_registered_branch`，此模式取代已進主線那一項）；乾淨、行程、掛載、刪除前二次檢查全用既有函式不放寬。每列一行 JSON 加總數行，移除紀錄照寫 `worktree-removals.jsonl` 多帶登記編號，分支本身不刪。不給這三個參數時判定、輸出與既有測試全不變。新測試 `scripts/lib/safe-delete-registered.test.js`（臨時 repo、臨時遠端、假 fleet，21 例：全符、11 種單項不符各自擋下、三棵一不符、刪到一半登記失效、負向控制）。`worktree-removal-log.js` 的 legacy 列在呼叫者帶 `registration` 時多記一欄，既有呼叫者位元組不變；codex 鏡像以 `sync-codex-plugin-skills.sh` 同步（Fleet-Task 01MAEJYZDRT45WT106MRXJZZ9K，no version bump）。
 - 啟用一條外部登記的推送檢查（Fleet-Task 01MAKEBFZJK854C6CSSVZQD2D9，no version bump）。
 - 設定目錄守門少幾種誤擋（Fleet-Task 01MAKP7V4X40WFAHKSXPHECZT1，no version bump）。
 - 設定目錄守門擋下時不再印出掃過的檔案內容（Fleet-Task 01MAKP7V4X40WFAHKSXPHECZT1，no version bump）。

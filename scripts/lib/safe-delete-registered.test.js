@@ -1,0 +1,543 @@
+#!/usr/bin/env node
+'use strict';
+// isolation-exempt: 會起真 bwrap 沙箱再測刪除，隔離裡開不了第二層
+require('../../hooks/tests/isolate-self.js');
+
+// safe-delete-registered.test.js — the registered-list mode (Fleet-Task
+// 01MAEJYZDRT45WT106MRXJZZ9K): --registered-list/--registration/--task judge
+// ── fake fleet ──────────────────────────────────────────────────────────────
+// Green case: every leg holds → the tree goes, the branch stays. Red cases:
+// each single mismatch keeps the tree and names its reason. Without the three
+// arguments the shared rule is untouched (the existing safe-delete.test.js
+// suite stays the guard for that).
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const { spawnSync } = require('node:child_process');
+
+const REPO_ROOT = path.join(__dirname, '..', '..');
+const SAFE_DELETE = path.join(__dirname, 'safe-delete.js');
+
+const SANDBOX = fs.mkdtempSync(path.join(os.tmpdir(), 'safe-delete-reg-'));
+const HOME = path.join(SANDBOX, 'home');
+fs.mkdirSync(HOME, { recursive: true });
+const GITCONFIG = path.join(SANDBOX, 'gitconfig');
+fs.writeFileSync(GITCONFIG, [
+  '[user]',
+  '\tname = Registered List Test',
+  '\temail = t@t',
+  '[protocol "file"]',
+  '\tallow = always',
+  '',
+].join('\n'));
+
+const ENV = { ...process.env };
+ENV.HOME = HOME;
+ENV.GIT_CONFIG_GLOBAL = GITCONFIG;
+ENV.GIT_CONFIG_NOSYSTEM = '1';
+ENV.GIT_AUTHOR_DATE = '2020-01-01T00:00:00Z';
+ENV.GIT_COMMITTER_DATE = '2020-01-01T00:00:00Z';
+for (const k of [
+  'GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY',
+  'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_CONFIG', 'GIT_CONFIG_PARAMETERS',
+  'GIT_ALLOW_PROTOCOL', 'GIT_CEILING_DIRECTORIES', 'XDG_RUNTIME_DIR',
+]) delete ENV[k];
+for (const k of Object.keys(ENV)) {
+  if (/^GIT_CONFIG_(KEY|VALUE)_\d+$/.test(k)) delete ENV[k];
+}
+
+test.after(() => { fs.rmSync(SANDBOX, { recursive: true, force: true }); });
+
+function git(dir, args) {
+  const r = spawnSync('git', ['-c', 'protocol.file.allow=always', '-C', dir, ...args], {
+    encoding: 'utf8',
+    env: { ...ENV },
+    timeout: 30000,
+    maxBuffer: 64 << 20,
+  });
+  if (r.status !== 0) throw new Error(`git ${args.join(' ')}: ${r.stderr}`);
+  return (r.stdout || '').trim();
+}
+
+function mkdirT(label) {
+  return fs.mkdtempSync(path.join(SANDBOX, `${label}-`));
+}
+
+// ── fixtures ────────────────────────────────────────────────────────────────
+
+// repo + bare origin (develop pushed). Returns { base, repo, origin }.
+function fixture(label) {
+  const base = mkdirT(label);
+  const origin = path.join(base, 'origin.git');
+  const repo = path.join(base, 'repo');
+  git(base, ['init', '-q', '--bare', origin]);
+  git(origin, ['symbolic-ref', 'HEAD', 'refs/heads/develop']);
+  git(base, ['init', '-q', '-b', 'develop', repo]);
+  fs.writeFileSync(path.join(repo, '.gitignore'), 'ignored-dir/\n*.log\n');
+  git(repo, ['add', '.gitignore']);
+  fs.writeFileSync(path.join(repo, 'base.txt'), 'base\n');
+  git(repo, ['add', '-A']);
+  git(repo, ['commit', '-qm', 'base']);
+  git(repo, ['remote', 'add', 'origin', origin]);
+  git(repo, ['push', '-q', '-u', 'origin', 'develop']);
+  return { base, repo, origin };
+}
+
+// A linked worktree on branch, its tip pushed to origin. Returns { path, head }.
+function addWorktree(fx, name, branch) {
+  const wt = path.join(fx.base, `wt-${name}`);
+  git(fx.repo, ['worktree', 'add', '-q', '-b', branch, wt, 'develop']);
+  fs.writeFileSync(path.join(wt, 'tree.txt'), `${name}\n`);
+  git(wt, ['add', 'tree.txt']);
+  git(wt, ['commit', '-qm', `commit ${name}`]);
+  git(fx.repo, ['push', '-q', 'origin', branch]);
+  return { path: wt, head: git(wt, ['rev-parse', 'HEAD']) };
+}
+
+const SELF_MOUNTINFO = '73 48 9:127 / / rw,noatime shared:103 - xfs /dev/md127 rw,inode64\n';
+
+// A benign fake /proc: one unrelated pid plus self, so nothing is "in use".
+function emptyProc(base) {
+  const dir = fs.mkdtempSync(path.join(base, 'proc-benign-'));
+  fs.mkdirSync(path.join(dir, 'self'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'self', 'mountinfo'), SELF_MOUNTINFO);
+  fs.mkdirSync(path.join(dir, '1'), { recursive: true });
+  fs.writeFileSync(path.join(dir, '1', 'cmdline'), 'node\0benign\0');
+  fs.symlinkSync('/', path.join(dir, '1', 'cwd'));
+  return dir;
+}
+
+// A fake /proc whose pid 88 has its cwd inside wt: the in_use case.
+function busyProc(base, wt) {
+  const dir = emptyProc(base);
+  fs.mkdirSync(path.join(dir, '88'), { recursive: true });
+  fs.writeFileSync(path.join(dir, '88', 'cmdline'), 'node\0busy\0');
+  fs.symlinkSync(wt, path.join(dir, '88', 'cwd'));
+  return dir;
+}
+
+// ── fake fleet ──────────────────────────────────────────────────────────────
+
+const TAIPEI_OFFSET_MS = 8 * 60 * 60 * 1000;
+
+function taipeiStamp(ms) {
+  const d = new Date(ms + TAIPEI_OFFSET_MS);
+  const p = (v) => String(v).padStart(2, '0');
+  return `${p(d.getUTCMonth() + 1)}-${p(d.getUTCDate())} ${p(d.getUTCHours())}:${p(d.getUTCMinutes())}`;
+}
+
+// approvalLine builds one `fleet task approvals` row. `overrides` patches the
+// default (valid) fields; `atMs`/`deadlineMs` anchor the year derivation.
+function approvalLine({ msgId = 'REG1', executors = 'ns/build/seat-a,ns/build/seat-b', sha16, deadlineMs, atMs, source = 'approve' } = {}) {
+  const scope = `registered-list sha256=${sha16} 到 ${taipeiStamp(deadlineMs)}`;
+  return `msg_id=${msgId} executors=${executors} scope="${scope}" at_ms=${atMs} source=${source}`;
+}
+
+// A fleet binary whose approvals answer is valid for the first `validCalls`
+// asks and a EXPIRED registration after that (the mid-batch case); with
+// validCalls unset every ask is valid. whoami answers the seat triple (or a
+// JSON object with seatJson).
+function installFleet(dir, { line, expiredLine, validCalls, seat = 'ns/build/seat-a', seatJson = false } = {}) {
+  const counter = path.join(dir, 'approvals-calls.txt');
+  const bin = path.join(dir, 'fleet');
+  const script = `#!/usr/bin/env node
+const fs = require('fs');
+const args = process.argv.slice(2);
+const cfg = ${JSON.stringify({ line, expiredLine, validCalls: validCalls === undefined ? null : validCalls, counter })};
+if (args[0] === 'whoami') {
+  fs.writeSync(1, ${JSON.stringify(seatJson ? JSON.stringify({ address: seat }) : seat)} + '\\n');
+  process.exit(0);
+}
+if (args[0] === 'task' && args[1] === 'approvals') {
+  let n = 0;
+  try { n = Number(fs.readFileSync(cfg.counter, 'utf8')) || 0; } catch {}
+  n += 1;
+  try { fs.writeFileSync(cfg.counter, String(n)); } catch {}
+  const ok = cfg.validCalls === null || n <= cfg.validCalls;
+  fs.writeSync(1, (ok ? cfg.line : cfg.expiredLine) + '\\n');
+  process.exit(0);
+}
+process.exit(3);
+`;
+  fs.writeFileSync(bin, script);
+  fs.chmodSync(bin, 0o755);
+  FLEET_BIN = bin;
+  return bin;
+}
+
+// ── list + CLI ───────────────────────────────────────────────────────────────
+
+function writeList(dir, entries, { mutate } = {}) {
+  const file = path.join(dir, 'registered-list.json');
+  fs.writeFileSync(file, `${JSON.stringify(entries, null, 2)}\n`);
+  const sha = crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+  if (mutate) {
+    // One byte different AFTER the registration recorded the old sha16.
+    fs.writeFileSync(file, `${JSON.stringify(entries, null, 2)} \n`);
+  }
+  return { file, sha16: sha.slice(0, 16) };
+}
+
+// The newest installed fake fleet: every CLI run points AUTOPILOT_FLEET_BIN
+// at it so the tool never answers from a real hub.
+let FLEET_BIN = null;
+
+function runCli(args) {
+  return spawnSync(process.execPath, [SAFE_DELETE, ...args], {
+    encoding: 'utf8',
+    env: { ...ENV, ...(FLEET_BIN ? { AUTOPILOT_FLEET_BIN: FLEET_BIN } : {}) },
+    timeout: 120000,
+    maxBuffer: 8 << 20,
+  });
+}
+
+function registeredArgs({ list, repo, registration = 'REG1', task = 'TASK1', command = 'delete', procRoot, yes = true }) {
+  const args = [command, '--repo', repo, '--registered-list', list,
+    '--registration', registration, '--task', task, '--test-proc-root', procRoot];
+  if (yes) args.push('--yes');
+  return args;
+}
+
+function parseRows(r) {
+  const lines = r.stdout.split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  return { rows: lines.slice(0, -1), summary: lines[lines.length - 1] };
+}
+
+// The one green shape every red case below is measured against: a clean,
+// unused worktree whose tip is pushed, registered on the remote branch.
+function greenFixture(label, fleetOpts = {}) {
+  const fx = fixture(label);
+  const wt = addWorktree(fx, label, `feat/${label}`);
+  const { file, sha16 } = writeList(fx.base, [{
+    repo: fx.repo, path: wt.path, head: wt.head, remote: 'origin', remote_branch: `feat/${label}`,
+  }]);
+  const fleetBin = installFleet(fx.base, {
+    line: approvalLine({
+      sha16,
+      atMs: Date.now() - 60_000,
+      deadlineMs: Date.now() + 24 * 3600 * 1000,
+      ...fleetOpts,
+    }),
+    ...fleetOpts,
+  });
+  return { fx, wt, list: file, fleetBin };
+}
+
+// ── tests ───────────────────────────────────────────────────────────────────
+
+test('registered list judge: every leg holds → deletable, judged only, nothing removed', (t) => {
+  const g = greenFixture('judge', { });
+  t.after(() => { fs.rmSync(g.fx.base, { recursive: true, force: true }); });
+  const r = runCli(registeredArgs({
+    list: g.list, repo: g.fx.repo, command: 'judge', procRoot: emptyProc(g.fx.base), yes: false,
+  }));
+  assert.equal(r.status, 0, r.stderr);
+  const { rows, summary } = parseRows(r);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].deletable, true, JSON.stringify(rows[0]));
+  assert.equal(rows[0].removed, false);
+  assert.equal(rows[0].head, g.wt.head);
+  assert.deepEqual(rows[0].reasons, []);
+  assert.equal(rows[0].judged_only, true);
+  assert.equal(rows[0].registration.valid, true);
+  assert.equal(rows[0].registration.msg_id, 'REG1');
+  assert.equal(summary.deleted, 0);
+  assert.equal(summary.skipped, 1);
+  assert.equal(fs.existsSync(g.wt.path), true);
+});
+
+test('registered list delete: removed, the branch itself stays, removal log carries the registration', (t) => {
+  const g = greenFixture('delete');
+  t.after(() => { fs.rmSync(g.fx.base, { recursive: true, force: true }); });
+  const r = runCli(registeredArgs({ list: g.list, repo: g.fx.repo, procRoot: emptyProc(g.fx.base) }));
+  assert.equal(r.status, 0, r.stderr);
+  const { rows, summary } = parseRows(r);
+  assert.equal(rows[0].removed, true, JSON.stringify(rows[0]));
+  assert.equal(rows[0].deletable, true);
+  assert.equal(summary.deleted, 1);
+  assert.equal(summary.skipped, 0);
+  assert.equal(fs.existsSync(g.wt.path), false);
+  // 分支本身不刪，只移除工作樹。
+  assert.equal(git(g.fx.repo, ['rev-parse', '--verify', 'refs/heads/feat/delete']), g.wt.head);
+  // The shared worktree-removals.jsonl row carries the registration id.
+  const logFile = path.join(HOME, '.autopilot', 'autopilot', 'worktree-removals.jsonl');
+  const last = fs.readFileSync(logFile, 'utf8').trim().split('\n').pop();
+  const entry = JSON.parse(last);
+  assert.equal(entry.path, g.wt.path);
+  assert.equal(entry.outcome, 'removed');
+  assert.equal(entry.registration, 'REG1');
+});
+
+test('registered list delete without --yes only judges', (t) => {
+  const g = greenFixture('judgeonly', { });
+  t.after(() => { fs.rmSync(g.fx.base, { recursive: true, force: true }); });
+  const r = runCli(registeredArgs({ list: g.list, repo: g.fx.repo, command: 'delete', procRoot: emptyProc(g.fx.base), yes: false }));
+  assert.equal(r.status, 0, r.stderr);
+  const { rows } = parseRows(r);
+  assert.equal(rows[0].deletable, true);
+  assert.equal(rows[0].removed, false);
+  assert.equal(rows[0].judged_only, true);
+  assert.equal(fs.existsSync(g.wt.path), true);
+});
+
+test('usage: the three arguments are inseparable and never mix with --list/--worktree/--branch', (t) => {
+  const g = greenFixture('usage', { });
+  t.after(() => { fs.rmSync(g.fx.base, { recursive: true, force: true }); });
+  const base = ['judge', '--repo', g.fx.repo, '--test-proc-root', emptyProc(g.fx.base)];
+  // each one alone → 2
+  for (const args of [
+    [...base, '--registered-list', g.list],
+    [...base, '--registration', 'REG1'],
+    [...base, '--task', 'TASK1'],
+  ]) {
+    assert.equal(runCli(args).status, 2, args.join(' '));
+  }
+  // pairs → 2
+  for (const args of [
+    [...base, '--registered-list', g.list, '--registration', 'REG1'],
+    [...base, '--registered-list', g.list, '--task', 'TASK1'],
+    [...base, '--registration', 'REG1', '--task', 'TASK1'],
+  ]) {
+    assert.equal(runCli(args).status, 2, args.join(' '));
+  }
+  // mixed with the plain modes → 2
+  for (const extra of [
+    ['--list', g.list],
+    ['--worktree', g.wt.path],
+    ['--branch', 'feat/delete'],
+  ]) {
+    assert.equal(runCli([...base, '--registered-list', g.list, '--registration', 'REG1', '--task', 'TASK1', ...extra]).status, 2);
+  }
+});
+
+test('negative control: one malformed row rejects the whole list, nothing judged', (t) => {
+  const fx = fixture('malformed');
+  t.after(() => { fs.rmSync(fx.base, { recursive: true, force: true }); });
+  const a = addWorktree(fx, 'm-a', 'feat/m-a');
+  const b = addWorktree(fx, 'm-b', 'feat/m-b');
+  const list = path.join(fx.base, 'list.json');
+  // The second row's head is not 40 hex: the WHOLE list is refused.
+  fs.writeFileSync(list, `${JSON.stringify([
+    { repo: fx.repo, path: a.path, head: a.head, remote: 'origin', remote_branch: 'feat/m-a' },
+    { repo: fx.repo, path: b.path, head: 'zz', remote: 'origin', remote_branch: 'feat/m-b' },
+  ])}\n`);
+  const r = runCli(['judge', '--repo', fx.repo, '--registered-list', list,
+    '--registration', 'REG1', '--task', 'TASK1']);
+  assert.equal(r.status, 2, r.stderr);
+  assert.match(r.stderr, /--registered-list rejected/);
+  assert.equal(r.stdout, '');
+  assert.equal(fs.existsSync(a.path), true);
+  assert.equal(fs.existsSync(b.path), true);
+});
+
+// Each red case differs from the green shape in exactly ONE leg.
+const mismatches = [
+  { name: 'registration expired', expectWhy: 'registration_expired' },
+  { name: 'source is pm_ruling, not approve', source: 'pm_ruling', expectWhy: 'approval_not_found' },
+  { name: 'executor is another seat', executors: 'ns/build/other-seat', expectWhy: 'executor_not_seat' },
+  { name: 'list changed by one byte after registration', mutateList: true, expectWhy: 'scope_sha_missing' },
+  { name: 'scope without the list sha', noSha: true, expectWhy: 'scope_sha_missing' },
+  { name: 'scope without a deadline', noDeadline: true, expectWhy: 'scope_deadline_missing' },
+  { name: 'worktree HEAD moved', headMoved: true, expectReason: 'head_changed' },
+  { name: 'remote branch lacks the commit', unpushed: true, expectReason: 'not_on_registered_branch' },
+  { name: 'remote unreachable', remote: 'dead-remote', expectReason: 'not_on_registered_branch' },
+  { name: 'uncommitted file', dirty: true, expectReason: 'dirty' },
+  { name: 'ignored non-build file', ignored: true, expectReason: 'dirty_ignored' },
+  { name: 'a process is using the tree', busy: true, expectReason: 'in_use' },
+];
+
+for (const mm of mismatches) {
+  test(`must-keep: ${mm.name} keeps the tree`, (t) => {
+    const fx = fixture(`keep-${mm.expectReason}`);
+    t.after(() => { fs.rmSync(fx.base, { recursive: true, force: true }); });
+    const wt = addWorktree(fx, 'kept', 'feat/kept');
+    let head = wt.head;
+    if (mm.headMoved || mm.unpushed) {
+      fs.writeFileSync(path.join(wt.path, 'moved.txt'), 'moved\n');
+      git(wt.path, ['add', 'moved.txt']);
+      git(wt.path, ['commit', '-qm', 'move head']);
+      head = git(wt.path, ['rev-parse', 'HEAD']);
+      if (mm.headMoved) git(fx.repo, ['push', '-q', 'origin', 'feat/kept']);
+    }
+    if (mm.dirty) fs.writeFileSync(path.join(wt.path, 'stray.txt'), 'stray\n');
+    if (mm.ignored) fs.writeFileSync(path.join(wt.path, 'note.log'), 'ignored content\n');
+    if (mm.remote) git(fx.repo, ['remote', 'add', mm.remote, path.join(fx.base, 'no-such.git')]);
+
+    const listHead = mm.headMoved ? wt.head : head; // headMoved: list says the OLD head
+    const { file, sha16 } = writeList(fx.base, [{
+      repo: fx.repo, path: wt.path, head: listHead, remote: mm.remote || 'origin', remote_branch: 'feat/kept',
+    }]);
+    if (mm.mutateList) writeList(fx.base, [{
+      repo: fx.repo, path: wt.path, head: listHead, remote: mm.remote || 'origin', remote_branch: 'feat/kept',
+    }], { mutate: true });
+    const now = Date.now();
+    const fleetBin = installFleet(fx.base, {
+      line: approvalLine({
+        sha16,
+        atMs: now - 2 * 24 * 3600 * 1000,
+        // 24:00 形：隔天零點算。預設未過期；過期案例把期限定在 1 小時前。
+        deadlineMs: now + 24 * 3600 * 1000,
+        ...(mm.noDeadline ? { deadlineMs: undefined } : {}),
+        ...(mm.expectWhy === 'registration_expired' ? { deadlineMs: now - 3600 * 1000, atMs: now - 2 * 24 * 3600 * 1000 } : {}),
+        ...(mm.source ? { source: mm.source } : {}),
+        ...(mm.executors ? { executors: mm.executors } : {}),
+      }),
+    });
+    if (mm.noSha) {
+      // rewrite the approval line without any sha in the scope
+      fs.writeFileSync(fleetBin, `#!/bin/sh
+if [ "$1" = whoami ]; then echo 'ns/build/seat-a'; exit 0; fi
+if [ "$1" = task ] && [ "$2" = approvals ]; then
+  echo 'msg_id=REG1 executors=ns/build/seat-a scope="registered-list 到 ${taipeiStamp(now + 24 * 3600 * 1000)}" at_ms=${now - 60_000} source=approve'
+  exit 0
+fi
+exit 3
+`);
+      fs.chmodSync(fleetBin, 0o755);
+    }
+    if (mm.noDeadline) {
+      fs.writeFileSync(fleetBin, `#!/bin/sh
+if [ "$1" = whoami ]; then echo 'ns/build/seat-a'; exit 0; fi
+if [ "$1" = task ] && [ "$2" = approvals ]; then
+  echo 'msg_id=REG1 executors=ns/build/seat-a scope="registered-list sha256=${sha16}" at_ms=${now - 60_000} source=approve'
+  exit 0
+fi
+exit 3
+`);
+      fs.chmodSync(fleetBin, 0o755);
+    }
+
+    const procRoot = mm.busy ? busyProc(fx.base, wt.path) : emptyProc(fx.base);
+    const r = runCli(registeredArgs({ list: file, repo: fx.repo, command: 'delete', procRoot }));
+    assert.equal(r.status, 0, r.stderr);
+    const { rows, summary } = parseRows(r);
+    assert.equal(rows.length, 1);
+    if (mm.expectWhy) {
+      assert.equal(rows[0].deletable, false, JSON.stringify(rows[0]));
+      assert.equal(rows[0].registration.valid, false);
+      assert.equal(rows[0].registration.why, mm.expectWhy);
+      assert.deepEqual(rows[0].reasons, ['registration_invalid']);
+    } else {
+      assert.equal(rows[0].deletable, false, JSON.stringify(rows[0]));
+      assert.ok(rows[0].reasons.includes(mm.expectReason), JSON.stringify(rows[0]));
+      assert.equal(rows[0].registration.valid, true);
+    }
+    assert.equal(rows[0].removed, false);
+    assert.equal(summary.deleted, 0);
+    assert.equal(fs.existsSync(wt.path), true, 'the tree stays');
+  });
+}
+
+test('24:00 counts as next-day midnight', (t) => {
+  const fx = fixture('midnight');
+  t.after(() => { fs.rmSync(fx.base, { recursive: true, force: true }); });
+  const wt = addWorktree(fx, 'midnight', 'feat/midnight');
+  const { file, sha16 } = writeList(fx.base, [{
+    repo: fx.repo, path: wt.path, head: wt.head, remote: 'origin', remote_branch: 'feat/midnight',
+  }]);
+  const bin = path.join(fx.base, 'fleet');
+  // 到 <today> 24:00 — next-day 00:00 Taipei, still in the future.
+  const line = `msg_id=REG1 executors=ns/build/seat-a scope="registered-list sha256=${sha16} 到 ${taipeiStamp(Date.now() - 60_000).slice(0, 5)} 24:00" at_ms=${Date.now() - 60_000} source=approve`;
+  fs.writeFileSync(bin, `#!/bin/sh
+if [ "$1" = whoami ]; then echo '{"address":"ns/build/seat-a"}'; exit 0; fi
+if [ "$1" = task ] && [ "$2" = approvals ]; then echo '${line}'; exit 0; fi
+exit 3
+`);
+  fs.chmodSync(bin, 0o755);
+  FLEET_BIN = bin;
+  const r = runCli(registeredArgs({ list: file, repo: fx.repo, command: 'judge', procRoot: emptyProc(fx.base), yes: false }));
+  assert.equal(r.status, 0, r.stderr);
+  const { rows } = parseRows(r);
+  assert.equal(rows[0].deletable, true, JSON.stringify(rows[0]));
+});
+
+test('three trees, one mismatched: the other two still go', (t) => {
+  const fx = fixture('three');
+  t.after(() => { fs.rmSync(fx.base, { recursive: true, force: true }); });
+  const good1 = addWorktree(fx, 'g1', 'feat/g1');
+  const bad = addWorktree(fx, 'bad', 'feat/bad');
+  const good2 = addWorktree(fx, 'g2', 'feat/g2');
+  // The middle tree keeps an unpushed commit: its head is not on the remote branch.
+  fs.writeFileSync(path.join(bad.path, 'late.txt'), 'late\n');
+  git(bad.path, ['add', 'late.txt']);
+  git(bad.path, ['commit', '-qm', 'late']);
+  bad.head = git(bad.path, ['rev-parse', 'HEAD']);
+  const entries = [good1, bad, good2].map((w, i) => ({
+    repo: fx.repo, path: w.path, head: w.head, remote: 'origin', remote_branch: `feat/${['g1', 'bad', 'g2'][i]}`,
+  }));
+  const { file, sha16 } = writeList(fx.base, entries);
+  const fleetBin = installFleet(fx.base, {
+    line: approvalLine({ sha16, atMs: Date.now() - 60_000, deadlineMs: Date.now() + 24 * 3600 * 1000 }),
+  });
+  const r = runCli(registeredArgs({ list: file, repo: fx.repo, procRoot: emptyProc(fx.base) }));
+  assert.equal(r.status, 0, r.stderr);
+  const { rows, summary } = parseRows(r);
+  assert.equal(summary.deleted, 2, JSON.stringify(summary));
+  assert.equal(summary.skipped, 1);
+  assert.equal(rows[1].removed, false);
+  assert.ok(rows[1].reasons.includes('not_on_registered_branch'), JSON.stringify(rows[1]));
+  assert.equal(rows[0].removed, true);
+  assert.equal(rows[2].removed, true);
+  assert.equal(fs.existsSync(good1.path), false);
+  assert.equal(fs.existsSync(good2.path), false);
+  assert.equal(fs.existsSync(bad.path), true);
+  for (const branch of ['feat/g1', 'feat/bad', 'feat/g2']) {
+    assert.equal(git(fx.repo, ['rev-parse', '--verify', `refs/heads/${branch}`]).length, 40);
+  }
+});
+
+test('registration dying mid-batch: the rest of the batch is not deleted', (t) => {
+  const fx = fixture('midbatch');
+  t.after(() => { fs.rmSync(fx.base, { recursive: true, force: true }); });
+  const a = addWorktree(fx, 'a', 'feat/m-a');
+  const b = addWorktree(fx, 'b', 'feat/m-b');
+  const entries = [a, b].map((w, i) => ({
+    repo: fx.repo, path: w.path, head: w.head, remote: 'origin', remote_branch: `feat/m-${i === 0 ? 'a' : 'b'}`,
+  }));
+  const { file, sha16 } = writeList(fx.base, entries);
+  const now = Date.now();
+  // approvals ask #1 (batch start) and #2 (before delete 1) are valid; from #3
+  // on the registration reads EXPIRED.
+  const fleetBin = installFleet(fx.base, {
+    validCalls: 2,
+    line: approvalLine({ sha16, atMs: now - 60_000, deadlineMs: now + 24 * 3600 * 1000 }),
+    expiredLine: approvalLine({ sha16, atMs: now - 3 * 24 * 3600 * 1000, deadlineMs: now - 2 * 24 * 3600 * 1000 }),
+  });
+  const r = runCli(registeredArgs({ list: file, repo: fx.repo, procRoot: emptyProc(fx.base) }));
+  assert.equal(r.status, 0, r.stderr);
+  const { rows, summary } = parseRows(r);
+  assert.equal(rows[0].removed, true, JSON.stringify(rows[0]));
+  assert.equal(rows[1].removed, false, JSON.stringify(rows[1]));
+  assert.equal(rows[1].reasons.includes('registration_invalid'), true);
+  assert.equal(rows[1].registration.valid, false);
+  assert.equal(rows[1].registration.why, 'registration_expired');
+  assert.equal(summary.deleted, 1);
+  assert.equal(fs.existsSync(a.path), false);
+  assert.equal(fs.existsSync(b.path), true);
+});
+
+test('fleet approvals unreadable: the whole batch stops with registration_invalid', (t) => {
+  const fx = fixture('fleetdown');
+  t.after(() => { fs.rmSync(fx.base, { recursive: true, force: true }); });
+  const wt = addWorktree(fx, 'down', 'feat/down');
+  const { file } = writeList(fx.base, [{
+    repo: fx.repo, path: wt.path, head: wt.head, remote: 'origin', remote_branch: 'feat/down',
+  }]);
+  const fleetBin = path.join(fx.base, 'fleet');
+  fs.writeFileSync(fleetBin, '#!/bin/sh\nexit 1\n');
+  fs.chmodSync(fleetBin, 0o755);
+  FLEET_BIN = fleetBin;
+  const r = runCli(registeredArgs({ list: file, repo: fx.repo, command: 'judge', procRoot: emptyProc(fx.base), yes: false }));
+  assert.equal(r.status, 0, r.stderr);
+  const { rows, summary } = parseRows(r);
+  assert.equal(rows[0].deletable, false);
+  assert.equal(rows[0].registration.valid, false);
+  assert.equal(rows[0].registration.why, 'approvals_unavailable');
+  assert.deepEqual(rows[0].reasons, ['registration_invalid']);
+  assert.equal(summary.deleted, 0);
+  assert.equal(fs.existsSync(wt.path), true);
+});

@@ -551,6 +551,10 @@ test('negative controls: removing each of the three checks makes its keep case d
     .replace(
       "require('./orphan-backup.js')",
       `require(${JSON.stringify(path.join(__dirname, 'orphan-backup.js'))})`,
+    )
+    .replace(
+      "require('./worktree-removal-log.js')",
+      `require(${JSON.stringify(path.join(__dirname, 'worktree-removal-log.js'))})`,
     );
   function mutant(t, name, from, to) {
     assert.ok(baseSource.includes(from), `mutant ${name}: anchor not found`);
@@ -1004,6 +1008,10 @@ function mutantSafeDelete(t, name, from, to, all = false) {
     .replace(
       "require('./orphan-backup.js')",
       `require(${JSON.stringify(path.join(__dirname, 'orphan-backup.js'))})`,
+    )
+    .replace(
+      "require('./worktree-removal-log.js')",
+      `require(${JSON.stringify(path.join(__dirname, 'worktree-removal-log.js'))})`,
     );
   assert.ok(baseSource.includes(from), `mutant ${name}: anchor not found`);
   const dir = mkdirT(t, `mutant-${name}`);
@@ -1034,6 +1042,10 @@ function mutantSafeDeleteMutations(t, name, pairs) {
     .replace(
       "require('./orphan-backup.js')",
       `require(${JSON.stringify(path.join(__dirname, 'orphan-backup.js'))})`,
+    )
+    .replace(
+      "require('./worktree-removal-log.js')",
+      `require(${JSON.stringify(path.join(__dirname, 'worktree-removal-log.js'))})`,
     );
   for (const [from, to] of pairs) {
     assert.ok(mutated.includes(from), `mutant ${name}: anchor not found: ${from}`);

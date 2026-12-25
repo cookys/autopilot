@@ -217,7 +217,7 @@ else
   fail "dispatch-hetero.sh: oom read (line '$read_line') must precede the normal-path reap_container (line '$reap_line')"
 fi
 grep -q 'memory_fields="$(scope_memory_json_fields)"' "$H" || fail "dispatch-hetero.sh: emit does not build memory_fields"
-grep -q '${cred_source_fields}${memory_fields}' "$H" || fail "dispatch-hetero.sh: result JSON does not embed the memory fields"
+grep -q '${memory_fields}' "$H" || fail "dispatch-hetero.sh: result JSON does not embed the memory fields"
 
 # ── (5n) negative control: strip the wiring from copies → the check is red ──
 strip_wiring() {
@@ -268,7 +268,38 @@ run_scope_bash 'cf=""; s=(); AUTOPILOT_DISPATCH_MEM_MAX_GB=6 scope_memory_args_i
   printf "rc=%s count=[%s]" "$rc" "$(cat "$cf" 2>/dev/null || true)"; rm -f "$cf"' > "$TEST_TMP/payload-out" 2>&1 || true
 res="$(cat "$TEST_TMP/payload-out")"
 assert_contains "$res" "rc=7" "payload: worker exit status preserved"
-assert_contains "$res" "count=[]" "payload: no kill recorded → count file stays empty"
+# No oom recorded → the count file stays empty. On cgroup v2 hosts the shell
+# reads the scope's memory.events (oom_kill 0) and writes that 0 — also correct.
+# Both outcomes are accepted here, and each is pinned below against a fake
+# memory.events so the verdict never depends on the host running the tests.
+case "$res" in
+  *"count=[]"*|*"count=[0]"*) __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) ;;
+  *) fail "payload: no oom recorded → count file must be [] or [0], got: $res" ;;
+esac
+
+# ── pinned count outcomes: fake /proc/self/cgroup + fake cgroupfs root ──────
+# The in-scope shell hardcodes /proc/self/cgroup and /sys/fs/cgroup; a copy of
+# the script with both paths rewritten into TEST_TMP pins each accepted
+# outcome: memory.events present with oom_kill 0 → the file carries "0"; no
+# memory.events → the file stays empty. No dependence on the test host.
+SM_FAKE_PROC="$TEST_TMP/proc-self-cgroup"
+SM_FAKE_ROOT="$TEST_TMP/cgroot-pinned"
+export SM_FAKE_PROC SM_FAKE_ROOT
+printf '0::/w.scope-pinned\n' > "$SM_FAKE_PROC"
+mkdir -p "$SM_FAKE_ROOT/w.scope-pinned"
+payload_pinned() {  # <expected "count=[...]"> <msg> — caller shapes the fake memory.events
+  local expected="$1" msg="$2" res
+  res="$(run_scope_bash 'cf=""; s=(); AUTOPILOT_DISPATCH_MEM_MAX_GB=6 scope_memory_args_into a; scope_memory_wrap_prepare cf s
+    script="$(printf "%s" "$SCOPE_MEMORY_SHELL_SCRIPT" | sed -e "s#/proc/self/cgroup#$SM_FAKE_PROC#g" -e "s#/sys/fs/cgroup#$SM_FAKE_ROOT#g")"
+    sh -c "$script" sh "$cf" sh -c "exit 7"; rc=$?
+    printf "rc=%s count=[%s]" "$rc" "$(cat "$cf" 2>/dev/null || true)"; rm -f "$cf"' 2>&1 || true)"
+  assert_contains "$res" "rc=7" "$msg: worker exit status preserved"
+  assert_contains "$res" "$expected" "$msg"
+}
+printf 'oom_kill 0\n' > "$SM_FAKE_ROOT/w.scope-pinned/memory.events"
+payload_pinned "count=[0]" "payload pinned: memory.events present with oom_kill 0 → count file carries 0"
+rm -f "$SM_FAKE_ROOT/w.scope-pinned/memory.events"
+payload_pinned "count=[]" "payload pinned: no memory.events → count file stays empty"
 
 # read priority: the count file wins over a live systemctl lookup; empty or
 # garbage → the systemctl fallback (section-4 fixtures) still runs

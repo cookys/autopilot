@@ -3897,7 +3897,26 @@ emit() { # status commit files ins del worktree error
   local retention_lease_json="null"
   [ -n "${2:-}" ] && commit_json="\"$2\""
   [ -n "${6:-}" ] && wt_json="\"$(_flat_json_escape "$6")\""
-  [ -n "${7:-}" ] && err_json="\"$(_flat_json_escape "$7")\""
+  # The result message must agree with what the closeout actually did to the worktree:
+  # dispatch_residue_closeout runs BEFORE every terminal emit, so a "worktree kept" claim on a
+  # tree the closeout removed is a false statement in the same receipt that carries
+  # closeout.worktree.kept=false. Text only — the removal conditions themselves
+  # (scripts/lib/dispatch-residue.js decide/closeout) are not touched here. An unreadable or
+  # absent closeout JSON leaves the text alone: nothing was observed, so nothing is claimed.
+  local _err_text="${7:-}"
+  if [ -n "$_err_text" ] && [ -n "${CLOSEOUT_EMIT_JSON:-}" ] \
+     && [ "$_err_text" != "${_err_text#*worktree kept}" ]; then
+    _err_text="$(CLOSE_ERR="$_err_text" CLOSE_JSON="$CLOSEOUT_EMIT_JSON" node -e '
+      const text = process.env.CLOSE_ERR || "";
+      let c;
+      try { c = JSON.parse(process.env.CLOSE_JSON || ""); } catch { process.stdout.write(text); process.exit(0); }
+      const w = c && c.worktree && typeof c.worktree.kept === "boolean" ? c.worktree : null;
+      if (!w || w.kept !== false) { process.stdout.write(text); process.exit(0); }
+      const reasons = Array.isArray(c.reasons) && c.reasons.length ? c.reasons.join(",") : "unspecified";
+      process.stdout.write(text.split("worktree kept").join("worktree removed at closeout (reasons: " + reasons + ")"));
+    ' 2>/dev/null || printf '%s' "${7:-}")"
+  fi
+  [ -n "$_err_text" ] && err_json="\"$(_flat_json_escape "$_err_text")\""
   [ -n "${OUTCOME_ORPHAN:-}" ] && orphan_json="\"$(_flat_json_escape "$OUTCOME_ORPHAN")\""
   [ -n "${PROVIDER_SESSION_ID:-}" ] \
     && provider_session_json="\"$(_flat_json_escape "$PROVIDER_SESSION_ID")\""
@@ -6396,6 +6415,13 @@ sandbox_setup() {
       esac
     done
   fi
+  # Old whole-root mask list (kept, not deleted — Fleet-Task 01MAEA6AGY0KW7Y5V3JM6HWT3K).
+  # Since the remote cc-shim route with --sandbox bwrap moved to the sealed exam
+  # sandbox, exactly TWO seats still reach this mask list:
+  #   1. a --fleet-readonly dispatch (the exam root provides no fleet read-only broker);
+  #   2. the local-busy cloud-fallback re-dispatch (AUTOPILOT_HETERO_FELL_BACK=1).
+  # Every other sandboxed dispatch is sealed (ccshim_exam_seal_setup) and never
+  # binds the whole root, so these masks are its only remaining users.
   # sandbox-hide-creds
   # Hide endpoint credential dir (endpoints.env location), user ~/.ssh, and lane token dir
   # (AUTOPILOT_GATEWAY_TOKEN_DIR) from the sandboxed worker without reading any secret file.
@@ -8447,15 +8473,44 @@ export AUTOPILOT_DISPATCH_DEPTH="$(( LINEAGE_DEPTH + 1 ))"
 # no escape hatch, retreat is the revert. --fleet-readonly is refused too: the
 # exam root provides no fleet read-only broker. Fail closed everywhere; the
 # dispatch never downgrades to the old mask.
+#
+# Remote arm (Fleet-Task 01MAEA6AGY0KW7Y5V3JM6HWT3K): a cc-shim route whose FINAL
+# endpoint is NOT listed (a remote endpoint) and whose CALLER passed --sandbox bwrap
+# runs the SAME sealed sandbox through the SAME ccshim_exam_seal_setup — real
+# endpoint key only in the host proxy, fake key inside — instead of the old
+# whole-root mask. Only that caller is touched: a remote dispatch without
+# --sandbox bwrap keeps its behaviour exactly. Two seats stay on the old mask on
+# purpose: --fleet-readonly (the exam root has no fleet read-only broker) and the
+# local-busy cloud-fallback re-dispatch (AUTOPILOT_HETERO_FELL_BACK=1) — both
+# checked only after the unreadable-list refusal below. An explicit
+# --sandbox-root host on a remote endpoint with --sandbox bwrap is refused, never
+# remapped to the old mask, and an unreadable endpoint list (rc 2) refuses too.
 _local_sealed_root_default() {
   [ "${IS_CCSHIM:-0}" -eq 1 ] || return 0
   [ -n "${ENDPOINT:-}" ] || return 0
   local listed_rc=0
   local_sandbox_endpoint_listed "$ENDPOINT" || listed_rc=$?
-  # rc 1 = remote endpoint (or an unlisted one): keep the caller's root (old mask
-  # path). rc 2 = registry unreadable: leave everything alone here, the
-  # local-implementer gate below refuses.
-  [ "$listed_rc" -eq 0 ] || return 0
+  if [ "$listed_rc" -ne 0 ]; then
+    # rc 1 = remote (unlisted) endpoint, rc 2 = registry unreadable. Only a caller
+    # who brought --sandbox bwrap is in scope; everything else is byte-identical.
+    [ "${SANDBOX:-off}" = "bwrap" ] || return 0
+    [ "${SANDBOX_SUPPLIED:-0}" -eq 1 ] || return 0
+    if [ "$listed_rc" -ne 1 ]; then
+      die_precondition "端點清單讀不到（scripts/lib/local-sandbox-endpoints.json）：無法判斷 ${ENDPOINT} 是本機還是遠端，帶 --sandbox bwrap 的派工不退回舊遮罩"
+    fi
+    if [ "${FLEET_READONLY:-0}" -eq 1 ]; then return 0; fi
+    if [ "${AUTOPILOT_HETERO_FELL_BACK:-}" = "1" ]; then return 0; fi
+    if [ "${SANDBOX_ROOT_SUPPLIED:-0}" -eq 1 ] && [ "$SANDBOX_ROOT" = "host" ]; then
+      die_precondition "遠端端點 ${ENDPOINT} 帶 --sandbox bwrap 只走密封沙箱：省略 --sandbox-root（不退回舊遮罩）"
+    fi
+    # An explicit --sandbox-root exam keeps its own arm below; only the
+    # not-supplied default flips to exam here.
+    if [ "${SANDBOX_ROOT_SUPPLIED:-0}" -eq 0 ]; then
+      echo "dispatch-hetero: remote endpoint ${ENDPOINT} with --sandbox bwrap runs the sealed exam sandbox (--sandbox-root exam)" >&2
+      SANDBOX_ROOT="exam"
+    fi
+    return 0
+  fi
   if [ "${FLEET_READONLY:-0}" -eq 1 ]; then
     die_precondition "本機端點 ${ENDPOINT} 不支援 --fleet-readonly：考試根不提供 fleet 唯讀代理（exam root has no fleet-readonly broker）"
   fi
@@ -10705,13 +10760,16 @@ if [ "${IS_OPENCODE:-0}" -eq 1 ]; then
     MODEL_IS_DEFAULT=0
   fi
 fi
-# agy implementer default (2026-11-19 implementer exam, scorecard event 37, 24/24 at low): a --runner agy call
-# without --model is gemini-4-hydrogen-low at low. The old carbon default is gone (expensive seat); agy is never
-# the unpinned (no --runner) default, that order is grok-4.7 low first. Explicit --model/--effort win.
+# agy implementer default (Fleet-Task 01MAPY2SXRVQSA1C3FJ4W1CZZQ): a --runner agy call
+# without --model takes the fleet model pool's runnerDefaults.agy.implementer (builtin
+# gemini-helium-low; the feed may name another live id) — the old hardcoded hydrogen seat is
+# gone (expensive seat, fleet-renamed). agy is never the unpinned (no --runner) default, that
+# order is grok-4.7 low first. Explicit --model/--effort win (explicit models are renamed
+# below, never defaulted).
 if [ "${RUNNER_RESOLVED:-0}" -eq 1 ] \
   && [ "${IS_CODEX:-0}${IS_GROK:-0}${IS_CCSHIM:-0}${IS_PI:-0}${IS_CURSOR:-0}${IS_OPENCODE:-0}${IS_KIMI:-0}${IS_QODER:-0}${IS_CNATIVE:-0}" = "000000000" ]; then
   if [ "$MODEL_IS_DEFAULT" -eq 1 ]; then
-    MODEL="gemini-4-hydrogen-low"
+    MODEL="$(agy_default_model implementer)"
     MODEL_IS_DEFAULT=0
     [ "$EFFORT_EXPLICIT" -eq 1 ] || EFFORT="$(runner_default_effort agy "$MODEL" 1 "$EFFORT")"
   fi
@@ -10921,6 +10979,17 @@ fi
 
 if [ "$IS_CODEX" -eq 0 ] && [ "$IS_GROK" -eq 0 ] && [ "$IS_CCSHIM" -eq 0 ] \
    && [ "$IS_PI" -eq 0 ] && [ "$IS_CURSOR" -eq 0 ] && [ "$IS_OPENCODE" -eq 0 ] && [ "$IS_KIMI" -eq 0 ] && [ "$IS_QODER" -eq 0 ] && [ "$IS_CNATIVE" -eq 0 ]; then
+  # Fleet-Task 01MAPY2SXRVQSA1C3FJ4W1CZZQ: the fleet model pool renames a configured agy
+  # seat (carbon/argon/hydrogen/flash -> live id) BEFORE it is used — so before the alias
+  # resolution below and before the first usage record (the ledger row carries the renamed
+  # name). Effort is recomputed from the renamed id (the id encodes the tier) unless the
+  # caller pinned --effort. Exam and qualification paths may name old models deliberately:
+  # --exam, the formal exam program (--sandbox-root exam), or AUTOPILOT_AGY_POOL_RENAME=off
+  # (qualification-sweep probes) never rename.
+  if [ "${EXAM:-0}" != "1" ] && [ "${SANDBOX_ROOT_EXAM_EXPLICIT:-0}" != "1" ] && [ "${AUTOPILOT_AGY_POOL_RENAME:-}" != "off" ]; then
+    MODEL="$(agy_rename_model "$MODEL")"
+    [ "$EFFORT_EXPLICIT" -eq 1 ] || EFFORT="$(agy_effort_for_model "$MODEL" "$EFFORT")"
+  fi
   # `|| die` in the PARENT: agy_resolve_model_alias deliberately never dies inside `$( )`,
   # where die_precondition's JSON would be captured into MODEL instead of exiting.
   MODEL="$(agy_resolve_model_alias "$MODEL" "$AGY_BIN" "$EFFORT")" \

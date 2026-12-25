@@ -5,7 +5,9 @@
 # registered local endpoint without --sandbox-root runs under the sealed networkless
 # key-proxy sandbox (no root bind, --unshare-net, staged engine); an explicit
 # --sandbox-root host or --fleet-readonly on such a route is a refusal; remote
-# runners and the remote cc-shim old mask are untouched byte-for-byte.
+# runners are untouched byte-for-byte, and the remote cc-shim old mask now seals
+# too (dispatch-hetero-remote-sealed.test.sh) — only --fleet-readonly and the
+# cloud-fallback re-dispatch still ride it.
 # Refusal and argv-shape cases run everywhere; live sandbox cases run where
 # bwrap --unshare-net can start, otherwise SKIP loudly (never a silent pass).
 export AUTOPILOT_TEST_CN_GATE_OFF=1
@@ -466,12 +468,16 @@ compare_runner_argv grok grok-4.7 --grok-bin "$STUBBIN/grok"
 compare_runner_argv agy agy-5.5 --agy-bin "$STUBBIN/agy"
 compare_runner_argv cursor grok-4.7-high --cursor-bin "$STUBBIN/cursor"
 compare_runner_argv opencode opencode-go/muse-spark-1.3-contributor --opencode-bin "$STUBBIN/opencode" --sandbox off
-# Remote cc-shim keeps the OLD mask live: a whole-root bind, no network isolation.
+# The local-busy cloud-fallback re-dispatch keeps the OLD mask live: a whole-root
+# bind, no network isolation. A remote cc-shim route that brings --sandbox bwrap
+# now SEALS instead (Fleet-Task 01MAEA6AGY0KW7Y5V3JM6HWT3K — pinned by
+# dispatch-hetero-remote-sealed.test.sh), so the old-mask live pin here rides the
+# one remote seat that still takes it: AUTOPILOT_HETERO_FELL_BACK=1.
 # Two usability probes decide the live cases below; a bwrap binary that cannot
 # start must SKIP loudly, not fail — same discipline the header comment promises
 # for the live section.
-#   BW_START_OK — bwrap can start at all; gates only the remote cc-shim old-mask
-#                 run, which needs no network namespace.
+#   BW_START_OK — bwrap can start at all; gates only the old-mask run, which needs
+#                 no network namespace.
 #   BW_PROBE_OK — bwrap can start WITH --unshare-net; gates the live sealed
 #                 cases that require network isolation.
 BW_START_OK=0
@@ -491,6 +497,7 @@ if [ "$BW_START_OK" -eq 1 ]; then
   (cd "$SBX" && timeout 90 env \
       BWRAP_LOG="$BWLOG" PATH="$STUBBIN:$PATH" \
       AUTOPILOT_NONCLAUDE_HOME_DENY=0 \
+      AUTOPILOT_HETERO_FELL_BACK=1 \
       AUTOPILOT_ENDPOINT_GPU1_URL="http://127.0.0.1:9" \
       AUTOPILOT_ENDPOINT_GPU1_TOKEN="fake-gpu1-token-$$" \
       "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --no-campaign --runner cc-shim --model mini \
@@ -498,10 +505,10 @@ if [ "$BW_START_OK" -eq 1 ]; then
       --prompt-file "$PROMPT" --context-window off --branch feat/cmp-remote-cc \
       --timeout 20s --worktree-parent "$WTPARENT" >"$TEST_WORK/cmp-cc.out" 2>"$TEST_WORK/cmp-cc.err") || true
   if [ -s "$BWLOG" ]; then
-    assert_eq "$(root_bind_present "$BWLOG")" "yes" "remote cc-shim --sandbox bwrap keeps the whole-root old mask (live)"
-    assert_eq "$(has_token "$BWLOG" --unshare-net)" "no" "remote cc-shim old mask does not isolate the network (live)"
+    assert_eq "$(root_bind_present "$BWLOG")" "yes" "the cloud-fallback re-dispatch keeps the whole-root old mask (live)"
+    assert_eq "$(has_token "$BWLOG" --unshare-net)" "no" "the old mask does not isolate the network (live)"
   else
-    fail "remote cc-shim live run recorded no bwrap argv (stderr $(tail -c 200 "$TEST_WORK/cmp-cc.err" 2>/dev/null))"
+    fail "old-mask live run recorded no bwrap argv (stderr $(tail -c 200 "$TEST_WORK/cmp-cc.err" 2>/dev/null))"
   fi
 fi
 

@@ -21,11 +21,15 @@ const {
   assembleDoc,
   fleetFieldError,
   validateTrioBlock,
+  runnerDefaultModel,
+  renameModel,
 } = require('./lib/model-pool');
 
 function usage() {
   process.stdout.write('usage: model-pool.js show [--role R]\n');
   process.stdout.write('       model-pool.js consult --role R --model M [--runner U]\n');
+  process.stdout.write('       model-pool.js default-model --runner U --role R\n');
+  process.stdout.write('       model-pool.js rename-model --runner U --model M\n');
   process.stdout.write('       model-pool.js source\n');
   process.stdout.write('       model-pool.js compose --trio F --version N\n');
   process.stdout.write('       model-pool.js check --file F\n');
@@ -106,6 +110,26 @@ function main(argv) {
     for (const r of roles) {
       const { pool } = rolePool(r);
       printTable(r, pool);
+    }
+    return 0;
+  }
+
+  if (cmd === 'default-model' || cmd === 'rename-model') {
+    // Dispatch consults for the bash rails (lib/agy-model-alias.sh): the runner's
+    // default model for a role, and the fleet rename for a model. Each prints one
+    // line — the model id — and exits 0; an empty line means "no configured row".
+    if (cmd === 'default-model' && (!runner || !role)) {
+      process.stderr.write('model-pool: default-model needs --runner and --role\n');
+      return 2;
+    }
+    if (cmd === 'rename-model' && (!runner || !model)) {
+      process.stderr.write('model-pool: rename-model needs --runner and --model\n');
+      return 2;
+    }
+    if (cmd === 'default-model') {
+      process.stdout.write(`${runnerDefaultModel(runner, role)}\n`);
+    } else {
+      process.stdout.write(`${renameModel(runner, model).model}\n`);
     }
     return 0;
   }

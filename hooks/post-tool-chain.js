@@ -43,7 +43,7 @@ if (argv[0] === '--parallel' || argv[0] === '--pre') {
       onWritten();
       writeAll(2, err);
       note('done');
-      if (procRow) procRow.exit = code; // the row carries the code the caller sees, not CHAIN_DONE_1_RC
+      procRow.exit = code; // the row carries the code the caller sees, not CHAIN_DONE_1_RC
       process.exit(event === 'PreToolUse' && code === 1 ? CHAIN_DONE_1_RC : code);
     });
 } else {

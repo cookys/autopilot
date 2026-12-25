@@ -44,7 +44,7 @@
  *
  * ---- summation rules for the two files (decided; no per-row matching, no common id) ------------------------
  *   a. guard-stats has any row for that (hour, hook): runs, blocked, warned, cpu_s, hist, timed_runs
- *      come from guard-stats only; gate-events contributes only timeouts and fail_open. The a/b
+ *      come from guard-stats only; gate-events adds only timeouts and fail_open (to the errors guard-stats has). The a/b
  *      decision is per (hour, hook), never per seat — old guard-stats rows carry no seat name. Under
  *      a, a gate-events row for a seat with no guard-stats row keeps its own seat name and its runs
  *      is 0.
@@ -60,8 +60,9 @@
  * carry per-member snapshots of one shared process's cumulative counters and would multiply the
  * CPU. Hours without any proc row are legacy data: those guard rows are cumulative counters for
  * one process, so the same process contributes its increment (two rows of 1s then 2s count as 2s,
- * not 3s), not the sum of the snapshots. A row with `pid` is grouped by that pid; a row without
- * one is grouped by hook. A drop in the counter starts a new process. The in_chain marking below
+ * not 3s), not the sum of the snapshots. A row with `pid` is grouped by that pid. Without
+ * one, the members of one tool chain are grouped together and any other hook by itself, and a gap over 2 s starts a new
+ * process (see legacyGroup). A drop in the counter always starts a new process. The in_chain marking below
  * still applies on top. A proc row
  * never counts as a run, block or timeout: those come from the guard rows, as before. A proc row
  * whose `at` is null (the sh fast path, which does not exec date(1)) takes the hour of the previous
@@ -85,9 +86,10 @@
  * the raw files still fully cover therefore recompute identically or larger (the current file only
  * grows). Rows can only leave the raw window when a rotation renames the current file over .1: the
  * hours that existed only in the overwritten .1 vanish from the recompute, and the previous result
- * is then the best evidence left. Merging old and new per row — keeping the row with the larger
- * `runs`, the new one on a tie — covers both directions at once: monotone hours take the recompute,
- * lost hours keep the stored row, and running twice on unchanged input is byte-identical. Reads are
+ * is then the best evidence left. Merging old and new per row, keeping the larger value of each
+ * number (mergeRow), covers both directions at once: monotone hours take the recompute, lost hours keep the
+ * stored numbers, and running twice on unchanged input is byte-identical. `runs` alone cannot decide:
+ * a hook with process rows only has runs 0 in both, and the two raw files rotate separately. Reads are
  * line-by-line (1 MB chunks); a torn last line of a file being appended is a skipped bad line that
  * the next run reads whole. No lock is taken: two concurrent runs both write atomically and the
  * merged superset survives either order.
@@ -140,13 +142,25 @@ function newAcc() {
   return { runs: 0, blocked: 0, warned: 0, timeouts: 0, fail_open: 0, cpu_ms: 0, cpu_ms_proc: 0, proc_rows: 0, timed_runs: 0, hist: {} };
 }
 
+// Legacy guard rows without a pid: which rows may belong to one process. Tool-chain members share the chain's process, so
+// they form one group per chain; every other hook (Stop members are child processes) is its own group. Within a group the
+// next row is the same process only when its cumulative CPU did not drop and it came within SAME_PROCESS_MS, the rule
+// scripts/hook-cpu-window.sh uses.
+const SAME_PROCESS_MS = 2000;
+const PRE_CHAIN = new Set(chainLib.PRE_MEMBERS);
+const POST_CHAIN = new Set([...chainLib.MEMBERS, ...chainLib.PARALLEL_MEMBERS]);
+function legacyGroup(hook) {
+  if (PRE_CHAIN.has(hook)) return 'c:pre';
+  return POST_CHAIN.has(hook) ? 'c:post' : `h:${hook}`;
+}
+
 // Aggregate one source file pair into `hours` (Map hour → Map seat → Map hook → acc).
 // `timed` decides ms handling: 'seconds' (guard-stats, accept 0) or 'ms' (gate-events, 0 is the
 // skip placeholder, not a measurement). `procHours` collects `hour\0seat` keys that have at least
 // one {"kind":"proc"} process row. Returns the number of bad (unparseable or unusable) lines.
 function aggregateSource(files, kind, hours, procHours) {
   const hookField = kind === 'seconds' ? 'hook' : 'gate';
-  // Last cumulative CPU (ms) of one legacy process. Keyed by hour, seat and either pid or hook.
+  // Last cumulative CPU (ms) and time of one legacy process. Keyed by hour, seat and either pid or legacyGroup().
   const legacyCpu = new Map();
   let bad = 0;
   for (const file of files) {
@@ -193,17 +207,18 @@ function aggregateSource(files, kind, hours, procHours) {
         const hasSys = Number.isFinite(cpuSys);
         if (hasUser || hasSys) {
           // Cumulative counters: keep the increment since this process's previous row. Two rows
-          // of 1s then 2s add 1s + 1s = 2s. A pid separates processes; without one, the hook does.
+          // of 1s then 2s add 1s + 1s = 2s. A pid separates processes; without one, legacyGroup() and the time do.
           const ms = (hasUser ? Math.round(cpuUser * 1000) : 0) + (hasSys ? Math.round(cpuSys * 1000) : 0);
           const pid = row.pid;
           const pidOk = (typeof pid === 'number' && Number.isInteger(pid) && pid > 0)
             || (typeof pid === 'string' && /^[0-9]+$/.test(pid) && pid !== '0');
-          const group = pidOk ? `p:${Number(pid)}` : `h:${hook}`;
+          const group = pidOk ? `p:${Number(pid)}` : legacyGroup(hook);
           const key = `${hour}\0${seat}\0${group}`;
           const prev = legacyCpu.get(key);
-          const delta = prev == null || ms < prev ? ms : ms - prev;
-          legacyCpu.set(key, prev == null || ms < prev ? ms : ms);
-          acc.cpu_ms += delta;
+          const t = Date.parse(row.at);
+          const same = prev && ms >= prev.ms && (pidOk || Math.abs(t - prev.t) <= SAME_PROCESS_MS);
+          legacyCpu.set(key, { ms, t });
+          acc.cpu_ms += same ? ms - prev.ms : ms;
         }
         const sec = Number(row.seconds);
         if (Number.isFinite(sec) && sec >= 0) {
@@ -311,10 +326,10 @@ function combine(guardHours, gateHours, procHours) {
         const g = (guardHours.get(hour) && guardHours.get(hour).get(seat) && guardHours.get(hour).get(seat).get(hook)) || zero;
         if (ruleA) {
           // a: counts from guard-stats (this seat's own, runs 0 when it has none); gate-events
-          // contributes only timeouts and fail_open, under its own seat name.
+          // adds only timeouts and fail_open, under its own seat name.
           const e = gateAcc;
           put(hour.slice(0, 10), outRow(hour, seat, hook, {
-            ...g, timeouts: e.timeouts, fail_open: e.fail_open,
+            ...g, timeouts: e.timeouts, fail_open: g.fail_open + e.fail_open,
           }, inChain(hour, hook, g), hasProc(hour, seat)));
         } else {
           // b: no guard row for that (hour, hook) — every field from gate-events, the CPU from its process rows.
@@ -327,7 +342,7 @@ function combine(guardHours, gateHours, procHours) {
     for (const [seat, guardByHook] of guardBySeat) {
       for (const [hook, guardAcc] of guardByHook) {
         if (gateHours.get(hour) && gateHours.get(hour).get(seat) && gateHours.get(hour).get(seat).has(hook)) continue;
-        // No gate-events row for this key: timeouts/fail_open stay 0.
+        // No gate-events row for this key: every field is guard-stats' own.
         put(hour.slice(0, 10), outRow(hour, seat, hook, guardAcc, inChain(hour, hook, guardAcc), hasProc(hour, seat)));
       }
     }
@@ -337,8 +352,18 @@ function combine(guardHours, gateHours, procHours) {
 
 function dayFileName(date) { return `${date}.jsonl`; }
 
-// Merge the recomputed rows into the existing day files (per row: the larger `runs` wins, new on a
-// tie — see the rerun policy in the header) and replace each file atomically.
+// One stored row and its recompute: no number may shrink (the rerun policy in the header). The CPU keeps the in_chain flag
+// it was measured under, and hist belongs to its timed_runs.
+function mergeRow(old, now) {
+  const n = (v) => Number(v) || 0;
+  const out = { ...now };
+  for (const f of ['runs', 'blocked', 'warned', 'timeouts', 'fail_open']) out[f] = Math.max(n(old[f]), n(now[f]));
+  if (n(old.cpu_s) > n(now.cpu_s)) { out.cpu_s = old.cpu_s; out.in_chain = old.in_chain; }
+  if (n(old.timed_runs) > n(now.timed_runs)) { out.timed_runs = old.timed_runs; out.hist = old.hist; }
+  return out;
+}
+
+// Merge the recomputed rows into the existing day files and replace each file atomically.
 function writeDays(outDir, days) {
   fs.mkdirSync(outDir, { recursive: true, mode: 0o700 });
   for (const [day, rows] of days) {
@@ -353,7 +378,7 @@ function writeDays(outDir, days) {
       if (!old || typeof old.hour !== 'string' || typeof old.seat !== 'string' || typeof old.hook !== 'string') continue;
       const key = `${old.hour}\u0000${old.seat}\u0000${old.hook}`;
       const now = merged.get(key);
-      if (!now || (Number(old.runs) || 0) > (Number(now.runs) || 0)) merged.set(key, old);
+      merged.set(key, now ? mergeRow(old, now) : old);
     }
     const outRows = [...merged.values()].sort((a, b) =>
       a.hour !== b.hour ? (a.hour < b.hour ? -1 : 1) : a.hook !== b.hook ? (a.hook < b.hook ? -1 : 1) : a.seat < b.seat ? -1 : a.seat > b.seat ? 1 : 0);

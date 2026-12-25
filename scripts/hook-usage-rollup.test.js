@@ -494,3 +494,56 @@ test('legacy hour: cumulative CPU of one process is the increment, split by pid'
   assert.equal(b.cpu_s, 1, 'pid 10 second snapshot adds only the 1s increment');
   assert.equal(Math.round((a.cpu_s + b.cpu_s) * 1000) / 1000, 4);
 });
+
+test('rule a on one seat: the errors of guard-stats stay in fail_open when gate-events has the key too', () => {
+  const now = Date.now(); const at = isoAt(now, 1);
+  const read = (lib) => {
+    const { auto, env } = sandbox();
+    writeRows(auto, 'guard-stats.jsonl', [
+      { hook: 'g', seat: 's1', result: 'error', seconds: 1, at }, { hook: 'g', seat: 's1', result: 'allow', seconds: 1, at }]);
+    writeRows(auto, 'gate-events.jsonl', [{ gate: 'g', seat: 's1', at, result: 'inner_timeout', ms: 5 }]);
+    lib.roll(env, now);
+    const r = byKey(readAllRows(auto), 'g', 's1')[0];
+    return [r.runs, r.timeouts, r.fail_open];
+  };
+  assert.deepEqual(read(rollup), [2, 1, 1]);
+  assert.deepEqual(read(mutantRollup('fail_open: g.fail_open + e.fail_open', 'fail_open: e.fail_open')), [2, 1, 0], 'negative control: gate-events overwrites it');
+});
+
+test('rotation never shrinks a stored row: process rows only (runs 0), and more runs with less CPU', () => {
+  const now = Date.now(); const at = isoAt(now, 2);
+  const proc = (hook, cpu) => ({ kind: 'proc', hook, pid: 1, at, cpu_s: cpu, child_cpu_s: 0 });
+  const gate = { gate: 'mixed', at, result: 'allow', ms: 5 };
+  const read = (lib) => {
+    const { auto, env } = sandbox();
+    writeRows(auto, 'guard-stats.jsonl', [proc('only-proc', 10), proc('mixed', 10)]);
+    writeRows(auto, 'gate-events.jsonl', [gate]);
+    lib.roll(env, now);
+    // guard-stats rotated twice, only the last rows are left; gate-events did not rotate and grew
+    writeRows(auto, 'guard-stats.jsonl', [proc('only-proc', 1), proc('mixed', 1)]);
+    writeRows(auto, 'gate-events.jsonl', [gate, gate]);
+    lib.roll(env, now);
+    const rows = readAllRows(auto);
+    const mixed = byKey(rows, 'mixed')[0];
+    return [byKey(rows, 'only-proc')[0].cpu_s, mixed.cpu_s, mixed.runs];
+  };
+  assert.deepEqual(read(rollup), [10, 10, 2]);
+  assert.deepEqual(read(mutantRollup('now ? mergeRow(old, now) : old', '!now || old.runs > now.runs ? old : now')), [1, 1, 2], 'negative control: choosing the row by runs loses the CPU');
+});
+
+test('legacy rows without a pid: members of one chain process are one counter, other hooks and later runs are not', () => {
+  const now = Date.now(); const base = Date.parse(isoAt(now, 2));
+  const chainLib = require('../hooks/post-tool-chain-lib');
+  const [m1, m2] = chainLib.PRE_MEMBERS;
+  const total = (lib, h1, h2, gapMs) => {
+    const { auto, env } = sandbox();
+    const row = (hook, cpu, ms) => ({ hook, result: 'allow', seconds: 0.1, at: new Date(base + ms).toISOString(), cpu_user_s: cpu, cpu_sys_s: 0 });
+    writeRows(auto, 'guard-stats.jsonl', [row(h1, 1, 0), row(h2, 2, gapMs)]);
+    lib.roll(env, now);
+    return readAllRows(auto).reduce((a, r) => a + r.cpu_s, 0);
+  };
+  assert.equal(total(rollup, m1, m2, 500), 2, 'one chain process: 1 s then 2 s is 2 s');
+  assert.equal(total(rollup, m1, m2, 60000), 3, 'a minute apart: two chain processes');
+  assert.equal(total(rollup, 'solo-a', 'solo-b', 500), 3, 'not chain members: two processes');
+  assert.equal(total(mutantRollup(': legacyGroup(hook);', ': `h:${hook}`;'), m1, m2, 500), 3, 'negative control: grouping by hook adds the snapshots');
+});

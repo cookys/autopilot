@@ -221,6 +221,13 @@ printf '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"comman
   AUTOPILOT_PTC_DIR="$T/members" AUTOPILOT_GATE_EVENTS=off sh "$ROOT/hooks/fleet-hook-run.sh" post-tool-chain --pre session-poll-warn >/dev/null 2>&1; rc=$?
 got="$rc $(proc_rows "$AUTOPILOT_GUARD_STATS" 2>/dev/null | grep -o '"exit":[0-9]*')"
 [ "$got" = '1 "exit":1' ] && ok chain-exit-code-outward || no "chain-exit-code-outward: $got"
+# the same when the preload armed the row before the entry did (反例: an arm() that returns null the second
+# time makes the entry crash with 1)
+rm -f "$AUTOPILOT_GUARD_STATS"
+printf '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"while true; do sleep 1; done"}}' | \
+  AUTOPILOT_PTC_DIR="$T/members" AUTOPILOT_GATE_EVENTS=off node --require="$PRELOAD" "$ROOT/hooks/post-tool-chain.js" --pre session-poll-warn >/dev/null 2>&1; rc=$?
+got="$rc $(proc_rows "$AUTOPILOT_GUARD_STATS" 2>/dev/null | grep -o '"exit":[0-9]*')" # 160 = the internal code: the entry itself did not crash
+[ "$got" = '160 "exit":1' ] && ok chain-exit-code-preloaded || no "chain-exit-code-preloaded: $got"
 # a stats file that cannot be written changes neither output nor exit code of the abort path
 out="$(printf '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"true"}}' | \
   { printf '#!/bin/sh\nkill -9 $$\n' >"$T/dead/node"; PATH="$T/dead:$PATH" AUTOPILOT_GATE_EVENTS=off AUTOPILOT_GUARD_STATS="$T/probe.js/x" sh "$ROOT/hooks/fleet-hook-run.sh" post-tool-chain --pre session-poll-warn 2>"$T/abort.err"; })"; rc=$?
@@ -310,6 +317,13 @@ grep -q 'proc-preload' "$ROOT/hooks/fleet-hook-run.sh" && ok wiring-wrapper || n
 grep -q "require('./proc-row.js').arm" "$ROOT/hooks/_shared/gate-preload.js" && ok wiring-gate-preload || no wiring-gate-preload
 grep -q "proc-preload" "$ROOT/hooks/pm-intake-a.sh" && ok wiring-pm-intake || no wiring-pm-intake
 grep -q "proc-preload" "$ROOT/hooks/dirty-protected-paths.sh" && ok wiring-dirty-paths || no wiring-dirty-paths
+# it finds the preload next to itself, with or without CLAUDE_PLUGIN_ROOT (反例: a default of <hooks>/hooks/_shared: no row)
+for root in "$ROOT" ''; do
+  rm -f "$AUTOPILOT_GUARD_STATS"
+  printf '{"hook_event_name":"Stop"}' | env -u CLAUDE_PLUGIN_ROOT ${root:+CLAUDE_PLUGIN_ROOT="$root"} sh "$ROOT/hooks/dirty-protected-paths.sh" >/dev/null 2>&1
+  n="$(proc_rows "$AUTOPILOT_GUARD_STATS" 2>/dev/null | grep -c '"hook":"dirty-protected-paths"')"
+  [ "$n" = 1 ] && ok "dirty-paths-row root=${root:+set}" || no "dirty-paths-row root=${root:+set}: $n"
+done
 [ -r "$PRELOAD" ] && [ -r "$ROOT/hooks/_shared/proc-row.js" ] && ok preload-files-exist || no preload-files-exist
 
 # a proc row is not a guard verdict: hook-log's report counts runs from guard rows only

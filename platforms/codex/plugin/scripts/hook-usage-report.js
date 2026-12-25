@@ -128,13 +128,14 @@ function readPacks(dir) {
   return { rows, bad };
 }
 
-// Overlapping packs repeat rows: one (host, account, seat, hook, hour, in_chain) keeps its larger-runs row, never a sum.
+// Overlapping packs repeat rows: one (host, account, seat, hook, hour, in_chain) keeps its larger-runs row (on a tie the larger cpu_s:
+// a hook with process rows only has runs 0), never a sum.
 function dedupe(rows) {
   const byKey = new Map();
   for (const row of rows) {
     const key = [row.host, row.os_user, row.seat, row.hook, row.hourText, row.in_chain ? 1 : 0].join('\u0001');
     const prev = byKey.get(key);
-    if (prev === undefined || row.runs > prev.runs) byKey.set(key, row);
+    if (prev === undefined || row.runs > prev.runs || (row.runs === prev.runs && row.cpu_s > prev.cpu_s)) byKey.set(key, row);
   }
   return [...byKey.values()];
 }

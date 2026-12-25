@@ -198,3 +198,15 @@ test('negative control: removing the stale flag hides the overdue host', () => {
   const rep = JSON.parse(r.stdout);
   assert.strictEqual(rep.last_seen.find((s) => s.host === 'host-stale').stale, false, 'mutant never flags: the red the flag prevents');
 });
+
+test('overlapping packs with equal runs keep the larger cpu_s (a hook with process rows only has runs 0)', () => {
+  const dir = mk();
+  fs.mkdirSync(path.join(dir, 'inbox', 'host-a'), { recursive: true });
+  const put = (name, cpu) => fs.writeFileSync(path.join(dir, 'inbox', 'host-a', name), `${row({ hour: '2026-12-25T07:00:00Z', host: 'host-a', hook: 'solo', cpu_s: cpu })}\n`);
+  put('hook-usage-2026-12-24-aaaa.jsonl', 1);
+  put('hook-usage-2026-12-25-bbbb.jsonl', 10);
+  const r = run(['--dir', path.join(dir, 'inbox'), '--json'], envFor(dir));
+  assert.strictEqual(r.status, 0, r.stderr);
+  // 反例: comparing runs only keeps the first pack read, 1 s.
+  assert.strictEqual(JSON.parse(r.stdout).hosts[0].cpu_s, 10);
+});

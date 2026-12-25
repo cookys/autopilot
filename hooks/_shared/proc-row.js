@@ -71,9 +71,10 @@ function maxRssKb() {
 }
 
 // Arm the process row. `hook` is the entry stem (basename of the entry script) or the chain name.
-// Returns the state ({hook, members, ...}) — truthy only for the first call per process.
+// Returns the process's one state ({hook, members, exit, ...}); a later call gets the same one and adds no second listener.
+// `exit` set by the entry replaces the process's own exit code in the row (the chain's internal code).
 function arm(hook) {
-  if (globalThis[KEY]) return null;
+  if (globalThis[KEY]) return globalThis[KEY];
   const state = { hook: typeof hook === 'string' ? hook : '', event: null, tool: null, exit: null, members: new Set() };
   globalThis[KEY] = state;
   tapStdin(state);

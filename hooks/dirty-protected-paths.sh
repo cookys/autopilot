@@ -42,7 +42,7 @@ set -u
 HOOK_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 NODE_BIN="${DIRTY_PROTECTED_PATHS_NODE:-node}"
 # Per-process {"kind":"proc"} row (單 01M9V94HT5PSXH5PH9X1P428SF); missing file = no row, never a failure.
-PP="${CLAUDE_PLUGIN_ROOT:-$HOOK_DIR}/hooks/_shared/proc-preload.js"
+PP="$HOOK_DIR/_shared/proc-preload.js"
 [ -r "$PP" ] || PP=
 
 # 2. Rollback switch: never filter, just run node with the original stdin.

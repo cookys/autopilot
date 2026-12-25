@@ -161,3 +161,16 @@ test('Agent + subagent_type autopilot:case-owner is allowed (追件監督, 01MA2
   assert.notEqual(byType.json?.hookSpecificOutput?.permissionDecision, 'deny');
   assert.doesNotMatch(byType.json?.hookSpecificOutput?.permissionDecisionReason || '', /claude-worker-agent-block/);
 });
+
+test('Agent + subagent_type autopilot:foreman is allowed (通用工頭, 01MAPJVKYHJSPXXBVYZZX37ENZ)', () => {
+  // Dispatch-authorized batch foreman: the spawn passes with the subagent_type so
+  // agents/foreman.md frontmatter (sonnet, no Skill/Agent/ToolSearch) is loaded, and the
+  // guard neither denies it nor rewrites its model (Role: foreman is not implementer/author).
+  const byType = runGuard(HOOK, agent({ subagentType: 'autopilot:foreman' }));
+  assert.equal(byType.status, 0);
+  assert.notEqual(byType.json?.hookSpecificOutput?.permissionDecision, 'deny');
+  assert.doesNotMatch(byType.json?.hookSpecificOutput?.permissionDecisionReason || '', /claude-worker-agent-block/);
+  const byRole = runGuard(HOOK, agent({ role: 'foreman', subagentType: 'autopilot:foreman' }));
+  assert.equal(byRole.status, 0);
+  assert.notEqual(byRole.json?.hookSpecificOutput?.permissionDecision, 'deny');
+});

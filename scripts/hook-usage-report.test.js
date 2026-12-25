@@ -227,3 +227,69 @@ test('text total row has as many cells as the header, with runs and CPU seconds 
     assert.strictEqual(total[header.indexOf('CPU 秒')], '4.5', `${flags}: CPU seconds`);
   }
 });
+
+// ---- --daily: per-hook totals over the local hook_daily/1 day files -------------------------------------------------
+
+const dailyRow = (o) => JSON.stringify(Object.assign({ schema: 'hook_daily/1', day: '2026-12-25', host: 'h', os_user: 'u', seat: 's', hook: 'k', runs: 0, blocked: null, warned: null, median_ms: null, max_ms: null }, o));
+
+function dailyFixture(dir) {
+  const daily = path.join(dir, 'daily');
+  fs.mkdirSync(daily, { recursive: true });
+  // intent-capture: process-row-only hook — runs but no verdict/duration data, three days of rows.
+  fs.writeFileSync(path.join(daily, '2026-12-25.jsonl'), [
+    dailyRow({ day: '2026-12-25', hook: 'intent-capture', runs: 4 }),
+    dailyRow({ day: '2026-12-25', hook: 'guard-a', runs: 6, blocked: 1, warned: 2, median_ms: 100, max_ms: 1500 }),
+    dailyRow({ day: '2026-12-25', hook: 'guard-a', runs: 1, blocked: 0, warned: 0, median_ms: 40, max_ms: 60, seat: 's2' }),
+  ].join('\n') + '\n');
+  fs.writeFileSync(path.join(daily, '2026-12-24.jsonl'), [
+    dailyRow({ day: '2026-12-24', hook: 'intent-capture', runs: 2 }),
+    dailyRow({ day: '2026-12-24', hook: 'guard-a', runs: 3, blocked: 0, warned: 0, median_ms: 90, max_ms: 2000 }),
+  ].join('\n') + '\n');
+  // Outside a 2-day window ending 2026-12-25.
+  fs.writeFileSync(path.join(daily, '2026-12-20.jsonl'), `${dailyRow({ day: '2026-12-20', hook: 'old-hook', runs: 99 })}\n`);
+  return daily;
+}
+
+test('--daily: per-hook sums over the window, actual covered days, null prints 量不到', () => {
+  const dir = mk();
+  dailyFixture(dir);
+  const r = run(['--daily', '--days', '2', '--dir', path.join(dir, 'daily'), '--json'], envFor(dir));
+  assert.strictEqual(r.status, 0, r.stderr);
+  const rep = JSON.parse(r.stdout);
+  assert.strictEqual(rep.no_data, false);
+  assert.deepStrictEqual(rep.window, { from: '2026-12-24', to: '2026-12-25' });
+  const guard = rep.hooks.find((g) => g.hook === 'guard-a');
+  assert.strictEqual(guard.runs, 10, 'sums both seats and both days');
+  assert.strictEqual(guard.blocked, 1);
+  assert.strictEqual(guard.warned, 2);
+  assert.strictEqual(guard.days, 2, 'two days of rows');
+  assert.strictEqual(guard.max_ms, 2000, 'the largest daily max');
+  assert.ok(guard.median_ms === 90, `median of the daily medians (40, 90, 100): got ${guard.median_ms}`);
+  const ic = rep.hooks.find((g) => g.hook === 'intent-capture');
+  assert.strictEqual(ic.runs, 6);
+  assert.strictEqual(ic.blocked, null, 'every day null: stays null');
+  assert.strictEqual(ic.median_ms, null);
+  assert.strictEqual(ic.days, 2);
+  assert.strictEqual(rep.hooks.some((g) => g.hook === 'old-hook'), false, 'the day outside the window is not reported');
+  assert.deepStrictEqual(rep.hooks.map((g) => g.hook), ['guard-a', 'intent-capture'], 'sorted by runs descending');
+  const text = run(['--daily', '--days', '2', '--dir', path.join(dir, 'daily')], envFor(dir)).stdout;
+  assert.ok(text.includes('intent-capture\t6\t量不到\t量不到\t量不到\t量不到\t2'), 'null prints 量不到, never 0');
+  assert.ok(text.includes('實際 2 天'), 'the header names the actual covered days');
+  // 反例: summing null blocked as 0 (or printing 0 for a null median) breaks the 量不到 lines.
+});
+
+test('--daily: fewer days of data print as-is, no data exits 2, bad argument pairs exit 2', () => {
+  const dir = mk();
+  const daily = dailyFixture(dir);
+  const rep = JSON.parse(run(['--daily', '--days', '30', '--dir', daily, '--json'], envFor(dir)).stdout);
+  assert.strictEqual(rep.covered_days, 3, 'the 30-day window covers all three fixture days (12-20, 12-24, 12-25)');
+  assert.strictEqual(rep.days, 30);
+  assert.strictEqual(run(['--daily', '--dir', path.join(dir, 'empty-but-there')], envFor(dir)).status, 2, 'no data at all');
+  assert.strictEqual(run(['--daily', '--hours', '3', '--dir', daily], envFor(dir)).status, 2, '--hours and --daily are mutually exclusive');
+  assert.strictEqual(run(['--days', '3', '--dir', daily], envFor(dir)).status, 2, '--days needs --daily');
+  assert.strictEqual(run(['--daily', '--by-seat', '--dir', daily], envFor(dir)).status, 2, '--by-seat does not apply');
+  assert.strictEqual(run(['--daily', '--days', '0', '--dir', daily], envFor(dir)).status, 2, '--days 0 is not a window');
+  // The populated control: the same fixture reports fine.
+  assert.strictEqual(run(['--daily', '--dir', daily], envFor(dir)).status, 0);
+  // 反例: accepting any of the bad pairs above turns the status assertions red.
+});

@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- 寬螢幕待決改三欄並用滿寬度與高度（Fleet-Task 01MAMYW4NADBTXNDF99J83XJ4D，no version bump）：可用寬度至少 160 且高度夠兩欄時，外框不再停在清單加 90 欄，右邊整片空白、選項卻要捲才看得到。左欄跟著最長標題（30～45），中欄放題目、選項、說明與建議（約 80、最多 90），右欄放背景、卡住、誰執行、不授權、步驟與附註（剩下的寬、最多 90）。放得下就不捲、不用省略號截說明；放不下先拿掉選項間空行，再捲右欄，中欄最後才捲。一張卡也是三欄。低於 160 欄畫法和以前每個字元相同。三欄再收：右欄不印 waiting task 與 not-answered-before（含折到空白行前的後續行），卡片原文不動；按鍵說明只留框底；左欄標題折行不截，記號留在第一行，全部折行放不下時選中的卡維持完整、其餘改一行；題目只印一次，標題是題目開頭（含截短開頭）就只印完整題目，不同則標題自成一行、放得下不截；背景標籤自成一行、內文只縮兩欄，中欄放得下時右欄加寬到每行仍不超過 90；剩餘列先給選項說明再給背景，放得下不畫捲軸，放不下才捲並留「還有 N 行」。三欄左清單在標題是題目開頭（含截成省略號的開頭）時改畫題目第一行全文、折行最多三行，第三行放不下才加省略號；自寫標題、欄寬、中欄、右欄、兩欄與一欄的每個字元都不改。清單整欄放不下時仍每張一行，游標那張維持全文。
 - 拆掉 fleet-send-work-order-guard（含選用的 pm-dispatch-plan-guard）：send／reply／task_comment／dispatch 不再檢查訊息裡的真正設定目錄路徑，dispatch 不再要求 Size／Plan；沒重載外掛的席位傳進舊名字時直接放行，operator-quote-source-guard 照常。`fleet-replay.js --mode guard` 一併移除（Fleet-Task 01MAKP7V4X40WFAHKSXPHECZT1，no version bump）。
 - 拆掉三支沒有真擋過的守門（mcp-health、config-protection、fleet-stop）：沒重開的席位拿到的是直接放行的空殼，設定檔裡留著舊開關不會出錯，要退回就用上一版（Fleet-Task 01MAKR2MQWD241R4T6S3KGD50Q，no version bump）。
 - 訊息紀錄的 Stop 掃描改成有時間預算（Fleet-Task 01MAKQK7M6B8X0KF897WM3HM6Q，no version bump）：`scanTranscriptLines` 找換行改走 `Buffer.indexOf`，並新增選用參數 `needle`（位元組預過濾，不含該行的不轉字串、不呼叫 `onLine`）與 `stopAt`（每讀完一塊檢查，超過就停在最後一個完整行、回 `stopped: true`；停在行中間會先把那一行讀完才算數，不跳行也不在原地重播同一塊，每次呼叫至少推進一個塊）。`native-msg-record` 的 Stop 路徑帶 `needle: 'queued_command'` 與行程起點加 2000 毫秒的 `stopAt`（`AUTOPILOT_NATIVE_MSG_SCAN_MS` 只接受正整數、供測試縮短），提早停也寫進度、下個回合從那裡接，超時本身不擋回合；敏感請求擋下、超長行回報與無新項目不讀紀錄檔照舊。

@@ -12,6 +12,13 @@
  * misses in-flight background agents). The hook only READS transcripts. Persisted state: a parse cache keyed by
  * (path, size, mtimeMs) and the card pointers, both under the live-state dir.
  *
+ * PARSE CACHE: an unchanged transcript is not opened. One that GREW is read from the last complete line only: its entry
+ * carries `cur` (inode, byte offset, prefix anchor, one 6-byte key hash per turn, the token counts of the last few
+ * turns), never conversation text. A different inode, a file that did not grow, a changed prefix, an entry
+ * that does not match its own checksum `sum` (checked before any reuse), another schema, or a repeated response older
+ * than those last few turns all read the whole file again. The result is the one a whole read gives. An unfinished last line is read again next time. The meta.json sidecar is read
+ * whenever its transcript changed.
+ *
  * LANE KEY: first of the brief's first 5 lines matching `Lane: <slug>`; else the Agent `description`, first line, trimmed,
  * lower-cased; else no lane (counts only toward the root total). A single-line `Engine: x | Role: y | Lane: z` header
  * is read per `|` segment. A transcript's lane uses the same rule on its first user
@@ -147,8 +154,14 @@ const REVIEWER_RE = /^Role:[ \t]*reviewer[ \t]*$/;
 const ACK_RE = /^Budget-Ack:[ \t]*(.*)$/;
 const CLAUDE_BUDGET_RE = /^Claude-Budget:[ \t]*(.+)$/;
 const ACK_MIN_REASON = 8;
-// v5: Lane:/Role: are also read from a pipe-joined header line (v4 added `startMs`); older caches cold-parse.
-const CACHE_SCHEMA = 'autopilot.subagent-budget-cache/5';
+// v6: entries carry the resume cursor `cur` (v5 read Lane:/Role: from a pipe-joined header line); older caches cold-parse.
+const CACHE_SCHEMA = 'autopilot.subagent-budget-cache/6';
+// Turns whose token counts stay in the cursor: one response spans several transcript lines, and a later line can raise
+// the counts of the turn it belongs to.
+const CURSOR_RECENT_TURNS = 8;
+const TURN_KEY_LEN = 8;
+const NO_TURN_KEY = '.'.repeat(TURN_KEY_LEN); // a response with no message id is always its own turn
+const READ_CHUNK = 1024 * 1024;
 const MAX_ANCESTOR_DEPTH = 8;
 // BL-0209 / panel card d-53cf611a (decided): a nested (spawnDepth >= 2) transcript occupies no lane DISPATCH slot
 // (its turns always count). tally()'s fourth parameter overrides this for tests.
@@ -525,32 +538,222 @@ function bashRunsGitOutput(cmd) {
   return false;
 }
 
-// Output evidence in one subagent transcript: a file write or edit, a git commit or push, or a fleet result/progress.
-function transcriptProduced(lines) {
-  for (const line of lines) {
-    if (!line.trim() || !line.includes('tool_use')) continue;
-    let rec;
-    try { rec = JSON.parse(line); } catch { continue; }
-    const content = rec && rec.type === 'assistant' && rec.message ? rec.message.content : null;
-    if (!Array.isArray(content)) continue;
-    for (const part of content) {
-      if (!part || part.type !== 'tool_use') continue;
-      const name = String(part.name || '');
-      if (/^(Write|Edit|MultiEdit|NotebookEdit)$/.test(name) || /^mcp__fleet__(task_result|task_progress|send|reply)$/.test(name)) return true;
-      if (name === 'Bash' && part.input && bashRunsGitOutput(String(part.input.command || ''))) return true;
-    }
+// Output evidence in one transcript line: a file write or edit, a git commit or push, or a fleet result/progress.
+function lineProduced(line, rec) {
+  if (!line.includes('tool_use')) return false;
+  const content = rec && rec.type === 'assistant' && rec.message ? rec.message.content : null;
+  if (!Array.isArray(content)) return false;
+  for (const part of content) {
+    if (!part || part.type !== 'tool_use') continue;
+    const name = String(part.name || '');
+    if (/^(Write|Edit|MultiEdit|NotebookEdit)$/.test(name) || /^mcp__fleet__(task_result|task_progress|send|reply)$/.test(name)) return true;
+    if (name === 'Bash' && part.input && bashRunsGitOutput(String(part.input.command || ''))) return true;
   }
   return false;
 }
 
-function parseTranscript(file, metaFile) {
+// Calls visit(line) for every complete line in [start, end) and returns { offset, tail, tailBytes }: the byte after
+// the last newline and the unfinished text behind it. visit returning false stops the read and returns null.
+function readNewLines(fd, start, end, visit) {
+  const buf = Buffer.allocUnsafe(Math.min(READ_CHUNK, Math.max(1, end - start)));
+  const parts = [];
+  let offset = start;
+  let pos = start;
+  while (pos < end) {
+    const n = fs.readSync(fd, buf, 0, Math.min(buf.length, end - pos), pos);
+    if (n === 0) break;
+    const chunk = buf.subarray(0, n);
+    let from = 0;
+    for (let nl = chunk.indexOf(0x0a); nl >= 0; nl = chunk.indexOf(0x0a, from)) {
+      let line = chunk.subarray(from, nl);
+      if (parts.length) { parts.push(line); line = Buffer.concat(parts); parts.length = 0; }
+      from = nl + 1;
+      offset = pos + from;
+      if (visit(line.toString('utf8')) === false) return null;
+    }
+    if (from < n) parts.push(Buffer.from(chunk.subarray(from)));
+    pos += n;
+  }
+  const rest = Buffer.concat(parts);
+  return { offset, tail: rest.toString('utf8'), tailBytes: rest.length };
+}
+
+// Checksum of a cache entry over every other field. An entry that lost its cursor or was altered does not match, and
+// its transcript is read whole. It catches damage, not a forger.
+function entrySum(entry) {
+  const { sum, ...rest } = entry;
+  return crypto.createHash('sha1').update(JSON.stringify(rest)).digest('hex');
+}
+
+function intact(entry) {
+  return Boolean(entry) && typeof entry === 'object' && typeof entry.sum === 'string' && entry.sum === entrySum(entry);
+}
+
+// An intact entry can be continued when it has a cursor and its counts survived JSON (NaN and Infinity become null).
+function resumable(e) {
+  return Boolean(e.cur) && e.t.every((v, i) => Number.isFinite(v) || (v === null && i % 2 === 0)) // a timestamp may be null
+    && e.cur.recent.every((u) => [u.input, u.output, u.cacheRead, u.cacheWrite].every(Number.isFinite));
+}
+
+// Running totals of one transcript, empty or continued from a cached entry.
+function transcriptScan(prev) {
   const { parseAssistantTurns, costOf } = require('./cost-tracker-lib.js');
-  const raw = fs.readFileSync(file, 'utf8'); // EACCES etc. throw => fail-open
-  const lines = raw.split('\n');
-  const { valid, firstUser } = firstUserFromLines(lines);
-  if (raw.trim() && valid === 0) throw new Error(`corrupt transcript: ${path.basename(file)}`);
-  const head = firstUser || '';
-  const briefLane = laneFromBrief(head);
+  const s = {
+    sawText: false,
+    valid: Boolean(prev),
+    firstUser: null,
+    headKnown: Boolean(prev && prev.cur.head),
+    t: prev ? prev.t.slice() : [],
+    keys: [],
+    usage: [], // by turn index; continued scans only have the last CURSOR_RECENT_TURNS of the old ones
+    startMs: prev ? prev.startMs : null,
+    produced: Boolean(prev && prev.produced),
+    lost: false, // a repeated response whose token counts are no longer in the cursor
+  };
+  const byKey = new Map();
+  if (prev) {
+    for (let i = 0; i < prev.n; i++) {
+      const key = prev.cur.keys.slice(i * TURN_KEY_LEN, (i + 1) * TURN_KEY_LEN);
+      s.keys.push(key);
+      if (key !== NO_TURN_KEY) byKey.set(key, i);
+    }
+    prev.cur.recent.forEach((u, i) => { s.usage[prev.n - prev.cur.recent.length + i] = { ...u }; });
+  }
+
+  // Same dedupe as parseAssistantTurns over the whole file: first line of a response places the turn, each count
+  // keeps its maximum.
+  function addTurn(text, rec) {
+    const [turn] = parseAssistantTurns(text);
+    if (!turn) return;
+    const mid = rec.message.id;
+    let key = NO_TURN_KEY;
+    if (typeof mid === 'string' && mid) {
+      key = crypto.createHash('sha1').update(`${mid}|${typeof rec.requestId === 'string' ? rec.requestId : ''}`)
+        .digest('base64').slice(0, TURN_KEY_LEN);
+      const at = byKey.get(key);
+      if (at !== undefined) {
+        const u = s.usage[at];
+        if (!u) { s.lost = true; return; }
+        for (const f of ['input', 'output', 'cacheRead', 'cacheWrite']) u[f] = Math.max(u[f], turn[f]);
+        s.t[2 * at + 1] = costOf(u);
+        return;
+      }
+      byKey.set(key, s.keys.length);
+    }
+    s.keys.push(key);
+    s.usage.push({ model: turn.model, input: turn.input, output: turn.output, cacheRead: turn.cacheRead, cacheWrite: turn.cacheWrite });
+    s.t.push(Number.isFinite(turn.ts) ? turn.ts : null, costOf(turn));
+  }
+
+  // Returns true when the line is one complete JSON value.
+  s.add = (line) => {
+    if (!line.trim()) return false;
+    s.sawText = true;
+    let rec;
+    let complete = true;
+    try { rec = JSON.parse(line); } catch { complete = false; }
+    if (rec && typeof rec === 'object') {
+      s.valid = true;
+      if (!s.headKnown && rec.type === 'user' && rec.message) {
+        s.firstUser = contentText(rec.message.content);
+        s.headKnown = true;
+      }
+      if (rec.timestamp !== undefined && rec.timestamp !== null) {
+        const ts = typeof rec.timestamp === 'number' ? rec.timestamp : Date.parse(rec.timestamp);
+        if (Number.isFinite(ts) && (s.startMs === null || ts < s.startMs)) s.startMs = ts;
+      }
+      if (!s.produced) s.produced = lineProduced(line, rec);
+    }
+    if (!line.includes('\r')) {
+      if (rec && rec.type === 'assistant' && rec.message) addTurn(line, rec);
+      return complete;
+    }
+    // parseAssistantTurns also ends a line at a bare CR.
+    for (const piece of line.split('\r')) {
+      let part;
+      try { part = JSON.parse(piece); } catch { continue; }
+      if (part && part.type === 'assistant' && part.message) addTurn(piece, part);
+    }
+    return complete;
+  };
+  return s;
+}
+
+// Reads `fd` from the cursor of `prev`, or from the start when prev is null. Returns null when the cursor does not fit
+// this file, so the caller reads it whole.
+function scanTranscriptFrom(fd, prev, file) {
+  const { prefixAnchor } = require('./cost-tracker-lib.js');
+  const st = fs.fstatSync(fd);
+  if (prev) {
+    if (prev.cur.ino !== st.ino || st.size < prev.cur.offset) return null;
+    try {
+      if (prefixAnchor(fd, prev.cur.offset) !== prev.cur.anchor) return null;
+    } catch { return null; }
+  }
+  const s = transcriptScan(prev);
+  // The last line had no newline but was complete, so it was counted. Text added to that same line changes it.
+  let open = Boolean(prev && prev.cur.open);
+  const got = readNewLines(fd, prev ? prev.cur.offset : 0, st.size, (line) => {
+    if (open) {
+      open = false;
+      return /^[ \t\r]*$/.test(line);
+    }
+    s.add(line);
+    return !(prev && s.lost);
+  });
+  if (!got) return null;
+  let { offset } = got;
+  let keep = true;
+  if (open) {
+    if (!/^[ \t\r]*$/.test(got.tail)) return null;
+  } else if (got.tail) {
+    // An unfinished last line counts for this answer exactly as in a whole read; the next read starts at it again.
+    if (s.add(got.tail)) { offset += got.tailBytes; open = true; }
+    else if (got.tail.trim() && got.tail.includes('\r')) keep = false; // a piece before the CR may have been counted
+  }
+  if (prev && s.lost) return null;
+  if (s.sawText && !s.valid) throw new Error(`corrupt transcript: ${path.basename(file)}`);
+
+  const known = prev && prev.cur.head;
+  const head = s.firstUser || '';
+  let ticket = null;
+  if (known) ticket = prev.ticket;
+  else { try { ticket = findTaskId(head); } catch { ticket = null; } }
+  const n = s.keys.length;
+  const out = {
+    briefLane: known ? prev.briefLane : laneFromBrief(head),
+    reviewer: known ? prev.reviewer : isReviewer(head),
+    ticket,
+    n,
+    t: s.t,
+    startMs: s.startMs,
+    briefHash: known ? prev.briefHash : briefHashOf(head),
+    produced: s.produced,
+  };
+  if (keep && s.valid && offset > 0) {
+    try {
+      out.cur = {
+        ino: st.ino,
+        offset,
+        anchor: prefixAnchor(fd, offset),
+        open,
+        head: s.headKnown,
+        keys: s.keys.join(''),
+        recent: s.usage.slice(Math.max(0, n - CURSOR_RECENT_TURNS)),
+      };
+    } catch { /* shortened meanwhile => no cursor, the next call reads it whole */ }
+  }
+  return out;
+}
+
+function parseTranscript(file, metaFile, prev) {
+  const fd = fs.openSync(file, 'r'); // EACCES etc. throw => fail-open
+  let scanned;
+  try {
+    scanned = (prev && resumable(prev) && scanTranscriptFrom(fd, prev, file)) || scanTranscriptFrom(fd, null, file);
+  } finally {
+    fs.closeSync(fd);
+  }
   let descLane = null;
   let parent = null;
   let depth = null;
@@ -562,23 +765,7 @@ function parseTranscript(file, metaFile) {
       if (Number.isInteger(meta.spawnDepth)) depth = meta.spawnDepth;
     }
   } catch { /* no or unreadable meta => no description lane, no parent */ }
-  const turns = parseAssistantTurns(raw);
-  const t = [];
-  for (const turn of turns) {
-    t.push(Number.isFinite(turn.ts) ? turn.ts : null, costOf(turn));
-  }
-  let startMs = null;
-  for (const line of lines) {
-    if (!line.trim()) continue;
-    let rec;
-    try { rec = JSON.parse(line); } catch { continue; }
-    if (!rec || rec.timestamp === undefined || rec.timestamp === null) continue;
-    const ts = typeof rec.timestamp === 'number' ? rec.timestamp : Date.parse(rec.timestamp);
-    if (Number.isFinite(ts) && (startMs === null || ts < startMs)) startMs = ts;
-  }
-  let ticket = null;
-  try { ticket = findTaskId(head); } catch { ticket = null; }
-  return { briefLane, descLane, parent, depth, reviewer: isReviewer(head), ticket, n: turns.length, t, startMs, briefHash: briefHashOf(head), produced: transcriptProduced(lines) };
+  return { descLane, parent, depth, ...scanned };
 }
 
 function cacheFile(sessionId) {
@@ -1049,13 +1236,18 @@ function collect(payload) {
     const file = path.join(dir, name);
     let st;
     try { st = fs.statSync(file); } catch (e) { if (e && e.code === 'ENOENT') continue; throw e; }
-    const hit = cached[name];
+    const hit = intact(cached[name]) ? cached[name] : null;
+    // On purpose the same answers as before the cursor existed: only size and mtime say "unchanged" (no
+    // inode, no ctime), and the meta.json sidecar is not re-read then. The inode is checked when a read is continued.
     if (hit && hit.size === st.size && hit.mtimeMs === st.mtimeMs) {
       next[name] = hit;
       continue;
     }
     const meta = path.join(dir, name.replace(/\.jsonl$/, '.meta.json'));
-    next[name] = { size: st.size, mtimeMs: st.mtimeMs, ...parseTranscript(file, meta) };
+    // Same or smaller size with a new mtime is a rewrite, not an append: no cursor.
+    const prev = hit && st.size > hit.size ? hit : null;
+    next[name] = { size: st.size, mtimeMs: st.mtimeMs, ...parseTranscript(file, meta, prev) };
+    next[name].sum = entrySum(next[name]);
     dirty = true;
   }
   if (Object.keys(cached).some((k) => !next[k])) dirty = true;

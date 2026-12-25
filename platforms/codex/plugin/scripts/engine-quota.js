@@ -351,4 +351,6 @@ function main(argv) {
 
 if (require.main === module) process.exitCode = main(process.argv.slice(2));
 
-module.exports = { buildRows, probeAlive, engineOf, isRunning, LOCAL_CAP };
+// entryFor/quotaFromEntry exported for scripts/lib/quota-skip.js (same normalization,
+// no behavior change — quota-skip only re-reads the same fleet quota payload).
+module.exports = { buildRows, probeAlive, engineOf, isRunning, LOCAL_CAP, entryFor, quotaFromEntry };

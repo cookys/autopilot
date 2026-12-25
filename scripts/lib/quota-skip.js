@@ -1,0 +1,200 @@
+#!/usr/bin/env node
+'use strict';
+
+// quota-skip.js — skip an engine whose quota is exhausted BEFORE the dispatch attempt
+// (fleet 01MAHKD57QE2GQD5DT809D976X: grok 7-day usage read 100% and every seat still
+// hit one 402 per position before falling through). `scripts/engine-quota.js --json`
+// already carries the numbers; this module only consults them at selection time.
+//
+// Usage:
+//   node scripts/lib/quota-skip.js check --runner <runner> [--model <model>]
+//        [--fleet-json FILE | --fleet-cmd EXE]
+//     Exit 0 AND one reason line on stdout when the runner's quota is exhausted
+//     (the caller skips it); exit 1 when usable, unreadable or unknown — never blocks.
+//
+// "Exhausted" = used_7d or used_5h >= 100 with reset_at in the future. reset_at empty:
+// only an unexpired quota.status=exhausted record for the SAME runner in
+// scripts/engine-capability-state.js confirms it. Only the runner's own quota source
+// counts: runner grok → engine grok, kimi → kimi, pi → minimax (fleet quota);
+// cursor has no fleet quota and reads capability records only; opencode (including a
+// model like opencode-go/grok-4.7 — the model name never implies the grok engine)
+// always exits 1.
+//
+// Env seams are engine-quota.js's own: AUTOPILOT_FLEET_QUOTA_JSON_FILE /
+// AUTOPILOT_FLEET_QUOTA_CMD (+ the same --fleet-json / --fleet-cmd flags) and
+// ENGINE_CAPABILITY_FILE / ENGINE_CAPABILITY_DIR for the capability store.
+// No new knobs. Whole run capped at 2s; any error reads as "unreadable" (exit 1).
+
+const fs = require('fs');
+const { spawnSync } = require('child_process');
+const { entryFor, quotaFromEntry } = require('../engine-quota.js');
+
+const BUDGET_MS = 2000;
+const FLEET_PROBE_MS = 1500; // leaves headroom inside BUDGET_MS for the rest of the run
+
+const FLEET_ENGINES_BY_RUNNER = { grok: 'grok', kimi: 'kimi', pi: 'minimax' };
+
+function runnerToEngine(runner) {
+  return Object.prototype.hasOwnProperty.call(FLEET_ENGINES_BY_RUNNER, runner)
+    ? FLEET_ENGINES_BY_RUNNER[runner]
+    : null;
+}
+
+function isOpencodeRunner(runner) {
+  return runner === 'opencode' || runner.startsWith('opencode-');
+}
+
+// "MM-DD HH:MM" in the host's local timezone, from any parseable timestamp.
+function localResetStamp(resetAt) {
+  const d = new Date(resetAt);
+  if (Number.isNaN(d.getTime())) return null;
+  const p = (n) => String(n).padStart(2, '0');
+  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+function parseResetMs(resetAt) {
+  if (resetAt === null || resetAt === undefined || resetAt === '') return null;
+  const ms = new Date(resetAt).getTime();
+  return Number.isNaN(ms) ? null : ms;
+}
+
+// Fleet quota read, mirroring engine-quota.js readFleet but capped at FLEET_PROBE_MS
+// so the whole check stays inside its 2s budget even on the --fleet-cmd path.
+function readFleetQuota(opts, nowMs) {
+  let raw;
+  if (opts.fleetJson) {
+    raw = fs.readFileSync(opts.fleetJson, 'utf8');
+  } else {
+    const cmd = opts.fleetCmd;
+    if (!cmd) return { ok: false };
+    const r = spawnSync(cmd, ['seats', '--quota', '--json'], {
+      encoding: 'utf8',
+      timeout: Math.max(0, Math.min(FLEET_PROBE_MS, BUDGET_MS - (Date.now() - nowMs))),
+      maxBuffer: 8 * 1024 * 1024,
+    });
+    if (r.error || r.status !== 0 || typeof r.stdout !== 'string') return { ok: false };
+    raw = r.stdout;
+  }
+  const data = JSON.parse(raw); // throws → caller treats as unreadable
+  return { ok: true, data };
+}
+
+// The runner's LATEST quota record decides — max event_id, ties (or a missing id)
+// broken by file order, matching how appends land in strictly increasing event_id
+// order. A newer status=ok recovery record therefore supersedes an older unexpired
+// exhausted one. Only after the record is picked is it judged: exhausted and not
+// expired. Expiry mirrors mergeCurrentState: observed_at + ttl_seconds vs now; a
+// missing ttl_seconds yields NaN <= now = false (never expires), exactly like the merge.
+function capabilityExhausted(runner, nowMs) {
+  const { resolveStoreConfig } = require('../engine-capability-state.js');
+  const store = resolveStoreConfig({});
+  const file = store && (store.storeFile || store.file);
+  if (!file) return null;
+  let rows;
+  try {
+    rows = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean);
+  } catch {
+    return null;
+  }
+  let best = null;
+  for (const line of rows) {
+    let row;
+    try {
+      row = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (!row || typeof row !== 'object' || row.runner !== runner) continue;
+    const q = row.capability && row.capability.quota;
+    if (!q) continue;
+    if (!best || (row.event_id || 0) >= (best.event_id || 0)) best = row;
+  }
+  if (!best) return null;
+  const q = best.capability.quota;
+  if (q.status !== 'exhausted') return null;
+  const observedMs = Date.parse(best.observed_at || '');
+  const observed = Number.isNaN(observedMs) ? nowMs : observedMs;
+  const ttlMs = (typeof q.ttl_seconds === 'number' ? q.ttl_seconds : NaN) * 1000;
+  if (observed + ttlMs <= nowMs) return null; // expired
+  return best;
+}
+
+function exhaustedReason(opts, nowMs) {
+  const engine = runnerToEngine(opts.runner);
+  if (!engine) {
+    // No fleet quota source for this runner. cursor reads capability records only;
+    // opencode (and unknown runners) never report exhausted here — exit 1, never block.
+    if (isOpencodeRunner(opts.runner)) return null;
+    const hit = capabilityExhausted(opts.runner, nowMs);
+    if (!hit) return null;
+    const at = (hit.capability.quota && hit.capability.quota.reset_at) || hit.observed_at || '';
+    return `${opts.runner} 額度用完（engine-capability-state exhausted 紀錄${at ? `，重置/觀察 ${localResetStamp(at) || at}` : ''}）`;
+  }
+  const fleet = readFleetQuota(opts, nowMs);
+  const q = fleet.ok ? quotaFromEntry(entryFor(fleet.data, engine)) : null;
+  if (!q) return null;
+  // Whichever window carries a number decides (the larger one); only when BOTH read
+  // as null is the quota unreadable. used_7d=null + used_5h=100 is an exhausted 5h
+  // window, not a missing reading.
+  const readings = [q.used_7d, q.used_5h].filter((v) => typeof v === 'number' && Number.isFinite(v));
+  const used = readings.length ? Math.max(...readings) : null;
+  if (used === null || used < 100) return null;
+  const resetMs = parseResetMs(q.reset_at);
+  if (resetMs === null) {
+    // Usage is pinned but the reset time is empty: a stale store row could hold an
+    // old exhausted mark, so only an unexpired capability record confirms.
+    const hit = capabilityExhausted(opts.runner, nowMs);
+    if (!hit) return null;
+    return `${engine} 額度 ${used}%（重置時間未知，capability 紀錄確認未過期）`;
+  }
+  if (resetMs <= nowMs) return null; // window already reset — usable
+  const stamp = localResetStamp(q.reset_at);
+  const which = (q.used_5h !== null && (q.used_7d === null || q.used_5h > q.used_7d))
+    ? '5 小時額度'
+    : '7 日額度';
+  return `${engine} ${which} ${used}%，${stamp} 重置`;
+}
+
+function parseArgs(argv) {
+  const out = { runner: null, model: null, fleetJson: null, fleetCmd: null };
+  for (let i = 0; i < argv.length; i += 1) {
+    const a = argv[i];
+    if (a === '--runner') out.runner = argv[++i];
+    else if (a === '--model') out.model = argv[++i];
+    else if (a === '--fleet-json') out.fleetJson = argv[++i];
+    else if (a === '--fleet-cmd') out.fleetCmd = argv[++i];
+    else throw new Error(`unknown argument: ${a}`);
+  }
+  if (!out.fleetJson && process.env.AUTOPILOT_FLEET_QUOTA_JSON_FILE) {
+    out.fleetJson = process.env.AUTOPILOT_FLEET_QUOTA_JSON_FILE;
+  }
+  if (!out.fleetCmd) out.fleetCmd = process.env.AUTOPILOT_FLEET_QUOTA_CMD || 'fleet';
+  if (out.fleetJson) out.fleetCmd = null;
+  if (!out.runner) throw new Error('missing --runner');
+  return out;
+}
+
+function check(argv) {
+  if (argv[0] === 'check') argv = argv.slice(1); // single subcommand: check
+  let opts;
+  try {
+    opts = parseArgs(argv);
+  } catch (err) {
+    process.stderr.write(`quota-skip: ${err.message}\n`);
+    return 1;
+  }
+  const start = Date.now();
+  try {
+    if (Date.now() - start > BUDGET_MS) return 1;
+    const reason = exhaustedReason(opts, start);
+    if (!reason) return 1;
+    process.stdout.write(`${reason}\n`);
+    return 0;
+  } catch {
+    return 1; // any error reads as unreadable — never blocks dispatch
+  }
+}
+
+if (require.main === module) process.exitCode = check(process.argv.slice(2));
+
+module.exports = { check, runnerToEngine, exhaustedReason, localResetStamp };

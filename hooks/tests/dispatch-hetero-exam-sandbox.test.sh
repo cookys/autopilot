@@ -63,7 +63,7 @@ exit 0
 EOF2
 chmod +x "$FAKE_CODEX"
 RC=0
-OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --sandbox-root exam --runner codex \
+OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --sandbox-root exam --runner codex \
   --model gpt-6.1-terra --codex-bin "$FAKE_CODEX" --prompt-file "$PROMPT" \
   --context-window off --branch feat/exam-refuse --worktree-parent "$WTPARENT" 2>"$TEST_TMP/refuse.err")" || RC=$?
 assert_eq "$RC" "2" "login-bound engine under exam root exits 2"
@@ -87,7 +87,7 @@ exit 0
 EOF2
 chmod +x "$FAKE_OC_FAIL"
 RC=0
-OUT="$(cd "$SBX" && PATH="$FAILBIN:$PATH" "$SCRIPT" --no-verify-tip --sandbox-root exam --runner opencode \
+OUT="$(cd "$SBX" && PATH="$FAILBIN:$PATH" "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --sandbox-root exam --runner opencode \
   --model opencode-go/muse-spark-1.3-contributor --opencode-bin "$FAKE_OC_FAIL" --prompt-file "$PROMPT" \
   --context-window off --branch feat/exam-bwrapfail --worktree-parent "$WTPARENT" 2>"$TEST_TMP/bwrapfail.err")" || RC=$?
 assert_neq "$RC" "0" "bwrap failure under exam root exits nonzero ($(seal_error_tail "$TEST_TMP/bwrapfail.err"))"
@@ -194,7 +194,7 @@ RC=0
 OUT="$(cd "$LAUNCH_ROOT/repo" && env -u REPO_ROOT \
   AUTOPILOT_DISPATCH_MANIFEST=0 AUTOPILOT_NONCLAUDE_HOME_DENY=0 AUTOPILOT_FAST_ROOT=off \
   HOME="$LAUNCH_ROOT/home" TMPDIR="$LAUNCH_ROOT/tmp" AUTOPILOT_DISPATCH_RUNS_DIR="$LAUNCH_ROOT/runs" \
-  PATH="$LAUNCH_ROOT/bin:$PATH" "$SCRIPT" --no-verify-tip --runner opencode \
+  PATH="$LAUNCH_ROOT/bin:$PATH" "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner opencode \
   --model opencode-go/muse-spark-1.3-contributor --opencode-bin "$LAUNCH_ROOT/bin/opencode" \
   --prompt-file "$LAUNCH_ROOT/prompt.txt" --context-window off --branch feat/launch-host \
   --sandbox off --worktree-parent "$LAUNCH_ROOT/wts" 2>"$TEST_TMP/launch.err")" || RC=$?
@@ -224,7 +224,7 @@ OUT="$(cd "$SBX" && env \
   AUTOPILOT_TEST_CN_GATE_OFF=1 AUTOPILOT_ENDPOINT_PREPROBE=off \
   AUTOPILOT_ENDPOINT_EXAMLAN_URL="http://127.0.0.1:9" \
   ANTHROPIC_AUTH_TOKEN="$OTHER_CLOUD_MARKER" QRP_AUTH_TOKEN="$OTHER_CLOUD_MARKER" \
-  PATH="$PAIR_BIN:$PATH" "$SCRIPT" --no-verify-tip --runner cc-shim --pin-reason fixture \
+  PATH="$PAIR_BIN:$PATH" "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner cc-shim --pin-reason fixture \
   --model fake-model-exact --endpoint examlan --prompt-file "$PROMPT" --context-window off \
   --branch feat/pair-key --sandbox off --worktree-parent "$WTPARENT" 2>"$TEST_TMP/pair.err")" || RC=$?
 assert_neq "$RC" "0" "named endpoint without its own key stops"
@@ -685,7 +685,7 @@ chmod +x "$STUB"
 if grep -q -- "$SENTINEL" "$STUB"; then fail "stub contains the sentinel"; else assert_eq "0" "0" "stub does not contain the sentinel"; fi
 
 RC=0
-OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --runner opencode \
+OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner opencode \
   --model opencode-go/muse-spark-1.3-contributor --opencode-bin "$STUB" \
   --prompt-file "$PROMPT" --context-window off --branch feat/exam-oc \
   --sandbox-root exam --sandbox bwrap --worktree-parent "$WTPARENT" 2>"$TEST_TMP/exam-oc.err")" || RC=$?
@@ -782,7 +782,7 @@ rm -rf "$ARGV_TMP"
 
 # ── node in fake HOME .local/bin: sibling .local login stays unreadable ──────
 RC=0
-OUT="$(cd "$SBX" && PATH="$NODE_HOME/.local/bin:$PATH" "$SCRIPT" --no-verify-tip --runner opencode \
+OUT="$(cd "$SBX" && PATH="$NODE_HOME/.local/bin:$PATH" "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner opencode \
   --model opencode-go/muse-spark-1.3-contributor --opencode-bin "$STUB" \
   --prompt-file "$PROMPT" --context-window off --branch feat/exam-nodehome \
   --sandbox-root exam --sandbox bwrap --worktree-parent "$WTPARENT" 2>"$TEST_TMP/exam-nodehome.err")" || RC=$?
@@ -843,7 +843,7 @@ EOS
       ANTHROPIC_AUTH_TOKEN="${EXAM_DEATH_TOKEN:-}" \
       AUTOPILOT_ENDPOINT_GLM_LOCAL_URL="${EXAM_DEATH_GLM_URL:-}" \
       PATH="$EXAM_DEATH_BIN:$PATH" \
-      "$SCRIPT" --no-verify-tip --context-window off --runner "$@" --pin-reason "test fixture" \
+      "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner "$@" --pin-reason "test fixture" \
       --model "${EXAM_DEATH_MODEL:-fake-model-exact}" --prompt-file "$PROMPT" \
       --branch "$branch" --sandbox-root exam --sandbox bwrap \
       --worktree-parent "$WTPARENT" ) >"$out" 2>"$err" &
@@ -948,7 +948,7 @@ OUT="$(cd "$SBX" && env HOME="$TEST_WORK/rust-home" \
     EXAM_KEY_PROXY_UPSTREAM="http://127.0.0.1:$HOST_PORT" \
     ANTHROPIC_BASE_URL="http://127.0.0.1:$HOST_PORT" ANTHROPIC_AUTH_TOKEN="fake-rust-token-$$" \
     PATH="$RUST_BIN:$PATH" \
-    "$SCRIPT" --no-verify-tip --context-window off --runner local --pin-reason "test fixture" \
+    "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner local --pin-reason "test fixture" \
     --model GLM-5.3-Flash --endpoint glm_local --prompt-file "$PROMPT" \
     --branch feat/exam-rust-toolchain --sandbox-root exam --sandbox bwrap \
     --worktree-parent "$WTPARENT" 2>"$TEST_TMP/rust.err")" || RC=$?

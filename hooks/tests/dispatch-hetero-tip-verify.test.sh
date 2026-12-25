@@ -194,7 +194,7 @@ assert_contains "$OUT" "--verify-cmd" "require=1 names --verify-cmd"
 assert_contains "$OUT" "## Acceptance" "require=1 names ## Acceptance"
 assert_contains "$OUT" "## Test Command" "require=1 names ## Test Command"
 assert_contains "$OUT" '```bash' "require=1 shows a paste-ready bash block"
-assert_contains "$OUT" "bash hooks/tests/dispatch-hetero-tip-verify.test.sh" "require=1 shows a paste-ready acceptance command"
+assert_contains "$OUT" 'bash <path/to/the/test/you/changed>' "require=1 shows a paste-ready acceptance command with a placeholder"
 assert_eq "$(printf '%s\n' "$OUT" | grep -F -c -- "--no-verify-tip")" "0" "require=1 does not teach --no-verify-tip"
 assert_eq "$(printf '%s\n' "$OUT" | grep -F -c "$NOSRC_LINE")" "0" "require=1 does not print the no_source line"
 assert_file_absent "$MARKER" "require=1: runner stub never ran"
@@ -210,7 +210,7 @@ assert_contains "$OUT" "--verify-cmd" "empty grace names --verify-cmd"
 assert_contains "$OUT" "## Acceptance" "empty grace names ## Acceptance"
 assert_contains "$OUT" "## Test Command" "empty grace names ## Test Command"
 assert_contains "$OUT" '```bash' "empty grace shows a paste-ready bash block"
-assert_contains "$OUT" "bash hooks/tests/dispatch-hetero-tip-verify.test.sh" "empty grace shows a paste-ready acceptance command"
+assert_contains "$OUT" 'bash <path/to/the/test/you/changed>' "empty grace shows a paste-ready acceptance command with a placeholder"
 assert_eq "$(printf '%s\n' "$OUT" | grep -F -c -- "--no-verify-tip")" "0" "empty grace does not teach --no-verify-tip"
 assert_eq "$(printf '%s\n' "$OUT" | grep -F -c "$NOSRC_LINE")" "0" "empty grace does not print the no_source line"
 assert_file_absent "$MARKER" "empty grace: runner stub never ran"
@@ -334,12 +334,77 @@ assert_contains "$OUT" "<f>" "placeholder fence names the line"
 assert_contains "$OUT" "bash <f> < /dev/null" "placeholder fence quotes the line"
 assert_file_absent "$MARKER" "placeholder fence: runner stub never ran"
 
-# --- explicit skip ---
-run_case tv-skip --no-verify-tip
+# --- explicit skip with a reason ---
+run_case tv-skip --no-verify-tip --no-verify-reason "test stub scores its own output"
 assert_eq "$EXIT" "0" "skip exits 0"
 assert_eq "$(jget "$J" status)" "committed" "skip status committed"
 assert_eq "$(jget "$J" tip_verify)" "skipped_by_flag" "skip records skipped_by_flag"
 assert_manifest_tip skipped_by_flag null "skip"
+
+# --- refusal example executed verbatim must fail (placeholder not replaced) ---
+# The repo-config sections above leave a ## Test Command source in the sandbox;
+# the refusal needs a run with no acceptance source at all.
+rm -f "$SBX/.claude/quality-gate-config.md"
+rm -f "$MARKER"
+AUTOPILOT_TIP_VERIFY_REQUIRE=1 run_case tv-refuse-example
+# die_precondition emits the message inside one JSON line (newlines escaped),
+# so extract the example by substring, not by anchored whole line.
+VERBATIM_EXAMPLE="$(printf '%s\n' "$OUT" | grep -o 'bash <path/to/the/test/you/changed>' | head -1)"
+assert_eq "$VERBATIM_EXAMPLE" "bash <path/to/the/test/you/changed>" "refusal message carries the placeholder example"
+if bash -c "$VERBATIM_EXAMPLE" >/dev/null 2>&1; then
+  fail "refusal example pasted verbatim runs green (placeholder must fail until replaced)"
+else
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+fi
+assert_file_absent "$MARKER" "refusal example case: runner stub never ran"
+
+# --- manifest tip_verify_reason lookup: echoes __absent__ when the key is missing ---
+manifest_reason() {
+  local id runs
+  id="$(jget "$J" run_id)"
+  [ -n "$id" ] || { echo "__absent__"; return; }
+  runs="${AUTOPILOT_DISPATCH_RUNS_DIR:-${TMPDIR:-/tmp}/autopilot-dispatch-runs}"
+  node -e 'const m=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const v=m.tip_verify_reason;process.stdout.write(v===undefined?"__absent__":String(v))' "$runs/${id}.manifest.json" 2>/dev/null || echo "__absent__"
+}
+
+# --- --no-verify-tip without a reason refuses before the engine starts ---
+rm -f "$MARKER"
+run_case tv-nvr-missing --no-verify-tip
+assert_eq "$EXIT" "2" "no reason exits 2"
+assert_eq "$(jget "$J" status)" "precondition_failed" "no reason is precondition_failed"
+assert_contains "$OUT" "--no-verify-reason" "no reason refusal names --no-verify-reason"
+assert_file_absent "$MARKER" "no reason: runner stub never ran"
+
+# --- a whitespace-only reason is blank and refuses too ---
+rm -f "$MARKER"
+run_case tv-nvr-blank --no-verify-tip --no-verify-reason "   "
+assert_eq "$EXIT" "2" "blank reason exits 2"
+assert_eq "$(jget "$J" status)" "precondition_failed" "blank reason is precondition_failed"
+assert_file_absent "$MARKER" "blank reason: runner stub never ran"
+
+# --- the reason without the flag refuses: it only records a skip ---
+rm -f "$MARKER"
+run_case tv-nvr-orphan --no-verify-reason "why not"
+assert_eq "$EXIT" "2" "reason without the flag exits 2"
+assert_eq "$(jget "$J" status)" "precondition_failed" "reason without the flag is precondition_failed"
+assert_file_absent "$MARKER" "reason without the flag: runner stub never ran"
+
+# --- a reason with quotes, a backslash and a newline round-trips verbatim ---
+NVR_REASON=$'exam "scores" its own output \\ path\ntip already checked'
+rm -f "$MARKER"
+run_case tv-nvr-ok --no-verify-tip --no-verify-reason "$NVR_REASON"
+assert_eq "$EXIT" "0" "reason skip exits 0"
+assert_eq "$(jget "$J" status)" "committed" "reason skip status committed"
+assert_eq "$(jget "$J" tip_verify)" "skipped_by_flag" "reason skip keeps tip_verify skipped_by_flag"
+assert_eq "$(jget "$J" tip_verify_reason)" "$NVR_REASON" "result JSON carries the reason verbatim"
+assert_eq "$(manifest_reason)" "$NVR_REASON" "manifest carries the reason verbatim"
+assert_file_exists "$MARKER" "reason skip: runner stub ran"
+
+# --- runs that do not skip carry no tip_verify_reason ---
+run_case tv-nvr-nonskip --verify-cmd true
+assert_eq "$(jget "$J" tip_verify.status)" "pass" "non-skip case passes"
+assert_eq "$(jget "$J" tip_verify_reason)" "" "non-skip result JSON has no tip_verify_reason"
+assert_eq "$(manifest_reason)" "__absent__" "non-skip manifest has no tip_verify_reason"
 
 # --- timeout ---
 START="$(date +%s)"

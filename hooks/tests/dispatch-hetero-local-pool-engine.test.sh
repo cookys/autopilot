@@ -101,7 +101,7 @@ run_case() {
   local runs="$TEST_TMP/runs-$tag"; mkdir -p "$runs"
   CASE_EXIT=0
   (cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$runs" \
-    "$SCRIPT" --no-verify-tip --context-window off --codex-bin "$TEST_TMP/bin/codex" \
+    "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --codex-bin "$TEST_TMP/bin/codex" \
     --branch "feat/pool-$tag" --prompt-file "$PROMPT" "$@") \
     </dev/null >"$TEST_TMP/$tag.out" 2>"$TEST_TMP/$tag.err" || CASE_EXIT=$?
   CASE_OUT="$(cat "$TEST_TMP/$tag.out")"

@@ -410,7 +410,7 @@ XDG_HET_SKIP="$TEST_TMP/xdg-het-skip"
   AUTOPILOT_WORKTREE_ROOT_RUN_ID="het-sweep-root" \
   AUTOPILOT_TEST_WORKTREE_CRASH_AT="after-pending" \
     bash "$REPO_ROOT/scripts/dispatch-hetero.sh" \
-      --no-verify-tip --branch feat/probe-1 --prompt-file "$PROMPT_HET" --agy-bin "$AGY_NOOP_STUB" \
+      --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/probe-1 --prompt-file "$PROMPT_HET" --agy-bin "$AGY_NOOP_STUB" \
       < /dev/null > /dev/null 2>&1
 ) || true
 rm -rf "$COMMON_HET/autopilot-worktree-creation"
@@ -440,7 +440,7 @@ printf '{"safe_delete":{"root_query_command":"%s"}}\n' "$TEST_TMP/het-root-query
   AUTOPILOT_WORKTREE_ROOT_RUN_ID="het-sweep-root" \
   AUTOPILOT_TEST_WORKTREE_CRASH_AT="after-pending" \
     bash "$REPO_ROOT/scripts/dispatch-hetero.sh" \
-      --no-verify-tip --branch feat/probe-2 --prompt-file "$PROMPT_HET" --agy-bin "$AGY_NOOP_STUB" \
+      --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/probe-2 --prompt-file "$PROMPT_HET" --agy-bin "$AGY_NOOP_STUB" \
       < /dev/null > /dev/null 2>&1
 ) || true
 rm -rf "$COMMON_HET/autopilot-worktree-creation"
@@ -650,7 +650,7 @@ init_fixture_repo "$R_LG"
   cd "$R_LG"
   AUTOPILOT_TEST_WORKTREE_CRASH_AT="after-add" \
     bash "$REPO_ROOT/scripts/dispatch-hetero.sh" \
-      --no-verify-tip --worktree-parent "$WT_PARENT_LG" --branch feat/lock-order \
+      --no-verify-tip --no-verify-reason test-stub-scores-own-output --worktree-parent "$WT_PARENT_LG" --branch feat/lock-order \
       --prompt-file "$PROMPT_HET" --agy-bin "$AGY_NOOP_STUB" < /dev/null > /dev/null 2>&1
 ) || true
 CREATED_LG_WT="$(find "$WT_PARENT_LG" -maxdepth 1 -mindepth 1 -type d | head -n 1)"
@@ -681,7 +681,7 @@ bash "$REPO_ROOT/scripts/run-ledger.sh" init --ledger "$LEDGER_LG" < /dev/null >
 _prev_pwd="$PWD"
 cd "$R_LG"
 DISPATCH_HEARTBEAT_SECS=1 bash "$REPO_ROOT/scripts/dispatch-hetero.sh" \
-  --no-verify-tip --worktree-parent "$TEST_TMP/lg-detach-wts" --branch feat/detach-lock \
+  --no-verify-tip --no-verify-reason test-stub-scores-own-output --worktree-parent "$TEST_TMP/lg-detach-wts" --branch feat/detach-lock \
   --prompt-file "$PROMPT_HET" --agy-bin "$AGY_DETACH_SLOW" --runner agy --pin-reason "test fixture" \
   --ledger "$LEDGER_LG" --run-id rlock --stage implement \
   < /dev/null > "$TEST_TMP/lg-detach.out" 2> "$TEST_TMP/lg-detach.err" &

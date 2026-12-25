@@ -218,7 +218,7 @@ run_inline() {
   (cd "$repo" && \
     TMPDIR="$ktmp" DISPATCH_DETACH=0 AUTOPILOT_DISPATCH_RUNS_DIR="$runs" \
     env -u AUTOPILOT_FLEET_TASK -u HETERO_FLEET_TASK_ID \
-    "$SCRIPT" --no-verify-tip --runner grok --pin-reason "test fixture" --model grok-4.7 --effort low \
+    "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner grok --pin-reason "test fixture" --model grok-4.7 --effort low \
     --grok-bin "$stub" --worktree-parent "$wtp" --context-window off \
     --repo-root "$repo" --scaffold-tier off \
     --branch "$branch" --prompt-file "$BRIEF" "$@" 2>"$runs/dispatch.stderr")
@@ -229,7 +229,7 @@ run_inline_codex() { # <repo> <wtp> <stub> <runs> <ktmp> <branch>
   (cd "$repo" && \
     TMPDIR="$ktmp" DISPATCH_DETACH=0 AUTOPILOT_DISPATCH_RUNS_DIR="$runs" \
     env -u AUTOPILOT_FLEET_TASK -u HETERO_FLEET_TASK_ID \
-    "$SCRIPT" --no-verify-tip --runner codex --pin-reason "test fixture" \
+    "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner codex --pin-reason "test fixture" \
     --model gpt-5.3-codex-spark --effort low --codex-bin "$stub" \
     --worktree-parent "$wtp" --context-window off \
     --repo-root "$repo" --scaffold-tier off \
@@ -245,7 +245,7 @@ run_inline_norepo() {
   (cd "$repo" && \
     TMPDIR="$ktmp" DISPATCH_DETACH=0 AUTOPILOT_DISPATCH_RUNS_DIR="$runs" \
     env -u AUTOPILOT_FLEET_TASK -u HETERO_FLEET_TASK_ID \
-    "$SCRIPT" --no-verify-tip --runner codex --pin-reason "test fixture" \
+    "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner codex --pin-reason "test fixture" \
     --model gpt-5.3-codex-spark --effort low --codex-bin "$stub" \
     --worktree-parent "$wtp" --context-window off \
     --scaffold-tier off \
@@ -311,7 +311,7 @@ run_detached1() {
   AUTOPILOT_ENDPOINT_GLM_LOCAL_TOKEN="fake-kt-token" \
   AUTOPILOT_ENDPOINT_GLM_LOCAL_TRANSPORT=plaintext-private \
   env -u AUTOPILOT_FLEET_TASK -u HETERO_FLEET_TASK_ID \
-  "$SCRIPT" --no-verify-tip --context-window off --runner local --allow-parallel \
+  "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner local --allow-parallel \
     --pin-reason "test fixture" --model GLM-5.3-Flash \
     --worktree-parent "$W1" --repo-root "$R1/repo" --scaffold-tier off \
     --branch feat-attach --prompt-file "$BRIEF" --endpoint glm_local \
@@ -348,7 +348,7 @@ run_inline_args() { # <repo> <wtp> <runs> <ktmp> <dispatch-args...> — a generi
   (cd "$repo" && \
     TMPDIR="$ktmp" DISPATCH_DETACH=0 AUTOPILOT_DISPATCH_RUNS_DIR="$runs" \
     env -u AUTOPILOT_FLEET_TASK -u HETERO_FLEET_TASK_ID \
-    "$SCRIPT" --no-verify-tip --pin-reason "test fixture" \
+    "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --pin-reason "test fixture" \
     --worktree-parent "$wtp" --context-window off \
     --repo-root "$repo" --scaffold-tier off "$@" 2>"$runs/dispatch.stderr")
 }
@@ -441,7 +441,7 @@ run_local_case() { # <repo> <wtp> <runs> <ktmp> <branch> <prompt-file>
     AUTOPILOT_ENDPOINT_GLM_LOCAL_TOKEN="fake-kt-token" \
     AUTOPILOT_ENDPOINT_GLM_LOCAL_TRANSPORT=plaintext-private \
     env -u AUTOPILOT_FLEET_TASK -u HETERO_FLEET_TASK_ID \
-    "$SCRIPT" --no-verify-tip --context-window off --runner local --allow-parallel \
+    "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner local --allow-parallel \
     --pin-reason "test fixture" --model GLM-5.3-Flash \
     --worktree-parent "$wtp" --repo-root "$repo" --scaffold-tier off \
     --branch "$branch" --prompt-file "$pf" --endpoint glm_local "${@:7}" 2>"$runs/dispatch.stderr")
@@ -514,7 +514,7 @@ run_local_unlisted_case() {
     AUTOPILOT_ENDPOINTS_ENV="$ktmp/no-endpoints.env" \
     AUTOPILOT_GATEWAY_TOKEN_DIR="$ktmp/gw-tokens" \
     env -u AUTOPILOT_FLEET_TASK -u HETERO_FLEET_TASK_ID \
-    "$SCRIPT" --no-verify-tip --context-window off --runner local --allow-parallel \
+    "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner local --allow-parallel \
     --pin-reason "test fixture" --model GLM-5.3-Flash \
     --worktree-parent "$wtp" --repo-root "$repo" --scaffold-tier off \
     --branch feat-local-unlisted --prompt-file "$BRIEF" --endpoint minimax \
@@ -585,7 +585,7 @@ run_switch_case() { # <repo> <wtp> <runs> <ktmp> <branch> <pf>
     ANTHROPIC_BASE_URL="http://127.0.0.1:9" ANTHROPIC_AUTH_TOKEN="fake-kt-token" \
     TMPDIR="$ktmp" DISPATCH_DETACH=0 AUTOPILOT_DISPATCH_RUNS_DIR="$runs" \
     env -u AUTOPILOT_FLEET_TASK -u HETERO_FLEET_TASK_ID \
-    "$SCRIPT" --no-verify-tip --context-window off --runner cc-shim --model mini \
+    "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner cc-shim --model mini \
     --pin-reason "test fixture" --effort low \
     --worktree-parent "$wtp" --repo-root "$repo" --scaffold-tier off \
     --branch "$branch" --prompt-file "$pf" --endpoint gpu1 --allow-cloud-fallback \
@@ -607,7 +607,7 @@ run_switch_ctl() { # <repo> <wtp> <runs> <ktmp> <branch> <pf>
     AUTOPILOT_TEST_CN_GATE_OFF=1 AUTOPILOT_KIMI_LOCAL_ALLOW=1 \
     TMPDIR="$ktmp" DISPATCH_DETACH=0 AUTOPILOT_DISPATCH_RUNS_DIR="$runs" \
     env -u AUTOPILOT_FLEET_TASK -u HETERO_FLEET_TASK_ID \
-    "$SCRIPT" --no-verify-tip --context-window off --runner kimi \
+    "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner kimi \
     --model kimi-for-coding --effort low \
     --pin-reason "test fixture" \
     --worktree-parent "$wtp" --repo-root "$repo" --scaffold-tier off \
@@ -696,7 +696,7 @@ run_detached_norepo() {
   AUTOPILOT_ENDPOINT_GLM_LOCAL_TOKEN="fake-kt-token" \
   AUTOPILOT_ENDPOINT_GLM_LOCAL_TRANSPORT=plaintext-private \
   env -u AUTOPILOT_FLEET_TASK -u HETERO_FLEET_TASK_ID \
-  "$SCRIPT" --no-verify-tip --context-window off --runner local --allow-parallel \
+  "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner local --allow-parallel \
     --pin-reason "test fixture" --model GLM-5.3-Flash \
     --worktree-parent "$W10" --scaffold-tier off \
     --branch feat-attach-norepo --prompt-file "$BRIEF" --endpoint glm_local \
@@ -853,7 +853,7 @@ run_local_detach_web() {
   AUTOPILOT_ENDPOINT_GLM_LOCAL_TOKEN="fake-kt-token" \
   AUTOPILOT_ENDPOINT_GLM_LOCAL_TRANSPORT=plaintext-private \
   env -u AUTOPILOT_FLEET_TASK -u HETERO_FLEET_TASK_ID \
-  "$SCRIPT" --no-verify-tip --context-window off --runner local --allow-parallel \
+  "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner local --allow-parallel \
     --pin-reason "test fixture" --model GLM-5.3-Flash \
     --worktree-parent "$W_DET" --repo-root "$R_DET/repo" --scaffold-tier off \
     --branch feat-web-detach --prompt-file "$BRIEF" --endpoint glm_local \

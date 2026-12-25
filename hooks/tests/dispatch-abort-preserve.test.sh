@@ -23,7 +23,7 @@ WORKER
     cd "$SBX" || exit 1
     echo "$BASHPID" > "$case_dir/pid"
     exec "$SCRIPT" --branch "$branch" --run-id "$run_id" --prompt-file "$PROMPT" \
-      --agy-bin "$stub" --no-verify-tip
+      --agy-bin "$stub" --no-verify-tip --no-verify-reason test-stub-scores-own-output
   ) > "$case_dir/output" 2>&1
   rc=$?
   if [[ ! -s "$case_dir/tip" ]]; then

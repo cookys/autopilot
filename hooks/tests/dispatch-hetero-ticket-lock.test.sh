@@ -43,7 +43,7 @@ chmod +x "$TEST_TMP/runner"
 TASK=01M9SQR2HAGJFW0P9C8JKV761D
 run_dispatch() {
   local branch="$1"; shift
-  (cd "$TEST_TMP/repo" && AUTOPILOT_FLEET_TASK="$TASK" timeout 45 "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner grok --pin-reason test --model grok-4.5 --effort high --grok-bin "$TEST_TMP/runner" --branch "$branch" --prompt-file "$TEST_TMP/prompt" --timeout 40s "$@")
+  (cd "$TEST_TMP/repo" && AUTOPILOT_FLEET_TASK="$TASK" timeout 45 "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner grok --pin-reason test --model grok-4.5 --effort high --grok-bin "$TEST_TMP/runner" --branch "$branch" --prompt-file "$TEST_TMP/prompt" --timeout 40s "$@")
 }
 # A detached end sweep must not retain the completed dispatch's ticket lock.
 sweep_tmp="$(mktemp -d "$T_ROOT/sweep-XXXXXX")"
@@ -60,7 +60,7 @@ EOF
 chmod +x "$sweep_tmp/bin/node"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$sweep_tmp/runner"
 chmod +x "$sweep_tmp/runner"
-(cd "$TEST_TMP/repo" && PATH="$sweep_tmp/bin:$PATH" AUTOPILOT_DISPATCH_END_SWEEP=1 AUTOPILOT_RESIDUE_AUTO_REAP=1 AUTOPILOT_FLEET_TASK="$TASK" timeout 45 "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner grok --pin-reason test --model grok-4.5 --effort high --grok-bin "$sweep_tmp/runner" --branch feat/sweep --prompt-file "$TEST_TMP/prompt" --timeout 40s) > "$sweep_tmp/out" 2> "$sweep_tmp/err" || true
+(cd "$TEST_TMP/repo" && PATH="$sweep_tmp/bin:$PATH" AUTOPILOT_DISPATCH_END_SWEEP=1 AUTOPILOT_RESIDUE_AUTO_REAP=1 AUTOPILOT_FLEET_TASK="$TASK" timeout 45 "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner grok --pin-reason test --model grok-4.5 --effort high --grok-bin "$sweep_tmp/runner" --branch feat/sweep --prompt-file "$TEST_TMP/prompt" --timeout 40s) > "$sweep_tmp/out" 2> "$sweep_tmp/err" || true
 for i in {1..100}; do [ -s "$sweep_tmp/pid" ] && break; sleep .1; done
 [ -s "$sweep_tmp/pid" ] || { echo 'FAIL fake reap did not start' >&2; cat "$sweep_tmp/err" >&2; exit 1; }
 sweep_pid="$(cat "$sweep_tmp/pid")"
@@ -82,7 +82,7 @@ if git -C "$TEST_TMP/repo" show-ref --verify --quiet refs/heads/feat/second; the
 # the second resolves the SAME ticket only through a Fleet-Task line in its brief (env unset).
 # Pre-fix the lock read only the two env sources, so this dispatcher ran concurrently.
 printf 'make change\nFleet-Task: %s\n' "$TASK" > "$TEST_TMP/prompt-brief"
-(cd "$TEST_TMP/repo" && env -u AUTOPILOT_FLEET_TASK timeout 45 "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner grok --pin-reason test --model grok-4.5 --effort high --grok-bin "$TEST_TMP/runner" --branch feat/briefline --prompt-file "$TEST_TMP/prompt-brief" --timeout 40s) > "$TEST_TMP/briefline.out" 2> "$TEST_TMP/briefline.err" &
+(cd "$TEST_TMP/repo" && env -u AUTOPILOT_FLEET_TASK timeout 45 "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner grok --pin-reason test --model grok-4.5 --effort high --grok-bin "$TEST_TMP/runner" --branch feat/briefline --prompt-file "$TEST_TMP/prompt-brief" --timeout 40s) > "$TEST_TMP/briefline.out" 2> "$TEST_TMP/briefline.err" &
 briefline=$!
 for i in {1..100}; do kill -0 "$briefline" 2>/dev/null || break; sleep .1; done
 if kill -0 "$briefline" 2>/dev/null; then kill "$briefline" "$first" 2>/dev/null || true; echo 'FAIL brief-line dispatcher did not report lane_busy' >&2; exit 1; fi
@@ -103,7 +103,7 @@ if git -C "$TEST_TMP/repo" show-ref --verify --quiet refs/heads/feat/briefline; 
 # HOME and a distinct pre-created TMPDIR.
 mkdir -p "$T_ROOT/mix-b"
 # Contender B: XDG_RUNTIME_DIR unset, TMPDIR different — pin still inherited.
-(cd "$TEST_TMP/repo" && env -u XDG_RUNTIME_DIR TMPDIR="$T_ROOT/mix-b" AUTOPILOT_FLEET_TASK="$TASK" timeout 45 "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner grok --pin-reason test --model grok-4.5 --effort high --grok-bin "$TEST_TMP/runner" --branch feat/mixenv --prompt-file "$TEST_TMP/prompt" --timeout 40s) > "$TEST_TMP/mixenv.out" 2> "$TEST_TMP/mixenv.err" &
+(cd "$TEST_TMP/repo" && env -u XDG_RUNTIME_DIR TMPDIR="$T_ROOT/mix-b" AUTOPILOT_FLEET_TASK="$TASK" timeout 45 "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner grok --pin-reason test --model grok-4.5 --effort high --grok-bin "$TEST_TMP/runner" --branch feat/mixenv --prompt-file "$TEST_TMP/prompt" --timeout 40s) > "$TEST_TMP/mixenv.out" 2> "$TEST_TMP/mixenv.err" &
 mixenv=$!
 for i in {1..100}; do kill -0 "$mixenv" 2>/dev/null || break; sleep .1; done
 if kill -0 "$mixenv" 2>/dev/null; then kill "$mixenv" "$first" 2>/dev/null || true; echo 'FAIL mixed-runtime dispatcher did not report lane_busy' >&2; exit 1; fi
@@ -123,7 +123,7 @@ AUTOPILOT_DISPATCH_ROLE=reviewer check_bypass reviewer 3
 # Invalid AUTOPILOT_FLEET_TASK (nonempty, not `none`, not a 26-char ULID): the resolver must
 # refuse (precondition_failed, exit 2) instead of silently resolving empty and skipping the lock.
 # The gate fires before any worktree exists, so the branch must not appear.
-(cd "$TEST_TMP/repo" && AUTOPILOT_FLEET_TASK="not-a-ulid" timeout 45 "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner grok --pin-reason test --model grok-4.5 --effort high --grok-bin "$TEST_TMP/runner" --branch feat/badtask --prompt-file "$TEST_TMP/prompt" --timeout 40s) > "$TEST_TMP/badtask.out" 2> "$TEST_TMP/badtask.err"
+(cd "$TEST_TMP/repo" && AUTOPILOT_FLEET_TASK="not-a-ulid" timeout 45 "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner grok --pin-reason test --model grok-4.5 --effort high --grok-bin "$TEST_TMP/runner" --branch feat/badtask --prompt-file "$TEST_TMP/prompt" --timeout 40s) > "$TEST_TMP/badtask.out" 2> "$TEST_TMP/badtask.err"
 badtask_rc=$?
 [ "$badtask_rc" = 2 ] || { echo "FAIL invalid AUTOPILOT_FLEET_TASK exit $badtask_rc, expected 2" >&2; cat "$TEST_TMP/badtask.out" "$TEST_TMP/badtask.err" >&2; kill "$first" 2>/dev/null || true; exit 1; }
 node -e 'const x=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));if(x.status!=="precondition_failed")process.exit(1)' "$TEST_TMP/badtask.out" \
@@ -141,7 +141,7 @@ if (!text.includes(from)) { console.error("neg control: pattern missing: " + fro
 fs.writeFileSync(dst, text.replace(from, to));
 ' "$REPO_ROOT/scripts/dispatch-hetero.sh" "$neg_copy" \
   'if [ "$_tl_lock_rc" -eq 1 ]; then' 'if [ "$_tl_lock_rc" -eq 2 ]; then' || { rm -f "$neg_copy"; echo 'FAIL ticket-lock neg control: pattern missing' >&2; kill "$first" 2>/dev/null || true; exit 1; }
-(cd "$TEST_TMP/repo" && AUTOPILOT_FLEET_TASK="$TASK" timeout 45 bash "$neg_copy" --no-verify-tip --runner grok --pin-reason test --model grok-4.5 --effort high --grok-bin "$TEST_TMP/runner" --branch feat/negctrl --prompt-file "$TEST_TMP/prompt" --timeout 40s) > "$TEST_TMP/negctrl.out" 2> "$TEST_TMP/negctrl.err" &
+(cd "$TEST_TMP/repo" && AUTOPILOT_FLEET_TASK="$TASK" timeout 45 bash "$neg_copy" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner grok --pin-reason test --model grok-4.5 --effort high --grok-bin "$TEST_TMP/runner" --branch feat/negctrl --prompt-file "$TEST_TMP/prompt" --timeout 40s) > "$TEST_TMP/negctrl.out" 2> "$TEST_TMP/negctrl.err" &
 neg=$!
 for i in {1..100}; do kill -0 "$neg" 2>/dev/null || break; sleep .1; done
 if kill -0 "$neg" 2>/dev/null; then echo 'FAIL neg control: mutated copy hung' >&2; kill "$neg" "$first" 2>/dev/null || true; rm -f "$neg_copy"; exit 1; fi
@@ -169,7 +169,7 @@ fs.writeFileSync(dst, text.replace(from, to));
 # SHIPPED script + injected non-contention exit 70 -> must be precondition_failed, exit 2.
 # The first dispatcher still holds the real lock, so the genuine contention path (exit 1) is NOT
 # taken; the injected 70 is the only failure the classification sees.
-(cd "$TEST_TMP/repo" && AUTOPILOT_FLEET_TASK="$TASK" timeout 45 bash "$neg70_copy" --no-verify-tip --runner grok --pin-reason test --model grok-4.5 --effort high --grok-bin "$TEST_TMP/runner" --branch feat/neg70 --prompt-file "$TEST_TMP/prompt" --timeout 40s) > "$TEST_TMP/neg70.out" 2> "$TEST_TMP/neg70.err"
+(cd "$TEST_TMP/repo" && AUTOPILOT_FLEET_TASK="$TASK" timeout 45 bash "$neg70_copy" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner grok --pin-reason test --model grok-4.5 --effort high --grok-bin "$TEST_TMP/runner" --branch feat/neg70 --prompt-file "$TEST_TMP/prompt" --timeout 40s) > "$TEST_TMP/neg70.out" 2> "$TEST_TMP/neg70.err"
 neg70_rc=$?
 [ "$neg70_rc" = 2 ] || { echo "FAIL neg-70 control: shipped script exit $neg70_rc, expected 2" >&2; cat "$TEST_TMP/neg70.out" "$TEST_TMP/neg70.err" >&2; kill "$first" 2>/dev/null || true; rm -f "$neg70_copy"; exit 1; }
 node -e 'const x=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));if(x.status!=="precondition_failed")process.exit(1)' "$TEST_TMP/neg70.out" \
@@ -194,7 +194,7 @@ text = text.replace(gate, "if [ \"$_tl_lock_rc\" -ne 0 ]; then");
 fs.writeFileSync(dst, text);
 ' "$REPO_ROOT/scripts/dispatch-hetero.sh" "$old_copy" \
   || { rm -f "$old_copy"; echo 'FAIL old-behaviour control: pattern missing' >&2; kill "$first" 2>/dev/null || true; exit 1; }
-(cd "$TEST_TMP/repo" && AUTOPILOT_FLEET_TASK="$TASK" timeout 45 bash "$old_copy" --no-verify-tip --runner grok --pin-reason test --model grok-4.5 --effort high --grok-bin "$TEST_TMP/runner" --branch feat/oldbusy --prompt-file "$TEST_TMP/prompt" --timeout 40s) > "$TEST_TMP/oldbusy.out" 2> "$TEST_TMP/oldbusy.err" &
+(cd "$TEST_TMP/repo" && AUTOPILOT_FLEET_TASK="$TASK" timeout 45 bash "$old_copy" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner grok --pin-reason test --model grok-4.5 --effort high --grok-bin "$TEST_TMP/runner" --branch feat/oldbusy --prompt-file "$TEST_TMP/prompt" --timeout 40s) > "$TEST_TMP/oldbusy.out" 2> "$TEST_TMP/oldbusy.err" &
 old=$!
 for i in {1..100}; do kill -0 "$old" 2>/dev/null || break; sleep .1; done
 if kill -0 "$old" 2>/dev/null; then echo 'FAIL old-behaviour control: copy hung' >&2; kill "$old" "$first" 2>/dev/null || true; rm -f "$old_copy"; exit 1; fi
@@ -212,7 +212,7 @@ if git -C "$TEST_TMP/repo" show-ref --verify --quiet refs/heads/feat/oldbusy; th
 # never the link path.
 sym_target="$T_ROOT/sym-target"; command mkdir -p "$sym_target"; chmod 700 "$sym_target"
 sym_link="$T_ROOT/sym-link"; ln -s "$sym_target" "$sym_link"
-(cd "$TEST_TMP/repo" && AUTOPILOT_TICKET_LOCK_DIR="$sym_link" AUTOPILOT_FLEET_TASK="$TASK" timeout 45 "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner grok --pin-reason test --model grok-4.5 --effort high --grok-bin "$TEST_TMP/runner" --branch feat/symdir --prompt-file "$TEST_TMP/prompt" --timeout 40s) > "$TEST_TMP/symdir.out" 2> "$TEST_TMP/symdir.err"
+(cd "$TEST_TMP/repo" && AUTOPILOT_TICKET_LOCK_DIR="$sym_link" AUTOPILOT_FLEET_TASK="$TASK" timeout 45 "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner grok --pin-reason test --model grok-4.5 --effort high --grok-bin "$TEST_TMP/runner" --branch feat/symdir --prompt-file "$TEST_TMP/prompt" --timeout 40s) > "$TEST_TMP/symdir.out" 2> "$TEST_TMP/symdir.err"
 symdir_rc=$?
 [ "$symdir_rc" = 2 ] || { echo "FAIL symlink lock dir: exit $symdir_rc, expected 2" >&2; cat "$TEST_TMP/symdir.out" "$TEST_TMP/symdir.err" >&2; kill "$first" 2>/dev/null || true; exit 1; }
 node -e 'const x=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));if(x.status!=="precondition_failed")process.exit(1)' "$TEST_TMP/symdir.out" \
@@ -224,7 +224,7 @@ if git -C "$TEST_TMP/repo" show-ref --verify --quiet refs/heads/feat/symdir; the
 # check must refuse it. This is the direct red case for the old `[ -w ]` fallback, which
 # accepted every link shape.
 ln -s "$sym_link" "$T_ROOT/sym-link2"
-(cd "$TEST_TMP/repo" && AUTOPILOT_TICKET_LOCK_DIR="$T_ROOT/sym-link2" AUTOPILOT_FLEET_TASK="$TASK" timeout 45 "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner grok --pin-reason test --model grok-4.5 --effort high --grok-bin "$TEST_TMP/runner" --branch feat/symchain --prompt-file "$TEST_TMP/prompt" --timeout 40s) > "$TEST_TMP/symchain.out" 2> "$TEST_TMP/symchain.err"
+(cd "$TEST_TMP/repo" && AUTOPILOT_TICKET_LOCK_DIR="$T_ROOT/sym-link2" AUTOPILOT_FLEET_TASK="$TASK" timeout 45 "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner grok --pin-reason test --model grok-4.5 --effort high --grok-bin "$TEST_TMP/runner" --branch feat/symchain --prompt-file "$TEST_TMP/prompt" --timeout 40s) > "$TEST_TMP/symchain.out" 2> "$TEST_TMP/symchain.err"
 symchain_rc=$?
 [ "$symchain_rc" = 2 ] || { echo "FAIL symlink-chain lock dir: exit $symchain_rc, expected 2" >&2; cat "$TEST_TMP/symchain.out" "$TEST_TMP/symchain.err" >&2; kill "$first" 2>/dev/null || true; exit 1; }
 node -e 'const x=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));if(x.status!=="precondition_failed")process.exit(1)' "$TEST_TMP/symchain.out" \
@@ -246,7 +246,7 @@ fs.writeFileSync(dst, text.replace(from, to));
   '_ticket_lock_dir_stat_owner "$dir"' \
   'printf 65534' \
   || { rm -f "$foreign_copy"; echo 'FAIL foreign-owner control: pattern missing' >&2; kill "$first" 2>/dev/null || true; exit 1; }
-(cd "$TEST_TMP/repo" && AUTOPILOT_FLEET_TASK="$TASK" timeout 45 bash "$foreign_copy" --no-verify-tip --runner grok --pin-reason test --model grok-4.5 --effort high --grok-bin "$TEST_TMP/runner" --branch feat/foreign --prompt-file "$TEST_TMP/prompt" --timeout 40s) > "$TEST_TMP/foreign.out" 2> "$TEST_TMP/foreign.err"
+(cd "$TEST_TMP/repo" && AUTOPILOT_FLEET_TASK="$TASK" timeout 45 bash "$foreign_copy" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner grok --pin-reason test --model grok-4.5 --effort high --grok-bin "$TEST_TMP/runner" --branch feat/foreign --prompt-file "$TEST_TMP/prompt" --timeout 40s) > "$TEST_TMP/foreign.out" 2> "$TEST_TMP/foreign.err"
 foreign_rc=$?
 rm -f "$foreign_copy"
 [ "$foreign_rc" = 2 ] || { echo "FAIL foreign-owner control: exit $foreign_rc, expected 2" >&2; cat "$TEST_TMP/foreign.out" "$TEST_TMP/foreign.err" >&2; kill "$first" 2>/dev/null || true; exit 1; }
@@ -270,7 +270,7 @@ fs.writeFileSync(dst, text.replace(from, to));
   'owner="$(stat -c '"'"'%u'"'"' -- "$1" 2>/dev/null)" || owner=x' \
   || { rm -f "$owner_nof_copy"; echo 'FAIL owner-fallback control: pattern missing' >&2; kill "$first" 2>/dev/null || true; exit 1; }
 # Same suite lock dir (pre-existing, valid 0700) — the owner read must succeed on this host.
-(cd "$TEST_TMP/repo" && AUTOPILOT_FLEET_TASK="$TASK" timeout 45 bash "$owner_nof_copy" --no-verify-tip --runner grok --pin-reason test --model grok-4.5 --effort high --grok-bin "$TEST_TMP/runner" --branch feat/ownernof --prompt-file "$TEST_TMP/prompt" --timeout 40s) > "$TEST_TMP/ownernof.out" 2> "$TEST_TMP/ownernof.err" &
+(cd "$TEST_TMP/repo" && AUTOPILOT_FLEET_TASK="$TASK" timeout 45 bash "$owner_nof_copy" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner grok --pin-reason test --model grok-4.5 --effort high --grok-bin "$TEST_TMP/runner" --branch feat/ownernof --prompt-file "$TEST_TMP/prompt" --timeout 40s) > "$TEST_TMP/ownernof.out" 2> "$TEST_TMP/ownernof.err" &
 ownernof=$!
 for i in {1..100}; do kill -0 "$ownernof" 2>/dev/null || break; sleep .1; done
 if kill -0 "$ownernof" 2>/dev/null; then echo 'FAIL owner-fallback control: copy hung' >&2; kill "$ownernof" "$first" 2>/dev/null || true; rm -f "$owner_nof_copy"; exit 1; fi
@@ -306,7 +306,7 @@ mkdir -p "$T_ROOT/mode-lock"; chmod 2750 "$T_ROOT/mode-lock"
 # any dispatch work. No stdout is parsed: the copy is killed mid-run, so its final JSON never
 # exists (an empty mode1.out is the normal state, not a failure signal).
 rm -f "$TEST_TMP/mode1.out" "$TEST_TMP/mode1.err"
-(cd "$TEST_TMP/repo" && AUTOPILOT_TICKET_LOCK_DIR="$T_ROOT/mode-lock" AUTOPILOT_FLEET_TASK="$TASK" timeout 45 bash "$tlmode_copy" --no-verify-tip --runner grok --pin-reason test --model grok-4.5 --effort high --grok-bin "$TEST_TMP/runner" --branch feat/modedisp1 --prompt-file "$TEST_TMP/prompt" --timeout 40s) > "$TEST_TMP/mode1.out" 2> "$TEST_TMP/mode1.err" &
+(cd "$TEST_TMP/repo" && AUTOPILOT_TICKET_LOCK_DIR="$T_ROOT/mode-lock" AUTOPILOT_FLEET_TASK="$TASK" timeout 45 bash "$tlmode_copy" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner grok --pin-reason test --model grok-4.5 --effort high --grok-bin "$TEST_TMP/runner" --branch feat/modedisp1 --prompt-file "$TEST_TMP/prompt" --timeout 40s) > "$TEST_TMP/mode1.out" 2> "$TEST_TMP/mode1.err" &
 mode1=$!
 for i in {1..400}; do [ -e "$T_ROOT/mode-lock/autopilot-ticket-$TASK.lock" ] && break; kill -0 "$mode1" 2>/dev/null || break; sleep .1; done
 lock_created=0
@@ -320,7 +320,7 @@ if [ "$lock_created" -ne 1 ]; then echo 'FAIL mode-path control: mutated copy ne
 rm -f "$T_ROOT/mode-lock/autopilot-ticket-$TASK.lock" "$T_ROOT/mode-lock/autopilot-ticket-$TASK.lock.meta"
 rm -f "$TEST_TMP/repo/.git/refs/heads/feat/modedisp1" 2>/dev/null \
   || git -C "$TEST_TMP/repo" branch -D feat/modedisp1 >/dev/null 2>&1 || true
-(cd "$TEST_TMP/repo" && AUTOPILOT_TICKET_LOCK_DIR="$T_ROOT/mode-lock" AUTOPILOT_FLEET_TASK="$TASK" timeout 45 "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner grok --pin-reason test --model grok-4.5 --effort high --grok-bin "$TEST_TMP/runner" --branch feat/shippedmode --prompt-file "$TEST_TMP/prompt" --timeout 40s) > "$TEST_TMP/shippedmode.out" 2> "$TEST_TMP/shippedmode.err"
+(cd "$TEST_TMP/repo" && AUTOPILOT_TICKET_LOCK_DIR="$T_ROOT/mode-lock" AUTOPILOT_FLEET_TASK="$TASK" timeout 45 "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner grok --pin-reason test --model grok-4.5 --effort high --grok-bin "$TEST_TMP/runner" --branch feat/shippedmode --prompt-file "$TEST_TMP/prompt" --timeout 40s) > "$TEST_TMP/shippedmode.out" 2> "$TEST_TMP/shippedmode.err"
 shippedmode_rc=$?
 rm -f "$tlmode_copy"
 [ "$shippedmode_rc" = 2 ] || { echo "FAIL shipped mode check: exit $shippedmode_rc, expected 2" >&2; cat "$TEST_TMP/shippedmode.out" "$TEST_TMP/shippedmode.err" >&2; kill "$first" 2>/dev/null || true; exit 1; }
@@ -333,11 +333,11 @@ if [ -e "$T_ROOT/mode-lock/autopilot-ticket-$TASK.lock" ]; then echo 'FAIL shipp
 # next dispatcher must too. Run two dispatchers against the same 2700 dir; the first takes the
 # lock, the second must report lane_busy (proof the dir passed validation and the lock works).
 mkdir -p "$T_ROOT/setgid-lock"; chmod 2700 "$T_ROOT/setgid-lock"
-(cd "$TEST_TMP/repo" && AUTOPILOT_TICKET_LOCK_DIR="$T_ROOT/setgid-lock" AUTOPILOT_FLEET_TASK="$TASK" timeout 45 "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner grok --pin-reason test --model grok-4.5 --effort high --grok-bin "$TEST_TMP/runner" --branch feat/setgid --prompt-file "$TEST_TMP/prompt" --timeout 40s) > "$TEST_TMP/setgid1.out" 2> "$TEST_TMP/setgid1.err" &
+(cd "$TEST_TMP/repo" && AUTOPILOT_TICKET_LOCK_DIR="$T_ROOT/setgid-lock" AUTOPILOT_FLEET_TASK="$TASK" timeout 45 "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner grok --pin-reason test --model grok-4.5 --effort high --grok-bin "$TEST_TMP/runner" --branch feat/setgid --prompt-file "$TEST_TMP/prompt" --timeout 40s) > "$TEST_TMP/setgid1.out" 2> "$TEST_TMP/setgid1.err" &
 setgid1=$!
 for i in {1..200}; do [ "$(wc -l < "$TEST_TMP/started" 2>/dev/null || printf 0)" -ge 5 ] && break; kill -0 "$setgid1" 2>/dev/null || break; sleep .1; done
 if kill -0 "$setgid1" 2>/dev/null; then
-  (cd "$TEST_TMP/repo" && AUTOPILOT_TICKET_LOCK_DIR="$T_ROOT/setgid-lock" AUTOPILOT_FLEET_TASK="$TASK" timeout 45 "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner grok --pin-reason test --model grok-4.5 --effort high --grok-bin "$TEST_TMP/runner" --branch feat/setgid2 --prompt-file "$TEST_TMP/prompt" --timeout 40s) > "$TEST_TMP/setgid2.out" 2> "$TEST_TMP/setgid2.err" &
+  (cd "$TEST_TMP/repo" && AUTOPILOT_TICKET_LOCK_DIR="$T_ROOT/setgid-lock" AUTOPILOT_FLEET_TASK="$TASK" timeout 45 "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner grok --pin-reason test --model grok-4.5 --effort high --grok-bin "$TEST_TMP/runner" --branch feat/setgid2 --prompt-file "$TEST_TMP/prompt" --timeout 40s) > "$TEST_TMP/setgid2.out" 2> "$TEST_TMP/setgid2.err" &
   setgid2=$!
   for i in {1..100}; do kill -0 "$setgid2" 2>/dev/null || break; sleep .1; done
   if kill -0 "$setgid2" 2>/dev/null; then echo 'FAIL setgid case: second dispatcher hung' >&2; kill "$setgid2" "$setgid1" "$first" 2>/dev/null || true; exit 1; fi

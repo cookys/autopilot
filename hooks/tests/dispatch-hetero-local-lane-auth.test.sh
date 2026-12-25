@@ -236,7 +236,7 @@ run_local() {
     UPSTREAM_LANE_FILE_TOKEN_FILE="$TEST_TMP/gw-lane-file-token" \
     LOCAL_LANE_EXPECT_FILE="$TEST_TMP/expect-token" \
     "$@" \
-    "$REAL_SCRIPT" --no-verify-tip --context-window off --runner local --allow-parallel --pin-reason "test fixture" \
+    "$REAL_SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner local --allow-parallel --pin-reason "test fixture" \
     --model mini --worktree-parent "$LANE_WTS" \
     --branch "$branch" --prompt-file "$PROMPT")
 }
@@ -313,7 +313,7 @@ OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" \
   LOCAL_LANE_EXPECT_FILE="$TEST_TMP/expect-token" \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL=http://127.0.0.1:9 \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN="$FIXTURE_TOKEN" \
-  "$REAL_SCRIPT" --no-verify-tip --context-window off --runner local --allow-parallel --pin-reason "test fixture" \
+  "$REAL_SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner local --allow-parallel --pin-reason "test fixture" \
   --endpoint qwen_local --model mini --worktree-parent "$LANE_WTS" \
   --branch feat/lane-direct --prompt-file "$PROMPT" 2>"$TEST_TMP/lane-direct.err")"; EXIT=$?
 [ "$EXIT" -eq 0 ] || printf 'direct diagnostic: %s\n%s\n' "$OUT" "$(cat "$TEST_TMP/lane-direct.err")" >&2
@@ -351,7 +351,7 @@ OUT="$(cd "$SBX" && env -u FLEET_ADDRESS PATH="$TEST_TMP/bin:$PATH" \
   LOCAL_LANE_EXPECT_FILE="$TEST_TMP/expect-token" \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL=http://127.0.0.1:9 \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN="$FIXTURE_TOKEN" \
-  "$REAL_SCRIPT" --no-verify-tip --context-window off --runner local --allow-parallel --pin-reason "test fixture" \
+  "$REAL_SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner local --allow-parallel --pin-reason "test fixture" \
   --model mini --worktree-parent "$LANE_WTS" \
   --branch feat/lane-clean --prompt-file "$PROMPT" 2>"$TEST_TMP/lane-clean.err")"; EXIT=$?
 [ "$EXIT" -eq 0 ] || printf 'clean diagnostic: %s\n%s\n' "$OUT" "$(cat "$TEST_TMP/lane-clean.err")" >&2
@@ -386,7 +386,7 @@ OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" \
   AUTOPILOT_LOCAL_GATEWAY_HOSTS=127.0.0.1 \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL=http://127.0.0.1:9 \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN="$FIXTURE_TOKEN" \
-  "$REAL_SCRIPT" --no-verify-tip --context-window off --runner local --allow-parallel --pin-reason "test fixture" \
+  "$REAL_SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner local --allow-parallel --pin-reason "test fixture" \
   --model mini --worktree-parent "$LANE_WTS" \
   --branch feat/lane-brief --prompt-file "$TEST_TMP/prompt-lane.txt" 2>"$TEST_TMP/lane-brief.err")"; EXIT=$?
 [ "$EXIT" -eq 0 ] || printf 'brief-lane diagnostic: %s\n%s\n' "$OUT" "$(cat "$TEST_TMP/lane-brief.err")" >&2
@@ -404,7 +404,7 @@ OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" \
   AUTOPILOT_LANE=env-lane \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL=http://127.0.0.1:9 \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN="$FIXTURE_TOKEN" \
-  "$REAL_SCRIPT" --no-verify-tip --context-window off --runner local --allow-parallel --pin-reason "test fixture" \
+  "$REAL_SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner local --allow-parallel --pin-reason "test fixture" \
   --model mini --worktree-parent "$LANE_WTS" \
   --branch feat/lane-env-wins --prompt-file "$TEST_TMP/prompt-lane.txt" 2>"$TEST_TMP/lane-env-wins.err")"; EXIT=$?
 assert_eq "$EXIT" "0" "env lane over brief dispatch exits 0"
@@ -423,7 +423,7 @@ OUT="$(cd "$SBX" && env -u FLEET_ADDRESS PATH="$TEST_TMP/bin:$PATH" \
   AUTOPILOT_LOCAL_GATEWAY_HOSTS=127.0.0.1 \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL=http://127.0.0.1:9 \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN="$FIXTURE_TOKEN" \
-  "$REAL_SCRIPT" --no-verify-tip --context-window off --runner local --allow-parallel --pin-reason "test fixture" \
+  "$REAL_SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner local --allow-parallel --pin-reason "test fixture" \
   --model mini --worktree-parent "$LANE_WTS" \
   --branch feat/lane-no-header-lane --prompt-file "$TEST_TMP/prompt-no-header-lane.txt" 2>"$TEST_TMP/lane-no-header-lane.err")"; EXIT=$?
 assert_eq "$EXIT" "0" "no header Lane line dispatch exits 0"
@@ -438,7 +438,7 @@ OUT="$(cd "$SBX" && env -u FLEET_ADDRESS PATH="$TEST_TMP/bin:$PATH" \
   AUTOPILOT_LOCAL_GATEWAY_HOSTS=127.0.0.1 \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL=http://127.0.0.1:9 \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN="$FIXTURE_TOKEN" \
-  "$REAL_SCRIPT" --no-verify-tip --context-window off --runner local --allow-parallel --pin-reason "test fixture" \
+  "$REAL_SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner local --allow-parallel --pin-reason "test fixture" \
   --model mini --worktree-parent "$LANE_WTS" \
   --branch feat/lane-blank-first --prompt-file "$TEST_TMP/prompt-blank-then-lane.txt" 2>"$TEST_TMP/lane-blank-first.err")"; EXIT=$?
 assert_eq "$EXIT" "0" "blank-first-line brief dispatch exits 0"
@@ -456,7 +456,7 @@ OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" \
   AUTOPILOT_LOCAL_GATEWAY_HOSTS=127.0.0.1 \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL=http://127.0.0.1:9 \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN="$FIXTURE_TOKEN" \
-  "$REAL_SCRIPT" --no-verify-tip --context-window off --runner local --allow-parallel --pin-reason "test fixture" \
+  "$REAL_SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner local --allow-parallel --pin-reason "test fixture" \
   --model mini --worktree-parent "$LANE_WTS" \
   --branch feat/lane-empty-brief --prompt-file "$TEST_TMP/prompt-empty-lane.txt" 2>"$TEST_TMP/lane-empty-brief.err")"; EXIT=$?
 [ "$EXIT" -eq 2 ] || printf 'empty-brief diagnostic: %s\n%s\n' "$OUT" "$(cat "$TEST_TMP/lane-empty-brief.err")" >&2
@@ -474,7 +474,7 @@ OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" \
   AUTOPILOT_LOCAL_GATEWAY_HOSTS=127.0.0.1 \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL=http://127.0.0.1:9 \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN="$FIXTURE_TOKEN" \
-  "$REAL_SCRIPT" --no-verify-tip --context-window off --runner local --allow-parallel --pin-reason "test fixture" \
+  "$REAL_SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner local --allow-parallel --pin-reason "test fixture" \
   --model mini --worktree-parent "$LANE_WTS" \
   --branch feat/lane-cr-brief --prompt-file "$TEST_TMP/prompt-cr-lane.txt" 2>"$TEST_TMP/lane-cr-brief.err")"; EXIT=$?
 [ "$EXIT" -eq 2 ] || printf 'cr-brief diagnostic: %s\n%s\n' "$OUT" "$(cat "$TEST_TMP/lane-cr-brief.err")" >&2
@@ -494,7 +494,7 @@ OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" \
   AUTOPILOT_LOCAL_GATEWAY_HOSTS=127.0.0.1 \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL=http://127.0.0.1:9 \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN="$FIXTURE_TOKEN" \
-  "$REAL_SCRIPT" --no-verify-tip --context-window off --runner local --allow-parallel --pin-reason "test fixture" \
+  "$REAL_SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner local --allow-parallel --pin-reason "test fixture" \
   --model mini --worktree-parent "$LANE_WTS" \
   --branch feat/lane-crlf-blank --prompt-file "$TEST_TMP/prompt-crlf-blank-lane.txt" 2>"$TEST_TMP/lane-crlf-blank.err")"; EXIT=$?
 [ "$EXIT" -eq 0 ] || printf 'crlf-blank diagnostic: %s\n%s\n' "$OUT" "$(cat "$TEST_TMP/lane-crlf-blank.err")" >&2
@@ -514,7 +514,7 @@ OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" \
   AUTOPILOT_LOCAL_GATEWAY_HOSTS=127.0.0.1 \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL=http://127.0.0.1:9 \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN="$FIXTURE_TOKEN" \
-  "$REAL_SCRIPT" --no-verify-tip --context-window off --runner local --allow-parallel --pin-reason "test fixture" \
+  "$REAL_SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner local --allow-parallel --pin-reason "test fixture" \
   --model mini --worktree-parent "$LANE_WTS" \
   --branch feat/lane-unterminated-cr --prompt-file "$TEST_TMP/prompt-unterminated-cr-lane.txt" 2>"$TEST_TMP/lane-unterminated-cr.err")"; EXIT=$?
 [ "$EXIT" -eq 2 ] || printf 'unterminated-cr diagnostic: %s\n%s\n' "$OUT" "$(cat "$TEST_TMP/lane-unterminated-cr.err")" >&2
@@ -528,7 +528,7 @@ OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" \
   AUTOPILOT_GATEWAY_TOKEN_DIR="$TEST_TMP/no-gw-tokens" \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL=http://127.0.0.1:9 \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN="$FIXTURE_TOKEN" \
-  "$REAL_SCRIPT" --no-verify-tip --context-window off --runner local --allow-parallel --pin-reason "test fixture" \
+  "$REAL_SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner local --allow-parallel --pin-reason "test fixture" \
   --model mini --worktree-parent "$LANE_WTS" \
   --branch feat/lane-quota --prompt-file "$PROMPT" 2>"$TEST_TMP/lane-quota.err")"; EXIT=$?
 assert_eq "$EXIT" "1" "quota 429 keeps engine_unavailable exit 1"
@@ -544,7 +544,7 @@ OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" \
   AUTOPILOT_GATEWAY_TOKEN_DIR="$TEST_TMP/no-gw-tokens" \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL=http://127.0.0.1:9 \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN="$FIXTURE_TOKEN" \
-  "$REAL_SCRIPT" --no-verify-tip --context-window off --runner local --allow-parallel --pin-reason "test fixture" \
+  "$REAL_SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner local --allow-parallel --pin-reason "test fixture" \
   --model mini --worktree-parent "$LANE_WTS" \
   --branch feat/lane-down --prompt-file "$PROMPT" 2>"$TEST_TMP/lane-down.err")"; EXIT=$?
 assert_eq "$EXIT" "1" "other 429 keeps exit 1"

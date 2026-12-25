@@ -43,7 +43,7 @@ jget() { printf '%s' "$J" | node -e 'let s="";process.stdin.on("data",x=>s+=x);p
 run_case() { # <brief text> [dispatcher args...]
   printf '%s\n' "$1" > "$PROMPT"; shift
   EXIT=0
-  OUT="$(cd "$SBX" && "${CASE_SCRIPT:-$SCRIPT}" --branch fix/sparse-test --prompt-file "$PROMPT" --agy-bin "$STUB" --runner agy --pin-reason fixture --no-verify-tip "$@" 2>&1)" || EXIT=$?
+  OUT="$(cd "$SBX" && "${CASE_SCRIPT:-$SCRIPT}" --branch fix/sparse-test --prompt-file "$PROMPT" --agy-bin "$STUB" --runner agy --pin-reason fixture --no-verify-tip --no-verify-reason test-stub-scores-own-output "$@" 2>&1)" || EXIT=$?
   J="$(printf '%s\n' "$OUT" | grep '^{' | tail -n 1)"
 }
 committed() { git -C "$SBX" show "$(jget commit):$1" 2>/dev/null; }

@@ -493,7 +493,7 @@ _mpid=$!
 RC=0
 DOUT="$(cd "$R" && timeout 90 env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
     STUB_BOUNDARY_FIFO="$DFIFO" PATH="$DBIN:$PATH" \
-    "$DISPATCH_SH" --no-verify-tip --runner cc-shim --pin-reason "test fixture" --model MiniMax-M3 \
+    "$DISPATCH_SH" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner cc-shim --pin-reason "test fixture" --model MiniMax-M3 \
     --endpoint glm \
     --prompt-file "$DPROMPT" --context-window off --branch "feat/detach-boundary-$RANDOM$RANDOM" \
     --worktree-parent "$D/wts" --sandbox off \
@@ -538,7 +538,7 @@ run_detach_round() { # <dispatch-script> <record-file> <stderr-file>; sets DETAC
   DETACH_OUT="$( umask 0002; cd "$R" && timeout 90 env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
     MV_RECORD_FILE="$2" PATH="$MVBIN:$DBIN:$PATH" \
     ANTHROPIC_AUTH_TOKEN="$DETACH_BEARER" AUTOPILOT_ENDPOINT_GLM_TOKEN="$DETACH_BEARER" \
-    "$script" --no-verify-tip --runner cc-shim --pin-reason "test fixture" --model MiniMax-M3 \
+    "$script" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner cc-shim --pin-reason "test fixture" --model MiniMax-M3 \
     --endpoint glm \
     --prompt-file "$DPROMPT" --context-window off --branch "feat/detach-mv-$RANDOM$RANDOM" \
     --worktree-parent "$D/wts" --sandbox off \

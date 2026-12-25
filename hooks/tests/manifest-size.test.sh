@@ -82,7 +82,7 @@ run_hetero() { # <runs-dir> <brief> <receipt-out-file> [env-assignments -- extra
   done
   mkdir -p "$runs"
   ( cd "$SBX" && timeout 60 env AUTOPILOT_DISPATCH_RUNS_DIR="$runs" "${envs[@]}" "$HETERO" \
-      --no-verify-tip --runner grok --model grok-4.5 --effort high --grok-bin "$GROK_STUB" \
+      --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner grok --model grok-4.5 --effort high --grok-bin "$GROK_STUB" \
       --branch "feat/msize-$RANDOM" --prompt-file "$pf" "${flags[@]}" >"$rec" 2>/dev/null ) || true
 }
 

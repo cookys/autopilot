@@ -38,7 +38,9 @@
 #                                 #   protocol.md so the hand's dispatch-hetero.sh
 #                                 #   receives it. Omit both this and --no-verify-tip
 #                                 #   to leave tip-verify source resolution to the hand.
-#       [--no-verify-tip]         # forwarded the same way. Mutually exclusive with
+#       [--no-verify-tip]         # forwarded the same way, with a fixed
+#                                 #   --no-verify-reason (dispatch-hetero refuses
+#                                 #   a skip without one). Mutually exclusive with
 #                                 #   --verify-cmd. Not accepted on --resume (the
 #                                 #   protocol was already written).
 #       [--keep]                  # retain the worktree on success too
@@ -245,7 +247,10 @@ done
 unset _vc
 VERIFY_FORWARD=""
 if [ "$NO_VERIFY_TIP" -eq 1 ]; then
-  VERIFY_FORWARD="--no-verify-tip"
+  # dispatch-hetero refuses a skip without a stated why (01MAKQK7M6B8X0KF897WM3HM6Q):
+  # the foreman's protocol review is the gate that scores the work instead. The
+  # reason is single-quoted: the slot lands in the hand's shell command line.
+  VERIFY_FORWARD="--no-verify-tip --no-verify-reason 'foreman protocol review scores its own output'"
 elif [ "${#VERIFY_CMDS[@]}" -gt 0 ]; then
   for _vc in "${VERIFY_CMDS[@]}"; do
     VERIFY_FORWARD+=" --verify-cmd $(printf '%q' "$_vc")"

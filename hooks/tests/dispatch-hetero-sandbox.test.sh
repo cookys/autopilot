@@ -222,7 +222,7 @@ run_case() {
   RC=0
   OUT="$(cd "${RUN_REPO:-$SBX}" && timeout 90 env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
       STUB_PARENT_TARGET="$tgt" PATH="$BINDIR:$PATH" \
-      "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner cc-shim --pin-reason "test fixture" --model MiniMax-M3 \
+      "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner cc-shim --pin-reason "test fixture" --model MiniMax-M3 \
       --prompt-file "$PROMPT" --context-window off --branch "$branch" \
       ${sbx_args[@]+"${sbx_args[@]}"} "$@" 2>"$TEST_TMP/stderr")" || RC=$?
 }
@@ -313,7 +313,7 @@ rm -f "$SENTINEL"
 RC=0
 OUT="$(cd "$SBX" && timeout 90 env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
     STUB_SENTINEL="$SENTINEL" PATH="$BINDIR:$PATH" \
-    "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner cc-shim --pin-reason "test fixture" --model qwen-local \
+    "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner cc-shim --pin-reason "test fixture" --model qwen-local \
     --endpoint qwen_local \
     --prompt-file "$PROMPT" --context-window off \
     --branch "feat/local-a-$RANDOM$RANDOM" 2>"$TEST_TMP/stderr-a")" || RC=$?
@@ -325,7 +325,7 @@ rm -f "$SENTINEL"
 RC=0
 OUT="$(cd "$SBX" && timeout 90 env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
     STUB_SENTINEL="$SENTINEL" PATH="$BINDIR:$PATH" \
-    "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner auto --pin-reason "test fixture" --model qwen-local \
+    "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner auto --pin-reason "test fixture" --model qwen-local \
     --endpoint qwen_local \
     --prompt-file "$PROMPT" --context-window off \
     --branch "feat/local-auto-$RANDOM$RANDOM" 2>"$TEST_TMP/stderr-a-auto")" || RC=$?
@@ -336,7 +336,7 @@ rm -f "$SENTINEL"
 RC=0
 OUT="$(cd "$SBX" && timeout 90 env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
     STUB_SENTINEL="$SENTINEL" PATH="$BINDIR:$PATH" \
-    "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner cc-shim --pin-reason "test fixture" --model qwen-local \
+    "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner cc-shim --pin-reason "test fixture" --model qwen-local \
     --endpoint=qwen_local \
     --prompt-file "$PROMPT" --context-window off \
     --branch "feat/local-eq-$RANDOM$RANDOM" 2>"$TEST_TMP/stderr-a-eq")" || RC=$?
@@ -347,7 +347,7 @@ rm -f "$SENTINEL"
 RC=0
 OUT="$(cd "$SBX" && timeout 90 env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
     STUB_SENTINEL="$SENTINEL" PATH="$BINDIR:$PATH" \
-    "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner auto --pin-reason "test fixture" --model qwen-local \
+    "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner auto --pin-reason "test fixture" --model qwen-local \
     --endpoint glm --endpoint=qwen_local \
     --prompt-file "$PROMPT" --context-window off \
     --branch "feat/local-eq-last-$RANDOM$RANDOM" 2>"$TEST_TMP/stderr-a-eq-last")" || RC=$?
@@ -359,7 +359,7 @@ rm -f "$SENTINEL"
 RC=0
 OUT="$(cd "$SBX" && timeout 90 env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
     STUB_SENTINEL="$SENTINEL" PATH="$BINDIR:$PATH" \
-    "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner cc-shim --pin-reason "test fixture" --model qwen-local \
+    "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner cc-shim --pin-reason "test fixture" --model qwen-local \
     --endpoint QWEN_LOCAL \
     --prompt-file "$PROMPT" --context-window off \
     --branch "feat/local-case-$RANDOM$RANDOM" 2>"$TEST_TMP/stderr-a-case")" || RC=$?
@@ -370,7 +370,7 @@ rm -f "$SENTINEL"
 RC=0
 OUT="$(cd "$SBX" && timeout 90 env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
     STUB_SENTINEL="$SENTINEL" PATH="$BINDIR:$PATH" \
-    "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner auto --pin-reason "test fixture" --model qwen-local \
+    "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner auto --pin-reason "test fixture" --model qwen-local \
     --endpoint=Qwen_Local \
     --prompt-file "$PROMPT" --context-window off \
     --branch "feat/local-case-eq-$RANDOM$RANDOM" 2>"$TEST_TMP/stderr-a-case-eq")" || RC=$?
@@ -381,7 +381,7 @@ rm -f "$SENTINEL"
 RC=0
 OUT="$(cd "$SBX" && timeout 90 env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
     STUB_SENTINEL="$SENTINEL" PATH="$BINDIR:$PATH" \
-    "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner cc-shim --pin-reason "test fixture" --model MiniMax-M3 \
+    "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner cc-shim --pin-reason "test fixture" --model MiniMax-M3 \
     --endpoint glm \
     --prompt-file "$PROMPT" --context-window off \
     --branch "feat/local-c-$RANDOM$RANDOM" 2>"$TEST_TMP/stderr-c")" || RC=$?
@@ -487,7 +487,7 @@ OUT="$(cd "$SBX" && timeout 90 env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
     ANTHROPIC_BASE_URL="$CCSHIM_SECRET_URL" ANTHROPIC_AUTH_TOKEN="$CCSHIM_SECRET_TOKEN" \
     AUTOPILOT_ENDPOINT_GLM_URL="$CCSHIM_SECRET_URL" AUTOPILOT_ENDPOINT_GLM_TOKEN="$CCSHIM_SECRET_TOKEN" \
     PATH="$ENVDROP_BIN:$BINDIR:$PATH" \
-    "$PRE_ENVDROP/scripts/dispatch-hetero.sh" --no-verify-tip --runner cc-shim --pin-reason "test fixture" --model MiniMax-M3 \
+    "$PRE_ENVDROP/scripts/dispatch-hetero.sh" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner cc-shim --pin-reason "test fixture" --model MiniMax-M3 \
     --endpoint glm --prompt-file "$PROMPT" --context-window off \
     --branch "$FRED_BRANCH" 2>"$TEST_TMP/stderr-f-red")" || RC=$?
 eq "yes" "$([ -e "$SENTINEL" ] && echo yes || echo no)" "(f-red) negative control: without the load and probe, fake claude spawned under env-clearing prefix"
@@ -516,7 +516,7 @@ OUT="$(cd "$SBX" && timeout 90 env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
     ANTHROPIC_BASE_URL="$CCSHIM_SECRET_URL" ANTHROPIC_AUTH_TOKEN="$CCSHIM_SECRET_TOKEN" \
     AUTOPILOT_ENDPOINT_GLM_URL="$CCSHIM_SECRET_URL" AUTOPILOT_ENDPOINT_GLM_TOKEN="$CCSHIM_SECRET_TOKEN" \
     PATH="$ENVDROP_BIN:$BINDIR:$PATH" \
-    "$MUT_NO_PROBE/scripts/dispatch-hetero.sh" --no-verify-tip --runner cc-shim --pin-reason "test fixture" --model MiniMax-M3 \
+    "$MUT_NO_PROBE/scripts/dispatch-hetero.sh" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner cc-shim --pin-reason "test fixture" --model MiniMax-M3 \
     --endpoint glm --prompt-file "$PROMPT" --context-window off \
     --branch "$B2_BRANCH" 2>"$TEST_TMP/stderr-b2")" || RC=$?
 eq "no" "$([ -e "$SENTINEL" ] && echo yes || echo no)" "(b2) MUT_NO_PROBE: fake claude never spawned"
@@ -545,7 +545,7 @@ OUT="$(cd "$SBX" && timeout 90 env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
     ANTHROPIC_BASE_URL="$CCSHIM_SECRET_URL" ANTHROPIC_AUTH_TOKEN="$CCSHIM_SECRET_TOKEN" \
     AUTOPILOT_ENDPOINT_GLM_URL="$CCSHIM_SECRET_URL" AUTOPILOT_ENDPOINT_GLM_TOKEN="$CCSHIM_SECRET_TOKEN" \
     PATH="$ENVDROP_BIN:$BINDIR:$PATH" \
-    "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner cc-shim --pin-reason "test fixture" --model MiniMax-M3 \
+    "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner cc-shim --pin-reason "test fixture" --model MiniMax-M3 \
     --endpoint glm --prompt-file "$PROMPT" --context-window off \
     --branch "$F_BRANCH" 2>"$TEST_TMP/stderr-f")" || RC=$?
 eq 0 "$RC" "(b) cc-shim env file survives an env-clearing prefix (rc=$RC stderr=$(tail -c 400 "$TEST_TMP/stderr-f" 2>/dev/null))"
@@ -624,7 +624,7 @@ OUT="$(cd "$SBX" && timeout 90 env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
     ANTHROPIC_BASE_URL="$UPSTREAM_URL" ANTHROPIC_AUTH_TOKEN="$CCSHIM_SECRET_TOKEN" \
     AUTOPILOT_ENDPOINT_GLM_URL="$UPSTREAM_URL" AUTOPILOT_ENDPOINT_GLM_TOKEN="$CCSHIM_SECRET_TOKEN" \
     PATH="$ENVDROP_BIN:$BINDIR:$PATH" \
-    "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner cc-shim --pin-reason "test fixture" --model MiniMax-M3 \
+    "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner cc-shim --pin-reason "test fixture" --model MiniMax-M3 \
     --endpoint glm --prompt-file "$PROMPT" --context-window off \
     --branch "$B3_BRANCH" 2>"$TEST_TMP/stderr-b3")" || RC=$?
 kill "$UPSTREAM_PID" 2>/dev/null || true
@@ -640,7 +640,7 @@ RC=0
 OUT="$(cd "$SBX" && timeout 90 env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
     WORKER_MOUNT_FORCE_MODE=refuse STUB_SENTINEL="$SENTINEL" \
     PATH="$BINDIR:$PATH" \
-    "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner cc-shim --pin-reason "test fixture" --model MiniMax-M3 \
+    "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner cc-shim --pin-reason "test fixture" --model MiniMax-M3 \
     --endpoint glm --prompt-file "$PROMPT" --context-window off \
     --branch "$C_BRANCH" 2>"$TEST_TMP/stderr-c-mount")" || RC=$?
 case "$(cat "$TEST_TMP/stderr-c-mount")" in
@@ -727,7 +727,7 @@ boundary_case() {
   OUT="$(cd "${RUN_REPO:-$SBX}" && timeout 90 env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
       STUB_BOUNDARY_FIFO="$BFIFO" PATH="$BINDIR:$PATH" \
       ${seam_args[@]+"${seam_args[@]}"} \
-      "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner cc-shim --pin-reason "test fixture" --model MiniMax-M3 \
+      "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner cc-shim --pin-reason "test fixture" --model MiniMax-M3 \
       --prompt-file "$PROMPT" --context-window off --branch "feat/bwarn-$RANDOM$RANDOM" \
       --worktree-parent "$WTPARENT" --sandbox "$sandbox" "$@" 2>"$TEST_TMP/stderr")" || RC=$?
   wait "$mpid" 2>/dev/null || true
@@ -797,7 +797,7 @@ rm -f "$SENTINEL"
 RC=0
 OUT="$(cd "$SBX" && timeout 90 env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
     STUB_SENTINEL="$SENTINEL" PATH="$BINDIR:$PATH" \
-    "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner cc-shim --pin-reason "test fixture" --model qwen-local \
+    "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner cc-shim --pin-reason "test fixture" --model qwen-local \
     --endpoint qwen_local --sandbox bwrap --worktree-parent "$WTPARENT" \
     --prompt-file "$PROMPT" --context-window off \
     --branch "feat/local-b-$RANDOM$RANDOM" 2>"$TEST_TMP/stderr-b")" || RC=$?
@@ -813,7 +813,7 @@ rm -f "$SENTINEL"
 RC=0
 OUT="$(cd "$SBX" && timeout 90 env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
     STUB_SENTINEL="$SENTINEL" PATH="$BINDIR:$PATH" \
-    "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner auto --pin-reason "test fixture" --model qwen-local \
+    "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner auto --pin-reason "test fixture" --model qwen-local \
     --endpoint qwen_local --sandbox bwrap --worktree-parent "$WTPARENT" \
     --prompt-file "$PROMPT" --context-window off \
     --branch "feat/local-b-auto-$RANDOM$RANDOM" 2>"$TEST_TMP/stderr-b-auto")" || RC=$?
@@ -1094,7 +1094,7 @@ for d in "${_pdirs[@]}"; do
 done
 RC=0
 OUT="$(cd "$SBX" && PATH="$NOBW:$BINDIR" env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
-    "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner cc-shim --pin-reason "test fixture" --model MiniMax-M3 --prompt-file "$PROMPT" \
+    "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner cc-shim --pin-reason "test fixture" --model MiniMax-M3 --prompt-file "$PROMPT" \
     --context-window off --branch "feat/sbx-nobwrap" --sandbox bwrap --worktree-parent "$WTPARENT" 2>"$TEST_TMP/stderr")" || RC=$?
 eq '"precondition_failed"' "$(status_of)" "no-bwrap: fails closed with precondition_failed (rc=$RC, stderr: $(tail -c 200 "$TEST_TMP/stderr"))"
 case "$(printf '%s' "$OUT" | result_json | jfield error)" in
@@ -1109,7 +1109,7 @@ BADBW="$TEST_TMP/badbwrap-bin"; mkdir -p "$BADBW"
 printf '#!/bin/sh\necho "bwrap: No permissions to create new namespace" >&2\nexit 1\n' > "$BADBW/bwrap"; chmod +x "$BADBW/bwrap"
 RC=0
 OUT="$(cd "$SBX" && STUB_PARENT_TARGET="" PATH="$BADBW:$BINDIR:$PATH" env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
-    "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner cc-shim --pin-reason "test fixture" --model MiniMax-M3 --prompt-file "$PROMPT" \
+    "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner cc-shim --pin-reason "test fixture" --model MiniMax-M3 --prompt-file "$PROMPT" \
     --context-window off --branch "feat/sbx-badbwrap" --sandbox bwrap --worktree-parent "$WTPARENT" 2>"$TEST_TMP/stderr")" || RC=$?
 eq '"precondition_failed"' "$(status_of)" "bad-bwrap: a bwrap that cannot start fails closed (rc=$RC)"
 case "$(printf '%s' "$OUT" | result_json | jfield error)" in
@@ -1120,7 +1120,7 @@ esac
 # ---- other runners and bad values are refused, never ignored
 RC=0
 OUT="$(cd "$SBX" && PATH="$BINDIR:$PATH" env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
-    "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner codex --pin-reason "test fixture" --model gpt-x --prompt-file "$PROMPT" \
+    "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner codex --pin-reason "test fixture" --model gpt-x --prompt-file "$PROMPT" \
     --context-window off --branch "feat/sbx-codex" --sandbox bwrap 2>"$TEST_TMP/stderr")" || RC=$?
 eq '"precondition_failed"' "$(status_of)" "runner: --sandbox bwrap with a non-cc-shim runner is refused (rc=$RC)"
 

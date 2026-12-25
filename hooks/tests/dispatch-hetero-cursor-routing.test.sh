@@ -102,7 +102,7 @@ run_guard_case() {
   local suffix="$1" model="$2"
   ( cd "$SBX" && PATH="$POISON_PATH" \
     AUTOPILOT_SESSION_MODE_DIR="$EMPTY_SESSION_MODE_DIR" \
-    "$SCRIPT" --no-verify-tip --branch "t-cursor-guard-$suffix" --prompt-file "$PROMPT" \
+    "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch "t-cursor-guard-$suffix" --prompt-file "$PROMPT" \
     --runner auto --pin-reason "test fixture" --model "$model" 2>&1 )
 }
 
@@ -181,7 +181,7 @@ assert_not_contains "$OUT" '"runner": "agy"' \
 # BEFORE runner resolution — here, a missing --branch — must ALSO emit
 # runner: unresolved. Proves the fix is general, not cursor-special-cased.
 OUT="$(cd "$SBX" && PATH="$POISON_PATH" AUTOPILOT_SESSION_MODE_DIR="$EMPTY_SESSION_MODE_DIR" \
-  "$SCRIPT" --no-verify-tip --prompt-file "$PROMPT" --runner auto --pin-reason "test fixture" --model gpt-5.3-codex-low 2>&1)"; EXIT=$?
+  "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --prompt-file "$PROMPT" --runner auto --pin-reason "test fixture" --model gpt-5.3-codex-low 2>&1)"; EXIT=$?
 assert_eq "2" "$EXIT" "missing --branch → exit 2"
 assert_contains "$OUT" "--branch is required" "missing --branch precondition message"
 assert_contains "$OUT" '"runner": "unresolved"' \
@@ -223,7 +223,7 @@ else
 fi
 UNRESOLVABLE_CODEX_BIN="codex-definitely-not-installed-9f3c7a1b"
 OUT="$(cd "$SBX" && PATH="$POISON_PATH" AUTOPILOT_SESSION_MODE_DIR="$EMPTY_SESSION_MODE_DIR" \
-  "$SCRIPT" --no-verify-tip --branch t-cursor-guard-non-over-capture --prompt-file "$PROMPT" \
+  "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch t-cursor-guard-non-over-capture --prompt-file "$PROMPT" \
   --runner auto --pin-reason "test fixture" --model gpt-5.2 --codex-bin "$UNRESOLVABLE_CODEX_BIN" 2>&1)"; EXIT=$?
 printf '%s\n' "$OUT" >> "$FULL_LOG"
 assert_eq "2" "$EXIT" "auto + gpt-5.2 → exit 2 (codex precondition, not the cursor guard)"
@@ -273,7 +273,7 @@ fi
 # 7. Negative: --cursor-fast with a non-cursor runner → die_precondition.
 # ---------------------------------------------------------------------------
 OUT="$(cd "$SBX" && PATH="$POISON_PATH" AUTOPILOT_SESSION_MODE_DIR="$EMPTY_SESSION_MODE_DIR" \
-  "$SCRIPT" --no-verify-tip --branch t-cursor-fast-wrong-runner --prompt-file "$PROMPT" \
+  "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch t-cursor-fast-wrong-runner --prompt-file "$PROMPT" \
   --runner grok --pin-reason "test fixture" --model grok-4.5 --cursor-fast 2>&1)"; EXIT=$?
 assert_eq "2" "$EXIT" "--cursor-fast with --runner grok → exit 2"
 assert_contains "$OUT" "--cursor-fast applies only to --runner cursor" \
@@ -283,7 +283,7 @@ assert_contains "$OUT" "--cursor-fast applies only to --runner cursor" \
 # 8. Negative: broker model + legacy --cursor-fast → die_precondition.
 # ---------------------------------------------------------------------------
 OUT="$(cd "$SBX" && PATH="$POISON_PATH" AUTOPILOT_SESSION_MODE_DIR="$EMPTY_SESSION_MODE_DIR" \
-  "$SCRIPT" --no-verify-tip --branch t-cursor-fast-full-id --prompt-file "$PROMPT" \
+  "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch t-cursor-fast-full-id --prompt-file "$PROMPT" \
   --runner cursor --pin-reason "test fixture" --model composer-2.5 --cursor-fast 2>&1)"; EXIT=$?
 assert_eq "2" "$EXIT" "--cursor-fast with a full-id --model → exit 2"
 assert_contains "$OUT" "--cursor-fast is unavailable on the cursor broker" \

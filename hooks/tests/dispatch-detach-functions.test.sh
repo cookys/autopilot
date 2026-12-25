@@ -91,7 +91,7 @@ run_dispatch() { # <script> <run-id> <stub> [extras...]
   bash "$LEDGER_SH" init --ledger "$LEDGER" >/dev/null
   (
     cd "$SBX" && DISPATCH_HEARTBEAT_SECS=1 bash "$script" \
-      --no-verify-tip --branch "feat/$run_id" --prompt-file "$PROMPT" \
+      --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch "feat/$run_id" --prompt-file "$PROMPT" \
       --runner codex --model gpt-5.3-codex-spark --codex-bin "$stub" \
       --ledger "$LEDGER" --run-id "$run_id" --stage implement \
       "$@" > "$TEST_TMP/$run_id.out" 2> "$TEST_TMP/$run_id.err"

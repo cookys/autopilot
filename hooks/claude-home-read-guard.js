@@ -1596,7 +1596,7 @@ function globReachesConfigOne(pattern, root, homes, payload = null, targetOpts =
     // An absolute prefix disjoint from every protected config dir uses the
     // disjoint read limits: one directory's size is not a deny, and a symlink
     // into the config dir is still denied by the walk below.
-    // 01MAKJRRJ4GY3V1K0XDS49SZ5S：從程式內文挑出來的萬用字元，「寫入」只是整段文字有 > 之類的字樣推的。固定前綴
+    // 01MAKJRRJ4GY3V1K0XDS49SZ5S：從程式內文挑出來的萬用字元，「寫入」只是從程式外面的重導推的（見 withoutShellRedirects）。固定前綴
     // 和設定目錄無關時，走訪結果就是答案（連結照樣解開判），不因目錄項目多就擋。只限寫死的絕對路徑：
     // 樣板（{home}/…）解不開、萬用字元之後帶 claud 的，和命令直接寫入的運算元一樣仍用小上限。
     const textGlob = Boolean(targetOpts?.fromText) && disjoint && path.isAbsolute(pat) && !/[{}]/.test(pat) && !rest.some((x) => /claud/i.test(x)) && !rest.includes('**') && !rest.includes('..');
@@ -2074,12 +2074,54 @@ function extractPathCandidates(text, { jsComments = false, masked = false } = {}
 }
 // Interpreter bodies and stdin scripts name the path inside text. Only a text that also looks like a write is judged (low false positives).
 // Every candidate path is decided canonically (same realpath/normalize and glob rules as direct tool calls).
-function textWriteDecision(text, payload, { home = null, jsComments = false, reads = false } = {}) {
+// 01MAKJRRJ4GY3V1K0XDS49SZ5S：拿掉程式外面的一般重導（2>&1、>/dev/null、> out.txt），剩下的字給 WRITE_HINT 判。
+// 引號裡的字和 heredoc 內文一字不動。看不懂的引號、註解、heredoc 記號回 null，呼叫端當成有寫入。
+function withoutShellRedirects(src) {
+  let out = '';
+  const bodies = [];
+  for (let i = 0; i < src.length;) {
+    const rest = src.slice(i);
+    const c = src[i];
+    if (c === '\n' && bodies.length) {
+      const { tabs, delim } = bodies.shift();
+      let end = i + 1;
+      for (;;) {
+        const nl = src.indexOf('\n', end);
+        const line = src.slice(end, nl < 0 ? src.length : nl);
+        end = nl < 0 ? src.length : nl;
+        if (nl < 0 || (tabs ? line.replace(/^\t+/, '') : line) === delim) break;
+        end += 1;
+      }
+      out += src.slice(i, end); i = end; continue;
+    }
+    if (c === '`' || (c === '$' && /^\$['"]/.test(rest)) || (c === '#' && (!i || /[\s;|&(){}]/.test(src[i - 1])))) return null;
+    if (c === '\\') { out += src.slice(i, i + 2); i += 2; continue; }
+    if (c === "'" || c === '"') {
+      const q = (c === "'" ? /^'[^']*'/ : /^"(?:[^"\\`$]|\\[\s\S]|\$(?!\())*"/).exec(rest);
+      if (!q) return null;
+      out += q[0]; i += q[0].length; continue;
+    }
+    if (rest.startsWith('<<') && !rest.startsWith('<<<')) {
+      const h = /^<<(-?)[ \t]*(?:'([A-Za-z_]\w*)'|"([A-Za-z_]\w*)"|([A-Za-z_]\w*))(?=[\s;|&)<>]|$)/.exec(rest);
+      if (!h) return null;
+      bodies.push({ tabs: h[1] === '-', delim: h[2] || h[3] || h[4] });
+      out += h[0]; i += h[0].length; continue;
+    }
+    const red = /^(?:>&\d(?=[\s;|&)]|$)|&?>>?[ \t]*[A-Za-z0-9_.\/][A-Za-z0-9_.\/-]*(?=[\s;|&)]|$))/.exec(rest);
+    if (red) { out += ' '; i += red[0].length; continue; }
+    out += rest.startsWith('<<<') ? '<<<' : c; i += rest.startsWith('<<<') ? 3 : 1;
+  }
+  return out;
+}
+// outerText：text 是整段 shell 命令，要跑的內文都看得到。只有這種、而且拿掉外面的重導後沒有寫入字樣，才放寬萬用字元的上限。
+function textWriteDecision(text, payload, { home = null, jsComments = false, reads = false, outerText = false } = {}) {
   if (typeof text !== 'string') return null;
   const body = jsComments ? maskJsComments(text) : text;
   if (!reads && !WRITE_HINT.test(body)) return null;
   const cwd = payload.cwd || process.cwd();
   const homes = protectedHomes();
+  const program = outerText && !reads ? withoutShellRedirects(text) : null;
+  const fromText = program !== null && !WRITE_HINT.test(program);
   for (const cand of extractPathCandidates(body, { jsComments: false, masked: jsComments })) {
     if (opaqueAdjacentProtected(cand)) return cand;
     if (HAS_GLOB.test(cand)) {
@@ -2089,7 +2131,7 @@ function textWriteDecision(text, payload, { home = null, jsComments = false, rea
         || homes.some((h) => exp === h || exp.startsWith(`${h}/`))
         || /^\/(?:home|root)(?:\/|$)/.test(exp)
         || homes.includes(realOrLexical(cwd));
-      if (anchored && globReachesConfig(cand, cwd, homes, payload, { write: !reads, hooksRead: false, home, fromText: true })) return expand(cand, cwd, home);
+      if (anchored && globReachesConfig(cand, cwd, homes, payload, { write: !reads, hooksRead: false, home, fromText })) return expand(cand, cwd, home);
       continue;
     }
     const t = targetDecision(cand, payload, { write: !reads, hooksRead: false, home });
@@ -3066,7 +3108,9 @@ function redirectScriptDecision(segment, here, depth, deadline, defs = null) {
     return true;
   });
   if (cands.some((w) => INTERPRETERS.has(path.basename(w)) || path.basename(w) === 'ssh')) {
-    const hit = textWriteDecision(ownData ? ownData.rest : segment, here); if (hit) return hit;
+    // 只讀命令（grep、cat 這類）的樣式裡剛好有 ssh 這個字：不是在跑程式，寫入字樣只看命令本身。
+    const readerOnly = HOOKS_READ_SAFE.has(words[0]) && !(defs && defs.has(words[0])) && !cands.some((w) => INTERPRETERS.has(path.basename(w))) && !/\$\(|`|[<>]\(/.test(segment);
+    const hit = textWriteDecision(ownData ? ownData.rest : segment, here, { outerText: readerOnly }); if (hit) return hit;
     if (cands.some((w) => INTERPRETERS.has(path.basename(w)))) for (const p of judged) {
       const content = readBounded(p, { dataArg: dataArg(p) }); if (content === null) continue;
       const hit = textWriteDecision(content, here, { jsComments: !/^#!\s*\S*\/(?:env\s+)?(?:ba|z)?sh\b/.test(content) && (cands.some((w) => path.basename(w) === 'node') || /^#!\s*\S*\/(?:env\s+)?node\b/.test(content)) });
@@ -3319,7 +3363,7 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
     // Inside a script FILE (depth > 0) judge only this here-doc body or the producer piped into it, not the whole file text.
     if (consumesStdin(cmd, ws.slice(1)) && (/<</.test(depth ? segment : command) || segments.length > 1)) {
       const text = depth ? stdinBodyText(command, segment, segments[si - 1]) : command;
-      const hit = textWriteDecision(text, here); if (hit) return hit;
+      const hit = textWriteDecision(text, here, { outerText: true }); if (hit) return hit;
     }
     // A script file that runs: scan its content (first 256 KB) with the same rules; an unreadable path is not blocked here.
     let skipBodyScan = false;

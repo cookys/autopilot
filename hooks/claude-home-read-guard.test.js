@@ -4881,19 +4881,21 @@ test('01MAKJRRJ4GY3V1K0XDS49SZ5S: a glob inside program text over a large unrela
   // 工作目錄也放超過 256 項：樣板前綴解不開時，不可以因為這次放寬而放過。
   for (let i = 0; i < 300; i++) fs.writeFileSync(path.join(work, `n${i}`), '');
   const template = ['{home}/.claude/settings.json', '{home}/.claude/projects', '*/.claude/settings.json']
-    .map((p) => `python3 -I - 2>&1 <<'E'\nopen(f'${p}', 'w').write('x')\nE`);
+    .flatMap((p) => [`open(f'${p}', 'w').write('x')`, `print(open(f'${p}').read())`])
+    .map((line) => `python3 -I - 2>&1 <<'E'\n${line}\nE`);
   fs.writeFileSync(path.join(work, 'count.py'), 'import sys\nprint(len(sys.argv))\n');
   fs.writeFileSync(path.join(work, 'cases.jsonl'), `${JSON.stringify({ command: heredoc(`${tables}/*`) })}\n`);
   fs.writeFileSync(path.join(work, 'tables.py'), `# a > b\n${body(`${tables}/*.tsv`)}`);
+  fs.writeFileSync(path.join(work, 'writes.py'), `open('${tables}/*.tsv', 'w')\n`);
   const run = (command, guard) => call('Bash', { command }, {}, work, guard);
   try {
     const pass = [
       heredoc(`${tables}/*`),
       heredoc(`${tables}/*.tsv`),
-      'python3 -I tables.py',
-      'python3 -I tables.py > out.txt',
+      `python3 -I - > out.txt 2>/dev/null <<'E'\n${body(`${tables}/*.tsv`)}E`,
     ];
     for (const command of pass) allowed(run(command));
+    allowed(run(`grep -hoE 'ssh [^|;"]*box[^|;"]*' ${tables}/*.tsv 2>/dev/null | head -3 | cut -c1-160`));
     allowed(run(`timeout 110 python3 -I count.py ${H}/repo cases.jsonl 0 ${tables} 2>&1 | tail -3`));
     for (const command of [
       heredoc(`${linked}/*`),
@@ -4910,6 +4912,31 @@ test('01MAKJRRJ4GY3V1K0XDS49SZ5S: a glob inside program text over a large unrela
       `rm -rf ${tables}/t*`,
       ...template,
     ]) denied(run(command));
+    // 程式自己有寫入字樣，或分不出 > 是誰的：外面有沒有重導都維持小上限。
+    const inner = [
+      `python3 -I - 2>&1 <<'E'\nopen('${tables}/*.tsv', 'w')\nE`,
+      `python3 -I - 2>&1 <<'E'\nimport os, glob\nfor f in glob.glob('${tables}/*.tsv'):\n    os.remove(f)\nE`,
+      `python3 -I - 2>&1 <<'E'\n# a > b\n${body(`${tables}/*.tsv`)}E`,
+      `python3 -I - 2>&1 <<'E'\n E\n# a > b\n${body(`${tables}/*.tsv`)}E`,
+      `echo "$(python3 -c "x = 1 > a")"; ${heredoc(`${tables}/*.tsv`)}`,
+      `true # it's\n${heredoc(`${tables}/*.tsv`)}`,
+    ];
+    const writes = [
+      ...inner,
+      `python3 -c "open('${tables}/*.tsv','w')"`,
+      `python3 -c "open('${tables}/*.tsv','w')" 2>&1`,
+      `python3 -I - <<'E'\nopen('${tables}/*.tsv', 'w')\nE`,
+      'python3 -I tables.py',
+      'python3 -I tables.py > out.txt',
+      'python3 -I writes.py',
+      'python3 -I writes.py 2>&1 | tail -3',
+      `python3 -I writes.py '${tables}/*.tsv' 2>&1`,
+      `ssh box "cat ${tables}/*.tsv" 2>&1`,
+      `grep -c ssh $(ssh box true) ${tables}/*.tsv 2>&1`,
+      `grep() { ssh box "$@"; }; grep ssh ${tables}/*.tsv 2>&1`,
+      `grep -c 'ssh' ${linked}/*.tsv 2>/dev/null`,
+    ];
+    for (const command of writes) denied(run(command));
     // 負控制：拿掉修正，放行題變擋；不限前綴，樣板題放過去。
     const Module = require('node:module');
     const file = path.join(__dirname, 'claude-home-read-guard.js');
@@ -4924,7 +4951,9 @@ test('01MAKJRRJ4GY3V1K0XDS49SZ5S: a glob inside program text over a large unrela
     };
     const off = mutant('const looseWrite = ownRecord || textGlob;', 'const looseWrite = ownRecord;');
     for (const command of pass) denied(run(command, off));
+    const anyText = mutant('const fromText = program !== null && !WRITE_HINT.test(program);', 'const fromText = true;');
+    for (const command of inner) allowed(run(command, anyText));
     const anyPrefix = mutant('path.isAbsolute(pat) && !/[{}]/.test(pat) && !rest.some((x) => /claud/i.test(x)) && ', '');
-    for (const command of template) allowed(run(command, anyPrefix));
+    for (const command of template) if (command.includes('print(')) allowed(run(command, anyPrefix));
   } finally { fs.rmSync(H, { recursive: true, force: true }); }
 });

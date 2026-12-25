@@ -105,6 +105,8 @@ function envVar(env, key) {
 // AUTOPILOT_FLEET_ADDRESS, else FLEET_ADDRESS — the @suffix dropped, the last ns/courier segment kept —
 // else FLEET_SEAT. null when none resolves: the row then keeps the previous key shape without a seat
 // field. Env reads only: no extra process, no hub connection, no config file.
+// Exception: a gate-events row keeps FLEET_SEAT first (recordGate, its contract from before this chain);
+// the chain only fills it when FLEET_SEAT is unset.
 function seatFromEnv(env = process.env) {
   for (const key of ['AUTOPILOT_FLEET_ADDRESS', 'FLEET_ADDRESS']) {
     const raw = env ? env[key] : null;
@@ -326,7 +328,7 @@ function recordGate(gate, result, ms, raw, env = process.env, extra = {}) {
     fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
     rotateStatsIfNeeded(file, statsMaxBytes(env));
     appendMeasurement(file, {
-      at: new Date().toISOString(), gate, seat: seatFromEnv(env) || '', result,
+      at: new Date().toISOString(), gate, seat: env.FLEET_SEAT || seatFromEnv(env) || '', result,
       ms: Math.max(0, Math.round(ms) || 0),
       tool: typeof payload?.tool_name === 'string' ? payload.tool_name : '', digest, ...extra,
     });

@@ -324,6 +324,9 @@ fi
 . "$_REVIEW_SELF_DIR/lib/agy-timeout.sh" || { echo "dispatch-review.sh: required lib unreadable: $_REVIEW_SELF_DIR/lib/agy-timeout.sh" >&2; exit 2; }
 . "$_REVIEW_SELF_DIR/lib/runner-fallback-bin.sh" || { echo "dispatch-review.sh: required lib unreadable: $_REVIEW_SELF_DIR/lib/runner-fallback-bin.sh" >&2; exit 2; }
 . "$_REVIEW_SELF_DIR/lib/codex-no-fast.sh" || { echo "dispatch-review.sh: required lib unreadable: $_REVIEW_SELF_DIR/lib/codex-no-fast.sh" >&2; exit 2; }
+# Shared outbound-scan refusal composer (lib/outbound-scan-report.sh): line numbers + rule
+# names for the outbound_secret refusal, one shape shared by all dispatch rails.
+. "$_REVIEW_SELF_DIR/lib/outbound-scan-report.sh" || { echo "dispatch-review.sh: required lib unreadable: $_REVIEW_SELF_DIR/lib/outbound-scan-report.sh" >&2; exit 2; }
 
 ROLE_KIT_DIR=""   # --role-kit (lib/role-kit.sh)
 HEAD_SHA=""        # --head-sha (caller-declared; echoed, and pinned: see review_head_sha_pin below)
@@ -2814,10 +2817,14 @@ if ! review_supplier_preflight_cli "$_REVIEW_SELF_DIR/lib" "$MODEL" "${ENDPOINT:
   exit 3
 fi
 # Outbound scan (alfred audit 01M7QZ9T): the fully assembled prompt (diff + spec + pack + checklists) is
-# scanned right before any runner spawns, for every runner. Output is categories only, never matched text.
-_os_cats="$(node "$_REVIEW_SELF_DIR/lib/outbound-secret-scan.js" --categories "$PROMPT_FILE")"; _os_rc=$?
-[ "$_os_rc" -eq 0 ] || die_precondition "outbound_secret: ${_os_cats:-unreadable}"
-unset _os_cats _os_rc
+# scanned right before any runner spawns, for every runner. Hit lines and rule names only, never matched text.
+# On a hit the refusal carries the hit lines in the file about to be sent (差異檔), never the matched text.
+outbound_scan_report "$_REVIEW_SELF_DIR/lib/outbound-secret-scan.js" "$PROMPT_FILE" "差異檔"; _os_rc=$?
+if [ "$_os_rc" -ne 0 ]; then
+  printf 'dispatch-review: %s\n' "$OUTBOUND_SCAN_REPORT" >&2
+  die_precondition "$OUTBOUND_SCAN_REPORT"
+fi
+unset _os_rc OUTBOUND_SCAN_REPORT
 # Cleanroom and blind-codex seats used to skip this prepare. They still need the
 # deny bwrap: a stub CLEANROOM_BWRAP is not a substitute, and a missing deny
 # bwrap refuses before the worker starts.

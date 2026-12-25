@@ -913,7 +913,7 @@ function stepCd(seg, curCwd, homedir) {
   return curCwd ? path.resolve(curCwd, parsed.text) : null;
 }
 
-function collectRecursiveRmLiterals(cmd, baseCwd, homedir) {
+function collectRecursiveRmLiterals(cmd, baseCwd, homedir, withEmpty = false) {
   const raw = typeof cmd === 'string' ? cmd : '';
   if (!raw.includes('rm')) return [];
   const exec = executableText(raw);
@@ -983,7 +983,10 @@ function collectRecursiveRmLiterals(cmd, baseCwd, homedir) {
       for (const w of targets) {
         if (wordExpands(w)) continue; // rule 5 owns runtime-expanded targets
         const parsed = parseRmLiteralWord(w, homedir);
-        if (!parsed.text) continue;
+        if (!parsed.text) {
+          if (withEmpty) out.push({ raw: w, text: '', hasGlob: false, resolved: null });
+          continue;
+        }
         if (/^~(?!\/|$)/.test(w)) { // `~user`, `~+`, `~-`: bash resolves them to somewhere we cannot see
           out.push({ raw: w, text: parsed.text, trailingSlash: false, hasGlob: false, climbAfterGlob: false, resolved: null, parentResolved: null });
           continue;
@@ -1170,6 +1173,21 @@ function detectSubagentRmOutsideScratchUnguarded(cmd, opts = {}) {
     };
   }
   return null;
+}
+
+// rm-home-root: a recursive `rm` whose literal target is the home directory, the filesystem root or the empty string. Every
+// seat, main or subagent; no knob. A relative target counts only when the working directory is known (opts.cwd and the
+// literal `cd`s of the command); otherwise the other rm rules decide as before.
+function detectRmHomeOrRoot(cmd, opts = {}) {
+  try {
+    const homedir = opts.homedir || process.env.HOME || os.homedir();
+    const cwd = typeof opts.cwd === 'string' && opts.cwd ? path.resolve(opts.cwd) : null;
+    const protectedDirs = new Set(['/', path.resolve(homedir), tryRealpath(fs, homedir)]);
+    const hit = collectRecursiveRmLiterals(cmd, cwd, homedir, true)
+      .find((it) => !it.hasGlob && (it.text === '' || (it.resolved && protectedDirs.has(it.resolved))));
+    if (!hit) return null;
+    return { rule: 'rm-home-root', target: hit.raw, why: `遞迴刪除的目標 ${hit.raw} 是家目錄、根目錄或空字串，任何席位都不放行。` };
+  } catch { return null; }
 }
 
 // Rule 7 (rm-shared-dir): for ANY session (main or subagent), a recursive `rm` whose literal non-glob target exists
@@ -2126,6 +2144,7 @@ module.exports = {
   detectSecretPrint,
   detectRecursiveRmVar,
   detectSubagentRmOutsideScratch,
+  detectRmHomeOrRoot,
   detectRmSharedDir,
   isInsideSessionScratch,
   findSubstitutions,

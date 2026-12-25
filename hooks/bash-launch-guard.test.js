@@ -50,8 +50,7 @@ function fakeRegistryDir() {
   return dir;
 }
 
-function run(cmd, { extra = {}, env = {}, repo } = {}) {
-  const home = mk('blg-home-');
+function run(cmd, { extra = {}, env = {}, repo, hook = HOOK, home = mk('blg-home-') } = {}) {
   const live = mk('blg-live-');
   // An ambient knob must not leak in: only the `env` argument may set it.
   const baseEnv = { ...process.env };
@@ -62,7 +61,7 @@ function run(cmd, { extra = {}, env = {}, repo } = {}) {
   delete baseEnv.AUTOPILOT_BASH_GUARD_SECRET_MODE;
   delete baseEnv.AUTOPILOT_CONFIG_FILE;
   delete baseEnv.CLAUDE_CODE_TMPDIR;
-  const r = spawnSync('node', [HOOK], {
+  const r = spawnSync('node', [hook], {
     input: JSON.stringify({
       tool_name: 'Bash', session_id: 'blg', hook_event_name: 'PreToolUse', cwd: home,
       tool_input: { command: cmd }, ...extra,
@@ -1610,4 +1609,52 @@ test('E class: rm-var still denies when bash-launch-guard is off (rm rules ignor
   const r = run('rm -rf "$D"', { env: { AUTOPILOT_GATE_MODE_BASH_LAUNCH_GUARD: 'off' } });
   assert.strictEqual(r.deny, true, r.reason);
   assert.match(r.reason, /rm-var-target/);
+});
+
+// ---- rm-home-root (Fleet-Task 01MAKP7V4X40WFAHKSXPHECZT1): commands are hook input only, never executed ----
+const homeRootDenied = (home) => [
+  'rm -rf ~', 'rm -rf ~/', `rm -rf ${home}`, `rm -rf ${home}/`, `rm -rf "${home}"`, 'rm -rf /', 'rm -rf //', `rm -rf ${home}/proj/..`, 'rm -rf /tmp/..',
+  'rm -rf ~/x/..', 'rm -rf ""', "rm -rf ''", 'rm -r -f ~', 'rm --recursive /', 'rm ~ -R', 'sudo rm -rf /', 'env A=1 rm -rf ~', 'command rm -rf /', '/bin/rm -rf ~',
+  'rm -rf .', 'rm -rf ./x/..', 'cd /tmp && rm -rf ..', 'cd / ; rm -rf .', 'ls; rm -rf /tmp/x ~', 'rm -rf -- /',
+];
+const homeRootSame = (home) => [
+  'rm -rf ~/x', `rm -rf ${home}/x`, 'rm -rf /tmp/x', 'rm -rf /srv/build/out', 'rm -rf x', 'rm ~', 'rm -f /', 'rmdir ~', 'echo "rm -rf ~"', "rm -rf '~'", 'cd "$X"; rm -rf .', 'ls /', 'git rm -rf .',
+];
+test('rm-home-root: home, root and the empty string are denied for main and subagent; named paths are untouched', () => {
+  const home = mk('blg-hr-');
+  for (const extra of [{}, { agent_id: 'a1' }]) {
+    for (const cmd of homeRootDenied(home)) assert.match(run(cmd, { home, extra }).reason, /rm-home-root/, cmd);
+  }
+  for (const cmd of homeRootSame(home)) assert.strictEqual(run(cmd, { home }).deny, false, cmd);
+  // Without a working directory in the payload a relative target is left to the other rules.
+  assert.strictEqual(run('rm -rf .', { home, extra: { cwd: undefined }, repo: home }).deny, false);
+  // No knob and no registry state turns it off.
+  const off = { AUTOPILOT_BASH_GUARD_RMVAR_MODE: 'off', AUTOPILOT_BASH_GUARD_SUBAGENT_RM_MODE: 'off', AUTOPILOT_BASH_GUARD_SHARED_RM_MODE: 'off', AUTOPILOT_BASH_GUARD_RM_WRAPPED_MODE: 'off' };
+  assert.match(run('rm -rf ~', { home, env: off }).reason, /rm-home-root/);
+});
+test('rm-home-root: foundation seats are blocked inside the chain while their other rules stay observe-only', () => {
+  const home = mk('blg-hrf-');
+  const chain = (command, extra = {}) => {
+    const env = { ...process.env, HOME: home, XDG_STATE_HOME: path.join(home, 'state'), AUTOPILOT_GATE_REGISTRY_DIR: fakeRegistryDir(), FLEET_ADDRESS: 'ns/host/pm--claude', AUTOPILOT_FLEET_ADDRESS: '' };
+    delete env.AUTOPILOT_SEAT_CAP_MODE;
+    const r = spawnSync('node', [path.join(__dirname, 'post-tool-chain.js'), '--pre', 'depth0-delegate-gate'], {
+      input: JSON.stringify({ tool_name: 'Bash', session_id: 'blg', hook_event_name: 'PreToolUse', cwd: home, tool_input: { command }, ...extra }), encoding: 'utf8', env, cwd: home,
+    });
+    return r.stdout;
+  };
+  for (const extra of [{}, { agent_id: 'a1' }]) {
+    for (const cmd of ['rm -rf ~', 'rm -rf /', 'rm -rf ""']) assert.match(chain(cmd, extra), /rm-home-root/, cmd);
+    for (const cmd of ['rm -rf "$D"', 'tmux kill-server']) assert.strictEqual(chain(cmd, extra), '', cmd);
+  }
+});
+test('rm-home-root negative control: a hook copy without the check lets the main seat through', () => {
+  const src = fs.readFileSync(HOOK, 'utf8');
+  const mutated = src.replace('    if (hr) {', '    if (false) {');
+  assert.notStrictEqual(mutated, src, 'mutation anchor not found');
+  const copy = path.join(__dirname, 'depth0-delegate-gate.homeroot-negcopy.js');
+  fs.writeFileSync(copy, mutated);
+  try {
+    const home = mk('blg-hrn-');
+    for (const cmd of ['rm -rf ~', 'rm -rf ""']) assert.strictEqual(run(cmd, { home, hook: copy }).deny, false, cmd);
+  } finally { fs.rmSync(copy, { force: true }); }
 });

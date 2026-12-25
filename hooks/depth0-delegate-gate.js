@@ -20,6 +20,8 @@
  *            (<tmp-root>/claude-<uid>/<project>/<session_id>/, tmp-root = CLAUDE_CODE_TMPDIR ||
  *            TMPDIR || system temp dir). Knob: depth0_delegate_gate.subagent_rm or env
  *            AUTOPILOT_BASH_GUARD_SUBAGENT_RM_MODE = off|warn|deny (default deny; garbage ⇒ deny).
+ *   - rm-home-root: DENY a recursive rm of the home directory, `/` or the empty string, for every seat and depth.
+ *            No knob, no registry row, and foundation seats are blocked too (not observe-only).
  *   - rm-shared-dir (2e): WARN (every session, main or subagent) a recursive rm whose literal
  *            non-glob target exists outside the session scratchpad and is a group/world-writable
  *            directory (mode & 0o022) or owned by another uid. Knob: depth0_delegate_gate.shared_rm
@@ -63,7 +65,7 @@ const guardProgress = require('./_shared/guard-progress.js');
 let hookLogPayload = null;
 // Bash-launch hazards (BL-0019): recursive rm guards, secret-print.
 const {
-  detectRecursiveRmVar, detectSubagentRmOutsideScratch, detectRmSharedDir,
+  detectRecursiveRmVar, detectSubagentRmOutsideScratch, detectRmSharedDir, detectRmHomeOrRoot,
   detectSecretPrint, detectWrappedRm,
 } = require('../scripts/lib/bash-launch-rules.js');
 
@@ -196,6 +198,13 @@ function classAllows(category, cmd) {
     if (!payload || typeof payload !== 'object') process.exit(0);
     if (payload.tool_name !== 'Bash' || !payload.tool_input || typeof payload.tool_input.command !== 'string') process.exit(0);
     const cmd = payload.tool_input.command;
+    // First and unconditional: before the registry, the knobs and the observe-only exits below.
+    const hr = detectRmHomeOrRoot(cmd, { cwd: payload.cwd });
+    if (hr) {
+      observe = false;
+      emitDeny(`bash-launch-guard (${hr.rule}): ${hr.why}` + gateHint('只刪確定要刪的子目錄，把它的完整路徑寫出來', 'hooks/README.md'), 'depth0-recursive-delete');
+      process.exit(0);
+    }
     unsettled = true;
     // One registry read per call. Only skipped_expired/skipped_disabled retires a category; a broken
     // or unreadable table, or a missing row, keeps judging (prefer blocking).

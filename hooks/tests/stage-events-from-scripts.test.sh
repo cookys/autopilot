@@ -74,25 +74,24 @@ BEFORE="$(updates)"
 node -e 'require(process.argv[1]).emitStage({taskId:process.argv[2], stage:"merged", sha:process.argv[3], detail:process.argv[3]})' \
   "$REPO_ROOT/scripts/lib/stage-event.js" "$TASK" "$MERGE_SHA"
 assert_eq "$(updates)" "$BEFORE" "merged rerun same key writes no second call"
-# S8: the merged write parks the task on the typed release wait and carries the next step.
-assert_contains "$(cat "$FLEET_LOG")" "task progress $TASK waiting --waiting-on release:" "merged writes the release wait"
-assert_contains "$(cat "$FLEET_LOG")" "@${MERGE_SHA:0:10}" "release wait names repo at the first 10 sha chars"
-assert_contains "$(cat "$FLEET_LOG")" "換版上線後在原單讀回交件 by $(node -e 'process.stdout.write(new Date(Date.now()+24*60*60*1000).toISOString().slice(0,10))')" "merged next step carries the readback date (UTC tomorrow)"
-assert_contains "$(cat "$FLEET_LOG")" "--next-step " "merged wait carries --next-step"
-# Direct emitStage, not via land-branch: still one wait, release:<repo>@<sha10>.
+# Merged writes ONLY the one [stage:merged] update (scripts/lib/stage-event.js): no typed
+# release wait, no --next-step — the shared [land] line is the post-merge record, and the
+# close judgment decides auto-close vs rollout-readback wait.
+assert_eq "$(grep -c -- 'task update .*\[stage:merged\]' "$FLEET_LOG")" "1" "merged sends exactly one [stage:merged] update"
+assert_not_contains "$(cat "$FLEET_LOG")" "task progress " "merged sends no progress/wait call"
+assert_not_contains "$(cat "$FLEET_LOG")" "--waiting-on release:" "merged writes no release wait"
+assert_not_contains "$(cat "$FLEET_LOG")" "--next-step" "merged carries no next step"
+# Direct emitStage, not via land-branch: still only the one stage line, no wait.
 reset_log
 rm -f "$MODE/stage-events.json"
 DIRECT_SHA="$(git -C "$WORK" rev-parse HEAD)"
-DIRECT_REPO="$(basename "$(git -C "$WORK" remote get-url origin)")"
-DIRECT_REPO="${DIRECT_REPO%.git}"
 (
   cd "$WORK"
   node -e 'require(process.argv[1]).emitStage({taskId:process.argv[2], stage:"merged", sha:process.argv[3], detail:process.argv[3], repoRoot:process.cwd()})' \
     "$REPO_ROOT/scripts/lib/stage-event.js" "$TASK" "$DIRECT_SHA"
 )
-DIRECT_WAITS="$(grep -c -- '--waiting-on release:' "$FLEET_LOG" || true)"
-assert_eq "$DIRECT_WAITS" "1" "direct stage-event parks exactly one release wait"
-assert_contains "$(cat "$FLEET_LOG")" "task progress $TASK waiting --waiting-on release:${DIRECT_REPO}@${DIRECT_SHA:0:10} " "direct stage-event keeps release:<repo>@<sha10>"
+assert_eq "$(grep -c -- '--waiting-on release:' "$FLEET_LOG" || true)" "0" "direct stage-event writes no release wait"
+assert_not_contains "$(cat "$FLEET_LOG")" "--next-step" "direct stage-event carries no next step"
 assert_contains "$(cat "$FLEET_LOG")" "task update $TASK [stage:merged] ${DIRECT_SHA:0:16}" "direct stage-event still writes the stage line"
 reset_log
 rm -f "$MODE/stage-events.json"
@@ -109,160 +108,35 @@ assert_eq "$(updates)" "1" "build writes one progress line"
 assert_not_contains "$(cat "$FLEET_LOG")" "task progress " "build writes no wait"
 assert_not_contains "$(cat "$FLEET_LOG")" "--next-step" "build carries no next step"
 assert_not_contains "$(cat "$FLEET_LOG")" "release:" "build names no release wait"
-reset_log
-rm -f "$MODE/stage-events.json"
-# No repoRoot: the wait falls back to the directory name of the resolved root (cwd), never "undefined".
-NOREPO_DIR="$TEST_TMP/norepo-root"
-mkdir -p "$NOREPO_DIR"
-NOREPO_SHA="$(git -C "$WORK" rev-parse HEAD~1)"
-NOREPO_KEY="release:$(basename "$NOREPO_DIR")@${NOREPO_SHA:0:10}"
-(
-  cd "$NOREPO_DIR"
-  node -e 'require(process.argv[1]).emitStage({taskId:process.argv[2], stage:"merged", sha:process.argv[3], detail:process.argv[3]})' \
-    "$REPO_ROOT/scripts/lib/stage-event.js" "$TASK" "$NOREPO_SHA" 2>/dev/null || true
-)
-assert_contains "$(cat "$FLEET_LOG")" "$NOREPO_KEY" "merged without repoRoot names the cwd directory in the release wait"
-assert_not_contains "$(cat "$FLEET_LOG")" "release:undefined" "merged without repoRoot never writes release:undefined"
-reset_log
-rm -f "$MODE/stage-events.json"
-# GIT_DIR/GIT_WORK_TREE override (a land hook or any wrapping git process leaks these): with a repoRoot,
-# the release wait is keyed on repoRoot's own origin, never on the repo the leaked env selects.
-GR_BARE="$TEST_TMP/gr-remote-origin.git"
-GR_REPO="$TEST_TMP/gr-real-repo"
-git init -q --bare "$GR_BARE"
-mkdir -p "$GR_REPO"
-git -C "$GR_REPO" init -q -b develop
-git -C "$GR_REPO" config user.email t@local
-git -C "$GR_REPO" config user.name t
-printf 'gr\n' > "$GR_REPO/a.txt"
-git -C "$GR_REPO" add a.txt
-git -C "$GR_REPO" commit -qm base
-git -C "$GR_REPO" remote add origin "$GR_BARE"
-git -C "$GR_REPO" push -q -u origin develop
-GR_ORIGIN_NAME="$(basename "$(git -C "$GR_REPO" remote get-url origin)")"
-GR_ORIGIN_NAME="${GR_ORIGIN_NAME%.git}"
-GITDIR_LEAK_SHA="$(git -C "$GR_REPO" rev-parse develop)"
-# Decoy worktree: a plain repo WITH an origin, so under a leaked GIT_DIR the mutant resolves the
-# decoy's own remote (a repo that is not repoRoot) instead of failing to the fallback.
-DECOY_BARE="$TEST_TMP/decoy-origin.git"
-DECOY_WT="$TEST_TMP/decoy-wt"
-git init -q --bare "$DECOY_BARE"
-mkdir -p "$DECOY_WT"
-git -C "$DECOY_WT" init -q -b develop
-git -C "$DECOY_WT" remote add origin "$DECOY_BARE"
-assert_eq "${GR_ORIGIN_NAME:-}" "gr-remote-origin" "GIT_DIR fixture: origin name resolves"
-assert_eq "${#GITDIR_LEAK_SHA}" "40" "GIT_DIR fixture: repoRoot develop sha resolves"
-GITDIR_KEY="release:${GR_ORIGIN_NAME}@${GITDIR_LEAK_SHA:0:10}"
-(
-  cd "$NOREPO_DIR"
-  GIT_DIR="$DECOY_WT/.git" GIT_WORK_TREE="$DECOY_WT" \
-    node -e 'require(process.argv[1]).emitStage({taskId:process.argv[2], stage:"merged", sha:process.argv[3], detail:process.argv[3], repoRoot:process.argv[4]})' \
-      "$REPO_ROOT/scripts/lib/stage-event.js" "$TASK" "$GITDIR_LEAK_SHA" "$GR_REPO" 2>/dev/null || true
-)
-assert_contains "$(cat "$FLEET_LOG")" "$GITDIR_KEY" "merged with repoRoot ignores leaked GIT_DIR and keys the wait on repoRoot's origin"
-assert_not_contains "$(cat "$FLEET_LOG")" "decoy-origin@" "leaked GIT_DIR does not select the decoy repo in the release wait"
-reset_log
-rm -f "$MODE/stage-events.json"
-# Negative control for the GIT_DIR override: revert mergedRepoName to the inherited process env
-# (mutant = the pre-fix spawnSync), so the leaked GIT_DIR selects the decoy repo and the two
-# assertions above must go red.
-MUT3="$TEST_TMP/mut-stage-event-gitenv"
-mkdir -p "$MUT3/scripts"
-ln -s "$REPO_ROOT/scripts/session-mode.js" "$MUT3/scripts/session-mode.js"
-mkdir -p "$MUT3/scripts/lib"
-for f in "$REPO_ROOT"/scripts/lib/*.js; do
-  [ "$(basename "$f")" = stage-event.js ] || ln -s "$f" "$MUT3/scripts/lib/$(basename "$f")"
-done
-node -e '
-  const fs = require("fs");
-  const [src, dest] = process.argv.slice(1);
-  let s = fs.readFileSync(src, "utf8");
-  const drop = "    const { GIT_DIR, GIT_WORK_TREE, ...gitEnv } = process.env;\n";
-  const strip = " env: gitEnv,";
-  if (!s.includes(drop) || !s.includes(strip)) { console.error("git-env anchor missing"); process.exit(1); }
-  s = s.replace(drop, "").replace(strip, "");
-  fs.writeFileSync(dest, s);
-' "$REPO_ROOT/scripts/lib/stage-event.js" "$MUT3/scripts/lib/stage-event.js"
-if [ ! -f "$MUT3/scripts/lib/stage-event.js" ]; then
-  fail "negative control: git-env mutant file missing ($MUT3/scripts/lib/stage-event.js) — control cannot run"
-else
-  reset_log
-  rm -f "$MODE/stage-events.json"
-  (
-    cd "$NOREPO_DIR"
-    GIT_DIR="$DECOY_WT/.git" GIT_WORK_TREE="$DECOY_WT" \
-      node -e 'require(process.argv[1]).emitStage({taskId:process.argv[2], stage:"merged", sha:process.argv[3], detail:process.argv[3], repoRoot:process.argv[4]})' \
-        "$MUT3/scripts/lib/stage-event.js" "$TASK" "$GITDIR_LEAK_SHA" "$GR_REPO" 2>/dev/null || true
-  ) >"$TEST_TMP/mut3.out" 2>"$TEST_TMP/mut3.err"
-  MUT3_RC=$?
-  if [ "$MUT3_RC" -ne 0 ]; then
-    fail "negative control: git-env mutant exited $MUT3_RC — it never reached the merged wait: $(head -c 200 "$TEST_TMP/mut3.err" | tr '\n' ' ')"
-  elif grep -q -- "decoy-origin@" "$FLEET_LOG" && grep -q -- "--next-step " "$FLEET_LOG"; then
-    __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
-  else
-    fail "negative control: reverted env did not select the decoy repo (anchor drifted or wait missing)"
-  fi
-fi
-reset_log
-rm -f "$MODE/stage-events.json"
-# Negative control: with the --next-step argument removed from the merged branch, the merged case is red.
+# Negative control: a mutant whose merged branch sends an extra typed release wait must turn
+# the new-rule assertions above red — no --waiting-on release: may appear on the merged path.
 # The mutant sits in a fake scripts/lib whose siblings are symlinks to the real repo, so its
 # ../session-mode and ./fleet-task requires resolve; only stage-event.js itself is replaced.
-# The anchor strips the argument from the code line only; the header comment keeps the flag name.
-MUT="$TEST_TMP/mut-stage-event"
+MUT="$TEST_TMP/mut-stage-event-wait"
 mkdir -p "$MUT/scripts"
 ln -s "$REPO_ROOT/scripts/session-mode.js" "$MUT/scripts/session-mode.js"
 mkdir -p "$MUT/scripts/lib"
 for f in "$REPO_ROOT"/scripts/lib/*.js; do
   [ "$(basename "$f")" = stage-event.js ] || ln -s "$f" "$MUT/scripts/lib/$(basename "$f")"
 done
-sed_mutant "$REPO_ROOT/scripts/lib/stage-event.js" "$MUT/scripts/lib/stage-event.js" "s/'--next-step', //"
+sed_mutant "$REPO_ROOT/scripts/lib/stage-event.js" "$MUT/scripts/lib/stage-event.js" "s/id, text])];/id, text]), () => writeViaSeat(['task', 'progress', id, 'waiting', '--waiting-on', 'release:x@0000000000'])];/"
 if [ ! -f "$MUT/scripts/lib/stage-event.js" ]; then
-  fail "negative control: mutant file missing ($MUT/scripts/lib/stage-event.js) — control cannot run"
+  fail "negative control: release-wait mutant file missing ($MUT/scripts/lib/stage-event.js) — control cannot run"
 else
   reset_log
   rm -f "$MODE/stage-events.json"
   (
-    cd "$NOREPO_DIR"
+    cd "$WORK"
     node -e 'require(process.argv[1]).emitStage({taskId:process.argv[2], stage:"merged", sha:process.argv[3], detail:process.argv[3]})' \
       "$MUT/scripts/lib/stage-event.js" "$TASK" "$MERGE_SHA"
   ) >"$TEST_TMP/mut.out" 2>"$TEST_TMP/mut.err"
   MUT_RC=$?
   if [ "$MUT_RC" -ne 0 ]; then
-    fail "negative control: mutant exited $MUT_RC — it never reached the merged wait: $(head -c 200 "$TEST_TMP/mut.err" | tr '\n' ' ')"
-  elif grep -q -- "--next-step " "$FLEET_LOG"; then
-    fail "negative control: mutant still carries --next-step (sed did not remove the branch)"
-  else
-    __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
-  fi
-fi
-# Negative control for the no-repoRoot fallback: with the cwd fallback reverted to String(repoRoot),
-# the merged-without-repoRoot case above must go red (release:undefined@<sha10> instead of the dir name).
-MUT2="$TEST_TMP/mut-stage-event-norepo"
-mkdir -p "$MUT2/scripts"
-ln -s "$REPO_ROOT/scripts/session-mode.js" "$MUT2/scripts/session-mode.js"
-mkdir -p "$MUT2/scripts/lib"
-for f in "$REPO_ROOT"/scripts/lib/*.js; do
-  [ "$(basename "$f")" = stage-event.js ] || ln -s "$f" "$MUT2/scripts/lib/$(basename "$f")"
-done
-sed_mutant "$REPO_ROOT/scripts/lib/stage-event.js" "$MUT2/scripts/lib/stage-event.js" "s/repoRoot || process.cwd()/String(repoRoot)/"
-if [ ! -f "$MUT2/scripts/lib/stage-event.js" ]; then
-  fail "negative control: no-repoRoot mutant file missing ($MUT2/scripts/lib/stage-event.js) — control cannot run"
-else
-  reset_log
-  rm -f "$MODE/stage-events.json"
-  (
-    cd "$NOREPO_DIR"
-    node -e 'require(process.argv[1]).emitStage({taskId:process.argv[2], stage:"merged", sha:process.argv[3], detail:process.argv[3]})' \
-      "$MUT2/scripts/lib/stage-event.js" "$TASK" "$NOREPO_SHA"
-  ) >"$TEST_TMP/mut2.out" 2>"$TEST_TMP/mut2.err"
-  MUT2_RC=$?
-  if [ "$MUT2_RC" -ne 0 ]; then
-    fail "negative control: no-repoRoot mutant exited $MUT2_RC — it never reached the merged wait: $(head -c 200 "$TEST_TMP/mut2.err" | tr '\n' ' ')"
-  elif grep -q -- "--next-step " "$FLEET_LOG" && grep -q -- "release:undefined@" "$FLEET_LOG"; then
+    fail "negative control: mutant exited $MUT_RC — it never reached the merged write: $(head -c 200 "$TEST_TMP/mut.err" | tr '\n' ' ')"
+  elif grep -q -- "release:x@0000000000" "$FLEET_LOG" && grep -q -- '\[stage:merged\]' "$FLEET_LOG"; then
     __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
   else
-    fail "negative control: reverted fallback did not produce release:undefined (anchor drifted or wait missing)"
+    fail "negative control: mutant did not add the release wait (anchor drifted or wait missing)"
   fi
 fi
 reset_log

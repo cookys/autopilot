@@ -36,12 +36,11 @@ assert_eq "ok" "$(step_field "$TICKET_OUT" tests status)" "tests step ok"
 assert_eq "ok" "$(step_field "$TICKET_OUT" merge status)" "merge step ok"
 MERGE_SHA="$(jfield "$TICKET_OUT" merge_sha)"
 assert_neq "" "$MERGE_SHA" "merge_sha present"
-# S8: the merged terminal parks the ticket on the typed release wait through the stage event
-# (scripts/lib/stage-event.js), so the rollout readback has something to act on.
+# The merged terminal writes ONLY the [stage:merged] stage line through the stage event
+# (scripts/lib/stage-event.js) — no typed release wait is parked on merge any more: the
+# close judgment decides auto-close vs rollout-readback wait.
 assert_contains "$(fleet_log)" "task update $FLEET_ID [stage:merged] $MERGE_SHA" "merged writes the stage line"
-assert_contains "$(fleet_log)" "task progress $FLEET_ID waiting --waiting-on release:" "merged writes the typed release wait"
-assert_contains "$(fleet_log)" "@${MERGE_SHA:0:10}" "release wait names repo at the first 10 sha chars"
-assert_contains "$(fleet_log)" "換版上線後在原單讀回交件 by $(node -e 'process.stdout.write(new Date(Date.now()+24*60*60*1000).toISOString().slice(0,10))')" "merged next step carries the readback date (UTC tomorrow)"
+assert_not_contains "$(fleet_log)" "--waiting-on release:" "merged writes no --waiting-on release:"
 # the merge commit exists, has two parents, and carries the QC-Verdict + Fleet-Task lines
 assert_eq "2" "$(git -C "$WORK" rev-list --parents -n 1 "$MERGE_SHA" | wc -w | awk '{print $1-1}')" "merge commit has two parents"
 MERGE_MSG="$(git -C "$WORK" log -1 --format=%B "$MERGE_SHA")"

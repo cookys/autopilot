@@ -3,7 +3,7 @@
 // stage-event.js — one fleet progress line for a transition the calling script just caused,
 // and one fleet comment for a dispatch or merge failure.
 //
-//   emitStage({ taskId, stage, sha, detail, repoRoot, headSha, parkReleaseWait }) -> { ok, skipped? }
+//   emitStage({ taskId, stage, sha, detail, repoRoot }) -> { ok, skipped? }
 //   emitFailure({ taskId, phase, kind, engine, eventId, counted, detail }) -> { ok, line, skipped?, error? }
 //
 // Task id: the argument when it is a non-empty string, else the session marker's fleet_task_id
@@ -14,31 +14,10 @@
 // when AUTOPILOT_SESSION_MODE_DIR is unset and XDG_RUNTIME_DIR is set. A repeat key writes nothing.
 // A fleet failure prints exactly one stderr line `stage-event: <reason>` per process and does not throw.
 //
-// stage === 'merged' additionally parks the task on the typed release wait and carries the next step,
-// unless the caller passes parkReleaseWait: false (land-branch's pushed land already decided the
-// wait — ok, failed, or skipped — and a second park must not overwrite or backfill it). Other
-// callers omit the flag and keep this park. The pair runs under the same idempotent key
-// (after the progress line; one process emits them once):
-//   fleet task progress <id> waiting --waiting-on release:<repo>@<sha10> \
-//     stage-event: merged, awaiting rollout readback --next-step "換版上線後在原單讀回交件 by <UTC today+1 YYYY-MM-DD>"
-// <repo> is repoRoot's `git remote get-url origin` last segment (trailing slashes and one `.git` stripped;
-// the directory name when there is no origin), <sha10> the first 10 characters of the sha, the date UTC
-// tomorrow. The flag text must be "<what> by <YYYY-MM-DD>" (fleet's own rule). A failure of either call
-// prints the same single stderr line and writes no keys, so the next process retries the pair.
-// EXCEPTION (obsnorel-1224): a merge whose every changed file (vs the FIRST parent) is test/docs parks
-// NO wait — emitStage returns { ok, skipped: 'no_product_files' } before any write and the ticket
-// auto-closes at merge; every classification failure falls back to writing the wait.
-// OBSCLOSE-1224: the classification only ever judges THIS run's own merge — `sha` must be a
-// merge commit whose SECOND parent is `headSha` (the reviewed head the caller passes; the
-// second parent of a land-branch/direct merge IS that tip). No headSha, a non-merge sha (a
-// rerun that walked the already-merged path falls back to the lane tip), or a second parent
-// that belongs to someone else's later merge on the destination: the wait is written, never
-// a classification of the wrong commit. Product/test/docs is per PATH with renames judged on
-// BOTH endpoints (`git diff -M` old/new): a plugin-loaded .md (a .md in a subdirectory outside
-// docs/ and project/ — skills/*/SKILL.md, agents/*.md, references/seat-rules/*.md and their
-// platforms/ mirrors) is a product file; only a root-level .md and docs/, project/ .md are
-// docs. Everything else (test files, .autopilot/) stays gate.isProductPath.
-// Other stages keep the single progress call.
+// stage === 'merged' writes ONLY the [stage:merged] progress line. No typed release wait is parked
+// on merge: the shared `[land]` line (scripts/lib/land-writeback.js) is the post-merge record, and
+// ticket-run's close judgment decides whether the ticket auto-closes or waits for the rollout
+// readback. Other stages keep the single progress call.
 //
 // Failure line (fleet task comment, never task progress / task update):
 //   [fail:<實作|合併>/<n|->] <kind> engine=<engine> run=<eventId>[ <detail>]
@@ -98,44 +77,9 @@ function readKeys(file) {
   }
 }
 
-// Repo name for the merged release wait: repoRoot's `git remote get-url origin` last segment
-// (trailing slashes and one `.git` stripped), the directory name when there is no origin.
-// Same shape as land-branch's release wait; every git failure falls back to the dir name.
-function mergedRepoName(repoRoot) {
-  const fallback = (() => {
-    try {
-      return path.basename(path.resolve(repoRoot || process.cwd()));
-    } catch {
-      return '';
-    }
-  })();
-  if (!repoRoot) return fallback;
-  try {
-    // Strip GIT_DIR/GIT_WORK_TREE: a land hook or any wrapping git process leaks them, and they
-    // would make `git -C repoRoot` resolve THAT repo instead of repoRoot's own origin.
-    const { GIT_DIR, GIT_WORK_TREE, ...gitEnv } = process.env;
-    const git = spawnSync('git', ['-C', String(repoRoot), 'remote', 'get-url', 'origin'], {
-      encoding: 'utf8', env: gitEnv, timeout: 15000, stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    if (git.error || git.status !== 0) return fallback;
-    const s = String(git.stdout || '').trim().replace(/[\\/]+$/, '').replace(/\.git$/, '');
-    const cut = Math.max(s.lastIndexOf('/'), s.lastIndexOf(':'));
-    const name = cut >= 0 ? s.slice(cut + 1) : s;
-    return name || fallback;
-  } catch {
-    return fallback;
-  }
-}
-
-// UTC tomorrow, YYYY-MM-DD.
-function utcTomorrow() {
-  return new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
-}
-
 // `git rev-parse --verify` of one ref inside repoRoot; '' on any failure (unknown ref, not a
-// commit, not a repo, timeout). GIT_DIR/GIT_WORK_TREE stripped for the same reason as
-// mergedRepoName: a land hook or wrapping git process leaks them and `git -C repoRoot` would
-// resolve THAT repo instead.
+// commit, not a repo, timeout). GIT_DIR/GIT_WORK_TREE stripped: a land hook or a wrapping git
+// process leaks them and `git -C repoRoot` would resolve THAT repo instead.
 function gitRevParse(repoRoot, ref) {
   const { GIT_DIR, GIT_WORK_TREE, ...gitEnv } = process.env;
   const g = spawnSync('git', ['-C', String(repoRoot), 'rev-parse', '--verify', '--quiet', `${ref}^{commit}`], {
@@ -159,37 +103,33 @@ function isProductishPath(gate, p) {
 }
 
 // obsfold-1224 (M3): TRUE = the full ancestor history (全部祖先) BEFORE this merge already
-// mentions the ticket (an earlier merge of the same ticket), or the lookup failed. Either way the caller
-// must write the wait: a prior product merge's rollout readback may still be pending, and a
-// later test-only merge must not auto-close the ticket out from under it. FALSE = the query
-// ran clean and found nothing — the caller classifies this merge on its own.
+// mentions the ticket (an earlier merge of the same ticket), or the lookup failed. FALSE = the
+// query ran clean and found nothing.
 function priorMergeMentionsTicket(repoRoot, sha, ticketId) {
   if (!String(ticketId || '').trim()) return false;
   const { GIT_DIR, GIT_WORK_TREE, ...gitEnv } = process.env;
   const g = spawnSync('git', ['-C', String(repoRoot), 'log', '-F', '--grep', String(ticketId), `${sha}^1`], {
     encoding: 'utf8', env: gitEnv, timeout: 15000, stdio: ['ignore', 'pipe', 'pipe'],
   });
-  if (g.error || g.status !== 0) return true; // failed lookup: fail safe, write the wait
+  if (g.error || g.status !== 0) return true; // failed lookup: fail safe, refuse to classify
   return String(g.stdout || '').trim() !== '';
 }
 
-// Pure test/docs merge (Fleet-Task 01M9TH43500T3NVNW7517GKB3V): when EVERY file the merge
-// brought in (the merge commit against its FIRST parent) is a test or docs file, no release
-// wait is parked and close_merged_ticket auto-closes the ticket at merge. The classification
-// runs ONLY on this run's own merge: `sha` must be a merge commit whose second parent is
-// `headSha` (the reviewed head; see the header EXCEPTION). A rerun that walked the
-// already-merged path passes the lane tip (not a merge), and a MERGE_SHA pointing at someone
-// else's later merge fails the second-parent match — both write the wait. Renames are judged
-// on both endpoints (oldPath from `git diff -M`). The product/test/docs notion is
+// Pure test/docs merge (Fleet-Task 01M9TH43500T3NVNW7517GKB3V): answers 'no_product_files'
+// when EVERY file the merge brought in (the merge commit against its FIRST parent) is a test
+// or docs file, '' otherwise. The classification runs ONLY on this run's own merge: `sha`
+// must be a merge commit whose second parent is `headSha` (the reviewed head). A rerun that
+// walked the already-merged path passes the lane tip (not a merge), and a MERGE_SHA pointing
+// at someone else's later merge fails the second-parent match — both answer ''. Renames are
+// judged on both endpoints (oldPath from `git diff -M`). The product/test/docs notion is
 // new-mechanism-gate.js's changedFiles/isProductPath — the same list the M6 gate judges, never
 // a second copy, extended only by isProductishPath above. Fail-safe: a git failure, an empty
-// file list, a classifier error or a timeout answers '' and the caller writes the wait exactly
-// as before. (The whole emitStage call runs under ticket-run's `timeout 15`, which bounds the
-// classification too.)
+// file list, a classifier error or a timeout answers ''.
+// Shared by ticket-run and land-writeback for the auto-close decision; emitStage only
+// writes the [stage:merged] line and does not make that decision.
 // obsfold-1224 (M3): `ticketId` — when this ticket's full ancestor history already carries
-// an earlier merge (the ticket's FIRST merge parked the release wait and stayed open for the
-// rollout readback), the wait is written and the close is withheld no matter how test-only
-// THIS merge is; a lookup failure writes the wait too.
+// an earlier merge, the answer is '' no matter how test-only THIS merge is; a lookup failure
+// answers '' too.
 function mergedWaitSkipReason(repoRoot, sha, headSha, ticketId) {
   try {
     const head = String(headSha || '').trim().toLowerCase();
@@ -215,7 +155,7 @@ function writeKeys(file, keys) {
   fs.renameSync(tmp, file);
 }
 
-function emitStage({ taskId, stage, sha, detail, repoRoot, headSha, parkReleaseWait } = {}) {
+function emitStage({ taskId, stage, sha, detail, repoRoot } = {}) {
   const id = resolveTaskId(taskId);
   if (!id) return { ok: true, skipped: 'no-task' };
   const stageName = String(stage || '');
@@ -227,23 +167,7 @@ function emitStage({ taskId, stage, sha, detail, repoRoot, headSha, parkReleaseW
   const keys = readKeys(file);
   if (keys[key]) return { ok: true, skipped: 'duplicate' };
   if (fleetDown) return { ok: false, skipped: 'fleet-down' };
-  const merged = stageName === 'merged';
-  // obsnorel-1224: a pure test/docs merge parks no release wait — return before ANY write (no
-  // progress line, no dedupe key) so a re-run re-decides and the close keeps getting retried.
-  // Anything else, including every classification failure, falls through to the writes below.
-  const waitSkip = merged ? mergedWaitSkipReason(repoRoot, shaText, headSha, id) : '';
-  if (waitSkip) return { ok: true, skipped: waitSkip };
-  // parkReleaseWait defaults to true. false skips only the typed wait; the [stage:] line
-  // still goes out. Callers that do not register a wait themselves omit the flag.
-  const waitArgs = merged && parkReleaseWait !== false
-    ? [
-      'task', 'progress', id, 'waiting',
-      '--waiting-on', `release:${mergedRepoName(repoRoot)}@${shaText.slice(0, 10)}`,
-      'stage-event: merged, awaiting rollout readback',
-      '--next-step', `換版上線後在原單讀回交件 by ${utcTomorrow()}`,
-    ]
-    : null;
-  // Both writes ride the shared seat-write entry (lib/fleet-seat-write.js): direct first,
+  // The write rides the shared seat-write entry (lib/fleet-seat-write.js): direct first,
   // and a seat-identity refusal (seat_mismatch / unattributed — a detached run) parks the
   // row in the write outbox for the seat's next foreground flush. A queued row IS a
   // delivered row for the dedupe key's purpose: the outbox dedupes content and the key
@@ -254,9 +178,6 @@ function emitStage({ taskId, stage, sha, detail, repoRoot, headSha, parkReleaseW
     return { ok: false, error: res.error };
   };
   const calls = [() => writeViaSeat(['task', 'update', id, text])];
-  if (waitArgs) {
-    calls.push(() => writeViaSeat(waitArgs));
-  }
   for (const call of calls) {
     let result;
     try {

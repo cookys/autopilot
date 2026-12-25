@@ -1034,10 +1034,13 @@ function pipeStage(segText, kind = unknownKind) {
   if (name === 'ls') return 'source';
   if (name === 'find') return rest.some((a, k) => /^-(?:exec|ok)/.test(a) || (/^-printf$/.test(a) && (rest[k + 1] || '').includes('$'))) ? null : 'source';
   if (name === 'git') return gitStage(rest);
-  // cut/sort/wc on piped stdin reorder, cut or count the lines they receive and print nothing else.
-  // A file operand, an output name (sort -o) or a file list (wc --files0-from) touches other data: judged.
+  // cut/sort/wc on piped stdin reorder, cut or count the lines they receive and print nothing else. Only the
+  // listed options are allowed: any other flag (an output name sort -o / --out=, a file list wc --files0-from,
+  // a GNU long-option abbreviation, …) reads or writes other data: judged. A file operand, input from a file (<)
+  // and every word after -- are names, not a filter.
   if (['cut', 'sort', 'wc'].includes(name)) {
     let file = false;
+    let afterDd = false;
     for (let i = 0; i < rest.length; i += 1) {
       const a = rest[i];
       const redirect = REDIR_RE.exec(a);
@@ -1045,10 +1048,17 @@ function pipeStage(segText, kind = unknownKind) {
         if (/^(?:\d+)?</.test(a)) file = true; // input from a file
         continue;
       }
-      if (a.startsWith('-')) {
-        if (name === 'sort' && (a === '-o' || a === '--output' || a.startsWith('--output=') || a.startsWith('--compress-program'))) return null;
-        if (name === 'wc' && (a === '--files0-from' || a.startsWith('--files0-from='))) return null;
-        if ((name === 'cut' && /^-[bcdf]$/.test(a)) || (name === 'sort' && /^-(?:[kSt])$/.test(a))) i += 1; // the value follows
+      if (!afterDd && a === '--') { afterDd = true; continue; } // after -- every word is a file name
+      if (!afterDd && a.startsWith('-')) {
+        const ok = name === 'cut'
+          ? a === '-s' || a === '--complement' || /^-[bcdf]/.test(a) || /^(?:--output-delimiter|--delimiter|--fields|--characters|--bytes)=/.test(a)
+          : name === 'sort'
+            ? /^-[bdfghiMnRrsuVzcCm]+$/.test(a) || /^-[kSt]/.test(a) || /^(?:--key|--field-separator)=/.test(a)
+              || ['--reverse', '--unique', '--numeric-sort', '--version-sort', '--stable'].includes(a)
+            : /^-[clmwL]+$/.test(a) || ['--lines', '--words', '--bytes', '--chars'].includes(a);
+        if (!ok) return null;
+        const valueLetters = name === 'cut' ? 'bcdf' : name === 'sort' ? 'kSt' : '';
+        if (a.length === 2 && valueLetters.includes(a[1])) i += 1; // the value follows
         continue;
       }
       file = true;

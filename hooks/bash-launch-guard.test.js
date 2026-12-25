@@ -835,6 +835,9 @@ const lsRemoteAllowed = [
   // the filter stages on the other side of the grep
   'git ls-remote origin | cut -f2 | grep exam-token', 'git ls-remote origin | sort | grep exam-token',
   'git ls-remote origin | tail | grep exam-token', 'git ls-remote origin | grep exam-token | head -5', 'git ls-remote origin | wc -l',
+  // the listed option forms of the cut/sort/wc filter stages
+  'git ls-remote origin | cut -c1-40 | grep exam-token', 'git ls-remote origin | cut -d / -f3 | grep exam-token',
+  'git ls-remote origin | sort -k2 | grep exam-token', 'git ls-remote origin | sort -u -t / -k3 | grep exam-token',
 ];
 const lsRemoteDenied = [
   'git remote -v | grep token',
@@ -846,6 +849,15 @@ const lsRemoteDenied = [
   'git ls-remote origin | grep token .env',
   'git ls-remote origin | grep x; cat .env | grep token',
   'git ls-remote origin | grep x && env | grep token',
+  // a cut/sort/wc stage that names another file or an unlisted option is not a filter: the feed is judged dirty
+  'git ls-remote origin | sort --files0-from=list | grep token', 'git ls-remote origin | sort --files0=list | grep token',
+  'git ls-remote origin | sort -oout | grep token', 'git ls-remote origin | sort --out=out | grep token',
+  'git ls-remote origin | wc --files0-from=list | grep token', 'git ls-remote origin | cut -f1 list | grep token',
+  'git ls-remote origin | sort -- list | grep token', 'git ls-remote origin | sort < list | grep token',
+  // one unlisted option per tool that the old deny-list judge let through (red before the allow list)
+  'git ls-remote origin | cut -n | grep token', 'git ls-remote origin | wc --total-lines | grep token',
+  // uniq was never a recognized filter stage: no new exception
+  'git ls-remote origin | sort | uniq | grep token',
 ];
 test('secret-print: a literal-remote ls-remote is a name list; the rest of the line is judged as before', () => {
   const rules = require(RULES_FILE);
@@ -854,6 +866,7 @@ test('secret-print: a literal-remote ls-remote is a name list; the rest of the l
   // the same verdicts through the real hook
   assert.strictEqual(run('git ls-remote origin | grep exam-token').deny, false);
   assert.strictEqual(run("git -C /tmp/x ls-remote origin 'refs/heads/*' | grep exam-token | cut -f2 | sort | head -5").deny, false);
+  assert.strictEqual(run('git ls-remote origin | sort -u -t / -k3 | grep exam-token').deny, false);
   for (const cmd of lsRemoteDenied) {
     const r = run(cmd);
     assert.strictEqual(r.status, 0, cmd);

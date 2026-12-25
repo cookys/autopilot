@@ -80,6 +80,7 @@ test('a pass whose producers write nothing still writes tick-last.json', () => {
     const file = path.join(live, 'quota', 'tick-last.json');
     const j = JSON.parse(fs.readFileSync(file, 'utf8'));
     assert.strictEqual(j.schema, 'autopilot.quota-mirror-tick/1');
+    assert.strictEqual(j.state, 'ok');
     assert.strictEqual(j.ok, 4);
     assert.strictEqual(j.total, 4);
     assert.deepStrictEqual(j.skipped, []);
@@ -178,20 +179,58 @@ test('exit 1 with token_missing is a skip, not a failure', () => {
   assert.ok(!r.stdout.includes('nothing_applicable'));
 });
 
-test('every step skip prints nothing_applicable and exits 0', () => {
+test('every step skip prints nothing_applicable, warns on stderr, and exits 3', () => {
   const codes = all(1);
   codes['sync-statusline'] = 2;
   codes['sync-provider-glm'] = 2;
-  const { r, lines } = runTick(codes, {
+  const { r, lines, root, live } = runTick(codes, {
     'usage-probe': 'token_missing',
     'sync-statusline': 'mode_off',
     'sync-provider-minimax': 'token_missing',
     'sync-provider-glm': 'registry_not_configured',
-  });
-  assert.strictEqual(r.status, 0, r.stderr);
-  assert.deepStrictEqual(lines.map((l) => l.split(' ')[0]), IDS);
-  assert.match(r.stdout, /quota-mirror-tick: nothing_applicable\n?$/);
-  assert.ok(!r.stdout.includes(' fail '));
+  }, true);
+  try {
+    assert.strictEqual(r.status, 3, r.stderr);
+    assert.deepStrictEqual(lines.map((l) => l.split(' ')[0]), IDS);
+    assert.match(r.stdout, /quota-mirror-tick: nothing_applicable\n?$/);
+    assert.ok(!r.stdout.includes(' fail '));
+    // Exactly one stderr warning line: no source, why each step skipped, where the fix lives.
+    const warn = r.stderr.split('\n').filter((l) => l !== '');
+    assert.strictEqual(warn.length, 1, r.stderr);
+    assert.match(warn[0], /no quota source is available/);
+    assert.match(warn[0], /usage-probe: token_missing/);
+    assert.match(warn[0], /sync-statusline: mode_off/);
+    assert.match(warn[0], /sync-provider-minimax: token_missing/);
+    assert.match(warn[0], /sync-provider-glm: registry_not_configured/);
+    assert.match(warn[0], /docs\/guide\/accounts\.md/);
+    // The heartbeat is still written, marked as having had no data source.
+    const j = JSON.parse(fs.readFileSync(path.join(live, 'quota', 'tick-last.json'), 'utf8'));
+    assert.strictEqual(j.state, 'nothing_applicable');
+    assert.strictEqual(j.ok, 0);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('some steps skip and one producer is ok: exit 0, heartbeat state ok', () => {
+  const codes = all(0);
+  codes['sync-provider-minimax'] = 2;
+  codes['sync-provider-glm'] = 2;
+  const { r, root, live } = runTick(codes, {
+    'sync-provider-minimax': 'registry_not_configured',
+    'sync-provider-glm': 'registry_not_configured',
+  }, true);
+  try {
+    assert.strictEqual(r.status, 0, r.stderr);
+    assert.match(r.stdout, /quota-mirror-tick: 2\/2 ok/);
+    assert.ok(!r.stderr.includes('no quota source'), r.stderr);
+    const j = JSON.parse(fs.readFileSync(path.join(live, 'quota', 'tick-last.json'), 'utf8'));
+    assert.strictEqual(j.state, 'ok');
+    assert.strictEqual(j.ok, 2);
+    assert.deepStrictEqual(j.skipped, ['sync-provider-minimax', 'sync-provider-glm']);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test('one skip and one real fail exits 1 without nothing_applicable', () => {

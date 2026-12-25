@@ -14,7 +14,10 @@
 // or mode_off is a skip. A step that exits 1 or 2 and whose filtered stderr reason
 // contains token_missing is a skip. A skip is not ok and not a failed producer.
 // When every step is a skip (no ok, no real fail), print
-// quota-mirror-tick: nothing_applicable after the per-step lines and exit 0.
+// quota-mirror-tick: nothing_applicable after the per-step lines, print one warning
+// line on stderr — no quota source is available, so the status line gets no quota
+// data, with each skipped step's reason and the docs/guide/accounts.md sections that
+// fix it — and exit 3, so systemd lists the timer run as failed.
 // When at least one step really failed and none is ok, exit 1.
 // Producers are usage-probe, sync-statusline, sync-provider minimax and sync-provider glm.
 // --out-dir is an already-existing shared directory (not a tmpfs live dir). Provider steps
@@ -25,8 +28,9 @@
 // has no attempt for that alias in the last 5.5 h. The same label is not repeated unless activity
 // happened after that line (an audit attempt with ts after the line's observed_at, or rolling_5h
 // resets_at after it). The line is <live_dir>/quota/idle-alias.jsonl.
-// A pass that exits 0 writes <live_dir>/quota/tick-last.json atomically (temp file plus rename),
-// including when every producer wrote nothing and when every producer skipped (nothing_applicable).
+// A pass with at least one ok producer, and an all-skip pass, write <live_dir>/quota/tick-last.json
+// atomically (temp file plus rename), with state "ok" or "nothing_applicable" (every step skipped,
+// no data source). Readers treat nothing_applicable as no data source, never as fresh.
 // A pass whose non-skipped producers all failed (exit 1) leaves any existing heartbeat unchanged.
 // A pass that throws writes no heartbeat.
 // One summary line per step. Child stdout is discarded. Child stderr is read only to attach
@@ -69,7 +73,8 @@ function usage() {
   process.stdout.write(
     'usage: node scripts/quota-mirror-tick.js [--steps id,id] [--out-dir DIR]\n' +
     'One pass: usage-probe --due, sync-statusline, sync-provider minimax, sync-provider glm.\n' +
-    'Exit 1 only when every producer failed.\n' +
+    'Exit 1 only when every producer failed. Every step skipped exits 3, with one stderr\n' +
+    'warning naming the fix (docs/guide/accounts.md).\n' +
     '--steps runs only those step ids (an unknown id exits 2). --out-dir writes provider rows\n' +
     'under <dir>/quota.\n'
   );
@@ -264,7 +269,7 @@ function appendIdleAliases(opts) {
   return { appended };
 }
 
-function writeTickHeartbeat(results) {
+function writeTickHeartbeat(results, state) {
   const liveDir = resolveLiveDir({ env: process.env, warn: () => {} }).base;
   const dir = path.join(liveDir, 'quota');
   const made = ensurePrivateDir(dir);
@@ -275,6 +280,7 @@ function writeTickHeartbeat(results) {
     ok: results.filter((result) => result.ok).length,
     total: results.length,
     skipped: results.filter((result) => result.skip).map((result) => result.id),
+    state,
   })}\n`;
   const dest = path.join(dir, 'tick-last.json');
   const tmp = path.join(dir, `.tick-last.${process.pid}.tmp`);
@@ -285,6 +291,16 @@ function writeTickHeartbeat(results) {
     try { fs.unlinkSync(tmp); } catch (_) { /* the rename error is the one that matters */ }
     throw error;
   }
+}
+
+// The one stderr line of an all-skip pass: no data source, each skipped step with its
+// already-filtered reason, and the documented fix. Skip details are reason strings from
+// classify(), never credential text.
+function noSourceWarning(results) {
+  const reasons = results.map((result) => `${result.id}: ${result.detail || 'skip'}`).join('; ');
+  return 'quota-mirror-tick: warning: no quota source is available, the status line will have no quota data ' +
+    `(${reasons}). Next step: write the account registry and tokens, see docs/guide/accounts.md ` +
+    'sections "O2. Write the registry (no secret)" and "O3. Create each token, one account at a time"\n';
 }
 
 function run(opts) {
@@ -305,11 +321,16 @@ function run(opts) {
   }
   const allSkip = results.length > 0 && results.every((result) => result.skip);
   if (!allSkip) process.stdout.write(`quota-mirror-tick: ${ok}/${producers} ok\n`);
-  if (allSkip) process.stdout.write('quota-mirror-tick: nothing_applicable\n');
+  if (allSkip) {
+    process.stdout.write('quota-mirror-tick: nothing_applicable\n');
+    process.stderr.write(noSourceWarning(results));
+  }
   try { appendIdleAliases({ env: process.env, nowMs: o.nowMs }); } catch (_) { /* idle never changes the producer exit */ }
-  const exitCode = allSkip || ok > 0 || results.length === 0 ? 0 : 1;
-  // A failed pass must not look fresh to --inventory. all-skip is exit 0.
-  if (exitCode === 0) writeTickHeartbeat(results);
+  const exitCode = allSkip ? 3 : ok > 0 || results.length === 0 ? 0 : 1;
+  // A failed pass must not look fresh to --inventory. An all-skip pass is exit 3 and
+  // still writes its heartbeat, marked state nothing_applicable so --inventory reports
+  // no data source instead of fresh.
+  if (exitCode !== 1) writeTickHeartbeat(results, ok > 0 ? 'ok' : 'nothing_applicable');
   return exitCode;
 }
 

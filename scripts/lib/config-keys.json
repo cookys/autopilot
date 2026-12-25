@@ -897,6 +897,22 @@
       "type": "string"
     },
     {
+      "kind": "config_key",
+      "audience": "user",
+      "group": "residue",
+      "doc": "docs/guide/settings-reference.md",
+      "name": "worktree_artifacts.clean",
+      "default": null,
+      "readers": [
+        "scripts/lib/worktree-artifacts.js"
+      ],
+      "relates": [
+        "AUTOPILOT_WORKTREE_ARTIFACTS_CLEAN"
+      ],
+      "summary": "Opt-in switch for the closeout build-output cleaner (config.json form of AUTOPILOT_WORKTREE_ARTIFACTS_CLEAN, which wins over this key). true/1 or an on word enables; false/0 or an off word disables; unset = off, and a disabled closeout keeps every candidate with reason disabled. Read fresh at each closeout, never cached.",
+      "type": "boolean"
+    },
+    {
       "kind": "env",
       "audience": "user",
       "group": "Hook switches",
@@ -2439,6 +2455,19 @@
       "note": "Timeout in ms for the fleet call that writes a dispatch ending line to the parent Fleet-Task; on timeout the hook swallows it and exits 0. Tests shorten it."
     },
     {
+      "name": "AUTOPILOT_AP_SCAN",
+      "kind": "env",
+      "audience": "internal",
+      "class": "path_seam",
+      "default": null,
+      "readers": [
+        "src/status/residue.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Absolute path of the ap-scan binary for the read-only residue scan in src/status/residue.js. When unset or not an executable absolute path, residue looks for ap-scan beside the realpath of fleet on PATH, then bin/native/ap-scan, and otherwise runs the node sweep."
+    },
+    {
       "name": "AUTOPILOT_FLEET_BIN",
       "kind": "env",
       "audience": "internal",
@@ -2635,6 +2664,19 @@
       "doc": null,
       "relates": [],
       "note": "Test-only list of extra tmp roots accepted by repo placement resolution. Tests only."
+    },
+    {
+      "name": "AUTOPILOT_TEST_PROC_ROOT",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "scripts/lib/worktree-artifacts.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Test-only: points the CLI's process-in-use scan (reused from safe-delete) at a fake proc root instead of the host /proc, so tests never depend on the host /proc being quiet. Honoured only with AUTOPILOT_TEST_ALLOW_HETERO_SEAMS=1; production always scans /proc. Tests only."
     },
     {
       "name": "AUTOPILOT_NOW",
@@ -3172,6 +3214,38 @@
       "note": "Exactly 0 skips fleet-hookq and uses the fleet-hook run path; anything else routes through fleet-hookq when its binary exists."
     },
     {
+      "name": "AUTOPILOT_AP_WATCH_COMMIT",
+      "kind": "env",
+      "audience": "internal",
+      "class": "path_seam",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-hetero.sh",
+        "scripts/lib/dispatch-author-codex-transport.sh"
+      ],
+      "doc": null,
+      "relates": [
+        "AUTOPILOT_NATIVE_BIN_DIR"
+      ],
+      "note": "Path of the ap-watch-commit binary. When it is executable it wins over AUTOPILOT_NATIVE_BIN_DIR and a copy beside the real fleet binary. Unset or unusable falls through those later lookups, then the bash commit-quiet loop."
+    },
+    {
+      "name": "AUTOPILOT_NATIVE_BIN_DIR",
+      "kind": "env",
+      "audience": "internal",
+      "class": "path_seam",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-hetero.sh",
+        "scripts/lib/dispatch-author-codex-transport.sh"
+      ],
+      "doc": null,
+      "relates": [
+        "AUTOPILOT_AP_WATCH_COMMIT"
+      ],
+      "note": "Directory of fleet native binaries. Empty means none. Used only when AUTOPILOT_AP_WATCH_COMMIT is unset or not executable: an executable ap-watch-commit in this directory is preferred, else the copy beside the real fleet binary, else the bash commit-quiet loop."
+    },
+    {
       "name": "AUTOPILOT_NATIVE_MSG_SCAN_MS",
       "kind": "env",
       "audience": "internal",
@@ -3698,6 +3772,19 @@
       "doc": null,
       "relates": [],
       "note": "Hours of recent on-disk activity that keep a clean worktree out of every removal path (default 24); 0 turns it off for fixtures that age nothing."
+    },
+    {
+      "name": "AUTOPILOT_RESIDUE_SWEEP",
+      "kind": "env",
+      "audience": "internal",
+      "class": "path_seam",
+      "default": null,
+      "readers": [
+        "src/status/residue.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Path of repo-residue-sweep.js that the watcher hands to the ap-scan binary so printed commands carry an absolute script path."
     },
     {
       "name": "AUTOPILOT_AGY_FILE_FALLBACK",
@@ -10367,6 +10454,21 @@
       "doc": "docs/guide/settings-reference.md",
       "relates": [],
       "summary": "Explicit percentage override for disks smaller than 500 GiB; otherwise the guard uses the configured floor and per-lane estimate."
+    },
+    {
+      "name": "AUTOPILOT_WORKTREE_ARTIFACTS_CLEAN",
+      "kind": "env",
+      "audience": "user",
+      "group": "residue",
+      "default": null,
+      "readers": [
+        "scripts/lib/worktree-artifacts.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "worktree_artifacts.clean"
+      ],
+      "summary": "Opt-in switch for the closeout build-output cleaner. 1/on/true/yes (or worktree_artifacts.clean set on) enables it; 0/off/false/no disables it even over an enabled config key; unset or any other value = off, and a disabled closeout keeps every candidate with reason disabled. Read fresh at each closeout, never cached."
     },
     {
       "name": "AUTOPILOT_DISK_GUARD_FLOOR_GB",

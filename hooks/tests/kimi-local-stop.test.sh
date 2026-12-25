@@ -30,7 +30,7 @@ const git = (...args) => cp.execFileSync('git', ['-C', repo, ...args], { env, st
 git('init', '-q', '-b', 'develop');
 git('-c', 'user.name=test', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'base');
 const heteroArgs = ['--runner', 'kimi', '--model', 'kimi-code/k3', '--effort', 'high', '--kimi-bin', path.join(bin, 'kimi'), '--prompt-file', prompt,
-  '--context-window', 'off', '--branch', 'feat/kimi-stop', '--no-verify-tip'];
+  '--context-window', 'off', '--branch', 'feat/kimi-stop', '--no-verify-tip', '--no-verify-reason', 'test fixture'];
 let heteroScript = path.join(root, 'scripts/dispatch-hetero.sh');
 if (process.env.KIMI_LOCAL_STOP_MUTANT === '1') {
   const scratch = path.join(tmp, 'scratch');

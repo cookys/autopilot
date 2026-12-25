@@ -1383,7 +1383,7 @@ out="$(cd "$TARGET" && env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
   SCRIPT_PATH="$SCRIPT" G_ROK="$BINDIR/grok" P_FILE="$PROMPT" \
   python3 -c '
 import os, subprocess, sys
-cmd = [os.environ["SCRIPT_PATH"], "--no-verify-tip", "--runner", "grok",
+cmd = [os.environ["SCRIPT_PATH"], "--no-verify-tip", "--no-verify-reason", "test fixture", "--runner", "grok",
        "--pin-reason", "test fixture", "--model", "cursor-grok-4.6",
        "--grok-bin", os.environ["G_ROK"],
        "--branch", sys.argv[1], "--prompt-file", os.environ["P_FILE"],
@@ -1457,7 +1457,7 @@ out="$(cd "$TARGET" && env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
   SCRIPT_PATH="${CASE_SCRIPT:-$SCRIPT}" G_ROK="$BINDIR/grok" P_FILE="$PROMPT" STDOUT_FILE="$STDOUT_FILE" \
   timeout 30 python3 -c '
 import os, signal, subprocess, sys
-cmd = [os.environ["SCRIPT_PATH"], "--no-verify-tip", "--runner", "grok",
+cmd = [os.environ["SCRIPT_PATH"], "--no-verify-tip", "--no-verify-reason", "test fixture", "--runner", "grok",
        "--pin-reason", "test fixture", "--model", "cursor-grok-4.6",
        "--grok-bin", os.environ["G_ROK"],
        "--branch", sys.argv[1], "--prompt-file", os.environ["P_FILE"],
@@ -1573,7 +1573,7 @@ out="$(cd "$TARGET" && env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
   SCRIPT_PATH="$MUT_ROOT/scripts/dispatch-hetero.sh" G_ROK="$BINDIR/grok" P_FILE="$PROMPT" STDOUT_FILE="$STDOUT_FILE_W" DISPIDS_W="$DISPIDS_W" \
   timeout 20 python3 -c '
 import os, signal, subprocess, sys
-cmd = [os.environ["SCRIPT_PATH"], "--no-verify-tip", "--runner", "grok",
+cmd = [os.environ["SCRIPT_PATH"], "--no-verify-tip", "--no-verify-reason", "test fixture", "--runner", "grok",
        "--pin-reason", "test fixture", "--model", "cursor-grok-4.6",
        "--grok-bin", os.environ["G_ROK"],
        "--branch", sys.argv[1], "--prompt-file", os.environ["P_FILE"],

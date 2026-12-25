@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- 用檔名挑出憑證類檔案再印出內容時會擋下，只列檔名照放（Fleet-Task 01MAHJ9DHE0ZHNA2NJV09P8M1R，no version bump）。
 - 看一般原始碼與文件不再誤擋，憑證檔與會印出值的照擋（Fleet-Task 01MAHJ9DHE0ZHNA2NJV09P8M1R，no version bump）。
 - 遞迴刪除家目錄、根目錄或空字串時，所有席位都擋下，含基礎席與子代理；基礎席的遞迴刪除目標帶變數時也改為直接擋（Fleet-Task 01MAKP7V4X40WFAHKSXPHECZT1，no version bump）。
 - 基礎席在工具鏈裡恢復守門判定，先只記錄規則與次數（Fleet-Task 01M9V94HT5PSXH5PH9X1P428SF，no version bump）。

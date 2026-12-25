@@ -1862,3 +1862,109 @@ test('rm-home-root negative control: a hook copy without the check lets the main
     for (const cmd of ['rm -rf ~', 'rm -rf ""']) assert.strictEqual(run(cmd, { home, hook: copy }).deny, false, cmd);
   } finally { fs.rmSync(copy, { force: true }); }
 });
+
+// ---- files picked by a credential-like name and then printed (Fleet-Task 01MAHJ9DHE0ZHNA2NJV09P8M1R) ----
+// Commands are judged as text only, never executed.
+const PICKED_DENIED = [
+  "git ls-files | grep -i key | xargs cat",
+  "git ls-files | grep -i secret | xargs cat",
+  "git ls-files | grep -i token | xargs head -50",
+  "ls | grep -i key | xargs cat",
+  "for f in $(git ls-files | grep -i key); do cat \"$f\"; done",
+  "git ls-files | grep -i secret | while read f; do cat \"$f\"; done",
+  "git ls-files | grep env | xargs cat",
+  "git ls-files | grep pem | xargs cat",
+  "git ls-files | grep '\\.env' | xargs cat",
+  "find . -name '*key*' | xargs cat",
+  "git ls-files -z | grep -zi key | xargs -0 cat",
+  "git ls-files | grep -i key | xargs -I{} cat {}",
+  "git ls-files | grep -i key | xargs -I % sed -n '1,20p' %",
+  "git ls-files | grep -i key | xargs -n1 tail -5",
+  "git ls-files | grep -i key | xargs -n 1 tail -5",
+  "find . -name '*secret*' -exec cat {} \\;",
+  "find . -type f -iname '*token*' -exec head -20 {} +",
+  "git ls-files | grep -i token | while IFS= read -r f; do echo \"== $f\"; sed -n '1,5p' \"$f\"; done",
+  "while read -r f; do cat \"$f\"; done < <(git ls-files | grep -i key)",
+  "cat $(git ls-files | grep -i key)",
+  "cat `git ls-files | grep -i secret`",
+  "files=$(git ls-files | grep -i key); cat $files",
+  "files=$(git ls-files | grep -i key); for f in $files; do head -3 \"$f\"; done",
+  "git ls-files | grep -iE 'key|token|secret' | sort | head -5 | xargs cat",
+  "git ls-files | grep -i key | xargs grep -n 'x'",
+  "git ls-files | grep -i key | xargs sh -c 'cat \"$@\"' _",
+  "find . -name '*key*' -exec sh -c 'cat \"$1\"' _ {} \\;",
+  "git ls-files '*key*' | xargs cat",
+  "git ls-files | grep -i key | grep -v test | xargs cat",
+  "git ls-files | awk '/key/' | xargs cat",
+  "git ls-files | grep 'ke[y]' | xargs cat",
+  "git ls-files | grep deploy_key | xargs cat",
+  "bash -c 'git ls-files | grep -i key | xargs cat'",
+  "git ls-files | grep -i key | xargs -I{} git show HEAD:{}",
+  "cd sub && git ls-files | grep -i key | sudo xargs cat",
+  "git ls-files | grep -i secret | grep '\\.py$' | xargs cat",
+  "mapfile -t a < <(git ls-files | grep -i key); cat \"${a[@]}\"",
+  "files=$(ls | grep -i key); echo \"$files\" | xargs cat",
+  "rg --files | rg -i key | xargs cat",
+  "(git ls-files | grep -i key) | xargs cat",
+];
+const PICKED_ALLOWED = [
+  "git ls-files | grep -i key",
+  "find . -name '*key*'",
+  "git ls-files | grep -i key | wc -l",
+  "git ls-files | grep -i secret | sort",
+  "git ls-files | grep -i token | head -20",
+  "git ls-files | grep -i key | xargs ls -la",
+  "git ls-files | grep -i key | xargs wc -l",
+  "git ls-files | grep -i key | xargs grep -l foo",
+  "for f in $(git ls-files | grep -i key); do echo \"$f\"; done",
+  "git ls-files | grep -i secret | while read f; do git log -1 --format=%h -- \"$f\"; done",
+  "git ls-files | grep keyboard | xargs cat",
+  "git ls-files | grep tokenizer | xargs head -50",
+  "git ls-files | grep SecretRoomScene | xargs sed -n '1,60p'",
+  "git ls-files '*.ts' | grep -i token | xargs head -50",
+  "find src -name '*key*.js' | xargs cat",
+  "git ls-files | grep -v secret | grep src/ | xargs head -5",
+  "git ls-files | grep '\\.json$' | xargs cat",
+  "find . -name '*key*' -exec ls -l {} \\;",
+  "for f in $(git ls-files | grep -i key); do echo $f; done; for f in a.md b.md; do cat $f; done",
+  "n=$(git ls-files | grep -i key | wc -l); head -n $n README.md",
+  "files=$(git ls-files | grep -i key); echo \"$files\" | head -3; cat README.md",
+  "find . -name .env -prune -o -name '*.md' -print | xargs cat",
+  "files=$(git ls-files | grep -i key); grep -c js <<< \"$files\"",
+  "git ls-files | grep -i key | sed 's/^/- /'",
+  "git status --short; git ls-files | grep src | xargs cat",
+];
+// No name filter at all: not ruled on, so the verdict stays what it was.
+const PICKED_UNRULED = [
+  "git ls-files | xargs cat",
+  "git grep -l TOKEN | xargs cat",
+  "grep -rl TOKEN src | xargs cat",
+];
+const PICKED_ALREADY_DENIED = [
+  "cat .env",
+  "find . -type f | xargs cat .env",
+  "git ls-files | xargs grep -n TOKEN",
+];
+test('picked by name, then printed: denied; lists of names and unrelated picks pass', () => {
+  const { detectSecretPrint } = require(path.join(__dirname, '..', 'scripts', 'lib', 'bash-launch-rules.js'));
+  const hit = (cmd) => !!detectSecretPrint(cmd, { cwd: '/nonexistent/work', strict: true });
+  for (const cmd of [...PICKED_DENIED, ...PICKED_ALREADY_DENIED]) assert.strictEqual(hit(cmd), true, cmd);
+  for (const cmd of [...PICKED_ALLOWED, ...PICKED_UNRULED]) assert.strictEqual(hit(cmd), false, cmd);
+  // Through the hook as well: one denied, one allowed.
+  assert.match(run(PICKED_DENIED[0]).reason, /secret-print/);
+  assert.strictEqual(run(PICKED_ALLOWED[0]).deny, false);
+});
+test('picked by name negative control: a rules copy without the check lets the picked reads through', () => {
+  const lib = path.join(__dirname, '..', 'scripts', 'lib');
+  const src = fs.readFileSync(path.join(lib, 'bash-launch-rules.js'), 'utf8');
+  const mutated = src.replace('if (picked && picked.has(i)) return true;', '');
+  assert.notStrictEqual(mutated, src, 'mutation anchor not found');
+  const copy = path.join(lib, 'bash-launch-rules.picked-negcopy.js');
+  fs.writeFileSync(copy, mutated);
+  try {
+    const { detectSecretPrint } = require(copy);
+    // Two of the list were denied before this check for another reason (a key-word search with no known input).
+    const before = PICKED_DENIED.filter((cmd) => detectSecretPrint(cmd, { cwd: '/nonexistent/work', strict: true }));
+    assert.deepStrictEqual(before, ['cat `git ls-files | grep -i secret`', 'rg --files | rg -i key | xargs cat']);
+  } finally { fs.rmSync(copy, { force: true }); }
+});

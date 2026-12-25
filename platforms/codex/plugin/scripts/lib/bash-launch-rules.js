@@ -1867,6 +1867,7 @@ function secretText(cmd, depth = 0, hookCwd = null, named = () => namesCredentia
   const exec = executableText(typeof cmd === 'string' ? cmd : '');
   const text = stripArrayAssigns(stripArithmetic(rewriteProcSubst(exec)));
   const segs = expandSegments(text);
+  const picked = PICK_HINT_RE.test(text) ? pickedReads(segs).hits : null;
   return segs.some((seg, i) => {
     const pos = commandPosition(seg.text, { retain: SECRET_RETAIN, decode: true });
     const next = segs[i + 1];
@@ -1884,9 +1885,176 @@ function secretText(cmd, depth = 0, hookCwd = null, named = () => namesCredentia
     const fullyMasked = !!(sinkTrusted && stderrCovered(seg.text, seg.pipeErr));
     if (fullyMasked) return false;
     if (repoMaskTrusted(pos.head, maskBase)) return false;
+    if (picked && picked.has(i)) return true;
     const kind = operandKind(segs, i, depth === 0 ? maskBase : null);
     return secretWords(pos.head, pos.rest, depth, sanitized, { named, kind, feed: () => pipeFeed(segs, i, kind), rewritten: () => readsOwnOutput(segs) });
   });
+}
+// ---- Files picked by a credential-like NAME, then printed: `git ls-files | grep key | xargs cat`, a loop over that list, find -exec ----
+// The list alone is harmless. The word that receives a picked name is replaced by PICKED, a path every reader rule already
+// treats as a credential file, and the ordinary judge (secretWords) decides whether that command prints it.
+const PICKED = '/picked/.env';
+const PICK_HINT_RE = /\b(?:xargs|parallel|read|mapfile|readarray)\b|-(?:exec|ok)|\$\(|`/;
+const PICK_WORD_RE = new RegExp('(?:(?:^|[^a-z]|api|private|ssh|access|auth|deploy|sign|signing|master|session|client|host|service)keys?'
+  + '|(?:secret|token|credential)s?|(?:^|[^a-z])(?:pem|env|creds?|passwd|passwords?|p12|pfx|jks|netrc|pgpass|id_(?:rsa|dsa|ecdsa|ed25519)))'
+  + '(?=$|[^a-z0-9_/-])|(?:secret|credential)s?/', 'i');
+// Name, and the same name with the credential word reversed: a pattern that takes both does not pick by that word.
+const PICK_SAMPLES = [['.', 'env', ''], ['server.', 'key', ''], ['api_', 'key', '.txt'], ['', 'keys', '.json'], ['', 'secret', ''], ['', 'secrets', '.json'],
+  ['', 'token', ''], ['', 'tokens', '.json'], ['auth-', 'token', '.txt'], ['server.', 'pem', ''], ['', 'credentials', ''], ['', 'id_rsa', '']];
+const SOURCE_END_RE = new RegExp(`\\.(?:${SOURCE_EXT}|[({]${SOURCE_EXT}(?:[|,]${SOURCE_EXT})*[)}])\\$?$`, 'i');
+// Judge one name filter: { picks, stem, source }. source: it keeps program source and documents only. stem: it can still
+// take secrets.py and the like, which secretPath counts as a credential file.
+function namePick(text, regex, glob) {
+  const re = (src) => { try { return new RegExp(src, 'i'); } catch { return null; } };
+  const r = text.length <= 256 ? re(glob ? `^(?:${regex})$` : regex) : null;
+  const picks = PICK_WORD_RE.test(regex.replace(/\\[A-Za-z<>]/g, ' ').replace(/\\/g, '')) || !!r && PICK_SAMPLES.some(([a, w, b]) => {
+    const m = r.exec(a + w + b);
+    if (!m || r.test(a + [...w].reverse().join('') + b)) return false;
+    const covered = Math.min(a.length + w.length, m.index + m[0].length) - Math.max(a.length, m.index);
+    return covered >= Math.min(4, w.length);
+  });
+  const source = SOURCE_END_RE.test(regex.replace(/\\\./g, '.').replace(/\(\?:/g, '(')) && !/\|/.test(regex.replace(/\([^()]*\)\$?$/, ''));
+  const stem = !!r && ['secret', 'secrets', 'credentials'].some((w) => ['js', 'ts', 'py', 'sh', 'md'].some((e) => r.test(`${w}.${e}`)));
+  return { picks, stem, source };
+}
+function grepPick(pattern, fixed, extended) {
+  const esc = /[.*+?^${}()|[\]\\]/g;
+  const js = fixed ? pattern.replace(esc, '\\$&')
+    : (extended ? pattern : pattern.replace(/\\([|(){}+?])|([|(){}+?])/g, (m, a, b) => a || `\\${b}`)).replace(/\[:(?:alpha|alnum|lower|upper):\]/g, 'a-z');
+  return namePick(pattern, js, false);
+}
+function globPick(word) {
+  const base = path.posix.basename(word);
+  const js = base.replace(/[.+^$()|\\]/g, '\\$&').replace(/\{([^{}]*)\}/g, (m, a) => `(${a.replace(/,/g, '|')})`)
+    .replace(/\*+/g, '.*').replace(/\?/g, '.').replace(/\[!/g, '[^');
+  const out = namePick(base, js, true);
+  return { ...out, picks: /[*?[{]/.test(base) ? out.picks : secretPath(word) };
+}
+// All filters hold together: one of them picks, and none keeps source only (unless secrets.<ext> still gets through).
+function mergePicks(list, state) {
+  const out = state ? { ...state } : { picks: false, stem: false, source: false };
+  for (const p of list) {
+    if (p.picks) { out.picks = true; out.stem = out.stem || p.stem; }
+    if (p.source) out.source = true;
+  }
+  return out;
+}
+const pickedState = (st) => !!st && st.picks && (!st.source || st.stem);
+// What one pipeline stage does to the list of names: `before` is the state it receives (null when nothing is piped in).
+function pickStage(name, args, before) {
+  if (name === 'find') {
+    const list = args.flatMap((a, k) => (/^-i?(?:name|path|wholename|regex)$/.test(a) && !/^(?:!|-not)$/.test(args[k - 1] || '') && args[k + 2] !== '-prune'
+      ? [/regex$/.test(a) ? namePick(args[k + 1] || '', args[k + 1] || '', false) : globPick(args[k + 1] || '')] : []));
+    return mergePicks(args.some((a) => /^-(?:o|or)$/.test(a)) ? list.map((p) => ({ ...p, source: false })) : list, null);
+  }
+  const operands = args.filter((a) => a && !a.startsWith('-') && !/^:[!^(]/.test(a));
+  const globs = (words) => {
+    const list = words.map(globPick);
+    const all = list.length > 0 && list.every((p) => p.source);
+    return mergePicks(list.map((p) => ({ ...p, source: all })), null);
+  };
+  if (name === 'ls' || name === 'echo' || name === 'printf') return globs(operands);
+  if (name === 'git') return args.includes('ls-files') || args.includes('--name-only') ? globs(operands.slice(operands.indexOf('ls-files') + 1)) : null;
+  if (name === 'fd' || name === 'fdfind') return mergePicks(operands.slice(0, 1).map((p) => namePick(p, p, false)), null);
+  if (name === 'rg' && args.includes('--files')) {
+    return globs(args.flatMap((a, k) => (/^(?:-g|--i?glob)$/.test(a) ? [args[k + 1] || ''] : /^(?:-g.|--i?glob=)/.test(a) ? [a.replace(/^(?:-g|--i?glob=)/, '')] : []))
+      .filter((g) => !g.startsWith('!')));
+  }
+  if (!before) return null;
+  if (name === 'wc') return null;
+  if (SECRET_GREP.has(name)) {
+    const scope = grepScope(name, args);
+    if (!scope) return before;
+    if (scope.names || scope.files.length) return null; // counts, or the lines of other files
+    if (args.some((a) => a === '--invert-match' || /^-[a-zA-Z]*v/.test(a))) return before;
+    const extended = name !== 'grep' || args.some((a) => /^-[a-zA-Z]*[EP]/.test(a) || /^--(?:extended|perl)-regexp$/.test(a));
+    const list = scope.patterns.flatMap((p) => p.split('\n')).map((p) => grepPick(p, scope.fixed, extended));
+    const all = list.length > 0 && list.every((p) => p.source);
+    return mergePicks(list.map((p) => ({ ...p, source: all })), before);
+  }
+  if (name === 'awk' || name === 'sed') {
+    const program = operands[0] || '';
+    if (name === 'sed' && !/^\s*\//.test(program)) return before;
+    const found = [...program.replace(/!\s*~?\s*\/(?:[^/\\]|\\.)*\/|\/(?:[^/\\]|\\.)*\/I?!/g, '').matchAll(/\/((?:[^/\\]|\\.)+)\//g)].map((m) => m[1]);
+    return mergePicks(found.map((p) => grepPick(p, false, name === 'awk')), before);
+  }
+  return before;
+}
+// Judge the segments of one script in order. Returns { hits: indexes of segments that print a picked file, output: is the
+// output of the last pipeline a picked list }. `vars` holds the shell variables that carry picked names.
+function pickedReads(segs, vars = new Set(), depth = 0) {
+  const hits = new Set();
+  const states = [];
+  const script = (x) => String(x.lvl).split(':')[0];
+  // Replace every reference to picked names in a text by PICKED; a $(…) that yields something else disappears.
+  const resolve = (text) => {
+    let out = text;
+    for (const body of findSubstitutions(text)) {
+      const yields = depth < MAX_EXPAND_DEPTH && pickedReads(expandSegments(executableText(body), depth + 1), new Set(vars), depth + 1).output;
+      for (const form of [`$(${body})`, `\`${body}\``]) out = out.split(form).join(yields ? PICKED : '_');
+    }
+    return out.replace(/\$(?:\{!?([A-Za-z_]\w*)[^}]*\}|([A-Za-z_]\w*))/g, (m, a, b) => (vars.has(a || b) ? PICKED : m));
+  };
+  // The redirection behind the `done` of the loop that starts at segs[i].
+  const loopInput = (i) => {
+    for (let k = i + 1, open = 1; k < segs.length; k += 1) {
+      if (script(segs[k]) !== script(segs[i])) continue;
+      if (/^(?:(?:do|then|else|\{)\s+)*(?:for|while|until|select)\s/.test(segs[k].text)) open += 1;
+      if (/^done\b/.test(segs[k].text) && (open -= 1) === 0) return segs[k].text.slice(4);
+    }
+    return '';
+  };
+  const top = segs.length ? script(segs[0]) : null;
+  let output = false;
+  segs.forEach((seg, i) => {
+    let p = i - 1;
+    while (p >= 0 && script(segs[p]) !== script(seg)) p -= 1;
+    const piped = p >= 0 && segs[p].pipe && seg.pipe && !seg.cond && (segs[p].lvl !== seg.lvl || segs[p].list === seg.list);
+    const before = piped ? states[p] : null;
+    const text = resolve(seg.text);
+    const plain = text.replace(/^(?:(?:do|then|else|elif|if|while|until|\{|!|\()\s+)+/, '');
+    const here = /<<<\s*("[^"]*"|\S+)/.exec(text);
+    const fed = pickedState(before) || (!!here && here[1].includes(PICKED));
+    const mark = (name, on) => { if (on) vars.add(name); else vars.delete(name); };
+    const loop = /^(?:for|select)\s+([A-Za-z_]\w*)\s+in\s([\s\S]*)$/.exec(plain);
+    const assign = /^(?:(?:export|local|declare|readonly|typeset)\s+(?:-\w+\s+)*)?([A-Za-z_]\w*)\+?=(\S*)$/.exec(plain);
+    if (loop) mark(loop[1], loop[2].includes(PICKED));
+    else if (assign) mark(assign[1], assign[2].includes(PICKED));
+    const { head, rest } = commandPosition(text.replace(/<<<\s*("[^"]*"|\S+)/, ' ').replace(/(\s--(?:max-(?:args|procs|lines|chars)|delimiter|arg-file))\s+(?=\S)/g, '$1='),
+      { retain: SECRET_RETAIN, decode: true });
+    const name = path.posix.basename(head || '');
+    if (['read', 'mapfile', 'readarray'].includes(name)) {
+      const names = rest.filter((w) => /^[A-Za-z_]\w*$/.test(w));
+      const on = fed || rest.includes(PICKED) || (/^(?:(?:do|then|else|\{)\s+)*(?:while|until)\s/.test(text) && resolve(loopInput(i)).includes(PICKED));
+      (names.length ? names : [name === 'read' ? 'REPLY' : 'MAPFILE']).forEach((n) => mark(n, on));
+    }
+    const judge = (words) => words.length > 0 && secretInvocation(words, depth + 1);
+    const inScript = (w) => w.replace(/\$(?:[@*0-9]|\{[@*0-9]\})/g, PICKED);
+    const xargs = /(?:^|[\s/])(?:xargs|parallel)\s/.exec(maskQuotes(text));
+    let state = pickStage(name, rest, before);
+    if (xargs) {
+      state = null; // the output of the command xargs runs; echo, ls and the like still print names
+      if (fed && head) {
+        const option = /\s(?:-I\s*|-i|--replace=)([^\s'"]+|'[^']*'|"[^"]*")/.exec(text.slice(xargs.index));
+        const token = option ? dequote(option[1]) : '{}';
+        const replaces = !!option || /\s(?:-i|--replace)\s/.test(text.slice(xargs.index)) || (/parallel/.test(xargs[0]) && rest.some((w) => w.includes('{}')));
+        const words = [head, ...(replaces ? rest.map((w) => w.split(token).join(PICKED)) : [...rest, PICKED])].map(inScript);
+        if (judge(words)) hits.add(i);
+        const names = SECRET_GREP.has(name) && (grepScope(name, rest) || {}).names;
+        if (names || ['echo', 'printf', 'ls', 'realpath', 'readlink', 'dirname', 'basename'].includes(name)) state = before || { picks: true };
+      }
+    } else if (name === 'find' && pickedState(state)) {
+      rest.forEach((a, k) => {
+        if (!/^-(?:exec|ok)(?:dir)?$/.test(a)) return;
+        const end = rest.findIndex((w, n) => n > k && (w === ';' || (w === '+' && rest[n - 1] === '{}')));
+        if (judge(rest.slice(k + 1, end < 0 ? undefined : end).map((w) => inScript(w.split('{}').join(PICKED))))) hits.add(i);
+      });
+    } else if (head && text !== seg.text && rest.some((w) => w.includes(PICKED)) && judge([head, ...rest])) hits.add(i);
+    if (rest.includes(PICKED) && ['echo', 'printf', 'ls'].includes(name)) state = { picks: true };
+    states[i] = state;
+    if (script(seg) === top) output = pickedState(state);
+  });
+  return { hits, output };
 }
 function detectSecretPrint(cmd, opts) {
   try {

@@ -231,8 +231,8 @@ function renderText(rep, bySeat) {
         : [g.os_user, g.hook, g.runs, g.blocked, g.timeouts, g.fail_open, fmtCpu(g.cpu_s), fmtMs(g.median_ms), fmtMs(g.p95_ms)];
       L.push(cells.join('\t'));
     }
-    const total = bySeat ? ['合計', '', h.runs, h.blocked, h.timeouts, h.fail_open, fmtCpu(h.cpu_s), fmtMs(h.median_ms), fmtMs(h.p95_ms)]
-      : ['合計', h.runs, h.blocked, h.timeouts, h.fail_open, fmtCpu(h.cpu_s), fmtMs(h.median_ms), fmtMs(h.p95_ms)];
+    const total = bySeat ? ['合計', '', '', h.runs, h.blocked, h.timeouts, h.fail_open, fmtCpu(h.cpu_s), fmtMs(h.median_ms), fmtMs(h.p95_ms)]
+      : ['合計', '', h.runs, h.blocked, h.timeouts, h.fail_open, fmtCpu(h.cpu_s), fmtMs(h.median_ms), fmtMs(h.p95_ms)];
     L.push(total.join('\t'));
   }
   return `${L.join('\n')}\n`;

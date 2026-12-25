@@ -210,3 +210,20 @@ test('overlapping packs with equal runs keep the larger cpu_s (a hook with proce
   // 反例: comparing runs only keeps the first pack read, 1 s.
   assert.strictEqual(JSON.parse(r.stdout).hosts[0].cpu_s, 10);
 });
+
+test('text total row has as many cells as the header, with runs and CPU seconds under their columns', () => {
+  const dir = mk();
+  fixture(dir);
+  for (const flags of [[], ['--by-seat']]) {
+    const r = run(['--dir', path.join(dir, 'inbox'), ...flags], envFor(dir));
+    assert.strictEqual(r.status, 0, r.stderr);
+    const lines = r.stdout.split('\n');
+    const start = lines.indexOf('== host-a ==');
+    const header = lines[start + 1].split('\t');
+    const total = lines.slice(start).find((l) => l.startsWith('合計\t')).split('\t');
+    assert.strictEqual(total.length, header.length, `${flags}: ${JSON.stringify(total)}`);
+    assert.strictEqual(total[header.indexOf('hook')], '', `${flags}: hook cell is blank`);
+    assert.strictEqual(total[header.indexOf('次數')], '36', `${flags}: runs`);
+    assert.strictEqual(total[header.indexOf('CPU 秒')], '4.5', `${flags}: CPU seconds`);
+  }
+});

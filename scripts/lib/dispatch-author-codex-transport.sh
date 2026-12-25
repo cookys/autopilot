@@ -634,12 +634,7 @@ codex_transport_run() {
     scope_memory_args_into _mem_args
     scope_memory_wrap_prepare _oom_countfile _oom_shell
     if [ -n "$trusted_cwd" ]; then
-<<<<<<< a403291978f5656da0e521cf05f453f9f1afec4d
-      systemd-run --user --scope --quiet ${_mem_args[@]+"${_mem_args[@]}"} --unit="$CODEX_CGROUP_UNIT" -- ${_oom_shell[@]+"${_oom_shell[@]}"} env -C "$trusted_cwd" setsid ${WORKER_MOUNT_PREFIX[@]+"${WORKER_MOUNT_PREFIX[@]}"} ${NONCLAUDE_HOME_DENY_PREFIX[@]+"${NONCLAUDE_HOME_DENY_PREFIX[@]}"} "$bin" exec --model "$model" \
-=======
-      systemd-run --user --scope --quiet --unit="$CODEX_CGROUP_UNIT" -- \
-        env -C "$trusted_cwd" "${_session_cmd[@]}" ${WORKER_MOUNT_PREFIX[@]+"${WORKER_MOUNT_PREFIX[@]}"} ${NONCLAUDE_HOME_DENY_PREFIX[@]+"${NONCLAUDE_HOME_DENY_PREFIX[@]}"} "$bin" exec --model "$model" \
->>>>>>> 3be9cc600fb66952861f37b82139da58ab7567f9
+      systemd-run --user --scope --quiet ${_mem_args[@]+"${_mem_args[@]}"} --unit="$CODEX_CGROUP_UNIT" -- ${_oom_shell[@]+"${_oom_shell[@]}"} env -C "$trusted_cwd" "${_session_cmd[@]}" ${WORKER_MOUNT_PREFIX[@]+"${WORKER_MOUNT_PREFIX[@]}"} ${NONCLAUDE_HOME_DENY_PREFIX[@]+"${NONCLAUDE_HOME_DENY_PREFIX[@]}"} "$bin" exec --model "$model" \
         --sandbox "$_codex_sandbox_mode" \
         -c 'approval_policy="never"' \
         -c 'shell_environment_policy.inherit=all' \
@@ -650,13 +645,8 @@ codex_transport_run() {
         --output-last-message "$sidecar_path" \
         < "$prompt" > "$stdout_path" 2> "$stderr_path" &
     else
-<<<<<<< a403291978f5656da0e521cf05f453f9f1afec4d
       systemd-run --user --scope --quiet ${_mem_args[@]+"${_mem_args[@]}"} --unit="$CODEX_CGROUP_UNIT" -- ${_oom_shell[@]+"${_oom_shell[@]}"} \
-        setsid ${WORKER_MOUNT_PREFIX[@]+"${WORKER_MOUNT_PREFIX[@]}"} ${NONCLAUDE_HOME_DENY_PREFIX[@]+"${NONCLAUDE_HOME_DENY_PREFIX[@]}"} "$bin" exec --model "$model" \
-=======
-      systemd-run --user --scope --quiet --unit="$CODEX_CGROUP_UNIT" -- \
         "${_session_cmd[@]}" ${WORKER_MOUNT_PREFIX[@]+"${WORKER_MOUNT_PREFIX[@]}"} ${NONCLAUDE_HOME_DENY_PREFIX[@]+"${NONCLAUDE_HOME_DENY_PREFIX[@]}"} "$bin" exec --model "$model" \
->>>>>>> 3be9cc600fb66952861f37b82139da58ab7567f9
         --sandbox "$_codex_sandbox_mode" \
         -c 'approval_policy="never"' \
         -c 'shell_environment_policy.inherit=all' \

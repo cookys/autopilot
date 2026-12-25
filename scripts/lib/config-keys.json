@@ -3172,8 +3172,6 @@
       "note": "Exactly 0 skips fleet-hookq and uses the fleet-hook run path; anything else routes through fleet-hookq when its binary exists."
     },
     {
-<<<<<<< a403291978f5656da0e521cf05f453f9f1afec4d
-=======
       "name": "AUTOPILOT_AP_WATCH_COMMIT",
       "kind": "env",
       "audience": "internal",
@@ -3206,21 +3204,6 @@
       "note": "Directory of fleet native binaries. Empty means none. Used only when AUTOPILOT_AP_WATCH_COMMIT is unset or not executable: an executable ap-watch-commit in this directory is preferred, else the copy beside the real fleet binary, else the bash commit-quiet loop."
     },
     {
-      "name": "AUTOPILOT_NATIVE_ENFORCE",
-      "kind": "env",
-      "audience": "internal",
-      "class": "probe_toggle",
-      "default": null,
-      "readers": [
-        "hooks/fleet-hook-run.sh",
-        "scripts/hook-native-status.sh"
-      ],
-      "doc": null,
-      "relates": [],
-      "note": "Exactly 0 stops fleet-hook-run.sh defaulting AUTOPILOT_HOOK_MODE_DECISION_GATE_GUARD and AUTOPILOT_HOOK_MODE_CLASS_CLOSE_GUARD to enforce for the fleet-hook binary (shipped default: enforce, Rust judges and blocks, node twin not started). Roll back one hook by setting its AUTOPILOT_HOOK_MODE_* to shadow (node judges). The node fallback path never sees the default."
-    },
-    {
->>>>>>> 3be9cc600fb66952861f37b82139da58ab7567f9
       "name": "AUTOPILOT_NATIVE_MSG_SCAN_MS",
       "kind": "env",
       "audience": "internal",

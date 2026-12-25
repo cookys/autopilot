@@ -308,6 +308,7 @@ _gc_allowed_keys|scripts/lib/gitconfig-containment.sh:176|emit re-sources the li
 _gc_project_without|scripts/lib/gitconfig-containment.sh:195|emit re-sources the lib at the call site (dispatch-hetero.sh:3796)
 gitconfig_containment_restore|scripts/lib/gitconfig-containment.sh:206|emit re-sources the lib at the call site (dispatch-hetero.sh:3796)
 _gc_values_keys|scripts/lib/gitconfig-containment.sh:261|emit re-sources the lib at the call site (dispatch-hetero.sh:3796)
+agy_bind_target|scripts/lib/agy-timeout.sh:44|the dispatch-hetero.sh mention is the agy_bind_target lesson comment in sandbox_setup (6285); the real callers are dispatch-author.sh (2736-2739) and dispatch-review.sh (3891, 3912), outside this audit corpus
 "
 audit_detach_functions() { # <dispatch-hetero.sh> → rc 0 when nothing non-exempt is missing
   local out rc

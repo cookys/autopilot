@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- `skills/dev-flow/SKILL.md` 由 34,742 縮到 12,106 位元組（Fleet-Task 01MAPJVKYHJSPXXBVYZZX37ENZ，no version bump）：骨架、分級、進場閘門指令、節點表、使用者要求跳過的規則留在本檔；少用的全文搬到新的 `references/entry-gates.md`、`unit-loop.md`、`session-rules.md`。新增兩處說清楚的字句：不可編造單號、寫了節點卻沒做等於跳過。sonnet 無人值守實驗共 100 格：原版對不載入，bug 分支 7/9 對 0/9、先看分支 18/21 對 3/21、根因寫進提交 8/9 對 1/9，隱藏驗收看不出差別；保留題 5 題各 3 次，新舊版各行為條件都看不出差別，每格平均花費 0.203 對 0.149 美元。互動模式與其他模型沒測。profiles 規則數 625 改 400。
 - 子代理不再為等自己的背景工作收尾回合（Fleet-Task 01M9G8VWFXS9HMZE51VMNN6F2W，no version bump）：`agents/implementer.md`、`agents/test-runner.md` 規則清單各加一條——自己的背景工作還在跑就不要停，短指令前景跑、長的一次 `timeout 590 waitpid <pid>` 阻塞等（工具逾時 600000 毫秒），不用 `sleep`／`until` 輪詢；只有外部事件能推進時，交回已完成的部分並指名要等的事件；只在交件、被擋、要裁定、期限將到時收尾。每次收尾都會叫醒主線一次，醒來卻沒事做，一天 806 次。`agents/case-owner.md` 加對應一條（等派工不收尾、不輪詢；派出後立刻回報執行編號與要等的事件，由主線用 `fleet watch` 等）。`references/seat-rules/procedural/dispatch-and-review.md` 的「工頭怎麼等、何時回報」節首加一句：派通用子代理（上述三種定義之外）時，把該節第 1～4 點寫進任務書。codex 鏡像以 `sync-codex-plugin-skills.sh` 同步。
 - 自動清除改看 `fleet seat clear` 的回覆：`skipped:*` 是沒送出，保留到冷卻後再送；`ok` 結案；`failed:*`、`end_audit_failed`、逾時可能已送出，同一段對話仍超過門檻時最多再送一次。背景等待後才送的清除，先核對這席目前的對話仍是觸發的那段（開場時記下），不是或沒有紀錄就不送。被別的 Stop hook 擋下後的續跑停下，交接已寫也能清（Fleet-Task 01MAPK8T7Z66BY1H4NH3ZA7KK6，no version bump）。
 - Stop 掛鉤送清除時席位必然被判忙（`refused:skipped:busy`），現在視為沒送出，交給背景計時器在停下結束後分三次試送（5、15、40 秒間隔）；席位又開始工作就放棄，留給下一次停下（Fleet-Task 01MAPK8T7Z66BY1H4NH3ZA7KK6，no version bump）。

@@ -405,11 +405,6 @@
    "reason": "Text of the deny message; allocates nothing."
   },
   {
-   "file": "scripts/lib/recursive-rm-rules.js",
-   "match": "if (/mktemp/.test(h.why))",
-   "reason": "Suggested rewrite shown in the deny message; allocates nothing."
-  },
-  {
    "file": "scripts/dispatch-foreman.sh",
    "match": "Never put rm inside",
    "reason": "Rule text in the foreman protocol.md template naming $TMPDIR as an allowed standalone rm root; allocates nothing."

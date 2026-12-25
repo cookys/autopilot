@@ -882,7 +882,21 @@ const RM_DENY = {
     'rm -rf /tmp/a "$X"',
     'X= ; rm -rf "$X"/sub',
     'unset HOME; rm -rf "$HOME/x"',
-    'env -i sh -c true; rm -rf "$HOME/x"',
+    'read -r HOME < f; rm -rf "$HOME/x"',
+    'env HOME=/tmp/h make; rm -rf "$HOME/x"',
+    'eval "unset HOME"; rm -rf "$HOME/x"',
+    // too many names, or an end that is not known
+    'rm -rf /tmp/a{1..999}',
+    'rm -rf /tmp/{1..$N}',
+    // a trap: unset, set later, changed later, or more path after a value that may be empty
+    "trap 'rm -rf \"$X\"' EXIT",
+    "trap 'rm -rf \"$X\"' EXIT; X=$(mktemp -d)",
+    "X=/tmp/a; trap 'rm -rf \"$X\"' EXIT; X=$(foo)",
+    "X=$(mktemp -d); trap 'rm -rf \"$X\"' EXIT; . ./env.sh",
+    "X=$(mktemp -d); trap 'rm -rf \"$X\"/*' EXIT",
+    "if [ -d a ]; then X=/tmp/a; fi; trap 'rm -rf \"$X\"' EXIT",
+    'trap "rm -rf $X" EXIT',
+    "f() { X=; }; X=/tmp/a; trap 'rm -rf \"$X\"/*' EXIT; f",
     'rm -f "$X"/*',
     'X=$(mktemp -d); rm -f "$X"/*',
     'cd "$X"; rm -f *',
@@ -925,9 +939,10 @@ const RM_DENY = {
     "sh -c 'rm -rf ~'", "bash -c \"sh -c 'rm -rf /'\"", "env -S 'rm -rf /'", "printf '%s\\n' / | xargs rm -rf",
     'echo a | xargs -I{} rm -rf /{}/..', 'for d in /tmp/a /; do rm -rf "$d"; done', "cat <<'EOF' | sh\nrm -rf ~/\nEOF",
     "cat > c.sh <<'EOF'\nrm -rf /\nEOF\nbash c.sh", 'sh <<< "rm -rf /"', 'find ~ -delete', 'find / -name x -exec rm -rf {} +',
-    "trap 'rm -rf ~' EXIT",
+    "trap 'rm -rf ~' EXIT", 'rm -rf /{a..z}*', 'rm -rf /tmp/{1..3}/../..',
   ],
   wrapped: [
+    "env -i sh -c 'rm -rf \"$HOME/x\"'", "env -u HOME sh -c 'rm -rf \"$HOME/x\"'", 'for HOME in /tmp/h; do rm -rf "$HOME/x"; done', "bash -c 'trap \"rm -rf \\$X\" EXIT'",
     "bash -c 'rm -rf \"$X\"'", 'bash -c "rm -rf $X/sub"', "X=/tmp/a; bash -c 'rm -rf \"$X\"'",
     'cat list | xargs rm -rf', 'cat list | xargs rm -f', 'cat list | xargs sh -c \'rm -f "$@"\' _', 'for d in a b; do rm -f "$X"/*; done', 'for d in a b; do rm -rf "$X/$d"; done', 'while read -r d; do rm -rf "$d"; done < list',
     "bash <<'EOF'\nrm -rf \"$X\"\nEOF", 'bash <<EOF\nrm -rf $X/sub\nEOF',
@@ -941,6 +956,10 @@ const RM_ALLOW = [
   'if [ -d a ]; then X=/tmp/a; rm -rf "$X"; fi',
   'rm -rf "${X:?}"', 'rm -rf "${X:?沒有設定}"', 'rm -rf ${X:?}/sub', 'rm -rf "${X:?}"/*', 'rm -rf "${HOME:?}/x"',
   'rm -rf "$HOME/x"', 'rm -rf $HOME/x/*', 'X="$HOME/x"; rm -rf "$X"', 'rm -f "$F"', 'rm -f "$X/a.txt"', 'rm -f /tmp/a/*', 'for f in a b; do rm -f "$f"; done',
+  'echo HOME=x; rm -rf "$HOME/x"', 'git commit -m "unset HOME"; rm -rf "$HOME/x"', 'env -i sh -c true; rm -rf "$HOME/x"', 'env FOO=1 ssh -i k h; rm -rf "$HOME/x"', 'export HOME; rm -rf "$HOME/x"',
+  'rm -rf /tmp/a{1..3}', 'rm -rf /tmp/{a..e}/x', 'rm -rf /tmp/{01..10}',
+  "T=$(mktemp -d); trap 'rm -rf \"$T\"' EXIT", "T=$(mktemp -d); trap 'rm -rf \"$T\"' EXIT; cd \"$T\"; make", "T=/tmp/a; trap 'rm -rf \"$T/x\"' EXIT INT; U=1", "T=$(mktemp -d) && trap 'rm -rf \"$T\"/*' EXIT",
+  "f() { make; }; T=$(mktemp -d); trap 'rm -rf \"$T\"' EXIT; f", 'T=$(mktemp -d); trap "rm -rf \'$T\'" EXIT', "trap 'rm -rf \"${X:?}\"' EXIT",
   'rm -rf /tmp/a', 'rm -rf ~/x', 'rm -rf <HOME>/x/y', 'rm -rf /tmp/a/*', 'rm -rf /tmp/a/../b', 'rm -rf /tmp/{a,b}', 'rm -rf ""',
   'cd /tmp/a && rm -rf *', 'rm -rf /tmp/a.$$',
   "sh -c 'rm -rf /tmp/a'", "bash -c 'rm -rf \"${X:?}\"'", 'X=/tmp/a; bash -c "rm -rf $X"', "sh -c 'rm -rf \"$1\"' _ /tmp/a",
@@ -993,7 +1012,12 @@ test('recursive rm negative control: with one check taken out, its sample is no 
     ['if (value.includes(M)) return', 'if (value.includes(M)) return null; if (false) return', 'X=$(mktemp -d); rm -rf "$X"'],
     ['else this.plain(targets, st, src);', '', 'rm -f "$X"/*'],
     ['if (bad(lex.comps)) return why;', 'return null;', 'rm -rf /'],
-    ['this.homeTouched = ', 'this.homeTouched = false && ', 'export HOME=/tmp/h; rm -rf ~/x'],
+    ['if (!w.touched) break;', 'break;', 'export HOME=/tmp/h; rm -rf ~/x'],
+    ['st.homeGone = true;', '', "env -i sh -c 'rm -rf \"$HOME/x\"'"],
+    ['const names = braceRange(run[1]);', "const names = ['x'];", 'rm -rf /{a..z}*'],
+    ['if (!names) return [U];', "if (!names) return ['/x'];", 'rm -rf /tmp/a{1..999}'],
+    ['      this.atTrap(t);\n      st.traps', '      st.traps', "trap 'rm -rf \"$X\"' EXIT"],
+    ['if (t.all || t.changed.size) this.atTrap(t);', ';', "X=/tmp/a; trap 'rm -rf \"$X\"' EXIT; X=$(foo)"],
     ['if (SHELLS.has(base)) return', 'if (SHELLS.has(base)) return null; if (false) return', "sh -c 'rm -rf /'"],
     ["if (base === 'xargs' || base === 'parallel') return", "if (base === 'xargs') return null; if (false) return", 'cat list | xargs rm -rf'],
     ["if (base === 'find') return", "if (base === 'find') return null; if (false) return", 'find / -delete'],
@@ -1020,6 +1044,18 @@ test('recursive rm knobs: warn advises, off passes, garbage stays deny; home and
   assert.strictEqual(run(wrapped, { env: { AUTOPILOT_CONFIG_FILE: cfgFile } }).deny, false);
   // The two removed keys left in a config file change nothing.
   assert.strictEqual(run('rm -rf /tmp/blg-a', { extra: { agent_id: 'sub-1' }, env: { AUTOPILOT_CONFIG_FILE: cfgFile } }).deny, false);
+});
+
+test('recursive rm: every suggested command runs as written, with nothing left to fill in', () => {
+  const { detectRecursiveRm } = require('../scripts/lib/recursive-rm-rules.js');
+  const opts = { cwd: '/usr', homedir: '/srv/fake-home' };
+  for (const cmd of Object.values(RM_DENY).flat()) {
+    for (const h of detectRecursiveRm(cmd.replaceAll('<HOMEBASE>', 'fake-home').replaceAll('<HOME>', '/srv/fake-home'), opts)) {
+      assert.match(h.rewrite, /^(?:rm -r?f |ls -)[^<>…\n]+$/, cmd);
+      assert.deepStrictEqual(detectRecursiveRm(h.rewrite, opts), [], h.rewrite);
+      assert.strictEqual(require('child_process').spawnSync('bash', ['-n', '-c', h.rewrite]).status, 0, h.rewrite);
+    }
+  }
 });
 
 test('recursive rm rewrite line passes the guard itself', () => {

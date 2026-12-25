@@ -9,7 +9,8 @@
 //   rm-home-root   the path is the home directory, the root directory, a parent of home, or everything directly in them.
 //   rm-wrapped     the same two questions inside sh -c / a heredoc fed to a shell / a loop / xargs / find, still unanswered.
 // Allowed: a written-out path; $HOME/x while HOME is not changed; ${X:?}; a variable set earlier on the same level to a fixed path, or to mktemp when a
-// failed mktemp cannot reach the rm (`X=$(mktemp -d) && …`, or `set -e` before it). Text the parser cannot read is
+// failed mktemp cannot reach the rm (`X=$(mktemp -d) && …`, or `set -e` before it). A trap body is judged with the values
+// at the trap command; a variable changed after it counts as unknown. Text the parser cannot read is
 // denied when it seems to hold a recursive delete.
 //
 // Values are plain strings in which private-use characters stand for what is not known:
@@ -32,6 +33,7 @@ const { findSubstitutions, commandPosition } = require('./bash-launch-rules.js')
 const MAX_NEST = 60;
 const MAX_SCRIPT = 8;
 const MAX_ALTS = 64;
+const CWD = '/cwd'; // stands for the directory among changed names
 class Unreadable extends Error {}
 const fail = (why) => { throw new Unreadable(why); };
 const toText = (v) => v.replace(/[\uE000-\uE006]/g, (c) => PLAIN[c]);
@@ -482,6 +484,9 @@ function parse(text, depth = 0) {
   return l;
 }
 
+const SOURCES = /(?:^|[\s;&|(])(?:eval|source|\.)\s/;
+const BARE_NAMES = /(?<![\w${])[A-Za-z_]\w*/g;
+
 // ---- State of one shell while the command is walked ----
 class State {
   constructor(cwd, params = null) {
@@ -490,6 +495,7 @@ class State {
     this.errexit = false; // `set -e` is on
     this.noErr = false; // inside a condition or a non-last `&&` member, where `set -e` does nothing
     this.params = params; // $0, $1 …
+    this.traps = []; // trap bodies set in this shell; shared with its clones
   }
 
   clone() {
@@ -497,10 +503,25 @@ class State {
     c.vars = new Map(this.vars);
     c.errexit = this.errexit;
     c.noErr = this.noErr;
+    c.traps = this.traps;
     return c;
   }
 
-  forget() { this.vars.clear(); this.cwd = null; this.params = null; this.errexit = false; }
+  // A name set or dropped here is no longer what an earlier trap saw.
+  mark(name) { for (const t of this.traps) t.changed.add(name); }
+
+  set(name, v) { this.vars.set(name, v); this.mark(name); }
+
+  drop(name) { this.vars.delete(name); this.mark(name); }
+
+  // text: the function bodies that ran, when that is all that ran; only names they mention bare can have changed.
+  forget(text) {
+    this.vars.clear(); this.cwd = null; this.params = null; this.errexit = false;
+    const names = text === undefined || SOURCES.test(text) ? null : text.match(BARE_NAMES) || [];
+    if (names) names.forEach((n) => this.mark(n));
+    else for (const t of this.traps) t.all = true;
+    if (!names || /\b(?:cd|pushd|popd)\b/.test(text)) this.mark(CWD);
+  }
 
   become(o) { this.vars = o.vars; this.cwd = o.cwd; this.errexit = o.errexit; this.params = o.params; }
 }
@@ -537,10 +558,10 @@ class Walker {
     this.hits = [];
     this.home = opts.homedir;
     this.homes = opts.homes;
-    // A bare HOME= (or unset / read / for HOME …) anywhere: ~ and $HOME no longer name the directory the guard knows.
-    this.homeTouched = /(?<![\w${])HOME\s*\+?=/.test(cmd)
-      || /\benv\s[^;\n&|]*(?:\s-\s|-[a-z]*i\b|--ignore-environment|-u\s*HOME\b|--unset[= ]HOME\b)/.test(` ${cmd}`)
-      || /\b(?:unset|read|for|select|printf|mapfile|readarray|getopts|local|declare|typeset)\b[^;\n&|]*(?<![\w${])HOME\b/.test(cmd);
+    // HOME was changed somewhere in this command: ~ and $HOME no longer name the directory the guard knows. The walk
+    // finds that out (touch), and the command is then walked again with it set from the start.
+    this.homeTouched = !!opts.homeTouched;
+    this.touched = false;
     this.ifsTouched = /(?<![\w${])IFS=/.test(cmd) && !/^[^;&|\n]*\bIFS=\S*\s+read\b/.test(cmd.slice(cmd.search(/(?<![\w${])IFS=/)));
     this.funcs = new Set();
     this.files = new Map(); // script file written by this command -> its text (null = not readable)
@@ -548,6 +569,27 @@ class Walker {
     this.wrap = 0;
     this.scripts = 0;
     this.trap = false;
+    this.funcText = '';
+    this.pending = [];
+  }
+
+  touch(name) { if (name === 'HOME') this.touched = true; }
+
+  walk(list, st) {
+    this.list(list, st);
+    for (const t of this.pending) if (t.all || t.changed.size) this.atTrap(t);
+  }
+
+  // Judge a trap body with the values it was set under, less whatever changed since.
+  atTrap(t) {
+    const was = [this.trap, this.wrap, this.homeTouched];
+    [this.trap, this.wrap, this.homeTouched] = [true, t.wrap, t.homeTouched];
+    const st = t.st.clone();
+    st.traps = [];
+    if (t.all) st.forget();
+    for (const n of t.changed) { if (n === CWD) st.cwd = null; else st.vars.delete(n); }
+    this.script(t.texts, st, t.src);
+    [this.trap, this.wrap, this.homeTouched] = was;
   }
 
   wrapped(fn) { this.wrap += 1; try { return fn(); } finally { this.wrap -= 1; } }
@@ -572,7 +614,7 @@ class Walker {
         add([U]);
       } else if (p.t === 'arith') { this.subs(p.subs, st); add(['0']); }
       else if (p.t === 'proc') { this.list(p.list, st.clone()); add(['/dev/fd/0']); }
-      else if (p.t === 'param') { this.subs(p.subs, st); if (p.sets) st.vars.delete(p.sets); add([U]); }
+      else if (p.t === 'param') { this.subs(p.subs, st); if (p.sets) { this.touch(p.sets); st.drop(p.sets); } add([U]); }
       else if (p.t === 'sub') {
         this.list(p.list, st.clone());
         add([this.isMktemp(p.list) ? M : U]);
@@ -706,6 +748,7 @@ class Walker {
     if (c.k === 'simple') return this.simple(c, st, piped);
     if (c.k === 'func') {
       this.funcs.add(toText(c.name));
+      this.funcText += `\n${c.src}`;
       const inner = new State(null);
       inner.noErr = true;
       this.command(c.body, inner, null);
@@ -741,14 +784,16 @@ class Walker {
   loop(c, st) {
     const values = c.words && c.words.flatMap((w) => this.word(w, st)).flatMap((f) => f.alts);
     if (c.subs) this.subs(c.subs, st);
-    if (/(?:^|[\s;&|(])(?:eval|source|\.)\s/.test(c.src) || this.funcs.size) st.forget();
-    for (const m of c.src.matchAll(/(?<![\w${])[A-Za-z_]\w*/g)) st.vars.delete(m[0]);
-    if (/\b(?:cd|pushd|popd)\b/.test(c.src)) st.cwd = null;
+    if (SOURCES.test(c.src)) st.forget();
+    else if (this.funcs.size) st.forget(this.funcText);
+    for (const m of c.src.matchAll(BARE_NAMES)) st.drop(m[0]);
+    if (c.name) this.touch(c.name);
+    if (/\b(?:cd|pushd|popd)\b/.test(c.src)) { st.cwd = null; st.mark(CWD); }
     if (/\bset\b/.test(c.src)) { st.errexit = false; st.params = null; }
     if (/\bshift\b/.test(c.src)) st.params = null;
     const run = st.clone();
     if (c.name && values && values.length) {
-      run.vars.set(c.name, values.length > MAX_ALTS ? [U] : values);
+      run.set(c.name, values.length > MAX_ALTS ? [U] : values);
       if (values.some((v) => this.isHome(v, st))) this.homeValued.add(c.name);
     }
     this.wrapped(() => {
@@ -763,12 +808,13 @@ class Walker {
   isHome(v, st) { return v !== '' && !!(this.judge(v, st.cwd) || {}).home; }
 
   assign(name, sub, plus, vals, st) {
+    this.touch(name);
     let v = vals;
     if (sub) v = [U];
     else if (plus) v = (st.vars.get(name) || [U]).flatMap((a) => vals.map((b) => a + b));
     if (v.length > MAX_ALTS) v = [U];
     if (v.some((x) => this.isHome(x, st))) this.homeValued.add(name);
-    st.vars.set(name, v);
+    st.set(name, v);
   }
 
   // ---- one simple command ----
@@ -782,6 +828,7 @@ class Walker {
       const m = lead.t === 'lit' && !lead.q && ASSIGN.exec(lead.v);
       if (!m) break;
       const parts = [...(lead.v.length > m[0].length ? [{ t: 'lit', v: lead.v.slice(m[0].length) }] : []), ...c.words[k].parts.slice(1)];
+      this.touch(m[1]); // also as a prefix of one command
       sets.push({ m, parts, vals: parts.length ? this.word({ parts, raw: c.words[k].raw }, st, true)[0].alts : [''] });
     }
     if (k === c.words.length) {
@@ -808,13 +855,17 @@ class Walker {
     const pos = commandPosition('', { words: strs, retain: RETAIN, decode: true });
     if (!pos.head) return null;
     const at = words.length - pos.rest.length - 1;
+    if (strs.slice(0, at).some((a) => /^HOME\+?=/.test(a))) this.touch('HOME'); // sudo HOME=…, or split by env -S
     const base = path.posix.basename(pos.head);
     if (base === 'busybox') return this.unwrap(words.slice(at + 1), st, depth + 1);
     if (base !== 'env') return { base, head: pos.head, field: words[at], args: words.slice(at + 1), strs: strs.slice(at + 1) };
     for (let i = at + 1; i < words.length; i += 1) {
       const a = strs[i];
       if (a === '-C' || a.startsWith('--chdir')) st.cwd = null;
-      if (a === '-u' || a === '--unset' || a === '-C' || a === '--chdir') { i += 1; continue; }
+      if (/^HOME\+?=/.test(a)) this.touch('HOME');
+      // env -i / -u HOME: gone for the command env starts, unchanged for the rest
+      if (/^-(?:[a-z0]*i[a-z0]*)?$|^--ignore-e|^(?:-u|--unset=)HOME$/.test(a) || (/^(?:-[a-z0]*u|--unset)$/.test(a) && strs[i + 1] === 'HOME')) st.homeGone = true;
+      if (/^-[i0v]+u$/.test(a) || a === '-u' || a === '--unset' || a === '-C' || a === '--chdir') { i += 1; continue; }
       if (a === '-S' || a === '--split-string') {
         const split = (strs[i + 1] || '').split(/\s+/).filter(Boolean).map((v) => ({ raw: v, alts: [v.replace(/['"]/g, '')] }));
         return this.unwrap([...split, ...words.slice(i + 2)], st, depth + 1);
@@ -830,8 +881,15 @@ class Walker {
     const u = this.unwrap(words, own);
     if (!u) return null;
     const { base, args, strs } = u;
-    if (own.cwd !== st.cwd) return this.run([u.field, ...args], own, stdin, src); // env -C: only this command moved
-    if (this.funcs.has(u.head)) { st.forget(); return null; }
+    if (own.cwd !== st.cwd || own.homeGone) { // env -C, env -i: only this command is affected
+      const was = this.homeTouched;
+      this.homeTouched = was || !!own.homeGone;
+      own.homeGone = false;
+      const r = this.run([u.field, ...args], own, stdin, src);
+      this.homeTouched = was;
+      return r;
+    }
+    if (this.funcs.has(u.head)) { st.forget(this.funcText); return null; }
     if (this.files.has(scriptKey(u.head))) return this.script(this.files.get(scriptKey(u.head)), new State(st.cwd, [[u.head], ...args.map((f) => f.alts)]), src);
     if (base === 'rm' || (unknown(u.head) && strs.some((a) => /^-(?:rf|fr|Rf|fR)$/.test(a)))) return this.rm(args, st, src, false);
     if (SHELLS.has(base)) return this.shell(args, strs, st, stdin, src);
@@ -860,6 +918,7 @@ class Walker {
   builtin(base, args, strs, st, stdin, src) {
     if (base === 'cd' || base === 'pushd' || base === 'popd') {
       const from = st.cwd;
+      st.mark(CWD);
       const to = args.filter((f, i) => !/^-[LPe@]+$|^--$/.test(strs[i]));
       if (base === 'popd' || (base === 'pushd' && !to.length)) st.cwd = null;
       else if (!to.length) st.cwd = this.homeTouched ? null : [this.home];
@@ -876,16 +935,20 @@ class Walker {
       return { from };
     }
     if (['export', 'declare', 'typeset', 'local', 'readonly'].includes(base)) {
-      if (strs.some((a) => /^-[a-zA-Z]*n/.test(a)) && base !== 'export') { st.forget(); return null; }
+      const ref = strs.some((a) => /^-[a-zA-Z]*n/.test(a));
+      if (strs.includes('HOME') && (ref || !/^(?:export|readonly)$/.test(base))) this.touch('HOME'); // a new empty one, or not exported
+      if (ref && strs.some((a) => /=HOME$/.test(a))) this.touch('HOME'); // a second name for it
+      if (ref && base !== 'export') { st.forget(); return null; }
       for (const f of args) {
         const m = ASSIGN.exec(toText(f.alts[0]));
         if (m) this.assign(m[1], m[2], m[3], f.alts.length === 1 ? [toText(f.alts[0]).slice(m[0].length)] : [U], st);
-        else if (base !== 'export' && base !== 'readonly') st.vars.delete(toText(f.alts[0]));
+        else if (base !== 'export' && base !== 'readonly') st.drop(toText(f.alts[0]));
       }
       return null;
     }
-    if (['unset', 'read', 'mapfile', 'readarray', 'getopts', 'let'].includes(base) || (base === 'printf' && strs[0] === '-v')) {
-      for (const a of strs) for (const m of a.matchAll(/[A-Za-z_]\w*/g)) st.vars.delete(m[0]);
+    if (['unset', 'read', 'mapfile', 'readarray', 'getopts', 'let'].includes(base) || (base === 'printf' && /^-v/.test(strs[0] || ''))) {
+      if (args.some((f) => f.alts.some((v) => /^(?:-[a-zA-Z]+)?HOME(?:\[.*|[-+*/%]?=.*)?$/s.test(toText(v))))) this.touch('HOME');
+      for (const a of strs) for (const m of a.replace(/^-v/, '').matchAll(/[A-Za-z_]\w*/g)) st.drop(m[0]);
       if (strs.some(unknown)) st.forget();
       return null;
     }
@@ -900,11 +963,13 @@ class Walker {
       return null;
     }
     if (base === 'shift') { st.params = null; return null; }
-    if (base === 'trap') { // runs at exit, when the values may differ: only a home or root target is judged
-      const was = this.trap;
-      this.trap = true;
-      if (args.length > 1) this.script(args[0].alts, st.clone(), src);
-      this.trap = was;
+    if (base === 'trap') { // runs later, often at exit
+      const a = strs[0] === '--' ? args.slice(1) : args;
+      if (a.length < 2) return null;
+      const t = { texts: a[0].alts, st: st.clone(), src, wrap: this.wrap, homeTouched: this.homeTouched, changed: new Set(), all: false };
+      this.atTrap(t);
+      st.traps.push(t);
+      this.pending.push(t);
       return null;
     }
     const one = (l) => (l.some((f) => f.alts.length > 1) ? undefined : l.map((f) => toText(f.alts[0])));
@@ -930,7 +995,7 @@ class Walker {
     if ((this.scripts += 1) > 64) fail('巢狀太多');
     for (const t of texts) {
       const text = toText(t);
-      if (!mayDelete(text) && !/[;=]|\bcd\b/.test(text)) continue;
+      if (!mayDelete(text) && !/[;=]|\b(?:cd|unset|read|printf|mapfile|readarray|getopts|local|declare|typeset|set|shift|HOME)\b/.test(text)) continue;
       this.level = (this.level || 0) + 1;
       if (this.level > MAX_SCRIPT) fail('巢狀太深');
       let list;
@@ -1082,7 +1147,8 @@ class Walker {
   targets(fields, st, src, recursive = true) {
     for (const f of fields) {
       for (const v of f.alts) {
-        const j = v === '' ? null : this.judge(v, st.cwd);
+        // In a trap an empty value alone is `rm -rf ""`, which deletes nothing; with more path after it, it is not.
+        const j = v === '' || (this.trap && v === M) ? null : this.judge(v, st.cwd);
         if (!j) continue;
         this.hit(j.home ? 'rm-home-root' : this.wrap ? 'rm-wrapped' : 'rm-var-target', f.raw, j.why, src, recursive);
         break;
@@ -1091,7 +1157,6 @@ class Walker {
   }
 
   hit(rule, target, why, src, recursive = true) {
-    if (this.trap && rule !== 'rm-home-root') return;
     this.hits.push({ rule, target, why, src, recursive });
   }
 
@@ -1158,14 +1223,34 @@ function physical(p) {
 }
 const scriptKey = (v) => toText(v).replace(/^(?:\.\/)+/, '');
 
+// {1..3}, {a..e}, {1..9..2}: every name; null when there are too many or an end is not known. Anything else stays text.
+function braceRange(body) {
+  if (/[\uE010-\uE015]/.test(body)) return null;
+  const m = /^(?:(-?\d+)\.\.(-?\d+)|([A-Za-z])\.\.([A-Za-z]))(?:\.\.(-?\d+))?$/.exec(body);
+  if (!m) return [`{${body}}`];
+  const [from, to] = m[3] ? [m[3].charCodeAt(0), m[4].charCodeAt(0)] : [Number(m[1]), Number(m[2])];
+  const step = Math.abs(Number(m[5])) || 1;
+  if (!(Math.abs(to - from) / step < MAX_ALTS)) return null;
+  const width = !m[3] && [m[1], m[2]].some((x) => /^-?0\d/.test(x)) ? Math.max(m[1].length, m[2].length) : 0;
+  const out = [];
+  for (let k = 0; k <= Math.abs(to - from); k += step) {
+    const n = from < to ? from + k : from - k;
+    out.push(m[3] ? String.fromCharCode(n) : (n < 0 ? '-' : '') + String(Math.abs(n)).padStart(width - (n < 0 ? 1 : 0), '0'));
+  }
+  return out;
+}
+
 // Live {a,b}: every combination, as the shell does it. A brace without a comma stays text.
 function expandBraces(v) {
   const groups = v.split(OB).length - 1;
   if (groups > 4 || (groups > 1 && v.split(CM).length > 25)) return [U];
   if (!groups) return [v.replace(/[\uE004\uE005]/g, (c) => PLAIN[c])];
-  if (/\uE003[^\uE003\uE004\uE005]*\.\.[^\uE003\uE004\uE005]*\uE004/.test(v)) {
-    // {1..3}, {a..z}: a run of short names
-    return expandBraces(v.replace(/\uE003[^\uE003\uE004\uE005]*\.\.[^\uE003\uE004\uE005]*\uE004/, 'x'));
+  const run = /\uE003([^\uE003\uE004\uE005]*\.\.[^\uE003\uE004\uE005]*)\uE004/.exec(v);
+  if (run) {
+    const names = braceRange(run[1]);
+    if (!names) return [U];
+    const text = names.length > 1 ? OB + names.join(CM) + CB : names[0];
+    return expandBraces(v.slice(0, run.index) + text + v.slice(run.index + run[0].length));
   }
   const m = /\uE003([^\uE003\uE004]*)\uE004/.exec(v); // innermost first
   if (!m) return [v.replace(/[\uE003-\uE005]/g, (c) => PLAIN[c])];
@@ -1190,12 +1275,16 @@ function mayDelete(text) {
 }
 const looksRecursive = (text) => /\s-[a-zA-Z]*[rR]|\s--r|xargs|\bfind\b/.test(text.replace(/['"\\]/g, ''));
 
-function rewriteOf(h, home) {
-  if (h.rule === 'rm-home-root') return `rm -rf ${home}/<寫明要刪的子目錄>`;
+// A command that runs as it stands and deletes nothing unnamed, and in words what to change.
+function advice(h) {
   const t = h.target;
-  if (/mktemp/.test(h.why)) return `X=$(mktemp -d) && … && rm -rf "\${X:?}"`;
-  if (/\$/.test(t) && !/HOME/.test(h.why) && !/\$\(|`|\$\{\w+[^\w}]|\$[@*]/.test(t)) return `rm -rf ${t.replace(/\$(?:(\w+)|\{(\w+)\})/g, (_, a, b) => `\${${a || b}:?}`)}`;
-  return 'rm -rf <寫明的絕對路徑>';
+  if (h.rule !== 'rm-home-root' && /\$/.test(t) && !/HOME/.test(h.why) && !/\$\(|[`<>\s\uE000-\uE02F]|(?<!\$)\{|\$\{\w+[^\w}]|\$[^\w{]/.test(t)) {
+    const rm = h.recursive === false ? 'rm -f' : 'rm -rf';
+    return { how: '變數改用 :? 寫法，空的時候會停下來不刪。', rewrite: `${rm} ${t.replace(/\$(?:(\w+)|\{(\w+)\})/g, (_, a, b) => `\${${a || b}:?}`)}` };
+  }
+  // Only a plain word is safe to show again: no substitution, separator or redirect.
+  const plain = /^(?:"[^"`\\]*"|[^\s"'`\\;&|<>()#])+$/.test(t) && !/\$\(|[<>…\n\uE000-\uE02F]/.test(t);
+  return { how: '先用下面的指令看目標是什麼，再把要刪的子目錄寫成完整路徑去刪。', rewrite: plain ? `ls -d -- ${t}` : 'ls -la' };
 }
 
 /**
@@ -1210,16 +1299,23 @@ function detectRecursiveRm(cmd, opts = {}) {
   try { homes.add(os.userInfo().homedir); } catch { /* no passwd entry */ }
   for (const h of [...homes]) { try { homes.add(fs.realpathSync(h)); } catch { /* not there */ } }
   homes.delete('/');
-  const w = new Walker(raw, { homedir, homes: [...homes] });
-  try {
-    w.list(parse(raw), new State([path.resolve(opts.cwd || process.cwd())]));
-  } catch (e) {
-    // Anything that stops the walk counts as unread text, never as a pass.
-    if (looksRecursive(raw)) w.hits.push({ rule: 'rm-var-target', target: raw.trim().slice(0, 80), why: `看不懂這條命令的語法（${e instanceof RangeError ? '巢狀太深' : e.message}），無法確認要刪什麼` });
+  let w;
+  for (const homeTouched of [false, true]) {
+    w = new Walker(raw, { homedir, homes: [...homes], homeTouched });
+    try {
+      w.walk(parse(raw), new State([path.resolve(opts.cwd || process.cwd())]));
+    } catch (e) {
+      // Anything that stops the walk counts as unread text, never as a pass.
+      if (looksRecursive(raw)) w.hits.push({ rule: 'rm-var-target', target: raw.trim().slice(0, 80), unread: true, why: `看不懂這條命令的語法（${e instanceof RangeError ? '巢狀太深' : e.message}），無法確認要刪什麼` });
+    }
+    if (!w.touched) break;
   }
   const seen = new Set();
   return w.hits.filter((h) => { const k = `${h.rule}\0${h.target}`; if (seen.has(k)) return false; seen.add(k); return true; })
-    .map((h) => ({ rule: h.rule, target: h.target, why: `${h.recursive === false ? '刪除' : '遞迴刪除'} ${h.target}：${h.why}。`, rewrite: h.recursive === false ? rewriteOf(h, homedir).replaceAll('rm -rf', 'rm -f') : rewriteOf(h, homedir) }));
+    .map((h) => {
+      const { how, rewrite } = h.unread ? advice({ ...h, target: '\n' }) : advice(h);
+      return { rule: h.rule, target: h.target, why: `${h.recursive === false ? '刪除' : '遞迴刪除'} ${h.target}：${h.why}。${how}`, rewrite };
+    });
 }
 
 module.exports = { detectRecursiveRm };

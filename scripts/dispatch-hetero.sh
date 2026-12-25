@@ -2768,18 +2768,30 @@ oc_plan_drop() { # <keep 0|1>
   rm -rf -- "$OC_PLAN_DIR"
   OC_PLAN_DIR=""
 }
-oc_interrupted_drop() {
-  [ -n "${OC_PLAN_DIR:-}" ] || return 0
-  if declare -F _watchdog_signal_worker >/dev/null 2>&1 && _watchdog_signal_worker TERM; then
-    sleep 1
-    _watchdog_signal_worker KILL || true
-  fi
-  oc_plan_drop 1
+# A killed or crashed dispatcher runs no trap: lib/opencode-janitor.js waits for EOF on a pipe
+# only this shell writes (a coproc's descriptors never reach child processes) and then stops the
+# engine, keeps its log and removes the directory. Closing the pipe runs it now.
+oc_janitor_start() {
+  local detach=()
+  command -v setsid >/dev/null 2>&1 && detach=(setsid --wait)
+  coproc OC_JANITOR { exec ${detach[@]+"${detach[@]}"} node "$SELF_DIR/lib/opencode-janitor.js" "$OC_PLAN_DIR" "$LOG" >/dev/null 2>&1; }
+  OC_JANITOR_WFD="${OC_JANITOR[1]}" OC_JANITOR_RFD="${OC_JANITOR[0]}" OC_JANITOR_WAIT="$OC_JANITOR_PID"
+}
+oc_janitor_release() {
+  [ -n "${OC_JANITOR_WFD:-}" ] || return 0
+  exec {OC_JANITOR_WFD}>&- || true
+  wait "$OC_JANITOR_WAIT" 2>/dev/null || true
+  exec {OC_JANITOR_RFD}<&- 2>/dev/null || true
+  OC_JANITOR_WFD=""
 }
 
 cleanup() {
   _cleanup_entry_rc=$?
   trap - EXIT
+  # opencode per-run data home: the rail drops it after the run. Still set here = interrupt or
+  # early exit (Fleet-Task 01MABH0WT8971NYHZPV4TY36HK): the janitor stops the engine and drops it.
+  oc_janitor_release
+  oc_plan_drop 1
   # Chain-successor sidecar (Fleet-Task 01MAF5TRCK0CETR6Q0D2DNC9CF): a background
   # local-busy successor that ends before spawning its own detached child still owes the
   # waiter <run>.<stage>.exit — the previous hop deferred it and nobody else is left.
@@ -2859,9 +2871,6 @@ cleanup() {
   reap_cnative_config_dir || true
   [ -n "${SCRATCH_CONFIG_DIR:-}" ] && rm -rf -- "$SCRATCH_CONFIG_DIR"
   [ -n "${SCRATCH_HOME:-}" ] && rm -rf -- "$SCRATCH_HOME"
-  # opencode plan + per-run data home (Fleet-Task 01MABH0WT8971NYHZPV4TY36HK): the rail drops it
-  # after the run. Still set here = interrupt or early exit: stop the engine, keep its log, drop.
-  oc_interrupted_drop
   reap_sandbox_config_dir || true
   codex_notes_copyback || true
   declare -F nonclaude_home_deny_cleanup >/dev/null 2>&1 && nonclaude_home_deny_cleanup
@@ -17149,6 +17158,8 @@ _worker_tree_diag() {
 }
 # Opt-in diagnostics (AUTOPILOT_HETERO_CQ_DIAG=1): one line per supervision tick into "$LOG.cqdiag".
 _cq_diag() { [ "${AUTOPILOT_HETERO_CQ_DIAG:-0}" = 1 ] && [ -n "${LOG:-}" ] && printf '%s %s\n' "$SECONDS" "$*" >> "$LOG.cqdiag" 2>/dev/null; return 0; }
+# The timed reads here sit in a subshell on purpose: bash 5.3 abandons a trap that runs inside
+# `read -t` when the read times out, then dies without its EXIT cleanup.
 _supervise_commit_quiet() {
   local rp="$1" poll="${HETERO_COMMIT_QUIET_POLL:-10}"
   local quiet="$COMMIT_QUIET_SECS" size last_size=-1 since=-1 head n
@@ -17160,7 +17171,7 @@ _supervise_commit_quiet() {
   while kill -0 "$rp" 2>/dev/null; do
     n=0
     while [ "$n" -lt $((poll * 5)) ] && kill -0 "$rp" 2>/dev/null; do
-      if [ -n "$fd" ]; then read -t 0.2 -u "$fd" _ || true; else sleep 0.2; fi
+      if [ -n "$fd" ]; then ( read -t 0.2 -u "$fd" _ ) || true; else sleep 0.2; fi
       n=$((n + 1))
     done
     kill -0 "$rp" 2>/dev/null || { [ -n "$fd" ] && exec {fd}>&- || true; return 0; }
@@ -17189,7 +17200,7 @@ _supervise_commit_quiet() {
     _watchdog_signal_worker TERM || true
     local i=0
     while [ "$i" -lt 25 ] && kill -0 "$rp" 2>/dev/null; do
-      if [ -n "$fd" ]; then read -t 0.2 -u "$fd" _ || true; else sleep 0.2; fi
+      if [ -n "$fd" ]; then ( read -t 0.2 -u "$fd" _ ) || true; else sleep 0.2; fi
       i=$((i + 1))
     done
     if kill -0 "$rp" 2>/dev/null; then _watchdog_signal_worker KILL || true; fi
@@ -17319,7 +17330,7 @@ _wait_pid_no_spin() {
   while :; do
     kill -0 "$pid" 2>/dev/null || { exec {fd}>&-; return 0; }
     [ $((deadline - SECONDS)) -gt 0 ] || { exec {fd}>&-; return 1; }
-    read -t 1 -u "$fd" _ || true
+    ( read -t 1 -u "$fd" _ ) || true
   done
 }
 
@@ -18612,6 +18623,10 @@ Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (l
   # touch the operator's data dir. Sealed (OPENCODE_SEAL=1) passes --sealed: the sandbox
   # supplies the worker env/home, so the host plan stages nothing (behaviour unchanged).
   OC_PLAN_DIR="$(mktemp -d -t dispatch-hetero-opencode-plan-XXXXXX)"
+  # Before the login is staged: record this dir's owner and remove what a dispatcher killed
+  # together with its janitor left behind (cgroup kill).
+  node "$SELF_DIR/lib/opencode-janitor.js" claim "$OC_PLAN_DIR" "$LOG" "$BASHPID" >/dev/null 2>&1 || true
+  oc_janitor_start
   OC_SEAL_PLAN_ARGS=()
   [ "${OPENCODE_SEAL:-0}" -eq 1 ] && OC_SEAL_PLAN_ARGS+=(--sealed)
   if node "$SELF_DIR/lib/opencode-containment.js" plan --bin "$OPENCODE_BIN" --model "$MODEL" --effort "$EFFORT" \
@@ -18641,6 +18656,7 @@ Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (l
   _oc_keep=0
   if [ "${AGENT_EXIT:-0}" -ne 0 ] || [ "${WORKER_TIMED_OUT:-0}" -eq 1 ] || grep -q '"type":"error"' "$LOG" 2>/dev/null; then _oc_keep=1; fi
   oc_plan_drop "$_oc_keep"
+  oc_janitor_release
   rm -f "$OPENCODE_PROMPT_FILE"
   if [ "${OPENCODE_SEAL:-0}" -eq 1 ]; then
     # Trusted classification only: the host-side signal file written by the proxy (outside the
@@ -21376,6 +21392,7 @@ detached_main() {
     [ -n "${hb_pid:-}" ] && kill "$hb_pid" 2>/dev/null
     # This child has no cleanup(): drop the opencode per-run data home (it holds a login copy;
     # Fleet-Task 01MABH0WT8971NYHZPV4TY36HK). After the engine stop, so nothing rewrites it.
+    oc_janitor_release
     oc_plan_drop 1
     exit "$1"
   }
@@ -21759,7 +21776,7 @@ dispatch_detached_run() {
     declare -p NONCLAUDE_HOME_DENY_LIB_DIR NONCLAUDE_HOME_DENY_JS NONCLAUDE_HOME_DENY_ACTIVE NONCLAUDE_HOME_DENY_DISABLED NONCLAUDE_HOME_DENY_PREPARED NONCLAUDE_HOME_DENY_RUNNER NONCLAUDE_HOME_DENY_BWRAP_BIN NONCLAUDE_HOME_DENY_BWRAP_ARGS NONCLAUDE_HOME_DENY_WRITABLE NONCLAUDE_HOME_DENY_PREFIX NONCLAUDE_HOME_DENY_TARGETS NONCLAUDE_HOME_DENY_ORIG_CLAUDE_CONFIG_DIR NONCLAUDE_HOME_DENY_TMPDIR NONCLAUDE_HOME_DENY_CODEX_HOME NONCLAUDE_HOME_DENY_ERR CLAUDE_HOME_DENY_HITS CLAUDE_HOME_DENY_SCANNED 2>/dev/null || true
     declare -f nonclaude_home_deny_is_claude_runner _nonclaude_home_deny_real_dir nonclaude_home_deny_prepare_scratch_tmp nonclaude_home_deny_require_regular_auth nonclaude_home_deny_prepare_codex_home nonclaude_home_deny_cleanup nonclaude_home_deny_build_prefix nonclaude_home_deny_prepare nonclaude_home_deny_scan_logs 2>/dev/null || true
     declare -f wt_gitfile_resolve wt_gitfile_check _wt_safe_run _wt_git target_precommit_setting host_tip_verify_mode target_precommit_json run_target_precommit 2>/dev/null || true
-    declare -f oc_plan_drop oc_interrupted_drop current_runner_name sandbox_preflight sandbox_nested_repo sandbox_outbox_setup sandbox_outbox_end_line sandbox_setup sandbox_teardown sandbox_count_denied sandbox_count_blocked sandbox_json sandbox_gate_bins_json _gb_json_escape _gb_abs_path reap_cnative_config_dir reap_sandbox_config_dir codeforge_collect_claude_dir opencode_seal_auth_path opencode_seal_mount_ok opencode_seal_step_fail opencode_seal_short_sock_root opencode_seal_base_mount_args opencode_seal_resolve_exec opencode_seal_ensure_node_mounts opencode_seal_preflight opencode_seal_version_probe opencode_seal_git_setup opencode_seal_proxy_alive opencode_seal_proxy_err_last opencode_seal_add_bind opencode_seal_state_under opencode_seal_setup ccshim_exam_seal_setup local_sandbox_endpoint_no_token 2>/dev/null || true
+    declare -f oc_plan_drop oc_janitor_start oc_janitor_release current_runner_name sandbox_preflight sandbox_nested_repo sandbox_outbox_setup sandbox_outbox_end_line sandbox_setup sandbox_teardown sandbox_count_denied sandbox_count_blocked sandbox_json sandbox_gate_bins_json _gb_json_escape _gb_abs_path reap_cnative_config_dir reap_sandbox_config_dir codeforge_collect_claude_dir opencode_seal_auth_path opencode_seal_mount_ok opencode_seal_step_fail opencode_seal_short_sock_root opencode_seal_base_mount_args opencode_seal_resolve_exec opencode_seal_ensure_node_mounts opencode_seal_preflight opencode_seal_version_probe opencode_seal_git_setup opencode_seal_proxy_alive opencode_seal_proxy_err_last opencode_seal_add_bind opencode_seal_state_under opencode_seal_setup ccshim_exam_seal_setup local_sandbox_endpoint_no_token 2>/dev/null || true
     # token_seat_guard (lib/token-seat.sh) is called inside run_agent's claude branches; without it the
     # detached child dies with "command not found" before the claude worker starts.
     declare -f token_seat_guard _reap_ccshim_env_dir no_redirect_relay_start no_redirect_relay_stop no_redirect_relay_finish _proc_stat_start_ppid _proc_pid_live _no_redirect_relay_identity_ok _detach_exit_sidecar_write _detach_exit_sidecar_skip _endpoint_error_class 2>/dev/null || true

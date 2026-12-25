@@ -761,6 +761,40 @@ test('secret-print: a credential or settings file named in the command stays den
   for (const cmd of namedSettings) assert.strictEqual(secretHit(rules, cmd), true, cmd);
   for (const cmd of ["sed -i 's/a/b/' .env", "sed 's/a/b/' README.md", 'rg -L mode src', 'grep -L TOKEN .env', 'rg -il TOKEN .env']) assert.strictEqual(secretHit(rules, cmd), false, cmd);
 });
+// A search over source stays denied when the same call names a credential file anywhere.
+const namedElsewhere = [
+  'cp .env /tmp/a.js; cd /tmp; grep -n TOKEN a.js', 'cp .env /tmp/b/; grep -n TOKEN a.js', 'ln -s tls.pem /tmp/a.js; cd /tmp; grep -n TOKEN a.js',
+  'cat .env > /tmp/a.js; cd /tmp; grep -n TOKEN a.js', 'curl -so /tmp/a.js file:///srv/app/.env; cd /tmp; grep -n TOKEN a.js',
+  "cp .env /tmp/a.js; bash -c 'cd /tmp; grep -n TOKEN a.js'", "bash -c 'cp secrets.yaml /tmp/a.js'; cd /tmp; grep -n TOKEN a.js",
+  "python3 -c \"import shutil; shutil.copy('.env', '/tmp/a.js')\"; cd /tmp; grep -n TOKEN a.js", 'F=id_rsa; dd if=$F of=/tmp/a.js; cd /tmp; git grep -n TOKEN',
+  'tr a b < .env > /tmp/a.js; cd /tmp; cat a.js | grep TOKEN', 'bash <<E\ncp .env /tmp/a.js\nE\ncd /tmp; grep -n TOKEN a.js',
+];
+const namedNowhere = [
+  'cp b.js /tmp/c.js; cd /tmp; grep -n TOKEN a.js', 'cat b.js > /tmp/c.js; cd /tmp; grep -n TOKEN a.js', "bash -c 'cd /tmp; grep -n TOKEN a.js'",
+  "bash -c 'grep -n secret-print a.js'", 'cd /srv/fix-secret-print && grep -n TOKEN a.js', 'cp .env /tmp/a.js; cat a.js',
+];
+test('secret-print: a credential file named elsewhere in the call keeps the search denied', () => {
+  const rules = require(RULES_FILE);
+  for (const cmd of namedElsewhere) assert.strictEqual(secretHit(rules, cmd), true, cmd);
+  for (const cmd of namedNowhere) assert.strictEqual(secretHit(rules, cmd), false, cmd);
+  assert.strictEqual(secretHit(rules, 'cp app.yaml /tmp/a.js; cd /tmp; grep -n TOKEN a.js'), true, 'a settings file copied to a source name');
+  // Negative control: without this check the first sample passes (the copy check is off too, it also looks at the name).
+  const src = fs.readFileSync(RULES_FILE, 'utf8');
+  const changed = src.replace('(ctx.named && ctx.named())', 'false').replace('(ctx.rewritten && ctx.rewritten())', 'false');
+  assert.ok(!changed.includes('ctx.named()') && !changed.includes('ctx.rewritten()'), 'mutation anchor not found');
+  const Module = require('module');
+  const m = new Module(RULES_FILE, module);
+  m.filename = RULES_FILE;
+  m.paths = module.paths;
+  m._compile(changed, RULES_FILE);
+  assert.strictEqual(secretHit(m.exports, namedElsewhere[0]), false);
+  // Only this check, not the copy check, catches a copy into a directory.
+  const onlyNamed = new Module(RULES_FILE, module);
+  onlyNamed.filename = RULES_FILE;
+  onlyNamed.paths = module.paths;
+  onlyNamed._compile(src.replace('(ctx.named && ctx.named())', 'false'), RULES_FILE);
+  assert.strictEqual(secretHit(onlyNamed.exports, namedElsewhere[1]), false);
+});
 test('secret-print: source searches pass, credential files and unknown input stay denied', () => {
   const rules = require(RULES_FILE);
   for (const cmd of [...searchAllowed, ...namedAllowed]) assert.strictEqual(secretHit(rules, cmd), false, cmd);

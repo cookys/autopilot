@@ -888,7 +888,8 @@ function grepReadsSource(scope, kind) {
 function searchIsSafe(name, args, ctx) {
   const scope = grepScope(name, args, !!ctx.git);
   const feed = ctx.feed ? ctx.feed() : 'none';
-  if (!scope || scope.only || scope.unread || (ctx.rewritten && ctx.rewritten()) || feed === 'xargs' || (!scope.fixed && scope.patterns.some(seeksValue))) return false;
+  if (!scope || scope.only || scope.unread || (ctx.rewritten && ctx.rewritten())
+    || (ctx.named && ctx.named()) || feed === 'xargs' || (!scope.fixed && scope.patterns.some(seeksValue))) return false;
   if (ctx.git) return !scope.files.some(namesSecret); // tracked files only: --no-index / --untracked are unknown options
   if (!scope.files.length && feed !== 'none' && (name === 'rg' || !scope.recursive)) return feed === 'clean';
   return grepReadsSource(scope, ctx.kind || unknownKind) || walksCodeForSplitWord(scope);
@@ -1041,7 +1042,7 @@ function operandKind(segs, i, base) {
 // Does this call itself fill a file that another of its commands then reads (`my-tool > a.md; grep … a.md`, `cp x a.md`)?
 const COPY_CMDS = new Set(['cp', 'mv', 'ln', 'tee', 'dd', 'install', 'rsync', 'scp', 'curl', 'wget']);
 function readsOwnOutput(segs) {
-  const norm = (w) => path.posix.normalize(w.replace(/^of=/, ''));
+  const norm = (w) => path.posix.basename(w.replace(/^of=/, '')); // a cd in between changes the path, not the name
   const written = [];
   const read = segs.map((s) => {
     const words = tokens(s.text).map((t) => ({ op: commandRedirect(t.masked), w: dequote(t.raw) }));
@@ -1054,6 +1055,27 @@ function readsOwnOutput(segs) {
     });
   });
   return written.some(({ s, target }) => segs.some((o, k) => o !== s && read[k].includes(target)));
+}
+// Does any command of this call name a credential file (operand, redirection, download source, inline program text)?
+// Search patterns and the directory of a cd are not files. The -c body and $(…) are segments of their own.
+function namesCredentialFile(cmd) {
+  const raw = typeof cmd === 'string' ? cmd : '';
+  const parse = (t) => expandSegments(rewriteProcSubst(executableText(t)));
+  const top = parse(raw);
+  const segs = [...top, ...runHeredocBodies(raw, top).flatMap(parse)];
+  return segs.some((seg) => {
+    const { head, rest } = commandPosition(seg.text, { decode: true });
+    const name = path.posix.basename(head || '');
+    if (/^(?:cd|pushd)$/.test(name) && rest.length === 1) return false;
+    const body = SHELL_C_RE.exec(seg.text);
+    const words = tokens(body ? seg.text.slice(body[0].length) : seg.text).map((t) => dequote(t.raw));
+    const at = name === 'git' ? rest.indexOf('grep') : -1;
+    const scope = at >= 0 ? grepScope('git', rest.slice(at + 1), true) : SECRET_GREP.has(name) ? grepScope(name, rest) : null;
+    const patterns = scope ? scope.patterns : [];
+    const isPattern = (w) => patterns.some((p) => w === p || (w.startsWith('-') && p && w.endsWith(p)));
+    return [...words.filter((w) => !isPattern(w)), ...(scope ? scope.files : [])]
+      .some((w) => [w, ...w.split(/[\s'"`(),;=@:|&<>{}[\]?#]+/)].some((part) => part && namesSecret(part)));
+  });
 }
 function secretWords(head, args, depth, sanitized = false, ctx = {}) {
   if (depth > MAX_EXPAND_DEPTH || !head) return false;
@@ -1078,7 +1100,7 @@ function secretWords(head, args, depth, sanitized = false, ctx = {}) {
   }
   if (['bash', 'sh', 'zsh', 'dash'].includes(name)) {
     const i = args.findIndex((a) => /^-[a-zA-Z]*c[a-zA-Z]*$/.test(a));
-    return i >= 0 && secretText(args[i + 1] || '', depth + 1);
+    return i >= 0 && secretText(args[i + 1] || '', depth + 1, null, ctx.named);
   }
   const operands = args.filter((a) => !REDIR_RE.test(a));
   if (name === 'printenv') return !args.some((a) => a === '--help' || a === '--version');
@@ -1243,7 +1265,7 @@ function secretWords(head, args, depth, sanitized = false, ctx = {}) {
         i += 1;
       }
       i += 1; // container
-      return secretInvocation(args.slice(i), depth + 1);
+      return secretInvocation(args.slice(i), depth + 1, false, { named: ctx.named });
     }
   }
   if (name === 'kubectl') {
@@ -1340,7 +1362,7 @@ function relativeMaskBlocked(segs, sinkIndex, hookCwd) {
   const first = segs[1].text.split(/\s+/)[0];
   return !first.includes('/') || commandPosition(segs[1].text, { decode: true }).head !== first;
 }
-function secretText(cmd, depth = 0, hookCwd = null) {
+function secretText(cmd, depth = 0, hookCwd = null, named = () => namesCredentialFile(cmd)) {
   if (depth > MAX_EXPAND_DEPTH) return false;
   const exec = executableText(typeof cmd === 'string' ? cmd : '');
   const text = stripArrayAssigns(stripArithmetic(rewriteProcSubst(exec)));
@@ -1363,7 +1385,7 @@ function secretText(cmd, depth = 0, hookCwd = null) {
     if (fullyMasked) return false;
     if (repoMaskTrusted(pos.head, maskBase)) return false;
     const kind = operandKind(segs, i, depth === 0 ? maskBase : null);
-    return secretWords(pos.head, pos.rest, depth, sanitized, { kind, feed: () => pipeFeed(segs, i, kind), rewritten: () => readsOwnOutput(segs) });
+    return secretWords(pos.head, pos.rest, depth, sanitized, { named, kind, feed: () => pipeFeed(segs, i, kind), rewritten: () => readsOwnOutput(segs) });
   });
 }
 function detectSecretPrint(cmd, opts) {

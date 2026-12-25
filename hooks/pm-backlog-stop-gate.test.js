@@ -308,12 +308,12 @@ test('override: AUTOPILOT_PM_BACKLOG_GATE=off skips the gate and writes an audit
 test('override: aggregator audits a member switched off by its env (AUTOPILOT_<STEM>=off)', async () => {
   fresh();
   const { run } = require('./stop-aggregator-lib.js');
-  const env = envFor({ AUTOPILOT_OWNER_QUESTION_GUARD: 'off' });
+  const env = envFor({ AUTOPILOT_CONTEXT_LAND_GATE: 'off' });
   const dir = path.join(SB, 'fake-ov'); fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(path.join(dir, 'owner-question-guard.js'), 'process.exit(0)\n');
+  fs.writeFileSync(path.join(dir, 'context-land-gate.js'), 'process.exit(0)\n');
   const s = sid('ov');
-  await run(JSON.stringify({ session_id: s, stop_hook_active: false }), { env, dir, members: ['owner-question-guard'] });
-  assert.ok(rows(AUDIT).some((x) => x.session === s && x.gate === 'owner-question-guard' && x.verdict === 'override' && /AUTOPILOT_OWNER_QUESTION_GUARD=off/.test(x.override_source)));
+  await run(JSON.stringify({ session_id: s, stop_hook_active: false }), { env, dir, members: ['context-land-gate'] });
+  assert.ok(rows(AUDIT).some((x) => x.session === s && x.gate === 'context-land-gate' && x.verdict === 'override' && /AUTOPILOT_CONTEXT_LAND_GATE=off/.test(x.override_source)));
 });
 test('perf: pm status is live (no --max-age); task show is re-read only for rows that changed; RED verdicts match the uncached run', () => assert.ok(scShowCache(REAL)));
 

@@ -202,7 +202,7 @@ function summarize(row) {
   row.hints = runs && !runs.warnings && !decisions?.warnings &&
     !row.registrations.some(r => r.dispatcher === 'stop-aggregator') ? 0 : null;
   // This guard only writes additionalContext on the stdout path classified as warn.
-  if (['no-op-rerun-guard', 'bash-workdir-prefix'].includes(row.member) && runs) row.hints = runs.warnings;
+  if (row.member === 'bash-workdir-prefix' && runs) row.hints = runs.warnings;
   const times = row.times.sort((a, b) => a - b);
   const n = times.length;
   row.timedCalls = n;
@@ -328,7 +328,7 @@ const DEFENSES = {
   'exec-boundary': 'hooks/README.md 防強推/遞迴 rm/DROP/sudo rm 不可逆邊界',
   'branch-protection': 'hooks/README.md 防受保護分支直接提交/強推',
   'tmux-server-guard': '依名稱判定：不可逆/紅線 tmux server 防護',
-  'sendkeys-guard': '依名稱判定：不可逆/紅線 send-keys 防護'
+  'sendkeys-guard': '依名稱判定：不可逆/紅線送鍵防護'
 };
 
 function markdown(r, days) {

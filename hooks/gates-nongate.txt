@@ -1,6 +1,7 @@
 accumulator
 advisory-relay
 agent-usage-close
+ask-decision
 askpm-log
 askpm-remind
 audit-log
@@ -10,12 +11,12 @@ batch-format
 bg-quiet-sweep
 check-console
 context-budget
+context-land-gate
 cost-tracker
 design-quality
 dirty-protected-paths
 failure-escalation
 intent-capture
-lane-misroute-guard
 lead-judge-prefilter
 lease-progress-emit
 log-error
@@ -23,6 +24,7 @@ native-msg-flush
 opt-in-multiplexer
 operator-quote-source-guard
 past-reference-recall
+per-turn-gate
 plan-gap-hint
 plan-receipt
 pm-backlog-stop-gate
@@ -33,9 +35,7 @@ post-tool-chain
 redo-on-reject
 reload-watch
 rolling-input-record
-run-approval-gate
 runs-watch-autostart
-scheduled-wakeup-guard
 seat-test-direct-log
 secret-output-redact
 session-handoff

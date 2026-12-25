@@ -414,7 +414,7 @@ test('fleet-hook-run.sh: disabled opt-in stem skips both binary and node; enable
     fs.mkdirSync(path.join(fakePlugin, 'scripts', 'lib'), { recursive: true });
     fs.copyFileSync(path.join(REPO, 'scripts', 'lib', 'config-path.js'), path.join(fakePlugin, 'scripts', 'lib', 'config-path.js'));
     writeCountStub(path.join(fakePlugin, 'hooks', 'pm-output-cap.js'), countFile, 'node:pm-output-cap');
-    writeCountStub(path.join(fakePlugin, 'hooks', 'no-op-rerun-guard.js'), countFile, 'node:no-op-rerun-guard');
+    writeCountStub(path.join(fakePlugin, 'hooks', 'lease-progress-emit.js'), countFile, 'node:lease-progress-emit');
 
     // Fake fleet-hook binary that logs calls
     const fakeBin = path.join(sbx.root, 'fake-fleet-hook');
@@ -440,9 +440,9 @@ exit 0
     );
 
     // Default-on stem runs binary as usual
-    const rDef = runWrap('no-op-rerun-guard');
+    const rDef = runWrap('lease-progress-emit');
     assert.equal(rDef.status, 0, rDef.stderr);
-    assert.deepEqual(readCount(countFile), ['bin:no-op-rerun-guard']);
+    assert.deepEqual(readCount(countFile), ['bin:lease-progress-emit']);
 
     // Opt-in stem OFF -> neither binary nor node is spawned
     fs.rmSync(countFile, { force: true });
@@ -462,6 +462,51 @@ exit 0
     const rCfg = runWrap('pm-output-cap', { FLEET_HOOK_OFF: '1' });
     assert.equal(rCfg.status, 0, rCfg.stderr);
     assert.deepEqual(readCount(countFile), ['node:pm-output-cap']);
+  } finally {
+    sbx.cleanup();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 7. batch-E teardown: retired opt-in stems stay silent with a config that still enables them
+// ---------------------------------------------------------------------------
+test('retired opt-in stems: a config still enabling them is silently skipped, no error, empty UserPromptSubmit table ends clean', () => {
+  const sbx = makeSandbox('retired-optin');
+  try {
+    sbx.writeConfig({
+      hooks: {
+        'run-approval-gate': true,
+        'lane-misroute-guard': true,
+        'scheduled-wakeup-guard': true,
+        'orchestrator-edit-gate': true,
+      },
+    });
+    const multiplexer = (event, payload, extraEnv = {}) => spawnSync(process.execPath, [path.join(HOOKS, 'opt-in-multiplexer.js'), event], {
+      input: payload, env: { ...sbx.env, ...extraEnv }, encoding: 'utf8', timeout: 30000,
+    });
+
+    // The emptied UserPromptSubmit table: enabled configs or not, the run ends 0 with no output.
+    for (const payload of [
+      JSON.stringify({ hook_event_name: 'UserPromptSubmit', prompt: 'hello', session_id: 's-ret' }),
+      'not json at all',
+    ]) {
+      const r = multiplexer('UserPromptSubmit', payload);
+      assert.equal(r.status, 0, r.stderr);
+      assert.equal(r.stdout, '', 'empty UserPromptSubmit table must print nothing');
+      assert.equal(r.stderr, '', 'empty UserPromptSubmit table must not warn');
+    }
+    // Negative control: the table is really empty — a live stem enabled on another event still fires.
+    const pre = multiplexer('PreToolUse', JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'git push' } }));
+    assert.equal(pre.status, 0, pre.stderr);
+
+    // The wrapper: a retired name (old registration) drains stdin and exits 0 silently.
+    const wrap = spawnSync('sh', [path.join(HOOKS, 'fleet-hook-run.sh'), 'run-approval-gate'], {
+      input: '{}', env: { ...sbx.env, FLEET_HOOK_OFF: '1', FLEET_HOOK_BIN: path.join(sbx.root, 'no-such-bin'), FLEET_HOOKQ_BIN: path.join(sbx.root, 'no-such-hookq') },
+      encoding: 'utf8', timeout: 30000,
+    });
+    assert.equal(wrap.status, 0, wrap.stderr);
+    assert.equal(wrap.stdout, '', 'retired stem must not produce output through the wrapper');
+    assert.equal(wrap.stderr, '', 'retired stem must not warn through the wrapper');
   } finally {
     sbx.cleanup();
   }

@@ -18,13 +18,6 @@
 #                            rewrite it would skip is a no-op when nothing matched).
 #   redo-on-reject           seat env defined but no `channel` anywhere (its own scan prefilter),
 #                            or no seat env at all (it returns before scanning).
-#   owner-question-guard     no needle of hooks/stop-aggregator-needles.txt (case-insensitive)
-#                            anywhere in the transcript; the needle set over-approximates every
-#                            HIT_PATTERNS question / promise / operator-step / condition-on-owner
-#                            / duty matcher plus the card-id lint (`d-`). A configured
-#                            reply_language keeps the member. A transcript line carrying a `\u`
-#                            escape also keeps it: the escaped text is invisible to the literal
-#                            needle scan, so absence is not provable (review owner-escaped-text).
 #   context-land-gate        a session id is known and neither <live>/context-budget/<sid>.json
 #                            nor its .fires sibling exists in ANY liveDirCandidates() entry (its
 #                            main() returns silently on a missing state file).
@@ -106,16 +99,9 @@ node_run() {
 # --- one awk pass: payload fields + transcript facts -----------------------------
 # jv() extracts the first "key" string value from the staged payload with a first-occurrence,
 # quote-delimited scan. The transcript (tp) is scanned with getline: queued_command and channel
-# are the members' own scan prefilters, the needles over-approximate owner-question-guard, and
-# the byte size bounds the 4 MiB oversized-line check. A `\u` escape anywhere in the transcript
-# also keeps owner-question-guard: the escaped text is invisible to the literal needle scan.
+# are the members' own scan prefilters, and the byte size bounds the 4 MiB oversized-line check.
 # The scan distinguishes EOF (getline -1) from a read error (getline < 0) and sets err=1 on any
 # error, so a failed scan never emits absence facts (review transcript-read-error).
-needles=$ROOT/hooks/stop-aggregator-needles.txt
-# A missing or emptied needle file makes the owner-question-guard condition unknowable, not
-# disproven: record it so the decision below keeps the member (falls back to node).
-needles_ok=1
-[ -r "$needles" ] && [ -s "$needles" ] || { needles_ok=0; needles=/dev/null; }
 LC_ALL=C awk '
   function jv(s, key,   i, j, r) {
     i = index(s, "\"" key "\"")
@@ -130,13 +116,6 @@ LC_ALL=C awk '
     j = index(r, "\"")
     if (j == 0) return ""
     return substr(r, 1, j - 1)
-  }
-  FILENAME == ARGV[1] {
-    if ($0 == "" || $0 ~ /^[ \t]*#/) next
-    t = $0
-    gsub(/[][\\.+*()|?{}^$]/, "\\\\&", t)
-    re = re (re == "" ? "" : "|") t
-    next
   }
   {
     if (ev == "") ev = jv($0, "hook_event_name")
@@ -155,8 +134,6 @@ LC_ALL=C awk '
           if (!c && index(line, "channel")) c = 1
           if (length(line) > 4194304) big = 1
           size += length(line) + 1
-          if (re != "" && !o) { l = tolower(line); if (match(l, re)) o = 1 }
-          if (e == 0 && index(line, "\\u")) e = 1
           r = getline line < tp
           if (r != 1) break
         }
@@ -167,21 +144,21 @@ LC_ALL=C awk '
       }
       close(tp)
     }
-    printf "%d %d %d %d %d %d %d\n%s\n%s\n%s\n%s\n", q + 0, c + 0, o + 0, big + 0, size + 0, e + 0, err, ev, tp, sid, cw
+    printf "%d %d %d %d %d\n%s\n%s\n%s\n%s\n", q + 0, c + 0, big + 0, size + 0, err, ev, tp, sid, cw
   }
-' "$needles" "$replay" >"$facts" 2>/dev/null
+' "$replay" >"$facts" 2>/dev/null
 awk_rc=$?
 
-# $1..$7 = q c o big size esc err (line 1); $8..$11 = ev tp sid cwd, one per line — single-variable
+# $1..$5 = q c big size err (line 1); $6..$9 = ev tp sid cwd, one per line — single-variable
 # reads, so an empty value keeps its line instead of collapsing. An awk failure, an incomplete
 # facts file, or a scan that died mid-file keeps the initialized defaults = full argv.
-q=1; c=1; o=1; big=1; tsize=0; esc=1; err=1
+q=1; c=1; big=1; tsize=0; err=1
 ev=; tp=; sid=; cwd=
 if [ "$awk_rc" = 0 ] && [ -s "$facts" ]; then
-  # One shared fd: four lines, four builtin reads (line 1 = the seven numbers, then ev/tp/sid/cwd).
+  # One shared fd: five lines, five builtin reads (line 1 = the five numbers, then ev/tp/sid/cwd).
   # The byte count lands in tsize directly — a second variable name here is exactly the
   # mismatched-size-variable bug the review flagged (read into `size`, checked as `tsize`).
-  { read -r q c o big tsize esc err &&
+  { read -r q c big tsize err &&
     read -r ev &&
     read -r tp &&
     read -r sid &&
@@ -191,13 +168,9 @@ fi
 
 g_queued=$q
 g_channel=$c
-g_oqg=$o
-if [ "$needles_ok" = 0 ]; then g_oqg=1; fi
-# An escaped-text transcript makes the literal needle scan inconclusive: keep the member.
-if [ "$esc" = 1 ]; then g_oqg=1; fi
 # A transcript scan that died mid-file (read error, not EOF) emits no usable absence facts.
 if [ "$err" = 1 ]; then
-  g_queued=1; g_channel=1; g_oqg=1; big=1; tsize=0
+  g_queued=1; g_channel=1; big=1; tsize=0
 fi
 t_small=0
 [ "$big" = 0 ] && [ "$tsize" -le 4194304 ] 2>/dev/null && t_small=1
@@ -334,12 +307,6 @@ for stem in $stems; do
       ;;
     redo-on-reject)
       { [ "$env_defined" = 1 ] && [ "$g_channel" = 0 ]; } && drop=1
-      ;;
-    owner-question-guard)
-      oqg_extra=0
-      [ -n "${AUTOPILOT_REPLY_LANGUAGE:-}" ] && oqg_extra=1
-      [ "$cfg_ok" = 1 ] && grep -q 'reply_language' "$cfg" 2>/dev/null && oqg_extra=1
-      [ "$g_oqg" = 0 ] && [ "$oqg_extra" = 0 ] && drop=1
       ;;
     context-land-gate)
       [ "$clg_idle" = 1 ] && drop=1

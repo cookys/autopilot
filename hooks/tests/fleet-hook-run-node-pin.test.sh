@@ -1,24 +1,7 @@
 #!/usr/bin/env bash
-# fleet-hook-run-node-pin.test.sh — fleet 01M9V94HT5PSXH5PH9X1P428SF: the wrapper merges the three
-# pinned guards (decision-recall-guard, depth0-delegate-gate, pm-terminal-call-guard) into
-# FLEET_HOOK_NODE before the hookq / fleet-hook stages, so the native binary lets the node twin
-# decide them (the native twins are still on the pre-2026-12-21 behaviour and over-block).
-#
-# A fake fleet-hookq and a fake fleet-hook print the FLEET_HOOK_NODE they received:
-#   - unset, empty, or 0 -> exactly the three names;
-#   - all or 1 -> untouched;
-#   - an existing list (foo-guard) keeps the caller's entry first and gains the three names;
-#   - both invocation shapes: the single hook call and the post-tool-chain --pre chain call;
-#   - exit code, stdout and stdin still pass through unchanged;
-#   - fixed negative control: a sandbox copy of the wrapper without the `export FLEET_HOOK_NODE`
-#     line must go red (the stub then does not receive the three names).
-# The cases run against a fixture plugin root ($FX): the wrapper under test and the negative-control
-# mutant live IN the fixture, next to every file the wrapper references through CLAUDE_PLUGIN_ROOT
-# (opt-in manifest and scan, the gate-registry/gate-preload pair, the chain matcher lib, the
-# observer list), copied from the repo. With no gates-registry.tsv in the fixture the wrapper's
-# gate lookup fails open to "run", so both shapes reach the fake binary deterministically and the
-# suite never depends on the live registry's 14-day rows — the registry-isolation case at the
-# bottom turns that into an assertion with its own negative control.
+# Verify that depth0-delegate-gate remains pinned on both native routes, preserving
+# caller overrides, stdin and output. The fixture isolates the gate registry and
+# includes negative controls for the pin export and a disabled registry entry.
 . "$(dirname "$0")/lib.sh"
 
 fail=0
@@ -36,7 +19,7 @@ mkdir -p "$XDG_RUNTIME_DIR"
 cd "$TEST_TMP" || exit 1
 
 WRAP_SRC="${FLEET_HOOK_RUN_UNDER_TEST:-$REPO_ROOT/hooks/fleet-hook-run.sh}"
-PIN=decision-recall-guard,depth0-delegate-gate,pm-terminal-call-guard
+PIN=depth0-delegate-gate
 
 # Fixture plugin root: the wrapper under test and the negative-control mutant are copied INTO
 # $FX/hooks, with every file the wrapper references through CLAUDE_PLUGIN_ROOT beside them —
@@ -98,7 +81,7 @@ run_wrapper() { # <mode:hookq|bin> <shape:single|chain> — runs $WRAP, payload 
       decision-recall-guard cn-cli-outbound-guard depth0-delegate-gate claude-home-read-guard lease-reclaim-guard \
       <"$TEST_TMP/payload.json" >"$TEST_TMP/wrap.out" 2>"$TEST_TMP/wrap.err"
   else
-    timeout 30 sh "$WRAP" decision-recall-guard \
+    timeout 30 sh "$WRAP" depth0-delegate-gate \
       <"$TEST_TMP/payload.json" >"$TEST_TMP/wrap.out" 2>"$TEST_TMP/wrap.err"
   fi
   WRAP_STATUS=$?
@@ -124,12 +107,12 @@ case_node() {
 
 for mode in hookq bin; do
   for shape in single chain; do
-    case_node "$mode/$shape: unset -> the three names" "$mode" "$shape" __unset__ "$PIN"
-    case_node "$mode/$shape: empty -> the three names" "$mode" "$shape" '' "$PIN"
-    case_node "$mode/$shape: 0 -> the three names" "$mode" "$shape" 0 "$PIN"
+    case_node "$mode/$shape: unset -> the pin" "$mode" "$shape" __unset__ "$PIN"
+    case_node "$mode/$shape: empty -> the pin" "$mode" "$shape" '' "$PIN"
+    case_node "$mode/$shape: 0 -> the pin" "$mode" "$shape" 0 "$PIN"
     case_node "$mode/$shape: all -> untouched" "$mode" "$shape" all all
     case_node "$mode/$shape: 1 -> untouched" "$mode" "$shape" 1 1
-    case_node "$mode/$shape: list keeps caller entry, gains the three names" "$mode" "$shape" foo-guard "foo-guard,$PIN"
+    case_node "$mode/$shape: list keeps caller entry, gains the pin" "$mode" "$shape" foo-guard "foo-guard,$PIN"
   done
 done
 
@@ -137,7 +120,7 @@ done
 # received the original stdin bytes (the early-exit scan consumed them; the replay hands them back).
 unset FLEET_HOOK_NODE
 run_wrapper hookq chain
-if grep -q 'post-tool-chain --pre opt-in-multiplexer' "$PIN_TEST_ARGS" && grep -q 'decision-recall-guard' "$PIN_TEST_ARGS"; then
+if grep -q 'post-tool-chain --pre opt-in-multiplexer' "$PIN_TEST_ARGS" && ! grep -q 'decision-recall-guard' "$PIN_TEST_ARGS"; then
   ok "chain argv reaches the binary"
 else
   no "chain argv reaches the binary ($(cat "$PIN_TEST_ARGS"))"
@@ -168,7 +151,7 @@ check_passthrough hookq 'pin-hookq-out' 'pin-hookq-err'
 check_passthrough bin 'pin-binary-out' 'pin-binary-err'
 
 # Fixed negative control: a sandbox copy without the export line must go red — the stub then does
-# not receive the three names. sed_mutant fails loudly when the anchor drifts, so a renamed export
+# not receive the pin. sed_mutant fails loudly when the anchor drifts, so a renamed export
 # line cannot silently turn this control into a no-op.
 sed_mutant "$WRAP" "$FX/hooks/fleet-hook-run-mutant-noexport" '/^export FLEET_HOOK_NODE$/d'
 SAVED_WRAP=$WRAP
@@ -183,7 +166,7 @@ else
   no "negative control: removing the export line did not turn the case red"
 fi
 
-# Registry isolation: a valid gates-registry row that makes decision-recall-guard exit early
+# Registry isolation: a valid gates-registry row that makes depth0-delegate-gate exit early
 # (enabled=0 -> skipped_disabled -> the wrapper leaves before the pin) must not reach these cases:
 # they run against the fixture, which carries no registry. repo-copy is the fixture tree plus a
 # registry holding exactly that entry. Negative control: pointing CLAUDE_PLUGIN_ROOT at the repo
@@ -192,7 +175,7 @@ REPOCOPY="$TEST_TMP/repo-copy-plugin"
 cp -R "$FX" "$REPOCOPY"
 {
   printf 'id\towner_repo\tincident\tadded_at\texpires\tenabled\thard_exempt\trepo\tkind\tsource\n'
-  printf 'decision-recall-guard\tautopilot\t\t2026-12-19\t2027-01-02\t0\t0\tautopilot\thook\thooks/decision-recall-guard.js\n'
+  printf 'depth0-delegate-gate\tautopilot\t\t2026-12-19\t2027-01-02\t0\t0\tautopilot\thook\thooks/decision-recall-guard.js\n'
 } >"$REPOCOPY/hooks/gates-registry.tsv"
 
 unset FLEET_HOOK_NODE PIN_TEST_STATUS PIN_TEST_DECISION

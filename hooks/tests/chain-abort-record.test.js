@@ -19,9 +19,9 @@ const { spawn, spawnSync } = require('node:child_process');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const WRAPPER = path.join(ROOT, 'hooks', 'fleet-hook-run.sh');
-const PRE = ['--pre', 'lease-progress-emit', 'claude-home-read-guard', 'lease-reclaim-guard'];
+const PRE = ['--pre', 'lease-progress-emit', 'claude-home-read-guard', 'session-poll-warn'];
 const POST = ['--parallel', 'audit-log', 'secret-output-redact'];
-const COMMAND = 'echo command-text-must-not-be-recorded';
+const COMMAND = 'echo command-text-must-not-be-recorded; while true; do sleep 1; done';
 
 // The stub's behaviour comes from the file <stem>.mode, so the hook environment stays the production one.
 const STUB = `'use strict';

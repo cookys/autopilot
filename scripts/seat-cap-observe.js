@@ -3,8 +3,8 @@
 /**
  * seat-cap-observe — counts from the seat-cap observe-only log (Fleet-Task 01M9V94HT5PSXH5PH9X1P428SF).
  *
- * hooks/_shared/seat-cap.js runs the two foundation-seat guards (depth0-delegate-gate,
- * decision-recall-guard) inside the post-tool-chain in observe-only mode: each would-block or
+ * hooks/_shared/seat-cap.js runs the foundation-seat guard depth0-delegate-gate
+ * inside the post-tool-chain in observe-only mode (rows of the removed decision-recall-guard may still be in the file): each would-block or
  * would-warn appends one row {at, seat, hook, rule, would, sub} to
  * ${XDG_STATE_HOME:-$HOME/.local/state}/autopilot/seat-cap-observe.jsonl — no command text,
  * no paths, no reason text, no hashes. This script reads that file and prints, per

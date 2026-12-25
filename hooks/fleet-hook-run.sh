@@ -10,10 +10,15 @@
 # Otherwise, discards binary output and replays the same stdin into `node hooks/<name>.js <args>`.
 # Leftover $TMPDIR/autopilot-fleet-hook.* dirs (a run killed with SIGKILL never reaches the cleanup trap) are
 # reaped by the hangar tmp-gc timer, not here: the hot path forks no cleanup process (fork-storm finding, fleet 01MA8T4RNZBP3D9DQCRG5KWVT8).
-# AUTOPILOT_NATIVE_ENFORCE=0 stops defaulting decision-gate-guard/class-close-guard to enforce for the binary (see node_fallback).
 # FLEET_HOOK_OFF=1 (exactly) skips the binary. FLEET_HOOK_NODE=<name>[,..]|all is read inside the binary.
 CLAUDE_PLUGIN_ROOT=${CLAUDE_PLUGIN_ROOT:-$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)}
 name=$1
+# Old registrations can still invoke removed guards until the plugin reloads.
+case $name in
+  pm-terminal-call-guard|class-close-guard|patrol-retire-guard|decision-gate-guard|decision-recall-guard|lease-reclaim-guard|no-op-rerun-guard|agent-dispatch-shed|lane-rule-landing-guard|run-approval-gate|lane-misroute-guard|scheduled-wakeup-guard|orchestrator-edit-gate)
+    while IFS= read -r _discard || [ -n "$_discard" ]; do :; done
+    exit 0 ;;
+esac
 
 # Removed hooks: a seat that changed versions without reloading still passes the old name. Drain stdin and stop here, so
 # neither the binary nor node runs it. Other registrations are separate processes and are not affected.
@@ -24,13 +29,10 @@ esac
 # Wall limit of the whole run, counted from here: stages, kill grace, node, event records. It must not exceed the `timeout`
 # registered in hooks.json (hooks/tests/hook-timeout-budget.test.js compares the two); a registration with another value gets
 # its own line. 0 = registered without a timeout: node is not cut here (post-tool-chain caps its own members).
-# no-op-rerun-guard's registration may spend 0.7 s probing hookq before it starts this script. FLEET_HOOK_RUN_BUDGET_MS
-# can only shorten the limit (0, a larger or a malformed value is ignored); that registration exports it when it has already
-# spent more.
+# FLEET_HOOK_RUN_BUDGET_MS can only shorten the limit (0, a larger or a malformed value is ignored).
 # limit-table-begin
 case $name in
   post-tool-chain) limit_ms=0 ;;
-  no-op-rerun-guard) limit_ms=4300 ;;
   *) limit_ms=5000 ;;
 esac
 # limit-table-end
@@ -74,18 +76,26 @@ set_left_s() {
   left_s=$((left_ms / 1000)).${left_s#1}
 }
 
-# Filter only the pre-tool chain, preserving every other argument and its order.
-if [ "$name" = post-tool-chain ] && [ "${2-}" = --pre ] && [ -r "${CLAUDE_PLUGIN_ROOT}/hooks/_shared/pm-seat.sh" ]; then
-  . "${CLAUDE_PLUGIN_ROOT}/hooks/_shared/pm-seat.sh"
-  if [ -n "$seataddr" ] && [ -n "$m" ] && [ "$is_pm" = 0 ]; then
-    count=$#
-    while [ "$count" -gt 0 ]; do
-      arg=$1
-      shift
-      case $arg in pm-intake-c|pm-terminal-call-guard) : ;; *) set -- "$@" "$arg" ;; esac
-      count=$((count - 1))
-    done
+# Filter removed members even when the seat cannot be identified.
+if [ "$name" = post-tool-chain ] && [ "${2-}" = --pre ]; then
+  drop_intake=0
+  if [ -r "${CLAUDE_PLUGIN_ROOT}/hooks/_shared/pm-seat.sh" ]; then
+    . "${CLAUDE_PLUGIN_ROOT}/hooks/_shared/pm-seat.sh"
+    if [ -n "$seataddr" ] && [ -n "$m" ] && [ "$is_pm" = 0 ]; then
+      drop_intake=1
+    fi
   fi
+  count=$#
+  while [ "$count" -gt 0 ]; do
+    arg=$1
+    shift
+    case $arg in
+      pm-terminal-call-guard|class-close-guard|patrol-retire-guard|decision-gate-guard|decision-recall-guard|lease-reclaim-guard) : ;;
+      pm-intake-c) [ "$drop_intake" = 1 ] || set -- "$@" "$arg" ;;
+      *) set -- "$@" "$arg" ;;
+    esac
+    count=$((count - 1))
+  done
 fi
 bin=${FLEET_HOOK_BIN:-$HOME/.local/share/fleet/current/bin/fleet-hook}
 hookq=${FLEET_HOOKQ_BIN:-$HOME/.local/share/fleet/current/bin/fleet-hookq}
@@ -194,20 +204,8 @@ case $gate_action in
   skipped_*) gate_event "$gate_action" "$name"; exit 0 ;;
 esac
 
-# Native enforce default (單 01MA6CR59E): decision-gate-guard and class-close-guard have a Rust live path in fleet-hook
-# that is shadow by default, which leaves the node twin running too (CPU). Unless AUTOPILOT_NATIVE_ENFORCE=0 or the
-# mode env is already set (set it to shadow to roll back to node judgement), the binary stages below get enforce for
-# these two; node_fallback unsets what was defaulted so a node run keeps its own (shadow) default.
-nativeenf_dg=
-nativeenf_cc=
-if [ "${AUTOPILOT_NATIVE_ENFORCE:-1}" != 0 ]; then
-  if [ -z "${AUTOPILOT_HOOK_MODE_DECISION_GATE_GUARD:-}" ]; then
-    nativeenf_dg=1
-  fi
-  if [ -z "${AUTOPILOT_HOOK_MODE_CLASS_CLOSE_GUARD:-}" ]; then
-    nativeenf_cc=1
-  fi
-fi
+# Native enforce default (單 01MA6CR59E): removed with the batch-A guard teardown — the two guards it
+# defaulted (decision-gate-guard, class-close-guard) are gone, so no mode is defaulted for the binary here.
 
 # Stages that were cut, as "<stage> <ms>" pairs. One record for all of them, written after node is done so that it never
 # takes node's time. fd 4 = the hook payload when it was saved.
@@ -534,8 +532,6 @@ was_cut() {
 
 node_fallback() {
   shift
-  [ -z "$nativeenf_dg" ] || unset AUTOPILOT_HOOK_MODE_DECISION_GATE_GUARD
-  [ -z "$nativeenf_cc" ] || unset AUTOPILOT_HOOK_MODE_CLASS_CLOSE_GUARD
   if [ -r "$gate_preload" ] && [ "$name" != post-tool-chain ] && [ "${AUTOPILOT_GATE_EVENTS:-}" != off ]; then
     run_node --require "$gate_preload" "${CLAUDE_PLUGIN_ROOT}/hooks/$name.js" "$@"
   fi
@@ -595,7 +591,7 @@ if [ "$name" = post-tool-chain ] && [ "${AUTOPILOT_SH_EARLY_EXIT:-1}" != 0 ]; th
     *) ptspec=PARALLEL_SPEC ;;
   esac
   # Event gate: only PreToolUse payloads early-exit. The --pre set's `.*` members (opt-in-multiplexer,
-  # lease-progress-emit, lease-reclaim-guard) also act on other events (PostToolUse progress, SubagentStart,
+  # lease-progress-emit) also act on other events (PostToolUse progress, SubagentStart,
   # heartbeats), so a payload of another event never early-exits even when its tool matches nothing here.
   case $ptpayload in
     *'"hook_event_name"'*'"PreToolUse"'*)
@@ -712,9 +708,6 @@ if [ "${FLEET_HOOK_OFF:-}" = 1 ] || [ ! -f "$bin" ] || [ ! -x "$bin" ]; then
   node_fallback_replay "$@"
 fi
 
-[ -z "$nativeenf_dg" ] || export AUTOPILOT_HOOK_MODE_DECISION_GATE_GUARD=enforce
-[ -z "$nativeenf_cc" ] || export AUTOPILOT_HOOK_MODE_CLASS_CLOSE_GUARD=enforce
-
 tmp=
 cleanup() {
   [ -z "$tmp" ] || rm -rf "$tmp"
@@ -785,15 +778,14 @@ stage_done() {
   ! was_cut "$2" $((mono_ms - stage_t0)) "$left_ms" || cut_stages="$cut_stages $1 $((mono_ms - stage_t0))"
 }
 
-# fleet 01M9V94HT5PSXH5PH9X1P428SF (hooknode1): pin three guards to node judgement through
-# FLEET_HOOK_NODE (read inside the native binary): their native twins are still on the pre-2026-12-21
-# behaviour and over-block operations the node side already relaxed — decision-recall-guard still
-# demands the two-line evidence dropped on 12-21; depth0-delegate-gate and pm-terminal-call-guard
-# alike. REMOVE this pin once fleet ticket 01MAJQ5887TFBF77EMBHS3BPWQ's fix is live and read back.
+# fleet 01M9V94HT5PSXH5PH9X1P428SF (hooknode1): pin depth0-delegate-gate to node judgement through
+# FLEET_HOOK_NODE (read inside the native binary): its native twin is still on the pre-2026-12-21
+# behaviour and over-blocks operations the node side already relaxed. REMOVE this pin once fleet
+# ticket 01MAJQ5887TFBF77EMBHS3BPWQ's fix is live and read back.
 # Pure builtins (this runs on every tool call). node_fallback is untouched: the node hooks never
 # read the variable. A preset all/1 is kept as is; an existing list keeps the caller's entries
-# first and gains the three names appended — the binary tolerates a repeated name.
-fleet_hook_node_pin=decision-recall-guard,depth0-delegate-gate,pm-terminal-call-guard
+# first and gains the name appended — the binary tolerates a repeated name.
+fleet_hook_node_pin=depth0-delegate-gate
 case ${FLEET_HOOK_NODE-} in
   ''|0) FLEET_HOOK_NODE=$fleet_hook_node_pin ;;
   all|1) : ;;

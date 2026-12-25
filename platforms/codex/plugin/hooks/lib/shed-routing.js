@@ -1,9 +1,11 @@
 'use strict';
 
 // Shed routing for mechanical briefs (Role inventory|summary|chores, Size XS|S).
-// Lives in hooks/lib/ so the dispatch-path consumer (agent-dispatch-shed.js) keeps one
-// shared implementation; the fleet-dispatch-class hook that used to own this code was
-// deleted (PM ruling 2026-12-19: 純成本規則刪除, Fleet-Task 01MA7Q5280E081C83MCY7SBA7E).
+// Lives in hooks/lib/ with one shared implementation; the fleet-dispatch-class hook that
+// used to own this code was deleted (PM ruling 2026-12-19: 純成本規則刪除, Fleet-Task
+// 01MA7Q5280E081C83MCY7SBA7E), and its last consumer agent-dispatch-shed.js was dismantled
+// with it (batch-C teardown 2026-12-25) — kept for the data-class-gate coverage that still
+// exercises applyShedRouting directly.
 
 const { readBurnMoreSignal } = require('../../scripts/lib/shed-route.js');
 const { checkLane, loadPolicy, loadLanes } = require('../../scripts/lib/data-class-policy.js');

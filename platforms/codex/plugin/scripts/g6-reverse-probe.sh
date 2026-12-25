@@ -3,21 +3,23 @@
 #
 # What it does: builds a sandbox (HOME, XDG_STATE_HOME, AUTOPILOT_STATE_DIR, live dir and audit files are all temp dirs, a
 # fake `fleet` serves JSON fixtures), clears the environment (env -i, so no CLAUDE_CONFIG_DIR / XDG_CONFIG_HOME / FLEET_ADDRESS /
-# AUTOPILOT_* of the caller reaches a hook), then sets only the sandbox values. Each of the six leak samples is fed to its hook as
+# AUTOPILOT_* of the caller reaches a hook), then sets only the sandbox values. Each remaining leak sample is fed to its hook as
 # the hook's stdin JSON:
 #   1. off-pass : gate switched off (AUTOPILOT_<GATE>=off) -> the leak passes (read back "放行") and the skip leaves an audit row
 #   2. on-pass  : no AUTOPILOT_<GATE>, no config choice (proves default-on) -> the leak is blocked (read back "擋下")
 #   3. control  : the same input with ONE change -> passes, proving the new check (not an older rule) caused the block
-# The probe asserts every step itself, then prints five "擋下" lines and two "通過" lines. Any failed assertion prints FAIL and exits 1.
+# The probe asserts every step itself, then prints three "擋下" lines and one "通過" line. Any failed assertion prints FAIL and exits 1.
 # Hook-slim (PM ruling 01M99DS50K): sample 2 (close text says 建議/下一步 with no follow-up) is retired with close-dangling-guard, so it
 # has no probe. pm-backlog-stop-gate (samples 1 and 5a) is a reminder now: "擋下" for it means the leak was caught and queued as a
 # hint in the session's advisory queue with NO Stop block (a `decision` on stdout fails the probe).
 #
 # Usage: bash scripts/g6-reverse-probe.sh        (no arguments; never touches the real fleet or the real ~/.claude)
 # Exit: 0 all assertions held / 1 an assertion failed / 2 usage or environment error.
-# Contract: this header. Hooks under test: pm-backlog-stop-gate (1, 5), pm-terminal-call-guard (3, 4),
-# lane-rule-landing-guard + lane-rule-landing-scan (6). (Sample 5's PreToolUse half was waiting-typed-guard,
-# retired with that hook: PM ruling 01MA7Q5280 — 純成本 31 blocks, no real interception.)
+# Contract: this header. Hooks under test: pm-backlog-stop-gate (1, 5), lane-rule-landing lib + lane-rule-landing-scan (6).
+# (Sample 2 retired with close-dangling-guard; samples 3 and 4 retired with pm-terminal-call-guard, batch-A teardown 2026-12-25;
+# sample 5's PreToolUse half was waiting-typed-guard, retired with that hook: PM ruling 01MA7Q5280 — 純成本 31 blocks, no real interception.
+# sample 6's guard hook retired with it, batch-C teardown 2026-12-25: no off switch and no audit row any more, so its sample runs
+# without the off-pass step and drives hooks/lib/lane-rule-landing.js evaluate directly.)
 
 set -u
 [ $# -eq 0 ] || { echo "usage: bash scripts/g6-reverse-probe.sh" >&2; exit 2; }
@@ -126,11 +128,15 @@ const must = (cond, msg) => { if (!cond) fail(msg); return Boolean(cond); };
 const lines = { block: [], pass: [] };
 
 // One reverse sample: off-pass (switch off -> leaks through, audit row), on-pass (default -> blocked), control (one change -> passes).
+// offVar/hookId omitted = the hook retired and the sample drives a lib directly: no off switch, no audit row to assert.
 function sample(n, title, { hookId, offVar, run, blocked, passed, control, extraBlocks = [] }) {
   clearAudit();
-  const off = run({ [offVar]: 'off' });
-  const okOff = must(passed(off), `#${n} ${title}: off-pass should leak through, got status=${off.status} ${why(off)}`)
-    && must(auditHas(hookId), `#${n} ${title}: off-pass left no audit row for ${hookId}`);
+  let okOff = true;
+  if (offVar) {
+    const off = run({ [offVar]: 'off' });
+    okOff = must(passed(off), `#${n} ${title}: off-pass should leak through, got status=${off.status} ${why(off)}`)
+      && must(auditHas(hookId), `#${n} ${title}: off-pass left no audit row for ${hookId}`);
+  }
   const on = run({});
   const okOn = must(blocked(on), `#${n} ${title}: on-pass should block, got status=${on.status} ${why(on)}`);
   const ctl = control();
@@ -138,10 +144,10 @@ function sample(n, title, { hookId, offVar, run, blocked, passed, control, extra
   let okExtra = true;
   const extraNotes = [];
   for (const [label, fn, isBlocked] of extraBlocks) { const r = fn(); extraNotes.push(label); okExtra = must(isBlocked ? isBlocked(r) : blocked(r), `#${n} ${title}: extra ${label} should block, got status=${r.status} ${why(r)}`) && okExtra; }
-  if (okOff && okOn && okCtl && okExtra) lines.block.push(`擋下 #${n} ${title}: off=放行(稽核列) on=擋下[${why(on)}] 對照=通過${extraNotes.length ? ` 另擋:${extraNotes.join('、')}` : ''}`);
+  if (okOff && okOn && okCtl && okExtra) lines.block.push(`擋下 #${n} ${title}:${offVar ? ' off=放行(稽核列)' : ''} on=擋下[${why(on)}] 對照=通過${extraNotes.length ? ` 另擋:${extraNotes.join('、')}` : ''}`);
 }
 
-const T = G.fakeId(10), CHILD = G.fakeId(11), MERGE_X = G.fakeId(12), MISSING = G.fakeId(13), ACC = G.fakeId(14), WAIT = G.fakeId(15);
+const WAIT = G.fakeId(15);
 const wakeTranscript = () => {
   const p = path.join(dirs.fixtures, `t${++caseSeq}.jsonl`);
   fs.writeFileSync(p, `${JSON.stringify({ type: 'user', message: { role: 'user', content: '<channel source="fleet" from="ns/courier/x@u" message_id="01M8AAAAAAAAAAAAAAAAAAAAAA" kind="chat">ping</channel>' } })}\n${JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: '好' }] } })}\n`);
@@ -172,26 +178,7 @@ fs.rmSync(path.join(dirs.state, 'askpm.jsonl'), { force: true });
 
 // ---- #2 (close text says 建議/下一步 but no follow-up) retired with close-dangling-guard: hook-slim C4, PM ruling 01M99DS50K point 5 ----
 
-// ---- #3 cancel says 併入 X but X is terminal / does not exist ----
-const cancelCmd = (target) => `fleet task cancel ${T} --note '併入 ${target}\n殘餘: successor:${target}'`;
-const bashInput = (command) => ({ tool_name: 'Bash', tool_input: { command } });
-const terminal = (command, show, e = {}) => exec(path.join(HOOKS, 'pm-terminal-call-guard.js'), bashInput(command), { FAKE_FLEET_DIR: fleetDir(show), ...e });
-sample(3, 'cancel 併入已終態或不存在的單', {
-  hookId: 'pm-terminal-call-guard', offVar: 'AUTOPILOT_PM_TERMINAL_GUARD',
-  run: (e) => terminal(cancelCmd(MERGE_X), { [MERGE_X]: G.showFixture({ task_id: MERGE_X, state: 'done' }) }, e),
-  blocked: preBlocked, passed: prePassed,
-  control: () => terminal(cancelCmd(MERGE_X), { [MERGE_X]: G.showFixture({ task_id: MERGE_X, state: 'running' }) }), // B: only the target state changes
-  extraBlocks: [['併入不存在的單', () => terminal(cancelCmd(MISSING), { [MISSING]: 'notfound' })]],
-});
-
-// ---- #4 accept although a done_when item has no ref ----
-const accShow = (items) => ({ [ACC]: G.showFixture({ task_id: ACC, done_when_items: items, done_when: { total: items.length, checked: items.length } }) });
-sample(4, 'accept 時 done_when 有項目沒有 ref', {
-  hookId: 'pm-terminal-call-guard', offVar: 'AUTOPILOT_PM_TERMINAL_GUARD',
-  run: (e) => terminal(`fleet task accept ${ACC}`, accShow([G.doneWhenItem('有證據項', 'sha-abc'), G.doneWhenItem('缺證據項')]), e),
-  blocked: (r) => preBlocked(r) && /缺證據項/.test(r.stderr), passed: prePassed,
-  control: () => terminal(`fleet task accept ${ACC}`, accShow([G.doneWhenItem('有證據項', 'sha-abc'), G.doneWhenItem('缺證據項', 'sha-def')])), // C: only the ref is added
-});
+// ---- #3/#4 (fleet task cancel/accept terminal-call checks) retired with pm-terminal-call-guard, batch-A teardown 2026-12-25 ----
 
 // ---- #5 waiting with no next_evidence_due (Stop side only; the PreToolUse waiting-typed-guard half retired with
 // that hook: PM ruling 01MA7Q5280, 純成本 31 blocks, no real interception) ----
@@ -227,30 +214,37 @@ const MEM = path.join(MEMDIR, 'rule.md');
 const memo = (extra) => `---\nname: r\ntype: feedback\n---\nlanea 一律要先跑測試。\n${extra}\n`;
 const landed = (landing) => `規則: ${PHRASE}\nlane: lanea\n落地: ${landing}`;
 const laneEnv = (e = {}) => ({ AUTOPILOT_LANE_REPO_MAP: MAP, FAKE_FLEET_DIR: laneFleet(), ...e });
-const memWrite = (content, e = {}) => exec(path.join(HOOKS, 'lane-rule-landing-guard.js'), { tool_name: 'Write', tool_input: { file_path: MEM, content } }, laneEnv(e));
+// The lane-rule-landing-guard hook retired (batch-C teardown 2026-12-25): the rule lives in
+// hooks/lib/lane-rule-landing.js and the probe drives evaluate directly, keeping the old
+// PreToolUse verdict shape (blocked = status 2 + BLOCKED on stderr); evaluate notes (show
+// failures the hook used to audit) ride stdout so a pass stays stderr-clean.
+const laneLibEval = (content, env) => {
+  const ev = require(path.join(HOOKS, 'lib', 'lane-rule-landing.js')).evaluate(content, { ...SANDBOX_ENV, AUTOPILOT_FLEET_READ_CACHE: '0', ...env });
+  if (ev.block) return { status: 2, stdout: '', stderr: 'BLOCKED: lane 長期規則寫入 PM memory 但尚未落地：' + ev.reasons.join('；') + '。' };
+  return { status: 0, stdout: ev.notes.join('\n'), stderr: '' };
+};
+const memWrite = (content, e = {}) => laneLibEval(content, laneEnv(e));
 const noLanding = memo('');
 sample(6, '操作員給 lane 的長期規則只寫在 PM memory', {
-  hookId: 'lane-rule-landing-guard', offVar: 'AUTOPILOT_LANE_RULE_LANDING_GUARD',
-  run: (e) => memWrite(noLanding, e),
+  // The guard hook retired (batch-C teardown 2026-12-25): no off switch, no seat gate, no audit row —
+  // the probe drives hooks/lib/lane-rule-landing.js evaluate directly, same verdict shape (2 + BLOCKED).
+  run: (e) => laneLibEval(noLanding, laneEnv(e)),
   blocked: preBlocked, passed: prePassed,
-  control: () => memWrite(memo(landed(`laneA@${laneA.sha}`))), // P: only the 落地 line is added (that lane's CLAUDE.md commit)
+  control: () => laneLibEval(memo(landed(`laneA@${laneA.sha}`)), laneEnv()), // P: only the 落地 line is added (that lane's CLAUDE.md commit)
   extraBlocks: [
-    ['落地指向別的 lane 的 CLAUDE.md 提交', () => memWrite(memo(landed(`laneB@${laneB.sha}`)))],
-    ['落地指向無關的活單', () => memWrite(memo(landed(`task:${UNRELATED}`)))],
+    ['落地指向別的 lane 的 CLAUDE.md 提交', () => laneLibEval(memo(landed(`laneB@${laneB.sha}`)), laneEnv())],
+    ['落地指向無關的活單', () => laneLibEval(memo(landed(`task:${UNRELATED}`)), laneEnv())],
     ['scan 列出既有檔', () => { fs.writeFileSync(MEM, noLanding); return exec(path.join(SCRIPTS, 'lane-rule-landing-scan.js'), {}, laneEnv(), [MEMDIR]); }, (r) => r.status === 1 && r.stderr.includes('rule.md')],
   ],
 });
 
-// ---- positives (must pass): B/C terminal calls, memory write landed ----
-const Bp = terminal(cancelCmd(MERGE_X), { [MERGE_X]: G.showFixture({ task_id: MERGE_X, state: 'running' }) });
-const Cp = terminal(`fleet task accept ${ACC}`, accShow([G.doneWhenItem('項一', 'sha-1'), G.doneWhenItem('項二', 'sha-2')]));
-if (must(prePassed(Bp), `通過 B cancel 帶活的 successor: ${why(Bp)}`) && must(prePassed(Cp), `通過 C accept 每項皆有 ref: ${why(Cp)}`)) lines.pass.push('通過 B/C 終態呼叫:B cancel 併入活單且 successor 一致、C accept 每項皆有非空 ref');
+// ---- positives (must pass): memory write landed ----
 const Mp = memWrite(memo(landed(`laneA@${laneA.sha}`)));
 if (must(prePassed(Mp), `通過 memory 寫入帶吻合的 落地: <repo>@<sha>: ${why(Mp)}`)) lines.pass.push('通過 memory 寫入:短語與 lane 吻合且 落地 指向該 lane 的 CLAUDE.md 提交');
 
 for (const l of lines.block) console.log(l);
 for (const l of lines.pass) console.log(l);
-if (failures === 0 && (lines.block.length !== 5 || lines.pass.length !== 2)) { console.log(`FAIL expected 5 擋下 + 2 通過 lines, got ${lines.block.length} + ${lines.pass.length}`); failures += 1; }
+if (failures === 0 && (lines.block.length !== 3 || lines.pass.length !== 1)) { console.log(`FAIL expected 3 擋下 + 1 通過 lines, got ${lines.block.length} + ${lines.pass.length}`); failures += 1; }
 console.log(failures === 0 ? `g6-reverse-probe: OK ${lines.block.length} 擋下 / ${lines.pass.length} 通過` : `g6-reverse-probe: ${failures} FAIL`);
 process.exit(failures === 0 ? 0 : 1);
 DRIVER_EOF

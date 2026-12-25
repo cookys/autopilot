@@ -36,10 +36,6 @@ AUTOPILOT_GUARD_STATS="$T/probe.js/x" node "$T/probe.js" allow && ok unwritable 
 mkfifo "$T/fifo"
 AUTOPILOT_GUARD_STATS="$T/fifo" timeout 20 node "$T/probe.js" allow && ok fifo || no fifo
 
-# a real wired guard writes its row
-echo '{"tool_name":"Bash","tool_input":{"command":"true"}}' | node "$ROOT/hooks/no-op-rerun-guard.js" >/dev/null 2>&1
-grep -q '"hook":"no-op-rerun-guard"' "$AUTOPILOT_GUARD_STATS" && ok wired || no wired
-
 # report: young data is not due; 15-day-old data is due once.
 due() { node -e "const r=require('$ROOT/hooks/_shared/hook-log.js').reportIfDue();console.log(r||'none')"; }
 [ "$(due)" = none ] && ok not-due || no not-due

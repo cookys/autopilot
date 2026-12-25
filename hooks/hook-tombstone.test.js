@@ -12,6 +12,7 @@ const { spawnSync } = require('node:child_process');
 const ROOT = path.join(__dirname, '..');
 const HOOKS_JSON = path.join(ROOT, 'hooks', 'hooks.json');
 const TOMBSTONES = [
+  'no-op-rerun-guard',
   'foreman-guard',
   'subagent-self-cap',
   'promise-needs-id-guard',
@@ -27,6 +28,18 @@ const TOMBSTONES = [
   'config-protection',
   'fleet-stop',
   'fleet-send-work-order-guard',
+  'pm-terminal-call-guard',
+  'class-close-guard',
+  'patrol-retire-guard',
+  'decision-gate-guard',
+  'decision-recall-guard',
+  'lease-reclaim-guard',
+  'agent-dispatch-shed',
+  'lane-rule-landing-guard',
+  'lane-misroute-guard',
+  'scheduled-wakeup-guard',
+  'run-approval-gate',
+  'orchestrator-edit-gate',
 ];
 const extra = fs.readFileSync(path.join(__dirname, 'tests', 'pm-seat-gate-tombstones.txt'), 'utf8')
   .split('\n').map((l) => l.trim()).filter(Boolean);
@@ -100,7 +113,22 @@ test('inventory --check is green with tombstones present and excluded from the t
   const script = path.join(ROOT, 'scripts', 'check-hook-inventory.js');
   const green = spawnSync(process.execPath, [script, '--check'], { encoding: 'utf8', cwd: ROOT });
   assert.equal(green.status, 0, green.stderr || green.stdout);
-  assert.match(green.stdout, /0 disabled/);
+  // Every tombstoned stem is excluded from the tally. The disabled tier holds exactly the
+  // one live-but-unwired implementation (owner-question-guard: scripts/replay-stop-guard.js
+  // and its unit suites still require the real file), never a tombstone.
+  const full = spawnSync(process.execPath, [script], { encoding: 'utf8', cwd: ROOT });
+  assert.equal(full.status, 0, full.stderr || full.stdout);
+  const disabledLine = full.stdout.split('\n').find((l) => l.trimStart().startsWith('disabled'));
+  assert.ok(disabledLine, `derived tally prints a disabled line: ${full.stdout}`);
+  for (const stem of TOMBSTONES) {
+    assert.doesNotMatch(
+      disabledLine,
+      new RegExp(`(^|[^A-Za-z0-9_-])${stem}([^A-Za-z0-9_-]|$)`),
+      `${stem} is a tombstone and must not be tallied as disabled`,
+    );
+  }
+  assert.match(disabledLine, /owner-question-guard/);
+  assert.match(green.stdout, /\b1 disabled\b/);
 });
 
 const TOMBSTONE_MISS = /hooks\/stale-hook\.js: unregistered in the last 14 days but the file is missing/;
@@ -188,4 +216,51 @@ test('negative control: old 14-day union misses a 20-day-old registration delete
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+
+test('old pre-chain registrations filter removed guards before native and node dispatch', () => {
+  const removed = ['pm-terminal-call-guard', 'class-close-guard', 'patrol-retire-guard',
+    'decision-gate-guard', 'decision-recall-guard', 'lease-reclaim-guard'];
+  const old = ['post-tool-chain', '--pre', 'opt-in-multiplexer', 'lease-progress-emit',
+    'bash-workdir-prefix', ...removed.slice(0, 5), 'cn-cli-outbound-guard',
+    'depth0-delegate-gate', 'claude-home-read-guard', 'seat-test-direct-log',
+    'session-poll-warn', removed[5]];
+  const expected = old.filter(x => !removed.includes(x));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'old-chain-'));
+  try {
+    const fixtureHooks = path.join(dir, 'hooks');
+    fs.mkdirSync(fixtureHooks);
+    for (const entry of fs.readdirSync(path.join(ROOT, 'hooks'))) {
+      if (entry !== 'gates-registry.tsv') fs.symlinkSync(path.join(ROOT, 'hooks', entry), path.join(fixtureHooks, entry));
+    }
+    const bin = path.join(dir, 'fleet-hook');
+    const record = path.join(dir, 'args');
+    fs.writeFileSync(bin, '#!/bin/sh\ncat >/dev/null\nprintf "%s\\n" "$@" >"$RECORD"\nprintf "fleet-hook-ok v1 %s allow\\n" "$2" >&2\n');
+    fs.chmodSync(bin, 0o755);
+    const env = { ...process.env, CLAUDE_PLUGIN_ROOT: dir, FLEET_HOOK_BIN: bin,
+      AUTOPILOT_HOOKQ: '0', AUTOPILOT_GATE_EVENTS: 'off', RECORD: record };
+    const wrapper = path.join(ROOT, 'hooks', 'fleet-hook-run.sh');
+    const native = spawnSync('sh', [wrapper, ...old], { input: PAYLOAD, encoding: 'utf8', env });
+    assert.equal(native.status, 0, native.stderr);
+    assert.deepEqual(fs.readFileSync(record, 'utf8').trimEnd().split('\n'), ['run', ...expected]);
+    const original = fs.readFileSync(wrapper, 'utf8');
+    const mutated = original.replace(/^      pm-terminal-call-guard\|class-close-guard\|patrol-retire-guard\|decision-gate-guard\|decision-recall-guard\|lease-reclaim-guard\) : ;;\n/m, '');
+    assert.notEqual(mutated, original, 'negative control removes filter');
+    const mutant = path.join(dir, 'mutant.sh');
+    fs.writeFileSync(mutant, mutated);
+    const red = spawnSync('sh', [mutant, ...old], { input: PAYLOAD, encoding: 'utf8', env });
+    assert.equal(red.status, 0, red.stderr);
+    assert.notDeepEqual(fs.readFileSync(record, 'utf8').trimEnd().split('\n'), ['run', ...expected]);
+
+    for (const name of [...removed, 'no-op-rerun-guard']) {
+      fs.rmSync(record, { force: true });
+      const single = spawnSync('sh', [wrapper, name], { input: PAYLOAD, encoding: 'utf8', env });
+      assert.equal(single.status, 0); assert.equal(single.stdout, ''); assert.equal(single.stderr, '');
+      assert.equal(fs.existsSync(record), false);
+    }
+    const node = spawnSync('sh', [wrapper, ...old], { input: PAYLOAD, encoding: 'utf8', env: { ...env, FLEET_HOOK_OFF: '1' } });
+    assert.equal(node.status, 0, node.stderr);
+    assert.doesNotMatch(node.stderr + node.stdout, /Cannot find module|not found|找不到成員/);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });

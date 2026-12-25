@@ -15,7 +15,7 @@
 #
 # Sample sources (with none of them nothing runs and the exit code is 1):
 #   Default: repo fixtures hooks/tests/fixtures/hookq-parity/<hook>/*.json; positional args select hooks,
-#   defaulting to no-op-rerun-guard reload-watch. A fixture may carry a `_setup` shell snippet (run in the
+#   defaulting to reload-watch. A fixture may carry a `_setup` shell snippet (run in the
 #   sandbox before each side; stripped from the payload).
 #   --samples <dir> (repeatable): external corpus <dir>/samples-<hook>/<id-and-name>.in.json. The corpus lives
 #   in another repo and is read in place, never copied into this public one. Positional args, when given, filter
@@ -291,7 +291,7 @@ hook_selected() {
 
 if [ ${#samples_dirs[@]} -eq 0 ]; then
   # legacy fixture mode: hooks/tests/fixtures/hookq-parity/<hook>/*.json, same schema and behavior as before
-  [ ${#hooks[@]} -gt 0 ] || hooks=(no-op-rerun-guard reload-watch)
+  [ ${#hooks[@]} -gt 0 ] || hooks=(reload-watch)
   for hook in "${hooks[@]}"; do
     pool=()
     for fx in "$root/hooks/tests/fixtures/hookq-parity/$hook/"*.json; do

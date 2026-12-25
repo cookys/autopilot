@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- `post-tool-chain` 改走 hookq 先行，每次工具呼叫少開一個 node（Fleet-Task 01MA6CR59EE13MR5XBR6A7CWF4，no version bump）：`hooks/fleet-hook-run.sh` 開頭用純內建偵測 `fleet-hookq` 可執行且旁邊有空的 `fleet-hookq.chain-events-v1` 標記檔（新版 hookq 會自己寫每個關卡的事件）時，`--parallel` 名單含 `context-budget`／`lease-progress-emit` 與 `gate_action` 為 `observer`（事件紀錄開著）這兩段不再先轉 node，改往下走 `fleet-hookq`（`filter` 照舊走 node）；hookq 沒給出可用答案（被訊號殺、逾時、結束碼 1）時直接落 node，不再試不寫個別事件的 `fleet-hook run`。沒有標記檔整支行為一字不差。`FLEET_HOOK_NODE` 釘名單從 `depth0-delegate-gate` 加到 `depth0-delegate-gate,claude-home-read-guard`（後者原生版還沒核對到同一版規則；呼叫端先設的條目照舊留在前面）。另加 `--pre` Bash 前置篩（只看標記與否無關）：payload（含 cwd）裡找不到需要的字時，從參數名單拿掉 `seat-test-direct-log`（需 `bats`／`cargo`／`npm`／`yarn` 任一）、`session-poll-warn`（需 `sleep` 且 `while`／`until`）、`fleet-task-now`（需 `fleet`＋`task`＋`show`），規則比 node 端 `PRE_BASH_NEEDS` 保守——payload 有反斜線或單引號（引號、`\\`、`\u` 跳脫可能夠在字中間）、拿不到輸入、`AUTOPILOT_PRE_PREFILTER=0` 時一律保留；拿掉後名單空了才 `exit 0`，其餘成員順序不變，全程只用 `case` 不開行程。`hooks/tests/fleet-hook-run-node-pin.test.sh` 釘值隨名單改兩支；新 `hooks/tests/fleet-hook-run-chain-events.test.sh`（假 hookq／假 node 記呼叫與參數；負向對照：拿掉 `chain_skip_bin=1`，「hookq 當掉」三題轉紅）。
 - 執行檔檔頭的檢查收緊（Fleet-Task 01MAHJ9DHE0ZHNA2NJV09P8M1R，no version bump）。
 - 設定目錄守門少三種誤擋（Fleet-Task 01MAHJ9DHE0ZHNA2NJV09P8M1R，no version bump）。
 - 合併交件分類改用合併所在工作樹；讀取分類失敗時保守停送並說明原因（Fleet-Task 01MAGJMWGWVZ4K6PTYV9JBMV39）。

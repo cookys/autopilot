@@ -3713,6 +3713,19 @@
       "note": "Hours of recent on-disk activity that keep a clean worktree out of every removal path (default 24); 0 turns it off for fixtures that age nothing."
     },
     {
+      "name": "AUTOPILOT_RESIDUE_SWEEP",
+      "kind": "env",
+      "audience": "internal",
+      "class": "path_seam",
+      "default": null,
+      "readers": [
+        "src/status/residue.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Path of repo-residue-sweep.js that the watcher hands to the ap-scan binary so printed commands carry an absolute script path."
+    },
+    {
       "name": "AUTOPILOT_AGY_FILE_FALLBACK",
       "kind": "env",
       "audience": "user",

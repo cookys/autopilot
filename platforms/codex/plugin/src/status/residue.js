@@ -197,7 +197,7 @@ function buildResidueFact({ key, report, atMs, auto = null }) {
 }
 
 // Run one child to completion, output capped, hard timeout. Never rejects: -> { code, out, err, error }.
-function capture(bin, args, timeoutMs) {
+function capture(bin, args, timeoutMs, env) {
   return new Promise((resolve) => {
     let out = '';
     let err = '';
@@ -212,7 +212,7 @@ function capture(bin, args, timeoutMs) {
     const timer = setTimeout(() => { try { child.kill('SIGKILL'); } catch (_e) { /* gone */ } done(null, new Error('timeout')); }, timeoutMs);
     timer.unref();
     try {
-      child = spawn(bin, args, { stdio: ['ignore', 'pipe', 'pipe'], env: cleanGitEnv(process.env) });
+      child = spawn(bin, args, { stdio: ['ignore', 'pipe', 'pipe'], env: cleanGitEnv(env) });
     } catch (e) { done(null, e); return; }
     child.stdout.on('data', (d) => { if (out.length < MAX_OUT_BYTES) out += d; });
     child.stderr.on('data', (d) => { if (err.length < 4096) err += d; });
@@ -395,7 +395,7 @@ try {
   const apScan = process.argv[14] || '';
   const nativeTimeout = process.argv[15] || '';
   const child = apScan
-    ? spawn(apScan, ['residue', '--repo', repo, '--json', '--deadline-ms', '${NATIVE_DEADLINE_MS}'], { stdio: ['ignore', 'pipe', 'pipe'] })
+    ? spawn(apScan, ['residue', '--repo', repo, '--json', '--deadline-ms', '${NATIVE_DEADLINE_MS}'], { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, AUTOPILOT_RESIDUE_SWEEP: sweep } })
     : spawn(nodeBin, [sweep, 'scan', '--repo', repo, '--json', '--deadline-ms', deadlineMs], { stdio: ['ignore', 'pipe', 'pipe'] });
   const fail = (r) => { if (!settled) { settled = true; clearTimeout(timer); try { child.kill('SIGKILL'); } catch (_e) { /* gone */ } done(r); } };
   const timer = setTimeout(() => fail({ code: null }), Number(apScan ? (nativeTimeout || ${NATIVE_TIMEOUT_MS}) : timeoutMs));
@@ -522,7 +522,7 @@ function createResiduePublisher({ runsDir, key, repo, writeAtomic, log = () => {
         // lock dies with the process). The wait is bounded: a waiter that cannot get the lock in SCAN_LOCK_WAIT_MS
         // scans in-process anyway (worst case two scans — never wrong numbers; every reader re-checks before serving).
         const lockPath = common ? path.join(common, `${SCAN_CACHE_FILE}.lock`) : null;
-        const apScan = resolveApScan();
+        const apScan = sweep === SWEEP ? resolveApScan() : null;
         const lockArgs = (mode) => [scanCachePath(common), mode, print, String(maxAgeS * 1000), String(nowMs), nodeBin, sweep, main, String(scanDeadlineMs), String(SCAN_TIMEOUT_MS), partialCachePath(common), String(throttleS * 1000), String(RETRY_S * 1000), apScan || '', String(NATIVE_TIMEOUT_MS)];
         if (print !== null && lockPath) {
           const r = await runUnderFlock(lockPath, SCAN_LOCK_PROGRAM, lockArgs('scan'), SCAN_LOCK_WAIT_MS);
@@ -560,10 +560,10 @@ function createResiduePublisher({ runsDir, key, repo, writeAtomic, log = () => {
   // is written to the partial file only, report body unchanged. A failed scan touches neither file. A truncated
   // (MAX_OUT_BYTES-capped) stdout is not written, so a cut-off body cannot become what other seats read.
   async function scanAndPublish(main, common, print, nowMs) {
-    const apScan = resolveApScan();
+    const apScan = sweep === SWEEP ? resolveApScan() : null;
     const started = Date.now();
     const scanned = apScan
-      ? await capture(apScan, ['residue', '--repo', main, '--json', '--deadline-ms', NATIVE_DEADLINE_MS], NATIVE_TIMEOUT_MS)
+      ? await capture(apScan, ['residue', '--repo', main, '--json', '--deadline-ms', NATIVE_DEADLINE_MS], NATIVE_TIMEOUT_MS, { ...process.env, AUTOPILOT_RESIDUE_SWEEP: sweep })
       : await capture(nodeBin, [sweep, 'scan', '--repo', main, '--json', '--deadline-ms', String(scanDeadlineMs)], SCAN_TIMEOUT_MS);
     const measuredMs = nowMs + (Date.now() - started);
     if (apScan && (scanned.code === 3 || scanned.code === 4)) {

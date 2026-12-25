@@ -31,6 +31,7 @@ function env(extra = {}) {
   for (const k of Object.keys(e)) {
     if (k.startsWith('AUTOPILOT_RESIDUE_') || k === 'GIT_DIR' || k === 'GIT_WORK_TREE') delete e[k];
   }
+  e.AUTOPILOT_RESIDUE_SWEEP = path.join(ROOT, 'scripts', 'repo-residue-sweep.js');
   e.AUTOPILOT_CONFIG_FILE = CFG;
   return { ...e, ...extra };
 }

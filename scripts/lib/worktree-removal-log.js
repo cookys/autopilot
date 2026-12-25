@@ -30,8 +30,13 @@
 //     (refs/remotes/origin/develop or refs/remotes/origin/main), false when a trunk ref exists
 //     locally but carries no such commit, null when no remote trunk ref exists, head is
 //     unreadable, or a git call times out (a doubt is never true or false). The read runs at row
-//     build time — for the fsynced decision row that is BEFORE the delete; a row written after
-//     the delete re-reads the gone path and records nulls. Budget: at most TWO git spawns per
+//     build time — for the fsynced decision row that is BEFORE the delete. A result row written
+//     after the delete finds the path gone and reuses this process's last non-null read of the
+//     same absolute path (normally the decision row's pre-delete read), so both rows of one
+//     removal carry the SAME head; with no earlier read in the process the fields stay null.
+//     A path that still exists is ALWAYS re-read — the same path can be deleted and recreated
+//     at a different commit — and the memory is overwritten with the fresh read. At most 256
+//     paths are remembered; past that the oldest entry is dropped. Budget: at most TWO git spawns per
 //     row, 2 s each, clean env (no ambient GIT_* can steer the reads; neither command fetches or
 //     touches the network). When the trunk verdict comes back empty, "refs exist but miss"
 //     (false) vs "no refs at all" (null) is settled without git by reading the shared ref store
@@ -171,7 +176,8 @@ function logWorktreeRemovalDurable(entry = {}, env = process.env) {
     const outcome = VALID_OUTCOMES.has(entry.outcome) ? entry.outcome : 'failed';
     const decision = VALID_DECISIONS.has(entry.decision) ? entry.decision : 'skip';
     // For the pre-delete decision row this read happens BEFORE the delete (the row is fsynced
-    // first); for a post-delete result row the path is gone and both fields are null.
+    // first); for a post-delete result row the path is gone and the read reuses this process's
+    // last non-null read of the same path (rmlog2-1225), so decision and result rows agree.
     const prov = readHeadProvenance(typeof entry.path === 'string' ? entry.path : '', env);
     const line = `${JSON.stringify(buildProofRow(entry, lock, outcome, decision, entry.phase, prov))}\n`;
     // Mandatory rotation: a durable line that cannot rotate out of the cap is refused, not oversized.
@@ -491,6 +497,42 @@ const HEAD_PROV_TIMEOUT_MS = 2000;
 const TRUNK_BRANCH_LIST = ['origin/develop', 'origin/main']; // remote-tracking display names for `git branch -r --list`
 const TRUNK_REF_NAMES = ['refs/remotes/origin/develop', 'refs/remotes/origin/main'];
 
+// In-process memory of the last non-null provenance per absolute path (rmlog2-1225, same
+// Fleet-Task). One removal writes its decision row BEFORE the delete and its result row AFTER
+// it, when the path no longer exists — without this the result row would null both fields.
+// Written only by a successful read; consulted only when the path is GONE (a path that still
+// exists is always re-read: the same path can be recreated at a different commit). Oldest
+// entries are dropped past the cap.
+const HEAD_PROV_CACHE_MAX = 256;
+const headProvCache = new Map();
+
+const HEAD_RE = /^[0-9a-f]{40}$/;
+
+// True only when the path is demonstrably not there (ENOENT, or ENOTDIR for a path that runs
+// through a file). Any other stat failure (EACCES ...) answers "maybe there": the git read
+// decides, exactly as before this memory existed.
+function pathGone(abs) {
+  try {
+    fs.statSync(abs);
+    return false;
+  } catch (e) {
+    return e && (e.code === 'ENOENT' || e.code === 'ENOTDIR');
+  }
+}
+
+// Record a successful read (40-hex head) as the path's last known provenance; FIFO-evict past
+// the cap. Returns the input unchanged so callers can wrap their return value with it.
+function rememberHeadProv(abs, out) {
+  if (out && HEAD_RE.test(out.head || '')) {
+    headProvCache.delete(abs); // re-insert: a refreshed entry counts as the newest
+    headProvCache.set(abs, { head: out.head, head_on_remote_trunk: out.head_on_remote_trunk });
+    while (headProvCache.size > HEAD_PROV_CACHE_MAX) {
+      headProvCache.delete(headProvCache.keys().next().value);
+    }
+  }
+  return out;
+}
+
 // The ref store shared by the worktree: <wt>/.git when it is a directory, or the .git file's
 // gitdir plus its commondir file for a linked worktree. null when the layout is not readable.
 function resolveRefStoreDir(wtPath) {
@@ -545,10 +587,19 @@ function trunkRefsPresentLocally(wtPath) {
 
 // { head, head_on_remote_trunk } for the row. Never throws, never blocks past the two 2 s git
 // caps, never writes to stdout/stderr. Unreadable path/commit, timeout or any git failure is
-// null — never true, never false.
+// null — never true, never false — except that a path no longer present answers from the
+// in-process memory of its last successful read (see headProvCache, rmlog2-1225).
 function readHeadProvenance(wtPath, env = process.env) {
   const out = { head: null, head_on_remote_trunk: null };
   if (typeof wtPath !== 'string' || !wtPath) return out;
+  const abs = path.resolve(wtPath);
+  if (pathGone(abs)) {
+    // Post-delete read: the remembered pre-delete provenance (normally the decision row's)
+    // stands in; a fresh read of a gone path could only ever produce nulls. A copy goes back,
+    // so a caller mutating the result cannot corrupt the memory.
+    const remembered = headProvCache.get(abs);
+    return remembered ? { ...remembered } : out;
+  }
   try {
     const flags = ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-C', wtPath];
     const gitEnv = cleanGitEnv(env);
@@ -556,25 +607,26 @@ function readHeadProvenance(wtPath, env = process.env) {
       encoding: 'utf8', timeout: HEAD_PROV_TIMEOUT_MS, env: gitEnv, maxBuffer: 64 * 1024,
     });
     const head = headR.status === 0 ? String(headR.stdout || '').trim() : '';
-    if (!/^[0-9a-f]{40}$/.test(head)) return out; // commit unreadable: both null
+    if (!HEAD_RE.test(head)) return out; // commit unreadable: both null, nothing to remember
     out.head = head;
     // ONE spawn answers the OR over both trunks: it lists, among the two remote-tracking refs,
     // the ones that carry the commit (contains is inclusive, so a tip equal to the ref counts).
     const trunkR = spawnSync('git', [...flags, 'branch', '-r', '--contains', head, '--list', ...TRUNK_BRANCH_LIST], {
       encoding: 'utf8', timeout: HEAD_PROV_TIMEOUT_MS, env: gitEnv, maxBuffer: 1024 * 1024,
     });
-    if (trunkR.error || trunkR.status !== 0) return out; // timeout / git failure: null
+    if (trunkR.error || trunkR.status !== 0) return rememberHeadProv(abs, out); // head known, verdict a doubt: null
     if (String(trunkR.stdout || '').trim()) {
       out.head_on_remote_trunk = true;
-      return out;
+      return rememberHeadProv(abs, out);
     }
     // Empty verdict: false only when a trunk ref exists locally and carries no such commit;
     // no refs at all (or an unreadable ref store) is null.
     out.head_on_remote_trunk = trunkRefsPresentLocally(wtPath) === true ? false : null;
   } catch {
+    // A failed read changes nothing but its own two fields: the memory keeps the last good read.
     return { head: null, head_on_remote_trunk: null };
   }
-  return out;
+  return rememberHeadProv(abs, out);
 }
 
 // Shared keep-check for every path that deletes a worktree directory. Seat table is the

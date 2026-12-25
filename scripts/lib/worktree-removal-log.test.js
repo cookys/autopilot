@@ -130,8 +130,10 @@ test('git lock is found despite an unrelated GIT_DIR', () => {
 // touching the removal decision, outcome or exit codes.
 const { execFileSync } = require('node:child_process');
 
-function gitIn(cwd, ...args) {
-  return execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+// Every git call carries the fixture's sandbox env (2nd argument): without it git would read
+// the real HOME's global config (aliases, insteadOf, …) and the fixture would not be hermetic.
+function gitIn(cwd, env, ...args) {
+  return execFileSync('git', args, { cwd, encoding: 'utf8', env }).trim();
 }
 
 function makeHeadProvFixture() {
@@ -152,14 +154,14 @@ function makeHeadProvFixture() {
   const logFile = path.join(home, '.autopilot', 'autopilot', 'worktree-removals.jsonl');
   const repo = path.join(root, 'repo');
   fs.mkdirSync(repo);
-  gitIn(repo, 'init', '-q', '-b', 'develop');
-  gitIn(repo, 'config', 'user.name', 'Test');
-  gitIn(repo, 'config', 'user.email', 't@t');
-  gitIn(repo, 'commit', '-q', '--allow-empty', '-m', 'base');
-  const base = gitIn(repo, 'rev-parse', 'HEAD');
+  gitIn(repo, env, 'init', '-q', '-b', 'develop');
+  gitIn(repo, env, 'config', 'user.name', 'Test');
+  gitIn(repo, env, 'config', 'user.email', 't@t');
+  gitIn(repo, env, 'commit', '-q', '--allow-empty', '-m', 'base');
+  const base = gitIn(repo, env, 'rev-parse', 'HEAD');
   const addWorktree = (name, startSha) => {
     const wt = path.join(root, `wt-${name}`);
-    gitIn(repo, 'worktree', 'add', '-q', '-b', `lane/${name}`, wt, startSha);
+    gitIn(repo, env, 'worktree', 'add', '-q', '-b', `lane/${name}`, wt, startSha);
     return wt;
   };
   return {
@@ -172,9 +174,9 @@ function makeHeadProvFixture() {
 test('rmlog1-1225: head on trunk -> head is the 40-hex HEAD, head_on_remote_trunk true', () => {
   const fx = makeHeadProvFixture();
   try {
-    gitIn(fx.repo, 'update-ref', 'refs/remotes/origin/develop', fx.base);
+    gitIn(fx.repo, fx.env, 'update-ref', 'refs/remotes/origin/develop', fx.base);
     const wt = fx.addWorktree('ontrunk', fx.base);
-    const headBefore = gitIn(wt, 'rev-parse', 'HEAD');
+    const headBefore = gitIn(wt, fx.env, 'rev-parse', 'HEAD');
     assert.equal(logWorktreeRemoval({ remover: 't', path: wt, branch: 'lane/ontrunk', reason: 'ontrunk', lock: 'free', live_pids: [], outcome: 'removed' }, fx.env), true);
     const rows = fx.rows();
     assert.equal(rows.length, 1);
@@ -188,11 +190,11 @@ test('rmlog1-1225: head on trunk -> head is the 40-hex HEAD, head_on_remote_trun
 test('rmlog1-1225: head not on trunk -> head recorded, head_on_remote_trunk exactly false (red if the judgement is removed)', () => {
   const fx = makeHeadProvFixture();
   try {
-    gitIn(fx.repo, 'update-ref', 'refs/remotes/origin/develop', fx.base);
-    gitIn(fx.repo, 'update-ref', 'refs/remotes/origin/main', fx.base);
+    gitIn(fx.repo, fx.env, 'update-ref', 'refs/remotes/origin/develop', fx.base);
+    gitIn(fx.repo, fx.env, 'update-ref', 'refs/remotes/origin/main', fx.base);
     const wt = fx.addWorktree('offtrunk', fx.base);
-    gitIn(wt, 'commit', '-q', '--allow-empty', '-m', 'unlanded');
-    const headBefore = gitIn(wt, 'rev-parse', 'HEAD');
+    gitIn(wt, fx.env, 'commit', '-q', '--allow-empty', '-m', 'unlanded');
+    const headBefore = gitIn(wt, fx.env, 'rev-parse', 'HEAD');
     assert.notEqual(headBefore, fx.base, 'fixture sanity: the worktree is ahead of both trunks');
     logWorktreeRemoval({ remover: 't', path: wt, branch: 'lane/offtrunk', reason: 'offtrunk', lock: 'free', live_pids: [], outcome: 'removed' }, fx.env);
     const row = fx.rows()[0];
@@ -208,7 +210,7 @@ test('rmlog1-1225: no remote trunk refs -> head recorded, head_on_remote_trunk n
   try {
     // No refs/remotes/origin/* at all.
     const wt = fx.addWorktree('noref', fx.base);
-    const headBefore = gitIn(wt, 'rev-parse', 'HEAD');
+    const headBefore = gitIn(wt, fx.env, 'rev-parse', 'HEAD');
     logWorktreeRemoval({ remover: 't', path: wt, branch: 'lane/noref', reason: 'noref', lock: 'free', live_pids: [], outcome: 'removed' }, fx.env);
     const row = fx.rows()[0];
     assert.equal(row.head, headBefore);
@@ -216,41 +218,75 @@ test('rmlog1-1225: no remote trunk refs -> head recorded, head_on_remote_trunk n
   } finally { fx.cleanup(); }
 });
 
-test('rmlog1-1225: worktree already gone -> both fields null, row still written', () => {
+test('rmlog1-1225: worktree already gone, no earlier read of the path in the process -> both fields null, row still written', () => {
   const fx = makeHeadProvFixture();
   try {
-    gitIn(fx.repo, 'update-ref', 'refs/remotes/origin/develop', fx.base);
+    gitIn(fx.repo, fx.env, 'update-ref', 'refs/remotes/origin/develop', fx.base);
     const wt = fx.addWorktree('gone', fx.base);
-    const headBefore = gitIn(wt, 'rev-parse', 'HEAD');
-    assert.equal(readHeadProvenance(wt, fx.env).head, headBefore, 'readable while the tree exists');
-    gitIn(fx.repo, 'worktree', 'remove', '--force', wt);
+    // No readHeadProvenance here ON PURPOSE: with nothing remembered, the gone path stays null
+    // (rmlog2-1225). A path read earlier in the process is covered by the decision/result test.
+    gitIn(fx.repo, fx.env, 'worktree', 'remove', '--force', wt);
     assert.equal(fs.existsSync(wt), false);
     assert.equal(logWorktreeRemoval({ remover: 't', path: wt, branch: 'lane/gone', reason: 'gone', lock: 'free', live_pids: [], outcome: 'removed' }, fx.env), true);
     const row = fx.rows()[0];
-    assert.equal(row.head, null, 'unreadable commit: null, and the row is still written');
+    assert.equal(row.head, null, 'nothing remembered and the path gone: null, and the row is still written');
     assert.equal(row.head_on_remote_trunk, null);
     assert.equal(row.outcome, 'removed', 'the removal outcome is unchanged by the provenance read');
   } finally { fx.cleanup(); }
 });
 
-test('rmlog1-1225: durable decision row carries the pre-delete head; the post-delete result row re-reads nulls', () => {
+test('rmlog2-1225: the post-delete result row carries the SAME non-null head as the decision row (red without the in-process memory)', () => {
   const fx = makeHeadProvFixture();
   try {
-    gitIn(fx.repo, 'update-ref', 'refs/remotes/origin/develop', fx.base);
+    gitIn(fx.repo, fx.env, 'update-ref', 'refs/remotes/origin/develop', fx.base);
     const wt = fx.addWorktree('decision', fx.base);
-    const headBefore = gitIn(wt, 'rev-parse', 'HEAD');
+    const headBefore = gitIn(wt, fx.env, 'rev-parse', 'HEAD');
     const baseEntry = { remover: 't', path: wt, branch: 'lane/decision', reason: 'decision', lock: 'held_by_us', pids: [] };
     assert.equal(logWorktreeRemovalDurable({ ...baseEntry, phase: 'decision', outcome: 'pending', decision: 'remove' }, fx.env), true);
     assert.equal(fs.existsSync(wt), true, 'the tree still exists when the decision row is fsynced');
-    gitIn(fx.repo, 'worktree', 'remove', '--force', wt);
+    gitIn(fx.repo, fx.env, 'worktree', 'remove', '--force', wt);
     assert.equal(logWorktreeRemovalDurable({ ...baseEntry, phase: 'result', outcome: 'removed', decision: 'remove' }, fx.env), true);
     const [dec, res] = fx.rows();
     assert.equal(dec.phase, 'decision');
     assert.equal(dec.head, headBefore, 'the pre-delete decision row carries the real head');
     assert.equal(dec.head_on_remote_trunk, true);
     assert.equal(res.phase, 'result');
-    assert.equal(res.head, null, 'after the delete the same path reads nothing: nulls');
-    assert.equal(res.head_on_remote_trunk, null);
+    // Negative control (rmlog2-1225): remove the in-process Map and this same-path read after
+    // the delete finds nothing, both fields fall back to null and the next two assertions red.
+    assert.equal(res.head, headBefore, 'the result row reuses the decision row pre-delete read: same head, not null');
+    assert.match(res.head, /^[0-9a-f]{40}$/, 'the remembered head is non-null');
+    assert.equal(res.head_on_remote_trunk, dec.head_on_remote_trunk, 'the trunk verdict is remembered with the head');
+  } finally { fx.cleanup(); }
+});
+
+test('rmlog2-1225: same path deleted and recreated at a different commit -> the new rows carry the NEW head, not the remembered one', () => {
+  const fx = makeHeadProvFixture();
+  try {
+    gitIn(fx.repo, fx.env, 'update-ref', 'refs/remotes/origin/develop', fx.base);
+    const wt = fx.addWorktree('recreate', fx.base);
+    const head1 = gitIn(wt, fx.env, 'rev-parse', 'HEAD');
+    const first = { remover: 't', path: wt, branch: 'lane/recreate', reason: 'recreate', lock: 'held_by_us', pids: [] };
+    assert.equal(logWorktreeRemovalDurable({ ...first, phase: 'decision', outcome: 'pending', decision: 'remove' }, fx.env), true);
+    gitIn(fx.repo, fx.env, 'worktree', 'remove', '--force', wt);
+    assert.equal(logWorktreeRemovalDurable({ ...first, phase: 'result', outcome: 'removed', decision: 'remove' }, fx.env), true);
+    // Recreate the SAME path at a DIFFERENT commit: the remembered head must not leak into the
+    // new rows — a path that still exists is always re-read, and the fresh read is remembered.
+    gitIn(fx.repo, fx.env, 'commit', '-q', '--allow-empty', '-m', 'second');
+    const nextSha = gitIn(fx.repo, fx.env, 'rev-parse', 'HEAD');
+    gitIn(fx.repo, fx.env, 'worktree', 'add', '-q', '-b', 'lane/recreate2', wt, nextSha);
+    const head2 = gitIn(wt, fx.env, 'rev-parse', 'HEAD');
+    assert.notEqual(head2, head1, 'fixture sanity: the recreated tree points at a different commit');
+    assert.equal(readHeadProvenance(wt, fx.env).head, head2, 'a path that still exists is re-read, never answered from memory');
+    const second = { ...first, branch: 'lane/recreate2' };
+    assert.equal(logWorktreeRemovalDurable({ ...second, phase: 'decision', outcome: 'pending', decision: 'remove' }, fx.env), true);
+    gitIn(fx.repo, fx.env, 'worktree', 'remove', '--force', wt);
+    assert.equal(logWorktreeRemovalDurable({ ...second, phase: 'result', outcome: 'removed', decision: 'remove' }, fx.env), true);
+    const [, , dec2, res2] = fx.rows();
+    assert.equal(dec2.head, head2, 'the recreated path rows carry the new commit');
+    assert.equal(dec2.head_on_remote_trunk, false, 'the new commit is ahead of both trunk refs: false, not the old true');
+    assert.equal(res2.head, head2, 'the second cycle remembers the NEW head, not the deleted one');
+    assert.notEqual(res2.head, head1);
+    assert.equal(res2.head_on_remote_trunk, false);
   } finally { fx.cleanup(); }
 });
 
@@ -260,13 +296,13 @@ test('rmlog1-1225: rows written before the change (without the two fields) stay 
     fs.mkdirSync(path.dirname(fx.logFile), { recursive: true });
     const oldRow = JSON.stringify({ ts: '2026-01-01T00:00:00.000Z', host: 'h', remover: 'old', path: '/gone', branch: 'b', reason: 'r', lock: 'free', live_pids: [], outcome: 'removed' });
     fs.writeFileSync(fx.logFile, `${oldRow}\n`);
-    gitIn(fx.repo, 'update-ref', 'refs/remotes/origin/develop', fx.base);
+    gitIn(fx.repo, fx.env, 'update-ref', 'refs/remotes/origin/develop', fx.base);
     const wt = fx.addWorktree('mixed', fx.base);
     logWorktreeRemoval({ remover: 't', path: wt, branch: 'lane/mixed', reason: 'mixed', lock: 'free', live_pids: [], outcome: 'removed' }, fx.env);
     const rows = fx.rows();
     assert.equal(rows.length, 2);
     assert.equal(rows[0].head, undefined, 'the pre-existing row has no head field and still parses');
-    assert.equal(rows[1].head, gitIn(wt, 'rev-parse', 'HEAD'));
+    assert.equal(rows[1].head, gitIn(wt, fx.env, 'rev-parse', 'HEAD'));
     assert.equal(rows[1].head_on_remote_trunk, true);
   } finally { fx.cleanup(); }
 });

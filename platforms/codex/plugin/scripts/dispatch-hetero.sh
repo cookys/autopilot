@@ -2903,6 +2903,11 @@ cleanup() {
   [ -n "${KNOWLEDGE_PROMPT_FILE:-}" ] && rm -f "$KNOWLEDGE_PROMPT_FILE"
   [ -n "${SPARSE_PROMPT_FILE:-}" ] && rm -f "$SPARSE_PROMPT_FILE"
   [ -n "${CAMPAIGN_PROMPT_FILE:-}" ] && rm -f "$CAMPAIGN_PROMPT_FILE"
+  # Tier-envelope temp (Fleet-Task 01MAEJYRZ78J2R6PKNBTW3730B): this EXIT cleanup is the only
+  # reaper an inline run has — abort_dispatch had one, the normal-completion path did not,
+  # which is why dispatch-hetero-scaffold-prompt-* piled up in the temp root. In detach mode
+  # the variable is cleared at spawn and the detached child owns the file instead.
+  [ -n "${SCAFFOLD_PROMPT_FILE:-}" ] && rm -f -- "$SCAFFOLD_PROMPT_FILE"
   [ -n "${CODEX_TICKET_PREFETCH_FILE:-}" ] && rm -f "$CODEX_TICKET_PREFETCH_FILE"
   [ -n "${CODEX_RO_PROMPT_FILE:-}" ] && rm -f "$CODEX_RO_PROMPT_FILE"
   # Exam prompt snapshot (Fleet-Task 01MAHBT9BEX8VMXC7EX6PFTRMF). In detach mode the variable is
@@ -22078,7 +22083,11 @@ detached_main() {
   # release and _ticket_lock_release's own digest pass is safe. INT/TERM/HUP funnel through
   # `exit` because a default signal disposition kills the shell WITHOUT running the EXIT
   # trap; AFTER_RUN_SIGNALLED marks the interrupt so the hook never runs on a dead run.
-  trap '_digest_lock_release; grok_boundary_drop' EXIT
+  # The same funnel is why the tier-envelope temp is reaped HERE and not only after the
+  # prompt copy: a TERM before the tail (or a failed prompt cp, where the temp is still
+  # PROMPT_FILE) must still leave no dispatch-hetero-scaffold-prompt-* in the temp root
+  # (Fleet-Task 01MAEJYRZ78J2R6PKNBTW3730B).
+  trap '_digest_lock_release; grok_boundary_drop; [ -n "${SCAFFOLD_PROMPT_FILE:-}" ] && rm -f -- "$SCAFFOLD_PROMPT_FILE" 2>/dev/null || true' EXIT
   # lane locklk2-1224: the INT/TERM/HUP traps used to only mark + exit — the engine tree
   # kept running as an orphan until its own timeout. Each handler now stops the worker
   # THIS dispatch started first (TERM the worker session, bounded grace, then KILL) and
@@ -22124,7 +22133,18 @@ detached_main() {
   # Decouple from the caller's prompt temp lifecycle: copy it into a child-owned file so the
   # parent's EXIT cleanup cannot yank it mid-run.
   local child_prompt="$RESULTS_DIR/${RUN_ID}.${STAGE}.prompt"
-  if cp -f "$PROMPT_FILE" "$child_prompt" 2>/dev/null; then PROMPT_FILE="$child_prompt"; fi
+  if cp -f "$PROMPT_FILE" "$child_prompt" 2>/dev/null; then
+    PROMPT_FILE="$child_prompt"
+    # The child-owned copy exists, so the tier-envelope temp the parent created is dead
+    # weight from here on: this process is its real consumer and deletes it now, in the
+    # background dispatch's own line (Fleet-Task 01MAEJYRZ78J2R6PKNBTW3730B). The parent
+    # cleared its reference at spawn, so this rm is the first and only one. If the cp
+    # failed, the temp is still PROMPT_FILE and the EXIT trap below reaps it instead.
+    if [ -n "${SCAFFOLD_PROMPT_FILE:-}" ]; then
+      rm -f -- "$SCAFFOLD_PROMPT_FILE" 2>/dev/null || true
+      SCAFFOLD_PROMPT_FILE=""
+    fi
+  fi
   # Acquire the lease AS THIS detached process (records our pid/start_time → the watchdog can
   # tell alive-vs-dead). --allow-reopen so an orchestrator pre-lease is renewed, not rejected.
   DETACH_SELF_PID="$$"
@@ -22406,6 +22426,10 @@ dispatch_detached_run() {
     declare -p DETACH_PRECLAIM_GEN DETACH_PRECLAIM_NONCE 2>/dev/null
     declare -p _CONT_WO_CLAIMED_ROOT _CONT_WO_CLAIMED_STAGE _CONT_WO_PARENT_TRANSFERRED 2>/dev/null
     declare -p CAMPAIGN_PROMPT_FILE 2>/dev/null
+    # Tier-envelope temp: the detached child is its real consumer and reaps it (after its own
+    # prompt copy exists, or at its EXIT) — the parent must never delete it first
+    # (Fleet-Task 01MAEJYRZ78J2R6PKNBTW3730B).
+    declare -p SCAFFOLD_PROMPT_FILE 2>/dev/null || true
     # Exam prompt snapshot: the detached child reaps it (detached_main tail) — the parent must
     # never delete it first (Fleet-Task 01MAHBT9BEX8VMXC7EX6PFTRMF).
     declare -p _exam_prompt_copy 2>/dev/null || true
@@ -22657,6 +22681,10 @@ dispatch_detached_run() {
   # The exam prompt snapshot crosses in the state file: the child reaps it (detached_main tail)
   # and this parent must never delete it first (Fleet-Task 01MAHBT9BEX8VMXC7EX6PFTRMF).
   _exam_prompt_copy=""
+  # The tier-envelope temp crosses in the state file the same way: the child deletes it once
+  # its own prompt copy exists (or at its EXIT) — a parent that is killed or relayed out must
+  # not yank it while the child can still read it (Fleet-Task 01MAEJYRZ78J2R6PKNBTW3730B).
+  SCAFFOLD_PROMPT_FILE=""
   # The child got _BOUNDARY_DETAIL_DIR through the state file (snapshot above); clearing it here
   # keeps the parent's EXIT cleanup from deleting the before-detail files under the running child.
   _BOUNDARY_DETAIL_DIR=""

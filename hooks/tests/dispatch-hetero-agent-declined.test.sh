@@ -81,7 +81,7 @@ run_cc() {
   (cd "$SBX" && env PATH="$bindir:$PATH" \
       ANTHROPIC_BASE_URL="http://127.0.0.1:9" ANTHROPIC_AUTH_TOKEN="test-token" \
       AUTOPILOT_STRIKE_WRITER=off ENGINE_CAPABILITY_DIR="$ENGINE_CAPABILITY_DIR" \
-      "$SCRIPT" --no-verify-tip --runner cc-shim --pin-reason "test fixture" --model mini --branch "$branch" \
+      "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner cc-shim --pin-reason "test fixture" --model mini --branch "$branch" \
       --prompt-file "$PROMPT" --context-window off 2>&1)
 }
 
@@ -89,7 +89,7 @@ run_grok() {
   local stub="$1" branch="$2"
   (cd "$SBX" && env \
       AUTOPILOT_STRIKE_WRITER=off ENGINE_CAPABILITY_DIR="$ENGINE_CAPABILITY_DIR" \
-      "$SCRIPT" --no-verify-tip --runner grok --pin-reason "test fixture" --model grok-4.7 --effort low \
+      "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner grok --pin-reason "test fixture" --model grok-4.7 --effort low \
       --grok-bin "$stub" --branch "$branch" --prompt-file "$PROMPT" --context-window off 2>&1)
 }
 

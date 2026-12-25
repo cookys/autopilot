@@ -80,7 +80,7 @@ new_repo_subsparse() {
 run_case_script() {
   local script="$1"; shift
   local rc=0
-  OUT="$(cd "$SBX" && "$script" --branch fix/sparse-test --prompt-file "$PROMPT" --agy-bin "$STUB" --runner agy --pin-reason fixture --no-verify-tip "$@" 2>&1)" || rc=$?
+  OUT="$(cd "$SBX" && "$script" --branch fix/sparse-test --prompt-file "$PROMPT" --agy-bin "$STUB" --runner agy --pin-reason fixture --no-verify-tip --no-verify-reason test-stub-scores-own-output "$@" 2>&1)" || rc=$?
   EXIT="$rc"; J="$(last_json "$OUT")"
 }
 run_case() { run_case_script "$SCRIPT" "$@"; }
@@ -245,7 +245,7 @@ new_repo reuse yes
 REUSE_ROOT="sparse-reuse-root"
 REUSE_UNTIL="$(( $(date +%s) + 7200 ))"
 reuse_rc=0
-OUT="$(cd "$SBX" && env AUTOPILOT_WORKTREE_ROOT_RUN_ID="$REUSE_ROOT" "$SCRIPT" --branch fix/sparse-test --prompt-file "$PROMPT" --agy-bin "$STUB" --runner agy --pin-reason fixture --no-verify-tip --keep-worktree --retain-owner "$REUSE_ROOT" --retain-reason sparse-reuse --retain-until "$REUSE_UNTIL" 2>&1)" || reuse_rc=$?
+OUT="$(cd "$SBX" && env AUTOPILOT_WORKTREE_ROOT_RUN_ID="$REUSE_ROOT" "$SCRIPT" --branch fix/sparse-test --prompt-file "$PROMPT" --agy-bin "$STUB" --runner agy --pin-reason fixture --no-verify-tip --no-verify-reason test-stub-scores-own-output --keep-worktree --retain-owner "$REUSE_ROOT" --retain-reason sparse-reuse --retain-until "$REUSE_UNTIL" 2>&1)" || reuse_rc=$?
 J1="$(last_json "$OUT")"
 assert_eq "$reuse_rc" 0 "reuse round1 succeeds: $OUT"
 REUSE_WT="$(jget "$J1" worktree)"
@@ -257,7 +257,7 @@ assert_eq "$([ -e "$REUSE_WT/data/tracked.txt" ] && echo present || echo absent)
 REUSE_INSTANCE="$(wt_instance_sha "$REUSE_WT")"
 touch "$TEST_TMP/round2.flag"
 reuse_rc=0
-OUT="$(cd "$SBX" && env AUTOPILOT_WORKTREE_ROOT_RUN_ID="$REUSE_ROOT" "$SCRIPT" --branch fix/sparse-test --base "$REUSE_COMMIT" --prompt-file "$PROMPT" --agy-bin "$STUB" --runner agy --pin-reason fixture --no-verify-tip --keep-worktree --reuse-worktree "$REUSE_WT" --expected-worktree-instance "$REUSE_INSTANCE" --retain-owner "$REUSE_ROOT" --retain-reason sparse-reuse --retain-until "$REUSE_UNTIL" 2>&1)" || reuse_rc=$?
+OUT="$(cd "$SBX" && env AUTOPILOT_WORKTREE_ROOT_RUN_ID="$REUSE_ROOT" "$SCRIPT" --branch fix/sparse-test --base "$REUSE_COMMIT" --prompt-file "$PROMPT" --agy-bin "$STUB" --runner agy --pin-reason fixture --no-verify-tip --no-verify-reason test-stub-scores-own-output --keep-worktree --reuse-worktree "$REUSE_WT" --expected-worktree-instance "$REUSE_INSTANCE" --retain-owner "$REUSE_ROOT" --retain-reason sparse-reuse --retain-until "$REUSE_UNTIL" 2>&1)" || reuse_rc=$?
 J2="$(last_json "$OUT")"
 assert_eq "$reuse_rc" 0 "reuse round2 succeeds: $OUT"
 REUSE_COMMIT2="$(jget "$J2" commit)"

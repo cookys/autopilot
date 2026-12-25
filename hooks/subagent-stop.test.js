@@ -51,9 +51,12 @@ test('wiring: hooks.json has ONE SubagentStop group', () => {
   assert.ok(Array.isArray(g) && g.length === 1, 'one SubagentStop group');
   // The per-turn-gate member is the pure-sh pre-filter in front of per-turn-gate.js (01MAMBYYHVJHKS97K6BDK39DBR):
   // it execs the hook only when a gate file may exist; without one it exits 0 before node starts (BL-0306 P2).
+  // The command string itself carries an inline missing-file let-through (01MAKP7V4X40WFAHKSXPHECZT1): if the
+  // .sh is absent from the checkout (a seat reloaded a newer hooks.json onto an older plugin tree), a plain
+  // `sh` would exit non-zero and the harness would read that as "block" — the subagent could never stop.
   // subagent-fleet-task.js and subagent-budget.js and subagent-refill.js are later default-on members of the same group.
   assert.deepStrictEqual(g[0].hooks.map((h) => h.command), [
-    'sh ${CLAUDE_PLUGIN_ROOT}/hooks/per-turn-gate-subagent.sh',
+    'f=${CLAUDE_PLUGIN_ROOT}/hooks/per-turn-gate-subagent.sh;[ -f "$f" ]|| { echo "hook 檔不存在，已放行: per-turn-gate-subagent.sh" >&2; l=${AUTOPILOT_HOOK_LOG:-${XDG_STATE_HOME:-$HOME/.local/state}/autopilot/hook-log.jsonl}; [ "$l" != off ]&& { [ "${l#*/}" != "$l" ]&&mkdir -p "${l%/*}"; printf \'{"at":"%s","event":"SubagentStop","file":"per-turn-gate-subagent.sh","result":"missing_file"}\\n\' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$l"; } 2>/dev/null; exit 0; }; exec sh "$f"',
     'node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/proc-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/awaiting-owner.js',
     'node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/proc-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/subagent-fleet-task.js',
     'node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/gate-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/subagent-budget.js',

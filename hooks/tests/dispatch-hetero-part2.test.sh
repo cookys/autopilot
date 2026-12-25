@@ -27,7 +27,7 @@ EOF
 sed -i "s#__ANCHOR_OUT__#$ANCHOR_OUT#g" "$STUB_ANCHOR"
 chmod +x "$STUB_ANCHOR"
 make_agy_stub_versioned "$STUB_ANCHOR"
-OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --branch feat/anchor --prompt-file "$PROMPT" --agy-bin "$STUB_ANCHOR" 2>&1)"; EXIT=$?
+OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/anchor --prompt-file "$PROMPT" --agy-bin "$STUB_ANCHOR" 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT" "anchor stub committed → exit 0"
 assert_contains "$OUT" '"status": "committed"' "anchor flow committed"
 assert_file_exists "$ANCHOR_OUT" "anchor capture file written"
@@ -53,7 +53,7 @@ rm -rf "$CAP_TEST_DIR"
 # the agy quota stub is never exercised (the whole point of this case). A non-zero
 # agy exit with no commit + quota_exhausted log → engine_unavailable (exit 1);
 # passive_capture still records the quota event.
-OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --runner agy --pin-reason "test fixture" --branch feat/quota-fail --prompt-file "$PROMPT" --agy-bin "$STUB_QUOTA_FAIL" --model "gpt-5.5" 2>&1)"; EXIT=$?
+OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner agy --pin-reason "test fixture" --branch feat/quota-fail --prompt-file "$PROMPT" --agy-bin "$STUB_QUOTA_FAIL" --model "gpt-5.5" 2>&1)"; EXIT=$?
 assert_eq "1" "$EXIT" "quota failure exit code remains 1"
 assert_contains "$OUT" '"status": "engine_unavailable"' "quota failure status is engine_unavailable"
 assert_contains "$OUT" "engine unavailable (quota_exhausted)" "quota failure error names the classification"
@@ -81,7 +81,7 @@ exit 1
 EOF
 chmod +x "$STUB_GROK_402"
 make_agy_stub_versioned "$STUB_GROK_402"
-OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --runner agy --pin-reason "test fixture" --branch feat/grok-402 --prompt-file "$PROMPT" --agy-bin "$STUB_GROK_402" --model "gpt-5.5" 2>&1)"; EXIT=$?
+OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner agy --pin-reason "test fixture" --branch feat/grok-402 --prompt-file "$PROMPT" --agy-bin "$STUB_GROK_402" --model "gpt-5.5" 2>&1)"; EXIT=$?
 assert_eq "1" "$EXIT" "grok 402 fixture exit code is 1"
 assert_contains "$OUT" '"status": "engine_unavailable"' "grok 402 fixture status is engine_unavailable"
 assert_contains "$OUT" "engine unavailable (quota_exhausted)" "grok 402 error names quota_exhausted"
@@ -89,7 +89,7 @@ G402_WT="$(printf '%s' "$OUT" | grep -o '"worktree": "[^"]*"' | cut -d'"' -f4)"
 git -C "$SBX" worktree remove --force "$G402_WT" >/dev/null 2>&1 || true
 
 # 11. Omission of --skill-mode defaults to off
-OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --branch feat/skill-default --prompt-file "$PROMPT" --agy-bin "$STUB_OK" 2>&1)"; EXIT=$?
+OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/skill-default --prompt-file "$PROMPT" --agy-bin "$STUB_OK" 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT" "default skill mode exit code"
 assert_contains "$OUT" '"skill_mode_effective": "off"' "provenance shows off"
 assert_contains "$OUT" '"skills_injected": []' "provenance shows empty skills injected"
@@ -122,7 +122,7 @@ chmod +x "$STUB_CAPTURE_PROMPT"
 make_agy_stub_versioned "$STUB_CAPTURE_PROMPT"
 
 rm -f "$TEST_TMP/captured_prompt.txt"
-OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --branch feat/skill-prompt --prompt-file "$PROMPT" --agy-bin "$STUB_CAPTURE_PROMPT" --skill-mode prompt --skill autopilot:dev-flow 2>&1)"; EXIT=$?
+OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/skill-prompt --prompt-file "$PROMPT" --agy-bin "$STUB_CAPTURE_PROMPT" --skill-mode prompt --skill autopilot:dev-flow 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT" "skill prompt mode exit code"
 assert_contains "$OUT" '"skill_mode_effective": "prompt"' "effective skill mode is prompt"
 assert_contains "$OUT" '"skills_injected": ["autopilot:dev-flow"]' "skills injected array matches"
@@ -165,7 +165,7 @@ mkdir -p "$CAMPAIGN_SESSION_MODE_DIR"
 # A legacy v1 campaign remains admissible outside strict Mission/L5/L6 policy.
 rm -f "$TEST_TMP/captured_prompt.txt"
 OUT="$(cd "$SBX" && AUTOPILOT_SESSION_MODE_DIR="$TEST_TMP/empty-session-mode" \
-  "$SCRIPT" --no-verify-tip --branch feat/campaign-boundary --prompt-file "$PROMPT" \
+  "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/campaign-boundary --prompt-file "$PROMPT" \
   --agy-bin "$STUB_CAPTURE_PROMPT" --campaign-contract "$CAMPAIGN_CONTRACT" \
   --campaign-contract-sha256 "$CAMPAIGN_CONTRACT_SHA" \
   --campaign-seal "$CAMPAIGN_SEAL" 2>&1)"; EXIT=$?
@@ -179,7 +179,7 @@ printf '%s\n' \
   > "$CAMPAIGN_SESSION_MODE_DIR/l6.json"
 rm -f "$TEST_TMP/captured_prompt.txt"
 OUT="$(cd "$SBX" && AUTOPILOT_SESSION_MODE_DIR="$CAMPAIGN_SESSION_MODE_DIR" \
-  "$SCRIPT" --no-verify-tip --branch feat/campaign-boundary --prompt-file "$PROMPT" \
+  "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/campaign-boundary --prompt-file "$PROMPT" \
   --agy-bin "$STUB_CAPTURE_PROMPT" --campaign-contract "$CAMPAIGN_CONTRACT" \
   --campaign-contract-sha256 "$CAMPAIGN_CONTRACT_SHA" \
   --campaign-seal "$CAMPAIGN_SEAL" 2>&1)"; EXIT=$?
@@ -190,7 +190,7 @@ assert_file_exists "$TEST_TMP/captured_prompt.txt" \
 # 12b. A contract changed after intake is noted and the dispatch continues.
 rm -f "$TEST_TMP/captured_prompt.txt"
 OUT="$(cd "$SBX" && AUTOPILOT_SESSION_MODE_DIR="$CAMPAIGN_SESSION_MODE_DIR" \
-  "$SCRIPT" --no-verify-tip --branch feat/campaign-drift --prompt-file "$PROMPT" \
+  "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/campaign-drift --prompt-file "$PROMPT" \
   --agy-bin "$STUB_CAPTURE_PROMPT" --campaign-contract "$CAMPAIGN_CONTRACT" \
   --campaign-contract-sha256 "$(printf '0%.0s' {1..64})" \
   --campaign-seal "$CAMPAIGN_SEAL" 2>&1)"; EXIT=$?
@@ -202,7 +202,7 @@ assert_file_exists "$TEST_TMP/captured_prompt.txt" \
 
 # 12c. Contract, digest, and intake seal are one inseparable managed boundary.
 OUT="$(cd "$SBX" && AUTOPILOT_SESSION_MODE_DIR="$CAMPAIGN_SESSION_MODE_DIR" \
-  "$SCRIPT" --no-verify-tip --branch feat/campaign-unbound --prompt-file "$PROMPT" \
+  "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/campaign-unbound --prompt-file "$PROMPT" \
   --agy-bin "$STUB_CAPTURE_PROMPT" --campaign-contract "$CAMPAIGN_CONTRACT" 2>&1)"; EXIT=$?
 assert_eq "2" "$EXIT" "unbound campaign contract exit code"
 assert_contains "$OUT" "are required together" \
@@ -211,7 +211,7 @@ assert_contains "$OUT" "are required together" \
 # 12d. A self-hashed campaign JSON without the intake seal cannot bypass L6.
 rm -f "$TEST_TMP/captured_prompt.txt"
 OUT="$(cd "$SBX" && AUTOPILOT_SESSION_MODE_DIR="$CAMPAIGN_SESSION_MODE_DIR" \
-  "$SCRIPT" --no-verify-tip --branch feat/campaign-missing-seal --prompt-file "$PROMPT" \
+  "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/campaign-missing-seal --prompt-file "$PROMPT" \
   --agy-bin "$STUB_CAPTURE_PROMPT" --campaign-contract "$CAMPAIGN_CONTRACT" \
   --campaign-contract-sha256 "$CAMPAIGN_CONTRACT_SHA" 2>&1)"; EXIT=$?
 assert_eq "2" "$EXIT" "campaign contract without seal exit code"
@@ -230,7 +230,7 @@ fs.writeFileSync(target, `${JSON.stringify(seal)}\n`);
 NODE
 rm -f "$TEST_TMP/captured_prompt.txt"
 OUT="$(cd "$SBX" && AUTOPILOT_SESSION_MODE_DIR="$CAMPAIGN_SESSION_MODE_DIR" \
-  "$SCRIPT" --no-verify-tip --branch feat/campaign-forged-seal --prompt-file "$PROMPT" \
+  "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/campaign-forged-seal --prompt-file "$PROMPT" \
   --agy-bin "$STUB_CAPTURE_PROMPT" --campaign-contract "$CAMPAIGN_CONTRACT" \
   --campaign-contract-sha256 "$CAMPAIGN_CONTRACT_SHA" \
   --campaign-seal "$FORGED_CAMPAIGN_SEAL" 2>&1)"; EXIT=$?
@@ -243,7 +243,7 @@ assert_eq "false" "$([ -e "$TEST_TMP/captured_prompt.txt" ] && echo true || echo
 # 12f. The new campaign admission path does not weaken the prompt-only session gate.
 rm -f "$TEST_TMP/captured_prompt.txt"
 OUT="$(cd "$SBX" && AUTOPILOT_SESSION_MODE_DIR="$CAMPAIGN_SESSION_MODE_DIR" \
-  "$SCRIPT" --no-verify-tip --branch feat/campaign-non-strict --prompt-file "$PROMPT" \
+  "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/campaign-non-strict --prompt-file "$PROMPT" \
   --agy-bin "$STUB_CAPTURE_PROMPT" 2>&1)"; EXIT=$?
 assert_eq "2" "$EXIT" "non-strict dispatch remains blocked under active L6"
 assert_contains "$OUT" "active session-mode=l6 requires a sealed campaign strict projection" \
@@ -257,7 +257,7 @@ mkdir -p "$MALFORMED_SESSION_MODE_DIR"
 printf '%s\n' 'not-json' > "$MALFORMED_SESSION_MODE_DIR/corrupt.json"
 rm -f "$TEST_TMP/captured_prompt.txt"
 OUT="$(cd "$SBX" && AUTOPILOT_SESSION_MODE_DIR="$MALFORMED_SESSION_MODE_DIR" \
-  "$SCRIPT" --no-verify-tip --branch feat/campaign-malformed-marker --prompt-file "$PROMPT" \
+  "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/campaign-malformed-marker --prompt-file "$PROMPT" \
   --agy-bin "$STUB_CAPTURE_PROMPT" 2>&1)"; EXIT=$?
 assert_eq "2" "$EXIT" "malformed authoritative session marker fails closed"
 assert_contains "$OUT" "authoritative session-mode marker is invalid" \
@@ -273,7 +273,7 @@ mkdir -p "$STAGE_EVENTS_DIR"
 printf '%s\n' '{"keys":{"T\nreview/qc-fail\nabc":true}}' > "$STAGE_EVENTS_DIR/stage-events.json"
 rm -f "$TEST_TMP/captured_prompt.txt"
 OUT="$(cd "$SBX" && AUTOPILOT_SESSION_MODE_DIR="$STAGE_EVENTS_DIR" \
-  "$SCRIPT" --no-verify-tip --branch feat/campaign-stage-events --prompt-file "$PROMPT" \
+  "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/campaign-stage-events --prompt-file "$PROMPT" \
   --agy-bin "$STUB_CAPTURE_PROMPT" 2>&1)"; EXIT=$?
 assert_not_contains "$OUT" "session-mode marker is invalid" "stage-events.json is not read as a session marker"
 assert_eq "true" "$([ -e "$TEST_TMP/captured_prompt.txt" ] && echo true || echo false)" \
@@ -284,7 +284,7 @@ assert_eq "true" "$([ -e "$TEST_TMP/captured_prompt.txt" ] && echo true || echo 
 printf '%s\n' '{"keys":{"T\nrun-1\nconflict":true}}' > "$STAGE_EVENTS_DIR/task-fail-keys.json"
 rm -f "$TEST_TMP/captured_prompt.txt"
 OUT="$(cd "$SBX" && AUTOPILOT_SESSION_MODE_DIR="$STAGE_EVENTS_DIR" \
-  "$SCRIPT" --no-verify-tip --branch feat/campaign-fail-keys --prompt-file "$PROMPT" \
+  "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/campaign-fail-keys --prompt-file "$PROMPT" \
   --agy-bin "$STUB_CAPTURE_PROMPT" 2>&1)"; EXIT=$?
 assert_not_contains "$OUT" "session-mode marker is invalid" "leftover task-fail-keys.json is not read as a session marker"
 assert_eq "true" "$([ -e "$TEST_TMP/captured_prompt.txt" ] && echo true || echo false)" \
@@ -309,7 +309,7 @@ node -e 'const fs=require("fs"); const m=JSON.parse(fs.readFileSync(process.argv
 cp "$CAMPAIGN_SESSION_MODE_DIR/l6.json" "$MM_DIR/b-live.json"
 rm -f "$TEST_TMP/captured_prompt.txt"
 OUT="$(cd "$SBX" && AUTOPILOT_SESSION_MODE_DIR="$MM_DIR" \
-  "$SCRIPT" --no-verify-tip --branch feat/multi-marker-active --prompt-file "$PROMPT" \
+  "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/multi-marker-active --prompt-file "$PROMPT" \
   --agy-bin "$STUB_CAPTURE_PROMPT" 2>&1)"; EXIT=$?
 assert_eq "2" "$EXIT" "a live marker after an expired one still blocks"
 assert_contains "$OUT" "active session-mode=l6 requires a sealed campaign strict projection" \
@@ -321,7 +321,7 @@ MM_DIR="$(multi_marker_dir invalid-first)"
 printf '%s\n' 'not-json' > "$MM_DIR/a-corrupt.json"
 cp "$CAMPAIGN_SESSION_MODE_DIR/l6.json" "$MM_DIR/b-live.json"
 OUT="$(cd "$SBX" && AUTOPILOT_SESSION_MODE_DIR="$MM_DIR" \
-  "$SCRIPT" --no-verify-tip --branch feat/multi-marker-invalid --prompt-file "$PROMPT" \
+  "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/multi-marker-invalid --prompt-file "$PROMPT" \
   --agy-bin "$STUB_CAPTURE_PROMPT" 2>&1)"; EXIT=$?
 assert_eq "2" "$EXIT" "corrupt first marker fails closed"
 assert_contains "$OUT" "authoritative session-mode marker is invalid" \
@@ -333,7 +333,7 @@ MM_DIR="$(multi_marker_dir dir-first)"
 mkdir -p "$MM_DIR/a-dir.json"
 cp "$CAMPAIGN_SESSION_MODE_DIR/l6.json" "$MM_DIR/b-live.json"
 OUT="$(cd "$SBX" && AUTOPILOT_SESSION_MODE_DIR="$MM_DIR" \
-  "$SCRIPT" --no-verify-tip --branch feat/multi-marker-dir --prompt-file "$PROMPT" \
+  "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/multi-marker-dir --prompt-file "$PROMPT" \
   --agy-bin "$STUB_CAPTURE_PROMPT" 2>&1)"; EXIT=$?
 assert_eq "2" "$EXIT" "non-regular marker entry fails closed"
 assert_contains "$OUT" "authoritative session-mode marker is not a regular file" \
@@ -344,7 +344,7 @@ mkdir -p "$SBX/.claude" "$TEST_TMP/empty-session-mode"
 printf '%s\n' '{"mission_convergence":' > "$SBX/.claude/owner-kernel-governance.json"
 rm -f "$TEST_TMP/captured_prompt.txt"
 OUT="$(cd "$SBX" && AUTOPILOT_SESSION_MODE_DIR="$TEST_TMP/empty-session-mode" \
-  "$SCRIPT" --no-verify-tip --branch feat/campaign-invalid-governance --prompt-file "$PROMPT" \
+  "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/campaign-invalid-governance --prompt-file "$PROMPT" \
   --agy-bin "$STUB_CAPTURE_PROMPT" 2>&1)"; EXIT=$?
 assert_eq "2" "$EXIT" "invalid authoritative Mission governance fails closed"
 assert_contains "$OUT" "authoritative Mission governance is invalid" \
@@ -354,7 +354,7 @@ assert_eq "false" "$([ -e "$TEST_TMP/captured_prompt.txt" ] && echo true || echo
 rm -f "$SBX/.claude/owner-kernel-governance.json"
 
 # 13. --skill-mode prompt with non-existent skill fails with exit 2
-OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --branch feat/skill-nonexistent --prompt-file "$PROMPT" --agy-bin "$STUB_OK" --skill-mode prompt --skill autopilot:nonexistent 2>&1)"; EXIT=$?
+OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/skill-nonexistent --prompt-file "$PROMPT" --agy-bin "$STUB_OK" --skill-mode prompt --skill autopilot:nonexistent 2>&1)"; EXIT=$?
 assert_eq "2" "$EXIT" "nonexistent skill exit code"
 assert_contains "$OUT" '"status": "precondition_failed"' "nonexistent skill returns precondition_failed"
 
@@ -362,7 +362,7 @@ assert_contains "$OUT" '"status": "precondition_failed"' "nonexistent skill retu
 CAP_NATIVE_DIR="$TEST_TMP/cap-store-native"
 rm -rf "$CAP_NATIVE_DIR"
 export ENGINE_CAPABILITY_DIR="$CAP_NATIVE_DIR"
-OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --branch feat/skill-native-fail --prompt-file "$PROMPT" --agy-bin "$STUB_OK" --skill-mode native --model "gpt-5.5" --runner agy --pin-reason "test fixture" 2>&1)"; EXIT=$?
+OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/skill-native-fail --prompt-file "$PROMPT" --agy-bin "$STUB_OK" --skill-mode native --model "gpt-5.5" --runner agy --pin-reason "test fixture" 2>&1)"; EXIT=$?
 assert_eq "2" "$EXIT" "unsupported native skill exit code"
 assert_contains "$OUT" '"status": "precondition_failed"' "unsupported native skill returns precondition_failed"
 
@@ -370,7 +370,7 @@ assert_contains "$OUT" '"status": "precondition_failed"' "unsupported native ski
 NATIVE_EVENT_JSON='{"schema_version":1,"observed_at":"2026-07-02T00:00:00Z","runner":"agy","model":"gpt-5.5","role":"implementer","runner_version":"v1.0.0","capability":{"quota":{"status":"available","confidence":"high","ttl_seconds":3600,"evidence":"test"},"skill_transport":{"native":"supported","prompt_pack":"supported"}}}'
 echo "$NATIVE_EVENT_JSON" | node "$REPO_ROOT/scripts/engine-capability-state.js" record --store "$CAP_NATIVE_DIR" >/dev/null
 
-OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --branch feat/skill-native-pass --prompt-file "$PROMPT" --agy-bin "$STUB_OK" --skill-mode native --model "gpt-5.5" --runner agy --pin-reason "test fixture" 2>&1)"; EXIT=$?
+OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/skill-native-pass --prompt-file "$PROMPT" --agy-bin "$STUB_OK" --skill-mode native --model "gpt-5.5" --runner agy --pin-reason "test fixture" 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT" "supported native skill exit code"
 assert_contains "$OUT" '"skill_mode_effective": "native"' "provenance shows native skill transport"
 
@@ -379,7 +379,7 @@ FRESH_DATE="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
 FRESH_NATIVE_EVENT_JSON="{\"schema_version\":1,\"observed_at\":\"$FRESH_DATE\",\"runner\":\"agy\",\"model\":\"gpt-5.5\",\"role\":\"implementer\",\"runner_version\":\"v1.0.0\",\"capability\":{\"quota\":{\"status\":\"available\",\"confidence\":\"high\",\"ttl_seconds\":3600,\"evidence\":\"test\"},\"skill_transport\":{\"native\":\"supported\",\"prompt_pack\":\"supported\"}}}"
 echo "$FRESH_NATIVE_EVENT_JSON" | node "$REPO_ROOT/scripts/engine-capability-state.js" record --store "$CAP_NATIVE_DIR" >/dev/null
 
-OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --branch feat/skill-auto-fresh --prompt-file "$PROMPT" --agy-bin "$STUB_OK" --skill-mode auto --model "gpt-5.5" --runner agy --pin-reason "test fixture" 2>&1)"; EXIT=$?
+OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/skill-auto-fresh --prompt-file "$PROMPT" --agy-bin "$STUB_OK" --skill-mode auto --model "gpt-5.5" --runner agy --pin-reason "test fixture" 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT" "auto fresh exit code"
 assert_contains "$OUT" '"skill_mode_effective": "native"' "auto resolves to native when fresh"
 
@@ -389,12 +389,12 @@ STALE_NATIVE_EVENT_JSON="{\"schema_version\":1,\"observed_at\":\"$STALE_DATE\",\
 rm -rf "$CAP_NATIVE_DIR"
 echo "$STALE_NATIVE_EVENT_JSON" | node "$REPO_ROOT/scripts/engine-capability-state.js" record --store "$CAP_NATIVE_DIR" >/dev/null
 
-OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --branch feat/skill-auto-stale --prompt-file "$PROMPT" --agy-bin "$STUB_OK" --skill-mode auto --model "gpt-5.5" --runner agy --pin-reason "test fixture" --skill autopilot:dev-flow 2>&1)"; EXIT=$?
+OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/skill-auto-stale --prompt-file "$PROMPT" --agy-bin "$STUB_OK" --skill-mode auto --model "gpt-5.5" --runner agy --pin-reason "test fixture" --skill autopilot:dev-flow 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT" "auto stale exit code"
 assert_contains "$OUT" '"skill_mode_effective": "prompt"' "auto falls back to prompt when native is stale"
 
 # 18. --skill-mode auto resolves to off when native is stale and no skills given
-OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --branch feat/skill-auto-stale-noskill --prompt-file "$PROMPT" --agy-bin "$STUB_OK" --skill-mode auto --model "gpt-5.5" --runner agy --pin-reason "test fixture" 2>&1)"; EXIT=$?
+OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/skill-auto-stale-noskill --prompt-file "$PROMPT" --agy-bin "$STUB_OK" --skill-mode auto --model "gpt-5.5" --runner agy --pin-reason "test fixture" 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT" "auto stale noskill exit code"
 assert_contains "$OUT" '"skill_mode_effective": "off"' "auto resolves to off when stale and no skills given"
 
@@ -407,16 +407,16 @@ F4_STALE="$(node -e 'const d=new Date();d.setDate(d.getDate()-2);console.log(d.t
 F4_FRESH="$(node -e 'console.log(new Date().toISOString())')"
 echo "{\"schema_version\":1,\"observed_at\":\"$F4_STALE\",\"runner\":\"agy\",\"model\":\"gpt-5.5\",\"role\":\"implementer\",\"runner_version\":\"v1.0.0\",\"capability\":{\"quota\":{\"status\":\"unknown\",\"confidence\":\"low\",\"ttl_seconds\":0,\"evidence\":\"t\"},\"skill_transport\":{\"native\":\"supported\",\"prompt_pack\":\"unknown\"}}}" | node "$REPO_ROOT/scripts/engine-capability-state.js" record --store "$CAP_NATIVE_DIR" >/dev/null
 echo "{\"schema_version\":1,\"observed_at\":\"$F4_FRESH\",\"runner\":\"agy\",\"model\":\"gpt-5.5\",\"role\":\"implementer\",\"runner_version\":\"v1.0.0\",\"capability\":{\"quota\":{\"status\":\"available\",\"confidence\":\"high\",\"ttl_seconds\":3600,\"evidence\":\"t\"}}}" | node "$REPO_ROOT/scripts/engine-capability-state.js" record --store "$CAP_NATIVE_DIR" >/dev/null
-OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --branch feat/skill-auto-f4 --prompt-file "$PROMPT" --agy-bin "$STUB_OK" --skill-mode auto --model "gpt-5.5" --runner agy --pin-reason "test fixture" --skill autopilot:dev-flow 2>&1)"; EXIT=$?
+OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/skill-auto-f4 --prompt-file "$PROMPT" --agy-bin "$STUB_OK" --skill-mode auto --model "gpt-5.5" --runner agy --pin-reason "test fixture" --skill autopilot:dev-flow 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT" "auto F4 exit code"
 assert_contains "$OUT" '"skill_mode_effective": "prompt"' "auto reads native_observed_at: a fresh quota-only event does not make a stale native signal look fresh"
 
 # 20. (P6 F3) reject skill names that are bare path segments (. / ..): '/' is blocked but the
 #     charset permits '.', so 'skills/..' would escape the skills/<name>/ boundary to repo root.
-OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --branch feat/skill-dotdot --prompt-file "$PROMPT" --agy-bin "$STUB_OK" --skill-mode prompt --skill .. 2>&1)"; EXIT=$?
+OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/skill-dotdot --prompt-file "$PROMPT" --agy-bin "$STUB_OK" --skill-mode prompt --skill .. 2>&1)"; EXIT=$?
 assert_eq "2" "$EXIT" "reject '..' skill name exit code"
 assert_contains "$OUT" "invalid skill name" "'..' skill name rejected"
-OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --branch feat/skill-dot --prompt-file "$PROMPT" --agy-bin "$STUB_OK" --skill-mode prompt --skill . 2>&1)"; EXIT=$?
+OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/skill-dot --prompt-file "$PROMPT" --agy-bin "$STUB_OK" --skill-mode prompt --skill . 2>&1)"; EXIT=$?
 assert_eq "2" "$EXIT" "reject '.' skill name exit code"
 
 # 21. R1 detach gate falls back to inline when `setsid --help --wait` is unavailable.
@@ -435,7 +435,7 @@ chmod +x "$SETSIDLESS_BIN/setsid"
 LEDGER_NOSET="$TEST_TMP/no-setsid-ledger/ledger.jsonl"
 mkdir -p "$TEST_TMP/no-setsid-ledger"
 bash "$REPO_ROOT/scripts/run-ledger.sh" init --ledger "$LEDGER_NOSET" >/dev/null
-OUT="$(cd "$SBX" && PATH="$SETSIDLESS_BIN:$PATH" "$SCRIPT" --no-verify-tip --branch feat/no-setsid --prompt-file "$PROMPT" \
+OUT="$(cd "$SBX" && PATH="$SETSIDLESS_BIN:$PATH" "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/no-setsid --prompt-file "$PROMPT" \
   --agy-bin "$STUB_OK" --ledger "$LEDGER_NOSET" --run-id rn --stage implement 2>&1)"; EXIT=$?
 [ "$EXIT" -eq 0 ] || printf 'dispatch-hetero diagnostic (no setsid): %s\n' "$OUT" >&2
 assert_eq "0" "$EXIT" "missing setsid support falls back to inline dispatch"
@@ -474,7 +474,7 @@ LEDGER_GROK="$TEST_TMP/grok-detached-ledger/ledger.jsonl"
 mkdir -p "$TEST_TMP/grok-detached-ledger"
 bash "$REPO_ROOT/scripts/run-ledger.sh" init --ledger "$LEDGER_GROK" >/dev/null
 OUT="$(cd "$SBX" && env GROK_EFFORT_CAPTURE="$GROK_EFFORT_CAPTURE" DISPATCH_QUIET=1 \
-  "$SCRIPT" --no-verify-tip --runner grok --pin-reason "test fixture" --model grok-4.5 --effort high --grok-bin "$STUB_GROK_EFFORT" \
+  "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner grok --pin-reason "test fixture" --model grok-4.5 --effort high --grok-bin "$STUB_GROK_EFFORT" \
   --branch feat/grok-detached-effort --prompt-file "$PROMPT" --ledger "$LEDGER_GROK" \
   --run-id grok-detached-effort --stage implement 2>&1)"; EXIT=$?
 [ "$EXIT" -eq 0 ] || printf 'dispatch-hetero diagnostic (detached Grok): %s\n' "$OUT" >&2

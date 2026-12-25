@@ -103,7 +103,7 @@ run_hetero() { # <runs> <cwd> [extra env...]
   local runs="$1" cwd="$2"; shift 2
   mkdir -p "$runs"
   ( cd "$cwd" && timeout 60 env -u REPO_ROOT -u CONSUMING_REPO_ROOT AUTOPILOT_DISPATCH_RUNS_DIR="$runs" "$@" \
-      "$HETERO" --no-verify-tip --runner grok --model grok-4.5 --effort high --grok-bin "$GROK_STUB" \
+      "$HETERO" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner grok --model grok-4.5 --effort high --grok-bin "$GROK_STUB" \
       --branch "feat/ri-$RANDOM" --prompt-file "$PROMPT" >/dev/null 2>&1 ) || true
 }
 run_review() { # <runs> <cwd> [extra env...]
@@ -175,7 +175,7 @@ RUNS_NONGIT="$TEST_TMP/runs-hetero-nongit"
 NONGIT_OUT="$(
   cd "$NONGIT_CWD" && timeout 60 env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
     AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS_NONGIT" \
-    "$HETERO" --no-verify-tip --runner grok --model grok-4.5 --effort high --grok-bin "$GROK_STUB" \
+    "$HETERO" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner grok --model grok-4.5 --effort high --grok-bin "$GROK_STUB" \
       --branch "feat/ri-nongit-$RANDOM" --prompt-file brief.txt --repo-root "$SBX" 2>&1
 )" || true
 assert_not_contains "$NONGIT_OUT" "cannot resolve consuming repository root" \

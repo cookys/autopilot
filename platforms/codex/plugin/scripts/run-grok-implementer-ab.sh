@@ -261,6 +261,8 @@ function runArm(task, arm, attempt, taskBase) {
     '--base', 'HEAD',
     '--timeout', timeout,
     '--no-verify-tip',
+    '--no-verify-reason',
+    'exam scores its own output',
   ], {
     cwd: scratch,
     env,

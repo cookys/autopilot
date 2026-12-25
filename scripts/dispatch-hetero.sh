@@ -339,9 +339,22 @@
 #                                               #   exit 124 is recorded as timeout.
 #       [--no-verify-tip]                      # skip tip verification. Result JSON is
 #                                               #   "tip_verify": "skipped_by_flag".
+#                                               #   Exam/eval dispatches that carry
+#                                               #   their own scoring only; other
+#                                               #   dispatches must not add it.
 #                                               #   Refused together with --verify-cmd.
 #                                               #   Ignored under --strict-contract
 #                                               #   (that path does not emit tip_verify).
+#       [--no-verify-reason <text>]            # required with --no-verify-tip: why the
+#                                               #   tip is not re-verified (exam/eval
+#                                               #   dispatches that score their own
+#                                               #   output). Recorded as
+#                                               #   "tip_verify_reason" in the result
+#                                               #   JSON and the manifest. A missing or
+#                                               #   blank reason refuses (exit 2)
+#                                               #   before the worktree is built; giving
+#                                               #   it without --no-verify-tip also
+#                                               #   refuses.
 #       [--gate-host <ns/courier/member>]      # build-host seat that runs tip-verify /
 #                                               #   suite gates when this host is ctl.
 #                                               #   Wins over FLEET_TRAIN_BUILD_HOST /
@@ -542,7 +555,11 @@
 #      AUTOPILOT_TIP_VERIFY_GRACE_FILE is a test-only path override of the grace
 #      list (unset reads the file next to this script; not a user knob).
 #      --no-verify-tip opts out and records tip_verify:"skipped_by_flag"
-#      (no commands run).
+#      (no commands run). Exam/eval dispatches that carry their own scoring
+#      only; other dispatches must not add it. --no-verify-tip requires
+#      --no-verify-reason <text> naming why the tip is not re-verified; the
+#      reason is recorded as "tip_verify_reason" next to tip_verify in the
+#      result JSON and the manifest.
 #      Host-level default: env AUTOPILOT_DISPATCH_TIP_VERIFY or config
 #      dispatch.tip_verify=skip (nested under "dispatch" in
 #      ${AUTOPILOT_CONFIG_FILE:-$HOME/.autopilot/config.json}; env wins) skips
@@ -647,7 +664,11 @@
 #   When no source yields a command and the grace list is non-empty,
 #   "tip_verify" is the string "no_source" (not an object). An empty grace
 #   list, and AUTOPILOT_TIP_VERIFY_REQUIRE=1, refuse that case instead (exit 2).
-#   --no-verify-tip sets the string "skipped_by_flag"; a host setting
+#   --no-verify-tip sets the string "skipped_by_flag" (exam/eval dispatches
+#   that carry their own scoring only; other dispatches must not add it); the
+#   required --no-verify-reason <text> rides next to it as the string
+#   "tip_verify_reason" (absent on every run that does not skip); a
+#   host setting
 #   AUTOPILOT_DISPATCH_TIP_VERIFY / dispatch.tip_verify=skip (with no
 #   --verify-cmd) sets "skipped_by_host".
 # A non-zero rc that baseline comparison did not accept → dispatch status
@@ -1591,6 +1612,7 @@ STRICT_POSTCHECK_STATUS=""
 STRICT_POSTCHECK_ERROR=""
 # Tip verification (default on). Arrays exist before detach's declare -p.
 NO_VERIFY_TIP=0
+NO_VERIFY_REASON=""
 RECLAIM=0            # --reclaim: disk-cleanup dispatch; lowers the disk-guard bar to 1 GiB free
 VERIFY_TIMEOUT_DEFAULT=1800
 VERIFY_TIMEOUT="$VERIFY_TIMEOUT_DEFAULT"
@@ -3298,6 +3320,52 @@ _fleet_run_nolock() (
 # recorded, plus one restore hint on the original stderr.
 WT_COLLAPSE_KEEP_FILE="deploy/collapse-keep.txt"  # fixed keep-list path; absent from HEAD = empty list
 
+# clean_worktree_artifacts — at closeout, after commit/validate/deliver and BEFORE the
+# collapse step, strip the re-creatable build outputs (target, .target-local,
+# node_modules, __pycache__, .pytest_cache, .next — a closed list, .venv included among the
+# absent by design) from a KEPT dispatch worktree: the tree itself lives until merge, but
+# its build output is never reused and is most of the 9–19 GB/day the sandbox worktrees
+# add. The directory list is closed and every keep-leg (symlink / owner / mountpoint /
+# git-ignored / no tracked file / build marker / process in use) is enforced inside the
+# module. Two run-level gates stand in front of the legs, BOTH of which must pass:
+# the module's own record gate (only the worktree THIS run's manifest names, run_id
+# matched, is cleaned — else every candidate is kept `not_this_run`) and this caller's
+# stand-downs (a --reuse-worktree tree is not ours, a lane-pipe tree is owned end to end by
+# the pipe's closeout). The clean switch is opt-in and read on the spot inside the module
+# at this closeout (never cached): unset or explicitly off, nothing is cleaned and the
+# report says `disabled`. Fail-soft end to end: the result status, the exit code and
+# OUTCOME_* are never touched — only ARTIFACTS_CLEANED_JSON is recorded: one record line
+# (time, run_id, the removed directories, freed bytes, the kept reasons) in the result
+# JSON's existing closeout field, or null on timeout, failure, or a worktree that is
+# removed entirely or not ours. One call per closeout, 60 s cap.
+clean_worktree_artifacts() {
+  ARTIFACTS_CLEANED_JSON="null"
+  # A --reuse-worktree tree is not ours (its owner's build output stays); in lane-pipe
+  # mode the pipe's own closeout owns this tree end to end (same stand-down as collapse).
+  # These stand-downs and the module's run-record gate BOTH have to pass before a clean.
+  [ "${WORKTREE_REUSED:-0}" = "1" ] && return 0
+  [ -n "${LANE_PIPE_CONFIG:-}" ] && return 0
+  local wt="${OUTCOME_WT:-${WT:-}}"
+  # A worktree removed entirely by the closeout has nothing left to clean.
+  [ -n "$wt" ] && [ -d "$wt" ] || return 0
+  # The run record the module's gate checks against: this run's manifest (the START-time
+  # record rewritten after the worktree exists, carrying run_id, worktree and started_epoch).
+  # The gate is ALWAYS on — the module needs BOTH the run id and the record file to match;
+  # a missing run id, a missing/unreadable manifest, or a mismatch keeps everything
+  # (not_this_run). Passing both here is what makes the closeout clean at all.
+  local rec_args=()
+  [ -n "${DISPATCH_RUN_ID:-}" ] && rec_args+=(--run-id "$DISPATCH_RUN_ID")
+  [ -n "${MANIFEST_FILE:-}" ] && [ -f "${MANIFEST_FILE:-}" ] && rec_args+=(--record "$MANIFEST_FILE")
+  local out rc=0
+  out="$(timeout 60 node "$SELF_DIR/lib/worktree-artifacts.js" clean "$wt" ${rec_args[@]+"${rec_args[@]}"} 2>/dev/null)" || rc=$?
+  [ "$rc" -eq 0 ] && [ -n "$out" ] || return 0
+  # The one record line per closeout: time, run_id, which directories were removed, how
+  # many bytes were freed, and why each kept directory was kept.
+  ARTIFACTS_CLEANED_JSON="$(printf '%s' "$out" | RUN_ID="${DISPATCH_RUN_ID:-}" node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{const o=JSON.parse(s);if(o&&typeof o==="object"){const out={at:new Date().toISOString(),run_id:process.env.RUN_ID||null,removed:Array.isArray(o.removed)?o.removed.filter((r)=>r&&typeof r.path==="string").map((r)=>r.path):[],freed_bytes:typeof o.freed_bytes==="number"?o.freed_bytes:0,kept:Array.isArray(o.kept)?o.kept.filter((k)=>k&&typeof k.path==="string").map((k)=>{const e={path:k.path,reason:typeof k.reason==="string"?k.reason:""};if(Array.isArray(k.procs)){e.procs=[];for(const p of k.procs){if(p&&typeof p==="object"){e.procs.push({pid:typeof p.pid==="number"?p.pid:null,comm:typeof p.comm==="string"?p.comm:null})}}}return e;}):[],ms:typeof o.ms==="number"?o.ms:0};process.stdout.write(JSON.stringify(out))}}catch{}})')" || true
+  [ -n "$ARTIFACTS_CLEANED_JSON" ] || ARTIFACTS_CLEANED_JSON="null"
+  return 0
+}
+
 collapse_worktree_after_release() {
   WORKTREE_COLLAPSED=0
   WORKTREE_COLLAPSE_REASON=""
@@ -3534,7 +3602,9 @@ task_fail_line_mode() {
   local status="${1:-}" err="${2:-}"
   case "$status" in
     committed|attached|consumed) printf '%s' skip; return 0 ;;
-    verify_timeout) printf '%s' skip; return 0 ;;
+    # A timeout still comments once (01MADH1YJND6JC30JQXR4DP99G, uncounted: the work landed
+    # and the check was cut short by a slow environment, so it never strikes the ticket).
+    verify_timeout) printf '%s' uncounted; return 0 ;;
     # Preflight refusals (_pf_refuse) stop before any engine runs: not an implementation
     # failure, so no [fail:實作] line and no strike (PM 01M9PG7V95).
     already_merged) printf '%s' skip; return 0 ;;
@@ -4083,6 +4153,11 @@ NODE
   local tip_verify_fields=""
   if [ -n "${TIP_VERIFY_RESULT_JSON:-}" ]; then
     tip_verify_fields=", \"tip_verify\": ${TIP_VERIFY_RESULT_JSON}"
+    # The skip reason rides next to the skip scalar, and only there: a run that
+    # re-verified the tip has no tip_verify_reason (01MAKQK7M6B8X0KF897WM3HM6Q).
+    if [ "${NO_VERIFY_TIP:-0}" -eq 1 ] && [ -n "${NO_VERIFY_REASON:-}" ]; then
+      tip_verify_fields="$tip_verify_fields, \"tip_verify_reason\": \"$(json_escape "$NO_VERIFY_REASON")\""
+    fi
   fi
   local broker_fields=""
   if [ -n "${BROKER_RESULT:-}" ] && [ -f "$BROKER_RESULT" ]; then
@@ -4164,7 +4239,7 @@ NODE
     "$run_id_json" "$usage_json" "$num_turns_json" "$wall_json" "$duplex_json" \
     "$provider_session_json" "$provider_reused_json" "$worktree_reused_json" "$retention_lease_json" \
     "$strict_fields" "$campaign_fields" "$strict_boundary_fields" "$boundary_reject_fields$secret_reject_fields$scope_reject_fields$boundary_warning_fields" "$identity_fields" \
-    "$provider_error_fields" "$timeout_fields" ", \"error_category\": $error_category_json$agent_last_suffix$no_op_kind_suffix" "$unavail_reason_fields" "$effort_fields$role_kit_fields" "$probe_fields" "$sandbox_fields$fell_back_fields" "$tip_verify_fields" "${per_request_tokens_fields}${repo_root_branch_fields}${closeout_fields}${preflight_fields}${cred_source_fields}${SCRATCH_SKIP_FIELDS:-}${memory_fields}" "$gate_bins_fields$resume_fields, \"sparse_excluded_dirs\": ${SPARSE_EXCLUDED_JSON:-[]}, $(sparse_result_fields), \"worktree_collapsed\": ${worktree_collapsed_json}, \"worktree_collapse_reason\": ${worktree_collapse_reason_json}, \"worktree_collapse_dirty_saved\": ${worktree_collapse_dirty_saved_json}")"
+    "$provider_error_fields" "$timeout_fields" ", \"error_category\": $error_category_json$agent_last_suffix$no_op_kind_suffix" "$unavail_reason_fields" "$effort_fields$role_kit_fields" "$probe_fields" "$sandbox_fields$fell_back_fields" "$tip_verify_fields" "${per_request_tokens_fields}${repo_root_branch_fields}${closeout_fields}${preflight_fields}${cred_source_fields}${SCRATCH_SKIP_FIELDS:-}${memory_fields}" "$gate_bins_fields$resume_fields, \"sparse_excluded_dirs\": ${SPARSE_EXCLUDED_JSON:-[]}, $(sparse_result_fields), \"worktree_collapsed\": ${worktree_collapsed_json}, \"worktree_collapse_reason\": ${worktree_collapse_reason_json}, \"worktree_collapse_dirty_saved\": ${worktree_collapse_dirty_saved_json}, \"artifacts_cleaned\": ${ARTIFACTS_CLEANED_JSON:-null}")"
   printf '%s\n' "$_emit_json"
   # Lane end line (plan 2026-12-19 P1): name the sandbox outbox when this dispatch made one, so
   # the main line knows where the worker's readback waits. stderr only; never part of the JSON.
@@ -7657,6 +7732,13 @@ write_manifest() {
     printf '%s\n' "$tip_verify_source_json" | grep -Eq '^(null|"flag"|"brief"|"repo_config")$' || tip_verify_source_json="null"
     printf '%s\n' "$tip_verify_baseline_json" | grep -Eq '^(null|\[.*\])$' || tip_verify_baseline_json="null"
   fi
+  # The --no-verify-tip skip reason, verbatim (json_escape keeps quotes,
+  # backslashes and newlines valid JSON). The field is omitted entirely on
+  # every run that does not skip (01MAKQK7M6B8X0KF897WM3HM6Q).
+  local tip_verify_reason_field=""
+  if [ "${NO_VERIFY_TIP:-0}" -eq 1 ] && [ -n "${NO_VERIFY_REASON:-}" ]; then
+    tip_verify_reason_field=", \"tip_verify_reason\": \"$(json_escape "$NO_VERIFY_REASON")\""
+  fi
   # sha256 of the bytes this runner actually reads (banner + prompt when the runner
   # gets a banner). Sealed just before spawn. Before that, the scanned PROMPT_FILE.
   # Absent file stays JSON null. The digest is hex, so it needs no further escaping.
@@ -7671,13 +7753,13 @@ write_manifest() {
     fi
   fi
   {
-    printf '{ "schema": 1, "run_id": "%s", "role": "implementer", "runner": "%s", "model": "%s", "branch": "%s", "base": "%s", "base_sha": "%s", "base_input": "%s", "worktree": "%s", "lock_path": "%s", "log_path": "%s", "log_format": "%s", "duplex": %s, "aux_log": null, "pid": %s, "scope_unit": %s, "containment_planned": "%s", "started_at": "%s", "started_epoch": %s, "prompt_file": "%s", "prompt_sha256": %s, "lane": %s, "seat": %s, "seat_source": %s, "scaffold_tier": "%s", "ledger": %s, "stage": %s, "ended_at": %s, "ended_epoch": %s, "final_status": %s, "usage": %s, "tip_verify": %s, "tip_verify_source": %s, "tip_verify_baseline": %s, "parent_run_id": %s, "root_run_id": %s, "depth": %s, "timeout_seconds": %s, "timeout_source": "%s", "timeout_enforced": %s%s%s%s%s%s, %s, "session_id": %s, "child_session_id": %s, "fleet_readonly": %s, "target_precommit": %s%s }\n' \
+    printf '{ "schema": 1, "run_id": "%s", "role": "implementer", "runner": "%s", "model": "%s", "branch": "%s", "base": "%s", "base_sha": "%s", "base_input": "%s", "worktree": "%s", "lock_path": "%s", "log_path": "%s", "log_format": "%s", "duplex": %s, "aux_log": null, "pid": %s, "scope_unit": %s, "containment_planned": "%s", "started_at": "%s", "started_epoch": %s, "prompt_file": "%s", "prompt_sha256": %s, "lane": %s, "seat": %s, "seat_source": %s, "scaffold_tier": "%s", "ledger": %s, "stage": %s, "ended_at": %s, "ended_epoch": %s, "final_status": %s, "usage": %s, "tip_verify": %s, "tip_verify_source": %s, "tip_verify_baseline": %s, "parent_run_id": %s, "root_run_id": %s, "depth": %s, "timeout_seconds": %s, "timeout_source": "%s", "timeout_enforced": %s%s%s%s%s%s%s, %s, "session_id": %s, "child_session_id": %s, "fleet_readonly": %s, "target_precommit": %s%s }\n' \
       "$(_flat_json_escape "$DISPATCH_RUN_ID")" "$runner" "$(_flat_json_escape "$MODEL")" "$(_flat_json_escape "$BRANCH")" "$(_flat_json_escape "$BASE")" \
       "${BASE_SHA:-}" "$(_flat_json_escape "$BASE_INPUT")" "$(_flat_json_escape "${WT:-}")" "$(_flat_json_escape "${WT:-}/.autopilot-worktree.lock")" "$(_flat_json_escape "${LOG:-}")" \
       "$log_format" "$duplex_json" "$pid_json" "$scope_json" "${MANIFEST_CONTAINMENT:-plain}" \
       "$DISPATCH_STARTED_AT" "${DISPATCH_STARTED_EPOCH:-null}" "$(_flat_json_escape "${PROMPT_FILE:-}")" "$prompt_sha_json" "${DISPATCH_LANE_JSON:-null}" "${DISPATCH_SEAT_JSON:-null}" "${DISPATCH_SEAT_SOURCE:-null}" "${SCAFFOLD_TIER_EFFECTIVE:-off}" \
       "$ledger_json" "$stage_json" "$ended_json" "$endep_json" "$final_json" "$usage_manifest_json" "$tip_verify_json" "$tip_verify_source_json" "$tip_verify_baseline_json" "$parent_json" "$root_json" "$depth_json" \
-      "$mf_timeout_secs" "$(_flat_json_escape "$mf_timeout_source")" "$mf_timeout_enforced" "$strict_manifest_fields" "$strike_suppressed_fields" "$capability_suppressed_fields" "$effort_manifest_fields$role_kit_manifest_fields" "$campaign_scope_fields" "$REPO_IDENTITY_FIELDS$(declare -F dispatch_attr_fields >/dev/null 2>&1 && dispatch_attr_fields "${PROMPT_FILE:-}" "$runner" "${ENDPOINT:-}" "${MANIFEST_FINAL_STATUS:+${OUTCOME_COMMIT:-}}" "${DISPATCH_BRIEF_HEADER_JSON:-null}" "${DISPATCH_SIZE_VALUE:-}")" \
+      "$mf_timeout_secs" "$(_flat_json_escape "$mf_timeout_source")" "$mf_timeout_enforced" "$tip_verify_reason_field" "$strict_manifest_fields" "$strike_suppressed_fields" "$capability_suppressed_fields" "$effort_manifest_fields$role_kit_manifest_fields" "$campaign_scope_fields" "$REPO_IDENTITY_FIELDS$(declare -F dispatch_attr_fields >/dev/null 2>&1 && dispatch_attr_fields "${PROMPT_FILE:-}" "$runner" "${ENDPOINT:-}" "${MANIFEST_FINAL_STATUS:+${OUTCOME_COMMIT:-}}" "${DISPATCH_BRIEF_HEADER_JSON:-null}" "${DISPATCH_SIZE_VALUE:-}")" \
       "$(declare -F manifest_session_id_json >/dev/null 2>&1 && manifest_session_id_json || printf null)" \
       "$(declare -F manifest_child_session_json >/dev/null 2>&1 && manifest_child_session_json || printf null), \"local_fallback\": ${LOCAL_FALLBACK_JSON:-null}, \"local_slots\": ${LOCAL_SLOTS_JSON:-null}, \"local_lease\": $(local_lease_json), \"shed\": ${SHED_ROUTE_MANIFEST_JSON:-null}, \"knowledge_lookup\": ${KNOWLEDGE_LOOKUP_MANIFEST_JSON:-null}" \
       "$([ "${FLEET_READONLY:-0}" -eq 1 ] 2>/dev/null && printf true || printf false)" \
@@ -7870,6 +7952,9 @@ while [ $# -gt 0 ]; do
       [ $# -ge 2 ] && [[ "${2:-}" =~ ^[1-9][0-9]*$ ]] || die_precondition "--verify-timeout requires a positive integer number of seconds"
       VERIFY_TIMEOUT="$2"; shift 2 ;;
     --no-verify-tip) NO_VERIFY_TIP=1; shift ;;
+    --no-verify-reason)
+      [ $# -ge 2 ] && [ -n "${2:-}" ] || die_precondition "--no-verify-reason requires a non-empty reason text"
+      NO_VERIFY_REASON="$2"; shift 2 ;;
     --gate-host)
       [ $# -ge 2 ] && [ -n "${2:-}" ] && [[ "${2:-}" != -* ]] \
         || die_precondition "--gate-host requires a non-empty ns/courier/member seat address"
@@ -8168,6 +8253,15 @@ fi
 
 if [ "$NO_VERIFY_TIP" -eq 1 ] && [ "${#VERIFY_CMDS[@]}" -gt 0 ]; then
   die_precondition "--no-verify-tip cannot be combined with --verify-cmd"
+fi
+# A skip without a stated why refuses before any worktree build or engine spawn:
+# an unexplained --no-verify-tip is exactly the dispatch that must re-run tip verify.
+if [ "$NO_VERIFY_TIP" -eq 1 ]; then
+  if [ -z "$(printf '%s' "${NO_VERIFY_REASON:-}" | tr -d '[:space:]')" ]; then
+    die_precondition "--no-verify-tip requires --no-verify-reason <text>: state why this dispatch scores its own output and the tip is not re-verified"
+  fi
+elif [ -n "${NO_VERIFY_REASON:-}" ]; then
+  die_precondition "--no-verify-reason requires --no-verify-tip: it only records a skip reason and has no effect when tip verification runs"
 fi
 
 # Test double without an isolated store (2026-10-19). A --*-bin whose realpath is
@@ -11860,7 +11954,11 @@ tip_verify_no_source() {
 }
 
 tip_verify_refuse() {
-  die_precondition "no tip-verify command: pass --verify-cmd, or put acceptance commands in a fenced block under ## Acceptance, or set a fenced or whole-line command under ## Test Command in .claude/quality-gate-config.md, or pass --no-verify-tip"
+  die_precondition "no tip-verify command: pass --verify-cmd, or put acceptance commands in a fenced block under ## Acceptance, or set a fenced or whole-line command under ## Test Command in .claude/quality-gate-config.md. Paste into the brief, replacing <path/to/the/test/you/changed> with the test your change actually runs:
+## Acceptance
+\`\`\`bash
+bash <path/to/the/test/you/changed>
+\`\`\`"
 }
 
 # resolve_tip_verify_commands — pick the command list before the worker starts.
@@ -17295,10 +17393,98 @@ _worker_tree_diag() {
 }
 # Opt-in diagnostics (AUTOPILOT_HETERO_CQ_DIAG=1): one line per supervision tick into "$LOG.cqdiag".
 _cq_diag() { [ "${AUTOPILOT_HETERO_CQ_DIAG:-0}" = 1 ] && [ -n "${LOG:-}" ] && printf '%s %s\n' "$SECONDS" "$*" >> "$LOG.cqdiag" 2>/dev/null; return 0; }
+
+# Native commit-quiet watcher. AUTOPILOT_AP_WATCH_COMMIT wins; otherwise the
+# fleet native dir (AUTOPILOT_NATIVE_BIN_DIR, empty means none); otherwise
+# ap-watch-commit beside the real path of `fleet` on PATH (no version baked in).
+# Missing or unusable: the caller keeps the bash loop.
+_ap_watch_commit_bin() {
+  local cand="" fleet_bin=""
+  if [ -n "${AUTOPILOT_AP_WATCH_COMMIT:-}" ] && [ -x "${AUTOPILOT_AP_WATCH_COMMIT}" ]; then
+    printf '%s\n' "$AUTOPILOT_AP_WATCH_COMMIT"
+    return 0
+  fi
+  if [ -n "${AUTOPILOT_NATIVE_BIN_DIR:-}" ]; then
+    cand="${AUTOPILOT_NATIVE_BIN_DIR%/}/ap-watch-commit"
+    if [ -x "$cand" ]; then
+      printf '%s\n' "$cand"
+      return 0
+    fi
+  fi
+  fleet_bin="$(command -v fleet 2>/dev/null || true)"
+  if [ -n "$fleet_bin" ]; then
+    fleet_bin="$(readlink -f -- "$fleet_bin" 2>/dev/null || true)"
+    case "$fleet_bin" in
+      /*)
+        cand="$(dirname -- "$fleet_bin")/ap-watch-commit"
+        if [ -x "$cand" ]; then
+          printf '%s\n' "$cand"
+          return 0
+        fi
+        ;;
+    esac
+  fi
+  return 1
+}
+
+# Is pid $1 still the worker leader recorded at fork? rc 0 yes, 1 gone or the
+# number was reused, 2 cannot tell (the caller must not signal). A host with no
+# /proc has no starttime to compare and keeps the old behaviour (rc 0).
+_cq_leader_identity() {
+  local cur="" rc=0
+  [ -d /proc/self ] || return 0
+  [ -n "${WORKER_RP_START:-}" ] || return 2
+  cur="$(_watchdog_proc_starttime "$1" 2>/dev/null)" || rc=$?
+  [ "$rc" -ne 1 ] || return 1
+  [ "$rc" -eq 0 ] && [ -n "$cur" ] || return 2
+  [ "$cur" = "$WORKER_RP_START" ]
+}
+
+# Live members of process group $1, one "pid starttime" per line.
+_cq_group_members() {
+  local d rest
+  case "$1" in ''|*[!0-9]*|0|1) return 0 ;; esac
+  for d in /proc/[0-9]*; do
+    rest=""
+    { IFS= read -r rest < "$d/stat"; } 2>/dev/null || continue
+    rest="${rest##*) }"
+    set -- "$1" $rest
+    [ "$#" -ge 21 ] && [ "$4" = "$1" ] && [ "$2" != Z ] && printf '%s %s\n' "${d#/proc/}" "${21}"
+  done
+  return 0
+}
+
+# Of the recorded "pid starttime" lines in $1, print those still the same live process.
+_cq_still_live() {
+  local pid start rest
+  while read -r pid start; do
+    [ -n "$start" ] || continue
+    rest="$(_watchdog_proc_stat_rest "$pid" 2>/dev/null)" || continue
+    [ -n "$rest" ] && [ "${rest%% *}" != Z ] || continue
+    [ "$(_watchdog_proc_starttime "$pid" 2>/dev/null)" = "$start" ] && printf '%s %s\n' "$pid" "$start"
+  done <<< "$1"
+  return 0
+}
+
 # The timed reads here sit in a subshell on purpose: bash 5.3 abandons a trap that runs inside
 # `read -t` when the read times out, then dies without its EXIT cleanup.
 _supervise_commit_quiet() {
   local rp="$1" poll="${HETERO_COMMIT_QUIET_POLL:-10}"
+  local bin="" out="" rc=0 scratch_arg=()
+  # The native watcher writes no .cqdiag lines, so diagnostics keep the bash loop.
+  if [ "${AUTOPILOT_HETERO_CQ_DIAG:-0}" != 1 ] && [ -n "${WORKER_RP_START:-}" ] && bin="$(_ap_watch_commit_bin)"; then
+    [ "${SCRATCH:-0}" -eq 1 ] && scratch_arg=(--scratch)
+    # Writes the excludes file _wt_git uses; the watcher reads the same one.
+    _wt_junk_excludes_file >/dev/null 2>&1 || true
+    out="$(WT_GITFILE_EXPECTED="$WT_GITFILE_EXPECTED" "$bin" --pid "$rp" --start "$WORKER_RP_START" --log "$LOG" --worktree "$WT" --base "$BASE_SHA" --diff-base "${DIFF_BASE_SHA:-$BASE_SHA}" --quiet "$COMMIT_QUIET_SECS" ${scratch_arg[@]+"${scratch_arg[@]}"} 2>/dev/null)" || rc=$?
+    if [ "$rc" -eq 0 ]; then
+      case "$out" in
+        quiet*) COMMIT_QUIET_ENDED=1 ;;
+      esac
+      return 0
+    fi
+    # rc 3 (no pidfd/timerfd) or any other failure: same bash loop as before.
+  fi
   local quiet="$COMMIT_QUIET_SECS" size last_size=-1 since=-1 head n
   local fd=""
   [ "$poll" -gt "$quiet" ] && poll="$quiet"
@@ -17333,14 +17519,32 @@ _supervise_commit_quiet() {
        || [ -n "$(_wt_git status --porcelain --ignore-submodules=dirty 2>/dev/null)" ]; then since=-1; continue; fi
     [ "$since" -ge 0 ] || since=$SECONDS
     [ $((SECONDS - since)) -ge "$quiet" ] || continue
+    # A recycled pid shares the number but not the starttime recorded at fork:
+    # do not signal it and do not mark the run as commit-quiet. An identity that
+    # cannot be read counts as busy.
+    local id_rc=0
+    _cq_leader_identity "$rp" || id_rc=$?
+    if [ "$id_rc" -eq 2 ]; then _cq_diag "leader identity unreadable"; since=-1; continue; fi
+    if [ "$id_rc" -ne 0 ]; then
+      [ -n "$fd" ] && exec {fd}>&- || true
+      return 0
+    fi
     COMMIT_QUIET_ENDED=1
+    # Record the group before TERM: a member that ignores it can outlive the leader.
+    local members="" m_pid="" m_start=""
+    members="$(_cq_group_members "${WORKER_SID:-${WORKER_FALLBACK_PGID:-}}")"
     _watchdog_signal_worker TERM || true
     local i=0
-    while [ "$i" -lt 25 ] && kill -0 "$rp" 2>/dev/null; do
+    while [ "$i" -lt 25 ]; do
+      members="$(_cq_still_live "$members")"
+      [ -n "$members" ] || kill -0 "$rp" 2>/dev/null || break
       if [ -n "$fd" ]; then ( read -t 0.2 -u "$fd" _ ) || true; else sleep 0.2; fi
       i=$((i + 1))
     done
-    if kill -0 "$rp" 2>/dev/null; then _watchdog_signal_worker KILL || true; fi
+    if kill -0 "$rp" 2>/dev/null && _cq_leader_identity "$rp"; then _watchdog_signal_worker KILL || true; fi
+    while read -r m_pid m_start; do
+      [ -z "$m_pid" ] || kill -KILL "$m_pid" 2>/dev/null || true
+    done <<< "$(_cq_still_live "$members")"
     [ -n "$fd" ] && exec {fd}>&- || true
     return 0
   done
@@ -21921,6 +22125,7 @@ detached_main() {
   # Worktree collapse (Fleet-Task 01MAEFWF7YH3SYDDV7XKWK91DG): the target-release sweep
   # has read the tree, the result is settled — fold the released worktree before the
   # result JSON is written. Fail-soft; never changes this function's outcome.
+  clean_worktree_artifacts || true
   collapse_worktree_after_release || true
   local json; json="$(emit "$OUTCOME_STATUS" "$OUTCOME_COMMIT" "$OUTCOME_FILES" "$OUTCOME_INS" "$OUTCOME_DEL" "$OUTCOME_WT" "$OUTCOME_ERR")"
   # usage is parsed by emit(); re-stamp the manifest with it (finalize ran before the parse).
@@ -22079,7 +22284,7 @@ dispatch_detached_run() {
       LOCAL_HEALTH_LEASE_JSON LOCAL_LEASE_ID LOCAL_LEASE_URL LOCAL_LEASE_TOKEN_ENV LOCAL_LEASE_STATUS LOCAL_LEASE_GRANTED LOCAL_LEASE_RELEASED LOCAL_LEASE_RELEASE_ATTEMPTED LOCAL_LEASE_DETAIL LOCAL_LEASE_HEARTBEATS LOCAL_LEASE_HEARTBEAT_PID LOCAL_LEASE_HEARTBEAT_FILE \
       MANIFEST_SCOPE_UNIT MANIFEST_MOUNT_CONTAINMENT WORKER_MOUNT_MODE WORKER_MOUNT_PREFIX MANIFEST_PID_RECORDED MANIFEST_ENDED_AT MANIFEST_ENDED_EPOCH MANIFEST_FINAL_STATUS \
       TIMEOUT_SOURCE TIMEOUT_SUPPLIED WORKER_TIMED_OUT IDLE_TIMEOUT IDLE_TIMEOUT_SUPPLIED IDLE_TIMEOUT_SOURCE HARD_TIMEOUT HARD_TIMEOUT_SUPPLIED HARD_TIMEOUT_SOURCE LOCAL_PROGRESS_DEFAULTS WATCHDOG_IDLE_S WATCHDOG_HARD_S WATCHDOG_SAMPLE_S WATCHDOG_SOFT_S WORKER_TIMEOUT_KIND KILLED_ELAPSED_S KILLED_LAST_PROGRESS_S COMMIT_QUIET_SECS COMMIT_QUIET_ENDED REPO_IDENTITY_FIELDS _REPO_IDENTITY_FIELDS_KEY CHILD_SESSION_ID SANDBOX_GATE_PATH RESUME_ON_TIMEOUT RESUME_COUNT RESUMED_FROM_RUN 2>/dev/null
-    declare -p NO_VERIFY_TIP VERIFY_TIMEOUT TIP_VERIFY_SKIP TIP_VERIFY_SOURCE TIP_VERIFY_CMDS_JSON TIP_VERIFY_RESULT_JSON VERIFY_CMDS WRITE_SCOPE_ARG WRITERESOLVE_DONE 2>/dev/null || true
+    declare -p NO_VERIFY_TIP NO_VERIFY_REASON VERIFY_TIMEOUT TIP_VERIFY_SKIP TIP_VERIFY_SOURCE TIP_VERIFY_CMDS_JSON TIP_VERIFY_RESULT_JSON VERIFY_CMDS WRITE_SCOPE_ARG WRITERESOLVE_DONE 2>/dev/null || true
     # ctl-host detection resolved by the pre-worker check: the detached child's
     # run_tip_verify must reuse the parent's verdict, never re-ask whoami.
     declare -p CTL_HOST_DETECTION_DONE CTL_HOST_DETECTED CTL_HOST_SOURCE 2>/dev/null || true
@@ -22228,14 +22433,14 @@ dispatch_detached_run() {
     # detached_main releases the local lease and runs the fixture-literal advisory; both must cross the setsid boundary.
     declare -f release_local_lease local_lease_json run_fixture_literal_advisory 2>/dev/null || true
     declare -f dispatch_lane_json dispatch_seat_json dispatch_seat_source dispatch_seat_name _dispatch_seat_pick dispatch_fleet_task_json dispatch_pool_json dispatch_brief_header_json dispatch_size_value dispatch_size_json dispatch_attr_fields 2>/dev/null || true
-    declare -f sparse_result_fields agy_print_timeout agy_edit_only_directive agy_assert_disposable_home die_precondition fell_back_json_suffix hetero_log_fallback child_session_env_setup worker_env_build repo_identity_of _repo_identity_json_str repo_identity_resolve_fields manifest_session_id_json manifest_child_session_json child_session_mint json_escape _flat_json_escape extract_json_value json_array_first _task_fail_note task_fail_line_mode record_task_fail_line emit grok_effort_live_enum grok_effort_clamp grok_effort_note reap_container worker_group_signal_target prepare_managed_codex_home cleanup_managed_codex_home _self_pgid _watchdog_sleeppid_cmdline_has_tag _cancel_worker_watchdog _setsid_wait_worker_sid _watchdog_worker_alive _watchdog_signal_worker _hetero_resolve_watch_limits _hetero_watch_limits_line _watchdog_sleep_sample _watchdog_progress_sample _watchdog_fire _arm_worker_watchdog _worker_has_busy_descendant _watchdog_proc_stat_rest _watchdog_proc_starttime _watchdog_leader_alive _watchdog_group_has_live_member _worker_tree_diag _cq_diag _supervise_commit_quiet _hetero_registry_start _hetero_registry_end _wait_worker_with_watchdog _verify_no_setsid_watchdog_or_disarm normalize_timeout_seconds _runner_tree_live_pids _wait_runner_tree_empty run_worker run_agent compute_artifacts compute_scratch_skips _sparse_restore_skip_worktree _sparse_staged_deletion_dir capture_structured_provider_error _prefer_structured_classified_error passive_capture opencode_seal_proxy_alive \
+    declare -f sparse_result_fields agy_print_timeout agy_edit_only_directive agy_assert_disposable_home die_precondition fell_back_json_suffix hetero_log_fallback child_session_env_setup worker_env_build repo_identity_of _repo_identity_json_str repo_identity_resolve_fields manifest_session_id_json manifest_child_session_json child_session_mint json_escape _flat_json_escape extract_json_value json_array_first _task_fail_note task_fail_line_mode record_task_fail_line emit grok_effort_live_enum grok_effort_clamp grok_effort_note reap_container worker_group_signal_target prepare_managed_codex_home cleanup_managed_codex_home _self_pgid _watchdog_sleeppid_cmdline_has_tag _cancel_worker_watchdog _setsid_wait_worker_sid _watchdog_worker_alive _watchdog_signal_worker _hetero_resolve_watch_limits _hetero_watch_limits_line _watchdog_sleep_sample _watchdog_progress_sample _watchdog_fire _arm_worker_watchdog _worker_has_busy_descendant _watchdog_proc_stat_rest _watchdog_proc_starttime _watchdog_leader_alive _watchdog_group_has_live_member _worker_tree_diag _cq_diag _ap_watch_commit_bin _cq_leader_identity _cq_group_members _cq_still_live _supervise_commit_quiet _hetero_registry_start _hetero_registry_end _wait_worker_with_watchdog _verify_no_setsid_watchdog_or_disarm normalize_timeout_seconds _runner_tree_live_pids _wait_runner_tree_empty run_worker run_agent compute_artifacts compute_scratch_skips _sparse_restore_skip_worktree _sparse_staged_deletion_dir capture_structured_provider_error _prefer_structured_classified_error passive_capture opencode_seal_proxy_alive \
       _is_engine_unavailable _hetero_runner_token _capability_write_note _capability_write_suppress_now seat_strike_capture mirror_sync classify_outcome _emit_question_waiting_event _repo_root_common_git_dir _candidate_mainline_ref _candidate_ancestry_ok sync_branch_to_repo_root publish_candidate_branch heartbeat_loop detached_main seal_runner_prompt_bytes write_manifest manifest_finalize run_strict_contract_postchecks run_strict_boundary_postcheck run_strict_staged_precheck run_wrapper_diff_secret_scan run_wrapper_write_scope_check write_scope_absent_log run_strict_acceptance_checks resolve_tip_verify_commands run_tip_verify _verify_slot_acquire _verify_slot_release _fp_unverifiable _fp_part _fp_head _fp_ancestor _fp_run_commits _fp_own_ref _fp_walk_untracked _fp_idx_flags _fp_detail_clean_path _fp_detail_clean_lines main_checkout_fingerprint main_checkout_parts_digest main_checkout_describe_delta main_checkout_describe_changes main_checkout_detail_walk main_checkout_detail_names main_checkout_ro_warning_eligible main_checkout_worker_ro_proof main_checkout_wt_symlink_leaks main_checkout_validate_sibling_ref_prefix main_checkout_validate_sibling_path_prefix main_checkout_seed_sibling_env_defaults build_hands_git_env grok_boundary_foreign_ignored main_checkout_ref_advance_ignorable check_main_checkout_boundary check_main_checkout_ro_warning boundary_warning_json_build grok_boundary_arm grok_boundary_compact_start grok_boundary_compact_stop grok_boundary_drop run_hands_content_gate run_hands_backlog_gate run_hands_backlog_reconcile_gate emit_result_usage_json emit_result_ledger_usage_json manifest_stamp_usage outbound_scan_report scope_memory_json_fields \
       capture_scratch_files exam_proxy_death_capture_commit _cont_terminal_on_exit _cont_finalize_or_die local_lease_json release_local_lease run_fixture_literal_advisory \
       reap_worktree reap_worktree_minimal _wt_append_orphan_path _wt_open_lock_fd _wt_ensure_config _wt_validate_path _wt_git_worktree_remove \
       _wt_has_control_chars _wt_resolve_repo_root _wt_read_marker_created_at _wt_json_escape _wt_is_live \
       _wt_read_schema2_marker _wt_record_retention _wt_residue_lease_hours \
       _wt_removal_log_script _wt_check_live_or_log_skip _wt_log_removal \
-      dispatch_residue_closeout target_release_step _target_release_record _lane_hook_state_dir _lane_hook_write_receipt lane_after_run_hook fleet_relay_step _ticket_lock_owned _ticket_lock_family_pid _ticket_lock_release _digest_lock_note _digest_lock_release _resume_on_timeout_eligible collapse_worktree_after_release _fleet_run_nolock 2>/dev/null || true
+      dispatch_residue_closeout target_release_step _target_release_record _lane_hook_state_dir _lane_hook_write_receipt lane_after_run_hook fleet_relay_step _ticket_lock_owned _ticket_lock_family_pid _ticket_lock_release _digest_lock_note _digest_lock_release _resume_on_timeout_eligible clean_worktree_artifacts collapse_worktree_after_release _fleet_run_nolock 2>/dev/null || true
     # Memory cap (01MAKQK7M6B8X0KF897WM3HM6Q, oom counter 01MAMZ6M6HPM97Y6FGMZVQ1KW1):
     # run_worker calls scope_memory_args_into / scope_memory_wrap_prepare /
     # scope_memory_read_oom_kills inside the detached child, and the child sources this
@@ -22571,20 +22776,9 @@ node "$SELF_DIR/lib/dispatch-usage.js" start --role "${AUTOPILOT_DISPATCH_ROLE:-
   --size "${DISPATCH_SIZE_VALUE:-}" --run-id "${DISPATCH_RUN_ID:-}" --parent-run-id "${LINEAGE_PARENT:-}" --root-run-id "${LINEAGE_ROOT:-}" \
   --started-at "${DISPATCH_STARTED_EPOCH:-}" --runner "$(current_runner_name)" --model "${MODEL:-}" --endpoint "${ENDPOINT:-}" --brief-file "${PROMPT_FILE:-}" \
   --provider-session-id "${PROVIDER_SESSION_ID:-${CHILD_SESSION_ID:-}}" || true
-if [ -n "${HETERO_FLEET_TASK_ID:-}" ]; then
-  # Start note as a COMMENT (01MAAFWRG6WC769C2Z9JP4C0QX): the old `progress` write is a state
-  # update the live hub refuses (next_step_required; a waiting ticket is not running) and its
-  # stderr was swallowed, so patrols read no progress at all. `fleet task comment` is
-  # state-independent and lands. Fail-soft: a refusal is ONE stderr line; the dispatch goes on.
-  _ftn_branch="${BRANCH:--}"
-  _ftn_base="${BASE_SHA:0:12}"
-  [ -n "$_ftn_base" ] || _ftn_base="-"
-  _ftn_err="$(node "$SELF_DIR/lib/fleet-task-ref.js" comment "$HETERO_FLEET_TASK_ID" \
-    "[dispatch:${AUTOPILOT_DISPATCH_ROLE:-implementer}] run_id=${DISPATCH_RUN_ID:-unknown} engine=$(current_runner_name)/${MODEL:--} branch=${_ftn_branch} base=${_ftn_base} start" 2>&1 >/dev/null)"
-  if [ -n "$_ftn_err" ]; then
-    echo "dispatch-hetero: fleet-task start note failed: ${_ftn_err%%$'\n'*}" >&2
-  fi
-fi
+# Start notes to the fleet task are gone (01MADH1YJND6JC30JQXR4DP99G): a dispatch start
+# writes no ticket line — the run is located from the local usage ledger
+# (node lib/dispatch-usage.js list --task <id>); only the failure paths still comment.
 [ -n "${DISPATCH_QUIET:-}" ] || echo "dispatch-hetero: run_id=${DISPATCH_RUN_ID} manifest=${MANIFEST_FILE:-none} log=${LOG} (watch: scripts/dispatch-status.js --run ${DISPATCH_RUN_ID})" >&2
 if detach_on && [ -n "$LEDGER" ] && [ -n "$RUN_ID" ] && [ -n "$STAGE" ] && [ "${HAVE_SETSID:-0}" -eq 1 ]; then
   RESULTS_DIR="${LEDGER}.results"
@@ -22696,6 +22890,7 @@ fi
 # Inline mirror of the detached flow: the target-release sweep reads the tree one last
 # time, then the released worktree is folded (fail-soft) BEFORE the result JSON is out.
 target_release_step || true
+clean_worktree_artifacts || true
 collapse_worktree_after_release || true
 emit "$OUTCOME_STATUS" "$OUTCOME_COMMIT" "$OUTCOME_FILES" "$OUTCOME_INS" "$OUTCOME_DEL" "$OUTCOME_WT" "$OUTCOME_ERR"
 # Lane hook (plan 2026-12-18-lane-launch.md): persist the final result JSON the hook receives,

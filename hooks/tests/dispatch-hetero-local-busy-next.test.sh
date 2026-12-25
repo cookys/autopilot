@@ -317,7 +317,7 @@ run_case() {
   rm -f "$HOME/.autopilot/model-pool.cache.json"
   CASE_EXIT=0
   (cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$runs" "$@" \
-    "$SCRIPT" --no-verify-tip --context-window off --grok-bin "$TEST_TMP/bin/grok" \
+    "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --grok-bin "$TEST_TMP/bin/grok" \
     --codex-bin "$TEST_TMP/bin/codex" --agy-bin "$TEST_TMP/bin/agy" \
     --opencode-bin "$TEST_TMP/bin/opencode" --cursor-bin "$TEST_TMP/bin/cursor-agent" \
     --branch "feat/lbn-$tag" --prompt-file "$PROMPT" ${LBN_EXTRA_ARGS+"${LBN_EXTRA_ARGS[@]}"}) \
@@ -490,7 +490,7 @@ lbn_clear_pool
 rm -f "$TEST_TMP/bin/grok-calls.log" "$TEST_TMP/bin/claude-calls.log" "$TEST_TMP/bin/cursor-calls.log"
 CASE_EXIT=0
 (cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$LBN_RUNS_BASE/pinned" \
-  "$SCRIPT" --no-verify-tip --context-window off --grok-bin "$TEST_TMP/bin/grok" \
+  "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --grok-bin "$TEST_TMP/bin/grok" \
   --codex-bin "$TEST_TMP/bin/codex" --agy-bin "$TEST_TMP/bin/agy" \
   --opencode-bin "$TEST_TMP/bin/opencode" --cursor-bin "$TEST_TMP/bin/cursor-agent" \
   --runner grok --model grok-4.7 \
@@ -717,7 +717,7 @@ lbn_run_bg_custom() { # $1 = tag, $2 = branch suffix — detached run in the bac
   (
     cd "$SBX" && exec env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$LBN_RUNS_BASE/$tag" \
       DISPATCH_DETACH=1 \
-      "$SCRIPT" --no-verify-tip --context-window off --grok-bin "$TEST_TMP/bin/grok" \
+      "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --grok-bin "$TEST_TMP/bin/grok" \
       --codex-bin "$TEST_TMP/bin/codex" --agy-bin "$TEST_TMP/bin/agy" \
       --opencode-bin "$TEST_TMP/bin/opencode" --cursor-bin "$TEST_TMP/bin/cursor-agent" \
       --branch "feat/lbn-$2" --prompt-file "$PROMPT" ${LBN_EXTRA_ARGS+"${LBN_EXTRA_ARGS[@]}"}
@@ -809,7 +809,7 @@ rm -f "$TEST_TMP/bin/grok-calls.log" "$TEST_TMP/bin/claude-calls.log"
 (
   cd "$SBX" && exec env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$LBN_RUNS_BASE/bg-abort" \
     DISPATCH_DETACH=1 \
-    "$SCRIPT" --no-verify-tip --context-window off --grok-bin "$TEST_TMP/bin/grok" \
+    "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --grok-bin "$TEST_TMP/bin/grok" \
     --codex-bin "$TEST_TMP/bin/codex" --agy-bin "$TEST_TMP/bin/agy" \
     --opencode-bin "$TEST_TMP/bin/opencode" --cursor-bin "$TEST_TMP/bin/cursor-agent" \
     --branch "feat/lbn-bg-abort" --prompt-file "$PROMPT" "${LBN_EXTRA_ARGS[@]}"

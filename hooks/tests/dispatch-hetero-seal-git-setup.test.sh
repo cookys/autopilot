@@ -349,7 +349,7 @@ e2e_parse_result() { # <dispatch-stdout>: fields of the terminal result JSON lin
 e2e_run() { # <branch> <script>: one full dispatch; FAKE_GIT_FAIL_ON set by the caller
   local branch="$1" script="$2" rc=0
   E2E_OUT="$(cd "$SBX2" && PATH="$E2E_FAKEBIN:$PATH" FAKE_GIT_FAIL_ON="${FAKE_GIT_FAIL_ON:-}" FAKE_REAL_GIT="$E2E_REAL_GIT" \
-    "$script" --no-verify-tip --runner opencode --model opencode-go/muse-spark-1.3-contributor \
+    "$script" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner opencode --model opencode-go/muse-spark-1.3-contributor \
     --opencode-bin "$E2E_STUB" --prompt-file "$PROMPT2" --context-window off --branch "$branch" \
     --sandbox bwrap --worktree-parent "$WTPARENT2" 2>"$TEST_TMP/e2e-stderr")" || rc=$?
   E2E_RC=$rc

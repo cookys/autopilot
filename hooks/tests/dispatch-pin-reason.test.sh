@@ -25,7 +25,7 @@ SCRIPT="$REPO_ROOT/scripts/dispatch-hetero.sh"
 warning='dispatch-hetero: warning: --runner/--model hard pin without --pin-reason (the pool should choose; say why you pinned)'
 run_case() {
   local name="$1"; shift
-  (cd "$TEST_TMP/repo" && "$SCRIPT" --no-verify-tip --context-window off --codex-bin "$TEST_TMP/codex" --grok-bin "$TEST_TMP/grok-stub" --run-id "$name" --branch "feat/$name" --prompt-file "$TEST_TMP/prompt" "$@") >"$TEST_TMP/$name.out" 2>"$TEST_TMP/$name.err"
+  (cd "$TEST_TMP/repo" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --codex-bin "$TEST_TMP/codex" --grok-bin "$TEST_TMP/grok-stub" --run-id "$name" --branch "feat/$name" --prompt-file "$TEST_TMP/prompt" "$@") >"$TEST_TMP/$name.out" 2>"$TEST_TMP/$name.err"
   CASE_RC=$?
   [ "$CASE_RC" -eq 0 ] || [ "$name" = invalid ] || cat "$TEST_TMP/$name.out" "$TEST_TMP/$name.err" >&2
 }

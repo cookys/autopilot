@@ -190,7 +190,7 @@ run_rail() {
   local script="$1" branch="$2"
   shift 2
   local rc=0
-  OUT="$(cd "$SBX" && "$@" "$script" --no-verify-tip --runner opencode --model opencode-go/muse-spark-1.3-contributor \
+  OUT="$(cd "$SBX" && "$@" "$script" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner opencode --model opencode-go/muse-spark-1.3-contributor \
     --opencode-bin "$STUB" --prompt-file "$PROMPT" --context-window off --branch "$branch" \
     --sandbox bwrap --worktree-parent "$WTPARENT" \
     2>"$TEST_TMP/stderr")" || rc=$?
@@ -210,7 +210,7 @@ run_rail_retain() {
   local script="$1" branch="$2" stub="$3" tmpdir="$4" owner="$5" reason="$6" until="$7"
   shift 7
   local rc=0
-  OUT="$(cd "$SBX" && TMPDIR="$tmpdir" "$script" --no-verify-tip --runner opencode --model opencode-go/muse-spark-1.3-contributor \
+  OUT="$(cd "$SBX" && TMPDIR="$tmpdir" "$script" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner opencode --model opencode-go/muse-spark-1.3-contributor \
     --opencode-bin "$stub" --prompt-file "$PROMPT" --context-window off --branch "$branch" \
     --sandbox bwrap --worktree-parent "$WTPARENT" \
     --keep-worktree --retain-owner "$owner" --retain-reason "$reason" --retain-until "$until" "$@" \
@@ -263,7 +263,7 @@ run_rail_abort_term() {
   local script="$1" branch="$2" marker="$3"
   local out_file="$TEST_TMP/abort-out" err_file="$TEST_TMP/abort-err"
   local dispatched_pid marker_path="" i=0
-  (cd "$SBX" && exec "$script" --no-verify-tip --runner opencode --model opencode-go/muse-spark-1.3-contributor \
+  (cd "$SBX" && exec "$script" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner opencode --model opencode-go/muse-spark-1.3-contributor \
     --opencode-bin "$ABORT_STUB" --prompt-file "$PROMPT" --context-window off --branch "$branch" \
     --sandbox bwrap --worktree-parent "$WTPARENT") >"$out_file" 2>"$err_file" &
   dispatched_pid=$!
@@ -298,7 +298,7 @@ run_rail_abort_term() {
 
 # Non-opencode provider is refused before the namespace probe.
 RC=0
-OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --runner opencode --model other/vendor-model \
+OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner opencode --model other/vendor-model \
   --opencode-bin "$STUB" --prompt-file "$PROMPT" --context-window off --branch feat/oc-provider \
   --sandbox bwrap --worktree-parent "$WTPARENT" 2>"$TEST_TMP/stderr")" || RC=$?
 assert_eq "$RC" "2" "non opencode-go provider exits 2"
@@ -323,7 +323,7 @@ exec "$STUB" "\$@"
 EOS
 chmod +x "$TEST_TMP/bin/opencode-mark"
 RC=0
-OUT="$(cd "$SBX" && PATH="$NOBW" "$SCRIPT" --no-verify-tip --runner opencode --model opencode-go/muse-spark-1.3-contributor \
+OUT="$(cd "$SBX" && PATH="$NOBW" "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner opencode --model opencode-go/muse-spark-1.3-contributor \
   --opencode-bin "$TEST_TMP/bin/opencode-mark" --prompt-file "$PROMPT" --context-window off --branch feat/oc-nobwrap \
   --sandbox bwrap --worktree-parent "$WTPARENT" 2>"$TEST_TMP/stderr")" || RC=$?
 assert_eq "$RC" "2" "missing bwrap exits 2"

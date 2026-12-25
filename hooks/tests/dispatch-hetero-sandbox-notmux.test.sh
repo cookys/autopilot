@@ -423,7 +423,7 @@ run_probe() { # run_probe <tag> <script>
       TMUX="$OWN_SOCK,0,hostfake" TMUX_PANE="%99" TMUX_TMPDIR="$TTD" \
       AUTOPILOT_TEST_CN_GATE_OFF=1 AUTOPILOT_ENDPOINT_PREPROBE=off \
       AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/runs-$tag" \
-      "$script" --no-verify-tip --no-campaign --runner cc-shim --pin-reason "test fixture" \
+      "$script" --no-verify-tip --no-verify-reason test-stub-scores-own-output --no-campaign --runner cc-shim --pin-reason "test fixture" \
       --model mini --endpoint qwen_local --sandbox bwrap --worktree-parent "$WTS" \
       --prompt-file "$PROMPT" --context-window off --branch "feat/notmux-$tag" \
       >"$out" 2>"$err" < /dev/null) || rc=$?

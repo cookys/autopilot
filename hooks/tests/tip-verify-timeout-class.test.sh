@@ -402,10 +402,10 @@ chmod +x "$TEST_TMP/agy-colour" "$TEST_TMP/agy-quotes-it"
 make_agy_stub_versioned "$TEST_TMP/agy-colour"
 make_agy_stub_versioned "$TEST_TMP/agy-quotes-it"
 STUB_KEEP="$STUB"
-STUB="$TEST_TMP/agy-colour"; run_case tvc-startup-colour --no-verify-tip
+STUB="$TEST_TMP/agy-colour"; run_case tvc-startup-colour --no-verify-tip --no-verify-reason test-stub-scores-own-output
 assert_eq "$(jget "$J" status)" "failure" "startup argument error is a failure, not a question"
 assert_eq "$(jget "$J" error)" "$STARTUP_LINE" "startup argument error carries the CLI's own line, without colour codes"
-STUB="$TEST_TMP/agy-quotes-it"; run_case tvc-startup-quoted --no-verify-tip
+STUB="$TEST_TMP/agy-quotes-it"; run_case tvc-startup-quoted --no-verify-tip --no-verify-reason test-stub-scores-own-output
 assert_eq "$(jget "$J" status)" "question_suspected" "the same words after other output stay a question"
 STUB="$STUB_KEEP"
 

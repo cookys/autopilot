@@ -369,7 +369,7 @@ hetero_run() { # <tag> [env...] ; sets H_RC H_ERR RUNS MARK
   printf '%s\n' "$MARK" > "$(dirname "$HSTUB")/cur-mark"
   # This suite tests isolation mode, not home-directory isolation or worktree location.
   (cd "$SBX" && env AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" AUTOPILOT_NONCLAUDE_HOME_DENY=0 AUTOPILOT_FAST_ROOT=off "$@" \
-    bash "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner grok --model grok-4.5 --effort high --grok-bin "$HSTUB" \
+    bash "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner grok --model grok-4.5 --effort high --grok-bin "$HSTUB" \
     --branch "feat/mnt-$tag" --prompt-file "$TEST_TMP/prompt.txt" --timeout 60s >"$TEST_TMP/h-$tag.out" 2>"$TEST_TMP/h-$tag.err" < /dev/null)
   H_RC=$?
 }

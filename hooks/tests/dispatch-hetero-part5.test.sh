@@ -50,14 +50,14 @@ chmod +x "$STUB_EFFORT_ARGV"
 make_agy_stub_versioned "$STUB_EFFORT_ARGV"
 
 # RED at base fe225ff5: gemini-flash-medium default effort reached the stub as --effort high
-OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --branch feat/effort-medium --prompt-file "$PROMPT" \
+OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/effort-medium --prompt-file "$PROMPT" \
   --agy-bin "$STUB_EFFORT_ARGV" --model gemini-flash-medium --runner agy --pin-reason "test fixture" 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT" "hetero gemini-flash-medium default effort exit 0"
 assert_eq "medium" "$(agy_effort_from_argv "$TEST_TMP/hetero-agy.argv")" \
   "hetero alias gemini-flash-medium default effort reaches stub as --effort medium"
 
 # RED at base fe225ff5: gemini-flash-high --effort low reached stub as --effort high with no fold note
-OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --branch feat/effort-fold --prompt-file "$PROMPT" \
+OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/effort-fold --prompt-file "$PROMPT" \
   --agy-bin "$STUB_EFFORT_ARGV" --model gemini-flash-high --effort low --runner agy --pin-reason "test fixture" 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT" "hetero gemini-flash-high --effort low exit 0"
 assert_eq "high" "$(agy_effort_from_argv "$TEST_TMP/hetero-agy.argv")" \
@@ -67,13 +67,13 @@ assert_contains "$OUT" "agy effort low (clamped low) folded to high: model id en
   "hetero fold note names requested, folded tier, and model-id reason"
 
 # (preservation, green at base)
-OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --branch feat/effort-high --prompt-file "$PROMPT" \
+OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/effort-high --prompt-file "$PROMPT" \
   --agy-bin "$STUB_EFFORT_ARGV" --model gemini-flash-high --effort high --runner agy --pin-reason "test fixture" 2>&1)"; EXIT=$?
 assert_eq "high" "$(agy_effort_from_argv "$TEST_TMP/hetero-agy.argv")" \
   "hetero gemini-flash-high --effort high stays --effort high"
 assert_eq "0" "$(count_fold_notes "$OUT")" "hetero zero fold notes when clamp matches suffix"
 
-OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --branch feat/effort-xhigh --prompt-file "$PROMPT" \
+OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/effort-xhigh --prompt-file "$PROMPT" \
   --agy-bin "$STUB_EFFORT_ARGV" --model gemini-flash-high --runner agy --pin-reason "test fixture" 2>&1)"; EXIT=$?
 assert_eq "high" "$(agy_effort_from_argv "$TEST_TMP/hetero-agy.argv")" \
   "hetero gemini-flash-high default xhigh reaches stub as --effort high"
@@ -81,13 +81,13 @@ assert_eq "0" "$(count_fold_notes "$OUT")" "hetero zero fold notes for default x
 
 # gemini-4-neon-xhigh: the -xhigh suffix must win (before the fix *-high swallowed
 # it and fold to --effort=high, which agy rejects as conflicting with the model).
-OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --branch feat/effort-neon-xhigh --prompt-file "$PROMPT" \
+OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/effort-neon-xhigh --prompt-file "$PROMPT" \
   --agy-bin "$STUB_EFFORT_ARGV" --model gemini-4-neon-xhigh --runner agy --pin-reason "test fixture" 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT" "hetero gemini-4-neon-xhigh exit 0"
 assert_eq "xhigh" "$(agy_effort_from_argv "$TEST_TMP/hetero-agy.argv")" \
   "hetero gemini-4-neon-xhigh reaches stub as --effort xhigh"
 
-OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --branch feat/effort-neon-xhigh-explicit --prompt-file "$PROMPT" \
+OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/effort-neon-xhigh-explicit --prompt-file "$PROMPT" \
   --agy-bin "$STUB_EFFORT_ARGV" --model gemini-4-neon-xhigh --effort high --runner agy --pin-reason "test fixture" 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT" "hetero gemini-4-neon-xhigh --effort high exit 0"
 assert_eq "xhigh" "$(agy_effort_from_argv "$TEST_TMP/hetero-agy.argv")" \
@@ -97,7 +97,7 @@ assert_eq "xhigh" "$(agy_effort_from_argv "$TEST_TMP/hetero-agy.argv")" \
 export AGY_STUB_MODELS="$(printf '%s\n' \
   'gemini-3.7-flash	Gemini 3.7 Flash' \
   'gemini-3.7-flash-high	Gemini 3.7 Flash (High)')"
-OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --branch feat/effort-bare --prompt-file "$PROMPT" \
+OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/effort-bare --prompt-file "$PROMPT" \
   --agy-bin "$STUB_EFFORT_ARGV" --model gemini-3.7-flash --runner agy --pin-reason "test fixture" 2>&1)"; EXIT=$?
 unset AGY_STUB_MODELS
 assert_eq "0" "$EXIT" "hetero bare agy id exit 0"
@@ -117,7 +117,7 @@ printf '%s\n' "\$@" > "$HETERO_GROK_ARGV"
 printf 'grok argv\n' > grok-argv.txt
 EOF
 chmod +x "$STUB_GROK_ARGV"
-OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --runner grok --pin-reason "test fixture" --model grok-4.5 --effort high --grok-bin "$STUB_GROK_ARGV" \
+OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner grok --pin-reason "test fixture" --model grok-4.5 --effort high --grok-bin "$STUB_GROK_ARGV" \
   --branch feat/grok-argv --prompt-file "$PROMPT" 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT" "hetero grok argv capture exit 0"
 assert_eq "$(normalize_argv < "$HETERO_GROK_ARGV")" "$(printf '%s\n' \
@@ -144,7 +144,7 @@ printf '%s\n' "\$@" > "$CODEX_ARGV_FILE"
 printf 'codex argv\n' > codex-argv.txt
 EOF
 chmod +x "$STUB_CODEX_ARGV"
-OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --runner codex --pin-reason "test fixture" --model gpt-5.3-codex-spark --effort high \
+OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner codex --pin-reason "test fixture" --model gpt-5.3-codex-spark --effort high \
   --codex-bin "$STUB_CODEX_ARGV" --branch feat/codex-argv --prompt-file "$PROMPT" 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT" "hetero codex argv capture exit 0"
 CODEX_ARGV_TXT="$(git -C "$SBX" show "feat/codex-argv:$CODEX_ARGV_FILE" 2>/dev/null || true)"
@@ -170,7 +170,7 @@ ln -sf "$STUB_CC_ARGV" "$TEST_TMP/hetero-cc-bin/claude"
 export AUTOPILOT_ENDPOINT_TESTEP_URL="http://127.0.0.1:9"
 export AUTOPILOT_ENDPOINT_TESTEP_TOKEN="t"
 OUT="$(cd "$SBX" && env PATH="$TEST_TMP/hetero-cc-bin:$PATH" \
-  "$SCRIPT" --no-verify-tip --runner cc-shim --pin-reason "test fixture" --model mini --endpoint TESTEP --branch feat/cc-argv --prompt-file "$PROMPT" 2>&1)"; EXIT=$?
+  "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner cc-shim --pin-reason "test fixture" --model mini --endpoint TESTEP --branch feat/cc-argv --prompt-file "$PROMPT" 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT" "hetero cc-shim argv capture exit 0"
 assert_eq "$(normalize_argv < "$HETERO_CC_ARGV")" "$(printf '%s\n' \
   -p --session-id UUID --model mini --strict-mcp-config --dangerously-skip-permissions --disallowedTools TaskCreate,TaskUpdate,TaskGet,TaskList --output-format json)" \
@@ -182,7 +182,7 @@ assert_eq "$(normalize_argv < "$HETERO_CC_ARGV")" "$(printf '%s\n' \
 for _he_eff in low medium high xhigh max; do
   rm -f "$HETERO_CC_ARGV"
   OUT="$(cd "$SBX" && env PATH="$TEST_TMP/hetero-cc-bin:$PATH" \
-    "$SCRIPT" --no-verify-tip --runner cc-shim --pin-reason "test fixture" --model mini --endpoint TESTEP --effort "$_he_eff" --branch "feat/cc-eff-$_he_eff" --prompt-file "$PROMPT" 2>&1)"; EXIT=$?
+    "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner cc-shim --pin-reason "test fixture" --model mini --endpoint TESTEP --effort "$_he_eff" --branch "feat/cc-eff-$_he_eff" --prompt-file "$PROMPT" 2>&1)"; EXIT=$?
   assert_eq "0" "$EXIT" "hetero cc-shim --effort $_he_eff exit 0"
   assert_contains "$(tr '\n' ' ' < "$HETERO_CC_ARGV")" "--effort $_he_eff " "hetero cc-shim forwards --effort $_he_eff to claude"
 done
@@ -195,7 +195,7 @@ LEDGER_CC="$TEST_TMP/cc-detached-ledger/ledger.jsonl"
 mkdir -p "$TEST_TMP/cc-detached-ledger"
 bash "$REPO_ROOT/scripts/run-ledger.sh" init --ledger "$LEDGER_CC" >/dev/null
 OUT="$(cd "$SBX" && env PATH="$TEST_TMP/hetero-cc-bin:$PATH" DISPATCH_QUIET=1 \
-  "$SCRIPT" --no-verify-tip --runner cc-shim --pin-reason "test fixture" --model mini --endpoint TESTEP --effort low --branch feat/cc-detached-effort \
+  "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner cc-shim --pin-reason "test fixture" --model mini --endpoint TESTEP --effort low --branch feat/cc-detached-effort \
   --prompt-file "$PROMPT" --ledger "$LEDGER_CC" --run-id cc-detached-effort --stage implement 2>&1)"; EXIT=$?
 [ "$EXIT" -eq 0 ] || printf 'dispatch-hetero diagnostic (detached cc-shim): %s\n' "$OUT" >&2
 assert_eq "0" "$EXIT" "detached hetero cc-shim --effort low exit 0"
@@ -203,12 +203,12 @@ assert_file_exists "$HETERO_CC_ARGV" "detached hetero cc-shim started claude"
 assert_contains "$(tr '\n' ' ' < "$HETERO_CC_ARGV" 2>/dev/null)" "--effort low " "detached hetero cc-shim forwards --effort low to claude"
 rm -f "$HETERO_CC_ARGV"
 OUT="$(cd "$SBX" && env PATH="$TEST_TMP/hetero-cc-bin:$PATH" \
-  "$SCRIPT" --no-verify-tip --runner cc-shim --pin-reason "test fixture" --model mini --endpoint TESTEP --effort default --branch feat/cc-eff-default --prompt-file "$PROMPT" 2>&1)"; EXIT=$?
+  "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner cc-shim --pin-reason "test fixture" --model mini --endpoint TESTEP --effort default --branch feat/cc-eff-default --prompt-file "$PROMPT" 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT" "hetero cc-shim --effort default exit 0"
 assert_not_contains "$(cat "$HETERO_CC_ARGV")" "--effort" "hetero cc-shim --effort default sends no --effort"
 rm -f "$HETERO_CC_ARGV"
 OUT="$(cd "$SBX" && env PATH="$TEST_TMP/hetero-cc-bin:$PATH" \
-  "$SCRIPT" --no-verify-tip --runner cc-shim --pin-reason "test fixture" --model mini --endpoint TESTEP --effort ultra --branch feat/cc-eff-bad --prompt-file "$PROMPT" 2>&1)"; EXIT=$?
+  "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner cc-shim --pin-reason "test fixture" --model mini --endpoint TESTEP --effort ultra --branch feat/cc-eff-bad --prompt-file "$PROMPT" 2>&1)"; EXIT=$?
 assert_eq "2" "$EXIT" "hetero cc-shim invalid --effort ultra exits 2"
 assert_contains "$OUT" "precondition_failed" "hetero cc-shim invalid effort is a precondition failure"
 assert_file_absent "$HETERO_CC_ARGV" "hetero cc-shim invalid effort never launched claude"
@@ -329,7 +329,7 @@ OUT="$(cd "$SBX" && env PATH="$TEST_TMP/hetero-roster-bin:$TEST_TMP/hetero-local
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL=http://127.0.0.1:9 \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN=fake-test-token \
   AUTOPILOT_LANE=autopilot \
-  "$REAL_SCRIPT" --no-verify-tip --context-window off --runner local --pin-reason "test fixture" --model mini \
+  "$REAL_SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner local --pin-reason "test fixture" --model mini \
   --worktree-parent "$TEST_TMP/local-wts" \
   --branch feat/local-runner --prompt-file "$PROMPT" 2>"$TEST_TMP/local-runner.err")"; EXIT=$?
 [ "$EXIT" -eq 0 ] || printf 'dispatch-hetero diagnostic (local): %s\n%s\n' "$OUT" "$(cat "$TEST_TMP/local-runner.err" 2>/dev/null)" >&2
@@ -364,7 +364,7 @@ OUT="$(cd "$SBX" && env PATH="$TEST_TMP/hetero-roster-bin:$TEST_TMP/hetero-local
   AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/local-runs" \
   AUTOPILOT_ENDPOINT_QWEN4_35B_LOCAL_URL=http://127.0.0.1:9 \
   AUTOPILOT_ENDPOINT_QWEN4_35B_LOCAL_TOKEN=fake-test-token \
-  "$REAL_SCRIPT" --no-verify-tip --context-window off --runner local --pin-reason "test fixture" --model qwen4-a3b \
+  "$REAL_SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner local --pin-reason "test fixture" --model qwen4-a3b \
   --worktree-parent "$TEST_TMP/local-wts" \
   --run-id local-by-model-qwen4 --branch feat/local-by-model-qwen4 --prompt-file "$PROMPT" 2>"$TEST_TMP/local-by-model-qwen4.err")"; EXIT=$?
 [ "$EXIT" -eq 0 ] || printf 'dispatch-hetero diagnostic (local by-model qwen4): %s\n%s\n' "$OUT" "$(cat "$TEST_TMP/local-by-model-qwen4.err" 2>/dev/null)" >&2
@@ -375,7 +375,7 @@ OUT="$(cd "$SBX" && env PATH="$TEST_TMP/hetero-roster-bin:$TEST_TMP/hetero-local
   AUTOPILOT_TEST_CN_GATE_OFF=1 AUTOPILOT_ENDPOINT_PREPROBE=off \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL=http://127.0.0.1:9 \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN=fake-test-token \
-  "$REAL_SCRIPT" --no-verify-tip --context-window off --runner local --pin-reason "test fixture" --model qwen-local \
+  "$REAL_SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner local --pin-reason "test fixture" --model qwen-local \
   --worktree-parent "$TEST_TMP/local-wts" \
   --run-id local-by-model-qwenlocal --branch feat/local-by-model-qwenlocal --prompt-file "$PROMPT" 2>"$TEST_TMP/local-by-model-qwenlocal.err")"; EXIT=$?
 [ "$EXIT" -eq 0 ] || printf 'dispatch-hetero diagnostic (local by-model qwen-local): %s\n%s\n' "$OUT" "$(cat "$TEST_TMP/local-by-model-qwenlocal.err" 2>/dev/null)" >&2
@@ -388,7 +388,7 @@ OUT="$(cd "$SBX" && env PATH="$TEST_TMP/hetero-roster-bin:$TEST_TMP/hetero-local
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN=fake-test-token \
   AUTOPILOT_ENDPOINT_OTHER_URL=http://127.0.0.1:9 \
   AUTOPILOT_ENDPOINT_OTHER_TOKEN=fake-test-token \
-  "$REAL_SCRIPT" --no-verify-tip --context-window off --runner local --pin-reason "test fixture" --endpoint other --model mini \
+  "$REAL_SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner local --pin-reason "test fixture" --endpoint other --model mini \
   --worktree-parent "$TEST_TMP/local-wts" \
   --branch feat/local-other --prompt-file "$PROMPT" 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT" "hetero --runner local --endpoint other exits 0"
@@ -401,7 +401,7 @@ OUT="$(cd "$SBX" && env PATH="$TEST_TMP/hetero-roster-bin:$TEST_TMP/hetero-local
   AUTOPILOT_LANE=fleet-glm \
   AUTOPILOT_ENDPOINT_GLM_LOCAL_URL=http://127.0.0.1:9 \
   AUTOPILOT_ENDPOINT_GLM_LOCAL_TOKEN=fake-test-token \
-  "$REAL_SCRIPT" --no-verify-tip --context-window off --runner local --pin-reason "test fixture" --endpoint glm_local --model mini \
+  "$REAL_SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner local --pin-reason "test fixture" --endpoint glm_local --model mini \
   --worktree-parent "$TEST_TMP/local-wts" \
   --run-id local-glm --branch feat/local-glm --prompt-file "$PROMPT" 2>"$TEST_TMP/local-glm.err")"; EXIT=$?
 [ "$EXIT" -eq 0 ] || printf 'dispatch-hetero diagnostic (local glm): %s\n%s\n' "$OUT" "$(cat "$TEST_TMP/local-glm.err" 2>/dev/null)" >&2
@@ -418,7 +418,7 @@ OUT="$(cd "$SBX" && env PATH="$TEST_TMP/hetero-roster-bin:$TEST_TMP/hetero-local
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN=fake-test-token \
   AUTOPILOT_ENDPOINT_GLM_CLOUD_URL=http://127.0.0.1:9 \
   AUTOPILOT_ENDPOINT_GLM_CLOUD_TOKEN=fake-test-token \
-  "$REAL_SCRIPT" --no-verify-tip --context-window off --runner local --pin-reason "test fixture" --endpoint glm_cloud --model mini \
+  "$REAL_SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner local --pin-reason "test fixture" --endpoint glm_cloud --model mini \
   --worktree-parent "$TEST_TMP/local-wts" \
   --branch feat/local-glm-cloud --prompt-file "$PROMPT" 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT" "hetero --runner local --endpoint glm_cloud exits 0"
@@ -437,7 +437,7 @@ OUT="$(cd "$SBX" && env PATH="$TEST_TMP/hetero-roster-bin:$TEST_TMP/hetero-local
   ANTHROPIC_CUSTOM_HEADERS=$'X-Caller-Keep: hidden-value\nX-Second: also-hidden' \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL=http://127.0.0.1:9 \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN=fake-test-token \
-  "$REAL_SCRIPT" --no-verify-tip --context-window off --runner local --pin-reason "test fixture" --model mini \
+  "$REAL_SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner local --pin-reason "test fixture" --model mini \
   --worktree-parent "$TEST_TMP/local-wts" \
   --branch feat/local-headers --prompt-file "$PROMPT" 2>"$TEST_TMP/local-headers.err")"; EXIT=$?
 [ "$EXIT" -eq 0 ] || printf 'dispatch-hetero diagnostic (local headers): %s\n%s\n' "$OUT" "$(cat "$TEST_TMP/local-headers.err" 2>/dev/null)" >&2
@@ -454,7 +454,7 @@ OUT="$(cd "$SBX" && env PATH="$TEST_TMP/hetero-roster-bin:$TEST_TMP/hetero-local
   AUTOPILOT_LANE=$'bad\nlane' \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL=http://127.0.0.1:9 \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN=fake-test-token \
-  "$REAL_SCRIPT" --no-verify-tip --context-window off --runner local --pin-reason "test fixture" --model mini \
+  "$REAL_SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner local --pin-reason "test fixture" --model mini \
   --branch feat/local-lane-lf --prompt-file "$PROMPT" 2>&1)"; EXIT=$?
 assert_eq "2" "$EXIT" "hetero local AUTOPILOT_LANE with LF exits 2"
 assert_contains "$OUT" "contains a newline" "hetero local LF lane error is one line naming the newline"
@@ -464,7 +464,7 @@ OUT="$(cd "$SBX" && env PATH="$TEST_TMP/hetero-roster-bin:$TEST_TMP/hetero-local
   AUTOPILOT_LANE=$'bad\rlane' \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL=http://127.0.0.1:9 \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN=fake-test-token \
-  "$REAL_SCRIPT" --no-verify-tip --context-window off --runner local --pin-reason "test fixture" --model mini \
+  "$REAL_SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner local --pin-reason "test fixture" --model mini \
   --branch feat/local-lane-cr --prompt-file "$PROMPT" 2>&1)"; EXIT=$?
 assert_eq "2" "$EXIT" "hetero local AUTOPILOT_LANE with CR exits 2"
 assert_contains "$OUT" "contains a newline" "hetero local CR lane error is one line naming the newline"
@@ -477,7 +477,7 @@ OUT="$(cd "$SBX" && env PATH="$TEST_TMP/hetero-roster-bin:$TEST_TMP/hetero-local
   AUTOPILOT_LANE='../x' \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL=http://127.0.0.1:9 \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN=fake-test-token \
-  "$REAL_SCRIPT" --no-verify-tip --context-window off --runner local --pin-reason "test fixture" --model mini \
+  "$REAL_SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner local --pin-reason "test fixture" --model mini \
   --worktree-parent "$TEST_TMP/local-wts" \
   --branch feat/local-lane-dotdot --prompt-file "$PROMPT" 2>&1)"; EXIT=$?
 assert_eq "2" "$EXIT" "hetero local AUTOPILOT_LANE=../x exits 2"
@@ -492,7 +492,7 @@ OUT="$(cd "$SBX" && env PATH="$TEST_TMP/hetero-roster-bin:$TEST_TMP/hetero-local
   AUTOPILOT_LANE='a/b' \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL=http://127.0.0.1:9 \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN=fake-test-token \
-  "$REAL_SCRIPT" --no-verify-tip --context-window off --runner local --pin-reason "test fixture" --model mini \
+  "$REAL_SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner local --pin-reason "test fixture" --model mini \
   --worktree-parent "$TEST_TMP/local-wts" \
   --branch feat/local-lane-slash --prompt-file "$PROMPT" 2>&1)"; EXIT=$?
 assert_eq "2" "$EXIT" "hetero local AUTOPILOT_LANE=a/b exits 2"
@@ -506,7 +506,7 @@ OUT="$(cd "$SBX" && env PATH="$TEST_TMP/hetero-roster-bin:$TEST_TMP/hetero-local
   AUTOPILOT_LANE='' \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL=http://127.0.0.1:9 \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN=fake-test-token \
-  "$REAL_SCRIPT" --no-verify-tip --context-window off --runner local --pin-reason "test fixture" --model mini \
+  "$REAL_SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner local --pin-reason "test fixture" --model mini \
   --branch feat/local-lane-empty --prompt-file "$PROMPT" 2>&1)"; EXIT=$?
 assert_eq "2" "$EXIT" "hetero local empty AUTOPILOT_LANE exits 2"
 if git -C "$SBX" rev-parse --verify feat/local-lane-empty >/dev/null 2>&1; then
@@ -527,7 +527,7 @@ OUT="$(cd "$SBX" && env PATH="$TEST_TMP/hetero-roster-bin:$TEST_TMP/hetero-local
   AUTOPILOT_LANE="$GW_LANE" \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL=http://127.0.0.1:9 \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN=fake-test-token \
-  "$REAL_SCRIPT" --no-verify-tip --context-window off --runner local --pin-reason "test fixture" --model mini \
+  "$REAL_SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner local --pin-reason "test fixture" --model mini \
   --worktree-parent "$TEST_TMP/local-wts" \
   --run-id local-gw --branch feat/local-gw --prompt-file "$PROMPT" 2>"$TEST_TMP/local-gw.err")"; EXIT=$?
 [ "$EXIT" -eq 0 ] || printf 'dispatch-hetero diagnostic (local gateway token): %s\n%s\n' "$OUT" "$(cat "$TEST_TMP/local-gw.err" 2>/dev/null)" >&2
@@ -571,7 +571,7 @@ OUT="$(cd "$SBX" && env PATH="$TEST_TMP/hetero-roster-bin:$TEST_TMP/hetero-local
   FAKE_KEY_PROBE="$TEST_TMP/fake-key-gw-absent" \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL=http://127.0.0.1:9 \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN=fake-test-token \
-  "$REAL_SCRIPT" --no-verify-tip --context-window off --runner local --pin-reason "test fixture" --model mini \
+  "$REAL_SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner local --pin-reason "test fixture" --model mini \
   --worktree-parent "$TEST_TMP/local-wts" \
   --run-id local-gw-absent --branch feat/local-gw-absent --prompt-file "$PROMPT" 2>"$TEST_TMP/local-gw-absent.err")"; EXIT=$?
 [ "$EXIT" -eq 0 ] || printf 'dispatch-hetero diagnostic (local gateway absent): %s\n%s\n' "$OUT" "$(cat "$TEST_TMP/local-gw-absent.err" 2>/dev/null)" >&2
@@ -598,7 +598,7 @@ OUT="$(cd "$SBX" && env PATH="$TEST_TMP/hetero-roster-bin:$TEST_TMP/hetero-local
   ANTHROPIC_CUSTOM_HEADERS=$'X-Not-For-Child: hidden' \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL=http://127.0.0.1:9 \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN=fake-test-token \
-  "$REAL_SCRIPT" --no-verify-tip --context-window off --runner cc-shim --pin-reason "test fixture" --sandbox bwrap --endpoint qwen_local --model mini \
+  "$REAL_SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner cc-shim --pin-reason "test fixture" --sandbox bwrap --endpoint qwen_local --model mini \
   --worktree-parent "$TEST_TMP/local-wts" \
   --run-id local-gw-nonlocal --branch feat/local-gw-nonlocal --prompt-file "$PROMPT" 2>"$TEST_TMP/local-gw-nonlocal.err")"; EXIT=$?
 [ "$EXIT" -eq 0 ] || printf 'dispatch-hetero diagnostic (nonlocal gateway): %s\n%s\n' "$OUT" "$(cat "$TEST_TMP/local-gw-nonlocal.err" 2>/dev/null)" >&2
@@ -628,7 +628,7 @@ OUT="$(cd "$SBX" && env AUTOPILOT_DISPATCH_RUNS_DIR="$PACE_RUNS_DIR" \
   AUTOPILOT_PACE_FILE="$REPO_ROOT/scripts/fixtures/pace-select/scarce-codex.json" \
   AUTOPILOT_QUALIFIED_FILE="$TEST_TMP/missing-qualified.json" \
   DISPATCH_QUIET=1 \
-  "$SCRIPT" --no-verify-tip --pace-role implementer --codex-bin "$STUB_CODEX_ARGV" \
+  "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --pace-role implementer --codex-bin "$STUB_CODEX_ARGV" \
   --run-id pace-codex-pick --branch feat/pace-codex-pick --prompt-file "$PROMPT" 2>"$TEST_TMP/pace-codex.err")"; EXIT=$?
 [ "$EXIT" -eq 0 ] || printf 'dispatch-hetero diagnostic (--pace-role codex): out=%s err=%s\n' "$OUT" "$(cat "$TEST_TMP/pace-codex.err" 2>/dev/null)" >&2
 assert_eq "0" "$EXIT" "hetero --pace-role implementer selects codex and exits 0"
@@ -658,7 +658,7 @@ assert_eq "ok" "$PACE_MF_CHECK" "manifest records full selector JSON as engine_c
 # (2) Without --pace-role, manifest has no engine_choice field.
 OUT="$(cd "$SBX" && env AUTOPILOT_DISPATCH_RUNS_DIR="$PACE_RUNS_DIR" \
   DISPATCH_QUIET=1 \
-  "$SCRIPT" --no-verify-tip --runner grok --pin-reason "test fixture" --model grok-4.5 --effort high --grok-bin "$STUB_GROK_ARGV" \
+  "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner grok --pin-reason "test fixture" --model grok-4.5 --effort high --grok-bin "$STUB_GROK_ARGV" \
   --run-id pace-absent --branch feat/pace-absent --prompt-file "$PROMPT" 2>"$TEST_TMP/pace-absent.err")"; EXIT=$?
 assert_eq "0" "$EXIT" "hetero without --pace-role exits 0"
 PACE_ABSENT_CHECK="$(node -e '
@@ -672,7 +672,7 @@ assert_eq "absent" "$PACE_ABSENT_CHECK" "manifest omits engine_choice when --pac
 OUT="$(cd "$SBX" && env AUTOPILOT_DISPATCH_RUNS_DIR="$PACE_RUNS_DIR" \
   AUTOPILOT_PACE_FILE="$REPO_ROOT/scripts/fixtures/pace-select/all-unknown.json" \
   DISPATCH_QUIET=1 \
-  "$SCRIPT" --no-verify-tip --pace-role implementer --runner grok --pin-reason "test fixture" --model grok-4.5 --effort high --grok-bin "$STUB_GROK_ARGV" \
+  "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --pace-role implementer --runner grok --pin-reason "test fixture" --model grok-4.5 --effort high --grok-bin "$STUB_GROK_ARGV" \
   --run-id pace-explicit-runner --branch feat/pace-explicit-runner --prompt-file "$PROMPT" 2>"$TEST_TMP/pace-explicit.err")"; EXIT=$?
 assert_eq "0" "$EXIT" "hetero explicit --runner overrides --pace-role"
 PACE_EXPLICIT_CHECK="$(node -e '
@@ -687,7 +687,7 @@ OUT="$(cd "$SBX" && env AUTOPILOT_DISPATCH_RUNS_DIR="$PACE_RUNS_DIR" \
   AUTOPILOT_PACE_FILE="$REPO_ROOT/scripts/fixtures/pace-select/all-unknown.json" \
   AUTOPILOT_QUALIFIED_FILE="$TEST_TMP/missing-qualified.json" \
   DISPATCH_QUIET=1 \
-  "$SCRIPT" --no-verify-tip --pace-role implementer --agy-bin "$TEST_TMP/nonexistent-agy-bin" --grok-bin "$TEST_TMP/nonexistent-grok-bin" \
+  "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --pace-role implementer --agy-bin "$TEST_TMP/nonexistent-agy-bin" --grok-bin "$TEST_TMP/nonexistent-grok-bin" \
   --run-id pace-unknown-fail --branch feat/pace-unknown-fail --prompt-file "$PROMPT" 2>&1)"; EXIT=$?
 assert_eq "2" "$EXIT" "hetero --pace-role with pace_unknown exits 2 (no silent default)"
 assert_contains "$OUT" '"status": "precondition_failed"' "hetero --pace-role pace_unknown emits precondition_failed"
@@ -699,7 +699,7 @@ OUT="$(cd "$SBX" && env AUTOPILOT_DISPATCH_RUNS_DIR="$PACE_RUNS_DIR" \
   AUTOPILOT_PACE_FILE="$REPO_ROOT/scripts/fixtures/pace-select/all-unknown.json" \
   AUTOPILOT_QUALIFIED_FILE="$TEST_TMP/missing-qualified.json" \
   DISPATCH_QUIET=1 \
-  "$SCRIPT" --no-verify-tip --pace-role implementer --agy-bin "$TEST_TMP/nonexistent-agy-bin" --grok-bin "$STUB_GROK_ARGV" \
+  "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --pace-role implementer --agy-bin "$TEST_TMP/nonexistent-agy-bin" --grok-bin "$STUB_GROK_ARGV" \
   --run-id pace-unknown-keeps-role --branch feat/pace-unknown-keeps-role --prompt-file "$PROMPT" 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT" "hetero --pace-role with usable grok falls back to the default and exits 0 on pace_unknown"
 assert_contains "$OUT" "pace: pace_unknown; using existing dispatch default" "hetero --pace-role stays on the pace path on pace_unknown"
@@ -750,7 +750,7 @@ chmod +x "$HT_GROK_STUB"
 rm -f "$HT_FLEET_LOG" "$HT_ENV_LOG"
 OUT="$(cd "$SBX" && env -u AUTOPILOT_UPSTREAM_TASK_ID FLEET_BIN="$HT_FLEET_STUB" AUTOPILOT_FLEET_TASK="$HT_TASK_ID" \
   AUTOPILOT_DISPATCH_ROLE="worker-lane" AUTOPILOT_DISPATCH_USAGE=off DISPATCH_QUIET=1 \
-  "$SCRIPT" --no-verify-tip --runner grok --pin-reason "test fixture" --model grok-4.5 --effort high --grok-bin "$HT_GROK_STUB" \
+  "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner grok --pin-reason "test fixture" --model grok-4.5 --effort high --grok-bin "$HT_GROK_STUB" \
   --run-id ht-prog-1 --branch feat/ht-prog-1 --prompt-file "$PROMPT" 2>"$TEST_TMP/ht-prog-1.err")"; EXIT=$?
 assert_eq "0" "$EXIT" "hetero progress run exits 0"
 HT_ARGV="$(cat "$HT_FLEET_LOG" 2>/dev/null || true)"
@@ -775,7 +775,7 @@ assert_eq "" "$(cat "$HT_ENV_LOG" 2>/dev/null)" "hetero child env does not carry
 rm -f "$HT_FLEET_LOG"
 OUT="$(cd "$SBX" && env -u AUTOPILOT_FLEET_TASK -u AUTOPILOT_UPSTREAM_TASK_ID AUTOPILOT_DISPATCH_ROLE=probe-fixture FLEET_BIN="$HT_FLEET_STUB" \
   AUTOPILOT_DISPATCH_USAGE=off DISPATCH_QUIET=1 \
-  "$SCRIPT" --no-verify-tip --runner grok --pin-reason "test fixture" --model grok-4.5 --effort high --grok-bin "$HT_GROK_STUB" \
+  "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner grok --pin-reason "test fixture" --model grok-4.5 --effort high --grok-bin "$HT_GROK_STUB" \
   --run-id ht-prog-none --branch feat/ht-prog-none --prompt-file "$PROMPT" 2>"$TEST_TMP/ht-prog-none.err")"; EXIT=$?
 assert_eq "0" "$EXIT" "hetero no-task run exits 0"
 assert_not_contains "$(cat "$HT_FLEET_LOG" 2>/dev/null)" "task " "hetero no-task writes no progress line"
@@ -785,7 +785,7 @@ assert_not_contains "$(cat "$HT_FLEET_LOG" 2>/dev/null)" "task " "hetero no-task
 # the no-fleet case is covered by dispatch-hetero-ctl-no-local-gate, not repeated here.
 OUT="$(cd "$SBX" && env -u AUTOPILOT_FLEET_TASK FLEET_BIN="$HT_FLEET_EXIT3" AUTOPILOT_UPSTREAM_TASK_ID="$HT_TASK_ID" \
   AUTOPILOT_DISPATCH_USAGE=off DISPATCH_QUIET=1 \
-  "$SCRIPT" --no-verify-tip --runner grok --pin-reason "test fixture" --model grok-4.5 --effort high --grok-bin "$HT_GROK_STUB" \
+  "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner grok --pin-reason "test fixture" --model grok-4.5 --effort high --grok-bin "$HT_GROK_STUB" \
   --run-id ht-prog-failsoft --branch feat/ht-prog-failsoft --prompt-file "$PROMPT" 2>"$TEST_TMP/ht-prog-fs.err")"; EXIT=$?
 assert_eq "0" "$EXIT" "hetero fail-soft preserves exit 0 when fleet progress writes fail"
 assert_contains "$OUT" '"run_id": "ht-prog-failsoft"' "hetero fail-soft preserves stdout JSON when fleet progress writes fail"

@@ -91,7 +91,7 @@ STUB
 chmod +x "$STUB"
 
 # Positive: isolation on → source checkout tracked files stay clean.
-OUT="$(cd "$SBX" && timeout 90 "$SCRIPT" --no-verify-tip --runner opencode --model opencode-go/muse-spark-1.3-contributor --branch feat/oc-clean --prompt-file "$PROMPT" --opencode-bin "$STUB" --context-window off 2>&1)"
+OUT="$(cd "$SBX" && timeout 90 "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner opencode --model opencode-go/muse-spark-1.3-contributor --branch feat/oc-clean --prompt-file "$PROMPT" --opencode-bin "$STUB" --context-window off 2>&1)"
 DIRTY="$(git -C "$SBX" status --porcelain | grep -v '^??' || true)"
 assert_eq "" "$DIRTY" "after dispatch, source checkout has no tracked-file porcelain dirt"
 assert_contains "$(cat "$SBX/.opencode/package.json")" '1.18.27' "source pin stays 1.18.27 after isolated dispatch"
@@ -107,7 +107,7 @@ fi
 
 # Negative control: remove the fix → the same fake dirties the source checkout.
 git -C "$SBX" checkout -q -- .opencode/package.json .opencode/package-lock.json
-OUT_NEG="$(cd "$SBX" && AUTOPILOT_OPENCODE_CHECKOUT_PLUGIN_INSTALL=1 timeout 90 "$SCRIPT" --no-verify-tip --runner opencode --model opencode-go/muse-spark-1.3-contributor --branch feat/oc-dirty --prompt-file "$PROMPT" --opencode-bin "$STUB" --context-window off 2>&1)"
+OUT_NEG="$(cd "$SBX" && AUTOPILOT_OPENCODE_CHECKOUT_PLUGIN_INSTALL=1 timeout 90 "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner opencode --model opencode-go/muse-spark-1.3-contributor --branch feat/oc-dirty --prompt-file "$PROMPT" --opencode-bin "$STUB" --context-window off 2>&1)"
 NEG_DIRTY="$(git -C "$SBX" status --porcelain | grep -v '^??' || true)"
 if [ -z "$NEG_DIRTY" ]; then
   fail "negative control: without isolation, source checkout tracked files must be rewritten"

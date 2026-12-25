@@ -123,7 +123,7 @@ dispatch_leaf() {
       AUTOPILOT_ROOT_RUN_ID="$ROOT_RUN_ID" \
       AUTOPILOT_WORKTREE_ROOT_RUN_ID="$ROOT_RUN_ID" \
       AUTOPILOT_DISPATCH_DEPTH=1 \
-      "$DISPATCH" --no-verify-tip \
+      "$DISPATCH" --no-verify-tip --no-verify-reason test-stub-scores-own-output \
         --branch "$branch" \
         --prompt-file "$PROMPT" \
         --runner agy \

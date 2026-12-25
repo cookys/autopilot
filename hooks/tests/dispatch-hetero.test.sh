@@ -4,18 +4,18 @@
 # Split: cases 9 onward live in dispatch-hetero-part2..4.test.sh (parallel; shared fixtures lib/dispatch-hetero-prelude.sh).
 . "$(dirname "$0")/lib/dispatch-hetero-prelude.sh"
 # 1. --help exits 0 and mentions the worktree rail
-HELP_OUT="$("$SCRIPT" --no-verify-tip --help 2>&1)"; HELP_EXIT=$?
+HELP_OUT="$("$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --help 2>&1)"; HELP_EXIT=$?
 assert_eq "0" "$HELP_EXIT" "--help exit code"
 assert_contains "$HELP_OUT" "worktree" "--help mentions worktree"
 assert_contains "$HELP_OUT" "--fleet-task" "--help documents --fleet-task"
 
 # 1b. --fleet-task is a real flag (26-char ULID). A bad value fails in the parser.
-OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --fleet-task NOT-A-ULID --prompt-file "$PROMPT" 2>&1)"; EXIT=$?
+OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --fleet-task NOT-A-ULID --prompt-file "$PROMPT" 2>&1)"; EXIT=$?
 assert_eq "2" "$EXIT" "bad --fleet-task exit code"
 assert_contains "$OUT" '"status": "precondition_failed"' "bad --fleet-task status"
 assert_contains "$OUT" "--fleet-task requires a 26-character ULID" "bad --fleet-task names the ULID rule"
 assert_not_contains "$OUT" "unknown argument: --fleet-task" "bad --fleet-task is not an unknown argument"
-OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --fleet-task 01M8W5372WK7A5Y2MA2RV5CVKW 2>&1)"; EXIT=$?
+OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --fleet-task 01M8W5372WK7A5Y2MA2RV5CVKW 2>&1)"; EXIT=$?
 assert_eq "2" "$EXIT" "accepted --fleet-task still requires --branch and --prompt-file"
 assert_contains "$OUT" "--branch is required" "accepted --fleet-task reaches the branch precondition"
 assert_not_contains "$OUT" "unknown argument" "accepted --fleet-task is not an unknown argument"
@@ -73,18 +73,18 @@ pf_drop_wt() {
 assert_contains "$HELP_OUT" "--allow-merged" "--help documents --allow-merged"
 assert_contains "$HELP_OUT" "--allow-umbrella" "--help documents --allow-umbrella"
 OUT="$(cd "$SBX" && PATH="$PF_BIN:$PATH" AUTOPILOT_FLEET_BIN="$PF_BIN/fleet" FLEET_STUB_MODE=umbrella FLEET_STUB_PARENT="$PF_UMBRELLA" FLEET_STUB_CHILD="$PF_CHILD" \
-  AUTOPILOT_NONCLAUDE_HOME_DENY=0 "$SCRIPT" --no-verify-tip --fleet-task "$PF_UMBRELLA" --branch feat/pf-umbrella --prompt-file "$PROMPT" --agy-bin "$PF_STUB" 2>&1)"; EXIT=$?
+  AUTOPILOT_NONCLAUDE_HOME_DENY=0 "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --fleet-task "$PF_UMBRELLA" --branch feat/pf-umbrella --prompt-file "$PROMPT" --agy-bin "$PF_STUB" 2>&1)"; EXIT=$?
 assert_eq "$EXIT" "0" "task with child dispatches without flag"
 assert_contains "$(pf_json "$OUT")" '"status": "committed"' "task with child reaches a normal result"
 pf_drop_wt "$OUT" feat/pf-umbrella
 
 OUT2="$(cd "$SBX" && PATH="$PF_BIN:$PATH" AUTOPILOT_FLEET_BIN="$PF_BIN/fleet" FLEET_STUB_MODE=umbrella FLEET_STUB_PARENT="$PF_UMBRELLA" FLEET_STUB_CHILD="$PF_CHILD" \
-  AUTOPILOT_STAGE_EVENT_JS="$PF_SE_STUB" "$SCRIPT" --no-verify-tip --fleet-readonly --sandbox bwrap --fleet-task "$PF_UMBRELLA" --branch feat/pf-ro-umbrella --prompt-file "$PROMPT" --agy-bin "$PF_STUB" 2>&1)"
+  AUTOPILOT_STAGE_EVENT_JS="$PF_SE_STUB" "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --fleet-readonly --sandbox bwrap --fleet-task "$PF_UMBRELLA" --branch feat/pf-ro-umbrella --prompt-file "$PROMPT" --agy-bin "$PF_STUB" 2>&1)"
 assert_not_contains "$OUT2" 'umbrella_task' "--fleet-readonly is never refused as umbrella (PM 01M9PG7V95)"
 pf_drop_wt "$OUT2" feat/pf-ro-umbrella
 
 OUT="$(cd "$SBX" && PATH="$PF_BIN:$PATH" AUTOPILOT_FLEET_BIN="$PF_BIN/fleet" FLEET_STUB_MODE=umbrella FLEET_STUB_PARENT="$PF_UMBRELLA" FLEET_STUB_CHILD="$PF_CHILD" \
-  AUTOPILOT_NONCLAUDE_HOME_DENY=0 "$SCRIPT" --no-verify-tip --allow-umbrella --fleet-task "$PF_UMBRELLA" --branch feat/pf-allow-umbrella \
+  AUTOPILOT_NONCLAUDE_HOME_DENY=0 "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --allow-umbrella --fleet-task "$PF_UMBRELLA" --branch feat/pf-allow-umbrella \
   --prompt-file "$PROMPT" --agy-bin "$PF_STUB" 2>&1)"; EXIT=$?
 assert_eq "$EXIT" "0" "--allow-umbrella dispatches an umbrella task"
 assert_contains "$(pf_json "$OUT")" '"status": "committed"' "--allow-umbrella reaches a normal result"
@@ -103,7 +103,7 @@ while IFS= read -r d; do
 done <<EOF
 $(printf '%s\n' "$PATH" | tr ':' '\n')
 EOF
-OUT="$(cd "$SBX" && unset AUTOPILOT_FLEET_BIN FLEET_BIN && PATH="$PF_NOFLEET" FLEET_STUB_MODE=clear AUTOPILOT_NONCLAUDE_HOME_DENY=0 "$SCRIPT" --no-verify-tip \
+OUT="$(cd "$SBX" && unset AUTOPILOT_FLEET_BIN FLEET_BIN && PATH="$PF_NOFLEET" FLEET_STUB_MODE=clear AUTOPILOT_NONCLAUDE_HOME_DENY=0 "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output \
   --fleet-task "$PF_OPEN" --branch feat/pf-nofleet --prompt-file "$PROMPT" --agy-bin "$PF_STUB" 2>&1)"; EXIT=$?
 assert_eq "$EXIT" "0" "missing fleet fails open"
 assert_eq "$(pf_branches feat/pf-nofleet)" "1" "missing fleet still creates the branch"
@@ -111,12 +111,12 @@ pf_drop_wt "$OUT" feat/pf-nofleet
 git -C "$SBX" update-ref -d refs/remotes/origin/develop
 
 # 2. missing --branch → precondition_failed, exit 2
-OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --prompt-file "$PROMPT" 2>&1)"; EXIT=$?
+OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --prompt-file "$PROMPT" 2>&1)"; EXIT=$?
 assert_eq "2" "$EXIT" "missing --branch exit code"
 assert_contains "$OUT" '"status": "precondition_failed"' "missing --branch status"
 
 # 3. missing agy binary → precondition_failed, exit 2
-OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --branch t1 --prompt-file "$PROMPT" --agy-bin /nonexistent-agy 2>&1)"; EXIT=$?
+OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch t1 --prompt-file "$PROMPT" --agy-bin /nonexistent-agy 2>&1)"; EXIT=$?
 assert_eq "2" "$EXIT" "missing binary exit code"
 assert_contains "$OUT" "not found" "missing binary error text"
 
@@ -124,7 +124,7 @@ assert_contains "$OUT" "not found" "missing binary error text"
 # worktree, manifest, or runner effects.
 rm -f "$FOREIGN_D2_MARKER"
 OUT="$(cd "$SBX" && AUTOPILOT_PLATFORM_CAPABILITY_RECEIPT="$FOREIGN_D2_RECEIPT" \
-  "$SCRIPT" --no-verify-tip --runner agy --pin-reason "test fixture" --model "Gemini 3.5 Flash (High)" \
+  "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner agy --pin-reason "test fixture" --model "Gemini 3.5 Flash (High)" \
   --branch feat/foreign-d2 --prompt-file "$PROMPT" --agy-bin "$STUB_FOREIGN_D2" 2>&1)"; EXIT=$?
 assert_eq "2" "$EXIT" "foreign D2 implementer receipt exits as precondition failure"
 assert_contains "$OUT" '"status": "precondition_failed"' "foreign D2 implementer receipt fails closed"
@@ -138,10 +138,10 @@ FOREIGN_D2_WT="$(printf '%s' "$OUT" | grep -o '"worktree": "[^"]*"' | cut -d'"' 
 git -C "$SBX" branch -D feat/foreign-d2 >/dev/null 2>&1 || true
 
 # 3a. bad --runner / --effort → precondition_failed, exit 2 (arg validation, no LLM)
-OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --branch t1 --prompt-file "$PROMPT" --runner bogus --pin-reason "test fixture" --agy-bin "$STUB_OK" 2>&1)"; EXIT=$?
+OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch t1 --prompt-file "$PROMPT" --runner bogus --pin-reason "test fixture" --agy-bin "$STUB_OK" 2>&1)"; EXIT=$?
 assert_eq "2" "$EXIT" "bad --runner exit code"
 assert_contains "$OUT" "runner must be one of" "bad --runner error text"
-OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --branch t1 --prompt-file "$PROMPT" --effort turbo --agy-bin "$STUB_OK" 2>&1)"; EXIT=$?
+OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch t1 --prompt-file "$PROMPT" --effort turbo --agy-bin "$STUB_OK" 2>&1)"; EXIT=$?
 assert_eq "2" "$EXIT" "bad --effort exit code"
 assert_contains "$OUT" "effort must be one of" "bad --effort error text"
 
@@ -173,7 +173,7 @@ lineage_root_of() { # <dispatch stdout> → manifest root_run_id (or a marker st
 }
 
 OUT_ROOT_ONLY="$(cd "$SBX" && AUTOPILOT_ROOT_RUN_ID=lineage-probe-root \
-  "$SCRIPT" --no-verify-tip --branch t-lineage-root-only --prompt-file "$PROMPT" --agy-bin "$STUB_OK" 2>&1)"
+  "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch t-lineage-root-only --prompt-file "$PROMPT" --agy-bin "$STUB_OK" 2>&1)"
 assert_contains "$OUT_ROOT_ONLY" '"status": "committed"' \
   "root-without-parent is supported and must not fail closed"
 assert_neq "$(lineage_root_of "$OUT_ROOT_ONLY")" "lineage-probe-root" \
@@ -181,7 +181,7 @@ assert_neq "$(lineage_root_of "$OUT_ROOT_ONLY")" "lineage-probe-root" \
 
 OUT_BOTH="$(cd "$SBX" && AUTOPILOT_PARENT_RUN_ID=lineage-probe-root \
   AUTOPILOT_ROOT_RUN_ID=lineage-probe-root \
-  "$SCRIPT" --no-verify-tip --branch t-lineage-both --prompt-file "$PROMPT" --agy-bin "$STUB_OK" 2>&1)"
+  "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch t-lineage-both --prompt-file "$PROMPT" --agy-bin "$STUB_OK" 2>&1)"
 assert_contains "$OUT_BOTH" '"status": "committed"' "parent+root dispatches"
 assert_eq "$(lineage_root_of "$OUT_BOTH")" "lineage-probe-root" \
   "PARENT+ROOT sets the lineage root"
@@ -197,7 +197,7 @@ ln -sf "$(command -v node)" "$NODE_ONLY_BIN/node"
 # the codex precondition must fire — proving routing did NOT fall through to agy.
 OUT="$(cd "$SBX" && PATH="$NODE_ONLY_BIN:/usr/bin:/bin" \
   AUTOPILOT_SESSION_MODE_DIR="$EMPTY_SESSION_MODE_DIR" \
-  "$SCRIPT" --no-verify-tip --branch t1 --prompt-file "$PROMPT" \
+  "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch t1 --prompt-file "$PROMPT" \
   --runner auto --pin-reason "test fixture" --model gpt-5.3-codex-spark 2>&1)"; EXIT=$?
 assert_eq "2" "$EXIT" "auto-detect routes gpt-5.3-codex-spark to codex (not agy)"
 assert_contains "$OUT" "codex binary not found" "codex routing does not fall through to agy"
@@ -207,13 +207,13 @@ assert_contains "$OUT" "codex binary not found" "codex routing does not fall thr
 # The Chinese-model gate would refuse these Qwen dispatches first (no Size/Role/Scope), so the seam is set: the runner messages are what is under test.
 OUT="$(cd "$SBX" && PATH="$NODE_ONLY_BIN:/usr/bin:/bin" AUTOPILOT_TEST_CN_GATE_OFF=1 \
   AUTOPILOT_SESSION_MODE_DIR="$EMPTY_SESSION_MODE_DIR" \
-  "$SCRIPT" --no-verify-tip --branch t1 --prompt-file "$PROMPT" \
+  "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch t1 --prompt-file "$PROMPT" \
   --runner auto --pin-reason "test fixture" --model Qwen3.8-Max-Preview 2>&1)"; EXIT=$?
 assert_eq "2" "$EXIT" "auto-detect refuses Qwen3.8-Max-Preview (auto never selects qoderclicn)"
 assert_contains "$OUT" "--runner cc-shim --endpoint" "auto-detect Qwen refusal names cc-shim --endpoint"
 
 # 3d. negative: explicit --runner qoderclicn is known; a missing binary is precondition_failed.
-OUT="$(cd "$SBX" && AUTOPILOT_TEST_CN_GATE_OFF=1 "$SCRIPT" --no-verify-tip --branch feat/qoder-missing --prompt-file "$PROMPT" --runner qoderclicn --pin-reason "test fixture" --qoder-bin "$TEST_TMP/no-such-qoderclicn" --model Qwen3.8-Max-Preview 2>&1)"; EXIT=$?
+OUT="$(cd "$SBX" && AUTOPILOT_TEST_CN_GATE_OFF=1 "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/qoder-missing --prompt-file "$PROMPT" --runner qoderclicn --pin-reason "test fixture" --qoder-bin "$TEST_TMP/no-such-qoderclicn" --model Qwen3.8-Max-Preview 2>&1)"; EXIT=$?
 assert_eq "2" "$EXIT" "missing qoderclicn binary exits 2"
 assert_contains "$OUT" '"status": "precondition_failed"' "missing qoderclicn binary -> precondition_failed"
 assert_contains "$OUT" "qoder binary not found" "missing qoderclicn binary names the precondition"
@@ -227,7 +227,7 @@ mkdir -p "$FIRST_SBX"
 git -C "$FIRST_SBX" init -q -b develop
 git -C "$FIRST_SBX" -c user.email=t@t -c user.name=t commit -q --allow-empty -m base
 [ -e "$FIRST_SBX/.claude" ] && fail "4: precondition — fresh sandbox starts without .claude/" || __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1))
-OUT="$(cd "$FIRST_SBX" && "$SCRIPT" --no-verify-tip --branch feat/first --prompt-file "$PROMPT" --agy-bin "$STUB_OK" 2>&1)"; EXIT=$?
+OUT="$(cd "$FIRST_SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/first --prompt-file "$PROMPT" --agy-bin "$STUB_OK" 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT" "4: first placement in a sandbox without .claude/ exits 0"
 assert_contains "$OUT" '"status": "committed"' "4: first placement is committed, not main_checkout_mutated"
 assert_eq "" "$(git -C "$FIRST_SBX" status --porcelain)" "4: first placement leaves the sandbox porcelain clean"
@@ -235,7 +235,7 @@ DIRECT_AUTHORITY_BEFORE="$(
   git -C "$SBX" for-each-ref --format='%(refname)' refs/autopilot/lifecycle-roots/ \
     | wc -l
 )"
-OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --branch feat/smoke --prompt-file "$PROMPT" --agy-bin "$STUB_OK" 2>&1)"; EXIT=$?
+OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/smoke --prompt-file "$PROMPT" --agy-bin "$STUB_OK" 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT" "committed path exit code"
 assert_contains "$OUT" '"status": "committed"' "committed status"
 assert_contains "$OUT" '"files_changed": 1' "committed diff stat"
@@ -281,7 +281,7 @@ git -C "$SBX" worktree add -q -b hetero/managed-retained \
 OUT="$(cd "$SBX" && env AUTOPILOT_PARENT_RUN_ID=foreman-managed \
   AUTOPILOT_ROOT_RUN_ID=foreman-managed \
   AUTOPILOT_WORKTREE_ROOT_RUN_ID="$MANAGED_ROOT" AUTOPILOT_DISPATCH_DEPTH=1 \
-  "$SCRIPT" --no-verify-tip --branch hetero/managed-smoke --prompt-file "$PROMPT" \
+  "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch hetero/managed-smoke --prompt-file "$PROMPT" \
   --agy-bin "$STUB_OK" 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT" "managed committed path exit code"
 assert_contains "$OUT" '"worktree": null' \
@@ -329,7 +329,7 @@ OUT="$(cd "$SBX" && DISPATCH_DETACH=0 \
   AUTOPILOT_PARENT_RUN_ID=controller-parent \
   AUTOPILOT_ROOT_RUN_ID="$CONTROLLER_FILTER_ROOT" \
   AUTOPILOT_WORKTREE_ROOT_RUN_ID="$CONTROLLER_FILTER_ROOT" \
-  "$SCRIPT" --no-verify-tip --branch hetero/controller-filter --prompt-file "$PROMPT" \
+  "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch hetero/controller-filter --prompt-file "$PROMPT" \
   --agy-bin "$STUB_OK" 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT" "controller Work Order does not block child runner admission"
 assert_contains "$OUT" '"status": "committed"' \
@@ -349,7 +349,7 @@ printf '%s' '{"response":"partial-envelope-marker-7f3a"'
 EOF
 chmod +x "$STUB_BAD_ENVELOPE"
 make_agy_stub_versioned "$STUB_BAD_ENVELOPE"
-OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --runner agy --pin-reason "test fixture" --model "Gemini 3.5 Flash (High)" \
+OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner agy --pin-reason "test fixture" --model "Gemini 3.5 Flash (High)" \
   --branch feat/bad-envelope --prompt-file "$PROMPT" --agy-bin "$STUB_BAD_ENVELOPE" 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT" "malformed agy envelope with a clean commit exits 0 (status from artifacts)"
 assert_contains "$OUT" '"status": "committed"' "malformed agy envelope no longer converts a landed commit into failure"
@@ -363,7 +363,7 @@ STUB_BAD_ENVELOPE_NOEDIT="$TEST_TMP/agy-bad-envelope-noedit"
 printf '#!/usr/bin/env bash\nprintf %%s "{\"response\":"\n' > "$STUB_BAD_ENVELOPE_NOEDIT"
 chmod +x "$STUB_BAD_ENVELOPE_NOEDIT"
 make_agy_stub_versioned "$STUB_BAD_ENVELOPE_NOEDIT"
-OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --runner agy --pin-reason "test fixture" --model "Gemini 3.5 Flash (High)" \
+OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner agy --pin-reason "test fixture" --model "Gemini 3.5 Flash (High)" \
   --branch feat/bad-envelope-noedit --prompt-file "$PROMPT" --agy-bin "$STUB_BAD_ENVELOPE_NOEDIT" 2>&1)"
 assert_contains "$OUT" '"status": "no_op"' "malformed envelope + no edits → no_op (artifact truth), not failure"
 
@@ -378,7 +378,7 @@ exit 77
 EOF
 chmod +x "$STUB_NONZERO_ENVELOPE"
 make_agy_stub_versioned "$STUB_NONZERO_ENVELOPE"
-OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --runner agy --pin-reason "test fixture" --model "Gemini 3.5 Flash (High)" \
+OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner agy --pin-reason "test fixture" --model "Gemini 3.5 Flash (High)" \
   --branch feat/nonzero-envelope --prompt-file "$PROMPT" --agy-bin "$STUB_NONZERO_ENVELOPE" 2>&1)"; EXIT=$?
 assert_eq "1" "$EXIT" "nonzero agy exit after valid-looking envelope fails closed"
 assert_contains "$OUT" '"status": "failure"' "nonzero agy exit is never committed success"
@@ -388,7 +388,7 @@ git -C "$SBX" worktree remove --force "$NONZERO_ENVELOPE_WT" >/dev/null 2>&1 || 
 
 # 4c. Explicit managed identity is exact input, never lossy-sanitized.
 OUT="$(cd "$SBX" && env AUTOPILOT_WORKTREE_ROOT_RUN_ID='bad/root' \
-  "$SCRIPT" --no-verify-tip --branch hetero/invalid-managed-root --prompt-file "$PROMPT" \
+  "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch hetero/invalid-managed-root --prompt-file "$PROMPT" \
   --agy-bin "$STUB_OK" 2>&1)"; EXIT=$?
 assert_eq "2" "$EXIT" "invalid explicit managed root fails before dispatch"
 assert_contains "$OUT" "AUTOPILOT_WORKTREE_ROOT_RUN_ID must match" \
@@ -418,7 +418,7 @@ git -c user.email=t@t -c user.name=t commit -q -m "round1"
 "$AGY_FIXTURE_HELPER" "round1"
 EOF
 chmod +x "$STUB_ROUND1"; make_agy_stub_versioned "$STUB_ROUND1"
-OUT="$(cd "$CONT_BASE" && "$SCRIPT" --no-verify-tip --branch feat/cont --prompt-file "$PROMPT" --agy-bin "$STUB_ROUND1" 2>&1)"; EXIT=$?
+OUT="$(cd "$CONT_BASE" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/cont --prompt-file "$PROMPT" --agy-bin "$STUB_ROUND1" 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT" "5a: round 1 (creates feat/cont) exits 0"
 assert_contains "$OUT" '"status": "committed"' "5a: round 1 committed"
 CONT_TIP1="$(git -C "$CONT_BASE" rev-parse feat/cont)"
@@ -435,7 +435,7 @@ git -c user.email=t@t -c user.name=t commit -q -m "round2"
 EOF
 chmod +x "$STUB_ROUND2"; make_agy_stub_versioned "$STUB_ROUND2"
 CONT_WT_COUNT_BEFORE="$(git -C "$CONT_BASE" worktree list --porcelain | awk '/^worktree / { c += 1 } END { print c + 0 }')"
-OUT="$(cd "$CONT_BASE" && env AUTOPILOT_HETERO_REUSE_BRANCH=1 "$SCRIPT" --no-verify-tip --branch feat/cont --prompt-file "$PROMPT" --agy-bin "$STUB_ROUND2" 2>&1)"; EXIT=$?
+OUT="$(cd "$CONT_BASE" && env AUTOPILOT_HETERO_REUSE_BRANCH=1 "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/cont --prompt-file "$PROMPT" --agy-bin "$STUB_ROUND2" 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT" "5a: continuation onto an existing branch exits 0 (refusal lifted)"
 assert_contains "$OUT" '"status": "committed"' "5a: continuation committed"
 CONT_TIP2="$(git -C "$CONT_BASE" rev-parse feat/cont)"
@@ -462,7 +462,7 @@ echo leftover > unstaged.txt
 EOF
 chmod +x "$STUB_DIRTY"
 make_agy_stub_versioned "$STUB_DIRTY"
-OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --branch feat/dirty --prompt-file "$PROMPT" --agy-bin "$STUB_DIRTY" 2>&1)"; EXIT=$?
+OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/dirty --prompt-file "$PROMPT" --agy-bin "$STUB_DIRTY" 2>&1)"; EXIT=$?
 assert_eq "1" "$EXIT" "dirty path exit code"
 assert_contains "$OUT" '"status": "dirty"' "dirty status"
 DIRTY_WT="$(printf '%s' "$OUT" | grep -o '"worktree": "[^"]*"' | cut -d'"' -f4)"
@@ -472,7 +472,7 @@ assert_eq "" "$(git -C "$SBX" status --porcelain)" "sandbox porcelain stays clea
 git -C "$SBX" worktree remove --force "$DIRTY_WT" >/dev/null 2>&1 || true
 
 # 5c. --keep-worktree is a bounded lease, never an ownerless boolean.
-OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --branch feat/bare-keep --prompt-file "$PROMPT" \
+OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/bare-keep --prompt-file "$PROMPT" \
   --agy-bin "$STUB_OK" --keep-worktree 2>&1)"; EXIT=$?
 assert_eq "2" "$EXIT" "bare keep-worktree rejects before runner spend"
 assert_contains "$OUT" '"status": "precondition_failed"' \
@@ -486,7 +486,7 @@ assert_contains "$OUT" 'requires --retain-until' \
 BARE_KEEP_ERR="$(printf '%s\n' "$OUT" | grep '^{' | tail -n 1 | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{process.stdout.write(JSON.parse(s).error||"")})')"
 assert_eq "$(printf '%s' "$BARE_KEEP_ERR" | awk -F'; ' '{print NF-1}')" "2" \
   "bare keep-worktree joins every missing lease field with '; '"
-OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --branch feat/keep-past --prompt-file "$PROMPT" \
+OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/keep-past --prompt-file "$PROMPT" \
   --agy-bin "$STUB_OK" --keep-worktree --retain-until 1 2>&1)"; EXIT=$?
 assert_eq "2" "$EXIT" "past retain-until with missing owner and reason rejects"
 PAST_KEEP_ERR="$(printf '%s\n' "$OUT" | grep '^{' | tail -n 1 | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{process.stdout.write(JSON.parse(s).error||"")})')"
@@ -499,7 +499,7 @@ assert_eq "0" "$(git -C "$SBX" branch --list feat/bare-keep | wc -l | tr -d ' ')
   "bare keep-worktree creates no branch"
 
 # A partial lease must still emit parseable JSON on the precondition path.
-OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --branch feat/partial-lease --prompt-file "$PROMPT" \
+OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/partial-lease --prompt-file "$PROMPT" \
   --agy-bin "$STUB_OK" --keep-worktree --retain-owner test-campaign \
   --retain-reason integration-test 2>&1)"; EXIT=$?
 assert_eq "2" "$EXIT" "partial keep lease rejects before runner spend"
@@ -509,7 +509,7 @@ assert_eq "null" "$(node -e \
   "$PARTIAL_JSON")" "partial keep lease emits parseable null retention metadata"
 
 # 5d. a valid keep lease keeps the worktree and reports its path.
-OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --branch feat/keep --prompt-file "$PROMPT" \
+OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/keep --prompt-file "$PROMPT" \
   --agy-bin "$STUB_OK" --keep-worktree --retain-owner test-campaign \
   --retain-reason integration-test --retain-until "$RETAIN_UNTIL" 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT" "keep-worktree exit code"
@@ -556,7 +556,7 @@ EOF
 chmod +x "$STUB_GROK_REUSE"
 GROK_ROOT="campaign-v1-grok-reuse"
 OUT="$(cd "$SBX" && env AUTOPILOT_WORKTREE_ROOT_RUN_ID="$GROK_ROOT" \
-  GROK_REUSE_CAPTURE="$GROK_REUSE_CAPTURE" "$SCRIPT" --no-verify-tip \
+  GROK_REUSE_CAPTURE="$GROK_REUSE_CAPTURE" "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output \
   --runner grok --pin-reason "test fixture" --model grok-4.5 --grok-bin "$STUB_GROK_REUSE" \
   --branch feat/grok-reuse --prompt-file "$PROMPT" --keep-worktree \
   --retain-owner "$GROK_ROOT" --retain-reason repair-lineage \
@@ -598,14 +598,14 @@ assert_contains "$OUT" '"worktree_reused": false' \
 # Another same-root leaf must count an unexpired retained lease as occupied and
 # must not reclaim the campaign checkout after its lifetime lock is released.
 OUT_LEASE_PROBE="$(cd "$SBX" && env AUTOPILOT_WORKTREE_ROOT_RUN_ID="$GROK_ROOT" \
-  "$SCRIPT" --no-verify-tip --branch feat/grok-lease-budget-probe --prompt-file "$PROMPT" \
+  "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/grok-lease-budget-probe --prompt-file "$PROMPT" \
   --agy-bin "$STUB_OK" 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT" "same-root admission with one retained lease stays within budget"
 assert_file_exists "$GROK_REUSE_WT/grok-lineage.txt" \
   "same-root budget reconciliation preserves the unexpired retained lease"
 
 OUT_REPAIR="$(cd "$SBX" && env AUTOPILOT_WORKTREE_ROOT_RUN_ID="$GROK_ROOT" \
-  GROK_REUSE_CAPTURE="$GROK_REUSE_CAPTURE" "$SCRIPT" --no-verify-tip \
+  GROK_REUSE_CAPTURE="$GROK_REUSE_CAPTURE" "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output \
   --runner grok --pin-reason "test fixture" --model grok-4.5 --grok-bin "$STUB_GROK_REUSE" \
   --branch feat/grok-reuse --base "$GROK_REUSE_COMMIT" --prompt-file "$PROMPT" \
   --keep-worktree --reuse-worktree "$GROK_REUSE_WT" \
@@ -634,7 +634,7 @@ repair:$GROK_REUSE_SESSION" "$(cat "$GROK_REUSE_CAPTURE")" \
 # the runner can mutate it.
 GROK_CAPTURE_LINES_BEFORE="$(wc -l < "$GROK_REUSE_CAPTURE" | tr -d ' ')"
 OUT_INSTANCE_MISMATCH="$(cd "$SBX" && env AUTOPILOT_WORKTREE_ROOT_RUN_ID="$GROK_ROOT" \
-  GROK_REUSE_CAPTURE="$GROK_REUSE_CAPTURE" "$SCRIPT" --no-verify-tip \
+  GROK_REUSE_CAPTURE="$GROK_REUSE_CAPTURE" "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output \
   --runner grok --pin-reason "test fixture" --model grok-4.5 --grok-bin "$STUB_GROK_REUSE" \
   --branch feat/grok-reuse --base "$(git -C "$GROK_REUSE_WT" rev-parse HEAD)" \
   --prompt-file "$PROMPT" --keep-worktree --reuse-worktree "$GROK_REUSE_WT" \
@@ -659,7 +659,7 @@ flock -x "$TEST_REUSE_LOCK_FD"
   exec {TEST_REUSE_LOCK_FD}>&-
   cd "$SBX"
   env AUTOPILOT_WORKTREE_ROOT_RUN_ID="$GROK_ROOT" \
-    GROK_REUSE_CAPTURE="$GROK_REUSE_CAPTURE" "$SCRIPT" --no-verify-tip \
+    GROK_REUSE_CAPTURE="$GROK_REUSE_CAPTURE" "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output \
     --runner grok --pin-reason "test fixture" --model grok-4.5 --grok-bin "$STUB_GROK_REUSE" \
     --branch feat/grok-reuse --base "$LOCKED_BASE" --prompt-file "$PROMPT" \
     --keep-worktree --reuse-worktree "$GROK_REUSE_WT" \
@@ -687,7 +687,7 @@ assert_eq "$GROK_CAPTURE_LINES_BEFORE" \
 touch "$GROK_REUSE_WT/uncommitted-user-data.txt"
 GROK_CAPTURE_LINES_BEFORE="$(wc -l < "$GROK_REUSE_CAPTURE" | tr -d ' ')"
 OUT_DIRTY_REUSE="$(cd "$SBX" && env AUTOPILOT_WORKTREE_ROOT_RUN_ID="$GROK_ROOT" \
-  GROK_REUSE_CAPTURE="$GROK_REUSE_CAPTURE" "$SCRIPT" --no-verify-tip \
+  GROK_REUSE_CAPTURE="$GROK_REUSE_CAPTURE" "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output \
   --runner grok --pin-reason "test fixture" --model grok-4.5 --grok-bin "$STUB_GROK_REUSE" \
   --branch feat/grok-reuse --base "$(git -C "$GROK_REUSE_WT" rev-parse HEAD)" \
   --prompt-file "$PROMPT" --keep-worktree --reuse-worktree "$GROK_REUSE_WT" \
@@ -727,7 +727,7 @@ OUT="$( (
   cd "$SBX"
   CODEX_HOME="$CODEX_CONTROLLER_HOME" CONTROLLER_CODEX_HOME="$CODEX_CONTROLLER_HOME" \
     CODEX_ISOLATION_LOG="$CODEX_ISOLATION_LOG" CODEX_THREAD_ID=controller-thread \
-    PATH="$TEST_TMP:$PATH" "$SCRIPT" --no-verify-tip --branch feat/codex-no-commit --prompt-file "$PROMPT" --runner codex --pin-reason "test fixture" --model gpt-5.3-codex-spark
+    PATH="$TEST_TMP:$PATH" "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/codex-no-commit --prompt-file "$PROMPT" --runner codex --pin-reason "test fixture" --model gpt-5.3-codex-spark
 ) 2>&1 )"; EXIT=$?
 assert_eq "0" "$EXIT" "codex wrapper-commit exit code"
 assert_contains "$OUT" '"status": "committed"' "codex wrapper-commit status"
@@ -742,7 +742,7 @@ OUT="$( (
   CODEX_HOME="$CODEX_CONTROLLER_HOME" CONTROLLER_CODEX_HOME="$CODEX_CONTROLLER_HOME" \
     CODEX_ISOLATION_LOG="$TEST_TMP/codex-isolation-ft.log" CODEX_THREAD_ID=controller-thread \
     AUTOPILOT_FLEET_TASK=01ARZ3NDEKTSV4RRFFQ69G5FAV \
-    PATH="$TEST_TMP:$PATH" "$SCRIPT" --no-verify-tip --fleet-task "$FT_CLI" \
+    PATH="$TEST_TMP:$PATH" "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --fleet-task "$FT_CLI" \
     --codex-bin "$STUB_CODEX_NOTES" \
     --branch feat/codex-fleet-task --prompt-file "$PROMPT" --runner codex --pin-reason "test fixture" --model gpt-5.3-codex-spark
 ) 2>&1 )"; EXIT=$?
@@ -755,7 +755,7 @@ OUT="$( (
   env -u AUTOPILOT_FLEET_TASK -u AUTOPILOT_UPSTREAM_TASK_ID AUTOPILOT_PARENT_RUN_ID=wrapper-no-task \
     CODEX_HOME="$CODEX_CONTROLLER_HOME" CONTROLLER_CODEX_HOME="$CODEX_CONTROLLER_HOME" \
     CODEX_ISOLATION_LOG="$TEST_TMP/codex-isolation-notask.log" CODEX_THREAD_ID=controller-thread \
-    PATH="$TEST_TMP:$PATH" "$SCRIPT" --no-verify-tip \
+    PATH="$TEST_TMP:$PATH" "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output \
     --branch feat/codex-no-fleet-task --prompt-file "$PROMPT" --runner codex --pin-reason "test fixture" --model gpt-5.3-codex-spark
 ) 2>&1 )"; EXIT=$?
 assert_eq "0" "$EXIT" "wrapper commit with no Fleet-Task id exits 0"
@@ -775,7 +775,7 @@ for pair in "feat/codex-fill-a:$FILL_F1" "feat/codex-fill-b:$FILL_F2"; do
     env -u AUTOPILOT_FLEET_TASK -u AUTOPILOT_UPSTREAM_TASK_ID AUTOPILOT_PARENT_RUN_ID="wrapper-fill-$FILL_WANT" \
       CODEX_HOME="$CODEX_CONTROLLER_HOME" CONTROLLER_CODEX_HOME="$CODEX_CONTROLLER_HOME" \
       CODEX_ISOLATION_LOG="$TEST_TMP/codex-isolation-fill.log" CODEX_THREAD_ID=controller-thread \
-      PATH="$TEST_TMP:$PATH" "$SCRIPT" --no-verify-tip --fill-file "$TEST_TMP/fill-brief.txt" \
+      PATH="$TEST_TMP:$PATH" "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --fill-file "$TEST_TMP/fill-brief.txt" \
       --codex-bin "$STUB_CODEX_NOTES" \
       --branch "$FILL_BR" --prompt-file "$PROMPT" --runner codex --pin-reason "test fixture" --model gpt-5.3-codex-spark
   ) 2>&1 )"; EXIT=$?
@@ -791,7 +791,7 @@ mkdir -p "$AUTHOR_ONLY_HOME"
 OUT="$( (
   cd "$SBX"
   env HOME="$AUTHOR_ONLY_HOME" GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t PATH="$TEST_TMP:$PATH" \
-    "$SCRIPT" --no-verify-tip --branch feat/codex-author-only --prompt-file "$PROMPT" --runner codex --pin-reason "test fixture" --model gpt-5.3-codex-spark
+    "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/codex-author-only --prompt-file "$PROMPT" --runner codex --pin-reason "test fixture" --model gpt-5.3-codex-spark
 ) 2>&1 )"; EXIT=$?
 assert_eq "0" "$EXIT" "codex wrapper-commit with author-only env exit code"
 assert_contains "$OUT" '"status": "committed"' "codex author-only wrapper-commit status"
@@ -806,7 +806,7 @@ OUT="$( (
   cd "$NOID_SBX"
   env -u GIT_AUTHOR_NAME -u GIT_AUTHOR_EMAIL -u GIT_COMMITTER_NAME -u GIT_COMMITTER_EMAIL -u XDG_CONFIG_HOME -u EMAIL \
     HOME="$NOID_HOME" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 PATH="$TEST_TMP:$PATH" \
-    "$SCRIPT" --no-verify-tip --branch feat/codex-noid --prompt-file "$PROMPT" --runner codex --pin-reason "test fixture" --model gpt-5.3-codex-spark
+    "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/codex-noid --prompt-file "$PROMPT" --runner codex --pin-reason "test fixture" --model gpt-5.3-codex-spark
 ) 2>&1 )"
 assert_not_contains "$(git -C "$NOID_SBX" log --all --format='%ae %an' 2>/dev/null)" "placeholder-id" "5g2: no wrapper commit carries the placeholder identity"
 assert_not_contains "$(git -C "$NOID_SBX" log --all --format='%an' 2>/dev/null)" "Autopilot" "5g2: no wrapper commit carries the Autopilot placeholder name"
@@ -817,7 +817,7 @@ git -C "$SRCID_SBX" init -q -b develop
 git -C "$SRCID_SBX" config user.name "Real Person"; git -C "$SRCID_SBX" config user.email real@example.org
 git -C "$SRCID_SBX" commit -q --allow-empty -m base
 ( cd "$SRCID_SBX" && env HOME="$NOID_HOME" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 PATH="$TEST_TMP:$PATH" \
-    "$SCRIPT" --no-verify-tip --branch feat/codex-srcid --prompt-file "$PROMPT" --runner codex --pin-reason "test fixture" --model gpt-5.3-codex-spark ) >/dev/null 2>&1
+    "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/codex-srcid --prompt-file "$PROMPT" --runner codex --pin-reason "test fixture" --model gpt-5.3-codex-spark ) >/dev/null 2>&1
 assert_eq "real@example.org" "$(git -C "$SRCID_SBX" log -1 --pretty=%ae feat/codex-srcid 2>/dev/null)" "5g3: wrapper commit author is the source repo user.email"
 
 # 5g4. identity DRIFT: the worker rewrites the shared git config mid-run; the wrapper commit must carry
@@ -840,7 +840,7 @@ git -C "$DRIFT_SBX" commit -q --allow-empty -m base
 # The default non-Claude sandbox mounts .git read-only, so the worker could not drift; switch it (and the
 # bwrap sandbox) off so the stub really rewrites the shared config (negative control: red on the pre-fix script).
 ( cd "$DRIFT_SBX" && env AUTOPILOT_NONCLAUDE_HOME_DENY=0 HOME="$NOID_HOME" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 PATH="$TEST_TMP:$PATH" \
-    "$SCRIPT" --no-verify-tip --sandbox off --fleet-task 01M9DF3QS69B64GQE0WWXFEM33 --branch feat/codex-drift --prompt-file "$PROMPT" --runner codex --pin-reason "test fixture" --model gpt-5.3-codex-spark --codex-bin "$DRIFT_STUB" ) >/dev/null 2>&1
+    "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --sandbox off --fleet-task 01M9DF3QS69B64GQE0WWXFEM33 --branch feat/codex-drift --prompt-file "$PROMPT" --runner codex --pin-reason "test fixture" --model gpt-5.3-codex-spark --codex-bin "$DRIFT_STUB" ) >/dev/null 2>&1
 assert_eq "real@example.org" "$(git -C "$DRIFT_SBX" log -1 --pretty=%ae feat/codex-drift 2>/dev/null)" "5g4: drifted git config does not leak into the wrapper commit author"
 assert_eq "real@example.org" "$(git -C "$DRIFT_SBX" config user.email)" "5g4: source identity restored after drift"
 
@@ -857,7 +857,7 @@ esac
 touch should_not_run.txt
 OLDEOF
 chmod +x "$STUB_CODEX_OLD"
-OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --branch feat/codex-old --prompt-file "$PROMPT" --runner codex --pin-reason "test fixture" --model gpt-5.3-codex-spark --codex-bin "$STUB_CODEX_OLD" 2>&1)"; EXIT=$?
+OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/codex-old --prompt-file "$PROMPT" --runner codex --pin-reason "test fixture" --model gpt-5.3-codex-spark --codex-bin "$STUB_CODEX_OLD" 2>&1)"; EXIT=$?
 assert_eq "2" "$EXIT" "stale codex → precondition_failed exit 2 (not question_suspected)"
 assert_contains "$OUT" '"status": "precondition_failed"' "stale codex status precondition_failed"
 assert_contains "$OUT" 'does not support --dangerously-bypass-hook-trust' "stale codex error names the missing flag"
@@ -869,18 +869,18 @@ assert_file_absent "$SBX/should_not_run.txt" "stale codex never actually dispatc
 # worker's post-`cd $WT` exec would miss it.
 OUT="$( (
   cd "$SBX"
-  "$SCRIPT" --no-verify-tip --branch feat/codex-relbin --prompt-file "$PROMPT" --runner codex --pin-reason "test fixture" --model gpt-5.3-codex-spark --codex-bin ../codex
+  "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/codex-relbin --prompt-file "$PROMPT" --runner codex --pin-reason "test fixture" --model gpt-5.3-codex-spark --codex-bin ../codex
 ) 2>&1 )"; EXIT=$?
 assert_eq "0" "$EXIT" "relative --codex-bin absolutized → committed exit 0"
 assert_contains "$OUT" '"status": "committed"' "relative --codex-bin wrapper-commit status"
 
 # 5j. unresolvable path-form --codex-bin must fail closed (NOT silently become /<basename>) — R2
-OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --branch feat/codex-badbin --prompt-file "$PROMPT" --runner codex --pin-reason "test fixture" --model gpt-5.3-codex-spark --codex-bin nonexistent-dir/codex 2>&1)"; EXIT=$?
+OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/codex-badbin --prompt-file "$PROMPT" --runner codex --pin-reason "test fixture" --model gpt-5.3-codex-spark --codex-bin nonexistent-dir/codex 2>&1)"; EXIT=$?
 assert_eq "2" "$EXIT" "unresolvable --codex-bin dir → precondition exit 2"
 assert_contains "$OUT" 'not resolvable' "unresolvable --codex-bin names the path"
 
 # 6 (case c). no_op path: stub exits 0 with no commit → exit 1, status no_op, worktree KEPT
-OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --branch feat/empty --prompt-file "$PROMPT" --agy-bin "$STUB_NOOP" 2>&1)"; EXIT=$?
+OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/empty --prompt-file "$PROMPT" --agy-bin "$STUB_NOOP" 2>&1)"; EXIT=$?
 assert_eq "1" "$EXIT" "no_op exit code"
 assert_contains "$OUT" '"status": "no_op"' "no_op status (exit 0, no commit)"
 KEPT_WT="$(printf '%s' "$OUT" | grep -o '"worktree": "[^"]*"' | cut -d'"' -f4)"
@@ -890,7 +890,7 @@ assert_retention_record "$KEPT_WT" no_op 72 "R1 no_op keep"
 git -C "$SBX" worktree remove --force "$KEPT_WT" >/dev/null 2>&1 || true
 
 # 7 (case d). question_suspected: stub exits non-zero (proxy for timeout/stall) with no commit
-OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --branch feat/question --prompt-file "$PROMPT" --agy-bin "$STUB_QUESTION" 2>&1)"; EXIT=$?
+OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/question --prompt-file "$PROMPT" --agy-bin "$STUB_QUESTION" 2>&1)"; EXIT=$?
 assert_eq "1" "$EXIT" "question_suspected exit code"
 assert_contains "$OUT" '"status": "question_suspected"' "question_suspected status (non-zero exit, no commit)"
 assert_contains "$OUT" "clarifying question" "question_suspected error hints at the cause"
@@ -900,7 +900,7 @@ assert_retention_record "$Q_WT" question_suspected 72 "R1 question_suspected kee
 git -C "$SBX" worktree remove --force "$Q_WT" >/dev/null 2>&1 || true
 
 # 8 (case b). failure: stub commits cleanly but exits non-zero → NOT scored success (KR1)
-OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --branch feat/failcommit --prompt-file "$PROMPT" --agy-bin "$STUB_FAIL_COMMIT" 2>&1)"; EXIT=$?
+OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/failcommit --prompt-file "$PROMPT" --agy-bin "$STUB_FAIL_COMMIT" 2>&1)"; EXIT=$?
 assert_eq "1" "$EXIT" "failure (clean commit + non-zero exit) exit code"
 assert_contains "$OUT" '"status": "failure"' "failure status"
 assert_not_contains "$OUT" '"status": "committed"' "non-zero exit with clean commit is NEVER committed/success"
@@ -911,7 +911,7 @@ R1_SCAN="$(cd "$SBX" && "$REPO_ROOT/scripts/reap-dispatch-worktrees.sh" scan --r
 assert_not_contains "$R1_SCAN" 'invalid_schema_2_marker' "R1 scan: stamped marker is not classed malformed"
 assert_contains "$R1_SCAN" "$F_WT" "R1 scan: stamped leaf is still seen"
 # residue.lease_hours is honoured (env tier of the shared resolver)
-OUT="$(cd "$SBX" && AUTOPILOT_RESIDUE_LEASE_HOURS=5 "$SCRIPT" --no-verify-tip --branch feat/failcommit5 --prompt-file "$PROMPT" --agy-bin "$STUB_FAIL_COMMIT" 2>&1)"; EXIT=$?
+OUT="$(cd "$SBX" && AUTOPILOT_RESIDUE_LEASE_HOURS=5 "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/failcommit5 --prompt-file "$PROMPT" --agy-bin "$STUB_FAIL_COMMIT" 2>&1)"; EXIT=$?
 F5_WT="$(printf '%s' "$OUT" | grep -o '"worktree": "[^"]*"' | cut -d'"' -f4)"
 assert_retention_record "$F5_WT" failure 5 "R1 residue.lease_hours=5 honoured"
 git -C "$SBX" worktree remove --force "$F5_WT" >/dev/null 2>&1 || true

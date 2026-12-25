@@ -4402,7 +4402,7 @@ test('01MAKJRRJ4GY3V1K0XDS49SZ5S 誤擋三: status-only /proc reads are allowed,
 test('01MAKJRRJ4GY3V1K0XDS49SZ5S 誤擋三 MUTANT: removing the status-only skip re-denies ls; loosening it to every /proc word re-allows content reads', () => {
   const { spawnSync } = require('node:child_process');
   const src = fs.readFileSync(path.join(__dirname, 'claude-home-read-guard.js'), 'utf8');
-  const anchor = '        if (!forceComposed && procLinkStatusOnly(cmd, ws.slice(1), arg) && outputOnlyFiltered(parts, si)) continue;';
+  const anchor = '        if (!forceComposed && procLinkStatusOnly(cmd, procLinks || ws.slice(1), arg) && outputOnlyFiltered(parts, si)) continue;';
   assert.ok(src.includes(anchor), 'proc status-only skip missing');
   const pid = String(process.pid);
   const cfgDir = fs.realpathSync(process.cwd()) + '/.' + 'claude';
@@ -4763,4 +4763,64 @@ test('01MAKJRRJ4GY3V1K0XDS49SZ5S: wide workspace globs and <home>/*/bin are judg
   } finally {
     for (const h of [H, linked]) fs.rmSync(h, { recursive: true, force: true });
   }
+});
+
+// readlink 與 stat 同一套判法：只看行程的 cwd、exe、fd 指到哪裡就放，輸出再交給別的命令照擋。
+test('01MAKJRRJ4GY3V1K0XDS49SZ5S 誤擋三: readlink on /proc links is judged like stat', (t) => {
+  const P = '/proc/4242';
+  const cfg = path.join(operator, '.claude');
+  const links = new Map([['cwd', cfg], ['exe', `${cfg}/settings.json`], ['fd/3', `${cfg}/settings.json`], ['environ', `${cfg}/settings.json`]].map(([k, v]) => [`${P}/${k}`, v]));
+  const realLstat = fs.lstatSync;
+  const realReadlink = fs.readlinkSync;
+  const kind = (link) => ({ isSymbolicLink: () => link, isDirectory: () => !link, isFile: () => false });
+  t.mock.method(fs, 'lstatSync', function (p) {
+    if (links.has(String(p))) return kind(true);
+    if (String(p) === P || String(p) === `${P}/fd`) return kind(false);
+    return realLstat.apply(this, arguments);
+  });
+  t.mock.method(fs, 'readlinkSync', function (p) { return links.get(String(p)) || realReadlink.apply(this, arguments); });
+  const run = (command, guard) => call('Bash', { command }, {}, cwd, guard);
+  const pass = [
+    `readlink ${P}/cwd`,
+    `readlink ${P}/exe`,
+    `readlink ${P}/fd/3`,
+    `readlink -f ${P}/cwd ${P}/exe 2>/dev/null | sort | head -3`,
+    `cd ${P} && readlink cwd`,
+  ];
+  for (const command of pass) allowed(run(command));
+  allowed(run(`readlink -f ${cwd}/x`));
+  const block = [
+    'cat "$(C /exe)"',
+    'cat $(C /cwd)/settings.json',
+    'd=$(C /cwd); cat "$d/settings.json"',
+    'd=`C /cwd`; cat $d/settings.json',
+    'cat < "$(C /exe)"',
+    'python3 x.py $(C /exe)',
+    'read -r f < <(C /exe); cat "$f"',
+    'C /exe | xargs cat',
+    'C /exe | while read -r f; do cat "$f"; done',
+    'C /exe > l.txt; cat $(cat l.txt)',
+    'C /cwd/settings.json',
+    'C /cwd/',
+    'C /environ',
+  ];
+  for (const cmd of ['readlink', 'stat -c %N']) for (const c of block) denied(run(c.replace('C ', `${cmd} ${P}`)));
+  denied(run(`readlink ${P}/cwd ${P}/cwd/settings.json`));
+  denied(run(`cat ${P}/environ`));
+  // 負控制：拿掉 readlink 的放行，放行題變擋；不判 readlink，交給別的命令再讀的放過去。
+  const Module = require('node:module');
+  const file = path.join(__dirname, 'claude-home-read-guard.js');
+  const src = fs.readFileSync(file, 'utf8');
+  const mutant = (from, to) => {
+    assert.equal(src.split(from).length, 2, from);
+    const m = new Module(file, module);
+    m.filename = file;
+    m.paths = module.paths;
+    m._compile(src.replace(from, () => to), file);
+    return m.exports.handle;
+  };
+  const noAllow = mutant("  if (cmd === 'readlink') return args.length > 0 && args.every((a) => PROC_LINK_RE.test(a));\n", '');
+  for (const command of pass) denied(run(command, noAllow));
+  const noJudge = mutant("cmd === 'readlink' ? readlinkProcOperands(ws.slice(1), cwd) : null", 'null');
+  for (const c of block) allowed(run(c.replace('C ', `readlink ${P}`), noJudge));
 });

@@ -1032,9 +1032,17 @@ const PROC_LINK_RE = /^\/proc\/[0-9*?[\]!-]+\/(?:cwd|exe|fd\/[0-9*]+)$/;
 const PROC_FD_DIR_RE = /^\/proc\/[0-9*?[\]!-]+\/fd\/?$/;
 function procLinkStatusOnly(cmd, args, arg) {
   const opts = args.filter((a) => a.startsWith('-'));
+  if (cmd === 'readlink') return args.length > 0 && args.every((a) => PROC_LINK_RE.test(a));
   if (cmd === 'stat') return PROC_LINK_RE.test(arg) && !opts.some((o) => /^-[A-Za-z]*L|^--d/.test(o));
   if (cmd !== 'ls' || !opts.every((o) => /^-[ldaAhnogtrS1iU]+$/.test(o))) return false;
   return PROC_FD_DIR_RE.test(arg) || (PROC_LINK_RE.test(arg) && opts.some((o) => /[ld]/.test(o)));
+}
+// readlink 只印連結指到哪裡。只有運算元是別的行程的 /proc 連結時才判：輸出再交給別的命令時，等於讀那個檔。
+// 有這種運算元就回傳全部運算元（絕對路徑，結尾斜線保留），沒有回 null。
+function readlinkProcOperands(args, cwd) {
+  const all = splitRedirects(args).words.filter((a) => a && !a.startsWith('-'))
+    .map((a) => path.resolve(cwd, a) + (a.endsWith('/') ? '/' : ''));
+  return all.some((a) => /^\/proc\/[0-9*?[\]!-]+\//.test(a)) ? all : null;
 }
 // 這一段的輸出只給終端機，或只經過下列篩選與計數（不會被拿去當路徑再讀一次）。
 const TEXT_FILTERS = new Set(['grep', 'egrep', 'wc', 'head', 'tail', 'sort', 'uniq', 'cut']);
@@ -3383,7 +3391,8 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
     const excluded = ws.some((x) => x === '--exclude-dir=.claude' || (x === '-g' && ws[ws.indexOf(x) + 1] === '!.claude'))
       || /-not\s+-path\s+['"]?\*\/\.claude\*/.test(segment) || /(?:^|\s)-prune\b/.test(segment) && /\.claude/.test(segment);
     const descend = (recursive || descendFlag) && !excluded;
-    const read = READ_COMMANDS.has(cmd); const write = WRITE_COMMANDS.has(cmd) || inPlace;
+    const procLinks = cmd === 'readlink' ? readlinkProcOperands(ws.slice(1), cwd) : null;
+    const read = READ_COMMANDS.has(cmd) || Boolean(procLinks); const write = WRITE_COMMANDS.has(cmd) || inPlace;
     if (read || write) {
       let pathArgs;
       if (cmd === 'find' && plainNameFind) {
@@ -3440,7 +3449,7 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
           for (const pat of patterns) pathArgs.push(unquote(pat));
         }
       } else {
-        pathArgs = classifyOperands(cmd, ws.slice(1)).paths;
+        pathArgs = procLinks ? procLinks.filter((a) => a.startsWith('/proc/')) : classifyOperands(cmd, ws.slice(1)).paths;
       }
       for (const arg of pathArgs) {
         if (/^(?:\d*[<>])/.test(arg)) continue;
@@ -3451,7 +3460,7 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
         // target is a seat home) leaks no setting content, so the walk treats such a leaf as a miss. find is
         // excluded: -printf/-exec can emit content. Content readers keep the full leaf check.
         const namesOnly = !write && !descend && !segComposed && ['ls', 'stat'].includes(cmd);
-        if (!forceComposed && procLinkStatusOnly(cmd, ws.slice(1), arg) && outputOnlyFiltered(parts, si)) continue;
+        if (!forceComposed && procLinkStatusOnly(cmd, procLinks || ws.slice(1), arg) && outputOnlyFiltered(parts, si)) continue;
         const opts = { write, hooksRead: HOOKS_READ_SAFE.has(cmd), descend, deadline, variant: true, namesOnly };
         for (const variant of expandArgVariants(arg)) {
           // Inside an executed script body (depth > 0) a spent deadline stops glob walks: the word is judged as the literal

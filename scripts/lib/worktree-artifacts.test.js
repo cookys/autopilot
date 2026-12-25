@@ -3,9 +3,8 @@
 
 // worktree-artifacts.test.js — the re-creatable build-output cleaner for a kept dispatch
 // worktree. A throwaway git repo stands in for the worktree; the closed directory list, the
-// keep-legs (symlink / owner / filesystem / mountpoint / git-ignored / no tracked file /
-// build marker / process in use), the dry-run no-op and the untouched non-artifacts are all
-// pinned here. The process-in-use leg reuses safe-delete's own /proc check; the reason
+// keep-legs (symlink / owner / mount table / git-ignored / no tracked file / build marker /
+// process in use), the dry-run no-op and the untouched non-artifacts are all pinned here. The process-in-use leg reuses safe-delete's own /proc check; the reason
 // matrix (in_use / use_unknown / deletable root unknown) runs against fake proc roots so it
 // never depends on the host /proc being quiet. Two cases do read the REAL host /proc on
 // purpose: the regression this suite once missed (a normal account always sees unreadable
@@ -82,12 +81,17 @@ function emptyProc() {
 }
 
 // A fake proc root holding a single readable process whose cwd is inside `targetDir`.
+// The self/mountinfo carries one row for the root filesystem (as the other fake roots do):
+// a real /proc always has a readable mount table, so a root that omits it would now fail
+// the mount leg closed (fs_unknown) instead of reaching the process leg.
 function fakeProcUsing(targetDir) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-proc-'));
   const uid = typeof process.getuid === 'function' ? process.getuid() : 0;
   const pid = '4242';
   const pd = path.join(root, pid);
   fs.mkdirSync(pd, { recursive: true });
+  fs.mkdirSync(path.join(root, 'self'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'self', 'mountinfo'), '73 48 9:127 / / rw,noatime shared:103 - xfs /dev/md127 rw,inode64\n');
   fs.writeFileSync(path.join(pd, 'stat'),
     `${pid} (holder) S 1 ${pid} ${pid} 0 -1 4194304 0 0 0 0 0 0 0 0 20 0 1 0 123456 1000 10 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n`);
   fs.writeFileSync(path.join(pd, 'status'), `Uid:\t${uid}\t${uid}\t0\t0\nGid:\t0\t0\t0\t0\n`);
@@ -166,6 +170,182 @@ test('a node_modules symlink is kept (symlink) and its external target is untouc
   assert.strictEqual(fs.readFileSync(realFile, 'utf8'), 'keep-me\n', 'the external directory is unchanged');
   fs.rmSync(repo, { recursive: true, force: true });
   fs.rmSync(shared, { recursive: true, force: true });
+});
+
+// ---- the own-mount-table leg (mountpoint / fs_unknown) ----
+
+// A fake proc root like emptyProc() whose self/mountinfo lists exactly the given mount
+// points: the process leg stays deterministically clean while the mount leg is driven
+// purely by the rows written here (the real host mount table is never consulted).
+function mountProc(mountPoints) {
+  const root = emptyProc();
+  const lines = mountPoints.map((mp, i) => `9${i} 48 9:127 / ${mp} rw,noatime - tmpfs tmpfs rw\n`);
+  fs.writeFileSync(path.join(root, 'self', 'mountinfo'), lines.join(''));
+  return root;
+}
+
+test('a mount point at the candidate directory keeps it (mountpoint)', () => {
+  const repo = mkrepo();
+  const t = makeTarget(repo);
+  const real = fs.realpathSync(t);
+  const proc = mountProc([real]);
+  try {
+    const r = A.cleanArtifacts(repo, { procRoot: proc });
+    assert.strictEqual(reasonFor(r, '/target'), 'mountpoint', JSON.stringify(r));
+    assert.strictEqual(fs.existsSync(t), true, 'a mounted-over target is not removed');
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true });
+    fs.rmSync(proc, { recursive: true, force: true });
+  }
+});
+
+test('a mount point inside the candidate directory keeps it (mountpoint)', () => {
+  const repo = mkrepo();
+  const t = makeTarget(repo);
+  const real = fs.realpathSync(t);
+  const proc = mountProc([path.join(real, 'deps')]);
+  try {
+    const r = A.cleanArtifacts(repo, { procRoot: proc });
+    assert.strictEqual(reasonFor(r, '/target'), 'mountpoint', JSON.stringify(r));
+    assert.strictEqual(fs.existsSync(t), true, 'a target with an inside mount is not removed');
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true });
+    fs.rmSync(proc, { recursive: true, force: true });
+  }
+});
+
+test('a mount point that only shares a name prefix does not keep it', () => {
+  const repo = mkrepo();
+  const t = makeTarget(repo);
+  const real = fs.realpathSync(t);
+  const proc = mountProc([`${real}x`]);
+  try {
+    const r = A.cleanArtifacts(repo, { procRoot: proc });
+    const rm = removedPath(r);
+    assert.ok(rm.path.endsWith('/target'), `removed ${rm.path}`);
+    assert.strictEqual(fs.existsSync(t), false, 'a prefix-similar mount point is not under the target');
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true });
+    fs.rmSync(proc, { recursive: true, force: true });
+  }
+});
+
+test('an unreadable own mount table keeps it (fs_unknown)', () => {
+  const repo = mkrepo();
+  const t = makeTarget(repo);
+  const proc = emptyProc();
+  fs.writeFileSync(path.join(proc, 'self', 'mountinfo.err'), 'EACCES');
+  try {
+    const r = A.cleanArtifacts(repo, { procRoot: proc });
+    assert.strictEqual(reasonFor(r, '/target'), 'fs_unknown', JSON.stringify(r));
+    assert.strictEqual(fs.existsSync(t), true, 'the target is not removed while the mount table is unreadable');
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true });
+    fs.rmSync(proc, { recursive: true, force: true });
+  }
+});
+
+// ---- literal pathspecs: a `* ? [` in a candidate path must never be globbed ----
+
+// A fake `git` on PATH that emulates the OLD (globbing) pathspec behavior: without
+// --literal-pathspecs, `ls-files -- <p>` glob-matches <p> against the tracked list, so a
+// literal bracket-named directory like pkg/foo[bar]/target matches no tracked file and
+// its tracked content would be deleted. With the flag the pathspec is literal. The shim
+// also records every argv so the flag placement (top-level, before the subcommand) is
+// pinned. check-ignore answers from an exact-match table (current git resolves its
+// argument the same way for an existing path; it cannot carry the flag at all).
+function writeGitShim(dir) {
+  const shim = path.join(dir, 'git');
+  const src = [
+    "#!/usr/bin/env node",
+    "'use strict';",
+    "const fs = require('node:fs');",
+    "const argv = process.argv.slice(2);",
+    "fs.appendFileSync(process.env.FAKE_GIT_ARGS, JSON.stringify(argv) + '\\n');",
+    "const literal = argv.includes('--literal-pathspecs');",
+    "const rest = argv.filter((a) => a !== '--literal-pathspecs');",
+    "const subcmd = rest[2]; // -C <worktree> <subcmd> -- <rel>",
+    "const rel = rest[rest.indexOf('--') + 1];",
+    "const lines = (f) => fs.readFileSync(f, 'utf8').split('\\n').filter(Boolean);",
+    "function globRe(p) {",
+    "  let out = '';",
+    "  for (let i = 0; i < p.length; i += 1) {",
+    "    const c = p[i];",
+    "    if (c === '*') out += '[\\\\s\\\\S]*';",
+    "    else if (c === '?') out += '[\\\\s\\\\S]';",
+    "    else if (c === '[') {",
+    "      const close = p.indexOf(']', i + 1);",
+    "      if (close < 0) { out += '\\\\['; continue; }",
+    "      out += '[' + p.slice(i + 1, close) + ']';",
+    "      i = close;",
+    "    } else out += c.replace(/[.+^${}()|\\\\]/g, '\\\\$&');",
+    "  }",
+    "  return out;",
+    "}",
+    "if (subcmd === 'ls-files') {",
+    "  const files = lines(process.env.FAKE_GIT_TRACKED);",
+    "  const matches = files.filter((f) => literal",
+    "    ? (f === rel || f.startsWith(rel + '/'))",
+    "    : new RegExp('^(?:' + globRe(rel) + ')(?:/.*)?$').test(f));",
+    "  if (matches.length) process.stdout.write(matches.join('\\n') + '\\n');",
+    "  process.exit(0);",
+    "}",
+    "if (subcmd === 'check-ignore') {",
+    "  process.exit(lines(process.env.FAKE_GIT_IGNORED).includes(rel) ? 0 : 1);",
+    "}",
+    "process.exit(129);",
+  ].join('\n');
+  fs.writeFileSync(shim, src);
+  fs.chmodSync(shim, 0o755);
+}
+
+test('tracked files under a bracket-named directory are seen: runGit passes --literal-pathspecs (globbing-git shim)', () => {
+  const repo = mkrepo();
+  const t = path.join(repo, 'pkg', 'foo[bar]', 'target');
+  fs.mkdirSync(t, { recursive: true });
+  fs.writeFileSync(path.join(t, 'CACHEDIR.TAG'), '# tag\n');
+  write(path.join(t, 'deps', 'a.o'), 'x'.repeat(500));
+  const trackedFile = path.join(t, 'f.o');
+  fs.writeFileSync(trackedFile, 'obj\n');
+  spawnSync('git', ['-C', repo, 'add', '-f', 'pkg/foo[bar]/target/f.o'], { encoding: 'utf8' });
+  spawnSync('git', ['-C', repo, 'commit', '-q', '-m', 'tracked build file'], { encoding: 'utf8' });
+  const shimDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-gitshim-'));
+  const argsLog = path.join(shimDir, 'git-args.jsonl');
+  writeGitShim(shimDir);
+  const proc = emptyProc();
+  const prevPath = process.env.PATH;
+  const prevEnv = {};
+  try {
+    fs.writeFileSync(path.join(shimDir, 'tracked.txt'), 'pkg/foo[bar]/target/f.o\n');
+    fs.writeFileSync(path.join(shimDir, 'ignored.txt'), 'pkg/foo[bar]/target\n');
+    fs.writeFileSync(argsLog, '');
+    process.env.PATH = `${shimDir}${path.delimiter}${prevPath}`;
+    for (const [k, v] of Object.entries({
+      FAKE_GIT_ARGS: argsLog,
+      FAKE_GIT_TRACKED: path.join(shimDir, 'tracked.txt'),
+      FAKE_GIT_IGNORED: path.join(shimDir, 'ignored.txt'),
+    })) {
+      prevEnv[k] = process.env[k];
+      process.env[k] = v;
+    }
+    const r = A.cleanArtifacts(repo, { procRoot: proc });
+    assert.strictEqual(reasonFor(r, '/target'), 'has_tracked_files', JSON.stringify(r));
+    assert.strictEqual(fs.existsSync(trackedFile), true, 'the tracked file behind the glob name survives');
+    // the flag is passed at top level, before the subcommand
+    const calls = fs.readFileSync(argsLog, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+    const ls = calls.find((c) => c.includes('ls-files'));
+    assert.ok(ls, 'the shim saw the ls-files call');
+    assert.deepStrictEqual(ls, ['-C', path.resolve(repo), '--literal-pathspecs', 'ls-files', '--', 'pkg/foo[bar]/target']);
+  } finally {
+    process.env.PATH = prevPath;
+    for (const [k, v] of Object.entries(prevEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    fs.rmSync(repo, { recursive: true, force: true });
+    fs.rmSync(proc, { recursive: true, force: true });
+    fs.rmSync(shimDir, { recursive: true, force: true });
+  }
 });
 
 test('a directory a process is using is kept (in_use) via the reused safe-delete check', () => {

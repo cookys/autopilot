@@ -16,8 +16,14 @@
 //   - a real directory, not a symlink (a node_modules symlink to a shared dir is kept; the
 //     link itself and its target are both left untouched);
 //   - owned by this account;
-//   - on the same filesystem as the worktree, and not a mount point;
-//   - git reports the whole directory ignored, and it holds no tracked file;
+//   - no mount point (this process's own mount table, re-read on every call — never cached)
+//     sits at or inside the directory: a bind mount from another tree, or a mount inside the
+//     directory, is invisible to a device-number comparison, and removing the directory would
+//     take the mounted-over content with it; an unreadable or unparsable mount table keeps
+//     the directory too (fs_unknown);
+//   - git reports the whole directory ignored, and it holds no tracked file (pathspecs are
+//     always passed with --literal-pathspecs: a name like pkg/foo[bar]/target must not be
+//     globbed, or the tracked files of the literal directory are missed);
 //   - for target / .target-local only: a build-tool marker is present (CACHEDIR.TAG or
 //     .rustc_info.json);
 //   - no process uses the directory — safe-delete's existing process check is reused, not
@@ -125,9 +131,20 @@ function findArtifactDirs(worktree) {
   return found;
 }
 
-// Run a git command inside the worktree. Never throws; `ok` is false on any spawn error.
+// Run a git command inside the worktree. Pathspecs are always taken literally: a
+// candidate's relative path may carry glob metacharacters (`*`, `?`, `[` — e.g.
+// pkg/foo[bar]/target), and globbed, the pathspec would match other paths and miss the
+// tracked files of the literal directory. `--literal-pathspecs` is a top-level git option
+// (it is not defined by the subcommands), so it goes BEFORE the subcommand. `check-ignore`
+// is the one subcommand that rejects pathspec magic outright ("pathspec magic not supported
+// by this command: 'literal'"), so it cannot carry the flag; its argument is the same
+// existing directory path that git resolves literally, and the tracked-file gate above it
+// — the direction that could delete tracked content — is fully literal. Never throws;
+// `ok` is false on any spawn error.
 function runGit(worktree, args) {
-  const r = spawnSync('git', ['-C', worktree, ...args], {
+  const [subcmd, ...rest] = args;
+  const prefix = subcmd === 'check-ignore' ? [] : ['--literal-pathspecs'];
+  const r = spawnSync('git', ['-C', worktree, ...prefix, subcmd, ...rest], {
     encoding: 'utf8',
     timeout: 20000,
     maxBuffer: 16 << 20,
@@ -177,15 +194,15 @@ function judgeDir(worktree, d, ctx, snapshot) {
   if (!st.isDirectory()) return { delete: false, reason: 'not_a_dir' };
   if (myUidVal != null && st.uid !== myUidVal) return { delete: false, reason: 'foreign_owner' };
 
-  // Same filesystem as the worktree, and not a mount point (its parent must share its device).
-  let wtDev;
-  let parentDev;
-  try {
-    wtDev = fs.lstatSync(worktree).dev;
-    parentDev = fs.lstatSync(path.dirname(d)).dev;
-  } catch { return { delete: false, reason: 'fs_unknown' }; }
-  if (st.dev !== wtDev) return { delete: false, reason: 'different_filesystem' };
-  if (parentDev !== st.dev) return { delete: false, reason: 'mountpoint' };
+  // Own mount table: a mount point equal to the directory or inside it keeps it — a bind
+  // mount from another tree, or a mount inside the directory, is invisible to a device-
+  // number comparison, and removing the directory would take the mounted-over content
+  // with it. safe-delete's own check is reused, not copied, and re-read on every call
+  // (never cached): an unreadable or unparsable mount table keeps the directory
+  // (fs_unknown) instead of deleting blind.
+  const mount = SAFE_DELETE.ownMountInsideTarget(ctx && ctx.procRoot, d);
+  if (mount === true) return { delete: false, reason: 'mountpoint' };
+  if (mount === null) return { delete: false, reason: 'fs_unknown' };
 
   // git: the whole directory must be ignored and hold no tracked file. A failure to judge
   // (git missing / not a repo / unexpected error) keeps the directory.
@@ -214,9 +231,11 @@ function judgeDir(worktree, d, ctx, snapshot) {
 
 // Right before rmSync: the path must still resolve strictly under the worktree, and it is
 // re-verified on the live tree — still a real directory, still owned by this account, still
-// holding no tracked file. Anything that changed between the judgment and the removal
-// keeps the directory.
-function preRemoveCheck(worktree, d) {
+// not mount-covered (the mount table is re-read now, never cached: a mount point that
+// appeared at or inside the directory in the judgment window keeps it), still holding no
+// tracked file. Anything that changed between the judgment and the removal keeps the
+// directory.
+function preRemoveCheck(worktree, d, procRoot) {
   const rel = path.relative(worktree, d);
   if (rel === '' || rel.startsWith('..') || path.isAbsolute(rel)) return { ok: false, reason: 'path_escaped' };
   let st;
@@ -225,6 +244,9 @@ function preRemoveCheck(worktree, d) {
   if (!st.isDirectory()) return { ok: false, reason: 'not_a_dir' };
   const myUidVal = myUid();
   if (myUidVal != null && st.uid !== myUidVal) return { ok: false, reason: 'foreign_owner' };
+  const mount = SAFE_DELETE.ownMountInsideTarget(procRoot, d);
+  if (mount === true) return { ok: false, reason: 'mountpoint' };
+  if (mount === null) return { ok: false, reason: 'fs_unknown' };
   const lf = runGit(worktree, ['ls-files', '--', rel]);
   if (!lf.ok || lf.status !== 0) return { ok: false, reason: 'git_unknown' };
   if (lf.stdout.trim() !== '') return { ok: false, reason: 'has_tracked_files' };
@@ -270,7 +292,7 @@ function cleanArtifacts(worktree, opts = {}) {
       result.freed_bytes += bytes;
       continue;
     }
-    const guard = preRemoveCheck(wt, cand.path);
+    const guard = preRemoveCheck(wt, cand.path, ctx && ctx.procRoot);
     if (!guard.ok) {
       result.kept.push({ path: cand.path, reason: guard.reason });
       continue;

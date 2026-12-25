@@ -3549,6 +3549,7 @@ module.exports = {
   processUsesDir,
   classifyProcess,
   hasPrivateOwnedAncestor,
+  ownMountInsideTarget,
   buildJunkPatterns,
   autoCleanStatus,
   statusPathExempt,

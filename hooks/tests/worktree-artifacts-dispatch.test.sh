@@ -96,7 +96,7 @@ new_repo() {
   git -C "$SBX" add -A
   git -C "$SBX" commit -qm base
 }
-# --no-verify-tip is refused together with --verify-cmd, so the failing case
+# --no-verify-tip --no-verify-reason test-stub-scores-own-output is refused together with --verify-cmd, so the failing case
 # runs without it; the success and detached cases pass the flag as an arg.
 run_case() {
   local rc=0
@@ -110,7 +110,7 @@ RET_ARGS=(--retain-owner artifacts-root --retain-reason fixture --retain-until "
 #    target is gone, every other file is present, and the result JSON carries
 #    artifacts_cleaned with the removal counted.
 new_repo plain no
-run_case --keep-worktree "${RET_ARGS[@]}" --no-verify-tip
+run_case --keep-worktree "${RET_ARGS[@]}" --no-verify-tip --no-verify-reason test-stub-scores-own-output
 assert_eq "$EXIT" 0 "committed dispatch succeeds: $OUT"
 no_command_not_found "$OUT" || fail "run hit a command not found: $OUT"
 assert_neq "$(jget "$J" commit)" "" "case 1 reports a commit"
@@ -150,7 +150,7 @@ assert_eq "$(jget "$ac2" kept)" "[]" "the failed run's result JSON keeps no dire
 new_repo detno no
 LEDGER3="$TEST_TMP/ledger3.jsonl"
 bash "$REPO_ROOT/scripts/run-ledger.sh" init --ledger "$LEDGER3" >/dev/null
-run_case --no-verify-tip --ledger "$LEDGER3" --run-id artifacts-detach --stage impl
+run_case --no-verify-tip --no-verify-reason test-stub-scores-own-output --ledger "$LEDGER3" --run-id artifacts-detach --stage impl
 assert_eq "$EXIT" 0 "ledger-detached dispatch succeeds: $OUT"
 no_command_not_found "$OUT" || fail "detached run hit a command not found: $OUT"
 wt3="$(jget "$J" worktree)"
@@ -170,7 +170,7 @@ export AUTOPILOT_TEST_ALLOW_HETERO_SEAMS AUTOPILOT_TEST_DETACH_DROP_FUNC
 new_repo dropped no
 LEDGER4="$TEST_TMP/ledger4.jsonl"
 bash "$REPO_ROOT/scripts/run-ledger.sh" init --ledger "$LEDGER4" >/dev/null
-run_case --no-verify-tip --ledger "$LEDGER4" --run-id artifacts-drop --stage impl
+run_case --no-verify-tip --no-verify-reason test-stub-scores-own-output --ledger "$LEDGER4" --run-id artifacts-drop --stage impl
 unset AUTOPILOT_TEST_ALLOW_HETERO_SEAMS AUTOPILOT_TEST_DETACH_DROP_FUNC
 assert_eq "$EXIT" 0 "dropped-function dispatch still succeeds: $OUT"
 wt4="$(jget "$J" worktree)"
@@ -198,7 +198,7 @@ printf 'EACCES' > "$UNREAD_PROC/7777/cwd.err"
 # scans the live host /proc and the keep below becomes host-dependent.
 export AUTOPILOT_TEST_ALLOW_HETERO_SEAMS=1 AUTOPILOT_TEST_PROC_ROOT="$UNREAD_PROC"
 new_repo keeper no
-run_case --keep-worktree "${RET_ARGS[@]}" --no-verify-tip
+run_case --keep-worktree "${RET_ARGS[@]}" --no-verify-tip --no-verify-reason test-stub-scores-own-output
 assert_eq "$EXIT" 0 "kept-process dispatch succeeds: $OUT"
 no_command_not_found "$OUT" || fail "keeper run hit a command not found: $OUT"
 wt5="$(jget "$J" worktree)"

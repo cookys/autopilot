@@ -131,8 +131,10 @@ test('a cursor that does not match falls back to the full read', () => {
     'other inode': ({ file }) => { fs.writeFileSync(`${file}.n`, base.replace('開始', '結束') + base); fs.renameSync(`${file}.n`, file); },
     // only the inode tells this one apart: both ends of the file are unchanged
     'other inode, changed in the middle': ({ file }) => {
-      const next = base.replace('"input":{"message_id":"01A"}', '"input":{"message_id":"01X"}');
-      assert.ok(next !== base && base.indexOf('"input":{"message_id":"01A"}') > 4096 && base.length - base.indexOf('"input":{"message_id":"01A"}') > 8192);
+      const answered = '"input":{"message_id":"01A"}';
+      const next = base.replace(answered, '"input":{"message_id":"01X"}');
+      const at = Buffer.from(base).indexOf(answered);
+      assert.ok(at > 4096 && Buffer.byteLength(base) - at > 8192, `the change at ${at} is outside both anchors`);
       fs.writeFileSync(`${file}.n`, next); fs.renameSync(`${file}.n`, file);
     },
     'same size, changed prefix': ({ file }) => fs.writeFileSync(file, base.replace('"type":"system"', '"type":"user"  ')),

@@ -1118,7 +1118,10 @@ let globShellDots = true;
 // A command that turns on dotglob (shopt / set -o / SHELLOPTS / BASHOPTS) makes a bare `*` match dot-names.
 let cmdDotglob = false;
 const DOTGLOB_RE = /(?:\bshopt\b[^;\n&|]*\s-s\b[^;\n&|]*\bdotglob\b|\bset\b[^;\n&|]*-o\s+dotglob\b|\bbash\b[^;\n&|]*\s-[A-Za-z]*O\s+dotglob\b|\b(?:SHELLOPTS|BASHOPTS)=[^\s;]*dotglob)/;
-function dotglobOn(command) { return DOTGLOB_RE.test(command) || /dotglob/.test(`${process.env.SHELLOPTS || ''}:${process.env.BASHOPTS || ''}`); }
+// The shell drops quotes and backslashes before it reads the option name ('dotglob', dot"glob", $'dotglob'), so the
+// text is also tested without them.
+function bareShellText(command) { return String(command).replace(/\\\n/g, '').replace(/\$(?=['"])|['"\\]/g, ''); }
+function dotglobOn(command) { return DOTGLOB_RE.test(command) || DOTGLOB_RE.test(bareShellText(command)) || /dotglob/.test(`${process.env.SHELLOPTS || ''}:${process.env.BASHOPTS || ''}`); }
 // True when some command's stdout may feed another reader: a pipe, process substitution, or command substitution
 // (outside single quotes). The names-only exemptions (ls of the own config dir, find over the own home) never apply then,
 // since `find ... | xargs cat` would turn listed names into reads.

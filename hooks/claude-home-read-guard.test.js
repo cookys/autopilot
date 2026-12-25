@@ -4824,3 +4824,44 @@ test('01MAKJRRJ4GY3V1K0XDS49SZ5S 誤擋三: readlink on /proc links is judged li
   const noJudge = mutant("cmd === 'readlink' ? readlinkProcOperands(ws.slice(1), cwd) : null", 'null');
   for (const c of block) allowed(run(c.replace('C ', `readlink ${P}`), noJudge));
 });
+
+// 開 dotglob 的選項名加了引號或反斜線，shell 讀到的還是同一個選項。
+test('01MAKJRRJ4GY3V1K0XDS49SZ5S: a quoted dotglob option name still turns dotglob on', () => {
+  const H = path.join(temp, 'homes', 'quoted-dotglob');
+  for (const d of ['tools/bin', '.claude/bin']) fs.mkdirSync(path.join(H, d), { recursive: true });
+  fs.writeFileSync(path.join(H, '.claude', 'bin', 'x'), '');
+  const run = (command, guard) => call('Bash', { command }, {}, cwd, guard);
+  try {
+    const names = ["'dotglob'", '"dotglob"', "dot'glob'", 'dot"glob"', '\\dotglob', "$'dotglob'"];
+    const quoted = names.flatMap((n) => [
+      `bash -O ${n} -c 'cat ${H}/*/bin/*'`,
+      `shopt -s ${n}; cat ${H}/*/bin/*`,
+      `set -o ${n}; cat ${H}/*/bin/*`,
+    ]);
+    quoted.push(`shopt '-s' dotglob; cat ${H}/*/bin/*`, `bash "-O" dotglob -c 'cat ${H}/*/bin/*'`);
+    for (const command of quoted) denied(run(command));
+    denied(run(`bash -O dotglob -c 'cat ${H}/*/bin/*'`));
+    for (const command of [
+      `cat ${H}/*/bin/*`,
+      `bash -c 'cat ${H}/*/bin/*'`,
+      `bash +O dotglob -c 'cat ${H}/*/bin/*'`,
+      `bash +O 'dotglob' -c 'cat ${H}/*/bin/*'`,
+      `shopt -s 'nullglob'; cat ${H}/*/bin/*`,
+      `shopt -u 'dotglob'; cat ${H}/*/bin/*`,
+    ]) allowed(run(command));
+    // 負控制：拿掉去引號後的比對，加引號的寫法放過去。整個選項名包起來的 shopt 原本就認得，不列。
+    const Module = require('node:module');
+    const file = path.join(__dirname, 'claude-home-read-guard.js');
+    const src = fs.readFileSync(file, 'utf8');
+    const from = 'DOTGLOB_RE.test(bareShellText(command)) ||';
+    assert.equal(src.split(from).length, 2);
+    const m = new Module(file, module);
+    m.filename = file;
+    m.paths = module.paths;
+    m._compile(src.replace(from, ''), file);
+    const known = /^shopt -s (?:'dotglob'|"dotglob"|\\dotglob|\$'dotglob');/;
+    const fixed = quoted.filter((command) => !known.test(command));
+    assert.equal(fixed.length, 16);
+    for (const command of fixed) allowed(run(command, m.exports.handle));
+  } finally { fs.rmSync(H, { recursive: true, force: true }); }
+});

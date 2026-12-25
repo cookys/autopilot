@@ -1001,6 +1001,21 @@
       "summary": "Set to 0 to disable the PreToolUse Bash workdir cd-prefix hook (bash-workdir-prefix)."
     },
     {
+      "kind": "env",
+      "audience": "user",
+      "group": "Hook switches",
+      "doc": "docs/guide/settings-reference.md",
+      "name": "AUTOPILOT_FLEET_TASK_NOW",
+      "default": "1",
+      "readers": [
+        "hooks/fleet-task-now.js"
+      ],
+      "relates": [
+        "AUTOPILOT_BASH_WORKDIR_PREFIX"
+      ],
+      "summary": "Set to 0 to disable the bare `fleet task show` --now rewrite hook (fleet-task-now)."
+    },
+    {
       "kind": "config_key",
       "audience": "user",
       "group": "Hook switches",

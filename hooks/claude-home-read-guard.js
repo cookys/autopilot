@@ -3871,7 +3871,9 @@ function redirectScriptDecision(segment, here, depth, deadline, fullCommand) {
 // `memory` dir or below, never the project root itself. (2) The cd is a top-level segment (depth 0, no
 // grouping, substitution or redirect in its own segment). (3) Everything after the cd — heredoc bodies and
 // their closer lines stripped — is segments led by plain reader commands, with no `..`, backslash, `$`,
-// backtick, paren, brace or `<(` outside heredoc bodies (a plain `*.md` is fine); a second cd leads no
+// backtick, paren, brace or `<(` outside heredoc bodies; a wildcard word is only allowed as the whole word
+// `*` or `*.ext`, every heredoc delimiter after the cd must be quoted (`<<<` is barred), so `.?`, `.[.]`,
+// `.*` and an expanding unquoted heredoc body all fail closed (a plain `*.md` is fine); a second cd leads no
 // allowed segment, so it is barred too.
 const CD_READER_CMDS = new Set(['ls', 'cat', 'head', 'tail', 'wc', 'grep', 'echo', 'printf', 'stat']);
 function cdOwnReadFixedShape(p, payload, command, depth, cdPart) {
@@ -3886,6 +3888,8 @@ function cdOwnReadFixedShape(p, payload, command, depth, cdPart) {
     after = after.slice(0, s.start) + after.slice(term < 0 ? after.length : term + 1);
   }
   if (/[\\$`(){}]|\.\.|<\(/.test(after)) return false;
+  if (words(after).some((w) => /[*?[]/.test(w) && !/^\*(\.[A-Za-z0-9]+)?$/.test(w))) return false;
+  if (/<<(?![- \t]*['"])/.test(after)) return false;
   return splitCommandsWithSeps(after).every((s) => CD_READER_CMDS.has(words(s.text)[0]));
 }
 function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_EXPAND_TIMEOUT_MS, forceComposed = false) {

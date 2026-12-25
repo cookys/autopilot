@@ -6672,6 +6672,8 @@ test('01MAHJ9DHE0ZHNA2NJV09P8M1R: cd into the own project memory rides the read 
     `cd ${ownMemory} && grep -n foo *.md`,
     `cd ${ownSub} && cd ${ownMemory} && ls`,
     `cd ${ownMemory} && ls -la | head -20`,
+    `cd ${ownMemory}; ls; wc -l MEMORY.md`,
+    `cd ${ownMemory} && cat > c.md <<'EOF'\nuse $(date) and ../x in text\nEOF`,
   ];
   const deniedCases = [
     `cd ${otherMemory} && ls`,
@@ -6691,6 +6693,13 @@ test('01MAHJ9DHE0ZHNA2NJV09P8M1R: cd into the own project memory rides the read 
     `cd ${ownMemory} && eval 'cd ../../..; cat ${cfgSettings}'`,
     `cd ${ownMemory} && cat .\\./.\\./.\\./settings.json`,
     `cd ${ownMemory} && cat ".".""./../../settings.json`,
+    // cd 之後的萬用字元（只放整字 `*` 或 `*.副檔名`）與未引號 heredoc 的形狀，不跟著例外放行（X = settings.json）。
+    `cd ${ownMemory} && cat .?/.?/.?/settings.json`,
+    `cd ${ownMemory} && cat .[.]/.[.]/.[.]/settings.json`,
+    `cd ${ownMemory} && ls .*`,
+    `cd ${ownMemory} && cat .*/.*/.*/settings.json`,
+    `cd ${ownMemory} && cat > c.md <<EOF\n$(cat ../../../settings.json)\nEOF`,
+    `cd ${ownMemory} && cat > c.md <<EOF\n\`cat ../../../settings.json\`\nEOF`,
   ];
   for (const projectDirEnv of [{}, { CLAUDE_PROJECT_DIR: '' }]) {
     for (const command of allowedCases) allowed(call('Bash', { command }, projectDirEnv));

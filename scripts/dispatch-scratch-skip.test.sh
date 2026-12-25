@@ -11,6 +11,10 @@
 #   2. a TRACKED `.x-scratch/a` modified → committed as usual (tracked files never skip).
 #   3. no residue at all → result JSON has NO `skipped_untracked` key and the key set equals
 #      case 1's minus that field.
+#   4. ONLY skip items in the tree → same exit/status/commit as a clean tree.
+#   5. names with spaces, CJK, leading dash/colon, pathspec/glob characters.
+#   Negative control: a copy of the script with the skip pathspecs removed re-runs cases
+#   2, 4 and 5 and each must then show the residue in history.
 # Run: bash scripts/dispatch-scratch-skip.test.sh
 set -u
 
@@ -83,9 +87,36 @@ case "$mode" in
     ;;
   tracked-mod)
     printf 'modified\n' >> .x-scratch/a
+    echo residue > .x-scratch/new
     ;;
   normal-only)
     echo normal > normal.txt
+    ;;
+  residue-only)
+    mkdir -p .x-scratch tgt
+    echo big > .x-scratch/big
+    printf 'Signature: 8A\n' > tgt/CACHEDIR.TAG
+    dd if=/dev/zero of=large.bin bs=1M count=21 status=none
+    ;;
+  noop)
+    ;;
+  odd-names)
+    mkdir -p -- '.中 文-scratch' '.-d-scratch' '.:c-scratch' '-cache' ':cache' '-dash-scratch' 'keep dir'
+    echo r > '.中 文-scratch/r'
+    echo r > '.-d-scratch/r'
+    echo r > '.:c-scratch/r'
+    printf 'Signature: 8A\n' > ./-cache/CACHEDIR.TAG
+    printf 'Signature: 8A\n' > ./:cache/CACHEDIR.TAG
+    # no leading dot: not a .*-scratch directory, must commit
+    echo k > ./-dash-scratch/k
+    echo k > 'keep dir/空 白.txt'
+    echo k > ./-lead.txt
+    echo k > ./:colon.txt
+    echo k > './:(exclude)magic.txt'
+    echo k > big1.bin
+    for f in 'big[1].bin' '大 檔.bin' '-big.bin' ':big.bin'; do
+      dd if=/dev/zero of="./\$f" bs=1M count=21 status=none
+    done
     ;;
 esac
 exit 0
@@ -173,8 +204,76 @@ assert_eq "$(json_field "$r3" 'o.status')" "committed" "status matches the norma
 assert_eq "$(json_field "$r3" 'o.skipped_untracked === undefined')" "true" "skipped_untracked absent"
 keys1="$(json_field "$r1" 'Object.keys(o).sort().join(",")')"
 keys3="$(json_field "$r3" 'Object.keys(o).sort().join(",")')"
-keys1_without="$(printf '%s' "$keys1" | tr ',' '\n' | grep -vx 'skipped_untracked' | sort | paste -sd, -)"
+keys1_without="$(printf '%s' "$keys1" | tr ',' '\n' | grep -vx 'skipped_untracked' | LC_ALL=C sort | paste -sd, -)"
 assert_eq "$keys3" "$keys1_without" "result key set equals case 1 minus skipped_untracked"
+
+# Fresh repo + one dispatch. Leaves $REPO, $BASE, $RC and $RES for the assertions.
+dispatch_case() { # <tag> <stub-mode> [tracked-scratch]
+  REPO="$FIXTURE/repo-$1"; mkdir -p "$REPO"
+  BASE="$(init_repo "$REPO" "${3:-}")"
+  write_stub "$FIXTURE/bin" "$2"
+  run_dispatch "$REPO" "$FIXTURE/prompt1.txt" "feat/scratch-$1" "$FIXTURE/out-$1" "$FIXTURE/err-$1"
+  RC=$?
+  RES="$(parse_result "$FIXTURE/out-$1")"
+}
+committed_files() { # <repo> <result-json> -> sorted, |-joined paths of the result commit
+  git -C "$1" -c core.quotepath=false show --name-only --format= "$(json_field "$2" 'o.commit')" \
+    | LC_ALL=C sort | paste -sd'|' -
+}
+# The outcome fields a residue-only run must share with a clean run (shas normalized).
+outcome() { # <rc> <base-sha> <result-json>
+  local commit
+  commit="$(json_field "$3" 'o.commit')"
+  [ "$commit" = "$2" ] && commit=BASE
+  printf 'rc=%s commit=%s %s' "$1" "$commit" \
+    "$(json_field "$3" '[o.status, o.files_changed, o.error_category, o.no_op_kind, Boolean(o.error)].join(",")')"
+}
+
+# ---- case 4: only skip items in the tree → same outcome as a clean tree -----------------
+echo "case 4: residue-only worktree classifies like a clean worktree"
+dispatch_case clean noop
+clean_outcome="$(outcome "$RC" "$BASE" "$RES")"
+dispatch_case only residue-only
+assert_eq "$(outcome "$RC" "$BASE" "$RES")" "$clean_outcome" "residue-only outcome equals clean outcome"
+assert_eq "$(git -C "$REPO" rev-list --all --count)" "1" "residue-only: no commit was made"
+
+# ---- case 5: odd file names are neither wrongly skipped nor wrongly added ---------------
+echo "case 5: names with spaces, CJK, leading dash/colon, pathspec and glob characters"
+dispatch_case odd odd-names
+assert_eq "$(json_field "$RES" 'o.status')" "committed" "odd names: status is committed"
+want5="$(printf '%s\n' '-dash-scratch/k' '-lead.txt' ':(exclude)magic.txt' ':colon.txt' 'big1.bin' 'keep dir/空 白.txt' | LC_ALL=C sort | paste -sd'|' -)"
+assert_eq "$(committed_files "$REPO" "$RES")" "$want5" "odd names: commit holds exactly the normal files"
+want5_skip="$(node -e 'process.stdout.write([".中 文-scratch",".-d-scratch",".:c-scratch","-cache",":cache","big[1].bin","大 檔.bin","-big.bin",":big.bin"].sort().join("|"))')"
+assert_eq "$(json_field "$RES" 'o.skipped_untracked.map(e=>e.path).sort().join("|")')" "$want5_skip" \
+  "odd names: skipped list is exactly the residue"
+
+# ---- negative control: without the skip pathspecs the key cases must go red -------------
+echo "negative control: skip pathspecs removed"
+NOFIX_ROOT="$FIXTURE/nofix"; mkdir -p "$NOFIX_ROOT"
+for entry in "$ROOT"/*; do
+  [ "${entry##*/}" = scripts ] || ln -s "$entry" "$NOFIX_ROOT/${entry##*/}"
+done
+cp -R "$ROOT/scripts" "$NOFIX_ROOT/scripts"
+sed 's/^\([[:space:]]*\)SCRATCH_SKIP_ARGS+=(.*$/\1:/' "$HETERO" > "$NOFIX_ROOT/scripts/dispatch-hetero.sh"
+if grep -q 'SCRATCH_SKIP_ARGS+=(' "$NOFIX_ROOT/scripts/dispatch-hetero.sh" \
+  || cmp -s "$HETERO" "$NOFIX_ROOT/scripts/dispatch-hetero.sh"; then
+  fail "negative control: skip pathspecs were not removed"
+fi
+HETERO="$NOFIX_ROOT/scripts/dispatch-hetero.sh"
+
+dispatch_case nofix-tracked tracked-mod tracked-scratch
+assert_eq "$(committed_files "$REPO" "$RES")" ".x-scratch/a|.x-scratch/new" \
+  "control: untracked neighbour of a tracked scratch file is committed"
+dispatch_case nofix-only residue-only
+assert_eq "$(json_field "$RES" 'o.status')" "committed" "control: residue-only becomes a delivery"
+dispatch_case nofix-odd odd-names
+nofix_files="|$(committed_files "$REPO" "$RES")|"
+for p in '.中 文-scratch/r' '-cache/CACHEDIR.TAG' ':cache/CACHEDIR.TAG' '-big.bin' ':big.bin'; do
+  case "$nofix_files" in
+    *"|$p|"*) pass "control: $p is committed" ;;
+    *) fail "control: $p is committed" ;;
+  esac
+done
 
 printf 'dispatch-scratch-skip: %d passed, %d failed\n' "$PASS" "$FAIL" >&2
 [ "$FAIL" -eq 0 ]

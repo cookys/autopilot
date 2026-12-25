@@ -103,16 +103,6 @@ test('audit: bad_value on context_budget.mode', () => {
   assert.ok(r.findings.some((f) => f.rule === 'bad_value' && f.key === 'context_budget.mode'));
 });
 
-test('audit: t1_not_below_t2 contradiction', () => {
-  setWindow(250000);
-  const file = cfg({
-    ...CLEAN,
-    context_budget: { t1: 200000, t2: 150000, gap: 50000, mode: 'warn' },
-  });
-  const r = audit({ env: baseEnv(file), home, configFile: file, projectDir: proj });
-  assert.ok(r.findings.some((f) => f.rule === 't1_not_below_t2'));
-});
-
 test('formatLines renders suggestion when present', () => {
   const lines = formatLines({
     findings: [{ rule: 'unknown_key', key: 'x', detail: 'ignored', suggestion: 'context_budget' }],

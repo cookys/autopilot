@@ -433,7 +433,10 @@ const READONLY_ROLES = new Set([
   ...MECHANICAL_READONLY_ROLES,
 ]);
 
-// Read-only Role on subagent_type=general-purpose: that type carries write and fleet tools, so
+// autopilot:implementer is general-purpose without Skill/Agent: the same two checks apply to it.
+const WRITE_CAPABLE_TYPES = new Set(['general-purpose', 'autopilot:implementer', 'implementer']);
+
+// Read-only Role on a write-capable subagent_type: it can change files, so
 // read-only work should use a read-only type instead. AUTOPILOT_READONLY_ROLE_GUARD=shadow
 // (default; logs only) | enforce (deny, reason names the type to use) | off.
 // Precedence: mechanicalReroute runs first and, when it matches (Role: stats|logs|inventory on a
@@ -454,9 +457,9 @@ function checkReadonlyRoleShadow(toolInput, prompt) {
   let matchedRole = '';
   let fields = [];
   let head = [];
+  const subagentType = String(toolInput.subagent_type || '').trim();
   try {
-    const subagentType = String(toolInput.subagent_type || '').trim();
-    if (subagentType !== 'general-purpose') return;
+    if (!WRITE_CAPABLE_TYPES.has(subagentType)) return;
 
     head = headLines(prompt, 6);
     fields = head.flatMap((line) => line.split('|').map((f) => f.trim()));
@@ -505,7 +508,7 @@ function checkReadonlyRoleShadow(toolInput, prompt) {
   if (!enforcing) return;
   const useType = READONLY_ROLE_TYPE[matchedRole] || 'autopilot:probe';
   emitDeny(
-    `dispatch-model-guard: Role: ${matchedRole} is read-only work but subagent_type is general-purpose (write + fleet tools). Re-dispatch with subagent_type: ${useType}.`
+    `dispatch-model-guard: Role: ${matchedRole} is read-only work but subagent_type is ${subagentType} (write tools). Re-dispatch with subagent_type: ${useType}.`
     + gateHint(`subagent_type 改成 ${useType}（唯讀型別）；確需寫檔才把 Role 改成 implementer 等寫入角色；暫時關閉設 AUTOPILOT_READONLY_ROLE_GUARD=shadow`, 'hooks/README.md')
   );
 }
@@ -541,7 +544,7 @@ function mechanicalReroute(input, toolInput, prompt) {
 
   const subagentType = String(toolInput.subagent_type || '').trim();
   const model = String(toolInput.model || '').trim().toLowerCase();
-  const typeMatch = subagentType === '' || subagentType === 'general-purpose' || subagentType === 'Explore';
+  const typeMatch = subagentType === '' || WRITE_CAPABLE_TYPES.has(subagentType) || subagentType === 'Explore';
   const modelMatch = model === 'haiku' || model === 'sonnet';
   if (!typeMatch && !modelMatch) return;
 

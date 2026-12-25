@@ -1109,7 +1109,7 @@ let globShellDots = true;
 // that assemble a command, or shell options set in a way the text does not show; the real boundary is the sandbox.
 // A command that turns on dotglob (shopt / set -o / SHELLOPTS / BASHOPTS) makes a bare `*` match dot-names.
 let cmdDotglob = false;
-const DOTGLOB_RE = /(?:\bshopt\b[^;\n&|]*\s-s\b[^;\n&|]*\bdotglob\b|\bset\b[^;\n&|]*-o\s+dotglob\b|\b(?:SHELLOPTS|BASHOPTS)=[^\s;]*dotglob)/;
+const DOTGLOB_RE = /(?:\bshopt\b[^;\n&|]*\s-s\b[^;\n&|]*\bdotglob\b|\bset\b[^;\n&|]*-o\s+dotglob\b|\bbash\b[^;\n&|]*\s-[A-Za-z]*O\s+dotglob\b|\b(?:SHELLOPTS|BASHOPTS)=[^\s;]*dotglob)/;
 function dotglobOn(command) { return DOTGLOB_RE.test(command) || /dotglob/.test(`${process.env.SHELLOPTS || ''}:${process.env.BASHOPTS || ''}`); }
 // True when some command's stdout may feed another reader: a pipe, process substitution, or command substitution
 // (outside single quotes). The names-only exemptions (ls of the own config dir, find over the own home) never apply then,
@@ -1593,18 +1593,23 @@ function globReachesConfigOne(pattern, root, homes, payload = null, targetOpts =
     // a1-config-prefix: workspace reads (/fast, /tmp, repo) are not home-anchored, so a
     // large listing is walked under the hard readdir cap instead of being labelled a
     // config dir at 256 entries. Home/config walks keep the tight fail-closed caps.
-    const workspaceRead = (!targetOpts?.write || ownRecord) && !homeAnchored;
+    // 01MAKJRRJ4GY3V1K0XDS49SZ5S：唯讀查 `<家目錄>/*/bin` 或 `<家目錄>/*/bin/*`。沒開 dotglob 時 * 不展開
+    // 點開頭的目錄，走訪結果就是答案（連結照樣解開判），所以不因家目錄項目多就擋；逾時仍擋。
+    const homeToolDirs = !targetOpts?.write && Boolean(payload) && globShellDots && homes.some((h) => cur === h || cur === realOrLexical(h))
+      && (rest.length === 2 || rest.length === 3) && rest[1] === 'bin' && !rest[0].startsWith('.') && !rest.includes('**') && !rest.includes('..');
+    const workspaceRead = ((!targetOpts?.write || ownRecord) && !homeAnchored) || homeToolDirs;
     const bounded = Boolean(writeAnchored || (!workspaceRead && (!disjoint || rest.includes('**') || rest.includes('..'))));
     const budget = {
       bounded,
       descend,
       scanned: 0,
-      maxScanned: bounded ? GLOB_EXPAND_MAX_ENTRIES : (workspaceRead ? GLOB_READDIR_HARD_CAP : GLOB_DISJOINT_MAX_SCANNED),
+      maxScanned: bounded ? GLOB_EXPAND_MAX_ENTRIES : (workspaceRead ? GLOB_WORKSPACE_MAX_SCANNED : GLOB_DISJOINT_MAX_SCANNED),
       dirs: 0,
       maxDirs: bounded ? GLOB_EXPAND_MAX_ENTRIES : (workspaceRead ? GLOB_READDIR_HARD_CAP : GLOB_DISJOINT_MAX_DIRS),
       visited: 0,
       maxVisited: bounded ? GLOB_EXPAND_MAX_ENTRIES * 2 : GLOB_DISJOINT_MAX_VISITED,
       workspaceRead,
+      homeToolDirs,
       deadline: targetOpts?.deadline ?? (Date.now() + GLOB_EXPAND_TIMEOUT_MS),
       seen: new Set(),
       // depth0-D (01M9SR0FB3BSVNRP8ZT2NPXARR): an unreadable dir the walk cannot prove misses a
@@ -1621,6 +1626,10 @@ const GLOB_EXPAND_MAX_ENTRIES = 256;
 // A single readdir is capped even when only matching names are charged. Past this
 // the walk cannot finish inside the hook budget, so it fails closed.
 const GLOB_READDIR_HARD_CAP = 100000;
+// Entries over ALL directories of one workspace read. `<tmp>/*/rev*/run*.sh` lists every child directory, and a temp
+// root with 40000 of them passes 100000 in 0.2 s without touching a config dir (01MAKJRRJ4GY3V1K0XDS49SZ5S). The
+// deadline bounds the time and still fails closed.
+const GLOB_WORKSPACE_MAX_SCANNED = 1000000;
 const GLOB_EXPAND_MAX_DEPTH = 8;
 const GLOB_DISJOINT_MAX_DIRS = 256;
 const GLOB_DISJOINT_MAX_VISITED = 8192;
@@ -1763,7 +1772,8 @@ function globWildReaches(cur, rest, depth, budget, inProtected, matchLeaf = inPr
     try { curIsLink = fs.lstatSync(cur).isSymbolicLink(); } catch { curIsLink = false; }
   }
   if (!budget.workspaceRead || curIsLink) budget.visited += 1;
-  if (budget.descend && inProtected(cur)) return true;
+  // `find ~/*/bin`: the start is only listed for names, never descended into.
+  if (budget.descend && !(budget.homeToolDirs && depth === 0) && inProtected(cur)) return true;
   if (!rest.length) return namesOnlyLeaf ? false : matchLeaf(cur);
   const seg = rest[0];
   const tail = rest.slice(1);

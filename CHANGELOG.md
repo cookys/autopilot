@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- 讀取守門不再誤擋大型暫存目錄的跨目錄搜尋，以及唯讀查詢家目錄下的工具目錄（Fleet-Task 01MAKJRRJ4GY3V1K0XDS49SZ5S，no version bump）。
 - 讀取守門放行腳本統計本席自己的對話檔，只限明寫檔名、唯讀當資料（Fleet-Task 01MAKJRRJ4GY3V1K0XDS49SZ5S，no version bump）。
 - 讀取守門不再誤擋合併前閘門腳本（Fleet-Task 01MAKJRRJ4GY3V1K0XDS49SZ5S，no version bump）。
 - 讀取守門減少三種誤擋（Fleet-Task 01MAKJRRJ4GY3V1K0XDS49SZ5S，no version bump）。

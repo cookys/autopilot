@@ -4685,3 +4685,82 @@ test('01MAKJRRJ4GY3V1K0XDS49SZ5S: own transcripts may be script data, nothing el
   const noLimit = mutant('if (misuse) return misuse;', '');
   for (const command of block.slice(0, 9)) allowed(run(command, noLimit));
 });
+
+// 走訪量不等於碰到設定目錄：走得完就看結果，走不完照擋。
+test('01MAKJRRJ4GY3V1K0XDS49SZ5S: wide workspace globs and <home>/*/bin are judged by what they reach', () => {
+  const Module = require('node:module');
+  const file = path.join(__dirname, 'claude-home-read-guard.js');
+  const src = fs.readFileSync(file, 'utf8');
+  const mutant = (...pairs) => {
+    let text = src;
+    for (const [from, to] of pairs) {
+      assert.equal(text.split(from).length, 2, from);
+      text = text.replace(from, () => to);
+    }
+    const m = new Module(file, module);
+    m.filename = file;
+    m.paths = module.paths;
+    m._compile(text, file);
+    return m.exports.handle;
+  };
+  const run = (command, guard) => call('Bash', { command }, {}, cwd, guard);
+  // 跨目錄搜尋：單一目錄上限調成 200，三個目錄各 150 個項目，合計超過單一上限。
+  const wide = fs.mkdtempSync(path.join(temp, 'wide-glob-'));
+  for (const d of ['a', 'b', 'c']) {
+    fs.mkdirSync(path.join(wide, d, 'rev1'), { recursive: true });
+    for (let i = 0; i < 150; i++) fs.writeFileSync(path.join(wide, d, `f${i}`), '');
+  }
+  fs.writeFileSync(path.join(wide, 'a', 'rev1', 'run1.sh'), 'echo\n');
+  const search = `grep -rhoE -- 'x+' ${wide}/*/rev*/run*.sh 2>/dev/null | sort | head`;
+  const small = ['const GLOB_READDIR_HARD_CAP = 100000;', 'const GLOB_READDIR_HARD_CAP = 200;'];
+  const list = `cat ${wide}/*/rev*/run*.sh`;
+  allowed(run(search));
+  for (const c of [search, list]) allowed(run(c, mutant(small)));
+  for (const c of [search, list]) denied(run(c, mutant(small, ['GLOB_WORKSPACE_MAX_SCANNED : GLOB', 'GLOB_READDIR_HARD_CAP : GLOB'])));
+  // 走不完照擋；展開後真的連到設定檔也照擋。
+  for (const c of [search, list]) denied(run(c, mutant(['const GLOB_WORKSPACE_MAX_SCANNED = 1000000;', 'const GLOB_WORKSPACE_MAX_SCANNED = 100;'])));
+  fs.symlinkSync(path.join(operator, '.claude', 'settings.json'), path.join(wide, 'c', 'rev1', 'run9.sh'));
+  for (const c of [search, list]) denied(run(c));
+
+  // 家目錄底下的 */bin：假家目錄，項目超過 256 個。
+  const mkHome = (name) => {
+    const h = path.join(temp, 'homes', name);
+    for (const d of ['tools/bin', 'go/bin', '.cargo/bin', '.claude/bin']) fs.mkdirSync(path.join(h, d), { recursive: true });
+    for (let i = 0; i < 300; i++) fs.writeFileSync(path.join(h, 'go', 'bin', `g${i}`), '');
+    fs.writeFileSync(path.join(h, '.claude', 'bin', 'x'), '');
+    fs.writeFileSync(path.join(h, '.claude', 'settings.json'), '{}');
+    return h;
+  };
+  const H = mkHome('toolbox');
+  const linked = mkHome('toolbox-linked');
+  fs.symlinkSync(path.join(linked, '.claude'), path.join(linked, 'cfg'));
+  try {
+    const pass = [
+      `ls -lu ${H}/*/bin/*`,
+      `stat -c '%X %n' ${H}/*/bin/* 2>/dev/null | sort -n | tail -3`,
+      `find ${H}/*/bin -maxdepth 1 -type f -printf '%A@ %p\\n'`,
+    ];
+    const block = [
+      `ls -lu ${H}/.*/bin/*`,
+      `find ${H}/.*/bin -type f`,
+      `find ${H} -path '*/bin/*'`,
+      `shopt -s dotglob; ls -lu ${H}/*/bin/*`,
+      `shopt -s dotglob; find ${H}/*/bin -type f`,
+      `bash -O dotglob -c 'cat ${H}/*/bin/*'`,
+      `cat ${H}/{.,}*/bin/*`,
+      `cat ${H}/*/settings.json ${H}/.claude/settings.json`,
+      `cat ${H}/*/bin/../../.claude/settings.json`,
+      `rm -r ${H}/*/bin`,
+      `ls -lu ${linked}/*/bin/*`,
+      `find ${linked}/*/bin -type f`,
+    ];
+    for (const command of pass) allowed(run(command));
+    for (const command of block) denied(run(command));
+    const off = mutant(['!homeAnchored) || homeToolDirs;', '!homeAnchored);'], ['!(budget.homeToolDirs && depth === 0) && ', '']);
+    for (const command of pass) denied(run(command, off));
+    allowed(run(block[3], mutant(["  if (dotglobOn(command)) cmdDotglob = true;", ''])));
+    allowed(run(block[5], mutant(['\\bbash\\b[^;\\n&|]*\\s-[A-Za-z]*O\\s+dotglob\\b|', ''])));
+  } finally {
+    for (const h of [H, linked]) fs.rmSync(h, { recursive: true, force: true });
+  }
+});

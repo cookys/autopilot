@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- git 失敗訊息不再帶出整份輸出（Fleet-Task 01MAKH29N0D7WVQWXXC3Q6CSYG，no version bump）：`scripts/hetero-review-loop.js` 的 spawnSync 失敗訊息改由新函式 `spawnFailureDetail` 產生一行短訊息（error code+message、stderr 前 500 字、或結束碼/訊號，任何情況不放 stdout），修掉 ENOBUFS（輸出超 maxBuffer）時整份 64 MB diff 被寫進錯誤訊息與紀錄檔的洩漏（實測曾產生 67 MB 紀錄）；`runGitRevParse`、`runGitDiff` 與 fleet dispatch 失敗訊息三處改用，訊息開頭字串不變。新增兩題測試（假 git：輸出超緩衝上限時訊息 <2000 字、含 ENOBUFS、不含 stdout；一般失敗保留 git stderr）。
 - 啟用一條外部登記的推送檢查（Fleet-Task 01MAKEBFZJK854C6CSSVZQD2D9，no version bump）。
 - 設定目錄守門少幾種誤擋（Fleet-Task 01MAKP7V4X40WFAHKSXPHECZT1，no version bump）。
 - 設定目錄守門擋下時不再印出掃過的檔案內容（Fleet-Task 01MAKP7V4X40WFAHKSXPHECZT1，no version bump）。

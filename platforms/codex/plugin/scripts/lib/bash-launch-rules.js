@@ -966,6 +966,27 @@ function walksCodeForSplitWord(scope) {
     && !scope.patterns.some((p) => SECRET_GREP_NAME.test(p.replace(SPLIT_WORD_RE, '')));
 }
 const DATA_PATH_RE = /\.(?:json[lc5]?|ya?ml|toml|ini|conf|cfg|cnf|envrc|\w*rc|txt|log|xml|properties|plist|tfvars|php|bak|orig)~?$|\.\w+~$/i;
+// `git ls-remote <remote>` prints `<sha>\t<refname>` lines: names, not values. The exception is narrow —
+// the remote is one literal simple name (alphanumerics, . _ -, not starting with -: a URL, path, variable or
+// substitution can carry or print a credential), git global options are limited to -C <literal path>, and
+// ls-remote's own flags to the read-only ones that still list refs. Anything else returns to the ordinary judge.
+function lsRemoteStage(args) {
+  let i = 0;
+  for (; i < args.length && args[i].startsWith('-'); i += 1) {
+    if (args[i] === '-C') { if (!/^[A-Za-z0-9._/-]+$/.test(args[i += 1] || '')) return null; continue; }
+    return null; // -c …, --exec-path, --upload-pack, --get-url: judged as before
+  }
+  if (args[i] !== 'ls-remote') return null;
+  for (i += 1; i < args.length && args[i].startsWith('-'); i += 1)
+    if (!/^(?:--heads|-h|--tags|-t|--refs|-q|--quiet|--exit-code|--symref|--sort=[A-Za-z0-9._:*-]+)$/.test(args[i])) return null;
+  if (!/^[A-Za-z0-9._-]+$/.test(args[i] || '')) return null; // the remote name
+  for (i += 1; i < args.length; i += 1) {
+    const redirect = REDIR_RE.exec(args[i]);
+    if (redirect) { if (args[i] !== '2>&1' && args[i] !== '2>/dev/null') return null; continue; }
+    if (!/^[A-Za-z0-9.*_/-]+$/.test(args[i])) return null; // refname patterns
+  }
+  return 'source';
+}
 // git output that carries names, messages or tracked source; a named data or credential file is not that.
 function gitStage(args) {
   let i = 0;
@@ -974,6 +995,7 @@ function gitStage(args) {
     else if (['-C', '--git-dir', '--work-tree'].includes(args[i])) i += 1;
     else if (!/^(?:-P|--no-pager|--git-dir=.*|--work-tree=.*)$/.test(args[i])) return null;
   }
+  if (args[i] === 'ls-remote') return lsRemoteStage(args); // the narrower global-option rules re-apply
   const sub = args[i];
   const rest = args.slice(i + 1);
   if (rest.some((a) => /^--(?:format|pretty)/.test(a) && a.includes('$'))) return null; // prints the variable
@@ -1012,6 +1034,27 @@ function pipeStage(segText, kind = unknownKind) {
   if (name === 'ls') return 'source';
   if (name === 'find') return rest.some((a, k) => /^-(?:exec|ok)/.test(a) || (/^-printf$/.test(a) && (rest[k + 1] || '').includes('$'))) ? null : 'source';
   if (name === 'git') return gitStage(rest);
+  // cut/sort/wc on piped stdin reorder, cut or count the lines they receive and print nothing else.
+  // A file operand, an output name (sort -o) or a file list (wc --files0-from) touches other data: judged.
+  if (['cut', 'sort', 'wc'].includes(name)) {
+    let file = false;
+    for (let i = 0; i < rest.length; i += 1) {
+      const a = rest[i];
+      const redirect = REDIR_RE.exec(a);
+      if (redirect) {
+        if (/^(?:\d+)?</.test(a)) file = true; // input from a file
+        continue;
+      }
+      if (a.startsWith('-')) {
+        if (name === 'sort' && (a === '-o' || a === '--output' || a.startsWith('--output=') || a.startsWith('--compress-program'))) return null;
+        if (name === 'wc' && (a === '--files0-from' || a.startsWith('--files0-from='))) return null;
+        if ((name === 'cut' && /^-[bcdf]$/.test(a)) || (name === 'sort' && /^-(?:[kSt])$/.test(a))) i += 1; // the value follows
+        continue;
+      }
+      file = true;
+    }
+    return file ? null : 'filter';
+  }
   if (SECRET_GREP.has(name)) {
     const scope = grepScope(name, rest);
     if (!scope) return null;

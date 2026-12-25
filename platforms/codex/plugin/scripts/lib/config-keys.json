@@ -8119,19 +8119,6 @@
       "summary": "Per-hook shadow/enforce/off mode override (block is an alias for enforce); <STEM> is the hook stem upper-cased with dashes as underscores (e.g. AUTOPILOT_HOOK_MODE_CLASS_CLOSE_GUARD=enforce)."
     },
     {
-      "name": "AUTOPILOT_INTENT_CAPTURE",
-      "kind": "env",
-      "audience": "user",
-      "group": "hooks",
-      "default": "on",
-      "readers": [
-        "hooks/intent-capture.js"
-      ],
-      "doc": "docs/guide/settings-reference.md",
-      "relates": [],
-      "summary": "Set to \"false\" to stop the per-directory intent capture used for cross-session resume hints."
-    },
-    {
       "name": "AUTOPILOT_LIVE_DIR",
       "kind": "env",
       "audience": "user",

@@ -128,7 +128,6 @@ Claude Code compacts when the context reaches **`autoCompactWindow` minus a fixe
 | `DISABLE_AUTO_COMPACT` (Claude Code) | Claude Code environment variable: 1, true, yes or on turns auto-compact off. | unset |  |
 | `DISABLE_COMPACT` (Claude Code) | Claude Code environment variable: 1, true, yes or on turns all compaction off. | unset |  |
 
-
 ## Cost tracking and the daily spend fuse
 
 | Setting | What it does | Default | Environment variable |
@@ -194,7 +193,7 @@ Claude Code compacts when the context reaches **`autoCompactWindow` minus a fixe
 | `dirty_tree_reminder.min_lines` (config.json) | Changed lines that trigger the reminder. | `150` | `AUTOPILOT_DIRTY_TREE_MIN_LINES` |
 | `dirty_tree_reminder.interval_minutes` (config.json) | Minimum minutes between two reminders per repo and session; 0 reminds every turn. | `30` | `AUTOPILOT_DIRTY_TREE_INTERVAL_MINUTES` |
 | `AUTOPILOT_PROTECTED_BRANCHES` | Branch-name pattern the opt-in branch-protection hook guards. | `^(main\|master)$` |  |
-| `AUTOPILOT_INTENT_CAPTURE` | Set to "false" to stop the per-directory intent capture used for cross-session resume hints. | on |  |
+
 | `AUTOPILOT_SESSION_TASKS` | Set to "off" to stop folding task-tool events into the live band. | on |  |
 | `AUTOPILOT_SESSION_END_CLEANUP` | Set to "0" (also off/false/no) to stop the SessionEnd hook (session-mode-end) from deleting the session's plain/expired marker or clamping its l3–l6 marker; residue then dies only through the sweep and reader-side cleanup. | on |  |
 | `AUTOPILOT_AWAITING_OWNER` | Set to "off" to stop the awaiting-owner attention records the band shows. | on |  |

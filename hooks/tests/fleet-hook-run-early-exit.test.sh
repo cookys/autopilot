@@ -35,9 +35,9 @@ cat >"$FX/hooks/post-tool-chain-lib.js" <<'EOF'
 // literals (no regex metacharacters), so the sh side can decide membership with plain globbing.
 // PARALLEL_SPEC keeps one `.*` member on purpose (case 3: the refusal rule).
 const PARALLEL_SPEC = {
-  'intent-capture': { matcher: '.*', timeoutMs: 60000, args: [] },
+  'failure-escalation': { matcher: '.*', timeoutMs: 60000, args: [] },
   'audit-log': { matcher: 'Bash|Write', timeoutMs: 60000, args: [] },
-  'log-error': { matcher: 'mcp__fleet__task_accept', timeoutMs: 60000, args: [] }
+  'suggest-compact': { matcher: 'mcp__fleet__task_accept', timeoutMs: 60000, args: [] }
 };
 const PRE_SPEC = {
   'foreman-guard': { matcher: 'Bash|Monitor', timeoutMs: 5000, args: [] },
@@ -109,7 +109,7 @@ fi
 # 3. --parallel whose fixture spec carries a `.*` member: the early exit must REFUSE for every tool
 #    (sh globbing cannot decide a regex `.`), so node always runs.
 payload_json PreToolUse Read
-run_wrap "$FX" post-tool-chain --parallel intent-capture audit-log log-error
+run_wrap "$FX" post-tool-chain --parallel intent-capture audit-log suggest-compact
 if [ "$WRAP_STATUS" -eq 0 ] && [ "$(node_calls)" -ge 1 ]; then
   ok "case3: a .* member in the spec refuses the early exit (Read/--parallel)"
 else
@@ -117,7 +117,7 @@ else
 fi
 # and the same refusal for a tool that matches nothing in the fixture PARALLEL_SPEC (Edit)
 payload_json PreToolUse Edit
-run_wrap "$FX" post-tool-chain --parallel intent-capture audit-log log-error
+run_wrap "$FX" post-tool-chain --parallel intent-capture audit-log suggest-compact
 if [ "$WRAP_STATUS" -eq 0 ] && [ "$(node_calls)" -ge 1 ]; then
   ok "case3b: .* refusal holds for a non-matching tool too (Edit/--parallel)"
 else
@@ -162,7 +162,7 @@ fi
 
 # 6. A non-PreToolUse event never early-exits (the --pre members also act on other events).
 printf '{"hook_event_name":"PostToolUse","tool_name":"Edit","session_id":"t","cwd":"%s","tool_input":{}}' "$TEST_TMP" >"$PAYLOAD"
-run_wrap "$FX" post-tool-chain --parallel intent-capture audit-log log-error
+run_wrap "$FX" post-tool-chain --parallel intent-capture audit-log suggest-compact
 if [ "$WRAP_STATUS" -eq 0 ] && [ "$(node_calls)" -ge 1 ]; then
   ok "case6: PostToolUse payload never early-exits"
 else

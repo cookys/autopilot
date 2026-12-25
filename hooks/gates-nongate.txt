@@ -17,10 +17,8 @@ design-quality
 dirty-protected-paths
 failure-escalation
 fleet-task-now
-intent-capture
 lead-judge-prefilter
 lease-progress-emit
-log-error
 native-msg-flush
 opt-in-multiplexer
 operator-quote-source-guard

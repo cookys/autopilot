@@ -119,10 +119,6 @@
       "owner": "autopilot--claude",
       "review_date": "2027-01-13"
     },
-    "fleet-send-work-order-guard": {
-      "owner": "autopilot--claude",
-      "review_date": "2027-01-13"
-    },
     "foreman-guard": {
       "owner": "autopilot--claude",
       "review_date": "2027-01-13"

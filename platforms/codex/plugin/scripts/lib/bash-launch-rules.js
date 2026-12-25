@@ -610,12 +610,14 @@ const REDIR_RE = /^(?:\d+|&)?(?:>>|>\||>&|&>|>|<&|<)(.*)$/;
 const SECRET_RETAIN = new Set(['env', 'bash', 'sh', 'dash', 'zsh']);
 const SECRET_READERS = new Set(['cat', 'less', 'more', 'head', 'tail', 'bat', 'sed', 'awk', 'grep', 'egrep', 'rg', 'ugrep']);
 const SECRET_GREP = new Set(['grep', 'egrep', 'rg', 'ugrep']);
-// A quote followed by a mandatory letter (`key"s"`) is a literal split word, not a key name.
-const SECRET_GREP_NAME = /(?:^|[^A-Za-z0-9])(?:PASSWORD|PASSWD|SECRET|TOKEN|KEY)(?=$|[^A-Za-z0-9])(?!["'][A-Za-z0-9](?![*?{\\]))/i;
+const SECRET_GREP_NAME = /(?:^|[^A-Za-z0-9])(?:PASSWORD|PASSWD|SECRET|TOKEN|KEY)(?=$|[^A-Za-z0-9])/i;
+// A key word glued to a quote and a mandatory letter (`key"s"`): a split literal, relevant only for a walk of a code directory.
+const SPLIT_WORD_RE = /(?:PASSWORD|PASSWD|SECRET|TOKEN|KEY)["'][A-Za-z0-9](?![*?{\\])/gi;
+const CODE_DIRS = new Set(['bin', 'src', 'lib', 'scripts', 'hooks', 'test', 'tests']);
 // Program source and documents. Data and settings formats (json, yaml, conf, txt, log, no extension) are not here.
 const SOURCE_EXT = '(?:m?js|cjs|tsx?|jsx|py|sh|bash|rs|go|rb|java|cc?|h|[ch]pp|md|rst|tsv|bats)';
 const SOURCE_EXT_RE = new RegExp(`\\.(?:${SOURCE_EXT}|\\{${SOURCE_EXT}(?:,${SOURCE_EXT})*\\})$`, 'i');
-const SECRET_STEM_RE = new RegExp(`^\\.?(?:secrets?|credentials?)(?:\\.(?!(?:test|spec|d)\\.).+)?\\.${SOURCE_EXT}$`, 'i');
+const SECRET_STEM_RE = new RegExp(`^(?:secrets?|credentials?)\\.${SOURCE_EXT}$`, 'i');
 const SECRET_MESSAGE = '這個指令會印出秘密。要檢查設定，請用 safe-inspect（自動遮罩），或用 grep -c / -l 只看有沒有、在哪一行。整行指令一起判斷：同一行若也在建檔或寫檔，請把建檔和讀取拆成兩次執行。';
 function secretPath(word) {
   const base = path.posix.basename(word);
@@ -634,24 +636,38 @@ function isSourcePath(word) {
 }
 // A path or pathspec that may name a credential file (globs dropped, so `.env*` counts), with or without `rev:`.
 function namesSecret(word) {
-  return [word, word.replace(/^[^:]*:/, '')].some((w) => secretPath(w) || secretPath(w.replace(/[*?]+/g, '')));
+  return [word, word.replace(/^(?::\([^)]*\)|[^:]*:)/, '')].some((w) => secretPath(w) || secretPath(w.replace(/[*?]+/g, '')));
 }
-// Is the pattern after the VALUE: a key name, then = or :, then a wildcard (within one alternation branch)?
+// Is the pattern after the VALUE? Within one alternation branch, everything behind the key name must be readable as text that
+// cannot match = or : (a literal separator may follow, with literal text only behind it). Anything else counts as value-seeking.
+const PATTERN_PART_RE = /\\[\s\S]|\[\^?\]?(?:\[[:.=][^\]]*\]|[^\]\\]|\\[\s\S])*\]|\(\?:|[\s\S]/g;
+const PLAIN_CLASS_RE = /^\[(?:a-z|A-Z|0-9|\[:(?:space|blank|alnum|alpha|digit):\]|[A-Za-z0-9_ ])+\]$/;
 function seeksValue(pattern) {
-  const p = pattern.replace(/\[:\w+:\]/g, '').replace(/\(\?:/g, '(');
   const branches = [''];
-  let depth = 0;
-  for (let i = 0; i < p.length; i += 1) {
-    const esc = p[i] === '\\' && i + 1 < p.length;
-    const c = esc ? p[i += 1] : p[i];
-    if (c === '(') depth += 1;
-    else if (c === ')') depth = Math.max(0, depth - 1);
-    if (c === '\n' || (c === '|' && depth === 0)) branches.push('');
-    else branches[branches.length - 1] += esc ? `\\${c}` : c;
+  let plain = 0; // ( ) and \( \) are counted apart: which of them groups depends on the regex dialect
+  let escaped = 0;
+  for (const part of pattern.match(PATTERN_PART_RE) || []) {
+    if (part === '(' || part === '(?:') plain += 1;
+    else if (part === ')') plain = Math.max(0, plain - 1);
+    else if (part === '\\(') escaped += 1;
+    else if (part === '\\)') escaped = Math.max(0, escaped - 1);
+    if (part === '\n' || (/^\\?\|$/.test(part) && !plain && !escaped)) branches.push('');
+    else branches[branches.length - 1] += part;
   }
   return branches.some((b) => {
-    const m = /(?:PASSWORD|PASSWD|SECRET|TOKEN|KEY)[^=:]*[=:]([\s\S]*)$/i.exec(b);
-    return !!m && /\\|[.*+[(]/.test(m[1].replace(/\\[^SWDwd+]/g, ''));
+    const m = /(?:PASSWORD|PASSWD|SECRET|TOKEN|KEY)([\s\S]*)$/i.exec(b);
+    if (!m) return false;
+    let separated = false;
+    const parts = m[1].match(PATTERN_PART_RE) || [];
+    return parts.some((part, i) => {
+      if (/^\\?[=:]$/.test(part)) { separated = true; return false; }
+      if (part === '$') return i + 1 < parts.length && !/^\\?[|)]$/.test(parts[i + 1]); // an anchor, not a shell variable
+      if (separated) return !/^(?:[^\\.*+?[\](){}|^`]|[)|]|\\[^\w+?(){}|])$/.test(part);
+      if (/^\\?\)$/.test(part)) return /^(?:[*+{]|\\[+{])/.test(parts[i + 1] || ''); // a repeated group can come back to a separator
+      if (part === '(' && parts[i + 1] === '?') return true; // lookaround or inline option
+      if (part.length === 1) return /[.[`\\]/.test(part);
+      return part !== '(?:' && !/^\\(?:[bBswd]|[^\w])$/.test(part) && !PLAIN_CLASS_RE.test(part);
+    });
   });
 }
 const GREP_BOOL_LONG = new Set(['line-number', 'ignore-case', 'no-ignore-case', 'word-regexp', 'line-regexp', 'extended-regexp', 'fixed-strings',
@@ -669,12 +685,14 @@ function grepScope(name, args, git = false) {
   const bools = rg ? 'nNHIiSswxvFPUua0pL' : git ? 'nhHiwxvaIEFGPpWrz' : 'nHhiwxsvaEFGPIzZTbuU';
   const namesOnly = rg ? 'lcq' : 'lLcq';
   const values = `mABCef${rg ? 'gtTdM' : git ? '' : 'dD'}`;
-  const out = { files: [], patterns: [], scopes: [], recursive: rg, names: false, only: false };
+  const out = { files: [], patterns: [], scopes: [], recursive: rg, names: false, only: false, unread: false, fixed: false };
   const words = [];
   let given = false;
+  let fixed = false;
+  let regex = false;
   const value = (key, v) => {
     if (key === 'e' || key === 'regexp') { given = true; out.patterns.push(v); }
-    else if (key === 'f' || key === 'file') { given = true; out.files.push(v); }
+    else if (key === 'f' || key === 'file') { given = true; out.files.push(v); out.unread = true; }
     else if (['g', 'glob', 'iglob', 'include'].includes(key)) { if (!v.startsWith('!')) out.scopes.push(isSourcePath(v)); }
     else if (key === 't' || key === 'type') out.scopes.push(RG_SOURCE_TYPES.has(v));
   };
@@ -692,10 +710,12 @@ function grepScope(name, args, git = false) {
     if (a.startsWith('--')) {
       const eq = a.indexOf('=');
       const long = a.slice(2, eq < 0 ? undefined : eq);
+      if (/^(?:extended|basic|perl)-regexp$/.test(long)) regex = true;
       if (GREP_VALUE_LONG.has(long)) value(long, eq < 0 ? args[i += 1] || '' : a.slice(eq + 1));
       else if (GREP_NAMES_LONG.has(long)) out.names = true;
       else if (long === 'only-matching') out.only = true;
       else if (!rg && /^(?:dereference-)?recursive$/.test(long)) out.recursive = true;
+      else if (long === 'fixed-strings') fixed = true;
       else if (!GREP_BOOL_LONG.has(long) && !(git && GREP_GIT_LONG.has(long))) return null;
       continue;
     }
@@ -704,31 +724,49 @@ function grepScope(name, args, git = false) {
     for (let k = 1; k < a.length; k += 1) {
       const ch = a[k];
       if (values.includes(ch)) { value(ch, a.slice(k + 1) || args[i += 1] || ''); break; }
+      if (/[EGP]/.test(ch)) regex = true; // with -F as well, which one wins is not certain
       if (namesOnly.includes(ch)) out.names = true;
       else if (ch === 'o') out.only = true;
+      else if (ch === 'F') fixed = true;
       else if (!rg && !git && /[rR]/.test(ch)) out.recursive = true;
       else if (!bools.includes(ch)) return null;
     }
   }
+  out.fixed = fixed && !regex;
   if (!given && words.length) out.patterns.push(words.shift());
   out.files.push(...words);
   return out;
 }
-// Every place this grep reads is source: named files, or a walk that --include / -g / -t limits to source.
-function grepReadsSource(scope) {
-  if (scope.files.length && scope.files.every(isSourcePath)) return true;
+// `kind(word)` is one stat of an operand: 'file', 'dir', 'other' (a link to something that is not source) or null (unknown).
+const unknownKind = () => null;
+function isSourceFile(word, kind, mustExist = false) {
+  if (!isSourcePath(word)) return false;
+  const k = kind(word);
+  return k === 'file' || (k === null && !mustExist);
+}
+// Every place this grep reads is source: named files (a walk needs them proved to be files, not directories named x.js),
+// or a walk that --include / -g / -t limits to source.
+function grepReadsSource(scope, kind) {
+  if (scope.files.length && scope.files.every((f) => isSourceFile(f, kind, scope.recursive))) return true;
   return scope.recursive && scope.scopes.length > 0 && scope.scopes.every(Boolean)
-    && scope.files.every((f) => isSourcePath(f)
-      || (!/\$[({]|[`<>\n]/.test(f) && !namesSecret(f) && !/\.[A-Za-z]\w*$/.test(path.posix.basename(f))));
+    && scope.files.every((f) => (isSourcePath(f) && kind(f) !== 'other')
+      || (kind(f) !== 'file' && kind(f) !== 'other' && !/\$[({]|[`<>\n]/.test(f) && !namesSecret(f) && !/\.[A-Za-z]\w*$/.test(path.posix.basename(f))));
 }
 // The key-name search may run: it prints source lines or names, not values. ctx.feed() describes the piped input.
 function searchIsSafe(name, args, ctx) {
   const scope = grepScope(name, args, !!ctx.git);
   const feed = ctx.feed ? ctx.feed() : 'none';
-  if (!scope || scope.only || feed === 'xargs' || scope.patterns.some(seeksValue)) return false;
+  if (!scope || scope.only || scope.unread || (ctx.rewritten && ctx.rewritten()) || feed === 'xargs' || (!scope.fixed && scope.patterns.some(seeksValue))) return false;
   if (ctx.git) return !scope.files.some(namesSecret); // tracked files only: --no-index / --untracked are unknown options
   if (!scope.files.length && feed !== 'none' && (name === 'rg' || !scope.recursive)) return feed === 'clean';
-  return grepReadsSource(scope);
+  return grepReadsSource(scope, ctx.kind || unknownKind) || walksCodeForSplitWord(scope);
+}
+// `grep -r 'key"s"' src`: one literal pattern that holds no key name, and the walk is over a code directory.
+function walksCodeForSplitWord(scope) {
+  return scope.recursive && scope.scopes.every(Boolean) && scope.files.length > 0 && scope.patterns.length === 1
+    && (scope.fixed ? /^[^\n]+$/ : /^[^\\.*+?[\](){}|^$\n]+$/).test(scope.patterns[0])
+    && scope.files.every((f) => /^[^`<>(){}\n]+$/.test(f) && CODE_DIRS.has(path.posix.basename(f)))
+    && !scope.patterns.some((p) => SECRET_GREP_NAME.test(p.replace(SPLIT_WORD_RE, '')));
 }
 const DATA_PATH_RE = /\.(?:json[lc5]?|ya?ml|toml|ini|conf|cfg|cnf|envrc|\w*rc|txt|log|xml|properties|plist|tfvars|php|bak|orig)~?$|\.\w+~$/i;
 // git output that carries names, messages or tracked source; a named data or credential file is not that.
@@ -741,7 +779,8 @@ function gitStage(args) {
   }
   const sub = args[i];
   const rest = args.slice(i + 1);
-  if (['ls-files', 'ls-tree', 'status', 'branch', 'tag', 'rev-parse', 'rev-list'].includes(sub)) return 'source';
+  if (rest.some((a) => /^--(?:format|pretty)/.test(a) && a.includes('$'))) return null; // prints the variable
+  if (['ls-files', 'ls-tree', 'status', 'branch', 'tag', 'rev-list'].includes(sub)) return 'source';
   if (sub === 'grep') {
     const scope = grepScope('git', rest, true);
     return scope && !scope.files.some(namesSecret) ? 'source' : null;
@@ -766,20 +805,22 @@ function gitStage(args) {
   return sub !== 'cat-file' || blobs ? 'source' : null;
 }
 // One stage in front of a grep: 'source' (its own output is names or source), 'filter' (passes stdin on), null (unknown).
-function pipeStage(segText) {
+function pipeStage(segText, kind = unknownKind) {
+  if (/\$\(|`/.test(segText.replace(/'[^']*'/g, ''))) return null; // words computed by another command
   if (/\b(?:xargs|parallel)\b/.test(segText)) return null;
   if (/^\s*(?!LC_|LANG=|TZ=)[A-Za-z_]\w*=|\bGIT_\w+=/.test(segText)) return null; // GIT_EXTERNAL_DIFF=… changes what runs
   const { head, rest } = commandPosition(segText, { retain: SECRET_RETAIN, decode: true });
   const name = path.posix.basename(head || '');
+  if (/\//.test(head || '') && !/^(?:\/usr(?:\/local)?)?\/bin\/[^/]+$/.test(head)) return null; // some other program of that name
   if (name === 'ls') return 'source';
-  if (name === 'find') return rest.some((a) => /^-(?:exec|ok)/.test(a)) ? null : 'source';
+  if (name === 'find') return rest.some((a, k) => /^-(?:exec|ok)/.test(a) || (/^-printf$/.test(a) && (rest[k + 1] || '').includes('$'))) ? null : 'source';
   if (name === 'git') return gitStage(rest);
   if (SECRET_GREP.has(name)) {
     const scope = grepScope(name, rest);
     if (!scope) return null;
     if (scope.names) return 'source';
     if (!scope.files.length && (name === 'rg' || !scope.recursive)) return 'filter';
-    return grepReadsSource(scope) ? 'source' : null;
+    return grepReadsSource(scope, kind) ? 'source' : null;
   }
   if (!['cat', 'head', 'tail', 'sed', 'awk'].includes(name)) return null;
   const files = [];
@@ -805,26 +846,82 @@ function pipeStage(segText) {
     const addr = '(?:\\d+|\\$|/(?:[^/\\\\]|\\\\.)*/)';
     if (!quiet || !new RegExp(`^(?:${addr}(?:,[+~]?${addr})?!?[pqd=][;\\s]*)+$`).test(words.shift() || '')) return null;
   }
-  // An awk program can read the environment, other files and commands.
-  if (name === 'awk' && /ENVIRON|PROCINFO|ARGV|getline|system|@|print[^;}\n]*\|/.test(words.shift() || 'system')) return null;
+  if (name === 'awk') { // a program can read the environment, other files and commands; the shell can put a value into it
+    if (/ENVIRON|PROCINFO|SYMTAB|FUNCTAB|ARGV|getline|system|@|print[^;}\n]*\|/.test(words.shift() || 'system')) return null;
+    const raw = rest.length ? tokens(segText).slice(-rest.length).map((t) => t.raw) : [];
+    if (raw.some((w) => wordExpands(w) && !words.includes(dequote(w))) || words.some((w) => /^\w+=/.test(w))) return null;
+  }
   files.push(...words);
   if (!files.length) return 'filter';
-  return files.every(isSourcePath) ? 'source' : null;
+  return files.every((f) => isSourceFile(f, kind)) ? 'source' : null;
 }
 // What reaches the stdin of segs[i]: 'none' (not a pipe target), 'clean', 'dirty', or 'xargs' (operands come from elsewhere).
-function pipeFeed(segs, i) {
+function pipeFeed(segs, i, kind) {
   if (/\b(?:xargs|parallel)\b/.test(segs[i].text)) return 'xargs';
+  const redefined = segs.some((s) => /^\s*(?:function\s|alias\s|[\w-]+\s*\(\))/.test(s.text)); // ls(){ …; } is not ls
   const script = (s) => String(s.lvl).split(':')[0];
   let first = null;
   for (let k = i, steps = 0; ; steps += 1) {
     let p = k - 1;
     while (p >= 0 && script(segs[p]) !== script(segs[k])) p -= 1; // bodies of $(…) and bash -c are judged on their own
     if (p < 0 || !segs[p].pipe || !segs[k].pipe || segs[k].cond || segs[p].list !== segs[k].list) break;
-    first = segs[p].lvl === segs[k].lvl && steps < CLOSER_SCAN_MAX ? pipeStage(segs[p].text) : null;
+    first = segs[p].lvl === segs[k].lvl && steps < CLOSER_SCAN_MAX && !redefined ? pipeStage(segs[p].text, kind) : null;
     if (!first) return 'dirty';
     k = p;
   }
   return first === null ? 'none' : first === 'source' ? 'clean' : 'dirty';
+}
+// Does a short-option cluster ask for names or counts only? Letters behind an option that takes a value belong to the value;
+// rg -L follows links and rg -r replaces text, both still print the lines.
+function namesOnlyCluster(name, cluster) {
+  const rg = name === 'rg';
+  for (const ch of cluster) {
+    if ((rg ? 'mABCgtTdMjrEef' : 'mABCdDef').includes(ch) || !/[A-Za-z]/.test(ch)) return false;
+    if ((rg ? 'lcq' : 'lLcq').includes(ch)) return true;
+  }
+  return false;
+}
+// Working directory of segs[i] after the literal `cd`s in front of it, or null when it is not certain.
+function segmentCwd(segs, i, base) {
+  let cwd = base;
+  for (const s of segs.slice(0, i)) {
+    const verb = commandPosition(s.text, { decode: true }).head;
+    if (!/^(?:cd|pushd|popd|eval|source|\.)$/.test(verb || '')) continue;
+    if (!/^(?:cd|pushd)\s/.test(s.text) || s.lvl !== segs[i].lvl || s.pipe || s.bg || s.or || segs[i].or
+      || (s.cond && s.list !== segs[i].list)) return null;
+    cwd = cwd && stepCd(s, cwd, os.homedir());
+  }
+  return cwd;
+}
+function operandKind(segs, i, base) {
+  let cwd;
+  return (word) => {
+    if (/[$`*?[{~]/.test(word)) return null;
+    if (cwd === undefined) cwd = segmentCwd(segs, i, base);
+    if (!path.isAbsolute(word) && !cwd) return null;
+    try {
+      const abs = path.resolve(cwd || '/', word);
+      if (fs.statSync(abs).isDirectory()) return 'dir';
+      return isSourcePath(path.basename(fs.realpathSync(abs))) ? 'file' : 'other';
+    } catch { return null; }
+  };
+}
+// Does this call itself fill a file that another of its commands then reads (`my-tool > a.md; grep … a.md`, `cp x a.md`)?
+const COPY_CMDS = new Set(['cp', 'mv', 'ln', 'tee', 'dd', 'install', 'rsync', 'scp', 'curl', 'wget']);
+function readsOwnOutput(segs) {
+  const norm = (w) => path.posix.normalize(w.replace(/^of=/, ''));
+  const written = [];
+  const read = segs.map((s) => {
+    const words = tokens(s.text).map((t) => ({ op: commandRedirect(t.masked), w: dequote(t.raw) }));
+    const copies = COPY_CMDS.has(path.posix.basename(commandPosition(s.text, { decode: true }).head || ''));
+    return words.map(({ op, w }, k) => {
+      const redirect = op && /^(?:\d+|&)?>/.test(w);
+      const target = redirect ? (op.target ? (words[k + 1] || { w: '' }).w : w.replace(/^[\d&]*>+[|&]?/, '')) : copies ? w : '';
+      if (target && SOURCE_EXT_RE.test(target)) written.push({ s, target: norm(target) });
+      return norm(w.replace(/^[\d&]*<+/, ''));
+    });
+  });
+  return written.some(({ s, target }) => segs.some((o, k) => o !== s && read[k].includes(target)));
 }
 function secretWords(head, args, depth, sanitized = false, ctx = {}) {
   if (depth > MAX_EXPAND_DEPTH || !head) return false;
@@ -844,7 +941,8 @@ function secretWords(head, args, depth, sanitized = false, ctx = {}) {
       if ((options && a.startsWith('-')) || /^[A-Za-z_]\w*=/.test(a)) continue;
       break;
     }
-    return i >= args.length || secretInvocation(args.slice(i), depth + 1, sanitized, ctx);
+    const moved = args.slice(0, i).some((a) => /^(?:-C|--chdir)/.test(a));
+    return i >= args.length || secretInvocation(args.slice(i), depth + 1, sanitized, moved ? { ...ctx, kind: undefined } : ctx);
   }
   if (['bash', 'sh', 'zsh', 'dash'].includes(name)) {
     const i = args.findIndex((a) => /^-[a-zA-Z]*c[a-zA-Z]*$/.test(a));
@@ -866,14 +964,16 @@ function secretWords(head, args, depth, sanitized = false, ctx = {}) {
     if (args[i] === 'show' || args[i] === 'cat-file') {
       return args.slice(i + 1).some((a) => {
         if (!a || a.startsWith('-')) return false;
-        const m = /^[^:]+:(.+)$/.exec(a);
+        const m = /^[^:]*:(?:\d:)?(.+)$/.exec(a); // rev:path, :path and :0:path
         return !!m && secretPath(m[1]);
       });
     }
     return false;
   }
   if (SECRET_READERS.has(name)) {
-    if (name === 'sed' && !args.some((a) => /^-[a-zA-Z]*n/.test(a) || a === '--quiet' || a === '--silent')) return false;
+    // Without -n sed prints the whole file; only an in-place edit prints nothing.
+    if (name === 'sed' && args.some((a) => /^(?:-[Ersuz]*i|--in-place)/.test(a))
+      && !args.some((a) => /^-[a-zA-Z]*n/.test(a) || a === '--quiet' || a === '--silent')) return false;
     const files = [];
     const searchPatterns = [];
     let options = true;
@@ -917,7 +1017,7 @@ function secretWords(head, args, depth, sanitized = false, ctx = {}) {
         // Their operands are never output flags (e.g. -e '-q|TOKEN').
         const shortPattern = SECRET_GREP.has(name) && /^-([a-zA-Z]*?)([ef])(.*)$/.exec(a);
         if (shortPattern) {
-          if (/[lLcq]/.test(shortPattern[1])) safeOutput = true;
+          if (namesOnlyCluster(name, shortPattern[1])) safeOutput = true;
           const value = shortPattern[3] || args[++i] || '';
           (shortPattern[2] === 'e' ? searchPatterns : files).push(value);
           pattern = true;
@@ -935,7 +1035,7 @@ function secretWords(head, args, depth, sanitized = false, ctx = {}) {
           if (SECRET_GREP.has(name) && a.startsWith('--regexp=')) searchPatterns.push(a.slice(9));
           continue;
         }
-        if (SECRET_GREP.has(name) && (/^-[a-zA-Z]*[lLcq]/.test(a)
+        if (SECRET_GREP.has(name) && ((/^-[a-zA-Z]/.test(a) && namesOnlyCluster(name, a.slice(1)))
           || /^--(?:files-with-matches|files-without-match|count(?:-matches)?|quiet|silent)$/.test(a)
           || (name === 'rg' && a === '--files'))) safeOutput = true;
         // rg's -t/-T take a type; grep's -T is a boolean tab-alignment flag.
@@ -1130,7 +1230,8 @@ function secretText(cmd, depth = 0, hookCwd = null) {
     const fullyMasked = !!(sinkTrusted && stderrCovered(seg.text, seg.pipeErr));
     if (fullyMasked) return false;
     if (repoMaskTrusted(pos.head, maskBase)) return false;
-    return secretWords(pos.head, pos.rest, depth, sanitized, { feed: () => pipeFeed(segs, i) });
+    const kind = operandKind(segs, i, depth === 0 ? maskBase : null);
+    return secretWords(pos.head, pos.rest, depth, sanitized, { kind, feed: () => pipeFeed(segs, i, kind), rewritten: () => readsOwnOutput(segs) });
   });
 }
 function detectSecretPrint(cmd, opts) {

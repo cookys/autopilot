@@ -15,6 +15,12 @@
 CLAUDE_PLUGIN_ROOT=${CLAUDE_PLUGIN_ROOT:-$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)}
 name=$1
 
+# Removed hooks: a seat that changed versions without reloading still passes the old name. Drain stdin and stop here, so
+# neither the binary nor node runs it. Other registrations are separate processes and are not affected.
+case $name in
+  fleet-send-work-order-guard) cat >/dev/null 2>&1; exit 0 ;;
+esac
+
 # Wall limit of the whole run, counted from here: stages, kill grace, node, event records. It must not exceed the `timeout`
 # registered in hooks.json (hooks/tests/hook-timeout-budget.test.js compares the two); a registration with another value gets
 # its own line. 0 = registered without a timeout: node is not cut here (post-tool-chain caps its own members).
@@ -556,56 +562,6 @@ node_fallback_replay() {
   fi
   node_fallback "$@"
 }
-
-# hookcpu3: sh-side early exit for fleet-send-work-order-guard (top guard CPU on ctl: ~9.5 s / 10 min of node startups).
-# Only mcp__fleet__send and mcp__fleet__task_comment early-exit (reply and dispatch
-# always go to node; dispatch has its own plan guard). The guard can only deny a send/task_comment when the text
-# holds `.claude` (home-path rule) or, for send, one of its work-order phrases; so a payload with none of those
-# necessary substrings cannot be denied and exits 0 with no output, exactly what node would print. Every doubt goes
-# to node: any `\u` JSON escape, any trigger substring (English ones matched case-insensitively with bracket classes,
-# like the guard's toLowerCase). Needles are the guard's WORK_ORDER_PHRASES reduced to short stems; a drift test
-# (hooks/tests/fleet-send-guard-early-exit.test.sh) fails when a phrase is not covered by a stem.
-# AUTOPILOT_SH_EARLY_EXIT=0 is the rollback switch. Skipped calls no longer write a guard-stats "pass" row.
-if [ "$name" = fleet-send-work-order-guard ] && [ "${AUTOPILOT_SH_EARLY_EXIT:-1}" != 0 ]; then
-  ptreplay=$(mktemp "${TMPDIR:-/tmp}/fleet-hook-replay.XXXXXX" 2>/dev/null) || ptreplay=
-  if [ -n "$ptreplay" ] && ptpayload=$(tee "$ptreplay" 2>/dev/null); then
-    pttool=
-    case $ptpayload in
-      *'"tool_name"'*)
-        ptrest=${ptpayload#*'"tool_name"'}
-        ptrest=${ptrest#*:}
-        ptrest=${ptrest#*\"}
-        case $ptrest in
-          *\"*) pttool=${ptrest%%\"*} ;;
-        esac
-        ;;
-    esac
-    ptskip=
-    case $pttool in
-      mcp__fleet__task_comment) ptskip=1 ;;
-      mcp__fleet__send) ptskip=1 ;;
-    esac
-    if [ -n "$ptskip" ]; then
-      case $ptpayload in
-        *'\u'*|*'.'[Cc][Ll][Aa][Uu][Dd][Ee]*|*[Cc][Oo][Uu][Rr][Ii][Ee][Rr]*) ptskip= ;;
-      esac
-    fi
-    if [ -n "$ptskip" ] && [ "$pttool" = mcp__fleet__send ]; then
-      case $ptpayload in
-        *回*|*交件*|*去跑*|*開跑*|*請*|*要你*|*現在*) ptskip= ;;
-        *[Rr][Ee][Pp][Oo][Rr][Tt]' '[Bb]*|*[Rr][Ee][Pp][Ll][Yy]' '[Ww]*|*[Rr][Uu][Nn]' '[Ii]*|*[Pp][Ll][Ee][Aa][Ss][Ee]*) ptskip= ;;
-      esac
-    fi
-    if [ -n "$ptskip" ]; then
-      gate_event allow "$name" <"$ptreplay"
-      rm -f "$ptreplay" 2>/dev/null
-      exit 0
-    fi
-  else
-    rm -f "$ptreplay" 2>/dev/null
-    ptreplay=
-  fi
-fi
 
 # S5a/S5b sh-side early exit (cpu4-plan S5): post-tool-chain registrations (--pre and --parallel) reach here on EVERY
 # tool call, but each member only acts when tool_name matches its matcher. When the payload names a tool no member

@@ -287,6 +287,7 @@ const sigUnknown = s2Sig[0].by_hook.find(b => b.hook === 'unknown');
 assert.deepEqual(sigUnknown.by_head, { [headHash(unknownHeadMsg)]: 1 });
 
 for (const sig of MESSAGE_SIGNATURES) {
+  if (sig.retired) continue; // the emitting source no longer exists
   const srcPath = path.join(__dirname, '..', sig.source);
   const src = fs.readFileSync(srcPath, 'utf8');
   assert(src.includes(sig.prefix), `prefix "${sig.prefix}" must exist in ${sig.source}`);

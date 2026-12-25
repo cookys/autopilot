@@ -578,7 +578,7 @@ for (const cmd of secretDenied) {
   });
 }
 for (const cmd of [
-  'grep -c PASSWORD .env', 'grep -l DB_PASS -r config/', 'rg -rl PASSWORD .env',
+  'grep -c PASSWORD .env', 'grep -l DB_PASS -r config/', 'rg -l PASSWORD .env',
   'ugrep -ic PASSWORD .env', 'grep -L PASSWORD .env', 'rg -q PASSWORD .env',
   'grep --files-with-matches PASSWORD .env', 'rg --count PASSWORD .env',
   'env FOO=1 node x.js', 'env -i FOO=1 node x.js', 'set -e', 'export FOO=1',
@@ -649,7 +649,7 @@ const searchAllowed = [
   "grep -n 'secret' README.md", "grep -nE 'startRound|PRIMARY KEY' server/src/round.ts",
   'grep -n TOKEN a.js b.py c.rs', 'grep a.js -e TOKEN b.js', 'grep -nEe TOKEN a.go', 'grep -n TOKEN $D/a.js', 'grep -n TOKEN src/*.ts',
   'grep -n TOKEN src/*.{js,ts}', 'grep -n TOKEN < a.js', "grep -n 'lane_key=\\|LANE_KEY=' bin/a.sh bin/b.sh | cat -A | cut -c1-160",
-  "grep -rnE 'x-\"\"|key\"s\"' $H/bin | cut -c1-120", "bash -c 'grep -n TOKEN a.js'", 'env LC_ALL=C grep -n TOKEN a.js',
+  "grep -rn 'key\"s\"' $H/bin | cut -c1-120", "bash -c 'grep -n TOKEN a.js'", 'env LC_ALL=C grep -n TOKEN a.js',
   // tracked files
   'git grep -n "secret-print" -- hooks scripts', 'git grep -n DB_PASSWORD', 'git -C src grep -n DB_PASSWORD', 'git grep --max-depth 2 DB_PASSWORD',
   "git grep -n -E 'pool_account|token_account_mismatch' $S -- src hub | cut -c42-",
@@ -664,7 +664,7 @@ const searchAllowed = [
 ];
 const namedAllowed = [ // the word is only part of a source or document name
   'cat hooks/secret-output-redact.js', 'git show HEAD:hooks/secret-output-redact.js', "sed -n '1,60p' client/scenes/SecretDoorScene.ts",
-  "sed -n '1,40p' scripts/lib/mask-secrets.js test/mask-secrets.test.js", 'cat docs/credentials-howto.md', 'cat secrets.test.js',
+  "sed -n '1,40p' scripts/lib/mask-secrets.js test/mask-secrets.test.js", 'cat docs/credentials-howto.md', 'cat secrets.test.js', 'cat secrets.prod.py', 'grep -n TOKEN secrets.prod.py',
   'grep -n "tokenize" a.test.js', 'cat docs/guide/safe-inspect.md', 'node scripts/safe-inspect.js --help', "git show HEAD:src/token_bucket.rs | sed -n '1,40p'",
   "ls server/src/login; grep -l 'token' server/src/login/*.ts",
 ];
@@ -690,12 +690,77 @@ const searchDenied = [ // unknown or value-bearing input: only the default keeps
 ];
 const credentialDenied = [ // credential files, whatever the search
   'grep -n TOKEN .env', 'grep -n TOKEN a.js .env b.js', 'grep a.js -e TOKEN .env', 'grep -e TOKEN -f .env a.js', 'grep -n -eTOKEN .env', 'grep -n TOKEN secrets.py',
-  'cat secrets.py', 'cat secrets.prod.py', 'cat credential.py', 'cat credentials.md', 'cat credentials.json', 'cat my-secret', 'cat app-secret.yaml', 'cat app-secret.js.bak',
+  'cat secrets.py', 'cat secrets.prod.yaml', 'cat credentials.prod.json', 'cat credential.py', 'cat credentials.md', 'cat credentials.json', 'cat my-secret', 'cat app-secret.yaml', 'cat app-secret.js.bak',
   'cat secret.env', 'grep TOKEN credentials.json', 'grep TOKEN tls.pem', 'grep TOKEN x.service.d/secret-a.sh', 'git show HEAD:config/.env', 'git show HEAD:secrets.py',
   "git show HEAD:.env | sed -n '1,40p'", 'git grep TOKEN -- .env', "git grep TOKEN -- '.env*'", 'git grep TOKEN HEAD:.env', 'git grep TOKEN -- secrets.py',
   'env | grep TOKEN', 'env | cat | grep TOKEN',
   "bash -c 'grep -n TOKEN .env'", "bash -c 'env | grep TOKEN'", "bash -c 'cat a.js .env'",
 ];
+const splitWordDenied = [ // a key word followed by a quote is still a key name outside a code directory
+  "grep -n 'TOKEN\"prod' app.yaml", "grep -rn 'TOKEN\"prod' config", "grep -rn 'TOKEN\"prod' .", "grep -rn 'TOKEN|key\"s\"' src", "grep -rn --include='*.yaml' 'key\"s\"' src",
+  "my-tool | grep 'TOKEN\"prod'",
+];
+const hiddenSeparatorDenied = [ // the separator is written so that it is not a plain = or :
+  "grep -nP 'TOKEN\\x3d\\S+' a.js", "grep -nP 'TOKEN\\u003d\\w+' a.js", "grep -nP 'TOKEN\\075\\w+' a.js", "grep -nE 'TOKEN[=]\\w+' a.js", "grep -nE 'TOKEN[:=]\\w+' a.js",
+  "grep -nE 'TOKEN[^a-z]\\w+' a.js", "grep -nE 'TOKEN[0-z]\\w+' a.js", "grep -nP 'TOKEN\\W\\w+' a.js", "grep -n 'TOKEN.*' a.js", "grep -nE 'TOKEN.[a-z]+' a.js",
+  "grep -nP 'TOKEN(?==)' a.js", "grep -nP 'TOKEN\\p{P}\\w+' a.js", "grep -nP 'TOKEN\\=\\w+' a.js", "grep -nE '(token\\)|name).+' a.js", "grep -nE '([)]token|name).+' a.js",
+  'grep -n "TOKEN$X" a.js', "grep -n -F -E 'TOKEN=.*' a.js", "git grep -nP 'TOKEN\\x3d\\S+'", "grep -nE 'TOKEN=\\w+' a.js", 'grep -n -e TOKEN -f pats.js a.js',
+];
+test('secret-print: a quoted split word and a hidden separator do not hide a value search', () => {
+  const rules = require(RULES_FILE);
+  for (const cmd of [...splitWordDenied, ...hiddenSeparatorDenied]) assert.strictEqual(secretHit(rules, cmd), true, cmd);
+  for (const cmd of ["grep -n 'TOKEN=' a.js", "grep -nE '^(a_key|b_key)\\(\\)' a.sh", "grep -nE '\\btoken\\b\\s*' a.js", "grep -nE 'key_[a-z]+$' a.js", "grep -n 'key: prod' a.md",
+    "grep -rnF 'key\"s\".' src"]) assert.strictEqual(secretHit(rules, cmd), false, cmd);
+});
+// Ways to route a value through something that looks like source.
+const borrowedDenied = [
+  "grep -rE 'key\"s\"|.*' src", "grep -rE 'key\"s\"|x' src", "grep -r -e 'key\"s\"' -e x src", "grep -rn 'key\"s\".' src",
+  "awk -v k=\"$API_KEY\" '{print k}' a.js | grep TOKEN", "awk -v k=`id` '{print k}' a.js | grep TOKEN", "awk '{print ENVIRON[\"X\"]}' a.js | grep TOKEN",
+  'awk "{print \\"$X\\"}" a.js | grep TOKEN', "awk -F\"$X\" '{print FS}' a.js | grep TOKEN", "awk '{print x}' x=$X.js a.js | grep TOKEN", "awk '{print SYMTAB[\"X\"]}' a.js | grep TOKEN",
+  'cp app.yaml a.md; grep TOKEN a.md', 'ln -s app.yaml ./a.md && grep TOKEN a.md', 'my-tool > a.md; grep TOKEN a.md', 'my-tool >a.md; cat a.md | grep TOKEN', 'my-tool | tee a.md; grep TOKEN a.md',
+  'curl -so a.js http://localhost/x; grep TOKEN a.js',
+  'git log --format="$X" | grep TOKEN', 'find . -printf "$X" | grep TOKEN', 'git rev-parse $X | grep TOKEN', 'ls $(my-tool) | grep TOKEN', 'ls `my-tool` | grep TOKEN',
+  'ls(){ my-tool; }; ls | grep TOKEN', './ls | grep TOKEN', "git grep TOKEN -- ':(icase)id_rsa'", 'bash -c "grep -rn TOKEN a.js"', 'docker exec web grep -rn TOKEN a.js',
+];
+test('secret-print: values routed through source-looking input stay denied', () => {
+  const rules = require(RULES_FILE);
+  for (const cmd of borrowedDenied) assert.strictEqual(secretHit(rules, cmd), true, cmd);
+});
+test('secret-print: a recursive search proves its x.js operand is a file', () => {
+  const rules = require(RULES_FILE);
+  const dir = mk('blg-kind-');
+  const hit = (cmd) => !!rules.detectSecretPrint(cmd, { strict: true, cwd: dir });
+  fs.writeFileSync(path.join(dir, 'a.js'), 'x\n');
+  fs.writeFileSync(path.join(dir, 'app.yaml'), 'x\n');
+  fs.writeFileSync(path.join(dir, 'config'), 'x\n');
+  fs.symlinkSync('app.yaml', path.join(dir, 'link.js'));
+  fs.mkdirSync(path.join(dir, 'd.js'));
+  fs.writeFileSync(path.join(dir, 'd.js', 'b.js'), 'x\n');
+  for (const cmd of ['grep -rn TOKEN a.js', 'rg TOKEN a.js', `cd / && grep -rn TOKEN ${dir}/a.js`, `cd ${dir}/d.js && grep -Rn TOKEN b.js`, 'grep -n TOKEN gone.js']) assert.strictEqual(hit(cmd), false, cmd);
+  for (const cmd of ['grep -rn TOKEN d.js', 'grep -Rn TOKEN a.js d.js', 'rg TOKEN d.js', 'grep -n TOKEN d.js', 'grep -rn TOKEN gone.js', 'grep -rn TOKEN *.js', 'cd "$X" && grep -rn TOKEN a.js',
+    'cd d.js; grep -rn TOKEN a.js', 'env -C d.js grep -rn TOKEN a.js', 'grep -n TOKEN link.js', 'cat link.js | grep TOKEN', "rg -g '*.js' TOKEN config"]) assert.strictEqual(hit(cmd), true, cmd);
+});
+// PM ruling 01MAN8CR9GZ9C22GR4PV1A3M1S: a credential file named in the command is never searched or printed.
+const namedFiles = ['secrets.js', 'src/secrets.js', 'secrets.yaml', 'secrets.json', '.env', 'config/.env.local', 'prod.env', 'tls.pem', 'id_rsa', '~/.ssh/id_ed25519'];
+const namedReads = [
+  (f) => `grep -n TOKEN ${f}`, (f) => `grep -rn TOKEN ${f}`, (f) => `grep -n mode a.js ${f}`, (f) => `grep -rn --include='*.js' TOKEN ${f}`, (f) => `grep -nF TOKEN ${f}`,
+  (f) => `rg TOKEN ${f}`, (f) => `rg -L TOKEN ${f}`, (f) => `rg -rl TOKEN ${f}`, (f) => `rg -tcpp TOKEN ${f}`, (f) => `rg -t js mode ${f}`,
+  (f) => `cat ${f}`, (f) => `cat a.js ${f}`, (f) => `cat ${f} | grep TOKEN`, (f) => `cat < ${f}`, (f) => `head -5 ${f}`,
+  (f) => `sed -n '1,5p' ${f}`, (f) => `sed 's/a/b/' ${f}`, (f) => `sed 5q ${f}`, (f) => `sed -n '1,5p' ${f} | grep TOKEN`, (f) => `awk '{print}' ${f}`,
+  (f) => `bash -c "cat ${f}"`,
+];
+const namedSettings = [ // an ordinary settings file: searching it for a key name
+  'grep -n TOKEN app.yaml', 'rg TOKEN app.yml', 'cat app.yaml | grep TOKEN', "sed -n '1,5p' app.yaml | grep TOKEN", "sed 's/a/b/' app.yaml | grep TOKEN", 'git show HEAD:app.yaml | grep TOKEN',
+];
+test('secret-print: a credential or settings file named in the command stays denied', () => {
+  const rules = require(RULES_FILE);
+  for (const f of namedFiles) for (const read of namedReads) assert.strictEqual(secretHit(rules, read(f)), true, read(f));
+  for (const f of ['secrets.js', 'secrets.yaml', '.env', 'tls.pem', 'id_rsa']) {
+    for (const cmd of [`git show HEAD:${f}`, `git show :${f}`, `git show :0:${f}`, `git grep TOKEN -- ${f}`]) assert.strictEqual(secretHit(rules, cmd), true, cmd);
+  }
+  for (const cmd of namedSettings) assert.strictEqual(secretHit(rules, cmd), true, cmd);
+  for (const cmd of ["sed -i 's/a/b/' .env", "sed 's/a/b/' README.md", 'rg -L mode src', 'grep -L TOKEN .env', 'rg -il TOKEN .env']) assert.strictEqual(secretHit(rules, cmd), false, cmd);
+});
 test('secret-print: source searches pass, credential files and unknown input stay denied', () => {
   const rules = require(RULES_FILE);
   for (const cmd of [...searchAllowed, ...namedAllowed]) assert.strictEqual(secretHit(rules, cmd), false, cmd);
@@ -720,8 +785,7 @@ test('secret-print negative control: without the allow path, and without the den
     return m.exports;
   };
   const noAllow = load('return false;');
-  // The split-word sample passes on the key-name match itself, not on this path.
-  for (const cmd of searchAllowed.filter((c) => !c.includes('key"s"'))) assert.strictEqual(secretHit(noAllow, cmd), true, cmd);
+  for (const cmd of searchAllowed) assert.strictEqual(secretHit(noAllow, cmd), true, cmd);
   const noDefault = load('return true;');
   for (const cmd of searchDenied) assert.strictEqual(secretHit(noDefault, cmd), false, cmd);
 });

@@ -206,11 +206,11 @@ function framedView(el: { Box: El; Text: El; Button?: El }, page: Page, frame: F
   const { Box, Text, Button } = el
   if (frame.pendingScroll !== undefined) paneRank.clear()
   const box = frame.v74Box === true
-  // Panewidth 1223: the decide box stops at what its columns draw (decideFrameCols),
-  // left-aligned; the rest of the terminal width stays blank. modeCols keeps the
-  // actual available width for the layout judgments (they read modeCols ?? size.cols).
-  // Panefix1224: the +4 borders never push the box past the window — at <= 103 usable
-  // columns decideFrameCols caps at 100 and the box would overflow by up to 4.
+  // The decide box width is decideFrameCols: full width when the three-column draw fits,
+  // otherwise the columns it actually draws, left-aligned. modeCols keeps the available
+  // width for the layout judgments (they read modeCols ?? size.cols).
+  // Panefix1224: the +4 borders never push the box past the window — below 160
+  // decideFrameCols caps at 100 and the box would overflow by up to 4.
   const narrowDecide = page.id === 'decide' && box
   const frameW = narrowDecide ? Math.min(fullCols, decideFrameCols(fullCols, frame.maxRows ?? frame.rows, frame.v74?.decide ? decideListWant(frame.v74.decide, frame.decide?.picks ?? {}) : 0) + 4) : fullCols
   const cols = box ? Math.max(20, frameW - 4) : fullCols

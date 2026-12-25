@@ -33,7 +33,6 @@
     "hooks/dispatch-model-guard.js",
     "hooks/exec-boundary.js",
     "hooks/failure-escalation.js",
-    "hooks/fleet-send-work-order-guard.js",
     "hooks/intent-capture-lib.js",
     "hooks/intent-capture.js",
     "hooks/lane-misroute-guard.js",

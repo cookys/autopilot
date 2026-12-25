@@ -466,16 +466,3 @@ exit 0
     sbx.cleanup();
   }
 });
-
-// ---------------------------------------------------------------------------
-// 6. opt_in_sub_stems unaffected: host default-on hook still runs when sub-stem is off
-// ---------------------------------------------------------------------------
-test('opt_in_sub_stems: pm-dispatch-plan-guard sub-stem does not cause host fleet-send-work-order-guard to be skipped', () => {
-  const optIn = require('./_shared/opt-in.js');
-  const manifest = JSON.parse(fs.readFileSync(path.join(HOOKS, 'opt-in-manifest.json'), 'utf8'));
-  const subStems = Object.keys(manifest.opt_in_sub_stems || {});
-  assert.ok(subStems.includes('pm-dispatch-plan-guard'));
-  const hostStem = manifest.opt_in_sub_stems['pm-dispatch-plan-guard'];
-  assert.equal(optIn.isOptInStem(hostStem), false, 'host of opt_in_sub_stems must NOT be treated as an opt-in stem');
-  assert.equal(optIn.isOptInStem('pm-dispatch-plan-guard'), false, 'sub-stem is not in opt_in list');
-});

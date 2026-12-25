@@ -7831,18 +7831,6 @@
       "note": "Tests only: replaces /proc/self/status with <file> in the prefilter uid lookup so a test can drive the uid-unknown live-dir branch (worker-containment.sh WORKER_MOUNT_PROC_STATUS precedent). Unset reads the real /proc/self/status."
     },
     {
-      "name": "AUTOPILOT_SEND_WORK_ORDER_GUARD",
-      "kind": "env",
-      "audience": "user",
-      "group": "hooks",
-      "default": "on",
-      "readers": [
-        "hooks/fleet-send-work-order-guard.js"
-      ],
-      "doc": "docs/guide/settings-reference.md",
-      "summary": "Set to off, false, 0 or no to disable the PreToolUse guard that denies a fleet send used as a work order."
-    },
-    {
       "name": "AUTOPILOT_SUBAGENT_BUDGET_MODE",
       "kind": "env",
       "audience": "user",

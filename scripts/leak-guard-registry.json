@@ -112,11 +112,6 @@
    "reason": "test fixture: internal host labels as fleet seat addresses, subject under test"
   },
   {
-   "path": "hooks/fleet-send-work-order-guard.test.js",
-   "category": "host",
-   "reason": "test fixture: internal host labels as fleet seat addresses, subject under test"
-  },
-  {
    "path": "hooks/owner-question-guard.test.js",
    "category": "host",
    "reason": "test fixture: internal host labels as seat allowlist entries, subject under test"

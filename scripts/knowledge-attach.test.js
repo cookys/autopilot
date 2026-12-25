@@ -453,9 +453,13 @@ test('dispatch_wires_attach_before_outbound_scan', () => {
   const sourceIdx = src.indexOf('. "$SELF_DIR/lib/knowledge-attach.sh"');
   assert.ok(sourceIdx > 0, 'dispatch-hetero.sh sources the shared attach lib');
   assert.equal(src.indexOf('. "$SELF_DIR/lib/knowledge-attach.sh"', sourceIdx + 1), -1, 'exactly one source site');
-  const callIdx = src.indexOf('knowledge_attach_brief "$REPO_ROOT"');
+  const callIdx = src.indexOf('knowledge_attach_brief "$_kl_repo"');
   assert.ok(callIdx > 0, 'dispatch-hetero.sh calls knowledge_attach_brief');
-  assert.equal(src.indexOf('knowledge_attach_brief "$REPO_ROOT"', callIdx + 1), -1, 'exactly one attach call site');
+  assert.equal(src.indexOf('knowledge_attach_brief "$_kl_repo"', callIdx + 1), -1, 'exactly one attach call site');
+  // The call passes the local _kl_repo, not REPO_ROOT: when --repo-root is given it must
+  // still be honored, so the assignment from REPO_ROOT sits before the call site.
+  const klRepoAssignIdx = src.indexOf('_kl_repo="$REPO_ROOT"');
+  assert.ok(klRepoAssignIdx > 0 && klRepoAssignIdx < callIdx, '_kl_repo is assigned from REPO_ROOT before the attach call');
   const toolCall = 'node "$_kl_libdir/knowledge-attach.js"';
   const toolIdx = lib.indexOf(toolCall);
   assert.ok(toolIdx > 0, 'the lib runs knowledge-attach.js');
@@ -466,12 +470,17 @@ test('dispatch_wires_attach_before_outbound_scan', () => {
   const fiEnd = src.indexOf('\nfi\n', scaffoldEnd);
   assert.ok(fiEnd > 0 && fiEnd < sourceIdx, 'attach sits after the scaffold fi');
   // Before the SCRATCH branch and the outbound scans that follow the attach point.
-  const scratchIdx = src.indexOf('if [ "${SCRATCH:-0}" -eq 1 ]', fiEnd);
+  // The needle anchors on a line-leading `if`: the attach section's own skip-reason
+  // chain contains `elif [ "${SCRATCH:-0}" ... ]`, which would otherwise match first.
+  const scratchIdx = src.indexOf('\nif [ "${SCRATCH:-0}" -eq 1 ]', fiEnd);
   assert.ok(scratchIdx > sourceIdx, 'attach runs before the SCRATCH branch');
   const scanIdx = src.indexOf('cn-model-dispatch-gate.js', sourceIdx);
   assert.ok(scanIdx > sourceIdx, 'an outbound scan follows the attach point');
-  // Guarded by the EXAM / SCRATCH / read-only / campaign conditions.
-  const condStart = src.lastIndexOf('\nif ', sourceIdx);
+  // Guarded by the EXAM / SCRATCH / read-only / campaign conditions: the attach body
+  // sits inside `if [ -z "$_kl_reason" ]`, and _kl_reason is set by the skip-reason
+  // chain headed by `if [ "$EXAM" ... ]` immediately above — anchor there, not at the
+  // body if, so the slice spans the whole guarded block.
+  const condStart = src.lastIndexOf('\nif [ "$EXAM" -eq 1 ]', sourceIdx);
   const cond = src.slice(condStart, sourceIdx);
   for (const needle of ['EXAM', 'SCRATCH', 'FLEET_READONLY', 'CAMPAIGN_PROMPT_FILE']) {
     assert.ok(cond.includes(needle), `attach condition mentions ${needle}`);

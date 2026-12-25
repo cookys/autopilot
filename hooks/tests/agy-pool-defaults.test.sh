@@ -457,7 +457,7 @@ PIN
   assert_eq "$(jget "$RUN_OUT" model)" "gemini-4-neon-high" "(c') the result carries the renamed model"
   assert_eq "$(grep -c -- "--model gemini-4-carbon-high" "$RUN_LOG" || true)" "0" "(c') the old seat never reaches the runner"
   assert_eq "$(grep -c -- "--model gemini-4-neon-high" "$RUN_LOG" || true)" "1" "(c') exactly one agy invocation, with the renamed seat"
-  assert_eq "$(grep -c 'agy：gemini-4-carbon-high 已改用 gemini-4-neon-high' "$RUN_ERR" || true)" "1" \
+  assert_eq "$(grep -c 'agy：gemini-4-carbon-high 已改用 gemini-4-neon-high' <<<"$RUN_ERR" || true)" "1" \
     "(c') exactly one rename line on stderr"
   C_LEDGER="$(ls "$TEST_TMP"/live-c-rail/dispatch-usage-*.jsonl 2>/dev/null | head -1)"
   [ -n "$C_LEDGER" ] || fail "(c') no usage ledger row written under $TEST_TMP/live-c-rail"

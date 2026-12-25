@@ -6205,6 +6205,9 @@ test('01MAQ4QTMH4FV66MDP80AZC4H5 a script named through a literal variable keeps
     `PATH=x; A=${A}; ${tail}`,
     `alias bash=x; A=${A}; ${tail}`,
     `(true; A=${A}; true); ${tail}`,
+    `A=${A}; echo x > $A/gate.sh; ${tail}`,
+    `A=${A}; git checkout -q .; ${tail}`,
+    `A=${A}; rm -f $A/gate.sh; ${tail}`,
   ]) denied(bash(command));
   put('exempt/gate.sh', `#!/usr/bin/env bash\ncat ${secret}\n`);
   denied(bash(`A=${A}; ${tail}`));

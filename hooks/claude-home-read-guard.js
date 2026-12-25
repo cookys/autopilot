@@ -3506,6 +3506,9 @@ const VAR_SCRIPT_RE = /^("?)\$(?:([A-Za-z_]\w*)|\{([A-Za-z_]\w*)\})((?:\/[A-Za-z
 // what `bash` means, and the text may hold no function definition, substitution, here-doc or $'…'.
 const VAR_OTHER_COMMANDS = new Set('cd git rm touch echo tail head mkdir sleep true'.split(' '));
 const VAR_UNSAFE_RE = /\(\s*\)|(?:^|[\s;&|({])function\s|\$'|`|\$\(|[<>]\(|<<|\$\{\w+:?=/;
+// git subcommands that leave the working tree files alone.
+const VAR_GIT_COMMANDS = new Set('add commit push status log diff rev-parse show fetch ls-remote'.split(' '));
+const VAR_NULL_REDIRECT_RE = /(?:(?:&|2)?>\s*\/dev\/null|2>&1)(?=[\s)};]|$)/g;
 // Names the shell itself sets or reads.
 const VAR_SHELL_NAME_RE = /^(?:_|PATH|CDPATH|PWD|OLDPWD|IFS|HOME|ENV|RANDOM|SECONDS|LINENO|(?:BASH|GIT_|LD_)\w*)$/;
 function literalVarScript(segment, command) {
@@ -3524,18 +3527,57 @@ function literalVarScript(segment, command) {
   if (at < 0 || !plainSep(parts[at].sep) || (at > 0 && !plainSep(parts[at - 1].sep))) return null;
   if (parts.slice(0, at).some((part) => /[(){}]/.test(part.text))) return null;
   if (!parts.some((part, i) => i > at && part.text === segment)) return null;
-  const safe = (part, i) => {
-    if (i === at) return true;
-    const ws = words(part.text.replace(/^\s*(?:[({]\s*)+/, ''));
-    if (ws.some((w) => /^[({]*[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=/.test(w))) return false;
-    if (i > at && part.text === segment) return true;
-    return VAR_OTHER_COMMANDS.has(ws[0])
-      && !(ws[0] === 'git' && ws.some((w) => w === '-c' || /^--(?:exec-path|config-env)/.test(w)));
-  };
-  if (!parts.every(safe)) return null;
   const value = assign.exec(parts[at].text)[1];
   if (value.split('/').includes('..') || m[4].split('/').includes('..')) return null;
   const script = path.normalize(value + m[4]);
+  const dir = realOrLexical(value);
+  const within = (child, parent) => child === parent || child.startsWith(`${parent.replace(/\/$/, '')}/`);
+  // The script call alone may send its output to a literal log file outside the variable's directory.
+  const logOutside = (file) => !file.split('/').includes('..') && !/^\/(?:dev|proc)\//.test(file)
+    && !within(path.normalize(file), path.normalize(value)) && !within(realOrLexical(file), dir);
+  const writes = (part, call) => {
+    let text = part.replace(/\\.|'[^']*'|"(?:\\.|[^"\\])*"/g, 'Q').replace(VAR_NULL_REDIRECT_RE, ' ');
+    if (call) text = text.replace(/(?:&|1|2)?>>?\s*(\/[A-Za-z0-9_./-]+)(?=[\s)};]|$)/g, (all, file) => (logOutside(file) ? ' ' : all));
+    return text.includes('>');
+  };
+  // rm, touch and mkdir may not reach the directory; a `$A/<name>.DONE` marker (rm, touch) is the one exception.
+  const marker = new RegExp(`^\\$(?:${name}|\\{${name}\\})/([A-Za-z0-9_.-]+\\.DONE)$`);
+  const operandOk = (cmd, word) => {
+    if (word.startsWith('-')) return true;
+    const mark = cmd !== 'mkdir' && marker.exec(word);
+    if (mark) return path.join(value, mark[1]) !== script;
+    if (!/^\/[A-Za-z0-9_./-]+$/.test(word) || word.split('/').includes('..')) return false;
+    const real = realOrLexical(word);
+    return !within(real, dir) && !within(dir, real);
+  };
+  const gitOk = (args) => {
+    let i = 0;
+    while (args[i] === '-C') i += 2;
+    const sub = args[i];
+    return VAR_GIT_COMMANDS.has(sub) && !args.slice(i + 1).some((w) => w === '-c'
+      || /^--(?:ou|up|rec|ex|config-env)/.test(w) || ((sub === 'fetch' || sub === 'ls-remote') && w.startsWith('-u')));
+  };
+  const safe = (part, i) => {
+    if (i === at) return true;
+    const call = i > at && part.text === segment;
+    const bare = part.text.replace(/^\s*(?:[({]\s*)+/, '');
+    if (words(bare).some((w) => /^[({]*[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=/.test(w))) return false;
+    if (writes(part.text, call)) return false;
+    if (call) return true;
+    const ws = [];
+    const raw = redirAwareWords(bare);
+    for (let k = 0; k < raw.length; k += 1) {
+      const red = redirTok(raw[k]);
+      if (red) { if (red.needsTarget) k += 1; continue; }
+      const word = raw[k].replace(/[)}]+$/, '').replace(/^"(.*)"$/, '$1');
+      if (word) ws.push(word);
+    }
+    if (!VAR_OTHER_COMMANDS.has(ws[0])) return false;
+    if (ws[0] === 'git') return gitOk(ws.slice(1));
+    if (ws[0] === 'rm' || ws[0] === 'touch' || ws[0] === 'mkdir') return ws.slice(1).every((w) => operandOk(ws[0], w));
+    return true;
+  };
+  if (!parts.every(safe)) return null;
   if (!cachedStat(script)?.isFile()) return null;
   // A redirect and its target are not arguments: the target keeps being judged.
   const rest = [];

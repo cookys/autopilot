@@ -365,6 +365,12 @@ git -C "$R8" config user.name t
 printf 'seed\n' > "$R8/seed.txt"
 git -C "$R8" add seed.txt
 git -C "$R8" commit -q -m base
+# Same origin shape as init_repo above: without one, the tree is kept at the
+# first gate (no_remote_backup) and the last-gate hook below never runs.
+git init -q --bare "$R8.origin.git"
+git -C "$R8.origin.git" symbolic-ref HEAD refs/heads/develop
+git -C "$R8" remote add origin "$R8.origin.git"
+git -C "$R8" -c protocol.file.allow=always push -q -u origin develop
 BASE8="$(git -C "$R8" rev-parse HEAD)"
 WT8="$TEST_TMP/wt-fresh-head"
 git -C "$R8" worktree add -q -b feat/fresh-head "$WT8" develop
@@ -387,6 +393,36 @@ assert_contains "$(git -C "$WT8" log -1 --format=%s 2>/dev/null || true)" "moved
 # The branch ref stays: abort does not delete while the tree remains.
 git -C "$R8" rev-parse --verify --quiet refs/heads/feat/fresh-head >/dev/null \
   || fail "fresh-base keep must leave the branch"
+
+# Same last-gate scenario with no origin at all: the tree is kept at the first
+# gate (no_remote_backup) and the last-gate hook never runs.
+R8N="$TEST_TMP/r8n"
+git init -q -b develop "$R8N"
+git -C "$R8N" config user.email t@t
+git -C "$R8N" config user.name t
+printf 'seed\n' > "$R8N/seed.txt"
+git -C "$R8N" add seed.txt
+git -C "$R8N" commit -q -m base
+BASE8N="$(git -C "$R8N" rev-parse HEAD)"
+WT8N="$TEST_TMP/wt-fresh-head-no-origin"
+git -C "$R8N" worktree add -q -b feat/fresh-head-no-origin "$WT8N" develop
+HOOK8N="$TEST_TMP/hook-fresh-head-no-origin.sh"
+cat > "$HOOK8N" <<'EOF'
+#!/bin/sh
+git -C "$1" commit -q --allow-empty -m "moved at the last step"
+EOF
+chmod +x "$HOOK8N"
+(
+  cd "$R8N"
+  # shellcheck disable=SC1091
+  . "$REPO_ROOT/scripts/lib/worktree-reap.sh"
+  BASE_SHA="$BASE8N"
+  WT_SAFE_BEFORE_DELETE="$HOOK8N" \
+    _wt_finish_minimal_reap abort "$WT8N" feat/fresh-head-no-origin "$BASE8N"
+) >"$TEST_TMP/fresh-head-no-origin.out" 2>"$TEST_TMP/fresh-head-no-origin.err"
+assert_file_exists "$WT8N/.git" "no origin keeps the tree"
+assert_contains "$(cat "$TEST_TMP/fresh-head-no-origin.err")" \
+  "no_remote_backup" "no origin reason is no_remote_backup"
 
 # --- 4. detach failure does not delete the branch or free the name -----------
 R9="$TEST_TMP/r9"

@@ -8,12 +8,16 @@
 //      come from `git ls-remote origin refs/heads/develop refs/heads/main`; a
 //      missing object is fetched with `--no-tags --no-write-fetch-head --refmap=`.
 //      Patch-equivalent, squash and cherry-pick are NOT merged. Unreachable
-//      origin, no origin, neither branch, or a shallow clone is unknown.
+//      origin, neither branch, or a shallow clone is unknown. A repo with NO
+//      origin at all is never deletable (`no_remote_backup`) — a caller's own
+//      merge verdict cannot stand in for the remote check (sdgap1-1225).
 //   2. clean: `git status --porcelain --ignored --untracked-files=all` has no
-//      entry except the root .autopilot-worktree / .autopilot-worktree.lock and
-//      the explicit build-junk directories. In-progress merge/rebase/cherry-pick/
-//      bisect, assume-unchanged/skip-worktree entries still on disk, or a git
-//      failure all count as not clean.
+//      entry except the root .autopilot-worktree / .autopilot-worktree.lock,
+//      an entirely ignored top-level build-output directory, and IGNORED (`!!`)
+//      content inside the explicit build-junk directories — untracked (`??`)
+//      content there still counts as dirt (sdgap1-1225). In-progress merge/
+//      rebase/cherry-pick/bisect, assume-unchanged/skip-worktree entries still
+//      on disk, or a git failure all count as not clean.
 //   3. unused: .autopilot-worktree.lock is not held and no process cwd, exe,
 //      open fd or mapped file is inside the directory. An unreadable process is
 //      not one bucket: kernel threads (stat flags PF_KTHREAD) are skipped; a
@@ -112,6 +116,9 @@ const TAIPEI_OFFSET_MS = 8 * 60 * 60 * 1000;
 const REASON_CODES = new Set([
   'not_merged',
   'merge_unknown',
+  // sdgap1-1225 #1: the repo has no origin at all — nothing remote to merge
+  // into, so the caller's merge verdict can never stand in (沒有遠端備份).
+  'no_remote_backup',
   'dirty',
   'dirty_ignored',
   'collapsed_stray',
@@ -843,16 +850,15 @@ function getRemoteTrunk(repo, ctx) {
 }
 
 // residued11-1224: the ONE origin-read judgment, shared by judgeWorktree and judgeBranch
-// (one copy, one behavior), now in THREE states. 'no': the remote list READS clean (exit 0 —
-// the config was readable) and does not list origin. 'yes': it reads clean and lists origin.
-// 'unknown': the read itself failed, timed out or was otherwise unusable — NOT "has origin"
-// and NOT "no origin". A caller verdict stands in for the remote-mainline legs only in the
-// 'no' state; in the 'unknown' state the caller keeps with merge_unknown. The remote
-// reads still happen — originDefaultBranch and getRemoteTrunk run their queries either
-// way (judgeBranch asks originDefaultBranch before the state is known; deleteWorktree
-// warms getRemoteTrunk unconditionally) — only their results no longer affect the keep:
-// a merge verdict adopted from a read that failed is exactly the misdelete
-// residued10-1224 left open.
+// (one copy, one behavior), still in THREE states. 'no': the remote list READS clean (exit 0 —
+// the config was readable) and does not list origin — the tree and branch KEEP with
+// no_remote_backup (sdgap1-1225: a caller's merge verdict can no longer stand in for the
+// remote-mainline legs). 'yes': it reads clean and lists origin — the remote-mainline legs
+// decide. 'unknown': the read itself failed, timed out or was otherwise unusable — NOT "has
+// origin" and NOT "no origin" — and the caller keeps with merge_unknown. The remote reads
+// still happen in the 'yes' state — originDefaultBranch and getRemoteTrunk run their queries
+// (judgeBranch asks originDefaultBranch before the state is known; deleteWorktree warms
+// getRemoteTrunk unconditionally).
 function repoOriginState(repo) {
   const r = git(repo, ['remote']);
   if (r.status !== 0) return 'unknown';
@@ -1015,8 +1021,10 @@ function indexFlagsDirty(worktree) {
 // directory is listed ONCE in directory form). Exempt:
 //   · a lifecycle file at the repo root;
 //   · an ENTIRE ignored TOP-LEVEL build-output directory (`!! build/`);
-//   · a repo-declared artifact directory or a worktree's own junk-exclude
-//     directory (anchored, real directory required).
+//   · IGNORED (`!!`) content of a repo-declared artifact directory or a
+//     worktree's own junk-exclude directory (anchored, real directory
+//     required) — an UNTRACKED (`??`) file there is dirt that keeps the
+//     tree (sdgap1-1225).
 // Everything else is dirt that keeps the tree — in particular every plain
 // untracked (`??`) entry, an individually ignored file such as
 // `build/secret.env` (only the file matches `*.env`; the directory is not
@@ -1037,10 +1045,12 @@ function statusPathExempt(worktree, xy, rawPath, patterns) {
       && !p.slice(0, -1).includes('/') && AUTO_CLEAN_IGNORED_DIRS.has(p.slice(0, -1))) {
     return true;
   }
-  // residued2-1224: a TRACKED entry (any code but `!!` ignored / `??` untracked —
-  // modified, staged, deleted, renamed) is dirt even when it lives inside a
-  // declared build/junk directory: a declared dir never whitewashes tracked changes.
-  if (xy !== '!!' && xy !== '??') return false;
+  // sdgap1-1225: a declared build/junk directory excuses only IGNORED (`!!`)
+  // content — disposable build output git already hides. Every other entry is
+  // dirt even when it lives inside a declared directory: untracked (`??`)
+  // files there can be work in progress, and a TRACKED entry (modified,
+  // staged, deleted, renamed) is never whitewashed by a declaration.
+  if (xy !== '!!') return false;
   return underDeclaredJunkDir(worktree, clean, patterns);
 }
 
@@ -2440,7 +2450,7 @@ function inspectWorktreeStructure(wt, repoArg) {
   return { parsed, owner, repoOk, reasons };
 }
 
-function judgeWorktree({ path: worktreePath, repo: repoArg, ctx, mergedVerdictHead, registeredMode } = {}) {
+function judgeWorktree({ path: worktreePath, repo: repoArg, ctx, registeredMode } = {}) {
   const c = normalizeCtx(ctx);
   if (!c.privateAncestorCache) c.privateAncestorCache = new Map();
   const result = {
@@ -2507,23 +2517,14 @@ function judgeWorktree({ path: worktreePath, repo: repoArg, ctx, mergedVerdictHe
   // function). Every other leg — structure, head, clean, use — is the shared
   // rule, unchanged and unloosened.
   if (repoOk && !registeredMode) {
-    // residued9-1224 #1, residued10-1224: a caller that already judged the tree's
-    // head merged against its own explicit integration ref (reap's
-    // --integration-ref) passes that head as mergedVerdictHead. The verdict
-    // stands in for the remote-mainline leg ONLY when the repo provably has no
-    // origin (repoOriginState 'no'): a repo WITH an origin must sit on the
-    // remote trunk exactly as before — a tip merged only into a local
-    // integration branch, an origin that cannot be answered (unreachable
-    // ls-remote), or an origin whose config cannot be read all keep the tree.
-    // Any other shape falls back to the remote-mainline rule below.
-    // residued11-1224: the origin read runs ALWAYS — verdict passed or not. When
-    // it cannot be read ('unknown') the tree keeps with merge_unknown and the
-    // remote legs below never run, even when they would have answered merged.
-    const verdictHead = typeof mergedVerdictHead === 'string' && /^[0-9a-f]{7,64}$/i.test(mergedVerdictHead)
-      ? mergedVerdictHead
-      : null;
+    // sdgap1-1225 #1: the origin read runs ALWAYS, and the caller's merge verdict
+    // (reap judged the head merged against its own --integration-ref) can no
+    // longer stand in for the remote-mainline legs: a repo with NO origin keeps
+    // with no_remote_backup — nothing remote holds the commits, whatever a local
+    // integration branch says. An unreadable read ('unknown') keeps with
+    // merge_unknown and the remote legs below never run, even when they would
+    // have answered merged. Only a proven origin ('yes') faces checkMerged.
     const originState = repoOriginState(owner);
-    const noOrigin = verdictHead !== null && originState === 'no';
     const tips = [];
     if (result.head) tips.push(result.head);
     if (result.branch) {
@@ -2540,7 +2541,9 @@ function judgeWorktree({ path: worktreePath, repo: repoArg, ctx, mergedVerdictHe
       reasons.push('merge_unknown');
     } else if (originState === 'unknown') {
       reasons.push('merge_unknown');
-    } else if (!(noOrigin && tips.every((t) => t === verdictHead))) {
+    } else if (originState === 'no') {
+      reasons.push('no_remote_backup');
+    } else {
       const merge = checkMerged(owner, tips, c);
       if (merge.status === 'not_merged') {
         reasons.push('not_merged');
@@ -2559,7 +2562,7 @@ function judgeWorktree({ path: worktreePath, repo: repoArg, ctx, mergedVerdictHe
   return finish(result, reasons);
 }
 
-function judgeBranch({ repo: repoArg, branch: branchArg, ctx, mergedVerdictTip } = {}) {
+function judgeBranch({ repo: repoArg, branch: branchArg, ctx } = {}) {
   const c = normalizeCtx(ctx);
   const result = {
     deletable: false,
@@ -2588,29 +2591,20 @@ function judgeBranch({ repo: repoArg, branch: branchArg, ctx, mergedVerdictTip }
     return finish(result, reasons);
   }
   if (PROTECTED_BRANCHES.has(branch)) reasons.push('main_worktree');
-  // residued9-1224 #1, residued10-1224: a caller that has already established
-  // the merge verdict for one exact tip (reap judged the branch integrated
-  // against its explicit --integration-ref) passes that tip as mergedVerdictTip.
-  // While the live head still equals it, the verdict stands in for the
-  // remote-mainline legs below — but ONLY when the repo provably has no origin,
-  // the SAME repoOriginState judgment judgeWorktree uses. A repo with
-  // an origin must sit on the remote trunk: an origin that cannot be answered
-  // (unreachable ls-remote) or whose config read fails keeps the branch. Every
-  // other guard (checked_out, symbolic, status, the caller's own CAS on the
-  // same tip) is unchanged, and a moved branch falls back to the
-  // remote-mainline rule.
-  // residued11-1224: the origin read runs ALWAYS — verdict passed or not. An
-  // unreadable origin ('unknown') keeps the branch with merge_unknown and the
-  // remote-mainline leg below never runs, even when it would have answered
-  // merged.
-  const verdictTip = typeof mergedVerdictTip === 'string' && /^[0-9a-f]{7,64}$/i.test(mergedVerdictTip)
-    ? mergedVerdictTip
-    : null;
+  // sdgap1-1225 #1: the origin read runs ALWAYS, and a caller's merge verdict
+  // (reap judged the tip integrated against its explicit --integration-ref) can
+  // no longer stand in for the remote-mainline legs: a repo with NO origin keeps
+  // with no_remote_backup — nothing remote holds the commits, whatever a local
+  // integration branch says. An unreadable origin ('unknown') keeps the branch
+  // with merge_unknown and the remote-mainline leg below never runs, even when
+  // it would have answered merged. Every other guard (checked_out, symbolic,
+  // status, the caller's own CAS on the same tip) is unchanged.
   const originState = repoOriginState(repo);
-  const noOrigin = verdictTip !== null && originState === 'no';
   const defaultBranch = originDefaultBranch(repo, c);
+  if (originState === 'no') reasons.push('no_remote_backup');
   if (!defaultBranch) {
-    if (!noOrigin) reasons.push('merge_unknown');
+    // A proven no-origin repo is not an unknown: no_remote_backup above says why.
+    if (originState !== 'no') reasons.push('merge_unknown');
   } else if (branch === defaultBranch) {
     reasons.push('main_worktree');
   }
@@ -2634,15 +2628,12 @@ function judgeBranch({ repo: repoArg, branch: branchArg, ctx, mergedVerdictTip }
     const tipProbe = classifiedRefProbe(repo, `refs/heads/${branch}`);
     if (tipProbe.state === 'ok') {
       result.head = tipProbe.sha;
-      // The caller verdict binds to the exact judged tip: while it does — and
-      // only when the repo provably has no origin (residued10-1224) — the
-      // verdict replaces the remote-mainline rule; a head that moved since the
-      // verdict (or no verdict) falls back onto that rule below.
-      // residued11-1224: an unreadable origin read keeps the branch with
-      // merge_unknown without consulting the remote trunk at all.
+      // The remote-mainline rule decides only for a proven origin: a no-origin
+      // repo already keeps with no_remote_backup above, and an unreadable
+      // origin read keeps with merge_unknown (sdgap1-1225).
       if (originState === 'unknown') {
         reasons.push('merge_unknown');
-      } else if (!noOrigin || verdictTip !== result.head) {
+      } else if (originState !== 'no') {
         const merge = checkMerged(repo, [result.head], c);
         if (merge.status === 'not_merged') {
           reasons.push('not_merged');
@@ -2985,7 +2976,7 @@ function pinDetachedHead(owner, wt, judgment) {
 // worktree whose commit is not an ancestor of the remote mainline is judged
 // not_merged and kept — listed only, never deleted.
 
-function deleteWorktree({ path: worktreePath, repo: repoArg, ctx, expect, mergedVerdict, registeredMode } = {}) {
+function deleteWorktree({ path: worktreePath, repo: repoArg, ctx, expect, registeredMode } = {}) {
   const c = normalizeCtx(ctx);
   const freshCtx = createContext({
     procRoot: c.procRoot,
@@ -3060,19 +3051,10 @@ function deleteWorktree({ path: worktreePath, repo: repoArg, ctx, expect, merged
     // re-scans immediately before deciding, then the judgment is taken on
     // the fresh table (the re-scan replaces the cached snapshot).
     refreshProcSnapshot(freshCtx);
-    // residued9-1224 #1: mergedVerdict === true carries the caller's integration-ref
-    // verdict for exactly the head it scanned (expect.head). The head re-reads under
-    // the lifetime lock above — a moved head fails head_changed before this point, and
-    // the judgment re-binds the verdict to the live HEAD below. residued10-1224: the
-    // verdict applies only when the repo provably has no origin
-    // (repoOriginState 'no'); with an origin the remote-mainline leg decides.
-    const verdictHead = mergedVerdict === true
-      && expect && typeof expect === 'object'
-      && typeof expect.head === 'string' && /^[0-9a-f]{7,64}$/i.test(expect.head)
-      && !/^0{40,64}$/.test(expect.head)
-      ? expect.head
-      : null;
-    const judgment = judgeWorktree({ path: worktreePath, repo: repoArg, ctx: freshCtx, mergedVerdictHead: verdictHead, registeredMode });
+    // sdgap1-1225 #1: the shared rule's own merge verdict is final — the caller's
+    // integration-ref verdict is no longer adopted even for a repo with no
+    // origin; a no-origin repo keeps with no_remote_backup inside the judgment.
+    const judgment = judgeWorktree({ path: worktreePath, repo: repoArg, ctx: freshCtx, registeredMode });
     // The merge leg is the rule's OWN final verdict, never the caller's: not_merged and
     // merge_unknown keep the tree even when the caller (repo-residue-sweep's release
     // condition) already judged the tip against a pinned remote mainline. The caller's
@@ -3205,7 +3187,7 @@ function deleteWorktree({ path: worktreePath, repo: repoArg, ctx, expect, merged
   }
 }
 
-function deleteBranch({ repo: repoArg, branch: branchArg, expect, ctx, mergedVerdict } = {}) {
+function deleteBranch({ repo: repoArg, branch: branchArg, expect, ctx } = {}) {
   const c = normalizeCtx(ctx);
   const freshCtx = createContext({
     procRoot: c.procRoot,
@@ -3214,13 +3196,10 @@ function deleteBranch({ repo: repoArg, branch: branchArg, expect, ctx, mergedVer
     rootQueryPids: c.rootQueryPids || null,
     configFile: c.configFile || null,
   });
-  // residued9-1224 #1: mergedVerdict === true carries the caller's own merge
-  // verdict for the scanned tip (reap: the branch was judged integrated against
-  // an explicit --integration-ref). The verdict binds to expect.tip — without a
-  // usable expect tip there is nothing to bind to, and the shared rule's
-  // remote-mainline legs apply unchanged. residued10-1224: the verdict applies
-  // only when the repo provably has no origin; with an origin the branch must
-  // sit on the remote trunk.
+  // sdgap1-1225 #1: the caller's merge verdict is no longer adopted — the shared
+  // rule's remote-mainline legs decide, and a repo with no origin keeps with
+  // no_remote_backup. expect.tip still binds the deletion to the scanned tip
+  // (tip_changed) exactly as before.
   const expectTip = expect && typeof expect === 'object' && !Array.isArray(expect)
     ? expect.tip
     : undefined;
@@ -3228,7 +3207,6 @@ function deleteBranch({ repo: repoArg, branch: branchArg, expect, ctx, mergedVer
     repo: repoArg,
     branch: branchArg,
     ctx: freshCtx,
-    mergedVerdictTip: mergedVerdict === true ? expectTip : undefined,
   });
   if (!judgment.deletable) return { ...judgment, removed: false };
   // residued6-1224 #6: bind the deletion to the tip the caller scanned. A

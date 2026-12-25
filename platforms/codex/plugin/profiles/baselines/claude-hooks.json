@@ -495,6 +495,12 @@
             "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/proc-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/subagent-refill.js",
             "timeout": 8,
             "onFailure": "continue"
+          },
+          {
+            "type": "command",
+            "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/proc-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/cost-tracker.js",
+            "timeout": 5,
+            "onFailure": "continue"
           }
         ]
       }

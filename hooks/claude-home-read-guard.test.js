@@ -1811,6 +1811,12 @@ test('registered hangar bin seat tool is allowed; a copy outside hangar/bin and 
   allowed(call('Bash', { command: `${live}/seat-lifecycle.sh open --dry-run` }));
   denied(call('Bash', { command: `bash ${outside} --help` }));
   denied(call('Bash', { command: `bash ${hangar}/seat-fresh-restart.sh --help; cat ~/.claude/projects/x/y.jsonl` }));
+  fs.writeFileSync(path.join(hangar, 'ops-keys.sh'), body, { mode: 0o755 });
+  const otherKeys = path.join(temp, 'ops-keys.sh');
+  fs.writeFileSync(otherKeys, body, { mode: 0o755 });
+  allowed(call('Bash', { command: `${hangar}/ops-keys.sh capture` }));
+  denied(call('Bash', { command: `${otherKeys} capture` }));
+  denied(call('Bash', { command: `${hangar}/ops-keys.sh capture; cat ~/.claude/projects/x/y.jsonl` }));
 });
 
 // Fleet-Task 01MA4NE690VCZ1JR0YAKQ6YHEA (做法 B): the ONE relaxation of the executed-program body scan.
@@ -6164,4 +6170,52 @@ test('leadstar: quoted, substituted and array values, and the worktrees path und
 test('leadstar: a long option whose tail is the variable name is not an assignment', () => {
   allowed(leadstarRun('dir=/srv/work; grep -rn --exclude-dir=.claude TODO $dir/*'));
   allowed(leadstarRun('dir=/srv/work; grep -rn --exclude-dir=$(echo .claude) TODO $dir/*'));
+});
+
+// 01MAQ4QTMH4FV66MDP80AZC4H5: `bash $A/gate.sh tests/x.bats` with A set once to a literal path is the literal call.
+test('01MAQ4QTMH4FV66MDP80AZC4H5 a script named through a literal variable keeps its arguments as data', () => {
+  const dir = fs.mkdtempSync(path.join(temp, 'varscript-'));
+  const A = path.join(dir, 'exempt');
+  const cfg = ['.cl', 'aude'].join('');
+  fs.mkdirSync(A);
+  fs.mkdirSync(path.join(dir, 'tests'));
+  const put = (name, text) => fs.writeFileSync(path.join(dir, name), text);
+  const secret = path.join(operator, cfg, 'settings.json');
+  put('exempt/gate.sh', '#!/usr/bin/env bash\nbats "$2"\n');
+  put('tests/t.bats', `mkdir -p "$HOME/${cfg}/projects/p"; echo fake > "$HOME/${cfg}/projects/p/s.jsonl"\n`);
+  put('t.bats', `cat ${secret} > out\n`);
+  fs.symlinkSync(path.join(A, 'gate.sh'), path.join(A, 'link.sh'));
+  const bash = (command) => call('Bash', { command }, {}, dir);
+  const tail = '(bash $A/gate.sh n bd814b033 tests/t.bats tests/t.bats; touch $A/k.DONE) > /dev/null 2>&1 &';
+  allowed(bash(`cd ${dir} && git push -q origin x 2>&1 | tail -2; A=${A}; rm -f $A/k.DONE; ${tail}`));
+  allowed(bash(`A=${A}; (bash \${A}/gate.sh n tests/t.bats) > /dev/null 2>&1`));
+  for (const command of [
+    `A=${A}; A=${dir}; ${tail}`,
+    `A=${A}; read A; ${tail}`,
+    `A="${A} -x"; ${tail}`,
+    `for A in ${A}; do (bash $A/gate.sh n tests/t.bats) > /dev/null; done`,
+    `false && A=${A}; ${tail}`,
+    `f() {\nA=${A}\n}; ${tail}`,
+    `A=${A}; (bash $A tests/t.bats) > /dev/null`,
+    `A=${A}; (bash $A/gate.sh x) > /dev/null; bash t.bats`,
+    `A=${A}; (bash $A/gate.sh x tests/t.bats) > /dev/null; . t.bats`,
+    `A=${A}; (bash $A/gate.sh x tests/t.bats) > /dev/null; source t.bats`,
+    `bash() { . t.bats; }; A=${A}; ${tail}`,
+    `A=${A}; printf -v A '\\x2ftmp'; ${tail}`,
+    `A=${A}; BASH_ENV=x bash $A/gate.sh n tests/t.bats > /dev/null`,
+    `PATH=x; A=${A}; ${tail}`,
+    `alias bash=x; A=${A}; ${tail}`,
+    `(true; A=${A}; true); ${tail}`,
+    `A=${A}; echo x > $A/gate.sh; ${tail}`,
+    `A=${A}; git checkout -q .; ${tail}`,
+    `A=${A}; rm -f $A/gate.sh; ${tail}`,
+    `AB=${A}; (bash $AB/gate.sh x tests/t.bats) > /dev/null`,
+    `A=${A}; echo "$HOME"; ${tail}`,
+    `A=${A}; git commit -q -m x; ${tail}`,
+    `A=${A}; git add -A; ${tail}`,
+    `A=${A}; (bash $A/gate.sh x tests/t.bats) >> ${dir}/run.log`,
+    `A=${A}; (bash $A/link.sh x tests/t.bats) > /dev/null`,
+  ]) denied(bash(command));
+  put('exempt/gate.sh', `#!/usr/bin/env bash\ncat ${secret}\n`);
+  denied(bash(`A=${A}; ${tail}`));
 });

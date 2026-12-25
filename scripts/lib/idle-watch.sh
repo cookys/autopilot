@@ -31,6 +31,60 @@ idle_exceeded() {
 # Sourced (the decision table test): define the function and stop.
 if [ "${BASH_SOURCE[0]}" != "$0" ]; then return 0; fi
 
+# Native watcher (ap-watch-idle, shipped beside the fleet binary in the fleet release): the
+# event-driven twin of the stat/sleep loop below. Only a validated invocation is handed over —
+# a positive-integer <idle_seconds> and `--` as the third argument — so any malformed input
+# keeps the original bash path below, byte for byte. Lookup order (same shape as
+# scripts/dispatch-hetero.sh's _ap_watch_commit_bin): AUTOPILOT_AP_WATCH_IDLE, then
+# AUTOPILOT_NATIVE_BIN_DIR/ap-watch-idle, then a copy beside the real `fleet` binary.
+# AUTOPILOT_AP_WATCH_FORCE_BASH=1 always keeps the bash loop. Before the handoff, one --help
+# probe proves the binary can start on this host: exit 126/127 or its own "not supported on
+# this platform" line falls back to the loop (one process start, no waiting).
+_ap_idle_watch_lookup() { # print a usable ap-watch-idle path, or return 1
+  local cand="" fleet_bin=""
+  if [ -n "${AUTOPILOT_AP_WATCH_IDLE:-}" ] && [ -x "${AUTOPILOT_AP_WATCH_IDLE:-}" ]; then
+    printf '%s\n' "$AUTOPILOT_AP_WATCH_IDLE"
+    return 0
+  fi
+  if [ -n "${AUTOPILOT_NATIVE_BIN_DIR:-}" ]; then
+    cand="${AUTOPILOT_NATIVE_BIN_DIR%/}/ap-watch-idle"
+    if [ -x "$cand" ]; then
+      printf '%s\n' "$cand"
+      return 0
+    fi
+  fi
+  fleet_bin="$(command -v fleet 2>/dev/null || true)"
+  if [ -n "$fleet_bin" ]; then
+    fleet_bin="$(readlink -f -- "$fleet_bin" 2>/dev/null || true)"
+    case "$fleet_bin" in
+      /*)
+        cand="$(dirname -- "$fleet_bin")/ap-watch-idle"
+        if [ -x "$cand" ]; then
+          printf '%s\n' "$cand"
+          return 0
+        fi
+        ;;
+    esac
+  fi
+  return 1
+}
+_ap_idle_watch_handoff() { # "$@" = the FULL argument list; execs the native watcher or returns 1 for the bash loop
+  [ "${AUTOPILOT_AP_WATCH_FORCE_BASH:-}" = "1" ] && return 1
+  case "${1:-}" in
+    ''|0*|*[!0-9]*) return 1 ;;
+  esac
+  [ "${3:-}" = "--" ] || return 1
+  local bin="" probe probe_rc secs="${1:-}" mk="${2:-}"
+  bin="$(_ap_idle_watch_lookup)" || return 1
+  probe="$("$bin" --help 2>&1)" && probe_rc=0 || probe_rc=$?
+  if [ "$probe_rc" -eq 126 ] || [ "$probe_rc" -eq 127 ] || printf '%s' "$probe" | grep -q 'not supported on this platform'; then
+    return 1
+  fi
+  shift 3
+  exec "$bin" run --seconds "$secs" --marker "$mk" -- "$@"
+}
+_ap_idle_watch_handoff "$@"
+
 idle="${1:-}"; marker="${2:-}"
 if [ "${3:-}" = "--" ]; then shift 3; else echo "idle-watch: usage: idle-watch.sh <seconds> <marker> -- cmd..." >&2; exit 2; fi
 

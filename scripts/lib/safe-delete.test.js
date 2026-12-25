@@ -1563,6 +1563,10 @@ test('round4: removal excludes live in the worktree admin dir and leave shared i
       path.join(fx.repo, '.autopilot', 'build-artifacts.json'),
       '{"paths":["buildout"]}\n',
     );
+    // sdgap3t: only IGNORED content of a declared dir is disposable, so the
+    // fixture ignores buildout/ in the SAME commit as the declaration — the
+    // untracked buildout content written below must read `!!`, not `??`.
+    fs.writeFileSync(path.join(fx.repo, '.gitignore'), 'buildout/\n');
     git(fx.repo, ['add', '-A']);
     git(fx.repo, ['commit', '-qm', 'declare buildout']);
     git(fx.repo, ['push', '-q', 'origin', 'develop']);
@@ -1710,6 +1714,10 @@ test('round5: removal excludes escape git glob characters without matching build
       path.join(fx.repo, '.autopilot', 'build-artifacts.json'),
       '{"paths":["build[debug]"]}\n',
     );
+    // sdgap3t: the repo must ignore the literal `build[debug]` directory — with
+    // the brackets ESCAPED for git's glob semantics, in the same commit as the
+    // declaration. `buildd` matches no ignore line and stays real untracked dirt.
+    fs.writeFileSync(path.join(fx.repo, '.gitignore'), 'build\\[debug\\]/\n');
     git(fx.repo, ['add', '-A']);
     git(fx.repo, ['commit', '-qm', 'declare bracketed build dir']);
     git(fx.repo, ['push', '-q', 'origin', 'develop']);
@@ -1734,20 +1742,56 @@ test('round5: removal excludes escape git glob characters without matching build
     path: kept.wt, repo: kept.fx.repo, ctx: ctxFor(emptyProc(kept.fx.base)),
   });
   assert.equal(resKept.removed, false, JSON.stringify(resKept));
+  // sdgap3t: under the ignored-only rule the tree is kept because `buildd` is
+  // REAL untracked dirt (never ignored), not because of the removal excludes —
+  // pin the reason so the keep stays tied to the rule under test.
+  assert.ok(resKept.reasons.includes('dirty'), JSON.stringify(resKept));
   assert.equal(fs.existsSync(kept.wt), true);
   assert.equal(fs.existsSync(path.join(kept.wt, 'buildd', 'keep.txt')), true);
 
-  const mut = setup('r5-brackets-mut');
-  fs.mkdirSync(path.join(mut.wt, 'build[debug]'), { recursive: true });
-  fs.writeFileSync(path.join(mut.wt, 'build[debug]', 'artifact.bin'), 'artifact\n');
+  // sdgap3t: with the repo .gitignore ignoring the literal dir, the escaped
+  // excludes no longer change the removal VERDICT — so the escape is verified
+  // directly on the per-worktree excludes file, captured by a pass-through git
+  // wrapper while the removal runs. The mutation below drops the escaping; its
+  // excludes file must then carry the raw unescaped pattern (red vs green).
+  function captureRemoveExcludes(label) {
+    const cap = setup(label);
+    fs.mkdirSync(path.join(cap.wt, 'build[debug]'), { recursive: true });
+    fs.writeFileSync(path.join(cap.wt, 'build[debug]', 'artifact.bin'), 'artifact\n');
+    const captured = path.join(cap.fx.base, 'captured-remove-excludes');
+    const bin = installGitWrapper(t, label, `
+for a in "$@"; do
+  case "$a" in
+    core.excludesFile=*) cp "\${a#core.excludesFile=}" ${shQuote(captured)} ;;
+  esac
+done
+exec "$REAL_GIT" "$@"
+`);
+    return { cap, captured, bin };
+  }
+
+  const escOk = captureRemoveExcludes('r5-brackets-esc');
+  withPathPrefix(escOk.bin, () => SD.deleteWorktree({
+    path: escOk.cap.wt, repo: escOk.cap.fx.repo, ctx: ctxFor(emptyProc(escOk.cap.fx.base)),
+  }));
+  const escOkContent = fs.readFileSync(escOk.captured, 'utf8');
+  assert.ok(
+    escOkContent.includes('build\\[debug\\]/'),
+    `removal excludes must escape the declared glob characters: ${escOkContent}`,
+  );
+
+  const mut = captureRemoveExcludes('r5-brackets-mut');
   const mutant = mutantSafeDelete(t, 'r5-brackets',
     '    ...buildJunkPatterns(worktree, ctx),\n  ].map(escapeGitDirPattern);',
     '    ...buildJunkPatterns(worktree, ctx),\n  ];');
-  const resMut = mutant.deleteWorktree({
-    path: mut.wt, repo: mut.fx.repo, ctx: ctxFor(emptyProc(mut.fx.base)),
-  });
-  assert.equal(resMut.removed, false, JSON.stringify(resMut));
-  assert.equal(fs.existsSync(mut.wt), true);
+  withPathPrefix(mut.bin, () => mutant.deleteWorktree({
+    path: mut.cap.wt, repo: mut.cap.fx.repo, ctx: ctxFor(emptyProc(mut.cap.fx.base)),
+  }));
+  const mutContent = fs.readFileSync(mut.captured, 'utf8');
+  assert.ok(
+    mutContent.includes('build[debug]/') && !mutContent.includes('build\\[debug\\]/'),
+    `without the escaping the excludes carry the raw glob pattern — the escaped form above goes red: ${mutContent}`,
+  );
 });
 
 test('round5: delete rejects --branch with any expect flag before deleting', (t) => {
@@ -4827,7 +4871,9 @@ test('residuec1 #5 negative control: the old supersededPin expect no longer dele
 // ── residued2-1224 B: a TRACKED change inside a declared build dir is dirt ────────────────────────
 
 test('residued2 B: a tracked file changed inside a declared build dir is dirty (modified, staged, deleted)', (t) => {
-  const fx = fixture(t, 'residued2-tracked', { ignore: ['out/'] });
+  // sdgap3t: only out/cache/ is ignored — out/new.log written below stays a
+  // REAL untracked file (`??`), dirt under the sdgap1 ignored-only rule.
+  const fx = fixture(t, 'residued2-tracked', { ignore: ['out/cache/'] });
   fs.mkdirSync(path.join(fx.repo, '.autopilot'), { recursive: true });
   fs.mkdirSync(path.join(fx.repo, 'out'), { recursive: true });
   fs.writeFileSync(path.join(fx.repo, '.autopilot', 'build-artifacts.json'), '{"paths":["out"]}\n');

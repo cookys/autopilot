@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const readline = require('node:readline');
+const oc = require('./lib/opencode-containment.js');
 
 const DEFAULT_TIMEOUT_MS = 120_000;
 const PROMPT_TEXT = 'reply with the single word OK';
@@ -207,10 +208,32 @@ function killChildTree(child) {
   if (typeof timer.unref === 'function') timer.unref();
 }
 
-function runAcpProbe(tmpDir, timeoutMs = DEFAULT_TIMEOUT_MS) {
+// Every opencode child leads its own process group, so cleanup can take down the whole
+// tree before the per-run data home (which holds a login copy) is removed.
+const engineGroups = new Set();
+
+function spawnEngine(args, options) {
+  const child = spawn('opencode', args, { ...options, detached: true });
+  if (child.pid) engineGroups.add(child.pid);
+  return child;
+}
+
+function killEngineGroups() {
+  for (const pid of engineGroups) {
+    try {
+      process.kill(-pid, 'SIGKILL');
+    } catch {
+      // group already gone
+    }
+  }
+  engineGroups.clear();
+}
+
+function runAcpProbe(tmpDir, env, timeoutMs = DEFAULT_TIMEOUT_MS) {
   return new Promise((resolve, reject) => {
-    const child = spawn('opencode', ['acp'], {
+    const child = spawnEngine(['acp'], {
       cwd: tmpDir,
+      env,
       stdio: ['pipe', 'pipe', 'pipe'],
     });
 
@@ -316,10 +339,11 @@ function runAcpProbe(tmpDir, timeoutMs = DEFAULT_TIMEOUT_MS) {
   });
 }
 
-function runCliProbe(tmpDir, timeoutMs = DEFAULT_TIMEOUT_MS) {
+function runCliProbe(tmpDir, env, timeoutMs = DEFAULT_TIMEOUT_MS) {
   return new Promise((resolve) => {
-    const child = spawn('opencode', ['run', '--format', 'json', PROMPT_TEXT], {
+    const child = spawnEngine(['run', '--format', 'json', PROMPT_TEXT], {
       cwd: tmpDir,
+      env,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
 
@@ -377,13 +401,40 @@ function parseArgs(argv) {
   };
 }
 
-async function main() {
-  const { outPath } = parseArgs(process.argv.slice(2));
+async function main(argv = process.argv.slice(2), { timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
+  const { outPath } = parseArgs(argv);
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-usage-probe-'));
+  // Separate from the engine's cwd: the login copy must not sit in the project dir.
+  const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-usage-probe-data-'));
+  const cleanup = () => {
+    killEngineGroups();
+    for (const dir of [tmpDir, dataRoot]) fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+  };
+  const handlers = ['SIGHUP', 'SIGINT', 'SIGTERM'].map((signal) => {
+    const handler = () => {
+      cleanup();
+      process.exit(128 + os.constants.signals[signal]);
+    };
+    process.on(signal, handler);
+    return [signal, handler];
+  });
 
   try {
-    const acpResult = await runAcpProbe(tmpDir, DEFAULT_TIMEOUT_MS);
-    const cliResult = await runCliProbe(tmpDir, DEFAULT_TIMEOUT_MS);
+    // opencode's writable state (opencode.db, snapshot/) goes to a per-run XDG_DATA_HOME;
+    // the login travels in through the dispatch rail's helper (a refusal throws).
+    const env = {
+      ...process.env,
+      ...oc.stageDataHome({
+        root: dataRoot,
+        adaptor: oc.detectAdaptor('opencode', {
+          env: { ...process.env, XDG_DATA_HOME: path.join(dataRoot, 'data') },
+        }),
+        bin: 'opencode',
+        base: process.env,
+      }),
+    };
+    const acpResult = await runAcpProbe(tmpDir, env, timeoutMs);
+    const cliResult = await runCliProbe(tmpDir, env, timeoutMs);
 
     const acpUsage = extractAcpUsage(acpResult.rawMessages);
     const runUsage = extractRunJsonUsage(cliResult.stdout);
@@ -413,7 +464,8 @@ async function main() {
     console.log(`CLI_USAGE: ${JSON.stringify(runUsage.usage)}`);
     console.log(`GATE: ${verdict.gate} - ${verdict.reason}`);
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    cleanup();
+    for (const [signal, handler] of handlers) process.removeListener(signal, handler);
   }
 }
 
@@ -429,4 +481,5 @@ module.exports = {
   extractAcpUsage,
   extractRunJsonUsage,
   evaluateGate,
+  main,
 };

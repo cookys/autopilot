@@ -14967,11 +14967,25 @@ fi
 # contract — any non-"attached" result leaves PROMPT_FILE untouched and dispatches as before.
 if [ "$EXAM" -ne 1 ] && [ "${SCRATCH:-0}" -ne 1 ] && [ "${FLEET_READONLY:-0}" -ne 1 ] \
   && [ -z "$CAMPAIGN_PROMPT_FILE" ] && [ -n "$REPO_ROOT" ] && [ -n "${PROMPT_FILE:-}" ]; then
-  # knowledge_engine_allowed keeps judging the runner state it belongs to (LOCAL_RUNNER,
-  # RUNNER, CCSHIM_LOCAL_LANE, ENDPOINT, MODEL) — the allowlist is this rail's policy;
-  # the shared mechanics take that verdict as an argument and report the attach result
-  # on the KL_* names (lib/knowledge-attach.sh; the next rail to join calls the same).
+  # knowledge_engine_allowed — the engine allowlist the attachment needs: one rule, one
+  # copy. The shared text lives in lib/knowledge-attach.sh (the rails that attach — this
+  # one, and dispatch-author.sh in its follow-up ticket — call the lib's); the definition
+  # kept here is byte-identical to the lib's, because
+  # hooks/tests/knowledge-attach-dispatch.test.sh extracts and exercises the rule text from
+  # this file directly. The source below activates the lib's copy; the call passes this
+  # rail's own runner state as the five arguments.
   knowledge_engine_allowed() {
+    # <runner> <local-runner> <cc-shim-local> <endpoint> <model>: the caller passes its
+    # own runner state (its LOCAL_RUNNER / RUNNER / CCSHIM_LOCAL_LANE / ENDPOINT / MODEL);
+    # an absent argument falls back to the caller's own variable of the same name, so a
+    # zero-argument call from the caller's shell state judges the same. SELF_DIR resolves
+    # to the caller's scripts dir when the caller carries one, else to this rule's own
+    # scripts dir (_KL_SELF_DIR in the lib copy).
+    local RUNNER="${1:-${RUNNER-}}" LOCAL_RUNNER="${2:-${LOCAL_RUNNER-}}" CCSHIM_LOCAL_LANE="${3:-${CCSHIM_LOCAL_LANE-}}" ENDPOINT="${4:-${ENDPOINT-}}" MODEL="${5:-${MODEL-}}"
+    local SELF_DIR="${SELF_DIR:-$_KL_SELF_DIR}"
+    # local_sandbox_endpoint_listed is loaded by the caller (scripts/lib/local-sandbox-endpoint.sh);
+    # absent here, the local seat cannot be judged listed — refuse the attachment, do not error.
+    declare -F local_sandbox_endpoint_listed >/dev/null 2>&1 || return 1
     # Local seats attach only when the endpoint is non-empty and listed.
     # local_sandbox_endpoint_listed: 0 listed, 1 not listed, 2 registry unreadable.
     # Both 1 and 2 refuse the attachment (engine_not_allowed); the dispatch continues.
@@ -15001,7 +15015,7 @@ if [ "$EXAM" -ne 1 ] && [ "${SCRATCH:-0}" -ne 1 ] && [ "${FLEET_READONLY:-0}" -n
   # shellcheck source=/dev/null
   . "$SELF_DIR/lib/knowledge-attach.sh"
   _kl_engine_allowed=0
-  knowledge_engine_allowed && _kl_engine_allowed=1
+  knowledge_engine_allowed "$RUNNER" "${LOCAL_RUNNER:-0}" "${CCSHIM_LOCAL_LANE:-0}" "${ENDPOINT:-}" "${MODEL:-}" && _kl_engine_allowed=1
   # The temp is registered for the trap reap before the attach window (same as before
   # the split): a signal mid-attach must not leave a prompt temp behind.
   KNOWLEDGE_PROMPT_FILE="$(mktemp -t 'dispatch-hetero-knowledge-prompt-XX''XX''XX')"

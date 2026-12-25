@@ -387,60 +387,92 @@ test('scan_probe_is_created_exclusively', () => {
 });
 
 test('not_attached_leaves_no_temp', () => {
-  const src = fs.readFileSync(path.join(__dirname, 'dispatch-hetero.sh'), 'utf8');
-  const attachIdx = src.indexOf('lib/knowledge-attach.js');
-  assert.ok(attachIdx > 0, 'dispatch-hetero.sh calls knowledge-attach.js');
-  const blockEnd = src.indexOf('unset _kl_rc _kl_result_json _kl_attached', attachIdx);
-  assert.ok(blockEnd > attachIdx, 'attach block ends at its unset line');
-  const block = src.slice(attachIdx, blockEnd);
-  assert.ok(block.includes('*\'"result":"attached"\'*'), 'attached case still matched');
-  const attachedPoint = block.indexOf('PROMPT_FILE="$KNOWLEDGE_PROMPT_FILE"');
-  assert.ok(attachedPoint > 0, 'attached case keeps the temp as PROMPT_FILE');
-  const tail = block.slice(attachedPoint);
-  assert.ok(tail.includes('rm -f "$KNOWLEDGE_PROMPT_FILE"'), 'non-attached branch deletes the temp');
-  assert.ok(tail.includes('KNOWLEDGE_PROMPT_FILE=""'), 'non-attached branch clears the variable');
-  // attached：任務書暫存檔等整次派工收尾才刪——runner 段（grok／cc-shim）不在引擎跑完後
-  // 提早收掉，收尾歸 EXIT cleanup（與 PACKED_PROMPT_TEMP 同點），背景派工由子行程收尾一起刪。
-  const grokIdx = src.indexOf('\n  rm -f "$GROK_PROMPT_FILE"');
-  assert.ok(grokIdx > 0, 'grok runner cleanup site exists');
-  assert.ok(!src.slice(grokIdx, grokIdx + 300).includes('rm -f "$KNOWLEDGE_PROMPT_FILE"'),
-    'grok cleanup site leaves the attached knowledge temp to the closeout');
-  const ccshimIdx = src.indexOf('\n  rm -f "$CCSHIM_PROMPT_FILE"');
-  assert.ok(ccshimIdx > 0, 'cc-shim runner cleanup site exists');
-  assert.ok(!src.slice(ccshimIdx, ccshimIdx + 300).includes('rm -f "$KNOWLEDGE_PROMPT_FILE"'),
-    'cc-shim cleanup site leaves the attached knowledge temp to the closeout');
-  const cleanupIdx = src.indexOf('  [ -n "${PACKED_PROMPT_TEMP:-}" ] && rm -f "$PACKED_PROMPT_TEMP"\n  # The knowledge-attach temp');
-  assert.ok(cleanupIdx > 0, 'cleanup() PACKED reap site exists');
-  assert.ok(src.slice(cleanupIdx, cleanupIdx + 420).includes('rm -f "$KNOWLEDGE_PROMPT_FILE"'),
-    'cleanup() reaps the attached knowledge temp with the prompt temps');
-  assert.ok(src.includes('rm -f "$knowledge_prompt_for_child"'),
-    'detached child reaps the attached knowledge temp with its prompt copies');
-  assert.ok(src.includes('\n  KNOWLEDGE_PROMPT_FILE=""'),
-    'detach handoff clears the parent reference instead of deleting the file');
-  assert.ok(!src.includes('capture_scratch_files || { AGENT_EXIT=1; }\n[ -n "${PACKED_PROMPT_TEMP:-}" ]'),
-    'inline tail no longer reaps PACKED_PROMPT_TEMP before the closeout');
-  assert.ok(src.includes('CCSHIM_PROMPT_FILE KNOWLEDGE_PROMPT_FILE'),
-    'detach state list carries KNOWLEDGE_PROMPT_FILE');
+  // The attach mechanics live in lib/knowledge-attach.sh: source it and call
+  // knowledge_attach_brief directly. A non-attach must leave no temp behind — the
+  // function reaps the caller-created prompt temp on every non-attach, so removing the
+  // reap line turns this red. An attached temp IS the prompt and must survive the call
+  // (the runner prompt-temps cleanup sites reap it at the closeout, never here).
+  const lib = path.join(__dirname, 'lib', 'knowledge-attach.sh');
+  const libDir = path.dirname(lib);
+  const repo = mkrepo();
+  writeLookupScript(repo, 'import sys\nsys.stdout.write("## 相關舊做法\\n\\n- prior art A\\n")\n');
+  const brief = path.join(repo, 'brief.md');
+  fs.writeFileSync(brief, '# 任務\n\n做一件事。\n');
+  const briefBefore = fs.readFileSync(brief);
+
+  function attachCall(engineAllowed, temp) {
+    const script = path.join(repo, 'attach-call.sh');
+    fs.writeFileSync(script, [
+      `source "${lib}"`,
+      `knowledge_attach_brief "${repo}" "${brief}" "${libDir}" "${engineAllowed}" "${temp}"`,
+      'printf "KL_ATTACHED=%s\\nKL_NEW_PROMPT_FILE=%s\\nKL_RESULT_JSON=%s\\n" "$KL_ATTACHED" "$KL_NEW_PROMPT_FILE" "$KL_RESULT_JSON"',
+    ].join('\n'));
+    const run = spawnSync('bash', [script], { encoding: 'utf8' });
+    assert.equal(run.status, 0, `attach call exits 0 (stderr: ${run.stderr})`);
+    const out = {};
+    for (const line of run.stdout.split('\n')) {
+      const m = line.match(/^(KL_\w+)=(.*)$/);
+      if (m) out[m[1]] = m[2];
+    }
+    return { out, stderr: run.stderr };
+  }
+
+  // Non-attach (engine not allowed): the call reaps the caller-created temp — nothing behind.
+  const noTempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'knowledge-attach-tmp-'));
+  const noAttachFile = path.join(noTempDir, 'prompt.md');
+  fs.writeFileSync(noAttachFile, '');
+  const denied = attachCall(0, noAttachFile);
+  assert.equal(denied.out.KL_ATTACHED, '0', 'engine not allowed is a non-attach');
+  assert.equal(denied.out.KL_NEW_PROMPT_FILE, '', 'non-attach leaves no new prompt file');
+  assert.ok(denied.out.KL_RESULT_JSON.startsWith('{"result":"engine_not_allowed"'),
+    'the record names engine_not_allowed');
+  assert.ok(denied.stderr.includes('attachment omitted: engine not allowed'),
+    'stderr names the engine verdict');
+  assert.equal(fs.existsSync(noAttachFile), false, 'a non-attach leaves no temp behind');
+
+  // Attached: the temp survives the call — it IS the prompt the engine reads.
+  const yesTempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'knowledge-attach-tmp-'));
+  const attachFile = path.join(yesTempDir, 'prompt.md');
+  fs.writeFileSync(attachFile, '');
+  const attached = attachCall(1, attachFile);
+  assert.equal(attached.out.KL_ATTACHED, '1', 'the lookup attaches on the allowed engine');
+  assert.equal(attached.out.KL_NEW_PROMPT_FILE, attachFile, 'the caller temp becomes the new prompt file');
+  assert.ok(attached.out.KL_RESULT_JSON.startsWith('{"result":"attached"'),
+    'the record names attached');
+  assert.equal(fs.existsSync(attachFile), true, 'an attached temp survives the call');
+  assert.ok(fs.readFileSync(attachFile, 'utf8').includes(MARKER), 'the temp carries the attached lookup');
+  assert.deepEqual(fs.readFileSync(brief), briefBefore, 'the live brief is byte-for-byte unchanged');
 });
 
 test('dispatch_wires_attach_before_outbound_scan', () => {
   const src = fs.readFileSync(path.join(__dirname, 'dispatch-hetero.sh'), 'utf8');
-  const attachIdx = src.indexOf('lib/knowledge-attach.js');
-  assert.ok(attachIdx > 0, 'dispatch-hetero.sh calls knowledge-attach.js');
-  assert.equal(src.indexOf('lib/knowledge-attach.js', attachIdx + 1), -1, 'exactly one attach call site');
+  const lib = fs.readFileSync(path.join(__dirname, 'lib', 'knowledge-attach.sh'), 'utf8');
+  // The shared mechanics live in the lib: the rail sources it once and calls
+  // knowledge_attach_brief once; the tool call (knowledge-attach.js) is the lib's, so
+  // the rail itself no longer names the JS.
+  const sourceIdx = src.indexOf('. "$SELF_DIR/lib/knowledge-attach.sh"');
+  assert.ok(sourceIdx > 0, 'dispatch-hetero.sh sources the shared attach lib');
+  assert.equal(src.indexOf('. "$SELF_DIR/lib/knowledge-attach.sh"', sourceIdx + 1), -1, 'exactly one source site');
+  const callIdx = src.indexOf('knowledge_attach_brief "$REPO_ROOT"');
+  assert.ok(callIdx > 0, 'dispatch-hetero.sh calls knowledge_attach_brief');
+  assert.equal(src.indexOf('knowledge_attach_brief "$REPO_ROOT"', callIdx + 1), -1, 'exactly one attach call site');
+  const toolCall = 'node "$_kl_libdir/knowledge-attach.js"';
+  const toolIdx = lib.indexOf(toolCall);
+  assert.ok(toolIdx > 0, 'the lib runs knowledge-attach.js');
+  assert.equal(lib.indexOf(toolCall, toolIdx + 1), -1, 'the lib has exactly one tool call site');
   // After the scaffold envelope section ends.
   const scaffoldEnd = src.indexOf('unset _resolved_tier _effective_tier');
-  assert.ok(scaffoldEnd > 0 && scaffoldEnd < attachIdx);
+  assert.ok(scaffoldEnd > 0 && scaffoldEnd < sourceIdx);
   const fiEnd = src.indexOf('\nfi\n', scaffoldEnd);
-  assert.ok(fiEnd > 0 && fiEnd < attachIdx, 'attach sits after the scaffold fi');
+  assert.ok(fiEnd > 0 && fiEnd < sourceIdx, 'attach sits after the scaffold fi');
   // Before the SCRATCH branch and the outbound scans that follow the attach point.
   const scratchIdx = src.indexOf('if [ "${SCRATCH:-0}" -eq 1 ]', fiEnd);
-  assert.ok(scratchIdx > attachIdx, 'attach runs before the SCRATCH branch');
-  const scanIdx = src.indexOf('cn-model-dispatch-gate.js', attachIdx);
-  assert.ok(scanIdx > attachIdx, 'an outbound scan follows the attach point');
+  assert.ok(scratchIdx > sourceIdx, 'attach runs before the SCRATCH branch');
+  const scanIdx = src.indexOf('cn-model-dispatch-gate.js', sourceIdx);
+  assert.ok(scanIdx > sourceIdx, 'an outbound scan follows the attach point');
   // Guarded by the EXAM / SCRATCH / read-only / campaign conditions.
-  const condStart = src.lastIndexOf('\nif ', attachIdx);
-  const cond = src.slice(condStart, attachIdx);
+  const condStart = src.lastIndexOf('\nif ', sourceIdx);
+  const cond = src.slice(condStart, sourceIdx);
   for (const needle of ['EXAM', 'SCRATCH', 'FLEET_READONLY', 'CAMPAIGN_PROMPT_FILE']) {
     assert.ok(cond.includes(needle), `attach condition mentions ${needle}`);
   }

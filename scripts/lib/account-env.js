@@ -18,6 +18,9 @@ const path = require('path');
 // Exact names carried from the caller. One constant, on purpose (replaces the 22-name scrub list).
 const ALLOW_NAMES = [
   'PATH', 'LANG', 'TERM', 'TMPDIR', 'TZ',
+  // auto-update off for every dispatch child (01MAD3WH9H4FGKWFCME0H944AR); the
+  // dispatch rails export it, this allowlist is what lets it survive to claude.
+  'DISABLE_AUTOUPDATER',
   // autopilot child-session vars the rails already pass
   'AUTOPILOT_PARENT_SESSION_ID', 'AUTOPILOT_CHILD_SESSION_ID', 'AUTOPILOT_SESSION_MODE_DIR',
   'CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT', 'CLAUDE_CODE_ENABLE_TODO_TOOLS',

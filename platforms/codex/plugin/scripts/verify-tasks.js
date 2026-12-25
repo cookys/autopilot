@@ -266,6 +266,9 @@ function buildReadonlyRunner({ engine, promptFile, cwd, baseUrl, token }) {
       ANTHROPIC_BASE_URL: baseUrl || '',
       ANTHROPIC_AUTH_TOKEN: token || '',
       VERIFY_TASKS_PROMPT_FILE: promptFile,
+      // auto-update off: --setting-sources project reads no user settings
+      // (Fleet-Task 01MAD3WH9H4FGKWFCME0H944AR).
+      DISABLE_AUTOUPDATER: '1',
     },
   };
 }

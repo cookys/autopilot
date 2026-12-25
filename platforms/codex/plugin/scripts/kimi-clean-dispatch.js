@@ -175,7 +175,9 @@ function runEndpoint(engine, env, work, home, timeout) {
   const r = spawnSync('claude', ['-p', '--setting-sources', '', '--model', engine.model, '--output-format', 'json',
     '--no-session-persistence', '--strict-mcp-config', '--restricted', '--permission-mode', 'dontAsk',
     '--tools', 'Read,Write,Edit', '--allowedTools', 'Read(./**),Write(./**),Edit(./**)'], {
-    cwd: work, env: { PATH: env.PATH, HOME: home, ANTHROPIC_BASE_URL: base_url, ANTHROPIC_AUTH_TOKEN: env[token_env] },
+    // auto-update off: the child reads no user settings, so the account-level
+    // disable never applies (Fleet-Task 01MAD3WH9H4FGKWFCME0H944AR).
+    cwd: work, env: { PATH: env.PATH, HOME: home, ANTHROPIC_BASE_URL: base_url, ANTHROPIC_AUTH_TOKEN: env[token_env], DISABLE_AUTOUPDATER: '1' },
     input: fs.readFileSync(path.join(work, 'brief.md')), encoding: 'utf8', timeout: timeout * 1000, maxBuffer: 64 * 1024 * 1024,
   });
   let report;

@@ -52,11 +52,11 @@ test('wiring: hooks.json has ONE SubagentStop group', () => {
   // per-turn-gate.js returns silently without its own gate file (BL-0306 P2).
   // subagent-fleet-task.js and subagent-budget.js and subagent-refill.js are later default-on members of the same group.
   assert.deepStrictEqual(g[0].hooks.map((h) => h.command), [
-    'node ${CLAUDE_PLUGIN_ROOT}/hooks/per-turn-gate.js',
-    'node ${CLAUDE_PLUGIN_ROOT}/hooks/awaiting-owner.js',
-    'node ${CLAUDE_PLUGIN_ROOT}/hooks/subagent-fleet-task.js',
-    'node ${CLAUDE_PLUGIN_ROOT}/hooks/subagent-budget.js',
-    'node ${CLAUDE_PLUGIN_ROOT}/hooks/subagent-refill.js',
+    'node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/gate-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/per-turn-gate.js',
+    'node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/proc-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/awaiting-owner.js',
+    'node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/proc-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/subagent-fleet-task.js',
+    'node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/gate-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/subagent-budget.js',
+    'node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/proc-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/subagent-refill.js',
   ]);
 });
 

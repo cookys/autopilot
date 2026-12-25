@@ -46,9 +46,9 @@ test('wiring: hooks.json has ONE SubagentStart group with awaiting-owner, subage
   const g = HOOKS.SubagentStart;
   assert.ok(Array.isArray(g) && g.length === 1, 'one SubagentStart group');
   assert.deepStrictEqual(g[0].hooks.map((h) => h.command), [
-    'node ${CLAUDE_PLUGIN_ROOT}/hooks/awaiting-owner.js',
-    'node ${CLAUDE_PLUGIN_ROOT}/hooks/subagent-refill.js',
-    'node ${CLAUDE_PLUGIN_ROOT}/hooks/lease-progress-emit.js',
+    'node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/proc-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/awaiting-owner.js',
+    'node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/proc-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/subagent-refill.js',
+    'node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/proc-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/lease-progress-emit.js',
   ]);
 });
 

@@ -3502,36 +3502,46 @@ function capturedDigest(segment) {
 // `bash $A/gate.sh …` where this same command set A once, earlier, to a literal absolute path is the
 // literal script call: returns { script, rest } or null. Every unclear shape returns null.
 const VAR_SCRIPT_RE = /^("?)\$(?:([A-Za-z_]\w*)|\{([A-Za-z_]\w*)\})((?:\/[A-Za-z0-9_.-]+)+)\1$/;
-const VAR_UNSAFE_RE = /<<|(?:^|[\s;&|({])(?:eval|source|\.|declare|typeset|local|export|readonly|unset|read|mapfile|readarray|getopts|let|trap|alias|IFS=\S*)(?=\s|$)/;
+// A positive list: every other statement of the command must be one that cannot change the variable or
+// what `bash` means, and the text may hold no function definition, substitution, here-doc or $'…'.
+const VAR_OTHER_COMMANDS = new Set('cd git rm touch echo tail head mkdir sleep true'.split(' '));
+const VAR_UNSAFE_RE = /\(\s*\)|(?:^|[\s;&|({])function\s|\$'|`|\$\(|[<>]\(|<<|\$\{\w+:?=/;
+// Names the shell itself sets or reads.
+const VAR_SHELL_NAME_RE = /^(?:_|PATH|CDPATH|PWD|OLDPWD|IFS|HOME|ENV|RANDOM|SECONDS|LINENO|(?:BASH|GIT_|LD_)\w*)$/;
 function literalVarScript(segment, command) {
-  const words = redirAwareWords(String(segment).replace(/^\s*(?:[({]\s*)+/, ''));
-  if (!SHELLS.has(words[0]) && words[0] !== 'dash') return null;
-  const m = VAR_SCRIPT_RE.exec(words[1] || '');
+  const argv = redirAwareWords(String(segment).replace(/^\s*(?:[({]\s*)+/, ''));
+  if (!SHELLS.has(argv[0]) && argv[0] !== 'dash') return null;
+  const m = VAR_SCRIPT_RE.exec(argv[1] || '');
   const text = String(command || '');
   if (!m || VAR_UNSAFE_RE.test(text)) return null;
   const name = m[2] || m[3];
+  if (VAR_SHELL_NAME_RE.test(name)) return null;
   const parts = splitCommandsWithSeps(text);
   const assign = new RegExp(`^${name}=(/[A-Za-z0-9_./-]+)$`);
   const at = parts.findIndex((part) => assign.test(part.text));
-  // A statement of its own: not after && || | &, and not itself piped or backgrounded.
+  // A statement of its own: not after && || | &, not itself piped or backgrounded, not inside a group.
   const plainSep = (sep) => sep === ';' || sep === '\n' || sep === '';
   if (at < 0 || !plainSep(parts[at].sep) || (at > 0 && !plainSep(parts[at - 1].sep))) return null;
-  // Nothing before it may open a group, loop, branch or function that would hold it.
-  if (parts.slice(0, at).some((part) => /[(){}]|(?:^|\s)(?:if|for|while|until|case|select|function)(?:\s|$)/.test(part.text))) return null;
-  // Every other appearance of the name must be a plain read of it, after the assignment.
-  const assignAt = text.search(new RegExp(`(?<![A-Za-z0-9_$])${name}=/`));
-  const uses = [...text.matchAll(new RegExp(`(?<![A-Za-z0-9_])${name}(?![A-Za-z0-9_])`, 'g'))];
-  const plainRead = (u) => text[u.index - 1] === '$' || (text.slice(u.index - 2, u.index) === '${' && text[u.index + name.length] === '}');
-  if (assignAt < 0 || uses.some((u) => u.index !== assignAt && !(u.index > assignAt && plainRead(u)))) return null;
+  if (parts.slice(0, at).some((part) => /[(){}]/.test(part.text))) return null;
+  if (!parts.some((part, i) => i > at && part.text === segment)) return null;
+  const safe = (part, i) => {
+    if (i === at) return true;
+    const ws = words(part.text.replace(/^\s*(?:[({]\s*)+/, ''));
+    if (ws.some((w) => /^[({]*[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=/.test(w))) return false;
+    if (i > at && part.text === segment) return true;
+    return VAR_OTHER_COMMANDS.has(ws[0])
+      && !(ws[0] === 'git' && ws.some((w) => w === '-c' || /^--(?:exec-path|config-env)/.test(w)));
+  };
+  if (!parts.every(safe)) return null;
   const value = assign.exec(parts[at].text)[1];
   if (value.split('/').includes('..') || m[4].split('/').includes('..')) return null;
   const script = path.normalize(value + m[4]);
   if (!cachedStat(script)?.isFile()) return null;
   // A redirect and its target are not arguments: the target keeps being judged.
   const rest = [];
-  for (let i = 2; i < words.length; i += 1) {
-    const red = redirTok(words[i]);
-    if (red) { if (red.needsTarget) i += 1; } else rest.push(words[i]);
+  for (let i = 2; i < argv.length; i += 1) {
+    const red = redirTok(argv[i]);
+    if (red) { if (red.needsTarget) i += 1; } else rest.push(argv[i]);
   }
   return { script, rest };
 }

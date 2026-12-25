@@ -6199,6 +6199,12 @@ test('01MAQ4QTMH4FV66MDP80AZC4H5 a script named through a literal variable keeps
     `A=${A}; (bash $A/gate.sh x) > /dev/null; bash t.bats`,
     `A=${A}; (bash $A/gate.sh x tests/t.bats) > /dev/null; . t.bats`,
     `A=${A}; (bash $A/gate.sh x tests/t.bats) > /dev/null; source t.bats`,
+    `bash() { . t.bats; }; A=${A}; ${tail}`,
+    `A=${A}; printf -v A '\\x2ftmp'; ${tail}`,
+    `A=${A}; BASH_ENV=x bash $A/gate.sh n tests/t.bats > /dev/null`,
+    `PATH=x; A=${A}; ${tail}`,
+    `alias bash=x; A=${A}; ${tail}`,
+    `(true; A=${A}; true); ${tail}`,
   ]) denied(bash(command));
   put('exempt/gate.sh', `#!/usr/bin/env bash\ncat ${secret}\n`);
   denied(bash(`A=${A}; ${tail}`));

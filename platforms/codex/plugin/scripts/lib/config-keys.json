@@ -2755,7 +2755,7 @@
         "AUTOPILOT_PACE_FILE",
         "AUTOPILOT_PACE_ROLES"
       ],
-      "note": "Pool map file for scripts/noncq.js drain and scripts/pace-select.js, replacing scripts/lib/noncq-pools.json. Test seam: noncq.test.js (h) uses a fixture map with a null-model entry."
+      "note": "Pool map file for scripts/noncq.js drain and scripts/pace-select.js, replacing scripts/lib/noncq-pools.json."
     },
     {
       "name": "AUTOPILOT_DS_SEAM_DAYS_FILE",

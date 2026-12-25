@@ -83,7 +83,7 @@ run_mode() { # mode
   install_stub "$stub" "$mode"
   BR="feat/dirty-$mode-$RANDOM"
   OUT="$(cd "$SBX" && timeout 90 env AUTOPILOT_DISPATCH_RUNS_DIR="$runs" \
-    "$SCRIPT" --no-verify-tip --runner grok --pin-reason "test fixture" --model grok-4.5 --effort high --grok-bin "$stub" \
+    "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner grok --pin-reason "test fixture" --model grok-4.5 --effort high --grok-bin "$stub" \
     --branch "$BR" --prompt-file "$PROMPT" --timeout 60s --fleet-task 01TESTDRTYTREE0000000000AB 2>&1)" || true
   J="$(printf '%s\n' "$OUT" | grep '^{' | tail -n 1)"
   [ -n "$J" ] || fail "$mode: missing result JSON out=$OUT"

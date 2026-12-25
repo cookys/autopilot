@@ -577,6 +577,8 @@ function buildDispatchArgs({ runner, model, promptFile, branch, worktreeParent }
     '--base', 'ab-base',
     '--timeout', String(DISPATCH_TIMEOUT_S),
     '--no-verify-tip',
+    '--no-verify-reason',
+    'exam scores its own output',
   ];
   // One worktree parent per cell/probe dir: the account-wide default parent is
   // shared, sits outside --out, and every cell uses the same branch name, so

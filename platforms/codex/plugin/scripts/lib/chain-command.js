@@ -101,8 +101,19 @@ function parseChainCommand(cmd) {
 // `sh <p>hooks/pm-intake-a.sh` is the pure-sh PM-seat prefilter in front of
 // hooks/pm-intake-a.js: it execs the .js with the original stdin unless the seat is
 // not PM, so the line unwraps to the same node command and still counts as the hook.
+// A Stop/SubagentStop sh wiring may carry an inline missing-file let-through in front
+// (01MAKP7V4X40WFAHKSXPHECZT1): `f=<p>/hooks/<stem>.sh;[ -f "$f" ]|| { …; exit 0; }; exec sh "$f" [args]`.
+// The check lives in the command string itself (the wrapper may be missing too), so the
+// guard prefix is stripped and the line unwraps to the bare `sh <p>/hooks/<stem>.sh [args]`
+// form the branches below already understand. The shape is pinned: a mutated guard is not
+// stripped and is returned as written (a reader that cannot read it with certainty must not
+// re-credit it as the prefilter's node form).
 function unwrapHookCommand(cmd) {
   if (typeof cmd !== 'string') return '';
+  // Strip the guard prefix, then fall through: the rest of the pipeline must see the bare
+  // `sh <path>/<stem>.sh [args]` form so the prefilter branches below still apply.
+  const mg = cmd.match(/^(\s*)f=([^\s;]+);\[ -f "\$f" \]\|\| \{[\s\S]*; exit 0; \}; exec sh "\$f"([\s\S]*)$/);
+  if (mg) cmd = `${mg[1]}sh ${mg[2]}${mg[3]}`;
   const pf = cmd.match(/^(\s*)sh\s+("(?:[^"]*\/)?hooks\/stop-aggregator-prefilter\.sh"|(?:[^\s"]*\/)?hooks\/stop-aggregator-prefilter\.sh)([\s\S]*)$/);
   if (pf) return `${pf[1]}node ${pf[2].replace('hooks/stop-aggregator-prefilter.sh', 'hooks/stop-aggregator.js')}${pf[3]}`;
   // `sh <p>hooks/per-turn-gate-subagent.sh` is the pure-sh prefilter in front of

@@ -43,7 +43,7 @@ assert_eq '["gemini-4-hydrogen-high","grok-4.7","GLM-5.3","claude-opus-5-5-mediu
 assert_eq "GLM-5.3" "$(printf '%s' "$STUB_JSON" | jget verification_author_engine)" "roster VA seat is GLM-5.3"
 assert_eq "cc-shim" "$(printf '%s' "$STUB_JSON" | jget verification_author_runner)" "roster VA runner is cc-shim"
 assert_eq "glm" "$(printf '%s' "$STUB_JSON" | jget verification_author_endpoint)" "roster VA endpoint is glm"
-assert_eq '["gpt-6-astra","gpt-6.1-sol","GLM-5.3","gemini-4-carbon-high"]' "$(printf '%s' "$STUB_JSON" | jget qc_panel)" "roster qc panel"
+assert_eq '["gpt-6-astra","gpt-6.1-sol","GLM-5.3","gemini-4-neon-high"]' "$(printf '%s' "$STUB_JSON" | jget qc_panel)" "roster qc panel"
 assert_eq "[]" "$(printf '%s' "$STUB_JSON" | jget roster_overrides)" "no override declared -> roster_overrides is empty"
 assert_eq "$STUB" "$(printf '%s' "$STUB_JSON" | jget config_path)" "config_path still names the repo file"
 

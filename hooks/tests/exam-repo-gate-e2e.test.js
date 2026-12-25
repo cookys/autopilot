@@ -202,6 +202,7 @@ function runDispatch(exam, extraEnv, opts = {}) {
   const argv = [
     HETERO,
     '--no-verify-tip',
+    '--no-verify-reason', 'exam scores its own output',
     '--no-campaign',
     '--context-window', 'off',
     '--scaffold-tier', 'off',

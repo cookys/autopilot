@@ -93,7 +93,7 @@ export AUTOPILOT_SESSION_MODE_DIR="$TEST_TMP/session-mode"; mkdir -p "$AUTOPILOT
 export ENGINE_CAPABILITY_DIR="$TEST_TMP/engine-capability"; mkdir -p "$ENGINE_CAPABILITY_DIR"
 : > "$HENVF"
 HOUT="$(cd "$HSBX" && timeout 120 env -u REPO_ROOT -u CONSUMING_REPO_ROOT PATH="$BINDIR:$PATH" \
-  "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner cc-shim --pin-reason "test fixture" \
+  "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner cc-shim --pin-reason "test fixture" \
   --model MiniMax-M3 --prompt-file "$HPROMPT" --context-window off \
   --branch "feat/no-autoupdate-$RANDOM$RANDOM" 2>"$TEST_TMP/hetero-stderr")"; HEXIT=$?
 assert_eq "$HEXIT" "0" "(3) dispatch-hetero cc-shim run exit 0 (out tail: $(printf '%s' "$HOUT" | tail -c 200); stderr tail: $(tail -c 200 "$TEST_TMP/hetero-stderr" 2>/dev/null))"

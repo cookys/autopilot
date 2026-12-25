@@ -196,7 +196,7 @@ run_epoch_case() { # <string|number>
       AUTOPILOT_FLEET_BIN="$EPOCH_FAKE/fleet" \
       EPOCH_FAKE="$EPOCH_FAKE" \
       EPOCH_FORCE_STRING="${EPOCH_FORCE_STRING:-}" \
-      bash "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --branch "feat/epoch-$kind" \
+      bash "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch "feat/epoch-$kind" \
         --prompt-file "$TEST_TMP/epoch-prompt" --runner agy --pin-reason test --agy-bin "$TEST_TMP/epoch-runner" \
         --ledger "$TEST_TMP/ledger-$kind.jsonl" --run-id "rk-$kind" --stage implement --timeout 60s )
 }

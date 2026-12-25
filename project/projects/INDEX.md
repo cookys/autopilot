@@ -8,6 +8,7 @@
 
 | Date | Project | Target version | Branch |
 |------|---------|----------------|--------|
+| 2026-12-26 | [機隊工具統一入口](../plans/2026-12-26-unified-entry.md) | active | — | [plan](../plans/2026-12-26-unified-entry.md) |
 | 2026-12-20 | [ctl dispatch offload：worktree 與 runner 在建置主機執行](../plans/2026-12-20-ctl-dispatch-offload.md) | active | — | [plan](../plans/2026-12-20-ctl-dispatch-offload.md) |
 | 2026-12-16 | [ticket-run-resident](../plans/2026-12-16-ticket-run-resident.md) | active | — | [plan](../plans/2026-12-16-ticket-run-resident.md) |
 | 2026-12-10 | [compact-reinject-trim-g3](../plans/2026-12-10-compact-reinject-trim-g3.md) | active | — | [plan](../plans/2026-12-10-compact-reinject-trim-g3.md) |

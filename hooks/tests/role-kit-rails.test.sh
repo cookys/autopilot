@@ -11,6 +11,13 @@
 #  (d) an unsupported runner -> "role-kit unsupported for runner <r>"
 #  (e) account-layer path: the same argv goes through claude-account.js run
 #  (f) negative controls: a rail copy that drops the argv, and one that skips the runner refusal, turn (b) / (d) red
+# Sealed fixture FIRST: it repins TMPDIR before lib.sh allocates TEST_TMP, pins
+# WORKER_MOUNT_FORCE_MODE=no_root, and provides the fake bwrap. The hetero rail's
+# claude-native arm wraps its worker in a plain bwrap mask (cnative_bwrap_setup) and the
+# (j) cc-shim/local cases cross the sealed exam sandbox (the daily default for listed
+# local endpoints since 2026-12-23): both play through the fixture's bwrap installed into
+# $BIN below, where a real bwrap cannot start (nested sandbox, isolation-exempt).
+. "$(dirname "$0")/lib/sealed-fixture.sh"
 . "$(dirname "$0")/lib.sh"
 pin_fake_build_host
 . "$(dirname "$0")/lib/dispatch-review-fixtures.sh"
@@ -56,6 +63,9 @@ chmod +x "$BIN/claude"
 printf '#!/usr/bin/env bash\necho "{\\"status\\":\\"open\\"}"\n' > "$BIN/fleet"; chmod +x "$BIN/fleet"
 export KIT_ARGV_NUL="$ARGV_NUL" KIT_CALLS="$CALLS" KIT_STUB_VERDICT="$STUB_VERDICT"
 export PATH="$BIN:$PATH"
+# The fixture's fake bwrap joins the stub claude in $BIN (first on PATH): it plays both the
+# plain claude-native mask and the sealed exam argv for the (j) cc-shim/local cases.
+sealed_fixture_install "$BIN"
 
 SBX="$TEST_TMP/repo"; mkdir -p "$SBX"
 git -C "$SBX" init -q -b develop
@@ -82,7 +92,7 @@ run_rail() {
   case "$kind" in
     review) OUT="$(KIT_INNER=review "$script" --runner "${KIT_RUNNER:-claude-native}" --model haiku --diff-file "$DIFF" --bin "$BIN/claude" --timeout 30s --context-window off "$@" 2>&1 < /dev/null)" ;;
     author) OUT="$(KIT_INNER=author "$script" --runner "${KIT_RUNNER:-claude-native}" --model haiku --prompt-file "$AUTHOR_PROMPT" --bin "$BIN/claude" --timeout 30s --context-window off "$@" 2>&1 < /dev/null)" ;;
-    hetero) OUT="$(cd "$SBX" && KIT_INNER=hetero "$script" --no-verify-tip --runner "${KIT_RUNNER:-claude-native}" --model "${KIT_MODEL:-claude-sonnet-4-6}" --effort low --prompt-file "$PROMPT" --context-window off --branch "feat/kit-$RANDOM" "$@" 2>&1 < /dev/null)" ;;
+    hetero) OUT="$(cd "$SBX" && KIT_INNER=hetero "$script" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner "${KIT_RUNNER:-claude-native}" --model "${KIT_MODEL:-claude-sonnet-4-6}" --effort low --prompt-file "$PROMPT" --context-window off --branch "feat/kit-$RANDOM" "$@" 2>&1 < /dev/null)" ;;
   esac
   RC=$?
   NCALLS="$(grep -c call "$CALLS" 2>/dev/null || true)"; NCALLS="${NCALLS:-0}"
@@ -294,7 +304,7 @@ acct_run() { # <kind> [args...] ; shim logs one JSON line per spawn with the arg
     author) OUT="$(env "${envv[@]}" "$AUTHOR" --runner claude-native --model haiku --prompt-file "$AUTHOR_PROMPT" --bin "$FX_BIN/claude" --timeout 30s --context-window off "$@" 2>&1 < /dev/null)" ;;
     hetero)
       env HOME="$FX_HOME" node "$REPO_ROOT/scripts/run-approval.js" confirm-claude-native >/dev/null 2>&1
-      OUT="$(cd "$SBX" && env "${envv[@]}" "$HETERO" --no-verify-tip --runner claude-native --model claude-sonnet-4-6 --effort low --prompt-file "$PROMPT" --context-window off --branch "feat/acct-$RANDOM" "$@" 2>&1 < /dev/null)" ;;
+      OUT="$(cd "$SBX" && env "${envv[@]}" "$HETERO" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner claude-native --model claude-sonnet-4-6 --effort low --prompt-file "$PROMPT" --context-window off --branch "feat/acct-$RANDOM" "$@" 2>&1 < /dev/null)" ;;
   esac
   RC=$?
 }
@@ -398,30 +408,11 @@ assert_eq "$REFDOC" "$(cat "$REPO_ROOT/platforms/codex/plugin/references/hetero-
 export ANTHROPIC_BASE_URL="http://127.0.0.1:9/v1" ANTHROPIC_AUTH_TOKEN="t"
 export AUTOPILOT_TEST_CN_GATE_OFF=1 AUTOPILOT_ENDPOINT_PREPROBE=off
 export AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL="http://127.0.0.1:9" AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN="t"
-export WORKER_MOUNT_FORCE_MODE=no_root
-# pass-through bwrap shim (hosts that block user namespaces still exercise the rail's own sandbox checks)
-cat > "$BIN/bwrap" <<'BWRAP_SHIM'
-#!/usr/bin/env bash
-workdir=""
-while [ "$#" -gt 0 ]; do
-  case "$1" in
-    --ro-bind|--bind|--dev-bind|--rbind|--setenv)
-      [ "$1" = "--setenv" ] && export "$2=$3"
-      shift 3 ;;
-    --dev|--proc|--tmpfs) shift 2 ;;
-    --chdir) workdir="$2"; shift 2 ;;
-    --unsetenv) unset "$2"; shift 2 ;;
-    --perms) shift 2 ;;
-    --die-with-parent|--new-session|--unshare-pid) shift 1 ;;
-    --) shift 1; break ;;
-    -*) shift 1 ;;
-    *) break ;;
-  esac
-done
-if [ -n "$workdir" ]; then cd "$workdir" || exit 9; fi
-exec "$@"
-BWRAP_SHIM
-chmod +x "$BIN/bwrap"
+# bwrap: the sealed fixture's fake (installed into $BIN at the top) plays the sealed exam
+# argv — a listed endpoint (qwen_local) forces --sandbox bwrap + --sandbox-root exam with
+# the engine staged at /opt/exam-bin/claude (dispatch-hetero.sh ccshim_exam_seal_setup).
+# The old pass-through bwrap shim could not parse that shape: it dropped --symlink values
+# and cd'd into the unmapped /sandbox/home, so the staged engine never ran.
 
 REAL_KIT="$REPO_ROOT/evals/rolekit/kits/implementer"
 PLACEBO_KIT="$REPO_ROOT/evals/rolekit/placebo/implementer"

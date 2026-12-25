@@ -313,7 +313,7 @@ assert_no_leaked_git_vars() {
 # ── scenario 1: no GIT_* variables — unchanged behaviour ───────────────────────
 make_hetero_stub noenv "$TEST_TMP/noenv-observed.txt"
 (cd "$PUB" && PATH="$TEST_TMP/bin-noenv:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/runs-noenv" \
-  "$SCRIPT_HETERO" --no-verify-tip --context-window off --runner cc-shim --pin-reason "test fixture" \
+  "$SCRIPT_HETERO" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner cc-shim --pin-reason "test fixture" \
     --endpoint minimax --model MiniMax-M2.5 --branch feat/gitenv-noenv --scaffold-tier off \
     --prompt-file "$TEST_TMP/brief.md" >"$TEST_TMP/noenv.out" 2>"$TEST_TMP/noenv.err")
 RC=$?
@@ -325,7 +325,7 @@ assert_not_contains "$(cat "$TEST_TMP/noenv-observed.txt")" "secret.txt" \
 # ── scenario 2: every local-env variable injected, GIT_DIR → private, cwd → public ───
 make_hetero_stub gitdir "$TEST_TMP/gitdir-observed.txt"
 (cd "$PUB" && inject_local_git_vars && GIT_DIR="$PRIV/.git" PATH="$TEST_TMP/bin-gitdir:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/runs-gitdir" \
-  "$SCRIPT_HETERO" --no-verify-tip --context-window off --runner cc-shim --pin-reason "test fixture" \
+  "$SCRIPT_HETERO" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner cc-shim --pin-reason "test fixture" \
     --endpoint minimax --model MiniMax-M2.5 --branch feat/gitenv-gitdir --scaffold-tier off \
     --prompt-file "$TEST_TMP/brief.md" >"$TEST_TMP/gitdir.out" 2>"$TEST_TMP/gitdir.err")
 RC=$?
@@ -343,7 +343,7 @@ assert_not_contains "$(cat "$TEST_TMP/gitdir-observed.txt")" "PRIVATE-NONCE-zq77
 # never run. The judgment itself is pinned by scenario 3b below.
 make_hetero_stub worktree "$TEST_TMP/worktree-observed.txt"
 (cd "$PRIV" && GIT_WORK_TREE="$PUB" PATH="$TEST_TMP/bin-worktree:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/runs-worktree" \
-  "$SCRIPT_HETERO" --no-verify-tip --context-window off --runner cc-shim --pin-reason "test fixture" \
+  "$SCRIPT_HETERO" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner cc-shim --pin-reason "test fixture" \
     --endpoint minimax --model MiniMax-M2.5 --branch feat/gitenv-worktree --scaffold-tier off \
     --prompt-file "$TEST_TMP/brief.md" >"$TEST_TMP/worktree.out" 2>"$TEST_TMP/worktree.err")
 RC=$?
@@ -360,7 +360,7 @@ assert_file_absent "$TEST_TMP/worktree-observed.txt" \
 # and the worker worktree belongs to the cwd repo.
 make_hetero_stub localwt "$TEST_TMP/localwt-observed.txt"
 (cd "$PRIV" && GIT_WORK_TREE="$PUB" PATH="$TEST_TMP/bin-localwt:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/runs-localwt" \
-  "$SCRIPT_HETERO" --no-verify-tip --context-window off --runner cc-shim --pin-reason "test fixture" \
+  "$SCRIPT_HETERO" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner cc-shim --pin-reason "test fixture" \
     --endpoint mylocal --model test-model --branch feat/gitenv-localwt --base privmain --scaffold-tier off \
     --prompt-file "$TEST_TMP/brief.md" >"$TEST_TMP/localwt.out" 2>"$TEST_TMP/localwt.err")
 RC=$?
@@ -396,7 +396,7 @@ make_hetero_stub rebase "$TEST_TMP/rebase-observed.txt"
 # One commit to replay (HEAD~1..HEAD) → the --exec command runs exactly once, with
 # git having exported GIT_DIR of the linked worktree into its environment.
 (cd "$WTA" && git rebase --exec \
-  "cd \"$REPO_B\" && PATH=\"$TEST_TMP/bin-rebase:\$PATH\" AUTOPILOT_DISPATCH_RUNS_DIR=\"$TEST_TMP/runs-rebase\" \"$SCRIPT_HETERO\" --no-verify-tip --context-window off --runner cc-shim --pin-reason 'test fixture' --endpoint minimax --model MiniMax-M2.5 --branch feat/gitenv-rebase --scaffold-tier off --prompt-file \"$TEST_TMP/brief.md\"" \
+  "cd \"$REPO_B\" && PATH=\"$TEST_TMP/bin-rebase:\$PATH\" AUTOPILOT_DISPATCH_RUNS_DIR=\"$TEST_TMP/runs-rebase\" \"$SCRIPT_HETERO\" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner cc-shim --pin-reason 'test fixture' --endpoint minimax --model MiniMax-M2.5 --branch feat/gitenv-rebase --scaffold-tier off --prompt-file \"$TEST_TMP/brief.md\"" \
   HEAD~1 >"$TEST_TMP/rebase.out" 2>&1)
 RC=$?
 assert_exit_code "$RC" 0 "rebase --exec dispatch exits successfully"
@@ -480,7 +480,7 @@ make_hetero_stub fakeorigin "$TEST_TMP/fakeorigin-observed.txt"
 (cd "$PRIV" && GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=remote.origin.url \
   GIT_CONFIG_VALUE_0=https://github.com/cookys/autopilot.git \
   PATH="$TEST_TMP/bin-fakeorigin:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/runs-fakeorigin" \
-  "$SCRIPT_HETERO" --no-verify-tip --context-window off --runner cc-shim --pin-reason "test fixture" \
+  "$SCRIPT_HETERO" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner cc-shim --pin-reason "test fixture" \
     --endpoint minimax --model MiniMax-M2.5 --branch feat/gitenv-fakeorigin --scaffold-tier off \
     --prompt-file "$TEST_TMP/brief.md" >"$TEST_TMP/fakeorigin.out" 2>"$TEST_TMP/fakeorigin.err")
 RC=$?
@@ -525,7 +525,7 @@ run_mutated_case() {
   make_hetero_stub "mut-$1" "$TEST_TMP/mut-$1-observed.txt"
   (cd "$PUB" && GIT_DIR="$PRIV/.git" PATH="$TEST_TMP/bin-mut-$1:$PATH" \
     AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/runs-mut-$1" \
-    "$TEST_TMP/mut-$1/scripts/dispatch-hetero.sh" --no-verify-tip --context-window off \
+    "$TEST_TMP/mut-$1/scripts/dispatch-hetero.sh" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off \
       --runner cc-shim --pin-reason "test fixture" --endpoint minimax --model MiniMax-M2.5 \
       --branch feat/gitenv-mut-$1 --scaffold-tier off \
       --prompt-file "$TEST_TMP/brief.md" >"$TEST_TMP/mut-$1.out" 2>"$TEST_TMP/mut-$1.err")

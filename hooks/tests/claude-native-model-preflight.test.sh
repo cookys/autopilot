@@ -65,7 +65,7 @@ SBX="$TEST_TMP/hsbx"; mkdir -p "$SBX"
 (cd "$SBX" && git init -q && git config user.email t@example.com && git config user.name T && git commit -q --allow-empty -m x)
 mkdir -p "$TEST_TMP/bin"
 ln -sf "$STUB" "$TEST_TMP/bin/claude"
-OUT=$(cd "$SBX" && PATH="$TEST_TMP/bin:$PATH" "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --context-window off --runner claude-native --pin-reason "test fixture" --model claude-opus --branch b1 --prompt-file "$TEST_TMP/p.txt" 2>&1 < /dev/null); RC=$?
+OUT=$(cd "$SBX" && PATH="$TEST_TMP/bin:$PATH" "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner claude-native --pin-reason "test fixture" --model claude-opus --branch b1 --prompt-file "$TEST_TMP/p.txt" 2>&1 < /dev/null); RC=$?
 assert_contains "$OUT" "NOTE — claude-native model check" "hetero: bare claude-opus prints a NOTE"
 assert_not_contains "$OUT" "claude-native refused: model" "hetero: bare claude-opus is not refused"
 

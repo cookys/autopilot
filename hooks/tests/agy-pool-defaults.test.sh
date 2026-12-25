@@ -285,7 +285,7 @@ hetero_case() { # $1 tag, rest = extra args
   RUNS="$TEST_TMP/hruns-$tag"
   mkdir -p "$RUNS"
   : > "$AGY_SPAWN"
-  OUT="$(cd "$SBX" && AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" "$HETERO" --no-verify-tip \
+  OUT="$(cd "$SBX" && AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" "$HETERO" --no-verify-tip --no-verify-reason "fixture run" \
     --branch "feat/pool-$tag" --prompt-file "$PROMPT" "$@" --timeout 30s </dev/null 2>&1)"; EXIT=$?
 }
 make_pool_case e "$DOC_POOL"

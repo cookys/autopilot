@@ -4878,6 +4878,10 @@ test('01MAKJRRJ4GY3V1K0XDS49SZ5S: a glob inside program text over a large unrela
   fs.symlinkSync(path.join(H, '.claude', 'settings.json'), path.join(linked, 'zz.tsv'));
   const body = (glob) => `import glob\nfor f in glob.glob('${glob}'):\n    print(len(open(f).read()))\n`;
   const heredoc = (glob) => `T=${H}/repo; git -C $T log -1 2>&1 | head -1; python3 -I - <<'E'\n${body(glob)}E`;
+  // 工作目錄也放超過 256 項：樣板前綴解不開時，不可以因為這次放寬而放過。
+  for (let i = 0; i < 300; i++) fs.writeFileSync(path.join(work, `n${i}`), '');
+  const template = ['{home}/.claude/settings.json', '{home}/.claude/projects', '*/.claude/settings.json']
+    .map((p) => `python3 -I - 2>&1 <<'E'\nopen(f'${p}', 'w').write('x')\nE`);
   fs.writeFileSync(path.join(work, 'count.py'), 'import sys\nprint(len(sys.argv))\n');
   fs.writeFileSync(path.join(work, 'cases.jsonl'), `${JSON.stringify({ command: heredoc(`${tables}/*`) })}\n`);
   fs.writeFileSync(path.join(work, 'tables.py'), `# a > b\n${body(`${tables}/*.tsv`)}`);
@@ -4904,17 +4908,23 @@ test('01MAKJRRJ4GY3V1K0XDS49SZ5S: a glob inside program text over a large unrela
       `cat ${linked}/*.tsv 2>&1`,
       `grep -rn x ${H} 2>/dev/null`,
       `rm -rf ${tables}/t*`,
+      ...template,
     ]) denied(run(command));
-    // 負控制：拿掉修正，放行題變擋。
+    // 負控制：拿掉修正，放行題變擋；不限前綴，樣板題放過去。
     const Module = require('node:module');
     const file = path.join(__dirname, 'claude-home-read-guard.js');
     const src = fs.readFileSync(file, 'utf8');
-    const from = 'const looseWrite = ownRecord || textGlob;';
-    assert.equal(src.split(from).length, 2);
-    const m = new Module(file, module);
-    m.filename = file;
-    m.paths = module.paths;
-    m._compile(src.replace(from, 'const looseWrite = ownRecord;'), file);
-    for (const command of pass) denied(run(command, m.exports.handle));
+    const mutant = (from, to) => {
+      assert.equal(src.split(from).length, 2, from);
+      const m = new Module(file, module);
+      m.filename = file;
+      m.paths = module.paths;
+      m._compile(src.replace(from, () => to), file);
+      return m.exports.handle;
+    };
+    const off = mutant('const looseWrite = ownRecord || textGlob;', 'const looseWrite = ownRecord;');
+    for (const command of pass) denied(run(command, off));
+    const anyPrefix = mutant('path.isAbsolute(pat) && !/[{}]/.test(pat) && !rest.some((x) => /claud/i.test(x)) && ', '');
+    for (const command of template) allowed(run(command, anyPrefix));
   } finally { fs.rmSync(H, { recursive: true, force: true }); }
 });

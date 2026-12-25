@@ -1597,8 +1597,9 @@ function globReachesConfigOne(pattern, root, homes, payload = null, targetOpts =
     // disjoint read limits: one directory's size is not a deny, and a symlink
     // into the config dir is still denied by the walk below.
     // 01MAKJRRJ4GY3V1K0XDS49SZ5S：從程式內文挑出來的萬用字元，「寫入」只是整段文字有 > 之類的字樣推的。固定前綴
-    // 和設定目錄無關時，走訪結果就是答案（連結照樣解開判），不因目錄項目多就擋；命令直接寫入的運算元仍用小上限。
-    const textGlob = Boolean(targetOpts?.fromText) && disjoint && !rest.includes('**') && !rest.includes('..');
+    // 和設定目錄無關時，走訪結果就是答案（連結照樣解開判），不因目錄項目多就擋。只限寫死的絕對路徑：
+    // 樣板（{home}/…）解不開、萬用字元之後帶 claud 的，和命令直接寫入的運算元一樣仍用小上限。
+    const textGlob = Boolean(targetOpts?.fromText) && disjoint && path.isAbsolute(pat) && !/[{}]/.test(pat) && !rest.some((x) => /claud/i.test(x)) && !rest.includes('**') && !rest.includes('..');
     const looseWrite = ownRecord || textGlob;
     const writeAnchored = Boolean(targetOpts?.write) && !looseWrite && (
       /claud/i.test(pat) ||

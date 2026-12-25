@@ -2826,8 +2826,16 @@ function trailingScriptArgPaths(segment, cwd) {
 //   { git add f        段落以 { 或 ( 開頭，redirectScriptDecision 把段裡每個檔都當程式掃；
 //   sha=$(sha256sum f  段落在 | 切開，sha=$(sha256sum 看起來像環境變數設定，下一個詞 f 就成了命令。
 // 只放掉整段都看得懂、而且那個命令不執行也不印出檔案內容的；同名函式存在時不算。
-const BARE_WORDS = '(?:\\s+[A-Za-z0-9_./+:@%,=-]+)+';
-const GROUPED_GIT_RE = new RegExp(`^\\s*(?:[({]\\s*)+git\\s+(?:add|rm|status|commit)${BARE_WORDS}\\s*$`);
+// 運算元不可以 - 開頭：有些選項會從檔案讀路徑或指令，看不懂的選項一律照舊掃描。git 只認下列明列的選項。
+const OPERAND = '\\s+[A-Za-z0-9_./+:@%,=][A-Za-z0-9_./+:@%,=-]*';
+const BARE_WORDS = `(?:${OPERAND})+`;
+const GIT_PLAIN_OPTIONS = {
+  add: '-A|--all|-u|--update|--',
+  rm: '--cached|-r|-f|-q|--quiet|--',
+  status: '-s|--short|--porcelain|--',
+  commit: '-q|--quiet|-a|--all|--no-edit|-m|--',
+};
+const GROUPED_GIT_RE = new RegExp(`^\\s*(?:[({]\\s*)+git\\s+(?:${Object.entries(GIT_PLAIN_OPTIONS).map(([sub, opts]) => `${sub}(?:\\s+(?:${opts})(?=\\s|$)|${OPERAND})+`).join('|')})\\s*$`);
 const GROUPED_SED_DELETE_RE = new RegExp(`^\\s*(?:[({]\\s*)+sed\\s+-i\\s+'(?:/[^/'\\\\[\\n]+/d;?)+'${BARE_WORDS}\\s*$`);
 const CAPTURED_DIGEST_RE = new RegExp(`^\\s*[A-Za-z_][A-Za-z0-9_]*=\\$\\(\\s*(sha256sum|sha1sum|sha512sum|md5sum|wc|stat)${BARE_WORDS}\\s*$`);
 function groupedNonExec(segment, defs) {

@@ -4521,8 +4521,21 @@ test('01MAKJRRJ4GY3V1K0XDS49SZ5S 誤擋二: a file that is only added, edited or
     "{ sed -i '1e bin/tool' bin/NOTES.md; }",
     'cd bin; x=$(A=1 ./tool | cut -c1-16)',
   ];
+  // 明列的 git 選項照放；沒有明列的選項不放寬，照舊掃描。
+  pass.push('{ git add -A bin/NOTES.md; }', '{ git rm --cached bin/NOTES.md; }', '{ git commit -q -m x bin/NOTES.md; }', '{ git add -- bin/NOTES.md; }');
+  const optionFile = [
+    "{ sed -i '/^x$/d' -f bin/tool bin/NOTES.md; }",
+    '{ git add --pathspec-from-file bin/tool; }',
+    'sum=$(md5sum bin/tool --check | head -1)',
+    'n=$(wc bin/tool --files0-from=list.txt | head -1)',
+    '{ git rm --pathspec-from-file bin/tool; }',
+    '{ git commit -F bin/tool; }',
+    '{ git commit -qF bin/tool; }',
+    '{ git commit -t bin/tool; }',
+    '{ git commit -m -F bin/tool; }',
+  ];
   for (const command of pass) allowed(run(command));
-  for (const command of block) denied(run(command));
+  for (const command of [...block, ...optionFile]) denied(run(command));
   // 負控制：拿掉收窄，各自的誤擋回來；放寬成一律不掃，真的執行的放過去。
   const Module = require('node:module');
   const file = path.join(__dirname, 'claude-home-read-guard.js');
@@ -4537,6 +4550,8 @@ test('01MAKJRRJ4GY3V1K0XDS49SZ5S 誤擋二: a file that is only added, edited or
   };
   denied(run(pass[0], mutant('(groupedNonExec(segment, defs) &&', '(false &&')));
   denied(run(pass[2], mutant('capturedDigest(segment, callDefs) &&', 'false &&')));
+  const anyOption = mutant("const OPERAND = '\\\\s+[A-Za-z0-9_./+:@%,=][A-Za-z0-9_./+:@%,=-]*';", "const OPERAND = '\\\\s+[A-Za-z0-9_./+:@%,=-]+';");
+  for (const command of optionFile) allowed(run(command, anyOption));
   allowed(run('{ bin/tool; }', mutant('(groupedNonExec(segment, defs) &&', '(true &&')));
   allowed(run('cd bin; x=$(A=1 ./tool | cut -c1-16)', mutant("  const m = CAPTURED_DIGEST_RE.exec(segment);\n  return Boolean(m) && !(defs && defs.has(m[1]));", '  return true;')));
 });

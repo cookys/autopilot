@@ -10,13 +10,16 @@
  * contents, conversations, sessions or digests:
  *
  *   {"schema":"hook_usage/1","hour":"2026-12-25T07:00:00Z","host":"…","os_user":"…","seat":"…",
- *    "hook":"…","runs":0,"blocked":0,"warned":0,"timeouts":0,"fail_open":0,"cpu_s":0,
+ *    "hook":"…","runs":0,"proc_runs":0,"blocked":0,"warned":0,"timeouts":0,"fail_open":0,"cpu_s":0,
  *    "timed_runs":0,"hist":{"<bucket>":count},"in_chain":false}
  *
  * `hist` is the duration distribution, bucket = Math.floor(Math.log2(Math.max(ms,1))*4); the
  * receiver sums buckets across hours before deriving median/p95, so only the bucket counts travel.
  * `timed_runs` is the number of rows a duration is known for. `seat` is "(unknown)" when the raw
- * row carries none. `blocked` counts block (guard-stats) and deny (gate-events) alike. Rows are
+ * row carries none. `proc_runs` is the executions the {"kind":"proc"} rows name for this key
+ * (their `members`), 0 without any — the run count of a key the guard/gate rows never recorded
+ * (such a key gets an hourly row of its own, runs 0). `blocked` counts block (guard-stats) and
+ * deny (gate-events) alike. Rows are
  * sorted by hour, hook, seat and written to `<state dir>/hook-usage/<UTC-date>.jsonl`, replaced
  * atomically (temp file + rename in the same directory).
  *
@@ -50,7 +53,11 @@
  *      is 0.
  *   b. guard-stats has no guard row for that (hour, hook): every field comes from gate-events; cpu_s is that of
  *      its process rows, 0 without any.
- *   c. see a — the (hour, hook) unit is the rule; do not ask for a common row id.
+ *   c. see a — the (hour, hook) unit is the rule; do not ask for a common row id. The same unit
+ *      decides whether the process rows' member counts count at all: the hour × hook has ANY
+ *      guard/gate run (under any seat name) and the process counts add nothing — a gate row
+ *      without a seat is stored as (unknown) while the process rows carry the seat, and matching
+ *      on (hour, seat, hook) would count one execution twice (see the daily section).
  *
  * ---- cpu_s: process rows first (單 01M9V94HT5PSXH5PH9X1P428SF) ---------------------------------------------
  * guard-stats carries two row kinds. `kind:proc` (hooks/_shared/proc-row.js) is written once per
@@ -106,21 +113,28 @@
  *   {"schema":"hook_daily/1","day":"2026-12-25","host":"…","os_user":"…","seat":"…","hook":"…",
  *    "runs":0,"blocked":0,"warned":0,"median_ms":12.5,"max_ms":40}
  *
- * runs/blocked/warned sum the day's hourly rows. `max_ms` is the largest measured duration of the
- * day (the max of the hourly `max_ms`); `median_ms` is derived from the day's merged `hist` — a
- * GROUPED APPROXIMATION (分組近似值): the raw milliseconds are not in the rows, the nearest-rank
- * bucket is reported at its geometric midpoint. No duration data → null, never 0; counts have no
- * null. Hooks whose executions the guard/gate rows do not record (the process-row-only hooks:
+ * runs/blocked/warned sum the day's hourly rows. Each daily row is the SUM of the day's MERGED
+ * hourly rows — the day file in hook-usage/ holds every hour of the day (14 days of retention; the
+ * raw files only ~15 h), so the daily rows are recomputed wholesale from it on every roll and are
+ * no longer max-merged against the stored day file: the max of partial raw recomputes is a segment
+ * of the day, not its total. A day whose hourly file is already deleted (the daily file lives 30
+ * days) has no recompute and keeps its stored daily rows exactly as they are. `max_ms` is the
+ * largest measured duration of the day (the max of the hourly `max_ms`); `median_ms` is derived
+ * from the day's merged `hist` — a GROUPED APPROXIMATION (分組近似值): the raw milliseconds are not
+ * in the rows, the nearest-rank bucket is reported at its geometric midpoint. No duration data →
+ * null, never 0; counts have no null.
+ *
+ * Hooks whose executions the guard/gate rows do not record (the process-row-only hooks:
  * intent-capture, log-error, audit-log, context-budget, lease-progress-emit, opt-in-multiplexer,
  * failure-escalation, suggest-compact, state-checkpoint, cost-tracker) get their `runs` from the
  * {"kind":"proc"} rows' `members` names — a hook's own process row names itself, chain members are
- * named by the chain executor. An execution counts once: process-row runs are added only for
- * (hour, seat, hook) keys whose guard/gate runs are 0 (an hour key the raw guard/gate rows already
- * cover is not added again). Rows the fast path wrote without loading the hook carry
- * `members: []` and count nothing. blocked/warned are NOT readable from process rows → null for
- * those keys, never 0. The daily rows are max-merged per field against the stored day file (the
- * rerun policy above), so raw rotation never shrinks a stored count; the median is the current
- * grouped estimate over the hist the recompute still sees.
+ * named by the chain executor, and such keys also get an hourly row of their own (runs 0,
+ * `proc_runs` = the member count). Whether the process rows' counts count is decided per
+ * (hour, hook), the same unit as the a/b rules above: that hour × hook has ANY guard/gate run
+ * (under any seat name) and the process counts add nothing — one execution is never counted once
+ * under (unknown) and once under the process row's seat. blocked/warned are NOT readable from
+ * process rows → null for those keys, never 0. Rows the fast path wrote without loading the hook
+ * carry `members: []` and count nothing.
  *
  * Only Node built-ins. Not a gate: it never blocks, warns or reminds — a failed roll exits non-zero
  * and nothing else happens.
@@ -321,10 +335,10 @@ function gateEventsPath(env) {
 
 // Raw rows → per-day output rows, keyed and combined by the decided rules. Returns Map <UTC-date> →
 // Map <hour\useat\uhook> → output row object (without host/os_user, which are per-run constants).
-// `procRuns` (from the process rows' member names) feeds the daily rows: for an (hour, seat, hook)
-// whose guard/gate runs are 0, the process rows' member count is that key's run count — an
-// execution the guard/gate rows already cover is never added twice. Returns { days, daily }:
-// `daily` maps <UTC-date> → Map <seat\uhook> → daily row (without host/os_user).
+// `procRuns` (the process rows' member counts, hour\0seat\0hook → executions) lands in each row's
+// `proc_runs` field; a key with no guard/gate row of its own gets an hourly row with runs 0. The
+// daily rows are NOT built here: they are the sum of the day's merged hourly rows
+// (writeDailySummaries).
 function combine(guardHours, gateHours, procHours, procRuns) {
   // (hour, hook) pairs with any guard row (runs > 0; process rows alone say nothing about verdicts) — the
   // rule-a/b decision ignores the seat.
@@ -343,34 +357,10 @@ function combine(guardHours, gateHours, procHours, procRuns) {
   }
 
   const days = new Map();
-  // Daily accumulation (per day, per seat\0hook): sums over the day's hourly rows, the merged hist
-  // for the median, and the process-row runs for keys the guard/gate rows do not record.
-  const dailyAccs = new Map();
-  const dailyAcc = (day, row, procOverride) => {
-    const key = `${row.seat}\u0000${row.hook}`;
-    let byKey = dailyAccs.get(day);
-    if (!byKey) { byKey = new Map(); dailyAccs.set(day, byKey); }
-    let g = byKey.get(key);
-    if (!g) {
-      g = { seat: row.seat, hook: row.hook, runs: 0, blocked: 0, warned: 0, hist: new Map(), max_ms: null, evidence: false };
-      byKey.set(key, g);
-    }
-    // Process-row runs fill in only where the guard/gate rows recorded none (no double count).
-    const procN = row.runs === 0
-      ? (procOverride !== undefined ? procOverride : (procRuns.get(`${row.hour}\u0000${row.seat}\u0000${row.hook}`) || 0))
-      : 0;
-    g.runs += row.runs + procN;
-    g.blocked += row.blocked;
-    g.warned += row.warned;
-    if (row.runs > 0 || row.timeouts > 0 || row.fail_open > 0) g.evidence = true;
-    for (const [b, n] of Object.entries(row.hist)) g.hist.set(Number(b), (g.hist.get(Number(b)) || 0) + n);
-    if (row.max_ms !== null && (g.max_ms === null || row.max_ms > g.max_ms)) g.max_ms = row.max_ms;
-  };
   const put = (day, row) => {
     let rows = days.get(day);
     if (!rows) { rows = new Map(); days.set(day, rows); }
     rows.set(`${row.hour}\u0000${row.seat}\u0000${row.hook}`, row);
-    dailyAcc(day, row);
   };
   // CPU source per (hour, seat): a hour that has {"kind":"proc"} process rows is measured by them
   // (the process total, once); the guard rows' cumulative per-member numbers would double count it.
@@ -380,7 +370,8 @@ function combine(guardHours, gateHours, procHours, procRuns) {
   const hasProc = (hour, seat) => procHours.has(`${hour}\u0000${seat}`);
   const outRow = (hour, seat, hook, fields, inChain, useProc) => ({
     schema: SCHEMA, hour, host: '', os_user: '', seat, hook,
-    runs: fields.runs, blocked: fields.blocked, warned: fields.warned, timeouts: fields.timeouts,
+    runs: fields.runs, proc_runs: procRuns.get(`${hour}\u0000${seat}\u0000${hook}`) || 0,
+    blocked: fields.blocked, warned: fields.warned, timeouts: fields.timeouts,
     fail_open: fields.fail_open, cpu_s: Math.round(useProc ? fields.cpu_ms_proc : fields.cpu_ms) / 1000,
     timed_runs: fields.timed_runs, max_ms: fields.max_ms, hist: fields.hist, in_chain: inChain,
   });
@@ -417,41 +408,32 @@ function combine(guardHours, gateHours, procHours, procRuns) {
       }
     }
   }
-  // Process-row mentions for keys with no hourly row at all (a chain member the guard/gate rows
-  // never recorded has no accumulator of its own): the day gets its runs from the member names.
+  // Process-row mentions for keys with no hourly row of their own (a chain member the guard/gate
+  // rows never recorded has no accumulator): an hourly row with runs 0 and the member count in
+  // proc_runs, so the daily sum over the hourly rows sees the execution too.
   for (const [key, count] of procRuns) {
     const [hour, seat, hook] = key.split('\u0000');
     const dayRows = days.get(hour.slice(0, 10));
-    if (dayRows && dayRows.has(`${hour}\u0000${seat}\u0000${hook}`)) continue; // covered by its hourly row
-    dailyAcc(hour.slice(0, 10), { hour, seat, hook, runs: 0, blocked: 0, warned: 0, timeouts: 0, fail_open: 0, hist: {}, max_ms: null }, count);
+    if (dayRows && dayRows.has(key)) continue; // covered by its hourly row
+    put(hour.slice(0, 10), {
+      schema: SCHEMA, hour, host: '', os_user: '', seat, hook,
+      runs: 0, proc_runs: count, blocked: 0, warned: 0, timeouts: 0, fail_open: 0, cpu_s: 0,
+      timed_runs: 0, max_ms: null, hist: {}, in_chain: inChain(hour, hook, zero),
+    });
   }
-  // Daily rows: blocked/warned only where guard/gate rows saw the executions — process rows name
-  // the hook but carry no verdict, so null (never 0). median from the merged hist (grouped
-  // approximation), max_ms from the hourly maxima.
-  const daily = new Map();
-  for (const [day, byKey] of dailyAccs) {
-    const rows = new Map();
-    for (const [key, g] of byKey) {
-      rows.set(key, {
-        schema: DAILY_SCHEMA, day, host: '', os_user: '', seat: g.seat, hook: g.hook,
-        runs: g.runs, blocked: g.evidence ? g.blocked : null, warned: g.evidence ? g.warned : null,
-        median_ms: quantile(g.hist, 0.5), max_ms: g.max_ms,
-      });
-    }
-    daily.set(day, rows);
-  }
-  return { days, daily };
+  return { days };
 }
 
 function dayFileName(date) { return `${date}.jsonl`; }
 
 // One stored row and its recompute: no number may shrink (the rerun policy in the header). The CPU keeps the in_chain flag
 // it was measured under, and hist belongs to its timed_runs. max_ms keeps the larger measurement; a stored row from
-// before the field existed has none and counts as null — never guessed into a number.
+// before the field existed has none and counts as null — never guessed into a number. proc_runs (added later than the
+// first rows) maxes the same way: a stored row without the field counts as 0.
 function mergeRow(old, now) {
   const n = (v) => Number(v) || 0;
   const out = { ...now };
-  for (const f of ['runs', 'blocked', 'warned', 'timeouts', 'fail_open']) out[f] = Math.max(n(old[f]), n(now[f]));
+  for (const f of ['runs', 'blocked', 'warned', 'timeouts', 'fail_open', 'proc_runs']) out[f] = Math.max(n(old[f]), n(now[f]));
   if (n(old.cpu_s) > n(now.cpu_s)) { out.cpu_s = old.cpu_s; out.in_chain = old.in_chain; }
   if (n(old.timed_runs) > n(now.timed_runs)) { out.timed_runs = old.timed_runs; out.hist = old.hist; }
   const oldMax = Number.isFinite(old.max_ms) ? old.max_ms : null;
@@ -460,25 +442,8 @@ function mergeRow(old, now) {
   return out;
 }
 
-// One stored daily row and its recompute: the counts keep the larger value (raw rotation must not
-// shrink them), null (process-row-only, no verdict visible) yields to a measured number and vice
-// versa. The median is the current grouped estimate; the stored one survives only when the
-// recompute lost every duration.
-function mergeDailyRow(old, now) {
-  const n = (v) => (Number.isFinite(v) ? v : null);
-  const maxN = (a, b) => (a === null ? b : b === null ? a : Math.max(a, b));
-  const out = { ...now };
-  out.runs = Math.max(n(old.runs) || 0, n(now.runs) || 0);
-  out.blocked = maxN(n(old.blocked), n(now.blocked));
-  out.warned = maxN(n(old.warned), n(now.warned));
-  out.max_ms = maxN(n(old.max_ms), n(now.max_ms));
-  if (now.median_ms === null && old.median_ms !== null) out.median_ms = old.median_ms;
-  return out;
-}
-
-// Merge the recomputed rows into the existing day files and replace each file atomically — hourly
-// rows in outDir, the day's daily rows in outDir/daily (schema hook_daily/1).
-function writeDays(outDir, days, daily) {
+// Merge the recomputed rows into the existing day file and replace it atomically.
+function writeDays(outDir, days) {
   fs.mkdirSync(outDir, { recursive: true, mode: 0o700 });
   for (const [day, rows] of days) {
     const file = path.join(outDir, dayFileName(day));
@@ -500,32 +465,68 @@ function writeDays(outDir, days, daily) {
     const tmp = `${file}.tmp.${process.pid}`;
     fs.writeFileSync(tmp, body, { mode: 0o600 });
     fs.renameSync(tmp, file);
-    const dailyRows = daily && daily.get(day);
-    if (dailyRows && dailyRows.size) writeDailyFile(path.join(outDir, 'daily'), day, dailyRows);
   }
 }
 
-// One day's daily rows, merged with the stored file and replaced atomically.
-function writeDailyFile(dailyDir, day, newRows) {
-  fs.mkdirSync(dailyDir, { recursive: true, mode: 0o700 });
-  const file = path.join(dailyDir, dayFileName(day));
-  const merged = new Map(newRows);
-  let oldLines = [];
-  try { oldLines = fs.readFileSync(file, 'utf8').split('\n'); } catch (e) { if (e.code !== 'ENOENT') throw e; }
-  for (const line of oldLines) {
-    if (!line.trim()) continue;
-    let old;
-    try { old = JSON.parse(line); } catch { continue; }
-    if (!old || old.schema !== DAILY_SCHEMA || typeof old.day !== 'string' || typeof old.seat !== 'string' || typeof old.hook !== 'string') continue;
-    const key = `${old.seat}\u0000${old.hook}`;
-    const now = merged.get(key);
-    merged.set(key, now ? mergeDailyRow(old, now) : old);
+// The daily rows: for every hourly day file present, one hook_daily/1 row per seat × hook summed
+// over that day's MERGED hourly rows, the file replaced wholesale (no max-merge against the stored
+// daily rows — the hourly files keep 14 days, so the recompute sees the whole day, while the max
+// of the raw recomputes saw only one segment each). A day whose hourly file is gone is not
+// iterated here: its stored daily rows stay exactly as they are.
+function writeDailySummaries(outDir, host, user) {
+  let names = [];
+  try { names = fs.readdirSync(outDir); } catch (e) { if (e.code !== 'ENOENT') throw e; return; }
+  for (const name of names.sort()) {
+    if (!/^\d{4}-\d{2}-\d{2}\.jsonl$/.test(name)) continue;
+    const day = name.slice(0, 10);
+    const rows = [];
+    for (const line of linesOf(path.join(outDir, name))) {
+      if (!line.trim()) continue;
+      let row;
+      try { row = JSON.parse(line); } catch { continue; }
+      if (!row || row.schema !== SCHEMA || typeof row.hour !== 'string' || typeof row.seat !== 'string' || typeof row.hook !== 'string') continue;
+      rows.push(row);
+    }
+    if (rows.length === 0) continue;
+    // Whether the process rows' counts count, per (hour, hook) — the a/b unit: any guard/gate run
+    // for that hour and hook (under any seat name) and the process counts add nothing, so one
+    // execution is never counted once under (unknown) and once under the process row's seat.
+    const hourHookRuns = new Set();
+    for (const row of rows) if (row.runs > 0) hourHookRuns.add(`${row.hour}\u0000${row.hook}`);
+    const byKey = new Map();
+    for (const row of rows) {
+      const key = `${row.seat}\u0000${row.hook}`;
+      let g = byKey.get(key);
+      if (!g) {
+        g = { seat: row.seat, hook: row.hook, runs: 0, blocked: 0, warned: 0, hist: new Map(), max_ms: null, evidence: false };
+        byKey.set(key, g);
+      }
+      const procN = Number.isFinite(row.proc_runs) ? row.proc_runs : 0; // old rows carry no proc_runs: 0
+      g.runs += row.runs > 0 || hourHookRuns.has(`${row.hour}\u0000${row.hook}`) ? row.runs : procN;
+      g.blocked += Number.isFinite(row.blocked) ? row.blocked : 0;
+      g.warned += Number.isFinite(row.warned) ? row.warned : 0;
+      if (row.runs > 0 || (Number.isFinite(row.timeouts) && row.timeouts > 0) || (Number.isFinite(row.fail_open) && row.fail_open > 0)) g.evidence = true;
+      if (row.hist && typeof row.hist === 'object' && !Array.isArray(row.hist)) {
+        for (const [b, n] of Object.entries(row.hist)) {
+          const v = Number(n);
+          if (Number.isFinite(v) && v > 0) g.hist.set(Number(b), (g.hist.get(Number(b)) || 0) + v);
+        }
+      }
+      if (Number.isFinite(row.max_ms) && (g.max_ms === null || row.max_ms > g.max_ms)) g.max_ms = row.max_ms;
+    }
+    const outRows = [...byKey.values()].map((g) => ({
+      schema: DAILY_SCHEMA, day, host, os_user: user, seat: g.seat, hook: g.hook,
+      runs: g.runs, blocked: g.evidence ? g.blocked : null, warned: g.evidence ? g.warned : null,
+      median_ms: quantile(g.hist, 0.5), max_ms: g.max_ms,
+    }));
+    outRows.sort((a, b) => a.hook !== b.hook ? (a.hook < b.hook ? -1 : 1) : a.seat < b.seat ? -1 : a.seat > b.seat ? 1 : 0);
+    fs.mkdirSync(path.join(outDir, 'daily'), { recursive: true, mode: 0o700 });
+    const file = path.join(outDir, 'daily', dayFileName(day));
+    const body = `${outRows.map((r) => JSON.stringify(r)).join('\n')}\n`;
+    const tmp = `${file}.tmp.${process.pid}`;
+    fs.writeFileSync(tmp, body, { mode: 0o600 });
+    fs.renameSync(tmp, file);
   }
-  const outRows = [...merged.values()].sort((a, b) => a.hook !== b.hook ? (a.hook < b.hook ? -1 : 1) : a.seat < b.seat ? -1 : a.seat > b.seat ? 1 : 0);
-  const body = `${outRows.map((r) => JSON.stringify(r)).join('\n')}${outRows.length ? '\n' : ''}`;
-  const tmp = `${file}.tmp.${process.pid}`;
-  fs.writeFileSync(tmp, body, { mode: 0o600 });
-  fs.renameSync(tmp, file);
 }
 
 // Delete own day files older than `retainDays`: matching name, first line carries `schema`.
@@ -572,7 +573,7 @@ function roll(env = process.env, now = Date.now()) {
   if (gateFile) {
     bad.gate += aggregateSource([`${gateFile}.1`, gateFile], 'ms', gateHours, procHours, procRuns);
   }
-  const { days, daily } = combine(guardHours, gateHours, procHours, procRuns);
+  const { days } = combine(guardHours, gateHours, procHours, procRuns);
   const { host, user } = identity(env);
   let rowCount = 0;
   for (const rows of days.values()) {
@@ -583,13 +584,8 @@ function roll(env = process.env, now = Date.now()) {
       rowCount++;
     }
   }
-  for (const rows of daily.values()) {
-    for (const row of rows.values()) {
-      row.host = host;
-      row.os_user = user;
-    }
-  }
-  writeDays(outDir, days, daily);
+  writeDays(outDir, days);
+  writeDailySummaries(outDir, host, user);
   pruneOwnDayFiles(outDir, now, RETAIN_DAYS, SCHEMA);
   pruneOwnDayFiles(path.join(outDir, 'daily'), now, DAILY_RETAIN_DAYS, DAILY_SCHEMA);
   // Coverage line: how many hours the process rows (the honest CPU source) cover, of all hours seen.

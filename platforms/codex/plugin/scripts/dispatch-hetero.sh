@@ -3602,7 +3602,9 @@ task_fail_line_mode() {
   local status="${1:-}" err="${2:-}"
   case "$status" in
     committed|attached|consumed) printf '%s' skip; return 0 ;;
-    verify_timeout) printf '%s' skip; return 0 ;;
+    # A timeout still comments once (01MADH1YJND6JC30JQXR4DP99G, uncounted: the work landed
+    # and the check was cut short by a slow environment, so it never strikes the ticket).
+    verify_timeout) printf '%s' uncounted; return 0 ;;
     # Preflight refusals (_pf_refuse) stop before any engine runs: not an implementation
     # failure, so no [fail:實作] line and no strike (PM 01M9PG7V95).
     already_merged) printf '%s' skip; return 0 ;;
@@ -17391,10 +17393,98 @@ _worker_tree_diag() {
 }
 # Opt-in diagnostics (AUTOPILOT_HETERO_CQ_DIAG=1): one line per supervision tick into "$LOG.cqdiag".
 _cq_diag() { [ "${AUTOPILOT_HETERO_CQ_DIAG:-0}" = 1 ] && [ -n "${LOG:-}" ] && printf '%s %s\n' "$SECONDS" "$*" >> "$LOG.cqdiag" 2>/dev/null; return 0; }
+
+# Native commit-quiet watcher. AUTOPILOT_AP_WATCH_COMMIT wins; otherwise the
+# fleet native dir (AUTOPILOT_NATIVE_BIN_DIR, empty means none); otherwise
+# ap-watch-commit beside the real path of `fleet` on PATH (no version baked in).
+# Missing or unusable: the caller keeps the bash loop.
+_ap_watch_commit_bin() {
+  local cand="" fleet_bin=""
+  if [ -n "${AUTOPILOT_AP_WATCH_COMMIT:-}" ] && [ -x "${AUTOPILOT_AP_WATCH_COMMIT}" ]; then
+    printf '%s\n' "$AUTOPILOT_AP_WATCH_COMMIT"
+    return 0
+  fi
+  if [ -n "${AUTOPILOT_NATIVE_BIN_DIR:-}" ]; then
+    cand="${AUTOPILOT_NATIVE_BIN_DIR%/}/ap-watch-commit"
+    if [ -x "$cand" ]; then
+      printf '%s\n' "$cand"
+      return 0
+    fi
+  fi
+  fleet_bin="$(command -v fleet 2>/dev/null || true)"
+  if [ -n "$fleet_bin" ]; then
+    fleet_bin="$(readlink -f -- "$fleet_bin" 2>/dev/null || true)"
+    case "$fleet_bin" in
+      /*)
+        cand="$(dirname -- "$fleet_bin")/ap-watch-commit"
+        if [ -x "$cand" ]; then
+          printf '%s\n' "$cand"
+          return 0
+        fi
+        ;;
+    esac
+  fi
+  return 1
+}
+
+# Is pid $1 still the worker leader recorded at fork? rc 0 yes, 1 gone or the
+# number was reused, 2 cannot tell (the caller must not signal). A host with no
+# /proc has no starttime to compare and keeps the old behaviour (rc 0).
+_cq_leader_identity() {
+  local cur="" rc=0
+  [ -d /proc/self ] || return 0
+  [ -n "${WORKER_RP_START:-}" ] || return 2
+  cur="$(_watchdog_proc_starttime "$1" 2>/dev/null)" || rc=$?
+  [ "$rc" -ne 1 ] || return 1
+  [ "$rc" -eq 0 ] && [ -n "$cur" ] || return 2
+  [ "$cur" = "$WORKER_RP_START" ]
+}
+
+# Live members of process group $1, one "pid starttime" per line.
+_cq_group_members() {
+  local d rest
+  case "$1" in ''|*[!0-9]*|0|1) return 0 ;; esac
+  for d in /proc/[0-9]*; do
+    rest=""
+    { IFS= read -r rest < "$d/stat"; } 2>/dev/null || continue
+    rest="${rest##*) }"
+    set -- "$1" $rest
+    [ "$#" -ge 21 ] && [ "$4" = "$1" ] && [ "$2" != Z ] && printf '%s %s\n' "${d#/proc/}" "${21}"
+  done
+  return 0
+}
+
+# Of the recorded "pid starttime" lines in $1, print those still the same live process.
+_cq_still_live() {
+  local pid start rest
+  while read -r pid start; do
+    [ -n "$start" ] || continue
+    rest="$(_watchdog_proc_stat_rest "$pid" 2>/dev/null)" || continue
+    [ -n "$rest" ] && [ "${rest%% *}" != Z ] || continue
+    [ "$(_watchdog_proc_starttime "$pid" 2>/dev/null)" = "$start" ] && printf '%s %s\n' "$pid" "$start"
+  done <<< "$1"
+  return 0
+}
+
 # The timed reads here sit in a subshell on purpose: bash 5.3 abandons a trap that runs inside
 # `read -t` when the read times out, then dies without its EXIT cleanup.
 _supervise_commit_quiet() {
   local rp="$1" poll="${HETERO_COMMIT_QUIET_POLL:-10}"
+  local bin="" out="" rc=0 scratch_arg=()
+  # The native watcher writes no .cqdiag lines, so diagnostics keep the bash loop.
+  if [ "${AUTOPILOT_HETERO_CQ_DIAG:-0}" != 1 ] && [ -n "${WORKER_RP_START:-}" ] && bin="$(_ap_watch_commit_bin)"; then
+    [ "${SCRATCH:-0}" -eq 1 ] && scratch_arg=(--scratch)
+    # Writes the excludes file _wt_git uses; the watcher reads the same one.
+    _wt_junk_excludes_file >/dev/null 2>&1 || true
+    out="$(WT_GITFILE_EXPECTED="$WT_GITFILE_EXPECTED" "$bin" --pid "$rp" --start "$WORKER_RP_START" --log "$LOG" --worktree "$WT" --base "$BASE_SHA" --diff-base "${DIFF_BASE_SHA:-$BASE_SHA}" --quiet "$COMMIT_QUIET_SECS" ${scratch_arg[@]+"${scratch_arg[@]}"} 2>/dev/null)" || rc=$?
+    if [ "$rc" -eq 0 ]; then
+      case "$out" in
+        quiet*) COMMIT_QUIET_ENDED=1 ;;
+      esac
+      return 0
+    fi
+    # rc 3 (no pidfd/timerfd) or any other failure: same bash loop as before.
+  fi
   local quiet="$COMMIT_QUIET_SECS" size last_size=-1 since=-1 head n
   local fd=""
   [ "$poll" -gt "$quiet" ] && poll="$quiet"
@@ -17429,14 +17519,32 @@ _supervise_commit_quiet() {
        || [ -n "$(_wt_git status --porcelain --ignore-submodules=dirty 2>/dev/null)" ]; then since=-1; continue; fi
     [ "$since" -ge 0 ] || since=$SECONDS
     [ $((SECONDS - since)) -ge "$quiet" ] || continue
+    # A recycled pid shares the number but not the starttime recorded at fork:
+    # do not signal it and do not mark the run as commit-quiet. An identity that
+    # cannot be read counts as busy.
+    local id_rc=0
+    _cq_leader_identity "$rp" || id_rc=$?
+    if [ "$id_rc" -eq 2 ]; then _cq_diag "leader identity unreadable"; since=-1; continue; fi
+    if [ "$id_rc" -ne 0 ]; then
+      [ -n "$fd" ] && exec {fd}>&- || true
+      return 0
+    fi
     COMMIT_QUIET_ENDED=1
+    # Record the group before TERM: a member that ignores it can outlive the leader.
+    local members="" m_pid="" m_start=""
+    members="$(_cq_group_members "${WORKER_SID:-${WORKER_FALLBACK_PGID:-}}")"
     _watchdog_signal_worker TERM || true
     local i=0
-    while [ "$i" -lt 25 ] && kill -0 "$rp" 2>/dev/null; do
+    while [ "$i" -lt 25 ]; do
+      members="$(_cq_still_live "$members")"
+      [ -n "$members" ] || kill -0 "$rp" 2>/dev/null || break
       if [ -n "$fd" ]; then ( read -t 0.2 -u "$fd" _ ) || true; else sleep 0.2; fi
       i=$((i + 1))
     done
-    if kill -0 "$rp" 2>/dev/null; then _watchdog_signal_worker KILL || true; fi
+    if kill -0 "$rp" 2>/dev/null && _cq_leader_identity "$rp"; then _watchdog_signal_worker KILL || true; fi
+    while read -r m_pid m_start; do
+      [ -z "$m_pid" ] || kill -KILL "$m_pid" 2>/dev/null || true
+    done <<< "$(_cq_still_live "$members")"
     [ -n "$fd" ] && exec {fd}>&- || true
     return 0
   done
@@ -22325,7 +22433,7 @@ dispatch_detached_run() {
     # detached_main releases the local lease and runs the fixture-literal advisory; both must cross the setsid boundary.
     declare -f release_local_lease local_lease_json run_fixture_literal_advisory 2>/dev/null || true
     declare -f dispatch_lane_json dispatch_seat_json dispatch_seat_source dispatch_seat_name _dispatch_seat_pick dispatch_fleet_task_json dispatch_pool_json dispatch_brief_header_json dispatch_size_value dispatch_size_json dispatch_attr_fields 2>/dev/null || true
-    declare -f sparse_result_fields agy_print_timeout agy_edit_only_directive agy_assert_disposable_home die_precondition fell_back_json_suffix hetero_log_fallback child_session_env_setup worker_env_build repo_identity_of _repo_identity_json_str repo_identity_resolve_fields manifest_session_id_json manifest_child_session_json child_session_mint json_escape _flat_json_escape extract_json_value json_array_first _task_fail_note task_fail_line_mode record_task_fail_line emit grok_effort_live_enum grok_effort_clamp grok_effort_note reap_container worker_group_signal_target prepare_managed_codex_home cleanup_managed_codex_home _self_pgid _watchdog_sleeppid_cmdline_has_tag _cancel_worker_watchdog _setsid_wait_worker_sid _watchdog_worker_alive _watchdog_signal_worker _hetero_resolve_watch_limits _hetero_watch_limits_line _watchdog_sleep_sample _watchdog_progress_sample _watchdog_fire _arm_worker_watchdog _worker_has_busy_descendant _watchdog_proc_stat_rest _watchdog_proc_starttime _watchdog_leader_alive _watchdog_group_has_live_member _worker_tree_diag _cq_diag _supervise_commit_quiet _hetero_registry_start _hetero_registry_end _wait_worker_with_watchdog _verify_no_setsid_watchdog_or_disarm normalize_timeout_seconds _runner_tree_live_pids _wait_runner_tree_empty run_worker run_agent compute_artifacts compute_scratch_skips _sparse_restore_skip_worktree _sparse_staged_deletion_dir capture_structured_provider_error _prefer_structured_classified_error passive_capture opencode_seal_proxy_alive \
+    declare -f sparse_result_fields agy_print_timeout agy_edit_only_directive agy_assert_disposable_home die_precondition fell_back_json_suffix hetero_log_fallback child_session_env_setup worker_env_build repo_identity_of _repo_identity_json_str repo_identity_resolve_fields manifest_session_id_json manifest_child_session_json child_session_mint json_escape _flat_json_escape extract_json_value json_array_first _task_fail_note task_fail_line_mode record_task_fail_line emit grok_effort_live_enum grok_effort_clamp grok_effort_note reap_container worker_group_signal_target prepare_managed_codex_home cleanup_managed_codex_home _self_pgid _watchdog_sleeppid_cmdline_has_tag _cancel_worker_watchdog _setsid_wait_worker_sid _watchdog_worker_alive _watchdog_signal_worker _hetero_resolve_watch_limits _hetero_watch_limits_line _watchdog_sleep_sample _watchdog_progress_sample _watchdog_fire _arm_worker_watchdog _worker_has_busy_descendant _watchdog_proc_stat_rest _watchdog_proc_starttime _watchdog_leader_alive _watchdog_group_has_live_member _worker_tree_diag _cq_diag _ap_watch_commit_bin _cq_leader_identity _cq_group_members _cq_still_live _supervise_commit_quiet _hetero_registry_start _hetero_registry_end _wait_worker_with_watchdog _verify_no_setsid_watchdog_or_disarm normalize_timeout_seconds _runner_tree_live_pids _wait_runner_tree_empty run_worker run_agent compute_artifacts compute_scratch_skips _sparse_restore_skip_worktree _sparse_staged_deletion_dir capture_structured_provider_error _prefer_structured_classified_error passive_capture opencode_seal_proxy_alive \
       _is_engine_unavailable _hetero_runner_token _capability_write_note _capability_write_suppress_now seat_strike_capture mirror_sync classify_outcome _emit_question_waiting_event _repo_root_common_git_dir _candidate_mainline_ref _candidate_ancestry_ok sync_branch_to_repo_root publish_candidate_branch heartbeat_loop detached_main seal_runner_prompt_bytes write_manifest manifest_finalize run_strict_contract_postchecks run_strict_boundary_postcheck run_strict_staged_precheck run_wrapper_diff_secret_scan run_wrapper_write_scope_check write_scope_absent_log run_strict_acceptance_checks resolve_tip_verify_commands run_tip_verify _verify_slot_acquire _verify_slot_release _fp_unverifiable _fp_part _fp_head _fp_ancestor _fp_run_commits _fp_own_ref _fp_walk_untracked _fp_idx_flags _fp_detail_clean_path _fp_detail_clean_lines main_checkout_fingerprint main_checkout_parts_digest main_checkout_describe_delta main_checkout_describe_changes main_checkout_detail_walk main_checkout_detail_names main_checkout_ro_warning_eligible main_checkout_worker_ro_proof main_checkout_wt_symlink_leaks main_checkout_validate_sibling_ref_prefix main_checkout_validate_sibling_path_prefix main_checkout_seed_sibling_env_defaults build_hands_git_env grok_boundary_foreign_ignored main_checkout_ref_advance_ignorable check_main_checkout_boundary check_main_checkout_ro_warning boundary_warning_json_build grok_boundary_arm grok_boundary_compact_start grok_boundary_compact_stop grok_boundary_drop run_hands_content_gate run_hands_backlog_gate run_hands_backlog_reconcile_gate emit_result_usage_json emit_result_ledger_usage_json manifest_stamp_usage outbound_scan_report scope_memory_json_fields \
       capture_scratch_files exam_proxy_death_capture_commit _cont_terminal_on_exit _cont_finalize_or_die local_lease_json release_local_lease run_fixture_literal_advisory \
       reap_worktree reap_worktree_minimal _wt_append_orphan_path _wt_open_lock_fd _wt_ensure_config _wt_validate_path _wt_git_worktree_remove \
@@ -22668,20 +22776,9 @@ node "$SELF_DIR/lib/dispatch-usage.js" start --role "${AUTOPILOT_DISPATCH_ROLE:-
   --size "${DISPATCH_SIZE_VALUE:-}" --run-id "${DISPATCH_RUN_ID:-}" --parent-run-id "${LINEAGE_PARENT:-}" --root-run-id "${LINEAGE_ROOT:-}" \
   --started-at "${DISPATCH_STARTED_EPOCH:-}" --runner "$(current_runner_name)" --model "${MODEL:-}" --endpoint "${ENDPOINT:-}" --brief-file "${PROMPT_FILE:-}" \
   --provider-session-id "${PROVIDER_SESSION_ID:-${CHILD_SESSION_ID:-}}" || true
-if [ -n "${HETERO_FLEET_TASK_ID:-}" ]; then
-  # Start note as a COMMENT (01MAAFWRG6WC769C2Z9JP4C0QX): the old `progress` write is a state
-  # update the live hub refuses (next_step_required; a waiting ticket is not running) and its
-  # stderr was swallowed, so patrols read no progress at all. `fleet task comment` is
-  # state-independent and lands. Fail-soft: a refusal is ONE stderr line; the dispatch goes on.
-  _ftn_branch="${BRANCH:--}"
-  _ftn_base="${BASE_SHA:0:12}"
-  [ -n "$_ftn_base" ] || _ftn_base="-"
-  _ftn_err="$(node "$SELF_DIR/lib/fleet-task-ref.js" comment "$HETERO_FLEET_TASK_ID" \
-    "[dispatch:${AUTOPILOT_DISPATCH_ROLE:-implementer}] run_id=${DISPATCH_RUN_ID:-unknown} engine=$(current_runner_name)/${MODEL:--} branch=${_ftn_branch} base=${_ftn_base} start" 2>&1 >/dev/null)"
-  if [ -n "$_ftn_err" ]; then
-    echo "dispatch-hetero: fleet-task start note failed: ${_ftn_err%%$'\n'*}" >&2
-  fi
-fi
+# Start notes to the fleet task are gone (01MADH1YJND6JC30JQXR4DP99G): a dispatch start
+# writes no ticket line — the run is located from the local usage ledger
+# (node lib/dispatch-usage.js list --task <id>); only the failure paths still comment.
 [ -n "${DISPATCH_QUIET:-}" ] || echo "dispatch-hetero: run_id=${DISPATCH_RUN_ID} manifest=${MANIFEST_FILE:-none} log=${LOG} (watch: scripts/dispatch-status.js --run ${DISPATCH_RUN_ID})" >&2
 if detach_on && [ -n "$LEDGER" ] && [ -n "$RUN_ID" ] && [ -n "$STAGE" ] && [ "${HAVE_SETSID:-0}" -eq 1 ]; then
   RESULTS_DIR="${LEDGER}.results"

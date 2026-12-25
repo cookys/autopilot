@@ -602,10 +602,56 @@ function runAppend(args, env, nowSecs, isStart) {
   return appendRow(normalizeRow(rowFromResult(result, ctx)), { env });
 }
 
+// ---- reading --------------------------------------------------------------------------------------------
+// listRows(taskId, env) — every ledger row attributed to the fleet task (fleet_task, or
+// upstream.task_id on rows written before the field existed), in file order (months ascending,
+// lines in write order; the reader applies last-row-wins). The read-only counterpart of the
+// removed dispatch start note: a run is located here instead (dispatch-hetero,
+// 01MADH1YJND6JC30JQXR4DP99G). Never throws: a missing or unreadable state dir, a torn or
+// foreign line — each is skipped silently.
+function listRows(taskId, env) {
+  const id = str(taskId);
+  if (!id) return [];
+  const dir = ledgerDir(env || process.env);
+  let names = [];
+  try {
+    names = fs.readdirSync(dir).filter((f) => /^dispatch-usage-\d{6}\.jsonl$/.test(f)).sort();
+  } catch (_) {
+    return [];
+  }
+  const rows = [];
+  for (const name of names) {
+    let text = '';
+    try {
+      text = fs.readFileSync(path.join(dir, name), 'utf8');
+    } catch (_) {
+      continue;
+    }
+    for (const line of text.split('\n')) {
+      if (!line.trim()) continue;
+      try {
+        const row = JSON.parse(line);
+        if (row && typeof row === 'object' && (row.fleet_task === id || (row.upstream && row.upstream.task_id === id))) {
+          rows.push(row);
+        }
+      } catch (_) { /* torn or foreign line: skip */ }
+    }
+  }
+  return rows;
+}
+
 function main(argv, env) {
   try {
     const cmd = argv[0];
-    if (cmd !== 'append' && cmd !== 'start') { warn('usage: dispatch-usage.js append --from-result <file|-> --role <role> [flags] | start --role <role> --run-id <id> --runner <r> [flags]'); return 0; }
+    if (cmd === 'list') {
+      const args = parseArgs(argv.slice(1));
+      if (!str(args.task)) { warn('usage: dispatch-usage.js list --task <fleet task id>'); return 0; }
+      for (const row of listRows(args.task, env || process.env)) {
+        try { process.stdout.write(`${JSON.stringify(row)}\n`); } catch (_) { break; }
+      }
+      return 0;
+    }
+    if (cmd !== 'append' && cmd !== 'start') { warn('usage: dispatch-usage.js list --task <fleet task id> | append --from-result <file|-> --role <role> [flags] | start --role <role> --run-id <id> --runner <r> [flags]'); return 0; }
     const r = runAppend(parseArgs(argv.slice(1)), env || process.env, Math.floor(Date.now() / 1000), cmd === 'start');
     if (!r.ok) warn(r.error);
   } catch (e) {
@@ -616,7 +662,7 @@ function main(argv, env) {
 
 module.exports = {
   SCHEMA, ROLES, USAGE_KEYS, CLAUDE_FAMILY, SEAT_SOURCES,
-  accountFor, normalizeUsage, normalizeRow, validateRow, rowFromResult, ledgerFileName, appendRow, courierFromFleet, main,
+  accountFor, normalizeUsage, normalizeRow, validateRow, rowFromResult, ledgerFileName, appendRow, courierFromFleet, listRows, main,
   taskFromText, taskFromBrief, laneFromText, laneFromBrief, laneFromAddress, resolveLane, seatFromEnv, agentEntry, seatOfTaskAssignee, publishDue, publishThrottleFile,
 };
 

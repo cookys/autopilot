@@ -33,6 +33,7 @@ const { findSubstitutions, commandPosition } = require('./bash-launch-rules.js')
 const MAX_NEST = 60;
 const MAX_SCRIPT = 8;
 const MAX_ALTS = 64;
+const MAX_CALLS = 256; // function calls followed in one command
 const CWD = '/cwd'; // stands for the directory among changed names
 class Unreadable extends Error {}
 const fail = (why) => { throw new Unreadable(why); };
@@ -480,7 +481,9 @@ function parse(text, depth = 0) {
   const p = new Parser(text);
   p.depth = depth + 1;
   const l = p.list();
-  if (p.i < p.s.length) fail(`看不懂 ${text.slice(p.i, p.i + 20)}`);
+  // A `)` nothing opened stops every shell: only the part before it could run, and that part has been read in full.
+  const strayClose = p.s[p.i] === ')' && !mayDelete(p.s.slice(p.i));
+  if (p.i < p.s.length && !strayClose) fail(`看不懂 ${text.slice(p.i, p.i + 20)}`);
   return l;
 }
 
@@ -563,7 +566,9 @@ class Walker {
     this.homeTouched = !!opts.homeTouched;
     this.touched = false;
     this.ifsTouched = /(?<![\w${])IFS=/.test(cmd) && !/^[^;&|\n]*\bIFS=\S*\s+read\b/.test(cmd.slice(cmd.search(/(?<![\w${])IFS=/)));
-    this.funcs = new Set();
+    this.funcs = new Map(); // name -> every body it was given
+    this.calls = 0;
+    this.callDepth = 0;
     this.files = new Map(); // script file written by this command -> its text (null = not readable)
     this.homeValued = new Set(); // variables given a home / root value somewhere
     this.wrap = 0;
@@ -597,6 +602,10 @@ class Walker {
   // ---- words ----
   // One word -> [{ alts, raw }]: `alts` = possible values. Unquoted values split on blanks.
   word(w, st, assign = false) {
+    // "$@" or $* alone is one word per argument.
+    const solid = w.parts.filter((p) => p.t !== 'lit' || p.v !== '');
+    const only = solid.length === 1 && solid[0].t === 'var' && solid[0];
+    if (only && !assign && st.params && st.params.length > 1 && (only.name === '@' || (only.name === '*' && !only.q))) return st.params.slice(1).map((alts) => ({ raw: w.raw, alts }));
     let fields = [['']];
     const add = (vals) => {
       const last = fields[fields.length - 1];
@@ -647,6 +656,7 @@ class Walker {
     if (n === 'HOME' && this.homeTouched) return [T]; // whatever value it was given
     if (st.vars.has(n)) v = st.vars.get(n).map((x) => (x === '' ? U : x));
     else if (/^\d$/.test(n) && st.params) v = st.params[Number(n)] || [U];
+    else if (n === '*' && st.params && st.params.length > 1 && st.params.every((a) => a.length === 1)) v = [st.params.slice(1).map((a) => a[0]).join(' ')];
     else if (/^[@*]$/.test(n) && st.params) v = st.params.length > 1 ? st.params.slice(1).flat() : [U];
     else if (n === 'HOME') v = [this.home];
     else if (n === 'PWD' && p.must && st.cwd) v = st.cwd;
@@ -747,8 +757,9 @@ class Walker {
   command(c, st, piped) {
     if (c.k === 'simple') return this.simple(c, st, piped);
     if (c.k === 'func') {
-      this.funcs.add(toText(c.name));
-      this.funcText += `\n${c.src}`;
+      const name = toText(c.name);
+      const bodies = this.funcs.get(name) || [];
+      if (!bodies.includes(c.body)) { this.funcs.set(name, [...bodies, c.body]); this.funcText += `\n${c.src}`; }
       const inner = new State(null);
       inner.noErr = true;
       this.command(c.body, inner, null);
@@ -889,9 +900,14 @@ class Walker {
       this.homeTouched = was;
       return r;
     }
-    if (this.funcs.has(u.head)) { st.forget(this.funcText); return null; }
+    // `command f`, `sudo f` and the like do not reach a function.
+    if (this.funcs.has(u.head) && (u.field === words[0] || strs.length === words.length - 2 && words[0].raw === 'time')) { this.call(u.head, args, st, stdin); return null; }
     if (this.files.has(scriptKey(u.head))) return this.script(this.files.get(scriptKey(u.head)), new State(st.cwd, [[u.head], ...args.map((f) => f.alts)]), src);
-    if (base === 'rm' || (unknown(u.head) && strs.some((a) => /^-(?:rf|fr|Rf|fR)$/.test(a)))) return this.rm(args, st, src, false);
+    if (base === 'rm') return this.rm(args, st, src, false);
+    if (/[\uE010-\uE015]/.test(u.head)) { // the command name is not known: judge it as the delete its flags fit
+      if (strs.some((a) => /^-(?:delete|exec|execdir|ok|okdir)$/.test(a))) return this.find(args, strs, st, src);
+      if (strs.some((a) => /^-[dfiIrRv]*[rR][dfiIrRv]*$/.test(a) || (a.length > 2 && '--recursive'.startsWith(a)))) return this.rm(args, st, src, false);
+    }
     if (SHELLS.has(base)) return this.shell(args, strs, st, stdin, src);
     if (base === 'eval') {
       const whole = args.length === 0 ? [''] : args.some((f) => f.alts.length > 1) ? null : [args.map((f) => f.alts[0]).join(' ')];
@@ -915,6 +931,26 @@ class Walker {
     return this.builtin(base, args, strs, st, stdin, src);
   }
 
+  // A function call: its bodies, with the call's arguments as $1, $@ and the variables as they are here.
+  call(name, args, st, stdin) {
+    if (this.calls > MAX_CALLS) return;
+    if (this.callDepth >= MAX_SCRIPT || (this.calls += 1) > MAX_CALLS) {
+      this.calls = MAX_CALLS + 1;
+      if (mayDelete(this.funcText)) this.hit('rm-wrapped', name, '函式互相呼叫太多層，看不出最後會刪什麼');
+      return;
+    }
+    this.callDepth += 1;
+    for (const body of this.funcs.get(name)) {
+      const inner = st.clone();
+      inner.params = [[name], ...args.map((f) => f.alts)];
+      inner.traps = [];
+      inner.noErr = true;
+      this.command(body, inner, stdin);
+    }
+    this.callDepth -= 1;
+    st.forget(this.funcText);
+  }
+
   builtin(base, args, strs, st, stdin, src) {
     if (base === 'cd' || base === 'pushd' || base === 'popd') {
       const from = st.cwd;
@@ -926,7 +962,10 @@ class Walker {
       else {
         const next = [];
         for (const v of to[0].alts) {
-          if (/^[/\uE011\uE013]/.test(v)) next.push(v);
+          const link = procLink(v);
+          if (link && !link.root && !from) { st.cwd = null; return { from }; }
+          if (link) next.push(...(link.root ? [''] : from).map((d) => `${d}/${link.rest}`));
+          else if (/^[/\uE011\uE013]/.test(v)) next.push(v);
           else if (from) next.push(...from.map((d) => `${d}/${v}`));
           else { st.cwd = null; return { from }; }
         }
@@ -962,7 +1001,7 @@ class Walker {
       }
       return null;
     }
-    if (base === 'shift') { st.params = null; return null; }
+    if (base === 'shift') { st.params = st.params && /^\d*$/.test(strs[0] || '') ? [st.params[0], ...st.params.slice(1 + Number(strs[0] || 1))] : null; return null; }
     if (base === 'trap') { // runs later, often at exit
       const a = strs[0] === '--' ? args.slice(1) : args;
       if (a.length < 2) return null;
@@ -995,7 +1034,7 @@ class Walker {
     if ((this.scripts += 1) > 64) fail('巢狀太多');
     for (const t of texts) {
       const text = toText(t);
-      if (!mayDelete(text) && !/[;=]|\b(?:cd|unset|read|printf|mapfile|readarray|getopts|local|declare|typeset|set|shift|HOME)\b/.test(text)) continue;
+      if (!mayDelete(text) && !this.funcs.size && !/[;=]|\b(?:cd|unset|read|printf|mapfile|readarray|getopts|local|declare|typeset|set|shift|HOME)\b/.test(text)) continue;
       this.level = (this.level || 0) + 1;
       if (this.level > MAX_SCRIPT) fail('巢狀太深');
       let list;
@@ -1165,6 +1204,12 @@ class Walker {
     if (value.includes(M)) return { why: 'mktemp 失敗時這個變數是空的，後面的刪除仍會執行' };
     if (/[\uE010\uE014]/.test(value)) return { why: '用到的變數、$(…) 或讀進來的內容，在這條命令裡看不出一定有值' };
     if (value.includes(T)) return { home: /^\uE015\/*$/.test(value), why: '~帳號、~+、~-，或這條命令改過 HOME／把這個變數設成家目錄，實際路徑看不出來' };
+    const link = procLink(value);
+    if (link) { // this shell's directory, not the hook's
+      if (!link.root && (!cwd || cwd.some(procLink))) return { why: '/proc 裡的 cwd 指到現在的目錄，而這裡看不出現在在哪個目錄' };
+      for (const d of link.root ? [''] : cwd) { const j = this.judge(`${d}/${link.rest}`, cwd); if (j) return j; }
+      return null;
+    }
     if (/^[/\uE011\uE013]/.test(value)) return this.place(value);
     const rel = steps(value);
     // Unknown directory: a named child is fine, the directory itself or everything in it is not.
@@ -1199,6 +1244,23 @@ function matches(pattern, name) {
   if (pattern.length > 1024) return true;
   const re = pattern.replace(/\uE002[^\]]*\]/g, QM).replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\uE000/g, '.*').replace(/[\uE001\uE002]/g, '.');
   return new RegExp(`^${re.replace(/(?:\.\*)+/g, '.*')}$`, 's').test(name);
+}
+// /proc/self/cwd, /proc/<pid>/cwd, /proc/<pid>/root and what follows: { root, rest }; null for any other path. The path is
+// followed up to the link before a `..` after it is folded.
+function procLink(p) {
+  if (p[0] !== '/') return null;
+  const parts = p.split('/').filter((c) => c !== '' && c !== '.');
+  const comps = [];
+  for (let i = 0; i < parts.length; i += 1) {
+    if (parts[i] === '..') { comps.pop(); continue; }
+    comps.push(parts[i]);
+    if (!matches(comps[0], 'proc') || !(comps.length === 3 || (comps.length === 5 && matches(comps[2], 'task')))) continue;
+    if (!/^(?:self|thread-self|\d+)$|[\uE000-\uE002\uE011\uE013]/.test(comps[1])) continue;
+    const last = comps[comps.length - 1];
+    if (matches(last, 'cwd')) return { root: false, rest: parts.slice(i + 1).join('/') };
+    if (matches(last, 'root')) return { root: true, rest: parts.slice(i + 1).join('/') };
+  }
+  return null;
 }
 // Path components with `.` and `..` folded; null when `..` climbs over an unknown part.
 function steps(p) {

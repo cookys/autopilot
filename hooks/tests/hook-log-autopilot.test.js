@@ -122,7 +122,8 @@ test('negative control: default path that cannot be created exits non-zero', () 
 });
 
 test('depth0 gate logs decisions, and fails loudly on unwritable path', () => {
-  const payload = { tool_name: 'Bash', tool_input: { command: 'for f in a b; do rm -rf /tmp/probe-x; done' } };
+  // The sample must be one the gate still denies: a loop over a written-out path passes since the 2026-12-25 ruling.
+  const payload = { tool_name: 'Bash', tool_input: { command: 'for f in a b; do rm -rf "$PROBE_UNSET/$f"; done' } };
   const f = path.join(tmp, 'd0.jsonl');
   const r = run('depth0-delegate-gate.js', payload, f);
   assert.strictEqual(r.status, 0);

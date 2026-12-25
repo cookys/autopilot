@@ -37,7 +37,7 @@ const { fromEnv: attributionFromEnv, memberFor, seatTaskFor } = require('../scri
 const path = require('path');
 // default-on since v2.35.15 (was opt-in); opt out with AUTOPILOT_COST_TRACKER=false.
 
-const { readAgentTree, getRate, hasPriceRow, readLines, scanSince, CURSOR_VERSION, runExclusive } = require('./cost-tracker-lib');
+const { readAgentTree, getRate, hasPriceRow, readLines, scanSince, seal, intact, CURSOR_VERSION, runExclusive } = require('./cost-tracker-lib');
 const { resolveTranscriptPath } = require('./transcript-reader-lib');
 
 // R8: one 1 s budget for every fleet call of this Stop hook (whoami + seat task list); a spent budget gives null (fail-open).
@@ -179,7 +179,7 @@ function logNewTurns({ input, session, tpath, cursorFile, costsFile }) {
   // No batching: every Stop appends its own rows. Cursor first, then ledger (a crash between loses, never doubles).
   let scan;
   try {
-    const main = cursor.main;
+    const main = intact(cursor.main);
     const usable = main && main.path === tpath && main.stamp === cursor.ts ? main : null;
     scan = scanSince(tpath, usable, Number(cursor.turns) || 0);
   } catch { return; }
@@ -210,7 +210,7 @@ function logNewTurns({ input, session, tpath, cursorFile, costsFile }) {
   // the rows carry `sidechain:true` + `agent_id`. Fail-soft per file.
   const agentCursor = (cursor.agents && typeof cursor.agents === 'object') ? { ...cursor.agents } : {};
   // agent_files[agentId] = {size, mtimeMs} seen last Stop plus the scanSince position: an unchanged file (same
-  // inode, size and mtime, position of this version) is skipped, a grown one is read from its offset. Old cursors lack the field or the position → that file is read whole once.
+  // inode, size and mtime, intact position of this version) is skipped, a grown one is read from its offset. Old cursors lack the field or the position → that file is read whole once.
   const fileCursor = (cursor.agent_files && typeof cursor.agent_files === 'object') ? { ...cursor.agent_files } : {};
   const subDeltas = [];
   try {
@@ -221,11 +221,11 @@ function logNewTurns({ input, session, tpath, cursorFile, costsFile }) {
       try {
         const aPath = path.join(subDir, name);
         const st = fs.statSync(aPath);
-        const seen = fileCursor[m[1]];
+        const seen = intact(fileCursor[m[1]]);
         if (seen && seen.v === CURSOR_VERSION && seen.ino === st.ino && seen.size === st.size && seen.mtimeMs === st.mtimeMs && m[1] in agentCursor) continue;
         const agg = scanSince(aPath, seen, Number(agentCursor[m[1]]) || 0);
         agentCursor[m[1]] = agg.totalTurns;
-        fileCursor[m[1]] = { size: st.size, mtimeMs: st.mtimeMs, ...agg.cursor };
+        fileCursor[m[1]] = seal({ size: st.size, mtimeMs: st.mtimeMs, ...agg.cursor });
         // Agent tree (parent link / depth / type) from the sidecar agent-<id>.meta.json; read only for files
         // that were actually parsed. Missing or malformed sidecar → no extra fields (rows as before).
         const tree = readAgentTree(path.join(subDir, `agent-${m[1]}.meta.json`));
@@ -270,7 +270,7 @@ function logNewTurns({ input, session, tpath, cursorFile, costsFile }) {
 
   writeCursor({
     turns: totalTurns, ts, agents: agentCursor, agent_files: fileCursor,
-    main: { path: tpath, ...scan.cursor, stamp: ts },
+    main: seal({ path: tpath, ...scan.cursor, stamp: ts }),
     totals, totals_stamp: ts,
   });
   if (!rows) return; // nothing new since last Stop

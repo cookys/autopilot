@@ -198,7 +198,7 @@ const os = require('node:os');
 const path = require('node:path');
 const Module = require('node:module');
 const { spawn, spawnSync } = require('node:child_process');
-const { scanSince, tryLock, unlock, runExclusive } = require('./cost-tracker-lib.js');
+const { scanSince, seal, intact, tryLock, unlock, runExclusive } = require('./cost-tracker-lib.js');
 
 const HOOK = path.join(__dirname, 'cost-tracker.js');
 const LIB = path.join(__dirname, 'cost-tracker-lib.js');
@@ -464,7 +464,7 @@ test('runExclusive: no request is lost between marker and lock, and redo is boun
   runs = 0;
   const held = tryLock(`${base}.lock`);
   assert.ok(held);
-  const ran = patched('renameSync', (real, a, b) => { if (b === `${base}.again`) unlock(`${base}.lock`, held); return real(a, b); }, () => runExclusive(base, 's', pass));
+  const ran = patched('renameSync', (real, a, b) => { if (b === `${base}.again`) unlock(held); return real(a, b); }, () => runExclusive(base, 's', pass));
   assert.equal(ran, true);
   assert.equal(runs, 1);
 
@@ -474,7 +474,7 @@ test('runExclusive: no request is lost between marker and lock, and redo is boun
   assert.equal(runExclusive(base, 's', pass), false);
   assert.equal(runs, 0);
   assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(`${base}.again`, 'utf8'))), ['session', 'at']);
-  unlock(`${base}.lock`, other);
+  unlock(other);
 
   // A request during every pass: one run plus two redos, then the lock is free.
   runExclusive(base, 's', () => { runs++; request(); });
@@ -482,7 +482,7 @@ test('runExclusive: no request is lost between marker and lock, and redo is boun
   assert.equal(fs.existsSync(`${base}.lock`), false);
 });
 
-test('hook: same size and mtime is skipped only for the same inode and cursor version', (t) => {
+test('hook: same size and mtime is skipped only for the same inode and an intact cursor of this version', (t) => {
   const before = `${keyed('1', u(1, 1))}\n${keyed('1', u(1, 1))}\n`;
   const after = `${keyed('1', u(1, 1))}\n${keyed('2', u(1, 1))}\n`;
   assert.equal(before.length, after.length);
@@ -501,10 +501,69 @@ test('hook: same size and mtime is skipped only for the same inode and cursor ve
   };
   assert.equal(agentTurnsAfter((file) => fs.writeFileSync(file, after)), 1, 'control: same inode and version is skipped');
   assert.equal(agentTurnsAfter((file) => { fs.writeFileSync(`${file}.next`, after); fs.renameSync(`${file}.next`, file); }), 2, 'new inode');
-  assert.equal(agentTurnsAfter((file, cursorFile) => {
+  const withEntry = (edit) => (file, cursorFile) => {
     fs.writeFileSync(file, after);
     const c = JSON.parse(fs.readFileSync(cursorFile, 'utf8'));
-    c.agent_files.a1.v = 0;
+    c.agent_files.a1 = edit(c.agent_files.a1);
     fs.writeFileSync(cursorFile, JSON.stringify(c));
-  }), 2, 'other version');
+  };
+  assert.equal(agentTurnsAfter(withEntry((e) => seal({ ...intact(e), v: 0 }))), 2, 'other version');
+  assert.equal(agentTurnsAfter(withEntry((e) => ({ ...e, keys: 'x'.repeat(12) }))), 2, 'checksum does not match');
+});
+
+test('tryLock: many processes taking over one dead lock, exactly one gets it', async (t) => {
+  const dir = tmpDir(t);
+  const child = `const fs = require('fs'); const [lib, lock, go] = process.argv.slice(1);
+    const { tryLock } = require(lib); fs.writeSync(1, 'r');
+    while (!fs.existsSync(go)); fs.writeSync(1, tryLock(lock) ? '1' : '0'); process.stdin.resume();`;
+  for (let round = 0; round < 5; round++) {
+    const lock = path.join(dir, `l${round}`);
+    const go = path.join(dir, `go${round}`);
+    fs.writeFileSync(lock, `${process.pid} 1 dead`);
+    const procs = Array.from({ length: 8 }, () => {
+      const p = spawn(process.execPath, ['-e', child, LIB, lock, go], { stdio: ['pipe', 'pipe', 'inherit'] });
+      p.out = '';
+      p.stdout.on('data', (d) => { p.out += d; });
+      return p;
+    });
+    const until = async (n) => { while (procs.some((p) => p.out.length < n && p.exitCode === null)) await new Promise((r) => setTimeout(r, 5)); };
+    await until(1);
+    fs.writeFileSync(go, '');
+    await until(2); // every process stays alive until all have tried
+    assert.deepEqual(procs.map((p) => p.out).sort(), [...Array(7).fill('r0'), 'r1'], `round ${round}`);
+    await Promise.all(procs.map((p) => new Promise((r) => { p.on('exit', r); p.stdin.end(); })));
+  }
+});
+
+test('tryLock: a slow taker never displaces a newer holder; a dead taker is succeeded', (t) => {
+  const dir = tmpDir(t);
+  const lock = path.join(dir, 'l');
+  const dead = `${process.pid} 1 dead`;
+  // Runs meanwhile() after the taker judged the holder dead and before it links its own claim.
+  const slowTaker = (meanwhile) => {
+    const real = fs.linkSync;
+    fs.linkSync = (...a) => { fs.linkSync = real; meanwhile(); return real(...a); };
+    try { return tryLock(lock); } finally { fs.linkSync = real; }
+  };
+  let holder;
+  fs.writeFileSync(lock, dead);
+  assert.equal(slowTaker(() => { holder = tryLock(lock); }), null, 'another taker was first');
+  assert.ok(holder);
+  unlock(holder);
+
+  fs.writeFileSync(lock, dead);
+  assert.equal(slowTaker(() => { unlock(tryLock(lock)); holder = tryLock(lock); }), null, 'taken over, released and taken again');
+  assert.ok(holder);
+  assert.equal(tryLock(lock), null);
+  unlock(holder);
+  assert.deepEqual(fs.readdirSync(dir), []);
+
+  fs.writeFileSync(lock, dead);
+  const claim = tryLock(lock);
+  fs.writeFileSync(claim[claim.length - 1], `${process.pid} 1 also-dead`);
+  const next = tryLock(lock);
+  assert.ok(next, 'the taker died while holding');
+  assert.equal(tryLock(lock), null);
+  unlock(next);
+  assert.deepEqual(fs.readdirSync(dir), []);
 });

@@ -213,6 +213,15 @@ function scanTranscript(path, resume) {
 // Bump when the meaning of a saved scan position changes: an entry with another version is ignored (full scan).
 const CURSOR_VERSION = 1;
 
+// A saved position with a checksum over its fields; intact() gives the position back, or null when it does not match.
+const checksum = (entry) => crypto.createHash('sha1').update(JSON.stringify(entry)).digest('hex');
+const seal = (entry) => ({ ...entry, sum: checksum(entry) });
+function intact(entry) {
+  if (!entry || typeof entry !== 'object') return null;
+  const { sum, ...rest } = entry;
+  return sum === checksum(rest) ? rest : null;
+}
+
 // Turns of `file` not logged yet. `saved` is the `cursor` a previous call returned, `count` the turns already logged.
 // Only the bytes past saved.offset are read while saved still describes this file (version, inode, size, prefix anchor)
 // and this count; otherwise the whole file is read and the count rule of aggregateSince decides. Both ways give the
@@ -244,37 +253,53 @@ function processStart(pid) {
   } catch { return ''; }
 }
 
-// Lock body: "<pid> <start time>". The start time tells a reused pid from the holder.
+// Lock body: "<pid> <start time> <nonce>". The start time tells a reused pid from the holder.
 function lockHolderAlive(body) {
   const [pid, start] = body.split(' ');
   if (start) return processStart(pid) === start;
   try { process.kill(Number(pid) || NaN, 0); return true; } catch (e) { return e.code === 'EPERM'; }
 }
 
-// Take lockFile without waiting. Returns the body written, or null while a live process holds it. The body is linked
-// into place complete, so nobody ever reads a half-written lock; a dead holder's lock is moved aside and checked first.
+const readIfThere = (file) => {
+  try { return fs.readFileSync(file, 'utf8'); } catch (e) { if (e.code === 'ENOENT') return null; throw e; }
+};
+
+// Take lockFile without waiting. Returns the files that make up the lock (for unlock), or null while a live process
+// holds it.
+//
+// Nobody removes a dead holder's file to take over: moving it aside could hit a lock that was taken meanwhile. The
+// taker links its own body as <lock>.next.<hash of the dead body> instead, and only one link can succeed. A taker that
+// dies is succeeded the same way, so the holder is always the last of the chain that starts at lockFile. unlock removes
+// lockFile first; a taker that followed a chain already released sees that lockFile changed (bodies are unique) and
+// starts over. link publishes a complete body, so a half-written one is never read.
 function tryLock(lockFile) {
-  const body = `${process.pid} ${processStart(process.pid)}`;
-  const mine = `${lockFile}.${process.pid}.${process.hrtime.bigint()}`;
-  fs.writeFileSync(mine, body, { flag: 'wx', mode: 0o600 });
+  const nonce = crypto.randomBytes(8).toString('hex');
+  const mine = `${lockFile}.${nonce}`;
+  fs.writeFileSync(mine, `${process.pid} ${processStart(process.pid)} ${nonce}`, { flag: 'wx', mode: 0o600 });
   try {
     for (;;) {
-      try { fs.linkSync(mine, lockFile); return body; } catch (e) { if (e.code !== 'EEXIST') throw e; }
-      let holder;
-      try { holder = fs.readFileSync(lockFile, 'utf8'); } catch { continue; } // released just now
-      if (lockHolderAlive(holder)) return null;
-      const stale = `${mine}.stale`;
-      try { fs.renameSync(lockFile, stale); } catch { continue; } // someone else took it over
-      if (fs.readFileSync(stale, 'utf8') !== holder) {
-        try { fs.linkSync(stale, lockFile); } catch { /* a newer lock exists */ }
+      const files = [lockFile];
+      const first = readIfThere(lockFile);
+      const sameChain = () => files.length === 1 || readIfThere(lockFile) === first;
+      let holder = first;
+      while (holder !== null && !lockHolderAlive(holder)) {
+        files.push(`${lockFile}.next.${crypto.createHash('sha1').update(holder).digest('hex')}`);
+        holder = readIfThere(files[files.length - 1]);
       }
-      fs.unlinkSync(stale);
+      if (holder !== null) {
+        if (sameChain()) return null;
+        continue;
+      }
+      const last = files[files.length - 1];
+      try { fs.linkSync(mine, last); } catch (e) { if (e.code === 'EEXIST') continue; throw e; }
+      if (sameChain()) return files;
+      fs.unlinkSync(last);
     }
   } finally { fs.unlinkSync(mine); }
 }
 
-function unlock(lockFile, body) {
-  try { if (fs.readFileSync(lockFile, 'utf8') === body) fs.unlinkSync(lockFile); } catch { /* already gone */ }
+function unlock(files) {
+  for (const file of files) try { fs.unlinkSync(file); } catch { /* already gone */ }
 }
 
 const MAX_REDO = 2;
@@ -302,7 +327,7 @@ function runExclusive(base, session, pass) {
         pass();
         runs++;
       } while (runs <= MAX_REDO && fs.existsSync(again));
-    } finally { unlock(lockFile, held); }
+    } finally { unlock(held); }
     held = runs <= MAX_REDO && fs.existsSync(again) ? tryLock(lockFile) : null;
   }
   return true;
@@ -373,5 +398,5 @@ module.exports = {
   readAgentTree,
   PRICING, CACHE_READ_MULT, CACHE_WRITE_MULT, normalizeModel,
   getRate, hasPriceRow, parseAssistantTurns, costOf, aggregateSince,
-  scanTranscript, prefixAnchor, readLines, scanSince, CURSOR_VERSION, tryLock, unlock, runExclusive,
+  scanTranscript, prefixAnchor, readLines, scanSince, seal, intact, CURSOR_VERSION, tryLock, unlock, runExclusive,
 };

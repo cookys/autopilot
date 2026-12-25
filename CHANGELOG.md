@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- 壓縮前存進度改成一次問完在跑的派工還活著嗎（Fleet-Task 01M9V94HT5PSXH5PH9X1P428SF，no version bump）：`dispatch-status.js` 新增 `--alive <run-id>`（可重複，每筆一行 `{run_id, alive}`，答案與 `--run` 相同），不讀紀錄檔也不跑 git；`compaction-handoff` 原本每筆各開一個 `--run`、整份讀紀錄檔，現在最多五筆只開一個行程。問到一半逾時，已答的留著，第一筆沒答的記為狀態不明、不重試，從下一筆接著問。其他模式的輸出不變。
 - 看一般原始碼與文件不再誤擋，憑證檔與會印出值的照擋（Fleet-Task 01MAHJ9DHE0ZHNA2NJV09P8M1R，no version bump）。
 - 寬螢幕待決改三欄並用滿寬度與高度（Fleet-Task 01MAMYW4NADBTXNDF99J83XJ4D，no version bump）：可用寬度至少 160 且高度夠兩欄時，外框不再停在清單加 90 欄，右邊整片空白、選項卻要捲才看得到。左欄跟著最長標題（30～45），中欄放題目、選項、說明與建議（約 80、最多 90），右欄放背景、卡住、誰執行、不授權、步驟與附註（剩下的寬、最多 90）。放得下就不捲、不用省略號截說明；放不下先拿掉選項間空行，再捲右欄，中欄最後才捲。一張卡也是三欄。低於 160 欄畫法和以前每個字元相同。三欄再收：右欄不印 waiting task 與 not-answered-before（含折到空白行前的後續行），卡片原文不動；按鍵說明只留框底；左欄標題折行不截，記號留在第一行，全部折行放不下時選中的卡維持完整、其餘改一行；題目只印一次，標題是題目開頭（含截短開頭）就只印完整題目，不同則標題自成一行、放得下不截；背景標籤自成一行、內文只縮兩欄，中欄放得下時右欄加寬到每行仍不超過 90；剩餘列先給選項說明再給背景，放得下不畫捲軸，放不下才捲並留「還有 N 行」。三欄左清單在標題是題目開頭（含截成省略號的開頭）時改畫題目第一行全文、折行最多三行，第三行放不下才加省略號；自寫標題、欄寬、中欄、右欄、兩欄與一欄的每個字元都不改。清單整欄放不下時仍每張一行，游標那張維持全文。
 - 拆掉 fleet-send-work-order-guard（含選用的 pm-dispatch-plan-guard）：send／reply／task_comment／dispatch 不再檢查訊息裡的真正設定目錄路徑，dispatch 不再要求 Size／Plan；沒重載外掛的席位傳進舊名字時直接放行，operator-quote-source-guard 照常。`fleet-replay.js --mode guard` 一併移除（Fleet-Task 01MAKP7V4X40WFAHKSXPHECZT1，no version bump）。

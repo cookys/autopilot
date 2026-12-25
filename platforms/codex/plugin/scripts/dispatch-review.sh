@@ -2825,12 +2825,19 @@ fi
 # Outbound scan (alfred audit 01M7QZ9T): the fully assembled prompt (diff + spec + pack + checklists) is
 # scanned right before any runner spawns, for every runner. Hit lines and rule names only, never matched text.
 # On a hit the refusal carries the hit lines in the file about to be sent (差異檔), never the matched text.
-outbound_scan_report "$_REVIEW_SELF_DIR/lib/outbound-secret-scan.js" "$PROMPT_FILE" "差異檔"; _os_rc=$?
+# --host-facts for external targets only: a local endpoint (runner local, or an endpoint resolved to a
+# loopback / plaintext-private address) already sits inside the host boundary and is sent unscanned; a
+# target this rail cannot judge stays external (scanned).
+_hf_local=0
+case "${RUNNER:-}" in local) _hf_local=1 ;; esac
+case "${EP_TRANSPORT:-}" in loopback|plaintext_private) _hf_local=1 ;; esac
+_hf_flags=""; [ "$_hf_local" -eq 0 ] && _hf_flags="--host-facts"
+outbound_scan_report "$_REVIEW_SELF_DIR/lib/outbound-secret-scan.js" "$PROMPT_FILE" "差異檔" "$_hf_flags"; _os_rc=$?
 if [ "$_os_rc" -ne 0 ]; then
   printf 'dispatch-review: %s\n' "$OUTBOUND_SCAN_REPORT" >&2
   die_precondition "$OUTBOUND_SCAN_REPORT"
 fi
-unset _os_rc OUTBOUND_SCAN_REPORT
+unset _os_rc _hf_local _hf_flags OUTBOUND_SCAN_REPORT
 # Cleanroom and blind-codex seats used to skip this prepare. They still need the
 # deny bwrap: a stub CLEANROOM_BWRAP is not a substitute, and a missing deny
 # bwrap refuses before the worker starts.

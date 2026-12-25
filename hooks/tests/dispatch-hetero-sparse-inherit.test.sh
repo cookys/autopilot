@@ -138,6 +138,26 @@ assert_eq "$(plan | sed -n 4p)" "$whole" "lfs: the pointer counts as the size it
 nocone
 assert_eq "$(plan | sed -n 1p)" '["assets"]' "lfs: the named size decides the default 500 MB threshold"
 
+# --- the attribute is per path: a pointer-like file outside the LFS scope is its own size
+new_repo lfsmix 500
+printf 'version https://git-lfs.github.com/spec/v1\noid sha256:%064d\nsize 3000000000\n' 0 > "$SBX/assets/model.bin"
+printf 'version https://git-lfs.github.com/spec/v1\noid sha256:%064d\nsize 4000000000\n' 0 > "$SBX/code/notes.bin"
+printf 'assets/*.bin filter=lfs\n' > "$SBX/.gitattributes"
+git -C "$SBX" add -A; git -C "$SBX" commit -qm mixed
+mixed="$(git -C "$SBX" ls-tree -r -l HEAD | awk '$5!="assets/model.bin" {n+=$4} END {print n+3000000000}')"
+assert_eq "$(plan | sed -n 4p)" "$mixed" "lfs per-path: only the attributed pointer counts as the size it names"
+assert_eq "$(plan | sed -n 5p)" 0 "lfs per-path: the unattributed pointer is known, not unknown"
+
+# --- the attribute in a subdirectory .gitattributes, read from the commit, not the worktree
+new_repo lfssub 500
+printf 'version https://git-lfs.github.com/spec/v1\noid sha256:%064d\nsize 3000000000\n' 0 > "$SBX/assets/model.bin"
+printf 'version https://git-lfs.github.com/spec/v1\noid sha256:%064d\nsize 4000000000\n' 0 > "$SBX/code/notes.bin"
+printf '*.bin filter=lfs\n' > "$SBX/assets/.gitattributes"
+git -C "$SBX" add -A; git -C "$SBX" commit -qm subattrs
+rm "$SBX/assets/.gitattributes"   # a sparse source would not have checked it out
+sub="$(git -C "$SBX" ls-tree -r -l HEAD | awk '$5!="assets/model.bin" {n+=$4} END {print n+3000000000}')"
+assert_eq "$(plan | sed -n 4p)" "$sub" "lfs sub-attr: the attribute comes from the commit tree, not the worktree"
+
 # --- a partial clone: sizes that are not local are unknown and nothing is fetched
 git -C "$SBX" config uploadpack.allowFilter true
 git clone -q --no-checkout --filter=blob:none "file://$SBX" "$TEST_TMP/pclone"
@@ -145,4 +165,11 @@ SBX="$TEST_TMP/pclone"
 objects="$(git -C "$SBX" count-objects -v)"
 assert_eq "$([ "$(plan | sed -n 5p)" -gt 0 ] && echo counted)" counted "partial clone: unknown sizes are counted"
 assert_eq "$(git -C "$SBX" count-objects -v)" "$objects" "partial clone: nothing was fetched"
+
+# The pointer's own blob arrives while its .gitattributes stays out: the attribute is
+# undecidable, so the pointer is unknown — never its own small size, never zero.
+poid="$(git -C "$SBX" ls-tree HEAD assets/model.bin | awk '{print $3}')"
+git -c protocol.file.allow=always -C "$SBX" cat-file blob "$poid" > /dev/null
+assert_eq "$(plan | sed -n 4p)" 0 "attr-fail: the undecidable pointer is not counted as a small file"
+assert_eq "$([ "$(plan | sed -n 5p)" -ge 2 ] && echo counted)" counted "attr-fail: pointer and unreadable .gitattributes are unknown"
 finalize_test

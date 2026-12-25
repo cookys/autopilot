@@ -666,6 +666,13 @@
 # not computed. Command tails stay in the result JSON.
 
 set -uo pipefail
+# Every claude child below runs with user settings out of the loop (and the worker spawn
+# is `env -i`), so the account-level "disable auto-update" never applies; without this a
+# fresh `claude -p` can self-update mid-dispatch and replace the pinned CLI on the shared
+# host (Fleet-Task 01MAD3WH9H4FGKWFCME0H944AR). Exported here, before any child spawn;
+# worker_env_build forwards it through the `env -i` allowlist, and the cc-shim exam seal
+# re-sets it in its bwrap --setenv list.
+export DISABLE_AUTOUPDATER=1
 # Later stages point fd 2 at the worker log. Failure-line notices stay on the original stderr.
 exec {HETERO_ORIG_STDERR}>&2
 # Per-ticket lock ownership record (see _ticket_lock_owned / _ticket_lock_release).
@@ -6026,6 +6033,7 @@ ccshim_exam_seal_setup() {
     --setenv LANG C.UTF-8
     --setenv GIT_CONFIG_GLOBAL /dev/null
     --setenv EXAM_KEY_PROXY_BRIDGE 1
+    --setenv DISABLE_AUTOUPDATER 1
     ${_seal_extra_env[@]+"${_seal_extra_env[@]}"}
     --chdir "$WT" --)
   local _seal_i _seal_src _seal_src_real
@@ -17632,6 +17640,10 @@ WORKER_ENV_ALLOWLIST_BASE=(
   TMPDIR
   TZ
   TERM
+  # Set unconditionally at the top of this script (claude auto-update off,
+  # Fleet-Task 01MAD3WH9H4FGKWFCME0H944AR); the cc-shim / claude-native child
+  # must not self-update mid-dispatch, and the worker spawn is `env -i`.
+  DISABLE_AUTOUPDATER
   AUTOPILOT_EVIDENCE_NOTES
   AUTOPILOT_HOT_HOSTS
   GIT_AUTHOR_NAME

@@ -151,6 +151,12 @@
 
 set -uo pipefail
 
+# Every claude child below runs `--setting-sources project` (no user settings), so the
+# account-level "disable auto-update" never applies; without this a fresh `claude -p` can
+# self-update mid-dispatch and replace the pinned CLI on the shared host
+# (Fleet-Task 01MAD3WH9H4FGKWFCME0H944AR). Exported here, before any child spawn.
+export DISABLE_AUTOUPDATER=1
+
 . "$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)/lib/output-quiescence.sh"
 . "$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)/lib/dispatch-detach.sh"
 . "$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)/lib/dispatch-author-codex-transport.sh"

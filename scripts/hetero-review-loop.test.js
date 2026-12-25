@@ -1672,3 +1672,109 @@ test('(u) cap recheck: a later demoted occurrence of the same id supersedes the 
   assert.equal(res.status, 1, `with nothing left to recheck the recheck exits 1, got ${res.status}: ${res.stderr}`);
   assert.match(res.stderr, /no unresolved Critical or Major finding/, 'the recheck reports there is nothing to recheck');
 });
+
+// Same as runCollect but with a child PATH override (for a fake git) and a raised parent
+// maxBuffer so the test can see the child's full stderr even when the bug makes it huge.
+function runCollectWithEnv(ctx, phase, extraEnv, maxBuffer) {
+  return spawnSync(
+    process.execPath,
+    [
+      LOOP_SCRIPT,
+      'collect',
+      '--phase', phase,
+      '--generation', '1',
+      '--branch', 'HEAD',
+      '--phase-base', ctx.baseSha,
+      '--repo-root', ctx.dir,
+      '--ledger', ctx.ledgerDir,
+      '--implementer-engine', 'claude-sonnet-4-6',
+      '--fleet-task', '01M80G8NR1KYG7ZVK5KJA80YX3',
+      // Mixed families, like test (c): the sandbox resolver otherwise picks a same-family
+      // panel and collect refuses before the diff is ever generated.
+      '--seats', 'gpt-5.6-sol/max@codex,grok-4.7/high@grok',
+    ],
+    {
+      cwd: ctx.dir,
+      encoding: 'utf8',
+      maxBuffer,
+      env: {
+        ...process.env,
+        AUTOPILOT_DISPATCH_REVIEW_SCRIPT: ctx.dispatchStub,
+        FLEET_BIN: ctx.fleetStub,
+        AUTOPILOT_STATE_DIR: path.join(ctx.dir, '.state'),
+        ...extraEnv,
+      },
+    },
+  );
+}
+
+// Writes a fake `git` into dir that breaks ONLY `git diff` the way the broken case demands
+// (stdoutBytes of stdout via the diff call, stderrLine to stderr if given, exit code), and
+// delegates every other subcommand to the real git. Returns the dir to put first on PATH.
+function writeFakeGit(dir, { stdoutBytes, marker, stderrLine, exitCode, realGit }) {
+  const bin = path.join(dir, 'fake-bin');
+  fs.mkdirSync(bin);
+  const lines = [
+    '#!/usr/bin/env bash',
+    'if [ "$1" = "diff" ]; then',
+  ];
+  if (marker) lines.push(`  echo '${marker}'`);
+  if (stdoutBytes) lines.push(`  head -c ${stdoutBytes} /dev/zero | tr "\\000" x`);
+  if (stderrLine) lines.push(`  echo "${stderrLine}" >&2`);
+  lines.push(`  exit ${exitCode}`);
+  lines.push('fi');
+  lines.push(`exec ${realGit} "$@"`);
+  lines.push('');
+  const fakeGit = path.join(bin, 'git');
+  fs.writeFileSync(fakeGit, lines.join('\n'));
+  fs.chmodSync(fakeGit, 0o755);
+  return bin;
+}
+
+test('(v) diff output over maxBuffer: failure message stays short, names ENOBUFS, and leaks no stdout', () => {
+  withTempRepo((ctx) => {
+    // runGitDiff's maxBuffer is 64 MiB; the fake diff writes 70 MB, so the inner spawnSync
+    // dies with ENOBUFS (status null, stderr empty, stdout full) — the shape of the 67 MB log.
+    const marker = 'SEAL-STDOUT-MARKER-9c41d7';
+    const realGit = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim();
+    assert.ok(realGit, 'real git not found on PATH');
+    const fakeBin = writeFakeGit(ctx.dir, {
+      stdoutBytes: 70000000,
+      marker,
+      exitCode: 128,
+      realGit,
+    });
+    const res = runCollectWithEnv(ctx, 'p-obuf', { PATH: `${fakeBin}${path.delimiter}${process.env.PATH}` }, 128 * 1024 * 1024);
+    assert.equal(res.status, 1, `collect should exit 1 on the diff failure, got ${res.status}: ${(res.stderr || '').slice(0, 300)}`);
+    // The thrown message is everything after 'failed: ' on the ERROR line (it may span
+    // multiple lines — that is exactly the shape of the old 64 MB leak). Nothing follows it:
+    // the catch exits immediately.
+    const errLine = (res.stderr || '').indexOf('Failed to generate diff: git diff');
+    assert.ok(errLine !== -1, `no 'Failed to generate diff' line in stderr: ${(res.stderr || '').slice(0, 300)}`);
+    const failIdx = (res.stderr || '').indexOf('failed: ', errLine);
+    const detail = (res.stderr || '').slice(failIdx + 'failed: '.length);
+    assert.ok(detail.length < 2000, `failure detail must stay under 2000 chars, got ${detail.length}: ${detail.slice(0, 200)}`);
+    assert.match(detail, /ENOBUFS/, 'failure detail must name the ENOBUFS spawn error');
+    assert.doesNotMatch(res.stderr || '', new RegExp(marker), 'stdout content must never reach the failure message');
+  });
+});
+
+test('(w) ordinary diff failure (unknown commit) keeps git stderr in the message', () => {
+  withTempRepo((ctx) => {
+    const realGit = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim();
+    assert.ok(realGit, 'real git not found on PATH');
+    const fakeBin = writeFakeGit(ctx.dir, {
+      stderrLine: "fatal: ambiguous argument 'deadbeef..': unknown revision or path not in the working directory.",
+      exitCode: 128,
+      realGit,
+    });
+    const res = runCollectWithEnv(ctx, 'p-stderr', { PATH: `${fakeBin}${path.delimiter}${process.env.PATH}` }, 8 * 1024 * 1024);
+    assert.equal(res.status, 1, `collect should exit 1 on the diff failure, got ${res.status}: ${(res.stderr || '').slice(0, 300)}`);
+    const errLine = (res.stderr || '').indexOf('Failed to generate diff: git diff');
+    assert.ok(errLine !== -1, `no 'Failed to generate diff' line in stderr: ${(res.stderr || '').slice(0, 300)}`);
+    const failIdx = (res.stderr || '').indexOf('failed: ', errLine);
+    const detail = (res.stderr || '').slice(failIdx + 'failed: '.length);
+    assert.match(detail, /fatal: ambiguous argument 'deadbeef\.\.'/, 'git stderr must survive in the failure message');
+    assert.ok(detail.length < 2000, `failure detail must stay under 2000 chars, got ${detail.length}`);
+  });
+});

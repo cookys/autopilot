@@ -43,6 +43,7 @@ const path = require('path');
 const { spawn } = require('child_process');
 const { registry } = require('./_shared/gate-registry.js');
 const { recordGate, gateResult } = require('./_shared/hook-log.js');
+const { RETIRED_STOP_MEMBERS } = require('./_shared/retired-hooks.js');
 
 const MAX_BLOCKS = 2;
 const CLASS_ORDER = ['safety', 'consistency', 'backlog'];
@@ -322,6 +323,29 @@ function notifyPatrol(env, gate, reason, taskId, kind) {
   } catch { /* ignore */ }
 }
 
+const UNKNOWN_MEMBER_REPEAT_MS = 86400000;
+
+// A name that is neither a member nor retired is reported once per seat and sorted name set per 24 h. The state file
+// sits beside the patrol rollup state. A lock that is not taken or a state that cannot be stored reports as before.
+function reportUnknownMembers(env, names) {
+  const report = () => notifyPatrol(env, 'stop-aggregator', `unknown_member: ${names.join(',')}`);
+  let fresh = true;
+  try {
+    const file = path.join(path.dirname(rollupStatePath(env)), 'stop-unknown-members.json');
+    withRollupLock(file, () => {
+      let seen = {};
+      try { const s = JSON.parse(fs.readFileSync(file, 'utf8')); if (s && typeof s === 'object' && !Array.isArray(s)) seen = s; } catch { /* absent or damaged: start over */ }
+      const now = Date.now();
+      for (const [k, at] of Object.entries(seen)) if (!(now - at < UNKNOWN_MEMBER_REPEAT_MS)) delete seen[k];
+      const id = JSON.stringify([seatOf(env), [...new Set(names)].sort()]);
+      if (id in seen) { fresh = false; return; }
+      seen[id] = now;
+      writeRollupState(file, seen);
+    });
+  } catch { /* report as before */ }
+  if (fresh) report();
+}
+
 // C4 override row: every time a gate is skipped by an env, flag or setting.
 function auditOverride(env, gate, source, session, taskId) {
   try {
@@ -510,7 +534,8 @@ function perTurnGateNeedsSpawn(env, payload, userConfig) {
 
 /**
  * Entry used by hooks/stop-aggregator.js. Returns { stdout: string, exit: 0 }. Never throws.
- * opts.members: stems to run (default MEMBERS). Unknown stems are skipped after one patrol notice; the rest run in the given order.
+ * opts.members: stems to run (default MEMBERS). Retired stems (_shared/retired-hooks.js) are skipped silently; other unknown
+ * stems are skipped after one patrol notice per seat, name set and 24 h; the rest run in the given order.
  * An explicit list that names nothing known returns an empty result (it does not fall back to every member).
  */
 async function run(stdinText, opts = {}) {
@@ -521,8 +546,8 @@ async function run(stdinText, opts = {}) {
     try { const p = JSON.parse(stdinText || '{}'); if (p && typeof p === 'object' && !Array.isArray(p)) payload = p; } catch { /* members see the raw bytes anyway */ }
     const given = opts.members && opts.members.length ? opts.members : null;
     const wanted = given || MEMBERS;
-    const bad = wanted.filter((s) => !MEMBERS.includes(s));
-    if (bad.length) notifyPatrol(env, 'stop-aggregator', `unknown_member: ${bad.join(',')}`);
+    const bad = wanted.filter((s) => !MEMBERS.includes(s) && !RETIRED_STOP_MEMBERS.includes(s));
+    if (bad.length) reportUnknownMembers(env, bad);
     const knownWanted = wanted.filter((s) => MEMBERS.includes(s));
     if (given && knownWanted.length === 0) return { stdout: '', exit: 0 };
     const table = MEMBER_TABLE.filter((m) => knownWanted.includes(m.stem));

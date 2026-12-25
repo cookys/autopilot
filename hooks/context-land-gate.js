@@ -28,7 +28,7 @@
  * <live base>/handoff/<sid>.md) and the skill's manual route (scripts/resolve-repo-placement.js handoff --route manual).
  * A fire counts only while st.lastContext >= the tier threshold recorded at the fire (else cfg t2/t3); a stale fire is dropped.
  * Skips: context_budget mode off, subagent payloads (agent_id), no state file, no fire recorded.
- * A retried Stop (`stop_hook_active`) is silent: a prompt is never emitted twice.
+ * A retried Stop (`stop_hook_active`) never prompts; it still clears when the handoff is already written.
  * Skill landing: learn / distill / handoff / dev-flow (state `skillLanding`, written by context-budget on Skill)
  * or a T2/T3 fire whose handoff already has a model section, require `landing` rows
  * (`<path>@<sha>` | `task:<id>` | `drop:<reason>` | `none`). At most one prompt per session; the next Stop
@@ -311,11 +311,10 @@ function main() {
       return;
     }
     // A Stop retried with stop_hook_active is never prompted again (a prompt is not a block; the retry
-    // still spools the deferred landing audit while the landing is the one we already rejected).
-    if (payload.stop_hook_active) {
-      if (st.landingGate && st.landingGate.blocked === true) spoolLine(sid, st.landingGate.item || 'missing');
-      return;
-    }
+    // still spools the deferred landing audit while the landing is the one we already rejected). It does run the
+    // clear path: a handoff written in a turn another Stop hook asked for must not wait for one more turn.
+    const retried = payload.stop_hook_active === true;
+    if (retried && st.landingGate && st.landingGate.blocked === true) spoolLine(sid, st.landingGate.item || 'missing');
     const fires = st && st.landFire && typeof st.landFire === 'object' ? st.landFire : null;
     // A fire only counts while the session's context is still at that tier's threshold (the threshold recorded at
     // the fire, else the configured one). A stale fire (context fell back after a compaction or restart, e.g. a
@@ -330,6 +329,20 @@ function main() {
         if (Number.isFinite(thr) && ctxNow < thr) { delete fires[t]; dropped = true; }
       }
       if (dropped) fs.writeFileSync(stateFile, JSON.stringify(st));
+    }
+    // An accepted clear that did not happen: this conversation is still stopping, still above the threshold, a whole
+    // cooldown later, and no SessionStart has read the handoff since. Its fires go back to pending.
+    const sent = st.clearSent;
+    if (fires && sent && Date.now() - sent.at >= require('./lib/seat-auto-restart.js').COOLDOWN_MS) {
+      if (!require('./lib/seat-auto-restart.js').sessionReadSince(stateDirOf(live.base), sent.member, sent.at)) {
+        for (const t of TIERS) {
+          const f = fires[t];
+          if (!f || f.done !== true) continue;
+          if (ctxNow >= (Number.isFinite(f.thr) ? f.thr : cfg[t])) f.done = false;
+        }
+      }
+      delete st.clearSent;
+      fs.writeFileSync(stateFile, JSON.stringify(st));
     }
     const pending = fires ? TIERS.filter((t) => fires[t] && fires[t].done !== true) : [];
 
@@ -349,8 +362,9 @@ function main() {
       landingPaths = paths.slice();
     }
     const landing = assessLanding(st, landingPaths, cwd);
-    if (landing && landing.spool) spoolLine(sid, landing.item);
+    if (landing && landing.spool && !retried) spoolLine(sid, landing.item);
     if (landing && landing.prompt) {
+      if (retried) return;
       require('./lib/seat-auto-restart.js').logDecision(stateDirOf(live.base), sid, 'skipped', 'landing-invalid');
       // Prompt once per session (the old key name stays so an older state file reads the same); the
       // spool line rides on the NEXT stop, exactly as the block spool did.
@@ -405,7 +419,7 @@ function main() {
       logDecision(stateDirOf(live.base), sid, ar.outcome === 'disabled' || ar.outcome.startsWith('skip-') && ar.outcome !== 'skip-backoff' ? 'skipped' : ar.outcome, ar.outcome === 'failed' ? `${reason} rc=${ar.rc} ${ar.stderr}` : ar.outcome.startsWith('skip-') || ar.outcome === 'disabled' ? ar.outcome.replace(/^skip-/, '') : reason);
       if (ar.gaveUp) logDecision(stateDirOf(live.base), sid, 'gave-up', reason);
       restartLog(`${ar.outcome}: ${ar.reason || ar.rc || 'handoff landed'}`);
-      const retry = ar && !ar.gaveUp && (ar.outcome === 'failed' || ar.outcome === 'error' || ar.outcome === 'skip-backoff' || ar.outcome === 'deferred');
+      const retry = ar && !ar.gaveUp && (ar.outcome === 'failed' || ar.outcome === 'error' || ar.outcome === 'skip-backoff' || ar.outcome === 'skip-cooldown' || ar.outcome === 'deferred');
       if (!retry) {
         for (const t of pending) fires[t].done = true;
       }
@@ -413,6 +427,7 @@ function main() {
       return;
     }
 
+    if (retried) return; // asking is a prompt: never on a retried Stop
     // Not landed: the soft trigger's ASK waits until nothing is in flight (hard t2/t3 asks now). A landed handoff
     // is cleared above whatever is in flight; only unrecognised background rows hold it (hasRunningBackgroundWork).
     if (pending.every((t) => t === 'soft')) {

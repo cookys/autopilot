@@ -809,6 +809,68 @@ test('the 260k hard prompt under the seat T2 records 260000 and reaches the clea
   } finally { rm(t.sb); }
 });
 
+const clears = (t) => t.argv().filter((l) => /^seat clear /.test(l)).length;
+const stampFile = (t) => path.join(t.sb.stateDir, `autorestart-${t.seat}.stamp`);
+const ageFile = (file, ms) => { const at = (Date.now() - ms) / 1000; fs.utimesSync(file, at, at); };
+
+test('a clear held by the cooldown stays pending and goes out at the next Stop after it', () => {
+  const t = deferSandbox({ promptAgeMs: 5000, idleS: 1 });
+  try {
+    t.state('cool');
+    fs.writeFileSync(stampFile(t), String(Date.now()));
+    t.stopAt('cool');
+    assert.strictEqual(clears(t), 0);
+    assert.strictEqual(t.read('cool').autoRestart.outcome, 'skip-cooldown');
+    assert.notStrictEqual(t.read('cool').landFire.t2.done, true);
+    ageFile(stampFile(t), 11 * 60 * 1000);
+    t.stopAt('cool');
+    assert.strictEqual(clears(t), 1);
+  } finally { rm(t.sb); }
+});
+
+test('no second clear is sent while the cooldown runs', () => {
+  const t = deferSandbox({ promptAgeMs: 5000, idleS: 1 });
+  try {
+    t.state('once');
+    t.stopAt('once');
+    t.stopAt('once');
+    t.stopAt('once', undefined, { stop_hook_active: true });
+    assert.strictEqual(clears(t), 1);
+  } finally { rm(t.sb); }
+});
+
+test('an accepted clear that never replaced the conversation is sent again after the cooldown', () => {
+  for (const newSessionRead of [false, true]) {
+    const t = deferSandbox({ promptAgeMs: 5000, idleS: 1 });
+    try {
+      t.state('unrun');
+      t.stopAt('unrun');
+      assert.strictEqual(clears(t), 1);
+      const st = t.read('unrun');
+      st.clearSent.at -= 11 * 60 * 1000;
+      fs.writeFileSync(path.join(t.sb.stateDir, 'unrun.json'), JSON.stringify(st));
+      ageFile(stampFile(t), 11 * 60 * 1000);
+      if (newSessionRead) fs.appendFileSync(path.join(t.sb.stateDir, 'handoff-clear.jsonl'), `${JSON.stringify({ seat: t.seat, event: 'session_read', ts: new Date().toISOString(), session: 'next' })}\n`);
+      t.stopAt('unrun');
+      assert.strictEqual(clears(t), newSessionRead ? 1 : 2);
+    } finally { rm(t.sb); }
+  }
+});
+
+test('a retried Stop (stop_hook_active) clears a written handoff and never prompts', () => {
+  const t = deferSandbox({ promptAgeMs: 5000, idleS: 1 });
+  try {
+    t.state('retried');
+    t.stopAt('retried', undefined, { stop_hook_active: true });
+    assert.strictEqual(clears(t), 1);
+    t.state('retried-unwritten', { landFire: { t2: { at: Date.now() + 100000, thr: 150000, blocks: 0 } } });
+    const r = t.stopAt('retried-unwritten', undefined, { stop_hook_active: true });
+    assert.strictEqual(prompts(r), 0);
+    assert.strictEqual(clears(t), 1);
+    assert.strictEqual(t.read('retried-unwritten').tierPrompted, undefined);
+  } finally { rm(t.sb); }
+});
+
 test('one background deferral records exactly one auto-restart.log line, spelled background-work', () => {
   const t = deferSandbox({ promptAgeMs: 5000, idleS: 1 });
   try {

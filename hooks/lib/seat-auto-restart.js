@@ -306,6 +306,18 @@ function appendHandoffEvent(stateDir, seat, event, session, rc, ts, stderr) {
   } catch { /* telemetry must never interrupt delivery */ }
 }
 
+// Did a new session of this seat read the handoff at or after `since`? (pm-resume appends session_read on SessionStart.)
+function sessionReadSince(stateDir, seat, since) {
+  try {
+    return fs.readFileSync(path.join(stateDir, 'handoff-clear.jsonl'), 'utf8').split('\n').some((line) => {
+      try {
+        const row = JSON.parse(line);
+        return row.seat === seat && row.event === 'session_read' && Date.parse(row.ts) >= since;
+      } catch { return false; }
+    });
+  } catch { return false; }
+}
+
 function dispatch({ tier, state, stateDir, config, env = process.env, sid, action, memberGate, payload, forceBackground = false, handoffAt = 0, spawnImpl = spawn } = {}) {
   try {
     if (!config || config.autoRestart !== true) return remember(state, tier, action, { outcome: 'disabled' });
@@ -380,6 +392,8 @@ function dispatch({ tier, state, stateDir, config, env = process.env, sid, actio
             // pause_ok (above) and clear_sent travel inside this one section: an older watchdog taking the
             // lock either sees both rows of this cycle or neither, never a half-written one.
             appendHandoffEvent(stateDir, member, 'clear_sent', sid, undefined, ts);
+            // Kept on the session: context-land-gate reopens the fires if this conversation is never replaced.
+            if (state && typeof state === 'object') state.clearSent = { at: Date.parse(ts), member };
             // Accepted clear: the same-trip finally resume is the guarantee; this watchdog is the backstop
             // for the case where no session ever starts (the 06:03 updater leak): it resumes the seat
             // after the deadline unless a resume_ok at or after this clear lifted the pause. Read-only
@@ -450,4 +464,4 @@ function requestAtBoundary(opts = {}) {
   return dispatch({ ...opts, tier: 'boundary', action: 'clear', memberGate: (m) => (seatIncluded(opts.config, m) ? null : 'skip-not-included') });
 }
 
-module.exports = { appendHandoffEvent, seatControl, hasRunningBackgroundWork, requestFreshRestart, requestAfterHandoff, requestAtBoundary, boundaryDecision, seatIncluded, memberOf, logDecision, COOLDOWN_MS, watchdogSpawnSeconds, spawnClearWatchdog, withHandoffLock };
+module.exports = { sessionReadSince, appendHandoffEvent, seatControl, hasRunningBackgroundWork, requestFreshRestart, requestAfterHandoff, requestAtBoundary, boundaryDecision, seatIncluded, memberOf, logDecision, COOLDOWN_MS, watchdogSpawnSeconds, spawnClearWatchdog, withHandoffLock };

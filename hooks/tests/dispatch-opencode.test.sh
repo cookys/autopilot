@@ -241,4 +241,75 @@ assert_contains "$(cat "$ENV_LOG")" "XDG_DATA_HOME=$OC_TMP/dispatch-hetero-openc
 oc_home_db_gone && assert_eq ok ok "data home (v2): no opencode.db in the home data dir" || fail "opencode.db leaked into the home data dir (v2)"
 assert_eq "0" "$(oc_plan_residue | wc -l | tr -d ' ')" "data home (v2): no plan/data dir left"
 
+# 6) review-rail usage (Fleet-Task 01M9V94HT5PSXH5PH9X1P428SF): scripts/dispatch-review.sh
+# --runner opencode carries the step_finish token sum in the result JSON ("reviewed" AND
+# "no_verdict") and in the dispatch-usage row fed from it. The review seat is a different rail
+# from the implementer above: the fake program must answer the per-run derived review frame,
+# and the rail's usage capture reads the raw NDJSON before the text normalization overwrites it.
+OC_REVIEW_DIR="$TEST_TMP/review"
+mkdir -p "$OC_REVIEW_DIR"
+OC_REVIEW_DIFF="$OC_REVIEW_DIR/diff.txt"
+printf '%s\n' '--- a/oc.txt' '+++ b/oc.txt' '@@ -1 +1 @@' '-old' '+new' > "$OC_REVIEW_DIFF"
+OC_REVIEW="$REPO_ROOT/scripts/dispatch-review.sh"
+export CLAUDE_CONFIG_DIR="$OC_REVIEW_DIR/claude-config"
+seed_fake_claude_credentials "$CLAUDE_CONFIG_DIR"
+
+# Fake review-seat opencode. OC_STUB_MODE: steps (default) = derived frame around SHIP-AS-IS
+# plus TWO step_finish events with different tokens; nostep = same frame, no step_finish;
+# plain = a text event without the frame (the rail fails closed to no_verdict).
+OC_REVIEW_STUB="$OC_REVIEW_DIR/opencode-review-stub"
+cat > "$OC_REVIEW_STUB" <<'__EOF5'
+#!/usr/bin/env bash
+if [ "$1" = "--version" ]; then echo 1.19.2; exit 0; fi
+if [ "$1" = "auth" ] && [ "$2" = "export" ]; then printf '{"credential":"FAKE-OC-API-KEY-NOT-REAL"}'; exit 0; fi
+if [ "$1" = "auth" ] && [ "$2" = "import" ]; then exit 0; fi
+PROMPT="$(cat)"
+if [ "${OC_STUB_MODE:-steps}" = "plain" ]; then
+  TEXT="no derived frame here"
+else
+  begin="$(printf '%s\n' "$PROMPT" | sed -n 's/^\(<<<AUTOPILOT-REVIEW-[0-9a-f]\{32\}>>>\)$/\1/p' | sed -n '1p')"
+  end="$(printf '%s\n' "$PROMPT" | sed -n 's/^\(<<<AUTOPILOT-END-[0-9a-f]\{32\}>>>\)$/\1/p' | sed -n '1p')"
+  if [ -n "$begin" ] && [ -n "$end" ]; then
+    TEXT="$(printf '%s\nVERDICT: SHIP-AS-IS\nFINDINGS: none\nNO-FINDING-PROOF: checked=fixture diff and acceptance criteria; evidence=the changed slice was traced against the fixture; conclusion=no concrete blocking discrepancy was observed\n%s\n' "$begin" "$end")"
+  else
+    TEXT="no derived frame here"
+  fi
+fi
+echo '{"type":"step_start","timestamp":1,"sessionID":"ses_fixture","part":{"id":"prt_0","messageID":"msg_0","sessionID":"ses_fixture","type":"step-start"}}'
+TEXT="$TEXT" node -e 'process.stdout.write(JSON.stringify({type:"text",timestamp:2,sessionID:"ses_fixture",part:{id:"prt_1",messageID:"msg_0",sessionID:"ses_fixture",type:"text",text:process.env.TEXT}})+"\n")'
+if [ "${OC_STUB_MODE:-steps}" != "nostep" ]; then
+  echo '{"type":"step_finish","timestamp":3,"sessionID":"ses_fixture","part":{"id":"prt_2","reason":"stop","messageID":"msg_0","sessionID":"ses_fixture","type":"step-finish","tokens":{"total":120,"input":60,"output":40,"reasoning":10,"cache":{"write":5,"read":20}},"cost":0}}'
+  echo '{"type":"step_finish","timestamp":4,"sessionID":"ses_fixture","part":{"id":"prt_3","reason":"stop","messageID":"msg_0","sessionID":"ses_fixture","type":"step-finish","tokens":{"total":45,"input":10,"output":30,"reasoning":0,"cache":{"write":0,"read":5}},"cost":0}}'
+fi
+__EOF5
+chmod +x "$OC_REVIEW_STUB"
+
+# 6a) two step_finish events with different tokens → the result usage is their SUM
+# (total 165, input 70, output 70, cache_read 25, reasoning 10, cache_write 5; the shared
+# usage shape has no cost slot, so the events' cost field is not carried).
+OUT="$(cd "$SBX" && "$OC_REVIEW" --runner opencode --model opencode-go/muse-spark-1.3-contributor --diff-file "$OC_REVIEW_DIFF" --bin "$OC_REVIEW_STUB" 2>&1)"
+RC=$?
+assert_eq "0" "$RC" "review opencode: reviewed exit 0"
+assert_contains "$OUT" '"status": "reviewed"' "review opencode: reviewed status"
+assert_contains "$OUT" '"verdict": "SHIP-AS-IS"' "review opencode: verdict unchanged by the usage capture"
+assert_contains "$OUT" '"usage": {"total_tokens":165,"input_tokens":70,"output_tokens":70,"cache_read_tokens":25,"reasoning_tokens":10,"cache_write_tokens":5,"source":"jsonl-opencode"}' \
+  "review opencode: usage is the summed step_finish tokens"
+assert_contains "$(cat "$RUNS_DIR/$(ls -t "$RUNS_DIR" | sed -n 's/\.manifest\.json$//p' | head -1).manifest.json")" '"input_tokens":70' \
+  "review opencode: manifest stamps the same usage"
+
+# 6b) no step_finish → usage null, review verdict as usual
+OUT="$(cd "$SBX" && OC_STUB_MODE=nostep "$OC_REVIEW" --runner opencode --model opencode-go/muse-spark-1.3-contributor --diff-file "$OC_REVIEW_DIFF" --bin "$OC_REVIEW_STUB" 2>&1)"
+RC=$?
+assert_eq "0" "$RC" "review opencode no-steps: reviewed exit 0"
+assert_contains "$OUT" '"verdict": "SHIP-AS-IS"' "review opencode no-steps: verdict unchanged"
+assert_contains "$OUT" '"usage": null' "review opencode no-steps: usage stays null"
+
+# 6c) an unframed answer fails closed, and the no_verdict result still carries the summed usage
+OUT="$(cd "$SBX" && OC_STUB_MODE=plain "$OC_REVIEW" --runner opencode --model opencode-go/muse-spark-1.3-contributor --diff-file "$OC_REVIEW_DIFF" --bin "$OC_REVIEW_STUB" 2>&1)"
+RC=$?
+assert_eq "1" "$RC" "review opencode plain: no_verdict exit 1"
+assert_contains "$OUT" '"status": "no_verdict"' "review opencode plain: no_verdict status"
+assert_contains "$OUT" '"usage": {"total_tokens":165,"input_tokens":70,"output_tokens":70,"cache_read_tokens":25,"reasoning_tokens":10,"cache_write_tokens":5,"source":"jsonl-opencode"}' \
+  "review opencode no_verdict: usage still carried"
+
 finalize_test

@@ -17,6 +17,7 @@
 
 const fs = require('fs');
 const crypto = require('crypto');
+const path = require('path');
 
 // Cache WRITE is billed at 125% of a model's input rate (5-minute ephemeral cache create).
 // Cache READ is NOT a uniform fraction of input any more (0.25/10 for fable-5-1 but 1.00/10 for
@@ -304,31 +305,53 @@ function unlock(files) {
 
 const MAX_REDO = 2;
 
-// Run pass() under <base>.lock, never waiting for it. A caller that finds it held leaves <base>.again ({session, at})
-// and returns: the holder runs pass() again for it, up to MAX_REDO times. No request falls between the two: the caller
-// tries the lock once more after writing the marker, and the holder looks for the marker once more after unlocking.
+// Markers left for the holder: <base>.again.<hash of the transcript path>, one per path so two callers with different
+// transcripts never overwrite each other.
+const markersOf = (base) => {
+  const prefix = `${path.basename(base)}.again.`;
+  return fs.readdirSync(path.dirname(base)).filter((n) => n.startsWith(prefix)).map((n) => path.join(path.dirname(base), n));
+};
+
+// Remove the markers and return their transcript paths, oldest first. Removed before the scan: whatever a caller had
+// to log was in its transcript before it wrote the marker.
+function takeMarkers(base) {
+  const taken = [];
+  for (const marker of markersOf(base)) {
+    try { taken.push(JSON.parse(fs.readFileSync(marker, 'utf8'))); } catch { /* unreadable: nothing to scan */ }
+    fs.rmSync(marker, { force: true });
+  }
+  return taken.sort((x, y) => (x.at < y.at ? -1 : 1)).map((m) => m.file);
+}
+
+// Run pass(file) under <base>.lock, never waiting for it. A caller that finds it held leaves a marker
+// ({session, at, file}) and returns: the holder runs pass on the marker's file, in up to MAX_REDO more rounds. No
+// request falls between the two: the caller tries the lock once more after writing the marker, and the holder looks for
+// markers once more after unlocking. The passes are the ones the same Stops would have made one after another.
 // Returns whether this process ran pass().
-function runExclusive(base, session, pass) {
+function runExclusive(base, session, file, pass) {
   const lockFile = `${base}.lock`;
-  const again = `${base}.again`;
   let held = tryLock(lockFile);
   if (!held) {
-    const tmp = `${again}.${process.pid}`;
-    fs.writeFileSync(tmp, JSON.stringify({ session, at: new Date().toISOString() }), { mode: 0o600 });
-    fs.renameSync(tmp, again);
+    const tmp = `${base}.tmp.${process.pid}`;
+    fs.writeFileSync(tmp, JSON.stringify({ session, at: new Date().toISOString(), file }), { mode: 0o600 });
+    fs.renameSync(tmp, `${base}.again.${crypto.createHash('sha1').update(file).digest('hex')}`);
     held = tryLock(lockFile);
     if (!held) return false;
   }
-  let runs = 0;
+  let rounds = 0;
+  let own = [file];
   while (held) {
     try {
-      do {
-        fs.rmSync(again, { force: true }); // before the scan: whatever its writer had to log is in the files by now
-        pass();
-        runs++;
-      } while (runs <= MAX_REDO && fs.existsSync(again));
+      // Markers already there belong to earlier Stops, so their files come before this caller's own.
+      let files = [...takeMarkers(base).filter((f) => !own.includes(f)), ...own];
+      own = [];
+      while (files.length) {
+        for (const f of files) pass(f);
+        rounds++;
+        files = rounds <= MAX_REDO ? takeMarkers(base) : [];
+      }
     } finally { unlock(held); }
-    held = runs <= MAX_REDO && fs.existsSync(again) ? tryLock(lockFile) : null;
+    held = rounds <= MAX_REDO && markersOf(base).length ? tryLock(lockFile) : null;
   }
   return true;
 }

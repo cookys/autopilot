@@ -357,11 +357,11 @@ function hookSandbox(t, fleetSleep = 0) {
       assert.equal(r.status, 0);
       assert.equal(r.stderr, '');
     },
-    stopAsync: (nodeArgs = []) => new Promise((resolve, reject) => {
+    stopAsync: (nodeArgs = [], stdin = input) => new Promise((resolve, reject) => {
       const p = spawn(process.execPath, [...nodeArgs, HOOK], { env, stdio: ['pipe', 'ignore', 'ignore'] });
       p.on('error', reject);
       p.on('exit', resolve);
-      p.stdin.end(input);
+      p.stdin.end(stdin);
     }),
   };
 }
@@ -444,9 +444,24 @@ test('hook: a Stop that finds the lock held does not wait, and the holder logs i
   assert.deepEqual(fs.readdirSync(sb.cursorDir).filter((n) => n.startsWith('ct-unit')), ['ct-unit.json']);
 });
 
+test('hook: the Stop that finds the lock held has another transcript of the session, and that one is logged too', async (t) => {
+  const sb = hookSandbox(t, 0.6);
+  const moved = path.join(sb.dir, 'moved.jsonl');
+  fs.writeFileSync(sb.main, `${keyed('1', u(1, 1))}\n`);
+  let done = false;
+  const holder = sb.stopAsync().then(() => { done = true; });
+  while (!fs.existsSync(path.join(sb.dir, 'fleet-called')) && !done) await new Promise((r) => setTimeout(r, 5));
+  fs.writeFileSync(moved, `${keyed('1', u(1, 1))}\n${keyed('2', u(2, 2))}\n`);
+  await sb.stopAsync([], JSON.stringify({ ...JSON.parse(sb.input), transcript_path: moved }));
+  assert.equal(done, false);
+  await holder;
+  assert.deepEqual(sb.rows().map((r) => r.input_tokens), [1, 2]);
+});
+
 test('runExclusive: no request is lost between marker and lock, and redo is bounded', (t) => {
   const base = path.join(tmpDir(t), 'c.json');
-  const request = () => fs.writeFileSync(`${base}.again`, '{}');
+  const request = (file = 't', at = '1') => fs.writeFileSync(`${base}.again.${file}`, JSON.stringify({ session: 's', at, file }));
+  const markers = () => fs.readdirSync(path.dirname(base)).filter((n) => n.includes('.again.')).map((n) => path.join(path.dirname(base), n));
   const patched = (name, fn, run) => {
     const real = fs[name];
     fs[name] = (...a) => fn(real, ...a);
@@ -457,28 +472,37 @@ test('runExclusive: no request is lost between marker and lock, and redo is boun
 
   // A request that arrives right after the holder unlocked.
   let armed = true;
-  patched('unlinkSync', (real, p) => { real(p); if (p === `${base}.lock` && armed) { armed = false; request(); } }, () => runExclusive(base, 's', pass));
+  patched('unlinkSync', (real, p) => { real(p); if (p === `${base}.lock` && armed) { armed = false; request(); } }, () => runExclusive(base, 's', 't', pass));
   assert.equal(runs, 2);
 
   // The holder unlocks between the caller's failed try and its marker.
   runs = 0;
   const held = tryLock(`${base}.lock`);
   assert.ok(held);
-  const ran = patched('renameSync', (real, a, b) => { if (b === `${base}.again`) unlock(held); return real(a, b); }, () => runExclusive(base, 's', pass));
+  const ran = patched('renameSync', (real, a, b) => { if (b.startsWith(`${base}.again.`)) unlock(held); return real(a, b); }, () => runExclusive(base, 's', 't', pass));
   assert.equal(ran, true);
   assert.equal(runs, 1);
 
-  // Held all along: nothing runs, the marker holds only session and time.
+  // Held all along: nothing runs, the marker holds only session, time and transcript path.
   runs = 0;
   const other = tryLock(`${base}.lock`);
-  assert.equal(runExclusive(base, 's', pass), false);
+  assert.equal(runExclusive(base, 's', 't', pass), false);
   assert.equal(runs, 0);
-  assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(`${base}.again`, 'utf8'))), ['session', 'at']);
+  assert.deepEqual(markers().map((m) => Object.keys(JSON.parse(fs.readFileSync(m, 'utf8')))), [['session', 'at', 'file']]);
   unlock(other);
 
   // A request during every pass: one run plus two redos, then the lock is free.
-  runExclusive(base, 's', () => { runs++; request(); });
+  runExclusive(base, 's', 't', () => { runs++; request(); });
   assert.equal(runs, 3);
+
+  // Each transcript is scanned: left over from earlier Stops first, then the caller's own, then those asked for meanwhile.
+  const seen = [];
+  request('t', '1');
+  request('later', '3');
+  request('earlier', '2');
+  runExclusive(base, 's', 'own', (f) => { seen.push(f); if (f === 'own') { request('x', '5'); request('w', '4'); } });
+  assert.deepEqual(seen, ['t', 'earlier', 'later', 'own', 'w', 'x']);
+  assert.deepEqual(markers(), []);
   assert.equal(fs.existsSync(`${base}.lock`), false);
 });
 

@@ -23,7 +23,8 @@
  * (scripts/lib/account-alias.js hash, never the email or uuid); rows written before it have none. scripts/cost-digest.js reads the flag (--by agent).
  *
  * Two Stops of one session running at once: the first holds <cursor>.lock from the cursor read to the last write, the
- * other never waits: it leaves <cursor>.again and exits, and the holder scans again for it (runExclusive in the lib).
+ * other never waits: it leaves a marker with its transcript path (<cursor>.again.<hash>) and exits, and the holder scans
+ * that transcript for it (runExclusive in the lib).
  *
  * Fail-open: any error → exit 0, write nothing (a metrics hook must never block).
  */
@@ -410,7 +411,7 @@ try {
   registerLedger(path.resolve(costsFile));
 
   fs.mkdirSync(cursorDir, { recursive: true });
-  runExclusive(cursorFile, session, () => logNewTurns({ input, session, tpath, cursorFile, costsFile }));
+  runExclusive(cursorFile, session, tpath, (file) => logNewTurns({ input, session, tpath: file, cursorFile, costsFile }));
   process.exit(0);
 } catch (e) {
   process.stderr.write(`cost-tracker error: ${e.message}\n`);

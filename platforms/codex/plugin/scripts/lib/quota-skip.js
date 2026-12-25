@@ -128,7 +128,11 @@ function exhaustedReason(opts, nowMs) {
   const fleet = readFleetQuota(opts, nowMs);
   const q = fleet.ok ? quotaFromEntry(entryFor(fleet.data, engine)) : null;
   if (!q) return null;
-  const used = q.used_7d === null ? null : q.used_5h === null ? q.used_7d : Math.max(q.used_7d, q.used_5h);
+  // Whichever window carries a number decides (the larger one); only when BOTH read
+  // as null is the quota unreadable. used_7d=null + used_5h=100 is an exhausted 5h
+  // window, not a missing reading.
+  const readings = [q.used_7d, q.used_5h].filter((v) => typeof v === 'number' && Number.isFinite(v));
+  const used = readings.length ? Math.max(...readings) : null;
   if (used === null || used < 100) return null;
   const resetMs = parseResetMs(q.reset_at);
   if (resetMs === null) {

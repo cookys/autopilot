@@ -47,6 +47,12 @@ const FLEET_GROK_5H = write('fleet-grok-5h.json',
   JSON.stringify([{ engine: 'grok', used_7d: 50, used_5h: 100, reset_at: future }]));
 const FLEET_GROK_NORESET = write('fleet-grok-noreset.json',
   JSON.stringify([{ engine: 'grok', used_7d: 100, reset_at: '' }]));
+const FLEET_GROK_NULL7D = write('fleet-grok-null7d.json',
+  JSON.stringify([{ engine: 'grok', used_7d: null, used_5h: 100, reset_at: future }]));
+const FLEET_GROK_NULL5H = write('fleet-grok-null5h.json',
+  JSON.stringify([{ engine: 'grok', used_7d: 100, used_5h: null, reset_at: future }]));
+const FLEET_GROK_BOTH_NULL = write('fleet-grok-both-null.json',
+  JSON.stringify([{ engine: 'grok', used_7d: null, used_5h: null, reset_at: future }]));
 
 // Hermetic capability store paths: "missing" = no store, "exhausted" = live record.
 const CAP_MISSING = path.join(TMP, 'no-such-capability.jsonl');
@@ -90,6 +96,24 @@ test('5h window at 100 also skips, named as the 5h window', () => {
   const r = check(['--runner', 'grok', '--fleet-json', FLEET_GROK_5H]);
   assert.equal(r.status, 0);
   assert.match(r.stdout, /5 小時額度 100%/);
+});
+
+test('used_7d null with used_5h 100 and a future reset: the readable window decides (skip)', () => {
+  const r = check(['--runner', 'grok', '--fleet-json', FLEET_GROK_NULL7D]);
+  assert.equal(r.status, 0, r.stdout);
+  assert.match(r.stdout, /5 小時額度 100%/);
+});
+
+test('used_5h null with used_7d 100: still skips, named as the 7d window', () => {
+  const r = check(['--runner', 'grok', '--fleet-json', FLEET_GROK_NULL5H]);
+  assert.equal(r.status, 0, r.stdout);
+  assert.match(r.stdout, /7 日額度 100%/);
+});
+
+test('both windows null: unreadable, never skips', () => {
+  const r = check(['--runner', 'grok', '--fleet-json', FLEET_GROK_BOTH_NULL]);
+  assert.equal(r.status, 1);
+  assert.equal(r.stdout.trim(), '');
 });
 
 test('unreadable quota never skips and never blocks: missing file, bad JSON, dead cmd', () => {

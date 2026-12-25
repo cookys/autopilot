@@ -58,8 +58,10 @@
 #      operator engine-exclusion list
 #   3  manager role with --tree (manager is Fable-class and never dispatched
 #      as a delegate — Amendment 11; MANAGER_NOT_DISPATCHABLE on stderr),
-#      a data-class refusal, or the resolved default/tree seat is on the
-#      operator engine-exclusion list (engine_excluded reason on stderr)
+#      a data-class refusal, the resolved default/tree seat is on the
+#      operator engine-exclusion list (engine_excluded reason on stderr), or
+#      a published fleet roster leaves no usable reviewer seat (walk listing
+#      on stderr)
 
 set -euo pipefail
 
@@ -133,6 +135,51 @@ seat_excluded() {
     exit 2
   fi
   return "$rc"
+}
+
+# Fleet-roster reviewer walk (fleet 01MAHKD57QE2GQD5DT809D976X): the review-loop seat is
+# unusable, so walk the published reviewer pool in order and take the first seat that
+# survives. Skipped: grok (the original engine, already unusable), the claude family
+# (the reviewer stays off it), seats on the operator exclusion list, and seats
+# quota-skip.js reports exhausted. A local-side seat carries the endpoint resolved from
+# the published local_engines list (rolePool rows have no endpoint column; the address
+# is never hardcoded here). Sets RW_MODEL/RW_RUNNER/RW_ENDPOINT/RW_EFFORT and returns 0,
+# or returns 3 after listing every tried seat and its reason on stderr.
+reviewer_pool_walk() { # <alt_engine> <alt_runner> <alt_why> <orig_reason>
+  RW_MODEL="" RW_RUNNER="" RW_ENDPOINT="" RW_EFFORT="default"
+  local alt_engine="$1" alt_runner="$2" alt_why="$3" orig_reason="$4"
+  local rows
+  rows="$(node "$SCRIPT_DIR/model-pool.js" pool-rows --role "$ROLE" 2>/dev/null)" || rows=""
+  local tried="" side runner model why qreason ep
+  while IFS=$'\t' read -r side runner model; do
+    [[ -n "$runner" && -n "$model" ]] || continue
+    why=""
+    if [[ "$runner" == "grok" ]]; then
+      why="原引擎不可用（${orig_reason}）"
+    elif [[ "$runner" == "claude-native" ]]; then
+      why="claude 家族（reviewer 不走 Claude 家族）"
+    elif seat_excluded --json "{\"runner\":\"${runner}\",\"model\":\"${model}\"}"; then
+      why="在操作者排除清單上"
+    elif qreason="$(node "$QUOTA_SKIP_JS" check --runner "$runner" --model "$model" 2>/dev/null)"; then
+      why="$qreason"
+    fi
+    if [[ -n "$why" ]]; then
+      tried+="  ${runner}/${model}: ${why}"$'\n'
+      continue
+    fi
+    ep=""
+    if [[ "$side" == "local" ]]; then
+      ep="$(node "$SCRIPT_DIR/lib/model-pool.js" pool-endpoint "$model" --field endpoint 2>/dev/null)" || ep=""
+    fi
+    RW_MODEL="$model" RW_RUNNER="$runner" RW_ENDPOINT="$ep"
+    return 0
+  done <<< "$rows"
+  {
+    printf 'engine_excluded: review default unusable for %s and no fleet-roster reviewer seat usable; tried:\n' "$ROLE"
+    printf '  review-loop 席 %s/%s: %s\n' "$alt_engine" "${alt_runner:-auto}" "$alt_why"
+    printf '%s' "$tried"
+  } >&2
+  return 3
 }
 
 while [[ $# -gt 0 ]]; do
@@ -485,8 +532,10 @@ _review_reason=""
 if [[ "$_legacy_runner" == "grok" ]]; then
   # Review-seat fallback (fleet 01MAHKD57QE2GQD5DT809D976X): the grok review default is
   # skipped when the operator excludes it or its quota is exhausted, and the review-loop
-  # roster's reviewer seat takes over. Only when that alternative is also missing does
-  # the resolution still end in exit 3.
+  # roster's reviewer seat takes over. When that seat is itself unusable (excluded, not
+  # listed on a published fleet roster, or quota exhausted), the resolution walks the
+  # roster's reviewer role for the next usable seat (reviewer_pool_walk); only with a
+  # builtin roster — nothing published to walk — does it still end in exit 3.
   if seat_excluded --json "$result"; then
     _review_reason="on the operator exclusion list"
   elif _quota_reason="$(node "$QUOTA_SKIP_JS" check --runner grok --model "$_legacy_model" 2>/dev/null)"; then
@@ -507,9 +556,34 @@ if [[ "$_legacy_runner" == "grok" ]]; then
     _alt_endpoint_part=""
     if [[ -n "$_alt_endpoint" ]]; then _alt_endpoint_part=",\"endpoint\":\"${_alt_endpoint}\""; fi
     _alt_seat="{\"model\":\"${_alt_engine}\",\"mode\":\"${_alt_mode}\",\"agent\":\"\",\"runner\":\"${_alt_runner}\",\"effort\":\"${_alt_effort}\"${_alt_endpoint_part}}"
+    # Usability of the review-loop seat (fleet 01MAHKD57QE2GQD5DT809D976X): operator
+    # exclusion first, then — only against a PUBLISHED roster (feed/cache; consult always
+    # passes on builtin, which keeps the previous round's behaviour) — roster membership
+    # and quota. An unusable seat walks the roster's reviewer role for the next usable
+    # seat instead of stopping; with a builtin roster there is no published list to walk
+    # and the previous round's behaviour stands.
+    _pool_source="$(node "$SCRIPT_DIR/model-pool.js" source 2>/dev/null)" || _pool_source=""
+    _alt_unusable=""
     if seat_excluded --json "$_alt_seat"; then
-      printf 'engine_excluded: review alternative %s for %s is also on the operator exclusion list\n' "$_alt_engine" "$ROLE" >&2
-      exit 3
+      _alt_unusable="on the operator exclusion list"
+    elif [[ "$_pool_source" == "feed" || "$_pool_source" == "cache" ]]; then
+      if ! node "$SCRIPT_DIR/model-pool.js" consult --role "$ROLE" --model "$_alt_engine" ${_alt_runner:+--runner "$_alt_runner"} >/dev/null 2>&1; then
+        _alt_unusable="不在機隊名單 reviewer 角色上（${_pool_source}）"
+      elif _alt_quota="$(node "$QUOTA_SKIP_JS" check --runner "${_alt_runner:-}" --model "$_alt_engine" 2>/dev/null)"; then
+        _alt_unusable="$_alt_quota"
+      fi
+    fi
+    if [[ -n "$_alt_unusable" ]]; then
+      if [[ "$_pool_source" != "feed" && "$_pool_source" != "cache" ]]; then
+        printf 'engine_excluded: review alternative %s for %s is also on the operator exclusion list\n' "$_alt_engine" "$ROLE" >&2
+        exit 3
+      fi
+      reviewer_pool_walk "$_alt_engine" "$_alt_runner" "$_alt_unusable" "$_review_reason" || exit 3
+      printf 'reviewer: 原引擎 %s（%s）→ review-loop 席 %s 不可用（%s）→ 換成機隊名單 reviewer 席 %s/%s\n' "$_legacy_model" "$_review_reason" "$_alt_engine" "$_alt_unusable" "$RW_MODEL" "$RW_RUNNER" >&2
+      _walk_endpoint_part=""
+      if [[ -n "$RW_ENDPOINT" ]]; then _walk_endpoint_part=",\"endpoint\":\"${RW_ENDPOINT}\""; fi
+      _walk_seat="{\"model\":\"${RW_MODEL}\",\"mode\":\"${_alt_mode}\",\"agent\":\"\",\"runner\":\"${RW_RUNNER}\",\"effort\":\"${RW_EFFORT}\"${_walk_endpoint_part}}"
+      finish_ok "$RW_MODEL" "${_walk_seat%\}},\"source\":\"review-pool\"}" "$RW_ENDPOINT"
     fi
     printf 'reviewer: 原引擎 %s（%s）→ 換成 review-loop 審查席 %s/%s/%s\n' "$_legacy_model" "$_review_reason" "$_alt_engine" "${_alt_runner:-auto}" "${_alt_effort:-default}" >&2
     finish_ok "$_alt_engine" "${_alt_seat%\}},\"source\":\"review-loop\"}" "$_alt_endpoint"

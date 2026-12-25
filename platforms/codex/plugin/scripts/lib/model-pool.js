@@ -841,15 +841,29 @@ function rolePool(role, opts = {}) {
   return { loaded, pool: pool || { cloud: [], local: [] } };
 }
 
+// claude-native seats are published as family aliases (sonnet/opus/haiku). A full
+// versioned id claude-<family>-<version> — family limited to the three aliases, version
+// to digits and hyphens — rides the family's alias row. Only the match widens: the
+// caller keeps echoing the full model id it was given.
+const CLAUDE_ALIAS_RE = /^claude-(sonnet|opus|haiku)-[0-9-]+$/;
+
+function claudeAlias(model) {
+  const hit = CLAUDE_ALIAS_RE.exec(String(model || '').trim());
+  return hit ? hit[1] : '';
+}
+
 function roleAllows(role, runner, model, opts = {}) {
   const { pool } = rolePool(role, opts);
   const r = String(runner || '').trim().toLowerCase();
   const m = String(model || '').trim();
   const rows = [...(pool.cloud || []), ...(pool.local || [])];
   if (!rows.length) return true;
-  return rows.some((row) => (r
-    ? (String(row.runner).toLowerCase() === r && String(row.model) === m)
-    : String(row.model) === m));
+  const alias = (r === '' || r === 'claude-native') ? claudeAlias(m) : '';
+  return rows.some((row) => {
+    if (r && String(row.runner).toLowerCase() !== r) return false;
+    const rowModel = String(row.model);
+    return rowModel === m || (alias !== '' && rowModel === alias);
+  });
 }
 
 function cloudOperators(opts = {}) {

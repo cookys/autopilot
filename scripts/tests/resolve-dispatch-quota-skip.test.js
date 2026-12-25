@@ -13,7 +13,9 @@
  * Hermetic: AUTOPILOT_CONFIG_FILE pins the operator config (never the host's),
  * AUTOPILOT_ROLE_ORDER_TEMP_FILE pins the temp order file, ENGINE_CAPABILITY_FILE
  * pins the capability store, AUTOPILOT_FLEET_QUOTA_JSON_FILE / _CMD pin the quota
- * source, and the local-first probe and pool routes are off.
+ * source, the local-first probe and pool routes are off, and the fleet.model-pool
+ * roster source is pinned too — AUTOPILOT_FLEET_BIN missing + an empty AUTOPILOT_HOME
+ * (builtin), or the FAKE_ROSTER_STUB feed (never the host's real roster or cache).
  */
 
 const test = require('node:test');
@@ -42,6 +44,46 @@ const cfgExcluding = (name, engines) => write(name,
   `${JSON.stringify({ dispatch: { engine_exclude: engines } })}\n`);
 const CLAUDE_NATIVE_EXCLUDED = cfgExcluding('cfg-no-claude-native.json', ['claude-native']);
 const GROK_EXCLUDED = cfgExcluding('cfg-no-grok.json', ['grok']);
+const GROK_CODEX_EXCLUDED = cfgExcluding('cfg-no-grok-codex.json', ['grok', 'codex']);
+const ALL_REVIEWER_EXCLUDED = cfgExcluding('cfg-no-reviewer-seat.json', ['grok', 'codex', 'agy', 'cc-shim']);
+
+// Roster-source pins (fleet 01MAHKD57QE2GQD5DT809D976X round 2): every case runs against a
+// pinned fleet.model-pool source — builtin (no fleet binary, empty cache home) or the
+// FAKE_ROSTER_STUB feed — never the host's real roster or cache.
+const HOME_EMPTY = fs.mkdtempSync(path.join(os.tmpdir(), 'resolve-quota-skip-home-'));
+test.after(() => fs.rmSync(HOME_EMPTY, { recursive: true, force: true }));
+const FLEET_MISSING = path.join(TMP, 'no-such-fleet-bin');
+const FAKE_ROSTER_STUB = write('fleet-stub', `#!/usr/bin/env bash
+cat <<'JSON'
+{"entries":[{"name":"fleet.model-pool","state":"ok","payload":{
+  "schema":"fleet.model-pool/1",
+  "role_pools":{
+    "foreman":{"cloud":[
+      {"runner":"grok","model":"grok-4.7","hint":"first rung"},
+      {"runner":"cursor","model":"grok-4.7-low","hint":"cursor rung"},
+      {"runner":"codex","model":"gpt-6.1-terra","hint":"table default"},
+      {"runner":"claude-native","model":"sonnet","hint":"claude foreman"},
+      {"runner":"claude-native","model":"opus","hint":"claude foreman"},
+      {"runner":"claude-native","model":"haiku","hint":"claude foreman"}],
+     "local":[]},
+    "reviewer":{"cloud":[
+      {"runner":"grok","model":"grok-4.7","hint":"default reviewer"},
+      {"runner":"agy","model":"gemini-helium-low","hint":"agy reviewer"},
+      {"runner":"codex","model":"gpt-6.1-terra","hint":"codex reviewer"},
+      {"runner":"claude-native","model":"sonnet","hint":"claude reviewer"},
+      {"runner":"claude-native","model":"opus","hint":"claude reviewer"},
+      {"runner":"claude-native","model":"haiku","hint":"claude reviewer"}],
+     "local":[
+      {"runner":"cc-shim","model":"glm-5.3-flash","hint":"local GLM reviewer"}]}
+  },
+  "local_engines":[
+    {"id":"glm-review-local","model":"glm-5.3-flash","state":"ok",
+     "dispatch":{"endpoint":"glm_local","base_url":"http://127.0.0.1:8302","rank":1,"roles":["reviewer"]}}
+  ]
+}}]}
+JSON
+`);
+fs.chmodSync(FAKE_ROSTER_STUB, 0o755);
 
 const future = new Date(Date.now() + 86400000).toISOString();
 const past = new Date(Date.now() - 86400000).toISOString();
@@ -50,6 +92,9 @@ const FLEET_GROK_100 = write('fleet-grok-100.json',
   JSON.stringify([{ engine: 'grok', used_7d: 100, reset_at: future }]));
 const CAP_MISSING = path.join(TMP, 'no-such-capability.jsonl');
 const FLEET_CMD_MISSING = path.join(TMP, 'no-such-fleet-cmd');
+const CAP_AGY_EXHAUSTED = write('cap-agy-exhausted.jsonl',
+  `${JSON.stringify({ event_id: 1, runner: 'agy', role: 'reviewer', observed_at: new Date().toISOString(),
+    capability: { quota: { status: 'exhausted', confidence: 'high', ttl_seconds: 3600 } } })}\n`);
 
 const TEMP_ORDER_SONNET = write('temp-order-valid.json', JSON.stringify({
   schema: 1,
@@ -89,10 +134,36 @@ function baseEnv(extra = {}) {
     AUTOPILOT_FLEET_QUOTA_JSON_FILE: '',
     AUTOPILOT_FLEET_QUOTA_CMD: FLEET_CMD_MISSING,
     ENGINE_CAPABILITY_FILE: CAP_MISSING,
+    AUTOPILOT_FLEET_BIN: FLEET_MISSING,
+    AUTOPILOT_HOME: HOME_EMPTY,
     GROK_BIN,
     CURSOR_AGENT_BIN: CURSOR_BIN,
     ...extra,
   };
+}
+
+// Pinned fake-roster feed: the reviewer role carries grok / agy / codex /
+// claude-native x3 / cc-shim (local) and no Qwen3.8-27B-QUASAR-NVFP4 — the
+// review-loop seat is off-roster by construction. Each feed case gets its own
+// AUTOPILOT_HOME: a successful feed read writes the model-pool cache, and the
+// builtin cases must never see a roster cache.
+const FEED_HOMES = [];
+test.after(() => { for (const d of FEED_HOMES) fs.rmSync(d, { recursive: true, force: true }); });
+function feedEnv(extra = {}) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'resolve-quota-skip-feed-'));
+  FEED_HOMES.push(home);
+  return baseEnv({
+    AUTOPILOT_FLEET_BIN: FAKE_ROSTER_STUB,
+    AUTOPILOT_MODEL_POOL_FEED_TIMEOUT_MS: '2000',
+    AUTOPILOT_HOME: home,
+    ...extra,
+  });
+}
+
+function consultPool(args) {
+  return spawnSync(process.execPath,
+    [path.join(ROOT, 'scripts', 'model-pool.js'), 'consult', ...args],
+    { cwd: ROOT, encoding: 'utf8', env: { ...process.env, ...feedEnv({}) } });
 }
 
 function run(args, env) {
@@ -185,4 +256,79 @@ test('an unreadable quota source never blocks the ladder', () => {
   const r = run(['--role', 'foreman'], baseEnv({ AUTOPILOT_FLEET_QUOTA_CMD: FLEET_CMD_MISSING }));
   assert.equal(r.status, 0, r.stderr);
   assert.equal(jsonOut(r).runner, 'grok');
+});
+
+// ── Fleet-roster tests (round 2): the fake roster is pinned via FAKE_ROSTER_STUB ──
+
+test('fake roster: within validity the temp-order Sonnet 5.5 seat consults clean (exit 0)', () => {
+  const r = run(['--role', 'foreman'], feedEnv({ AUTOPILOT_ROLE_ORDER_TEMP_FILE: TEMP_ORDER_SONNET }));
+  assert.equal(r.status, 0, r.stderr);
+  const seat = jsonOut(r);
+  assert.equal(seat.model, 'claude-sonnet-5-5');
+  assert.equal(seat.runner, 'claude-native');
+  assert.equal(seat.effort, 'medium');
+  assert.equal(seat.source, 'temp-order');
+});
+
+test('fake roster: after the until instant the original grok rung is restored', () => {
+  const r = run(['--role', 'foreman'], feedEnv({}));
+  assert.equal(r.status, 0, r.stderr);
+  const seat = jsonOut(r);
+  assert.equal(seat.runner, 'grok');
+  assert.equal(seat.model, 'grok-4.7');
+  assert.equal(seat.source, 'default');
+});
+
+test('fake roster: sonnet-5-5 with runner codex and claude-foo-1 stay refused', () => {
+  assert.equal(consultPool(['--role', 'foreman', '--model', 'claude-sonnet-5-5', '--runner', 'codex']).status, 1);
+  assert.equal(consultPool(['--role', 'foreman', '--model', 'claude-foo-1', '--runner', 'claude-native']).status, 1);
+  assert.equal(consultPool(['--role', 'foreman', '--model', 'claude-sonnet-5-5', '--runner', 'claude-native']).status, 0);
+});
+
+test('fake roster: grok excluded, review-loop seat off-roster → next roster reviewer seat (agy)', () => {
+  const env = feedEnv({});
+  env.AUTOPILOT_CONFIG_FILE = GROK_EXCLUDED;
+  const r = run(['--role', 'reviewer'], env);
+  assert.equal(r.status, 0, r.stderr);
+  const seat = jsonOut(r);
+  assert.equal(seat.model, 'gemini-helium-low');
+  assert.equal(seat.runner, 'agy');
+  assert.equal(seat.source, 'review-pool');
+  assert.match(r.stderr,
+    /原引擎 grok-4\.7（.*）→ review-loop 席 Qwen3\.8-27B-QUASAR-NVFP4 不可用（.*）→ 換成機隊名單 reviewer 席 gemini-helium-low\/agy/);
+});
+
+test('fake roster: exhausted agy and excluded codex are skipped → local cc-shim seat carries its endpoint', () => {
+  const env = feedEnv({ ENGINE_CAPABILITY_FILE: CAP_AGY_EXHAUSTED });
+  env.AUTOPILOT_CONFIG_FILE = GROK_CODEX_EXCLUDED;
+  const r = run(['--role', 'reviewer'], env);
+  assert.equal(r.status, 0, r.stderr);
+  const seat = jsonOut(r);
+  assert.equal(seat.model, 'glm-5.3-flash');
+  assert.equal(seat.runner, 'cc-shim');
+  assert.equal(seat.endpoint, 'glm_local');
+  assert.equal(seat.source, 'review-pool');
+});
+
+test('fake roster: every reviewer seat unusable → exit 3 with the full tried list on stderr', () => {
+  const env = feedEnv({});
+  env.AUTOPILOT_CONFIG_FILE = ALL_REVIEWER_EXCLUDED;
+  const r = run(['--role', 'reviewer'], env);
+  assert.equal(r.status, 3);
+  assert.match(r.stderr, /no fleet-roster reviewer seat usable; tried:/);
+  assert.match(r.stderr, /review-loop 席 Qwen3\.8-27B-QUASAR-NVFP4\/anthropic-compatible: /);
+  assert.match(r.stderr, /grok\/grok-4\.7: 原引擎不可用（/);
+  assert.match(r.stderr, /agy\/gemini-helium-low: 在操作者排除清單上/);
+  assert.match(r.stderr, /codex\/gpt-6\.1-terra: 在操作者排除清單上/);
+  assert.match(r.stderr, /claude-native\/sonnet: claude 家族（reviewer 不走 Claude 家族）/);
+  assert.match(r.stderr, /cc-shim\/glm-5\.3-flash: 在操作者排除清單上/);
+});
+
+test('builtin roster: the review-loop seat is kept unchanged (previous round behaviour)', () => {
+  const env = baseEnv({});
+  env.AUTOPILOT_CONFIG_FILE = GROK_EXCLUDED;
+  const r = run(['--role', 'reviewer'], env);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(jsonOut(r).source, 'review-loop');
+  assert.doesNotMatch(r.stderr, /review-pool/);
 });

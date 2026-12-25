@@ -196,7 +196,7 @@ class Parser {
     const at = this.i;
     if (this.s.startsWith('((', at)) {
       const a = this.arith(at + 2);
-      if (a) return { k: 'arith', subs: a.subs };
+      if (a) return { k: 'arith', subs: a.subs, text: a.text };
     }
     if (this.s[at] === '(') { this.i += 1; return { k: 'sub', list: this.group(')') }; }
     const r = this.reserved();
@@ -226,7 +226,7 @@ class Parser {
       this.blanks();
       if (this.s.startsWith('((', this.i)) {
         const a = this.arith(this.i + 2) || fail('for (( 沒有關');
-        return { k: 'loop', cond: [], subs: a.subs, body: this.body() };
+        return { k: 'loop', cond: [], subs: a.subs, text: a.text, body: this.body() };
       }
       const m = /^[A-Za-z_]\w*/.exec(this.s.slice(this.i, this.i + 200)) || fail('for 少了變數名');
       this.i += m[0].length;
@@ -330,7 +330,8 @@ class Parser {
         if (d === 0) {
           if (inner !== j - 1) return null;
           this.i = j + 1;
-          return { subs: findSubstitutions(this.s.slice(from, inner)).map((t) => parse(t, this.depth)) };
+          const text = this.s.slice(from, inner);
+          return { text, subs: findSubstitutions(text).map((t) => parse(t, this.depth)) };
         }
       }
     }
@@ -427,7 +428,7 @@ class Parser {
     }
     if (s.startsWith('$((', at)) {
       const a = this.arith(at + 3);
-      if (a) return { t: 'arith', subs: a.subs };
+      if (a) return { t: 'arith', subs: a.subs, text: a.text };
     }
     if (s[at + 1] === '(') { this.i = at + 2; return { t: 'sub', q, list: this.nest(() => this.group(')')) }; }
     if (s[at + 1] === '{') return this.brace(q);
@@ -496,6 +497,7 @@ class State {
     this.vars = new Map(); // name -> possible values; a missing name is unknown
     this.cwd = cwd; // possible directories, or null when unknown
     this.errexit = false; // `set -e` is on
+    this.homeChanged = false; // HOME was changed before this point
     this.noErr = false; // inside a condition or a non-last `&&` member, where `set -e` does nothing
     this.params = params; // $0, $1 …
     this.traps = []; // trap bodies set in this shell; shared with its clones
@@ -507,6 +509,7 @@ class State {
     c.errexit = this.errexit;
     c.noErr = this.noErr;
     c.traps = this.traps;
+    c.homeChanged = this.homeChanged;
     return c;
   }
 
@@ -526,7 +529,10 @@ class State {
     if (!names || /\b(?:cd|pushd|popd)\b/.test(text)) this.mark(CWD);
   }
 
-  become(o) { this.vars = o.vars; this.cwd = o.cwd; this.errexit = o.errexit; this.params = o.params; }
+  // A new shell started from this one.
+  child(params = null) { const c = new State(this.cwd, params); c.homeChanged = this.homeChanged; return c; }
+
+  become(o) { this.homeChanged = o.homeChanged; this.vars = o.vars; this.cwd = o.cwd; this.errexit = o.errexit; this.params = o.params; }
 }
 const same = (a, b) => a === b || (!!a && !!b && a.length === b.length && a.every((v, i) => v === b[i]));
 const union = (a, b) => { if (!a || !b) return null; const u = [...new Set([...a, ...b])]; return u.length > 8 ? null : u; };
@@ -541,6 +547,7 @@ function merge(a, b) {
   }
   c.cwd = union(a.cwd, b.cwd);
   c.errexit = a.errexit && b.errexit;
+  c.homeChanged = a.homeChanged || b.homeChanged;
   if (!same(a.params, b.params)) c.params = null;
   return c;
 }
@@ -561,10 +568,12 @@ class Walker {
     this.hits = [];
     this.home = opts.homedir;
     this.homes = opts.homes;
-    // HOME was changed somewhere in this command: ~ and $HOME no longer name the directory the guard knows. The walk
-    // finds that out (touch), and the command is then walked again with it set from the start.
+    // Once HOME is changed, ~ and $HOME no longer name the directory the guard knows. That holds from the change on
+    // (State.homeChanged). In a loop, a function or a trap the order is not certain: `touched` is set, and the command is
+    // walked again with HOME unknown from the start.
     this.homeTouched = !!opts.homeTouched;
     this.touched = false;
+    this.loose = 0; // inside a loop, function or trap
     this.ifsTouched = /(?<![\w${])IFS=/.test(cmd) && !/^[^;&|\n]*\bIFS=\S*\s+read\b/.test(cmd.slice(cmd.search(/(?<![\w${])IFS=/)));
     this.funcs = new Map(); // name -> every body it was given
     this.calls = 0;
@@ -578,7 +587,14 @@ class Walker {
     this.pending = [];
   }
 
-  touch(name) { if (name === 'HOME') this.touched = true; }
+  touch(name, st) {
+    if (name !== 'HOME') return;
+    if (this.loose) this.touched = true;
+    st.homeChanged = true;
+    st.mark('HOME');
+  }
+
+  unordered(fn) { this.loose += 1; try { return fn(); } finally { this.loose -= 1; } }
 
   walk(list, st) {
     this.list(list, st);
@@ -587,14 +603,15 @@ class Walker {
 
   // Judge a trap body with the values it was set under, less whatever changed since.
   atTrap(t) {
-    const was = [this.trap, this.wrap, this.homeTouched];
-    [this.trap, this.wrap, this.homeTouched] = [true, t.wrap, t.homeTouched];
+    const was = [this.trap, this.wrap];
+    [this.trap, this.wrap] = [true, t.wrap];
     const st = t.st.clone();
     st.traps = [];
     if (t.all) st.forget();
     for (const n of t.changed) { if (n === CWD) st.cwd = null; else st.vars.delete(n); }
-    this.script(t.texts, st, t.src);
-    [this.trap, this.wrap, this.homeTouched] = was;
+    if (t.changed.has('HOME')) st.homeChanged = true;
+    this.unordered(() => this.script(t.texts, st, t.src));
+    [this.trap, this.wrap] = was;
   }
 
   wrapped(fn) { this.wrap += 1; try { return fn(); } finally { this.wrap -= 1; } }
@@ -621,9 +638,9 @@ class Walker {
       } else if (p.t === 'array') {
         for (const x of p.words) this.word(x, st);
         add([U]);
-      } else if (p.t === 'arith') { this.subs(p.subs, st); add(['0']); }
+      } else if (p.t === 'arith') { this.subs(p.subs, st); this.arithmetic(p.text, st); add(['0']); }
       else if (p.t === 'proc') { this.list(p.list, st.clone()); add(['/dev/fd/0']); }
-      else if (p.t === 'param') { this.subs(p.subs, st); if (p.sets) { this.touch(p.sets); st.drop(p.sets); } add([U]); }
+      else if (p.t === 'param') { this.subs(p.subs, st); if (p.sets) { this.touch(p.sets, st); st.drop(p.sets); } add([U]); }
       else if (p.t === 'sub') {
         this.list(p.list, st.clone());
         add([this.isMktemp(p.list) ? M : U]);
@@ -641,11 +658,13 @@ class Walker {
       }
       first = false;
     }
-    return fields.map((alts) => ({ raw: w.raw, alts: alts.flatMap((v) => (assign ? [v] : expandBraces(v))).map((v) => this.tilde(v)) }));
+    return fields.map((alts) => ({ raw: w.raw, alts: alts.flatMap((v) => (assign ? [v] : expandBraces(v))).map((v) => this.tilde(v, st)) }));
   }
 
-  tilde(v) {
-    return v.replace(/^((?:[A-Za-z_]\w*=)?)\uE006([^/]*)/, (_, pre, name) => pre + (name || this.homeTouched ? T : this.home))
+  homeUnknown(st) { return this.homeTouched || st.homeChanged; }
+
+  tilde(v, st) {
+    return v.replace(/^((?:[A-Za-z_]\w*=)?)\uE006([^/]*)/, (_, pre, name) => pre + (name || this.homeUnknown(st) ? T : this.home))
       .replace(/\uE006/g, '~');
   }
 
@@ -653,7 +672,7 @@ class Walker {
     const n = p.name;
     let v;
     if (/^[#?$]$/.test(n)) return ['0'];
-    if (n === 'HOME' && this.homeTouched) return [T]; // whatever value it was given
+    if (n === 'HOME' && this.homeUnknown(st)) return [T]; // whatever value it was given
     if (st.vars.has(n)) v = st.vars.get(n).map((x) => (x === '' ? U : x));
     else if (/^\d$/.test(n) && st.params) v = st.params[Number(n)] || [U];
     else if (n === '*' && st.params && st.params.length > 1 && st.params.every((a) => a.length === 1)) v = [st.params.slice(1).map((a) => a[0]).join(' ')];
@@ -665,6 +684,17 @@ class Walker {
     // ${X:?} stops on an empty value, so what is left is not empty. The variable is still refused when this command
     // gives it a home or root value somewhere.
     return v.map((x) => (x !== U && x !== M ? x : this.homeValued.has(n) ? T : G));
+  }
+
+  // Names an arithmetic expression assigns (X=1, X+=1, X++) hold a value this guard does not work out.
+  arithmetic(text, st) {
+    if (!text) return;
+    const known = text.replace(/\$\{?(\w+)\}?/g, (_, n) => { const v = st.vars.get(n); return v && v.length === 1 && /^\w+$/.test(v[0]) ? v[0] : '\uE010'; });
+    if (/\uE010\s*(?:\+\+|--|(?:[-+*/%&|^]|<<|>>)?=(?!=))/.test(known)) st.forget(); // assigns a name it takes from another value
+    for (const m of known.matchAll(/(?:\+\+|--)\s*([A-Za-z_]\w*)|([A-Za-z_]\w*)(?:\[[^\]]*\])?\s*(?:\+\+|--|(?:[-+*/%&|^]|<<|>>)?=(?!=))/g)) {
+      this.touch(m[1] || m[2], st);
+      st.set(m[1] || m[2], [U]);
+    }
   }
 
   subs(lists, st) { for (const l of lists) this.list(l, st.clone()); }
@@ -761,12 +791,13 @@ class Walker {
       const bodies = this.funcs.get(name) || [];
       if (!bodies.includes(c.body)) { this.funcs.set(name, [...bodies, c.body]); this.funcText += `\n${c.src}`; }
       const inner = new State(null);
+      inner.homeChanged = st.homeChanged;
       inner.noErr = true;
-      this.command(c.body, inner, null);
+      this.unordered(() => this.command(c.body, inner, null));
       return null;
     }
     this.redirect(c.redirs, st);
-    if (c.k === 'arith') this.subs(c.subs, st);
+    if (c.k === 'arith') { this.subs(c.subs, st); this.arithmetic(c.text, st); }
     else if (c.k === 'sub') this.list(c.list, st.clone());
     else if (c.k === 'group') this.list(c.list, st);
     else if (c.k === 'if') {
@@ -798,7 +829,7 @@ class Walker {
     if (SOURCES.test(c.src)) st.forget();
     else if (this.funcs.size) st.forget(this.funcText);
     for (const m of c.src.matchAll(BARE_NAMES)) st.drop(m[0]);
-    if (c.name) this.touch(c.name);
+    if (c.name) this.unordered(() => this.touch(c.name, st));
     if (/\b(?:cd|pushd|popd)\b/.test(c.src)) { st.cwd = null; st.mark(CWD); }
     if (/\bset\b/.test(c.src)) { st.errexit = false; st.params = null; }
     if (/\bshift\b/.test(c.src)) st.params = null;
@@ -807,19 +838,20 @@ class Walker {
       run.set(c.name, values.length > MAX_ALTS ? [U] : values);
       if (values.some((v) => this.isHome(v, st))) this.homeValued.add(c.name);
     }
-    this.wrapped(() => {
+    if (c.text) this.unordered(() => this.arithmetic(c.text, run));
+    this.wrapped(() => this.unordered(() => {
       run.noErr = true;
       this.list(c.cond, run);
       run.noErr = st.noErr;
       this.list(c.body, run);
-    });
+    }));
     st.become(merge(st, run));
   }
 
   isHome(v, st) { return v !== '' && !!(this.judge(v, st.cwd) || {}).home; }
 
   assign(name, sub, plus, vals, st) {
-    this.touch(name);
+    this.touch(name, st);
     let v = vals;
     if (sub) v = [U];
     else if (plus) v = (st.vars.get(name) || [U]).flatMap((a) => vals.map((b) => a + b));
@@ -839,7 +871,7 @@ class Walker {
       const m = lead.t === 'lit' && !lead.q && ASSIGN.exec(lead.v);
       if (!m) break;
       const parts = [...(lead.v.length > m[0].length ? [{ t: 'lit', v: lead.v.slice(m[0].length) }] : []), ...c.words[k].parts.slice(1)];
-      this.touch(m[1]); // also as a prefix of one command
+      this.touch(m[1], st); // also as a prefix of one command
       sets.push({ m, parts, vals: parts.length ? this.word({ parts, raw: c.words[k].raw }, st, true)[0].alts : [''] });
     }
     if (k === c.words.length) {
@@ -866,14 +898,14 @@ class Walker {
     const pos = commandPosition('', { words: strs, retain: RETAIN, decode: true });
     if (!pos.head) return null;
     const at = words.length - pos.rest.length - 1;
-    if (strs.slice(0, at).some((a) => /^HOME\+?=/.test(a))) this.touch('HOME'); // sudo HOME=…, or split by env -S
+    if (strs.slice(0, at).some((a) => /^HOME\+?=/.test(a))) this.touch('HOME', st); // sudo HOME=…, or split by env -S
     const base = path.posix.basename(pos.head);
     if (base === 'busybox') return this.unwrap(words.slice(at + 1), st, depth + 1);
     if (base !== 'env') return { base, head: pos.head, field: words[at], args: words.slice(at + 1), strs: strs.slice(at + 1) };
     for (let i = at + 1; i < words.length; i += 1) {
       const a = strs[i];
       if (a === '-C' || a.startsWith('--chdir')) st.cwd = null;
-      if (/^HOME\+?=/.test(a)) this.touch('HOME');
+      if (/^HOME\+?=/.test(a)) this.touch('HOME', st);
       // env -i / -u HOME: gone for the command env starts, unchanged for the rest
       if (/^-(?:[a-z0]*i[a-z0]*)?$|^--ignore-e|^(?:-u|--unset=)HOME$/.test(a) || (/^(?:-[a-z0]*u|--unset)$/.test(a) && strs[i + 1] === 'HOME')) st.homeGone = true;
       if (/^-[i0v]+u$/.test(a) || a === '-u' || a === '--unset' || a === '-C' || a === '--chdir') { i += 1; continue; }
@@ -892,17 +924,15 @@ class Walker {
     const u = this.unwrap(words, own);
     if (!u) return null;
     const { base, args, strs } = u;
+    if (own.homeChanged && !st.homeChanged) this.touch('HOME', st); // env HOME=…
     if (own.cwd !== st.cwd || own.homeGone) { // env -C, env -i: only this command is affected
-      const was = this.homeTouched;
-      this.homeTouched = was || !!own.homeGone;
+      if (own.homeGone) own.homeChanged = true;
       own.homeGone = false;
-      const r = this.run([u.field, ...args], own, stdin, src);
-      this.homeTouched = was;
-      return r;
+      return this.run([u.field, ...args], own, stdin, src);
     }
     // `command f`, `sudo f` and the like do not reach a function.
     if (this.funcs.has(u.head) && (u.field === words[0] || strs.length === words.length - 2 && words[0].raw === 'time')) { this.call(u.head, args, st, stdin); return null; }
-    if (this.files.has(scriptKey(u.head))) return this.script(this.files.get(scriptKey(u.head)), new State(st.cwd, [[u.head], ...args.map((f) => f.alts)]), src);
+    if (this.files.has(scriptKey(u.head))) return this.script(this.files.get(scriptKey(u.head)), st.child([[u.head], ...args.map((f) => f.alts)]), src);
     if (base === 'rm') return this.rm(args, st, src, false);
     if (/[\uE010-\uE015]/.test(u.head)) { // the command name is not known: judge it as the delete its flags fit
       if (strs.some((a) => /^-(?:delete|exec|execdir|ok|okdir)$/.test(a))) return this.find(args, strs, st, src);
@@ -925,7 +955,7 @@ class Walker {
     if (base === 'find') return this.find(args, strs, st, src);
     if (INTERPRETER.test(base)) {
       const at = strs.findIndex((a) => /^-[a-zA-Z]*[ce]$/.test(a));
-      if (at >= 0) for (const m of (strs[at + 1] || '').matchAll(SHELL_CALL)) this.script([m[1] !== undefined ? m[1] : m[2]], new State(st.cwd), src);
+      if (at >= 0) for (const m of (strs[at + 1] || '').matchAll(SHELL_CALL)) this.script([m[1] !== undefined ? m[1] : m[2]], st.child(), src);
       return null;
     }
     return this.builtin(base, args, strs, st, stdin, src);
@@ -945,7 +975,7 @@ class Walker {
       inner.params = [[name], ...args.map((f) => f.alts)];
       inner.traps = [];
       inner.noErr = true;
-      this.command(body, inner, stdin);
+      this.unordered(() => this.command(body, inner, stdin));
     }
     this.callDepth -= 1;
     st.forget(this.funcText);
@@ -957,7 +987,7 @@ class Walker {
       st.mark(CWD);
       const to = args.filter((f, i) => !/^-[LPe@]+$|^--$/.test(strs[i]));
       if (base === 'popd' || (base === 'pushd' && !to.length)) st.cwd = null;
-      else if (!to.length) st.cwd = this.homeTouched ? null : [this.home];
+      else if (!to.length) st.cwd = this.homeUnknown(st) ? null : [this.home];
       else if (to[0].alts.some((v) => unknown(v) || v === '-' || /[\uE000-\uE002]/.test(v))) st.cwd = null;
       else {
         const next = [];
@@ -975,8 +1005,8 @@ class Walker {
     }
     if (['export', 'declare', 'typeset', 'local', 'readonly'].includes(base)) {
       const ref = strs.some((a) => /^-[a-zA-Z]*n/.test(a));
-      if (strs.includes('HOME') && (ref || !/^(?:export|readonly)$/.test(base))) this.touch('HOME'); // a new empty one, or not exported
-      if (ref && strs.some((a) => /=HOME$/.test(a))) this.touch('HOME'); // a second name for it
+      if (strs.includes('HOME') && (ref || !/^(?:export|readonly)$/.test(base))) this.touch('HOME', st); // a new empty one, or not exported
+      if (ref && strs.some((a) => /=HOME$/.test(a))) this.touch('HOME', st); // a second name for it
       if (ref && base !== 'export') { st.forget(); return null; }
       for (const f of args) {
         const m = ASSIGN.exec(toText(f.alts[0]));
@@ -985,8 +1015,9 @@ class Walker {
       }
       return null;
     }
-    if (['unset', 'read', 'mapfile', 'readarray', 'getopts', 'let'].includes(base) || (base === 'printf' && /^-v/.test(strs[0] || ''))) {
-      if (args.some((f) => f.alts.some((v) => /^(?:-[a-zA-Z]+)?HOME(?:\[.*|[-+*/%]?=.*)?$/s.test(toText(v))))) this.touch('HOME');
+    if (base === 'let') { for (const f of args) for (const v of f.alts) this.arithmetic(toText(v), st); return null; }
+    if (['unset', 'read', 'mapfile', 'readarray', 'getopts'].includes(base) || (base === 'printf' && /^-v/.test(strs[0] || ''))) {
+      if (args.some((f) => f.alts.some((v) => /^(?:-[a-zA-Z]+)?HOME(?:\[.*|[-+*/%]?=.*)?$/s.test(toText(v))))) this.touch('HOME', st);
       for (const a of strs) for (const m of a.replace(/^-v/, '').matchAll(/[A-Za-z_]\w*/g)) st.drop(m[0]);
       if (strs.some(unknown)) st.forget();
       return null;
@@ -1005,7 +1036,7 @@ class Walker {
     if (base === 'trap') { // runs later, often at exit
       const a = strs[0] === '--' ? args.slice(1) : args;
       if (a.length < 2) return null;
-      const t = { texts: a[0].alts, st: st.clone(), src, wrap: this.wrap, homeTouched: this.homeTouched, changed: new Set(), all: false };
+      const t = { texts: a[0].alts, st: st.clone(), src, wrap: this.wrap, changed: new Set(), all: false };
       this.atTrap(t);
       st.traps.push(t);
       this.pending.push(t);
@@ -1066,17 +1097,17 @@ class Walker {
     }
     if (body >= 0) {
       if (!args[body]) return null;
-      return this.wrapped(() => this.script(args[body].alts, new State(st.cwd, args.slice(body + 1).length ? args.slice(body + 1).map((f) => f.alts) : [[U]]), src));
+      return this.wrapped(() => this.script(args[body].alts, st.child(args.slice(body + 1).length ? args.slice(body + 1).map((f) => f.alts) : [[U]]), src));
     }
     if (args[i] && !strs.slice(0, i).includes('-s')) {
       const key = scriptKey(args[i].alts[0]);
       if (!this.files.has(key)) return null;
-      return this.wrapped(() => this.script(this.files.get(key), new State(st.cwd, args.slice(i).map((f) => f.alts)), src));
+      return this.wrapped(() => this.script(this.files.get(key), st.child(args.slice(i).map((f) => f.alts)), src));
     }
     if (!stdin) return null;
     const text = stdin.file ? this.files.get(scriptKey(stdin.file[0])) : stdin.text;
     if (!text && !stdin.mentions) return null;
-    return this.wrapped(() => this.script(text || null, new State(st.cwd), stdin.mentions && !text ? 'rm' : src));
+    return this.wrapped(() => this.script(text || null, st.child(), stdin.mentions && !text ? 'rm' : src));
   }
 
   xargs(base, args, strs, st, stdin, src) {

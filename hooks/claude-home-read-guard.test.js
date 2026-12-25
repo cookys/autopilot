@@ -4555,3 +4555,53 @@ test('01MAKJRRJ4GY3V1K0XDS49SZ5S 誤擋二: a file that is only added, edited or
   allowed(run('{ bin/tool; }', mutant('(groupedNonExec(segment, defs) &&', '(true &&')));
   allowed(run('cd bin; x=$(A=1 ./tool | cut -c1-16)', mutant("  const m = CAPTURED_DIGEST_RE.exec(segment);\n  return Boolean(m) && !(defs && defs.has(m[1]));", '  return true;')));
 });
+
+// 誤擋四：case 的樣式在 | 切開後，前面的樣式看起來像要執行的程式。樣式不執行，不掃它的內文。
+test('01MAKJRRJ4GY3V1K0XDS49SZ5S 誤擋四: a file named by a case pattern is not scanned as a program', () => {
+  const dir = fs.mkdtempSync(path.join(temp, 'case-pattern-'));
+  const X = path.join(operator, '.claude', 'settings.json');
+  for (const d of ['bin', 'docs']) fs.mkdirSync(path.join(dir, d));
+  fs.writeFileSync(path.join(dir, 'bin', 'tool'), `#!/bin/bash\ncat '${X}'\n`);
+  fs.writeFileSync(path.join(dir, 'docs', 'a.md'), `run: echo x > '${X}'\n`);
+  const run = (command, guard) => call('Bash', { command }, {}, dir, guard);
+  const pass = [
+    'case "$f" in\n  # note\n  docs/z.json) n=1 ;;\n  docs/a.md|docs/b/*) n=2 ;;\n  *) n=3 ;;\nesac',
+    'case $f in\n  docs/a.md|bin/tool|docs/b/*) n=2 ;;\nesac',
+    'for f in x y; do\n  case "$f" in\n    lib/*) ;;\n\n    docs/z.md | docs/a.md | docs/c.md) n=1 ;;\n  esac\ndone',
+  ];
+  fs.writeFileSync(path.join(dir, 'bin', 'gate.sh'), `#!/usr/bin/env bash\n${pass[0]}\n`);
+  pass.push('bash bin/gate.sh --list', 'bin/gate.sh > out.log');
+  const block = [
+    'docs/a.md|cat',
+    'case $f in\n  docs/a.md|docs/b/*)\n    bin/tool|cat ;;\nesac',
+    'case $f in\n  x) n=1 ;;\nesac\nbin/tool|cat',
+    '(case $f in\n  x) n=1 ;;\nesac\nbin/tool|cat)',
+    '(echo a\nbin/tool|cat)',
+    "(echo ';;'\nbin/tool|cat)",
+    '(echo a \\;;\nbin/tool|cat)',
+    '(#;;\nbin/tool|cat)',
+    '(# x;case a in\nbin/tool|cat)',
+    "(cat <<''\n;;\n\nbin/tool|cat)",
+    "(cat <<';;'\nx\n;;\nbin/tool|cat)",
+    "(cat <<'case a in'\nx\ncase a in\nbin/tool|cat)",
+    '(cat <<E\n;;\nE\nbin/tool|cat)',
+  ];
+  for (const command of pass) allowed(run(command));
+  for (const command of block) denied(run(command));
+  // 負控制：拿掉修正，誤擋回來；拿掉位置條件或 heredoc 條件，真的執行的放過去。
+  const Module = require('node:module');
+  const file = path.join(__dirname, 'claude-home-read-guard.js');
+  const src = fs.readFileSync(file, 'utf8');
+  const mutant = (from, to) => {
+    assert.equal(src.split(from).length, 2, from);
+    const m = new Module(file, module);
+    m.filename = file;
+    m.paths = module.paths;
+    m._compile(src.replace(from, () => to), file);
+    return m.exports.handle;
+  };
+  const off = mutant('casePatterns.has(si) ||', '');
+  for (const command of pass) denied(run(command, off));
+  allowed(run('(echo a\nbin/tool|cat)', mutant('if (!parts[i].armStart && !(head', 'if (false && !(head')));
+  allowed(run("(cat <<''\n;;\n\nbin/tool|cat)", mutant('if (odd) return new Set();', '')));
+});

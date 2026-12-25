@@ -54,6 +54,8 @@ function splitCommands(src) {
 // one's output); a bare `;` or newline does not — `cat a; ls b` leaves ls's stdout on the terminal.
 function splitCommandsWithSeps(src) {
   const out = []; let cur = ''; let quote = ''; let escaped = false;
+  // armStart: this item directly follows an unquoted `;;` (see casePatternItems).
+  let armStart = false; let lastSemi = -2;
   for (let i = 0; i < src.length; i++) {
     const c = src[i];
     if (escaped) { cur += c; escaped = false; continue; }
@@ -64,15 +66,42 @@ function splitCommandsWithSeps(src) {
     if (c === "'" || c === '"') { quote = c; cur += c; continue; }
     if ((c === '|' && cur.endsWith('>')) || (c === '&' && (cur.endsWith('>') || src[i + 1] === '>'))) { cur += c; continue; }
     if (c === ';' || c === '\n' || c === '|' || c === '&') {
-      if (cur.trim()) out.push({ text: cur.trim(), sep: c });
+      if (cur.trim()) { out.push({ text: cur.trim(), sep: c, armStart, end: i }); armStart = false; }
+      else if (c === ';' && lastSemi === i - 1) armStart = !src.slice(src.lastIndexOf('\n', i) + 1, i).includes('#');
+      if (c === ';') lastSemi = i;
       cur = '';
       if ((c === '|' || c === '&') && src[i + 1] === c) i++;
       continue;
     }
     cur += c;
   }
-  if (cur.trim()) out.push({ text: cur.trim(), sep: '' });
+  if (cur.trim()) out.push({ text: cur.trim(), sep: '', armStart, end: src.length });
   return out;
+}
+// 01MAKJRRJ4GY3V1K0XDS49SZ5S 誤擋四：case 的樣式 `docs/a.md|docs/b/*) …` 在 | 切開，docs/a.md 看起來像
+// 要執行的程式。回傳確定是樣式的那幾段（索引）。只認得出位置的：緊接在 ;; 或 `case 詞 in` 之後，一路用 |
+// 接到 `樣式)`，每個樣式都是沒有引號、替換與空白的一個詞。那一行前面有 #（可能是註解），或 heredoc 的收尾字
+// 不是一般識別字（;; 可能是內文或收尾行）時看不準，不算。
+const CASE_HEAD_RE = /^(?:(?:then|do|else)\s+)?case\s+(?:"[^"\n]*"|'[^'\n]*'|[^\s'"]+)\s+in$/;
+const CASE_PATTERN_RE = /^[^\s'"`$()<>\\;&|{}#]+$/;
+const ODD_HEREDOC_RE = /(?<!<)<<(?!<)(?!-?[ \t]*(['"]?)[A-Za-z_][A-Za-z0-9_]*\1(?:[\s;|&)<>]|$))/;
+function casePatternItems(src, parts) {
+  const items = new Set();
+  let odd = null;
+  for (let i = 0; i < parts.length; i++) {
+    if (parts[i].sep !== '|' || !CASE_PATTERN_RE.test(parts[i].text)) continue;
+    const head = parts[i - 1];
+    if (!parts[i].armStart && !(head && head.sep === '\n' && CASE_HEAD_RE.test(head.text)
+      && !src.slice(src.lastIndexOf('\n', head.end - 1) + 1, head.end).includes('#'))) continue;
+    let j = i;
+    while (j < parts.length && parts[j].sep === '|' && CASE_PATTERN_RE.test(parts[j].text)) j++;
+    const close = j < parts.length ? parts[j].text.indexOf(')') : -1;
+    if (close <= 0 || !CASE_PATTERN_RE.test(parts[j].text.slice(0, close))) continue;
+    if (odd === null) odd = ODD_HEREDOC_RE.test(src);
+    if (odd) return new Set();
+    for (; i < j; i++) items.add(i);
+  }
+  return items;
 }
 function words(src) {
   const out = []; let cur = ''; let q = ''; let escaped = false;
@@ -3039,6 +3068,7 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
   const homes = protectedHomes(); let cwd = payload.cwd || process.cwd(); let entered = null;
   const parts = splitCommandsWithSeps(command);
   const segments = parts.map((p) => p.text);
+  const casePatterns = casePatternItems(command, parts);
   // Composition is a property of ONE command, not of the whole text (01MA2PNGPK87CS0JBGD2CXVKJ3). Testing the
   // joined text marked every segment composed as soon as any OTHER command on the line had a pipe or a
   // `$(...)`: a shell script full of unrelated pipelines (hangar train-cleanup.sh has 76) made its own
@@ -3172,7 +3202,7 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
     // A script file that runs: scan its content (first 256 KB) with the same rules; an unreadable path is not blocked here.
     let skipBodyScan = false;
     if (depth < 3) {
-      const script = capturedDigest(segment, callDefs) && !targetDecision(parsed.raw, here) ? null : scriptOperand(cmd, parsed.raw, ws.slice(1));
+      const script = casePatterns.has(si) || (capturedDigest(segment, callDefs) && !targetDecision(parsed.raw, here)) ? null : scriptOperand(cmd, parsed.raw, ws.slice(1));
       const scriptPath = script ? expand(script, cwd) : null;
       // Registered hangar bin tool: do not scan the script body. A direct read on this command line is judged above and in other segments.
       if (scriptPath && hangarBinSeatTool(scriptPath)) continue;

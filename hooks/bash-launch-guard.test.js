@@ -1963,6 +1963,24 @@ const PICKED_DENIED = [
   "git ls-files | grep -E '(key|pem)+$' | xargs cat",
   "find . -regex '.*\\(key\\)+' -exec cat {} \\;",
   "git ls-files | grep -E '(.*/)?api_key(\\.txt)?$' | xargs cat",
+  "git ls-files | grep key | grep '\\.ts' | xargs cat",
+  "git ls-files | grep key | grep -E '\\.(ts|js)' | xargs cat",
+  "git ls-files | grep -i token | grep -F .ts | xargs cat",
+  "git ls-files | grep key | grep '.ts$' | xargs cat",
+  "git ls-files | grep key | grep '\\.ts\\$' | xargs cat",
+  "git ls-files | grep 'key.*\\.ts' | xargs cat",
+  "git ls-files | grep 'key.*\\.ts$' | xargs cat",
+  "git ls-files | grep key | grep -E 'foo|\\.ts$' | xargs cat",
+  "find . -name '*key*' -name '*.ts*' -exec cat {} \\;",
+  "git ls-files | grep key | awk '/\\.ts/' | xargs cat",
+  "git ls-files | awk '/key/ || /\\.ts$/' | xargs cat",
+  "git ls-files | grep key | awk '/\\.ts$/{next} 1' | xargs cat",
+  "git ls-files | grep key | sed -n '/\\.ts/p' | xargs cat",
+  "git ls-files | grep key | sed '/\\.ts$/d' | xargs cat",
+  "git ls-files | sed -n '/key/p' | xargs cat",
+  "fd 'key.*\\.ts' | xargs cat",
+  "fd -t f key | xargs cat",
+  "find . -regex '.*key.*\\.ts.*' | xargs cat",
 ];
 const PICKED_ALLOWED = [
   "git ls-files | grep -i key",
@@ -2043,6 +2061,23 @@ const PICKED_ALLOWED = [
   "git ls-files '*?*?*?*?*?*?*?*?*?*?*?*?*?*?*?*?*X' | xargs cat",
   "git ls-files | awk '/(.*)(.*)(.*)(.*)(.*)(.*)(.*)(.*)(.*)(.*)(.*)(.*)(.*)(.*)(.*)(.*)X/' | xargs cat",
   "fd '(a+)+$' | xargs cat",
+  "git ls-files | grep key | grep '\\.ts$' | xargs cat",
+  "git ls-files | grep key | grep -E '\\.(ts|js)$' | xargs cat",
+  "git ls-files | grep key | grep '\\.\\(ts\\|js\\)$' | xargs cat",
+  "git ls-files | grep '\\.ts' | xargs cat",
+  "git ls-files | grep src/ | grep -E '\\.(ts|js)' | xargs head -20",
+  "git ls-files '*.ts' | grep key | xargs cat",
+  "find . -name '*.ts' | grep key | xargs cat",
+  "rg --files -g '*.ts' | grep '\\.ts$' | xargs head -3",
+  "find . -name '*key*' -name '*.ts' -exec cat {} \\;",
+  "git ls-files | grep key | awk '/\\.ts$/' | xargs cat",
+  "git ls-files | awk '/key/ && /\\.ts$/ {print}' | xargs cat",
+  "git ls-files | grep key | sed -n '/\\.ts$/p' | xargs cat",
+  "git ls-files | sed '/key/d' | xargs cat",
+  "fd 'key.*\\.ts$' | xargs cat",
+  "fd -e ts key | xargs cat",
+  "find . -regex '.*key.*\\.ts' | xargs cat",
+  "find . -regex '.*key.*\\.\\(ts\\|js\\)' | xargs cat",
 ];
 // No name filter at all: not ruled on, so the verdict stays what it was.
 const PICKED_UNRULED = [
@@ -2096,6 +2131,8 @@ test('picked by name negative control: a rules copy without the check lets the p
       "git ls-files \\\n  | grep -i key \\\n  | xargs cat",
       "x=$(git ls-files |\n grep -i key |\n xargs cat)",
       "git ls-files | grep -E '(key|pem)+$' | xargs cat",
+      "git ls-files | grep 'key.*\\.ts' | xargs cat",
+      "git ls-files | grep 'key.*\\.ts$' | xargs cat",
     ]);
   } finally { fs.rmSync(copy, { force: true }); }
 });

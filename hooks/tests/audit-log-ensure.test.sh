@@ -100,7 +100,7 @@ wait_writer
 eq "yes" "$([ -n "$W_PID" ] && echo yes || echo no)" "PostToolUse on an onboarded repo with no watcher starts one (envelope with writer.pid)"
 FIRST_PID="$W_PID"
 eq "1" "$(count_watchers)" "exactly one watcher"
-eq "yes" "$([ -e "$FAKE_HOME/.claude/bash-commands.log" ] && echo yes || echo no)" "audit-log writes no bash-commands.log (audit trail removed 2026-12-25)"
+eq "no" "$([ -e "$FAKE_HOME/.claude/bash-commands.log" ] && echo yes || echo no)" "audit-log writes no bash-commands.log (audit trail removed 2026-12-25)"
 
 # --- 2. negative control: watcher alive -> no spawn, no git -----------------------------------------------------
 rm -rf "$LIVE/autostart/ale-sess.ensure"

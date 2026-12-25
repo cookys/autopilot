@@ -2,7 +2,7 @@
 /**
  * post-tool-chain-lib — run several PostToolUse observers in ONE node process (BL-0241, guard-port Phase 1).
  *
- * Registered in hooks/hooks.json (Phase 2) with argv intent-capture audit-log; reload-watch and failure-escalation stay separate registrations. Plan:
+ * Registered in hooks/hooks.json (Phase 2) with argv audit-log; reload-watch and failure-escalation stay separate registrations. Plan:
  * project/plans/2026-10-23-guard-port.md, Design A.
  *
  * Contract (plan § 2.5 and Design A chain contract):
@@ -902,6 +902,6 @@ async function runParallel({ stdin, members, event = 'PostToolUse', note = () =>
 }
 
 module.exports = {
-  MEMBERS, runChain, readStdin, capture, MemberExit, exitStatus,
+  MEMBERS, TOMBSTONED_MEMBERS, runChain, readStdin, capture, MemberExit, exitStatus,
   writeAll, openProgress, FOLDED_MEMBERS, PARALLEL_MEMBERS, PARALLEL_SPEC, PRE_MEMBERS, PRE_SPEC, PRE_BASH_NEEDS, preBashSkip, mergeResults, runParallel
 };

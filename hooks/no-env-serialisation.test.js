@@ -48,7 +48,7 @@ const WHITELIST = {
   'hooks/dirty-protected-paths.js': 1,
   'hooks/dispatch-model-guard.js': 6,
   'hooks/failure-escalation.js': 1,
-  'hooks/intent-capture.js': 2,
+  'hooks/intent-capture.js': 0,
   'hooks/lib/ask-guard.js': 2,
   'hooks/lib/owner-question-rules.js': 3,
   'hooks/lib/pm-resume.js': 1,

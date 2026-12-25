@@ -4103,7 +4103,7 @@ NODE
     "$run_id_json" "$usage_json" "$num_turns_json" "$wall_json" "$duplex_json" \
     "$provider_session_json" "$provider_reused_json" "$worktree_reused_json" "$retention_lease_json" \
     "$strict_fields" "$campaign_fields" "$strict_boundary_fields" "$boundary_reject_fields$secret_reject_fields$scope_reject_fields$boundary_warning_fields" "$identity_fields" \
-    "$provider_error_fields" "$timeout_fields" ", \"error_category\": $error_category_json$agent_last_suffix$no_op_kind_suffix" "$unavail_reason_fields" "$effort_fields$role_kit_fields" "$probe_fields" "$sandbox_fields$fell_back_fields" "$tip_verify_fields" "${per_request_tokens_fields}${repo_root_branch_fields}${closeout_fields}${preflight_fields}${cred_source_fields}" "$gate_bins_fields$resume_fields, \"sparse_excluded_dirs\": ${SPARSE_EXCLUDED_JSON:-[]}, \"worktree_collapsed\": ${worktree_collapsed_json}, \"worktree_collapse_reason\": ${worktree_collapse_reason_json}, \"worktree_collapse_dirty_saved\": ${worktree_collapse_dirty_saved_json}")"
+    "$provider_error_fields" "$timeout_fields" ", \"error_category\": $error_category_json$agent_last_suffix$no_op_kind_suffix" "$unavail_reason_fields" "$effort_fields$role_kit_fields" "$probe_fields" "$sandbox_fields$fell_back_fields" "$tip_verify_fields" "${per_request_tokens_fields}${repo_root_branch_fields}${closeout_fields}${preflight_fields}${cred_source_fields}${SCRATCH_SKIP_FIELDS:-}" "$gate_bins_fields$resume_fields, \"sparse_excluded_dirs\": ${SPARSE_EXCLUDED_JSON:-[]}, \"worktree_collapsed\": ${worktree_collapsed_json}, \"worktree_collapse_reason\": ${worktree_collapse_reason_json}, \"worktree_collapse_dirty_saved\": ${worktree_collapse_dirty_saved_json}")"
   printf '%s\n' "$_emit_json"
   # Lane end line (plan 2026-12-19 P1): name the sandbox outbox when this dispatch made one, so
   # the main line knows where the worker's readback waits. stderr only; never part of the JSON.
@@ -19082,6 +19082,159 @@ _sparse_staged_deletion_dir() {
   return 0
 }
 
+# --- untracked scratch/cache/large skip (fleet 01MAKQK7M6B8X0KF897WM3HM6Q) ---
+# The wrapper commit must not sweep the worker's throwaway residue into history (a Rust
+# toolchain under a scratch dir once grew a target repo by ~6 GB, unrecoverable from
+# history). Three kinds of NOT-YET-TRACKED paths stay out of the wrapper `git add -A`:
+#   a. any directory named `.*-scratch` (any level),
+#   b. any directory directly holding a CACHEDIR.TAG (cargo's cache marker),
+#   c. any single file over 20 MiB (lifted for paths the brief's SCOPE line names).
+# Skipped paths are left in place, never deleted, and tracked files under them still
+# commit as usual (add -u runs unfiltered; the add -A sweep carries the exclusions).
+# SCRATCH_SKIP_ARGS is computed ONCE per run and shared by every "is the worktree clean"
+# check that feeds the wrapper commit, so a tree holding only skip items classifies
+# exactly like a clean tree; the result JSON gains `skipped_untracked` (max 20 entries)
+# only when something was actually skipped. Status/exit never change because of this.
+SCRATCH_SKIP_ARGS=()   # git pathspec args: ':(exclude,literal)<path>' per skipped dir/file
+SCRATCH_SKIP_FIELDS="" # ', "skipped_untracked": [...]' — empty when nothing was skipped
+SCRATCH_SKIPS_COMPUTED=0
+compute_scratch_skips() {
+  [ "${SCRATCH_SKIPS_COMPUTED:-0}" -eq 0 ] || return 0
+  SCRATCH_SKIPS_COMPUTED=1
+  SCRATCH_SKIP_ARGS=()
+  SCRATCH_SKIP_FIELDS=""
+  [ -n "${WT:-}" ] && [ -d "$WT" ] || return 0
+  local -A _untracked=() _dir_checked=() _dir_cached=() _excl=() _bytes=()
+  local -a _scope_paths=()
+  local _p _comp _rest _cur _dir _hit _reason _rec _sz _in_scope _sp _scope_resolved=0 _scope_csv
+  # The exact set `git add -A` would stage (untracked, non-ignored), NUL-separated — the
+  # junk excludesFile _wt_git injects applies here too, same as to the add.
+  while IFS= read -r -d '' _p; do
+    _untracked["$_p"]=1
+  done < <(_wt_git ls-files --others -z --exclude-standard -- . ':(exclude).local/state' ':(exclude).local/state/**' 2>/dev/null)
+  [ "${#_untracked[@]}" -gt 0 ] || return 0
+  # Rules a+b, shallowest directory wins so the exclusion list stays one entry per
+  # directory, never one per file. Pure string work plus one cached -f test per unique dir.
+  for _p in "${!_untracked[@]}"; do
+    _dir="${_p%/*}"; [ "$_dir" = "$_p" ] && _dir=""
+    _rest="$_dir"; _cur=""; _hit=""; _reason=""
+    while [ -n "$_rest" ]; do
+      _comp="${_rest%%/*}"
+      if [ "$_comp" = "$_rest" ]; then _rest=""; else _rest="${_rest#*/}"; fi
+      _cur="$_cur${_cur:+/}$_comp"
+      [ -n "$_hit" ] && continue
+      if [[ "$_comp" == .*-scratch ]]; then
+        _hit="$_cur"; _reason="scratch_dir"
+      elif [ -z "${_dir_checked[$_cur]:-}" ]; then
+        _dir_checked[$_cur]=1
+        [ -f "$WT/$_cur/CACHEDIR.TAG" ] && _dir_cached[$_cur]=1
+      fi
+      if [ -z "$_hit" ] && [ -n "${_dir_cached[$_cur]:-}" ]; then
+        _hit="$_cur"; _reason="cachedir"
+      fi
+    done
+    [ -n "$_hit" ] && _excl["$_hit"]="$_reason"
+  done
+  # Rule c in one traversal (no per-file process): untracked files over 20 MiB whose tree
+  # is not already covered by a directory exclusion. The brief's SCOPE paths commit as
+  # usual, so they are exempt here (exact-path match, same as lib/write-scope.js).
+  while IFS= read -r -d '' _rec; do
+    _sz="${_rec%%$'\t'*}"
+    _p="${_rec#*$'\t'}"
+    case "$_p" in "$WT"/*) _p="${_p#"$WT"/}" ;; *) continue ;; esac
+    [ -n "${_untracked[$_p]:-}" ] || continue
+    _dir="${_p%/*}"; [ "$_dir" = "$_p" ] && _dir=""
+    _rest="$_dir"; _cur=""; _hit=""
+    while [ -n "$_rest" ]; do
+      _comp="${_rest%%/*}"
+      if [ "$_comp" = "$_rest" ]; then _rest=""; else _rest="${_rest#*/}"; fi
+      _cur="$_cur${_cur:+/}$_comp"
+      [ -n "${_excl[$_cur]:-}" ] && { _hit="$_cur"; break; }
+    done
+    [ -z "$_hit" ] || continue
+    if [ "${_scope_resolved:-0}" != 1 ]; then
+      _scope_resolved=1
+      if [ -n "${WRITE_SCOPE_PATHS+x}" ] && [ "${#WRITE_SCOPE_PATHS[@]}" -gt 0 ]; then
+        _scope_paths=("${WRITE_SCOPE_PATHS[@]}")
+      elif [ -n "${WRITE_SCOPE_ARG:-}" ]; then
+        local -a _scope_raw=()
+        IFS=',' read -r -a _scope_raw <<< "$WRITE_SCOPE_ARG"
+        for _sp in "${_scope_raw[@]}"; do
+          _sp="${_sp#"${_sp%%[![:space:]]*}"}"; _sp="${_sp%"${_sp##*[![:space:]]}"}"
+          [ -n "$_sp" ] && _scope_paths+=("$_sp")
+        done
+      elif [ -n "${PROMPT_FILE:-}" ] && [ -r "${PROMPT_FILE:-}" ] && [ -n "${SELF_DIR:-}" ]; then
+        _scope_csv=""
+        _scope_csv="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE node "$SELF_DIR/lib/write-scope.js" scope --brief "$PROMPT_FILE" 2>/dev/null)" || _scope_csv=""
+        if [ -n "$_scope_csv" ]; then IFS=',' read -r -a _scope_paths <<< "$_scope_csv"; fi
+      fi
+    fi
+    if [ "${#_scope_paths[@]}" -gt 0 ]; then
+      _in_scope=0
+      for _sp in "${_scope_paths[@]}"; do [ "$_sp" = "$_p" ] && { _in_scope=1; break; }; done
+      [ "$_in_scope" -eq 0 ] || continue
+    fi
+    _excl["$_p"]="large_file"
+    _bytes["$_p"]="$_sz"
+  done < <(find "$WT" -name .git -prune -o -type f -size +20971520c -printf '%s\t%p\0' 2>/dev/null)
+  [ "${#_excl[@]}" -gt 0 ] || return 0
+  # One du over every skipped directory (NUL-safe): the byte total the result JSON reports.
+  local -a _dir_excl=()
+  for _p in "${!_excl[@]}"; do
+    [ "${_excl[$_p]}" = "large_file" ] || _dir_excl+=("$_p")
+  done
+  if [ "${#_dir_excl[@]}" -gt 0 ]; then
+    # One du over every skipped directory (the byte total the result JSON reports). NUL
+    # output when the du supports --zero; plain line output as the portable fallback
+    # (a newline inside a directory name then degrades that one entry to bytes=0).
+    local -a _du_dirs=("${_dir_excl[@]/#/"$WT/"}")
+    local _du_nul=0
+    while IFS= read -r -d '' _rec; do
+      _du_nul=1
+      [ -n "$_rec" ] || continue
+      _sz="${_rec%%$'\t'*}"
+      _p="${_rec#*$'\t'}"
+      _bytes["${_p#"$WT"/}"]="$_sz"
+    done < <(du -sb --zero "${_du_dirs[@]}" 2>/dev/null)
+    if [ "$_du_nul" -eq 0 ]; then
+      while IFS=$'\t' read -r _sz _p; do
+        [ -n "${_p:-}" ] || continue
+        _bytes["${_p#"$WT"/}"]="$_sz"
+      done < <(du -sb "${_du_dirs[@]}" 2>/dev/null)
+    fi
+  fi
+  for _p in "${!_excl[@]}"; do
+    SCRATCH_SKIP_ARGS+=(":(exclude,literal)$_p")
+  done
+  local _json=""
+  _json="$( { for _p in "${!_excl[@]}"; do
+                printf '%s\n%s\n%s\0' "${_excl[$_p]}" "${_bytes[$_p]:-0}" "$_p"
+              done; } | node -e '
+    let raw = "";
+    process.stdin.setEncoding("utf8");
+    process.stdin.on("data", (d) => { raw += d; });
+    process.stdin.on("end", () => {
+      const rows = [];
+      for (const rec of raw.split("\0")) {
+        if (!rec) continue;
+        const a = rec.indexOf("\n"); const b = rec.indexOf("\n", a + 1);
+        if (a < 0 || b < 0) continue;
+        rows.push({ path: rec.slice(b + 1), reason: rec.slice(0, a), bytes: Number(rec.slice(a + 1, b)) || 0 });
+      }
+      if (rows.length === 0) return;
+      rows.sort((x, y) => (x.path < y.path ? -1 : x.path > y.path ? 1 : 0));
+      process.stdout.write(JSON.stringify(rows.slice(0, 20)));
+      const counts = {};
+      for (const r of rows) counts[r.reason] = (counts[r.reason] || 0) + 1;
+      const tally = Object.keys(counts).sort().map((k) => `${k}=${counts[k]}`).join(" ");
+      const first = rows.slice(0, 3).map((r) => r.path.replace(/\n/g, "\\n")).join(", ");
+      process.stderr.write(`dispatch-hetero: wrapper commit skips ${rows.length} untracked path(s) (${tally}); first: ${first}\n`);
+    });
+  ' || true)"
+  [ -n "$_json" ] && SCRATCH_SKIP_FIELDS=", \"skipped_untracked\": $_json"
+  return 0
+}
+
 compute_artifacts() {
 # agy/grok/codex run edit-only → the wrapper makes the commit (deterministic). It fires
 # whenever the worker left edits but did NOT move HEAD (HEAD==DIFF_BASE && dirty),
@@ -19134,17 +19287,28 @@ fi
 # judgement runs on that head. WRAPPER_COMMITTED stays 0 (the subject is not the wrapper one).
 _ca_head="$(_wt_git rev-parse --verify HEAD 2>/dev/null || true)"
 _ca_topup=0
-if [ -n "$_ca_head" ] && [ "$_ca_head" != "$DIFF_BASE_SHA" ] \
-   && [ -n "$(_wt_git status --porcelain -uno --ignore-submodules=dirty -- . ':(exclude).local/state' ':(exclude).local/state/**')" ]; then
+# Tracked changes anywhere (any path, skip dirs included) — the topup trigger and the
+# first half of the pending-changes check below.
+_ca_tracked="$(_wt_git status --porcelain -uno --ignore-submodules=dirty -- . ':(exclude).local/state' ':(exclude).local/state/**')"
+if [ -n "$_ca_head" ] && [ "$_ca_head" != "$DIFF_BASE_SHA" ] && [ -n "$_ca_tracked" ]; then
   _ca_topup=1
 fi
+# Untracked scratch/cache/large residue (fleet 01MAKQK7M6B8X0KF897WM3HM6Q): computed ONCE;
+# SCRATCH_SKIP_ARGS keeps it out of the add AND out of every pending-changes check, so a
+# tree holding only skip items classifies exactly like a clean one.
+compute_scratch_skips
+# Pending changes = tracked changes, or untracked files MINUS the skip list. A plain
+# `status --porcelain` here would see the skip items and misreport the tree as dirty.
 if [ -z "$SPARSE_VIOLATION" ] && { [ "$_ca_head" = "$DIFF_BASE_SHA" ] || { [ "${SCRATCH:-0}" -eq 1 ] && [ -z "$_ca_head" ]; } || [ "$_ca_topup" -eq 1 ]; } \
-   && [ -n "$(_wt_git status --porcelain --ignore-submodules=dirty -- . ':(exclude).local/state' ':(exclude).local/state/**')" ]; then
+   && { [ -n "$_ca_tracked" ] || [ -n "$(_wt_git ls-files --others -z --exclude-standard -- . ':(exclude).local/state' ':(exclude).local/state/**' ${SCRATCH_SKIP_ARGS[@]+"${SCRATCH_SKIP_ARGS[@]}"} 2>/dev/null | head -c 1)" ]; }; then
   _runner_label="agy"; [ "$IS_CODEX" -eq 1 ] && _runner_label="codex"; [ "$IS_GROK" -eq 1 ] && _runner_label="grok"; [ "$IS_CCSHIM" -eq 1 ] && _runner_label="cc-shim"; [ "$IS_PI" -eq 1 ] && _runner_label="pi"; [ "$IS_CURSOR" -eq 1 ] && _runner_label="cursor"; [ "$IS_OPENCODE" -eq 1 ] && _runner_label="opencode"; [ "$IS_KIMI" -eq 1 ] && _runner_label="kimi"; [ "$IS_QODER" -eq 1 ] && _runner_label="qoderclicn"; [ "$IS_CNATIVE" -eq 1 ] && _runner_label="claude-native"
   if [ "$_ca_topup" -eq 1 ]; then
     _wt_git add -u -- . ':(exclude).local/state' ':(exclude).local/state/**'
   else
-    _wt_git add -A -- . ':(exclude).local/state' ':(exclude).local/state/**'
+    # Tracked edits stage first, unfiltered (a tracked file under a skip dir still commits
+    # as usual); the sweep below then adds the untracked rest MINUS the skip list.
+    _wt_git add -u -- . ':(exclude).local/state' ':(exclude).local/state/**'
+    _wt_git add -A -- . ':(exclude).local/state' ':(exclude).local/state/**' ${SCRATCH_SKIP_ARGS[@]+"${SCRATCH_SKIP_ARGS[@]}"}
   fi
   _sparse_bad_del="$(_sparse_staged_deletion_dir)"
   if [ -n "${_sparse_bad_del:-}" ]; then SPARSE_VIOLATION="$_sparse_bad_del"; fi
@@ -19220,9 +19384,13 @@ fi
 HEAD_SHA="$(_wt_git rev-parse --verify HEAD 2>/dev/null || true)"
 if [ -z "$HEAD_SHA" ] && [ "${SCRATCH:-0}" -eq 1 ]; then HEAD_SHA="$DIFF_BASE_SHA"; fi
 if [ "$IS_CODEX" -eq 1 ]; then
-  DIRTY="$(_wt_git status --porcelain --ignore-submodules=dirty -- . ':(exclude).tmp-run' ':(exclude).local/state' ':(exclude).local/state/**')"
+  # DIRTY is consumed emptiness-only: tracked changes first, then untracked files minus
+  # the skip list (fleet 01MAKQK7M6B8X0KF897WM3HM6Q) — skip items never read as dirty.
+  DIRTY="$(_wt_git status --porcelain -uno --ignore-submodules=dirty -- . ':(exclude).tmp-run' ':(exclude).local/state' ':(exclude).local/state/**')"
+  [ -n "$DIRTY" ] || DIRTY="$(_wt_git ls-files --others -z --exclude-standard -- . ':(exclude).tmp-run' ':(exclude).local/state' ':(exclude).local/state/**' ${SCRATCH_SKIP_ARGS[@]+"${SCRATCH_SKIP_ARGS[@]}"} 2>/dev/null | head -c 1)"
 else
-  DIRTY="$(_wt_git status --porcelain --ignore-submodules=dirty -- . ':(exclude).local/state' ':(exclude).local/state/**')"
+  DIRTY="$(_wt_git status --porcelain -uno --ignore-submodules=dirty -- . ':(exclude).local/state' ':(exclude).local/state/**')"
+  [ -n "$DIRTY" ] || DIRTY="$(_wt_git ls-files --others -z --exclude-standard -- . ':(exclude).local/state' ':(exclude).local/state/**' ${SCRATCH_SKIP_ARGS[@]+"${SCRATCH_SKIP_ARGS[@]}"} 2>/dev/null | head -c 1)"
 fi
   FILES=0; INS=0; DEL=0
   EVIDENCE_PACK_WRITTEN=""
@@ -19270,7 +19438,11 @@ exam_proxy_death_capture_commit() {
   [ "${WRAPPER_SECRET_REJECTED:-0}" -eq 0 ] || return 0
   [ "${WRAPPER_SCOPE_REJECTED:-0}" -eq 0 ] || return 0
   [ "${STRICT_PRECOMMIT_REJECTED:-0}" -eq 0 ] || return 0
-  [ -n "$(_wt_git status --porcelain --ignore-submodules=dirty -- . ':(exclude).local/state' ':(exclude).local/state/**' 2>/dev/null)" ] || return 0
+  compute_scratch_skips
+  # Pending changes minus the skip list (fleet 01MAKQK7M6B8X0KF897WM3HM6Q): a tree holding
+  # only untracked scratch/cache/large residue needs no late capture.
+  { [ -n "$(_wt_git status --porcelain -uno --ignore-submodules=dirty -- . ':(exclude).local/state' ':(exclude).local/state/**' 2>/dev/null)" ] \
+    || [ -n "$(_wt_git ls-files --others -z --exclude-standard -- . ':(exclude).local/state' ':(exclude).local/state/**' ${SCRATCH_SKIP_ARGS[@]+"${SCRATCH_SKIP_ARGS[@]}"} 2>/dev/null | head -c 1)" ]; } || return 0
   compute_artifacts
   if [ -n "${HEAD_SHA:-}" ] && [ "$HEAD_SHA" != "$DIFF_BASE_SHA" ]; then
     OUTCOME_COMMIT="$HEAD_SHA"
@@ -20525,6 +20697,7 @@ mirror_sync() {
   [ "$AGENT_EXIT" -eq 0 ] || return 0
   [ -f "$WT/scripts/sync-codex-plugin-skills.sh" ] || return 0
   local trailer status line path cur_head pre post
+  compute_scratch_skips   # once per run: SCRATCH_SKIP_ARGS for the pending-changes check and the chore add below
   cur_head="$(_wt_git rev-parse --verify HEAD 2>/dev/null || true)"
   [ -n "$cur_head" ] || return 0
   # Capture pre once, with its exit code checked: a failing `git status` prints empty
@@ -20570,11 +20743,13 @@ mirror_sync() {
     trailer="$(_wt_git log -1 --format=%B | sed -n '/^Fleet-Task: /p' | tail -n 1)"
     if ! (cd "$WT" && bash scripts/sync-codex-plugin-skills.sh) >/dev/null 2>&1; then
       MIRROR_SYNC=failed
-    elif ! status="$(_wt_git status --porcelain)"; then
+    elif ! status="$(_wt_git status --porcelain -uno)"; then
       MIRROR_SYNC=failed
-    elif [ -z "$status" ]; then
+    elif [ -z "$status" ] && [ -z "$(_wt_git ls-files --others -z --exclude-standard ${SCRATCH_SKIP_ARGS[@]+"${SCRATCH_SKIP_ARGS[@]}"} 2>/dev/null | head -c 1)" ]; then
+      # Nothing pending: no tracked changes and the untracked rest is only scratch/cache/
+      # large skips (fleet 01MAKQK7M6B8X0KF897WM3HM6Q), which count as nonexistent.
       MIRROR_SYNC=clean
-    elif { _sparse_restore_skip_worktree; _wt_git add -A >/dev/null 2>&1; [ -z "$(_sparse_staged_deletion_dir)" ]; } && _wt_git -c commit.gpgsign=false commit --no-verify -q -m 'chore: codex 鏡像同步' ${trailer:+-m "$trailer"} >/dev/null 2>&1; then
+    elif { _sparse_restore_skip_worktree; _wt_git add -u >/dev/null 2>&1; _wt_git add -A -- . ${SCRATCH_SKIP_ARGS[@]+"${SCRATCH_SKIP_ARGS[@]}"} >/dev/null 2>&1; [ -z "$(_sparse_staged_deletion_dir)" ]; } && _wt_git -c commit.gpgsign=false commit --no-verify -q -m 'chore: codex 鏡像同步' ${trailer:+-m "$trailer"} >/dev/null 2>&1; then
       MIRROR_SYNC=committed
       cur_head="$(_wt_git rev-parse HEAD)"
     else
@@ -21761,7 +21936,7 @@ dispatch_detached_run() {
     # detached_main releases the local lease and runs the fixture-literal advisory; both must cross the setsid boundary.
     declare -f release_local_lease local_lease_json run_fixture_literal_advisory 2>/dev/null || true
     declare -f dispatch_lane_json dispatch_seat_json dispatch_seat_source dispatch_seat_name _dispatch_seat_pick dispatch_fleet_task_json dispatch_pool_json dispatch_brief_header_json dispatch_size_value dispatch_size_json dispatch_attr_fields 2>/dev/null || true
-    declare -f agy_print_timeout agy_edit_only_directive agy_assert_disposable_home die_precondition fell_back_json_suffix hetero_log_fallback child_session_env_setup worker_env_build repo_identity_of _repo_identity_json_str repo_identity_resolve_fields manifest_session_id_json manifest_child_session_json child_session_mint json_escape _flat_json_escape extract_json_value json_array_first _task_fail_note task_fail_line_mode record_task_fail_line emit grok_effort_live_enum grok_effort_clamp grok_effort_note reap_container worker_group_signal_target prepare_managed_codex_home cleanup_managed_codex_home _self_pgid _watchdog_sleeppid_cmdline_has_tag _cancel_worker_watchdog _setsid_wait_worker_sid _watchdog_worker_alive _watchdog_signal_worker _hetero_resolve_watch_limits _hetero_watch_limits_line _watchdog_sleep_sample _watchdog_progress_sample _watchdog_fire _arm_worker_watchdog _worker_has_busy_descendant _watchdog_proc_stat_rest _watchdog_proc_starttime _watchdog_leader_alive _watchdog_group_has_live_member _worker_tree_diag _cq_diag _supervise_commit_quiet _hetero_registry_start _hetero_registry_end _wait_worker_with_watchdog _verify_no_setsid_watchdog_or_disarm normalize_timeout_seconds _runner_tree_live_pids _wait_runner_tree_empty run_worker run_agent compute_artifacts _sparse_restore_skip_worktree _sparse_staged_deletion_dir capture_structured_provider_error _prefer_structured_classified_error passive_capture opencode_seal_proxy_alive \
+    declare -f agy_print_timeout agy_edit_only_directive agy_assert_disposable_home die_precondition fell_back_json_suffix hetero_log_fallback child_session_env_setup worker_env_build repo_identity_of _repo_identity_json_str repo_identity_resolve_fields manifest_session_id_json manifest_child_session_json child_session_mint json_escape _flat_json_escape extract_json_value json_array_first _task_fail_note task_fail_line_mode record_task_fail_line emit grok_effort_live_enum grok_effort_clamp grok_effort_note reap_container worker_group_signal_target prepare_managed_codex_home cleanup_managed_codex_home _self_pgid _watchdog_sleeppid_cmdline_has_tag _cancel_worker_watchdog _setsid_wait_worker_sid _watchdog_worker_alive _watchdog_signal_worker _hetero_resolve_watch_limits _hetero_watch_limits_line _watchdog_sleep_sample _watchdog_progress_sample _watchdog_fire _arm_worker_watchdog _worker_has_busy_descendant _watchdog_proc_stat_rest _watchdog_proc_starttime _watchdog_leader_alive _watchdog_group_has_live_member _worker_tree_diag _cq_diag _supervise_commit_quiet _hetero_registry_start _hetero_registry_end _wait_worker_with_watchdog _verify_no_setsid_watchdog_or_disarm normalize_timeout_seconds _runner_tree_live_pids _wait_runner_tree_empty run_worker run_agent compute_artifacts compute_scratch_skips _sparse_restore_skip_worktree _sparse_staged_deletion_dir capture_structured_provider_error _prefer_structured_classified_error passive_capture opencode_seal_proxy_alive \
       _is_engine_unavailable _hetero_runner_token _capability_write_note _capability_write_suppress_now seat_strike_capture mirror_sync classify_outcome _emit_question_waiting_event _repo_root_common_git_dir _candidate_mainline_ref _candidate_ancestry_ok sync_branch_to_repo_root publish_candidate_branch heartbeat_loop detached_main seal_runner_prompt_bytes write_manifest manifest_finalize run_strict_contract_postchecks run_strict_boundary_postcheck run_strict_staged_precheck run_wrapper_diff_secret_scan run_wrapper_write_scope_check write_scope_absent_log run_strict_acceptance_checks resolve_tip_verify_commands run_tip_verify _verify_slot_acquire _verify_slot_release _fp_unverifiable _fp_part _fp_head _fp_ancestor _fp_run_commits _fp_own_ref _fp_walk_untracked _fp_idx_flags _fp_detail_clean_path _fp_detail_clean_lines main_checkout_fingerprint main_checkout_parts_digest main_checkout_describe_delta main_checkout_describe_changes main_checkout_detail_walk main_checkout_detail_names main_checkout_ro_warning_eligible main_checkout_worker_ro_proof main_checkout_wt_symlink_leaks main_checkout_validate_sibling_ref_prefix main_checkout_validate_sibling_path_prefix main_checkout_seed_sibling_env_defaults build_hands_git_env grok_boundary_foreign_ignored main_checkout_ref_advance_ignorable check_main_checkout_boundary check_main_checkout_ro_warning boundary_warning_json_build grok_boundary_arm grok_boundary_compact_start grok_boundary_compact_stop grok_boundary_drop run_hands_content_gate run_hands_backlog_gate run_hands_backlog_reconcile_gate emit_result_usage_json emit_result_ledger_usage_json manifest_stamp_usage \
       capture_scratch_files exam_proxy_death_capture_commit _cont_terminal_on_exit _cont_finalize_or_die local_lease_json release_local_lease run_fixture_literal_advisory \
       reap_worktree reap_worktree_minimal _wt_append_orphan_path _wt_open_lock_fd _wt_ensure_config _wt_validate_path _wt_git_worktree_remove \

@@ -11069,6 +11069,75 @@ if [ -n "${AUTOPILOT_EXAM_ADMIN_SEED:-}" ]; then
 fi
 unset _dcg_ep
 
+# Fleet-Task 01MAHKD57QE2GQD5DT809D976X — quota preflight for a PINNED cloud runner.
+# A caller naming --runner grok|kimi|cursor while that engine's fleet quota already reads
+# 100% with the reset still ahead used to build the worktree, start the engine and die on
+# one 402. Ask scripts/lib/quota-skip.js here (2s-capped; engine-quota.js's own numbers),
+# after the data-class gate and before the worktree/lease: exhausted → walk the SAME cloud
+# candidate list the local-busy chain walks (_fbnext_pick_candidate: data-class, CN gate,
+# exclusion list and quota record per candidate), quota-checking every pick, and re-exec
+# onto the first usable seat with the fell_back record and the requested branch. Unreadable
+# quota or no usable candidate dispatches the pinned engine exactly as before — no new
+# gate, no new env. Exams, resumes, reuse and every already-switched child keep the pin
+# (the chain's own markers below are the already-switched record).
+if [ "$RUNNER_SUPPLIED" -eq 1 ] && [ "$EXAM" -eq 0 ] && [ "$RESUME_COUNT" -eq 0 ] \
+   && [ -z "$RESUMED_FROM_RUN" ] && [ -z "$REUSE_WORKTREE" ] && [ "$REUSE_BRANCH" -eq 0 ] \
+   && [ "$BRANCH_REUSE" = "0" ] \
+   && [ -z "$FELL_BACK_JSON" ] && [ "${AUTOPILOT_HETERO_FELL_BACK:-0}" != 1 ] \
+   && [ "${LOCAL_BUSY_REDISPATCH:-0}" != 1 ] && [ "${AUTOPILOT_BENCH_WINDOW_FELL_BACK:-0}" != 1 ] \
+   && [ -z "${LOCAL_BUSY_NEXT:-}" ] && [ -z "${AUTOPILOT_QUOTA_PROBE_DEMAND:-}" ]; then
+  case "$RUNNER" in
+    grok|kimi|cursor)
+      _qp_reason="$(node "$SELF_DIR/lib/quota-skip.js" check --runner "$RUNNER" --model "$MODEL")" && _qp_rc=0 || _qp_rc=$?
+      if [ "$_qp_rc" -eq 0 ] && [ -n "$_qp_reason" ]; then
+        _qp_tried="$RUNNER/$MODEL"; _qp_found=0; _qp_pr=""; _qp_pm=""; _qp_pe=""; _qp_ep=""; _qp_skips=""
+        while :; do
+          _qp_pick="$(_fbnext_pick_candidate "$_qp_tried")" || _qp_pick=""
+          _qp_pr="" _qp_pm="" _qp_pe="" _qp_ep="" _qp_skips=""
+          IFS=$'\x1f' read -r _qp_pr _qp_pm _qp_pe _qp_ep _qp_skips <<< "$_qp_pick"
+          [ -n "$_qp_pr" ] || break
+          node "$SELF_DIR/lib/quota-skip.js" check --runner "$_qp_pr" --model "$_qp_pm" >/dev/null && _qp_rc2=0 || _qp_rc2=$?
+          [ "$_qp_rc2" -ne 0 ] && { _qp_found=1; break; }
+          _qp_tried="$_qp_tried $_qp_pr/$_qp_pm"
+        done
+        if [ "$_qp_found" -eq 1 ]; then
+          printf 'dispatch-hetero: 原引擎 %s/%s（%s）→ 換成 %s/%s\n' "$RUNNER" "$MODEL" "$_qp_reason" "$_qp_pr" "$_qp_pm" >&2
+          # fell_back in the FELL_BACK_JSON shape (from/to_rung/skipped): the exhausted pinned
+          # rung joins skipped first, then the picker's walk-past refusals.
+          FELL_BACK_JSON="$(node -e '
+const [fromRunner, fromModel, failed, errorClass, toRung, extraSkips] = process.argv.slice(1);
+const skipped = [failed + "=" + errorClass];
+for (const s of String(extraSkips || "").split(", ")) { if (s) skipped.push(s); }
+process.stdout.write(JSON.stringify({
+  from_runner: fromRunner, from_model: fromModel, from_endpoint: null,
+  error_class: errorClass, to_rung: toRung,
+  fallback: { from: fromRunner + "@" + fromModel, to: toRung, reason: errorClass },
+  probe: null, skipped,
+}));' "$RUNNER" "$MODEL" "$RUNNER/$MODEL" "quota_exhausted" "${_qp_pr}/${_qp_pm}" "${_qp_skips:-}")" || FELL_BACK_JSON=""
+          _qp_args=(); _qp_i=0
+          while [ "$_qp_i" -lt "${#ORIG_ARGS[@]}" ]; do
+            case "${ORIG_ARGS[_qp_i]}" in
+              --runner|--model|--effort|--endpoint) _qp_i=$((_qp_i + 2)) ;;
+              --runner=*|--model=*|--effort=*|--endpoint=*) _qp_i=$((_qp_i + 1)) ;;
+              *) _qp_args+=("${ORIG_ARGS[$_qp_i]}"); _qp_i=$((_qp_i + 1)) ;;
+            esac
+          done
+          _qp_args+=(--runner "$_qp_pr" --model "$_qp_pm")
+          case "$_qp_pe" in ""|default) : ;; *) _qp_args+=(--effort "$_qp_pe") ;; esac
+          [ -n "$_qp_ep" ] && _qp_args+=(--endpoint "$_qp_ep")
+          export AUTOPILOT_HETERO_PIN_ORIGIN="$PINNED"
+          export AUTOPILOT_HETERO_FELL_BACK=1
+          export AUTOPILOT_HETERO_FELL_BACK_JSON="$FELL_BACK_JSON"
+          printf 'actual_engine: %s/%s (requested %s/%s; reason quota_exhausted)\n' "$_qp_pr" "$_qp_pm" "$RUNNER" "$MODEL"
+          _reexec_self_after_lock_release "${_qp_args[@]}"
+        fi
+        [ "$_qp_found" -eq 1 ] || printf 'dispatch-hetero: 原引擎 %s/%s（%s）額度用完，沒有可用的替代引擎（%s）；照原引擎續派\n' "$RUNNER" "$MODEL" "$_qp_reason" "${_qp_skips:-none}" >&2
+      fi
+      ;;
+  esac
+  unset _qp_reason _qp_rc _qp_rc2 _qp_tried _qp_pick _qp_pr _qp_pm _qp_pe _qp_ep _qp_skips _qp_found _qp_args _qp_i
+fi
+
 if [ "${#SKILLS[@]}" -gt 0 ]; then
   for skill in "${SKILLS[@]}"; do
     skill_no_ns="${skill#autopilot:}"

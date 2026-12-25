@@ -236,15 +236,29 @@ if (micros.length) {
 const rows = read('gates-registry.tsv');
 assert.equal(rows.shift(), 'id\towner_repo\tincident\tadded_at\texpires\tenabled\thard_exempt\trepo\tkind\tsource');
 const names = new Set(read('gates-nongate.txt'));
+// Autopilot rows are either hooks (hooks/*.js, with the depth0 category sharing the
+// carrier hooks/depth0-delegate-gate.js) or scripts (scripts/*.{js,sh} that exist at the
+// repo root); any other kind is a registry defect.
+const checkAutopilotRow = (id, fields) => {
+  if (fields[7] === 'hook') {
+    assert.equal(fields[7], 'hook', id);
+    // The depth0 category rows share the carrier hook file (hooks/depth0-delegate-gate.js).
+    assert([`hooks/${id}.js`, 'hooks/depth0-delegate-gate.js'].includes(fields[8]), id);
+  } else if (fields[7] === 'script') {
+    assert.match(fields[8], /^scripts\//, id);
+    assert(/\.(js|sh)$/.test(fields[8]), id);
+    assert(fs.existsSync(dir + '/../' + fields[8]), id);
+  } else {
+    assert.fail(`autopilot row ${id} kind must be hook or script, got ${fields[7]}`);
+  }
+};
 for (const row of rows) {
   const [id, ...fields] = row.split('\t');
   assert(!names.has(id), id);
   assert.equal(fields.length, 9);
   if (fields[6] === 'autopilot') {
     assert.equal(fields[0], 'autopilot', id);
-    assert.equal(fields[7], 'hook', id);
-    // The depth0 category rows share the carrier hook file (hooks/depth0-delegate-gate.js).
-    assert([`hooks/${id}.js`, 'hooks/depth0-delegate-gate.js'].includes(fields[8]), id);
+    checkAutopilotRow(id, fields);
   }
   assert.match(fields[1], /^(?:[A-Za-z0-9]{26}|無)?$/);
   for (const date of fields.slice(2,4)) assert.match(date, /^\d{4}-\d{2}-\d{2}$/);
@@ -252,6 +266,16 @@ for (const row of rows) {
   if (fields[5] === '1') assert(['claude-home-read-guard', 'cn-cli-outbound-guard',
     'commit-secret-scan', 'native-msg-record', 'depth0-delegate-gate', 'depth0-secret-print'].includes(id), id);
   names.add(id);
+}
+// Negative control (Fleet-Task 01MAMBYYHVJHKS97K6BDK39DBR): the same judgment must reject
+// a script-kind row whose source file does not exist at the repo root.
+{
+  let rejected = false;
+  try {
+    checkAutopilotRow('fake-missing-script',
+      ['autopilot', '', '2000-01-01', '2099-01-01', '1', '0', 'autopilot', 'script', 'scripts/lib/does-not-exist.js']);
+  } catch (e) { rejected = true; }
+  assert(rejected, 'negative control: script row with missing source must fail');
 }
 // Expiry-clock matrix (Fleet-Task 01MAKP7V4X40WFAHKSXPHECZT1): with the clock at
 // 2027-01-03 every registered guard still judges and the three nongate ids are

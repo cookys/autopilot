@@ -6396,6 +6396,13 @@ sandbox_setup() {
       esac
     done
   fi
+  # Old whole-root mask list (kept, not deleted — Fleet-Task 01MAEA6AGY0KW7Y5V3JM6HWT3K).
+  # Since the remote cc-shim route with --sandbox bwrap moved to the sealed exam
+  # sandbox, exactly TWO seats still reach this mask list:
+  #   1. a --fleet-readonly dispatch (the exam root provides no fleet read-only broker);
+  #   2. the local-busy cloud-fallback re-dispatch (AUTOPILOT_HETERO_FELL_BACK=1).
+  # Every other sandboxed dispatch is sealed (ccshim_exam_seal_setup) and never
+  # binds the whole root, so these masks are its only remaining users.
   # sandbox-hide-creds
   # Hide endpoint credential dir (endpoints.env location), user ~/.ssh, and lane token dir
   # (AUTOPILOT_GATEWAY_TOKEN_DIR) from the sandboxed worker without reading any secret file.
@@ -8447,15 +8454,44 @@ export AUTOPILOT_DISPATCH_DEPTH="$(( LINEAGE_DEPTH + 1 ))"
 # no escape hatch, retreat is the revert. --fleet-readonly is refused too: the
 # exam root provides no fleet read-only broker. Fail closed everywhere; the
 # dispatch never downgrades to the old mask.
+#
+# Remote arm (Fleet-Task 01MAEA6AGY0KW7Y5V3JM6HWT3K): a cc-shim route whose FINAL
+# endpoint is NOT listed (a remote endpoint) and whose CALLER passed --sandbox bwrap
+# runs the SAME sealed sandbox through the SAME ccshim_exam_seal_setup — real
+# endpoint key only in the host proxy, fake key inside — instead of the old
+# whole-root mask. Only that caller is touched: a remote dispatch without
+# --sandbox bwrap keeps its behaviour exactly. Two seats stay on the old mask on
+# purpose: --fleet-readonly (the exam root has no fleet read-only broker) and the
+# local-busy cloud-fallback re-dispatch (AUTOPILOT_HETERO_FELL_BACK=1) — both
+# checked only after the unreadable-list refusal below. An explicit
+# --sandbox-root host on a remote endpoint with --sandbox bwrap is refused, never
+# remapped to the old mask, and an unreadable endpoint list (rc 2) refuses too.
 _local_sealed_root_default() {
   [ "${IS_CCSHIM:-0}" -eq 1 ] || return 0
   [ -n "${ENDPOINT:-}" ] || return 0
   local listed_rc=0
   local_sandbox_endpoint_listed "$ENDPOINT" || listed_rc=$?
-  # rc 1 = remote endpoint (or an unlisted one): keep the caller's root (old mask
-  # path). rc 2 = registry unreadable: leave everything alone here, the
-  # local-implementer gate below refuses.
-  [ "$listed_rc" -eq 0 ] || return 0
+  if [ "$listed_rc" -ne 0 ]; then
+    # rc 1 = remote (unlisted) endpoint, rc 2 = registry unreadable. Only a caller
+    # who brought --sandbox bwrap is in scope; everything else is byte-identical.
+    [ "${SANDBOX:-off}" = "bwrap" ] || return 0
+    [ "${SANDBOX_SUPPLIED:-0}" -eq 1 ] || return 0
+    if [ "$listed_rc" -ne 1 ]; then
+      die_precondition "端點清單讀不到（scripts/lib/local-sandbox-endpoints.json）：無法判斷 ${ENDPOINT} 是本機還是遠端，帶 --sandbox bwrap 的派工不退回舊遮罩"
+    fi
+    if [ "${FLEET_READONLY:-0}" -eq 1 ]; then return 0; fi
+    if [ "${AUTOPILOT_HETERO_FELL_BACK:-}" = "1" ]; then return 0; fi
+    if [ "${SANDBOX_ROOT_SUPPLIED:-0}" -eq 1 ] && [ "$SANDBOX_ROOT" = "host" ]; then
+      die_precondition "遠端端點 ${ENDPOINT} 帶 --sandbox bwrap 只走密封沙箱：省略 --sandbox-root（不退回舊遮罩）"
+    fi
+    # An explicit --sandbox-root exam keeps its own arm below; only the
+    # not-supplied default flips to exam here.
+    if [ "${SANDBOX_ROOT_SUPPLIED:-0}" -eq 0 ]; then
+      echo "dispatch-hetero: remote endpoint ${ENDPOINT} with --sandbox bwrap runs the sealed exam sandbox (--sandbox-root exam)" >&2
+      SANDBOX_ROOT="exam"
+    fi
+    return 0
+  fi
   if [ "${FLEET_READONLY:-0}" -eq 1 ]; then
     die_precondition "本機端點 ${ENDPOINT} 不支援 --fleet-readonly：考試根不提供 fleet 唯讀代理（exam root has no fleet-readonly broker）"
   fi

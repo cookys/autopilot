@@ -26,7 +26,7 @@ STUB
 chmod +x "$TEST_TMP/bin/claude"
 echo 'edit tracked' > "$TEST_TMP/prompt"
 rc=0
-(cd "$TEST_TMP/repo" && env -u REPO_ROOT -u CONSUMING_REPO_ROOT PATH="$TEST_TMP/bin:$PATH" "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner cc-shim --model MiniMax-M3 --prompt-file "$TEST_TMP/prompt" --context-window off --branch fix/evidence --sandbox bwrap --worktree-parent "$TEST_TMP/wts" --keep-worktree --retain-owner test --retain-reason test --retain-until 4070908800 > "$TEST_TMP/out" 2> "$TEST_TMP/err") || rc=$?
+(cd "$TEST_TMP/repo" && env -u REPO_ROOT -u CONSUMING_REPO_ROOT PATH="$TEST_TMP/bin:$PATH" "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner cc-shim --model MiniMax-M3 --prompt-file "$TEST_TMP/prompt" --context-window off --branch fix/evidence --sandbox bwrap --worktree-parent "$TEST_TMP/wts" --keep-worktree --retain-owner test --retain-reason test --retain-until 4070908800 > "$TEST_TMP/out" 2> "$TEST_TMP/err") || rc=$?
 [ "$rc" -eq 0 ] || cat "$TEST_TMP/err" "$TEST_TMP/out"
 assert_eq 0 "$rc" 'dispatch succeeds'
 assert_eq '' "$(git -C "$TEST_TMP/repo" ls-tree -r --name-only fix/evidence | rg '(^|/)evidence-notes\.md$' || true)" 'notes absent from committed tree'

@@ -35,7 +35,7 @@ printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s"\nexit 97\n' "$CLAUDE_LOG" > "$TE
 export PATH="$TEST_TMP/bin:$PATH" ENGINE_CAPABILITY_DIR="$TEST_TMP/cap" AUTOPILOT_TEST_CN_GATE_OFF=1
 
 RUN_N=0
-run_d() { RUN_N=$((RUN_N+1)); (cd "$SBX" && timeout 60 "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner cc-shim --branch feat/t$RUN_N --prompt-file "$TEST_TMP/prompt" --context-window off "$@" < /dev/null > "$TEST_TMP/out" 2> "$TEST_TMP/err"); }
+run_d() { RUN_N=$((RUN_N+1)); (cd "$SBX" && timeout 60 "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner cc-shim --branch feat/t$RUN_N --prompt-file "$TEST_TMP/prompt" --context-window off "$@" < /dev/null > "$TEST_TMP/out" 2> "$TEST_TMP/err"); }
 
 # 1. endpoint missing: refused clearly; claude never started (so no broker or kimi CLI fallback either).
 run_d --endpoint kimi; rc=$?

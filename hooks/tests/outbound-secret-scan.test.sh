@@ -232,7 +232,7 @@ HT_OUT="$(cd "$HREPO" && env -u AUTOPILOT_GROK_EFFORT_PROBE \
   AUTOPILOT_TEST_CN_GATE_OFF=1 FLEET_BIN="$FLEET_SENTINEL_DIR/fleet" \
   AUTOPILOT_FLEET_BIN="$FLEET_SENTINEL_DIR/fleet" \
   DISPATCH_QUIET=1 PATH="$HSTUB_DIR:$_keep_path" \
-  bash "$HETERO" --no-verify-tip --runner grok --model grok-test \
+  bash "$HETERO" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner grok --model grok-test \
   --grok-bin "$HSTUB_DIR/grok" --prompt-file "$TEST_TMP/hetero-leak.txt" \
   --branch hands/outbound-scan --context-window off \
   --scaffold-tier off --skill-mode off 2>&1)"; HT_RC=$?
@@ -493,7 +493,7 @@ HT_HF_OUT="$(cd "$HREPO" && env -u AUTOPILOT_GROK_EFFORT_PROBE \
   AUTOPILOT_TEST_CN_GATE_OFF=1 FLEET_BIN="$FLEET_SENTINEL_DIR/fleet" \
   AUTOPILOT_FLEET_BIN="$FLEET_SENTINEL_DIR/fleet" \
   DISPATCH_QUIET=1 PATH="$HSTUB_DIR:$_keep_path" \
-  bash "$HETERO" --no-verify-tip --runner grok --model grok-test \
+  bash "$HETERO" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner grok --model grok-test \
   --grok-bin "$HSTUB_DIR/grok" --prompt-file "$TEST_TMP/hf-hetero-leak.txt" \
   --branch hands/outbound-hostfact --context-window off \
   --scaffold-tier off --skill-mode off 2>&1)"; HT_HF_RC=$?
@@ -509,7 +509,7 @@ HT_HF2_OUT="$(cd "$HREPO" && env -u AUTOPILOT_GROK_EFFORT_PROBE \
   AUTOPILOT_TEST_CN_GATE_OFF=1 FLEET_BIN="$FLEET_SENTINEL_DIR/fleet" \
   AUTOPILOT_FLEET_BIN="$FLEET_SENTINEL_DIR/fleet" \
   DISPATCH_QUIET=1 PATH="$HSTUB_DIR:$_keep_path" \
-  bash "$HETERO" --no-verify-tip --runner grok --model grok-test \
+  bash "$HETERO" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner grok --model grok-test \
   --grok-bin "$HSTUB_DIR/grok" --prompt-file "$TEST_TMP/hf-hetero-clean.txt" \
   --branch hands/outbound-hostfact-clean --context-window off \
   --scaffold-tier off --skill-mode off 2>&1)"; HT_HF2_RC=$?
@@ -565,7 +565,7 @@ hf_hetero_local_run() { # hf_hetero_local_run RUNS_DIR RUN_ID BRANCH SCRIPT -> H
     AUTOPILOT_DISPATCH_RUNS_DIR="$1" \
     XDG_RUNTIME_DIR= DISPATCH_DETACH=0 AUTOPILOT_SETTLE_MS=0 DISPATCH_QUIET=1 \
     PATH="$TEST_TMP/bin:$HSTUB_DIR:$_keep_path" \
-    bash "$4" --no-verify-tip --runner local --endpoint glm_local --model GLM-5.3-Flash \
+    bash "$4" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner local --endpoint glm_local --model GLM-5.3-Flash \
     --worktree-parent "$TEST_TMP/hf-worktrees" --allow-parallel --run-id "$2" \
     --pin-reason "test fixture" --prompt-file "$TEST_TMP/hf-hetero-leak.txt" \
     --branch "$3" --context-window off \

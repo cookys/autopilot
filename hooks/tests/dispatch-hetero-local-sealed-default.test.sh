@@ -96,7 +96,7 @@ RC=0
 OUT="$(cd "$SBX" && env \
   AUTOPILOT_ENDPOINT_GLM_LOCAL_URL="http://127.0.0.1:9" \
   ANTHROPIC_BASE_URL="http://127.0.0.1:9" ANTHROPIC_AUTH_TOKEN="fake-host-root-token-$$" \
-  "$SCRIPT" --no-verify-tip --runner local --model GLM-5.3-Flash --endpoint glm_local \
+  "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner local --model GLM-5.3-Flash --endpoint glm_local \
   --prompt-file "$PROMPT" --context-window off --branch feat/sealed-host-refused \
   --sandbox-root host --worktree-parent "$WTPARENT" 2>"$TEST_TMP/host-refused.err")" || RC=$?
 assert_eq "$RC" "2" "local endpoint with explicit --sandbox-root host exits 2 (stderr $(tail -c 200 "$TEST_TMP/host-refused.err"))"
@@ -110,7 +110,7 @@ RC=0
 OUT="$(cd "$SBX" && env \
   AUTOPILOT_ENDPOINT_GLM_LOCAL_URL="http://127.0.0.1:9" \
   ANTHROPIC_BASE_URL="http://127.0.0.1:9" ANTHROPIC_AUTH_TOKEN="fake-readonly-token-$$" \
-  "$SCRIPT" --no-verify-tip --runner local --model GLM-5.3-Flash --endpoint glm_local \
+  "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner local --model GLM-5.3-Flash --endpoint glm_local \
   --prompt-file "$PROMPT" --context-window off --branch feat/sealed-readonly-refused \
   --fleet-readonly --worktree-parent "$WTPARENT" 2>"$TEST_TMP/readonly-refused.err")" || RC=$?
 assert_eq "$RC" "2" "local endpoint with --fleet-readonly exits 2 (stderr $(tail -c 200 "$TEST_TMP/readonly-refused.err"))"
@@ -127,7 +127,7 @@ RC=0
 OUT="$(cd "$SBX" && env \
   AUTOPILOT_ENDPOINT_GLM_LOCAL_URL="http://127.0.0.1:9" \
   ANTHROPIC_BASE_URL="http://127.0.0.1:9" ANTHROPIC_AUTH_TOKEN="fake-bare-token-$$" \
-  "$SCRIPT" --no-verify-tip --runner cc-shim --model GLM-5.3-Flash --endpoint glm_local \
+  "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner cc-shim --model GLM-5.3-Flash --endpoint glm_local \
   --prompt-file "$PROMPT" --context-window off --branch feat/bare-ccshim-listed \
   --timeout 20s --worktree-parent "$WTPARENT" 2>"$TEST_TMP/bare-ccshim.err")" || RC=$?
 assert_contains "$(cat "$TEST_TMP/bare-ccshim.err")" "implies --sandbox bwrap (daily default: sealed exam sandbox, --sandbox-root exam)" "bare cc-shim on a listed endpoint announces the sealed default (stderr $(tail -c 200 "$TEST_TMP/bare-ccshim.err"))"
@@ -426,7 +426,7 @@ compare_runner_argv() { # <runner> <model> [extra flags...]
         AUTOPILOT_NONCLAUDE_HOME_DENY=0 \
         BWRAP_LOG="$BWLOG" \
         PATH="$STUBBIN:$PATH" \
-        "$script" --no-verify-tip --no-campaign --runner "$runner" --model "$model" \
+        "$script" --no-verify-tip --no-verify-reason test-stub-scores-own-output --no-campaign --runner "$runner" --model "$model" \
         --pin-reason "test fixture" --prompt-file "$PROMPT" --context-window off \
         --branch "feat/cmp-$tag" --timeout 20s --worktree-parent "$WTPARENT" \
         "$@" >"$out" 2>"$TEST_WORK/cmp-$tag.err") || true
@@ -500,7 +500,7 @@ if [ "$BW_START_OK" -eq 1 ]; then
       AUTOPILOT_HETERO_FELL_BACK=1 \
       AUTOPILOT_ENDPOINT_GPU1_URL="http://127.0.0.1:9" \
       AUTOPILOT_ENDPOINT_GPU1_TOKEN="fake-gpu1-token-$$" \
-      "$SCRIPT" --no-verify-tip --no-campaign --runner cc-shim --model mini \
+      "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --no-campaign --runner cc-shim --model mini \
       --endpoint gpu1 --sandbox bwrap --pin-reason "test fixture" \
       --prompt-file "$PROMPT" --context-window off --branch feat/cmp-remote-cc \
       --timeout 20s --worktree-parent "$WTPARENT" >"$TEST_WORK/cmp-cc.out" 2>"$TEST_WORK/cmp-cc.err") || true
@@ -612,7 +612,7 @@ run_sealed_local() { # <tag> <outbox: 0|1> — fake claude probes its sealed wor
       ANTHROPIC_AUTH_TOKEN="fake-sealed-host-token-$$" \
       BWRAP_LOG="$BWLOG" \
       PATH="$SEALED_STUB:$STUBBIN:$PATH" \
-      "$SCRIPT" --no-verify-tip --runner local --model GLM-5.3-Flash --endpoint glm_local \
+      "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner local --model GLM-5.3-Flash --endpoint glm_local \
       --pin-reason "test fixture" --prompt-file "$PROMPT" --context-window off --branch "feat/sealed-$tag" \
       --worktree-parent "$WTPARENT" --keep-worktree --retain-owner lsealed-test \
       --retain-reason test-reads-worktree --retain-until "$KEEP_UNTIL" \
@@ -685,7 +685,7 @@ fi
     ANTHROPIC_AUTH_TOKEN="fake-pipeline-token-$$" \
     BWRAP_LOG="$BWLOG" \
     PATH="$SEALED_STUB:$STUBBIN:$PATH" \
-    "$SCRIPT" --no-verify-tip --runner cc-shim --model qwen4-a3b --endpoint qwen4_35b_local \
+    "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner cc-shim --model qwen4-a3b --endpoint qwen4_35b_local \
     --pin-reason "test fixture" --prompt-file "$PROMPT" --context-window off --branch "feat/sealed-pipeline" \
     --worktree-parent "$WTPARENT" >"$TEST_WORK/sealed-pipeline.out" 2>"$TEST_WORK/sealed-pipeline.err") || true
 PIPELINE_JSON="$TEST_WORK/sealed-pipeline.json"
@@ -746,7 +746,7 @@ run_sealed_xlane() { # <tag> <endpoint> <model> <lane> — one sealed cc-shim di
       AUTOPILOT_LANE="$lane" \
       BWRAP_LOG="$BWLOG" \
       PATH="$XLANE_STUB:$STUBBIN:$PATH" \
-      "$SCRIPT" --no-verify-tip --runner cc-shim --model "$model" --endpoint "$ep" \
+      "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner cc-shim --model "$model" --endpoint "$ep" \
       --pin-reason "test fixture" --prompt-file "$PROMPT" --context-window off \
       --branch "feat/sealed-xlane-$tag" --worktree-parent "$WTPARENT" \
       --keep-worktree --retain-owner lsealed-test \
@@ -782,7 +782,7 @@ BG_RUN="bg-seal-$$"
     ANTHROPIC_BASE_URL="http://127.0.0.1:$HOST_PORT" \
     ANTHROPIC_AUTH_TOKEN="fake-bg-token-$$" \
     PATH="$SEALED_STUB:$STUBBIN:$PATH" \
-    "$SCRIPT" --no-verify-tip --runner cc-shim --model GLM-5.3-Flash --endpoint glm_local \
+    "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner cc-shim --model GLM-5.3-Flash --endpoint glm_local \
     --pin-reason "test fixture" --prompt-file "$PROMPT" --context-window off --branch "feat/sealed-bg" \
     --worktree-parent "$WTPARENT" \
     --ledger "$BG_LEDGER" --run-id "$BG_RUN" --stage implement \
@@ -854,7 +854,7 @@ run_retry_case() { # <tag> <extra args...>
       ANTHROPIC_BASE_URL="http://127.0.0.1:$HOST_PORT" \
       ANTHROPIC_AUTH_TOKEN="fake-retry-$tag-token-$$" \
       PATH="$RETRY_STUB:$STUBBIN:$PATH" \
-      "$SCRIPT" --no-verify-tip --runner local --model GLM-5.3-Flash --endpoint glm_local \
+      "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner local --model GLM-5.3-Flash --endpoint glm_local \
       --pin-reason "test fixture" --prompt-file "$PROMPT" --context-window off --branch "feat/sealed-retry-$tag" \
       --worktree-parent "$WTPARENT" --keep-worktree --retain-owner lsealed-test \
       --retain-reason test-reads-worktree --retain-until "$KEEP_UNTIL" \
@@ -921,7 +921,7 @@ fi
     BWRAP_LOG="$BWLOG" \
     ${TOOL_CARGO_ENV[@]+"${TOOL_CARGO_ENV[@]}"} \
     PATH="$TOOL_STUB:$STUBBIN:$PATH" \
-    "$SCRIPT" --no-verify-tip --runner local --model GLM-5.3-Flash --endpoint glm_local \
+    "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner local --model GLM-5.3-Flash --endpoint glm_local \
     --pin-reason "test fixture" --prompt-file "$PROMPT" --context-window off --branch "feat/sealed-toolchain" \
     --worktree-parent "$WTPARENT" --keep-worktree --retain-owner lsealed-test \
     --retain-reason test-reads-worktree --retain-until "$KEEP_UNTIL" \

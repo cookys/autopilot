@@ -90,7 +90,7 @@ rm -f "$PRE_MODEL/scripts/dispatch-hetero.sh"
 sed_mutant "$HETERO" "$PRE_MODEL/scripts/dispatch-hetero.sh" \
   's/\[ "${IS_GROK:-0}" -eq 1 \] && \[ "$MODEL_IS_DEFAULT" -eq 1 \]/[ "${IS_GROK:-0}" -eq 99 ] \&\& [ "$MODEL_IS_DEFAULT" -eq 1 ]/'
 chmod +x "$PRE_MODEL/scripts/dispatch-hetero.sh"
-RED_OUT="$(cd "$SBX" && "$PRE_MODEL/scripts/dispatch-hetero.sh" --no-verify-tip \
+RED_OUT="$(cd "$SBX" && "$PRE_MODEL/scripts/dispatch-hetero.sh" --no-verify-tip --no-verify-reason test-stub-scores-own-output \
   --branch feat/grok-red-nomodel --prompt-file "$PROMPT" --runner grok --grok-bin "$STUB_GROK" \
   --timeout 30s </dev/null 2>&1)"; RED_EXIT=$?
 assert_eq "2" "$RED_EXIT" "negative control: unchanged script exits 2 on --runner grok without --model"
@@ -105,7 +105,7 @@ sed_mutant "$HETERO" "$PRE_EFFORT/scripts/dispatch-hetero.sh" \
 chmod +x "$PRE_EFFORT/scripts/dispatch-hetero.sh"
 : > "$GROK_ARGV"
 RED_EFF_OUT="$(cd "$SBX" && AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/runs-red-eff" \
-  "$PRE_EFFORT/scripts/dispatch-hetero.sh" --no-verify-tip \
+  "$PRE_EFFORT/scripts/dispatch-hetero.sh" --no-verify-tip --no-verify-reason test-stub-scores-own-output \
   --branch feat/grok-red-effort --prompt-file "$PROMPT" --runner grok --grok-bin "$STUB_GROK" \
   --timeout 30s </dev/null 2>&1)"; RED_EFF_EXIT=$?
 assert_eq "0" "$RED_EFF_EXIT" "negative control (effort): runs to completion ($RED_EFF_OUT)"
@@ -117,7 +117,7 @@ assert_eq "xhigh" "$(argv_flag_val "$GROK_ARGV" --reasoning-effort)" \
 : > "$GROK_ARGV"
 RUNS_A="$TEST_TMP/runs-a"
 mkdir -p "$RUNS_A"
-OUT_A="$(cd "$SBX" && AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS_A" "$HETERO" --no-verify-tip \
+OUT_A="$(cd "$SBX" && AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS_A" "$HETERO" --no-verify-tip --no-verify-reason test-stub-scores-own-output \
   --branch feat/grok-default-a --prompt-file "$PROMPT" --runner grok --grok-bin "$STUB_GROK" \
   --timeout 30s </dev/null 2>&1)"; EXIT_A=$?
 assert_eq "0" "$EXIT_A" "case (a): --runner grok with no --model/--effort exits 0 ($OUT_A)"
@@ -139,7 +139,7 @@ assert_eq "committed" "$(file_json_get "$MF_A" final_status)" "case (a): manifes
 : > "$GROK_ARGV"
 RUNS_B="$TEST_TMP/runs-b"
 mkdir -p "$RUNS_B"
-OUT_B="$(cd "$SBX" && AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS_B" "$HETERO" --no-verify-tip \
+OUT_B="$(cd "$SBX" && AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS_B" "$HETERO" --no-verify-tip --no-verify-reason test-stub-scores-own-output \
   --branch feat/grok-explicit-b --prompt-file "$PROMPT" --runner grok \
   --model grok-4.6 --effort high --grok-bin "$STUB_GROK" \
   --timeout 30s </dev/null 2>&1)"; EXIT_B=$?
@@ -158,7 +158,7 @@ assert_eq "high" "$(file_json_get "$MF_B" effort)" "case (b): manifest effort is
 # Case (c): another non-agy runner without its own default (pi) without --model still exits 2
 # with the "--model is required" precondition, and its precondition result JSON carries no effort key (nothing was sent).
 # a12f926b4: CN gate judges pi by ${PI_RPC_PROVIDER:-minimax}; a fixture provider lets this reach the --model check.
-OUT_C="$(cd "$SBX" && PI_RPC_PROVIDER=pi-fixture-provider "$HETERO" --no-verify-tip \
+OUT_C="$(cd "$SBX" && PI_RPC_PROVIDER=pi-fixture-provider "$HETERO" --no-verify-tip --no-verify-reason test-stub-scores-own-output \
   --branch feat/non-agy-nomodel-c --prompt-file "$PROMPT" --runner pi \
   --timeout 30s </dev/null 2>&1)"; EXIT_C=$?
 assert_eq "2" "$EXIT_C" "case (c): non-agy runner without --model exits 2 ($OUT_C)"

@@ -259,7 +259,7 @@ run_case() {
   # The dispatch runs inside the sandbox repo: the main checkout carries
   # .claude/owner-kernel-governance.json, which turns on mission enforce mode.
   (cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$runs" "$@" \
-    "$SCRIPT" --no-verify-tip --context-window off --grok-bin "$TEST_TMP/bin/grok" \
+    "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --grok-bin "$TEST_TMP/bin/grok" \
     --codex-bin "$TEST_TMP/bin/codex" --agy-bin "$TEST_TMP/bin/agy" \
     --opencode-bin "$TEST_TMP/bin/opencode" \
     --branch "feat/lbm-$tag" --prompt-file "$PROMPT") \

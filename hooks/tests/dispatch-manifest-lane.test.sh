@@ -79,7 +79,7 @@ run_rail() { # <rail> <brief> <runsdir> [env options/assignments...] -> prints m
   local ctl_env=()
   if [ "$rail" = hetero ]; then ctl_env=(FLEET_ADDRESS=testns/build/lane--claude); fi
   case "$rail" in
-    hetero) ( cd "$SBX" && timeout 60 env "${unsets[@]}" AUTOPILOT_DISPATCH_RUNS_DIR="$runs" "${ctl_env[@]}" "${rest[@]}" "$HETERO" --no-verify-tip --runner grok --model grok-4.5 --effort high \
+    hetero) ( cd "$SBX" && timeout 60 env "${unsets[@]}" AUTOPILOT_DISPATCH_RUNS_DIR="$runs" "${ctl_env[@]}" "${rest[@]}" "$HETERO" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner grok --model grok-4.5 --effort high \
               --grok-bin "$GROK_STUB" --branch "feat/lane-$RANDOM" --prompt-file "$pf" >/dev/null 2>&1 ) || true ;;
     author) ( cd "$SBX" && timeout 60 env "${unsets[@]}" AUTOPILOT_DISPATCH_RUNS_DIR="$runs" "${rest[@]}" "$AUTHOR" --runner grok --model grok-4.5 \
               --prompt-file "$pf" --bin "$GROK_STUB" >/dev/null 2>&1 ) || true ;;

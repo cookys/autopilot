@@ -776,7 +776,7 @@ assert_contains "$REQ_MATRIX_OUT" '"engine_caller_zero_diff_forbidden":true' \
 # alias failed closed. It looked healthy only because the stub emitted id-only lines. The stub
 # now emits both columns (hooks/tests/lib.sh make_agy_stub_versioned), so this case fails if the
 # first-field extraction in lib/agy-model-alias.sh is reverted.
-OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --branch feat/alias-resolve --prompt-file "$PROMPT" \
+OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/alias-resolve --prompt-file "$PROMPT" \
   --agy-bin "$STUB_OK" --model gemini-flash-high --runner agy --pin-reason "test fixture" 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT" "gemini-flash alias dispatch exit code"
 assert_contains "$OUT" '"model": "gemini-3.7-flash-high"' \
@@ -785,7 +785,7 @@ assert_not_contains "$OUT" '"model": "gemini-flash-high"' \
   "the unresolved alias never reaches the vendor as a literal model name"
 
 # --runner agy without --model defaults to the cheap hydrogen tier (never carbon, an expensive seat).
-OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --branch feat/alias-default --prompt-file "$PROMPT" \
+OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/alias-default --prompt-file "$PROMPT" \
   --agy-bin "$STUB_OK" --runner agy --pin-reason "test fixture" 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT" "default-model dispatch exit code"
 assert_contains "$OUT" '"model": "gemini-4-hydrogen-low"' \
@@ -795,13 +795,13 @@ assert_not_contains "$OUT" 'carbon' "the agy default never names carbon"
 # --- runners without their own default (e.g. pi) must be told; codex/grok/agy/opencode default (impl-defaults.test.sh) ---
 # a12f926b4: the CN gate judges runner pi by endpoint ${PI_RPC_PROVIDER:-minimax}. A non-minimax
 # fixture provider reaches the --model precondition; the default endpoint is refused first.
-OUT="$(cd "$SBX" && PI_RPC_PROVIDER=pi-fixture-provider "$SCRIPT" --no-verify-tip --branch feat/nomodel-pi --prompt-file "$PROMPT" \
+OUT="$(cd "$SBX" && PI_RPC_PROVIDER=pi-fixture-provider "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/nomodel-pi --prompt-file "$PROMPT" \
   --runner pi --pin-reason "test fixture" 2>&1)"; EXIT=$?
 assert_eq "2" "$EXIT" "non-agy runner without --model exit code"
 assert_contains "$OUT" '"status": "precondition_failed"' "non-agy default refusal is a precondition"
 assert_contains "$OUT" "--model is required for runner 'pi'" \
   "the refusal names the runner and says --model is required"
-OUT="$(cd "$SBX" && env -u PI_RPC_PROVIDER "$SCRIPT" --no-verify-tip --branch feat/nomodel-pi-default-endpoint --prompt-file "$PROMPT" \
+OUT="$(cd "$SBX" && env -u PI_RPC_PROVIDER "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/nomodel-pi-default-endpoint --prompt-file "$PROMPT" \
   --runner pi --pin-reason "test fixture" 2>&1)"; EXIT=$?
 assert_eq "2" "$EXIT" "pi without PI_RPC_PROVIDER is barred before the --model check ($OUT)"
 assert_contains "$OUT" "cn_model_dispatch_barred" "pi default endpoint (minimax) is cn_model_dispatch_barred"

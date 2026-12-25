@@ -26,7 +26,7 @@ done
 export PATH="$TEST_TMP/bin:$PATH" ENGINE_CAPABILITY_DIR="$TEST_TMP/cap"
 for suffix in /v1 /v1/ ''; do
   export AUTOPILOT_ENDPOINT_GPU1_URL="http://127.0.0.1:9$suffix"
-  (cd "$SBX" && timeout 30 "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner cc-shim --model mini --branch feat/test --prompt-file "$TEST_TMP/prompt" --context-window off --endpoint gpu1 < /dev/null > "$TEST_TMP/out" 2> "$TEST_TMP/err")
+  (cd "$SBX" && timeout 30 "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner cc-shim --model mini --branch feat/test --prompt-file "$TEST_TMP/prompt" --context-window off --endpoint gpu1 < /dev/null > "$TEST_TMP/out" 2> "$TEST_TMP/err")
   rc=$?
   err="$(cat "$TEST_TMP/err")"
   if [ -n "$suffix" ]; then

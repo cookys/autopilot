@@ -64,7 +64,7 @@ for mode in fail timeout term dterm kill; do
   extra=(); [ "$mode" != timeout ] || extra=(--timeout 3s)
   [ "$mode" != dterm ] || extra=(--ledger "$TEST_TMP/ledger.jsonl" --run-id enginelog-dterm --stage impl)
   # fd 37 is held by the dispatcher and all it starts: cat returns once they are all gone.
-  { cd "$SBX" && "$SCRIPT" --no-verify-tip --runner opencode --model opencode-go/x --branch "feat/oc-log-$mode" --prompt-file "$PROMPT" --opencode-bin "$STUB" --context-window off "${extra[@]}" 37>&1 >"$TEST_TMP/out-$mode" 2>&1; echo $? > "$TEST_TMP/rc-$mode"; } | timeout 90 cat >/dev/null
+  { cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner opencode --model opencode-go/x --branch "feat/oc-log-$mode" --prompt-file "$PROMPT" --opencode-bin "$STUB" --context-window off "${extra[@]}" 37>&1 >"$TEST_TMP/out-$mode" 2>&1; echo $? > "$TEST_TMP/rc-$mode"; } | timeout 90 cat >/dev/null
   BODY="$(cat "$TEST_TMP"/tmp/hetero-feat-oc-log-"$mode"-log-* 2>/dev/null)"
   case "$mode" in term|dterm|kill)
     assert_file_exists "$TEST_TMP/sent-$mode" "$mode: the signal was sent while the engine ran"
@@ -100,7 +100,7 @@ plant target "$DEAD" 1
 mv "$TEST_TMP/tmp/dispatch-hetero-opencode-plan-target" "$TEST_TMP/target"
 ln -s "$TEST_TMP/target" "$TEST_TMP/tmp/dispatch-hetero-opencode-plan-link"
 echo fail > "$TEST_TMP/mode"
-(cd "$SBX" && "$SCRIPT" --no-verify-tip --runner opencode --model opencode-go/x --branch feat/oc-log-stale --prompt-file "$PROMPT" --opencode-bin "$STUB" --context-window off >/dev/null 2>&1)
+(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner opencode --model opencode-go/x --branch feat/oc-log-stale --prompt-file "$PROMPT" --opencode-bin "$STUB" --context-window off >/dev/null 2>&1)
 for s in dead reused; do
   [ ! -e "$TEST_TMP/tmp/dispatch-hetero-opencode-plan-$s" ] && assert_eq ok ok "stale($s): removed by the next dispatch" || fail "stale($s): still there"
   assert_contains "$(cat "$TEST_TMP/old-$s.log")" "left-behind-$s" "stale($s): kept in that dispatch's log first"
@@ -120,7 +120,7 @@ cat > "$STUB2" <<'__EOF2'
 exit 0
 __EOF2
 chmod +x "$STUB2"
-OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --runner opencode --model opencode-go/x --branch feat/oc-log-v2 --prompt-file "$PROMPT" --opencode-bin "$STUB2" --context-window off 2>&1)"
+OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner opencode --model opencode-go/x --branch feat/oc-log-v2 --prompt-file "$PROMPT" --opencode-bin "$STUB2" --context-window off 2>&1)"
 LOGF="$(ls "$TEST_TMP"/tmp/hetero-feat-oc-log-v2-log-* 2>/dev/null | head -1)"
 BODY="$(cat "$LOGF" 2>/dev/null)"
 assert_contains "$BODY" "import-broke-marker" "v2: the engine's import stderr is in the dispatch log"

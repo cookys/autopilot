@@ -4179,6 +4179,72 @@ function stripDocHeredocs(command) {
   }
   return open === 0 && bodies ? out.join('\n') : null;
 }
+// 01MAKTWEPZ85GNT0Z1P04M7VP0: heredoc 把文字寫成檔案（任務書、設定檔）——內文提到設定目錄
+// 不該被當指令判。只有整條命令每一行（去行尾空白後）都屬於下列固定句型才回傳可略過的
+// 內文行範圍 [start, end)（含收尾行）；任何一行不屬於、讀不到收尾行，回 null，判法一字不改。
+// 逐行整行錨定（^…$）比對；不解析引號、跳脫、管線。收尾行要整行剛好等於收尾字，不去空白。
+// 副檔名白名單不含 md 與 sh：md 已由 stripDocHeredocs 負責（既有 MUTANT 題把「沒有該行
+// 就必須拒」釘死）；sh 被既有題釘死為「heredoc 寫 .sh 且內文是讀設定檔」要拒（寫 a.sh）。
+// 本單禁止改既有的題，所以這兩個副檔名不進這裡，其余照單子。
+const PLAIN_WRITE_FILE = `[A-Za-z0-9_./-]+\\.(?:jsonl|json|txt|js|ts|py|tsv|csv|yml|yaml|sql)`;
+const PLAIN_WRITE_OPENERS = [
+  new RegExp(`^cat[ \t]*(?:>>|>)[ \t]*(?<f>${PLAIN_WRITE_FILE})[ \t]*<<'(?<w>[A-Za-z_][A-Za-z0-9_]*)'$`),
+  new RegExp(`^cat[ \t]*<<'(?<w>[A-Za-z_][A-Za-z0-9_]*)'[ \t]*(?:>>|>)[ \t]*(?<f>${PLAIN_WRITE_FILE})$`),
+  new RegExp(`^tee[ \t]+(?<f>${PLAIN_WRITE_FILE})[ \t]*>[ \t]*/dev/null[ \t]*<<'(?<w>[A-Za-z_][A-Za-z0-9_]*)'$`),
+  new RegExp(`^tee[ \t]+(?<f>${PLAIN_WRITE_FILE})[ \t]*<<'(?<w>[A-Za-z_][A-Za-z0-9_]*)'$`),
+];
+const PLAIN_WRITE_CONT = [
+  new RegExp(`^wc[ \t]+-[lc][ \t]+(${PLAIN_WRITE_FILE})$`),
+  new RegExp(`^ls[ \t]+-la?[ \t]+(${PLAIN_WRITE_FILE})$`),
+  new RegExp(`^ls[ \t]+(${PLAIN_WRITE_FILE})$`),
+  new RegExp(`^cat[ \t]+(${PLAIN_WRITE_FILE})$`),
+  new RegExp(`^head[ \t]+(?:-[0-9]+|-n[ \t]*[0-9]+)[ \t]+(${PLAIN_WRITE_FILE})$`),
+  new RegExp(`^tail[ \t]+(?:-[0-9]+|-n[ \t]*[0-9]+)[ \t]+(${PLAIN_WRITE_FILE})$`),
+  new RegExp(`^sed[ \t]+-n[ \t]+(?:'[0-9]+(?:,[0-9]+)?p'|[0-9]+(?:,[0-9]+)?p)[ \t]+(${PLAIN_WRITE_FILE})$`),
+  new RegExp(`^sha256sum[ \t]+(${PLAIN_WRITE_FILE})$`),
+  new RegExp(`^git[ \t]+add[ \t]+(${PLAIN_WRITE_FILE})$`),
+  new RegExp(`^grep[ \t]+-c[ \t]+[A-Za-z0-9_][A-Za-z0-9_-]*[ \t]+(${PLAIN_WRITE_FILE})$`),
+];
+const PLAIN_WRITE_ECHO_WORD = /^[A-Za-z0-9_./:=\u4e00-\u9fff-]+$/;
+function plainFileWriteBodies(command) {
+  if (typeof command !== 'string' || /[\r\0]/.test(command)) return null;
+  // 檔名只有這些字、不以 - 開頭、沒有 ..、任何一段不以 . 開頭（./ 開頭的 . 除外）、
+  // 副檔名在白名單；json 檔不准叫 settings.json、settings.local.json。
+  const fileOk = (f) => f && f[0] !== '-' && !f.includes('..') &&
+    !/^(?:settings\.local|settings)\.json$/.test(f.split('/').pop()) &&
+    f.split('/').every((s, i) => !s.startsWith('.') || (i === 0 && s === '.'));
+  const lines = command.split('\n');
+  const files = new Set();
+  const ranges = [];
+  for (let i = 0; i < lines.length;) {
+    const l = lines[i].replace(/[ \t]+$/, '');
+    if (l === '') { i += 1; continue; }
+    let m = null;
+    for (const re of PLAIN_WRITE_OPENERS) { m = re.exec(l); if (m) break; }
+    if (m) {
+      if (!fileOk(m.groups.f)) return null;
+      files.add(m.groups.f);
+      let j = i + 1;
+      while (j < lines.length && lines[j] !== m.groups.w) j += 1;
+      if (j >= lines.length) return null;
+      ranges.push([i + 1, j + 1]); // 內文到收尾行（含）為止
+      i = j + 1;
+      continue;
+    }
+    if (l.startsWith('echo')) {
+      if (!/^echo[ \t]/.test(l)) return null;
+      const ws = l.slice(4).trim().split(/\s+/);
+      if (!ws.length || !ws.every((w) => PLAIN_WRITE_ECHO_WORD.test(w))) return null;
+      i += 1; continue;
+    }
+    m = null;
+    for (const re of PLAIN_WRITE_CONT) { m = re.exec(l); if (m) break; }
+    // 後續行的檔要就是這條命令某個開頭行寫的檔，字串完全一樣。
+    if (!m || !files.has(m[1])) return null;
+    i += 1;
+  }
+  return files.size ? ranges : null;
+}
 // 01MAKP7V4X40WFAHKSXPHECZT1: the deny message and the recorded hit may only carry words the
 // tool input already had. Anything else (script body text, a link's real target, an expanded
 // variable, a directory listing) is replaced by fixed wording, never echoed.
@@ -4364,6 +4430,14 @@ function handle(payload) {
     const command = input.command || '';
     hit = bashDecision(command, payload); rule = 'bashDecision';
     if (hit) { const rest = stripDocHeredocs(command); if (rest !== null && !bashDecision(rest, payload)) hit = null; }
+    if (hit) {
+      const bodies = plainFileWriteBodies(command);
+      if (bodies) {
+        const stripped = command.split('\n');
+        for (const [s, e] of bodies) for (let k = s; k < e; k++) stripped[k] = '';
+        if (!bashDecision(stripped.join('\n'), payload)) hit = null;
+      }
+    }
     if (mentionsFleetDrift(command)) {
       if (!(driftCommandExact(command) && driftGrantUsed())) { if (!hit) rule = 'fleetDrift'; hit = hit || driftMdPath(); }
       else hit = null;
@@ -4446,3 +4520,4 @@ if (require.main === module) {
 module.exports = { handle, expand, protectedHomes, targetDecision, bashDecision, isPlainNameFind };
 module.exports.extractPathCandidates = extractPathCandidates;
 module.exports.rememberBlocked = rememberBlocked;
+module.exports.plainFileWriteBodies = plainFileWriteBodies;

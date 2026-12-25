@@ -308,7 +308,7 @@ function loadHookClasses(repoRoot = DEFAULT_REPO_ROOT) {
   const MULTIPLEXER_EVENT_TABLE = {
     UserPromptSubmit: [],
     PreToolUse: [
-      'branch-protection', 'commit-secret-scan', 'large-file-warner',
+      'branch-protection', 'commit-secret-scan',
       'dispatch-model-guard',
     ],
     PostToolUse: [

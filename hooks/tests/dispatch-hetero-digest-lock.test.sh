@@ -145,7 +145,7 @@ run_direct() { # <branch> [extra args...] — the main-line direct dispatch of $
   # that execs `timeout` (BASHPID, not $$: $$ stays the top-level shell's pid in a subshell) so
   # the test kills the real dispatch wrapper and TERM propagates to the dispatcher.
   (cd "$TEST_TMP/repo" && echo "$BASHPID" > "$TEST_TMP/dl1.pid" && exec env AUTOPILOT_FLEET_BIN="$FAKE_DIR/fleet" AUTOPILOT_FLEET_TASK="$TASK" \
-    timeout 60 "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner grok \
+    timeout 60 "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner grok \
     --pin-reason test --model grok-4.5 --effort high --grok-bin "$TEST_TMP/runner" \
     --branch "$1" --prompt-file "$TEST_TMP/prompt" --timeout 50s "${@:2}")
 }
@@ -206,7 +206,7 @@ node -e '
 started_before="$(grep -c '^started' "$DL_STARTED_FILE" || true)"
 (cd "$TEST_TMP/repo" && FAKE_MEMBER=other AUTOPILOT_TICKET_LOCK_DIR="$T_ROOT/locks-other" \
   AUTOPILOT_FLEET_BIN="$FAKE_DIR/fleet" AUTOPILOT_FLEET_TASK="$TASK" \
-  timeout 60 "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner grok \
+  timeout 60 "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner grok \
   --pin-reason test --model grok-4.5 --effort high --grok-bin "$TEST_TMP/runner" \
   --branch feat/dl2 --prompt-file "$TEST_TMP/prompt" --timeout 50s) > "$TEST_TMP/dl2.out" 2> "$TEST_TMP/dl2.err"
 [ $? -eq 75 ] || { echo 'FAIL refused dispatch did not exit 75' >&2; cat "$TEST_TMP/dl2.out" "$TEST_TMP/dl2.err" >&2; exit 1; }
@@ -250,7 +250,7 @@ fi
 FAKE_MEMBER=refill "$FAKE_DIR/fleet" lock acquire "digest:$TASK" --ttl 86400 >/dev/null \
   || { echo 'FAIL fixture: pre-hold failed' >&2; exit 1; }
 (cd "$TEST_TMP/repo" && AUTOPILOT_FLEET_BIN="$FAKE_DIR/fleet" AUTOPILOT_FLEET_TASK="$TASK" \
-  timeout 60 "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --runner grok \
+  timeout 60 "$REPO_ROOT/scripts/dispatch-hetero.sh" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner grok \
   --pin-reason test --model grok-4.5 --effort high --grok-bin "$TEST_TMP/runner" \
   --branch feat/dl3 --prompt-file "$TEST_TMP/prompt" --timeout 50s) > "$TEST_TMP/dl3.out" 2> "$TEST_TMP/dl3.err"
 [ $? -eq 75 ] || { echo 'FAIL pre-held refusal did not exit 75' >&2; cat "$TEST_TMP/dl3.out" "$TEST_TMP/dl3.err" >&2; exit 1; }
@@ -287,7 +287,7 @@ FAKE_MEMBER=refill "$FAKE_DIR/fleet" lock acquire "digest:$TASK" --ttl 86400 >/d
 control=a
 mkdir -m 700 "$T_ROOT/locks-$control"
 (cd "$TEST_TMP/repo" && exec env AUTOPILOT_TICKET_LOCK_DIR="$T_ROOT/locks-$control" AUTOPILOT_FLEET_BIN="$FAKE_DIR/fleet" AUTOPILOT_FLEET_TASK="$TASK" \
-  timeout 60 bash "$mut_a" --no-verify-tip --runner grok \
+  timeout 60 bash "$mut_a" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner grok \
   --pin-reason test --model grok-4.5 --effort high --grok-bin "$TEST_TMP/runner" \
   --branch feat/muta --prompt-file "$TEST_TMP/prompt" --timeout 50s) > "$TEST_TMP/muta.out" 2> "$TEST_TMP/muta.err" &
 MUTA=$!
@@ -318,7 +318,7 @@ git -C "$TEST_TMP/repo" branch -D feat/muta >/dev/null 2>&1 || rm -f "$TEST_TMP/
 control=b
 mkdir -m 700 "$T_ROOT/locks-$control"
 (cd "$TEST_TMP/repo" && exec env AUTOPILOT_TICKET_LOCK_DIR="$T_ROOT/locks-$control" AUTOPILOT_FLEET_BIN="$FAKE_DIR/fleet" AUTOPILOT_FLEET_TASK="$TASK" \
-  timeout 60 bash "$mut_a" --no-verify-tip --runner grok \
+  timeout 60 bash "$mut_a" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner grok \
   --pin-reason test --model grok-4.5 --effort high --grok-bin "$TEST_TMP/runner" \
   --branch feat/mutb --prompt-file "$TEST_TMP/prompt" --timeout 50s) > "$TEST_TMP/mutb.out" 2> "$TEST_TMP/mutb.err" &
 MUTB=$!

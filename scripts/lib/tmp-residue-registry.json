@@ -171,6 +171,13 @@
    "reason": "grok strace log of one worker round under lib/big-tmp.js's root (pattern also covers the .part and .pos sidecars). A normal end is removed by the parent cleanup() or by the detached child's EXIT trap (grok_boundary_drop). A round killed before that trap runs leaves its files there: nothing deletes them automatically today."
   },
   {
+   "pattern": "dispatch-oom-count-*",
+   "kind": "scratch",
+   "owner": "scripts/lib/scope-memory.sh via scope_memory_wrap_prepare (dispatch-hetero.sh, dispatch-foreman.sh, scripts/lib/dispatch-author-codex-transport.sh)",
+   "retention_days": 1,
+   "reason": "Per-dispatch oom_kill count file the in-scope sh shell writes before systemd removes the empty scope; created 0600 and removed by the caller right after scope_memory_read_oom_kills (foreman: at turn end; transport: before its final return)."
+  },
+  {
    "pattern": "dispatch-author-codex-*",
    "kind": "evidence",
    "owner": "scripts/lib/dispatch-author-codex-transport.sh",

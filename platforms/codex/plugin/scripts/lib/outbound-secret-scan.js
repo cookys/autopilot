@@ -3,8 +3,13 @@
  * outbound-secret-scan.js — scan a payload BEFORE it is sent to an external engine
  * (dispatch-review.sh / dispatch-author.sh / dispatch-hetero.sh call it right before the runner spawn).
  *
- *   node outbound-secret-scan.js [--categories] [--allow FILE] FILE...
- *   Exit 0 clean, 1 hit, 2 unreadable (missing file). A NUL or non-UTF-8 file is binary: scanned as latin1 with a stderr note.
+ *   node outbound-secret-scan.js [--categories] [--allow FILE] [--host-facts[=strict]] FILE...
+ *   Exit 0 clean, 1 hit, 2 unreadable (missing file; also a bad --host-facts= value). With
+ *   --host-facts also: 3 the host-name list env is unset (one warning line, the three
+ *   built-in host-fact kinds still scanned; the calling rail warns and sends), 4 the env is
+ *   set but the file is missing, unreadable or empty (the rail refuses). When several apply:
+ *   2 outranks 1, 1 outranks 3 and 4.
+ *   A NUL or non-UTF-8 file is binary: scanned as latin1 with a stderr note.
  *   Output: `<file>:<line>: <category>` per hit — NEVER the matched text. With
  *   --categories: one line, the sorted unique categories joined by commas.
  *
@@ -13,6 +18,35 @@
  * Token-prefix patterns (ghp_/sk-/xox...) are the shared hooks/_shared/secret-patterns.js
  * list; this file adds only the shapes that list does not cover (ported from alfred's
  * tools/outbound_scan.py rules).
+ *
+ * --host-facts[=strict] adds the host_fact category, opt-in because a dispatch payload
+ * always carries worktree paths. Four kinds:
+ *   1. private-range IPv4 (the four well-known private blocks; the octets live in
+ *      isPrivateV4 below) — not loopback, not the three reserved documentation /24 blocks,
+ *      not a masked network whose host bits are all zero (that notation is a rule, not a
+ *      host), not a 5+-segment version.
+ *   2. user@host ssh targets: an argument of ssh/scp/rsync/sftp, or user@host:path — not
+ *      emails, not git@ public forges, not example.* / .test / .invalid, not package@version,
+ *      not code decorators. The host may also be a dotted-quad address — public ones
+ *      included; only the documentation example ranges are skipped — and the user name may
+ *      start with a digit.
+ *   3. hostnames ending .lan/.local/.internal — not ~/.local/ or $HOME/.local/ paths (no
+ *      label before the dot), not an attribute call (`ident` preceded by a dot and followed
+ *      by `(`).
+ *   4. whole-word names (case-insensitive) from $AUTOPILOT_OUTBOUND_HOST_NAMES: a file outside
+ *      version control, one name per line, `#` comments. A word boundary is any character
+ *      that is not an ASCII letter or digit, on either side of the name (no minimum length).
+ *      A name whose match position sits inside the FIRST path segment after /home/ or /fast/
+ *      — the account segment of a worktree path, as the whole segment or only part of it —
+ *      is a stderr warning only, not a hit (the paths always travel); that segment may end
+ *      at `/`, whitespace, a quote, end of line or punctuation. Under --host-facts=strict
+ *      the same path mention is a host_fact hit too (for
+ *      reviews that send only a diff and no real paths; the dispatch rails pass the plain
+ *      flag). An empty value for the flag means plain --host-facts; any other value is a
+ *      usage error (exit 2).
+ *   The list is a backstop, never an attestation: names it does not list pass, and a clean
+ *   scan never means the payload is free of host facts — the same stance as
+ *   scripts/identifier-scan.js, which deliberately runs without any list.
  *
  * False-positive rule: a 43-char base64 key candidate must contain one of [0-9+/];
  * letters-only is an identifier (Kotlin test names, camelCase). Its boundary also
@@ -129,8 +163,111 @@ function isReservedHost(hostField) {
   return host.endsWith('.example') || host.endsWith('.invalid') || host.endsWith('.test');
 }
 
+// --- host facts (--host-facts) ------------------------------------------------
+// Opt-in category host_fact. Everything here runs ONLY when the caller passes the
+// hostFacts object (scanText's third argument); without it the scan is byte-identical
+// to the secret-only scan other programs depend on.
+const RE_HOSTFACT_V4 = /(?<![\w.])(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?![A-Za-z0-9])(?!\.\d)/g;
+const RE_SSH_CMD = /(?:^|[^\w@])(?:ssh|scp|rsync|sftp)\s/g;
+const RE_USER_HOST = /(?<![\w.@-])([A-Za-z][A-Za-z0-9._-]*)@([A-Za-z][A-Za-z0-9.-]*)(?::(\S+))?/g;
+// The dotted-quad host shape RE_USER_HOST cannot match (its host must start with a letter).
+// Public addresses count; only the documentation example ranges are skipped (isDocRangeV4).
+// The user name may start with a digit.
+const RE_USER_NUMHOST = /(?<![\w.@-])([A-Za-z0-9][A-Za-z0-9._-]*)@(\d{1,3}(?:\.\d{1,3}){3})(?![A-Za-z0-9])(?!\.\d)(?::(\S+))?/g;
+const RE_HOST_SUFFIX = /(?<![\w-])([A-Za-z0-9][A-Za-z0-9-]*)\.(?:lan|local|internal)(?![A-Za-z0-9-])(?!\.[A-Za-z0-9])(?!\()/gi;
+const PUBLIC_FORGES = new Set(['github.com', 'gitlab.com', 'bitbucket.org']);
+
+function isPrivateV4(a, b, c, d) {
+  if (a === 10) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  return a === 100 && b >= 64 && b <= 127;
+}
+
+// The reserved documentation example ranges: real-looking dotted quads set aside for docs,
+// never a host. Same three /24 blocks the private-range kind skips above.
+function isDocRangeV4(host) {
+  const [a, b, c] = host.split('.').map(Number);
+  if (a === 192 && b === 0 && c === 2) return true;
+  if (a === 198 && b === 51 && c === 100) return true;
+  return a === 203 && b === 0 && c === 113;
+}
+
+function escapeRegExp(s) { return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
+
+/** Kinds 1-3 on one line: ordered, deduplicated candidate tokens. */
+function hostFactCandidates(line) {
+  const out = [];
+  const push = (s) => { if (s && !out.includes(s)) out.push(s); };
+  for (const m of line.matchAll(RE_HOSTFACT_V4)) {
+    const o = m.slice(1).map(Number);
+    if (o.some((x) => x > 255)) continue;
+    const [a, b, c, d] = o;
+    if (!isPrivateV4(a, b, c, d)) continue;
+    // A masked network whose host bits are all zero is a rule, not a host.
+    const pm = /^\/(\d{1,2})(?![\w.])/.exec(line.slice(m.index + m[0].length));
+    if (pm && Number(pm[1]) <= 32) {
+      const hostBits = 32 - Number(pm[1]);
+      const mask = hostBits === 0 ? 0 : (0xffffffff >>> hostBits) >>> 0;
+      const addr = ((a << 24) | (b << 16) | (c << 8) | d) >>> 0;
+      if ((addr & mask) === 0) continue;
+    }
+    push(m[0]);
+  }
+  const sshWindows = [];
+  for (const cm of line.matchAll(RE_SSH_CMD)) {
+    let win = line.slice(cm.index + cm[0].length);
+    const cut = win.search(/[;|&#]/);
+    if (cut !== -1) win = win.slice(0, cut);
+    sshWindows.push(win);
+  }
+  for (const m of line.matchAll(RE_USER_HOST)) {
+    const [, user, host, targetPath] = m;
+    if (user.toLowerCase() === 'git' && PUBLIC_FORGES.has(host.toLowerCase())) continue;
+    if (isReservedHost(host)) continue;
+    if (targetPath || sshWindows.some((w) => w.includes(m[0]))) push(m[0]);
+  }
+  for (const m of line.matchAll(RE_USER_NUMHOST)) {
+    const [, , host, targetPath] = m;
+    if (isDocRangeV4(host)) continue;
+    if (targetPath || sshWindows.some((w) => w.includes(m[0]))) push(m[0]);
+  }
+  for (const m of line.matchAll(RE_HOST_SUFFIX)) push(m[0]);
+  return out;
+}
+
+/** True when a match ending where `pre` ends sits inside the FIRST path segment that follows
+ * /home/ or /fast/ (case-insensitive): every character between that prefix and the match is
+ * still segment material — no `/` stepping into a later segment, no whitespace or quote
+ * ending the path word. The segment itself may end at `/`, whitespace, a quote, end of line
+ * or punctuation, and the name may be only part of the segment. */
+function inAccountSegment(preRaw) {
+  const pre = preRaw.toLowerCase();
+  const at = Math.max(pre.lastIndexOf('/home/'), pre.lastIndexOf('/fast/'));
+  return at !== -1 && !/[\s/'"`]/.test(pre.slice(at + 6));
+}
+
+/** Kind 4 on one line. Whole word (the neighbours are not ASCII letters or digits, no
+ * minimum length), case-insensitive. A name whose match position sits inside the first path
+ * segment after /home/ or /fast/ only flags pathMention (a hit too under strict). */
+function hostNameListCandidates(line, names, strict) {
+  const tokens = [];
+  let pathMention = false;
+  for (const name of names) {
+    let wordRe;
+    try { wordRe = new RegExp(`(?<![A-Za-z0-9])${escapeRegExp(name)}(?![A-Za-z0-9])`, 'gi'); } catch { continue; }
+    for (const m of line.matchAll(wordRe)) {
+      if (inAccountSegment(line.slice(0, m.index))) {
+        pathMention = true;
+        if (strict) tokens.push(m[0]);
+      } else tokens.push(m[0]);
+    }
+  }
+  return { tokens, pathMention };
+}
+
 /** Scan decoded text. Returns [{line, category, token}] (token is for allowlisting only). */
-function scanText(text, allow = new Set()) {
+function scanText(text, allow = new Set(), hostFacts = null) {
   const hits = [];
   const add = (line, category, token) => {
     if (allow.has(`${sha256(token)} ${category}`)) return;
@@ -185,6 +322,21 @@ function scanText(text, allow = new Set()) {
       if (m[1].length === 43 && !m[0].endsWith('=') && line.slice(m.index - 7, m.index) === 'SHA256:') continue;
       if (/[0-9+/]/.test(m[1])) add(n, 'b64_key32', m[0]);
     }
+    if (hostFacts) {
+      // One host_fact entry per line: the first candidate the allowlist does not exempt.
+      const cands = [];
+      if (hostFacts.names.length) {
+        const r = hostNameListCandidates(line, hostFacts.names, hostFacts.strict);
+        if (r.pathMention) hostFacts.pathMentions += 1;
+        cands.push(...r.tokens);
+      }
+      cands.push(...hostFactCandidates(line));
+      for (const t of cands) {
+        if (allow.has(`${sha256(t)} host_fact`)) continue;
+        add(n, 'host_fact', t);
+        break;
+      }
+    }
     offset += line.length + 1;
   }
   return hits;
@@ -196,20 +348,62 @@ function decodeStrict(buf) {
   try { return new TextDecoder('utf-8', { fatal: true }).decode(buf); } catch { return null; }
 }
 
+function loadHostNames(file) {
+  let text;
+  try { text = fs.readFileSync(file, 'utf8'); } catch { return null; }
+  const names = [];
+  for (const raw of text.split('\n')) {
+    const line = raw.trim();
+    if (!line || line.startsWith('#')) continue;
+    names.push(line);
+  }
+  return names;
+}
+
 function main(argv) {
   let allowFile;
   let categoriesOnly = false;
+  let hostFactsMode = '';   // '', 'on' (--host-facts / --host-facts=), 'strict'
   const files = [];
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--allow') allowFile = argv[++i];
     else if (argv[i] === '--categories') categoriesOnly = true;
+    else if (argv[i] === '--host-facts') hostFactsMode = 'on';
+    else if (argv[i].startsWith('--host-facts=')) {
+      const v = argv[i].slice('--host-facts='.length);
+      // An empty value is plain --host-facts; anything but that or `strict` is a usage error.
+      if (v !== '' && v !== 'strict') {
+        process.stderr.write('outbound-secret-scan: usage: outbound-secret-scan.js [--categories] [--allow FILE] [--host-facts[=strict]] FILE...\n');
+        return 2;
+      }
+      hostFactsMode = v === 'strict' ? 'strict' : 'on';
+    }
     else if (argv[i] === '-h' || argv[i] === '--help') {
-      process.stdout.write('Usage: outbound-secret-scan.js [--categories] [--allow FILE] FILE...\n');
+      process.stdout.write('Usage: outbound-secret-scan.js [--categories] [--allow FILE] [--host-facts[=strict]] FILE...\n');
       return 0;
     } else files.push(argv[i]);
   }
   if (files.length === 0) { process.stderr.write('outbound-secret-scan: no files\n'); return 2; }
   if (prefixListMissing) process.stderr.write('outbound-secret-scan: hooks/_shared/secret-patterns.js not found next to scripts/, token-prefix list skipped\n');
+  // --host-facts name list: a not-loaded list is NEVER silent (one warning line); the
+  // built-in host-fact kinds still scan, and the exit code tells the rail which case
+  // this was (3 unset → warn and send, 4 set but missing/unreadable/empty → refuse).
+  let hostListStatus = 'ok';
+  let hostBase = null;
+  if (hostFactsMode) {
+    const envVal = process.env.AUTOPILOT_OUTBOUND_HOST_NAMES;
+    if (envVal === undefined || envVal === '') {
+      hostListStatus = 'unset';
+      process.stderr.write('outbound-secret-scan: 主機名單沒有載入，這次沒有查名字\n');
+    } else {
+      hostBase = loadHostNames(envVal);
+      if (hostBase === null || hostBase.length === 0) {
+        hostListStatus = 'bad';
+        hostBase = null;
+        process.stderr.write('outbound-secret-scan: 主機名單沒有載入，這次沒有查名字\n');
+      }
+    }
+  }
   const allow = loadAllow(allowFile || defaultAllowPath());
   const out = [];
   const cats = new Set();
@@ -224,11 +418,21 @@ function main(argv) {
       process.stderr.write(`outbound-secret-scan: ${f}: binary payload (NUL or not UTF-8), scanned as latin1, not refused\n`);
       text = buf.toString('latin1');
     }
-    for (const h of scanText(text, allow)) { out.push(`${f}:${h.line}: ${h.category}`); cats.add(h.category); }
+    const hf = hostFactsMode
+      ? { names: hostBase || [], strict: hostFactsMode === 'strict', pathMentions: 0 }
+      : null;
+    for (const h of scanText(text, allow, hf)) { out.push(`${f}:${h.line}: ${h.category}`); cats.add(h.category); }
+    if (hf && !hf.strict && hf.pathMentions > 0) {
+      // Never the name itself: output carries file, line and category only.
+      process.stderr.write(`outbound-secret-scan: ${f}: 名單內主機名出現在工作樹路徑（僅警告，不算命中）\n`);
+    }
   }
   if (categoriesOnly) { if (cats.size) process.stdout.write([...cats].sort().join(',') + '\n'); }
   else if (out.length) process.stdout.write(out.join('\n') + '\n');
-  return unreadable ? 2 : cats.size ? 1 : 0;
+  if (unreadable) return 2;
+  if (cats.size) return 1;
+  if (hostFactsMode && hostListStatus !== 'ok') return hostListStatus === 'unset' ? 3 : 4;
+  return 0;
 }
 
 if (require.main === module) process.exitCode = main(process.argv.slice(2));

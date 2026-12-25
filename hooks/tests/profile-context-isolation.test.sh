@@ -563,7 +563,7 @@ assert.deepEqual(
   autonomousBundle.hooks.guidance_hooks,
   ['bash-workdir-prefix', 'bg-quiet-sweep', 'session-poll-warn', 'waiting-on-remind'],
 );
-assert.equal(guidedBundle.hooks.invariant_effect_hooks.includes('large-file-warner'), true);
+assert.equal(guidedBundle.hooks.invariant_effect_hooks.includes('commit-secret-scan'), true);
 assert.equal(guidedBundle.hooks.invariant_effect_hooks.includes('session-start'), false);
 assert.equal(guidedBundle.hooks.invariant_effect_hooks.includes('version-drift-check'), false);
 const slice = {
@@ -1000,8 +1000,8 @@ assert_file_absent "$GUIDED_RUNTIME/.claude-plugin" \
   "bare probe packages no executable plugin"
 GUIDED_HOOKS="$(cat "$GUIDED_RUNTIME/hook-policy.json")"
 assert_contains "$GUIDED_HOOKS" "design-quality" "guided bundle records selected guidance hooks"
-assert_contains "$GUIDED_HOOKS" "large-file-warner" \
-  "guided bundle records the invariant large-file gate"
+assert_contains "$GUIDED_HOOKS" "commit-secret-scan" \
+  "guided bundle records the invariant secret-scan gate"
 assert_not_contains "$GUIDED_HOOKS" "session-start" \
   "host-only session state cannot enter the child probe"
 
@@ -1181,8 +1181,8 @@ assert_file_absent "$AUTONOMOUS_RUNTIME/slice.json" "autonomous runtime has no g
 AUTO_HOOKS="$(cat "$AUTONOMOUS_RUNTIME/hook-policy.json")"
 assert_not_contains "$AUTO_HOOKS" "design-quality" \
   "autonomous runtime excludes guided-only hook behavior"
-assert_contains "$AUTO_HOOKS" "large-file-warner" \
-  "autonomous bundle retains the invariant large-file gate"
+assert_contains "$AUTO_HOOKS" "commit-secret-scan" \
+  "autonomous bundle retains the invariant secret-scan gate"
 AUTO_MEASURE_OUT="$(AUTOPILOT_PROFILE_TEST_RUNNER=1 node "$PROFILE_SESSION_CLI" measure \
   --runtime "$AUTONOMOUS_RUNTIME" \
   --binary "$FAKE_CLAUDE" \

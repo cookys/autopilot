@@ -714,6 +714,10 @@ function assertAllBuiltin(out, { localEnginesFeed = false } = {}) {
     role_pools: 'builtin',
     trio: 'builtin',
     local_engines: localEnginesFeed ? 'feed' : 'builtin',
+    // Fleet-Task 01MAPY2SXRVQSA1C3FJ4W1CZZQ: the two pool sections are now real sections, so an
+    // all-builtin load reports them as builtin too (a feed that omits them leaves them builtin).
+    model_renames: 'builtin',
+    runner_defaults: 'builtin',
   };
   assert.deepEqual(out.section_sources, expected);
   for (const key of Object.keys(expected)) assert.deepEqual(out.doc[key], out.builtin[key], key);

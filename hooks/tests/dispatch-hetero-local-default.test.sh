@@ -260,7 +260,7 @@ run_local() {
   # unset here would send every sealed worktree into the precondition grave.
   OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$runs" \
     XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-}" AUTOPILOT_ENDPOINT_GLM_LOCAL_URL="$AUTOPILOT_ENDPOINT_GLM_LOCAL_URL" AUTOPILOT_ENDPOINT_GLM_LOCAL_TOKEN="$AUTOPILOT_ENDPOINT_GLM_LOCAL_TOKEN" \
-    "$SCRIPT" --no-verify-tip --context-window off \
+    "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off \
     --branch "feat/local-$tag" --prompt-file "$PROMPT" "$@" </dev/null 2>"$TEST_TMP/$tag.err")"
   EXIT=$?
   ERR="$(cat "$TEST_TMP/$tag.err" 2>/dev/null || true)"
@@ -351,7 +351,7 @@ assert_contains "$(cat "$GATE_LOG")" "--model $TABLE_IMPL_MODEL --endpoint $TABL
 # (a6) --runner local with no --model: the same qualified seat, and an explicit --model still wins.
 RUNS="$TEST_TMP/runs-a6"; mkdir -p "$RUNS"
 OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" \
-  "$SCRIPT" --no-verify-tip --context-window off --runner local --pin-reason "test fixture" \
+  "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner local --pin-reason "test fixture" \
   --branch feat/local-a6 --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/a6.err")"; EXIT=$?
 [ "$EXIT" -eq 0 ] || printf 'local-default diagnostic (a6): %s\n%s\n' "$OUT" "$(cat "$TEST_TMP/a6.err")" >&2
 assert_eq "0" "$EXIT" "a6: --runner local with no --model exits 0"
@@ -372,7 +372,7 @@ fi
 RUNS="$TEST_TMP/runs-a6b"; mkdir -p "$RUNS"
 OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL="http://127.0.0.1:${LEASE_PORT}" \
-  "$SCRIPT" --no-verify-tip --context-window off --runner local --pin-reason "test fixture" --model qwen-local \
+  "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner local --pin-reason "test fixture" --model qwen-local \
   --branch feat/local-a6b --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/a6b.err")"; EXIT=$?
 [ "$EXIT" -eq 0 ] || printf 'local-default diagnostic (a6b): %s\n%s\n' "$OUT" "$(cat "$TEST_TMP/a6b.err")" >&2
 assert_eq "0" "$EXIT" "a6b: explicit --model exits 0"
@@ -396,7 +396,7 @@ MUT_LOCAL_DEFAULT_RUN="$REPO_ROOT/scripts/dispatch-hetero.familydefault-a7.sh"
 cp "$MUT_LOCAL_DEFAULT" "$MUT_LOCAL_DEFAULT_RUN"
 RUNS="$TEST_TMP/runs-a7"; mkdir -p "$RUNS"
 OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" \
-  "$MUT_LOCAL_DEFAULT_RUN" --no-verify-tip --context-window off --runner local --pin-reason "test fixture" \
+  "$MUT_LOCAL_DEFAULT_RUN" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner local --pin-reason "test fixture" \
   --branch feat/local-a7 --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/a7.err")"; EXIT=$?
 rm -f "$MUT_LOCAL_DEFAULT_RUN"
 assert_neq "$TABLE_IMPL_MODEL" "$(json_get "$OUT" model)" "negative control: the family-name default is not the served model"
@@ -405,7 +405,7 @@ assert_contains "$(json_get "$OUT" model)" "qwen" "negative control: the reverte
 # (a3) Local runner explicitly rejects effort values unsupported by the gateway.
 RUNS="$TEST_TMP/runs-a3"; mkdir -p "$RUNS"
 OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" \
-  "$SCRIPT" --no-verify-tip --context-window off --runner local --pin-reason "test fixture" --model qwen --effort high \
+  "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner local --pin-reason "test fixture" --model qwen --effort high \
   --branch feat/local-a3 --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/a3.err")"
 EXIT=$?
 assert_neq "0" "$EXIT" "a3: explicit local high effort fails precondition"
@@ -414,7 +414,7 @@ assert_contains "$OUT" '"status": "precondition_failed"' "a3: high effort fails 
 # (a3b) An unpinned high-effort request releases its acquired lease before refusal.
 printf '201\n' > "$LEASE_STATUS_FILE"; : > "$LEASE_LOG"; RUNS="$TEST_TMP/runs-a3b"; mkdir -p "$RUNS"
 OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" \
-  "$SCRIPT" --no-verify-tip --context-window off --effort high \
+  "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --effort high \
   --branch feat/local-a3b --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/a3b.err")"
 EXIT=$?
 assert_eq "2" "$EXIT" "a3b: unpinned explicit high effort exits precondition"
@@ -422,7 +422,7 @@ assert_contains "$OUT" "low|medium|xhigh" "a3b: error names supported local effo
 assert_contains "$(cat "$LEASE_LOG")" '"method":"DELETE","url":"/v1/local/lease/test-lease-id"' "a3b: acquired lease is released"
 RUNS="$TEST_TMP/runs-a3max"; mkdir -p "$RUNS"
 OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" \
-  "$SCRIPT" --no-verify-tip --context-window off --runner local --pin-reason "test fixture" --model qwen --effort max \
+  "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner local --pin-reason "test fixture" --model qwen --effort max \
   --branch feat/local-a3max --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/a3max.err")"
 EXIT=$?
 assert_eq "2" "$EXIT" "a3: explicit local max effort exits precondition"
@@ -432,7 +432,7 @@ assert_contains "$OUT" '"status": "precondition_failed"' "a3: max effort fails b
 PROMPT="$TEST_TMP/prompt-a4.txt"; printf 'Fleet-Task: 12345678\nedit impl-defaults-fixture.txt\n' > "$PROMPT"
 : > "$LEASE_LOG"; RUNS="$TEST_TMP/runs-a4"; mkdir -p "$RUNS"
 OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" \
-  "$SCRIPT" --no-verify-tip --context-window off --grok-bin "$STUB_GROK" \
+  "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --grok-bin "$STUB_GROK" \
   --branch feat/local-a4 --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/a4.err")"
 EXIT=$?
 assert_eq "0" "$EXIT" "a4: invalid Fleet-Task falls back successfully"
@@ -447,7 +447,7 @@ assert_contains "$(cat "$TEST_TMP/a4.err")" "write the full task id in the brief
 PROMPT="$TEST_TMP/prompt-a5.txt"; printf 'edit impl-defaults-fixture.txt\n' > "$PROMPT"
 : > "$LEASE_LOG"; RUNS="$TEST_TMP/runs-a5"; mkdir -p "$RUNS"
 OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" \
-  "$SCRIPT" --no-verify-tip --context-window off --grok-bin "$STUB_GROK" \
+  "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --grok-bin "$STUB_GROK" \
   --branch feat/local-a5 --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/a5.err")"
 EXIT=$?
 assert_eq "0" "$EXIT" "a5: missing Fleet-Task falls back successfully"
@@ -525,7 +525,7 @@ printf 'edit impl-defaults-fixture.txt\n' > "$PROMPT"
 RUNS="$TEST_TMP/runs-d"
 mkdir -p "$RUNS"
 OUT="$(cd "$SBX" && env AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" \
-  "$SCRIPT" --no-verify-tip --context-window off --runner grok --pin-reason "test fixture" --grok-bin "$STUB_GROK" \
+  "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner grok --pin-reason "test fixture" --grok-bin "$STUB_GROK" \
   --branch feat/local-d --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/d.err")"
 EXIT=$?
 [ "$EXIT" -eq 0 ] || printf 'local-default diagnostic (d): %s\n%s\n' "$OUT" "$(cat "$TEST_TMP/d.err")" >&2
@@ -543,7 +543,7 @@ OUT="$(cd "$SBX" && env -u AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL -u AUTOPILOT_ENDPOI
   -u AUTOPILOT_ENDPOINT_GLM_LOCAL_URL -u AUTOPILOT_ENDPOINT_GLM_LOCAL_TOKEN \
   -u "AUTOPILOT_ENDPOINT_${TABLE_IMPL_ENDPOINT_EARLY^^}_URL" \
   AUTOPILOT_ENDPOINTS_ENV=/nonexistent AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" \
-  "$SCRIPT" --no-verify-tip --context-window off --grok-bin "$STUB_GROK" \
+  "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --grok-bin "$STUB_GROK" \
   --branch feat/local-e --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/e.err")"
 EXIT=$?
 [ "$EXIT" -eq 0 ] || printf 'local-default diagnostic (e): %s\n%s\n' "$OUT" "$(cat "$TEST_TMP/e.err")" >&2
@@ -560,7 +560,7 @@ printf 'Fleet-Task: 01ARZ3NDEKTSV4RRFFQ69G5FAV\nTask-Class: simple-script\nedit 
 RUNS="$TEST_TMP/runs-f"; mkdir -p "$RUNS"; : > "$LEASE_LOG"
 printf '7\n' > "$LEASE_SLEEP_FILE"
 OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" AUTOPILOT_LOCAL_LEASE_TTL_S=3 \
-  "$SCRIPT" --no-verify-tip --context-window off --branch feat/local-f --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/f.err")"
+  "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --branch feat/local-f --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/f.err")"
 EXIT=$?
 : > "$LEASE_SLEEP_FILE"
 [ "$EXIT" -eq 0 ] || printf "lease-f diagnostic: %s\n%s\n" "$OUT" "$(cat "$TEST_TMP/f.err")" >&2
@@ -592,7 +592,7 @@ printf '1\n' > "$LEASE_SLEEP_FILE"
 START_NS="$(date +%s%N)"
 OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" \
   AUTOPILOT_LOCAL_LEASE_TTL_S=360 \
-  "$SCRIPT" --no-verify-tip --context-window off --branch feat/local-f1 --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/f1.err")"
+  "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --branch feat/local-f1 --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/f1.err")"
 EXIT=$?
 : > "$LEASE_SLEEP_FILE"
 ELAPSED_MS=$((($(date +%s%N) - START_NS) / 1000000))
@@ -637,7 +637,7 @@ F1B_SLEEP_PID_WATCHER=$!
 printf '1\n' > "$LEASE_SLEEP_FILE"
 OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" \
   AUTOPILOT_LOCAL_LEASE_TTL_S=18 \
-  "$SCRIPT" --no-verify-tip --context-window off --branch feat/local-f1b --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/f1b.err")"
+  "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --branch feat/local-f1b --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/f1b.err")"
 EXIT=$?
 : > "$LEASE_SLEEP_FILE"
 wait "$F1B_SLEEP_PID_WATCHER" 2>/dev/null || true
@@ -658,7 +658,7 @@ RUNS="$TEST_TMP/runs-f2"; mkdir -p "$RUNS"; : > "$LEASE_LOG"
 printf '15\n' > "$LEASE_SLEEP_FILE"
 OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" \
   AUTOPILOT_LOCAL_LEASE_TTL_S=3 AUTOPILOT_HETERO_HARD_TIMEOUT=3 AUTOPILOT_HETERO_SAMPLE_S=1 \
-  "$SCRIPT" --no-verify-tip --context-window off \
+  "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off \
   --branch feat/local-f2 --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/f2.err")"
 EXIT=$?
 : > "$LEASE_SLEEP_FILE"
@@ -677,7 +677,7 @@ CFG="$TEST_TMP/ctx-config.json"
 printf '%s\n' '{"local_context_bytes":100}' > "$CFG"
 : > "$GROK_ARGV"; : > "$LEASE_LOG"; RUNS="$TEST_TMP/runs-g"; mkdir -p "$RUNS"
 OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_CONFIG_FILE="$CFG" AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" \
-  "$SCRIPT" --allow-cloud-fallback --no-verify-tip --context-window off --grok-bin "$STUB_GROK" \
+  "$SCRIPT" --allow-cloud-fallback --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --grok-bin "$STUB_GROK" \
   --branch feat/local-g --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/g.err")"
 EXIT=$?
 [ "$EXIT" -eq 0 ] || printf 'local-default diagnostic (g): %s\n%s\n' "$OUT" "$(cat "$TEST_TMP/g.err")" >&2
@@ -691,7 +691,7 @@ assert_not_contains "$(cat "$LEASE_LOG")" '"method":"DELETE"' "g: oversized cont
 # (g-deny) pace_cloud_fallback without the flag exits non-zero; first line is engine_unavailable.
 RUNS="$TEST_TMP/runs-g-deny"; mkdir -p "$RUNS"
 OUT="$(cd "$SBX" && env -u AUTOPILOT_ALLOW_CLOUD_FALLBACK PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_CONFIG_FILE="$CFG" AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" \
-  "$SCRIPT" --no-verify-tip --context-window off --grok-bin "$STUB_GROK" \
+  "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --grok-bin "$STUB_GROK" \
   --branch feat/local-g-deny --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/g-deny.err")"
 EXIT=$?
 [ "$EXIT" -ne 0 ] || fail "g-deny: pace fallback without flag must exit non-zero"
@@ -702,7 +702,7 @@ PROMPT="$TEST_TMP/prompt-h.txt"
 printf 'Fleet-Task: 01ARZ3NDEKTSV4RRFFQ69G5FAV\nTask-Class: simple-script\nedit ok.txt\n' > "$PROMPT"
 printf 'busy\n' > "$LEASE_BUSY_FILE"; : > "$GROK_ARGV"; : > "$LEASE_LOG"; RUNS="$TEST_TMP/runs-h"; mkdir -p "$RUNS"
 OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_ENDPOINT_PREPROBE=on AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" \
-  "$SCRIPT" --allow-cloud-fallback --no-verify-tip --context-window off --grok-bin "$STUB_GROK" \
+  "$SCRIPT" --allow-cloud-fallback --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --grok-bin "$STUB_GROK" \
   --branch feat/local-h --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/h.err")"
 EXIT=$?
 : > "$LEASE_BUSY_FILE"
@@ -719,7 +719,7 @@ assert_eq "1" "$DELETE_COUNT" "h: pre-probe retry releases its granted lease exa
 # (h-deny) redispatch_cloud_default_busy without the flag exits non-zero and does not keep dispatching.
 printf 'busy\n' > "$LEASE_BUSY_FILE"; : > "$GROK_ARGV"; RUNS="$TEST_TMP/runs-h-deny"; mkdir -p "$RUNS"
 OUT="$(cd "$SBX" && env -u AUTOPILOT_ALLOW_CLOUD_FALLBACK PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_ENDPOINT_PREPROBE=on AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" \
-  "$SCRIPT" --no-verify-tip --context-window off --grok-bin "$STUB_GROK" \
+  "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --grok-bin "$STUB_GROK" \
   --branch feat/local-h-deny --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/h-deny.err")"
 EXIT=$?
 : > "$LEASE_BUSY_FILE"
@@ -734,7 +734,7 @@ printf '201\n' > "$LEASE_STATUS_FILE"; : > "$GROK_ARGV"; : > "$LEASE_LOG"; RUNS=
 H2_PACE="$TEST_TMP/h2-pace.json"
 node -e 'const fs=require("fs");fs.writeFileSync(process.argv[1],JSON.stringify({schema:"capacity.pace/1",generated_at:new Date().toISOString(),rows:[{pool:"grok-cli",class:"other",stale:false,used_pct:30,expected_pct:40,hours_to_reset:24}]}))' "$H2_PACE"
 OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_PACE_FILE="$H2_PACE" AUTOPILOT_LOCAL_SLOTS_CMD="printf %s '{\"free\":0,\"draining\":false}'" AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" \
-  "$SCRIPT" --allow-cloud-fallback --no-verify-tip --context-window off --grok-bin "$STUB_GROK" \
+  "$SCRIPT" --allow-cloud-fallback --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --grok-bin "$STUB_GROK" \
   --branch feat/local-h2 --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/h2.err")"
 EXIT=$?
 printf '201\n' > "$LEASE_STATUS_FILE"
@@ -758,7 +758,7 @@ PROMPT="$TEST_TMP/prompt-h.txt"
 printf 'Fleet-Task: 01ARZ3NDEKTSV4RRFFQ69G5FAV\nTask-Class: simple-script\nedit ok.txt\n' > "$PROMPT"
 : > "$GROK_ARGV"; : > "$LEASE_LOG"; RUNS="$TEST_TMP/runs-j"; mkdir -p "$RUNS"
 OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" \
-  "$SCRIPT" --allow-cloud-fallback --no-verify-tip --context-window off --grok-bin "$STUB_GROK" \
+  "$SCRIPT" --allow-cloud-fallback --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --grok-bin "$STUB_GROK" \
   --branch feat/local-j --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/j.err")"
 EXIT=$?
 assert_eq "0" "$EXIT" "j: busy-at-run cloud retry exits 0" || printf 'local-default diagnostic (j): %s\n%s\n' "$OUT" "$(cat "$TEST_TMP/j.err")" >&2
@@ -784,7 +784,7 @@ write_stub_claude
 # (i) capacity denial falls back to cloud with the lease status detail.
 PROMPT="$TEST_TMP/prompt-i.txt"; printf 'Fleet-Task: 01ARZ3NDEKTSV4RRFFQ69G5FAV\nedit impl-defaults-fixture.txt\n' > "$PROMPT"
 printf '429\n' > "$LEASE_STATUS_FILE"; : > "$GROK_ARGV"; : > "$LEASE_LOG"; RUNS="$TEST_TMP/runs-i"; mkdir -p "$RUNS"
-OUT="$(cd "$SBX" && env AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" "$SCRIPT" --allow-cloud-fallback --no-verify-tip --context-window off --grok-bin "$STUB_GROK" --branch feat/local-i --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/i.err")"; EXIT=$?
+OUT="$(cd "$SBX" && env AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" "$SCRIPT" --allow-cloud-fallback --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --grok-bin "$STUB_GROK" --branch feat/local-i --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/i.err")"; EXIT=$?
 assert_eq "$EXIT" "0" "i: lease 429 cloud fallback exits 0"
 assert_eq "$(json_get "$OUT" runner)" "grok" "i: lease 429 selects grok"
 assert_contains "$(node -e 'const o=JSON.parse(String(process.argv[1]).split(/\n/).reverse().find(l=>l.trim().startsWith("{")));process.stdout.write(JSON.stringify(o.local_fallback))' "$OUT")" 'lease_429' "i: fallback detail is lease_429"
@@ -792,7 +792,7 @@ assert_not_contains "$(cat "$LEASE_LOG")" '"method":"DELETE"' "i: denied lease i
 
 # (i2) conflict denial has the documented fallback detail.
 printf '409\n' > "$LEASE_STATUS_FILE"; RUNS="$TEST_TMP/runs-i2"; mkdir -p "$RUNS"
-OUT="$(cd "$SBX" && env AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" "$SCRIPT" --allow-cloud-fallback --no-verify-tip --context-window off --grok-bin "$STUB_GROK" --branch feat/local-i2 --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/i2.err")"; EXIT=$?
+OUT="$(cd "$SBX" && env AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" "$SCRIPT" --allow-cloud-fallback --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --grok-bin "$STUB_GROK" --branch feat/local-i2 --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/i2.err")"; EXIT=$?
 assert_eq "$EXIT" "0" "i2: lease 409 cloud fallback exits 0"
 assert_contains "$(node -e 'const o=JSON.parse(String(process.argv[1]).split(/\n/).reverse().find(l=>l.trim().startsWith("{")));process.stdout.write(JSON.stringify(o.local_fallback))' "$OUT")" 'lease_409' "i2: fallback detail is lease_409"
 
@@ -818,7 +818,7 @@ cat > "$TEST_TMP/bin/codex" <<'EOF'
 printf '%s\n' '{"type":"result","is_error":false,"result":"ok"}'
 EOF
 chmod +x "$TEST_TMP/bin/codex"
-OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/runs-k" "$SCRIPT" --no-verify-tip --context-window off --runner codex --pin-reason "test fixture" --codex-bin "$TEST_TMP/bin/codex" --branch feat/local-k --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/k.err")"; EXIT=$?
+OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/runs-k" "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner codex --pin-reason "test fixture" --codex-bin "$TEST_TMP/bin/codex" --branch feat/local-k --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/k.err")"; EXIT=$?
 assert_neq "$EXIT" "97" "k: explicit codex path is stubbed"
 assert_not_contains "$(cat "$LEASE_LOG")" '"method":"POST","url":"/v1/local/lease"' "k: explicit runner sends no grant"
 
@@ -839,7 +839,7 @@ EOF
 chmod +x "$TEST_TMP/bin/codex"
 : > "$LEASE_LOG"; RUNS="$TEST_TMP/runs-l"; mkdir -p "$RUNS"
 OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" \
-  "$SCRIPT" --allow-cloud-fallback --no-verify-tip --context-window off --branch feat/local-l --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/l.err")"; EXIT=$?
+  "$SCRIPT" --allow-cloud-fallback --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --branch feat/local-l --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/l.err")"; EXIT=$?
 assert_eq "$EXIT" "0" "l: oversized referenced file dispatch exits 0"
 assert_eq "codex" "$(json_get "$OUT" runner)" "l: oversized referenced file uses codex"
 assert_contains "$(cat "$TEST_TMP/l.err")" 'local-slot: local_ctx_over est_tokens=' "l: context fallback is reported"
@@ -850,7 +850,7 @@ PROMPT="$TEST_TMP/prompt-l2.txt"
 printf 'Fleet-Task: 01ARZ3NDEKTSV4RRFFQ69G5FAV\nTask-Class: simple-script\nedit impl-defaults-fixture.txt\n' > "$PROMPT"
 : > "$LEASE_LOG"; RUNS="$TEST_TMP/runs-l2"; mkdir -p "$RUNS"
 OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" \
-  "$SCRIPT" --allow-cloud-fallback --no-verify-tip --context-window off --branch feat/local-l2 --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/l2.err")"; EXIT=$?
+  "$SCRIPT" --allow-cloud-fallback --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --branch feat/local-l2 --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/l2.err")"; EXIT=$?
 MF="$(manifest_in "$RUNS")"
 assert_eq "$EXIT" "0" "l2: CN-gate refusal falls back successfully"
 assert_eq "$(json_get "$OUT" runner)" "codex" "l2: CN-gate refusal uses codex"
@@ -865,7 +865,7 @@ assert_contains "$(cat "$TEST_TMP/l2.err")" 'local-slot: cn_gate_barred family=q
 # (l3) Explicitly pinned local runs remain blocked by the same CN gate refusal.
 RUNS="$TEST_TMP/runs-l3"; mkdir -p "$RUNS"
 OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" \
-  "$SCRIPT" --no-verify-tip --context-window off --runner local --pin-reason "test fixture" --model qwen --endpoint qwen_local \
+  "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner local --pin-reason "test fixture" --model qwen --endpoint qwen_local \
   --branch feat/local-l3 --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/l3.err")"; EXIT=$?
 assert_eq "$EXIT" "2" "l3: pinned local CN-gate refusal remains a precondition error"
 assert_contains "$OUT" '"status": "precondition_failed"' "l3: pinned refusal reports precondition_failed"
@@ -881,7 +881,7 @@ node -e 'const fs=require("fs");fs.writeFileSync(process.argv[1],JSON.stringify(
 : > "$LEASE_LOG"; RUNS="$TEST_TMP/runs-m"; mkdir -p "$RUNS"
 OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_CONFIG_FILE="$CFG" \
   AUTOPILOT_BURN_MORE="$BURN_MORE" AUTOPILOT_LANE=test-lane AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" \
-  "$SCRIPT" --allow-cloud-fallback --no-verify-tip --context-window off --branch feat/local-m --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/m.err")"; EXIT=$?
+  "$SCRIPT" --allow-cloud-fallback --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --branch feat/local-m --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/m.err")"; EXIT=$?
 assert_eq "0" "$EXIT" "m: shed local with oversized context exits 0"
 assert_eq "codex" "$(json_get "$OUT" runner)" "m: shed local with local_ctx_over uses codex"
 FALLBACK_LINES="$(awk '/^local-slot: local_ctx_over / { count++ } END { print count+0 }' "$TEST_TMP/m.err")"
@@ -900,7 +900,7 @@ PROMPT="$TEST_TMP/prompt-n1.txt"
 printf 'Fleet-Task: 01ARZ3NDEKTSV4RRFFQ69G5FAV\nReview `big/generated.ts` and update the implementation.\n' > "$PROMPT"
 RUNS="$TEST_TMP/runs-n1"; mkdir -p "$RUNS"
 OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_PACE_FILE="$PACE_N" AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" \
-  "$SCRIPT" --allow-cloud-fallback --no-verify-tip --context-window off --grok-bin "$STUB_GROK" --branch feat/local-n1 --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/n1.err")"; EXIT=$?
+  "$SCRIPT" --allow-cloud-fallback --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --grok-bin "$STUB_GROK" --branch feat/local-n1 --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/n1.err")"; EXIT=$?
 MF="$(find "$RUNS" -name "*.manifest.json" | head -1)"
 assert_eq "$EXIT" "0" "n1: local_ctx_over pace fallback exits 0"
 assert_eq "grok" "$(json_get "$OUT" runner)" "n1: local_ctx_over fallback uses the pace seat (grok)"
@@ -919,7 +919,7 @@ node -e 'const fs=require("fs");fs.writeFileSync(process.argv[1],JSON.stringify(
 RUNS="$TEST_TMP/runs-n2"; mkdir -p "$RUNS"
 OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_PACE_FILE="$PACE_N" AUTOPILOT_CONFIG_FILE="$CFG" \
   AUTOPILOT_BURN_MORE="$BURN_MORE" AUTOPILOT_LANE=test-lane AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" \
-  "$SCRIPT" --allow-cloud-fallback --no-verify-tip --context-window off --grok-bin "$STUB_GROK" --branch feat/local-n2 --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/n2.err")"; EXIT=$?
+  "$SCRIPT" --allow-cloud-fallback --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --grok-bin "$STUB_GROK" --branch feat/local-n2 --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/n2.err")"; EXIT=$?
 MF="$(find "$RUNS" -name "*.manifest.json" | head -1)"
 assert_eq "$EXIT" "0" "n2: shed-local pace fallback exits 0"
 case "$OUT" in actual_engine:*) ;; *) fail "n2: opt-in first line is actual_engine: $(printf '%s' "$OUT" | head -n 1)" ;; esac
@@ -941,7 +941,7 @@ PROMPT="$TEST_TMP/prompt-n4.txt"
 printf 'Fleet-Task: 01ARZ3NDEKTSV4RRFFQ69G5FAV\nReview `big/generated.ts` and update the implementation.\n' > "$PROMPT"
 RUNS="$TEST_TMP/runs-n4"; mkdir -p "$RUNS"
 OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_PACE_FILE="$PACE_N4" AUTOPILOT_PACE_ROLES="$ROLES_N4" AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" \
-  "$SCRIPT" --allow-cloud-fallback --no-verify-tip --context-window off --branch feat/local-n4 --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/n4.err")"; EXIT=$?
+  "$SCRIPT" --allow-cloud-fallback --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --branch feat/local-n4 --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/n4.err")"; EXIT=$?
 MF="$(find "$RUNS" -name "*.manifest.json" | head -1)"
 assert_eq "$EXIT" "0" "n4: expensive pace pick falls back to codex and exits 0"
 case "$OUT" in actual_engine:*) ;; *) fail "n4: opt-in first line is actual_engine: $(printf '%s' "$OUT" | head -n 1)" ;; esac
@@ -964,7 +964,7 @@ OUT="$(cd "$SBX" && env -u AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN -u AUTOPILOT_ENDP
   AUTOPILOT_ENDPOINT_GLM_LOCAL_URL="http://127.0.0.1:${LEASE_PORT}" AUTOPILOT_ENDPOINT_GLM_LOCAL_TRANSPORT=plaintext-private \
   AUTOPILOT_ENDPOINT_GLM_LOCAL_MODEL=GLM-5.3-Flash-NVFP4 \
   FAKE_KEY_PROBE="$TEST_TMP/fake-key-sm" \
-  "$SCRIPT" --no-verify-tip --context-window off --branch feat/local-sm --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/sm.err")"; EXIT=$?
+  "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --branch feat/local-sm --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/sm.err")"; EXIT=$?
 ERR="$(cat "$TEST_TMP/sm.err" 2>/dev/null || true)"
 MF="$(manifest_in "$RUNS")"
 [ "$EXIT" -eq 0 ] || printf 'local-default diagnostic (sm): %s\n%s\n' "$OUT" "$ERR" >&2
@@ -997,7 +997,7 @@ OUT="$(cd "$SBX" && env -u AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN -u AUTOPILOT_ENDP
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL= \
   AUTOPILOT_ENDPOINT_GLM_LOCAL_URL="http://127.0.0.1:${LEASE_PORT}" AUTOPILOT_ENDPOINT_GLM_LOCAL_TRANSPORT=plaintext-private \
   AUTOPILOT_ENDPOINT_GLM_LOCAL_MODEL=GLM-5.3-Flash-NVFP4 \
-  "$SCRIPT" --no-verify-tip --context-window off --branch feat/local-smneg --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/smneg.err")"; EXIT=$?
+  "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --branch feat/local-smneg --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/smneg.err")"; EXIT=$?
 rm -f "$LEASE_BUSY_FILE.models"
 assert_eq "some-other-model" "$(json_get "$OUT" model)" "sm-other: run takes the served id"
 assert_contains "$(cat "$TEST_TMP/last-local-argv.txt" 2>/dev/null)" "$(printf -- '--model\nsome-other-model')" "sm-other: worker is launched with the served id"
@@ -1021,7 +1021,7 @@ fs.writeFileSync(process.argv[2], src.split(needle).join("RUNNER=\"codex\"; MODE
 chmod +x "$MUT_DH"
 RUNS="$TEST_TMP/runs-n-mut"; mkdir -p "$RUNS"
 OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_PACE_FILE="$PACE_N" AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" \
-  "$MUT_DH" --no-verify-tip --context-window off --branch feat/local-n-mut --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/nmut.err")"; EXIT=$?
+  "$MUT_DH" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --branch feat/local-n-mut --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/nmut.err")"; EXIT=$?
 assert_neq "grok" "$(json_get "$OUT" runner)" "negative control: hardcoding codex turns the n1 case red (pace seat gone)"
 
 # (sbxtmp) The worker's temp story on the NON-bwrap cc-shim leg (explicit --runner cc-shim with an
@@ -1347,7 +1347,7 @@ cp "$MUT_SBXTMP" "$MUT_SBXTMP_RUN"
 : > "$STUB_CALL_OUT"
 RUNS="$TEST_TMP/runs-sbxtmp-a7"; mkdir -p "$RUNS"
 OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" \
-  "$MUT_SBXTMP_RUN" --no-verify-tip --context-window off --runner cc-shim --endpoint minimax --model MiniMax-M3 \
+  "$MUT_SBXTMP_RUN" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner cc-shim --endpoint minimax --model MiniMax-M3 \
   --pin-reason "test fixture" --branch feat/local-sbxtmp-a7 --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/sbxtmp-a7.err")"; EXIT=$?
 rm -f "$MUT_SBXTMP_RUN"
 assert_eq "0" "$EXIT" "sbxtmp-a7: mutant still exits 0 (the control must show the assertion, not a crash)"

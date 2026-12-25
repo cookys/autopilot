@@ -21,7 +21,7 @@ export type HygieneCtx = PageCtx & { hygiene?: Partial<HygieneView> }
 const WIDE_COLS = 100
 const RULE2 = GLYPHS.structure.rule.repeat(2)
 const BAD_SOURCE_FLAGS = ['marketplace_not_directory', 'marketplace_not_this_repo', 'dev_link_missing_or_stale']
-const SCAN_CLASSES = new Set(['live', 'busy', 'missing-dir', 'dirty', 'clean-integrated', 'clean-unintegrated', 'unintegrated-branch', 'unverifiable'])
+const SCAN_CLASSES = new Set(['live', 'busy', 'missing-dir', 'dirty', 'clean-integrated', 'clean-unintegrated', 'unintegrated', 'unintegrated-branch', 'unverifiable'])
 
 type AutoInfo = { total: number; age: string; wideDetail: string; narrowDetail: string }
 

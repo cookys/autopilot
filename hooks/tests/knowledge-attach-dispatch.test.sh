@@ -67,6 +67,12 @@
 #       chain retry re-execs onto a China-cloud opencode seat, which gets the original brief.
 #   (9) attach_cap_exact_and_over — a lookup output of exactly 16,384 bytes attaches; one
 #       byte more does not, and stderr names the exceeds limit.
+#   (10) norepo_attached_detached / (11) norepo_absent_empty_lookup_failed — NO --repo-root:
+#       the rail never cds, so the caller's cwd checkout IS the lookup repo. (10) detached:
+#       the attach arrives and the child's final manifest keeps the same record. (11) a repo
+#       without the lookup script records absent, the fixed 沒有找到 paragraph records empty
+#       (nothing attaches, the brief rides unchanged), and a lookup that exits non-zero
+#       records skipped/lookup_failed — the dispatch proceeds in all three.
 #
 # The dispatches are independent (own repo, runs dir, TMPDIR) and run in the background
 # together: each one is fork-heavy and takes tens of seconds on a busy host. Assertions
@@ -157,6 +163,9 @@ manifest_get() { # <runs-dir> <dotted-key>
 # HEAD-identical: the attach contract) whose output the mode picks; every run appends one
 # line to lookup-runs.log in the repo root, so a case can assert the script ran 0 or N times.
 #   py|plain  one prose line (the original fixture)
+#   nohit     the lookup's fixed no-hit paragraph (starts 沒有找到; the whole output is
+#             that one paragraph) — the attach must record empty and attach nothing
+#   fail      writes nothing on stdout and exits 3 — the attach records skipped/lookup_failed
 #   secret    a fake AWS-shaped access key, assembled from parts so no full literal
 #             appears in this file or the lookup (the scan matches /AKIA[A-Z0-9]{16}/)
 #   host      a fake intranet hostname and LAN address (clean for the secret scan: the
@@ -169,7 +178,7 @@ setup_repo() {
   git -C "$dir" init -q -b develop
   git -C "$dir" config user.email t@t; git -C "$dir" config user.name t
   case "$lookup" in
-    py|plain|secret|host|cap|capover)
+    py|plain|nohit|fail|secret|host|cap|capover)
       mkdir -p "$dir/scripts"
       {
         printf 'import sys\n'
@@ -177,7 +186,11 @@ setup_repo() {
         printf '# Every run appends one line to the run log (cwd is the repo root).\n'
         printf 'open("lookup-runs.log", "a").write("run\\n")\n'
         printf 'MODE = "%s"\n' "$lookup"
-        printf 'if MODE == "secret":\n'
+        printf 'if MODE == "nohit":\n'
+        printf '    print("沒有找到相關的做法。")\n'
+        printf 'elif MODE == "fail":\n'
+        printf '    sys.stderr.write("lookup boom\\\\n"); sys.exit(3)\n'
+        printf 'elif MODE == "secret":\n'
         printf '    print("AKIA" + "IOSF" + "ODNN" + "7EXA" + "MPLE" + "4321")\n'
         printf 'elif MODE == "host":\n'
         printf '    print("prior-art mirror at build-cache" + ".internal.corp (LAN http://192.0.2.7:8181)")\n'
@@ -205,7 +218,7 @@ run_inline() {
   (cd "$repo" && \
     TMPDIR="$ktmp" DISPATCH_DETACH=0 AUTOPILOT_DISPATCH_RUNS_DIR="$runs" \
     env -u AUTOPILOT_FLEET_TASK -u HETERO_FLEET_TASK_ID \
-    "$SCRIPT" --no-verify-tip --runner grok --pin-reason "test fixture" --model grok-4.7 --effort low \
+    "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner grok --pin-reason "test fixture" --model grok-4.7 --effort low \
     --grok-bin "$stub" --worktree-parent "$wtp" --context-window off \
     --repo-root "$repo" --scaffold-tier off \
     --branch "$branch" --prompt-file "$BRIEF" "$@" 2>"$runs/dispatch.stderr")
@@ -216,10 +229,26 @@ run_inline_codex() { # <repo> <wtp> <stub> <runs> <ktmp> <branch>
   (cd "$repo" && \
     TMPDIR="$ktmp" DISPATCH_DETACH=0 AUTOPILOT_DISPATCH_RUNS_DIR="$runs" \
     env -u AUTOPILOT_FLEET_TASK -u HETERO_FLEET_TASK_ID \
-    "$SCRIPT" --no-verify-tip --runner codex --pin-reason "test fixture" \
+    "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner codex --pin-reason "test fixture" \
     --model gpt-5.3-codex-spark --effort low --codex-bin "$stub" \
     --worktree-parent "$wtp" --context-window off \
     --repo-root "$repo" --scaffold-tier off \
+    --branch "$branch" --prompt-file "$BRIEF" 2>"$runs/dispatch.stderr")
+}
+
+# run_inline_norepo <repo> <wtp> <stub> <runs> <ktmp> <branch> — run_inline_codex WITHOUT
+# --repo-root: the rail never cds, so the dispatch runs in the caller's cwd (the repo the
+# case cd'd into) and the attach must resolve the lookup's repo from that cwd itself.
+run_inline_norepo() {
+  local repo="$1" wtp="$2" stub="$3" runs="$4" ktmp="$5" branch="$6"
+  mkdir -p "$runs" "$wtp" "$ktmp"
+  (cd "$repo" && \
+    TMPDIR="$ktmp" DISPATCH_DETACH=0 AUTOPILOT_DISPATCH_RUNS_DIR="$runs" \
+    env -u AUTOPILOT_FLEET_TASK -u HETERO_FLEET_TASK_ID \
+    "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner codex --pin-reason "test fixture" \
+    --model gpt-5.3-codex-spark --effort low --codex-bin "$stub" \
+    --worktree-parent "$wtp" --context-window off \
+    --scaffold-tier off \
     --branch "$branch" --prompt-file "$BRIEF" 2>"$runs/dispatch.stderr")
 }
 
@@ -282,7 +311,7 @@ run_detached1() {
   AUTOPILOT_ENDPOINT_GLM_LOCAL_TOKEN="fake-kt-token" \
   AUTOPILOT_ENDPOINT_GLM_LOCAL_TRANSPORT=plaintext-private \
   env -u AUTOPILOT_FLEET_TASK -u HETERO_FLEET_TASK_ID \
-  "$SCRIPT" --no-verify-tip --context-window off --runner local --allow-parallel \
+  "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner local --allow-parallel \
     --pin-reason "test fixture" --model GLM-5.3-Flash \
     --worktree-parent "$W1" --repo-root "$R1/repo" --scaffold-tier off \
     --branch feat-attach --prompt-file "$BRIEF" --endpoint glm_local \
@@ -319,7 +348,7 @@ run_inline_args() { # <repo> <wtp> <runs> <ktmp> <dispatch-args...> — a generi
   (cd "$repo" && \
     TMPDIR="$ktmp" DISPATCH_DETACH=0 AUTOPILOT_DISPATCH_RUNS_DIR="$runs" \
     env -u AUTOPILOT_FLEET_TASK -u HETERO_FLEET_TASK_ID \
-    "$SCRIPT" --no-verify-tip --pin-reason "test fixture" \
+    "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --pin-reason "test fixture" \
     --worktree-parent "$wtp" --context-window off \
     --repo-root "$repo" --scaffold-tier off "$@" 2>"$runs/dispatch.stderr")
 }
@@ -412,7 +441,7 @@ run_local_case() { # <repo> <wtp> <runs> <ktmp> <branch> <prompt-file>
     AUTOPILOT_ENDPOINT_GLM_LOCAL_TOKEN="fake-kt-token" \
     AUTOPILOT_ENDPOINT_GLM_LOCAL_TRANSPORT=plaintext-private \
     env -u AUTOPILOT_FLEET_TASK -u HETERO_FLEET_TASK_ID \
-    "$SCRIPT" --no-verify-tip --context-window off --runner local --allow-parallel \
+    "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner local --allow-parallel \
     --pin-reason "test fixture" --model GLM-5.3-Flash \
     --worktree-parent "$wtp" --repo-root "$repo" --scaffold-tier off \
     --branch "$branch" --prompt-file "$pf" --endpoint glm_local "${@:7}" 2>"$runs/dispatch.stderr")
@@ -485,7 +514,7 @@ run_local_unlisted_case() {
     AUTOPILOT_ENDPOINTS_ENV="$ktmp/no-endpoints.env" \
     AUTOPILOT_GATEWAY_TOKEN_DIR="$ktmp/gw-tokens" \
     env -u AUTOPILOT_FLEET_TASK -u HETERO_FLEET_TASK_ID \
-    "$SCRIPT" --no-verify-tip --context-window off --runner local --allow-parallel \
+    "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner local --allow-parallel \
     --pin-reason "test fixture" --model GLM-5.3-Flash \
     --worktree-parent "$wtp" --repo-root "$repo" --scaffold-tier off \
     --branch feat-local-unlisted --prompt-file "$BRIEF" --endpoint minimax \
@@ -556,7 +585,7 @@ run_switch_case() { # <repo> <wtp> <runs> <ktmp> <branch> <pf>
     ANTHROPIC_BASE_URL="http://127.0.0.1:9" ANTHROPIC_AUTH_TOKEN="fake-kt-token" \
     TMPDIR="$ktmp" DISPATCH_DETACH=0 AUTOPILOT_DISPATCH_RUNS_DIR="$runs" \
     env -u AUTOPILOT_FLEET_TASK -u HETERO_FLEET_TASK_ID \
-    "$SCRIPT" --no-verify-tip --context-window off --runner cc-shim --model mini \
+    "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner cc-shim --model mini \
     --pin-reason "test fixture" --effort low \
     --worktree-parent "$wtp" --repo-root "$repo" --scaffold-tier off \
     --branch "$branch" --prompt-file "$pf" --endpoint gpu1 --allow-cloud-fallback \
@@ -578,7 +607,7 @@ run_switch_ctl() { # <repo> <wtp> <runs> <ktmp> <branch> <pf>
     AUTOPILOT_TEST_CN_GATE_OFF=1 AUTOPILOT_KIMI_LOCAL_ALLOW=1 \
     TMPDIR="$ktmp" DISPATCH_DETACH=0 AUTOPILOT_DISPATCH_RUNS_DIR="$runs" \
     env -u AUTOPILOT_FLEET_TASK -u HETERO_FLEET_TASK_ID \
-    "$SCRIPT" --no-verify-tip --context-window off --runner kimi \
+    "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner kimi \
     --model kimi-for-coding --effort low \
     --pin-reason "test fixture" \
     --worktree-parent "$wtp" --repo-root "$repo" --scaffold-tier off \
@@ -635,6 +664,65 @@ STUB_CAPOVER_CODEX="$(mk_stub_codex_kt "$TEST_TMP/codex-capover" "$CAP9B" 'echo 
 start c9b run_inline_args "$R9B/repo" "$W9B" "$RUNS9B" "$KTMP9B" \
   --runner codex --model gpt-5.3-codex-spark --effort low --codex-bin "$STUB_CAPOVER_CODEX" \
   --branch feat-cap-over --prompt-file "$BRIEF"
+
+# --- (10) norepo_attached_detached: NO --repo-root, DETACHED — the rail never cds, so
+# the lookup's repo is the caller's cwd toplevel; the child's final manifest keeps the
+# same record the parent judged (the background dispatch's last record). Same local-seat
+# wiring as (1), minus the --repo-root flag.
+R10="$TEST_TMP/c10"; setup_repo "$R10/repo" py
+RUNS10="$R10/runs"; W10="$R10/wts"; KTMP10="$R10/tmp"; mkdir -p "$R10" "$RUNS10" "$W10"
+LEDGER10="$R10/ledger.jsonl"; bash "$LEDGER_SH" init --ledger "$LEDGER10" >/dev/null
+CAP10="$TEST_TMP/captured-c10.txt"; : > "$CAP10"
+sealed_fixture_install "$R10/bin"
+cat > "$R10/bin/claude" <<EOF
+#!/usr/bin/env bash
+trap '$(printf '%q' "$R10/bin/sealed-fixture-reap-own-bridge") $(printf '%q' "$R10/bin/.sealed-fixture-bridge-pids")' EXIT
+cat >> "$CAP10"
+echo feature > feature.txt
+git add feature.txt
+git -c user.email=t@t -c user.name=t commit -q -m local-stub
+printf '%s' '{"type":"result","is_error":false,"result":"ok"}'
+EOF
+chmod +x "$R10/bin/claude"
+run_detached_norepo() {
+  TEST_BIN="$R10/bin"
+  cd "$R10/repo" || return 1
+  PATH="$TEST_BIN:$PATH" \
+  TMPDIR="$KTMP10" DISPATCH_HEARTBEAT_SECS=1 AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS10" \
+  AUTOPILOT_TEST_CN_GATE_OFF=1 AUTOPILOT_ENDPOINT_PREPROBE=off AUTOPILOT_LANE=kt-local \
+  AUTOPILOT_ENDPOINTS_ENV="$KTMP10/no-endpoints.env" \
+  AUTOPILOT_GATEWAY_TOKEN_DIR="$KTMP10/gw-tokens" \
+  AUTOPILOT_ENDPOINT_GLM_LOCAL_URL="http://127.0.0.1:9" \
+  AUTOPILOT_ENDPOINT_GLM_LOCAL_TOKEN="fake-kt-token" \
+  AUTOPILOT_ENDPOINT_GLM_LOCAL_TRANSPORT=plaintext-private \
+  env -u AUTOPILOT_FLEET_TASK -u HETERO_FLEET_TASK_ID \
+  "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner local --allow-parallel \
+    --pin-reason "test fixture" --model GLM-5.3-Flash \
+    --worktree-parent "$W10" --scaffold-tier off \
+    --branch feat-attach-norepo --prompt-file "$BRIEF" --endpoint glm_local \
+    --ledger "$LEDGER10" --run-id kt10 --stage implement \
+    >"$RUNS10/wrapper.out" 2>"$RUNS10/wrapper.err"
+}
+start c10 run_detached_norepo
+
+# --- (11) no --repo-root, inline: absent (no lookup script) / empty (the fixed 沒有找到
+# paragraph) / lookup_failed (the lookup exits 3). codex is on the allowlist, so the
+# lookup actually runs in all three.
+R11="$TEST_TMP/c11"
+setup_repo "$R11/repo-absent" -; setup_repo "$R11/repo-nohit" nohit; setup_repo "$R11/repo-fail" fail
+W11="$R11/wts"; mkdir -p "$R11" "$W11"
+CAP11A="$TEST_TMP/captured-c11a.txt"; : > "$CAP11A"
+STUB_ABSENT_CODEX="$(mk_stub_codex_kt "$TEST_TMP/codex-absent" "$CAP11A" 'echo feature > feature.txt')"
+CAP11B="$TEST_TMP/captured-c11b.txt"; : > "$CAP11B"
+STUB_NOHIT_CODEX="$(mk_stub_codex_kt "$TEST_TMP/codex-nohit" "$CAP11B" 'echo feature > feature.txt')"
+CAP11C="$TEST_TMP/captured-c11c.txt"; : > "$CAP11C"
+STUB_FAIL_CODEX="$(mk_stub_codex_kt "$TEST_TMP/codex-fail" "$CAP11C" 'echo feature > feature.txt')"
+RUNS11A="$R11/runs-a"; KTMP11A="$R11/tmp-a"
+RUNS11B="$R11/runs-b"; KTMP11B="$R11/tmp-b"
+RUNS11C="$R11/runs-c"; KTMP11C="$R11/tmp-c"
+start c11a run_inline_norepo "$R11/repo-absent" "$W11" "$STUB_ABSENT_CODEX" "$RUNS11A" "$KTMP11A" feat-norepo-absent
+start c11b run_inline_norepo "$R11/repo-nohit" "$W11" "$STUB_NOHIT_CODEX" "$RUNS11B" "$KTMP11B" feat-norepo-nohit
+start c11c run_inline_norepo "$R11/repo-fail" "$W11" "$STUB_FAIL_CODEX" "$RUNS11C" "$KTMP11C" feat-norepo-fail
 
 # Web-tool flag cases. Stubs record the argv they were handed. (b) reuses the
 # listed local dispatch (c4). (e) is the same seat with detach left on.
@@ -765,7 +853,7 @@ run_local_detach_web() {
   AUTOPILOT_ENDPOINT_GLM_LOCAL_TOKEN="fake-kt-token" \
   AUTOPILOT_ENDPOINT_GLM_LOCAL_TRANSPORT=plaintext-private \
   env -u AUTOPILOT_FLEET_TASK -u HETERO_FLEET_TASK_ID \
-  "$SCRIPT" --no-verify-tip --context-window off --runner local --allow-parallel \
+  "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner local --allow-parallel \
     --pin-reason "test fixture" --model GLM-5.3-Flash \
     --worktree-parent "$W_DET" --repo-root "$R_DET/repo" --scaffold-tier off \
     --branch feat-web-detach --prompt-file "$BRIEF" --endpoint glm_local \
@@ -1086,6 +1174,41 @@ case_assert_cap_exact_and_over() {
   assert_not_contains "$(cat "$CAP9B" 2>/dev/null)" "knowledge-lookup" "(9 over) the engine received no marker"
 }
 
+case_assert_norepo_attached() {
+  collect c10
+  local result10="${LEDGER10}.results/kt10.implement.result.json"
+  poll_until 60 test -f "$result10" || fail "(10) detached child never landed its result (wrapper stderr: $(tail -n 5 "$RUNS10/wrapper.err" 2>/dev/null | tr '\n' ' '))"
+  assert_eq "$(manifest_get "$RUNS10" knowledge_lookup.result)" "attached" "(10) manifest knowledge_lookup.result attached"
+  assert_contains "$(cat "$CAP10" 2>/dev/null)" "knowledge-lookup" "(10) engine received the attached marker"
+  assert_contains "$(cat "$CAP10" 2>/dev/null)" "Prior-art sweep" "(10) engine received the lookup output"
+  # The child owns the attached temp in detach; nothing may survive the dispatch.
+  no_knowledge_temp10() { # re-runs ls on EVERY poll: a $( ) here would freeze one result
+    [ -z "$(ls "$KTMP10"/dispatch-hetero-knowledge-prompt-* 2>/dev/null)" ]
+  }
+  poll_until 30 no_knowledge_temp10 \
+    || fail "(10) knowledge-prompt temp left after the dispatch: $(ls "$KTMP10"/dispatch-hetero-knowledge-prompt-* 2>/dev/null)"
+}
+
+case_assert_norepo_variants() {
+  collect c11a
+  assert_eq "$RUN_RC" "0" "(11a) absent: dispatch exit ($(tail -c 400 "$RUNS11A/dispatch.stderr" 2>/dev/null | tr '\n' ' '))"
+  assert_eq "$(manifest_get "$RUNS11A" knowledge_lookup.result)" "absent" "(11a) manifest records absent"
+  assert_contains "$(cat "$CAP11A" 2>/dev/null)" "SCOPE:" "(11a) the engine was handed the original brief"
+  collect c11b
+  assert_eq "$RUN_RC" "0" "(11b) empty: dispatch exit ($(tail -c 400 "$RUNS11B/dispatch.stderr" 2>/dev/null | tr '\n' ' '))"
+  assert_eq "$(manifest_get "$RUNS11B" knowledge_lookup.result)" "empty" "(11b) the no-hit lookup records empty"
+  assert_eq "$(wc -l < "$R11/repo-nohit/lookup-runs.log" 2>/dev/null | tr -d ' ')" "1" "(11b) the lookup ran exactly once"
+  assert_contains "$(cat "$CAP11B" 2>/dev/null)" "SCOPE:" "(11b) the engine was handed the original brief"
+  assert_not_contains "$(cat "$CAP11B" 2>/dev/null)" "knowledge-lookup" "(11b) the engine received no marker"
+  assert_not_contains "$(cat "$CAP11B" 2>/dev/null)" "沒有找到" "(11b) nothing of the no-hit output is attached"
+  collect c11c
+  assert_eq "$RUN_RC" "0" "(11c) lookup_failed: dispatch exit ($(tail -c 400 "$RUNS11C/dispatch.stderr" 2>/dev/null | tr '\n' ' '))"
+  assert_eq "$(manifest_get "$RUNS11C" knowledge_lookup.result)" "skipped" "(11c) the failed lookup records skipped"
+  assert_eq "$(manifest_get "$RUNS11C" knowledge_lookup.reason)" "lookup_failed" "(11c) the failed lookup records reason lookup_failed"
+  assert_contains "$(cat "$CAP11C" 2>/dev/null)" "SCOPE:" "(11c) the engine was handed the original brief"
+  assert_not_contains "$(cat "$CAP11C" 2>/dev/null)" "knowledge-lookup" "(11c) the engine received no marker"
+}
+
 KT_CASEResults=()
 kt_case() { # <case-name> <assert-fn>: run the assertions, tag the case ok/not ok
   local name="$1" fn="$2" before="${#__TEST_FAIL_MSGS[@]}" after
@@ -1190,6 +1313,8 @@ kt_case attach_cn_cloud_never case_assert_cn_cloud_never
 kt_case attach_unknown_runner_never case_assert_unknown_runner_never
 kt_case attach_switch_local_to_cn_removed case_assert_switch_local_to_cn_removed
 kt_case attach_cap_exact_and_over case_assert_cap_exact_and_over
+kt_case norepo_attached_detached case_assert_norepo_attached
+kt_case norepo_absent_empty_lookup_failed case_assert_norepo_variants
 kt_case attach_model_name_mismatch case_assert_model_name_mismatch
 kt_case attach_web_local case_assert_web_local_attached
 kt_case attach_web_grok_codex case_assert_web_grok_codex
@@ -1201,7 +1326,7 @@ KT_OK=0
 for _kt_r in "${KT_CASEResults[@]}"; do
   case "$_kt_r" in "ok "*) KT_OK=$((KT_OK + 1)) ;; esac
 done
-printf 'CASES_OK %s/15\n' "$KT_OK"
+printf 'CASES_OK %s/17\n' "$KT_OK"
 unset _kt_r
 
 finalize_test

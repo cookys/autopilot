@@ -34,6 +34,7 @@ const routingTable = require('./routing-table');
 const modelPool = require('./model-pool');
 const publishedLocal = require('./published-local');
 const examRecompute = require('./exam-repo-recompute');
+const examMaterial = require('./exam-material');
 
 const POLICY_PATH = path.join(__dirname, 'data-class-policy.json');
 const LANES_PATH = process.env.AUTOPILOT_DATA_CLASS_LANES_PATH || routingTable.ROUTING_TABLE_PATH;
@@ -574,6 +575,46 @@ function examLaneIfRecognized(repoDir, promptFile, placeholderDir) {
   return null;
 }
 
+// Exam-material guard (Fleet-Task 01MAMPAH2085MP3ZNQFBYG3AG0): the brief names a
+// registered exam-material path (scripts/lib/exam-material.js; the list lives
+// off-repo) and the engine is not local -> refuse (the caller exits 3). A model
+// that has read the answers of an exam we later administer to it would score on
+// memory, not ability. "Local" reuses this file's existing local judgments —
+// the same composite checkLaneStrict releases a private lane with; no separate
+// roster. The gate has its own rule and does NOT consult the rollout knob
+// (AUTOPILOT_DATA_CLASS_LANE_MODE): off and shadow still refuse — only a missing
+// list file turns the check off. The exam flow (a recognized exam repo) never
+// runs this: its brief legitimately names its own material. Which repo the
+// worktree sits in does not change the verdict. Returns the refusal line, or ''
+// to pass.
+function examMaterialGate({ engine, model, endpoint, runner, promptFile, repoDir, examFlow = false }) {
+  if (!promptFile || examFlow) return '';
+  let text = '';
+  try { text = fs.readFileSync(promptFile, 'utf8'); } catch { return ''; } // unreadable brief: the lane verdict above already failed closed
+  const hit = examMaterial.findMaterial(text, repoDir, process.env);
+  if (!hit) return '';
+  if (engineIsLocal({ engine, model, endpoint, runner })) return '';
+  return `exam_material_cloud_refused: 任務書指到考試材料 ${hit}；避免以後考該模型時分數失真。改派本機引擎，或拿掉這個路徑。`;
+}
+
+// The engine is local when any of this file's existing local judgments says so for
+// the endpoint it sends to or the model names it carries (the private-lane local
+// releases of checkLaneStrict, gathered as one predicate).
+function engineIsLocal({ engine, model, endpoint, runner }) {
+  const names = [];
+  if (engine) names.push(String(engine).toLowerCase() === 'agy' ? 'gemini-4-hydrogen-low' : String(engine));
+  if (model && !names.includes(String(model))) names.push(String(model));
+  if (endpoint) {
+    if (isLocalEndpointName(endpoint, names)) return true;
+    if (publishedLocal.isPublishedLocalEndpoint(endpoint, '', { env: process.env, model: names })) return true;
+  }
+  for (const n of names) {
+    if (isLocalGlmExplicit(n)) return true;
+    if (endpoint && publishedLocal.isInCodePublishedLocalModel(endpoint, n)) return true;
+  }
+  return false;
+}
+
 function assertDataClass(engine, endpoint, cls, lane) {
   const v = (lane !== undefined && lane !== null && lane !== '')
     ? checkLane({ lane, engine, endpoint, dataClass: cls }, loadPolicy(), loadLanes())
@@ -606,11 +647,12 @@ function main(argv) {
     process.stdout.write('usage: data-class-policy.js check --engine E [--model M] [--endpoint EP] --data-class NAME\n');
     process.stdout.write('       data-class-policy.js check-lane (--lane L | --prompt-file F) --engine E [--model M] [--endpoint EP]\n');
     process.stdout.write('                                    [--repo-dir DIR] [--placeholder-dir DIR]\n');
+    process.stdout.write('       data-class-policy.js check-material --prompt-file F [--repo-dir DIR] [--engine E] [--model M] [--endpoint EP] [--runner R]\n');
     process.stdout.write('       data-class-policy.js exam-base --repo-dir DIR --prompt-file F [--placeholder-dir DIR]\n');
     return argv.length === 0 ? 2 : 0;
   }
   const cmd = argv[0];
-  if (cmd !== 'check' && cmd !== 'check-lane' && cmd !== 'exam-base') {
+  if (cmd !== 'check' && cmd !== 'check-lane' && cmd !== 'check-material' && cmd !== 'exam-base') {
     process.stderr.write(`data-class-policy: unknown command ${cmd}\n`);
     return 2;
   }
@@ -672,6 +714,21 @@ function main(argv) {
     process.stdout.write(`${rec.commit}\n${rec.promptSha256}\n`);
     return 0;
   }
+  if (cmd === 'check-material') {
+    // dispatch-review.sh calls this on its spec and pack files (the briefs the
+    // reviewer receives) right before any runner spawns; the diff is never
+    // scanned. Exit 0 pass, 3 refusal (one stderr line), 2 usage.
+    if (!promptFile) {
+      process.stderr.write('data-class-policy: check-material needs --prompt-file\n');
+      return 2;
+    }
+    const em = examMaterialGate({ engine, model, endpoint, runner, promptFile, repoDir });
+    if (em) {
+      process.stderr.write(`${em}\n`);
+      return 3;
+    }
+    return 0;
+  }
   if (cmd === 'check-lane') {
     const briefLane = lane || (promptFile ? laneFromPromptFile(promptFile) : '');
     // With --repo-dir the repo-inferred lane (laneFromRepo) counts too: the stricter of the
@@ -680,8 +737,9 @@ function main(argv) {
     // the old single-source behaviour. The exam branch above may recognize the repo as the
     // registered qualification-exam lane; anything unrecognized keeps the old verdict.
     let repoLane = repoDir ? laneFromRepo(repoDir) : undefined;
+    let recognized = null;
     if (repoDir) {
-      const recognized = examLaneIfRecognized(repoDir, promptFile, placeholderDir);
+      recognized = examLaneIfRecognized(repoDir, promptFile, placeholderDir);
       if (recognized) repoLane = recognized.lane;
     }
     let effective = briefLane;
@@ -715,6 +773,14 @@ function main(argv) {
       process.stderr.write(`${repoBlocked ? repoBlockedReason(v.reason, repoDir, repoDataClass) : v.reason}\n`);
       return 3;
     }
+    // The existing verdict passed: now check the brief itself (Fleet-Task
+    // 01MAMPAH2085MP3ZNQFBYG3AG0). The recognized-exam flow skips it; the worktree
+    // repo never changes it (only the referenced paths and the engine's locality do).
+    const em = examMaterialGate({ engine, model, endpoint, runner, promptFile, repoDir, examFlow: Boolean(recognized) });
+    if (em) {
+      process.stderr.write(`${em}\n`);
+      return 3;
+    }
     return 0;
   }
   if (!cls) {
@@ -732,7 +798,7 @@ function main(argv) {
   return 0;
 }
 
-module.exports = { famOf, registryFamily, laneFromRepo, laneFromPromptFile, privateNameOk, PRIVATE_ALLOWED_FAMILIES, assertDataClass, verdict, loadPolicy, loadLanes, laneEntry, laneIsPrivate, checkLane, checkLaneStrict, isLocalEndpointName, endpointModelName, checkNames, seatPreference: routingTable.seatPreference, POLICY_PATH, LANES_PATH };
+module.exports = { famOf, registryFamily, laneFromRepo, laneFromPromptFile, privateNameOk, PRIVATE_ALLOWED_FAMILIES, assertDataClass, verdict, loadPolicy, loadLanes, laneEntry, laneIsPrivate, checkLane, checkLaneStrict, isLocalEndpointName, endpointModelName, checkNames, examMaterialGate, engineIsLocal, seatPreference: routingTable.seatPreference, POLICY_PATH, LANES_PATH };
 
 if (require.main === module) {
   try {

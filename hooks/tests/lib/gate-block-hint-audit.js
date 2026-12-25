@@ -38,7 +38,6 @@ const INVENTORY = [
   ['exec-boundary.js', 'E2 recursive rm outside sanctioned roots', 'outside sanctioned roots (cwd, tmp'],
   ['exec-boundary.js', 'E3 destructive SQL', 'raw DROP TABLE/TRUNCATE'],
   ['exec-boundary.js', 'E4 sudo rm', "'root-privileged deletion'"],
-  ['large-file-warner.js', 'read over 2MB block', 'Use offset/limit to read specific sections'],
   ['lib/ask-guard.js', 'gated seat AskUserQuestion deny', '把問題、選項與建議送給 PM'],
   ['claude-home-read-guard.js', 'real ~/.claude access deny', '依紅線要操作員本人的卡才能讀'],
   ['depth0-delegate-gate.js', 'secret-print block', 'emitDeny(secretReason'],

@@ -65,7 +65,7 @@ hetero() {
   mkdir -p "$cap"
   (cd "$SBX" && env PATH="$bindir:$PATH" ENGINE_CAPABILITY_DIR="$cap" \
       ANTHROPIC_BASE_URL="http://127.0.0.1:9" ANTHROPIC_AUTH_TOKEN="FAKE-token-not-real" \
-      "$sdir/dispatch-hetero.sh" --no-verify-tip --runner cc-shim --model mini --branch "$branch" \
+      "$sdir/dispatch-hetero.sh" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner cc-shim --model mini --branch "$branch" \
       --prompt-file "$PROMPT" --context-window off "$@" 2>&1 < /dev/null) | grep '^{' | tail -n 1
 }
 
@@ -509,7 +509,7 @@ const { AutopilotEngine } = require(path.join(root, 'src', 'engine'));
 const base = execFileSync('git', ['-C', sbx, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
 const engine = new AutopilotEngine({ cwd: sbx });
 const out = engine.implementTask({
-  promptFile, branch: 'feat/cf-real', base, cwd: sbx, extraImplementationArgs: ['--no-verify-tip', '--endpoint', 'gpu1'],
+  promptFile, branch: 'feat/cf-real', base, cwd: sbx, extraImplementationArgs: ['--no-verify-tip', '--no-verify-reason', 'test fixture', '--endpoint', 'gpu1'],
   implementationOptions: { cwd: sbx, env: {
     ...process.env, PATH: `${bindir}:${process.env.PATH}`, ENGINE_CAPABILITY_DIR: capDir,
     ANTHROPIC_BASE_URL: 'http://127.0.0.1:9', ANTHROPIC_AUTH_TOKEN: 'FAKE-token-not-real',
@@ -528,6 +528,14 @@ console.log(`branch=${out.cloud_fallback ? out.cloud_fallback.branch : 'none'}`)
 console.log(`on_branch=${git('rev-list', '--count', `${base}..feat/cf-real-cloudfb`)}`);
 console.log(`first_wt_kept=${/feat\/cf-real\]/.test(git('worktree', 'list')) ? 'yes' : 'no'}`);
 console.log(`impl_status=${impl.status}`);
+const first = (out.cloud_fallback && out.cloud_fallback.first_attempt) || {};
+const firstErr = String(first.error || '');
+const firstCo = first.closeout && first.closeout.worktree ? first.closeout.worktree : null;
+console.log(`first_status=${first.status}`);
+console.log(`first_closeout_kept=${firstCo ? firstCo.kept : 'none'}`);
+console.log(`first_reasons=${first.closeout && Array.isArray(first.closeout.reasons) ? first.closeout.reasons.join(',') : 'none'}`);
+console.log(`first_msg_claims_kept=${/worktree kept/.test(firstErr)}`);
+console.log(`first_msg_says_removed=${/worktree removed at closeout/.test(firstErr)}`);
 NODE
 mkdir -p "$TEST_TMP/real-bin" "$TEST_TMP/real-cap/codex-home"
 # The cloud-fallback rung is a codex dispatch, whose pre-start login-copy gate
@@ -578,12 +586,91 @@ R_GOOD="$(real_case "$REPO_ROOT" good)"
 assert_contains "$R_GOOD" "status=committed" "real rail: the cloud retreat commits"
 assert_contains "$R_GOOD" "branch=feat/cf-real-cloudfb" "real rail: result names the -cloudfb branch"
 assert_contains "$R_GOOD" "on_branch=1" "real rail: the stub runner committed on the -cloudfb branch"
-assert_contains "$R_GOOD" "first_wt_kept=yes" "real rail: the first attempt's worktree is still held"
+# The dead first attempt left an EMPTY worktree (no commit, no edits): closeout removes it
+# (reasons: no_commits), so the receipt must not claim the tree was kept.
+assert_contains "$R_GOOD" "first_wt_kept=no" "real rail: the first attempt's empty worktree is removed at closeout"
+assert_contains "$R_GOOD" "first_closeout_kept=false" "real rail: the first attempt's closeout says the worktree was not kept"
+assert_contains "$R_GOOD" "first_reasons=no_commits" "real rail: closeout names why (no commits of its own)"
+assert_contains "$R_GOOD" "first_msg_claims_kept=false" "real rail: the message does not claim a removed worktree was kept"
+assert_contains "$R_GOOD" "first_msg_says_removed=true" "real rail: the message says the worktree was removed at closeout"
 T="$(mk_tree mutI3)"
 sed_mutant "$REPO_ROOT/src/engine/autopilot-engine.js" "$T/src/engine/autopilot-engine.js" \
   's/^        const fallbackBranch = .*$/        const fallbackBranch = input.branch;/'
 R_MUT="$(real_case "$T" mutI3)"
 case "$R_MUT" in *"status=committed"*) fail "mutant I3 (same branch) must collide with the kept worktree" ;; esac
+
+# --- 5b. the result message must follow the closeout, not the pre-closeout wording ---------------
+# wt_case <tag> <stub-write> [scripts-dir] [extra dispatch args]: one real dispatch-hetero run on
+# its own repo whose endpoint dies; the stub runs <stub-write> inside the worktree first. Prints
+# the receipt fields the message / closeout contract is read from.
+wt_case() {
+  local tag="$1" write="$2" sdir="${3:-$REPO_ROOT/scripts}" extra="${4:-}"
+  local repo="$TEST_TMP/wt-repo-$tag" bindir="$TEST_TMP/wt-bin-$tag" cap="$TEST_TMP/wt-cap-$tag"
+  local branch="feat/cf-wt-$tag" j
+  mkdir -p "$repo" "$bindir" "$cap"
+  git -C "$repo" init -q -b develop
+  git -C "$repo" config user.email t@t; git -C "$repo" config user.name t
+  printf 'cf-ignored.log\n' > "$repo/.gitignore"
+  git -C "$repo" add .gitignore; git -C "$repo" commit -q -m base
+  cat > "$bindir/claude" <<EOF
+#!/usr/bin/env bash
+$write
+node -e 'process.stdout.write(JSON.stringify({type:"result",is_error:true,api_error_status:null,terminal_reason:"api_error",result:"API Error: Unable to connect to API (ECONNREFUSED)"})+"\n")'
+exit 1
+EOF
+  chmod +x "$bindir/claude"
+  j="$(cd "$repo" && env PATH="$bindir:$PATH" ENGINE_CAPABILITY_DIR="$cap" \
+      ANTHROPIC_BASE_URL="http://127.0.0.1:9" ANTHROPIC_AUTH_TOKEN="FAKE-token-not-real" \
+      "$sdir/dispatch-hetero.sh" --no-verify-tip --runner cc-shim --model mini --branch "$branch" \
+      --prompt-file "$PROMPT" --context-window off --endpoint gpu1 $extra 2>&1 < /dev/null | grep '^{' | tail -n 1)"
+  node -e '
+    const o = JSON.parse(process.argv[1]);
+    const err = String(o.error || "");
+    const co = o.closeout && o.closeout.worktree ? o.closeout.worktree : null;
+    console.log(`status=${o.status}`);
+    console.log(`closeout_kept=${co ? co.kept : "none"}`);
+    console.log(`reasons=${o.closeout && Array.isArray(o.closeout.reasons) ? o.closeout.reasons.join(",") : "none"}`);
+    console.log(`msg_claims_kept=${/worktree kept/.test(err)}`);
+    console.log(`msg_says_removed=${/worktree removed at closeout/.test(err)}`);
+    console.log(`error=${err}`);
+  ' "$j" 2>&1
+  if git -C "$repo" worktree list | grep -qF "[$branch]"; then echo "wt_listed=yes"; else echo "wt_listed=no"; fi
+}
+# Empty worktree (nothing written, nothing committed): the closeout removes it, so the message
+# must say removed — the same receipt carries closeout.worktree.kept=false.
+WT_EMPTY="$(wt_case empty ":")"
+assert_contains "$WT_EMPTY" "status=engine_unavailable" "5b: the endpoint death is engine_unavailable"
+assert_contains "$WT_EMPTY" "wt_listed=no" "5b: an empty worktree is removed at closeout"
+assert_contains "$WT_EMPTY" "closeout_kept=false" "5b: the receipt says the empty worktree was not kept"
+assert_contains "$WT_EMPTY" "msg_claims_kept=false" "5b: the message does not claim the removed empty worktree was kept"
+assert_contains "$WT_EMPTY" "msg_says_removed=true" "5b: the message says the empty worktree was removed at closeout"
+# Uncommitted changes in the worktree: the closeout keeps it, and the message says kept.
+# --write-scope src/ makes the rail refuse its own capture commit (the stub's file is outside
+# the scope), so the change really is still uncommitted when the closeout runs.
+WT_UNCOMMITTED="$(wt_case uncommitted "printf 'uncommitted\n' > cf-uncommitted.txt" "$REPO_ROOT/scripts" "--write-scope src/")"
+assert_contains "$WT_UNCOMMITTED" "status=scope_violation" "5b: the capture commit is refused, so the edit stays uncommitted"
+assert_contains "$WT_UNCOMMITTED" "wt_listed=yes" "5b: uncommitted changes keep the worktree"
+assert_contains "$WT_UNCOMMITTED" "closeout_kept=true" "5b: the receipt says the uncommitted worktree was kept"
+assert_contains "$WT_UNCOMMITTED" "msg_claims_kept=true" "5b: the message says the kept worktree was kept"
+assert_contains "$WT_UNCOMMITTED" "msg_says_removed=false" "5b: the message does not say a kept worktree was removed"
+# Only a git-ignored file in the worktree: asserted as the closeout actually behaves — an
+# ignored-only tree does not read dirty (dispatch-hetero.sh's DIRTY read excludes ignored
+# files; scripts/lib/dispatch-residue.js dirtyTree runs a plain status), and `git worktree
+# remove` does not refuse it, so it goes the same way as the empty one.
+WT_IGNORED="$(wt_case ignored "printf 'ignored\n' > cf-ignored.log")"
+assert_contains "$WT_IGNORED" "wt_listed=no" "5b: a worktree holding only git-ignored files is removed at closeout"
+assert_contains "$WT_IGNORED" "closeout_kept=false" "5b: the receipt says the ignored-only worktree was not kept"
+assert_contains "$WT_IGNORED" "msg_claims_kept=false" "5b: the message does not claim the removed ignored-only worktree was kept"
+assert_contains "$WT_IGNORED" "msg_says_removed=true" "5b: the message says the ignored-only worktree was removed at closeout"
+# negative control W: with the message reconciliation off, the same removed worktree is still
+# reported as kept — the assertions above must be the ones that catch it.
+T="$(mk_tree mutW)"
+sed_mutant "$REPO_ROOT/scripts/dispatch-hetero.sh" "$T/scripts/dispatch-hetero.sh" \
+  's/worktree kept}" \]; then$/worktree kept}" ] \&\& false; then/'
+M_WT="$(wt_case mutw ":" "$T/scripts")"
+assert_contains "$M_WT" "closeout_kept=false" "mutant W: the closeout decision is unchanged (removal logic untouched)"
+assert_contains "$M_WT" "msg_claims_kept=true" "mutant W (message not reconciled) must still claim the removed worktree was kept"
+assert_contains "$M_WT" "msg_says_removed=false" "mutant W (message not reconciled) must not report the removal"
 
 # --- 6. cloud rung family check in the resolver -----------------------------------------------------
 printf -- '- override: reviewer | until 2099-01-01 | family check test\n- reviewer_engine: gpt-5.6-sol\n- reviewer_effort: high\n- reviewer_runner: codex\n- on_engine_unavailable: cloud-fallback\n- cloud_fallback_rung: gpt-5.3-codex-spark/high@codex\n' > "$TEST_TMP/cfg-samefam.md"

@@ -136,7 +136,7 @@ run_dispatch() { # <branch> <script> [no-seam] [extra env assignments...] — se
     RELAY_LOG="$TEST_TMP/relay.log" LOCK_PROBE="$LOCK_FILE" \
     FLEET_SEAT="test-seat-should-be-stripped" \
     "${extras[@]}" \
-    timeout -k 10 300 "$script" --no-verify-tip --runner grok --pin-reason "test fixture" \
+    timeout -k 10 300 "$script" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner grok --pin-reason "test fixture" \
       "${task_flag[@]}" \
       --model grok-4.7 --effort low --grok-bin "$STUB_COMMIT" \
       --branch "$branch" --prompt-file "$PROMPT" --worktree-parent "$WTP" --context-window off \

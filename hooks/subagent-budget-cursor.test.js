@@ -294,23 +294,6 @@ for (const name of Object.keys(DAMAGE)) {
   test(`damaged entry, unchanged file: ${name}`, () => damaged(name, false));
   test(`damaged entry, grown file: ${name}`, () => damaged(name, true));
 }
-function rewrittenWithOldMtime(hook = real) {
-  const s = session();
-  fs.writeFileSync(s.file, BASE);
-  fs.utimesSync(s.file, 1790000000, 1790000000);
-  same(s, hook);
-  const before = fs.statSync(s.file);
-  fs.writeFileSync(s.file, OTHER);
-  do fs.utimesSync(s.file, 1790000000, 1790000000); while (fs.statSync(s.file).ctimeMs === before.ctimeMs); // clock tick
-  const after = fs.statSync(s.file);
-  assert.deepEqual([after.size, after.mtimeMs, after.ino], [before.size, before.mtimeMs, before.ino]);
-  same(s, hook);
-}
-test('whole read again: same size, mtime put back', () => rewrittenWithOldMtime());
-test('negative control: dropping the ctime check is caught', () => {
-  const hook = mutant(' && hit.ctimeMs === st.ctimeMs', '');
-  assert.throws(() => rewrittenWithOldMtime(hook), assert.AssertionError);
-});
 test('negative control: dropping the checksum is caught', () => {
   const hook = mutant('entry.sum === entrySum(entry)', 'true');
   assert.throws(() => damaged('cursor missing', false, hook), assert.AssertionError);

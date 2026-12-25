@@ -839,7 +839,8 @@ except FileNotFoundError:
 env = os.environ.copy()
 env["PATH"] = claude_bin + os.pathsep + env.get("PATH", "")
 cmd = [
-    script, "--no-verify-tip", "--context-window", "off", "--runner", "cc-shim",
+    script, "--no-verify-tip", "--no-verify-reason", "test fixture",
+    "--context-window", "off", "--runner", "cc-shim",
     "--pin-reason", "test fixture", "--endpoint", "relaytest", "--model", "mini",
     "--branch", "feat/relay-interrupt", "--prompt-file", prompt,
 ]

@@ -21,7 +21,14 @@
 //   - for target / .target-local only: a build-tool marker is present (CACHEDIR.TAG or
 //     .rustc_info.json);
 //   - no process uses the directory — safe-delete's existing process check is reused, not
-//     re-implemented; an unreadable process is "unknown" and keeps the directory.
+//     re-implemented. A definite user keeps it (in_use) — including a configured root query
+//     answering "in use". An unjudgeable table keeps it too (use_unknown): a process whose
+//     own status cannot be read, an unexcludable other-account process, a failed snapshot,
+//     any throw. The one tolerated unknown is an unreadable root process — when every
+//     unknown leg only needs a root query (allUnknownsNeedRootQuery, the common shape on a
+//     real host, where root processes abound and a normal account cannot read their
+//     cwd/fd), the directory is deleted anyway: the list is proven re-creatable, so a
+//     wrong deletion costs one rebuild.
 // Deletion is fs.rmSync on the resolved absolute path, re-verified right before removal to
 // still sit under the worktree and still not be a symlink. Synchronous and exception-free:
 // cleanArtifacts never throws; an unexpected error keeps what it has not yet removed.
@@ -32,8 +39,9 @@
 //
 // Test seam: under AUTOPILOT_TEST_ALLOW_HETERO_SEAMS=1 the CLI honours AUTOPILOT_TEST_PROC_ROOT
 // and points the process-in-use scan there instead of /proc, so tests never depend on the host
-// /proc being quiet (an unreadable process fails closed to "keep"). Production always scans
-// /proc — without the allow flag the override is ignored.
+// /proc being quiet (only an unreadable root process is a tolerated unknown; other unreadable
+// legs fail closed to "keep"). Production always scans /proc — without the allow flag the
+// override is ignored.
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -130,15 +138,33 @@ function runGit(worktree, args) {
 }
 
 // The process-in-use leg, delegating to safe-delete's established check. `snapshot` and
-// `ctx` are shared across all candidate dirs so /proc is scanned once. Any failure is
-// "unknown" — the directory is kept.
+// `ctx` are shared across all candidate dirs so /proc is scanned once. Returns a verdict,
+// not a boolean: { inUse: true, reason } keeps the directory with that reason, { inUse: false }
+// lets the removal proceed.
 function processInUse(dir, ctx, snapshot) {
+  let usage;
   try {
-    const usage = SAFE_DELETE.processUsesDir(dir, snapshot, ctx);
-    return !!(usage && (usage.unknown || usage.pids.length > 0 || usage.total > 0));
+    usage = SAFE_DELETE.processUsesDir(dir, snapshot, ctx);
   } catch {
-    return true;
+    return { inUse: true, reason: 'use_unknown' };
   }
+  const pids = usage && Array.isArray(usage.pids) ? usage.pids : [];
+  // A definite user keeps the directory — including a configured root query that answered
+  // "in use": that verdict arrives through the same pids/blockers path and always outranks
+  // the unknown legs below.
+  if (pids.length > 0) return { inUse: true, reason: 'in_use' };
+  if (usage && usage.unknown) {
+    // allUnknownsNeedRootQuery: every unknown leg is a root or own-uid process this account
+    // cannot read past (on a real host that is the common shape — root processes abound and
+    // a normal account cannot read their cwd/fd). That alone does not keep a directory,
+    // because this list is closed and proven re-creatable — git-ignored, no tracked file,
+    // owned by this account, build-marker carry — so a wrong deletion costs one rebuild.
+    if (usage.allUnknownsNeedRootQuery === true) return { inUse: false };
+    // Any other unknown — a process whose own status cannot be read, an unexcludable
+    // other-account process, a failed snapshot — keeps the directory.
+    return { inUse: true, reason: 'use_unknown' };
+  }
+  return { inUse: false };
 }
 
 // Judge one candidate directory. Returns { delete: true, bytes } or { delete: false, reason }.
@@ -180,13 +206,16 @@ function judgeDir(worktree, d, ctx, snapshot) {
     if (!MARKERS.some((m) => exists(path.join(d, m)))) return { delete: false, reason: 'no_marker' };
   }
 
-  if (processInUse(d, ctx, snapshot)) return { delete: false, reason: 'in_use' };
+  const proc = processInUse(d, ctx, snapshot);
+  if (proc.inUse) return { delete: false, reason: proc.reason };
 
   return { delete: true, bytes: dirSize(d) };
 }
 
-// Right before rmSync: the path must still resolve strictly under the worktree and still be
-// a real directory (a symlink or an escape keeps it).
+// Right before rmSync: the path must still resolve strictly under the worktree, and it is
+// re-verified on the live tree — still a real directory, still owned by this account, still
+// holding no tracked file. Anything that changed between the judgment and the removal
+// keeps the directory.
 function preRemoveCheck(worktree, d) {
   const rel = path.relative(worktree, d);
   if (rel === '' || rel.startsWith('..') || path.isAbsolute(rel)) return { ok: false, reason: 'path_escaped' };
@@ -194,6 +223,11 @@ function preRemoveCheck(worktree, d) {
   try { st = fs.lstatSync(d); } catch { return { ok: false, reason: 'absent' }; }
   if (st.isSymbolicLink()) return { ok: false, reason: 'became_symlink' };
   if (!st.isDirectory()) return { ok: false, reason: 'not_a_dir' };
+  const myUidVal = myUid();
+  if (myUidVal != null && st.uid !== myUidVal) return { ok: false, reason: 'foreign_owner' };
+  const lf = runGit(worktree, ['ls-files', '--', rel]);
+  if (!lf.ok || lf.status !== 0) return { ok: false, reason: 'git_unknown' };
+  if (lf.stdout.trim() !== '') return { ok: false, reason: 'has_tracked_files' };
   return { ok: true };
 }
 
@@ -281,6 +315,6 @@ function main(argv) {
   return 0;
 }
 
-module.exports = { cleanArtifacts, ARTIFACT_DIRS, MARKERS };
+module.exports = { cleanArtifacts, preRemoveCheck, ARTIFACT_DIRS, MARKERS };
 
 if (require.main === module) process.exitCode = main(process.argv.slice(2));

@@ -1,7 +1,7 @@
 # Changelog
 
 ## Unreleased
-- 派工收尾清掉保留工作樹裡可重建的編譯產物（Fleet-Task 01MAEJYZDRT45WT106MRXJZZ9K，no version bump）：`scripts/lib/worktree-artifacts.js` 以封閉清單（target、.target-local、node_modules、.venv、__pycache__、.pytest_cache、.next）刪掉保留工作樹的可重建 build output，每一項都過全部安全腿才刪（非連結、本帳號、同一檔案系統且非掛載點、git 忽略且無被追蹤檔、target/.target-local 要有 CACHEDIR.TAG 或 .rustc_info.json、safe-delete 的行程檢查讀不到就留）；`dispatch-hetero.sh` 收尾在 collapse 前呼叫一次（60 秒上限、fail-soft，成功/失敗/超時/無變更都到，工作樹整個移除或不是自己的就不跑），結果 JSON 加 `artifacts_cleaned`（freed_bytes、removed/kept 個數、ms）。
+- 派工收尾清掉保留工作樹裡可重建的編譯產物（Fleet-Task 01MAEJYZDRT45WT106MRXJZZ9K，no version bump）：`scripts/lib/worktree-artifacts.js` 以封閉清單（target、.target-local、node_modules、.venv、__pycache__、.pytest_cache、.next）刪掉保留工作樹的可重建 build output，每一項都過全部安全腿才刪（非連結、本帳號、同一檔案系統且非掛載點、git 忽略且無被追蹤檔、target/.target-local 要有 CACHEDIR.TAG 或 .rustc_info.json、safe-delete 的行程檢查（確定有人在用留 in_use；唯一的不確定是讀不到 root 行程就照刪，名單已證明可重建、刪錯只差重編一次；其他讀不到留 use_unknown；刪除前再查一次擁有者與被追蹤檔））；`dispatch-hetero.sh` 收尾在 collapse 前呼叫一次（60 秒上限、fail-soft，成功/失敗/超時/無變更都到，工作樹整個移除或不是自己的就不跑），結果 JSON 加 `artifacts_cleaned`（freed_bytes、removed/kept 個數、ms）。
 - 啟用一條外部登記的推送檢查（Fleet-Task 01MAKEBFZJK854C6CSSVZQD2D9，no version bump）。
 - 設定目錄守門少幾種誤擋（Fleet-Task 01MAKP7V4X40WFAHKSXPHECZT1，no version bump）。
 - 設定目錄守門擋下時不再印出掃過的檔案內容（Fleet-Task 01MAKP7V4X40WFAHKSXPHECZT1，no version bump）。

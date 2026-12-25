@@ -5,12 +5,13 @@
 // worktree. A throwaway git repo stands in for the worktree; the closed directory list, the
 // keep-legs (symlink / owner / filesystem / mountpoint / git-ignored / no tracked file /
 // build marker / process in use), the dry-run no-op and the untouched non-artifacts are all
-// pinned here. The process-in-use leg reuses safe-delete's own /proc check; tests never read
-// the host /proc (a transient unreadable process there fails closed to "keep" and would make
-// a deletion expectation flaky) — every cleanArtifacts call passes a fake proc root: a
-// process whose cwd sits inside the target for the in-use case, an empty root everywhere a
-// removal is expected. The CLI is pointed at the fake root through the module's test seam
-// (AUTOPILOT_TEST_ALLOW_HETERO_SEAMS=1 + AUTOPILOT_TEST_PROC_ROOT).
+// pinned here. The process-in-use leg reuses safe-delete's own /proc check; the reason
+// matrix (in_use / use_unknown / deletable root unknown) runs against fake proc roots so it
+// never depends on the host /proc being quiet. Two cases do read the REAL host /proc on
+// purpose: the regression this suite once missed (a normal account always sees unreadable
+// root processes, which used to fail closed to "keep" and made every real-host clean a
+// no-op) and a live child holding a file open. The CLI is pointed at the fake root through
+// the module's test seam (AUTOPILOT_TEST_ALLOW_HETERO_SEAMS=1 + AUTOPILOT_TEST_PROC_ROOT).
 
 const test = require('node:test');
 const assert = require('assert');
@@ -295,4 +296,191 @@ test('the CLI proc-root seam moves the scan off the host /proc (allow flag set)'
     fs.rmSync(using, { recursive: true, force: true });
     fs.rmSync(quiet, { recursive: true, force: true });
   }
+});
+
+// ---- the process-in-use reason split (in_use / use_unknown / deletable root unknown) ----
+
+// A fake proc root holding ONE partially unreadable process.
+// kind 'root': the Uid line is readable (uid 0), the cwd is not — the classic unreadable
+// root process every real host has. kind 'own': even the Uid line is unreadable
+// (<pid>/status.err), so the unknown cannot be attributed to a root query and fails closed.
+function fakeProcUnreadable(kind) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-proc-'));
+  const pd = path.join(root, '4242');
+  fs.mkdirSync(pd, { recursive: true });
+  fs.mkdirSync(path.join(root, 'self'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'self', 'mountinfo'), '73 48 9:127 / / rw,noatime shared:103 - xfs /dev/md127 rw,inode64\n');
+  if (kind === 'root') {
+    fs.writeFileSync(path.join(pd, 'status'), 'Uid:\t0\t0\t0\t0\nGid:\t0\t0\t0\t0\n');
+  } else {
+    fs.writeFileSync(path.join(pd, 'status.err'), 'EACCES');
+  }
+  fs.writeFileSync(path.join(pd, 'cwd.err'), 'EACCES');
+  return root;
+}
+
+// Pin AUTOPILOT_CONFIG_FILE to a config WITHOUT a root_query_command so a host config
+// cannot answer the root query and flip an expectation. Returns a restore function.
+function pinEmptyConfig() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-cfg-'));
+  fs.writeFileSync(path.join(dir, 'config.json'), '{}\n');
+  const prev = process.env.AUTOPILOT_CONFIG_FILE;
+  process.env.AUTOPILOT_CONFIG_FILE = path.join(dir, 'config.json');
+  return () => {
+    if (prev === undefined) delete process.env.AUTOPILOT_CONFIG_FILE;
+    else process.env.AUTOPILOT_CONFIG_FILE = prev;
+    fs.rmSync(dir, { recursive: true, force: true });
+  };
+}
+
+// A root_query_command answering "in use" (with a users list) for every directory asked.
+function writeInUseAnswerer(dir) {
+  const script = path.join(dir, 'answer-in-use.js');
+  fs.writeFileSync(script, "const fs = require('node:fs');\n"
+    + "fs.readFileSync(0).toString().split('\\0').filter(Boolean).forEach((d) => {\n"
+    + "  process.stdout.write(JSON.stringify({ v: 1, path: d, state: 'in_use', users: [{ pid: 4242, comm: 'holder' }] }) + '\\n');\n"
+    + '});\n');
+  return `node ${JSON.stringify(script)}`;
+}
+
+test('fake /proc reason split: unreadable root deletes, unreadable own keeps (use_unknown), cwd-inside and root-query-in-use keep (in_use)', () => {
+  const unpin = pinEmptyConfig();
+  try {
+    // (a) one unreadable ROOT process: the only unknown is a root-query question -> delete.
+    const repoA = mkrepo();
+    const tA = makeTarget(repoA);
+    const procA = fakeProcUnreadable('root');
+    const rA = A.cleanArtifacts(repoA, { procRoot: procA });
+    assert.strictEqual(rA.removed.length, 1, `root-unknown target should be removed, got ${JSON.stringify(rA)}`);
+    assert.strictEqual(fs.existsSync(tA), false, 'the root-unknown target is gone');
+
+    // (b) one process even the status of which is unreadable: fails closed to use_unknown.
+    const repoB = mkrepo();
+    const tB = makeTarget(repoB);
+    const procB = fakeProcUnreadable('own');
+    const rB = A.cleanArtifacts(repoB, { procRoot: procB });
+    assert.strictEqual(reasonFor(rB, '/target'), 'use_unknown', `got ${JSON.stringify(rB)}`);
+    assert.strictEqual(fs.existsSync(tB), true, 'the use_unknown target stays');
+
+    // (c) an own-account process with its cwd inside: a definite user keeps (in_use).
+    const repoC = mkrepo();
+    const tC = makeTarget(repoC);
+    const procC = fakeProcUsing(tC);
+    const rC = A.cleanArtifacts(repoC, { procRoot: procC });
+    assert.strictEqual(reasonFor(rC, '/target'), 'in_use');
+    assert.strictEqual(fs.existsSync(tC), true);
+
+    // (d) a configured root query answering "in use" keeps the directory: the verdict
+    // arrives through pids/blockers and always outranks the root-unknown rule.
+    const repoD = mkrepo();
+    const tD = makeTarget(repoD);
+    const procD = fakeProcUnreadable('root');
+    const cfgDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-cfg-'));
+    const cfgFile = path.join(cfgDir, 'config.json');
+    fs.writeFileSync(cfgFile, JSON.stringify({ safe_delete: { root_query_command: writeInUseAnswerer(cfgDir) } }));
+    const prev = process.env.AUTOPILOT_CONFIG_FILE;
+    process.env.AUTOPILOT_CONFIG_FILE = cfgFile;
+    let rD;
+    try {
+      rD = A.cleanArtifacts(repoD, { procRoot: procD });
+    } finally {
+      if (prev === undefined) delete process.env.AUTOPILOT_CONFIG_FILE;
+      else process.env.AUTOPILOT_CONFIG_FILE = prev;
+    }
+    assert.strictEqual(reasonFor(rD, '/target'), 'in_use', `root query said in_use, got ${JSON.stringify(rD)}`);
+    assert.strictEqual(fs.existsSync(tD), true, 'the root-query-in-use target stays');
+
+    for (const [repo, proc] of [[repoA, procA], [repoB, procB], [repoC, procC], [repoD, procD]]) {
+      fs.rmSync(repo, { recursive: true, force: true });
+      fs.rmSync(proc, { recursive: true, force: true });
+    }
+    fs.rmSync(cfgDir, { recursive: true, force: true });
+  } finally {
+    unpin();
+  }
+});
+
+test('real /proc: an ignored target and __pycache__ nobody uses are both removed', () => {
+  const unpin = pinEmptyConfig();
+  try {
+    const repo = mkrepo();
+    const t = path.join(repo, 'target');
+    fs.mkdirSync(t, { recursive: true });
+    fs.writeFileSync(path.join(t, 'CACHEDIR.TAG'), '# see https://cachedir.org\n');
+    write(path.join(t, 'deps', 'big.o'), 'x'.repeat(5000));
+    const py = path.join(repo, 'pkg', '__pycache__');
+    write(path.join(py, 'mod.pyc'), 'y'.repeat(1000));
+    fs.writeFileSync(path.join(repo, '.gitignore'), 'target/\n__pycache__/\n');
+    // A host this account cannot fully read may keep a directory as use_unknown; that is
+    // the one retryable keep. Five attempts, then the expectation really fails.
+    const done = new Map([[t, false], [py, false]]);
+    for (let attempt = 0; attempt < 5 && [...done.values()].some((v) => !v); attempt += 1) {
+      const r = A.cleanArtifacts(repo); // the host /proc, no fake root
+      for (const rm of r.removed) if (done.has(rm.path)) done.set(rm.path, true);
+      for (const k of r.kept) {
+        if (done.has(k.path) && !done.get(k.path)) {
+          assert.strictEqual(k.reason, 'use_unknown', `unexpected keep reason for ${k.path}: ${k.reason}`);
+        }
+      }
+    }
+    for (const [p, ok] of done) assert.ok(ok, `${p} not removed after 5 attempts`);
+    assert.strictEqual(fs.existsSync(t), false);
+    assert.strictEqual(fs.existsSync(py), false);
+    fs.rmSync(repo, { recursive: true, force: true });
+  } finally {
+    unpin();
+  }
+});
+
+test('a real child process holding a file open inside target keeps it (in_use) — real /proc', async () => {
+  const repo = mkrepo();
+  const t = makeTarget(repo);
+  const held = path.join(t, 'held.o');
+  fs.writeFileSync(held, 'x\n');
+  const { spawn } = require('node:child_process');
+  const child = spawn(process.execPath, ['-e', `
+    const fs = require('node:fs');
+    const fd = fs.openSync(process.argv[1], 'r');
+    process.stdout.write('ready\\n');
+    setTimeout(() => process.exit(0), 8000);
+  `, held], { stdio: ['ignore', 'pipe', 'ignore'] });
+  try {
+    await new Promise((resolve) => {
+      child.stdout.on('data', (d) => { if (String(d).includes('ready')) resolve(); });
+      child.on('exit', () => resolve());
+      setTimeout(resolve, 2000);
+    });
+    const r = A.cleanArtifacts(repo); // the host /proc: the child really holds the fd
+    assert.strictEqual(reasonFor(r, '/target'), 'in_use', `got ${JSON.stringify(r)}`);
+    assert.strictEqual(fs.existsSync(t), true, 'the target with the live fd is not removed');
+    assert.strictEqual(fs.existsSync(held), true);
+  } finally {
+    child.kill('SIGTERM');
+    await new Promise((resolve) => { child.on('exit', resolve); setTimeout(resolve, 1000); });
+    fs.rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test('preRemoveCheck re-asks owner and tracked files right before the removal', () => {
+  const repo = mkrepo();
+  const t = makeTarget(repo);
+  // unchanged tree: the removal may proceed
+  assert.deepStrictEqual(A.preRemoveCheck(repo, t), { ok: true });
+  // negative control — a tracked file appears between the judgment and the removal: kept.
+  write(path.join(t, 'late.o'), 'obj\n');
+  spawnSync('git', ['-C', repo, 'add', '-f', path.join(t, 'late.o')], { encoding: 'utf8' });
+  const guard = A.preRemoveCheck(repo, t);
+  assert.strictEqual(guard.ok, false, `expected a keep, got ${JSON.stringify(guard)}`);
+  assert.strictEqual(guard.reason, 'has_tracked_files');
+  // an owner change keeps too (only provable as root; unprivileged runs skip this leg)
+  if (typeof process.getuid === 'function' && process.getuid() === 0) {
+    const st0 = fs.lstatSync(t);
+    try {
+      fs.chownSync(t, 65534, 65534);
+      assert.deepStrictEqual(A.preRemoveCheck(repo, t), { ok: false, reason: 'foreign_owner' });
+    } finally {
+      fs.chownSync(t, st0.uid, st0.gid);
+    }
+  }
+  fs.rmSync(repo, { recursive: true, force: true });
 });

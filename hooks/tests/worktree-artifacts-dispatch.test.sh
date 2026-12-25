@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Exercise the closeout build-output cleaner through the real dispatcher using a
 # disposable agy runner: a KEPT worktree comes back with its re-creatable build
-# output stripped and the result JSON carrying artifacts_cleaned, on both a
+# output stripped and the result JSON carrying artifacts_cleaned (one record line:
+# time, run_id, the removed directory paths, freed bytes, kept reasons), on both a
 # committed dispatch and a failing one; the R1 ledger-detached child carries
 # clean_worktree_artifacts across the declare -f boundary (positive: the field
 # is set and the target is gone; negative control: the function dropped from the
@@ -20,6 +21,9 @@ pin_fake_build_host
 install_cli_sentinels
 unset AUTOPILOT_LEVEL AUTOPILOT_ROOT_RUN_ID AUTOPILOT_MISSION_ROOT_RUN_ID AUTOPILOT_PARENT_RUN_ID AUTOPILOT_RECONCILE_RECEIPT AUTOPILOT_WORKTREE_ROOT_RUN_ID AUTOPILOT_DISPATCH_DEPTH GIT_CONFIG_COUNT GIT_ALLOW_PROTOCOL 2>/dev/null || true
 export AUTOPILOT_NONCLAUDE_HOME_DENY=0 DISPATCH_QUIET=1 AUTOPILOT_GROK_EFFORT_PROBE=0
+# The closer is opt-in (unset = nothing cleaned): the test host enables it for every
+# case, and the env crosses into the R1 detached child, which inherits it.
+export AUTOPILOT_WORKTREE_ARTIFACTS_CLEAN=1
 # Benign fake proc root (one readable, harmless process — the shape safe-delete's own
 # suite uses): zero processes using anything. An EMPTY root would not be quiet:
 # safe-delete reports it unknown (EMPTY_PROC) and fails closed to "keep".
@@ -113,10 +117,12 @@ assert_eq "$([ -f "$wt1/data/tracked.txt" ] && echo present || echo absent)" "pr
 assert_eq "$([ -f "$wt1/prompt-copy.txt" ] && echo present || echo absent)" "present" "the stub's own output stays in the kept worktree"
 ac1="$(jget "$J" artifacts_cleaned)"
 assert_neq "$ac1" "" "the result JSON carries artifacts_cleaned"
-assert_eq "$(jget "$ac1" removed)" "1" "artifacts_cleaned counts the one removed directory"
-assert_eq "$(jget "$ac1" kept)" "0" "artifacts_cleaned counts no kept directory"
+assert_contains "$(jget "$ac1" removed)" "/target" "artifacts_cleaned names the one removed directory"
+assert_eq "$(jget "$ac1" kept)" "[]" "artifacts_cleaned keeps no directory"
 assert_neq "$(jget "$ac1" freed_bytes)" "" "artifacts_cleaned reports the freed bytes"
 assert_neq "$(jget "$ac1" ms)" "" "artifacts_cleaned reports the elapsed time"
+assert_neq "$(jget "$ac1" at)" "" "artifacts_cleaned records the closeout time"
+assert_eq "$(jget "$ac1" run_id)" "$(jget "$J" run_id)" "artifacts_cleaned records this run's id"
 
 # 2) a failing dispatch (verify_failed, exit 3) on a KEPT worktree strips it too —
 #    every closeout status reaches the cleaner, not only success.
@@ -130,8 +136,8 @@ assert_neq "$wt2" "" "case 2 reports a worktree"
 assert_eq "$([ -d "$wt2/target" ] && echo present || echo absent)" "absent" "the build output is stripped after a failed dispatch too (kept reasons: $(kept_reasons "$wt2"))"
 assert_eq "$([ -f "$wt2/root.txt" ] && echo present || echo absent)" "present" "tracked files stay after a failed dispatch too"
 ac2="$(jget "$J" artifacts_cleaned)"
-assert_eq "$(jget "$ac2" removed)" "1" "the failed run's result JSON counts the removal"
-assert_eq "$(jget "$ac2" kept)" "0" "the failed run's result JSON counts no kept directory"
+assert_contains "$(jget "$ac2" removed)" "/target" "the failed run's result JSON names the removal"
+assert_eq "$(jget "$ac2" kept)" "[]" "the failed run's result JSON keeps no directory"
 
 # 3) positive detached: an R1 ledger dispatch (the detached child owns the
 #    closeout) strips the output too — clean_worktree_artifacts rides the
@@ -146,8 +152,8 @@ wt3="$(jget "$J" worktree)"
 assert_neq "$wt3" "" "case 3 reports a worktree"
 assert_eq "$([ -d "$wt3/target" ] && echo present || echo absent)" "absent" "the detached child stripped the build output (kept reasons: $(kept_reasons "$wt3"))"
 ac3="$(jget "$J" artifacts_cleaned)"
-assert_eq "$(jget "$ac3" removed)" "1" "the detached child's result JSON counts the removal"
-assert_eq "$(jget "$ac3" kept)" "0" "the detached child's result JSON counts no kept directory"
+assert_contains "$(jget "$ac3" removed)" "/target" "the detached child's result JSON names the removal"
+assert_eq "$(jget "$ac3" kept)" "[]" "the detached child's result JSON keeps no directory"
 
 # 4) negative control: with clean_worktree_artifacts dropped from the serialized
 #    state the detached child can never clean — the dispatch still succeeds

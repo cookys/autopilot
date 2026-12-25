@@ -3289,28 +3289,44 @@ WT_COLLAPSE_KEEP_FILE="deploy/collapse-keep.txt"  # fixed keep-list path; absent
 
 # clean_worktree_artifacts — at closeout, after commit/validate/deliver and BEFORE the
 # collapse step, strip the re-creatable build outputs (target, .target-local,
-# node_modules, .venv, __pycache__, .pytest_cache, .next) from a KEPT dispatch worktree:
-# the tree itself lives until merge, but its build output is never reused and is most of
-# the 9–19 GB/day the sandbox worktrees add. The directory list is closed and every
-# keep-leg (symlink / owner / filesystem / mountpoint / git-ignored / no tracked file /
-# build marker / process in use) is enforced inside the module — this caller only reports.
-# Fail-soft end to end: the result status, the exit code and OUTCOME_* are never touched —
-# only ARTIFACTS_CLEANED_JSON is recorded (null on timeout, failure, or a worktree that is
-# removed entirely or not ours). One call per closeout, 60 s cap.
+# node_modules, __pycache__, .pytest_cache, .next — a closed list, .venv included among the
+# absent by design) from a KEPT dispatch worktree: the tree itself lives until merge, but
+# its build output is never reused and is most of the 9–19 GB/day the sandbox worktrees
+# add. The directory list is closed and every keep-leg (symlink / owner / mountpoint /
+# git-ignored / no tracked file / build marker / process in use) is enforced inside the
+# module. Two run-level gates stand in front of the legs, BOTH of which must pass:
+# the module's own record gate (only the worktree THIS run's manifest names, run_id
+# matched, is cleaned — else every candidate is kept `not_this_run`) and this caller's
+# stand-downs (a --reuse-worktree tree is not ours, a lane-pipe tree is owned end to end by
+# the pipe's closeout). The clean switch is opt-in and read on the spot inside the module
+# at this closeout (never cached): unset or explicitly off, nothing is cleaned and the
+# report says `disabled`. Fail-soft end to end: the result status, the exit code and
+# OUTCOME_* are never touched — only ARTIFACTS_CLEANED_JSON is recorded: one record line
+# (time, run_id, the removed directories, freed bytes, the kept reasons) in the result
+# JSON's existing closeout field, or null on timeout, failure, or a worktree that is
+# removed entirely or not ours. One call per closeout, 60 s cap.
 clean_worktree_artifacts() {
   ARTIFACTS_CLEANED_JSON="null"
   # A --reuse-worktree tree is not ours (its owner's build output stays); in lane-pipe
   # mode the pipe's own closeout owns this tree end to end (same stand-down as collapse).
+  # These stand-downs and the module's run-record gate BOTH have to pass before a clean.
   [ "${WORKTREE_REUSED:-0}" = "1" ] && return 0
   [ -n "${LANE_PIPE_CONFIG:-}" ] && return 0
   local wt="${OUTCOME_WT:-${WT:-}}"
   # A worktree removed entirely by the closeout has nothing left to clean.
   [ -n "$wt" ] && [ -d "$wt" ] || return 0
+  # The run record the module's gate checks against: this run's manifest (the START-time
+  # record rewritten after the worktree exists, carrying run_id and worktree). With a
+  # run id but no readable manifest the module keeps everything (not_this_run).
+  local rec_args=()
+  [ -n "${DISPATCH_RUN_ID:-}" ] && rec_args+=(--run-id "$DISPATCH_RUN_ID")
+  [ -n "${MANIFEST_FILE:-}" ] && [ -f "${MANIFEST_FILE:-}" ] && rec_args+=(--record "$MANIFEST_FILE")
   local out rc=0
-  out="$(timeout 60 node "$SELF_DIR/lib/worktree-artifacts.js" clean "$wt" 2>/dev/null)" || rc=$?
+  out="$(timeout 60 node "$SELF_DIR/lib/worktree-artifacts.js" clean "$wt" ${rec_args[@]+"${rec_args[@]}"} 2>/dev/null)" || rc=$?
   [ "$rc" -eq 0 ] && [ -n "$out" ] || return 0
-  # Reduce the module's one-line report to the four result fields (removed/kept as counts).
-  ARTIFACTS_CLEANED_JSON="$(printf '%s' "$out" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{const o=JSON.parse(s);if(o&&typeof o==="object"){process.stdout.write(JSON.stringify({freed_bytes:typeof o.freed_bytes==="number"?o.freed_bytes:0,removed:Array.isArray(o.removed)?o.removed.length:0,kept:Array.isArray(o.kept)?o.kept.length:0,ms:typeof o.ms==="number"?o.ms:0}))}}catch{}})')" || true
+  # The one record line per closeout: time, run_id, which directories were removed, how
+  # many bytes were freed, and why each kept directory was kept.
+  ARTIFACTS_CLEANED_JSON="$(printf '%s' "$out" | RUN_ID="${DISPATCH_RUN_ID:-}" node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{const o=JSON.parse(s);if(o&&typeof o==="object"){const out={at:new Date().toISOString(),run_id:process.env.RUN_ID||null,removed:Array.isArray(o.removed)?o.removed.filter((r)=>r&&typeof r.path==="string").map((r)=>r.path):[],freed_bytes:typeof o.freed_bytes==="number"?o.freed_bytes:0,kept:Array.isArray(o.kept)?o.kept.filter((k)=>k&&typeof k.path==="string").map((k)=>({path:k.path,reason:typeof k.reason==="string"?k.reason:""})):[],ms:typeof o.ms==="number"?o.ms:0};process.stdout.write(JSON.stringify(out))}}catch{}})')" || true
   [ -n "$ARTIFACTS_CLEANED_JSON" ] || ARTIFACTS_CLEANED_JSON="null"
   return 0
 }

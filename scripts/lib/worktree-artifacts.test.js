@@ -4,13 +4,21 @@
 // worktree-artifacts.test.js — the re-creatable build-output cleaner for a kept dispatch
 // worktree. A throwaway git repo stands in for the worktree; the closed directory list, the
 // keep-legs (symlink / owner / mount table / git-ignored / no tracked file / build marker /
-// process in use), the dry-run no-op and the untouched non-artifacts are all pinned here. The process-in-use leg reuses safe-delete's own /proc check; the reason
-// matrix (in_use / use_unknown / deletable root unknown) runs against fake proc roots so it
-// never depends on the host /proc being quiet. Two cases do read the REAL host /proc on
-// purpose: the regression this suite once missed (a normal account always sees unreadable
-// root processes, which used to fail closed to "keep" and made every real-host clean a
-// no-op) and a live child holding a file open. The CLI is pointed at the fake root through
-// the module's test seam (AUTOPILOT_TEST_ALLOW_HETERO_SEAMS=1 + AUTOPILOT_TEST_PROC_ROOT).
+// process in use), the dry-run no-op and the untouched non-artifacts are all pinned here. The
+// run-level gates are pinned too: the opt-in switch (env AUTOPILOT_WORKTREE_ARTIFACTS_CLEAN or
+// config worktree_artifacts.clean; unset or off -> nothing cleaned, `disabled`) and the
+// run-record gate (only the worktree THIS run's manifest names is cleaned, else `not_this_run`).
+// The process-in-use leg reuses safe-delete's own /proc check; its reason matrix (in_use /
+// use_unknown / deletable root unknown / own-fd-unreadable cwd rule) runs against fake proc
+// roots so it never depends on the host /proc being quiet. Two cases do read the REAL host
+// /proc on purpose: the regression this suite once missed (a normal account always sees
+// unreadable root processes, which used to fail closed to "keep" and made every real-host
+// clean a no-op) and a live child holding a file open. The CLI is pointed at the fake root
+// through the module's test seam (AUTOPILOT_TEST_ALLOW_HETERO_SEAMS=1 + AUTOPILOT_TEST_PROC_ROOT).
+//
+// The cleaner is opt-in, so the tests that judge individual legs run with the switch
+// enabled through the env var (read on the spot at every call, never cached); the switch
+// tests themselves move the env var and the config file under a pinned AUTOPILOT_CONFIG_FILE.
 
 const test = require('node:test');
 const assert = require('assert');
@@ -20,6 +28,10 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
 const A = require('./worktree-artifacts.js');
+
+const SWITCH_ENV = 'AUTOPILOT_WORKTREE_ARTIFACTS_CLEAN';
+// Opt-in cleaner: on for every leg-level test; the switch tests move this value.
+process.env[SWITCH_ENV] = '1';
 
 function mkrepo() {
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-repo-'));
@@ -663,4 +675,265 @@ test('preRemoveCheck re-asks owner and tracked files right before the removal', 
     }
   }
   fs.rmSync(repo, { recursive: true, force: true });
+});
+
+// ---- the opt-in switch (env AUTOPILOT_WORKTREE_ARTIFACTS_CLEAN / config worktree_artifacts.clean) ----
+// Read on the spot at every call, never cached: each test below sets its own env/config
+// state and the module re-reads it at the call.
+
+test('the switch is opt-in: unset env and config clean nothing (disabled)', () => {
+  const unpin = pinEmptyConfig();
+  const prev = process.env[SWITCH_ENV];
+  delete process.env[SWITCH_ENV];
+  try {
+    const repo = mkrepo();
+    const t = makeTarget(repo);
+    const proc = emptyProc();
+    const r = A.cleanArtifacts(repo, { procRoot: proc });
+    assert.strictEqual(r.removed.length, 0, `no removal with the switch unset, got ${JSON.stringify(r)}`);
+    assert.strictEqual(reasonFor(r, '/target'), 'disabled', JSON.stringify(r));
+    assert.strictEqual(fs.existsSync(t), true, 'the target stays with the switch unset');
+    assert.strictEqual(r.freed_bytes, 0);
+    fs.rmSync(repo, { recursive: true, force: true });
+    fs.rmSync(proc, { recursive: true, force: true });
+  } finally {
+    if (prev === undefined) delete process.env[SWITCH_ENV];
+    else process.env[SWITCH_ENV] = prev;
+    unpin();
+  }
+});
+
+test('an explicit env off beats an enabled config and cleans nothing (disabled)', () => {
+  const repo = mkrepo();
+  const t = makeTarget(repo);
+  const proc = emptyProc();
+  const cfgDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-cfg-'));
+  fs.writeFileSync(path.join(cfgDir, 'config.json'), JSON.stringify({ worktree_artifacts: { clean: true } }));
+  const prevEnv = process.env[SWITCH_ENV];
+  const prevCfg = process.env.AUTOPILOT_CONFIG_FILE;
+  process.env[SWITCH_ENV] = '0';
+  process.env.AUTOPILOT_CONFIG_FILE = path.join(cfgDir, 'config.json');
+  try {
+    const r = A.cleanArtifacts(repo, { procRoot: proc });
+    assert.strictEqual(r.removed.length, 0, `no removal when the switch is set off, got ${JSON.stringify(r)}`);
+    assert.strictEqual(reasonFor(r, '/target'), 'disabled', 'an explicit off wins over the config on');
+    assert.strictEqual(fs.existsSync(t), true);
+  } finally {
+    if (prevEnv === undefined) delete process.env[SWITCH_ENV];
+    else process.env[SWITCH_ENV] = prevEnv;
+    if (prevCfg === undefined) delete process.env.AUTOPILOT_CONFIG_FILE;
+    else process.env.AUTOPILOT_CONFIG_FILE = prevCfg;
+    fs.rmSync(cfgDir, { recursive: true, force: true });
+    fs.rmSync(repo, { recursive: true, force: true });
+    fs.rmSync(proc, { recursive: true, force: true });
+  }
+});
+
+test('a config-file on (worktree_artifacts.clean true) enables the clean with the freed bytes', () => {
+  const repo = mkrepo();
+  const t = makeTarget(repo);
+  const proc = emptyProc();
+  const cfgDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-cfg-'));
+  fs.writeFileSync(path.join(cfgDir, 'config.json'), JSON.stringify({ worktree_artifacts: { clean: true } }));
+  const prevEnv = process.env[SWITCH_ENV];
+  const prevCfg = process.env.AUTOPILOT_CONFIG_FILE;
+  delete process.env[SWITCH_ENV];
+  process.env.AUTOPILOT_CONFIG_FILE = path.join(cfgDir, 'config.json');
+  try {
+    const r = A.cleanArtifacts(repo, { procRoot: proc });
+    const rm = removedPath(r);
+    assert.ok(rm.path.endsWith('/target'), `removed ${rm.path}`);
+    assert.strictEqual(fs.existsSync(t), false, 'a host with the config key on cleans');
+    assert.ok(rm.bytes > 0 && r.freed_bytes === rm.bytes, `the record carries the byte count (${JSON.stringify(r)})`);
+  } finally {
+    if (prevEnv === undefined) delete process.env[SWITCH_ENV];
+    else process.env[SWITCH_ENV] = prevEnv;
+    if (prevCfg === undefined) delete process.env.AUTOPILOT_CONFIG_FILE;
+    else process.env.AUTOPILOT_CONFIG_FILE = prevCfg;
+    fs.rmSync(cfgDir, { recursive: true, force: true });
+    fs.rmSync(repo, { recursive: true, force: true });
+    fs.rmSync(proc, { recursive: true, force: true });
+  }
+});
+
+// ---- the run-record gate: only the worktree THIS run's record names is cleaned ----
+
+// A manifest-shaped record (the dispatch manifest carries run_id and worktree; the result
+// JSON does too) for the gate to read.
+function writeRecord(file, { run_id, worktree }) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, `${JSON.stringify({ run_id, worktree })}\n`);
+  return file;
+}
+
+test('a record whose worktree path does not match keeps everything (not_this_run)', () => {
+  const repo = mkrepo();
+  const t = makeTarget(repo);
+  const other = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-other-'));
+  const proc = emptyProc();
+  const rec = writeRecord(path.join(other, 'record.json'), { run_id: 'run-1', worktree: other });
+  try {
+    const r = A.cleanArtifacts(repo, { procRoot: proc, runId: 'run-1', recordFile: rec });
+    assert.strictEqual(r.removed.length, 0, `a mismatched record cleans nothing, got ${JSON.stringify(r)}`);
+    assert.strictEqual(reasonFor(r, '/target'), 'not_this_run');
+    assert.strictEqual(fs.existsSync(t), true, 'a worktree the record does not name is untouched');
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true });
+    fs.rmSync(other, { recursive: true, force: true });
+    fs.rmSync(proc, { recursive: true, force: true });
+  }
+});
+
+test('a record with a different run_id keeps everything (not_this_run)', () => {
+  const repo = mkrepo();
+  const t = makeTarget(repo);
+  const proc = emptyProc();
+  const rec = writeRecord(path.join(repo, 'record.json'), { run_id: 'some-other-run', worktree: repo });
+  try {
+    const r = A.cleanArtifacts(repo, { procRoot: proc, runId: 'run-1', recordFile: rec });
+    assert.strictEqual(r.removed.length, 0, `a foreign run_id cleans nothing, got ${JSON.stringify(r)}`);
+    assert.strictEqual(reasonFor(r, '/target'), 'not_this_run');
+    assert.strictEqual(fs.existsSync(t), true);
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true });
+    fs.rmSync(proc, { recursive: true, force: true });
+  }
+});
+
+test('a missing record file keeps everything (not_this_run)', () => {
+  const repo = mkrepo();
+  const t = makeTarget(repo);
+  const proc = emptyProc();
+  const rec = path.join(repo, 'does-not-exist.manifest.json');
+  try {
+    const r = A.cleanArtifacts(repo, { procRoot: proc, runId: 'run-1', recordFile: rec });
+    assert.strictEqual(r.removed.length, 0, `an unreadable record cleans nothing, got ${JSON.stringify(r)}`);
+    assert.strictEqual(reasonFor(r, '/target'), 'not_this_run');
+    assert.strictEqual(fs.existsSync(t), true, 'no record, no clean');
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true });
+    fs.rmSync(proc, { recursive: true, force: true });
+  }
+});
+
+test('a matching record (run_id and real path) lets the clean proceed', () => {
+  const repo = mkrepo();
+  const t = makeTarget(repo);
+  const proc = emptyProc();
+  const rec = writeRecord(path.join(os.tmpdir(), `wa-rec-${process.pid}.json`), { run_id: 'run-1', worktree: repo });
+  try {
+    const r = A.cleanArtifacts(repo, { procRoot: proc, runId: 'run-1', recordFile: rec });
+    const rm = removedPath(r);
+    assert.ok(rm.path.endsWith('/target'));
+    assert.strictEqual(fs.existsSync(t), false, 'the record-named worktree of this run is cleaned');
+  } finally {
+    fs.rmSync(rec, { force: true });
+    fs.rmSync(repo, { recursive: true, force: true });
+    fs.rmSync(proc, { recursive: true, force: true });
+  }
+});
+
+// ---- .venv left off the list ----
+
+test('a worktree whose only artifact is a .venv has nothing to clean', () => {
+  const repo = mkrepo();
+  const v = path.join(repo, '.venv');
+  fs.mkdirSync(v, { recursive: true });
+  write(path.join(v, 'pyvenv.cfg'), 'home = /usr/bin\n');
+  write(path.join(v, 'lib', 'pkg', 'x.py'), 'x = 1\n');
+  fs.writeFileSync(path.join(repo, '.gitignore'), '.venv/\n');
+  const proc = emptyProc();
+  try {
+    const r = A.cleanArtifacts(repo, { procRoot: proc });
+    assert.deepStrictEqual(r.removed, [], `a .venv-only tree cleans nothing, got ${JSON.stringify(r)}`);
+    assert.deepStrictEqual(r.kept, [], 'a .venv is not a candidate at all, so it is not reported kept');
+    assert.strictEqual(r.freed_bytes, 0);
+    assert.strictEqual(fs.existsSync(v), true, '.venv is not on the closed list and stays in place');
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true });
+    fs.rmSync(proc, { recursive: true, force: true });
+  }
+});
+
+// ---- own-account process with an unreadable open-file list: the cwd decides ----
+
+// A fake proc root holding ONE own-account process whose open-file list cannot be read
+// (fd.err EACCES) but whose uid is readable — the shape of "own process, unreadable fd
+// list". The cwd is driven per case: a symlink (inside or outside the tree), cwd.err
+// EACCES (unreadable), or absent (the process exited mid-check: a gone read, NOT
+// unreadable). The benign self/mountinfo keeps the mount leg deterministically clean.
+function fakeProcOwnFdUnreadable(cwdMode, cwdTarget) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-proc-'));
+  const uid = typeof process.getuid === 'function' ? process.getuid() : 0;
+  const pid = '7777';
+  const pd = path.join(root, pid);
+  fs.mkdirSync(pd, { recursive: true });
+  fs.mkdirSync(path.join(root, 'self'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'self', 'mountinfo'), '73 48 9:127 / / rw,noatime shared:103 - xfs /dev/md127 rw,inode64\n');
+  fs.writeFileSync(path.join(pd, 'stat'),
+    `${pid} (ownfd) S 1 ${pid} ${pid} 0 -1 4194304 0 0 0 0 0 0 0 0 20 0 1 0 123456 1000 10 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n`);
+  fs.writeFileSync(path.join(pd, 'status'), `Uid:\t${uid}\t${uid}\t0\t0\nGid:\t0\t0\t0\t0\n`);
+  fs.writeFileSync(path.join(pd, 'fd.err'), 'EACCES');
+  if (cwdMode === 'unreadable') fs.writeFileSync(path.join(pd, 'cwd.err'), 'EACCES');
+  else if (cwdMode === 'gone') { /* no cwd at all: the process exited mid-check */ }
+  else fs.symlinkSync(cwdTarget, path.join(pd, 'cwd'));
+  return root;
+}
+
+test('own process, unreadable fd list, cwd inside the tree: kept (in_use)', () => {
+  const repo = mkrepo();
+  const t = makeTarget(repo);
+  const proc = fakeProcOwnFdUnreadable('inside', t);
+  try {
+    const r = A.cleanArtifacts(repo, { procRoot: proc });
+    assert.strictEqual(reasonFor(r, '/target'), 'in_use', JSON.stringify(r));
+    assert.strictEqual(fs.existsSync(t), true, 'a process sitting in the tree keeps it');
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true });
+    fs.rmSync(proc, { recursive: true, force: true });
+  }
+});
+
+test('own process, unreadable fd list, cwd elsewhere: removed', () => {
+  const repo = mkrepo();
+  const t = makeTarget(repo);
+  const proc = fakeProcOwnFdUnreadable('outside', repo); // cwd at the repo root, outside target/
+  try {
+    const r = A.cleanArtifacts(repo, { procRoot: proc });
+    const rm = removedPath(r);
+    assert.ok(rm.path.endsWith('/target'), `removed ${rm.path}`);
+    assert.strictEqual(fs.existsSync(t), false, 'a readable cwd outside the tree does not keep it');
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true });
+    fs.rmSync(proc, { recursive: true, force: true });
+  }
+});
+
+test('own process, unreadable fd list, unreadable cwd: kept (proc_cwd_unreadable)', () => {
+  const repo = mkrepo();
+  const t = makeTarget(repo);
+  const proc = fakeProcOwnFdUnreadable('unreadable', null);
+  try {
+    const r = A.cleanArtifacts(repo, { procRoot: proc });
+    assert.strictEqual(reasonFor(r, '/target'), 'proc_cwd_unreadable', JSON.stringify(r));
+    assert.strictEqual(fs.existsSync(t), true, 'an own process that cannot be looked past keeps the tree');
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true });
+    fs.rmSync(proc, { recursive: true, force: true });
+  }
+});
+
+test('own process that exited mid-check (gone cwd) is not "unreadable": removed', () => {
+  const repo = mkrepo();
+  const t = makeTarget(repo);
+  const proc = fakeProcOwnFdUnreadable('gone', null);
+  try {
+    const r = A.cleanArtifacts(repo, { procRoot: proc });
+    const rm = removedPath(r);
+    assert.ok(rm.path.endsWith('/target'), `removed ${rm.path}`);
+    assert.strictEqual(fs.existsSync(t), false, 'a mid-check exit is a gone read, not an unreadable one');
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true });
+    fs.rmSync(proc, { recursive: true, force: true });
+  }
 });

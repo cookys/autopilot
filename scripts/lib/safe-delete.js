@@ -1261,6 +1261,21 @@ function readProcUids(procRoot, name) {
   }
 }
 
+// The process's working directory, with the same gone/unreadable split the scan uses:
+// a gone read (ENOENT/ESRCH) means the process exited mid-check and is NOT unreadable;
+// any other read failure (including a fake-tree `<pid>/cwd.err`) is unreadable. Returns
+// { state: 'ok', path } | { state: 'gone' } | { state: 'unreadable' }.
+function procCwdState(procRoot, pid) {
+  const name = String(pid);
+  try {
+    const fake = readFakeErr(procRoot, name, 'cwd');
+    if (fake) throw fake;
+    return { state: 'ok', path: fs.readlinkSync(path.join(procRoot, name, 'cwd')) };
+  } catch (e) {
+    return isGone(codeOf(e)) ? { state: 'gone' } : { state: 'unreadable' };
+  }
+}
+
 // The process's own mount-namespace identity (device/inode of
 // `<pid>/ns/mnt`), or null when unreadable. Comparing against ours tells
 // whether rule 4 applies at all. A fake proc tree has no `ns/mnt` file;
@@ -3548,6 +3563,8 @@ module.exports = {
   refreshProcSnapshot,
   processUsesDir,
   classifyProcess,
+  targetPrefixes,
+  procCwdState,
   hasPrivateOwnedAncestor,
   ownMountInsideTarget,
   buildJunkPatterns,

@@ -2,17 +2,35 @@
 'use strict';
 
 // worktree-artifacts.js — remove the re-creatable build outputs of a dispatch worktree
-// (target, .target-local, node_modules, .venv, __pycache__, .pytest_cache, .next) so a KEPT
+// (target, .target-local, node_modules, __pycache__, .pytest_cache, .next) so a KEPT
 // worktree does not carry 9–19 GB of dead build products. The list is closed and hard-coded:
-// a directory outside it is never touched. dist / build / coverage are deliberately absent
+// a directory outside it is never touched. .venv is deliberately absent (a venv may hold
+// state the run's record cannot prove re-creatable, and a tree whose only artifact is a
+// .venv has nothing to clean). dist / build / coverage are deliberately absent too
 // (they may be deliverables). Found at any depth, but the walk never enters .git, never
 // follows a symlink, and stops descending once it reaches a listed directory.
 //
 //   cleanArtifacts(worktree, opts) -> { removed:[{path,bytes}], kept:[{path,reason}], freed_bytes, ms }
-//   node scripts/lib/worktree-artifacts.js clean <worktree> [--dry-run]   (prints ONE line of JSON)
+//   node scripts/lib/worktree-artifacts.js clean <worktree> [--dry-run] [--run-id <id>] [--record <file>]
 //
-// A directory is removed only when EVERY leg holds; if any leg fails (or cannot be read) the
-// directory is kept and the failing leg becomes its reason. Legs, in order:
+// Two run-level gates run before any candidate is judged; when one fails, every candidate
+// directory is kept with the gate's reason and nothing else is judged:
+//   - the switch (opt-in, OFF by default: a host that never explicitly enabled it never
+//     cleans). Read on the spot at every call — env AUTOPILOT_WORKTREE_ARTIFACTS_CLEAN then
+//     config worktree_artifacts.clean, never cached: an explicit off (env 0/off/false/no or
+//     config false/0/"off") keeps everything as `disabled`; unset everywhere is the same
+//     no-clean `disabled` state; only an explicit on (env 1/on/true/yes or config
+//     true/1/"on") enables the clean.
+//   - the run record (opts.runId non-empty): the dispatch record for THIS run — the manifest
+//     or result JSON the caller points --record at — must carry this run's run_id AND a
+//     worktree path that, resolved to a real path, is exactly the target worktree. An
+//     unreadable or unparsable record, a missing run_id/worktree field, or a mismatch keeps
+//     everything as `not_this_run`: only the worktree this dispatch itself created is ever
+//     cleaned. Without opts.runId the module is usable outside a dispatch and the record
+//     gate does not run.
+//
+// A candidate directory is removed only when EVERY leg holds; if any leg fails (or cannot
+// be read) the directory is kept and the failing leg becomes its reason. Legs, in order:
 //   - a real directory, not a symlink (a node_modules symlink to a shared dir is kept; the
 //     link itself and its target are both left untouched);
 //   - owned by this account;
@@ -26,18 +44,23 @@
 //     globbed, or the tracked files of the literal directory are missed);
 //   - for target / .target-local only: a build-tool marker is present (CACHEDIR.TAG or
 //     .rustc_info.json);
-//   - no process uses the directory — safe-delete's existing process check is reused, not
-//     re-implemented. A definite user keeps it (in_use) — including a configured root query
-//     answering "in use". An unjudgeable table keeps it too (use_unknown): a process whose
-//     own status cannot be read, an unexcludable other-account process, a failed snapshot,
-//     any throw. The one tolerated unknown is an unreadable root process — when every
-//     unknown leg only needs a root query (allUnknownsNeedRootQuery, the common shape on a
-//     real host, where root processes abound and a normal account cannot read their
-//     cwd/fd), the directory is deleted anyway: the list is proven re-creatable, so a
-//     wrong deletion costs one rebuild.
+//   - no process uses the directory — judged on safe-delete's established per-process
+//     classification (reuse, not re-implementation), with this policy on its unknowns:
+//     a definite user keeps it (in_use) — including a configured root query answering
+//     "in use"; an own-account process whose open-file list cannot be read passes only if
+//     its working directory is readable AND outside the tree (an unreadable cwd keeps it,
+//     proc_cwd_unreadable; a cwd inside the tree keeps it as in_use); a process that exited
+//     mid-check (a gone cwd read) is not "unreadable" and is tolerated; an unreadable
+//     root-process unknown is tolerated too (the list is proven re-creatable, so a wrong
+//     deletion costs one rebuild); any other unknown — an unreadable uid, an unexcludable
+//     other-account process, a failed snapshot — keeps it (use_unknown).
 // Deletion is fs.rmSync on the resolved absolute path, re-verified right before removal to
 // still sit under the worktree and still not be a symlink. Synchronous and exception-free:
 // cleanArtifacts never throws; an unexpected error keeps what it has not yet removed.
+//
+// The caller (dispatch-hetero.sh) keeps its own "not a reused worktree" stand-downs — a
+// --reuse-worktree tree and a lane-pipe tree are never handed to this module — so the
+// record gate here and those stand-downs BOTH have to pass before a clean ever runs.
 //
 // dry-run: every gate is evaluated and the would-be deletions are reported under `removed`
 // (with their sizes and freed_bytes), but nothing is actually unlinked. The caller can read
@@ -55,13 +78,17 @@ const { spawnSync } = require('node:child_process');
 
 // Reuse the established process-in-use judgment; never re-implement it.
 const SAFE_DELETE = require('./safe-delete.js');
+// The ONE place that decides which operator config file to read.
+const { configPath } = require('./config-path.js');
 
 // The closed list of re-creatable build-output directory names. Order is irrelevant.
+// .venv is NOT on the list: a venv is the one build output whose re-creatability the
+// record cannot prove (dependency state, auth state), and a tree whose only artifact is a
+// .venv therefore has nothing to clean.
 const ARTIFACT_DIRS = Object.freeze([
   'target',
   '.target-local',
   'node_modules',
-  '.venv',
   '__pycache__',
   '.pytest_cache',
   '.next',
@@ -154,33 +181,117 @@ function runGit(worktree, args) {
   return { ok: true, status: r.status == null ? 1 : r.status, stdout: r.stdout || '', stderr: r.stderr || '' };
 }
 
-// The process-in-use leg, delegating to safe-delete's established check. `snapshot` and
-// `ctx` are shared across all candidate dirs so /proc is scanned once. Returns a verdict,
-// not a boolean: { inUse: true, reason } keeps the directory with that reason, { inUse: false }
-// lets the removal proceed.
-function processInUse(dir, ctx, snapshot) {
-  let usage;
+// The clean switch, read on the spot at every call — never cached, never prefetched.
+// The cleaner is OPT-IN: a host that never explicitly enabled it never cleans.
+// Precedence: the environment variable, then the config key, then the default (off).
+//   env AUTOPILOT_WORKTREE_ARTIFACTS_CLEAN: 1/on/true/yes -> on, 0/off/false/no -> off,
+//     anything else (or unset) falls through to the config key.
+//   config worktree_artifacts.clean: true/1/"true"/"on"/"1" -> on, false/0/"false"/
+//     "off"/"0" -> off; an absent, wrong-typed or unreadable value is the default (off).
+// An explicit off always wins over a lower-precedence on: the moment the operator says
+// "off", the closeout does not clean.
+const SWITCH_ENV = 'AUTOPILOT_WORKTREE_ARTIFACTS_CLEAN';
+const TRUTHY = new Set(['1', 'on', 'true', 'yes']);
+const FALSY = new Set(['0', 'off', 'false', 'no']);
+function readCleanSwitch() {
+  const raw = process.env[SWITCH_ENV];
+  if (typeof raw === 'string') {
+    const v = raw.trim().toLowerCase();
+    if (TRUTHY.has(v)) return true;
+    if (FALSY.has(v)) return false;
+  }
   try {
-    usage = SAFE_DELETE.processUsesDir(dir, snapshot, ctx);
-  } catch {
-    return { inUse: true, reason: 'use_unknown' };
+    const cfg = JSON.parse(fs.readFileSync(configPath(), 'utf8'));
+    const block = cfg && typeof cfg === 'object' && !Array.isArray(cfg)
+      ? cfg.worktree_artifacts
+      : null;
+    const v = block && typeof block === 'object' && !Array.isArray(block) ? block.clean : undefined;
+    if (v === true || v === 1) return true;
+    if (v === false || v === 0) return false;
+    if (typeof v === 'string') {
+      const s = v.trim().toLowerCase();
+      if (TRUTHY.has(s)) return true;
+      if (FALSY.has(s)) return false;
+    }
+  } catch { /* missing or corrupt config = the default (off), never an error */ }
+  return false;
+}
+
+// The run-record gate: the dispatch record for THIS run (the manifest, or the result
+// JSON, at recordFile) must carry exactly this run's run_id and a worktree path that,
+// resolved to a real path, is exactly the target worktree. Only the worktree this
+// dispatch itself created is ever cleaned. Any missing piece — unreadable file, bad
+// JSON, missing run_id/worktree field, a path that does not resolve, a mismatch —
+// is a refusal, never a guess.
+function recordMatches(worktree, runId, recordFile) {
+  if (!runId || !recordFile) return false;
+  let rec;
+  try { rec = JSON.parse(fs.readFileSync(recordFile, 'utf8')); } catch { return false; }
+  if (!rec || typeof rec !== 'object' || Array.isArray(rec)) return false;
+  if (typeof rec.run_id !== 'string' || rec.run_id !== runId) return false;
+  if (typeof rec.worktree !== 'string' || rec.worktree.trim() === '') return false;
+  let a;
+  let b;
+  try { a = fs.realpathSync(worktree); } catch { return false; }
+  try { b = fs.realpathSync(rec.worktree); } catch { return false; }
+  return a === b;
+}
+
+// The process's working directory, via safe-delete's established reader (same
+// gone/unreadable split the scan uses — a process that exited mid-check, a gone cwd
+// read, is NOT "unreadable").
+function procCwd(procRoot, pid) {
+  if (!procRoot || typeof pid !== 'number') return { state: 'unreadable' };
+  return SAFE_DELETE.procCwdState(procRoot, pid);
+}
+
+// The process-in-use leg. The per-process classification is safe-delete's established
+// check (reused, not re-implemented); this adds ONLY the policy for its unknowns:
+//   - a definite user (a readable process holding a path in the directory, a namespace
+//     mount, or a configured root query answering "in use") keeps it: in_use;
+//   - an own-account process whose open-file list cannot be read passes only when its
+//     working directory is readable AND outside the tree; an unreadable cwd keeps the
+//     directory (proc_cwd_unreadable), a cwd inside the tree keeps it (in_use), a process
+//     that exited mid-check is tolerated;
+//   - an unreadable root process is tolerated, as before: the list is proven re-creatable
+//     (git-ignored, no tracked file, owned by this account, build-marker carry), so a
+//     wrong deletion costs one rebuild;
+//   - every other unknown — an unreadable uid, an unexcludable other-account process, a
+//     failed or empty snapshot — keeps the directory (use_unknown).
+function processInUse(dir, ctx, snapshot) {
+  const procRoot = ctx && ctx.procRoot;
+  if (!snapshot || !Array.isArray(snapshot.processes)) return { inUse: true, reason: 'use_unknown' };
+  if (snapshot.unknown === true) return { inUse: true, reason: 'use_unknown' };
+  const prefixes = SAFE_DELETE.targetPrefixes(dir);
+  const underTree = (p) => prefixes.some((fx) => (fx === '/' ? p.startsWith('/') : p === fx || p.startsWith(`${fx}/`)));
+  const myUidVal = myUid();
+  let definite = false;
+  let cwdUnreadable = false;
+  let otherUnknown = false;
+  for (const proc of snapshot.processes) {
+    let verdict;
+    try {
+      verdict = SAFE_DELETE.classifyProcess(proc, ctx, prefixes, procRoot, dir);
+    } catch {
+      return { inUse: true, reason: 'use_unknown' };
+    }
+    if (verdict.state === 'blocks') { definite = true; continue; }
+    if (verdict.state !== 'unknown') continue;
+    const uids = proc.uids;
+    const own = myUidVal != null && uids && (uids.real === myUidVal || uids.eff === myUidVal);
+    if (own) {
+      const cwd = procCwd(procRoot, proc.pid);
+      if (cwd.state === 'unreadable') { cwdUnreadable = true; continue; }
+      if (cwd.state === 'ok' && underTree(cwd.path)) return { inUse: true, reason: 'in_use' };
+      continue; // readable cwd outside the tree, or a process that exited mid-check (gone)
+    }
+    const root = uids && (uids.real === 0 || uids.eff === 0);
+    if (root) continue; // an unreadable root process: cleanable, as before
+    otherUnknown = true; // unreadable uid or another account: fail closed, as before
   }
-  const pids = usage && Array.isArray(usage.pids) ? usage.pids : [];
-  // A definite user keeps the directory — including a configured root query that answered
-  // "in use": that verdict arrives through the same pids/blockers path and always outranks
-  // the unknown legs below.
-  if (pids.length > 0) return { inUse: true, reason: 'in_use' };
-  if (usage && usage.unknown) {
-    // allUnknownsNeedRootQuery: every unknown leg is a root or own-uid process this account
-    // cannot read past (on a real host that is the common shape — root processes abound and
-    // a normal account cannot read their cwd/fd). That alone does not keep a directory,
-    // because this list is closed and proven re-creatable — git-ignored, no tracked file,
-    // owned by this account, build-marker carry — so a wrong deletion costs one rebuild.
-    if (usage.allUnknownsNeedRootQuery === true) return { inUse: false };
-    // Any other unknown — a process whose own status cannot be read, an unexcludable
-    // other-account process, a failed snapshot — keeps the directory.
-    return { inUse: true, reason: 'use_unknown' };
-  }
+  if (definite) return { inUse: true, reason: 'in_use' };
+  if (cwdUnreadable) return { inUse: true, reason: 'proc_cwd_unreadable' };
+  if (otherUnknown) return { inUse: true, reason: 'use_unknown' };
   return { inUse: false };
 }
 
@@ -265,11 +376,27 @@ function cleanArtifacts(worktree, opts = {}) {
   try { wtSt = fs.lstatSync(wt); } catch { return done(); }
   if (!wtSt.isDirectory()) return done();
 
+  // Gate 1 — the switch (opt-in, off by default), read on the spot at this closeout,
+  // never cached: an explicit off (or the default) does not clean at all.
+  if (!readCleanSwitch()) {
+    for (const cand of findArtifactDirs(wt)) result.kept.push({ path: cand.path, reason: 'disabled' });
+    return done();
+  }
+  // Gate 2 — the run record: only the worktree this dispatch itself created is cleaned.
+  // (Outside a dispatch opts.runId is empty and this gate does not run.)
+  if (opts.runId) {
+    if (!recordMatches(wt, opts.runId, opts.recordFile)) {
+      for (const cand of findArtifactDirs(wt)) result.kept.push({ path: cand.path, reason: 'not_this_run' });
+      return done();
+    }
+  }
+
   // One process scan shared by every candidate (safe-delete's check, reused verbatim).
   let ctx = null;
   let snapshot = null;
   try {
     ctx = SAFE_DELETE.createContext({ procRoot: (opts && opts.procRoot) || '/proc' });
+    ctx.privateAncestorCache = new Map(); // per-call cache for the other-account exclusion
     snapshot = SAFE_DELETE.ensureProcSnapshot(ctx);
   } catch { /* process leg becomes "unknown" -> every dir kept */ }
 
@@ -310,21 +437,26 @@ function cleanArtifacts(worktree, opts = {}) {
 }
 
 function usage() {
-  process.stderr.write('Usage: node scripts/lib/worktree-artifacts.js clean <worktree> [--dry-run]\n');
+  process.stderr.write('Usage: node scripts/lib/worktree-artifacts.js clean <worktree> [--dry-run] [--run-id <id>] [--record <file>]\n');
 }
 
 function main(argv) {
   if (argv.length < 1 || argv[0] !== 'clean') { usage(); return 2; }
   const rest = argv.slice(1);
   let dryRun = false;
+  let runId = '';
+  let recordFile = '';
   const paths = [];
-  for (const a of rest) {
+  for (let i = 0; i < rest.length; i += 1) {
+    const a = rest[i];
     if (a === '--dry-run') dryRun = true;
     else if (a === '--help' || a === '-h') { usage(); return 0; }
+    else if (a === '--run-id') { runId = rest[++i] || ''; }
+    else if (a === '--record') { recordFile = rest[++i] || ''; }
     else paths.push(a);
   }
   if (paths.length !== 1) { usage(); return 2; }
-  const opts = { dryRun };
+  const opts = { dryRun, runId, recordFile };
   // Test-only seam (same convention as the other hetero test seams in dispatch-hetero.sh):
   // redirect the process-in-use scan off the live host /proc so a transient unreadable
   // process cannot flip a test's expectation. Inert unless the allow flag is set;
@@ -337,6 +469,6 @@ function main(argv) {
   return 0;
 }
 
-module.exports = { cleanArtifacts, preRemoveCheck, ARTIFACT_DIRS, MARKERS };
+module.exports = { cleanArtifacts, preRemoveCheck, readCleanSwitch, recordMatches, ARTIFACT_DIRS, MARKERS };
 
 if (require.main === module) process.exitCode = main(process.argv.slice(2));

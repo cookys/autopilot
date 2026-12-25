@@ -457,6 +457,14 @@ codex_transport_run() {
   local -a _cnf_args=()
   codex_no_fast_append _cnf_args
 
+  # KNOWLEDGE_NO_WEB (lib/knowledge-attach.sh contract, Fleet-Task 01MAKR8EC7GDBWZSNM3TE6X9GZ):
+  # when the caller attached a knowledge lookup, this run's web search is disabled. Empty
+  # otherwise, so the no-attach argv stays byte-identical.
+  local -a _kl_web_args=()
+  if [ "${KNOWLEDGE_NO_WEB:-0}" = "1" ]; then
+    _kl_web_args=(-c 'web_search="disabled"')
+  fi
+
   # Redirections attach before exec so the worker and same-group descendants
   # inherit the private capture fds. setsid-escaped grandchildren leave the
   # group; reap_tree walks PPID descendants so they are still reaped.
@@ -522,6 +530,7 @@ codex_transport_run() {
         -c 'shell_environment_policy.inherit=all' \
         --skip-git-repo-check \
         -c "model_reasoning_effort=\"$effort\"" \
+        ${_kl_web_args[@]+"${_kl_web_args[@]}"} \
         "${_cnf_args[@]}" \
         --output-last-message "$sidecar_path" \
         < "$prompt" > "$stdout_path" 2> "$stderr_path" &
@@ -533,6 +542,7 @@ codex_transport_run() {
         -c 'shell_environment_policy.inherit=all' \
         --skip-git-repo-check \
         -c "model_reasoning_effort=\"$effort\"" \
+        ${_kl_web_args[@]+"${_kl_web_args[@]}"} \
         "${_cnf_args[@]}" \
         --output-last-message "$sidecar_path" \
         < "$prompt" > "$stdout_path" 2> "$stderr_path" &
@@ -545,6 +555,7 @@ codex_transport_run() {
         -c 'shell_environment_policy.inherit=all' \
         --skip-git-repo-check \
         -c "model_reasoning_effort=\"$effort\"" \
+        ${_kl_web_args[@]+"${_kl_web_args[@]}"} \
         "${_cnf_args[@]}" \
         --output-last-message "$sidecar_path" \
         < "$prompt" > "$stdout_path" 2> "$stderr_path" &
@@ -555,6 +566,7 @@ codex_transport_run() {
         -c 'shell_environment_policy.inherit=all' \
         --skip-git-repo-check \
         -c "model_reasoning_effort=\"$effort\"" \
+        ${_kl_web_args[@]+"${_kl_web_args[@]}"} \
         "${_cnf_args[@]}" \
         --output-last-message "$sidecar_path" \
         < "$prompt" > "$stdout_path" 2> "$stderr_path" &

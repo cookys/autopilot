@@ -4478,6 +4478,18 @@
       "relates": []
     },
     {
+      "name": "AUTOPILOT_EXAM_MATERIAL_PATHS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "path_seam",
+      "default": "~/.config/autopilot/exam-material-paths.json",
+      "readers": [
+        "scripts/lib/exam-material.js"
+      ],
+      "doc": null,
+      "relates": []
+    },
+    {
       "name": "AUTOPILOT_FAULT_INJECT_LIFECYCLE",
       "kind": "env",
       "audience": "internal",

@@ -2822,6 +2822,23 @@ if ! review_supplier_preflight_cli "$_REVIEW_SELF_DIR/lib" "$MODEL" "${ENDPOINT:
   printf '%s\n' "$_sp_json"
   exit 3
 fi
+# Exam-material guard (Fleet-Task 01MAMPAH2085MP3ZNQFBYG3AG0): the spec/pack files the
+# reviewer is about to receive name a registered exam-material path (exam-library tests,
+# answers, scoring results) and the engine is not local -> refuse before any runner spawns.
+# The DIFF content is deliberately not scanned (review material, not a brief); the check
+# compares path names only.
+for _em_file in "${SPEC_FILE:-}" "${PACK_FILE:-}"; do
+  [ -n "$_em_file" ] || continue
+  _em_msg="$(node "$_REVIEW_SELF_DIR/lib/data-class-policy.js" check-material --prompt-file "$_em_file" --repo-dir "${SOURCE_REPO:-${REPO_ROOT:-$PWD}}" --engine "${MODEL:-$RUNNER}" --runner "$RUNNER" ${ENDPOINT:+--endpoint "$ENDPOINT"} 2>&1 >/dev/null)" \
+    && _em_rc=0 || _em_rc=$?
+  if [ "$_em_rc" -ne 0 ]; then
+    die_precondition "${_em_msg:-exam_material: refused (unknown)}"
+  fi
+  # A pass is silent from the gate itself, but a broken list still explains
+  # itself on stderr (one line) — keep that line visible when passing, too.
+  [ -n "$_em_msg" ] && printf '%s\n' "$_em_msg" >&2
+done
+unset _em_file _em_msg _em_rc
 # Outbound scan (alfred audit 01M7QZ9T): the fully assembled prompt (diff + spec + pack + checklists) is
 # scanned right before any runner spawns, for every runner. Hit lines and rule names only, never matched text.
 # On a hit the refusal carries the hit lines in the file about to be sent (差異檔), never the matched text.

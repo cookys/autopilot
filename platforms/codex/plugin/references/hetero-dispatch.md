@@ -1125,6 +1125,12 @@ Credentials are paired (round 4): the outer layer decides ONE `(url, key source,
 
 `engine-qualify.js` implementer cases always pass `--sandbox-root exam` for every engine; the containment identity uses the shared tag `impl-exam-sealed-read-netless-keyproxy-v1`. `qualification-review-provider.js` applies the same rule to every CLI candidate: proxy-capable engines (`opencode`; `claude` with a paired HTTP upstream) run in the sealed sandbox, login-bound kinds are refused before spawn; opencode refuses non-`opencode-go/*` models before proxy/executable; pure HTTP no-tool candidates are unchanged. Test temp prefixes `qrp-exam-sock-` and `qrp-exam-` are registered in `scripts/lib/tmp-residue-registry.json`. Tests: `hooks/tests/dispatch-hetero-exam-sandbox.test.sh`, `hooks/tests/dispatch-hetero-exam-whitelist.test.sh`, `scripts/lib/exam-sandbox.test.js`, `scripts/lib/exam-key-proxy.test.js`, `scripts/qualification-review-provider-exam-sandbox.test.js`.
 
+## Exam material path gate (`AUTOPILOT_EXAM_MATERIAL_PATHS`)
+
+- The path list lives off this repo: the JSON file named by `AUTOPILOT_EXAM_MATERIAL_PATHS`, else `~/.config/autopilot/exam-material-paths.json` (format and a fake-path example: `scripts/lib/exam-material-paths.example.json`); a missing list means the check is off.
+- A task brief (or review spec) that names a registered exam-material path while the engine is not local is stopped before send (`exam_material_cloud_refused`); re-dispatch to a local engine or drop the path.
+- Not caught by this check: files the engine reads on its own after it starts, and answers pasted directly into the brief body — only named paths are compared.
+
 ## Write sandbox (`--sandbox bwrap`) — the write is refused before it lands
 
 `dispatch-hetero.sh --runner cc-shim --sandbox bwrap` (default `off`) runs the worker inside bubblewrap with `/` read-only. Why: a local worker (cc-shim, `--endpoint qwen_local`) wrote outside its worktree three times, into the main checkout, and the main-checkout fingerprint ([`scripts/lib/main-checkout-boundary.sh`](../scripts/lib/main-checkout-boundary.sh)) can only see that after the write. The fingerprint still runs on every outcome as the second layer; the sandbox is the first.

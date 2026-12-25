@@ -1,0 +1,1216 @@
+'use strict';
+
+// scripts/lib/recursive-rm-rules.js — the ONE definition of "is this recursive delete dangerous", used by
+// hooks/depth0-delegate-gate.js on every Bash call. The command text is parsed and walked; nothing is executed.
+//
+// Denied (operator ruling 2026-12-25):
+//   rm-var-target  the path may be empty: a variable, $(…) or backtick the same command does not prove non-empty.
+//   rm-home-root   the path is the home directory, the root directory, a parent of home, or everything directly in them.
+//   rm-wrapped     the same two questions inside sh -c / a heredoc fed to a shell / a loop / xargs / find, still unanswered.
+// Allowed: a written-out path; ${X:?}; a variable set earlier on the same level to a fixed path, or to mktemp when a
+// failed mktemp cannot reach the rm (`X=$(mktemp -d) && …`, or `set -e` before it). Text the parser cannot read is
+// denied when it seems to hold a recursive delete.
+//
+// Values are plain strings in which private-use characters stand for what is not known:
+const U = '\uE010'; // unknown, may be empty
+const S = '\uE011'; // the path mktemp made
+const M = '\uE012'; // the same, but a failed mktemp (empty) can still reach this point
+const G = '\uE013'; // unknown but not empty: ${X:?}
+const H = '\uE014'; // $HOME, not checked for emptiness
+const T = '\uE015'; // ~user, ~+, ~-, or ~ after HOME was changed
+const STAR = '\uE000'; const QM = '\uE001'; const LB = '\uE002'; // live glob characters
+const OB = '\uE003'; const CB = '\uE004'; const CM = '\uE005'; const TL = '\uE006'; // live { } , ~
+const LIVE = { '*': STAR, '?': QM, '[': LB, '{': OB, '}': CB, ',': CM, '~': TL };
+const PLAIN = Object.fromEntries(Object.entries(LIVE).map(([k, v]) => [v, k]));
+
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { findSubstitutions, commandPosition } = require('./bash-launch-rules.js');
+
+const MAX_NEST = 60;
+const MAX_SCRIPT = 8;
+const MAX_ALTS = 64;
+class Unreadable extends Error {}
+const fail = (why) => { throw new Unreadable(why); };
+const toText = (v) => v.replace(/[\uE000-\uE006]/g, (c) => PLAIN[c]);
+const unknown = (v) => /[\uE010\uE012\uE014\uE015]/.test(v);
+
+// ---- Parser: shell text -> lists of commands. Anything outside this grammar throws Unreadable. ----
+const REDIR = /(?:\d+|\{\w+\})?(?:&>>|&>|<<<|<<-|<<|<>|<&|<(?!\()|>>|>\||>&|>(?!\())/y;
+const RESERVED = /(?:if|then|elif|else|fi|for|while|until|do|done|case|esac|select|function|coproc|time|\{|\}|!|\[\[)(?=[\s;&|()<>]|$)/y;
+const CLOSING = new Set(['then', 'elif', 'else', 'fi', 'do', 'done', 'esac', '}']);
+
+class Parser {
+  constructor(text) { this.s = text; this.i = 0; this.depth = 0; this.heredocs = []; }
+
+  nest(fn) {
+    if ((this.depth += 1) > MAX_NEST) fail('巢狀太深');
+    const r = fn();
+    this.depth -= 1;
+    return r;
+  }
+
+  newline() {
+    this.i += 1;
+    for (const h of this.heredocs.splice(0)) {
+      const body = [];
+      while (this.i < this.s.length) {
+        let e = this.s.indexOf('\n', this.i);
+        if (e < 0) e = this.s.length;
+        const line = this.s.slice(this.i, e).replace(/\r$/, '');
+        this.i = Math.min(e + 1, this.s.length);
+        const cut = h.dash ? line.replace(/^\t+/, '') : line;
+        if (cut === h.tag) break;
+        body.push(cut);
+      }
+      h.redir.body = body.length ? `${body.join('\n')}\n` : '';
+      if (!h.quoted) h.redir.parts = new Parser(h.redir.body).dq(true);
+    }
+  }
+
+  blanks(lines = false) {
+    for (;;) {
+      const c = this.s[this.i];
+      if (c === ' ' || c === '\t' || c === '\r') this.i += 1;
+      else if (c === '\\' && this.s[this.i + 1] === '\n') this.i += 2;
+      else if (c === '#') { const e = this.s.indexOf('\n', this.i); this.i = e < 0 ? this.s.length : e; }
+      else if (lines && c === '\n') this.newline();
+      else return;
+    }
+  }
+
+  reserved() {
+    RESERVED.lastIndex = this.i;
+    const m = RESERVED.exec(this.s);
+    return m ? m[0] : null;
+  }
+
+  expect(word) {
+    this.blanks(true);
+    if (this.reserved() !== word) fail(`少了 ${word}`);
+    this.i += word.length;
+  }
+
+  // A list ends at EOF, `)`, `;;` or a closing keyword; the caller checks which one it needed.
+  list() {
+    return this.nest(() => {
+      const out = [];
+      for (;;) {
+        this.blanks(true);
+        const c = this.s[this.i];
+        if (c === undefined || c === ')') break;
+        if (c === ';') { if (/^;[;&]/.test(this.s.slice(this.i, this.i + 2)) || out.length === 0) break; this.i += 1; continue; }
+        if (CLOSING.has(this.reserved())) break;
+        const items = [];
+        let op = '';
+        for (;;) {
+          items.push({ op, pipe: this.pipeline() });
+          this.blanks();
+          const two = this.s.slice(this.i, this.i + 2);
+          if (two !== '&&' && two !== '||') break;
+          op = two; this.i += 2; this.blanks(true);
+        }
+        const bg = this.s[this.i] === '&';
+        if (bg) this.i += 1;
+        else if (this.s[this.i] === ';' && !/[;&]/.test(this.s[this.i + 1] || '')) this.i += 1;
+        out.push({ items, bg });
+      }
+      return out;
+    });
+  }
+
+  pipeline() {
+    const p = { not: false, cmds: [], start: this.i };
+    for (;;) {
+      const r = this.reserved();
+      if (r === '!') { p.not = !p.not; this.i += 1; this.blanks(); }
+      else if (r === 'time') { this.i += 4; this.blanks(); while (/^-(?:p|-)\s/.test(this.s.slice(this.i, this.i + 3))) { this.i += 2; this.blanks(); } }
+      else break;
+    }
+    for (;;) {
+      p.cmds.push(this.command());
+      this.blanks();
+      if (this.s[this.i] !== '|' || this.s[this.i + 1] === '|') break;
+      this.i += this.s[this.i + 1] === '&' ? 2 : 1;
+      this.blanks(true);
+    }
+    p.src = this.s.slice(p.start, this.i);
+    return p;
+  }
+
+  command() {
+    this.blanks();
+    const start = this.i;
+    const node = this.nest(() => this.compound() || this.simple());
+    if (node.k !== 'simple' && node.k !== 'func') node.redirs = this.redirs();
+    node.src = this.s.slice(start, this.i);
+    return node;
+  }
+
+  redirs() {
+    const out = [];
+    for (;;) { this.blanks(); const r = this.redir(); if (!r) return out; out.push(r); }
+  }
+
+  redir() {
+    REDIR.lastIndex = this.i;
+    const m = REDIR.exec(this.s);
+    if (!m) return null;
+    this.i += m[0].length;
+    const op = m[0].replace(/^(?:\d+|\{\w+\})/, '');
+    this.blanks();
+    const start = this.i;
+    const word = this.word();
+    if (!word) fail('重導向少了檔名');
+    const r = { op, word };
+    if (op === '<<' || op === '<<-') {
+      const raw = this.s.slice(start, this.i);
+      this.heredocs.push({ redir: r, dash: op === '<<-', quoted: /['"\\]/.test(raw), tag: raw.replace(/\\([\s\S])/g, '$1').replace(/['"]/g, '') });
+      r.body = '';
+    }
+    return r;
+  }
+
+  group(end) {
+    const l = this.list();
+    this.blanks(true);
+    if (end === ')') { if (this.s[this.i] !== ')') fail('括號沒有關'); this.i += 1; } else this.expect(end);
+    return l;
+  }
+
+  body() { // `do … done`, or the `{ … }` form after a loop head
+    this.blanks(true);
+    if (this.s[this.i] === ';') { this.i += 1; this.blanks(true); }
+    const r = this.reserved();
+    if (r === '{') { this.i += 1; return this.group('}'); }
+    this.expect('do');
+    return this.group('done');
+  }
+
+  compound() {
+    const at = this.i;
+    if (this.s.startsWith('((', at)) {
+      const a = this.arith(at + 2);
+      if (a) return { k: 'arith', subs: a.subs };
+    }
+    if (this.s[at] === '(') { this.i += 1; return { k: 'sub', list: this.group(')') }; }
+    const r = this.reserved();
+    if (!r) return null;
+    this.i += r.length;
+    if (r === '{') return { k: 'group', list: this.group('}') };
+    if (r === 'if') {
+      const arms = [];
+      let last = null;
+      for (;;) {
+        const cond = this.group('then');
+        const body = this.list();
+        arms.push({ cond, body });
+        this.blanks(true);
+        const n = this.reserved();
+        if (n === 'elif') { this.i += 4; continue; }
+        if (n === 'else') { this.i += 4; last = this.list(); }
+        this.expect('fi');
+        return { k: 'if', arms, last };
+      }
+    }
+    if (r === 'while' || r === 'until') {
+      const cond = this.group('do');
+      return { k: 'loop', cond, body: this.group('done') };
+    }
+    if (r === 'for' || r === 'select') {
+      this.blanks();
+      if (this.s.startsWith('((', this.i)) {
+        const a = this.arith(this.i + 2) || fail('for (( 沒有關');
+        return { k: 'loop', cond: [], subs: a.subs, body: this.body() };
+      }
+      const m = /^[A-Za-z_]\w*/.exec(this.s.slice(this.i, this.i + 200)) || fail('for 少了變數名');
+      this.i += m[0].length;
+      this.blanks(true);
+      let words = null;
+      if (/^in(?=[\s;]|$)/.test(this.s.slice(this.i, this.i + 3))) {
+        this.i += 2;
+        words = [];
+        for (;;) { this.blanks(); const w = this.word(); if (!w) break; words.push(w); }
+      }
+      return { k: 'loop', cond: [], name: m[0], words, body: this.body() };
+    }
+    if (r === 'case') {
+      this.blanks();
+      const word = this.word() || fail('case 少了字');
+      this.blanks(true);
+      if (!/^in\s/.test(this.s.slice(this.i, this.i + 3))) fail('case 少了 in');
+      this.i += 2;
+      const arms = [];
+      for (;;) {
+        this.blanks(true);
+        if (this.reserved() === 'esac') { this.i += 4; return { k: 'case', word, arms }; }
+        if (this.s[this.i] === '(') this.i += 1;
+        for (;;) {
+          this.blanks();
+          if (!this.word()) fail('看不懂的 case 樣式');
+          this.blanks();
+          if (this.s[this.i] === '|') { this.i += 1; continue; }
+          break;
+        }
+        if (this.s[this.i] !== ')') fail('看不懂的 case 樣式');
+        this.i += 1;
+        arms.push(this.list());
+        this.blanks(true);
+        const e = /^;(?:;&|;|&)/.exec(this.s.slice(this.i, this.i + 3));
+        if (e) this.i += e[0].length;
+        else if (this.reserved() !== 'esac') fail('case 沒有關');
+      }
+    }
+    if (r === '[[') {
+      const e = /\s\]\](?=[\s;&|)]|$)/g;
+      e.lastIndex = this.i;
+      const m = e.exec(this.s) || fail('[[ 沒有關');
+      const text = this.s.slice(this.i, m.index);
+      this.i = e.lastIndex;
+      return { k: 'arith', subs: findSubstitutions(text).map((t) => parse(t, this.depth)) };
+    }
+    if (r === 'function') {
+      this.blanks();
+      const m = /^[^\s(){};&|<>]+/.exec(this.s.slice(this.i, this.i + 200)) || fail('function 少了名字');
+      this.i += m[0].length;
+      this.blanks();
+      if (this.s[this.i] === '(') { this.i += 1; this.blanks(); if (this.s[this.i] !== ')') fail('看不懂的 function'); this.i += 1; }
+      this.blanks(true);
+      return { k: 'func', name: m[0], body: this.command() };
+    }
+    if (r === 'coproc') {
+      this.blanks();
+      const m = /^[A-Za-z_]\w*\s+(?=\{\s)/.exec(this.s.slice(this.i, this.i + 200));
+      if (m) this.i += m[0].length;
+      return { k: 'sub', list: [{ items: [{ op: '', pipe: { not: false, cmds: [this.command()], src: '' } }], bg: false }] };
+    }
+    return fail(`看不懂的 ${r}`);
+  }
+
+  simple() {
+    const node = { k: 'simple', words: [], redirs: [] };
+    for (;;) {
+      this.blanks();
+      const r = this.redir();
+      if (r) { node.redirs.push(r); continue; }
+      const w = this.word();
+      if (!w) {
+        const only = node.words.length === 1 && node.words[0];
+        if (this.s[this.i] === '(' && only && !node.redirs.length) {
+          this.i += 1; this.blanks();
+          if (this.s[this.i] !== ')') fail('看不懂的括號');
+          this.i += 1; this.blanks(true);
+          return { k: 'func', name: only.raw, body: this.command() };
+        }
+        if (this.s[this.i] === '(') fail('看不懂的括號');
+        if (!node.words.length && !node.redirs.length) fail('少了指令');
+        return node;
+      }
+      node.words.push(w);
+    }
+  }
+
+  // `((` … `))` starting just past the opener; null when it is really `( (` … `) )`.
+  arith(from) {
+    let d = 2;
+    let inner = -1;
+    for (let j = from; j < this.s.length; j += 1) {
+      const c = this.s[j];
+      if (c === '\\') j += 1;
+      else if (c === "'") { const e = this.s.indexOf("'", j + 1); if (e < 0) break; j = e; }
+      else if (c === '(') d += 1;
+      else if (c === ')') {
+        d -= 1;
+        if (d === 1) inner = j;
+        if (d === 0) {
+          if (inner !== j - 1) return null;
+          this.i = j + 1;
+          return { subs: findSubstitutions(this.s.slice(from, inner)).map((t) => parse(t, this.depth)) };
+        }
+      }
+    }
+    return fail('(( 沒有關');
+  }
+
+  word() {
+    const parts = [];
+    const start = this.i;
+    const s = this.s;
+    let lit = '';
+    const flush = () => { if (lit) { parts.push({ t: 'lit', v: lit }); lit = ''; } };
+    for (;;) {
+      const c = s[this.i];
+      if (c === undefined || /[\s;&|)]/.test(c)) break;
+      if ((c === '<' || c === '>') && s[this.i + 1] === '(') {
+        flush(); this.i += 2;
+        parts.push({ t: 'proc', list: this.nest(() => this.group(')')) });
+        continue;
+      }
+      if (c === '<' || c === '>') break;
+      if (c === '(') {
+        if (parts.length || !/^[A-Za-z_]\w*(?:\[[\s\S]*\])?\+?=$/.test(lit)) {
+          if (parts.length === 0 && (lit === '' || /^[\w.:-]+$/.test(lit))) break; // `name (` / `name()`: the caller decides
+          fail('看不懂的括號');
+        }
+        flush(); this.i += 1;
+        const words = [];
+        for (;;) { this.blanks(true); const w = this.word(); if (!w) break; words.push(w); }
+        if (s[this.i] !== ')') fail('陣列沒有關');
+        this.i += 1;
+        parts.push({ t: 'array', words });
+        continue;
+      }
+      if (c === '\\') {
+        if (s[this.i + 1] !== '\n') { flush(); parts.push({ t: 'lit', q: true, v: s[this.i + 1] || '\\' }); }
+        this.i += 2;
+        continue;
+      }
+      if (c === "'") {
+        const e = s.indexOf("'", this.i + 1);
+        if (e < 0) fail('引號沒有關');
+        flush(); parts.push({ t: 'lit', q: true, v: s.slice(this.i + 1, e) });
+        this.i = e + 1;
+        continue;
+      }
+      if (c === '"') { flush(); this.i += 1; parts.push({ t: 'lit', q: true, v: '' }, ...this.dq(false)); continue; }
+      if (c === '`' || c === '$') {
+        const p = this.dollar(false);
+        if (p) { flush(); parts.push(p); continue; }
+      }
+      lit += c;
+      this.i += 1;
+    }
+    flush();
+    return parts.length ? { parts, raw: s.slice(start, this.i) } : null;
+  }
+
+  dq(whole) { // the inside of "…" (whole = a heredoc body: ends at EOF)
+    const parts = [];
+    let lit = '';
+    const flush = () => { if (lit) { parts.push({ t: 'lit', q: true, v: lit }); lit = ''; } };
+    for (;;) {
+      const c = this.s[this.i];
+      if (c === undefined) { if (whole) break; fail('引號沒有關'); }
+      if (c === '"' && !whole) { this.i += 1; break; }
+      if (c === '\\') {
+        const n = this.s[this.i + 1];
+        if (n === undefined || !'$`\\"\n'.includes(n) || (whole && n === '"')) { lit += c; this.i += 1; continue; }
+        if (n !== '\n') lit += n;
+        this.i += 2;
+        continue;
+      }
+      if (c === '`' || c === '$') {
+        const p = this.dollar(true);
+        if (p) { flush(); parts.push(p); continue; }
+      }
+      lit += c;
+      this.i += 1;
+    }
+    flush();
+    return parts;
+  }
+
+  dollar(q) {
+    const s = this.s;
+    const at = this.i;
+    if (s[at] === '`') {
+      let j = at + 1;
+      while (j < s.length && s[j] !== '`') j += s[j] === '\\' ? 2 : 1;
+      if (j >= s.length) fail('反引號沒有關');
+      this.i = j + 1;
+      return { t: 'sub', q, list: parse(s.slice(at + 1, j).replace(/\\([`$\\])/g, '$1'), this.depth) };
+    }
+    if (s.startsWith('$((', at)) {
+      const a = this.arith(at + 3);
+      if (a) return { t: 'arith', subs: a.subs };
+    }
+    if (s[at + 1] === '(') { this.i = at + 2; return { t: 'sub', q, list: this.nest(() => this.group(')')) }; }
+    if (s[at + 1] === '{') return this.brace(q);
+    if (!q && s[at + 1] === "'") {
+      let j = at + 2;
+      let v = '';
+      const esc = { n: '\n', t: '\t', r: '\r' };
+      for (; j < s.length && s[j] !== "'"; j += 1) {
+        if (s[j] !== '\\') { v += s[j]; continue; }
+        j += 1;
+        if (/[xuUc0-7]/.test(s[j] || '')) v += U; // a character given by number: not read here
+        else v += esc[s[j]] || s[j] || '';
+      }
+      if (j >= s.length) fail('引號沒有關');
+      this.i = j + 1;
+      return { t: 'lit', q: true, v };
+    }
+    if (!q && s[at + 1] === '"') { this.i += 1; return { t: 'lit', q: true, v: '' }; }
+    const m = /^\$([A-Za-z_]\w*|[0-9@*#?$!-])/.exec(s.slice(at, at + 200));
+    if (!m) return null;
+    this.i += m[0].length;
+    return { t: 'var', q, name: m[1] };
+  }
+
+  brace(q) { // ${…}
+    const s = this.s;
+    const from = this.i + 2;
+    let d = 1;
+    let j = from;
+    for (; j < s.length; j += 1) {
+      const c = s[j];
+      if (c === '\\') j += 1;
+      else if (c === "'" && !q) { const e = s.indexOf("'", j + 1); if (e < 0) break; j = e; }
+      else if (c === '$' && s[j + 1] === '{') { d += 1; j += 1; }
+      else if (c === '}') { d -= 1; if (d === 0) break; }
+    }
+    if (j >= s.length || d) fail('${ 沒有關');
+    const body = s.slice(from, j);
+    this.i = j + 1;
+    const plain = /^([A-Za-z_]\w*|\d+|[@*#?$!-])$/.exec(body);
+    if (plain) return { t: 'var', q, name: plain[1] };
+    const must = /^([A-Za-z_]\w*|\d+):\?([^$`]*)$/.exec(body);
+    if (must) return { t: 'var', q, name: must[1], must: true };
+    if (/^#[A-Za-z_]\w*$/.test(body)) return { t: 'arith', subs: [] };
+    const set = /^([A-Za-z_]\w*):?=/.exec(body);
+    return { t: 'param', q, sets: set && set[1], subs: findSubstitutions(body).map((t) => parse(t, this.depth)) };
+  }
+}
+
+function parse(text, depth = 0) {
+  const p = new Parser(text);
+  p.depth = depth + 1;
+  const l = p.list();
+  if (p.i < p.s.length) fail(`看不懂 ${text.slice(p.i, p.i + 20)}`);
+  return l;
+}
+
+// ---- State of one shell while the command is walked ----
+class State {
+  constructor(cwd, params = null) {
+    this.vars = new Map(); // name -> possible values; a missing name is unknown
+    this.cwd = cwd; // possible directories, or null when unknown
+    this.errexit = false; // `set -e` is on
+    this.noErr = false; // inside a condition or a non-last `&&` member, where `set -e` does nothing
+    this.params = params; // $0, $1 …
+  }
+
+  clone() {
+    const c = new State(this.cwd, this.params);
+    c.vars = new Map(this.vars);
+    c.errexit = this.errexit;
+    c.noErr = this.noErr;
+    return c;
+  }
+
+  forget() { this.vars.clear(); this.cwd = null; this.params = null; this.errexit = false; }
+
+  become(o) { this.vars = o.vars; this.cwd = o.cwd; this.errexit = o.errexit; this.params = o.params; }
+}
+const same = (a, b) => a === b || (!!a && !!b && a.length === b.length && a.every((v, i) => v === b[i]));
+const union = (a, b) => { if (!a || !b) return null; const u = [...new Set([...a, ...b])]; return u.length > 8 ? null : u; };
+// Either of two states may hold: a variable is known only when both agree on it.
+function merge(a, b) {
+  const c = a.clone();
+  for (const [k, v] of a.vars) {
+    const w = b.vars.get(k);
+    if (same(v, w)) continue;
+    if (w && same(v.map((x) => x.replaceAll(S, M)), w.map((x) => x.replaceAll(S, M)))) c.vars.set(k, v.map((x) => x.replaceAll(S, M)));
+    else c.vars.delete(k);
+  }
+  c.cwd = union(a.cwd, b.cwd);
+  c.errexit = a.errexit && b.errexit;
+  if (!same(a.params, b.params)) c.params = null;
+  return c;
+}
+
+const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh']);
+const RETAIN = new Set([...SHELLS, 'xargs', 'parallel', 'find', 'eval', 'env', 'node']);
+const SHELL_VALUE_FLAGS = new Set(['--rcfile', '--init-file', '-O', '+O', '-o', '+o']);
+const XARGS_VALUE_FLAGS = new Set(['-I', '-J', '-L', '-n', '-P', '-s', '-a', '-d', '-E', '-R', '-S', '-j', '-N',
+  '--arg-file', '--delimiter', '--max-args', '--max-lines', '--max-procs', '--max-chars', '--process-slot-var', '--jobs']);
+const FIND_VALUE_PREDS = /^-(?:i?name|i?path|i?wholename|i?regex|i?lname|samefile|[ac]?newer|newer[a-zA-Z]{2}|x?type|perm|user|group|uid|gid|links|size|inum|mindepth|maxdepth|printf|fprint0?|fls|fstype|[acm]time|[acm]min|used|regextype)$/;
+const INTERPRETER = /^(?:python[0-9.]*|perl|ruby|node)$/;
+const SHELL_CALL = /(?:os\.(?:system|popen)|subprocess\.(?:run|call|Popen|check_call|check_output|getoutput)|child_process\.(?:exec|execSync|spawn)|\b(?:system|execSync))\(\s*(?:'([^']*)'|"((?:\\.|[^"\\])*)")/g;
+const ASSIGN = /^([A-Za-z_]\w*)(\[[\s\S]*?\])?(\+?)=/;
+const MENTIONS_RM = /(?:^|[^\w.-])rm(?![\w.-])/;
+
+class Walker {
+  constructor(cmd, opts) {
+    this.hits = [];
+    this.home = opts.homedir;
+    this.homes = opts.homes;
+    // A bare HOME= (or unset / read / for HOME …) anywhere: ~ and $HOME no longer name the directory the guard knows.
+    this.homeTouched = /(?<![\w${])HOME\s*\+?=/.test(cmd)
+      || /\b(?:unset|read|for|select|printf|mapfile|readarray|getopts|local|declare|typeset)\b[^;\n&|]*(?<![\w${])HOME\b/.test(cmd);
+    this.ifsTouched = /(?<![\w${])IFS=/.test(cmd) && !/^[^;&|\n]*\bIFS=\S*\s+read\b/.test(cmd.slice(cmd.search(/(?<![\w${])IFS=/)));
+    this.funcs = new Set();
+    this.files = new Map(); // script file written by this command -> its text (null = not readable)
+    this.homeValued = new Set(); // variables given a home / root value somewhere
+    this.wrap = 0;
+    this.scripts = 0;
+    this.trap = false;
+  }
+
+  wrapped(fn) { this.wrap += 1; try { return fn(); } finally { this.wrap -= 1; } }
+
+  // ---- words ----
+  // One word -> [{ alts, raw }]: `alts` = possible values. Unquoted values split on blanks.
+  word(w, st, assign = false) {
+    let fields = [['']];
+    const add = (vals) => {
+      const last = fields[fields.length - 1];
+      const out = new Set();
+      for (const a of last) for (const b of vals) { out.add(a + b); if (out.size > MAX_ALTS) { fields[fields.length - 1] = [U]; return; } }
+      fields[fields.length - 1] = [...out];
+    };
+    let first = true;
+    for (const p of w.parts) {
+      if (p.t === 'lit') {
+        add([p.q ? p.v : p.v.replace(assign ? /~/g : /[*?[{},~]/g, (c) => LIVE[c])]);
+        if (first && !p.q && w.parts[1] && /^~[^/]*$/.test(p.v)) fields = [[T]];
+      } else if (p.t === 'array') {
+        for (const x of p.words) this.word(x, st);
+        add([U]);
+      } else if (p.t === 'arith') { this.subs(p.subs, st); add(['0']); }
+      else if (p.t === 'proc') { this.list(p.list, st.clone()); add(['/dev/fd/0']); }
+      else if (p.t === 'param') { this.subs(p.subs, st); if (p.sets) st.vars.delete(p.sets); add([U]); }
+      else if (p.t === 'sub') {
+        this.list(p.list, st.clone());
+        add([this.isMktemp(p.list) ? M : U]);
+      } else {
+        const vals = this.value(p, st);
+        if (p.q || assign) { add(vals); } else {
+          const live = vals.map((v) => v.replace(/[*?[]/g, (c) => LIVE[c]));
+          if (this.ifsTouched) add([U]);
+          else if (live.length === 1 && /\s/.test(live[0])) {
+            const bits = live[0].split(/\s+/);
+            add([bits[0]]);
+            for (const b of bits.slice(1)) fields.push([b]);
+          } else add(live.flatMap((v) => (/\s/.test(v) ? v.split(/\s+/).filter(Boolean) : [v])));
+        }
+      }
+      first = false;
+    }
+    return fields.map((alts) => ({ raw: w.raw, alts: alts.flatMap((v) => (assign ? [v] : expandBraces(v))).map((v) => this.tilde(v)) }));
+  }
+
+  tilde(v) {
+    return v.replace(/^((?:[A-Za-z_]\w*=)?)\uE006([^/]*)/, (_, pre, name) => pre + (name || this.homeTouched ? T : this.home))
+      .replace(/\uE006/g, '~');
+  }
+
+  value(p, st) {
+    const n = p.name;
+    let v;
+    if (/^[#?$]$/.test(n)) return ['0'];
+    if (st.vars.has(n)) v = st.vars.get(n).map((x) => (x === '' ? U : x));
+    else if (/^\d$/.test(n) && st.params) v = st.params[Number(n)] || [U];
+    else if (/^[@*]$/.test(n) && st.params) v = st.params.length > 1 ? st.params.slice(1).flat() : [U];
+    else if (n === 'HOME') v = [this.homeTouched ? U : p.must ? this.home : H];
+    else if (n === 'PWD' && p.must && st.cwd) v = st.cwd;
+    else v = [U];
+    if (!p.must) return v;
+    // ${X:?} stops on an empty value, so what is left is not empty. The variable is still refused when this command
+    // gives it a home or root value somewhere, or changes HOME.
+    if (n === 'HOME' && this.homeTouched) return [T];
+    return v.map((x) => (x !== U && x !== M ? x : this.homeValued.has(n) ? T : G));
+  }
+
+  subs(lists, st) { for (const l of lists) this.list(l, st.clone()); }
+
+  // $(mktemp …) with plain options and no pipe: the output is one fresh path, or empty with a failing status.
+  isMktemp(list) {
+    if (this.funcs.has('mktemp') || list.length !== 1 || list[0].bg || list[0].items.length !== 1) return false;
+    const p = list[0].items[0].pipe;
+    if (p.not || p.cmds.length !== 1 || p.cmds[0].k !== 'simple') return false;
+    const words = p.cmds[0].words;
+    if (!words.length || !/^(?:\/usr)?(?:\/bin\/)?mktemp$/.test(words[0].raw)) return false;
+    return words.slice(1).every((w) => w.parts.every((x) => x.t === 'lit' || x.t === 'var' || x.t === 'param')
+      && (!w.raw.startsWith('-') || /^(?:-[dqu]*[tp]?|--directory|--quiet|--dry-run|--tmpdir(?:=.*)?|--suffix=.*|-p.+)$/s.test(w.raw)));
+  }
+
+  // ---- lists ----
+  list(list, st) {
+    for (const { items, bg } of list) {
+      const target = bg ? st.clone() : st;
+      this.andOr(items, target);
+    }
+  }
+
+  andOr(items, st) {
+    if (items.length === 1) {
+      const r = this.pipeline(items[0].pipe, st);
+      if (!st.errexit || st.noErr) this.unsure(st, r);
+      return;
+    }
+    const outer = st.noErr;
+    let cur = st.clone(); // the state when everything so far succeeded
+    let any = null; // every state the list can leave behind
+    for (let i = 0; i < items.length; i += 1) {
+      if (items[i].op === '||') cur = any.clone();
+      cur.noErr = outer || i < items.length - 1;
+      const r = this.pipeline(items[i].pipe, cur);
+      const may = cur.clone();
+      this.unsure(may, r);
+      any = any ? merge(any, may) : may;
+      if (items.slice(0, i + 1).some((x) => x.op === '||')) cur = any.clone();
+    }
+    st.become(any);
+  }
+
+  // The command may have failed: mktemp left an empty value, cd left the old directory.
+  unsure(st, r) {
+    if (r && r.mk) st.vars.set(r.mk, st.vars.get(r.mk).map((v) => v.replaceAll(S, M)));
+    if (r && r.from !== undefined) st.cwd = union(st.cwd, r.from);
+  }
+
+  pipeline(p, st) {
+    if (p.cmds.length === 1) {
+      const quiet = st.noErr;
+      if (p.not) st.noErr = true;
+      const r = this.command(p.cmds[0], st, null);
+      st.noErr = quiet;
+      if (p.not) { this.unsure(st, r); return null; }
+      return r;
+    }
+    let stdin = null;
+    let after = st.clone();
+    let seen = '';
+    for (const c of p.cmds) {
+      const own = st.clone();
+      const r = this.command(c, own, stdin) || {};
+      after = merge(after, own); // zsh runs the last member in this shell
+      seen += ` ${c.src}`;
+      stdin = { text: r.out === undefined ? null : r.out, roots: r.roots || null, mentions: MENTIONS_RM.test(seen) };
+    }
+    after.noErr = st.noErr;
+    st.become(after);
+    return null;
+  }
+
+  redirect(redirs, st) {
+    let stdin = null;
+    const outs = [];
+    for (const r of redirs) {
+      if (r.body !== undefined) stdin = { text: r.parts ? this.word({ parts: r.parts, raw: '' }, st, true)[0].alts : [r.body], roots: null };
+      else {
+        const f = this.word(r.word, st)[0].alts;
+        if (r.op === '<<<') stdin = { text: f, roots: null };
+        else if (r.op === '<') stdin = { text: null, roots: null, file: f };
+        else if (r.op.includes('>') && f.length === 1) outs.push(scriptKey(f[0]));
+      }
+    }
+    return { stdin, outs };
+  }
+
+  command(c, st, piped) {
+    if (c.k === 'simple') return this.simple(c, st, piped);
+    if (c.k === 'func') {
+      this.funcs.add(toText(c.name));
+      const inner = new State(null);
+      inner.noErr = true;
+      this.command(c.body, inner, null);
+      return null;
+    }
+    this.redirect(c.redirs, st);
+    if (c.k === 'arith') this.subs(c.subs, st);
+    else if (c.k === 'sub') this.list(c.list, st.clone());
+    else if (c.k === 'group') this.list(c.list, st);
+    else if (c.k === 'if') {
+      let out = null;
+      const cur = st.clone();
+      for (const a of c.arms) {
+        cur.noErr = true;
+        this.list(a.cond, cur);
+        cur.noErr = st.noErr;
+        const b = cur.clone();
+        this.list(a.body, b);
+        out = out ? merge(out, b) : b;
+      }
+      if (c.last) this.list(c.last, cur);
+      st.become(merge(out, cur));
+    } else if (c.k === 'case') {
+      this.word(c.word, st);
+      let out = st.clone();
+      for (const a of c.arms) { const b = st.clone(); this.list(a, b); out = merge(out, b); }
+      st.become(out);
+    } else if (c.k === 'loop') this.loop(c, st);
+    return null;
+  }
+
+  // The body may run any number of times: names it mentions bare (assigned, read, unset) are unknown when it starts.
+  loop(c, st) {
+    const values = c.words && c.words.flatMap((w) => this.word(w, st)).flatMap((f) => f.alts);
+    if (c.subs) this.subs(c.subs, st);
+    if (/(?:^|[\s;&|(])(?:eval|source|\.)\s/.test(c.src) || this.funcs.size) st.forget();
+    for (const m of c.src.matchAll(/(?<![\w${])[A-Za-z_]\w*/g)) st.vars.delete(m[0]);
+    if (/\b(?:cd|pushd|popd)\b/.test(c.src)) st.cwd = null;
+    if (/\bset\b/.test(c.src)) { st.errexit = false; st.params = null; }
+    if (/\bshift\b/.test(c.src)) st.params = null;
+    const run = st.clone();
+    if (c.name && values && values.length) {
+      run.vars.set(c.name, values.length > MAX_ALTS ? [U] : values);
+      if (values.some((v) => this.isHome(v, st))) this.homeValued.add(c.name);
+    }
+    this.wrapped(() => {
+      run.noErr = true;
+      this.list(c.cond, run);
+      run.noErr = st.noErr;
+      this.list(c.body, run);
+    });
+    st.become(merge(st, run));
+  }
+
+  isHome(v, st) { return v !== '' && (v.includes(H) || (!unknown(v) && !!this.judge(v, st.cwd))); }
+
+  assign(name, sub, plus, vals, st) {
+    let v = vals;
+    if (sub) v = [U];
+    else if (plus) v = (st.vars.get(name) || [U]).flatMap((a) => vals.map((b) => a + b));
+    if (v.length > MAX_ALTS) v = [U];
+    if (v.some((x) => this.isHome(x, st))) this.homeValued.add(name);
+    st.vars.set(name, v);
+  }
+
+  // ---- one simple command ----
+  simple(c, st, piped) {
+    const io = this.redirect(c.redirs, st);
+    const stdin = io.stdin || piped;
+    let k = 0;
+    const sets = [];
+    for (; k < c.words.length; k += 1) {
+      const lead = c.words[k].parts[0];
+      const m = lead.t === 'lit' && !lead.q && ASSIGN.exec(lead.v);
+      if (!m) break;
+      const parts = [...(lead.v.length > m[0].length ? [{ t: 'lit', v: lead.v.slice(m[0].length) }] : []), ...c.words[k].parts.slice(1)];
+      sets.push({ m, parts, vals: parts.length ? this.word({ parts, raw: c.words[k].raw }, st, true)[0].alts : [''] });
+    }
+    if (k === c.words.length) {
+      for (const { m, vals } of sets) this.assign(m[1], m[2], m[3], vals, st);
+      // Only a lone `X=$(mktemp …)` hands mktemp's own exit status to the `&&` / `set -e` that follows.
+      const one = sets.length === 1 && !sets[0].m[2] && !sets[0].m[3] && sets[0];
+      if (one && one.parts.filter((p) => p.t !== 'lit' && p.t !== 'var').length === 1 && one.vals.every((v) => v.includes(M))) {
+        st.vars.set(one.m[1], one.vals.map((v) => v.replace(M, S)));
+        return { mk: one.m[1] };
+      }
+      return null;
+    }
+    const words = c.words.slice(k).flatMap((w) => this.word(w, st)).filter((f) => f.raw !== '' && (f.alts.length > 1 || f.alts[0] !== '' || /['"]/.test(f.raw)));
+    if (!words.length) return null;
+    const r = this.run(words, st, stdin, c.src) || {};
+    for (const f of io.outs) this.files.set(f, r.out === undefined ? null : r.out);
+    return r;
+  }
+
+  // Strip sudo / env / timeout / nice … and return the words from the real command on.
+  unwrap(words, st, depth = 0) {
+    if (depth > 5 || !words.length) return null;
+    const strs = words.map((f) => (f.alts.length === 1 ? toText(f.alts[0]) : U));
+    const pos = commandPosition('', { words: strs, retain: RETAIN, decode: true });
+    if (!pos.head) return null;
+    const at = words.length - pos.rest.length - 1;
+    const base = path.posix.basename(pos.head);
+    if (base === 'busybox') return this.unwrap(words.slice(at + 1), st, depth + 1);
+    if (base !== 'env') return { base, head: pos.head, field: words[at], args: words.slice(at + 1), strs: strs.slice(at + 1) };
+    for (let i = at + 1; i < words.length; i += 1) {
+      const a = strs[i];
+      if (a === '-C' || a.startsWith('--chdir')) st.cwd = null;
+      if (a === '-u' || a === '--unset' || a === '-C' || a === '--chdir') { i += 1; continue; }
+      if (a === '-S' || a === '--split-string') {
+        const split = (strs[i + 1] || '').split(/\s+/).filter(Boolean).map((v) => ({ raw: v, alts: [v.replace(/['"]/g, '')] }));
+        return this.unwrap([...split, ...words.slice(i + 2)], st, depth + 1);
+      }
+      if (a.startsWith('-') || ASSIGN.test(a)) continue;
+      return this.unwrap(words.slice(i), st, depth + 1);
+    }
+    return null;
+  }
+
+  run(words, st, stdin, src) {
+    const own = st.clone();
+    const u = this.unwrap(words, own);
+    if (!u) return null;
+    const { base, args, strs } = u;
+    if (own.cwd !== st.cwd) return this.run([u.field, ...args], own, stdin, src); // env -C: only this command moved
+    if (this.funcs.has(u.head)) { st.forget(); return null; }
+    if (this.files.has(scriptKey(u.head))) return this.script(this.files.get(scriptKey(u.head)), new State(st.cwd, [[u.head], ...args.map((f) => f.alts)]), src);
+    if (base === 'rm' || (unknown(u.head) && strs.some((a) => /^-(?:rf|fr|Rf|fR)$/.test(a)))) return this.rm(args, st, src, false);
+    if (SHELLS.has(base)) return this.shell(args, strs, st, stdin, src);
+    if (base === 'eval') {
+      const whole = args.length === 0 ? [''] : args.some((f) => f.alts.length > 1) ? null : [args.map((f) => f.alts[0]).join(' ')];
+      this.script(whole, st, src);
+      if (!whole || unknown(whole[0]) || whole[0].includes(G)) st.forget();
+      return null;
+    }
+    if (base === 'source' || base === '.') {
+      const key = args.length ? scriptKey(args[0].alts[0]) : '';
+      if (this.files.has(key)) this.script(this.files.get(key), st, src);
+      st.forget();
+      return null;
+    }
+    if (base === 'xargs' || base === 'parallel') return this.xargs(base, args, strs, st, stdin, src);
+    if (base === 'find') return this.find(args, strs, st, src);
+    if (INTERPRETER.test(base)) {
+      const at = strs.findIndex((a) => /^-[a-zA-Z]*[ce]$/.test(a));
+      if (at >= 0) for (const m of (strs[at + 1] || '').matchAll(SHELL_CALL)) this.script([m[1] !== undefined ? m[1] : m[2]], new State(st.cwd), src);
+      return null;
+    }
+    return this.builtin(base, args, strs, st, stdin, src);
+  }
+
+  builtin(base, args, strs, st, stdin, src) {
+    if (base === 'cd' || base === 'pushd' || base === 'popd') {
+      const from = st.cwd;
+      const to = args.filter((f, i) => !/^-[LPe@]+$|^--$/.test(strs[i]));
+      if (base === 'popd' || (base === 'pushd' && !to.length)) st.cwd = null;
+      else if (!to.length) st.cwd = this.homeTouched ? null : [this.home];
+      else if (to[0].alts.some((v) => unknown(v) || v === '-' || /[\uE000-\uE002]/.test(v))) st.cwd = null;
+      else {
+        const next = [];
+        for (const v of to[0].alts) {
+          if (/^[/\uE011\uE013]/.test(v)) next.push(v);
+          else if (from) next.push(...from.map((d) => `${d}/${v}`));
+          else { st.cwd = null; return { from }; }
+        }
+        st.cwd = next.length > 8 ? null : next;
+      }
+      return { from };
+    }
+    if (['export', 'declare', 'typeset', 'local', 'readonly'].includes(base)) {
+      if (strs.some((a) => /^-[a-zA-Z]*n/.test(a)) && base !== 'export') { st.forget(); return null; }
+      for (const f of args) {
+        const m = ASSIGN.exec(toText(f.alts[0]));
+        if (m) this.assign(m[1], m[2], m[3], f.alts.length === 1 ? [toText(f.alts[0]).slice(m[0].length)] : [U], st);
+        else if (base !== 'export' && base !== 'readonly') st.vars.delete(toText(f.alts[0]));
+      }
+      return null;
+    }
+    if (['unset', 'read', 'mapfile', 'readarray', 'getopts', 'let'].includes(base) || (base === 'printf' && strs[0] === '-v')) {
+      for (const a of strs) for (const m of a.matchAll(/[A-Za-z_]\w*/g)) st.vars.delete(m[0]);
+      if (strs.some(unknown)) st.forget();
+      return null;
+    }
+    if (base === 'set') {
+      for (let i = 0; i < strs.length; i += 1) {
+        const a = strs[i];
+        if (!/^[-+][a-zA-Z]+$/.test(a)) { st.params = null; break; }
+        if (/^-[a-zA-Z]*e/.test(a)) st.errexit = true;
+        if (/^\+[a-zA-Z]*e/.test(a)) st.errexit = false;
+        if (/o$/.test(a)) { i += 1; if (strs[i] === 'errexit') st.errexit = a[0] === '-'; }
+      }
+      return null;
+    }
+    if (base === 'shift') { st.params = null; return null; }
+    if (base === 'trap') { // runs at exit, when the values may differ: only a home or root target is judged
+      const was = this.trap;
+      this.trap = true;
+      if (args.length > 1) this.script(args[0].alts, st.clone(), src);
+      this.trap = was;
+      return null;
+    }
+    const one = (l) => (l.some((f) => f.alts.length > 1) ? undefined : l.map((f) => toText(f.alts[0])));
+    if (base === 'echo') { const l = one(args.filter((f, i) => i > 0 || !/^-[neE]+$/.test(strs[0]))); return { out: l && [`${l.join(' ')}\n`] }; }
+    if (base === 'printf') {
+      const l = one(args.slice(1));
+      if (l && /^(?:%s)(?:\\n|\\0| )?$/.test(strs[0] || '')) return { out: [l.join('\n')] };
+      return { out: strs[0] && !/%/.test(strs[0]) ? [strs[0].replace(/\\n/g, '\n')] : undefined };
+    }
+    if (base === 'cat' || base === 'tee') {
+      const names = args.filter((f, i) => !strs[i].startsWith('-'));
+      const input = stdin && stdin.text ? stdin.text : undefined;
+      if (base === 'tee') { for (const f of names) this.files.set(scriptKey(f.alts[0]), input === undefined ? null : input); return { out: input }; }
+      if (!names.length || (names.length === 1 && strs.includes('-'))) return { out: input, roots: stdin && stdin.roots };
+      if (names.length === 1 && this.files.get(scriptKey(names[0].alts[0]))) return { out: this.files.get(scriptKey(names[0].alts[0])) };
+    }
+    return null;
+  }
+
+  // Run shell text. null text = the guard cannot see it; then only a visible `rm` nearby makes it a hit.
+  script(texts, st, src) {
+    if (!texts) { if (MENTIONS_RM.test(src)) this.hit('rm-wrapped', src, '看不到實際會執行的指令內容'); return null; }
+    if ((this.scripts += 1) > 64) fail('巢狀太多');
+    for (const t of texts) {
+      const text = toText(t);
+      if (!mayDelete(text) && !/[;=]|\bcd\b/.test(text)) continue;
+      this.level = (this.level || 0) + 1;
+      if (this.level > MAX_SCRIPT) fail('巢狀太深');
+      let list;
+      try { list = parse(text); } catch (e) {
+        if (!(e instanceof Unreadable)) throw e;
+        if (mayDelete(text)) this.hit('rm-wrapped', text, `看不懂這段語法（${e.message}）`);
+        st.forget();
+        list = [];
+      }
+      this.list(list, st);
+      this.level -= 1;
+    }
+    return null;
+  }
+
+  shell(args, strs, st, stdin, src) {
+    let i = 0;
+    let body = -1;
+    for (; i < strs.length; i += 1) {
+      const a = strs[i];
+      if (SHELL_VALUE_FLAGS.has(a)) { i += 1; continue; }
+      if (/^-[a-zA-Z]*c[a-zA-Z]*$/.test(a)) {
+        body = i + 1 + (a.match(/[oO]/g) || []).length;
+        while (/^[-+]/.test(strs[body] || '')) body += SHELL_VALUE_FLAGS.has(strs[body]) ? 2 : 1;
+        break;
+      }
+      if (a === '-' || a === '--') { i += 1; break; }
+      if (!/^[-+]/.test(a)) break;
+    }
+    if (body >= 0) {
+      if (!args[body]) return null;
+      return this.wrapped(() => this.script(args[body].alts, new State(st.cwd, args.slice(body + 1).length ? args.slice(body + 1).map((f) => f.alts) : [[U]]), src));
+    }
+    if (args[i] && !strs.slice(0, i).includes('-s')) {
+      const key = scriptKey(args[i].alts[0]);
+      if (!this.files.has(key)) return null;
+      return this.wrapped(() => this.script(this.files.get(key), new State(st.cwd, args.slice(i).map((f) => f.alts)), src));
+    }
+    if (!stdin) return null;
+    const text = stdin.file ? this.files.get(scriptKey(stdin.file[0])) : stdin.text;
+    if (!text && !stdin.mentions) return null;
+    return this.wrapped(() => this.script(text || null, new State(st.cwd), stdin.mentions && !text ? 'rm' : src));
+  }
+
+  xargs(base, args, strs, st, stdin, src) {
+    let i = 0;
+    let slot = base === 'parallel' ? '{}' : null;
+    let file = false;
+    for (; i < strs.length; i += 1) {
+      const a = strs[i];
+      if (a === '--') { i += 1; break; }
+      if (!/^-./.test(a)) break;
+      if (/^(?:-a|--arg-file)/.test(a)) file = true;
+      if (/^-[0rtpx]*I$/.test(a)) { slot = strs[i + 1] || null; i += 1; continue; }
+      const m = /^(?:-[0rtpx]*I|-i|--replace=)(.+)$/.exec(a);
+      if (m) { slot = m[1]; continue; }
+      if (a === '-i' || a === '--replace') { slot = '{}'; continue; }
+      if (XARGS_VALUE_FLAGS.has(a) || /^-[0rtpx]+[LnPsadE]$/.test(a)) i += 1;
+    }
+    let cmd = args.slice(i);
+    let items = [U];
+    let roots = null;
+    const sep = base === 'parallel' ? strs.indexOf(':::', i) : -1;
+    if (sep >= 0) { items = args.slice(sep + 1).flatMap((f) => f.alts); cmd = args.slice(i, sep); }
+    else if (!file && stdin && stdin.roots) { items = stdin.roots; roots = items; }
+    else if (!file && stdin && stdin.text) items = stdin.text.flatMap((t) => t.split(slot ? /[\n\0]+/ : /[\s\0]+/)).filter(Boolean);
+    if (!cmd.length || !items.length) return null;
+    const used = slot && cmd.some((f) => f.alts.some((v) => toText(v).includes(slot)));
+    const filled = used
+      ? cmd.map((f) => ({ raw: f.raw, alts: f.alts.flatMap((v) => (toText(v).includes(slot) ? items.map((x) => toText(v).split(slot).join(x)) : [v])) }))
+      : [...cmd, { raw: roots ? 'find 找到的路徑' : 'xargs 讀進來的路徑', alts: items }];
+    return this.wrapped(() => this.nested(filled, st, src, !!roots));
+  }
+
+  // A command run by xargs or find: rm there deletes whatever the list holds, so it counts as recursive with a find list.
+  nested(words, st, src, wide) {
+    const u = this.unwrap(words, st.clone());
+    if (u && u.base === 'rm') return this.rm(u.args, st, src, wide);
+    this.run(words, st.clone(), null, src);
+    return null;
+  }
+
+  find(args, strs, st, src) {
+    let i = 0;
+    let follow = false;
+    while (/^-(?:[HLP]|O\d*|D)$/.test(strs[i] || '')) { follow = follow || /^-[HL]$/.test(strs[i]); i += strs[i] === '-D' ? 2 : 1; }
+    const from = i;
+    while (i < strs.length && !/^[-(!]/.test(strs[i])) i += 1;
+    const roots = i > from ? args.slice(from, i).flatMap((f) => f.alts) : ['.'];
+    const raw = i > from ? args.slice(from, i).map((f) => f.raw).join(' ') : '.';
+    const outs = [];
+    for (; i < strs.length; i += 1) {
+      if (strs[i] === '-follow' || strs[i] === '-files0-from') follow = true;
+      else if (strs[i] === '-delete') outs.push(null);
+      else if (FIND_VALUE_PREDS.test(strs[i])) i += 1;
+      else if (strs[i] === '-fprintf') i += 2;
+      else if (/^-(?:exec|ok)(?:dir)?$/.test(strs[i])) {
+        const words = [];
+        for (i += 1; i < strs.length && strs[i] !== ';' && !(strs[i] === '+' && strs[i - 1] === '{}'); i += 1) words.push(args[i]);
+        outs.push(words);
+      }
+    }
+    const found = follow ? [U] : roots;
+    this.wrapped(() => {
+      for (const words of outs) {
+        if (!words) this.targets([{ raw, alts: found }], st, src);
+        else {
+          const sub = st.clone();
+          this.nested(words.map((f) => ({
+            raw: f.raw.includes('{}') ? raw : f.raw,
+            alts: f.alts.flatMap((v) => (toText(v).includes('{}') ? found.map((r) => toText(v).split('{}').join(r)) : [v])),
+          })), sub, src, true);
+        }
+      }
+    });
+    return { roots: found };
+  }
+
+  // ---- the verdict on one rm ----
+  rm(args, st, src, wide) {
+    let recursive = wide;
+    let maybe = false; // an unread word might hold -r
+    let options = true;
+    const targets = [];
+    for (const f of args) {
+      const flags = options && f.alts.every((v) => /^-./.test(v));
+      if (options && f.alts.length === 1 && f.alts[0] === '--') { options = false; continue; }
+      if (options && f.alts.some((v) => /^-[a-zA-Z]*[rR]|^--r/.test(v))) recursive = true;
+      if (flags) continue;
+      if (options && f.alts.some((v) => /^[\uE010\uE013]/.test(v))) maybe = true;
+      targets.push(f);
+    }
+    if (recursive) this.targets(targets, st, src);
+    else if (maybe) this.targets(targets.filter((f) => !f.alts.some((v) => /[\uE010-\uE015]/.test(v))), st, src);
+    return null;
+  }
+
+  targets(fields, st, src) {
+    for (const f of fields) {
+      for (const v of f.alts) {
+        const j = v === '' ? null : this.judge(v, st.cwd);
+        if (!j) continue;
+        this.hit(j.home ? 'rm-home-root' : this.wrap ? 'rm-wrapped' : 'rm-var-target', f.raw, j.why, src);
+        break;
+      }
+    }
+  }
+
+  hit(rule, target, why, src) {
+    if (this.trap && rule !== 'rm-home-root') return;
+    this.hits.push({ rule, target, why, src });
+  }
+
+  // null = safe; else { home, why }.
+  judge(value, cwd) {
+    if (value.includes(M)) return { why: 'mktemp 失敗時這個變數是空的，後面的刪除仍會執行' };
+    if (value.includes(U)) return { why: '用到的變數、$(…) 或讀進來的內容，在這條命令裡看不出一定有值' };
+    if (value.includes(T)) return { home: /^\uE015\/*$/.test(value), why: '~帳號、~+、~-，或這條命令改過 HOME／把這個變數設成家目錄，實際路徑看不出來' };
+    if (value.includes(H)) {
+      return this.judge(value.replaceAll(H, this.home), cwd) || { why: '$HOME 空的時候會刪到根目錄底下' };
+    }
+    if (/^[/\uE011\uE013]/.test(value)) return this.place(value);
+    const rel = steps(value);
+    // Unknown directory: a named child is fine, the directory itself or everything in it is not.
+    if (!cwd) return rel === null || rel.up || rel.comps.every(isAll) ? { why: '前面的 cd 不一定成功，看不出現在在哪個目錄' } : null;
+    for (const d of cwd) { const j = this.place(`${d}/${value}`); if (j) return j; }
+    return null;
+  }
+
+  place(p) {
+    const lex = steps(p);
+    if (lex === null) return { why: '.. 會退到看不出來的路徑之外' };
+    const bad = (comps) => {
+      if (comps.some((c) => /[\uE011\uE013]/.test(c))) return false;
+      return ['/', ...this.homes].some((h) => {
+        const hc = h.split('/').filter(Boolean);
+        const n = Math.min(hc.length, comps.length);
+        for (let i = 0; i < n; i += 1) if (!matches(comps[i], hc[i])) return false;
+        return comps.slice(hc.length).every(isAll);
+      });
+    };
+    const why = { home: true, why: '這是家目錄、根目錄、家目錄的上層，或是它們底下的全部內容' };
+    if (bad(lex.comps)) return why;
+    if (/[\uE011\uE013]/.test(p)) return null;
+    const real = physical(p);
+    return real !== null && bad(steps(real).comps) ? why : null;
+  }
+}
+
+const isAll = (c) => c.length > 1024 || /[\uE000-\uE002]/.test(c) && /^\.?$/.test(c.replace(/\uE002[^\]]*\]/g, '').replace(/[\uE000-\uE002.]/g, ''));
+function matches(pattern, name) {
+  if (!/[\uE000-\uE002]/.test(pattern)) return pattern === name;
+  if (pattern.length > 1024) return true;
+  const re = pattern.replace(/\uE002[^\]]*\]/g, QM).replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\uE000/g, '.*').replace(/[\uE001\uE002]/g, '.');
+  return new RegExp(`^${re.replace(/(?:\.\*)+/g, '.*')}$`, 's').test(name);
+}
+// Path components with `.` and `..` folded; null when `..` climbs over an unknown part.
+function steps(p) {
+  const comps = [];
+  let up = false;
+  for (const c of p.split('/')) {
+    if (c === '' || c === '.') continue;
+    if (c !== '..') { comps.push(c); continue; }
+    if (!comps.length) { up = true; continue; }
+    if (/[\uE011\uE013]/.test(comps.pop())) return null;
+  }
+  return { comps, up };
+}
+// Where the path really leads through symlinks, up to the first glob. rm removes a final link itself unless `/` follows it.
+function physical(p) {
+  const glob = p.search(/[\uE000-\uE002]/);
+  const at = glob < 0 ? -1 : p.lastIndexOf('/', glob) + 1;
+  let head = at < 0 ? p : p.slice(0, at);
+  let tail = at < 0 ? '' : p.slice(at);
+  if (at < 0 && !/\/\.{0,2}$/.test(p)) { const cut = p.lastIndexOf('/') + 1; head = p.slice(0, cut); tail = p.slice(cut); }
+  try { return `${fs.realpathSync.native(head || '/')}/${tail}`; } catch { return null; }
+}
+const scriptKey = (v) => toText(v).replace(/^(?:\.\/)+/, '');
+
+// Live {a,b}: every combination, as the shell does it. A brace without a comma stays text.
+function expandBraces(v) {
+  const groups = v.split(OB).length - 1;
+  if (groups > 4 || (groups > 1 && v.split(CM).length > 25)) return [U];
+  if (!groups) return [v.replace(/[\uE004\uE005]/g, (c) => PLAIN[c])];
+  if (/\uE003[^\uE003\uE004\uE005]*\.\.[^\uE003\uE004\uE005]*\uE004/.test(v)) {
+    // {1..3}, {a..z}: a run of short names
+    return expandBraces(v.replace(/\uE003[^\uE003\uE004\uE005]*\.\.[^\uE003\uE004\uE005]*\uE004/, 'x'));
+  }
+  const m = /\uE003([^\uE003\uE004]*)\uE004/.exec(v); // innermost first
+  if (!m) return [v.replace(/[\uE003-\uE005]/g, (c) => PLAIN[c])];
+  const pre = v.slice(0, m.index);
+  const post = v.slice(m.index + m[0].length);
+  if (!m[1].includes(CM)) return expandBraces(`${pre}{${m[1]}}${post}`);
+  const out = m[1].split(CM); // an inner group's alternatives join the outer comma list
+  const opens = (pre.match(/\uE003/g) || []).length - (pre.match(/\uE004/g) || []).length;
+  if (opens > 0) {
+    const start = Math.max(pre.lastIndexOf(OB), pre.lastIndexOf(CM)) + 1;
+    const rest = /^[^\uE003\uE004\uE005]*/.exec(post)[0];
+    return expandBraces(pre.slice(0, start) + out.map((x) => pre.slice(start) + x + rest).join(CM) + post.slice(rest.length));
+  }
+  const all = out.flatMap((x) => expandBraces(pre + x + post));
+  return all.length > MAX_ALTS ? [U] : all;
+}
+
+// Cheap first look, and the fallback for text the parser cannot read: could this delete recursively?
+function mayDelete(text) {
+  const t = text.replace(/['"\\]/g, '');
+  return MENTIONS_RM.test(t) || (t.includes('find') && t.includes('-delete'));
+}
+const looksRecursive = (text) => /\s-[a-zA-Z]*[rR]|\s--r|xargs|\bfind\b/.test(text.replace(/['"\\]/g, ''));
+
+function rewriteOf(h, home) {
+  if (h.rule === 'rm-home-root') return `rm -rf ${home}/<寫明要刪的子目錄>`;
+  const t = h.target;
+  if (/\$HOME\b|\$\{HOME\}/.test(t) && /^"?\$\{?HOME\}?"?\/?[\w./"-]*$/.test(t)) return `rm -rf ${t.replace(/"/g, '').replace(/\$\{?HOME\}?/, home)}`;
+  if (/mktemp/.test(h.why)) return `X=$(mktemp -d) && … && rm -rf "\${X:?}"`;
+  if (/\$/.test(t) && !/\$\(|`|\$\{\w+[^\w}]|\$[@*]/.test(t)) return `rm -rf ${t.replace(/\$(?:(\w+)|\{(\w+)\})/g, (_, a, b) => `\${${a || b}:?}`)}`;
+  return 'rm -rf <寫明的絕對路徑>';
+}
+
+/**
+ * Every dangerous recursive delete in a Bash command: [{ rule, target, why, rewrite }], empty when there is none.
+ * opts: cwd (the call's directory), homedir (default $HOME). Reads symlinks on the paths named; runs nothing.
+ */
+function detectRecursiveRm(cmd, opts = {}) {
+  const raw = (typeof cmd === 'string' ? cmd : '').replace(/[\uE000-\uE02F]/g, U);
+  if (!mayDelete(raw)) return [];
+  const homedir = path.resolve(opts.homedir || process.env.HOME || os.homedir());
+  const homes = new Set([homedir]);
+  try { homes.add(os.userInfo().homedir); } catch { /* no passwd entry */ }
+  for (const h of [...homes]) { try { homes.add(fs.realpathSync(h)); } catch { /* not there */ } }
+  homes.delete('/');
+  const w = new Walker(raw, { homedir, homes: [...homes] });
+  try {
+    w.list(parse(raw), new State([path.resolve(opts.cwd || process.cwd())]));
+  } catch (e) {
+    // Anything that stops the walk counts as unread text, never as a pass.
+    if (looksRecursive(raw)) w.hits.push({ rule: 'rm-var-target', target: raw.trim().slice(0, 80), why: `看不懂這條命令的語法（${e instanceof RangeError ? '巢狀太深' : e.message}），無法確認要刪什麼` });
+  }
+  const seen = new Set();
+  return w.hits.filter((h) => { const k = `${h.rule}\0${h.target}`; if (seen.has(k)) return false; seen.add(k); return true; })
+    .map((h) => ({ rule: h.rule, target: h.target, why: `遞迴刪除 ${h.target}：${h.why}。`, rewrite: rewriteOf(h, homedir) }));
+}
+
+module.exports = { detectRecursiveRm };

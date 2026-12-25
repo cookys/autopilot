@@ -1,6 +1,6 @@
 /**
  * Tests for the Bash-launch guard inside depth0-delegate-gate.js (BL-0019), rules in
- * scripts/lib/bash-launch-rules.js. Black-box: spawns the real hook.
+ * scripts/lib/bash-launch-rules.js and recursive-rm-rules.js. Black-box: spawns the real hook.
  *
  * Run: node --test hooks/bash-launch-guard.test.js
  */
@@ -56,8 +56,6 @@ function run(cmd, { extra = {}, env = {}, repo } = {}) {
   // An ambient knob must not leak in: only the `env` argument may set it.
   const baseEnv = { ...process.env };
   delete baseEnv.AUTOPILOT_BASH_GUARD_RMVAR_MODE;
-  delete baseEnv.AUTOPILOT_BASH_GUARD_SUBAGENT_RM_MODE;
-  delete baseEnv.AUTOPILOT_BASH_GUARD_SHARED_RM_MODE;
   delete baseEnv.AUTOPILOT_BASH_GUARD_RM_WRAPPED_MODE;
   delete baseEnv.AUTOPILOT_BASH_GUARD_SECRET_MODE;
   delete baseEnv.AUTOPILOT_CONFIG_FILE;
@@ -201,18 +199,18 @@ test('oversized input: an active blocking rule still runs', () => {
 // Cost bound: the hook runs on every Bash call, so crafted unclosed `[a` / `a=(` runs must stay linear.
 for (const [name, unit] of [['[a', '[a'], ['a=(', 'a=('], ['"((', '"(('], ['((', '(('], ['<(', '<('], ['>', '>']]) {
   test(`rm-var preprocessing grows linearly on ${name} runs: 16x the input costs < 64x the time (load-proof)`, () => {
-    const { detectRecursiveRmVar } = require('../scripts/lib/bash-launch-rules.js');
+    const { detectRecursiveRm } = require('../scripts/lib/recursive-rm-rules.js');
     for (const prefix of ['echo rm -rf $D ', 'echo rm -rf $D ls ']) {
-      const ratio = growthRatio((c) => detectRecursiveRmVar(c), (k) => `${prefix}${unit.repeat(k)}`, 1500);
+      const ratio = growthRatio((c) => detectRecursiveRm(c), (k) => `${prefix}${unit.repeat(k)}`, 1500);
       assert.ok(ratio < GROWTH_CEILING, `${prefix.trim()} ${name}: grew ${ratio.toFixed(1)}x for 16x input`);
     }
   });
   slowTest(`rm-var preprocessing stays fast on 25000 x ${name}`, () => {
-    const { detectRecursiveRmVar } = require('../scripts/lib/bash-launch-rules.js');
+    const { detectRecursiveRm } = require('../scripts/lib/recursive-rm-rules.js');
     for (const prefix of ['echo rm -rf $D ', 'echo rm -rf $D ls ']) {
       const cmd = `${prefix}${unit.repeat(25000)}`;
       const t0 = process.hrtime.bigint();
-      detectRecursiveRmVar(cmd);
+      detectRecursiveRm(cmd);
       const ms = Number(process.hrtime.bigint() - t0) / 1e6;
       assert.ok(ms < 150, `${ms} ms for ${cmd.slice(0, 12)}`);
     }
@@ -265,11 +263,7 @@ for (const cmd of RMVAR_DENY) {
   test(`rule5 denies: ${JSON.stringify(cmd)}`, () => {
     const r = run(cmd);
     assert.strictEqual(r.deny, true, r.reason);
-    assert.match(r.reason, /rm-var-target/);
-    assert.doesNotMatch(r.reason, /trash/i);
-    assert.doesNotMatch(r.reason, /mv /);
-    assert.match(r.reason, /literal path/);
-    assert.match(r.reason, /cargo clean/);
+    assert.match(r.reason, /rm-(?:var-target|wrapped)/);
   });
 }
 
@@ -398,7 +392,7 @@ for (const cmd of RM_PARSE_DENY) {
   test(`rm-parse denies: ${JSON.stringify(cmd)}`, () => {
     const r = run(cmd);
     assert.strictEqual(r.deny, true, r.reason);
-    assert.match(r.reason, /rm-var-target/);
+    assert.match(r.reason, /rm-(?:var-target|wrapped)/);
   });
 }
 
@@ -457,397 +451,17 @@ test('rule5 knob: off passes, warn advises without denying, garbage stays deny',
   assert.strictEqual(run('rm -rf "$D"', { env: { AUTOPILOT_BASH_GUARD_RMVAR_MODE: 'bogus' } }).deny, true);
 });
 
-test('rule5 fails open (no throw) on deeply nested quote/substitution input', () => {
-  const { detectRecursiveRmVar } = require('../scripts/lib/bash-launch-rules.js');
+test('recursive rm never throws on deeply nested quote/substitution input', () => {
+  const { detectRecursiveRm } = require('../scripts/lib/recursive-rm-rules.js');
   for (const unit of ['a=( "$(', 'x="$(', '"`', '"((', "'((", '"<(', '"a=(']) {
-    assert.doesNotThrow(() => detectRecursiveRmVar(`echo rm ${unit.repeat(25000)}`));
+    assert.doesNotThrow(() => detectRecursiveRm(`echo rm ${unit.repeat(25000)}`));
   }
 });
 
-test('rule5 fails open (no throw) on 25000 repeated redirection operators', () => {
-  const { detectRecursiveRmVar } = require('../scripts/lib/bash-launch-rules.js');
+test('recursive rm never throws on 25000 repeated redirection operators', () => {
+  const { detectRecursiveRm } = require('../scripts/lib/recursive-rm-rules.js');
   for (const cmd of [`${'>'.repeat(25000)} rm -rf "$D"`, `echo rm ${'>'.repeat(25000)}`]) {
-    assert.doesNotThrow(() => detectRecursiveRmVar(cmd));
-  }
-});
-
-// ---- Rules 6 & 7: subagent-rm-outside-scratch + rm-shared-dir (PM go 01M747MFS8) ----
-function mkScratchSandbox(sessionId = 'blg') {
-  const tmpRoot = mk('blg-tmproot-');
-  const sandbox = mk('blg-sandbox-');
-  const sessionRoot = path.join(tmpRoot, `claude-${process.getuid()}`, 'proj-slug', sessionId);
-  const scratch = path.join(sessionRoot, 'scratchpad');
-  fs.mkdirSync(scratch, { recursive: true, mode: 0o700 });
-  fs.chmodSync(scratch, 0o700);
-  fs.chmodSync(sandbox, 0o700);
-  return { tmpRoot, sandbox, sessionRoot, scratch };
-}
-
-test('rule6 denies subagent `rm -rf /tmp/rv1` (literal target outside session scratchpad)', () => {
-  const { tmpRoot } = mkScratchSandbox('blg');
-  const r = run('rm -rf /tmp/rv1', {
-    extra: { agent_id: 'sub-1', agent_type: 'general-purpose' },
-    env: { CLAUDE_CODE_TMPDIR: tmpRoot },
-  });
-  assert.strictEqual(r.deny, true, r.reason);
-  assert.match(r.reason, /subagent-rm-outside-scratch/);
-  assert.match(r.reason, /AUTOPILOT_BASH_GUARD_SUBAGENT_RM_MODE/);
-});
-
-test('rule6 denies subagent recursive rm across flags, wrappers, cwd resolution, ~ and eval/heredoc', () => {
-  const { tmpRoot, sandbox } = mkScratchSandbox('blg');
-  const outDir = path.join(sandbox, 'rv1');
-  fs.mkdirSync(outDir);
-  fs.chmodSync(outDir, 0o700);
-  for (const cmd of [
-    `rm -rf ${outDir}`,
-    `rm -r ${outDir}`,
-    `rm -R ${outDir}`,
-    `rm -fr -- ${outDir}`,
-    `rm --recursive ${outDir}`,
-    `> ${sandbox}/out.log rm -rf ${outDir}`,
-    `a[1]=x rm -rf ${outDir}`,
-    `sudo rm -rf ${outDir}`,
-    `/bin/rm -rf ${outDir}`,
-    `command rm -rf ${outDir}`,
-    'rm -rf ./rel-outside',
-    'rm -rf ~/outside-home-target',
-    `cd ${sandbox} && rm -rf rv1`,
-    `bash -c 'rm -rf ${outDir}'`,
-    `eval "rm -rf ${outDir}"`,
-    `bash <<'EOF'\nrm -rf ${outDir}\nEOF`,
-  ]) {
-    const r = run(cmd, {
-      extra: { agent_id: 'sub-1', cwd: sandbox },
-      env: { CLAUDE_CODE_TMPDIR: tmpRoot },
-    });
-    assert.strictEqual(r.deny, true, `expected deny for ${cmd}: got ${JSON.stringify(r)}`);
-    assert.match(r.reason, /subagent-rm-outside-scratch/);
-  }
-});
-
-test('rule6 allows subagent `rm -rf <scratch>/x` (CLAUDE_CODE_TMPDIR and TMPDIR fallback)', () => {
-  const { tmpRoot, scratch } = mkScratchSandbox('blg');
-  const target = path.join(scratch, 'x');
-  fs.mkdirSync(target);
-  fs.chmodSync(target, 0o700);
-  for (const env of [
-    { CLAUDE_CODE_TMPDIR: tmpRoot },
-    { TMPDIR: tmpRoot },
-  ]) {
-    const r = run(`rm -rf ${target}`, { extra: { agent_id: 'sub-1' }, env });
-    assert.strictEqual(r.deny, false, r.reason);
-    assert.doesNotMatch(r.ctx, /subagent-rm-outside-scratch|rm-shared-dir/);
-  }
-  // Relative target after `cd <scratch>` also resolves inside scratchpad.
-  const rel = run(`cd ${scratch} && rm -rf x`, {
-    extra: { agent_id: 'sub-1' },
-    env: { CLAUDE_CODE_TMPDIR: tmpRoot },
-  });
-  assert.strictEqual(rel.deny, false, rel.reason);
-});
-
-test('rule6 phantom cd: a cd that does not run in the shell of the later rm never commits a cwd', () => {
-  const { tmpRoot, sandbox, scratch } = mkScratchSandbox('blg');
-  for (const cmd of [
-    `cd ${scratch} & rm -rf rv1`,
-    `cd ${scratch} | rm -rf rv1`,
-    `false && cd ${scratch}; rm -rf rv1`,
-    `false || cd ${scratch}; rm -rf rv1`,
-    `false && cd ${scratch}\nrm -rf rv1`,
-  ]) {
-    const r = run(cmd, {
-      extra: { agent_id: 'sub-1', cwd: sandbox },
-      env: { CLAUDE_CODE_TMPDIR: tmpRoot },
-    });
-    assert.strictEqual(r.deny, true, `expected deny for ${JSON.stringify(cmd)}: got ${JSON.stringify(r)}`);
-    assert.match(r.reason, /subagent-rm-outside-scratch/);
-  }
-  // Same-shell cd stays honoured, also when the rm is in the same backgrounded list.
-  for (const cmd of [`cd ${scratch} && rm -rf x`, `cd ${scratch}; rm -rf x`, `cd ${scratch} && rm -rf x &`]) {
-    const ok = run(cmd, {
-      extra: { agent_id: 'sub-1', cwd: sandbox },
-      env: { CLAUDE_CODE_TMPDIR: tmpRoot },
-    });
-    assert.strictEqual(ok.deny, false, `expected allow for ${JSON.stringify(cmd)}: ${ok.reason}`);
-  }
-});
-
-test('rule6 conditional cd: the cwd after a cd behind &&/|| is unknown at once, inside the same list', () => {
-  const { tmpRoot, sandbox, scratch } = mkScratchSandbox('blg');
-  const sub = (cwd) => ({ extra: { agent_id: 'sub-1', cwd }, env: { CLAUDE_CODE_TMPDIR: tmpRoot } });
-  for (const cmd of [
-    `false && cd ${scratch} || rm -rf rv1`,
-    `false && cd ${scratch} && rm -rf rv1`,
-    `true && cd ${scratch} && rm -rf rv1`,
-    `false || cd ${scratch} && rm -rf rv1`,
-    // the rm behind `||` only runs when the cd FAILED, so it runs in the payload cwd (outside)
-    `cd ${scratch} || rm -rf x`,
-    `cd ${scratch} && ls || rm -rf x`,
-    `cd ${scratch} || true && rm -rf x`,
-  ]) {
-    const r = run(cmd, sub(sandbox));
-    assert.strictEqual(r.deny, true, `expected deny for ${JSON.stringify(cmd)}: got ${JSON.stringify(r)}`);
-    assert.match(r.reason, /subagent-rm-outside-scratch/);
-  }
-  // the cd is unconditional at the list start; only the rm sits behind &&: stays allowed
-  for (const cmd of [`cd ${scratch} && rm -rf x`, `cd ${scratch} && ls && rm -rf x`]) {
-    const ok = run(cmd, sub(sandbox));
-    assert.strictEqual(ok.deny, false, `expected allow for ${JSON.stringify(cmd)}: ${ok.reason}`);
-  }
-});
-
-test('rule6 `||` after a cd: a cd earlier in the list makes the cwd unknown, so a relative target is denied (fail-closed)', () => {
-  const { tmpRoot, scratch } = mkScratchSandbox('blg');
-  const sub = (cwd) => ({ extra: { agent_id: 'sub-1', cwd }, env: { CLAUDE_CODE_TMPDIR: tmpRoot } });
-  // was allowed when the payload cwd was inside the scratchpad; a cd precedes the `||` now, so the cwd is null and it denies
-  const r = run(`cd ${scratch} || rm -rf x`, sub(scratch));
-  assert.strictEqual(r.deny, true, `expected deny: ${JSON.stringify(r)}`);
-  assert.match(r.reason, /subagent-rm-outside-scratch/);
-  // no cd before the `||`: the list-start cwd (inside the scratchpad) still applies
-  const ok = run(`false || rm -rf x`, sub(scratch));
-  assert.strictEqual(ok.deny, false, `expected allow: ${ok.reason}`);
-});
-
-test('rule6 post-`||` segment: a cd earlier in the list (or in the parent list of a subshell) never leaves the list-start cwd in force', () => {
-  const { tmpRoot, sandbox, scratch } = mkScratchSandbox('blg');
-  const sub = (cwd) => ({ extra: { agent_id: 'sub-1', cwd }, env: { CLAUDE_CODE_TMPDIR: tmpRoot } });
-  for (const cmd of [
-    `cd ${scratch}; cd /tmp && false || rm -rf rv1`,
-    `false || cd /tmp && rm -rf rv1`,
-    `cd ${scratch} || (rm -rf rv1)`,
-    `cd ${scratch} && true || rm -rf rv1`,
-  ]) {
-    const r = run(cmd, sub(sandbox));
-    assert.strictEqual(r.deny, true, `expected deny for ${JSON.stringify(cmd)}: got ${JSON.stringify(r)}`);
-    assert.match(r.reason, /subagent-rm-outside-scratch/);
-  }
-  // rule 7: with a cd earlier in the list the cwd is null, so the list-start dir is not stat'ed (no false "safe")
-  const grp = path.join(sandbox, 'shared-0775');
-  fs.mkdirSync(grp);
-  fs.chmodSync(grp, 0o775);
-  const w = run(`cd ${grp} && false || rm -rf .`, { env: { CLAUDE_CODE_TMPDIR: tmpRoot }, extra: { cwd: grp } });
-  assert.strictEqual(w.deny, false);
-  assert.doesNotMatch(w.ctx, /rm-shared-dir/);
-});
-
-test('rule6 subshell inherits the cwd only after the parent list boundary has been applied', () => {
-  const { tmpRoot, sandbox, scratch } = mkScratchSandbox('blg');
-  const sub = (cwd) => ({ extra: { agent_id: 'sub-1', cwd }, env: { CLAUDE_CODE_TMPDIR: tmpRoot } });
-  for (const cmd of [
-    `cd ${scratch} & (rm -rf rv1)`,
-    `false && cd ${scratch}; (rm -rf rv1)`,
-    `false || cd ${scratch}\n(rm -rf rv1)`,
-  ]) {
-    const r = run(cmd, sub(sandbox));
-    assert.strictEqual(r.deny, true, `expected deny for ${JSON.stringify(cmd)}: got ${JSON.stringify(r)}`);
-    assert.match(r.reason, /subagent-rm-outside-scratch/);
-  }
-  for (const cmd of [`cd ${scratch} && (rm -rf x)`, `cd ${scratch}; (rm -rf x)`, `(cd ${scratch} && rm -rf x)`]) {
-    const ok = run(cmd, sub(sandbox));
-    assert.strictEqual(ok.deny, false, `expected allow for ${JSON.stringify(cmd)}: ${ok.reason}`);
-  }
-});
-
-test('heredoc runner detection: a shell word inside quotes or $( ) does not run the heredoc', () => {
-  const { tmpRoot, sandbox } = mkScratchSandbox('blg');
-  for (const intro of [`echo "v $(bash --version)" <<'EOF'`, `echo 'x; bash' <<'EOF'`, `echo "a | bash" <<'EOF'`]) {
-    const sh = run(`${intro}\nrm -rf /tmp/rv1\nEOF`, { extra: { agent_id: 'sub-1', cwd: sandbox }, env: { CLAUDE_CODE_TMPDIR: tmpRoot } });
-    assert.strictEqual(sh.deny, false, `data heredoc must not deny (${intro}): ${sh.reason}`);
-    const main = run(`${intro}\nrm -rf "$TMPDIR/build"\nEOF`);
-    assert.strictEqual(main.deny, false, `data heredoc must not deny rule 5 (${intro}): ${main.reason}`);
-  }
-  // a real runner still counts
-  for (const intro of [`bash <<'EOF'`, `echo hi; bash <<'EOF'`, `true && sudo bash <<'EOF'`, `(bash <<'EOF'`]) {
-    const r = run(`${intro}\nrm -rf /tmp/rv1\nEOF`, { extra: { agent_id: 'sub-1', cwd: sandbox }, env: { CLAUDE_CODE_TMPDIR: tmpRoot } });
-    assert.strictEqual(r.deny, true, `runner heredoc must deny (${intro}): ${JSON.stringify(r)}`);
-  }
-  const piped = run(`cat <<'EOF' | bash\nrm -rf /tmp/rv1\nEOF`, { extra: { agent_id: 'sub-1', cwd: sandbox }, env: { CLAUDE_CODE_TMPDIR: tmpRoot } });
-  assert.strictEqual(piped.deny, true, JSON.stringify(piped));
-});
-
-test('rule6 tilde-user / ~+ / ~- targets are outside the scratchpad', () => {
-  const { tmpRoot, scratch } = mkScratchSandbox('blg');
-  for (const target of ['~other/dir', '~+/../../outside', '~-/x', '~root']) {
-    const r = run(`rm -rf ${target}`, { extra: { agent_id: 'sub-1', cwd: scratch }, env: { CLAUDE_CODE_TMPDIR: tmpRoot } });
-    assert.strictEqual(r.deny, true, `expected deny for ${target}: ${JSON.stringify(r)}`);
-    assert.match(r.reason, /subagent-rm-outside-scratch/);
-  }
-  // quoted tilde is a literal name inside the scratchpad
-  const ok = run(`rm -rf '~other'`, { extra: { agent_id: 'sub-1', cwd: scratch }, env: { CLAUDE_CODE_TMPDIR: tmpRoot } });
-  assert.strictEqual(ok.deny, false, ok.reason);
-});
-
-test('rule6 heredoc script runs in the cwd of the segment that runs it, not the payload cwd', () => {
-  const { tmpRoot, sandbox, scratch } = mkScratchSandbox('blg');
-  // payload cwd is the scratchpad, but a preceding `cd` moves the heredoc shell outside it: deny
-  const outside = run(`cd ${sandbox} && bash <<'EOF'\nrm -rf rv1\nEOF`, {
-    extra: { agent_id: 'sub-1', cwd: scratch },
-    env: { CLAUDE_CODE_TMPDIR: tmpRoot },
-  });
-  assert.strictEqual(outside.deny, true, JSON.stringify(outside));
-  assert.match(outside.reason, /subagent-rm-outside-scratch/);
-  // payload cwd is outside, a preceding `cd` moves the heredoc shell into the scratchpad: rule 6 allows
-  // (isolate rule 6 cwd tracking from rule 9's heredoc-rm deny; rule 9 tests the default deny on this shape)
-  const inside = run(`cd ${scratch} && bash <<'EOF'\nrm -rf x\nEOF`, {
-    extra: { agent_id: 'sub-1', cwd: sandbox },
-    env: { CLAUDE_CODE_TMPDIR: tmpRoot, AUTOPILOT_BASH_GUARD_RM_WRAPPED_MODE: 'off' },
-  });
-  assert.strictEqual(inside.deny, false, inside.reason);
-});
-
-test('rule6 denies subagent targeting another session scratchpad, wrong uid dir, or session root itself', () => {
-  const { tmpRoot, sessionRoot } = mkScratchSandbox('blg');
-  const otherSession = path.join(tmpRoot, `claude-${process.getuid()}`, 'proj-slug', 'other-sid', 'scratchpad', 'x');
-  const otherUid = path.join(tmpRoot, `claude-${process.getuid() + 1}`, 'proj-slug', 'blg', 'scratchpad', 'x');
-  for (const bad of [otherSession, otherUid, sessionRoot]) {
-    const r = run(`rm -rf ${bad}`, {
-      extra: { agent_id: 'sub-1' },
-      env: { CLAUDE_CODE_TMPDIR: tmpRoot },
-    });
-    assert.strictEqual(r.deny, true, `expected deny for ${bad}`);
-    assert.match(r.reason, /subagent-rm-outside-scratch/);
-  }
-});
-
-test('rule6 allows main session (no agent_id, or empty agent_id) on a non-shared tmp dir owned by us', () => {
-  const { tmpRoot, sandbox } = mkScratchSandbox('blg');
-  const ownDir = path.join(sandbox, 'rv1');
-  fs.mkdirSync(ownDir);
-  fs.chmodSync(ownDir, 0o700);
-  assert.strictEqual(fs.statSync(ownDir).mode & 0o777, 0o700);
-
-  const main = run(`rm -rf ${ownDir}`, { env: { CLAUDE_CODE_TMPDIR: tmpRoot } });
-  assert.strictEqual(main.deny, false, main.reason);
-  assert.strictEqual(main.ctx, '');
-
-  const emptyAgent = run(`rm -rf ${ownDir}`, {
-    extra: { agent_id: '' },
-    env: { CLAUDE_CODE_TMPDIR: tmpRoot },
-  });
-  assert.strictEqual(emptyAgent.deny, false, emptyAgent.reason);
-  assert.strictEqual(emptyAgent.ctx, '');
-});
-
-test('rule6 allows subagent non-recursive rm and quoted/heredoc data', () => {
-  const { tmpRoot, sandbox } = mkScratchSandbox('blg');
-  const f = path.join(sandbox, 'file.txt');
-  fs.writeFileSync(f, 'x');
-  for (const cmd of [
-    `rm -f ${f}`,
-    'echo "rm -rf /tmp/rv1"',
-    "cat <<'EOF'\nrm -rf /tmp/rv1\nEOF",
-  ]) {
-    const r = run(cmd, { extra: { agent_id: 'sub-1' }, env: { CLAUDE_CODE_TMPDIR: tmpRoot } });
-    assert.strictEqual(r.deny, false, r.reason);
-    assert.doesNotMatch(r.ctx, /subagent-rm-outside-scratch/);
-  }
-});
-
-test('rule6 knob: warn -> warn not deny, off -> allow, garbage -> deny, config.json honored', () => {
-  const { tmpRoot } = mkScratchSandbox('blg');
-  const warn = run('rm -rf /tmp/rv1', {
-    extra: { agent_id: 'sub-1' },
-    env: { CLAUDE_CODE_TMPDIR: tmpRoot, AUTOPILOT_BASH_GUARD_SUBAGENT_RM_MODE: 'warn' },
-  });
-  assert.strictEqual(warn.deny, false);
-  assert.match(warn.ctx, /subagent-rm-outside-scratch/);
-
-  const off = run('rm -rf /tmp/rv1', {
-    extra: { agent_id: 'sub-1' },
-    env: { CLAUDE_CODE_TMPDIR: tmpRoot, AUTOPILOT_BASH_GUARD_SUBAGENT_RM_MODE: 'off' },
-  });
-  assert.strictEqual(off.deny, false);
-  assert.doesNotMatch(off.ctx, /subagent-rm-outside-scratch/);
-
-  const bogus = run('rm -rf /tmp/rv1', {
-    extra: { agent_id: 'sub-1' },
-    env: { CLAUDE_CODE_TMPDIR: tmpRoot, AUTOPILOT_BASH_GUARD_SUBAGENT_RM_MODE: 'bogus' },
-  });
-  assert.strictEqual(bogus.deny, true);
-
-  // config.json knob: subagent_rm = warn and off
-  const cfgHome = mk('blg-cfg-sr-');
-  const cfgFile = path.join(cfgHome, 'config.json');
-  fs.writeFileSync(cfgFile, JSON.stringify({ depth0_delegate_gate: { subagent_rm: 'warn' } }));
-  const cfgWarn = run('rm -rf /tmp/rv1', {
-    extra: { agent_id: 'sub-1' },
-    env: { CLAUDE_CODE_TMPDIR: tmpRoot, AUTOPILOT_CONFIG_FILE: cfgFile },
-  });
-  assert.strictEqual(cfgWarn.deny, false);
-  assert.match(cfgWarn.ctx, /subagent-rm-outside-scratch/);
-
-  fs.writeFileSync(cfgFile, JSON.stringify({ depth0_delegate_gate: { subagent_rm: 'off' } }));
-  const cfgOff = run('rm -rf /tmp/rv1', {
-    extra: { agent_id: 'sub-1' },
-    env: { CLAUDE_CODE_TMPDIR: tmpRoot, AUTOPILOT_CONFIG_FILE: cfgFile },
-  });
-  assert.strictEqual(cfgOff.deny, false);
-  assert.doesNotMatch(cfgOff.ctx, /subagent-rm-outside-scratch/);
-});
-
-test('rule6 symlink escape: trailing slash or descendant through symlink to outside dir is denied; bare symlink leaf passes', () => {
-  const { tmpRoot, sandbox, scratch } = mkScratchSandbox('blg');
-  const outside = path.join(sandbox, 'outside-real');
-  fs.mkdirSync(path.join(outside, 'child'), { recursive: true });
-  const link = path.join(scratch, 'esc');
-  fs.symlinkSync(outside, link);
-
-  const slash = run(`rm -rf ${link}/`, { extra: { agent_id: 'sub-1' }, env: { CLAUDE_CODE_TMPDIR: tmpRoot } });
-  assert.strictEqual(slash.deny, true, slash.reason);
-  assert.match(slash.reason, /subagent-rm-outside-scratch/);
-
-  const desc = run(`rm -rf ${link}/child`, { extra: { agent_id: 'sub-1' }, env: { CLAUDE_CODE_TMPDIR: tmpRoot } });
-  assert.strictEqual(desc.deny, true, desc.reason);
-
-  const bare = run(`rm -rf ${link}`, { extra: { agent_id: 'sub-1' }, env: { CLAUDE_CODE_TMPDIR: tmpRoot } });
-  assert.strictEqual(bare.deny, false, bare.reason);
-});
-
-test('rule7 warns on chmod 0775 (group-writable) and 0777 (world-writable) dir in main session; chmod 0700/0755 own dir has no warn', () => {
-  const { tmpRoot, sandbox } = mkScratchSandbox('blg');
-  const grpDir = path.join(sandbox, 'shared-0775');
-  fs.mkdirSync(grpDir);
-  fs.chmodSync(grpDir, 0o775);
-  assert.strictEqual(fs.statSync(grpDir).mode & 0o777, 0o775);
-
-  const w1 = run(`rm -rf ${grpDir}`, { env: { CLAUDE_CODE_TMPDIR: tmpRoot } });
-  assert.strictEqual(w1.deny, false);
-  assert.match(w1.ctx, /rm-shared-dir/);
-  assert.match(w1.ctx, /group-writable \(mode 0775\)/);
-
-  const worldDir = path.join(sandbox, 'shared-0777');
-  fs.mkdirSync(worldDir);
-  fs.chmodSync(worldDir, 0o777);
-  const w2 = run(`rm -rf ${worldDir}`, { env: { CLAUDE_CODE_TMPDIR: tmpRoot } });
-  assert.strictEqual(w2.deny, false);
-  assert.match(w2.ctx, /rm-shared-dir/);
-  assert.match(w2.ctx, /world-writable \(mode 0777\)/);
-
-  const own700 = path.join(sandbox, 'own-0700');
-  fs.mkdirSync(own700);
-  fs.chmodSync(own700, 0o700);
-  const ok700 = run(`rm -rf ${own700}`, { env: { CLAUDE_CODE_TMPDIR: tmpRoot } });
-  assert.strictEqual(ok700.deny, false);
-  assert.doesNotMatch(ok700.ctx, /rm-shared-dir/);
-
-  const own755 = path.join(sandbox, 'own-0755');
-  fs.mkdirSync(own755);
-  fs.chmodSync(own755, 0o755);
-  const ok755 = run(`rm -rf ${own755}`, { env: { CLAUDE_CODE_TMPDIR: tmpRoot } });
-  assert.strictEqual(ok755.deny, false);
-  assert.doesNotMatch(ok755.ctx, /rm-shared-dir/);
-});
-
-test('rule7 detects rm after a leading redirect or subscripted assignment', () => {
-  const { tmpRoot, sandbox } = mkScratchSandbox('blg');
-  const grpDir = path.join(sandbox, 'shared-rmredir');
-  fs.mkdirSync(grpDir);
-  fs.chmodSync(grpDir, 0o775);
-  for (const cmd of [`> ${sandbox}/out.log rm -rf ${grpDir}`, `a[1]=x rm -rf ${grpDir}`]) {
-    const r = run(cmd, { env: { CLAUDE_CODE_TMPDIR: tmpRoot } });
-    assert.strictEqual(r.deny, false, r.reason);
-    assert.match(r.ctx, /rm-shared-dir/);
+    assert.doesNotThrow(() => detectRecursiveRm(cmd));
   }
 });
 
@@ -915,176 +529,6 @@ test('守門修正: mask coverage, relative mask paths, and awk/sed clusters', (
     'awk -f .env readme',
   ];
   for (const cmd of deny) assert.strictEqual(run(cmd).deny, true, cmd);
-});
-
-test('守門修正: scratchpad_dir is the only allow, and a shared pad under the same tmp root stays denied', () => {
-  const uid = process.getuid();
-  const tmpRoot = mk('blg-padroot-');
-  const pad = path.join(tmpRoot, `claude-${uid}`, 'proj', 'blg', 'scratchpad');
-  fs.mkdirSync(pad, { recursive: true });
-  fs.chmodSync(pad, 0o700);
-  const target = path.join(pad, 'note');
-  fs.writeFileSync(target, 'x');
-  const env = { CLAUDE_CODE_TMPDIR: tmpRoot };
-  const sub = { agent_id: 'sub-1', scratchpad_dir: pad };
-  assert.strictEqual(run(`rm -rf ${target}`, { extra: sub, env }).deny, false);
-  fs.chmodSync(pad, 0o777);
-  assert.strictEqual(run(`rm -rf ${target}`, { extra: sub, env }).deny, true);
-  fs.chmodSync(pad, 0o700);
-  const other = path.join(tmpRoot, `claude-${uid}`, 'proj', 'blg', 'scratchpad-other');
-  fs.mkdirSync(other, { recursive: true });
-  const elsewhere = path.join(other, 'note');
-  fs.writeFileSync(elsewhere, 'x');
-  assert.strictEqual(run(`rm -rf ${elsewhere}`, { extra: sub, env }).deny, true);
-  assert.strictEqual(run(`rm -rf ${target}`, { extra: { agent_id: 'sub-1' }, env }).deny, false);
-});
-
-test('rule6 allows a literal path inside a validated scratchpad_dir and denies the lookalikes', () => {
-  const uid = process.getuid();
-  const root = mk('blg-padfield-');
-  const pad = path.join(root, `claude-${uid}`, 'proj', 'blg', 'scratchpad');
-  fs.mkdirSync(pad, { recursive: true, mode: 0o700 });
-  fs.chmodSync(pad, 0o700);
-  const target = path.join(pad, 'note');
-  fs.writeFileSync(target, 'x');
-  const sub = { agent_id: 'sub-1', scratchpad_dir: pad };
-  const outsideTmp = { CLAUDE_CODE_TMPDIR: mk('blg-other-tmp-') };
-  const allow = run(`rm -rf ${target}`, { extra: sub, env: outsideTmp });
-  assert.strictEqual(allow.deny, false, allow.reason);
-  const allow2 = run(`rm -rf ${path.join(pad, 'nested', 'x')}`, { extra: sub, env: outsideTmp });
-  assert.strictEqual(allow2.deny, false, allow2.reason);
-  const other = path.join(root, `claude-${uid}`, 'proj', 'other-sid', 'scratchpad', 'x');
-  fs.mkdirSync(path.dirname(other), { recursive: true });
-  for (const cmd of [
-    `rm -rf ${other}`,
-    `rm -rf ${pad}/../blg/scratchpad/note`,
-    `rm -rf $PAD/note`,
-    `rm -rf ${pad}/*`,
-    `rm -rf ${pad}`,
-  ]) {
-    const r = run(cmd, { extra: sub, env: outsideTmp });
-    assert.strictEqual(r.deny, true, `expected deny for ${cmd}: ${r.reason}`);
-  }
-  const link = path.join(pad, 'esc');
-  const out = path.join(root, 'outside');
-  fs.mkdirSync(out);
-  fs.symlinkSync(out, link);
-  const jumped = run(`rm -rf ${link}/child`, { extra: sub, env: outsideTmp });
-  assert.strictEqual(jumped.deny, true, jumped.reason);
-  const noField = run(`rm -rf ${target}`, { extra: { agent_id: 'sub-1' }, env: outsideTmp });
-  assert.strictEqual(noField.deny, true, noField.reason);
-  fs.chmodSync(pad, 0o775);
-  const wide = run(`rm -rf ${target}`, { extra: sub, env: outsideTmp });
-  assert.strictEqual(wide.deny, true, wide.reason);
-  fs.chmodSync(pad, 0o700);
-});
-
-test('rule7 precedence & scratchpad exemption: subagent + shared dir outside scratch -> deny (rule 6 wins); shared dir inside scratch -> exempt', () => {
-  const { tmpRoot, sandbox, scratch } = mkScratchSandbox('blg');
-  const outsideShared = path.join(sandbox, 'shared-outside');
-  fs.mkdirSync(outsideShared);
-  fs.chmodSync(outsideShared, 0o775);
-
-  const subOut = run(`rm -rf ${outsideShared}`, {
-    extra: { agent_id: 'sub-1' },
-    env: { CLAUDE_CODE_TMPDIR: tmpRoot },
-  });
-  assert.strictEqual(subOut.deny, true, subOut.reason);
-  assert.match(subOut.reason, /subagent-rm-outside-scratch/);
-
-  const insideShared = path.join(scratch, 'shared-inside');
-  fs.mkdirSync(insideShared);
-  fs.chmodSync(insideShared, 0o775);
-  for (const extra of [{}, { agent_id: 'sub-1' }]) {
-    const r = run(`rm -rf ${insideShared}`, { extra, env: { CLAUDE_CODE_TMPDIR: tmpRoot } });
-    assert.strictEqual(r.deny, false, r.reason);
-    assert.doesNotMatch(r.ctx, /rm-shared-dir|subagent-rm-outside-scratch/);
-  }
-});
-
-test('rule7 knob: deny blocks, off silences, garbage falls back to warn, config.json honored', () => {
-  const { tmpRoot, sandbox } = mkScratchSandbox('blg');
-  const grpDir = path.join(sandbox, 'shared-knob');
-  fs.mkdirSync(grpDir);
-  fs.chmodSync(grpDir, 0o775);
-
-  const denied = run(`rm -rf ${grpDir}`, {
-    env: { CLAUDE_CODE_TMPDIR: tmpRoot, AUTOPILOT_BASH_GUARD_SHARED_RM_MODE: 'deny' },
-  });
-  assert.strictEqual(denied.deny, true);
-  assert.match(denied.reason, /rm-shared-dir/);
-
-  const off = run(`rm -rf ${grpDir}`, {
-    env: { CLAUDE_CODE_TMPDIR: tmpRoot, AUTOPILOT_BASH_GUARD_SHARED_RM_MODE: 'off' },
-  });
-  assert.strictEqual(off.deny, false);
-  assert.doesNotMatch(off.ctx, /rm-shared-dir/);
-
-  const bogus = run(`rm -rf ${grpDir}`, {
-    env: { CLAUDE_CODE_TMPDIR: tmpRoot, AUTOPILOT_BASH_GUARD_SHARED_RM_MODE: 'bogus' },
-  });
-  assert.strictEqual(bogus.deny, false);
-  assert.match(bogus.ctx, /rm-shared-dir/);
-
-  const cfgHome = mk('blg-cfg-sh-');
-  const cfgFile = path.join(cfgHome, 'config.json');
-  fs.writeFileSync(cfgFile, JSON.stringify({ depth0_delegate_gate: { shared_rm: 'deny' } }));
-  const cfgDeny = run(`rm -rf ${grpDir}`, {
-    env: { CLAUDE_CODE_TMPDIR: tmpRoot, AUTOPILOT_CONFIG_FILE: cfgFile },
-  });
-  assert.strictEqual(cfgDeny.deny, true);
-  assert.match(cfgDeny.reason, /rm-shared-dir/);
-});
-
-test('rules 6 & 7 unexpanded glob targets: rule 6 judges literal parent dir; rule 7 skips globs', () => {
-  const { tmpRoot, sandbox, scratch } = mkScratchSandbox('blg');
-  const grpDir = path.join(sandbox, 'glob-shared');
-  fs.mkdirSync(grpDir);
-  fs.chmodSync(grpDir, 0o775);
-
-  // Rule 6: outside glob parent -> deny; scratchpad glob parent -> allow; climb `..` after glob -> deny.
-  assert.strictEqual(run(`rm -rf ${grpDir}/*`, {
-    extra: { agent_id: 'sub-1' },
-    env: { CLAUDE_CODE_TMPDIR: tmpRoot },
-  }).deny, true);
-  assert.strictEqual(run(`rm -rf ${scratch}/*`, {
-    extra: { agent_id: 'sub-1' },
-    env: { CLAUDE_CODE_TMPDIR: tmpRoot },
-  }).deny, false);
-  assert.strictEqual(run(`rm -rf ${scratch}/*/../../outside`, {
-    extra: { agent_id: 'sub-1' },
-    env: { CLAUDE_CODE_TMPDIR: tmpRoot },
-  }).deny, true);
-
-  // Rule 7: main session with unexpanded glob skips rule 7 (no warn).
-  const mainGlob = run(`rm -rf ${grpDir}/*`, { env: { CLAUDE_CODE_TMPDIR: tmpRoot } });
-  assert.strictEqual(mainGlob.deny, false);
-  assert.doesNotMatch(mainGlob.ctx, /rm-shared-dir/);
-});
-
-test('rule7 detects foreign owner uid even when directory mode is 0700', () => {
-  const { detectRmSharedDir } = require('../scripts/lib/bash-launch-rules.js');
-  const { tmpRoot, sandbox } = mkScratchSandbox('blg');
-  const foreignDir = path.join(sandbox, 'foreign-0700');
-  fs.mkdirSync(foreignDir);
-  fs.chmodSync(foreignDir, 0o700);
-  const hit = detectRmSharedDir(`rm -rf ${foreignDir}`, {
-    sessionId: 'blg',
-    cwd: sandbox,
-    env: { CLAUDE_CODE_TMPDIR: tmpRoot },
-    uid: process.getuid() + 1,
-  });
-  assert.ok(hit, 'expected rm-shared-dir hit on uid mismatch');
-  assert.strictEqual(hit.rule, 'rm-shared-dir');
-  assert.match(hit.why, /owned by uid/);
-});
-
-test('rules 6 & 7 fail open (no throw) on deeply nested quote/substitution input', () => {
-  const { detectSubagentRmOutsideScratch, detectRmSharedDir } = require('../scripts/lib/bash-launch-rules.js');
-  for (const unit of ['a=( "$(', 'x="$(', '"`', '"((', "'((", '"<(', '"a=(']) {
-    assert.doesNotThrow(() => detectSubagentRmOutsideScratch(`echo rm ${unit.repeat(25000)}`, { agentId: 's1', sessionId: 'blg' }));
-    assert.doesNotThrow(() => detectRmSharedDir(`echo rm ${unit.repeat(25000)}`, { sessionId: 'blg' }));
-  }
 });
 
 // Rule 8: never print secrets into a Bash transcript. Commands are hook input only; never executed.
@@ -1429,90 +873,157 @@ for (const cmd of ['systemctl --user cat x', 'systemctl show -p Environment x', 
   });
 }
 
-// ---- Rule 9 (rm-wrapped): deny rm inside sh -c / bash -c / zsh -c, executed heredoc, loop, xargs, or find ----
-const RM_WRAPPED_SHELL_C_DENY = [
-  "sh -c 'rm /abs/scratch/a.txt'",
-  'bash -c "rm -f /abs/scratch/a.txt /abs/scratch/b.txt"',
-  "zsh -c 'rm -f /abs/scratch/a.txt'",
-  "dash -c 'rm /abs/scratch/a.txt'",
-  "/bin/bash -lc 'rm -f /abs/scratch/a.txt'",
-  "bash -euo pipefail -c 'rm -f /abs/scratch/a.txt'",
-  "bash -c $'rm -f /abs/scratch/a.txt\\nrm -f /abs/scratch/b.txt'",
-  'bash -c rm\\ -f\\ /abs/scratch/a.txt',
-  "sudo env FOO=1 bash -c 'rm -f /abs/scratch/a.txt'",
-  "out=$(sh -c 'rm -f /abs/scratch/a.txt')",
-  "printf '%s\\n' /abs/scratch/a.txt | xargs sh -c 'rm -f \"$@\"' _",
-  "find /abs/scratch -type f -exec sh -c 'rm -f \"$@\"' _ {} +",
+// ---- Recursive rm: only a possibly empty path, and the home or root directory (operator ruling 2026-12-25) ----
+const RULE = { empty: /\(rm-var-target\)/, home: /\(rm-home-root\)/, wrapped: /\(rm-wrapped\)/ };
+const RM_DENY = {
+  empty: [
+    'rm -rf $X/*',
+    'rm -rf "${X?}"',
+    'rm -rf "${X:-/tmp/a}"',
+    'rm -rf /tmp/a "$X"',
+    'X= ; rm -rf "$X"/sub',
+    'rm -rf "$HOME/x"',
+    'HOME=/tmp/h cmd && rm -rf "$HOME/x"',
+    'export HOME=/tmp/h; rm -rf "${HOME:?}/x"',
+    'export HOME=/tmp/h; rm -rf ~/x',
+    'rm -rf ~root',
+    'cd "$X" && rm -rf *',
+    // set, but not certainly, or changed afterwards
+    'X=$(mktemp -d); rm -rf "$X"',
+    'X=$(mktemp -d) && echo ok; rm -rf "$X"',
+    'export X=$(mktemp -d) && rm -rf "$X"',
+    'X=$(mktemp -d | head -1) && rm -rf "$X"',
+    'X=$(mktemp -d)/s; rm -rf "$X"',
+    'X=$(mktemp -d) || true; rm -rf "$X"',
+    'X=$(mktemp -d); set -e; rm -rf "$X"',
+    'set -e; X=$(mktemp -d) && true; rm -rf "$X"',
+    'if [ -d a ]; then X=/tmp/a; fi; rm -rf "$X"',
+    '( X=/tmp/a ); rm -rf "$X"',
+    'true || X=/tmp/a; rm -rf "$X"',
+    'f() { X=/tmp/a; }; f; rm -rf "$X"',
+    'cd /tmp && X=/tmp/a; rm -rf "$X"',
+    'X=/tmp/a & rm -rf "$X"',
+    'X=/tmp/a rm -rf "$X"',
+    'X=/tmp/a; X=$(foo); rm -rf "$X"',
+    'X=/tmp/a; read X; rm -rf "$X"',
+    'X=/tmp/a; unset X; rm -rf "$X"',
+    'X=/tmp/a; . ./env.sh; rm -rf "$X"',
+    // unreadable syntax
+    'rm -rf /tmp/a(',
+    'rm -rf *(/)',
+  ],
+  home: [
+    'rm -rf ~', 'rm -rf ~/', 'rm -rf ~/*', 'rm -rf $HOME', 'rm -rf "${HOME}"', 'rm -rf "${HOME:?}"',
+    'rm -rf /', 'rm -rf /*', 'rm -rf //', 'rm -rf /.', 'rm -rf /tmp/..', 'rm -r -f -- /', 'sudo rm -rf /', '\\rm -rf /',
+    'rm -rf <HOME>', 'rm -rf <HOME>/x/..', 'rm -rf <HOME>/../<HOMEBASE>', 'rm -rf ~/x/..',
+    'rm -rf /home', 'rm -rf /{home,tmp}', 'rm -rf /proc/self/root/',
+    'cd ~ && rm -rf *', 'cd / && rm -rf ./*', 'cd ~/x && rm -rf ..',
+    'X=~; rm -rf "$X"', 'X=/; rm -rf "${X:?}"', 'X="/tmp/a /"; rm -rf $X',
+    "sh -c 'rm -rf ~'", "bash -c \"sh -c 'rm -rf /'\"", "env -S 'rm -rf /'", "printf '%s\\n' / | xargs rm -rf",
+    'echo a | xargs -I{} rm -rf /{}/..', 'for d in /tmp/a /; do rm -rf "$d"; done', "cat <<'EOF' | sh\nrm -rf ~/\nEOF",
+    "cat > c.sh <<'EOF'\nrm -rf /\nEOF\nbash c.sh", 'sh <<< "rm -rf /"', 'find ~ -delete', 'find / -name x -exec rm -rf {} +',
+    "trap 'rm -rf ~' EXIT",
+  ],
+  wrapped: [
+    "bash -c 'rm -rf \"$X\"'", 'bash -c "rm -rf $X/sub"', "X=/tmp/a; bash -c 'rm -rf \"$X\"'",
+    'cat list | xargs rm -rf', 'for d in a b; do rm -rf "$X/$d"; done', 'while read -r d; do rm -rf "$d"; done < list',
+    "bash <<'EOF'\nrm -rf \"$X\"\nEOF", 'bash <<EOF\nrm -rf $X/sub\nEOF',
+    'find "$X" -exec rm -rf {} \\;', 'find "$X" -name y | xargs rm -rf', 'find "$X" -delete', "find /tmp/a -exec sh -c 'rm -rf \"$X\"' \\;",
+  ],
+};
+const RM_ALLOW = [
+  'X=$(mktemp -d) && rm -rf "$X"', 'X=$(mktemp -d) && cd "$X" && make; rm -rf "${X:?}"', 'set -euo pipefail\nX=$(mktemp -d)\nrm -rf "$X"',
+  'X="$(mktemp -d /tmp/a.XXXXXX)" && echo hi && rm -rf "$X"/sub', 'X=$(mktemp -d) && (rm -rf "$X")',
+  'X=/tmp/a; rm -rf "$X"', 'X=/tmp/a && rm -rf "$X/sub"', 'export X=/tmp/a; rm -rf "$X"', 'X=~/p/build; rm -rf "$X"',
+  'if [ -d a ]; then X=/tmp/a; rm -rf "$X"; fi',
+  'rm -rf "${X:?}"', 'rm -rf "${X:?沒有設定}"', 'rm -rf ${X:?}/sub', 'rm -rf "${X:?}"/*', 'rm -rf "${HOME:?}/x"',
+  'rm -rf /tmp/a', 'rm -rf ~/x', 'rm -rf <HOME>/x/y', 'rm -rf /tmp/a/*', 'rm -rf /tmp/a/../b', 'rm -rf /tmp/{a,b}', 'rm -rf ""',
+  'cd /tmp/a && rm -rf *', 'rm -rf /tmp/a.$$',
+  "sh -c 'rm -rf /tmp/a'", "bash -c 'rm -rf \"${X:?}\"'", 'X=/tmp/a; bash -c "rm -rf $X"', "sh -c 'rm -rf \"$1\"' _ /tmp/a",
+  "printf '%s\\n' /tmp/a /tmp/b | xargs rm -rf", 'echo a | xargs -I{} rm -rf /tmp/{}',
+  'for d in a b; do rm -rf "$d"; done', 'for d in /tmp/a/*; do rm -rf "$d"; done',
+  "bash <<'EOF'\nrm -rf /tmp/a\nEOF", "cat > c.sh <<'EOF'\nrm -rf /tmp/a\nEOF\nbash c.sh",
+  'find /tmp/a -name x -delete', 'find /tmp/a -name x -exec rm -rf {} +', 'find /tmp/a -print0 | xargs -0 rm -rf',
+  "find /tmp/a -exec sh -c 'rm -rf \"$1\"' _ {} \\;",
 ];
-for (const cmd of RM_WRAPPED_SHELL_C_DENY) {
-  test(`rule9 denies shell -c rm: ${JSON.stringify(cmd)}`, () => {
-    const r = run(cmd);
-    assert.strictEqual(r.deny, true, r.reason);
-    assert.match(r.reason, /rm-wrapped/);
-    assert.match(r.reason, /rm inside sh -c \/ heredoc \/ loop cannot be permission-checked and stalls on a prompt/);
-    assert.match(r.reason, /Rewrite as one standalone command: rm <literal path> \[<literal path> \.\.\.\] with paths under the scratchpad or \$TMPDIR/);
-    assert.match(r.reason, /write briefs and other text files with the Write tool, not a heredoc inside bash -c/);
+function rmRun(cmd, extra = {}) { // <HOME> stands for the sandbox home of this run
+  const home = mk('blg-rmhome-');
+  const text = cmd.replaceAll('<HOMEBASE>', path.basename(home)).replaceAll('<HOME>', home);
+  return run(text, { extra: { cwd: '/usr', ...extra }, env: { HOME: home } });
+}
+for (const [kind, cmds] of Object.entries(RM_DENY)) {
+  for (const cmd of cmds) {
+    test(`recursive rm denies (${kind}): ${JSON.stringify(cmd)}`, () => {
+      const r = rmRun(cmd);
+      assert.strictEqual(r.deny, true, r.stderr);
+      assert.match(r.reason, RULE[kind]);
+      assert.match(r.reason, /遞迴刪除 .+：.+/s); // which target, and why
+      assert.match(r.reason, /改寫後的指令（直接照抄）：\S/);
+    });
+  }
+}
+for (const cmd of RM_ALLOW) {
+  test(`recursive rm allows: ${JSON.stringify(cmd)}`, () => {
+    for (const extra of [{}, { agent_id: 'sub-1' }]) { // a subagent is judged the same way
+      const r = rmRun(cmd, extra);
+      assert.strictEqual(r.deny, false, r.reason);
+      assert.strictEqual(r.ctx, '');
+    }
   });
 }
 
-// Third observed case: standalone `rm` appears ONLY as prose inside a heredoc writing a brief inside sh/bash/zsh -c.
-const RM_WRAPPED_PROSE_HEREDOC_IN_C = [
-  "bash -c \"cat > /tmp/blg-brief.md <<'EOF'\nTo delete scratch files, run rm /abs/scratch/a.txt.\nEOF\"",
-  "bash -c '\ncat > /tmp/blg-brief.md <<EOF\nDelete files only by literal path with one standalone rm.\nEOF\n'",
-  "sh -c 'cat <<EOF > /tmp/blg-brief.md\nNever wrap `rm` inside a loop.\nEOF'",
-  "zsh -c \"tee /tmp/blg-brief.md <<'EOF' >/dev/null\nProse mentioning (rm) only.\nEOF\"",
-];
-for (const cmd of RM_WRAPPED_PROSE_HEREDOC_IN_C) {
-  test(`rule9 denies prose rm inside heredoc inside shell -c: ${JSON.stringify(cmd)}`, () => {
-    const r = run(cmd);
-    assert.strictEqual(r.deny, true, r.reason);
-    assert.match(r.reason, /rm-wrapped/);
-    assert.match(r.reason, /Rewrite as one standalone command: rm <literal path>/);
-    assert.match(r.reason, /write briefs and other text files with the Write tool, not a heredoc inside bash -c/);
-  });
-}
+test('recursive rm negative control: with one check taken out, its sample is no longer caught', () => {
+  const lib = path.join(__dirname, '..', 'scripts', 'lib');
+  const source = fs.readFileSync(path.join(lib, 'recursive-rm-rules.js'), 'utf8');
+  const load = (from, to) => {
+    const dir = mk('blg-rmneg-');
+    for (const f of ['bash-launch-rules.js', 'bash-wait-rules.js']) fs.copyFileSync(path.join(lib, f), path.join(dir, f));
+    assert.strictEqual(source.split(from).length, 2, `anchor: ${from}`);
+    fs.writeFileSync(path.join(dir, 'recursive-rm-rules.js'), source.replace(from, () => to));
+    return require(path.join(dir, 'recursive-rm-rules.js')).detectRecursiveRm;
+  };
+  const { detectRecursiveRm } = require('../scripts/lib/recursive-rm-rules.js');
+  const opts = { cwd: '/usr', homedir: '/srv/fake-home' };
+  for (const [from, to, cmd] of [
+    ['if (value.includes(U)) return', 'if (value.includes(U)) return null; if (false) return', 'rm -rf "$X"'],
+    ['if (value.includes(M)) return', 'if (value.includes(M)) return null; if (false) return', 'X=$(mktemp -d); rm -rf "$X"'],
+    ['if (bad(lex.comps)) return why;', 'return null;', 'rm -rf /'],
+    ['this.homeTouched = ', 'this.homeTouched = false && ', 'export HOME=/tmp/h; rm -rf ~/x'],
+    ['if (SHELLS.has(base)) return', 'if (SHELLS.has(base)) return null; if (false) return', "sh -c 'rm -rf /'"],
+    ["if (base === 'xargs' || base === 'parallel') return", "if (base === 'xargs') return null; if (false) return", 'cat list | xargs rm -rf'],
+    ["if (base === 'find') return", "if (base === 'find') return null; if (false) return", 'find / -delete'],
+    ['this.list(c.body, run);', '', 'for d in /; do rm -rf "$d"; done'],
+    ['if (looksRecursive(raw)) w.hits.push', 'if (false) w.hits.push', 'rm -rf /tmp/a('],
+  ]) {
+    assert.ok(detectRecursiveRm(cmd, opts).length > 0, cmd);
+    assert.strictEqual(load(from, to)(cmd, opts).length, 0, `still caught without the check: ${cmd}`);
+  }
+});
 
-const RM_WRAPPED_OTHER_DENY = [
-  // Heredoc fed directly or via pipe to a shell
-  'bash <<EOF\nrm -f /abs/scratch/a.txt\nEOF',
-  "sh <<'EOF'\nrm -f /abs/scratch/a.txt /abs/scratch/b.txt\nEOF",
-  'zsh <<-EOF\n\trm -f /abs/scratch/a.txt\nEOF',
-  "cat <<'EOF' | bash\nrm -f /abs/scratch/a.txt\nEOF",
-  "out=$(bash <<'EOF'\nrm -f /abs/scratch/a.txt\nEOF\n)",
-  // Heredoc written to a script file that the same command then runs
-  "cat > /tmp/blg-clean.sh <<'EOF'\nrm -f /abs/scratch/a.txt\nEOF\nbash /tmp/blg-clean.sh",
-  "cat <<'EOF' > /tmp/blg-clean.sh\nrm -f /abs/scratch/a.txt\nEOF\nchmod +x /tmp/blg-clean.sh && /tmp/blg-clean.sh",
-  "tee /tmp/blg-clean.sh <<'EOF' >/dev/null\nrm -f /abs/scratch/a.txt\nEOF\nsh /tmp/blg-clean.sh",
-  "cat > /tmp/blg-clean.sh <<'EOF'\nrm -f /abs/scratch/a.txt\nEOF\n. /tmp/blg-clean.sh",
-  // Loops (for / while / until)
-  'for f in /abs/scratch/a.txt /abs/scratch/b.txt; do rm -f "$f"; done',
-  'for f in /abs/scratch/a.txt /abs/scratch/b.txt\ndo\n  rm -f "$f"\ndone',
-  'for ((i=0; i<2; i++)); do rm -f "/abs/scratch/$i.txt"; done',
-  'for f in a; do a[1]=x rm -f /abs/scratch/a.txt; done',
-  'for f in a; do <<<x rm -f /abs/scratch/a.txt; done',
-  'while read -r f; do rm -f "$f"; done < /abs/scratch/list.txt',
-  'until [ ! -f /abs/scratch/a.txt ]; do rm -f /abs/scratch/a.txt; done',
-  // xargs rm and find -exec rm / -delete
-  "printf '%s\\n' /abs/scratch/a.txt /abs/scratch/b.txt | xargs rm",
-  "printf '%s\\0' /abs/scratch/a.txt /abs/scratch/b.txt | xargs -0 -r rm -f",
-  'cat /abs/scratch/list.txt | xargs -I{} rm -f {}',
-  "find /abs/scratch -name '*.tmp' -exec rm -f {} +",
-  'find /abs/scratch -type f -exec /bin/rm {} \\;',
-  'find /abs/scratch -execdir rm -f {} +',
-  'find /abs/scratch -ok rm {} \\;',
-  'find /abs/scratch -type f -delete',
-  'find . -name "*.tmp" -delete',
-  'find . -delete',
-];
-for (const cmd of RM_WRAPPED_OTHER_DENY) {
-  test(`rule9 denies wrapped rm: ${JSON.stringify(cmd)}`, () => {
-    const r = run(cmd);
-    assert.strictEqual(r.deny, true, r.reason);
-    assert.match(r.reason, /rm-wrapped/);
-    assert.match(r.reason, /rm inside sh -c \/ heredoc \/ loop cannot be permission-checked and stalls on a prompt/);
-    assert.match(r.reason, /Rewrite as one standalone command: rm <literal path> \[<literal path> \.\.\.\] with paths under the scratchpad or \$TMPDIR/);
-  });
-}
+test('recursive rm knobs: warn advises, off passes, garbage stays deny; home and root have no knob', () => {
+  const wrapped = "bash -c 'rm -rf \"$X\"'";
+  const mode = (cmd, value, name = 'RM_WRAPPED') => run(cmd, { env: { [`AUTOPILOT_BASH_GUARD_${name}_MODE`]: value } });
+  assert.strictEqual(mode(wrapped, 'off').deny, false);
+  assert.strictEqual(mode(wrapped, 'warn').deny, false);
+  assert.match(mode(wrapped, 'warn').ctx, /rm-wrapped/);
+  assert.strictEqual(mode(wrapped, 'bogus').deny, true);
+  assert.strictEqual(mode(wrapped, 'off', 'RMVAR').deny, true);
+  assert.strictEqual(mode('rm -rf /', 'off', 'RMVAR').deny, true);
+  assert.strictEqual(mode("sh -c 'rm -rf /'", 'off').deny, true);
+  const cfgFile = path.join(mk('blg-rm-cfg-'), 'config.json');
+  fs.writeFileSync(cfgFile, JSON.stringify({ depth0_delegate_gate: { rm_wrapped: 'off', subagent_rm: 'deny', shared_rm: 'deny' } }));
+  assert.strictEqual(run(wrapped, { env: { AUTOPILOT_CONFIG_FILE: cfgFile } }).deny, false);
+  // The two removed keys left in a config file change nothing.
+  assert.strictEqual(run('rm -rf /tmp/blg-a', { extra: { agent_id: 'sub-1' }, env: { AUTOPILOT_CONFIG_FILE: cfgFile } }).deny, false);
+});
+
+test('recursive rm rewrite line passes the guard itself', () => {
+  for (const cmd of ['rm -rf "$X"', 'rm -rf $X/sub', 'rm -rf "$HOME/x"']) {
+    const m = /\n改寫後的指令（直接照抄）：([^\n]+)$/.exec(run(cmd).reason);
+    assert.ok(m, cmd);
+    assert.strictEqual(run(m[1]).deny, false, m[1]);
+  }
+});
 
 const RM_WRAPPED_ALLOW = [
   // Standalone rm with literal paths
@@ -1554,94 +1065,12 @@ const RM_WRAPPED_ALLOW = [
   'echo "a | bash" <<\'EOF\'\nrm -f /abs/scratch/a.txt\nEOF',
 ];
 for (const cmd of RM_WRAPPED_ALLOW) {
-  test(`rule9 allows: ${JSON.stringify(cmd)}`, () => {
+  test(`mentions of rm pass: ${JSON.stringify(cmd)}`, () => {
     const r = run(cmd);
     assert.strictEqual(r.deny, false, r.reason);
     assert.doesNotMatch(r.ctx, /rm-wrapped/);
   });
 }
-
-test('rule9 denies subagent wrapped rm even inside session scratchpad, and respects mode/config knobs', () => {
-  const { tmpRoot, sandbox, scratch } = mkScratchSandbox('blg');
-  const subHeredoc = run(`cd ${scratch} && bash <<'EOF'\nrm -rf x\nEOF`, {
-    extra: { agent_id: 'sub-1', cwd: sandbox },
-    env: { CLAUDE_CODE_TMPDIR: tmpRoot },
-  });
-  assert.strictEqual(subHeredoc.deny, true, subHeredoc.reason);
-  assert.match(subHeredoc.reason, /rm-wrapped/);
-
-  const cmd = "bash -c 'rm -f /abs/scratch/a.txt'";
-  const subC = run(cmd, { extra: { agent_id: 'sub-1' } });
-  assert.strictEqual(subC.deny, true, subC.reason);
-  assert.match(subC.reason, /rm-wrapped/);
-
-  const off = run(cmd, { env: { AUTOPILOT_BASH_GUARD_RM_WRAPPED_MODE: 'off' } });
-  assert.strictEqual(off.deny, false);
-  assert.doesNotMatch(off.ctx, /rm-wrapped/);
-
-  const warn = run(cmd, { env: { AUTOPILOT_BASH_GUARD_RM_WRAPPED_MODE: 'warn' } });
-  assert.strictEqual(warn.deny, false);
-  assert.match(warn.ctx, /rm-wrapped/);
-
-  assert.strictEqual(run(cmd, { env: { AUTOPILOT_BASH_GUARD_RM_WRAPPED_MODE: 'bogus' } }).deny, true);
-
-  const cfgFile = path.join(mk('blg-rmwrap-cfg-'), 'config.json');
-  fs.writeFileSync(cfgFile, JSON.stringify({ depth0_delegate_gate: { rm_wrapped: 'off' } }));
-  assert.strictEqual(run(cmd, { env: { AUTOPILOT_CONFIG_FILE: cfgFile } }).deny, false);
-  assert.strictEqual(run(cmd, {
-    env: { AUTOPILOT_CONFIG_FILE: cfgFile, AUTOPILOT_BASH_GUARD_RM_WRAPPED_MODE: 'deny' },
-  }).deny, true);
-  fs.writeFileSync(cfgFile, JSON.stringify({ depth0_delegate_gate: { rm_wrapped: 'warn' } }));
-  assert.match(run(cmd, { env: { AUTOPILOT_CONFIG_FILE: cfgFile } }).ctx, /rm-wrapped/);
-});
-
-test('rule9 fails open (no throw) on deeply nested quote/substitution input', () => {
-  const { detectWrappedRm } = require('../scripts/lib/bash-launch-rules.js');
-  for (const unit of ['a=( "$(', 'x="$(', '"`', '"((', "'((", '"<(', '"a=(']) {
-    assert.doesNotThrow(() => detectWrappedRm(`echo rm ${unit.repeat(25000)}`));
-  }
-});
-
-// ---- P2: paste-ready rewrite line in deny/warn messages ----
-function extractRewrite(text) {
-  const m = /\n改寫後的指令（直接照抄）：([^\n]+)$/.exec(text);
-  return m ? m[1] : null;
-}
-
-test('P2 paste-ready rewrites: every changed rule emits a copyable rewrite that passes the guard', () => {
-  // 1. rm-var-target (computable inline assignment + uncomputable fallback)
-  {
-    const d = mk('blg-rmvar-');
-    const r1 = run(`TARGET=${d}; rm -rf $TARGET`);
-    assert.strictEqual(r1.deny, true);
-    const rw1 = extractRewrite(r1.reason);
-    assert.ok(rw1, `missing rewrite in: ${r1.reason}`);
-    assert.strictEqual(run(rw1).deny, false, `rewrite still denied: ${rw1}`);
-
-    const r2 = run('rm -rf "$UNSET_P2_DIR"');
-    assert.strictEqual(r2.deny, true);
-    const rw2 = extractRewrite(r2.reason);
-    assert.strictEqual(rw2, 'rm -r <literal path under the scratchpad>');
-  }
-  // 2. subagent-rm-outside-scratch
-  {
-    const r = run('rm -rf /tmp/outside-scratch-p2', { extra: { agent_id: 'sub1', session_id: 'sid-p2' } });
-    assert.strictEqual(r.deny, true);
-    const rw = extractRewrite(r.reason);
-    assert.ok(rw, `missing rewrite in: ${r.reason}`);
-    assert.strictEqual(run(rw, { extra: { agent_id: 'sub1', session_id: 'sid-p2' } }).deny, false, `rewrite still denied: ${rw}`);
-  }
-  // 3. rm-shared-dir
-  {
-    const shared = mk('blg-shared-');
-    fs.chmodSync(shared, 0o777);
-    const r = run(`rm -rf ${shared}`, { env: { AUTOPILOT_BASH_GUARD_SHARED_RM_MODE: 'deny' } });
-    assert.strictEqual(r.deny, true);
-    const rw = extractRewrite(r.reason);
-    assert.ok(rw, `missing rewrite in: ${r.reason}`);
-    assert.strictEqual(run(rw, { env: { AUTOPILOT_BASH_GUARD_SHARED_RM_MODE: 'deny' } }).deny, false, `rewrite still denied: ${rw}`);
-  }
-});
 
 test('removed launch rules allow pkill, bare ls, and busy loop with empty output', () => {
   for (const cmd of ['pkill -f foo', 'ls -la', 'while true; do : >/dev/null; done']) {

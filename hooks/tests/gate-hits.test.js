@@ -53,11 +53,11 @@ try {
   // --- the test flag: pure env/path-math polarity matrix (fake paths: no writes involved) ---
   const state = '/srv/seat/.local/state/autopilot';
   assert.strictEqual(gateHitsTestFlag({ HOME: '/srv/seat' }, state), false, 'live shape: no flag, state under HOME');
-  assert.strictEqual(gateHitsTestFlag({ AUTOPILOT_ISOLATED: '1' }, state), true, 'AUTOPILOT_ISOLATED=1');
-  assert.strictEqual(gateHitsTestFlag({ NODE_TEST_CONTEXT: 'child-v8' }, state), true, 'NODE_TEST_CONTEXT');
-  assert.strictEqual(gateHitsTestFlag({ BATS_TEST_NAME: 't' }, state), true, 'BATS_TEST_NAME');
-  assert.strictEqual(gateHitsTestFlag({ HOME: '/tmp/seat' }, state), true, 'HOME under /tmp');
-  assert.strictEqual(gateHitsTestFlag({ HOME: '/srv/seat', TMPDIR: '/srv/seat/tmp' }, '/srv/seat/tmp/state'), true, 'HOME under TMPDIR');
+  assert.strictEqual(gateHitsTestFlag({ AUTOPILOT_ISOLATED: '1', HOME: '/srv/seat' }, state), true, 'AUTOPILOT_ISOLATED=1');
+  assert.strictEqual(gateHitsTestFlag({ NODE_TEST_CONTEXT: 'child-v8', HOME: '/srv/seat' }, state), true, 'NODE_TEST_CONTEXT');
+  assert.strictEqual(gateHitsTestFlag({ BATS_TEST_NAME: 't', HOME: '/srv/seat' }, state), true, 'BATS_TEST_NAME');
+  assert.strictEqual(gateHitsTestFlag({ HOME: '/tmp/seat' }, '/tmp/seat/.local/state/autopilot'), true, 'HOME under /tmp');
+  assert.strictEqual(gateHitsTestFlag({ HOME: '/srv/tmp/seat', TMPDIR: '/srv/tmp' }, '/srv/tmp/seat/.local/state/autopilot'), true, 'HOME under TMPDIR');
   assert.strictEqual(gateHitsTestFlag({ HOME: '/srv/seat' }, '/srv/other/state'), true, 'state outside HOME/.local/state');
   assert.strictEqual(gateHitsTestFlag({}, state), true, 'no HOME: state is provably outside $HOME/.local/state');
 

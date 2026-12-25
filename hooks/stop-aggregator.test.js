@@ -76,6 +76,7 @@ function mutant(name, from, to) {
     .replace(/require\('\.\/_shared\/gate-registry\.js'\)/g, `require(${JSON.stringify(path.join(HOOKS, '_shared', 'gate-registry.js'))})`)
     .replace(/require\('\.\/_shared\/hook-log\.js'\)/g, `require(${JSON.stringify(path.join(HOOKS, '_shared', 'hook-log.js'))})`)
     .replace(/require\('\.\/_shared\/retired-hooks\.js'\)/g, `require(${JSON.stringify(path.join(HOOKS, '_shared', 'retired-hooks.js'))})`)
+    .replace(/require\('\.\/_shared\/proc-row\.js'\)/g, `require(${JSON.stringify(path.join(HOOKS, '_shared', 'proc-row.js'))})`)
     .replace(/require\('\.\/_shared\/opt-in\.js'\)/g, `require(${JSON.stringify(path.join(HOOKS, '_shared', 'opt-in.js'))})`)
     .replace(/require\('\.\/_shared\/gate-registry\.js'\)/g, `require(${JSON.stringify(path.join(HOOKS, '_shared', 'gate-registry.js'))})`)
     .replace(/require\('\.\.\/scripts\/lib\/live-state-dir\.js'\)/g, `require(${JSON.stringify(path.join(REPO, 'scripts', 'lib', 'live-state-dir.js'))})`)
@@ -83,7 +84,9 @@ function mutant(name, from, to) {
     .replace(/require\('\.\.\/scripts\/lib\/fleet-hub-breaker\.js'\)/g, `require(${JSON.stringify(path.join(REPO, 'scripts', 'lib', 'fleet-hub-breaker.js'))})`)
     .replace("const dir = opts.dir || __dirname;", `const dir = opts.dir || ${JSON.stringify(HOOKS)};`);
   fs.writeFileSync(path.join(dir, 'stop-aggregator-lib.js'), lib);
-  fs.writeFileSync(path.join(dir, 'stop-aggregator.js'), BIN_SRC);
+  // The entry's own require('./_shared/proc-row.js') must resolve like the lib's rewritten ones.
+  fs.writeFileSync(path.join(dir, 'stop-aggregator.js'),
+    BIN_SRC.replace(/require\('\.\/_shared\/proc-row\.js'\)/g, `require(${JSON.stringify(path.join(HOOKS, '_shared', 'proc-row.js'))})`));
   return `node ${path.join(dir, 'stop-aggregator.js')} ${MEMBERS.join(' ')}`;
 }
 
@@ -554,6 +557,7 @@ function mutantLib(name, from, to) {
     .replace(/require\('\.\/_shared\/gate-registry\.js'\)/g, `require(${JSON.stringify(path.join(HOOKS, '_shared', 'gate-registry.js'))})`)
     .replace(/require\('\.\/_shared\/hook-log\.js'\)/g, `require(${JSON.stringify(path.join(HOOKS, '_shared', 'hook-log.js'))})`)
     .replace(/require\('\.\/_shared\/retired-hooks\.js'\)/g, `require(${JSON.stringify(path.join(HOOKS, '_shared', 'retired-hooks.js'))})`)
+    .replace(/require\('\.\/_shared\/proc-row\.js'\)/g, `require(${JSON.stringify(path.join(HOOKS, '_shared', 'proc-row.js'))})`)
     .replace(/require\('\.\/_shared\/opt-in\.js'\)/g, `require(${JSON.stringify(path.join(HOOKS, '_shared', 'opt-in.js'))})`)
     .replace(/require\('\.\.\/scripts\/lib\/live-state-dir\.js'\)/g, `require(${JSON.stringify(path.join(REPO, 'scripts', 'lib', 'live-state-dir.js'))})`);
   const file = path.join(dir, 'stop-aggregator-lib.js');

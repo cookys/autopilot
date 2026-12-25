@@ -12,7 +12,7 @@ test('configured host uploads and sends its snapshot', t => {
   const fake = path.join(dir, 'fleet');
   const log = path.join(dir, 'calls');
   fs.writeFileSync(fake, `#!/usr/bin/env node\nconst fs=require('fs');\nfs.appendFileSync(process.env.FAKE_LOG, JSON.stringify(process.argv.slice(2))+'\\n');\nif(process.argv[2]==='upload') { const mode = fs.statSync(process.argv[3]).mode & 0o777; fs.writeFileSync(process.env.FAKE_MODE, mode.toString(8)); if (mode === 0o600) { console.error('refusing owner-only file'); process.exit(1); } console.log('${'a'.repeat(64)}'); }\n`, { mode: 0o755 });
-  const env = { ...process.env, FLEET_BIN: fake, FAKE_LOG: log, FAKE_MODE: path.join(dir, 'mode'), XDG_RUNTIME_DIR: dir, AUTOPILOT_DISPATCH_RUNS_DIR: path.join(dir, 'runs'), AUTOPILOT_USAGE_PUSH_TO: 'example/host/hangar', AUTOPILOT_STATE_DIR: path.join(dir, 'state-empty') };
+  const env = { ...process.env, FLEET_BIN: fake, FAKE_LOG: log, FAKE_MODE: path.join(dir, 'mode'), XDG_RUNTIME_DIR: dir, XDG_STATE_HOME: path.join(dir, 'xdg'), AUTOPILOT_DISPATCH_RUNS_DIR: path.join(dir, 'runs'), AUTOPILOT_USAGE_PUSH_TO: 'example/host/hangar', AUTOPILOT_STATE_DIR: path.join(dir, 'state-empty') };
   const r = spawnSync('bash', [path.join(__dirname, 'dispatch-usage-push.sh')], { env, encoding: 'utf8' });
   assert.equal(r.status, 0, r.stderr);
   const calls = fs.readFileSync(log, 'utf8').trim().split('\n').map(JSON.parse);
@@ -105,7 +105,7 @@ test('rows bundle: a second upload and send carry the in-window skill and dispat
   const ym2 = ym.replace('-', '');
   fs.writeFileSync(path.join(state, `skill-usage-${ym}.jsonl`), JSON.stringify({ schema: 'skill_usage/1', ts: now.toISOString(), seat: 'a/b/c', host: 'h', skill: 'dev-flow', session_id: 's', task_id: null }) + '\n');
   fs.writeFileSync(path.join(state, `dispatch-usage-${ym2}.jsonl`), JSON.stringify({ schema: 'dispatch_usage/1', run_id: 'r1', started_at: Math.floor(now.getTime() / 1000), ended_at: Math.floor(now.getTime() / 1000), status: 'committed', runner: 'grok', model: 'm' }) + '\n');
-  const env = pushEnv(dir, { AUTOPILOT_STATE_DIR: state });
+  const env = pushEnv(dir, { AUTOPILOT_STATE_DIR: state, XDG_STATE_HOME: path.join(dir, 'xdg') });
   const r = spawnSync('bash', [path.join(__dirname, 'dispatch-usage-push.sh')], { env, encoding: 'utf8' });
   assert.equal(r.status, 0, r.stderr);
   const calls = fs.readFileSync(env.FAKE_LOG, 'utf8').trim().split('\n').map(JSON.parse);
@@ -123,7 +123,7 @@ test('rows bundle negative: no rows means no second upload or send', t => {
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const state = path.join(dir, 'state');
   fs.mkdirSync(state);
-  const env = pushEnv(dir, { AUTOPILOT_STATE_DIR: state });
+  const env = pushEnv(dir, { AUTOPILOT_STATE_DIR: state, XDG_STATE_HOME: path.join(dir, 'xdg') });
   const r = spawnSync('bash', [path.join(__dirname, 'dispatch-usage-push.sh')], { env, encoding: 'utf8' });
   assert.equal(r.status, 0, r.stderr);
   const calls = fs.readFileSync(env.FAKE_LOG, 'utf8').trim().split('\n').map(JSON.parse);
@@ -141,7 +141,7 @@ test('AUTOPILOT_USAGE_PUSH_TASK set: every sent ref is also written to the task 
   const now = new Date();
   const ym = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}`;
   fs.writeFileSync(path.join(state, `skill-usage-${ym}.jsonl`), JSON.stringify({ schema: 'skill_usage/1', ts: now.toISOString(), seat: 'a/b/c', host: 'h', skill: 'dev-flow', session_id: 's', task_id: null }) + '\n');
-  const env = pushEnv(dir, { AUTOPILOT_STATE_DIR: state, AUTOPILOT_USAGE_PUSH_TASK: PUSH_TASK });
+  const env = pushEnv(dir, { AUTOPILOT_STATE_DIR: state, XDG_STATE_HOME: path.join(dir, 'xdg'), AUTOPILOT_USAGE_PUSH_TASK: PUSH_TASK });
   const r = spawnSync('bash', [path.join(__dirname, 'dispatch-usage-push.sh')], { env, encoding: 'utf8' });
   assert.equal(r.status, 0, r.stderr);
   const calls = fs.readFileSync(env.FAKE_LOG, 'utf8').trim().split('\n').map(JSON.parse);
@@ -160,7 +160,7 @@ test('AUTOPILOT_USAGE_PUSH_TASK unset: no task comment is sent (behaviour unchan
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const state = path.join(dir, 'state');
   fs.mkdirSync(state);
-  const env = pushEnv(dir, { AUTOPILOT_STATE_DIR: state });
+  const env = pushEnv(dir, { AUTOPILOT_STATE_DIR: state, XDG_STATE_HOME: path.join(dir, 'xdg') });
   delete env.AUTOPILOT_USAGE_PUSH_TASK;
   const r = spawnSync('bash', [path.join(__dirname, 'dispatch-usage-push.sh')], { env, encoding: 'utf8' });
   assert.equal(r.status, 0, r.stderr);
@@ -174,8 +174,101 @@ test('a failing task comment only warns: the push still exits 0', t => {
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const fake = path.join(dir, 'fleet');
   fs.writeFileSync(fake, `#!/bin/bash\nif [[ $1 == upload ]]; then echo ${'c'.repeat(64)}; exit 0; fi\nif [[ $1 == task ]]; then echo "fleet: task not found" >&2; exit 1; fi\nexit 0\n`, { mode: 0o755 });
-  const env = { ...process.env, FLEET_BIN: fake, XDG_RUNTIME_DIR: dir, AUTOPILOT_DISPATCH_RUNS_DIR: path.join(dir, 'runs'), AUTOPILOT_USAGE_PUSH_TO: 'example/host/hangar', AUTOPILOT_USAGE_PUSH_TASK: PUSH_TASK, AUTOPILOT_STATE_DIR: path.join(dir, 'state-empty') };
+  const env = { ...process.env, FLEET_BIN: fake, XDG_RUNTIME_DIR: dir, XDG_STATE_HOME: path.join(dir, 'xdg'), AUTOPILOT_DISPATCH_RUNS_DIR: path.join(dir, 'runs'), AUTOPILOT_USAGE_PUSH_TO: 'example/host/hangar', AUTOPILOT_USAGE_PUSH_TASK: PUSH_TASK, AUTOPILOT_STATE_DIR: path.join(dir, 'state-empty') };
   const r = spawnSync('bash', [path.join(__dirname, 'dispatch-usage-push.sh')], { env, encoding: 'utf8' });
   assert.equal(r.status, 0, `comment failure must not change the exit code: ${r.stderr}`);
   assert.equal(r.stderr, 'dispatch-usage-push: task comment failed\n');
+});
+
+// ---- the hook-usage rows bundle: a third upload+send, seeded from guard-stats --------------------
+
+// Seeds one guard-stats row set for the current hour and returns an env whose XDG state dir holds it.
+function hookState(dir, extra = {}) {
+  const xdg = path.join(dir, 'xdg');
+  const auto = path.join(xdg, 'autopilot');
+  fs.mkdirSync(auto, { recursive: true });
+  const at = new Date().toISOString();
+  fs.writeFileSync(path.join(auto, 'guard-stats.jsonl'), `${JSON.stringify({ hook: 'probe-guard', result: 'block', seconds: 0.5, at, seat: 'pm--claude', cpu_user_s: 0.2, cpu_sys_s: 0.1 })}\n`);
+  return { xdg, auto, at };
+}
+
+function baseEnv(dir, fakeLogEnv, extra = {}) {
+  return { ...process.env, XDG_RUNTIME_DIR: dir, ...fakeLogEnv, ...extra };
+}
+
+test('hook-usage bundle: a third upload and send carry the hourly rows', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'usage-push-test-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  hookState(dir);
+  // Ledger rows seeded too: all three packages must go out in one run.
+  const state = path.join(dir, 'state');
+  fs.mkdirSync(state);
+  const now = new Date();
+  const ym = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}`;
+  fs.writeFileSync(path.join(state, `skill-usage-${ym}.jsonl`), JSON.stringify({ schema: 'skill_usage/1', ts: now.toISOString(), seat: 'a/b/c', host: 'h', skill: 'dev-flow', session_id: 's', task_id: null }) + '\n');
+  const env = pushEnv(dir, { XDG_STATE_HOME: path.join(dir, 'xdg'), AUTOPILOT_STATE_DIR: state });
+  const r = spawnSync('bash', [path.join(__dirname, 'dispatch-usage-push.sh')], { env, encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  const calls = fs.readFileSync(env.FAKE_LOG, 'utf8').trim().split('\n').map(JSON.parse);
+  assert.deepEqual(calls.map(c => c.a[0]), ['upload', 'send', 'upload', 'send', 'upload', 'send'], 'three packages, each uploaded and sent');
+  assert.match(calls[4].a[3], /^hook-usage \S+ \d{4}-\d\d-\d\d$/);
+  assert.match(calls[5].a[2], /^hook-usage \S+ \d{4}-\d\d-\d\d ref=[0-9a-f]{64}$/);
+  const rows = calls[4].body.trim().split('\n').map(JSON.parse);
+  assert.equal(rows[0].schema, 'hook_usage/1');
+  assert.equal(rows[0].hook, 'probe-guard');
+  assert.equal(rows[0].runs, 1);
+  assert.equal(fs.existsSync(calls[4].a[1]), false, 'hook bundle removed');
+  // 反例: dropping the hook-usage block from dispatch-usage-push.sh leaves four calls and this case
+  // goes red; changing the summary prefix breaks the regex assertions.
+});
+
+test('hook-usage failure only warns: the first two packages still go out, exit code unchanged', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'usage-push-test-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  // Seed the ledger rows so the second package fires; then make the rollup's export fail (the state
+  // home for XDG_STATE_HOME is a regular file, so mkdir(hook-usage) under it fails).
+  const state = path.join(dir, 'state');
+  fs.mkdirSync(state);
+  const now = new Date();
+  const ym = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}`;
+  fs.writeFileSync(path.join(state, `skill-usage-${ym}.jsonl`), JSON.stringify({ schema: 'skill_usage/1', ts: now.toISOString(), seat: 'a/b/c', host: 'h', skill: 'dev-flow', session_id: 's', task_id: null }) + '\n');
+  const notADir = path.join(dir, 'blocker');
+  fs.writeFileSync(notADir, '');
+  const env = pushEnv(dir, { XDG_STATE_HOME: notADir, AUTOPILOT_STATE_DIR: state });
+  const r = spawnSync('bash', [path.join(__dirname, 'dispatch-usage-push.sh')], { env, encoding: 'utf8' });
+  assert.equal(r.status, 0, `hook failure must not change the exit code: ${r.stderr}`);
+  const calls = fs.readFileSync(env.FAKE_LOG, 'utf8').trim().split('\n').map(JSON.parse);
+  assert.deepEqual(calls.map(c => c.a[0]), ['upload', 'send', 'upload', 'send'], 'first two packages unaffected');
+  assert.equal(r.stderr, 'dispatch-usage-push: hook-usage export failed\n');
+  // 反例: replacing the warn branch (`hook-usage export failed`) with an exit 1 turns the status
+  // assertion red; silencing the warning breaks the stderr assertion.
+});
+
+test('--roll-only: rolls without AUTOPILOT_USAGE_PUSH_TO and without any fleet call', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'usage-push-test-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const { auto } = hookState(dir);
+  const log = path.join(dir, 'calls');
+  const env = baseEnv(dir, { FLEET_BIN: path.join(dir, 'no-fleet'), FAKE_LOG: log, XDG_STATE_HOME: path.join(dir, 'xdg') });
+  delete env.AUTOPILOT_USAGE_PUSH_TO;
+  delete env.AUTOPILOT_STATE_DIR;
+  const r = spawnSync('bash', [path.join(__dirname, 'dispatch-usage-push.sh'), '--roll-only'], { env, encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(fs.existsSync(log), false, 'no fleet invocation at all');
+  const day = new Date().toISOString().slice(0, 10);
+  const rows = fs.readFileSync(path.join(auto, 'hook-usage', `${day}.jsonl`), 'utf8').trim().split('\n').map(JSON.parse);
+  assert.equal(rows[0].runs, 1, 'the roll actually ran');
+  // 反例: removing the --roll-only branch makes the script print the unset-skip line and leave no
+  // hook-usage day file — both assertions go red.
+});
+
+test('hook-usage systemd templates run the roll-only path hourly', () => {
+  const service = fs.readFileSync(path.join(__dirname, 'systemd/hook-usage-rollup.service'), 'utf8');
+  const timer = fs.readFileSync(path.join(__dirname, 'systemd/hook-usage-rollup.timer'), 'utf8');
+  assert.match(service, /ExecStart=\/usr\/bin\/env bash @REPO_PATH@\/scripts\/dispatch-usage-push\.sh --roll-only/);
+  assert.match(timer, /^Unit=hook-usage-rollup\.service$/m);
+  assert.match(timer, /^OnCalendar=hourly$/m);
+  assert.match(timer, /^Persistent=true$/m);
+  // 反例: pointing the timer's Unit= at dispatch-usage-push.service (or dropping --roll-only from the
+  // service's ExecStart) makes the upload run hourly instead of the roll — both matches go red.
 });

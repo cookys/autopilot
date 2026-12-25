@@ -36,6 +36,53 @@ AUTOPILOT_GUARD_STATS="$T/probe.js/x" node "$T/probe.js" allow && ok unwritable 
 mkfifo "$T/fifo"
 AUTOPILOT_GUARD_STATS="$T/fifo" timeout 20 node "$T/probe.js" allow && ok fifo || no fifo
 
+# seat field (單 01MAKQK7M6B8X0KF897WM3HM6Q): env-only resolution, AUTOPILOT_FLEET_ADDRESS first
+# (@suffix dropped, last ns/courier segment kept), then FLEET_ADDRESS, then FLEET_SEAT; with none of
+# them the row keeps the old key shape without a seat field. No extra process, no hub, no config read.
+seat_of() { # seat_of <var=value...> -> the seat value of one fresh probe row
+  local f="$T/seat-$$.jsonl"
+  env AUTOPILOT_GUARD_STATS="$f" AUTOPILOT_HOOK_LOG=off "$@" node "$T/probe.js" allow >/dev/null
+  node -e "const r=require('fs').readFileSync(process.argv[1],'utf8').trim().split('\n').pop();console.log(JSON.parse(r).seat===undefined?'<none>':JSON.parse(r).seat)" "$f"
+  rm -f "$f"
+}
+[ "$(seat_of AUTOPILOT_FLEET_ADDRESS='cookys/openclaw/pm--claude@hostx' FLEET_ADDRESS='other/x' FLEET_SEAT='zz')" = 'pm--claude' ] && ok seat-address || no "seat-address: $(seat_of AUTOPILOT_FLEET_ADDRESS='cookys/openclaw/pm--claude@hostx' FLEET_ADDRESS='other/x' FLEET_SEAT='zz')"
+[ "$(seat_of FLEET_ADDRESS='cookys/openclaw/worker--claude' FLEET_SEAT='zz')" = 'worker--claude' ] && ok seat-address2 || no "seat-address2: $(seat_of FLEET_ADDRESS='cookys/openclaw/worker--claude' FLEET_SEAT='zz')"
+[ "$(seat_of FLEET_SEAT='solo-seat')" = 'solo-seat' ] && ok seat-fleetseat || no "seat-fleetseat: $(seat_of FLEET_SEAT='solo-seat')"
+[ "$(seat_of FLEET_ADDRESS='@')" = '<none>' ] && ok seat-none || no "seat-none: $(seat_of FLEET_ADDRESS='@')"
+# 反例: resolving the seat through `fleet whoami`, a config file, or any spawned process turns the
+# no-extra-process case below red; defaulting a missing seat to '' instead of omitting the field
+# breaks seat-none.
+
+# the hook's own output and exit code are unchanged when the seat is resolved
+seat_out="$(env AUTOPILOT_GUARD_STATS="$T/seat-out.jsonl" AUTOPILOT_FLEET_ADDRESS='a/b/seat--x' node "$T/probe.js" deny)"
+plain_out="$(node "$T/probe.js" deny </dev/null)"
+[ "$seat_out" = "$plain_out" ] && [ -n "$seat_out" ] && ok seat-output || no seat-output
+env AUTOPILOT_GUARD_STATS="$T/seat-rc.jsonl" AUTOPILOT_FLEET_ADDRESS='a/b/seat--x' node "$T/probe.js" exit2; seat_ec=$?
+[ "$seat_ec" -eq 2 ] && ok seat-exitcode || no "seat-exitcode: $seat_ec"
+grep -q '"seat":"seat--x"' "$T/seat-rc.jsonl" && ok seat-recorded || no seat-recorded
+
+# no extra process for the seat name: with spawn/exec stubbed to throw, the row is still written
+node -e "
+const cp = require('child_process');
+for (const k of ['spawn', 'execSync', 'execFileSync', 'execFile', 'fork']) cp[k] = () => { throw new Error('spawned'); };
+process.env.AUTOPILOT_GUARD_STATS = '$T/nospawn.jsonl';
+process.env.AUTOPILOT_FLEET_ADDRESS = 'ns/courier/probe--seat';
+const { recordStat } = require('$ROOT/hooks/_shared/hook-log.js');
+recordStat('probe', 'allow', 0.5);
+const fs = require('fs');
+const row = JSON.parse(fs.readFileSync(process.env.AUTOPILOT_GUARD_STATS, 'utf8').trim());
+if (row.seat !== 'probe--seat') process.exit(1);
+" && ok seat-no-spawn || no seat-no-spawn
+# 反例: making hook-log.js shell out for the seat (fleet whoami, hostname, ...) makes the stubbed
+# recordStat throw, no row lands and this case goes red.
+
+# gate-events rows resolve the seat through the same chain (FLEET_SEAT is the old fallback)
+ge="$T/gate-events.jsonl"
+printf '{"tool_name":"Bash"}' >"$T/ge-payload"
+env AUTOPILOT_GATE_EVENTS="$ge" AUTOPILOT_FLEET_ADDRESS='ns/courier/gate--seat' node "$ROOT/hooks/_shared/gate-registry.js" record g1 0 "$T/ge-payload" '' 0 </dev/null >/dev/null 2>&1
+grep -q '"seat":"gate--seat"' "$ge" && ok seat-gate-events || no seat-gate-events
+# 反例: reverting recordGate's seat to `env.FLEET_SEAT || ''` drops the resolved name and this goes red.
+
 # report: young data is not due; 15-day-old data is due once.
 due() { node -e "const r=require('$ROOT/hooks/_shared/hook-log.js').reportIfDue();console.log(r||'none')"; }
 [ "$(due)" = none ] && ok not-due || no not-due

@@ -9,6 +9,9 @@
  */
 const fs = require('fs');
 const { run } = require('./stop-aggregator-lib.js');
+// One {"kind":"proc"} row for this process at exit (hooks/_shared/proc-row.js, 單 01M9V94HT5PSXH5PH9X1P428SF);
+// the lib notes each member that ran.
+require('./_shared/proc-row.js').arm('stop-aggregator');
 
 function readStdin() {
   try { return fs.readFileSync(0, 'utf8'); } catch { return ''; }

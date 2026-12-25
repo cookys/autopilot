@@ -1,0 +1,12 @@
+# autopilot:hook-usage-rollup/1
+# Template only: the updater installs the timer on each host.
+[Unit]
+Description=Roll up the autopilot hook usage rows hourly
+
+[Timer]
+Unit=hook-usage-rollup.service
+OnCalendar=hourly
+Persistent=true
+
+[Install]
+WantedBy=timers.target

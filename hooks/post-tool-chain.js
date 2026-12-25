@@ -15,6 +15,9 @@
 const {
   MEMBERS, PARALLEL_MEMBERS, PRE_MEMBERS, runChain, runParallel, readStdin, writeAll, openProgress
 } = require('./post-tool-chain-lib.js');
+// One {"kind":"proc"} row for this chain process at exit; the executor notes each member that ran
+// (hooks/_shared/proc-row.js, 單 01M9V94HT5PSXH5PH9X1P428SF).
+const procRow = require('./_shared/proc-row.js').arm('post-tool-chain');
 
 // `--progress-fd=<n>` comes from fleet-hook-run.sh, which reads the lines when this process did not finish.
 const { argv, note } = openProgress(process.argv.slice(2));
@@ -40,6 +43,7 @@ if (argv[0] === '--parallel' || argv[0] === '--pre') {
       onWritten();
       writeAll(2, err);
       note('done');
+      if (procRow) procRow.exit = code; // the row carries the code the caller sees, not CHAIN_DONE_1_RC
       process.exit(event === 'PreToolUse' && code === 1 ? CHAIN_DONE_1_RC : code);
     });
 } else {

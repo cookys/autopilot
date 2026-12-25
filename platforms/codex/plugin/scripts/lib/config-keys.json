@@ -2539,7 +2539,8 @@
       "class": "plumbing",
       "default": null,
       "readers": [
-        "scripts/lib/compaction-handoff.js"
+        "scripts/lib/compaction-handoff.js",
+        "hooks/_shared/hook-log.js"
       ],
       "doc": null,
       "relates": [
@@ -3221,7 +3222,8 @@
       "readers": [
         "hooks/_shared/hook-log.js",
         "hooks/_shared/gate-preload.js",
-        "hooks/fleet-hook-run.sh"
+        "hooks/fleet-hook-run.sh",
+        "scripts/hook-usage-rollup.js"
       ],
       "doc": null,
       "relates": [],
@@ -3234,7 +3236,8 @@
       "class": "path_seam",
       "default": null,
       "readers": [
-        "hooks/_shared/hook-log.js"
+        "hooks/_shared/hook-log.js",
+        "scripts/hook-usage-rollup.js"
       ],
       "doc": null,
       "relates": [],
@@ -6068,7 +6071,8 @@
       "default": null,
       "readers": [
         "scripts/check-tmp-prefix.js",
-        "scripts/risk-counter.js"
+        "scripts/risk-counter.js",
+        "scripts/lib/state-dir.js"
       ],
       "doc": null,
       "relates": []

@@ -268,6 +268,7 @@ function runChain({ stdin, members = MEMBERS, load, writeOut, writeErr } = {}) {
   const held = []; // pure additionalContext objects, merged into one after the last member (BL-0304)
   for (const stem of members) {
     if (optInSet.has(stem) && !optIn.isEnabled(stem, { config: userConfig })) continue;
+    require('./_shared/proc-row.js').member(stem); // ran in this process: named in the proc row
     const r = capture(() => {
       const mod = loader(stem);
       if (!mod || typeof mod.runHook !== 'function') throw new Error(`${stem} exports no runHook`);
@@ -661,6 +662,7 @@ function runExecutor(units, stdin, dir, results, note, guards) {
   try {
     for (const unit of units) {
       note(unit.stem);
+      require('./_shared/proc-row.js').member(unit.stem); // ran in this process: named in the proc row
       const start = Date.now();
       const script = path.join(dir, `${unit.stem}.js`);
       const argv = process.argv;

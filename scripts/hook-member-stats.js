@@ -136,6 +136,7 @@ async function consume(source, members, start, end, stats) {
   for await (const line of readline.createInterface({ input, crlfDelay: Infinity })) {
     let r;
     try { r = JSON.parse(line); } catch { source.invalid++; continue; }
+    if (r?.kind === 'proc') continue; // a process measurement, not a guard run
     const ts = Date.parse(r?.at ?? r?.ts);
     if (!Number.isFinite(ts)) { source.invalid++; continue; }
     if (source.first === null || ts < source.first) source.first = ts;

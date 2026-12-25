@@ -141,9 +141,14 @@ test('wiring: UserPromptSubmit spawns advisory-relay (timeout 70), rolling-input
   const ups = entries('UserPromptSubmit', null);
   // rolling-input-record.js sits second by design: 02aeadd89c (cherry-picked from 867adb1f0c) added it to the
   // UserPromptSubmit group (rolling file records human input; timeout 2, onFailure continue).
-  assert.deepStrictEqual(ups.map((c) => path.basename(c.split(' ')[1])), [
+  // The hook script is the first token ending in .js: since 01M9V94HT5PSXH5PH9X1P428SF every command
+  // carries `node --require=<preload> <script> ...`, so the script is no longer token 1.
+  // The hook script is the first non-flag token ending in .js; the pm-intake-a sh wrapper is named
+  // by its own file (it execs pm-intake-a.js, which carries the proc preload since 01M9V94HT5PSXH5PH9X1P428SF).
+  const scriptOf = (c) => path.basename(c.split(' ').find((t) => !t.startsWith('--') && /\.js$|\.sh$/.test(t)) || '');
+  assert.deepStrictEqual(ups.map(scriptOf), [
     'advisory-relay.js', 'rolling-input-record.js', 'past-reference-recall.js', 'opt-in-multiplexer.js',
-    'bg-quiet-sweep.js', 'pm-intake-a.js', 'session-mode-refresh.js',
+    'bg-quiet-sweep.js', 'pm-intake-a.sh', 'session-mode-refresh.js',
   ]);
   const g = HOOKS.UserPromptSubmit.find((x) => x.hooks.some((h) => h.command.includes('/hooks/advisory-relay.js')));
   const relay = g.hooks.find((h) => h.command.includes('/hooks/advisory-relay.js'));

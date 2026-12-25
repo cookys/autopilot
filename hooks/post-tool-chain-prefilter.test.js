@@ -86,7 +86,7 @@ test('hook-cpu-window.sh: per-hook split, window edge, torn rows, usage errors',
   const sh = (...a) => spawnSync('sh', [path.join(ROOT, 'scripts', 'hook-cpu-window.sh'), ...a], { encoding: 'utf8' });
   const r = sh(f, '10', '--now', '2026-12-19T10:10:00Z');
   assert.strictEqual(r.status, 0, r.stderr);
-  assert.deepStrictEqual(r.stdout.trim().split('\n'), ['a-guard\t2\t3.500', 'b-guard\t1\t0.500', 'TOTAL\t3\t4.000']);
+  assert.deepStrictEqual(r.stdout.trim().split('\n'), ['a-guard\t2\t3.500', 'b-guard\t1\t0.500', 'TOTAL\t3\t4.000\t0\t0.000']);
   assert.strictEqual(sh(f, '0').status, 2);
   assert.strictEqual(sh(path.join(sandbox, 'missing'), '5').status, 2);
 });

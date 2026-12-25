@@ -6,10 +6,11 @@
 //
 // Reads `fleet recent` (--member/--limit, --json), or when --task is given `fleet task show <id> --json` comments
 // (fleet recent's 50-message window loses packs on a busy seat; task comments do not expire), matches every message against
-// `^(dispatch-usage|usage-rows) <host> <YYYY-MM-DD> ref=<sha256>` (the two kinds dispatch-usage-push.sh sends), keeps only those dated
+// `^(dispatch-usage|usage-rows|hook-usage) <host> <YYYY-MM-DD> ref=<sha256>` (the three kinds the pushers send), keeps only those dated
 // >= --since (default: yesterday, UTC), and for each ref
 // fetches it into <inbox>/<host>/<kind>-<date>-<ref12>.jsonl. An existing file is skipped (idempotent re-runs); hosts outside
-// [A-Za-z0-9._-]+ are skipped as bad_host. usage-daily-report.js reads this directory by default.
+// [A-Za-z0-9._-]+ are skipped as bad_host. A host with several accounts sends one ref per account for the same day; the
+// ref suffix keeps every pack. usage-daily-report.js and hook-usage-report.js read this directory by default.
 // stdout/stderr: default one line per ref (action, host, kind, date, ref12, dest or reason), last line
 // `summary fetched=<n> exists=<n> failed=<n> skipped=<n>`, then `scanned=<n> matched=<n> hosts=<host:n,...>`; --json prints one
 // {inbox, rows, summary, scanned} object. Zero matched packs is exit 2 with a stderr line, never a silent success.
@@ -22,7 +23,7 @@ const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 
-const MSG_RE = /^(dispatch-usage|usage-rows) (\S+) (\d{4}-\d{2}-\d{2}) ref=([0-9a-f]{64})\b/m;
+const MSG_RE = /^(dispatch-usage|usage-rows|hook-usage) (\S+) (\d{4}-\d{2}-\d{2}) ref=([0-9a-f]{64})\b/m;
 const HOST_RE = /^[A-Za-z0-9._-]+$/;
 const TASK_RE = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;

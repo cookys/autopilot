@@ -50,6 +50,11 @@ kept=" $stems"
 ROOT=${CLAUDE_PLUGIN_ROOT:-$(cd -- "$(dirname -- "$0")/.." 2>/dev/null && pwd)}
 TARGET=$ROOT/hooks/stop-aggregator.js
 
+# The all-idle exit starts no node, so it writes its own stats row (shared with fleet-hook-run.sh; its names start with pf_).
+# Without the file there is no row and nothing else changes.
+proc_row_fast() { :; }
+if [ -r "$ROOT/hooks/_shared/proc-row.sh" ]; then . "$ROOT/hooks/_shared/proc-row.sh"; fi
+
 # Rollback switch: the pre-filter shape is every call goes to node, on the ORIGINAL stdin — no
 # staging, so a staging failure can never keep node from receiving the payload.
 if [ "${AUTOPILOT_STOP_PREFILTER:-1}" = 0 ]; then exec node "$TARGET" $kept; fi
@@ -372,6 +377,7 @@ done
 # prints nothing and exits 0; so does this.
 if [ "$dropped" = "$total" ]; then
   cleanup
+  proc_row_fast stop-aggregator '' Stop
   exit 0
 fi
 node_run

@@ -402,6 +402,7 @@ async function collect(args) {
   const gates = { by_hook: dict(), flag: 'unavailable' };
   const file = args['state-dir'] ? path.join(state, 'guard-stats.jsonl') : statsPath();
   if (await readRows(file, diagnostics.gates, row => {
+    if (row.kind === 'proc') return; // a process measurement, not a guard run
     if (inWindow(Date.parse(row.at), window, diagnostics.gates) && row.result === 'block' && name(row.hook)) increment(gates.by_hook, row.hook);
   })) gates.flag = 'measured';
   // Waive audit (PM ruling A): one allow row with rule `waive_accept` in the pm-terminal-call-guard

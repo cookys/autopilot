@@ -72,6 +72,7 @@ async function measure({ seat, windowDays, stateDir, now }) {
     if (r.verdict === 'block' && inWin(r.at)) { out.stop_hook_turns++; src('stop-aggregator-audit', 'block'); }
   });
   await run('guard-stats.jsonl', (r) => {
+    if (r.kind === 'proc') return; // a process measurement, not a guard run
     if (!inWin(r.at)) return;
     if (r.result === 'block' && STOP_ONLY.has(r.hook)) { out.stop_hook_turns++; src('guard-stats', `${r.hook}:block`); }
     else if (r.result === 'warn' && NOTICE_ONLY.has(r.hook)) { out.notice_turns++; src('guard-stats', `${r.hook}:warn`); }

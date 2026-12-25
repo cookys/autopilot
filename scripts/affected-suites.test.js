@@ -2363,3 +2363,91 @@ test('contrib (BL-0333): a changed file named __proto__ is not dropped', () => {
     assert.deepStrictEqual(out.contrib['__proto__'], { pulled: 0, sole: 0 });
   } finally { r.cleanup(); }
 });
+
+// --- must-run map (mustrun): the dispatch rails -> dispatch-detach-functions.test.sh ---------
+// A change to scripts/dispatch-hetero.sh (or its platforms/ mirror, or a scripts/lib/*.sh it
+// sources) must select hooks/tests/dispatch-detach-functions.test.sh in every mode, and --fast
+// may not defer it: neither the `fast-gate: full-only` marker nor the per-suite seconds cap.
+const DETACH_SUITE = 'hooks/tests/dispatch-detach-functions.test.sh';
+const MSTRUN_FIXTURE = {
+  'scripts/dispatch-hetero.sh': '#!/usr/bin/env bash\n. "$SELF_DIR/lib/account-state.sh"\nrun_dispatch\n',
+  'scripts/lib/account-state.sh': '# sourced by dispatch-hetero.sh\n:\n',
+  'scripts/lib/idle-watch.sh': '# NOT sourced by dispatch-hetero.sh\n:\n',
+  // every changed source keeps a graph-referencing suite, so the fixture stays selective
+  'hooks/tests/dispatch-hetero.test.sh': '#!/usr/bin/env bash\nsource scripts/dispatch-hetero.sh\n',
+  'hooks/tests/idle-watch.test.sh': '#!/usr/bin/env bash\nsource scripts/lib/idle-watch.sh\n',
+  [DETACH_SUITE]: '# fast-gate: full-only\n#!/usr/bin/env bash\necho detach\n',
+};
+
+test('mustrun: changing dispatch-hetero.sh selects dispatch-detach-functions.test.sh', () => {
+  const r = makeRepo(MSTRUN_FIXTURE);
+  try {
+    const head = r.change({ 'scripts/dispatch-hetero.sh': '#!/usr/bin/env bash\n. "$SELF_DIR/lib/account-state.sh"\nrun_dispatch_v2\n' });
+    const out = r.select(head);
+    assert.strictEqual(out.mode, 'selective', JSON.stringify(out.full_reasons || out.unreferenced));
+    assert.ok(out.suites.includes(DETACH_SUITE), `suites: ${out.suites}`);
+  } finally { r.cleanup(); }
+});
+
+test('mustrun: a sourced scripts/lib module selects dispatch-detach-functions.test.sh too', () => {
+  const r = makeRepo(MSTRUN_FIXTURE);
+  try {
+    const head = r.change({ 'scripts/lib/account-state.sh': '# changed, still sourced\n:\n' });
+    const out = r.select(head);
+    assert.strictEqual(out.mode, 'selective', JSON.stringify(out.full_reasons || out.unreferenced));
+    assert.ok(out.suites.includes(DETACH_SUITE), `suites: ${out.suites}`);
+  } finally { r.cleanup(); }
+});
+
+test('mustrun: without a dispatch-rails change dispatch-detach-functions.test.sh stays unselected', () => {
+  const r = makeRepo(MSTRUN_FIXTURE);
+  try {
+    const docHead = r.change({ 'docs/note.md': 'more\n' });
+    let out = r.select(docHead);
+    assert.ok(!out.suites.includes(DETACH_SUITE), `suites: ${out.suites}`);
+    // a scripts/lib module dispatch-hetero.sh does NOT source must not pull it in either
+    const libHead = r.change({ 'scripts/lib/idle-watch.sh': '# changed, still not sourced\n:\n' });
+    out = r.select(libHead);
+    assert.strictEqual(out.mode, 'selective', JSON.stringify(out.full_reasons || out.unreferenced));
+    assert.ok(!out.suites.includes(DETACH_SUITE), `suites: ${out.suites}`);
+  } finally { r.cleanup(); }
+});
+
+function mustrunRunSel(dir, args, env = {}) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mustrun-home-'));
+  const e = { ...process.env, HOME: home, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+  delete e.NODE_TEST_CONTEXT;
+  delete e.NODE_TEST_WORKER_ID;
+  delete e.AUTOPILOT_TEST_DURATIONS_FILE; // an ambient durations file would make the cap cases flaky
+  Object.assign(e, env);
+  try {
+    return spawnSync('node', [SEL, '--root', dir, ...args], { encoding: 'utf8', env: e });
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
+}
+
+test('mustrun: --fast keeps dispatch-detach-functions.test.sh despite the full-only marker', () => {
+  const r = makeRepo(MSTRUN_FIXTURE);
+  try {
+    const res = mustrunRunSel(r.dir, ['--files', 'scripts/dispatch-hetero.sh', '--fast', '--jobs', '2']);
+    assert.strictEqual(res.status, 0, res.stderr);
+    assert.ok(res.stdout.split('\n').includes(DETACH_SUITE), `stdout: ${res.stdout}`);
+    assert.doesNotMatch(res.stdout, new RegExp(`^deferred-to-post-merge: ${DETACH_SUITE}$`, 'm'));
+  } finally { r.cleanup(); }
+});
+
+test('mustrun: --fast with a tiny per-suite cap still runs dispatch-detach-functions.test.sh', () => {
+  const r = makeRepo(MSTRUN_FIXTURE);
+  try {
+    const tsv = path.join(r.dir, 'durs.tsv');
+    fs.writeFileSync(tsv, `${DETACH_SUITE}\t999\nhooks/tests/idle-watch.test.sh\t999\n`);
+    const res = mustrunRunSel(r.dir,
+      ['--files', 'scripts/dispatch-hetero.sh', '--files', 'scripts/lib/idle-watch.sh', '--fast', '--jobs', '2', '--fast-max-suite-seconds', '1'],
+      { AUTOPILOT_TEST_DURATIONS_FILE: tsv });
+    assert.strictEqual(res.status, 0, res.stderr);
+    // the cap still defers an ordinary heavy suite...
+    assert.match(res.stdout, /^deferred-to-post-merge: hooks\/tests\/idle-watch\.test\.sh 999s$/m);
+    // ...but never the must-run suite, despite the same 999 s record
+    assert.ok(res.stdout.split('\n').includes(DETACH_SUITE), `stdout: ${res.stdout}`);
+    assert.doesNotMatch(res.stdout, new RegExp(`^deferred-to-post-merge: ${DETACH_SUITE}$`, 'm'));
+  } finally { r.cleanup(); }
+});

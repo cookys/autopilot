@@ -61,15 +61,8 @@ test('t2 = 0 means off from config AND env (one meaning); empty/junk env is igno
   assert.strictEqual(read({}, { AUTOPILOT_CONTEXT_BUDGET_T2: 'abc' }).t2, 150_000);
 });
 
-test('t1 >= t2 is named once in warnings; thresholds are not changed', () => {
-  const c = read({ context_budget: { t1: 200_000, t2: 150_000 } });
-  assert.strictEqual(c.t1, 200_000);
-  assert.strictEqual(c.t2, 150_000);
-  assert.ok(c.warnings.some((w) => /t1 200000 >= t2 150000/.test(w) && /never fires/.test(w)), String(c.warnings));
-  assert.ok(read({ context_budget: { t1: 150_000, t2: 150_000 } }).warnings.length === 1);
-  // negative controls: ordered tiers, defaults, and a disabled tier are silent
-  assert.deepStrictEqual(read({ context_budget: { t1: 100_000, t2: 150_000 } }).warnings, []);
-  assert.deepStrictEqual(read({ context_budget: { t1: 200_000, t2: 0 } }).warnings, []);
+test('t1 >= t2 is not a warning: there is no T1 reminder to lose', () => {
+  assert.deepStrictEqual(read({ context_budget: { t1: 200_000, t2: 150_000 } }).warnings, []);
 });
 
 test('unreachableT2Warning: only an env-set t2 past the compaction point of a <=200k window', () => {
@@ -120,10 +113,7 @@ test('hook: unknown mode warns once per session, stays on, exit 0', () => {
   assert.strictEqual(c.stderr.trim(), '');
 });
 
-test('hook: t1 >= t2 warns once; a user t2 past the compaction point of a remembered <200k window warns once', () => {
-  const [a, b] = runHookTwice({ context_budget: { t1: 200_000, t2: 150_000 } }, {});
-  assert.match(a.stderr, /t1 200000 >= t2 150000/);
-  assert.doesNotMatch(b.stderr, /t1 200000/);
+test('hook: a user t2 past the compaction point of a remembered <200k window warns once', () => {
   const seed = { calls: 0, lastT1Context: 0, lastT2Context: 0, lastContext: 0, observedMax: 0, knownWindow: 150_000 };
   const [c, d] = runHookTwice({}, { AUTOPILOT_CONTEXT_BUDGET_T2: '140000' }, seed);
   assert.match(c.stderr, /past the compaction point/);

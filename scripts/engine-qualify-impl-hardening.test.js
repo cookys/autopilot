@@ -347,7 +347,7 @@ function liveRail(mode) {
     DISPATCH,
     '--runner', 'grok', '--model', 'grok-4.5', '--effort', 'high', '--grok-bin', bin,
     '--branch', BRANCH, '--prompt-file', prompt, '--base', 'HEAD', '--timeout', '60',
-    '--scaffold-tier', 'off', '--no-verify-tip',
+    '--scaffold-tier', 'off', '--no-verify-tip', '--no-verify-reason', 'test-stub-scores-own-output',
   ], {
     cwd: repo,
     encoding: 'utf8',

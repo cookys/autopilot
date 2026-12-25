@@ -363,14 +363,16 @@ else
 fi
 
 # --- 12: static coverage — every _fp_detail_* function the boundary lib defines must be in
-# dispatch-hetero.sh's detached `declare -f` list (the block starting at `declare -f
-# agy_print_timeout` and ending at the `2>/dev/null || true` that closes it). A missing name
-# reaches the detached child as `command not found` — exactly the failure this suite guards.
-# The block ends at the FIRST continuation line carrying the `2>/dev/null || true` terminator,
-# and only the continuation lines of that block are scanned.
+# dispatch-hetero.sh's detached `declare -f` list (the block whose first line starts with
+# `declare -f` and names agy_print_timeout, ending at the `2>/dev/null || true` that closes
+# it). A missing name reaches the detached child as `command not found` — exactly the failure
+# this suite guards. The anchor only requires the line to be a `declare -f` line (leading
+# indentation allowed) that carries agy_print_timeout, so names added ahead of it in the
+# list do not break the match. The block ends at the FIRST continuation line carrying the
+# `2>/dev/null || true` terminator, and only the continuation lines of that block are scanned.
 DISPATCH_SH="$REPO_ROOT/scripts/dispatch-hetero.sh"
 DETACH_FBLOCK="$(awk '
-  /declare -f agy_print_timeout/ { in_block=1 }
+  /^[ \t]*declare -f / && /agy_print_timeout/ { in_block=1 }
   in_block { print; if ($0 ~ /2>\/dev\/null \|\| true$/) exit }
 ' "$DISPATCH_SH")"
 assert_neq "" "$DETACH_FBLOCK" "declare-f: the detached declare -f block is found"
@@ -387,7 +389,7 @@ done
 # dispatch script and the same extraction must then miss it.
 sed_mutant "$DISPATCH_SH" "$D/dispatch-no-clean-path.sh" 's/_fp_detail_clean_path //'
 MUT_FBLOCK="$(awk '
-  /declare -f agy_print_timeout/ { in_block=1 }
+  /^[ \t]*declare -f / && /agy_print_timeout/ { in_block=1 }
   in_block { print; if ($0 ~ /2>\/dev\/null \|\| true$/) exit }
 ' "$D/dispatch-no-clean-path.sh")"
 if printf '%s\n' "$MUT_FBLOCK" | grep -q '_fp_detail_clean_path'; then
@@ -395,6 +397,14 @@ if printf '%s\n' "$MUT_FBLOCK" | grep -q '_fp_detail_clean_path'; then
 else
   eq 0 0 "neg control (declare-f): the mutant drops _fp_detail_clean_path from the declare -f list"
 fi
+# --- 12neg2 (anchor negative control): drop agy_print_timeout itself from the list and the
+# same anchor must no longer match — the anchor is load-bearing, not "any declare -f line".
+sed_mutant "$DISPATCH_SH" "$D/dispatch-no-anchor.sh" 's/ agy_print_timeout / /'
+ANCHOR_FBLOCK="$(awk '
+  /^[ \t]*declare -f / && /agy_print_timeout/ { in_block=1 }
+  in_block { print; if ($0 ~ /2>\/dev\/null \|\| true$/) exit }
+' "$D/dispatch-no-anchor.sh")"
+assert_eq "" "$ANCHOR_FBLOCK" "neg control (anchor): without agy_print_timeout the declare -f block is not found"
 
 # --- 13: detached round, sandbox off: a mid-round main-checkout edit by another seat must
 # surface as boundary_rejected with the mutated path named in the relayed result JSON.
@@ -483,7 +493,7 @@ _mpid=$!
 RC=0
 DOUT="$(cd "$R" && timeout 90 env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
     STUB_BOUNDARY_FIFO="$DFIFO" PATH="$DBIN:$PATH" \
-    "$DISPATCH_SH" --no-verify-tip --runner cc-shim --pin-reason "test fixture" --model MiniMax-M3 \
+    "$DISPATCH_SH" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner cc-shim --pin-reason "test fixture" --model MiniMax-M3 \
     --endpoint glm \
     --prompt-file "$DPROMPT" --context-window off --branch "feat/detach-boundary-$RANDOM$RANDOM" \
     --worktree-parent "$D/wts" --sandbox off \
@@ -528,7 +538,7 @@ run_detach_round() { # <dispatch-script> <record-file> <stderr-file>; sets DETAC
   DETACH_OUT="$( umask 0002; cd "$R" && timeout 90 env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
     MV_RECORD_FILE="$2" PATH="$MVBIN:$DBIN:$PATH" \
     ANTHROPIC_AUTH_TOKEN="$DETACH_BEARER" AUTOPILOT_ENDPOINT_GLM_TOKEN="$DETACH_BEARER" \
-    "$script" --no-verify-tip --runner cc-shim --pin-reason "test fixture" --model MiniMax-M3 \
+    "$script" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner cc-shim --pin-reason "test fixture" --model MiniMax-M3 \
     --endpoint glm \
     --prompt-file "$DPROMPT" --context-window off --branch "feat/detach-mv-$RANDOM$RANDOM" \
     --worktree-parent "$D/wts" --sandbox off \

@@ -267,16 +267,42 @@ while [ "$i" -lt "$n" ]; do
     --chdir) i=$((i + 1)); CHDIR="${args[$i]:-}" ;;
     --proc|--dev|--tmpfs) i=$((i + 1)) ;;
     --remount-ro) i=$((i + 1)) ;;
+    --unsetenv)
+      i=$((i + 1)); k="${args[$i]:-}"
+      if [ -z "$k" ]; then echo "sealed-fixture bwrap: --unsetenv needs one arg" >&2; exit 2; fi
+      unset "$k" ;;
     --die-with-parent|--new-session|--unshare-pid|--unshare-ipc|--unshare-uts|--unshare-net|--clearenv) ;;
     *)
-      printf 'sealed-fixture bwrap: unrecognized flag: %s\n' "$a" >&2
-      exit 2 ;;
+      # Real bwrap treats the first non-option as the command (no "--" required),
+      # e.g. `bwrap --ro-bind / / --dev /dev --proc /proc true`.
+      case "$a" in
+        -*)
+          printf 'sealed-fixture bwrap: unrecognized flag: %s\n' "$a" >&2
+          exit 2 ;;
+        *)
+          in_cmd=1
+          CMD+=("$a") ;;
+      esac ;;
   esac
   i=$((i + 1))
 done
 
 apply_map() { printf '%s' "$1"; }  # replaced below when mapping is on
 apply_map_in_text() { apply_map "$1"; }  # replaced below when mapping is on
+# Byte-preserving variant for engine argv tokens: command substitution around apply_map
+# strips trailing newlines (`tok="$(apply_map "$tok")"`), which silently truncated a
+# role.md value carried as `--system-prompt` (role-kit.sh preserves the exact bytes with
+# its `printf x` trick; the fake bwrap must not re-trim them). Writes the mapped string
+# into the variable named by $2 via printf -v — no $() in the path, both map modes.
+# _apply_map_scan exists only in the mapped branch below; this runs after it is defined.
+apply_map_ref() { # <src-string> <dst-var-name> [quote-mode]
+  if [ "$SEALED_FIXTURE_NO_MAP" != "1" ]; then
+    _apply_map_scan "$1" "${3:-0}"
+    printf -v "$2" '%s' "$_AM_OUT"
+  else
+    printf -v "$2" '%s' "$1"
+  fi
+}
 if [ "$SEALED_FIXTURE_NO_MAP" != "1" ]; then
   # The shim tree lives next to this script: _bwrap_self_dir is the installing
   # suite's bin dir inside its TEST_TMP, so the existing test temp cleanup reaps
@@ -343,10 +369,23 @@ if [ "$SEALED_FIXTURE_NO_MAP" != "1" ]; then
       pat="$(printf '\001%d\002' "$k")"
       s="${s//"$pat"/$rep}"
     done
-    printf '%s' "$s"
+    _AM_OUT="$s"
   }
-  apply_map() { _apply_map_scan "$1" 0; }
-  apply_map_in_text() { _apply_map_scan "$1" 1; }
+  apply_map() { _apply_map_scan "$1" 0; printf '%s' "$_AM_OUT"; }
+  apply_map_in_text() { _apply_map_scan "$1" 1; printf '%s' "$_AM_OUT"; }
+  # Byte-preserving variant for engine argv tokens: command substitution around apply_map
+  # strips trailing newlines (`tok="$(apply_map "$tok")"`), which silently truncated a
+  # role.md value carried as `--system-prompt` (role-kit.sh preserves the exact bytes with
+  # its `printf x` trick; the fake bwrap must not re-trim them). Writes the mapped string
+  # into the variable named by $2 via printf -v — no $() in the path, both map modes.
+  apply_map_ref() { # <src-string> <dst-var-name> [quote-mode]
+    if [ "$SEALED_FIXTURE_NO_MAP" != "1" ]; then
+      _apply_map_scan "$1" "${3:-0}"
+      printf -v "$2" '%s' "$_AM_OUT"
+    else
+      printf -v "$2" '%s' "$1"
+    fi
+  }
 fi
 
 for idx in ${!S_K[@]}; do
@@ -404,10 +443,12 @@ for tok in "${CMD[@]}"; do
   if [ "$prev_was_dash_c" = 1 ]; then
     # The `-c` script carries sandbox paths inside shell text: mapped host
     # sources with spaces must stay single shell words (apply_map_in_text).
-    tok="$(apply_map_in_text "$tok")"
+    apply_map_ref "$tok" tok 1
     _sf_was_c=1
   else
-    tok="$(apply_map "$tok")"
+    # Byte-preserving: argv elements keep their exact bytes (trailing newlines
+    # included) — no command substitution in the mapping path.
+    apply_map_ref "$tok" tok
   fi
   _sf_before="$tok"
   case "$tok" in

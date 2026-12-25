@@ -107,6 +107,9 @@ function endpointNoToken(name) {
 // Pairs are never stitched across sources: half a pair is an error. The
 // anthropic kind never reads OpenCode's login file — no key source and no
 // explicit tokenless choice is a refusal, not a fallback.
+// `env` is read-only: a caller (qualification-review-provider.js) may pass its
+// own gate environment with the named endpoint's URL injected — process.env is
+// never written and never required to carry the pair.
 function claudeUpstream(env = process.env) {
   if (env.QRP_ENDPOINT) {
     const name = String(env.QRP_ENDPOINT);

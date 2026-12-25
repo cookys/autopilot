@@ -742,3 +742,15 @@ test('now: unknown stale ages, fleet totals and hidden seat spend errors remain 
     }
   }
 })
+
+test('now: the residue rows say when the count was measured; without a time they say the count alone', async () => {
+  await feed()
+  const at = '2026-10-15T21:11:00.000Z'
+  const d = new Date(Date.parse(at))
+  const T = String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0')
+  const withAt = (v: string | null): never => { const l = live() as any; return { ...l, detail: { ...l.detail, residue: { ...l.detail.residue, at: v } } } as never }
+  const zh = t('residue.measured_at', { time: T })
+  expect(content(160, 40, con(), withAt(at)).some(r => r.includes(t('page.now.residue_n', { n: 2 }) + ' · ' + zh))).toBe(true)
+  expect(actionsOf(160, 40, con(), withAt(at))[1]).toBe('→ ' + t('page.now.go_residue', { n: 2 }) + ' · ' + zh + '  [6]')
+  expect(actionsOf(160, 40, con(), withAt(null))[1]).toBe('→ ' + t('page.now.go_residue', { n: 2 }) + '  [6]')
+})

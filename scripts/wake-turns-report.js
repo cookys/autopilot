@@ -23,7 +23,7 @@ const readline = require('readline');
 
 // Hooks registered on one event only (hooks/hooks.json), so a guard-stats row (no event field) maps to one event.
 const STOP_ONLY = new Set(['decision-unbound-stop', 'unmerged-ship-advisory', 'dirty-protected-paths', 'pm-resume-stop', 'pm-backlog-stop-gate', 'pm-p0-stop-gate']);
-const NOTICE_ONLY = new Set(['advisory-relay', 'past-reference-recall', 'lane-misroute-guard', 'session-mode-refresh', 'pm-intake-a']);
+const NOTICE_ONLY = new Set(['advisory-relay', 'past-reference-recall', 'session-mode-refresh', 'pm-intake-a']);
 
 function parseArgs(argv, env) {
   const o = { seat: env.FLEET_SEAT || os.hostname(), windowDays: 7, stateDir: null, now: null };
@@ -72,6 +72,7 @@ async function measure({ seat, windowDays, stateDir, now }) {
     if (r.verdict === 'block' && inWin(r.at)) { out.stop_hook_turns++; src('stop-aggregator-audit', 'block'); }
   });
   await run('guard-stats.jsonl', (r) => {
+    if (r.kind === 'proc') return; // a process measurement, not a guard run
     if (!inWin(r.at)) return;
     if (r.result === 'block' && STOP_ONLY.has(r.hook)) { out.stop_hook_turns++; src('guard-stats', `${r.hook}:block`); }
     else if (r.result === 'warn' && NOTICE_ONLY.has(r.hook)) { out.notice_turns++; src('guard-stats', `${r.hook}:warn`); }

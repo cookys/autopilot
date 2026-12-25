@@ -120,6 +120,9 @@ function aggregate(file) {
     if (!line.trim()) continue;
     let r; try { r = JSON.parse(line); } catch { skipped++; continue; }
     if (!r || typeof r !== 'object' || typeof r.hook !== 'string' || !r.hook || typeof r.at !== 'string') { skipped++; continue; }
+    // {"kind":"proc"} process rows (hooks/_shared/proc-row.js) are not guard runs; their CPU is
+    // accounted by scripts/hook-cpu-window.sh and the rollup, not here.
+    if (r.kind === 'proc') continue;
     const at = Date.parse(r.at);
     if (!Number.isFinite(at)) { skipped++; continue; }
     const u = r.cpu_user_s; const s = r.cpu_sys_s; const rss = r.max_rss_kb;

@@ -18,6 +18,7 @@
 # Namespace cases are SKIPPED (not failed) on a host where bwrap cannot create
 # a namespace at all, matching nonclaude-home-deny.test.sh. The fail-closed
 # cases (97, usage) still run everywhere.
+unset TMUX TMUX_PANE TMUX_TMPDIR FLEET_TMUX FLEET_TMUX_TMPDIR FLEET_TMUX_SANDBOX
 . "$(dirname "$0")/lib.sh"
 
 ISO="$REPO_ROOT/scripts/isolated-run.sh"
@@ -640,6 +641,101 @@ if [ -n "$_R11_HELPERS" ]; then
   fi
   rm -f -- "$_R11_HELPERS"
 fi
+# --- Fleet tmux vars on the isolated-run argv (no real namespace, no tmux) ---
+# A fake bwrap records the argv and execs the command, so this runs on a host
+# that cannot create a user namespace. The command itself is not sandboxed here;
+# reachability inside a real namespace is covered by dispatch-hetero-sandbox-notmux.
+RFT_BIN="$TEST_TMP/rft-bin"
+RFT_WORK="$TEST_TMP/rft-work"
+RFT_HOME="$TEST_TMP/rft-home"
+RFT_LOG="$TEST_TMP/rft-argv"
+mkdir -p "$RFT_BIN" "$RFT_WORK" "$RFT_HOME"
+cat > "$RFT_BIN/bwrap" <<'EOF'
+#!/usr/bin/env bash
+# The namespace probe has no AUTOPILOT_ISOLATED setenv; succeed without exec.
+case " $* " in
+  *" AUTOPILOT_ISOLATED "*) ;;
+  *) exit 0 ;;
+esac
+printf '%s\n' "$@" > "$RFT_ARGV_LOG"
+cmd=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --unsetenv) shift; unset "$1"; shift ;;
+    --) shift; cmd=("$@"); break ;;
+    *) shift ;;
+  esac
+done
+exec "${cmd[@]}"
+EOF
+chmod +x "$RFT_BIN/bwrap"
+RFT_PLAIN="$TEST_TMP/rft-plain"
+mkdir -p "$RFT_PLAIN"
+printf 'sock\n' > "$RFT_PLAIN/s.sock"
+printf 'sib\n' > "$RFT_PLAIN/other"
+unset TMUX TMUX_PANE TMUX_TMPDIR FLEET_TMUX FLEET_TMUX_TMPDIR FLEET_TMUX_SANDBOX
+OUT="$(env -u TMUX -u TMUX_PANE -u TMUX_TMPDIR -u FLEET_TMUX -u FLEET_TMUX_TMPDIR -u FLEET_TMUX_SANDBOX \
+  PATH="$RFT_BIN:$PATH" RFT_ARGV_LOG="$RFT_LOG" HOME="$RFT_HOME" \
+  timeout -k 5 30 bash "$ISO" --workdir "$RFT_WORK" -- \
+  sh -c 'printf "FT=[%s]\nTM=[%s]\n" "${FLEET_TMUX-}" "${TMUX-}"' 2>&1)"; RC=$?
+assert_exit_code "$RC" 0 "isolated-run with no fleet vars still runs under the fake bwrap"
+assert_contains "$OUT" "FT=[]" "isolated-run with no fleet vars: FLEET_TMUX is empty inside"
+if grep -q -- '--unsetenv FLEET_TMUX' "$RFT_LOG"; then
+  fail "isolated-run argv gained --unsetenv FLEET_TMUX when the three were unset"
+else
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+fi
+: > "$RFT_LOG"
+OUT="$(env -u TMUX -u TMUX_PANE -u TMUX_TMPDIR -u FLEET_TMUX_TMPDIR -u FLEET_TMUX_SANDBOX \
+  FLEET_TMUX="" PATH="$RFT_BIN:$PATH" RFT_ARGV_LOG="$RFT_LOG" HOME="$RFT_HOME" \
+  timeout -k 5 30 bash "$ISO" --workdir "$RFT_WORK" -- \
+  sh -c 'if [ "${FLEET_TMUX+x}" ]; then echo PRESENT; else echo ABSENT; fi' 2>&1)"; RC=$?
+assert_exit_code "$RC" 0 "isolated-run with empty fleet variable succeeds"
+assert_contains "$OUT" "ABSENT" "isolated-run removes an explicitly empty FLEET_TMUX"
+assert_contains "$(paste -sd' ' "$RFT_LOG")" "--unsetenv FLEET_TMUX --unsetenv FLEET_TMUX_TMPDIR --unsetenv FLEET_TMUX_SANDBOX" "empty fleet variable unsets all three"
+: > "$RFT_LOG"
+OUT="$(env -u TMUX -u TMUX_PANE -u TMUX_TMPDIR \
+  FLEET_TMUX="$RFT_PLAIN/s.sock,4,1" FLEET_TMUX_TMPDIR="" FLEET_TMUX_SANDBOX=sandbox \
+  PATH="$RFT_BIN:$PATH" RFT_ARGV_LOG="$RFT_LOG" HOME="$RFT_HOME" \
+  timeout -k 5 30 bash "$ISO" --workdir "$RFT_WORK" -- \
+  sh -c 'printf "FT=[%s]\nTS=[%s]\nTM=[%s]\n" "${FLEET_TMUX-}" "${FLEET_TMUX_SANDBOX-}" "${TMUX-}"' 2>&1)"; RC=$?
+assert_exit_code "$RC" 0 "isolated-run with fleet vars runs under the fake bwrap"
+assert_contains "$OUT" "FT=[]" "isolated-run unsets FLEET_TMUX inside"
+assert_contains "$OUT" "TS=[]" "isolated-run unsets FLEET_TMUX_SANDBOX inside"
+assert_contains "$OUT" "TM=[]" "isolated-run still unsets TMUX when fleet vars are set"
+RFT_ARGV_TEXT="$(paste -sd' ' "$RFT_LOG")"
+assert_contains "$RFT_ARGV_TEXT" "--unsetenv FLEET_TMUX" "isolated-run argv unsets FLEET_TMUX when it is set"
+assert_contains "$RFT_ARGV_TEXT" "--ro-bind /dev/null $RFT_PLAIN/s.sock" \
+  "isolated-run covers only the plain socket file"
+assert_not_contains "$RFT_ARGV_TEXT" "--tmpfs $RFT_PLAIN" \
+  "isolated-run does not cover the plain socket directory"
+# Negative: drop the fleet --unsetenv block. The inside probe must show FLEET_TMUX.
+RFT_MUT="$REPO_ROOT/scripts/isolated-run-fleet-mutant-$_MUTANT_SUFFIX.sh"
+_iso_own_file "$RFT_MUT"
+awk '
+  /^if \[ -n .*FLEET_TMUX\+x/ { skip=1 }
+  skip && /^fi$/ { skip=0; next }
+  skip { next }
+  { print }
+' "$ISO" > "$RFT_MUT"
+chmod +x "$RFT_MUT"
+if grep -q -- '--unsetenv FLEET_TMUX' "$RFT_MUT"; then
+  fail "isolated-run fleet mutant still unsets FLEET_TMUX"
+else
+  OUT="$(env -u TMUX -u TMUX_PANE -u TMUX_TMPDIR \
+    FLEET_TMUX="$RFT_PLAIN/s.sock,4,1" FLEET_TMUX_SANDBOX=sandbox \
+    PATH="$RFT_BIN:$PATH" RFT_ARGV_LOG="$RFT_LOG" HOME="$RFT_HOME" \
+    timeout -k 5 30 bash "$RFT_MUT" --workdir "$RFT_WORK" -- \
+    sh -c 'printf "FT=[%s]\n" "${FLEET_TMUX-}"' 2>&1)" || true
+  case "$OUT" in
+    *'FT=[]'*) fail "negative control: without fleet --unsetenv the child still saw an empty FLEET_TMUX" ;;
+    *"FT=[$RFT_PLAIN/s.sock,4,1]"*) __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)) ;;
+    *) fail "negative control: unexpected fleet probe: $(printf '%s' "$OUT" | head -c 200)" ;;
+  esac
+fi
+rm -f -- "$RFT_MUT"
+assert_file_absent "$RFT_MUT" "isolated-run fleet mutant removed"
+
 # --- Round 14: pre-namespace validation and explanation cases ----------------
 # Bad TMPDIR values are refused with exit 2 before any private directory is
 # allocated, and the command never runs.

@@ -300,7 +300,7 @@ test('a fake runner: the emitted result JSON parses and carries sandbox_gate_bin
       '--runner', 'grok', '--pin-reason', 'test fixture', '--model', 'grok-4.5',
       '--prompt-file', prompt, '--branch', 'feat/gatebins-fixture', '--effort', 'low',
       '--timeout', '120s', '--idle-timeout', '4s', '--commit-quiet-secs', '0',
-      '--context-window', 'off', '--scaffold-tier', 'off', '--skill-mode', 'off', '--no-verify-tip',
+      '--context-window', 'off', '--scaffold-tier', 'off', '--skill-mode', 'off', '--no-verify-tip', '--no-verify-reason', 'test-stub-scores-own-output',
     ], { cwd: repo, env, encoding: 'utf8', timeout: 55000 });
     const combined = `${r.stdout || ''}\n${r.stderr || ''}`;
     const results = [];

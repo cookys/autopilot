@@ -19,9 +19,9 @@ const { spawn, spawnSync } = require('node:child_process');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const WRAPPER = path.join(ROOT, 'hooks', 'fleet-hook-run.sh');
-const PRE = ['--pre', 'lease-progress-emit', 'claude-home-read-guard', 'lease-reclaim-guard'];
+const PRE = ['--pre', 'lease-progress-emit', 'claude-home-read-guard', 'session-poll-warn'];
 const POST = ['--parallel', 'audit-log', 'secret-output-redact'];
-const COMMAND = 'echo command-text-must-not-be-recorded';
+const COMMAND = 'echo command-text-must-not-be-recorded; while true; do sleep 1; done';
 
 // The stub's behaviour comes from the file <stem>.mode, so the hook environment stays the production one.
 const STUB = `'use strict';
@@ -90,8 +90,9 @@ function checkRow(b, want) {
   const got = rows(b);
   assert.strictEqual(got.length, 1, `exactly one chain_abort row, got ${JSON.stringify(got)}`);
   const [row] = got;
-  assert.deepStrictEqual(Object.keys(row).sort(), ['at', 'code', 'digest', 'gate', 'ms', 'result', 'seat', 'signal', 'stage', 'tool']);
-  assert.deepStrictEqual({ gate: row.gate, seat: row.seat, tool: row.tool, stage: row.stage, code: row.code, signal: row.signal },
+  // guard and path_class are there only when the call was blocked because of that guard.
+  assert.deepStrictEqual(Object.keys(row).sort(), ['at', 'code', 'digest', 'gate', 'ms', 'result', 'seat', 'signal', 'stage', 'tool', ...(want.guard ? ['guard', 'path_class'] : [])].sort());
+  assert.deepStrictEqual({ gate: row.gate, seat: row.seat, tool: row.tool, stage: row.stage, code: row.code, signal: row.signal, ...(want.guard ? { guard: row.guard } : {}) },
     { gate: 'post-tool-chain', seat: 'stub-seat', tool: 'Bash', ...want });
   assert.ok(Number.isFinite(Date.parse(row.at)) && row.ms >= 0);
   assert.ok(!JSON.stringify(row).includes('command-text'), 'no command text');
@@ -99,12 +100,49 @@ function checkRow(b, want) {
   assert.strictEqual(row.digest, 'da39a3ee5e6b');
 }
 
+// The read guard need not finish: its own chain died on it, the call passes and the row names the member, not a guard.
 test('out of memory: one row, and it names the member', () => withBox({ 'claude-home-read-guard': 'oom' }, (b) => {
   const r = run(b, PRE, LOW);
   assert.deepStrictEqual([r.status, r.signal], [null, 'SIGABRT'], r.stderr.slice(0, 300));
-  assert.strictEqual(r.stdout, '');
+  assert.ok(!r.stdout.includes('deny'), 'not blocked: the read guard need not finish');
   checkRow(b, { stage: 'claude-home-read-guard', code: null, signal: 'SIGABRT' });
   assert.deepStrictEqual(fs.readdirSync(path.join(b.base, 'tmp')), [], 'no temp file left');
+}));
+
+// The guards that must finish keep their own handling when the read guard's loosened (Fleet 01MAKQK7M6B8X0KF897WM3HM6Q).
+test('out of memory in a guard that must finish: blocked, and the row names the member', () => {
+  for (const stem of ['cn-cli-outbound-guard', 'depth0-delegate-gate']) withBox({}, (b) => {
+    for (const s of ['cn-cli-outbound-guard', 'depth0-delegate-gate']) fs.writeFileSync(path.join(b.dir, `${s}.js`), STUB);
+    fs.writeFileSync(path.join(b.dir, `${stem}.js.mode`), 'oom');
+    const r = run(b, [...PRE, 'cn-cli-outbound-guard', 'depth0-delegate-gate'], LOW);
+    assert.deepStrictEqual([r.status, r.signal], [0, null], r.stderr.slice(0, 300));
+    assert.match(r.stdout, /"permissionDecision":"deny"/);
+    checkRow(b, { stage: stem, code: null, signal: 'SIGABRT', guard: stem });
+  });
+});
+
+// The guard that covers the tool's output (guard-progress.js's INCOMPLETE_COVERS) keeps its own handling in the
+// --parallel chain: when it dies, the output is replaced — the tool's output is not shown as it came — and the row
+// names the member, so the resend memory reads it (Fleet 01MAKQK7M6B8X0KF897WM3HM6Q).
+test('out of memory in the guard that covers the output: covered, and the row names the member', () => withBox({ 'secret-output-redact': 'oom' }, (b) => {
+  const r = run(b, POST, LOW);
+  assert.deepStrictEqual([r.status, r.signal], [0, null], r.stderr.slice(0, 300));
+  assert.match(r.stdout, /"updatedToolOutput"/, 'the output is covered');
+  assert.ok(r.stdout.includes('輸出遮罩沒有完成'), 'the cover text, not the tool output');
+  checkRow(b, { stage: 'secret-output-redact', code: null, signal: 'SIGABRT', guard: 'secret-output-redact' });
+}));
+
+// The read guard dies while a guard that must finish has not been judged: the call is still blocked, and the row
+// names the guard that was still judging.
+test('the read guard dies first, a guard that must finish has not answered: still blocked', () => withBox({ 'claude-home-read-guard': 'oom' }, (b) => {
+  for (const stem of ['cn-cli-outbound-guard', 'depth0-delegate-gate']) {
+    fs.writeFileSync(path.join(b.dir, `${stem}.js`), STUB);
+    fs.writeFileSync(path.join(b.dir, `${stem}.js.mode`), 'wait');
+  }
+  const r = run(b, [...PRE, 'cn-cli-outbound-guard', 'depth0-delegate-gate'], { ...LOW, AUTOPILOT_PTC_TIMEOUT_MS: '400' });
+  assert.deepStrictEqual([r.status, r.signal], [0, null], r.stderr.slice(0, 300));
+  assert.match(r.stdout, /"permissionDecision":"deny"/);
+  checkRow(b, { stage: 'claude-home-read-guard', code: null, signal: 'SIGABRT', guard: 'cn-cli-outbound-guard' });
 }));
 
 test('killed by SIGKILL: one row, in both chains and with the early exit off', () => {
@@ -115,7 +153,7 @@ test('killed by SIGKILL: one row, in both chains and with the early exit off', (
   });
   withBox({ 'secret-output-redact': 'sigkill' }, (b) => {
     run(b, POST);
-    checkRow(b, { stage: 'secret-output-redact', code: null, signal: 'SIGKILL' });
+    checkRow(b, { stage: 'secret-output-redact', code: null, signal: 'SIGKILL', guard: 'secret-output-redact' });
   });
   withBox({ 'lease-progress-emit': 'sigkill' }, (b) => {
     // The rollback switch hands the input straight to node, so the tool name is not known.
@@ -145,8 +183,8 @@ test('the chain cannot start: one row with the exit code', () => withBox({}, (b)
   fs.mkdirSync(path.join(root, 'hooks'), { recursive: true });
   fs.cpSync(path.join(ROOT, 'hooks', '_shared'), path.join(root, 'hooks', '_shared'), { recursive: true });
   fs.writeFileSync(path.join(root, 'hooks', 'post-tool-chain.js'), 'throw new Error("broken install");\n');
-  assert.strictEqual(run(b, PRE, { CLAUDE_PLUGIN_ROOT: root }).status, 1);
-  checkRow(b, { stage: 'start', code: 1, signal: null });
+  assert.match(run(b, PRE, { CLAUDE_PLUGIN_ROOT: root }).stdout, /"permissionDecision":"deny"/);
+  checkRow(b, { stage: 'start', code: 1, signal: null, guard: 'chain' });
 }));
 
 test('normal ends write no row and the verdict is the one of node alone', () => {
@@ -165,7 +203,13 @@ test('normal ends write no row and the verdict is the one of node alone', () => 
         const r = run(b, args, extra);
         assert.deepStrictEqual(rows(b), [], `${name}: no row`);
         const n = runNode(b, args, extra);
-        assert.deepStrictEqual([r.status, r.signal, r.stdout], [n.status, n.signal, n.stdout], `${name}: same verdict`);
+        if (name === 'a member throws' && args[0] === '--pre') {
+          // A finished --pre chain with merged code 1 travels as the agreed code (node alone exits with it) and
+          // the wrapper restores 1: the caller sees the old code (Fleet 01MAKQK7M6B8X0KF897WM3HM6Q).
+          assert.deepStrictEqual([r.status, r.signal, r.stdout], [1, n.signal, n.stdout], `${name}: same verdict`);
+        } else {
+          assert.deepStrictEqual([r.status, r.signal, r.stdout], [n.status, n.signal, n.stdout], `${name}: same verdict`);
+        }
         if (name === 'deny') assert.match(r.stdout, /"permissionDecision":"deny"/);
         if (name === 'exit 2') assert.deepStrictEqual([r.status, r.stderr], [2, 'stub block']);
       });
@@ -213,7 +257,7 @@ test('without timeout(1) nothing is recorded and the verdict stays', () => {
   withBox({ 'claude-home-read-guard': 'deny' }, (b) => {
     assert.match(run(b, PRE, { PATH: bin(b) }).stdout, /"permissionDecision":"deny"/);
   });
-  withBox({ 'claude-home-read-guard': 'sigkill' }, (b) => {
+  withBox({ 'lease-progress-emit': 'sigkill' }, (b) => {
     assert.strictEqual(run(b, PRE, { PATH: bin(b) }).signal, 'SIGKILL');
     assert.deepStrictEqual(rows(b), []);
     assert.deepStrictEqual(fs.readdirSync(path.join(b.base, 'tmp')), [], 'no temp file left');
@@ -227,7 +271,7 @@ test('AUTOPILOT_GATE_EVENTS=off writes nothing', () => withBox({ 'lease-progress
 
 test('negative control: a wrapper that does not record is caught', () => withBox({ 'claude-home-read-guard': 'oom' }, (b) => {
   const text = fs.readFileSync(WRAPPER, 'utf8');
-  const broken = text.replace('if chain_abort "$node_rc" &&', 'if');
+  const broken = text.replace('chain_records || return 0\n  [ -n "$chain_at" ]', 'return 0\n  [ -n "$chain_at" ]');
   assert.notStrictEqual(broken, text, 'the edit must match the script');
   const copy = path.join(b.base, 'wrapper.sh');
   fs.writeFileSync(copy, broken);

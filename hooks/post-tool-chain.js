@@ -7,7 +7,7 @@
  * executor continues); outputs merged into one (see mergeResults in the lib). One thread per hook cost more CPU than
  * one process per hook.
  * `--pre <stem>...`: the same executor for the PreToolUse Bash guards (PRE_SPEC); exit 2 from any member blocks, permissionDecision
- * deny > ask > allow. `AUTOPILOT_HOOK_CHAIN=0` runs every member as its own process again (rollback).
+ * deny > ask > allow; a guard that must finish and did not (guard-progress.js) blocks as well. `AUTOPILOT_HOOK_CHAIN=0` runs every member as its own process again (rollback).
  * Without `--parallel`: the sequential observer chain (BL-0241); argv = observer stems, default MEMBERS.
  */
 'use strict';
@@ -15,6 +15,9 @@
 const {
   MEMBERS, PARALLEL_MEMBERS, PRE_MEMBERS, runChain, runParallel, readStdin, writeAll, openProgress
 } = require('./post-tool-chain-lib.js');
+// One {"kind":"proc"} row for this chain process at exit; the executor notes each member that ran
+// (hooks/_shared/proc-row.js, 單 01M9V94HT5PSXH5PH9X1P428SF).
+const procRow = require('./_shared/proc-row.js').arm('post-tool-chain');
 
 // `--progress-fd=<n>` comes from fleet-hook-run.sh, which reads the lines when this process did not finish.
 const { argv, note } = openProgress(process.argv.slice(2));
@@ -29,12 +32,19 @@ if (argv[0] === '--parallel' || argv[0] === '--pre') {
   // Names were given and none remain: run nothing. An empty list must not fall back to every member.
   const members = given.length ? given.filter((s) => known.includes(s)) : known;
   if (given.length && members.length === 0) process.exit(0);
+  // Exit code for a --pre chain that finished normally with merged code 1 (a member that need not finish threw): without
+  // a progress file, fleet-hook-run.sh reads a plain 1 as "died before finishing" and blocks. The wrapper restores 1, so
+  // the caller sees the same code and output as before. Not 0, 1, 2 or 124-159 (timeout, signals);
+  // fleet-hook-run.sh's chain_done1_rc is the same number.
+  const CHAIN_DONE_1_RC = 160;
   runParallel({ stdin: readStdin(), members, event, note })
-    .then(({ code, out, err }) => {
+    .then(({ code, out, err, onWritten }) => {
       writeAll(1, out);
+      onWritten();
       writeAll(2, err);
       note('done');
-      process.exit(code);
+      procRow.exit = code; // the row carries the code the caller sees, not CHAIN_DONE_1_RC
+      process.exit(event === 'PreToolUse' && code === 1 ? CHAIN_DONE_1_RC : code);
     });
 } else {
   const bad = argv.filter((s) => !MEMBERS.includes(s));

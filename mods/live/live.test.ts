@@ -70,7 +70,7 @@ const LIVE_PARTS = 3
 const livePart: number = (globalThis as { __livePart?: number }).__livePart ?? 0
 let liveSeen = 0
 const test = ((...args: Parameters<typeof kitTest>) => { if (liveSeen++ % LIVE_PARTS === livePart) (kitTest as (...a: unknown[]) => void)(...args) }) as typeof kitTest
-import { readQc, qcChip, readReview, reviewSlot, displayWidth, truncateToWidth, layoutBand, layoutBandLine, fittedBandWidth, BAND_NARROW_STEPS, readMarker, readResidue, readStageWalk, bandSlots, slotUnit, slotPosition, slotDispatch, slotDecisions, slotSpend, slotHygiene, slotReview, slotFleet, slotVerdict, readLoadSource, PANE_TABS, verdictOf, wrapLines, bandView, readSpendHistory, hourlySpend, sparkText, SPARK_BARS, INJECTED_PREFIXES, RECENT_EXPANDED_LINES, collapsedPrompt, groupRecent, makeRecentTracker, redactSecrets, scanBackground, lastOutputLine, NO_SECTIONS, readQuota, readAccount, slotQuota, slotTab, slotUnfolds, SECTION, proxySegments, BAND_CONTRACT } from './model'
+import { hhmm, readQc, qcChip, readReview, reviewSlot, displayWidth, truncateToWidth, layoutBand, layoutBandLine, fittedBandWidth, BAND_NARROW_STEPS, readMarker, readResidue, readStageWalk, bandSlots, slotUnit, slotPosition, slotDispatch, slotDecisions, slotSpend, slotHygiene, slotReview, slotFleet, slotVerdict, readLoadSource, PANE_TABS, verdictOf, wrapLines, bandView, readSpendHistory, hourlySpend, sparkText, SPARK_BARS, INJECTED_PREFIXES, RECENT_EXPANDED_LINES, collapsedPrompt, groupRecent, makeRecentTracker, redactSecrets, scanBackground, lastOutputLine, NO_SECTIONS, readQuota, readAccount, slotQuota, slotTab, slotUnfolds, SECTION, proxySegments, BAND_CONTRACT } from './model'
 import { reviewTabLines, legendLines, hygieneTabLines, dispatchLines, spendTabLines, recentLines } from './tabs'
 import type { SessionMsg, QuotaWindow, AccountSnap } from './model'
 import { makeT, resolveLocale, localeFromLanguage } from './i18n'
@@ -93,6 +93,8 @@ const unnice = (a: string[]): string[] => {
   }
   return a.slice(0, 3).join(' ') === 'nice -n 10' ? a.slice(3) : a
 }
+// the Fleet tab's fetch runs the slimming script through node (fleet.ts fleetArgv over the plugin root), no direct `fleet` call
+const isFleetRowsRun = (a: string): boolean => a.startsWith('node ') && a.endsWith('/scripts/fleet-rows.js')
 // the cache's own plumbing on the same exec path (fleetcache.ts): the dir mkdir, the tmp+mv swap, the retire rm — recorded next to the fleet reads, not fleet reads themselves
 const isCacheTool = (a: string): boolean => a.startsWith('mkdir -p -m 700 ') || a.startsWith('mv -f ') || a.startsWith('rm -f ')
 
@@ -3592,7 +3594,7 @@ test('G23 Fleet tab: data age, owner cards, lanes in flight before upcoming, stu
   await paneParts($, 'terminal', 'fleet') // the first draw starts the fetch and shows "fetching"; the fetch's redraw is what the next mount reads
   const texts = (await paneParts($, 'terminal', 'fleet')).texts
   const polls = ran.filter(a => !isCacheTool(a)) // the cache's mkdir / mv plumbing is not a fleet read
-  expect(polls.every(a => a === 'fleet tasks --tree --json')).toBe(true)
+  expect(polls.every(isFleetRowsRun)).toBe(true)
   expect(polls.length).toBe(1) // the second draw is inside the TTL: no second run
   const at = (needle: string) => texts.findIndex(t => t.includes(needle))
   expect(texts[0]).toMatch(/^data {8}.* ago · fleet tasks --tree --json$/)
@@ -3651,7 +3653,7 @@ test('fleetcards: the Fleet tab lists the other hosts\' cards with the session t
   expect(texts[at('d-00000a99 nobody has this card')]).toContain('⊘')
   expect(at('not reconciled')).toBeGreaterThan(at('d-00000a99'))
   expect(at('stale')).toBe(-1)
-  expect(ran.filter(a => !isCacheTool(a)).every(a => a.startsWith('fleet tasks'))).toBe(true) // read-only: no other command, no claim (the cache's mkdir/mv plumbing filtered)
+  expect(ran.filter(a => !isCacheTool(a)).every(a => isFleetRowsRun(a))).toBe(true) // read-only: no other command, no claim (the cache's mkdir/mv plumbing filtered)
 })
 test('fleetcards: a stale mirror, a broken mirror and a missing mirror each say so, never "no card open" (terminal)', async ($, on) => {
   on('process.run', () => ({ value: { exitCode: 0, stdout: '[]', stderr: '' } }))
@@ -3712,7 +3714,7 @@ const g33Ran = (on: On) => {
 }
 // PM G33 (TUI guideline 1.1 rule 3): an alive forge-stats whose heartbeat says `summary_row: true` is handed ONE row under the band's own two; anything else is never asked.
 // The reader beneath records each ask as `<maxRows>/<v>/<bodyColumns>` (v = `none` until the first fleet run has published the atom).
-const g33Tasks = (ran: string[]) => ran.filter(a => a === 'fleet tasks --tree --json')
+const g33Tasks = (ran: string[]) => ran.filter(isFleetRowsRun)
 const g33Lines = (texts: string[]) => texts.filter(t => t === 'FORGE-ROW').length
 const g33One = (w: World) => g33Asks(w).filter(a => a.startsWith('1/'))
 const REPAIR = 'autopilot status runs --watch'
@@ -3736,7 +3738,8 @@ test('G33a: an alive forge-stats (summary_row) is asked for exactly one row on t
   await w.clock.advance(5_000) // one tick: the heartbeat is read and the feed runs although no Fleet tab is open
   g33Put(w, g33Alive({ written_at_ms: NOW_FRESH + 9_000 })) // forge-stats rewrites it every 2 s
   await w.clock.advance(5_000) // inside the TTL: no second run
-  expect(g33Tasks(ran)).toEqual(['fleet tasks --tree --json'])
+  expect(g33Tasks(ran).length).toBe(1)
+  expect(g33Tasks(ran)[0]).toContain('/scripts/fleet-rows.js')
   const texts = await g33Band($, BAND_PROPS.maxRows, 240)
   expect(texts.join('')).toContain('⊘ 2  ◉ 1  ⋯ 1')
   expect(texts.join('')).not.toContain(REPAIR)
@@ -3757,7 +3760,8 @@ test('G33a: with no summary_row (an older forge-stats) the feed runs, the band h
   expect((await g33Band($, BAND_PROPS.maxRows, 240)).join('')).not.toContain('⋯')
   expect(g33One(w)).toEqual([])
   await w.clock.advance(5_000)
-  expect(g33Tasks(ran)).toEqual(['fleet tasks --tree --json'])
+  expect(g33Tasks(ran).length).toBe(1)
+  expect(g33Tasks(ran)[0]).toContain('/scripts/fleet-rows.js')
   const texts = await g33Band($, BAND_PROPS.maxRows, 240)
   expect(texts.join('')).toContain('⋯ 1')
   expect(g33One(w)).toEqual([])
@@ -4068,20 +4072,21 @@ test('G33a review g1: the heartbeat file is not the gate: a link, a non-file, an
   const at = (ms: number) => g33Alive({ written_at_ms: NOW_FRESH + ms })
   // poll2: the first tick polls console and seat quota too; all three feeds stay throttled below. The kreview-candidate and awaiting-store polls ride the tick as
   // well (register.ts kickV74Seen); the cache's awaits interleave the concurrent refreshes, so the fleet lines are compared sorted (order-free).
-  const firstTick = ['fleet console --json', 'fleet decision list --json', 'fleet pm status --json', 'fleet seats --quota --json', 'fleet tasks --tree --json']
+  const firstTick = ['fleet console --json', 'fleet decision list --json', 'fleet pm status --json', 'fleet seats --quota --json', 'scripts/fleet-rows.js']
+  const fleetPolls = (ran: string[]) => ran.filter(a => !isCacheTool(a) && (a.startsWith('fleet ') || isFleetRowsRun(a))).map(a => isFleetRowsRun(a) ? 'scripts/fleet-rows.js' : a).sort()
   g33Put(w, at(4_000), { isLink: true })
   await w.clock.advance(5_000)
-  expect(ran.filter(a => !isCacheTool(a) && a.startsWith('fleet ')).sort()).toEqual(firstTick)
+  expect(fleetPolls(ran)).toEqual(firstTick)
   expect(g33Asks(w).filter(a => a.startsWith('1/'))).toEqual([])
   g33Put(w, at(9_000), { kind: 'other' })
   await w.clock.advance(5_000) // inside the TTL: the bad file does not cause another run, and does not cancel the one that happened
-  expect(ran.filter(a => !isCacheTool(a) && a.startsWith('fleet ')).sort()).toEqual(firstTick)
+  expect(fleetPolls(ran)).toEqual(firstTick)
   const texts = await g33Band($, BAND_PROPS.maxRows, 240)
   expect(texts.join('')).toContain('⊘ 2  ◉ 1  ⋯ 1')
   expect(g33Asks(w).filter(a => a.startsWith('1/'))).toEqual([])
   w.statErrors[path] = 'EACCES: permission denied, stat'
   await w.clock.advance(5_000)
-  expect(ran.filter(a => !isCacheTool(a) && a.startsWith('fleet ')).sort()).toEqual(firstTick)
+  expect(fleetPolls(ran)).toEqual(firstTick)
   expect(g33Asks(w).filter(a => a.startsWith('1/'))).toEqual([])
 })
 test('G23 Fleet tab: a failing `fleet` says so; a tick while another tab shows still runs the CLI and the tab stays never-fetched (terminal)', async ($, on) => {
@@ -4093,8 +4098,9 @@ test('G23 Fleet tab: a failing `fleet` says so; a tick while another tab shows s
   await w.clock.advance(60_000)
   expect(ran.length).toBeGreaterThan(0)
   // poll2: every tick also refreshes console and seat quota while another tab shows. v7.4: and the PM status and decision-list feeds.
-  expect(ran.filter(a => !isCacheTool(a)).every(a => ['fleet tasks --tree --json', 'fleet console --json', 'fleet seats --quota --json', 'fleet pm status --json', 'fleet decision list --json'].includes(a) || a.endsWith('knowledge-review.js list --json --status pending') || a.endsWith('open-decision.js show --json'))).toBe(true)
-  for (const cmd of ['fleet tasks --tree --json', 'fleet console --json', 'fleet seats --quota --json']) expect(ran).toContain(cmd)
+  expect(ran.filter(a => !isCacheTool(a)).every(a => ['fleet console --json', 'fleet seats --quota --json', 'fleet pm status --json', 'fleet decision list --json'].includes(a) || isFleetRowsRun(a) || a.endsWith('knowledge-review.js list --json --status pending') || a.endsWith('open-decision.js show --json'))).toBe(true)
+  for (const cmd of ['fleet console --json', 'fleet seats --quota --json']) expect(ran).toContain(cmd)
+  expect(ran.some(isFleetRowsRun), 'the fleet feed runs the slimming script').toBe(true)
   await paneParts($, 'terminal', 'fleet')
   const texts = (await paneParts($, 'terminal', 'fleet')).texts
   expect(texts.some(t => t.includes('the last fetch failed: fleet: hub unreachable'))).toBe(true)
@@ -6772,7 +6778,7 @@ const HYGIENE_GOLDEN_76: string[] = [
   "⏶ feature/old                                                           20d",
   "  分支還沒合併；確定不要了才刪",
   "  $ git branch -D feature/old",
-  "▾ 可以直接清掉  1 · 1.0 MB ────────────────────────────────────────────────",
+  "▾ 可以直接清掉  1 · 1.0 MB · " + hhmm(Date.parse(PUBLISHED)) + " 量 ─────────────────────────────────────",
   "◦ hands-old                                                     9d · 1.0 MB",
   "  已合併，可以刪",
   "  [ 清掉 ]",
@@ -8623,7 +8629,7 @@ for (const surface of SURFACES) {
   const fleetRuns = (on: any): number[] => {
     fleetElapsed.v = 0
     const at: number[] = []
-    on('process.run', async ($$: any, e: any) => { if (unnice(e.argv as string[]).join(' ') === 'fleet tasks --tree --json') at.push(fleetElapsed.v); return { value: { exitCode: 0, stdout: g23Tasks(NOW_FRESH), stderr: '' } } })
+    on('process.run', async ($$: any, e: any) => { if (isFleetRowsRun(unnice(e.argv as string[]).join(' '))) at.push(fleetElapsed.v); return { value: { exitCode: 0, stdout: g23Tasks(NOW_FRESH), stderr: '' } } })
     return at
   }
   test('O4 shell fleet fetch: at 240 columns, with the shell drawn, the Fleet CLI runs at least 30 s apart (' + surface + ')', async ($, on) => {

@@ -158,7 +158,7 @@ function makeWorld(prefix) {
 function runDispatch(railPath, w, extraEnv, args) {
   const res = cp.spawnSync('bash', [
     railPath,
-    '--no-verify-tip',
+    '--no-verify-tip', '--no-verify-reason', 'test-stub-scores-own-output',
     '--no-campaign',
     '--context-window', 'off',
     '--scaffold-tier', 'off',

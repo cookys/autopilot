@@ -78,7 +78,7 @@ const { memberFor } = require('../scripts/lib/event-attribution.js');
 const { checkLane, loadPolicy, loadLanes } = require('../scripts/lib/data-class-policy.js');
 const { implementerRoute } = require('./lib/implementer-route.js');
 const { advise: adviseRoute } = require('../scripts/lib/route-fallback.js');
-const { chairIsClaude } = require('./agent-dispatch-shed.js');
+const { chairIsClaude, inheritForNonClaudeChair } = require('./lib/chair.js');
 // default-on since v2.35.15 (was opt-in). Opt out: AUTOPILOT_DISPATCH_MODEL_GUARD_MODE=off
 // (or `- mode: off` in .claude/dispatch-guard-config.md). Set AUTOPILOT_DISPATCH_MODEL_GUARD_MODE=warn
 // to downgrade overloaded-Claude mechanical blocks to warnings. The 2026-09-04 cuda quota digest:
@@ -433,7 +433,10 @@ const READONLY_ROLES = new Set([
   ...MECHANICAL_READONLY_ROLES,
 ]);
 
-// Read-only Role on subagent_type=general-purpose: that type carries write and fleet tools, so
+// autopilot:implementer is general-purpose without Skill/Agent: the same two checks apply to it.
+const WRITE_CAPABLE_TYPES = new Set(['general-purpose', 'autopilot:implementer', 'implementer']);
+
+// Read-only Role on a write-capable subagent_type: it can change files, so
 // read-only work should use a read-only type instead. AUTOPILOT_READONLY_ROLE_GUARD=shadow
 // (default; logs only) | enforce (deny, reason names the type to use) | off.
 // Precedence: mechanicalReroute runs first and, when it matches (Role: stats|logs|inventory on a
@@ -454,9 +457,9 @@ function checkReadonlyRoleShadow(toolInput, prompt) {
   let matchedRole = '';
   let fields = [];
   let head = [];
+  const subagentType = String(toolInput.subagent_type || '').trim();
   try {
-    const subagentType = String(toolInput.subagent_type || '').trim();
-    if (subagentType !== 'general-purpose') return;
+    if (!WRITE_CAPABLE_TYPES.has(subagentType)) return;
 
     head = headLines(prompt, 6);
     fields = head.flatMap((line) => line.split('|').map((f) => f.trim()));
@@ -505,7 +508,7 @@ function checkReadonlyRoleShadow(toolInput, prompt) {
   if (!enforcing) return;
   const useType = READONLY_ROLE_TYPE[matchedRole] || 'autopilot:probe';
   emitDeny(
-    `dispatch-model-guard: Role: ${matchedRole} is read-only work but subagent_type is general-purpose (write + fleet tools). Re-dispatch with subagent_type: ${useType}.`
+    `dispatch-model-guard: Role: ${matchedRole} is read-only work but subagent_type is ${subagentType} (write tools). Re-dispatch with subagent_type: ${useType}.`
     + gateHint(`subagent_type 改成 ${useType}（唯讀型別）；確需寫檔才把 Role 改成 implementer 等寫入角色；暫時關閉設 AUTOPILOT_READONLY_ROLE_GUARD=shadow`, 'hooks/README.md')
   );
 }
@@ -541,7 +544,7 @@ function mechanicalReroute(input, toolInput, prompt) {
 
   const subagentType = String(toolInput.subagent_type || '').trim();
   const model = String(toolInput.model || '').trim().toLowerCase();
-  const typeMatch = subagentType === '' || subagentType === 'general-purpose' || subagentType === 'Explore';
+  const typeMatch = subagentType === '' || WRITE_CAPABLE_TYPES.has(subagentType) || subagentType === 'Explore';
   const modelMatch = model === 'haiku' || model === 'sonnet';
   if (!typeMatch && !modelMatch) return;
 
@@ -989,7 +992,7 @@ try {
   // Advisory exit: the dispatch proceeds; warnings/hints ride additionalContext (and stderr).
   // Implementer default route (hooks/lib/implementer-route.js). It lives in THIS hook because
   // parallel PreToolUse updatedInput rewrites on one matcher do not merge. Skipped on a
-  // non-Claude seat/chair, where agent-dispatch-shed owns the model rewrite.
+  // non-Claude seat/chair: the non-Claude-chair inherit pin below owns the model rewrite.
   const explicitSonnet = toolName === 'Agent' && costLineFor(toolInput.model) === costLineFor('sonnet');
   let routed = explicitSonnet || mainSeatIsNonClaude() || !chairIsClaude() ? null : implementerRoute(toolInput, { cwd });
   if (routed) {
@@ -1029,6 +1032,29 @@ try {
     checkReportCapRule(promptAbsent, advisories, input);
     applyCpRoute(promptAbsent, 'sonnet', advisories, config.mode);
     flushDenials();
+    // Non-Claude chair with no explicit model: pin `inherit` instead of the Claude
+    // worker-level sonnet default — the rewrite agent-dispatch-shed used to own
+    // (batch-C teardown 2026-12-25): allow + updatedInput, the shed's output shape,
+    // with any accumulated advisories on the usual stderr/additionalContext channel.
+    // Runs BEFORE the non-Claude-seat allow below (rmgateD2, 2026-12-25): that allow
+    // exits, so on a non-Claude seat AND a non-Claude chair the pin must come first
+    // or the model rewrite never happens. The worker-level inherit hint is kept.
+    if (!chairIsClaude()) {
+      const pin = inheritForNonClaudeChair(toolInput);
+      if (pin) {
+        recordAgentDispatchUsage(input, toolInput, promptAbsent, null);
+        if (mainSeatIsNonClaude()) advisories.push('預設 worker 等級 inherit（主席是本地／非 Claude 模型）');
+        const pinMsg = advisories.join('\n');
+        if (pinMsg) process.stderr.write(pinMsg + '\n');
+        process.stdout.write(`${JSON.stringify({
+          hookSpecificOutput: {
+            ...pin.hookSpecificOutput,
+            ...(pinMsg ? { additionalContext: pinMsg } : {}),
+          },
+        })}\n`);
+        process.exit(0);
+      }
+    }
     // One advisory line for the default; it rides the same stderr + additionalContext
     // channel as every other advisory of this hook.
     if (mainSeatIsNonClaude()) {

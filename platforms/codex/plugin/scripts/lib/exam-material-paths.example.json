@@ -1,0 +1,8 @@
+{
+  "_note": "EXAMPLE ONLY. Copy to ~/.config/autopilot/exam-material-paths.json (or point AUTOPILOT_EXAM_MATERIAL_PATHS at your own file) and replace the entries with the real exam-library directories on your hosts. This repo is public: never put real host names, accounts or exam-library paths in it. Format: an entry starting with '/' is an absolute path; any other entry is repo-relative and applies inside ANY repo. '*' matches within one directory-name segment only (never across '/'). A trailing '/' marks a directory. Matching is on directory boundaries (/a/exam never matches /a/exam2). 'allow' entries win over 'paths'. A missing list passes silently; a broken list passes with one stderr line.",
+  "paths": [
+    "/srv/example/exam-*/",
+    "bench/exams/"
+  ],
+  "allow": []
+}

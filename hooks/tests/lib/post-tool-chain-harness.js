@@ -284,7 +284,24 @@ function snapshot(sb) {
       }
     })(r);
   }
+  dropProcRows(out);
   return out;
+}
+
+// The one exception to "nothing is rewritten": a hook process writes one {"kind":"proc"} row to guard-stats.jsonl with its
+// own pid, time and CPU, which differ on every execution by construction. Exactly those rows are left out; a guard row, a
+// row of any other kind and a line that does not parse are compared. A file that held nothing else is dropped together
+// with the directories that then hold nothing.
+function dropProcRows(out) {
+  const file = 'home/.local/state/autopilot/guard-stats.jsonl';
+  if (!out[file] || typeof out[file].content !== 'string') return;
+  const isProc = (line) => { try { const row = JSON.parse(line); return !!row && row.kind === 'proc'; } catch { return false; } };
+  const kept = out[file].content.split(/(?<=\n)/).filter((line) => !isProc(line)).join('');
+  if (kept) { out[file] = Object.assign({}, out[file], { content: kept }); return; }
+  delete out[file];
+  for (const dir of ['home/.local/state/autopilot/', 'home/.local/state/', 'home/.local/']) {
+    if (!Object.keys(out).some((k) => k !== dir && k.startsWith(dir))) delete out[dir];
+  }
 }
 
 // ---------- fixtures ----------

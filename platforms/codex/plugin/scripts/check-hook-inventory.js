@@ -30,6 +30,14 @@
  * into the classic hook counts (stemsFromHookBlock walks only hooksJson.hooks); `--check`
  * fails on a missing or invalid module path.
  *
+ * --against <root>: cross-version wiring check (01MAPPK3N64MCG3QXHD20XP34X). A seat reads
+ *              hooks/hooks.json once at startup, so between a file swap and its reload the
+ *              tree is mixed: NEW wiring on OLD files (a rollback is OLD wiring on NEW files).
+ *              Neither may name a file that is not there. Two directions against the other
+ *              root: every file this version's wiring uses must exist there, and every file
+ *              the other version's wiring uses must still exist here. Exit 2 when the other
+ *              root has no hooks/hooks.json — an unreadable other version is never a pass.
+ *
  * Exit: 0 = in sync (or default print) / 1 = drift found / 2 = usage / env error.
  *
  * Wired into scripts/preflight-portability.sh. When you add/remove/move a hook,
@@ -59,6 +67,7 @@ const NON_HOOK = [
   /^opt-in-multiplexer\.js$/, // D6 infrastructure, not a user-facing hook stem
   /^stop-aggregator\.js$/, // M0 Stop aggregator: infrastructure that hosts wired Stop stems (same expansion as the chain)
   /^stop-aggregator-prefilter\.sh$/, // the sh pre-filter in front of the aggregator: same chain, drops provably idle members before node starts
+  /^per-turn-gate-subagent\.sh$/, // the sh pre-filter in front of per-turn-gate.js on SubagentStop: exits when no gate file exists anywhere (unwraps to the same stem)
   /^post-tool-chain\.js$/, // guard-port chain (BL-0241): infrastructure that hosts wired stems; expanded via CHAIN_COMMANDS below
   /^fleet-hook-run\.sh$/, // wrapper around wired hooks; unwrapHookCommand credits the wrapped stem
 ];
@@ -80,7 +89,7 @@ function readJson(rel) {
 }
 
 // basename of a hook command → script stem (no extension), e.g.
-// "node ${CLAUDE_PLUGIN_ROOT}/hooks/mcp-health.js pre" → "mcp-health"
+// "node ${CLAUDE_PLUGIN_ROOT}/hooks/branch-protection.js" → "branch-protection"
 const HOOK_CMD_RE = new RegExp(`${HOOKS_DIR_REL.replace(/[.*+?^${}()|[\]\\\/]/g, '\\$&')}/([A-Za-z0-9_-]+)\\.(js|sh)`);
 function stemFromCommand(cmd) {
   const m = unwrapHookCommand(cmd).match(HOOK_CMD_RE);
@@ -91,17 +100,15 @@ function stemFromCommand(cmd) {
 // wired for an event, each listed stem counts as wired (direct registrations are
 // removed to avoid spawning disabled opt-in handlers on every tool call).
 const MULTIPLEXER_EVENT_TABLE = {
-  UserPromptSubmit: ['scheduled-wakeup-guard', 'lane-misroute-guard'],
+  UserPromptSubmit: [], // batch-E teardown (2026-12-25) emptied the table; the idle registration was removed (01M9V94HT5PSXH5PH9X1P428SF). The key stays so a re-added registration expands to the same (empty) membership.
   PreToolUse: [
-    'branch-protection', 'exec-boundary', 'commit-secret-scan', 'large-file-warner',
-    'config-protection', 'mcp-health', 'dispatch-model-guard', 'orchestrator-edit-gate',
-    'run-approval-gate', 'scheduled-wakeup-guard',
+    'branch-protection', 'exec-boundary', 'commit-secret-scan',
+    'dispatch-model-guard',
   ],
   PostToolUse: [
     'context-budget', 'accumulator', 'test-runner', 'design-quality', 'plan-gap-hint',
-    'work-order-adopt', 'reload-watch', 'run-approval-gate',
+    'work-order-adopt', 'reload-watch',
   ],
-  PostToolUseFailure: ['mcp-health'],
   Stop: [
     'cost-tracker', 'session-summary', 'check-console', 'batch-format', 'askpm-log',
   ],
@@ -119,11 +126,23 @@ function chainMembersList(kind, parallel, pre) {
   return [...lit[1].matchAll(/'([A-Za-z0-9_-]+)'/g)].map((x) => x[1]);
 }
 
+// The one allowed double registration: a post-tool-chain FOLDED_MEMBERS hook may also keep its own command when that
+// command starts with exactly this switch, which makes it exit unless the chain leaves the member out.
+const FOLD_GUARD = '[ "${AUTOPILOT_HOOK_FOLD:-1}" = 0 ] || [ "${AUTOPILOT_HOOK_CHAIN:-}" = 0 ] || exit 0; exec ';
+function foldedMembers() {
+  try {
+    const lit = fs.readFileSync(path.join(REPO, POST_TOOL_CHAIN_LIB), 'utf8').match(/const FOLDED_MEMBERS = \[([^\]]*)\]/);
+    return lit ? [...lit[1].matchAll(/'([A-Za-z0-9_-]+)'/g)].map((x) => x[1]) : [];
+  } catch { return []; }
+}
+
 function stemsFromHookBlock(eventMap, problems) {
   const out = new Set();
   for (const event of Object.keys(eventMap || {})) {
-    const seen = new Map(); // stem -> how it was registered in this event ('direct' | 'chain')
+    const seen = new Map(); // stem -> how it was registered in this event ('direct' | 'chain' | 'fallback' | 'folded')
     const note = (stem, how) => {
+      const before = seen.get(stem);
+      if ((before === 'chain' && how === 'fallback') || (before === 'fallback' && how === 'chain')) { seen.set(stem, 'folded'); return; }
       if (problems && seen.has(stem)) problems.push(`${HOOKS_JSON}: ${event}: "${stem}" registered more than once (${seen.get(stem)} and ${how})`);
       seen.set(stem, how);
     };
@@ -150,7 +169,7 @@ function stemsFromHookBlock(eventMap, problems) {
         }
         const s = stemFromCommand(h.command || '');
         if (!s) continue;
-        note(s, 'direct');
+        note(s, String(h.command).startsWith(FOLD_GUARD) && foldedMembers().includes(s) ? 'fallback' : 'direct');
         if (s === 'opt-in-multiplexer') {
           // Expand multiplexed opt-in membership for this event.
           for (const stem of (MULTIPLEXER_EVENT_TABLE[event] || [])) out.add(stem);
@@ -285,6 +304,116 @@ function checkRecentTombstones(errors, inv) {
   }
 }
 
+// ---- --against: the two wiring directions (01MAPPK3N64MCG3QXHD20XP34X) ----
+
+// A path in a command string that starts at the plugin-root variable, braces or not:
+// `${CLAUDE_PLUGIN_ROOT}/hooks/x.js` and `$CLAUDE_PLUGIN_ROOT/hooks/x.js` name the same file.
+const PLUGIN_ROOT_PATH_RE = /(?:\$\{CLAUDE_PLUGIN_ROOT\}|\$CLAUDE_PLUGIN_ROOT)\/([A-Za-z0-9_][A-Za-z0-9_./-]*)/g;
+
+// Every file one hooks.json command reads, as a path relative to the plugin root.
+//
+// The shapes in hooks/hooks.json, read before this parser was written:
+//   node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/<x>-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/<stem>.js
+//   [ "${AUTOPILOT_HOOK_FOLD:-1}" = 0 ] || … ; exec node --require=… …   (the fold guard, same paths)
+//   node … ${CLAUDE_PLUGIN_ROOT}/hooks/opt-in-multiplexer.js Stop        (a trailing argument)
+//   sh ${CLAUDE_PLUGIN_ROOT}/hooks/<stem>.sh                             (pure-sh prefilter)
+//   sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh <name> [members]    (the wrapper)
+//   f=${CLAUDE_PLUGIN_ROOT}/hooks/<stem>.sh;[ -f "$f" ]||{…}; exec sh "$f" [members]
+// So every shape names its own files through the variable — including the `--require=` ones,
+// which is why the paths are read out of the string rather than out of a parsed argv. The
+// wrapper shapes name two more things the variable does not spell out: the hook the wrapper
+// runs (`<name>`) and the chain members it hands on. unwrapHookCommand already rewrites a
+// wrapper to the node command it ends in, so reading the paths BOTH as written and after
+// unwrapping picks up the wrapper's target; parseChainCommand then names the members, each
+// of which the chain loads as hooks/<stem>.js.
+// A command that cannot be read, or that names the variable but yields no file, is reported
+// rather than skipped: a silently skipped command is wiring nobody checked.
+function commandFiles(cmd) {
+  const files = new Set();
+  const unwrapped = unwrapHookCommand(cmd);
+  for (const text of [cmd, unwrapped]) {
+    PLUGIN_ROOT_PATH_RE.lastIndex = 0;
+    let m;
+    while ((m = PLUGIN_ROOT_PATH_RE.exec(text)) !== null) files.add(m[1]);
+  }
+  let chain = null;
+  try { chain = parseChainCommand(unwrapped); }
+  catch (e) { return { files, error: `chain command cannot be parsed: ${e.message}` }; }
+  if (chain) for (const stem of chain.members) files.add(`${HOOKS_DIR_REL}/${stem}.js`);
+  return { files, error: null };
+}
+
+// One version's wiring: file → the commands that use it, plus the commands that could not be
+// read. `root` lets the same function read this tree and the tree named by --against.
+function collectWiring(root, rel) {
+  const out = { byFile: new Map(), unreadable: [] };
+  const abs = path.join(root, rel);
+  let json;
+  try { json = JSON.parse(fs.readFileSync(abs, 'utf8')); }
+  catch (e) { out.error = `${abs}: cannot read/parse: ${e.message}`; return out; }
+  const eventMap = json.hooks || {};
+  for (const event of Object.keys(eventMap)) {
+    for (const matcher of eventMap[event] || []) {
+      for (const h of matcher.hooks || []) {
+        const cmd = String(h.command || '');
+        const label = `${rel}: ${event}: ${cmd.slice(0, 120)}`;
+        const { files, error } = commandFiles(cmd);
+        if (error) out.unreadable.push(`${label} — ${error}`);
+        else if (!files.size) out.unreadable.push(`${label} — no file could be read out of this command`);
+        for (const f of files) {
+          if (!out.byFile.has(f)) out.byFile.set(f, []);
+          out.byFile.get(f).push(label);
+        }
+      }
+    }
+  }
+  return out;
+}
+
+const WIRING_HELP_1 = '分兩班車：先放檔，下一班才接線';
+const WIRING_HELP_2 = '線上接線還在用，等全部席重載後的下一班再刪';
+
+// Neither direction may name a file that is not there. Direction 1 is a seat that has not
+// reloaded yet running NEW wiring against OLD files; direction 2 is a rollback running OLD
+// wiring against NEW files. Zero files in a direction is not a pass either: that is a tree
+// whose wiring this check did not read.
+function wiringCheck(otherRoot) {
+  const abs = path.resolve(otherRoot);
+  let st = null;
+  try { st = fs.statSync(abs); } catch (e) { /* reported below */ }
+  if (!st) die(`--against: no such directory: ${abs}`, 2);
+  if (!st.isDirectory()) die(`--against: not a directory: ${abs}`, 2);
+  const otherJson = path.join(abs, HOOKS_JSON);
+  if (!fs.existsSync(otherJson)) {
+    die(`--against: ${otherJson} does not exist; point --against at a plugin root that carries hooks/hooks.json`, 2);
+  }
+
+  const mine = collectWiring(REPO, HOOKS_JSON);
+  const theirs = collectWiring(abs, HOOKS_JSON);
+  const errors = [];
+  for (const side of [mine, theirs]) if (side.error) errors.push(side.error);
+  for (const line of mine.unreadable) errors.push(`this version — ${line}`);
+  for (const line of theirs.unreadable) errors.push(`${abs} — ${line}`);
+
+  for (const [f, labels] of [...mine.byFile].sort()) {
+    if (fs.existsSync(path.join(abs, f))) continue;
+    errors.push(`direction 1 (new wiring, old files): ${f} is used by ${labels.join(' ; ')} but is missing in ${abs} — ${WIRING_HELP_1}`);
+  }
+  for (const [f, labels] of [...theirs.byFile].sort()) {
+    if (fs.existsSync(path.join(REPO, f))) continue;
+    errors.push(`direction 2 (old wiring, new files): ${f} is used by ${labels.join(' ; ')} in ${abs} but is missing here — ${WIRING_HELP_2}`);
+  }
+  if (!mine.byFile.size) errors.push(`direction 1 checked 0 files: no file could be read out of ${path.join(REPO, HOOKS_JSON)}`);
+  if (!theirs.byFile.size) errors.push(`direction 2 checked 0 files: no file could be read out of ${otherJson}`);
+
+  if (errors.length) {
+    console.error(`Hook wiring drift against ${abs}:\n`);
+    for (const e of errors) console.error(`  ✗ ${e}`);
+    process.exit(1);
+  }
+  console.log(`✓ wiring vs ${abs}: ${mine.byFile.size} file(s) this version wires, ${theirs.byFile.size} file(s) the other version wires`);
+}
+
 function printInventory(inv) {
   console.log('Hook inventory (derived from hooks.json + opt-in-manifest.json):\n');
   console.log(`  total          : ${inv.total}`);
@@ -395,7 +524,9 @@ function runCheck(inv) {
   checkTally(errors, '.claude-plugin/plugin.json', /"description"/, inv, ['total', 'defaultOn', 'optIn', 'disabled']);
   checkTally(errors, 'plugin.json', /"description"/, inv, ['total', 'defaultOn', 'optIn', 'disabled']);
   checkTally(errors, '.claude-plugin/marketplace.json', /"description"/, inv, ['total', 'defaultOn', 'optIn', 'disabled']);
-  checkTally(errors, 'CLAUDE.md', /default-on/, inv, ['total', 'defaultOn', 'optIn', 'disabled']);
+  // CLAUDE.md (byte-capped) carries only the short pointer "N hooks (M wired, K disabled)";
+  // the default-on/opt-in split is asserted on the plugin manifests above and hooks/README.md below.
+  checkTally(errors, 'CLAUDE.md', /\d+ hooks \(/, inv, ['total']);
   // README badges (total) only. As of v2.25.12 the README pair is a slim onboarding
   // surface — the hooks Tier tables + intro tally + Tier-A membership were relocated to
   // hooks/README.md, which is now the SOLE doc whose hook BODY is asserted here. Both
@@ -423,13 +554,26 @@ function runCheck(inv) {
 }
 
 function main() {
-  const arg = process.argv[2];
-  if (arg === '--help' || arg === '-h') {
-    console.log('Usage: node scripts/check-hook-inventory.js [--check]\n');
-    console.log('  (no args)  print the derived canonical hook inventory (regeneration oracle)');
-    console.log('  --check    assert all docs match derived counts AND per-tier membership; exit 1 on drift');
+  const argv = process.argv.slice(2);
+  if (argv[0] === '--help' || argv[0] === '-h') {
+    console.log('Usage: node scripts/check-hook-inventory.js [--check] [--against <root>]\n');
+    console.log('  (no args)          print the derived canonical hook inventory (regeneration oracle)');
+    console.log('  --check             assert all docs match derived counts AND per-tier membership; exit 1 on drift');
+    console.log('  --against <root>    absolute path of another version\'s root; check both wiring directions');
+    console.log('                      against it (exit 1 on a missing file, 2 when <root> has no hooks/hooks.json)');
     process.exit(0);
   }
+  const againstIdx = argv.indexOf('--against');
+  const against = againstIdx >= 0 ? argv[againstIdx + 1] : null;
+  if (againstIdx >= 0) {
+    if (!against || against.startsWith('--')) die('--against needs the absolute path of another version\'s root', 2);
+    const rest = argv.filter((_, i) => i !== againstIdx && i !== againstIdx + 1);
+    if (rest.length && rest[0] !== '--check') die(`unknown arg: ${rest[0]}`, 2);
+    wiringCheck(against);
+    if (rest[0] === '--check') return runCheck(deriveInventory());
+    return;
+  }
+  const arg = argv[0];
   const inv = deriveInventory();
   if (arg === '--check') return runCheck(inv);
   if (arg) die(`unknown arg: ${arg}`, 2);

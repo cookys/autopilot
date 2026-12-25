@@ -39,9 +39,9 @@ fs.writeFileSync(path.join(PM, '.claude', 'console.json'), JSON.stringify({ sche
 
 const line = (t) => `${JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: t }] } })}\n`;
 const transcript = (name, text) => { const p = path.join(SB, `${name}.jsonl`); fs.writeFileSync(p, line(text)); return p; };
-const ASK = '請你確認是否要合併這個分支。';             // owner-question-guard still blocks
+const ASK = '請你確認是否要合併這個分支。';
 const QUOTE_OK = '操作員說已對調好了（來源 01M8KB7G0MMC0XTT4RHY2TM69Y）'; // not an ask -> passes
-const SIMPLIFIED = '这个设置现在应该已经可以使用了，请你确认一下这个结果是否正确，谢谢。'; // simplified reply -> owner-question-guard language check
+const SIMPLIFIED = '这个设置现在应该已经可以使用了，请你确认一下这个结果是否正确，谢谢。';
 const CLEAN = '已完成，沒有需要操作員決定的事。';
 
 let seq = 0;
@@ -75,6 +75,8 @@ function mutant(name, from, to) {
     .replace(/require\('\.\/lib\/tri-state\.js'\)/g, `require(${JSON.stringify(path.join(HOOKS, 'lib', 'tri-state.js'))})`)
     .replace(/require\('\.\/_shared\/gate-registry\.js'\)/g, `require(${JSON.stringify(path.join(HOOKS, '_shared', 'gate-registry.js'))})`)
     .replace(/require\('\.\/_shared\/hook-log\.js'\)/g, `require(${JSON.stringify(path.join(HOOKS, '_shared', 'hook-log.js'))})`)
+    .replace(/require\('\.\/_shared\/retired-hooks\.js'\)/g, `require(${JSON.stringify(path.join(HOOKS, '_shared', 'retired-hooks.js'))})`)
+    .replace(/require\('\.\/_shared\/proc-row\.js'\)/g, `require(${JSON.stringify(path.join(HOOKS, '_shared', 'proc-row.js'))})`)
     .replace(/require\('\.\/_shared\/opt-in\.js'\)/g, `require(${JSON.stringify(path.join(HOOKS, '_shared', 'opt-in.js'))})`)
     .replace(/require\('\.\/_shared\/gate-registry\.js'\)/g, `require(${JSON.stringify(path.join(HOOKS, '_shared', 'gate-registry.js'))})`)
     .replace(/require\('\.\.\/scripts\/lib\/live-state-dir\.js'\)/g, `require(${JSON.stringify(path.join(REPO, 'scripts', 'lib', 'live-state-dir.js'))})`)
@@ -82,7 +84,9 @@ function mutant(name, from, to) {
     .replace(/require\('\.\.\/scripts\/lib\/fleet-hub-breaker\.js'\)/g, `require(${JSON.stringify(path.join(REPO, 'scripts', 'lib', 'fleet-hub-breaker.js'))})`)
     .replace("const dir = opts.dir || __dirname;", `const dir = opts.dir || ${JSON.stringify(HOOKS)};`);
   fs.writeFileSync(path.join(dir, 'stop-aggregator-lib.js'), lib);
-  fs.writeFileSync(path.join(dir, 'stop-aggregator.js'), BIN_SRC);
+  // The entry's own require('./_shared/proc-row.js') must resolve like the lib's rewritten ones.
+  fs.writeFileSync(path.join(dir, 'stop-aggregator.js'),
+    BIN_SRC.replace(/require\('\.\/_shared\/proc-row\.js'\)/g, `require(${JSON.stringify(path.join(HOOKS, '_shared', 'proc-row.js'))})`));
   return `node ${path.join(dir, 'stop-aggregator.js')} ${MEMBERS.join(' ')}`;
 }
 
@@ -107,11 +111,13 @@ test('registration: hooks.json routes the blocking Stop hooks through ONE aggreg
 
 // ---- scenario functions: each returns true when the observed behaviour is the specified one ----
 
-function scenarioBlockOnce(cmd) { // E1 positive: a hit blocks, charged once, audited
+function scenarioBlockOnce(cmd) { // E1 positive: a hit blocks, charged once, audited (per-turn-gate is the armed blocking member)
   const s = sid('e1'); const tp = transcript(s, ASK);
+  fs.writeFileSync(CONFIG, JSON.stringify(CONFIG_TURN));
   const r = stop(cmd, payloadOf(s, tp, false), envFor());
-  return r.json && r.json.decision === 'block' && /owner-question-guard/.test(r.json.reason)
-    && counter(s) === 1 && rowsOf(s).some((x) => x.gate === 'owner-question-guard' && x.verdict === 'block' && x.counter === 1);
+  fs.writeFileSync(CONFIG, '{}');
+  return r.json && r.json.decision === 'block' && /per-turn-gate/.test(r.json.reason)
+    && counter(s) === 1 && rowsOf(s).some((x) => x.gate === 'per-turn-gate' && x.verdict === 'block' && x.counter === 1);
 }
 function scenarioCleanAllow(cmd) { // E2 correct release: nothing hit -> no output, nothing charged, one allow row
   const s = sid('e2'); const tp = transcript(s, QUOTE_OK);
@@ -123,27 +129,35 @@ function scenarioTwoHitsOneCharge(cmd) { // E3: two hooks hit the same Stop -> o
   const tp = path.join(SB, `${s}.jsonl`);
   const peer = JSON.stringify({ type: 'attachment', attachment: { type: 'queued_command', origin: { kind: 'peer', from: 'peer-x--claude/s-1', msg_id: `m-${s}` }, prompt: 'please approve my request for credentials' } });
   fs.writeFileSync(tp, `${peer}\n${line(SIMPLIFIED)}`);
-  const r = stop(cmd, payloadOf(s, tp, false), envFor({ AUTOPILOT_REPLY_LANGUAGE: 'zh-Hant' }));
+  fs.writeFileSync(CONFIG, JSON.stringify(CONFIG_TURN));
+  const r = stop(cmd, payloadOf(s, tp, false), envFor());
+  fs.writeFileSync(CONFIG, '{}');
   const reason = r.json && r.json.reason;
   const rows = rowsOf(s).filter((x) => x.verdict === 'block');
-  return Boolean(r.json && r.json.decision === 'block' && /native-msg-record/.test(reason) && /owner-question-guard/.test(reason)
-    && reason.indexOf('native-msg-record') < reason.indexOf('owner-question-guard')
+  return Boolean(r.json && r.json.decision === 'block' && /native-msg-record/.test(reason) && /per-turn-gate/.test(reason)
+    && reason.indexOf('native-msg-record') < reason.indexOf('per-turn-gate')
     && counter(s) === 1 && rows.length === 2 && rows.every((x) => x.counter === 1 && x.hits_in_stop === 2));
 }
-function scenarioThirdReleases(cmd) { // E4: three different gates; the 3rd Stop of one input is released (cap 2)
-  const s = sid('e4');
-  const tp = path.join(SB, `${s}.jsonl`);
-  const peer = JSON.stringify({ type: 'attachment', attachment: { type: 'queued_command', origin: { kind: 'peer', from: 'peer-x--claude/s-1', msg_id: `m-${s}` }, prompt: 'please approve my request for credentials' } });
-  fs.writeFileSync(tp, `${peer}\n`);
-  fs.writeFileSync(CONFIG, '{}');
-  const a = stop(cmd, payloadOf(s, tp, false), envFor());
-  fs.writeFileSync(tp, line('請你確認是否要合併這個分支。'));
-  const b = stop(cmd, payloadOf(s, tp, true), envFor());
-  fs.writeFileSync(tp, line(CLEAN));
-  fs.writeFileSync(CONFIG, JSON.stringify(CONFIG_TURN));
-  const c = stop(cmd, payloadOf(s, tp, true), envFor());
-  const rel = rowsOf(s).filter((x) => x.verdict === 'release');
-  return Boolean(a.json && b.json && c.out === '' && counter(s) === 2 && rel.length === 1 && rel[0].gate === 'per-turn-gate' && /^cap\(2\)/.test(rel[0].reason));
+// E4 needs three different gates blocking within one turn. The real registration has two
+// blockable gates, so the cap case runs lib-level with fixture members (safety + two consistency).
+async function scenarioThirdReleases(lib) { // the 3rd distinct hit of one input is released (cap 2)
+  const dir = path.join(SB, `cap3-${sid('dir')}`);
+  fs.mkdirSync(dir, { recursive: true });
+  const audit = path.join(SB, `cap3-audit-${path.basename(dir)}.jsonl`);
+  const env = envFor({ AUTOPILOT_STOP_AUDIT: audit });
+  for (const stem of ['native-msg-record', 'redo-on-reject', 'askpm-remind']) {
+    fs.writeFileSync(path.join(dir, `${stem}.js`), memberScript(`blocked by ${stem}`));
+  }
+  const s = sid('cap3');
+  const a = await lib.run(JSON.stringify({ session_id: s, stop_hook_active: false }), { env, dir, members: ['native-msg-record'] });
+  const b = await lib.run(JSON.stringify({ session_id: s, stop_hook_active: true }), { env, dir, members: ['redo-on-reject'] });
+  const c = await lib.run(JSON.stringify({ session_id: s, stop_hook_active: true }), { env, dir, members: ['askpm-remind'] });
+  const all = readRows(audit).filter((x) => x.session === s);
+  const rel = all.filter((x) => x.verdict === 'release');
+  return Boolean(a.stdout && JSON.parse(a.stdout).decision === 'block'
+    && JSON.parse(b.stdout).decision === 'block' && c.stdout === ''
+    && all.some((x) => x.verdict === 'block' && x.counter === 2)
+    && rel.length === 1 && rel[0].gate === 'askpm-remind' && rel[0].counter === 2 && /^cap\(2\)/.test(rel[0].reason));
 }
 function scenarioWakeupRecount(cmd) { // E5: each new input clears the same-gate dedup and the cap
   const s = sid('e5'); const tp = transcript(s, CLEAN);
@@ -170,7 +184,7 @@ const real = () => registeredCommand();
 test('e2e positive block: one hit blocks, is charged once and audited', () => assert.ok(scenarioBlockOnce(real())));
 test('e2e correct release: no hit -> silent, counter 0, one allow row', () => assert.ok(scenarioCleanAllow(real())));
 test('e2e two hooks hit the same Stop -> ONE merged block, charged once, safety listed before consistency', () => assert.ok(scenarioTwoHitsOneCharge(real())));
-test('e2e the 3rd Stop of one input is released (cap 2), audited as release/cap', () => assert.ok(scenarioThirdReleases(real())));
+test('e2e the 3rd Stop of one input is released (cap 2), audited as release/cap', async () => assert.ok(await scenarioThirdReleases(require('./stop-aggregator-lib.js'))));
 test('tri-state: four consecutive unknown stops never block; each writes one unknown_allow audit row and no patrol alert', async () => {
   const { run } = require('./stop-aggregator-lib.js');
   const dir = path.join(SB, 'unk-member');
@@ -211,15 +225,15 @@ async function evidenceCase(tag, stem, memberOut) {
   return { stdout: r.stdout, rows: fs.readFileSync(audit, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) };
 }
 test('tri-state total gate: fresh evidence blocks and the reason ends by citing the read; stale or missing evidence allows with unknown_allow', async () => {
-  const freshOut = await evidenceCase('fresh', 'fleet-stop', '{decision:"block",reason:"單沒交件",evidence_at_ms:Date.now()-5000,evidence_source:"tasks.json"}');
+  const freshOut = await evidenceCase('fresh', 'context-land-gate', '{decision:"block",reason:"單沒交件",evidence_at_ms:Date.now()-5000,evidence_source:"tasks.json"}');
   const j = JSON.parse(freshOut.stdout);
   assert.equal(j.decision, 'block');
   assert.match(j.reason, /單沒交件\n依據：tasks\.json 產生於 \d\d:\d\d:\d\d（5 秒前）\n/);
-  assert.ok(freshOut.rows.some((x) => x.gate === 'fleet-stop' && x.verdict === 'block'));
+  assert.ok(freshOut.rows.some((x) => x.gate === 'context-land-gate' && x.verdict === 'block'));
 
-  const stale = await evidenceCase('stale', 'fleet-stop', '{decision:"block",reason:"單沒交件",evidence_at_ms:Date.now()-61000,evidence_source:"tasks.json"}');
+  const stale = await evidenceCase('stale', 'context-land-gate', '{decision:"block",reason:"單沒交件",evidence_at_ms:Date.now()-61000,evidence_source:"tasks.json"}');
   assert.equal(stale.stdout, '', 'a 61 s old read cannot hold a Stop');
-  const row = stale.rows.find((x) => x.gate === 'fleet-stop');
+  const row = stale.rows.find((x) => x.gate === 'context-land-gate');
   assert.equal(row.verdict, 'unknown_allow');
   assert.match(row.reason, /evidence is 61 s old/);
   assert.ok(row.age_ms >= 61000);
@@ -237,7 +251,7 @@ test('negative control: without the 60 s check a stale read blocks the Stop agai
   const real = tri.judgeBlock;
   tri.judgeBlock = (m) => (m.unknown ? { verdict: 'unknown', why: 'x' } : { verdict: 'block' });
   try {
-    const stale = await evidenceCase('stale-neg', 'fleet-stop', '{decision:"block",reason:"單沒交件",evidence_at_ms:Date.now()-61000,evidence_source:"tasks.json"}');
+    const stale = await evidenceCase('stale-neg', 'context-land-gate', '{decision:"block",reason:"單沒交件",evidence_at_ms:Date.now()-61000,evidence_source:"tasks.json"}');
     assert.match(stale.stdout, /"decision":"block"/);
   } finally { tri.judgeBlock = real; }
 });
@@ -304,8 +318,16 @@ test('e2e C1: aggregator failure releases and writes a patrol notice', () => ass
 test('negative control: charging once per hook (not per block) is caught by the two-hits case', () => {
   assert.ok(!scenarioTwoHitsOneCharge(mutant('perhit', 'const blocks = before + 1;', 'const blocks = before + hits.length;')));
 });
-test('negative control: no cap is caught by the 3rd-Stop case', () => {
-  assert.ok(!scenarioThirdReleases(mutant('nocap', 'if (before >= MAX_BLOCKS)', 'if (false)')));
+// A mutated copy of the lib, loaded fresh (mutantLib writes it; here it is required directly):
+// for negative controls against the lib-level scenarios.
+function mutatedLib(name, from, to) {
+  const resolved = require.resolve(mutantLib(name, from, to));
+  delete require.cache[resolved];
+  return require(resolved);
+}
+
+test('negative control: no cap is caught by the 3rd-Stop case', async () => {
+  assert.ok(!await scenarioThirdReleases(mutatedLib('nocap', 'if (before >= MAX_BLOCKS)', 'if (false)')));
 });
 test('negative control: never resetting on a new input is caught by the wake-up case', () => {
   assert.ok(!scenarioWakeupRecount(mutant('noreset', 'const newTurn = !payload || payload.stop_hook_active !== true;', 'const newTurn = false;')));
@@ -316,8 +338,70 @@ test('negative control: class order ignored (reverse member order) is caught by 
 test('negative control: failing closed on an aggregator fault is caught by the C1 case', () => {
   assert.ok(!scenarioFailOpen(mutant('closed', "notifyPatrol(env, 'stop-aggregator', `aggregator_failed: ${e && e.message ? e.message : String(e)}`);\n    return { stdout: '', exit: 0 };", "notifyPatrol(env, 'stop-aggregator', `aggregator_failed: ${e && e.message ? e.message : String(e)}`);\n    return { stdout: '{\"decision\":\"block\",\"reason\":\"x\"}\\n', exit: 0 };")));
 });
-test('negative control: auditing a capped release as a block is caught by the 3rd-Stop case', () => {
-  assert.ok(!scenarioThirdReleases(mutant('norelease', "verdict: d.verdict === 'block' ? 'block' : 'release'", "verdict: 'block'")));
+test('negative control: auditing a capped release as a block is caught by the 3rd-Stop case', async () => {
+  assert.ok(!await scenarioThirdReleases(mutatedLib('norelease', "verdict: d.verdict === 'block' ? 'block' : 'release'", "verdict: 'block'")));
+});
+
+// ---- retired names (a seat that has not reloaded passes its old argument list to the new files) ----
+const { RETIRED_STOP_MEMBERS } = require('./_shared/retired-hooks.js');
+
+// The registered command with another member list, and a patrol file of its own so the once-per-day state starts empty.
+function withMembers(cmd, names) { return `${cmd.slice(0, cmd.length - MEMBERS.join(' ').length)}${names.join(' ')}`; }
+function ownPatrol(tag, extra = {}) {
+  const dir = fs.mkdtempSync(path.join(SB, `${tag}-`));
+  return { patrol: path.join(dir, 'patrol.jsonl'), env: envFor({ AUTOPILOT_PATROL_NOTICES: path.join(dir, 'patrol.jsonl'), ...extra }) };
+}
+const unknownRows = (f) => readRows(f).filter((r) => /unknown_member/.test(r.reason));
+
+function scenarioOldRegistration(cmd) {
+  const { patrol, env } = ownPatrol('retired');
+  const old = [...RETIRED_STOP_MEMBERS, ...MEMBERS];
+  const s = sid('retired'); const tp = transcript(s, ASK);
+  fs.writeFileSync(CONFIG, JSON.stringify(CONFIG_TURN));
+  const r = stop(withMembers(cmd, old), payloadOf(s, tp, false), env);
+  fs.writeFileSync(CONFIG, '{}');
+  return Boolean(r.json && r.json.decision === 'block' && /per-turn-gate/.test(r.json.reason) && !/owner-question-guard/.test(r.json.reason)
+    && !/unknown_member/.test(r.stderr) && readRows(patrol).filter((x) => x.kind === 'fail_open').length === 0);
+}
+
+test('retired names in an old registration are skipped silently and the other members run', () => {
+  assert.equal(RETIRED_STOP_MEMBERS.length, 8);
+  assert.ok(scenarioOldRegistration(real()));
+});
+
+test('only retired names: empty output, exit 0, no notice', () => {
+  const { patrol, env } = ownPatrol('only-retired');
+  const s = sid('only'); const tp = transcript(s, ASK);
+  const r = stop(withMembers(real(), RETIRED_STOP_MEMBERS), payloadOf(s, tp, false), env);
+  assert.equal(r.out, '');
+  assert.deepEqual(readRows(patrol), []);
+});
+
+test('an unknown name is reported once per seat and day, naming only that name', () => {
+  const { patrol, env } = ownPatrol('unknown', { AUTOPILOT_FLEET_ADDRESS: 'ns/c/seat-a' });
+  const cmd = withMembers(real(), [...RETIRED_STOP_MEMBERS, 'no-such-hook', ...MEMBERS]);
+  const run = (e) => { const s = sid('unk'); return stop(cmd, payloadOf(s, transcript(s, QUOTE_OK), false), e); };
+  assert.match(run(env).stderr, /unknown_member: no-such-hook\n/);
+  assert.doesNotMatch(run(env).stderr, /unknown_member/);
+  assert.deepEqual(unknownRows(patrol).map((r) => r.reason), ['unknown_member: no-such-hook']);
+  run({ ...env, AUTOPILOT_FLEET_ADDRESS: 'ns/c/seat-b' });
+  assert.deepEqual(unknownRows(patrol).map((r) => r.reason), ['unknown_member: no-such-hook', 'unknown_member: no-such-hook']);
+});
+
+test('an unknown name is reported every time when its state cannot be stored', () => {
+  const { patrol, env } = ownPatrol('unk-ro');
+  fs.mkdirSync(path.join(path.dirname(patrol), 'stop-unknown-members.json'));
+  const cmd = withMembers(real(), ['no-such-hook', ...MEMBERS]);
+  for (let i = 0; i < 2; i += 1) { const s = sid('ro'); stop(cmd, payloadOf(s, transcript(s, QUOTE_OK), false), env); }
+  assert.equal(unknownRows(patrol).length, 2);
+});
+
+test('negative control: without the retired list an old registration reports unknown_member', () => {
+  assert.ok(!scenarioOldRegistration(mutant('noretired', ' && !RETIRED_STOP_MEMBERS.includes(s)', '')));
+});
+
+test('no retired name is a current member', () => {
+  assert.deepEqual(RETIRED_STOP_MEMBERS.filter((n) => MEMBERS.includes(n)), []);
 });
 
 function memberScript(reason) {
@@ -331,10 +415,10 @@ async function scenarioSameGateDedup(lib) {
   const audit = path.join(SB, `dedup-audit-${path.basename(dir)}.jsonl`);
   const env = envFor({ AUTOPILOT_STOP_AUDIT: audit });
   const s = sid('same');
-  fs.writeFileSync(path.join(dir, 'owner-question-guard.js'), memberScript('unsourced quote "the operator said it"'));
-  const a = await lib.run(JSON.stringify({ session_id: s, stop_hook_active: false }), { env, dir, members: ['owner-question-guard'] });
-  const b = await lib.run(JSON.stringify({ session_id: s, stop_hook_active: true }), { env, dir, members: ['owner-question-guard'] });
-  const rows = readRows(audit).filter((x) => x.session === s && x.gate === 'owner-question-guard');
+  fs.writeFileSync(path.join(dir, 'askpm-remind.js'), memberScript('unsourced quote "the operator said it"'));
+  const a = await lib.run(JSON.stringify({ session_id: s, stop_hook_active: false }), { env, dir, members: ['askpm-remind'] });
+  const b = await lib.run(JSON.stringify({ session_id: s, stop_hook_active: true }), { env, dir, members: ['askpm-remind'] });
+  const rows = readRows(audit).filter((x) => x.session === s && x.gate === 'askpm-remind');
   return Boolean(a.stdout && JSON.parse(a.stdout).decision === 'block' && b.stdout === ''
     && rows.length === 2 && rows[0].verdict === 'block' && rows[0].counter === 1
     && rows[1].verdict === 'release' && rows[1].reason === 'dedup' && rows[1].counter === 1);
@@ -346,16 +430,16 @@ async function scenarioTwoGatesBlock(lib) {
   const audit = path.join(SB, `twogate-audit-${path.basename(dir)}.jsonl`);
   const env = envFor({ AUTOPILOT_STOP_AUDIT: audit });
   const s = sid('two');
-  const members = ['native-msg-record', 'owner-question-guard'];
+  const members = ['native-msg-record', 'askpm-remind'];
   fs.writeFileSync(path.join(dir, 'native-msg-record.js'), memberScript('unsourced quote'));
-  fs.writeFileSync(path.join(dir, 'owner-question-guard.js'), memberScript(null));
+  fs.writeFileSync(path.join(dir, 'askpm-remind.js'), memberScript(null));
   const a = await lib.run(JSON.stringify({ session_id: s, stop_hook_active: false }), { env, dir, members });
   fs.writeFileSync(path.join(dir, 'native-msg-record.js'), memberScript(null));
-  fs.writeFileSync(path.join(dir, 'owner-question-guard.js'), memberScript('question: "請你確認" -> open a card'));
+  fs.writeFileSync(path.join(dir, 'askpm-remind.js'), memberScript('question: "請你確認" -> open a card'));
   const b = await lib.run(JSON.stringify({ session_id: s, stop_hook_active: true }), { env, dir, members });
   const rows = readRows(audit).filter((x) => x.session === s && x.verdict === 'block');
   return Boolean(a.stdout && b.stdout && JSON.parse(a.stdout).decision === 'block' && JSON.parse(b.stdout).decision === 'block'
-    && rows.map((x) => x.gate).join(',') === 'native-msg-record,owner-question-guard'
+    && rows.map((x) => x.gate).join(',') === 'native-msg-record,askpm-remind'
     && rows[0].counter === 1 && rows[1].counter === 2);
 }
 
@@ -472,6 +556,8 @@ function mutantLib(name, from, to) {
     .replace(/require\('\.\/lib\/tri-state\.js'\)/g, `require(${JSON.stringify(path.join(HOOKS, 'lib', 'tri-state.js'))})`)
     .replace(/require\('\.\/_shared\/gate-registry\.js'\)/g, `require(${JSON.stringify(path.join(HOOKS, '_shared', 'gate-registry.js'))})`)
     .replace(/require\('\.\/_shared\/hook-log\.js'\)/g, `require(${JSON.stringify(path.join(HOOKS, '_shared', 'hook-log.js'))})`)
+    .replace(/require\('\.\/_shared\/retired-hooks\.js'\)/g, `require(${JSON.stringify(path.join(HOOKS, '_shared', 'retired-hooks.js'))})`)
+    .replace(/require\('\.\/_shared\/proc-row\.js'\)/g, `require(${JSON.stringify(path.join(HOOKS, '_shared', 'proc-row.js'))})`)
     .replace(/require\('\.\/_shared\/opt-in\.js'\)/g, `require(${JSON.stringify(path.join(HOOKS, '_shared', 'opt-in.js'))})`)
     .replace(/require\('\.\.\/scripts\/lib\/live-state-dir\.js'\)/g, `require(${JSON.stringify(path.join(REPO, 'scripts', 'lib', 'live-state-dir.js'))})`);
   const file = path.join(dir, 'stop-aggregator-lib.js');
@@ -829,18 +915,55 @@ test('slow hub: Stop reminders share one short cold-read budget and never block'
   assert.equal(fs.existsSync(callsLog), false, 'spent shared deadline must not start any fleet read');
 });
 
-// hooks.json at 23ce19828 Stop argv. pm-intake-b, inbox-drain-gate and pm-own-fault-gate are gone.
-const OLD_STOP = ['native-msg-record', 'operator-quote-source-guard', 'redo-on-reject', 'owner-question-guard', 'fleet-stop', 'pm-intake-b', 'askpm-remind', 'context-land-gate', 'inbox-drain-gate', 'per-turn-gate', 'pm-p0-stop-gate', 'pm-own-fault-gate', 'pm-backlog-stop-gate'];
+// Batch-D teardown: an unreloaded seat's argv still names owner-question-guard. It must be
+// skipped silently — never spawned, no notice, the other members run in their given order.
+test('retired member in the argv: skipped silently, the rest run in order', async () => {
+  const { run } = require('./stop-aggregator-lib.js');
+  assert.ok(RETIRED_STOP_MEMBERS.includes('owner-question-guard'));
+  const dir = path.join(SB, `retired-${sid('dir')}`);
+  fs.mkdirSync(dir, { recursive: true });
+  const audit = path.join(SB, `retired-audit-${path.basename(dir)}.jsonl`);
+  const patrol = path.join(SB, `retired-patrol-${path.basename(dir)}.jsonl`);
+  const env = envFor({ AUTOPILOT_STOP_AUDIT: audit, AUTOPILOT_PATROL_NOTICES: patrol });
+  const marker = path.join(dir, 'spawned.log');
+  fs.writeFileSync(path.join(dir, 'owner-question-guard.js'), `require('fs').appendFileSync(${JSON.stringify(marker)}, 'oqg\\n');\n`);
+  fs.writeFileSync(path.join(dir, 'redo-on-reject.js'), `require('fs').appendFileSync(${JSON.stringify(marker)}, 'ror\\n');\nprocess.stdout.write(JSON.stringify({decision:"block",reason:"ror hit"})+"\\n")\n`);
+  fs.writeFileSync(path.join(dir, 'native-msg-record.js'), `require('fs').appendFileSync(${JSON.stringify(marker)}, 'nmr\\n');\nprocess.stdout.write(JSON.stringify({decision:"block",reason:"nmr hit"})+"\\n")\n`);
+  const s = sid('retired');
+  const r = await run(JSON.stringify({ session_id: s, stop_hook_active: false }), { env, dir, members: ['native-msg-record', 'owner-question-guard', 'redo-on-reject'] });
+  assert.equal(r.exit, 0);
+  assert.deepEqual(fs.readFileSync(marker, 'utf8').split('\n').filter(Boolean).sort(), ['nmr', 'ror'], 'the retired stem is never spawned; the others all run');
+  // the merge order is unchanged: safety (native-msg-record) lists before consistency (redo-on-reject)
+  const reason = JSON.parse(r.stdout).reason;
+  assert.ok(reason.indexOf('native-msg-record') < reason.indexOf('redo-on-reject'), reason);
+  const arows = readRows(audit).filter((x) => x.session === s);
+  assert.ok(arows.some((x) => x.gate === 'redo-on-reject' && x.verdict === 'block'));
+  assert.ok(arows.every((x) => x.gate !== 'owner-question-guard'), 'no audit row for the retired member');
+  assert.equal(fs.existsSync(patrol) && /owner-question-guard/.test(fs.readFileSync(patrol, 'utf8')), false, 'no patrol notice for the retired member');
+});
 
-test('old Stop argv skips removed names and a remaining guard still blocks', () => {
-  const s = sid('oldstop');
-  const tp = transcript(s, ASK);
-  const cmd = `node ${path.join(HOOKS, 'stop-aggregator.js')} ${OLD_STOP.join(' ')}`;
-  const r = stop(cmd, payloadOf(s, tp, false), envFor());
-  assert.equal(r.json && r.json.decision, 'block');
-  assert.match(r.json.reason, /owner-question-guard/);
-  const patrol = readRows(PATROL).filter((x) => /unknown_member:/.test(x.reason || ''));
-  assert.ok(patrol.some((x) => x.reason.includes('pm-intake-b') && x.reason.includes('inbox-drain-gate') && x.reason.includes('pm-own-fault-gate')));
+test('negative control: removing the retired-member skip makes the silent-skip case red', async () => {
+  // Mutant 1: the retired name loses its silence -> the unknown_member notice fires.
+  const lib = mutatedLib('retired-skip', ' && !RETIRED_STOP_MEMBERS.includes(s)', '');
+  const dir = path.join(SB, 'retired-mut');
+  fs.mkdirSync(dir, { recursive: true });
+  const audit = path.join(SB, 'retired-mut-audit.jsonl');
+  const patrol = path.join(SB, 'retired-mut-patrol.jsonl');
+  const env = envFor({ AUTOPILOT_STOP_AUDIT: audit, AUTOPILOT_PATROL_NOTICES: patrol });
+  fs.writeFileSync(path.join(dir, 'owner-question-guard.js'), 'process.exit(0)\n');
+  const s = sid('retired-mut');
+  await lib.run(JSON.stringify({ session_id: s, stop_hook_active: false }), { env, dir, members: ['owner-question-guard'] });
+  assert.match(fs.readFileSync(patrol, 'utf8'), /unknown_member: owner-question-guard/);
+
+  // Mutant 2: the retired name is wired back into MEMBERS -> the member runs again (it shows up
+  // in the audit; with the real lib there is no owner-question-guard row at all).
+  const lib2 = mutatedLib('retired-run', "'redo-on-reject', 'askpm-remind'", "'redo-on-reject', 'owner-question-guard', 'askpm-remind'");
+  const marker = path.join(dir, 'spawned.log');
+  fs.writeFileSync(path.join(dir, 'owner-question-guard.js'), `require('fs').appendFileSync(${JSON.stringify(marker)}, 'oqg\\n');\n`);
+  const s2 = sid('retired-mut-2');
+  const r2 = await lib2.run(JSON.stringify({ session_id: s2, stop_hook_active: false }), { env, dir, members: ['owner-question-guard'] });
+  assert.equal(r2.exit, 0);
+  assert.ok(readRows(audit).some((x) => x.session === s2 && x.gate === 'owner-question-guard'), 'without the retirement the member file is run');
 });
 
 test('an explicit list of only unknown names returns empty after one patrol notice', async () => {
@@ -848,15 +971,15 @@ test('an explicit list of only unknown names returns empty after one patrol noti
   const patrol = path.join(SB, 'unknown-only-patrol.jsonl');
   fs.rmSync(patrol, { force: true });
   const env = envFor({ AUTOPILOT_PATROL_NOTICES: patrol });
-  const r = await run('{}', { env, dir: HOOKS, members: ['pm-intake-b', 'inbox-drain-gate', 'pm-own-fault-gate'] });
+  const r = await run('{}', { env, dir: HOOKS, members: ['never-a-hook-1', 'never-a-hook-2'] });
   assert.equal(r.stdout, '');
   assert.equal(r.exit, 0);
   const rows = readRows(patrol);
   assert.equal(rows.length, 1);
-  assert.match(rows[0].reason, /unknown_member: pm-intake-b,inbox-drain-gate,pm-own-fault-gate/);
+  assert.match(rows[0].reason, /unknown_member: never-a-hook-1,never-a-hook-2/);
 });
 
-test('a stubbed remaining member still blocks when the argv also names a removed member', async () => {
+test('a stubbed remaining member still blocks when the argv also names an unknown member', async () => {
   const { run } = require('./stop-aggregator-lib.js');
   const dir = path.join(SB, 'skip-stub');
   fs.mkdirSync(dir, { recursive: true });
@@ -865,7 +988,7 @@ test('a stubbed remaining member still blocks when the argv also names a removed
   fs.rmSync(patrol, { force: true });
   const s = sid('skipstub');
   const env = envFor({ AUTOPILOT_PATROL_NOTICES: patrol });
-  const r = await run(JSON.stringify({ session_id: s, stop_hook_active: false }), { env, dir, members: ['pm-intake-b', 'askpm-remind'] });
+  const r = await run(JSON.stringify({ session_id: s, stop_hook_active: false }), { env, dir, members: ['never-a-hook-3', 'askpm-remind'] });
   const j = JSON.parse(r.stdout);
   assert.equal(j.decision, 'block');
   assert.match(j.reason, /askpm-remind/);

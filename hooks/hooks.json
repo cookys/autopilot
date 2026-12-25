@@ -10,7 +10,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/state-checkpoint.js"
+            "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/proc-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/state-checkpoint.js"
           }
         ]
       }
@@ -21,7 +21,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/state-checkpoint.js"
+            "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/proc-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/state-checkpoint.js"
           }
         ]
       }
@@ -32,7 +32,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/subagent-fleet-task.js",
+            "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/proc-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/subagent-fleet-task.js",
             "timeout": 30,
             "onFailure": "continue"
           }
@@ -43,11 +43,11 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/session-start.js"
+            "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/proc-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/session-start.js"
           },
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/version-drift-check.js"
+            "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/proc-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/version-drift-check.js"
           }
         ]
       },
@@ -56,7 +56,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/runs-watch-autostart.js",
+            "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/proc-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/runs-watch-autostart.js",
             "timeout": 10
           }
         ]
@@ -68,7 +68,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/subagent-fleet-task.js",
+            "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/proc-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/subagent-fleet-task.js",
             "timeout": 30,
             "onFailure": "continue"
           }
@@ -79,7 +79,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/session-handoff.js"
+            "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/proc-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/session-handoff.js"
           }
         ]
       },
@@ -88,7 +88,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/awaiting-owner.js"
+            "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/proc-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/awaiting-owner.js"
           }
         ]
       },
@@ -97,7 +97,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/session-mode-end.js"
+            "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/proc-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/session-mode-end.js"
           }
         ]
       }
@@ -108,30 +108,24 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/advisory-relay.js",
+            "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/proc-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/advisory-relay.js",
             "timeout": 70
           },
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/rolling-input-record.js",
+            "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/proc-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/rolling-input-record.js",
             "timeout": 2,
             "onFailure": "continue"
           },
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/past-reference-recall.js",
+            "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/proc-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/past-reference-recall.js",
             "timeout": 5,
             "onFailure": "continue"
           },
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/opt-in-multiplexer.js UserPromptSubmit",
-            "timeout": 5,
-            "onFailure": "continue"
-          },
-          {
-            "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/bg-quiet-sweep.js",
+            "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/proc-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/bg-quiet-sweep.js",
             "timeout": 2,
             "onFailure": "continue"
           },
@@ -148,7 +142,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/session-mode-refresh.js",
+            "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/proc-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/session-mode-refresh.js",
             "timeout": 10,
             "onFailure": "continue"
           }
@@ -161,18 +155,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh post-tool-chain --pre opt-in-multiplexer lease-progress-emit bash-workdir-prefix pm-terminal-call-guard class-close-guard patrol-retire-guard decision-gate-guard decision-recall-guard cn-cli-outbound-guard depth0-delegate-gate claude-home-read-guard seat-test-direct-log session-poll-warn lease-reclaim-guard"
-          }
-        ]
-      },
-      {
-        "matcher": "Bash",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "q=\"${FLEET_HOOKQ_BIN:-$HOME/.local/share/fleet/current/bin/fleet-hookq}\"; if [ \"${AUTOPILOT_HOOKQ:-1}\" = 0 ] || [ \"${FLEET_HOOK_OFF:-}\" = 1 ] || [ ! -x \"$q\" ]; then exec sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh no-op-rerun-guard; fi; p=$(timeout -k 0.2 0.5 \"$q\" --capabilities </dev/null 2>/dev/null); s=$?; if [ \"$s\" -ne 0 ]; then export AUTOPILOT_HOOKQ=0; export FLEET_HOOK_RUN_BUDGET_MS=1900; exec sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh no-op-rerun-guard; fi; [ \"$p\" = wrapper-duties/1 ] || { export AUTOPILOT_HOOKQ=0; exec sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh no-op-rerun-guard; }; i=$(cat; printf .); i=${i%.}; printf %s \"$i\" | timeout -k 0.2 1.8 \"$q\" no-op-rerun-guard; r=$?; case $r in 0|2) exit $r;; esac; export AUTOPILOT_HOOKQ=0; export FLEET_HOOK_RUN_BUDGET_MS=1900; printf %s \"$i\" | sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh no-op-rerun-guard",
-            "timeout": 5,
-            "onFailure": "continue"
+            "command": "sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh post-tool-chain --pre opt-in-multiplexer lease-progress-emit bash-workdir-prefix cn-cli-outbound-guard depth0-delegate-gate claude-home-read-guard seat-test-direct-log session-poll-warn fleet-task-now"
           }
         ]
       },
@@ -182,17 +165,6 @@
           {
             "type": "command",
             "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/gate-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/ask-decision.js"
-          }
-        ]
-      },
-      {
-        "matcher": "Write|Edit",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/gate-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/lane-rule-landing-guard.js",
-            "timeout": 12,
-            "onFailure": "continue"
           }
         ]
       },
@@ -211,11 +183,7 @@
           },
           {
             "type": "command",
-            "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/gate-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/agent-dispatch-shed.js"
-          },
-          {
-            "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/subagent-refill.js",
+            "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/proc-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/subagent-refill.js",
             "timeout": 5,
             "onFailure": "continue"
           }
@@ -237,12 +205,6 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh fleet-send-work-order-guard",
-            "timeout": 5,
-            "onFailure": "continue"
-          },
-          {
-            "type": "command",
             "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/gate-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/operator-quote-source-guard.js",
             "timeout": 5,
             "onFailure": "continue"
@@ -256,22 +218,11 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh post-tool-chain --parallel intent-capture audit-log log-error failure-escalation opt-in-multiplexer secret-output-redact suggest-compact pm-output-cap"
+            "command": "sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh post-tool-chain --parallel intent-capture audit-log log-error failure-escalation opt-in-multiplexer secret-output-redact suggest-compact pm-output-cap context-budget lease-progress-emit"
           },
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/context-budget.js"
-          }
-        ]
-      },
-      {
-        "matcher": "Bash",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "q=\"${FLEET_HOOKQ_BIN:-$HOME/.local/share/fleet/current/bin/fleet-hookq}\"; if [ \"${AUTOPILOT_HOOKQ:-1}\" = 0 ] || [ \"${FLEET_HOOK_OFF:-}\" = 1 ] || [ ! -x \"$q\" ]; then exec sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh no-op-rerun-guard; fi; p=$(timeout -k 0.2 0.5 \"$q\" --capabilities </dev/null 2>/dev/null); s=$?; if [ \"$s\" -ne 0 ]; then export AUTOPILOT_HOOKQ=0; export FLEET_HOOK_RUN_BUDGET_MS=1900; exec sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh no-op-rerun-guard; fi; [ \"$p\" = wrapper-duties/1 ] || { export AUTOPILOT_HOOKQ=0; exec sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh no-op-rerun-guard; }; i=$(cat; printf .); i=${i%.}; printf %s \"$i\" | timeout -k 0.2 1.8 \"$q\" no-op-rerun-guard; r=$?; case $r in 0|2) exit $r;; esac; export AUTOPILOT_HOOKQ=0; export FLEET_HOOK_RUN_BUDGET_MS=1900; printf %s \"$i\" | sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh no-op-rerun-guard",
-            "timeout": 5,
-            "onFailure": "continue"
+            "command": "[ \"${AUTOPILOT_HOOK_FOLD:-1}\" = 0 ] || [ \"${AUTOPILOT_HOOK_CHAIN:-}\" = 0 ] || exit 0; exec node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/proc-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/context-budget.js"
           }
         ]
       },
@@ -280,7 +231,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/session-tasks.js"
+            "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/proc-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/session-tasks.js"
           }
         ]
       },
@@ -289,7 +240,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/subagent-fleet-task.js",
+            "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/proc-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/subagent-fleet-task.js",
             "timeout": 5,
             "onFailure": "continue"
           },
@@ -317,7 +268,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/native-msg-flush.js",
+            "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/proc-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/native-msg-flush.js",
             "timeout": 5,
             "onFailure": "continue"
           }
@@ -328,7 +279,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/plan-receipt.js",
+            "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/proc-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/plan-receipt.js",
             "timeout": 20,
             "onFailure": "continue"
           }
@@ -339,7 +290,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/lease-progress-emit.js",
+            "command": "[ \"${AUTOPILOT_HOOK_FOLD:-1}\" = 0 ] || [ \"${AUTOPILOT_HOOK_CHAIN:-}\" = 0 ] || exit 0; exec node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/proc-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/lease-progress-emit.js",
             "timeout": 10,
             "onFailure": "continue"
           }
@@ -350,7 +301,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/waiting-on-remind.js",
+            "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/proc-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/waiting-on-remind.js",
             "timeout": 5,
             "onFailure": "continue"
           }
@@ -361,7 +312,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/task-boundary-clear.js",
+            "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/proc-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/task-boundary-clear.js",
             "timeout": 5,
             "onFailure": "continue"
           }
@@ -372,7 +323,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/agent-usage-close.js",
+            "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/proc-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/agent-usage-close.js",
             "timeout": 5,
             "onFailure": "continue"
           }
@@ -381,20 +332,11 @@
     ],
     "PostToolUseFailure": [
       {
-        "matcher": ".*",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/opt-in-multiplexer.js PostToolUseFailure"
-          }
-        ]
-      },
-      {
         "matcher": "Bash",
         "hooks": [
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/lease-progress-emit.js",
+            "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/proc-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/lease-progress-emit.js",
             "timeout": 10,
             "onFailure": "continue"
           }
@@ -405,7 +347,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/agent-usage-close.js",
+            "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/proc-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/agent-usage-close.js",
             "timeout": 5,
             "onFailure": "continue"
           }
@@ -418,7 +360,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/opt-in-multiplexer.js Stop"
+            "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/proc-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/opt-in-multiplexer.js Stop"
           }
         ]
       },
@@ -427,7 +369,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/cost-tracker.js"
+            "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/proc-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/cost-tracker.js"
           }
         ]
       },
@@ -436,7 +378,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh ${CLAUDE_PLUGIN_ROOT}/hooks/dirty-protected-paths.sh"
+            "command": "f=${CLAUDE_PLUGIN_ROOT}/hooks/dirty-protected-paths.sh;[ -f \"$f\" ]|| { echo \"hook 檔不存在，已放行: dirty-protected-paths.sh\" >&2; l=${AUTOPILOT_HOOK_LOG:-${XDG_STATE_HOME:-$HOME/.local/state}/autopilot/hook-log.jsonl}; [ \"$l\" != off ]&& { [ \"${l#*/}\" != \"$l\" ]&&mkdir -p \"${l%/*}\"; printf '{\"at\":\"%s\",\"event\":\"Stop\",\"file\":\"dirty-protected-paths.sh\",\"result\":\"missing_file\"}\\n' \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\" >>\"$l\"; } 2>/dev/null; exit 0; }; exec sh \"$f\""
           }
         ]
       },
@@ -445,7 +387,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/unmerged-ship-advisory.js"
+            "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/proc-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/unmerged-ship-advisory.js"
           }
         ]
       },
@@ -454,7 +396,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh ${CLAUDE_PLUGIN_ROOT}/hooks/stop-aggregator-prefilter.sh native-msg-record redo-on-reject owner-question-guard fleet-stop askpm-remind context-land-gate per-turn-gate pm-p0-stop-gate pm-backlog-stop-gate",
+            "command": "f=${CLAUDE_PLUGIN_ROOT}/hooks/stop-aggregator-prefilter.sh;[ -f \"$f\" ]|| { echo \"hook 檔不存在，已放行: stop-aggregator-prefilter.sh\" >&2; l=${AUTOPILOT_HOOK_LOG:-${XDG_STATE_HOME:-$HOME/.local/state}/autopilot/hook-log.jsonl}; [ \"$l\" != off ]&& { [ \"${l#*/}\" != \"$l\" ]&&mkdir -p \"${l%/*}\"; printf '{\"at\":\"%s\",\"event\":\"Stop\",\"file\":\"stop-aggregator-prefilter.sh\",\"result\":\"missing_file\"}\\n' \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\" >>\"$l\"; } 2>/dev/null; exit 0; }; exec sh \"$f\" native-msg-record redo-on-reject askpm-remind context-land-gate per-turn-gate pm-p0-stop-gate pm-backlog-stop-gate",
             "timeout": 70,
             "onFailure": "continue"
           }
@@ -465,7 +407,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/awaiting-owner.js"
+            "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/proc-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/awaiting-owner.js"
           }
         ]
       },
@@ -474,7 +416,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/bg-quiet-sweep.js",
+            "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/proc-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/bg-quiet-sweep.js",
             "timeout": 2,
             "onFailure": "continue"
           }
@@ -485,7 +427,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/task-boundary-clear.js",
+            "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/proc-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/task-boundary-clear.js",
             "timeout": 5,
             "onFailure": "continue"
           }
@@ -498,7 +440,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/awaiting-owner.js"
+            "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/proc-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/awaiting-owner.js"
           }
         ]
       }
@@ -509,17 +451,17 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/awaiting-owner.js"
+            "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/proc-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/awaiting-owner.js"
           },
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/subagent-refill.js",
+            "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/proc-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/subagent-refill.js",
             "timeout": 5,
             "onFailure": "continue"
           },
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/lease-progress-emit.js",
+            "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/proc-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/lease-progress-emit.js",
             "timeout": 10,
             "onFailure": "continue"
           }
@@ -532,16 +474,16 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/gate-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/per-turn-gate.js",
+            "command": "f=${CLAUDE_PLUGIN_ROOT}/hooks/per-turn-gate-subagent.sh;[ -f \"$f\" ]|| { echo \"hook 檔不存在，已放行: per-turn-gate-subagent.sh\" >&2; l=${AUTOPILOT_HOOK_LOG:-${XDG_STATE_HOME:-$HOME/.local/state}/autopilot/hook-log.jsonl}; [ \"$l\" != off ]&& { [ \"${l#*/}\" != \"$l\" ]&&mkdir -p \"${l%/*}\"; printf '{\"at\":\"%s\",\"event\":\"SubagentStop\",\"file\":\"per-turn-gate-subagent.sh\",\"result\":\"missing_file\"}\\n' \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\" >>\"$l\"; } 2>/dev/null; exit 0; }; exec sh \"$f\"",
             "timeout": 60
           },
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/awaiting-owner.js"
+            "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/proc-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/awaiting-owner.js"
           },
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/subagent-fleet-task.js",
+            "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/proc-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/subagent-fleet-task.js",
             "timeout": 5,
             "onFailure": "continue"
           },
@@ -553,8 +495,14 @@
           },
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/subagent-refill.js",
+            "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/proc-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/subagent-refill.js",
             "timeout": 8,
+            "onFailure": "continue"
+          },
+          {
+            "type": "command",
+            "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/proc-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/cost-tracker.js",
+            "timeout": 5,
             "onFailure": "continue"
           }
         ]
@@ -566,7 +514,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/session-tasks.js"
+            "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/proc-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/session-tasks.js"
           }
         ]
       }
@@ -577,7 +525,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/session-tasks.js"
+            "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/proc-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/session-tasks.js"
           }
         ]
       }
@@ -588,7 +536,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/awaiting-owner.js"
+            "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/proc-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/awaiting-owner.js"
           }
         ]
       }
@@ -599,7 +547,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/awaiting-owner.js"
+            "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/proc-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/awaiting-owner.js"
           }
         ]
       }

@@ -150,10 +150,8 @@
         "scripts/lib/agent-event-emit.sh"
       ],
       "doc": "docs/guide/settings-reference.md",
-      "relates": [
-        "AUTOPILOT_LEASE_RECLAIM_GUARD"
-      ],
-      "note": "Overrides the fleet state directory (default ~/.local/state/fleet) where lease-reclaim-guard reads reclaim/<runner id>.json."
+      "relates": [],
+      "note": "Overrides the fleet state directory (default ~/.local/state/fleet) where the lease hooks read and write their state."
     },
     {
       "name": "AUTOPILOT_LIVE_CHILD_IDLE_MIN",
@@ -218,8 +216,7 @@
       ],
       "doc": "docs/guide/settings-reference.md",
       "relates": [
-        "AUTOPILOT_LEASE_DUE_MIN",
-        "AUTOPILOT_LEASE_RECLAIM_GUARD"
+        "AUTOPILOT_LEASE_DUE_MIN"
       ],
       "summary": "Set to \"on\" for the seat dispatch rules: parallel cap min(S, P, L, 8) with P0 outside the cap, 180k freeze and 250k handoff, 5-minute lease heartbeat and 15-minute reclaim, and no clock rotation. Any other value, including unset, keeps the current behavior."
     },
@@ -284,21 +281,6 @@
       "summary": "Minutes after a subagent starts that its lease stays open (the lease_due_ms in its accepted event). Default 20."
     },
     {
-      "name": "AUTOPILOT_LEASE_RECLAIM_GUARD",
-      "kind": "env",
-      "audience": "user",
-      "group": "hooks",
-      "default": "deny",
-      "readers": [
-        "hooks/lease-reclaim-guard.js"
-      ],
-      "doc": "docs/guide/settings-reference.md",
-      "relates": [
-        "AUTOPILOT_FLEET_STATE_DIR"
-      ],
-      "summary": "Lease reclaim guard mode: \"deny\" (default; a reclaimed subagent's next tool call is blocked), \"warn\" (record and add context, never block) or \"off\". Every would-be reclaim logs one row to <fleet state dir>/reclaim-guard.jsonl; read the numbers with scripts/reclaim-stats.js."
-    },
-    {
       "name": "AUTOPILOT_LIVE_V5",
       "kind": "env",
       "audience": "internal",
@@ -355,18 +337,6 @@
       "default": null,
       "readers": [
         "hooks/post-tool-chain-lib.js"
-      ],
-      "doc": null,
-      "relates": []
-    },
-    {
-      "name": "AUTOPILOT_PM_FORCE_AUDIT",
-      "kind": "env",
-      "audience": "internal",
-      "class": "plumbing",
-      "default": null,
-      "readers": [
-        "hooks/lib/pm-force.js"
       ],
       "doc": null,
       "relates": []
@@ -818,69 +788,6 @@
       "audience": "user",
       "group": "Hook switches",
       "doc": "docs/guide/settings-reference.md",
-      "name": "AUTOPILOT_PM_TERMINAL_GUARD",
-      "default": null,
-      "readers": [
-        "hooks/pm-terminal-call-guard.js"
-      ],
-      "relates": [
-        "pm_terminal_guard"
-      ],
-      "summary": "Default-on since G6 P1; 0, off, false or no forces the pm-terminal-call-guard hook off (same as config pm_terminal_guard false), 1 forces it on."
-    },
-    {
-      "kind": "config_key",
-      "audience": "user",
-      "group": "Hook switches",
-      "doc": "docs/guide/settings-reference.md",
-      "name": "pm_terminal_guard",
-      "default": true,
-      "readers": [
-        "hooks/pm-terminal-call-guard.js"
-      ],
-      "relates": [
-        "AUTOPILOT_PM_TERMINAL_GUARD"
-      ],
-      "summary": "Default-on since G6 P1; false switches it off. When on, the pm-terminal-call-guard hook refuses fleet task cancel/accept/reject calls that sit in a loop, substitution, pipe or string, carry a non-literal or short id, or repeat in one command.",
-      "type": "boolean"
-    },
-    {
-      "kind": "env",
-      "audience": "user",
-      "group": "Hook switches",
-      "doc": "docs/guide/settings-reference.md",
-      "name": "AUTOPILOT_PATROL_RETIRE_GUARD",
-      "default": null,
-      "readers": [
-        "hooks/patrol-retire-guard.js"
-      ],
-      "relates": [
-        "patrol_retire_guard"
-      ],
-      "summary": "1 turns the patrol-retire-guard hook on (same as config patrol_retire_guard true), 0 forces it off."
-    },
-    {
-      "kind": "config_key",
-      "audience": "user",
-      "group": "Hook switches",
-      "doc": "docs/guide/settings-reference.md",
-      "name": "patrol_retire_guard",
-      "default": false,
-      "readers": [
-        "hooks/patrol-retire-guard.js"
-      ],
-      "relates": [
-        "AUTOPILOT_PATROL_RETIRE_GUARD",
-        "patrol_registry"
-      ],
-      "summary": "true makes the patrol-retire-guard hook refuse CronDelete / systemctl --user disable|stop of a registered patrol job that has no healthy replacement.",
-      "type": "boolean"
-    },
-    {
-      "kind": "env",
-      "audience": "user",
-      "group": "Hook switches",
-      "doc": "docs/guide/settings-reference.md",
       "name": "AUTOPILOT_KIMI_SCRATCH",
       "default": null,
       "readers": [
@@ -908,38 +815,6 @@
       "type": "boolean"
     },
     {
-      "kind": "config_key",
-      "audience": "user",
-      "group": "Hook switches",
-      "doc": "docs/guide/settings-reference.md",
-      "name": "patrol_registry",
-      "default": null,
-      "readers": [
-        "hooks/patrol-retire-guard.js"
-      ],
-      "relates": [
-        "patrol_retire_guard"
-      ],
-      "summary": "Path of the patrol registry JSON ({jobs:[{id,kind,covers,period_s,retired_by_operator}]}) read by patrol-retire-guard.",
-      "type": "string"
-    },
-    {
-      "kind": "config_key",
-      "audience": "user",
-      "group": "Hook switches",
-      "doc": "docs/guide/settings-reference.md",
-      "name": "patrol_heartbeat_state",
-      "default": null,
-      "readers": [
-        "hooks/patrol-retire-guard.js"
-      ],
-      "relates": [
-        "patrol_retire_guard"
-      ],
-      "summary": "Path of the heartbeat state JSON (_runs.<id> = {at,exit,rows,err_rows}) read by patrol-retire-guard.",
-      "type": "string"
-    },
-    {
       "kind": "env",
       "audience": "user",
       "group": "Hook switches",
@@ -947,13 +822,12 @@
       "name": "AUTOPILOT_DECISION_RECALL",
       "default": null,
       "readers": [
-        "hooks/decision-recall-guard.js",
         "scripts/lib/decision-recall.js"
       ],
       "relates": [
         "decision_recall_ledger"
       ],
-      "summary": "off disables the already-answered check in open-decision open and the decision-recall-guard hook."
+      "summary": "off disables the already-answered check in open-decision."
     },
     {
       "kind": "config_key",
@@ -1023,6 +897,22 @@
       "type": "string"
     },
     {
+      "kind": "config_key",
+      "audience": "user",
+      "group": "residue",
+      "doc": "docs/guide/settings-reference.md",
+      "name": "worktree_artifacts.clean",
+      "default": null,
+      "readers": [
+        "scripts/lib/worktree-artifacts.js"
+      ],
+      "relates": [
+        "AUTOPILOT_WORKTREE_ARTIFACTS_CLEAN"
+      ],
+      "summary": "Opt-in switch for the closeout build-output cleaner (config.json form of AUTOPILOT_WORKTREE_ARTIFACTS_CLEAN, which wins over this key). true/1 or an on word enables; false/0 or an off word disables; unset = off, and a disabled closeout keeps every candidate with reason disabled. Read fresh at each closeout, never cached.",
+      "type": "boolean"
+    },
+    {
       "kind": "env",
       "audience": "user",
       "group": "Hook switches",
@@ -1085,102 +975,6 @@
       "audience": "user",
       "group": "Hook switches",
       "doc": "docs/guide/settings-reference.md",
-      "name": "AUTOPILOT_DECISION_GATE_GUARD",
-      "default": null,
-      "readers": [
-        "hooks/decision-gate-guard.js"
-      ],
-      "relates": [
-        "decision_gate_guard"
-      ],
-      "summary": "1 turns the decision-gate-guard hook on (same as config decision_gate_guard true), 0 forces it off."
-    },
-    {
-      "kind": "config_key",
-      "audience": "user",
-      "group": "Hook switches",
-      "doc": "docs/guide/settings-reference.md",
-      "name": "decision_gate_guard",
-      "default": false,
-      "readers": [
-        "hooks/decision-gate-guard.js"
-      ],
-      "relates": [
-        "AUTOPILOT_DECISION_GATE_GUARD",
-        "decision_gate_script",
-        "decision_gate_notice_file"
-      ],
-      "summary": "true makes the decision-gate-guard hook pipe every fleet send body to the PM's decision_gate.py and block on its exit 3.",
-      "type": "boolean"
-    },
-    {
-      "kind": "config_key",
-      "audience": "user",
-      "group": "Hook switches",
-      "doc": "docs/guide/settings-reference.md",
-      "name": "decision_gate_script",
-      "default": null,
-      "readers": [
-        "hooks/decision-gate-guard.js"
-      ],
-      "relates": [
-        "decision_gate_guard"
-      ],
-      "summary": "Path of the PM's decision_gate.py run as `python3 <script> send --meta <json>` by decision-gate-guard.",
-      "type": "string"
-    },
-    {
-      "kind": "config_key",
-      "audience": "user",
-      "group": "Hook switches",
-      "doc": "docs/guide/settings-reference.md",
-      "name": "decision_gate_notice_file",
-      "default": null,
-      "readers": [
-        "hooks/decision-gate-guard.js"
-      ],
-      "relates": [
-        "decision_gate_guard"
-      ],
-      "summary": "Spool file decision-gate-guard appends fail-open notices to (ISO time, decision-gate-guard, fail-open, reason; tab separated).",
-      "type": "string"
-    },
-    {
-      "kind": "env",
-      "audience": "user",
-      "group": "Hook switches",
-      "doc": "docs/guide/settings-reference.md",
-      "name": "AUTOPILOT_PM_READBACK",
-      "default": null,
-      "readers": [
-        "hooks/pm-terminal-call-guard.js"
-      ],
-      "relates": [
-        "pm_readback_required"
-      ],
-      "summary": "1 makes pm-terminal-call-guard require a same-epoch read-back credential (scripts/pm-task-readback.js) before cancel/accept/reject (same as config pm_readback_required true), 0 forces it off."
-    },
-    {
-      "kind": "config_key",
-      "audience": "user",
-      "group": "Hook switches",
-      "doc": "docs/guide/settings-reference.md",
-      "name": "pm_readback_required",
-      "default": false,
-      "readers": [
-        "hooks/pm-terminal-call-guard.js"
-      ],
-      "relates": [
-        "AUTOPILOT_PM_READBACK"
-      ],
-      "summary": "true makes the terminal-call guard refuse cancel/accept/reject for a task not read back in this compaction epoch (or changed since the read-back).",
-      "type": "boolean"
-    },
-    {
-      "kind": "env",
-      "audience": "user",
-      "group": "Hook switches",
-      "doc": "docs/guide/settings-reference.md",
       "name": "AUTOPILOT_BASH_WORKDIR",
       "default": null,
       "readers": [
@@ -1205,6 +999,21 @@
         "bash_workdir"
       ],
       "summary": "Set to 0 to disable the PreToolUse Bash workdir cd-prefix hook (bash-workdir-prefix)."
+    },
+    {
+      "kind": "env",
+      "audience": "user",
+      "group": "Hook switches",
+      "doc": "docs/guide/settings-reference.md",
+      "name": "AUTOPILOT_FLEET_TASK_NOW",
+      "default": "1",
+      "readers": [
+        "hooks/fleet-task-now.js"
+      ],
+      "relates": [
+        "AUTOPILOT_BASH_WORKDIR_PREFIX"
+      ],
+      "summary": "Set to 0 to disable the bare `fleet task show` --now rewrite hook (fleet-task-now)."
     },
     {
       "kind": "config_key",
@@ -1260,6 +1069,19 @@
       ],
       "relates": [],
       "note": "Allowlist file for the outbound secret scan (sha256 of token, category, reason per line); overrides the repo default path."
+    },
+    {
+      "kind": "env",
+      "audience": "internal",
+      "doc": "references/hetero-dispatch.md",
+      "name": "AUTOPILOT_OUTBOUND_HOST_NAMES",
+      "class": "path_seam",
+      "default": null,
+      "readers": [
+        "scripts/lib/outbound-secret-scan.js"
+      ],
+      "relates": [],
+      "note": "Host-name backstop list for the outbound scan's --host-facts (one name per line, '#' comments, not tracked): whole-word, case-insensitive; names it does not list pass, and a name in a /home/<n>/ or /fast/<n>/ worktree path warns instead of hitting (a hit under =strict)."
     },
     {
       "kind": "env",
@@ -1591,7 +1413,7 @@
       "relates": [
         "AUTOPILOT_CONTEXT_BUDGET_MODE"
       ],
-      "summary": "\"off\" silences the context-budget reminders and the SessionStart window check; \"warn\" keeps them; \"once\" keeps them but each tier (T1, T2) speaks at most once per session.",
+      "summary": "\"off\" silences the context-budget reminders and the SessionStart window check; \"warn\" keeps them; \"once\" keeps them but each tier (T2, T3) speaks at most once per session.",
       "type": "enum",
       "allowed": [
         "off",
@@ -1689,7 +1511,7 @@
         "AUTOPILOT_CONTEXT_BUDGET_T1",
         "context_budget.t2"
       ],
-      "summary": "Context size (tokens) at which the first reminder fires: plan a checkpoint and avoid loading large files inline.",
+      "summary": "No reminder is tied to this value any more. From this size on the hook reads the transcript on every tool call instead of every fifth one.",
       "type": "number"
     },
     {
@@ -1831,53 +1653,11 @@
       "relates": [
         "AUTOPILOT_BASH_GUARD_RMVAR_MODE"
       ],
-      "summary": "What to do with a recursive rm whose target expands at run time ($VAR, ${VAR}, $(...) or a backtick): values are \"off\", \"warn\", \"deny\"; default deny.",
+      "summary": "What to do with a recursive rm whose path may be empty (a variable, $(...) or backtick the same command does not prove non-empty): values are \"off\", \"warn\", \"deny\"; default deny.",
       "type": "enum",
       "allowed": [
         "deny",
         "warn",
-        "off"
-      ]
-    },
-    {
-      "name": "depth0_delegate_gate.subagent_rm",
-      "kind": "config_key",
-      "audience": "user",
-      "group": "hooks",
-      "default": "deny",
-      "readers": [
-        "hooks/depth0-delegate-gate.js"
-      ],
-      "doc": "docs/guide/settings-reference.md",
-      "relates": [
-        "AUTOPILOT_BASH_GUARD_SUBAGENT_RM_MODE"
-      ],
-      "summary": "What to do when a subagent (non-empty payload agent_id) runs a recursive rm whose literal target resolves outside the session scratchpad (<tmp-root>/claude-<uid>/*/<session_id>/): values are \"off\", \"warn\", \"deny\"; default deny.",
-      "type": "enum",
-      "allowed": [
-        "deny",
-        "warn",
-        "off"
-      ]
-    },
-    {
-      "name": "depth0_delegate_gate.shared_rm",
-      "kind": "config_key",
-      "audience": "user",
-      "group": "hooks",
-      "default": "warn",
-      "readers": [
-        "hooks/depth0-delegate-gate.js"
-      ],
-      "doc": "docs/guide/settings-reference.md",
-      "relates": [
-        "AUTOPILOT_BASH_GUARD_SHARED_RM_MODE"
-      ],
-      "summary": "What to do when any session (main or subagent) runs a recursive rm whose literal non-glob target exists outside the session scratchpad and is a group/world-writable directory (mode & 0o022) or owned by another uid: values are \"off\", \"warn\", \"deny\"; default warn.",
-      "type": "enum",
-      "allowed": [
-        "warn",
-        "deny",
         "off"
       ]
     },
@@ -1894,7 +1674,7 @@
       "relates": [
         "AUTOPILOT_BASH_GUARD_RM_WRAPPED_MODE"
       ],
-      "summary": "What to do when a Bash command wraps rm inside sh -c / bash -c / zsh -c (including standalone rm prose inside a heredoc inside -c), an executed heredoc, a for/while loop, xargs rm, find -exec rm, or find -delete: values are \"deny\", \"warn\", \"off\"; default deny.",
+      "summary": "The rm_var_target question inside sh -c, a heredoc fed to a shell, a loop, xargs, find -exec or find -delete: values are \"deny\", \"warn\", \"off\"; default deny.",
       "type": "enum",
       "allowed": [
         "deny",
@@ -2328,28 +2108,6 @@
       ]
     },
     {
-      "name": "orchestrator_edit_gate.mode",
-      "kind": "config_key",
-      "audience": "user",
-      "group": "hooks",
-      "default": "warn",
-      "readers": [
-        "hooks/orchestrator-edit-gate.js"
-      ],
-      "doc": "docs/guide/settings-reference.md",
-      "relates": [
-        "AUTOPILOT_ORCH_EDIT_GATE_MODE",
-        "hooks.<stem>"
-      ],
-      "summary": "What the (opt-in) orchestrator-edit-gate does when the top-level session edits files itself: \"warn\", \"block\" or \"off\".",
-      "type": "enum",
-      "allowed": [
-        "warn",
-        "block",
-        "off"
-      ]
-    },
-    {
       "name": "qualification_feed.url",
       "kind": "config_key",
       "audience": "user",
@@ -2583,7 +2341,7 @@
       "kind": "config_key",
       "audience": "user",
       "group": "residue",
-      "default": 300,
+      "default": 1800,
       "readers": [
         "scripts/lib/residue-config.js",
         "src/status/runs-watch.js",
@@ -2593,7 +2351,7 @@
       "relates": [
         "AUTOPILOT_RESIDUE_SCAN_INTERVAL_S"
       ],
-      "summary": "Seconds between residue scans of one repo, and how long watchers on that repo share a partial or fingerprint-changed result. Positive number; a bad value falls back to the lower tier.",
+      "summary": "Seconds between residue scans of one repo, and how long watchers on that repo share a partial or fingerprint-changed result. A failed or partial scan is retried after 300 s (or this, when shorter). Positive number; a bad value falls back to the lower tier.",
       "type": "number"
     },
     {
@@ -2712,6 +2470,19 @@
       "note": "Timeout in ms for the fleet call that writes a dispatch ending line to the parent Fleet-Task; on timeout the hook swallows it and exits 0. Tests shorten it."
     },
     {
+      "name": "AUTOPILOT_AP_SCAN",
+      "kind": "env",
+      "audience": "internal",
+      "class": "path_seam",
+      "default": null,
+      "readers": [
+        "src/status/residue.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Absolute path of the ap-scan binary for the read-only residue scan in src/status/residue.js. When unset or not an executable absolute path, residue looks for ap-scan beside the realpath of fleet on PATH, then bin/native/ap-scan, and otherwise runs the node sweep."
+    },
+    {
       "name": "AUTOPILOT_FLEET_BIN",
       "kind": "env",
       "audience": "internal",
@@ -2783,7 +2554,8 @@
       "class": "plumbing",
       "default": null,
       "readers": [
-        "scripts/lib/compaction-handoff.js"
+        "scripts/lib/compaction-handoff.js",
+        "hooks/_shared/hook-log.js"
       ],
       "doc": null,
       "relates": [
@@ -2909,6 +2681,19 @@
       "note": "Test-only list of extra tmp roots accepted by repo placement resolution. Tests only."
     },
     {
+      "name": "AUTOPILOT_TEST_PROC_ROOT",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "scripts/lib/worktree-artifacts.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Test-only: points the CLI's process-in-use scan (reused from safe-delete) at a fake proc root instead of the host /proc, so tests never depend on the host /proc being quiet. Honoured only with AUTOPILOT_TEST_ALLOW_HETERO_SEAMS=1; production always scans /proc. Tests only."
+    },
+    {
       "name": "AUTOPILOT_NOW",
       "kind": "env",
       "audience": "internal",
@@ -2985,7 +2770,7 @@
         "AUTOPILOT_PACE_FILE",
         "AUTOPILOT_PACE_ROLES"
       ],
-      "note": "Pool map file for scripts/noncq.js drain and scripts/pace-select.js, replacing scripts/lib/noncq-pools.json. Test seam: noncq.test.js (h) uses a fixture map with a null-model entry."
+      "note": "Pool map file for scripts/noncq.js drain and scripts/pace-select.js, replacing scripts/lib/noncq-pools.json."
     },
     {
       "name": "AUTOPILOT_DS_SEAM_DAYS_FILE",
@@ -3444,18 +3229,81 @@
       "note": "Exactly 0 skips fleet-hookq and uses the fleet-hook run path; anything else routes through fleet-hookq when its binary exists."
     },
     {
-      "name": "AUTOPILOT_NATIVE_ENFORCE",
+      "name": "AUTOPILOT_AP_WATCH_COMMIT",
+      "kind": "env",
+      "audience": "internal",
+      "class": "path_seam",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-hetero.sh",
+        "scripts/lib/dispatch-author-codex-transport.sh"
+      ],
+      "doc": null,
+      "relates": [
+        "AUTOPILOT_NATIVE_BIN_DIR"
+      ],
+      "note": "Path of the ap-watch-commit binary. When it is executable it wins over AUTOPILOT_NATIVE_BIN_DIR and a copy beside the real fleet binary. Unset or unusable falls through those later lookups, then the bash commit-quiet loop."
+    },
+    {
+      "name": "AUTOPILOT_AP_WATCH_IDLE",
+      "kind": "env",
+      "audience": "internal",
+      "class": "path_seam",
+      "default": null,
+      "readers": [
+        "scripts/lib/idle-watch.sh"
+      ],
+      "doc": null,
+      "relates": [
+        "AUTOPILOT_NATIVE_BIN_DIR",
+        "AUTOPILOT_AP_WATCH_FORCE_BASH"
+      ],
+      "note": "Path of the ap-watch-idle binary (the event-driven idle watcher). When it is executable it wins over AUTOPILOT_NATIVE_BIN_DIR and a copy beside the real fleet binary; after a one-shot --help probe (rc 126/127 or its own 'not supported on this platform' line fall back) idle-watch.sh execs it instead of the bash stat/sleep loop. Unset or unusable falls through those later lookups, then the bash loop."
+    },
+    {
+      "name": "AUTOPILOT_AP_WATCH_FORCE_BASH",
       "kind": "env",
       "audience": "internal",
       "class": "probe_toggle",
       "default": null,
       "readers": [
-        "hooks/fleet-hook-run.sh",
-        "scripts/hook-native-status.sh"
+        "scripts/lib/idle-watch.sh"
+      ],
+      "doc": null,
+      "relates": [
+        "AUTOPILOT_AP_WATCH_IDLE"
+      ],
+      "note": "Exactly 1 forces idle-watch.sh to keep the bash stat/sleep loop even when a usable ap-watch-idle binary is reachable; anything else (or unset) lets the native lookup run."
+    },
+    {
+      "name": "AUTOPILOT_NATIVE_BIN_DIR",
+      "kind": "env",
+      "audience": "internal",
+      "class": "path_seam",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-hetero.sh",
+        "scripts/lib/dispatch-author-codex-transport.sh",
+        "scripts/lib/idle-watch.sh"
+      ],
+      "doc": null,
+      "relates": [
+        "AUTOPILOT_AP_WATCH_COMMIT"
+      ],
+      "note": "Directory of fleet native binaries. Empty means none. Used only when AUTOPILOT_AP_WATCH_COMMIT is unset or not executable: an executable ap-watch-commit in this directory is preferred, else the copy beside the real fleet binary, else the bash commit-quiet loop. The same directory is probed for ap-watch-idle by scripts/lib/idle-watch.sh when AUTOPILOT_AP_WATCH_IDLE is unset or not executable."
+    },
+    {
+      "name": "AUTOPILOT_NATIVE_MSG_SCAN_MS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": "2000",
+      "readers": [
+        "hooks/native-msg-record.js"
       ],
       "doc": null,
       "relates": [],
-      "note": "Exactly 0 stops fleet-hook-run.sh defaulting AUTOPILOT_HOOK_MODE_DECISION_GATE_GUARD and AUTOPILOT_HOOK_MODE_CLASS_CLOSE_GUARD to enforce for the fleet-hook binary (shipped default: enforce, Rust judges and blocks, node twin not started). Roll back one hook by setting its AUTOPILOT_HOOK_MODE_* to shadow (node judges). The node fallback path never sees the default."
+      "note": "Positive integer only; shortens the Stop scan's stopAt budget (default: 2000 ms from process start, performance.timeOrigin-based) so tests exercise the early-stop/resume path without waiting. Non-integer, zero, or missing values keep the 2000 ms default."
     },
     {
       "name": "AUTOPILOT_GATE_EVENTS",
@@ -3466,7 +3314,8 @@
       "readers": [
         "hooks/_shared/hook-log.js",
         "hooks/_shared/gate-preload.js",
-        "hooks/fleet-hook-run.sh"
+        "hooks/fleet-hook-run.sh",
+        "scripts/hook-usage-rollup.js"
       ],
       "doc": null,
       "relates": [],
@@ -3479,7 +3328,8 @@
       "class": "path_seam",
       "default": null,
       "readers": [
-        "hooks/_shared/hook-log.js"
+        "hooks/_shared/hook-log.js",
+        "scripts/hook-usage-rollup.js"
       ],
       "doc": null,
       "relates": [],
@@ -3800,7 +3650,6 @@
       "group": "hooks",
       "default": "off",
       "readers": [
-        "hooks/run-approval-gate.js",
         "scripts/run-approval.js"
       ],
       "doc": "docs/guide/settings-reference.md",
@@ -3812,27 +3661,6 @@
       "allowed": [
         "off",
         "ask-once"
-      ]
-    },
-    {
-      "name": "no_op_rerun.mode",
-      "kind": "config_key",
-      "audience": "user",
-      "group": "hooks",
-      "default": "warn",
-      "readers": [
-        "scripts/lib/no-op-rerun.js"
-      ],
-      "doc": "docs/guide/settings-reference.md",
-      "relates": [
-        "AUTOPILOT_NO_OP_RERUN_MODE"
-      ],
-      "summary": "What to do when the same worktree, HEAD and normalized test command is already green, or a green affected range is followed by a full suite: \"warn\" (default; the tool still runs), \"block\" or \"off\". Repeated same-task sends with no new evidence always warn.",
-      "type": "enum",
-      "allowed": [
-        "warn",
-        "block",
-        "off"
       ]
     },
     {
@@ -3991,6 +3819,19 @@
       "doc": null,
       "relates": [],
       "note": "Hours of recent on-disk activity that keep a clean worktree out of every removal path (default 24); 0 turns it off for fixtures that age nothing."
+    },
+    {
+      "name": "AUTOPILOT_RESIDUE_SWEEP",
+      "kind": "env",
+      "audience": "internal",
+      "class": "path_seam",
+      "default": null,
+      "readers": [
+        "src/status/residue.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Path of repo-residue-sweep.js that the watcher hands to the ap-scan binary so printed commands carry an absolute script path."
     },
     {
       "name": "AUTOPILOT_AGY_FILE_FALLBACK",
@@ -4611,6 +4452,30 @@
       "relates": []
     },
     {
+      "name": "AUTOPILOT_DO_RAIL",
+      "kind": "env",
+      "audience": "internal",
+      "class": "path_seam",
+      "default": null,
+      "readers": [
+        "scripts/lib/cli-do-review.js"
+      ],
+      "doc": null,
+      "relates": []
+    },
+    {
+      "name": "AUTOPILOT_REVIEW_RAIL",
+      "kind": "env",
+      "audience": "internal",
+      "class": "path_seam",
+      "default": null,
+      "readers": [
+        "scripts/lib/cli-do-review.js"
+      ],
+      "doc": null,
+      "relates": []
+    },
+    {
       "name": "AUTOPILOT_DISPATCH_DEPTH",
       "kind": "env",
       "audience": "internal",
@@ -4766,6 +4631,18 @@
       "default": null,
       "readers": [
         "scripts/load-endpoints-env.sh"
+      ],
+      "doc": null,
+      "relates": []
+    },
+    {
+      "name": "AUTOPILOT_EXAM_MATERIAL_PATHS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "path_seam",
+      "default": "~/.config/autopilot/exam-material-paths.json",
+      "readers": [
+        "scripts/lib/exam-material.js"
       ],
       "doc": null,
       "relates": []
@@ -6093,18 +5970,6 @@
       "relates": []
     },
     {
-      "name": "AUTOPILOT_RUN_APPROVAL_DIR",
-      "kind": "env",
-      "audience": "internal",
-      "class": "path_seam",
-      "default": null,
-      "readers": [
-        "hooks/run-approval-gate.js"
-      ],
-      "doc": null,
-      "relates": []
-    },
-    {
       "name": "AUTOPILOT_RUNS_WATCH_LOCKED",
       "kind": "env",
       "audience": "internal",
@@ -6172,7 +6037,6 @@
       "class": "plumbing",
       "default": null,
       "readers": [
-        "hooks/run-approval-gate.js",
         "scripts/dispatch-author.sh",
         "scripts/dispatch-explore.sh",
         "scripts/dispatch-foreman.sh",
@@ -6348,7 +6212,8 @@
       "default": null,
       "readers": [
         "scripts/check-tmp-prefix.js",
-        "scripts/risk-counter.js"
+        "scripts/risk-counter.js",
+        "scripts/lib/state-dir.js"
       ],
       "doc": null,
       "relates": []
@@ -7083,36 +6948,6 @@
         "depth0_delegate_gate.rm_var_target"
       ],
       "summary": "Environment override of depth0_delegate_gate.rm_var_target; values are off, warn, deny (default deny); a garbage value maps to deny."
-    },
-    {
-      "name": "AUTOPILOT_BASH_GUARD_SUBAGENT_RM_MODE",
-      "kind": "env",
-      "audience": "user",
-      "group": "hooks",
-      "default": null,
-      "readers": [
-        "hooks/depth0-delegate-gate.js"
-      ],
-      "doc": "docs/guide/settings-reference.md",
-      "relates": [
-        "depth0_delegate_gate.subagent_rm"
-      ],
-      "summary": "Environment override of depth0_delegate_gate.subagent_rm; values are off, warn, deny (default deny); a garbage value maps to deny."
-    },
-    {
-      "name": "AUTOPILOT_BASH_GUARD_SHARED_RM_MODE",
-      "kind": "env",
-      "audience": "user",
-      "group": "hooks",
-      "default": null,
-      "readers": [
-        "hooks/depth0-delegate-gate.js"
-      ],
-      "doc": "docs/guide/settings-reference.md",
-      "relates": [
-        "depth0_delegate_gate.shared_rm"
-      ],
-      "summary": "Environment override of depth0_delegate_gate.shared_rm; values are off, warn, deny (default warn); a garbage value maps to warn."
     },
     {
       "name": "AUTOPILOT_BASH_GUARD_RM_WRAPPED_MODE",
@@ -7890,18 +7725,6 @@
       "note": "Tests only: replaces /proc/self/status with <file> in the prefilter uid lookup so a test can drive the uid-unknown live-dir branch (worker-containment.sh WORKER_MOUNT_PROC_STATUS precedent). Unset reads the real /proc/self/status."
     },
     {
-      "name": "AUTOPILOT_SEND_WORK_ORDER_GUARD",
-      "kind": "env",
-      "audience": "user",
-      "group": "hooks",
-      "default": "on",
-      "readers": [
-        "hooks/fleet-send-work-order-guard.js"
-      ],
-      "doc": "docs/guide/settings-reference.md",
-      "summary": "Set to off, false, 0 or no to disable the PreToolUse guard that denies a fleet send used as a work order."
-    },
-    {
       "name": "AUTOPILOT_SUBAGENT_BUDGET_MODE",
       "kind": "env",
       "audience": "user",
@@ -8271,7 +8094,6 @@
         "hooks/_shared/opt-in.js",
         "hooks/exec-boundary.js",
         "hooks/opt-in-multiplexer.js",
-        "hooks/orchestrator-edit-gate.js",
         "scripts/benchmark-hook-multiplexer.js"
       ],
       "doc": "docs/guide/settings-reference.md",
@@ -8415,21 +8237,6 @@
       "doc": "docs/guide/settings-reference.md",
       "relates": [],
       "summary": "Model for the explicit cc-shim kimi route (--runner cc-shim --endpoint kimi) when no --model is given."
-    },
-    {
-      "name": "AUTOPILOT_ORCH_EDIT_GATE_MODE",
-      "kind": "env",
-      "audience": "user",
-      "group": "hooks",
-      "default": null,
-      "readers": [
-        "hooks/orchestrator-edit-gate.js"
-      ],
-      "doc": "docs/guide/settings-reference.md",
-      "relates": [
-        "orchestrator_edit_gate.mode"
-      ],
-      "summary": "Environment override of orchestrator_edit_gate.mode."
     },
     {
       "name": "AUTOPILOT_PAST_RECALL",
@@ -8679,7 +8486,6 @@
       "group": "hooks",
       "default": null,
       "readers": [
-        "hooks/run-approval-gate.js",
         "scripts/run-approval.js"
       ],
       "doc": "docs/guide/settings-reference.md",
@@ -8687,21 +8493,6 @@
         "run_approval.mode"
       ],
       "summary": "Environment override of run_approval.mode; an unrecognised value means off."
-    },
-    {
-      "name": "AUTOPILOT_NO_OP_RERUN_MODE",
-      "kind": "env",
-      "audience": "user",
-      "group": "hooks",
-      "default": null,
-      "readers": [
-        "scripts/lib/no-op-rerun.js"
-      ],
-      "doc": "docs/guide/settings-reference.md",
-      "relates": [
-        "no_op_rerun.mode"
-      ],
-      "summary": "Environment override of no_op_rerun.mode. \"warn\", \"block\" or \"off\". An unrecognised value falls through to config.json, then warn."
     },
     {
       "name": "AUTOPILOT_SESSION_END_CLEANUP",
@@ -8943,32 +8734,6 @@
       "summary": "Set to \"off\" to stop the hook that denies a fleet message (and, on the PM seat, a reply) that quotes the operator without a source id."
     },
     {
-      "name": "AUTOPILOT_LANE_MISROUTE_GUARD",
-      "kind": "env",
-      "audience": "user",
-      "group": "hooks",
-      "default": "on",
-      "readers": [
-        "hooks/lane-misroute-guard.js"
-      ],
-      "doc": "docs/guide/settings-reference.md",
-      "relates": [],
-      "summary": "Set to \"off\" to stop the hook that tells a seat to reply misroute when a fleet dispatch belongs to another lane per references/lane-ownership.json."
-    },
-    {
-      "name": "AUTOPILOT_SCHEDULED_WAKEUP_GUARD",
-      "kind": "env",
-      "audience": "user",
-      "group": "hooks",
-      "default": "on",
-      "readers": [
-        "hooks/scheduled-wakeup-guard.js"
-      ],
-      "doc": "docs/guide/settings-reference.md",
-      "relates": [],
-      "summary": "Set to \"off\" to stop the hook that marks a self-scheduled wakeup as not an authorisation, and that warns when a ScheduleWakeup prompt contains a go, an approval word, or a card id."
-    },
-    {
       "name": "AUTOPILOT_SESSION_TASKS",
       "kind": "env",
       "audience": "user",
@@ -9202,7 +8967,7 @@
       ],
       "doc": "docs/guide/settings-reference.md",
       "relates": [],
-      "summary": "Dispatcher preferences and sparse_exclude_dirs for dispatch worktrees."
+      "summary": "Dispatcher preferences, sparse_exclude_dirs and sparse_inherit_min_mb for dispatch worktrees."
     },
     {
       "name": ".claude/dispatch-guard-config.md",
@@ -10270,6 +10035,22 @@
       "note": "Test runners pin AUTOPILOT_ACCOUNTS_DIR to a path that does not exist so no suite reads the operator's real account registry; 1 keeps the caller's value (only the isolation negative control in scripts/account-rails.test.js uses it)."
     },
     {
+      "name": "AUTOPILOT_AGY_POOL_RENAME",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-hetero.sh",
+        "scripts/dispatch-review.sh",
+        "scripts/dispatch-author.sh",
+        "scripts/qualification-sweep.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Set to off by the qualification-sweep stage-0 probe (and available to any caller that names its own agy model): the dispatch rails then skip the fleet model-pool rename (and pool default fill for dispatch-author), so a dispatch may deliberately name an old seat name (Fleet-Task 01MAPY2SXRVQSA1C3FJ4W1CZZQ). Exam paths are additionally gated on --exam / --sandbox-root exam in dispatch-hetero.sh."
+    },
+    {
       "name": "AUTOPILOT_AGY_REVIEW_RETREATED",
       "kind": "env",
       "audience": "internal",
@@ -10738,6 +10519,21 @@
       "summary": "Explicit percentage override for disks smaller than 500 GiB; otherwise the guard uses the configured floor and per-lane estimate."
     },
     {
+      "name": "AUTOPILOT_WORKTREE_ARTIFACTS_CLEAN",
+      "kind": "env",
+      "audience": "user",
+      "group": "residue",
+      "default": null,
+      "readers": [
+        "scripts/lib/worktree-artifacts.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "worktree_artifacts.clean"
+      ],
+      "summary": "Opt-in switch for the closeout build-output cleaner. 1/on/true/yes (or worktree_artifacts.clean set on) enables it; 0/off/false/no disables it even over an enabled config key; unset or any other value = off, and a disabled closeout keeps every candidate with reason disabled. Read fresh at each closeout, never cached."
+    },
+    {
       "name": "AUTOPILOT_DISK_GUARD_FLOOR_GB",
       "kind": "env",
       "audience": "user",
@@ -11059,10 +10855,10 @@
       "group": "dispatch",
       "default": "claude",
       "readers": [
-        "hooks/agent-dispatch-shed.js"
+        "hooks/lib/chair.js"
       ],
       "doc": "docs/guide/settings-reference.md",
-      "summary": "Model family of the chair seat. Unset or `claude` is a Claude chair; any other value (local, a non-Claude model) makes a subagent without a model inherit, drops the haiku row, and blocks transcript-type work (`Work-Class: transcript`) from being dispatched."
+      "summary": "Model family of the chair seat. Unset or `claude` is a Claude chair; any other value (local, a non-Claude model) makes a subagent without a model inherit, drops the haiku row."
     },
     {
       "name": "AUTOPILOT_POOL_TIGHT",
@@ -11289,6 +11085,19 @@
       "relates": []
     },
     {
+      "name": "AUTOPILOT_SEAT_CAP_MODE",
+      "kind": "env",
+      "audience": "internal",
+      "class": "experiment_flag",
+      "default": "observe",
+      "readers": [
+        "hooks/_shared/seat-cap.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "enforce makes the two foundation-seat guards block for real inside the post-tool-chain; the file constant (observe) is the default and any other value maps to it."
+    },
+    {
       "name": "AUTOPILOT_SEAT_ROLE",
       "kind": "env",
       "audience": "internal",
@@ -11316,7 +11125,7 @@
       "relates": [
         "AUTOPILOT_MECHANICAL_REROUTE"
       ],
-      "summary": "Read-only Role on a general-purpose subagent: off, shadow (default, logs to the hook log) or enforce (denies, naming the read-only type to use)."
+      "summary": "Read-only Role on a general-purpose or autopilot:implementer subagent: off, shadow (default, logs to the hook log) or enforce (denies, naming the read-only type to use)."
     },
     {
       "name": "AUTOPILOT_MECHANICAL_REROUTE",
@@ -11461,18 +11270,6 @@
       "default": "308",
       "readers": [
         "hooks/dispatch-model-guard.js"
-      ],
-      "doc": null,
-      "relates": []
-    },
-    {
-      "name": "AUTOPILOT_CLASS_CLOSE_GUARD",
-      "kind": "env",
-      "audience": "internal",
-      "class": "plumbing",
-      "default": "on",
-      "readers": [
-        "hooks/class-close-guard.js"
       ],
       "doc": null,
       "relates": []
@@ -11741,19 +11538,7 @@
       "class": "plumbing",
       "default": null,
       "readers": [
-        "hooks/lane-rule-landing-guard.js"
-      ],
-      "doc": null,
-      "relates": []
-    },
-    {
-      "name": "AUTOPILOT_LANE_RULE_LANDING_GUARD",
-      "kind": "env",
-      "audience": "internal",
-      "class": "plumbing",
-      "default": null,
-      "readers": [
-        "hooks/lane-rule-landing-guard.js"
+        "hooks/lib/lane-rule-landing.js"
       ],
       "doc": null,
       "relates": []
@@ -12253,6 +12038,19 @@
       "doc": null,
       "relates": [],
       "note": "Array of host/owner/name origin pins; a source repo whose normalized origin matches one infers that lane (name segment) for the CN data-class gate. Unreadable or invalid -> built-in defaults."
+    },
+    {
+      "name": "AUTOPILOT_AFTER_STOP_DELAYS_MS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "tuning",
+      "default": "5000,15000,40000",
+      "readers": [
+        "hooks/lib/deferred-clear.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Waits (ms, comma separated) before each try of an auto-clear the courier refused as busy during the Stop; the number of entries is the number of tries."
     },
     {
       "name": "AUTOPILOT_DEFER_POLL_MS",
@@ -13773,6 +13571,38 @@
       "relates": [],
       "type": "string",
       "note": "Optional read-only batch command for safe-delete root-process checks. It receives symlink-resolved absolute directory paths NUL-separated on stdin (at most 200 per invocation, 20 s timeout) and answers one JSON line per directory in input order: {\"v\":1,\"path\":\"...\",\"state\":\"in_use|clear|unknown\",\"users\":[{\"pid\":1,\"comm\":\"x\"}],\"reason\":\"\"}. Any non-zero exit, timeout, line-count mismatch, invalid JSON, or path mismatch makes the whole batch unknown. Unset means no query: unreadable root processes then block deletion with needs_root_query. Run as root by the operator; never set it to a command that writes."
+    },
+    {
+      "name": "AUTOPILOT_DISPATCH_MEM_MAX_GB",
+      "kind": "env",
+      "audience": "user",
+      "group": "dispatch",
+      "default": "",
+      "readers": [
+        "scripts/lib/scope-memory.sh"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "dispatch.mem_max_gb"
+      ],
+      "summary": "Memory cap in GiB for dispatch systemd-run --user --scope groups (MemoryMax). Beats dispatch.mem_max_gb. \"off\" disables the cap; a value that is not an integer in 1..4096 falls back to the default (a quarter of total RAM, clamped to 4..32) with one stderr line."
+    },
+    {
+      "name": "dispatch.mem_max_gb",
+      "kind": "config_key",
+      "audience": "user",
+      "group": "dispatch",
+      "default": null,
+      "readers": [
+        "scripts/lib/scope-memory.sh"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "AUTOPILOT_DISPATCH_MEM_MAX_GB"
+      ],
+      "summary": "Memory cap in GiB for dispatch systemd-run --user --scope groups (MemoryMax), used when AUTOPILOT_DISPATCH_MEM_MAX_GB is unset. \"off\" disables the cap; a value that is not an integer in 1..4096 falls back to the default (a quarter of total RAM, clamped to 4..32) with one stderr line.",
+      "type": "number",
+      "invalid_effect": "A non-integer or out-of-range value is ignored; the cap falls back to the computed default and one stderr line is printed."
     }
   ]
 }

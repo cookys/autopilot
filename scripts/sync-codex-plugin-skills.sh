@@ -201,9 +201,10 @@ CODEX_DIRTY_TREE_DEST="hooks/dirty-protected-paths.js"
 # Hook libs that mirrored scripts require as ../hooks/<name> (replay-stop-guard.js needs owner-question-guard.js;
 # scripts/pm-ask.js needs askpm-log.js).
 # Same-name mirrors only: this does not register additional Codex hooks.
-# scripts/lane-rule-landing-scan.js needs lane-rule-landing-guard.js.
+# scripts/lane-rule-landing-scan.js needs hooks/lib/lane-rule-landing.js (batch-C teardown moved it out of
+# the retired lane-rule-landing-guard.js hook).
 # owner-question-guard.js and askpm-log.js need transcript-reader-lib.js, which needs state-checkpoint-lib.js.
-CODEX_HOOK_LIBS=(transcript-reader-lib.js state-checkpoint-lib.js live-session-lib.js owner-question-guard.js askpm-log.js native-msg-record.js native-msg-flush.js pm-own-fault-gate.js stop-aggregator-lib.js lane-rule-landing-guard.js redo-on-reject.js gates-registry.tsv gates-nongate.txt)
+CODEX_HOOK_LIBS=(transcript-reader-lib.js state-checkpoint-lib.js live-session-lib.js owner-question-guard.js askpm-log.js native-msg-record.js native-msg-flush.js pm-own-fault-gate.js stop-aggregator-lib.js lib/lane-rule-landing.js redo-on-reject.js gates-registry.tsv gates-nongate.txt)
 PLUGIN_MANIFEST="$PLUGIN/.codex-plugin/plugin.json"
 
 if [ ! -d "$SRC" ]; then

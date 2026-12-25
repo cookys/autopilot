@@ -258,6 +258,28 @@ assert_verdict stale "inventory old tick-last"
 printf '%s\n' "$OUT" | "$REAL_NODE" -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{const o=JSON.parse(s.trim().split(/\n/).filter(l=>l.startsWith("{")).pop()); if(!(o.tick_last_age_s>1800)||!(o.quota_out_newest_age_s<1800)) process.exit(2);});' \
   || fail "old tick ages out=$OUT"
 
+# tick-last.json state nothing_applicable: no data source, never fresh, even when recent.
+new_sandbox
+seed_fresh
+install_unit_file
+enable_timer
+now_s="$(date +%s)"
+printf '{"schema":"autopilot.quota-mirror-tick/1","ts":%s,"ok":0,"total":4,"skipped":["usage-probe","sync-statusline","sync-provider-minimax","sync-provider-glm"],"state":"nothing_applicable"}\n' "$((now_s - 300))" > "$(live)/quota/tick-last.json"
+run_script --inventory
+[ "$RC" = "0" ] || fail "state all-skip exit $RC out=$OUT err=$ERR"
+assert_verdict nothing_applicable "inventory state nothing_applicable is not fresh"
+
+# Old format without a state field: ok:0 is an all-skip heartbeat, also not fresh.
+new_sandbox
+seed_fresh
+install_unit_file
+enable_timer
+now_s="$(date +%s)"
+printf '{"schema":"autopilot.quota-mirror-tick/1","ts":%s,"ok":0,"total":4,"skipped":["usage-probe"]}\n' "$((now_s - 300))" > "$(live)/quota/tick-last.json"
+run_script --inventory
+[ "$RC" = "0" ] || fail "old-format all-skip exit $RC out=$OUT err=$ERR"
+assert_verdict nothing_applicable "inventory old-format ok:0 is not fresh"
+
 # no tick-last.json, fresh quota files: today's age check.
 new_sandbox
 seed_fresh

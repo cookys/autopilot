@@ -2,14 +2,14 @@
 'use strict';
 /**
  * lane-rule-landing-scan — list existing PM memory files (top level of the given directory) that
- * hooks/lane-rule-landing-guard.js would block today (lane long-term rule without a verifiable landing).
+ * hooks/lib/lane-rule-landing.js would block today (lane long-term rule without a verifiable landing).
  * Usage: node scripts/lane-rule-landing-scan.js <memory-dir>   (reads only that directory)
  * Output on stderr; exit 1 when any file violates, 0 when clean, 2 on usage error.
- * Env: AUTOPILOT_LANE_REPO_MAP (lane map JSON), FLEET_BIN (fleet binary) as for the hook.
+ * Env: AUTOPILOT_LANE_REPO_MAP (lane map JSON), FLEET_BIN (fleet binary) as for the lib.
  */
 const fs = require('fs');
 const path = require('path');
-const { evaluate } = require('../hooks/lane-rule-landing-guard.js');
+const { evaluate } = require('../hooks/lib/lane-rule-landing.js');
 
 function scan(dir, env = process.env) {
   const bad = [];

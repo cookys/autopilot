@@ -8,10 +8,12 @@ Loaded when a session reads or edits a file under `scripts/`. Root `CLAUDE.md` k
 
 - `clone-pool.js`: acquire a safely reusable clone or create an overflow clone; see its header and `clone-pool.test.js`.
 - `gate-count-host.sh`: courier daily aggregate gate counts to the PM seat (contract in script header).
+- `seat-cap-observe.js`: counts from the seat-cap observe-only log (`--since <ISO>`, `--file <path>`); counts only. Contract in script header.
 - `lib/exam-key-proxy.js`, `lib/exam-sandbox.js`: host exam key proxy, sandbox bridge and shared sealed-sandbox rules; contracts in the script headers.
 - `offload-intake.js`: build-host dispatch and gate intake adapter; contract in script header.
 - `land-fields-check.js`: first-parent merges vs `[land]` lines; `--apply` backfills.
 - `lib/land-writeback.js`.
+- `fleet-rows.js`: the live panel's slim `fleet tasks --tree --json` reader; contract in script header.
 
 `scripts/` ships deterministic tooling. **Before hand-coding any mechanical step, check whether a script already covers it.** Grouped name list: [`docs/dev/scripts-index.md`](../docs/dev/scripts-index.md) (grep it for a name). Descriptions (purpose, when to call, contract pointer): [`docs/scripts-inventory.md`](../docs/scripts-inventory.md). Read an unfamiliar script's header comment before running it. 
 

@@ -17,7 +17,7 @@
 //
 // The scan (scripts/repo-residue-sweep.js scan --json) can take seconds on a repo with many worktrees, so it is spawned
 // ASYNCHRONOUSLY, never on the tick's critical path, at most once per THROTTLE_S per publisher (= per project), and never
-// two at once. THROTTLE_S is residue.scan_interval_s (default 300). A complete scan is shared across seats through
+// two at once. THROTTLE_S is residue.scan_interval_s (default 1800). A complete scan is shared across seats through
 // <git-common-dir>/autopilot-residue-scan.json: the same fingerprint, younger than MAX_AGE_S, is published instead of
 // spawning. A scan that stops early (`partial: true`) is written only to autopilot-residue-scan-partial.json, same
 // schema, report kept as-is. It never replaces the complete file. After the fingerprint match misses, the newer of
@@ -30,7 +30,9 @@
 // Reusing either shared file sets the publisher's next start from that file's scanned_at (interval rule) or from the
 // MAX_AGE_S horizon (fingerprint rule), so the panel does not keep a result past that bound. On any failure (spawn error, non-zero
 // exit, unparseable output, timeout) the previous file is left in place
-// and one line is logged; the next attempt waits the throttle again. If the main worktree cannot be resolved the publish is skipped the same way
+// and one line is logged; the next attempt is due after RETRY_S (300 s, or the throttle when that is shorter).
+// A partial report is likewise shared and kept for RETRY_S only. The fact's `at` is when the published scan finished,
+// not when it was written out: a reused result keeps its own time. If the main worktree cannot be resolved the publish is skipped the same way
 // (scanning the supplied checkout instead would silently change what is counted). A fingerprint that cannot be read always scans.
 
 const { cleanGitEnv } = require('./git-env');
@@ -68,11 +70,13 @@ const SCHEMA = 'autopilot.residue/1';
 // config value; this constant is the fallback when a caller does not.
 const THROTTLE_S = DEFAULTS.scan_interval_s;
 // A scan costs 150-275 git execs. A fingerprint-identical complete result is reused for at most MAX_AGE_S (dirty/clean
-// state of a worktree is not part of the fingerprint). 600 s is that complete-cache TTL: an unchanged repo is scanned
-// at most once per 10 minutes across ALL seats (Fleet-Task 01MA2NT7CXBBXXWECXJG2EMNA3, cpu4 §1.5 S1). A partial result,
+// state of a worktree is not part of the fingerprint). 3600 s is that complete-cache TTL: an unchanged repo is scanned
+// at most once per 60 minutes across ALL seats (Fleet-Task 01MA2NT7CXBBXXWECXJG2EMNA3, cpu4 §1.5 S1). A partial result,
 // or a complete one whose fingerprint no longer matches, is reused only while it is younger than the scan interval,
 // so a busy repo shares one truncated scan instead of repeating it on every watcher.
-const MAX_AGE_S = 600;
+const MAX_AGE_S = 3600;
+// A failed or partial scan does not wait the whole interval.
+const RETRY_S = 300;
 const SCAN_TIMEOUT_MS = 45000;
 // The sweep's own soft deadline, passed as --deadline-ms on every spawn: it stops classifying further rows
 // once spent and prints a partial report, so the child ends before SCAN_TIMEOUT_MS even on a repo whose git blocks.
@@ -96,6 +100,31 @@ const SCAN_LOCK_WAIT_MS = 35000;
 const NEEDS_HUMAN_CAP = 20;
 const REAPABLE_CLASSES = ['clean-integrated', 'missing-dir'];
 const SWEEP = path.join(__dirname, '..', '..', 'scripts', 'repo-residue-sweep.js');
+const NATIVE_DEADLINE_MS = '120000';
+const NATIVE_TIMEOUT_MS = 130000;
+
+// Read-only residue scan. An absolute AUTOPILOT_AP_SCAN wins. Next, realpath of
+// `fleet` on PATH and ap-scan in that same directory. Then the bundled binary.
+// A relative env value is ignored. No hardcoded version path. Missing all three
+// keeps the node sweep. Exit 3 or 4 keeps the previous fact and does not fall back.
+function resolveApScan() {
+  const envBin = process.env.AUTOPILOT_AP_SCAN;
+  const usable = (p) => {
+    try { fs.accessSync(p, fs.constants.X_OK); return true; } catch { return false; }
+  };
+  if (typeof envBin === 'string' && path.isAbsolute(envBin) && usable(envBin)) return envBin;
+  const pathEnv = process.env.PATH || '';
+  for (const dir of pathEnv.split(path.delimiter)) {
+    if (!dir) continue;
+    let realFleet;
+    try { realFleet = fs.realpathSync(path.join(dir, 'fleet')); } catch { continue; }
+    const sibling = path.join(path.dirname(realFleet), 'ap-scan');
+    if (usable(sibling)) return sibling;
+  }
+  const bundled = path.join(__dirname, '..', '..', 'bin', 'native', 'ap-scan');
+  if (usable(bundled)) return bundled;
+  return null;
+}
 
 const isCount = (v) => Number.isInteger(v) && v >= 0;
 const textOf = (v) => (typeof v === 'string' && v ? v : null);
@@ -168,7 +197,7 @@ function buildResidueFact({ key, report, atMs, auto = null }) {
 }
 
 // Run one child to completion, output capped, hard timeout. Never rejects: -> { code, out, err, error }.
-function capture(bin, args, timeoutMs) {
+function capture(bin, args, timeoutMs, env) {
   return new Promise((resolve) => {
     let out = '';
     let err = '';
@@ -183,7 +212,7 @@ function capture(bin, args, timeoutMs) {
     const timer = setTimeout(() => { try { child.kill('SIGKILL'); } catch (_e) { /* gone */ } done(null, new Error('timeout')); }, timeoutMs);
     timer.unref();
     try {
-      child = spawn(bin, args, { stdio: ['ignore', 'pipe', 'pipe'], env: cleanGitEnv(process.env) });
+      child = spawn(bin, args, { stdio: ['ignore', 'pipe', 'pipe'], env: cleanGitEnv(env) });
     } catch (e) { done(null, e); return; }
     child.stdout.on('data', (d) => { if (out.length < MAX_OUT_BYTES) out += d; });
     child.stderr.on('data', (d) => { if (err.length < 4096) err += d; });
@@ -261,17 +290,17 @@ function readReusableScan(common, fingerprint, maxAgeMs, intervalMs, nowMs) {
   }
   const partial = usableScanDoc(readScanDoc(partialCachePath(common)), nowMs);
   const ranked = [complete, partial].filter(Boolean).sort((a, b) => b.doc.scanned_at - a.doc.scanned_at);
-  if (ranked.length && ranked[0].age < intervalMs) return { doc: ranked[0].doc, rule: 'interval' };
+  if (ranked.length && ranked[0].age < (ranked[0].doc.report.partial === true ? Math.min(intervalMs, RETRY_S * 1000) : intervalMs)) return { doc: ranked[0].doc, rule: 'interval' };
   return null;
 }
 
 // Atomic write: tmp file in the same dir, then rename. Best-effort: a failure here must not fail the publish
 // (the fact file was already written); the next publisher simply scans again. `filePath` selects complete vs partial.
-function writeScanCacheFile(filePath, fingerprint, scannedAtMs, report) {
+function writeScanCacheFile(filePath, fingerprint, scannedAtMs, report, measuredAtMs) {
   if (!filePath) return false;
   const tmp = `${filePath}.tmp-${process.pid}`;
   try {
-    fs.writeFileSync(tmp, `${JSON.stringify({ schema: SCAN_CACHE_SCHEMA, fingerprint, scanned_at: scannedAtMs, report })}\n`);
+    fs.writeFileSync(tmp, `${JSON.stringify({ schema: SCAN_CACHE_SCHEMA, fingerprint, scanned_at: scannedAtMs, measured_at: measuredAtMs, report })}\n`);
     fs.renameSync(tmp, filePath);
     return true;
   } catch (_e) {
@@ -280,11 +309,11 @@ function writeScanCacheFile(filePath, fingerprint, scannedAtMs, report) {
   }
 }
 
-function writeScanCache(common, fingerprint, scannedAtMs, report) {
-  return writeScanCacheFile(scanCachePath(common), fingerprint, scannedAtMs, report);
+function writeScanCache(common, fingerprint, scannedAtMs, report, measuredAtMs) {
+  return writeScanCacheFile(scanCachePath(common), fingerprint, scannedAtMs, report, measuredAtMs);
 }
-function writePartialScanCache(common, fingerprint, scannedAtMs, report) {
-  return writeScanCacheFile(partialCachePath(common), fingerprint, scannedAtMs, report);
+function writePartialScanCache(common, fingerprint, scannedAtMs, report, measuredAtMs) {
+  return writeScanCacheFile(partialCachePath(common), fingerprint, scannedAtMs, report, measuredAtMs);
 }
 
 // Run `flock -w <s> <lockfile> node -e <program> <args...>` and await its exit. -> Promise<{ code, out } | null>
@@ -325,7 +354,7 @@ const fs = require('fs');
 const { spawn } = require('child_process');
 function done(r) { process.exitCode = r.code === null ? 1 : r.code; }
 try {
-  const [file, mode, fingerprint, maxAgeMs, nowMs, nodeBin, sweep, repo, deadlineMs, timeoutMs, partialFile, intervalMs] = process.argv.slice(1);
+  const [file, mode, fingerprint, maxAgeMs, nowMs, nodeBin, sweep, repo, deadlineMs, timeoutMs, partialFile, intervalMs, retryMs] = process.argv.slice(1);
   const loadUsable = (p) => {
     try {
       const doc = JSON.parse(fs.readFileSync(p, 'utf8'));
@@ -344,13 +373,13 @@ try {
     process.stdout.write(body, () => { process.exit(code); });
   };
   const emit = (hit) => {
-    writeOut(JSON.stringify({ report: hit.doc.report, scanned_at: hit.doc.scanned_at, rule: hit.rule }), 0);
+    writeOut(JSON.stringify({ report: hit.doc.report, scanned_at: hit.doc.scanned_at, measured_at: hit.doc.measured_at, rule: hit.rule }), 0);
   };
   const readFresh = () => {
     const complete = loadUsable(file);
     if (complete && complete.doc.fingerprint === fingerprint && complete.doc.report.partial !== true && complete.age < Number(maxAgeMs)) return { doc: complete.doc, rule: 'fingerprint' };
     const ranked = [complete, loadUsable(partialFile)].filter(Boolean).sort((a, b) => b.doc.scanned_at - a.doc.scanned_at);
-    if (ranked.length && ranked[0].age < Number(intervalMs)) return { doc: ranked[0].doc, rule: 'interval' };
+    if (ranked.length && ranked[0].age < (ranked[0].doc.report.partial === true ? Math.min(Number(intervalMs), Number(retryMs)) : Number(intervalMs))) return { doc: ranked[0].doc, rule: 'interval' };
     return null;
   };
   const fresh = readFresh();
@@ -362,9 +391,14 @@ try {
   } else {
   let out = '';
   let settled = false;
-  const child = spawn(nodeBin, [sweep, 'scan', '--repo', repo, '--json', '--deadline-ms', deadlineMs], { stdio: ['ignore', 'pipe', 'pipe'] });
+  const started = Date.now();
+  const apScan = process.argv[14] || '';
+  const nativeTimeout = process.argv[15] || '';
+  const child = apScan
+    ? spawn(apScan, ['residue', '--repo', repo, '--json', '--deadline-ms', '${NATIVE_DEADLINE_MS}'], { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, AUTOPILOT_RESIDUE_SWEEP: sweep } })
+    : spawn(nodeBin, [sweep, 'scan', '--repo', repo, '--json', '--deadline-ms', deadlineMs], { stdio: ['ignore', 'pipe', 'pipe'] });
   const fail = (r) => { if (!settled) { settled = true; clearTimeout(timer); try { child.kill('SIGKILL'); } catch (_e) { /* gone */ } done(r); } };
-  const timer = setTimeout(() => fail({ code: null }), Number(timeoutMs));
+  const timer = setTimeout(() => fail({ code: null }), Number(apScan ? (nativeTimeout || ${NATIVE_TIMEOUT_MS}) : timeoutMs));
   timer.unref();
   child.stdout.on('data', (d) => { if (out.length < 8 * 1024 * 1024) out += d; });
   child.on('error', (e) => fail({ code: 1, err: 'spawn error ' + e.message }));
@@ -376,15 +410,18 @@ try {
     let report;
     try { report = JSON.parse(out); } catch (_e) { done({ code: 1, err: 'sweep output unparseable' }); return; }
     if (!report || !Array.isArray(report.worktrees)) { done({ code: 1, err: 'sweep output has no worktrees[]' }); return; }
+    // A replayed old report must not be stored again under a new scanned_at.
+    if (report.stale === true) { done({ code: 3, err: 'sweep replayed an old report' }); return; }
     const dest = report.partial === true ? partialFile : file;
+    const measuredAt = Number(nowMs) + (Date.now() - started);
     if (dest) {
       try {
         const tmp = dest + '.tmp-' + process.pid;
-        fs.writeFileSync(tmp, JSON.stringify({ schema: 'autopilot.residue-scan-cache/1', fingerprint, scanned_at: Number(nowMs), report }) + '\\n');
+        fs.writeFileSync(tmp, JSON.stringify({ schema: 'autopilot.residue-scan-cache/1', fingerprint, scanned_at: Number(nowMs), measured_at: measuredAt, report }) + '\\n');
         fs.renameSync(tmp, dest);
       } catch (_e) { /* the cache is best-effort; the report is on stdout and gets published */ }
     }
-    writeOut(JSON.stringify({ report: report, scanned_at: Number(nowMs), rule: report.partial === true ? 'interval' : 'fingerprint' }), 0);
+    writeOut(JSON.stringify({ report: report, scanned_at: Number(nowMs), measured_at: measuredAt, rule: report.partial === true ? 'interval' : 'fingerprint' }), 0);
   });
   }
 } catch (e) { try { process.stderr.write(String((e && e.message) || e)); } catch (_e2) { /* gone */ } process.exit(1); }
@@ -406,24 +443,29 @@ function createResiduePublisher({ runsDir, key, repo, writeAtomic, log = () => {
 
   // Write the fact file for one report (scan output or shared-cache entry). False when the live dir vanished
   // (teardown: do not recreate it) or the write failed (one line, previous file kept).
-  function publishReport(report, auto) {
+  // When the scan behind a shared entry finished; an entry written before that field has its start time.
+  const measuredOf = (doc) => (Number.isFinite(doc.measured_at) ? doc.measured_at : doc.scanned_at);
+
+  function publishReport(report, auto, measuredMs) {
     if (!fs.existsSync(runsDir)) return false; // the live dir vanished while the scan ran (teardown): do not recreate it
-    try { writeAtomic(file, `${JSON.stringify(buildResidueFact({ key, report, atMs: now(), auto }), null, 2)}\n`); lastScanWhy = null; return true; } catch (e) { return scanFailed(`residue write failed: ${e.message}`); }
+    try { writeAtomic(file, `${JSON.stringify(buildResidueFact({ key, report, atMs: measuredMs, auto }), null, 2)}\n`); lastScanWhy = null; return true; } catch (e) { return scanFailed(`residue write failed: ${e.message}`); }
   }
 
-  function finish(r, auto) {
+  function finish(r, auto, measuredMs) {
     if (r.error || r.code !== 0) return scanFailed(`residue scan failed (${failureWhy(r)})`);
     let report;
     try { report = JSON.parse(r.out); } catch (e) { return scanFailed(`residue scan output unparseable (${e.message})`); }
     if (!report || !Array.isArray(report.worktrees)) return scanFailed('residue scan output has no worktrees[]');
-    return publishReport(report, auto);
+    // ap-scan replays an old report when another scan holds its lock. It is not this scan's answer.
+    if (report.stale === true) return scanFailed('residue scan replayed an old report');
+    return publishReport(report, auto, measuredMs);
   }
 
   // A partial report (the sweep's soft deadline passed mid-scan: `partial: true`) is publishable. It is stored
   // in the partial shared file, not the complete one, so a later fingerprint match still serves a finished report.
   // Returns { published, partial }.
-  function finishPartial(r, auto) {
-    const ok = finish(r, auto);
+  function finishPartial(r, auto, measuredMs) {
+    const ok = finish(r, auto, measuredMs);
     let partial = false;
     if (ok) { try { partial = JSON.parse(r.out).partial === true; } catch (_e) { partial = false; } }
     return { published: ok, partial };
@@ -435,7 +477,9 @@ function createResiduePublisher({ runsDir, key, repo, writeAtomic, log = () => {
     if (inflight) return null; // never two at once
     if (lastStartMs !== null && nowMs - lastStartMs < throttleS * 1000) return null;
     lastStartMs = nowMs;
-    inflight = (async () => {
+    // Counting from `fromMs`, make the next start due after RETRY_S instead of the whole interval.
+    const retrySoon = (fromMs) => { lastStartMs = fromMs - Math.max(0, throttleS - RETRY_S) * 1000; };
+    const run = async () => {
       try {
         const repoDir = typeof repo === 'function' ? repo() : repo;
         const { main, why } = await mainWorktreeOf(repoDir);
@@ -452,7 +496,8 @@ function createResiduePublisher({ runsDir, key, repo, writeAtomic, log = () => {
         // fingerprint not compared. A fingerprint that cannot be read (null) always scans. Reuse pins lastStartMs so
         // the next scan is due at the end of the interval (partial / changed fingerprint) or by MAX_AGE_S (same fingerprint).
         const adopt = (hit) => {
-          if (hit.rule === 'interval') lastStartMs = hit.doc.scanned_at;
+          if (hit.doc.report.partial === true) retrySoon(hit.doc.scanned_at);
+          else if (hit.rule === 'interval') lastStartMs = hit.doc.scanned_at;
           else lastStartMs = Math.min(nowMs, hit.doc.scanned_at + (maxAgeS - throttleS) * 1000);
         };
         // The lock child returns { report, scanned_at, rule } for the entry it actually served or wrote.
@@ -464,12 +509,12 @@ function createResiduePublisher({ runsDir, key, repo, writeAtomic, log = () => {
           if (!report || !Array.isArray(report.worktrees)) return null;
           if (typeof payload.scanned_at !== 'number' || !Number.isFinite(payload.scanned_at)) return null;
           if (payload.rule !== 'interval' && payload.rule !== 'fingerprint') return null;
-          adopt({ rule: payload.rule, doc: { scanned_at: payload.scanned_at } });
-          return publishReport(report, readAutoRecord(common));
+          adopt({ rule: payload.rule, doc: { scanned_at: payload.scanned_at, report } });
+          return publishReport(report, readAutoRecord(common), measuredOf(payload));
         };
         if (print !== null) {
           const cached = readReusableScan(common, print, maxAgeS * 1000, throttleS * 1000, nowMs);
-          if (cached) { adopt(cached); return publishReport(cached.doc.report, readAutoRecord(common)); }
+          if (cached) { adopt(cached); return publishReport(cached.doc.report, readAutoRecord(common), measuredOf(cached.doc)); }
         }
         // Two publishers reaching a scan together must not both spawn: under the cache file's flock the child
         // re-checks both files (the other seat may have written one while we waited), serves a hit, and otherwise
@@ -477,13 +522,18 @@ function createResiduePublisher({ runsDir, key, repo, writeAtomic, log = () => {
         // lock dies with the process). The wait is bounded: a waiter that cannot get the lock in SCAN_LOCK_WAIT_MS
         // scans in-process anyway (worst case two scans — never wrong numbers; every reader re-checks before serving).
         const lockPath = common ? path.join(common, `${SCAN_CACHE_FILE}.lock`) : null;
-        const lockArgs = (mode) => [scanCachePath(common), mode, print, String(maxAgeS * 1000), String(nowMs), nodeBin, sweep, main, String(scanDeadlineMs), String(SCAN_TIMEOUT_MS), partialCachePath(common), String(throttleS * 1000)];
+        const apScan = sweep === SWEEP ? resolveApScan() : null;
+        const lockArgs = (mode) => [scanCachePath(common), mode, print, String(maxAgeS * 1000), String(nowMs), nodeBin, sweep, main, String(scanDeadlineMs), String(SCAN_TIMEOUT_MS), partialCachePath(common), String(throttleS * 1000), String(RETRY_S * 1000), apScan || '', String(NATIVE_TIMEOUT_MS)];
         if (print !== null && lockPath) {
           const r = await runUnderFlock(lockPath, SCAN_LOCK_PROGRAM, lockArgs('scan'), SCAN_LOCK_WAIT_MS);
           // code 0 with stdout: the lock child printed the report it decided on, plus that report's own
           // scanned_at and rule. Adopt those. Do not re-read the cache after the lock drops — another seat
           // may have replaced the file with a newer entry, and the next scan time follows the report we got.
           // code null: flock could not run or the child died on its timeout — scan in-process.
+          if (apScan && r && (r.code === 3 || r.code === 4)) {
+            try { process.stderr.write(`residue: ap-scan exit ${r.code}; keeping the previous file\n`); } catch (_e) { /* gone */ }
+            return scanFailed(`residue: ap-scan exit ${r.code}`);
+          }
           if (r && r.code === 0 && r.out) {
             const published = adoptLocked(r.out);
             if (published !== null) return published;
@@ -497,9 +547,11 @@ function createResiduePublisher({ runsDir, key, repo, writeAtomic, log = () => {
           }
         }
         const res = await scanAndPublish(main, common, print, nowMs);
+        if (res.partial) retrySoon(nowMs);
         return res.published;
-      } catch (e) { log(`residue publish failed: ${e.message}`); return false; } finally { inflight = null; }
-    })();
+      } catch (e) { log(`residue publish failed: ${e.message}`); return false; }
+    };
+    inflight = run().then((ok) => { if (!ok) retrySoon(nowMs); return ok; }).finally(() => { inflight = null; });
     return inflight;
   }
 
@@ -508,13 +560,21 @@ function createResiduePublisher({ runsDir, key, repo, writeAtomic, log = () => {
   // is written to the partial file only, report body unchanged. A failed scan touches neither file. A truncated
   // (MAX_OUT_BYTES-capped) stdout is not written, so a cut-off body cannot become what other seats read.
   async function scanAndPublish(main, common, print, nowMs) {
-    const scanned = await capture(nodeBin, [sweep, 'scan', '--repo', main, '--json', '--deadline-ms', String(scanDeadlineMs)], SCAN_TIMEOUT_MS);
-    const res = finishPartial(scanned, readAutoRecord(common));
+    const apScan = sweep === SWEEP ? resolveApScan() : null;
+    const started = Date.now();
+    const scanned = apScan
+      ? await capture(apScan, ['residue', '--repo', main, '--json', '--deadline-ms', NATIVE_DEADLINE_MS], NATIVE_TIMEOUT_MS, { ...process.env, AUTOPILOT_RESIDUE_SWEEP: sweep })
+      : await capture(nodeBin, [sweep, 'scan', '--repo', main, '--json', '--deadline-ms', String(scanDeadlineMs)], SCAN_TIMEOUT_MS);
+    const measuredMs = nowMs + (Date.now() - started);
+    if (apScan && (scanned.code === 3 || scanned.code === 4)) {
+      try { process.stderr.write(`residue: ap-scan exit ${scanned.code}; keeping the previous file\n`); } catch (_e) { /* gone */ }
+    }
+    const res = finishPartial(scanned, readAutoRecord(common), measuredMs);
     if (res.published && print !== null && common && scanned.out.length < MAX_OUT_BYTES) {
       try {
         const report = JSON.parse(scanned.out);
-        if (res.partial) writePartialScanCache(common, print, nowMs, report);
-        else writeScanCache(common, print, nowMs, report);
+        if (res.partial) writePartialScanCache(common, print, nowMs, report, measuredMs);
+        else writeScanCache(common, print, nowMs, report, measuredMs);
       } catch (_e) { /* best-effort; the fact file is already published */ }
     }
     return res;
@@ -523,4 +583,4 @@ function createResiduePublisher({ runsDir, key, repo, writeAtomic, log = () => {
   return { publish, file };
 }
 
-module.exports = { failureWhy, SCHEMA, AUTO_SCHEMA, AUTO_FILE, NEEDS_HUMAN_CAP, autoFields, THROTTLE_S, MAX_AGE_S, SCAN_CACHE_SCHEMA, SCAN_CACHE_FILE, REAPABLE_CLASSES, buildResidueFact, createResiduePublisher };
+module.exports = { failureWhy, SCHEMA, AUTO_SCHEMA, AUTO_FILE, NEEDS_HUMAN_CAP, autoFields, THROTTLE_S, MAX_AGE_S, RETRY_S, SCAN_CACHE_SCHEMA, SCAN_CACHE_FILE, REAPABLE_CLASSES, buildResidueFact, createResiduePublisher };

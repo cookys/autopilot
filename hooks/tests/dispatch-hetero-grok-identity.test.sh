@@ -119,7 +119,7 @@ run_detached_grok() {
       GIT_CONFIG_NOSYSTEM=1 \
       DISPATCH_DETACH=1 \
       AUTOPILOT_DISPATCH_RUNS_DIR="$runs_dir" \
-      "$rail" --no-verify-tip --no-campaign --context-window off \
+      "$rail" --no-verify-tip --no-verify-reason test-stub-scores-own-output --no-campaign --context-window off \
         --runner grok --pin-reason "test fixture" --grok-bin "$STUB_GROK" \
         --ledger "$ledger" --run-id "$run_id" --stage implement \
         --branch "$branch" --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/$run_id.err"

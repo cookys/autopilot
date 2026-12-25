@@ -111,6 +111,8 @@ write_schema2_marker() { # <wt> <branch> <base_sha> <root_run_id> <run_id> [expi
 }
 
 # assert_audit_line <xdg_dir> <expected_total_lines> <line_idx_0based> <remover> <wt_path> <branch_or_star> <outcome> <expected_pid_or_0> <msg>
+# rmlog1-1225: every row also carries head (40-hex worktree HEAD at write time or null) and
+# head_on_remote_trunk (true|false|null) — the legacy set is the 9 audit keys plus those two.
 assert_audit_line() {
   local xdg="$1" total="$2" idx="$3" remover="$4" wt="$5" branch="$6" outcome="$7" pid="$8" msg="$9"
   local logf="$xdg/autopilot/worktree-removals.jsonl"
@@ -125,7 +127,7 @@ if (lines.length !== Number(totalStr)) {
   process.exit(2);
 }
 const row = JSON.parse(lines[Number(idxStr)]);
-const reqKeys = ['ts', 'host', 'remover', 'path', 'branch', 'reason', 'lock', 'live_pids', 'outcome'].sort();
+const reqKeys = ['ts', 'host', 'remover', 'path', 'branch', 'reason', 'lock', 'live_pids', 'outcome', 'head', 'head_on_remote_trunk'].sort();
 if (Object.keys(row).sort().join(',') !== reqKeys.join(',')) {
   console.error(`unexpected keys: ${Object.keys(row).join(',')}`);
   process.exit(3);
@@ -172,8 +174,9 @@ NODE
 # assert_audit_removal_rows <xdg_dir> <remover> <wt_path> <branch> <msg>
 # Finding 5 (audit-delete-anyway): an automatic removal writes THREE rows in order — a durable
 # pending decision row (fsynced BEFORE the delete), the legacy removed row, then the durable
-# result row. The durable rows carry the full proof key set (19 keys), the legacy row the 9-key
-# legacy set. This asserts the triple, in order, with the legacy row's legacy keys intact.
+# result row. The durable rows carry the full proof key set, the legacy row the legacy set —
+# rmlog1-1225: every row (durable and legacy) also carries head + head_on_remote_trunk. This
+# asserts the triple, in order, with the legacy row's legacy keys intact.
 assert_audit_removal_rows() {
   local xdg="$1" remover="$2" wt="$3" branch="$4" msg="$5"
   local logf="$xdg/autopilot/worktree-removals.jsonl"
@@ -196,7 +199,7 @@ if (dec.phase !== 'decision' || dec.outcome !== 'pending' || dec.decision !== 'r
 if (!dec.develop_sha) { console.error('row0 decision carries no develop_sha'); process.exit(4); }
 if (!dec.tip || !dec.preservation) { console.error('row0 decision carries no tip/preservation'); process.exit(5); }
 // row 1: legacy removed row with the exact legacy key set
-const legacyKeys = ['ts', 'host', 'remover', 'path', 'branch', 'reason', 'lock', 'live_pids', 'outcome'].sort();
+const legacyKeys = ['ts', 'host', 'remover', 'path', 'branch', 'reason', 'lock', 'live_pids', 'outcome', 'head', 'head_on_remote_trunk'].sort();
 if (Object.keys(leg).sort().join(',') !== legacyKeys.join(',')) { console.error(`row1 not legacy keys: ${Object.keys(leg).join(',')}`); process.exit(6); }
 if (leg.remover !== remover) { console.error(`row1 remover=${leg.remover}`); process.exit(7); }
 if (canonParent(leg.path) !== canonParent(wt)) { console.error(`row1 path mismatch: ${leg.path} vs ${wt}`); process.exit(8); }
@@ -407,7 +410,7 @@ XDG_HET_SKIP="$TEST_TMP/xdg-het-skip"
   AUTOPILOT_WORKTREE_ROOT_RUN_ID="het-sweep-root" \
   AUTOPILOT_TEST_WORKTREE_CRASH_AT="after-pending" \
     bash "$REPO_ROOT/scripts/dispatch-hetero.sh" \
-      --no-verify-tip --branch feat/probe-1 --prompt-file "$PROMPT_HET" --agy-bin "$AGY_NOOP_STUB" \
+      --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/probe-1 --prompt-file "$PROMPT_HET" --agy-bin "$AGY_NOOP_STUB" \
       < /dev/null > /dev/null 2>&1
 ) || true
 rm -rf "$COMMON_HET/autopilot-worktree-creation"
@@ -437,7 +440,7 @@ printf '{"safe_delete":{"root_query_command":"%s"}}\n' "$TEST_TMP/het-root-query
   AUTOPILOT_WORKTREE_ROOT_RUN_ID="het-sweep-root" \
   AUTOPILOT_TEST_WORKTREE_CRASH_AT="after-pending" \
     bash "$REPO_ROOT/scripts/dispatch-hetero.sh" \
-      --no-verify-tip --branch feat/probe-2 --prompt-file "$PROMPT_HET" --agy-bin "$AGY_NOOP_STUB" \
+      --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/probe-2 --prompt-file "$PROMPT_HET" --agy-bin "$AGY_NOOP_STUB" \
       < /dev/null > /dev/null 2>&1
 ) || true
 rm -rf "$COMMON_HET/autopilot-worktree-creation"
@@ -647,7 +650,7 @@ init_fixture_repo "$R_LG"
   cd "$R_LG"
   AUTOPILOT_TEST_WORKTREE_CRASH_AT="after-add" \
     bash "$REPO_ROOT/scripts/dispatch-hetero.sh" \
-      --no-verify-tip --worktree-parent "$WT_PARENT_LG" --branch feat/lock-order \
+      --no-verify-tip --no-verify-reason test-stub-scores-own-output --worktree-parent "$WT_PARENT_LG" --branch feat/lock-order \
       --prompt-file "$PROMPT_HET" --agy-bin "$AGY_NOOP_STUB" < /dev/null > /dev/null 2>&1
 ) || true
 CREATED_LG_WT="$(find "$WT_PARENT_LG" -maxdepth 1 -mindepth 1 -type d | head -n 1)"
@@ -678,7 +681,7 @@ bash "$REPO_ROOT/scripts/run-ledger.sh" init --ledger "$LEDGER_LG" < /dev/null >
 _prev_pwd="$PWD"
 cd "$R_LG"
 DISPATCH_HEARTBEAT_SECS=1 bash "$REPO_ROOT/scripts/dispatch-hetero.sh" \
-  --no-verify-tip --worktree-parent "$TEST_TMP/lg-detach-wts" --branch feat/detach-lock \
+  --no-verify-tip --no-verify-reason test-stub-scores-own-output --worktree-parent "$TEST_TMP/lg-detach-wts" --branch feat/detach-lock \
   --prompt-file "$PROMPT_HET" --agy-bin "$AGY_DETACH_SLOW" --runner agy --pin-reason "test fixture" \
   --ledger "$LEDGER_LG" --run-id rlock --stage implement \
   < /dev/null > "$TEST_TMP/lg-detach.out" 2> "$TEST_TMP/lg-detach.err" &

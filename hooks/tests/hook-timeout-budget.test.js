@@ -5,8 +5,9 @@
 // 1. registered_not_shorter_than_wrapper: every hooks.json registration that goes through
 //    hooks/fleet-hook-run.sh or calls fleet-hookq itself must have a timeout at least as long as the longest the whole run can
 //    take: what the registration spends first, the native stages, node and the event record. All
-//    numbers are read from the script and the command, none is written here. Negative control:
-//    each registration on its own, given 2 s, must fail the same check.
+//    numbers are read from the script and the command, none is written here. Negative control: a
+//    fixed sample registration passes with a long enough timeout and fails with 2 s. hooks.json
+//    may hold no wrapped registration with a timeout; any that is added is checked like the rest.
 // 2. inner_timeout_recorded: with the native stage AND node hung, the run still ends inside its
 //    limit, allows the call and leaves one inner_timeout row per cut stage. With only the
 //    native stages hung, the next stage's block comes through. A deny printed before node hangs
@@ -85,15 +86,8 @@ function budgetViolations(entry, script) {
 test('registered_not_shorter_than_wrapper', () => {
   const script = fs.readFileSync(WRAPPER, 'utf8');
   const entries = wrappedEntries(JSON.parse(fs.readFileSync(HOOKS_JSON, 'utf8')));
-  const limited = entries.filter((entry) => typeof entry.timeout === 'number');
-  assert.ok(limited.length >= 1, 'expected registrations with a timeout in hooks.json');
   for (const entry of entries) {
     assert.deepStrictEqual(budgetViolations(entry, script), [], `can outlast its ${entry.timeout}s: ${entry.command.slice(0, 160)}`);
-  }
-
-  // Negative control, one registration at a time: 2 s is too short for each of them.
-  for (const entry of limited) {
-    assert.notDeepStrictEqual(budgetViolations({ ...entry, timeout: 2 }, script), [], `2 s must fail for: ${entry.command.slice(0, 160)}`);
   }
 
   // A registration that calls fleet-hookq without the wrapper is measured too, kill grace included.
@@ -101,12 +95,23 @@ test('registered_not_shorter_than_wrapper', () => {
   assert.strictEqual(budgetViolations({ command: direct, timeout: 2 }, script).length, 1);
   assert.strictEqual(budgetViolations({ command: direct, timeout: 3 }, script).length, 0);
   assert.strictEqual(budgetViolations({ command: '"$HOME/bin/fleet-hookq" some-guard', timeout: 5 }, script).length, 1, 'no timeout at all');
-  // The direct calls inside a real registration are seen as well, not only its wrapper starts.
-  const mixed = limited.filter((entry) => entry.command.includes('fleet-hookq'));
-  assert.ok(mixed.length >= 1);
-  for (const entry of mixed) {
-    assert.strictEqual(commandPaths(entry.command, script).filter((p) => p.via === 'hookq').length, 2, 'the probe and the call');
-  }
+  // The direct calls inside a registration are seen as well, not only its wrapper starts.
+  // Fixed sample in the shape of the retired no-op-rerun-guard registration (the hookq probe,
+  // then the hookq call, then the fallback to the outer wrapper) — no live registration calls
+  // fleet-hookq any more, so the sample stands in. It also carries the negative control for the
+  // registration check.
+  const sample = 'q="${FLEET_HOOKQ_BIN:-$HOME/.local/share/fleet/current/bin/fleet-hookq}"; '
+    + 'if timeout -k 0.2 1 "$q" no-op-rerun-guard >/dev/null 2>&1; then "$q" no-op-rerun-guard; '
+    + 'else sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh no-op-rerun-guard; fi';
+  const samplePaths = commandPaths(sample, script);
+  assert.strictEqual(samplePaths.filter((p) => p.via === 'hookq').length, 2, 'the probe and the call');
+  assert.strictEqual(samplePaths.filter((p) => p.via === 'wrapper').length, 1, 'the outer fallback');
+  // As written the sample's hookq call has no timeout, so no registered timeout covers it. With
+  // that call bounded, the longest way is the wrapper fallback: 1.2 s probe + 1.2 s call + 4.8 s
+  // wrapper run = 7.2 s.
+  const bounded = sample.replace('then "$q"', 'then timeout -k 0.2 1 "$q"');
+  assert.strictEqual(budgetViolations({ command: bounded, timeout: 8 }, script).length, 0);
+  assert.notDeepStrictEqual(budgetViolations({ command: bounded, timeout: 2 }, script), [], '2 s must fail');
 });
 
 // ---- runtime tests: temp plugin root, temp home/state/tmp, fake hookq / fleet-hook / guard ----
@@ -120,7 +125,9 @@ function makeSandbox() {
   fs.mkdirSync(state, { recursive: true });
   fs.mkdirSync(tmp, { recursive: true });
   // The real recorder (the wrapper's gate_event path); the stub guard below is the node fallback.
-  for (const f of ['gate-registry.js', 'hook-log.js']) {
+  // gate-registry.js also loads guard-progress.js (its INCOMPLETE_DENIES/INCOMPLETE_COVERS); without
+  // it the require throws and no row is ever written (Fleet 01MAKQK7M6B8X0KF897WM3HM6Q).
+  for (const f of ['gate-registry.js', 'guard-progress.js', 'hook-log.js']) {
     fs.copyFileSync(path.join(ROOT, 'hooks', '_shared', f), path.join(pluginRoot, 'hooks', '_shared', f));
   }
   // Fake guard: hangs on HANG (busy, so no timer of its own could end it), after a deny on DENY_THEN_HANG; blocks (exit 2 + deny JSON) when the payload's command holds MUST_BLOCK.

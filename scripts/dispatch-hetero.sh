@@ -63,7 +63,7 @@
 #                                             # roles.implementer.model) on the endpoint that lists it.
 #                                             # --runner grok with
 #                                             # no --model is still grok-4.7 at effort low; --runner codex -> gpt-6.1-terra low,
-#                                             # --runner agy -> gemini-4-hydrogen-low low (never carbon),
+#                                             # --runner agy -> the fleet pool default (gemini-helium-low builtin) low (never carbon),
 #                                             # --runner opencode -> opencode-go/beam-free (no variant),
 #                                             # cursor/kimi use broker defaults; other runners REQUIRE --model.
 #                                             # A gemini-flash[-tier] alias still resolves against the live
@@ -87,7 +87,8 @@
 #                                              #   plus an x-lane line after them (AUTOPILOT_LANE first; when it
 #                                              #   is unset, a `Lane: <slug>` line in the --prompt-file brief's
 #                                              #   header block — the lines before the first blank one; then the
-#                                              #   seat name; then autopilot when none of those is set). A lane
+#                                              #   seat name; then the account name (id -un) when none of those
+#                                              #   is set). A lane
 #                                              #   that is empty, "." or
 #                                              #   "..", or that contains "/" or any character outside
 #                                              #   [A-Za-z0-9._-] (including CR or LF) is refused (exit 2).
@@ -127,7 +128,7 @@
 #       [--pace-role <role>]                   # override the default implementer quota-selection role.
 #                                              #   No named runner/model: pace-select chooses by quota
 #                                              #   among four cheap seats only (grok-4.7/low,
-#                                              #   gpt-6.1-terra/low, gemini-4-hydrogen-low/low,
+#                                              #   gpt-6.1-terra/low, gemini-helium-low/low,
 #                                              #   opencode-go/beam-free/default). Records engine_choice
 #                                              #   + pace_choice; pace_unknown retains the existing default.
 #                                              #   Named seats win and warn at the ceiling. An explicit
@@ -338,9 +339,22 @@
 #                                               #   exit 124 is recorded as timeout.
 #       [--no-verify-tip]                      # skip tip verification. Result JSON is
 #                                               #   "tip_verify": "skipped_by_flag".
+#                                               #   Exam/eval dispatches that carry
+#                                               #   their own scoring only; other
+#                                               #   dispatches must not add it.
 #                                               #   Refused together with --verify-cmd.
 #                                               #   Ignored under --strict-contract
 #                                               #   (that path does not emit tip_verify).
+#       [--no-verify-reason <text>]            # required with --no-verify-tip: why the
+#                                               #   tip is not re-verified (exam/eval
+#                                               #   dispatches that score their own
+#                                               #   output). Recorded as
+#                                               #   "tip_verify_reason" in the result
+#                                               #   JSON and the manifest. A missing or
+#                                               #   blank reason refuses (exit 2)
+#                                               #   before the worktree is built; giving
+#                                               #   it without --no-verify-tip also
+#                                               #   refuses.
 #       [--gate-host <ns/courier/member>]      # build-host seat that runs tip-verify /
 #                                               #   suite gates when this host is ctl.
 #                                               #   Wins over FLEET_TRAIN_BUILD_HOST /
@@ -541,7 +555,11 @@
 #      AUTOPILOT_TIP_VERIFY_GRACE_FILE is a test-only path override of the grace
 #      list (unset reads the file next to this script; not a user knob).
 #      --no-verify-tip opts out and records tip_verify:"skipped_by_flag"
-#      (no commands run).
+#      (no commands run). Exam/eval dispatches that carry their own scoring
+#      only; other dispatches must not add it. --no-verify-tip requires
+#      --no-verify-reason <text> naming why the tip is not re-verified; the
+#      reason is recorded as "tip_verify_reason" next to tip_verify in the
+#      result JSON and the manifest.
 #      Host-level default: env AUTOPILOT_DISPATCH_TIP_VERIFY or config
 #      dispatch.tip_verify=skip (nested under "dispatch" in
 #      ${AUTOPILOT_CONFIG_FILE:-$HOME/.autopilot/config.json}; env wins) skips
@@ -646,7 +664,11 @@
 #   When no source yields a command and the grace list is non-empty,
 #   "tip_verify" is the string "no_source" (not an object). An empty grace
 #   list, and AUTOPILOT_TIP_VERIFY_REQUIRE=1, refuse that case instead (exit 2).
-#   --no-verify-tip sets the string "skipped_by_flag"; a host setting
+#   --no-verify-tip sets the string "skipped_by_flag" (exam/eval dispatches
+#   that carry their own scoring only; other dispatches must not add it); the
+#   required --no-verify-reason <text> rides next to it as the string
+#   "tip_verify_reason" (absent on every run that does not skip); a
+#   host setting
 #   AUTOPILOT_DISPATCH_TIP_VERIFY / dispatch.tip_verify=skip (with no
 #   --verify-cmd) sets "skipped_by_host".
 # A non-zero rc that baseline comparison did not accept → dispatch status
@@ -666,6 +688,13 @@
 # not computed. Command tails stay in the result JSON.
 
 set -uo pipefail
+# Every claude child below runs with user settings out of the loop (and the worker spawn
+# is `env -i`), so the account-level "disable auto-update" never applies; without this a
+# fresh `claude -p` can self-update mid-dispatch and replace the pinned CLI on the shared
+# host (Fleet-Task 01MAD3WH9H4FGKWFCME0H944AR). Exported here, before any child spawn;
+# worker_env_build forwards it through the `env -i` allowlist, and the cc-shim exam seal
+# re-sets it in its bwrap --setenv list.
+export DISABLE_AUTOUPDATER=1
 # Later stages point fd 2 at the worker log. Failure-line notices stay on the original stderr.
 exec {HETERO_ORIG_STDERR}>&2
 # Per-ticket lock ownership record (see _ticket_lock_owned / _ticket_lock_release).
@@ -929,13 +958,22 @@ fi
 # never point at the session's socket directory. The caller's TMUX_TMPDIR is saved FIRST into
 # the private _AP_HOST_TMUX_TMPDIR: the top-level unset below must not lose it, because
 # sandbox_setup (in the inline path and in the detached child, via the state file) masks
-# ${_AP_HOST_TMUX_TMPDIR}/tmux-<uid> on top of the host /tmp when that dir exists. Then unset
+# ${_AP_HOST_TMUX_TMPDIR}/tmux-<uid> on top of the host /tmp when that dir exists. The fleet
+# seat publishes the real socket as FLEET_TMUX (`<socket>,<pid>,<session>`), the original
+# TMUX_TMPDIR as FLEET_TMUX_TMPDIR, and FLEET_TMUX_SANDBOX; those three are saved the same
+# way so the detached child can still cover the real socket after the unset. Then unset
 # (before any child, sandbox argv or detached state is built) so no worker, bwrap sandbox or
-# re-exec inherits them. The three are also absent from WORKER_ENV_ALLOWLIST_* (the allowlist
-# is explicit, so they cannot ride back in) and bwrap gets --unsetenv for all three (belt for
-# the nonclaude-home-deny prefix path, which does not go through the allowlist).
+# re-exec inherits them. They are also absent from WORKER_ENV_ALLOWLIST_* (the allowlist
+# is explicit, so they cannot ride back in) and bwrap gets --unsetenv for them (belt for
+# the nonclaude-home-deny prefix path, which does not go through the allowlist). Fleet
+# --unsetenv and socket covers are added only when a saved value is non-empty, so an
+# environment with none of the three set keeps today's sandbox argv byte for byte.
 _AP_HOST_TMUX_TMPDIR="${TMUX_TMPDIR:-}"
+_AP_HOST_FLEET_TMUX="${FLEET_TMUX:-}"
+_AP_HOST_FLEET_TMUX_TMPDIR="${FLEET_TMUX_TMPDIR:-}"
+_AP_HOST_FLEET_TMUX_SANDBOX="${FLEET_TMUX_SANDBOX:-}"
 unset TMUX TMUX_PANE TMUX_TMPDIR
+unset FLEET_TMUX FLEET_TMUX_TMPDIR FLEET_TMUX_SANDBOX
 
 # Fleet-Task 01MAF5TRCK0CETR6Q0D2DNC9CF: the local-busy chain markers are for THIS process
 # only. Snapshot them into shell variables and drop the env copies here — before any child,
@@ -952,7 +990,7 @@ fi
 LOCAL_BUSY_NEXT_USER_EFFORT="${AUTOPILOT_LOCAL_BUSY_NEXT_USER_EFFORT-}"
 unset AUTOPILOT_LOCAL_BUSY_NEXT AUTOPILOT_LOCAL_BUSY_NEXT_EFFORT AUTOPILOT_LOCAL_BUSY_NEXT_USER_EFFORT
 
-# qualified default below (grok-4.7, codex gpt-6.1-terra, agy gemini-4-hydrogen-low, opencode beam-free, cursor/kimi
+# qualified default below (grok-4.7, codex gpt-6.1-terra, agy the fleet pool default, opencode beam-free, cursor/kimi
 # broker). Every other runner without a default dies "--model is required". Never default to an expensive seat.
 # every other runner without a default die "--model is required". Never default to an expensive seat.
 MODEL=""
@@ -1091,9 +1129,19 @@ KEEP_FLAG_EXPLICIT=0
 BRANCH=""
 PROMPT_FILE=""
 SPARSE_EXCLUDED_JSON="[]"
+SPARSE_SOURCE="none"  # who chose the exclusions: config | inherited | reused_worktree | none
+SPARSE_REASON=""
+CHECKOUT_ESTIMATE_BYTES=""  # empty = not measured
+CHECKOUT_ESTIMATE_UNKNOWN=0
 SPARSE_PROMPT_FILE=""
 SPARSE_NEED_DIRS=()
 SPARSE_ADD_ARGS=()
+sparse_result_fields() { # JSON members shared by the result line and the manifest
+  local reason=null
+  [ -z "${SPARSE_REASON:-}" ] || reason="\"$(_flat_json_escape "$SPARSE_REASON")\""
+  printf '"sparse_source": "%s", "sparse_reason": %s, "checkout_estimate_bytes": %s, "checkout_estimate_unknown": %s' \
+    "${SPARSE_SOURCE:-none}" "$reason" "${CHECKOUT_ESTIMATE_BYTES:-null}" "${CHECKOUT_ESTIMATE_UNKNOWN:-0}"
+}
 FILL_FILE_ARG=""    # --fill-file; wake-brief text with the [fill] block
 CONTINUATION_CHECKPOINT=""
 CONTINUATION_DURABLE=""
@@ -1125,6 +1173,7 @@ EFFORT_EXPLICIT=0
 SIZE_ARG=""
 SIZE_ARG_SUPPLIED=0
 ENDPOINT=""          # optional named endpoint (cc-shim only) → resolve-endpoint.sh
+ENDPOINT_TRANSPORT=""  # the endpoint's transport_security once resolved (loopback / plaintext_private / tls / "")
 ENDPOINT_SUPPLIED=0
 CCSHIM_CONFIG_TMP=""
 CCSHIM_TOKENLESS=0
@@ -1167,6 +1216,9 @@ fi
 . "$SELF_DIR/lib/token-seat.sh"
 # --role-kit: validator wrapper (claude-native only). Sourced hard like account-state.sh.
 . "$SELF_DIR/lib/role-kit.sh"
+# Shared outbound-scan refusal composer (lib/outbound-scan-report.sh): line numbers + rule
+# names for the outbound_secret refusal, one shape shared by all dispatch rails.
+. "$SELF_DIR/lib/outbound-scan-report.sh"
 # Unset TMPDIR defaults to the fast data disk when the host has one (never the small root fs; lib/fast-tmp.sh).
 [ -r "$SELF_DIR/lib/fast-tmp.sh" ] && . "$SELF_DIR/lib/fast-tmp.sh" && autopilot_fast_tmp_default || true
 # A TMPDIR that is set but missing is made before anything below uses it (BL-0336); a failure prints its reason and the run carries on.
@@ -1456,6 +1508,7 @@ SCAFFOLD_TIER_ARG="auto"      # --scaffold-tier auto|T0|T1|T2 (explicit may only
 SCAFFOLD_TIER_EFFECTIVE="off" # recorded in the run manifest
 SCAFFOLD_PROMPT_FILE=""       # tier-envelope temp; init early for trap reap
 KNOWLEDGE_PROMPT_FILE=""      # knowledge-lookup attach temp; init early for trap reap
+KNOWLEDGE_NO_WEB=0            # 1 only when this dispatch actually attached; crosses detach
 KNOWLEDGE_LOOKUP_MANIFEST_JSON=null # knowledge-lookup one-line result; null until the tool ran
 AGY_ENVELOPE=""       # private native JSON stdout; never exposed as agent_log
 CCSHIM_ENVELOPE=""    # private claude -p --output-format json stdout; result text is what reaches LOG
@@ -1568,6 +1621,7 @@ STRICT_POSTCHECK_STATUS=""
 STRICT_POSTCHECK_ERROR=""
 # Tip verification (default on). Arrays exist before detach's declare -p.
 NO_VERIFY_TIP=0
+NO_VERIFY_REASON=""
 RECLAIM=0            # --reclaim: disk-cleanup dispatch; lowers the disk-guard bar to 1 GiB free
 VERIFY_TIMEOUT_DEFAULT=1800
 VERIFY_TIMEOUT="$VERIFY_TIMEOUT_DEFAULT"
@@ -2757,9 +2811,40 @@ no_redirect_relay_start() {
   return 0
 }
 
+# opencode per-run data home. A failed, timed-out or interrupted run first leaves the masked
+# tail of the engine's own log in the dispatch log (lib/opencode-containment.js engine-log).
+oc_plan_drop() { # <keep 0|1>
+  [ -n "${OC_PLAN_DIR:-}" ] || return 0
+  if [ "$1" = 1 ] && [ -n "${LOG:-}" ]; then
+    node "$SELF_DIR/lib/opencode-containment.js" engine-log --root "$OC_PLAN_DIR" >>"$LOG" 2>/dev/null || true
+  fi
+  rm -rf -- "$OC_PLAN_DIR"
+  OC_PLAN_DIR=""
+}
+# A killed or crashed dispatcher runs no trap: lib/opencode-janitor.js waits for EOF on a pipe
+# only this shell writes (a coproc's descriptors never reach child processes) and then stops the
+# engine, keeps its log and removes the directory. Closing the pipe runs it now.
+oc_janitor_start() {
+  local detach=()
+  command -v setsid >/dev/null 2>&1 && detach=(setsid --wait)
+  coproc OC_JANITOR { exec ${detach[@]+"${detach[@]}"} node "$SELF_DIR/lib/opencode-janitor.js" "$OC_PLAN_DIR" "$LOG" >/dev/null 2>&1; }
+  OC_JANITOR_WFD="${OC_JANITOR[1]}" OC_JANITOR_RFD="${OC_JANITOR[0]}" OC_JANITOR_WAIT="$OC_JANITOR_PID"
+}
+oc_janitor_release() {
+  [ -n "${OC_JANITOR_WFD:-}" ] || return 0
+  exec {OC_JANITOR_WFD}>&- || true
+  wait "$OC_JANITOR_WAIT" 2>/dev/null || true
+  exec {OC_JANITOR_RFD}<&- 2>/dev/null || true
+  OC_JANITOR_WFD=""
+}
+
 cleanup() {
   _cleanup_entry_rc=$?
   trap - EXIT
+  # opencode per-run data home: the rail drops it after the run. Still set here = interrupt or
+  # early exit (Fleet-Task 01MABH0WT8971NYHZPV4TY36HK): the janitor stops the engine and drops it.
+  oc_janitor_release
+  oc_plan_drop 1
   # Chain-successor sidecar (Fleet-Task 01MAF5TRCK0CETR6Q0D2DNC9CF): a background
   # local-busy successor that ends before spawning its own detached child still owes the
   # waiter <run>.<stage>.exit — the previous hop deferred it and nobody else is left.
@@ -2934,6 +3019,8 @@ usage() { awk 'NR>1 { if ($0 !~ /^#/) exit; print }' "$0" | sed 's/^# \{0,1\}//'
 . "$SELF_DIR/lib/agy-model-alias.sh"
 # shellcheck source=lib/agy-timeout.sh
 . "$SELF_DIR/lib/agy-timeout.sh"
+# shellcheck source=lib/scope-memory.sh
+. "$SELF_DIR/lib/scope-memory.sh"
 # shellcheck source=lib/runner-fallback-bin.sh
 . "$SELF_DIR/lib/runner-fallback-bin.sh"
 # shellcheck source=lib/codex-no-fast.sh
@@ -3242,6 +3329,52 @@ _fleet_run_nolock() (
 # recorded, plus one restore hint on the original stderr.
 WT_COLLAPSE_KEEP_FILE="deploy/collapse-keep.txt"  # fixed keep-list path; absent from HEAD = empty list
 
+# clean_worktree_artifacts — at closeout, after commit/validate/deliver and BEFORE the
+# collapse step, strip the re-creatable build outputs (target, .target-local,
+# node_modules, __pycache__, .pytest_cache, .next — a closed list, .venv included among the
+# absent by design) from a KEPT dispatch worktree: the tree itself lives until merge, but
+# its build output is never reused and is most of the 9–19 GB/day the sandbox worktrees
+# add. The directory list is closed and every keep-leg (symlink / owner / mountpoint /
+# git-ignored / no tracked file / build marker / process in use) is enforced inside the
+# module. Two run-level gates stand in front of the legs, BOTH of which must pass:
+# the module's own record gate (only the worktree THIS run's manifest names, run_id
+# matched, is cleaned — else every candidate is kept `not_this_run`) and this caller's
+# stand-downs (a --reuse-worktree tree is not ours, a lane-pipe tree is owned end to end by
+# the pipe's closeout). The clean switch is opt-in and read on the spot inside the module
+# at this closeout (never cached): unset or explicitly off, nothing is cleaned and the
+# report says `disabled`. Fail-soft end to end: the result status, the exit code and
+# OUTCOME_* are never touched — only ARTIFACTS_CLEANED_JSON is recorded: one record line
+# (time, run_id, the removed directories, freed bytes, the kept reasons) in the result
+# JSON's existing closeout field, or null on timeout, failure, or a worktree that is
+# removed entirely or not ours. One call per closeout, 60 s cap.
+clean_worktree_artifacts() {
+  ARTIFACTS_CLEANED_JSON="null"
+  # A --reuse-worktree tree is not ours (its owner's build output stays); in lane-pipe
+  # mode the pipe's own closeout owns this tree end to end (same stand-down as collapse).
+  # These stand-downs and the module's run-record gate BOTH have to pass before a clean.
+  [ "${WORKTREE_REUSED:-0}" = "1" ] && return 0
+  [ -n "${LANE_PIPE_CONFIG:-}" ] && return 0
+  local wt="${OUTCOME_WT:-${WT:-}}"
+  # A worktree removed entirely by the closeout has nothing left to clean.
+  [ -n "$wt" ] && [ -d "$wt" ] || return 0
+  # The run record the module's gate checks against: this run's manifest (the START-time
+  # record rewritten after the worktree exists, carrying run_id, worktree and started_epoch).
+  # The gate is ALWAYS on — the module needs BOTH the run id and the record file to match;
+  # a missing run id, a missing/unreadable manifest, or a mismatch keeps everything
+  # (not_this_run). Passing both here is what makes the closeout clean at all.
+  local rec_args=()
+  [ -n "${DISPATCH_RUN_ID:-}" ] && rec_args+=(--run-id "$DISPATCH_RUN_ID")
+  [ -n "${MANIFEST_FILE:-}" ] && [ -f "${MANIFEST_FILE:-}" ] && rec_args+=(--record "$MANIFEST_FILE")
+  local out rc=0
+  out="$(timeout 60 node "$SELF_DIR/lib/worktree-artifacts.js" clean "$wt" ${rec_args[@]+"${rec_args[@]}"} 2>/dev/null)" || rc=$?
+  [ "$rc" -eq 0 ] && [ -n "$out" ] || return 0
+  # The one record line per closeout: time, run_id, which directories were removed, how
+  # many bytes were freed, and why each kept directory was kept.
+  ARTIFACTS_CLEANED_JSON="$(printf '%s' "$out" | RUN_ID="${DISPATCH_RUN_ID:-}" node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{const o=JSON.parse(s);if(o&&typeof o==="object"){const out={at:new Date().toISOString(),run_id:process.env.RUN_ID||null,removed:Array.isArray(o.removed)?o.removed.filter((r)=>r&&typeof r.path==="string").map((r)=>r.path):[],freed_bytes:typeof o.freed_bytes==="number"?o.freed_bytes:0,kept:Array.isArray(o.kept)?o.kept.filter((k)=>k&&typeof k.path==="string").map((k)=>{const e={path:k.path,reason:typeof k.reason==="string"?k.reason:""};if(Array.isArray(k.procs)){e.procs=[];for(const p of k.procs){if(p&&typeof p==="object"){e.procs.push({pid:typeof p.pid==="number"?p.pid:null,comm:typeof p.comm==="string"?p.comm:null})}}}return e;}):[],ms:typeof o.ms==="number"?o.ms:0};process.stdout.write(JSON.stringify(out))}}catch{}})')" || true
+  [ -n "$ARTIFACTS_CLEANED_JSON" ] || ARTIFACTS_CLEANED_JSON="null"
+  return 0
+}
+
 collapse_worktree_after_release() {
   WORKTREE_COLLAPSED=0
   WORKTREE_COLLAPSE_REASON=""
@@ -3478,7 +3611,9 @@ task_fail_line_mode() {
   local status="${1:-}" err="${2:-}"
   case "$status" in
     committed|attached|consumed) printf '%s' skip; return 0 ;;
-    verify_timeout) printf '%s' skip; return 0 ;;
+    # A timeout still comments once (01MADH1YJND6JC30JQXR4DP99G, uncounted: the work landed
+    # and the check was cut short by a slow environment, so it never strikes the ticket).
+    verify_timeout) printf '%s' uncounted; return 0 ;;
     # Preflight refusals (_pf_refuse) stop before any engine runs: not an implementation
     # failure, so no [fail:實作] line and no strike (PM 01M9PG7V95).
     already_merged) printf '%s' skip; return 0 ;;
@@ -3762,7 +3897,26 @@ emit() { # status commit files ins del worktree error
   local retention_lease_json="null"
   [ -n "${2:-}" ] && commit_json="\"$2\""
   [ -n "${6:-}" ] && wt_json="\"$(_flat_json_escape "$6")\""
-  [ -n "${7:-}" ] && err_json="\"$(_flat_json_escape "$7")\""
+  # The result message must agree with what the closeout actually did to the worktree:
+  # dispatch_residue_closeout runs BEFORE every terminal emit, so a "worktree kept" claim on a
+  # tree the closeout removed is a false statement in the same receipt that carries
+  # closeout.worktree.kept=false. Text only — the removal conditions themselves
+  # (scripts/lib/dispatch-residue.js decide/closeout) are not touched here. An unreadable or
+  # absent closeout JSON leaves the text alone: nothing was observed, so nothing is claimed.
+  local _err_text="${7:-}"
+  if [ -n "$_err_text" ] && [ -n "${CLOSEOUT_EMIT_JSON:-}" ] \
+     && [ "$_err_text" != "${_err_text#*worktree kept}" ]; then
+    _err_text="$(CLOSE_ERR="$_err_text" CLOSE_JSON="$CLOSEOUT_EMIT_JSON" node -e '
+      const text = process.env.CLOSE_ERR || "";
+      let c;
+      try { c = JSON.parse(process.env.CLOSE_JSON || ""); } catch { process.stdout.write(text); process.exit(0); }
+      const w = c && c.worktree && typeof c.worktree.kept === "boolean" ? c.worktree : null;
+      if (!w || w.kept !== false) { process.stdout.write(text); process.exit(0); }
+      const reasons = Array.isArray(c.reasons) && c.reasons.length ? c.reasons.join(",") : "unspecified";
+      process.stdout.write(text.split("worktree kept").join("worktree removed at closeout (reasons: " + reasons + ")"));
+    ' 2>/dev/null || printf '%s' "${7:-}")"
+  fi
+  [ -n "$_err_text" ] && err_json="\"$(_flat_json_escape "$_err_text")\""
   [ -n "${OUTCOME_ORPHAN:-}" ] && orphan_json="\"$(_flat_json_escape "$OUTCOME_ORPHAN")\""
   [ -n "${PROVIDER_SESSION_ID:-}" ] \
     && provider_session_json="\"$(_flat_json_escape "$PROVIDER_SESSION_ID")\""
@@ -4027,6 +4181,11 @@ NODE
   local tip_verify_fields=""
   if [ -n "${TIP_VERIFY_RESULT_JSON:-}" ]; then
     tip_verify_fields=", \"tip_verify\": ${TIP_VERIFY_RESULT_JSON}"
+    # The skip reason rides next to the skip scalar, and only there: a run that
+    # re-verified the tip has no tip_verify_reason (01MAKQK7M6B8X0KF897WM3HM6Q).
+    if [ "${NO_VERIFY_TIP:-0}" -eq 1 ] && [ -n "${NO_VERIFY_REASON:-}" ]; then
+      tip_verify_fields="$tip_verify_fields, \"tip_verify_reason\": \"$(json_escape "$NO_VERIFY_REASON")\""
+    fi
   fi
   local broker_fields=""
   if [ -n "${BROKER_RESULT:-}" ] && [ -f "$BROKER_RESULT" ]; then
@@ -4089,6 +4248,12 @@ NODE
   case "${CNATIVE_CRED_SOURCE:-}" in
     env|helper|none) cred_source_fields=", \"credential_source\": \"$CNATIVE_CRED_SOURCE\"" ;;
   esac
+  # Memory-cap outcome (01MAKQK7M6B8X0KF897WM3HM6Q): present only when the
+  # scope's memory.events reported oom_kill > 0 (WORKER_OOM_KILLS set by
+  # run_worker before the scope teardown); empty otherwise, so the JSON gains
+  # no field when no cap applied or the events were unreadable.
+  local memory_fields=""
+  memory_fields="$(scope_memory_json_fields)"
   hetero_log_fallback "$1"
   local _emit_json
   _emit_json="$(printf '{ "status": "%s", "runner": "%s", "model": "%s", "containment": "%s", "contained": %s, "branch": "%s", "base": "%s", "commit": %s, "files_changed": %s, "insertions": %s, "deletions": %s, "worktree": %s, "agent_log": "%s", "error": %s, "dispatcher_called": %s, "model_calls": %s, "mutation_attempts": %s, "gate_attempts": %s, "resources_created": %s, "zero_diff_receipt_digest": %s, "skill_mode_effective": "%s", "skills_injected": %s, "orphan_worktree": %s, "run_id": %s, "usage": %s, "num_turns": %s, "wall_secs": %s, "duplex": %s, "provider_session_id": %s, "provider_session_reused": %s, "worktree_reused": %s, "retention_lease": %s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s }\n' \
@@ -4102,7 +4267,7 @@ NODE
     "$run_id_json" "$usage_json" "$num_turns_json" "$wall_json" "$duplex_json" \
     "$provider_session_json" "$provider_reused_json" "$worktree_reused_json" "$retention_lease_json" \
     "$strict_fields" "$campaign_fields" "$strict_boundary_fields" "$boundary_reject_fields$secret_reject_fields$scope_reject_fields$boundary_warning_fields" "$identity_fields" \
-    "$provider_error_fields" "$timeout_fields" ", \"error_category\": $error_category_json$agent_last_suffix$no_op_kind_suffix" "$unavail_reason_fields" "$effort_fields$role_kit_fields" "$probe_fields" "$sandbox_fields$fell_back_fields" "$tip_verify_fields" "${per_request_tokens_fields}${repo_root_branch_fields}${closeout_fields}${preflight_fields}${cred_source_fields}" "$gate_bins_fields$resume_fields, \"sparse_excluded_dirs\": ${SPARSE_EXCLUDED_JSON:-[]}, \"worktree_collapsed\": ${worktree_collapsed_json}, \"worktree_collapse_reason\": ${worktree_collapse_reason_json}, \"worktree_collapse_dirty_saved\": ${worktree_collapse_dirty_saved_json}")"
+    "$provider_error_fields" "$timeout_fields" ", \"error_category\": $error_category_json$agent_last_suffix$no_op_kind_suffix" "$unavail_reason_fields" "$effort_fields$role_kit_fields" "$probe_fields" "$sandbox_fields$fell_back_fields" "$tip_verify_fields" "${per_request_tokens_fields}${repo_root_branch_fields}${closeout_fields}${preflight_fields}${cred_source_fields}${SCRATCH_SKIP_FIELDS:-}${memory_fields}" "$gate_bins_fields$resume_fields, \"sparse_excluded_dirs\": ${SPARSE_EXCLUDED_JSON:-[]}, $(sparse_result_fields), \"worktree_collapsed\": ${worktree_collapsed_json}, \"worktree_collapse_reason\": ${worktree_collapse_reason_json}, \"worktree_collapse_dirty_saved\": ${worktree_collapse_dirty_saved_json}, \"artifacts_cleaned\": ${ARTIFACTS_CLEANED_JSON:-null}")"
   printf '%s\n' "$_emit_json"
   # Lane end line (plan 2026-12-19 P1): name the sandbox outbox when this dispatch made one, so
   # the main line knows where the worker's readback waits. stderr only; never part of the JSON.
@@ -5981,6 +6146,7 @@ ccshim_exam_seal_setup() {
     --setenv LANG C.UTF-8
     --setenv GIT_CONFIG_GLOBAL /dev/null
     --setenv EXAM_KEY_PROXY_BRIDGE 1
+    --setenv DISABLE_AUTOUPDATER 1
     ${_seal_extra_env[@]+"${_seal_extra_env[@]}"}
     --chdir "$WT" --)
   local _seal_i _seal_src _seal_src_real
@@ -6184,6 +6350,12 @@ sandbox_setup() {
   if [ -n "${TMUX_TMPDIR:-}" ]; then
     SANDBOX_ARGV+=(--tmpfs "$TMUX_TMPDIR")
   fi
+  # Fleet socket covers (parent of FLEET_TMUX, then FLEET_TMUX_TMPDIR/tmux-<uid>).
+  # declare -F: an extracted sandbox_setup (tests) has not sourced the deny lib.
+  # Absent helper or empty saved values add no argv, so the unset case stays identical.
+  if declare -F ap_fleet_tmux_mask_into >/dev/null 2>&1; then
+    ap_fleet_tmux_mask_into SANDBOX_ARGV
+  fi
   if [ "${FLEET_READONLY:-0}" -eq 1 ]; then
     local fleet_bin
     fleet_bin="${AUTOPILOT_FLEET_BIN:-${FLEET_BIN:-fleet}}"
@@ -6215,9 +6387,41 @@ sandbox_setup() {
   if [ "${NONCLAUDE_HOME_DENY_ACTIVE:-0}" -eq 1 ] && [ "${#NONCLAUDE_HOME_DENY_BWRAP_ARGS[@]}" -gt 0 ]; then
     SANDBOX_ARGV+=("${NONCLAUDE_HOME_DENY_BWRAP_ARGS[@]}")
   else
-    [ -d "${HOME:-/nonexistent}/.claude" ] && SANDBOX_ARGV+=(--ro-bind "$SANDBOX_TMP/empty" "$HOME/.claude")
-    [ -f "${HOME:-/nonexistent}/.claude.json" ] && SANDBOX_ARGV+=(--ro-bind /dev/null "$HOME/.claude.json")
+    # Claude-home masks (Fleet-Task 01MAMFMJ6FAQAPX0EK9VZ8AKZS): each mask is added
+    # only when the host path EXISTS after symlink resolution. Under the read-only
+    # root bind bwrap cannot create a missing mount point, and it refuses a symlinked
+    # destination ("Can't bind mount ... No such file or directory", the
+    # agy_bind_target lesson), so a home whose ~/.claude is absent or a symlink used
+    # to abort the whole dispatch at worker start. A missing or dangling-symlink path
+    # gets NO mask (there is nothing readable to hide); a live symlink is masked at
+    # its resolved target, which keeps the mask effective without mounting onto the
+    # link itself. The user's directory is never created and every other mount is
+    # unchanged. Paths are fully resolved so the mount destination is never a symlink.
+    local _ap_mask_src _ap_mask_real
+    for _ap_mask_src in .claude .claude.json; do
+      _ap_mask_real=""
+      if [ -n "${HOME:-}" ]; then
+        _ap_mask_real="$(readlink -m -- "$HOME/$_ap_mask_src" 2>/dev/null || true)"
+        # -d / -f on the RESOLVED path: a dangling link or an absent path skips its
+        # mask; a directory (resp. file) target masks exactly as before.
+        case "$_ap_mask_src" in
+          .claude)      [ -n "$_ap_mask_real" ] && [ -d "$_ap_mask_real" ] || _ap_mask_real="" ;;
+          .claude.json) [ -n "$_ap_mask_real" ] && [ -f "$_ap_mask_real" ] || _ap_mask_real="" ;;
+        esac
+      fi
+      case "$_ap_mask_src" in
+        .claude)      [ -n "$_ap_mask_real" ] && SANDBOX_ARGV+=(--ro-bind "$SANDBOX_TMP/empty" "$_ap_mask_real") ;;
+        .claude.json) [ -n "$_ap_mask_real" ] && SANDBOX_ARGV+=(--ro-bind /dev/null "$_ap_mask_real") ;;
+      esac
+    done
   fi
+  # Old whole-root mask list (kept, not deleted — Fleet-Task 01MAEA6AGY0KW7Y5V3JM6HWT3K).
+  # Since the remote cc-shim route with --sandbox bwrap moved to the sealed exam
+  # sandbox, exactly TWO seats still reach this mask list:
+  #   1. a --fleet-readonly dispatch (the exam root provides no fleet read-only broker);
+  #   2. the local-busy cloud-fallback re-dispatch (AUTOPILOT_HETERO_FELL_BACK=1).
+  # Every other sandboxed dispatch is sealed (ccshim_exam_seal_setup) and never
+  # binds the whole root, so these masks are its only remaining users.
   # sandbox-hide-creds
   # Hide endpoint credential dir (endpoints.env location), user ~/.ssh, and lane token dir
   # (AUTOPILOT_GATEWAY_TOKEN_DIR) from the sandboxed worker without reading any secret file.
@@ -6338,6 +6542,9 @@ sandbox_setup() {
   # sandbox_setup is only reached with them unset, but the deny-prefix path (and any future
   # env carrier) must not resurrect TMUX / TMUX_PANE / TMUX_TMPDIR inside the sandbox.
   SANDBOX_ARGV+=(--unsetenv TMUX --unsetenv TMUX_PANE --unsetenv TMUX_TMPDIR)
+  if declare -F ap_fleet_tmux_unsetenv_into >/dev/null 2>&1; then
+    ap_fleet_tmux_unsetenv_into SANDBOX_ARGV
+  fi
   # depth0-H (a): the PATH the sandboxed worker actually runs with. The effective PATH is
   # the FLEET_READONLY broker bin (when present) over the inherited PATH; it is INSTALLED
   # into the sandbox with --setenv PATH so the worker and sandbox_gate_bins_json (in emit)
@@ -7371,11 +7578,14 @@ die_resource_budget() {
 # (or the raw file, when that runner reads it unchanged). A hit refuses before spawn.
 # PROMPT_SHA256_SEALED is what write_manifest records, including the later finalize.
 seal_runner_prompt_bytes() {
-  local file="$1" cats="" rc=0 _psha=""
-  [ -n "$file" ] && [ -f "$file" ] || die_precondition "outbound_secret: unreadable"
-  cats="$(node "$SELF_DIR/lib/outbound-secret-scan.js" --categories "$file")"; rc=$?
+  local file="$1" rc=0 _psha=""
+  [ -n "$file" ] && [ -f "$file" ] || die_precondition "outbound_secret：unreadable"
+  # ${_HF_FLAGS:-}: the detached child gets the parent's decision via the state file; empty there
+  # would mean no host-fact scan, which is why the variable is carried explicitly below.
+  outbound_scan_report "$SELF_DIR/lib/outbound-secret-scan.js" "$file" "任務書" "${_HF_FLAGS:-}"; rc=$?
   if [ "$rc" -ne 0 ]; then
-    die_precondition "outbound_secret: ${cats:-unreadable}"
+    printf 'dispatch-hetero: %s\n' "$OUTBOUND_SCAN_REPORT" >&2
+    die_precondition "$OUTBOUND_SCAN_REPORT"
   fi
   _psha="$(sha256sum -- "$file" 2>/dev/null | awk 'NR==1 { print $1 }')"
   [[ "$_psha" =~ ^[0-9a-f]{64}$ ]] || die_precondition "outbound_secret: prompt digest failed"
@@ -7566,6 +7776,13 @@ write_manifest() {
     printf '%s\n' "$tip_verify_source_json" | grep -Eq '^(null|"flag"|"brief"|"repo_config")$' || tip_verify_source_json="null"
     printf '%s\n' "$tip_verify_baseline_json" | grep -Eq '^(null|\[.*\])$' || tip_verify_baseline_json="null"
   fi
+  # The --no-verify-tip skip reason, verbatim (json_escape keeps quotes,
+  # backslashes and newlines valid JSON). The field is omitted entirely on
+  # every run that does not skip (01MAKQK7M6B8X0KF897WM3HM6Q).
+  local tip_verify_reason_field=""
+  if [ "${NO_VERIFY_TIP:-0}" -eq 1 ] && [ -n "${NO_VERIFY_REASON:-}" ]; then
+    tip_verify_reason_field=", \"tip_verify_reason\": \"$(json_escape "$NO_VERIFY_REASON")\""
+  fi
   # sha256 of the bytes this runner actually reads (banner + prompt when the runner
   # gets a banner). Sealed just before spawn. Before that, the scanned PROMPT_FILE.
   # Absent file stays JSON null. The digest is hex, so it needs no further escaping.
@@ -7580,17 +7797,17 @@ write_manifest() {
     fi
   fi
   {
-    printf '{ "schema": 1, "run_id": "%s", "role": "implementer", "runner": "%s", "model": "%s", "branch": "%s", "base": "%s", "base_sha": "%s", "base_input": "%s", "worktree": "%s", "lock_path": "%s", "log_path": "%s", "log_format": "%s", "duplex": %s, "aux_log": null, "pid": %s, "scope_unit": %s, "containment_planned": "%s", "started_at": "%s", "started_epoch": %s, "prompt_file": "%s", "prompt_sha256": %s, "lane": %s, "seat": %s, "seat_source": %s, "scaffold_tier": "%s", "ledger": %s, "stage": %s, "ended_at": %s, "ended_epoch": %s, "final_status": %s, "usage": %s, "tip_verify": %s, "tip_verify_source": %s, "tip_verify_baseline": %s, "parent_run_id": %s, "root_run_id": %s, "depth": %s, "timeout_seconds": %s, "timeout_source": "%s", "timeout_enforced": %s%s%s%s%s%s, %s, "session_id": %s, "child_session_id": %s, "fleet_readonly": %s, "target_precommit": %s%s }\n' \
+    printf '{ "schema": 1, "run_id": "%s", "role": "implementer", "runner": "%s", "model": "%s", "branch": "%s", "base": "%s", "base_sha": "%s", "base_input": "%s", "worktree": "%s", "lock_path": "%s", "log_path": "%s", "log_format": "%s", "duplex": %s, "aux_log": null, "pid": %s, "scope_unit": %s, "containment_planned": "%s", "started_at": "%s", "started_epoch": %s, "prompt_file": "%s", "prompt_sha256": %s, "lane": %s, "seat": %s, "seat_source": %s, "scaffold_tier": "%s", "ledger": %s, "stage": %s, "ended_at": %s, "ended_epoch": %s, "final_status": %s, "usage": %s, "tip_verify": %s, "tip_verify_source": %s, "tip_verify_baseline": %s, "parent_run_id": %s, "root_run_id": %s, "depth": %s, "timeout_seconds": %s, "timeout_source": "%s", "timeout_enforced": %s%s%s%s%s%s%s, %s, "session_id": %s, "child_session_id": %s, "fleet_readonly": %s, "target_precommit": %s%s }\n' \
       "$(_flat_json_escape "$DISPATCH_RUN_ID")" "$runner" "$(_flat_json_escape "$MODEL")" "$(_flat_json_escape "$BRANCH")" "$(_flat_json_escape "$BASE")" \
       "${BASE_SHA:-}" "$(_flat_json_escape "$BASE_INPUT")" "$(_flat_json_escape "${WT:-}")" "$(_flat_json_escape "${WT:-}/.autopilot-worktree.lock")" "$(_flat_json_escape "${LOG:-}")" \
       "$log_format" "$duplex_json" "$pid_json" "$scope_json" "${MANIFEST_CONTAINMENT:-plain}" \
       "$DISPATCH_STARTED_AT" "${DISPATCH_STARTED_EPOCH:-null}" "$(_flat_json_escape "${PROMPT_FILE:-}")" "$prompt_sha_json" "${DISPATCH_LANE_JSON:-null}" "${DISPATCH_SEAT_JSON:-null}" "${DISPATCH_SEAT_SOURCE:-null}" "${SCAFFOLD_TIER_EFFECTIVE:-off}" \
       "$ledger_json" "$stage_json" "$ended_json" "$endep_json" "$final_json" "$usage_manifest_json" "$tip_verify_json" "$tip_verify_source_json" "$tip_verify_baseline_json" "$parent_json" "$root_json" "$depth_json" \
-      "$mf_timeout_secs" "$(_flat_json_escape "$mf_timeout_source")" "$mf_timeout_enforced" "$strict_manifest_fields" "$strike_suppressed_fields" "$capability_suppressed_fields" "$effort_manifest_fields$role_kit_manifest_fields" "$campaign_scope_fields" "$REPO_IDENTITY_FIELDS$(declare -F dispatch_attr_fields >/dev/null 2>&1 && dispatch_attr_fields "${PROMPT_FILE:-}" "$runner" "${ENDPOINT:-}" "${MANIFEST_FINAL_STATUS:+${OUTCOME_COMMIT:-}}" "${DISPATCH_BRIEF_HEADER_JSON:-null}" "${DISPATCH_SIZE_VALUE:-}")" \
+      "$mf_timeout_secs" "$(_flat_json_escape "$mf_timeout_source")" "$mf_timeout_enforced" "$tip_verify_reason_field" "$strict_manifest_fields" "$strike_suppressed_fields" "$capability_suppressed_fields" "$effort_manifest_fields$role_kit_manifest_fields" "$campaign_scope_fields" "$REPO_IDENTITY_FIELDS$(declare -F dispatch_attr_fields >/dev/null 2>&1 && dispatch_attr_fields "${PROMPT_FILE:-}" "$runner" "${ENDPOINT:-}" "${MANIFEST_FINAL_STATUS:+${OUTCOME_COMMIT:-}}" "${DISPATCH_BRIEF_HEADER_JSON:-null}" "${DISPATCH_SIZE_VALUE:-}")" \
       "$(declare -F manifest_session_id_json >/dev/null 2>&1 && manifest_session_id_json || printf null)" \
       "$(declare -F manifest_child_session_json >/dev/null 2>&1 && manifest_child_session_json || printf null), \"local_fallback\": ${LOCAL_FALLBACK_JSON:-null}, \"local_slots\": ${LOCAL_SLOTS_JSON:-null}, \"local_lease\": $(local_lease_json), \"shed\": ${SHED_ROUTE_MANIFEST_JSON:-null}, \"knowledge_lookup\": ${KNOWLEDGE_LOOKUP_MANIFEST_JSON:-null}" \
       "$([ "${FLEET_READONLY:-0}" -eq 1 ] 2>/dev/null && printf true || printf false)" \
-      "$(target_precommit_json)" "$scratch_manifest_field, \"sparse_excluded_dirs\": ${SPARSE_EXCLUDED_JSON:-[]}, \"worktree_collapsed\": $([ "${WORKTREE_COLLAPSED:-0}" = "1" ] && printf true || printf false), \"worktree_collapse_reason\": ${WORKTREE_COLLAPSE_MANIFEST_JSON:-null}, \"worktree_collapse_dirty_saved\": ${WORKTREE_COLLAPSE_DIRTY_SAVED_JSON:-null}" > "$tmp"
+      "$(target_precommit_json)" "$scratch_manifest_field, \"sparse_excluded_dirs\": ${SPARSE_EXCLUDED_JSON:-[]}, $(sparse_result_fields), \"worktree_collapsed\": $([ "${WORKTREE_COLLAPSED:-0}" = "1" ] && printf true || printf false), \"worktree_collapse_reason\": ${WORKTREE_COLLAPSE_MANIFEST_JSON:-null}, \"worktree_collapse_dirty_saved\": ${WORKTREE_COLLAPSE_DIRTY_SAVED_JSON:-null}" > "$tmp"
   } 2>/dev/null || { rm -f "$tmp" 2>/dev/null; return 0; }
   if [ -n "${ENGINE_PREFLIGHT_JSON:-}" ]; then
     node -e 'const fs=require("fs"),f=process.argv[1],v=JSON.parse(process.argv[2]);const j=JSON.parse(fs.readFileSync(f,"utf8"));j.engine_preflight=v;fs.writeFileSync(f,JSON.stringify(j)+"\n")' "$tmp" "$ENGINE_PREFLIGHT_JSON" 2>/dev/null || { rm -f "$tmp" 2>/dev/null; return 0; }
@@ -7779,6 +7996,9 @@ while [ $# -gt 0 ]; do
       [ $# -ge 2 ] && [[ "${2:-}" =~ ^[1-9][0-9]*$ ]] || die_precondition "--verify-timeout requires a positive integer number of seconds"
       VERIFY_TIMEOUT="$2"; shift 2 ;;
     --no-verify-tip) NO_VERIFY_TIP=1; shift ;;
+    --no-verify-reason)
+      [ $# -ge 2 ] && [ -n "${2:-}" ] || die_precondition "--no-verify-reason requires a non-empty reason text"
+      NO_VERIFY_REASON="$2"; shift 2 ;;
     --gate-host)
       [ $# -ge 2 ] && [ -n "${2:-}" ] && [[ "${2:-}" != -* ]] \
         || die_precondition "--gate-host requires a non-empty ns/courier/member seat address"
@@ -8078,6 +8298,15 @@ fi
 if [ "$NO_VERIFY_TIP" -eq 1 ] && [ "${#VERIFY_CMDS[@]}" -gt 0 ]; then
   die_precondition "--no-verify-tip cannot be combined with --verify-cmd"
 fi
+# A skip without a stated why refuses before any worktree build or engine spawn:
+# an unexplained --no-verify-tip is exactly the dispatch that must re-run tip verify.
+if [ "$NO_VERIFY_TIP" -eq 1 ]; then
+  if [ -z "$(printf '%s' "${NO_VERIFY_REASON:-}" | tr -d '[:space:]')" ]; then
+    die_precondition "--no-verify-tip requires --no-verify-reason <text>: state why this dispatch scores its own output and the tip is not re-verified"
+  fi
+elif [ -n "${NO_VERIFY_REASON:-}" ]; then
+  die_precondition "--no-verify-reason requires --no-verify-tip: it only records a skip reason and has no effect when tip verification runs"
+fi
 
 # Test double without an isolated store (2026-10-19). A --*-bin whose realpath is
 # not the PATH default, with neither ENGINE_CAPABILITY_DIR nor ENGINE_CAPABILITY_FILE
@@ -8244,15 +8473,44 @@ export AUTOPILOT_DISPATCH_DEPTH="$(( LINEAGE_DEPTH + 1 ))"
 # no escape hatch, retreat is the revert. --fleet-readonly is refused too: the
 # exam root provides no fleet read-only broker. Fail closed everywhere; the
 # dispatch never downgrades to the old mask.
+#
+# Remote arm (Fleet-Task 01MAEA6AGY0KW7Y5V3JM6HWT3K): a cc-shim route whose FINAL
+# endpoint is NOT listed (a remote endpoint) and whose CALLER passed --sandbox bwrap
+# runs the SAME sealed sandbox through the SAME ccshim_exam_seal_setup — real
+# endpoint key only in the host proxy, fake key inside — instead of the old
+# whole-root mask. Only that caller is touched: a remote dispatch without
+# --sandbox bwrap keeps its behaviour exactly. Two seats stay on the old mask on
+# purpose: --fleet-readonly (the exam root has no fleet read-only broker) and the
+# local-busy cloud-fallback re-dispatch (AUTOPILOT_HETERO_FELL_BACK=1) — both
+# checked only after the unreadable-list refusal below. An explicit
+# --sandbox-root host on a remote endpoint with --sandbox bwrap is refused, never
+# remapped to the old mask, and an unreadable endpoint list (rc 2) refuses too.
 _local_sealed_root_default() {
   [ "${IS_CCSHIM:-0}" -eq 1 ] || return 0
   [ -n "${ENDPOINT:-}" ] || return 0
   local listed_rc=0
   local_sandbox_endpoint_listed "$ENDPOINT" || listed_rc=$?
-  # rc 1 = remote endpoint (or an unlisted one): keep the caller's root (old mask
-  # path). rc 2 = registry unreadable: leave everything alone here, the
-  # local-implementer gate below refuses.
-  [ "$listed_rc" -eq 0 ] || return 0
+  if [ "$listed_rc" -ne 0 ]; then
+    # rc 1 = remote (unlisted) endpoint, rc 2 = registry unreadable. Only a caller
+    # who brought --sandbox bwrap is in scope; everything else is byte-identical.
+    [ "${SANDBOX:-off}" = "bwrap" ] || return 0
+    [ "${SANDBOX_SUPPLIED:-0}" -eq 1 ] || return 0
+    if [ "$listed_rc" -ne 1 ]; then
+      die_precondition "端點清單讀不到（scripts/lib/local-sandbox-endpoints.json）：無法判斷 ${ENDPOINT} 是本機還是遠端，帶 --sandbox bwrap 的派工不退回舊遮罩"
+    fi
+    if [ "${FLEET_READONLY:-0}" -eq 1 ]; then return 0; fi
+    if [ "${AUTOPILOT_HETERO_FELL_BACK:-}" = "1" ]; then return 0; fi
+    if [ "${SANDBOX_ROOT_SUPPLIED:-0}" -eq 1 ] && [ "$SANDBOX_ROOT" = "host" ]; then
+      die_precondition "遠端端點 ${ENDPOINT} 帶 --sandbox bwrap 只走密封沙箱：省略 --sandbox-root（不退回舊遮罩）"
+    fi
+    # An explicit --sandbox-root exam keeps its own arm below; only the
+    # not-supplied default flips to exam here.
+    if [ "${SANDBOX_ROOT_SUPPLIED:-0}" -eq 0 ]; then
+      echo "dispatch-hetero: remote endpoint ${ENDPOINT} with --sandbox bwrap runs the sealed exam sandbox (--sandbox-root exam)" >&2
+      SANDBOX_ROOT="exam"
+    fi
+    return 0
+  fi
   if [ "${FLEET_READONLY:-0}" -eq 1 ]; then
     die_precondition "本機端點 ${ENDPOINT} 不支援 --fleet-readonly：考試根不提供 fleet 唯讀代理（exam root has no fleet-readonly broker）"
   fi
@@ -8848,12 +9106,16 @@ NODE
   SPARSE_EXCLUDED_JSON="$_sparse_parse"
   if [ "$SCRATCH" -eq 1 ]; then SPARSE_EXCLUDED_JSON='[]'; fi
 fi
-if [ "$SPARSE_EXCLUDED_JSON" != '[]' ]; then
+_sparse_announce() { # the worktree starts without SPARSE_EXCLUDED_JSON; tell the worker so
   [ -n "$REUSE_WORKTREE" ] || SPARSE_ADD_ARGS=(--no-checkout)
   SPARSE_PROMPT_FILE="$(mktemp -t dispatch-hetero-sparse-prompt-XXXXXX)" || die_precondition "cannot create sparse prompt"
   cat -- "$PROMPT_FILE" > "$SPARSE_PROMPT_FILE"
   printf '\nDirectories not checked out (not deleted): %s\n' "$SPARSE_EXCLUDED_JSON" >> "$SPARSE_PROMPT_FILE"
   PROMPT_FILE="$SPARSE_PROMPT_FILE"
+}
+if [ "$SPARSE_EXCLUDED_JSON" != '[]' ]; then
+  if [ -n "$REUSE_WORKTREE" ]; then SPARSE_SOURCE="reused_worktree"; else SPARSE_SOURCE="config"; fi
+  _sparse_announce
 fi
 [ "$SCRATCH" -eq 0 ] || [ -z "$REUSE_WORKTREE" ] || die_precondition "--scratch cannot be combined with --reuse-worktree"
 # --- ticket resolution: ONE implementation for every consumer (the per-ticket lock below, the
@@ -10498,13 +10760,16 @@ if [ "${IS_OPENCODE:-0}" -eq 1 ]; then
     MODEL_IS_DEFAULT=0
   fi
 fi
-# agy implementer default (2026-11-19 implementer exam, scorecard event 37, 24/24 at low): a --runner agy call
-# without --model is gemini-4-hydrogen-low at low. The old carbon default is gone (expensive seat); agy is never
-# the unpinned (no --runner) default, that order is grok-4.7 low first. Explicit --model/--effort win.
+# agy implementer default (Fleet-Task 01MAPY2SXRVQSA1C3FJ4W1CZZQ): a --runner agy call
+# without --model takes the fleet model pool's runnerDefaults.agy.implementer (builtin
+# gemini-helium-low; the feed may name another live id) — the old hardcoded hydrogen seat is
+# gone (expensive seat, fleet-renamed). agy is never the unpinned (no --runner) default, that
+# order is grok-4.7 low first. Explicit --model/--effort win (explicit models are renamed
+# below, never defaulted).
 if [ "${RUNNER_RESOLVED:-0}" -eq 1 ] \
   && [ "${IS_CODEX:-0}${IS_GROK:-0}${IS_CCSHIM:-0}${IS_PI:-0}${IS_CURSOR:-0}${IS_OPENCODE:-0}${IS_KIMI:-0}${IS_QODER:-0}${IS_CNATIVE:-0}" = "000000000" ]; then
   if [ "$MODEL_IS_DEFAULT" -eq 1 ]; then
-    MODEL="gemini-4-hydrogen-low"
+    MODEL="$(agy_default_model implementer)"
     MODEL_IS_DEFAULT=0
     [ "$EFFORT_EXPLICIT" -eq 1 ] || EFFORT="$(runner_default_effort agy "$MODEL" 1 "$EFFORT")"
   fi
@@ -10714,6 +10979,17 @@ fi
 
 if [ "$IS_CODEX" -eq 0 ] && [ "$IS_GROK" -eq 0 ] && [ "$IS_CCSHIM" -eq 0 ] \
    && [ "$IS_PI" -eq 0 ] && [ "$IS_CURSOR" -eq 0 ] && [ "$IS_OPENCODE" -eq 0 ] && [ "$IS_KIMI" -eq 0 ] && [ "$IS_QODER" -eq 0 ] && [ "$IS_CNATIVE" -eq 0 ]; then
+  # Fleet-Task 01MAPY2SXRVQSA1C3FJ4W1CZZQ: the fleet model pool renames a configured agy
+  # seat (carbon/argon/hydrogen/flash -> live id) BEFORE it is used — so before the alias
+  # resolution below and before the first usage record (the ledger row carries the renamed
+  # name). Effort is recomputed from the renamed id (the id encodes the tier) unless the
+  # caller pinned --effort. Exam and qualification paths may name old models deliberately:
+  # --exam, the formal exam program (--sandbox-root exam), or AUTOPILOT_AGY_POOL_RENAME=off
+  # (qualification-sweep probes) never rename.
+  if [ "${EXAM:-0}" != "1" ] && [ "${SANDBOX_ROOT_EXAM_EXPLICIT:-0}" != "1" ] && [ "${AUTOPILOT_AGY_POOL_RENAME:-}" != "off" ]; then
+    MODEL="$(agy_rename_model "$MODEL")"
+    [ "$EFFORT_EXPLICIT" -eq 1 ] || EFFORT="$(agy_effort_for_model "$MODEL" "$EFFORT")"
+  fi
   # `|| die` in the PARENT: agy_resolve_model_alias deliberately never dies inside `$( )`,
   # where die_precondition's JSON would be captured into MODEL instead of exiting.
   MODEL="$(agy_resolve_model_alias "$MODEL" "$AGY_BIN" "$EFFORT")" \
@@ -10824,6 +11100,9 @@ if [ -n "$ENDPOINT" ]; then
   BENCH_EP_URL="$_ep_url"
   _ep_tokenv="$(printf '%s' "$_ep_json" | sed -n 's/.*"token_env":"\([^"]*\)".*/\1/p')"
   _ep_source="$(printf '%s' "$_ep_json" | sed -n 's/.*"source":"\([^"]*\)".*/\1/p')"
+  # Kept as ENDPOINT_TRANSPORT (not unset below): the outbound scan's --host-facts decision
+  # reads it — a loopback / plaintext-private (private-range) endpoint is local, no host-fact scan.
+  ENDPOINT_TRANSPORT="$(printf '%s' "$_ep_json" | sed -n 's/.*"transport_security":"\([^"]*\)".*/\1/p')"
   # fail closed if extraction yielded nothing — never silently fall through to ambient env (R6)
   { [ -n "$_ep_url" ] && [ -n "$_ep_tokenv" ]; } || die_precondition "--endpoint '$ENDPOINT' resolved an empty base_url/token_env"
   _ep_no_token=0
@@ -11306,6 +11585,12 @@ cnative_bwrap_setup() {
   if [ -n "${_AP_HOST_TMUX_TMPDIR:-}" ] && [ -d "${_AP_HOST_TMUX_TMPDIR}/tmux-$(id -u)" ]; then
     tmux_args+=(--tmpfs "${_AP_HOST_TMUX_TMPDIR}/tmux-$(id -u)")
   fi
+  if declare -F ap_fleet_tmux_mask_into >/dev/null 2>&1; then
+    ap_fleet_tmux_mask_into tmux_args
+  fi
+  if declare -F ap_fleet_tmux_unsetenv_into >/dev/null 2>&1; then
+    ap_fleet_tmux_unsetenv_into tmux_args
+  fi
   CNATIVE_BWRAP_ARGV=(
     "$bwrap_bin"
     --die-with-parent
@@ -11762,7 +12047,11 @@ tip_verify_no_source() {
 }
 
 tip_verify_refuse() {
-  die_precondition "no tip-verify command: pass --verify-cmd, or put acceptance commands in a fenced block under ## Acceptance, or set a fenced or whole-line command under ## Test Command in .claude/quality-gate-config.md, or pass --no-verify-tip"
+  die_precondition "no tip-verify command: pass --verify-cmd, or put acceptance commands in a fenced block under ## Acceptance, or set a fenced or whole-line command under ## Test Command in .claude/quality-gate-config.md. Paste into the brief, replacing <path/to/the/test/you/changed> with the test your change actually runs:
+## Acceptance
+\`\`\`bash
+bash <path/to/the/test/you/changed>
+\`\`\`"
 }
 
 # resolve_tip_verify_commands — pick the command list before the worker starts.
@@ -14737,6 +15026,33 @@ if [ "$_detach_preclaim" -eq 1 ] \
 fi
 unset _detach_preclaim _preclaim _preclaim_err _preclaim_diag
 
+# What the new worktree leaves out when the repo configured nothing, and how many bytes the
+# checkout will write (lib/sparse-inherit.js; Fleet-Task 01MAKH3E6S3Z1SYHRTVNGGT229). Runs here
+# because it needs the final base commit and must still precede the prompt assembly and the disk
+# guard. A sparse source with a large left-out part is followed through the same path as
+# sparse_exclude_dirs; anything smaller or unreadable keeps the full checkout below. The exam
+# rail pins its prompt bytes, so nothing is inherited there. A helper failure costs only the
+# estimate and the inheritance.
+if [ -z "$REUSE_WORKTREE" ] && [ "$SCRATCH" -ne 1 ]; then
+  _sp_args=(--cwd . --base "${REUSE_BRANCH_PRE_TIP:-$BASE_SHA}" --brief "$PROMPT_FILE" --config "$_sparse_config_file" --excluded "$SPARSE_EXCLUDED_JSON")
+  [ "${#SPARSE_NEED_DIRS[@]}" -eq 0 ] || _sp_args+=(--need "$_sparse_need_json")
+  if [ "$_sparse_configured" -eq 1 ] || [ -n "${_exam_expected_prompt_sha:-}" ]; then _sp_args+=(--no-inherit); fi
+  _sp_out="$(node "$SELF_DIR/lib/sparse-inherit.js" plan "${_sp_args[@]}")" || _sp_out=""
+  if [ -n "$_sp_out" ]; then
+    { IFS= read -r _sp_dirs; IFS= read -r _sp_source; IFS= read -r SPARSE_REASON
+      IFS= read -r CHECKOUT_ESTIMATE_BYTES; IFS= read -r CHECKOUT_ESTIMATE_UNKNOWN; } <<< "$_sp_out"
+    if [ "$_sp_source" = inherited ]; then
+      SPARSE_EXCLUDED_JSON="$_sp_dirs"
+      SPARSE_SOURCE=inherited
+      _sparse_announce
+    fi
+  else
+    SPARSE_REASON="helper_failed"
+  fi
+  [ "$_sparse_configured" -eq 0 ] || SPARSE_REASON="configured"
+  unset _sp_args _sp_out _sp_dirs _sp_source
+fi
+
 # Resolve effective skill mode and build prompt-pack if requested
 if [[ "$SKILL_MODE" != "off" ]]; then
   EFFECTIVE_SKILL_MODE="$SKILL_MODE"
@@ -14919,51 +15235,103 @@ fi
 # to the brief here: AFTER the scaffold envelope and BEFORE the outbound scans below,
 # so the attached text is scanned with everything else the engine reads. Best effort by
 # contract — any non-"attached" result leaves PROMPT_FILE untouched and dispatches as before.
-if [ "$EXAM" -ne 1 ] && [ "${SCRATCH:-0}" -ne 1 ] && [ "${FLEET_READONLY:-0}" -ne 1 ] \
-  && [ -z "$CAMPAIGN_PROMPT_FILE" ] && [ -n "$REPO_ROOT" ] && [ -n "${PROMPT_FILE:-}" ]; then
+# Every skip path leaves a record — {"result":"skipped","reason":"<code>","bytes":0,"ms":0},
+# code exam|scratch|fleet_readonly|campaign|no_repo|no_brief (the lib adds lookup_failed) —
+# so the manifest's knowledge_lookup is never null once this section has run.
+_kl_reason=""
+if [ "$EXAM" -eq 1 ]; then _kl_reason="exam"
+elif [ "${SCRATCH:-0}" -eq 1 ]; then _kl_reason="scratch"
+elif [ "${FLEET_READONLY:-0}" -eq 1 ]; then _kl_reason="fleet_readonly"
+elif [ -n "$CAMPAIGN_PROMPT_FILE" ]; then _kl_reason="campaign"
+elif [ -z "${PROMPT_FILE:-}" ]; then _kl_reason="no_brief"
+fi
+if [ -z "$_kl_reason" ]; then
+  # The lookup's repo is --repo-root when given. Without it the rail never cd'd, so cwd
+  # is still the caller's working directory and its checkout is the repo. The resolution
+  # lives only in this local: REPO_ROOT itself stays empty — the worktree, containment
+  # and identity gates all key on that emptiness.
+  _kl_repo="$REPO_ROOT"
+  if [ -z "$_kl_repo" ]; then
+    _kl_repo="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+  fi
+  if [ -z "$_kl_repo" ]; then
+    _kl_reason="no_repo"
+  else
+  # knowledge_engine_allowed — the engine allowlist the attachment needs: one rule, one
+  # copy. The shared text lives in lib/knowledge-attach.sh (the rails that attach — this
+  # one, and dispatch-author.sh in its follow-up ticket — call the lib's); the definition
+  # kept here is byte-identical to the lib's, because
+  # hooks/tests/knowledge-attach-dispatch.test.sh extracts and exercises the rule text from
+  # this file directly. The source below activates the lib's copy; the call passes this
+  # rail's own runner state as the five arguments.
   knowledge_engine_allowed() {
-    [ "${LOCAL_RUNNER:-0}" = 1 ] && return 0
-    [ "$RUNNER" = cc-shim ] && [ "${CCSHIM_LOCAL_LANE:-0}" = 1 ] && return 0
-    case "$RUNNER" in codex|grok|claude-native) ;; *) return 1 ;; esac
+    # <runner> <local-runner> <cc-shim-local> <endpoint> <model>: the caller passes its
+    # own runner state (its LOCAL_RUNNER / RUNNER / CCSHIM_LOCAL_LANE / ENDPOINT / MODEL);
+    # an absent argument falls back to the caller's own variable of the same name, so a
+    # zero-argument call from the caller's shell state judges the same. SELF_DIR resolves
+    # to the caller's scripts dir when the caller carries one, else to this rule's own
+    # scripts dir (_KL_SELF_DIR in the lib copy).
+    local RUNNER="${1:-${RUNNER-}}" LOCAL_RUNNER="${2:-${LOCAL_RUNNER-}}" CCSHIM_LOCAL_LANE="${3:-${CCSHIM_LOCAL_LANE-}}" ENDPOINT="${4:-${ENDPOINT-}}" MODEL="${5:-${MODEL-}}"
+    local SELF_DIR="${SELF_DIR:-$_KL_SELF_DIR}"
+    # local_sandbox_endpoint_listed is loaded by the caller (scripts/lib/local-sandbox-endpoint.sh);
+    # absent here, the local seat cannot be judged listed — refuse the attachment, do not error.
+    declare -F local_sandbox_endpoint_listed >/dev/null 2>&1 || return 1
+    # Local seats attach only when the endpoint is non-empty and listed.
+    # local_sandbox_endpoint_listed: 0 listed, 1 not listed, 2 registry unreadable.
+    # Both 1 and 2 refuse the attachment (engine_not_allowed); the dispatch continues.
+    if [ "${LOCAL_RUNNER:-0}" = 1 ] || { [ "$RUNNER" = cc-shim ] && [ "${CCSHIM_LOCAL_LANE:-0}" = 1 ]; }; then
+      [ -n "${ENDPOINT:-}" ] || return 1
+      local _ke_listed=0
+      local_sandbox_endpoint_listed "$ENDPOINT" || _ke_listed=$?
+      [ "$_ke_listed" -eq 0 ] || return 1
+      # Same rule for every listed local endpoint, including llmgw: the model
+      # name must be non-empty and belong to this endpoint, with no warning.
+      # A mismatch or an unreadable roster skips the attachment only.
+      [ -n "${MODEL:-}" ] || return 1
+      local _ke_model_rc=0 _ke_model_out=""
+      _ke_model_out="$(node "$SELF_DIR/lib/local-model-names.js" check "$ENDPOINT" "$MODEL" 2>&1)" || _ke_model_rc=$?
+      [ "$_ke_model_rc" -eq 0 ] || return 1
+      case "$_ke_model_out" in *warning*) return 1 ;; esac
+      return 0
+    fi
+    # grok stays off this list: its CLI cannot record the request it actually
+    # sends, so an attachment cannot be shown to have web search disabled.
+    case "$RUNNER" in codex|claude-native) ;; *) return 1 ;; esac
     case "$(printf '%s' "$MODEL" | tr '[:upper:]' '[:lower:]')" in
       *kimi*|*minimax*|*glm*|*deepseek*|*qwen*) return 1 ;;
     esac
     return 0
   }
+  # shellcheck source=/dev/null
+  . "$SELF_DIR/lib/knowledge-attach.sh"
+  _kl_engine_allowed=0
+  knowledge_engine_allowed "$RUNNER" "${LOCAL_RUNNER:-0}" "${CCSHIM_LOCAL_LANE:-0}" "${ENDPOINT:-}" "${MODEL:-}" && _kl_engine_allowed=1
+  # The temp is registered for the trap reap before the attach window (same as before
+  # the split): a signal mid-attach must not leave a prompt temp behind.
   KNOWLEDGE_PROMPT_FILE="$(mktemp -t 'dispatch-hetero-knowledge-prompt-XX''XX''XX')"
-  if ! knowledge_engine_allowed; then
-    _kl_result_json='{"result":"engine_not_allowed","bytes":0,"ms":0}'
-    _kl_rc=0
-    echo 'knowledge-lookup: attachment omitted: engine not allowed' >&2
+  knowledge_attach_brief "$_kl_repo" "$PROMPT_FILE" "$SELF_DIR/lib" "$_kl_engine_allowed" "$KNOWLEDGE_PROMPT_FILE"
+  unset _kl_engine_allowed
+  [ -n "$KL_RESULT_JSON" ] && KNOWLEDGE_LOOKUP_MANIFEST_JSON="$KL_RESULT_JSON"
+  # Attached text must not leave via the engine's web search or web fetch.
+  # 0 on every other path, including a re-dispatch that judges again.
+  KNOWLEDGE_NO_WEB=0
+  if [ "$KL_ATTACHED" -eq 1 ]; then
+    KNOWLEDGE_NO_WEB=1
+    KNOWLEDGE_PROMPT_FILE="$KL_NEW_PROMPT_FILE"
+    PROMPT_FILE="$KL_NEW_PROMPT_FILE"
   else
-  _kl_result_json="$(node "$SELF_DIR/lib/knowledge-attach.js" \
-    --repo "$REPO_ROOT" --brief "$PROMPT_FILE" --out "$KNOWLEDGE_PROMPT_FILE" --timeout-ms 2000 2>/dev/null)" \
-    && _kl_rc=0 || _kl_rc=$?
-  fi
-  _kl_attached=0
-  if [ "$_kl_rc" -eq 0 ] && [ -n "$_kl_result_json" ]; then
-    KNOWLEDGE_LOOKUP_MANIFEST_JSON="$_kl_result_json"
-    case "$_kl_result_json" in
-      *'"result":"attached"'*) _kl_attached=1 ;;
-      *'"result":"scan_hit"'*)
-        # Rule names only (knowledge-attach.js restricts them to the scanner's fixed list).
-        _kl_rules="$(printf '%s' "$_kl_result_json" | sed -n 's/.*"rules":\["\([a-z0-9_",]*\)"\].*/\1/p' | tr -d '"')"
-        echo "knowledge-lookup: attachment omitted: secret scan (rule: ${_kl_rules:-unknown})" >&2
-        unset _kl_rules ;;
-      *'"result":"too_large"'*) echo 'knowledge-lookup: attachment omitted: output exceeds 16384 bytes' >&2 ;;
-    esac
-  fi
-  if [ "$_kl_attached" -eq 1 ]; then
-    PROMPT_FILE="$KNOWLEDGE_PROMPT_FILE"
-  else
-    # Not attached: the temp is an empty mktemp no engine reads — reap it now, so a
-    # non-attach leaves no temp behind (fleet 01MAKR8EC7GDBWZSNM3TE6X9GZ). An attached one
-    # IS the prompt and is reaped with the runner prompt temps at their cleanup sites.
-    [ -n "$KNOWLEDGE_PROMPT_FILE" ] && rm -f "$KNOWLEDGE_PROMPT_FILE"
+    # Not attached: knowledge_attach_brief already reaped the temp (a non-attach
+    # leaves no temp behind); an attached one IS the prompt and is reaped with the
+    # runner prompt temps at their cleanup sites.
     KNOWLEDGE_PROMPT_FILE=""
   fi
-  unset _kl_rc _kl_result_json _kl_attached
+  unset KL_ATTACHED KL_NEW_PROMPT_FILE KL_RESULT_JSON
+  fi
 fi
+if [ -n "$_kl_reason" ]; then
+  KNOWLEDGE_LOOKUP_MANIFEST_JSON="{\"result\":\"skipped\",\"reason\":\"$_kl_reason\",\"bytes\":0,\"ms\":0}"
+fi
+unset _kl_reason _kl_repo
 
 if [ "${SCRATCH:-0}" -eq 1 ]; then
   SCRATCH_FINAL_PROMPT="$SCRATCH_WORK_DIR/final-prompt.md"
@@ -14992,11 +15360,23 @@ if [ -n "${CODEX_TICKET_PREFETCH_FILE:-}" ]; then
     || die_precondition "cannot prefetch ticket for sandboxed readonly dispatch (could not assemble the prompt)"
   PROMPT_FILE="$CODEX_RO_PROMPT_FILE"
 fi
-_os_cats="$(node "$SELF_DIR/lib/outbound-secret-scan.js" --categories "$PROMPT_FILE")"; _os_rc=$?
+# --host-facts for external targets only. Local judgments this rail already has: --runner local
+# (LOCAL_RUNNER), the listed local-sandbox endpoints, and an endpoint whose resolved transport is
+# loopback or plaintext-private (a private-range address). Undeterminable stays external (scanned).
+# _HF_FLAGS crosses to the detached child (declare -p in the state file): seal_runner_prompt_bytes
+# re-runs the scan with the same flag there.
+_hf_local=0
+[ "${LOCAL_RUNNER:-0}" -eq 1 ] && _hf_local=1
+if [ "$_hf_local" -eq 0 ] && [ -n "${ENDPOINT:-}" ] && local_sandbox_endpoint_listed "$ENDPOINT"; then _hf_local=1; fi
+case "${ENDPOINT_TRANSPORT:-}" in loopback|plaintext_private) _hf_local=1 ;; esac
+_HF_FLAGS=""; [ "$_hf_local" -eq 0 ] && _HF_FLAGS="--host-facts"
+unset _hf_local
+outbound_scan_report "$SELF_DIR/lib/outbound-secret-scan.js" "$PROMPT_FILE" "任務書" "$_HF_FLAGS"; _os_rc=$?
 if [ "$_os_rc" -ne 0 ]; then
-  die_precondition "outbound_secret: ${_os_cats:-unreadable}"
+  printf 'dispatch-hetero: %s\n' "$OUTBOUND_SCAN_REPORT" >&2
+  die_precondition "$OUTBOUND_SCAN_REPORT"
 fi
-unset _os_cats _os_rc
+unset _os_rc OUTBOUND_SCAN_REPORT
 
 # --- context-window gate ---
 # Placed AFTER skill-pack concatenation (the pack inflates PROMPT_FILE, and the engine
@@ -15699,6 +16079,7 @@ if [ "$WORKTREE_REUSED" -eq 0 ]; then
   fi
   _dg_extra=""
   [ "$_dg_reclaim" -eq 1 ] && _dg_extra="--reclaim"
+  [ -z "$CHECKOUT_ESTIMATE_BYTES" ] || _dg_extra="$_dg_extra --estimated-bytes $CHECKOUT_ESTIMATE_BYTES"
   _dg_out="$(node "$SELF_DIR/lib/disk-guard.js" check --path "$WT" --repo "$(git rev-parse --show-toplevel 2>/dev/null)" $_dg_extra 2>&1 >/dev/null)" && _dg_rc=0 || _dg_rc=$?
   # The original argv, verbatim, for the rerun line (ORIG_ARGS was captured before any shift).
   _dr_rerun=""
@@ -16148,7 +16529,8 @@ if [ "$SPARSE_EXCLUDED_JSON" != '[]' ] && [ "$SCRATCH" -ne 1 ] && [ "$WORKTREE_R
   MAIN_CHECKOUT_BEFORE="$(main_checkout_parts_digest "$MAIN_CHECKOUT_BEFORE_PARTS")"
 elif [ "$SPARSE_EXCLUDED_JSON" = '[]' ] && [ "$SCRATCH" -ne 1 ] && [ "$WORKTREE_REUSED" -eq 0 ] \
   && [ "$(git -C "$WT" config --get core.sparseCheckout 2>/dev/null || true)" = "true" ]; then
-  # No deliberate exclusion this round, but the NEW worktree inherited the source
+  # No exclusion this round (none configured, and the source's own range was not worth
+  # following or not readable: lib/sparse-inherit.js), but the NEW worktree inherited the source
   # checkout's sparse state (fleet 01MAGKNZE7THCFNBPGSJGBTV01): subdirectory edits are
   # skipped by `git add` (the proxy commit loses them and the round reads dirty) and the
   # worker's own `git add` of those paths is refused. Restore a full checkout in the new
@@ -17104,8 +17486,98 @@ _worker_tree_diag() {
 }
 # Opt-in diagnostics (AUTOPILOT_HETERO_CQ_DIAG=1): one line per supervision tick into "$LOG.cqdiag".
 _cq_diag() { [ "${AUTOPILOT_HETERO_CQ_DIAG:-0}" = 1 ] && [ -n "${LOG:-}" ] && printf '%s %s\n' "$SECONDS" "$*" >> "$LOG.cqdiag" 2>/dev/null; return 0; }
+
+# Native commit-quiet watcher. AUTOPILOT_AP_WATCH_COMMIT wins; otherwise the
+# fleet native dir (AUTOPILOT_NATIVE_BIN_DIR, empty means none); otherwise
+# ap-watch-commit beside the real path of `fleet` on PATH (no version baked in).
+# Missing or unusable: the caller keeps the bash loop.
+_ap_watch_commit_bin() {
+  local cand="" fleet_bin=""
+  if [ -n "${AUTOPILOT_AP_WATCH_COMMIT:-}" ] && [ -x "${AUTOPILOT_AP_WATCH_COMMIT}" ]; then
+    printf '%s\n' "$AUTOPILOT_AP_WATCH_COMMIT"
+    return 0
+  fi
+  if [ -n "${AUTOPILOT_NATIVE_BIN_DIR:-}" ]; then
+    cand="${AUTOPILOT_NATIVE_BIN_DIR%/}/ap-watch-commit"
+    if [ -x "$cand" ]; then
+      printf '%s\n' "$cand"
+      return 0
+    fi
+  fi
+  fleet_bin="$(command -v fleet 2>/dev/null || true)"
+  if [ -n "$fleet_bin" ]; then
+    fleet_bin="$(readlink -f -- "$fleet_bin" 2>/dev/null || true)"
+    case "$fleet_bin" in
+      /*)
+        cand="$(dirname -- "$fleet_bin")/ap-watch-commit"
+        if [ -x "$cand" ]; then
+          printf '%s\n' "$cand"
+          return 0
+        fi
+        ;;
+    esac
+  fi
+  return 1
+}
+
+# Is pid $1 still the worker leader recorded at fork? rc 0 yes, 1 gone or the
+# number was reused, 2 cannot tell (the caller must not signal). A host with no
+# /proc has no starttime to compare and keeps the old behaviour (rc 0).
+_cq_leader_identity() {
+  local cur="" rc=0
+  [ -d /proc/self ] || return 0
+  [ -n "${WORKER_RP_START:-}" ] || return 2
+  cur="$(_watchdog_proc_starttime "$1" 2>/dev/null)" || rc=$?
+  [ "$rc" -ne 1 ] || return 1
+  [ "$rc" -eq 0 ] && [ -n "$cur" ] || return 2
+  [ "$cur" = "$WORKER_RP_START" ]
+}
+
+# Live members of process group $1, one "pid starttime" per line.
+_cq_group_members() {
+  local d rest
+  case "$1" in ''|*[!0-9]*|0|1) return 0 ;; esac
+  for d in /proc/[0-9]*; do
+    rest=""
+    { IFS= read -r rest < "$d/stat"; } 2>/dev/null || continue
+    rest="${rest##*) }"
+    set -- "$1" $rest
+    [ "$#" -ge 21 ] && [ "$4" = "$1" ] && [ "$2" != Z ] && printf '%s %s\n' "${d#/proc/}" "${21}"
+  done
+  return 0
+}
+
+# Of the recorded "pid starttime" lines in $1, print those still the same live process.
+_cq_still_live() {
+  local pid start rest
+  while read -r pid start; do
+    [ -n "$start" ] || continue
+    rest="$(_watchdog_proc_stat_rest "$pid" 2>/dev/null)" || continue
+    [ -n "$rest" ] && [ "${rest%% *}" != Z ] || continue
+    [ "$(_watchdog_proc_starttime "$pid" 2>/dev/null)" = "$start" ] && printf '%s %s\n' "$pid" "$start"
+  done <<< "$1"
+  return 0
+}
+
+# The timed reads here sit in a subshell on purpose: bash 5.3 abandons a trap that runs inside
+# `read -t` when the read times out, then dies without its EXIT cleanup.
 _supervise_commit_quiet() {
   local rp="$1" poll="${HETERO_COMMIT_QUIET_POLL:-10}"
+  local bin="" out="" rc=0 scratch_arg=()
+  # The native watcher writes no .cqdiag lines, so diagnostics keep the bash loop.
+  if [ "${AUTOPILOT_HETERO_CQ_DIAG:-0}" != 1 ] && [ -n "${WORKER_RP_START:-}" ] && bin="$(_ap_watch_commit_bin)"; then
+    [ "${SCRATCH:-0}" -eq 1 ] && scratch_arg=(--scratch)
+    # Writes the excludes file _wt_git uses; the watcher reads the same one.
+    _wt_junk_excludes_file >/dev/null 2>&1 || true
+    out="$(WT_GITFILE_EXPECTED="$WT_GITFILE_EXPECTED" "$bin" --pid "$rp" --start "$WORKER_RP_START" --log "$LOG" --worktree "$WT" --base "$BASE_SHA" --diff-base "${DIFF_BASE_SHA:-$BASE_SHA}" --quiet "$COMMIT_QUIET_SECS" ${scratch_arg[@]+"${scratch_arg[@]}"} 2>/dev/null)" || rc=$?
+    if [ "$rc" -eq 0 ]; then
+      case "$out" in
+        quiet*) COMMIT_QUIET_ENDED=1 ;;
+      esac
+      return 0
+    fi
+    # rc 3 (no pidfd/timerfd) or any other failure: same bash loop as before.
+  fi
   local quiet="$COMMIT_QUIET_SECS" size last_size=-1 since=-1 head n
   local fd=""
   [ "$poll" -gt "$quiet" ] && poll="$quiet"
@@ -17115,7 +17587,7 @@ _supervise_commit_quiet() {
   while kill -0 "$rp" 2>/dev/null; do
     n=0
     while [ "$n" -lt $((poll * 5)) ] && kill -0 "$rp" 2>/dev/null; do
-      if [ -n "$fd" ]; then read -t 0.2 -u "$fd" _ || true; else sleep 0.2; fi
+      if [ -n "$fd" ]; then ( read -t 0.2 -u "$fd" _ ) || true; else sleep 0.2; fi
       n=$((n + 1))
     done
     kill -0 "$rp" 2>/dev/null || { [ -n "$fd" ] && exec {fd}>&- || true; return 0; }
@@ -17140,14 +17612,32 @@ _supervise_commit_quiet() {
        || [ -n "$(_wt_git status --porcelain --ignore-submodules=dirty 2>/dev/null)" ]; then since=-1; continue; fi
     [ "$since" -ge 0 ] || since=$SECONDS
     [ $((SECONDS - since)) -ge "$quiet" ] || continue
+    # A recycled pid shares the number but not the starttime recorded at fork:
+    # do not signal it and do not mark the run as commit-quiet. An identity that
+    # cannot be read counts as busy.
+    local id_rc=0
+    _cq_leader_identity "$rp" || id_rc=$?
+    if [ "$id_rc" -eq 2 ]; then _cq_diag "leader identity unreadable"; since=-1; continue; fi
+    if [ "$id_rc" -ne 0 ]; then
+      [ -n "$fd" ] && exec {fd}>&- || true
+      return 0
+    fi
     COMMIT_QUIET_ENDED=1
+    # Record the group before TERM: a member that ignores it can outlive the leader.
+    local members="" m_pid="" m_start=""
+    members="$(_cq_group_members "${WORKER_SID:-${WORKER_FALLBACK_PGID:-}}")"
     _watchdog_signal_worker TERM || true
     local i=0
-    while [ "$i" -lt 25 ] && kill -0 "$rp" 2>/dev/null; do
-      if [ -n "$fd" ]; then read -t 0.2 -u "$fd" _ || true; else sleep 0.2; fi
+    while [ "$i" -lt 25 ]; do
+      members="$(_cq_still_live "$members")"
+      [ -n "$members" ] || kill -0 "$rp" 2>/dev/null || break
+      if [ -n "$fd" ]; then ( read -t 0.2 -u "$fd" _ ) || true; else sleep 0.2; fi
       i=$((i + 1))
     done
-    if kill -0 "$rp" 2>/dev/null; then _watchdog_signal_worker KILL || true; fi
+    if kill -0 "$rp" 2>/dev/null && _cq_leader_identity "$rp"; then _watchdog_signal_worker KILL || true; fi
+    while read -r m_pid m_start; do
+      [ -z "$m_pid" ] || kill -KILL "$m_pid" 2>/dev/null || true
+    done <<< "$(_cq_still_live "$members")"
     [ -n "$fd" ] && exec {fd}>&- || true
     return 0
   done
@@ -17274,7 +17764,7 @@ _wait_pid_no_spin() {
   while :; do
     kill -0 "$pid" 2>/dev/null || { exec {fd}>&-; return 0; }
     [ $((deadline - SECONDS)) -gt 0 ] || { exec {fd}>&-; return 1; }
-    read -t 1 -u "$fd" _ || true
+    ( read -t 1 -u "$fd" _ ) || true
   done
 }
 
@@ -17503,8 +17993,9 @@ grok_boundary_drop() { # 停掉精簡，刪掉這一輪的紀錄與附檔
 # secrets (unrelated AUTOPILOT_ENDPOINT_*_TOKEN, CLAUDE_CODE_MESSAGING_TOKEN, SECRET_*, cloud
 # keys, etc.) never leak into the worker process. Only the variables listed here — plus the
 # rail-constructed session/git-boundary assignments added in worker_env_build — reach the child.
-# TMUX / TMUX_PANE / TMUX_TMPDIR are never in any allowlist (and are unset near the top of
-# this script), so a worker never looks like it runs inside a tmux session.
+# TMUX / TMUX_PANE / TMUX_TMPDIR and FLEET_TMUX / FLEET_TMUX_TMPDIR / FLEET_TMUX_SANDBOX
+# are never in any allowlist (and are unset near the top of this script), so a worker
+# never looks like it runs inside a tmux session and never receives the real socket path.
 #
 # Base allowlist (forwarded from caller env only when set and non-empty, for every runner):
 #   PATH                    — executable lookup for the runner binary and worker tools
@@ -17528,6 +18019,10 @@ WORKER_ENV_ALLOWLIST_BASE=(
   TMPDIR
   TZ
   TERM
+  # Set unconditionally at the top of this script (claude auto-update off,
+  # Fleet-Task 01MAD3WH9H4FGKWFCME0H944AR); the cc-shim / claude-native child
+  # must not self-update mid-dispatch, and the worker spawn is `env -i`.
+  DISABLE_AUTOUPDATER
   AUTOPILOT_EVIDENCE_NOTES
   AUTOPILOT_HOT_HOSTS
   GIT_AUTHOR_NAME
@@ -17745,6 +18240,7 @@ worker_env_build() {
     # this script and absent from every allowlist, but a worker must never look like it
     # runs inside tmux, so a stray entry is dropped here too.
     case "$_var" in TMUX|TMUX_PANE|TMUX_TMPDIR) continue ;; esac
+    case "$_var" in FLEET_TMUX|FLEET_TMUX_TMPDIR|FLEET_TMUX_SANDBOX) continue ;; esac
     _val="${!_var-}"
     if [ -n "$_val" ]; then
       WORKER_ENV_ARGS+=("${_var}=${_val}")
@@ -17846,6 +18342,7 @@ run_worker() { # "$@" = argv of the worker; redirects to LOG; sets AGENT_EXIT + 
     if [ "${#GROK_BOUNDARY_PREFIX[@]}" -gt 0 ]; then set -- "${GROK_BOUNDARY_PREFIX[@]}" "$@"; fi
   fi
   WORKER_TIMED_OUT=0
+  SCOPE_MEMORY_UNIT=""  # systemd scope name of the capped setsid wrap (run_worker); empty = no wrap
   : >"$LOG"
   if [ -n "${ENGINE_PREFLIGHT_LOG_LINE:-}" ]; then printf '%s\n' "$ENGINE_PREFLIGHT_LOG_LINE" >> "$LOG"; fi
   WATCHDOG_PID=""
@@ -17864,8 +18361,31 @@ run_worker() { # "$@" = argv of the worker; redirects to LOG; sets AGENT_EXIT + 
     # Detached child is already a setsid session; still put the worker in its own
     # group so the watchdog never signals the dispatcher session.
     CONTAINMENT="setsid"
+    # Memory cap on the setsid path (01MAMZ6M6HPM97Y6FGMZVQ1KW1): when a cap
+    # resolved, wrap the worker in `systemd-run --user --scope` so the budget is
+    # enforced here too. --scope execs in place and the session/pids are
+    # unchanged, so WORKER_SID / WORKER_RP, the watchdog and the reaping below
+    # are untouched and CONTAINMENT stays "setsid". The bus prefix (when the
+    # seat's env lacks the two variables) applies to the systemd-run call only;
+    # the worker's env is still wiped by env -i. Cap off → the launch below is
+    # unchanged word for word.
+    local -a _mem_args=() _bus_pfx=() _oom_shell=()
+    local _oom_countfile=""
+    scope_memory_args_into _mem_args
+    scope_memory_bus_prefix_into _bus_pfx
     if [ "${HETERO_TEST_NO_SETSID:-}" != "1" ] && command -v setsid >/dev/null 2>&1; then
-      setsid env -i ${WORKER_ENV_ARGS[@]+"${WORKER_ENV_ARGS[@]}"} "$@" >>"$LOG" 2>&1 &
+      if [ "${#_mem_args[@]}" -gt 0 ]; then
+        scope_memory_wrap_prepare _oom_countfile _oom_shell
+        # SCOPE_MEMORY_UNIT, not SCOPE_UNIT: the watchdog and reap_container key
+        # on SCOPE_UNIT to take the systemctl/cgroup paths, which need the user
+        # bus — on the seats this fix targets (no bus variables) those would
+        # degrade. Leaving SCOPE_UNIT empty keeps every watchdog/reap decision
+        # on the unchanged session path; the unit name only feeds the oom read.
+        SCOPE_MEMORY_UNIT="hetero-${BRANCH//\//-}-bg-$$.scope"
+        setsid ${_bus_pfx[@]+"${_bus_pfx[@]}"} systemd-run --user --scope --quiet --expand-environment=no ${_mem_args[@]+"${_mem_args[@]}"} --unit="$SCOPE_MEMORY_UNIT" -- ${_oom_shell[@]+"${_oom_shell[@]}"} env -i ${WORKER_ENV_ARGS[@]+"${WORKER_ENV_ARGS[@]}"} "$@" >>"$LOG" 2>&1 &
+      else
+        setsid env -i ${WORKER_ENV_ARGS[@]+"${WORKER_ENV_ARGS[@]}"} "$@" >>"$LOG" 2>&1 &
+      fi
       rp=$!
       WORKER_SID="$rp"
       # psfix round 3: record the forked leader's starttime IMMEDIATELY.
@@ -17889,7 +18409,20 @@ run_worker() { # "$@" = argv of the worker; redirects to LOG; sets AGENT_EXIT + 
     # Isolate the systemd-run job so its pgid can be a safe fallback if
     # systemctl --user kill fails (must not share the dispatcher group).
     _job_control_on
-    systemd-run --user --scope --quiet --expand-environment=no --unit="$SCOPE_UNIT" -- env -i ${WORKER_ENV_ARGS[@]+"${WORKER_ENV_ARGS[@]}"} "$@" >>"$LOG" 2>&1 </dev/null &
+    # Memory cap (01MAKQK7M6B8X0KF897WM3HM6Q): keeps a runaway worker inside a
+    # systemd-accepted budget instead of taking the whole host down. Additive
+    # only: scope_memory_args_into returns an EMPTY array whenever the cap is
+    # off, unset, or unsupported, and the launch below is unchanged.
+    local -a _mem_args=()
+    scope_memory_args_into _mem_args
+    # oom_kill counter (01MAMZ6M6HPM97Y6FGMZVQ1KW1): when the cap feature is
+    # on, the worker runs under the shared sh outer shell that records the
+    # group's oom_kill count before systemd can tear the scope down. Cap off →
+    # both stay empty → the launch below is unchanged word for word.
+    local -a _oom_shell=()
+    local _oom_countfile=""
+    scope_memory_wrap_prepare _oom_countfile _oom_shell
+    systemd-run --user --scope --quiet --expand-environment=no ${_mem_args[@]+"${_mem_args[@]}"} --unit="$SCOPE_UNIT" -- ${_oom_shell[@]+"${_oom_shell[@]}"} env -i ${WORKER_ENV_ARGS[@]+"${WORKER_ENV_ARGS[@]}"} "$@" >>"$LOG" 2>&1 </dev/null &
     rp=$!
     WORKER_RP="$rp"
     WORKER_RP_START="$(_watchdog_proc_starttime "$rp" 2>/dev/null || true)"
@@ -17903,7 +18436,22 @@ run_worker() { # "$@" = argv of the worker; redirects to LOG; sets AGENT_EXIT + 
     _wait_worker_with_watchdog "$rp"
   elif [ "$HAVE_SETSID" -eq 1 ]; then
     CONTAINMENT="setsid"
-    setsid --wait env -i ${WORKER_ENV_ARGS[@]+"${WORKER_ENV_ARGS[@]}"} "$@" >>"$LOG" 2>&1 &
+    # Memory cap on the foreground setsid path (01MAMZ6M6HPM97Y6FGMZVQ1KW1):
+    # the same systemd-run --user --scope wrap as the detached child's setsid
+    # launch — in-place exec, session/pids unchanged, CONTAINMENT stays
+    # "setsid", and no cap → the launch below is unchanged word for word.
+    local -a _mem_args=() _bus_pfx=() _oom_shell=()
+    local _oom_countfile=""
+    scope_memory_args_into _mem_args
+    scope_memory_bus_prefix_into _bus_pfx
+    if [ "${#_mem_args[@]}" -gt 0 ]; then
+      scope_memory_wrap_prepare _oom_countfile _oom_shell
+      # Same SCOPE_MEMORY_UNIT reasoning as the background branch above.
+      SCOPE_MEMORY_UNIT="hetero-${BRANCH//\//-}-fg-$$.scope"
+      setsid --wait ${_bus_pfx[@]+"${_bus_pfx[@]}"} systemd-run --user --scope --quiet --expand-environment=no ${_mem_args[@]+"${_mem_args[@]}"} --unit="$SCOPE_MEMORY_UNIT" -- ${_oom_shell[@]+"${_oom_shell[@]}"} env -i ${WORKER_ENV_ARGS[@]+"${WORKER_ENV_ARGS[@]}"} "$@" >>"$LOG" 2>&1 &
+    else
+      setsid --wait env -i ${WORKER_ENV_ARGS[@]+"${WORKER_ENV_ARGS[@]}"} "$@" >>"$LOG" 2>&1 &
+    fi
     rp=$!
     WORKER_SID="$(_setsid_wait_worker_sid "$rp")"
     [ -z "$WORKER_SID" ] && WORKER_SID="$rp"
@@ -17936,6 +18484,30 @@ run_worker() { # "$@" = argv of the worker; redirects to LOG; sets AGENT_EXIT + 
   # Dirty / wrapper-commit must not race descendant cleanup (fleet 01MA6R0SP4):
   # wait until the containment cgroup or worker session is empty, then reap leftovers.
   _wait_runner_tree_empty
+  # Read the scope's memory.events BEFORE reap_container tears the scope down
+  # (01MAKQK7M6B8X0KF897WM3HM6Q): oom_kill > 0 → the memory cap killed a worker
+  # and the result JSON names it. Unreadable → no field, never a failure.
+  # The in-scope shell's count file (01MAMZ6M6HPM97Y6FGMZVQ1KW1) is read first:
+  # it was captured while the group still existed, which the post-hoc
+  # systemctl read below cannot do once systemd removed the empty scope.
+  WORKER_OOM_KILLS=""
+  # cgroup: the launch's own scope (SCOPE_UNIT). setsid: the capped wrap named
+  # its scope in SCOPE_MEMORY_UNIT (01MAMZ6M6HPM97Y6FGMZVQ1KW1); the unwrapped
+  # setsid paths leave it empty and the read degrades to no field, never a
+  # failure. The count file (in-scope shell) is authoritative in both cases.
+  case "${CONTAINMENT:-}" in
+    cgroup)
+      if [ -n "${SCOPE_UNIT:-}" ]; then
+        scope_memory_read_oom_kills "$SCOPE_UNIT" "${_oom_countfile:-}"
+      fi
+      ;;
+    setsid)
+      if [ -n "${SCOPE_MEMORY_UNIT:-}" ]; then
+        scope_memory_read_oom_kills "$SCOPE_MEMORY_UNIT" "${_oom_countfile:-}"
+      fi
+      ;;
+  esac
+  [ -n "${_oom_countfile:-}" ] && rm -f "$_oom_countfile" || true
   reap_container   # reap on the NORMAL exit path too (catch escaped survivors), set CONTAINED
   # The proof covers the worker only. mirror_sync / target pre-commit later run worker-edited code outside the sandbox.
   WORKER_RO_AT_EXIT=""
@@ -18007,12 +18579,15 @@ if [ "$IS_CODEX" -eq 1 ]; then
   # carried as two positionals so a read-only dispatch can never keep the bypass flag; ${9+"$9"} is
   # required because ${8+"$8"} alone expands to exactly one word and drops the value.
   seal_runner_prompt_bytes "$PROMPT_FILE"
-  run_worker bash -c 'cd "$1" && exec env -u TMUX -u TMUX_PANE -u TMUX_TMPDIR -u CODEX_THREAD_ID CODEX_HOME="$6" TMPDIR="$7" TMP="$7" TEMP="$7" \
+  # Empty when nothing was attached, so this exec line stays byte-identical.
+  _kl_codex_web=""
+  [ "${KNOWLEDGE_NO_WEB:-0}" = 1 ] && _kl_codex_web=' -c "web_search=\"disabled\""'
+  run_worker bash -c 'cd "$1" && exec env -u TMUX -u TMUX_PANE -u TMUX_TMPDIR -u FLEET_TMUX -u FLEET_TMUX_TMPDIR -u FLEET_TMUX_SANDBOX -u CODEX_THREAD_ID CODEX_HOME="$6" TMPDIR="$7" TMP="$7" TEMP="$7" \
       "$5" exec --ignore-user-config --model "$2" \
       ${8+"$8"} ${9+"$9"} \
       --dangerously-bypass-hook-trust \
       -c shell_environment_policy.inherit=all \
-      -c "model_reasoning_effort=\"$3\"" \
+      -c "model_reasoning_effort=\"$3\""'"$_kl_codex_web"' \
       --disable fast_mode --disable ultrafast_mode < "$4"' _ "$WT" "$MODEL" "$EFFORT" "$PROMPT_FILE" "$CODEX_BIN" "$MANAGED_CODEX_HOME" "$NONCLAUDE_HOME_DENY_TMPDIR" "${CODEX_RO_SANDBOX_ARG[@]+"${CODEX_RO_SANDBOX_ARG[@]}"}"
   if [ "${AGENT_EXIT:-0}" -ne 0 ] && [ "${MODEL_SUBSTITUTED_TRIED:-0}" -eq 0 ] && [ -r "${LOG:-}" ]; then
     _codex_err_cls="$(node "$SELF_DIR/engine-capability-state.js" classify-error --file "$LOG" 2>/dev/null || true)"
@@ -18023,12 +18598,12 @@ if [ "$IS_CODEX" -eq 1 ]; then
         MODEL_SUBSTITUTED_JSON="$(node -e 'process.stdout.write(JSON.stringify({from:process.argv[1],to:process.argv[2]}))' "$MODEL" "$_codex_sub" 2>/dev/null || true)"
         printf 'dispatch-hetero: codex model %s unsupported; retrying once with same-tier substitute %s\n' "$MODEL" "$_codex_sub" >&2
         MODEL="$_codex_sub"
-        run_worker bash -c 'cd "$1" && exec env -u TMUX -u TMUX_PANE -u TMUX_TMPDIR -u CODEX_THREAD_ID CODEX_HOME="$6" TMPDIR="$7" TMP="$7" TEMP="$7" \
+        run_worker bash -c 'cd "$1" && exec env -u TMUX -u TMUX_PANE -u TMUX_TMPDIR -u FLEET_TMUX -u FLEET_TMUX_TMPDIR -u FLEET_TMUX_SANDBOX -u CODEX_THREAD_ID CODEX_HOME="$6" TMPDIR="$7" TMP="$7" TEMP="$7" \
             "$5" exec --ignore-user-config --model "$2" \
             ${8+"$8"} ${9+"$9"} \
             --dangerously-bypass-hook-trust \
             -c shell_environment_policy.inherit=all \
-            -c "model_reasoning_effort=\"$3\"" \
+            -c "model_reasoning_effort=\"$3\""'"$_kl_codex_web"' \
             --disable fast_mode --disable ultrafast_mode < "$4"' _ "$WT" "$MODEL" "$EFFORT" "$PROMPT_FILE" "$CODEX_BIN" "$MANAGED_CODEX_HOME" "$NONCLAUDE_HOME_DENY_TMPDIR" "${CODEX_RO_SANDBOX_ARG[@]+"${CODEX_RO_SANDBOX_ARG[@]}"}"
       fi
     fi
@@ -18133,6 +18708,7 @@ Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (l
         --strict-mcp-config --dangerously-skip-permissions ${CLAUDE_EFFORT_ARG:+--effort "$CLAUDE_EFFORT_ARG"}
         ${GATE_ARGV[@]+--settings "${GATE_ARGV[0]}"} --output-format json
         ${ROLE_KIT_ARGV[@]+"${ROLE_KIT_ARGV[@]}"})
+      [ "${KNOWLEDGE_NO_WEB:-0}" = 1 ] && CNATIVE_ARGV+=(--disallowedTools WebSearch,WebFetch)
       WORKER_ENV_CNATIVE_ACCOUNT=1
       run_worker env HOME="${SCRATCH_HOME:-$HOME}" CLAUDE_CONFIG_DIR="${SCRATCH_CONFIG_DIR:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}}" node "$SELF_DIR/claude-account.js" run --pin-default --purpose hetero-impl --cwd "${WORKER_CWD:-$WT}" \
         --stdin "$CCSHIM_PROMPT_FILE" --stdout "$CCSHIM_ENVELOPE" -- "${CNATIVE_ARGV[@]}"
@@ -18173,8 +18749,10 @@ Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (l
       # region/project tuning vars (inert without a selector).
       # HOME is the env of this bash, not a positional slot. An empty gate tail used to
       # slide "${SCRATCH_HOME:-$HOME}" into $8, so claude was launched with --settings "$HOME".
+      _kl_cn_web=""
+      [ "${KNOWLEDGE_NO_WEB:-0}" = 1 ] && _kl_cn_web=" --disallowedTools WebSearch,WebFetch"
       run_worker env HOME="${SCRATCH_HOME:-$HOME}" bash -c 'cd "$1" && for v in CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX CLAUDE_CODE_USE_FOUNDRY CLAUDE_CODE_USE_MANTLE CLAUDE_CODE_USE_ANTHROPIC_AWS CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD CLAUDE_CODE_USE_GATEWAY ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_FOUNDRY_API_KEY ANTHROPIC_FOUNDRY_AUTH_TOKEN AWS_BEARER_TOKEN_BEDROCK ANTHROPIC_BASE_URL ANTHROPIC_BEDROCK_BASE_URL ANTHROPIC_BEDROCK_MANTLE_BASE_URL ANTHROPIC_VERTEX_BASE_URL ANTHROPIC_FOUNDRY_BASE_URL ANTHROPIC_FOUNDRY_RESOURCE ANTHROPIC_CUSTOM_HEADERS; do unset "$v"; done && exec env HOME="$HOME" CLAUDE_CONFIG_DIR="$7" claude -p ${4:+--session-id "$4"} --model "$2" \
-          --strict-mcp-config --dangerously-skip-permissions ${5:+--effort "$5"} ${8:+--settings "$8"} --output-format json "${@:9}" < "$3" >"$6"' \
+          --strict-mcp-config --dangerously-skip-permissions'"$_kl_cn_web"' ${5:+--effort "$5"} ${8:+--settings "$8"} --output-format json "${@:9}" < "$3" >"$6"' \
           _ "${WORKER_CWD:-$WT}" "$MODEL" "$CCSHIM_PROMPT_FILE" "${CHILD_SESSION_ID:-}" "$CLAUDE_EFFORT_ARG" "$CCSHIM_ENVELOPE" "$CNATIVE_CONFIG_DIR" ${_CN_TAIL[@]+"${_CN_TAIL[@]}"}
     else
       CNATIVE_CONFIG_DIR=""
@@ -18313,6 +18891,9 @@ Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (l
         fi
         '
     fi
+    # No attachment: exactly the four Task tools. Attachment appends the web pair.
+    _kl_cc_deny="TaskCreate,TaskUpdate,TaskGet,TaskList"
+    [ "${KNOWLEDGE_NO_WEB:-0}" = 1 ] && _kl_cc_deny="${_kl_cc_deny},WebSearch,WebFetch"
     run_worker bash -c 'cd "$1" || exit 1
         _ccshim_env_file="$9"
         # ccshim-env-load
@@ -18334,8 +18915,8 @@ Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (l
         _ccshim_env_probe="${ANTHROPIC_BASE_URL:+1}"
         [ -n "${ANTHROPIC_AUTH_TOKEN:-}" ] && [ "$_ccshim_env_probe" = "1" ] || { printf "%s\n" "cc-shim 拒絕啟動：mount 隔離前綴不會保留環境變數，端點環境變數（ANTHROPIC_BASE_URL / ANTHROPIC_AUTH_TOKEN）將被清空" >&2; exit 2; }
         # ccshim-env-load-end
-        '"$CCSHIM_EXAM_BRIDGE_SNIPPET"'exec env -u TMUX -u TMUX_PANE -u TMUX_TMPDIR -u ANTHROPIC_API_KEY -u CLAUDE_CODE_OAUTH_TOKEN -u CLAUDE_CODE_OAUTH_REFRESH_TOKEN -u CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR -u ANTHROPIC_CUSTOM_HEADERS HOME="${11:-$HOME}" CLAUDE_CONFIG_DIR="${12}" ${8:+ANTHROPIC_CUSTOM_HEADERS="$8"} ${10:+ENABLE_TOOL_SEARCH=false} claude -p ${4:+--session-id "$4"} --model "$2" \
-        --strict-mcp-config --dangerously-skip-permissions --disallowedTools TaskCreate,TaskUpdate,TaskGet,TaskList \
+        '"$CCSHIM_EXAM_BRIDGE_SNIPPET"'exec env -u TMUX -u TMUX_PANE -u TMUX_TMPDIR -u FLEET_TMUX -u FLEET_TMUX_TMPDIR -u FLEET_TMUX_SANDBOX -u ANTHROPIC_API_KEY -u CLAUDE_CODE_OAUTH_TOKEN -u CLAUDE_CODE_OAUTH_REFRESH_TOKEN -u CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR -u ANTHROPIC_CUSTOM_HEADERS HOME="${11:-$HOME}" CLAUDE_CONFIG_DIR="${12}" ${8:+ANTHROPIC_CUSTOM_HEADERS="$8"} ${10:+ENABLE_TOOL_SEARCH=false} claude -p ${4:+--session-id "$4"} --model "$2" \
+        --strict-mcp-config --dangerously-skip-permissions --disallowedTools '"$_kl_cc_deny"' \
         ${5:+--effort "$5"} ${7:+--settings "$7"} ${14:+--autocompact "${14}"} --output-format json "${@:15}" < "$3" >"$6"' \
         _ "${WORKER_CWD:-$WT}" "$MODEL" "$CCSHIM_PROMPT_ARG" "${CHILD_SESSION_ID:-}" "$CLAUDE_EFFORT_ARG" "$CCSHIM_ENVELOPE" "${GATE_ARGV[0]-}" "$FLEET_TASK_HEADER" "$CCSHIM_ENV_FILE" "$([ "${LOCAL_RUNNER:-0}" -eq 1 ] && [ "${SANDBOX_ROOT:-host}" != "exam" ] && printf 1)" "${SCRATCH_HOME:-${EXAM_SEAL_HOME:-$HOME}}" "$_ccshim_config" "$([ "${SANDBOX_ROOT:-host}" != "exam" ] && printf '%s' "$CCSHIM_TOKENLESS")" "$CCSHIM_AUTOCOMPACT" ${ROLE_KIT_ARGV[@]+"${ROLE_KIT_ARGV[@]}"}
     if [ "${SANDBOX_ROOT:-host}" = "exam" ] && [ "${SANDBOX:-off}" = "bwrap" ]; then
@@ -18552,9 +19133,20 @@ Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (l
   # argv/env come from lib/opencode-containment.js (`plan --profile implement`): v1 =
   # `run --dir <wt> --pure -m M --variant V --format json`; v2 (opencode 2.x removed those flags) =
   # `run --standalone -m M#V --format json` with the worktree as cwd. Max→xhigh in both.
+  # The env also stages a per-run XDG_DATA_HOME under $OC_PLAN_DIR (the login travels in with
+  # the same refusal gates as the review seat): opencode.db + snapshot/ stay in this temp dir —
+  # reaped below on complete / failure / timeout and by cleanup() on an interrupt — and never
+  # touch the operator's data dir. Sealed (OPENCODE_SEAL=1) passes --sealed: the sandbox
+  # supplies the worker env/home, so the host plan stages nothing (behaviour unchanged).
   OC_PLAN_DIR="$(mktemp -d -t dispatch-hetero-opencode-plan-XXXXXX)"
+  # Before the login is staged: record this dir's owner and remove what a dispatcher killed
+  # together with its janitor left behind (cgroup kill).
+  node "$SELF_DIR/lib/opencode-janitor.js" claim "$OC_PLAN_DIR" "$LOG" "$BASHPID" >/dev/null 2>&1 || true
+  oc_janitor_start
+  OC_SEAL_PLAN_ARGS=()
+  [ "${OPENCODE_SEAL:-0}" -eq 1 ] && OC_SEAL_PLAN_ARGS+=(--sealed)
   if node "$SELF_DIR/lib/opencode-containment.js" plan --bin "$OPENCODE_BIN" --model "$MODEL" --effort "$EFFORT" \
-       --profile implement --cwd "$WT" --root "$OC_PLAN_DIR" --version-string "$OPENCODE_VER" --out "$OC_PLAN_DIR" >"$OC_PLAN_DIR/err" 2>&1; then
+       --profile implement --cwd "$WT" --root "$OC_PLAN_DIR" --version-string "$OPENCODE_VER" ${OC_SEAL_PLAN_ARGS[@]+"${OC_SEAL_PLAN_ARGS[@]}"} --out "$OC_PLAN_DIR" >"$OC_PLAN_DIR/err" 2>&1; then
     mapfile -d '' -t OC_ARGV < "$OC_PLAN_DIR/argv.nul"
     mapfile -d '' -t OC_ENV < "$OC_PLAN_DIR/env.nul"
     if [ "${OPENCODE_SEAL:-0}" -eq 1 ]; then
@@ -18577,7 +19169,10 @@ Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (l
   else
     run_worker bash -c 'echo "opencode plan failed: $(cat "$1")" >&2; exit 2' _ "$OC_PLAN_DIR/err"
   fi
-  rm -rf "$OC_PLAN_DIR"
+  _oc_keep=0
+  if [ "${AGENT_EXIT:-0}" -ne 0 ] || [ "${WORKER_TIMED_OUT:-0}" -eq 1 ] || grep -q '"type":"error"' "$LOG" 2>/dev/null; then _oc_keep=1; fi
+  oc_plan_drop "$_oc_keep"
+  oc_janitor_release
   rm -f "$OPENCODE_PROMPT_FILE"
   if [ "${OPENCODE_SEAL:-0}" -eq 1 ]; then
     # Trusted classification only: the host-side signal file written by the proxy (outside the
@@ -19050,6 +19645,159 @@ _sparse_staged_deletion_dir() {
   return 0
 }
 
+# --- untracked scratch/cache/large skip (fleet 01MAKQK7M6B8X0KF897WM3HM6Q) ---
+# The wrapper commit must not sweep the worker's throwaway residue into history (a Rust
+# toolchain under a scratch dir once grew a target repo by ~6 GB, unrecoverable from
+# history). Three kinds of NOT-YET-TRACKED paths stay out of the wrapper `git add -A`:
+#   a. any directory named `.*-scratch` (any level),
+#   b. any directory directly holding a CACHEDIR.TAG (cargo's cache marker),
+#   c. any single file over 20 MiB (lifted for paths the brief's SCOPE line names).
+# Skipped paths are left in place, never deleted, and tracked files under them still
+# commit as usual (add -u runs unfiltered; the add -A sweep carries the exclusions).
+# SCRATCH_SKIP_ARGS is computed ONCE per run and shared by every "is the worktree clean"
+# check that feeds the wrapper commit, so a tree holding only skip items classifies
+# exactly like a clean tree; the result JSON gains `skipped_untracked` (max 20 entries)
+# only when something was actually skipped. Status/exit never change because of this.
+SCRATCH_SKIP_ARGS=()   # git pathspec args: ':(exclude,literal)<path>' per skipped dir/file
+SCRATCH_SKIP_FIELDS="" # ', "skipped_untracked": [...]' — empty when nothing was skipped
+SCRATCH_SKIPS_COMPUTED=0
+compute_scratch_skips() {
+  [ "${SCRATCH_SKIPS_COMPUTED:-0}" -eq 0 ] || return 0
+  SCRATCH_SKIPS_COMPUTED=1
+  SCRATCH_SKIP_ARGS=()
+  SCRATCH_SKIP_FIELDS=""
+  [ -n "${WT:-}" ] && [ -d "$WT" ] || return 0
+  local -A _untracked=() _dir_checked=() _dir_cached=() _excl=() _bytes=()
+  local -a _scope_paths=()
+  local _p _comp _rest _cur _dir _hit _reason _rec _sz _in_scope _sp _scope_resolved=0 _scope_csv
+  # The exact set `git add -A` would stage (untracked, non-ignored), NUL-separated — the
+  # junk excludesFile _wt_git injects applies here too, same as to the add.
+  while IFS= read -r -d '' _p; do
+    _untracked["$_p"]=1
+  done < <(_wt_git ls-files --others -z --exclude-standard -- . ':(exclude).local/state' ':(exclude).local/state/**' 2>/dev/null)
+  [ "${#_untracked[@]}" -gt 0 ] || return 0
+  # Rules a+b, shallowest directory wins so the exclusion list stays one entry per
+  # directory, never one per file. Pure string work plus one cached -f test per unique dir.
+  for _p in "${!_untracked[@]}"; do
+    _dir="${_p%/*}"; [ "$_dir" = "$_p" ] && _dir=""
+    _rest="$_dir"; _cur=""; _hit=""; _reason=""
+    while [ -n "$_rest" ]; do
+      _comp="${_rest%%/*}"
+      if [ "$_comp" = "$_rest" ]; then _rest=""; else _rest="${_rest#*/}"; fi
+      _cur="$_cur${_cur:+/}$_comp"
+      [ -n "$_hit" ] && continue
+      if [[ "$_comp" == .*-scratch ]]; then
+        _hit="$_cur"; _reason="scratch_dir"
+      elif [ -z "${_dir_checked[$_cur]:-}" ]; then
+        _dir_checked[$_cur]=1
+        [ -f "$WT/$_cur/CACHEDIR.TAG" ] && _dir_cached[$_cur]=1
+      fi
+      if [ -z "$_hit" ] && [ -n "${_dir_cached[$_cur]:-}" ]; then
+        _hit="$_cur"; _reason="cachedir"
+      fi
+    done
+    [ -n "$_hit" ] && _excl["$_hit"]="$_reason"
+  done
+  # Rule c in one traversal (no per-file process): untracked files over 20 MiB whose tree
+  # is not already covered by a directory exclusion. The brief's SCOPE paths commit as
+  # usual, so they are exempt here (exact-path match, same as lib/write-scope.js).
+  while IFS= read -r -d '' _rec; do
+    _sz="${_rec%%$'\t'*}"
+    _p="${_rec#*$'\t'}"
+    case "$_p" in "$WT"/*) _p="${_p#"$WT"/}" ;; *) continue ;; esac
+    [ -n "${_untracked[$_p]:-}" ] || continue
+    _dir="${_p%/*}"; [ "$_dir" = "$_p" ] && _dir=""
+    _rest="$_dir"; _cur=""; _hit=""
+    while [ -n "$_rest" ]; do
+      _comp="${_rest%%/*}"
+      if [ "$_comp" = "$_rest" ]; then _rest=""; else _rest="${_rest#*/}"; fi
+      _cur="$_cur${_cur:+/}$_comp"
+      [ -n "${_excl[$_cur]:-}" ] && { _hit="$_cur"; break; }
+    done
+    [ -z "$_hit" ] || continue
+    if [ "${_scope_resolved:-0}" != 1 ]; then
+      _scope_resolved=1
+      if [ -n "${WRITE_SCOPE_PATHS+x}" ] && [ "${#WRITE_SCOPE_PATHS[@]}" -gt 0 ]; then
+        _scope_paths=("${WRITE_SCOPE_PATHS[@]}")
+      elif [ -n "${WRITE_SCOPE_ARG:-}" ]; then
+        local -a _scope_raw=()
+        IFS=',' read -r -a _scope_raw <<< "$WRITE_SCOPE_ARG"
+        for _sp in "${_scope_raw[@]}"; do
+          _sp="${_sp#"${_sp%%[![:space:]]*}"}"; _sp="${_sp%"${_sp##*[![:space:]]}"}"
+          [ -n "$_sp" ] && _scope_paths+=("$_sp")
+        done
+      elif [ -n "${PROMPT_FILE:-}" ] && [ -r "${PROMPT_FILE:-}" ] && [ -n "${SELF_DIR:-}" ]; then
+        _scope_csv=""
+        _scope_csv="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE node "$SELF_DIR/lib/write-scope.js" scope --brief "$PROMPT_FILE" 2>/dev/null)" || _scope_csv=""
+        if [ -n "$_scope_csv" ]; then IFS=',' read -r -a _scope_paths <<< "$_scope_csv"; fi
+      fi
+    fi
+    if [ "${#_scope_paths[@]}" -gt 0 ]; then
+      _in_scope=0
+      for _sp in "${_scope_paths[@]}"; do [ "$_sp" = "$_p" ] && { _in_scope=1; break; }; done
+      [ "$_in_scope" -eq 0 ] || continue
+    fi
+    _excl["$_p"]="large_file"
+    _bytes["$_p"]="$_sz"
+  done < <(find "$WT" -name .git -prune -o -type f -size +20971520c -printf '%s\t%p\0' 2>/dev/null)
+  [ "${#_excl[@]}" -gt 0 ] || return 0
+  # One du over every skipped directory (NUL-safe): the byte total the result JSON reports.
+  local -a _dir_excl=()
+  for _p in "${!_excl[@]}"; do
+    [ "${_excl[$_p]}" = "large_file" ] || _dir_excl+=("$_p")
+  done
+  if [ "${#_dir_excl[@]}" -gt 0 ]; then
+    # One du over every skipped directory (the byte total the result JSON reports). NUL
+    # output when the du supports --zero; plain line output as the portable fallback
+    # (a newline inside a directory name then degrades that one entry to bytes=0).
+    local -a _du_dirs=("${_dir_excl[@]/#/"$WT/"}")
+    local _du_nul=0
+    while IFS= read -r -d '' _rec; do
+      _du_nul=1
+      [ -n "$_rec" ] || continue
+      _sz="${_rec%%$'\t'*}"
+      _p="${_rec#*$'\t'}"
+      _bytes["${_p#"$WT"/}"]="$_sz"
+    done < <(du -sb --zero "${_du_dirs[@]}" 2>/dev/null)
+    if [ "$_du_nul" -eq 0 ]; then
+      while IFS=$'\t' read -r _sz _p; do
+        [ -n "${_p:-}" ] || continue
+        _bytes["${_p#"$WT"/}"]="$_sz"
+      done < <(du -sb "${_du_dirs[@]}" 2>/dev/null)
+    fi
+  fi
+  for _p in "${!_excl[@]}"; do
+    SCRATCH_SKIP_ARGS+=(":(exclude,literal)$_p")
+  done
+  local _json=""
+  _json="$( { for _p in "${!_excl[@]}"; do
+                printf '%s\n%s\n%s\0' "${_excl[$_p]}" "${_bytes[$_p]:-0}" "$_p"
+              done; } | node -e '
+    let raw = "";
+    process.stdin.setEncoding("utf8");
+    process.stdin.on("data", (d) => { raw += d; });
+    process.stdin.on("end", () => {
+      const rows = [];
+      for (const rec of raw.split("\0")) {
+        if (!rec) continue;
+        const a = rec.indexOf("\n"); const b = rec.indexOf("\n", a + 1);
+        if (a < 0 || b < 0) continue;
+        rows.push({ path: rec.slice(b + 1), reason: rec.slice(0, a), bytes: Number(rec.slice(a + 1, b)) || 0 });
+      }
+      if (rows.length === 0) return;
+      rows.sort((x, y) => (x.path < y.path ? -1 : x.path > y.path ? 1 : 0));
+      process.stdout.write(JSON.stringify(rows.slice(0, 20)));
+      const counts = {};
+      for (const r of rows) counts[r.reason] = (counts[r.reason] || 0) + 1;
+      const tally = Object.keys(counts).sort().map((k) => `${k}=${counts[k]}`).join(" ");
+      const first = rows.slice(0, 3).map((r) => r.path.replace(/\n/g, "\\n")).join(", ");
+      process.stderr.write(`dispatch-hetero: wrapper commit skips ${rows.length} untracked path(s) (${tally}); first: ${first}\n`);
+    });
+  ' || true)"
+  [ -n "$_json" ] && SCRATCH_SKIP_FIELDS=", \"skipped_untracked\": $_json"
+  return 0
+}
+
 compute_artifacts() {
 # agy/grok/codex run edit-only → the wrapper makes the commit (deterministic). It fires
 # whenever the worker left edits but did NOT move HEAD (HEAD==DIFF_BASE && dirty),
@@ -19102,17 +19850,28 @@ fi
 # judgement runs on that head. WRAPPER_COMMITTED stays 0 (the subject is not the wrapper one).
 _ca_head="$(_wt_git rev-parse --verify HEAD 2>/dev/null || true)"
 _ca_topup=0
-if [ -n "$_ca_head" ] && [ "$_ca_head" != "$DIFF_BASE_SHA" ] \
-   && [ -n "$(_wt_git status --porcelain -uno --ignore-submodules=dirty -- . ':(exclude).local/state' ':(exclude).local/state/**')" ]; then
+# Tracked changes anywhere (any path, skip dirs included) — the topup trigger and the
+# first half of the pending-changes check below.
+_ca_tracked="$(_wt_git status --porcelain -uno --ignore-submodules=dirty -- . ':(exclude).local/state' ':(exclude).local/state/**')"
+if [ -n "$_ca_head" ] && [ "$_ca_head" != "$DIFF_BASE_SHA" ] && [ -n "$_ca_tracked" ]; then
   _ca_topup=1
 fi
+# Untracked scratch/cache/large residue (fleet 01MAKQK7M6B8X0KF897WM3HM6Q): computed ONCE;
+# SCRATCH_SKIP_ARGS keeps it out of the add AND out of every pending-changes check, so a
+# tree holding only skip items classifies exactly like a clean one.
+compute_scratch_skips
+# Pending changes = tracked changes, or untracked files MINUS the skip list. A plain
+# `status --porcelain` here would see the skip items and misreport the tree as dirty.
 if [ -z "$SPARSE_VIOLATION" ] && { [ "$_ca_head" = "$DIFF_BASE_SHA" ] || { [ "${SCRATCH:-0}" -eq 1 ] && [ -z "$_ca_head" ]; } || [ "$_ca_topup" -eq 1 ]; } \
-   && [ -n "$(_wt_git status --porcelain --ignore-submodules=dirty -- . ':(exclude).local/state' ':(exclude).local/state/**')" ]; then
+   && { [ -n "$_ca_tracked" ] || [ -n "$(_wt_git ls-files --others -z --exclude-standard -- . ':(exclude).local/state' ':(exclude).local/state/**' ${SCRATCH_SKIP_ARGS[@]+"${SCRATCH_SKIP_ARGS[@]}"} 2>/dev/null | head -c 1 | tr '\n' n)" ]; }; then
   _runner_label="agy"; [ "$IS_CODEX" -eq 1 ] && _runner_label="codex"; [ "$IS_GROK" -eq 1 ] && _runner_label="grok"; [ "$IS_CCSHIM" -eq 1 ] && _runner_label="cc-shim"; [ "$IS_PI" -eq 1 ] && _runner_label="pi"; [ "$IS_CURSOR" -eq 1 ] && _runner_label="cursor"; [ "$IS_OPENCODE" -eq 1 ] && _runner_label="opencode"; [ "$IS_KIMI" -eq 1 ] && _runner_label="kimi"; [ "$IS_QODER" -eq 1 ] && _runner_label="qoderclicn"; [ "$IS_CNATIVE" -eq 1 ] && _runner_label="claude-native"
   if [ "$_ca_topup" -eq 1 ]; then
     _wt_git add -u -- . ':(exclude).local/state' ':(exclude).local/state/**'
   else
-    _wt_git add -A -- . ':(exclude).local/state' ':(exclude).local/state/**'
+    # Tracked edits stage first, unfiltered (a tracked file under a skip dir still commits
+    # as usual); the sweep below then adds the untracked rest MINUS the skip list.
+    _wt_git add -u -- . ':(exclude).local/state' ':(exclude).local/state/**'
+    _wt_git add -A -- . ':(exclude).local/state' ':(exclude).local/state/**' ${SCRATCH_SKIP_ARGS[@]+"${SCRATCH_SKIP_ARGS[@]}"}
   fi
   _sparse_bad_del="$(_sparse_staged_deletion_dir)"
   if [ -n "${_sparse_bad_del:-}" ]; then SPARSE_VIOLATION="$_sparse_bad_del"; fi
@@ -19188,9 +19947,13 @@ fi
 HEAD_SHA="$(_wt_git rev-parse --verify HEAD 2>/dev/null || true)"
 if [ -z "$HEAD_SHA" ] && [ "${SCRATCH:-0}" -eq 1 ]; then HEAD_SHA="$DIFF_BASE_SHA"; fi
 if [ "$IS_CODEX" -eq 1 ]; then
-  DIRTY="$(_wt_git status --porcelain --ignore-submodules=dirty -- . ':(exclude).tmp-run' ':(exclude).local/state' ':(exclude).local/state/**')"
+  # DIRTY is consumed emptiness-only: tracked changes first, then untracked files minus
+  # the skip list (fleet 01MAKQK7M6B8X0KF897WM3HM6Q) — skip items never read as dirty.
+  DIRTY="$(_wt_git status --porcelain -uno --ignore-submodules=dirty -- . ':(exclude).tmp-run' ':(exclude).local/state' ':(exclude).local/state/**')"
+  [ -n "$DIRTY" ] || DIRTY="$(_wt_git ls-files --others -z --exclude-standard -- . ':(exclude).tmp-run' ':(exclude).local/state' ':(exclude).local/state/**' ${SCRATCH_SKIP_ARGS[@]+"${SCRATCH_SKIP_ARGS[@]}"} 2>/dev/null | head -c 1 | tr '\n' n)"
 else
-  DIRTY="$(_wt_git status --porcelain --ignore-submodules=dirty -- . ':(exclude).local/state' ':(exclude).local/state/**')"
+  DIRTY="$(_wt_git status --porcelain -uno --ignore-submodules=dirty -- . ':(exclude).local/state' ':(exclude).local/state/**')"
+  [ -n "$DIRTY" ] || DIRTY="$(_wt_git ls-files --others -z --exclude-standard -- . ':(exclude).local/state' ':(exclude).local/state/**' ${SCRATCH_SKIP_ARGS[@]+"${SCRATCH_SKIP_ARGS[@]}"} 2>/dev/null | head -c 1 | tr '\n' n)"
 fi
   FILES=0; INS=0; DEL=0
   EVIDENCE_PACK_WRITTEN=""
@@ -19238,7 +20001,11 @@ exam_proxy_death_capture_commit() {
   [ "${WRAPPER_SECRET_REJECTED:-0}" -eq 0 ] || return 0
   [ "${WRAPPER_SCOPE_REJECTED:-0}" -eq 0 ] || return 0
   [ "${STRICT_PRECOMMIT_REJECTED:-0}" -eq 0 ] || return 0
-  [ -n "$(_wt_git status --porcelain --ignore-submodules=dirty -- . ':(exclude).local/state' ':(exclude).local/state/**' 2>/dev/null)" ] || return 0
+  compute_scratch_skips
+  # Pending changes minus the skip list (fleet 01MAKQK7M6B8X0KF897WM3HM6Q): a tree holding
+  # only untracked scratch/cache/large residue needs no late capture.
+  { [ -n "$(_wt_git status --porcelain -uno --ignore-submodules=dirty -- . ':(exclude).local/state' ':(exclude).local/state/**' 2>/dev/null)" ] \
+    || [ -n "$(_wt_git ls-files --others -z --exclude-standard -- . ':(exclude).local/state' ':(exclude).local/state/**' ${SCRATCH_SKIP_ARGS[@]+"${SCRATCH_SKIP_ARGS[@]}"} 2>/dev/null | head -c 1 | tr '\n' n)" ]; } || return 0
   compute_artifacts
   if [ -n "${HEAD_SHA:-}" ] && [ "$HEAD_SHA" != "$DIFF_BASE_SHA" ]; then
     OUTCOME_COMMIT="$HEAD_SHA"
@@ -20493,6 +21260,7 @@ mirror_sync() {
   [ "$AGENT_EXIT" -eq 0 ] || return 0
   [ -f "$WT/scripts/sync-codex-plugin-skills.sh" ] || return 0
   local trailer status line path cur_head pre post
+  compute_scratch_skips   # once per run: SCRATCH_SKIP_ARGS for the pending-changes check and the chore add below
   cur_head="$(_wt_git rev-parse --verify HEAD 2>/dev/null || true)"
   [ -n "$cur_head" ] || return 0
   # Capture pre once, with its exit code checked: a failing `git status` prints empty
@@ -20538,11 +21306,13 @@ mirror_sync() {
     trailer="$(_wt_git log -1 --format=%B | sed -n '/^Fleet-Task: /p' | tail -n 1)"
     if ! (cd "$WT" && bash scripts/sync-codex-plugin-skills.sh) >/dev/null 2>&1; then
       MIRROR_SYNC=failed
-    elif ! status="$(_wt_git status --porcelain)"; then
+    elif ! status="$(_wt_git status --porcelain -uno)"; then
       MIRROR_SYNC=failed
-    elif [ -z "$status" ]; then
+    elif [ -z "$status" ] && [ -z "$(_wt_git ls-files --others -z --exclude-standard ${SCRATCH_SKIP_ARGS[@]+"${SCRATCH_SKIP_ARGS[@]}"} 2>/dev/null | head -c 1 | tr '\n' n)" ]; then
+      # Nothing pending: no tracked changes and the untracked rest is only scratch/cache/
+      # large skips (fleet 01MAKQK7M6B8X0KF897WM3HM6Q), which count as nonexistent.
       MIRROR_SYNC=clean
-    elif { _sparse_restore_skip_worktree; _wt_git add -A >/dev/null 2>&1; [ -z "$(_sparse_staged_deletion_dir)" ]; } && _wt_git -c commit.gpgsign=false commit --no-verify -q -m 'chore: codex 鏡像同步' ${trailer:+-m "$trailer"} >/dev/null 2>&1; then
+    elif { _sparse_restore_skip_worktree; _wt_git add -u >/dev/null 2>&1; _wt_git add -A -- . ${SCRATCH_SKIP_ARGS[@]+"${SCRATCH_SKIP_ARGS[@]}"} >/dev/null 2>&1; [ -z "$(_sparse_staged_deletion_dir)" ]; } && _wt_git -c commit.gpgsign=false commit --no-verify -q -m 'chore: codex 鏡像同步' ${trailer:+-m "$trailer"} >/dev/null 2>&1; then
       MIRROR_SYNC=committed
       cur_head="$(_wt_git rev-parse HEAD)"
     else
@@ -20905,6 +21675,26 @@ classify_outcome() {
     fi
     CLASSIFIED_ERROR="timeout"
   fi
+  # memory_limit (01MAMZ6M6HPM97Y6FGMZVQ1KW1): begin — same priority position
+  # as the wall-timeout override above: a process in the group was OOM-killed
+  # and the run did not complete → name that cause over any passive-capture /
+  # network_failed inference. A run that finished normally (committed / no_op)
+  # keeps its status and only carries the memory_limit_hit field from
+  # scope_memory_json_fields. Not added to the retryable case below: an as-is
+  # redispatch would hit the same wall.
+  if [ "${WORKER_OOM_KILLS:-0}" -gt 0 ] 2>/dev/null; then
+    case "${OUTCOME_STATUS:-}" in
+      failure|engine_unavailable|question_suspected)
+        CLASSIFIED_ERROR="memory_limit"
+        if [ -n "${SCOPE_MEMORY_GB:-}" ]; then
+          OUTCOME_ERR="派工裡有行程用超過記憶體上限被砍（上限 ${SCOPE_MEMORY_GB} GB）。原樣重派會再發生，先改測試或調 dispatch.mem_max_gb。"
+        else
+          OUTCOME_ERR="整台記憶體不足，派工裡有行程被系統砍掉。原樣重派會再發生，先改測試或調 dispatch.mem_max_gb。"
+        fi
+        ;;
+    esac
+  fi
+  # memory_limit (01MAMZ6M6HPM97Y6FGMZVQ1KW1): end
   # Do not default an empty verdict to done: that hid a missing verdict on exit 0.
   if [ -n "${BROKER_RUNNER:-}" ] && [ "$OUTCOME_STATUS" != "secret_in_diff" ] && [ "$OUTCOME_STATUS" != "scope_violation" ] && { [ "${AGENT_EXIT:-0}" -ne 0 ] || [ "${BROKER_VERDICT:-}" != done ]; }; then
     if [ "${WORKER_TIMED_OUT:-0}" -ne 1 ]; then
@@ -21311,6 +22101,10 @@ detached_main() {
     AFTER_RUN_SIGNALLED=1
     _detach_stop_engine
     [ -n "${hb_pid:-}" ] && kill "$hb_pid" 2>/dev/null
+    # This child has no cleanup(): drop the opencode per-run data home (it holds a login copy;
+    # Fleet-Task 01MABH0WT8971NYHZPV4TY36HK). After the engine stop, so nothing rewrites it.
+    oc_janitor_release
+    oc_plan_drop 1
     exit "$1"
   }
   trap '_detach_signal_exit 130' INT
@@ -21426,6 +22220,7 @@ detached_main() {
   # Worktree collapse (Fleet-Task 01MAEFWF7YH3SYDDV7XKWK91DG): the target-release sweep
   # has read the tree, the result is settled — fold the released worktree before the
   # result JSON is written. Fail-soft; never changes this function's outcome.
+  clean_worktree_artifacts || true
   collapse_worktree_after_release || true
   local json; json="$(emit "$OUTCOME_STATUS" "$OUTCOME_COMMIT" "$OUTCOME_FILES" "$OUTCOME_INS" "$OUTCOME_DEL" "$OUTCOME_WT" "$OUTCOME_ERR")"
   # usage is parsed by emit(); re-stamp the manifest with it (finalize ran before the parse).
@@ -21562,10 +22357,10 @@ dispatch_detached_run() {
   # written into it afterwards.
   ( umask 077; : > "$state_file.tmp" ) || die_precondition "detach: cannot create state temp $state_file.tmp 0600 (umask 077)"
   {
-  declare -p SPARSE_EXCLUDED_JSON MODEL BASE BASE_INPUT TIMEOUT AGY_BIN AGY_EDIT_ONLY_MODE GROK_BIN CODEX_BIN CURSOR_BIN OPENCODE_BIN OPENCODE_VER KIMI_BIN QODER_BIN QODER_CONFIG_DIR KEEP KEEP_FLAG_EXPLICIT RETENTION_OWNER RETENTION_REASON RETENTION_REASON_SHA256 RETENTION_EXPIRES_AT REUSE_WORKTREE RESUME_SESSION_ID PROVIDER_SESSION_ID PROVIDER_SESSION_REUSED WORKTREE_REUSED BRANCH PROMPT_FILE RUNNER ENDPOINT PACE_ROLE ENGINE_CHOICE_JSON PACE_CHOICE_JSON ENGINE_PREFLIGHT_JSON SHED_ROUTE_JSON SHED_ROUTE_MANIFEST_JSON SHED_ROUTE_TARGET EFFORT CLAUDE_EFFORT_ARG \
+  declare -p SPARSE_EXCLUDED_JSON SPARSE_SOURCE SPARSE_REASON CHECKOUT_ESTIMATE_BYTES CHECKOUT_ESTIMATE_UNKNOWN MODEL BASE BASE_INPUT TIMEOUT AGY_BIN AGY_EDIT_ONLY_MODE GROK_BIN CODEX_BIN CURSOR_BIN OPENCODE_BIN OPENCODE_VER KIMI_BIN QODER_BIN QODER_CONFIG_DIR KEEP KEEP_FLAG_EXPLICIT RETENTION_OWNER RETENTION_REASON RETENTION_REASON_SHA256 RETENTION_EXPIRES_AT REUSE_WORKTREE RESUME_SESSION_ID PROVIDER_SESSION_ID PROVIDER_SESSION_REUSED WORKTREE_REUSED BRANCH PROMPT_FILE RUNNER ENDPOINT PACE_ROLE ENGINE_CHOICE_JSON PACE_CHOICE_JSON ENGINE_PREFLIGHT_JSON SHED_ROUTE_JSON SHED_ROUTE_MANIFEST_JSON SHED_ROUTE_TARGET EFFORT CLAUDE_EFFORT_ARG \
       SELF_DIR IS_CODEX IS_GROK IS_CCSHIM IS_PI IS_CURSOR IS_OPENCODE IS_KIMI IS_QODER IS_CNATIVE CNATIVE_CONFIG_DIR CNATIVE_CRED_SOURCE RUNNER_RESOLVED CURSOR_FAST CURSOR_LOCAL PI_BIN MANAGED_CODEX_HOME CONTAINMENT CONTAINED IDENTITY_DRIFT IDENTITY_PRE_NAME IDENTITY_PRE_EMAIL IDENTITY_SNAP_NAME IDENTITY_SNAP_EMAIL IDENTITY_REPO_ROOT GITCONFIG_SNAPSHOT_FILE GITCONFIG_DRIFT_KEYS EFFECTIVE_SKILL_MODE SKILLS_INJECTED_JSON \
       BROKER_TIMEOUT_S BROKER_RESULT BROKER_VERDICT BROKER_REASON BROKER_VERDICT_KIND BROKER_VERDICT_UNKNOWN BROKER_VERDICT_UNKNOWN_SET BROKER_RUNNER BIN_FLAG_KIMI \
-      WT LOG BASE_SHA DIFF_BASE_SHA CONTENT_BASE_SHA HAVE_CGROUP HAVE_SETSID SCOPE_UNIT WORKER_SID WORKER_FALLBACK_PGID WORKER_RP WORKER_RP_START GROK_PROMPT_FILE EFFORT_SENT CCSHIM_PROMPT_FILE KNOWLEDGE_PROMPT_FILE OPENCODE_PROMPT_FILE KIMI_PROMPT_FILE QODER_PROMPT_FILE KIMI_EDIT_ONLY \
+      WT LOG BASE_SHA DIFF_BASE_SHA CONTENT_BASE_SHA HAVE_CGROUP HAVE_SETSID SCOPE_UNIT WORKER_SID WORKER_FALLBACK_PGID WORKER_RP WORKER_RP_START GROK_PROMPT_FILE EFFORT_SENT CCSHIM_PROMPT_FILE KNOWLEDGE_PROMPT_FILE KNOWLEDGE_NO_WEB OPENCODE_PROMPT_FILE KIMI_PROMPT_FILE QODER_PROMPT_FILE KIMI_EDIT_ONLY \
       KNOWLEDGE_LOOKUP_MANIFEST_JSON \
       AGY_ENVELOPE AGY_STDERR AGY_PRINT_TIMED_OUT AGY_PARSED AGY_USAGE_JSON CCSHIM_ENVELOPE \
       PROVIDER_ERROR_RUNNER PROVIDER_ERROR_STATUS PROVIDER_ERROR_FIELD \
@@ -21584,7 +22379,7 @@ dispatch_detached_run() {
       LOCAL_HEALTH_LEASE_JSON LOCAL_LEASE_ID LOCAL_LEASE_URL LOCAL_LEASE_TOKEN_ENV LOCAL_LEASE_STATUS LOCAL_LEASE_GRANTED LOCAL_LEASE_RELEASED LOCAL_LEASE_RELEASE_ATTEMPTED LOCAL_LEASE_DETAIL LOCAL_LEASE_HEARTBEATS LOCAL_LEASE_HEARTBEAT_PID LOCAL_LEASE_HEARTBEAT_FILE \
       MANIFEST_SCOPE_UNIT MANIFEST_MOUNT_CONTAINMENT WORKER_MOUNT_MODE WORKER_MOUNT_PREFIX MANIFEST_PID_RECORDED MANIFEST_ENDED_AT MANIFEST_ENDED_EPOCH MANIFEST_FINAL_STATUS \
       TIMEOUT_SOURCE TIMEOUT_SUPPLIED WORKER_TIMED_OUT IDLE_TIMEOUT IDLE_TIMEOUT_SUPPLIED IDLE_TIMEOUT_SOURCE HARD_TIMEOUT HARD_TIMEOUT_SUPPLIED HARD_TIMEOUT_SOURCE LOCAL_PROGRESS_DEFAULTS WATCHDOG_IDLE_S WATCHDOG_HARD_S WATCHDOG_SAMPLE_S WATCHDOG_SOFT_S WORKER_TIMEOUT_KIND KILLED_ELAPSED_S KILLED_LAST_PROGRESS_S COMMIT_QUIET_SECS COMMIT_QUIET_ENDED REPO_IDENTITY_FIELDS _REPO_IDENTITY_FIELDS_KEY CHILD_SESSION_ID SANDBOX_GATE_PATH RESUME_ON_TIMEOUT RESUME_COUNT RESUMED_FROM_RUN 2>/dev/null
-    declare -p NO_VERIFY_TIP VERIFY_TIMEOUT TIP_VERIFY_SKIP TIP_VERIFY_SOURCE TIP_VERIFY_CMDS_JSON TIP_VERIFY_RESULT_JSON VERIFY_CMDS WRITE_SCOPE_ARG WRITERESOLVE_DONE 2>/dev/null || true
+    declare -p NO_VERIFY_TIP NO_VERIFY_REASON VERIFY_TIMEOUT TIP_VERIFY_SKIP TIP_VERIFY_SOURCE TIP_VERIFY_CMDS_JSON TIP_VERIFY_RESULT_JSON VERIFY_CMDS WRITE_SCOPE_ARG WRITERESOLVE_DONE 2>/dev/null || true
     # ctl-host detection resolved by the pre-worker check: the detached child's
     # run_tip_verify must reuse the parent's verdict, never re-ask whoami.
     declare -p CTL_HOST_DETECTION_DONE CTL_HOST_DETECTED CTL_HOST_SOURCE 2>/dev/null || true
@@ -21621,6 +22416,11 @@ dispatch_detached_run() {
     # _AP_HOST_TMUX_TMPDIR: the caller's TMUX_TMPDIR saved before the top-level unset; the
     # detached child's sandbox_setup masks its tmux-<uid> dir on top of the read-only host /tmp.
     declare -p _AP_HOST_TMUX_TMPDIR 2>/dev/null || true
+    # Saved fleet socket path / tmpdir / sandbox flag: the detached child masks the real
+    # socket from these, because the top-level unset has already dropped the env copies.
+    declare -p _AP_HOST_FLEET_TMUX 2>/dev/null || true
+    declare -p _AP_HOST_FLEET_TMUX_TMPDIR 2>/dev/null || true
+    declare -p _AP_HOST_FLEET_TMUX_SANDBOX 2>/dev/null || true
     # SANDBOX_ROOT_EXAM_EXPLICIT crosses with the root: the closeout seal-error
     # overwrite is "always for an explicitly requested exam, only when nothing
     # was committed for the daily default" and the detached child owns that
@@ -21678,6 +22478,10 @@ dispatch_detached_run() {
     # this state file, not the lib, so the function and its memo cross here: the memo answers
     # without re-resolving runtime-paths.js next to BASH_SOURCE (which would be the state file).
     declare -p _RUNS_DIR_MEMO _RUNS_DIR_FAILED 2>/dev/null || true
+    # The outbound scan's --host-facts decision: seal_runner_prompt_bytes re-runs the scan inside
+    # the detached child and needs the same local/external verdict the parent computed (empty
+    # means local endpoint / no host-fact scan, NOT "unjudged").
+    declare -p _HF_FLAGS 2>/dev/null || true
     declare -f runs_dir_ensure 2>/dev/null || true
     # Variables write_manifest reads that nothing above carries: under set -u one missing name
     # ends the child before it can write a result.
@@ -21691,9 +22495,9 @@ dispatch_detached_run() {
     declare -p WT_REGISTRY_ACTIVE WT_REG_CLI WT_REG_ID WT_REG_REV WT_REG_GEN WT_REG_CREATE_OK WT_REG_ACTIVATE_OK WT_REG_ACTIVATE_PID WT_REG_CREATE_ERROR 2>/dev/null || true
     declare -p WORKER_ENV_ALLOWLIST_BASE WORKER_ENV_ALLOWLIST_CCSHIM WORKER_ENV_ALLOWLIST_CNATIVE_LEGACY WORKER_ENV_ALLOWLIST_CNATIVE_ACCOUNT WORKER_ENV_ALLOWLIST_CODEX WORKER_ENV_ALLOWLIST_GROK WORKER_ENV_ALLOWLIST_AGY WORKER_ENV_ALLOWLIST_QODER WORKER_ENV_ALLOWLIST_OPENCODE WORKER_ENV_ALLOWLIST_KIMI_CLI WORKER_ENV_ALLOWLIST_BROKER WORKER_ENV_ALLOWLIST_PI WORKER_ENV_CNATIVE_ACCOUNT 2>/dev/null || true
     declare -p NONCLAUDE_HOME_DENY_LIB_DIR NONCLAUDE_HOME_DENY_JS NONCLAUDE_HOME_DENY_ACTIVE NONCLAUDE_HOME_DENY_DISABLED NONCLAUDE_HOME_DENY_PREPARED NONCLAUDE_HOME_DENY_RUNNER NONCLAUDE_HOME_DENY_BWRAP_BIN NONCLAUDE_HOME_DENY_BWRAP_ARGS NONCLAUDE_HOME_DENY_WRITABLE NONCLAUDE_HOME_DENY_PREFIX NONCLAUDE_HOME_DENY_TARGETS NONCLAUDE_HOME_DENY_ORIG_CLAUDE_CONFIG_DIR NONCLAUDE_HOME_DENY_TMPDIR NONCLAUDE_HOME_DENY_CODEX_HOME NONCLAUDE_HOME_DENY_ERR CLAUDE_HOME_DENY_HITS CLAUDE_HOME_DENY_SCANNED 2>/dev/null || true
-    declare -f nonclaude_home_deny_is_claude_runner _nonclaude_home_deny_real_dir nonclaude_home_deny_prepare_scratch_tmp nonclaude_home_deny_require_regular_auth nonclaude_home_deny_prepare_codex_home nonclaude_home_deny_cleanup nonclaude_home_deny_build_prefix nonclaude_home_deny_prepare nonclaude_home_deny_scan_logs 2>/dev/null || true
+    declare -f nonclaude_home_deny_is_claude_runner _nonclaude_home_deny_real_dir nonclaude_home_deny_prepare_scratch_tmp nonclaude_home_deny_require_regular_auth nonclaude_home_deny_prepare_codex_home nonclaude_home_deny_cleanup nonclaude_home_deny_build_prefix nonclaude_home_deny_prepare nonclaude_home_deny_scan_logs ap_fleet_tmux_mask_into ap_fleet_tmux_unsetenv_into 2>/dev/null || true
     declare -f wt_gitfile_resolve wt_gitfile_check _wt_safe_run _wt_git target_precommit_setting host_tip_verify_mode target_precommit_json run_target_precommit 2>/dev/null || true
-    declare -f current_runner_name sandbox_preflight sandbox_nested_repo sandbox_outbox_setup sandbox_outbox_end_line sandbox_setup sandbox_teardown sandbox_count_denied sandbox_count_blocked sandbox_json sandbox_gate_bins_json _gb_json_escape _gb_abs_path reap_cnative_config_dir reap_sandbox_config_dir codeforge_collect_claude_dir opencode_seal_auth_path opencode_seal_mount_ok opencode_seal_step_fail opencode_seal_short_sock_root opencode_seal_base_mount_args opencode_seal_resolve_exec opencode_seal_ensure_node_mounts opencode_seal_preflight opencode_seal_version_probe opencode_seal_git_setup opencode_seal_proxy_alive opencode_seal_proxy_err_last opencode_seal_add_bind opencode_seal_state_under opencode_seal_setup ccshim_exam_seal_setup local_sandbox_endpoint_no_token 2>/dev/null || true
+    declare -f oc_plan_drop oc_janitor_start oc_janitor_release current_runner_name sandbox_preflight sandbox_nested_repo sandbox_outbox_setup sandbox_outbox_end_line sandbox_setup sandbox_teardown sandbox_count_denied sandbox_count_blocked sandbox_json sandbox_gate_bins_json _gb_json_escape _gb_abs_path reap_cnative_config_dir reap_sandbox_config_dir codeforge_collect_claude_dir opencode_seal_auth_path opencode_seal_mount_ok opencode_seal_step_fail opencode_seal_short_sock_root opencode_seal_base_mount_args opencode_seal_resolve_exec opencode_seal_ensure_node_mounts opencode_seal_preflight opencode_seal_version_probe opencode_seal_git_setup opencode_seal_proxy_alive opencode_seal_proxy_err_last opencode_seal_add_bind opencode_seal_state_under opencode_seal_setup ccshim_exam_seal_setup local_sandbox_endpoint_no_token 2>/dev/null || true
     # token_seat_guard (lib/token-seat.sh) is called inside run_agent's claude branches; without it the
     # detached child dies with "command not found" before the claude worker starts.
     declare -f token_seat_guard _reap_ccshim_env_dir no_redirect_relay_start no_redirect_relay_stop no_redirect_relay_finish _proc_stat_start_ppid _proc_pid_live _no_redirect_relay_identity_ok _detach_exit_sidecar_write _detach_exit_sidecar_skip _endpoint_error_class 2>/dev/null || true
@@ -21701,6 +22505,23 @@ dispatch_detached_run() {
     # the end-sweep integration ref, the no-op classifier and the strict-contract JSON reader are all
     # called from inside the detached child; a missing name degrades them to "command not found".
     declare -f note_first_gateway_request _end_sweep_integration_ref _no_op_kind extract_file_json_value _job_control_on _job_control_off 2>/dev/null || true
+    # run_agent's own callees that only run inside the detached child (Fleet-Task
+    # 01MAKQK7M6B8X0KF897WM3HM6Q): without codex_notes_copyback the codex arm's
+    # `codex_notes_copyback || AGENT_EXIT=1` turns every clean background commit into
+    # status failure (command not found → AGENT_EXIT=1). The rest are the same class:
+    # _hetero_shortest_stop_seconds backs prepare_managed_codex_home and the cnative arm
+    # (the `|| echo 14400` fallback hides its absence behind a wrong hard deadline),
+    # cnative_account_state the cnative arm, local_scratch_tmpdir_setup (+ its
+    # _dispatch_tmpdir_* chain) the non-bwrap cc-shim arm, _wait_pid_no_spin the carried
+    # waits, _wt_junk_excludes_file the carried _wt_git, dispatch_is_review_class and
+    # review_verdict_from_log the carried record_task_fail_line, and the ctl group
+    # (dispatch_host_is_ctl → resolve_ctl_host_detection/_courier_* → run_tip_verify_remote
+    # → resolve_ctl_gate_host/offload_*) the run_tip_verify ctl-host branch.
+    # account_layer_state (scripts/lib/account-state.sh) backs cnative_account_state: the
+    # child sources the state file, never the lib, so without it the cnative arm's
+    # `$(cnative_account_state)` returns empty → "account registry not usable" and the
+    # worker never starts (Fleet-Task 01MAKQK7M6B8X0KF897WM3HM6Q).
+    declare -f codex_notes_copyback _hetero_shortest_stop_seconds cnative_account_state account_layer_state local_scratch_tmpdir_setup _dispatch_tmpdir_pick _dispatch_tmpdir_ok _tmpdir_fast_root_candidate _wait_pid_no_spin _wt_junk_excludes_file dispatch_is_review_class review_verdict_from_log dispatch_host_is_ctl resolve_ctl_host_detection _courier_from_address _courier_is_ctl _ctl_courier_from_whoami run_tip_verify_remote resolve_ctl_gate_host offload_fleet_bin offload_accept_child offload_capture offload_parse_task_doc offload_wait_for_task offload_poll_seconds offload_read_outer_timeout offload_refuse offload_resolve_target 2>/dev/null || true
     # The registry helpers the closeout calls from inside the detached child (all defined before
     # the state file is written; a missing name degrades the closeout to "command not found" and
     # the fail-open line, so they must cross like the rest).
@@ -21712,14 +22533,21 @@ dispatch_detached_run() {
     # detached_main releases the local lease and runs the fixture-literal advisory; both must cross the setsid boundary.
     declare -f release_local_lease local_lease_json run_fixture_literal_advisory 2>/dev/null || true
     declare -f dispatch_lane_json dispatch_seat_json dispatch_seat_source dispatch_seat_name _dispatch_seat_pick dispatch_fleet_task_json dispatch_pool_json dispatch_brief_header_json dispatch_size_value dispatch_size_json dispatch_attr_fields 2>/dev/null || true
-    declare -f agy_print_timeout agy_edit_only_directive agy_assert_disposable_home die_precondition fell_back_json_suffix hetero_log_fallback child_session_env_setup worker_env_build repo_identity_of _repo_identity_json_str repo_identity_resolve_fields manifest_session_id_json manifest_child_session_json child_session_mint json_escape _flat_json_escape extract_json_value json_array_first _task_fail_note task_fail_line_mode record_task_fail_line emit grok_effort_live_enum grok_effort_clamp grok_effort_note reap_container worker_group_signal_target prepare_managed_codex_home cleanup_managed_codex_home _self_pgid _watchdog_sleeppid_cmdline_has_tag _cancel_worker_watchdog _setsid_wait_worker_sid _watchdog_worker_alive _watchdog_signal_worker _hetero_resolve_watch_limits _hetero_watch_limits_line _watchdog_sleep_sample _watchdog_progress_sample _watchdog_fire _arm_worker_watchdog _worker_has_busy_descendant _watchdog_proc_stat_rest _watchdog_proc_starttime _watchdog_leader_alive _watchdog_group_has_live_member _worker_tree_diag _cq_diag _supervise_commit_quiet _hetero_registry_start _hetero_registry_end _wait_worker_with_watchdog _verify_no_setsid_watchdog_or_disarm normalize_timeout_seconds _runner_tree_live_pids _wait_runner_tree_empty run_worker run_agent compute_artifacts _sparse_restore_skip_worktree _sparse_staged_deletion_dir capture_structured_provider_error _prefer_structured_classified_error passive_capture opencode_seal_proxy_alive \
-      _is_engine_unavailable _hetero_runner_token _capability_write_note _capability_write_suppress_now seat_strike_capture mirror_sync classify_outcome _emit_question_waiting_event _repo_root_common_git_dir _candidate_mainline_ref _candidate_ancestry_ok sync_branch_to_repo_root publish_candidate_branch heartbeat_loop detached_main seal_runner_prompt_bytes write_manifest manifest_finalize run_strict_contract_postchecks run_strict_boundary_postcheck run_strict_staged_precheck run_wrapper_diff_secret_scan run_wrapper_write_scope_check write_scope_absent_log run_strict_acceptance_checks resolve_tip_verify_commands run_tip_verify _verify_slot_acquire _verify_slot_release _fp_unverifiable _fp_part _fp_head _fp_ancestor _fp_run_commits _fp_own_ref _fp_walk_untracked _fp_idx_flags _fp_detail_clean_path _fp_detail_clean_lines main_checkout_fingerprint main_checkout_parts_digest main_checkout_describe_delta main_checkout_describe_changes main_checkout_detail_walk main_checkout_detail_names main_checkout_ro_warning_eligible main_checkout_worker_ro_proof main_checkout_wt_symlink_leaks main_checkout_validate_sibling_ref_prefix main_checkout_validate_sibling_path_prefix main_checkout_seed_sibling_env_defaults build_hands_git_env grok_boundary_foreign_ignored main_checkout_ref_advance_ignorable check_main_checkout_boundary check_main_checkout_ro_warning boundary_warning_json_build grok_boundary_arm grok_boundary_compact_start grok_boundary_compact_stop grok_boundary_drop run_hands_content_gate run_hands_backlog_gate run_hands_backlog_reconcile_gate emit_result_usage_json emit_result_ledger_usage_json manifest_stamp_usage \
+    declare -f sparse_result_fields agy_print_timeout agy_edit_only_directive agy_assert_disposable_home die_precondition fell_back_json_suffix hetero_log_fallback child_session_env_setup worker_env_build repo_identity_of _repo_identity_json_str repo_identity_resolve_fields manifest_session_id_json manifest_child_session_json child_session_mint json_escape _flat_json_escape extract_json_value json_array_first _task_fail_note task_fail_line_mode record_task_fail_line emit grok_effort_live_enum grok_effort_clamp grok_effort_note reap_container worker_group_signal_target prepare_managed_codex_home cleanup_managed_codex_home _self_pgid _watchdog_sleeppid_cmdline_has_tag _cancel_worker_watchdog _setsid_wait_worker_sid _watchdog_worker_alive _watchdog_signal_worker _hetero_resolve_watch_limits _hetero_watch_limits_line _watchdog_sleep_sample _watchdog_progress_sample _watchdog_fire _arm_worker_watchdog _worker_has_busy_descendant _watchdog_proc_stat_rest _watchdog_proc_starttime _watchdog_leader_alive _watchdog_group_has_live_member _worker_tree_diag _cq_diag _ap_watch_commit_bin _cq_leader_identity _cq_group_members _cq_still_live _supervise_commit_quiet _hetero_registry_start _hetero_registry_end _wait_worker_with_watchdog _verify_no_setsid_watchdog_or_disarm normalize_timeout_seconds _runner_tree_live_pids _wait_runner_tree_empty run_worker run_agent compute_artifacts compute_scratch_skips _sparse_restore_skip_worktree _sparse_staged_deletion_dir capture_structured_provider_error _prefer_structured_classified_error passive_capture opencode_seal_proxy_alive \
+      _is_engine_unavailable _hetero_runner_token _capability_write_note _capability_write_suppress_now seat_strike_capture mirror_sync classify_outcome _emit_question_waiting_event _repo_root_common_git_dir _candidate_mainline_ref _candidate_ancestry_ok sync_branch_to_repo_root publish_candidate_branch heartbeat_loop detached_main seal_runner_prompt_bytes write_manifest manifest_finalize run_strict_contract_postchecks run_strict_boundary_postcheck run_strict_staged_precheck run_wrapper_diff_secret_scan run_wrapper_write_scope_check write_scope_absent_log run_strict_acceptance_checks resolve_tip_verify_commands run_tip_verify _verify_slot_acquire _verify_slot_release _fp_unverifiable _fp_part _fp_head _fp_ancestor _fp_run_commits _fp_own_ref _fp_walk_untracked _fp_idx_flags _fp_detail_clean_path _fp_detail_clean_lines main_checkout_fingerprint main_checkout_parts_digest main_checkout_describe_delta main_checkout_describe_changes main_checkout_detail_walk main_checkout_detail_names main_checkout_ro_warning_eligible main_checkout_worker_ro_proof main_checkout_wt_symlink_leaks main_checkout_validate_sibling_ref_prefix main_checkout_validate_sibling_path_prefix main_checkout_seed_sibling_env_defaults build_hands_git_env grok_boundary_foreign_ignored main_checkout_ref_advance_ignorable check_main_checkout_boundary check_main_checkout_ro_warning boundary_warning_json_build grok_boundary_arm grok_boundary_compact_start grok_boundary_compact_stop grok_boundary_drop run_hands_content_gate run_hands_backlog_gate run_hands_backlog_reconcile_gate emit_result_usage_json emit_result_ledger_usage_json manifest_stamp_usage outbound_scan_report scope_memory_json_fields \
       capture_scratch_files exam_proxy_death_capture_commit _cont_terminal_on_exit _cont_finalize_or_die local_lease_json release_local_lease run_fixture_literal_advisory \
       reap_worktree reap_worktree_minimal _wt_append_orphan_path _wt_open_lock_fd _wt_ensure_config _wt_validate_path _wt_git_worktree_remove \
       _wt_has_control_chars _wt_resolve_repo_root _wt_read_marker_created_at _wt_json_escape _wt_is_live \
       _wt_read_schema2_marker _wt_record_retention _wt_residue_lease_hours \
       _wt_removal_log_script _wt_check_live_or_log_skip _wt_log_removal \
-      dispatch_residue_closeout target_release_step _target_release_record _lane_hook_state_dir _lane_hook_write_receipt lane_after_run_hook fleet_relay_step _ticket_lock_owned _ticket_lock_family_pid _ticket_lock_release _digest_lock_note _digest_lock_release _resume_on_timeout_eligible collapse_worktree_after_release _fleet_run_nolock 2>/dev/null || true
+      dispatch_residue_closeout target_release_step _target_release_record _lane_hook_state_dir _lane_hook_write_receipt lane_after_run_hook fleet_relay_step _ticket_lock_owned _ticket_lock_family_pid _ticket_lock_release _digest_lock_note _digest_lock_release _resume_on_timeout_eligible clean_worktree_artifacts collapse_worktree_after_release _fleet_run_nolock 2>/dev/null || true
+    # Memory cap (01MAKQK7M6B8X0KF897WM3HM6Q, oom counter 01MAMZ6M6HPM97Y6FGMZVQ1KW1):
+    # run_worker calls scope_memory_args_into / scope_memory_wrap_prepare /
+    # scope_memory_read_oom_kills inside the detached child, and the child sources this
+    # state file, not the lib — the helpers and the lib's top-level state cross here too
+    # (a missing name degrades the cap to "command not found" mid-worker-start).
+    declare -p SCOPE_MEMORY_RESOLVED SCOPE_MEMORY_GB SCOPE_MEMORY_ARGS SCOPE_MEMORY_WRAP SCOPE_MEMORY_SHELL_SCRIPT SCOPE_MEMORY_CGROUP_ROOT SCOPE_MEMORY_BUS_PREFIX SCOPE_MEMORY_UNIT 2>/dev/null || true
+    declare -f _scope_memory_resolve _scope_memory_probe scope_memory_args_into scope_memory_bus_prefix_into scope_memory_wrap_prepare scope_memory_read_oom_kills scope_memory_stderr scope_memory_gb_is_valid scope_memory_default_gb scope_memory_config_gb 2>/dev/null || true
   } > "$state_file.tmp"
     # TEST-ONLY negative-control seam (applied ONLY here, honoured ONLY with
     # AUTOPILOT_TEST_ALLOW_HETERO_SEAMS=1 — the BL-0099 guard above drops it otherwise):
@@ -22048,20 +22876,9 @@ node "$SELF_DIR/lib/dispatch-usage.js" start --role "${AUTOPILOT_DISPATCH_ROLE:-
   --size "${DISPATCH_SIZE_VALUE:-}" --run-id "${DISPATCH_RUN_ID:-}" --parent-run-id "${LINEAGE_PARENT:-}" --root-run-id "${LINEAGE_ROOT:-}" \
   --started-at "${DISPATCH_STARTED_EPOCH:-}" --runner "$(current_runner_name)" --model "${MODEL:-}" --endpoint "${ENDPOINT:-}" --brief-file "${PROMPT_FILE:-}" \
   --provider-session-id "${PROVIDER_SESSION_ID:-${CHILD_SESSION_ID:-}}" || true
-if [ -n "${HETERO_FLEET_TASK_ID:-}" ]; then
-  # Start note as a COMMENT (01MAAFWRG6WC769C2Z9JP4C0QX): the old `progress` write is a state
-  # update the live hub refuses (next_step_required; a waiting ticket is not running) and its
-  # stderr was swallowed, so patrols read no progress at all. `fleet task comment` is
-  # state-independent and lands. Fail-soft: a refusal is ONE stderr line; the dispatch goes on.
-  _ftn_branch="${BRANCH:--}"
-  _ftn_base="${BASE_SHA:0:12}"
-  [ -n "$_ftn_base" ] || _ftn_base="-"
-  _ftn_err="$(node "$SELF_DIR/lib/fleet-task-ref.js" comment "$HETERO_FLEET_TASK_ID" \
-    "[dispatch:${AUTOPILOT_DISPATCH_ROLE:-implementer}] run_id=${DISPATCH_RUN_ID:-unknown} engine=$(current_runner_name)/${MODEL:--} branch=${_ftn_branch} base=${_ftn_base} start" 2>&1 >/dev/null)"
-  if [ -n "$_ftn_err" ]; then
-    echo "dispatch-hetero: fleet-task start note failed: ${_ftn_err%%$'\n'*}" >&2
-  fi
-fi
+# Start notes to the fleet task are gone (01MADH1YJND6JC30JQXR4DP99G): a dispatch start
+# writes no ticket line — the run is located from the local usage ledger
+# (node lib/dispatch-usage.js list --task <id>); only the failure paths still comment.
 [ -n "${DISPATCH_QUIET:-}" ] || echo "dispatch-hetero: run_id=${DISPATCH_RUN_ID} manifest=${MANIFEST_FILE:-none} log=${LOG} (watch: scripts/dispatch-status.js --run ${DISPATCH_RUN_ID})" >&2
 if detach_on && [ -n "$LEDGER" ] && [ -n "$RUN_ID" ] && [ -n "$STAGE" ] && [ "${HAVE_SETSID:-0}" -eq 1 ]; then
   RESULTS_DIR="${LEDGER}.results"
@@ -22173,6 +22990,7 @@ fi
 # Inline mirror of the detached flow: the target-release sweep reads the tree one last
 # time, then the released worktree is folded (fail-soft) BEFORE the result JSON is out.
 target_release_step || true
+clean_worktree_artifacts || true
 collapse_worktree_after_release || true
 emit "$OUTCOME_STATUS" "$OUTCOME_COMMIT" "$OUTCOME_FILES" "$OUTCOME_INS" "$OUTCOME_DEL" "$OUTCOME_WT" "$OUTCOME_ERR"
 # Lane hook (plan 2026-12-18-lane-launch.md): persist the final result JSON the hook receives,

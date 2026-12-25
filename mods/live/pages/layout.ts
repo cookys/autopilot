@@ -80,6 +80,47 @@ export function decideTwoColumnWidths(availCols: number, wantLeft: number): { le
   return { leftW, rightW, sepW }
 }
 
+// Panel3a: at >=160 and tall enough for the pair, the decide box is three columns that use the
+// width. Left follows the longest card row (30..45). Middle is the question and the options,
+// about 80 and at most 90. Right takes what is left, at most 90; spare past that goes to the
+// middle up to 90, then stays blank. A right column under 40 shrinks the left column first
+// (down to 20), then the middle down to 64. Still short: null, and the caller keeps the
+// two-column frame (left + separator + 90).
+export const DECIDE_THREE_LEFT_MIN = 30
+export const DECIDE_THREE_LEFT_MAX = 45
+export const DECIDE_THREE_LEFT_FLOOR = 20
+export const DECIDE_THREE_MID_W = 80
+export const DECIDE_THREE_MID_MAX = 90
+export const DECIDE_THREE_MID_MIN = 64
+export const DECIDE_THREE_RIGHT_MIN = 40
+export const DECIDE_THREE_RIGHT_MAX = 90
+export function decideThreeColumnWidths(availCols: number, wantLeft: number): { leftW: number; midW: number; rightW: number; sepW: number; gap: number } | null {
+  const sepW = DECIDE_COL_SEP_W
+  const seps = sepW * 2
+  if (availCols < seps + DECIDE_THREE_LEFT_FLOOR + DECIDE_THREE_MID_MIN + DECIDE_THREE_RIGHT_MIN) return null
+  let leftW = Math.max(DECIDE_THREE_LEFT_MIN, Math.min(DECIDE_THREE_LEFT_MAX, Math.max(0, wantLeft)))
+  let midW = DECIDE_THREE_MID_W
+  let rightW = availCols - seps - leftW - midW
+  if (rightW > DECIDE_THREE_RIGHT_MAX) {
+    const extra = rightW - DECIDE_THREE_RIGHT_MAX
+    rightW = DECIDE_THREE_RIGHT_MAX
+    midW = Math.min(DECIDE_THREE_MID_MAX, midW + extra)
+  }
+  if (rightW < DECIDE_THREE_RIGHT_MIN) {
+    const give = Math.min(DECIDE_THREE_RIGHT_MIN - rightW, Math.max(0, leftW - DECIDE_THREE_LEFT_FLOOR))
+    leftW -= give
+    rightW += give
+  }
+  if (rightW < DECIDE_THREE_RIGHT_MIN) {
+    const give = Math.min(DECIDE_THREE_RIGHT_MIN - rightW, Math.max(0, midW - DECIDE_THREE_MID_MIN))
+    midW -= give
+    rightW += give
+  }
+  if (rightW < DECIDE_THREE_RIGHT_MIN || midW < DECIDE_THREE_MID_MIN || leftW < DECIDE_THREE_LEFT_FLOOR) return null
+  const gap = availCols - (leftW + midW + rightW + seps)
+  return { leftW, midW, rightW, sepW, gap }
+}
+
 // The decide frame's content width (panewidth 1223, second round): the box stops at what the
 // columns actually draw, left-aligned, never at the terminal's full width. Two columns: the
 // left column's real width (decideTwoColumnWidths, the same computation renderBoxD uses) plus
@@ -87,6 +128,9 @@ export function decideTwoColumnWidths(availCols: number, wantLeft: number): { le
 // Never past the available width. `wantLeft` is the widest card row's width (decideListWant).
 export function decideFrameCols(availCols: number, effMaxRows: number, wantLeft: number): number {
   if (decideTwoColumn({ cols: availCols, effMaxRows })) {
+    // Three columns use the whole available width (the box border is this width).
+    // Too tight for a 40-column right side: the old left + separator + 90 cap.
+    if (decideThreeColumnWidths(availCols, wantLeft) !== null) return availCols
     const { leftW, sepW } = decideTwoColumnWidths(availCols, wantLeft)
     return Math.min(availCols, leftW + sepW + DECIDE_TWO_RIGHT_W)
   }

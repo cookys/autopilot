@@ -1394,7 +1394,9 @@ assert_eq "$(cat "$RL_COUNT" 2>/dev/null)" "2" "author local 429 retry re-runs t
 # (a-quiet) negative control for the unconditional backoff: DISPATCH_QUIET=1 must NOT skip the
 # retry sleep. STUB_RL_Q answers every attempt with retry_after:2, so the FIXED script really
 # sleeps >=2s per retry (RETRIES=3 => >=6s total, plus jitter) while the mutant that restores the
-# quiet-skipped sleep re-hits the gateway at once (~0s). The <6s mutant bound excludes the minimum full backoff.
+# quiet-skipped sleep re-hits the gateway at once (~0s). The mutant is checked in counted form
+# (a PATH-stubbed sleep records every call; see the fake-sleep block below), not by a wall clock:
+# a busy host can push the mutant run itself past any fixed seconds bound.
 RL_COUNT_Q="$TEST_TMP/rl-gateway-count-quiet"
 STUB_RL_Q="$TEST_TMP/runner-rl-gateway-quiet"
 cat > "$STUB_RL_Q" <<EOF
@@ -1418,15 +1420,45 @@ EXIT=$?
 RL_QUIET_REAL=$((SECONDS - RL_QUIET_T0))
 assert_eq "$EXIT" "7" "author quiet 429-always exits 7 (fix: the backoff really sleeps)"
 [ "$RL_QUIET_REAL" -ge 6 ] || fail "author quiet retry did not sleep the computed backoff despite DISPATCH_QUIET=1 (negative control): elapsed=${RL_QUIET_REAL}s, want >=6 (3 retries x retry_after 2)"
+# The mutant bound used to be a wall clock (<6s), which mis-redict on a busy host: the mutant run
+# itself can take over 6s before any sleep. Counted form instead: a PATH-stubbed sleep records
+# every call and returns at once, so the same pair of runs proves (a) the original calls sleep
+# with the computed backoff (>=3 recorded sleeps, each >= retry_after 2) and (b) the
+# quiet-skipping mutant records none. The >=6s wall control above keeps the real-sleep proof.
+SLEEP_LOG="$TEST_TMP/rl-sleep-log"
+FAKE_BIN="$TEST_TMP/fake-sleep-bin"
+mkdir -p "$FAKE_BIN"
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "%s"\nexit 0\n' "$SLEEP_LOG" > "$FAKE_BIN/sleep"
+chmod +x "$FAKE_BIN/sleep"
+mustrun_count_ge2() {
+  local _n=0 _s
+  while IFS= read -r _s; do
+    case $_s in ''|*[!0-9]*) continue ;; esac
+    [ "$_s" -ge 2 ] || fail "author quiet retry (fake sleep) slept less than the computed backoff: sleep ${_s}s < retry_after 2"
+    _n=$((_n + 1))
+  done < "$1"
+  printf '%s' "$_n"
+}
 rm -f "$RL_COUNT_Q"
-RL_QUIET_T0=$SECONDS
+: > "$SLEEP_LOG"
 OUT="$(unset ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN; env "$LOCAL_EP_VAR=http://127.0.0.1:9" \
   "AUTOPILOT_ENDPOINT_${RL_EP^^}_TOKEN=" AUTOPILOT_AUTHOR_RATE_LIMIT_RETRIES=3 DISPATCH_QUIET=1 \
+  PATH="$FAKE_BIN:$PATH" \
+  "$SCRIPT" --runner cc-shim --endpoint "$RL_EP" --model qwen4-a3b --prompt-file "$PROMPT" --bin "$STUB_RL_Q" --context-window off 2>&1)"
+EXIT=$?
+assert_eq "$EXIT" "7" "author quiet 429-always (fake sleep) exits 7"
+RL_SLEEPS="$(mustrun_count_ge2 "$SLEEP_LOG")"
+[ "$RL_SLEEPS" -ge 3 ] || fail "author quiet retry did not record the computed backoff sleeps (fake-sleep positive control): ${RL_SLEEPS} sleeps >=2s recorded, want >=3 (3 retries x retry_after 2)"
+rm -f "$RL_COUNT_Q"
+: > "$SLEEP_LOG"
+OUT="$(unset ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN; env "$LOCAL_EP_VAR=http://127.0.0.1:9" \
+  "AUTOPILOT_ENDPOINT_${RL_EP^^}_TOKEN=" AUTOPILOT_AUTHOR_RATE_LIMIT_RETRIES=3 DISPATCH_QUIET=1 \
+  PATH="$FAKE_BIN:$PATH" \
   bash "$MUTDIR_QUIET/scripts/dispatch-author.sh" --runner cc-shim --endpoint "$RL_EP" --model qwen4-a3b --prompt-file "$PROMPT" --bin "$STUB_RL_Q" --context-window off 2>&1)"
 EXIT=$?
-RL_QUIET_MUT=$((SECONDS - RL_QUIET_T0))
 assert_eq "$EXIT" "7" "author quiet 429-always mutant also exits 7 (the fix is the sleep, not the status)"
-[ "$RL_QUIET_MUT" -lt 6 ] || fail "author quiet retry mutant still slept (negative control broken): elapsed=${RL_QUIET_MUT}s, want <6"
+RL_SLEEPS_MUT="$(mustrun_count_ge2 "$SLEEP_LOG")"
+[ "$RL_SLEEPS_MUT" -eq 0 ] || fail "author quiet retry mutant still slept (negative control broken): ${RL_SLEEPS_MUT} sleeps >=2s recorded, want 0"
 
 # (a-neg) negative control: without the retry loop the same run stays runner_failed/3 and the
 # gateway is invoked exactly once. Mutant = the retry gate short-circuits to false.

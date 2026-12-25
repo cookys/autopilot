@@ -278,3 +278,43 @@ test('a source with no usage pack exits 2 and says so (old behaviour was a silen
   assert.ok(r.stderr.includes(`usage-inbox-pull: no usage packs found in task comments on ${TASK_ID}`), r.stderr);
   assert.match(r.stdout.trim().split('\n').at(-1), /^scanned=1 matched=0 hosts=$/);
 });
+
+// ---- the third pack kind: hook-usage (one ref per account, so a host/day carries several refs) -----------------------
+
+test('hook-usage messages pull like the other kinds, several refs per host/day included; the first two kinds are unchanged', () => {
+  const dir = mk();
+  const REF_C = 'c'.repeat(64);
+  const fleet = path.join(dir, 'fleet-hook.sh');
+  fs.writeFileSync(fleet, [
+    '#!/usr/bin/env bash',
+    'set -euo pipefail',
+    'if [ "${1:-}" = recent ]; then',
+    '  cat <<\'JSON\'',
+    JSON.stringify([
+      { content: `hook-usage multi-acct 2026-12-10 ref=${REF_A}` },
+      { content: `hook-usage multi-acct 2026-12-10 ref=${REF_C}` },
+      { content: `dispatch-usage host-a 2026-12-10 ref=${REF_A}` },
+      { content: `usage-rows host-b 2026-12-10 ref=${REF_B}` },
+    ]),
+    'JSON',
+    '  exit 0',
+    'fi',
+    'if [ "${1:-}" = fetch ]; then',
+    '  i=3; while [ $i -le $# ]; do if [ "${!i}" = --dest ]; then j=$((i+1)); printf \'{"schema":"hook_usage/1"}\\n\' > "${!j}"; fi; i=$((i+1)); done',
+    '  exit 0',
+    'fi',
+    'echo "fake-fleet: unknown command $1" >&2',
+    'exit 2',
+    '',
+  ].join('\n'), { mode: 0o755 });
+  const env = Object.assign(envFor(dir), { FLEET_BIN: fleet });
+  const r = runPull(SINCE, env);
+  assert.strictEqual(r.status, 0, r.stderr);
+  const inbox = path.join(dir, 'state', 'usage-inbox');
+  // Both accounts' packs of the same host/day survive next to each other (distinct refs), none overwrites the other.
+  assert.ok(fs.existsSync(path.join(inbox, 'multi-acct', `hook-usage-2026-12-10-${REF_A.slice(0, 12)}.jsonl`)));
+  assert.ok(fs.existsSync(path.join(inbox, 'multi-acct', `hook-usage-2026-12-10-${REF_C.slice(0, 12)}.jsonl`)));
+  assert.ok(fs.existsSync(path.join(inbox, 'host-a', `dispatch-usage-2026-12-10-${REF_A.slice(0, 12)}.jsonl`)), 'dispatch-usage unchanged');
+  assert.ok(fs.existsSync(path.join(inbox, 'host-b', `usage-rows-2026-12-10-${REF_B.slice(0, 12)}.jsonl`)), 'usage-rows unchanged');
+  assert.strictEqual(r.stdout.trim().split('\n').at(-1), 'scanned=4 matched=4 hosts=multi-acct:2,host-a:1,host-b:1');
+});

@@ -23,7 +23,8 @@ function isolated(extra = {}) {
 test('unlisted id defaults to block; table ids match the file', () => {
   resetGateModeCache();
   assert.equal(gateMode('secret-print-guard'), 'block');
-  assert.equal(gateMode('owner-question-guard'), 'off');
+  // Unlisted since its wiring was removed; scripts/replay-stop-guard.js still runs its decide().
+  assert.equal(gateMode('owner-question-guard'), 'block');
   assert.equal(gateMode('fleet-dispatch-role'), 'off');
   assert.equal(gateMode('commit-needs-object-id'), 'off');
   assert.equal(gateMode('size-m-plan'), 'off');
@@ -53,14 +54,14 @@ test('A: bash-launch-guard is not registered; subagent-refill is off the Stop ch
   assert.equal(src.includes('本席可開工'), false);
 });
 
-test('B: owner-question log, then block', () => {
+test('B: owner-question off stays silent, then block', () => {
   const box = isolated();
   process.env.AUTOPILOT_GATE_MODE_LOG = box.log;
   const tp = path.join(box.home, 't.jsonl');
   fs.writeFileSync(tp, '');
   const { decide } = require('./owner-question-guard.js');
   const input = { session_id: 's', transcript_path: tp, last_assistant_message: 'Shall I deploy this now?', stop_hook_active: false };
-  delete process.env.AUTOPILOT_GATE_MODE_OWNER_QUESTION_GUARD;
+  process.env.AUTOPILOT_GATE_MODE_OWNER_QUESTION_GUARD = 'off';
   assert.equal(decide(input, { guardOn: true }), null);
   assert.equal(fs.existsSync(box.log) && fs.readFileSync(box.log, 'utf8').includes('owner-question-guard'), false);
   process.env.AUTOPILOT_GATE_MODE_OWNER_QUESTION_GUARD = 'block';
@@ -86,28 +87,6 @@ test('B: missing Role stamps class subagent; block mode denies', () => {
   assert.equal(r.status, 0);
   assert.equal(r.stdout, '');
   assert.equal(r.stderr, '');
-});
-
-test('B: Size M without Plan is logged; block mode denies', () => {
-  const { decide } = require('./fleet-send-work-order-guard.js');
-  const box = isolated();
-  fs.mkdirSync(path.join(box.home, '.git'), { recursive: true });
-  fs.writeFileSync(path.join(box.home, '.git', 'HEAD'), 'ref: refs/heads/main\n');
-  fs.mkdirSync(path.join(box.home, '.claude'), { recursive: true });
-  fs.writeFileSync(path.join(box.home, '.claude', 'console.json'), JSON.stringify({ schema: 'autopilot.console/1', mode: 'program' }));
-  process.env.AUTOPILOT_GATE_MODE_LOG = box.log;
-  process.env.AUTOPILOT_HOOK_PM_DISPATCH_PLAN_GUARD = '1';
-  const input = { tool_name: 'mcp__fleet__dispatch', cwd: box.home, tool_input: { task: 'Size: M\n沒有 plan' } };
-  delete process.env.AUTOPILOT_GATE_MODE_SIZE_M_PLAN;
-  assert.equal(decide(input), null);
-  assert.equal(fs.existsSync(box.log) && fs.readFileSync(box.log, 'utf8').includes('size-m-plan'), false);
-  process.env.AUTOPILOT_GATE_MODE_SIZE_M_PLAN = 'block';
-  const denied = decide(input);
-  assert.equal(denied.hookSpecificOutput.permissionDecision, 'deny');
-  assert.match(denied.hookSpecificOutput.permissionDecisionReason, /會過的那一行指令：/);
-  delete process.env.AUTOPILOT_GATE_MODE_SIZE_M_PLAN;
-  delete process.env.AUTOPILOT_GATE_MODE_LOG;
-  delete process.env.AUTOPILOT_HOOK_PM_DISPATCH_PLAN_GUARD;
 });
 
 test('B: foreground 60s cap logs; block mode denies with a pass line', () => {

@@ -10,7 +10,6 @@ PLAN=01M8N6G38TY925JJQHW14JSVAD
 mkrepo() {
   local r="$TEST_TMP/$1"
   mkdir -p "$r/hooks" "$r/scripts"
-  printf "// clean guard\n" > "$r/hooks/decision-gate-guard.js"
   printf '%s' "$r"
 }
 
@@ -132,10 +131,10 @@ assert_eq "$RC" 2 "unreadable s-lines is an input error"
 run_check --help >/dev/null
 assert_eq "$RC" 0 "--help exits 0"
 
-# --- real repo hooks, open rows, clean fixture ledger
+# --- real repo hooks, replaced rows (批 A teardown removed the last SUNSET copies), clean fixture ledger
 {
-  tsv_row 1 "$PLAN:P1" open
-  tsv_row 2 "$PLAN:P2" open
+  tsv_row 1 "$PLAN:P1" "done:abc12345"
+  tsv_row 2 "$PLAN:P2" "done:abc12345"
 } > "$TEST_TMP/real.tsv"
 cat > "$TEST_TMP/clean-ledger.sh" <<'EOF'
 #!/bin/bash
@@ -143,16 +142,16 @@ python3 decision_gate.py send --meta "$1"
 printf '%s\n' "body has [no-task somewhere"
 EOF
 run_check --s-lines "$TEST_TMP/real.tsv" --ledger "$TEST_TMP/clean-ledger.sh" --repo "$REPO_ROOT" --plan "$PLAN"
-assert_eq "$RC" 0 "real hooks with open rows and a clean ledger pass"
+assert_eq "$RC" 0 "real hooks with replaced rows and a clean ledger pass"
 assert_eq "$OUT" "" "real hooks produce no findings"
 
 # --- empty columns keep their position; one row naming both phases counts for both
-printf '1\t%s\t\t\topen\n2\t%s\t\t\topen\n' "$PLAN:P1" "$PLAN:P2" > "$TEST_TMP/empty.tsv"
+printf '1\t%s\t\t\tdone:abc12345\n2\t%s\t\t\tdone:abc12345\n' "$PLAN:P1" "$PLAN:P2" > "$TEST_TMP/empty.tsv"
 run_check --s-lines "$TEST_TMP/empty.tsv" --ledger "$TEST_TMP/clean-ledger.sh" --repo "$REPO_ROOT"
 assert_eq "$RC" 0 "empty task and due columns do not shift status"
 {
-  tsv_row 1 "$PLAN:P1" open
-  tsv_row 2 "$PLAN:P1 $PLAN:P2" open
+  tsv_row 1 "$PLAN:P1" "done:abc12345"
+  tsv_row 2 "$PLAN:P1 $PLAN:P2" "done:abc12345"
 } > "$TEST_TMP/both.tsv"
 run_check --s-lines "$TEST_TMP/both.tsv" --ledger "$TEST_TMP/clean-ledger.sh" --repo "$REPO_ROOT"
 assert_contains "$OUT" "DUP_ROW P1" "a row naming both phases still counts for P1"
@@ -169,25 +168,21 @@ printf '/*\n * no-task:done is described here\n */\n' > "$TEST_TMP/block-ledger.
 run_check --s-lines "$TEST_TMP/real.tsv" --ledger "$TEST_TMP/block-ledger.js" --repo "$REPO_ROOT"
 assert_contains "$OUT" "RULE_COPY $TEST_TMP/block-ledger.js:2" "a JS block-comment line is scanned (expected over-report)"
 
-# --- exactly two files: the --ledger path and hooks/decision-gate-guard.js
+# --- the --ledger path is scanned for rule copies; other repo files are not
 TWO="$(mkrepo two-files)"
 {
-  tsv_row 1 "$PLAN:P1" open
-  tsv_row 2 "$PLAN:P2" open
+  tsv_row 1 "$PLAN:P1" "done:abc12345"
+  tsv_row 2 "$PLAN:P2" "done:abc12345"
 } > "$TWO/s.tsv"
-printf '// SUNSET: P1\n' > "$TWO/hooks/copy.js"
-printf '# SUNSET: P2\n' > "$TWO/scripts/copy.sh"
 cat > "$TWO/ledger.sh" <<'EOF'
 #!/bin/bash
 # info|ack|history in a comment is scanned too (expected over-report)
 echo no-task:done
 EOF
-printf 'const src = "card|msg|ledger";\n' > "$TWO/hooks/decision-gate-guard.js"
 printf 'const src = "card|msg|ledger";\n' > "$TWO/hooks/other.js"
 run_check --s-lines "$TWO/s.tsv" --ledger "$TWO/ledger.sh" --repo "$TWO"
-assert_eq "$RC" 1 "a copy in the ledger or the guard fails"
+assert_eq "$RC" 1 "a copy in the ledger fails"
 assert_contains "$OUT" "RULE_COPY $TWO/ledger.sh:3" "ledger copy is RULE_COPY"
-assert_contains "$OUT" "RULE_COPY $TWO/hooks/decision-gate-guard.js:1" "guard copy is RULE_COPY"
 assert_not_contains "$OUT" "RULE_COPY $TWO/hooks/other.js" "another hook is not scanned"
 assert_contains "$OUT" "RULE_COPY $TWO/ledger.sh:2" "a comment line is scanned (expected over-report)"
 
@@ -205,28 +200,16 @@ printf 'class A { }\n#x = "no-task:done";\n' > "$TEST_TMP/hash-ledger.js"
 run_check --s-lines "$TEST_TMP/real.tsv" --ledger "$TEST_TMP/hash-ledger.js" --repo "$REPO_ROOT"
 assert_contains "$OUT" "RULE_COPY $TEST_TMP/hash-ledger.js:2" "a JS line starting with # is scanned"
 
-# an unreadable guard is exit 2, never a silent pass
-UNR="$(mkrepo unreadable-guard)"
-printf 'no-task:done\n' > "$UNR/hooks/decision-gate-guard.js"
-chmod 000 "$UNR/hooks/decision-gate-guard.js"
-{ tsv_row 1 "$PLAN:P1" open; tsv_row 2 "$PLAN:P2" open; } > "$UNR/s.tsv"
-printf 'echo ok\n' > "$UNR/ledger.sh"
+# --- scan-input-fail-open: an unreadable ledger is exit 2, never a silent pass
+ULG="$(mkrepo unreadable-ledger)"
+{ tsv_row 1 "$PLAN:P1" "done:abc12345"; tsv_row 2 "$PLAN:P2" "done:abc12345"; } > "$ULG/s.tsv"
+printf 'echo ok\n' > "$ULG/ledger.sh"
+chmod 000 "$ULG/ledger.sh"
 if [ "$(id -u)" -ne 0 ]; then
-  run_check --s-lines "$UNR/s.tsv" --ledger "$UNR/ledger.sh" --repo "$UNR"
-  assert_eq "$RC" 2 "unreadable guard exits 2"
+  run_check --s-lines "$ULG/s.tsv" --ledger "$ULG/ledger.sh" --repo "$ULG"
+  assert_eq "$RC" 2 "unreadable ledger exits 2"
 fi
-chmod 644 "$UNR/hooks/decision-gate-guard.js"
-
-
-# --- scan-input-fail-open: a missing guard is exit 2, never a silent pass
-NOG="$(mkrepo missing-guard)"
-rm -f "$NOG/hooks/decision-gate-guard.js"
-{ tsv_row 1 "$PLAN:P1" open; tsv_row 2 "$PLAN:P2" open; } > "$NOG/s.tsv"
-printf 'echo ok\n' > "$NOG/ledger.sh"
-printf '// SUNSET: P1 x\n# SUNSET: P2 x\n' > "$NOG/hooks/c.js"
-run_check --s-lines "$NOG/s.tsv" --ledger "$NOG/ledger.sh" --repo "$NOG"
-assert_eq "$RC" 2 "missing guard exits 2"
-assert_contains "$(cat "$TEST_TMP/err")" "unreadable" "missing guard says unreadable"
+chmod 644 "$ULG/ledger.sh"
 
 # unreadable file or directory under hooks/ is exit 2
 if [ "$(id -u)" -ne 0 ]; then
@@ -248,9 +231,7 @@ fi
 # --- comments are not parsed: the whole line is scanned; a rule key in a comment FAILS (intended over-report)
 CM="$(mkrepo comments)"
 { tsv_row 1 "$PLAN:P1" open; tsv_row 2 "$PLAN:P2" open; } > "$CM/s.tsv"
-printf 'echo ok\n' > "$CM/ledger.sh"
-printf '// SUNSET: P1 x\n# SUNSET: P2 x\n' > "$CM/hooks/c.js"
-cat > "$CM/hooks/decision-gate-guard.js" <<'EOF'
+cat > "$CM/ledger.sh" <<'EOF'
 /* open comment
  no-task:ack inside block, skipped
 */ const a = "no-task:done";
@@ -258,13 +239,14 @@ const b = 1; /* x */ const c = "KEY_MISSING";
 *  no-task:info on a star-led line is code, not a comment
 /* one */ /* two */ const d = "NT_NO_";
 EOF
+printf '// SUNSET: P1 x\n# SUNSET: P2 x\n' > "$CM/hooks/c.js"
 run_check --s-lines "$CM/s.tsv" --ledger "$CM/ledger.sh" --repo "$CM"
 assert_eq "$RC" 1 "every line, comment or code, is scanned"
-assert_contains "$OUT" "RULE_COPY $CM/hooks/decision-gate-guard.js:2" "text inside a block comment is scanned (expected over-report)"
-assert_contains "$OUT" "RULE_COPY $CM/hooks/decision-gate-guard.js:3" "code after */ on the closing line is scanned"
-assert_contains "$OUT" "RULE_COPY $CM/hooks/decision-gate-guard.js:4" "code after a leading /* x */ is scanned"
-assert_contains "$OUT" "RULE_COPY $CM/hooks/decision-gate-guard.js:5" "a star-led line is not dropped"
-assert_contains "$OUT" "RULE_COPY $CM/hooks/decision-gate-guard.js:6" "two block comments then code is scanned"
+assert_contains "$OUT" "RULE_COPY $CM/ledger.sh:2" "text inside a block comment is scanned (expected over-report)"
+assert_contains "$OUT" "RULE_COPY $CM/ledger.sh:3" "code after */ on the closing line is scanned"
+assert_contains "$OUT" "RULE_COPY $CM/ledger.sh:4" "code after a leading /* x */ is scanned"
+assert_contains "$OUT" "RULE_COPY $CM/ledger.sh:5" "a star-led line is not dropped"
+assert_contains "$OUT" "RULE_COPY $CM/ledger.sh:6" "two block comments then code is scanned"
 
 # a *.test.js fixture outside any tests directory is not a SUNSET copy
 STJ="$(mkrepo test-js-outside)"
@@ -344,9 +326,8 @@ rm -rf "$CAPBIN"
 # template literal spanning lines: a lone /* inside it cannot hide later rules
 TL="$(mkrepo template)"
 { tsv_row 1 "$PLAN:P1" open; tsv_row 2 "$PLAN:P2" open; } > "$TL/s.tsv"
-printf 'echo ok\n' > "$TL/ledger.sh"
 printf '// SUNSET: P1 x\n# SUNSET: P2 x\n' > "$TL/hooks/c.js"
-cat > "$TL/hooks/decision-gate-guard.js" <<'EOF'
+cat > "$TL/ledger.sh" <<'EOF'
 const t = `
 /*
 `;
@@ -354,7 +335,7 @@ const real = "no-task:done";
 EOF
 run_check --s-lines "$TL/s.tsv" --ledger "$TL/ledger.sh" --repo "$TL"
 assert_eq "$RC" 1 "a /* inside a template literal does not hide later rules"
-assert_contains "$OUT" "RULE_COPY $TL/hooks/decision-gate-guard.js:4" "rule after the template literal is caught"
+assert_contains "$OUT" "RULE_COPY $TL/ledger.sh:4" "rule after the template literal is caught"
 
 # directories are not valid inputs
 DI="$(mkrepo dir-inputs)"
@@ -365,20 +346,19 @@ run_check --s-lines "$DI/adir" --ledger "$DI/ledger.sh" --repo "$DI"
 assert_eq "$RC" 2 "directory as --s-lines exits 2"
 run_check --s-lines "$DI/s.tsv" --ledger "$DI/adir" --repo "$DI"
 assert_eq "$RC" 2 "directory as --ledger exits 2"
-rm -f "$DI/hooks/decision-gate-guard.js"; mkdir "$DI/hooks/decision-gate-guard.js"
-run_check --s-lines "$DI/s.tsv" --ledger "$DI/ledger.sh" --repo "$DI"
-assert_eq "$RC" 2 "directory as guard exits 2"
 
 # a rule key inside // and /* */ comments is a finding (intended over-report, never a miss)
 CO="$(mkrepo comment-overreport)"
 { tsv_row 1 "$PLAN:P1" open; tsv_row 2 "$PLAN:P2" open; } > "$CO/s.tsv"
-printf 'echo ok\n' > "$CO/ledger.sh"
+cat > "$CO/ledger.sh" <<'EOF'
+// KEY_MISSING in a line comment
+/* NT_NO_ in a block comment */
+EOF
 printf '// SUNSET: P1 x\n# SUNSET: P2 x\n' > "$CO/hooks/c.js"
-printf '// KEY_MISSING in a line comment\n/* NT_NO_ in a block comment */\n' > "$CO/hooks/decision-gate-guard.js"
 run_check --s-lines "$CO/s.tsv" --ledger "$CO/ledger.sh" --repo "$CO"
 assert_eq "$RC" 1 "rule keys inside comments FAIL (intended over-report)"
-assert_contains "$OUT" "RULE_COPY $CO/hooks/decision-gate-guard.js:1" "line comment with a key is flagged"
-assert_contains "$OUT" "RULE_COPY $CO/hooks/decision-gate-guard.js:2" "block comment with a key is flagged"
+assert_contains "$OUT" "RULE_COPY $CO/ledger.sh:1" "line comment with a key is flagged"
+assert_contains "$OUT" "RULE_COPY $CO/ledger.sh:2" "block comment with a key is flagged"
 
 # a SUNSET copy reached only through a symlink is still a copy; a symlink loop is exit 2
 SL="$(mkrepo symlink)"

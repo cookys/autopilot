@@ -16,6 +16,14 @@
       ]
     },
     {
+      "file": "evals/agent-roles/run.js",
+      "status": "wired",
+      "group": "A12",
+      "covered_by": [
+        "scripts/eval-account-rails.test.js"
+      ]
+    },
+    {
       "file": "evals/orchestration/run-orchestration-eval.sh",
       "status": "wired",
       "group": "A12",
@@ -500,9 +508,9 @@
       "reason": "runner label default \"claude\" for emitted events; it only writes event records"
     },
     {
-      "file": "hooks/agent-dispatch-shed.js",
+      "file": "hooks/lib/chair.js",
       "status": "out_of_scope",
-      "reason": "false positive: the only hits are the chair-family default string \"claude\" compared to AUTOPILOT_CHAIR_FAMILY; the hook decides a deny or reroute and starts no claude process"
+      "reason": "false positive: the only hits are the chair-family default string \"claude\" compared to AUTOPILOT_CHAIR_FAMILY; the helpers resolve a subagent model and start no claude process"
     },
     {
       "file": "scripts/tool-exam.js",

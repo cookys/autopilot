@@ -2085,10 +2085,22 @@ function classifyErrorContent(content) {
   const text = String(content).toLowerCase().replace(/\(?not your usage limit\)?/g, ' ');
 
   // quota_exhausted: billing/quota limit hit
+  // agy (Google) quota shapes (01MAPY2SXRVQSA1C3FJ4W1CZZQ): the generative-language API reports
+  // an exhausted quota bucket as status RESOURCE_EXHAUSTED (HTTP 429) with the message
+  // "Resource has been exhausted (e.g. check quota)." — treated as quota, NOT transient rate
+  // limit, so the resource_exhausted match must sit in THIS branch, ahead of the bare-429
+  // rate_limited match below. Repo precedent: qualification-review-provider.js
+  // (CLI_QUOTA_AUTH_CONTEXT) already groups \bresource_exhausted\b under the CLI quota/auth
+  // failure context and its test lists 'RESOURCE_EXHAUSTED' as a quota/auth sample; the
+  // message wording and the 429 pairing are the public Google API error shape (inferred from
+  // the published shape — no agy-captured sample for the message text existed in-repo).
   if (
     text.includes('quota exceeded') ||
     text.includes('exceeded your current quota') ||
     text.includes('exceeded quota') ||
+    text.includes('resource_exhausted') ||
+    text.includes('resource has been exhausted') ||
+    text.includes('check quota') ||
     text.includes('usage limit') ||
     text.includes('hit your usage limit') ||
     text.includes('out of credits') ||

@@ -36,6 +36,117 @@ NONCLAUDE_HOME_DENY_ERR=""
 CLAUDE_HOME_DENY_HITS=0
 CLAUDE_HOME_DENY_SCANNED=0
 
+# ap_fleet_tmux_mask_into <array-name>
+# Cover the real tmux socket named by FLEET_TMUX (or the saved _AP_HOST_FLEET_TMUX)
+# and ${FLEET_TMUX_TMPDIR}/tmux-<uid>. The whole parent directory is covered only
+# when its basename is tmux-<uid>; any other parent covers just the socket file.
+# /, /tmp, $HOME, and the work directory are never covered as a directory.
+# A path that is not absolute, or that is not present on the host, is ignored.
+# Targets already on the array are not added again. Empty fleet values add nothing.
+ap_fleet_tmux_mask_into() {
+  local _name="${1:-}"
+  [ -n "$_name" ] || return 0
+  local -n _ap_ft_dst="$_name"
+  local _uid _sock _parent _base _given _real _fttd _cand _p _i _hit
+  local -a _blocked=("/" "/tmp")
+  _uid="$(id -u)"
+  if [ -n "${HOME:-}" ]; then
+    _real="$(readlink -m -- "$HOME" 2>/dev/null || printf '%s' "$HOME")"
+    [ -n "$_real" ] && _blocked+=("$_real")
+  fi
+  for _p in "${WT:-}" "${CCSHIM_CWD:-}" "${SANDBOX_TMP:-}" "${_iso_workdir:-}"; do
+    [ -n "$_p" ] || continue
+    _real="$(readlink -m -- "$_p" 2>/dev/null || printf '%s' "$_p")"
+    [ -n "$_real" ] && _blocked+=("$_real")
+  done
+  _sock="${_AP_HOST_FLEET_TMUX:-${FLEET_TMUX:-}}"
+  _sock="${_sock%%,*}"
+  case "$_sock" in
+    /*) ;;
+    *) _sock="" ;;
+  esac
+  if [ -n "$_sock" ]; then
+    _parent="${_sock%/*}"
+    [ -n "$_parent" ] || _parent="/"
+    _base="${_parent##*/}"
+    _given="$_parent"
+    _real="$(readlink -m -- "$_parent" 2>/dev/null || printf '%s' "$_parent")"
+    _hit=0
+    for _p in "$_given" "$_real"; do
+      for _i in "${_blocked[@]}"; do
+        [ "$_p" = "$_i" ] && _hit=1 && break
+      done
+      [ "$_hit" -eq 1 ] && break
+    done
+    if [ "$_hit" -eq 0 ] && [ "$_base" = "tmux-$_uid" ] && [ -d "$_parent" ]; then
+      _hit=0
+      for (( _i = 0; _i < ${#_ap_ft_dst[@]}; _i++ )); do
+        if [ "${_ap_ft_dst[_i]}" = "--tmpfs" ] && [ "${_ap_ft_dst[_i+1]:-}" = "$_parent" ]; then
+          _hit=1
+          break
+        fi
+      done
+      [ "$_hit" -eq 0 ] && _ap_ft_dst+=(--tmpfs "$_parent")
+    elif [ -e "$_sock" ] && [ ! -d "$_sock" ]; then
+      _real="$(readlink -m -- "$_sock" 2>/dev/null || printf '%s' "$_sock")"
+      _hit=0
+      for _p in "$_sock" "$_real"; do
+        for _i in "${_blocked[@]}"; do
+          [ "$_p" = "$_i" ] && _hit=1 && break
+        done
+        [ "$_hit" -eq 1 ] && break
+      done
+      if [ "$_hit" -eq 0 ]; then
+        for (( _i = 0; _i < ${#_ap_ft_dst[@]}; _i++ )); do
+          if [ "${_ap_ft_dst[_i]}" = "--ro-bind" ] && [ "${_ap_ft_dst[_i+2]:-}" = "$_sock" ]; then
+            _hit=1
+            break
+          fi
+        done
+        [ "$_hit" -eq 0 ] && _ap_ft_dst+=(--ro-bind /dev/null "$_sock")
+      fi
+    fi
+  fi
+  _fttd="${_AP_HOST_FLEET_TMUX_TMPDIR:-${FLEET_TMUX_TMPDIR:-}}"
+  case "$_fttd" in
+    /*) ;;
+    *) _fttd="" ;;
+  esac
+  if [ -n "$_fttd" ]; then
+    _cand="${_fttd%/}/tmux-$_uid"
+    if [ -d "$_cand" ]; then
+      _real="$(readlink -m -- "$_cand" 2>/dev/null || printf '%s' "$_cand")"
+      _hit=0
+      for _p in "$_cand" "$_real"; do
+        for _i in "${_blocked[@]}"; do
+          [ "$_p" = "$_i" ] && _hit=1 && break
+        done
+        [ "$_hit" -eq 1 ] && break
+      done
+      if [ "$_hit" -eq 0 ]; then
+        for (( _i = 0; _i < ${#_ap_ft_dst[@]}; _i++ )); do
+          if [ "${_ap_ft_dst[_i]}" = "--tmpfs" ] && [ "${_ap_ft_dst[_i+1]:-}" = "$_cand" ]; then
+            _hit=1
+            break
+          fi
+        done
+        [ "$_hit" -eq 0 ] && _ap_ft_dst+=(--tmpfs "$_cand")
+      fi
+    fi
+  fi
+}
+
+# ap_fleet_tmux_unsetenv_into <array-name>
+# --unsetenv for the three fleet tmux variables. Adds nothing when every one
+# is unset and the saved copies are empty, so a sandbox argv stays byte-identical.
+ap_fleet_tmux_unsetenv_into() {
+  local _name="${1:-}"
+  [ -n "$_name" ] || return 0
+  [ -n "${_AP_HOST_FLEET_TMUX:-}${_AP_HOST_FLEET_TMUX_TMPDIR:-}${_AP_HOST_FLEET_TMUX_SANDBOX:-}${FLEET_TMUX+x}${FLEET_TMUX_TMPDIR+x}${FLEET_TMUX_SANDBOX+x}" ] || return 0
+  local -n _ap_ft_dst="$_name"
+  _ap_ft_dst+=(--unsetenv FLEET_TMUX --unsetenv FLEET_TMUX_TMPDIR --unsetenv FLEET_TMUX_SANDBOX)
+}
+
 # _nonclaude_home_deny_real_dir <path>
 # Resolves an existing directory to its canonical realpath; returns 1 otherwise.
 _nonclaude_home_deny_real_dir() {
@@ -256,6 +367,7 @@ nonclaude_home_deny_build_prefix() {
     if [ -n "${_AP_HOST_TMUX_TMPDIR:-}" ] && [ -d "${_AP_HOST_TMUX_TMPDIR}/tmux-$(id -u)" ]; then
       tmux_args+=(--tmpfs "${_AP_HOST_TMUX_TMPDIR}/tmux-$(id -u)")
     fi
+    ap_fleet_tmux_mask_into tmux_args
 
     # FLEET_READ_ONLY_SOCKET: the worker's fleet CLI reaches the dispatcher's
     # read-only entry socket through exactly ONE file bind, because the
@@ -331,6 +443,7 @@ nonclaude_home_deny_build_prefix() {
     if [ -n "${_AP_HOST_TMUX_TMPDIR:-}" ] && [ -d "${_AP_HOST_TMUX_TMPDIR}/tmux-$(id -u)" ]; then
       tmux_args+=(--tmpfs "${_AP_HOST_TMUX_TMPDIR}/tmux-$(id -u)")
     fi
+    ap_fleet_tmux_mask_into tmux_args
     # --unshare-pid: private PID namespace so orphaned worker children cannot reparent
     # to the host PID 1 (same incident class as dispatch-hetero SANDBOX_ARGV, 2026-12-18).
     NONCLAUDE_HOME_DENY_PREFIX=(
@@ -461,6 +574,7 @@ nonclaude_home_deny_prepare() {
   # The tmux session vars never reach a non-Claude worker: this prefix does not go through
   # the dispatch-hetero env allowlist, so the unset rides on the bwrap argv itself.
   NONCLAUDE_HOME_DENY_BWRAP_ARGS+=(--unsetenv TMUX --unsetenv TMUX_PANE --unsetenv TMUX_TMPDIR)
+  ap_fleet_tmux_unsetenv_into NONCLAUDE_HOME_DENY_BWRAP_ARGS
 
   NONCLAUDE_HOME_DENY_ACTIVE=1
   if ! nonclaude_home_deny_build_prefix; then

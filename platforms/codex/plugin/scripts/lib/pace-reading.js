@@ -113,14 +113,15 @@ function isBehindPaceRow(row, opts) {
 
 /**
  * Remaining quota points on a fresh pace row (noncq drain), or null when unknown.
- * used_pct is percent-used; waste_pct_if_unused is populated on ALERT_behind rows.
+ * Remaining is computed only from a numeric finite `used_pct` (100 - used_pct);
+ * without one the remaining is unknown — `waste_pct_if_unused` is never a
+ * substitute (BL-0543: it reported idle quota the pool had already spent).
  */
-function rowRemaining(row, status) {
+function rowRemaining(row) {
   if (!isFreshRow(row)) return null;
   const used = finiteNum(row.used_pct);
-  if (used !== null) return 100 - used;
-  if (status === ALERT_BEHIND_STATUS) return finiteNum(row.waste_pct_if_unused);
-  return null;
+  if (used === null) return null;
+  return 100 - used;
 }
 
 module.exports = {

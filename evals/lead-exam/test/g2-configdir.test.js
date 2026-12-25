@@ -35,7 +35,7 @@ fs.symlinkSync(path.join(realCfg, '.credentials.json'), path.join(symcred, '.cre
 // a refusal exits 2 before any model call; the sentinel PATH of the suite plus a nonexistent --kind keeps this offline
 const run = (dir) => spawnSync(process.execPath, [RUN, '--seed', 's', '--out-dir', path.join(tmp, 'out'), '--kind', 'claude', '--model', 'm', '--config-dir', dir], {
   encoding: 'utf8', timeout: 20000,
-  env: { PATH: process.env.PATH, HOME: fakeHome, CLAUDE_CONFIG_DIR: otherReal },
+  env: { PATH: process.env.PATH, AUTOPILOT_ACCOUNTS_DIR: path.join(tmp, 'no-such-accounts'), HOME: fakeHome, CLAUDE_CONFIG_DIR: otherReal },
 });
 
 for (const [label, dir] of [

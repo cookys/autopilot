@@ -183,6 +183,11 @@ sed -i 's|post-tool-chain --parallel intent-capture audit-log log-error|post-too
 OUT="$(node "$SCRIPT" --check 2>&1)"; assert_eq "1" "$?" "chain: a member listed twice fails --check"
 assert_contains "$OUT" "registered more than once" "chain: duplicate registration is named"
 restore "hooks/hooks.json"
+# A folded member keeps its own command only behind the fold switch; without the switch it would run twice.
+sed -i 's@ || exit 0; exec node @ || true; exec node @' "$SBX/hooks/hooks.json"
+OUT="$(node "$SCRIPT" --check 2>&1)"; assert_eq "1" "$?" "chain: a folded member registered without the switch fails --check"
+assert_contains "$OUT" '"context-budget" registered more than once' "chain: the unguarded folded member is named"
+restore "hooks/hooks.json"
 sed -i 's|post-tool-chain --parallel intent-capture audit-log log-error|post-tool-chain --parallel intent-capture audit-log log-error foreman-guard|' "$SBX/hooks/hooks.json"
 OUT="$(node "$SCRIPT" --check 2>&1)"; assert_eq "1" "$?" "chain: a stem outside the chain's MEMBERS fails --check"
 restore "hooks/hooks.json"
@@ -201,7 +206,7 @@ chain_mutate() { restore "hooks/hooks.json"; sed -i "$1" "$SBX/hooks/hooks.json"
 # The chain registration runs through the wrapper (`sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh post-tool-chain
 # --parallel ...`); unwrapHookCommand turns it into the node form before parseChainCommand reads it. The member-less
 # mutation drops the mode flag and every member from the wrapped command (the parser reports it directly).
-chain_mutate 's|fleet-hook-run.sh post-tool-chain --parallel intent-capture audit-log log-error failure-escalation opt-in-multiplexer secret-output-redact suggest-compact pm-output-cap|fleet-hook-run.sh post-tool-chain|'
+chain_mutate 's|fleet-hook-run.sh post-tool-chain --parallel intent-capture audit-log log-error failure-escalation opt-in-multiplexer secret-output-redact suggest-compact pm-output-cap context-budget lease-progress-emit|fleet-hook-run.sh post-tool-chain|'
 OUT="$(node "$SCRIPT" --check 2>&1)"; assert_eq "$?" "1" "chain: a wrapper command naming no members fails --check"
 assert_contains "$OUT" "names no members" "chain: the member-less chain is named"
 chain_mutate 's|post-tool-chain --parallel intent-capture audit-log log-error|post-tool-chain --parallel audit-log intent-capture log-error|'
@@ -222,5 +227,103 @@ while IFS= read -r stem; do
   [ -n "$stem" ] || continue
   assert_not_contains "$LIST" "$stem" "expanded hook list omits $stem"
 done < "$REPO_ROOT/hooks/tests/pm-seat-gate-tombstones.txt"
+
+# ---- 19. --against: the two wiring directions (01MAPPK3N64MCG3QXHD20XP34X) ----
+# A seat reads hooks.json once at startup, so between a file swap and its reload the tree is
+# mixed: NEW wiring on OLD files, and (on a rollback) OLD wiring on NEW files. Neither may name
+# a file that is not there. Two small trees, each carrying the script and the libs it reads.
+WIRE="$TEST_TMP/wire"
+make_tree() { # $1 = tree dir; $2 = hooks.json body; $3.. = extra "relpath" files to create
+  local dir="$1" body="$2"; shift 2
+  mkdir -p "$dir/scripts/lib" "$dir/hooks/_shared"
+  cp "$REPO_ROOT/scripts/check-hook-inventory.js" "$dir/scripts/"
+  cp "$REPO_ROOT"/scripts/lib/{chain-command.js,repo-layout.js} "$dir/scripts/lib/"
+  printf '%s\n' "$body" > "$dir/hooks/hooks.json"
+  local f
+  for f in "$@"; do mkdir -p "$dir/$(dirname "$f")"; : > "$dir/$f"; done
+}
+# The shared command shapes: a --require= preload + the hook, and a fleet-hook-run.sh wrapper
+# whose <name> and chain members the variable does not spell out.
+WBODY='{
+  "hooks": {
+    "SessionStart": [ { "matcher": "*", "hooks": [
+      { "type": "command", "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/pre.js ${CLAUDE_PLUGIN_ROOT}/hooks/alpha.js" } ] } ],
+    "PreToolUse": [ { "matcher": "*", "hooks": [
+      { "type": "command", "command": "sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh post-tool-chain --parallel alpha beta" } ] } ]
+  }
+}'
+WFILES="hooks/alpha.js hooks/beta.js hooks/_shared/pre.js hooks/fleet-hook-run.sh hooks/post-tool-chain.js"
+# A = this version, B = the version named by --against. Both identical to start with.
+make_tree "$WIRE/a" "$WBODY" $WFILES
+make_tree "$WIRE/b" "$WBODY" $WFILES
+SCRIPT_A="$WIRE/a/scripts/check-hook-inventory.js"
+
+# 19a. two identical versions → green, and each direction must report a NON-zero file count
+#      (a zero count would mean the wiring was never read, which must not pass as a pass).
+OUT="$(cd "$WIRE/a" && node "$SCRIPT_A" --against "$WIRE/b" 2>&1)"; EXIT=$?
+assert_eq "0" "$EXIT" "wiring: identical versions exit 0"
+assert_contains "$OUT" "wiring vs" "wiring: identical versions report the check"
+DIR1_N="$(printf '%s\n' "$OUT" | sed -nE 's/.*: ([0-9]+) file\(s\) this version wires.*/\1/p')"
+DIR2_N="$(printf '%s\n' "$OUT" | sed -nE 's/.* ([0-9]+) file\(s\) the other version wires/\1/p')"
+assert_neq "0" "$DIR1_N" "wiring: direction 1 checked a non-zero number of files"
+assert_neq "0" "$DIR2_N" "wiring: direction 2 checked a non-zero number of files"
+assert_eq "$DIR1_N" "$DIR2_N" "wiring: identical versions check the same count in both directions"
+# 5 = the two literal paths + the wrapper's own script + the chain target the variable never
+# spells out + the second chain member. A parser that only read the literal paths would see 3.
+assert_eq "$DIR1_N" "5" "wiring: the wrapper's target and its chain members are credited"
+
+# 19b. direction 1: only the NEW version's wiring references one more file → red, and the
+#      message names the wiring, the file, and the two-train rule.
+: > "$WIRE/a/hooks/gamma.js"
+node -e 'const fs=require("fs");const p=process.argv[1];const j=JSON.parse(fs.readFileSync(p,"utf8"));
+j.hooks.SessionStart[0].hooks.push({type:"command",command:"node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/pre.js ${CLAUDE_PLUGIN_ROOT}/hooks/gamma.js"});
+fs.writeFileSync(p,JSON.stringify(j,null,2)+"\n")' "$WIRE/a/hooks/hooks.json"
+OUT="$(cd "$WIRE/a" && node "$SCRIPT_A" --against "$WIRE/b" 2>&1)"; EXIT=$?
+assert_eq "1" "$EXIT" "wiring: direction 1 (new wiring, missing file in the other version) exit 1"
+assert_contains "$OUT" "hooks/gamma.js" "wiring: direction 1 names the missing file"
+assert_contains "$OUT" "SessionStart" "wiring: direction 1 names the wiring that uses it"
+assert_contains "$OUT" "分兩班車：先放檔，下一班才接線" "wiring: direction 1 states the two-train rule"
+
+# 19c. direction 2: the NEW version deleted a file the OLD wiring still uses → red, with the
+#      wait-for-reload wording. (A's wiring is back to the clean body, so only direction 2 can
+#      catch this: the file is gone from A and nothing in A names it any more.)
+printf '%s\n' "$WBODY" > "$WIRE/a/hooks/hooks.json"
+node -e 'const fs=require("fs");const p=process.argv[1];const j=JSON.parse(fs.readFileSync(p,"utf8"));
+j.hooks.PostToolUse=[{matcher:"*",hooks:[{type:"command",command:"node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/pre.js ${CLAUDE_PLUGIN_ROOT}/hooks/delta.js"}]}];
+fs.writeFileSync(p,JSON.stringify(j,null,2)+"\n")' "$WIRE/b/hooks/hooks.json"
+OUT="$(cd "$WIRE/a" && node "$SCRIPT_A" --against "$WIRE/b" 2>&1)"; EXIT=$?
+assert_eq "1" "$EXIT" "wiring: direction 2 (old wiring on a file the new version dropped) exit 1"
+assert_contains "$OUT" "hooks/delta.js" "wiring: direction 2 names the file the old wiring still uses"
+assert_contains "$OUT" "PostToolUse" "wiring: direction 2 names the wiring that still uses it"
+assert_contains "$OUT" "線上接線還在用，等全部席重載後的下一班再刪" "wiring: direction 2 states the wait-for-reload rule"
+assert_not_contains "$OUT" "direction 1" "wiring: direction 2 failure is not reported as direction 1"
+
+# 19d. the --require= path is a used file too: dropped from the other version → red.
+restore_b() { printf '%s\n' "$WBODY" > "$WIRE/b/hooks/hooks.json"; }
+restore_b
+rm -f "$WIRE/b/hooks/_shared/pre.js"
+OUT="$(cd "$WIRE/a" && node "$SCRIPT_A" --against "$WIRE/b" 2>&1)"; EXIT=$?
+assert_eq "1" "$EXIT" "wiring: a --require= target missing in the other version exit 1"
+assert_contains "$OUT" "hooks/_shared/pre.js" "wiring: the missing --require= target is named"
+: > "$WIRE/b/hooks/_shared/pre.js"
+
+# 19e. the other root is unusable → exit 2 with the reason, never a pass.
+OUT="$(cd "$WIRE/a" && node "$SCRIPT_A" --against "$WIRE/nope" 2>&1)"; EXIT=$?
+assert_eq "2" "$EXIT" "wiring: a missing --against directory exits 2"
+assert_contains "$OUT" "no such directory" "wiring: the missing-directory reason is stated"
+mkdir -p "$WIRE/empty"
+OUT="$(cd "$WIRE/a" && node "$SCRIPT_A" --against "$WIRE/empty" 2>&1)"; EXIT=$?
+assert_eq "2" "$EXIT" "wiring: a root without hooks/hooks.json exits 2"
+assert_contains "$OUT" "hooks/hooks.json" "wiring: the missing-hooks.json reason is stated"
+OUT="$(cd "$WIRE/a" && node "$SCRIPT_A" --against 2>&1)"; EXIT=$?
+assert_eq "2" "$EXIT" "wiring: --against with no path exits 2"
+
+# 19f. --against leaves the no-flag behaviour exactly as it was: --help still lists it, and an
+#      unknown arg is still rejected.
+node "$SCRIPT_A" --help 2>&1 | grep -q -- '--against' \
+  && assert_eq "0" "0" "wiring: --help documents --against" \
+  || assert_eq "0" "1" "wiring: --help documents --against"
+node "$SCRIPT_A" --bogus >/dev/null 2>&1
+assert_eq "2" "$?" "wiring: an unknown arg is still exit 2"
 
 finalize_test

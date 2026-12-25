@@ -24,8 +24,8 @@ for (const stem of Object.keys(PRE_SPEC)) {
   const body = stem === 'opt-in-multiplexer'
     ? 'exports.hasEnabled = () => false;\n'
     : `require('fs').appendFileSync(process.env.COUNT_FILE, ${JSON.stringify(stem)} + '\\n');\n` +
-      (stem === 'class-close-guard'
-        ? `if (/task close/.test(require('fs').readFileSync(0, 'utf8') || '')) { process.stderr.write('blocked-by-stub'); process.exit(2); }\n`
+      (stem === 'seat-test-direct-log'
+        ? `if (/cargo/.test(require('fs').readFileSync(0, 'utf8') || '')) { process.stderr.write('blocked-by-stub'); process.exit(2); }\n`
         : '');
   fs.writeFileSync(path.join(stubDir, `${stem}.js`), body);
 }
@@ -48,27 +48,25 @@ function run(tool, toolInput, extra = {}) {
 test('plain Bash command: no filtered member starts, the unfiltered ones still do', () => {
   const r = run('Bash', { command: 'ls -la && git status' });
   for (const s of FILTERED) assert.ok(!r.ran.includes(s), `${s} must not start`);
-  assert.ok(r.ran.includes('lease-reclaim-guard'));
+  assert.ok(r.ran.includes('cn-cli-outbound-guard') && r.ran.includes('claude-home-read-guard'));
 });
 
 test('negative control: trigger words start exactly the matching member and the block still lands', () => {
-  const close = run('Bash', { command: 'fleet task close 01ARZ3NDEKTSV4RRFFQ69G5FAV done' });
-  assert.ok(close.ran.includes('class-close-guard'));
-  assert.strictEqual(close.code, 2);
-  assert.match(close.err, /blocked-by-stub/);
-  assert.ok(!close.ran.includes('patrol-retire-guard') && !close.ran.includes('decision-gate-guard'));
-  const send = run('Bash', { command: 'fleet send a/b/c hello' });
-  assert.ok(send.ran.includes('decision-gate-guard') && send.ran.includes('decision-recall-guard'));
-  assert.ok(!send.ran.includes('class-close-guard'));
-  const sysd = run('Bash', { command: 'systemctl --user stop x.service' });
-  assert.ok(sysd.ran.includes('patrol-retire-guard'));
-  const quoted = run('Bash', { command: `f"leet" ta'sk' clo"se" X` });
-  assert.ok(quoted.ran.includes('class-close-guard'), 'quote-split words still trigger');
+  const cargo = run('Bash', { command: 'cargo test --lib' });
+  assert.ok(cargo.ran.includes('seat-test-direct-log'));
+  assert.strictEqual(cargo.code, 2);
+  assert.match(cargo.err, /blocked-by-stub/);
+  assert.ok(!cargo.ran.includes('session-poll-warn'));
+  const poll = run('Bash', { command: 'while true; do sleep 1; done' });
+  assert.ok(poll.ran.includes('session-poll-warn'));
+  assert.ok(!poll.ran.includes('seat-test-direct-log'));
+  const quoted = run('Bash', { command: `while true; do f"sl"ee'p' 1; done` });
+  assert.ok(quoted.ran.includes('session-poll-warn'), 'quote-split words still trigger');
 });
 
-test('negative control: non-Bash tools and the rollback switch run every registered member', () => {
-  const mcp = run('mcp__fleet__send', { to: 'a', text: 'x' });
-  assert.ok(mcp.ran.includes('decision-gate-guard') && mcp.ran.includes('decision-recall-guard'));
+test('negative control: non-Bash tools select no filtered member; the rollback switch runs every member', () => {
+  const grep = run('Grep', { pattern: 'x', path: '.' });
+  for (const s of FILTERED) assert.ok(!grep.ran.includes(s), `${s} must not start for a non-Bash tool`);
   const off = run('Bash', { command: 'ls' }, { AUTOPILOT_PRE_PREFILTER: '0' });
   for (const s of FILTERED) assert.ok(off.ran.includes(s), `${s} runs with the prefilter off`);
 });
@@ -88,7 +86,7 @@ test('hook-cpu-window.sh: per-hook split, window edge, torn rows, usage errors',
   const sh = (...a) => spawnSync('sh', [path.join(ROOT, 'scripts', 'hook-cpu-window.sh'), ...a], { encoding: 'utf8' });
   const r = sh(f, '10', '--now', '2026-12-19T10:10:00Z');
   assert.strictEqual(r.status, 0, r.stderr);
-  assert.deepStrictEqual(r.stdout.trim().split('\n'), ['a-guard\t2\t3.500', 'b-guard\t1\t0.500', 'TOTAL\t3\t4.000']);
+  assert.deepStrictEqual(r.stdout.trim().split('\n'), ['a-guard\t2\t3.500', 'b-guard\t1\t0.500', 'TOTAL\t3\t4.000\t0\t0.000']);
   assert.strictEqual(sh(f, '0').status, 2);
   assert.strictEqual(sh(path.join(sandbox, 'missing'), '5').status, 2);
 });

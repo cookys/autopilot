@@ -62,6 +62,15 @@ set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
+# Fleet-Task 01MAPY2SXRVQSA1C3FJ4W1CZZQ: the fleet model pool owns the agy defaults and renames
+# (lib/agy-model-alias.sh: agy_default_model <role>, agy_rename_model <model>). An unreadable lib
+# leaves the static slug and no rename in place, so resolution never depends on it.
+_AGY_POOL_LIB="$SCRIPT_DIR/lib/agy-model-alias.sh"
+if [[ -r "$_AGY_POOL_LIB" ]]; then
+  # shellcheck source=lib/agy-model-alias.sh
+  . "$_AGY_POOL_LIB"
+fi
+
 # Built-in defaults for NON-SEAT knobs only. Seats (reviewer / implementer / verification author /
 # qc_panel / consult / discuss) have no built-in values: the roster is
 # project-config-template/review-loop-config.md, the only place seats are written, and a repo
@@ -772,19 +781,114 @@ family_of() {
   esac
 }
 
-# Static agy slug for the gemini-flash alias. Rails that accept a
-# gemini-flash[-tier] alias still re-query `agy models` before spend and fail
-# closed when the host has no match. This case arm is the only copy of the slug.
+# The gemini-flash alias resolves to the fleet model pool's agy reviewer default
+# (lib/agy-model-alias.sh agy_default_model reviewer). Rails that accept a gemini-flash[-tier] alias
+# still re-query `agy models` before spend and fail closed when the host has no match. This case arm
+# is the only copy of the slug.
+# Exam/qualification paths (AUTOPILOT_AGY_POOL_RENAME=off) keep the static slug.
 normalize_agy_alias() {
   case "$1" in
-    gemini-flash) printf '%s' 'gemini-4-carbon-high' ;;
+    gemini-flash)
+      if [[ "${AUTOPILOT_AGY_POOL_RENAME:-}" != "off" ]] && declare -F agy_default_model >/dev/null 2>&1; then
+        printf '%s' "$(agy_default_model reviewer)"
+      else
+        printf '%s' 'gemini-4-neon-high'
+      fi
+      ;;
     *) printf '%s' "$1" ;;
   esac
+}
+
+# agy seat with no written retreat (Fleet-Task 01MAPY2SXRVQSA1C3FJ4W1CZZQ): the general retreat
+# rule's first seat of a DIFFERENT family. Candidates come from the same routing-table.json (pace)
+# lists the dispatch side walks — reviewer: fallback.reviewer; implementer: priority.implementer
+# joined with noncq-pools.json + role_models.implementer — never codex, never a rung that needs an
+# endpoint these fields cannot spell. Prints "<model>\t<effort>\t<runner>" for the first candidate
+# whose family differs from the seat's (and from a declared verification author, so a synthesized
+# rung cannot trip the Famguard below); prints nothing when no other family is available.
+agy_cross_family_rung() { # $1 = reviewer|implementer, $2 = seat model
+  local _seat_family _va_family _line _model _effort _runner _family
+  _seat_family="$(family_of "$2")"
+  [[ -n "$_seat_family" && "$_seat_family" != "unknown" ]] || return 0
+  _va_family="unknown"
+  if [[ "${VER_AUTH_PRESENT:-false}" == "true" ]]; then
+    _va_family="$(family_of "${VER_AUTH_ENGINE:-}")"
+  fi
+  while IFS=$'\t' read -r _model _effort _runner; do
+    [[ -n "$_model" && -n "$_effort" && -n "$_runner" ]] || continue
+    _family="$(family_of "$_model")"
+    [[ "$_family" == "unknown" || "$_family" == "$_seat_family" ]] && continue
+    [[ "$_va_family" != "unknown" && "$_family" == "$_va_family" ]] && continue
+    printf '%s\t%s\t%s' "$_model" "$_effort" "$_runner"
+    return 0
+  done < <(node -e '
+const fs = require("fs");
+const read = (p) => { try { return JSON.parse(fs.readFileSync(p, "utf8")) || {}; } catch (e) { return {}; } };
+const roles = read(process.argv[1]);
+const pools = read(process.argv[2]);
+const role = process.argv[3];
+const pace = (roles && roles.pace) || {};
+const EFFORTS = new Set(["default", "low", "medium", "high", "xhigh", "max"]);
+const out = [];
+const push = (model, effort, runner, runners) => {
+  const m = String(model || "").trim();
+  const e = String(effort || "high").trim() || "high";
+  const r = String(runner || "").trim();
+  if (!m || !r || !EFFORTS.has(e) || !runners.has(r)) return;
+  if (/[\s@#]/.test(m) || /[\s@#\/]/.test(r) || /[\s@#\/]/.test(e)) return;
+  out.push([m, e, r].join("\t"));
+};
+if (role === "reviewer") {
+  const runners = new Set(["agy", "grok", "cursor", "kimi"]);
+  const list = (pace.fallback && Array.isArray(pace.fallback.reviewer)) ? pace.fallback.reviewer : [];
+  for (const r of list) {
+    if (!r || typeof r !== "object" || r.endpoint) continue;
+    push(r.model || r.engine, r.effort, r.runner, runners);
+  }
+} else {
+  const runners = new Set(["auto", "agy", "grok", "cc-shim", "pi", "claude-native", "cursor", "opencode", "kimi", "qoderclicn"]);
+  const keys = Array.isArray(pace.priority && pace.priority.implementer) ? pace.priority.implementer : [];
+  const roleModels = (pace.role_models && pace.role_models.implementer) || {};
+  const index = new Map();
+  const src = (pools && typeof pools === "object" && !Array.isArray(pools)) ? pools : {};
+  for (const [k, v] of Object.entries(src)) {
+    if (!v || typeof v !== "object") continue;
+    const key = String(v.key || k || "").trim();
+    if (key && !index.has(key)) index.set(key, v);
+  }
+  for (const raw of keys) {
+    const k = String(raw || "").trim();
+    if (!k || k === "codex") continue;
+    const pool = index.get(k);
+    if (!pool || pool.endpoint) continue;
+    push(roleModels[k] || pool.model, pool.effort, pool.runner, runners);
+  }
+}
+process.stdout.write(out.length ? out.join("\n") + "\n" : "");
+' "$SCRIPT_DIR/lib/routing-table.json" "$SCRIPT_DIR/lib/noncq-pools.json" "$1" 2>/dev/null)
+  return 0
 }
 
 # The reviewer seat is not expanded with the qc_panel loop above. A config that
 # writes the alias (or inherits one) must emit the same slug.
 REV_ENGINE="$(normalize_agy_alias "$REV_ENGINE")"
+
+# Fleet-Task 01MAPY2SXRVQSA1C3FJ4W1CZZQ: an agy reviewer / implementer seat that names an old model
+# is renamed to its live id HERE, before the ladder synthesis, the cloud-fallback rungs and the
+# family checks below are computed from it. The announcement goes to stderr only; stdout stays the
+# JSON. Exam/qualification paths (AUTOPILOT_AGY_POOL_RENAME=off) never rename, and the "claude via
+# agy" seat (agyclaude: an anthropic model on the agy rail) is not an agy pool seat, so it is left
+# alone. *_CFG keeps the name the config wrote: the carbon rules below still recognise that seat.
+REV_ENGINE_CFG="$REV_ENGINE"
+IMPL_ENGINE_CFG="$IMPL_ENGINE"
+if [[ "${AUTOPILOT_AGY_POOL_RENAME:-}" != "off" ]] && declare -F agy_rename_model >/dev/null 2>&1; then
+  if [[ "$REV_RUNNER" == "agy" && -n "$REV_ENGINE" && "$(family_of "$REV_ENGINE")" == "google" ]]; then
+    REV_ENGINE="$(agy_rename_model "$REV_ENGINE")"
+  fi
+  if [[ "$IMPL_RUNNER" == "agy" && -n "$IMPL_ENGINE" && "$(family_of "$IMPL_ENGINE")" == "google" ]]; then
+    IMPL_ENGINE="$(agy_rename_model "$IMPL_ENGINE")"
+  fi
+fi
 
 # Expand the "all-calibrated" preset to the calibrated 5-family roster if matched exactly (trimmed/case-insensitive)
 _qc_panel_norm="$(printf '%s' "$QC_PANEL_RAW" | tr '[:upper:]' '[:lower:]' | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')"
@@ -1100,14 +1204,20 @@ elif [[ -n "$IMPL_LADDER_RAW" ]]; then
   IMPL_LADDER_JSON+="]"
   [[ "$_ladder_first" -eq 1 ]] && IMPL_LADDER_JSON="[]"
 fi
-# agy carbon implementer, ladder left empty: rung 0 is that id, rung 1 is neon
-# of the same tier. The existing ladder climb (repair round) is the next rung.
-# `auto` and an explicit list are left alone. The roster implementer is not carbon.
-if [[ -z "$IMPL_LADDER_RAW" && "$IMPL_RUNNER" == "agy" && "$IMPL_ENGINE" == gemini-4-carbon-* ]]; then
+# agy carbon implementer, ladder left empty: rung 0 is that id (the live id after the pool rename
+# above), rung 1 is the general retreat rule's first seat of a DIFFERENT family — the old
+# neon-same-tier rung is the renamed seat itself, a model retreating to itself. The existing ladder
+# climb (repair round) is the next rung. `auto` and an explicit list are left alone, and so is a
+# seat that was not written as carbon. No other family available ⇒ the ladder stays empty.
+if [[ -z "$IMPL_LADDER_RAW" && "$IMPL_RUNNER" == "agy" && "$IMPL_ENGINE_CFG" == gemini-4-carbon-* ]]; then
   _impl_tier="${IMPL_ENGINE##*-}"
   case "$_impl_tier" in
     low|medium|high)
-      IMPL_LADDER_JSON="[{\"engine\": \"$(json_escape "$IMPL_ENGINE")\", \"effort\": \"${_impl_tier}\", \"runner\": \"agy\"}, {\"engine\": \"gemini-4-neon-${_impl_tier}\", \"effort\": \"${_impl_tier}\", \"runner\": \"agy\"}]"
+      _impl_r1_engine=""; _impl_r1_effort=""; _impl_r1_runner=""
+      IFS=$'\t' read -r _impl_r1_engine _impl_r1_effort _impl_r1_runner < <(agy_cross_family_rung implementer "$IMPL_ENGINE") || true
+      if [[ -n "$_impl_r1_engine" && -n "$_impl_r1_effort" && -n "$_impl_r1_runner" ]]; then
+        IMPL_LADDER_JSON="[{\"engine\": \"$(json_escape "$IMPL_ENGINE")\", \"effort\": \"${_impl_tier}\", \"runner\": \"agy\"}, {\"engine\": \"$(json_escape "$_impl_r1_engine")\", \"effort\": \"${_impl_r1_effort}\", \"runner\": \"${_impl_r1_runner}\"}]"
+      fi
       ;;
   esac
 fi
@@ -1159,16 +1269,22 @@ case "$REVIEWER_ON_ENGINE_UNAVAILABLE" in
     ;;
 esac
 REVIEWER_CLOUD_FALLBACK_RUNGS_RAW="$(read_field "$CONFIG" reviewer_cloud_fallback_rung "")"
-# agy carbon reviewer: an empty rung is neon of the same tier. An explicit rung is kept.
-# An unset reviewer policy becomes cloud-fallback whether the rung was supplied or defaulted,
-# so carbon failing retreats without asking. The global on_engine_unavailable is not rewritten.
-# A spelled gemini-4-carbon-* id lands here. Non-agy and non-carbon reviewers are unchanged.
-if [[ "$REV_RUNNER" == "agy" && "$REV_ENGINE" == gemini-4-carbon-* ]]; then
-  _agy_tier="${REV_ENGINE##*-}"
+# agy carbon reviewer: an empty rung is the general retreat rule's first seat of a DIFFERENT family
+# (the old neon-same-tier fill is the renamed seat itself); with no other family available the rung
+# stays empty. An explicit rung is kept. An unset reviewer policy becomes cloud-fallback whether the
+# rung was supplied or defaulted, so carbon failing retreats without asking. The global
+# on_engine_unavailable is not rewritten. A spelled gemini-4-carbon-* id lands here. Non-agy and
+# non-carbon reviewers are unchanged.
+if [[ "$REV_RUNNER" == "agy" && "$REV_ENGINE_CFG" == gemini-4-carbon-* ]]; then
+  _agy_tier="${REV_ENGINE_CFG##*-}"
   case "$_agy_tier" in
     low|medium|high)
       if [[ -z "$REVIEWER_CLOUD_FALLBACK_RUNGS_RAW" ]]; then
-        REVIEWER_CLOUD_FALLBACK_RUNGS_RAW="gemini-4-neon-${_agy_tier}/${_agy_tier}@agy"
+        _agy_r1_engine=""; _agy_r1_effort=""; _agy_r1_runner=""
+        IFS=$'\t' read -r _agy_r1_engine _agy_r1_effort _agy_r1_runner < <(agy_cross_family_rung reviewer "$REV_ENGINE") || true
+        if [[ -n "$_agy_r1_engine" && -n "$_agy_r1_effort" && -n "$_agy_r1_runner" ]]; then
+          REVIEWER_CLOUD_FALLBACK_RUNGS_RAW="${_agy_r1_engine}/${_agy_r1_effort}@${_agy_r1_runner}"
+        fi
       fi
       if [[ "$_reviewer_policy_unset" -eq 1 ]]; then
         REVIEWER_ON_ENGINE_UNAVAILABLE="cloud-fallback"
@@ -1970,14 +2086,16 @@ fi
 # retreat is the implementer's model on purpose (gpt-6.1-sol, openai) while the reviewer seat
 # stays alibaba. The explicit-ladder rung-0 check is below; an empty ladder is not an explicit
 # rung 0, so the shipped gpt-6.1-sol retreat still resolves.
-# One exception: agy carbon to agy neon of the same tier. Every other same-family pair exits 3.
+# One exception: a seat written as agy carbon with an EXPLICIT agy neon rung of the same tier (the
+# name the config wrote is what counts: the seat itself may already carry the renamed live id).
+# Every other same-family pair exits 3.
 if [[ "$REVIEWER_CLOUD_FALLBACK_RUNG_JSON" != "null" ]]; then
   _rcf_family="$(family_of "$_rcfe")"
   _agy_model_step=0
   if [[ "$REV_RUNNER" == "agy" && "$_rcfr" == "agy" \
-        && "$REV_ENGINE" == gemini-4-carbon-* \
+        && "$REV_ENGINE_CFG" == gemini-4-carbon-* \
         && "$_rcfe" == gemini-4-neon-* \
-        && "${REV_ENGINE##*-}" == "${_rcfe##*-}" ]]; then
+        && "${REV_ENGINE_CFG##*-}" == "${_rcfe##*-}" ]]; then
     _agy_model_step=1
   fi
   if [[ "$_agy_model_step" -eq 0 && "$_rcf_family" != "unknown" && "$_rcf_family" == "$REV_FAMILY" ]]; then

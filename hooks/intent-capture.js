@@ -15,8 +15,7 @@
  * - Auto-clear: flag is cleared if (a) plugin version differs from flag's
  *   stamp, (b) flag mtime > 24h, OR (c) user manually `rm`s it
  *
- * Fail-open: exit 0 always (matches large-file-warner / log-error /
- * reload-watch / accumulator convention).
+ * Fail-open: exit 0 always (matches log-error / reload-watch / accumulator convention).
  *
  * Inspired by autopilot/hooks/accumulator.js (state pattern) +
  * claude-powerloop-plugin sibling-file approach.

@@ -68,6 +68,8 @@ function printHelp() {
   node bin/autopilot.js mission <prepare|successor|init|grant|consume|withdraw|control|finalize-abort|check|receipt> [mission args...]
 
 Commands:
+  do                Thin wrapper around scripts/dispatch-hetero.sh (autopilot do --help).
+  review            Thin wrapper around scripts/dispatch-review.sh (autopilot review --help).
   dispatch review   Delegate to the read-only heterogeneous review dispatcher.
   engine review-loop
                     Delegate to the review-loop roster resolver.
@@ -476,6 +478,17 @@ if (args[0] === 'mission') {
   // invoked (plan P2 single root route to src/mission/cli.js).
   const { runMissionCli } = require('../src/mission/cli');
   process.exit(runMissionCli(args.slice(1), { cwd: process.cwd() }));
+}
+
+if (args[0] === 'do' || args[0] === 'review') {
+  // Thin unified wrappers over the dispatch rails (scripts/lib/cli-do-review.js).
+  // Deferred require: the module is only needed on this subcommand.
+  process.exit(require('../scripts/lib/cli-do-review').main(args, {
+    stdout: process.stdout,
+    stderr: process.stderr,
+    env: process.env,
+    cwd: process.cwd(),
+  }));
 }
 
 if (args[0] === 'dispatch') {

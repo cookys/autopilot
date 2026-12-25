@@ -343,7 +343,8 @@ function heteroEnv(extraEnv) {
 function runHetero({ branch, runner, model, extraArgs = [], extraEnv = {}, cwd = repoA }) {
   const argv = [
     HETERO,
-    '--no-verify-tip', '--no-campaign', '--context-window', 'off',
+    '--no-verify-tip', '--no-verify-reason', 'test fixture',
+    '--no-campaign', '--context-window', 'off',
     '--scaffold-tier', 'off', '--skill-mode', 'off',
     '--timeout', '20s',
     '--branch', branch,

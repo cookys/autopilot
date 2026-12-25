@@ -1820,7 +1820,10 @@ write_task "$STATE_ZB" "$(z_payload hetero-test-run-zb)"
 z_locks "$STATE_ZB" '[{"name":"digest:01MBZ0KHVSD1AJB149AFZVGD5C","holder":"test-other","state":"ACTIVE"}]'
 FAKE_RAIL_ENV="$STATE_ZB/rail-env.txt" FAKE_RAIL_MODE=lane_busy FAKE_RAIL_TASK="$Z_TICKET" FAKE_RAIL_HOLDER=test-other \
   run_intake "$REPO_KNOWN" "$STATE_ZB" "$STATE_ZB/rail-args.txt"
-if [ "$RC" -eq 0 ]; then pass "zb: intake exit 0 (lane_busy relayed)"; else fail "zb: intake exit 0 (rc=$RC)"; fi
+# The relay itself completed (receipt + artifact out), but the intake must NOT exit 0
+# on lane_busy: a sender reading the exit code would read "not reported"/success. 75
+# is the same temporary-retryable code the rail itself uses (01MAQ031YN7KN6CV80WHQQY7DN).
+if [ "$RC" -eq 75 ]; then pass "zb: intake exit 75 (lane_busy relayed, retryable)"; else fail "zb: intake exit 75 (rc=$RC)"; fi
 if [ "$(cat "$STATE_ZB/rail-env.txt" 2>/dev/null)" = "unset" ]; then
   pass "zb: no refill marker when another host holds the lock"
 else
@@ -2137,7 +2140,9 @@ if [ "$(cat "$STATE_Z2B/rail-env.txt" 2>/dev/null)" = "unset" ]; then
 else
   fail "z2b: different run_id/holder -> inherited refill marker scrubbed before the child (got: $(cat "$STATE_Z2B/rail-env.txt" 2>/dev/null || echo '<none>'))"
 fi
-if [ "$RC" -eq 0 ] && grep -q '^\[dispatch:offload-intake\] hetero-test-run-z2-other lane_busy ' "$STATE_Z2B/comments.jsonl" 2>/dev/null; then
+# The relay still completes (terminal line posted); the intake now ends 75 on the
+# relayed lane_busy, the same retryable code the rail itself used (01MAQ031YN7KN6CV80WHQQY7DN).
+if [ "$RC" -eq 75 ] && grep -q '^\[dispatch:offload-intake\] hetero-test-run-z2-other lane_busy ' "$STATE_Z2B/comments.jsonl" 2>/dev/null; then
   pass "z2b: another dispatch (different run_id, different holder) is still blocked (lane_busy)"
 else
   fail "z2b: another dispatch (different run_id, different holder) is still blocked (rc=$RC comments=$(head -1 "$STATE_Z2B/comments.jsonl" 2>/dev/null))"

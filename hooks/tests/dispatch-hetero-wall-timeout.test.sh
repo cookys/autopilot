@@ -774,7 +774,7 @@ assert_memcap_case() { # <oom> <stub> <branch-suffix> <label>
   mkdir -p "$runs"
   out="$(cd "$SBX" && env PATH="$MEMCAP_HIDE:$PATH" AUTOPILOT_DISPATCH_MEM_MAX_GB=1 \
     HETERO_TEST_OOM_COUNT="$oom" AUTOPILOT_DISPATCH_RUNS_DIR="$runs" \
-    "$SCRIPT" --no-verify-tip --runner grok --model grok-4.5 --effort high --grok-bin "$stub" \
+    "$SCRIPT" --no-verify-tip --no-verify-reason "test fixture" --runner grok --model grok-4.5 --effort high --grok-bin "$stub" \
     --branch "feat/memcap-$suffix" --prompt-file "$PROMPT" --timeout 60s 2>&1)" || true
   json="$(last_json "$out")"
   [ -n "$json" ] || fail "$label: missing result JSON (out: $out)"
@@ -839,7 +839,7 @@ exit 1"
   mkdir -p "$runs"
   out="$(cd "$SBX" && env PATH="$MEMCAP_HIDE:$PATH" AUTOPILOT_DISPATCH_MEM_MAX_GB=1 \
     HETERO_TEST_OOM_COUNT=1 AUTOPILOT_DISPATCH_RUNS_DIR="$runs" \
-    "$stripped_root/scripts/dispatch-hetero.sh" --no-verify-tip --runner grok --model grok-4.5 --effort high --grok-bin "$stub" \
+    "$stripped_root/scripts/dispatch-hetero.sh" --no-verify-tip --no-verify-reason "test fixture" --runner grok --model grok-4.5 --effort high --grok-bin "$stub" \
     --branch feat/memcap-stripped --prompt-file "$PROMPT" --timeout 60s 2>&1)" || true
   json="$(last_json "$out")"
   [ -n "$json" ] || fail "negative control: missing result JSON (out: $out)"

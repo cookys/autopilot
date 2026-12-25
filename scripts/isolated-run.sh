@@ -577,6 +577,59 @@ if [ -n "${TMUX_TMPDIR:-}" ]; then
     esac
   fi
 fi
+# Fleet socket covers. /tmp is already a private tmpfs inside this namespace, so a
+# path under /tmp needs no extra mount (and must not be mounted onto the private tmp).
+# Elsewhere: the parent directory only when it is named tmux-<uid>; otherwise only the
+# socket file. Relative paths and missing paths are ignored. Empty fleet values add nothing.
+_iso_fleet_files=()
+_iso_fleet_skip_tmp() {
+  case "$1" in
+    /tmp|/tmp/*) return 0 ;;
+  esac
+  return 1
+}
+_iso_fleet_blocked_dir() {
+  local _q="$1" _h
+  [ "$_q" = "/" ] || [ "$_q" = "/tmp" ] && return 0
+  [ -n "${_iso_home_real:-}" ] && [ "$_q" = "$_iso_home_real" ] && return 0
+  [ -n "${_iso_workdir:-}" ] && [ "$_q" = "$_iso_workdir" ] && return 0
+  return 1
+}
+_iso_fleet_sock="${FLEET_TMUX:-}"
+_iso_fleet_sock="${_iso_fleet_sock%%,*}"
+case "$_iso_fleet_sock" in
+  /*) ;;
+  *) _iso_fleet_sock="" ;;
+esac
+if [ -n "$_iso_fleet_sock" ]; then
+  _iso_fleet_parent="${_iso_fleet_sock%/*}"
+  [ -n "$_iso_fleet_parent" ] || _iso_fleet_parent="/"
+  _iso_fleet_real="$(_iso_realpath "$_iso_fleet_parent" 2>/dev/null || true)"
+  if [ "${_iso_fleet_parent##*/}" = "tmux-$(id -u)" ] && [ -d "$_iso_fleet_parent" ] \
+      && ! _iso_fleet_skip_tmp "$_iso_fleet_parent" \
+      && { [ -z "$_iso_fleet_real" ] || ! _iso_fleet_blocked_dir "$_iso_fleet_real"; } \
+      && ! _iso_fleet_blocked_dir "$_iso_fleet_parent"; then
+    _iso_add_channel_dir "$_iso_fleet_parent"
+  elif [ -e "$_iso_fleet_sock" ] && [ ! -d "$_iso_fleet_sock" ] && ! _iso_fleet_skip_tmp "$_iso_fleet_sock"; then
+    _iso_fleet_files+=("$_iso_fleet_sock")
+  fi
+fi
+_iso_fleet_ttd="${FLEET_TMUX_TMPDIR:-}"
+case "$_iso_fleet_ttd" in
+  /*) ;;
+  *) _iso_fleet_ttd="" ;;
+esac
+if [ -n "$_iso_fleet_ttd" ]; then
+  _iso_fleet_uid="${_iso_fleet_ttd%/}/tmux-$(id -u)"
+  if [ -d "$_iso_fleet_uid" ] && ! _iso_fleet_skip_tmp "$_iso_fleet_uid"; then
+    _iso_fleet_real="$(_iso_realpath "$_iso_fleet_uid" 2>/dev/null || true)"
+    if { [ -z "$_iso_fleet_real" ] || ! _iso_fleet_blocked_dir "$_iso_fleet_real"; } \
+        && ! _iso_fleet_blocked_dir "$_iso_fleet_uid"; then
+      _iso_add_channel_dir "$_iso_fleet_uid"
+    fi
+  fi
+fi
+unset _iso_fleet_sock _iso_fleet_parent _iso_fleet_real _iso_fleet_ttd _iso_fleet_uid
 if [ -n "${AUTOPILOT_ISO_TEST_HIDE_CHANNELS:-}" ]; then
   IFS=: read -ra _iso_test_channels <<< "$AUTOPILOT_ISO_TEST_HIDE_CHANNELS"
   for _p in "${_iso_test_channels[@]}"; do
@@ -936,6 +989,9 @@ done
 for _h in "${_iso_hide_channels[@]}"; do
   _iso_args+=(--tmpfs "$_h")
 done
+for _h in "${_iso_fleet_files[@]+"${_iso_fleet_files[@]}"}"; do
+  _iso_args+=(--ro-bind /dev/null "$_h")
+done
 for _h in "${_iso_homes[@]}"; do
   _iso_args+=(--tmpfs "$_h")
 done
@@ -1054,6 +1110,15 @@ _iso_args+=(
   --unsetenv TMUX
   --unsetenv TMUX_PANE
   --unsetenv TMUX_TMPDIR
+)
+if [ -n "${FLEET_TMUX+x}${FLEET_TMUX_TMPDIR+x}${FLEET_TMUX_SANDBOX+x}" ]; then
+  _iso_args+=(
+    --unsetenv FLEET_TMUX
+    --unsetenv FLEET_TMUX_TMPDIR
+    --unsetenv FLEET_TMUX_SANDBOX
+  )
+fi
+_iso_args+=(
   --setenv AUTOPILOT_ISOLATED 1
   --setenv AUTOPILOT_ISO_MARKER "/tmp/${_iso_marker_file##*/}"
   --setenv AUTOPILOT_ISO_TOKEN "$_iso_token"

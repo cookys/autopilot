@@ -124,6 +124,7 @@ function setupRunDir({ runDir, seedDir }) {
   git(work, ['config', 'user.name', 'agent-roles-eval']);
   git(work, ['config', 'user.email', 'agent-roles-eval@example.invalid']);
   git(work, ['config', 'commit.gpgsign', 'false']);
+  git(work, ['config', 'core.hooksPath', '/dev/null']); // 主機的全域提交掛鉤不該影響題目
   git(work, ['add', '-A']);
   git(work, ['commit', '-qm', 'seed']);
   return work;

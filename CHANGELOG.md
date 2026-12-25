@@ -4,6 +4,7 @@
 - 合併交件分類改用合併所在工作樹；讀取分類失敗時保守停送並說明原因（Fleet-Task 01MAGJMWGWVZ4K6PTYV9JBMV39）。
 - 自動結單與合併交件共用 stage-event 分類：外掛載入的 Markdown、改名兩端的產品檔、同單先前合併及無法判定的情況都不自動結單；純測試合併仍可結單（Fleet-Task 01MAGJMWGWVZ4K6PTYV9JBMV39）。
 - 合併後只留下 [land] 紀錄，不再新增版本等待；產品碼合併仍保留單等待後續處理。
+- 合併收尾清掉舊上線等待的死碼：`ticket-run.sh` 刪去無人讀的 `RELEASE_WAIT_PARKED`／`RELEASE_WAIT_UNWRITTEN`／`RELEASE_WAIT_SKIPPED` 與對應傳參、結果檔的 `wait_unwritten` 註記和 `release_wait.skipped` 欄位，過時註解改寫成現況；`land-branch-release-wait.test.js` 隔離跑測試環境帶入的 `CLAUDE_CODE_SESSION_ID`／`FLEET_ADDRESS`，`(b) no --push` 恢復只數 land 自己的 fleet 呼叫（Fleet-Task 01MAGJMWGWVZ4K6PTYV9JBMV39）。
 - 舊做法附件僅提供給允許的引擎；超過 16,384 位元組（中文約 5,400 字）或含金鑰時整段不附（Fleet-Task 01MAMCNKVWJDNB2WNNX7Q6XH8S，no version bump）。
 - 整串 hook 檢查中途中斷會留一筆紀錄（Fleet-Task 01MAKQK7M6B8X0KF897WM3HM6Q，no version bump）：鏈的行程被殺、記憶體用光或當掉時，`gate-events.jsonl` 多一筆 `result: chain_abort`，記時間、席位、工具名、結束碼或訊號、停在哪支檢查；正常結束與正常擋下不多記，判定不變。
 - 設定目錄守門不再因資料參數中的 SQLite 資料庫內容誤擋一般指令（Fleet-Task 01MAKJRRJ4GY3V1K0XDS49SZ5S）。

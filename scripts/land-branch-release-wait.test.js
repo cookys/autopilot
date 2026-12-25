@@ -150,6 +150,12 @@ function runLand(work, { fleetBin, binDir, stateDir, push = true, extraArgs = []
     LAND_BRANCH_SUITES_CMD: '["true"]',
     LAND_BRANCH_CHECK_CMDS: '[]',
   };
+  // ownerAddress() resolves the seat from the RUNNER's ambient FLEET_ADDRESS /
+  // CLAUDE_CODE_SESSION_ID and adds one `fleet whoami --session` call per land — a leak
+  // from the process running this suite, not part of the land protocol under test. Drop
+  // both so the call count below counts only land's own fleet calls, on every runner.
+  delete env.FLEET_ADDRESS;
+  delete env.CLAUDE_CODE_SESSION_ID;
   env.AUTOPILOT_SESSION_MODE_DIR = path.join(home, 'session-mode');
   env.XDG_RUNTIME_DIR = path.join(home, 'xdg');
   fs.mkdirSync(env.XDG_RUNTIME_DIR, { recursive: true });

@@ -284,10 +284,11 @@ FLEET_TASK_JS="${AUTOPILOT_FLEET_TASK_JS:-$SELF_DIR/lib/fleet-task.js}"
 # the writeback must never fall back to task.version — the admit dedup key, free text).
 # AUTOPILOT_TICKET_CLAIM_KEY_JS overrides the path (test seam), same precedence as the others.
 TICKET_CLAIM_KEY_JS="${AUTOPILOT_TICKET_CLAIM_KEY_JS:-$SELF_DIR/lib/ticket-claim-key.js}"
-# The merged-stage stage event (scripts/lib/stage-event.js): one progress line for the merged
-# transition, and the typed release wait. Both are written: the `[land]` line (component,
-# hosts, kind, next) and `fleet task progress … waiting --waiting-on release:…`. A pure
-# test/docs merge still skips that wait and may auto-close. AUTOPILOT_STAGE_EVENT_JS
+# The merged-stage stage event (scripts/lib/stage-event.js): one `[stage:merged]` progress
+# line for the merged transition — and nothing else. No typed release wait is parked on
+# merge: the `[land]` line (component, hosts, kind, next) is the post-merge record, and the
+# close judgment (close_merged_ticket) decides auto-close vs rollout-readback wait.
+# AUTOPILOT_STAGE_EVENT_JS
 # overrides the path (test seam), same precedence as dispatch-hetero.sh / land-branch.js.
 STAGE_EVENT_JS="${AUTOPILOT_STAGE_EVENT_JS:-$SELF_DIR/lib/stage-event.js}"
 # The delivery-receipt attach (scripts/attach-receipt.js + lib/delivery-receipt.js): on the merged
@@ -1428,7 +1429,7 @@ write_state() { # terminal [extra_json_object]
   local terminal="$1" extra="${2:-}"
   local out_dir out_tmp cp_rc mv_rc
   node -e '
-    const [task,branch,base,repoRoot,stepsJson,terminal,extraJson,hasLive,liveJson,tokensJson,rounds,hasHot,hotJson,hasKnownRed,knownRedJson,writebackJson,trioSnap,modelPoolJs,closeState,releaseWaitSkipped,seatWriteJs,closeGapJson] = process.argv.slice(1);
+    const [task,branch,base,repoRoot,stepsJson,terminal,extraJson,hasLive,liveJson,tokensJson,rounds,hasHot,hotJson,hasKnownRed,knownRedJson,writebackJson,trioSnap,modelPoolJs,closeState,seatWriteJs,closeGapJson] = process.argv.slice(1);
     const doc = {
       task, branch, base, repo_root: repoRoot,
       steps: JSON.parse(stepsJson),
@@ -1451,10 +1452,6 @@ write_state() { # terminal [extra_json_object]
     doc.outbox = { queued: [], close: closeState || "none" };
     if (closeState === "queued") doc.outbox.note = "合併了，但單還沒結，排在佇列裡";
     if (closeState === "release_wait") doc.outbox.note = "合併了，但單要等上線讀回，留給 release-handin 讀回後交件";
-    // obswait-1224: the stage event did NOT write the release wait (failure, refusal,
-    // timeout, missing script) — the close is withheld and the record says the wait is
-    // missing, never that a readback is coming.
-    if (closeState === "wait_unwritten") doc.outbox.note = "合併了，但上線等待沒寫成，單未結";
     // obsfin3-1224: a withheld close lists WHAT the ticket is still missing — the same items
     // the stderr line and the close_note comment carry, on the record too.
     if (closeState === "withheld" && closeGapJson) {
@@ -1462,11 +1459,6 @@ write_state() { # terminal [extra_json_object]
         const g = JSON.parse(closeGapJson);
         if (Array.isArray(g.close_gap) && g.close_gap.length) doc.close_gap = g.close_gap;
       } catch {}
-    }
-    // obsnorel-1224: a pure test/docs merge parks no release wait and auto-closes — the result
-    // file says so in words, so the record explains why no release wait and no readback follow.
-    if (releaseWaitSkipped === "no_product_files") {
-      doc.release_wait = { skipped: "no_product_files", note: "純測試或文件改動，不寫上線等待" };
     }
     try {
       const w = require(seatWriteJs);
@@ -1481,7 +1473,7 @@ write_state() { # terminal [extra_json_object]
       } catch {}
     }
     process.stdout.write(JSON.stringify(doc, null, 2) + "\n");
-  ' "$FLEET_TASK" "$BRANCH" "$BASE" "$REPO_ROOT" "$STEPS_JSON" "$terminal" "$extra" "$HAS_LIVE_FLAG" "$LIVE_JSON" "$TOKENS_JSON" "$ROUNDS" "${HAS_HOT_FLAG:-}" "${HOT_STATE:-}" "${HAS_KNOWN_RED_FLAG:-}" "${KNOWN_RED_JSON:-}" "${WRITEBACK_JSON:-}" "${AUTOPILOT_TRIO_SNAPSHOT:-}" "$SELF_DIR/lib/model-pool.js" "${CLOSE_STATE:-none}" "${RELEASE_WAIT_SKIPPED:-}" "$SEAT_WRITE_JS" "${CLOSE_GAP_JSON:-}" > "$STATE_TMP" \
+  ' "$FLEET_TASK" "$BRANCH" "$BASE" "$REPO_ROOT" "$STEPS_JSON" "$terminal" "$extra" "$HAS_LIVE_FLAG" "$LIVE_JSON" "$TOKENS_JSON" "$ROUNDS" "${HAS_HOT_FLAG:-}" "${HOT_STATE:-}" "${HAS_KNOWN_RED_FLAG:-}" "${KNOWN_RED_JSON:-}" "${WRITEBACK_JSON:-}" "${AUTOPILOT_TRIO_SNAPSHOT:-}" "$SELF_DIR/lib/model-pool.js" "${CLOSE_STATE:-none}" "$SEAT_WRITE_JS" "${CLOSE_GAP_JSON:-}" > "$STATE_TMP" \
     || { echo "ticket-run: cannot write state" >&2; exit 1; }
   # Write a sibling temp, then mv onto --out so readers never see a partial file.
   out_dir="$(dirname "$OUT")"
@@ -2008,18 +2000,6 @@ CLOSE_STATE="none"
 # obsfin3-1224: the close-gap items (close_merged_ticket's withheld judgment) ride the result
 # file as close_gap — empty until a withheld close fills it.
 CLOSE_GAP_JSON=""
-# 1 = this run parked the typed release wait on the ticket (the merged stage event landed,
-# written or queued): the close is withheld and release-handin.js hands the ticket in after
-# the rollout readback. Set by emit_merged_stage_event.
-RELEASE_WAIT_PARKED=0
-# Legacy result field: the merged stage event no longer sets a release-wait skip reason.
-# Auto-close independently uses stage-event's shared merge classifier below.
-RELEASE_WAIT_SKIPPED=""
-# obswait-1224: 1 = the merged stage event did NOT write the release wait (a failed or
-# refused write, a timeout, a missing stage-event script, an unknown skip): the close is
-# withheld as wait_unwritten and the record says the wait is missing — never "waits for the
-# readback", which would promise a readback nothing can produce.
-RELEASE_WAIT_UNWRITTEN=0
 # obsfin4-1224: the ONE close_note a withheld close leaves. The dedup record lives in THIS
 # run's state directory — the directory holding this run's --out state JSON, next to every
 # other run's record, keyed on the run id (no new env var, no config key): the same run_id
@@ -2248,12 +2228,12 @@ finish() { # terminal exit_code [extra_json_object]
     local handin_next="ticket"
     [ "$terminal" = "merged" ] && handin_next="finish-triage"
     intake_comment "handin" "${MERGE_SHA:0:12}" "$LAST_REVIEW" "-" "-" "$LAST_READBACK" "$handin_next"
-    # S8: the merged terminal also parks the ticket on the typed release wait via the
-    # stage event, so the rollout readback (release-handin.js) has something to act on.
+    # S8: the merged terminal writes the [stage:merged] progress event via the stage event —
+    # no typed release wait is parked here: the [land] comment is the post-merge record, and
+    # close_merged_ticket decides auto-close vs rollout-readback wait (release-handin.js).
     # obsocl-1224: on the already-merged rerun path MERGE_SHA is empty — fall back to this
-    # run's HEAD_SHA so the classification either sees THIS run's own merge (second parent
-    # == HEAD_SHA) or refuses and writes the wait; never someone else's merge, never a
-    # silent return that skips the classification without marking the wait unwritten.
+    # run's HEAD_SHA so the event key is THIS run's own merge (second parent == HEAD_SHA),
+    # never someone else's merge and never a silently skipped event.
     [ "$terminal" = "merged" ] && emit_merged_stage_event "${MERGE_SHA:-$HEAD_SHA}" "$HEAD_SHA"
     # The merged terminal attaches the delivery receipt to the ticket's done_when items
     # (attach-receipt.js reads this run's state: task, commit, tip_verify, evidence).

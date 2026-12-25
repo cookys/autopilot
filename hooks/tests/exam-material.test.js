@@ -30,10 +30,12 @@
 //       delimit; a similarly named Unicode sibling still passes.
 //   (i) sentence-final punctuation (「Read /a/exam.」 period, comma, Chinese
 //       period) does not break a directory match; a name that really ends in a
-//       dot still matches as-is (tried first).
+//       dot still matches as-is (tried first). (red before the fix:
+//       "Read <dir>," passed with rc 0)
 //   (j) allow entries win across BOTH spellings of a candidate: the path as
 //       named and its realpath — either hitting allow passes, before the
-//       material check runs.
+//       material check runs. (red before the fix: "Read <allowed>." was
+//       refused)
 //   (k) the material gate ignores AUTOPILOT_DATA_CLASS_LANE_MODE: off and
 //       shadow still refuse (its own rule is: no list file, no check).
 //   (l) a list with the wrong SHAPE (paths not an array) warns one line and
@@ -564,7 +566,7 @@ test('h: Chinese directory names register, extract and match, prose glued to the
 
 // --- (i) sentence-final punctuation ------------------------------------------------
 
-test('i: sentence-final period, comma and Chinese period do not break a directory match; a real dot-ending name still matches as-is', () => {
+test('i: sentence-final period, comma and Chinese period do not break a directory match; a real dot-ending name still matches as-is (red before the fix: "Read <dir>," passed with rc 0)', () => {
   const env = { HOME: home };
   // The registered entry is the exact directory the brief names, so the trailing
   // punctuation lands in the very segment that must match.
@@ -599,7 +601,7 @@ test('i: sentence-final period, comma and Chinese period do not break a director
 
 // --- (j) allow wins across both spellings (named path and realpath) -----------------
 
-test('j: an allow entry on either the named path or its realpath passes before the material check', () => {
+test('j: an allow entry on either the named path or its realpath passes before the material check (red before the fix: "Read <allowed>." was refused)', () => {
   const env = { HOME: home, AUTOPILOT_EXAM_MATERIAL_PATHS: listLink };
   const bank = path.join(SCRATCH, 'allow-punctuation-bank');
   const listPunctuation = writeList('list-allow-punctuation.json', { paths: [bank], allow: [path.join(bank, 'safe')] });

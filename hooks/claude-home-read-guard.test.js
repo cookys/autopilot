@@ -6227,12 +6227,30 @@ test('01MAQ4QTMH4FV66MDP80AZC4H5 a script named through a literal variable keeps
 
 const elfDir = path.join(home, '.local', 'bin');
 fs.mkdirSync(elfDir, { recursive: true });
-// A 64-byte header whose first eight bytes are the only ones the guard may judge:
-// magic, class 1/2, data 1/2, version 1, and the file at least as long as the header.
-const elfHeader = (cls, data, ver) => {
-  const b = Buffer.alloc(64);
+// A complete, kernel-loadable ELF: e_ident with bytes 7-8 below 0x20 and not 0x0a and bytes
+// 9-15 zero, the class-sized fixed header (e_type ET_EXEC, e_machine of this architecture,
+// e_version 1, e_ehsize, e_phentsize, e_phnum 1) and one PT_LOAD program header whose file
+// range covers the header. The bytes after the program header are junk the guard must not
+// scan as text while the header holds. phoffOverride displaces the program header table
+// (a header that is otherwise fully legal but that the kernel cannot load).
+const ELF_MACHINE = { x64: 62, arm64: 183, ia32: 3 };
+const elfHeader = (cls, data, ver, phoffOverride = null) => {
+  const ehsize = cls === 1 ? 52 : 64;
+  const phentsize = cls === 1 ? 32 : 56;
+  const b = Buffer.alloc(ehsize + phentsize);
   b[0] = 0x7f; b[1] = 0x45; b[2] = 0x4c; b[3] = 0x46;
-  b[4] = cls; b[5] = data; b[6] = ver; b[7] = 1;
+  b[4] = cls; b[5] = data; b[6] = ver; b[7] = 0;
+  const le = data === 1;
+  const u16 = (o, v) => (le ? b.writeUInt16LE(v, o) : b.writeUInt16BE(v, o));
+  const u32 = (o, v) => (le ? b.writeUInt32LE(v, o) : b.writeUInt32BE(v, o));
+  const u64 = (o, v) => (le ? b.writeBigUInt64LE(BigInt(v), o) : b.writeBigUInt64BE(BigInt(v), o));
+  u16(16, 2); u16(18, ELF_MACHINE[process.arch] || 0); u32(20, 1);
+  if (cls === 1) u32(28, phoffOverride ?? ehsize); else u64(32, phoffOverride ?? ehsize);
+  u16(cls === 1 ? 40 : 52, ehsize);
+  u16(cls === 1 ? 42 : 54, phentsize);
+  u16(cls === 1 ? 44 : 56, 1);
+  if (cls === 1) { u32(ehsize, 1); u32(ehsize + 4, 0); u32(ehsize + 16, b.length); }
+  else { u32(ehsize, 1); u64(ehsize + 8, 0); u64(ehsize + 32, b.length); }
   return b;
 };
 // Garbage with the wildcard characters that used to be picked out and matched under the home,
@@ -6288,7 +6306,21 @@ test('01MAHJ9DHE0ZHNA2NJV09P8M1R run/user: an unreadable other user\'s run/user 
     return () => { fs.lstatSync = realLstat; fs.statSync = realStat; };
   };
   let unlock = null;
-  try { fs.chownSync(locked, 0, 0); fs.chmodSync(locked, 0o700); } catch { unlock = lockBelow(locked); }
+  try { fs.chownSync(locked, 0, 0); fs.chmodSync(locked, 0o700); } catch {
+    // chown unavailable: the locked layer is self-owned here, so fake the layer's stat uid
+    // to another user (same replacement style as lockBelow) — the miss-proof holds only for
+    // an other-owned unreadable layer.
+    unlock = lockBelow(locked);
+    const realStat = fs.statSync;
+    let layer = locked;
+    try { layer = fs.realpathSync(locked); } catch { /* lexical path stands in */ }
+    const foreignUid = (typeof process.geteuid === 'function' ? process.geteuid() : 0) + 1;
+    fs.statSync = (p, ...rest) => (String(p) === layer
+      ? { isFile: () => false, isDirectory: () => true, isSymbolicLink: () => false, uid: foreignUid, mode: 0o40755 }
+      : realStat(p, ...rest));
+    const unlockUnder = unlock;
+    unlock = () => { fs.statSync = realStat; unlockUnder(); };
+  }
   try {
     allowed(call('Bash', { command: `ls ${runUser}/*/systemd` }));
   } finally {
@@ -6323,4 +6355,79 @@ test('01MAHJ9DHE0ZHNA2NJV09P8M1R fleet*: a one-segment home glob that provably m
   for (const command of ['du -sh ~/.*', 'du -sh ~/**', 'du -sh ~/.cl*', 'du -sh ~/.c?aude', 'grep -r x ~/.cl*']) {
     denied(call('Bash', { command }));
   }
+});
+
+// 第二輪收緊（同一單）：放寬版各有一處過頭——ELF 檔頭只看前 7 個位元組、讀不到的層沒看擁有者、
+// 起點豁免沒看起點與保護目錄的相對位置。要擋的題目在放寬版上紅，收緊後綠；原本要放的照舊放行。
+
+test('01MAHJ9DHE0ZHNA2NJV09P8M1R ELF: an ELF-imitating head the kernel would not load is still scanned as text', () => {
+  const cfg = path.join(home, CFG_DIR_NAME, 'settings.json');
+  // 內文用 open() 讀設定檔：直接執行的非直譯器稿，內文只在 open/list 這類讀法上判讀。
+  const body = (extra) => Buffer.from(`\n${extra || ''}open('${cfg}')\n`);
+  // 前 7 個位元組像有效 ELF、第 8 個是換行：核心不載入，shell 退回當腳本執行，內文照掃。
+  const nl = path.join(elfDir, 'nl');
+  const nlHead = Buffer.alloc(8);
+  nlHead[0] = 0x7f; nlHead[1] = 0x45; nlHead[2] = 0x4c; nlHead[3] = 0x46;
+  nlHead[4] = 2; nlHead[5] = 1; nlHead[6] = 1; nlHead[7] = 0x0a;
+  fs.writeFileSync(nl, Buffer.concat([nlHead, body()]));
+  denied(call('Bash', { command: `${nl} doctor` }));
+  // 前 16 個位元組完整合法、其餘是文字：欄位不是數字，核心不載入，內文照掃。
+  const id16 = path.join(elfDir, 'id16');
+  const ident = Buffer.alloc(16);
+  ident[0] = 0x7f; ident[1] = 0x45; ident[2] = 0x4c; ident[3] = 0x46;
+  ident[4] = 2; ident[5] = 1; ident[6] = 1;
+  fs.writeFileSync(id16, Buffer.concat([ident, body('he was here\n')]));
+  denied(call('Bash', { command: `${id16} doctor` }));
+  // 檔頭每個欄位都合法、但程式標頭表位移超出檔案：核心讀不到程式標頭表，不載入，內文照掃。
+  const far = path.join(elfDir, 'far');
+  fs.writeFileSync(far, Buffer.concat([elfHeader(2, 1, 1, 100000), body()]));
+  denied(call('Bash', { command: `${far} doctor` }));
+});
+
+test('01MAHJ9DHE0ZHNA2NJV09P8M1R ELF: a real ELF executable the kernel loads is not scanned as text', () => {
+  if (!ELF_MACHINE[process.arch]) {
+    console.log(`skip: no e_machine code for ${process.arch}, the guard rightly rejects every header there`);
+    return;
+  }
+  const realElf = path.join(elfDir, 'real');
+  // process.execPath is far over 100 MB here, so the task's fallback applies: the minimal
+  // valid ELF assembled above plus junk bytes. Copy the real binary only when it is small.
+  if (fs.statSync(process.execPath).size <= 32 * 1024 * 1024) fs.copyFileSync(process.execPath, realElf);
+  else fs.writeFileSync(realElf, Buffer.concat([elfHeader(2, 1, 1), Buffer.from(ELF_GARBAGE)]));
+  allowed(call('Bash', { command: `${realElf} doctor` }));
+});
+
+test('01MAHJ9DHE0ZHNA2NJV09P8M1R self-owned locked dir: the command may chmod it open, so the wildcard is judged, not proven missed', () => {
+  if (typeof process.getuid === 'function' && process.getuid() === 0) {
+    console.log('skip: running as root, a mode-0000 dir stays searchable, so the EACCES shape cannot hold');
+    return;
+  }
+  const base = path.join(cwd, 'self-locked');
+  const locked = path.join(base, 'locked');
+  fs.mkdirSync(locked, { recursive: true });
+  fs.writeFileSync(path.join(locked, 'name'), 'x');
+  fs.chmodSync(locked, 0o000);
+  try {
+    // 同一條命令先解鎖再讀：讀得到，所以「必定落空」的證明不成立，照擋。
+    denied(call('Bash', { command: `chmod 700 ${locked} && cat ${base}/*/name` }));
+    // 只有讀、沒有 chmod：沒有證明，照樣失閉擋下。
+    denied(call('Bash', { command: `cat ${base}/*/name` }));
+  } finally { fs.chmodSync(locked, 0o755); }
+});
+
+test('01MAHJ9DHE0ZHNA2NJV09P8M1R cwd inside the config dir: single-segment wildcards there are judged, not exempted', () => {
+  // 目前目錄就是設定目錄：a? 配到的就是在設定目錄底下的項目，起點照樣算命中。
+  denied(call('Bash', { command: 'cat a?' }, {}, path.join(home, CFG_DIR_NAME)));
+  denied(call('Bash', { command: 'find /tmp -name a?' }, {}, path.join(home, CFG_DIR_NAME)));
+});
+
+test('01MAHJ9DHE0ZHNA2NJV09P8M1R locked parent of the config dir: ls <parent>/*/x stays denied without naming the config dir', () => {
+  // 上鎖的目錄是設定目錄的上一層；命令上不寫設定目錄名。列出上鎖層失敗（EACCES）時，
+  // 該層是設定目錄的上層、而且 * 在允許點名的這側配得到 .claude，所以照樣從起點命中。
+  const realReaddir = fs.readdirSync;
+  const boom = () => { const e = new Error('EACCES, permission denied'); e.code = 'EACCES'; throw e; };
+  fs.readdirSync = (p, ...rest) => (String(p) === home ? boom() : realReaddir(p, ...rest));
+  try {
+    denied(call('Bash', { command: `ls ${home}/*/x` }));
+  } finally { fs.readdirSync = realReaddir; }
 });

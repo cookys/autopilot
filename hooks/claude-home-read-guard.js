@@ -1845,6 +1845,18 @@ function globReachesConfigOnePat(pat, root, homes, payload = null, targetOpts = 
       // depth0-D (01M9SR0FB3BSVNRP8ZT2NPXARR): an unreadable dir the walk cannot prove misses a
       // config dir still fails closed; a dir provably unrelated may be treated as empty.
       unrelatedDir: makeUnrelatedDir(cfgDirs),
+      // 01MAHJ9DHE0ZHNA2NJV09P8M1R 誤擋三收緊: the start-hit exemption in globWildReaches holds
+      // only at depth 0, for a single precise segment, when the start is a strict parent of a
+      // protected config dir that really exists — never a config dir itself, nor inside one.
+      // (The homes root itself carries only a phantom lexical <root>/.claude entry; a parent of
+      // that kind is not the seat home the exemption serves.) Judged on the existing protection
+      // list through the existing configRoot and cachedStat, without new path matching.
+      inCfgDir: (p) => Boolean(configRoot(p, homes, cfgDirs)),
+      cfgStrictParent: (p) => cfgDirs.some((cfg) => {
+        if (path.dirname(cfg) !== p) return false;
+        const st = cachedStat(cfg);
+        return Boolean(st && st.isDirectory());
+      }),
       // 01MAKP7V4X40WFAHKSXPHECZT1: the protected names a following pattern segment could hit.
       cfgNamesAt: makeCfgNamesAt(cfgDirs),
     };
@@ -1994,6 +2006,11 @@ function readGlobEntries(dir, budget, matchSeg, nextSeg) {
 // search bit sits on the DEEPEST stat-able prefix — that prefix is the unreadable layer.
 // A vanished path, an error code that is not EACCES/EPERM, or a path that is fully
 // stat-able now (the error no longer holds) makes the layer unjudgeable: return null.
+// 收緊: a layer this uid OWNS is no proof at all — the judged command can chmod it back open
+// in the same line and read through it. The layer is realpath'd and stat'd first; an error,
+// a vanished layer or a self-owned layer returns null (fail closed), and only a layer owned
+// by another user is returned — as the RESOLVED path, which is what the caller then judges
+// with unrelatedDir.
 function unreadableLayer(p) {
   let cur = '';
   let deepest = null;
@@ -2004,12 +2021,22 @@ function unreadableLayer(p) {
     try { st = fs.lstatSync(cur, { throwIfNoEntry: false }) || null; }
     catch (e) {
       if (!(e && (e.code === 'EACCES' || e.code === 'EPERM'))) return null;
-      return deepest;
+      return otherOwnedLayer(deepest);
     }
     if (!st) return null;
     deepest = cur;
   }
   return null;
+}
+function otherOwnedLayer(layer) {
+  if (!layer) return null;
+  let real;
+  let st;
+  try { real = fs.realpathSync(layer); st = fs.statSync(real, { throwIfNoEntry: false }); }
+  catch { return null; }
+  if (!st) return null;
+  if (typeof process.geteuid === 'function' && st.uid === process.geteuid()) return null;
+  return real;
 }
 // Walk a purely literal tail beneath a plain (non-symlink) directory during a disjoint,
 // non-descending read without charging plain entries against budget.visited; any symlink
@@ -2089,8 +2116,13 @@ function globWildReaches(cur, rest, depth, budget, inProtected, matchLeaf = inPr
   // the matched entries are judged one by one as before; two or more segments, imprecise
   // segments (braces, classes, variables) and a segment that could name a protected entry
   // keep the start hit.
+  // 收緊: the exemption also requires depth 0 and a start that is a strict parent of a
+  // protected config dir — the start itself must not be a config dir or sit inside one
+  // (`cat a?` with cwd in the config dir matches protected entries directly), and a mere
+  // config-dir ANCESTOR higher up (a homes root) keeps the fail-closed start hit.
   if (budget.descend && !(budget.homeToolDirs && depth === 0) && inProtected(cur)) {
-    const singleProvablyMiss = rest.length === 1 && preciseGlobSeg(rest[0]) && segMissesCfgNames(rest[0], cur, budget);
+    const strictParent = depth === 0 && !budget.inCfgDir(cur) && budget.cfgStrictParent(cur);
+    const singleProvablyMiss = strictParent && rest.length === 1 && preciseGlobSeg(rest[0]) && segMissesCfgNames(rest[0], cur, budget);
     if (!singleProvablyMiss) return true;
   }
   if (!rest.length) return namesOnlyLeaf ? false : matchLeaf(cur);
@@ -2739,17 +2771,54 @@ function binaryContentSkip(file, buf, n) {
   return st.isFile() && st.uid === 0 && !(st.mode & 0o022);
 }
 // 01MAHJ9DHE0ZHNA2NJV09P8M1R 誤擋一: a file the command executes directly is not script
-// text when its head is a valid ELF header: the four magic bytes, class 1 or 2, data 1 or 2,
-// version 1, and the file at least as long as the (64-byte) header. The header check is on
-// the bytes only — a file fed to bash/sh/python/node/source/. is still scanned no matter
-// what its header says, and ELF magic with an otherwise invalid header is still scanned.
-function validElfHeader(buf, n) {
+// text when the kernel would really load it as ELF. The four magic bytes, class 1 or 2,
+// data 1 or 2 and version 1 are still required; so are the rest of e_ident (bytes 7-8
+// below 0x20 and not 0x0a, bytes 9-15 zero), the class-sized header (52/64 bytes, the file
+// at least that long), e_type 2 or 3, e_machine equal to this architecture (x64→62,
+// arm64→183, ia32→3; any other architecture never qualifies), e_version 1, e_ehsize equal
+// to the header size, e_phentsize 32/56, e_phnum 1..512, the whole program header table
+// inside the file (fstat size) AND inside the bytes read, and one PT_LOAD whose file range
+// stays inside the file with a non-zero file size. Any miss means the kernel rejects the
+// image and the shell falls back to running the file as text, so the body scan runs as
+// before — a file fed to bash/sh/python/node/source/. is scanned no matter what its header
+// says, and ELF magic with an otherwise invalid header is still scanned.
+const ELF_MACHINE = { x64: 62, arm64: 183, ia32: 3 };
+function validElfHeader(buf, n, fileSize) {
   if (n < 64) return false;
   if (buf[0] !== 0x7f || buf[1] !== 0x45 || buf[2] !== 0x4c || buf[3] !== 0x46) return false;
-  if (buf[4] !== 1 && buf[4] !== 2) return false;
-  if (buf[5] !== 1 && buf[5] !== 2) return false;
+  const cls = buf[4];
+  if (cls !== 1 && cls !== 2) return false;
+  const data = buf[5];
+  if (data !== 1 && data !== 2) return false;
   if (buf[6] !== 1) return false;
-  return true;
+  if (buf[7] >= 0x20 || buf[7] === 0x0a || buf[8] >= 0x20 || buf[8] === 0x0a) return false;
+  for (let i = 9; i <= 15; i++) if (buf[i] !== 0) return false;
+  const ehsize = cls === 1 ? 52 : 64;
+  if (!Number.isFinite(fileSize) || fileSize < ehsize) return false;
+  const u16 = (o) => (data === 1 ? buf.readUInt16LE(o) : buf.readUInt16BE(o));
+  const u32 = (o) => (data === 1 ? buf.readUInt32LE(o) : buf.readUInt32BE(o));
+  const u64 = (o) => Number(data === 1 ? buf.readBigUInt64LE(o) : buf.readBigUInt64BE(o));
+  const eType = u16(16);
+  if (eType !== 2 && eType !== 3) return false;
+  const wantMachine = ELF_MACHINE[process.arch];
+  if (!wantMachine || u16(18) !== wantMachine) return false;
+  if (u32(20) !== 1) return false;
+  if (u16(cls === 1 ? 40 : 52) !== ehsize) return false;
+  const phentsize = cls === 1 ? 32 : 56;
+  if (u16(cls === 1 ? 42 : 54) !== phentsize) return false;
+  const phnum = u16(cls === 1 ? 44 : 56);
+  if (phnum < 1 || phnum > 512) return false;
+  const phoff = cls === 1 ? u32(28) : u64(32);
+  const tableEnd = phoff + phnum * phentsize;
+  if (tableEnd > fileSize || tableEnd > n) return false;
+  for (let i = 0; i < phnum; i++) {
+    const at = phoff + i * phentsize;
+    if (u32(at) !== 1) continue;   // PT_LOAD
+    const pOffset = cls === 1 ? u32(at + 4) : u64(at + 8);
+    const pFilesz = cls === 1 ? u32(at + 16) : u64(at + 32);
+    if (pFilesz > 0 && pOffset <= fileSize && pFilesz <= fileSize - pOffset) return true;
+  }
+  return false;
 }
 function isSqliteData(buf, n) {
   if (n < 100 || !buf.subarray(0, 16).equals(Buffer.from('SQLite format 3\0'))) return false;
@@ -2762,13 +2831,14 @@ let bodiesRead = new Set(); // by the current handle()
 function readBounded(file, { dataArg = false, directExec = false } = {}) {
   bodiesRead.add(file);
   try {
-    if (!fs.statSync(file).isFile()) return null;
+    const st = fs.statSync(file);
+    if (!st.isFile()) return null;
     const fd = fs.openSync(file, 'r');
     try {
       const buf = Buffer.alloc(SCRIPT_SCAN_BYTES);
       const n = fs.readSync(fd, buf, 0, SCRIPT_SCAN_BYTES, 0);
       if (binaryContentSkip(file, buf, n)) return null;
-      if (directExec && validElfHeader(buf, n)) return null;
+      if (directExec && validElfHeader(buf, n, st.size)) return null;
       if (dataArg && isSqliteData(buf, n)) return null;
       return buf.toString('utf8', 0, n);
     } finally { fs.closeSync(fd); }

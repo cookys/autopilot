@@ -13369,6 +13369,38 @@
       "relates": [],
       "type": "string",
       "note": "Optional read-only batch command for safe-delete root-process checks. It receives symlink-resolved absolute directory paths NUL-separated on stdin (at most 200 per invocation, 20 s timeout) and answers one JSON line per directory in input order: {\"v\":1,\"path\":\"...\",\"state\":\"in_use|clear|unknown\",\"users\":[{\"pid\":1,\"comm\":\"x\"}],\"reason\":\"\"}. Any non-zero exit, timeout, line-count mismatch, invalid JSON, or path mismatch makes the whole batch unknown. Unset means no query: unreadable root processes then block deletion with needs_root_query. Run as root by the operator; never set it to a command that writes."
+    },
+    {
+      "name": "AUTOPILOT_DISPATCH_MEM_MAX_GB",
+      "kind": "env",
+      "audience": "user",
+      "group": "dispatch",
+      "default": "",
+      "readers": [
+        "scripts/lib/scope-memory.sh"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "dispatch.mem_max_gb"
+      ],
+      "summary": "Memory cap in GiB for dispatch systemd-run --user --scope groups (MemoryMax). Beats dispatch.mem_max_gb. \"off\" disables the cap; a value that is not an integer in 1..4096 falls back to the default (a quarter of total RAM, clamped to 4..32) with one stderr line."
+    },
+    {
+      "name": "dispatch.mem_max_gb",
+      "kind": "config_key",
+      "audience": "user",
+      "group": "dispatch",
+      "default": null,
+      "readers": [
+        "scripts/lib/scope-memory.sh"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "AUTOPILOT_DISPATCH_MEM_MAX_GB"
+      ],
+      "summary": "Memory cap in GiB for dispatch systemd-run --user --scope groups (MemoryMax), used when AUTOPILOT_DISPATCH_MEM_MAX_GB is unset. \"off\" disables the cap; a value that is not an integer in 1..4096 falls back to the default (a quarter of total RAM, clamped to 4..32) with one stderr line.",
+      "type": "number",
+      "invalid_effect": "A non-integer or out-of-range value is ignored; the cap falls back to the computed default and one stderr line is printed."
     }
   ]
 }

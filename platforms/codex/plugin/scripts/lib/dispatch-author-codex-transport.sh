@@ -8,6 +8,8 @@
 # No side effects at source time. Double-source is a no-op for function defs.
 # shellcheck source=codex-no-fast.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)/codex-no-fast.sh"
+# shellcheck source=scope-memory.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)/scope-memory.sh"
 
 # Create a dispatcher-owned per-run directory (0700) with three exclusive regular
 # files (0600, nlink 1): stdout, stderr, last-message sidecar.
@@ -407,6 +409,11 @@ codex_transport_run() {
   local sidecar_path="$7"
   local timeout_spec="$8"
   local trusted_cwd="${9:-}"
+  # oom_kill counter (01MAMZ6M6HPM97Y6FGMZVQ1KW1): same shared sh outer shell
+  # as dispatch-hetero.sh — the count is captured while the scope still exists.
+  # Cap off → both stay empty → the launches below are unchanged.
+  local _oom_countfile=""
+  local -a _oom_shell=()
 
   local _cnf_why=""
   _cnf_why="$(codex_no_fast_reason "$model")"
@@ -522,9 +529,14 @@ codex_transport_run() {
   fi
 
   if [ "$CODEX_CONTAINMENT" = "cgroup" ]; then
+    # Memory cap (01MAKQK7M6B8X0KF897WM3HM6Q): additive only — the array is
+    # empty (and both launches below unchanged) whenever the cap is off,
+    # unset or unsupported.
+    local -a _mem_args=()
+    scope_memory_args_into _mem_args
+    scope_memory_wrap_prepare _oom_countfile _oom_shell
     if [ -n "$trusted_cwd" ]; then
-      systemd-run --user --scope --quiet --unit="$CODEX_CGROUP_UNIT" -- \
-        env -C "$trusted_cwd" setsid ${WORKER_MOUNT_PREFIX[@]+"${WORKER_MOUNT_PREFIX[@]}"} ${NONCLAUDE_HOME_DENY_PREFIX[@]+"${NONCLAUDE_HOME_DENY_PREFIX[@]}"} "$bin" exec --model "$model" \
+      systemd-run --user --scope --quiet ${_mem_args[@]+"${_mem_args[@]}"} --unit="$CODEX_CGROUP_UNIT" -- ${_oom_shell[@]+"${_oom_shell[@]}"} env -C "$trusted_cwd" setsid ${WORKER_MOUNT_PREFIX[@]+"${WORKER_MOUNT_PREFIX[@]}"} ${NONCLAUDE_HOME_DENY_PREFIX[@]+"${NONCLAUDE_HOME_DENY_PREFIX[@]}"} "$bin" exec --model "$model" \
         --sandbox "$_codex_sandbox_mode" \
         -c 'approval_policy="never"' \
         -c 'shell_environment_policy.inherit=all' \
@@ -535,7 +547,7 @@ codex_transport_run() {
         --output-last-message "$sidecar_path" \
         < "$prompt" > "$stdout_path" 2> "$stderr_path" &
     else
-      systemd-run --user --scope --quiet --unit="$CODEX_CGROUP_UNIT" -- \
+      systemd-run --user --scope --quiet ${_mem_args[@]+"${_mem_args[@]}"} --unit="$CODEX_CGROUP_UNIT" -- ${_oom_shell[@]+"${_oom_shell[@]}"} \
         setsid ${WORKER_MOUNT_PREFIX[@]+"${WORKER_MOUNT_PREFIX[@]}"} ${NONCLAUDE_HOME_DENY_PREFIX[@]+"${NONCLAUDE_HOME_DENY_PREFIX[@]}"} "$bin" exec --model "$model" \
         --sandbox "$_codex_sandbox_mode" \
         -c 'approval_policy="never"' \
@@ -786,6 +798,8 @@ codex_transport_run() {
     # Honest provenance: non-cgroup paths never claim cgroup containment.
     CODEX_CONTAINED=0
   fi
+  # The counting shell (scope_memory_wrap_prepare) is done with its file by now.
+  [ -n "$_oom_countfile" ] && rm -f "$_oom_countfile" || true
   return 0
 }
 

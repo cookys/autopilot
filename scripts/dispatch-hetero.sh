@@ -2988,6 +2988,8 @@ usage() { awk 'NR>1 { if ($0 !~ /^#/) exit; print }' "$0" | sed 's/^# \{0,1\}//'
 . "$SELF_DIR/lib/agy-model-alias.sh"
 # shellcheck source=lib/agy-timeout.sh
 . "$SELF_DIR/lib/agy-timeout.sh"
+# shellcheck source=lib/scope-memory.sh
+. "$SELF_DIR/lib/scope-memory.sh"
 # shellcheck source=lib/runner-fallback-bin.sh
 . "$SELF_DIR/lib/runner-fallback-bin.sh"
 # shellcheck source=lib/codex-no-fast.sh
@@ -4143,6 +4145,12 @@ NODE
   case "${CNATIVE_CRED_SOURCE:-}" in
     env|helper|none) cred_source_fields=", \"credential_source\": \"$CNATIVE_CRED_SOURCE\"" ;;
   esac
+  # Memory-cap outcome (01MAKQK7M6B8X0KF897WM3HM6Q): present only when the
+  # scope's memory.events reported oom_kill > 0 (WORKER_OOM_KILLS set by
+  # run_worker before the scope teardown); empty otherwise, so the JSON gains
+  # no field when no cap applied or the events were unreadable.
+  local memory_fields=""
+  memory_fields="$(scope_memory_json_fields)"
   hetero_log_fallback "$1"
   local _emit_json
   _emit_json="$(printf '{ "status": "%s", "runner": "%s", "model": "%s", "containment": "%s", "contained": %s, "branch": "%s", "base": "%s", "commit": %s, "files_changed": %s, "insertions": %s, "deletions": %s, "worktree": %s, "agent_log": "%s", "error": %s, "dispatcher_called": %s, "model_calls": %s, "mutation_attempts": %s, "gate_attempts": %s, "resources_created": %s, "zero_diff_receipt_digest": %s, "skill_mode_effective": "%s", "skills_injected": %s, "orphan_worktree": %s, "run_id": %s, "usage": %s, "num_turns": %s, "wall_secs": %s, "duplex": %s, "provider_session_id": %s, "provider_session_reused": %s, "worktree_reused": %s, "retention_lease": %s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s }\n' \
@@ -4156,7 +4164,7 @@ NODE
     "$run_id_json" "$usage_json" "$num_turns_json" "$wall_json" "$duplex_json" \
     "$provider_session_json" "$provider_reused_json" "$worktree_reused_json" "$retention_lease_json" \
     "$strict_fields" "$campaign_fields" "$strict_boundary_fields" "$boundary_reject_fields$secret_reject_fields$scope_reject_fields$boundary_warning_fields" "$identity_fields" \
-    "$provider_error_fields" "$timeout_fields" ", \"error_category\": $error_category_json$agent_last_suffix$no_op_kind_suffix" "$unavail_reason_fields" "$effort_fields$role_kit_fields" "$probe_fields" "$sandbox_fields$fell_back_fields" "$tip_verify_fields" "${per_request_tokens_fields}${repo_root_branch_fields}${closeout_fields}${preflight_fields}${cred_source_fields}${SCRATCH_SKIP_FIELDS:-}" "$gate_bins_fields$resume_fields, \"sparse_excluded_dirs\": ${SPARSE_EXCLUDED_JSON:-[]}, $(sparse_result_fields), \"worktree_collapsed\": ${worktree_collapsed_json}, \"worktree_collapse_reason\": ${worktree_collapse_reason_json}, \"worktree_collapse_dirty_saved\": ${worktree_collapse_dirty_saved_json}")"
+    "$provider_error_fields" "$timeout_fields" ", \"error_category\": $error_category_json$agent_last_suffix$no_op_kind_suffix" "$unavail_reason_fields" "$effort_fields$role_kit_fields" "$probe_fields" "$sandbox_fields$fell_back_fields" "$tip_verify_fields" "${per_request_tokens_fields}${repo_root_branch_fields}${closeout_fields}${preflight_fields}${cred_source_fields}${SCRATCH_SKIP_FIELDS:-}${memory_fields}" "$gate_bins_fields$resume_fields, \"sparse_excluded_dirs\": ${SPARSE_EXCLUDED_JSON:-[]}, $(sparse_result_fields), \"worktree_collapsed\": ${worktree_collapsed_json}, \"worktree_collapse_reason\": ${worktree_collapse_reason_json}, \"worktree_collapse_dirty_saved\": ${worktree_collapse_dirty_saved_json}")"
   printf '%s\n' "$_emit_json"
   # Lane end line (plan 2026-12-19 P1): name the sandbox outbox when this dispatch made one, so
   # the main line knows where the worker's readback waits. stderr only; never part of the JSON.
@@ -18035,6 +18043,7 @@ run_worker() { # "$@" = argv of the worker; redirects to LOG; sets AGENT_EXIT + 
     if [ "${#GROK_BOUNDARY_PREFIX[@]}" -gt 0 ]; then set -- "${GROK_BOUNDARY_PREFIX[@]}" "$@"; fi
   fi
   WORKER_TIMED_OUT=0
+  SCOPE_MEMORY_UNIT=""  # systemd scope name of the capped setsid wrap (run_worker); empty = no wrap
   : >"$LOG"
   if [ -n "${ENGINE_PREFLIGHT_LOG_LINE:-}" ]; then printf '%s\n' "$ENGINE_PREFLIGHT_LOG_LINE" >> "$LOG"; fi
   WATCHDOG_PID=""
@@ -18053,8 +18062,31 @@ run_worker() { # "$@" = argv of the worker; redirects to LOG; sets AGENT_EXIT + 
     # Detached child is already a setsid session; still put the worker in its own
     # group so the watchdog never signals the dispatcher session.
     CONTAINMENT="setsid"
+    # Memory cap on the setsid path (01MAMZ6M6HPM97Y6FGMZVQ1KW1): when a cap
+    # resolved, wrap the worker in `systemd-run --user --scope` so the budget is
+    # enforced here too. --scope execs in place and the session/pids are
+    # unchanged, so WORKER_SID / WORKER_RP, the watchdog and the reaping below
+    # are untouched and CONTAINMENT stays "setsid". The bus prefix (when the
+    # seat's env lacks the two variables) applies to the systemd-run call only;
+    # the worker's env is still wiped by env -i. Cap off → the launch below is
+    # unchanged word for word.
+    local -a _mem_args=() _bus_pfx=() _oom_shell=()
+    local _oom_countfile=""
+    scope_memory_args_into _mem_args
+    scope_memory_bus_prefix_into _bus_pfx
     if [ "${HETERO_TEST_NO_SETSID:-}" != "1" ] && command -v setsid >/dev/null 2>&1; then
-      setsid env -i ${WORKER_ENV_ARGS[@]+"${WORKER_ENV_ARGS[@]}"} "$@" >>"$LOG" 2>&1 &
+      if [ "${#_mem_args[@]}" -gt 0 ]; then
+        scope_memory_wrap_prepare _oom_countfile _oom_shell
+        # SCOPE_MEMORY_UNIT, not SCOPE_UNIT: the watchdog and reap_container key
+        # on SCOPE_UNIT to take the systemctl/cgroup paths, which need the user
+        # bus — on the seats this fix targets (no bus variables) those would
+        # degrade. Leaving SCOPE_UNIT empty keeps every watchdog/reap decision
+        # on the unchanged session path; the unit name only feeds the oom read.
+        SCOPE_MEMORY_UNIT="hetero-${BRANCH//\//-}-bg-$$.scope"
+        setsid ${_bus_pfx[@]+"${_bus_pfx[@]}"} systemd-run --user --scope --quiet --expand-environment=no ${_mem_args[@]+"${_mem_args[@]}"} --unit="$SCOPE_MEMORY_UNIT" -- ${_oom_shell[@]+"${_oom_shell[@]}"} env -i ${WORKER_ENV_ARGS[@]+"${WORKER_ENV_ARGS[@]}"} "$@" >>"$LOG" 2>&1 &
+      else
+        setsid env -i ${WORKER_ENV_ARGS[@]+"${WORKER_ENV_ARGS[@]}"} "$@" >>"$LOG" 2>&1 &
+      fi
       rp=$!
       WORKER_SID="$rp"
       # psfix round 3: record the forked leader's starttime IMMEDIATELY.
@@ -18078,7 +18110,20 @@ run_worker() { # "$@" = argv of the worker; redirects to LOG; sets AGENT_EXIT + 
     # Isolate the systemd-run job so its pgid can be a safe fallback if
     # systemctl --user kill fails (must not share the dispatcher group).
     _job_control_on
-    systemd-run --user --scope --quiet --expand-environment=no --unit="$SCOPE_UNIT" -- env -i ${WORKER_ENV_ARGS[@]+"${WORKER_ENV_ARGS[@]}"} "$@" >>"$LOG" 2>&1 </dev/null &
+    # Memory cap (01MAKQK7M6B8X0KF897WM3HM6Q): keeps a runaway worker inside a
+    # systemd-accepted budget instead of taking the whole host down. Additive
+    # only: scope_memory_args_into returns an EMPTY array whenever the cap is
+    # off, unset, or unsupported, and the launch below is unchanged.
+    local -a _mem_args=()
+    scope_memory_args_into _mem_args
+    # oom_kill counter (01MAMZ6M6HPM97Y6FGMZVQ1KW1): when the cap feature is
+    # on, the worker runs under the shared sh outer shell that records the
+    # group's oom_kill count before systemd can tear the scope down. Cap off →
+    # both stay empty → the launch below is unchanged word for word.
+    local -a _oom_shell=()
+    local _oom_countfile=""
+    scope_memory_wrap_prepare _oom_countfile _oom_shell
+    systemd-run --user --scope --quiet --expand-environment=no ${_mem_args[@]+"${_mem_args[@]}"} --unit="$SCOPE_UNIT" -- ${_oom_shell[@]+"${_oom_shell[@]}"} env -i ${WORKER_ENV_ARGS[@]+"${WORKER_ENV_ARGS[@]}"} "$@" >>"$LOG" 2>&1 </dev/null &
     rp=$!
     WORKER_RP="$rp"
     WORKER_RP_START="$(_watchdog_proc_starttime "$rp" 2>/dev/null || true)"
@@ -18092,7 +18137,22 @@ run_worker() { # "$@" = argv of the worker; redirects to LOG; sets AGENT_EXIT + 
     _wait_worker_with_watchdog "$rp"
   elif [ "$HAVE_SETSID" -eq 1 ]; then
     CONTAINMENT="setsid"
-    setsid --wait env -i ${WORKER_ENV_ARGS[@]+"${WORKER_ENV_ARGS[@]}"} "$@" >>"$LOG" 2>&1 &
+    # Memory cap on the foreground setsid path (01MAMZ6M6HPM97Y6FGMZVQ1KW1):
+    # the same systemd-run --user --scope wrap as the detached child's setsid
+    # launch — in-place exec, session/pids unchanged, CONTAINMENT stays
+    # "setsid", and no cap → the launch below is unchanged word for word.
+    local -a _mem_args=() _bus_pfx=() _oom_shell=()
+    local _oom_countfile=""
+    scope_memory_args_into _mem_args
+    scope_memory_bus_prefix_into _bus_pfx
+    if [ "${#_mem_args[@]}" -gt 0 ]; then
+      scope_memory_wrap_prepare _oom_countfile _oom_shell
+      # Same SCOPE_MEMORY_UNIT reasoning as the background branch above.
+      SCOPE_MEMORY_UNIT="hetero-${BRANCH//\//-}-fg-$$.scope"
+      setsid --wait ${_bus_pfx[@]+"${_bus_pfx[@]}"} systemd-run --user --scope --quiet --expand-environment=no ${_mem_args[@]+"${_mem_args[@]}"} --unit="$SCOPE_MEMORY_UNIT" -- ${_oom_shell[@]+"${_oom_shell[@]}"} env -i ${WORKER_ENV_ARGS[@]+"${WORKER_ENV_ARGS[@]}"} "$@" >>"$LOG" 2>&1 &
+    else
+      setsid --wait env -i ${WORKER_ENV_ARGS[@]+"${WORKER_ENV_ARGS[@]}"} "$@" >>"$LOG" 2>&1 &
+    fi
     rp=$!
     WORKER_SID="$(_setsid_wait_worker_sid "$rp")"
     [ -z "$WORKER_SID" ] && WORKER_SID="$rp"
@@ -18125,6 +18185,30 @@ run_worker() { # "$@" = argv of the worker; redirects to LOG; sets AGENT_EXIT + 
   # Dirty / wrapper-commit must not race descendant cleanup (fleet 01MA6R0SP4):
   # wait until the containment cgroup or worker session is empty, then reap leftovers.
   _wait_runner_tree_empty
+  # Read the scope's memory.events BEFORE reap_container tears the scope down
+  # (01MAKQK7M6B8X0KF897WM3HM6Q): oom_kill > 0 → the memory cap killed a worker
+  # and the result JSON names it. Unreadable → no field, never a failure.
+  # The in-scope shell's count file (01MAMZ6M6HPM97Y6FGMZVQ1KW1) is read first:
+  # it was captured while the group still existed, which the post-hoc
+  # systemctl read below cannot do once systemd removed the empty scope.
+  WORKER_OOM_KILLS=""
+  # cgroup: the launch's own scope (SCOPE_UNIT). setsid: the capped wrap named
+  # its scope in SCOPE_MEMORY_UNIT (01MAMZ6M6HPM97Y6FGMZVQ1KW1); the unwrapped
+  # setsid paths leave it empty and the read degrades to no field, never a
+  # failure. The count file (in-scope shell) is authoritative in both cases.
+  case "${CONTAINMENT:-}" in
+    cgroup)
+      if [ -n "${SCOPE_UNIT:-}" ]; then
+        scope_memory_read_oom_kills "$SCOPE_UNIT" "${_oom_countfile:-}"
+      fi
+      ;;
+    setsid)
+      if [ -n "${SCOPE_MEMORY_UNIT:-}" ]; then
+        scope_memory_read_oom_kills "$SCOPE_MEMORY_UNIT" "${_oom_countfile:-}"
+      fi
+      ;;
+  esac
+  [ -n "${_oom_countfile:-}" ] && rm -f "$_oom_countfile" || true
   reap_container   # reap on the NORMAL exit path too (catch escaped survivors), set CONTAINED
   # The proof covers the worker only. mirror_sync / target pre-commit later run worker-edited code outside the sandbox.
   WORKER_RO_AT_EXIT=""
@@ -21292,6 +21376,26 @@ classify_outcome() {
     fi
     CLASSIFIED_ERROR="timeout"
   fi
+  # memory_limit (01MAMZ6M6HPM97Y6FGMZVQ1KW1): begin — same priority position
+  # as the wall-timeout override above: a process in the group was OOM-killed
+  # and the run did not complete → name that cause over any passive-capture /
+  # network_failed inference. A run that finished normally (committed / no_op)
+  # keeps its status and only carries the memory_limit_hit field from
+  # scope_memory_json_fields. Not added to the retryable case below: an as-is
+  # redispatch would hit the same wall.
+  if [ "${WORKER_OOM_KILLS:-0}" -gt 0 ] 2>/dev/null; then
+    case "${OUTCOME_STATUS:-}" in
+      failure|engine_unavailable|question_suspected)
+        CLASSIFIED_ERROR="memory_limit"
+        if [ -n "${SCOPE_MEMORY_GB:-}" ]; then
+          OUTCOME_ERR="派工裡有行程用超過記憶體上限被砍（上限 ${SCOPE_MEMORY_GB} GB）。原樣重派會再發生，先改測試或調 dispatch.mem_max_gb。"
+        else
+          OUTCOME_ERR="整台記憶體不足，派工裡有行程被系統砍掉。原樣重派會再發生，先改測試或調 dispatch.mem_max_gb。"
+        fi
+        ;;
+    esac
+  fi
+  # memory_limit (01MAMZ6M6HPM97Y6FGMZVQ1KW1): end
   # Do not default an empty verdict to done: that hid a missing verdict on exit 0.
   if [ -n "${BROKER_RUNNER:-}" ] && [ "$OUTCOME_STATUS" != "secret_in_diff" ] && [ "$OUTCOME_STATUS" != "scope_violation" ] && { [ "${AGENT_EXIT:-0}" -ne 0 ] || [ "${BROKER_VERDICT:-}" != done ]; }; then
     if [ "${WORKER_TIMED_OUT:-0}" -ne 1 ]; then
@@ -22125,13 +22229,20 @@ dispatch_detached_run() {
     declare -f release_local_lease local_lease_json run_fixture_literal_advisory 2>/dev/null || true
     declare -f dispatch_lane_json dispatch_seat_json dispatch_seat_source dispatch_seat_name _dispatch_seat_pick dispatch_fleet_task_json dispatch_pool_json dispatch_brief_header_json dispatch_size_value dispatch_size_json dispatch_attr_fields 2>/dev/null || true
     declare -f sparse_result_fields agy_print_timeout agy_edit_only_directive agy_assert_disposable_home die_precondition fell_back_json_suffix hetero_log_fallback child_session_env_setup worker_env_build repo_identity_of _repo_identity_json_str repo_identity_resolve_fields manifest_session_id_json manifest_child_session_json child_session_mint json_escape _flat_json_escape extract_json_value json_array_first _task_fail_note task_fail_line_mode record_task_fail_line emit grok_effort_live_enum grok_effort_clamp grok_effort_note reap_container worker_group_signal_target prepare_managed_codex_home cleanup_managed_codex_home _self_pgid _watchdog_sleeppid_cmdline_has_tag _cancel_worker_watchdog _setsid_wait_worker_sid _watchdog_worker_alive _watchdog_signal_worker _hetero_resolve_watch_limits _hetero_watch_limits_line _watchdog_sleep_sample _watchdog_progress_sample _watchdog_fire _arm_worker_watchdog _worker_has_busy_descendant _watchdog_proc_stat_rest _watchdog_proc_starttime _watchdog_leader_alive _watchdog_group_has_live_member _worker_tree_diag _cq_diag _supervise_commit_quiet _hetero_registry_start _hetero_registry_end _wait_worker_with_watchdog _verify_no_setsid_watchdog_or_disarm normalize_timeout_seconds _runner_tree_live_pids _wait_runner_tree_empty run_worker run_agent compute_artifacts compute_scratch_skips _sparse_restore_skip_worktree _sparse_staged_deletion_dir capture_structured_provider_error _prefer_structured_classified_error passive_capture opencode_seal_proxy_alive \
-      _is_engine_unavailable _hetero_runner_token _capability_write_note _capability_write_suppress_now seat_strike_capture mirror_sync classify_outcome _emit_question_waiting_event _repo_root_common_git_dir _candidate_mainline_ref _candidate_ancestry_ok sync_branch_to_repo_root publish_candidate_branch heartbeat_loop detached_main seal_runner_prompt_bytes write_manifest manifest_finalize run_strict_contract_postchecks run_strict_boundary_postcheck run_strict_staged_precheck run_wrapper_diff_secret_scan run_wrapper_write_scope_check write_scope_absent_log run_strict_acceptance_checks resolve_tip_verify_commands run_tip_verify _verify_slot_acquire _verify_slot_release _fp_unverifiable _fp_part _fp_head _fp_ancestor _fp_run_commits _fp_own_ref _fp_walk_untracked _fp_idx_flags _fp_detail_clean_path _fp_detail_clean_lines main_checkout_fingerprint main_checkout_parts_digest main_checkout_describe_delta main_checkout_describe_changes main_checkout_detail_walk main_checkout_detail_names main_checkout_ro_warning_eligible main_checkout_worker_ro_proof main_checkout_wt_symlink_leaks main_checkout_validate_sibling_ref_prefix main_checkout_validate_sibling_path_prefix main_checkout_seed_sibling_env_defaults build_hands_git_env grok_boundary_foreign_ignored main_checkout_ref_advance_ignorable check_main_checkout_boundary check_main_checkout_ro_warning boundary_warning_json_build grok_boundary_arm grok_boundary_compact_start grok_boundary_compact_stop grok_boundary_drop run_hands_content_gate run_hands_backlog_gate run_hands_backlog_reconcile_gate emit_result_usage_json emit_result_ledger_usage_json manifest_stamp_usage outbound_scan_report \
+      _is_engine_unavailable _hetero_runner_token _capability_write_note _capability_write_suppress_now seat_strike_capture mirror_sync classify_outcome _emit_question_waiting_event _repo_root_common_git_dir _candidate_mainline_ref _candidate_ancestry_ok sync_branch_to_repo_root publish_candidate_branch heartbeat_loop detached_main seal_runner_prompt_bytes write_manifest manifest_finalize run_strict_contract_postchecks run_strict_boundary_postcheck run_strict_staged_precheck run_wrapper_diff_secret_scan run_wrapper_write_scope_check write_scope_absent_log run_strict_acceptance_checks resolve_tip_verify_commands run_tip_verify _verify_slot_acquire _verify_slot_release _fp_unverifiable _fp_part _fp_head _fp_ancestor _fp_run_commits _fp_own_ref _fp_walk_untracked _fp_idx_flags _fp_detail_clean_path _fp_detail_clean_lines main_checkout_fingerprint main_checkout_parts_digest main_checkout_describe_delta main_checkout_describe_changes main_checkout_detail_walk main_checkout_detail_names main_checkout_ro_warning_eligible main_checkout_worker_ro_proof main_checkout_wt_symlink_leaks main_checkout_validate_sibling_ref_prefix main_checkout_validate_sibling_path_prefix main_checkout_seed_sibling_env_defaults build_hands_git_env grok_boundary_foreign_ignored main_checkout_ref_advance_ignorable check_main_checkout_boundary check_main_checkout_ro_warning boundary_warning_json_build grok_boundary_arm grok_boundary_compact_start grok_boundary_compact_stop grok_boundary_drop run_hands_content_gate run_hands_backlog_gate run_hands_backlog_reconcile_gate emit_result_usage_json emit_result_ledger_usage_json manifest_stamp_usage outbound_scan_report scope_memory_json_fields \
       capture_scratch_files exam_proxy_death_capture_commit _cont_terminal_on_exit _cont_finalize_or_die local_lease_json release_local_lease run_fixture_literal_advisory \
       reap_worktree reap_worktree_minimal _wt_append_orphan_path _wt_open_lock_fd _wt_ensure_config _wt_validate_path _wt_git_worktree_remove \
       _wt_has_control_chars _wt_resolve_repo_root _wt_read_marker_created_at _wt_json_escape _wt_is_live \
       _wt_read_schema2_marker _wt_record_retention _wt_residue_lease_hours \
       _wt_removal_log_script _wt_check_live_or_log_skip _wt_log_removal \
       dispatch_residue_closeout target_release_step _target_release_record _lane_hook_state_dir _lane_hook_write_receipt lane_after_run_hook fleet_relay_step _ticket_lock_owned _ticket_lock_family_pid _ticket_lock_release _digest_lock_note _digest_lock_release _resume_on_timeout_eligible collapse_worktree_after_release _fleet_run_nolock 2>/dev/null || true
+    # Memory cap (01MAKQK7M6B8X0KF897WM3HM6Q, oom counter 01MAMZ6M6HPM97Y6FGMZVQ1KW1):
+    # run_worker calls scope_memory_args_into / scope_memory_wrap_prepare /
+    # scope_memory_read_oom_kills inside the detached child, and the child sources this
+    # state file, not the lib — the helpers and the lib's top-level state cross here too
+    # (a missing name degrades the cap to "command not found" mid-worker-start).
+    declare -p SCOPE_MEMORY_RESOLVED SCOPE_MEMORY_GB SCOPE_MEMORY_ARGS SCOPE_MEMORY_WRAP SCOPE_MEMORY_SHELL_SCRIPT SCOPE_MEMORY_CGROUP_ROOT SCOPE_MEMORY_BUS_PREFIX SCOPE_MEMORY_UNIT 2>/dev/null || true
+    declare -f _scope_memory_resolve _scope_memory_probe scope_memory_args_into scope_memory_bus_prefix_into scope_memory_wrap_prepare scope_memory_read_oom_kills scope_memory_stderr scope_memory_gb_is_valid scope_memory_default_gb scope_memory_config_gb 2>/dev/null || true
   } > "$state_file.tmp"
     # TEST-ONLY negative-control seam (applied ONLY here, honoured ONLY with
     # AUTOPILOT_TEST_ALLOW_HETERO_SEAMS=1 — the BL-0099 guard above drops it otherwise):

@@ -18,9 +18,13 @@
  * larger than the deduped count re-baselines: a one-time minor undercount, never a double-count).
  *
  * Subagents: their turns are NOT in the main transcript; Claude Code writes them to
- * <transcript minus .jsonl>/subagents/agent-<id>.jsonl. Each Stop also reads those files (per-agent
- * cursor in cursor.agents) and appends rows with `sidechain:true` + `agent_id`; every row (main or sidechain) carries `account`
+ * <transcript minus .jsonl>/subagents/agent-<id>.jsonl. Each Stop also reads those files (turn count in cursor.agents,
+ * read position in cursor.agent_files: an unchanged file is skipped, a grown one is read from its offset) and appends rows with `sidechain:true` + `agent_id`; every row (main or sidechain) carries `account`
  * (scripts/lib/account-alias.js hash, never the email or uuid); rows written before it have none. scripts/cost-digest.js reads the flag (--by agent).
+ *
+ * Two Stops of one session running at once: the first holds <cursor>.lock from the cursor read to the last write, the
+ * other never waits: it leaves a marker with its transcript path (<cursor>.again.<hash>) and exits, and the holder scans
+ * that transcript for it (runExclusive in the lib).
  *
  * Fail-open: any error → exit 0, write nothing (a metrics hook must never block).
  */
@@ -34,7 +38,7 @@ const { fromEnv: attributionFromEnv, memberFor, seatTaskFor } = require('../scri
 const path = require('path');
 // default-on since v2.35.15 (was opt-in); opt out with AUTOPILOT_COST_TRACKER=false.
 
-const { parseAssistantTurns, aggregateSince, readAgentTree, getRate, hasPriceRow, scanTranscript, prefixAnchor, readLines } = require('./cost-tracker-lib');
+const { readAgentTree, getRate, hasPriceRow, readLines, scanSince, seal, intact, CURSOR_VERSION, runExclusive } = require('./cost-tracker-lib');
 const { resolveTranscriptPath } = require('./transcript-reader-lib');
 
 // R8: one 1 s budget for every fleet call of this Stop hook (whoami + seat task list); a spent budget gives null (fail-open).
@@ -116,38 +120,9 @@ function readContextNow(sid) {
   } catch { return null; }
 }
 
-try {
-  // Read fd 0 (the '/dev/stdin' PATH ENXIOs in this env; fd 0 carries the payload).
-  let raw;
-  try { raw = fs.readFileSync(0, 'utf8'); }
-  catch { raw = fs.readFileSync('/dev/stdin', 'utf8'); }
-  const input = JSON.parse(raw);
-
-  // Opt-out: the env var itself (settings.json `env` block or the shell).
-  if (process.env.AUTOPILOT_COST_TRACKER === 'false') process.exit(0);
-
-  const session = input.session_id || process.env.CLAUDE_CODE_SESSION_ID ||
-    process.env.CLAUDE_SESSION_ID || 'unknown';
-
-  // Locate the transcript: payload field first, then UUID glob fallback. The
-  // glob keys on session_id (the UUID == transcript filename) — prefer the
-  // payload's session_id (what `session` above uses) over the env var, else a
-  // payload with session_id but an unusable transcript_path silently loses its
-  // metrics when CLAUDE_CODE_SESSION_ID is unset.
-  let tpath = input.transcript_path;
-  if (!tpath || !fs.existsSync(tpath)) {
-    tpath = resolveTranscriptPath({
-      sessionId: input.session_id || process.env.CLAUDE_CODE_SESSION_ID,
-    });
-  }
-  if (!tpath) process.exit(0);
-
-  const metricsDir = metricsDirOf();
-  const cursorDir = path.join(metricsDir, '.cursors');
-  const cursorFile = path.join(cursorDir, `${sanitizeSession(session)}.json`);
-  const costsFile = costsFileOf();
-  registerLedger(path.resolve(costsFile));
-
+// One pass: append a row for every turn past the cursor. Runs under the cursor lock; leaves by returning, never by
+// process.exit, which would keep the lock.
+function logNewTurns({ input, session, tpath, cursorFile, costsFile }) {
   let cursor = {};
   let cursorExists = true;
   let corrupt = false;
@@ -203,27 +178,15 @@ try {
   // Incremental read: only bytes past main.offset, valid only while main still describes the same file and the same
   // cursor state (an older plugin version moves turns/ts but preserves main). Otherwise full scan + the count rule.
   // No batching: every Stop appends its own rows. Cursor first, then ledger (a crash between loses, never doubles).
-  let incremental = false;
   let scan;
   try {
-    scan = scanTranscript(tpath, (fd, stat) => {
-      const main = cursor.main;
-      incremental = !!main && main.path === tpath && main.ino === stat.ino &&
-        Number.isInteger(main.offset) && main.offset >= 0 && stat.size >= main.offset &&
-        typeof main.keys === 'string' && main.keys.length % 12 === 0 &&
-        main.turns === cursor.turns && main.stamp === cursor.ts &&
-        prefixAnchor(fd, main.offset) === main.anchor;
-      return incremental ? { offset: main.offset, keys: new Set(main.keys.match(/.{12}/g) || []) } : null;
-    });
-  } catch { process.exit(0); }
+    const main = intact(cursor.main);
+    const usable = main && main.path === tpath && main.stamp === cursor.ts ? main : null;
+    scan = scanSince(tpath, usable, Number(cursor.turns) || 0);
+  } catch { return; }
+  const { totalTurns, deltas } = scan;
+  if (totalTurns === 0) return;
 
-  const agg = incremental
-    ? { totalTurns: cursor.turns + scan.turns.length, deltas: aggregateSince(scan.turns, 0).deltas }
-    : aggregateSince(scan.turns, Number(cursor.turns) || 0);
-  const { totalTurns, deltas } = agg;
-  if (totalTurns === 0) process.exit(0);
-
-  fs.mkdirSync(cursorDir, { recursive: true });
   // KNOWN, ACCEPTED (one-time): cursors written before dedup-by-(message.id, requestId) count RAW transcript
   // lines, while `cursor.turns` is now compared against deduped turns. A session in progress at upgrade time
   // therefore skips a stretch of rows once (under-count, never double-count). Deliberately not migrated.
@@ -232,15 +195,14 @@ try {
   const writeCursor = (patch) => {
     cursor = { ...cursor, ...patch };
     const tmp = `${cursorFile}.tmp.${process.pid}`;
-    fs.writeFileSync(tmp, JSON.stringify(cursor));
+    fs.writeFileSync(tmp, JSON.stringify(cursor), { mode: 0o600 });
     fs.renameSync(tmp, cursorFile);
   };
 
   // Always advance the cursor (covers the no-new-turns and shrink/re-baseline
   // cases) so a stuck cursor never re-logs. The cursor read→write + costs.jsonl
-  // append are unlocked; correctness relies on the Stop hook firing serially per
-  // session (it does — one Stop per assistant turn). Per-session cursor files
-  // mean different sessions never contend.
+  // append run under the cursor lock taken above. Per-session cursor files mean
+  // different sessions never contend.
   const ts = new Date().toISOString();
 
   // Subagent turns live in SEPARATE files (<transcript minus .jsonl>/subagents/agent-<id>.jsonl) —
@@ -248,8 +210,8 @@ try {
   // ledger. Each file gets its own cursor entry (cursor.agents[agentId] = turns already logged);
   // the rows carry `sidechain:true` + `agent_id`. Fail-soft per file.
   const agentCursor = (cursor.agents && typeof cursor.agents === 'object') ? { ...cursor.agents } : {};
-  // agent_files[agentId] = {size, mtimeMs} seen last Stop: an unchanged file is skipped (no re-parse of
-  // every subagent file on every Stop). Old cursors lack the field → every file is just parsed once.
+  // agent_files[agentId] = {size, mtimeMs} seen last Stop plus the scanSince position: an unchanged file (same
+  // inode, size and mtime, intact position of this version) is skipped, a grown one is read from its offset. Old cursors lack the field or the position → that file is read whole once.
   const fileCursor = (cursor.agent_files && typeof cursor.agent_files === 'object') ? { ...cursor.agent_files } : {};
   const subDeltas = [];
   try {
@@ -260,12 +222,11 @@ try {
       try {
         const aPath = path.join(subDir, name);
         const st = fs.statSync(aPath);
-        const seen = fileCursor[m[1]];
-        if (seen && seen.size === st.size && seen.mtimeMs === st.mtimeMs && m[1] in agentCursor) continue;
-        const aTurns = parseAssistantTurns(fs.readFileSync(aPath, 'utf8'));
-        const agg = aggregateSince(aTurns, Number(agentCursor[m[1]]) || 0);
+        const seen = intact(fileCursor[m[1]]);
+        if (seen && seen.v === CURSOR_VERSION && seen.ino === st.ino && seen.size === st.size && seen.mtimeMs === st.mtimeMs && m[1] in agentCursor) continue;
+        const agg = scanSince(aPath, seen, Number(agentCursor[m[1]]) || 0);
         agentCursor[m[1]] = agg.totalTurns;
-        fileCursor[m[1]] = { size: st.size, mtimeMs: st.mtimeMs };
+        fileCursor[m[1]] = seal(agg.cursor);
         // Agent tree (parent link / depth / type) from the sidecar agent-<id>.meta.json; read only for files
         // that were actually parsed. Missing or malformed sidecar → no extra fields (rows as before).
         const tree = readAgentTree(path.join(subDir, `agent-${m[1]}.meta.json`));
@@ -310,11 +271,10 @@ try {
 
   writeCursor({
     turns: totalTurns, ts, agents: agentCursor, agent_files: fileCursor,
-    main: { path: tpath, ino: scan.ino, offset: scan.offset, anchor: scan.anchor,
-      keys: [...scan.keys].join(''), turns: totalTurns, stamp: ts },
+    main: seal({ path: tpath, ...scan.cursor, stamp: ts }),
     totals, totals_stamp: ts,
   });
-  if (!rows) process.exit(0); // nothing new since last Stop
+  if (!rows) return; // nothing new since last Stop
   fs.appendFileSync(costsFile, rows);
   // Cumulative cache-read report (v2.35.15, <host> digest #6): the money is in cache_read
   // on long-lived sessions, and nobody saw it accumulate. Sum THIS session's rows and
@@ -416,8 +376,45 @@ try {
       writeCursor({ cache_read_warned: next });
     }
   } catch { /* report is best-effort */ }
+}
+
+try {
+  // Read fd 0 (the '/dev/stdin' PATH ENXIOs in this env; fd 0 carries the payload).
+  let raw;
+  try { raw = fs.readFileSync(0, 'utf8'); }
+  catch { raw = fs.readFileSync('/dev/stdin', 'utf8'); }
+  const input = JSON.parse(raw);
+
+  // Opt-out: the env var itself (settings.json `env` block or the shell).
+  if (process.env.AUTOPILOT_COST_TRACKER === 'false') process.exit(0);
+
+  const session = input.session_id || process.env.CLAUDE_CODE_SESSION_ID ||
+    process.env.CLAUDE_SESSION_ID || 'unknown';
+
+  // Locate the transcript: payload field first, then UUID glob fallback. The
+  // glob keys on session_id (the UUID == transcript filename) — prefer the
+  // payload's session_id (what `session` above uses) over the env var, else a
+  // payload with session_id but an unusable transcript_path silently loses its
+  // metrics when CLAUDE_CODE_SESSION_ID is unset.
+  let tpath = input.transcript_path;
+  if (!tpath || !fs.existsSync(tpath)) {
+    tpath = resolveTranscriptPath({
+      sessionId: input.session_id || process.env.CLAUDE_CODE_SESSION_ID,
+    });
+  }
+  if (!tpath) process.exit(0);
+
+  const metricsDir = metricsDirOf();
+  const cursorDir = path.join(metricsDir, '.cursors');
+  const cursorFile = path.join(cursorDir, `${sanitizeSession(session)}.json`);
+  const costsFile = costsFileOf();
+  registerLedger(path.resolve(costsFile));
+
+  fs.mkdirSync(cursorDir, { recursive: true });
+  runExclusive(cursorFile, session, tpath, (file) => logNewTurns({ input, session, tpath: file, cursorFile, costsFile }));
   process.exit(0);
 } catch (e) {
   process.stderr.write(`cost-tracker error: ${e.message}\n`);
   process.exit(0);
 }
+

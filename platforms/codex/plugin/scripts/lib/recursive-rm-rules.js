@@ -10,8 +10,9 @@
 //   rm-wrapped     the same two questions inside sh -c / a heredoc fed to a shell / a loop / xargs / find, still unanswered.
 // Allowed: a written-out path; $HOME/x while HOME is not changed; ${X:?}; a variable set earlier on the same level to a fixed path, or to mktemp when a
 // failed mktemp cannot reach the rm (`X=$(mktemp -d) && …`, or `set -e` before it). A trap body is judged with the values
-// at the trap command; a variable changed after it counts as unknown. Text the parser cannot read is
-// denied when it seems to hold a recursive delete.
+// at the trap command; a variable changed after it counts as unknown. A function body is judged at each call, with that
+// call's arguments; one that is only defined passes unless it names home or root, or something unread may call it. Text the
+// parser cannot read is denied when it seems to hold a recursive delete.
 //
 // Values are plain strings in which private-use characters stand for what is not known:
 const U = '\uE010'; // unknown, may be empty
@@ -490,6 +491,8 @@ function parse(text, depth = 0) {
 
 const SOURCES = /(?:^|[\s;&|(])(?:eval|source|\.)\s/;
 const BARE_NAMES = /(?<![\w${])[A-Za-z_]\w*/g;
+// A command that sets a variable whose name comes from another value.
+const INDIRECT = /\bprintf\s+-v\s*\S*[$`]|\b(?:read|mapfile|readarray|declare|typeset|local|export|readonly|unset|getopts|let)\b[^\n;]*?\s[^\s=]*[$`]|\(\([^\n]*\$/;
 
 // ---- State of one shell while the command is walked ----
 class State {
@@ -520,13 +523,15 @@ class State {
 
   drop(name) { this.vars.delete(name); this.mark(name); }
 
-  // text: the function bodies that ran, when that is all that ran; only names they mention bare can have changed.
+  // text: the function bodies that ran, when that is all that ran; only names they mention bare can have changed, and
+  // the caller's own $1 … cannot.
   forget(text) {
-    this.vars.clear(); this.cwd = null; this.params = null; this.errexit = false;
-    const names = text === undefined || SOURCES.test(text) ? null : text.match(BARE_NAMES) || [];
-    if (names) names.forEach((n) => this.mark(n));
-    else for (const t of this.traps) t.all = true;
-    if (!names || /\b(?:cd|pushd|popd)\b/.test(text)) this.mark(CWD);
+    this.errexit = false;
+    const names = text === undefined || SOURCES.test(text) || INDIRECT.test(text) ? null : text.match(BARE_NAMES) || [];
+    if (text === undefined) this.params = null;
+    if (names) names.forEach((n) => this.drop(n));
+    else { this.vars.clear(); for (const t of this.traps) t.all = true; }
+    if (!names || /\b(?:cd|pushd|popd)\b/.test(text)) { this.cwd = null; this.mark(CWD); }
   }
 
   // A new shell started from this one.
@@ -576,7 +581,11 @@ class Walker {
     this.loose = 0; // inside a loop, function or trap
     this.ifsTouched = /(?<![\w${])IFS=/.test(cmd) && !/^[^;&|\n]*\bIFS=\S*\s+read\b/.test(cmd.slice(cmd.search(/(?<![\w${])IFS=/)));
     this.funcs = new Map(); // name -> every body it was given
+    this.deferred = new Map(); // function name -> what its body would be refused for with nothing known about the call
+    this.called = new Set(); // functions called by name
+    this.blind = new Set(); // functions something unread may have called
     this.calls = 0;
+    this.trialCalls = 0; // calls followed while only looking at definitions; a separate allowance
     this.callDepth = 0;
     this.files = new Map(); // script file written by this command -> its text (null = not readable)
     this.homeValued = new Set(); // variables given a home / root value somewhere
@@ -598,7 +607,28 @@ class Walker {
 
   walk(list, st) {
     this.list(list, st);
-    for (const t of this.pending) if (t.all || t.changed.size) this.atTrap(t);
+    this.lateTraps();
+    for (const [name, hits] of this.deferred) if (this.blind.has(name) && !this.called.has(name)) this.hits.push(...hits);
+  }
+
+  lateTraps() { for (const t of this.pending) if (t.all || t.changed.size) this.atTrap(t); }
+
+  // Something this guard cannot read runs here and may call any function known so far.
+  unread() { if (!this.defining) for (const n of this.funcs.keys()) this.blind.add(n); }
+
+  // A body on its own: home and root are refused at once, the rest waits for the calls.
+  define(name, body, st) {
+    const inner = new State(null);
+    inner.homeChanged = st.homeChanged;
+    inner.noErr = true;
+    const was = [this.hits, this.pending, this.defining];
+    [this.hits, this.pending, this.defining] = [[], [], true];
+    this.unordered(() => this.command(body, inner, null));
+    this.lateTraps();
+    const found = this.hits;
+    [this.hits, this.pending, this.defining] = was;
+    this.hits.push(...found.filter((h) => h.rule === 'rm-home-root'));
+    this.deferred.set(name, [...(this.deferred.get(name) || []), ...found.filter((h) => h.rule !== 'rm-home-root')]);
   }
 
   // Judge a trap body with the values it was set under, less whatever changed since.
@@ -674,7 +704,7 @@ class Walker {
     if (/^[#?$]$/.test(n)) return ['0'];
     if (n === 'HOME' && this.homeUnknown(st)) return [T]; // whatever value it was given
     if (st.vars.has(n)) v = st.vars.get(n).map((x) => (x === '' ? U : x));
-    else if (/^\d$/.test(n) && st.params) v = st.params[Number(n)] || [U];
+    else if (/^\d+$/.test(n) && st.params) v = (st.params[Number(n)] || [U]).map((x) => (x === '' ? U : x));
     else if (n === '*' && st.params && st.params.length > 1 && st.params.every((a) => a.length === 1)) v = [st.params.slice(1).map((a) => a[0]).join(' ')];
     else if (/^[@*]$/.test(n) && st.params) v = st.params.length > 1 ? st.params.slice(1).flat() : [U];
     else if (n === 'HOME') v = [this.home];
@@ -762,7 +792,7 @@ class Walker {
       const r = this.command(c, own, stdin) || {};
       after = merge(after, own); // zsh runs the last member in this shell
       seen += ` ${c.src}`;
-      stdin = { text: r.out === undefined ? null : r.out, roots: r.roots || null, mentions: MENTIONS_RM.test(seen) };
+      stdin = { text: r.out === undefined ? null : r.out, roots: r.roots || null, wide: !!r.wide, mentions: MENTIONS_RM.test(seen) };
     }
     after.noErr = st.noErr;
     st.become(after);
@@ -789,11 +819,10 @@ class Walker {
     if (c.k === 'func') {
       const name = toText(c.name);
       const bodies = this.funcs.get(name) || [];
-      if (!bodies.includes(c.body)) { this.funcs.set(name, [...bodies, c.body]); this.funcText += `\n${c.src}`; }
-      const inner = new State(null);
-      inner.homeChanged = st.homeChanged;
-      inner.noErr = true;
-      this.unordered(() => this.command(c.body, inner, null));
+      if (bodies.includes(c.body)) return null;
+      this.funcs.set(name, [...bodies, c.body]);
+      this.funcText += `\n${c.src}`;
+      this.define(name, c.body, st);
       return null;
     }
     this.redirect(c.redirs, st);
@@ -824,7 +853,7 @@ class Walker {
 
   // The body may run any number of times: names it mentions bare (assigned, read, unset) are unknown when it starts.
   loop(c, st) {
-    const values = c.words && c.words.flatMap((w) => this.word(w, st)).flatMap((f) => f.alts);
+    const values = c.words ? c.words.flatMap((w) => this.word(w, st)).flatMap((f) => f.alts) : c.name && st.params && st.params.slice(1).flat(); // `for x; do` reads "$@"
     if (c.subs) this.subs(c.subs, st);
     if (SOURCES.test(c.src)) st.forget();
     else if (this.funcs.size) st.forget(this.funcText);
@@ -886,7 +915,11 @@ class Walker {
     }
     const words = c.words.slice(k).flatMap((w) => this.word(w, st)).filter((f) => f.raw !== '' && (f.alts.length > 1 || f.alts[0] !== '' || /['"]/.test(f.raw)));
     if (!words.length) return null;
-    const r = this.run(words, st, stdin, c.src) || {};
+    // X=… f: the function sees that value; what X is afterwards is not worked out.
+    const own = sets.length && this.funcs.size ? st.clone() : st;
+    if (own !== st) for (const { m, vals } of sets) this.assign(m[1], m[2], m[3], vals, own);
+    const r = this.run(words, own, stdin, c.src) || {};
+    if (own !== st) { st.become(own); for (const { m } of sets) st.drop(m[1]); }
     for (const f of io.outs) this.files.set(f, r.out === undefined ? null : r.out);
     return r;
   }
@@ -899,6 +932,7 @@ class Walker {
     if (!pos.head) return null;
     const at = words.length - pos.rest.length - 1;
     if (strs.slice(0, at).some((a) => /^HOME\+?=/.test(a))) this.touch('HOME', st); // sudo HOME=…, or split by env -S
+    if (at > 0 && /(?:^|\/)sudo$/.test(strs[0]) && strs.slice(1, at).some((a) => /^(?:-D|--chdir)/.test(a))) st.cwd = null;
     const base = path.posix.basename(pos.head);
     if (base === 'busybox') return this.unwrap(words.slice(at + 1), st, depth + 1);
     if (base !== 'env') return { base, head: pos.head, field: words[at], args: words.slice(at + 1), strs: strs.slice(at + 1) };
@@ -935,19 +969,22 @@ class Walker {
     if (this.files.has(scriptKey(u.head))) return this.script(this.files.get(scriptKey(u.head)), st.child([[u.head], ...args.map((f) => f.alts)]), src);
     if (base === 'rm') return this.rm(args, st, src, false);
     if (/[\uE010-\uE015]/.test(u.head)) { // the command name is not known: judge it as the delete its flags fit
+      if (!u.head.includes('/')) this.unread();
       if (strs.some((a) => /^-(?:delete|exec|execdir|ok|okdir)$/.test(a))) return this.find(args, strs, st, src);
       if (strs.some((a) => /^-[dfiIrRv]*[rR][dfiIrRv]*$/.test(a) || (a.length > 2 && '--recursive'.startsWith(a)))) return this.rm(args, st, src, false);
     }
     if (SHELLS.has(base)) return this.shell(args, strs, st, stdin, src);
     if (base === 'eval') {
       const whole = args.length === 0 ? [''] : args.some((f) => f.alts.length > 1) ? null : [args.map((f) => f.alts[0]).join(' ')];
+      if (!whole) this.unread();
       this.script(whole, st, src);
       if (!whole || unknown(whole[0]) || whole[0].includes(G)) st.forget();
       return null;
     }
     if (base === 'source' || base === '.') {
       const key = args.length ? scriptKey(args[0].alts[0]) : '';
-      if (this.files.has(key)) this.script(this.files.get(key), st, src);
+      if (this.files.get(key)) this.script(this.files.get(key), st, src);
+      else { this.unread(); if (this.files.has(key)) this.script(null, st, src); }
       st.forget();
       return null;
     }
@@ -963,22 +1000,26 @@ class Walker {
 
   // A function call: its bodies, with the call's arguments as $1, $@ and the variables as they are here.
   call(name, args, st, stdin) {
+    if (this.defining) { if (this.callDepth >= MAX_SCRIPT || (this.trialCalls += 1) > MAX_CALLS) return; } else this.called.add(name);
     if (this.calls > MAX_CALLS) return;
-    if (this.callDepth >= MAX_SCRIPT || (this.calls += 1) > MAX_CALLS) {
+    if (!this.defining && (this.callDepth >= MAX_SCRIPT || (this.calls += 1) > MAX_CALLS)) {
       this.calls = MAX_CALLS + 1;
       if (mayDelete(this.funcText)) this.hit('rm-wrapped', name, '函式互相呼叫太多層，看不出最後會刪什麼');
       return;
     }
     this.callDepth += 1;
+    const traps = [];
     for (const body of this.funcs.get(name)) {
       const inner = st.clone();
       inner.params = [[name], ...args.map((f) => f.alts)];
       inner.traps = [];
       inner.noErr = true;
       this.unordered(() => this.command(body, inner, stdin));
+      traps.push(...inner.traps);
     }
     this.callDepth -= 1;
     st.forget(this.funcText);
+    st.traps.push(...traps); // a trap set in a function belongs to the whole shell
   }
 
   builtin(base, args, strs, st, stdin, src) {
@@ -1005,6 +1046,7 @@ class Walker {
     }
     if (['export', 'declare', 'typeset', 'local', 'readonly'].includes(base)) {
       const ref = strs.some((a) => /^-[a-zA-Z]*n/.test(a));
+      if (strs.some((a) => /^-[a-zA-Z]*f/.test(a)) && !this.defining) for (const a of strs) if (this.funcs.has(a)) this.blind.add(a); // handed to other shells
       if (strs.includes('HOME') && (ref || !/^(?:export|readonly)$/.test(base))) this.touch('HOME', st); // a new empty one, or not exported
       if (ref && strs.some((a) => /=HOME$/.test(a))) this.touch('HOME', st); // a second name for it
       if (ref && base !== 'export') { st.forget(); return null; }
@@ -1053,7 +1095,8 @@ class Walker {
       const names = args.filter((f, i) => !strs[i].startsWith('-'));
       const input = stdin && stdin.text ? stdin.text : undefined;
       if (base === 'tee') { for (const f of names) this.files.set(scriptKey(f.alts[0]), input === undefined ? null : input); return { out: input }; }
-      if (!names.length || (names.length === 1 && strs.includes('-'))) return { out: input, roots: stdin && stdin.roots };
+      if (!names.length) return { out: input, roots: stdin && stdin.roots, wide: !!(stdin && stdin.wide) };
+      if (strs.includes('-')) return null; // the input and other files together
       if (names.length === 1 && this.files.get(scriptKey(names[0].alts[0]))) return { out: this.files.get(scriptKey(names[0].alts[0])) };
     }
     return null;
@@ -1114,11 +1157,16 @@ class Walker {
     let i = 0;
     let slot = base === 'parallel' ? '{}' : null;
     let file = false;
+    let split = true; // items end at blanks, newlines or NUL
+    let quotes = base === 'xargs';
     for (; i < strs.length; i += 1) {
       const a = strs[i];
       if (a === '--') { i += 1; break; }
       if (!/^-./.test(a)) break;
       if (/^(?:-a|--arg-file)/.test(a)) file = true;
+      if (/^-[rtpx]*0|^--null$/.test(a)) quotes = false;
+      if (/^(?:-d|--delimiter)/.test(a)) { quotes = false; split = /^(?:\\n|\\0|\n)$/.test(/^(?:-d|--delimiter)$/.test(a) ? strs[i + 1] || '' : a.replace(/^(?:-d|--delimiter=)/, '')); }
+      if (base === 'parallel' && /^--(?:wd|workdir)/.test(a)) { st = st.clone(); st.cwd = [U]; if (!a.includes('=')) i += 1; continue; }
       if (/^-[0rtpx]*I$/.test(a)) { slot = strs[i + 1] || null; i += 1; continue; }
       const m = /^(?:-[0rtpx]*I|-i|--replace=)(.+)$/.exec(a);
       if (m) { slot = m[1]; continue; }
@@ -1131,21 +1179,24 @@ class Walker {
     const sep = base === 'parallel' ? strs.indexOf(':::', i) : -1;
     if (sep >= 0) { items = args.slice(sep + 1).flatMap((f) => f.alts); cmd = args.slice(i, sep); }
     else if (!file && stdin && stdin.roots) { items = stdin.roots; roots = items; }
-    else if (!file && stdin && stdin.text) items = stdin.text.flatMap((t) => t.split(slot ? /[\n\0]+/ : /[\s\0]+/)).filter(Boolean);
+    else if (!file && split && stdin && stdin.text) {
+      items = stdin.text.flatMap((t) => t.split(slot ? /[\n\0]+/ : /[\s\0]+/)).filter(Boolean)
+        // an escape echo may or may not have turned into another character; xargs itself drops quotes
+        .map((v) => (/\\[abcefnrtvxuU0-9]/.test(v) ? L : quotes ? v.replace(/['"\\]/g, '') : v));
+    }
     if (!cmd.length || !items.length) return null;
     const used = slot && cmd.some((f) => f.alts.some((v) => toText(v).includes(slot)));
     const filled = used
       ? cmd.map((f) => ({ raw: f.raw, alts: f.alts.flatMap((v) => (toText(v).includes(slot) ? items.map((x) => toText(v).split(slot).join(x)) : [v])) }))
       : [...cmd, { raw: roots ? 'find 找到的路徑' : 'xargs 讀進來的路徑', alts: items }];
-    return this.wrapped(() => this.nested(filled, st, src, !!roots));
+    return this.wrapped(() => this.nested(filled, st, src, !!roots || !!(stdin && stdin.wide)));
   }
 
   // A command run by xargs or find: rm there deletes whatever the list holds, so it counts as recursive with a find list.
   nested(words, st, src, wide) {
     const u = this.unwrap(words, st.clone());
     if (u && u.base === 'rm') return this.rm(u.args, st, src, wide);
-    this.run(words, st.clone(), null, src);
-    return null;
+    return this.run(words, st.clone(), null, src);
   }
 
   find(args, strs, st, src) {
@@ -1156,32 +1207,82 @@ class Walker {
     while (i < strs.length && !/^[-(!]/.test(strs[i])) i += 1;
     const roots = i > from ? args.slice(from, i).flatMap((f) => f.alts) : ['.'];
     const raw = i > from ? args.slice(from, i).map((f) => f.raw).join(' ') : '.';
-    const outs = [];
+    const acts = []; // what it does with each path, in order
+    const depth = { min: 0, max: Infinity };
     for (; i < strs.length; i += 1) {
-      if (strs[i] === '-follow' || strs[i] === '-files0-from') follow = true;
-      else if (strs[i] === '-delete') outs.push(null);
-      else if (FIND_VALUE_PREDS.test(strs[i])) i += 1;
-      else if (strs[i] === '-fprintf') i += 2;
-      else if (/^-(?:exec|ok)(?:dir)?$/.test(strs[i])) {
+      const a = strs[i];
+      const exec = /^-(?:exec|ok)(dir)?$/.exec(a);
+      if (a === '-follow' || a === '-files0-from') follow = true;
+      else if (a === '-mindepth' || a === '-maxdepth') { i += 1; if (/^\d+$/.test(strs[i] || '')) depth[a.slice(1, 4)] = Number(strs[i]); }
+      else if (a === '-delete') acts.push({ del: true });
+      else if (a === '-print' || a === '-print0') acts.push({ print: true });
+      else if (a === '-ls') acts.push({ out: [L] });
+      else if (a === '-printf') { i += 1; acts.push({ format: args[i] ? args[i].alts : [''] }); }
+      else if (/^-f(?:print0?|ls|printf)$/.test(a)) { // to a file, unless that file is the output itself
+        i += 1;
+        const seen = !/^[\w.\/-]+$/.test(strs[i] || '') || /^\/(?:dev|proc)\//.test(strs[i]) && strs[i] !== '/dev/null';
+        if (a === '-fprintf') i += 1;
+        acts.push(!seen ? {} : a === '-fprintf' ? { format: args[i] ? args[i].alts : [''] } : a === '-fls' ? { out: [L] } : { print: true });
+      } else if (FIND_VALUE_PREDS.test(a)) i += 1;
+      else if (exec) {
         const words = [];
         for (i += 1; i < strs.length && strs[i] !== ';' && !(strs[i] === '+' && strs[i - 1] === '{}'); i += 1) words.push(args[i]);
-        outs.push(words);
+        acts.push({ words, dir: !!exec[1] });
       }
     }
     const found = follow ? [L] : roots;
     this.wrapped(() => {
-      for (const words of outs) {
-        if (!words) this.targets([{ raw, alts: found }], st, src);
-        else {
-          const sub = st.clone();
-          this.nested(words.map((f) => ({
-            raw: f.raw.includes('{}') ? raw : f.raw,
-            alts: f.alts.flatMap((v) => (toText(v).includes('{}') ? found.map((r) => toText(v).split('{}').join(r)) : [v])),
-          })), sub, src, true);
-        }
+      for (const act of acts) {
+        if (act.del) this.targets([{ raw, alts: found }], st, src);
+        else if (act.words) act.out = this.findExec(act, found, raw, depth, st, src);
       }
     });
-    return { roots: found };
+    if (acts.every((x) => x.print)) return { roots: found };
+    // Each record has to end by itself; otherwise the next one is joined to it and the paths are not the ones written.
+    const out = acts.flatMap((x) => (x.print ? found.map((r) => `${r}\n`) : x.format ? x.format.flatMap((v) => findFormat(toText(v), found, depth)) : x.out || []));
+    const alone = out.length === 1 && depth.max === 0;
+    return { out: out.length ? out.map((t) => (alone || /[\s\0]$/.test(t) ? t : L)) : [''], wide: true };
+  }
+
+  // One -exec / -execdir command; returns what it may print.
+  findExec({ words, dir }, found, raw, depth, st, src) {
+    const sub = st.clone();
+    let paths = found;
+    if (dir) { // runs in the directory that holds the found item
+      paths = found.flatMap((r) => (/^[/\uE010-\uE015]/.test(r) ? [r] : st.cwd ? st.cwd.map((d) => `${d}/${r}`) : [U]));
+      const dirs = [...new Set(paths.flatMap((r) => this.holders(r, depth)))];
+      sub.cwd = dirs.some(unknown) ? [U] : dirs;
+    }
+    const put = (v, r) => (dir ? v.replace(/\/\{\}/g, `/${U}`) : v).split('{}').join(r);
+    const r = this.nested(words.map((f) => ({
+      raw: f.raw.includes('{}') ? raw : f.raw,
+      alts: f.alts.flatMap((v) => (toText(v).includes('{}') ? paths.map((x) => put(toText(v), x)) : [v])),
+    })), sub, src, true);
+    const u = this.unwrap(words, st.clone());
+    if (!u) return [L];
+    const said = u.strs.filter((a) => /^-/.test(a));
+    if (SILENT.test(u.base) && !said.some((a) => /^-(?:[a-zA-Z]*[vc]|-(?:verbose|changes))/.test(a))) return [];
+    if (/^[ef]?grep$/.test(u.base) && said.some((a) => /^-[a-zA-Z]*q|^--quiet$|^--silent$/.test(a))) return [];
+    if (/^[ef]?grep$/.test(u.base) && said.some((a) => /^-[a-zA-Z]*[lL]|^--files-with/.test(a)) && u.strs[u.strs.length - 1] === '{}' && !dir) return found.map((x) => `${x}\n`);
+    return r && r.out ? r.out : [L];
+  }
+
+  // The directories an item found under r can sit in: the one above r (r itself), r, and those further down.
+  holders(r, depth) {
+    if (unknown(r) || (/^[\uE011\uE013]$/.test(r) && depth.min < 1)) return [U];
+    const at = r.replace(/(?!^)\/+$/, '');
+    const above = at === '/' || /(?:^|\/)\.$/.test(at) ? at : at.slice(0, at.lastIndexOf('/')) || '/';
+    const out = depth.min < 1 ? [above] : [];
+    if (depth.max < 1) return out;
+    out.push(at, `${at}/x`);
+    const lex = steps(at);
+    if (lex) for (const h of ['/', ...this.homes]) { // home or its parents are among those further down
+      const hc = h.split('/').filter(Boolean);
+      if (lex.comps.length > hc.length || !lex.comps.every((c, k) => matches(c, hc[k]))) continue;
+      for (let k = lex.comps.length; k <= hc.length; k += 1) out.push(`/${hc.slice(0, k).join('/')}`);
+      out.push(`${h}/x`);
+    }
+    return out;
   }
 
   // ---- the verdict on one rm ----
@@ -1245,6 +1346,7 @@ class Walker {
     const rel = steps(value);
     // Unknown directory: a named child is fine, the directory itself or everything in it is not.
     if (!cwd) return rel === null || rel.up || rel.comps.every(isAll) ? { why: '前面的 cd 不一定成功，看不出現在在哪個目錄' } : null;
+    if (cwd.some(unknown)) return { why: '相對路徑會在哪個目錄執行看不出來' };
     for (const d of cwd) { const j = this.place(`${d}/${value}`); if (j) return j; }
     return null;
   }
@@ -1267,6 +1369,31 @@ class Walker {
     const real = physical(p);
     return real !== null && bad(steps(real).comps) ? why : null;
   }
+}
+
+// Commands that print nothing unless asked to.
+const SILENT = /^(?:rm|rmdir|unlink|mv|cp|ln|mkdir|touch|chmod|chown|chgrp|test|\[|true|false)$/;
+// What find -printf prints for the paths found under each root. A directive or escape not listed here is unknown.
+function findFormat(format, roots, depth) {
+  const parts = format.match(/%[-+ #0-9.]*(?:[ABCT][\s\S]|[\s\S])?|\\[0-7]{1,3}|\\[\s\S]?|[^%\\]+/g) || [];
+  const esc = { n: '\n', t: '\t', r: '\r', f: '\f', v: '\v', '\\': '\\' };
+  const out = new Set();
+  for (const r of roots) {
+    const cut = r.replace(/(?!^)\/+$/, '');
+    const slash = cut.lastIndexOf('/');
+    const own = { p: r, h: slash > 0 ? cut.slice(0, slash) : slash === 0 ? '/' : '.', f: cut.slice(slash + 1) || '/', P: '' };
+    const below = { p: r, h: r, f: G, P: G };
+    for (const at of [...(depth.min < 1 ? [own] : []), ...(depth.max > 0 ? [below] : [])]) {
+      out.add(unknown(r) ? L : parts.map((x) => {
+        if (x === '%%') return '%';
+        if (x === '%H') return r;
+        if (x[0] === '%') return x.length === 2 && x[1] in at ? at[x[1]] : L;
+        if (x[0] !== '\\') return x;
+        return /^\\[0-7]/.test(x) ? String.fromCharCode(parseInt(x.slice(1), 8)) : esc[x[1]] || L;
+      }).join(''));
+    }
+  }
+  return [...out];
 }
 
 const isAll = (c) => c.length > 1024 || /[\uE000-\uE002]/.test(c) && /^\.?$/.test(c.replace(/\uE002[^\]]*\]/g, '').replace(/[\uE000-\uE002.]/g, ''));

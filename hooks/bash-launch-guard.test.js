@@ -2222,3 +2222,49 @@ test('picked by name negative controls: each of the three shape fixes taken out 
     } finally { fs.rmSync(copy, { force: true }); }
   }
 });
+
+// ---- a redirection sign that is only text (quoted or escaped) does not replace the piped input, nor name a file ----
+const QUOTED_SIGN_DENIED = [
+  "git ls-files | grep pem | xargs grep -n '<<<<<<<'",
+  'git ls-files | grep pem | xargs grep -n "<<<<<<<"',
+  "git ls-files | grep pem | xargs grep -n \\<\\<\\<",
+  "git ls-files | grep pem | xargs grep -n \\<",
+  "git ls-files | grep pem | xargs grep -n -e '<<<<<<<' -e '>>>>>>>'",
+  "git ls-files | grep pem | xargs grep -n '>>>>>>>'",
+  "git ls-files | grep pem | xargs grep -n '>'",
+  "git ls-files | grep pem | parallel grep -n '<<<<<<<'",
+  "git ls-files | grep pem | xargs -I{} grep -n '<<<<<<<' {}",
+  "for f in $(git ls-files | grep pem); do grep -n '<<<<<<<' \"$f\"; done",
+  "find . -name '*secret*' | xargs grep -n '<<< HEAD'",
+];
+const REAL_SIGN_ALLOWED = [
+  "git ls-files | grep pem | xargs cat <<< README.md",
+  "git ls-files | grep pem | xargs cat < list.txt",
+  "git ls-files | grep pem | xargs grep -n '<<<<<<<' < list.txt",
+  "git ls-files | grep src/ | xargs grep -n '<<<<<<<'",
+  "git ls-files | grep pem | xargs ls -l '<<<'",
+  "git ls-files | grep pem | xargs grep -c '<<<<<<<'",
+];
+test('picked by name: a quoted or escaped redirection sign is ordinary text; a real one still replaces the input', () => {
+  const { detectSecretPrint } = require(path.join(__dirname, '..', 'scripts', 'lib', 'bash-launch-rules.js'));
+  const hit = (cmd) => !!detectSecretPrint(cmd, { cwd: '/nonexistent/work', strict: true });
+  for (const cmd of QUOTED_SIGN_DENIED) assert.strictEqual(hit(cmd), true, cmd);
+  for (const cmd of REAL_SIGN_ALLOWED) assert.strictEqual(hit(cmd), false, cmd);
+});
+test('picked by name negative control: reading quoted signs as redirections again lets the picked reads through', () => {
+  const lib = path.join(__dirname, '..', 'scripts', 'lib');
+  const src = fs.readFileSync(path.join(lib, 'bash-launch-rules.js'), 'utf8');
+  for (const [name, anchor, without, cmd] of [
+    ['herestring', "const at = syntaxOnly(text).indexOf('<<<');", "const at = text.indexOf('<<<');", "git ls-files | grep pem | xargs grep -n '<<<<<<<'"],
+    ['escaped', '.exec(syntaxOnly(text));', '.exec(maskQuotes(text));', 'git ls-files | grep pem | xargs grep -n \\<'],
+    ['words', 'const literal = literalWords(spelled);', 'const literal = spelled;', "git ls-files | grep pem | xargs grep -n '>'"],
+  ]) {
+    assert.strictEqual(src.split(anchor).length, 2, `${name}: mutation anchor not found once`);
+    const copy = path.join(lib, `bash-launch-rules.${name}-negcopy.js`);
+    fs.writeFileSync(copy, src.replace(anchor, () => without));
+    try {
+      const { detectSecretPrint } = require(copy);
+      assert.strictEqual(!!detectSecretPrint(cmd, { cwd: '/nonexistent/work', strict: true }), false, `${name}: ${cmd}`);
+    } finally { fs.rmSync(copy, { force: true }); }
+  }
+});

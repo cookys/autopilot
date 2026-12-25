@@ -2134,11 +2134,35 @@ function pickedReads(segs, vars = new Set(), depth = 0, input = null, run = { le
     }
     return out.replace(/\$(?:\{!?([A-Za-z_]\w*)[^}]*\}|([A-Za-z_]\w*))/g, (m, a, b) => (vars.has(a || b) ? PICKED : m));
   };
+  // Redirection signs count only as shell syntax: quoted or backslash-escaped ones are ordinary text.
+  const syntaxOnly = (text) => {
+    if (!/[<>]/.test(text)) return text; // nothing to tell apart, and most segments are like this
+    const q = quoteMask(text);
+    return text.split('').map((c, k) => (q[k] ? 'x' : c)).join('');
+  };
+  const hereString = (text) => {
+    const at = syntaxOnly(text).indexOf('<<<');
+    const m = at < 0 ? null : /^<<<\s*("[^"]*"|'[^']*'|\S+)/.exec(text.slice(at));
+    return m ? { at, word: m[1] } : null;
+  };
+  // A quoted or escaped word such as '<<<<<<<' is an argument; the word judge must not read it as a redirection.
+  const literalWords = (text) => {
+    if (!/[<>]/.test(text)) return text;
+    const syn = syntaxOnly(text);
+    let out = '';
+    let last = 0;
+    for (const t of tokens(text)) {
+      if (!commandRedirect(dequote(t.raw)) || commandRedirect(syn.slice(t.start, t.start + t.raw.length))) continue;
+      out += `${text.slice(last, t.start)}_`;
+      last = t.start;
+    }
+    return out + text.slice(last);
+  };
   // The stdin a redirection gives (`<<< word`, `< file`, `< <(list)`), or undefined without one.
   const redirectedInput = (text) => {
-    const here = /<<<\s*("[^"]*"|'[^']*'|\S+)/.exec(text);
-    if (here) return here[1].includes(PICKED) ? PICK : NO_PICK;
-    const m = /(?:^|[^<\d&])0?<(?![<&>(])\s*/.exec(maskQuotes(text));
+    const here = hereString(text);
+    if (here) return here.word.includes(PICKED) ? PICK : NO_PICK;
+    const m = /(?:^|[^<\d&])0?<(?![<&>(])\s*/.exec(syntaxOnly(text));
     return m ? (/^["']?[^\s"']*\/picked\/\.env/.test(text.slice(m.index + m[0].length)) ? PICK : NO_PICK) : undefined;
   };
   const words = segs.map((seg) => groupWords(seg.text));
@@ -2257,8 +2281,13 @@ function pickedReads(segs, vars = new Set(), depth = 0, input = null, run = { le
       done(null);
       return;
     }
-    const { head, rest } = commandPosition(text.replace(/<<<\s*("[^"]*"|\S+)/, ' ').replace(/(\s--(?:max-(?:args|procs|lines|chars)|delimiter|arg-file))\s+(?=\S)/g, '$1='),
-      { retain: SECRET_RETAIN, decode: true });
+    const here = hereString(text);
+    const bare = here ? text.slice(0, here.at) + text.slice(here.at).replace(/^<<<\s*("[^"]*"|\S+)/, ' ') : text;
+    const spelled = bare.replace(/(\s--(?:max-(?:args|procs|lines|chars)|delimiter|arg-file))\s+(?=\S)/g, '$1=');
+    const { head, rest } = commandPosition(spelled, { retain: SECRET_RETAIN, decode: true });
+    // Same words, for the judge of a command that is not a shell (a shell's script keeps its own redirections).
+    const literal = literalWords(spelled);
+    const args = literal === spelled ? rest : commandPosition(literal, { retain: SECRET_RETAIN, decode: true }).rest;
     const name = path.posix.basename(head || '');
     const fed = pickedState(stdin);
     if (['read', 'mapfile', 'readarray'].includes(name)) {
@@ -2278,7 +2307,8 @@ function pickedReads(segs, vars = new Set(), depth = 0, input = null, run = { le
         const option = /\s(?:-I\s*|-i|--replace=)([^\s'"]+|'[^']*'|"[^"]*")/.exec(text.slice(xargs.index));
         const mark1 = option ? dequote(option[1]) : '{}';
         const replaces = !!option || /\s(?:-i|--replace)\s/.test(text.slice(xargs.index)) || (/parallel/.test(xargs[0]) && rest.some((x) => x.includes('{}')));
-        if (judge([head, ...(replaces ? rest.map((x) => x.split(mark1).join(PICKED)) : [...rest, PICKED])].map(inScript))) hits.add(i);
+        const own = RM_SHELL_NAMES.has(name) ? rest : args;
+        if (judge([head, ...(replaces ? own.map((x) => x.split(mark1).join(PICKED)) : [...own, PICKED])].map(inScript))) hits.add(i);
         const names = SECRET_GREP.has(name) && (grepScope(name, rest) || {}).names;
         if (names || ['echo', 'printf', 'ls', 'realpath', 'readlink', 'dirname', 'basename'].includes(name)) state = stdin;
       }
@@ -2296,9 +2326,10 @@ function pickedReads(segs, vars = new Set(), depth = 0, input = null, run = { le
       state = sub && sub.state;
     } else if (name === 'find') {
       for (const e of findPicks(rest).execs) {
-        if (pickedState(e.state) && judge(rest.slice(e.from, e.to).map((x) => inScript(x.split('{}').join(PICKED))))) hits.add(i);
+        const own = RM_SHELL_NAMES.has(path.posix.basename(rest[e.from] || '')) ? rest : args;
+        if (pickedState(e.state) && judge(own.slice(e.from, e.to).map((x) => inScript(x.split('{}').join(PICKED))))) hits.add(i);
       }
-    } else if (head && hasPick && judge([head, ...rest])) hits.add(i);
+    } else if (head && hasPick && judge([head, ...args])) hits.add(i);
     if (rest.includes(PICKED) && ['echo', 'printf', 'ls', 'sort', 'uniq', 'comm', 'cut', 'paste', 'shuf'].includes(name)) state = PICK;
     done(state);
   });

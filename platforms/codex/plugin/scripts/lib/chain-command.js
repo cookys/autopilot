@@ -126,6 +126,19 @@ function unwrapHookCommand(cmd) {
   if (dt) return `${dt[1]}node ${dt[2].replace('hooks/dirty-protected-paths.sh', 'hooks/dirty-protected-paths.js')}${dt[3]}`;
   const pi = cmd.match(/^(\s*)sh\s+("(?:[^"]*\/)?hooks\/pm-intake-a\.sh"|(?:[^\s"]*\/)?hooks\/pm-intake-a\.sh)([\s\S]*)$/);
   if (pi) return `${pi[1]}node ${pi[2].replace('hooks/pm-intake-a.sh', 'hooks/pm-intake-a.js')}${pi[3]}`;
+  // `sh <p>hooks/opt-in-multiplexer-stop.sh` is the pure-sh gate in front of
+  // `hooks/opt-in-multiplexer.js Stop` (01MA6CR59EE13MR5XBR6A7CWF4): it starts the
+  // multiplexer with the original stdin whenever the Stop table is not provably idle, so
+  // the line unwraps to the same node command and the multiplexer's per-event member
+  // expansion in check-hook-inventory.js still applies.
+  const om = cmd.match(/^(\s*)sh\s+("(?:[^"]*\/)?hooks\/opt-in-multiplexer-stop\.sh"|(?:[^\s"]*\/)?hooks\/opt-in-multiplexer-stop\.sh)([\s\S]*)$/);
+  if (om) return `${om[1]}node ${om[2].replace('hooks/opt-in-multiplexer-stop.sh', 'hooks/opt-in-multiplexer.js')}${om[3]}`;
+  // `sh <p>hooks/unmerged-ship-advisory.sh` is the pure-sh throttle pre-filter in front of
+  // hooks/unmerged-ship-advisory.js (01MA6CR59EE13MR5XBR6A7CWF4): it exits before node while
+  // the 15-minute stamp is fresh and pipes the original stdin to node otherwise, so the line
+  // unwraps to the same node command and still counts as the hook.
+  const ua = cmd.match(/^(\s*)sh\s+("(?:[^"]*\/)?hooks\/unmerged-ship-advisory\.sh"|(?:[^\s"]*\/)?hooks\/unmerged-ship-advisory\.sh)([\s\S]*)$/);
+  if (ua) return `${ua[1]}node ${ua[2].replace('hooks/unmerged-ship-advisory.sh', 'hooks/unmerged-ship-advisory.js')}${ua[3]}`;
   const direct = cmd.match(/^(\s*)q="\$\{FLEET_HOOKQ_BIN:-[^"]*\/fleet-hookq\}";\s*if \[\s*"\$\{AUTOPILOT_HOOKQ:-1\}" = 0 \]\s*\|\|\s*\[\s*"\$\{FLEET_HOOK_OFF:-\}" = 1 \]\s*\|\|\s*\[\s*!\s*-x\s*"\$q"\s*\];\s*then exec sh \$\{CLAUDE_PLUGIN_ROOT\}\/hooks\/fleet-hook-run\.sh [A-Za-z0-9_-]+;\s*fi;\s*p=\$\(timeout -k 0\.2 0\.5 "\$q" --capabilities <\/dev\/null 2>\/dev\/null\);\s*s=\$\?;\s*if \[\s*"\$s" -ne 0\s*\];\s*then export AUTOPILOT_HOOKQ=0;\s*export FLEET_HOOK_RUN_BUDGET_MS=1900;\s*exec sh \$\{CLAUDE_PLUGIN_ROOT\}\/hooks\/fleet-hook-run\.sh [A-Za-z0-9_-]+;\s*fi;\s*\[\s*"\$p"\s*=\s*wrapper-duties\/1\s*\]\s*\|\|\s*\{\s*export AUTOPILOT_HOOKQ=0;\s*(?:^|[\s;&|({])exec sh \$\{CLAUDE_PLUGIN_ROOT\}\/hooks\/fleet-hook-run\.sh [A-Za-z0-9_-]+;\s*\};\s*i=\$\(cat; printf \.\);\s*i=\$\{i%\.\};\s*printf %s "\$i"\s*\|\s*timeout -k 0\.2 1\.8 "\$q"\s+([A-Za-z0-9_-]+)(?=[\s;])([^;]*);\s*r=\$\?;\s*case \$r in 0\|2\) exit \$r;; esac;/);
   if (direct) {
     const args = direct[3].trim();

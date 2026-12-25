@@ -313,6 +313,81 @@ test('Bash `fleet task progress <id>` adopts a new task and never blocks even on
   }
 });
 
+test('needsRun: payload-only gate — task id, tool class, hub-retry window, corrupt marker; pure read, no throws', () => {
+  const hook = require('./work-order-adopt.js');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wo-adopt-needsrun-'));
+  const markerDir = path.join(root, 'markers');
+  fs.mkdirSync(markerDir, { recursive: true });
+
+  const ENVS = [
+    'AUTOPILOT_SESSION_MODE_DIR',
+    'AUTOPILOT_PARENT_SESSION_ID',
+    'AUTOPILOT_SESSION_ID',
+    'CLAUDE_CODE_SESSION_ID',
+    'CLAUDE_SESSION_ID',
+    'CODEX_THREAD_ID',
+  ];
+  const saved = {};
+  const writeMarker = (sid, over = {}) => fs.writeFileSync(
+    path.join(markerDir, `${sid}.json`),
+    `${JSON.stringify({
+      session_id: sid,
+      level: null,
+      repo_root: root,
+      started_at: new Date().toISOString(),
+      expires_at: new Date(Date.now() + 3600 * 1000).toISOString(),
+      fleet_task_id: '01M7NEEDSRUN00000000000000001',
+      wo_state: 'unresolved',
+      wo_hub_unreadable: true,
+      wo_fetched_at: new Date(Date.now() - 61 * 1000).toISOString(),
+      ...over,
+    }, null, 2)}\n`,
+  );
+
+  try {
+    for (const k of ENVS) { saved[k] = process.env[k]; delete process.env[k]; }
+    process.env.AUTOPILOT_SESSION_MODE_DIR = markerDir;
+
+    const bash = (sid, command) => ({
+      hook_event_name: 'PostToolUse', session_id: sid, cwd: root, tool_name: 'Bash', tool_input: { command },
+    });
+    const mcp = (sid, taskId) => ({
+      hook_event_name: 'PostToolUse', session_id: sid, cwd: root, tool_name: 'mcp__fleet__task_progress', tool_input: { task_id: taskId },
+    });
+
+    // No marker at all: an ordinary command is no work.
+    assert.equal(hook.needsRun(bash('s1', 'git status')), false, 'ordinary Bash without a marker -> skip');
+    // A task id in the payload always runs the hook (both spellings).
+    assert.equal(hook.needsRun(bash('s1', 'fleet task progress 01M7NEEDSRUN0000000000000000001 working')), true, 'Bash fleet task progress -> run');
+    assert.equal(hook.needsRun(mcp('s1', '01M7NEEDSRUN0000000000000000001')), true, 'mcp__fleet__task_progress -> run');
+    // Any other tool never does.
+    assert.equal(hook.needsRun({ hook_event_name: 'PostToolUse', session_id: 's1', cwd: root, tool_name: 'Read', tool_input: {} }), false, 'other tool -> skip');
+
+    // Hub flag older than HUB_RETRY_MS: even an ordinary Bash call must run.
+    writeMarker('s1');
+    assert.equal(hook.needsRun(bash('s1', 'git status')), true, 'hub-unreadable marker past HUB_RETRY_MS -> run');
+    // Inside the window: quiet.
+    writeMarker('s1', { wo_fetched_at: new Date(Date.now() - 5 * 1000).toISOString() });
+    assert.equal(hook.needsRun(bash('s1', 'git status')), false, 'inside HUB_RETRY_MS -> skip');
+    // Unresolved WITHOUT the outage flag: left alone (mirrors the handle() negative control).
+    writeMarker('s1', { wo_hub_unreadable: undefined });
+    assert.equal(hook.needsRun(bash('s1', 'git status')), false, 'unresolved without the hub flag -> skip');
+    // Corrupt marker file: fail open, no exception.
+    fs.writeFileSync(path.join(markerDir, 's1.json'), 'not json at all');
+    assert.equal(hook.needsRun(bash('s1', 'git status')), true, 'corrupt marker -> run, no throw');
+
+    // The judgment is a pure read: nothing written, the corrupt marker stays corrupt, no new files.
+    assert.deepEqual(fs.readdirSync(markerDir).sort(), ['s1.json']);
+    assert.equal(fs.readFileSync(path.join(markerDir, 's1.json'), 'utf8'), 'not json at all');
+  } finally {
+    for (const k of ENVS) {
+      if (saved[k] === undefined) delete process.env[k];
+      else process.env[k] = saved[k];
+    }
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('hub outage: the work order fails closed, then is re-judged automatically once the hub answers again', () => {
   const sbx = makeHookSandbox();
   const ID = '01M7HUBDOWN000000000000001';

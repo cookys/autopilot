@@ -824,7 +824,7 @@ async function runParallel({ stdin, members, event = 'PostToolUse', note = () =>
 
   for (const stem of selected) {
     if (stem === 'opt-in-multiplexer' &&
-        !require(path.join(dir, 'opt-in-multiplexer.js')).hasEnabled(event, toolName)) {
+        !require(path.join(dir, 'opt-in-multiplexer.js')).hasEnabled(event, toolName, parsedInput)) {
       continue;
     }
     if (optInSet.has(stem) && !optIn.isEnabled(stem, { config: userConfig })) {

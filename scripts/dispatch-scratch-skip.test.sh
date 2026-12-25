@@ -13,6 +13,7 @@
 #      case 1's minus that field.
 #   4. ONLY skip items in the tree → same exit/status/commit as a clean tree.
 #   5. names with spaces, CJK, leading dash/colon, pathspec/glob characters.
+#   6. the only pending file starts with a newline → committed, not read as a clean tree.
 #   Negative control: a copy of the script with the skip pathspecs removed re-runs cases
 #   2, 4 and 5 and each must then show the residue in history.
 # Run: bash scripts/dispatch-scratch-skip.test.sh
@@ -97,6 +98,10 @@ case "$mode" in
     echo big > .x-scratch/big
     printf 'Signature: 8A\n' > tgt/CACHEDIR.TAG
     dd if=/dev/zero of=large.bin bs=1M count=21 status=none
+    ;;
+  newline-name)
+    # the only pending file starts with a newline: a \$(... | head -c 1) probe sees nothing
+    echo k > \$'\nlead.txt'
     ;;
   noop)
     ;;
@@ -246,6 +251,13 @@ assert_eq "$(committed_files "$REPO" "$RES")" "$want5" "odd names: commit holds 
 want5_skip="$(node -e 'process.stdout.write([".中 文-scratch",".-d-scratch",".:c-scratch","-cache",":cache","big[1].bin","大 檔.bin","-big.bin",":big.bin"].sort().join("|"))')"
 assert_eq "$(json_field "$RES" 'o.skipped_untracked.map(e=>e.path).sort().join("|")')" "$want5_skip" \
   "odd names: skipped list is exactly the residue"
+
+# ---- case 6: a pending file whose name starts with a newline is not lost ------------------
+echo "case 6: a file name starting with a newline counts as a pending change"
+dispatch_case newline newline-name
+assert_eq "$(json_field "$RES" 'o.status')" "committed" "newline name: status is committed"
+assert_eq "$(git -C "$REPO" ls-tree -r -z --name-only "$(json_field "$RES" 'o.commit')" | od -An -c | tr -d ' \n')" \
+  "$(printf '\nlead.txt\0README.md\0' | od -An -c | tr -d ' \n')" "newline name: the commit holds the file"
 
 # ---- negative control: without the skip pathspecs the key cases must go red -------------
 echo "negative control: skip pathspecs removed"

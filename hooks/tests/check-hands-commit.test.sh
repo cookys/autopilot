@@ -180,5 +180,19 @@ BIGH="$(git -C "$R" rev-parse HEAD)"
 OUT="$(node "$G" --repo "$R" --base "$BIGB" --head "$BIGH" 2>/dev/null)"; BIG_RC=$?
 eq "diff-tree output over 1 MiB: exit 0, not 3" "0" "$BIG_RC"
 
+# 13. Names that look like pathspec magic. check-ignore parses stdin as pathspecs, so a file
+# named ':(exclude)x' made the whole call die 128 (rc 3, every such commit rejected).
+MB="$(git -C "$R" rev-parse HEAD)"
+echo x > "$R/:(exclude)plain.txt"
+git -C "$R" --literal-pathspecs add -- ':(exclude)plain.txt' && git -C "$R" commit -qm "magic name"
+MH="$(git -C "$R" rev-parse HEAD)"
+node "$G" --repo "$R" --base "$MB" --head "$MH" >/dev/null 2>&1; eq "pathspec-magic filename, not ignored: exit 0" "0" "$?"
+echo x > "$R/:(exclude)hit.log"
+printf '*.log\n' >> "$R/.git/info/exclude"
+git -C "$R" --literal-pathspecs add -f -- ':(exclude)hit.log' && git -C "$R" commit -qm "magic ignored"
+OUT="$(node "$G" --repo "$R" --base "$MH" --head "$(git -C "$R" rev-parse HEAD)" 2>/dev/null)"; RC=$?
+eq "pathspec-magic filename that is ignored: exit 1" "1" "$RC"
+eq "…named without the ./ prefix" ":(exclude)hit.log" "$(printf '%s' "$OUT" | jf ignored.0)"
+
 printf '\n%s passed, %s failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

@@ -19300,7 +19300,7 @@ compute_scratch_skips
 # Pending changes = tracked changes, or untracked files MINUS the skip list. A plain
 # `status --porcelain` here would see the skip items and misreport the tree as dirty.
 if [ -z "$SPARSE_VIOLATION" ] && { [ "$_ca_head" = "$DIFF_BASE_SHA" ] || { [ "${SCRATCH:-0}" -eq 1 ] && [ -z "$_ca_head" ]; } || [ "$_ca_topup" -eq 1 ]; } \
-   && { [ -n "$_ca_tracked" ] || [ -n "$(_wt_git ls-files --others -z --exclude-standard -- . ':(exclude).local/state' ':(exclude).local/state/**' ${SCRATCH_SKIP_ARGS[@]+"${SCRATCH_SKIP_ARGS[@]}"} 2>/dev/null | head -c 1)" ]; }; then
+   && { [ -n "$_ca_tracked" ] || [ -n "$(_wt_git ls-files --others -z --exclude-standard -- . ':(exclude).local/state' ':(exclude).local/state/**' ${SCRATCH_SKIP_ARGS[@]+"${SCRATCH_SKIP_ARGS[@]}"} 2>/dev/null | head -c 1 | tr '\n' n)" ]; }; then
   _runner_label="agy"; [ "$IS_CODEX" -eq 1 ] && _runner_label="codex"; [ "$IS_GROK" -eq 1 ] && _runner_label="grok"; [ "$IS_CCSHIM" -eq 1 ] && _runner_label="cc-shim"; [ "$IS_PI" -eq 1 ] && _runner_label="pi"; [ "$IS_CURSOR" -eq 1 ] && _runner_label="cursor"; [ "$IS_OPENCODE" -eq 1 ] && _runner_label="opencode"; [ "$IS_KIMI" -eq 1 ] && _runner_label="kimi"; [ "$IS_QODER" -eq 1 ] && _runner_label="qoderclicn"; [ "$IS_CNATIVE" -eq 1 ] && _runner_label="claude-native"
   if [ "$_ca_topup" -eq 1 ]; then
     _wt_git add -u -- . ':(exclude).local/state' ':(exclude).local/state/**'
@@ -19387,10 +19387,10 @@ if [ "$IS_CODEX" -eq 1 ]; then
   # DIRTY is consumed emptiness-only: tracked changes first, then untracked files minus
   # the skip list (fleet 01MAKQK7M6B8X0KF897WM3HM6Q) — skip items never read as dirty.
   DIRTY="$(_wt_git status --porcelain -uno --ignore-submodules=dirty -- . ':(exclude).tmp-run' ':(exclude).local/state' ':(exclude).local/state/**')"
-  [ -n "$DIRTY" ] || DIRTY="$(_wt_git ls-files --others -z --exclude-standard -- . ':(exclude).tmp-run' ':(exclude).local/state' ':(exclude).local/state/**' ${SCRATCH_SKIP_ARGS[@]+"${SCRATCH_SKIP_ARGS[@]}"} 2>/dev/null | head -c 1)"
+  [ -n "$DIRTY" ] || DIRTY="$(_wt_git ls-files --others -z --exclude-standard -- . ':(exclude).tmp-run' ':(exclude).local/state' ':(exclude).local/state/**' ${SCRATCH_SKIP_ARGS[@]+"${SCRATCH_SKIP_ARGS[@]}"} 2>/dev/null | head -c 1 | tr '\n' n)"
 else
   DIRTY="$(_wt_git status --porcelain -uno --ignore-submodules=dirty -- . ':(exclude).local/state' ':(exclude).local/state/**')"
-  [ -n "$DIRTY" ] || DIRTY="$(_wt_git ls-files --others -z --exclude-standard -- . ':(exclude).local/state' ':(exclude).local/state/**' ${SCRATCH_SKIP_ARGS[@]+"${SCRATCH_SKIP_ARGS[@]}"} 2>/dev/null | head -c 1)"
+  [ -n "$DIRTY" ] || DIRTY="$(_wt_git ls-files --others -z --exclude-standard -- . ':(exclude).local/state' ':(exclude).local/state/**' ${SCRATCH_SKIP_ARGS[@]+"${SCRATCH_SKIP_ARGS[@]}"} 2>/dev/null | head -c 1 | tr '\n' n)"
 fi
   FILES=0; INS=0; DEL=0
   EVIDENCE_PACK_WRITTEN=""
@@ -19442,7 +19442,7 @@ exam_proxy_death_capture_commit() {
   # Pending changes minus the skip list (fleet 01MAKQK7M6B8X0KF897WM3HM6Q): a tree holding
   # only untracked scratch/cache/large residue needs no late capture.
   { [ -n "$(_wt_git status --porcelain -uno --ignore-submodules=dirty -- . ':(exclude).local/state' ':(exclude).local/state/**' 2>/dev/null)" ] \
-    || [ -n "$(_wt_git ls-files --others -z --exclude-standard -- . ':(exclude).local/state' ':(exclude).local/state/**' ${SCRATCH_SKIP_ARGS[@]+"${SCRATCH_SKIP_ARGS[@]}"} 2>/dev/null | head -c 1)" ]; } || return 0
+    || [ -n "$(_wt_git ls-files --others -z --exclude-standard -- . ':(exclude).local/state' ':(exclude).local/state/**' ${SCRATCH_SKIP_ARGS[@]+"${SCRATCH_SKIP_ARGS[@]}"} 2>/dev/null | head -c 1 | tr '\n' n)" ]; } || return 0
   compute_artifacts
   if [ -n "${HEAD_SHA:-}" ] && [ "$HEAD_SHA" != "$DIFF_BASE_SHA" ]; then
     OUTCOME_COMMIT="$HEAD_SHA"
@@ -20745,7 +20745,7 @@ mirror_sync() {
       MIRROR_SYNC=failed
     elif ! status="$(_wt_git status --porcelain -uno)"; then
       MIRROR_SYNC=failed
-    elif [ -z "$status" ] && [ -z "$(_wt_git ls-files --others -z --exclude-standard ${SCRATCH_SKIP_ARGS[@]+"${SCRATCH_SKIP_ARGS[@]}"} 2>/dev/null | head -c 1)" ]; then
+    elif [ -z "$status" ] && [ -z "$(_wt_git ls-files --others -z --exclude-standard ${SCRATCH_SKIP_ARGS[@]+"${SCRATCH_SKIP_ARGS[@]}"} 2>/dev/null | head -c 1 | tr '\n' n)" ]; then
       # Nothing pending: no tracked changes and the untracked rest is only scratch/cache/
       # large skips (fleet 01MAKQK7M6B8X0KF897WM3HM6Q), which count as nonexistent.
       MIRROR_SYNC=clean

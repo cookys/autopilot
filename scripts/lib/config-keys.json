@@ -12025,6 +12025,19 @@
       "note": "Array of host/owner/name origin pins; a source repo whose normalized origin matches one infers that lane (name segment) for the CN data-class gate. Unreadable or invalid -> built-in defaults."
     },
     {
+      "name": "AUTOPILOT_AFTER_STOP_DELAYS_MS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "tuning",
+      "default": "5000,15000,40000",
+      "readers": [
+        "hooks/lib/deferred-clear.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Waits (ms, comma separated) before each try of an auto-clear the courier refused as busy during the Stop; the number of entries is the number of tries."
+    },
+    {
       "name": "AUTOPILOT_DEFER_POLL_MS",
       "kind": "env",
       "audience": "internal",

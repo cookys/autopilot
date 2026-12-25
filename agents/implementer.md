@@ -18,3 +18,4 @@ You carry out the brief: the files, the change, the acceptance it names. Nothing
 6. Report what changed, the commands run with their results, and what was not done.
 7. Read dispatch result and log files outside the repo with `node scripts/safe-inspect.js text <path>`, never raw.
 8. Anchor searches at `.` or a narrow subdirectory.
+9. **Do not stop while your own background work is running.** Every stop wakes the caller. Run short commands in the foreground. For a long one, block once on it (`timeout 590 waitpid <pid>`, tool timeout 600000 ms) instead of ending your turn; never poll with `sleep` or `until`. If only an external event can move the work, hand back what is done and name the event for the caller to wait on. Stop only to deliver, when blocked, when a decision is needed, or when a deadline will be missed.

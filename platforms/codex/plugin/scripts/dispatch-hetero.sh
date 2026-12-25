@@ -63,7 +63,7 @@
 #                                             # roles.implementer.model) on the endpoint that lists it.
 #                                             # --runner grok with
 #                                             # no --model is still grok-4.7 at effort low; --runner codex -> gpt-6.1-terra low,
-#                                             # --runner agy -> gemini-4-hydrogen-low low (never carbon),
+#                                             # --runner agy -> the fleet pool default (gemini-helium-low builtin) low (never carbon),
 #                                             # --runner opencode -> opencode-go/beam-free (no variant),
 #                                             # cursor/kimi use broker defaults; other runners REQUIRE --model.
 #                                             # A gemini-flash[-tier] alias still resolves against the live
@@ -128,7 +128,7 @@
 #       [--pace-role <role>]                   # override the default implementer quota-selection role.
 #                                              #   No named runner/model: pace-select chooses by quota
 #                                              #   among four cheap seats only (grok-4.7/low,
-#                                              #   gpt-6.1-terra/low, gemini-4-hydrogen-low/low,
+#                                              #   gpt-6.1-terra/low, gemini-helium-low/low,
 #                                              #   opencode-go/beam-free/default). Records engine_choice
 #                                              #   + pace_choice; pace_unknown retains the existing default.
 #                                              #   Named seats win and warn at the ceiling. An explicit
@@ -990,7 +990,7 @@ fi
 LOCAL_BUSY_NEXT_USER_EFFORT="${AUTOPILOT_LOCAL_BUSY_NEXT_USER_EFFORT-}"
 unset AUTOPILOT_LOCAL_BUSY_NEXT AUTOPILOT_LOCAL_BUSY_NEXT_EFFORT AUTOPILOT_LOCAL_BUSY_NEXT_USER_EFFORT
 
-# qualified default below (grok-4.7, codex gpt-6.1-terra, agy gemini-4-hydrogen-low, opencode beam-free, cursor/kimi
+# qualified default below (grok-4.7, codex gpt-6.1-terra, agy the fleet pool default, opencode beam-free, cursor/kimi
 # broker). Every other runner without a default dies "--model is required". Never default to an expensive seat.
 # every other runner without a default die "--model is required". Never default to an expensive seat.
 MODEL=""

@@ -961,6 +961,20 @@ function run() {
       } catch { /* best effort: the ctx threshold in the gate still applies */ }
     }
 
+    // Which conversation this seat is on: a background auto-clear checks it before sending. Headless children
+    // (`claude -p`, entrypoint sdk-*) share the seat env and must not take the record over.
+    if (!String(process.env.CLAUDE_CODE_ENTRYPOINT || '').startsWith('sdk')) {
+      try {
+        const lib = require('./context-budget-lib.js');
+        const lds = require('../scripts/lib/live-state-dir.js');
+        const sid = lib.sessionIdOf(payload);
+        if (sid && readContextBudget({ home: homeDir }).autoRestart === true) {
+          const seat = require('./lib/pm-resume.js').resolveSeat(payload, process.env);
+          if (seat && seat.member) require('./lib/seat-auto-restart.js').writeCurrentSession(lib.stateDirOf(lds.resolveLiveDir().base), seat.member, sid);
+        }
+      } catch { /* fail-open */ }
+    }
+
     // Startup fingerprint for the courier. Compact does not rewrite it. Fail-open.
     if (source === 'startup' || source === 'clear' || source === 'resume') {
       try {

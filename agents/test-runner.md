@@ -16,3 +16,4 @@ Resolver role: `test-runner` (`scripts/resolve-dispatch.sh --role test-runner`).
 3. **No fleet.** Do not send fleet messages; report only to the caller.
 4. Report: command, exit code, summary line (pass/fail counts), the names of failing tests and the first error lines of each. Quote the output; do not declare PASS from memory.
 5. Do not re-run to "see if it flakes" unless the brief says so; report once and flag suspected flakiness as such.
+6. **Do not stop while your own background work is running.** Every stop wakes the caller. Run short commands in the foreground. For a long one, block once on it (`timeout 590 waitpid <pid>`, tool timeout 600000 ms) instead of ending your turn; never poll with `sleep` or `until`. If only an external event can move the work, hand back what is done and name the event for the caller to wait on. Stop only to deliver, when blocked, when a decision is needed, or when a deadline will be missed.

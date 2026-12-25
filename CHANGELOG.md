@@ -1,7 +1,7 @@
 # Changelog
 
 ## Unreleased
-- opencode 派工與探測改用每次一份的臨時資料目錄，跑完即刪，不再寫使用者的 opencode 資料庫與 snapshot（Fleet-Task 01MABH0WT8971NYHZPV4TY36HK，no version bump）。
+- opencode 派工、探測與 `acp-usage-probe.js` 改用每次一份的臨時資料目錄，跑完即刪，不再寫使用者的 opencode 資料庫與 snapshot（Fleet-Task 01MABH0WT8971NYHZPV4TY36HK，no version bump）。
 - 用檔名挑出憑證類檔案再印出內容時會擋下，只列檔名照放（Fleet-Task 01MAHJ9DHE0ZHNA2NJV09P8M1R，no version bump）。
 - 讀取守門減少幾種誤擋（Fleet-Task 01MAKJRRJ4GY3V1K0XDS49SZ5S，no version bump）。
 - SubagentStop 的 per-turn-gate 沒用到時不再起 node，large-file-warner 的紀錄多記大小與副檔名（Fleet-Task 01MAMBYYHVJHKS97K6BDK39DBR，no version bump）：hooks.json 的 SubagentStop 第一個成員改為 `hooks/per-turn-gate-subagent.sh`（100755，stop-aggregator-prefilter 前例）：候選清單查得清楚且所有 liveDirCandidates() 目錄都沒有任何 `per-turn-gate/*.gate.json` 時直接 exit 0，不開 node、不寫紀錄、不輸出；有任何一個 gate 檔、清單查不清楚（uid 不明、路徑含空白／定位字元／glob 字元或換行）、或 gate 目錄可 travers 不可 list（node 仍可按檔名開啟）就以 exec 把原 stdin 原封不動交給原本的 `node --require=…gate-preload.js …/per-turn-gate.js`（timeout 60 不變，exec 不留子行程）。候選清單抽成 `hooks/_shared/live-dir-candidates.sh` 與 `stop-aggregator-prefilter.sh` 共用，`scripts/lib/chain-command.js` 的 unwrap 與 `scripts/check-hook-inventory.js` 的 NON_HOOK 跟著登記（hook 總數與 tier 計數不變）。`large-file-warner.js` 在擋下或警告時透過 `hooks/_shared/hook-log.js` 新的 `setStatFields` 在現有 guard-stats 紀錄多記 `size`（位元組）與 `ext`（小寫，僅 `[a-z0-9]{1,8}`，其他 `other`、無副檔名 `none`），門檻與文字不變，紀錄不含路徑、檔名與內容。新測試：`hooks/tests/per-turn-gate-subagent.test.sh`（ptg_subagent_idle_not_started、ptg_subagent_armed_still_blocks、ptg_live_dir_unclear_starts、ptg_live_dir_tab_path_starts、ptg_unlistable_gate_dir_starts 加負向對照）、`hooks/tests/large-file-warner-size-ext.test.sh`（large_file_block_logs_size_ext、large_file_warn_logs_size_ext、奇怪副檔名記 other）；`hooks/subagent-stop.test.js` 釘死的 SubagentStop 指令字串更新為新登記。

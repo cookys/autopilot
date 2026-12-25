@@ -8350,7 +8350,8 @@ export AUTOPILOT_DISPATCH_DEPTH="$(( LINEAGE_DEPTH + 1 ))"
 # whole-root mask. Only that caller is touched: a remote dispatch without
 # --sandbox bwrap keeps its behaviour exactly. Two seats stay on the old mask on
 # purpose: --fleet-readonly (the exam root has no fleet read-only broker) and the
-# local-busy cloud-fallback re-dispatch (AUTOPILOT_HETERO_FELL_BACK=1). An explicit
+# local-busy cloud-fallback re-dispatch (AUTOPILOT_HETERO_FELL_BACK=1) — both
+# checked only after the unreadable-list refusal below. An explicit
 # --sandbox-root host on a remote endpoint with --sandbox bwrap is refused, never
 # remapped to the old mask, and an unreadable endpoint list (rc 2) refuses too.
 _local_sealed_root_default() {
@@ -8363,11 +8364,11 @@ _local_sealed_root_default() {
     # who brought --sandbox bwrap is in scope; everything else is byte-identical.
     [ "${SANDBOX:-off}" = "bwrap" ] || return 0
     [ "${SANDBOX_SUPPLIED:-0}" -eq 1 ] || return 0
-    if [ "${FLEET_READONLY:-0}" -eq 1 ]; then return 0; fi
-    if [ "${AUTOPILOT_HETERO_FELL_BACK:-}" = "1" ]; then return 0; fi
     if [ "$listed_rc" -ne 1 ]; then
       die_precondition "端點清單讀不到（scripts/lib/local-sandbox-endpoints.json）：無法判斷 ${ENDPOINT} 是本機還是遠端，帶 --sandbox bwrap 的派工不退回舊遮罩"
     fi
+    if [ "${FLEET_READONLY:-0}" -eq 1 ]; then return 0; fi
+    if [ "${AUTOPILOT_HETERO_FELL_BACK:-}" = "1" ]; then return 0; fi
     if [ "${SANDBOX_ROOT_SUPPLIED:-0}" -eq 1 ] && [ "$SANDBOX_ROOT" = "host" ]; then
       die_precondition "遠端端點 ${ENDPOINT} 帶 --sandbox bwrap 只走密封沙箱：省略 --sandbox-root（不退回舊遮罩）"
     fi

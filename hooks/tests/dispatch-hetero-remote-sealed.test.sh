@@ -12,6 +12,8 @@
 #   case 2  remote without --sandbox  → unchanged (no sandbox at all, no sealed profile).
 #   case 3  remote + --sandbox bwrap + explicit --sandbox-root host → refused, no engine.
 #   case 4  --fleet-readonly and the local-busy cloud-fallback re-dispatch keep the old mask.
+#   case 6  an unreadable endpoint list (rc 2) refuses a --sandbox bwrap dispatch before any
+#           worktree, even for the two old-mask seats of case 4.
 #   case 5  the host key proxy reaches an https endpoint with certificate verification and
 #           never follows a redirect to another host.
 # Fake bwrap: hooks/tests/lib/sealed-fixture.sh (plays the sealed argv on the host), wrapped
@@ -264,6 +266,60 @@ assert_eq "$(root_bind_present)" "yes" "case4b: the cloud-fallback re-dispatch k
 assert_eq "$(has_token --unshare-net)" "no" "case4b: the old mask does not isolate the network (fallback)"
 result_json "$WORK/fellback.out" > "$WORK/fellback.json"
 assert_not_contains "$(cat "$WORK/fellback.json")" "sealed-read-netless-keyproxy-v1" "case4b: the cloud-fallback re-dispatch is not sealed"
+
+# ── case 6: an unreadable endpoint list refuses, ahead of the two old-mask seats ─────────
+# Registry rc 2 (missing/unparseable): with --sandbox bwrap the rail cannot tell
+# local from remote, so it must refuse BEFORE creating any worktree — even for
+# the two seats that otherwise keep the old mask (--fleet-readonly and
+# AUTOPILOT_HETERO_FELL_BACK=1, case 4). Both cases run a copy of the scripts
+# tree whose registry JSON is broken (the dispatch-review-c pattern); the
+# refusal must name the unreadable list and never start the engine.
+BROKEN_SCRIPTS="$WORK/broken-registry-scripts"
+mkdir -p "$BROKEN_SCRIPTS"
+cp -a "$REPO_ROOT/scripts/." "$BROKEN_SCRIPTS/"
+printf '{ broken json' > "$BROKEN_SCRIPTS/lib/local-sandbox-endpoints.json"
+WT_BEFORE="$(ls -A "$WTPARENT" | wc -l | tr -d ' ')"
+
+# case 6a: unreadable list + --sandbox bwrap + --fleet-readonly → refused
+rm -f "$ENGINE_MARKER"
+BROKEN_RC=0
+(cd "$SBX" && env -u AUTOPILOT_FLEET_TASK \
+    "AUTOPILOT_ENDPOINT_${EP^^}_URL=$EP_URL" \
+    "AUTOPILOT_ENDPOINT_${EP^^}_TOKEN=$REAL_KEY" \
+    AUTOPILOT_FLEET_BIN="$FLEET_STUB" \
+    PATH="$BIN:$PATH" \
+    bash "$BROKEN_SCRIPTS/dispatch-hetero.sh" --no-verify-tip --no-campaign --runner cc-shim --model mini \
+    --endpoint "$EP" --sandbox bwrap --fleet-readonly --fleet-task "$TICKET" --pin-reason "test fixture" \
+    --prompt-file "$PROMPT" --context-window off --branch "feat/rsealed-brokenlist-ro" \
+    --timeout 60s --worktree-parent "$WTPARENT" \
+    --keep-worktree --retain-owner rsealed-test \
+    --retain-reason test-reads-worktree --retain-until "$KEEP_UNTIL" \
+    >"$WORK/brokenlist-ro.out" 2>"$WORK/brokenlist-ro.err") || BROKEN_RC=$?
+assert_eq "$BROKEN_RC" "2" "case6a: unreadable list + --fleet-readonly exits 2 (stderr $(tail -c 300 "$WORK/brokenlist-ro.err" 2>/dev/null))"
+result_json "$WORK/brokenlist-ro.out" > "$WORK/brokenlist-ro.json"
+assert_eq "$(jget "$WORK/brokenlist-ro.json" status)" "precondition_failed" "case6a: the refusal reports precondition_failed"
+assert_contains "$(cat "$WORK/brokenlist-ro.err")$(cat "$WORK/brokenlist-ro.json")" "端點清單讀不到" "case6a: the refusal names the unreadable endpoint list"
+assert_file_absent "$ENGINE_MARKER" "case6a: the engine never started"
+
+# case 6b: unreadable list + --sandbox bwrap + AUTOPILOT_HETERO_FELL_BACK=1 → refused
+rm -f "$ENGINE_MARKER"
+BROKEN_RC=0
+(cd "$SBX" && env -u AUTOPILOT_FLEET_TASK \
+    "AUTOPILOT_ENDPOINT_${EP^^}_URL=$EP_URL" \
+    "AUTOPILOT_ENDPOINT_${EP^^}_TOKEN=$REAL_KEY" \
+    AUTOPILOT_HETERO_FELL_BACK=1 \
+    PATH="$BIN:$PATH" \
+    bash "$BROKEN_SCRIPTS/dispatch-hetero.sh" --no-verify-tip --no-campaign --runner cc-shim --model mini \
+    --endpoint "$EP" --sandbox bwrap --pin-reason "test fixture" \
+    --prompt-file "$PROMPT" --context-window off --branch "feat/rsealed-brokenlist-fb" \
+    --timeout 60s --worktree-parent "$WTPARENT" \
+    >"$WORK/brokenlist-fb.out" 2>"$WORK/brokenlist-fb.err") || BROKEN_RC=$?
+assert_eq "$BROKEN_RC" "2" "case6b: unreadable list + cloud-fallback re-dispatch exits 2 (stderr $(tail -c 300 "$WORK/brokenlist-fb.err" 2>/dev/null))"
+result_json "$WORK/brokenlist-fb.out" > "$WORK/brokenlist-fb.json"
+assert_eq "$(jget "$WORK/brokenlist-fb.json" status)" "precondition_failed" "case6b: the refusal reports precondition_failed"
+assert_contains "$(cat "$WORK/brokenlist-fb.err")$(cat "$WORK/brokenlist-fb.json")" "端點清單讀不到" "case6b: the refusal names the unreadable endpoint list"
+assert_file_absent "$ENGINE_MARKER" "case6b: the engine never started"
+assert_eq "$(ls -A "$WTPARENT" | wc -l | tr -d ' ')" "$WT_BEFORE" "case6: both refusals land before any worktree is created"
 
 # ── case 5: the host key proxy — https upstream, certificate verification, no redirect ────
 # The proxy's unix socket needs a SHORT path (107-byte sun_path), so it lives outside TEST_TMP.

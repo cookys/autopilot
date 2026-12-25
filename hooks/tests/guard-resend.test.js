@@ -53,56 +53,61 @@ const entries = (b) => fs.readdirSync(b.store).map((n) => path.join(b.store, n))
 
 function resendIsBlocked(root) {
   withBox((b) => {
-    denied(run(b, 'echo one two', CUT), REASON, 'not finished');
-    denied(run(b, 'echo one two'), RESENT, 'resent');
-    assert.ok(rows(b).some((x) => x.result === 'resend_blocked'), 'a row for it');
-    // Changed, or from elsewhere: judged.
+    passes(run(b, 'echo one two', CUT), 'not finished: allowed');
+    passes(run(b, 'echo one two'), 'unchanged rerun is judged, not stopped as a resend');
     passes(run(b, 'echo one'), 'changed command');
-    passes(run(b, 'echo one two', {}, 'other-seat'), 'another seat');
-    // Changed and still too slow: blocked for that, not as a resend.
-    denied(run(b, 'echo one two three', CUT), REASON, 'changed, not finished either');
+    assert.ok(!rows(b).some((x) => x.result === 'resend_blocked'), 'no resend row');
   }, root);
 }
-test('an unfinished command is blocked when it comes back unchanged; a changed one is judged', () => resendIsBlocked(ROOT));
+test('an unfinished read guard is not remembered: the same command is judged again', () => resendIsBlocked(ROOT));
 
 test('the same in the one-process-per-member mode', () => withBox((b) => {
-  denied(run(b, 'echo one two', { ...CUT, AUTOPILOT_HOOK_CHAIN: '0' }), REASON, 'not finished');
-  denied(run(b, 'echo one two', { AUTOPILOT_HOOK_CHAIN: '0' }), RESENT, 'resent');
+  passes(run(b, 'echo one two', { ...CUT, AUTOPILOT_HOOK_CHAIN: '0' }), 'not finished: allowed');
+  passes(run(b, 'echo one two', { AUTOPILOT_HOOK_CHAIN: '0' }), 'unchanged rerun is judged, not a resend');
 }));
 
-test('the chain was killed: the shell remembers the command', () => withBox((b) => {
+test('the chain was killed on the read guard: the call passes, the command is judged again', () => withBox((b) => {
   const dir = path.join(b.base, 'members');
   fs.mkdirSync(dir);
   for (const f of ['gates-registry.tsv', 'gates-nongate.txt']) fs.copyFileSync(path.join(ROOT, 'hooks', f), path.join(dir, f));
   fs.writeFileSync(path.join(dir, `${GUARD}.js`), "process.kill(process.pid, 'SIGKILL'); for (;;) {}\n");
-  denied(run(b, 'echo one two', { AUTOPILOT_PTC_DIR: dir }), REASON, 'killed');
-  denied(run(b, 'echo one two'), RESENT, 'resent');
+  const input = JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', session_id: 's', cwd: b.work, tool_input: { command: 'echo one two' } });
+  const r = spawnSync('sh', [path.join(b.root, 'hooks', 'fleet-hook-run.sh'), 'post-tool-chain', '--pre', GUARD],
+    { input, env: envOf(b, 'stub-seat', { AUTOPILOT_PTC_DIR: dir }), cwd: b.work, encoding: 'utf8', timeout: 60000 });
+  assert.deepStrictEqual([r.status, r.signal], [null, 'SIGKILL'], r.stderr);
+  assert.ok(!r.stdout.includes('deny'), 'not blocked');
+  const row = rows(b).find((x) => x.result === 'chain_abort');
+  assert.deepStrictEqual([row.stage, row.guard], [GUARD, undefined], 'the row names the member, not a guard');
+  passes(run(b, 'echo one two'), 'judged again, not a resend');
+  assert.ok(!rows(b).some((x) => x.result === 'resend_blocked'), 'no resend row');
 }));
 
 // Every member that blocks a call it did not finish to judge (guard-progress.js: INCOMPLETE_DENIES and the bash
-// umbrella) remembers the command, so the unchanged resend is stopped by the existing check instead of re-judged.
+// umbrella, when it replaced the output) remembers the command, so the unchanged resend is stopped by the existing
+// check instead of re-judged.
 function remembersWhenNotFinished(stem, root = ROOT) {
   withBox((b) => {
     denied(run(b, 'echo one two', CUT, 'stub-seat', stem), REASON, `${stem} not finished`);
     denied(run(b, 'echo one two'), RESENT, `${stem}: resent`);
     assert.ok(rows(b).some((x) => x.result === 'resend_blocked'), `${stem}: a row for it`);
-    // Changed: judged, not a resend.
+    // Changed, or from elsewhere: judged.
     passes(run(b, 'echo one'), `${stem}: changed command is judged`);
+    passes(run(b, 'echo one two', {}, 'other-seat'), `${stem}: another seat is judged`);
   }, root);
 }
 test('cn-cli-outbound-guard not finishing is remembered; the unchanged resend is stopped', () => remembersWhenNotFinished('cn-cli-outbound-guard'));
 test('depth0-delegate-gate not finishing is remembered; the unchanged resend is stopped', () => remembersWhenNotFinished('depth0-delegate-gate'));
 
-function umbrellaRemembers(root = ROOT) {
+function umbrellaRemembers(mask = 'for (;;);', extra = { AUTOPILOT_PTC_TIMEOUT_MS: '1' }, root = ROOT) {
   withBox((b) => {
     const dir = path.join(b.base, 'members');
     fs.mkdirSync(dir);
     for (const f of ['gates-registry.tsv', 'gates-nongate.txt']) fs.copyFileSync(path.join(b.root, 'hooks', f), path.join(dir, f));
-    fs.writeFileSync(path.join(dir, 'secret-output-redact.js'), 'for (;;);\n');
+    fs.writeFileSync(path.join(dir, 'secret-output-redact.js'), `${mask}\n`);
     const input = JSON.stringify({ hook_event_name: 'PostToolUse', tool_name: 'Bash', session_id: 's', cwd: b.work,
       tool_input: { command: 'echo one two' }, tool_response: { stdout: 'raw', stderr: '', interrupted: false, isImage: false } });
     const r = spawnSync('sh', [path.join(b.root, 'hooks', 'fleet-hook-run.sh'), 'post-tool-chain', '--parallel', 'secret-output-redact'],
-      { input, env: envOf(b, 'stub-seat', { AUTOPILOT_PTC_DIR: dir, AUTOPILOT_PTC_TIMEOUT_MS: '1' }), cwd: b.work, encoding: 'utf8', timeout: 60000 });
+      { input, env: envOf(b, 'stub-seat', { AUTOPILOT_PTC_DIR: dir, ...extra }), cwd: b.work, encoding: 'utf8', timeout: 60000 });
     assert.strictEqual(r.status, 0, `${r.signal} ${r.stderr}`);
     assert.ok(r.stdout.includes(COVER), 'the output was replaced, not shown');
     denied(run(b, 'echo one two'), RESENT, 'resent');
@@ -111,7 +116,28 @@ function umbrellaRemembers(root = ROOT) {
     passes(run(b, 'echo one'), 'changed command is judged');
   }, root);
 }
-test('the bash umbrella check not finishing is remembered; the unchanged resend is stopped', () => umbrellaRemembers(ROOT));
+test('the bash umbrella check not finishing is remembered; the unchanged resend is stopped', () => umbrellaRemembers('for (;;);', { AUTOPILOT_PTC_TIMEOUT_MS: '1' }, ROOT));
+test('the same when the mask throws instead of hanging', () => umbrellaRemembers("throw new Error('stub crash');", {}));
+
+// Masking is off: an unfinished mask replaces nothing, so the command is not remembered and the same command is
+// judged again, not stopped as a resend.
+test('the masking is off: an unfinished mask is not remembered, the same command is judged again', () => withBox((b) => {
+  const dir = path.join(b.base, 'members');
+  fs.mkdirSync(dir);
+  for (const f of ['gates-registry.tsv', 'gates-nongate.txt']) fs.copyFileSync(path.join(ROOT, 'hooks', f), path.join(dir, f));
+  fs.writeFileSync(path.join(dir, 'secret-output-redact.js'), "throw new Error('stub crash');\n");
+  const input = JSON.stringify({ hook_event_name: 'PostToolUse', tool_name: 'Bash', session_id: 's', cwd: b.work,
+    tool_input: { command: 'echo one two' }, tool_response: { stdout: 'raw', stderr: '', interrupted: false, isImage: false } });
+  const r = spawnSync('sh', [path.join(b.root, 'hooks', 'fleet-hook-run.sh'), 'post-tool-chain', '--parallel', 'secret-output-redact'],
+    { input, env: envOf(b, 'stub-seat', { AUTOPILOT_PTC_DIR: dir, AUTOPILOT_BASH_GUARD_SECRET_MODE: 'off' }), cwd: b.work, encoding: 'utf8', timeout: 60000 });
+  assert.strictEqual(r.status, 0, `${r.signal} ${r.stderr}`);
+  assert.ok(!r.stdout.includes(COVER), 'the output stayed as it came');
+  assert.ok(!r.stdout.includes('updatedToolOutput'), 'nothing replaced it');
+  const row = rows(b).find((x) => x.result === 'guard_incomplete');
+  assert.deepStrictEqual([row?.gate, row?.why], ['secret-output-redact', 'crash'], 'the timeout record stays');
+  passes(run(b, 'echo one two'), 'the same command is judged again, not a resend');
+  assert.ok(!rows(b).some((x) => x.result === 'resend_blocked'), 'no resend row');
+}));
 
 function chainKilledOnNewGuard(root = ROOT) {
   withBox((b) => {
@@ -148,21 +174,31 @@ test('a script the body calls counts as well', () => withBox((b) => {
 
 function windowEnds(root) {
   withBox((b) => {
-    denied(run(b, 'echo one two', CUT), REASON, 'not finished');
+    const script = path.join(b.work, 'job.sh');
+    fs.writeFileSync(script, `cat ${b.base}/${CONF}/settings.json\n`);
+    judgedDeny(run(b, 'sh job.sh'), 'a judged block remembers the command');
     const [file] = entries(b);
     const early = Date.now() - 100000;
     fs.writeFileSync(file, String(early));
-    denied(run(b, 'echo one two'), RESENT, 'inside the window');
-    denied(run(b, 'echo one two', CUT), REASON, 'not finished again');
+    denied(run(b, 'sh job.sh'), RESENT, 'inside the window');
+    fs.writeFileSync(script, 'echo repaired\n');
+    passes(run(b, 'sh job.sh'), 'repaired: judged, passes');
+    fs.writeFileSync(script, `cat ${b.base}/${CONF}/settings.json\n`);
+    judgedDeny(run(b, 'sh job.sh'), 're-broken: judged again');
     assert.strictEqual(fs.readFileSync(file, 'utf8'), String(early), 'the window starts at the first block');
-    fs.writeFileSync(file, String(Date.now() - 121000));
-    passes(run(b, 'echo one two'), 'after the window');
+    // The re-block above judged the changed script: the key covers the files' identity, so that block is a new
+    // entry and its window is the one that has to end here. Expire every entry; the window and the assertions
+    // stay as they are.
+    for (const n of entries(b)) fs.writeFileSync(n, String(Date.now() - 121000));
+    judgedDeny(run(b, 'sh job.sh'), 'after the window: judged, blocked again');
   }, root);
 }
 test('120 seconds from the first block, not extended by a resend', () => windowEnds(ROOT));
 
 test('only a hash and a time are stored', () => withBox((b) => {
-  run(b, 'echo one two', CUT);
+  const script = path.join(b.work, 'job.sh');
+  fs.writeFileSync(script, `cat ${b.base}/${CONF}/settings.json\n`);
+  judgedDeny(run(b, 'sh job.sh'), 'a judged block');
   const all = entries(b);
   assert.strictEqual(all.length, 1);
   assert.match(path.basename(all[0]), /^[0-9a-f]{64}$/);
@@ -174,15 +210,17 @@ test('a store that cannot be written or read: judged as usual', () => {
   withBox((b) => {
     fs.mkdirSync(path.dirname(b.store), { recursive: true });
     fs.writeFileSync(b.store, 'not a directory');
-    denied(run(b, 'echo one two', CUT), REASON, 'not finished');
-    passes(run(b, 'echo one two'), 'judged');
-    judgedDeny(run(b, `cat ${b.base}/${CONF}/settings.json`), 'still blocked');
-    judgedDeny(run(b, `cat ${b.base}/${CONF}/settings.json`), 'blocked by judging, not as a resend');
+    const script = path.join(b.work, 'job.sh');
+    fs.writeFileSync(script, `cat ${b.base}/${CONF}/settings.json\n`);
+    judgedDeny(run(b, 'sh job.sh'), 'judged deny still works');
+    judgedDeny(run(b, 'sh job.sh'), 'blocked by judging, not as a resend');
   });
   withBox((b) => {
-    denied(run(b, 'echo one two', CUT), REASON, 'not finished');
+    const script = path.join(b.work, 'job.sh');
+    fs.writeFileSync(script, `cat ${b.base}/${CONF}/settings.json\n`);
+    judgedDeny(run(b, 'sh job.sh'), 'first judged block');
     fs.writeFileSync(entries(b)[0], 'garbage');
-    passes(run(b, 'echo one two'), 'an unreadable entry');
+    judgedDeny(run(b, 'sh job.sh'), 'an unreadable entry: judged again');
   });
 });
 
@@ -198,17 +236,16 @@ test('a block names the class of the path, never the path', () => withBox((b) =>
     const row = rows(b).filter((x) => x.gate === GUARD && x.result === 'deny').at(-1);
     assert.ok(want.includes(row?.path_class), `${command}: ${row?.path_class}`);
   }
-  run(b, 'echo one two', CUT);
-  const cut = rows(b).filter((x) => x.result === 'guard_incomplete').at(-1);
-  assert.deepStrictEqual([cut.why, CLASSES.includes(cut.path_class)], ['timeout', true]);
 }));
 
 test('negative controls: broken copies are red on the same checks', () => {
   const lib = 'hooks/_shared/guard-resend.js';
   const cases = [
-    ['const isResend = (key) => fresh(savedAt(key));', 'const isResend = () => false;', resendIsBlocked],
+    ['const isResend = (key) => fresh(savedAt(key));', 'const isResend = () => false;', (root) => remembersWhenNotFinished('cn-cli-outbound-guard', root)],
     ['      parts.push(id(p, target));\n      // Only', '      // Only', repairedScriptPasses],
-    ['    if (isResend(key)) return;\n', '', windowEnds],
+    // remember() runs only after a judged deny, and then the entry is never live (the resend stop answered first):
+    // what the window check can catch is the window's end — an entry past 120 s must stop being fresh.
+    ['const fresh = (at) => { const age = Date.now() - at; return at > 0 && age >= 0 && age < WINDOW_MS; };', 'const fresh = (at) => at > 0;', windowEnds],
     ['age < WINDOW_MS', 'age < WINDOW_MS * 100', windowEnds],
   ];
   for (const [from, to, check] of cases) {
@@ -226,8 +263,8 @@ test('negative controls: broken copies are red on the same checks', () => {
 test('negative controls: only-must-finish remembering is red when one condition is restored to the old guard name', () => {
   const cases = [
     // The member did not finish in the chain: back to the old single-guard condition, a new member no longer remembers.
-    ['hooks/post-tool-chain-lib.js', '      if (mustFinish(stem)) {', "      if (stem === 'claude-home-read-guard') {",
-      (root) => { remembersWhenNotFinished('cn-cli-outbound-guard', root); umbrellaRemembers(root); }],
+    ['hooks/post-tool-chain-lib.js', '      if (mustFinish(stem) && withheld) {', "      if (stem === 'claude-home-read-guard') {",
+      (root) => { remembersWhenNotFinished('cn-cli-outbound-guard', root); umbrellaRemembers('for (;;);', { AUTOPILOT_PTC_TIMEOUT_MS: '1' }, root); }],
     // The chain died: back to the old single-guard condition, the shell only remembers the read guard.
     ['hooks/_shared/gate-registry.js', '    if (INCOMPLETE_DENIES.has(guard) || guard === INCOMPLETE_COVERS) {', "    if (guard === 'claude-home-read-guard') {",
       (root) => chainKilledOnNewGuard(root)],

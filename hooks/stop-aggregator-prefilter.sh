@@ -30,7 +30,6 @@
 #                            main() returns silently on a missing state file).
 #   per-turn-gate            not enabled by env/config and no per-turn-gate/<sid>.gate.json in any
 #                            liveDirCandidates() entry (perTurnGateNeedsSpawn).
-#   fleet-stop               not enabled by env/config (opt-in member, off by default).
 #   PM-seat members          seat env DEFINED and its member part not pm--claude (thisSeat /
 #                            resolveFleetSeat treat a defined env as authoritative) and, for the
 #                            isPmConsole members, no program-mode console.json above the cwd.
@@ -252,12 +251,6 @@ affirm() {
   case $v in 1|true|yes|on) return 0 ;; *) return 1 ;; esac
 }
 
-fs_enabled=0
-if affirm "${AUTOPILOT_HOOK_FLEET_STOP:-}" \
-  || { [ "$cfg_ok" = 1 ] && grep -q '"fleet-stop"' "$cfg" 2>/dev/null; }; then
-  fs_enabled=1
-fi
-
 ptg_enabled=0
 if affirm "${AUTOPILOT_HOOK_PER_TURN_GATE:-}" \
   || { [ "$cfg_ok" = 1 ] && grep -qE '"per-turn-gate"|"per_turn_gate"' "$cfg" 2>/dev/null; }; then
@@ -390,9 +383,6 @@ for stem in $stems; do
       # found no gate file. An unenumerable candidate list (a path with a space, an unknown uid)
       # leaves ptg_checked=0: keep the member (review per-turn-unknown-path).
       [ "$ptg_enabled" = 0 ] && [ "$sid_ok" = 1 ] && [ "$ptg_checked" = 1 ] && drop=1
-      ;;
-    fleet-stop)
-      [ "$fs_enabled" = 0 ] && drop=1
       ;;
     askpm-remind)
       [ "$env_defined" = 1 ] && [ "$is_pm" = 0 ] && [ "$console_program" = 0 ] && drop=1

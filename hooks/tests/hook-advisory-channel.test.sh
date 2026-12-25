@@ -166,7 +166,7 @@ unset DISPATCH_GUARD_CONFIG_OVERRIDE
 # multiplexer concatenates child JSON instead of merging additionalContext
 # RED at 0a57d55e: ha-p1b six opt-in hooks + multiplexer merge/exit-2/allow-drop all fail on unmodified base
 
-# Capture a hook with optional cwd / extra argv (mcp-health pre|failure, git cwd).
+# Capture a hook with optional cwd / extra argv (git cwd).
 capture_node() {
   local cwd="$1"
   local hook="$2"
@@ -259,33 +259,6 @@ assert_eq 0 "$__RUN_EXIT" "test-runner: exit 0"
 assert_contains "$__RUN_STDERR" "Test failure for" "test-runner: stderr still has advisory"
 assert_advisory_stdout "PostToolUse" "test-runner"
 unset AUTOPILOT_HOOK_TEST_RUNNER
-
-# ── 12. mcp-health failure argv (PostToolUseFailure advisory) ─────────
-export AUTOPILOT_HOOK_MCP_HEALTH=1
-mkdir -p "$HOOK_HOME/.claude"
-CAPTURE_STDIN='{"tool_name":"mcp__demo__call","tool_output":"ECONNREFUSED connection failed","hook_event_name":"PostToolUseFailure"}'
-capture_node "$TEST_TMP" mcp-health.js failure
-assert_eq 0 "$__RUN_EXIT" "mcp-health failure: exit 0"
-assert_contains "$__RUN_STDERR" "marked unhealthy" "mcp-health failure: stderr still has advisory"
-assert_advisory_stdout "PostToolUseFailure" "mcp-health failure"
-
-# ── 13. mcp-health pre argv (exit-2 path: stderr only, empty stdout) ─
-# pre's deny write exits 2. Exit-2 paths must not emit additionalContext JSON.
-HOME="$HOOK_HOME" node -e '
-const fs = require("fs");
-const path = require("path");
-const p = path.join(process.env.HOME, ".claude", "mcp-health-cache.json");
-fs.mkdirSync(path.dirname(p), { recursive: true });
-fs.writeFileSync(p, JSON.stringify({
-  demo: { healthy: false, failures: 2, nextRetry: Date.now() + 60000, lastError: "ECONNREFUSED" }
-}, null, 2));
-'
-CAPTURE_STDIN='{"tool_name":"mcp__demo__call","hook_event_name":"PreToolUse"}'
-capture_node "$TEST_TMP" mcp-health.js pre
-assert_eq 2 "$__RUN_EXIT" "mcp-health pre: exit 2 (deny path unchanged)"
-assert_contains "$__RUN_STDERR" "is unhealthy" "mcp-health pre: stderr still has advisory"
-assert_eq "" "$__RUN_STDOUT" "mcp-health pre: exit-2 stdout empty"
-unset AUTOPILOT_HOOK_MCP_HEALTH
 
 # ── 14. multiplexer: two advising children merge ──────────────────────
 MUX_ROOT="$TEST_TMP/mux-plugin"

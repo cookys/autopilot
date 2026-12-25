@@ -17,7 +17,12 @@ NEEDLES="$REPO_ROOT/hooks/stop-aggregator-needles.txt"
 RULES="$REPO_ROOT/hooks/lib/owner-question-rules.js"
 export TMPDIR="$TEST_TMP"
 export HOME="$TEST_TMP/home"
-mkdir -p "$HOME"
+# The real-node cases inherit this process's env into the members: without a pinned state dir,
+# native-msg-record's outbox falls back to the inherited XDG_STATE_HOME (a host-wide writable
+# dir in exam sandboxes), where the first run's `id:m1` row dedupes the would-block message away
+# on every later run. Pin it like stop-aggregator.test.js does (envFor -> SB/xdg).
+export AUTOPILOT_STATE_DIR="$TEST_TMP/state"
+mkdir -p "$HOME" "$AUTOPILOT_STATE_DIR"
 
 # A stub node that records its argv and exits with the aggregator's all-pass shape (0, no output):
 # every "did the filter start node / with which members" question is answered by the stub, so the
@@ -31,8 +36,8 @@ printf '%s\n' "\$*" >>"$NODE_CALLS"
 EOF
 chmod +x "$STUBBIN/node"
 
-STEMS=(native-msg-record redo-on-reject owner-question-guard fleet-stop askpm-remind context-land-gate per-turn-gate pm-p0-stop-gate pm-backlog-stop-gate)
-FULL_ARGS="native-msg-record redo-on-reject owner-question-guard fleet-stop askpm-remind context-land-gate per-turn-gate pm-p0-stop-gate pm-backlog-stop-gate"
+STEMS=(native-msg-record redo-on-reject owner-question-guard askpm-remind context-land-gate per-turn-gate pm-p0-stop-gate pm-backlog-stop-gate)
+FULL_ARGS="native-msg-record redo-on-reject owner-question-guard askpm-remind context-land-gate per-turn-gate pm-p0-stop-gate pm-backlog-stop-gate"
 
 SID=bench-stop-agg
 XDG="$TEST_TMP/xdg"
@@ -235,8 +240,9 @@ done
 ok "needle drift tripwire walked the rule constants"
 
 # --- 10. removed names from hooks.json 23ce19828 are kept for node, and a live member still blocks
-# pm-intake-b, inbox-drain-gate, pm-own-fault-gate are no longer members. The filter does not know
-# the member table; it forwards them. stop-aggregator then skips only those and still blocks.
+# pm-intake-b, inbox-drain-gate, pm-own-fault-gate are no longer members, and fleet-stop went away with
+# 01MAKR2MQWD241R4T6S3KGD50Q. The filter does not know the member table; it forwards them.
+# stop-aggregator then skips only the removed names and still blocks.
 OLD_STOP="native-msg-record operator-quote-source-guard redo-on-reject owner-question-guard fleet-stop pm-intake-b askpm-remind context-land-gate inbox-drain-gate per-turn-gate pm-p0-stop-gate pm-own-fault-gate pm-backlog-stop-gate"
 old_pm="$TEST_TMP/old-pm"
 mkdir -p "$old_pm/.git" "$old_pm/.claude"

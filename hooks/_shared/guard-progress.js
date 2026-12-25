@@ -8,10 +8,14 @@
  * may fail open reports { settled: true } once the part that must finish is judged. Inside the chain the report goes to
  * a function the chain put on globalThis; a guard started as its own process writes one JSON line to the descriptor
  * named by `--progress-fd=<n>`. Without either, nothing happens.
+ *
+ * claude-home-read-guard is deliberately NOT here (PM 01MAMMZCG48GFQ4N274SKRSXD9): when it times out or crashes the
+ * call is allowed and the chain leaves one timeout record for it (the ordinary non-must-finish row); it is not
+ * remembered for the 120 s resend check. A block IT judged still stands.
  */
 const fs = require('fs');
 
-const INCOMPLETE_DENIES = new Set(['cn-cli-outbound-guard', 'depth0-delegate-gate', 'claude-home-read-guard']);
+const INCOMPLETE_DENIES = new Set(['cn-cli-outbound-guard', 'depth0-delegate-gate']);
 const INCOMPLETE_COVERS = 'secret-output-redact';
 const INCOMPLETE_REASON = '檢查逾時，請把命令拆短或寫明確路徑再跑';
 const REPORTER = Symbol.for('autopilot.guard-progress');

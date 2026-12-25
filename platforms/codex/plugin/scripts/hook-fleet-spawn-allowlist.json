@@ -60,11 +60,6 @@
     "reason": "Pre Task|Agent: resolveFleetSeat (cached whoami) + approvals/whoami task reads (breaker); Role: executor may query approvals and whoami, at most two connections per tool call, within the two-connection budget"
   },
   {
-    "file": "fleet-stop.js",
-    "sites": 1,
-    "reason": "Stop aggregator member: `fleet hook stop` pass-through, 1s cap (the hook's own job)"
-  },
-  {
     "file": "lane-rule-landing-guard.js",
     "sites": 1,
     "reason": "PreToolUse Write|Edit on memory files only, needs lane map env: one `task show` per id (read, uncached)"

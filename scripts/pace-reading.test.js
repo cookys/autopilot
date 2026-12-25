@@ -187,15 +187,19 @@ test('isBehindPaceRow: fresh WARN_behind is behind only when slack is at least 2
   assert.equal(isBehindPaceRow({ ...warn, stale: true }), false);
 });
 
-test('rowRemaining: 100 - used_pct, or waste_pct_if_unused on ALERT_behind rows', () => {
+test('rowRemaining: 100 - used_pct on a fresh row', () => {
   assert.equal(rowRemaining(FRESH_ROW), 74);
   assert.equal(rowRemaining({ ...FRESH_ROW, used_pct: 0 }), 100);
-  // used_pct unknown: only an ALERT_behind row may fall back to waste_pct_if_unused.
+  assert.equal(rowRemaining({ ...FRESH_ROW, used_pct: 99 }), 1);
+});
+
+test('rowRemaining: no numeric used_pct is null — waste_pct_if_unused is never a substitute', () => {
+  // BL-0543: a row without a numeric used_pct has no known remaining, even on
+  // ALERT_behind rows that carry waste_pct_if_unused.
   const alertRow = { pool: 'grok-cli', stale: false, used_pct: null, waste_pct_if_unused: 12, status: 'ALERT_behind' };
-  assert.equal(rowRemaining(alertRow, 'ALERT_behind'), 12);
-  assert.equal(rowRemaining(alertRow, 'behind_early'), null);
-  assert.equal(rowRemaining({ ...alertRow, status: 'ok' }, 'ok'), null);
-  assert.equal(rowRemaining({ ...alertRow, stale: true }, 'ALERT_behind'), null);
-  // Non-finite waste falls back to null, never NaN.
-  assert.equal(rowRemaining({ ...alertRow, waste_pct_if_unused: Number.NaN }, 'ALERT_behind'), null);
+  assert.equal(rowRemaining(alertRow), null);
+  assert.equal(rowRemaining({ ...alertRow, used_pct: '12' }), null); // string is not a reading
+  assert.equal(rowRemaining({ ...alertRow, used_pct: undefined }), null);
+  assert.equal(rowRemaining({ ...alertRow, used_pct: Number.NaN }), null);
+  assert.equal(rowRemaining({ ...alertRow, stale: true }), null); // not fresh → unknown
 });

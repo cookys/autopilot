@@ -1973,6 +1973,7 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Effort**: M
 - **Source**: PM 單 01M8PT994S（noncq-empty 通知 01M8PT70VW）
 - **Pointer**: none
+- **Context**: 根因：不看讀數時間，缺值拿 waste 頂替。已改（2026-12-25）。實際是哪台的檔待查；自動挑列腳本仍待做。
 
 ### model×role 重派報告（mechanical-reroute-report）七日帳結論
 - **Id**: BL-0544

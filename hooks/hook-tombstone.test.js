@@ -23,6 +23,10 @@ const TOMBSTONES = [
   'close-dangling-guard',
   'bash-test-timeout-guard',
   'residue-auto-reap',
+  'mcp-health',
+  'config-protection',
+  'fleet-stop',
+  'fleet-send-work-order-guard',
 ];
 const extra = fs.readFileSync(path.join(__dirname, 'tests', 'pm-seat-gate-tombstones.txt'), 'utf8')
   .split('\n').map((l) => l.trim()).filter(Boolean);
@@ -46,6 +50,37 @@ test('tombstones stay off hooks.json and exit 0 with empty stdout/stderr', () =>
     assert.equal(r.status, 0, `${stem} rc`);
     assert.equal(r.stdout, '', `${stem} stdout`);
     assert.equal(r.stderr, '', `${stem} stderr`);
+  }
+});
+
+test('old registration on new files: the wrapper drops the removed name and the other member still runs', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hook-tombstone-old-reg-'));
+  try {
+    // A PM program console with the retired opt-in on: the removed guard denied a dispatch without Size here.
+    fs.mkdirSync(path.join(dir, '.git'));
+    fs.writeFileSync(path.join(dir, '.git', 'HEAD'), 'ref: refs/heads/develop\n');
+    fs.mkdirSync(path.join(dir, '.claude'));
+    fs.writeFileSync(path.join(dir, '.claude', 'console.json'),
+      JSON.stringify({ schema: 'autopilot.console/1', mode: 'program' }));
+    const env = {
+      ...process.env, HOME: dir, CLAUDE_PLUGIN_ROOT: ROOT, AUTOPILOT_GUARD_STATS: 'off', AUTOPILOT_HOOK_LOG: 'off',
+      AUTOPILOT_HOOK_PM_DISPATCH_PLAN_GUARD: '1',
+    };
+    const input = JSON.stringify({
+      session_id: 'old-seat', hook_event_name: 'PreToolUse', tool_name: 'mcp__fleet__dispatch', cwd: dir,
+      tool_input: { to: 'a/b/c', task: '操作員說：今天就做' },
+    });
+    const old = spawnSync('sh', [path.join(ROOT, 'hooks', 'fleet-hook-run.sh'), 'fleet-send-work-order-guard'],
+      { input, env, encoding: 'utf8' });
+    assert.equal(old.status, 0, old.stderr);
+    assert.equal(old.stdout, '');
+    assert.equal(old.stderr, '');
+    const kept = spawnSync(process.execPath, [path.join(ROOT, 'hooks', 'operator-quote-source-guard.js')],
+      { input, env, encoding: 'utf8' });
+    assert.equal(kept.status, 0, kept.stderr);
+    assert.match(kept.stdout, /additionalContext/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 

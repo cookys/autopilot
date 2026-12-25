@@ -80,7 +80,7 @@ function readJson(rel) {
 }
 
 // basename of a hook command → script stem (no extension), e.g.
-// "node ${CLAUDE_PLUGIN_ROOT}/hooks/mcp-health.js pre" → "mcp-health"
+// "node ${CLAUDE_PLUGIN_ROOT}/hooks/branch-protection.js" → "branch-protection"
 const HOOK_CMD_RE = new RegExp(`${HOOKS_DIR_REL.replace(/[.*+?^${}()|[\]\\\/]/g, '\\$&')}/([A-Za-z0-9_-]+)\\.(js|sh)`);
 function stemFromCommand(cmd) {
   const m = unwrapHookCommand(cmd).match(HOOK_CMD_RE);
@@ -94,14 +94,13 @@ const MULTIPLEXER_EVENT_TABLE = {
   UserPromptSubmit: ['scheduled-wakeup-guard', 'lane-misroute-guard'],
   PreToolUse: [
     'branch-protection', 'exec-boundary', 'commit-secret-scan', 'large-file-warner',
-    'config-protection', 'mcp-health', 'dispatch-model-guard', 'orchestrator-edit-gate',
+    'dispatch-model-guard', 'orchestrator-edit-gate',
     'run-approval-gate', 'scheduled-wakeup-guard',
   ],
   PostToolUse: [
     'context-budget', 'accumulator', 'test-runner', 'design-quality', 'plan-gap-hint',
     'work-order-adopt', 'reload-watch', 'run-approval-gate',
   ],
-  PostToolUseFailure: ['mcp-health'],
   Stop: [
     'cost-tracker', 'session-summary', 'check-console', 'batch-format', 'askpm-log',
   ],

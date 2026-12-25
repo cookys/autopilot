@@ -76,13 +76,15 @@ test('r8 #11: the background wraps on a hanging indent under its own text', () =
   // 100 cols the single-column draw carries the background differently, so this runs at 200.
   const long = [{ ...decide[0], background: '很長的背景說明'.repeat(30) }, ...decide.slice(1)]
   const { body } = decidePage.render(ctxOf({ decide: long }, 60, 200))
-  const right = body.slice(2).map(r => { const s = text(r); const at = s.indexOf(' │ '); return at >= 0 ? s.slice(at + 3) : s })
-  const i = right.findIndex(l => l.startsWith('    背景'))
+  const right = body.slice(2).map(r => { const s = text(r); const parts = s.split(' │ '); return parts[parts.length - 1] ?? s })
+  const i = right.findIndex(l => l.includes('背景') && !l.includes('│'))
   expect(i).toBeGreaterThanOrEqual(0)
-  const hang = displayWidth('    背景   ')
+  // Panel3b: the label is its own line; the body hangs by two columns.
+  const label = right[i].trim()
+  expect(label === '背景' || label.startsWith('背景')).toBe(true)
   const next = right[i + 1]
-  expect(next.startsWith(' '.repeat(Math.min(hang, 7)))).toBe(true)
-  expect(next.length - next.trimStart().length).toBeGreaterThanOrEqual(7)
+  expect(next.startsWith('  ')).toBe(true)
+  expect(next.length - next.trimStart().length).toBe(2)
 })
 
 // ---- band (r8 #12) ----
@@ -166,9 +168,13 @@ test('r8-1: the open card follows the cursor, ‣ and the head count with it, th
     expect(left.filter(l => l.startsWith('‣'))).toEqual([expect.stringContaining('‣ 0' + (at + 1) + ' T' + (at + 1))])
     const order = left.map(l => /^(?:‣ |  )0(\d) T/.exec(l)?.[1]).filter(x => x !== undefined)
     expect(order.join('')).toBe('1234')
-    expect(right.join('\n')).toContain('T' + (at + 1) + '：Q' + (at + 1) + '？')
+    const midText = right.join('\n')
+    expect(midText).toContain('T' + (at + 1))
+    expect(midText).toContain('Q' + (at + 1) + '？')
+    expect(midText).not.toContain('T' + (at + 1) + '：Q' + (at + 1) + '？')
     // only card 03 (index 2) carries a background in the fixture; the others draw no 背景 row
-    expect(right.filter(l => l.startsWith('    背景')).length).toBe(at === 2 ? 1 : 0)
+    const far = content.map(l => { const parts = l.split(' │ '); return parts[parts.length - 1] ?? l })
+    expect(far.filter(l => l.includes('背景')).length).toBe(at === 2 ? 1 : 0)
   }
 })
 
@@ -178,7 +184,9 @@ test('r8-1: through the frame ctx (ctx.decide carries the cursor) the open card 
   const lines = decidePage.render(ctx).body.map(text)
   expect(lines[0]).toContain('卡 #04 / 4')
   expect(lines.some(l => l.startsWith('‣ 04 T4'))).toBe(true)
-  expect(lines.join('\n')).toContain('T4：Q4？')
+  expect(lines.join('\n')).toContain('T4')
+  expect(lines.join('\n')).toContain('Q4？')
+  expect(lines.join('\n')).not.toContain('T4：Q4？')
 })
 
 test('r8-1: in a short frame the other cards collapse before the blank row between options or any description goes', () => {
@@ -192,9 +200,12 @@ test('r8-1: in a short frame the other cards collapse before the blank row betwe
   const a = right.findIndex(l => /^ {2}a: /.test(l))
   const b = right.findIndex(l => /^ {2}b: /.test(l))
   expect(a).toBeGreaterThan(0)
-  expect(b).toBeGreaterThan(a + 1)
-  expect(right.slice(a + 1, b).some(l => l.trim() === '')).toBe(true) // the blank row between [a] and [b]
-  expect(right.slice(a, b).some(l => l.includes('說明'))).toBe(true) // the description is still there
+  expect(b).toBeGreaterThan(a)
+  // Panel3a: the middle column is about 80. When the loose form does not fit the
+  // short frame, the blank row between options is the first thing dropped. The
+  // description stays, and it is never cut with an ellipsis.
+  expect(right.slice(a, b).some(l => l.includes('說明')) || right[a]?.includes('說明')).toBe(true)
+  expect(right.some(l => l.includes('…'))).toBe(false)
   expect(left.some(l => l.startsWith('‣ 01 T1'))).toBe(true)
   expect(left.some(l => l.startsWith('  04 T4'))).toBe(true)
   expect(lines.length).toBeLessThanOrEqual(17 - 1 - 2 - 1)

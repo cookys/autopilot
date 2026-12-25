@@ -34,6 +34,7 @@ const path = require('path');
 const vm = require('vm');
 const { parsePureContext } = require('./_shared/hook-output.js');
 const optIn = require('./_shared/opt-in.js');
+const seatCap = require('./_shared/seat-cap.js');
 const { INCOMPLETE_DENIES, INCOMPLETE_COVERS, REPORTER, denyText } = require('./_shared/guard-progress.js');
 
 // Design A members, in hooks/hooks.json registration order (the five `.*` PostToolUse observers that
@@ -574,12 +575,14 @@ const mustFinish = (stem) => INCOMPLETE_DENIES.has(stem) || stem === INCOMPLETE_
 //   =hold <guard> <class>   not judged yet      =deny <guard> <class>   judged: block (or output rewritten)
 //   =free                   all judged, none blocks
 function guardTracker(stems, note, stdin) {
-  const state = new Map(stems.filter(mustFinish).map((s) => [s, { at: 'hold', path_class: 'not_parsed' }]));
+  // Every member's judged class is tracked, so a block row names the class of the path and never the path itself.
+  // Only the members that must finish drive the `=` verdict lines and the unfinished replacement.
+  const state = new Map(stems.map((s) => [s, { must: mustFinish(s), at: mustFinish(s) ? 'hold' : 'free', path_class: 'not_parsed', settled: false }]));
   let last = '';
   const publish = () => {
     let line = '=free';
     for (const at of ['deny', 'hold']) {
-      const found = [...state].find(([, v]) => v.at === at);
+      const found = [...state].find(([, v]) => v.must && v.at === at);
       if (found) { line = `=${at} ${found[0]} ${found[1].path_class}`; break; }
     }
     if (line !== last) note(last = line);
@@ -595,13 +598,34 @@ function guardTracker(stems, note, stdin) {
       publish();
     },
     // The member's result as the chain uses it: a guard that did not finish blocks the call.
+    // In observe mode (foundation seat, one of the two seat-cap guards) it must not block: the
+    // row with rule `incomplete` is written once, by the runParallel results loop.
     settle(stem, r) {
       const v = state.get(stem);
-      if (!v) return r;
+      if (!v) {
+        // Not a must-finish guard (e.g. decision-recall-guard): the result passes through as is.
+        // In observe mode one that died anyway still leaves the flag below for the results loop;
+        // these members have no settled report, so there is no "already judged" exception.
+        if (seatCap.observeIncomplete(stem) && (r.timedOut || (r.code !== 0 && r.code !== 2))) {
+          return { ...r, observedIncomplete: true };
+        }
+        return r;
+      }
       let result = r;
-      if ((r.timedOut || (r.code !== 0 && r.code !== 2)) && !v.settled) {
-        const out = stem === INCOMPLETE_COVERS ? coverText(stdin) : denyText();
-        result = { ...r, code: 0, out: Buffer.from(out), incomplete: { why: r.timedOut ? 'timeout' : 'crash', path_class: v.path_class } };
+      const unfinished = r.timedOut || (r.code !== 0 && r.code !== 2);
+      if (!v.must && unfinished && seatCap.observeIncomplete(stem)) {
+        // Tracked but not must-finish: the result passes through, as above; only the record flag is added.
+        result = { ...r, observedIncomplete: true };
+      } else if (v.must && unfinished && !v.settled) {
+        const observe = seatCap.observeIncomplete(stem);
+        const out = observe ? '' : (stem === INCOMPLETE_COVERS ? coverText(stdin) : denyText());
+        result = {
+          ...r,
+          code: 0,
+          out: Buffer.from(out),
+          incomplete: observe ? undefined : { why: r.timedOut ? 'timeout' : 'crash', path_class: v.path_class },
+          observedIncomplete: observe || undefined,
+        };
       }
       v.at = result.code === 2 || /"permissionDecision"\s*:\s*"deny"|"updatedToolOutput"/.test(result.out.toString()) ? 'deny' : 'free';
       if (v.at === 'deny' && !result.incomplete && v.path_class !== 'not_parsed') result = { ...result, extra: { path_class: v.path_class } };
@@ -652,7 +676,9 @@ function runExecutor(units, stdin, dir, results, note, guards) {
       const script = path.join(dir, `${unit.stem}.js`);
       const argv = process.argv;
       let memberResult;
-      if (INCOMPLETE_DENIES.has(unit.stem)) globalThis[REPORTER] = (seen) => guards.report(unit.stem, seen);
+      // Every member may report: a block row names the class of the path (guard-progress.js), whatever the
+      // member's unfinished handling is. Only must-finish members drive the verdict lines.
+      globalThis[REPORTER] = (seen) => guards.report(unit.stem, seen);
       try {
         if (CHAIN_MEMBERS.includes(unit.stem)) {
           memberResult = capture(() => require(script).runHook(stdin), { capMs: unit.timeoutMs });
@@ -762,10 +788,11 @@ async function runParallel({ stdin, members, event = 'PostToolUse', note = () =>
   const dir = process.env.AUTOPILOT_PTC_DIR || __dirname;
   let toolName = '';
   let bashCommand;
+  let parsedInput = null;
   try {
-    const payload = JSON.parse(stdin);
-    toolName = payload.tool_name || '';
-    if (event === 'PreToolUse' && payload.tool_input) bashCommand = payload.tool_input.command;
+    parsedInput = JSON.parse(stdin);
+    toolName = parsedInput.tool_name || '';
+    if (event === 'PreToolUse' && parsedInput.tool_input) bashCommand = parsedInput.tool_input.command;
   } catch { /* unreadable payload: only the '.*' members run */ }
   // The tool itself may have written to a task (accept, cancel, comment ...): a cached `task show` for any id in its
   // input predates that write, so drop it before any member reads (C2).
@@ -818,7 +845,7 @@ async function runParallel({ stdin, members, event = 'PostToolUse', note = () =>
     if (unit.stem === 'opt-in-multiplexer' || process.env.AUTOPILOT_HOOK_CHAIN === '0') {
       const start = Date.now();
       const child = runMultiplexer(unit, stdin, dir, timeoutMs, immediate,
-        INCOMPLETE_DENIES.has(unit.stem) ? (seen) => guards.report(unit.stem, seen) : null);
+        (seen) => guards.report(unit.stem, seen));
       arms.push(child.arm);
       pending.push(child.done.then((result) => {
         results[index] = guards.settle(unit.stem, { ...result, ms: Date.now() - start });
@@ -836,13 +863,23 @@ async function runParallel({ stdin, members, event = 'PostToolUse', note = () =>
   for (const arm of arms) arm();
   await Promise.all(pending);
   note('merge');
-  for (const { stem, code, out, ms, timedOut, incomplete, extra } of results) {
+  for (const { stem, code, out, ms, timedOut, incomplete, extra, observedIncomplete } of results) {
+    // An observe guard that did not finish (timeout, crash) is recorded, never blocking: settle()
+    // left observedIncomplete on the result (the conversion there already dropped the deny, so
+    // the code below no longer shows the accident). A killed chain process keeps the shell's own
+    // =hold verdict — no exception is made for it here.
+    if (observedIncomplete) {
+      seatCap.recordObserve({ hook: stem, rule: 'incomplete', would: 'deny', sub: !!(parsedInput && typeof parsedInput.agent_id === 'string' && parsedInput.agent_id) });
+    }
     if (incomplete) {
       recordGate(stem, 'guard_incomplete', ms, stdin, undefined, incomplete);
       // The guard was stopped before it could remember the command itself. Bounded: it reads the files the command names.
       // A guard that did not finish blocks the call (mustFinish), so every one of them remembers the command: the
-      // unchanged resend is stopped by the same check, within the same window.
-      if (mustFinish(stem)) {
+      // unchanged resend is stopped by the same check, within the same window. The mask is the exception: it only
+      // withholds the output when it produced a replacement (masking on and something to mask); remembering the
+      // command otherwise would stop an unchanged rerun as a resend although nothing was withheld from it.
+      const withheld = stem !== INCOMPLETE_COVERS || /"updatedToolOutput"/.test(out.toString('utf8'));
+      if (mustFinish(stem) && withheld) {
         capture(() => require('./claude-home-read-guard.js').rememberBlocked(JSON.parse(stdin)), { capMs: 1000 });
       }
     } else if (lookup(stem) === 'run') recordGate(stem, gateResult(code, out), ms, stdin, undefined, { ...extra, ...(timedOut ? { why: 'timeout' } : {}) });

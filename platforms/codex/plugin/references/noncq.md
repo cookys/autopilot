@@ -80,15 +80,24 @@ Pace file schema `capacity.pace/1` with `rows[]`. A pool qualifies only when:
    (an unmapped name is not a verdict — it is not "no quota")
 3. `stale === false` (missing, null, or true is unknown: that row does not
    qualify and does not cancel another row for the same engine that shows
-   headroom). A missing `used_pct` / `waste_pct_if_unused` is the same kind of
-   unknown, never the number 0
-4. `hours_to_reset` is a finite number `< 24` (a missing value is unknown, not 0)
-5. the row shows remaining quota: `used_pct < 100`, or `status === 'ALERT_behind'`
-   with a numeric `waste_pct_if_unused > 0`. `used_pct >= 100` is exhausted: it
-   does not qualify and does not clear a sibling row that still has headroom
+   headroom). A missing `used_pct` is the same kind of unknown, never the
+   number 0
+4. `hours_to_reset` is a finite number `< 24` (a missing value is unknown, not
+   0) and not negative — a negative value means the reset already came around
+5. the row shows remaining quota computed from a numeric `used_pct < 100`
+   (`100 - used_pct`). `waste_pct_if_unused` is never a substitute: a row
+   without a numeric `used_pct` has no known remaining and does not qualify.
+   `used_pct >= 100` is exhausted: it does not qualify and does not clear a
+   sibling row that still has headroom
 6. `status` is `ALERT_behind` or `ok`. `ok` is a pool in use that still has
    quota. `behind_early`, `no_source`, `unknown`, `window_unknown`, and
    `reset_passed` do not qualify
+7. the reading is current in time: a `reset_at` that has already passed is
+   void (the window rolled over); a `hours_to_reset` under 0 is skipped with
+   it; a `seen_at` older than 24 h is an old reading (a row without
+   `seen_at` keeps the `stale === false` rule); a file whose `generated_at`
+   is over 1 h old is a stale snapshot and none of its rows qualify (no
+   `generated_at` → judged per row as before)
 
 Rows that share an engine key (aliases) merge. A pool whose map entry has
 `model: null` is skipped with a stderr note (not verified — do not guess a
@@ -146,12 +155,14 @@ For a qualifying engine with no eligible queued item and nothing in flight,
 send once:
 
 ```
-[noncq-empty] <engine> waste_pct_if_unused=<n>
+[noncq-empty] <engine> waste_pct_if_unused=<n> pool=<pool name>
 lane backlog items tagged `noncq-ok`
 ```
 
-The second line is fixed text naming the suggested source. Drain does not
-scan other repos. Recipient is `AUTOPILOT_NONCQ_REPORT_TO` (fallback
+The number comes from one pace row; `pool=<pool name>` names that row, so an
+alias row (e.g. `grok-cli(alias 2)`) is never reported under the main pool's
+name only. The second line is fixed text naming the suggested source. Drain
+does not scan other repos. Recipient is `AUTOPILOT_NONCQ_REPORT_TO` (fallback
 `AUTOPILOT_PM_ADDRESS`), at most once per engine per 6 h (stamp file
 `empty-stamps.json` in the queue root). No recipient → one stderr line only
 (still stamped so the cooldown holds).

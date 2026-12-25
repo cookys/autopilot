@@ -5,7 +5,7 @@
 import { test, expect } from 'claude-code/testing'
 import { decidePage, decideReduce, NO_NAV } from './decide'
 import { frameHintText, frameHintShort, frameHintMin } from './frame'
-import { decideListMode, decideTwoColumn, decideTwoColumnWidths, DECIDE_SINGLE_MAX_COLS, DECIDE_THREE_MIN_COLS, DECIDE_TWO_LEFT_MAX_W, DECIDE_TWO_MIN_ROWS, DECIDE_TWO_RIGHT_W } from './layout'
+import { decideListMode, decideTwoColumn, decideTwoColumnWidths, DECIDE_SINGLE_MAX_COLS, DECIDE_THREE_LEFT_MAX, DECIDE_THREE_MIN_COLS, DECIDE_TWO_LEFT_MAX_W, DECIDE_TWO_MIN_ROWS, DECIDE_TWO_RIGHT_W } from './layout'
 import { routeKey } from './keys'
 import { makeT } from '../i18n'
 import { newScroll } from '../scrollmath'
@@ -47,17 +47,19 @@ test('panewidth1223: >=160 is two columns, left sized to the widest row, right c
   const lines = body.map(text)
   expect(lines.some(l => l.includes('│')), 'two-column grid drawn').toBe(true)
   const leftW = sepAt(body) - 1
-  expect(leftW).toBeGreaterThanOrEqual(34)
-  expect(leftW).toBeLessThanOrEqual(DECIDE_TWO_LEFT_MAX_W)
-  // widest row: '‣ 03 Gamma long title' + two spaces + ' ○' = 22 cells, so the floor of 34 wins
-  expect(leftW).toBe(34)
+  expect(leftW).toBeGreaterThanOrEqual(30)
+  expect(leftW).toBeLessThanOrEqual(DECIDE_THREE_LEFT_MAX)
+  // widest row: '‣ 03 Gamma long title' + two spaces + ' ○' = 22 cells, so the floor of 30 wins
+  expect(leftW).toBe(30)
   const grid = lines.filter(l => l.includes('│'))
   for (const l of grid) expect(displayWidth(l.slice(0, l.indexOf('│')))).toBe(leftW + 1)
   for (const l of grid) expect(displayWidth(l), l).toBeLessThanOrEqual(200)
   // right column text never passes 90 cells: the rule row stops at
   // leftW + 1 + sep + 90 + 1 once the blank pad to the box width is stripped
   const ruleRow = lines.find(l => l.startsWith('─') && l.includes('│'))!
-  expect(displayWidth(ruleRow.replace(/\s+$/, '')), 'rule row stops at the columns drawn').toBe(leftW + 3 + 90)
+  // Panel3a: the frame uses the available width. Two separators, middle about 80, right the rest (at most 90).
+  expect((ruleRow.match(/│/g) ?? []).length, 'three columns').toBe(2)
+  expect(displayWidth(ruleRow.replace(/\s+$/, '')), 'rule row uses the available width').toBe(200)
   expect(lines.some(l => l.includes('Gamma long title')), 'cursor card detail on the right').toBe(true)
   expect(lines.some(l => l.includes('Alpha card')), 'list on the left').toBe(true)
 })
@@ -85,16 +87,30 @@ test('panewidth1223: list widths 200/160/159/120/80 with 6 and 20 cards never ex
   }
 })
 
-test('panewidth1223: a long title caps the left column at 70 and truncates with …', () => {
-  const cards = [mkLong(1), mk(2, 'Short'), mk(3, 'Also short')]
-  const { body } = decidePage.render(ctxOf({ cols: 200, cards }))
-  const leftW = sepAt(body) - 1
-  expect(leftW).toBe(DECIDE_TWO_LEFT_MAX_W)
-  const row = body.map(text).find(l => l.startsWith('‣ 01'))!
-  expect(row).toContain('…')
-  // the marker follows the truncated title, not the column edge
-  expect(row.slice(row.indexOf('…') + 1)).toContain('○')
-  expect(displayWidth(row.slice(0, row.indexOf('│')))).toBe(leftW + 1)
+test('panewidth1223: a long title caps the left column at 45 and truncates with …', () => {
+  // Panel3c: a title wraps, three lines at most. The ellipsis is only the third
+  // line when the title still does not fit. The left column stays at most 45.
+  const fits = [mkLong(1), mk(2, 'Short'), mk(3, 'Also short')]
+  const fitBody = decidePage.render(ctxOf({ cols: 200, cards: fits })).body
+  const leftW = sepAt(fitBody) - 1
+  expect(leftW).toBeLessThanOrEqual(DECIDE_THREE_LEFT_MAX)
+  expect(leftW).toBe(DECIDE_THREE_LEFT_MAX)
+  const fitLines = fitBody.map(text)
+  const fitLeft = fitLines.filter(l => l.includes('│')).map(l => l.slice(0, l.indexOf('│')))
+  const titleRows = fitLeft.filter(l => l.includes('T'))
+  expect(titleRows.length).toBeGreaterThan(1)
+  expect(titleRows.length).toBeLessThanOrEqual(3)
+  expect(titleRows.some(l => l.includes('…'))).toBe(false)
+  for (const l of fitLines.filter(l => l.includes('│'))) expect(displayWidth(l.slice(0, l.indexOf('│')))).toBe(leftW + 1)
+  const question = 'W'.repeat(180)
+  const over = [{ ...mk(1, question.slice(0, 20) + '…'), question }, mk(2, 'Short'), mk(3, 'Also short')]
+  const overBody = decidePage.render(ctxOf({ cols: 200, cards: over })).body
+  expect(sepAt(overBody) - 1).toBeLessThanOrEqual(DECIDE_THREE_LEFT_MAX)
+  const overLeft = overBody.map(text).filter(l => l.includes('│')).map(l => l.slice(0, l.indexOf('│'))).filter(l => l.includes('W') || l.includes('…'))
+  expect(overLeft.length).toBe(3)
+  expect(overLeft[0]).not.toContain('…')
+  expect(overLeft[1]).not.toContain('…')
+  expect(overLeft[2]).toContain('…')
 })
 
 test('panewidth1223: markers sit two cells after the title, never padded to the edge', () => {

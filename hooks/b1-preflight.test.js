@@ -44,52 +44,6 @@ function denyReason(stdout) {
 
 const TASK26 = '01M8NBBPZ1E5H01C4AD0X41TD6';
 
-test('fleet-send-work-order-guard lists every problem once', () => {
-  const script = path.join(ROOT, 'hooks/fleet-send-work-order-guard.js');
-  const env = cleanEnv({
-    AUTOPILOT_HOOK_PM_DISPATCH_PLAN_GUARD: '1',
-    FLEET_ADDRESS: 'x/y/pm--claude',
-  });
-  const many = runNode(script, JSON.stringify({
-    tool_name: 'mcp__fleet__dispatch',
-    tool_input: {
-      size: 'nope',
-      task: 'Role: implementer\nSize: M\n請讀 ~/.claude/settings.json',
-    },
-  }), env);
-  assert.equal(many.status, 0);
-  const reason = denyReason(many.stdout);
-  assert.match(reason, /個問題一次列齊/);
-  assert.match(reason, /Size/);
-  assert.match(reason, /Plan/);
-  assert.match(reason, /~\/\.claude/);
-
-  const sizeOnly = runNode(script, JSON.stringify({
-    tool_name: 'mcp__fleet__dispatch',
-    tool_input: { task: 'Role: implementer\n做這件事' },
-  }), env);
-  assert.equal(sizeOnly.status, 0);
-  const sizeReason = denyReason(sizeOnly.stdout);
-  assert.doesNotMatch(sizeReason, /個問題一次列齊/);
-  assert.match(sizeReason, /Size/);
-
-  const pathOnly = runNode(script, JSON.stringify({
-    tool_name: 'mcp__fleet__dispatch',
-    tool_input: { size: 'S', task: 'Role: implementer\nSize: S\n請讀 ~/.claude/settings.json' },
-  }), env);
-  assert.equal(pathOnly.status, 0);
-  const pathReason = denyReason(pathOnly.stdout);
-  assert.doesNotMatch(pathReason, /個問題一次列齊/);
-  assert.match(pathReason, /~\/\.claude/);
-
-  const ok = runNode(script, JSON.stringify({
-    tool_name: 'mcp__fleet__dispatch',
-    tool_input: { size: 'S', task: 'Role: implementer\nSize: S\n說明現況' },
-  }), env);
-  assert.equal(ok.status, 0);
-  assert.doesNotMatch(ok.stdout, /"permissionDecision":"deny"/);
-});
-
 // h07 (P0 01MA7Q5280): the guard no longer denies a brief header missing on prompt line 1 —
 // the remaining opus/fable rules (Model-Reason justification, guarded-engine reminder) flush
 // together in one payload; a header-less sonnet brief is allowed outright.

@@ -7,13 +7,10 @@
   "branch-protection",
   "check-console",
   "commit-secret-scan",
-  "config-protection",
   "design-quality",
   "exec-boundary",
-  "fleet-stop",
   "lane-misroute-guard",
   "large-file-warner",
-  "mcp-health",
   "orchestrator-edit-gate",
   "per-turn-gate",
   "plan-gap-hint",
@@ -26,7 +23,6 @@
   "work-order-adopt"
  ],
  "opt_in_sub_stems": {
-  "pm-dispatch-plan-guard": "fleet-send-work-order-guard",
   "subagent-refill-hint": "subagent-refill"
  }
 }

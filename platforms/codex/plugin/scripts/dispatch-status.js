@@ -22,6 +22,10 @@
 //   dispatch-status.js --log <path> --usage-only [--format F] # ONE line: usage object or `null`
 //   dispatch-status.js --log <path> --agy-envelope             # strict {response,usage}
 //   dispatch-status.js --list [--dir <manifest-dir>]
+//   dispatch-status.js --alive <run-id> [--alive <run-id>]... [--dir <manifest-dir>]
+//   --alive: only `alive` of each run, one {"run_id","alive"} line per --alive, in order, written as soon as it is known
+//   (a caller that cuts the call keeps the lines already out). Same value as --run, but the log and the worktree are
+//   never read. A manifest that cannot be read gives null. Exit 0.
 //   dispatch-status.js --mismatches [--dir <manifest-dir>] [--json]
 //   --mismatches: runs whose outcome_mismatch is non-null. --json prints an array. Exit 0.
 //   dispatch-status.js --reconcile [--dir <manifest-dir>]
@@ -1058,6 +1062,7 @@ function main(argv) {
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === '--run') { args.run = argv[++i]; }
+    else if (a === '--alive') { (args.alive = args.alive || []).push(argv[++i]); }
     else if (a === '--dir') { args.dir = argv[++i]; }
     else if (a === '--log') { args.log = argv[++i]; }
     else if (a === '--manifest') { args.manifest = argv[++i]; }
@@ -1239,6 +1244,20 @@ function main(argv) {
     const listed = listRuns({ dir: args.dir });
     if (!listed.dir) return unusableRunsDir(listed.reason);
     process.stdout.write(`${JSON.stringify(listed.rows)}\n`);
+    return 0;
+  }
+
+  if (args.alive) {
+    const ens = ensuredManifestDir(args.dir);
+    if (ens.error) return unusableRunsDir(ens.error);
+    for (const id of args.alive) {
+      let alive = null;
+      try {
+        const m = readManifest(path.join(ens.dir, `${sanitizeRunId(id)}.manifest.json`));
+        alive = m.ended_at ? false : probeAlive(m).alive; // same rule as buildStatus
+      } catch (_e) { /* unreadable manifest: no answer */ }
+      fs.writeSync(1, `${JSON.stringify({ run_id: id, alive })}\n`);
+    }
     return 0;
   }
 

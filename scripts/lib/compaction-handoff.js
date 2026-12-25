@@ -264,18 +264,32 @@ function dispatchSection({ sessionId, roots, now, dirs, statusScript, deadlineAt
   }
   const mine = all.filter((m) => mineSet.has(m));
   if (!mine.length) return `no dispatch manifest belongs to this session (${rows.length} in the runs directory)`;
-  // "No ended_at" is not "running": a crashed run never writes it. Each shown row is asked to dispatch-status
-  // (`--run`: lock, manifest pid, scope unit) and the answer is true / false / null. null (no lock, no pid) and a
-  // probe that cannot finish in time stay UNKNOWN, never RUNNING.
-  const probe = (m) => {
-    if (msLeft(deadlineAt) <= 0) return null;
-    const pr = spawnSync(process.execPath, [script, '--run', String(m.run_id), '--dir', dir], { timeout: boundedTimeout(PROBE_TIMEOUT_MS, deadlineAt), encoding: 'utf8' });
-    if (pr.error || pr.status !== 0) return null;
-    try { const o = JSON.parse(pr.stdout); return o && typeof o.alive === 'boolean' ? o.alive : null; } catch { return null; }
+  // "No ended_at" is not "running": a crashed run never writes it. The shown rows are asked to dispatch-status in one
+  // call (`--alive`: lock, manifest pid, scope unit; no log read) and each answer is true / false / null. null (no lock,
+  // no pid) and a probe that cannot finish in time stay UNKNOWN, never RUNNING. A call cut or failed part-way keeps the
+  // answers already written; the first run without one is null and never retried (it may be the one that hangs and would
+  // eat the time of the runs after it), and the next call starts behind it.
+  const probeAll = (ids) => {
+    const answers = [];
+    while (answers.length < ids.length && msLeft(deadlineAt) > 0) {
+      const rest = ids.slice(answers.length);
+      const pr = spawnSync(process.execPath, [script, ...rest.flatMap((id) => ['--alive', id]), '--dir', dir], { timeout: boundedTimeout(PROBE_TIMEOUT_MS, deadlineAt), encoding: 'utf8' });
+      const lines = String(pr.stdout || '').split('\n');
+      const cut = Boolean(pr.error) || pr.status !== 0;
+      if (cut) lines.pop(); // the last line may be half written
+      const got = lines.filter(Boolean).slice(0, rest.length);
+      for (const line of got) {
+        try { const o = JSON.parse(line); answers.push(o && typeof o.alive === 'boolean' ? o.alive : null); } catch { answers.push(null); }
+      }
+      if ((cut || !got.length) && answers.length < ids.length) answers.push(null);
+    }
+    return answers;
   };
   const openRows = mine.filter((m) => !m.ended_at).reverse();
   const stateOf = new Map();
-  for (const m of openRows.slice(0, RUNNING_CAP)) { const a = probe(m); stateOf.set(m, a === true ? 'RUNNING' : (a === false ? 'GONE' : 'UNKNOWN')); }
+  const asked = openRows.slice(0, RUNNING_CAP);
+  const answers = probeAll(asked.map((m) => String(m.run_id)));
+  asked.forEach((m, i) => stateOf.set(m, answers[i] === true ? 'RUNNING' : (answers[i] === false ? 'GONE' : 'UNKNOWN')));
   const rank = { RUNNING: 0, UNKNOWN: 1, GONE: 2 };
   const running = openRows.slice(0, RUNNING_CAP).sort((a, b) => rank[stateOf.get(a)] - rank[stateOf.get(b)]);
   const ended = mine.filter((m) => m.ended_at).reverse().slice(0, RECENT_ENDED_CAP);

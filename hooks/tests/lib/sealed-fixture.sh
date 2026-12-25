@@ -267,10 +267,22 @@ while [ "$i" -lt "$n" ]; do
     --chdir) i=$((i + 1)); CHDIR="${args[$i]:-}" ;;
     --proc|--dev|--tmpfs) i=$((i + 1)) ;;
     --remount-ro) i=$((i + 1)) ;;
+    --unsetenv)
+      i=$((i + 1)); k="${args[$i]:-}"
+      if [ -z "$k" ]; then echo "sealed-fixture bwrap: --unsetenv needs one arg" >&2; exit 2; fi
+      unset "$k" ;;
     --die-with-parent|--new-session|--unshare-pid|--unshare-ipc|--unshare-uts|--unshare-net|--clearenv) ;;
     *)
-      printf 'sealed-fixture bwrap: unrecognized flag: %s\n' "$a" >&2
-      exit 2 ;;
+      # Real bwrap treats the first non-option as the command (no "--" required),
+      # e.g. `bwrap --ro-bind / / --dev /dev --proc /proc true`.
+      case "$a" in
+        -*)
+          printf 'sealed-fixture bwrap: unrecognized flag: %s\n' "$a" >&2
+          exit 2 ;;
+        *)
+          in_cmd=1
+          CMD+=("$a") ;;
+      esac ;;
   esac
   i=$((i + 1))
 done

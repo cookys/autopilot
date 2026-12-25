@@ -9131,7 +9131,7 @@
       ],
       "doc": "docs/guide/settings-reference.md",
       "relates": [],
-      "summary": "Dispatcher preferences and sparse_exclude_dirs for dispatch worktrees."
+      "summary": "Dispatcher preferences, sparse_exclude_dirs and sparse_inherit_min_mb for dispatch worktrees."
     },
     {
       "name": ".claude/dispatch-guard-config.md",

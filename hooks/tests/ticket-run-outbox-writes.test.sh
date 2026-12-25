@@ -28,6 +28,11 @@
 #                  (outbox.note) AND on stderr: 合併了，但單還沒結，排在佇列裡.
 #   5. auto-close— the whole flow, then the foreground flush: the ticket IS closed
 #                  (`task result <id> done` in the fake fleet's delivered log).
+#   5b. product   — close_merged_ticket classifies the REAL merge (stage-event.js
+#                  mergedWaitSkipReason): only a test/docs merge auto-closes; a merge
+#                  carrying product code is withheld (合併包含產品碼或無法判定變更，單未結)
+#                  and no `--waiting-on release:` row is written any more — the close cases
+#                  therefore run on TEST-ONLY merges (the fixtures), never a stub answer.
 #   6. drainer   — the detached drainer honours `after` on identity-free rows the same way:
 #                  delivers behind a delivered head in order, and blocks (traced) behind a
 #                  dead one.
@@ -36,6 +41,8 @@
 #         auto-close observable flips (the close never reaches fleet).
 #   NC2 — `after` protection removed from flushSeat: a non-terminal refusal on the attach
 #         row lets the writeback jump the queue (the order assertion flips).
+#   NC3 — the classifier forced always-closeable (mergedWaitSkipReason -> 'no_product_files'
+#         unconditionally): the 5b withheld observable flips (the product merge closes).
 . "$(dirname "$0")/lib.sh"
 SCRIPT="$(cd "$(dirname "$0")/../.." && pwd)/scripts/ticket-run.sh"
 . "$(dirname "$0")/lib/ticket-run-prelude.sh"
@@ -173,6 +180,41 @@ exit 0
 EOF
 chmod +x "$FAKE_FLEET"
 
+# ---- the fake implementer commits a TEST file (the close-rule fixture) ------------------
+# close_merged_ticket runs the REAL merge classifier (stage-event.js mergedWaitSkipReason)
+# on this run's merge: only a merge whose every file is test/docs answers no_product_files
+# and lets the close fire. The prelude fake commits impl.txt at the repo root — a PRODUCT
+# path — which would withhold every close. This suite replaces the fake with the same
+# committed/changing contract (round 2 appends, so a second dispatch still commits), but
+# the commit touches hooks/tests/ (a test path); the product-merge cases (5b, 10,
+# NC-waitclose) get their product file from make_repo's b.txt instead. Each case merges at
+# most once in its own repo, so the prior-merge ancestor check never leaks between cases.
+cat > "$FAKE_HETERO" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$TICKET_RUN_FAKE_ARGS_FILE"
+printf '%s\n' "${AUTOPILOT_HETERO_REUSE_BRANCH:-unset}" >> "$TICKET_RUN_FAKE_ARGS_FILE.reuse"
+MODE="$(cat "$TICKET_RUN_FAKE_MODE_DIR/hetero" 2>/dev/null || echo committed)"
+case "$MODE" in
+  committed|changing)
+    cd "$TICKET_RUN_REPO" || exit 1
+    git checkout -q "$TICKET_RUN_BRANCH" 2>/dev/null
+    _het_n="$(grep -c -- '--prompt-file' "$TICKET_RUN_FAKE_ARGS_FILE" 2>/dev/null || echo 0)"
+    if [ "$MODE" = changing ] || [ "$_het_n" -ge 2 ]; then
+      printf '%s\n' impl >> hooks/tests/fixture-impl.test.sh
+    else
+      printf '%s\n' impl > hooks/tests/fixture-impl.test.sh
+    fi
+    git add hooks/tests/fixture-impl.test.sh
+    git commit -qm "impl: $TICKET_RUN_FLEET"
+    SHA="$(git rev-parse HEAD)"
+    printf '{"status":"committed","tip_verify":{"status":"pass","commit":"%s"},"commit":"%s"}\n' "$SHA" "$SHA"
+    exit 0 ;;
+  *)
+    printf '{"status":"no_op","runner":"cc-shim","model":"qwen4-a3b","endpoint":"qwen4_35b_local","no_op_kind":"already_equivalent","commit":null}\n'
+    exit 0 ;;
+esac
+EOF
+
 # ---- helpers ------------------------------------------------------------------------------
 CASE_STATE=""   # per-case sandbox state dir (holds the seat's outbox)
 case_env() { # <case> — a fresh state dir + seat for one case
@@ -235,11 +277,22 @@ chain_verdict() { # <out file> [last purpose, default close] — the queued purp
     process.stdout.write(ok ? "chain-ok" : "chain-broken");
   ' "$1" "${2:-}"
 }
-merged_fixture() { # <name> — a repo whose run merges
+product_fixture() { # <name> — a repo whose run merges PRODUCT CODE (make_repo's b.txt): the close is withheld
   make_repo "$1"
   printf 'committed\n' > "$MODE_DIR/hetero"
   printf 'ship\n' > "$MODE_DIR/review"
   printf 'pass\n' > "$MODE_DIR/suites"
+}
+merged_fixture() { # <name> — a repo whose run merges TEST/DOCS ONLY: the real classifier must call it closeable
+  product_fixture "$1"
+  # Replace make_repo's product branch commit (b.txt) with a test-file change. The merge
+  # then brings hooks/tests/fixture.test.sh + the fake hetero's hooks/tests/fixture-impl.test.sh —
+  # every file test/docs, mergedWaitSkipReason answers no_product_files, the close fires.
+  git -C "$WORK" checkout -q -B feat/ticket develop
+  printf 'feature\n' > "$WORK/hooks/tests/fixture.test.sh"
+  git -C "$WORK" add hooks/tests/fixture.test.sh
+  git -C "$WORK" commit -qm feature
+  git -C "$WORK" checkout -q develop
 }
 
 # sha_of <row line> — the FULL hex run of a stage row ([stage:merged] <hex>) or a close row
@@ -251,14 +304,34 @@ sha_of() {
   printf '%s' "$1" | sed -nE 's/.*\[stage:merged\] ([0-9a-f]+).*/\1/p; s/.* sha=([0-9a-f]+).*/\1/p'
 }
 
-# A stage-event that emits the [stage:merged] line but parks NO release wait — the stand-in
-# for a ticket that needs no online readback. Only such a ticket auto-closes at merge
-# (close_merged_ticket), so every case that asserts a close row or a close delivery runs
-# through this stub; the online-wait case (5b) runs the real stage-event instead. It rides the
-# SAME seat-write entry, so a detached run still queues its stage_event row (the chain and the
-# queued-purpose assertions stay intact); it just queues no `task progress waiting` row.
-# obswait-1224: the only skip answer that maps to "deliberately no wait, the close may fire"
-# is no_product_files (a pure test/docs merge) — an unknown skip is now an unwritten wait.
+# A full-visibility mirror of the repo for a mutant: the mutant must be visible to EVERY entry
+# (the seam, lib/fleet-task's comment, stage-event, attach-receipt), so the sandbox mirrors the
+# whole scripts tree (symlinks, `cp -rs`) with the sibling top-level dirs linked in for the
+# `../src` require escapes, and the mutant replaces one file in the mirror.
+nc_sandbox() { # <dir> — a full-visibility mirror of the repo for a mutant
+  mkdir -p "$1"
+  for __e in "$REPO_ROOT"/*; do
+    case "$(basename "$__e")" in scripts) continue ;; esac # cp -rs creates the scripts mirror itself
+    ln -sfn "$__e" "$1/$(basename "$__e")"
+  done
+  cp -rs "$REPO_ROOT/scripts" "$1/scripts"
+  # scripts/lib as REAL copies: node resolves requires through realpaths, so a symlinked lib
+  # would load the REAL fleet-seat-write.js and hide the mutant from lib/fleet-task and
+  # stage-event; with real copies every lib cross-require lands in the mirror.
+  rm -rf "$1/scripts/lib"
+  cp -r "$REPO_ROOT/scripts/lib" "$1/scripts/lib"
+  # attach-receipt.js resolves its lib requires via __dirname — a real copy for the same reason.
+  rm -f "$1/scripts/attach-receipt.js"
+  cp "$REPO_ROOT/scripts/attach-receipt.js" "$1/scripts/attach-receipt.js"
+}
+
+# A stage-event stub that emits the [stage:merged] line through the SAME seat-write entry the
+# real one uses (a detached run still queues its stage_event row, so the chain and the
+# queued-purpose assertions stay intact). It no longer shapes the close decision: the product
+# reads the answer of the REAL classifier (close_merged_ticket -> stage-event.js
+# mergedWaitSkipReason on this run's merge), never the stage-event's skip reason. What makes
+# a close case closeable is the FIXTURE — merged_fixture's test-only merge; the product-merge
+# cases (5b, 10, NC-waitclose) run the real stage-event or a failing one instead.
 NO_WAIT_STAGE_EVENT="$TEST_TMP/stage-event-no-wait.js"
 cat > "$NO_WAIT_STAGE_EVENT" <<EOF
 'use strict';
@@ -381,8 +454,8 @@ assert_eq "合併了，但單還沒結，排在佇列裡" "$(outbox_field "$STAT
 assert_contains "$TICKET_ERR" "合併了，但單還沒結，排在佇列裡" "note: stderr carries the sentence"
 
 # ---- 5. auto-close: the whole flow, then the foreground flush — the ticket IS closed --------
-# The no-wait stub models a ticket that needs NO online readback: only such a ticket
-# auto-closes at merge (a merged run that parked the release wait stays open — case 5b).
+# The test-only merge (merged_fixture) is what the real classifier calls closeable: the run
+# queues every write including the close, and the foreground flush delivers them.
 case_env autoclose
 merged_fixture autoclose
 STATE="$TEST_TMP/state-autoclose.json"
@@ -391,45 +464,47 @@ assert_eq "0" "$TICKET_RC" "auto-close: run exits 0"
 flush_seat >/dev/null
 assert_neq "0" "$(log_index "task result $FLEET_ID done")" "auto-close: the flush closed the ticket (task result done in the fleet record)"
 
-# ---- 5b. online wait: a merged run that parked the release wait does NOT close --------------
-# The REAL stage-event parks `task progress waiting --waiting-on release:<repo>@<sha10>` (here:
-# queued). Closing now would read the ticket as handed_in and release-handin would skip it
-# forever — so the close is withheld, the result file says the ticket waits for the readback,
-# and the foreground flush delivers the wait without ever closing.
+# ---- 5b. product merge: a run whose merge carries PRODUCT code does NOT close ---------------
+# close_merged_ticket classifies THIS run's merge (stage-event.js mergedWaitSkipReason): only
+# a test/docs merge auto-closes. The merge here brings make_repo's b.txt — a product file — so
+# the close is withheld and stderr says so. The product writes no typed release wait any more
+# (the merged stage event is the [stage:merged] line only), so no `--waiting-on release:` row
+# exists before or after the flush; the ticket stays open for the readback era's successor.
 case_env waitrelease
-merged_fixture waitrelease
+product_fixture waitrelease
 STATE="$TEST_TMP/state-waitrelease.json"
 run_ticket "$WORK" "$STATE"
 assert_eq "0" "$TICKET_RC" "online-wait: run exits 0"
-assert_eq "release_wait" "$(outbox_field "$STATE" "o => o.close")" "online-wait: the close is withheld (neither queued nor sent)"
-assert_eq "合併了，但單要等上線讀回，留給 release-handin 讀回後交件" "$(outbox_field "$STATE" "o => o.note || ''")" "online-wait: the result file says the ticket waits for the readback"
-assert_contains "$TICKET_ERR" "合併了，但單要等上線讀回" "online-wait: stderr says the ticket waits for the readback"
+assert_eq "withheld" "$(outbox_field "$STATE" "o => o.close")" "online-wait: the close is withheld (neither queued nor sent)"
+assert_contains "$TICKET_ERR" "合併包含產品碼或無法判定變更，單未結" "online-wait: stderr names the product-code withholding"
 assert_eq "0" "$(log_index "task result $FLEET_ID done")" "online-wait: nothing closed the ticket"
+assert_eq "0" "$(log_index '--waiting-on release:')" "online-wait: the merge wrote no --waiting-on release: row"
 flush_seat >/dev/null
-assert_neq "0" "$(log_index "task progress")" "online-wait: the flush delivered the release wait itself"
-assert_eq "0" "$(log_index "task result $FLEET_ID done")" "online-wait: still not closed after the flush — release-handin hands it in after the readback"
+assert_eq "0" "$(log_index "task result $FLEET_ID done")" "online-wait: still not closed after the flush"
+assert_eq "0" "$(log_index '--waiting-on release:')" "online-wait: the flush delivered no --waiting-on release: row either"
+
+# ---- NC (online-wait): the classifier forced always-closeable -> the withheld close fires (red)
+# The SAME product-code merge as 5b, run by a sandbox ticket-run whose stage-event classifier
+# (mergedWaitSkipReason) is mutated to answer no_product_files UNCONDITIONALLY: the close is
+# queued and delivered — exactly the observable flip 5b's withheld assertions must catch.
+NCWAIT_DIR="$TEST_TMP/nc-waitclose"
+nc_sandbox "$NCWAIT_DIR"
+rm -f "$NCWAIT_DIR/scripts/lib/stage-event.js" # the mirror symlink resolves to the source: sed_mutant refuses same-file
+sed_mutant "$REPO_ROOT/scripts/lib/stage-event.js" "$NCWAIT_DIR/scripts/lib/stage-event.js" \
+  "s/return files.every((f) => !productish(f)) ? 'no_product_files' : '';/return 'no_product_files';/"
+NCWAIT_SCRIPT_SAVE="$SCRIPT"
+SCRIPT="$NCWAIT_DIR/scripts/ticket-run.sh"
+case_env ncwaitclose
+product_fixture ncwaitclose
+STATE="$TEST_TMP/state-ncwaitclose.json"
+run_ticket "$WORK" "$STATE"
+SCRIPT="$NCWAIT_SCRIPT_SAVE"
+assert_eq "0" "$TICKET_RC" "NC-waitclose: the mutant run still exits 0"
+assert_eq "queued" "$(outbox_field "$STATE" "o => o.close")" "NC-waitclose (red): with the classifier forced closeable, the product-code merge's close is parked — 5b's withheld assertion flips"
+flush_seat >/dev/null
+assert_neq "0" "$(log_index "task result $FLEET_ID done")" "NC-waitclose (red): the close delivers — 5b's no-close assertion flips"
 
 # ---- NC1: queue-on-refusal removed -> the auto-close observable flips (red) ----------------
-# The mutant must be visible to EVERY entry (the seam, lib/fleet-task's comment, stage-event,
-# attach-receipt), so the sandbox mirrors the whole scripts tree (symlinks, `cp -rs`) with the
-# sibling top-level dirs linked in for the `../src` require escapes, and the mutant replaces
-# one file in the mirror.
-nc_sandbox() { # <dir> — a full-visibility mirror of the repo for a mutant
-  mkdir -p "$1"
-  for __e in "$REPO_ROOT"/*; do
-    case "$(basename "$__e")" in scripts) continue ;; esac # cp -rs creates the scripts mirror itself
-    ln -sfn "$__e" "$1/$(basename "$__e")"
-  done
-  cp -rs "$REPO_ROOT/scripts" "$1/scripts"
-  # scripts/lib as REAL copies: node resolves requires through realpaths, so a symlinked lib
-  # would load the REAL fleet-seat-write.js and hide the mutant from lib/fleet-task and
-  # stage-event; with real copies every lib cross-require lands in the mirror.
-  rm -rf "$1/scripts/lib"
-  cp -r "$REPO_ROOT/scripts/lib" "$1/scripts/lib"
-  # attach-receipt.js resolves its lib requires via __dirname — a real copy for the same reason.
-  rm -f "$1/scripts/attach-receipt.js"
-  cp "$REPO_ROOT/scripts/attach-receipt.js" "$1/scripts/attach-receipt.js"
-}
 NC1_DIR="$TEST_TMP/nc1"
 nc_sandbox "$NC1_DIR"
 rm -f "$NC1_DIR/scripts/lib/fleet-seat-write.js" # the mirror symlink resolves to the source: sed_mutant refuses same-file
@@ -882,12 +957,14 @@ TEST_FLUSH_ON_WRITEBACK=writeback run_ticket "$WORK" "$STATE"
 assert_eq "0" "$TICKET_RC" "close-gone nc: the mutant run still exits 0"
 assert_eq "queued" "$(outbox_field "$STATE" "o => o.close")" "close-gone nc (red): without the row.after binding the close of a run whose writeback was rejected is parked anyway (the refused assertion above flips)"
 
-# ---- 10. wait-unwritten: the missing-wait record survives a refused writeback ----------------
-# obsfin-1224 fix 2: the stage event FAILS (the release wait is not on the ticket —
-# RELEASE_WAIT_UNWRITTEN=1) AND the writeback is refused (secret_detected, a non-seat
-# refusal -> nothing queued, writeback not_written). The writeback verdict guard used to
-# return before the wait_unwritten state was recorded, losing the "the wait is missing"
-# record; the wait_unwritten judgment now runs BEFORE that guard.
+# ---- 10. stage-write failure + refused writeback, product merge: still no close -------------
+# The old wait-unwritten record (RELEASE_WAIT_UNWRITTEN) is gone: a failed [stage:merged]
+# write no longer mints a close state of its own, and the RELEASE_WAIT_UNWRITTEN anchor its
+# negative control mutated no longer exists in ticket-run.sh. What remains observable end to
+# end: the stage write FAILS (the stub refuses), the writeback is refused (a non-seat refusal
+# -> not_written, so close_merged_ticket returns at its verdict guard before any
+# classification) — the product-code merge is unclosed either way and nothing closes the
+# ticket. The close-withholding rule for product merges itself is 5b + NC-waitclose.
 WUN_EVENT="$TEST_TMP/stage-event-fail.js"
 cat > "$WUN_EVENT" <<'EOF'
 'use strict';
@@ -895,41 +972,19 @@ module.exports = {
   emitStage() { return { ok: false, error: 'refused: fake stage failure' }; },
 };
 EOF
-case_env waitunwritten
-merged_fixture waitunwritten
-STATE="$TEST_TMP/state-waitunwritten.json"
+case_env stagewritedown
+product_fixture stagewritedown
+STATE="$TEST_TMP/state-stagewritedown.json"
 # allow mode (synchronous direct sends, as in the integration test): the writeback's direct
 # attempt reaches the fake fleet, whose secret refusal is a NON-seat refusal — seatWrite
 # returns ok:false, nothing is queued, the writeback is not_written. In seat mode the sticky
 # queue would park the row with no fleet call and the refusal branch would never fire.
 FAKE_FLEET_MODE=allow AUTOPILOT_STAGE_EVENT_JS="$WUN_EVENT" FAKE_REFUSE_WRITEBACK_SECRET=1 run_ticket "$WORK" "$STATE"
-assert_eq "0" "$TICKET_RC" "wait-unwritten: the run exits 0 (a refused writeback is not a run failure)"
-assert_eq "not_written" "$(wb_field "$STATE" "w => w.writeback")" "wait-unwritten: the writeback is not_written (precondition)"
-assert_eq "wait_unwritten" "$(outbox_field "$STATE" "o => o.close")" "wait-unwritten: the result file records close=wait_unwritten even though the writeback was refused"
-assert_contains "$TICKET_ERR" "上線等待沒寫成，單未結" "wait-unwritten: stderr carries the missing-wait sentence"
-assert_eq "0" "$(log_index "task result $FLEET_ID done")" "wait-unwritten: nothing closed the ticket"
-
-# ---- NC (wait-unwritten): the early judgment disabled -> the record is lost again (red) -----
-# A ticket-run mutant that neuters the early wait_unwritten block (the order change reverted):
-# the refused writeback returns before any wait_unwritten state is recorded, CLOSE_STATE
-# stays none — the positive case's wait_unwritten assertion flips.
-WUNNC_DIR="$TEST_TMP/mutant-scripts-wunnc"
-mkdir -p "$WUNNC_DIR"
-sed_mutant "$SCRIPT" "$WUNNC_DIR/ticket-run.sh" \
-  's/\[ "\${RELEASE_WAIT_UNWRITTEN:-0}" = "1" \]/[ "x" = "1" ]/'
-ln -sfn "$REPO_ROOT/scripts/lib" "$WUNNC_DIR/lib"
-cp "$REPO_ROOT/scripts/refill-claim.sh" "$WUNNC_DIR/refill-claim.sh"
-cp "$REPO_ROOT/scripts/attach-receipt.js" "$WUNNC_DIR/attach-receipt.js"
-cp "$REPO_ROOT/scripts/completion-repair.js" "$WUNNC_DIR/completion-repair.js"
-__SCRIPT_SAVE="$SCRIPT"
-SCRIPT="$WUNNC_DIR/ticket-run.sh"
-case_env waitunwrittennc
-merged_fixture waitunwrittennc
-STATE="$TEST_TMP/state-waitunwritten-nc.json"
-FAKE_FLEET_MODE=allow AUTOPILOT_STAGE_EVENT_JS="$WUN_EVENT" FAKE_REFUSE_WRITEBACK_SECRET=1 run_ticket "$WORK" "$STATE"
-SCRIPT="$__SCRIPT_SAVE"
-assert_eq "0" "$TICKET_RC" "wait-unwritten nc: the mutant run still exits 0"
-assert_eq "none" "$(outbox_field "$STATE" "o => o.close")" "wait-unwritten nc (red): with the early judgment disabled, the refused writeback loses the missing-wait record (close stays none)"
+assert_eq "0" "$TICKET_RC" "stage-write-down: the run exits 0 (a refused writeback is not a run failure)"
+assert_eq "not_written" "$(wb_field "$STATE" "w => w.writeback")" "stage-write-down: the writeback is not_written (precondition)"
+assert_contains "$TICKET_ERR" "stage event not written" "stage-write-down: the failed [stage:merged] write is reported"
+assert_eq "none" "$(outbox_field "$STATE" "o => o.close")" "stage-write-down: the close never fires — the product-code merge stays open"
+assert_eq "0" "$(log_index "task result $FLEET_ID done")" "stage-write-down: nothing closed the ticket"
 
 # T3 (fields/refusal) and M2 (refused writeback must not close) need the writeback row's
 # DIRECT attempt at run time — in this detached fixture the sticky queue parks it instead

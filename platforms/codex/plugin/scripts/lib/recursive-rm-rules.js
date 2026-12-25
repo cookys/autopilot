@@ -6,7 +6,8 @@
 // Denied (operator ruling 2026-12-25):
 //   rm-var-target  the path may be empty: a variable, $(…) or backtick the same command does not prove non-empty.
 //   (a plain rm is held to the same rules only when it names a glob, a list, or home / root itself)
-//   rm-home-root   the path is the home directory, the root directory, a parent of home, everything directly in them, or "".
+//   rm-home-root   the path is the home directory, the root directory, a parent of home, everything directly in them, or "";
+//                  with -r, also any glob directly in root, and one directly in home with at most one fixed character (~/a*, ~/.*).
 //   rm-wrapped     the same two questions inside sh -c / a heredoc fed to a shell / a loop / xargs / find, still unanswered.
 // Allowed: a written-out path; $HOME/x while HOME is not changed; ${X:?}; a variable set earlier on the same level to a fixed path, or to mktemp when a
 // failed mktemp cannot reach the rm (`X=$(mktemp -d) && …`, or `set -e` before it) or the variable is the whole target. A trap body is judged with the values
@@ -1083,12 +1084,12 @@ class Walker {
       this.pending.push(t);
       return null;
     }
-    const one = (l) => (l.some((f) => f.alts.length > 1) ? undefined : l.map((f) => toText(f.alts[0])));
+    const one = (l) => (l.some((f) => f.alts.length > 1) ? undefined : l.map((f) => f.alts[0])); // globs stay live: the shell expands them first
     if (base === 'echo') { const l = one(args.filter((f, i) => i > 0 || !/^-[neE]+$/.test(strs[0]))); return { out: l && [`${l.join(' ')}\n`] }; }
     if (base === 'printf') {
       const l = one(args.slice(1));
       if (l && /^(?:%s)(?:\\n|\\0| )?$/.test(strs[0] || '')) return { out: [l.join('\n')] };
-      return { out: strs[0] && !/%/.test(strs[0]) ? [strs[0].replace(/\\n/g, '\n')] : undefined };
+      return { out: strs[0] && !/%/.test(strs[0]) && args[0].alts.length === 1 ? [args[0].alts[0].replace(/\\n/g, '\n')] : undefined };
     }
     if (base === 'cat' || base === 'tee') {
       const names = args.filter((f, i) => !strs[i].startsWith('-'));
@@ -1309,7 +1310,7 @@ class Walker {
   // that is home or root, does not.
   plain(fields, st, src) {
     for (const f of fields) {
-      const alts = f.alts.filter((v) => /[\uE000-\uE002\uE014]/.test(v) || (this.judge(v, st.cwd) || {}).home);
+      const alts = f.alts.filter((v) => /[\uE000-\uE002\uE014]/.test(v) || (this.judge(v, st.cwd, false) || {}).home);
       this.targets([{ raw: f.raw, alts }], st, src, false);
     }
   }
@@ -1318,7 +1319,7 @@ class Walker {
     for (const f of fields) {
       for (const v of f.alts) {
         // A failed mktemp leaves `rm -rf ""`, which deletes nothing, when the variable is the whole target; with more path after it, it is not.
-        const j = v === '' ? recursive && { home: true, why: '路徑是空的' } : v === M && !/\$\(|`/.test(f.raw) ? null : this.judge(v, st.cwd);
+        const j = v === '' ? recursive && { home: true, why: '路徑是空的' } : v === M && !/\$\(|`/.test(f.raw) ? null : this.judge(v, st.cwd, recursive);
         if (!j) continue;
         this.hit(j.home ? 'rm-home-root' : this.wrap ? 'rm-wrapped' : 'rm-var-target', f.raw, j.why, src, recursive);
         break;
@@ -1331,29 +1332,31 @@ class Walker {
   }
 
   // null = safe; else { home, why }.
-  judge(value, cwd) {
+  judge(value, cwd, recursive = true) {
     if (value.includes(M)) return { why: 'mktemp 失敗時這個變數是空的，後面的刪除仍會執行' };
     if (/[\uE010\uE014]/.test(value)) return { why: '用到的變數、$(…) 或讀進來的內容，在這條命令裡看不出一定有值' };
     if (value.includes(T)) return { home: /^\uE015\/*$/.test(value), why: '~帳號、~+、~-，或這條命令改過 HOME／把這個變數設成家目錄，實際路徑看不出來' };
     const link = procLink(value);
     if (link) { // this shell's directory, not the hook's
       if (!link.root && (!cwd || cwd.some(procLink))) return { why: '/proc 裡的 cwd 指到現在的目錄，而這裡看不出現在在哪個目錄' };
-      for (const d of link.root ? [''] : cwd) { const j = this.judge(`${d}/${link.rest}`, cwd); if (j) return j; }
+      for (const d of link.root ? [''] : cwd) { const j = this.judge(`${d}/${link.rest}`, cwd, recursive); if (j) return j; }
       return null;
     }
-    if (/^[/\uE011\uE013]/.test(value)) return this.place(value);
+    if (/^[/\uE011\uE013]/.test(value)) return this.place(value, recursive);
     const rel = steps(value);
     // Unknown directory: a named child is fine, the directory itself or everything in it is not.
-    if (!cwd) return rel === null || rel.up || rel.comps.every(isAll) ? { why: '前面的 cd 不一定成功，看不出現在在哪個目錄' } : null;
+    if (!cwd) return rel === null || rel.up || rel.comps.every(isAll) || (recursive && tooBroad(rel.comps)) ? { why: '前面的 cd 不一定成功，看不出現在在哪個目錄' } : null;
     if (cwd.some(unknown)) return { why: '相對路徑會在哪個目錄執行看不出來' };
-    for (const d of cwd) { const j = this.place(`${d}/${value}`); if (j) return j; }
+    for (const d of cwd) { const j = this.place(`${d}/${value}`, recursive); if (j) return j; }
     return null;
   }
 
-  place(p) {
+  place(p, recursive) {
     const lex = steps(p);
     if (lex === null) return { why: '.. 會退到看不出來的路徑之外' };
     const bad = (comps) => {
+      const wide = recursive && broad(comps);
+      if (wide && (wide.dir.length === 0 || (wide.fixed <= 1 && this.homes.some((h) => { const hc = h.split('/').filter(Boolean); return hc.length === wide.dir.length && hc.every((c, k) => matches(wide.dir[k], c)); })))) return true;
       if (comps.some((c) => /[\uE011\uE013]/.test(c))) return false;
       return ['/', ...this.homes].some((h) => {
         const hc = h.split('/').filter(Boolean);
@@ -1362,7 +1365,7 @@ class Walker {
         return comps.slice(hc.length).every(isAll);
       });
     };
-    const why = { home: true, why: '這是家目錄、根目錄、家目錄的上層，或是它們底下的全部內容' };
+    const why = { home: true, why: '這是家目錄、根目錄、家目錄的上層，或是它們底下的全部內容（含範圍太大的萬用字元）' };
     if (bad(lex.comps)) return why;
     if (/[\uE011\uE013]/.test(p)) return null;
     const real = physical(p);
@@ -1395,11 +1398,21 @@ function findFormat(format, roots, depth) {
   return [...out];
 }
 
-const isAll = (c) => c.length > 1024 || /[\uE000-\uE002]/.test(c) && /^\.?$/.test(c.replace(/\uE002[^\]]*\]/g, '').replace(/[\uE000-\uE002.]/g, ''));
+const BRACKET = /\uE002[!^]?\]?(?:\uE002:\w+:\]|[^\]])*\]/g; // [a-z], []x], [[:alpha:]]
+const isAll = (c) => c.length > 1024 || /[\uE000-\uE002]/.test(c) && /^\.?$/.test(c.replace(BRACKET, '').replace(/[\uE000-\uE002.]/g, ''));
+// A path that ends in a glob (after dropping any `/*` behind it): the directory it is in and how many characters are fixed.
+function broad(comps) {
+  let n = comps.length;
+  while (n > 0 && isAll(comps[n - 1])) n -= 1;
+  const last = comps[n - 1];
+  if (!last || !/[\uE000-\uE002]/.test(last)) return null;
+  return { dir: comps.slice(0, n - 1), fixed: last.replace(BRACKET, '').replace(/[\uE000-\uE002\uE011\uE013]/g, '').length };
+}
+const tooBroad = (comps) => { const b = broad(comps); return !!b && b.dir.length === 0 && b.fixed <= 1; };
 function matches(pattern, name) {
   if (!/[\uE000-\uE002]/.test(pattern)) return pattern === name;
   if (pattern.length > 1024) return true;
-  const re = pattern.replace(/\uE002[^\]]*\]/g, QM).replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\uE000/g, '.*').replace(/[\uE001\uE002]/g, '.');
+  const re = pattern.replace(BRACKET, QM).replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\uE000/g, '.*').replace(/[\uE001\uE002]/g, '.');
   return new RegExp(`^${re.replace(/(?:\.\*)+/g, '.*')}$`, 's').test(name);
 }
 // /proc/self/cwd, /proc/<pid>/cwd, /proc/<pid>/root and what follows: { root, rest }; null for any other path. The path is

@@ -42,7 +42,7 @@ const INVENTORY = [
   ['lib/ask-guard.js', 'gated seat AskUserQuestion deny', '把問題、選項與建議送給 PM'],
   ['claude-home-read-guard.js', 'real ~/.claude access deny', '依紅線要操作員本人的卡才能讀'],
   ['depth0-delegate-gate.js', 'secret-print block', 'emitDeny(secretReason'],
-  ['depth0-delegate-gate.js', 'recursive rm on $VAR target', 'emitDeny(`bash-launch-guard (${rv.rule}'],
+  ['depth0-delegate-gate.js', 'recursive rm on $VAR target', 'emitDeny(`bash-launch-guard (${h.rule}'],
   ['dispatch-model-guard.js', 'guarded expensive engine', 'is a guarded expensive engine'],
   ['dispatch-model-guard.js', 'mechanical work on Claude (PM/lead seat)', '機械性工作轉派阻擋'],
   ['dispatch-model-guard.js', 'Claude pool overloaded', 'must not land on Claude'],

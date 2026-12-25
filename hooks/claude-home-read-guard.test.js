@@ -6032,3 +6032,136 @@ test('01MAKP7V4X40WFAHKSXPHECZT1: bounded leading-name quantifier extracts the s
   const modernBlob = extractPathCandidates(withBlob).sort();
   assert.deepEqual(modernBlob, legacyBlob, 'candidate drift on the 16 KB alnum body');
 });
+
+// leadstar: 設定目錄守門——變數開頭後面接單獨一段 `*`（或 `**`）不該一律擋：shell 沒開 dotglob
+// 時裸萬用字元對不到點開頭的名字。變數在同一條命令裡被設成設定目錄時，後面接裸萬用字元照舊擋。
+const leadstarWork = path.join(temp, 'leadstar-work');
+fs.mkdirSync(leadstarWork, { recursive: true });
+const leadstarRun = (command, guard) => call('Bash', { command }, {}, leadstarWork, guard || handle);
+
+test('leadstar: bare wildcard behind an unrelated variable is allowed without dotglob', () => {
+  const shapes = [
+    { cmd: (v) => `ls ${v}/*` },
+    { cmd: (v) => `cat ${v}/*/x.json` },
+    // 未加引號的 `${D}` 在 du -sh 與 `**` 兩種寫法上線上版本來就擋（不在本單範圍），這兩樣式不考它。
+    { cmd: (v) => `du -sh ${v}/*`, spell: (s) => s !== '${D}' },
+    { cmd: (v) => `grep -l x ${v}/*` },
+    { cmd: (v) => `cp ${v}/* out/` },
+    { cmd: (v) => `ls ${v}/**/x.json`, spell: (s) => s !== '${D}' },
+    { cmd: (v) => `ls ${v}/sub/*/log` },
+    { cmd: (v) => `head -3 ${v}/*/*.md` },
+  ];
+  const spellings = ['$D', '"$D"', '${D}', '${D%/x}'];
+  for (const prefix of ['', 'D=/srv/work; ']) {
+    for (const shape of shapes) {
+      for (const s of spellings.filter(shape.spell || (() => true))) allowed(leadstarRun(`${prefix}${shape.cmd(s)}`));
+    }
+  }
+});
+
+test('leadstar: variable set to the config dir keeps bare wildcards denied', () => {
+  const cfgPaths = ['$HOME/.claude', '~/.claude', path.join(home, '.claude')];
+  const starShapes = [(v) => `ls ${v}/*`, (v) => `ls ${v}/**/x.json`, (v) => `ls ${v}/*/x.json`];
+  // 第一組：宣告成設定目錄（$HOME、~、完整路徑三種寫）後接裸萬用字元
+  for (const d of cfgPaths) for (const shape of starShapes) denied(leadstarRun(`export D=${d}; ${shape('$D')}`));
+  // 轉一手與其他宣告形式
+  denied(leadstarRun('D=$HOME/.claude; E=$D; ls $E/*'));
+  denied(leadstarRun('export D=$HOME/.claude; E=$D; ls $E/*'));
+  denied(leadstarRun('for D in ~/.claude; do ls $D/*; done'));
+  // 樣式本來就對得到 .claude：D 有沒有賦值都擋
+  const patterns = ['$D/.c*/settings.json', '$D/.[c]laude/x', '$D/?claude/x', '$D/.cl*de/x', '$D/.?laude/x'];
+  for (const p of patterns) {
+    denied(leadstarRun(`ls ${p}`));
+    denied(leadstarRun(`D=/srv/work; ls ${p}`));
+  }
+  // 開了 dotglob，裸萬用字元對得到點開頭的名字：照擋
+  denied(leadstarRun('shopt -s dotglob; cat $D/*/settings.json'));
+  denied(leadstarRun("bash -O dotglob -c 'cat $D/*/settings.json'"));
+});
+
+test('leadstar: a project worktree under the repo is not the config dir', () => {
+  allowed(leadstarRun('D=/srv/r/.claude/worktrees/foo; ls $D/*'));
+  allowed(leadstarRun('W=/srv/r/.claude/worktrees; du -sh $W/*'));
+  allowed(leadstarRun('for w in /srv/r/.claude/worktrees/*; do ls $w/*; done'));
+  denied(leadstarRun('D=$HOME/.claude/worktrees/..; ls $D/*'));
+  denied(leadstarRun('D=~/.claude/worktrees; ls $D/*'));
+});
+
+test('leadstar: other ways to point a variable at the config dir stay denied', () => {
+  denied(leadstarRun('ls $CLAUDE_CONFIG_DIR/*'));
+  denied(leadstarRun('D=$CLAUDE_CONFIG_DIR; ls $D/*'));
+  denied(leadstarRun('D=$(echo ~/.claude); cat $D/*'));
+  denied(leadstarRun('D+=$HOME/.claude; cat $D/*'));
+});
+
+test('leadstar: the config-dir variable list does not leak into the next judgment', () => {
+  denied(leadstarRun('D=$HOME/.claude; ls $D/*'));
+  allowed(leadstarRun('ls $D/*'));
+});
+
+test('leadstar: mutations — dropping either fix turns its group red', () => {
+  const Module = require('node:module');
+  const file = path.join(__dirname, 'claude-home-read-guard.js');
+  const src = fs.readFileSync(file, 'utf8');
+  const mutant = (from, to) => {
+    assert.equal(src.split(from).length, 2, from);
+    const m = new Module(file, module);
+    m.filename = file;
+    m.paths = module.paths;
+    m._compile(src.replace(from, () => to), file);
+    return m.exports.handle;
+  };
+  const allowCases = [
+    'ls $D/*', 'D=/srv/work; ls $D/*',
+    'D=/srv/work; cat "$D"/*/x.json', 'D=/srv/work; du -sh ${D}/*', 'D=/srv/work; head -3 ${D%/x}/*/*.md',
+    'D=/srv/work; cp $D/* out/', 'D=/srv/work; ls $D/sub/*/log',
+  ];
+  const denyCases = [
+    'export D=$HOME/.claude; ls $D/*',
+    'export D=~/.claude; ls $D/**/x.json',
+    `readonly D=${path.join(home, '.claude')}; ls $D/*/x.json`,
+    'export D=$HOME/.claude; E=$D; ls $E/*',
+    'for D in ~/.claude; do ls $D/*; done',
+  ];
+  // 拿掉第 1 點（裸萬用字元只在 cmdDotglob 才算對到）：放行組要紅
+  const noStarRelax = mutant("    if (seg === '*' || seg === '**') {\n      if (cfgVar) return true;", '    if (false) {\n      if (cfgVar) return true;');
+  for (const c of allowCases) denied(leadstarRun(c, noStarRelax));
+  // 拿掉第 2 點（設定目錄賦值名單）：第一組擋題要紅
+  const noVarList = mutant('const cfgVar = Boolean(leadingVar) && (leadingVar === \'CLAUDE_CONFIG_DIR\' || cfgDirVars.has(leadingVar));', 'const cfgVar = false;');
+  for (const c of denyCases) allowed(leadstarRun(c, noVarList));
+});
+
+test('leadstar: the word "for" does not hide later assignments', () => {
+  // 英文單字 for 出現在句子裡時，解析不能停在等迴圈的狀態，後面的賦值照樣要記。
+  denied(leadstarRun('echo ready for work; export D=$HOME/.claude; ls $D/*'));
+  denied(leadstarRun('echo waiting for dir; for D in ~/.claude; do ls $D/*; done'));
+  denied(leadstarRun('D=$HOME/.claude; for E in $D; do ls $E/*; done'));
+  denied(leadstarRun('for D in /srv/a ~/.claude; do cat $D/*; done'));
+  // 迴圈變數與一般賦值沒指到設定目錄：放行
+  allowed(leadstarRun('for f in a b; do ls $f/*; done'));
+  allowed(leadstarRun('echo done for now; D=/srv/w; ls $D/*'));
+});
+
+test('leadstar: quoted, substituted and array values, and the worktrees path under the own home', () => {
+  denied(leadstarRun('export D=$HOME/.claude/worktrees; ls $D/*'));
+  denied(leadstarRun('export D=$HOME/.claude/worktrees; ls $D/../*'));
+  denied(leadstarRun('export D=${HOME}/.claude/worktrees; ls $D/../*'));
+  denied(leadstarRun('export D=~/.claude/worktrees; ls $D/../*'));
+  denied(leadstarRun('export D="$HOME/.claude/worktrees"; ls $D/../*'));
+  denied(leadstarRun('export D=$(echo "$HOME")/.claude; ls $D/*'));
+  denied(leadstarRun('export D="/srv/Jane Doe/.claude"; ls "$D"/*'));
+  denied(leadstarRun('D=($HOME/.claude); ls $D/*'));
+  denied(leadstarRun('D="$(echo $HOME)/.claude"; cat $D/*'));
+  allowed(leadstarRun('D=/srv/w/autopilot/.claude/worktrees; ls $D/*'));
+  allowed(leadstarRun('D=$HOME/projects/autopilot/.claude/worktrees; ls $D/*'));
+  allowed(leadstarRun('D=$(pwd)/out; ls $D/*'));
+  allowed(leadstarRun('D="/srv/Jane Doe/out"; ls "$D"/*'));
+  allowed(leadstarRun('D=(a b); ls $D/*'));
+  allowed(leadstarRun('D=$(git rev-parse --show-toplevel)/.claude/worktrees; ls $D/*'));
+  allowed(leadstarRun('D=/srv/w; echo "a b" $(date); ls $D/*'));
+});
+
+test('leadstar: a long option whose tail is the variable name is not an assignment', () => {
+  allowed(leadstarRun('dir=/srv/work; grep -rn --exclude-dir=.claude TODO $dir/*'));
+  allowed(leadstarRun('dir=/srv/work; grep -rn --exclude-dir=$(echo .claude) TODO $dir/*'));
+});

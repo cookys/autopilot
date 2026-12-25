@@ -279,4 +279,3 @@ else
 fi
 
 finalize_test
-</arg_value> sea_mark_unused

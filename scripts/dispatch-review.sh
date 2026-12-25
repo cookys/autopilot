@@ -62,6 +62,16 @@
 #                               #   one-line <dir>/tools its --tools (`none` = no tools, today's posture). Validated
 #                               #   before any spawn; references/hetero-dispatch.md "Role kit". Off unless given.
 #       [--bin <path>]          # override the runner binary; qoder: --qoder-bin / --qoder-config-dir
+#       [--no-engine-switch]    # opt out of the one-shot no-verdict-frame engine switch: when the
+#                               #   engine exits normally (rc=0) but its output carries no derived
+#                               #   verdict frame, dispatch-review otherwise re-runs ONCE on a
+#                               #   cross-family seat (local review seat from resolve-review-loop.sh
+#                               #   first, then the same family_guard_select walk as the agy
+#                               #   cloud-fallback retreat) and the result JSON carries
+#                               #   switched_from / switch_reason / first_raw_log. Blind
+#                               #   (AUTOPILOT_BLIND_DISCOVERY) and exam/qualification lanes never
+#                               #   switch. Off unless given; one switch per invocation, never on
+#                               #   top of another automatic retreat.
 #       [--implementer-family <family>]
 #                               # family of the engine that wrote this diff
 #                               #   (comma-separated when there are several).
@@ -195,6 +205,11 @@
 #                     Chinese label from scripts/lib/review-field-aliases.json),
 #     "no_finding_proof": "...|null", "raw_log": "<path>", "error": "...",
 #     "usage": { ... }|null, "diff_sha256"?: "<64 hex of --diff-file after that precondition>", "head_sha"?: "<--head-sha echo>" }
+#   A result of the one-shot no-verdict-frame engine switch (the switched child's run)
+#   additionally carries "switched_from": "<runner>/<model> that exited normally with no
+#   derived verdict frame>", "switch_reason": "no_verdict_frame", "first_raw_log":
+#   "<path>" (the first attempt's raw output, preserved); all three are absent on every
+#   un-switched result, so plain runs stay byte-identical (see --no-engine-switch).
 #   no_verdict emissions additionally carry "unratified_verdict":
 #   "SHIP-AS-IS"|"FIX-THEN-SHIP"|null — a transport-destroyed but content-verified
 #   verdict (full battery incl. leak scan + proof checks; locator = unique derived
@@ -343,6 +358,7 @@ HEADLOCK_CALLER_HEAD=""   # caller cwd HEAD captured before the pin's cd (manife
 HEADLOCK_CALLER_ROOT=""   # caller cwd toplevel captured before the pin's cd (manifest `repo_root`)
 DIFF_SHA256=""     # sha256 of --diff-file; set once that precondition passes
 RAW_ANSWER=0       # --raw-answer: return runner text for a caller-owned strict schema
+NO_ENGINE_SWITCH=0 # --no-engine-switch: never run the one-shot no-verdict-frame engine switch
 RUNNER=""; MODEL=""; DIFF_FILE=""; SPEC_FILE=""; EFFORT="xhigh"; EFFORT_EXPLICIT=0; TIMEOUT="5m"; IDLE_TIMEOUT="${AUTOPILOT_REVIEW_IDLE_TIMEOUT:-}"; IDLE_MARKER=""; IDLE_WRAP=(); BIN=""; ENDPOINT=""; ENDPOINT_SUPPLIED=0; CHECKLISTS=""; PACK_FILE=""; ALLOW_NARRATIVE=""; REVIEW_LANE=""
 QODER_BIN_EXPLICIT=""   # --qoder-bin; wins over --bin for the qoderclicn seat
 QODER_CONFIG_DIR=""     # --qoder-config-dir; forwarded as --config-dir only when set
@@ -401,6 +417,7 @@ while [[ $# -gt 0 ]]; do
     --lane)      { [ $# -ge 2 ] && [ -n "$2" ]; } || { echo "--lane requires a non-empty value" >&2; exit 2; }; REVIEW_LANE="$2"; shift 2 ;;
     --fleet-task) { [ $# -ge 2 ] && [[ "${2:-}" =~ ^[0-9A-HJKMNP-TV-Z]{26}$ ]]; } || { echo "--fleet-task requires a 26-char Crockford base32 task id" >&2; exit 2; }; FLEET_TASK_ARG="$2"; shift 2 ;;
     --endpoint)  { [ $# -ge 2 ] && [ -n "$2" ]; } || { echo "--endpoint requires a non-empty value" >&2; exit 2; }; ENDPOINT="$2"; [ "$ENDPOINT" = "@none" ] && ENDPOINT=""; ENDPOINT_SUPPLIED=1; shift 2 ;;
+    --no-engine-switch) NO_ENGINE_SWITCH=1; shift ;;
     -h|--help)   awk 'NR>1 { if ($0 !~ /^#/) exit; print }' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown arg: $1" >&2; exit 2 ;;
   esac
@@ -874,6 +891,20 @@ review_probe_suffix() {
   fi
   printf '%s' "$_s"
 }
+# 01MAHKD57QE2GQD5DT809D976X: the one-shot no-verdict-frame engine switch re-runs this
+# script as a child with AUTOPILOT_REVIEW_NO_FRAME_RETRIED=1; only THAT run's result JSON
+# carries the switch evidence (who answered with no frame, why, where the first raw output
+# is). Every un-switched path prints nothing — plain results stay byte-identical.
+no_frame_switch_suffix() {
+  [ "${AUTOPILOT_REVIEW_NO_FRAME_RETRIED:-}" = "1" ] || return 0
+  local _s=""
+  [ -n "${AUTOPILOT_REVIEW_NO_FRAME_FROM:-}" ] \
+    && _s="${_s}, \"switched_from\": \"$(_rv_esc "$AUTOPILOT_REVIEW_NO_FRAME_FROM")\""
+  _s="${_s}, \"switch_reason\": \"no_verdict_frame\""
+  [ -n "${AUTOPILOT_REVIEW_NO_FRAME_FIRST_RAW:-}" ] \
+    && _s="${_s}, \"first_raw_log\": \"$(_rv_esc "$AUTOPILOT_REVIEW_NO_FRAME_FIRST_RAW")\""
+  printf '%s' "$_s"
+}
 # One cloud-fallbacks.jsonl row per retreat, written when the review ends so the row carries
 # how it ended. Same writer as consult and the implementer retreat.
 review_log_fallback() {
@@ -1138,7 +1169,7 @@ try { const v = JSON.parse(process.argv[3]); if (typeof v === "string" && v) fle
 const row = { ts: new Date().toISOString(), script: process.argv[4], reason: msg.slice(0, 200), gate: gateName(msg), fleet_task: fleet, runner: process.argv[5] || null, model: process.argv[6] || null };
 try { fs.appendFileSync(process.argv[7], JSON.stringify(row) + "\n"); } catch {}
 ' "$_REVIEW_SELF_DIR/lib/dispatch-gate-names.js" "$1" "$_dp_ft" "dispatch-review" "${RUNNER:-}" "${MODEL:-}" "$_dp_dir/dispatch-refusals.jsonl" >/dev/null 2>&1 || true
-  _dp_json="$(printf '{ "runner": "%s", "model": "%s", "status": "precondition_failed", "fleet_task": %s, "verdict": null, "findings": "", "no_finding_proof": null, "raw_log": null, "error": "%s", "usage": null%s%s }' "$(_rv_esc "$RUNNER")" "$(_rv_esc "$MODEL")" "$_dp_ft" "$(_rv_esc "$1")" "$(review_probe_suffix)" "$(_local_runner_fields)")"
+  _dp_json="$(printf '{ "runner": "%s", "model": "%s", "status": "precondition_failed", "fleet_task": %s, "verdict": null, "findings": "", "no_finding_proof": null, "raw_log": null, "error": "%s", "usage": null%s%s }' "$(_rv_esc "$RUNNER")" "$(_rv_esc "$MODEL")" "$_dp_ft" "$(_rv_esc "$1")" "$(review_probe_suffix)$(no_frame_switch_suffix)" "$(_local_runner_fields)")"
   printf '%s\n' "$_dp_json"
   review_log_fallback "precondition_failed"
   # A start row was written (the run got as far as the dispatch): close it so it does not stay "running" forever.
@@ -2182,31 +2213,27 @@ record_dispatch_usage() {
     --provider-session-id "${CHILD_SESSION_ID:-}" || true
 }
 
-# One-shot agy retreat after a no_verdict. Not an endpoint probe, so
-# AUTOPILOT_ENDPOINT_PREPROBE does not gate it. Returns when this failure must be
-# emitted as-is. Never returns when it re-runs: the child prints the result
-# (served_by via review_probe_suffix) and this process exits with the child's status.
-agy_post_failure_retreat() {
-  [ "$RUNNER" = "agy" ] || return 0
-  [ "${AUTOPILOT_AGY_REVIEW_RETREATED:-}" = "1" ] && return 0
-  [ -n "${RAW_LOG:-}" ] && [ -r "$RAW_LOG" ] || return 0
-  local classification
-  classification="$("$_REVIEW_SELF_DIR/engine-capability-state.js" classify-error --file "$RAW_LOG" --exit-code "${AGY_RC:-1}" 2>/dev/null)" || return 0
-  case "$classification" in
-    quota_exhausted|rate_limited|unavailable) ;;
-    *) return 0 ;;
-  esac
-  local _rv_resolve_err _rv_resolved _rv_resolve_rc _rv_parsed
-  _rv_resolve_err="$(mktemp -t dispatch-review-resolve-XXXXXX)"
-  _rv_resolved="$("$_REVIEW_SELF_DIR/resolve-review-loop.sh" 2>"$_rv_resolve_err")"
-  _rv_resolve_rc=$?
-  if [[ "$_rv_resolve_rc" -ne 0 || -z "$_rv_resolved" ]]; then
-    rm -f "$_rv_resolve_err"
-    return 0
+# Shared retreat plumbing (01MAHKD57QE2GQD5DT809D976X): the agy post-failure retreat and
+# the no-verdict-frame engine switch both (1) resolve the review loop once for the
+# reviewer seat / policy / cloud rung and (2) re-dispatch this same script once on the
+# selected seat, relaying the child. Extracted so the two paths cannot drift.
+# review_retreat_resolve_loop: sets _RLS_RESOLVED (raw JSON) plus the parsed _RLS_ENG /
+# _RLS_RUN / _RLS_EP / _RLS_EFF / _RLS_POL / _RLS_RE / _RLS_RF / _RLS_RR / _RLS_REP;
+# returns 1 when the config is missing or unparseable (caller emits the failure as-is).
+review_retreat_resolve_loop() {
+  local _err _resolved _rc _parsed
+  _RLS_RESOLVED="" _RLS_ENG="" _RLS_RUN="" _RLS_EP="" _RLS_EFF="" _RLS_POL="" _RLS_RE="" _RLS_RF="" _RLS_RR="" _RLS_REP=""
+  _err="$(mktemp -t dispatch-review-resolve-XXXXXX)"
+  _resolved="$("$_REVIEW_SELF_DIR/resolve-review-loop.sh" 2>"$_err")"
+  _rc=$?
+  if [[ "$_rc" -ne 0 || -z "$_resolved" ]]; then
+    rm -f "$_err"
+    return 1
   fi
-  rm -f "$_rv_resolve_err"
-  # Same policy/rung/tuple rule as the reviewer-seat pre-probe.
-  _rv_parsed="$(node -e '
+  rm -f "$_err"
+  _RLS_RESOLVED="$_resolved"
+  # Same policy/rung fields as the reviewer-seat pre-probe (plus the local seat's effort).
+  _parsed="$(node -e '
 let j; try { j = JSON.parse(process.argv[1]); } catch { process.exit(0); }
 const s = (v) => (v === null || v === undefined) ? "" : String(v);
 const policyField = s(j.reviewer_on_engine_unavailable);
@@ -2217,15 +2244,108 @@ const rung = reviewerSet ? reviewerRung : j.cloud_fallback_rung;
 let re = "", rf = "", rr = "", rep = "";
 if (rung && typeof rung === "object") { re = s(rung.engine); rf = s(rung.effort); rr = s(rung.runner); rep = s(rung.endpoint); }
 const clean = (v) => String(v).replace(/[|\n]/g, " ");
-process.stdout.write([s(j.reviewer_engine), s(j.reviewer_runner), s(j.reviewer_endpoint), policy, re, rf, rr, rep].map(clean).join("|"));
-' "$_rv_resolved" 2>/dev/null)" || _rv_parsed=""
-  local _rv_eng _rv_run _rv_ep _rv_pol _rv_re _rv_rf _rv_rr _rv_rep _rv_eng_live _rv_fg_live
-  IFS='|' read -r _rv_eng _rv_run _rv_ep _rv_pol _rv_re _rv_rf _rv_rr _rv_rep <<< "${_rv_parsed}"
+process.stdout.write([s(j.reviewer_engine), s(j.reviewer_runner), s(j.reviewer_endpoint), s(j.reviewer_effort), policy, re, rf, rr, rep].map(clean).join("|"));
+' "$_resolved" 2>/dev/null)" || _parsed=""
+  IFS='|' read -r _RLS_ENG _RLS_RUN _RLS_EP _RLS_EFF _RLS_POL _RLS_RE _RLS_RF _RLS_RR _RLS_REP <<< "${_parsed}"
+  return 0
+}
+# review_retreat_rerun: rebuilds ORIG_ARGS for the selected seat (_FG_ENGINE/_FG_EFFORT/
+# _FG_RUNNER/_FG_ENDPOINT), spawns this same script once under env RETREAT_ENV (plus
+# DISPATCH_DETACH=0), relays the child's streams, records its usage row, and exits with
+# the child's status — it never returns. RETREAT_NOTE_LABEL (empty = no note) prepends
+# "[dispatch-review: <label>; first attempt raw log <RAW_LOG>]" to the child's raw log.
+# The --bin flag is dropped when the selected runner differs from the current one (a
+# stale --bin would point at the failed seat's engine).
+review_retreat_rerun() {
+  local -a _rr_args=()
+  local _i=0 _saw_effort=0 _saw_endpoint=0 _a _drop_bin=0
+  [[ "${_FG_RUNNER:-}" != "${RUNNER:-}" ]] && _drop_bin=1
+  while [ "$_i" -lt "${#ORIG_ARGS[@]}" ]; do
+    _a="${ORIG_ARGS[$_i]}"
+    case "$_a" in
+      --model)  _rr_args+=(--model "$_FG_ENGINE"); _i=$((_i + 2)) ;;
+      --runner) _rr_args+=(--runner "$_FG_RUNNER"); _i=$((_i + 2)) ;;
+      --effort) _rr_args+=(--effort "$_FG_EFFORT"); _saw_effort=1; _i=$((_i + 2)) ;;
+      --endpoint)
+        if [ -n "${_FG_ENDPOINT:-}" ]; then
+          _rr_args+=(--endpoint "$_FG_ENDPOINT"); _saw_endpoint=1
+        fi
+        _i=$((_i + 2))
+        ;;
+      --bin)
+        if [ "$_drop_bin" -eq 1 ]; then
+          _i=$((_i + 2))
+        else
+          _rr_args+=("$_a"); _i=$((_i + 1))
+        fi
+        ;;
+      *) _rr_args+=("$_a"); _i=$((_i + 1)) ;;
+    esac
+  done
+  # Automatic initial selection has no runner/model flags in ORIG_ARGS to replace.
+  _rr_args+=(--runner "$_FG_RUNNER" --model "$_FG_ENGINE")
+  [ "$_saw_effort" -eq 1 ] || _rr_args+=(--effort "$_FG_EFFORT")
+  if [ -n "${_FG_ENDPOINT:-}" ] && [ "$_saw_endpoint" -eq 0 ]; then
+    _rr_args+=(--endpoint "$_FG_ENDPOINT")
+  fi
+  local _child_out _child_err _child_rc _child_json
+  _child_out="$(mktemp -t dispatch-review-retreat-out-XXXXXX)"
+  _child_err="$(mktemp -t dispatch-review-retreat-err-XXXXXX)"
+  env DISPATCH_DETACH=0 ${RETREAT_ENV[@]+"${RETREAT_ENV[@]}"} \
+    "$0" "${_rr_args[@]}" >"$_child_out" 2>"$_child_err" < /dev/null
+  _child_rc=$?
+  cat "$_child_err" >&2
+  if [ -n "${RETREAT_NOTE_LABEL:-}" ] && [ -n "${RAW_LOG:-}" ] && [ -r "${RAW_LOG:-}" ]; then
+    node -e '
+const fs = require("fs");
+const text = fs.readFileSync(process.argv[1], "utf8");
+const lines = text.split("\n");
+let idx = -1;
+for (let i = lines.length - 1; i >= 0; i--) {
+  if (lines[i].startsWith("{")) { idx = i; break; }
+}
+if (idx < 0) process.exit(0);
+let j;
+try { j = JSON.parse(lines[idx]); } catch { process.exit(0); }
+const p = j && typeof j.raw_log === "string" ? j.raw_log : "";
+if (!p) process.exit(0);
+let body = "";
+try { body = fs.readFileSync(p, "utf8"); } catch { process.exit(0); }
+const note = "[dispatch-review: " + process.argv[2] + "; first attempt raw log " + process.argv[3] + "]\n";
+if (!body.startsWith(note)) fs.writeFileSync(p, note + body);
+' "$_child_out" "$RETREAT_NOTE_LABEL" "$RAW_LOG" >/dev/null 2>&1 || true
+  fi
+  _child_json="$(grep '^{' "$_child_out" | tail -n 1)"
+  [ -n "$_child_json" ] && record_dispatch_usage "$_child_json"
+  cat "$_child_out"
+  rm -f "$_child_out" "$_child_err"
+  exit "$_child_rc"
+}
+
+# One-shot agy retreat after a no_verdict. Not an endpoint probe, so
+# AUTOPILOT_ENDPOINT_PREPROBE does not gate it. Returns when this failure must be
+# emitted as-is. Never returns when it re-runs: the child prints the result
+# (served_by via review_probe_suffix) and this process exits with the child's status.
+agy_post_failure_retreat() {
+  [ "$RUNNER" = "agy" ] || return 0
+  [ "${AUTOPILOT_AGY_REVIEW_RETREATED:-}" = "1" ] && return 0
+  # Automatic switches never chain: a no-frame-switch child that still fails is emitted
+  # as-is, never retreated again (one automatic engine switch per invocation).
+  [ "${AUTOPILOT_REVIEW_NO_FRAME_RETRIED:-}" = "1" ] && return 0
+  [ -n "${RAW_LOG:-}" ] && [ -r "$RAW_LOG" ] || return 0
+  local classification
+  classification="$("$_REVIEW_SELF_DIR/engine-capability-state.js" classify-error --file "$RAW_LOG" --exit-code "${AGY_RC:-1}" 2>/dev/null)" || return 0
+  case "$classification" in
+    quota_exhausted|rate_limited|unavailable) ;;
+    *) return 0 ;;
+  esac
+  review_retreat_resolve_loop || return 0
+  local _rv_eng_live _rv_fg_live
   # Fleet-Task 01MAPY2SXRVQSA1C3FJ4W1CZZQ: the seat may carry a config (pre-rename) name while
   # the run used the fleet-renamed live model — the tuple rule compares the effective id.
-  _rv_eng_live="$(_agy_rename_apply "${_rv_eng:-}")"
-  [[ "$_rv_pol" == "cloud-fallback" && "$MODEL" == "${_rv_eng_live:-}" && "$RUNNER" == "$_rv_run" && "$ENDPOINT" == "$_rv_ep" ]] || return 0
-  if ! family_guard_select "$_rv_re" "$_rv_rf" "$_rv_rr" "$_rv_resolved" "$_rv_rep"; then
+  _rv_eng_live="$(_agy_rename_apply "${_RLS_ENG:-}")"
+  [[ "${_RLS_POL}" == "cloud-fallback" && "$MODEL" == "${_rv_eng_live:-}" && "$RUNNER" == "${_RLS_RUN}" && "$ENDPOINT" == "${_RLS_EP}" ]] || return 0
+  if ! family_guard_select "${_RLS_RE}" "${_RLS_RF}" "${_RLS_RR}" "${_RLS_RESOLVED}" "${_RLS_REP}"; then
     return 0
   fi
   # The cloud rung can be the very model that just failed: the fleet rename lands a carbon
@@ -2236,7 +2356,7 @@ process.stdout.write([s(j.reviewer_engine), s(j.reviewer_runner), s(j.reviewer_e
   _rv_fg_live="$(_agy_rename_apply "${_FG_ENGINE:-}")"
   if [ -n "$_rv_fg_live" ] && [ "$_rv_fg_live" = "$MODEL" ]; then
     echo "dispatch-review: fallback rung ${_FG_ENGINE}@${_FG_RUNNER} is the failed model ${MODEL} (fleet rename); retreating to a different family" >&2
-    if ! family_guard_select "" "" "" "$_rv_resolved" "" "$MODEL"; then
+    if ! family_guard_select "" "" "" "${_RLS_RESOLVED}" "" "$MODEL"; then
       echo "dispatch-review: no cross-family reviewer left; emitting the ${classification} failure as-is" >&2
       return 0
     fi
@@ -2259,71 +2379,91 @@ process.stdout.write(JSON.stringify(sf.buildFallbackRecord({
   FALLBACK_LOG_ROW="$(node -e '
 process.stdout.write(JSON.stringify({ run_id: process.argv[1] ? process.argv[1] : null, from_runner: process.argv[2], from_endpoint: null, error_class: process.argv[3], to_rung: process.argv[4], branch: null, served_by: process.argv[4], probe: null, fallback: JSON.parse(process.argv[5]), implementer_family: process.argv[6] || "unknown", ...(process.argv[7] ? { pace_choice: JSON.parse(process.argv[7]) } : {}) }));
 ' "${RUN_ID:-}" "$RUNNER" "$classification" "$served" "$_fb_json" "${IMPLEMENTER_FAMILY:-unknown}" "${_FG_PACE_CHOICE_JSON:-}")"
-  echo "dispatch-review: retreating once to cloud rung ${served} (reviewer_on_engine_unavailable: ${_rv_pol})" >&2
+  echo "dispatch-review: retreating once to cloud rung ${served} (reviewer_on_engine_unavailable: ${_RLS_POL})" >&2
   echo "dispatch-review: agy retreat kept first-attempt raw log ${RAW_LOG}" >&2
-  local -a _agy_retreat_args=()
-  local _i=0 _saw_effort=0 _saw_endpoint=0 _a _drop_bin=0
-  [[ "$_FG_RUNNER" != "agy" ]] && _drop_bin=1
-  while [ "$_i" -lt "${#ORIG_ARGS[@]}" ]; do
-    _a="${ORIG_ARGS[$_i]}"
-    case "$_a" in
-      --model)  _agy_retreat_args+=(--model "$_FG_ENGINE"); _i=$((_i + 2)) ;;
-      --runner) _agy_retreat_args+=(--runner "$_FG_RUNNER"); _i=$((_i + 2)) ;;
-      --effort) _agy_retreat_args+=(--effort "$_FG_EFFORT"); _saw_effort=1; _i=$((_i + 2)) ;;
-      --endpoint)
-        if [ -n "${_FG_ENDPOINT:-}" ]; then
-          _agy_retreat_args+=(--endpoint "$_FG_ENDPOINT"); _saw_endpoint=1
-        fi
-        _i=$((_i + 2))
-        ;;
-      --bin)
-        if [ "$_drop_bin" -eq 1 ]; then
-          _i=$((_i + 2))
-        else
-          _agy_retreat_args+=("$_a"); _i=$((_i + 1))
-        fi
-        ;;
-      *) _agy_retreat_args+=("$_a"); _i=$((_i + 1)) ;;
-    esac
-  done
-  # Automatic initial selection has no runner/model flags in ORIG_ARGS to replace.
-  _agy_retreat_args+=(--runner "$_FG_RUNNER" --model "$_FG_ENGINE")
-  [ "$_saw_effort" -eq 1 ] || _agy_retreat_args+=(--effort "$_FG_EFFORT")
-  if [ -n "${_FG_ENDPOINT:-}" ] && [ "$_saw_endpoint" -eq 0 ]; then
-    _agy_retreat_args+=(--endpoint "$_FG_ENDPOINT")
-  fi
-  local _child_out _child_err _child_rc _child_json
-  _child_out="$(mktemp -t dispatch-review-retreat-out-XXXXXX)"
-  _child_err="$(mktemp -t dispatch-review-retreat-err-XXXXXX)"
-  AUTOPILOT_AGY_REVIEW_RETREATED=1 DISPATCH_DETACH=0 \
-    AUTOPILOT_AGY_RETREAT_SERVED_BY="$served" \
-    AUTOPILOT_AGY_RETREAT_LOG_ROW="$FALLBACK_LOG_ROW" \
-    "$0" "${_agy_retreat_args[@]}" >"$_child_out" 2>"$_child_err" < /dev/null
-  _child_rc=$?
-  cat "$_child_err" >&2
-  node -e '
-const fs = require("fs");
-const text = fs.readFileSync(process.argv[1], "utf8");
-const lines = text.split("\n");
-let idx = -1;
-for (let i = lines.length - 1; i >= 0; i--) {
-  if (lines[i].startsWith("{")) { idx = i; break; }
+  RETREAT_ENV=(
+    "AUTOPILOT_AGY_REVIEW_RETREATED=1"
+    "AUTOPILOT_AGY_RETREAT_SERVED_BY=$served"
+    "AUTOPILOT_AGY_RETREAT_LOG_ROW=$FALLBACK_LOG_ROW"
+  )
+  RETREAT_NOTE_LABEL="agy cloud retreat"
+  review_retreat_rerun
 }
-if (idx < 0) process.exit(0);
-let j;
-try { j = JSON.parse(lines[idx]); } catch { process.exit(0); }
-const p = j && typeof j.raw_log === "string" ? j.raw_log : "";
-if (!p) process.exit(0);
-let body = "";
-try { body = fs.readFileSync(p, "utf8"); } catch { process.exit(0); }
-const note = "[dispatch-review: agy cloud retreat; first attempt raw log " + process.argv[2] + "]\n";
-if (!body.startsWith(note)) fs.writeFileSync(p, note + body);
-' "$_child_out" "$RAW_LOG" >/dev/null 2>&1 || true
-  _child_json="$(grep '^{' "$_child_out" | tail -n 1)"
-  [ -n "$_child_json" ] && record_dispatch_usage "$_child_json"
-  cat "$_child_out"
-  rm -f "$_child_out" "$_child_err"
-  exit "$_child_rc"
+
+# 01MAHKD57QE2GQD5DT809D976X: one-shot engine switch when the reviewer EXITED NORMALLY
+# (rc=0 — every runner branch reports a non-zero rc with emit_no_verdict BEFORE the shared
+# parser, so reaching the parser means a clean exit) but its output carries no usable
+# derived verdict frame. Incident shape: `--runner opencode --model opencode-go/grok-4.7`
+# answered "我來看差異" five times and exited 0 (status no_verdict), while the same diff
+# got a verdict immediately on a different engine.
+# Seat choice follows the agy retreat: the local review seat from resolve-review-loop.sh
+# first, then the same family_guard_select walk (custom rung / prefs / pace / chain),
+# always cross-family relative to the implementer AND to the engine that just failed
+# (unknown family compares nothing, same convention as the exclude rule). The child
+# re-runs the full preflight (outbound scan + data-class guard included) on the same
+# diff. Gates (one switch per invocation; never blind/exam; --no-engine-switch; no
+# chaining on top of the agy retreat) make it return 1 — the caller then emits
+# no_verdict exactly as before. Never returns 0: review_retreat_rerun exits.
+no_frame_engine_switch() {
+  local reason="$1"
+  [ "${AUTOPILOT_REVIEW_NO_FRAME_RETRIED:-}" = "1" ] && return 1   # already switched once
+  [ "${AUTOPILOT_AGY_REVIEW_RETREATED:-}" = "1" ] && return 1      # never chain after a retreat
+  [ "${NO_ENGINE_SWITCH:-0}" = "1" ] && return 1                   # caller opted out
+  [ "${AUTOPILOT_BLIND_DISCOVERY:-0}" = "1" ] && return 1          # blind discovery never switches
+  [ -n "${REVIEW_SUPPLIER_LANE:-}" ] && return 1                   # exam lane (resolved lane)
+  [ "${AUTOPILOT_AGY_POOL_RENAME:-}" = "off" ] && return 1         # exam/qualification marker
+  review_retreat_resolve_loop || {
+    echo "dispatch-review: no verdict frame from ${RUNNER}/${MODEL} (${reason}); review-loop config unavailable — emitting no_verdict as-is" >&2
+    return 1
+  }
+  family_guard_bind "${_RLS_RESOLVED}"
+  local _sfam _mfam
+  _mfam="$(_review_family_of "$MODEL")"
+  # Priority: the local review seat from the loop config — a genuinely different seat that
+  # is not the implementer's family nor the failed engine's family (both-known rule).
+  if [ -n "${_RLS_ENG:-}" ] && [ -n "${_RLS_RUN:-}" ] \
+     && { [ "${_RLS_ENG}" != "$MODEL" ] || [ "${_RLS_RUN}" != "$RUNNER" ]; }; then
+    if ! family_guard_same "${_RLS_ENG}"; then
+      _sfam="$(_review_family_of "${_RLS_ENG}")"
+      if [ "$_sfam" = "$_mfam" ] && [ "$_sfam" != "unknown" ]; then
+        echo "dispatch-review: local review seat ${_RLS_ENG}@${_RLS_RUN} is the failed engine's family (${_sfam}); not switching there" >&2
+      elif cn_gate_reviewer_ok "${_RLS_RUN}" "${_RLS_ENG}" "${_RLS_EP:-}"; then
+        _FG_ENGINE="${_RLS_ENG}"
+        _FG_EFFORT="${_RLS_EFF:-high}"
+        _FG_RUNNER="${_RLS_RUN}"
+        _FG_ENDPOINT="${_RLS_EP:-}"
+      fi
+    else
+      echo "dispatch-review: local review seat ${_RLS_ENG}@${_RLS_RUN} is the implementer's family; not switching there" >&2
+    fi
+  fi
+  # Otherwise the cloud rung from config (same walk as the agy retreat; the pace/chain
+  # paths already exclude the failed model and the implementer family).
+  if [ -z "${_FG_ENGINE:-}" ] && ! family_guard_select "${_RLS_RE:-}" "${_RLS_RF:-}" "${_RLS_RR:-}" "${_RLS_RESOLVED}" "${_RLS_REP:-}" "$MODEL"; then
+    echo "dispatch-review: no verdict frame from ${RUNNER}/${MODEL} (${reason}); no cross-family reviewer — emitting no_verdict as-is" >&2
+    return 1
+  fi
+  # The walk can still land on the failed engine's FAMILY (a sibling model) — the switch
+  # exists to get a different engine, so re-select without the custom rung (same rule as
+  # the agy retreat's same-model re-selection).
+  _sfam="$(_review_family_of "${_FG_ENGINE:-}")"
+  if [ -n "$_sfam" ] && [ "$_sfam" != "unknown" ] && [ "$_sfam" = "$_mfam" ]; then
+    echo "dispatch-review: fallback rung ${_FG_ENGINE}@${_FG_RUNNER} is the failed engine's family (${_sfam}); switching again to a different family" >&2
+    if ! family_guard_select "" "" "" "${_RLS_RESOLVED}" "" "$MODEL"; then
+      echo "dispatch-review: no verdict frame from ${RUNNER}/${MODEL} (${reason}); no cross-family reviewer left — emitting no_verdict as-is" >&2
+      return 1
+    fi
+  fi
+  passive_capture "no_verdict"
+  local served="${_FG_ENGINE}/${_FG_EFFORT}@${_FG_RUNNER}${_FG_ENDPOINT:+#${_FG_ENDPOINT}}"
+  echo "dispatch-review: no verdict frame from ${RUNNER}/${MODEL} (${reason}); switching engine once to ${served}" >&2
+  RETREAT_ENV=(
+    "AUTOPILOT_REVIEW_NO_FRAME_RETRIED=1"
+    "AUTOPILOT_REVIEW_NO_FRAME_FROM=${RUNNER}/${MODEL}"
+    "AUTOPILOT_REVIEW_NO_FRAME_FIRST_RAW=${RAW_LOG:-}"
+  )
+  RETREAT_NOTE_LABEL="no-frame switch"
+  review_retreat_rerun
 }
 
 review_scan_claude_home_deny() {
@@ -2376,7 +2516,7 @@ emit_no_verdict() {
   local _rv_json _agy_error_category
   _agy_error_category="$(review_agy_error_category)"
   _rv_json="$(printf '{ "runner": "%s", "model": "%s", "status": "no_verdict", "verdict": null, "findings": "", "no_finding_proof": null, "raw_log": "%s", "error": "%s", "usage": %s, "unratified_verdict": %s, "claude_home_deny_hits": %s%s%s%s%s%s }' \
-    "$RUNNER" "$(json_escape "$MODEL")" "$(json_escape "$RAW_LOG")" "$(json_escape "$reason")" "$REVIEW_USAGE_JSON" "$UNRATIFIED_VERDICT" "${CLAUDE_HOME_DENY_HITS:-0}" "$format_reject_json" "$nv_json" "$(review_probe_suffix)" "$(_local_runner_fields)" "${_agy_error_category:+, \"error_category\": \"$(json_escape "$_agy_error_category")\"}")"
+    "$RUNNER" "$(json_escape "$MODEL")" "$(json_escape "$RAW_LOG")" "$(json_escape "$reason")" "$REVIEW_USAGE_JSON" "$UNRATIFIED_VERDICT" "${CLAUDE_HOME_DENY_HITS:-0}" "$format_reject_json" "$nv_json" "$(review_probe_suffix)$(no_frame_switch_suffix)" "$(_local_runner_fields)" "${_agy_error_category:+, \"error_category\": \"$(json_escape "$_agy_error_category")\"}")"
   printf '%s\n' "$_rv_json"
   review_log_fallback "no_verdict"
   record_dispatch_usage "$_rv_json"
@@ -2445,6 +2585,7 @@ OPENCODE_HOME_ROOT=""   # clean temp HOME/XDG tree for the opencode seat (auth.j
 OPENCODE_OUT=""   # opencode reviewer stdout (NDJSON, then normalized in place); reaped on EXIT
 OPENCODE_ERR=""   # opencode stderr chrome
 OPENCODE_CLEAN="" # extracted final-assistant-text scratch file; reaped on EXIT if interrupted
+OPENCODE_PROMPT_FILE="" # opencode-only prompt (preamble + PROMPT_FILE); reaped on EXIT
 AGY_CWD=""
 AGY_OUT=""
 AGY_ERR=""
@@ -2485,6 +2626,7 @@ cleanup() {
   [ -n "$OPENCODE_OUT" ] && rm -f "$OPENCODE_OUT"
   [ -n "$OPENCODE_ERR" ] && rm -f "$OPENCODE_ERR"
   [ -n "$OPENCODE_CLEAN" ] && rm -f "$OPENCODE_CLEAN"
+  [ -n "$OPENCODE_PROMPT_FILE" ] && rm -f "$OPENCODE_PROMPT_FILE"
   [ -n "$AGY_CWD" ] && rm -rf "$AGY_CWD"
   [ -n "$AGY_OUT" ] && rm -f "$AGY_OUT"
   [ -n "$AGY_ERR" ] && rm -f "$AGY_ERR"
@@ -2962,7 +3104,7 @@ elif [[ "$RUNNER" = "cc-shim" ]]; then
 fi
 if ! review_supplier_preflight_cli "$_REVIEW_SELF_DIR/lib" "$MODEL" "${ENDPOINT:-}" "$_sp_base" "${REVIEW_LANE:-}" "${SOURCE_REPO:-${REPO_ROOT:-$PWD}}"; then
   _sp_json="$(printf '{ "runner": "%s", "model": "%s", "status": "refused", "reason": "supplier_preflight", "step": "%s", "verdict": null, "findings": "", "no_finding_proof": null, "raw_log": null, "error": "%s", "usage": null%s%s }' \
-    "$(_rv_esc "$RUNNER")" "$(_rv_esc "$MODEL")" "$(_rv_esc "${REVIEW_SUPPLIER_STEP:-supplier}")" "$(_rv_esc "supplier-preflight refused step=${REVIEW_SUPPLIER_STEP:-supplier}")" "$(review_probe_suffix)" "$(_local_runner_fields)")"
+    "$(_rv_esc "$RUNNER")" "$(_rv_esc "$MODEL")" "$(_rv_esc "${REVIEW_SUPPLIER_STEP:-supplier}")" "$(_rv_esc "supplier-preflight refused step=${REVIEW_SUPPLIER_STEP:-supplier}")" "$(review_probe_suffix)$(no_frame_switch_suffix)" "$(_local_runner_fields)")"
   printf '%s\n' "$_sp_json"
   exit 3
 fi
@@ -3539,9 +3681,16 @@ elif [[ "$RUNNER" = "opencode" ]]; then
   trap 'oc_stop_forward INT' INT
   trap 'oc_stop_forward HUP' HUP
   if [ -z "$OC_SETSID" ]; then set -m; fi
+  # 01MAHKD57QE2GQD5DT809D976X: opencode exits 0 with a one-line acknowledgement
+  # ("我來看差異") when it thinks it will still inspect files — it has NO tools and only
+  # this one turn, so the verdict frame IS the whole reply. The preamble says exactly
+  # that. Static trusted text (no interpolation), so it adds nothing the outbound scan of
+  # PROMPT_FILE didn't already clear; the other runners keep the canonical PROMPT_FILE.
+  OPENCODE_PROMPT_FILE="$(mktemp -t dispatch-review-opencode-prompt-XXXXXX)"
+  { printf '%s\n\n' "You have no tools and only this one turn. Reply with the verdict frame now; do not say you will inspect files."; cat "$PROMPT_FILE"; } > "$OPENCODE_PROMPT_FILE"
   # shellcheck disable=SC2086
   $OC_SETSID timeout "$TIMEOUT" ${IDLE_WRAP[@]+"${IDLE_WRAP[@]}"} ${NONCLAUDE_HOME_DENY_PREFIX[@]+"${NONCLAUDE_HOME_DENY_PREFIX[@]}"} bash -c 'cd "$1" && in="$2" && shift 2 && exec "$@" < "$in"' \
-      _ "$OPENCODE_CWD" "$PROMPT_FILE" \
+      _ "$OPENCODE_CWD" "$OPENCODE_PROMPT_FILE" \
       env "${OC_ENV[@]}" "$OPENCODE_BIN" "${OC_ARGV[@]}" > "$OPENCODE_OUT" 2> "$OPENCODE_ERR" &
   OC_PID=$!
   set +m
@@ -4268,16 +4417,27 @@ if [ -s "$FRAME_CLOSE_FILE" ]; then
 fi
 rm -f "$FRAME_CLOSE_FILE"
 if [ "$PARSE_RC" -ne 0 ]; then
+  _nv_switchable=0
   case "$PARSE_RC" in
-    2) emit_no_verdict "no derived BEGIN frame found in response" ;;
-    3) FORMAT_REJECT=1; emit_no_verdict "duplicate derived BEGIN marker found inside capture" ;;
-    5) emit_no_verdict "frame began but derived END marker was never found" ;;
-    6) FORMAT_REJECT=1; emit_no_verdict "trailing non-blank content after the derived END marker" ;;
-    7) FORMAT_REJECT=1; emit_no_verdict "leading chrome contained framing vocabulary without being the exact frame line — rejected, not skipped" ;;
-    8) emit_no_verdict "leading chrome exceeded the budget (${CHROME_MAX_LINES} lines / ${CHROME_MAX_BYTES} bytes) before any derived BEGIN frame" ;;
-    9) emit_no_verdict "leading chrome echoed prompt/diff structure — the skipped prefix is held to the same leak rule as the block" ;;
-    *) emit_no_verdict "response did not start with the expected wrapped block" ;;
+    2) _nv_reason="no derived BEGIN frame found in response"; _nv_switchable=1 ;;
+    3) FORMAT_REJECT=1; _nv_reason="duplicate derived BEGIN marker found inside capture" ;;
+    5) _nv_reason="frame began but derived END marker was never found"; _nv_switchable=1 ;;
+    6) FORMAT_REJECT=1; _nv_reason="trailing non-blank content after the derived END marker" ;;
+    7) FORMAT_REJECT=1; _nv_reason="leading chrome contained framing vocabulary without being the exact frame line — rejected, not skipped" ;;
+    8) _nv_reason="leading chrome exceeded the budget (${CHROME_MAX_LINES} lines / ${CHROME_MAX_BYTES} bytes) before any derived BEGIN frame"; _nv_switchable=1 ;;
+    9) _nv_reason="leading chrome echoed prompt/diff structure — the skipped prefix is held to the same leak rule as the block"; _nv_switchable=1 ;;
+    *) _nv_reason="response did not start with the expected wrapped block"; _nv_switchable=1 ;;
   esac
+  # 01MAHKD57QE2GQD5DT809D976X: the engine exited normally (every runner branch reports a
+  # non-zero rc with emit_no_verdict BEFORE this parser, so reaching it means rc=0) but its
+  # output carries no usable verdict frame — one automatic engine switch to a cross-family
+  # seat. The FORMAT_REJECT cases (3/6/7) are a frame present but format non-conforming:
+  # the seat answered and broke an output rule, so no engine switch for them.
+  if [ "$_nv_switchable" = "1" ]; then
+    no_frame_engine_switch "$_nv_reason" || emit_no_verdict "$_nv_reason"
+  else
+    emit_no_verdict "$_nv_reason"
+  fi
 fi
 
 # The content battery (size cap, leak scan, VERDICT exactness, FINDINGS,
@@ -4308,7 +4468,7 @@ _rv_json="$(printf '{ "runner": "%s", "model": "%s", "status": "reviewed", "verd
   "$(json_escape "$RAW_LOG")" "$REVIEW_USAGE_JSON" "$(json_escape "$FRAME_CLOSED_BY")" "${CLAUDE_HOME_DENY_HITS:-0}" \
   "$([ "${BATTERY_FIELD_ALIAS:-0}" = "1" ] && printf ', "field_alias": true' || printf '')" \
   "$([ "${ROLE_KIT_ACTIVE:-0}" -eq 1 ] && printf ', "role_kit": %s' "$ROLE_KIT_JSON")" \
-  "$(review_probe_suffix)" "$(_local_runner_fields)")"
+  "$(review_probe_suffix)$(no_frame_switch_suffix)" "$(_local_runner_fields)")"
 REVIEW_VERDICT="$VERDICT"   # the exit trap rewrites the manifest with it
 printf '%s\n' "$_rv_json"
 review_log_fallback "reviewed"

@@ -4865,3 +4865,56 @@ test('01MAKJRRJ4GY3V1K0XDS49SZ5S: a quoted dotglob option name still turns dotgl
     for (const command of fixed) allowed(run(command, m.exports.handle));
   } finally { fs.rmSync(H, { recursive: true, force: true }); }
 });
+
+// 程式內文裡的萬用字元：固定前綴和設定目錄無關、展開後也沒有一項連進去，就不因項目超過 256 個而擋。
+test('01MAKJRRJ4GY3V1K0XDS49SZ5S: a glob inside program text over a large unrelated directory is judged by its matches', () => {
+  const H = path.join(temp, 'homes', 'text-glob');
+  const tables = path.join(H, 'repo', 'etc');
+  const linked = path.join(H, 'repo', 'linked');
+  const work = path.join(H, 'work');
+  for (const d of [tables, linked, work, path.join(H, '.claude')]) fs.mkdirSync(d, { recursive: true });
+  fs.writeFileSync(path.join(H, '.claude', 'settings.json'), '{}');
+  for (let i = 0; i < 300; i++) for (const d of [tables, linked]) fs.writeFileSync(path.join(d, `t${i}.tsv`), 'a\tb\n');
+  fs.symlinkSync(path.join(H, '.claude', 'settings.json'), path.join(linked, 'zz.tsv'));
+  const body = (glob) => `import glob\nfor f in glob.glob('${glob}'):\n    print(len(open(f).read()))\n`;
+  const heredoc = (glob) => `T=${H}/repo; git -C $T log -1 2>&1 | head -1; python3 -I - <<'E'\n${body(glob)}E`;
+  fs.writeFileSync(path.join(work, 'count.py'), 'import sys\nprint(len(sys.argv))\n');
+  fs.writeFileSync(path.join(work, 'cases.jsonl'), `${JSON.stringify({ command: heredoc(`${tables}/*`) })}\n`);
+  fs.writeFileSync(path.join(work, 'tables.py'), `# a > b\n${body(`${tables}/*.tsv`)}`);
+  const run = (command, guard) => call('Bash', { command }, {}, work, guard);
+  try {
+    const pass = [
+      heredoc(`${tables}/*`),
+      heredoc(`${tables}/*.tsv`),
+      'python3 -I tables.py',
+      'python3 -I tables.py > out.txt',
+    ];
+    for (const command of pass) allowed(run(command));
+    allowed(run(`timeout 110 python3 -I count.py ${H}/repo cases.jsonl 0 ${tables} 2>&1 | tail -3`));
+    for (const command of [
+      heredoc(`${linked}/*`),
+      heredoc(`${linked}/*.tsv`),
+      heredoc(`${H}/.*/settings.json`),
+      heredoc(`${H}/.c*/*`),
+      heredoc(`${H}/*/../.claude/*`),
+      heredoc(`${H}/.claude/*`),
+      heredoc('~/.claude/*'),
+      `D=${H}/.claude; cat $D/settings.json 2>&1`,
+      `cat ${H}/.*/settings.json 2>&1`,
+      `cat ${linked}/*.tsv 2>&1`,
+      `grep -rn x ${H} 2>/dev/null`,
+      `rm -rf ${tables}/t*`,
+    ]) denied(run(command));
+    // 負控制：拿掉修正，放行題變擋。
+    const Module = require('node:module');
+    const file = path.join(__dirname, 'claude-home-read-guard.js');
+    const src = fs.readFileSync(file, 'utf8');
+    const from = 'const looseWrite = ownRecord || textGlob;';
+    assert.equal(src.split(from).length, 2);
+    const m = new Module(file, module);
+    m.filename = file;
+    m.paths = module.paths;
+    m._compile(src.replace(from, 'const looseWrite = ownRecord;'), file);
+    for (const command of pass) denied(run(command, m.exports.handle));
+  } finally { fs.rmSync(H, { recursive: true, force: true }); }
+});

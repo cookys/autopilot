@@ -1596,7 +1596,11 @@ function globReachesConfigOne(pattern, root, homes, payload = null, targetOpts =
     // An absolute prefix disjoint from every protected config dir uses the
     // disjoint read limits: one directory's size is not a deny, and a symlink
     // into the config dir is still denied by the walk below.
-    const writeAnchored = Boolean(targetOpts?.write) && !ownRecord && (
+    // 01MAKJRRJ4GY3V1K0XDS49SZ5S：從程式內文挑出來的萬用字元，「寫入」只是整段文字有 > 之類的字樣推的。固定前綴
+    // 和設定目錄無關時，走訪結果就是答案（連結照樣解開判），不因目錄項目多就擋；命令直接寫入的運算元仍用小上限。
+    const textGlob = Boolean(targetOpts?.fromText) && disjoint && !rest.includes('**') && !rest.includes('..');
+    const looseWrite = ownRecord || textGlob;
+    const writeAnchored = Boolean(targetOpts?.write) && !looseWrite && (
       /claud/i.test(pat) ||
       /^\/(?:home|root)(?:\/|$)/.test(pat) ||
       homes.some((h) => pat === h || pat.startsWith(`${h}/`))
@@ -1608,7 +1612,7 @@ function globReachesConfigOne(pattern, root, homes, payload = null, targetOpts =
     // 點開頭的目錄，走訪結果就是答案（連結照樣解開判），所以不因家目錄項目多就擋；逾時仍擋。
     const homeToolDirs = !targetOpts?.write && Boolean(payload) && globShellDots && homes.some((h) => cur === h || cur === realOrLexical(h))
       && (rest.length === 2 || rest.length === 3) && rest[1] === 'bin' && !rest[0].startsWith('.') && !rest.includes('**') && !rest.includes('..');
-    const workspaceRead = ((!targetOpts?.write || ownRecord) && !homeAnchored) || homeToolDirs;
+    const workspaceRead = ((!targetOpts?.write || looseWrite) && !homeAnchored) || homeToolDirs;
     const bounded = Boolean(writeAnchored || (!workspaceRead && (!disjoint || rest.includes('**') || rest.includes('..'))));
     const budget = {
       bounded,
@@ -2084,7 +2088,7 @@ function textWriteDecision(text, payload, { home = null, jsComments = false, rea
         || homes.some((h) => exp === h || exp.startsWith(`${h}/`))
         || /^\/(?:home|root)(?:\/|$)/.test(exp)
         || homes.includes(realOrLexical(cwd));
-      if (anchored && globReachesConfig(cand, cwd, homes, payload, { write: !reads, hooksRead: false, home })) return expand(cand, cwd, home);
+      if (anchored && globReachesConfig(cand, cwd, homes, payload, { write: !reads, hooksRead: false, home, fromText: true })) return expand(cand, cwd, home);
       continue;
     }
     const t = targetDecision(cand, payload, { write: !reads, hooksRead: false, home });

@@ -99,7 +99,7 @@
 - 這一版不對外推廣，只有 autopilot 席自己用。
 
 ### P2 `land`（12-28 18:00 版）
-1. **是不是 autopilot repo**：看合併前底版的樹裡有沒有 `scripts/land-branch.js` 和名稱為 autopilot 的外掛資訊檔。不看候選分支，也不看檢查腳本在不在。是，就照現行關卡全跑，少任何一支都失敗。現在 `scripts/check-phase-review-receipt.js` 不在時只會略過，這個模式改成失敗；這是既有行為唯一的改變，而且是變嚴。`--no-review`、`--accept-red`、`--check` 一律拒絕。以下 3、4 的放寬只給別的 repo。
+1. **是不是 autopilot repo**：看合併前底版的樹裡有沒有 `scripts/land-branch.js` 和名稱為 autopilot 的外掛資訊檔。不看候選分支，也不看檢查腳本在不在。是，就照現行關卡全跑，少任何一支都失敗。現在 `scripts/check-phase-review-receipt.js` 不在時只會略過，經新入口時改成失敗。`--no-review`、`--accept-red`、`--check` 一律拒絕。對別的 repo 的所有放寬（省略必填、`--no-review`、`--check`、`--accept-red`）和上面缺檢查器就失敗，都由新入口帶旗標開啟；直接呼叫底層而不帶旗標時，兩種 repo 一律照舊。
 2. **目標分支**：`--into`，否則用 `git ls-remote --symref` 查遠端預設分支；autopilot repo 固定 `develop`。只支援 `develop` 和 `main`，因為刪除工具只認這兩個；其他在合併前就拒絕並說明。
 3. **檢查命令**：`--check '<命令>'`，否則讀底版的 `.claude/land.json`（格式 `{"check": "<命令>"}`）。都沒有就印「沒有跑任何檢查」並繼續；命令不存在算失敗。暫用工作樹沒有裝好的相依套件，命令要自己裝。失敗時同一命令在底版也跑一次，印兩邊輸出位置，結束碼非 0。要放行，在 `--` 後面給 `--accept-red "<理由>"`，理由寫進合併訊息；程式不猜是不是同一個紅。
 4. **審查結論**：讀 P1 的紀錄，提交編號必須等於分支頂端，輪次照紀錄寫。找不到時要給 `--review-json` 或 `--no-review "<理由>"`；後者寫 `Review: none (<理由>)`，不寫 `QC-Verdict: PASS`，也不寫輪次。
@@ -169,3 +169,4 @@
 - R0：autopilot 席起草。三家各自獨立討論，互不見答案。
 - R1：第一輪審查 Claude 席 5 條、OpenAI 席 5 條、Google 席 7 條必修，全部採納，去重後折入。
 - R2：上輪處置三席都確認折對；新開的必修去重後 3 條（單號規則互斥、一支檢查器缺檔只略過、紀錄收不到別席的），全部折入。
+- R3：OpenAI 席 READY、沒有意見；Claude 席 1 條（放寬要帶旗標，否則撞既有測試），已折入並經它確認。照規則第三輪只送一家外家，Google 席的意見已在 R2 折入，沒有再送它複看。計畫凍結。

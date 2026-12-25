@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # check-single-home.sh — successor rows vs SUNSET copies, and no second copy of
-# the decision-binding rules. RULE_COPY scans only --ledger and
-# hooks/decision-gate-guard.js, by literal substring. Read-only.
+# the decision-binding rules. RULE_COPY scans only --ledger, by literal
+# substring. Read-only.
 # Exit 0 pass, 1 findings, 2 usage/input.
 # The scan renices this process once (AUTOPILOT_SINGLE_HOME_NICE, default 19; ionice
 # class 3 when ionice is on PATH) and walks hooks/ then scripts/ one find at a time.
@@ -13,8 +13,8 @@ usage() {
   cat <<'EOF'
 usage: check-single-home.sh --s-lines <tsv> --ledger <path> [--repo <root>] [--plan <id>]
 
-Exit 0 when successor rows and SUNSET copies agree and neither --ledger nor
-hooks/decision-gate-guard.js contains a decision-rule copy.
+Exit 0 when successor rows and SUNSET copies agree and the --ledger contains
+no decision-rule copy.
 Exit 1 and print one finding per line. Exit 2 on usage or unreadable input.
 EOF
 }
@@ -242,7 +242,6 @@ scan_rules() {
 }
 
 scan_rules "$LEDGER"
-scan_rules "$REPO/hooks/decision-gate-guard.js"
 
 if [ -n "$findings" ]; then
   printf '%s' "$findings"

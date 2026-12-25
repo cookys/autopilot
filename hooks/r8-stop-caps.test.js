@@ -74,8 +74,8 @@ test('subagent-refill UserPromptSubmit: whoami hangs and floor hangs both stay u
   }
 });
 
-test('fleet-stop: hung `fleet hook stop` -> fail-open exit 0 within the cap', () => {
-  const r = run('fleet-stop.js', { hook_event_name: 'Stop', session_id: 's' }, env({ AUTOPILOT_HOOK_FLEET_STOP: '1' }));
+test('pm-p0-stop-gate: hung `fleet tasks` -> allowed as unknown within the cap', () => {
+  const r = run('pm-p0-stop-gate.js', { hook_event_name: 'Stop', session_id: 's' }, env({ AUTOPILOT_FLEET_ADDRESS: 'ns/courier/pm--claude' }));
   assert.equal(r.status, 0);
   assert.equal(r.out, '');
   assert.ok(r.ms < STOP_CAP_MS, `took ${r.ms} ms`);

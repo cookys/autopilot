@@ -85,7 +85,7 @@ test('markdown zero-block grouping separates red-line defenses and opt-in 未開
   fs.writeFileSync(path.join(dir, 'guard-stats.jsonl'), [
     { at, hook: 'cn-cli-outbound-guard', result: 'allow' },
     { at, hook: 'pii-read-guard', result: 'allow' },
-    { at, hook: 'fleet-stop', result: 'allow' },
+    { at, hook: 'commit-secret-scan', result: 'allow' },
     { at, hook: 'ask-decision', result: 'allow' }
   ].map(r => JSON.stringify(r)).join('\n'));
   const env = { HOME: home, AUTOPILOT_LIVE_DIR: path.join(home, 'live'), PATH: process.env.PATH };
@@ -94,11 +94,11 @@ test('markdown zero-block grouping separates red-line defenses and opt-in 未開
   const optInZeroLine = section.split('\n').find(l => l.startsWith('opt-in 未開（目前設定，有 0 攔下記錄）'));
   const defenseLine = section.split('\n').find(l => l.startsWith('低頻防線'));
   const restLine = section.split('\n').find(l => l.startsWith('其餘：'));
-  assert.ok(optInZeroLine && optInZeroLine.includes('fleet-stop'), `expected fleet-stop in opt-in zero line, got: ${optInZeroLine}`);
+  assert.ok(optInZeroLine && optInZeroLine.includes('commit-secret-scan'), `expected commit-secret-scan in opt-in zero line, got: ${optInZeroLine}`);
   assert.ok(defenseLine && defenseLine.includes('cn-cli-outbound-guard') && defenseLine.includes('pii-read-guard'), `expected red-line guards in defense line, got: ${defenseLine}`);
   assert.ok(defenseLine.includes('tmux-server-guard') && defenseLine.includes('sendkeys-guard'), `expected tmux-server-guard and sendkeys-guard rationale in defense line, got: ${defenseLine}`);
   assert.ok(restLine && restLine.includes('ask-decision'), `expected ask-decision in 其餘, got: ${restLine}`);
-  assert.ok(!restLine.includes('cn-cli-outbound-guard') && !restLine.includes('fleet-stop'), `misclassified member in 其餘: ${restLine}`);
+  assert.ok(!restLine.includes('cn-cli-outbound-guard') && !restLine.includes('commit-secret-scan'), `misclassified member in 其餘: ${restLine}`);
   const { markdown } = require('./hook-member-stats.js');
   const synthetic = markdown({
     start: at, end: at, sources: [], host: { sessions: 0, seats: [] }, hourly: [],
@@ -147,7 +147,7 @@ test('prefers pairing source with fewest missing fields when block counts match'
   fs.writeFileSync(path.join(dir, 'guard-stats.jsonl'), [
     { at: iso(0), hook: 'exec-boundary', result: 'block' },
     { at: iso(70000), hook: 'exec-boundary', result: 'block' },
-    { at: iso(0), hook: 'owner-question-guard', result: 'block' }
+    { at: iso(0), hook: 'pm-p0-stop-gate', result: 'block' }
   ].map(r => JSON.stringify(r)).join('\n'));
   fs.writeFileSync(path.join(dir, 'hook-log.jsonl'), [
     { at: iso(0), hook: 'exec-boundary', session: 'dual-s1', tool: 'Bash', input_digest: 'd1', decision: 'block' },
@@ -156,14 +156,14 @@ test('prefers pairing source with fewest missing fields when block counts match'
     { at: iso(130001), hook: 'exec-boundary', session: 'dual-s1', tool: 'Bash', input_digest: 'd1', decision: 'allow' }
   ].map(r => JSON.stringify(r)).join('\n'));
   fs.writeFileSync(path.join(dir, 'stop-aggregator-audit.jsonl'), JSON.stringify({
-    at: iso(0), session: 'dual-s1', counter: 1, gate: 'owner-question-guard', verdict: 'block'
+    at: iso(0), session: 'dual-s1', counter: 1, gate: 'pm-p0-stop-gate', verdict: 'block'
   }) + '\n');
   const env = { HOME: home, AUTOPILOT_LIVE_DIR: path.join(home, 'live'), PATH: process.env.PATH };
   const report = JSON.parse(execFileSync(process.execPath, [path.join(__dirname, 'hook-member-stats.js'),
     '--days', '2', '--json'], { env }));
   const get = name => report.members.find(r => r.member === name);
   assert.deepEqual(get('exec-boundary').retry, { matched: 1, total: 2, ratio: 0.5 });
-  assert.deepEqual(get('owner-question-guard').retry, { status: '無法估計：記錄缺配對欄位', missing: ['tool', 'digest'] });
+  assert.deepEqual(get('pm-p0-stop-gate').retry, { status: '無法估計：記錄缺配對欄位', missing: ['tool', 'digest'] });
 });
 
 test('perTurn counts injection bytes keyed by normalized session_id', t => {
@@ -223,8 +223,8 @@ test('pairs new {session, tool, digest: {sha16, len}} rows within 60s across gua
 
   fs.writeFileSync(path.join(dir, 'hook-log.jsonl'), [
     // Exact 60s boundary match on hook-log.jsonl
-    { at: iso(0), hook: 'fleet-send-work-order-guard', decision: 'block', intercepted: true, session: 's9', tool: 'mcp__fleet__send', digest: { sha16: '0123456789abcdef', len: 64 } },
-    { at: iso(60000), hook: 'fleet-send-work-order-guard', decision: 'allow', intercepted: false, session: 's9', tool: 'mcp__fleet__send', digest: { sha16: '0123456789abcdef', len: 64 } },
+    { at: iso(0), hook: 'commit-secret-scan', decision: 'block', intercepted: true, session: 's9', tool: 'Bash', digest: { sha16: '0123456789abcdef', len: 64 } },
+    { at: iso(60000), hook: 'commit-secret-scan', decision: 'allow', intercepted: false, session: 's9', tool: 'Bash', digest: { sha16: '0123456789abcdef', len: 64 } },
   ].map(r => JSON.stringify(r)).join('\n') + '\n');
 
   const env = { HOME: home, AUTOPILOT_LIVE_DIR: path.join(home, 'live'), PATH: process.env.PATH };
@@ -232,45 +232,45 @@ test('pairs new {session, tool, digest: {sha16, len}} rows within 60s across gua
     '--days', '2', '--json'], { env }));
   const get = name => report.members.find(r => r.member === name);
   assert.deepEqual(get('exec-boundary').retry, { matched: 1, total: 5, ratio: 0.2 });
-  assert.deepEqual(get('fleet-send-work-order-guard').retry, { matched: 1, total: 1, ratio: 1 });
+  assert.deepEqual(get('commit-secret-scan').retry, { matched: 1, total: 1, ratio: 1 });
 
   const md = execFileSync(process.execPath, [path.join(__dirname, 'hook-member-stats.js'), '--days', '2'], { env, encoding: 'utf8' });
   assert.match(md, /exec-boundary：1\/5（20\.0%）/);
-  assert.match(md, /fleet-send-work-order-guard：1\/1（100\.0%）/);
+  assert.match(md, /commit-secret-scan：1\/1（100\.0%）/);
 });
 
 test('e2e: real guard-stats emitted by hook-log armStats pairs cleanly in hook-member-stats', t => {
+  const { spawnSync } = require('node:child_process');
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hook-e2e-pair-'));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
-  // 3154cc728b (p0-audit-w3-hooks, 單 01MA7RFXMA8ZG3DVJ1KD75PP69) removed the
-  // work-order blocking from fleet-send-work-order-guard, so the block→allow
-  // transition now goes through the still-live dispatch Size check: the same
-  // dispatch (same session, tool, tool_input => same digest) is blocked with
-  // the pm-dispatch-plan-guard opt-in on and allowed with it off.
-  const pmwork = path.join(home, 'pmwork');
-  fs.mkdirSync(path.join(pmwork, '.git'), { recursive: true });
-  fs.writeFileSync(path.join(pmwork, '.git', 'HEAD'), 'ref: refs/heads/develop\n');
-  fs.mkdirSync(path.join(pmwork, '.claude'), { recursive: true });
-  fs.writeFileSync(path.join(pmwork, '.claude', 'console.json'),
-    JSON.stringify({ schema: 'autopilot.console/1', mode: 'program' }));
   const env = { HOME: home, AUTOPILOT_LIVE_DIR: path.join(home, 'live'), PATH: process.env.PATH };
-  const hook = path.join(__dirname, '..', 'hooks', 'fleet-send-work-order-guard.js');
-  const payload = JSON.stringify({
-    session_id: 'e2e-pair-session',
-    cwd: pmwork,
-    tool_name: 'mcp__fleet__dispatch',
-    tool_input: { to: 'a/b/c', task: 'Engine: claude | Role: implementer | Lane: e2e\n\nE2E_CANARY_NO_LEAK' },
-  });
-  // First call: opt-in on, no Size -> blocked by guard
-  execFileSync(process.execPath, [hook], { input: payload, env: { ...env, AUTOPILOT_HOOK_PM_DISPATCH_PLAN_GUARD: '1' }, encoding: 'utf8' });
-  // Second call: opt-in off, same digest -> allowed
-  execFileSync(process.execPath, [hook], { input: payload, env, encoding: 'utf8' });
+  const hook = path.join(__dirname, '..', 'hooks', 'branch-protection.js');
+  const repo = path.join(home, 'repo');
+  fs.mkdirSync(repo);
+  const git = (args) => spawnSync('git', args, { cwd: repo, encoding: 'utf8' });
+  git(['init', '-q', '-b', 'main']);
+  git(['config', 'user.email', 't@t']);
+  git(['config', 'user.name', 't']);
+  fs.writeFileSync(path.join(repo, 'f'), 'a\n');
+  git(['add', 'f']);
+  git(['commit', '-qm', 'init']);
+  // The canary rides in the command text: guard-stats must never carry it (digest is sha16+len only).
+  const payload = JSON.stringify({ session_id: 'e2e-pair-session', tool_name: 'Bash',
+    tool_input: { command: 'git commit -m E2E_CANARY_NO_LEAK' } });
+  const run = () => spawnSync(process.execPath, [hook],
+    { input: payload, cwd: repo, env: { ...env, AUTOPILOT_HOOK_BRANCH_PROTECTION: '1' }, encoding: 'utf8', timeout: 30000 });
+  // First call: commit on protected main -> blocked. Second: same commit on a feature branch -> allowed.
+  const blocked = run();
+  assert.equal(blocked.status, 2, blocked.stderr);
+  git(['checkout', '-q', '-b', 'feature/x']);
+  const allowed = run();
+  assert.equal(allowed.status, 0, allowed.stderr);
 
   const statsRaw = fs.readFileSync(path.join(home, '.local/state/autopilot/guard-stats.jsonl'), 'utf8');
   assert.ok(!statsRaw.includes('E2E_CANARY_NO_LEAK'));
 
   const report = JSON.parse(execFileSync(process.execPath, [path.join(__dirname, 'hook-member-stats.js'),
-    '--days', '2', '--json'], { env }));
-  const row = report.members.find(r => r.member === 'fleet-send-work-order-guard');
+    '--days', '2', '--json'], { env, timeout: 30000 }));
+  const row = report.members.find(r => r.member === 'branch-protection');
   assert.deepEqual(row.retry, { matched: 1, total: 1, ratio: 1 });
 });

@@ -17,6 +17,7 @@
 
 const fs = require('fs');
 const crypto = require('crypto');
+const path = require('path');
 
 // Cache WRITE is billed at 125% of a model's input rate (5-minute ephemeral cache create).
 // Cache READ is NOT a uniform fraction of input any more (0.25/10 for fable-5-1 but 1.00/10 for
@@ -210,6 +211,150 @@ function scanTranscript(path, resume) {
   } finally { fs.closeSync(fd); }
 }
 
+// Bump when the meaning of a saved scan position changes: an entry with another version is ignored (full scan).
+const CURSOR_VERSION = 1;
+
+// A saved position with a checksum over its fields; intact() gives the position back, or null when it does not match.
+const checksum = (entry) => crypto.createHash('sha1').update(JSON.stringify(entry)).digest('hex');
+const seal = (entry) => ({ ...entry, sum: checksum(entry) });
+function intact(entry) {
+  if (!entry || typeof entry !== 'object') return null;
+  const { sum, ...rest } = entry;
+  return sum === checksum(rest) ? rest : null;
+}
+
+// Turns of `file` not logged yet. `saved` is the `cursor` a previous call returned, `count` the turns already logged.
+// Only the bytes past saved.offset are read while saved still describes this file (version, inode, size, prefix anchor)
+// and this count; a new mtime at the same size is a rewrite, not an append. Otherwise the whole file is read and the count rule of aggregateSince decides. Both ways give the
+// same totalTurns and deltas: saved.keys holds every (message.id, requestId) already counted, so a response whose
+// lines straddle two reads is one turn, logged with the values of the first read (as the count rule does).
+function scanSince(file, saved, count) {
+  let resumed = false;
+  let seen;
+  const scan = scanTranscript(file, (fd, stat) => {
+    seen = stat;
+    resumed = !!saved && typeof saved === 'object' && saved.v === CURSOR_VERSION && saved.ino === stat.ino &&
+      Number.isInteger(saved.offset) && saved.offset >= 0 && stat.size >= saved.offset &&
+      typeof saved.keys === 'string' && saved.keys.length % 12 === 0 && saved.turns === count &&
+      (stat.size !== saved.size || stat.mtimeMs === saved.mtimeMs) &&
+      prefixAnchor(fd, saved.offset) === saved.anchor;
+    return resumed ? { offset: saved.offset, keys: new Set(saved.keys.match(/.{12}/g) || []) } : null;
+  });
+  const { totalTurns, deltas } = resumed
+    ? { totalTurns: count + scan.turns.length, deltas: aggregateSince(scan.turns, 0).deltas }
+    : aggregateSince(scan.turns, count);
+  return {
+    totalTurns, deltas,
+    cursor: { size: seen.size, mtimeMs: seen.mtimeMs, v: CURSOR_VERSION, ino: scan.ino, offset: scan.offset, anchor: scan.anchor, keys: [...scan.keys].join(''), turns: totalTurns },
+  };
+}
+
+// Start time of a process (clock ticks since boot, /proc/<pid>/stat field 22); '' when it is gone or there is no /proc.
+function processStart(pid) {
+  try {
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+    return stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19] || '';
+  } catch { return ''; }
+}
+
+// Lock body: "<pid> <start time> <nonce>". The start time tells a reused pid from the holder.
+function lockHolderAlive(body) {
+  const [pid, start] = body.split(' ');
+  if (start) return processStart(pid) === start;
+  try { process.kill(Number(pid) || NaN, 0); return true; } catch (e) { return e.code === 'EPERM'; }
+}
+
+const readIfThere = (file) => {
+  try { return fs.readFileSync(file, 'utf8'); } catch (e) { if (e.code === 'ENOENT') return null; throw e; }
+};
+
+// Take lockFile without waiting. Returns the files that make up the lock (for unlock), or null while a live process
+// holds it.
+//
+// Nobody removes a dead holder's file to take over: moving it aside could hit a lock that was taken meanwhile. The
+// taker links its own body as <lock>.next.<hash of the dead body> instead, and only one link can succeed. A taker that
+// dies is succeeded the same way, so the holder is always the last of the chain that starts at lockFile. unlock removes
+// lockFile first; a taker that followed a chain already released sees that lockFile changed (bodies are unique) and
+// starts over. link publishes a complete body, so a half-written one is never read.
+function tryLock(lockFile) {
+  const nonce = crypto.randomBytes(8).toString('hex');
+  const mine = `${lockFile}.${nonce}`;
+  fs.writeFileSync(mine, `${process.pid} ${processStart(process.pid)} ${nonce}`, { flag: 'wx', mode: 0o600 });
+  try {
+    for (;;) {
+      const files = [lockFile];
+      const first = readIfThere(lockFile);
+      const sameChain = () => files.length === 1 || readIfThere(lockFile) === first;
+      let holder = first;
+      while (holder !== null && !lockHolderAlive(holder)) {
+        files.push(`${lockFile}.next.${crypto.createHash('sha1').update(holder).digest('hex')}`);
+        holder = readIfThere(files[files.length - 1]);
+      }
+      if (holder !== null) {
+        if (sameChain()) return null;
+        continue;
+      }
+      const last = files[files.length - 1];
+      try { fs.linkSync(mine, last); } catch (e) { if (e.code === 'EEXIST') continue; throw e; }
+      if (sameChain()) return files;
+      fs.unlinkSync(last);
+    }
+  } finally { fs.unlinkSync(mine); }
+}
+
+function unlock(files) {
+  for (const file of files) try { fs.unlinkSync(file); } catch { /* already gone */ }
+}
+
+// Markers left for the holder: <base>.again.<hash of the transcript path>, one per path so two callers with different
+// transcripts never overwrite each other.
+const markersOf = (base) => {
+  const prefix = `${path.basename(base)}.again.`;
+  return fs.readdirSync(path.dirname(base)).filter((n) => n.startsWith(prefix)).map((n) => path.join(path.dirname(base), n));
+};
+
+// Remove the markers and return their transcript paths, oldest first. Removed before the scan: whatever a caller had
+// to log was in its transcript before it wrote the marker.
+function takeMarkers(base) {
+  const taken = [];
+  for (const marker of markersOf(base)) {
+    try { taken.push(JSON.parse(fs.readFileSync(marker, 'utf8'))); } catch { /* unreadable: nothing to scan */ }
+    fs.rmSync(marker, { force: true });
+  }
+  return taken.sort((x, y) => (x.at < y.at ? -1 : 1)).map((m) => m.file);
+}
+
+// Run pass(file) under <base>.lock, never waiting for it. A caller that finds it held leaves a marker
+// ({session, at, file}) and returns: the holder runs pass on the marker's file and leaves only when no marker is left
+// or another process holds the lock, which then does the same. No request falls between the two: the caller tries the lock once more after writing the marker, and the holder looks for
+// markers once more after unlocking. The passes are the ones the same Stops would have made one after another.
+// Returns whether this process ran pass().
+function runExclusive(base, session, file, pass) {
+  const lockFile = `${base}.lock`;
+  let held = tryLock(lockFile);
+  if (!held) {
+    const tmp = `${base}.tmp.${process.pid}`;
+    fs.writeFileSync(tmp, JSON.stringify({ session, at: new Date().toISOString(), file }), { mode: 0o600 });
+    fs.renameSync(tmp, `${base}.again.${crypto.createHash('sha1').update(file).digest('hex')}`);
+    held = tryLock(lockFile);
+    if (!held) return false;
+  }
+  let own = [file];
+  while (held) {
+    try {
+      // Markers already there belong to earlier Stops, so their files come before this caller's own.
+      let files = [...takeMarkers(base).filter((f) => !own.includes(f)), ...own];
+      own = [];
+      while (files.length) {
+        for (const f of files) pass(f);
+        files = takeMarkers(base);
+      }
+    } finally { unlock(held); }
+    held = markersOf(base).length ? tryLock(lockFile) : null;
+  }
+  return true;
+}
+
 function readLines(path, visit) {
   const fd = fs.openSync(path, 'r');
   try {
@@ -275,5 +420,5 @@ module.exports = {
   readAgentTree,
   PRICING, CACHE_READ_MULT, CACHE_WRITE_MULT, normalizeModel,
   getRate, hasPriceRow, parseAssistantTurns, costOf, aggregateSince,
-  scanTranscript, prefixAnchor, readLines,
+  scanTranscript, prefixAnchor, readLines, scanSince, seal, intact, CURSOR_VERSION, tryLock, unlock, runExclusive,
 };

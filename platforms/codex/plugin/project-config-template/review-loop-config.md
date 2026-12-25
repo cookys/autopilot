@@ -180,7 +180,7 @@ Ruled by the PM (Q1 of the roster-single-source design, go 2026-11-06).
 - loop_convergence_verdict: SHIP-AS-IS
 - spec_review: on
 - independent_harness: on
-- qc_panel: gpt-6-astra, gpt-6.1-sol, GLM-5.3, gemini-4-carbon-high
+- qc_panel: gpt-6-astra, gpt-6.1-sol, GLM-5.3, gemini-4-neon-high
 - qc_panel_runners: codex, codex, anthropic-compatible, agy
 - qc_panel_efforts: low, medium, high, high
 - qc_panel_endpoints: @none, @none, glm, @none

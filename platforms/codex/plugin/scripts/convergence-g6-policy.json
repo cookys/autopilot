@@ -11,10 +11,6 @@
       "owner": "autopilot--claude",
       "review_date": "2027-01-13"
     },
-    "agent-dispatch-shed": {
-      "owner": "autopilot--claude",
-      "review_date": "2027-01-13"
-    },
     "agent-usage-close": {
       "owner": "autopilot--claude",
       "review_date": "2027-01-13"
@@ -59,10 +55,6 @@
       "owner": "autopilot--claude",
       "review_date": "2027-01-13"
     },
-    "class-close-guard": {
-      "owner": "autopilot--claude",
-      "review_date": "2027-01-13"
-    },
     "claude-home-read-guard": {
       "owner": "autopilot--claude",
       "review_date": "2027-01-13"
@@ -75,10 +67,6 @@
       "owner": "autopilot--claude",
       "review_date": "2027-01-13"
     },
-    "config-protection": {
-      "owner": "autopilot--claude",
-      "review_date": "2027-01-13"
-    },
     "context-budget": {
       "owner": "autopilot--claude",
       "review_date": "2027-01-13"
@@ -88,14 +76,6 @@
       "review_date": "2027-01-13"
     },
     "cost-tracker": {
-      "owner": "autopilot--claude",
-      "review_date": "2027-01-13"
-    },
-    "decision-gate-guard": {
-      "owner": "autopilot--claude",
-      "review_date": "2027-01-13"
-    },
-    "decision-recall-guard": {
       "owner": "autopilot--claude",
       "review_date": "2027-01-13"
     },
@@ -123,14 +103,6 @@
       "owner": "autopilot--claude",
       "review_date": "2027-01-13"
     },
-    "fleet-send-work-order-guard": {
-      "owner": "autopilot--claude",
-      "review_date": "2027-01-13"
-    },
-    "fleet-stop": {
-      "owner": "autopilot--claude",
-      "review_date": "2027-01-13"
-    },
     "foreman-guard": {
       "owner": "autopilot--claude",
       "review_date": "2027-01-13"
@@ -143,27 +115,11 @@
       "owner": "autopilot--claude",
       "review_date": "2027-01-13"
     },
-    "lane-rule-landing-guard": {
-      "owner": "autopilot--claude",
-      "review_date": "2027-01-13"
-    },
-    "large-file-warner": {
-      "owner": "autopilot--claude",
-      "review_date": "2027-01-13"
-    },
     "lease-progress-emit": {
       "owner": "autopilot--claude",
       "review_date": "2027-01-13"
     },
-    "lease-reclaim-guard": {
-      "owner": "autopilot--claude",
-      "review_date": "2027-01-13"
-    },
     "log-error": {
-      "owner": "autopilot--claude",
-      "review_date": "2027-01-13"
-    },
-    "mcp-health": {
       "owner": "autopilot--claude",
       "review_date": "2027-01-13"
     },
@@ -172,10 +128,6 @@
       "review_date": "2027-01-13"
     },
     "native-msg-record": {
-      "owner": "autopilot--claude",
-      "review_date": "2027-01-13"
-    },
-    "no-op-rerun-guard": {
       "owner": "autopilot--claude",
       "review_date": "2027-01-13"
     },
@@ -192,10 +144,6 @@
       "review_date": "2027-01-13"
     },
     "past-reference-recall": {
-      "owner": "autopilot--claude",
-      "review_date": "2027-01-13"
-    },
-    "patrol-retire-guard": {
       "owner": "autopilot--claude",
       "review_date": "2027-01-13"
     },
@@ -228,10 +176,6 @@
       "review_date": "2027-01-13"
     },
     "pm-p0-stop-gate": {
-      "owner": "autopilot--claude",
-      "review_date": "2027-01-13"
-    },
-    "pm-terminal-call-guard": {
       "owner": "autopilot--claude",
       "review_date": "2027-01-13"
     },

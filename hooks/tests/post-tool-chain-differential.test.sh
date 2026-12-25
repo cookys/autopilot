@@ -94,6 +94,20 @@ neg member-order-sorted "s/for (const stem of members) {/for (const stem of memb
 neg no-context-merge 's/    if (events.length === 1) {/    if (false) {/' reload-and-failure-both-emit
 neg drop-state-write "s/for (const stem of members) {/for (const stem of members.filter((m) => m !== 'log-error')) {/" log-error-keyword-read
 
+# --- negative controls on the one exclusion (proc rows of guard-stats.jsonl): a chain that also writes any other line is
+# red. The green control above is the positive half: an unmutated chain writes a proc row and stays green.
+stats_neg() { # <label> <line the chain appends to guard-stats.jsonl>
+  local label="$1" row="$2"
+  mk_chain_dir "$label"
+  mutate_or_die "$MUT/$label/post-tool-chain-lib.js" "s#^  return status;#  { const d = require('path').join(process.env.HOME, '.local', 'state', 'autopilot'); require('fs').mkdirSync(d, { recursive: true }); require('fs').appendFileSync(require('path').join(d, 'guard-stats.jsonl'), '$row' + String.fromCharCode(10)); } return status;#"
+  run_harness --chain "$MUT/$label" --only quiet-bash-success --no-orig
+  [ "$H_RC" -ne 0 ] || fail "negative control '$label' was NOT detected (harness rc=$H_RC)"
+  assert_contains "$H_OUT" "guard-stats.jsonl" "negative control '$label' names guard-stats.jsonl"
+}
+stats_neg stats-guard-row '{"hook":"probe","result":"block","seconds":1,"at":"2026-01-01T00:00:00.000Z"}'
+stats_neg stats-bad-json '{"kind":"proc",'
+stats_neg stats-other-kind '{"kind":"gate","hook":"probe"}'
+
 # --- negative controls: pollution, exit status, order (unit tests red on a broken lib) and the umask pin ---
 # (the unit-test controls are below, after unit_neg is defined)
 

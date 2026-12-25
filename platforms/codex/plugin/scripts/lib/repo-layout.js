@@ -187,6 +187,7 @@ const DEFAULT_REGISTRY = {
       { name: 'hooks', purpose: 'hook main files, hooks.json, opt-in manifest and the hook test suite' },
       { name: 'mods', purpose: 'Claude Code mod surface (live pane, band)' },
       { name: 'platforms', purpose: 'generated mirrors for other platforms (codex)' },
+      { name: 'pm-skills', purpose: 'PM-seat-only skills; packed by scripts/pm-plugin-source.sh, never loaded by the general plugin' },
       { name: 'profiles', purpose: 'execution profiles and their hash chain' },
       { name: 'project-config-template', purpose: 'config templates written into consuming projects' },
       { name: 'project', purpose: 'work records: plans, projects, backlog, missions, handoff (moved out of docs/ by P1)', since: 'P1' },

@@ -168,10 +168,14 @@ out.checks_ran.modes = true;
 if (added.length === 0) {
   out.checks_ran.ignore = true;
 } else {
-  const ci = git(['check-ignore', '--no-index', '-z', '--stdin'], Buffer.concat(added.flatMap((b) => [b, Buffer.from([0])])));
+  // check-ignore reads each stdin entry as a PATHSPEC: a file literally named ':(exclude)x'
+  // is taken as magic and the whole call dies 128 (--literal-pathspecs is refused here too).
+  // A leading './' keeps the name a path; it is stripped again from the hits.
+  const dotSlash = Buffer.from('./');
+  const ci = git(['check-ignore', '--no-index', '-z', '--stdin'], Buffer.concat(added.flatMap((b) => [dotSlash, b, Buffer.from([0])])));
   // check-ignore: 0 = some ignored (listed on stdout), 1 = none ignored, 128 = error.
   if (ci.status === 0) {
-    out.ignored = splitNul(ci.stdout).filter((b) => b.length).map(display);
+    out.ignored = splitNul(ci.stdout).filter((b) => b.length).map((b) => display(b.subarray(dotSlash.length)));
     out.checks_ran.ignore = true;
   } else if (ci.status === 1) {
     out.checks_ran.ignore = true;

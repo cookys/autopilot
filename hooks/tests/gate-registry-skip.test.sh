@@ -163,6 +163,9 @@ fi
 export FLEET_HOOK_OFF=1 AUTOPILOT_HOOK_BRANCH_PROTECTION=1
 ln -s "$hooks/../scripts" "$box/scripts"
 cp "$hooks"/{post-tool-chain,post-tool-chain-lib,opt-in-multiplexer,stop-aggregator-lib}.js "$box/hooks/"
+# post-tool-chain-lib requires _shared/seat-cap.js, which since the hookfold merge
+# requires ../lib/ask-guard.js: the chain fixture needs the repo's hooks/lib too.
+cp -R "$hooks/lib" "$box/hooks/lib"
 cp "$hooks/opt-in-manifest.json" "$box/hooks/"
 for stem in ask-decision foreman-guard branch-protection inbox-drain-gate; do
   cp "$box/hooks/probe.js" "$box/hooks/$stem.js"
@@ -233,15 +236,29 @@ if (micros.length) {
 const rows = read('gates-registry.tsv');
 assert.equal(rows.shift(), 'id\towner_repo\tincident\tadded_at\texpires\tenabled\thard_exempt\trepo\tkind\tsource');
 const names = new Set(read('gates-nongate.txt'));
+// Autopilot rows are either hooks (hooks/*.js, with the depth0 category sharing the
+// carrier hooks/depth0-delegate-gate.js) or scripts (scripts/*.{js,sh} that exist at the
+// repo root); any other kind is a registry defect.
+const checkAutopilotRow = (id, fields) => {
+  if (fields[7] === 'hook') {
+    assert.equal(fields[7], 'hook', id);
+    // The depth0 category rows share the carrier hook file (hooks/depth0-delegate-gate.js).
+    assert([`hooks/${id}.js`, 'hooks/depth0-delegate-gate.js'].includes(fields[8]), id);
+  } else if (fields[7] === 'script') {
+    assert.match(fields[8], /^scripts\//, id);
+    assert(/\.(js|sh)$/.test(fields[8]), id);
+    assert(fs.existsSync(dir + '/../' + fields[8]), id);
+  } else {
+    assert.fail(`autopilot row ${id} kind must be hook or script, got ${fields[7]}`);
+  }
+};
 for (const row of rows) {
   const [id, ...fields] = row.split('\t');
   assert(!names.has(id), id);
   assert.equal(fields.length, 9);
   if (fields[6] === 'autopilot') {
     assert.equal(fields[0], 'autopilot', id);
-    assert.equal(fields[7], 'hook', id);
-    // The depth0 category rows share the carrier hook file (hooks/depth0-delegate-gate.js).
-    assert([`hooks/${id}.js`, 'hooks/depth0-delegate-gate.js'].includes(fields[8]), id);
+    checkAutopilotRow(id, fields);
   }
   assert.match(fields[1], /^(?:[A-Za-z0-9]{26}|無)?$/);
   for (const date of fields.slice(2,4)) assert.match(date, /^\d{4}-\d{2}-\d{2}$/);
@@ -249,6 +266,51 @@ for (const row of rows) {
   if (fields[5] === '1') assert(['claude-home-read-guard', 'cn-cli-outbound-guard',
     'commit-secret-scan', 'native-msg-record', 'depth0-delegate-gate', 'depth0-secret-print'].includes(id), id);
   names.add(id);
+}
+// Negative control (Fleet-Task 01MAMBYYHVJHKS97K6BDK39DBR): the same judgment must reject
+// a script-kind row whose source file does not exist at the repo root.
+{
+  let rejected = false;
+  try {
+    checkAutopilotRow('fake-missing-script',
+      ['autopilot', '', '2000-01-01', '2099-01-01', '1', '0', 'autopilot', 'script', 'scripts/lib/does-not-exist.js']);
+  } catch (e) { rejected = true; }
+  assert(rejected, 'negative control: script row with missing source must fail');
+}
+// Expiry-clock matrix (Fleet-Task 01MAKP7V4X40WFAHKSXPHECZT1): with the clock at
+// 2027-01-03 every registered guard still judges and the three nongate ids are
+// observers, not expired; at 2027-01-07 the two depth0 classes still judge.
+// Negative control: on the pre-renewal data (dispatch-model-guard expiring
+// 2027-01-02; the three ids absent from gates-nongate.txt) the same questions go red.
+const clockJan3 = registry(dir, '2027-01-03');
+for (const id of ['dispatch-model-guard', 'subagent-budget', 'pii-read-guard',
+  'branch-protection', 'exec-boundary']) {
+  assert.equal(clockJan3(id), 'run', id);
+}
+for (const id of ['ask-decision', 'context-land-gate', 'per-turn-gate']) {
+  assert.equal(clockJan3(id), 'observer', id);
+}
+const clockJan7 = registry(dir, '2027-01-07');
+for (const id of ['depth0-recursive-delete', 'depth0-tmux-server']) {
+  assert.equal(clockJan7(id), 'run', id);
+}
+const os = require('node:os');
+const path = require('node:path');
+const orig = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-clock-orig-'));
+try {
+  fs.writeFileSync(path.join(orig, 'gates-registry.tsv'), fs.readFileSync(dir + '/gates-registry.tsv', 'utf8')
+    .split('\n').map((line) => {
+      const cols = line.split('\t');
+      if (cols[0] === 'dispatch-model-guard') cols[4] = '2027-01-02'; // the pre-renewal expires
+      return cols.join('\t');
+    }).join('\n'));
+  fs.writeFileSync(path.join(orig, 'gates-nongate.txt'), fs.readFileSync(dir + '/gates-nongate.txt', 'utf8')
+    .split('\n').filter((line) => !['ask-decision', 'context-land-gate', 'per-turn-gate'].includes(line.trim())).join('\n'));
+  const origLookup = registry(orig, '2027-01-03');
+  assert.equal(origLookup('dispatch-model-guard'), 'skipped_expired', 'negative control: pre-renewal expires');
+  assert.equal(origLookup('ask-decision'), 'skipped_unregistered', 'negative control: nongate entry removed');
+} finally {
+  fs.rmSync(orig, { recursive: true, force: true });
 }
 for (const groups of Object.values(require(dir + '/hooks.json').hooks)) {
   for (const {hooks} of groups) for (const {command} of hooks) {
@@ -304,14 +366,16 @@ JS
 # in gate-prune's friction rule, so the two cases use separate files.)
 rm -f "$note_events"
 "${note_cli[@]}" note-probe block --reason "fixture block" || { echo "FAIL note-block-only rc"; failures=$((failures+1)); }
+# --now must trail the events the note subcommand just wrote with the real clock
+# (a pinned instant fell out of the 14-day window the day after it was written).
 node scripts/gate-prune.js --dry-run --registry "$box/note-hooks/gates-registry.tsv" --events "$note_events" \
-  --now 2026-12-24T12:00:00Z --state-dir "$box/note-state" --fleet-bin /bin/true 2>/dev/null \
+  --now "$(date -u -d '+1 second' +%Y-%m-%dT%H:%M:%S.000Z)" --state-dir "$box/note-state" --fleet-bin /bin/true 2>/dev/null \
   | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);const g=j.per_gate.find(x=>x.id==='note-probe');if(!g||g.blocks!==1||g.true_blocks!==1){console.error('block-only blocks/true_blocks',g);process.exit(1)}})" \
   || { echo "FAIL note-counted"; failures=$((failures+1)); }
 rm -f "$note_events"
 "${note_cli[@]}" note-probe allow || { echo "FAIL note-allow-only rc"; failures=$((failures+1)); }
 node scripts/gate-prune.js --dry-run --registry "$box/note-hooks/gates-registry.tsv" --events "$note_events" \
-  --now 2026-12-24T12:00:00Z --state-dir "$box/note-state" --fleet-bin /bin/true 2>/dev/null \
+  --now "$(date -u -d '+1 second' +%Y-%m-%dT%H:%M:%S.000Z)" --state-dir "$box/note-state" --fleet-bin /bin/true 2>/dev/null \
   | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);const g=j.per_gate.find(x=>x.id==='note-probe');if(!g||g.blocks!==0||g.true_blocks!==0){console.error('allow-only blocks/true_blocks',g);process.exit(1)}})" \
   || { echo "FAIL note-allow-not-counted"; failures=$((failures+1)); }
 # Restore the two-row file for the rejection checks below.

@@ -224,6 +224,12 @@ set -uo pipefail
 # content battery / parser rails may set it.
 FORMAT_REJECT=""
 
+# Every claude child below runs `--setting-sources project` (no user settings), so the
+# account-level "disable auto-update" never applies; without this a fresh `claude -p` can
+# self-update mid-dispatch and replace the pinned CLI on the shared host
+# (Fleet-Task 01MAD3WH9H4FGKWFCME0H944AR). Exported here, before any child spawn.
+export DISABLE_AUTOUPDATER=1
+
 . "$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)/lib/output-quiescence.sh"
 . "$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)/lib/dispatch-detach.sh"
 
@@ -324,6 +330,9 @@ fi
 . "$_REVIEW_SELF_DIR/lib/agy-timeout.sh" || { echo "dispatch-review.sh: required lib unreadable: $_REVIEW_SELF_DIR/lib/agy-timeout.sh" >&2; exit 2; }
 . "$_REVIEW_SELF_DIR/lib/runner-fallback-bin.sh" || { echo "dispatch-review.sh: required lib unreadable: $_REVIEW_SELF_DIR/lib/runner-fallback-bin.sh" >&2; exit 2; }
 . "$_REVIEW_SELF_DIR/lib/codex-no-fast.sh" || { echo "dispatch-review.sh: required lib unreadable: $_REVIEW_SELF_DIR/lib/codex-no-fast.sh" >&2; exit 2; }
+# Shared outbound-scan refusal composer (lib/outbound-scan-report.sh): line numbers + rule
+# names for the outbound_secret refusal, one shape shared by all dispatch rails.
+. "$_REVIEW_SELF_DIR/lib/outbound-scan-report.sh" || { echo "dispatch-review.sh: required lib unreadable: $_REVIEW_SELF_DIR/lib/outbound-scan-report.sh" >&2; exit 2; }
 
 ROLE_KIT_DIR=""   # --role-kit (lib/role-kit.sh)
 HEAD_SHA=""        # --head-sha (caller-declared; echoed, and pinned: see review_head_sha_pin below)
@@ -2813,11 +2822,39 @@ if ! review_supplier_preflight_cli "$_REVIEW_SELF_DIR/lib" "$MODEL" "${ENDPOINT:
   printf '%s\n' "$_sp_json"
   exit 3
 fi
+# Exam-material guard (Fleet-Task 01MAMPAH2085MP3ZNQFBYG3AG0): the spec/pack files the
+# reviewer is about to receive name a registered exam-material path (exam-library tests,
+# answers, scoring results) and the engine is not local -> refuse before any runner spawns.
+# The DIFF content is deliberately not scanned (review material, not a brief); the check
+# compares path names only.
+for _em_file in "${SPEC_FILE:-}" "${PACK_FILE:-}"; do
+  [ -n "$_em_file" ] || continue
+  _em_msg="$(node "$_REVIEW_SELF_DIR/lib/data-class-policy.js" check-material --prompt-file "$_em_file" --repo-dir "${SOURCE_REPO:-${REPO_ROOT:-$PWD}}" --engine "${MODEL:-$RUNNER}" --runner "$RUNNER" ${ENDPOINT:+--endpoint "$ENDPOINT"} 2>&1 >/dev/null)" \
+    && _em_rc=0 || _em_rc=$?
+  if [ "$_em_rc" -ne 0 ]; then
+    die_precondition "${_em_msg:-exam_material: refused (unknown)}"
+  fi
+  # A pass is silent from the gate itself, but a broken list still explains
+  # itself on stderr (one line) — keep that line visible when passing, too.
+  [ -n "$_em_msg" ] && printf '%s\n' "$_em_msg" >&2
+done
+unset _em_file _em_msg _em_rc
 # Outbound scan (alfred audit 01M7QZ9T): the fully assembled prompt (diff + spec + pack + checklists) is
-# scanned right before any runner spawns, for every runner. Output is categories only, never matched text.
-_os_cats="$(node "$_REVIEW_SELF_DIR/lib/outbound-secret-scan.js" --categories "$PROMPT_FILE")"; _os_rc=$?
-[ "$_os_rc" -eq 0 ] || die_precondition "outbound_secret: ${_os_cats:-unreadable}"
-unset _os_cats _os_rc
+# scanned right before any runner spawns, for every runner. Hit lines and rule names only, never matched text.
+# On a hit the refusal carries the hit lines in the file about to be sent (差異檔), never the matched text.
+# --host-facts for external targets only: a local endpoint (runner local, or an endpoint resolved to a
+# loopback / plaintext-private address) already sits inside the host boundary and is sent unscanned; a
+# target this rail cannot judge stays external (scanned).
+_hf_local=0
+case "${RUNNER:-}" in local) _hf_local=1 ;; esac
+case "${EP_TRANSPORT:-}" in loopback|plaintext_private) _hf_local=1 ;; esac
+_hf_flags=""; [ "$_hf_local" -eq 0 ] && _hf_flags="--host-facts"
+outbound_scan_report "$_REVIEW_SELF_DIR/lib/outbound-secret-scan.js" "$PROMPT_FILE" "差異檔" "$_hf_flags"; _os_rc=$?
+if [ "$_os_rc" -ne 0 ]; then
+  printf 'dispatch-review: %s\n' "$OUTBOUND_SCAN_REPORT" >&2
+  die_precondition "$OUTBOUND_SCAN_REPORT"
+fi
+unset _os_rc _hf_local _hf_flags OUTBOUND_SCAN_REPORT
 # Cleanroom and blind-codex seats used to skip this prepare. They still need the
 # deny bwrap: a stub CLEANROOM_BWRAP is not a substitute, and a missing deny
 # bwrap refuses before the worker starts.
@@ -3388,6 +3425,21 @@ elif [[ "$RUNNER" = "opencode" ]]; then
   cat "$OPENCODE_OUT" > "$RAW_LOG"
   printf '\n--- opencode stderr (chrome, not parsed) ---\n' >> "$RAW_LOG"
   cat "$OPENCODE_ERR" >> "$RAW_LOG"
+  # Usage (01M9V94HT5PSXH5PH9X1P428SF): the NDJSON in OPENCODE_OUT is still raw at this point —
+  # the text extraction below OVERWRITES it, and RAW_LOG has already gained stderr chrome — so
+  # this is the only point the jsonl-opencode parser can read the step_finish tokens (summed
+  # across steps by dispatch-status.js). The emitted object is the shared usage shape every
+  # other engine carries: no cost key (the shared shape has no slot for one), and opencode
+  # events never name the responding model, so served_model stays null. Best-effort: a run
+  # with no step_finish, or output the parser cannot read, leaves REVIEW_USAGE_JSON=null and
+  # never changes the verdict, the result shape, or the exit code — including the no_verdict
+  # paths below, which now carry whatever usage landed before the failure.
+  _oc_usage="$(node "$_REVIEW_SELF_DIR/dispatch-status.js" --log "$OPENCODE_OUT" --usage-only --format jsonl-opencode 2>/dev/null)" || _oc_usage=""
+  case "$_oc_usage" in
+    null|'{'*'}') REVIEW_USAGE_JSON="$_oc_usage" ;;   # the parser's one-line `null` or a single-line JSON object
+    *) REVIEW_USAGE_JSON="null" ;;
+  esac
+  unset _oc_usage
   if [ "$OPENCODE_QUOTA" -eq 1 ]; then
     printf '\n[dispatch-review: opencode quota/rate-limit error detected — child killed, engine_quota_exhausted]\n' >> "$RAW_LOG"
     SALVAGE_CAPTURE=/dev/null

@@ -70,7 +70,7 @@ const LIVE_PARTS = 3
 const livePart: number = (globalThis as { __livePart?: number }).__livePart ?? 0
 let liveSeen = 0
 const test = ((...args: Parameters<typeof kitTest>) => { if (liveSeen++ % LIVE_PARTS === livePart) (kitTest as (...a: unknown[]) => void)(...args) }) as typeof kitTest
-import { readQc, qcChip, readReview, reviewSlot, displayWidth, truncateToWidth, layoutBand, layoutBandLine, fittedBandWidth, BAND_NARROW_STEPS, readMarker, readResidue, readStageWalk, bandSlots, slotUnit, slotPosition, slotDispatch, slotDecisions, slotSpend, slotHygiene, slotReview, slotFleet, slotVerdict, readLoadSource, PANE_TABS, verdictOf, wrapLines, bandView, readSpendHistory, hourlySpend, sparkText, SPARK_BARS, INJECTED_PREFIXES, RECENT_EXPANDED_LINES, collapsedPrompt, groupRecent, makeRecentTracker, redactSecrets, scanBackground, lastOutputLine, NO_SECTIONS, readQuota, readAccount, slotQuota, slotTab, slotUnfolds, SECTION, proxySegments, BAND_CONTRACT } from './model'
+import { hhmm, readQc, qcChip, readReview, reviewSlot, displayWidth, truncateToWidth, layoutBand, layoutBandLine, fittedBandWidth, BAND_NARROW_STEPS, readMarker, readResidue, readStageWalk, bandSlots, slotUnit, slotPosition, slotDispatch, slotDecisions, slotSpend, slotHygiene, slotReview, slotFleet, slotVerdict, readLoadSource, PANE_TABS, verdictOf, wrapLines, bandView, readSpendHistory, hourlySpend, sparkText, SPARK_BARS, INJECTED_PREFIXES, RECENT_EXPANDED_LINES, collapsedPrompt, groupRecent, makeRecentTracker, redactSecrets, scanBackground, lastOutputLine, NO_SECTIONS, readQuota, readAccount, slotQuota, slotTab, slotUnfolds, SECTION, proxySegments, BAND_CONTRACT } from './model'
 import { reviewTabLines, legendLines, hygieneTabLines, dispatchLines, spendTabLines, recentLines } from './tabs'
 import type { SessionMsg, QuotaWindow, AccountSnap } from './model'
 import { makeT, resolveLocale, localeFromLanguage } from './i18n'
@@ -6772,7 +6772,7 @@ const HYGIENE_GOLDEN_76: string[] = [
   "⏶ feature/old                                                           20d",
   "  分支還沒合併；確定不要了才刪",
   "  $ git branch -D feature/old",
-  "▾ 可以直接清掉  1 · 1.0 MB ────────────────────────────────────────────────",
+  "▾ 可以直接清掉  1 · 1.0 MB · " + hhmm(Date.parse(PUBLISHED)) + " 量 ─────────────────────────────────────",
   "◦ hands-old                                                     9d · 1.0 MB",
   "  已合併，可以刪",
   "  [ 清掉 ]",

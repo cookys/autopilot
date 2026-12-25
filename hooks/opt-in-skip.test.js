@@ -309,15 +309,46 @@ test('opt-in-multiplexer: follows _shared/opt-in.js affirmative values (yes/on/1
 });
 
 // ---------------------------------------------------------------------------
-// 4. stop-aggregator: skips disabled fleet-stop & unconfigured/unarmed per-turn-gate
+// 3b. opt-in-multiplexer: stale user config still enabling REMOVED stems
+//     (mcp-health / config-protection / fleet-stop, deleted 2026-12-25,
+//     單 01MAKR2MQWD241R4T6S3KGD50Q) must not throw or stop the chain:
+//     the closed EVENT_TABLE has no such entries, and the other enabled
+//     members run as usual (a seat that has not reloaded still has the old
+//     knobs in ~/.autopilot/config.json).
 // ---------------------------------------------------------------------------
-test('stop-aggregator: skips disabled fleet-stop & unconfigured per-turn-gate; spawns when enabled (env/config) or armed', async () => {
+test('opt-in-multiplexer: stale config enabling removed stems does not throw and the enabled member still runs', () => {
+  const sbx = makeSandbox('mux-stale');
+  try {
+    const fakePlugin = path.join(sbx.root, 'plugin');
+    const countFile = path.join(sbx.root, 'calls.log');
+    writeCountStub(path.join(fakePlugin, 'hooks', 'branch-protection.js'), countFile, 'branch-protection');
+    sbx.writeConfig({ hooks: { 'mcp-health': true, 'config-protection': true, 'fleet-stop': true, 'branch-protection': true } });
+    const payload = JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'git push' } });
+    for (const event of ['PreToolUse', 'PostToolUse', 'Stop', 'PostToolUseFailure', 'UserPromptSubmit']) {
+      const r = spawnSync(process.execPath, [path.join(HOOKS, 'opt-in-multiplexer.js'), event], {
+        input: payload,
+        env: { ...sbx.env, CLAUDE_PLUGIN_ROOT: fakePlugin },
+        encoding: 'utf8',
+        timeout: 30000,
+      });
+      assert.equal(r.status, 0, `${event}: exit 0, ${r.stderr}`);
+      assert.equal(r.stderr, '', `${event}: no exception on stderr`);
+    }
+    assert.deepEqual(readCount(countFile), ['branch-protection'], 'stale removed-stem config must not block the enabled member');
+  } finally {
+    sbx.cleanup();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 4. stop-aggregator: skips the unconfigured/unarmed opt-in per-turn-gate; spawns it when enabled (env/config) or armed
+// ---------------------------------------------------------------------------
+test('stop-aggregator: skips unconfigured per-turn-gate; spawns when enabled (env/config) or armed', async () => {
   const { run } = require('./stop-aggregator-lib.js');
   const sbx = makeSandbox('stop-agg');
   try {
     const dir = path.join(sbx.root, 'stop-stubs');
     const countFile = path.join(sbx.root, 'calls.log');
-    writeCountStub(path.join(dir, 'fleet-stop.js'), countFile, 'fleet-stop');
     writeCountStub(path.join(dir, 'per-turn-gate.js'), countFile, 'per-turn-gate');
     writeCountStub(path.join(dir, 'native-msg-record.js'), countFile, 'native-msg-record');
 
@@ -332,23 +363,23 @@ test('stop-aggregator: skips disabled fleet-stop & unconfigured per-turn-gate; s
     const stdin = JSON.stringify({ hook_event_name: 'Stop', session_id: 's-agg-1', stop_hook_active: false, cwd: sbx.work });
 
     // All opt-ins off -> only default-on native-msg-record spawns
-    await run(stdin, { env: baseEnv, dir, members: ['native-msg-record', 'fleet-stop', 'per-turn-gate'] });
-    assert.deepEqual(readCount(countFile), ['native-msg-record'], 'off fleet-stop and per-turn-gate must not spawn');
+    await run(stdin, { env: baseEnv, dir, members: ['native-msg-record', 'per-turn-gate'] });
+    assert.deepEqual(readCount(countFile), ['native-msg-record'], 'off per-turn-gate must not spawn');
 
-    // fleet-stop enabled via env
+    // per-turn-gate enabled via env
     fs.rmSync(countFile, { force: true });
     await run(stdin, {
-      env: { ...baseEnv, AUTOPILOT_HOOK_FLEET_STOP: '1' },
+      env: { ...baseEnv, AUTOPILOT_HOOK_PER_TURN_GATE: '1' },
       dir,
-      members: ['fleet-stop', 'per-turn-gate'],
+      members: ['per-turn-gate'],
     });
-    assert.deepEqual(readCount(countFile), ['fleet-stop'], 'env=1 must spawn fleet-stop only');
+    assert.deepEqual(readCount(countFile), ['per-turn-gate'], 'env=1 must spawn per-turn-gate');
 
-    // fleet-stop & per-turn-gate enabled via config
+    // per-turn-gate enabled via config
     fs.rmSync(countFile, { force: true });
-    sbx.writeConfig({ hooks: { 'fleet-stop': true, 'per-turn-gate': true } });
-    await run(stdin, { env: baseEnv, dir, members: ['fleet-stop', 'per-turn-gate'] });
-    assert.deepEqual(readCount(countFile).sort(), ['fleet-stop', 'per-turn-gate'], 'config=true must spawn both');
+    sbx.writeConfig({ hooks: { 'per-turn-gate': true } });
+    await run(stdin, { env: baseEnv, dir, members: ['per-turn-gate'] });
+    assert.deepEqual(readCount(countFile), ['per-turn-gate'], 'config=true must spawn per-turn-gate');
 
     // per-turn-gate off, but per_turn_gate.verifier configured -> must still spawn (for off-record contract)
     fs.rmSync(countFile, { force: true });
@@ -383,7 +414,7 @@ test('fleet-hook-run.sh: disabled opt-in stem skips both binary and node; enable
     fs.mkdirSync(path.join(fakePlugin, 'scripts', 'lib'), { recursive: true });
     fs.copyFileSync(path.join(REPO, 'scripts', 'lib', 'config-path.js'), path.join(fakePlugin, 'scripts', 'lib', 'config-path.js'));
     writeCountStub(path.join(fakePlugin, 'hooks', 'pm-output-cap.js'), countFile, 'node:pm-output-cap');
-    writeCountStub(path.join(fakePlugin, 'hooks', 'no-op-rerun-guard.js'), countFile, 'node:no-op-rerun-guard');
+    writeCountStub(path.join(fakePlugin, 'hooks', 'lease-progress-emit.js'), countFile, 'node:lease-progress-emit');
 
     // Fake fleet-hook binary that logs calls
     const fakeBin = path.join(sbx.root, 'fake-fleet-hook');
@@ -409,9 +440,9 @@ exit 0
     );
 
     // Default-on stem runs binary as usual
-    const rDef = runWrap('no-op-rerun-guard');
+    const rDef = runWrap('lease-progress-emit');
     assert.equal(rDef.status, 0, rDef.stderr);
-    assert.deepEqual(readCount(countFile), ['bin:no-op-rerun-guard']);
+    assert.deepEqual(readCount(countFile), ['bin:lease-progress-emit']);
 
     // Opt-in stem OFF -> neither binary nor node is spawned
     fs.rmSync(countFile, { force: true });
@@ -437,14 +468,46 @@ exit 0
 });
 
 // ---------------------------------------------------------------------------
-// 6. opt_in_sub_stems unaffected: host default-on hook still runs when sub-stem is off
+// 7. batch-E teardown: retired opt-in stems stay silent with a config that still enables them
 // ---------------------------------------------------------------------------
-test('opt_in_sub_stems: pm-dispatch-plan-guard sub-stem does not cause host fleet-send-work-order-guard to be skipped', () => {
-  const optIn = require('./_shared/opt-in.js');
-  const manifest = JSON.parse(fs.readFileSync(path.join(HOOKS, 'opt-in-manifest.json'), 'utf8'));
-  const subStems = Object.keys(manifest.opt_in_sub_stems || {});
-  assert.ok(subStems.includes('pm-dispatch-plan-guard'));
-  const hostStem = manifest.opt_in_sub_stems['pm-dispatch-plan-guard'];
-  assert.equal(optIn.isOptInStem(hostStem), false, 'host of opt_in_sub_stems must NOT be treated as an opt-in stem');
-  assert.equal(optIn.isOptInStem('pm-dispatch-plan-guard'), false, 'sub-stem is not in opt_in list');
+test('retired opt-in stems: a config still enabling them is silently skipped, no error, empty UserPromptSubmit table ends clean', () => {
+  const sbx = makeSandbox('retired-optin');
+  try {
+    sbx.writeConfig({
+      hooks: {
+        'run-approval-gate': true,
+        'lane-misroute-guard': true,
+        'scheduled-wakeup-guard': true,
+        'orchestrator-edit-gate': true,
+      },
+    });
+    const multiplexer = (event, payload, extraEnv = {}) => spawnSync(process.execPath, [path.join(HOOKS, 'opt-in-multiplexer.js'), event], {
+      input: payload, env: { ...sbx.env, ...extraEnv }, encoding: 'utf8', timeout: 30000,
+    });
+
+    // The emptied UserPromptSubmit table: enabled configs or not, the run ends 0 with no output.
+    for (const payload of [
+      JSON.stringify({ hook_event_name: 'UserPromptSubmit', prompt: 'hello', session_id: 's-ret' }),
+      'not json at all',
+    ]) {
+      const r = multiplexer('UserPromptSubmit', payload);
+      assert.equal(r.status, 0, r.stderr);
+      assert.equal(r.stdout, '', 'empty UserPromptSubmit table must print nothing');
+      assert.equal(r.stderr, '', 'empty UserPromptSubmit table must not warn');
+    }
+    // Negative control: the table is really empty — a live stem enabled on another event still fires.
+    const pre = multiplexer('PreToolUse', JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'git push' } }));
+    assert.equal(pre.status, 0, pre.stderr);
+
+    // The wrapper: a retired name (old registration) drains stdin and exits 0 silently.
+    const wrap = spawnSync('sh', [path.join(HOOKS, 'fleet-hook-run.sh'), 'run-approval-gate'], {
+      input: '{}', env: { ...sbx.env, FLEET_HOOK_OFF: '1', FLEET_HOOK_BIN: path.join(sbx.root, 'no-such-bin'), FLEET_HOOKQ_BIN: path.join(sbx.root, 'no-such-hookq') },
+      encoding: 'utf8', timeout: 30000,
+    });
+    assert.equal(wrap.status, 0, wrap.stderr);
+    assert.equal(wrap.stdout, '', 'retired stem must not produce output through the wrapper');
+    assert.equal(wrap.stderr, '', 'retired stem must not warn through the wrapper');
+  } finally {
+    sbx.cleanup();
+  }
 });

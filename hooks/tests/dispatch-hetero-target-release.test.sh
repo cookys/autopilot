@@ -142,7 +142,7 @@ run_inline() {
   (cd "$repo" && \
     TR_TEST_COUNT_FILE="$count" DISPATCH_DETACH=0 AUTOPILOT_DISPATCH_RUNS_DIR="$runs" \
     env -u AUTOPILOT_FLEET_TASK -u HETERO_FLEET_TASK_ID \
-    "$script" --no-verify-tip --runner grok --pin-reason "test fixture" --model grok-4.7 --effort low \
+    "$script" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner grok --pin-reason "test fixture" --model grok-4.7 --effort low \
     --grok-bin "$stub" --worktree-parent "$wtp" --context-window off \
     --branch "$branch" --prompt-file "$PROMPT" "$@" 2>"$runs/dispatch.stderr")
 }
@@ -203,7 +203,7 @@ run_detached3() {
   cd "$R3/repo" || return 1
   DISPATCH_HEARTBEAT_SECS=1 TR_TEST_COUNT_FILE="$C3" AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS3" \
   env -u AUTOPILOT_FLEET_TASK -u HETERO_FLEET_TASK_ID \
-  "$SCRIPT" --no-verify-tip --runner grok --pin-reason "test fixture" --model grok-4.7 --effort low \
+  "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner grok --pin-reason "test fixture" --model grok-4.7 --effort low \
     --grok-bin "$STUB_OK" --worktree-parent "$W3" --context-window off \
     --branch feat/detach --prompt-file "$PROMPT" --ledger "$LEDGER3" --run-id trd3 --stage implement \
     >"$RUNS3/wrapper.out" 2>"$RUNS3/wrapper.err"
@@ -299,7 +299,7 @@ _prev_pwd="$PWD"
 cd "$R4/repo"
 DISPATCH_HEARTBEAT_SECS=1 TR_TEST_COUNT_FILE="$C4" AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS4" \
 env -u AUTOPILOT_FLEET_TASK -u HETERO_FLEET_TASK_ID \
-"$SCRIPT" --no-verify-tip --runner grok --pin-reason "test fixture" --model grok-4.7 --effort low \
+"$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner grok --pin-reason "test fixture" --model grok-4.7 --effort low \
   --grok-bin "$STUB_SLOW" --worktree-parent "$W4" --context-window off \
   --branch feat/term --prompt-file "$PROMPT" --ledger "$LEDGER4" --run-id trd4 --stage implement \
   >"$RUNS4/wrapper.out" 2>"$RUNS4/wrapper.err" &
@@ -463,7 +463,7 @@ term_inline_start() { # <label> <script> <stub> <repo> <wtp> <runs> <count> <bra
     cd "$repo" || exit 1
     exec env -u AUTOPILOT_FLEET_TASK -u HETERO_FLEET_TASK_ID \
       TR_TEST_COUNT_FILE="$count" DISPATCH_DETACH=0 AUTOPILOT_DISPATCH_RUNS_DIR="$runs" \
-      "$script" --no-verify-tip --runner grok --pin-reason "test fixture" --model grok-4.7 --effort low \
+      "$script" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner grok --pin-reason "test fixture" --model grok-4.7 --effort low \
       --grok-bin "$stub" --worktree-parent "$wtp" --context-window off \
       --branch "$branch" --prompt-file "$PROMPT"
   ) >"$TEST_TMP/$label.out" 2>"$TEST_TMP/$label.err" &

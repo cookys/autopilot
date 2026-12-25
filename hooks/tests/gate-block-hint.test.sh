@@ -38,9 +38,9 @@ assert_contains "$OUT" "recursive rm on \$VAR target" "negative control 1: audit
 NEG2="$TEST_TMP/neg-doc"
 mkdir -p "$NEG2"
 for f in "$HOOKS_DIR"/*; do ln -s "$f" "$NEG2/$(basename "$f")"; done
-rm "$NEG2/mcp-health.js"
-cp "$HOOKS_DIR/mcp-health.js" "$NEG2/mcp-health.js"
-sed_mutate "$NEG2/mcp-health.js" "s|'hooks/README.md'|'docs/guide/does-not-exist.md'|" \
+rm "$NEG2/per-turn-gate.js"
+cp "$HOOKS_DIR/per-turn-gate.js" "$NEG2/per-turn-gate.js"
+sed_mutate "$NEG2/per-turn-gate.js" "s|'hooks/README.md'|'docs/guide/does-not-exist.md'|" \
   || { echo "FATAL [$TEST_NAME] negative control 2 not applied (mutation missed its anchor)" >&2; exit 1; }
 OUT="$(node "$AUDIT" "$NEG2" "$REPO_ROOT" 2>&1 < /dev/null)"; RC=$?
 assert_neq "$RC" 0 "negative control 2: audit is RED when a cited doc does not exist"

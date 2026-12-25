@@ -193,6 +193,7 @@ for c in "${cases[@]}"; do
     --model "$MODEL"
     --skill-mode "$SKILL_MODE"
     --no-verify-tip
+    --no-verify-reason "exam scores its own output"
   )
   if [ -n "$TEMP_STORE_DIR" ]; then
     dispatch_args+=(--store "$TEMP_STORE_DIR")

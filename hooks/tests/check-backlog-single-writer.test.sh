@@ -304,7 +304,7 @@ run_hetero_case() {
     AUTOPILOT_LIVE_DIR="$BSW_LIVE_DIR" \
     AUTOPILOT_DISPATCH_USAGE=off \
     AUTOPILOT_CODEFORGE_COLLECT=off \
-      bash "$HETERO_SH" --no-verify-tip --runner agy "$@" < /dev/null
+      bash "$HETERO_SH" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner agy "$@" < /dev/null
   )
 }
 

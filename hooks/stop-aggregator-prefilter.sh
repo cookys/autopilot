@@ -18,19 +18,11 @@
 #                            rewrite it would skip is a no-op when nothing matched).
 #   redo-on-reject           seat env defined but no `channel` anywhere (its own scan prefilter),
 #                            or no seat env at all (it returns before scanning).
-#   owner-question-guard     no needle of hooks/stop-aggregator-needles.txt (case-insensitive)
-#                            anywhere in the transcript; the needle set over-approximates every
-#                            HIT_PATTERNS question / promise / operator-step / condition-on-owner
-#                            / duty matcher plus the card-id lint (`d-`). A configured
-#                            reply_language keeps the member. A transcript line carrying a `\u`
-#                            escape also keeps it: the escaped text is invisible to the literal
-#                            needle scan, so absence is not provable (review owner-escaped-text).
 #   context-land-gate        a session id is known and neither <live>/context-budget/<sid>.json
 #                            nor its .fires sibling exists in ANY liveDirCandidates() entry (its
 #                            main() returns silently on a missing state file).
 #   per-turn-gate            not enabled by env/config and no per-turn-gate/<sid>.gate.json in any
 #                            liveDirCandidates() entry (perTurnGateNeedsSpawn).
-#   fleet-stop               not enabled by env/config (opt-in member, off by default).
 #   PM-seat members          seat env DEFINED and its member part not pm--claude (thisSeat /
 #                            resolveFleetSeat treat a defined env as authoritative) and, for the
 #                            isPmConsole members, no program-mode console.json above the cwd.
@@ -57,6 +49,11 @@ kept=" $stems"
 
 ROOT=${CLAUDE_PLUGIN_ROOT:-$(cd -- "$(dirname -- "$0")/.." 2>/dev/null && pwd)}
 TARGET=$ROOT/hooks/stop-aggregator.js
+
+# The all-idle exit starts no node, so it writes its own stats row (shared with fleet-hook-run.sh; its names start with pf_).
+# Without the file there is no row and nothing else changes.
+proc_row_fast() { :; }
+if [ -r "$ROOT/hooks/_shared/proc-row.sh" ]; then . "$ROOT/hooks/_shared/proc-row.sh"; fi
 
 # Rollback switch: the pre-filter shape is every call goes to node, on the ORIGINAL stdin — no
 # staging, so a staging failure can never keep node from receiving the payload.
@@ -107,16 +104,9 @@ node_run() {
 # --- one awk pass: payload fields + transcript facts -----------------------------
 # jv() extracts the first "key" string value from the staged payload with a first-occurrence,
 # quote-delimited scan. The transcript (tp) is scanned with getline: queued_command and channel
-# are the members' own scan prefilters, the needles over-approximate owner-question-guard, and
-# the byte size bounds the 4 MiB oversized-line check. A `\u` escape anywhere in the transcript
-# also keeps owner-question-guard: the escaped text is invisible to the literal needle scan.
+# are the members' own scan prefilters, and the byte size bounds the 4 MiB oversized-line check.
 # The scan distinguishes EOF (getline -1) from a read error (getline < 0) and sets err=1 on any
 # error, so a failed scan never emits absence facts (review transcript-read-error).
-needles=$ROOT/hooks/stop-aggregator-needles.txt
-# A missing or emptied needle file makes the owner-question-guard condition unknowable, not
-# disproven: record it so the decision below keeps the member (falls back to node).
-needles_ok=1
-[ -r "$needles" ] && [ -s "$needles" ] || { needles_ok=0; needles=/dev/null; }
 LC_ALL=C awk '
   function jv(s, key,   i, j, r) {
     i = index(s, "\"" key "\"")
@@ -131,13 +121,6 @@ LC_ALL=C awk '
     j = index(r, "\"")
     if (j == 0) return ""
     return substr(r, 1, j - 1)
-  }
-  FILENAME == ARGV[1] {
-    if ($0 == "" || $0 ~ /^[ \t]*#/) next
-    t = $0
-    gsub(/[][\\.+*()|?{}^$]/, "\\\\&", t)
-    re = re (re == "" ? "" : "|") t
-    next
   }
   {
     if (ev == "") ev = jv($0, "hook_event_name")
@@ -156,8 +139,6 @@ LC_ALL=C awk '
           if (!c && index(line, "channel")) c = 1
           if (length(line) > 4194304) big = 1
           size += length(line) + 1
-          if (re != "" && !o) { l = tolower(line); if (match(l, re)) o = 1 }
-          if (e == 0 && index(line, "\\u")) e = 1
           r = getline line < tp
           if (r != 1) break
         }
@@ -168,21 +149,21 @@ LC_ALL=C awk '
       }
       close(tp)
     }
-    printf "%d %d %d %d %d %d %d\n%s\n%s\n%s\n%s\n", q + 0, c + 0, o + 0, big + 0, size + 0, e + 0, err, ev, tp, sid, cw
+    printf "%d %d %d %d %d\n%s\n%s\n%s\n%s\n", q + 0, c + 0, big + 0, size + 0, err, ev, tp, sid, cw
   }
-' "$needles" "$replay" >"$facts" 2>/dev/null
+' "$replay" >"$facts" 2>/dev/null
 awk_rc=$?
 
-# $1..$7 = q c o big size esc err (line 1); $8..$11 = ev tp sid cwd, one per line — single-variable
+# $1..$5 = q c big size err (line 1); $6..$9 = ev tp sid cwd, one per line — single-variable
 # reads, so an empty value keeps its line instead of collapsing. An awk failure, an incomplete
 # facts file, or a scan that died mid-file keeps the initialized defaults = full argv.
-q=1; c=1; o=1; big=1; tsize=0; esc=1; err=1
+q=1; c=1; big=1; tsize=0; err=1
 ev=; tp=; sid=; cwd=
 if [ "$awk_rc" = 0 ] && [ -s "$facts" ]; then
-  # One shared fd: four lines, four builtin reads (line 1 = the seven numbers, then ev/tp/sid/cwd).
+  # One shared fd: five lines, five builtin reads (line 1 = the five numbers, then ev/tp/sid/cwd).
   # The byte count lands in tsize directly — a second variable name here is exactly the
   # mismatched-size-variable bug the review flagged (read into `size`, checked as `tsize`).
-  { read -r q c o big tsize esc err &&
+  { read -r q c big tsize err &&
     read -r ev &&
     read -r tp &&
     read -r sid &&
@@ -192,13 +173,9 @@ fi
 
 g_queued=$q
 g_channel=$c
-g_oqg=$o
-if [ "$needles_ok" = 0 ]; then g_oqg=1; fi
-# An escaped-text transcript makes the literal needle scan inconclusive: keep the member.
-if [ "$esc" = 1 ]; then g_oqg=1; fi
 # A transcript scan that died mid-file (read error, not EOF) emits no usable absence facts.
 if [ "$err" = 1 ]; then
-  g_queued=1; g_channel=1; g_oqg=1; big=1; tsize=0
+  g_queued=1; g_channel=1; big=1; tsize=0
 fi
 t_small=0
 [ "$big" = 0 ] && [ "$tsize" -le 4194304 ] 2>/dev/null && t_small=1
@@ -252,12 +229,6 @@ affirm() {
   case $v in 1|true|yes|on) return 0 ;; *) return 1 ;; esac
 }
 
-fs_enabled=0
-if affirm "${AUTOPILOT_HOOK_FLEET_STOP:-}" \
-  || { [ "$cfg_ok" = 1 ] && grep -q '"fleet-stop"' "$cfg" 2>/dev/null; }; then
-  fs_enabled=1
-fi
-
 ptg_enabled=0
 if affirm "${AUTOPILOT_HOOK_PER_TURN_GATE:-}" \
   || { [ "$cfg_ok" = 1 ] && grep -qE '"per-turn-gate"|"per_turn_gate"' "$cfg" 2>/dev/null; }; then
@@ -265,50 +236,16 @@ if affirm "${AUTOPILOT_HOOK_PER_TURN_GATE:-}" \
 fi
 
 # --- live-dir candidates (liveDirCandidates in scripts/lib/live-state-dir.js) ---
+# ONE shared copy lives in hooks/_shared/live-dir-candidates.sh (also sourced by
+# hooks/per-turn-gate-subagent.sh); the seam argument keeps the AUTOPILOT_STOP_PREFILTER_PROC_STATUS
+# test hook (the worker-containment.sh WORKER_MOUNT_PROC_STATUS precedent). A missing lib leaves
+# live_cands_ok=0: undecidable, the full argv is kept.
 live_cands=
-live_cands_ok=1
-# Field splitting is REQUIRED here: `IFS=` would put the whole "Uid:	1000	…" line into $k and
-# leave $v1 empty, so no uid-based candidate would ever be built (review live-uid-lookup).
-u=
-# Tests only: AUTOPILOT_STOP_PREFILTER_PROC_STATUS=<file> replaces /proc/self/status (the
-# worker-containment.sh WORKER_MOUNT_PROC_STATUS precedent) so a test can drive the uid-unknown
-# branch that the real /proc never yields in-sandbox.
-status_file=${AUTOPILOT_STOP_PREFILTER_PROC_STATUS:-/proc/self/status}
-if [ -r "$status_file" ]; then
-  # Builtins-only uid: the "Uid:" line's second field is the real uid.
-  while read -r k v1 _; do
-    if [ "$k" = Uid: ]; then u=$v1; break; fi
-  done <"$status_file"
+live_cands_ok=0
+if [ -r "$ROOT/hooks/_shared/live-dir-candidates.sh" ]; then
+  . "$ROOT/hooks/_shared/live-dir-candidates.sh"
+  live_dir_cands "${AUTOPILOT_STOP_PREFILTER_PROC_STATUS:-/proc/self/status}"
 fi
-# Extraction failed (no /proc, no Uid line, empty field): fall back to `id -u`.
-if [ -z "$u" ] && command -v id >/dev/null 2>&1; then
-  u=$(id -u 2>/dev/null) || u=
-fi
-# The uid may still be unknown (both lookups failed). The explicit override branch below needs no
-# uid and stays complete; in the DEFAULT branch the uid-derived candidates cannot be named, so the
-# list is incomplete — fail closed there (review live-uid-lookup): the state lookups keep their
-# members instead of dropping them on an absence that was never actually checked.
-if [ -n "${AUTOPILOT_LIVE_DIR:-}" ]; then
-  live_cands=$AUTOPILOT_LIVE_DIR
-else
-  if [ -n "${XDG_RUNTIME_DIR:-}" ]; then
-    live_cands=$XDG_RUNTIME_DIR/autopilot
-  elif [ -n "$u" ] && [ -d "/run/user/$u" ]; then
-    live_cands=/run/user/$u/autopilot
-  fi
-  if [ -n "$u" ]; then
-    live_cands="$live_cands
-/dev/shm/autopilot-$u
-/tmp/autopilot-$u"
-  else
-    live_cands_ok=0
-  fi
-  live_cands="$live_cands
-${HOME:-}/.autopilot"
-fi
-case $live_cands in
-  *' '*) live_cands_ok=0 ;;
-esac
 
 # context-land-gate: payload session id, else the env fallback its sessionIdOf takes.
 clg_raw=$sid
@@ -376,12 +313,6 @@ for stem in $stems; do
     redo-on-reject)
       { [ "$env_defined" = 1 ] && [ "$g_channel" = 0 ]; } && drop=1
       ;;
-    owner-question-guard)
-      oqg_extra=0
-      [ -n "${AUTOPILOT_REPLY_LANGUAGE:-}" ] && oqg_extra=1
-      [ "$cfg_ok" = 1 ] && grep -q 'reply_language' "$cfg" 2>/dev/null && oqg_extra=1
-      [ "$g_oqg" = 0 ] && [ "$oqg_extra" = 0 ] && drop=1
-      ;;
     context-land-gate)
       [ "$clg_idle" = 1 ] && drop=1
       ;;
@@ -390,9 +321,6 @@ for stem in $stems; do
       # found no gate file. An unenumerable candidate list (a path with a space, an unknown uid)
       # leaves ptg_checked=0: keep the member (review per-turn-unknown-path).
       [ "$ptg_enabled" = 0 ] && [ "$sid_ok" = 1 ] && [ "$ptg_checked" = 1 ] && drop=1
-      ;;
-    fleet-stop)
-      [ "$fs_enabled" = 0 ] && drop=1
       ;;
     askpm-remind)
       [ "$env_defined" = 1 ] && [ "$is_pm" = 0 ] && [ "$console_program" = 0 ] && drop=1
@@ -415,6 +343,7 @@ done
 # prints nothing and exits 0; so does this.
 if [ "$dropped" = "$total" ]; then
   cleanup
+  proc_row_fast stop-aggregator '' Stop
   exit 0
 fi
 node_run

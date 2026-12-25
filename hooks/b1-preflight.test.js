@@ -44,52 +44,6 @@ function denyReason(stdout) {
 
 const TASK26 = '01M8NBBPZ1E5H01C4AD0X41TD6';
 
-test('fleet-send-work-order-guard lists every problem once', () => {
-  const script = path.join(ROOT, 'hooks/fleet-send-work-order-guard.js');
-  const env = cleanEnv({
-    AUTOPILOT_HOOK_PM_DISPATCH_PLAN_GUARD: '1',
-    FLEET_ADDRESS: 'x/y/pm--claude',
-  });
-  const many = runNode(script, JSON.stringify({
-    tool_name: 'mcp__fleet__dispatch',
-    tool_input: {
-      size: 'nope',
-      task: 'Role: implementer\nSize: M\n請讀 ~/.claude/settings.json',
-    },
-  }), env);
-  assert.equal(many.status, 0);
-  const reason = denyReason(many.stdout);
-  assert.match(reason, /個問題一次列齊/);
-  assert.match(reason, /Size/);
-  assert.match(reason, /Plan/);
-  assert.match(reason, /~\/\.claude/);
-
-  const sizeOnly = runNode(script, JSON.stringify({
-    tool_name: 'mcp__fleet__dispatch',
-    tool_input: { task: 'Role: implementer\n做這件事' },
-  }), env);
-  assert.equal(sizeOnly.status, 0);
-  const sizeReason = denyReason(sizeOnly.stdout);
-  assert.doesNotMatch(sizeReason, /個問題一次列齊/);
-  assert.match(sizeReason, /Size/);
-
-  const pathOnly = runNode(script, JSON.stringify({
-    tool_name: 'mcp__fleet__dispatch',
-    tool_input: { size: 'S', task: 'Role: implementer\nSize: S\n請讀 ~/.claude/settings.json' },
-  }), env);
-  assert.equal(pathOnly.status, 0);
-  const pathReason = denyReason(pathOnly.stdout);
-  assert.doesNotMatch(pathReason, /個問題一次列齊/);
-  assert.match(pathReason, /~\/\.claude/);
-
-  const ok = runNode(script, JSON.stringify({
-    tool_name: 'mcp__fleet__dispatch',
-    tool_input: { size: 'S', task: 'Role: implementer\nSize: S\n說明現況' },
-  }), env);
-  assert.equal(ok.status, 0);
-  assert.doesNotMatch(ok.stdout, /"permissionDecision":"deny"/);
-});
-
 // h07 (P0 01MA7Q5280): the guard no longer denies a brief header missing on prompt line 1 —
 // the remaining opus/fable rules (Model-Reason justification, guarded-engine reminder) flush
 // together in one payload; a header-less sonnet brief is allowed outright.
@@ -124,70 +78,6 @@ test('dispatch-model-guard flushes every denial in one payload', () => {
   }), env);
   assert.equal(pass.status, 0);
   assert.doesNotMatch(pass.stdout, /"permissionDecision":"deny"/);
-});
-
-test('pm-terminal-call-guard read-back joins an existing problem', () => {
-  const script = path.join(ROOT, 'hooks/pm-terminal-call-guard.js');
-  const env = cleanEnv({
-    AUTOPILOT_PM_TERMINAL_GUARD: '1',
-    AUTOPILOT_PM_READBACK: '1',
-    AUTOPILOT_CONFIG_FILE: path.join(HOME, 'no-such-autopilot-config.json'),
-  });
-  // C4 dropped the mandatory 殘餘 line (already gone at 68afd3f87a; round 1's applyResolvedId
-  // did not remove it). The problem the read-back line joins is the self-successor rule, which stayed.
-  const input = {
-    session_id: 'sid1',
-    tool_name: 'mcp__fleet__task_cancel',
-    tool_input: { task_id: TASK26, successor: TASK26, note: 'x' },
-  };
-  const both = runNode(script, JSON.stringify(input), env);
-  assert.equal(both.status, 2);
-  assert.match(both.stderr, /BLOCKED/);
-  assert.match(both.stderr, /successor 不能等於被取消的單號/);
-  assert.match(both.stderr, /讀回/);
-
-  const guard = require('./pm-terminal-call-guard.js');
-  const readback = require('../scripts/lib/pm-readback.js');
-  // PM ruling 01M9A5NNTH: unreadable state (short id, unreadable list) allows and logs; it no longer refuses.
-  const captured = [];
-  const origWrite = process.stderr.write;
-  process.stderr.write = (c) => { captured.push(String(c)); return true; };
-  let idOnly;
-  try {
-    idOnly = guard.decide({
-      session_id: 'sid1',
-      tool_name: 'mcp__fleet__task_cancel',
-      tool_input: { task_id: '01M99C', note: '殘餘: done_elsewhere:evidence' },
-    }, env, { showTask: () => ({ ok: false }), listAll: () => ({ ok: false, why: 'cache unreadable' }) });
-  } finally { process.stderr.write = origWrite; }
-  assert.equal(idOnly, null);
-  assert.ok(captured.some((l) => /pm-terminal-call-guard/.test(l)), `expected a log line, got ${JSON.stringify(captured)}`);
-
-  const task = { id: TASK26, state: 'running' };
-  readback.recordCred('sid1', TASK26, readback.version(task), env);
-  const accepted = {
-    session_id: 'sid1',
-    tool_name: 'mcp__fleet__task_cancel',
-    tool_input: { task_id: TASK26, note: '殘餘: done_elsewhere:evidence' },
-  };
-  assert.equal(guard.decide(accepted, env, { showTask: () => ({ ok: true, task }) }), null);
-  // PM ruling 01M9A5NNTH: a failing live show allows (and logs); it no longer refuses with 狀態未知.
-  const captured2 = [];
-  process.stderr.write = (c) => { captured2.push(String(c)); return true; };
-  let unreadable;
-  try { unreadable = guard.decide(accepted, env, { showTask: () => ({ ok: false }) }); }
-  finally { process.stderr.write = origWrite; }
-  assert.equal(unreadable, null);
-
-  const noteOnly = runNode(script, JSON.stringify({
-    session_id: 'sid1',
-    tool_name: 'mcp__fleet__task_cancel',
-    tool_input: { task_id: TASK26, successor: TASK26, note: 'x' },
-  }), Object.assign({}, env, { AUTOPILOT_PM_READBACK: '0' }));
-  assert.equal(noteOnly.status, 2);
-  assert.match(noteOnly.stderr, /BLOCKED/);
-  assert.match(noteOnly.stderr, /successor 不能等於被取消的單號/);
-  assert.doesNotMatch(noteOnly.stderr, /讀回/);
 });
 
 test('open-decision preflight lists independent problems once', () => {

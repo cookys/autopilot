@@ -6,6 +6,9 @@ const path = require('node:path');
 const { registry } = require('./gate-registry.js');
 const { recordGate, gateResult, tapStdinOnce, observeOutput } = require('./hook-log.js');
 const gate = path.basename(process.argv[1], '.js');
+// One {"kind":"proc"} row per process at exit (單 01M9V94HT5PSXH5PH9X1P428SF); arming here covers
+// every guard that hooks.json or fleet-hook-run.sh starts with this preload. Idempotent per process.
+require('./proc-row.js').arm(gate);
 const action = registry(path.dirname(process.argv[1]))(gate);
 
 function stdin() {

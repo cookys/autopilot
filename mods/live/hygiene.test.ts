@@ -3,7 +3,7 @@
 // (copied in, never read from the live directory). Each check ships with a negative control: a deliberately broken input the same predicate must flag.
 import { test, expect } from 'claude-code/testing'
 import { makeT } from './i18n'
-import { NO_DETAIL, NO_SECTIONS, autoResidueCount, cleanTargets, readLoadSource, readResidue, residueTally, slotHygiene } from './model'
+import { NO_DETAIL, NO_SECTIONS, autoResidueCount, cleanTargets, hhmm, readLoadSource, readResidue, residueTally, slotHygiene } from './model'
 import { hygieneTabLines, nowLines, stripOf, tabNeeds } from './tabs'
 import type { LiveSnapshot, PaneLine } from './model'
 import * as ui from './ui'
@@ -253,7 +253,7 @@ const GOLDEN_ZH_76: string[] = [
   "  有 1349 個檔案沒提交，先看內容再決定要不要刪",
   "  $ git -C '/home/user01/projects/autopilot/.claude/worktrees/",
   "    agent-a16d390b66014e3cf' status --short",
-  "▾ 可以直接清掉  2 · 313 MB ────────────────────────────────────────────────",
+  "▾ 可以直接清掉  2 · 313 MB · " + hhmm(Date.parse(REAL_RESIDUE.at)) + " 量 ─────────────────────────────────────",
   "◦ lane-loadsrc                                                           0s",
   "  已合併，可以刪",
   "  $ git -C '/home/user01/projects/autopilot' worktree remove '/home/user01/",

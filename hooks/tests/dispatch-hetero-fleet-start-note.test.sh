@@ -94,7 +94,7 @@ run_dispatch() { # $1=branch $2=fleet-task id ('' = none); rest = extra env KEY=
       FLEET_CALL_LOG="$FLEET_LOG" \
       ANTHROPIC_BASE_URL="http://127.0.0.1:9" ANTHROPIC_AUTH_TOKEN="test-token" \
       "$@" \
-      "$SCRIPT" --no-verify-tip --runner cc-shim --pin-reason "test fixture" --model mini \
+      "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner cc-shim --pin-reason "test fixture" --model mini \
       --branch "$branch" ${ftask:+--fleet-task "$ftask"} --prompt-file "$PROMPT" \
       --context-window off --timeout 60s) >"$OUT" 2>"$ERRF"
   RC=$?

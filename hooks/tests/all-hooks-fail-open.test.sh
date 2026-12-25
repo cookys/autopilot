@@ -19,14 +19,11 @@ HOOK_FILES=(
   hooks/capture-payload.js
   hooks/check-console.js
   hooks/commit-secret-scan.js
-  hooks/config-protection.js
   hooks/cost-tracker.js
   hooks/design-quality.js
   hooks/failure-escalation.js
   hooks/intent-capture.js
-  hooks/large-file-warner.js
   hooks/log-error.js
-  hooks/mcp-health.js
   hooks/per-turn-gate.js
   hooks/reload-watch.js
   hooks/session-handoff.js

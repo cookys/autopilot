@@ -151,6 +151,12 @@
 
 set -uo pipefail
 
+# Every claude child below runs `--setting-sources project` (no user settings), so the
+# account-level "disable auto-update" never applies; without this a fresh `claude -p` can
+# self-update mid-dispatch and replace the pinned CLI on the shared host
+# (Fleet-Task 01MAD3WH9H4FGKWFCME0H944AR). Exported here, before any child spawn.
+export DISABLE_AUTOUPDATER=1
+
 . "$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)/lib/output-quiescence.sh"
 . "$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)/lib/dispatch-detach.sh"
 . "$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)/lib/dispatch-author-codex-transport.sh"
@@ -202,6 +208,9 @@ fi
 # run's raw log / stderr / last-message sidecar and names the upstream HTTP failure.
 UPSTREAM_ERROR_SELF_DIR="$_AUTHOR_SELF_DIR"
 . "$_AUTHOR_SELF_DIR/lib/upstream-error.sh"
+# Shared outbound-scan refusal composer (lib/outbound-scan-report.sh): line numbers + rule
+# names for the outbound_secret refusal, one shape shared by all dispatch rails.
+. "$_AUTHOR_SELF_DIR/lib/outbound-scan-report.sh"
 # shellcheck source=lib/codeforge-collect.sh
 # Best-effort: a missing helper skips usage collect; it never changes the author result.
 [ -r "$_AUTHOR_SELF_DIR/lib/codeforge-collect.sh" ] && . "$_AUTHOR_SELF_DIR/lib/codeforge-collect.sh" || true
@@ -226,6 +235,9 @@ fi
 CONTEXT_WINDOW_GATE=""   # off|warn|block; empty ⇒ AUTOPILOT_CONTEXT_WINDOW_GATE, else block
 ROLE_KIT_DIR=""   # --role-kit (lib/role-kit.sh)
 RUNNER=""; MODEL=""; PROMPT_FILE=""; EFFORT="xhigh"; EFFORT_EXPLICIT=0; TIMEOUT="5m"; BIN=""; BIN_SUPPLIED=0; ENDPOINT=""
+KNOWLEDGE_NO_WEB=0            # 1 only when this dispatch actually attached a knowledge lookup
+KNOWLEDGE_PROMPT_FILE=""      # knowledge-lookup attach temp; init early for trap reap
+KNOWLEDGE_LOOKUP_MANIFEST_JSON=null # knowledge-lookup one-line result; null until the tool ran
 SANDBOX="off"; SANDBOX_SUPPLIED=0; LOCAL_RUNNER=0; AUTHOR_PUBLIC_RUNNER=""
 HARD_TIMEOUT=""; HARD_TIMEOUT_SUPPLIED=0
 AUTHOR_BACKEND_ERROR=""; AUTHOR_TRANSPORT_STATUS=""; AUTHOR_WATCH_KIND=""; AUTHOR_WATCH_STATUS=""
@@ -858,6 +870,18 @@ hint_for_message() {
 # shellcheck source=lib/local-endpoint-for-model.sh
 . "$_AUTHOR_SELF_DIR/lib/local-endpoint-for-model.sh"
 
+# endpoint_preprobe (lib/endpoint-probe.sh): one GET <base>/models with a 2 s total
+# cap. The keyless listed-endpoint gate below uses it to ask the gateway whether this
+# host's x-lane is accepted (hangar ADR 0034).
+# shellcheck source=lib/endpoint-probe.sh
+. "$_AUTHOR_SELF_DIR/lib/endpoint-probe.sh"
+
+# resolve_local_lane (lib/local-lane.sh): the shared listed-endpoint seat resolution
+# dispatch-hetero.sh and dispatch-review.sh source too — one lane identity per local
+# rail, never a second copy.
+# shellcheck source=lib/local-lane.sh
+. "$_AUTHOR_SELF_DIR/lib/local-lane.sh"
+
 # local_default_route — prints "<model> <endpoint>" from the routing table's implementer row.
 # Never hardcoded: the qualified local model name and its endpoint both come from
 # roles.implementer (lib/routing-table.js). Empty output = the table has no usable local row,
@@ -1070,9 +1094,15 @@ ccshim_scratch_setup() {
 # (/proc/PID/cmdline is world-readable): it travels in the owner-only process environ.
 author_ccshim_launch() {
   [ -n "${ANTHROPIC_AUTH_TOKEN:-}" ] && export ANTHROPIC_AUTH_TOKEN
-  "${AUTHOR_WATCH_CMD[@]}" env ${CHILD_SESSION_UNSET[@]+"${CHILD_SESSION_UNSET[@]}"} -u ANTHROPIC_API_KEY -u CLAUDE_CONFIG_DIR -u ANTHROPIC_CUSTOM_HEADERS ${_FT_HEADER:+ANTHROPIC_CUSTOM_HEADERS="$_FT_HEADER"} ${_CCSHIM_TOKENLESS_ENV[@]+"${_CCSHIM_TOKENLESS_ENV[@]}"} ${_LOCAL_ENV[@]+"${_LOCAL_ENV[@]}"} HOME="$CCSHIM_CWD" CLAUDE_CODE_DISABLE_CLAUDE_MDS=1 ${CHILD_SESSION_PARENT:+"AUTOPILOT_PARENT_SESSION_ID=$CHILD_SESSION_PARENT"} ${CHILD_SESSION_ID:+"AUTOPILOT_CHILD_SESSION_ID=$CHILD_SESSION_ID"} AUTOPILOT_SESSION_MODE_DIR="$CHILD_MARKER_DIR" \
-    ${WORKER_MOUNT_PREFIX[@]+"${WORKER_MOUNT_PREFIX[@]}"} ${_LOCAL_WRAP[@]+"${_LOCAL_WRAP[@]}"} bash -c 'cd "$1" && exec "$2" -p ${5:+--session-id "$5"} --model "$3" --setting-sources project --strict-mcp-config --tools "" ${6:+--effort "$6"} ${7:+--settings "$7"} < "$4"' \
-    _ "$CCSHIM_CWD" "$CC_BIN" "$MODEL" "$PROMPT_FILE" "${CHILD_SESSION_ID:-}" "$CLAUDE_EFFORT_ARG" "${CHILD_MARKER_SETTINGS:-}" > "$RAW_LOG" 2>"$RUNNER_ERR_FILE" &
+  # env argv order (Fleet 01MAKTWEPZ85GNT0Z1P04M7VP0): every -u precedes the first
+  # NAME=VALUE — uutils' env reads arguments after an assignment as the program, so
+  # the ANTHROPIC_CUSTOM_HEADERS assignment before the tokenless -u group exited 127.
+  # Same order as dispatch-review.sh's cc-shim launch. $8 is the knowledge-attach web
+  # deny pair: empty (flag omitted) when nothing was attached, so the no-attach argv
+  # stays byte-identical.
+  "${AUTHOR_WATCH_CMD[@]}" env ${CHILD_SESSION_UNSET[@]+"${CHILD_SESSION_UNSET[@]}"} -u ANTHROPIC_API_KEY -u CLAUDE_CONFIG_DIR -u ANTHROPIC_CUSTOM_HEADERS ${_CCSHIM_TOKENLESS_ENV[@]+"${_CCSHIM_TOKENLESS_ENV[@]}"} ${_LOCAL_ENV[@]+"${_LOCAL_ENV[@]}"} ${_FT_HEADER:+ANTHROPIC_CUSTOM_HEADERS="$_FT_HEADER"} HOME="$CCSHIM_CWD" CLAUDE_CODE_DISABLE_CLAUDE_MDS=1 ${CHILD_SESSION_PARENT:+"AUTOPILOT_PARENT_SESSION_ID=$CHILD_SESSION_PARENT"} ${CHILD_SESSION_ID:+"AUTOPILOT_CHILD_SESSION_ID=$CHILD_SESSION_ID"} AUTOPILOT_SESSION_MODE_DIR="$CHILD_MARKER_DIR" \
+    ${WORKER_MOUNT_PREFIX[@]+"${WORKER_MOUNT_PREFIX[@]}"} ${_LOCAL_WRAP[@]+"${_LOCAL_WRAP[@]}"} bash -c 'cd "$1" && exec "$2" -p ${5:+--session-id "$5"} --model "$3" --setting-sources project --strict-mcp-config --tools "" ${6:+--effort "$6"} ${7:+--settings "$7"} ${8:+--disallowedTools "$8"} < "$4"' \
+    _ "$CCSHIM_CWD" "$CC_BIN" "$MODEL" "$PROMPT_FILE" "${CHILD_SESSION_ID:-}" "$CLAUDE_EFFORT_ARG" "${CHILD_MARKER_SETTINGS:-}" "$_KL_DENY_PAIR" > "$RAW_LOG" 2>"$RUNNER_ERR_FILE" &
   export -n ANTHROPIC_AUTH_TOKEN 2>/dev/null || true
 }
 
@@ -1143,7 +1173,9 @@ die_runner_failed() {
       const fs = require("fs");
       try {
         const lines = fs.readFileSync(process.argv[1], "utf8").split(/\r?\n/);
-        const line = lines.filter(l => /^API Error: [0-9]{3}/.test(l)).pop();
+        // `API Error: <3 digits>` anywhere in the line (e.g. `Failed to authenticate. API Error: 403 …`),
+        // last matching line wins; the same [REDACTED] mask as before applies to what is kept.
+        const line = lines.filter(l => /API Error: [0-9]{3}/.test(l)).pop();
         if (line) process.stdout.write(line.replace(/[A-Za-z0-9_+\/=-]{24,}/g, "[REDACTED]").slice(0, 200));
       } catch (_) {}
     ' "$RAW_LOG" 2>/dev/null || true)"
@@ -1740,8 +1772,11 @@ if [[ -n "$ENDPOINT" ]]; then
     [ -n "$endpoint_resolve_error" ] || endpoint_resolve_error="endpoint '$ENDPOINT' did not resolve"
     die_precondition "$endpoint_resolve_error"
   fi
+  # lib/local-sandbox-endpoint.sh loads whenever an endpoint resolved, not only for the
+  # tokenless branch: the listed-endpoint x-lane resolution below consults
+  # local_sandbox_endpoint_listed on every cc-shim dispatch (Fleet 01MAKTWEPZ85GNT0Z1P04M7VP0).
+  . "$_AUTHOR_SELF_DIR/lib/local-sandbox-endpoint.sh"
   if [[ "$RUNNER" = "cc-shim" && "$_ep_json" == *'"token_present":false,'* ]]; then
-    . "$_AUTHOR_SELF_DIR/lib/local-sandbox-endpoint.sh"
     local_sandbox_endpoint_no_token "$ENDPOINT" || die_precondition "endpoint $ENDPOINT 在這個帳號沒有權杖（token_present=false），不是模型名問題；請向 hangar 申請該端點權杖"
   fi
   [ "$_ep_rc" -eq 0 ] || die_precondition "--endpoint '$ENDPOINT' not ready: $(printf '%s' "$_ep_json" | sed -n 's/.*\("missing":\[[^]]*\]\).*/\1/p')"
@@ -1775,6 +1810,54 @@ if [[ -n "$ENDPOINT" ]]; then
     ANTHROPIC_TOKEN_ENV="$EP_TOKEN_ENV"
   fi
   unset _ep_json
+fi
+
+# ── listed-endpoint lane identity (Fleet 01MAKTWEPZ85GNT0Z1P04M7VP0) ─────────
+# A cc-shim dispatch to a listed local endpoint authenticates by x-lane, the same
+# construction as dispatch-hetero.sh and dispatch-review.sh. resolve_local_lane runs
+# HERE, while PROMPT_FILE is still the caller's brief, so a `Lane:` header line is
+# read from the same bytes hetero reads — the prompt wrapper below replaces the file
+# later. Cloud (unlisted) endpoints resolve no lane and send no x-lane.
+# local_lane_refusal_name <endpoint> — the model-family name the keyless refusal
+# shows (qwen4_35b_local ships as "Qwen4"): the endpoint's first registered model up
+# to its first separator, first letter upper-cased; the endpoint name when the
+# registry is silent. Field names only — a refusal never quotes a token value.
+local_lane_refusal_name() {
+  node -e '
+const fs = require("fs");
+let name = "";
+try {
+  const doc = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+  const key = Object.keys(doc.endpoints || {}).find((k) => String(k).toLowerCase() === String(process.argv[2]).toLowerCase());
+  const m = key && (doc.endpoints[key].models || [])[0];
+  if (typeof m === "string" && m.length) {
+    const seg = String(m).split(/[-. _]/)[0] || "";
+    if (seg) name = seg.charAt(0).toUpperCase() + seg.slice(1);
+  }
+} catch (_) {}
+if (!name) name = String(process.argv[2] || "");
+process.stdout.write(name);
+' "$_AUTHOR_SELF_DIR/lib/local-sandbox-endpoints.json" "$1"
+}
+LOCAL_LANE=""
+if [[ "$RUNNER" = "cc-shim" && -n "$ENDPOINT" ]] && local_sandbox_endpoint_listed "$ENDPOINT"; then
+  resolve_local_lane
+fi
+# Keyless dispatch to a listed local endpoint: the gateway accepts x-lane only from
+# hosts on its allowlist (hangar ADR 0034), which this host cannot see locally — ask
+# the gateway itself with one endpoint_preprobe (GET <base>/models, 2 s cap) carrying
+# the resolved lane. Stop ONLY on a 401/403 answer: a key, the probe off
+# (AUTOPILOT_ENDPOINT_PREPROBE=off), a probe timeout, an unreachable endpoint, a 5xx,
+# a 429 and an unlisted model all dispatch exactly as before, so an account that
+# works today is never blocked by this check.
+if [[ "$RUNNER" = "cc-shim" && -n "$ENDPOINT" && "${CCSHIM_TOKENLESS:-0}" -eq 1 ]] \
+  && local_sandbox_endpoint_listed "$ENDPOINT"; then
+  endpoint_preprobe "$ENDPOINT" "$MODEL"
+  case "${PROBE_STATUS:-}" in
+    401|403)
+      die_precondition "這個帳號沒有 $(local_lane_refusal_name "$ENDPOINT") 金鑰，閘道也不接受這台主機的席名（x-lane）；請找 hangar 處理"
+      ;;
+  esac
 fi
 
 timeout_to_ms() {
@@ -1930,6 +2013,11 @@ write_author_manifest() {
   [ -n "${PACE_CHOICE_JSON:-}" ] && _rk_ident="$_rk_ident, \"pace_choice\": $PACE_CHOICE_JSON"
   declare -F dispatch_attr_fields >/dev/null 2>&1 && _rk_ident="$_rk_ident$(dispatch_attr_fields "${PROMPT_FILE_ORIG:-$PROMPT_FILE}" "${AUTHOR_PUBLIC_RUNNER:-$RUNNER}" "${ENDPOINT:-}")"
   [[ "${LOCAL_RUNNER:-0}" -eq 1 ]] && _rk_ident="$_rk_ident, \"resolved_runner\": \"cc-shim\""
+  # knowledge_lookup (Fleet-Task 01MAKR8EC7GDBWZSNM3TE6X9GZ): the one-line verdict the
+  # attach tool printed (attached / engine_not_allowed / scan_hit / timeout / too_large /
+  # error / absent / content_fixed), null when the tool never ran. Same field, same shape
+  # as dispatch-hetero.sh's manifest.
+  _rk_ident="$_rk_ident, \"knowledge_lookup\": ${KNOWLEDGE_LOOKUP_MANIFEST_JSON:-null}"
   local transport_json="null" backend_json=""
   [ -n "${AUTHOR_BACKEND_ERROR:-}" ] && backend_json=", \"backend_error\": \"$(json_escape "$AUTHOR_BACKEND_ERROR")\""
   case "${AUTHOR_TRANSPORT_STATUS:-}" in
@@ -2037,6 +2125,9 @@ cleanup() {
   [ -n "$AUTHOR_WRAP_FILE" ] && rm -f "$AUTHOR_WRAP_FILE" || true
   [ -n "$AUTHOR_PARSE_FILE" ] && rm -f "$AUTHOR_PARSE_FILE" || true
   [ -n "$AUTHOR_BLOCK_FILE" ] && rm -f "$AUTHOR_BLOCK_FILE" || true
+  # The attached knowledge temp (if any) IS the prompt while attached: reaped here at the
+  # same closeout, so a signal or an exit mid-run never leaves a prompt temp behind.
+  [ -n "$KNOWLEDGE_PROMPT_FILE" ] && rm -f "$KNOWLEDGE_PROMPT_FILE" || true
   [ -n "$AUTHOR_WATCH_STATUS" ] && rm -f "$AUTHOR_WATCH_STATUS" || true
   declare -F nonclaude_home_deny_cleanup >/dev/null 2>&1 && nonclaude_home_deny_cleanup
   # Codex private run artifacts are retained for raw_log consumers (not deleted).
@@ -2119,13 +2210,101 @@ fi
 # Runner stderr capture (BL-0136): grok / cc-shim / claude-native write here
 # instead of /dev/null; read only on failure, bounded + redacted, never salvaged as output.
 RUNNER_ERR_FILE="$(mktemp -t dispatch-author-runner-err-XXXXXX)"
-# Outbound scan (alfred audit 01M7QZ9T): the final prompt file is scanned right before any runner spawns.
-# Output is categories only, never matched text; a hit is runner_failed and nothing is sent.
-_os_cats="$(node "$_AUTHOR_SELF_DIR/lib/outbound-secret-scan.js" --categories "$PROMPT_FILE")"; _os_rc=$?
-if [ "$_os_rc" -ne 0 ]; then
-  emit_result "runner_failed" "$RAW_LOG" "outbound_secret: ${_os_cats:-unreadable}" 3 ", \"transport_status\": \"outbound_secret\"" outbound_secret
+# --- knowledge-lookup attach (Fleet-Task 01MAKR8EC7GDBWZSNM3TE6X9GZ) ---
+# Same rule as dispatch-hetero.sh: a target repo that ships scripts/knowledge-lookup.py gets
+# one prior-art lookup appended to the brief here — AFTER the author wrap and BEFORE the
+# outbound scan below, so the attached text is scanned with everything else the engine reads.
+# Best effort by contract: any non-"attached" result leaves PROMPT_FILE untouched and
+# dispatches as before. Content that must stay byte-fixed (--strict-contract, the
+# verification-question author's polarity receipt; dispatch-author.sh has no exam mode —
+# hetero's --exam rail never routes here) attaches nothing and the manifest records why.
+if [ "${STRICT_CONTRACT:-0}" -ne 1 ] && [ -z "${POLARITY_RECEIPT:-}" ]; then
+  # Every skip path leaves a record — {"result":"skipped","reason":"<code>","bytes":0,"ms":0},
+  # code no_brief|no_repo here (the lib adds lookup_failed; content_fixed below) — so the
+  # manifest's knowledge_lookup is never null once this section has run.
+  _kl_reason=""
+  [ -n "${PROMPT_FILE:-}" ] || _kl_reason="no_brief"
+  # Same repo resolution as dispatch-hetero.sh: --repo-root when given; without it the
+  # rail never moved, so cwd is the caller's working directory and its checkout is the
+  # repo. The resolution lives only in this local: REPO_ROOT itself stays empty — other
+  # gates key on that emptiness.
+  _kl_repo="$REPO_ROOT"
+  if [ -z "$_kl_repo" ]; then
+    _kl_repo="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+  fi
+  [ -n "$_kl_repo" ] || _kl_reason="no_repo"
+  if [ -n "$_kl_reason" ]; then
+    KNOWLEDGE_LOOKUP_MANIFEST_JSON="{\"result\":\"skipped\",\"reason\":\"$_kl_reason\",\"bytes\":0,\"ms\":0}"
+    unset _kl_reason _kl_repo
+  else
+    # shellcheck source=/dev/null
+    . "$_AUTHOR_SELF_DIR/lib/knowledge-attach.sh"
+    _kl_engine_allowed=0
+    # if-form, never `fn && x=1`: the sourced lib must not inherit a set-e trap from a caller.
+    if knowledge_engine_allowed "$RUNNER" "${LOCAL_RUNNER:-0}" "${CCSHIM_LOCAL_LANE:-0}" "${ENDPOINT:-}" "${MODEL:-}"; then
+      _kl_engine_allowed=1
+    fi
+    if [ "$_kl_engine_allowed" -eq 1 ]; then
+      # Scan the bare brief BEFORE any lookup query: a key in the brief blocks the whole
+      # dispatch exactly as before — same file, same refusal line numbers, the attachment
+      # never ran — and no query is sent to the lookup on a brief that will be refused.
+      outbound_scan_report "$_AUTHOR_SELF_DIR/lib/outbound-secret-scan.js" "$PROMPT_FILE" "任務書"; _os_rc=$?
+      if [ "$_os_rc" -ne 0 ]; then
+        emit_result "runner_failed" "$RAW_LOG" "$OUTBOUND_SCAN_REPORT" 3 ", \"transport_status\": \"outbound_secret\"" outbound_secret
+      fi
+      unset _os_rc OUTBOUND_SCAN_REPORT
+    fi
+    # The temp is registered for the trap reap before the attach window: a signal mid-attach
+    # must not leave a prompt temp behind. The local rate-limit retry relaunches the same
+    # engine, so its attachment stays valid; every NEW invocation re-judges the allowlist
+    # from its own runner state — a fallback engine never inherits an attachment it is not
+    # allowed to carry.
+    KNOWLEDGE_PROMPT_FILE="$(mktemp -t 'dispatch-author-knowledge-prompt-XX''XX''XX')"
+    knowledge_attach_brief "$_kl_repo" "$PROMPT_FILE" "$_AUTHOR_SELF_DIR/lib" "$_kl_engine_allowed" "$KNOWLEDGE_PROMPT_FILE"
+    if [ -n "$KL_RESULT_JSON" ]; then KNOWLEDGE_LOOKUP_MANIFEST_JSON="$KL_RESULT_JSON"; fi
+    # Attached text must not leave via the engine's web search or web fetch. 0 on every
+    # other path, including a re-dispatch that judges again.
+    KNOWLEDGE_NO_WEB=0
+    if [ "$KL_ATTACHED" -eq 1 ]; then
+      KNOWLEDGE_NO_WEB=1
+      KNOWLEDGE_PROMPT_FILE="$KL_NEW_PROMPT_FILE"
+      PROMPT_FILE="$KL_NEW_PROMPT_FILE"
+    else
+      # Not attached: knowledge_attach_brief already reaped the temp (a non-attach leaves
+      # no temp behind); an attached one IS the prompt and is reaped with the runner
+      # prompt temps at the caller's cleanup sites.
+      KNOWLEDGE_PROMPT_FILE=""
+    fi
+    unset KL_ATTACHED KL_NEW_PROMPT_FILE KL_RESULT_JSON _kl_engine_allowed
+    unset _kl_reason _kl_repo
+  fi
+else
+  KNOWLEDGE_LOOKUP_MANIFEST_JSON='{"result":"content_fixed","bytes":0,"ms":0}'
 fi
-unset _os_cats _os_rc
+# The deny pair rides every claude CLI argv below (cc-shim launch, both claude-native
+# spawns); codex reads KNOWLEDGE_NO_WEB in its transport. Engines whose argv cannot record
+# the disable are not on the allowlist, so an attachment implies the pair is honored.
+_KL_DENY_PAIR=""
+_KL_DENY_ARGS=()
+if [ "${KNOWLEDGE_NO_WEB:-0}" = 1 ]; then
+  _KL_DENY_PAIR="WebSearch,WebFetch"
+  _KL_DENY_ARGS=(--disallowedTools WebSearch,WebFetch)
+fi
+# Outbound scan (alfred audit 01M7QZ9T): the final prompt file is scanned right before any runner spawns.
+# A hit is runner_failed and nothing is sent; the refusal carries the hit lines in the file about to be
+# sent (任務書), never the matched text.
+# --host-facts for external targets only: a local endpoint (--runner local / LOCAL_RUNNER, or an endpoint
+# resolved to a loopback / plaintext-private address) is sent unscanned; an unjudged target stays external.
+_hf_local=0
+[ "${LOCAL_RUNNER:-0}" -eq 1 ] && _hf_local=1
+case "${RUNNER:-}" in local) _hf_local=1 ;; esac
+case "${EP_TRANSPORT:-}" in loopback|plaintext_private) _hf_local=1 ;; esac
+_hf_flags=""; [ "$_hf_local" -eq 0 ] && _hf_flags="--host-facts"
+outbound_scan_report "$_AUTHOR_SELF_DIR/lib/outbound-secret-scan.js" "$PROMPT_FILE" "任務書" "$_hf_flags"; _os_rc=$?
+if [ "$_os_rc" -ne 0 ]; then
+  emit_result "runner_failed" "$RAW_LOG" "$OUTBOUND_SCAN_REPORT" 3 ", \"transport_status\": \"outbound_secret\"" outbound_secret
+fi
+unset _os_rc _hf_local _hf_flags OUTBOUND_SCAN_REPORT
 declare -F child_session_apply_env >/dev/null 2>&1 && child_session_apply_env "$_AUTHOR_SELF_DIR" 2>/dev/null || true   # 3b rule 3 for the in-process runner branches
 
 # dispatch_usage/1 start row (status running; the finished row from emit_result replaces it for the reader). A
@@ -2367,6 +2546,11 @@ elif [[ "$RUNNER" = "cc-shim" ]]; then
   # both checks; never inline them). An inherited ANTHROPIC_CUSTOM_HEADERS never reaches the child:
   # env -u drops it first and the validated line is the only value set back. claude-native keeps no such header.
   _FT_HEADER="$(node "$_AUTHOR_SELF_DIR/lib/fleet-task-header.js" --rail dispatch-author --endpoint "${ENDPOINT:-$RUNNER}")"
+  # Fleet 01MAKTWEPZ85GNT0Z1P04M7VP0: a listed local endpoint carries the resolved
+  # seat name as x-lane on the line after the fleet one (same shape as
+  # dispatch-review.sh). LOCAL_LANE is only set for listed endpoints, so a cloud
+  # endpoint keeps the header scrub with no x-lane.
+  [ -z "${LOCAL_LANE:-}" ] || _FT_HEADER="${_FT_HEADER:+${_FT_HEADER}$'\n'}x-lane: ${LOCAL_LANE}"
   # Prompt is fed with < "$4" inside the exec'd child. Do not redirect this timeout's stdin.
   _LOCAL_ENV=()
   if [[ "${LOCAL_RUNNER:-0}" -eq 1 ]]; then
@@ -2448,7 +2632,7 @@ elif [[ "$RUNNER" = "claude-native" ]]; then
     CNATIVE_WRAP_ERR="${RUNNER_ERR_FILE}.wrap"
     "${AUTHOR_WATCH_CMD[@]}" env ${CHILD_SESSION_UNSET[@]+"${CHILD_SESSION_UNSET[@]}"} CLAUDE_CODE_DISABLE_CLAUDE_MDS=1 ${CHILD_SESSION_PARENT:+"AUTOPILOT_PARENT_SESSION_ID=$CHILD_SESSION_PARENT"} ${CHILD_SESSION_ID:+"AUTOPILOT_CHILD_SESSION_ID=$CHILD_SESSION_ID"} AUTOPILOT_SESSION_MODE_DIR="$CHILD_MARKER_DIR" \
       ${WORKER_MOUNT_PREFIX[@]+"${WORKER_MOUNT_PREFIX[@]}"} node "$_CNATIVE_ACCT_JS" run --pin-default --purpose author --stdin "$PROMPT_FILE" --stdout "$RAW_LOG" --stderr "$RUNNER_ERR_FILE" --cwd "$CNATIVE_CWD" -- \
-      "$CC_BIN" -p ${CHILD_SESSION_ID:+--session-id "$CHILD_SESSION_ID"} --model "$MODEL" --setting-sources project --strict-mcp-config --tools "$ROLE_KIT_TOOLS" ${CLAUDE_EFFORT_ARG:+--effort "$CLAUDE_EFFORT_ARG"} ${CHILD_MARKER_SETTINGS:+--settings "$CHILD_MARKER_SETTINGS"} ${ROLE_KIT_EXTRA[@]+"${ROLE_KIT_EXTRA[@]}"} \
+      "$CC_BIN" -p ${CHILD_SESSION_ID:+--session-id "$CHILD_SESSION_ID"} --model "$MODEL" --setting-sources project --strict-mcp-config --tools "$ROLE_KIT_TOOLS" ${CLAUDE_EFFORT_ARG:+--effort "$CLAUDE_EFFORT_ARG"} ${CHILD_MARKER_SETTINGS:+--settings "$CHILD_MARKER_SETTINGS"} ${ROLE_KIT_EXTRA[@]+"${ROLE_KIT_EXTRA[@]}"} ${_KL_DENY_ARGS[@]+"${_KL_DENY_ARGS[@]}"} \
       2>"$CNATIVE_WRAP_ERR" &
     # Backgrounded so a TERM/INT/HUP aimed at this script reaches the claude child: bash defers a trap until a foreground
     # child ends, but `wait` returns at once on a trapped signal. Same forwarding as dispatch-review.sh's account path; the
@@ -2464,7 +2648,7 @@ elif [[ "$RUNNER" = "claude-native" ]]; then
   # saved before stdout/stderr go to the verdict capture. The child must not inherit it.
   node "$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)/lib/seed-claude-config.js" --parent "${TMPDIR:-/tmp}" --hard-seconds "$(author_login_budget_seconds 2>/dev/null || echo 14400)" --exec --collect-err-fd 3 -- \
   "${AUTHOR_WATCH_CMD[@]}" env ${CHILD_SESSION_UNSET[@]+"${CHILD_SESSION_UNSET[@]}"} CLAUDE_CODE_DISABLE_CLAUDE_MDS=1 ${CHILD_SESSION_PARENT:+"AUTOPILOT_PARENT_SESSION_ID=$CHILD_SESSION_PARENT"} ${CHILD_SESSION_ID:+"AUTOPILOT_CHILD_SESSION_ID=$CHILD_SESSION_ID"} AUTOPILOT_SESSION_MODE_DIR="$CHILD_MARKER_DIR" ${WORKER_MOUNT_PREFIX[@]+"${WORKER_MOUNT_PREFIX[@]}"} bash -c 'cd "$1" && exec "$2" -p ${5:+--session-id "$5"} --model "$3" --setting-sources project --strict-mcp-config --tools "$8" ${6:+--effort "$6"} ${7:+--settings "$7"} "${@:9}" < "$4"' \
-    _ "$CNATIVE_CWD" "$CC_BIN" "$MODEL" "$PROMPT_FILE" "${CHILD_SESSION_ID:-}" "$CLAUDE_EFFORT_ARG" "${CHILD_MARKER_SETTINGS:-}" "$ROLE_KIT_TOOLS" ${ROLE_KIT_EXTRA[@]+"${ROLE_KIT_EXTRA[@]}"} 3>&2 > "$RAW_LOG" 2>"$RUNNER_ERR_FILE"
+    _ "$CNATIVE_CWD" "$CC_BIN" "$MODEL" "$PROMPT_FILE" "${CHILD_SESSION_ID:-}" "$CLAUDE_EFFORT_ARG" "${CHILD_MARKER_SETTINGS:-}" "$ROLE_KIT_TOOLS" ${ROLE_KIT_EXTRA[@]+"${ROLE_KIT_EXTRA[@]}"} ${_KL_DENY_ARGS[@]+"${_KL_DENY_ARGS[@]}"} 3>&2 > "$RAW_LOG" 2>"$RUNNER_ERR_FILE"
     RUNNER_EXIT=$?
   fi
   author_remap_kill_exit "$AUTHOR_TIMEOUT_START"

@@ -142,7 +142,9 @@ test('missing, readable zero, corrupt and native guards, both fleet lookups unav
   assert.equal(collect().gates.flag, 'measured');
   const guard = (hook, at, result = 'block') => JSON.stringify({ hook, at, result });
   put('state/guard-stats.jsonl', ['broken', guard('native', start), guard('js', end), guard('js', start, 'allow'),
-    guard('native', null)].join('\n'));
+    guard('native', null),
+    // a process row is not a guard row: with at:null it must not count as one more missing time (反例: drop the kind check)
+    JSON.stringify({ kind: 'proc', hook: 'native', at: null, cpu_s: 0.1, path: 'fast' })].join('\n'));
   put('peers', 'broken');
   put('directory', '');
   rows(project + 'parent.jsonl', assistant('m', 'model', { output_tokens: 2 }));

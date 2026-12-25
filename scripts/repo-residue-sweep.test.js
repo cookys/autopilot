@@ -1534,8 +1534,11 @@ test('auto reap keeps a worktree whose HEAD moved after the scan (head_changed)'
     fs.writeFileSync(path.join(wt, '.autopilot-worktree.lock'), '');
     writeResidueRecord(repo, 'run-head-changed', wt);
     const other = git(repo, ['-c', 'user.name=Test', '-c', 'user.email=t@t', 'commit-tree', base + '^{tree}', '-p', base, '-m', 'other-tip']);
-    // The hook fires only on the fresh verdict's rev-parse (the second HEAD read of this
-    // worktree's path): before the fix, the new HEAD was accepted when it was on the mainline.
+    // The hook fires only on the sweep's OWN git-helper reads (they carry
+    // protocol.file.allow=always, which the shared library's git calls do not): the first such
+    // call for this path is the fresh verdict's rev-parse — before the fix, the new HEAD was
+    // accepted when it was on the mainline. The audit writer's HEAD reads (rmlog1-1225) are
+    // deliberately outside the hook, so the fabrication lands where the verdict reads it.
     const hook = path.join(root, 'hook-head-changed.js');
     fs.writeFileSync(hook, `'use strict';
 const cp = require('child_process');
@@ -1543,7 +1546,7 @@ const orig = cp.spawnSync;
 let n = 0;
 cp.spawnSync = function (cmd, args, opts) {
   const r = orig.apply(this, arguments);
-  if (cmd === 'git' && Array.isArray(args) && args.includes('rev-parse') && args[args.length - 1] === 'HEAD') {
+  if (cmd === 'git' && Array.isArray(args) && args.includes('rev-parse') && args[args.length - 1] === 'HEAD' && args.includes('protocol.file.allow=always')) {
     const ci = args.indexOf('-C');
     if (ci !== -1 && args[ci + 1] === process.env.FX_WT) {
       n += 1;

@@ -13,6 +13,11 @@
 //   - provider/dispatch-review: drop the tool-event audit -> the tool_use NDJSON tests fail
 //   - dispatch-review: run assert in the operator's raw env (not the spawn prefix) -> exported-OPENCODE_CONFIG test fails
 //   - dispatch-review: drop the assert call -> the tampered-copy tests (no --pure / other agent / dirty --dir) fail
+// Per-run data home (Fleet-Task 01MABH0WT8971NYHZPV4TY36HK): the "per-run data home" group is
+// shown red on the pre-fix lib by its first assertion (v1 implement plan carries no XDG_DATA_HOME,
+// so the fake engine's opencode.db cannot land under the plan root); the shell-side reaping
+// (complete / engine failure / timeout) is red the same way in hooks/tests/dispatch-opencode.test.sh
+// §5 (the fake engine's db falls back into the home data dir).
 // v2 adaptor (opencode 2.x; spike 2026-10-18). Every v2 property has a negative control, run in-test by
 // mutating a COPY of the lib (tampered()) and, for the record, shown red by editing the real lib (see the
 // lane report): drop --standalone / drop OPENCODE_DISABLE_PROJECT_CONFIG / allow-config / cwd inside a git
@@ -161,40 +166,43 @@ fs.writeFileSync(path.join(tmp, '.config', 'opencode', 'agent', 'locked.md'), '-
 // ── implement profile: external_directory denied without loosening anything else ──
 {
   const baseEnv = (extra) => ({ PATH: process.env.PATH, HOME: tmp, ...extra });
+  const implRoots = path.join(tmp, 'impl-cfg-roots');
   const plan = (profile, versionString, base, root) => oc.buildPlan({
-    bin: stub, model: 'p/m', profile, cwd: '/wt', root, versionString, baseEnv: base,
+    bin: stub, model: 'p/m', profile, cwd: '/wt', root: root || path.join(implRoots, profile), versionString, baseEnv: base,
   });
   const cfg = (p) => JSON.parse(p.env.set.OPENCODE_CONFIG_CONTENT);
   const v1Rule = { permission: { external_directory: 'deny' } };
   const v2Rule = { permissions: [{ action: 'external_directory', resource: '*', effect: 'deny' }] };
 
-  eq(cfg(plan('implement', '1.19.6', baseEnv())), v1Rule, 'implement v1 default config carries only external_directory deny');
-  eq(cfg(plan('implement', 'v2.0.32', baseEnv())), v2Rule, 'implement v2 default config carries only external_directory deny');
+  eq(cfg(plan('implement', '1.19.6', baseEnv(), path.join(implRoots, 'i1'))), v1Rule, 'implement v1 default config carries only external_directory deny');
+  eq(cfg(plan('implement', 'v2.0.32', baseEnv(), path.join(implRoots, 'i2'))), v2Rule, 'implement v2 default config carries only external_directory deny');
 
   const existing = { model: 'keep', permission: { read: 'allow', external_directory: 'allow' }, theme: 'dark' };
-  eq(cfg(plan('implement', '1.19.6', baseEnv({ OPENCODE_CONFIG_CONTENT: JSON.stringify(existing) }))),
+  eq(cfg(plan('implement', '1.19.6', baseEnv({ OPENCODE_CONFIG_CONTENT: JSON.stringify(existing) }), path.join(implRoots, 'i3'))),
     { model: 'keep', permission: { read: 'allow', external_directory: 'deny' }, theme: 'dark' },
     'implement v1 preserves existing config, only external_directory becomes deny');
 
-  eq(cfg(plan('implement', '1.19.6', baseEnv({ OPENCODE_CONFIG_CONTENT: JSON.stringify({ permission: 'deny', model: 'keep' }) }))),
+  eq(cfg(plan('implement', '1.19.6', baseEnv({ OPENCODE_CONFIG_CONTENT: JSON.stringify({ permission: 'deny', model: 'keep' }) }), path.join(implRoots, 'i4'))),
     { permission: { '*': 'deny', external_directory: 'deny' }, model: 'keep' },
     'implement v1 converts a string permission to wildcard plus external_directory deny');
 
   for (const raw of ['not json', '[]', 'null']) {
-    eq(cfg(plan('implement', '1.19.6', baseEnv({ OPENCODE_CONFIG_CONTENT: raw }))), v1Rule,
+    eq(cfg(plan('implement', '1.19.6', baseEnv({ OPENCODE_CONFIG_CONTENT: raw }), path.join(implRoots, 'i5'))), v1Rule,
       `implement v1 falls back to the minimal rule on unparseable config ${JSON.stringify(raw)}`);
-    eq(cfg(plan('implement', 'v2.0.32', baseEnv({ OPENCODE_CONFIG_CONTENT: raw }))), v2Rule,
+    eq(cfg(plan('implement', 'v2.0.32', baseEnv({ OPENCODE_CONFIG_CONTENT: raw }), path.join(implRoots, 'i6'))), v2Rule,
       `implement v2 falls back to the minimal rule on unparseable config ${JSON.stringify(raw)}`);
   }
 
-  eq(cfg(plan('implement', 'v2.0.32', baseEnv({ OPENCODE_CONFIG_CONTENT: JSON.stringify({ model: 'keep', permissions: [{ action: 'read', resource: '*', effect: 'allow' }] }) }))),
+  eq(cfg(plan('implement', 'v2.0.32', baseEnv({ OPENCODE_CONFIG_CONTENT: JSON.stringify({ model: 'keep', permissions: [{ action: 'read', resource: '*', effect: 'allow' }] }) }), path.join(implRoots, 'i7'))),
     { model: 'keep', permissions: [{ action: 'read', resource: '*', effect: 'allow' }, v2Rule.permissions[0]] },
     'implement v2 preserves existing config and appends external_directory deny');
 
-  const pv1 = plan('probe', '1.19.2', baseEnv());
-  eq(pv1.args, ['run', '--dir', '/wt', '--pure', '-m', 'p/m', '--agent', 'plan'], 'probe v1 argv unchanged');
-  eq(pv1.env, { set: {}, unset: [] }, 'probe v1 env unchanged (no external_directory rule)');
   const roots = path.join(tmp, 'unchanged-roots');
+  const pv1 = plan('probe', '1.19.2', baseEnv(), path.join(roots, 'pv1'));
+  eq(pv1.args, ['run', '--dir', '/wt', '--pure', '-m', 'p/m', '--agent', 'plan'], 'probe v1 argv unchanged');
+  eq(pv1.env.unset, [], 'probe v1 unset env unchanged');
+  eq(pv1.env.set.XDG_DATA_HOME, path.join(roots, 'pv1', 'data'), 'probe v1: XDG_DATA_HOME is the per-run data home under the root');
+  eq(Object.keys(pv1.env.set), ['XDG_DATA_HOME'], 'probe v1 overrides XDG_DATA_HOME only (no external_directory rule, no home swap)');
   const rv1 = plan('review', '1.19.2', baseEnv(), path.join(roots, 'rv1'));
   eq(JSON.parse(rv1.env.set.OPENCODE_CONFIG_CONTENT), oc.CONFIG, 'review v1 config unchanged (no external_directory rule)');
   eq(rv1.env.unset, [...oc.CLEARED_ENV], 'review v1 unset env unchanged');
@@ -202,6 +210,135 @@ fs.writeFileSync(path.join(tmp, '.config', 'opencode', 'agent', 'locked.md'), '-
   eq(JSON.parse(rv2.env.set.OPENCODE_CONFIG_CONTENT), oc.CONFIG_V2, 'review v2 config unchanged (no external_directory rule)');
   const pv2 = plan('probe', 'v2.0.32', baseEnv(), path.join(roots, 'pv2'));
   eq(JSON.parse(pv2.env.set.OPENCODE_CONFIG_CONTENT), oc.CONFIG_V2, 'probe v2 config unchanged (no external_directory rule)');
+}
+
+// ── per-run data home (Fleet-Task 01MABH0WT8971NYHZPV4TY36HK) ─────────────────
+// The write-capable profiles stage their own XDG_DATA_HOME under the plan root: opencode.db
+// + snapshot/ land in the per-run dir (the caller reaps it with the run), never in the
+// operator's data dir. Only XDG_DATA_HOME is overridden — HOME / XDG_CONFIG_HOME stay.
+// The login travels in through the same gates as the contained seat; a refusal fails closed
+// (no copy, no fallback) with path + cause only. A fake engine writes its db exactly where
+// $XDG_DATA_HOME points; the fake login is created at run time (FAKE-*-NOT-REAL values).
+{
+  const dbStub = path.join(tmp, 'db-opencode');
+  fs.writeFileSync(dbStub, `#!/usr/bin/env node
+const fs = require('fs');
+const a = process.argv.slice(2);
+if (a[0] === '--version') { process.stdout.write(process.env.DB_STUB_VERSION + '\\n'); process.exit(0); }
+if (a[0] === 'auth' && a[1] === 'export') { process.stdout.write(process.env.DB_STUB_EXPORT || '{"credential":"FAKE-V2-DB-CRED-NOT-REAL"}'); process.exit(0); }
+if (a[0] === 'auth' && a[1] === 'import') {
+  const dh = process.env.XDG_DATA_HOME; if (!dh) process.exit(3);
+  fs.mkdirSync(dh + '/opencode', { recursive: true });
+  fs.writeFileSync(dh + '/opencode/imported.json', fs.readFileSync(a[a.length - 1], 'utf8'));
+  process.exit(0);
+}
+const dh = process.env.XDG_DATA_HOME;
+if (!dh) { process.stderr.write('db-stub: XDG_DATA_HOME unset (the plan staged no data home)\\n'); process.exit(3); }
+fs.mkdirSync(dh + '/opencode/snapshot', { recursive: true });
+fs.writeFileSync(dh + '/opencode/opencode.db', 'FAKE-DB-BYTES-NOT-REAL');
+fs.writeFileSync(dh + '/opencode/snapshot/s1', 'x');
+fs.writeFileSync(process.env.DB_STUB_CAPTURE, JSON.stringify({ argv: a, HOME: process.env.HOME, XDG_DATA_HOME: dh, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME }));
+process.stdout.write(JSON.stringify({ type: 'text', part: { text: 'done' } }) + '\\n');
+`, { mode: 0o755 });
+  const dbHome = path.join(tmp, 'db-home');
+  fs.mkdirSync(path.join(dbHome, '.local', 'share', 'opencode'), { recursive: true });
+  const DB_AUTH = JSON.stringify({ 'opencode-go': { type: 'api', key: 'FAKE-DB-API-KEY-NOT-REAL' } });
+  fs.writeFileSync(path.join(dbHome, '.local', 'share', 'opencode', 'auth.json'), DB_AUTH);
+  const dbBase = (extra) => ({ PATH: process.env.PATH, HOME: dbHome, ...extra });
+  const dbPlan = (profile, versionString, root, extra) => oc.buildPlan({
+    bin: dbStub, model: 'opencode-go/muse', profile, cwd: '/wt', root, versionString, baseEnv: dbBase(extra),
+  });
+  const runDb = (p, cap, extra) => {
+    const r = spawnSync(dbStub, p.args, {
+      input: 'x', cwd: dbHome, encoding: 'utf8', timeout: 30000,
+      env: oc.applyEnv(dbBase({ DB_STUB_CAPTURE: cap, ...extra }), p.env),
+    });
+    let info = null; try { info = JSON.parse(fs.readFileSync(cap, 'utf8')); } catch { /* not spawned */ }
+    return { r, info };
+  };
+  const realDataDir = path.join(dbHome, '.local', 'share', 'opencode');
+
+  // v1 implement: XDG_DATA_HOME under the root, HOME untouched, db + snapshot in the
+  // per-run dir, the api login carried in, the operator data dir byte-untouched.
+  {
+    const root = path.join(tmp, 'db-v1-impl-root');
+    const p = dbPlan('implement', '1.19.2', root);
+    eq(p.env.set.XDG_DATA_HOME, path.join(root, 'data'), 'v1 implement: XDG_DATA_HOME is the per-run data home under the root');
+    ok(!('HOME' in p.env.set) && !('XDG_CONFIG_HOME' in p.env.set), 'v1 implement: HOME / XDG_CONFIG_HOME are not overridden');
+    const cap = path.join(tmp, 'db-v1-impl.cap');
+    const { r, info } = runDb(p, cap);
+    eq(r.status, 0, `v1 implement: fake engine ran (stderr: ${r.stderr})`);
+    ok(fs.existsSync(path.join(root, 'data', 'opencode', 'opencode.db')), 'v1 implement: opencode.db landed in the per-run data home');
+    ok(fs.existsSync(path.join(root, 'data', 'opencode', 'snapshot', 's1')), 'v1 implement: snapshot/ landed in the per-run data home');
+    ok(!fs.existsSync(path.join(realDataDir, 'opencode.db')), 'v1 implement: opencode.db NOT in the operator data dir');
+    ok(!fs.existsSync(path.join(realDataDir, 'snapshot')), 'v1 implement: snapshot/ NOT in the operator data dir');
+    eq(info && info.HOME, dbHome, 'v1 implement: the engine ran with the operator HOME unchanged');
+    eq(info && info.XDG_DATA_HOME, path.join(root, 'data'), 'v1 implement: the engine wrote under the staged XDG_DATA_HOME');
+    eq(fs.readFileSync(path.join(root, 'data', 'opencode', 'auth.json'), 'utf8'), DB_AUTH + '\n', 'v1 implement: the api login was carried into the data home');
+    eq(fs.readFileSync(path.join(realDataDir, 'auth.json'), 'utf8'), DB_AUTH, 'v1 implement: the original login is byte-identical');
+  }
+  // v1 probe: same isolation; the plan env overrides XDG_DATA_HOME only.
+  {
+    const root = path.join(tmp, 'db-v1-probe-root');
+    const p = dbPlan('probe', '1.19.2', root);
+    eq(p.env.set, { XDG_DATA_HOME: path.join(root, 'data') }, 'v1 probe: the plan env overrides XDG_DATA_HOME only');
+    const { r } = runDb(p, path.join(tmp, 'db-v1-probe.cap'));
+    eq(r.status, 0, `v1 probe: fake engine ran (stderr: ${r.stderr})`);
+    ok(fs.existsSync(path.join(root, 'data', 'opencode', 'opencode.db')), 'v1 probe: opencode.db in the per-run data home');
+    ok(!fs.existsSync(path.join(realDataDir, 'opencode.db')), 'v1 probe: operator data dir untouched');
+  }
+  // v2 implement: the prepareHomeV2 export/import dance stages into the data home; the
+  // export file is gone afterwards; the db lands in the per-run dir, never the home.
+  {
+    const root = path.join(tmp, 'db-v2-impl-root');
+    const p = dbPlan('implement', 'v2.0.32', root);
+    eq(p.env.set.XDG_DATA_HOME, path.join(root, 'data'), 'v2 implement: XDG_DATA_HOME is the per-run data home under the root');
+    ok(!('HOME' in p.env.set) && !('XDG_CONFIG_HOME' in p.env.set), 'v2 implement: HOME / XDG_CONFIG_HOME are not overridden');
+    ok(!fs.existsSync(path.join(root, 'auth-export.json')), 'v2 implement: the export file is deleted at staging');
+    eq(fs.readFileSync(path.join(root, 'data', 'opencode', 'imported.json'), 'utf8'), '{"credential":"FAKE-V2-DB-CRED-NOT-REAL"}', 'v2 implement: the credential import landed in the data home');
+    const { r } = runDb(p, path.join(tmp, 'db-v2-impl.cap'));
+    eq(r.status, 0, `v2 implement: fake engine ran (stderr: ${r.stderr})`);
+    ok(fs.existsSync(path.join(root, 'data', 'opencode', 'opencode.db')), 'v2 implement: opencode.db in the per-run data home');
+    ok(!fs.existsSync(path.join(realDataDir, 'opencode.db')), 'v2 implement: operator data dir untouched');
+  }
+  // refusals fail closed: the needed oauth login (v1 copy) and any account login in the
+  // export (v2 import) refuse; the message carries path + cause only, no credential
+  // content; nothing is written and there is no fallback to the real data dir.
+  {
+    const oauthHome = path.join(tmp, 'db-oauth-home');
+    fs.mkdirSync(path.join(oauthHome, '.local', 'share', 'opencode'), { recursive: true });
+    const oauthSecret = 'FAKE-DB-OAUTH-SECRET-NOT-REAL';
+    fs.writeFileSync(path.join(oauthHome, '.local', 'share', 'opencode', 'auth.json'),
+      JSON.stringify({ 'opencode-go': { type: 'oauth', access: oauthSecret } }));
+    let msg = null;
+    try {
+      oc.buildPlan({ bin: dbStub, model: 'opencode-go/muse', profile: 'implement', cwd: '/wt', root: path.join(tmp, 'db-refuse-v1'), versionString: '1.19.2', baseEnv: dbBase({ HOME: oauthHome }) });
+    } catch (e) { msg = e.message; }
+    ok(msg && /oauth login and is the model provider/.test(msg), `v1 refusal: the needed oauth login refuses (${msg})`);
+    ok(!msg.includes(oauthSecret), 'v1 refusal: the message carries no credential content');
+    ok(!fs.existsSync(path.join(tmp, 'db-refuse-v1', 'data')), 'v1 refusal: no data home written');
+    let v2msg = null;
+    try {
+      oc.buildPlan({ bin: dbStub, model: 'opencode-go/muse', profile: 'implement', cwd: '/wt', root: path.join(tmp, 'db-refuse-v2'), versionString: 'v2.0.32', baseEnv: dbBase({ DB_STUB_EXPORT: JSON.stringify({ outer: { accounts: [{ type: 'oauth', access: oauthSecret }] } }) }) });
+    } catch (e) { v2msg = e.message; }
+    ok(v2msg && /account login item/.test(v2msg), `v2 refusal: an account login in the export refuses (${v2msg})`);
+    ok(!v2msg.includes(oauthSecret), 'v2 refusal: the message carries no credential content');
+    ok(!fs.existsSync(path.join(tmp, 'db-refuse-v2', 'auth-export.json')), 'v2 refusal: the export file is deleted');
+  }
+  // the review plan is byte-for-byte the old shape: data-home staging never touches it.
+  {
+    const r1 = oc.buildPlan({ bin: dbStub, model: 'opencode-go/muse', profile: 'review', root: path.join(tmp, 'db-review-pin1'), versionString: '1.19.2', baseEnv: dbBase() });
+    eq(Object.keys(r1.env.set), ['HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_STATE_HOME', 'XDG_CACHE_HOME', 'OPENCODE_CONFIG_CONTENT'], 'review v1: env.set keys and order unchanged');
+    const r2 = oc.buildPlan({ bin: dbStub, model: 'opencode-go/muse', profile: 'review', root: path.join(tmp, 'db-review-pin2'), versionString: 'v2.0.32', baseEnv: dbBase() });
+    eq(Object.keys(r2.env.set), ['HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_STATE_HOME', 'XDG_CACHE_HOME', 'PWD', 'OPENCODE_DISABLE_PROJECT_CONFIG', 'OPENCODE_CONFIG_CONTENT'], 'review v2: env.set keys and order unchanged');
+    // sealed (OPENCODE_SEAL=1): the sandbox supplies the worker env — the host plan stages
+    // nothing, so the sealed plan/behaviour is exactly the pre-change one.
+    const s1 = oc.buildPlan({ bin: dbStub, model: 'opencode-go/muse', profile: 'implement', cwd: '/wt', root: path.join(tmp, 'db-sealed1'), versionString: '1.19.2', baseEnv: dbBase(), sealed: true });
+    ok(!('XDG_DATA_HOME' in s1.env.set), 'sealed v1 implement: no data home staged');
+    ok(!fs.existsSync(path.join(tmp, 'db-sealed1', 'data')), 'sealed v1 implement: nothing written under the root');
+    const s2 = oc.buildPlan({ bin: dbStub, model: 'opencode-go/muse', profile: 'implement', cwd: '/wt', root: path.join(tmp, 'db-sealed2'), versionString: 'v2.0.32', baseEnv: dbBase(), sealed: true });
+    ok(!('XDG_DATA_HOME' in s2.env.set), 'sealed v2 implement: no data home staged (no export/import on the host)');
+  }
 }
 const PROVIDER = path.join(__dirname, '..', 'qualification-review-provider.js');
 let lastCapture = null;
@@ -616,15 +753,17 @@ const OCJS = path.join(__dirname, 'opencode-containment.js');
   ok(bad.status === 1 && /unsupported opencode version/.test(bad.stderr), 'plan CLI refuses an unknown major');
   // implement profile: v2 = PWD + external_directory deny, model#variant; v1 = unchanged --dir/--pure/--variant + external_directory deny
   const i2 = path.join(root, 'impl');
-  cli(['plan', '--bin', st, '--model', 'p/m', '--effort', 'max', '--profile', 'implement', '--cwd', '/wt', '--version-string', 'v2.0.32', '--out', i2]);
+  cli(['plan', '--bin', st, '--model', 'p/m', '--effort', 'max', '--profile', 'implement', '--cwd', '/wt', '--root', path.join(root, 'i2root'), '--version-string', 'v2.0.32', '--out', i2]);
   eq(nul(i2, 'argv.nul'), ['run', '--standalone', '-m', 'p/m#xhigh', '--format', 'json'], 'implement v2 argv');
   const i2env = nul(i2, 'env.nul');
-  eq(i2env[0], 'PWD=/wt', 'implement v2 env keeps PWD (opencode 2.x works in $PWD)');
+  eq(i2env.find((x) => x.startsWith('PWD=')), 'PWD=/wt', 'implement v2 env keeps PWD (opencode 2.x works in $PWD)');
+  ok(i2env.includes(`XDG_DATA_HOME=${path.join(root, 'i2root', 'data')}`), 'implement v2 env points XDG_DATA_HOME at the per-run data home under the root');
   eq(JSON.parse(i2env.find((x) => x.startsWith('OPENCODE_CONFIG_CONTENT=')).slice('OPENCODE_CONFIG_CONTENT='.length)),
     { permissions: [{ action: 'external_directory', resource: '*', effect: 'deny' }] }, 'implement v2 env carries the external_directory deny rule only');
   const i1 = path.join(root, 'impl1');
-  cli(['plan', '--bin', st, '--model', 'p/m', '--effort', 'high', '--profile', 'implement', '--cwd', '/wt', '--version-string', '1.19.2', '--out', i1]);
+  cli(['plan', '--bin', st, '--model', 'p/m', '--effort', 'high', '--profile', 'implement', '--cwd', '/wt', '--root', path.join(root, 'i1root'), '--version-string', '1.19.2', '--out', i1]);
   eq(nul(i1, 'argv.nul'), ['run', '--dir', '/wt', '--pure', '-m', 'p/m', '--variant', 'high', '--format', 'json'], 'implement v1 argv unchanged');
+  ok(nul(i1, 'env.nul').some((x) => x === `XDG_DATA_HOME=${path.join(root, 'i1root', 'data')}`), 'implement v1 env points XDG_DATA_HOME at the per-run data home under the root');
   eq(JSON.parse(nul(i1, 'env.nul').find((x) => x.startsWith('OPENCODE_CONFIG_CONTENT=')).slice('OPENCODE_CONFIG_CONTENT='.length)),
     { permission: { external_directory: 'deny' } }, 'implement v1 env carries the external_directory deny rule only');
   // implementer plugin install must land outside a checkout that carries .opencode pins
@@ -646,16 +785,17 @@ const OCJS = path.join(__dirname, 'opencode-containment.js');
   eq(fs.readFileSync(path.join(implWt, '.opencode', 'package.json'), 'utf8').includes('1.18.27'), true, 'worktree pin is unchanged by plan');
   // effort `default` = send no variant at all (providers with no effort tier); never `#default` / `--variant default`
   const d2 = path.join(root, 'impl-default2');
-  cli(['plan', '--bin', st, '--model', 'p/m', '--effort', 'default', '--profile', 'implement', '--cwd', '/wt', '--version-string', 'v2.0.32', '--out', d2]);
+  cli(['plan', '--bin', st, '--model', 'p/m', '--effort', 'default', '--profile', 'implement', '--cwd', '/wt', '--root', path.join(root, 'd2root'), '--version-string', 'v2.0.32', '--out', d2]);
   eq(nul(d2, 'argv.nul'), ['run', '--standalone', '-m', 'p/m', '--format', 'json'], 'implement v2 default effort: bare model, no #variant');
   const d1 = path.join(root, 'impl-default1');
-  cli(['plan', '--bin', st, '--model', 'p/m', '--effort', 'default', '--profile', 'implement', '--cwd', '/wt', '--version-string', '1.19.2', '--out', d1]);
+  cli(['plan', '--bin', st, '--model', 'p/m', '--effort', 'default', '--profile', 'implement', '--cwd', '/wt', '--root', path.join(root, 'd1root'), '--version-string', '1.19.2', '--out', d1]);
   eq(nul(d1, 'argv.nul'), ['run', '--dir', '/wt', '--pure', '-m', 'p/m', '--format', 'json'], 'implement v1 default effort: no --variant');
   const p1 = path.join(root, 'probe1');
-  cli(['plan', '--bin', st, '--model', 'p/m', '--effort', 'max', '--profile', 'probe', '--cwd', '/pc', '--version-string', '1.19.2', '--out', p1]);
+  cli(['plan', '--bin', st, '--model', 'p/m', '--effort', 'max', '--profile', 'probe', '--cwd', '/pc', '--root', path.join(root, 'p1root'), '--version-string', '1.19.2', '--out', p1]);
   eq(nul(p1, 'argv.nul'), ['run', '--dir', '/pc', '--pure', '-m', 'p/m', '--agent', 'plan', '--variant', 'xhigh'], 'probe v1 argv unchanged');
+  ok(nul(p1, 'env.nul').some((x) => x === `XDG_DATA_HOME=${path.join(root, 'p1root', 'data')}`), 'probe v1 env points XDG_DATA_HOME at the per-run data home under the root');
   const pd = path.join(root, 'probe1-default');
-  cli(['plan', '--bin', st, '--model', 'p/m', '--effort', 'default', '--profile', 'probe', '--cwd', '/pc', '--version-string', '1.19.2', '--out', pd]);
+  cli(['plan', '--bin', st, '--model', 'p/m', '--effort', 'default', '--profile', 'probe', '--cwd', '/pc', '--root', path.join(root, 'pdroot'), '--version-string', '1.19.2', '--out', pd]);
   eq(nul(pd, 'argv.nul'), ['run', '--dir', '/pc', '--pure', '-m', 'p/m', '--agent', 'plan'], 'probe v1 default effort: no --variant (and never an empty one)');
 }
 

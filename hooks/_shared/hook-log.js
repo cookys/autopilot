@@ -2,9 +2,11 @@
 /**
  * hook-log.js — one shared decision log for guard hooks (M7d).
  *
- * One JSONL line per decision: {hook, rule, decision: allow|warn|block|would_block, intercepted, session?, tool?, recipient?, digest?, outcome?, at}.
+ * One JSONL line per decision: {hook, rule, decision: allow|warn|block|would_block, intercepted, seat?, session?, tool?, recipient?, digest?, outcome?, at}.
  *   intercepted = true when the hook really changed what happens (deny, or an input rewrite);
  *   a warn that only adds text is intercepted=false.
+ *   seat is the environment's seat name (seatFromEnv); when no seat variable is set the field is
+ *   omitted and the row keeps the previous key shape. The same field is added to guard-stats rows.
  *   session, tool and recipient are optional: a non-empty string is written (cut to 200 chars); anything else is omitted.
  *   outcome is optional and classifies WHY the row exists for the 14-day tally (scripts/hook-log-tally.js):
  *   hit|warn|block|override|appeal. A non-empty string outside that set is a loud error (same as decision);
@@ -99,6 +101,24 @@ function envVar(env, key) {
   return typeof v === 'string' && v.trim() ? v.trim() : null;
 }
 
+// Seat name for the stats and decision rows, from the environment only (單 01MAKQK7M6B8X0KF897WM3HM6Q):
+// AUTOPILOT_FLEET_ADDRESS, else FLEET_ADDRESS — the @suffix dropped, the last ns/courier segment kept —
+// else FLEET_SEAT. null when none resolves: the row then keeps the previous key shape without a seat
+// field. Env reads only: no extra process, no hub connection, no config file.
+// Exception: a gate-events row keeps FLEET_SEAT first (recordGate, its contract from before this chain);
+// the chain only fills it when FLEET_SEAT is unset.
+function seatFromEnv(env = process.env) {
+  for (const key of ['AUTOPILOT_FLEET_ADDRESS', 'FLEET_ADDRESS']) {
+    const raw = env ? env[key] : null;
+    if (typeof raw === 'string' && raw.trim()) {
+      const seg = raw.trim().replace(/@.*$/, '').split('/').filter(Boolean).pop();
+      if (seg) return seg;
+    }
+  }
+  const seat = env ? env.FLEET_SEAT : null;
+  return typeof seat === 'string' && seat.trim() ? seat.trim() : null;
+}
+
 // Where decisions go: AUTOPILOT_HOOK_LOG, else ${XDG_STATE_HOME:-$HOME/.local/state}/autopilot/hook-log.jsonl.
 // AUTOPILOT_HOOK_LOG=off disables logging (null). `dflt` marks the default path (its directory is created).
 function logTarget(env) {
@@ -131,6 +151,7 @@ function logDecision(entry, opts = {}) {
     throw new Error(`hook-log: outcome must be hit|warn|block|override|appeal, got "${e.outcome}"`);
   }
   const outcome = typeof e.outcome === 'string' && e.outcome ? e.outcome : undefined;
+  const seat = seatFromEnv(opts.env);
   const session = clip(hasOwn('session') ? e.session : capturedFields && capturedFields.session);
   const tool = clip(hasOwn('tool') ? e.tool : capturedFields && capturedFields.tool);
   const recipient = clip(e.recipient);
@@ -141,6 +162,7 @@ function logDecision(entry, opts = {}) {
   }
   const line = JSON.stringify({
     hook: e.hook, rule: e.rule, decision: e.decision, intercepted: e.intercepted,
+    ...(seat ? { seat } : {}),
     ...(session !== undefined ? { session } : {}),
     ...(tool !== undefined ? { tool } : {}),
     ...(recipient !== undefined ? { recipient } : {}),
@@ -162,6 +184,16 @@ function record(entry, opts = {}) {
     process.stderr.write(`hook-log: cannot record decision: ${err && err.message}\n`);
     process.exit(1);
   }
+}
+
+// Guard-specific, content-free stat columns (01MAMBYYHVJHKS97K6BDK39DBR): a guard calls
+// setStatFields before it exits and recordStat merges them into its guard-stats row.
+// Accepted keys are the ones recordStat sanitises: size (non-negative safe integer, bytes)
+// and ext (lowercase extension tag [a-z0-9]{1,8}, 'none' or 'other'). Never a path, name
+// or content — the row already carries digest {sha16, len} for that.
+let extraStatFields = null;
+function setStatFields(fields) {
+  extraStatFields = fields && typeof fields === 'object' ? fields : null;
 }
 
 // Extracts session_id, tool_name, tool_input.to, and content-free digest of tool_input. Null or missing payload yields {}.
@@ -209,7 +241,8 @@ function tapStdinOnce(onRead) {
   });
 }
 
-// ---- guard stats: one line per guard run {hook, result, seconds, at}; plain measurement, never affects the guard ----
+// ---- guard stats: one line per guard run {hook, result, seconds, at} plus optional {session, tool, digest} and {size, ext}; plain measurement, never affects the guard ----
+// (size/ext: set by the guard via setStatFields when it warns or blocks; content-free, like digest.)
 // AUTOPILOT_GUARD_STATS=<file>|off; default ${XDG_STATE_HOME:-$HOME/.local/state}/autopilot/guard-stats.jsonl.
 // Test runs (AUTOPILOT_TEST_RUN_GUARD=1) record only when the file is named explicitly.
 const REPORT_AFTER_DAYS = 14;
@@ -238,6 +271,8 @@ function statsPath(env = process.env) {
   return path.join(state, 'autopilot', 'guard-stats.jsonl');
 }
 
+const EXT_RE = /^[a-z0-9]{1,8}$/;
+
 function recordStat(hook, result, seconds, env = process.env, fields = null) {
   try {
     const file = statsPath(env);
@@ -248,11 +283,17 @@ function recordStat(hook, result, seconds, env = process.env, fields = null) {
     const session = clip(meta && meta.session);
     const tool = clip(meta && meta.tool);
     const digest = sanitizeDigest(meta && meta.digest);
+    const seat = seatFromEnv(env);
+    const size = meta && Number.isSafeInteger(meta.size) && meta.size >= 0 ? meta.size : undefined;
+    const ext = meta && typeof meta.ext === 'string' && EXT_RE.test(meta.ext) ? meta.ext : undefined;
     const row = {
       hook, result, seconds: Math.round(seconds * 1000) / 1000, at: new Date().toISOString(),
+      ...(seat ? { seat } : {}),
       ...(session !== undefined ? { session } : {}),
       ...(tool !== undefined ? { tool } : {}),
       ...(digest !== undefined ? { digest } : {}),
+      ...(size !== undefined ? { size } : {}),
+      ...(ext !== undefined ? { ext } : {}),
     };
     // self-reported CPU and peak RSS (S0 measurement; resourceUsage is in microseconds and KiB)
     const ru = process.resourceUsage();
@@ -286,7 +327,7 @@ function recordGate(gate, result, ms, raw, env = process.env, extra = {}) {
     fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
     rotateStatsIfNeeded(file, statsMaxBytes(env));
     appendMeasurement(file, {
-      at: new Date().toISOString(), gate, seat: env.FLEET_SEAT || '', result,
+      at: new Date().toISOString(), gate, seat: env.FLEET_SEAT || seatFromEnv(env) || '', result,
       ms: Math.max(0, Math.round(ms) || 0),
       tool: typeof payload?.tool_name === 'string' ? payload.tool_name : '', digest, ...extra,
     });
@@ -314,7 +355,10 @@ function armStats(hook, mod) {
   if (require.main !== mod) return;
   tapStdinOnce();
   if (!statsPath()) return;
-  observeOutput((code, out) => recordStat(hook, classify(code, out), process.uptime(), process.env, capturedFields));
+  observeOutput((code, out) => {
+    const meta = { ...(capturedFields || {}), ...(extraStatFields || {}) };
+    recordStat(hook, classify(code, out), process.uptime(), process.env, meta);
+  });
 }
 
 function observeOutput(onExit) {
@@ -335,7 +379,13 @@ function readStats(file) {
   } catch (e) { if (e.code !== 'ENOENT') throw e; }
   const rows = [];
   for (const line of text.split('\n')) {
-    try { const r = JSON.parse(line); if (r.hook && r.at) rows.push(r); } catch { /* blank or torn line */ }
+    try {
+      const r = JSON.parse(line);
+      // kind=proc rows (hooks/_shared/proc-row.js) are process measurements, not guard runs:
+      // a gate-row reader must not count them as one more verdict.
+      if (r.kind === 'proc') continue;
+      if (r.hook && r.at) rows.push(r);
+    } catch { /* blank or torn line */ }
   }
   return rows;
 }
@@ -385,6 +435,6 @@ function cli(argv) {
   else { process.stderr.write('usage: hook-log.js report | stat <name> <rc> <ms>\n'); process.exitCode = 64; }
 }
 
-module.exports = { tapStdinOnce, observeOutput, recordGate, gateResult, logDecision, record, logPath, logTarget, registeredHooks, DECISIONS, OUTCOMES, callFields, stableJson, inputDigest, statsPath, recordStat, armStats, readStats, buildReport, reportIfDue };
+module.exports = { tapStdinOnce, observeOutput, recordGate, gateResult, logDecision, record, setStatFields, logPath, logTarget, registeredHooks, DECISIONS, OUTCOMES, callFields, stableJson, inputDigest, statsPath, recordStat, armStats, readStats, buildReport, reportIfDue, seatFromEnv, statsMaxBytes, rotateStatsIfNeeded, appendMeasurement };
 
 if (require.main === module) cli(process.argv.slice(2));

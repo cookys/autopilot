@@ -11,22 +11,13 @@ mkdir -p "$HOME"
 unset FLEET_HOOK_OFF FLEET_HOOK_BIN FLEET_HOOK_NODE AUTOPILOT_HOOKQ
 export FLEET_HOOKQ_BIN="$TEST_TMP/no-such-hookq"
 export CLAUDE_PLUGIN_ROOT="$REPO_ROOT" AUTOPILOT_GUARD_STATS=off TEST_TMP
-export XDG_RUNTIME_DIR="$TEST_TMP/noop-state"
-mkdir -p "$XDG_RUNTIME_DIR"
-export AUTOPILOT_NO_OP_RERUN_MODE=block
 cd "$TEST_TMP" || exit 1
 
 WRAP="${FLEET_HOOK_RUN_UNDER_TEST:-$REPO_ROOT/hooks/fleet-hook-run.sh}"
-name=no-op-rerun-guard
+name=cn-cli-outbound-guard
 allow='{"session_id":"t","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"true"}}'
-block='{"session_id":"t","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"npm test","run_in_background":true},"cwd":"'"$REPO_ROOT"'"}'
-
-# Seed no-op-rerun-guard so the block payload blocks deterministically: a check call pins
-# the invocation, a record call marks `npm test` green at this HEAD, and the next check
-# (AUTOPILOT_NO_OP_RERUN_MODE=block) denies with rc 2.
-printf '%s\n' '{"session_id":"t","hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"npm test"},"tool_response":{"exit_code":0},"cwd":"'"$REPO_ROOT"'"}' >"$TEST_TMP/seed-record.json"
-printf '%s' "$block" | node "$REPO_ROOT/hooks/$name.js" >/dev/null 2>&1
-node "$REPO_ROOT/hooks/$name.js" <"$TEST_TMP/seed-record.json" >/dev/null 2>&1
+sample_ip=$(printf '%s.%s.%s.%s' 10 20 30 40)
+block='{"session_id":"t","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"kimi -p \"ssh to '"$sample_ip"'\""},"cwd":"'"$REPO_ROOT"'"}'
 
 parity() {
   local wrapper=$1 payload=$2
@@ -86,7 +77,7 @@ EOF
 chmod +x "$TEST_TMP/fake-bin"
 export FLEET_HOOK_BIN="$TEST_TMP/fake-bin"
 printf 'binary input\n' >"$TEST_TMP/fake.expected.stdin"
-printf 'run\nno-op-rerun-guard\nextra\n' >"$TEST_TMP/fake.expected.args"
+printf 'run\ncn-cli-outbound-guard\nextra\n' >"$TEST_TMP/fake.expected.args"
 printf 'from-fake-out\n' >"$TEST_TMP/fake.expected.out"
 printf 'from-fake-err\n' >"$TEST_TMP/fake.expected.err"
 
@@ -210,10 +201,10 @@ chmod +x "$TEST_TMP/broken-bin"
 chmod 644 "$TEST_TMP/not-executable"
 
 guards=(
-  no-op-rerun-guard
+  cn-cli-outbound-guard
 )
 payloads=(
-  '{"session_id":"t","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"npm test","run_in_background":true},"cwd":"'"$REPO_ROOT"'"}'
+  '{"session_id":"t","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"kimi -p \"ssh to '"$sample_ip"'\""},"cwd":"'"$REPO_ROOT"'"}'
 )
 
 for i in "${!guards[@]}"; do
@@ -258,7 +249,7 @@ for i in "${!guards[@]}"; do
   done
 done
 
-name=no-op-rerun-guard
+name=cn-cli-outbound-guard
 printf '%s' "$block" >"$TEST_TMP/payload"
 cat >"$TEST_TMP/silent-bin" <<'EOF'
 #!/bin/sh
@@ -290,57 +281,6 @@ if [ "$reference_status" -eq 2 ] && [ "$status" -eq "$reference_status" ] &&
 else
   no "mktemp failure falls back and blocks"
 fi
-
-guards+=(no-op-rerun-guard)
-for hook in "${guards[@]}"; do
-  if timeout 10 node - "$REPO_ROOT/hooks/hooks.json" "$hook" <<'EOF'
-const h = require(process.argv[2]);
-const hook = process.argv[3];
-const commands = [];
-(function visit(v) {
-  if (Array.isArray(v)) v.forEach(visit);
-  else if (v && typeof v === 'object') {
-    if (typeof v.command === 'string') commands.push(v.command);
-    Object.values(v).forEach(visit);
-  }
-})(h);
-function wrappersExact(command, name) {
-  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const expected = new RegExp('(^|[\\s;&|({])sh \\$\\{CLAUDE_PLUGIN_ROOT\\}/hooks/fleet-hook-run\\.sh ' + escaped + '(?=[;\\s]|$)', 'g');
-  const all = command.match(/fleet-hook-run\.sh/g) || [];
-  const good = command.match(expected) || [];
-  return all.length > 0 && all.length === good.length;
-}
-const matched = commands.filter((c) => c.includes('fleet-hookq') && c.includes('fleet-hook-run.sh ' + hook));
-const longer = matched[0] && matched[0].replace('sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh', 'bash ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh');
-const ok = matched.some((c) => wrappersExact(c, hook)) &&
-  !!longer && longer !== matched[0] && !wrappersExact(longer, hook);
-const dollarSh = matched[0] && matched[0].replace(
-  '[ "$p" = wrapper-duties/1 ] || { export AUTOPILOT_HOOKQ=0; exec sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh',
-  '[ "$p" = wrapper-duties/1 ] || { export AUTOPILOT_HOOKQ=0; exec $sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh',
-);
-const computedSh = matched[0] && matched[0].replace(
-  '[ "$p" = wrapper-duties/1 ] || { export AUTOPILOT_HOOKQ=0; exec sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh',
-  '[ "$p" = wrapper-duties/1 ] || { export AUTOPILOT_HOOKQ=0; exec $(printf ba)sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh',
-);
-process.exit(ok && !!dollarSh && dollarSh !== matched[0] && !wrappersExact(dollarSh, hook) &&
-  !!computedSh && computedSh !== matched[0] && !wrappersExact(computedSh, hook) ? 0 : 1);
-EOF
-  then
-    if [ -f "$REPO_ROOT/hooks/$hook.js" ]; then
-      ok "$hook registration and script"
-    else
-      no "$hook registration and script"
-    fi
-  else
-    no "$hook registration and script"
-  fi
-done
-
-FLEET_HOOK_BIN="$TEST_TMP/no-such-bin" sh -c 'sh "${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh" no-op-rerun-guard' \
-  <"$TEST_TMP/payload" >"$TEST_TMP/shell.out" 2>"$TEST_TMP/shell.err"
-status=$?
-if [ "$status" -eq 2 ]; then ok "hooks.json shell command blocks"; else no "hooks.json shell command blocks"; fi
 
 # --- hookq route: stub fleet-hookq present -> called once, marker stripped, exit passed through, node never run ---
 cat >"$TEST_TMP/hookq-stub" <<'EOF'
@@ -459,50 +399,6 @@ function visit(value) {
   }
 }
 visit(manifest);
-assert.equal(commands.filter((c) => c.includes('fleet-hookq')).length, 2, 'exactly two direct fleet-hookq registrations');
-function wrappersExact(command, name) {
-  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const expected = new RegExp('(^|[\\s;&|({])sh \\$\\{CLAUDE_PLUGIN_ROOT\\}/hooks/fleet-hook-run\\.sh ' + escaped + '(?=[;\\s]|$)', 'g');
-  const all = command.match(/fleet-hook-run\.sh/g) || [];
-  const good = command.match(expected) || [];
-  return all.length > 0 && all.length === good.length;
-}
-for (const name of [
-  'no-op-rerun-guard',
-]) {
-  const matching = commands.filter((c) => c.includes('fleet-hookq') && c.includes(name));
-  assert.ok(matching.length > 0, `missing ${name}`);
-  for (const command of matching) {
-    assert.ok(wrappersExact(command, name), `wrapper path must be exactly sh \${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh ${name}`);
-    assert.equal(unwrapHookCommand(command), 'node ${CLAUDE_PLUGIN_ROOT}/hooks/' + name + '.js');
-  }
-}
-const noopRegistration = commands.find((c) => c.includes('fleet-hookq') && c.includes('no-op-rerun-guard'));
-assert.ok(noopRegistration, 'missing no-op-rerun-guard registration for negative control');
-const mutatedNoop = noopRegistration.replace(
-  '${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh',
-  '${CLAUDE_PLUGIN_ROOT}/missing/fleet-hook-run.sh',
-);
-assert.notEqual(mutatedNoop, noopRegistration, 'negative control mutation must change the no-op-rerun-guard command');
-assert.equal(wrappersExact(mutatedNoop, 'no-op-rerun-guard'), false, 'negative control: missing wrapper path must be rejected');
-const longerNoop = noopRegistration.replace(
-  'sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh',
-  'bash ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh',
-);
-assert.notEqual(longerNoop, noopRegistration, 'negative control mutation must replace sh with a longer filename');
-assert.equal(wrappersExact(longerNoop, 'no-op-rerun-guard'), false, 'negative control: a longer filename ending in sh must be rejected');
-const dollarShNoop = noopRegistration.replace(
-  '[ "$p" = wrapper-duties/1 ] || { export AUTOPILOT_HOOKQ=0; exec sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh',
-  '[ "$p" = wrapper-duties/1 ] || { export AUTOPILOT_HOOKQ=0; exec $sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh',
-);
-assert.notEqual(dollarShNoop, noopRegistration, 'negative control mutation must replace the capability-path exec sh with exec $sh');
-assert.equal(wrappersExact(dollarShNoop, 'no-op-rerun-guard'), false, 'negative control: capability fallback via $sh must be rejected');
-const computedShNoop = noopRegistration.replace(
-  '[ "$p" = wrapper-duties/1 ] || { export AUTOPILOT_HOOKQ=0; exec sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh',
-  '[ "$p" = wrapper-duties/1 ] || { export AUTOPILOT_HOOKQ=0; exec $(printf ba)sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh',
-);
-assert.notEqual(computedShNoop, noopRegistration, 'negative control mutation must replace the capability-path exec sh with exec $(printf ba)sh');
-assert.equal(wrappersExact(computedShNoop, 'no-op-rerun-guard'), false, 'negative control: capability fallback via $(printf ba)sh must be rejected');
 assert.equal(
   unwrapHookCommand('sh "x/hooks/fleet-hook-run.sh" foo extra'),
   'node "x/hooks/foo.js" extra'

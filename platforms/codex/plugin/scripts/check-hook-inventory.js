@@ -59,6 +59,7 @@ const NON_HOOK = [
   /^opt-in-multiplexer\.js$/, // D6 infrastructure, not a user-facing hook stem
   /^stop-aggregator\.js$/, // M0 Stop aggregator: infrastructure that hosts wired Stop stems (same expansion as the chain)
   /^stop-aggregator-prefilter\.sh$/, // the sh pre-filter in front of the aggregator: same chain, drops provably idle members before node starts
+  /^per-turn-gate-subagent\.sh$/, // the sh pre-filter in front of per-turn-gate.js on SubagentStop: exits when no gate file exists anywhere (unwraps to the same stem)
   /^post-tool-chain\.js$/, // guard-port chain (BL-0241): infrastructure that hosts wired stems; expanded via CHAIN_COMMANDS below
   /^fleet-hook-run\.sh$/, // wrapper around wired hooks; unwrapHookCommand credits the wrapped stem
 ];
@@ -80,7 +81,7 @@ function readJson(rel) {
 }
 
 // basename of a hook command → script stem (no extension), e.g.
-// "node ${CLAUDE_PLUGIN_ROOT}/hooks/mcp-health.js pre" → "mcp-health"
+// "node ${CLAUDE_PLUGIN_ROOT}/hooks/branch-protection.js" → "branch-protection"
 const HOOK_CMD_RE = new RegExp(`${HOOKS_DIR_REL.replace(/[.*+?^${}()|[\]\\\/]/g, '\\$&')}/([A-Za-z0-9_-]+)\\.(js|sh)`);
 function stemFromCommand(cmd) {
   const m = unwrapHookCommand(cmd).match(HOOK_CMD_RE);
@@ -91,17 +92,15 @@ function stemFromCommand(cmd) {
 // wired for an event, each listed stem counts as wired (direct registrations are
 // removed to avoid spawning disabled opt-in handlers on every tool call).
 const MULTIPLEXER_EVENT_TABLE = {
-  UserPromptSubmit: ['scheduled-wakeup-guard', 'lane-misroute-guard'],
+  UserPromptSubmit: [], // batch-E teardown (2026-12-25) emptied the table; the idle registration was removed (01M9V94HT5PSXH5PH9X1P428SF). The key stays so a re-added registration expands to the same (empty) membership.
   PreToolUse: [
-    'branch-protection', 'exec-boundary', 'commit-secret-scan', 'large-file-warner',
-    'config-protection', 'mcp-health', 'dispatch-model-guard', 'orchestrator-edit-gate',
-    'run-approval-gate', 'scheduled-wakeup-guard',
+    'branch-protection', 'exec-boundary', 'commit-secret-scan',
+    'dispatch-model-guard',
   ],
   PostToolUse: [
     'context-budget', 'accumulator', 'test-runner', 'design-quality', 'plan-gap-hint',
-    'work-order-adopt', 'reload-watch', 'run-approval-gate',
+    'work-order-adopt', 'reload-watch',
   ],
-  PostToolUseFailure: ['mcp-health'],
   Stop: [
     'cost-tracker', 'session-summary', 'check-console', 'batch-format', 'askpm-log',
   ],
@@ -119,11 +118,23 @@ function chainMembersList(kind, parallel, pre) {
   return [...lit[1].matchAll(/'([A-Za-z0-9_-]+)'/g)].map((x) => x[1]);
 }
 
+// The one allowed double registration: a post-tool-chain FOLDED_MEMBERS hook may also keep its own command when that
+// command starts with exactly this switch, which makes it exit unless the chain leaves the member out.
+const FOLD_GUARD = '[ "${AUTOPILOT_HOOK_FOLD:-1}" = 0 ] || [ "${AUTOPILOT_HOOK_CHAIN:-}" = 0 ] || exit 0; exec ';
+function foldedMembers() {
+  try {
+    const lit = fs.readFileSync(path.join(REPO, POST_TOOL_CHAIN_LIB), 'utf8').match(/const FOLDED_MEMBERS = \[([^\]]*)\]/);
+    return lit ? [...lit[1].matchAll(/'([A-Za-z0-9_-]+)'/g)].map((x) => x[1]) : [];
+  } catch { return []; }
+}
+
 function stemsFromHookBlock(eventMap, problems) {
   const out = new Set();
   for (const event of Object.keys(eventMap || {})) {
-    const seen = new Map(); // stem -> how it was registered in this event ('direct' | 'chain')
+    const seen = new Map(); // stem -> how it was registered in this event ('direct' | 'chain' | 'fallback' | 'folded')
     const note = (stem, how) => {
+      const before = seen.get(stem);
+      if ((before === 'chain' && how === 'fallback') || (before === 'fallback' && how === 'chain')) { seen.set(stem, 'folded'); return; }
       if (problems && seen.has(stem)) problems.push(`${HOOKS_JSON}: ${event}: "${stem}" registered more than once (${seen.get(stem)} and ${how})`);
       seen.set(stem, how);
     };
@@ -150,7 +161,7 @@ function stemsFromHookBlock(eventMap, problems) {
         }
         const s = stemFromCommand(h.command || '');
         if (!s) continue;
-        note(s, 'direct');
+        note(s, String(h.command).startsWith(FOLD_GUARD) && foldedMembers().includes(s) ? 'fallback' : 'direct');
         if (s === 'opt-in-multiplexer') {
           // Expand multiplexed opt-in membership for this event.
           for (const stem of (MULTIPLEXER_EVENT_TABLE[event] || [])) out.add(stem);
@@ -395,7 +406,9 @@ function runCheck(inv) {
   checkTally(errors, '.claude-plugin/plugin.json', /"description"/, inv, ['total', 'defaultOn', 'optIn', 'disabled']);
   checkTally(errors, 'plugin.json', /"description"/, inv, ['total', 'defaultOn', 'optIn', 'disabled']);
   checkTally(errors, '.claude-plugin/marketplace.json', /"description"/, inv, ['total', 'defaultOn', 'optIn', 'disabled']);
-  checkTally(errors, 'CLAUDE.md', /default-on/, inv, ['total', 'defaultOn', 'optIn', 'disabled']);
+  // CLAUDE.md (byte-capped) carries only the short pointer "N hooks (M wired, K disabled)";
+  // the default-on/opt-in split is asserted on the plugin manifests above and hooks/README.md below.
+  checkTally(errors, 'CLAUDE.md', /\d+ hooks \(/, inv, ['total']);
   // README badges (total) only. As of v2.25.12 the README pair is a slim onboarding
   // surface — the hooks Tier tables + intro tally + Tier-A membership were relocated to
   // hooks/README.md, which is now the SOLE doc whose hook BODY is asserted here. Both

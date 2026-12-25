@@ -355,46 +355,6 @@ test('dispatch-hetero campaign bridge: a plain marker is INACTIVE (no TypeError)
 
 // ---------------------------------------------------------------- readers: hooks
 
-function editPayload(f) {
-  return {
-    hook_event_name: 'PreToolUse', cwd: f.repo, session_id: 'smp-session', tool_use_id: 'toolu_x', tool_name: 'Edit',
-    tool_input: { file_path: path.join(f.repo, 'src', 'a.js'), old_string: 'a', new_string: 'b' },
-  };
-}
-function hook(file, input, env, args = []) {
-  return spawnSync('node', [file, ...args], { input: JSON.stringify(input), encoding: 'utf8', env });
-}
-function gateEnv(f) { return { ...f.env, AUTOPILOT_HOOK_ORCHESTRATOR_EDIT_GATE: '1', AUTOPILOT_ORCH_EDIT_GATE_MODE: 'block' }; }
-
-test('orchestrator-edit-gate: plain marker behaves exactly like no marker (l5 control still denies)', () => {
-  const f = fx();
-  const none = hook(path.join(__dirname, 'orchestrator-edit-gate.js'), editPayload(f), gateEnv(f));
-  writePlain(f);
-  const plain = hook(path.join(__dirname, 'orchestrator-edit-gate.js'), editPayload(f), gateEnv(f));
-  assert.strictEqual(plain.status, none.status);
-  assert.strictEqual(plain.stderr, none.stderr);
-  setLevel(f, 'l5');
-  const l5 = hook(path.join(__dirname, 'orchestrator-edit-gate.js'), editPayload(f), gateEnv(f));
-  assert.strictEqual(l5.status, 2, 'control: l5 marker denies the depth-0 edit');
-});
-
-
-
-test('run-approval-gate: plain marker behaves exactly like no marker (l5 control asks)', () => {
-  const f = fx();
-  const env = { ...f.env, AUTOPILOT_RUN_APPROVAL_MODE: 'ask-once', AUTOPILOT_HOOK_RUN_APPROVAL_GATE: '1' };
-  const payload = { hook_event_name: 'PreToolUse', session_id: 'smp-session', tool_name: 'Agent', tool_input: { prompt: 'x' }, cwd: f.repo };
-  const g = path.join(__dirname, 'run-approval-gate.js');
-  const none = hook(g, payload, env, ['PreToolUse']);
-  writePlain(f);
-  const plain = hook(g, payload, env, ['PreToolUse']);
-  assert.strictEqual(plain.status, none.status);
-  assert.strictEqual(plain.stdout, none.stdout);
-  setLevel(f, 'l5');
-  const l5 = hook(g, payload, env, ['PreToolUse']);
-  assert.notStrictEqual(l5.stdout, none.stdout, 'control: an l5 marker makes the gate speak');
-});
-
 const CODEX_PLUGIN_ROOT = path.join(ROOT, 'platforms', 'codex', 'plugin');
 test('codex pre-effect: a plain marker reads as "session marker absent" (same denial as no marker)', () => {
   const f = fx();

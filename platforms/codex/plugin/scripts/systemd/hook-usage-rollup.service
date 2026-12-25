@@ -1,0 +1,13 @@
+# autopilot:hook-usage-rollup/1
+# Template only: the updater installs the timer on each host.
+# Substitute @REPO_PATH@ at installation. Rolls the local hook usage rows hourly (no upload, no
+# send); the daily dispatch-usage-push timer does the pushing.
+[Unit]
+Description=Autopilot hook usage hourly rollup
+
+[Service]
+Type=oneshot
+UnsetEnvironment=AUTOPILOT_TOKEN_SEAT AUTOPILOT_SESSION_ID
+StandardInput=null
+ExecStart=/usr/bin/env bash @REPO_PATH@/scripts/dispatch-usage-push.sh --roll-only
+TimeoutStartSec=120

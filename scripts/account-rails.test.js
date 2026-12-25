@@ -37,6 +37,22 @@ const PRELOAD_SRC = [
   "os.userInfo = function (o) { return Object.assign({}, orig.call(os, o), { homedir: process.env.G37_TEST_REAL_HOME }); };",
 ].join('\n');
 
+// Test double for bwrap: this host has no user namespaces, so the real bwrap cannot start. The rail's
+// claude-native precheck (cnative_bwrap_setup, scripts/dispatch-hetero.sh:11339; probe at :11352,
+// fail-closed refusal at :11383) is fail-closed, so the fixture ships a bwrap double: the probe form
+// (no `--`) runs its final token, a real wrap execs the command after `--` directly on the host. TERM
+// cleanup stays the rail's own job; the double is unchanged.
+const FAKE_BWRAP = [
+  '#!/usr/bin/env bash',
+  '# test double for bwrap (no user namespaces on this host): pass the probe, exec the wrapped command',
+  'args=("$@")',
+  'for i in "${!args[@]}"; do',
+  '  if [ "${args[$i]}" = "--" ]; then exec "${args[@]:$((i+1))}"; fi',
+  'done',
+  'exec "${args[${#args[@]}-1]}"',
+  '',
+].join('\n');
+
 const wired = REG.sites.filter((s) => s.status === 'wired');
 const railSites = wired.filter((s) => s.group !== 'account-layer');
 const suitesOf = (sites) => [...new Set(sites.flatMap((s) => s.covered_by || []))].filter((p) => p !== SELF).sort();
@@ -442,7 +458,7 @@ function termRun(arm, fork, deaf) {
     fs.writeFileSync(path.join(fx.shim.binDir, 'claude'), `#!/usr/bin/env node\nrequire('fs').appendFileSync(${JSON.stringify(started)}, 'x');\n${forkSrc}${deaf ? "process.on('SIGTERM', () => {});" : ''}setInterval(() => {}, 1000);\n`, { mode: 0o755 });
     const pre = path.join(fx.root, 'pre.js');
     fs.writeFileSync(pre, PRELOAD_SRC);
-    const env = Object.assign({}, fx.env, { AUTOPILOT_TEST_CN_GATE_OFF: '1', NODE_OPTIONS: `--require ${pre}`, G37_TEST_REAL_HOME: fx.realHome, AUTOPILOT_SETTLE_MS: '0', DISPATCH_QUIET: '1', AUTOPILOT_DISPATCH_RUNS_DIR: path.join(fx.root, 'runs') });
+    const env = Object.assign({}, fx.env, { AUTOPILOT_TEST_CN_GATE_OFF: '1', NODE_OPTIONS: `--require ${pre}`, G37_TEST_REAL_HOME: fx.realHome, AUTOPILOT_SETTLE_MS: '0', DISPATCH_QUIET: '1', AUTOPILOT_DISPATCH_RUNS_DIR: path.join(fx.root, 'runs'), AUTOPILOT_TICKET_LOCK_DIR: path.join(fx.root, 'ticket-locks') });
     fs.mkdirSync(env.AUTOPILOT_DISPATCH_RUNS_DIR, { recursive: true });
     for (const k of ['AUTOPILOT_SESSION_ID', 'CLAUDE_CODE_SESSION_ID', 'CHILD_SESSION_ID']) delete env[k];
     const marker = path.join(fx.shim.binDir, 'claude');
@@ -471,6 +487,16 @@ function termRun(arm, fork, deaf) {
       Object.assign(env, { AUTOPILOT_FLEET_TASK: '01M8F07XTZQTASV1TWZYKN9P3D', FLEET_BIN: fleetStub, AUTOPILOT_CONFIG_FILE: fx.configFile, AUTOPILOT_DISPATCH_RUNS_DIR: path.join(fx.root, 'runs'), GIT_CONFIG_NOSYSTEM: '1' });
       fs.mkdirSync(env.AUTOPILOT_DISPATCH_RUNS_DIR, { recursive: true });
       spawnSync('node', [path.join(REPO, 'scripts', 'run-approval.js'), 'confirm-claude-native'], { env, stdio: 'ignore' });
+      // claude-native prechecks the fixture must satisfy (see FAKE_BWRAP above): a working bwrap on PATH,
+      // and a worktree placement the fast-root guard accepts — with the fixture HOME under /tmp,
+      // scripts/resolve-repo-placement.js:98 exits 3 when /fast/<user> is writable; 'off' keeps the
+      // worktree inside the fixture repo.
+      fs.writeFileSync(path.join(fx.shim.binDir, 'bwrap'), FAKE_BWRAP, { mode: 0o755 });
+      env.AUTOPILOT_FAST_ROOT = 'off';
+      // the legacy seeded path seeds the child's config from the seat's pool dir (seed-claude-config.js
+      // --check behind scripts/dispatch-hetero.sh:11199); a token seat skips the source file entirely
+      // (scripts/lib/seed-claude-config.js:223) so no real login is ever read
+      if (legacy) env.CLAUDE_CODE_OAUTH_TOKEN = 'FAKE-token-term-legacy';
       cmd = ['bash', path.join(REPO, 'scripts', 'dispatch-hetero.sh'), '--runner', 'claude-native', '--model', 'claude-sonnet-4-6', '--prompt-file', prompt,
         '--context-window', 'off', '--branch', 'feat/term-' + Math.random().toString(36).slice(2, 8)];
     }

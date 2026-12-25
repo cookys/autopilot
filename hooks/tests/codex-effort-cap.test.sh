@@ -81,7 +81,7 @@ run_codex() {
   shift
   # Each case must produce its own capture; a failed dispatch cannot reuse argv.
   : > "$CODEX_ARGV"
-  OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip \
+  OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output \
     --branch "feat/$label" --prompt-file "$PROMPT" --codex-bin "$STUB_CODEX" \
     --timeout 30s "$@" 2>&1)"
   local code=$?

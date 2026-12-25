@@ -64,6 +64,57 @@ const LAYOUT = require('./lib/repo-layout.js');
 const planDirsAbs = (repoRoot) => [path.join(repoRoot, LAYOUT.pathFor(repoRoot, 'plans_dir'))];
 const inPlanDirs = (repoRoot, name) => planDirsAbs(repoRoot).map((d) => path.join(d, name));
 
+function sha256Utf8(text) {
+  return crypto.createHash('sha256').update(text, 'utf8').digest('hex');
+}
+
+// Fingerprint diff. abbrev null is --full-index (what new receipts store). A number is
+// `git -c core.abbrev=N diff` without --full-index, for a receipt written before that pin.
+function gitDiffForFingerprint(repoRoot, diffArgs, abbrev) {
+  const args = [];
+  if (abbrev != null) args.push('-c', `core.abbrev=${String(abbrev)}`);
+  args.push('diff');
+  if (abbrev == null) args.push('--full-index');
+  args.push(...diffArgs);
+  return spawnSync('git', args, {
+    cwd: repoRoot,
+    encoding: 'utf8',
+    maxBuffer: 64 * 1024 * 1024,
+  });
+}
+
+// One stdout serves every field taken from that diff (diff_sha256 and diff_bytes). Abbrev
+// retries run only after --full-index mismatches, each generation on its own.
+function matchDiffFingerprint({ run, expected, generation, gitFailLabel, field }) {
+  const exec = (abbrev) => {
+    let res;
+    try {
+      res = run(abbrev);
+    } catch (err) {
+      if (err instanceof ExitSignal) throw err;
+      console.error(`${gitFailLabel} for generation ${generation}: ${err.message}`);
+      process.exit(1);
+    }
+    if (!res || res.status !== 0) {
+      console.error(`${gitFailLabel} for generation ${generation}: ${(res && res.stderr) || 'unknown error'}`);
+      process.exit(1);
+    }
+    return res.stdout;
+  };
+  const fullText = exec(null);
+  const computed = sha256Utf8(fullText);
+  if (computed === expected) return { text: fullText, abbrev: null };
+  for (let abbrev = 7; abbrev <= 12; abbrev++) {
+    const text = exec(abbrev);
+    if (sha256Utf8(text) === expected) {
+      console.error(`${field} for generation ${generation} matched with core.abbrev ${abbrev}`);
+      return { text, abbrev };
+    }
+  }
+  console.error(`${field} mismatch for generation ${generation}: expected '${expected}', computed '${computed}'`);
+  process.exit(1);
+}
+
 function deepEqual(a, b) {
   if (a === b) return true;
   if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') {
@@ -1460,59 +1511,46 @@ function validateModeA(flags, opts = {}) {
           console.error(`Missing full_range_sha256 in range.json for generation ${entry.generation} with exclusions`);
           process.exit(1);
         }
-        const fullDiffRes = spawnSync('git', ['diff', `${diffBase}..${entry.head}`], {
-          cwd: repoRoot,
-          encoding: 'utf8',
-          maxBuffer: 64 * 1024 * 1024,
+        matchDiffFingerprint({
+          run: (abbrev) => gitDiffForFingerprint(repoRoot, [`${diffBase}..${entry.head}`], abbrev),
+          expected: rangeObj.full_range_sha256,
+          generation: entry.generation,
+          gitFailLabel: 'git diff (full range) failed',
+          field: 'full_range_sha256',
         });
-        if (fullDiffRes.status !== 0) {
-          console.error(`git diff (full range) failed for generation ${entry.generation}: ${fullDiffRes.stderr || 'unknown error'}`);
-          process.exit(1);
-        }
-        const computedFullSha = crypto.createHash('sha256').update(fullDiffRes.stdout, 'utf8').digest('hex');
-        if (computedFullSha !== rangeObj.full_range_sha256) {
-          console.error(`full_range_sha256 mismatch for generation ${entry.generation}: expected '${rangeObj.full_range_sha256}', computed '${computedFullSha}'`);
-          process.exit(1);
-        }
         if (entry.full_range_sha256 && entry.full_range_sha256 !== rangeObj.full_range_sha256) {
           console.error(`Chain entry full_range_sha256 mismatch for generation ${entry.generation}`);
           process.exit(1);
         }
       }
 
-      // git diff <base>..<head> with maxBuffer 64MB and negative pathspecs if rangeObj.excluded exists
-      const diffArgs = ['diff', `${diffBase}..${entry.head}`];
+      // git diff <base>..<head> with maxBuffer 64MB and negative pathspecs if rangeObj.excluded exists.
+      // --full-index first; core.abbrev 7..12 only when that fingerprint misses (old receipts).
+      const diffTail = [`${diffBase}..${entry.head}`];
       if (hasExclusions) {
-        diffArgs.push('--');
+        diffTail.push('--');
         for (const pattern of rangeObj.excluded) {
-          diffArgs.push(`:!${pattern}`);
+          diffTail.push(`:!${pattern}`);
         }
       }
-      let diffRes;
-      if (packetSet) {
-        try {
-          diffRes = { status: 0, stdout: reviewPackets.packetDiff(repoRoot, diffBase, entry.head, packetSet.paths) };
-        } catch (err) {
-          if (err instanceof ExitSignal) throw err; // in-process set check: an exit inside a try must reach runModeAInProcess
-          console.error(`git diff failed for generation ${entry.generation}: ${err.message}`);
+      const matchedDiff = matchDiffFingerprint({
+        run: (abbrev) => {
+          if (packetSet) {
+            return { status: 0, stdout: reviewPackets.packetDiff(repoRoot, diffBase, entry.head, packetSet.paths, abbrev == null ? {} : { abbrev }) };
+          }
+          return gitDiffForFingerprint(repoRoot, diffTail, abbrev);
+        },
+        expected: rangeObj.diff_sha256,
+        generation: entry.generation,
+        gitFailLabel: 'git diff failed',
+        field: 'diff_sha256',
+      });
+      if (typeof rangeObj.diff_bytes === 'number') {
+        const gotBytes = Buffer.byteLength(matchedDiff.text, 'utf8');
+        if (gotBytes !== rangeObj.diff_bytes) {
+          console.error(`diff_bytes mismatch for generation ${entry.generation}: expected '${rangeObj.diff_bytes}', computed '${gotBytes}'`);
           process.exit(1);
         }
-      } else {
-        diffRes = spawnSync('git', diffArgs, {
-          cwd: repoRoot,
-          encoding: 'utf8',
-          maxBuffer: 64 * 1024 * 1024,
-        });
-      }
-      if (diffRes.status !== 0) {
-        console.error(`git diff failed for generation ${entry.generation}: ${diffRes.stderr || 'unknown error'}`);
-        process.exit(1);
-      }
-
-      const computedDiffSha = crypto.createHash('sha256').update(diffRes.stdout, 'utf8').digest('hex');
-      if (computedDiffSha !== rangeObj.diff_sha256) {
-        console.error(`diff_sha256 mismatch for generation ${entry.generation}: expected '${rangeObj.diff_sha256}', computed '${computedDiffSha}'`);
-        process.exit(1);
       }
 
       // Item 6: findings/seat sha verification

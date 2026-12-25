@@ -916,7 +916,7 @@ function runGitRevParse(branch, repoRoot) {
 }
 
 function runGitDiff(base, head, repoRoot, excludes = []) {
-  const args = ['diff', `${base}..${head}`];
+  const args = ['diff', '--full-index', `${base}..${head}`];
   if (Array.isArray(excludes) && excludes.length > 0) {
     args.push('--');
     for (const pattern of excludes) {

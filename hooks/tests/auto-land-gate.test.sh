@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 自動合併的判定：範圍外、四類、認不出來的都要「留」；範圍內、審過、測試沒新紅才「併」。
+# 自動合併的判定：範圍外、四類、認不出來的都要「留」；範圍內、審過、測試全綠才「併」。
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
@@ -111,11 +111,15 @@ want('審的是別的提交', E, '審的不是這個提交', other_head=True)
 want('沒有測試結果檔', E, '測試結果讀不到', rows=None)
 want('測試結果是空的', E, '測試結果是空的', rows='')
 want('測試結果看不懂', E, '測試結果讀不到', rows='x new rc=0\n')
-want('新紅', E, '新紅', rows='a new rc=1 1s fails=1 skips=0\na base rc=0 1s fails=0 skips=0\n')
-want('紅得更多', E, '新紅', rows='a new rc=1 1s fails=3 skips=0\na base rc=1 1s fails=2 skips=0\n')
-want('有失敗卻回 0', E, '沒正常跑完', rows='a new rc=0 1s fails=1 skips=0\n')
-want('逾時', E, '沒正常跑完', rows='a new rc=124 1s fails=0 skips=0\n')
-want('新舊同紅', E, '', rows='a new rc=1 1s fails=2 skips=0\na base rc=1 1s fails=2 skips=0\n')
+want('新紅', E, '沒全綠', rows='a new rc=1 1s fails=1 skips=0\na base rc=0 1s fails=0 skips=0\n')
+want('新舊同紅也留', E, '沒全綠', rows='a new rc=1 1s fails=2 skips=0\na base rc=1 1s fails=2 skips=0\n')
+want('提早中斷所以紅得比較少', E, '沒全綠', rows='a new rc=1 1s fails=1 skips=0\na base rc=1 1s fails=2 skips=0\n')
+want('有失敗卻回 0', E, '沒全綠', rows='a new rc=0 1s fails=1 skips=0\n')
+want('逾時', E, '沒全綠', rows='a new rc=124 1s fails=0 skips=0\n')
+want('跳過變多', E, '跳過變多', rows='a new rc=0 1s fails=0 skips=3\na base rc=0 1s fails=0 skips=0\n')
+want('新測試有跳過', E, '跳過變多', rows='a new rc=0 1s fails=0 skips=1\n')
+want('跳過一樣多', E, '', rows='a new rc=0 1s fails=0 skips=2\na base rc=0 1s fails=0 skips=2\n')
+want('舊紅修好', E, '', rows='a new rc=0 1s fails=0 skips=0\na base rc=1 1s fails=2 skips=0\n')
 want('改到的測試沒跑', put('hooks/tests/new.test.sh', 'assert_eq 1 1 x\n'), '沒跑到')
 print('\n'.join(bad))
 sys.exit(bool(bad))

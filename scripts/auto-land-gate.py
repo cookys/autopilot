@@ -4,7 +4,7 @@
   auto-land-gate.py judge <clone> <底40> <頭40> <review.json> <rows|-> [和主線併好的提交40] → 印「併」或「留：原因」，結束碼 0／3
   auto-land-gate.py replay <clone> <起 ISO 時間> <審查紀錄根目錄>       → 已合併的逐次重放，印 tsv
 預設留下。先看範圍：每個檔都要是 evals/、測試檔、不是規則的說明文件或 CHANGELOG.md，有一個不是就留。
-範圍內再看四類（刪除、守門、憑證、換版）、審查 SHIP-AS-IS 而且審的就是頭、受影響的測試在隔離裡沒有新紅。
+範圍內再看四類（刪除、守門、憑證、換版）、審查 SHIP-AS-IS 而且審的就是頭、受影響的測試在隔離裡全綠。
 看不懂、讀不到、缺檔，一律留。和主線有沒有衝突由呼叫端判。"""
 import glob, io, json, re, subprocess, sys, tarfile
 
@@ -33,7 +33,7 @@ RULES = re.compile(r'(^|/)(CLAUDE|AGENTS|SKILL)\.md$|^(agents|skills|references|
 
 
 def git(c, *a):
-    return subprocess.run(['git', '-C', c, *a], capture_output=True, text=True, errors='replace', check=True).stdout
+    return subprocess.run(['git', '-c', 'core.quotePath=true', '-C', c, *a], capture_output=True, text=True, errors='replace', check=True).stdout
 
 
 def kind(f):
@@ -172,23 +172,22 @@ def review(path, head):
 
 
 def tests(rows, need):
-    """rows 每行：<測試> <new|base> rc=<碼> <秒>s fails=<數> …。need：一定要跑到的測試。"""
+    """rows 每行：<測試> <new|base> rc=<碼> <秒>s fails=<數> skips=<數>。need：一定要跑到的測試。
+    紅的一律留：舊版也紅時，只看數字分不出是不是同一個原因。"""
     try:
         r = [l.split() for l in open(rows) if l.strip()]
         new, old = {}, {}
         for x in r:
-            {'new': new, 'base': old}[x[1]][x[0]] = (x[2], int(re.fullmatch(r'fails=(\d+)', x[4]).group(1)))
+            {'new': new, 'base': old}[x[1]][x[0]] = (x[2], int(re.fullmatch(r'fails=(\d+)', x[4]).group(1)), int(re.fullmatch(r'skips=(\d+)', x[5]).group(1)))
     except (OSError, ValueError, LookupError, AttributeError):
         return ['測試結果讀不到或看不懂']
     w = [] if new else ['測試結果是空的']
     w += [f'沒跑到 {t}' for t in need if t not in new]
-    for t, (rc, fails) in new.items():
-        if rc == 'rc=0' and fails == 0:
-            continue
-        if rc != 'rc=1':
-            w.append(f'沒正常跑完 {t} {rc}')
-        elif t not in old or old[t][0] != 'rc=1' or fails > old[t][1] or fails == 0:
-            w.append(f'新紅或比不出來 {t}')
+    for t, (rc, fails, skips) in new.items():
+        if rc != 'rc=0' or fails:
+            w.append(f'測試沒全綠 {t} {rc}')
+        elif skips > (old[t][2] if t in old else 0):
+            w.append(f'跳過變多 {t}')
     return w
 
 

@@ -93,6 +93,8 @@ if prod:
         d = json.loads(a.stdout[re.search(r'^\{', a.stdout, re.M).start():])   # --fast 會先印幾行文字
     except (ValueError, AttributeError):
         done(3, '留：受影響的測試選不出來 ' + a.stderr.strip()[-160:])
+    if a.returncode:
+        done(3, f'留：受影響的測試選不出來 rc={a.returncode}')
     if d['mode'] == 'full':
         done(3, '留：受影響的測試選不出來 ' + '；'.join(d['full_reasons'][:3]))
     suites = [s if isinstance(s, str) else s['path'] for s in d['suites'] + d['always_run']]
@@ -114,7 +116,7 @@ if not is_on():
     done(3, f'留：測試期間開關被關掉 H={H}')
 
 model = str(json.load(open(rj)).get('model'))
-msg = title + r'\n\n' + f'{model} SHIP-AS-IS；受影響測試 {len(suites)} 支在隔離裡沒有新紅；自動併（程式 {o.me[:12]}）。' + r'\n\nFix-of: ' + task
+msg = title + r'\n\n' + f'{model} SHIP-AS-IS；受影響測試 {len(suites)} 支在隔離裡全綠；自動併（程式 {o.me[:12]}）。' + r'\n\nFix-of: ' + task
 l = sh('bash', 'tools/land-fold.sh', name, f'merge/auto-{name}', clone, task, rj, head, '1', msg,
        env={'LAND_NEXT': '上線後讀回', 'LAND_KIND': 'try', 'LAND_REVIEWER': ('glm ' if 'GLM' in model else 'qwen ' if 'wen' in model else 'agy ') + model})
 git('fetch', '-q', 'origin', 'develop')

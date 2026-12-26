@@ -6,6 +6,11 @@ export HOME="$TEST_TMP/home"; mkdir -p "$HOME"
 unset AUTOPILOT_ROOT_RUN_ID AUTOPILOT_SESSION_ID CLAUDE_CODE_SESSION_ID CLAUDE_SESSION_ID CODEX_THREAD_ID AUTOPILOT_PARENT_SESSION_ID
 export AUTOPILOT_SESSION_MODE_DIR="$TEST_TMP/modes"; mkdir -p "$AUTOPILOT_SESSION_MODE_DIR"
 export AUTOPILOT_RUNS_WATCH_AUTOSTART=0 AUTOPILOT_CARD_NOTIFY=off AUTOPILOT_CLAIM_RETRY_MS=0
+# setmode changes the stub's --help answer without touching the stub binary, so a
+# cached probe verdict (keyed by binary mtime+size, fleet-decision.js probe())
+# would mask the courier switch: the ok-mode 'unsupported' verdict cached by the
+# earlier answers would be reused for the courier case, and no claim would run.
+export AUTOPILOT_PROBE_CACHE=0
 OD="$REPO_ROOT/scripts/open-decision.js"; BIN="$REPO_ROOT/bin/autopilot.js"
 GIT="git -c user.email=t@t -c user.name=t -c init.defaultBranch=develop -c commit.gpgsign=false"
 R="$TEST_TMP/repo"; mkdir -p "$R"; $GIT -C "$R" init -q; $GIT -C "$R" commit -q --allow-empty -m base

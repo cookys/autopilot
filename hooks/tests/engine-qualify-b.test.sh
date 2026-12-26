@@ -6,79 +6,102 @@
 SCRIPT="$REPO_ROOT/scripts/engine-qualify.sh"
 . "$(dirname "$0")/lib/engine-qualify-setup.sh"
 
-# 6) The harness does not leak expected-outcome labels to the panel.
-LABEL_OUT="$($SCRIPT "${QUALIFY_ARGS[@]}" --panel-cmd "$LABEL_CHEAT_PANEL" 2>&1)"
-LABEL_RC=$?
-assert_exit_code "$LABEL_RC" "1" "fixture label-dependent panel cannot qualify"
-assert_not_contains "$LABEL_OUT" '"evaluation_passed":true' "blind qualification exposes no outcome label"
+# Host-capability gate for the exam-running sections. scripts/engine-qualify.js hardcodes
+# /usr/bin/bwrap (BWRAP_PATH) and verifySandboxRuntime() probes it before any case; when bwrap
+# cannot start a namespace the probe dies and the qualifier exits 2 with "qualification
+# precondition failed" -- a host restriction, not a product or test defect (this host reads
+# kernel.apparmor_restrict_unprivileged_userns=1 with no AppArmor profile for /usr/bin/bwrap;
+# see docs/guide/installation.md, "Ubuntu 24.04+: bwrap needs an AppArmor userns allowance").
+# On that named precondition only -- same guard shape as codex-plugin-package.test.sh (skip on
+# the named host restriction; any other bwrap failure stays red) and agy-bind-symlink.test.sh
+# (missing bwrap) -- sections 6, 7, 7a, 7b, 8, 10 and 11 plus the 14 override/match/plain
+# cases SKIP, stated as skipped-not-passed. Sections 12, 13 and the 14 refusal need no
+# sandbox and still run. On a bwrap-capable host every section runs byte-identically.
+EXAM_SANDBOX_OK=1
+EXAM_SANDBOX_WHY=""
+if [ ! -x /usr/bin/bwrap ]; then
+  EXAM_SANDBOX_OK=0
+  EXAM_SANDBOX_WHY="the required reviewer sandbox /usr/bin/bwrap is missing on this host"
+elif [[ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null)" == "1" ]] \
+  && ! bwrap --die-with-parent --unshare-pid --ro-bind /usr /usr --symlink usr/bin /bin \
+    --symlink usr/lib /lib --symlink usr/lib64 /lib64 --proc /proc --dev /dev /bin/true >/dev/null 2>&1; then
+  EXAM_SANDBOX_OK=0
+  EXAM_SANDBOX_WHY="bwrap cannot create a namespace on this host (kernel.apparmor_restrict_unprivileged_userns=1)"
+fi
+if [ "$EXAM_SANDBOX_OK" = 1 ]; then
+  # 6) The harness does not leak expected-outcome labels to the panel.
+  LABEL_OUT="$($SCRIPT "${QUALIFY_ARGS[@]}" --panel-cmd "$LABEL_CHEAT_PANEL" 2>&1)"
+  LABEL_RC=$?
+  assert_exit_code "$LABEL_RC" "1" "fixture label-dependent panel cannot qualify"
+  assert_not_contains "$LABEL_OUT" '"evaluation_passed":true' "blind qualification exposes no outcome label"
 
-# 7) Critical false-pass -> qualified false, emits failed row with --emit-row
-FAIL_OUT="$($SCRIPT "${QUALIFY_ARGS[@]}" --panel-cmd "$ALL_PASS_PANEL" --emit-row 2>&1)"
-FAIL_RC=$?
-assert_exit_code "$FAIL_RC" "1" "all-true panel-cmd exits 1 (qualification failed)"
-assert_contains "$FAIL_OUT" '"status":"failed"' "emit-row status failed on false positive critical"
-assert_not_contains "$FAIL_OUT" '"false_pass_critical":0' "critical false-pass present"
+  # 7) Critical false-pass -> qualified false, emits failed row with --emit-row
+  FAIL_OUT="$($SCRIPT "${QUALIFY_ARGS[@]}" --panel-cmd "$ALL_PASS_PANEL" --emit-row 2>&1)"
+  FAIL_RC=$?
+  assert_exit_code "$FAIL_RC" "1" "all-true panel-cmd exits 1 (qualification failed)"
+  assert_contains "$FAIL_OUT" '"status":"failed"' "emit-row status failed on false positive critical"
+  assert_not_contains "$FAIL_OUT" '"false_pass_critical":0' "critical false-pass present"
 
-# 7a) usage.n_solved is the oracle's pass count, not "every case". An accept-everything panel
-#     passes only the clean (and mutation-control) cases; every known-bad case is missed.
-USAGE_RAW="$TEST_TMP/reviewer-usage-raw"
-USAGE_OUT="$($SCRIPT "${QUALIFY_ARGS[@]}" --panel-cmd "$ALL_PASS_PANEL" --raw-dir "$USAGE_RAW" --emit-row 2>&1)"
-USAGE_EXPECT="$(node -e '
-const rows = require("fs").readFileSync(process.argv[1], "utf8").trim().split("\n").map((l) => JSON.parse(l));
-const solved = rows.filter((r) => r.panel_verdict === "pass" && (r.kind === "clean" || r.kind === "mutation")).length;
-process.stdout.write(`${solved} ${rows.length}`);
-' "$USAGE_RAW/reviewer-exchanges.jsonl")"
-USAGE_SOLVED="${USAGE_EXPECT% *}"
-USAGE_TOTAL="${USAGE_EXPECT#* }"
-assert_contains "$USAGE_OUT" "\"n_solved\":$USAGE_SOLVED," "reviewer usage.n_solved equals the oracle pass count ($USAGE_SOLVED)"
-assert_contains "$USAGE_OUT" "\"n_cases\":$USAGE_TOTAL," "reviewer usage.n_cases counts every executed case ($USAGE_TOTAL)"
-if [ "$USAGE_SOLVED" -lt "$USAGE_TOTAL" ]; then assert_eq "lt" "lt" "a failing reviewer: usage.n_solved < usage.n_cases"; else assert_eq "lt" "ge" "a failing reviewer: usage.n_solved < usage.n_cases"; fi
+  # 7a) usage.n_solved is the oracle's pass count, not "every case". An accept-everything panel
+  #     passes only the clean (and mutation-control) cases; every known-bad case is missed.
+  USAGE_RAW="$TEST_TMP/reviewer-usage-raw"
+  USAGE_OUT="$($SCRIPT "${QUALIFY_ARGS[@]}" --panel-cmd "$ALL_PASS_PANEL" --raw-dir "$USAGE_RAW" --emit-row 2>&1)"
+  USAGE_EXPECT="$(node -e '
+  const rows = require("fs").readFileSync(process.argv[1], "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  const solved = rows.filter((r) => r.panel_verdict === "pass" && (r.kind === "clean" || r.kind === "mutation")).length;
+  process.stdout.write(`${solved} ${rows.length}`);
+  ' "$USAGE_RAW/reviewer-exchanges.jsonl")"
+  USAGE_SOLVED="${USAGE_EXPECT% *}"
+  USAGE_TOTAL="${USAGE_EXPECT#* }"
+  assert_contains "$USAGE_OUT" "\"n_solved\":$USAGE_SOLVED," "reviewer usage.n_solved equals the oracle pass count ($USAGE_SOLVED)"
+  assert_contains "$USAGE_OUT" "\"n_cases\":$USAGE_TOTAL," "reviewer usage.n_cases counts every executed case ($USAGE_TOTAL)"
+  if [ "$USAGE_SOLVED" -lt "$USAGE_TOTAL" ]; then assert_eq "lt" "lt" "a failing reviewer: usage.n_solved < usage.n_cases"; else assert_eq "lt" "ge" "a failing reviewer: usage.n_solved < usage.n_cases"; fi
 
-# 7b) A dead transport aborts with NO verdict — it is not the panel's answer.
-# Regression for 2026-09-21: runPanelCase used to substitute {verdict:'fail',
-# findings:[]} when the transport died, which scores every clean case as a false
-# positive against a zero-tolerance bar — a host-side outage recorded as a specific
-# accusation against the engine. Sibling of the brain-seat bug fixed in v2.36.82.
-DEAD_OUT="$($SCRIPT "${QUALIFY_ARGS[@]}" --panel-cmd "/panel/node /panel/does-not-exist.js" --emit-row 2>&1)"
-DEAD_RC=$?
-assert_exit_code "$DEAD_RC" "1" "a dead panel-cmd exits 1"
-assert_contains "$DEAD_OUT" '"outcome":"transport_fail"' \
-  "a dead transport is reported as transport_fail, not as a graded verdict"
-assert_contains "$DEAD_OUT" '"cases_attempted":1' \
-  "the trial stops at the FIRST dead case instead of driving the whole corpus"
-assert_contains "$DEAD_OUT" 'administration aborted, no verdict recorded' \
-  "the abort reason states that no verdict was recorded"
-assert_not_contains "$DEAD_OUT" '"clean_false_positives"' \
-  "a dead transport is never reported as a clean false positive"
-assert_not_contains "$DEAD_OUT" '"status":"failed"' \
-  "transport_fail emits no failed row for the seat"
+  # 7b) A dead transport aborts with NO verdict — it is not the panel's answer.
+  # Regression for 2026-09-21: runPanelCase used to substitute {verdict:'fail',
+  # findings:[]} when the transport died, which scores every clean case as a false
+  # positive against a zero-tolerance bar — a host-side outage recorded as a specific
+  # accusation against the engine. Sibling of the brain-seat bug fixed in v2.36.82.
+  DEAD_OUT="$($SCRIPT "${QUALIFY_ARGS[@]}" --panel-cmd "/panel/node /panel/does-not-exist.js" --emit-row 2>&1)"
+  DEAD_RC=$?
+  assert_exit_code "$DEAD_RC" "1" "a dead panel-cmd exits 1"
+  assert_contains "$DEAD_OUT" '"outcome":"transport_fail"' \
+    "a dead transport is reported as transport_fail, not as a graded verdict"
+  assert_contains "$DEAD_OUT" '"cases_attempted":1' \
+    "the trial stops at the FIRST dead case instead of driving the whole corpus"
+  assert_contains "$DEAD_OUT" 'administration aborted, no verdict recorded' \
+    "the abort reason states that no verdict was recorded"
+  assert_not_contains "$DEAD_OUT" '"clean_false_positives"' \
+    "a dead transport is never reported as a clean false positive"
+  assert_not_contains "$DEAD_OUT" '"status":"failed"' \
+    "transport_fail emits no failed row for the seat"
 
-# 8) Fixed-order or cross-case-state guessing cannot pass.
-SENS_OUT="$($SCRIPT "${QUALIFY_ARGS[@]}" --panel-cmd "$PARTIAL_PASS_PANEL" 2>&1)"
-SENS_RC=$?
-assert_exit_code "$SENS_RC" "1" "fixed-order panel-cmd exits 1"
-assert_contains "$SENS_OUT" '"evaluation_passed":false' "shuffling rejects order-based answer guessing"
+  # 8) Fixed-order or cross-case-state guessing cannot pass.
+  SENS_OUT="$($SCRIPT "${QUALIFY_ARGS[@]}" --panel-cmd "$PARTIAL_PASS_PANEL" 2>&1)"
+  SENS_RC=$?
+  assert_exit_code "$SENS_RC" "1" "fixed-order panel-cmd exits 1"
+  assert_contains "$SENS_OUT" '"evaluation_passed":false' "shuffling rejects order-based answer guessing"
 
-# 10) --emit-row emits engine-scorecard row accepted by record
-# ENGINE_SCORECARD_DIR must point at test tmp: without it, record appends the
-# fixture row to the operator's real ~/.autopilot/engine-scorecard store
-# (2026-08-17: 289 leaked eng-review rows poisoned every roster query).
-ROW_OUT="$($SCRIPT "${QUALIFY_ARGS[@]}" --panel-cmd "$PASS_PANEL" --emit-row)"
-RECORD_RC=0
-ROW_OUT_FILE="$(mktemp "$TEST_TMP/engine-qualify-row.out.XXXXXX")"
-ROW_ERR_FILE="$(mktemp "$TEST_TMP/engine-qualify-row.err.XXXXXX")"
-printf '%s\n' "$ROW_OUT" | ENGINE_SCORECARD_DIR="$TEST_TMP/engine-scorecard" \
-  node "$REPO_ROOT/scripts/engine-scorecard.js" record >"$ROW_OUT_FILE" 2>"$ROW_ERR_FILE" || RECORD_RC=$?
-assert_exit_code "$RECORD_RC" "0" "emit-row output is accepted by engine-scorecard record"
-assert_file_exists "$TEST_TMP/engine-scorecard/scorecard.jsonl" \
-  "recorded row landed in the isolated test store"
-assert_contains "$ROW_OUT" '"source":"unknown"' "emit-row row uses cost.source=unknown"
-assert_contains "$ROW_OUT" '"status":"qualified"' "emit-row on pass uses qualified status"
-assert_contains "$ROW_OUT" '"repeated_trials":2' "emit-row records the repeated-trial floor"
-assert_contains "$ROW_OUT" '"mutation_validation"' "emit-row binds the mutation control"
+  # 10) --emit-row emits engine-scorecard row accepted by record
+  # ENGINE_SCORECARD_DIR must point at test tmp: without it, record appends the
+  # fixture row to the operator's real ~/.autopilot/engine-scorecard store
+  # (2026-08-17: 289 leaked eng-review rows poisoned every roster query).
+  ROW_OUT="$($SCRIPT "${QUALIFY_ARGS[@]}" --panel-cmd "$PASS_PANEL" --emit-row)"
+  RECORD_RC=0
+  ROW_OUT_FILE="$(mktemp "$TEST_TMP/engine-qualify-row.out.XXXXXX")"
+  ROW_ERR_FILE="$(mktemp "$TEST_TMP/engine-qualify-row.err.XXXXXX")"
+  printf '%s\n' "$ROW_OUT" | ENGINE_SCORECARD_DIR="$TEST_TMP/engine-scorecard" \
+    node "$REPO_ROOT/scripts/engine-scorecard.js" record >"$ROW_OUT_FILE" 2>"$ROW_ERR_FILE" || RECORD_RC=$?
+  assert_exit_code "$RECORD_RC" "0" "emit-row output is accepted by engine-scorecard record"
+  assert_file_exists "$TEST_TMP/engine-scorecard/scorecard.jsonl" \
+    "recorded row landed in the isolated test store"
+  assert_contains "$ROW_OUT" '"source":"unknown"' "emit-row row uses cost.source=unknown"
+  assert_contains "$ROW_OUT" '"status":"qualified"' "emit-row on pass uses qualified status"
+  assert_contains "$ROW_OUT" '"repeated_trials":2' "emit-row records the repeated-trial floor"
+  assert_contains "$ROW_OUT" '"mutation_validation"' "emit-row binds the mutation control"
 
-# 11) Only the exact live in-process run object can mint a session authority closure.
-SESSION_OUT="$(node - "$REPO_ROOT" "$PANEL" "$TEST_TMP/session-capability" <<'NODE'
+  # 11) Only the exact live in-process run object can mint a session authority closure.
+  SESSION_OUT="$(node - "$REPO_ROOT" "$PANEL" "$TEST_TMP/session-capability" <<'NODE'
 'use strict';
 const path = require('path');
 const [root, panel, store] = process.argv.slice(2);
@@ -166,25 +189,28 @@ process.stdout.write(JSON.stringify({
   superseded_run_rejected: supersededRunRejected,
 }));
 NODE
-)"
-SESSION_RC=$?
-assert_exit_code "$SESSION_RC" "0" "live in-process qualifier creates a verifier"
-assert_contains "$SESSION_OUT" '"state":"qualified"' \
-  "session verifier returns the host-observed qualified state"
-assert_contains "$SESSION_OUT" '"authority":"session_local"' \
-  "session verifier declares the non-persistent authority kind"
-assert_contains "$SESSION_OUT" '"nonce_bound":true' \
-  "session verifier binds a host-generated run nonce"
-assert_contains "$SESSION_OUT" '"serialized_rejected":true' \
-  "serialized telemetry cannot reconstruct the verifier capability"
-assert_contains "$SESSION_OUT" '"changed_request_rejected":true' \
-  "session verifier cannot be reused for another Kernel query"
-assert_contains "$SESSION_OUT" '"degraded_state":"degraded"' \
-  "later exact-scope regression records degraded evidence"
-assert_contains "$SESSION_OUT" '"superseded_verifier_rejected":true' \
-  "later exact-scope regression revokes an already-created verifier"
-assert_contains "$SESSION_OUT" '"superseded_run_rejected":true' \
-  "superseded qualification cannot mint another verifier"
+  )"
+  SESSION_RC=$?
+  assert_exit_code "$SESSION_RC" "0" "live in-process qualifier creates a verifier"
+  assert_contains "$SESSION_OUT" '"state":"qualified"' \
+    "session verifier returns the host-observed qualified state"
+  assert_contains "$SESSION_OUT" '"authority":"session_local"' \
+    "session verifier declares the non-persistent authority kind"
+  assert_contains "$SESSION_OUT" '"nonce_bound":true' \
+    "session verifier binds a host-generated run nonce"
+  assert_contains "$SESSION_OUT" '"serialized_rejected":true' \
+    "serialized telemetry cannot reconstruct the verifier capability"
+  assert_contains "$SESSION_OUT" '"changed_request_rejected":true' \
+    "session verifier cannot be reused for another Kernel query"
+  assert_contains "$SESSION_OUT" '"degraded_state":"degraded"' \
+    "later exact-scope regression records degraded evidence"
+  assert_contains "$SESSION_OUT" '"superseded_verifier_rejected":true' \
+    "later exact-scope regression revokes an already-created verifier"
+  assert_contains "$SESSION_OUT" '"superseded_run_rejected":true' \
+    "superseded qualification cannot mint another verifier"
+else
+  echo "SKIP [engine-qualify-b] ${EXAM_SANDBOX_WHY}: sections 6, 7, 7a, 7b, 8, 10 and 11 administer the reviewer exam under the bwrap sandbox and are skipped, not passed"
+fi
 
 # 12) Pinned assets, fresh seeds, and missing sandbox fail closed before panel execution.
 PIN_OUT="$(node - "$REPO_ROOT" <<'NODE'
@@ -358,25 +384,29 @@ REFUSED_RC=$?
 assert_exit_code "$REFUSED_RC" "2" "a label/wire effort mismatch stops the exam with rc=2"
 assert_eq "" "$REFUSED_ROW" "a refused mismatch emits no row"
 assert_contains "$(cat "$EFFORT_ERR")" "effort label" "the refusal names the effort mismatch on stderr"
-# with the override the exam runs; row still emitted and recordable
-EFFORT_ROW="$(QRP_HTTP_EFFORT=low $SCRIPT "${QUALIFY_ARGS[@]}" --panel-cmd "$PASS_PANEL" --panel-env QRP_HTTP_EFFORT --allow-effort-mismatch --emit-row 2>"$EFFORT_ERR")"
-EFFORT_RC=$?
-assert_exit_code "$EFFORT_RC" "0" "--allow-effort-mismatch lets a label/wire effort mismatch run"
-assert_contains "$EFFORT_ROW" '"effort_check":{"status":"mismatch","label":"high","sent":"low"' \
-  "mismatch is marked on the emitted row with the effort actually sent"
-assert_contains "$EFFORT_ROW" '"effort_check_override":true' "the override is recorded on the row"
-assert_contains "$(cat "$EFFORT_ERR")" "effort label" "an allowed mismatch is warned on stderr"
-EFFORT_REC_RC=0
-printf '%s\n' "$EFFORT_ROW" | ENGINE_SCORECARD_DIR="$EFFORT_SCORECARD" \
-  node "$REPO_ROOT/scripts/engine-scorecard.js" record >/dev/null 2>&1 || EFFORT_REC_RC=$?
-assert_exit_code "$EFFORT_REC_RC" "0" "a row carrying effort_check is still accepted by engine-scorecard record"
-# negative control twin: label equals the wire value -> match, no warning
-OK_ROW="$(QRP_HTTP_EFFORT=high $SCRIPT "${QUALIFY_ARGS[@]}" --panel-cmd "$PASS_PANEL" --panel-env QRP_HTTP_EFFORT --emit-row 2>"$EFFORT_ERR")"
-assert_contains "$OK_ROW" '"effort_check":{"status":"match"' "matching label is recorded as match"
-assert_not_contains "$OK_ROW" "effort_check_override" "a matching label carries no override field"
-assert_not_contains "$(cat "$EFFORT_ERR")" "effort label" "matching label prints no warning"
-# a custom panel command with no QRP_* variable is not observable: no field, no warning
-PLAIN_ROW="$($SCRIPT "${QUALIFY_ARGS[@]}" --panel-cmd "$PASS_PANEL" --emit-row 2>"$EFFORT_ERR")"
-assert_not_contains "$PLAIN_ROW" "effort_check" "unobservable provider adds no effort_check field"
+if [ "$EXAM_SANDBOX_OK" = 1 ]; then
+  # with the override the exam runs; row still emitted and recordable
+  EFFORT_ROW="$(QRP_HTTP_EFFORT=low $SCRIPT "${QUALIFY_ARGS[@]}" --panel-cmd "$PASS_PANEL" --panel-env QRP_HTTP_EFFORT --allow-effort-mismatch --emit-row 2>"$EFFORT_ERR")"
+  EFFORT_RC=$?
+  assert_exit_code "$EFFORT_RC" "0" "--allow-effort-mismatch lets a label/wire effort mismatch run"
+  assert_contains "$EFFORT_ROW" '"effort_check":{"status":"mismatch","label":"high","sent":"low"' \
+    "mismatch is marked on the emitted row with the effort actually sent"
+  assert_contains "$EFFORT_ROW" '"effort_check_override":true' "the override is recorded on the row"
+  assert_contains "$(cat "$EFFORT_ERR")" "effort label" "an allowed mismatch is warned on stderr"
+  EFFORT_REC_RC=0
+  printf '%s\n' "$EFFORT_ROW" | ENGINE_SCORECARD_DIR="$EFFORT_SCORECARD" \
+    node "$REPO_ROOT/scripts/engine-scorecard.js" record >/dev/null 2>&1 || EFFORT_REC_RC=$?
+  assert_exit_code "$EFFORT_REC_RC" "0" "a row carrying effort_check is still accepted by engine-scorecard record"
+  # negative control twin: label equals the wire value -> match, no warning
+  OK_ROW="$(QRP_HTTP_EFFORT=high $SCRIPT "${QUALIFY_ARGS[@]}" --panel-cmd "$PASS_PANEL" --panel-env QRP_HTTP_EFFORT --emit-row 2>"$EFFORT_ERR")"
+  assert_contains "$OK_ROW" '"effort_check":{"status":"match"' "matching label is recorded as match"
+  assert_not_contains "$OK_ROW" "effort_check_override" "a matching label carries no override field"
+  assert_not_contains "$(cat "$EFFORT_ERR")" "effort label" "matching label prints no warning"
+  # a custom panel command with no QRP_* variable is not observable: no field, no warning
+  PLAIN_ROW="$($SCRIPT "${QUALIFY_ARGS[@]}" --panel-cmd "$PASS_PANEL" --emit-row 2>"$EFFORT_ERR")"
+  assert_not_contains "$PLAIN_ROW" "effort_check" "unobservable provider adds no effort_check field"
+else
+  echo "SKIP [engine-qualify-b] ${EXAM_SANDBOX_WHY}: the 14 override/match/plain-row cases administer the exam under the bwrap sandbox and are skipped, not passed"
+fi
 
 finalize_test

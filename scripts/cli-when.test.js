@@ -292,3 +292,24 @@ test('SIGTERM during post-lock recheck: 143, not run, no held/EPIPE', async () =
   assert.equal(code, 143); assert.ok(!fs.existsSync(marker));
   assert.doesNotMatch(err, /held by another process/); assert.doesNotMatch(err, /EPIPE/);
 });
+test('SIGTERM during slow post-lock recheck: 143, one not-started line, command not run', async () => {
+  const d = tmp(); const lock = path.join(d, 'l.lock'); const count = path.join(d, 'count');
+  const slow = path.join(d, 'slow'); const ran = path.join(d, 'ran'); const check = path.join(d, 'check.js');
+  fs.writeFileSync(check, `const fs=require('fs');const [c,m]=process.argv.slice(2);let n=0;try{n=Number(fs.readFileSync(c,'utf8'))||0}catch{};n+=1;fs.writeFileSync(c,String(n));if(n===1)process.exit(0);fs.writeFileSync(m,'x');setTimeout(()=>process.exit(1),5000);`);
+  const child = spawn(process.execPath, [BIN, 'when', '--lock', lock, '--until', `node ${JSON.stringify(check)} ${JSON.stringify(count)} ${JSON.stringify(slow)}`, '--wait', '10s', '--', 'node', '-e', `require('fs').writeFileSync(${JSON.stringify(ran)},'x')`], { env: { ...process.env, AUTOPILOT_WHEN_POLL_MS: '50' }, stdio: ['inherit', 'pipe', 'pipe'] });
+  let err = ''; child.stderr.on('data', x => { err += x; });
+  let code;
+  try {
+    await waitFor(() => fs.existsSync(slow), 10000);
+    child.kill('SIGTERM');
+    code = await new Promise(r => child.on('close', r));
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) { try { child.kill('SIGKILL'); } catch {} await new Promise(r => child.on('close', r)).catch(() => {}); }
+    fs.rmSync(d, { recursive: true, force: true });
+  }
+  const line = 'when: not-started: interrupted by SIGTERM';
+  assert.equal(code, 143);
+  assert.equal(lastLine({ stderr: err }), line);
+  assert.equal(err.split('\n').filter(l => l === line).length, 1, err);
+  assert.ok(!fs.existsSync(ran), 'command not run');
+});

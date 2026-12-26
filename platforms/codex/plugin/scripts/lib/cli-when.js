@@ -238,7 +238,7 @@ function runCommand(opts) {
     });
     child.on('close', (code, signal) => {
       closed = true;
-      if (killedSig && !started) { finish({ code: 128 + (SIG_NUM[killedSig] || 0), state: 'not-started', reason: `interrupted by ${killedSig}`, startedAt: null }); return; }
+      if (killedSig && !started) { err(`not-started: interrupted by ${killedSig}`); finish({ code: 128 + (SIG_NUM[killedSig] || 0), state: 'not-started', reason: `interrupted by ${killedSig}`, startedAt: null }); return; }
       if (recheckFailed) { finish({ code: 'recheck', pending: recheckPending }); return; }
       if (useLock && !started) { finish({ code: 'lock-busy' }); return; }
       let res;
@@ -368,6 +368,7 @@ async function runWhen(opts) {
         if (Date.now() >= deadline) {
           const reason = res.pending ? res.pending.map(p => p.detail).join('; ') : 'conditions not met';
           err(`not-started: ${reason}`);
+          cleanup();
           return { code: 75, state: 'not-started', reason, startedAt: null };
         }
         await sleep(); continue;

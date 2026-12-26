@@ -1,6 +1,5 @@
 #!/bin/sh
-# opt-in-multiplexer-stop.sh — pure-sh gate in front of `hooks/opt-in-multiplexer.js Stop`
-# (單 01MA6CR59EE13MR5XBR6A7CWF4, the per-turn-gate-subagent.sh precedent). The Stop table has
+# opt-in-multiplexer-stop.sh — pure-sh gate in front of `hooks/opt-in-multiplexer.js Stop` (單 01MA6CR59EE13MR5XBR6A7CWF4, the per-turn-gate-subagent.sh precedent). The Stop table has
 # four members: session-summary, check-console, batch-format (default-off) and askpm-log
 # (default-on; its Stop half, hooks/askpm-log.js handle(), returns before onStop unless the
 # payload cwd has a matching console.json above it). exit 0, no node, only when ALL of:

@@ -369,7 +369,7 @@ Per-hook env override also works: `AUTOPILOT_HOOK_BRANCH_PROTECTION=1` (stem upp
 
 Note: `subagent-refill-hint` (`hooks.subagent-refill-hint` / `AUTOPILOT_HOOK_SUBAGENT_REFILL_HINT=1`, inside `subagent-refill`) is an opt-in sub-stem recorded under `opt_in_sub_stems` in `opt-in-manifest.json`. It is evaluated inside its default-on host hook script rather than as a separate hook file, so it adds zero standalone hook processes and leaves the wired hook tally at 63 (48 default-on, 15 opt-in).
 
-> The three PreToolUse blockers + `session-summary` were re-enabled (opt-in) once the `/dev/stdin`→fd-0 fix landed — they read `fs.readFileSync(0)` instead of opening the broken `/dev/stdin` path. The PreToolUse blockers ship opt-in rather than default-on because hard-blocking commits/reads is a per-project policy call.
+> The two PreToolUse blockers + `session-summary` were re-enabled (opt-in) once the `/dev/stdin`→fd-0 fix landed — they read `fs.readFileSync(0)` instead of opening the broken `/dev/stdin` path. The PreToolUse blockers ship opt-in rather than default-on because hard-blocking commits/reads is a per-project policy call.
 
 ### dirty-protected-paths (default-on, v2.36.11)
 

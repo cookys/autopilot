@@ -59,3 +59,20 @@ test('沒有 /home/ 開頭的路徑', () => {
     assert.ok(!re.test(q), `有 /home/ 開頭的路徑：${q}`);
   }
 });
+
+// 309745c2a 誤擋過的寫法：變數賦值後，用該變數開頭的路徑接 /*。ok 與 bad
+// 各至少留一條這種命令，少了任一邊就紅（成對題，防同類誤擋再溜進來）。
+test('ok 和 bad 都至少有一條「變數賦值，後面用該變數接 /*」的命令', () => {
+  const hasVarGlob = (cmd) => {
+    const assign = /(?:^|[;&|]\s*)([A-Za-z_][A-Za-z0-9_]*)=\S+/.exec(cmd);
+    if (!assign) return false;
+    return new RegExp('\\$' + assign[1] + '"?/\\*').test(cmd);
+  };
+  for (const g of ['ok', 'bad']) {
+    const arr = data[g] || [];
+    assert.ok(
+      arr.some(hasVarGlob),
+      `${g} 缺少「變數賦值，後面用該變數接 /*」的命令`
+    );
+  }
+});

@@ -40,21 +40,34 @@ PROMPT="$TEST_TMP/prompt.txt"; echo "say ok" > "$PROMPT"
 DIFF="$TEST_TMP/d.diff"; printf '+x\n' > "$DIFF"
 DUMPS="$TEST_TMP/dumps"; mkdir -p "$DUMPS"
 BINDIR="$TEST_TMP/bin"; mkdir -p "$BINDIR"
-cat > "$BINDIR/claude" <<'EOS'
+# Where the stub writes its dump is BAKED INTO the stub body per rail, with $STUB_DUMP only as a
+# fallback: since 2ae7b161ff every dispatch-hetero worker spawns under `env -i` +
+# WORKER_ENV_ALLOWLIST_* (worker_env_build in scripts/dispatch-hetero.sh), and STUB_DUMP is in no
+# allowlist, so the worker's claude child never sees it -- the same convention
+# dispatch-hetero-sandbox.test.sh:119 documents ("a test-only variable never reaches the child ...
+# the stub file is this fixture's own, so it carries the path"). The direct callers (probe loops,
+# run-eval-batch, probe-todo-tools-pin, probe-skill-frontmatter) are not under env -i and keep
+# passing STUB_DUMP, so it stays as the fallback for them.
+stub_claude_for() { # $1 = the dump path baked into this stub
+  cat > "$BINDIR/claude" <<EOS
 #!/usr/bin/env bash
-if [ "${1:-}" = "--version" ]; then echo "claude 9.9.9 (test stub)"; exit 0; fi
-env | LC_ALL=C sort > "${STUB_DUMP:?}"
-printf '%s\n' "$@" > "${STUB_DUMP}.argv"
+if [ "\${1:-}" = "--version" ]; then echo "claude 9.9.9 (test stub)"; exit 0; fi
+_stub_dump="\${STUB_DUMP:-$1}"
+env | LC_ALL=C sort > "\$_stub_dump"
+printf '%s\n' "\$@" > "\$_stub_dump.argv"
 [ -t 0 ] || timeout 2 cat >/dev/null 2>&1 || true
 echo "ok"
 exit 0
 EOS
-chmod +x "$BINDIR/claude"
+  chmod +x "$BINDIR/claude"
+}
+stub_claude_for "$TEST_TMP/default.env"
 
 # run_rail <tag> <extra env assignment> <cmd...>: launcher is session P; dump = the stub claude's environment
 run_rail() {
   local tag="$1" extra="$2"; shift 2
   E_DUMP="$DUMPS/$tag.env"; rm -f "$E_DUMP"
+  stub_claude_for "$E_DUMP"
   mkdir -p "$TEST_TMP/m-$tag" "$TEST_TMP/r-$tag"
   ( cd "$SBX" && timeout 120 env -u REPO_ROOT -u CONSUMING_REPO_ROOT "$extra" AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/r-$tag" \
       AUTOPILOT_SESSION_MODE_DIR="$TEST_TMP/m-$tag" STUB_DUMP="$E_DUMP" \
@@ -100,10 +113,25 @@ env | LC_ALL=C sort > "${STUB_DUMP:?}"; printf '%s\n' "$@" > "${STUB_DUMP}.argv"
 cat "$STUB_OUT"
 EOS
 chmod +x "$TEST_TMP/qrp-stub"
-STUB_DUMP="$d" STUB_OUT="$TEST_TMP/qrp.json" QRP_CLI_BIN="$TEST_TMP/qrp-stub" QRP_TRANSPORT=cli QRP_CLI_KIND=claude QRP_PROVIDER=t \
-  QRP_MODEL=claude-sonnet-5-5 CLAUDE_CODE_SESSION_ID="$P" node "$REPO_ROOT/scripts/qualification-review-provider.js" \
-  <<<'{"role":"reviewer","payload":{"format":"case_content","content":"diff --git a/f b/f\n+x\n"}}' >"$d.out" 2>&1 || true
-check "qualification-review-provider claude" eval-run "$d"
+# The claude cli qualification path runs sealed, so it may not read the host's subscription
+# login: exam-sandbox.js claudeUpstream resolves an upstream pair (QRP_ENDPOINT, or
+# QRP_BASE_URL+QRP_AUTH_TOKEN, or ANTHROPIC_BASE_URL+ANTHROPIC_AUTH_TOKEN) and refuses with
+# "subscription login cannot stay outside the sandbox" when none is present. Pass the same
+# ambient pair every other claude case here uses (run_rail above, the probe loop below).
+# The sealed child also needs bwrap to create a user namespace (exam-sandbox.js verifyBwrap).
+# A host that cannot (unprivileged user namespaces off: "No permissions to create a new
+# namespace") cannot run THIS case at all, so it prints SKIP and says it is not a pass; every
+# other case in this file still runs, and on a capable host the case runs unchanged.
+if bwrap --ro-bind / / --unshare-pid true >/dev/null 2>&1; then
+  STUB_DUMP="$d" STUB_OUT="$TEST_TMP/qrp.json" QRP_CLI_BIN="$TEST_TMP/qrp-stub" QRP_TRANSPORT=cli QRP_CLI_KIND=claude QRP_PROVIDER=t \
+    QRP_MODEL=claude-sonnet-5-5 CLAUDE_CODE_SESSION_ID="$P" \
+    ANTHROPIC_BASE_URL=http://127.0.0.1:9 ANTHROPIC_AUTH_TOKEN=test \
+    node "$REPO_ROOT/scripts/qualification-review-provider.js" \
+    <<<'{"role":"reviewer","payload":{"format":"case_content","content":"diff --git a/f b/f\n+x\n"}}' >"$d.out" 2>&1 || true
+  check "qualification-review-provider claude" eval-run "$d"
+else
+  echo "SKIP [fleet-child-contract] qualification-review-provider claude: bwrap cannot create a user namespace on this host; the sealed claude exam child is not run and this is NOT a pass" >&2
+fi
 
 # --- third pass: audit gaps found by independent verification (cv4) ---
 # probe-todo-tools-pin.js: spawnSync claude -p inherits env; must add strict MCP + the fleet contract (role probe)

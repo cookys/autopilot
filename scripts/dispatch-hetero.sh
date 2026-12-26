@@ -18420,7 +18420,20 @@ run_worker() { # "$@" = argv of the worker; redirects to LOG; sets AGENT_EXIT + 
   # so the detached child (a re-exec of this function) computes the same thing from its inherited env.
   if declare -F child_session_env_setup >/dev/null 2>&1; then child_session_env_setup "$SELF_DIR"; else CHILD_SESSION_UNSET=(-u AUTOPILOT_SESSION_ID -u AUTOPILOT_CHILD_SESSION_ID); CHILD_SESSION_PARENT=""; fi
   # 3d: only the cc-shim / claude-native child gets the C the rail minted for it; every other runner omits C.
+  # BL-0251 fleet contract (docs/dev/fleet-child-contract.md): the same claude-family child must also
+  # declare itself to fleet. child_session_mint exported FLEET_LIFETIME/FLEET_PARENT/FLEET_ROLE in THIS
+  # process, but the worker spawns under `env -i` + WORKER_ENV_ALLOWLIST_* and none of the three is in
+  # any allowlist, so without forwarding them here the worker's claude registers as an interactive
+  # session. Forwarded as explicit env assignments, like AUTOPILOT_CHILD_SESSION_ID above; an unset
+  # name is simply omitted (child_session_mint unsets FLEET_PARENT when no parent is known).
   CHILD_SESSION_CLAUDE_ENV=(); if ( [ "${IS_CCSHIM:-0}" -eq 1 ] || [ "${IS_CNATIVE:-0}" -eq 1 ] ) && [ -n "${CHILD_SESSION_ID:-}" ]; then CHILD_SESSION_CLAUDE_ENV=("AUTOPILOT_CHILD_SESSION_ID=$CHILD_SESSION_ID"); fi
+  if [ "${IS_CCSHIM:-0}" -eq 1 ] || [ "${IS_CNATIVE:-0}" -eq 1 ]; then
+    local _fleet_var _fleet_val
+    for _fleet_var in FLEET_LIFETIME FLEET_PARENT FLEET_ROLE; do
+      _fleet_val="${!_fleet_var-}"
+      [ -n "$_fleet_val" ] && CHILD_SESSION_CLAUDE_ENV+=("${_fleet_var}=${_fleet_val}")
+    done
+  fi
   worker_env_build
   # --sandbox bwrap: the whole worker argv runs inside the sandbox. The cc-shim arm builds
   # SANDBOX_ARGV itself; a cloud fallback re-exec builds it here, before the worker starts.

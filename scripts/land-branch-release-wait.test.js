@@ -1,21 +1,8 @@
 'use strict';
 require('./lib/test-git-env'); // drop ambient GIT_DIR & co so fixture git cannot write into the launching repo
 // node --test scripts/land-branch-release-wait.test.js
-// land-branch.js release wait: a landed merge parks the ticket on the fleet's
-// standing release wait with one extra call —
-//   fleet task progress <task> waiting --waiting-on release:<component>@<sha12> land-branch: merged, awaiting rollout readback
-// — after the [land] comment, using the same fleet bin and task-id resolution.
-// Reverse cases (removing the requestReleaseWait call or gating it on landed makes these red):
-//   (a) --push success: the fake fleet records exactly one progress call with
-//       release:<repo-name>@<merge12>, the JSON says release_wait ok, and the
-//       land-records.jsonl line carries release_wait requested (the intention,
-//       written before the call; the file is append-only);
-//   (b) no --push (merged_not_pushed): NO progress call at all and
-//       release_wait skipped — the negative control;
-//   (c) the fake fleet exits 1 on the progress call (for example the caller is
-//       not the assignee and the fleet refuses): status stays landed, exit stays
-//       0, release_wait failed — the negative control;
-//   (d) --component foo: the wait names release:foo@<sha12> instead of the repo name.
+// Pushed and unpushed merges never register a release wait, including on fleet
+// failure, explicit components and remote URLs ending in .git/.
 // Fixture remotes are local bare repos; the sandbox lockdown on the file transport is dropped here.
 // Every land runs under a temp HOME with the fake fleet dir prepended to PATH (spec: the real
 // home's Claude state is never read). FLEET_BIN points at the fake.
@@ -79,7 +66,7 @@ function tempDir() {
 // makeRepo: bare remote named remote.git + clone, develop pushed, feat/land one
 // commit ahead carrying the Fleet-Task trailer. The bare remote's name is the
 // default release-wait component. Clone left on develop.
-function makeRepo(dir) {
+function makeRepo(dir, feature = 'b.txt') {
   const bare = path.join(dir, 'remote.git');
   const work = path.join(dir, 'work');
   git(['init', '-q', '--bare', bare]);
@@ -90,8 +77,8 @@ function makeRepo(dir) {
   git(['commit', '-qm', 'base'], work);
   git(['push', '-q', '-u', 'origin', 'develop'], work);
   git(['checkout', '-q', '-b', 'feat/land'], work);
-  fs.writeFileSync(path.join(work, 'b.txt'), 'feature\n');
-  git(['add', 'b.txt'], work);
+  fs.writeFileSync(path.join(work, feature), 'feature\n');
+  git(['add', feature], work);
   git(['commit', '-qm', `feature\n\nFleet-Task: ${TASK_ID}\n`], work);
   git(['checkout', '-q', 'develop'], work);
   return { bare, work };
@@ -106,6 +93,8 @@ function fakeFleet(dir, { fail = false } = {}) {
   const binDir = path.join(dir, 'bin');
   fs.mkdirSync(binDir, { recursive: true });
   const bin = path.join(binDir, 'fleet');
+  const realGit = spawnSync('which', ['git'], { encoding: 'utf8' }).stdout.trim();
+  fs.writeFileSync(path.join(binDir, 'git'), `#!/bin/sh\nif [ \"$1\" = -C ] && [ -z \"$2\" ]; then exit 1; fi\nexec \"${realGit}\" \"$@\"\n`, { mode: 0o755 });
   // One log line per call in a space-free argv-joined form so assertions can
   // match the full token list (the --waiting-on token included).
   fs.writeFileSync(bin, `#!/bin/sh
@@ -142,7 +131,7 @@ function progressCalls(logPath) {
 // AUTOPILOT_STATE_DIR is not set — spec: never the real home), fake fleet dir
 // prepended to PATH, temp state dir. Extra argv (for example --component foo)
 // is appended after the fixed args.
-function runLand(work, { fleetBin, binDir, stateDir, push = true, extraArgs = [] }) {
+function runLand(work, { fleetBin, binDir, stateDir, push = true, extraArgs = [], cwd = work }) {
   const home = path.join(work, '..', 'home');
   fs.mkdirSync(home, { recursive: true });
   const body = path.join(work, '..', 'body.txt');
@@ -161,6 +150,12 @@ function runLand(work, { fleetBin, binDir, stateDir, push = true, extraArgs = []
     LAND_BRANCH_SUITES_CMD: '["true"]',
     LAND_BRANCH_CHECK_CMDS: '[]',
   };
+  // ownerAddress() resolves the seat from the RUNNER's ambient FLEET_ADDRESS /
+  // CLAUDE_CODE_SESSION_ID and adds one `fleet whoami --session` call per land — a leak
+  // from the process running this suite, not part of the land protocol under test. Drop
+  // both so the call count below counts only land's own fleet calls, on every runner.
+  delete env.FLEET_ADDRESS;
+  delete env.CLAUDE_CODE_SESSION_ID;
   env.AUTOPILOT_SESSION_MODE_DIR = path.join(home, 'session-mode');
   env.XDG_RUNTIME_DIR = path.join(home, 'xdg');
   fs.mkdirSync(env.XDG_RUNTIME_DIR, { recursive: true });
@@ -180,7 +175,7 @@ function runLand(work, { fleetBin, binDir, stateDir, push = true, extraArgs = []
     ...extraArgs,
   ];
   if (push) args.push('--push');
-  return spawnSync('node', args, { cwd: work, encoding: 'utf8', env, timeout: 60000 });
+  return spawnSync('node', args, { cwd, encoding: 'utf8', env, timeout: 60000 });
 }
 
 function readRecord(stateDir) {
@@ -189,7 +184,7 @@ function readRecord(stateDir) {
   return JSON.parse(lines[0]);
 }
 
-test('(a) landed merge registers release:<repo>@<sha12> on the fleet wait (positive path)', (t) => {
+test('(a) landed merge does not register a release wait', (t) => {
   const dir = tempDir();
   try {
     const { work } = makeRepo(dir);
@@ -201,37 +196,20 @@ test('(a) landed merge registers release:<repo>@<sha12> on the fleet wait (posit
     const out = JSON.parse(result.stdout);
     assert.strictEqual(out.status, 'landed');
     assert.strictEqual(out.writeback, 'ok');
-    assert.strictEqual(out.release_wait, 'ok');
+    assert.strictEqual(out.release_wait, undefined);
 
-    // The progress call carries the same task id and the wait token
-    // release:<repo name>@<merge sha first 12>, repo name from origin's URL.
-    const waits = progressCalls(fleet.log).filter((line) => line.includes('land-branch:'));
-    assert.strictEqual(waits.length, 1, `expected one land-branch progress call, got: ${progressCalls(fleet.log).join(' | ')}`);
-    const merge12 = out.sha.slice(0, 12);
-    assert.strictEqual(
-      waits[0],
-      `task progress ${TASK_ID} waiting --waiting-on release:remote@${merge12} land-branch: merged, awaiting rollout readback`,
-    );
-
-    // The local record carries the intention, not the call outcome.
+    assert.deepStrictEqual(progressCalls(fleet.log).filter((line) => line.includes('--waiting-on release:')), []);
     const record = readRecord(stateDir);
     assert.strictEqual(record.task, TASK_ID);
-    assert.strictEqual(record.merge, merge12);
-    assert.strictEqual(record.release_wait, 'requested');
-    const finalRecord = fs.readFileSync(path.join(stateDir, 'land-records.jsonl'), 'utf8');
-    for (const name of ['land-records.comment.snap', 'land-records.register.snap']) {
-      const snap = fs.readFileSync(path.join(stateDir, name), 'utf8');
-      const snapLines = snap.trim().split('\n').filter(Boolean);
-      assert.strictEqual(snapLines.length, 1, `${name} has exactly one local record row`);
-      assert.strictEqual(JSON.parse(snapLines[0]).release_wait, 'requested');
-      assert.strictEqual(finalRecord, snap, `${name} matches the final record byte for byte`);
-    }
+    assert.strictEqual(record.merge, out.sha.slice(0, 12));
+    assert.strictEqual(record.release_wait, undefined);
+
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test('(b) no --push: no progress call, release_wait skipped (negative control)', (t) => {
+test('(b) no --push: no release wait', (t) => {
   const dir = tempDir();
   try {
     const { work } = makeRepo(dir);
@@ -243,7 +221,7 @@ test('(b) no --push: no progress call, release_wait skipped (negative control)',
     const out = JSON.parse(result.stdout);
     assert.strictEqual(out.status, 'merged_not_pushed');
     assert.strictEqual(out.writeback, 'ok');
-    assert.strictEqual(out.release_wait, 'skipped');
+    assert.strictEqual(out.release_wait, undefined);
 
     // The [land] comment still goes out; the release wait does NOT. noteMerged
     // adds a `task update [stage:merged]` call on every merged finish; ignore it.
@@ -258,13 +236,13 @@ test('(b) no --push: no progress call, release_wait skipped (negative control)',
     );
 
     const record = readRecord(stateDir);
-    assert.strictEqual(record.release_wait, 'skipped');
+    assert.strictEqual(record.release_wait, undefined);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test('(c) fleet refuses the progress call: still landed, exit 0, release_wait failed (negative control)', (t) => {
+test('(c) fleet refusal: still landed and no release wait', (t) => {
   const dir = tempDir();
   try {
     const { work } = makeRepo(dir);
@@ -279,21 +257,21 @@ test('(c) fleet refuses the progress call: still landed, exit 0, release_wait fa
     assert.strictEqual(result.status, 0, `land failed: ${result.stderr}\nstdout: ${result.stdout}`);
     const out = JSON.parse(result.stdout);
     assert.strictEqual(out.status, 'landed');
-    assert.strictEqual(out.release_wait, 'failed');
+    assert.strictEqual(out.release_wait, undefined);
     // No unexpected stderr: the failure is signalled only through the output field.
     assert.ok(!/release/.test(result.stderr || ''), `unexpected stderr: ${result.stderr}`);
 
     const waits = progressCalls(fleet.log).filter((line) => line.includes('land-branch:'));
-    assert.strictEqual(waits.length, 1, `expected the progress call to be attempted, got: ${progressCalls(fleet.log).join(' | ')}`);
+    assert.strictEqual(waits.length, 0);
 
     const record = readRecord(stateDir);
-    assert.strictEqual(record.release_wait, 'requested');
+    assert.strictEqual(record.release_wait, undefined);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test('(d) --component foo: the wait names release:foo@<sha12>', (t) => {
+test('(d) --component foo does not register a release wait', (t) => {
   const dir = tempDir();
   try {
     const { work } = makeRepo(dir);
@@ -306,7 +284,7 @@ test('(d) --component foo: the wait names release:foo@<sha12>', (t) => {
     assert.strictEqual(result.status, 0, `land failed: ${result.stderr}\nstdout: ${result.stdout}`);
     const out = JSON.parse(result.stdout);
     assert.strictEqual(out.status, 'landed');
-    assert.strictEqual(out.release_wait, 'ok');
+    assert.strictEqual(out.release_wait, undefined);
 
     const merge12 = out.sha.slice(0, 12);
     const logged = fs.readFileSync(fleet.log, 'utf8').trim().split('\n').filter(Boolean);
@@ -314,7 +292,7 @@ test('(d) --component foo: the wait names release:foo@<sha12>', (t) => {
       const parts = line.split(' ');
       return parts[parts.indexOf('--waiting-on') + 1];
     });
-    assert.deepStrictEqual(waitingOn, [`release:foo@${merge12}`]);
+    assert.deepStrictEqual(waitingOn, []);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -330,9 +308,53 @@ test('(e) a remote URL ending in .git/ still yields the bare repo name (grok g1)
     assert.strictEqual(result.status, 0, `land failed: ${result.stderr}\nstdout: ${result.stdout}`);
     const out = JSON.parse(result.stdout);
     const waits = progressCalls(fleet.log).filter((line) => line.includes('land-branch:'));
-    assert.strictEqual(waits.length, 1);
-    assert.match(waits[0], new RegExp(`release:remote@${out.sha.slice(0, 12)} `));
+    assert.strictEqual(waits.length, 0);
+    assert.strictEqual(out.release_wait, undefined);
   } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+for (const [name, feature, subdir, expected] of [
+  ['test-only', 'feature.test.js', false, true],
+  ['product', 'feature.js', false, false],
+  ['test-only from subdirectory', 'feature.test.js', true, true],
+]) {
+  test(`close hand-in: ${name}`, () => {
+    const dir = tempDir();
+    try {
+      const { work } = makeRepo(dir, feature);
+      const fleet = fakeFleet(dir);
+      const cwd = subdir ? path.join(work, 'nested') : work;
+      fs.mkdirSync(cwd, { recursive: true });
+      const result = runLand(work, { fleetBin: fleet.bin, binDir: fleet.binDir,
+        stateDir: path.join(dir, 'state'), cwd, extraArgs: ['--kind', 'close', '--next', 'done', '--hosts', 'none'] });
+      assert.strictEqual(result.status, 0, `${result.stderr}\n${result.stdout}`);
+      assert.strictEqual(JSON.parse(result.stdout).status, 'landed');
+      const handins = callsWith(fleet.log, 'task result');
+      assert.strictEqual(handins.length, expected ? 1 : 0);
+      if (!expected) assert.ok(callsWith(fleet.log, 'task comment').some(line => line.includes('產品碼')));
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+}
+
+test('unreadable classification withholds hand-in and explains the failure', () => {
+  const dir = tempDir();
+  const old = process.env.FLEET_BIN;
+  const oldAuto = process.env.AUTOPILOT_FLEET_BIN;
+  try {
+    const fleet = fakeFleet(dir);
+    process.env.FLEET_BIN = fleet.bin;
+    process.env.AUTOPILOT_FLEET_BIN = fleet.bin;
+    const result = require('./lib/land-writeback').handInClose(TASK_ID, 'bad', 'develop', {}, null, path.join(dir, 'missing'));
+    assert.strictEqual(result.withheld, true);
+    assert.deepStrictEqual(callsWith(fleet.log, 'task result'), []);
+    const comments = callsWith(fleet.log, 'task comment').join('\n');
+    assert.match(comments, /分類讀不到/);
+    assert.doesNotMatch(comments, /有產品碼/);
+  } finally {
+    if (old === undefined) delete process.env.FLEET_BIN; else process.env.FLEET_BIN = old;
+    if (oldAuto === undefined) delete process.env.AUTOPILOT_FLEET_BIN; else process.env.AUTOPILOT_FLEET_BIN = oldAuto;
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

@@ -3,9 +3,9 @@
 # empty `{}` payload. Catches regression-class bugs: syntax errors, uncaught
 # exceptions on missing fields, accidentally-required env vars.
 #
-# Two of the Node hooks (state-checkpoint, intent-capture) are exhaustively
-# covered by their own suites; included here too because the fail-open contract
-# applies uniformly.
+# state-checkpoint is exhaustively covered by its own suite; the removed hooks'
+# tombstones (intent-capture, log-error) are included because the fail-open
+# contract applies uniformly to whatever a seat may still execute.
 . "$(dirname "$0")/lib.sh"
 
 cd "$REPO_ROOT"
@@ -23,7 +23,6 @@ HOOK_FILES=(
   hooks/design-quality.js
   hooks/failure-escalation.js
   hooks/intent-capture.js
-  hooks/large-file-warner.js
   hooks/log-error.js
   hooks/per-turn-gate.js
   hooks/reload-watch.js

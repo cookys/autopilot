@@ -282,7 +282,7 @@ OUT1="$(cd "$SBX_REPO" && env ${DENY_ENV_CASE1[@]+"${DENY_ENV_CASE1[@]}"} \
   CAPTURED_PROMPT_FILE="$CAPTURED1" WORKER_REPORT_FILE="$REPORT1" \
   STUB_MODE=impl STUB_EMIT_CLAUDE_LOG=1 \
   timeout 60 bash "$SCRIPT" \
-    --no-verify-tip --no-campaign --context-window off --timeout 60s \
+    --no-verify-tip --no-verify-reason test-stub-scores-own-output --no-campaign --context-window off --timeout 60s \
     --fleet-task 01M9CWT2FRFD9G5NV66S3B272J \
     --runner agy --pin-reason "test fixture" --model gemini-4-neon-high \
     --needs shell,git_local \
@@ -343,7 +343,7 @@ if [ "$HAVE_BWRAP_USERNS" -eq 1 ]; then
   OUT_NEG="$(cd "$SBX_REPO" && env AUTOPILOT_NONCLAUDE_HOME_DENY=0 \
     WORKER_REPORT_FILE="$REPORT_NEG" STUB_MODE=edit-only \
     timeout 60 bash "$SCRIPT" \
-      --no-verify-tip --no-campaign --context-window off --timeout 60s \
+      --no-verify-tip --no-verify-reason test-stub-scores-own-output --no-campaign --context-window off --timeout 60s \
       --fleet-task 01M9CWT2FRFD9G5NV66S3B272J \
       --runner agy --pin-reason "test fixture" --model gemini-4-neon-high \
       --agy-bin "$AGY_STUB" --branch feat/agy-wt-deny-off --prompt-file "$PROMPT1" \
@@ -365,7 +365,7 @@ BEFORE_WT="$(wt_count)"
 # 2a. --agy-edit-only + --needs shell -> exit 6
 set +e
 OUT2A="$(cd "$SBX_REPO" && timeout 60 bash "$SCRIPT" \
-  --no-verify-tip --no-campaign --context-window off --timeout 60s \
+  --no-verify-tip --no-verify-reason test-stub-scores-own-output --no-campaign --context-window off --timeout 60s \
   --fleet-task 01M9CWT2FRFD9G5NV66S3B272J \
   --runner agy --pin-reason "test fixture" --model gemini-4-neon-high \
   --agy-edit-only --needs shell \
@@ -383,7 +383,7 @@ assert_eq "" "$(git -C "$SBX_REPO" branch --list feat/agy-cap-edit-shell)" "case
 # 2b. --agy-edit-only + --needs git_local -> exit 6
 set +e
 OUT2B="$(cd "$SBX_REPO" && timeout 60 bash "$SCRIPT" \
-  --no-verify-tip --no-campaign --context-window off --timeout 60s \
+  --no-verify-tip --no-verify-reason test-stub-scores-own-output --no-campaign --context-window off --timeout 60s \
   --fleet-task 01M9CWT2FRFD9G5NV66S3B272J \
   --runner agy --pin-reason "test fixture" --model gemini-4-neon-high \
   --agy-edit-only --needs git_local \
@@ -399,7 +399,7 @@ assert_eq "$BEFORE_WT" "$(wt_count)" "case 2b: creates no worktree"
 # 2c. AUTOPILOT_AGY_EDIT_ONLY=1 + --needs git_local -> exit 6
 set +e
 OUT2C="$(cd "$SBX_REPO" && env AUTOPILOT_AGY_EDIT_ONLY=1 timeout 60 bash "$SCRIPT" \
-  --no-verify-tip --no-campaign --context-window off --timeout 60s \
+  --no-verify-tip --no-verify-reason test-stub-scores-own-output --no-campaign --context-window off --timeout 60s \
   --fleet-task 01M9CWT2FRFD9G5NV66S3B272J \
   --runner agy --pin-reason "test fixture" --model gemini-4-neon-high \
   --needs git_local \
@@ -413,7 +413,7 @@ assert_contains "$(cat "$TEST_TMP/err-2c.txt")" "capability_missing: git_local" 
 # 2d. 預設 agy + --needs git_remote -> exit 6
 set +e
 OUT2D="$(cd "$SBX_REPO" && timeout 60 bash "$SCRIPT" \
-  --no-verify-tip --no-campaign --context-window off --timeout 60s \
+  --no-verify-tip --no-verify-reason test-stub-scores-own-output --no-campaign --context-window off --timeout 60s \
   --fleet-task 01M9CWT2FRFD9G5NV66S3B272J \
   --runner agy --pin-reason "test fixture" --model gemini-4-neon-high \
   --needs git_remote \
@@ -432,7 +432,7 @@ set +e
 OUT2E="$(cd "$SBX_REPO" && env ${DENY_ENV_CASE1[@]+"${DENY_ENV_CASE1[@]}"} \
   CAPTURED_PROMPT_FILE="$CAPTURED2E" STUB_MODE=edit-only \
   timeout 60 bash "$SCRIPT" \
-    --no-verify-tip --no-campaign --context-window off --timeout 60s \
+    --no-verify-tip --no-verify-reason test-stub-scores-own-output --no-campaign --context-window off --timeout 60s \
     --fleet-task 01M9CWT2FRFD9G5NV66S3B272J \
     --runner agy --pin-reason "test fixture" --model gemini-4-neon-high \
     --agy-edit-only \
@@ -500,7 +500,7 @@ BEFORE_WT="$(wt_count)"
 set +e
 OUT3A="$(cd "$SBX_REPO" && env PATH="$NO_BWRAP_PATH" STUB_CALLED_FILE="$CALLED_3A" \
   timeout 60 bash "$SCRIPT" \
-    --no-verify-tip --no-campaign --context-window off --timeout 60s \
+    --no-verify-tip --no-verify-reason test-stub-scores-own-output --no-campaign --context-window off --timeout 60s \
     --fleet-task 01M9CWT2FRFD9G5NV66S3B272J \
     --runner agy --pin-reason "test fixture" --model gemini-4-neon-high \
     --agy-bin "$AGY_STUB" --branch feat/agy-no-bwrap --prompt-file "$PROMPT1" \

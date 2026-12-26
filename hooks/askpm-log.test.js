@@ -599,7 +599,8 @@ test('wiring: askpm-log is default-on via the relay, not a per-prompt spawn', ()
   const commands = (event) => (hooks.hooks[event] || []).flatMap((g) => (g.hooks || []).map((h) => h.command));
   assert.equal(commands('UserPromptSubmit').some((c) => c.includes('/hooks/askpm-log.js')), false, 'UserPromptSubmit must not spawn askpm-log');
   assert.equal(commands('Stop').some((c) => c.includes('/hooks/askpm-log.js')), false, 'Stop must not spawn askpm-log directly');
-  assert.ok(commands('Stop').some((c) => c.includes('/hooks/opt-in-multiplexer.js Stop')), 'Stop multiplexer unwired');
+  assert.ok(commands('Stop').some((c) => c.includes('/hooks/opt-in-multiplexer-stop.sh')), 'Stop multiplexer unwired');
+  assert.ok(fs.readFileSync(path.join(__dirname, 'opt-in-multiplexer-stop.sh'), 'utf8').includes('hooks/opt-in-multiplexer.js" Stop'), 'Stop multiplexer unwired');
   const ups = commands('UserPromptSubmit');
   assert.ok(ups.some((c) => c.includes('/hooks/advisory-relay.js')), 'advisory-relay stays on UserPromptSubmit');
   assert.ok(ups.some((c) => c.includes('/hooks/past-reference-recall.js')), 'past-reference-recall stays on UserPromptSubmit');

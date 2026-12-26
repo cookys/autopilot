@@ -88,6 +88,26 @@
     "served_model": {
       "type": ["string", "null"]
     },
+    "switched_from": {
+      "type": "string",
+      "minLength": 1
+    },
+    "switch_reason": {
+      "type": "string",
+      "enum": ["no_verdict_frame"]
+    },
+    "first_raw_log": {
+      "type": "string",
+      "minLength": 1
+    },
+    "switch_to": {
+      "type": "string",
+      "minLength": 1
+    },
+    "switch_error": {
+      "type": "string",
+      "minLength": 1
+    },
     "implementer_family": {
       "type": "string",
       "minLength": 1

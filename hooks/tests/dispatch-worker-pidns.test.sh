@@ -363,7 +363,7 @@ CN_REFUSE_OUT="$TEST_TMP/cn-refuse.out"
 (
   cd "$CN_SBX" && HOME="$CN_HOME" CLAUDE_CONFIG_DIR="$CN_REAL_CLAUDE" TMPDIR="$TEST_TMP" \
     PATH="$CN_BIN:$FAIL_BIN:$PATH" DISPATCH_QUIET=1 AUTOPILOT_ENDPOINT_PREPROBE=off \
-    "$HETERO" --no-verify-tip --runner claude-native --pin-reason "test fixture" \
+    "$HETERO" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner claude-native --pin-reason "test fixture" \
       --model claude-sonnet-4-6 --effort low --prompt-file "$CN_PROMPT" \
       --context-window off --branch "feat/cn-refuse-$$" 2>&1
 ) > "$CN_REFUSE_OUT"
@@ -605,7 +605,7 @@ EOF
       local rail="${CN_RAIL_SCRIPT:-$HETERO}"
       ( cd "$CN_SBX" && HOME="$CN_HOME" CLAUDE_CONFIG_DIR="$CN_REAL_CLAUDE" TMPDIR="$TEST_TMP" \
           PATH="$bd:$PATH" DISPATCH_QUIET=1 AUTOPILOT_ENDPOINT_PREPROBE=off AUTOPILOT_HETERO_SAMPLE_S=1 \
-          timeout 30 "$rail" --no-verify-tip --runner claude-native --pin-reason "test fixture" \
+          timeout 30 "$rail" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner claude-native --pin-reason "test fixture" \
             --model claude-sonnet-4-6 --effort low --prompt-file "$CN_PROMPT" \
             --context-window off --branch "$br" "$@" 2>&1 )
     }

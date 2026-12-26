@@ -11,10 +11,12 @@
 //   3. when kind=close and the merge was pushed, one `fleet task result <task> done`
 //      hand-in after a successful comment (never when --not-pushed), and only
 //      when every file the merge commit changes against its first parent is a
-//      test or a doc. Product code, including a product path the merge commit
-//      itself adds, edits, or deletes (renames count as a delete plus an add),
-//      or a change list that cannot be read, does not hand in; a comment says
-//      有產品碼，等上線. An explicit kind=close (CLI or env) uses the same gate.
+//      test or a doc according to stage-event's shared classifier, with no prior
+//      merge for this ticket. Product paths, either side of a rename, or an
+//      unreadable classification do not hand in; a comment says
+//      分類未通過或分類讀不到（產品碼或先前合併），等上線 when the classifier
+//      ran and withheld, or 分類讀不到，等上線 when it could not run. An
+//      explicit kind=close (CLI or env) uses the same gate.
 // Hosts defaults still come from the merged branch (HEAD^1..HEAD^2). The
 // close gate compares the merge commit with its first parent, never the
 // current HEAD, so a later move of HEAD cannot change the hand-in. A writeback problem never fails the
@@ -201,24 +203,25 @@ function commentsSuppressed() {
   return process.env.AUTOPILOT_TICKET_RUN_NO_COMMENT === '1';
 }
 
-// The merge commit's change list against its first parent (merge^1 vs the
-// merge commit). --no-renames keeps a rename as a delete plus an add, so a
-// deleted product path counts. ok:false means the list is missing, empty, or
-// not entirely tests and docs — hand-in must not fire.
-function closeChangeListAllows(git, merge) {
-  if (typeof git !== 'function') return false;
-  const listed = git(['diff', '--name-only', '--no-renames', `${merge}^1`, merge]);
-  if (!listed || listed.status !== 0) return false;
-  const files = String(listed.stdout || '').split('\n').map((line) => line.trim()).filter(Boolean);
-  if (files.length === 0) return false;
-  return files.every((file) => landFields.isTestOrDocsFile(file));
-}
-
-function handInClose(taskId, merge, target, checks, git) {
+// The shared classifier validates both merge parents, changed paths and prior ticket history.
+// Run it with a clean Git environment and a deadline; uncertainty always withholds hand-in.
+function handInClose(taskId, merge, target, checks, git, repo) {
   try {
-    if (!closeChangeListAllows(git, merge)) {
+    const env = { ...process.env };
+    delete env.GIT_DIR; delete env.GIT_WORK_TREE; delete env.GIT_INDEX_FILE;
+    const parent = spawnSync('git', ['-C', String(repo || process.cwd()), 'rev-parse', '--verify', `${merge}^2`], {
+      encoding: 'utf8', timeout: 15000, env,
+    });
+    const classified = parent.status === 0 && parent.stdout.trim() && spawnSync(process.execPath, ['-e',
+      'const [lib, repo, merge, head, task] = process.argv.slice(1); process.stdout.write(require(lib).mergedWaitSkipReason(repo, merge, head, task));',
+      path.join(__dirname, 'stage-event.js'), String(repo || process.cwd()), merge, parent.stdout.trim(), taskId,
+    ], { encoding: 'utf8', timeout: 60000, env });
+    if (!classified || classified.status !== 0 || classified.stdout !== 'no_product_files') {
       if (commentsSuppressed()) return { ok: true, withheld: true };
-      const note = writeTaskComment(taskId, '有產品碼，等上線');
+      const unreadable = !classified || classified.status !== 0;
+      const note = writeTaskComment(taskId, unreadable
+        ? '分類讀不到，等上線'
+        : '分類未通過或分類讀不到（產品碼或先前合併），等上線');
       if (!note.ok) return { ok: false, error: note.error || 'product comment failed' };
       return { ok: true, withheld: true };
     }
@@ -376,21 +379,6 @@ function extractFleetTask(git, merge) {
   return null;
 }
 
-// One decision for "register the release wait": pushed, a task id, and a
-// component name that is not `unknown`. The local record's requested/skipped
-// and the caller's progress call both use this value. `unknown` is skipped
-// on both sides.
-function releaseWaitDecision(opts, taskId, component) {
-  if (!opts.recordReleaseWait) return null;
-  const named = typeof component === 'string' && component !== '' && component !== 'unknown';
-  const intent = (!opts.notPushed && taskId && named) ? 'requested' : 'skipped';
-  return {
-    releaseWaitIntent: intent,
-    releaseWaitTask: taskId || null,
-    releaseWaitComponent: named ? component : null,
-  };
-}
-
 // Write back merge result to fleet task and local record. Never fails the
 // land: a fleet or local-record problem only shows as writeback:
 // spooled|failed on the stdout JSON line. The [land] line is formatted and
@@ -401,8 +389,6 @@ function releaseWaitDecision(opts, taskId, component) {
 // hands the ticket in once after a successful comment — only when the merge
 // was pushed AND every changed file is a test or a doc; a --not-pushed merge
 // still writes the [land] line, but never calls `fleet task result`.
-// A failed local record does not clear releaseWaitIntent: the caller still
-// registers the wait when the decision is requested.
 // Returns { writeback: 'ok' | 'spooled' | 'failed' | 'skipped', handin?: 'failed', task?: 'unknown' }.
 function writebackMergeResult(opts, git, { merge, cleanup, target, checks }) {
   // Task ID: the --fleet-task arg when it is one 26-char id, else the trailer
@@ -413,16 +399,14 @@ function writebackMergeResult(opts, git, { merge, cleanup, target, checks }) {
     : null;
   if (!taskId) taskId = extractFleetTask(git, merge);
   if (!taskId) {
-    return { writeback: 'skipped', task: 'unknown', ...(releaseWaitDecision(opts, null, null) || {}) };
+    return { writeback: 'skipped', task: 'unknown' };
   }
 
   let fields;
   try {
     fields = resolveLandFields(opts, git, taskId, merge);
   } catch (error) {
-    const named = typeof opts.component === 'string' && opts.component.trim()
-      ? landFields.normalizeComponent(opts.component) : null;
-    return { writeback: 'failed', ...(releaseWaitDecision(opts, taskId, named) || {}) };
+    return { writeback: 'failed' };
   }
   // --backfill: a repair must never hand the ticket in, so a derived
   // kind=close is downgraded to ask (hosts stays as derived) with the
@@ -445,27 +429,21 @@ function writebackMergeResult(opts, git, { merge, cleanup, target, checks }) {
     next: fields.next,
     at: new Date().toISOString(),
   };
-  // land-branch only. The same decision is returned to the caller, which
-  // registers the wait from it. requested: pushed, task resolved, component
-  // name known (not unknown). Anything else is skipped. The line is append-only;
-  // a later progress result never rewrites it. Ticket-run leaves the field off.
-  const waitDecision = releaseWaitDecision(opts, taskId, fields.component);
-  if (waitDecision) record.release_wait = waitDecision.releaseWaitIntent;
   let commentLine;
   try {
     commentLine = landFields.formatLandLine(record);
   } catch {
-    return { writeback: 'failed', ...(waitDecision || {}) };
+    return { writeback: 'failed' };
   }
   const recordResult = appendLandRecord(record);
-  if (!recordResult.ok) return { writeback: 'failed', ...(waitDecision || {}) };
+  if (!recordResult.ok) return { writeback: 'failed' };
   if (commentsSuppressed()) {
-    return { writeback: 'ok', ...(waitDecision || {}) };
+    return { writeback: 'ok' };
   }
   const fleetResult = writeTaskComment(taskId, commentLine);
-  const outcome = { writeback: fleetResult.ok ? 'ok' : 'spooled', ...(waitDecision || {}) };
+  const outcome = { writeback: fleetResult.ok ? 'ok' : 'spooled' };
   if (fleetResult.ok && fields.kind === 'close' && !opts.notPushed && !opts.backfill) {
-    const handin = handInClose(taskId, merge, target, checks, git);
+    const handin = handInClose(taskId, merge, target, checks, git, opts.repo);
     if (!handin.ok) outcome.handin = 'failed';
   }
   return outcome;

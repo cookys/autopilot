@@ -266,5 +266,17 @@ const conflictSh = runHook(call('Engine: sonnet\nRole: stats\nDo stats.'), LEAD(
 assert.strictEqual(decision(conflictSh), undefined);
 assert.strictEqual(JSON.parse(roLogLines().pop()).precedence, 'mechanical_reroute');
 
+// 12. autopilot:implementer is general-purpose without Skill/Agent: both checks apply to it too. an empty model so the
+// match comes from the type, not the model; a read-only type stays untouched.
+const impl = (role, type) => call(`Engine: sonnet\nRole: ${role}\nx`, { subagent_type: type, model: '' });
+assert.strictEqual(decision(runHook(impl('stats', 'autopilot:implementer'), LEAD('enforce'))), 'deny');
+assert.strictEqual(decision(runHook(impl('stats', 'autopilot:probe'), LEAD('enforce'))), undefined);
+const beforeImpl = roLogLines().length;
+runHook(impl('reviewer', 'autopilot:implementer'), {});
+assert.strictEqual(roLogLines().length, beforeImpl + 1, 'read-only Role on implementer is logged');
+const roEnf = runHook(impl('reviewer', 'autopilot:implementer'), { AUTOPILOT_READONLY_ROLE_GUARD: 'enforce' });
+assert.strictEqual(decision(roEnf), 'deny');
+assert.ok(roEnf.out.hookSpecificOutput.permissionDecisionReason.includes('subagent_type is autopilot:implementer'));
+
 fs.rmSync(tmpRoot, { recursive: true, force: true });
 console.log('PASS: dispatch-model-guard-mechanical-reroute.test.js');

@@ -26,7 +26,7 @@ check_dispatch() {
   printf '%s' "${token:-local-no-auth}" > "$EXPECT_TOKEN_FILE"
   output="$(cd "$SBX" && AUTOPILOT_ENDPOINT_GLM_LOCAL_URL="$url" AUTOPILOT_ENDPOINT_GLM_LOCAL_TOKEN="$token" \
     AUTOPILOT_ENDPOINT_GLM_LOCAL_TRANSPORT=plaintext-private \
-    "$REAL_SCRIPT" --no-campaign --no-verify-tip --runner "$runner" --pin-reason fixture \
+    "$REAL_SCRIPT" --no-campaign --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner "$runner" --pin-reason fixture \
     --sandbox bwrap --endpoint glm_local --model mini --context-window off --branch "test/$label" \
     --prompt-file "$PROMPT" --worktree-parent "$TEST_TMP/worktrees" 2>&1)"
   rc=$?
@@ -55,7 +55,7 @@ UNAVAIL_OUT="$(cd "$SBX" && env -u AUTOPILOT_ALLOW_CLOUD_FALLBACK \
   AUTOPILOT_ENDPOINT_GLM_LOCAL_URL="http://127.0.0.1:${DEAD_PORT}" \
   AUTOPILOT_ENDPOINT_GLM_LOCAL_TOKEN="" \
   AUTOPILOT_ENDPOINT_GLM_LOCAL_TRANSPORT=plaintext-private \
-  "$REAL_SCRIPT" --no-campaign --no-verify-tip --runner local --pin-reason fixture \
+  "$REAL_SCRIPT" --no-campaign --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner local --pin-reason fixture \
   --sandbox bwrap --endpoint glm_local --model mini --context-window off --branch "test/loopback-unavail" \
   --prompt-file "$PROMPT" --worktree-parent "$TEST_TMP/worktrees" 2>&1)"
 UNAVAIL_RC=$?

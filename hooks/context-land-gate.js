@@ -28,7 +28,7 @@
  * <live base>/handoff/<sid>.md) and the skill's manual route (scripts/resolve-repo-placement.js handoff --route manual).
  * A fire counts only while st.lastContext >= the tier threshold recorded at the fire (else cfg t2/t3); a stale fire is dropped.
  * Skips: context_budget mode off, subagent payloads (agent_id), no state file, no fire recorded.
- * A retried Stop (`stop_hook_active`) is silent: a prompt is never emitted twice.
+ * A retried Stop (`stop_hook_active`) never prompts; it still clears when the handoff is already written.
  * Skill landing: learn / distill / handoff / dev-flow (state `skillLanding`, written by context-budget on Skill)
  * or a T2/T3 fire whose handoff already has a model section, require `landing` rows
  * (`<path>@<sha>` | `task:<id>` | `drop:<reason>` | `none`). At most one prompt per session; the next Stop
@@ -57,7 +57,7 @@ const { requestAfterHandoff } = require('./lib/seat-auto-restart.js');
 const { inFlightSource, inFlightBusy } = require('../scripts/lib/handoff-profiles/common.js');
 const { gateStatus, noteBody, parse, classifyLandingRow } = require('../scripts/lib/handoff-note-validate.js');
 
-const TIERS = ['t3', 't2', 'soft']; // highest first; soft asks only at Stop and only with nothing in flight
+const TIERS = ['t3', 't2', 'soft']; // highest first; soft asks only at Stop and only with nothing in flight (a written handoff clears anyway)
 const HOOK_LIMIT_MS = 5000;
 const GIT_BUDGET_MS = HOOK_LIMIT_MS - 500; // one shared budget, under the hook limit
 const MIN_GIT_MS = 200;
@@ -186,7 +186,7 @@ function assessLanding(st, paths, cwd) {
 // Runs under the state lock with `st` freshly read from disk. The owner of the clear is decided here: when this Stop
 // takes it, clearDefer is removed and written back BEFORE the request, so a worker (which re-reads under the same
 // lock) sees it gone and exits. A deferral whose worker died (pid gone or heartbeat stale) gets a new worker.
-function deferClear(st, stateFile, sid, tier, fireAt, stateDir, cfg, handoffAt, backgroundPayload = null) {
+function deferClear(st, stateFile, sid, tier, fireAt, stateDir, cfg, handoffAt, backgroundPayload = null, carry = null, afterStop = false) {
   let spawned = false;
   let wrote = false; // we put a clearDefer without a confirmed worker on disk
   let R = null;
@@ -208,7 +208,8 @@ function deferClear(st, stateFile, sid, tier, fireAt, stateDir, cfg, handoffAt, 
     const bgSince = (cd && Number.isFinite(cd.backgroundSince) && cd.backgroundSince)
       || (last && Number.isFinite(last.backgroundSince) && last.backgroundSince)
       || Date.now();
-    const d = backgroundPayload && Date.now() - bgSince < rc.maxS * 1000
+    // afterStop: the courier found the pane busy, which it is while this Stop runs. The worker sends once it is over.
+    const d = afterStop ? { defer: true, reason: 'seat-busy' } : backgroundPayload && Date.now() - bgSince < rc.maxS * 1000
       ? { defer: true, reason: 'background-work' }
       : backgroundPayload ? { defer: false, reason: 'background-timeout' }
         : R.deferDecision({ now: Date.now(), lastPromptMs: lp, since: cd ? cd.since : (last ? last.since : null), idleS: rc.idleS, maxS: rc.maxS, ctx: st.lastContext, hard: cfg.hardTrigger });
@@ -227,6 +228,12 @@ function deferClear(st, stateFile, sid, tier, fireAt, stateDir, cfg, handoffAt, 
     const cur = cd || { since: last && Number.isFinite(last.since) ? last.since : Date.now(), fireAt, tier };
     cur.fireAt = fireAt;
     cur.handoffAt = handoffAt;
+    // `calls` moves with every tool call: a changed value means the seat went back to work.
+    if (afterStop) cur.afterStop = { at: Date.now(), calls: st.calls || 0, tries: 0 };
+    else delete cur.afterStop;
+    // The running list travels with the deferral, so the worker's clear can still put it in the handoff.
+    if (carry && Array.isArray(carry.background_tasks)) cur.carry = { background_tasks: carry.background_tasks };
+    else delete cur.carry;
     if (backgroundPayload) { cur.backgroundSince = bgSince; cur.backgroundPayload = backgroundPayload; }
     else {
       // No background work on this Stop: a snapshot left by an earlier one would keep deferred-clear.js deferring
@@ -308,11 +315,10 @@ function main() {
       return;
     }
     // A Stop retried with stop_hook_active is never prompted again (a prompt is not a block; the retry
-    // still spools the deferred landing audit while the landing is the one we already rejected).
-    if (payload.stop_hook_active) {
-      if (st.landingGate && st.landingGate.blocked === true) spoolLine(sid, st.landingGate.item || 'missing');
-      return;
-    }
+    // still spools the deferred landing audit while the landing is the one we already rejected). It does run the
+    // clear path: a handoff written in a turn another Stop hook asked for must not wait for one more turn.
+    const retried = payload.stop_hook_active === true;
+    if (retried && st.landingGate && st.landingGate.blocked === true) spoolLine(sid, st.landingGate.item || 'missing');
     const fires = st && st.landFire && typeof st.landFire === 'object' ? st.landFire : null;
     // A fire only counts while the session's context is still at that tier's threshold (the threshold recorded at
     // the fire, else the configured one). A stale fire (context fell back after a compaction or restart, e.g. a
@@ -346,8 +352,9 @@ function main() {
       landingPaths = paths.slice();
     }
     const landing = assessLanding(st, landingPaths, cwd);
-    if (landing && landing.spool) spoolLine(sid, landing.item);
+    if (landing && landing.spool && !retried) spoolLine(sid, landing.item);
     if (landing && landing.prompt) {
+      if (retried) return;
       require('./lib/seat-auto-restart.js').logDecision(stateDirOf(live.base), sid, 'skipped', 'landing-invalid');
       // Prompt once per session (the old key name stays so an older state file reads the same); the
       // spool line rides on the NEXT stop, exactly as the block spool did.
@@ -357,14 +364,6 @@ function main() {
       return;
     }
     if (!fires || pending.length === 0) return;
-    // Soft trigger waits until the turn ends and nothing is in flight. Hard (t2/t3) prompts now.
-    if (pending.every((t) => t === 'soft')) {
-      let busy = false;
-      try {
-        busy = inFlightBusy(inFlightSource({ timeoutMs: 1500, cwd, env: process.env, sessionId: sid }));
-      } catch { busy = false; }
-      if (busy) { require('./lib/seat-auto-restart.js').logDecision(stateDirOf(live.base), sid, 'skipped', 'in-flight'); return; }
-    }
     const newestFireAt = Math.max(...pending.map((t) => fires[t].at));
     // A seat with a fleet address is judged on its store: LATEST_WITH_NOTE must hold a valid, freshly written model
     // section newer than the last open_ids change (no mtime). A session without a fleet seat keeps the old file check.
@@ -383,14 +382,14 @@ function main() {
 
     if (landed) {
       // Handoff note written and valid: ask the courier (opt-in; fail-open; never in the give-up path).
-      // Fires close on every outcome except a courier call that failed (failed / error / skip-backoff): those stay
-      // open and the next Stop retries, at most once a minute. disabled / skip-* close, so nothing re-runs per Stop.
+      // Fires stay open when nothing was sent (failed / error / backoff / cooldown / courier skipped:*) and on the first
+      // unknown reply (failed:* / timeout), which may be resent once. ok, the second unknown and the other skip-* close.
       // In-presence deferral: the human spoke less than defer_idle_s ago, so the clear waits for a pause. The fire stays open;
       // deferred-clear.js (detached) forces the clear on idle, on defer_max_s or on the hard trigger. Never gives the clear up.
       const handoffAt = gate ? Date.parse(gate.ts) : mtimeMs(landed);
       let backgroundTimedOut = false;
-      if (cfg.autoRestart === true && require('./lib/seat-auto-restart.js').hasRunningBackgroundWork(payload, sid)) {
-        if (deferClear(st, stateFile, sid, pending[0], newestFireAt, stateDirOf(live.base), cfg, handoffAt, payload)) {
+      if (cfg.autoRestart === true && require('./lib/seat-auto-restart.js').hasRunningBackgroundWork(payload, sid, process.env, { survivesClear: cfg.autoAction !== 'restart' })) {
+        if (deferClear(st, stateFile, sid, pending[0], newestFireAt, stateDirOf(live.base), cfg, handoffAt, payload, payload)) {
           st.autoRestart = { at: new Date().toISOString(), tier: pending[0], outcome: 'deferred', reason: 'background-work' };
           fs.writeFileSync(stateFile, JSON.stringify(st));
           // One spelling, one line: the state row and the log both say background-work; the spool line below
@@ -403,14 +402,16 @@ function main() {
         backgroundTimedOut = !!(last && last.forcedBy === 'background-timeout' && pending.includes(last.tier)
           && Number.isFinite(last.forcedAt) && fires[last.tier].at <= last.forcedAt);
       }
-      if (!backgroundTimedOut && cfg.autoRestart === true && deferClear(st, stateFile, sid, pending[0], newestFireAt, stateDirOf(live.base), cfg, handoffAt)) { restartLog('deferred: recent human input'); require('./lib/seat-auto-restart.js').logDecision(stateDirOf(live.base), sid, 'skipped', 'recent-human-input'); return; }
-      const ar = requestAfterHandoff({ tier: pending[0], sid, state: st, stateDir: stateDirOf(live.base), config: cfg, payload, forceBackground: backgroundTimedOut, handoffAt });
+      if (!backgroundTimedOut && cfg.autoRestart === true && deferClear(st, stateFile, sid, pending[0], newestFireAt, stateDirOf(live.base), cfg, handoffAt, null, payload)) { restartLog('deferred: recent human input'); require('./lib/seat-auto-restart.js').logDecision(stateDirOf(live.base), sid, 'skipped', 'recent-human-input'); return; }
+      const ar = requestAfterHandoff({ tier: pending[0], sid, state: st, stateDir: stateDirOf(live.base), config: cfg, payload, forceBackground: backgroundTimedOut, handoffAt, retryBusy: cfg.autoAction !== 'restart' });
+      if (ar.outcome === 'courier-skipped' && ar.busy) deferClear(st, stateFile, sid, pending[0], newestFireAt, stateDirOf(live.base), cfg, handoffAt, null, payload, true);
       const logDecision = require('./lib/seat-auto-restart.js').logDecision;
       const reason = backgroundTimedOut ? 'background-timeout' : 'handoff-landed';
-      logDecision(stateDirOf(live.base), sid, ar.outcome === 'disabled' || ar.outcome.startsWith('skip-') && ar.outcome !== 'skip-backoff' ? 'skipped' : ar.outcome, ar.outcome === 'failed' ? `${reason} rc=${ar.rc} ${ar.stderr}` : ar.outcome.startsWith('skip-') || ar.outcome === 'disabled' ? ar.outcome.replace(/^skip-/, '') : reason);
+      logDecision(stateDirOf(live.base), sid, ar.outcome === 'disabled' || ar.outcome.startsWith('skip-') && ar.outcome !== 'skip-backoff' ? 'skipped' : ar.outcome, ar.outcome === 'failed' || ar.outcome === 'unknown' || ar.outcome === 'courier-skipped' ? `${reason} rc=${ar.rc} ${ar.stderr}` : ar.outcome.startsWith('skip-') || ar.outcome === 'disabled' ? ar.outcome.replace(/^skip-/, '') : reason);
       if (ar.gaveUp) logDecision(stateDirOf(live.base), sid, 'gave-up', reason);
       restartLog(`${ar.outcome}: ${ar.reason || ar.rc || 'handoff landed'}`);
-      const retry = ar && !ar.gaveUp && (ar.outcome === 'failed' || ar.outcome === 'error' || ar.outcome === 'skip-backoff' || ar.outcome === 'deferred');
+      const retry = ar && !ar.gaveUp && (ar.outcome === 'failed' || ar.outcome === 'error' || ar.outcome === 'skip-backoff' || ar.outcome === 'skip-cooldown' || ar.outcome === 'deferred'
+        || ar.outcome === 'courier-skipped' || (ar.outcome === 'unknown' && !ar.final));
       if (!retry) {
         for (const t of pending) fires[t].done = true;
       }
@@ -418,6 +419,16 @@ function main() {
       return;
     }
 
+    if (retried) return; // asking is a prompt: never on a retried Stop
+    // Not landed: the soft trigger's ASK waits until nothing is in flight (hard t2/t3 asks now). A landed handoff
+    // is cleared above whatever is in flight; only unrecognised background rows hold it (hasRunningBackgroundWork).
+    if (pending.every((t) => t === 'soft')) {
+      let busy = false;
+      try {
+        busy = inFlightBusy(inFlightSource({ timeoutMs: 1500, cwd, env: process.env, sessionId: sid }));
+      } catch { busy = false; }
+      if (busy) { require('./lib/seat-auto-restart.js').logDecision(stateDirOf(live.base), sid, 'skipped', 'in-flight'); return; }
+    }
     require('./lib/seat-auto-restart.js').logDecision(stateDirOf(live.base), sid, 'skipped', 'not-landed');
     // Prompt once per session per tier: `st.tierPrompted.<tier>` records the fire this session was already
     // prompted for. A repeated Stop for the same tier is silent; the prompt is never a block (2026-12,

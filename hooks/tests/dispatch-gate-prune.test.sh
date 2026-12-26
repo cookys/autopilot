@@ -24,7 +24,7 @@ exit 0
 EOF
 chmod +x "$STUB"
 make_agy_stub_versioned "$STUB"
-OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --context-window off --branch feat/vision-note --prompt-file "$PROMPT" --agy-bin "$STUB" 2>&1)"; EXIT=$?
+OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --branch feat/vision-note --prompt-file "$PROMPT" --agy-bin "$STUB" 2>&1)"; EXIT=$?
 assert_eq "$EXIT" "0" "image prompt is not vision-refused (rc $EXIT)"
 assert_not_contains "$OUT" "vision-guard" "image prompt does not mention vision-guard"
 assert_not_contains "$OUT" "vision_refused" "image prompt is not vision_refused"
@@ -46,7 +46,7 @@ exit 0
 EOF
 chmod +x "$STUB2"
 make_agy_stub_versioned "$STUB2"
-OUT="$(cd "$SBX" && "$REAL_SCRIPT" --no-verify-tip --runner agy --pin-reason "test fixture" --model gate-prune-model --context-window block --branch feat/budget-note --prompt-file "$PROMPT" --agy-bin "$STUB2" 2>&1)"; EXIT=$?
+OUT="$(cd "$SBX" && "$REAL_SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner agy --pin-reason "test fixture" --model gate-prune-model --context-window block --branch feat/budget-note --prompt-file "$PROMPT" --agy-bin "$STUB2" 2>&1)"; EXIT=$?
 assert_eq "$EXIT" "0" "over-budget context window does not abort (rc $EXIT)"
 assert_contains "$OUT" "context budget exceeded:" "over-budget context window still reports the budget line"
 assert_not_contains "$OUT" "precondition_failed" "over-budget context window is not a precondition failure"
@@ -69,7 +69,7 @@ OUT="$(cd "$SBX" && PATH="$BWRAP_BIN:$PATH" TMPDIR="$TEST_TMP/nest-tmp" \
   AUTOPILOT_NONCLAUDE_HOME_DENY=0 AUTOPILOT_ENDPOINT_PREPROBE=off \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL=http://127.0.0.1:9 \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN=fake-test-token \
-  "$REAL_SCRIPT" --no-verify-tip --context-window off --runner cc-shim --pin-reason "test fixture" \
+  "$REAL_SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner cc-shim --pin-reason "test fixture" \
   --endpoint qwen_local --model mini --sandbox bwrap --worktree-parent "$SBX/inside-parent" \
   --branch feat/nest-move --prompt-file "$NEST_PROMPT" 2>&1)"; EXIT=$?
 assert_contains "$OUT" "NOTE — worktree moved outside repo working tree:" "nested bwrap worktree is moved, not refused (rc $EXIT)"

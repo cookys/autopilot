@@ -16,10 +16,9 @@ cost-tracker
 design-quality
 dirty-protected-paths
 failure-escalation
-intent-capture
+fleet-task-now
 lead-judge-prefilter
 lease-progress-emit
-log-error
 native-msg-flush
 opt-in-multiplexer
 operator-quote-source-guard

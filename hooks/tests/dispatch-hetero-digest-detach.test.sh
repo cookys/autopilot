@@ -216,7 +216,7 @@ run_detached() { # <branch> <run-id> <stub> <out> <err> — the wrapper blocks a
   mkdir -m 700 -p "$T/locks-$2"
   ( cd "$SBX" && AUTOPILOT_TICKET_LOCK_DIR="$T/locks-$2" \
       AUTOPILOT_FLEET_TASK="$TASK" AUTOPILOT_FLEET_BIN="$FAKE_DIR/fleet" \
-      bash "$SCRIPT_UNDER_TEST" --no-verify-tip --branch "$1" \
+      bash "$SCRIPT_UNDER_TEST" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch "$1" \
         --prompt-file "$T/prompt" --runner agy --pin-reason test --agy-bin "$3" \
         --ledger "$LEDGER" --run-id "$2" --stage implement --timeout 60s ) > "$4" 2> "$5"
 }
@@ -294,7 +294,7 @@ mark "c3"
 mk_stub "$T/stub-slow" sleep
 : > "$T/marker"
 ( cd "$SBX" && AUTOPILOT_FLEET_TASK="$TASK" AUTOPILOT_FLEET_BIN="$FAKE_DIR/fleet" \
-    bash "$SCRIPT_UNDER_TEST" --no-verify-tip --branch feat/detach-term \
+    bash "$SCRIPT_UNDER_TEST" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/detach-term \
       --prompt-file "$T/prompt" --runner agy --pin-reason test --agy-bin "$T/stub-slow" \
       --ledger "$LEDGER" --run-id rk3 --stage implement --timeout 60s ) > "$T/c3.out" 2> "$T/c3.err" &
 WRAP=$!
@@ -354,7 +354,7 @@ if lock_held; then fail "case3: digest lock leaked after the detached child was 
 mark "c3b"
 : > "$T/marker"
 ( cd "$SBX" && AUTOPILOT_FLEET_TASK="$TASK" AUTOPILOT_FLEET_BIN="$FAKE_DIR/fleet" \
-    bash "$SCRIPT_UNDER_TEST" --no-verify-tip --branch feat/detach-kill \
+    bash "$SCRIPT_UNDER_TEST" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/detach-kill \
       --prompt-file "$T/prompt" --runner agy --pin-reason test --agy-bin "$T/stub-slow" \
       --ledger "$LEDGER" --run-id rk3b --stage implement --timeout 60s ) > "$T/c3b.out" 2> "$T/c3b.err" &
 WRAP=$!
@@ -780,7 +780,7 @@ SCRIPT_UNDER_TEST="$mut"
 mark "M8"
 : > "$T/marker"
 ( cd "$SBX" && AUTOPILOT_FLEET_TASK="$TASK" AUTOPILOT_FLEET_BIN="$FAKE_DIR/fleet" \
-    bash "$SCRIPT_UNDER_TEST" --no-verify-tip --branch feat/m8 \
+    bash "$SCRIPT_UNDER_TEST" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/m8 \
       --prompt-file "$T/prompt" --runner agy --pin-reason test --agy-bin "$T/stub-slow" \
       --ledger "$LEDGER" --run-id rk3m --stage implement --timeout 60s ) > "$T/m8.out" 2> "$T/m8.err" &
 WRAP=$!

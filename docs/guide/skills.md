@@ -53,7 +53,7 @@ The catalog is layered by how central a skill is to the daily loop — **core** 
 | **team** | Team allocation decisions: when to組隊, role selection, dependency analysis | `superpowers:dispatching-parallel-agents` (dispatch mechanism — the verb to autopilot:team's noun) |
 | **agent-call** | Exact-target messaging to an already-running persistent peer. Prefers Claude native messaging when available; otherwise sends through fleet messaging v2 (`fleet` CLI / MCP) and fails closed without spawning a worker | fleet messaging v2 (transport) |
 | **lead-watch** | Opt-in for leads only: go and check on the team when a report is overdue or a member idles with a ready next item (look-back time = the ticket's `next_evidence_due`, notified by fleet patrol; waiting uses notifications or `fleet watch`) | — (no equivalent) |
-| **fleet-usage** | Fleet CLI/MCP: `fleet watch` (not sleep/poll), `upload` / `fetch` for large content, `task_result` for work-order hand-in; vendored for non-Claude harnesses and dispatch briefs | fleet plugin (Claude Code may still load the plugin copy) |
+| **fleet-usage** | Member edition of fleet usage: `fleet watch` (not sleep/poll), `upload` / `fetch` for large content, `task_result` for work-order hand-in, plus same-directory `messaging.md` / `decisions.md` pages; vendored for non-Claude harnesses and dispatch briefs. The PM edition (`pm-skills/fleet-pm`) is not part of this catalog | fleet plugin (Claude Code may still load the plugin copy) |
 | **profiling** | Evidence-first performance profiling (only methodology entry point in the ecosystem) | — (no superpowers equivalent) |
 
 ---

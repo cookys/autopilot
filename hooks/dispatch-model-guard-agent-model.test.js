@@ -11,11 +11,30 @@ const { spawnSync } = require('node:child_process');
 const HOOK_PATH = path.resolve(__dirname, 'dispatch-model-guard.js');
 
 function runGuard(payload, env = {}) {
+  // Hermetic seat/config env: the hook resolves seat and chair from ANTHROPIC_* /
+  // AUTOPILOT_CHAIR_FAMILY and reads DISPATCH_GUARD_CONFIG_OVERRIDE, so a caller shell
+  // behind a local proxy would flip these cases onto the non-Claude-seat path. Same
+  // strip list as dispatch-model-guard-autofill.test.js baseEnv().
+  const inherited = { ...process.env };
+  for (const key of [
+    'AUTOPILOT_DISPATCH_MODEL_GUARD_MODE',
+    'AUTOPILOT_CHAIR_FAMILY',
+    'AUTOPILOT_PACE_FILE',
+    'AUTOPILOT_QUOTA_MIRROR',
+    'DISPATCH_GUARD_CONFIG_OVERRIDE',
+    'DISABLE_AUTOUPDATER',
+    'ANTHROPIC_BASE_URL',
+    'ANTHROPIC_MODEL',
+    'ANTHROPIC_DEFAULT_SONNET_MODEL',
+    'CLAUDE_CODE_SUBAGENT_MODEL',
+  ]) {
+    delete inherited[key];
+  }
   const res = spawnSync(process.execPath, [HOOK_PATH], {
     input: JSON.stringify(payload),
     encoding: 'utf8',
     env: {
-      ...process.env,
+      ...inherited,
       AUTOPILOT_DISPATCH_MODEL_GUARD_MODE: '',
       AUTOPILOT_MECHANICAL_REROUTE: 'off',
       AUTOPILOT_FLEET_TASK: '01M7ZDSR7X7C6GVSB6T3Q6YC3G',
@@ -61,12 +80,12 @@ test('allows dispatch when model is omitted and agent frontmatter declares model
   }
 });
 
-test('runs opus/fable cost and Model-Reason checks when model is omitted and agent frontmatter declares model: opus', () => {
+test('opus/fable Model-Reason check downgrades frontmatter opus to sonnet when no reason is given', () => {
   const cwd = makeTempRepo({
     'opus-reviewer': '---\nname: opus-reviewer\nmodel: opus\n---\nBody\n',
   });
   try {
-    const denied = runGuard({
+    const res = runGuard({
       tool_name: 'Agent',
       cwd,
       tool_input: {
@@ -74,8 +93,11 @@ test('runs opus/fable cost and Model-Reason checks when model is omitted and age
         prompt: 'Engine: opus (intentional: test)\nReview this.',
       },
     });
-    assert.equal(denied.status, 0);
-    assert.equal(denied.json?.hookSpecificOutput?.permissionDecision, 'deny');
+    assert.equal(res.status, 0);
+    assert.notEqual(res.json?.hookSpecificOutput?.permissionDecision, 'deny');
+    assert.equal(res.json?.hookSpecificOutput?.updatedInput?.model, 'sonnet');
+    assert.equal(res.json?.hookSpecificOutput?.updatedInput?.prompt, 'Engine: opus (intentional: test)\nReview this.');
+    assert.match(res.json?.hookSpecificOutput?.additionalContext || '', /真的需要 opus 就在前 8 行加 Model-Reason/);
   } finally {
     fs.rmSync(cwd, { recursive: true, force: true });
   }
@@ -102,7 +124,7 @@ test('falls back to worker-level default when agent frontmatter has no model and
   }
 });
 
-test('explicit caller model overrides agent frontmatter model and runs normal checks', () => {
+test('explicit caller model overrides agent frontmatter model and downgrades opus without Model-Reason', () => {
   const cwd = makeTempRepo({
     'sonnet-agent': '---\nname: sonnet-agent\nmodel: sonnet\n---\nBody\n',
   });
@@ -117,10 +139,12 @@ test('explicit caller model overrides agent frontmatter model and runs normal ch
       },
     });
     assert.equal(res.status, 0);
-    assert.equal(res.json?.hookSpecificOutput?.permissionDecision, 'deny');
+    assert.notEqual(res.json?.hookSpecificOutput?.permissionDecision, 'deny');
+    assert.equal(res.json?.hookSpecificOutput?.updatedInput?.model, 'sonnet');
+    assert.equal(res.json?.hookSpecificOutput?.updatedInput?.prompt, 'Engine: sonnet\nDo the task.');
     // h07 (e607fcff1d / b97005aef3) deleted the Engine-header mismatch deny; caller opus
-    // now fails the remaining Model-Reason / guarded-engine checks, which name model 'opus'.
-    assert.match(res.json?.hookSpecificOutput?.permissionDecisionReason || '', /model 'opus'/i);
+    // without a Model-Reason now downgrades to sonnet and names the original model 'opus'.
+    assert.match(res.json?.hookSpecificOutput?.additionalContext || '', /真的需要 opus /);
   } finally {
     fs.rmSync(cwd, { recursive: true, force: true });
   }

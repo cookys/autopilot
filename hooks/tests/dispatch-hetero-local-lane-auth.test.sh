@@ -19,7 +19,7 @@ export AUTOPILOT_FLEET_BIN="$TEST_TMP/bin/fleet"
 # pin_fake_build_host exports FLEET_ADDRESS (the ctl-host check needs it), and the
 # seat-env lane (scripts/lib/dispatch-lane.sh) outranks the whoami stub: the
 # fallback cases below lane to that address's seat, lane--claude, not to
-# "autopilot". The whoami-driven case (lane-clean) clears FLEET_ADDRESS for its
+# the account name. The whoami-driven case (lane-clean) clears FLEET_ADDRESS for its
 # own dispatch so the stub member drives the lane there.
 unset AUTOPILOT_LANE AUTOPILOT_LOCAL_GATEWAY_HOSTS AUTOPILOT_CONFIG 2>/dev/null || true
 # The caller's own session headers (a harness seat can carry x-lane in
@@ -45,8 +45,9 @@ LANE_RUNS="$TEST_TMP/local-runs"
 LANE_WTS="$TEST_TMP/local-wts"
 sealed_fixture_install "$TEST_TMP/bin"
 # Host fleet must not supply a lane: whoami answers with the courier the ctl-host
-# check needs, but carries NO member, so the lane falls back to autopilot — the
-# original assertion (review round 2, item 3).
+# check needs, but carries NO member, so the lane falls back to the account name
+# (id -un) — the original assertion (review round 2, item 3, updated by
+# 01MAMFMJ6FAQAPX0EK9VZ8AKZS: the fixed "autopilot" default was removed).
 cat > "$TEST_TMP/bin/fleet" <<'EOF'
 #!/bin/sh
 [ "$1" = whoami ] && { printf '%s\n' '{"courier":"fixture-courier"}'; exit 0; }
@@ -211,11 +212,12 @@ assert_eq "$(printf '%s\n' "$OUT" | sed -n '1p')" "engine_down" "explicit 5xx st
 # 權杖檔優先於端點憑證: the per-lane token file holds a UNIQUE fake value (never
 # the literal placeholder "lane"), so the proxy handover can only classify it as
 # token-file when the product really read the lane file. This lane resolves to
-# "autopilot", the whoami-without-member fallback the fleet stub produces.
+# the account name (id -un), the seatless fallback since the fixed "autopilot"
+# default was removed (01MAMFMJ6FAQAPX0EK9VZ8AKZS).
 # Removing the file flips the handover to endpoint-token and this case goes red.
 GW_LANE_FILE_TOKEN='gw-lane-token-7f3a9c-d41e'
 mkdir -p "$TEST_TMP/gw-tokens"
-printf '%s' "$GW_LANE_FILE_TOKEN" > "$TEST_TMP/gw-tokens/autopilot"
+printf '%s' "$GW_LANE_FILE_TOKEN" > "$TEST_TMP/gw-tokens/$(id -un)"
 printf '%s' "$GW_LANE_FILE_TOKEN" > "$TEST_TMP/gw-lane-file-token"
 
 run_local() {
@@ -234,7 +236,7 @@ run_local() {
     UPSTREAM_LANE_FILE_TOKEN_FILE="$TEST_TMP/gw-lane-file-token" \
     LOCAL_LANE_EXPECT_FILE="$TEST_TMP/expect-token" \
     "$@" \
-    "$REAL_SCRIPT" --no-verify-tip --context-window off --runner local --allow-parallel --pin-reason "test fixture" \
+    "$REAL_SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner local --allow-parallel --pin-reason "test fixture" \
     --model mini --worktree-parent "$LANE_WTS" \
     --branch "$branch" --prompt-file "$PROMPT")
 }
@@ -264,7 +266,7 @@ assert_not_contains "$(cat "$TEST_TMP/upstream-class-gw")" "upstream_class=endpo
 assert_not_contains "$(cat "$TEST_TMP/upstream-class-gw")" "upstream_class=gateway-placeholder" "the unique token-file value is not a planted gateway placeholder"
 assert_not_contains "$GW_PROBE" "auth:$FIXTURE_HASH" "lane gateway child bearer is not the endpoint credential's hash"
 assert_not_contains "$GW_PROBE" "auth:lane" "sealed exam arm replaces the placeholder bearer with the proxy fake key"
-assert_contains "$GW_PROBE" "x-lane:autopilot" "lane gateway child sends x-lane (whoami without a member falls back to autopilot)"
+assert_contains "$GW_PROBE" "x-lane:$(id -un)" "lane gateway child sends x-lane (whoami without a member falls back to the account name)"
 assert_not_contains "$GW_PROBE" "$FIXTURE_TOKEN" "lane gateway probe file has no endpoint token"
 assert_not_contains "$OUT" "$FIXTURE_TOKEN" "lane gateway result does not print the endpoint token"
 # The fixture reaps only its own bridge: this case's bridge PID was recorded and
@@ -311,7 +313,7 @@ OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" \
   LOCAL_LANE_EXPECT_FILE="$TEST_TMP/expect-token" \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL=http://127.0.0.1:9 \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN="$FIXTURE_TOKEN" \
-  "$REAL_SCRIPT" --no-verify-tip --context-window off --runner local --allow-parallel --pin-reason "test fixture" \
+  "$REAL_SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner local --allow-parallel --pin-reason "test fixture" \
   --endpoint qwen_local --model mini --worktree-parent "$LANE_WTS" \
   --branch feat/lane-direct --prompt-file "$PROMPT" 2>"$TEST_TMP/lane-direct.err")"; EXIT=$?
 [ "$EXIT" -eq 0 ] || printf 'direct diagnostic: %s\n%s\n' "$OUT" "$(cat "$TEST_TMP/lane-direct.err")" >&2
@@ -349,7 +351,7 @@ OUT="$(cd "$SBX" && env -u FLEET_ADDRESS PATH="$TEST_TMP/bin:$PATH" \
   LOCAL_LANE_EXPECT_FILE="$TEST_TMP/expect-token" \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL=http://127.0.0.1:9 \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN="$FIXTURE_TOKEN" \
-  "$REAL_SCRIPT" --no-verify-tip --context-window off --runner local --allow-parallel --pin-reason "test fixture" \
+  "$REAL_SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner local --allow-parallel --pin-reason "test fixture" \
   --model mini --worktree-parent "$LANE_WTS" \
   --branch feat/lane-clean --prompt-file "$PROMPT" 2>"$TEST_TMP/lane-clean.err")"; EXIT=$?
 [ "$EXIT" -eq 0 ] || printf 'clean diagnostic: %s\n%s\n' "$OUT" "$(cat "$TEST_TMP/lane-clean.err")" >&2
@@ -357,7 +359,8 @@ assert_eq "$EXIT" "0" "sanitized whoami lane dispatch exits 0"
 CLEAN_SHA="$(git -C "$SBX" rev-parse feat/lane-clean)"
 assert_contains "$(git -C "$SBX" show "${CLEAN_SHA}:local-lane-auth.txt")" "x-lane:autopilot--claude" "whoami member keeps only lane charset"
 # Back to the member-less whoami for the fallback cases below: the lane must
-# fall to autopilot, never to the whoami member or the seat env (review round 2, item 3).
+# fall to the account name, never to the whoami member or the seat env (review
+# round 2, item 3; fixed default removed by 01MAMFMJ6FAQAPX0EK9VZ8AKZS).
 cat > "$TEST_TMP/bin/fleet" <<'EOF'
 #!/bin/sh
 [ "$1" = whoami ] && { printf '%s\n' '{"courier":"fixture-courier"}'; exit 0; }
@@ -374,7 +377,8 @@ printf '%s\n' 'create ok.txt' '' 'Lane: gpu-lead' > "$TEST_TMP/prompt-no-header-
 printf '%s\n' '' 'Lane: gpu-lead' > "$TEST_TMP/prompt-blank-then-lane.txt"
 
 # 1. Brief header Lane line becomes x-lane. (Negative control: reverting the
-# apply_runner_local brief read makes this case red — x-lane falls back to autopilot.)
+# apply_runner_local brief read makes this case red — x-lane falls back to the
+# account name.)
 OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" \
   AUTOPILOT_TEST_CN_GATE_OFF=1 AUTOPILOT_ENDPOINT_PREPROBE=off \
   AUTOPILOT_DISPATCH_RUNS_DIR="$LANE_RUNS" \
@@ -382,7 +386,7 @@ OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" \
   AUTOPILOT_LOCAL_GATEWAY_HOSTS=127.0.0.1 \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL=http://127.0.0.1:9 \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN="$FIXTURE_TOKEN" \
-  "$REAL_SCRIPT" --no-verify-tip --context-window off --runner local --allow-parallel --pin-reason "test fixture" \
+  "$REAL_SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner local --allow-parallel --pin-reason "test fixture" \
   --model mini --worktree-parent "$LANE_WTS" \
   --branch feat/lane-brief --prompt-file "$TEST_TMP/prompt-lane.txt" 2>"$TEST_TMP/lane-brief.err")"; EXIT=$?
 [ "$EXIT" -eq 0 ] || printf 'brief-lane diagnostic: %s\n%s\n' "$OUT" "$(cat "$TEST_TMP/lane-brief.err")" >&2
@@ -400,16 +404,16 @@ OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" \
   AUTOPILOT_LANE=env-lane \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL=http://127.0.0.1:9 \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN="$FIXTURE_TOKEN" \
-  "$REAL_SCRIPT" --no-verify-tip --context-window off --runner local --allow-parallel --pin-reason "test fixture" \
+  "$REAL_SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner local --allow-parallel --pin-reason "test fixture" \
   --model mini --worktree-parent "$LANE_WTS" \
   --branch feat/lane-env-wins --prompt-file "$TEST_TMP/prompt-lane.txt" 2>"$TEST_TMP/lane-env-wins.err")"; EXIT=$?
 assert_eq "$EXIT" "0" "env lane over brief dispatch exits 0"
 ENVWIN_SHA="$(git -C "$SBX" rev-parse feat/lane-env-wins)"
 assert_contains "$(git -C "$SBX" show "${ENVWIN_SHA}:local-lane-auth.txt")" "x-lane:env-lane" "AUTOPILOT_LANE still wins over the brief block"
 
-# 3. No Lane line in the header block: seat/autopilot fallback stays.
+# 3. No Lane line in the header block: seat/account-name fallback stays.
 # FLEET_ADDRESS is cleared and the fleet stub answers whoami with a courier but
-# no member, so the fallback is autopilot (review round 2, item 3). The fixture
+# no member, so the fallback is the account name (review round 2, item 3). The fixture
 # has a blank line after the body, so the Lane line below it is outside the
 # header block and does not count.
 OUT="$(cd "$SBX" && env -u FLEET_ADDRESS PATH="$TEST_TMP/bin:$PATH" \
@@ -419,13 +423,13 @@ OUT="$(cd "$SBX" && env -u FLEET_ADDRESS PATH="$TEST_TMP/bin:$PATH" \
   AUTOPILOT_LOCAL_GATEWAY_HOSTS=127.0.0.1 \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL=http://127.0.0.1:9 \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN="$FIXTURE_TOKEN" \
-  "$REAL_SCRIPT" --no-verify-tip --context-window off --runner local --allow-parallel --pin-reason "test fixture" \
+  "$REAL_SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner local --allow-parallel --pin-reason "test fixture" \
   --model mini --worktree-parent "$LANE_WTS" \
   --branch feat/lane-no-header-lane --prompt-file "$TEST_TMP/prompt-no-header-lane.txt" 2>"$TEST_TMP/lane-no-header-lane.err")"; EXIT=$?
 assert_eq "$EXIT" "0" "no header Lane line dispatch exits 0"
 NOHL_SHA="$(git -C "$SBX" rev-parse feat/lane-no-header-lane)"
 NOHL_PROBE="$(git -C "$SBX" show "${NOHL_SHA}:local-lane-auth.txt")"
-assert_contains "$NOHL_PROBE" "x-lane:autopilot" "Lane line outside the header block falls back to autopilot"
+assert_contains "$NOHL_PROBE" "x-lane:$(id -un)" "Lane line outside the header block falls back to the account name"
 
 OUT="$(cd "$SBX" && env -u FLEET_ADDRESS PATH="$TEST_TMP/bin:$PATH" \
   AUTOPILOT_TEST_CN_GATE_OFF=1 AUTOPILOT_ENDPOINT_PREPROBE=off \
@@ -434,15 +438,15 @@ OUT="$(cd "$SBX" && env -u FLEET_ADDRESS PATH="$TEST_TMP/bin:$PATH" \
   AUTOPILOT_LOCAL_GATEWAY_HOSTS=127.0.0.1 \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL=http://127.0.0.1:9 \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN="$FIXTURE_TOKEN" \
-  "$REAL_SCRIPT" --no-verify-tip --context-window off --runner local --allow-parallel --pin-reason "test fixture" \
+  "$REAL_SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner local --allow-parallel --pin-reason "test fixture" \
   --model mini --worktree-parent "$LANE_WTS" \
   --branch feat/lane-blank-first --prompt-file "$TEST_TMP/prompt-blank-then-lane.txt" 2>"$TEST_TMP/lane-blank-first.err")"; EXIT=$?
 assert_eq "$EXIT" "0" "blank-first-line brief dispatch exits 0"
 BLANK_SHA="$(git -C "$SBX" rev-parse feat/lane-blank-first)"
-assert_contains "$(git -C "$SBX" show "${BLANK_SHA}:local-lane-auth.txt")" "x-lane:autopilot" "Lane line after a leading blank line is outside the header block"
+assert_contains "$(git -C "$SBX" show "${BLANK_SHA}:local-lane-auth.txt")" "x-lane:$(id -un)" "Lane line after a leading blank line is outside the header block"
 
 # 4. A set-but-empty `Lane:` header is refused (exit 2), not silently replaced
-# by seat/autopilot. Negative control: reverting the presence-vs-value split
+# by the seat or the account name. Negative control: reverting the presence-vs-value split
 # makes this red — the empty value reads as "no header" and the dispatch exits 0.
 printf 'Lane:\n' > "$TEST_TMP/prompt-empty-lane.txt"
 OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" \
@@ -452,7 +456,7 @@ OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" \
   AUTOPILOT_LOCAL_GATEWAY_HOSTS=127.0.0.1 \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL=http://127.0.0.1:9 \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN="$FIXTURE_TOKEN" \
-  "$REAL_SCRIPT" --no-verify-tip --context-window off --runner local --allow-parallel --pin-reason "test fixture" \
+  "$REAL_SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner local --allow-parallel --pin-reason "test fixture" \
   --model mini --worktree-parent "$LANE_WTS" \
   --branch feat/lane-empty-brief --prompt-file "$TEST_TMP/prompt-empty-lane.txt" 2>"$TEST_TMP/lane-empty-brief.err")"; EXIT=$?
 [ "$EXIT" -eq 2 ] || printf 'empty-brief diagnostic: %s\n%s\n' "$OUT" "$(cat "$TEST_TMP/lane-empty-brief.err")" >&2
@@ -470,7 +474,7 @@ OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" \
   AUTOPILOT_LOCAL_GATEWAY_HOSTS=127.0.0.1 \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL=http://127.0.0.1:9 \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN="$FIXTURE_TOKEN" \
-  "$REAL_SCRIPT" --no-verify-tip --context-window off --runner local --allow-parallel --pin-reason "test fixture" \
+  "$REAL_SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner local --allow-parallel --pin-reason "test fixture" \
   --model mini --worktree-parent "$LANE_WTS" \
   --branch feat/lane-cr-brief --prompt-file "$TEST_TMP/prompt-cr-lane.txt" 2>"$TEST_TMP/lane-cr-brief.err")"; EXIT=$?
 [ "$EXIT" -eq 2 ] || printf 'cr-brief diagnostic: %s\n%s\n' "$OUT" "$(cat "$TEST_TMP/lane-cr-brief.err")" >&2
@@ -490,7 +494,7 @@ OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" \
   AUTOPILOT_LOCAL_GATEWAY_HOSTS=127.0.0.1 \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL=http://127.0.0.1:9 \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN="$FIXTURE_TOKEN" \
-  "$REAL_SCRIPT" --no-verify-tip --context-window off --runner local --allow-parallel --pin-reason "test fixture" \
+  "$REAL_SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner local --allow-parallel --pin-reason "test fixture" \
   --model mini --worktree-parent "$LANE_WTS" \
   --branch feat/lane-crlf-blank --prompt-file "$TEST_TMP/prompt-crlf-blank-lane.txt" 2>"$TEST_TMP/lane-crlf-blank.err")"; EXIT=$?
 [ "$EXIT" -eq 0 ] || printf 'crlf-blank diagnostic: %s\n%s\n' "$OUT" "$(cat "$TEST_TMP/lane-crlf-blank.err")" >&2
@@ -510,7 +514,7 @@ OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" \
   AUTOPILOT_LOCAL_GATEWAY_HOSTS=127.0.0.1 \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL=http://127.0.0.1:9 \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN="$FIXTURE_TOKEN" \
-  "$REAL_SCRIPT" --no-verify-tip --context-window off --runner local --allow-parallel --pin-reason "test fixture" \
+  "$REAL_SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner local --allow-parallel --pin-reason "test fixture" \
   --model mini --worktree-parent "$LANE_WTS" \
   --branch feat/lane-unterminated-cr --prompt-file "$TEST_TMP/prompt-unterminated-cr-lane.txt" 2>"$TEST_TMP/lane-unterminated-cr.err")"; EXIT=$?
 [ "$EXIT" -eq 2 ] || printf 'unterminated-cr diagnostic: %s\n%s\n' "$OUT" "$(cat "$TEST_TMP/lane-unterminated-cr.err")" >&2
@@ -524,7 +528,7 @@ OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" \
   AUTOPILOT_GATEWAY_TOKEN_DIR="$TEST_TMP/no-gw-tokens" \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL=http://127.0.0.1:9 \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN="$FIXTURE_TOKEN" \
-  "$REAL_SCRIPT" --no-verify-tip --context-window off --runner local --allow-parallel --pin-reason "test fixture" \
+  "$REAL_SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner local --allow-parallel --pin-reason "test fixture" \
   --model mini --worktree-parent "$LANE_WTS" \
   --branch feat/lane-quota --prompt-file "$PROMPT" 2>"$TEST_TMP/lane-quota.err")"; EXIT=$?
 assert_eq "$EXIT" "1" "quota 429 keeps engine_unavailable exit 1"
@@ -540,7 +544,7 @@ OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" \
   AUTOPILOT_GATEWAY_TOKEN_DIR="$TEST_TMP/no-gw-tokens" \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL=http://127.0.0.1:9 \
   AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN="$FIXTURE_TOKEN" \
-  "$REAL_SCRIPT" --no-verify-tip --context-window off --runner local --allow-parallel --pin-reason "test fixture" \
+  "$REAL_SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner local --allow-parallel --pin-reason "test fixture" \
   --model mini --worktree-parent "$LANE_WTS" \
   --branch feat/lane-down --prompt-file "$PROMPT" 2>"$TEST_TMP/lane-down.err")"; EXIT=$?
 assert_eq "$EXIT" "1" "other 429 keeps exit 1"

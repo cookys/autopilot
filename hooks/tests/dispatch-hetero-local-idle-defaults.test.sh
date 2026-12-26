@@ -84,7 +84,7 @@ run_case() {
   local runs="$TEST_TMP/runs-$tag"
   mkdir -p "$runs"
   OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$runs" \
-    "$sdir/dispatch-hetero.sh" --no-verify-tip --pin-reason "test fixture" --grok-bin "$STUB_GROK" \
+    "$sdir/dispatch-hetero.sh" --no-verify-tip --no-verify-reason test-stub-scores-own-output --pin-reason "test fixture" --grok-bin "$STUB_GROK" \
     --branch "feat/lid-$tag" --prompt-file "$PROMPT" "$@" 2>&1 </dev/null)"; EXIT=$?
 }
 
@@ -174,7 +174,7 @@ _run_busy() {
   local runs="$TEST_TMP/runs-$tag"
   mkdir -p "$runs"
   OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$runs" LOCAL_BUSY_REDISPATCH=1 \
-    "$sdir/dispatch-hetero.sh" --no-verify-tip --pin-reason "test fixture" --grok-bin "$STUB_GROK" \
+    "$sdir/dispatch-hetero.sh" --no-verify-tip --no-verify-reason test-stub-scores-own-output --pin-reason "test fixture" --grok-bin "$STUB_GROK" \
     --branch "feat/lid-$tag" --prompt-file "$PROMPT" "$@" 2>&1 </dev/null)"; EXIT=$?
 }
 _run_busy busylocal "$REPO_ROOT/scripts" --runner local

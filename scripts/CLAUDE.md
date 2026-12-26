@@ -13,6 +13,7 @@ Loaded when a session reads or edits a file under `scripts/`. Root `CLAUDE.md` k
 - `offload-intake.js`: build-host dispatch and gate intake adapter; contract in script header.
 - `land-fields-check.js`: first-parent merges vs `[land]` lines; `--apply` backfills.
 - `lib/land-writeback.js`.
+- `fleet-rows.js`: the live panel's slim `fleet tasks --tree --json` reader; contract in script header.
 
 `scripts/` ships deterministic tooling. **Before hand-coding any mechanical step, check whether a script already covers it.** Grouped name list: [`docs/dev/scripts-index.md`](../docs/dev/scripts-index.md) (grep it for a name). Descriptions (purpose, when to call, contract pointer): [`docs/scripts-inventory.md`](../docs/scripts-inventory.md). Read an unfamiliar script's header comment before running it. 
 
@@ -50,6 +51,6 @@ Rule of thumb: **if it parses JSON or could run under agy, write it in Node; oth
 
 ## Hooks testing
 
-- **Hooks runtime smoke test**: `CLAUDE_PLUGIN_ROOT=$(pwd) node hooks/intent-capture.js < /dev/null` should write to `~/.autopilot/intent/` without throwing.
+- **Hooks runtime smoke test**: `CLAUDE_PLUGIN_ROOT=$(pwd) node hooks/audit-log.js < /dev/null` should exit 0 without throwing (it hosts the PostToolUse legs; with an empty payload there is nothing to run).
 - `node scripts/fleet-tools-regress.js` checks fleet upload, fetch, and watch registration/cancellation. It is intended for hangar's updater to call after a harness update.
 - `node scripts/m6-autoplan.js` (`plan` / `receipt`, config `scripts/lib/m6-autoplan-config.json`): foreman M6 auto-plan and receipt helper for S-grade local-implementer fixes; contract in script header and `references/hetero-dispatch.md`.

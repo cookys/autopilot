@@ -20,7 +20,7 @@ function setup(ctxTokens, cb, { busy = false, waiting = false, throwProbe = fals
   fs.writeFileSync(tr, JSON.stringify({ type: 'assistant', message: { role: 'assistant', usage: { input_tokens: 10, cache_read_input_tokens: ctxTokens - 10, cache_creation_input_tokens: 0, output_tokens: 5 } } }) + '\n');
   const log = path.join(dir, 'argv.log');
   const bin = path.join(dir, 'fleet');
-  fs.writeFileSync(bin, `#!/usr/bin/env node\nrequire('fs').appendFileSync(${JSON.stringify(log)}, JSON.stringify(process.argv.slice(2)) + '\\n');\n${waiting ? "if (process.argv[2] === 'tasks') console.log(JSON.stringify([{ task_id: 'T1', waiting_on: { kind: 'person', target: 'x' } }]));\n" : ''}`, { mode: 0o755 });
+  fs.writeFileSync(bin, `#!/usr/bin/env node\nrequire('fs').appendFileSync(${JSON.stringify(log)}, JSON.stringify(process.argv.slice(2)) + '\\n');\nif (process.argv[3] === 'clear') console.log('seat_clear seat=x result=ok');\n${waiting ? "if (process.argv[2] === 'tasks') console.log(JSON.stringify([{ task_id: 'T1', waiting_on: { kind: 'person', target: 'x' } }]));\n" : ''}`, { mode: 0o755 });
   const bg = path.join(dir, 'bg.json');
   if (busy) fs.writeFileSync(bg, JSON.stringify({ ids: ['bg1'] }));
   const env = { ...process.env, HOME: dir, CLAUDE_CONFIG_DIR: dir, AUTOPILOT_CONTEXT_BUDGET_DIR: stDir, FLEET_BIN: bin, FLEET_ADDRESS: address, CLAUDE_CODE_SESSION_ID: 'sid1' };
@@ -183,7 +183,7 @@ test('N3b: a same-named autoRestart key changed by another writer during the req
   try {
     const f = path.join(t.dir, 'state', 'sid1.json');
     fs.writeFileSync(f, JSON.stringify({ lastContext: 1, autoRestart: { tier: 'boundary', action: 'clear', outcome: 'requested', rc: 0, stderr: '' } }));
-    fs.writeFileSync(path.join(t.dir, 'fleet'), `#!/usr/bin/env node\nconst fs=require('fs');if (process.argv[2] === 'seat') { const s=JSON.parse(fs.readFileSync(${JSON.stringify(f)},'utf8')); s.autoRestart.tier='other-writer'; fs.writeFileSync(${JSON.stringify(f)}, JSON.stringify(s)); }\n`, { mode: 0o755 });
+    fs.writeFileSync(path.join(t.dir, 'fleet'), `#!/usr/bin/env node\nconst fs=require('fs');if (process.argv[2] === 'seat') { const s=JSON.parse(fs.readFileSync(${JSON.stringify(f)},'utf8')); s.autoRestart.tier='other-writer'; fs.writeFileSync(${JSON.stringify(f)}, JSON.stringify(s)); if (process.argv[3] === 'clear') console.log('seat_clear seat=x result=ok'); }\n`, { mode: 0o755 });
     t.done(); t.stop();
     assert.equal(t.state().autoRestart.tier, 'other-writer');
     assert.equal(t.state().autoRestart.outcome, 'requested');

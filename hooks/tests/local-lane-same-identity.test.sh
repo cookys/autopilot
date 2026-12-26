@@ -206,7 +206,7 @@ chmod +x "$TEST_TMP/bin/claude"
 reset_author_facts
 (cd "$SBX" && env -u FLEET_ADDRESS PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_LANE=autopilot \
   AUTOPILOT_TEST_CN_GATE_OFF=1 AUTOPILOT_ENDPOINT_PREPROBE=off \
-  timeout 120 "$REAL_SCRIPT" --no-verify-tip --context-window off --runner local --allow-parallel \
+  timeout 120 "$REAL_SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner local --allow-parallel \
   --pin-reason "test fixture" --model qwen4-a3b --worktree-parent "$LANE_WTS" \
   --branch feat/same-lane --prompt-file "$PROMPT" > "$TEST_TMP/het.out" 2> "$TEST_TMP/het.err")
 HET_RC=$?

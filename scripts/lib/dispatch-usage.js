@@ -54,7 +54,10 @@ const ROLES = ['reviewer', 'implementer', 'consult', 'exam', 'author', 'plan-rev
 const USAGE_SOURCES = ['provider_response', 'transcript', 'none'];
 const SEAT_SOURCES = ['env', 'session', 'upstream_assignee'];
 const USAGE_KEYS = ['input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens', 'reasoning_tokens'];
-const USAGE_ALIASES = { cache_read_tokens: 'cache_read_input_tokens', cache_write_tokens: 'cache_creation_input_tokens' };
+// thinking_tokens is agy's name for the reasoning share. It is recorded as its own column and never
+// added into a total: agy's output_tokens already contains the thinking (measured), so any sum that
+// adds both would count it twice.
+const USAGE_ALIASES = { cache_read_tokens: 'cache_read_input_tokens', cache_write_tokens: 'cache_creation_input_tokens', thinking_tokens: 'reasoning_tokens' };
 // Runners that run the claude CLI: their child session id is the dedupe key against the Claude transcript.
 const CLAUDE_FAMILY = ['claude', 'claude-native', 'cc-shim', 'claude-code'];
 const ACCOUNT_RE = /^[A-Za-z0-9_.-]+(:[A-Za-z0-9_.@-]+)?$/;
@@ -95,9 +98,16 @@ function normalizeUsage(u) {
   const out = {};
   for (const k of USAGE_KEYS) out[k] = null;
   if (u && typeof u === 'object' && !Array.isArray(u)) {
-    for (const k of Object.keys(u)) {
-      const target = USAGE_KEYS.includes(k) ? k : USAGE_ALIASES[k];
-      if (target && isInt(u[k])) out[target] = u[k];
+    const keys = Object.keys(u);
+    // Canonical keys first, aliases second: an alias (thinking_tokens -> reasoning_tokens) only fills a
+    // field the canonical key left empty. A reasoning_tokens value already present in the same usage
+    // is never overwritten by the alias, whatever the key order.
+    for (const k of keys) {
+      if (USAGE_KEYS.includes(k) && isInt(u[k])) out[k] = u[k];
+    }
+    for (const k of keys) {
+      const target = USAGE_ALIASES[k];
+      if (target && out[target] === null && isInt(u[k])) out[target] = u[k];
     }
   }
   return out;
@@ -602,10 +612,56 @@ function runAppend(args, env, nowSecs, isStart) {
   return appendRow(normalizeRow(rowFromResult(result, ctx)), { env });
 }
 
+// ---- reading --------------------------------------------------------------------------------------------
+// listRows(taskId, env) — every ledger row attributed to the fleet task (fleet_task, or
+// upstream.task_id on rows written before the field existed), in file order (months ascending,
+// lines in write order; the reader applies last-row-wins). The read-only counterpart of the
+// removed dispatch start note: a run is located here instead (dispatch-hetero,
+// 01MADH1YJND6JC30JQXR4DP99G). Never throws: a missing or unreadable state dir, a torn or
+// foreign line — each is skipped silently.
+function listRows(taskId, env) {
+  const id = str(taskId);
+  if (!id) return [];
+  const dir = ledgerDir(env || process.env);
+  let names = [];
+  try {
+    names = fs.readdirSync(dir).filter((f) => /^dispatch-usage-\d{6}\.jsonl$/.test(f)).sort();
+  } catch (_) {
+    return [];
+  }
+  const rows = [];
+  for (const name of names) {
+    let text = '';
+    try {
+      text = fs.readFileSync(path.join(dir, name), 'utf8');
+    } catch (_) {
+      continue;
+    }
+    for (const line of text.split('\n')) {
+      if (!line.trim()) continue;
+      try {
+        const row = JSON.parse(line);
+        if (row && typeof row === 'object' && (row.fleet_task === id || (row.upstream && row.upstream.task_id === id))) {
+          rows.push(row);
+        }
+      } catch (_) { /* torn or foreign line: skip */ }
+    }
+  }
+  return rows;
+}
+
 function main(argv, env) {
   try {
     const cmd = argv[0];
-    if (cmd !== 'append' && cmd !== 'start') { warn('usage: dispatch-usage.js append --from-result <file|-> --role <role> [flags] | start --role <role> --run-id <id> --runner <r> [flags]'); return 0; }
+    if (cmd === 'list') {
+      const args = parseArgs(argv.slice(1));
+      if (!str(args.task)) { warn('usage: dispatch-usage.js list --task <fleet task id>'); return 0; }
+      for (const row of listRows(args.task, env || process.env)) {
+        try { process.stdout.write(`${JSON.stringify(row)}\n`); } catch (_) { break; }
+      }
+      return 0;
+    }
+    if (cmd !== 'append' && cmd !== 'start') { warn('usage: dispatch-usage.js list --task <fleet task id> | append --from-result <file|-> --role <role> [flags] | start --role <role> --run-id <id> --runner <r> [flags]'); return 0; }
     const r = runAppend(parseArgs(argv.slice(1)), env || process.env, Math.floor(Date.now() / 1000), cmd === 'start');
     if (!r.ok) warn(r.error);
   } catch (e) {
@@ -616,7 +672,7 @@ function main(argv, env) {
 
 module.exports = {
   SCHEMA, ROLES, USAGE_KEYS, CLAUDE_FAMILY, SEAT_SOURCES,
-  accountFor, normalizeUsage, normalizeRow, validateRow, rowFromResult, ledgerFileName, appendRow, courierFromFleet, main,
+  accountFor, normalizeUsage, normalizeRow, validateRow, rowFromResult, ledgerFileName, appendRow, courierFromFleet, listRows, main,
   taskFromText, taskFromBrief, laneFromText, laneFromBrief, laneFromAddress, resolveLane, seatFromEnv, agentEntry, seatOfTaskAssignee, publishDue, publishThrottleFile,
 };
 

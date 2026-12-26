@@ -49,8 +49,13 @@ resolve_local_lane() {
   # One lane check, before the token-file lookup and the x-lane header.
   # Order: AUTOPILOT_LANE, then a `Lane: <slug>` line in the brief's header block
   # (the lines before the first blank one of --prompt-file), then the seat, then
-  # "autopilot". A set-but-empty value is refused, as are ".", "..", "/", and any
-  # character outside [A-Za-z0-9._-] (CR/LF included).
+  # the ACCOUNT name (id -un). A set-but-empty value is refused, as are ".", "..",
+  # "/", and any character outside [A-Za-z0-9._-] (CR/LF included).
+  # The account fallback exists because a fixed lane name booked every seatless
+  # account's gateway usage under one identity (Fleet-Task 01MAMFMJ6FAQAPX0EK9VZ8AKZS).
+  # The account name must pass the same validation as every other source; when it
+  # cannot, the dispatch is refused with one line instead of sent under a lane that
+  # is not ours.
   # The message does not repeat the lane or any file bytes.
   if [ -n "${AUTOPILOT_LANE+x}" ]; then
     LOCAL_LANE="$AUTOPILOT_LANE"
@@ -59,7 +64,8 @@ resolve_local_lane() {
     _brief_pf="${PROMPT_FILE:-}"
     # Header presence is tracked separately from the value: a `Lane:` line that
     # is set-but-empty must be refused (exit 2), not read as "no header" and
-    # silently fall back to seat/autopilot. Only spaces and tabs are trimmed
+    # silently fall back to the seat or the account name. Only spaces and tabs
+    # are trimmed
     # around the value, never [[:space:]]: a CR next to the slug survives
     # trimming and the validation below refuses it (documented CR/LF rule).
     _brief_lane_present=0
@@ -114,14 +120,25 @@ resolve_local_lane() {
       done < "$_brief_pf"
     fi
     if [ "$_brief_lane_present" -eq 1 ]; then
-      # Set-but-empty is refused, not silently replaced by seat/autopilot:
+      # Set-but-empty is refused, not silently replaced by the seat or the
+      # account-name fallback:
       # skip the fallback so the validation below fires on the empty value.
       LOCAL_LANE="$_brief_lane"
     else
       if [ -z "$LOCAL_LANE" ]; then
         LOCAL_LANE="$(_local_lane_from_seat)"
       fi
-      [ -n "$LOCAL_LANE" ] || LOCAL_LANE="autopilot"
+      if [ -z "$LOCAL_LANE" ]; then
+        # Seatless fallback: the ACCOUNT name (id -un), never a fixed string — a
+        # fixed "autopilot" charged other accounts' usage to that seat. The account
+        # name is validated like every other source below; an unnameable account is
+        # refused here (one line, no dispatch), not silently renamed.
+        LOCAL_LANE="$(id -un 2>/dev/null || true)"
+        if [ -z "$LOCAL_LANE" ] || [[ ! "$LOCAL_LANE" =~ ^[A-Za-z0-9._-]+$ ]] \
+           || [ "$LOCAL_LANE" = "." ] || [ "$LOCAL_LANE" = ".." ]; then
+          die_precondition "--runner local found no AUTOPILOT_LANE, no brief Lane line, and no seat, and this account name (id -un) is not a valid lane name; refusing to send x-lane under a borrowed lane"
+        fi
+      fi
     fi
     unset _brief_pf _brief_lane _brief_lane_present _brief_line _brief_read_lf _brief_line_norm
   fi

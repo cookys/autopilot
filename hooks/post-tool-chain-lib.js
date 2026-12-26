@@ -2,7 +2,7 @@
 /**
  * post-tool-chain-lib — run several PostToolUse observers in ONE node process (BL-0241, guard-port Phase 1).
  *
- * Registered in hooks/hooks.json (Phase 2) with argv intent-capture audit-log log-error; reload-watch and failure-escalation stay separate registrations. Plan:
+ * Registered in hooks/hooks.json (Phase 2) with argv audit-log; reload-watch and failure-escalation stay separate registrations. Plan:
  * project/plans/2026-10-23-guard-port.md, Design A.
  *
  * Contract (plan § 2.5 and Design A chain contract):
@@ -39,7 +39,12 @@ const { INCOMPLETE_DENIES, INCOMPLETE_COVERS, REPORTER, denyText } = require('./
 
 // Design A members, in hooks/hooks.json registration order (the five `.*` PostToolUse observers that
 // precede opt-in-multiplexer.js). The chain's registered timeout must be the largest of theirs.
-const MEMBERS = ['intent-capture', 'reload-watch', 'audit-log', 'log-error', 'failure-escalation'];
+const MEMBERS = ['reload-watch', 'audit-log', 'failure-escalation'];
+
+// Removed hooks whose stems still arrive in the argv of a seat that has not reloaded (log-error and
+// intent-capture, 2026-12-25). post-tool-chain.js accepts them as known (no "unknown member" line)
+// and drops them silently; each member file itself is a tombstone that exits 0 without output.
+const TOMBSTONED_MEMBERS = ['log-error', 'intent-capture'];
 
 // Thrown by the swapped process.exit so a member that still calls process.exit directly ends only itself.
 class MemberCapCut extends Error {}
@@ -309,7 +314,7 @@ function readStdin() {
 // touch. They stay last, so a slow send holds no other member back. lease-progress-emit's PostToolUseFailure and
 // SubagentStart registrations are unchanged.
 const PARALLEL_MEMBERS = [
-  'intent-capture', 'audit-log', 'log-error',
+  'audit-log',
   'failure-escalation', 'opt-in-multiplexer', 'secret-output-redact',
   'suggest-compact', 'pm-output-cap', 'context-budget', 'lease-progress-emit'
 ];
@@ -321,9 +326,7 @@ const FOLDED_MEMBERS = ['context-budget', 'lease-progress-emit'];
 const unfolded = (env) => env.AUTOPILOT_HOOK_FOLD === '0' || env.AUTOPILOT_HOOK_CHAIN === '0';
 
 const PARALLEL_SPEC = {
-  'intent-capture': { matcher: '.*', timeoutMs: 60000, args: [] },
   'audit-log': { matcher: '.*', timeoutMs: 60000, args: [] },
-  'log-error': { matcher: '.*', timeoutMs: 60000, args: [] },
   'failure-escalation': { matcher: '.*', timeoutMs: 60000, args: [] },
   'opt-in-multiplexer': { matcher: '.*', timeoutMs: 590000, args: ['PostToolUse'] },
   'secret-output-redact': { matcher: 'Bash', timeoutMs: 5000, args: [] },
@@ -345,13 +348,15 @@ const PRE_SPEC = {
   'depth0-delegate-gate': bashPre('Bash', 5000),
   'claude-home-read-guard': bashPre('Read|Grep|Glob|Bash|Edit|Write|MultiEdit|NotebookEdit', 5000),
   'seat-test-direct-log': bashPre('Bash', 5000),
-  'session-poll-warn': bashPre('CronCreate|ScheduleWakeup|Bash', 5000)
+  'session-poll-warn': bashPre('CronCreate|ScheduleWakeup|Bash', 5000),
+  'fleet-task-now': bashPre('Bash', 5000)
 };
 // literal list: scripts/check-hook-inventory.js reads it as text; post-tool-chain-pre.test.js pins it to PRE_SPEC's keys
 const PRE_MEMBERS = [
   'opt-in-multiplexer', 'lease-progress-emit',
   'bash-workdir-prefix', 'cn-cli-outbound-guard', 'depth0-delegate-gate',
-  'claude-home-read-guard', 'seat-test-direct-log', 'session-poll-warn'
+  'claude-home-read-guard', 'seat-test-direct-log', 'session-poll-warn',
+  'fleet-task-now'
 ];
 // hookcpu5: Bash-command prefilter. A PRE member that is registered for Bash but only acts on a command carrying certain
 // words is not loaded or run at all when the command lacks them (module load + lex was the CPU). Each predicate is a
@@ -361,6 +366,7 @@ const PRE_MEMBERS = [
 const PRE_BASH_NEEDS = {
   'seat-test-direct-log': (c) => c.includes('bats') || c.includes('cargo') || c.includes('npm') || c.includes('yarn'),
   'session-poll-warn': (c) => c.includes('sleep') && (c.includes('while') || c.includes('until')),
+  'fleet-task-now': (c) => c.includes('fleet') && c.includes('task') && c.includes('show'),
 };
 function preBashSkip(stem, toolName, command) {
   if (toolName !== 'Bash' || typeof command !== 'string' || process.env.AUTOPILOT_PRE_PREFILTER === '0') return false;
@@ -433,7 +439,7 @@ function patchSyncChildProcess(capState) {
     cp.execSync = saved.execSync;
   };
 }
-const CHAIN_MEMBERS = ['intent-capture', 'audit-log', 'log-error'];
+const CHAIN_MEMBERS = ['audit-log'];
 
 function isPlainObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -821,7 +827,7 @@ async function runParallel({ stdin, members, event = 'PostToolUse', note = () =>
 
   for (const stem of selected) {
     if (stem === 'opt-in-multiplexer' &&
-        !require(path.join(dir, 'opt-in-multiplexer.js')).hasEnabled(event, toolName)) {
+        !require(path.join(dir, 'opt-in-multiplexer.js')).hasEnabled(event, toolName, parsedInput)) {
       continue;
     }
     if (optInSet.has(stem) && !optIn.isEnabled(stem, { config: userConfig })) {
@@ -896,6 +902,6 @@ async function runParallel({ stdin, members, event = 'PostToolUse', note = () =>
 }
 
 module.exports = {
-  MEMBERS, runChain, readStdin, capture, MemberExit, exitStatus,
+  MEMBERS, TOMBSTONED_MEMBERS, runChain, readStdin, capture, MemberExit, exitStatus,
   writeAll, openProgress, FOLDED_MEMBERS, PARALLEL_MEMBERS, PARALLEL_SPEC, PRE_MEMBERS, PRE_SPEC, PRE_BASH_NEEDS, preBashSkip, mergeResults, runParallel
 };

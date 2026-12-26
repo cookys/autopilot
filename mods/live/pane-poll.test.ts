@@ -138,7 +138,7 @@ const unnice = (a: string[]): string[] => {
 }
 const isConsoleRun = (a: string[]): boolean => a.join(' ').endsWith('fleet console --json') // plain, or behind `env FLEET_CONSOLE_INGEST_FROM=...`
 const isSeatsRun = (a: string[]): boolean => a.join(' ') === 'fleet seats --quota --json'
-const isTasksRun = (a: string[]): boolean => unnice(a)[0] === 'fleet' && unnice(a)[1] === 'tasks'
+const isTasksRun = (a: string[]): boolean => { const u = unnice(a); return u[0] === 'node' && u[1].endsWith('/scripts/fleet-rows.js') } // the Fleet tab's slimming script (fleet.ts fleetArgv)
 const isPmRun = (a: string[]): boolean => a.join(' ').endsWith('fleet pm status --json')
 
 async function runTicks($: any, w: World, page: string | null): Promise<{ console: number; seats: number; tasks: number; pm: number; drawErrors: string[] }> {

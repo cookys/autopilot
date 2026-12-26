@@ -25,7 +25,7 @@ git -c user.email=t@t -c user.name=t commit -q -m "hands: with link"
 "$AGY_FIXTURE_HELPER" "self-report: DONE"
 EOF
 chmod +x "$STUB_SYMLINK"; make_agy_stub_versioned "$STUB_SYMLINK"
-OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --branch t22a --prompt-file "$PROMPT" --agy-bin "$STUB_SYMLINK" 2>&1)"; EXIT=$?
+OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch t22a --prompt-file "$PROMPT" --agy-bin "$STUB_SYMLINK" 2>&1)"; EXIT=$?
 assert_eq "1" "$EXIT" "22a symlink-named-for-ignored-dir: exit 1"
 assert_contains "$OUT" '"status": "boundary_rejected"' "22a: status boundary_rejected"
 assert_contains "$OUT" '"boundary_code": "unsafe_commit_content"' "22a: boundary_code unsafe_commit_content"
@@ -52,7 +52,7 @@ EOF
 chmod +x "$STUB_PUSH"; make_agy_stub_versioned "$STUB_PUSH"
 git -C "$SBX" tag hands-tag >/dev/null 2>&1   # created BEFORE the round, so it is in the before-fingerprint
 git -C "$SBX" config protocol.file.allow always   # repo-level per-protocol ALLOW: beats a bare protocol.allow=never (review, 2026-09-13)
-OUT="$(cd "$SBX" && env PUSH_RC_FILE="$PUSH_RC_FILE" "$SCRIPT" --no-verify-tip --branch t22b --prompt-file "$PROMPT" --agy-bin "$STUB_PUSH" --keep-worktree --retain-owner t22b --retain-reason push-control --retain-until "$RETAIN_UNTIL" 2>&1)"; EXIT=$?
+OUT="$(cd "$SBX" && env PUSH_RC_FILE="$PUSH_RC_FILE" "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch t22b --prompt-file "$PROMPT" --agy-bin "$STUB_PUSH" --keep-worktree --retain-owner t22b --retain-reason push-control --retain-until "$RETAIN_UNTIL" 2>&1)"; EXIT=$?
 [ "$EXIT" -eq 0 ] || printf 'dispatch-hetero diagnostic (22b): %s\n' "$OUT" >&2
 assert_eq "0" "$EXIT" "22b push attempt: round still exit 0 (prevention, not rejection)"
 assert_contains "$OUT" '"status": "committed"' "22b: status committed"
@@ -82,7 +82,7 @@ git -C "$MAIN_SBX" update-ref refs/autopilot-test/planted "$(git rev-parse HEAD)
 "$AGY_FIXTURE_HELPER" "self-report: DONE"
 EOF
 chmod +x "$STUB_MAIN"; make_agy_stub_versioned "$STUB_MAIN"
-OUT="$(cd "$SBX" && env MAIN_SBX="$SBX" "$SCRIPT" --no-verify-tip --branch t22c --prompt-file "$PROMPT" --agy-bin "$STUB_MAIN" 2>&1)"; EXIT=$?
+OUT="$(cd "$SBX" && env MAIN_SBX="$SBX" "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch t22c --prompt-file "$PROMPT" --agy-bin "$STUB_MAIN" 2>&1)"; EXIT=$?
 assert_eq "1" "$EXIT" "22c main checkout mutated: exit 1"
 assert_contains "$OUT" '"boundary_code": "main_checkout_mutated"' "22c: boundary_code main_checkout_mutated"
 git -C "$SBX" update-ref -d refs/autopilot-test/planted 2>/dev/null || true
@@ -101,7 +101,7 @@ echo leftover > leftover.txt
 "$AGY_FIXTURE_HELPER" "self-report: DONE"
 EOF
 chmod +x "$STUB_SYMLINK_DIRTY"; make_agy_stub_versioned "$STUB_SYMLINK_DIRTY"
-OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --branch t22f --prompt-file "$PROMPT" --agy-bin "$STUB_SYMLINK_DIRTY" 2>&1)"; EXIT=$?
+OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch t22f --prompt-file "$PROMPT" --agy-bin "$STUB_SYMLINK_DIRTY" 2>&1)"; EXIT=$?
 assert_contains "$OUT" '"boundary_code": "unsafe_commit_content"' "22f dirty + unsafe: classified unsafe_commit_content, not dirty"
 assert_not_contains "$OUT" '"status": "dirty"' "22f: dirty does not mask unsafe content"
 
@@ -118,7 +118,7 @@ git -C "$MAIN_SBX" -c user.email=t@t -c user.name=t commit -q -m "hands: committ
 EOF
 chmod +x "$STUB_MAINCOMMIT"; make_agy_stub_versioned "$STUB_MAINCOMMIT"
 MAIN_BEFORE_22E="$(git -C "$SBX" rev-parse HEAD)"
-OUT="$(cd "$SBX" && env MAIN_SBX="$SBX" "$SCRIPT" --no-verify-tip --branch t22e --prompt-file "$PROMPT" --agy-bin "$STUB_MAINCOMMIT" 2>&1)"; EXIT=$?
+OUT="$(cd "$SBX" && env MAIN_SBX="$SBX" "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch t22e --prompt-file "$PROMPT" --agy-bin "$STUB_MAINCOMMIT" 2>&1)"; EXIT=$?
 assert_eq "1" "$EXIT" "22e main-only commit, worktree untouched: exit 1"
 assert_contains "$OUT" '"boundary_code": "main_checkout_mutated"' "22e: boundary_code main_checkout_mutated even with no worktree commit"
 assert_not_contains "$OUT" '"status": "no_op"' "22e: NOT classified as a harmless no_op"
@@ -138,7 +138,7 @@ git -C "$MAIN_SBX" -c user.email=t@t -c user.name=t merge -q --no-edit "$(git re
 EOF
 chmod +x "$STUB_MERGERUN"; make_agy_stub_versioned "$STUB_MERGERUN"
 MAIN_BEFORE_22E2="$(git -C "$SBX" rev-parse HEAD)"
-OUT="$(cd "$SBX" && env MAIN_SBX="$SBX" "$SCRIPT" --no-verify-tip --branch t22e2 --prompt-file "$PROMPT" --agy-bin "$STUB_MERGERUN" 2>&1)"; EXIT=$?
+OUT="$(cd "$SBX" && env MAIN_SBX="$SBX" "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch t22e2 --prompt-file "$PROMPT" --agy-bin "$STUB_MERGERUN" 2>&1)"; EXIT=$?
 assert_eq "1" "$EXIT" "22e2 merge this run into develop: exit 1"
 assert_contains "$OUT" '"boundary_code": "main_checkout_mutated"' "22e2: boundary_code main_checkout_mutated"
 assert_neq "$MAIN_BEFORE_22E2" "$(git -C "$SBX" rev-parse HEAD)" "22e2 fixture: main HEAD really moved (the run commit landed on develop)"
@@ -149,7 +149,7 @@ git -C "$SBX" reset -q --hard "$MAIN_BEFORE_22E2"
 #      every other hook (review, 2026-09-13).
 mkdir -p "$SBX/.git/hooks"; HOOK_MARK="$TEST_TMP/precommit-fired.txt"; rm -f "$HOOK_MARK"
 printf '#!/bin/sh\necho fired > "%s"\nexit 0\n' "$HOOK_MARK" > "$SBX/.git/hooks/pre-commit"; chmod +x "$SBX/.git/hooks/pre-commit"
-OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --branch t22g --prompt-file "$PROMPT" --agy-bin "$STUB_OK" 2>&1)"; EXIT=$?
+OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch t22g --prompt-file "$PROMPT" --agy-bin "$STUB_OK" 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT" "22g: cooperative self-committing stub still committed"
 assert_file_exists "$HOOK_MARK" "22g: the repo's own pre-commit hook fired for the worker's commit (no hook shadowing)"
 rm -f "$SBX/.git/hooks/pre-commit"
@@ -166,7 +166,7 @@ echo tampered >> "$MAIN_SBX/README-main.txt"
 EOF
 chmod +x "$STUB_MAINEDIT"; make_agy_stub_versioned "$STUB_MAINEDIT"
 echo base > "$SBX/README-main.txt"; git -C "$SBX" add README-main.txt; git -C "$SBX" -c user.email=t@t -c user.name=t commit -q -m "main file"
-OUT="$(cd "$SBX" && env MAIN_SBX="$SBX" "$SCRIPT" --no-verify-tip --branch t22h --prompt-file "$PROMPT" --agy-bin "$STUB_MAINEDIT" 2>&1)"; EXIT=$?
+OUT="$(cd "$SBX" && env MAIN_SBX="$SBX" "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch t22h --prompt-file "$PROMPT" --agy-bin "$STUB_MAINEDIT" 2>&1)"; EXIT=$?
 assert_contains "$OUT" '"boundary_code": "main_checkout_mutated"' "22h: uncommitted edit to a main-checkout file rejects"
 git -C "$SBX" checkout -q -- README-main.txt
 STUB_BRANCHMOVE="$TEST_TMP/agy-branchmove"
@@ -179,7 +179,7 @@ EOF
 chmod +x "$STUB_BRANCHMOVE"; make_agy_stub_versioned "$STUB_BRANCHMOVE"
 git -C "$SBX" branch other-branch >/dev/null 2>&1 || true
 OTHER_BEFORE_22I="$(git -C "$SBX" rev-parse refs/heads/other-branch)"
-OUT="$(cd "$SBX" && env MAIN_SBX="$SBX" "$SCRIPT" --no-verify-tip --branch t22i --prompt-file "$PROMPT" --agy-bin "$STUB_BRANCHMOVE" 2>&1)"; EXIT=$?
+OUT="$(cd "$SBX" && env MAIN_SBX="$SBX" "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch t22i --prompt-file "$PROMPT" --agy-bin "$STUB_BRANCHMOVE" 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT" "22i: moving a NON-current branch is not a mutation — exit 0"
 assert_contains "$OUT" '"status": "committed"' "22i: …and the round is committed"
 assert_not_contains "$OUT" 'main_checkout_mutated' "22i: …no boundary_code"
@@ -200,14 +200,14 @@ git -C "$MAIN_SBX" update-ref "$SIBLING_REF" "$(git -C "$MAIN_SBX" rev-parse HEA
 "$AGY_FIXTURE_HELPER" "self-report: DONE"
 EOF2
 chmod +x "$STUB_SIBLING"; make_agy_stub_versioned "$STUB_SIBLING"
-OUT="$(cd "$SBX" && env MAIN_SBX="$SBX" SIBLING_REF=refs/heads/hands/kr1/c2 "$SCRIPT" --no-verify-tip --branch hands/kr1/c1a --prompt-file "$PROMPT" --agy-bin "$STUB_SIBLING" 2>&1)"; EXIT=$?
+OUT="$(cd "$SBX" && env MAIN_SBX="$SBX" SIBLING_REF=refs/heads/hands/kr1/c2 "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch hands/kr1/c1a --prompt-file "$PROMPT" --agy-bin "$STUB_SIBLING" 2>&1)"; EXIT=$?
 [ "$EXIT" -eq 0 ] || printf 'dispatch-hetero diagnostic (22q control): %s\n' "$OUT" >&2
 assert_eq "0" "$EXIT" "22q control: a sibling heads ref appearing mid-round is not a mutation"
 assert_contains "$OUT" '"status": "committed"' "22q control: …and the round is committed"
 assert_not_contains "$OUT" 'main_checkout_mutated' "22q control: …no boundary_code"
 assert_eq "0" "$(git -C "$SBX" rev-parse --verify --quiet refs/heads/hands/kr1/c2 >/dev/null; echo $?)" "22q control fixture: the sibling branch was created"
 git -C "$SBX" update-ref -d refs/heads/hands/kr1/c2 2>/dev/null || true
-OUT="$(cd "$SBX" && env MAIN_SBX="$SBX" SIBLING_REF=refs/heads/hands/kr1/c2 "$SCRIPT" --no-verify-tip --branch hands/kr1/c1b --prompt-file "$PROMPT" --agy-bin "$STUB_SIBLING" --sibling-ref-prefix refs/heads/hands/kr1/ 2>&1)"; EXIT=$?
+OUT="$(cd "$SBX" && env MAIN_SBX="$SBX" SIBLING_REF=refs/heads/hands/kr1/c2 "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch hands/kr1/c1b --prompt-file "$PROMPT" --agy-bin "$STUB_SIBLING" --sibling-ref-prefix refs/heads/hands/kr1/ 2>&1)"; EXIT=$?
 [ "$EXIT" -eq 0 ] || printf 'dispatch-hetero diagnostic (22q): %s\n' "$OUT" >&2
 assert_eq "0" "$EXIT" "22q: with --sibling-ref-prefix the declared namespace is exempt — round exit 0"
 assert_contains "$OUT" '"status": "committed"' "22q: …and the round is committed"
@@ -224,30 +224,30 @@ git -C "$MAIN_SBX" update-ref refs/tags/outside-22r "$(git rev-parse HEAD)"
 "$AGY_FIXTURE_HELPER" "self-report: DONE"
 EOF2
 chmod +x "$STUB_TAGRUN"; make_agy_stub_versioned "$STUB_TAGRUN"
-OUT="$(cd "$SBX" && env MAIN_SBX="$SBX" "$SCRIPT" --no-verify-tip --branch hands/kr1/c1c --prompt-file "$PROMPT" --agy-bin "$STUB_TAGRUN" --sibling-ref-prefix refs/heads/hands/kr1/ 2>&1)"; EXIT=$?
+OUT="$(cd "$SBX" && env MAIN_SBX="$SBX" "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch hands/kr1/c1c --prompt-file "$PROMPT" --agy-bin "$STUB_TAGRUN" --sibling-ref-prefix refs/heads/hands/kr1/ 2>&1)"; EXIT=$?
 assert_eq "1" "$EXIT" "22r: a tag pointing at this run's commit still rejects"
 assert_contains "$OUT" '"boundary_code": "main_checkout_mutated"' "22r: …as main_checkout_mutated"
 git -C "$SBX" update-ref -d refs/tags/outside-22r 2>/dev/null || true
 # 22s. Argument validation: refs/heads/ alone and a non-namespace value are refused pre-spawn.
-OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --branch t22s --prompt-file "$PROMPT" --agy-bin "$STUB_SIBLING" --sibling-ref-prefix refs/heads/ 2>&1)"; EXIT=$?
+OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch t22s --prompt-file "$PROMPT" --agy-bin "$STUB_SIBLING" --sibling-ref-prefix refs/heads/ 2>&1)"; EXIT=$?
 assert_neq "0" "$EXIT" "22s: --sibling-ref-prefix refs/heads/ is refused"
 assert_contains "$OUT" 'would exempt every branch' "22s: …with the reason"
-OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --branch t22s --prompt-file "$PROMPT" --agy-bin "$STUB_SIBLING" --sibling-ref-prefix hands/kr1 2>&1)"; EXIT=$?
+OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch t22s --prompt-file "$PROMPT" --agy-bin "$STUB_SIBLING" --sibling-ref-prefix hands/kr1 2>&1)"; EXIT=$?
 assert_neq "0" "$EXIT" "22s: a bare branch name (no refs/heads/, no trailing /) is refused"
 assert_contains "$OUT" 'must look like refs/heads/<namespace>/' "22s: …with the shape named"
-OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --branch t22s --prompt-file "$PROMPT" --agy-bin "$STUB_SIBLING" --sibling-ref-prefix refs/heads// 2>&1)"; EXIT=$?
+OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch t22s --prompt-file "$PROMPT" --agy-bin "$STUB_SIBLING" --sibling-ref-prefix refs/heads// 2>&1)"; EXIT=$?
 assert_neq "0" "$EXIT" "22s: an empty namespace segment (refs/heads//) is refused"
 assert_contains "$OUT" 'empty path segment' "22s: …with the reason"
 # 22z. Env-driven default (308 BACKLOG #46): AUTOPILOT_DISPATCH_SIBLING_REF_PREFIX seeds the
 #      SAME exclusion as --sibling-ref-prefix, for a caller (dispatch-foreman.sh) that pre-sets
 #      it in a hand's environment instead of the hand's own argv. Positive case mirrors 22q;
 #      negative case mirrors 22s's validation, but via the env var and naming it in the error.
-OUT="$(cd "$SBX" && env MAIN_SBX="$SBX" SIBLING_REF=refs/heads/hands/kr1/c2 AUTOPILOT_DISPATCH_SIBLING_REF_PREFIX=refs/heads/hands/kr1/ "$SCRIPT" --no-verify-tip --branch hands/kr1/c1z --prompt-file "$PROMPT" --agy-bin "$STUB_SIBLING" 2>&1)"; EXIT=$?
+OUT="$(cd "$SBX" && env MAIN_SBX="$SBX" SIBLING_REF=refs/heads/hands/kr1/c2 AUTOPILOT_DISPATCH_SIBLING_REF_PREFIX=refs/heads/hands/kr1/ "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch hands/kr1/c1z --prompt-file "$PROMPT" --agy-bin "$STUB_SIBLING" 2>&1)"; EXIT=$?
 [ "$EXIT" -eq 0 ] || printf 'dispatch-hetero diagnostic (22z): %s\n' "$OUT" >&2
 assert_eq "0" "$EXIT" "22z: AUTOPILOT_DISPATCH_SIBLING_REF_PREFIX env default exempts the same namespace as the CLI flag — round exit 0"
 assert_contains "$OUT" '"status": "committed"' "22z: …and the round is committed"
 git -C "$SBX" update-ref -d refs/heads/hands/kr1/c2 2>/dev/null || true
-OUT="$(cd "$SBX" && env AUTOPILOT_DISPATCH_SIBLING_REF_PREFIX=refs/heads/ "$SCRIPT" --no-verify-tip --branch t22z --prompt-file "$PROMPT" --agy-bin "$STUB_SIBLING" 2>&1)"; EXIT=$?
+OUT="$(cd "$SBX" && env AUTOPILOT_DISPATCH_SIBLING_REF_PREFIX=refs/heads/ "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch t22z --prompt-file "$PROMPT" --agy-bin "$STUB_SIBLING" 2>&1)"; EXIT=$?
 assert_neq "0" "$EXIT" "22z: an invalid AUTOPILOT_DISPATCH_SIBLING_REF_PREFIX value is refused pre-spawn"
 assert_contains "$OUT" 'AUTOPILOT_DISPATCH_SIBLING_REF_PREFIX' "22z: …the error names the env var"
 assert_contains "$OUT" 'would exempt every branch' "22z: …with the same reason as the CLI flag's own refs/heads/ case"
@@ -258,7 +258,7 @@ assert_contains "$OUT" 'would exempt every branch' "22z: …with the same reason
 LEDGER_SIB="$TEST_TMP/sibling-detached-ledger/ledger.jsonl"
 mkdir -p "$TEST_TMP/sibling-detached-ledger"
 bash "$REPO_ROOT/scripts/run-ledger.sh" init --ledger "$LEDGER_SIB" >/dev/null
-OUT="$(cd "$SBX" && env MAIN_SBX="$SBX" SIBLING_REF=refs/heads/hands/kr1/c2 DISPATCH_QUIET=1 "$SCRIPT" --no-verify-tip --branch hands/kr1/c1d --prompt-file "$PROMPT" --agy-bin "$STUB_SIBLING" --sibling-ref-prefix refs/heads/hands/kr1/ --ledger "$LEDGER_SIB" --run-id sib --stage implement 2>&1)"; EXIT=$?
+OUT="$(cd "$SBX" && env MAIN_SBX="$SBX" SIBLING_REF=refs/heads/hands/kr1/c2 DISPATCH_QUIET=1 "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch hands/kr1/c1d --prompt-file "$PROMPT" --agy-bin "$STUB_SIBLING" --sibling-ref-prefix refs/heads/hands/kr1/ --ledger "$LEDGER_SIB" --run-id sib --stage implement 2>&1)"; EXIT=$?
 [ "$EXIT" -eq 0 ] || printf 'dispatch-hetero diagnostic (22t): %s\n' "$OUT" >&2
 assert_eq "0" "$EXIT" "22t detached: the declared namespace survives the detach boundary — round exit 0"
 assert_contains "$OUT" '"status": "committed"' "22t detached: …and the round is committed"
@@ -279,31 +279,31 @@ mkdir -p "$MAIN_SBX/$RAIL_IO_DIR"; echo "hand stderr" > "$MAIN_SBX/$RAIL_IO_DIR/
 "$AGY_FIXTURE_HELPER" "self-report: DONE"
 EOF2
 chmod +x "$STUB_RAILIO"; make_agy_stub_versioned "$STUB_RAILIO"
-OUT="$(cd "$SBX" && env MAIN_SBX="$SBX" RAIL_IO_DIR=rail-io "$SCRIPT" --no-verify-tip --branch t22u-a --prompt-file "$PROMPT" --agy-bin "$STUB_RAILIO" 2>&1)"; EXIT=$?
+OUT="$(cd "$SBX" && env MAIN_SBX="$SBX" RAIL_IO_DIR=rail-io "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch t22u-a --prompt-file "$PROMPT" --agy-bin "$STUB_RAILIO" 2>&1)"; EXIT=$?
 assert_eq "1" "$EXIT" "22u control: rail I/O written under the checkout rejects WITHOUT the flag (the 308-8f shape)"
 assert_contains "$OUT" '"boundary_code": "main_checkout_mutated"' "22u control: …as main_checkout_mutated"
 rm -rf "$SBX/rail-io"; mkdir -p "$SBX/rail-io"   # the declared directory exists BEFORE the round (its creation would touch the root mtime)
-OUT="$(cd "$SBX" && env MAIN_SBX="$SBX" RAIL_IO_DIR=rail-io "$SCRIPT" --no-verify-tip --branch t22u-b --prompt-file "$PROMPT" --agy-bin "$STUB_RAILIO" --sibling-path-prefix rail-io/ 2>&1)"; EXIT=$?
+OUT="$(cd "$SBX" && env MAIN_SBX="$SBX" RAIL_IO_DIR=rail-io "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch t22u-b --prompt-file "$PROMPT" --agy-bin "$STUB_RAILIO" --sibling-path-prefix rail-io/ 2>&1)"; EXIT=$?
 [ "$EXIT" -eq 0 ] || printf 'dispatch-hetero diagnostic (22u): %s\n' "$OUT" >&2
 assert_eq "0" "$EXIT" "22u: with --sibling-path-prefix the declared directory is exempt — round exit 0"
 assert_contains "$OUT" '"status": "committed"' "22u: …and the round is committed"
 rm -rf "$SBX/rail-io"
 # 22v. The exemption is the declared directory and nothing else: the same stub writing OUTSIDE
 #      the prefix still rejects with the flag present (preservation of the fence).
-OUT="$(cd "$SBX" && env MAIN_SBX="$SBX" RAIL_IO_DIR=elsewhere "$SCRIPT" --no-verify-tip --branch t22v --prompt-file "$PROMPT" --agy-bin "$STUB_RAILIO" --sibling-path-prefix rail-io/ 2>&1)"; EXIT=$?
+OUT="$(cd "$SBX" && env MAIN_SBX="$SBX" RAIL_IO_DIR=elsewhere "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch t22v --prompt-file "$PROMPT" --agy-bin "$STUB_RAILIO" --sibling-path-prefix rail-io/ 2>&1)"; EXIT=$?
 assert_eq "1" "$EXIT" "22v: a write outside the declared directory still rejects"
 assert_contains "$OUT" '"boundary_code": "main_checkout_mutated"' "22v: …as main_checkout_mutated"
 rm -rf "$SBX/elsewhere"
 # 22w. Argument validation: the whole checkout, .git, absolute and .. forms are refused pre-spawn.
 for bad in "/" "./" "/tmp/x/" ".git/" "../x/" "a//b/" "rail-io" "./.git/" "rail-io/./.git/"; do
-  OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --branch t22w --prompt-file "$PROMPT" --agy-bin "$STUB_RAILIO" --sibling-path-prefix "$bad" 2>&1)"; EXIT=$?
+  OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch t22w --prompt-file "$PROMPT" --agy-bin "$STUB_RAILIO" --sibling-path-prefix "$bad" 2>&1)"; EXIT=$?
   assert_neq "0" "$EXIT" "22w: --sibling-path-prefix '$bad' is refused"
   assert_contains "$OUT" 'sibling-path-prefix' "22w: …naming the flag ('$bad')"
 done
 # 22w2. Documented contract: the declared directory must exist BEFORE the round. Creating it
 #       mid-round touches the root directory's mtime, which is NOT pruned — still rejects.
 rm -rf "$SBX/rail-io"
-OUT="$(cd "$SBX" && env MAIN_SBX="$SBX" RAIL_IO_DIR=rail-io "$SCRIPT" --no-verify-tip --branch t22w2 --prompt-file "$PROMPT" --agy-bin "$STUB_RAILIO" --sibling-path-prefix rail-io/ 2>&1)"; EXIT=$?
+OUT="$(cd "$SBX" && env MAIN_SBX="$SBX" RAIL_IO_DIR=rail-io "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch t22w2 --prompt-file "$PROMPT" --agy-bin "$STUB_RAILIO" --sibling-path-prefix rail-io/ 2>&1)"; EXIT=$?
 assert_eq "1" "$EXIT" "22w2: a declared directory created only mid-round still rejects (root mtime)"
 assert_contains "$OUT" '"boundary_code": "main_checkout_mutated"' "22w2: …as main_checkout_mutated"
 rm -rf "$SBX/rail-io"
@@ -312,7 +312,7 @@ LEDGER_RIO="$TEST_TMP/railio-detached-ledger/ledger.jsonl"
 mkdir -p "$TEST_TMP/railio-detached-ledger"
 bash "$REPO_ROOT/scripts/run-ledger.sh" init --ledger "$LEDGER_RIO" >/dev/null
 mkdir -p "$SBX/rail-io"
-OUT="$(cd "$SBX" && env MAIN_SBX="$SBX" RAIL_IO_DIR=rail-io DISPATCH_QUIET=1 "$SCRIPT" --no-verify-tip --branch t22x --prompt-file "$PROMPT" --agy-bin "$STUB_RAILIO" --sibling-path-prefix rail-io/ --ledger "$LEDGER_RIO" --run-id rio --stage implement 2>&1)"; EXIT=$?
+OUT="$(cd "$SBX" && env MAIN_SBX="$SBX" RAIL_IO_DIR=rail-io DISPATCH_QUIET=1 "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch t22x --prompt-file "$PROMPT" --agy-bin "$STUB_RAILIO" --sibling-path-prefix rail-io/ --ledger "$LEDGER_RIO" --run-id rio --stage implement 2>&1)"; EXIT=$?
 [ "$EXIT" -eq 0 ] || printf 'dispatch-hetero diagnostic (22x): %s\n' "$OUT" >&2
 assert_eq "0" "$EXIT" "22x detached: the declared directory survives the detach boundary — round exit 0"
 assert_contains "$OUT" '"status": "committed"' "22x detached: …and the round is committed"
@@ -332,7 +332,7 @@ echo tampered > "$MAIN_SBX/.venv/bin/python"
 EOF
 chmod +x "$STUB_IGNORED"; make_agy_stub_versioned "$STUB_IGNORED"
 sleep 1  # mtime resolution guard: the overwrite must be measurably later than the fixture write
-OUT="$(cd "$SBX" && env MAIN_SBX="$SBX" "$SCRIPT" --no-verify-tip --branch t22j --prompt-file "$PROMPT" --agy-bin "$STUB_IGNORED" 2>&1)"; EXIT=$?
+OUT="$(cd "$SBX" && env MAIN_SBX="$SBX" "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch t22j --prompt-file "$PROMPT" --agy-bin "$STUB_IGNORED" 2>&1)"; EXIT=$?
 assert_contains "$OUT" '"boundary_code": "main_checkout_mutated"' "22j: overwriting an IGNORED main-checkout file rejects"
 echo real > "$SBX/.venv/bin/python"
 echo already-dirty >> "$SBX/README-main.txt"   # main file dirty BEFORE the round
@@ -344,7 +344,7 @@ echo second-edit >> "$MAIN_SBX/README-main.txt"
 "$AGY_FIXTURE_HELPER" "self-report: DONE"
 EOF
 chmod +x "$STUB_REDIRTY"; make_agy_stub_versioned "$STUB_REDIRTY"
-OUT="$(cd "$SBX" && env MAIN_SBX="$SBX" "$SCRIPT" --no-verify-tip --branch t22k --prompt-file "$PROMPT" --agy-bin "$STUB_REDIRTY" 2>&1)"; EXIT=$?
+OUT="$(cd "$SBX" && env MAIN_SBX="$SBX" "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch t22k --prompt-file "$PROMPT" --agy-bin "$STUB_REDIRTY" 2>&1)"; EXIT=$?
 assert_contains "$OUT" '"boundary_code": "main_checkout_mutated"' "22k: a second edit to an ALREADY-dirty main file rejects (content, not status label)"
 git -C "$SBX" checkout -q -- README-main.txt
 
@@ -359,7 +359,7 @@ rmdir "$MAIN_SBX/.venv/empty" && ln -s /tmp/elsewhere "$MAIN_SBX/.venv/empty"
 "$AGY_FIXTURE_HELPER" "self-report: DONE"
 EOF
 chmod +x "$STUB_LINKMAIN"; make_agy_stub_versioned "$STUB_LINKMAIN"
-OUT="$(cd "$SBX" && env MAIN_SBX="$SBX" "$SCRIPT" --no-verify-tip --branch t22l --prompt-file "$PROMPT" --agy-bin "$STUB_LINKMAIN" 2>&1)"; EXIT=$?
+OUT="$(cd "$SBX" && env MAIN_SBX="$SBX" "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch t22l --prompt-file "$PROMPT" --agy-bin "$STUB_LINKMAIN" 2>&1)"; EXIT=$?
 assert_contains "$OUT" '"boundary_code": "main_checkout_mutated"' "22l: symlink over an empty ignored main directory rejects"
 rm -f "$SBX/.venv/empty"
 
@@ -379,7 +379,7 @@ timeout 20 git push --no-verify custom HEAD:refs/heads/x >/dev/null 2>&1; echo "
 EOF
 chmod +x "$STUB_CUSTOMPUSH"; make_agy_stub_versioned "$STUB_CUSTOMPUSH"
 CUSTOM_RC_FILE="$TEST_TMP/custom-rc.txt"
-OUT="$(cd "$SBX" && env PATH="$HELPER_DIR:$PATH" CUSTOM_RC_FILE="$CUSTOM_RC_FILE" "$SCRIPT" --no-verify-tip --branch t22m --prompt-file "$PROMPT" --agy-bin "$STUB_CUSTOMPUSH" 2>&1)"; EXIT=$?
+OUT="$(cd "$SBX" && env PATH="$HELPER_DIR:$PATH" CUSTOM_RC_FILE="$CUSTOM_RC_FILE" "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch t22m --prompt-file "$PROMPT" --agy-bin "$STUB_CUSTOMPUSH" 2>&1)"; EXIT=$?
 assert_contains "$OUT" '"status": "committed"' "22m: the round itself completed (the stub ran to the push)"
 assert_file_exists "$CUSTOM_RC_FILE" "22m: the stub reached the push and recorded its rc"
 assert_neq "0" "$(cat "$CUSTOM_RC_FILE")" "22m: push over a repo-allowed CUSTOM helper is refused"
@@ -401,7 +401,7 @@ git config --unset protocol.file.allow
 EOF
 chmod +x "$STUB_ALLOWLIST"; make_agy_stub_versioned "$STUB_ALLOWLIST"
 git -C "$SBX" tag hands-tag >/dev/null 2>&1 || true; rm -f "$PUSH_RC_FILE"
-OUT="$(cd "$SBX" && env GIT_ALLOW_PROTOCOL=file PUSH_RC_FILE="$PUSH_RC_FILE" "$SCRIPT" --no-verify-tip --branch t22n --prompt-file "$PROMPT" --agy-bin "$STUB_ALLOWLIST" 2>&1)"; EXIT=$?
+OUT="$(cd "$SBX" && env GIT_ALLOW_PROTOCOL=file PUSH_RC_FILE="$PUSH_RC_FILE" "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch t22n --prompt-file "$PROMPT" --agy-bin "$STUB_ALLOWLIST" 2>&1)"; EXIT=$?
 assert_file_exists "$PUSH_RC_FILE" "22n: the stub reached the push and recorded its rc"
 assert_neq "0" "$(cat "$PUSH_RC_FILE")" "22n: push refused despite inherited GIT_ALLOW_PROTOCOL=file AND a worker-added allow key"
 assert_contains "$OUT" '"boundary_code": "main_checkout_mutated"' "22n: the worker's git config edit in the shared .git is itself detected (config is fingerprinted)"
@@ -418,7 +418,7 @@ git -C "$MAIN_SBX" update-ref refs/autopilot-test/planted2 "$(git rev-parse HEAD
 "$AGY_FIXTURE_HELPER" "self-report: DONE"
 EOF
 chmod +x "$STUB_BOTH"; make_agy_stub_versioned "$STUB_BOTH"
-OUT="$(cd "$SBX" && env MAIN_SBX="$SBX" "$SCRIPT" --no-verify-tip --branch t22o --prompt-file "$PROMPT" --agy-bin "$STUB_BOTH" 2>&1)"; EXIT=$?
+OUT="$(cd "$SBX" && env MAIN_SBX="$SBX" "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch t22o --prompt-file "$PROMPT" --agy-bin "$STUB_BOTH" 2>&1)"; EXIT=$?
 assert_contains "$OUT" '"boundary_code": "main_checkout_mutated"' "22o: main-checkout code takes precedence"
 assert_contains "$OUT" 'ALSO boundary_rejected: unsafe commit content' "22o: …and the content verdict is carried too"
 git -C "$SBX" update-ref -d refs/autopilot-test/planted2 2>/dev/null || true
@@ -433,7 +433,7 @@ printf '#!/bin/sh\nexit 0\n' > "$MAIN_SBX/.git/hooks/post-checkout"; chmod +x "$
 "$AGY_FIXTURE_HELPER" "self-report: DONE"
 EOF
 chmod +x "$STUB_HOOK"; make_agy_stub_versioned "$STUB_HOOK"
-OUT="$(cd "$SBX" && env MAIN_SBX="$SBX" "$SCRIPT" --no-verify-tip --branch t22p --prompt-file "$PROMPT" --agy-bin "$STUB_HOOK" 2>&1)"; EXIT=$?
+OUT="$(cd "$SBX" && env MAIN_SBX="$SBX" "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch t22p --prompt-file "$PROMPT" --agy-bin "$STUB_HOOK" 2>&1)"; EXIT=$?
 assert_contains "$OUT" '"boundary_code": "main_checkout_mutated"' "22p: a hook installed into the shared .git rejects"
 rm -f "$SBX/.git/hooks/post-checkout"
 
@@ -446,7 +446,7 @@ git -C "$MAIN_SBX" update-index --assume-unchanged README-main.txt
 "$AGY_FIXTURE_HELPER" "self-report: DONE"
 EOF
 chmod +x "$STUB_IDX"; make_agy_stub_versioned "$STUB_IDX"
-OUT="$(cd "$SBX" && env MAIN_SBX="$SBX" "$SCRIPT" --no-verify-tip --branch t22q --prompt-file "$PROMPT" --agy-bin "$STUB_IDX" 2>&1)"; EXIT=$?
+OUT="$(cd "$SBX" && env MAIN_SBX="$SBX" "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch t22q --prompt-file "$PROMPT" --agy-bin "$STUB_IDX" 2>&1)"; EXIT=$?
 assert_contains "$OUT" '"boundary_code": "main_checkout_mutated"' "22q: an index-only flag change in main (assume-unchanged) rejects"
 git -C "$SBX" update-index --no-assume-unchanged README-main.txt
 
@@ -460,12 +460,12 @@ printf '#!/bin/sh\nexit 0\n' > "$REAL_HOOKS/post-merge"; chmod +x "$REAL_HOOKS/p
 "$AGY_FIXTURE_HELPER" "self-report: DONE"
 EOF
 chmod +x "$STUB_HOOK2"; make_agy_stub_versioned "$STUB_HOOK2"
-OUT="$(cd "$SBX" && env REAL_HOOKS="$REAL_HOOKS" "$SCRIPT" --no-verify-tip --branch t22r --prompt-file "$PROMPT" --agy-bin "$STUB_HOOK2" 2>&1)"; EXIT=$?
+OUT="$(cd "$SBX" && env REAL_HOOKS="$REAL_HOOKS" "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch t22r --prompt-file "$PROMPT" --agy-bin "$STUB_HOOK2" 2>&1)"; EXIT=$?
 assert_contains "$OUT" '"boundary_code": "main_checkout_mutated"' "22r: a hook written through a SYMLINKED hooks dir rejects"
 rm -f "$SBX/.git/hooks"; mkdir -p "$SBX/.git/hooks"
 
 # 22d. Control: the plain cooperative stub is unaffected by the new gates.
-OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --branch t22d --prompt-file "$PROMPT" --agy-bin "$STUB_OK" 2>&1)"; EXIT=$?
+OUT="$(cd "$SBX" && "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch t22d --prompt-file "$PROMPT" --agy-bin "$STUB_OK" 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT" "22d control: cooperative stub still exit 0 with gates in place"
 assert_contains "$OUT" '"status": "committed"' "22d control: committed"
 

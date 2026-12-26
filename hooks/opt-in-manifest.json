@@ -9,7 +9,6 @@
   "commit-secret-scan",
   "design-quality",
   "exec-boundary",
-  "large-file-warner",
   "per-turn-gate",
   "plan-gap-hint",
   "pm-output-cap",

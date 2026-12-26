@@ -280,6 +280,11 @@
    "reason": "Author log allocation is under <dispatch runs dir>/author-logs/ (not the temp root); the directory is created privately and old own-format files are pruned to the newest 200."
   },
   {
+   "file": "scripts/dispatch-review.sh",
+   "match": "RAW_LOG=\"$(mktemp \"$REVIEW_LOG_DIR/dispatch-review-log-XXXXXX\"",
+   "reason": "Review raw log allocation is under <dispatch runs dir>/review-logs/ (not the temp root); the directory is created privately (0700) and old own-format files older than 3 days are pruned at every dispatch start (shared rail sweeper in lib/repo-identity.sh)."
+  },
+  {
    "file": "scripts/dispatch-author.sh",
    "match": "CNATIVE_CWD=\"$(mktemp -d -t dispatch-author.XXXXXX)\"",
    "reason": "Bare mktemp -d; removed by cleanup() (EXIT trap) and explicitly after use."

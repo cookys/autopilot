@@ -258,6 +258,12 @@ SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 . "$SELF_DIR/lib/git-env-sanitize.sh"
 git_env_sanitize
 HETERO_SCRIPT="${TICKET_RUN_HETERO:-$SELF_DIR/dispatch-hetero.sh}"
+live_ff_blocked() { # <dir> — 0 and LIVE_FF_HINT set when <dir> is the live checkout
+  local out rc=0
+  out="$(node "$SELF_DIR/lib/live-checkout.js" check "$1" 2>&1)" || rc=$?
+  if [ "$rc" -eq 3 ]; then LIVE_FF_HINT="$out"; return 0; fi
+  return 1
+}
 REVIEW_SCRIPT="${TICKET_RUN_REVIEW:-$SELF_DIR/dispatch-review.sh}"
 SUITES_SCRIPT="${TICKET_RUN_SUITES:-$SELF_DIR/affected-suites.js}"
 # The landing rail (--known-red merge path only): same seam precedence as lane-ops.sh.
@@ -2959,7 +2965,12 @@ adopt_round_commit() {
   if [ -n "$checked_out" ]; then
     # The branch is checked out: merge --ff-only moves ref, index and work tree together
     # (same rule as the develop fast-forward below). update-ref would move the ref only.
-    if ! ff_out="$(timeout "$TIMEOUT_GIT" git -C "$checked_out" merge --ff-only "$resolved" 2>&1)"; then
+    if live_ff_blocked "$checked_out"; then
+      ff_out="$LIVE_FF_HINT"
+      printf '%s\n' "$ff_out" >&2
+      LAST_REVIEW="$(review_receipt_path "$VERDICT")"
+      escalate_finish "$(node -e 'process.stdout.write(JSON.stringify({detail:{reason:"fast-forward of the branch onto the implementer commit failed",commit:process.argv[1]||null}}))' "$resolved")"
+    elif ! ff_out="$(timeout "$TIMEOUT_GIT" git -C "$checked_out" merge --ff-only "$resolved" 2>&1)"; then
       printf '%s\n' "$ff_out" >&2
       LAST_REVIEW="$(review_receipt_path "$VERDICT")"
       escalate_finish "$(node -e 'process.stdout.write(JSON.stringify({detail:{reason:"fast-forward of the branch onto the implementer commit failed",commit:process.argv[1]||null}}))' "$resolved")"
@@ -4575,7 +4586,10 @@ else
     if [ "$REPO_ROOT_HEAD" = develop ] && [ -n "$REPO_ROOT_COMMON" ] && [ "$REPO_ROOT_COMMON" = "$REPO_ROOT_GITDIR" ]; then
       # develop is the main checkout's branch: merge it forward in place.
       FF_OUT=""
-      if ! FF_OUT="$(timeout "$TIMEOUT_GIT" git -C "$REPO_ROOT" merge --ff-only "$MERGE_SHA" 2>&1)"; then
+      if live_ff_blocked "$REPO_ROOT"; then
+        FF_OUT="$LIVE_FF_HINT"
+        printf '%s\n' "$FF_OUT" >>"$MERGE_LOG"
+      elif ! FF_OUT="$(timeout "$TIMEOUT_GIT" git -C "$REPO_ROOT" merge --ff-only "$MERGE_SHA" 2>&1)"; then
         printf '%s\n' "$FF_OUT" >>"$MERGE_LOG"
         # Untracked-collision shape only: git refuses before touching anything when an
         # untracked file of the operator's would be overwritten. Move each named file
@@ -4615,7 +4629,10 @@ else
             # were. Only recorded paths restore — a failed backup's (possibly truncated)
             # copy is never written back over the intact operator file.
             if [ "$RESTORE_OK" -eq 1 ]; then
-              if FF_OUT="$(timeout "$TIMEOUT_GIT" git -C "$REPO_ROOT" merge --ff-only "$MERGE_SHA" 2>&1)"; then
+              if live_ff_blocked "$REPO_ROOT"; then
+                FF_OUT="$LIVE_FF_HINT"
+                printf '%s\n' "$FF_OUT" >>"$MERGE_LOG"
+              elif FF_OUT="$(timeout "$TIMEOUT_GIT" git -C "$REPO_ROOT" merge --ff-only "$MERGE_SHA" 2>&1)"; then
                 :
               else
                 printf '%s\n' "$FF_OUT" >>"$MERGE_LOG"

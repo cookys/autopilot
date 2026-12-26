@@ -1572,6 +1572,13 @@
    "owner": "scripts/lib/opencode-containment.js",
    "retention_days": 1,
    "reason": "Implementer OpenCode config dir created when isolateImplementPluginInstall is called without a caller root; the returned OPENCODE_CONFIG_DIR must outlive the helper for the opencode process, and age-reap removes it."
+  },
+  {
+   "pattern": "knowledge-touched-*",
+   "kind": "scratch",
+   "owner": "scripts/lib/knowledge-touched.js",
+   "retention_days": 1,
+   "reason": "Per-invocation temp dir holding the knowledge-touched.py stdout capture; removed in the script's try/finally (only the exact directory it allocated). The test suite's knowledge-touched-{repo,bare,link,dir,cap}-* sandboxes share this prefix and are removed by their t.after; age-reap is the backstop after a hard kill."
   }
  ]
 }

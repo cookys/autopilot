@@ -1079,7 +1079,10 @@ function ownProjectRoots(payload) {
   const cfg = seatConfigDir();
   const dirs = [];
   if (process.env.CLAUDE_PROJECT_DIR) dirs.push(path.resolve(process.env.CLAUDE_PROJECT_DIR));
-  let cur = path.resolve(payload.cwd || process.cwd());
+  // 01MAHJ9DHE0ZHNA2NJV09P8M1R: baseCwd is the tool call's starting cwd (stamped by bashDecision).
+  // Walking up from it keeps the own-project set fixed for the whole command — a cd neither adds
+  // another project's roots nor loses the caller's own.
+  let cur = path.resolve(payload.baseCwd || payload.cwd || process.cwd());
   const stop = path.resolve(home);
   for (;;) {
     dirs.push(cur);
@@ -3870,7 +3873,92 @@ function redirectScriptDecision(segment, here, depth, deadline, fullCommand) {
   }
   return null;
 }
+// 01MAHJ9DHE0ZHNA2NJV09P8M1R: the cd-into-own-memory exception is a FIXED SHAPE — any doubt fails closed to
+// enter-and-block. The segments up to and including the target cd are each exactly `cd <word>` (word
+// `~?[A-Za-z0-9_.\/-]+`, no `..`, no leading `-`); after it, segments join only on `&&`/`;`/newline/`|` and
+// are led by a plain reader (no printf/stat); every word is a plain word (no `..`), a whole `*` or `*.ext`,
+// a quoted literal without `$`/backtick/backslash/newline/quote, or a single-dash option (grep bars f/r/R) —
+// any `--` word bars the shape; a redirect is `>`/`>>` plus a bare filename (no `/`, no `..`); a heredoc is
+// only a quoted `<<'word'` right after `cat`, one per segment — `<<-`, `<<<`, `<`, `2>`, `&>` and a second
+// cd bar the exception. The memory test also accepts the link-resolved
+// `projects/<hash>/memory`, requires `p/MEMORY.md` to pass the full-path read
+// decision, and requires `p` (walked, capped at 5,000 entries) to hold no symlink.
+const CD_OWN_READERS = new Set(['ls', 'cat', 'head', 'tail', 'wc', 'grep', 'echo']);
+const CD_OWN_FILE_RE = /^[A-Za-z0-9_.-]+$/;
+// The cd target has no symlink at or below it (files or dirs); unreadable, unwalkable or
+// over 5,000 entries fail closed — any link under a cd'd memory dir would let a relative
+// word escape it, which the fixed shape below cannot see.
+function memoryDirHasSymlink(dir) {
+  let count = 0;
+  const stack = [dir];
+  while (stack.length) {
+    const dir = stack.pop();
+    let entries;
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return true; }
+    for (const e of entries) {
+      if (++count > 5000) return true;
+      if (e.isSymbolicLink()) return true;
+      if (e.isDirectory()) stack.push(path.join(dir, e.name));
+    }
+  }
+  return false;
+}
+function cdOwnReadFixedShape(p, payload, command, depth, parts, si) {
+  if (depth !== 0) return false;
+  const roots = ownProjectRoots(payload);
+  // Own-memory test in both spellings: the seat config's literal `projects/<hash>/memory`
+  // and its link-resolved form (a `projects` symlink makes `p` land under the default
+  // config while `ownProjectRoots` stays literal).
+  if (!roots.some((o) => [path.join(o, 'memory'), realOrLexical(path.join(o, 'memory'))]
+    .some((m) => p === m || p.startsWith(m + path.sep)))) return false;
+  // Same bar as a full-path read of a file under `p`: if the guard would deny
+  // `p/MEMORY.md`, the cd exception does not apply (redline accounts included).
+  if (targetDecision(path.join(p, 'MEMORY.md'), payload)) return false;
+  if (memoryDirHasSymlink(p)) return false;
+  for (const s of parts.slice(0, si + 1)) {
+    const w = rawWords(s.text);
+    if (w.length !== 2 || w[0] !== 'cd' || !/^~?[A-Za-z0-9_.\/-]+$/.test(w[1]) || w[1].includes('..') || w[1].startsWith('-')) return false;
+  }
+  let after = command.slice(parts[si].end);
+  for (const s of heredocBodySpans(after).sort((a, b) => b.start - a.start)) {
+    const term = after.indexOf('\n', s.end);
+    after = after.slice(0, s.start) + '\n' + after.slice(term < 0 ? after.length : term + 1);
+  }
+  const rest = splitCommandsWithSeps(after);
+  for (let i = 0; i < rest.length; i++) {
+    const seg = rest[i];
+    const sep = i === 0 ? parts[si].sep : rest[i - 1].sep;
+    const sepAt = i === 0 ? 0 : rest[i - 1].end;
+    if (!/^[;&|\n]$/.test(sep)
+      || (sep === '&' && after[sepAt + 1] !== '&') || (sep === '|' && after[sepAt + 1] === '|')) return false;
+    const w = rawWords(seg.text);
+    if (!CD_OWN_READERS.has(w[0])) return false;
+    let hdoc = 0;
+    for (let k = 1; k < w.length; k++) {
+      const t = w[k];
+      if (/^<<(['"])[A-Za-z0-9_]+\1$/.test(t)) { if (w[0] !== 'cat' || ++hdoc > 1) return false; continue; }
+      if (/^[<&]/.test(t) || t.startsWith('--')) return false;
+      if (/^>>?$/.test(t)) { const f = w[k + 1] || ''; if (!CD_OWN_FILE_RE.test(f) || f.includes('..')) return false; k++; continue; }
+      if (t.startsWith('>')) { const f = t[1] === '>' ? t.slice(2) : t.slice(1); if (!CD_OWN_FILE_RE.test(f) || f.includes('..')) return false; continue; }
+      if (t.startsWith('-')) { if (!/^-[A-Za-z0-9]+$/.test(t) || (w[0] === 'grep' && /[fRr]/.test(t))) return false; continue; }
+      if (/^[A-Za-z0-9_.:,=+@%\/-]+$/.test(t) && !t.includes('..')) continue;
+      if (/^\*(\.[A-Za-z0-9]+)?$/.test(t)) continue;
+      const q = /^(['"])([^\n]*)\1$/.exec(t);
+      if (q && !/[$`\\'"]/.test(q[2])) {
+        if (q[2].startsWith('-') && w[0] !== 'echo') return false;
+        if (q[2].includes('..') && w[0] !== 'echo') return false;
+        continue;
+      }
+      return false;
+    }
+  }
+  return true;
+}
 function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_EXPAND_TIMEOUT_MS, forceComposed = false) {
+  // 01MAHJ9DHE0ZHNA2NJV09P8M1R: the own project is decided by the tool call's starting payload
+  // (CLAUDE_PROJECT_DIR and the cwd it started with), never by a cd inside the command. Nested
+  // calls spread this payload, so the stamp survives every depth.
+  if (payload.baseCwd === undefined) payload.baseCwd = payload.cwd || process.cwd();
   // Latch dotglob from the outer text before judging substitutions, so a glob inside $(...) sees it.
   if (depth === 0) { cmdDotglob = false; cfgDirVars.clear(); fnDefsAtDepth0 = null; payload.scriptSeen = new Map(); redefinedNames = new Set(); }
   noteRedefinitions(String(command || ''));
@@ -4026,7 +4114,12 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
       if (!target) { cwd = realOrLexical(process.env.HOME || require('node:os').homedir()); if (!hasRedir) continue; }
       else if (!/^(?:&>>?|\d*>[>|]?|\d*<)/.test(target)) {
         const p = expand(target, cwd);
-        if (configRoot(p, homes)) entered = p; else cwd = p;
+        // 01MAHJ9DHE0ZHNA2NJV09P8M1R 誤擋二: a cd into the own project's memory (or below) rides the
+        // same read exception a full-path read already gets, instead of the enter-and-block; relative
+        // paths after it keep the existing rules. The roots come from baseCwd, so a cd cannot switch
+        // projects. No other exception is consulted here.
+        const cdOwnRead = cdOwnReadFixedShape(p, payload, command, depth, parts, si);
+        if (configRoot(p, homes) && !cdOwnRead) entered = p; else cwd = p;
         if (!hasRedir) continue;
       }
     }

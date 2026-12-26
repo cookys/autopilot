@@ -28,7 +28,11 @@ mutant() {
   echo "$d"
 }
 
-CLEAN='{"config_schema_version":2,"context_budget":{"t1":100000,"t2":150000,"gap":50000,"mode":"warn"},"update_check":true,"hooks":{"exec-boundary":true},"AUTOPILOT_TASKS":"off","foreman_guard":{"mode":"warn","role_caps":{"foreman":10}},"dirty_tree_reminder":false}'
+# foreman_guard.* left the registry when hooks/foreman-guard.js was deleted (tombstone dated 2026-12-20,
+# pinned by hooks/hook-tombstone.test.js): unknown_key on it is now the correct answer, so the clean
+# fixture carries only keys the registry still lists. (foreman_guard.bash_cap is still read by
+# scripts/dispatch-foreman.sh but is missing from the registry — a separate product defect, not fixed here.)
+CLEAN='{"config_schema_version":2,"context_budget":{"t1":100000,"t2":150000,"gap":50000,"mode":"warn"},"update_check":true,"hooks":{"exec-boundary":true},"AUTOPILOT_TASKS":"off","dirty_tree_reminder":false}'
 
 set_window 250000
 cfg "$CLEAN"

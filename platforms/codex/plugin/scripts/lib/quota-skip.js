@@ -34,6 +34,118 @@ const FLEET_PROBE_MS = 1500; // leaves headroom inside BUDGET_MS for the rest of
 
 const FLEET_ENGINES_BY_RUNNER = { grok: 'grok', kimi: 'kimi', pi: 'minimax' };
 
+// agy and codex read their quota from the same `fleet seats --quota --json` rows
+// (harness / courier / pool / seven_day_pct / five_hour_pct / windows[].resets_at_ms
+// / stale / seen_at_ms), but their rows need runner-specific selection before the
+// shared exhausted judgement below. agy carries two pools for one account; codex
+// numbers differ per host, so only this host's courier counts.
+const DIRECT_QUOTA_RUNNERS = new Set(['agy', 'codex']);
+
+function finiteOrNull(v) {
+  return typeof v === 'number' && Number.isFinite(v) ? v : null;
+}
+
+function fleetRows(data) {
+  if (Array.isArray(data)) return data.filter((r) => r && typeof r === 'object');
+  if (data && typeof data === 'object') {
+    // Object form keyed by harness (engine-quota.js entryFor): one entry per harness.
+    return Object.entries(data)
+      .filter(([, v]) => v && typeof v === 'object')
+      .map(([harness, v]) => ({ harness, ...v }));
+  }
+  return [];
+}
+
+function newestSeen(rows) {
+  let best = null;
+  for (const r of rows) {
+    const at = typeof r.seen_at_ms === 'number' && Number.isFinite(r.seen_at_ms) ? r.seen_at_ms : -Infinity;
+    if (!best) {
+      best = r;
+      continue;
+    }
+    const bestAt = typeof best.seen_at_ms === 'number' && Number.isFinite(best.seen_at_ms) ? best.seen_at_ms : -Infinity;
+    if (at >= bestAt) best = r;
+  }
+  return best;
+}
+
+function ownCourier(env) {
+  const addr = String((env && env.FLEET_ADDRESS) || '').split('@')[0].trim();
+  const parts = addr.split('/').filter(Boolean);
+  if (parts.length < 2) return null;
+  return { courier: parts[1], prefix: parts.slice(0, 2).join('/') };
+}
+
+function selectQuotaRow(opts, data) {
+  const rows = fleetRows(data).filter((r) => r.harness === opts.runner);
+  if (opts.runner === 'agy') {
+    const model = String(opts.model || '').trim();
+    if (!model) return null; // no model: cannot tell which pool applies — unreadable
+    const pool = /^(claude|gpt)/i.test(model) ? 'claude_gpt' : 'gemini';
+    return newestSeen(rows.filter((r) => r.pool === pool));
+  }
+  // codex: only this host's courier. A row names the courier either bare
+  // (second FLEET_ADDRESS segment) or as the ns/courier prefix.
+  const own = ownCourier(process.env);
+  if (!own) return null;
+  return newestSeen(rows.filter((r) => r.courier === own.courier || r.courier === own.prefix));
+}
+
+function windowResets(row) {
+  return (Array.isArray(row.windows) ? row.windows : [])
+    .filter((w) => w && typeof w === 'object' && typeof w.resets_at_ms === 'number' && Number.isFinite(w.resets_at_ms));
+}
+
+function resetMsFor(row, used, isSevenDay) {
+  const wins = windowResets(row);
+  if (wins.length) {
+    const exact = wins.filter((w) => finiteOrNull(w.used_pct) === used);
+    if (exact.length) return isSevenDay ? Math.max(...exact.map((w) => w.resets_at_ms)) : Math.min(...exact.map((w) => w.resets_at_ms));
+    return isSevenDay ? Math.max(...wins.map((w) => w.resets_at_ms)) : Math.min(...wins.map((w) => w.resets_at_ms));
+  }
+  return parseResetMs(row.reset_at) ?? parseResetMs(row.resets_at);
+}
+
+// Shared exhausted judgement for agy/codex, on the selected row. Returns a reason
+// string when exhausted, or null when usable / unreadable. Stale rows only count
+// when they say 100% with a reset still ahead; anything else stale is unreadable,
+// and unreadable falls back to an unexpired capability record (like grok's
+// unknown-reset case). A readable row below 100% never consults that record.
+function directQuotaExhausted(opts, fleet, nowMs) {
+  const row = fleet.ok ? selectQuotaRow(opts, fleet.data) : null;
+  if (!row) {
+    const hit = capabilityExhausted(opts.runner, nowMs);
+    return hit ? `${opts.runner} 額度用完（engine-capability-state exhausted 紀錄）` : null;
+  }
+  const used7 = finiteOrNull(row.seven_day_pct) ?? finiteOrNull(row.used_7d);
+  const used5 = row.five_hour_na === true ? null : (finiteOrNull(row.five_hour_pct) ?? finiteOrNull(row.used_5h));
+  const readings = [used7, used5].filter((v) => v !== null);
+  if (!readings.length) {
+    const hit = capabilityExhausted(opts.runner, nowMs);
+    return hit ? `${opts.runner} 額度用完（engine-capability-state exhausted 紀錄）` : null;
+  }
+  const used = Math.max(...readings);
+  if (used < 100) return null; // readable and not exhausted — capability record does not apply
+  const isSeven = used7 !== null && (used5 === null || used7 >= used5);
+  const resetMs = resetMsFor(row, isSeven ? used7 : used5, isSeven);
+  if (row.stale === true) {
+    // Stale only counts at 100% with a reset still ahead; other stale rows are unreadable.
+    if (resetMs === null || resetMs <= nowMs) {
+      const hit = capabilityExhausted(opts.runner, nowMs);
+      return hit ? `${opts.runner} 額度用完（engine-capability-state exhausted 紀錄）` : null;
+    }
+  } else if (resetMs === null) {
+    const hit = capabilityExhausted(opts.runner, nowMs);
+    if (!hit) return null;
+    return `${opts.runner} ${isSeven ? '7 日' : '5 小時'}額度 ${used}%（重置時間未知，capability 紀錄確認未過期）`;
+  } else if (resetMs <= nowMs) {
+    return null; // window already reset — usable
+  }
+  const stamp = localResetStamp(new Date(resetMs).toISOString());
+  return `${opts.runner} ${isSeven ? '7 日額度' : '5 小時額度'} ${used}%，${stamp} 重置`;
+}
+
 function runnerToEngine(runner) {
   return Object.prototype.hasOwnProperty.call(FLEET_ENGINES_BY_RUNNER, runner)
     ? FLEET_ENGINES_BY_RUNNER[runner]
@@ -120,6 +232,10 @@ function capabilityExhausted(runner, nowMs) {
 }
 
 function exhaustedReason(opts, nowMs) {
+  if (DIRECT_QUOTA_RUNNERS.has(opts.runner)) {
+    const fleet = readFleetQuota(opts, nowMs);
+    return directQuotaExhausted(opts, fleet, nowMs);
+  }
   const engine = runnerToEngine(opts.runner);
   if (!engine) {
     // No fleet quota source for this runner. cursor reads capability records only;

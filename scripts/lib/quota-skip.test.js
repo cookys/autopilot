@@ -238,6 +238,107 @@ test('env seam AUTOPILOT_FLEET_QUOTA_JSON_FILE works without flags', () => {
   assert.equal(r.status, 0);
 });
 
+const futureMs = Date.now() + 86400000;
+const pastMs = Date.now() - 86400000;
+
+const agyRow = (pool, seven, five, resetsMs, extra = {}) => ({
+  kind: 'harness', harness: 'agy', courier: 'build', pool,
+  seven_day_pct: seven, five_hour_pct: five, stale: false, seen_at_ms: Date.now(),
+  windows: [{ used_pct: seven, resets_at_ms: resetsMs }],
+  ...extra,
+});
+const codexRow = (courier, seven, five, resetsMs, extra = {}) => ({
+  kind: 'harness', harness: 'codex', courier, pool: 'codex',
+  seven_day_pct: seven, five_hour_pct: five, stale: false, seen_at_ms: Date.now(),
+  windows: [{ used_pct: seven, resets_at_ms: resetsMs }],
+  ...extra,
+});
+const fleetFile = (name, rows) => write(name, JSON.stringify(rows));
+
+// neon (gemini pool) usable while the claude_gpt pool is at 100%.
+const AGY_NEON_OK = fleetFile('fleet-agy-neon-ok.json', [
+  agyRow('gemini', 54, 20, futureMs),
+  agyRow('claude_gpt', 100, 100, futureMs),
+]);
+// gemini pool itself at 100%: neon skips.
+const AGY_GEMINI_100 = fleetFile('fleet-agy-gemini-100.json', [
+  agyRow('gemini', 100, 20, futureMs),
+  agyRow('claude_gpt', 10, 10, futureMs),
+]);
+// claude-opus routes to claude_gpt, which is at 100%.
+const AGY_CLAUDE_100 = fleetFile('fleet-agy-claude-100.json', [
+  agyRow('gemini', 10, 10, futureMs),
+  agyRow('claude_gpt', 100, 10, futureMs),
+]);
+// codex: other host at 100%, own host (FLEET_ADDRESS ns/build/...) at 43%.
+const CODEX_OWN_OK = fleetFile('fleet-codex-own-ok.json', [
+  codexRow('other-host', 100, 100, futureMs),
+  codexRow('build', 43, 10, futureMs),
+]);
+const CODEX_OWN_100 = fleetFile('fleet-codex-own-100.json', [
+  codexRow('build', 100, 10, futureMs),
+]);
+// stale row saying 100% with reset still ahead still counts.
+const AGY_STALE_100 = fleetFile('fleet-agy-stale-100.json', [
+  agyRow('gemini', 100, 20, futureMs, { stale: true }),
+]);
+const AGY_STALE_LOW = fleetFile('fleet-agy-stale-low.json', [
+  agyRow('gemini', 50, 20, futureMs, { stale: true }),
+]);
+
+test('agy neon reads the gemini pool: gemini 54% usable even when claude_gpt is 100%', () => {
+  const r = check(['--runner', 'agy', '--model', 'gemini-4-neon-high', '--fleet-json', AGY_NEON_OK]);
+  assert.equal(r.status, 1, r.stdout);
+});
+
+test('agy gemini pool at 100% with a future reset: skip', () => {
+  const r = check(['--runner', 'agy', '--model', 'gemini-4-neon-high', '--fleet-json', AGY_GEMINI_100]);
+  assert.equal(r.status, 0, r.stdout);
+  assert.match(r.stdout, /agy 7 日額度 100%/);
+});
+
+test('agy claude-* model reads the claude_gpt pool', () => {
+  const r = check(['--runner', 'agy', '--model', 'claude-opus-5-5-medium', '--fleet-json', AGY_CLAUDE_100]);
+  assert.equal(r.status, 0, r.stdout);
+});
+
+test('agy without --model is unreadable: passes', () => {
+  const r = check(['--runner', 'agy', '--fleet-json', AGY_GEMINI_100]);
+  assert.equal(r.status, 1, r.stdout);
+});
+
+test('codex only reads its own courier: other host 100%, own host 43% is usable', () => {
+  const r = check(['--runner', 'codex', '--model', 'gpt-6.1-terra', '--fleet-json', CODEX_OWN_OK],
+    { FLEET_ADDRESS: 'ns/build/lane--claude' });
+  assert.equal(r.status, 1, r.stdout);
+});
+
+test('codex own courier at 100% with a future reset: skip', () => {
+  const r = check(['--runner', 'codex', '--model', 'gpt-6.1-terra', '--fleet-json', CODEX_OWN_100],
+    { FLEET_ADDRESS: 'ns/build/lane--claude' });
+  assert.equal(r.status, 0, r.stdout);
+  assert.match(r.stdout, /codex 7 日額度 100%/);
+});
+
+test('codex without FLEET_ADDRESS is unreadable: passes even at 100%', () => {
+  const env = { ...process.env };
+  delete env.FLEET_ADDRESS;
+  const r = spawnSync(process.execPath, [QUOTA_SKIP, 'check', '--runner', 'codex', '--model', 'gpt-6.1-terra',
+    '--fleet-json', CODEX_OWN_100], { cwd: ROOT, encoding: 'utf8',
+    env: { ...env, ENGINE_CAPABILITY_FILE: CAP_MISSING } });
+  assert.equal(r.status, 1, r.stdout);
+});
+
+test('stale agy row at 100% with a future reset still counts as exhausted', () => {
+  const r = check(['--runner', 'agy', '--model', 'gemini-4-neon-high', '--fleet-json', AGY_STALE_100]);
+  assert.equal(r.status, 0, r.stdout);
+});
+
+test('stale agy row below 100% is unreadable: passes', () => {
+  const r = check(['--runner', 'agy', '--model', 'gemini-4-neon-high', '--fleet-json', AGY_STALE_LOW]);
+  assert.equal(r.status, 1, r.stdout);
+});
+
 test('module contract: runner→engine mapping exports and CLI wiring', () => {
   const mod = require(QUOTA_SKIP);
   assert.equal(mod.runnerToEngine('grok'), 'grok');

@@ -3725,6 +3725,22 @@
       "type": "array"
     },
     {
+      "name": "dispatch.redo_models",
+      "kind": "config_key",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": [],
+      "readers": [
+        "scripts/redo-dispatch.js"
+      ],
+      "doc": null,
+      "relates": [
+        "AUTOPILOT_LOCAL_MODEL_ALLOW"
+      ],
+      "note": "Non-empty array of exact, case-insensitive local model names allowed for a re-dispatch, passed by scripts/redo-dispatch.js as AUTOPILOT_LOCAL_MODEL_ALLOW to the local-slot probe and dispatch-hetero.sh. Missing key = unrestricted; a malformed or empty list is a hard error and stops before any dispatch.",
+      "type": "array"
+    },
+    {
       "name": "ui.locale",
       "kind": "config_key",
       "audience": "user",
@@ -5212,6 +5228,23 @@
         "AUTOPILOT_LOCAL_BUSY_NEXT_EFFORT"
       ],
       "note": "The ORIGINAL call's own --effort (empty when the user gave none), captured at the first chain hop and carried verbatim; in-chain candidate evaluation falls back to the roster effort, then the engine default, instead of reading the hop's own --effort as a user choice."
+    },
+    {
+      "name": "AUTOPILOT_LOCAL_MODEL_ALLOW",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-hetero.sh",
+        "scripts/lib/local-impl-slot.js",
+        "scripts/redo-dispatch.js"
+      ],
+      "doc": null,
+      "relates": [
+        "dispatch.redo_models"
+      ],
+      "note": "Comma-separated exact, case-insensitive local model names allowed for a re-dispatch (set by scripts/redo-dispatch.js from dispatch.redo_models). When set and non-empty, dispatch-hetero stops with engine_unavailable instead of falling back to a cloud/other engine when no allowlisted local model is available."
     },
     {
       "name": "AUTOPILOT_LOCAL_SLOTS_CMD",

@@ -400,4 +400,40 @@ assert_eq "2" "$EXIT" "disk guard: low free space → precondition exit 2"
 assert_contains "$OUT" "disk-guard: refused" "disk guard: reason names the guard"
 assert_eq "$WT_BEFORE" "$(git -C "$RDG" worktree list --porcelain | grep -c '^worktree ')" "disk guard: no integration worktree created"
 
+# ════════════════════════════════════════════════════════════════════════════
+# 12. MERGE-BACK with sparse_exclude_dirs — the integration tree is opened thin
+#     (--no-checkout + sparse_worktree_apply against the repo's MAIN checkout
+#     config), a unit whose changes live ONLY under the excluded directory
+#     still merges back cleanly, the main checkout's sparse config is
+#     untouched, and the transient tree is gone after the merge
+#     (Fleet-Task 01MAEJYZDRT45WT106MRXJZZ9K).
+# ════════════════════════════════════════════════════════════════════════════
+RS="$TEST_TMP/rsparse"; mkrepo "$RS"
+mkdir -p "$RS/.claude"
+printf 'sparse_exclude_dirs: ["src/api"]\n' > "$RS/.claude/dispatch-config.md"
+git -C "$RS" add -A && git -C "$RS" commit -q -m "sparse config"
+mkunit "$RS" ui  runs "src/ui/a.ts"  "ui change"
+mkunit "$RS" api runs "src/api/b.ts" "api change"
+cat > "$TEST_TMP/units_sparse.jsonl" <<EOF
+{"id":"ui","scope":"src/ui/**","base":"main"}
+{"id":"api","scope":"src/api/**","base":"main"}
+EOF
+RS_CFG_BEFORE="$(git -C "$RS" config --get core.sparseCheckout || :)"
+RS_PATTERNS_BEFORE="$(cat "$RS/.git/info/sparse-checkout" 2>/dev/null || :)"
+RS_WT_BEFORE="$(git -C "$RS" worktree list --porcelain | grep -c '^worktree ')"
+OUT="$("$SCRIPT" merge-back --repo "$RS" --units "$TEST_TMP/units_sparse.jsonl" --run-id runs --base main)"; EXIT=$?
+assert_eq "0" "$EXIT" "sparse merge-back exit 0: $OUT"
+assert_contains "$OUT" '"verdict": "merged"' "sparse merge-back verdict merged"
+assert_contains "$OUT" '"merged": ["ui", "api"]' "sparse merge-back merged both units"
+# the unit whose ONLY change sits inside the excluded directory lands on base
+assert_eq "$(git -C "$RS" show main:src/api/b.ts | tail -1)" "api change" "sparse merge-back: excluded-dir-only unit landed on base"
+assert_eq "$(git -C "$RS" show main:src/ui/a.ts | tail -1)" "ui change" "sparse merge-back: ui unit landed on base"
+# the main checkout's sparse configuration is untouched
+assert_eq "$(git -C "$RS" config --get core.sparseCheckout || :)" "$RS_CFG_BEFORE" "sparse merge-back: main repo sparse config unchanged"
+assert_eq "$(cat "$RS/.git/info/sparse-checkout" 2>/dev/null || :)" "$RS_PATTERNS_BEFORE" "sparse merge-back: main repo pattern list unchanged"
+# the transient integration tree is gone (registry + disk)
+assert_eq "$(git -C "$RS" worktree list --porcelain | grep -c '^worktree ')" "$RS_WT_BEFORE" "sparse merge-back: integration worktree removed from the registry"
+assert_eq "$(ls -d "$RS"/.claude/worktrees/batch-integ-runs-* 2>/dev/null | wc -l | tr -d ' ')" "0" "sparse merge-back: no integration tree left on disk"
+git -C "$RS" worktree prune 2>/dev/null || true
+
 finalize_test

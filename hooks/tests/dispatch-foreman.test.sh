@@ -793,4 +793,42 @@ OUT="$(cd "$SBX" && bash "$SCRIPT" --brief-file "$BRIEF" --plan-file "$PLAN" --m
   --codex-bin "$STUBDIR/codex" --run-id codex-cap2 --run-dir "$RUNS/codex-cap2" --tool-cap 1 --poll 0.1 2>/dev/null)"
 assert_file_absent "$RUNS/codex-cap2/foreman.stream.2.json" "17: no second codex turn after the cap is spent"
 
+# ======================================================================= 18 sparse worktree + brief need_dir
+# sparse_exclude_dirs thins the foreman worktree; a need_dir: line in the BRIEF (read from
+# the run's own copy under the run dir) puts an excluded directory back; the main checkout's
+# core.sparseCheckout and git status survive byte-identical (Fleet-Task 01MAEJYZDRT45WT106MRXJZZ9K).
+mkdir -p "$SBX/data" && printf 'large data\n' > "$SBX/data/tracked.txt"
+git -C "$SBX" add data/tracked.txt && git -C "$SBX" -c user.email=t@t -c user.name=t commit -q -m data
+mkdir -p "$SBX/.claude"
+printf 'sparse_exclude_dirs: ["data"]\n' > "$SBX/.claude/dispatch-config.md"
+git -C "$SBX" add .claude/dispatch-config.md && git -C "$SBX" -c user.email=t@t -c user.name=t commit -q -m "sparse config"
+cat > "$TEST_TMP/sparse-observe.sh" <<'EOF'
+if [ -e data/tracked.txt ]; then echo present > sparse-observed.txt; else echo absent > sparse-observed.txt; fi
+git add sparse-observed.txt && git -c user.email=t@t -c user.name=t commit -q -m "observe sparse state"
+EOF
+STUB_SCRIPT="$TEST_TMP/sparse-observe.sh"
+BRIEF="$TEST_TMP/brief-sparse.md"
+echo "brief: observe the tree" > "$BRIEF"
+SPARSE_CFG_BEFORE="$(git -C "$SBX" config --get core.sparseCheckout || :)"
+SPARSE_STATUS_BEFORE="$(git -C "$SBX" status --porcelain)"
+# 18a configured: the excluded directory is absent from the tree the foreman's hand sees
+run_foreman script sparse-a
+assert_eq "$RC" "0" "18a: sparse foreman run completes: $OUT"
+assert_eq "$(field "$OUT" status)" "completed" "18a: status completed"
+assert_eq "$(git -C "$SBX" show foreman/sparse-a:sparse-observed.txt 2>/dev/null)" "absent" "18a: excluded data absent from the foreman worktree"
+# 18b brief need_dir: the named directory is materialized in the new tree
+printf 'brief: observe the tree\nneed_dir: data\n' > "$BRIEF"
+run_foreman script sparse-b
+assert_eq "$RC" "0" "18b: need_dir foreman run completes: $OUT"
+assert_eq "$(git -C "$SBX" show foreman/sparse-b:sparse-observed.txt 2>/dev/null)" "present" "18b: brief need_dir materializes data"
+# 18c unconfigured repo: full checkout (legacy path byte-for-byte)
+printf 'brief: observe the tree\n' > "$BRIEF"
+git -C "$SBX" rm -q .claude/dispatch-config.md && git -C "$SBX" -c user.email=t@t -c user.name=t commit -q -m "drop sparse config"
+run_foreman script sparse-c
+assert_eq "$RC" "0" "18c: unconfigured foreman run completes: $OUT"
+assert_eq "$(git -C "$SBX" show foreman/sparse-c:sparse-observed.txt 2>/dev/null)" "present" "18c: unconfigured repo is fully checked out"
+# 18d the main checkout's sparse config and status are unchanged across all three runs
+assert_eq "$(git -C "$SBX" config --get core.sparseCheckout || :)" "$SPARSE_CFG_BEFORE" "18: main repo core.sparseCheckout unchanged"
+assert_eq "$(git -C "$SBX" status --porcelain)" "$SPARSE_STATUS_BEFORE" "18: main checkout git status unchanged"
+
 finalize_test

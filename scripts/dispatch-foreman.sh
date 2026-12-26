@@ -386,7 +386,8 @@ if [ "$RESUME" -eq 0 ]; then
   WT_TEMPLATE="$(node "$SELF_DIR/resolve-repo-placement.js" worktree --prefix foreman --slug "$RUN_ID" --from "$MAIN_CHECKOUT")" \
     || die_precondition "cannot resolve worktree placement"
 fi
-MAIN_CHECKOUT_BEFORE="$(main_checkout_fingerprint)"
+MAIN_CHECKOUT_BEFORE_PARTS="$(MAIN_CHECKOUT_FP_MODE=parts main_checkout_fingerprint)"
+MAIN_CHECKOUT_BEFORE="$(main_checkout_parts_digest "$MAIN_CHECKOUT_BEFORE_PARTS")"
 build_hands_git_env
 
 # ---------------------------------------------------------------- run dir + worktree
@@ -408,8 +409,13 @@ if [ "$RESUME" -eq 0 ]; then
   # no config grep hit, no node spawn, plain `git worktree add` full checkout.
   SPARSE_EXCLUDED_JSON='[]'
   SPARSE_ADD_ARGS=()
+  # need_dir: lines live in the brief; read this run's own copy (made above), falling
+  # back to the original brief when the copy is somehow absent (Fleet-Task
+  # 01MAEJYZDRT45WT106MRXJZZ9K).
+  FOREMAN_SPARSE_BRIEF="$RUN_DIR/brief.md"
+  [ -r "$FOREMAN_SPARSE_BRIEF" ] || FOREMAN_SPARSE_BRIEF="$BRIEF_FILE"
   if sparse_config_configured "$MAIN_CHECKOUT" ".claude/dispatch-config.md"; then
-    SPARSE_EXCLUDED_JSON="$(sparse_excluded_dirs_parse "$MAIN_CHECKOUT" /dev/null '[]' ".claude/dispatch-config.md" 1 dispatch-foreman)" \
+    SPARSE_EXCLUDED_JSON="$(sparse_excluded_dirs_parse "$MAIN_CHECKOUT" "$FOREMAN_SPARSE_BRIEF" '[]' ".claude/dispatch-config.md" 1 dispatch-foreman)" \
       || SPARSE_EXCLUDED_JSON='[]'
     [ "$SPARSE_EXCLUDED_JSON" = '[]' ] || SPARSE_ADD_ARGS=(--no-checkout)
   fi
@@ -421,16 +427,33 @@ if [ "$RESUME" -eq 0 ]; then
   # Thin the new tree before anything reads it. Apply failure fails the dispatch exactly
   # like dispatch-hetero.sh's apply failure does (the --no-checkout tree has no checkout
   # to fall back to); the intent record above lets the next run's reaper collect it.
+  _sparse_cfg_touched=0
   if [ "$SPARSE_EXCLUDED_JSON" != '[]' ]; then
     sparse_worktree_apply "$WT" "$SPARSE_EXCLUDED_JSON" dispatch-foreman "$MAIN_CHECKOUT" \
       || { git update-ref -d "refs/heads/$BRANCH" >/dev/null 2>&1 || true
            worktree_intent_clear
            die_precondition "cannot configure sparse checkout for $WT"; }
+    _sparse_cfg_touched=1
   elif [ "$(git -C "$WT" config --get core.sparseCheckout 2>/dev/null || true)" = "true" ]; then
     sparse_worktree_disable_inherited "$WT" dispatch-foreman "$MAIN_CHECKOUT" \
       || { git update-ref -d "refs/heads/$BRANCH" >/dev/null 2>&1 || true
            worktree_intent_clear
            die_precondition "cannot disable the inherited sparse checkout in $WT"; }
+    _sparse_cfg_touched=1
+  fi
+  # The sparse setup's worktreeConfig upgrade is a shared-config change THIS dispatch made
+  # after the before-fingerprint. Re-measure and accept ONLY that delta — every other
+  # measured component must stay byte-identical (the same post-apply re-measure contract as
+  # dispatch-hetero.sh; fleet 01MAGKNZE7THCFNBPGSJGBTV01).
+  if [ "$_sparse_cfg_touched" -eq 1 ]; then
+    _sparse_after_parts="$(MAIN_CHECKOUT_FP_MODE=parts main_checkout_fingerprint)"
+    [ "$(printf '%s\n' "$MAIN_CHECKOUT_BEFORE_PARTS" | sed '/^P cfg /d; /^D /d')" = \
+      "$(printf '%s\n' "$_sparse_after_parts" | sed '/^P cfg /d; /^D /d')" ] \
+      || { git update-ref -d "refs/heads/$BRANCH" >/dev/null 2>&1 || true
+           worktree_intent_clear
+           die_precondition "main checkout changed during sparse setup for $WT"; }
+    MAIN_CHECKOUT_BEFORE_PARTS="$_sparse_after_parts"
+    MAIN_CHECKOUT_BEFORE="$(main_checkout_parts_digest "$MAIN_CHECKOUT_BEFORE_PARTS")"
   fi
   # Test seam (hooks/tests/dispatch-foreman.test.sh section 14): die in the add-before-marker window.
   if [ -n "${FOREMAN_TEST_CRASH_AFTER_ADD:-}" ]; then kill -KILL "$$"; fi

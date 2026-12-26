@@ -16225,7 +16225,8 @@ if [ "$WORKTREE_REUSED" -eq 0 ]; then
       # The move notice is the operator-facing record of the fallback (the guard's own stderr was
       # captured into _dg_out and would otherwise never reach the terminal).
       printf '%s\n' "$_dg_out" >&2
-      WT="$(mktemp -u -d "$_dg_root/$(basename "$_wt_template")")"
+      _wt_template="$_dg_root/$(basename "$_wt_template")"
+      WT="$(mktemp -u -d "$_wt_template")"
       WT="$(realpath -m "$WT" 2>/dev/null)" \
         || die_precondition "cannot canonicalize fallback worktree path"
       if [ "$SANDBOX" = "bwrap" ] && _sbx_nested="$(sandbox_nested_repo "$WT")"; then

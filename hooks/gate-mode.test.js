@@ -89,19 +89,32 @@ test('B: missing Role stamps class subagent; block mode denies', () => {
   assert.equal(r.stderr, '');
 });
 
-test('B: foreground 60s cap logs; block mode denies with a pass line', () => {
-  const { longCallDeny } = require('./_shared/long-call.js');
+// B used to drive hooks/_shared/long-call.js (longCallDeny) to prove two things about the
+// foreground-wait-60s gate: at default mode a 120s foreground Bash call was neither denied nor
+// logged, and forcing the id to block made it deny with the pass line "run_in_background:true".
+// That guard was deleted on purpose, not lost: CHANGELOG.md 2026-12-23 slimmed depth0-delegate-gate
+// to three rule families and dropped the foreground-wait advisory, while hooks/lib/gate-mode.js
+// kept the id in RETIRED_LOG_IDS so a retired id can never default to block. With no guard left
+// there is no deny object to assert on, so this case now guards the surviving half of the same
+// contract through the product surface that still exists: the id resolves to off (recordGate
+// writes nothing) and a block override makes it live (recordGate writes exactly one row). The
+// pass-line mechanism it leaned on is still covered by case D (tmux-server-guard).
+test('B: retired foreground-wait-60s id stays off; a block override records one row', () => {
   const box = isolated();
-  const payload = { tool_name: 'Bash', tool_input: { command: 'true', timeout: 120000 } };
-  const env = { ...box.env, FLEET_ADDRESS: 'ns/host/ops--claude' };
   process.env.AUTOPILOT_GATE_MODE_LOG = box.log;
   delete process.env.AUTOPILOT_GATE_MODE_FOREGROUND_WAIT_60S;
-  assert.equal(longCallDeny(payload, env), null);
-  assert.equal(fs.existsSync(box.log) && fs.readFileSync(box.log, 'utf8').includes('foreground-wait-60s'), false);
+  // Default mode: the retired id is off, so nothing is recorded.
+  assert.equal(gateMode('foreground-wait-60s'), 'off');
+  assert.equal(recordGate('foreground-wait-60s', 'true'), null);
+  assert.equal(fs.existsSync(box.log), false);
+  // Block override: the id becomes live and records a row.
   process.env.AUTOPILOT_GATE_MODE_FOREGROUND_WAIT_60S = 'block';
-  const denied = longCallDeny(payload, env);
-  assert.equal(denied.hookSpecificOutput.permissionDecision, 'deny');
-  assert.match(denied.hookSpecificOutput.permissionDecisionReason, /會過的那一行指令：run_in_background:true/);
+  assert.equal(gateMode('foreground-wait-60s'), 'block');
+  assert.equal(recordGate('foreground-wait-60s', 'true'), box.log);
+  const rows = fs.readFileSync(box.log, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].gate, 'foreground-wait-60s');
+  assert.equal(rows[0].mode, 'block');
   delete process.env.AUTOPILOT_GATE_MODE_FOREGROUND_WAIT_60S;
   delete process.env.AUTOPILOT_GATE_MODE_LOG;
 });

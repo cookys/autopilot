@@ -300,6 +300,7 @@ for _cn in Qwen GLM glm qwen kimi deepseek minimax; do
   assert_not_contains "$(printf '%s' "$DENY_JSON" | jget verification_author_engine)" "$_cn" "deny verification_author has no $_cn"
 done
 assert_contains "$(cat "$TEST_TMP/cn-deny.err")" "resolve-review-loop: cn_models=deny replaced reviewer: Qwen3.8-27B-QUASAR-NVFP4 -> gemini-helium-high" "deny logs the reviewer replacement"
+assert_not_contains "$(cat "$TEST_TMP/cn-deny.err")" "is not exactly" "cn_models: deny is a normal setting: no 'is not exactly' reason line, only the replacement notes"
 
 # allow / unset: effective config identical to before except the cn_models line itself.
 ALLOW="$TEST_TMP/cn-allow.md"; printf -- '- cn_models: allow\n' > "$ALLOW"
@@ -366,7 +367,13 @@ EOF
 node "$REPO_ROOT/scripts/lib/roster-overlay.js" --template "$TEMPLATE" --repo "$NOREPL" --out "$TEST_TMP/cn-only-glm.eff" >"$TEST_TMP/cn-only-glm.out" 2>"$TEST_TMP/cn-only-glm.err"; rc=$?
 assert_eq "0" "$rc" "cn_models: deny with only a Chinese fallback resolves"
 assert_contains "$(cat "$TEST_TMP/cn-only-glm.err")" "replaced reviewer: GLM-5.3 -> none" "no usable replacement leaves the reviewer seat empty"
-assert_contains "$(grep '^- reviewer_engine:' "$TEST_TMP/cn-only-glm.eff")" "- reviewer_engine:" "the reviewer seat is empty in the effective config"
+# The seat is truly empty, not just "a - reviewer_engine: line exists": the resolver reads the
+# blanked seat back as nothing through --field reviewer_engine. It exits 3 on the blanked
+# reviewer_runner before emitting any field (the blank seat IS the refusal's cause), so the rc
+# is pinned next to the empty readback.
+NOREPL_FIELD="$(REVIEW_LOOP_CONFIG_OVERRIDE="$NOREPL" bash "$SCRIPT" --field reviewer_engine 2>/dev/null)"; rc=$?
+assert_eq "3" "$rc" "the resolver refuses the config whose reviewer seat deny blanked (blank reviewer_runner)"
+assert_eq "" "$NOREPL_FIELD" "reviewer_engine is truly empty: --field reviewer_engine prints nothing"
 assert_not_contains "$(grep '^- reviewer_engine:' "$TEST_TMP/cn-only-glm.eff")" "gemini-helium-high" "no whole-table fallback fills the seat"
 assert_contains "$(grep '^- cn_models:' "$TEST_TMP/cn-only-glm.eff")" "- cn_models: deny" "effective config spells cn_models: deny"
 

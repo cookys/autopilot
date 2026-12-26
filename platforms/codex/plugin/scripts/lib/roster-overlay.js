@@ -280,7 +280,9 @@ function overlay(templateText, repoText, repoPath) {
   const cnEntry = repo.entries.find((e) => e.key === 'cn_models') || tpl.entries.find((e) => e.key === 'cn_models');
   if (cnEntry) {
     const raw = cnEntry.value.trim();
-    if (raw !== 'allow') { cnNotes.unshift(`resolve-review-loop: cn_models=${raw} is not exactly "allow"; treated as deny (fail-closed: fewer seats, never a Chinese seat)`); const t = applyCnDeny(text, cnEntry, cnNotes); if (t) text = t; }
+    // `deny` is a normal setting: it applies silently (the seat-replacement notes below still print).
+    // The reason line is only for values that are neither `allow` nor `deny` (empty, wrong case, typo).
+    if (raw !== 'allow') { if (raw !== 'deny') cnNotes.unshift(`resolve-review-loop: cn_models=${raw} is not exactly "allow"; treated as deny (fail-closed: fewer seats, never a Chinese seat)`); const t = applyCnDeny(text, cnEntry, cnNotes); if (t) text = t; }
   }
   return { text, overrides, warnings, ignored: ignored.slice(0, MAX_IGNORE_LINES), cnNotes };
 }

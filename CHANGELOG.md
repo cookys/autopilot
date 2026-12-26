@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- 收尾留下的樹不擋後面的派工（Fleet-Task 01MAEJYZDRT45WT106MRXJZZ9K，no version bump）：`scripts/lib/dispatch-residue.js` 新增唯讀 `keptWorktreePaths` 與 `kept-paths --repo` 子命令；`dispatch-hetero.sh` 的每根工作樹數只數還在跑或沒有收尾紀錄的樹，`lifecycle-residue-receipt.js` 的 `worktreeBlockers`/`branchBlockers` 對有收尾紀錄的留樹與無自有提交的分支不算擋點（issue 與 check 共用），同名重派落後且無自有提交時改開 `-c<亂數>` 分支從新 base 開始。測試：`hooks/tests/dispatch-hetero-closeout-contract.test.sh` 加 (f)–(i)（五次空派工不被擋、拿掉紀錄就被擋、新 base 重派、收據擋點開關）。
 - 刪工作樹的判斷不再把 .scratch、.local/state 和工作樹自己宣告的目錄當成可丟（Fleet-Task 01MAEJYZDRT45WT106MRXJZZ9K）。
 - 合併後的掛鉤不再刪派工工作樹和分支，只記成「可收」；背景派工的工作樹合併後也會重判（Fleet-Task 01MAEJYZDRT45WT106MRXJZZ9K）。
 - 派工收尾遇到 `.git` 指標檔對不上的工作樹，改成留下並記原因，不再整個刪掉（Fleet-Task 01MAEJYZDRT45WT106MRXJZZ9K）。

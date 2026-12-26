@@ -15112,6 +15112,7 @@ fi
 
 REUSE_BRANCH_TIP_RESOLVED=0
 REUSE_BRANCH_PRE_TIP=""
+REUSE_BRANCH_START_SHA=""
 REUSE_BRANCH_CONTINUATION=0
 if [ -z "$REUSE_WORKTREE" ] \
   && git rev-parse --verify --quiet "refs/heads/$BRANCH" >/dev/null; then
@@ -15556,7 +15557,7 @@ _wt_budget_reconcile_and_count() {
   local registered_rc worktree_list _safe_line _safe_path
   local -A pending_paths=()
   local -a _safe_candidates=()
-  local -A _safe_defer=()
+  local -A _safe_defer=() _kept_paths=()
   WT_BUDGET_COUNT=0
 
   if [ -e "$pending_dir" ] || [ -L "$pending_dir" ]; then
@@ -15683,6 +15684,11 @@ process.stdout.write(JSON.stringify({
     fi
   done
 
+  # Closeout-kept trees do not occupy the budget when unused (list fetched once; failure = empty).
+  while IFS= read -r _kp; do
+    [ -n "$_kp" ] && _kept_paths["$_kp"]=1
+  done < <(node "$SELF_DIR/lib/dispatch-residue.js" kept-paths --repo "$repo" 2>/dev/null || true)
+
   worktree_list="$(git -C "$repo" worktree list --porcelain 2>/dev/null)" || return 2
   while IFS= read -r line; do
     wt="${line#worktree }"
@@ -15699,6 +15705,15 @@ process.stdout.write(JSON.stringify({
       continue
     fi
     [ "$_WT_MARKER_ROOT_RUN_ID" = "$root_id" ] || continue
+    if [ -n "${_kept_paths[$wt]+present}" ]; then
+      _wt_is_live "$wt"; live_rc=$?
+      probe_fd="${_WT_PROBE_FD:-}"
+      [ -n "$probe_fd" ] && exec {probe_fd}>&- || true
+      _WT_PROBE_FD=""
+      if [ "$live_rc" -eq 0 ]; then
+        continue
+      fi
+    fi
     if [ "$_WT_MARKER_RETENTION" = "inspect" ] \
        || { [ "$_WT_MARKER_RETENTION" = "lease" ] \
          && [ "$_WT_MARKER_RETENTION_EXPIRES_AT" -gt "$(date +%s)" ]; }; then
@@ -16470,7 +16485,14 @@ elif [ "$WORKTREE_REUSED" -eq 0 ] && [ "$REUSE_BRANCH_TIP_RESOLVED" -eq 1 ]; the
       esac
     done < <(git worktree list --porcelain -z 2>/dev/null)
   fi
-  if [ -z "$_rb_holder" ]; then
+  # A free branch with no own commits lagging BASE_SHA continues as -c<nonce> from BASE_SHA.
+  _rb_behind=0
+  if [ -z "$_rb_holder" ] && [ -n "${BASE_SHA:-}" ] \
+     && [ "$REUSE_BRANCH_PRE_TIP" != "$BASE_SHA" ] \
+     && git merge-base --is-ancestor "$REUSE_BRANCH_PRE_TIP" "$BASE_SHA" 2>/dev/null; then
+    _rb_behind=1
+  fi
+  if [ -z "$_rb_holder" ] && [ "$_rb_behind" -eq 0 ]; then
     # The branch is free (or the listing failed): attach WITHOUT -b — the branch ref
     # already exists and must not be re-created. Any failure here is an ordinary error
     # (path occupied, repo state, …): _wt_lock_fail's ref cleanup is guarded by
@@ -16518,6 +16540,12 @@ elif [ "$WORKTREE_REUSED" -eq 0 ] && [ "$REUSE_BRANCH_TIP_RESOLVED" -eq 1 ]; the
     # stays within git's per-component ref-length ceiling, so the
     # continuation is always creatable (the old `hetero-reuse-` prefix pushed a
     # 235-byte held segment to 265 — git refused, the dispatch died).
+    _rb_start="$REUSE_BRANCH_PRE_TIP"
+    if [ -n "${BASE_SHA:-}" ] && [ "$REUSE_BRANCH_PRE_TIP" != "$BASE_SHA" ] \
+       && git merge-base --is-ancestor "$REUSE_BRANCH_PRE_TIP" "$BASE_SHA" 2>/dev/null; then
+      _rb_start="$BASE_SHA"
+    fi
+    REUSE_BRANCH_START_SHA="$_rb_start"
     _rb_nonce="$(mktemp -u -d "${TMPDIR:-/tmp}/XXXXXX" 2>/dev/null || true)"
     _rb_nonce="${_rb_nonce##*/}"
     if [ -z "$_rb_nonce" ]; then
@@ -16619,7 +16647,7 @@ elif [ "$WORKTREE_REUSED" -eq 0 ] && [ "$REUSE_BRANCH_TIP_RESOLVED" -eq 1 ]; the
     fi
     [ -n "${HETERO_ORIG_STDERR:-}" ] && exec {HETERO_ORIG_STDERR}>&-
     _rb_wt_rc=0
-    git worktree add --quiet "${SPARSE_ADD_ARGS[@]}" -b "$_rb_new" "$WT" "$REUSE_BRANCH_PRE_TIP" >"$_rb_gout" 2>&1 || _rb_wt_rc=$?
+    git worktree add --quiet "${SPARSE_ADD_ARGS[@]}" -b "$_rb_new" "$WT" "$_rb_start" >"$_rb_gout" 2>&1 || _rb_wt_rc=$?
     [ -n "${HETERO_ORIG_STDERR:-}" ] && exec {HETERO_ORIG_STDERR}>&2
     _rb_fail_line=""
     if [ "$_rb_wt_rc" -ne 0 ]; then
@@ -16642,7 +16670,11 @@ elif [ "$WORKTREE_REUSED" -eq 0 ] && [ "$REUSE_BRANCH_TIP_RESOLVED" -eq 1 ]; the
     # wrapped in single quotes — a branch like `fix/o'brien` would otherwise
     # leave the shell quotation unterminated.
     _rb_merge_ref="${_rb_new//"'"/"'\''"}"
-    printf '%s\n' "reuse-branch: $BRANCH 被 ${_rb_holder} 簽出，改在 $_rb_new 續派（起點 $(printf '%s' "$REUSE_BRANCH_PRE_TIP" | cut -c1-12)）；合回：git merge --ff-only 'refs/heads/$_rb_merge_ref'" >&2
+    if [ -n "$_rb_holder" ]; then
+      printf '%s\n' "reuse-branch: $BRANCH 被 ${_rb_holder} 簽出，改在 $_rb_new 續派（起點 $(printf '%s' "$_rb_start" | cut -c1-12)）；合回：git merge --ff-only 'refs/heads/$_rb_merge_ref'" >&2
+    else
+      printf '%s\n' "reuse-branch: $BRANCH 落後且無自有提交，改在 $_rb_new 續派（起點 $(printf '%s' "$_rb_start" | cut -c1-12)）；合回：git merge --ff-only 'refs/heads/$_rb_merge_ref'" >&2
+    fi
     REUSE_BRANCH_CONTINUATION=1
     BRANCH="$_rb_new"
   fi
@@ -16765,7 +16797,9 @@ DIFF_BASE_SHA="$BASE_SHA"
 # edits dirty. The same holds for a branch continuation (REUSE_BRANCH_CONTINUATION):
 # the new `<BRANCH>-c<nonce>` branch is created AT that tip, so the per-attempt base is
 # still the tip, not --base.
-if [ "$REUSE_BRANCH_TIP_RESOLVED" -eq 1 ] && [ -n "${REUSE_BRANCH_PRE_TIP:-}" ]; then
+if [ "$REUSE_BRANCH_TIP_RESOLVED" -eq 1 ] && [ -n "${REUSE_BRANCH_START_SHA:-}" ]; then
+  DIFF_BASE_SHA="$REUSE_BRANCH_START_SHA"
+elif [ "$REUSE_BRANCH_TIP_RESOLVED" -eq 1 ] && [ -n "${REUSE_BRANCH_PRE_TIP:-}" ]; then
   DIFF_BASE_SHA="$REUSE_BRANCH_PRE_TIP"
 fi
 # CONTENT gates (check-hands-commit.js, the self-commit secret scan, the strict

@@ -1171,6 +1171,34 @@ function reclaimTicket(repo, task, opts = {}) {
   return { ok: true, task: ticket, released, kept };
 }
 
+function loadCloseoutRecords(repo) {
+  const dir = residueDir(repo);
+  if (!dir || !fs.existsSync(dir)) return [];
+  let names;
+  try { names = fs.readdirSync(dir).sort(); } catch { return []; }
+  const records = [];
+  for (const name of names) {
+    if (!name.endsWith('.json')) continue;
+    const value = readJson(path.join(dir, name), null);
+    if (value && typeof value === 'object' && !Array.isArray(value)) records.push(value);
+  }
+  return records;
+}
+
+// Read-only: on-disk worktree paths kept by closeout (worktree_kept, >=1 reason).
+// Unreadable records are skipped, so they still block as before.
+function keptWorktreePaths(repo) {
+  const kept = new Set();
+  for (const record of loadCloseoutRecords(repo)) {
+    if (record.worktree_kept !== true) continue;
+    if (!Array.isArray(record.reasons) || record.reasons.length === 0) continue;
+    if (typeof record.worktree !== 'string' || !record.worktree) continue;
+    if (!fs.existsSync(record.worktree)) continue;
+    kept.add(record.worktree);
+  }
+  return kept;
+}
+
 function applyCloseout(repo, input) {
   const dir = residueDir(repo);
   if (!dir) {
@@ -1441,6 +1469,13 @@ function main(argv) {
   const cmd = argv[2];
   const repo = path.resolve(arg(argv, '--repo') || process.cwd());
   try {
+    if (cmd === 'kept-paths') {
+      for (const p of keptWorktreePaths(repo)) {
+        if (/[\r\n]/.test(p)) continue;
+        process.stdout.write(`${p}\n`);
+      }
+      return 0;
+    }
     if (cmd === 'closeout') {
       const summary = applyCloseout(repo, {
         runId: arg(argv, '--run'),
@@ -1489,6 +1524,8 @@ if (require.main === module) {
 
 module.exports = {
   applyCloseout,
+  keptWorktreePaths,
+  loadCloseoutRecords,
   postMerge,
   reclaimTicket,
   taskMergeRecorded,

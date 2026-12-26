@@ -1,6 +1,18 @@
 #!/usr/bin/env bash
 . "$(dirname "$0")/lib/dispatch-hetero-prelude.sh"
 
+# Every case below passes --sandbox bwrap, whose preflight (scripts/dispatch-hetero.sh)
+# refuses to run when bwrap --unshare-net cannot start. On a host that forbids
+# user namespaces that is a host restriction, not a product failure: SKIP the
+# whole suite (not a pass) instead of reporting 9 precondition failures.
+if ! command -v bwrap >/dev/null 2>&1 || ! bwrap --die-with-parent --unshare-net --unshare-pid \
+     --ro-bind / / --proc /proc --dev /dev --tmpfs /tmp \
+     --clearenv --setenv PATH /usr/bin:/bin -- true >/dev/null 2>&1; then
+  echo "SKIP [dispatch-hetero-tokenless] bwrap --unshare-net cannot start on this host (not a pass)"
+  finalize_test
+  exit 0
+fi
+
 mkdir -p "$TEST_TMP/bin" "$TEST_TMP/worktrees" "$HOME/.claude"
 touch "$HOME/.claude/.credentials.json"
 EXPECT_TOKEN_FILE="$TEST_TMP/expected-token"
@@ -27,7 +39,7 @@ check_dispatch() {
   output="$(cd "$SBX" && AUTOPILOT_ENDPOINT_GLM_LOCAL_URL="$url" AUTOPILOT_ENDPOINT_GLM_LOCAL_TOKEN="$token" \
     AUTOPILOT_ENDPOINT_GLM_LOCAL_TRANSPORT=plaintext-private \
     "$REAL_SCRIPT" --no-campaign --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner "$runner" --pin-reason fixture \
-    --sandbox bwrap --endpoint glm_local --model mini --context-window off --branch "test/$label" \
+    --sandbox bwrap --endpoint glm_local --model GLM-5.3-Flash --context-window off --branch "test/$label" \
     --prompt-file "$PROMPT" --worktree-parent "$TEST_TMP/worktrees" 2>&1)"
   rc=$?
   assert_eq "$rc" "$expected" "$label exit code"
@@ -39,6 +51,9 @@ check_dispatch() {
   assert_not_contains "$output" 'local-no-auth' "$label output excludes shim token"
 }
 
+# GLM-5.3-Flash is the glm_local model name the registry accepts
+# (scripts/lib/local-sandbox-endpoints.json); the old placeholder 'mini' is
+# rejected by the model precondition before any credential check runs.
 private='http://[fd00::1]:8000'
 check_dispatch private-local local "$private" '' 0
 # glm_local is registry no_token=true (01MA8JJ0F257SGTV9FGK9PT0Z8): the local runner carries no
@@ -56,7 +71,7 @@ UNAVAIL_OUT="$(cd "$SBX" && env -u AUTOPILOT_ALLOW_CLOUD_FALLBACK \
   AUTOPILOT_ENDPOINT_GLM_LOCAL_TOKEN="" \
   AUTOPILOT_ENDPOINT_GLM_LOCAL_TRANSPORT=plaintext-private \
   "$REAL_SCRIPT" --no-campaign --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner local --pin-reason fixture \
-  --sandbox bwrap --endpoint glm_local --model mini --context-window off --branch "test/loopback-unavail" \
+  --sandbox bwrap --endpoint glm_local --model GLM-5.3-Flash --context-window off --branch "test/loopback-unavail" \
   --prompt-file "$PROMPT" --worktree-parent "$TEST_TMP/worktrees" 2>&1)"
 UNAVAIL_RC=$?
 assert_eq "$UNAVAIL_RC" "1" "loopback-unavailable (default) exits 1 without cloud fallback"

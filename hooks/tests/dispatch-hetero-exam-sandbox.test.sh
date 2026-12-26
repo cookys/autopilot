@@ -262,6 +262,13 @@ SELF_DIR="$5"
 source "$seal_fns"
 unset SANDBOX_TMP EXAM_KEY_PROXY_SOCK_DIR EXAM_KEY_PROXY_DIR WT
 if [ "$mode" = "relocate" ]; then
+  # ccshim_exam_seal_setup stages a real `claude` from PATH
+  # (dispatch-hetero.sh: opencode_seal_resolve_exec claude); seed a stub so
+  # the relocate assertions do not depend on a claude install on this host.
+  mkdir -p "$base/bin"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$base/bin/claude"
+  chmod +x "$base/bin/claude"
+  export PATH="$base/bin:$PATH"
   mkdir -p "$base/repo" "$short_root" "$base/tmp"
   git -C "$base/repo" init -q -b develop
   git -C "$base/repo" -c user.email=t@t -c user.name=t commit -q --allow-empty -m base

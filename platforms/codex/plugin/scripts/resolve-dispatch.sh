@@ -139,7 +139,7 @@ seat_excluded() {
 
 # Fleet-roster reviewer walk (fleet 01MAHKD57QE2GQD5DT809D976X): the review-loop seat is
 # unusable, so walk the published reviewer pool in order and take the first seat that
-# survives. Skipped: grok (the original engine, already unusable), the claude family
+# survives. Skipped: the original default engine (already unusable), the claude family
 # (the reviewer stays off it), seats on the operator exclusion list, and seats
 # quota-skip.js reports exhausted. A local-side seat carries the endpoint resolved from
 # the published local_engines list (rolePool rows have no endpoint column; the address
@@ -154,7 +154,7 @@ reviewer_pool_walk() { # <alt_engine> <alt_runner> <alt_why> <orig_reason>
   while IFS=$'\t' read -r side runner model; do
     [[ -n "$runner" && -n "$model" ]] || continue
     why=""
-    if [[ "$runner" == "grok" ]]; then
+    if [[ "$runner" == "$_legacy_runner" && "$model" == "$_legacy_model" ]]; then
       why="原引擎不可用（${orig_reason}）"
     elif [[ "$runner" == "claude-native" ]]; then
       why="claude 家族（reviewer 不走 Claude 家族）"
@@ -473,7 +473,8 @@ if routed="$(node "$POOL_ROUTE_JS" route --load --role "$ROLE" 2>/dev/null)"; th
     # engine (grok under Claude 5h pressure) is treated as no result — the route
     # falls through to the table default instead of dispatching into a 402.
     _load_runner="$(printf '%s' "$routed" | sed -n 's/.*"runner":"\([^"]*\)".*/\1/p')"
-    if _load_quota="$(node "$QUOTA_SKIP_JS" check --runner "$_load_runner" 2>/dev/null)"; then
+    _load_model="$(printf '%s' "$routed" | sed -n 's/.*"model":"\([^"]*\)".*/\1/p')"
+    if _load_quota="$(node "$QUOTA_SKIP_JS" check --runner "$_load_runner" --model "$_load_model" 2>/dev/null)"; then
       echo "warning: load route skipped for ${ROLE} (${_load_quota}); using defaults" >&2
     else
       _routed_engine="$(printf '%s' "$routed" | sed -n 's/.*"model":"\([^"]*\)".*/\1/p')"
@@ -529,8 +530,8 @@ result="$(node "$ROUTING_TABLE_JS" role "$ROLE")" || exit $?
 _legacy_model="$(printf '%s' "$result" | sed -n 's/.*"model":"\([^"]*\)".*/\1/p')"
 _legacy_runner="$(printf '%s' "$result" | sed -n 's/.*"runner":"\([^"]*\)".*/\1/p')"
 _review_reason=""
-if [[ "$_legacy_runner" == "grok" ]]; then
-  # Review-seat fallback (fleet 01MAHKD57QE2GQD5DT809D976X): the grok review default is
+if [[ "$ROLE" == "reviewer" && -n "$_legacy_runner" ]]; then
+  # Review-seat fallback (fleet 01MAHKD57QE2GQD5DT809D976X): the reviewer default is
   # skipped when the operator excludes it or its quota is exhausted, and the review-loop
   # roster's reviewer seat takes over. When that seat is itself unusable (excluded, not
   # listed on a published fleet roster, or quota exhausted), the resolution walks the
@@ -538,7 +539,7 @@ if [[ "$_legacy_runner" == "grok" ]]; then
   # builtin roster — nothing published to walk — does it still end in exit 3.
   if seat_excluded --json "$result"; then
     _review_reason="on the operator exclusion list"
-  elif _quota_reason="$(node "$QUOTA_SKIP_JS" check --runner grok --model "$_legacy_model" 2>/dev/null)"; then
+  elif _quota_reason="$(node "$QUOTA_SKIP_JS" check --runner "$_legacy_runner" --model "$_legacy_model" 2>/dev/null)"; then
     _review_reason="$_quota_reason"
   fi
   if [[ -n "$_review_reason" ]]; then

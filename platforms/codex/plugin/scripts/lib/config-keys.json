@@ -2507,7 +2507,8 @@
         "scripts/noncq.js",
         "scripts/profile-health.js",
         "scripts/quota-provider-sync.js",
-        "scripts/lib/model-pool.js"
+        "scripts/lib/model-pool.js",
+        "scripts/lib/cli-handover.js"
       ],
       "doc": null,
       "relates": [],
@@ -5951,6 +5952,54 @@
       ],
       "doc": null,
       "relates": []
+    },
+    {
+      "name": "AUTOPILOT_REVIEW_NO_FRAME_FIRST_RAW",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-review.sh"
+      ],
+      "doc": null,
+      "relates": [
+        "AUTOPILOT_REVIEW_NO_FRAME_RETRIED",
+        "AUTOPILOT_REVIEW_NO_FRAME_FROM"
+      ],
+      "note": "Set by dispatch-review.sh on the one-shot no-verdict-frame engine-switch child: the first attempt's raw output path, which the child copies onto its result as first_raw_log."
+    },
+    {
+      "name": "AUTOPILOT_REVIEW_NO_FRAME_FROM",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-review.sh"
+      ],
+      "doc": null,
+      "relates": [
+        "AUTOPILOT_REVIEW_NO_FRAME_RETRIED",
+        "AUTOPILOT_REVIEW_NO_FRAME_FIRST_RAW"
+      ],
+      "note": "Set by dispatch-review.sh on the one-shot no-verdict-frame engine-switch child: the frameless first engine (runner/model), which the child copies onto its result as switched_from."
+    },
+    {
+      "name": "AUTOPILOT_REVIEW_NO_FRAME_RETRIED",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-review.sh"
+      ],
+      "doc": null,
+      "relates": [
+        "AUTOPILOT_REVIEW_NO_FRAME_FROM",
+        "AUTOPILOT_REVIEW_NO_FRAME_FIRST_RAW"
+      ],
+      "note": "Set to 1 by dispatch-review.sh on the one re-dispatch after a runner exited normally without a verdict frame; the child reads it so it reports a second no-frame as no_verdict instead of switching again."
     },
     {
       "name": "AUTOPILOT_REVIEW_PACKET_DIR",

@@ -70,7 +70,7 @@ const PF_KTHREAD = 0x00200000;
 
 const MAX_LOG_BYTES = 2 * 1024 * 1024;
 const VALID_LOCKS = new Set(['held_by_us', 'free', 'unavailable']);
-const VALID_OUTCOMES = new Set(['removed', 'skipped', 'failed', 'pending', 'remove_failed', 'kept']);
+const VALID_OUTCOMES = new Set(['removed', 'skipped', 'failed', 'pending', 'remove_failed', 'kept', 'intent']);
 const VALID_PHASES = new Set(['decision', 'result']);
 const VALID_DECISIONS = new Set(['remove', 'skip', 'error', 'would_remove']);
 
@@ -142,10 +142,14 @@ function logWorktreeRemoval(entry = {}, env = process.env) {
     // Head provenance for THIS row, read at row-build time (pre-delete for the decision row).
     // Best-effort: it never changes the outcome, the return value, or anything but its two fields.
     const prov = readHeadProvenance(typeof entry.path === 'string' ? entry.path : '', env);
+    // An explicit 40-hex head (read by the caller BEFORE the delete) wins for the
+    // row: the post-delete row in a fresh process cannot re-read a gone path, so
+    // the caller carries the pre-delete head across both rows.
+    const explicitHead = typeof entry.head === 'string' && HEAD_RE.test(entry.head) ? entry.head : null;
     let line;
     if (VALID_PHASES.has(entry.phase)) {
       const decision = VALID_DECISIONS.has(entry.decision) ? entry.decision : 'skip';
-      line = `${JSON.stringify(buildProofRow(entry, lock, outcome, decision, entry.phase, prov))}\n`;
+      line = `${JSON.stringify(buildProofRow(entry, lock, outcome, decision, entry.phase, explicitHead ? { ...prov, head: explicitHead, head_on_remote_trunk: prov.head === explicitHead ? prov.head_on_remote_trunk : null } : prov))}\n`;
     } else {
       const row = {
         ts: typeof entry.ts === 'string' && entry.ts ? entry.ts : new Date().toISOString(),
@@ -157,8 +161,8 @@ function logWorktreeRemoval(entry = {}, env = process.env) {
         lock,
         live_pids: normalizePids(entry.live_pids),
         outcome,
-        head: prov.head,
-        head_on_remote_trunk: prov.head_on_remote_trunk,
+        head: explicitHead || prov.head,
+        head_on_remote_trunk: explicitHead ? (prov.head === explicitHead ? prov.head_on_remote_trunk : null) : prov.head_on_remote_trunk,
       };
       // registered-list mode (safe-delete.js) carries the registration id its
       // removal ran under; callers that do not set it keep byte-identical rows.
@@ -817,6 +821,7 @@ function main(argv) {
     else if (a === '--lock') opts.lock = argv[++i];
     else if (a === '--outcome') opts.outcome = argv[++i];
     else if (a === '--live-pids') opts.livePids = argv[++i];
+    else if (a === '--head') opts.head = argv[++i];
     else if (a === '--log-skip') opts.logSkip = true;
   }
 
@@ -853,7 +858,7 @@ function main(argv) {
   }
 
   if (cmd === 'log') {
-    logWorktreeRemoval({
+    const ok = logWorktreeRemoval({
       remover: opts.remover || 'unknown',
       path: opts.path || '',
       branch: opts.branch || null,
@@ -861,8 +866,9 @@ function main(argv) {
       lock: VALID_LOCKS.has(opts.lock) ? opts.lock : probeWorktreeLock(opts.path || ''),
       live_pids: parsePidArg(opts.livePids),
       outcome: opts.outcome || 'failed',
+      head: opts.head || undefined,
     });
-    return 0;
+    return ok ? 0 : 1;
   }
 
   return 2;

@@ -320,6 +320,44 @@ test('registered list delete: removed, the branch itself stays, removal log carr
   assert.equal(entry.registration, 'REG1');
 });
 
+test('registered list delete: intent row precedes removed and both carry the pre-delete head', (t) => {
+  const g = greenFixture('intentorder');
+  t.after(() => { fs.rmSync(g.fx.base, { recursive: true, force: true }); });
+  const r = runCli(registeredArgs({ list: g.list, repo: g.fx.repo, procRoot: emptyProc(g.fx.base) }));
+  assert.equal(r.status, 0, r.stderr);
+  const logFile = path.join(HOME, '.autopilot', 'autopilot', 'worktree-removals.jsonl');
+  const rows = fs.readFileSync(logFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l))
+    .filter((e) => e.path === g.wt.path);
+  assert.equal(rows.length, 2, JSON.stringify(rows));
+  assert.equal(rows[0].outcome, 'intent');
+  assert.equal(rows[1].outcome, 'removed');
+  assert.equal(rows[0].head, g.wt.head);
+  assert.equal(rows[1].head, g.wt.head);
+});
+
+test('registered list delete: unwritable removal record keeps the tree with removal_record_failed', (t) => {
+  const g = greenFixture('intentblocked');
+  t.after(() => { fs.rmSync(g.fx.base, { recursive: true, force: true }); });
+  const autoDir = path.join(HOME, '.autopilot', 'autopilot');
+  const backup = `${autoDir}.bak`;
+  const hadDir = fs.existsSync(autoDir);
+  if (hadDir) fs.renameSync(autoDir, backup);
+  fs.mkdirSync(path.dirname(autoDir), { recursive: true });
+  fs.writeFileSync(autoDir, 'blocker\n');
+  let r;
+  try {
+    r = runCli(registeredArgs({ list: g.list, repo: g.fx.repo, procRoot: emptyProc(g.fx.base) }));
+  } finally {
+    fs.rmSync(autoDir, { force: true });
+    if (hadDir) fs.renameSync(backup, autoDir);
+  }
+  assert.equal(r.status, 0, r.stderr);
+  const { rows } = parseRows(r);
+  assert.equal(rows[0].removed, false, JSON.stringify(rows[0]));
+  assert.ok(rows[0].reasons.includes('removal_record_failed'), JSON.stringify(rows[0]));
+  assert.equal(fs.existsSync(g.wt.path), true);
+});
+
 test('registered list delete without --yes only judges', (t) => {
   const g = greenFixture('judgeonly', { });
   t.after(() => { fs.rmSync(g.fx.base, { recursive: true, force: true }); });

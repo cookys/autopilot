@@ -271,4 +271,31 @@ _wt_is_registered_path "$SYM_REPO" "$SYM_BASE/link/other"; assert_eq "$?" 1 "unr
 ln -s "$SYM_BASE/real/wt" "$SYM_BASE/real/wt-alias"
 _wt_is_registered_path "$SYM_REPO" "$SYM_BASE/real/wt-alias"; assert_eq "$?" 1 "final-component symlink is not treated as registered"
 
+# --- 15. record-first: intent row precedes removed, both carry the pre-delete head ---
+R15="$TEST_TMP/r15"; setup_repo "$R15"
+git -C "$R15" worktree add -q "$TEST_TMP/r15-wt" -b b15
+R15_HEAD="$(git -C "$TEST_TMP/r15-wt" rev-parse HEAD)"
+run_reap "$R15" reap_worktree "$TEST_TMP/r15-wt"
+[ ! -d "$TEST_TMP/r15-wt" ] || fail "15: worktree should be removed"
+node - "$XDG_RUNTIME_DIR/autopilot/worktree-removals.jsonl" "$TEST_TMP/r15-wt" "$R15_HEAD" <<'NODE'
+const fs = require('fs');
+const rows = fs.readFileSync(process.argv[2], 'utf8').trim().split('\n').map((l) => JSON.parse(l))
+  .filter((r) => r.path === process.argv[3]);
+if (rows.length < 2 || rows[rows.length - 2].outcome !== 'intent' || rows[rows.length - 1].outcome !== 'removed') process.exit(1);
+if (rows[rows.length - 2].head !== process.argv[4] || rows[rows.length - 1].head !== process.argv[4]) process.exit(1);
+NODE
+assert_eq "$?" "0" "15: intent precedes removed and both carry the 40-hex pre-delete head"
+
+# --- 16. unwritable removal-record dir: tree is kept, not deleted ---
+R16="$TEST_TMP/r16"; setup_repo "$R16"
+git -C "$R16" worktree add -q "$TEST_TMP/r16-wt" -b b16
+BLOCKED_XDG="$TEST_TMP/blocked-xdg"; mkdir -p "$BLOCKED_XDG"
+printf 'blocker\n' > "$BLOCKED_XDG/autopilot"
+export XDG_RUNTIME_DIR="$BLOCKED_XDG"
+OUTCOME_ORPHAN=""
+run_reap "$R16" reap_worktree "$TEST_TMP/r16-wt"
+assert_eq "$OUTCOME_ORPHAN" "$TEST_TMP/r16-wt" "16: unwritable removal record keeps the tree as orphan"
+[ -d "$TEST_TMP/r16-wt" ] || fail "16: worktree must survive when the intent record cannot be written"
+export XDG_RUNTIME_DIR="$TEST_TMP/xdg-runtime"
+
 finalize_test

@@ -16219,7 +16219,9 @@ if [ "$WORKTREE_REUSED" -eq 0 ]; then
     # actual path. Downstream consumers already follow $WT from here: the sandbox binds the path
     # as it is now, and reuse/residue/teardown work from the recorded absolute path. The
     # nested-repo isolation check re-runs at the same strength as the placement block above —
-    # never loosened for the fallback location.
+    # never loosened for the fallback location. disk-guard itself already skips fallback
+    # candidates inside any repo working tree in EVERY sandbox mode (fleet
+    # 01MAQ031YN7KN6CV80WHQQY7DN); this bwrap leg stays as the placement-time backstop.
     _dg_root="$(printf '%s\n' "$_dg_out" | sed -n 's/^disk-guard: fallback-root: //p' | tail -n 1)"
     if [ -n "$_dg_root" ]; then
       # The move notice is the operator-facing record of the fallback (the guard's own stderr was

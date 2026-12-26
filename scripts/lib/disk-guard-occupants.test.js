@@ -166,6 +166,32 @@ function repoWithDispatchWorktrees(home) {
   return repo;
 }
 
+// Write `total` real, non-sparse bytes to `file` so `du -s -B1` and the file length agree.
+function writeRealBytes(file, total) {
+  const buf = Buffer.alloc(8 * 1024 * 1024, 0x5a);
+  const fd = fs.openSync(file, 'w', 0o644);
+  for (let n = 0; n < total; n += buf.length) fs.writeSync(fd, buf);
+  fs.closeSync(fd);
+}
+
+// A repo with one linked worktree that declares a build artifact but carries no dispatch marker,
+// so the guard's scratch measurement ignores it: the estimate stays at the 512 MiB floor and the
+// artifact's size only moves the reclaimable total. Used by the reclaimable-size tests.
+function repoWithDeclaredArtifact(home, name = 'repo') {
+  const repo = path.join(home, name);
+  git(['init', '-q', '-b', 'main', repo]);
+  git(['-C', repo, 'config', 'user.email', 't@t']);
+  git(['-C', repo, 'config', 'user.name', 't']);
+  fs.writeFileSync(path.join(repo, 'f.txt'), 'x\n');
+  git(['-C', repo, 'add', 'f.txt']);
+  git(['-C', repo, 'commit', '-q', '-m', 'base']);
+  const wt = path.join(home, 'wt');
+  git(['-C', repo, 'worktree', 'add', '-q', '-b', 'b0', wt]);
+  fs.mkdirSync(path.join(wt, '.autopilot'), { recursive: true });
+  fs.writeFileSync(path.join(wt, '.autopilot', 'build-artifacts.json'), JSON.stringify({ paths: ['build'] }));
+  return { repo, wt };
+}
+
 test('replay 01MAQ031YN7: 42.4-42.7 GiB free, 3 lanes, 4.3 KB checkout dispatches five times', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dg-replay-'));
   const runs = path.join(home, 'runs');
@@ -270,13 +296,15 @@ test('refusal with reclaimable artifacts covering the gap prints a verbatim pass
   const seam = path.join(home, 'statfs.json');
   fs.mkdirSync(runs);
   const repo = repoWithDispatchWorktrees(home);
-  // A declared 200 MB (sparse) build artifact in one worktree: enough to cover a ~0.1G gap.
+  // A declared build artifact in one worktree: enough occupied blocks to cover a ~0.1G gap. The
+  // worktree keeps no dispatch marker, so the guard's scratch estimate stays at the 512 MiB floor
+  // and the artifact's size only moves the reclaimable total.
   fs.mkdirSync(path.join(home, 'wt0', '.autopilot'), { recursive: true });
+  fs.rmSync(path.join(home, 'wt0', '.autopilot-worktree'), { force: true });
   const build = path.join(home, 'wt0', 'build');
   fs.mkdirSync(build);
   fs.writeFileSync(path.join(home, 'wt0', '.autopilot', 'build-artifacts.json'), JSON.stringify({ paths: ['build'] }));
-  fs.closeSync(fs.openSync(path.join(build, 'big.bin'), 'w', 0o644));
-  fs.truncateSync(path.join(build, 'big.bin'), 200 * 1024 * 1024);
+  writeRealBytes(path.join(build, 'big.bin'), 128 * 1024 * 1024);
   fs.writeFileSync(seam, JSON.stringify({ total_bytes: 400 * GIB, free_bytes: Math.round(24.9 * GIB) }));
   try {
     const r = spawnSync(process.execPath, [GUARD, 'check', '--path', home, '--repo', repo, '--estimated-bytes', '4300', '--fallback', '--rerun-cmd', 'echo rerun-it'], {
@@ -284,7 +312,7 @@ test('refusal with reclaimable artifacts covering the gap prints a verbatim pass
       env: { ...GUARD_ENV, HOME: home, AUTOPILOT_DISPATCH_RUNS_DIR: runs, AUTOPILOT_DISK_GUARD_FAKE_STATFS: seam },
     });
     assert.equal(r.status, 3);
-    assert.match(r.stderr, /shortfall [0-9.]+G; to make the rerun pass now: .*reap-build-artifacts\.js" sweep --repo ".*" --idle-min 0 && echo rerun-it/);
+    assert.match(r.stderr, /shortfall [0-9.]+G; to make the rerun pass now: .*reap-build-artifacts\.js' sweep --repo '.*' --idle-min 0 && echo rerun-it/);
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
   }
@@ -322,6 +350,228 @@ test('fallback: scanned <mount>/worktrees is used without config; nothing fittin
     assert.equal(alone.status, 3);
     assert.match(alone.stderr, /還差 [0-9.]+G，沒有可自動清的東西/);
     assert.doesNotMatch(alone.stderr, / && /);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+// ---- six fixes for the disk switch (fleet 01MAQ031YN7KN6CV80WHQQY7DN) ---------------------------
+
+// 1. A large fallback candidate is judged by the configured disk_guard.large_min_gb, not 100 GiB.
+test('a large fallback candidate uses the configured large_min_gb even when the primary is small', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dg-largemin1-'));
+  const runs = path.join(home, 'runs');
+  const seam = path.join(home, 'statfs.json');
+  fs.mkdirSync(runs);
+  const cand = path.join(home, 'cand');
+  fs.mkdirSync(path.join(cand, 'worktrees'), { recursive: true });
+  const check = (freeGiB, candFreeGiB, extra = {}) => {
+    fs.writeFileSync(seam, JSON.stringify({
+      total_bytes: 400 * GIB,
+      free_bytes: Math.round(freeGiB * GIB),
+      mounts: [{ root: cand, total_bytes: 1000 * GIB, free_bytes: Math.round(candFreeGiB * GIB) }],
+    }));
+    return spawnSync(process.execPath, [GUARD, 'check', '--path', home, '--estimated-bytes', '4300', '--fallback'], {
+      encoding: 'utf8', timeout: 25000,
+      env: { ...GUARD_ENV, HOME: home, AUTOPILOT_DISPATCH_RUNS_DIR: runs, AUTOPILOT_DISK_GUARD_FAKE_STATFS: seam, ...extra },
+    });
+  };
+  try {
+    // The candidate is a large disk with 150G free: the configured 200G threshold refuses it and
+    // the guard falls through to the plain refusal. Under the 100G default it wrongly fits.
+    const refused = check(25.1, 150, { AUTOPILOT_DISK_GUARD_LARGE_MIN_GB: '200' });
+    assert.equal(refused.status, 3, refused.stderr);
+    assert.doesNotMatch(refused.stderr, /fallback-root/);
+    // 250G free clears the configured 200G threshold and the worktree moves there.
+    const moved = check(25.1, 250, { AUTOPILOT_DISK_GUARD_LARGE_MIN_GB: '200' });
+    assert.equal(moved.status, 0, moved.stderr);
+    assert.match(moved.stderr, /fallback-root/);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+// 2. A fallback candidate inside any repository working tree is skipped in every sandbox mode.
+test('fallback candidates inside a repository working tree are skipped in every sandbox mode', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dg-norepo2-'));
+  const runs = path.join(home, 'runs');
+  const seam = path.join(home, 'statfs.json');
+  fs.mkdirSync(runs);
+  const nestedRepo = path.join(home, 'nested-repo');
+  git(['init', '-q', '-b', 'main', nestedRepo]);
+  git(['-C', nestedRepo, 'config', 'user.email', 't@t']);
+  git(['-C', nestedRepo, 'config', 'user.name', 't']);
+  const inRepo = path.join(nestedRepo, 'pool');
+  fs.mkdirSync(path.join(inRepo, 'worktrees'), { recursive: true });
+  const clean = path.join(home, 'clean');
+  fs.mkdirSync(path.join(clean, 'worktrees'), { recursive: true });
+  const seamData = {
+    total_bytes: 400 * GIB,
+    free_bytes: Math.round(25.1 * GIB),
+    mounts: [
+      { root: inRepo, total_bytes: 300 * GIB, free_bytes: 200 * GIB },
+      { root: clean, total_bytes: 300 * GIB, free_bytes: 200 * GIB },
+    ],
+  };
+  const env = { ...GUARD_ENV, HOME: home, AUTOPILOT_DISPATCH_RUNS_DIR: runs, AUTOPILOT_DISK_GUARD_FAKE_STATFS: seam };
+  try {
+    // The scan finds only the candidate outside every repo; the in-repo pool is skipped.
+    fs.writeFileSync(seam, JSON.stringify(seamData));
+    const scanned = spawnSync(process.execPath, [GUARD, 'check', '--path', home, '--estimated-bytes', '4300', '--fallback'], { encoding: 'utf8', timeout: 25000, env });
+    assert.equal(scanned.status, 0, scanned.stderr);
+    assert.match(scanned.stderr, new RegExp(`fallback-root: ${clean.replace(/[^A-Za-z0-9/._-]/g, (c) => `\\${c}`)}/worktrees`));
+    assert.doesNotMatch(scanned.stderr, /fallback-root:.*pool/);
+    // A configured root inside a repo is refused the same way, leaving the plain refusal.
+    const cfg = path.join(home, 'config.json');
+    fs.writeFileSync(cfg, JSON.stringify({ disk_guard: { fallback_roots: [inRepo] } }));
+    fs.writeFileSync(seam, JSON.stringify({ total_bytes: 400 * GIB, free_bytes: Math.round(25.1 * GIB) }));
+    const configured = spawnSync(process.execPath, [GUARD, 'check', '--path', home, '--estimated-bytes', '4300', '--fallback'], {
+      encoding: 'utf8', timeout: 25000, env: { ...env, AUTOPILOT_CONFIG_FILE: cfg },
+    });
+    assert.equal(configured.status, 3, configured.stderr);
+    assert.doesNotMatch(configured.stderr, /fallback-root/);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+// 3. The mount scan accepts local disk filesystems only; fake seam mounts carry an fstype too.
+test('the fallback mount scan accepts local disk filesystems only', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dg-localfs3-'));
+  const runs = path.join(home, 'runs');
+  const seam = path.join(home, 'statfs.json');
+  fs.mkdirSync(runs);
+  const nfs = path.join(home, 'nfs-mount');
+  const overlay = path.join(home, 'overlay-mount');
+  const ext4 = path.join(home, 'ext4-mount');
+  for (const d of [nfs, overlay, ext4]) fs.mkdirSync(path.join(d, 'worktrees'), { recursive: true });
+  const env = { ...GUARD_ENV, HOME: home, AUTOPILOT_DISPATCH_RUNS_DIR: runs, AUTOPILOT_DISK_GUARD_FAKE_STATFS: seam };
+  const check = (mounts) => {
+    fs.writeFileSync(seam, JSON.stringify({ total_bytes: 400 * GIB, free_bytes: Math.round(25.1 * GIB), mounts }));
+    return spawnSync(process.execPath, [GUARD, 'check', '--path', home, '--estimated-bytes', '4300', '--fallback'], { encoding: 'utf8', timeout: 25000, env });
+  };
+  try {
+    // nfs and overlay are never candidates; the ext4 mount next to them is.
+    const mixed = check([
+      { root: nfs, total_bytes: 300 * GIB, free_bytes: 200 * GIB, fstype: 'nfs' },
+      { root: overlay, total_bytes: 300 * GIB, free_bytes: 200 * GIB, fstype: 'overlay' },
+      { root: ext4, total_bytes: 300 * GIB, free_bytes: 200 * GIB, fstype: 'ext4' },
+    ]);
+    assert.equal(mixed.status, 0, mixed.stderr);
+    assert.match(mixed.stderr, new RegExp(`fallback-root: ${ext4.replace(/[^A-Za-z0-9/._-]/g, (c) => `\\${c}`)}/worktrees`));
+    assert.doesNotMatch(mixed.stderr, /fallback-root:.*nfs/);
+    assert.doesNotMatch(mixed.stderr, /fallback-root:.*overlay/);
+    // With no acceptable filesystem at all the scan finds nothing and the refusal stands.
+    const onlyNfs = check([{ root: nfs, total_bytes: 300 * GIB, free_bytes: 200 * GIB, fstype: 'nfs' }]);
+    assert.equal(onlyNfs.status, 3, onlyNfs.stderr);
+    assert.doesNotMatch(onlyNfs.stderr, /fallback-root/);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+// 4. An unmeasurable main checkout keeps a 512 MiB floor over the measured worktree size.
+test('an unmeasurable checkout floors the estimate at max(512 MiB, measured worktree size)', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dg-floor4-'));
+  const runs = path.join(home, 'runs');
+  const seam = path.join(home, 'statfs.json');
+  const duSeam = path.join(home, 'du.json');
+  fs.mkdirSync(runs);
+  const repo = repoWithDispatchWorktrees(home);
+  const check = (freeGiB, duMap) => {
+    fs.writeFileSync(seam, JSON.stringify({ total_bytes: 400 * GIB, free_bytes: Math.round(freeGiB * GIB) }));
+    fs.writeFileSync(duSeam, JSON.stringify(duMap));
+    return spawnSync(process.execPath, [GUARD, 'check', '--path', home, '--repo', repo], {
+      encoding: 'utf8', timeout: 25000,
+      env: { ...GUARD_ENV, HOME: home, AUTOPILOT_DISPATCH_RUNS_DIR: runs, AUTOPILOT_DISK_GUARD_FAKE_STATFS: seam, AUTOPILOT_DISK_GUARD_FAKE_DU: duSeam },
+    });
+  };
+  try {
+    // The repo itself is missing from the du map (unmeasurable) while the worktrees measure
+    // 300 KB: the reservation is max(512 MiB, 300 KB) = 0.5G, so 25.2G free must refuse.
+    const tiny = {};
+    for (let i = 0; i < 3; i++) tiny[path.join(home, `wt${i}`)] = 300 * 1024;
+    const refused = check(25.2, tiny);
+    assert.equal(refused.status, 3, refused.stderr);
+    assert.match(refused.stderr, /estimate 0\.5G\/lane/);
+    assert.equal(check(25.8, tiny).status, 0, '25.8G fits the 512 MiB floor');
+    // A measured worktree bigger than the floor wins: 2 GiB scratch => 25 + 2 = 27G.
+    const big = {};
+    for (let i = 0; i < 3; i++) big[path.join(home, `wt${i}`)] = 2 * GIB;
+    const bigRefused = check(26.5, big);
+    assert.equal(bigRefused.status, 3, bigRefused.stderr);
+    assert.match(bigRefused.stderr, /estimate 2G\/lane/);
+    assert.equal(check(27.5, big).status, 0, '27.5G fits the 2G measured reservation');
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+// 5. The reclaimable total counts occupied blocks on the primary filesystem only.
+test('reclaimable size counts occupied blocks on the primary filesystem only, not file length', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dg-blocks5-'));
+  const runs = path.join(home, 'runs');
+  const seam = path.join(home, 'statfs.json');
+  fs.mkdirSync(runs);
+  const { repo, wt } = repoWithDeclaredArtifact(home);
+  const check = (pathArg) => {
+    fs.writeFileSync(seam, JSON.stringify({ total_bytes: 400 * GIB, free_bytes: Math.round(25.45 * GIB) }));
+    return spawnSync(process.execPath, [GUARD, 'check', '--path', pathArg, '--repo', repo, '--estimated-bytes', '4300'], {
+      encoding: 'utf8', timeout: 30000,
+      env: { ...GUARD_ENV, HOME: home, AUTOPILOT_DISPATCH_RUNS_DIR: runs, AUTOPILOT_DISK_GUARD_FAKE_STATFS: seam },
+    });
+  };
+  try {
+    // A sparse 128M file: its apparent length would cover the ~0.05G gap, its occupied blocks
+    // do not, so no passing command is printed.
+    fs.mkdirSync(path.join(wt, 'build'));
+    fs.closeSync(fs.openSync(path.join(wt, 'build', 'big.bin'), 'w', 0o644));
+    fs.truncateSync(path.join(wt, 'build', 'big.bin'), 128 * 1024 * 1024);
+    const sparse = check(home);
+    assert.equal(sparse.status, 3, sparse.stderr);
+    assert.match(sparse.stderr, /還差 [0-9.]+G，沒有可自動清的東西/);
+    assert.doesNotMatch(sparse.stderr, /reap-build-artifacts\.js/);
+    // The same file occupying real blocks covers the gap and the command is printed.
+    writeRealBytes(path.join(wt, 'build', 'big.bin'), 128 * 1024 * 1024);
+    const real = check(home);
+    assert.equal(real.status, 3, real.stderr);
+    assert.match(real.stderr, /frees about/);
+    // An artifact on another filesystem does not count toward this disk's gap (st.dev differs).
+    if (process.platform === 'linux' && fs.existsSync('/dev/shm') && fs.statSync('/dev/shm').dev !== fs.statSync(home).dev) {
+      const shmDir = fs.mkdtempSync(path.join('/dev/shm', 'dg-blocks5-'));
+      try {
+        const otherFs = check(shmDir);
+        assert.equal(otherFs.status, 3, otherFs.stderr);
+        assert.match(otherFs.stderr, /還差 [0-9.]+G，沒有可自動清的東西/);
+        assert.doesNotMatch(otherFs.stderr, /reap-build-artifacts\.js/);
+      } finally {
+        fs.rmSync(shmDir, { recursive: true, force: true });
+      }
+    }
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+// 6. The printed cleanup command single-quotes its paths, escaping embedded quotes.
+test('the printed cleanup command single-quotes paths and escapes embedded quotes', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dg-quote6-'));
+  const runs = path.join(home, 'runs');
+  const seam = path.join(home, 'statfs.json');
+  fs.mkdirSync(runs);
+  const { repo, wt } = repoWithDeclaredArtifact(home, "re'po");
+  fs.mkdirSync(path.join(wt, 'build'));
+  writeRealBytes(path.join(wt, 'build', 'big.bin'), 128 * 1024 * 1024);
+  fs.writeFileSync(seam, JSON.stringify({ total_bytes: 400 * GIB, free_bytes: Math.round(25.45 * GIB) }));
+  try {
+    const r = spawnSync(process.execPath, [GUARD, 'check', '--path', home, '--repo', repo, '--estimated-bytes', '4300'], {
+      encoding: 'utf8', timeout: 30000,
+      env: { ...GUARD_ENV, HOME: home, AUTOPILOT_DISPATCH_RUNS_DIR: runs, AUTOPILOT_DISK_GUARD_FAKE_STATFS: seam },
+    });
+    assert.equal(r.status, 3, r.stderr);
+    const expected = `sweep --repo '${repo.replace(/'/g, `'\\''`)}'`;
+    assert.ok(r.stderr.includes(expected), `missing ${expected} in:\n${r.stderr}`);
+    assert.doesNotMatch(r.stderr, /--repo "/);
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
   }

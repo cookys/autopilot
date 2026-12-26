@@ -9,8 +9,10 @@
 // Exit 0 ok, 3 refused (one-line reason on stderr: free %, threshold, biggest reclaimable declared
 // artifact dirs). Below the threshold it first runs `sweep` (non-dry) on the repo and re-checks.
 // Disks >= 500 GiB require disk_guard.large_min_gb GiB free (default 100).
-// That setting is parsed only when the large-disk rule applies (not --reclaim,
-// and total >= 500 GiB). Other branches do not read it and do not warn.
+// That setting is parsed only when the large-disk rule can refuse (--reclaim never does): the
+// primary disk is >= 500 GiB, or --fallback runs in lane mode so a candidate disk may be — a
+// small primary then reads the setting too, so a large fallback candidate is judged by the
+// configured value, not the 100 GiB default. Other branches do not read it and do not warn.
 // Set it in ~/.autopilot/config.json or AUTOPILOT_DISK_GUARD_LARGE_MIN_GB (env wins).
 // Blank, non-numeric, or values outside 1..10000 are ignored and 100 is used.
 // Smaller disks require a 25 GiB floor plus a per-lane reservation for every lane including this
@@ -19,9 +21,11 @@
 // the measured size of the main checkout without it; the build scratch is the biggest of up to 3
 // existing dispatch worktrees' disk usage minus the checkout size, measured within a shared 2 s
 // budget (du, skipped when unmeasurable). With no measurement at all the scratch is 2x the checkout
-// size, at least 512 MiB. There is no flat 5G any more; AUTOPILOT_DISK_GUARD_EST_GB, when explicitly
-// set, still wins over all of that. An explicit --min-free-pct or AUTOPILOT_DISK_GUARD_MIN_FREE_PCT
-// retains the percentage rule. Percent-only test fixtures retain the 20% default.
+// size, at least 512 MiB; an unmeasurable checkout with a measured worktree keeps that 512 MiB
+// floor too, so a tiny worktree reading never becomes the whole reservation. There is no flat 5G
+// any more; AUTOPILOT_DISK_GUARD_EST_GB, when explicitly set, still wins over all of that. An
+// explicit --min-free-pct or AUTOPILOT_DISK_GUARD_MIN_FREE_PCT retains the percentage rule.
+// Percent-only test fixtures retain the 20% default.
 // --reclaim: a disk-cleanup dispatch (fleet 01MA23GEBJB80Y5WMR4PRWKKKK). The threshold becomes
 // "at least 1 GiB free" — the percentage and large-disk rules do not apply — so a P0 reclaim ticket
 // can still be dispatched on a nearly full disk; below 1 GiB it still refuses.
@@ -31,11 +35,17 @@
 // threshold on that disk's own numbers: disk_guard.fallback_roots (string array, env
 // AUTOPILOT_DISK_GUARD_FALLBACK_ROOTS ':'-separated wins), else a scan of other local filesystems'
 // mount points for an existing, owned-or-writable <mount>/worktrees directory (nothing is created,
-// no host path hardcoded). The first fitting root is announced on stderr as
+// no host path hardcoded; the scan accepts local disk filesystems only — ext2/3/4, xfs, btrfs,
+// zfs, f2fs, bcachefs — never tmpfs, overlay, nfs, cifs or fuse; a configured root bypasses the
+// scan and that filter). A candidate inside any repository working tree (a .git entry anywhere
+// above it) is skipped in every sandbox mode. The first fitting root is announced on stderr as
 // "disk-guard: fallback-root: <root>" and the caller re-points the worktree there; none fitting →
 // refusal as below. A lane-mode refusal ends with a command that passes when copied verbatim
 // (reclaim the measured build artifacts, then the caller's argv from --rerun-cmd), or, when nothing
 // reclaimable covers the gap, "還差 N G，沒有可自動清的東西" — never a command that fails again.
+// That reclaimable total counts only declared artifacts on the same filesystem as the primary disk,
+// sized by occupied blocks (du -s -B1; a single file: st.blocks * 512), not by file length, and the
+// printed command single-quotes its paths.
 // Test seams: AUTOPILOT_DISK_GUARD_FAKE_STATFS = JSON file {"free_pct":[5,50]} (number or list; one value
 // per statfs call, the last repeats) or {"total_bytes":..,"free_bytes":..} so no test fills a real disk;
 // an optional "mounts":[{"root":..,"total_bytes":..,"free_bytes":..}] list stands in for /proc/mounts and
@@ -58,8 +68,10 @@ const MIB = 1024 * 1024;
 // Shared budget for one measurement round (the up-to-3 worktree du's; the checkout size du gets
 // its own round). A measurement over the budget is killed and skipped, never a refusal.
 const MEASURE_BUDGET_MS = 2000;
-// Kernel virtual filesystems from /proc/mounts that can never host a worktree.
-const VIRTUAL_FS = new Set(['proc', 'sysfs', 'devtmpfs', 'devpts', 'securityfs', 'cgroup', 'cgroup2', 'pstore', 'bpf', 'configfs', 'debugfs', 'tracefs', 'fusectl', 'hugetlbfs', 'mqueue', 'nsfs', 'ramfs', 'autofs', 'binfmt_misc', 'efivarfs', 'selinuxfs']);
+// Filesystems from /proc/mounts that may host a worktree: local disk filesystems only. Everything
+// else — tmpfs, overlay, nfs, cifs, fuse and the kernel virtual ones — is never scanned. A
+// configured fallback root bypasses the scan and this list entirely.
+const LOCAL_FS = new Set(['ext2', 'ext3', 'ext4', 'xfs', 'btrfs', 'zfs', 'f2fs', 'bcachefs']);
 
 // 5 -> "5", 0.500004 -> "0.5": thresholds in the refusal line stay as readable as before.
 function fmtG(n) {
@@ -312,6 +324,26 @@ function duBytes(p, deadline) {
   return m ? Number(m[1]) : null;
 }
 
+// Occupied blocks of p: a directory via `du -s -B1` (no --apparent-size), a single file via
+// st.blocks * 512 — never the file length, which a sparse file overstates. 0 when unmeasurable;
+// the artifact then just does not count.
+function usedBytes(p) {
+  let st;
+  try { st = fs.statSync(p); } catch { return 0; }
+  if (!st.isDirectory()) return st.blocks * 512;
+  let r;
+  try {
+    r = spawnSync('du', ['-s', '-B1', p], { timeout: MEASURE_BUDGET_MS, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  } catch { return 0; }
+  const m = r && !r.error && r.status === 0 ? /^(\d+)\s+(.+)$/.exec(r.stdout.trim()) : null;
+  return m ? Number(m[1]) : 0;
+}
+
+// Single-quote `s` as one shell word; an embedded ' becomes '\''.
+function shQuote(s) {
+  return `'${String(s).replace(/'/g, `'\\''`)}'`;
+}
+
 // Existing dispatch worktrees of this repo (schema-2 marker), at most 3. Never throws.
 function dispatchWorktrees(repo) {
   let out = '';
@@ -353,7 +385,13 @@ function perLaneEstimateGiB(repo, checkoutEstimate) {
   try {
     if (checkout == null && repo) checkout = duBytes(repo, Date.now() + MEASURE_BUDGET_MS);
     const scratch = measuredScratchBytes(repo, checkout);
-    if (scratch != null) return ((checkout || 0) + scratch) / GIB;
+    if (scratch != null) {
+      // An unmeasurable main checkout must not shrink the reservation to whatever small piece a
+      // measured worktree happens to be: the estimate is then at least the larger of 512 MiB and
+      // the measured worktree size (which is exactly the scratch when the checkout is unknown).
+      const total = checkout == null ? Math.max(scratch, 512 * MIB) : checkout + scratch;
+      return total / GIB;
+    }
   } catch { /* fall through to the no-measurement floor */ }
   return Math.max(2 * (checkout || 0), 512 * MIB) / GIB;
 }
@@ -389,6 +427,20 @@ function usableDir(p) {
   try { fs.accessSync(p, fs.constants.W_OK); return true; } catch { return false; }
 }
 
+// True when `p` sits inside a repository working tree: some directory from p upwards holds a .git
+// entry (a directory on a main checkout, a file in a linked worktree). A fallback location inside
+// a repo is skipped in every sandbox mode; dispatch-hetero.sh keeps its own bwrap backstop.
+function insideRepoTree(p) {
+  let cur;
+  try { cur = path.resolve(p); } catch { return true; }
+  for (;;) {
+    try { if (fs.existsSync(path.join(cur, '.git'))) return true; } catch { return true; }
+    const up = path.dirname(cur);
+    if (up === cur) return false;
+    cur = up;
+  }
+}
+
 // Mount points of OTHER local filesystems, each with an existing <mount>/worktrees directory that
 // is owned by us or writable. From AUTOPILOT_DISK_GUARD_FAKE_STATFS "mounts" when set, else Linux
 // /proc/mounts. No host path is hardcoded and no directory is created.
@@ -404,7 +456,9 @@ function scannedFallbackRoots(primaryDir) {
     seamMode = true;
     entries = (Array.isArray(fake && fake.mounts) ? fake.mounts : [])
       .filter((m) => m && typeof m.root === 'string' && m.root.startsWith('/'))
-      .map((m) => ({ mp: m.root, fstype: 'seam' }));
+      // An entry may carry its own fstype (filtered by the same allowlist as real mounts);
+      // without one it stands for a local disk and always passes.
+      .map((m) => ({ mp: m.root, fstype: typeof m.fstype === 'string' ? m.fstype : 'seam' }));
   } else {
     let text = '';
     try { text = fs.readFileSync('/proc/mounts', 'utf8'); } catch { return []; }
@@ -416,7 +470,10 @@ function scannedFallbackRoots(primaryDir) {
   const out = [];
   const seen = new Set();
   for (const { mp, fstype } of entries) {
-    if (!mp.startsWith('/') || VIRTUAL_FS.has(fstype)) continue;
+    if (!mp.startsWith('/')) continue;
+    // Real mounts must be a local disk filesystem; a seam entry without an explicit fstype
+    // ('seam') stands for one. tmpfs, overlay, nfs, cifs and fuse never pass.
+    if (fstype !== 'seam' && !LOCAL_FS.has(fstype)) continue;
     let st;
     try { st = fs.statSync(mp); } catch { continue; }
     if (!st.isDirectory()) continue;
@@ -466,8 +523,10 @@ function main(argv) {
     estimate = explicitEst >= 0 ? explicitEst : perLaneEstimateGiB(repo, checkoutEstimate);
     neededFor = (count) => floor + estimate * (1 + count);
   }
-  // Skip the config/env read unless the large-disk floor can actually refuse.
-  const largeMin = !reclaim && Number.isFinite(free.total) && free.total >= 500 * gib
+  // Read the config/env unless the large-disk floor can never refuse: --reclaim never consults it,
+  // and without --fallback only a large primary does. A small primary with --fallback reads it
+  // too, so a large fallback candidate is judged by the configured value, not the 100 GiB default.
+  const largeMin = !reclaim && Number.isFinite(free.total) && (free.total >= 500 * gib || (fallback && laneMode))
     ? largeDiskMinGb()
     : LARGE_MIN_DEFAULT;
   const enough = (space, count) => {
@@ -493,6 +552,9 @@ function main(argv) {
     const configured = configFallbackRoots();
     const candidates = configured == null ? scannedFallbackRoots(dir) : configured.filter(usableDir);
     for (const cand of candidates) {
+      // A fallback location inside any repository working tree is refused in every sandbox mode
+      // (a worktree nested in a repo breaks sandbox binds and teardown); try the next candidate.
+      if (insideRepoTree(cand)) continue;
       let space;
       try { space = freeSpace(cand); } catch { continue; }
       if (!Number.isFinite(space.total) || !Number.isFinite(space.bytes)) continue;
@@ -507,7 +569,17 @@ function main(argv) {
   let reclaimableTotal = 0;
   if (repo) {
     const dry = lib.sweep(repo, { dryRun: true, idleMin: 0 });
-    reclaimableTotal = dry.removed.reduce((n, x) => n + x.bytes, 0);
+    // Only artifacts on the same filesystem as the primary disk help close THIS gap, and they
+    // count at their occupied blocks (du -s -B1; a single file: st.blocks * 512), not the file
+    // length a sparse file would overstate.
+    let primaryDev = null;
+    try { primaryDev = fs.statSync(dir).dev; } catch { /* no same-fs filter then */ }
+    reclaimableTotal = dry.removed.reduce((n, x) => {
+      const full = x.worktree && x.path ? path.join(x.worktree, x.path) : null;
+      if (!full) return n;
+      try { if (primaryDev != null && fs.statSync(full).dev !== primaryDev) return n; } catch { return n; }
+      return n + usedBytes(full);
+    }, 0);
     const top = dry.removed.sort((a, b) => b.bytes - a.bytes).slice(0, 3).map((x) => `${x.worktree}/${x.path} ${human(x.bytes)}`);
     if (top.length) hint = top.join(', ');
   }
@@ -533,7 +605,7 @@ function main(argv) {
   // no command — never a command that fails again.
   if (laneMode && Number.isFinite(free.bytes)) {
     const shortfallG = Math.ceil((Math.max(neededFor(flight.count) * gib - (free.bytes - (checkoutEstimate || 0)), 0) / gib) * 10) / 10;
-    const sweepCmd = `node "${path.join(__dirname, '..', 'reap-build-artifacts.js')}" sweep --repo "${repo}" --idle-min 0`;
+    const sweepCmd = `node ${shQuote(path.join(__dirname, '..', 'reap-build-artifacts.js'))} sweep --repo ${shQuote(repo)} --idle-min 0`;
     if (repo && reclaimableTotal > 0 && reclaimableTotal >= neededFor(flight.count) * gib - (free.bytes - (checkoutEstimate || 0))) {
       process.stderr.write(rerunCmd
         ? `disk-guard: shortfall ${shortfallG}G; to make the rerun pass now: ${sweepCmd} && ${rerunCmd}\n`

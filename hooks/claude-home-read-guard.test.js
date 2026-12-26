@@ -5931,7 +5931,7 @@ function gmsInitRepo() {
   return git;
 }
 
-test('guardmsg1: a two-level script chain names the real trigger file, its line, the line text and the route', () => {
+test('guardmsg1: a two-level script chain names the real trigger file, its line and the route', () => {
   const git = gmsInitRepo();
   const a = path.join(gmsRepo, 'a.sh');
   const b = path.join(gmsRepo, 'lib', 'b.sh');
@@ -5944,12 +5944,12 @@ test('guardmsg1: a two-level script chain names the real trigger file, its line,
     denied(res);
     const msg = res.hookSpecificOutput.permissionDecisionReason;
     assert.ok(msg.includes(`觸發的字在 ${b} 第 3 行`), msg);
-    assert.ok(msg.includes('cat $HOME/.claude/settings.json'), msg);
+    assert.ok(!msg.includes('cat $HOME/.claude/settings.json'), `line text must not print: ${msg}`);
     assert.ok(msg.includes(`。走法：${a} → ${b}`), msg);
   } finally { fs.rmSync(gmsRepo, { recursive: true, force: true }); }
 });
 
-test('guardmsg1: a one-level script names file, line and line text, with no route', () => {
+test('guardmsg1: a one-level script names file and line only, with no route', () => {
   const git = gmsInitRepo();
   const a = path.join(gmsRepo, 'a.sh');
   fs.writeFileSync(a, `#!/bin/sh\ntrue\ncat $HOME/.claude/settings.json\n`, { mode: 0o755 });
@@ -5959,12 +5959,12 @@ test('guardmsg1: a one-level script names file, line and line text, with no rout
     denied(res);
     const msg = res.hookSpecificOutput.permissionDecisionReason;
     assert.ok(msg.includes(`觸發的字在 ${a} 第 3 行`), msg);
-    assert.ok(msg.includes('cat $HOME/.claude/settings.json'), msg);
+    assert.ok(!msg.includes('cat $HOME/.claude/settings.json'), `line text must not print: ${msg}`);
     assert.ok(!msg.includes('。走法：'), msg);
   } finally { fs.rmSync(gmsRepo, { recursive: true, force: true }); }
 });
 
-test('guardmsg1: a runtime-assembled key on the trigger line is masked in the message and the row', () => {
+test('guardmsg1: a runtime-assembled key on the trigger line is absent from the message and the row', () => {
   const git = gmsInitRepo();
   const key = 'FK' + crypto.randomBytes(16).toString('hex') + 'LK';
   const a = path.join(gmsRepo, 'a.sh');
@@ -5976,7 +5976,8 @@ test('guardmsg1: a runtime-assembled key on the trigger line is masked in the me
     const res = call('Bash', { command: 'bash a.sh' }, { AUTOPILOT_GATE_DENY_LOG: log }, gmsRepo);
     denied(res);
     const msg = res.hookSpecificOutput.permissionDecisionReason;
-    assert.ok(msg.includes('〔已遮罩〕'), msg);
+    assert.ok(msg.includes(`觸發的字在 ${a} 第 3 行`), msg);
+    assert.ok(!msg.includes('cat $HOME/.claude/x'), `line text must not print: ${msg}`);
     assert.ok(!msg.includes(key), msg);
     const rows = readDenyRows(log);
     assert.equal(rows.length, 1);
@@ -6091,7 +6092,7 @@ test('guardmsg2: a tracked symlink to an untracked prod.env target shows file an
   } finally { fs.rmSync(gmsRepo, { recursive: true, force: true }); }
 });
 
-test('guardmsg2: a tracked symlink to a tracked plain script still prints the trigger line', () => {
+test('guardmsg2: a tracked symlink to a tracked plain script shows file and line only, never the line text', () => {
   const git = gmsInitRepo();
   const real = path.join(gmsRepo, 'real.sh');
   const link = path.join(gmsRepo, 'link.sh');
@@ -6103,7 +6104,7 @@ test('guardmsg2: a tracked symlink to a tracked plain script still prints the tr
     denied(res);
     const msg = res.hookSpecificOutput.permissionDecisionReason;
     assert.ok(msg.includes(`觸發的字在 ${real} 第 3 行`), msg);
-    assert.ok(msg.includes('cat $HOME/.claude/xGMS2C'), `line text must print when literal and real path both pass: ${msg}`);
+    assert.ok(!msg.includes('xGMS2C'), `line text must not print: ${msg}`);
   } finally { fs.rmSync(gmsRepo, { recursive: true, force: true }); }
 });
 
@@ -6171,7 +6172,7 @@ test('guardmsg3: an untracked script literally named [r]eal.sh is denied, and th
   } finally { fs.rmSync(gmsRepo, { recursive: true, force: true }); }
 });
 
-test('guardmsg3: a tracked script whose name holds [1] still prints the trigger line', () => {
+test('guardmsg3: a tracked script whose name holds [1] shows file and line only, never the line text', () => {
   const git = gmsInitRepo();
   const f = path.join(gmsRepo, 's[1]t.sh');
   fs.writeFileSync(f, `#!/bin/sh\ntrue\ncat $HOME/.claude/xGMS3C\n`, { mode: 0o755 });
@@ -6181,7 +6182,7 @@ test('guardmsg3: a tracked script whose name holds [1] still prints the trigger 
     denied(res);
     const msg = res.hookSpecificOutput.permissionDecisionReason;
     assert.ok(msg.includes(`觸發的字在 ${f} 第 3 行`), msg);
-    assert.ok(msg.includes('cat $HOME/.claude/xGMS3C'), `line text must print when the pattern-named file itself is tracked: ${msg}`);
+    assert.ok(!msg.includes('xGMS3C'), `line text must not print: ${msg}`);
   } finally { fs.rmSync(gmsRepo, { recursive: true, force: true }); }
 });
 
@@ -6960,7 +6961,9 @@ test('guardmsg4b: password-like trigger lines print file and line number only, n
       const res = call('Bash', { command: 'bash s.sh' }, { AUTOPILOT_GATE_DENY_LOG: log }, gmsRepo);
       denied(res);
       const msg = res.hookSpecificOutput.permissionDecisionReason;
-      assert.ok(msg.includes(`觸發的字在 ${s} 第 3 行（該行可能含密碼，不顯示）`), `${line.slice(0, 18)}…: ${msg}`);
+      assert.ok(msg.includes(`觸發的字在 ${s} 第 3 行`), `${line.slice(0, 18)}…: ${msg}`);
+      assert.ok(!msg.includes('第 3 行：'), `line text must not print for: ${line.slice(0, 18)}…`);
+      assert.ok(!msg.includes('（該行可能含密碼，不顯示）'), msg);
       assert.ok(!msg.includes(PW), `value leaked into the message for: ${line.slice(0, 18)}…`);
       assert.ok(!msg.includes(PW.slice(0, 8)), `value prefix leaked into the message for: ${line.slice(0, 18)}…`);
       const raw = fs.readFileSync(log, 'utf8');
@@ -6978,7 +6981,7 @@ test('guardmsg4b: password-like trigger lines print file and line number only, n
   } finally { fs.rmSync(gmsRepo, { recursive: true, force: true }); }
 });
 
-test('guardmsg4b: a trigger line without any password-like word still prints its line text', () => {
+test('guardmsg4b: a trigger line without any password-like word also prints file and line number only', () => {
   const git = gmsInitRepo();
   const s = path.join(gmsRepo, 's.sh');
   const line = 'cat $HOME/.claude/xNORMAL4B';
@@ -6988,8 +6991,56 @@ test('guardmsg4b: a trigger line without any password-like word still prints its
     const res = call('Bash', { command: 'bash s.sh' }, {}, gmsRepo);
     denied(res);
     const msg = res.hookSpecificOutput.permissionDecisionReason;
-    assert.ok(msg.includes(`觸發的字在 ${s} 第 3 行：${line}`), msg);
+    assert.ok(msg.includes(`觸發的字在 ${s} 第 3 行`), msg);
+    assert.ok(!msg.includes(line), `line text must not print: ${msg}`);
     assert.ok(!msg.includes('（該行可能含密碼，不顯示）'), msg);
+  } finally { fs.rmSync(gmsRepo, { recursive: true, force: true }); }
+});
+
+test('guardmsg5: featureless password forms on the trigger line never reach the message or the deny row', () => {
+  const git = gmsInitRepo();
+  const s = path.join(gmsRepo, 's.sh');
+  const secret = 'FK' + crypto.randomBytes(8).toString('hex') + 'LK';
+  const forms = [
+    `DB_PASS=${secret}`,
+    `PGPASS=${secret}`,
+    `DB_PW=${secret}`,
+    `tool --pass ${secret}`,
+    `tool --passphrase ${secret}`,
+    `curl -b sid=${secret}`,
+    `curl -H 'Cookie: sid=${secret}'`,
+    `IDENTIFIED BY '${secret}'`,
+    `pwd: ${secret}`,
+    `密碼：${secret}`,
+    `redis-cli -a ${secret}`,
+    `echo ${secret} | sudo -S true`,
+    `docker login reg user ${secret}`,
+    `mysql -p${secret}`,
+    `mysql -p ${secret}`,
+    `tool -u name:${secret}`,
+  ];
+  try {
+    for (const form of forms) {
+      const log = path.join(temp, `deny-featureless-${secret.slice(2, 10)}`, 'gate-deny.jsonl');
+      try { fs.rmSync(path.dirname(log), { recursive: true, force: true }); } catch {}
+      const line = `${form}; cat $HOME/.claude/settings.json`;
+      fs.writeFileSync(s, `#!/bin/sh\ntrue\n${line}\n`, { mode: 0o755 });
+      git(['add', 's.sh']);
+      const res = call('Bash', { command: 'bash s.sh' }, { AUTOPILOT_GATE_DENY_LOG: log }, gmsRepo);
+      denied(res);
+      const msg = res.hookSpecificOutput.permissionDecisionReason;
+      assert.ok(msg.includes(`觸發的字在 ${s} 第 3 行`), `${form.slice(0, 24)}…: ${msg}`);
+      assert.ok(!msg.includes(secret), `secret leaked into the message for: ${form.slice(0, 24)}…`);
+      assert.ok(!msg.includes(secret.slice(0, 8)), `secret prefix leaked into the message for: ${form.slice(0, 24)}…`);
+      const raw = fs.readFileSync(log, 'utf8');
+      const rows = readDenyRows(log);
+      assert.equal(rows.length, 1, `one row per form: ${form.slice(0, 24)}…`);
+      assert.equal(rows[0].file, s);
+      assert.equal(rows[0].line, 3);
+      assert.ok(!raw.includes(secret), `secret leaked into the deny row for: ${form.slice(0, 24)}…`);
+      assert.ok(!raw.includes(secret.slice(0, 8)), `secret prefix leaked into the deny row for: ${form.slice(0, 24)}…`);
+      assert.ok(!JSON.stringify(rows[0]).includes(secret), `secret leaked into the deny row for: ${form.slice(0, 24)}…`);
+    }
   } finally { fs.rmSync(gmsRepo, { recursive: true, force: true }); }
 });
 

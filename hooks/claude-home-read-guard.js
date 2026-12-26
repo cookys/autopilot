@@ -4568,65 +4568,11 @@ function lineOfWord(text, word) {
   for (let i = 0; i < lines.length; i += 1) if (lines[i].includes(needle)) return i + 1;
   return null;
 }
-// Called only after a deny decision (allow paths must not pay for it). 500 ms timeout; any
-// failure or timeout counts as "not under version control" (no line text shown). The `--`
-// ends option parsing: a file name that looks like a git option (--cached) is a pathspec,
-// not a flag, or an untracked file would read as tracked (guardmsg2). `--literal-pathspecs`
-// keeps `*`, `?`, `[...]` and leading `:(...)` in the name literal: as a pathspec pattern an
-// untracked file named like a glob could match a different tracked file and read as versioned,
-// and its line text would be printed (guardmsg3).
-function fileUnderGit(file, cwd) {
-  try {
-    const { spawnSync } = require('node:child_process');
-    const rel = path.isAbsolute(file) ? path.relative(cwd || process.cwd(), file) : file;
-    const r = spawnSync('git', ['--literal-pathspecs', 'ls-files', '--error-unmatch', '--', rel], { cwd: cwd || process.cwd(), timeout: 500 });
-    return r.status === 0;
-  } catch { return false; }
-}
-// The repo's existing masker; a load or throw failure means "no line text".
-function maskedLineText(line) {
-  try {
-    const { maskSecrets } = require('../scripts/lib/mask-secrets.js');
-    return maskSecrets(String(line).replace(/\r?\n/g, ' ')).slice(0, 160);
-  } catch { return null; }
-}
-// The line text is withheld (file name + line number only) when the LITERAL path or the REAL
-// path (what the file resolves to as a link; an unresolvable real path withholds the text
-// too) fails any of: the name is .env* or *.env; the extension is a config/credential
-// shape; the name contains credential or secret; the file sits inside a protected config
-// directory (its content must NEVER be printed); the file is not under git version control;
-// or the mask cannot be produced.
-function lineTextOf(file, cwd, rawLine) {
-  try {
-    // A link may point anywhere: every check runs on the literal path and on the real path
-    // (guardmsg2); one failure withholds the line.
-    let real;
-    try { real = fs.realpathSync(file); } catch { return null; }
-    for (const p of new Set([file, real])) {
-      const base = path.basename(p);
-      if (/^\.env/.test(base) || /\.env$/.test(base)) return null;
-      if ({ '.json': 1, '.yaml': 1, '.yml': 1, '.toml': 1, '.ini': 1, '.conf': 1, '.cnf': 1, '.cfg': 1, '.properties': 1, '.pem': 1, '.key': 1 }[path.extname(p).toLowerCase()]) return null;
-      if (/credential|secret/i.test(base)) return null;
-      if (configRoot(p, protectedHomes())) return null;
-      if (!fileUnderGit(p, cwd)) return null;
-    }
-    return maskedLineText(rawLine);
-  } catch { return null; }
-}
-// A trigger line that may carry a password in this round's forms (guardmsg4b,
-// 01MAHJ9DHE0ZHNA2NJV09P8M1R): the message and the gate-deny row keep the file name and
-// line number but withhold the line. ONE place judges it — both the printed message and
-// the record go through contentTrigger. Case-insensitive substring match.
-function passwordLikeLine(rawLine) {
-  const s = String(rawLine || '');
-  if (/(password|passwd|pwd=|token|secret|key|auth|bearer|credential)/i.test(s)) return true;
-  if (/[^\s:@]+:[^\s@]+@/.test(s)) return true; // 帳號:密碼@
-  if (/(^|\s)-u(?:\S+|\s+\S+)/.test(s) || /(^|\s)-p(?:\S+|\s+\S+)/.test(s)) return true;
-  return false;
-}
 // The real trigger file (innermost chain entry), the 1-based line of the trigger word in it,
 // and the route (outermost → trigger). Called only on the deny path; every uncertainty
-// degrades to a missing detail, never to a changed verdict.
+// degrades to a missing detail, never to a changed verdict. The deny message names only
+// the file and line number — never the line's text, which may carry a password in a form
+// no word list can recognise.
 function contentTrigger(hit, payload) {
   const chain = hitChainSnapshot || [];
   if (!chain.length) return null;
@@ -4634,20 +4580,10 @@ function contentTrigger(hit, payload) {
   const raw = deniedTrigger.get(String(hit));
   let line = lineOfWord(top.text, raw);
   if (line === null) line = lineOfWord(top.text, String(hit));
-  const route = chain.map((e) => e.file);
-  if (line === null) return { file: top.file, line: null, lineText: null, lineWithheld: false, chain: route };
-  const rawLine = String(String(top.text).split('\n')[line - 1] || '').trim();
-  const lineText = lineTextOf(top.file, payload.cwd || process.cwd(), rawLine);
-  // Withhold the line when it WOULD print and it looks like it carries a password.
-  const lineWithheld = lineText !== null && passwordLikeLine(rawLine);
-  return { file: top.file, line, lineText: lineWithheld ? null : lineText, lineWithheld, chain: route };
+  return { file: top.file, line, chain: chain.map((e) => e.file) };
 }
 function contentHitPhrase(t) {
-  let core;
-  if (t.line && t.lineText !== null) core = `觸發的字在 ${t.file} 第 ${t.line} 行：${t.lineText}`;
-  else if (t.line && t.lineWithheld) core = `觸發的字在 ${t.file} 第 ${t.line} 行（該行可能含密碼，不顯示）`;
-  else if (t.line) core = `觸發的字在 ${t.file} 第 ${t.line} 行`;
-  else core = `觸發的字在 ${t.file} 裡`;
+  const core = t.line ? `觸發的字在 ${t.file} 第 ${t.line} 行` : `觸發的字在 ${t.file} 裡`;
   return core + (t.chain.length > 1 ? `。走法：${t.chain.join(' → ')}` : '');
 }
 // The exit-side presentation of a deny: which path and trigger word may be printed, the rule

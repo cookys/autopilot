@@ -3866,31 +3866,54 @@ function redirectScriptDecision(segment, here, depth, deadline, fullCommand) {
   }
   return null;
 }
-// 01MAHJ9DHE0ZHNA2NJV09P8M1R: the cd-into-own-memory read exception holds only for a fixed shape, any
-// doubt failing closed to enter-and-block. (1) The target rides the own-project read exception AND is the
-// `memory` dir or below, never the project root itself. (2) The cd is a top-level segment (depth 0, no
-// grouping, substitution or redirect in its own segment). (3) Everything after the cd — heredoc bodies and
-// their closer lines stripped — is segments led by plain reader commands, with no `..`, backslash, `$`,
-// backtick, paren, brace or `<(` outside heredoc bodies; a wildcard word is only allowed as the whole word
-// `*` or `*.ext`, every heredoc delimiter after the cd must be quoted (`<<<` is barred), so `.?`, `.[.]`,
-// `.*` and an expanding unquoted heredoc body all fail closed (a plain `*.md` is fine); a second cd leads no
-// allowed segment, so it is barred too.
-const CD_READER_CMDS = new Set(['ls', 'cat', 'head', 'tail', 'wc', 'grep', 'echo', 'printf', 'stat']);
-function cdOwnReadFixedShape(p, payload, command, depth, cdPart) {
+// 01MAHJ9DHE0ZHNA2NJV09P8M1R: the cd-into-own-memory exception is a FIXED SHAPE — any doubt fails closed to
+// enter-and-block. The segments up to and including the target cd are each exactly `cd <word>` (word
+// `~?[A-Za-z0-9_.\/-]+`, no `..`, no leading `-`); after it, segments join only on `&&`/`;`/newline/`|` and
+// are led by a plain reader (no printf/stat); every word is a plain word (no `..`), a whole `*` or `*.ext`,
+// a quoted literal without `$`/backtick/backslash/newline/quote, or a single-dash option (grep bars f/r/R) —
+// any `--` word bars the shape; a redirect is `>`/`>>` plus a bare filename (no `/`, no `..`); a heredoc is
+// only a quoted `<<'word'` right after `cat`, one per segment — `<<-`, `<<<`, `<`, `2>`, `&>` and a second
+// cd bar the exception.
+const CD_OWN_READERS = new Set(['ls', 'cat', 'head', 'tail', 'wc', 'grep', 'echo']);
+const CD_OWN_FILE_RE = /^[A-Za-z0-9_.-]+$/;
+function cdOwnReadFixedShape(p, payload, command, depth, parts, si) {
   if (depth !== 0) return false;
   const roots = ownProjectRoots(payload);
   if (!roots.some((o) => exceptionAllows(p, o, false, process.env.AUTOPILOT_CLAUDE_HOME_EXCEPTION))) return false;
   if (!roots.some((o) => { const m = path.join(o, 'memory'); return p === m || p.startsWith(m + path.sep); })) return false;
-  if (/[(){}$`<>\\]/.test(cdPart.text)) return false;
-  let after = command.slice(cdPart.end);
+  for (const s of parts.slice(0, si + 1)) {
+    const w = rawWords(s.text);
+    if (w.length !== 2 || w[0] !== 'cd' || !/^~?[A-Za-z0-9_.\/-]+$/.test(w[1]) || w[1].includes('..') || w[1].startsWith('-')) return false;
+  }
+  let after = command.slice(parts[si].end);
   for (const s of heredocBodySpans(after).sort((a, b) => b.start - a.start)) {
     const term = after.indexOf('\n', s.end);
-    after = after.slice(0, s.start) + after.slice(term < 0 ? after.length : term + 1);
+    after = after.slice(0, s.start) + '\n' + after.slice(term < 0 ? after.length : term + 1);
   }
-  if (/[\\$`(){}]|\.\.|<\(/.test(after)) return false;
-  if (words(after).some((w) => /[*?[]/.test(w) && !/^\*(\.[A-Za-z0-9]+)?$/.test(w))) return false;
-  if (/<<(?![- \t]*['"])/.test(after)) return false;
-  return splitCommandsWithSeps(after).every((s) => CD_READER_CMDS.has(words(s.text)[0]));
+  const rest = splitCommandsWithSeps(after);
+  for (let i = 0; i < rest.length; i++) {
+    const seg = rest[i];
+    const sep = i === 0 ? parts[si].sep : rest[i - 1].sep;
+    const sepAt = i === 0 ? 0 : rest[i - 1].end;
+    if (!/^[;&|\n]$/.test(sep)
+      || (sep === '&' && after[sepAt + 1] !== '&') || (sep === '|' && after[sepAt + 1] === '|')) return false;
+    const w = rawWords(seg.text);
+    if (!CD_OWN_READERS.has(w[0])) return false;
+    let hdoc = 0;
+    for (let k = 1; k < w.length; k++) {
+      const t = w[k];
+      if (/^<<(['"])[A-Za-z0-9_]+\1$/.test(t)) { if (w[0] !== 'cat' || ++hdoc > 1) return false; continue; }
+      if (/^[<&]/.test(t) || t.startsWith('--')) return false;
+      if (/^>>?$/.test(t)) { const f = w[k + 1] || ''; if (!CD_OWN_FILE_RE.test(f) || f.includes('..')) return false; k++; continue; }
+      if (t.startsWith('>')) { const f = t[1] === '>' ? t.slice(2) : t.slice(1); if (!CD_OWN_FILE_RE.test(f) || f.includes('..')) return false; continue; }
+      if (t.startsWith('-')) { if (!/^-[A-Za-z0-9]+$/.test(t) || (w[0] === 'grep' && /[fRr]/.test(t))) return false; continue; }
+      if (/^[A-Za-z0-9_.:,=+@%\/-]+$/.test(t) && !t.includes('..')) continue;
+      if (/^\*(\.[A-Za-z0-9]+)?$/.test(t)) continue;
+      const q = /^(['"])([^\n]*)\1$/.exec(t); if (q && !/[$`\\'"]/.test(q[2])) continue;
+      return false;
+    }
+  }
+  return true;
 }
 function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_EXPAND_TIMEOUT_MS, forceComposed = false) {
   // 01MAHJ9DHE0ZHNA2NJV09P8M1R: the own project is decided by the tool call's starting payload
@@ -4056,7 +4079,7 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
         // same read exception a full-path read already gets, instead of the enter-and-block; relative
         // paths after it keep the existing rules. The roots come from baseCwd, so a cd cannot switch
         // projects. No other exception is consulted here.
-        const cdOwnRead = cdOwnReadFixedShape(p, payload, command, depth, parts[si]);
+        const cdOwnRead = cdOwnReadFixedShape(p, payload, command, depth, parts, si);
         if (configRoot(p, homes) && !cdOwnRead) entered = p; else cwd = p;
         if (!hasRedir) continue;
       }

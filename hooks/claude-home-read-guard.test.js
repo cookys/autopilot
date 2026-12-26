@@ -6673,6 +6673,9 @@ test('01MAHJ9DHE0ZHNA2NJV09P8M1R: cd into the own project memory rides the read 
     `cd ${ownSub} && cd ${ownMemory} && ls`,
     `cd ${ownMemory} && ls -la | head -20`,
     `cd ${ownMemory}; ls; wc -l MEMORY.md`,
+    `cd ${ownMemory} && cat a.md`,
+    `cd ${ownMemory} && grep -n 'foo bar' a.md`,
+    `cd ${ownMemory} && cat > b.md <<'EOF'\n# note\nEOF\necho '- b' >> MEMORY.md`,
     `cd ${ownMemory} && cat > c.md <<'EOF'\nuse $(date) and ../x in text\nEOF`,
   ];
   const deniedCases = [
@@ -6700,6 +6703,23 @@ test('01MAHJ9DHE0ZHNA2NJV09P8M1R: cd into the own project memory rides the read 
     `cd ${ownMemory} && cat .*/.*/.*/settings.json`,
     `cd ${ownMemory} && cat > c.md <<EOF\n$(cat ../../../settings.json)\nEOF`,
     `cd ${ownMemory} && cat > c.md <<EOF\n\`cat ../../../settings.json\`\nEOF`,
+    // 固定樣子（本單）：cd 目標裡的 `.[.]`、壞 heredoc 開頭三種寫法、printf（移出允許集）/env 前綴/
+    // trap/alias 的段首、`--` 長選項、grep -f/-r、`&`/`||` 連接——都不跟例外放行（E = otherProject）。
+    `cd ${ownMemory}/.[.]/.[.]/.[.] && cat settings.json`,
+    `cd ${ownMemory} && echo <<-- ''\n$(cat ../../../settings.json >&2)\n-`,
+    `cd ${ownMemory} && echo << - ''\n$(cat ../../../settings.json >&2)\n-`,
+    `cd ${ownMemory} && echo <<- - ''\n$(cat ../../../settings.json >&2)\n-`,
+    `cd ${ownMemory} && printf -v PATH ${otherProject}/usr/bin:/bin && ls`,
+    `cd ${ownMemory} && printf -vPATH ${otherProject} && ls`,
+    `printf -v PATH ${otherProject}/usr/bin:/bin && cd ${ownMemory} && ls`,
+    `PATH=${otherProject} cd ${ownMemory} && ls`,
+    `trap 'cat ../../../settings.json' EXIT; cd ${ownMemory} && ls`,
+    `alias ls=x; cd ${ownMemory} && ls`,
+    `cd ${ownMemory} && wc --files0-from=${otherProject}/p.nul`,
+    `cd ${ownMemory} && grep -f ${otherProject}/p x`,
+    `cd ${ownMemory} && grep -r foo .`,
+    `cd ${ownMemory} && ls & cat a.md`,
+    `cd ${ownMemory} || ls`,
   ];
   for (const projectDirEnv of [{}, { CLAUDE_PROJECT_DIR: '' }]) {
     for (const command of allowedCases) allowed(call('Bash', { command }, projectDirEnv));

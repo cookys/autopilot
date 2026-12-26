@@ -118,3 +118,52 @@ test('negative control: a document missing schema or a totals key is reported', 
   assert.ok(fieldGaps({ v: 1, fetchedMs: null, error: null, capped: 0, totals: { needYou: 0, failed: 0, stuck: 0, running: 0, waiting: 0 }, lanes: [], topStuck: null }).includes('missing schema'));
   assert.ok(fieldGaps({ schema: 'autopilot.fleet/1', v: 1, fetchedMs: null, error: null, capped: 0, totals: { needYou: 0, failed: 0, stuck: 0, running: 0 }, lanes: [], topStuck: null }).includes('totals.waiting'));
 });
+
+test('readFleetSummaryFile: an existing file reads back as the summary (schema stripped), a round trip through the writer', async () => {
+  const fleet = await import(path.join(__dirname, 'fleet.ts'));
+  const atom = {
+    v: 1,
+    fetchedMs: 1_700_000_000_000,
+    error: null,
+    capped: 2,
+    totals: { needYou: 1, failed: 0, stuck: 1, running: 3, waiting: 2 },
+    lanes: [{ lane: 'a--claude', host: 'h', needYou: 1, failed: 0, stuck: 1, running: 3, waiting: 2 }],
+    topStuck: { lane: 'a--claude', host: 'h', title: 'stuck row', ageMs: 4000, rule: 'quiet' },
+  };
+  const files = {};
+  const deps = {
+    mkdir: async () => undefined,
+    write: async (p, text) => { files[p] = text; },
+    rename: async (from, to) => { files[to] = files[from]; delete files[from]; },
+    nonce: () => 'n1',
+  };
+  await fleet.writeFleetSummaryFile(deps, '/work/t', atom);
+  const read = async p => (Object.prototype.hasOwnProperty.call(files, p) ? files[p] : null);
+  const doc = await fleet.readFleetSummaryFile({ read }, '/work/t');
+  assert.deepEqual(doc, atom, 'the summary reads back without the schema field');
+  assert.equal('schema' in doc, false);
+});
+
+test('readFleetSummaryFile: a missing file is null (the caller draws the empty summary)', async () => {
+  const fleet = await import(path.join(__dirname, 'fleet.ts'));
+  assert.equal(await fleet.readFleetSummaryFile({ read: async () => null }, '/work/t'), null);
+  assert.equal(await fleet.readFleetSummaryFile({ read: async () => { throw new Error('unreadable'); } }, '/work/t'), null, 'an unreadable file is the same fallback');
+});
+
+test('readFleetSummaryFile: a foreign version, a foreign schema and non-JSON text are all null, never a half-read summary', async () => {
+  const fleet = await import(path.join(__dirname, 'fleet.ts'));
+  const summary = { v: 1, fetchedMs: null, error: null, capped: 0, totals: { needYou: 0, failed: 0, stuck: 0, running: 0, waiting: 0 }, lanes: [], topStuck: null };
+  const cases = {
+    'v bumped under the same schema': JSON.stringify({ schema: 'autopilot.fleet/1', v: 2 }),
+    'schema bumped': JSON.stringify({ schema: 'autopilot.fleet/2', v: 1 }),
+    'not JSON': '{schema:',
+    'a JSON scalar': '7',
+    'totals of the wrong shape': JSON.stringify({ schema: 'autopilot.fleet/1', v: 1, totals: 'none', lanes: [] }),
+    'lanes of the wrong shape': JSON.stringify({ schema: 'autopilot.fleet/1', v: 1, totals: summary.totals, lanes: 'none' }),
+  };
+  for (const [name, text] of Object.entries(cases)) {
+    const doc = await fleet.readFleetSummaryFile({ read: async () => text }, '/work/t');
+    assert.equal(doc, null, name);
+  }
+  assert.deepEqual(await fleet.fleetSummaryFromDocument({ schema: fleet.FLEET_SUMMARY_SCHEMA, ...summary }), summary, 'the current document passes');
+});

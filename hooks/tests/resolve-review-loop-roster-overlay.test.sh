@@ -1,12 +1,15 @@
 # fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 #!/usr/bin/env bash
 # Tests for the roster overlay in resolve-review-loop.sh (scripts/lib/roster-overlay.js):
-# the template is the only roster, a repo file overlays it by whole group.
+# the template is the only roster, a repo file overlays it by whole group, and a group that does
+# not qualify is IGNORED — that group falls back to the roster — instead of refusing the file.
 #   * a stub with no seat fields resolves to the roster, field by field
 #   * one override group comes from the repo, every other group from the roster
-#   * a legacy full copy (seat fields outside an override block) exits 3 and prints the fix
-#   * an unreadable template exits 3
-#   * negative control: with the outside-block check broken, the legacy copy is accepted
+#   * a mixed file: the qualified group and the non-seat knob come from the repo, the stray group
+#     from the roster, exit 0, and one stderr line names the stray field names
+#   * an incomplete / empty / doubled / malformed override falls back to the roster whole
+#   * an unreadable template or repo file exits 3 (the only overlay refusals left)
+#   * negative control: with the incomplete-group check broken, the partial block is applied
 . "$(dirname "$0")/lib.sh"
 
 unset REVIEW_LOOP_CONFIG_OVERRIDE ENGINE_CAPABILITY_DIR ENGINE_CAPABILITY_FILE ENGINE_SCORECARD_DIR AUTOPILOT_QUALIFICATION_OVERRIDE
@@ -85,15 +88,21 @@ qod_out="$(REVIEW_LOOP_CONFIG_OVERRIDE="$QOD_OVR" bash "$SCRIPT" 2>&1 >/dev/null
 assert_eq "3" "$qod_rc" "retired qoderclicn verification_author_runner exits 3"
 assert_contains "$qod_out" "qoderclicn" "retired qoderclicn rejection names the runner"
 
-# 3b. an incomplete override group is refused.
+# 3b. an incomplete override group is ignored whole: the group falls back to the roster, no half group.
 INC="$TEST_TMP/incomplete.md"
 printf -- '- override: implementer | until 2099-01-01 | x\n- implementer_engine: grok-4.7\n' > "$INC"
-out="$(REVIEW_LOOP_CONFIG_OVERRIDE="$INC" bash "$SCRIPT" 2>&1 >/dev/null)"; rc=$?
-assert_eq "3" "$rc" "override missing runner/effort exits 3"
-assert_contains "$out" "missing: implementer_runner, implementer_effort" "names the missing fields"
+INC_JSON="$(REVIEW_LOOP_CONFIG_OVERRIDE="$INC" bash "$SCRIPT" 2>"$TEST_TMP/incomplete.err")"; rc=$?
+assert_eq "0" "$rc" "an incomplete override does not refuse the file"
+assert_eq "[]" "$(printf '%s' "$INC_JSON" | jget roster_overrides)" "an incomplete override is not reported as declared"
+assert_eq "$(printf '%s' "$ROSTER_JSON" | jget implementer_engine)" "$(printf '%s' "$INC_JSON" | jget implementer_engine)" "the whole incomplete group follows the roster (engine)"
+assert_eq "$(printf '%s' "$ROSTER_JSON" | jget implementer_runner)" "$(printf '%s' "$INC_JSON" | jget implementer_runner)" "no half group: the repo's partial field does not leak"
+assert_eq "$(printf '%s' "$ROSTER_JSON" | jget implementer_effort)" "$(printf '%s' "$INC_JSON" | jget implementer_effort)" "the whole incomplete group follows the roster (effort)"
+assert_contains "$(cat "$TEST_TMP/incomplete.err")" "ignored implementer_engine" "names the ignored field"
+assert_contains "$(cat "$TEST_TMP/incomplete.err")" "missing: implementer_runner, implementer_effort" "names the missing fields"
 
 # 3c. until dates: expired still applies (TTL reminds, never blocks), the until day itself is not expired,
-# a date that does not exist and a bad format are input errors, an empty override block is refused.
+# a date that does not exist and a bad format void the declaration (the group falls back to the roster),
+# and an empty override block is ignored whole.
 ovr_file() {  # ovr_file <name> <until-part>
   printf -- '- override: implementer | %s | ttl case\n- implementer_engine: grok-4.7\n- implementer_effort: low\n- implementer_runner: grok\n' "$2" > "$TEST_TMP/$1.md"
 }
@@ -111,20 +120,33 @@ assert_contains "$(printf '%s' "$TODAY_JSON" | jget roster_overrides)" '"expired
 assert_not_contains "$(cat "$TEST_TMP/today.err")" "expired on" "no expiry warning on the until day"
 assert_contains "$(printf '%s' "$OVR_JSON" | jget roster_overrides)" '"expired":false' "a future date is not expired"
 ovr_file nodate "until 2026-02-31"
-out="$(REVIEW_LOOP_CONFIG_OVERRIDE="$TEST_TMP/nodate.md" bash "$SCRIPT" 2>&1 >/dev/null)"; rc=$?
-assert_eq "3" "$rc" "a date that does not exist (02-31) exits 3"
-assert_contains "$out" "does not exist" "says the date does not exist"
+ND_JSON="$(REVIEW_LOOP_CONFIG_OVERRIDE="$TEST_TMP/nodate.md" bash "$SCRIPT" 2>"$TEST_TMP/nodate.err")"; rc=$?
+assert_eq "0" "$rc" "a date that does not exist (02-31) does not refuse the file"
+assert_eq "[]" "$(printf '%s' "$ND_JSON" | jget roster_overrides)" "the void declaration is not reported as declared"
+assert_eq "$(printf '%s' "$ROSTER_JSON" | jget implementer_engine)" "$(printf '%s' "$ND_JSON" | jget implementer_engine)" "the group falls back to the roster on an impossible date"
+assert_contains "$(cat "$TEST_TMP/nodate.err")" "does not exist" "says the date does not exist"
 ovr_file month13 "until 2026-13-01"
-REVIEW_LOOP_CONFIG_OVERRIDE="$TEST_TMP/month13.md" bash "$SCRIPT" >/dev/null 2>&1; rc=$?
-assert_eq "3" "$rc" "month 13 exits 3"
+M13_JSON="$(REVIEW_LOOP_CONFIG_OVERRIDE="$TEST_TMP/month13.md" bash "$SCRIPT" 2>"$TEST_TMP/month13.err")"; rc=$?
+assert_eq "0" "$rc" "month 13 does not refuse the file"
+assert_eq "$(printf '%s' "$ROSTER_JSON" | jget implementer_engine)" "$(printf '%s' "$M13_JSON" | jget implementer_engine)" "month 13 falls back to the roster"
+assert_contains "$(cat "$TEST_TMP/month13.err")" "ignored implementer_engine" "names the ignored fields for month 13"
 ovr_file badfmt "until 06/11/2026"
-out="$(REVIEW_LOOP_CONFIG_OVERRIDE="$TEST_TMP/badfmt.md" bash "$SCRIPT" 2>&1 >/dev/null)"; rc=$?
-assert_eq "3" "$rc" "a malformed until exits 3"
-assert_contains "$out" 'must be "until YYYY-MM-DD"' "says what shape until takes"
+BF_JSON="$(REVIEW_LOOP_CONFIG_OVERRIDE="$TEST_TMP/badfmt.md" bash "$SCRIPT" 2>"$TEST_TMP/badfmt.err")"; rc=$?
+assert_eq "0" "$rc" "a malformed until does not refuse the file"
+assert_eq "$(printf '%s' "$ROSTER_JSON" | jget implementer_engine)" "$(printf '%s' "$BF_JSON" | jget implementer_engine)" "a malformed until falls back to the roster"
+assert_contains "$(cat "$TEST_TMP/badfmt.err")" 'must be "until YYYY-MM-DD"' "says what shape until takes"
 printf -- '- override: implementer | until 2099-01-01 | empty block\n' > "$TEST_TMP/emptyblock.md"
-out="$(REVIEW_LOOP_CONFIG_OVERRIDE="$TEST_TMP/emptyblock.md" bash "$SCRIPT" 2>&1 >/dev/null)"; rc=$?
-assert_eq "3" "$rc" "an empty override block exits 3"
-assert_contains "$out" "override for implementer has no fields" "says the block has no fields"
+EB_JSON="$(REVIEW_LOOP_CONFIG_OVERRIDE="$TEST_TMP/emptyblock.md" bash "$SCRIPT" 2>"$TEST_TMP/emptyblock.err")"; rc=$?
+assert_eq "0" "$rc" "an empty override block does not refuse the file"
+assert_eq "$(printf '%s' "$ROSTER_JSON" | jget implementer_engine)" "$(printf '%s' "$EB_JSON" | jget implementer_engine)" "an empty block falls back to the roster"
+assert_contains "$(cat "$TEST_TMP/emptyblock.err")" "has no fields" "says the block has no fields"
+# A group declared twice: neither declaration counts, the group falls back to the roster whole.
+printf -- '- override: implementer | until 2099-01-01 | first\n- override: implementer | until 2098-01-01 | second\n- implementer_engine: grok-4.7\n- implementer_effort: low\n- implementer_runner: grok\n' > "$TEST_TMP/doubled.md"
+DB_JSON="$(REVIEW_LOOP_CONFIG_OVERRIDE="$TEST_TMP/doubled.md" bash "$SCRIPT" 2>"$TEST_TMP/doubled.err")"; rc=$?
+assert_eq "0" "$rc" "a doubled declaration does not refuse the file"
+assert_eq "[]" "$(printf '%s' "$DB_JSON" | jget roster_overrides)" "neither doubled declaration is reported as declared"
+assert_eq "$(printf '%s' "$ROSTER_JSON" | jget implementer_engine)" "$(printf '%s' "$DB_JSON" | jget implementer_engine)" "a doubled declaration falls back to the roster"
+assert_contains "$(cat "$TEST_TMP/doubled.err")" "declared 2 times" "says the group is declared twice"
 
 # 3d. the template's fenced brain_seat_identity_file example is not a pin: a stub repo must not inherit it
 # (SOURCE=override would otherwise seat an incumbent brain from the roster's example line).
@@ -133,7 +155,40 @@ BRAIN="$TEST_TMP/brain.md"; printf -- '- brain_seat_identity_file: .claude/brain
 BRAIN_JSON="$(REVIEW_LOOP_CONFIG_OVERRIDE="$BRAIN" bash "$SCRIPT" 2>/dev/null)"
 assert_contains "$(printf '%s' "$BRAIN_JSON" | jget brain_seat)" '"seat_class":"incumbent"' "a repo that writes the pin itself still seats the brain"
 
-# 4. legacy full copy: seat fields outside an override block -> exit 3 with the fix.
+# 4. a mixed file: one qualified override, one group's fields outside any block, one non-seat knob.
+# The qualified group and the knob come from the repo, the stray group from the roster, exit 0, and one
+# stderr line names the stray field names. (This is the case that used to refuse the whole file.)
+MIX="$TEST_TMP/mixed.md"
+cat > "$MIX" <<'EOF'
+- loop_max_rounds: 7
+- override: implementer | until 2099-01-01 | trial of another implementer
+- implementer_engine: grok-4.7
+- implementer_effort: low
+- implementer_runner: grok
+- reviewer_engine: gpt-5.5
+- reviewer_effort: high
+EOF
+MIX_JSON="$(REVIEW_LOOP_CONFIG_OVERRIDE="$MIX" bash "$SCRIPT" 2>"$TEST_TMP/mixed.err")"; rc=$?
+assert_eq "0" "$rc" "a mixed file resolves instead of refusing"
+assert_eq "grok-4.7" "$(printf '%s' "$MIX_JSON" | jget implementer_engine)" "the qualified group comes from the repo"
+assert_eq "7" "$(printf '%s' "$MIX_JSON" | jget loop_max_rounds)" "the non-seat knob comes from the repo"
+assert_eq "$(printf '%s' "$ROSTER_JSON" | jget reviewer_engine)" "$(printf '%s' "$MIX_JSON" | jget reviewer_engine)" "the stray group follows the roster"
+assert_eq "$(printf '%s' "$ROSTER_JSON" | jget reviewer_effort)" "$(printf '%s' "$MIX_JSON" | jget reviewer_effort)" "the stray group follows the roster (effort)"
+assert_eq "$(printf '%s' "$ROSTER_JSON" | jget reviewer_runner)" "$(printf '%s' "$MIX_JSON" | jget reviewer_runner)" "the roster supplies the stray group's fields the repo never wrote"
+assert_contains "$(printf '%s' "$MIX_JSON" | jget roster_overrides)" '"group":"implementer"' "roster_overrides lists only the override that applied"
+assert_contains "$(cat "$TEST_TMP/mixed.err")" "ignored reviewer_engine, reviewer_effort" "one stderr line names the stray field names"
+assert_contains "$(cat "$TEST_TMP/mixed.err")" "fix:" "the line says how to make it take effect"
+assert_not_contains "$(cat "$TEST_TMP/mixed.err")" "gpt-5.5" "the line names field names only, never values"
+# The ignored fields must not survive into the effective config the resolver reads.
+MIX_EFF="$TEST_TMP/mixed-effective.md"
+node "$REPO_ROOT/scripts/lib/roster-overlay.js" --template "$TEMPLATE" --repo "$MIX" --out "$MIX_EFF" >/dev/null 2>&1; rc=$?
+assert_eq "0" "$rc" "the overlay writes the effective config for a mixed file"
+assert_not_contains "$(cat "$MIX_EFF")" "- reviewer_engine: gpt-5.5" "the effective config drops the ignored field"
+assert_contains "$(cat "$MIX_EFF")" "- reviewer_engine: Qwen3.8-27B-QUASAR-NVFP4" "the effective config keeps the roster's reviewer seat"
+assert_contains "$(cat "$MIX_EFF")" "- implementer_engine: grok-4.7" "the effective config keeps the applied override"
+
+# 4b. a legacy full copy: every seat field outside an override block -> the whole file still resolves,
+# each affected group falls back to the roster, and one line per group names its fields.
 LEG="$TEST_TMP/legacy.md"
 cat > "$LEG" <<'EOF'
 - reviewer_engine: gpt-5.5
@@ -144,11 +199,29 @@ cat > "$LEG" <<'EOF'
 - qc_panel_efforts: high, high
 - loop_max_rounds: 5
 EOF
-out="$(REVIEW_LOOP_CONFIG_OVERRIDE="$LEG" bash "$SCRIPT" 2>&1 >/dev/null)"; rc=$?
-assert_eq "3" "$rc" "legacy full copy exits 3"
-assert_contains "$out" "seat fields outside an override block: reviewer_engine" "names the offending fields"
-assert_contains "$out" "Fix: delete those lines" "prints the fix"
-assert_contains "$out" "- override: reviewer | until YYYY-MM-DD" "prints the override shape"
+LEG_JSON="$(REVIEW_LOOP_CONFIG_OVERRIDE="$LEG" bash "$SCRIPT" 2>"$TEST_TMP/legacy.err")"; rc=$?
+assert_eq "0" "$rc" "a legacy full copy resolves instead of refusing"
+assert_eq "$(printf '%s' "$ROSTER_JSON" | jget reviewer_engine)" "$(printf '%s' "$LEG_JSON" | jget reviewer_engine)" "the legacy reviewer group follows the roster"
+assert_eq "$(printf '%s' "$ROSTER_JSON" | jget qc_panel)" "$(printf '%s' "$LEG_JSON" | jget qc_panel)" "the legacy qc_panel group follows the roster"
+assert_eq "5" "$(printf '%s' "$LEG_JSON" | jget loop_max_rounds)" "the non-seat knob still comes from the repo"
+assert_eq "[]" "$(printf '%s' "$LEG_JSON" | jget roster_overrides)" "a legacy copy declares no override"
+assert_contains "$(cat "$TEST_TMP/legacy.err")" "ignored reviewer_engine, reviewer_effort, reviewer_runner" "names the offending reviewer fields"
+assert_contains "$(cat "$TEST_TMP/legacy.err")" "ignored qc_panel, qc_panel_runners, qc_panel_efforts" "names the offending qc_panel fields"
+assert_contains "$(cat "$TEST_TMP/legacy.err")" "delete those lines" "prints the fix"
+assert_contains "$(cat "$TEST_TMP/legacy.err")" "- override: reviewer | until YYYY-MM-DD" "prints the override shape"
+assert_eq "2" "$(grep -c 'resolve-review-loop: ignored' "$TEST_TMP/legacy.err")" "one line per ignored group"
+
+# 4c. the ignore lines are capped: more ignored groups than the cap still prints at most 8.
+CAP="$TEST_TMP/cap.md"
+: > "$CAP"
+for f in reviewer_engine implementer_engine verification_author_engine qc_panel \
+         consult_engine discuss_engine plan_reviewer_x plan_deep_reviewer_x; do
+  printf -- '- %s: some-engine\n' "$f" >> "$CAP"
+done
+for i in 1 2 3; do printf -- '- override: bogus_group_%s | until 2099-01-01 | x\n' "$i" >> "$CAP"; done
+REVIEW_LOOP_CONFIG_OVERRIDE="$CAP" bash "$SCRIPT" >/dev/null 2>"$TEST_TMP/cap.err"; rc=$?
+assert_eq "0" "$rc" "a file with many ignored groups still resolves"
+assert_eq "8" "$(grep -c 'resolve-review-loop: ignored' "$TEST_TMP/cap.err")" "at most 8 ignore lines per config"
 
 # 5. template unreadable -> exit 3, nothing silently built in. A copy of the plugin tree without the roster.
 PLUG="$TEST_TMP/plug"
@@ -163,17 +236,32 @@ cp "$SCRIPT" "$PLUG/scripts/resolve-review-loop.sh"
 out="$(REVIEW_LOOP_CONFIG_OVERRIDE="$STUB" bash "$PLUG/scripts/resolve-review-loop.sh" 2>&1 >/dev/null)"; rc=$?
 assert_eq "3" "$rc" "missing template exits 3"
 assert_contains "$out" "roster template unreadable" "says the roster is unreadable"
+# The other unreadable input keeps its refusal too: an unreadable repo file is still fatal, only a
+# repo file that READS but does not qualify is ignored.
+node "$REPO_ROOT/scripts/lib/roster-overlay.js" --template "$TEMPLATE" --repo "$TEST_TMP/no-such-repo-file.md" \
+  --out "$TEST_TMP/unreadable-out.md" >/dev/null 2>"$TEST_TMP/unreadable.err"; rc=$?
+assert_eq "3" "$rc" "an unreadable repo file still exits 3"
+assert_contains "$(cat "$TEST_TMP/unreadable.err")" "repo review-loop config unreadable" "says the repo file is unreadable"
 
-# 6. negative control: break the outside-block check in a copy of the lib; the legacy copy must then be
-# accepted (proves step 4 measures the check and not something else).
+# 6. negative control: break the all-or-nothing check in a copy of the lib, so an incomplete block IS applied
+# and mixes the repo's partial group with whatever the roster does not supply. Step 3b must be red on that
+# broken lib, which proves it measures this check and not something else. Asserted at the lib level: the
+# broken mix is not a resolvable config, so the resolver would fail for an unrelated reason.
 mkdir -p "$PLUG/project-config-template"
 cp "$TEMPLATE" "$PLUG/project-config-template/review-loop-config.md"
 cp "$REPO_ROOT/scripts/lib/roster-overlay.js" "$PLUG/scripts/lib/roster-overlay.js"
-sed_mutate "$PLUG/scripts/lib/roster-overlay.js" 's/if (outside.length) {/if (false \&\& outside.length) {/'
-REVIEW_LOOP_CONFIG_OVERRIDE="$LEG" bash "$PLUG/scripts/resolve-review-loop.sh" >/dev/null 2>&1; rc=$?
-assert_eq "0" "$rc" "broken outside-block check accepts the legacy copy (negative control is red on the broken lib)"
-REVIEW_LOOP_CONFIG_OVERRIDE="$LEG" bash "$SCRIPT" >/dev/null 2>&1; rc=$?
-assert_eq "3" "$rc" "the real lib still refuses it"
+sed_mutate "$PLUG/scripts/lib/roster-overlay.js" 's/if (need.length) {/if (false) {/'
+BROKEN_EFF="$TEST_TMP/broken-effective.md"
+node "$PLUG/scripts/lib/roster-overlay.js" --template "$TEMPLATE" --repo "$INC" --out "$BROKEN_EFF" >/dev/null 2>&1; rc=$?
+assert_eq "0" "$rc" "the broken lib still writes an effective config"
+assert_contains "$(cat "$BROKEN_EFF")" "- implementer_engine: grok-4.7" "the broken lib applies the incomplete block (negative control is red on the broken lib)"
+assert_not_contains "$(cat "$BROKEN_EFF")" "- implementer_runner:" "the broken lib half-mixes the group: the roster's runner is gone"
+# The real lib keeps the group whole, from the roster.
+REAL_EFF="$TEST_TMP/real-effective.md"
+node "$REPO_ROOT/scripts/lib/roster-overlay.js" --template "$TEMPLATE" --repo "$INC" --out "$REAL_EFF" >/dev/null 2>&1; rc=$?
+assert_eq "0" "$rc" "the real lib writes an effective config"
+assert_not_contains "$(cat "$REAL_EFF")" "- implementer_engine: grok-4.7" "the real lib ignores the incomplete block"
+assert_contains "$(cat "$REAL_EFF")" "- implementer_runner:" "the real lib keeps the roster's whole group"
 
 # 7. TEST-ONLY knob REVIEW_LOOP_ROSTER_TEMPLATE: a fixture roster (the real template with patched fields,
 # built by lib/roster-fixture.js) replaces the roster; the repo file still goes through the overlay rules.
@@ -184,7 +272,7 @@ assert_eq "0" "$rc" "fixture roster through the knob resolves"
 assert_eq "fixture-reviewer" "$(printf '%s' "$FX_JSON" | jget reviewer_engine)" "the knob's roster supplies the patched seat"
 assert_eq "$(printf '%s' "$ROSTER_JSON" | jget qc_panel)" "$(printf '%s' "$FX_JSON" | jget qc_panel)" "unpatched groups still equal the real roster"
 REVIEW_LOOP_ROSTER_TEMPLATE="$TEST_TMP/fixture-roster.md" REVIEW_LOOP_CONFIG_OVERRIDE="$LEG" bash "$SCRIPT" >/dev/null 2>&1; rc=$?
-assert_eq "3" "$rc" "a legacy full copy is still refused when the roster comes from the knob"
+assert_eq "0" "$rc" "a legacy full copy still resolves when the roster comes from the knob"
 
 # 8. production caller: check-contract-schema.js passes the template itself through REVIEW_LOOP_CONFIG_OVERRIDE.
 node "$REPO_ROOT/scripts/check-contract-schema.js" >/dev/null 2>&1 </dev/null; rc=$?

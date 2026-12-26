@@ -87,6 +87,7 @@ function parseArgs(argv) {
     else fail2(`unknown option: ${a}`);
   }
   if (i >= argv.length || argv.length - i === 0) fail2('missing -- <command>');
+  opts.commandStart = i;
   opts.command = argv.slice(i);
   return opts;
 }
@@ -177,7 +178,7 @@ function runCommand(opts) {
           { detached: true, stdio: ['inherit', 'inherit', 'inherit', 'pipe', 'pipe'] })
       : spawn(opts.command[0], opts.command.slice(1), { detached: true, stdio: 'inherit' });
     const startTime = Date.now();
-    let started = false, startedAt = null, timedOut = false, stoppedFloor = null, killedSig = null, recheckFailed = false;
+    let started = false, startedAt = null, timedOut = false, stoppedFloor = null, killedSig = null, recheckFailed = false, recheckPending = null, closed = false;
     let maxTimer = null, graceTimer = null, floorTimer = null, graceDeadline = null;
     const armGrace = () => {
       if (graceTimer) return;
@@ -188,6 +189,7 @@ function runCommand(opts) {
     const handlers = { SIGINT: () => onSignal('SIGINT'), SIGTERM: () => onSignal('SIGTERM'), SIGHUP: () => onSignal('SIGHUP') };
     for (const s of Object.keys(handlers)) process.once(s, handlers[s]);
     const finish = (res) => {
+      closed = true;
       if (maxTimer) clearTimeout(maxTimer);
       if (graceTimer) clearTimeout(graceTimer);
       if (floorTimer) clearInterval(floorTimer);
@@ -214,15 +216,18 @@ function runCommand(opts) {
       }, Math.min(Math.max(20, envMs('AUTOPILOT_WHEN_POLL_MS', 5000)), 250));
     };
     if (useLock && child.stdio && child.stdio[3]) {
+      if (child.stdio[4]) child.stdio[4].on('error', () => {});
       child.stdio[3].once('data', async () => {
         let pending = null;
         try { pending = await checkConditions(opts); }
-        catch (e) { if (e && e.fatal) { try { child.stdio[4].write('x\n'); } catch {} recheckFailed = true; finish({ fatal: e.fatal }); return; } throw e; }
+        catch (e) { if (closed || killedSig) return; if (e && e.fatal) { try { child.stdio[4].write('x\n'); } catch {} recheckFailed = true; finish({ fatal: e.fatal }); return; } throw e; }
+        if (closed || killedSig) return;
         if (pending) {
-          recheckFailed = true;
+          recheckFailed = true; recheckPending = pending;
           try { child.stdio[4].write('x\n'); } catch {}
         } else {
           try { child.stdio[4].write('g\n'); } catch {}
+          if (closed || killedSig) return;
           markStarted();
         }
       });
@@ -232,7 +237,9 @@ function runCommand(opts) {
       err('exit 127'); finish({ code: 127, state: 'exit', reason: `spawn failed: ${e.message}`, startedAt });
     });
     child.on('close', (code, signal) => {
-      if (recheckFailed) { finish({ code: 'recheck' }); return; }
+      closed = true;
+      if (killedSig && !started) { finish({ code: 128 + (SIG_NUM[killedSig] || 0), state: 'not-started', reason: `interrupted by ${killedSig}`, startedAt: null }); return; }
+      if (recheckFailed) { finish({ code: 'recheck', pending: recheckPending }); return; }
       if (useLock && !started) { finish({ code: 'lock-busy' }); return; }
       let res;
       if (timedOut) { err(`timed-out after ${Math.round((Date.now() - startTime) / 1000)}s`); res = { code: 124, state: 'timed-out', reason: `--max ${opts.maxMs}ms exceeded`, startedAt }; }
@@ -281,14 +288,16 @@ function writeResult(opts, res) {
   fs.renameSync(tmp, opts.result);
 }
 function childArgsForDetach(argv, opts) {
+  const head = argv.slice(0, opts.commandStart - 1);
+  const tail = argv.slice(opts.commandStart);
+  const valueOpts = new Set(['--after', '--before', '--disk', '--floor', '--mem-free', '--until', '--lock', '--wait', '--max', '--grace', '--result', '--detach']);
   const out = [];
-  for (let i = 0; i < argv.length; i++) {
-    if (argv[i] === '--detach') { i++; continue; }
-    out.push(argv[i]);
+  for (let i = 0; i < head.length; i++) {
+    if (head[i] === '--detach') { i++; continue; }
+    out.push(head[i]);
+    if (valueOpts.has(head[i])) { out.push(head[i + 1]); i++; }
   }
-  out.push('--detach-child', '--result', opts.detach);
-  const sep = out.indexOf('--');
-  if (sep >= 0) { const flags = out.splice(-3); out.splice(sep, 0, ...flags); }
+  out.push('--detach-child', '--result', opts.detach, '--', ...tail);
   return out;
 }
 function spawnDetach(argv, opts) {
@@ -355,8 +364,12 @@ async function runWhen(opts) {
         await sleep(); continue;
       }
       if (res.code === 'recheck') {
-        // Conditions failed after the lock was taken: re-loop so the real
-        // pending condition is reported, after a poll interval (no busy spin).
+        if (res.pending) printWaiting(res.pending);
+        if (Date.now() >= deadline) {
+          const reason = res.pending ? res.pending.map(p => p.detail).join('; ') : 'conditions not met';
+          err(`not-started: ${reason}`);
+          return { code: 75, state: 'not-started', reason, startedAt: null };
+        }
         await sleep(); continue;
       }
       cleanup();

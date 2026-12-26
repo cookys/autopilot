@@ -257,3 +257,38 @@ test('docker run without --memory warns, with --memory does not', async () => {
   const heavy = await run(['--', 'heavy-run', '2G', '--', 'docker', 'run', 'img'], { env });
   assert.match(heavy.stderr, /container memory is not limited/);
 });
+test('--detach preserves command args --detach x and --result y verbatim', async () => {
+  const d = tmp(); const result = path.join(d, 'job.json'); const script = path.join(d, 'print.js');
+  fs.writeFileSync(script, 'console.log(JSON.stringify(process.argv.slice(2)));\n');
+  const r = await run(['--detach', result, '--', 'node', script, '--detach', 'alpine', '--result', 'y'], { env: { AUTOPILOT_WHEN_DETACH_MODE: 'setsid' } });
+  assert.equal(r.code, 0);
+  await waitFor(() => fs.existsSync(result));
+  const log = fs.readFileSync(`${result}.log`, 'utf8');
+  const line = log.trim().split('\n').find(l => l.trim().startsWith('['));
+  assert.ok(line, `no argv line in log: ${log}`);
+  assert.deepEqual(JSON.parse(line), ['--detach', 'alpine', '--result', 'y']);
+});
+test('recheck fails past deadline: 75 within 5s, names check, command not run', async () => {
+  const d = tmp(); const counter = path.join(d, 'count'); const marker = path.join(d, 'ran');
+  const check = `n=$(cat ${counter} 2>/dev/null || echo 0); n=$((n+1)); echo $n > ${counter}; [ $n -eq 1 ]`;
+  const t0 = Date.now();
+  const r = await run(['--lock', path.join(d, 'l.lock'), '--until', check, '--wait', '1s', '--', 'node', '-e', `require('fs').writeFileSync(${JSON.stringify(marker)},'x')`]);
+  assert.ok(Date.now() - t0 < 5000);
+  assert.equal(r.code, 75); assert.match(r.stderr, /until check not satisfied: /); assert.ok(!fs.existsSync(marker));
+});
+test('SIGTERM during post-lock recheck: 143, not run, no held/EPIPE', async () => {
+  const d = tmp(); const counter = path.join(d, 'count'); const marker = path.join(d, 'ran');
+  const check = `n=$(cat ${counter} 2>/dev/null || echo 0); n=$((n+1)); echo $n > ${counter}; if [ $n -eq 1 ]; then exit 0; fi; sleep 3; exit 1`;
+  const child = spawn(process.execPath, [BIN, 'when', '--lock', path.join(d, 'l.lock'), '--until', check, '--wait', '10s', '--', 'node', '-e', `require('fs').writeFileSync(${JSON.stringify(marker)},'x')`], { env: { ...process.env, AUTOPILOT_WHEN_POLL_MS: '50' }, stdio: ['inherit', 'pipe', 'pipe'] });
+  let err = ''; child.stderr.on('data', x => { err += x; });
+  let code;
+  try {
+    await waitFor(() => { try { return Number(fs.readFileSync(counter, 'utf8').trim()) >= 2; } catch { return false; } }, 10000);
+    child.kill('SIGTERM');
+    code = await new Promise((res) => child.on('close', (c) => res(c)));
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) { try { child.kill('SIGKILL'); } catch {} await new Promise(r => child.on('close', r)).catch(() => {}); }
+  }
+  assert.equal(code, 143); assert.ok(!fs.existsSync(marker));
+  assert.doesNotMatch(err, /held by another process/); assert.doesNotMatch(err, /EPIPE/);
+});

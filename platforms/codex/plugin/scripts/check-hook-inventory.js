@@ -65,6 +65,7 @@ const NON_HOOK = [
   /-lib\.js$/, /\.test\.js$/, /^capture-payload\.js$/, /^_transcript-timing-probe\.js$/,
   /^transcript-reader\.test\.js$/, /\.bak$/,
   /^opt-in-multiplexer\.js$/, // D6 infrastructure, not a user-facing hook stem
+  /^opt-in-multiplexer-stop\.sh$/, // the sh gate in front of `opt-in-multiplexer.js Stop` (01MA6CR59EE13MR5XBR6A7CWF4): same Stop table, provably idle Stops start no node — unwraps to the multiplexer, never counted itself
   /^stop-aggregator\.js$/, // M0 Stop aggregator: infrastructure that hosts wired Stop stems (same expansion as the chain)
   /^stop-aggregator-prefilter\.sh$/, // the sh pre-filter in front of the aggregator: same chain, drops provably idle members before node starts
   /^per-turn-gate-subagent\.sh$/, // the sh pre-filter in front of per-turn-gate.js on SubagentStop: exits when no gate file exists anywhere (unwraps to the same stem)

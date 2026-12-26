@@ -210,6 +210,11 @@
 #   derived verdict frame>", "switch_reason": "no_verdict_frame", "first_raw_log":
 #   "<path>" (the first attempt's raw output, preserved); all three are absent on every
 #   un-switched result, so plain runs stay byte-identical (see --no-engine-switch).
+#   When the switch child itself fails non-zero, the parent instead emits the first
+#   attempt's no_verdict (exit 1, same three fields) plus "switch_to":
+#   "<runner>/<model> of the failed second engine" and "switch_error": the second
+#   engine's result "status" ("exit_<rc>" when unreadable); the child's JSON is never
+#   relayed on that path.
 #   no_verdict emissions additionally carry "unratified_verdict":
 #   "SHIP-AS-IS"|"FIX-THEN-SHIP"|null — a transport-destroyed but content-verified
 #   verdict (full battery incl. leak scan + proof checks; locator = unique derived
@@ -894,7 +899,10 @@ review_probe_suffix() {
 # 01MAHKD57QE2GQD5DT809D976X: the one-shot no-verdict-frame engine switch re-runs this
 # script as a child with AUTOPILOT_REVIEW_NO_FRAME_RETRIED=1; only THAT run's result JSON
 # carries the switch evidence (who answered with no frame, why, where the first raw output
-# is). Every un-switched path prints nothing — plain results stay byte-identical.
+# is). When the switch child itself fails non-zero, the parent instead emits the FIRST
+# attempt's no_verdict (AUTOPILOT_REVIEW_NO_FRAME_RETRIED is set in the parent too, so the
+# same three fields ride along) plus "switch_to" / "switch_error" naming the failed second
+# engine. Every un-switched path prints nothing — plain results stay byte-identical.
 no_frame_switch_suffix() {
   [ "${AUTOPILOT_REVIEW_NO_FRAME_RETRIED:-}" = "1" ] || return 0
   local _s=""
@@ -903,6 +911,9 @@ no_frame_switch_suffix() {
   _s="${_s}, \"switch_reason\": \"no_verdict_frame\""
   [ -n "${AUTOPILOT_REVIEW_NO_FRAME_FIRST_RAW:-}" ] \
     && _s="${_s}, \"first_raw_log\": \"$(_rv_esc "$AUTOPILOT_REVIEW_NO_FRAME_FIRST_RAW")\""
+  if [ -n "${NO_FRAME_SWITCH_TO:-}" ] && [ -n "${NO_FRAME_SWITCH_ERROR:-}" ]; then
+    _s="${_s}, \"switch_to\": \"$(_rv_esc "$NO_FRAME_SWITCH_TO")\", \"switch_error\": \"$(_rv_esc "$NO_FRAME_SWITCH_ERROR")\""
+  fi
   printf '%s' "$_s"
 }
 # One cloud-fallbacks.jsonl row per retreat, written when the review ends so the row carries
@@ -2252,8 +2263,13 @@ process.stdout.write([s(j.reviewer_engine), s(j.reviewer_runner), s(j.reviewer_e
 # review_retreat_rerun: rebuilds ORIG_ARGS for the selected seat (_FG_ENGINE/_FG_EFFORT/
 # _FG_RUNNER/_FG_ENDPOINT), spawns this same script once under env RETREAT_ENV (plus
 # DISPATCH_DETACH=0), relays the child's streams, records its usage row, and exits with
-# the child's status — it never returns. RETREAT_NOTE_LABEL (empty = no note) prepends
-# "[dispatch-review: <label>; first attempt raw log <RAW_LOG>]" to the child's raw log.
+# the child's status — except on the no-frame switch path (RETREAT_NOTE_LABEL =
+# "no-frame switch") when the child fails non-zero: then the child's stderr is relayed
+# and its usage row recorded, but its JSON is NOT printed and the function returns 1,
+# so the caller emits the first attempt's no_verdict (carrying switch_to / switch_error)
+# with exit 1 instead of leaking the second engine's result. The agy retreat path is
+# untouched: it always exits with the child's status. RETREAT_NOTE_LABEL (empty = no note)
+# prepends "[dispatch-review: <label>; first attempt raw log <RAW_LOG>]" to the child's raw log.
 # The --bin flag is dropped when the selected runner differs from the current one (a
 # stale --bin would point at the failed seat's engine).
 review_retreat_rerun() {
@@ -2317,6 +2333,20 @@ if (!body.startsWith(note)) fs.writeFileSync(p, note + body);
   fi
   _child_json="$(grep '^{' "$_child_out" | tail -n 1)"
   [ -n "$_child_json" ] && record_dispatch_usage "$_child_json"
+  if [ "${RETREAT_NOTE_LABEL:-}" = "no-frame switch" ] && [ "$_child_rc" -ne 0 ]; then
+    # Second engine also failed: do not relay its JSON or exit code. Record its
+    # status (exit_<rc> when unreadable) and return 1 so no_frame_engine_switch's
+    # caller emits the first attempt's no_verdict with switch_to / switch_error.
+    NO_FRAME_SWITCH_ERROR="exit_${_child_rc}"
+    if [ -n "$_child_json" ]; then
+      _sw_status="$(printf '%s' "$_child_json" | node -e '
+        try { const v = JSON.parse(process.argv[1]).status; if (typeof v === "string" && v) process.stdout.write(v); } catch {}
+      ' "$_child_json" 2>/dev/null)" || _sw_status=""
+      [ -n "$_sw_status" ] && NO_FRAME_SWITCH_ERROR="$_sw_status"
+    fi
+    rm -f "$_child_out" "$_child_err"
+    return 1
+  fi
   cat "$_child_out"
   rm -f "$_child_out" "$_child_err"
   exit "$_child_rc"
@@ -2403,7 +2433,11 @@ process.stdout.write(JSON.stringify({ run_id: process.argv[1] ? process.argv[1] 
 # re-runs the full preflight (outbound scan + data-class guard included) on the same
 # diff. Gates (one switch per invocation; never blind/exam; --no-engine-switch; no
 # chaining on top of the agy retreat) make it return 1 — the caller then emits
-# no_verdict exactly as before. Never returns 0: review_retreat_rerun exits.
+# no_verdict exactly as before. Returns 0 only by exiting via review_retreat_rerun
+# on a child exit 0; when the switch child fails non-zero, review_retreat_rerun
+# returns 1 instead, so the caller emits the FIRST attempt's no_verdict (exit 1)
+# carrying switch_to / switch_error — and AUTOPILOT_REVIEW_NO_FRAME_RETRIED set
+# below also blocks a second, agy retreat out of that emission.
 no_frame_engine_switch() {
   local reason="$1"
   [ "${AUTOPILOT_REVIEW_NO_FRAME_RETRIED:-}" = "1" ] && return 1   # already switched once
@@ -2473,6 +2507,14 @@ no_frame_engine_switch() {
   passive_capture "no_verdict"
   local served="${_FG_ENGINE}/${_FG_EFFORT}@${_FG_RUNNER}${_FG_ENDPOINT:+#${_FG_ENDPOINT}}"
   echo "dispatch-review: no verdict frame from ${RUNNER}/${MODEL} (${reason}); switching engine once to ${served}" >&2
+  # If the switch child fails non-zero, review_retreat_rerun returns 1 and the
+  # caller emits this (first) attempt's no_verdict: carry the switch evidence in
+  # the parent too, and mark the switch as spent so emit_no_verdict's
+  # agy_post_failure_retreat cannot retreat a second time.
+  AUTOPILOT_REVIEW_NO_FRAME_RETRIED=1
+  AUTOPILOT_REVIEW_NO_FRAME_FROM="${RUNNER}/${MODEL}"
+  AUTOPILOT_REVIEW_NO_FRAME_FIRST_RAW="${RAW_LOG:-}"
+  NO_FRAME_SWITCH_TO="${_FG_RUNNER}/${_FG_ENGINE}"
   RETREAT_ENV=(
     "AUTOPILOT_REVIEW_NO_FRAME_RETRIED=1"
     "AUTOPILOT_REVIEW_NO_FRAME_FROM=${RUNNER}/${MODEL}"

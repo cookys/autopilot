@@ -127,6 +127,10 @@ for a in "$@"; do
   prev="$a"
 done
 printf 'grok %s\n' "$model" >> "${FAKE_GROK_SPAWN_LOG:?}"
+if [ "${FAKE_GROK_MODE:-verdict}" = "fail" ]; then
+  echo "grok fixture: transport boom" >&2
+  exit 2
+fi
 prompt="$(cat "$pf" 2>/dev/null)"
 begin="$(printf '%s\n' "$prompt" | sed -n 's/^\(<<<AUTOPILOT-REVIEW-[0-9a-f]\{32\}>>>\)$/\1/p' | sed -n '1p')"
 end="$(printf '%s\n' "$prompt" | sed -n 's/^\(<<<AUTOPILOT-END-[0-9a-f]\{32\}>>>\)$/\1/p' | sed -n '1p')"
@@ -265,6 +269,20 @@ assert_eq "1" "$(spawn_count "$GROK_LOG")" "(f) failed engine ran exactly once (
 assert_eq "0" "$(spawn_count "$OC_LOG")" "(f) no other engine ran"
 assert_not_contains "$RUN_OUT" '"switched_from"' "(f) no switch fields when the target is the failed engine"
 assert_contains "$RUN_ERR" "is the failed engine itself" "(f) stderr says the selected target is the failed engine"
+
+# --- (g) second engine also fails (non-zero rc) → first engine's no_verdict --
+# The switch child's JSON / exit code must not be relayed: the parent emits its
+# own no_verdict (runner = first engine, exit 1) carrying switch_to / switch_error.
+FAKE_OC_MODE=say FAKE_GROK_MODE=fail run_review g
+assert_eq "1" "$RUN_RC" "(g) second engine failing still exits 1 (not the child's code)"
+assert_eq "no_verdict" "$(jget status)" "(g) status no_verdict"
+assert_eq "opencode" "$(jget runner)" "(g) runner is the first engine"
+assert_eq "opencode-go/grok-4.7" "$(jget model)" "(g) model is the first engine's"
+assert_eq "grok/grok-4.7" "$(jget switch_to)" "(g) switch_to names the second engine"
+assert_eq "no_verdict" "$(jget switch_error)" "(g) switch_error is the second engine's status"
+assert_eq "opencode/opencode-go/grok-4.7" "$(jget switched_from)" "(g) switched_from still present"
+assert_eq "1" "$(spawn_count "$OC_LOG")" "(g) first engine ran exactly once"
+assert_eq "1" "$(spawn_count "$GROK_LOG")" "(g) switched engine ran exactly once (no third run)"
 
 echo
 echo "pass=$PASS fail=$FAIL"

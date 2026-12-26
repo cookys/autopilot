@@ -45,10 +45,8 @@ When `.claude/task-class-config.md` exists, classify the incoming goal against
 its class table BEFORE sizing or dispatch: `hard-problem` stays at depth-0 (never
 dispatched, never auto-picked); `mechanical-impl`/`standard-impl` route to the
 per-class candidate preference; `direction` enters the hetero brainstorm/survey
-pipeline. **Ambiguous classification → STOP AND ASK** (AskUserQuestion with the
-candidate classes) until the blueprint scope is clear — guessing costs 2-3
-re-alignment rounds (sol F11). Common patterns default from a survey of current
-practice, ledgered. Absent config = unchanged behavior (no classification duty).
+pipeline. **Ambiguous classification → take the smaller class and start** —
+common patterns default from a survey of current practice, ledgered. Absent config = unchanged behavior (no classification duty).
 Canonical table + weights: `project-config-template/task-class-config.md`.
 
 ### Mid-run question discipline (presets active)
@@ -193,7 +191,7 @@ CEO (depth 0, this session)
 | tier | who | may | may not |
 |------|-----|-----|---------|
 | **T0 brain** | depth-0 (Fable/opus session) | brief, adjudicate review findings, run qc, merge | hand-author implementation/prose content itself (except via `--solo` escape) |
-| **T1 hands** | hetero implementer ladder (cheapest qualified rung first, climb on red) or, when no hetero engine is qualified, `haiku` → `sonnet` | mechanical implementation/prose cuts | adjudicate its own work, merge, or skip the `Engine:` header |
+| **T1 hands** | hetero implementer ladder (cheapest qualified rung first, climb on red) or, when no hetero engine is qualified, the engine order from the engine table ([`references/model-routing.md`](../../../references/model-routing.md)), with `sonnet` as the last resort | mechanical implementation/prose cuts | adjudicate its own work, merge, or skip the `Engine:` header |
 | **T2 judge** | cross-family qc reviewer(s) | review, find, block | implement or merge |
 | **review seats** | plan review panel, reviewer ladder, consult ladder resolved via `scripts/resolve-dispatch-topology.js --role <plan_reviewer\|reviewer\|consult>` | auto expands to topology seats; falls back to native claude-native seat if unavailable | silent skip |
 
@@ -201,7 +199,7 @@ Mechanical sources:
 - Review knobs (`plan_review`, `hetero_review`, `consult_dispatch`): `auto` expands via `scripts/resolve-dispatch-topology.js --role <plan_reviewer|reviewer|consult>`, falling back to a `claude-native` seat rather than skipping silently.
 - `implementer_ladder: auto` in `review-loop-config.md` expands the host topology written by `scripts/resolve-dispatch-topology.js` (cached at `~/.autopilot/topology.json`; `--check` detects drift).
 - Rung 0 is the first attempt for every unit class now (`ladder_start_rung_judgment` restores the old rung-1-first behavior for `judgment`-class units only).
-- `scripts/resolve-dispatch.sh` implementer default is `sonnet`; the new role `hands` resolves to `haiku`.
+- `scripts/resolve-dispatch.sh` resolves implementer/`hands` models from the engine table ([`references/model-routing.md`](../../../references/model-routing.md), `scripts/lib/routing-table.json`) — never hardcoded here; when no qualified engine has quota left, `sonnet` is the last resort.
 - `dispatch-model-guard` (hook) reminds the dispatching agent (denies with reason, never a human dialog — v2.36.9) before dispatching `fable`/`opus` when `mode` != `plan` — the agent decides: re-dispatch on a cheaper model, or mark line 1 `Engine: <model> (intentional: <why>)` to proceed. The Engine-header-must-match check and the `Cost:`-line deny were deleted 2026-12-19 (lane h07, PM task 01MA7Q5280E081C83MCY7SBA7E — 158 blocks, mostly false positives); `costLineFor` (`hooks/lib/brief-header-template.js`) remains an advisory text helper, and no model is denied for a missing `Cost:` line.
 - Every foreman's DONE line includes the parallel section of the full suite (`hooks/tests/run.sh --parallel 4`) whenever the deliverable touches a shared contract (resolver fields, schema, template defaults) — a deliverable's own tests never see the fixtures it drifts (v2.36.0: 25 files; `references/evidence-discipline.md` §24–25).
 - `hooks/cost-fuse.js` (PreToolUse, default-on, warn mode) trips when brain-tier spend crosses USD 150/host/day (configurable via `cost_fuse` in `~/.autopilot/config.json`); `scripts/cost-digest.js` is the ledger view for that spend.

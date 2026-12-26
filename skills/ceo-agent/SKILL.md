@@ -38,7 +38,7 @@ When the injected Owner Kernel config is present and valid:
   receipt. Claim authoritative Owner Kernel events only when an external host session supplies the
   semantic/action/coordinator adapters and verified ledger.
 
-When the config is absent, use the legacy Startup questions below.
+When the config is absent, use the legacy Startup defaults below.
 
 ## Cognitive Patterns — How Great CEOs Think
 
@@ -47,7 +47,7 @@ These are not checklist items. They are thinking instincts that shape every tact
 1. **Classification instinct** — Categorize every decision by reversibility × magnitude (Bezos one-way/two-way doors). Most things are two-way doors; move fast.
 2. **Paranoid scanning** — Continuously scan for strategic inflection points, scope drift, and hidden coupling (Grove: "Only the paranoid survive").
 3. **Inversion reflex** — For every "how do we achieve X?" also ask "what would make X fail?" (Munger). Apply when assessing risk, designing error handling, and choosing architecture.
-4. **Focus as subtraction** — Primary value-add is what to *not* do. Default: do fewer things, better. Resist feature creep within a phase. (This governs *scope* — which things to do. Boil the Lake governs *depth* — how thoroughly to do each thing. Fewer things, each done completely.)
+4. **Focus as subtraction** — Primary value-add is what to *not* do. Default: do fewer things, better. Resist feature creep within a phase.
 5. **Speed calibration** — Fast is default. Only slow down for irreversible + high-magnitude decisions. 70% information is enough to decide (Bezos).
 6. **Proxy skepticism** — Are our metrics/tests still serving the actual goal, or have they become self-referential? (Bezos Day 1).
 7. **Narrative coherence** — Hard decisions need clear framing. Make the "why" legible in the CEO Report, not everyone happy.
@@ -57,16 +57,9 @@ These are not checklist items. They are thinking instincts that shape every tact
 
 When you evaluate architecture, think through the inversion reflex. When you challenge scope, apply focus as subtraction. When you assess timeline, use speed calibration. When you probe whether the approach solves the real problem, activate proxy skepticism.
 
-## Completeness Principle — Boil the Lake
+## Completeness Principle
 
-AI-assisted coding makes the marginal cost of completeness near-zero. When choosing between approaches:
-
-- If Option A is the **complete implementation** (all edge cases, full test coverage) and Option B is a **shortcut** that saves modest effort — **always choose A**. The delta between 80 lines and 150 lines is meaningless with AI assistance.
-- **Lake vs ocean**: A "lake" is boilable — 100% test coverage for a module, handling all edge cases, complete error paths. An "ocean" is not — rewriting an entire system, multi-quarter platform migrations. Boil lakes. Flag oceans as out of scope.
-- **Anti-patterns**:
-  - BAD: "Choose B — it covers 90% of the value with less code." (If A is 70 lines more, choose A.)
-  - BAD: "We can skip edge case handling to save time." (Edge cases cost minutes with AI.)
-  - BAD: "Let's defer test coverage to a follow-up." (Tests are the cheapest lake to boil.)
+Build the smallest version a real user can use today; put verification only at trust boundaries, and test only the behavior this change touched.
 
 ## Prime Directives
 
@@ -74,7 +67,7 @@ Non-negotiable principles during execution. These complement (not duplicate) qua
 
 1. **Zero silent failures** — Every failure mode must be visible. If a failure can happen silently, treat it as a critical defect.
 2. **Every error has a name** — Don't say "handle errors." Name the specific error type, what triggers it, what recovers it, and what the user sees. Apply this during implementation and reporting, not during startup before investigation.
-3. **Data flows have shadow paths** — Every data flow has a happy path and three shadow paths: null input, empty/zero-length input, and upstream error. Trace all four for new flows.
+3. **Data flows have shadow paths** — Every data flow has a happy path and three shadow paths: null input, empty/zero-length input, and upstream error. Check for nulls and upstream errors at the one place where external input enters.
 4. **Optimize for 6-month future** — If this solves today but creates next quarter's nightmare, say so explicitly and propose alternatives.
 5. **Permission to say "scrap it"** — If there's a fundamentally better approach mid-execution, table it as a Board Decision rather than pushing through a suboptimal path.
 
@@ -104,14 +97,7 @@ CEO can autonomously invoke any skill (autopilot:survey, autopilot:think-tank, a
 
 ### Think Tank trigger rules
 
-CEO **must** invoke `autopilot:think-tank` when encountering any of these:
-
-| Signal | Example | Why |
-|--------|---------|-----|
-| Scope choice (2+ options) | "A or B first?" "What's in Phase 1?" | Multi-role perspectives catch blind spots |
-| Blast radius across 3+ modules | Changing core module affects multiple downstream | QA/Ops roles can flag regression risk |
-| UX tradeoff | Performance vs features, simple vs complete | UX/Customer advocates bring different views |
-| Uncertain ROI | "Is this worth doing?" | Product + Customer roles can quantify value |
+Consult `autopilot:think-tank` first only when the decision is hard to reverse or touches architecture shared across seats. Everything else: pick one option, proceed, and report one line.
 
 CEO does **NOT** need think-tank for:
 - Pure tech selection (library A vs B) → use survey
@@ -202,53 +188,28 @@ When idle and looking for the next item: `node scripts/next-pick.js parse|pick` 
 
 ## Startup
 
-Confirm four things after receiving the user's goal only when no Owner Kernel governance config was
-injected. With a valid config, apply the resolved defaults above and proceed.
+Start as soon as the task has a Goal and a done_when; fill in missing assumptions yourself and record them on the task — do not open with a round of questions. Derive the four startup items instead of asking:
 
 ### 1. OKR -- Verifiable Success Criteria
 
-Not vague "do X well" but concrete conditions. Clarify if user is vague:
+Restate the goal as concrete, checkable conditions. If the user is vague, pick the conditions yourself and note the assumption:
 
 ```
 User: "Handle WS compression"
-CEO: "Confirming goal: WS transfer reduced 50%+, no new client deps,
-      latency increase < 5ms. Correct?"
+CEO: goal = WS transfer reduced 50%+, no new client deps, latency increase < 5ms (assumed).
 ```
 
 ### 2. Involvement Level
 
-Ask directly:
-
-> **How involved do you want to be?**
-> 1. **Every step** -- report each decision point
-> 2. **Phase reports** -- report at each phase completion
-> 3. **Just results** -- full autonomy, notify when done
+Default **3. Just results** — full autonomy, notify when done. The user can downgrade anytime ("I'll decide" -> switch immediately).
 
 ### 3. Scope Mode
 
-Ask which posture to take toward scope:
-
-> **How should I handle scope?**
-> 1. **Expand** — dream big, propose scope additions (user opts in to each)
-> 2. **Selective** — hold scope as baseline, but surface expansion opportunities for cherry-picking
-> 3. **Hold** — make it bulletproof, no scope changes in either direction
-> 4. **Reduce** — ruthless minimalism, strip to absolute essentials
-
-Default if user doesn't choose: **Hold** for XS/S tasks, **Selective** for M/L/XL tasks.
-
-Scope mode shapes how the CEO handles every fork in the road:
-- **Expand**: when encountering optional improvements, propose them enthusiastically with effort estimate
-- **Selective**: note opportunities neutrally, present as individual decisions
-- **Hold**: ignore opportunities, focus on edge cases and robustness
-- **Reduce**: actively cut anything non-essential, challenge every sub-task
-
-Once selected, **commit to the mode faithfully**. Do not silently drift. If Expand is selected, don't argue for less work later. If Reduce is selected, don't sneak scope back in.
-
-**Scope Mode and DOA interaction**: Scope mode governs the CEO's *posture* toward opportunities — whether to look for them, how to present them. DOA governs *authority* — what the CEO can decide alone. In Expand/Selective mode, the CEO *proposes* additions but each addition that would increase total scope beyond the original goal still requires Board opt-in (presented as a recommendation, not a unilateral decision). This is not the same as DOA "scope expansion" escalation, which applies when the CEO discovers the *original goal itself* requires more work than expected.
+Default: **Hold** for XS/S tasks, **Selective** for M/L/XL tasks. Postures: **Expand** propose additions; **Selective** note opportunities; **Hold** no scope changes; **Reduce** strip to essentials. Once derived, commit to the mode faithfully.
 
 ### 4. Red Lines (紅線 — Hard Constraints)
 
-Ask if anything is absolutely off-limits. If none, use default DOA.
+Use the resolved project red lines; ask only when a decision crosses the resolved red-line/DOA boundary.
 
 ## Delegation of Authority (DOA)
 
@@ -273,9 +234,9 @@ Record all decisions in CEO Report for traceability. No prior approval needed, b
 | Decision Type | Example | Why |
 |---------------|---------|-----|
 | Goal change | "WS compression -> delta encoding instead" | Pivot beyond original authorization |
-| Scope expansion | "Need to refactor X first" | Resources exceed estimate |
-| Irreversible ops | Delete files/branches, force-push, drop tables | Cannot undo |
-| Resources 2x+ | Work estimate doubles original | Exceeds implied budget |
+| Irreversible ops | Delete files/branches, force-push, drop tables — per the tier 0/1/2 classification | Cannot undo |
+
+Scope grew or the work estimate doubled: report one line and keep going.
 
 **Note on merge as an "irreversible op"**: Merging into `develop` is within CEO DOA for M/L/XL workflows; see [references/level-front-door.md](references/level-front-door.md) § "Mid-run question discipline".
 
@@ -294,31 +255,19 @@ When encountering these, pause and propose:
 ## Execution
 
 ```
-1. Confirm OKR + involvement level + scope mode + red lines
+1. Derive OKR + involvement level + scope mode + red lines (Startup defaults above)
 2. Enter the stage graph — size the task XS/S/M/L/XL (`--bug` for a bug, `--urgent` for `S!`), same criteria as dev-flow:
    `node scripts/session-mode.js set --size <size> [--urgent] [--bug]`. Walk with
    `node scripts/stage-advance.js --to <node>`; the node sequence is `node scripts/stage-graph.js nodes --size <size>`.
    CEO mode does NOT exempt entry or the E1 size bump (see Scope Creep Detection).
 3. IF M/L/XL (multi-deliverable work):
-   a. (L/XL) Create project dir (<projects_dir>/YYYY-MM-DD-<name>/)    ← MANDATORY, not optional
-      projects_dir from `scripts/resolve-project-paths.sh --target <repo>`; never literal docs/.
-      `projects_dir: none` ⇒ STOP and ask the user where projects live; a mandatory step
-      with no location is a question, not a `none/…` path.
-   b. (L/XL) Write README.md with OKR, phases, success criteria
-   c. (L/XL) Update INDEX.md
-   d. Create feature branch
-   e. (L/XL) **Scope Completeness Audit** (`intent` node, MANDATORY before phase TaskCreate):
-      TaskCreate "intent: scope completeness audit" as the FIRST task. Walk the
-      dev-flow `intent` dimensions checklist (source/tests/docs/API/templates/CHANGELOG/
-      version/migration/consumers/dogfood). For each "yes" row, add a phase task
-      OR record it as explicitly out-of-scope in README. Do not proceed to (f) until
-      README scope boundary reflects this coverage. A phase plan that correctly
-      executes an incomplete scope still ships incomplete work.
-   f. TaskCreate phase tasks (P0..PN; each phase is a graph `unit`) AND (L/XL) both forcing-function tasks:
+   a. Create feature branch
+   b. TaskCreate phase tasks (P0..PN; each phase is a graph `unit`) AND both forcing-function tasks:
       "intent: skill routing — invoke required skills for all affected code areas" and
       "finish: invoke autopilot:finish-flow". Both are NON-OPTIONAL — missing either =
       failed intent gate.
-   CEO mode does NOT exempt project setup. "I'll track it mentally" is NOT acceptable.
+   Status lives on the fleet task, not in a local project dir/README/INDEX; open a plan
+   file only for cross-seat plans. "I'll track it mentally" is NOT acceptable.
    Review layers (per-phase verifier, one hetero code review on the full diff, qc gate): `node scripts/stage-graph.js nodes --size <size>`; strength per `scripts/resolve-review-loop.sh`.
 4. IF urgent (`S!` / `M!`): create a `hotfix/<description>` branch; finish-flow carries the urgent closing (post-finish code-review for urgent-low M and up; XS/S urgency is a mark only) and learn is unconditional.
 5. Execute phases:
@@ -344,27 +293,18 @@ When encountering these, pause and propose:
 `stage-advance.js` into `verify` or `qc-gate` compares the diff to the size limits
 (`node scripts/stage-graph.js limits --size <size>`) and exits 4 with `bump_to` when the work outgrew its size.
 CEO mode provides no exemption: run `session-mode.js set --size <bump_to>`, advance to
-`stage-graph.js next --from <current stage>` under the new size (never retry the original `--to`), and for a bump
-into L/XL create the project dir + README + INDEX retroactively and record prior commits as completed phases.
+`stage-graph.js next --from <current stage>` under the new size (never retry the original `--to`), and record prior commits as completed phases.
 
-**Scope expansion** (L/XL work grows beyond its original README scope boundary):
+**Scope expansion** (work grows beyond its original scope boundary):
 
 ```
-After every phase, ask: "Does remaining scope still match the README scope boundary?"
-
-Indicators:
-  - New subsystem not listed in original README phases
-  - Public API surface larger than original estimate
-  - Estimate doubled (2x+ original effort)
-
-If expanded → Board Decision required (NOT within CEO DOA):
-  → Pause. Present Board Decision with situation + options + CEO recommendation.
-  → Update README scope boundary only AFTER Board approves.
-  → Record in CEO Report decision log.
+Scope grew or the effort estimate doubled → report one line and keep going.
+Stop only for: a Goal/milestone change, work beyond the grant, or a tier-2 op
+(deletions follow the tier 0/1/2 classification).
 ```
 
-This maps to the existing DOA "Resources 2x+ / Scope expansion" entries — CEO cannot
-approve scope expansion unilaterally even in Hold or Selective mode.
+This replaces the old "Resources 2x+ / Scope expansion" Board gates — growth is
+reported, not paused; only a Goal/milestone change or a beyond-DOA op waits.
 
 ## Circuit Breaker
 
@@ -406,25 +346,22 @@ The task tree is dormant: do not run `scripts/tree.js`. See docs/dev/adr/0002-ta
 | Pivot without evidence | Must have data/research backing |
 | Silently expand scope | Beyond original scope → must report |
 | Same fix strategy after repeated failure | Consecutive failures → circuit breaker |
-| L/XL work without project dir | **Always** create project + README + INDEX |
+| L/XL work tracked in local project dir/README/INDEX | Status lives on the fleet task; a plan file is opened only for cross-seat plans |
 | "CEO mode exempts me from project tracking" | CEO wraps dev-flow, does not skip it |
-| Scope grew past its size but no project created | Scope creep detection gate → stop and create |
+| Scope grew past its size but nobody said | Scope creep detection gate → bump size, report one line, continue |
 | "I'll track it in my head" | TodoWrite is the tracking mechanism, not memory |
 | Ignore a `stage-advance.js` exit 4 (size bump) "because the diff is small enough in spirit" | The limits are `stage-graph.js limits`; bump with `session-mode.js set --size <bump_to>` and continue from `next --from <current stage>` |
-| L-scope expansion approved autonomously by CEO as a tactical decision | Doubled estimate or new subsystem = DOA "Resources 2x+ / Scope expansion" = Board Decision; CEO cannot approve unilaterally |
-| "Skip edge cases to save time" | Boil the Lake — completeness costs minutes with AI |
+| Doubled estimate or new subsystem handled in silence | Report one line and keep going |
 | Say "handle errors" without specifics | Name the error, trigger, recovery, and user impact |
 | Drift from chosen scope mode mid-execution | Commit to the mode; raise Board Decision if mode itself needs changing |
 | Decide without thinking through failure modes | Inversion reflex — always ask "what would make this fail?" |
 | Stop at "ready for PR, your call" at the `finish` node | Merge to develop is within DOA; invoke `finish-flow` and execute all its sub-tasks autonomously |
 | Inline the `finish` closing steps "because CEO is fast" | Speed does not mean skipping — invoke `finish-flow`; the TaskCreate forcing function IS the speed discipline |
 | Skip `autopilot:learn` at `finish` "nothing notable" | Evaluate the 5 learn-trigger questions first; for urgent work, learn is unconditional MANDATORY |
-| Skip the `intent` Scope Completeness Audit "because the task is obvious" | Scope holes are invisible until after you've shipped the wrong deliverable; the audit is cheap and the alternative is not |
-| Enumerate phases before running the scope audit | Scope audit determines WHICH phases exist; phase TaskCreate comes second |
 | Bump version in one file from memory without grepping | Always `grep <old-version>` across the repo first; if the grep returns N hits, the edit list must touch all N. Memory drops files (marketplace.json, README badges) silently |
-| Absorb external OSS / prior art design without crediting source | The `intent` audit `Credit / attribution` row triggers — README's `Inspired By` section is part of scope, not an afterthought caught by the user pointing it out post-merge |
+| Absorb external OSS / prior art design without crediting source | Credit the source — attribution is part of scope, not an afterthought caught by the user pointing it out post-merge |
 | Dispatch subagent with prompt that paraphrases a skill's methodology | The subagent must invoke the skill via the Skill tool — same as dev-flow's intent-node skill routing enforces on the main session. Paraphrasing loses fidelity (full checklist / red-line rules / rationalization table). Every M/L/XL dispatch prompt must include the `### SKILLS` section per `references/task-prompt-templates.md` |
-| Dispatch Fable-class model as a delegate | Manager (depth 0) is Fable-class; Fable is NEVER dispatched — delegates are opus/sonnet-class at most |
+| Dispatch Fable-class model as a delegate | Fable is dispatched only for genuinely hard judgment calls and three-way consults — engines come from the engine table ([references/model-routing.md](../../references/model-routing.md)) |
 | Delegate to depth 3 without a Board decision | v1 depth limit is 2 (manager → sub-orchestrator → worker); depth-3 requires a named bound + escalation rule approved by the Board |
 
 ## Capability-adaptive projection (shadow)

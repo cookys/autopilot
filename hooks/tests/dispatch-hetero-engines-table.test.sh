@@ -129,19 +129,19 @@ assert_contains "$OUT_LOCAL" '"runner":"cc-shim"' 'c: local GLM endpoint remains
 : > "$RUNNER_CALLS"
 run_case missing "$TEST_TMP/no-table.json" "$PACE"
 assert_eq 0 "$RC" 'd: missing table fails open'
-assert_eq 1 "$(printf '%s\n' "$ERR" | rg -c '^engine-preflight: capacity table missing, using default order')" 'd: one missing warning'
+assert_eq 1 "$(printf '%s\n' "$ERR" | grep -c '^engine-preflight: capacity table missing, using default order')" 'd: one missing warning'
 
 # (d2) A malformed table is ignored with a distinct warning, never reported as missing.
 printf '%s\n' '{not json' > "$TEST_TMP/unparseable.json"
 run_case unparseable "$TEST_TMP/unparseable.json" "$PACE"
 assert_eq 0 "$RC" 'd2: unparseable table fails open'
-assert_eq 1 "$(printf '%s\n' "$ERR" | rg -c '^engine-preflight: capacity table unparseable, using default order')" 'd2: unparseable warning is explicit'
+assert_eq 1 "$(printf '%s\n' "$ERR" | grep -c '^engine-preflight: capacity table unparseable, using default order')" 'd2: unparseable warning is explicit'
 
 # (e) Stale table does the same.
 node -e 'require("fs").writeFileSync(process.argv[1],JSON.stringify({schema:"capacity.engines/1",generated_at:"2000-01-01T00:00:00Z",engines:[]}))' "$TEST_TMP/stale.json"
 run_case stale "$TEST_TMP/stale.json" "$PACE"
 assert_eq 0 "$RC" 'e: stale table fails open'
-assert_eq 1 "$(printf '%s\n' "$ERR" | rg -c '^engine-preflight: capacity table stale, using default order')" 'e: one stale warning'
+assert_eq 1 "$(printf '%s\n' "$ERR" | grep -c '^engine-preflight: capacity table stale, using default order')" 'e: one stale warning'
 
 # (f) Explicit --runner agy bypasses capacity admission.
 : > "$RUNNER_CALLS"
@@ -167,13 +167,13 @@ for _i in 1 2 3 4 5 6 7 8 9 10; do [ -s "$FALLBACK_PORT" ] && break; sleep 0.1; 
 FALLBACK_URL="http://127.0.0.1:$(cat "$FALLBACK_PORT")"
 FALLBACK_RUNS="$TEST_TMP/runs-endpoint-fallback"; mkdir -p "$FALLBACK_RUNS"
 FALLBACK_TABLE="$TEST_TMP/endpoint-fallback-engines.json"
-fresh_table "$FALLBACK_TABLE" '[{"harness":"agy","model":"gemini-4-hydrogen-low","availability":"已用完","suggest":"不派"},{"harness":"cc-shim","model":"glm-5.3","availability":"暫停","suggest":"不派"},{"harness":"grok","model":"grok-4.7","availability":"可用","suggest":"派"}]'
+fresh_table "$FALLBACK_TABLE" '[{"harness":"agy","model":"gemini-helium-low","availability":"已用完","suggest":"不派"},{"harness":"cc-shim","model":"glm-5.3","availability":"暫停","suggest":"不派"},{"harness":"grok","model":"grok-4.7","availability":"可用","suggest":"派"}]'
 : > "$RUNNER_CALLS"
 OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" \
-  AUTOPILOT_ENDPOINT_PREPROBE=on ANTHROPIC_COMPATIBLE_BASE_URL="$FALLBACK_URL" ANTHROPIC_COMPATIBLE_AUTH_TOKEN=test-token \
+  AUTOPILOT_ENDPOINT_PREPROBE=on AUTOPILOT_ENDPOINT_TEST_URL="$FALLBACK_URL" AUTOPILOT_ENDPOINT_TEST_TOKEN=test-token \
   AUTOPILOT_PACE_FILE="$PACE" AUTOPILOT_DISPATCH_RUNS_DIR="$FALLBACK_RUNS" \
   AUTOPILOT_ENGINES_TABLE="$FALLBACK_TABLE" AUTOPILOT_BURN_MORE="$BURN" \
-  "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner cc-shim --endpoint test --model fixture-model --effort high \
+  "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner cc-shim --endpoint test --model fixture-model --effort high --allow-cloud-fallback \
   --grok-bin "$TEST_TMP/bin/grok" --branch feat/table-endpoint-fallback --prompt-file "$PROMPT" \
   </dev/null 2>"$TEST_TMP/endpoint-fallback.err")"
 RC=$?

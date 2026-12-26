@@ -15,6 +15,8 @@ export AUTOPILOT_TEST_CN_GATE_OFF=1  # cn-model gate: sentinel dispatch tests ca
 #       <C>.json has parent_session_id == P.
 #   (f) per rail, scrub: with C pre-set in the rail's own environment, every other runner's stub sees C unset on every
 #       invocation (`--version` and `--help` included). A runner with no stub that ran is `not_run` = FAIL.
+#       Non-claude cases whose deny guard needs a bwrap namespace are reported as SKIP -- explicitly not passed --
+#       on a host that cannot create one; see ns_case in (f).
 # Seams: stub binaries that dump their own environment; the hook paths run for real against scratch dirs.
 . "$(dirname "$0")/lib.sh"
 pin_fake_build_host
@@ -60,6 +62,7 @@ PROMPT="$TEST_TMP/prompt.txt"; echo "say ok" > "$PROMPT"
 DIFF="$TEST_TMP/d.diff"; printf '+x\n' > "$DIFF"
 DUMPS="$TEST_TMP/dumps"; mkdir -p "$DUMPS"
 HRUNS="$TEST_TMP/hruns"; mkdir -p "$HRUNS"
+CPR_HET_MD="$TEST_TMP/markers-hetero"; mkdir -p "$CPR_HET_MD"   # shared marker dir for the hetero cc-shim cases: the worker's env -i drops AUTOPILOT_SESSION_MODE_DIR, so the claude stub bakes this path in (uuid filenames, no collisions)
 
 # ---- stubs --------------------------------------------------------------------------------------------------------
 # claude stub: records its environment and --session-id, then emulates SessionStart: the `--settings` hook when given
@@ -77,15 +80,23 @@ while [ $# -gt 0 ]; do
     *) shift ;;
   esac
 done
-env | LC_ALL=C sort > "${STUB_DUMP:?}"
-printf 'SID:%s\n' "$sid" > "${STUB_DUMP}.sid"
+# Dump target: STUB_DUMP (author/review rails and probe, which reach the stub with the launcher env), else
+# CCSHIM_STUB_ENV_FILE -- the allowlisted cc-shim fixture seam that rides through the hetero worker's env -i
+# (STUB_DUMP is not on the worker allowlist and never reaches it). The __CPR_*__ placeholders are sed-baked
+# to literal paths at creation time below: the worker's env -i also drops STUB_NODE/STUB_HOOK/STUB_HOOK_PATH
+# and AUTOPILOT_SESSION_MODE_DIR, so the hook runner falls back to the baked values; a launcher-provided
+# value wins wherever it does reach the stub (author/review keep their per-case dirs).
+d="${STUB_DUMP:-${CCSHIM_STUB_ENV_FILE:-}}"
+[ -n "$d" ] || { echo "claude stub: no dump target (STUB_DUMP / CCSHIM_STUB_ENV_FILE unset)" >&2; exit 1; }
+env | LC_ALL=C sort > "$d"
+printf 'SID:%s\n' "$sid" > "$d.sid"
 if [ -n "$sid" ]; then
   payload="$(printf '{"session_id":"%s","cwd":"%s","hook_event_name":"SessionStart","source":"startup"}' "$sid" "$PWD")"
   if [ -n "$settings" ]; then
     cmd="$(printf '%s' "$settings" | node -e 'const o=JSON.parse(require("fs").readFileSync(0,"utf8"));process.stdout.write(o.hooks.SessionStart[0].hooks[0].command)')"
-    printf '%s' "$payload" | bash -c "$cmd" >> "${STUB_DUMP}.hook" 2>&1 || true
+    printf '%s' "$payload" | bash -c "$cmd" >> "$d.hook" 2>&1 || true
   else
-    printf '%s' "$payload" | env AUTOPILOT_RUNS_WATCH_AUTOSTART=1 PATH="${STUB_HOOK_PATH:?}" "${STUB_NODE:?}" "${STUB_HOOK:?}" >> "${STUB_DUMP}.hook" 2>&1 || true
+    printf '%s' "$payload" | env AUTOPILOT_RUNS_WATCH_AUTOSTART=1 AUTOPILOT_SESSION_MODE_DIR="${AUTOPILOT_SESSION_MODE_DIR:-__CPR_MD__}" PATH="${STUB_HOOK_PATH:-__CPR_GITONLY__}" "${STUB_NODE:-__CPR_NODE__}" "${STUB_HOOK:-__CPR_HOOK__}" >> "$d.hook" 2>&1 || true
   fi
 fi
 [ -t 0 ] || timeout 2 cat >/dev/null 2>&1 || true
@@ -93,6 +104,9 @@ echo "ok"
 exit 0
 EOS
 chmod +x "$BINDIR/claude"
+# Bake the __CPR_*__ hook-runner defaults (see the stub comment above): literal paths for the hetero
+# worker's env -i, where STUB_NODE/STUB_HOOK/STUB_HOOK_PATH and the marker dir never arrive.
+sed -i -e "s|__CPR_NODE__|$NODE|g" -e "s|__CPR_HOOK__|$HOOK|g" -e "s|__CPR_GITONLY__|$GITONLY|g" -e "s|__CPR_MD__|$CPR_HET_MD|g" "$BINDIR/claude"
 # universal runner stub: appends the environment of EVERY invocation (--version, --help, the run) to $STUB_DUMP.
 USTUB="$TEST_TMP/ustub"
 cat > "$USTUB" <<'EOS'
@@ -209,15 +223,18 @@ HN=0
 hetero_ccshim() {
   local label="$1" pfx="$2" detached="$3" extra="${4:-X_UNUSED=1}"
   HN=$((HN+1)); local id="cpr-h$HN" tag="hetero-$HN"
-  local md="$TEST_TMP/markers-$tag" runs="$TEST_TMP/runs-$tag" dump="$DUMPS/$tag.env" led="$TEST_TMP/ledger-$HN.jsonl"
-  mkdir -p "$md" "$runs"; rm -f "$dump" "$dump".*
+  local runs="$TEST_TMP/runs-$tag" dump="$DUMPS/$tag.env" led="$TEST_TMP/ledger-$HN.jsonl"
+  mkdir -p "$runs"; rm -f "$dump" "$dump".*
   local -a coords=(--run-id "$id"); local flag=0
   if [ "$detached" = 1 ]; then bash "$REPO_ROOT/scripts/run-ledger.sh" init --ledger "$led" >/dev/null; coords=(--ledger "$led" --run-id "$id" --stage implement); flag=1; fi
-  ( cd "$SBX" && timeout 120 env -u REPO_ROOT -u CONSUMING_REPO_ROOT "$extra" DISPATCH_DETACH="$flag" AUTOPILOT_DISPATCH_RUNS_DIR="$runs" AUTOPILOT_SESSION_MODE_DIR="$md" \
-      STUB_DUMP="$dump" STUB_HOOK_PATH="$GITONLY" STUB_NODE="$NODE" STUB_HOOK="$HOOK" ANTHROPIC_BASE_URL=http://127.0.0.1:9 ANTHROPIC_AUTH_TOKEN=t \
+  # CCSHIM_STUB_ENV_FILE is the dump target that reaches the worker (allowlisted cc-shim fixture seam);
+  # STUB_HOOK_PATH/STUB_NODE/STUB_HOOK do not (the worker's env -i drops them) -- the stub bakes the
+  # equivalents in, see its comment. STUB_DUMP stays for any rail-side stub invocation.
+  ( cd "$SBX" && timeout 120 env -u REPO_ROOT -u CONSUMING_REPO_ROOT "$extra" DISPATCH_DETACH="$flag" AUTOPILOT_DISPATCH_RUNS_DIR="$runs" AUTOPILOT_SESSION_MODE_DIR="$CPR_HET_MD" \
+      CCSHIM_STUB_ENV_FILE="$dump" STUB_DUMP="$dump" ANTHROPIC_BASE_URL=http://127.0.0.1:9 ANTHROPIC_AUTH_TOKEN=t \
       PATH="${pfx:+$pfx:}$BINDIR:$PATH" CLAUDE_CODE_SESSION_ID="$P" \
       bash "$HETERO" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner cc-shim --model MiniMax-M3 --effort high --branch "feat/$id" --prompt-file "$PROMPT" "${coords[@]}" >"$dump.out" 2>&1 ) || true
-  check_pass "$label" "$runs" "$md" "$dump"
+  check_pass "$label" "$runs" "$CPR_HET_MD" "$dump"
 }
 hetero_ccshim "(e) hetero cc-shim cgroup branch" "" 0
 hetero_ccshim "(e) hetero cc-shim setsid --wait branch" "$NOCG_BIN" 0
@@ -289,14 +306,33 @@ done
 eq "refused_parent" "$(env -i HOME="$HOME" AUTOPILOT_PARENT_SESSION_ID="$P" AUTOPILOT_CHILD_SESSION_ID="$P" "$NODE" -e 'process.stdout.write(require(process.argv[1]).ensurePlainMarker({sessionId:process.argv[2],repoRoot:process.argv[3],scope:{},dir:process.argv[4]}))' "$SM" "$P" "$SBX" "$TEST_TMP/d-direct")" "(d) direct writer: payload = P = C is still refused_parent (the refusal stays first)"
 
 # ======================================================================== (f) per rail, scrub
+# The product's non-Claude-home deny guard (scripts/lib/nonclaude-home-deny.sh prepare, called by the
+# author/review/hetero rails before any non-claude worker) fail-closes on a host where bwrap cannot
+# create a user namespace (nonclaude_home_deny_bwrap_unavailable) -- a host capability, not a product
+# defect. Those cases are reported as SKIP -- explicitly not passed -- and the rest of the suite still
+# runs. Claude-family rails (cc-shim, claude-native) are exempt from the guard and never take this
+# path. The probe shape matches the product's own (nonclaude-home-deny.sh) and the
+# campaign-dispatch-projection suite.
+BWRAP_NS_OK=1
+if ! command -v bwrap >/dev/null 2>&1 || ! bwrap --bind / / --dev-bind /dev /dev --proc /proc true >/dev/null 2>&1; then BWRAP_NS_OK=0; fi
+ns_case() { # <label> <cmd...>: scrub_case, SKIPped (not passed) when bwrap namespaces are unavailable
+  if [ "$BWRAP_NS_OK" != 1 ]; then
+    echo "SKIP [child-parent-record] $1: bwrap cannot create a namespace on this host (non-claude home deny precondition); skipped, not passed"
+    return 0
+  fi
+  scrub_case "$@"
+}
 echo "create ok" > "$TEST_TMP/author-prompt.txt"
-scrub_case "(f) author codex" PATH="$BINDIR:$PATH" bash "$AUTHOR" --runner codex --model gpt-5.5 --prompt-file "$PROMPT" --bin "$USTUB" --timeout 30s --run-id cpr-a-codex
+ns_case "(f) author codex" PATH="$BINDIR:$PATH" bash "$AUTHOR" --runner codex --model gpt-5.5 --prompt-file "$PROMPT" --bin "$USTUB" --timeout 30s --run-id cpr-a-codex
 # the kimi transport resolves `kimi` from PATH itself (--bin is only an existence check), so the stub is named kimi
-scrub_case "(f) author kimi" PATH="$PROBEBIN:$PATH" bash "$AUTHOR" --runner kimi --model kimi-code/k3 --prompt-file "$PROMPT" --bin kimi --timeout 30s --run-id cpr-a-kimi
-scrub_case "(f) author agy" PATH="$BINDIR:$PATH" bash "$AUTHOR" --runner agy --model gemini-test --prompt-file "$PROMPT" --bin "$AGYSTUB" --timeout 30s --run-id cpr-a-agy
-scrub_case "(f) review codex" PATH="$BINDIR:$PATH" bash "$REVIEW" --runner codex --model gpt-5.5 --diff-file "$DIFF" --bin "$USTUB" --run-id cpr-r-codex
-scrub_case "(f) review opencode" PATH="$BINDIR:$PATH" bash "$REVIEW" --runner opencode --model oc-test --diff-file "$DIFF" --bin "$OCSTUB" --run-id cpr-r-opencode
-scrub_case "(f) review kimi" PATH="$BINDIR:$PATH" bash "$REVIEW" --runner kimi --model kimi-test --diff-file "$DIFF" --bin "$USTUB" --run-id cpr-r-kimi
+ns_case "(f) author kimi" PATH="$PROBEBIN:$PATH" bash "$AUTHOR" --runner kimi --model kimi-code/k3 --prompt-file "$PROMPT" --bin kimi --timeout 30s --run-id cpr-a-kimi
+ns_case "(f) author agy" PATH="$BINDIR:$PATH" bash "$AUTHOR" --runner agy --model gemini-test --prompt-file "$PROMPT" --bin "$AGYSTUB" --timeout 30s --run-id cpr-a-agy
+ns_case "(f) review codex" PATH="$BINDIR:$PATH" bash "$REVIEW" --runner codex --model gpt-5.5 --diff-file "$DIFF" --bin "$USTUB" --run-id cpr-r-codex
+# the review rail's supplier preflight (scripts/lib/supplier-preflight.js, family step) refuses a model id
+# with no known family before any runner spawns; the stub ignores the model, so name one the static
+# family table resolves (opencode/gpt-5.5 -> openai). "oc-test" resolved to none.
+ns_case "(f) review opencode" PATH="$BINDIR:$PATH" bash "$REVIEW" --runner opencode --model opencode/gpt-5.5 --diff-file "$DIFF" --bin "$OCSTUB" --run-id cpr-r-opencode
+ns_case "(f) review kimi" PATH="$BINDIR:$PATH" bash "$REVIEW" --runner kimi --model kimi-test --diff-file "$DIFF" --bin "$USTUB" --run-id cpr-r-kimi
 scrub_case "(f) explore codex" PATH="$BINDIR:$PATH" bash "$EXPLORE" --runner codex --model gpt-5.5 --prompt-file "$PROMPT" --repo "$SBX" --bin "$USTUB" --timeout 30s --no-probe
 scrub_case "(f) explore agy" PATH="$BINDIR:$PATH" bash "$EXPLORE" --runner agy --model gemini-test --prompt-file "$PROMPT" --repo "$SBX" --bin "$AGYSTUB" --timeout 30s --no-probe
 HN2=0
@@ -307,7 +343,9 @@ hetero_scrub() {
   HN2=$((HN2+1)); local id="cpr-hs$HN2" led="$TEST_TMP/ledger-hs-$HN2.jsonl"
   local -a coords=(--run-id "$id"); local flag=0
   if [ "$detached" = 1 ]; then bash "$REPO_ROOT/scripts/run-ledger.sh" init --ledger "$led" >/dev/null; coords=(--ledger "$led" --run-id "$id" --stage implement); flag=1; fi
-  scrub_case "$label" DISPATCH_DETACH="$flag" PATH="$BINDIR:$PATH" bash "$script" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner "$runner" --model m "$binflag" "$stub" --branch "feat/$id" --prompt-file "$PROMPT" "${coords[@]}"
+  # ns_case: every hetero scrub runner here is non-claude, so each sits behind the deny guard's bwrap
+  # precondition -- SKIP (not passed) on a host without user namespaces.
+  ns_case "$label" DISPATCH_DETACH="$flag" PATH="$BINDIR:$PATH" bash "$script" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner "$runner" --model m "$binflag" "$stub" --branch "feat/$id" --prompt-file "$PROMPT" "${coords[@]}"
 }
 # Reverse case for homeExpandedPath: the archived receipt's binary_realpath is the
 # public `$HOME/...` literal. Dropping the expansion makes this red (absolute-path

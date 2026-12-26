@@ -20,6 +20,23 @@ SCRIPT="$REPO_ROOT/scripts/engine-qualify.sh"
 # RED at df6502222: foreman test-mode --emit-row has no corpus_version, so buildV2Record cannot hash the same value the pre-exam check compared; a mutated copy of a pinned foreman asset does not exit 2.
 # RED at 06b8b6c85: a non-test-mode run with AUTOPILOT_FOREMAN_ASSET_ROOT set exits 3 and starts the foreman sitting; a missing or non-JSON pin file is reported as a qualification precondition failure; a live row corpus_version is overwritten instead of exiting 2.
 # RED at 3abca8f0b: JSON null and [] exit 2 as "qualification precondition failed" (null throws on index; [] mismatches a pin) instead of the unreadable-or-invalid-JSON message that names the pin path.
+# RED on namespace-blocked hosts (kernel.apparmor_restrict_unprivileged_userns=1): every exam-dependent
+# assertion collapsed to the precondition exit because the product's bwrap sandbox cannot start there.
+# That is a host restriction, not a product defect — same guard shape as codex-plugin-package.test.sh.
+# Exam-dependent questions now print SKIP (counted as not passed); questions that decide before the
+# sandbox still run.
+
+# Capability probe: the product's own verifySandboxRuntime, so the test never drifts from the
+# product's definition of "the exam sandbox can start".
+EXAM_SANDBOX_OK=0
+if node -e 'try { require(process.argv[1]).verifySandboxRuntime(); } catch { process.exit(1); }' \
+  "$REPO_ROOT/scripts/engine-qualify.js" >/dev/null 2>&1; then
+  EXAM_SANDBOX_OK=1
+fi
+skip_exam() {
+  # run.sh collects lines starting with "SKIP [" ; a skipped question must never read as passed.
+  echo "SKIP [engine-qualify-headless] $1: bwrap cannot start the exam sandbox on this host; skipped, NOT passed"
+}
 
 STORE="$TEST_TMP/headless-store"
 RAW="$TEST_TMP/headless-raw"
@@ -65,6 +82,23 @@ run_q() {
 }
 
 # --- exit-codes-merged ---
+# Usage (2) and invalid-seat (4) decide before any exam runs, so they are asserted on
+# every host. The 0/1/3/5 exits and the pairwise-distinct matrix need real exam
+# sittings; where the sandbox cannot start they all collapse to the precondition
+# exit and the matrix would assert nothing, so they skip instead (not pass).
+USE_OUT="$TEST_TMP/use.out"
+run_q "$USE_OUT" reviewer --emit-record
+CODE_USE=$RUN_RC
+
+BAD_OUT="$TEST_TMP/bad.out"
+run_q "$BAD_OUT" "${SEAT_ARGS[@]}" --seat-file "$TEST_TMP/missing-seat.json" \
+  --panel-cmd "$PASS_PANEL" --store "$STORE-bad" --raw-dir "$RAW-bad" --emit-record
+CODE_BAD=$RUN_RC
+
+assert_exit_code "$CODE_USE" "2" "exit-codes-merged usage error"
+assert_exit_code "$CODE_BAD" "4" "exit-codes-merged invalid seat file"
+
+if [[ "$EXAM_SANDBOX_OK" == "1" ]]; then
 PASS_OUT="$TEST_TMP/pass.out"
 run_q "$PASS_OUT" "${SEAT_ARGS[@]}" --panel-cmd "$PASS_PANEL" \
   --store "$STORE-pass" --raw-dir "$RAW-pass" --emit-record
@@ -75,19 +109,10 @@ run_q "$FAIL_OUT" "${SEAT_ARGS[@]}" --panel-cmd "$ALL_PASS_PANEL" \
   --store "$STORE-fail" --raw-dir "$RAW-fail" --emit-record
 CODE_FAIL=$RUN_RC
 
-USE_OUT="$TEST_TMP/use.out"
-run_q "$USE_OUT" reviewer --emit-record
-CODE_USE=$RUN_RC
-
 NV_OUT="$TEST_TMP/nv.out"
 run_q "$NV_OUT" "${SEAT_ARGS[@]}" --panel-cmd "/panel/node /panel/does-not-exist.js" \
   --store "$STORE-nv" --raw-dir "$RAW-nv" --emit-record
 CODE_NV=$RUN_RC
-
-BAD_OUT="$TEST_TMP/bad.out"
-run_q "$BAD_OUT" "${SEAT_ARGS[@]}" --seat-file "$TEST_TMP/missing-seat.json" \
-  --panel-cmd "$PASS_PANEL" --store "$STORE-bad" --raw-dir "$RAW-bad" --emit-record
-CODE_BAD=$RUN_RC
 
 LEG_OUT="$TEST_TMP/leg.out"
 EQ_HEADLESS_LEGACY_ROW=1 \
@@ -97,9 +122,7 @@ CODE_LEG=$RUN_RC
 
 assert_exit_code "$CODE_PASS" "0" "exit-codes-merged passed exam"
 assert_exit_code "$CODE_FAIL" "1" "exit-codes-merged failed exam"
-assert_exit_code "$CODE_USE" "2" "exit-codes-merged usage error"
 assert_exit_code "$CODE_NV" "3" "exit-codes-merged no_verdict or infrastructure with flags"
-assert_exit_code "$CODE_BAD" "4" "exit-codes-merged invalid seat file"
 assert_exit_code "$CODE_LEG" "5" "exit-codes-merged record fails validation"
 
 CODES=("$CODE_PASS" "$CODE_FAIL" "$CODE_USE" "$CODE_NV" "$CODE_BAD" "$CODE_LEG")
@@ -111,6 +134,9 @@ run_q "$NV_BARE_OUT" "${QUALIFY_ARGS[@]}" --panel-cmd "/panel/node /panel/does-n
   --store "$STORE-nv-bare" --raw-dir "$RAW-nv-bare"
 assert_exit_code "$RUN_RC" "1" "without --seat-file/--emit-record a no_verdict run still exits 1"
 assert_eq "$(wc -c <"$NV_OUT" | tr -d ' ')" "0" "infrastructure with --emit-record prints no record"
+else
+  skip_exam "exit codes 0/1/3/5, the 0-5 pairwise-distinct matrix and the bare no_verdict exit 1"
+fi
 
 # --- seat-file invalid or missing: exit 4, store and raw-dir untouched ---
 MISS_STORE="$TEST_TMP/miss-store"
@@ -151,8 +177,9 @@ run_q "$TEST_TMP/disagree.out" "${SEAT_ARGS[@]}" --effort low \
 assert_exit_code "$RUN_RC" "2" "seat file disagreeing with --effort is exit 2"
 
 # --- emit-record ---
-assert_file_exists "$PASS_OUT" "passed exam produced stdout"
 QMOD="$REPO_ROOT/scripts/lib/qualification-metrics.js"
+if [[ "$EXAM_SANDBOX_OK" == "1" ]]; then
+assert_file_exists "$PASS_OUT" "passed exam produced stdout"
 node -e '
 const fs = require("fs");
 const q = require(process.argv[1]);
@@ -176,6 +203,9 @@ if (!bad.errors.some((e) => e[0] === "RECORD_ID_MISMATCH")) {
 }
 ' "$QMOD" "$PASS_OUT"
 assert_eq "$?" "0" "emit-record parses, validateRecord semantic, recordIdV1, mutated id is RECORD_ID_MISMATCH"
+else
+  skip_exam "the emit-record record content (fields, validateRecord, recordIdV1): the passed exam never ran"
+fi
 
 # Headless evidence stays under --store, not ENGINE_CAPABILITY_DIR.
 if [[ -n "$(find "$ENGINE_CAPABILITY_DIR" -type f 2>/dev/null)" ]]; then
@@ -207,6 +237,7 @@ assert_file_absent "$MIS_STORE" "corpus mismatch does not create --store"
 assert_file_absent "$MIS_RAW" "corpus mismatch does not create --raw-dir"
 
 # --- matching corpus: the passed record hashes the exam value ---
+if [[ "$EXAM_SANDBOX_OK" == "1" ]]; then
 node -e '
 const fs = require("fs");
 const rec = JSON.parse(fs.readFileSync(process.argv[1], "utf8").trim());
@@ -216,8 +247,12 @@ if (rec.seat.corpus_version !== process.argv[2]) {
 }
 ' "$PASS_OUT" "$EXAM_CORPUS"
 assert_eq "$?" "0" "matching corpus record seat.corpus_version is the exam value"
+else
+  skip_exam "the matching-corpus record check: no record was produced"
+fi
 
 # --- effort=default reaches a normal outcome and the record ---
+if [[ "$EXAM_SANDBOX_OK" == "1" ]]; then
 DEF_SEAT="$TEST_TMP/seat-default.json"
 node -e 'const fs=require("fs"); const s=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); s.effort="default"; fs.writeFileSync(process.argv[2], JSON.stringify(s));' "$SEAT" "$DEF_SEAT"
 DEF_OUT="$TEST_TMP/default.out"
@@ -240,14 +275,18 @@ const id = q.recordIdV1(rec.producer, rec.transcript_hash, rec.seat, rec.seat.co
 if (rec.record_id !== id) { console.error("record_id mismatch"); process.exit(1); }
 ' "$QMOD" "$DEF_OUT"
 assert_eq "$?" "0" "effort=default record has seat.effort default and a valid record_id"
+else
+  skip_exam "effort=default exam outcome and record"
+fi
 
 # --- emit-record stdout matrix: 0 and 1 print one record; 2, 3, 4, 5 print nothing ---
 stdout_lines() { wc -l <"$1" | tr -d ' '; }
+assert_eq "$(wc -c <"$USE_OUT" | tr -d ' ')" "0" "exit 2 prints nothing on stdout"
+assert_eq "$(wc -c <"$BAD_OUT" | tr -d ' ')" "0" "exit 4 invalid seat prints nothing on stdout"
+if [[ "$EXAM_SANDBOX_OK" == "1" ]]; then
 assert_eq "$(stdout_lines "$PASS_OUT")" "1" "exit 0 prints exactly one record"
 assert_eq "$(stdout_lines "$FAIL_OUT")" "1" "exit 1 prints exactly one record"
-assert_eq "$(wc -c <"$USE_OUT" | tr -d ' ')" "0" "exit 2 prints nothing on stdout"
 assert_eq "$(wc -c <"$NV_OUT" | tr -d ' ')" "0" "exit 3 no_verdict prints nothing on stdout"
-assert_eq "$(wc -c <"$BAD_OUT" | tr -d ' ')" "0" "exit 4 invalid seat prints nothing on stdout"
 assert_eq "$(wc -c <"$LEG_OUT" | tr -d ' ')" "0" "exit 5 invalid record prints nothing on stdout"
 node -e '
 const fs = require("fs");
@@ -258,6 +297,9 @@ if (failed.verdict.status !== "failed") { console.error("failed status " + faile
 if (passed.verdict.status === failed.verdict.status) { console.error("verdicts identical"); process.exit(1); }
 ' "$PASS_OUT" "$FAIL_OUT"
 assert_eq "$?" "0" "printed record verdict.status distinguishes qualified from failed"
+else
+  skip_exam "stdout record counts for exits 0/1/3/5 and the verdict.status pair"
+fi
 
 # --- seat.role disagrees with the subcommand: exit 2, no store ---
 ROLE_SEAT="$TEST_TMP/seat-role.json"
@@ -374,6 +416,7 @@ done
 
 # Matching corpus where a stub can finish or can prove the check passed.
 # Owner reuses the reviewer panel stub: the exam runs and the record hashes the exam value.
+if [[ "$EXAM_SANDBOX_OK" == "1" ]]; then
 OWNER_CORPUS="$(exam_corpus_for owner)"
 OWN_SEAT="$TEST_TMP/seat-owner.json"
 node -e 'const fs=require("fs"); const s=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); s.role="owner"; s.corpus_version=process.argv[2]; fs.writeFileSync(process.argv[3], JSON.stringify(s));' "$SEAT" "$OWNER_CORPUS" "$OWN_SEAT"
@@ -396,6 +439,9 @@ if (rec.seat.corpus_version !== process.argv[2]) {
 }
 ' "$OWN_OUT" "$OWNER_CORPUS"
 assert_eq "$?" "0" "owner matching corpus record uses the exam corpus_version"
+else
+  skip_exam "the owner matching-corpus exam and its record"
+fi
 
 # Foreman matching corpus: test mode is the whole sitting the CLI can run without a
 # panel. It is inadmissible (qualified stays false), so headless exits 3 and writes
@@ -403,6 +449,9 @@ assert_eq "$?" "0" "owner matching corpus record uses the exam corpus_version"
 FOREMAN_CORPUS="$(exam_corpus_for foreman)"
 FM_SEAT="$TEST_TMP/seat-foreman-match.json"
 node -e 'const fs=require("fs"); const s=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); s.role="foreman"; s.corpus_version=process.argv[2]; fs.writeFileSync(process.argv[3], JSON.stringify(s));' "$SEAT" "$FOREMAN_CORPUS" "$FM_SEAT"
+# FM_SEAT and FOREMAN_CORPUS stay defined for the later foreman sections; only the
+# sitting itself needs the sandbox.
+if [[ "$EXAM_SANDBOX_OK" == "1" ]]; then
 FM_ST="$TEST_TMP/store-foreman-match"
 FM_RW="$TEST_TMP/raw-foreman-match"
 mkdir -p "$FM_ST" "$FM_RW"
@@ -427,6 +476,9 @@ if grep -E '^engine-qualify: seat file corpus_version .* differs from exam corpu
 fi
 assert_eq "$(dir_snapshot "$FM_ST")" "$BEFORE_FM_ST" "foreman matching corpus leaves --store unchanged"
 assert_eq "$(dir_snapshot "$FM_RW")" "$BEFORE_FM_RW" "foreman matching corpus leaves --raw-dir unchanged"
+else
+  skip_exam "the foreman matching-corpus test-mode sitting (even the stubbed sitting starts the bwrap sandbox)"
+fi
 
 # Consult and discuss: a matching corpus passes the pre-exam check and then the
 # missing --execute guard throws. Headless maps that throw to exit 3. No store write.
@@ -454,6 +506,7 @@ done
 # Foreman test mode is inadmissible, so --emit-record still exits 3 with an empty
 # stdout. --emit-row prints the row the record builder would consume. That row's
 # corpus_version is the value compared before the exam, and buildV2Record hashes it.
+if [[ "$EXAM_SANDBOX_OK" == "1" ]]; then
 FM_ROW_OUT="$TEST_TMP/foreman-row.out"
 export AUTOPILOT_QUALIFY_SEED=foreman-headless-row
 run_q "$FM_ROW_OUT" foreman --seat-file "$FM_SEAT" \
@@ -494,6 +547,9 @@ if (rec.record_id !== id) {
 }
 ' "$REPO_ROOT" "$FM_ROW_OUT" "$FOREMAN_CORPUS"
 assert_eq "$?" "0" "foreman test-mode row corpus_version matches the seat and recordIdV1"
+else
+  skip_exam "foreman test-mode --emit-row: the sitting that produces the row needs the sandbox"
+fi
 
 # A real foreman run that returns no row must not gain a synthetic transcript.
 # The CLI cannot reach that return without a live sitting: disk pins throw first.

@@ -307,7 +307,7 @@ sleep 30 & R17_SLEEP_PID=$!
 R17_STAT="$(< /proc/$R17_SLEEP_PID/stat)"
 R17_AFTER="${R17_STAT##*) }"
 set -- $R17_AFTER
-R17_START="$20"
+R17_START="${20}"
 # The hook runs after the intent row and before the delete: it plants a lock
 # owned (by pid+starttime) by the live sleeper, so the post-delete record fails.
 printf '#!/bin/sh\nprintf %%s "{\\"pid\\":%s,\\"start\\":\\"%s\\"}\\n" > "%s/autopilot/worktree-removals.jsonl.lock"\n' \
@@ -320,7 +320,19 @@ chmod +x "$R17/hook.sh"
   OUTCOME_ORPHAN="preset"; WT="$TEST_TMP/r17-wt"
   reap_worktree "$TEST_TMP/r17-wt" )
 R17_RC=$?
+R17_LOCK="$XDG_RUNTIME_DIR/autopilot/worktree-removals.jsonl.lock"
+if [ ! -f "$R17_LOCK" ] || ! grep -q "\"pid\":$R17_SLEEP_PID" "$R17_LOCK"; then
+  fail "17: the live owner's lock must still be there"
+fi
+node - "$XDG_RUNTIME_DIR/autopilot/worktree-removals.jsonl" "$TEST_TMP/r17-wt" <<'NODE'
+const fs = require('fs');
+const rows = fs.readFileSync(process.argv[2], 'utf8').trim().split('\n').map((l) => JSON.parse(l))
+  .filter((r) => r.path === process.argv[3]);
+if (rows.some((r) => r.outcome === 'removed')) process.exit(1);
+NODE
+assert_eq "$?" "0" "17: the blocked post-delete record never landed as removed"
 kill "$R17_SLEEP_PID" 2>/dev/null || true
+rm -f "$R17_LOCK"
 assert_eq "0" "$R17_RC" "17: reap_worktree completes under set -e despite a blocked post-delete record"
 [ ! -d "$TEST_TMP/r17-wt" ] || fail "17: worktree should be removed despite the blocked post-delete record"
 

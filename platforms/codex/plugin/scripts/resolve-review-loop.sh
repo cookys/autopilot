@@ -745,6 +745,8 @@ if [[ -n "$PACKET_DENY_EXTRA_RAW" ]]; then
   PACKET_DENY_EXTRA_JSON+="]"
 fi
 MIN_PANEL_SIZE="$(read_field "$CONFIG" min_panel_size "$DEF_MIN_PANEL_SIZE")"
+CN_MODELS="$(read_field "$CONFIG" cn_models "allow")"
+case "$CN_MODELS" in allow|deny) ;; *) CN_MODELS="deny" ;; esac
 # Fail-safe: must be an integer >= 1, else fall back to the safe default. Standalone —
 # NOT coupled to required_review_families (lens diversity != family decorrelation).
 if ! { [[ "$MIN_PANEL_SIZE" =~ ^[0-9]+$ ]] && [[ "$MIN_PANEL_SIZE" -ge 1 ]]; }; then
@@ -3516,6 +3518,7 @@ if [[ -n "$FIELD" ]]; then
     brain_seat) printf '%s\n' "$BRAIN_SEAT_JSON" ;;
     override_admitted_seats) printf '%s\n' "$OVERRIDE_ADMITTED_JSON" ;;
     roster_overrides) printf '%s\n' "$ROSTER_OVERRIDES_JSON" ;;
+    cn_models) printf '%s\n' "$CN_MODELS" ;;
     *) echo "unknown field: $FIELD" >&2; exit 2 ;;
   esac
   exit "$ENFORCE_EXIT"
@@ -3532,7 +3535,7 @@ READINESS_ARGS=(
   "$(json_escape "$STRICT_L5_POLICY_OVERRIDE")"
   "$BRAIN_SEAT_JSON"
 )
-SEATS_FMT=', "consult_engine": "%s", "consult_effort": "%s", "consult_runner": "%s", "consult_endpoint": "%s", "discuss_engine": "%s", "discuss_effort": "%s", "discuss_runner": "%s", "discuss_endpoint": "%s", "consult_dispatch": "%s", "consult_resolved_from": "%s", "discuss_dispatch": "%s", "unknown_escalation": "%s", "unknown_budget_u1": %s, "unknown_budget_u2": %s, "unknown_budget_u3": %s, "unknown_resolved_from": "%s", "allow_same_runner_dual_seat": "%s", "same_runner_dual_seat": %s, "override_admitted_seats": %s, "review_fresh_context": "%s", "roster_overrides": %s, "reviewer_on_engine_unavailable": "%s", "reviewer_cloud_fallback_rung": %s'
+SEATS_FMT=', "consult_engine": "%s", "consult_effort": "%s", "consult_runner": "%s", "consult_endpoint": "%s", "discuss_engine": "%s", "discuss_effort": "%s", "discuss_runner": "%s", "discuss_endpoint": "%s", "consult_dispatch": "%s", "consult_resolved_from": "%s", "discuss_dispatch": "%s", "unknown_escalation": "%s", "unknown_budget_u1": %s, "unknown_budget_u2": %s, "unknown_budget_u3": %s, "unknown_resolved_from": "%s", "allow_same_runner_dual_seat": "%s", "same_runner_dual_seat": %s, "override_admitted_seats": %s, "review_fresh_context": "%s", "roster_overrides": %s, "reviewer_on_engine_unavailable": "%s", "reviewer_cloud_fallback_rung": %s, "cn_models": "%s"'
 SEATS_ARGS=(
   "$(json_escape "$CONSULT_ENGINE")" "$CONSULT_EFFORT" "$CONSULT_RUNNER" "$CONSULT_ENDPOINT"
   "$(json_escape "$DISCUSS_ENGINE")" "$DISCUSS_EFFORT" "$DISCUSS_RUNNER" "$DISCUSS_ENDPOINT"
@@ -3543,6 +3546,7 @@ SEATS_ARGS=(
   "$ROSTER_OVERRIDES_JSON"
   "$(json_escape "$REVIEWER_ON_ENGINE_UNAVAILABLE")"
   "$REVIEWER_CLOUD_FALLBACK_RUNG_JSON"
+  "$(json_escape "$CN_MODELS")"
 )
 PLAN_FMT=', "plan_review": "%s", "plan_review_resolved_from": "%s", "plan_review_same_family_as_depth0": %s, "hetero_review": "%s", "hetero_review_resolved_from": "%s", "plan_reviewer_engine": "%s", "plan_reviewer_effort": "%s", "plan_reviewer_runner": "%s", "plan_reviewer_endpoint": "%s", "plan_deep_reviewer_engine": "%s", "plan_deep_reviewer_effort": "%s", "plan_deep_reviewer_runner": "%s", "plan_deep_reviewer_endpoint": "%s", "plan_review_max_generations": %s, "plan_review_max_wall_seconds": %s, "plan_review_growth_warn_ratio": %s, "plan_review_growth_stop_ratio": %s'
 PLAN_ARGS=(

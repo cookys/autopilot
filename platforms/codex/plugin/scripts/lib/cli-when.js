@@ -142,6 +142,10 @@ function killGroup(pid, sig) {
   if (!pid) return;
   try { process.kill(-pid, sig); } catch { try { process.kill(pid, sig); } catch {} }
 }
+function groupAlive(pid) {
+  if (!pid) return false;
+  try { process.kill(-pid, 0); return true; } catch (e) { return e && e.code === 'EPERM'; }
+}
 function effectiveCommand(command) {
   if (command[0] === 'heavy-run') {
     const idx = command.indexOf('--');
@@ -174,8 +178,12 @@ function runCommand(opts) {
       : spawn(opts.command[0], opts.command.slice(1), { detached: true, stdio: 'inherit' });
     const startTime = Date.now();
     let started = false, startedAt = null, timedOut = false, stoppedFloor = null, killedSig = null, recheckFailed = false;
-    let maxTimer = null, graceTimer = null, floorTimer = null;
-    const armGrace = () => { if (!graceTimer) graceTimer = setTimeout(() => killGroup(child.pid, 'SIGKILL'), opts.graceMs); };
+    let maxTimer = null, graceTimer = null, floorTimer = null, graceDeadline = null;
+    const armGrace = () => {
+      if (graceTimer) return;
+      graceDeadline = Date.now() + opts.graceMs;
+      graceTimer = setTimeout(() => killGroup(child.pid, 'SIGKILL'), opts.graceMs);
+    };
     const onSignal = (sig) => { killedSig = sig; killGroup(child.pid, sig); armGrace(); };
     const handlers = { SIGINT: () => onSignal('SIGINT'), SIGTERM: () => onSignal('SIGTERM'), SIGHUP: () => onSignal('SIGHUP') };
     for (const s of Object.keys(handlers)) process.once(s, handlers[s]);
@@ -226,16 +234,38 @@ function runCommand(opts) {
     child.on('close', (code, signal) => {
       if (recheckFailed) { finish({ code: 'recheck' }); return; }
       if (useLock && !started) { finish({ code: 'lock-busy' }); return; }
-      if (timedOut) { err(`timed-out after ${Math.round((Date.now() - startTime) / 1000)}s`); finish({ code: 124, state: 'timed-out', reason: `--max ${opts.maxMs}ms exceeded`, startedAt }); return; }
-      if (stoppedFloor) {
+      let res;
+      if (timedOut) { err(`timed-out after ${Math.round((Date.now() - startTime) / 1000)}s`); res = { code: 124, state: 'timed-out', reason: `--max ${opts.maxMs}ms exceeded`, startedAt }; }
+      else if (stoppedFloor) {
         err(`stopped: ${stoppedFloor.path} below ${stoppedFloor.gib} GiB`);
-        finish({ code: 76, state: 'stopped', reason: `${stoppedFloor.path} below ${stoppedFloor.gib} GiB`, startedAt }); return;
-      }
-      if (signal || killedSig) {
+        res = { code: 76, state: 'stopped', reason: `${stoppedFloor.path} below ${stoppedFloor.gib} GiB`, startedAt };
+      } else if (signal || killedSig) {
         const sig = signal || killedSig;
-        err(`killed by ${sig}`); finish({ code: 128 + (SIG_NUM[sig] || 0), state: 'killed', reason: `killed by ${sig}`, startedAt }); return;
+        err(`killed by ${sig}`); res = { code: 128 + (SIG_NUM[sig] || 0), state: 'killed', reason: `killed by ${sig}`, startedAt };
+      } else {
+        err(`exit ${code}`); res = { code: code ?? 1, state: 'exit', reason: null, startedAt };
       }
-      err(`exit ${code}`); finish({ code: code ?? 1, state: 'exit', reason: null, startedAt });
+      // We stopped this group: the leader may be gone while a TERM-ignoring
+      // descendant still lives. Poll until the group is empty, or past the
+      // grace deadline send KILL to the whole group, then finish. A command
+      // that exited on its own is left alone.
+      if (!(timedOut || stoppedFloor || killedSig) || !groupAlive(child.pid)) { finish(res); return; }
+      const killAt = graceDeadline !== null ? graceDeadline : Date.now() + opts.graceMs;
+      const poll = () => {
+        if (!groupAlive(child.pid)) { finish(res); return; }
+        if (Date.now() >= killAt) {
+          killGroup(child.pid, 'SIGKILL');
+          // Re-poll briefly so the KILL actually lands before finishing.
+          const recheck = () => {
+            if (!groupAlive(child.pid)) { finish(res); return; }
+            if (Date.now() >= killAt + 2000) { finish(res); return; }
+            setTimeout(recheck, 100);
+          };
+          setTimeout(recheck, 100); return;
+        }
+        setTimeout(poll, 100);
+      };
+      poll();
     });
   });
 }
@@ -304,7 +334,10 @@ async function runWhen(opts) {
     }
     let pending;
     try { pending = await checkConditions(opts); }
-    catch (e) { if (e && e.fatal) fail2(e.fatal); throw e; }
+    catch (e) {
+      if (e && e.fatal) { err(e.fatal); return { code: 2, state: 'not-started', reason: e.fatal, startedAt: null }; }
+      throw e;
+    }
     if (pending && pending.some(p => p.kind === 'before')) {
       err(`not-started: past --before ${opts.beforeRaw}`);
       return { code: 75, state: 'not-started', reason: `past --before ${opts.beforeRaw}`, startedAt: null };
@@ -312,13 +345,18 @@ async function runWhen(opts) {
     if (pending) printWaiting(pending);
     if (!pending) {
       const res = await runCommand(opts);
-      if (res.fatal) fail2(res.fatal);
-      if (res.code === 'lock-busy' || res.code === 'recheck') {
+      if (res.fatal) { err(res.fatal); return { code: 2, state: 'not-started', reason: res.fatal, startedAt: null }; }
+      if (res.code === 'lock-busy') {
         printWaiting([{ kind: 'lock', detail: `lock ${opts.lock} held by another process` }]);
         if (Date.now() >= deadline) {
           err(`not-started: lock ${opts.lock} still held after ${Math.round(opts.waitMs / 1000)}s`);
           return { code: 75, state: 'not-started', reason: `lock ${opts.lock} still held`, startedAt: null };
         }
+        await sleep(); continue;
+      }
+      if (res.code === 'recheck') {
+        // Conditions failed after the lock was taken: re-loop so the real
+        // pending condition is reported, after a poll interval (no busy spin).
         await sleep(); continue;
       }
       cleanup();

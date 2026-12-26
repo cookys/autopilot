@@ -214,6 +214,38 @@ test('post-lock recheck: --until gone after lock held, command not run, lock rel
   assert.equal(r.code, 75); assert.ok(!fs.existsSync(marker));
   execFileSync('flock', ['-n', lock, 'true']);
 });
+test('--detach with unreadable --disk writes result file, not-started code 2', async () => {
+  const d = tmp(); const result = path.join(d, 'job.json');
+  const r = await run(['--detach', result, '--disk', '/不存在的路徑:1', '--', 'node', '-e', 'process.exit(0)'], { env: { AUTOPILOT_WHEN_DETACH_MODE: 'setsid' } });
+  assert.equal(r.code, 0);
+  await waitFor(() => fs.existsSync(result));
+  const j = JSON.parse(fs.readFileSync(result, 'utf8'));
+  assert.equal(j.state, 'not-started'); assert.equal(j.code, 2); assert.equal(j.started_at, null);
+});
+test('--max kills TERM-ignoring descendant left after leader exits', async (t) => {
+  const d = tmp(); const pidfile = path.join(d, 'child.pid');
+  let childPid = null;
+  try {
+    const cmd = `(trap '' TERM; exec sleep 30) & echo $! > ${JSON.stringify(pidfile)}; wait`;
+    const r = await run(['--max', '1s', '--grace', '1s', '--', 'sh', '-c', cmd]);
+    assert.equal(r.code, 124);
+    await waitFor(() => fs.existsSync(pidfile));
+    childPid = Number(fs.readFileSync(pidfile, 'utf8'));
+    assert.ok(childPid > 0);
+    assert.ok(!alive(childPid), 'TERM-ignoring descendant dead');
+  } finally {
+    if (childPid && alive(childPid)) { try { process.kill(childPid, 'SIGKILL'); } catch {} }
+  }
+});
+test('recheck after lock: stderr names the --until check, not lock held', async () => {
+  const d = tmp(); const counter = path.join(d, 'count');
+  const check = `n=$(cat ${counter} 2>/dev/null || echo 0); n=$((n+1)); echo $n > ${counter}; [ $n -eq 1 ]`;
+  const r = await run(['--until', check, '--lock', path.join(d, 'l.lock'), '--wait', '2s', '--', 'node', '-e', 'process.exit(0)']);
+  assert.equal(r.code, 75);
+  assert.match(r.stderr, /until check not satisfied: /);
+  assert.doesNotMatch(r.stderr, /held by another process/);
+  assert.doesNotMatch(r.stderr, /lock .* still held/);
+});
 test('docker run without --memory warns, with --memory does not', async () => {
   const d = tmp(); const bindir = path.join(d, 'bin'); fs.mkdirSync(bindir);
   fs.writeFileSync(path.join(bindir, 'docker'), '#!/bin/sh\nexit 0\n'); fs.chmodSync(path.join(bindir, 'docker'), 0o755);

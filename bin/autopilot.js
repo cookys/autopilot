@@ -70,6 +70,7 @@ function printHelp() {
 Commands:
   do                Thin wrapper around scripts/dispatch-hetero.sh (autopilot do --help).
   review            Thin wrapper around scripts/dispatch-review.sh (autopilot review --help).
+  when              Run a command only once its conditions hold (autopilot when --help).
   dispatch review   Delegate to the read-only heterogeneous review dispatcher.
   engine review-loop
                     Delegate to the review-loop roster resolver.
@@ -489,6 +490,12 @@ if (args[0] === 'do' || args[0] === 'review') {
     env: process.env,
     cwd: process.cwd(),
   }));
+}
+
+if (args[0] === 'when') {
+  // Deferred require: the module is only needed on this subcommand; it exits itself.
+  require('../scripts/lib/cli-when').main(args.slice(1));
+  return;
 }
 
 if (args[0] === 'dispatch') {

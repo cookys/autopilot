@@ -4505,6 +4505,30 @@
       "relates": []
     },
     {
+      "name": "AUTOPILOT_WHEN_POLL_MS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": 5000,
+      "readers": [
+        "scripts/lib/cli-when.js"
+      ],
+      "doc": null,
+      "relates": []
+    },
+    {
+      "name": "AUTOPILOT_WHEN_KILL_GRACE_MS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": 10000,
+      "readers": [
+        "scripts/lib/cli-when.js"
+      ],
+      "doc": null,
+      "relates": []
+    },
+    {
       "name": "AUTOPILOT_DISPATCH_DEPTH",
       "kind": "env",
       "audience": "internal",

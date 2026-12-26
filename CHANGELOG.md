@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- 派工驗收命令改在隔離裡跑（Fleet-Task 01MA7A9WVFYTBD6ZWYFHF02945）：`run_tip_verify` 的底版與交件兩次執行都經 `scripts/isolated-run.sh`（`--workdir`、變更清單目錄 `--ro`），隔離起不來（97）記為失敗不裸跑。
 - 派工依大小選本機引擎：S 先 a3b，M 先 glimmer（Fleet-Task 01MAHKD57QE2GQD5DT809D976X）：`routing-table.json` 的 `local_first.size_model_order` 記 XS/S→qwen4-a3b、M→glimmer-1.5；`local-impl-slot.js` 收集完發布名單後依大小穩定重排（別名比對沿用 routing-table），滿了或停用照舊往下一列走；`dispatch-hetero.sh` 與 `resolve-dispatch.sh` 把 `--size` 傳進選角，`chose=` 行附 `size=`。
 - 新增 `autopilot when`（`scripts/lib/cli-when.js`，no version bump）：條件（`--after`、`--disk`、`--mem-free`、`--lock`）都成立才跑 `--` 後的命令；每 5 秒檢查一次（`AUTOPILOT_WHEN_POLL_MS`），等待、開始與結尾狀態都印到 stderr，結束碼 75／124／命令自有碼／127；命令在自己的行程群組跑（不經 shell），`--max` 超時整群 SIGTERM、寬限後 SIGKILL（`AUTOPILOT_WHEN_KILL_GRACE_MS`），`--lock` 經 `flock -n -o -E 75` 與 fd 3 標記分清鎖忙碌與命令自回 75。測試：`scripts/cli-when.test.js`。
 - 明寫 `--runner grok|kimi|cursor` 的派工，開工前先問額度：`scripts/dispatch-hetero.sh` 在資料分級檢查之後、建工作樹與拿租約之前跑 `scripts/lib/quota-skip.js check`，用完（≥100% 且 reset_at 未過）就沿用 local-busy 鏈的 `_fbnext_pick_candidate` 挑下一個雲端候選（每個候選再問一次額度，用完加進已試過清單），stderr 印一行「原引擎 <runner/model>（<原因>）→ 換成 <runner/model>」，`fell_back`（from、to_rung、skipped）照既有欄位記進結果後以新引擎重新執行自己，`--branch`、任務書、單號、時限、沙箱要求原樣保留；額度讀不到或挑不到可用的就照原引擎續派（stderr 一行原委，不多出失敗種類）。考試（`--exam`）、恢復執行、重用既有工作樹或分支、quota 探測與已換過一次的（`AUTOPILOT_HETERO_FELL_BACK`／`LOCAL_BUSY_REDISPATCH`／`AUTOPILOT_BENCH_WINDOW_FELL_BACK`／`LOCAL_BUSY_NEXT` 記號）不換；資料分級、CN 限制、排除清單照候選各自判斷，不加新關卡、不加新環境變數。測試：新 `hooks/tests/dispatch-hetero-quota-preflight.test.sh`（換與不換八情境；先紅後綠）。

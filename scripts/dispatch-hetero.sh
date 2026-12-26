@@ -12764,6 +12764,27 @@ function tailOf(out, err) {
   if (lines.length && lines[lines.length - 1] === "") lines.pop();
   return lines.slice(-40).join("\n");
 }
+// Tip-verify runs inside isolated-run.sh (private PID namespace): a command
+// cannot signal the dispatcher or other seats. Shared by the tip and base runs.
+function isolatedVerifyArgs(cwd, cmdText) {
+  const args = ["timeout", "--kill-after=5", String(timeoutSec), "bash",
+    path.join(scriptsDir, "isolated-run.sh"), "--workdir", cwd];
+  // The changed-files file lives in a host /tmp the namespace replaces; bind
+  // its directory read-only so $AUTOPILOT_TIP_VERIFY_CHANGED_FILE stays readable.
+  if (changedFile) {
+    try { if (fs.statSync(changedFile).isFile()) args.push("--ro", path.dirname(changedFile)); } catch (e) { /* no file: no --ro */ }
+  }
+  args.push("--", "bash", "-c", cmdText);
+  return args;
+}
+// isolated-run.sh exits 97 only when isolation itself could not start; its
+// reason line says so. A command that exits 97 on its own lacks that line.
+function isolationStartFailure(result) {
+  if (!result || result.error || result.signal || result.status !== 97) return "";
+  const lines = combinedText(result.stdout, result.stderr).split("\n")
+    .filter((l) => l.includes("refusing to run without isolation"));
+  return lines.length ? lines[lines.length - 1].trim() : "";
+}
 function stripAnsi(s) {
   return String(s).replace(/\u001b\[[0-9;]*[A-Za-z]/g, "");
 }
@@ -13078,7 +13099,7 @@ function compareOnBase(cmd, tipResult, tipRc) {
     // setsid() with EPERM and return without ever exec'ing `timeout` (measured:
     // rc 0, command output dropped). Spawned plain, setsid forks once, execs
     // `timeout` as the new session leader, and spawnSync waits for the real rc.
-    baseResult = cp.spawnSync("setsid", ["timeout", "--kill-after=5", String(timeoutSec), "bash", "-c", pinBase(cmd, true)], {
+    baseResult = cp.spawnSync("setsid", isolatedVerifyArgs(cwd, pinBase(cmd, true)), {
       cwd,
       env,
       stdio: [devnull, "pipe", "pipe"],
@@ -13092,6 +13113,8 @@ function compareOnBase(cmd, tipResult, tipRc) {
   } catch (e) {
     return refusedBaseline(tipResult, "base run threw");
   }
+  const isoReason = isolationStartFailure(baseResult);
+  if (isoReason) return refusedBaseline(tipResult, "隔離起不來，驗收命令沒有跑\n" + isoReason);
   const baseRc = normalExit(baseResult);
   if (baseRc === null) return refusedBaseline(tipResult, "base run did not exit normally");
   const tipText = stripRunRoot(combinedText(tipResult.stdout, tipResult.stderr), worktree);
@@ -13170,7 +13193,7 @@ for (const cmd of cmds) {
     // above: setsid makes the verify command its own session/process-group leader
     // so `timeout` firing kills the whole group; NO `detached:true` — with it,
     // setsid(1) EPERM-exits before exec'ing `timeout` and the real rc is lost.
-    result = cp.spawnSync("setsid", ["timeout", "--kill-after=5", String(timeoutSec), "bash", "-c", pinBase(cmd, false)], {
+    result = cp.spawnSync("setsid", isolatedVerifyArgs(worktree, pinBase(cmd, false)), {
       cwd: worktree,
       env,
       stdio: [devnull, "pipe", "pipe"],
@@ -13186,6 +13209,13 @@ for (const cmd of cmds) {
   }
   const duration_s = Math.round((Date.now() - started) / 1000);
   let tail = tailOf(result.stdout, result.stderr);
+  const isoReason = isolationStartFailure(result);
+  let isoFailed = false;
+  if (isoReason) {
+    // Isolation never started: the command did not run. Fail it; never re-run bare.
+    isoFailed = true;
+    tail = "隔離起不來，驗收命令沒有跑\n" + isoReason;
+  }
   let rc;
   let timedOut = false;
   if (result.error && result.error.code === "ETIMEDOUT") {
@@ -13210,7 +13240,8 @@ for (const cmd of cmds) {
     anyFail = true;
   }
   if (timedOut) anyTimeout = true;
-  if (rc !== 0) tail = prependFailingLines(result.stdout, result.stderr, tail);
+  if (isoFailed) { rc = 1; anyFail = true; }
+  else if (rc !== 0) tail = prependFailingLines(result.stdout, result.stderr, tail);
   // TIP_MOVED_GATE: a verify command must not move the committed tip.
   const headNow = gitSha(["rev-parse", "HEAD"]);
   const branchNow = gitSha(["rev-parse", "--verify", "refs/heads/" + branch]);
@@ -13223,7 +13254,7 @@ for (const cmd of cmds) {
     tail = note + (tail ? "\n" + tail : "");
   }
   let baseline = null;
-  const normalFail = !timedOut && !tipMoved && !result.error && !result.signal && typeof result.status === "number" && result.status !== 0 && result.status !== 124;
+  const normalFail = !isoFailed && !timedOut && !tipMoved && !result.error && !result.signal && typeof result.status === "number" && result.status !== 0 && result.status !== 124;
   if (normalFail) {
     baseline = compareOnBase(cmd, result, rc);
     if (!baseline || baseline.accepted !== true) anyFail = true;
@@ -13235,7 +13266,7 @@ for (const cmd of cmds) {
     const tipRedsHere = baseline ? baseline.tip_reds : parseIds(tail);
     const newRedsHere = baseline ? baseline.new_reds : tipRedsHere;
     if (tipRedsHere.length === 0 && newRedsHere.length === 0) {
-      row.verify_tail = tailForEvidence(result.stdout, result.stderr, tail);
+      row.verify_tail = isoFailed ? maskOut(tail) : tailForEvidence(result.stdout, result.stderr, tail);
       if (!verifyTail) verifyTail = row.verify_tail;
     }
   }

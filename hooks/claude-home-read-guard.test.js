@@ -46,9 +46,13 @@ test('own project transcript allowed, other project transcript denied', () => {
   // tool runs from another cwd must stay allowed — CLAUDE_PROJECT_DIR counts, and so
   // does any ancestor of the cwd, not only the cwd itself.
   const jq = (dir, projectDir) => {
-    const old = { CLAUDE_PROJECT_DIR: process.env.CLAUDE_PROJECT_DIR, HOME: process.env.HOME, AUTOPILOT_CLAUDE_HOME_ROOTS: process.env.AUTOPILOT_CLAUDE_HOME_ROOTS };
+    // Mirror call()'s env isolation: an ambient CLAUDE_CONFIG_DIR (dispatch hosts set one)
+    // re-anchors seatConfigDir() outside the sandbox, so the own-transcript exception misses
+    // and the read is denied for the wrong reason. Delete it here; HOME/.claude applies.
+    const old = { CLAUDE_PROJECT_DIR: process.env.CLAUDE_PROJECT_DIR, HOME: process.env.HOME, AUTOPILOT_CLAUDE_HOME_ROOTS: process.env.AUTOPILOT_CLAUDE_HOME_ROOTS, CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR };
     if (projectDir === null) delete process.env.CLAUDE_PROJECT_DIR; else if (projectDir) process.env.CLAUDE_PROJECT_DIR = projectDir;
     process.env.HOME = home; process.env.AUTOPILOT_CLAUDE_HOME_ROOTS = path.join(temp, 'homes');
+    delete process.env.CLAUDE_CONFIG_DIR;
     try { return handle({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: `jq -r .model ${home}/.claude/projects/${ownHash}/abc.jsonl` }, cwd: dir }); }
     finally { for (const [k, v] of Object.entries(old)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } }
   };
@@ -560,7 +564,13 @@ test('plain-name find whitelist: patterns are filters, only starting dirs stay p
   // Ten pre-existing find shapes keep their decisions (same as HEAD before this change).
   for (const command of ['find /home -name settings.json', 'find /tmp -name x -exec cp {} ${home}/.claude/f \\;', 'find /tmp -fprint ${home}/.claude/out', 'find /tmp -newer ${home}/.claude/settings.json'])
     denied(call('Bash', { command: command.replace(/\$\{home\}/g, home) }));
-  for (const command of ["find /tmp -name '*.md'", "find . -path './src/*'"])
+  // `find /tmp ...` is only a safe start dir while /tmp is not an ancestor of a protected
+  // home. Acceptance runs with TMPDIR=/tmp, which puts the sandbox homes under /tmp, so the
+  // guard correctly fails closed on the ancestor scan (same rule the denies above and the
+  // "cwd is above the protected homes" test assert). Start from the project dir instead —
+  // a sibling of the homes, provably unrelated to them wherever the suite temp lands.
+  // Expected decisions are unchanged: plain name-filter find with a quoted pattern allows.
+  for (const command of [`find ${cwd} -name '*.md'`, "find . -path './src/*'"])
     allowed(call('Bash', { command }));
   denied(call('Bash', { command: `find ${operator} -name x` }, NOT_LISTED));
   denied(call('Bash', { command: `find ${home} -name x -exec cat {} +` }, NOT_LISTED));
@@ -598,11 +608,14 @@ test('plain-name find: unquoted glob raw args are not plain patterns', () => {
   const homesRoot = path.join(temp, 'homes');
   const protectedCfg = path.join(home, '.claude');
   // Shell expands an unquoted glob in the current directory before find runs.
+  // Start dir is the project dir, not /tmp: under acceptance TMPDIR=/tmp the sandbox homes
+  // live under /tmp, so a /tmp start dir fails closed as a config ancestor and would mask
+  // the quoted-vs-unquoted distinction this test is about. Decisions are unchanged.
   for (const cwdDir of [protectedCfg, homesRoot]) {
-    for (const command of ['find /tmp -name *', 'find /tmp -iname a?']) {
+    for (const command of [`find ${cwd} -name *`, `find ${cwd} -iname a?`]) {
       denied(call('Bash', { command }, {}, cwdDir));
     }
-    for (const command of ["find /tmp -name '*.md'", "find /tmp -iname '*.md'"]) {
+    for (const command of [`find ${cwd} -name '*.md'`, `find ${cwd} -iname '*.md'`]) {
       allowed(call('Bash', { command }, {}, cwdDir));
     }
   }
@@ -5211,7 +5224,12 @@ test('01MAKWQG8ATRYRKMGTP00AWRR9: a relaxed command name that is redefined is ju
   for (const use of Object.values(uses)) allowed(run(use));
   for (const before of ['g() { :; }; g; ', '. ./plain.sh; ', 'alias ll=pwd\n']) allowed(run(before + uses.readlink));
   // 只看連結指到哪裡的 find 放行；會執行、寫檔、跟著連結走，或前後有看不懂的東西就照擋。
-  const lname = `find ${P}/cwd ${P}/exe ${P}/fd -lname '/tmp/demo*' 2>/dev/null | wc -l`;
+  // The -lname filter uses a leading-glob value: the guard exempts that shape as a pattern
+  // (never opened as a path). An absolute value like '/tmp/demo*' is judged as a path word,
+  // and acceptance runs with TMPDIR=/tmp, which makes /tmp an ancestor of the protected
+  // sandbox homes, so the walk fails closed there. Same command shape, same expected allow;
+  // only the incidental filter value changes to stay environment-independent.
+  const lname = `find ${P}/cwd ${P}/exe ${P}/fd -lname '*demo*' 2>/dev/null | wc -l`;
   allowed(run(lname));
   allowed(run(`find ${P}/cwd -maxdepth 0 -printf '%l\\n'`));
   const unclear = [

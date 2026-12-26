@@ -2507,7 +2507,8 @@
         "scripts/noncq.js",
         "scripts/profile-health.js",
         "scripts/quota-provider-sync.js",
-        "scripts/lib/model-pool.js"
+        "scripts/lib/model-pool.js",
+        "scripts/lib/cli-handover.js"
       ],
       "doc": null,
       "relates": [],

@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- 新增跨主機交件 `autopilot handover send`／`take`（`scripts/lib/cli-handover.js`）：send 把分支自 base 打包成 bundle 經 fleet 上傳並印出對方 take 命令，take 依指紋核對後只匯入 `refs/autopilot/handover/<head 前 12 碼>`，不合併、不推送、不切分支；fleet 程式以既有的 `AUTOPILOT_FLEET_BIN` 換。測試：`scripts/cli-handover.test.js`。
 - 印秘密守門少一種誤擋：查遠端分支名（Fleet-Task 01MAHN0K14S49S765F8TDK8YC8）。
 - `dispatch-review.sh` 審查引擎正常結束（rc=0）但輸出沒有 derived verdict frame 時自動換引擎一次（Fleet-Task 01MAHKD57QE2GQD5DT809D976X，no version bump）：只在「正常結束＋無 frame」觸發（無 BEGIN、有 BEGIN 無 END、chrome 超預算、chrome 迴聲、其他解析失敗），逾時／被殺／supplier 與 data-class 拒件／FORMAT_REJECT／blind／exam／qualification 都不換；選席先問 `resolve-review-loop.sh` 的本地審查席，再走 `family_guard_select`，目標須與失敗引擎、實作者都不同族；只換一次（`AUTOPILOT_REVIEW_NO_FRAME_RETRIED` 環境標記），第二次仍無 frame 照舊 `no_verdict`，`--no-engine-switch` 可選出。opencode 路徑提示詞加一句「沒有工具、只有這一輪，直接回 verdict frame」。結果 JSON 加 `switched_from`／`switch_reason`／`first_raw_log` 三欄（未換時不出現，輸出逐位元不變），首次 raw log 保留，換後的子行程照跑完整預檢（outbound scan＋data-class）。agy cloud retreat 與新路徑共用的 resolve／rerun 段抽成 `review_retreat_resolve_loop`／`review_retreat_rerun`，原有 agy 撤退行為逐位元不變。測試：`scripts/dispatch-review-no-frame-switch.test.sh`（負向對照＝`AUTOPILOT_REVIEW_UNDER_TEST` 指到未改版腳本，(a)(b)(c) 三案轉紅、rc=1 共 19 題紅，blind／timeout 回歸題在舊版即綠）。
 - 審查預設改 gemini-4-neon-high（agy/high）；退路第一列同改 neon，額度檢查接上 agy（依 `--model` 分 `gemini`／`claude_gpt` 兩池、取最新列）與 codex（只看本機 courier 的列），`resolve-dispatch.sh` 任何 reviewer 預設被排除或額度用完都往下換（Fleet-Task 01MAHKD57QE2GQD5DT809D976X）。

@@ -6927,6 +6927,165 @@ test('01MAHJ9DHE0ZHNA2NJV09P8M1R locked parent of the config dir: ls <parent>/*/
   } finally { fs.readdirSync = realReaddir; }
 });
 
+// 01MAHJ9DHE0ZHNA2NJV09P8M1R 誤擋二：cd 進自己專案的 memory 目錄要照讀取例外放行；「自己的專案」
+// 只由這次工具呼叫一開始的 payload（CLAUDE_PROJECT_DIR 與起始 cwd）決定，不因同一條命令裡的 cd 改變。
+const ownMemory = path.join(home, '.claude', 'projects', ownHash, 'memory');
+const otherProject = path.join(temp, 'project-other');
+const otherHash = otherProject.replace(/[^a-zA-Z0-9]/g, '-');
+const otherMemory = path.join(home, '.claude', 'projects', otherHash, 'memory');
+fs.mkdirSync(otherProject, { recursive: true });
+fs.mkdirSync(otherMemory, { recursive: true });
+const ownSub = path.join(cwd, 'sub');
+fs.mkdirSync(ownSub, { recursive: true });
+const cfgSettings = path.join(home, '.claude', 'settings.json');
+const memHeredoc = (body) => `cat > a.md <<'EOF'\n${body}\nEOF`;
+test('01MAHJ9DHE0ZHNA2NJV09P8M1R: cd into the own project memory rides the read exception', () => {
+  const ownProjectDir = path.join(home, '.claude', 'projects', ownHash);
+  try { if (fs.lstatSync(ownProjectDir).isSymbolicLink()) fs.rmSync(ownProjectDir, { force: true }); }
+  catch (e) { if (e.code !== 'ENOENT') throw e; }
+  fs.mkdirSync(ownMemory, { recursive: true });
+  const allowedCases = [
+    `cd ${ownMemory} && ls`,
+    `cd ${ownMemory} && ls | head; ${memHeredoc('# note')}\necho '- a' >> MEMORY.md`,
+    `ls ${ownMemory}`,
+    `cat > ${ownMemory}/a.md <<'EOF'\n# note\nEOF`,
+    `cd ${ownMemory} && grep -n foo *.md`,
+    `cd ${ownSub} && cd ${ownMemory} && ls`,
+    `cd ${ownMemory} && ls -la | head -20`,
+    `cd ${ownMemory}; ls; wc -l MEMORY.md`,
+    `cd ${ownMemory} && cat a.md`,
+    `cd ${ownMemory} && grep -n 'foo bar' a.md`,
+    `cd ${ownMemory} && cat > b.md <<'EOF'\n# note\nEOF\necho '- b' >> MEMORY.md`,
+    `cd ${ownMemory} && cat > c.md <<'EOF'\nuse $(date) and ../x in text\nEOF`,
+    `cd ${ownMemory} && cat 'a b.md'`,
+    `cd ${ownMemory} && grep -n foo MEMORY.md`,
+    `cd ${ownMemory} && echo '- x' >> MEMORY.md`,
+    `cd ${ownMemory} && cat 'MEMORY.md'`,
+    `cd ${ownMemory} && echo 'see ../x for more' >> MEMORY.md`,
+  ];
+  const deniedCases = [
+    `cd ${otherMemory} && ls`,
+    `cd ${otherMemory} && ls; ${memHeredoc('# note')}`,
+    `cd ${ownMemory} && cat ../../${otherHash}/memory/x.md`,
+    `cd ${ownMemory} && cat ../../../settings.json`,
+    `cd ${ownMemory} && cat ../../../.credentials.json`,
+    `cd ${ownMemory} && echo x > ../a.jsonl`,
+    `cd ${otherProject} && cat > ${otherMemory}/a.md <<'EOF'\n# note\nEOF`,
+    // cd 之後再換目錄、或以其他寫法換目錄/讀檔的形狀，不跟著例外放行（X = cfgSettings）。
+    `cd ${ownMemory} && (cd ../../.. && cat ${cfgSettings})`,
+    `cd ${ownMemory} && pushd ../../.. && cat ${cfgSettings}`,
+    `cd ${ownMemory} && git -C ../../.. log`,
+    `cd ${ownMemory} && xargs cat < list`,
+    `cd ${ownMemory} && D=../../.. && cat $D/settings.json`,
+    `cd ${ownMemory} && env -C ../../.. cat ${cfgSettings}`,
+    `cd ${ownMemory} && eval 'cd ../../..; cat ${cfgSettings}'`,
+    `cd ${ownMemory} && cat .\\./.\\./.\\./settings.json`,
+    `cd ${ownMemory} && cat ".".""./../../settings.json`,
+    // cd 之後的萬用字元（只放整字 `*` 或 `*.副檔名`）與未引號 heredoc 的形狀，不跟著例外放行（X = settings.json）。
+    `cd ${ownMemory} && cat .?/.?/.?/settings.json`,
+    `cd ${ownMemory} && cat .[.]/.[.]/.[.]/settings.json`,
+    `cd ${ownMemory} && ls .*`,
+    `cd ${ownMemory} && cat .*/.*/.*/settings.json`,
+    `cd ${ownMemory} && cat > c.md <<EOF\n$(cat ../../../settings.json)\nEOF`,
+    `cd ${ownMemory} && cat > c.md <<EOF\n\`cat ../../../settings.json\`\nEOF`,
+    // 固定樣子（本單）：cd 目標裡的 `.[.]`、壞 heredoc 開頭三種寫法、printf（移出允許集）/env 前綴/
+    // trap/alias 的段首、`--` 長選項、grep -f/-r、`&`/`||` 連接——都不跟例外放行（E = otherProject）。
+    `cd ${ownMemory}/.[.]/.[.]/.[.] && cat settings.json`,
+    `cd ${ownMemory} && echo <<-- ''\n$(cat ../../../settings.json >&2)\n-`,
+    `cd ${ownMemory} && echo << - ''\n$(cat ../../../settings.json >&2)\n-`,
+    `cd ${ownMemory} && echo <<- - ''\n$(cat ../../../settings.json >&2)\n-`,
+    `cd ${ownMemory} && printf -v PATH ${otherProject}/usr/bin:/bin && ls`,
+    `cd ${ownMemory} && printf -vPATH ${otherProject} && ls`,
+    `printf -v PATH ${otherProject}/usr/bin:/bin && cd ${ownMemory} && ls`,
+    `PATH=${otherProject} cd ${ownMemory} && ls`,
+    `trap 'cat ../../../settings.json' EXIT; cd ${ownMemory} && ls`,
+    `alias ls=x; cd ${ownMemory} && ls`,
+    `cd ${ownMemory} && wc --files0-from=${otherProject}/p.nul`,
+    `cd ${ownMemory} && grep -f ${otherProject}/p x`,
+    `cd ${ownMemory} && grep -r foo .`,
+    `cd ${ownMemory} && ls & cat a.md`,
+    `cd ${ownMemory} || ls`,
+    // guardmem7: quoted flags (and partially-quoted flags) do not ride the exception.
+    `cd ${ownMemory} && wc '--files0-from=list'`,
+    `cd ${ownMemory} && grep '-f' list x`,
+    `cd ${ownMemory} && grep "-r" foo .`,
+    `cd ${ownMemory} && wc --"files0-from"=list`,
+    `cd ${ownMemory} && sort '--files0-from=list'`,
+    `cd ${ownMemory} && grep -"f" list x`,
+    `cd ${ownMemory} && grep -''r foo .`,
+    // guardmem8: quoted `..` operands do not ride the exception (echo text excepted).
+    `cd ${ownMemory} && cat '../../../settings.json'`,
+    `cd ${ownMemory} && cat "../../../settings.json"`,
+    `cd ${ownMemory} && grep x '../../../settings.json'`,
+    `cd ${ownMemory} && grep '../../../settings.json' '../../../settings.json'`,
+    `cd ${ownMemory} && cat MEMORY.md '../../../settings.json'`,
+    `cd ${ownMemory} && ls -la '../../..'`,
+    `cd ${ownMemory} && head -n 5 '../../../settings.json'`,
+    `cd ${ownMemory} && cat './../../../settings.json'`,
+  ];
+  for (const projectDirEnv of [{}, { CLAUDE_PROJECT_DIR: '' }]) {
+    for (const command of allowedCases) allowed(call('Bash', { command }, projectDirEnv));
+    for (const command of deniedCases) denied(call('Bash', { command }, projectDirEnv));
+  }
+});
+test('01MAHJ9DHE0ZHNA2NJV09P8M1R: a memory dir linking elsewhere or to the config root stays denied for cd', () => {
+  const linkProject = path.join(temp, 'project-link');
+  const linkHash = linkProject.replace(/[^a-zA-Z0-9]/g, '-');
+  const linkProjectsDir = path.join(home, '.claude', 'projects', linkHash);
+  fs.mkdirSync(linkProjectsDir, { recursive: true });
+  fs.symlinkSync(otherMemory, path.join(linkProjectsDir, 'memory'));
+  fs.symlinkSync(path.join(home, '.claude'), path.join(linkProjectsDir, 'memory-root'));
+  for (const projectDirEnv of [{ CLAUDE_PROJECT_DIR: linkProject }, { CLAUDE_PROJECT_DIR: '' }]) {
+    denied(call('Bash', { command: `cd ${linkProjectsDir}/memory && ls` }, projectDirEnv));
+    denied(call('Bash', { command: `cd ${linkProjectsDir}/memory-root && ls` }, projectDirEnv));
+  }
+});
+test('guardmem5: cd into own memory via a symlinked seat-config projects dir rides the read exception', () => {
+  fs.mkdirSync(ownMemory, { recursive: true });
+  const profile = path.join(temp, 'profiles', 'guardmem5');
+  fs.mkdirSync(profile, { recursive: true });
+  fs.symlinkSync(path.join(home, '.claude', 'projects'), path.join(profile, 'projects'));
+  const linkedMemory = path.join(profile, 'projects', ownHash, 'memory');
+  const plain = { CLAUDE_CONFIG_DIR: profile, AUTOPILOT_CLAUDE_HOME_REDLINE_ACCOUNTS: 'someone-else' };
+  allowed(call('Bash', { command: `cd ${linkedMemory} && cat MEMORY.md` }, plain));
+  allowed(call('Bash', { command: `cd ${linkedMemory} && echo x >> MEMORY.md` }, plain));
+  allowed(call('Bash', { command: `cd ${linkedMemory} && ls -la` }, plain));
+  for (const redline of ['*', 'seat']) {
+    const env2 = { CLAUDE_CONFIG_DIR: profile, AUTOPILOT_CLAUDE_HOME_REDLINE_ACCOUNTS: redline };
+    denied(call('Bash', { command: `cd ${linkedMemory} && cat MEMORY.md` }, env2));
+    denied(call('Bash', { command: `cd ${linkedMemory} && ls -la` }, env2));
+  }
+  fs.rmSync(path.join(profile, 'projects'), { force: true });
+});
+test('guardmem5: a symlink inside the memory dir bars the cd exception, direct and linked layouts', () => {
+  fs.mkdirSync(ownMemory, { recursive: true });
+  const profile = path.join(temp, 'profiles', 'guardmem5');
+  fs.mkdirSync(profile, { recursive: true });
+  try { fs.symlinkSync(path.join(home, '.claude', 'projects'), path.join(profile, 'projects')); }
+  catch (e) { if (e.code !== 'EEXIST') throw e; }
+  const linkedMemory = path.join(profile, 'projects', ownHash, 'memory');
+  const plain = { CLAUDE_CONFIG_DIR: profile, AUTOPILOT_CLAUDE_HOME_REDLINE_ACCOUNTS: 'someone-else' };
+  const fileLink = path.join(ownMemory, 'evil.md');
+  const dirLink = path.join(ownMemory, 'up');
+  fs.symlinkSync(cfgSettings, fileLink);
+  fs.symlinkSync(path.join(home, '.claude'), dirLink);
+  try {
+    for (const mem of [ownMemory, linkedMemory]) {
+      const env2 = mem === linkedMemory ? plain : {};
+      denied(call('Bash', { command: `cd ${mem} && cat *.md` }, env2));
+      denied(call('Bash', { command: `cd ${mem} && ls -LR` }, env2));
+      denied(call('Bash', { command: `cd ${mem} && cat up/settings.json` }, env2));
+    }
+  } finally { fs.rmSync(fileLink, { force: true }); fs.rmSync(dirLink, { force: true }); }
+  const sub = path.join(ownMemory, 'sub');
+  fs.mkdirSync(sub, { recursive: true });
+  const deepLink = path.join(sub, 'deep.md');
+  fs.symlinkSync(cfgSettings, deepLink);
+  try { denied(call('Bash', { command: `cd ${ownMemory} && ls` })); }
+  finally { fs.rmSync(deepLink, { force: true }); fs.rmSync(sub, { recursive: true, force: true }); }
+  fs.rmSync(path.join(profile, 'projects'), { force: true });
+});
+
 // ── guardmsg4b: a trigger line that may carry a password keeps file + line, withholds the line ──
 // 01MAHJ9DHE0ZHNA2NJV09P8M1R: when the trigger line itself matches a password-like form, the
 // deny message and the gate-deny row keep the file name and line number but do not print the

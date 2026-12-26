@@ -143,7 +143,7 @@ function doTake(argv) {
     const v = git(['bundle', 'verify', file]);
     if (v.status !== 0) {
       const text = `${v.stdout || ''}\n${v.stderr || ''}`;
-      const sec = text.split(/requires these prerequisites:/i)[1] || '';
+      const sec = text.split(/lacks these prerequisite commits:/i)[1] || '';
       const missing = sec.match(/[0-9a-f]{40}/);
       console.error('bundle verify failed (missing prerequisite commits); run: git fetch origin');
       if (missing) console.error(`missing prerequisite: ${missing[0]}`);

@@ -129,7 +129,7 @@ test('3: bundle head differs from --head -> 1, no new ref', () => {
   assert.doesNotMatch(git(rec, 'for-each-ref'), /autopilot\/handover/);
 });
 
-test('4: recipient without base -> 1, message mentions git fetch', () => {
+test('4: recipient without base -> 1, message mentions git fetch and the missing prerequisite sha', () => {
   const { src, base, head } = makeSource();
   const send = handover(src, ['send', 'feat/work', '--base', base]);
   const { id } = parseSend(send.stdout);
@@ -137,6 +137,7 @@ test('4: recipient without base -> 1, message mentions git fetch', () => {
   const take = handover(empty, ['take', id, '--head', head, '--base', base]);
   assert.equal(take.status, 1);
   assert.match(take.stderr, /git fetch/);
+  assert.match(take.stderr, new RegExp(`missing prerequisite: ${base}`), `stderr lacks full base sha:\n${take.stderr}`);
 });
 
 test('5: ref already points elsewhere -> 1, ref unchanged', () => {

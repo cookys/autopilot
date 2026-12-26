@@ -443,7 +443,7 @@
 #       [--expected-worktree-instance <sha256>] # required identity fence for retained reuse
 #       [--resume-session <uuid>]               # Grok repair: resume the exact prior session
 #   (`--gc`, `--reap-unmarked`, `--yes` and the `stale_reaper_age_days` setting were removed at 3.0.0;
-#    the automatic reaper is `scripts/repo-residue-sweep.js reap --auto --yes`, run by the SessionStart hook.)
+#    the automatic residue time-points are list-only (`scripts/repo-residue-sweep.js reap --auto --dry-run` via scripts/residue-list-only.js).)
 #   ⏳ TIMEOUT: the implementer run can take MANY minutes. Under Claude Code's Bash tool,
 #   pass a generous `timeout` — the 120s tool default SIGTERMs long runs (exit 143). Persist
 #   once with BASH_DEFAULT_TIMEOUT_MS (and BASH_MAX_TIMEOUT_MS) in ~/.claude/settings.json `env`.
@@ -1958,36 +1958,22 @@ dispatch_residue_closeout() {
   if [ -n "${WT_RUN_ID:-}" ]; then
     _wt_reg_closeout || true
   fi
-  # Reap expired hetero-clone worktrees without blocking or changing this exit.
+  # List-only residue sweep (sweeplist1): automatic time-points never delete.
+  # The shared helper runs `repo-residue-sweep.js reap --auto --dry-run --json`,
+  # throttles to once per repo per 10 minutes, and appends one line to the
+  # state dir's residue-would-remove.jsonl. No auto_reap gate (it deletes
+  # nothing) and no dispatch-residue reclaim child. Background, ticket fds
+  # closed, 120 s cap, exit code unaffected.
   if [ "${AUTOPILOT_DISPATCH_END_SWEEP:-1}" != "0" ]; then
-    local auto_reap=""
-    if command -v node >/dev/null 2>&1 && [ -f "$SELF_DIR/lib/residue-config.js" ]; then
-      auto_reap="$(node "$SELF_DIR/lib/residue-config.js" --field auto_reap 2>/dev/null)" || auto_reap=""
-    fi
-    if [ "$auto_reap" = "true" ]; then
-      local sweep_integ; sweep_integ="$(_end_sweep_integration_ref "$repo" "$integ")"
-      echo "dispatch-hetero: end-sweep integration-ref=$sweep_integ" >>"${ORPHAN_LOG:-/dev/stderr}" 2>/dev/null || true
-      # Ticket-aware reclaim first: this run's own ticket, when it already has a merge record and
-      # nothing uses the worktree (Fleet-Task 01MA1SX5R37CNEKBH2T86BMMTQ). Idempotent, never blocks
-      # the sweep, never changes this exit; the repo-wide sweep below owns the rest. OFF by default
-      # (deleter-before-retirement fix): the same opt-in switch the repo-wide ticket release reads,
-      # AUTOPILOT_RESIDUE_TICKET_RECLAIM=1 — the automatic ticket remove stays off until asked for.
-      if [ -n "${HETERO_FLEET_TASK_ID:-}" ] && [ "${AUTOPILOT_RESIDUE_TICKET_RECLAIM:-0}" = "1" ]; then
-        (
-          [ -z "${_ticket_lock_fd:-}" ] || { exec {_ticket_lock_fd}>&-; } 2>/dev/null || true
-          [ -z "${_ticket_meta_fd:-}" ] || { exec {_ticket_meta_fd}>&-; } 2>/dev/null || true
-          exec setsid timeout 60 node "$js" reclaim --repo "$repo" --fleet-task "$HETERO_FLEET_TASK_ID"
-        ) >>"${ORPHAN_LOG:-/dev/null}" 2>&1 </dev/null &
-        true
-      fi
-      (
-        [ -z "${_ticket_lock_fd:-}" ] || { exec {_ticket_lock_fd}>&-; } 2>/dev/null || true
-        [ -z "${_ticket_meta_fd:-}" ] || { exec {_ticket_meta_fd}>&-; } 2>/dev/null || true
-        exec setsid timeout 120 node "$SELF_DIR/repo-residue-sweep.js" reap --auto --yes --repo "$repo" \
-          --integration-ref "$sweep_integ"
-      ) >>"${ORPHAN_LOG:-/dev/null}" 2>&1 </dev/null &
-      true
-    fi
+    local sweep_integ; sweep_integ="$(_end_sweep_integration_ref "$repo" "$integ")"
+    echo "dispatch-hetero: end-sweep integration-ref=$sweep_integ" >>"${ORPHAN_LOG:-/dev/stderr}" 2>/dev/null || true
+    (
+      [ -z "${_ticket_lock_fd:-}" ] || { exec {_ticket_lock_fd}>&-; } 2>/dev/null || true
+      [ -z "${_ticket_meta_fd:-}" ] || { exec {_ticket_meta_fd}>&-; } 2>/dev/null || true
+      exec setsid timeout 120 node "$SELF_DIR/residue-list-only.js" --repo "$repo" \
+        --integration-ref "$sweep_integ"
+    ) >>"${ORPHAN_LOG:-/dev/null}" 2>&1 </dev/null &
+    true
   fi
   return 0
 }
@@ -8065,7 +8051,7 @@ while [ $# -gt 0 ]; do
     --stage) STAGE="${2:-}"; shift 2 ;;
     --continuation-checkpoint) CONTINUATION_CHECKPOINT="${2:-}"; shift 2 ;;
     --continuation-durable) CONTINUATION_DURABLE="${2:-}"; shift 2 ;;
-    --gc|--reap-unmarked|--yes) die_precondition "$1 was removed at 3.0.0 (BL-0115): dispatch-hetero.sh no longer has a stale-worktree reaper; use 'node scripts/repo-residue-sweep.js reap --auto --yes' (the SessionStart hook runs it automatically); for unmarked hetero-* worktrees use 'repo-residue-sweep.js scan', then 'preserve' / 'reap --yes'" ;;
+    --gc|--reap-unmarked|--yes) die_precondition "$1 was removed at 3.0.0 (BL-0115): dispatch-hetero.sh no longer has a stale-worktree reaper; use 'node scripts/repo-residue-sweep.js reap --auto --dry-run' (automatic time-points list only); for unmarked hetero-* worktrees use 'repo-residue-sweep.js scan', then 'preserve' / 'reap --yes'" ;;
     --help|-h) usage; exit 0 ;;
     *) die_precondition "unknown argument: $1" ;;
   esac

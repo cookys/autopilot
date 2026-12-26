@@ -27,6 +27,15 @@ export HOME="$TEST_TMP/home"; mkdir -p "$HOME/.autopilot"
 export XDG_RUNTIME_DIR=""
 unset AUTOPILOT_RESIDUE_AUTO_REAP AUTOPILOT_RESIDUE_LEASE_HOURS AUTOPILOT_RESIDUE_DELETE_BRANCHES
 export AUTOPILOT_RESIDUE_AUTO_REAP=1 # explicit opt-in: auto reap is off by default
+# Hermetic seat table: --auto reap fails closed (seat_table_unavailable) when `fleet peers --json`
+# cannot be read, so the fixture must not depend on the host fleet daemon (lib.sh pins FLEET_BIN
+# to a nonexistent path). An empty member table is the shape of a host with no seats: no fixture
+# is a seat cwd, so the seat leg passes and the integration-ref leg under test decides. Same
+# pattern as repo-residue-auto.test.sh.
+FAKE_BIN="$TEST_TMP/bin"; mkdir -p "$FAKE_BIN"
+printf '#!/bin/sh\necho '\''{"members":[]}'\''\n' > "$FAKE_BIN/fleet"
+chmod +x "$FAKE_BIN/fleet"
+export AUTOPILOT_FLEET_BIN="$FAKE_BIN/fleet"
 
 SWEEP="$REPO_ROOT/scripts/repo-residue-sweep.js"
 DISPATCH="$REPO_ROOT/scripts/dispatch-hetero.sh"

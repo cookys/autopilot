@@ -969,7 +969,7 @@ fi
 
 # ── build output: CARGO_TARGET_DIR points at the dispatch's own leaf under the ─
 # state root (never the worktree), the leaf is writable and reaped at dispatch
-# end (buildout1). A caller-set CARGO_TARGET_DIR wins verbatim and is never reaped.
+# end (buildout1). An ambient CARGO_TARGET_DIR never wins (buildout3).
 BUILD_BIN="$TEST_WORK/build-bin"
 mkdir -p "$BUILD_BIN"
 cat > "$BUILD_BIN/claude" <<EOS
@@ -988,7 +988,7 @@ printf '%s' '{"type":"result","is_error":false,"result":"ok"}'
 EOS
 chmod +x "$BUILD_BIN/claude"
 RC=0
-OUT="$(cd "$SBX" && env \
+OUT="$(cd "$SBX" && env -u CARGO_TARGET_DIR -u AUTOPILOT_BUILD_OUT_DIR \
     AUTOPILOT_TEST_CN_GATE_OFF=1 AUTOPILOT_TEST_ALLOW_HETERO_SEAMS=1 \
     AUTOPILOT_ENDPOINT_PREPROBE=off AUTOPILOT_LANE=exam-lane \
     AUTOPILOT_ENDPOINT_GLM_LOCAL_URL="http://127.0.0.1:$HOST_PORT" \
@@ -1027,34 +1027,41 @@ if [ -n "$BUILD_WT" ] && [ -f "$BUILD_WT/build-probe-report.txt" ]; then
 else
   fail "build output probe report missing (out: $(printf '%s' "$OUT" | head -c 300))"
 fi
-# Caller preset: the caller's value crosses the seal verbatim and survives the dispatch.
-CALLER_TARGET="$TEST_WORK/caller-target"
-mkdir -p "$CALLER_TARGET"
-printf '%s\n' 'caller-marker' > "$CALLER_TARGET/caller-marker.txt"
+# Ambient preset (buildout3): a shared CARGO_TARGET_DIR never wins — the dispatch uses
+# its own dedicated leaf, the shared dir is never written, and nothing is reaped from it.
+SHARED_TARGET="$TEST_WORK/shared-target"
+mkdir -p "$SHARED_TARGET"
+printf '%s\n' 'shared-marker' > "$SHARED_TARGET/shared-marker.txt"
 RC=0
-OUT="$(cd "$SBX" && env CARGO_TARGET_DIR="$CALLER_TARGET" \
+OUT="$(cd "$SBX" && env -u AUTOPILOT_BUILD_OUT_DIR CARGO_TARGET_DIR="$SHARED_TARGET" \
     AUTOPILOT_TEST_CN_GATE_OFF=1 AUTOPILOT_TEST_ALLOW_HETERO_SEAMS=1 \
     AUTOPILOT_ENDPOINT_PREPROBE=off AUTOPILOT_LANE=exam-lane \
     AUTOPILOT_ENDPOINT_GLM_LOCAL_URL="http://127.0.0.1:$HOST_PORT" \
     EXAM_KEY_PROXY_UPSTREAM="http://127.0.0.1:$HOST_PORT" \
-    ANTHROPIC_BASE_URL="http://127.0.0.1:$HOST_PORT" ANTHROPIC_AUTH_TOKEN="fake-build-caller-token-$$" \
+    ANTHROPIC_BASE_URL="http://127.0.0.1:$HOST_PORT" ANTHROPIC_AUTH_TOKEN="fake-build-shared-token-$$" \
     PATH="$BUILD_BIN:$PATH" \
     "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner local --pin-reason "test fixture" \
     --model GLM-5.3-Flash --endpoint glm_local --prompt-file "$PROMPT" \
-    --branch feat/exam-build-output-caller --sandbox-root exam --sandbox bwrap \
-    --worktree-parent "$WTPARENT" 2>"$TEST_TMP/build-caller.err")" || RC=$?
-assert_eq "$RC" "0" "caller-set CARGO_TARGET_DIR dispatch exits 0 (stderr $(tail -c 300 "$TEST_TMP/build-caller.err")) ($(seal_error_tail "$TEST_TMP/build-caller.err"))"
-CALLER_WT="$(printf '%s\n' "$OUT" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{process.stdout.write(JSON.parse(s).worktree||"")}catch{}})')"
-if [ -n "$CALLER_WT" ] && [ -f "$CALLER_WT/build-probe-report.txt" ]; then
-  CALLERPROBE="$(cat "$CALLER_WT/build-probe-report.txt")"
-  assert_contains "$CALLERPROBE" "CARGO_TARGET_DIR=$CALLER_TARGET" "the caller's own CARGO_TARGET_DIR crosses the seal verbatim"
+    --branch feat/exam-build-output-shared --sandbox-root exam --sandbox bwrap \
+    --worktree-parent "$WTPARENT" 2>"$TEST_TMP/build-shared.err")" || RC=$?
+assert_eq "$RC" "0" "ambient CARGO_TARGET_DIR dispatch exits 0 (stderr $(tail -c 300 "$TEST_TMP/build-shared.err")) ($(seal_error_tail "$TEST_TMP/build-shared.err"))"
+SHARED_WT="$(printf '%s\n' "$OUT" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{process.stdout.write(JSON.parse(s).worktree||"")}catch{}})')"
+if [ -n "$SHARED_WT" ] && [ -f "$SHARED_WT/build-probe-report.txt" ]; then
+  SHAREDPROBE="$(cat "$SHARED_WT/build-probe-report.txt")"
+  SHARED_DIR="$(printf '%s\n' "$SHAREDPROBE" | sed -n 's/^CARGO_TARGET_DIR=//p')"
+  assert_contains "$SHAREDPROBE" "BUILD_WRITABLE=1" "the dedicated leaf is writable inside the sandbox despite the ambient value"
+  if [ "$SHARED_DIR" = "$SHARED_TARGET" ]; then
+    fail "ambient CARGO_TARGET_DIR was used verbatim inside the seal: $SHARED_DIR"
+  else
+    assert_eq "0" "0" "ambient CARGO_TARGET_DIR is replaced by a dedicated leaf"
+  fi
 else
-  fail "caller-set probe report missing (out: $(printf '%s' "$OUT" | head -c 300))"
+  fail "ambient-preset probe report missing (out: $(printf '%s' "$OUT" | head -c 300))"
 fi
-if [ -f "$CALLER_TARGET/caller-marker.txt" ]; then
-  assert_eq "0" "0" "the caller's target dir survives the dispatch (never reaped)"
+if [ -f "$SHARED_TARGET/shared-marker.txt" ] && [ ! -e "$SHARED_TARGET/build-probe.txt" ]; then
+  assert_eq "0" "0" "the ambient shared dir is neither written nor reaped"
 else
-  fail "the caller's target dir was deleted by the dispatch"
+  fail "the ambient shared dir was written to or damaged by the dispatch"
 fi
 
 # upstream is one-shot per test; restart it for the next suite section if needed

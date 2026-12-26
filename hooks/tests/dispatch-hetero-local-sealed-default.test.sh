@@ -300,9 +300,10 @@ grep -q '^_dispatch_tmpdir_pick()' "$TEST_WORK/bo-pick-fns.sh" \
 BO_DRIVER="$TEST_WORK/bo-driver.sh"
 cat > "$BO_DRIVER" <<'EOS'
 #!/usr/bin/env bash
-# <mode> <pick-fns> <fns> <base>: default | caller | symlink | lowfree | preexist
+# <mode> <pick-fns> <fns> <base>: default | ambient | external | symlink | lowfree | preexist
 set -u
 mode="$1" pick_fns="$2" fns="$3" base="$4"
+if [ "$mode" = external ] && [ -n "${AUTOPILOT_BUILD_OUT_DIR:-}" ]; then mkdir -p -- "$AUTOPILOT_BUILD_OUT_DIR"; fi
 DISPATCH_RUN_ID="hetero-buildout-$$"
 WT="$base/wt"
 mkdir -p "$WT"
@@ -346,7 +347,7 @@ bo_get() { # <out> <key>
 # ~/.autopilot or the worktree; CARGO_TARGET_DIR points at <leaf>/cargo, the worker can write
 # it, and cleanup removes it.
 BO_BASE="$TEST_WORK/bo-default"
-BO_OUT="$(bash "$BO_DRIVER" default "$TEST_WORK/bo-pick-fns.sh" "$TEST_WORK/bo-fns.sh" "$BO_BASE" 2>"$TEST_WORK/bo-default.err")"
+BO_OUT="$(env -u CARGO_TARGET_DIR -u AUTOPILOT_BUILD_OUT_DIR bash "$BO_DRIVER" default "$TEST_WORK/bo-pick-fns.sh" "$TEST_WORK/bo-fns.sh" "$BO_BASE" 2>"$TEST_WORK/bo-default.err")"
 BO_DIR="$(bo_get "$BO_OUT" SETUP_DIR)"
 BO_TARGET="$(bo_get "$BO_OUT" TARGET)"
 case "$BO_DIR" in
@@ -370,24 +371,47 @@ if [ -e "$BO_DIR" ]; then
 else
   assert_eq "0" "0" "cleanup removed the leaf at dispatch end"
 fi
-# Caller preset: the caller's value wins verbatim — no leaf created, value forwarded, never reaped.
-BO2_BASE="$TEST_WORK/bo-caller"
-mkdir -p "$BO2_BASE/caller-target"
-printf 'caller\n' > "$BO2_BASE/caller-target/marker.txt"
-BO2_OUT="$(env CARGO_TARGET_DIR="$BO2_BASE/caller-target" bash "$BO_DRIVER" caller "$TEST_WORK/bo-pick-fns.sh" "$TEST_WORK/bo-fns.sh" "$BO2_BASE" 2>"$TEST_WORK/bo-caller.err")"
-assert_eq "$(bo_get "$BO2_OUT" SETUP_DIR)" "" "caller-set CARGO_TARGET_DIR creates no leaf"
-assert_eq "$(bo_get "$BO2_OUT" TARGET)" "$BO2_BASE/caller-target" "the caller's value is forwarded, not overridden"
-assert_eq "$(has_pair "$BO2_BASE/envs.bin" --setenv CARGO_TARGET_DIR "$BO2_BASE/caller-target")" "yes" "apply forwards the caller's CARGO_TARGET_DIR"
-assert_eq "$(bo_get "$BO2_OUT" WROTE)" "ok" "the worker writes into the caller's dir"
-if [ -f "$BO2_BASE/caller-target/marker.txt" ]; then
-  assert_eq "0" "0" "the caller's dir is never reaped"
+# Ambient CARGO_TARGET_DIR (buildout3): a preset shared value never wins — a dedicated
+# leaf is created instead, the shared dir is neither written nor reaped, and apply
+# forwards only the dedicated leaf.
+BO2_BASE="$TEST_WORK/bo-ambient"
+mkdir -p "$BO2_BASE/shared"
+printf 'shared\n' > "$BO2_BASE/shared/marker.txt"
+BO2_OUT="$(env -u AUTOPILOT_BUILD_OUT_DIR CARGO_TARGET_DIR="$BO2_BASE/shared" bash "$BO_DRIVER" ambient "$TEST_WORK/bo-pick-fns.sh" "$TEST_WORK/bo-fns.sh" "$BO2_BASE" 2>"$TEST_WORK/bo-ambient.err")"
+BO2_DIR="$(bo_get "$BO2_OUT" SETUP_DIR)"
+BO2_TARGET="$(bo_get "$BO2_OUT" TARGET)"
+case "$BO2_DIR" in
+  /tmp/autopilot-build-hetero-buildout-*) assert_eq "0" "0" "ambient CARGO_TARGET_DIR still creates a dedicated leaf" ;;
+  *) fail "ambient CARGO_TARGET_DIR: no dedicated leaf: $BO2_DIR" ;;
+esac
+assert_eq "$BO2_TARGET" "$BO2_DIR/cargo" "ambient CARGO_TARGET_DIR is replaced by the dedicated leaf"
+assert_eq "$(has_pair "$BO2_BASE/envs.bin" --setenv CARGO_TARGET_DIR "$BO2_TARGET")" "yes" "apply forwards the dedicated leaf, not the ambient value"
+assert_eq "$(has_pair "$BO2_BASE/envs.bin" --setenv CARGO_TARGET_DIR "$BO2_BASE/shared")" "no" "apply never forwards the ambient shared dir"
+assert_eq "$(has_pair "$BO2_BASE/mounts.bin" --bind "$BO2_DIR" "$BO2_DIR")" "yes" "apply binds the dedicated leaf writable"
+assert_eq "$(bo_get "$BO2_OUT" WROTE)" "ok" "the worker writes into the dedicated leaf"
+if [ -f "$BO2_BASE/shared/marker.txt" ] && [ ! -e "$BO2_BASE/shared/write-probe.txt" ] && [ ! -e "$BO2_DIR" ]; then
+  assert_eq "0" "0" "ambient shared dir is neither written nor reaped; the dedicated leaf is cleaned up"
 else
-  fail "the caller's target dir was deleted by cleanup"
+  fail "ambient shared dir was touched or the dedicated leaf survived: $BO2_DIR"
+fi
+# Explicit AUTOPILOT_BUILD_OUT_DIR (buildout3): an existing directory is bound writable
+# and used as CARGO_TARGET_DIR, never created by setup nor reaped at dispatch end.
+BO7_BASE="$TEST_WORK/bo-explicit"
+BO7_OUT="$(env -u CARGO_TARGET_DIR AUTOPILOT_BUILD_OUT_DIR="$BO7_BASE/my-build-out" bash "$BO_DRIVER" external "$TEST_WORK/bo-pick-fns.sh" "$TEST_WORK/bo-fns.sh" "$BO7_BASE" 2>"$TEST_WORK/bo-explicit.err")"
+assert_eq "$(bo_get "$BO7_OUT" SETUP_DIR)" "$BO7_BASE/my-build-out" "AUTOPILOT_BUILD_OUT_DIR becomes the build output dir"
+assert_eq "$(bo_get "$BO7_OUT" TARGET)" "$BO7_BASE/my-build-out" "AUTOPILOT_BUILD_OUT_DIR is set as CARGO_TARGET_DIR"
+assert_eq "$(has_pair "$BO7_BASE/mounts.bin" --bind "$BO7_BASE/my-build-out" "$BO7_BASE/my-build-out")" "yes" "apply binds AUTOPILOT_BUILD_OUT_DIR writable"
+assert_eq "$(has_pair "$BO7_BASE/envs.bin" --setenv CARGO_TARGET_DIR "$BO7_BASE/my-build-out")" "yes" "apply sets CARGO_TARGET_DIR to AUTOPILOT_BUILD_OUT_DIR"
+assert_eq "$(bo_get "$BO7_OUT" WROTE)" "ok" "the worker writes into AUTOPILOT_BUILD_OUT_DIR"
+if [ -d "$BO7_BASE/my-build-out" ]; then
+  assert_eq "0" "0" "AUTOPILOT_BUILD_OUT_DIR survives cleanup"
+else
+  fail "cleanup reaped AUTOPILOT_BUILD_OUT_DIR"
 fi
 # Negative control (red before green): a leaf replaced by a symlink is NOT deleted — the guard
 # keeps it and prints one stderr line — so rm never runs on a path the dispatch did not create.
 BO3_BASE="$TEST_WORK/bo-symlink"
-BO3_OUT="$(bash "$BO_DRIVER" symlink "$TEST_WORK/bo-pick-fns.sh" "$TEST_WORK/bo-fns.sh" "$BO3_BASE" 2>"$TEST_WORK/bo-symlink.err")"
+BO3_OUT="$(env -u CARGO_TARGET_DIR -u AUTOPILOT_BUILD_OUT_DIR bash "$BO_DRIVER" symlink "$TEST_WORK/bo-pick-fns.sh" "$TEST_WORK/bo-fns.sh" "$BO3_BASE" 2>"$TEST_WORK/bo-symlink.err")"
 BO3_DIR="$(bo_get "$BO3_OUT" SETUP_DIR)"
 case "$BO3_DIR" in
   /tmp/autopilot-build-hetero-buildout-*) assert_eq "0" "0" "symlink case: leaf created as usual" ;;
@@ -410,7 +434,7 @@ cmp -s "$SCRIPT" "$TEST_WORK/bo-mut.sh" && fail "build-output mutation did not a
 awk '/^opencode_seal_auth_path\(\) \{$/{p=1} p{print} /^# sandbox_setup: make the per-dispatch scratch dir/{exit}' "$TEST_WORK/bo-mut.sh" > "$TEST_WORK/bo-mut-fns.sh"
 grep -q '^sandbox_build_out_cleanup()' "$TEST_WORK/bo-mut-fns.sh" || fail "build-output mutation extraction is stale"
 BO4_BASE="$TEST_WORK/bo-mut-run"
-BO4_OUT="$(bash "$BO_DRIVER" symlink "$TEST_WORK/bo-pick-fns.sh" "$TEST_WORK/bo-mut-fns.sh" "$BO4_BASE" 2>"$TEST_WORK/bo-mut.err")"
+BO4_OUT="$(env -u CARGO_TARGET_DIR -u AUTOPILOT_BUILD_OUT_DIR bash "$BO_DRIVER" symlink "$TEST_WORK/bo-pick-fns.sh" "$TEST_WORK/bo-mut-fns.sh" "$BO4_BASE" 2>"$TEST_WORK/bo-mut.err")"
 assert_eq "$(bo_get "$BO4_OUT" LEAF_STILL_THERE)" "0" "build-output mutation red: without the guards the replaced leaf is deleted"
 if [ -f "$BO4_BASE/runs/elsewhere/precious.txt" ]; then
   assert_eq "0" "0" "even the mutated reaper never follows the symlink into the target"
@@ -420,13 +444,14 @@ fi
 
 # Free-space gate: a threshold far above any real disk creates no leaf and prints one line.
 BO5_BASE="$TEST_WORK/bo-lowfree"
-BO5_OUT="$(AUTOPILOT_BUILD_OUT_MIN_FREE_GB=999999 bash "$BO_DRIVER" lowfree "$TEST_WORK/bo-pick-fns.sh" "$TEST_WORK/bo-fns.sh" "$BO5_BASE" 2>"$TEST_WORK/bo-lowfree.err")"
+BO5_OUT="$(env -u CARGO_TARGET_DIR -u AUTOPILOT_BUILD_OUT_DIR AUTOPILOT_BUILD_OUT_MIN_FREE_GB=999999 bash "$BO_DRIVER" lowfree "$TEST_WORK/bo-pick-fns.sh" "$TEST_WORK/bo-fns.sh" "$BO5_BASE" 2>"$TEST_WORK/bo-lowfree.err")"
 assert_eq "$(bo_get "$BO5_OUT" SETUP_DIR)" "" "below AUTOPILOT_BUILD_OUT_MIN_FREE_GB creates no leaf"
 assert_eq "$(bo_get "$BO5_OUT" TARGET)" "" "below the free-space gate CARGO_TARGET_DIR stays unset"
 assert_contains "$(cat "$TEST_WORK/bo-lowfree.err")" "less than 999999 GiB free" "below the free-space gate prints one line"
-# Pre-existing leaf name: the bare mkdir refuses to reuse it, nothing is deleted, build stays in the worktree.
+# Pre-existing leaf name (with an ambient CARGO_TARGET_DIR preset, buildout3): the bare
+# mkdir refuses to reuse it, nothing is deleted, CARGO_TARGET_DIR is unset, one line prints.
 BO6_BASE="$TEST_WORK/bo-preexist"
-BO6_OUT="$(bash "$BO_DRIVER" preexist "$TEST_WORK/bo-pick-fns.sh" "$TEST_WORK/bo-fns.sh" "$BO6_BASE" 2>"$TEST_WORK/bo-preexist.err")"
+BO6_OUT="$(env -u AUTOPILOT_BUILD_OUT_DIR CARGO_TARGET_DIR="$BO6_BASE/ambient-shared" bash "$BO_DRIVER" preexist "$TEST_WORK/bo-pick-fns.sh" "$TEST_WORK/bo-fns.sh" "$BO6_BASE" 2>"$TEST_WORK/bo-preexist.err")"
 assert_eq "$(bo_get "$BO6_OUT" SETUP_DIR)" "" "a pre-existing leaf name is not reused"
 assert_eq "$(bo_get "$BO6_OUT" TARGET)" "" "a pre-existing leaf name leaves CARGO_TARGET_DIR unset"
 assert_contains "$(cat "$TEST_WORK/bo-preexist.err")" "already exists or unwritable" "a pre-existing leaf name prints one line"

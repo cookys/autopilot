@@ -6220,39 +6220,50 @@ ccshim_exam_seal_setup() {
 # already-existing name is never reused, and cargo/ inside it afterwards — bound writable,
 # handed to the worker as CARGO_TARGET_DIR, and DELETED at dispatch end. Degrade, never
 # block: no usable run id, no picked parent, a name that already exists, or fewer than
-# AUTOPILOT_BUILD_OUT_MIN_FREE_GB GiB free on the parent's filesystem leaves everything
-# empty and the build lands in the worktree as before. No ticket id is required.
-# A caller-set CARGO_TARGET_DIR always wins: nothing is created, nothing is reaped, and the
-# caller's value is forwarded verbatim into seals that run --clearenv. The export also covers the
-# host-side acceptance runs (tip verify / pre-commit), so they reuse the same dir instead of
-# recompiling into the worktree.
-SANDBOX_BUILD_OUT_DIR=""   # the leaf this dispatch created; empty = none (nothing to bind or reap)
+# AUTOPILOT_BUILD_OUT_MIN_FREE_GB GiB free on the parent's filesystem unsets
+# CARGO_TARGET_DIR (never forwarding an ambient/shared value into a seal that does not
+# mount it) and the build lands in the worktree as before. No ticket id is required.
+# An ambient CARGO_TARGET_DIR never wins: a per-dispatch leaf is always created instead.
+# To reuse a directory of one's own, set AUTOPILOT_BUILD_OUT_DIR to an absolute existing
+# directory: it is bound writable and used as CARGO_TARGET_DIR, never created or reaped.
+# An invalid AUTOPILOT_BUILD_OUT_DIR (relative, missing, not a directory, or a symlink)
+# prints one line and falls back to a per-dispatch leaf.
+SANDBOX_BUILD_OUT_DIR=""   # the leaf this dispatch created, or a valid AUTOPILOT_BUILD_OUT_DIR; empty = none
+SANDBOX_BUILD_OUT_EXTERNAL="" # 1 when SANDBOX_BUILD_OUT_DIR is a caller-specified dir (never reap)
 SANDBOX_BUILD_OUT_INODE="" # <dev>:<inode> of the leaf at creation; the reap guard re-checks it
 SANDBOX_BUILD_OUT_ROOT=""  # tmp parent the leaf was created under; the reap guard re-checks it
 sandbox_build_out_setup() {
   [ -z "${SANDBOX_BUILD_OUT_DIR:-}" ] || return 0   # already set up this run (worker retries, seals)
-  [ -z "${CARGO_TARGET_DIR:-}" ] || return 0        # the caller's own value wins; nothing created
+  if [ -n "${AUTOPILOT_BUILD_OUT_DIR:-}" ]; then
+    if [ "${AUTOPILOT_BUILD_OUT_DIR#/}" != "$AUTOPILOT_BUILD_OUT_DIR" ] && [ ! -L "$AUTOPILOT_BUILD_OUT_DIR" ] && [ -d "$AUTOPILOT_BUILD_OUT_DIR" ]; then
+      SANDBOX_BUILD_OUT_DIR="$AUTOPILOT_BUILD_OUT_DIR"
+      SANDBOX_BUILD_OUT_EXTERNAL=1
+      export CARGO_TARGET_DIR="$AUTOPILOT_BUILD_OUT_DIR"
+      return 0
+    fi
+    echo "sandbox: build output: AUTOPILOT_BUILD_OUT_DIR unusable ($AUTOPILOT_BUILD_OUT_DIR); creating a per-dispatch leaf" >&2
+  fi
   local rid="${DISPATCH_RUN_ID:-}"
   case "$rid" in
-    ''|*/*|*..*) echo "sandbox: build output skipped: run id unusable ($rid)" >&2; return 0 ;;
+    ''|*/*|*..*) unset CARGO_TARGET_DIR; echo "sandbox: build output skipped: run id unusable ($rid)" >&2; return 0 ;;
   esac
   local parent
   parent="$(_dispatch_tmpdir_pick "${WT:-}" 2>/dev/null)" || parent=""
-  if [ -z "$parent" ]; then echo "sandbox: build output skipped: no usable tmp parent" >&2; return 0; fi
+  if [ -z "$parent" ]; then unset CARGO_TARGET_DIR; echo "sandbox: build output skipped: no usable tmp parent" >&2; return 0; fi
   local min_gb="${AUTOPILOT_BUILD_OUT_MIN_FREE_GB:-20}"
   case "$min_gb" in ''|*[!0-9]*) min_gb=20 ;; esac
   local avail_kb
   avail_kb="$(df -Pk -- "$parent" 2>/dev/null | awk 'NR == 2 {print $4}')"
-  case "$avail_kb" in ''|*[!0-9]*) echo "sandbox: build output skipped: free space on $parent unknown" >&2; return 0 ;; esac
+  case "$avail_kb" in ''|*[!0-9]*) unset CARGO_TARGET_DIR; echo "sandbox: build output skipped: free space on $parent unknown" >&2; return 0 ;; esac
   if [ "$avail_kb" -lt $((min_gb * 1024 * 1024)) ]; then
-    echo "sandbox: build output skipped: $parent has less than ${min_gb} GiB free" >&2; return 0
+    unset CARGO_TARGET_DIR; echo "sandbox: build output skipped: $parent has less than ${min_gb} GiB free" >&2; return 0
   fi
   local leaf="$parent/autopilot-build-$rid"
   # umask 077 in a SUBSHELL, exactly like sandbox_outbox_setup: only the mkdirs run restricted,
   # the dispatch process keeps its own umask. The leaf is a bare mkdir (no -p): a name that
   # already exists is not reused, and cargo/ is created inside it only after that succeeds.
   if ! (umask 077; mkdir -- "$leaf" 2>/dev/null && mkdir -- "$leaf/cargo" 2>/dev/null); then
-    echo "sandbox: build output skipped: could not create $leaf (already exists or unwritable)" >&2; return 0
+    unset CARGO_TARGET_DIR; echo "sandbox: build output skipped: could not create $leaf (already exists or unwritable)" >&2; return 0
   fi
   SANDBOX_BUILD_OUT_DIR="$leaf"
   SANDBOX_BUILD_OUT_ROOT="$(readlink -m -- "$parent" 2>/dev/null || printf '%s' "$parent")"
@@ -6262,14 +6273,16 @@ sandbox_build_out_setup() {
 }
 # sandbox_build_out_apply: the TWO build-output members for a bwrap argv through ONE helper shared
 # by every seal: a writable bind of the leaf at its own path + the CARGO_TARGET_DIR env. $1 names
-# the mounts array, $2 the env array (the same array may be named twice). A caller-set
-# CARGO_TARGET_DIR is forwarded verbatim — a --clearenv seal would otherwise drop it.
+# the mounts array, $2 the env array (the same array may be named twice). Only a leaf this
+# dispatch created or a valid AUTOPILOT_BUILD_OUT_DIR is forwarded; an ambient CARGO_TARGET_DIR
+# is never forwarded (setup replaces it, or unsets it when no leaf could be made).
 sandbox_build_out_apply() {
-  [ -n "${SANDBOX_BUILD_OUT_DIR:-}" ] || [ -n "${CARGO_TARGET_DIR:-}" ] || return 0
-  if [ -n "${SANDBOX_BUILD_OUT_DIR:-}" ]; then
-    eval "$1+=(--bind \"\$SANDBOX_BUILD_OUT_DIR\" \"\$SANDBOX_BUILD_OUT_DIR\")"
+  [ -n "${SANDBOX_BUILD_OUT_DIR:-}" ] || return 0
+  eval "$1+=(--bind \"\$SANDBOX_BUILD_OUT_DIR\" \"\$SANDBOX_BUILD_OUT_DIR\")"
+  local _bo_target="${CARGO_TARGET_DIR:-}"
+  if [ -z "$_bo_target" ]; then
+    if [ -n "${SANDBOX_BUILD_OUT_EXTERNAL:-}" ]; then _bo_target="$SANDBOX_BUILD_OUT_DIR"; else _bo_target="$SANDBOX_BUILD_OUT_DIR/cargo"; fi
   fi
-  local _bo_target="${CARGO_TARGET_DIR:-${SANDBOX_BUILD_OUT_DIR:+$SANDBOX_BUILD_OUT_DIR/cargo}}"
   eval "$2+=(--setenv CARGO_TARGET_DIR \"$_bo_target\")"
   return 0
 }
@@ -6281,6 +6294,7 @@ sandbox_build_out_apply() {
 sandbox_build_out_cleanup() {
   local leaf="${SANDBOX_BUILD_OUT_DIR:-}"
   [ -n "$leaf" ] || return 0
+  [ -z "${SANDBOX_BUILD_OUT_EXTERNAL:-}" ] || return 0  # caller-specified dir: never created, never reaped
   if [ -L "$leaf" ] || [ ! -d "$leaf" ]; then
     printf 'sandbox: build output kept (not the directory this dispatch created): %s\n' "$leaf" >&2
     return 0

@@ -276,10 +276,11 @@ test('an unregistered directory is kept without running git inside it', () => {
 });
 
 for (const damage of ['missing', 'dangling symlink']) {
-  test(`registered worktree with ${damage} .git remains identifiable and is removed as tampered`, () => {
+  test(`registered worktree with ${damage} .git remains identifiable and is kept as tampered`, () => {
     const repo = initRepo();
     const wt = addWorktree(repo, `fix/${damage.replace(' ', '-')}`);
     const tip = git(wt, ['rev-parse', 'HEAD']);
+    fs.writeFileSync(path.join(wt, 'payload.txt'), 'payload\n');
     const gitfile = path.join(wt, '.git');
     const gitdir = path.resolve(wt, fs.readFileSync(gitfile, 'utf8').trim().slice('gitdir: '.length));
     fs.unlinkSync(gitfile);
@@ -290,10 +291,30 @@ for (const damage of ['missing', 'dangling symlink']) {
       outcome: 'committed', 'integration-ref': 'develop', phase: 'lane-end',
     });
     assert.ok(summary.reasons.includes('tampered'));
-    assert.equal(summary.worktree.kept, false);
-    assert.equal(fs.existsSync(wt), false);
+    assert.equal(summary.worktree.kept, true);
+    assert.equal(fs.existsSync(wt), true);
+    assert.equal(fs.readFileSync(path.join(wt, 'payload.txt'), 'utf8'), 'payload\n');
+    assert.equal(git(repo, ['rev-parse', `refs/heads/fix/${damage.replace(' ', '-')}`]), tip);
   });
 }
+
+test('closeout phase keeps a tampered worktree and its untracked file untouched', () => {
+  const repo = initRepo();
+  const wt = addWorktree(repo, 'fix/tampered-closeout');
+  const tip = git(wt, ['rev-parse', 'HEAD']);
+  fs.writeFileSync(path.join(wt, 'untracked-payload.txt'), 'do not delete\n');
+  fs.unlinkSync(path.join(wt, '.git')); // tamper: the .git pointer no longer matches the registration
+  const summary = closeout(repo, {
+    run: 'run-tampered-closeout', branch: 'fix/tampered-closeout', tip, worktree: wt,
+    outcome: 'no_op', 'integration-ref': 'develop', phase: 'dispatch',
+  });
+  assert.ok(summary.reasons.includes('tampered'));
+  assert.equal(summary.worktree.kept, true);
+  assert.equal(summary.branch.state, 'kept');
+  assert.equal(fs.existsSync(wt), true);
+  assert.equal(fs.readFileSync(path.join(wt, 'untracked-payload.txt'), 'utf8'), 'do not delete\n');
+  assert.equal(git(repo, ['rev-parse', 'refs/heads/fix/tampered-closeout']), tip);
+});
 
 test('protected branch names are not deleted', () => {
   const repo = initRepo();
@@ -356,7 +377,7 @@ test('negative: a tip that is not an ancestor is not deleted', () => {
   assert.notEqual(summary.branch.state, 'deleted');
 });
 
-test('post-merge deletes the recorded branch once it is an ancestor and ignores fast-forward shape', () => {
+test('post-merge keeps the recorded worktree and branch, marking it reapable once an ancestor', () => {
   const repo = initRepo();
   const wt = addWorktree(repo, 'fix/land');
   const tip = commitFile(wt, 'land.txt');
@@ -369,9 +390,10 @@ test('post-merge deletes the recorded branch once it is an ancestor and ignores 
   const result = spawnSync(process.execPath, [script, 'post-merge', '--repo', repo], { encoding: 'utf8' });
   assert.equal(result.status, 0, result.stderr);
   const row = recordOf(repo, 'run-land');
-  assert.equal(row.zero_residue, true);
-  assert.equal(row.branch_state, 'deleted');
-  assert.throws(() => git(repo, ['rev-parse', '--verify', 'refs/heads/fix/land']));
+  assert.equal(row.zero_residue, false);
+  assert.equal(row.branch_state, 'kept');
+  assert.equal(row.reapable_after_merge, false); // worktree already gone at lane-end
+  assert.equal(git(repo, ['rev-parse', 'refs/heads/fix/land']), tip);
 });
 
 test('post-merge honors persisted keep, lease, reuse, resume, and detach-keep', () => {
@@ -400,7 +422,80 @@ test('post-merge honors persisted keep, lease, reuse, resume, and detach-keep', 
     const after = recordOf(repo, `pm-${name}`);
     assert.equal(after.worktree_kept, true, name);
     assert.equal(after[field], true, name);
+    // detach-keep no longer blocks the post-merge re-judgement; explicit keep/lease/reuse/resume do.
+    assert.equal(after.reapable_after_merge, name === 'detach', name);
+    if (name === 'detach') assert.ok(!after.reasons.includes('detach_keep'), name);
   }
+});
+
+test('post-merge re-judges a clean committed tree as reapable; detach-keep is no longer a reason', () => {
+  for (const [name, extra, expectReapable] of [
+    ['plain', {}, true],
+    ['detach', { 'detach-keep': 1 }, true],
+    ['keep', { keep: 1 }, false],
+  ]) {
+    const repo = initRepo();
+    const wt = addWorktree(repo, `fix/pm-reap-${name}`);
+    const tip = commitFile(wt, 'reap.txt');
+    const summary = closeout(repo, {
+      run: `pm-reap-${name}`, branch: `fix/pm-reap-${name}`, tip, worktree: wt,
+      outcome: 'committed', 'integration-ref': 'develop', phase: 'post-merge', ...extra,
+    });
+    assert.equal(summary.worktree.kept, true, name);
+    assert.equal(summary.branch.state, 'kept', name);
+    assert.equal(fs.existsSync(wt), true, name);
+    assert.equal(fs.existsSync(path.join(wt, 'reap.txt')), true, name);
+    assert.equal(git(repo, ['rev-parse', `refs/heads/fix/pm-reap-${name}`]), tip, name);
+    const row = recordOf(repo, `pm-reap-${name}`);
+    assert.equal(row.reapable_after_merge, expectReapable, name);
+    if (name === 'detach') assert.ok(!row.reasons.includes('detach_keep'), name);
+    if (expectReapable) assert.ok(row.reasons.includes('reapable_after_merge'), name);
+    if (!expectReapable) assert.ok(!row.reasons.includes('reapable_after_merge'), name);
+  }
+});
+
+test('post-merge keeps an untracked file, reports dirty, and is not reapable', () => {
+  const repo = initRepo();
+  const wt = addWorktree(repo, 'fix/pm-dirty');
+  const tip = commitFile(wt, 'dirty.txt');
+  fs.writeFileSync(path.join(wt, 'untracked.txt'), 'leftover\n');
+  const summary = closeout(repo, {
+    run: 'pm-dirty', branch: 'fix/pm-dirty', tip, worktree: wt,
+    outcome: 'committed', 'integration-ref': 'develop', phase: 'post-merge',
+  });
+  assert.equal(summary.worktree.kept, true);
+  assert.ok(summary.reasons.includes('dirty'));
+  assert.equal(fs.existsSync(path.join(wt, 'untracked.txt')), true);
+  assert.equal(recordOf(repo, 'pm-dirty').reapable_after_merge, false);
+});
+
+test('post-merge never deletes a tampered worktree', () => {
+  const repo = initRepo();
+  const wt = addWorktree(repo, 'fix/pm-tampered');
+  const tip = commitFile(wt, 'tampered.txt');
+  fs.unlinkSync(path.join(wt, '.git'));
+  const summary = closeout(repo, {
+    run: 'pm-tampered', branch: 'fix/pm-tampered', tip, worktree: wt,
+    outcome: 'committed', 'integration-ref': 'develop', phase: 'post-merge',
+  });
+  assert.equal(summary.worktree.kept, true);
+  assert.ok(summary.reasons.includes('tampered'));
+  assert.equal(fs.existsSync(wt), true);
+  assert.equal(fs.existsSync(path.join(wt, 'tampered.txt')), true);
+  assert.equal(recordOf(repo, 'pm-tampered').reapable_after_merge, false);
+});
+
+test('closeout phase still treats detach-keep as a keep reason', () => {
+  const repo = initRepo();
+  const wt = addWorktree(repo, 'fix/pm-closeout-detach');
+  const tip = commitFile(wt, 'detach.txt');
+  const summary = closeout(repo, {
+    run: 'pm-closeout-detach', branch: 'fix/pm-closeout-detach', tip, worktree: wt,
+    outcome: 'committed', 'integration-ref': 'develop', 'detach-keep': 1,
+  });
+  assert.equal(summary.worktree.kept, true);
+  assert.ok(summary.reasons.includes('detach_keep'));
+  assert.equal(fs.existsSync(wt), true);
 });
 
 test('invalid run id fail-opens and stays inside the residue directory', () => {

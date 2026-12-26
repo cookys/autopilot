@@ -395,16 +395,16 @@ _wt_safe_remove_batch() {
     case "$action" in
       REMOVED)
         _WT_SAFE_ACTION["$path"]="removed"
-        _wt_log_removal "$remover" "$path" "$branch" "${site:-safe_remove}" "${lock:-free}" "removed"
+        _wt_log_removal "$remover" "$path" "$branch" "${site:-safe_remove}" "${lock:-free}" "removed" || true
         ;;
       FAILED)
         _WT_SAFE_ACTION["$path"]="failed"
-        _wt_log_removal "$remover" "$path" "$branch" "${site:-safe_remove}" "${lock:-free}" "failed" "$pids"
+        _wt_log_removal "$remover" "$path" "$branch" "${site:-safe_remove}" "${lock:-free}" "failed" "$pids" || true
         ;;
       KEPT|*)
         _WT_SAFE_ACTION["$path"]="kept"
         _wt_announce_kept "$path" "${reasons:-use_unknown}"
-        _wt_log_removal "$remover" "$path" "$branch" "${site:-safe_remove}:${reasons:-use_unknown}" "${lock:-free}" "kept" "$pids"
+        _wt_log_removal "$remover" "$path" "$branch" "${site:-safe_remove}:${reasons:-use_unknown}" "${lock:-free}" "kept" "$pids" || true
         ;;
     esac
   done <<< "$out"
@@ -651,7 +651,7 @@ reap_worktree() {
        || ! bash "$SELF_DIR/reap-dispatch-worktrees.sh" journal \
       --repo "$repo_root" --root-run-id "$AUTOPILOT_WORKTREE_ROOT_RUN_ID" \
       --path "$wt" >/dev/null 2>&1; then
-      _wt_log_removal "worktree-reap.sh" "$wt" "$wt_branch" "managed_journal_failed" "free" "failed"
+      _wt_log_removal "worktree-reap.sh" "$wt" "$wt_branch" "managed_journal_failed" "free" "failed" || true
       printf 'WARN: managed worktree journal failed; preserving %s\n' "$wt" >&2
       OUTCOME_ORPHAN="$wt"
       return 0
@@ -702,7 +702,7 @@ reap_worktree() {
     )"
     rm_status=$?
     if [ "$hook_removed" -eq 1 ] && [ ! -d "$wt" ]; then
-      _wt_log_removal "worktree-reap.sh" "$wt" "$wt_branch" "teardown_hook_removed" "free" "removed" "" "$hook_intent_head"
+      _wt_log_removal "worktree-reap.sh" "$wt" "$wt_branch" "teardown_hook_removed" "free" "removed" "" "$hook_intent_head" || true
     fi
     if [ "$rm_status" -eq 0 ] && [ -d "$wt" ]; then
       rm_status=1
@@ -723,9 +723,9 @@ reap_worktree() {
     rm_stderr="$(_wt_git_worktree_remove "$wt")"
     rm_status=$?
     if [ "$rm_status" -ne 0 ] && [ -d "$wt" ]; then
-      _wt_log_removal "worktree-reap.sh" "$wt" "$wt_branch" "remove_failed" "$wt_lock_state" "failed" "" "$reap_head"
+      _wt_log_removal "worktree-reap.sh" "$wt" "$wt_branch" "remove_failed" "$wt_lock_state" "failed" "" "$reap_head" || true
     else
-      _wt_log_removal "worktree-reap.sh" "$wt" "$wt_branch" "round_committed_reap" "$wt_lock_state" "removed" "" "$reap_head"
+      _wt_log_removal "worktree-reap.sh" "$wt" "$wt_branch" "round_committed_reap" "$wt_lock_state" "removed" "" "$reap_head" || true
     fi
   fi
 

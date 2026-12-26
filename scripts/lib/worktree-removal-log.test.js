@@ -505,3 +505,93 @@ test('rmlog1-1225: rows written before the change (without the two fields) stay 
     assert.equal(rows[1].head_on_remote_trunk, true);
   } finally { fx.cleanup(); }
 });
+
+// --- diskrec2-1227: torn tails and live lock owners -----------------------------
+const { spawn } = require('node:child_process');
+
+function procStart(pid) {
+  const text = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+  const close = text.lastIndexOf(')');
+  return text.slice(close + 1).trim().split(/\s+/)[19];
+}
+
+function diskrecEnv(root) {
+  const xdg = path.join(root, 'xdg');
+  fs.mkdirSync(xdg, { recursive: true });
+  return { env: { PATH: process.env.PATH, HOME: path.join(root, 'home'), XDG_RUNTIME_DIR: xdg },
+    logFile: path.join(xdg, 'autopilot', 'worktree-removals.jsonl'), xdg };
+}
+const diskrecEntry = (reason) => ({ remover: 't', path: '/gone-wt', branch: 'b', reason, lock: 'free', live_pids: [], outcome: 'removed' });
+
+test('diskrec2: SIGKILLed writer leaves half line + lock; next write repairs, complete rows survive', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wrl-diskrec2-kill-'));
+  const { env, logFile } = diskrecEnv(root);
+  const killer = path.join(root, 'killer.js');
+  fs.writeFileSync(killer, `'use strict';
+const fs = require('node:fs');
+const { logWorktreeRemoval } = require(${JSON.stringify(path.join(__dirname, 'worktree-removal-log.js'))});
+const env = { PATH: process.env.PATH, HOME: process.env.HOME, XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR };
+const logFile = ${JSON.stringify(logFile)};
+if (!logWorktreeRemoval({ remover: 't', path: '/gone-wt', branch: 'b', reason: 'complete-before-kill', lock: 'free', live_pids: [], outcome: 'removed' }, env)) process.exit(2);
+fs.appendFileSync(logFile, '{"ts":"torn","reason":"half');
+fs.writeFileSync(logFile + '.lock', 'other\\n', { mode: 0o600 });
+process.kill(process.pid, 'SIGKILL');
+`);
+  try {
+    const sig = await new Promise((resolve, reject) => {
+      const child = spawn(process.execPath, [killer], { env, stdio: 'pipe' });
+      child.on('error', reject);
+      child.on('exit', (_code, signal) => resolve(signal));
+    });
+    assert.equal(sig, 'SIGKILL');
+    assert.equal(fs.existsSync(`${logFile}.lock`), true, 'killed writer leaves its lock behind');
+    const stale = new Date(Date.now() - 11000);
+    fs.utimesSync(`${logFile}.lock`, stale, stale);
+    assert.equal(logWorktreeRemoval(diskrecEntry('after-kill'), env), true);
+    const rows = fs.readFileSync(logFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    assert.deepEqual(rows.map((r) => r.reason), ['complete-before-kill', 'after-kill']);
+    assert.equal(fs.existsSync(`${logFile}.lock`), false);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('diskrec2: complete JSON tail missing only its newline is kept, plus the new row', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wrl-diskrec2-nl-'));
+  const { env, logFile } = diskrecEnv(root);
+  try {
+    fs.mkdirSync(path.dirname(logFile), { recursive: true });
+    fs.writeFileSync(logFile, JSON.stringify({ reason: 'complete-no-newline' }));
+    assert.equal(logWorktreeRemoval(diskrecEntry('next'), env), true);
+    const rows = fs.readFileSync(logFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    assert.deepEqual(rows.map((r) => r.reason), ['complete-no-newline', 'next']);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('diskrec2: lock owned by a live process is never stolen, however old', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wrl-diskrec2-live-'));
+  const { env, logFile } = diskrecEnv(root);
+  const sleeper = spawn('sleep', ['30'], { stdio: 'ignore' });
+  try {
+    assert.equal(logWorktreeRemoval(diskrecEntry('seed'), env), true);
+    const before = fs.readFileSync(logFile);
+    fs.writeFileSync(`${logFile}.lock`, `${JSON.stringify({ pid: sleeper.pid, start: procStart(sleeper.pid) })}\n`, { mode: 0o600 });
+    const stale = new Date(Date.now() - 11000);
+    fs.utimesSync(`${logFile}.lock`, stale, stale);
+    assert.equal(logWorktreeRemoval(diskrecEntry('blocked'), env), false);
+    assert.deepEqual(fs.readFileSync(logFile), before, 'live owner: file unchanged');
+    assert.equal(fs.existsSync(`${logFile}.lock`), true, 'live owner: lock still there');
+  } finally { sleeper.kill(); fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('diskrec2: same pid with a different starttime is a recycled pid and is stolen at once', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wrl-diskrec2-recycle-'));
+  const { env, logFile } = diskrecEnv(root);
+  const sleeper = spawn('sleep', ['30'], { stdio: 'ignore' });
+  try {
+    assert.equal(logWorktreeRemoval(diskrecEntry('seed'), env), true);
+    fs.writeFileSync(`${logFile}.lock`, `${JSON.stringify({ pid: sleeper.pid, start: '999999999' })}\n`, { mode: 0o600 });
+    const t0 = Date.now();
+    assert.equal(logWorktreeRemoval(diskrecEntry('stolen'), env), true);
+    assert.ok(Date.now() - t0 < 1000, 'recycled pid must not wait out the 1s timeout');
+    assert.equal(JSON.parse(fs.readFileSync(logFile, 'utf8').trim().split('\n').pop()).reason, 'stolen');
+  } finally { sleeper.kill(); fs.rmSync(root, { recursive: true, force: true }); }
+});

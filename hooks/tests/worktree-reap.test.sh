@@ -298,4 +298,30 @@ assert_eq "$OUTCOME_ORPHAN" "$TEST_TMP/r16-wt" "16: unwritable removal record ke
 [ -d "$TEST_TMP/r16-wt" ] || fail "16: worktree must survive when the intent record cannot be written"
 export XDG_RUNTIME_DIR="$TEST_TMP/xdg-runtime"
 
+
+# --- 17. set -e: pre-delete record lands, post-delete record blocked by a live
+# lock owner -> reap still runs to completion (exit 0, tree gone) --------------
+R17="$TEST_TMP/r17"; setup_repo "$R17"
+git -C "$R17" worktree add -q "$TEST_TMP/r17-wt" -b b17
+sleep 30 & R17_SLEEP_PID=$!
+R17_STAT="$(< /proc/$R17_SLEEP_PID/stat)"
+R17_AFTER="${R17_STAT##*) }"
+set -- $R17_AFTER
+R17_START="$20"
+# The hook runs after the intent row and before the delete: it plants a lock
+# owned (by pid+starttime) by the live sleeper, so the post-delete record fails.
+printf '#!/bin/sh\nprintf %%s "{\\"pid\\":%s,\\"start\\":\\"%s\\"}\\n" > "%s/autopilot/worktree-removals.jsonl.lock"\n' \
+  "$R17_SLEEP_PID" "$R17_START" "$XDG_RUNTIME_DIR" > "$R17/hook.sh"
+chmod +x "$R17/hook.sh"
+( set -e
+  cd "$R17" || exit 1
+  TEARDOWN_CONFIG_LOADED=1
+  TEARDOWN_HOOK="$R17/hook.sh"
+  OUTCOME_ORPHAN="preset"; WT="$TEST_TMP/r17-wt"
+  reap_worktree "$TEST_TMP/r17-wt" )
+R17_RC=$?
+kill "$R17_SLEEP_PID" 2>/dev/null || true
+assert_eq "0" "$R17_RC" "17: reap_worktree completes under set -e despite a blocked post-delete record"
+[ ! -d "$TEST_TMP/r17-wt" ] || fail "17: worktree should be removed despite the blocked post-delete record"
+
 finalize_test

@@ -596,7 +596,7 @@ if git -C "$repo_root" show-ref --verify --quiet "refs/heads/$branch"; then
           "$wt_path" "$TICKET" "$leftover_reason" "$branch" >&2
         if [ "$DRY_RUN" -eq 0 ]; then
           _wt_log_removal "dispatch-ticket.sh" "$wt_path" "$original_branch" \
-            "leftover_kept:$TICKET:$leftover_reason" "" "skipped"
+            "leftover_kept:$TICKET:$leftover_reason" "" "skipped" || true
         fi
       elif [ "$DRY_RUN" -eq 1 ]; then
         printf 'dispatch-ticket: empty branch %s will be removed and reused\n' "$branch" >&2
@@ -610,7 +610,7 @@ if git -C "$repo_root" show-ref --verify --quiet "refs/heads/$branch"; then
                && git -C "$repo_root" worktree remove "$wt_path"; then
               printf 'dispatch-ticket: empty branch %s will be removed and reused\n' "$branch" >&2
               _wt_log_removal "dispatch-ticket.sh" "$wt_path" "$branch" \
-                "empty_branch_removed:$TICKET" "" "removed" "" "$dt_head"
+                "empty_branch_removed:$TICKET" "" "removed" "" "$dt_head" || true
               git -C "$repo_root" branch -D -q "$branch" || exit 4
             else
               original_branch="$branch"
@@ -618,7 +618,7 @@ if git -C "$repo_root" show-ref --verify --quiet "refs/heads/$branch"; then
               printf 'dispatch-ticket: could not remove worktree %s (ticket %s, reason remove_failed); using %s\n' \
                 "$wt_path" "$TICKET" "$branch" >&2
               _wt_log_removal "dispatch-ticket.sh" "$wt_path" "$original_branch" \
-                "leftover_kept:$TICKET:remove_failed" "" "failed"
+                "leftover_kept:$TICKET:remove_failed" "" "failed" || true
             fi ;;
           *)
             echo "dispatch-ticket: refusing to remove worktree outside hetero-wt: $wt_path" >&2

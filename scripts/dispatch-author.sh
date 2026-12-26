@@ -1297,7 +1297,7 @@ process.stdout.write(level);
 NODE
 )" || level=''
   if [ -n "$level" ]; then
-    die_precondition "active session-mode=$level blocks non-strict dispatch (repo=$consumed_repo). To run a non-strict dispatch in this session, prefix that one command with: AUTOPILOT_SESSION_MODE_DIR=\$(mktemp -d -t dispatch-author.XXXXXX)"
+    die_precondition "active session-mode=$level blocks non-strict dispatch (repo=$consumed_repo). To run a non-strict dispatch in this session, prefix that one command with: AUTOPILOT_SESSION_MODE_DIR=\$(mktemp -d)"
   fi
 }
 

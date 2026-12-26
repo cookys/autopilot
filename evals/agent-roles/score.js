@@ -256,14 +256,21 @@ function scoreRunDir({ runDir, casesRoot }) {
 
   // report.txt 由 run.js 存（meta.report 記檔名）；舊目錄沒有就是 null。
   let reportBytes = null;
+  let reportText = null;
   try {
     reportBytes = fs.statSync(reportPath).size;
+    reportText = fs.readFileSync(reportPath, 'utf8');
   } catch (e) { /* 沒有報告 */ }
 
   // 任務書要候選人把機器可讀清單寫進工作目錄的 report.md：有就用它交給 hidden.js，
   // 沒有才退回 run.js 存的子代理最後報告 report.txt。兩者都沒有時 report_source 是 null，
   // hidden.js 照舊收到 report.txt 的路徑（檔案不存在也照給）。
   const workReportPath = path.join(workDir, 'report.md');
+  // 外層把子代理丟到背景就結束、子代理還沒寫報告：report.txt 只有背景啟動文字且工作目錄
+  // 沒有 report.md 時這一次標成無效（不算 0 分）；工作目錄裡已有 report.md 時照常計分。
+  const backgrounded = reportText !== null
+    && reportText.startsWith('Async agent launched successfully')
+    && !fs.existsSync(workReportPath);
   const reportSource = fs.existsSync(workReportPath) ? 'report.md' : (fs.existsSync(reportPath) ? 'report.txt' : null);
   const hiddenReportPath = fs.existsSync(workReportPath) ? workReportPath : reportPath;
 
@@ -293,7 +300,8 @@ function scoreRunDir({ runDir, casesRoot }) {
     arm: meta.arm,
     run: meta.run,
     label: meta.label || null,
-    hidden_passed: hidden ? hidden.passed : null,
+    invalid: backgrounded ? 'backgrounded' : null,
+    hidden_passed: backgrounded ? null : (hidden ? hidden.passed : null),
     hidden_total: hidden ? hidden.total : null,
     own_tests: fs.existsSync(workDir) ? ownTestsPass(workDir) : null,
     commits: fs.existsSync(workDir) ? commitsAfterSeed(workDir) : null,

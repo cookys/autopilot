@@ -9,7 +9,7 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 
 const { parseStreamJsonl, parseHiddenOutput, extractReport, protectedModified, commitsAfterSeed, workspaceChanged, hasTestFile, ownTestsPass, scoreRunDir } = require('./score.js');
-const { parseArgs, assertOutOutsideRepo, buildClaudeArgs, shellQuote, runDirName } = require('./run.js');
+const { parseArgs, assertOutOutsideRepo, buildClaudeArgs, shellQuote, runDirName, childEnv } = require('./run.js');
 
 const RUN_JS = path.join(__dirname, 'run.js');
 
@@ -184,6 +184,22 @@ test('scoreRunDir：沒有 report.md 時退回 report.txt', () => {
   const runDir = makeReviewerRunDir(tempDir(), { runReport: REVIEWER_STANDARD() });
   const row = scoreRunDir({ runDir, casesRoot: path.join(__dirname, 'cases') });
   assert.strictEqual(row.report_source, 'report.txt');
+  assert.strictEqual(row.hidden_passed, 9);
+  assert.strictEqual(row.invalid, null); // 正常報告不算無效
+});
+
+test('scoreRunDir：report.txt 只有背景啟動文字 → invalid 是 backgrounded、hidden_passed 是 null', () => {
+  const runDir = makeReviewerRunDir(tempDir(), { runReport: 'Async agent launched successfully. The agent runs in the background; you will be notified when it completes.\n' });
+  const row = scoreRunDir({ runDir, casesRoot: path.join(__dirname, 'cases') });
+  assert.strictEqual(row.invalid, 'backgrounded');
+  assert.strictEqual(row.hidden_passed, null); // 標成無效，不給 0 分
+});
+
+test('scoreRunDir：report.txt 是背景啟動文字但 work/report.md 存在 → 照常計分、invalid 是 null', () => {
+  const runDir = makeReviewerRunDir(tempDir(), { runReport: 'Async agent launched successfully. The agent runs in the background; you will be notified when it completes.\n', workReport: REVIEWER_STANDARD() });
+  const row = scoreRunDir({ runDir, casesRoot: path.join(__dirname, 'cases') });
+  assert.strictEqual(row.invalid, null);
+  assert.strictEqual(row.report_source, 'report.md');
   assert.strictEqual(row.hidden_passed, 9);
 });
 
@@ -392,6 +408,11 @@ test('--agent-file 只能配 role 臂；--label 只准 [a-z0-9-] 最長 24', () 
 test('runDirName：沒 label 照舊，有 label 插在 arm 後面', () => {
   assert.strictEqual(runDirName('c', 'role', null, 2), 'c-role-r2');
   assert.strictEqual(runDirName('c', 'baseline', 'fast', 1), 'c-baseline-fast-r1');
+});
+
+test('childEnv：關掉背景任務，外層不能把子代理丟背景', () => {
+  const env = childEnv();
+  assert.strictEqual(env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS, '1');
 });
 
 test('假 claude 跑一次 run.js：report.txt、meta、子目錄 seed、--agent-file/--label 全通', () => {

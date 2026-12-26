@@ -1078,10 +1078,16 @@ function main() {
     })}\n`);
     process.exit(2);
   }
+  const target = opts.repo ? path.resolve(opts.repo) : process.cwd();
+  if (opts.repo) {
+    try {
+      process.chdir(target);
+    } catch (error) {
+      finish({ status: 'repo_not_found', detail: error.message }, 2);
+    }
+  }
   try {
-    if (opts.repo) process.chdir(opts.repo);
     const { liveRoots, isLive, hint } = require('./lib/live-checkout.js');
-    const target = opts.repo ? path.resolve(opts.repo) : process.cwd();
     if (isLive(target, liveRoots({ pluginRoot: null, env: process.env }))) {
       finish({ status: 'live_checkout', detail: hint(target) }, 2);
     }

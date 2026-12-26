@@ -23,6 +23,27 @@ test('live-checkout blocks writes to the live checkout only', () => {
     const roots = liveRoots({ pluginRoot: null, env: { AUTOPILOT_LIVE_CHECKOUT: live } });
     assert.deepEqual(roots, [fs.realpathSync(live)]);
     const hit = (cmd, cwd) => liveGitHit(cmd, { cwd, roots });
+    // HOME-expanded paths: use the temp base as HOME (never the real home).
+    const savedHome = process.env.HOME;
+    process.env.HOME = base;
+    try {
+      // Block: reached via $HOME / ${HOME} expansion, and attached -b/-B.
+      assert.ok(hit(`git -C $HOME/${path.basename(live)} checkout develop`, other), 'should block: git -C $HOME/<live> checkout develop');
+      assert.ok(hit(`cd \${HOME}/${path.basename(live)} && git pull`, other), 'should block: cd ${HOME}/<live> && git pull');
+      assert.ok(hit('git checkout -bnew', live), 'should block: git checkout -bnew');
+      assert.ok(hit('git checkout -Bnew', live), 'should block: git checkout -Bnew');
+      assert.ok(hit('git switch -c x', live), 'should block: git switch -c x');
+      assert.ok(hit('git switch -cx', live), 'should block: git switch -cx');
+      assert.ok(hit('git switch -C x', live), 'should block: git switch -C x');
+      // Allow: leaving the live checkout via ~, and uncomputable ~user.
+      assert.equal(hit('cd ~ && git checkout develop', live), null, 'should allow: cd ~ && git checkout develop');
+      assert.equal(hit('git -C ~ checkout develop', live), null, 'should allow: git -C ~ checkout develop');
+      assert.equal(hit('git -C ~nobody/x merge a', live), null, 'should allow: git -C ~nobody/x merge a');
+      assert.equal(hit('git -C $HOME checkout develop', live), null, 'should allow: git -C $HOME checkout develop (HOME itself, not live)');
+      assert.equal(hit('git -C ${HOME} checkout develop', live), null, 'should allow: git -C ${HOME} checkout develop');
+    } finally {
+      if (savedHome === undefined) delete process.env.HOME; else process.env.HOME = savedHome;
+    }
     // Block: cwd is the live checkout.
     for (const cmd of ['git checkout develop', 'git switch develop', 'git merge --no-ff abc', 'git pull --ff-only origin develop', 'git reset --hard origin/develop', 'git checkout -b new', 'git commit -m x', 'git rebase main']) assert.ok(hit(cmd, live), `should block: ${cmd}`);
     // Block: reached from elsewhere via -C or cd.
@@ -63,6 +84,18 @@ test('live-checkout blocks writes to the live checkout only', () => {
     assert.equal(land.status, 2, land.stdout + land.stderr);
     assert.equal(JSON.parse(land.stdout.trim().split('\n').pop()).status, 'live_checkout');
     assert.equal(git(['rev-parse', 'HEAD'], live), before);
+    // land-branch: relative --repo from a subdir resolves once, against the caller.
+    const sub = path.join(base, 'sub'); const subBefore = mk(sub);
+    const relLand = spawnSync(process.execPath, [path.join(__dirname, '..', '..', 'scripts', 'land-branch.js'), '--repo', '../live', '--branch', 'feat/x', '--review-json', review, '--fleet-task', '01MAKP7V4X40WFAHKSXPHECZT1', '--body-file', body, '--review-generation', '1', '--suites', 'none'], { cwd: sub, encoding: 'utf8', env: { ...process.env, AUTOPILOT_LIVE_CHECKOUT: live, AUTOPILOT_TASK_FAIL_WRITE: '0' }, timeout: 30000 });
+    assert.equal(relLand.status, 2, relLand.stdout + relLand.stderr);
+    assert.equal(JSON.parse(relLand.stdout.trim().split('\n').pop()).status, 'live_checkout');
+    assert.equal(git(['rev-parse', 'HEAD'], live), before);
+    assert.equal(git(['rev-parse', 'HEAD'], sub), subBefore);
+    // land-branch: --repo to a missing path exits 2 without touching the caller's HEAD.
+    const missingLand = spawnSync(process.execPath, [path.join(__dirname, '..', '..', 'scripts', 'land-branch.js'), '--repo', '../no-such-dir', '--branch', 'feat/x', '--review-json', review, '--fleet-task', '01MAKP7V4X40WFAHKSXPHECZT1', '--body-file', body, '--review-generation', '1', '--suites', 'none'], { cwd: sub, encoding: 'utf8', env: { ...process.env, AUTOPILOT_LIVE_CHECKOUT: live, AUTOPILOT_TASK_FAIL_WRITE: '0' }, timeout: 30000 });
+    assert.equal(missingLand.status, 2, missingLand.stdout + missingLand.stderr);
+    assert.equal(JSON.parse(missingLand.stdout.trim().split('\n').pop()).status, 'repo_not_found');
+    assert.equal(git(['rev-parse', 'HEAD'], sub), subBefore);
   } finally {
     if (typeof base !== 'undefined') fs.rmSync(base, { recursive: true, force: true });
   }

@@ -4,7 +4,14 @@ const os = require('os');
 const path = require('path');
 const { segments, commandPosition } = require('./bash-launch-rules.js');
 const real = (p) => { try { return fs.realpathSync(p); } catch { return null; } };
-const expandHome = (p, home) => p.startsWith('~/') ? path.join(home, p.slice(2)) : p.startsWith('$HOME/') ? path.join(home, p.slice(6)) : p;
+const expandHome = (p, home) => {
+  if (p === '~' || p === '$HOME' || p === '${HOME}') return home;
+  if (p.startsWith('~/')) return path.join(home, p.slice(2));
+  if (p.startsWith('$HOME/')) return path.join(home, p.slice(6));
+  if (p.startsWith('${HOME}/')) return path.join(home, p.slice(8));
+  if (p.startsWith('~')) return null; // ~user: uncomputable, never judged
+  return p;
+};
 function liveRoots({ pluginRoot, env } = {}) {
   const e = env || process.env; const home = os.homedir(); const out = [];
   const add = (p) => { const r = real(p); if (r && !out.includes(r)) out.push(r); };
@@ -19,8 +26,10 @@ function isLive(dir, roots) {
   for (;;) { if (fs.existsSync(path.join(cur, '.git'))) return roots.some((r) => real(r) === cur); const p = path.dirname(cur); if (p === cur) return false; cur = p; }
 }
 function literal(p, base, home) {
-  if (!p || /[$`*\?[]/.test(p)) return null;
-  const e = expandHome(p, home); return path.isAbsolute(e) ? path.resolve(e) : base ? path.resolve(base, e) : null;
+  if (!p) return null;
+  const e = expandHome(p, home);
+  if (e === null || /[$`*\?[]/.test(e)) return null;
+  return path.isAbsolute(e) ? path.resolve(e) : base ? path.resolve(base, e) : null;
 }
 function dangerous(verb, args) {
   if (['merge', 'rebase', 'cherry-pick'].includes(verb) && args.includes('--abort')) return false;
@@ -33,7 +42,7 @@ function dangerous(verb, args) {
   }
   if (verb === 'switch') return !(args.includes('--detach') || args.includes('-d'));
   if (verb === 'checkout') {
-    if (args.includes('-b') || args.includes('-B')) return true;
+    if (args.some((a) => a === '-b' || a === '-B' || /^-[bB].+/.test(a))) return true;
     if (args.includes('--detach') || args.includes('-d') || args.includes('--')) return false;
     const first = args.find((a) => !a.startsWith('-')); return !!first && !/^[0-9a-f]{40}$/.test(first);
   }

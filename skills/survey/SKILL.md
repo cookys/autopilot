@@ -17,16 +17,15 @@ Two independent agents (researcher + skeptic) search in parallel, bringing diffe
 | Method | When |
 |--------|------|
 | Manual | User says "survey", "research", "investigate", "what does the industry do" |
-| Signal suggestion | Plan Mode / brainstorming detects tech selection / architecture decision / uncertainty -> suggest (user confirms before running) |
+| Signal suggestion | Plan Mode / brainstorming detects tech selection / architecture decision / uncertainty -> run it directly, local first |
 
-**Suggestion template** (when signal detected):
-> "This decision involves tech selection. Suggest running `/survey` to research industry practices first. Proceed?"
+**When a signal is detected**: run `/survey` directly, starting locally — do not wait for confirmation.
 
 ## Boundary
 
 - **Produce recommendation, marked as suggestion** -- attach reasoning and preconditions so user can judge applicability
 - **No code** -- research only
-- **No judgment-only auto-trigger** -- a survey runs without a Proceed prompt only when the unknown-escalation ladder probe (plan `project/plans/_archive/2026/09/2026-09-07-unknown-escalation-ladder.md`, ships with the ladder) recommends U2 with budget left, in every mode; the caller records the climb in the decision ledger. Judgment-only suggestions, knob-off and budget-exhausted cases keep the suggest-then-confirm template above
+- **Run directly, local first** -- do not wait for a Proceed prompt; the caller still records the climb in the decision ledger when the unknown-escalation ladder probe recommends U2
 
 ## Flow
 
@@ -43,7 +42,7 @@ If input is vague (e.g. "look into cache"), ask one clarifying round before disp
 
 ### Step 2: Parallel Dispatch
 
-**Model routing**: Read `.claude/model-routing-config.md` if exists; otherwise defaults from [references/model-routing.md](references/model-routing.md). Survey agents map to `researcher` → default: `model: "sonnet"` (needs web search tools, so NOT plan mode). **Effort floor: `medium`** on **anthropic-family seats**, both seats, every mode — at `low` effort Claude is less likely to call a search/retrieval tool and more likely to answer from memory (Anthropic "Prompting Claude Fable 5.1"), which turns a survey into a recollection. Do NOT apply this floor to families whose vendor documents low effort as search-capable — e.g. OpenAI's current reasoning guide (developers.openai.com/api/docs/guides/reasoning) lists low effort as "Ideal for use cases requiring tool-use, planning, search, or multi-step decision making" for their latest model; a forced bump there buys nothing and only adds cost/latency.
+**Model routing**: Read `.claude/model-routing-config.md` if exists; otherwise defaults from [references/model-routing.md](references/model-routing.md). Survey agents map to `researcher` per [references/model-routing.md](references/model-routing.md) (local first; needs web search tools, so NOT plan mode). **Effort floor: `medium`** on **anthropic-family seats**, both seats, every mode — at `low` effort Claude is less likely to call a search/retrieval tool and more likely to answer from memory (Anthropic "Prompting Claude Fable 5.1"), which turns a survey into a recollection. Do NOT apply this floor to families whose vendor documents low effort as search-capable — e.g. OpenAI's current reasoning guide (developers.openai.com/api/docs/guides/reasoning) lists low effort as "Ideal for use cases requiring tool-use, planning, search, or multi-step decision making" for their latest model; a forced bump there buys nothing and only adds cost/latency.
 
 Spawn researcher + skeptic **simultaneously**. Skeptic does NOT wait for researcher -- independent search finds different angles.
 
@@ -51,14 +50,14 @@ Spawn researcher + skeptic **simultaneously**. Skeptic does NOT wait for researc
 Agent tool:
   name: "survey-researcher"
   subagent_type: "general-purpose"
-  model: "sonnet"              # from model-routing config (researcher role)
+  model: "<engine from model-routing>"  # researcher role, local first
   run_in_background: true
   prompt: -> references/prompts.md #Researcher   (issue-search mode: #Issue-search Researcher)
 
 Agent tool:
   name: "survey-skeptic"
   subagent_type: "general-purpose"
-  model: "sonnet"              # from model-routing config (researcher role)
+  model: "<engine from model-routing>"  # researcher role, local first
   run_in_background: true
   prompt: -> references/prompts.md #Skeptic      (issue-search mode: add the #Issue-search Skeptic addendum)
 ```

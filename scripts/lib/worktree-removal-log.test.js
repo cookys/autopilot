@@ -343,6 +343,152 @@ test('rmlog3-1225: worktree inside the repo removed and rebuilt as an empty dir 
   } finally { fx.cleanup(); }
 });
 
+test('rectrunc1: half-written line + ENOSPC truncates both writers back byte-identically', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wrl-trunc-'));
+  const xdg = path.join(root, 'xdg');
+  fs.mkdirSync(xdg, { recursive: true });
+  const env = { PATH: process.env.PATH, HOME: path.join(root, 'home'), XDG_RUNTIME_DIR: xdg };
+  const logFile = path.join(xdg, 'autopilot', 'worktree-removals.jsonl');
+  const gone = path.join(root, 'gone-wt');
+  const legacy = { remover: 't', path: gone, branch: 'b', reason: 'seed', lock: 'free', live_pids: [], outcome: 'removed' };
+  const durable = { remover: 't', path: gone, branch: 'b', reason: 'seed', lock: 'held_by_us', pids: [], phase: 'decision', outcome: 'pending', decision: 'remove' };
+  try {
+    assert.equal(logWorktreeRemoval(legacy, env), true);
+    const before = fs.readFileSync(logFile);
+    const origWrite = fs.writeSync;
+    let calls = 0;
+    fs.writeSync = function (fd, buf, offset, length) {
+      calls += 1;
+      if (calls === 1) return origWrite.call(this, fd, buf, offset, Math.floor(length / 2));
+      const err = new Error('ENOSPC: no space left on device');
+      err.code = 'ENOSPC';
+      throw err;
+    };
+    try {
+      assert.equal(logWorktreeRemoval({ ...legacy, reason: 'half' }, env), false);
+      assert.deepEqual(fs.readFileSync(logFile), before, 'legacy half-write must be truncated back');
+    } finally { fs.writeSync = origWrite; }
+    calls = 0;
+    fs.writeSync = function (fd, buf, offset, length) {
+      calls += 1;
+      if (calls === 1) return origWrite.call(this, fd, buf, offset, Math.floor(length / 2));
+      const err = new Error('ENOSPC: no space left on device');
+      err.code = 'ENOSPC';
+      throw err;
+    };
+    try {
+      assert.equal(logWorktreeRemovalDurable({ ...durable, reason: 'half' }, env), false);
+      assert.deepEqual(fs.readFileSync(logFile), before, 'durable half-write must be truncated back');
+    } finally { fs.writeSync = origWrite; }
+    // writeSync returning 0 is also a failure, truncated the same way.
+    fs.writeSync = function () { return 0; };
+    try {
+      assert.equal(logWorktreeRemoval({ ...legacy, reason: 'zero' }, env), false);
+      assert.deepEqual(fs.readFileSync(logFile), before);
+    } finally { fs.writeSync = origWrite; }
+    assert.equal(logWorktreeRemoval({ ...legacy, reason: 'after' }, env), true);
+    for (const line of fs.readFileSync(logFile, 'utf8').trim().split('\n')) JSON.parse(line);
+    assert.equal(fs.existsSync(`${logFile}.lock`), false);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('rectrunc1: short writes of 7 bytes still complete the whole line', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wrl-short-'));
+  const xdg = path.join(root, 'xdg');
+  fs.mkdirSync(xdg, { recursive: true });
+  const env = { PATH: process.env.PATH, HOME: path.join(root, 'home'), XDG_RUNTIME_DIR: xdg };
+  const logFile = path.join(xdg, 'autopilot', 'worktree-removals.jsonl');
+  const gone = path.join(root, 'gone-wt');
+  try {
+    const origWrite = fs.writeSync;
+    fs.writeSync = function (fd, buf, offset, length) {
+      return origWrite.call(this, fd, buf, offset, Math.min(7, length));
+    };
+    try {
+      assert.equal(logWorktreeRemoval({ remover: 't', path: gone, branch: 'b', reason: 'short', lock: 'free', live_pids: [], outcome: 'removed' }, env), true);
+      assert.equal(logWorktreeRemovalDurable({ remover: 't', path: gone, branch: 'b', reason: 'short', lock: 'held_by_us', pids: [], phase: 'decision', outcome: 'pending', decision: 'remove' }, env), true);
+    } finally { fs.writeSync = origWrite; }
+    const rows = fs.readFileSync(logFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    assert.equal(rows.length, 2);
+    assert.equal(rows[0].reason, 'short');
+    assert.equal(rows[1].phase, 'decision');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('rectrunc1: fsync failure makes durable return false and truncates the file', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wrl-fsync-'));
+  const xdg = path.join(root, 'xdg');
+  fs.mkdirSync(xdg, { recursive: true });
+  const env = { PATH: process.env.PATH, HOME: path.join(root, 'home'), XDG_RUNTIME_DIR: xdg };
+  const logFile = path.join(xdg, 'autopilot', 'worktree-removals.jsonl');
+  const gone = path.join(root, 'gone-wt');
+  try {
+    assert.equal(logWorktreeRemoval({ remover: 't', path: gone, branch: 'b', reason: 'seed', lock: 'free', live_pids: [], outcome: 'removed' }, env), true);
+    const before = fs.readFileSync(logFile);
+    const origFsync = fs.fsyncSync;
+    fs.fsyncSync = function () { const e = new Error('EIO'); e.code = 'EIO'; throw e; };
+    try {
+      assert.equal(logWorktreeRemovalDurable({ remover: 't', path: gone, branch: 'b', reason: 'x', lock: 'held_by_us', pids: [], phase: 'decision', outcome: 'pending', decision: 'remove' }, env), false);
+    } finally { fs.fsyncSync = origFsync; }
+    assert.deepEqual(fs.readFileSync(logFile), before);
+    assert.equal(fs.existsSync(`${logFile}.lock`), false);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('rectrunc1: a fresh foreign lock refuses the write; a stale lock is reclaimed', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wrl-lock-'));
+  const xdg = path.join(root, 'xdg');
+  fs.mkdirSync(xdg, { recursive: true });
+  const env = { PATH: process.env.PATH, HOME: path.join(root, 'home'), XDG_RUNTIME_DIR: xdg };
+  const logFile = path.join(xdg, 'autopilot', 'worktree-removals.jsonl');
+  const gone = path.join(root, 'gone-wt');
+  const legacy = { remover: 't', path: gone, branch: 'b', reason: 'r', lock: 'free', live_pids: [], outcome: 'removed' };
+  try {
+    assert.equal(logWorktreeRemoval(legacy, env), true);
+    const before = fs.readFileSync(logFile);
+    fs.writeFileSync(`${logFile}.lock`, 'other\n', { mode: 0o600 });
+    assert.equal(logWorktreeRemoval({ ...legacy, reason: 'blocked' }, env), false);
+    assert.deepEqual(fs.readFileSync(logFile), before, 'held lock: file unchanged');
+    assert.equal(logWorktreeRemovalDurable({ ...legacy, reason: 'blocked', phase: 'decision', outcome: 'pending', decision: 'remove', pids: [] }, env), false);
+    assert.deepEqual(fs.readFileSync(logFile), before);
+    const stale = new Date(Date.now() - 11000);
+    fs.utimesSync(`${logFile}.lock`, stale, stale);
+    assert.equal(logWorktreeRemoval({ ...legacy, reason: 'stale' }, env), true);
+    assert.equal(fs.existsSync(`${logFile}.lock`), false, 'our lock is released after the write');
+    assert.equal(JSON.parse(fs.readFileSync(logFile, 'utf8').trim().split('\n').pop()).reason, 'stale');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('rectrunc1: two child processes writing 200 lines each leave 400 parseable lines and no lock', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wrl-parallel-'));
+  const xdg = path.join(root, 'xdg');
+  fs.mkdirSync(xdg, { recursive: true });
+  const logFile = path.join(xdg, 'autopilot', 'worktree-removals.jsonl');
+  const writer = path.join(root, 'writer.js');
+  fs.writeFileSync(writer, `'use strict';
+const { logWorktreeRemoval } = require(${JSON.stringify(path.join(__dirname, 'worktree-removal-log.js'))});
+const env = { PATH: process.env.PATH, HOME: process.env.HOME, XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR };
+const gone = ${JSON.stringify(path.join(root, 'gone-wt'))};
+for (let i = 0; i < 200; i += 1) {
+  if (!logWorktreeRemoval({ remover: 'w', path: gone, branch: 'b', reason: process.argv[2], lock: 'free', live_pids: [], outcome: 'removed' }, env)) process.exit(1);
+}
+`);
+  const env = { PATH: process.env.PATH, HOME: path.join(root, 'home'), XDG_RUNTIME_DIR: xdg };
+  const { spawn } = require('node:child_process');
+  const run = (tag) => new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [writer, tag], { env, stdio: 'pipe' });
+    child.on('error', reject);
+    child.on('exit', (code) => (code === 0 ? resolve() : reject(new Error(`writer ${tag} exit ${code}`))));
+  });
+  try {
+    await Promise.all([run('a'), run('b')]);
+    const lines = fs.readFileSync(logFile, 'utf8').trim().split('\n');
+    assert.equal(lines.length, 400);
+    for (const line of lines) JSON.parse(line);
+    assert.equal(fs.existsSync(`${logFile}.lock`), false);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
 test('rmlog1-1225: rows written before the change (without the two fields) stay readable alongside new rows', () => {
   const fx = makeHeadProvFixture();
   try {

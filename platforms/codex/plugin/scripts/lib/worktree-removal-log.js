@@ -115,22 +115,112 @@ function buildProofRow(entry, lock, outcome, decision, phase, prov) {
   };
 }
 
-function appendLine(logPath, line) {
-  const lineBytes = Buffer.byteLength(line, 'utf8');
-  let curSize = 0;
+const LOCK_STALE_MS = 10000;
+const LOCK_TIMEOUT_MS = 1000;
+const LOCK_RETRY_MS = 10;
+
+function sleepMs(ms) {
   try {
-    curSize = fs.statSync(logPath).size;
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
   } catch {
-    curSize = 0;
+    const end = Date.now() + ms;
+    while (Date.now() < end) { /* Atomics.wait unavailable: busy-wait the retry interval */ }
   }
-  if (curSize > 0 && curSize + lineBytes > MAX_LOG_BYTES) {
+}
+
+function acquireLogLock(lockPath) {
+  const deadline = Date.now() + LOCK_TIMEOUT_MS;
+  let stoleStale = false;
+  for (;;) {
     try {
-      fs.renameSync(logPath, `${logPath}.1`);
-    } catch {
-      // Best-effort rotation; never fail the legacy caller.
+      return fs.openSync(lockPath, 'wx', 0o600);
+    } catch (e) {
+      if (!e || e.code !== 'EEXIST') throw e;
+      if (!stoleStale) {
+        let stale = false;
+        try {
+          stale = Date.now() - fs.statSync(lockPath).mtimeMs > LOCK_STALE_MS;
+        } catch (statErr) {
+          if (statErr && statErr.code === 'ENOENT') continue;
+          throw statErr;
+        }
+        if (stale) {
+          stoleStale = true;
+          fs.unlinkSync(lockPath);
+          continue;
+        }
+      }
+      if (Date.now() >= deadline) {
+        const err = new Error(`worktree-removal log lock held: ${lockPath}`);
+        err.code = 'ELOCKED';
+        throw err;
+      }
+      sleepMs(LOCK_RETRY_MS);
     }
   }
-  fs.appendFileSync(logPath, line, { encoding: 'utf8', mode: 0o600 });
+}
+
+// Append one whole line, or leave the log byte-identical to before the call.
+// Holds a same-directory `<logPath>.lock` so a truncate-back cannot cut a line
+// another process just wrote. Rotation happens under the lock; a failed
+// rotation is ignored unless rotateStrict (the durable caller refuses instead).
+// On any failure after the fd is open (including a 0-byte write), the file is
+// truncated back to its pre-write length before the error is rethrown; a
+// failed truncate throws instead.
+function appendWhole(logPath, line, { fsync = false, rotateStrict = false } = {}) {
+  const lockPath = `${logPath}.lock`;
+  const lockFd = acquireLogLock(lockPath);
+  let fd = null;
+  try {
+    const lineBytes = Buffer.byteLength(line, 'utf8');
+    let curSize = 0;
+    try {
+      curSize = fs.statSync(logPath).size;
+    } catch {
+      curSize = 0;
+    }
+    if (curSize > 0 && curSize + lineBytes > MAX_LOG_BYTES) {
+      try {
+        fs.renameSync(logPath, `${logPath}.1`);
+      } catch (e) {
+        if (rotateStrict) throw e;
+        // Best-effort rotation; never fail the legacy caller.
+      }
+    }
+    fd = fs.openSync(logPath, 'a', 0o600);
+    const beforeLength = fs.fstatSync(fd).size;
+    const buf = Buffer.from(line, 'utf8');
+    let offset = 0;
+    try {
+      while (offset < buf.length) {
+        const written = fs.writeSync(fd, buf, offset, buf.length - offset);
+        if (!Number.isFinite(written) || written <= 0) {
+          const err = new Error(`worktree-removal log write wrote ${written} bytes`);
+          err.code = 'ESHORTWRITE';
+          throw err;
+        }
+        offset += written;
+      }
+      if (fsync) fs.fsyncSync(fd);
+    } catch (e) {
+      try {
+        fs.ftruncateSync(fd, beforeLength);
+      } catch (truncErr) {
+        throw truncErr;
+      }
+      throw e;
+    }
+  } finally {
+    if (fd !== null) {
+      try { fs.closeSync(fd); } catch { /* the write outcome already decided */ }
+    }
+    try { fs.closeSync(lockFd); } catch { /* lock file already removed */ }
+    try { fs.unlinkSync(lockPath); } catch { /* a stale lock is reclaimed after LOCK_STALE_MS */ }
+  }
+}
+
+function appendLine(logPath, line) {
+  appendWhole(logPath, line, { fsync: false });
 }
 
 function logWorktreeRemoval(entry = {}, env = process.env) {
@@ -194,26 +284,7 @@ function logWorktreeRemovalDurable(entry = {}, env = process.env) {
     const prov = readHeadProvenance(typeof entry.path === 'string' ? entry.path : '', env);
     const line = `${JSON.stringify(buildProofRow(entry, lock, outcome, decision, entry.phase, prov))}\n`;
     // Mandatory rotation: a durable line that cannot rotate out of the cap is refused, not oversized.
-    let curSize = 0;
-    try {
-      curSize = fs.statSync(logPath).size;
-    } catch {
-      curSize = 0;
-    }
-    if (curSize > 0 && curSize + Buffer.byteLength(line, 'utf8') > MAX_LOG_BYTES) {
-      try {
-        fs.renameSync(logPath, `${logPath}.1`);
-      } catch {
-        return false;
-      }
-    }
-    const fd = fs.openSync(logPath, 'a', 0o600);
-    try {
-      fs.writeSync(fd, line, 0, Buffer.byteLength(line, 'utf8'));
-      fs.fsyncSync(fd);
-    } finally {
-      fs.closeSync(fd);
-    }
+    appendWhole(logPath, line, { fsync: true, rotateStrict: true });
     return true;
   } catch {
     return false;
@@ -892,5 +963,6 @@ module.exports = {
   probeWorktreeLock,
   logWorktreeRemoval,
   logWorktreeRemovalDurable,
+  appendWhole,
   readHeadProvenance,
 };

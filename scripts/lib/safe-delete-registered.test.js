@@ -228,7 +228,7 @@ function writeList(dir, entries, { mutate } = {}) {
 // at it so the tool never answers from a real hub.
 let FLEET_BIN = null;
 
-function runCli(args) {
+function runCli(args, extraEnv = {}) {
   return spawnSync(process.execPath, [SAFE_DELETE, ...args], {
     encoding: 'utf8',
     // AUTOPILOT_FLEET_BIN for safe-delete's own ask, FLEET_BIN for the
@@ -237,6 +237,7 @@ function runCli(args) {
       ...ENV,
       PATH: `${FAKE_GIT_BIN}:${ENV.PATH}`,
       ...(FLEET_BIN ? { AUTOPILOT_FLEET_BIN: FLEET_BIN, FLEET_BIN } : {}),
+      ...extraEnv,
     },
     timeout: 120000,
     maxBuffer: 8 << 20,
@@ -356,6 +357,47 @@ test('registered list delete: unwritable removal record keeps the tree with remo
   assert.equal(rows[0].removed, false, JSON.stringify(rows[0]));
   assert.ok(rows[0].reasons.includes('removal_record_failed'), JSON.stringify(rows[0]));
   assert.equal(fs.existsSync(g.wt.path), true);
+});
+
+test('registered list delete: removal record written half then ENOSPC keeps the tree with removal_record_failed', (t) => {
+  const g = greenFixture('intent-halfwrite');
+  t.after(() => { fs.rmSync(g.fx.base, { recursive: true, force: true }); });
+  // Preload for the CLI child only: the FIRST write to the removal log lands
+  // half a line, the next write throws ENOSPC. appendWhole must truncate the
+  // half line back, logWorktreeRemoval must return false, and the registered
+  // delete must keep the tree (no intent row, no delete).
+  const preload = path.join(g.fx.base, 'half-write-preload.js');
+  fs.writeFileSync(preload, `'use strict';
+const fs = require('fs');
+const origOpen = fs.openSync;
+const origWrite = fs.writeSync;
+const logFds = new Set();
+let stage = 0;
+fs.openSync = function (p, ...rest) {
+  const fd = origOpen.apply(this, [p, ...rest]);
+  if (String(p).endsWith('worktree-removals.jsonl')) logFds.add(fd);
+  return fd;
+};
+fs.writeSync = function (fd, buf, offset, length) {
+  if (!logFds.has(fd) || stage >= 2) return origWrite.apply(this, arguments);
+  if (stage === 0) { stage = 1; return origWrite.call(this, fd, buf, offset, Math.floor(length / 2)); }
+  stage = 2;
+  const err = new Error('ENOSPC: no space left on device');
+  err.code = 'ENOSPC';
+  throw err;
+};
+`);
+  const logFile = path.join(HOME, '.autopilot', 'autopilot', 'worktree-removals.jsonl');
+  const before = fs.existsSync(logFile) ? fs.readFileSync(logFile) : null;
+  const r = runCli(registeredArgs({ list: g.list, repo: g.fx.repo, procRoot: emptyProc(g.fx.base) }),
+    { NODE_OPTIONS: `--require ${preload}` });
+  assert.equal(r.status, 0, r.stderr);
+  const { rows } = parseRows(r);
+  assert.equal(rows[0].removed, false, JSON.stringify(rows[0]));
+  assert.ok(rows[0].reasons.includes('removal_record_failed'), JSON.stringify(rows[0]));
+  assert.equal(fs.existsSync(g.wt.path), true);
+  if (before === null) assert.equal(fs.existsSync(logFile), false, 'no half line left behind');
+  else assert.deepEqual(fs.readFileSync(logFile), before, 'log truncated back byte-identically');
 });
 
 test('registered list delete without --yes only judges', (t) => {

@@ -2776,13 +2776,35 @@ test('a sparse path put back on disk by hand still refuses with hidden_index_fla
   const fx = makeSparseFixture();
   fs.mkdirSync(path.join(fx.wt, 'big'), { recursive: true });
   fs.writeFileSync(path.join(fx.wt, 'big', 'a.txt'), 'hand-edited\n');
-  // git clears the skip-worktree bit once the file is back on disk, so the changed
-  // content is caught by the dirty check (hidden_index_flags when the bit survives).
+  // The put-back path carries a hidden bit, which is the state this gate exists for.
+  // git >= 2.53 drops skip-worktree from any path that is present in a sparse tree (the
+  // bit only survives on paths still absent), so assume-unchanged is the flag that
+  // reaches the gate here — the same class hiddenFlaggedPaths names, and the one the
+  // module documents as never exempt: a flagged path still on disk is not sparse-absent.
+  git(fx.wt, ['update-index', '--assume-unchanged', 'big/a.txt']);
   const r = m.collapse(fx.wt, {});
   assert.strictEqual(r.ok, false, `refused: ${JSON.stringify(r)}`);
-  assert.ok(['dirty', 'hidden_index_flags'].includes(r.reason), `refusal reason: ${r.reason}`);
+  assert.strictEqual(r.reason, 'hidden_index_flags', `refusal reason: ${r.reason}`);
+  assert.deepStrictEqual(r.paths, ['big/a.txt'], 'the put-back path is the one named');
   assert.strictEqual(fs.readFileSync(path.join(fx.wt, 'big', 'a.txt'), 'utf8'), 'hand-edited\n',
     'the hand-written file stays');
+  assert.strictEqual(m.inspect(fx.wt).state, 'none', 'no marker written');
+  cleanupFx(fx);
+});
+
+test('a sparse path put back on disk byte-identical to the repo also refuses with hidden_index_flags', () => {
+  const m = loadModule(MODULE);
+  const fx = makeSparseFixture();
+  fs.mkdirSync(path.join(fx.wt, 'big'), { recursive: true });
+  fs.writeFileSync(path.join(fx.wt, 'big', 'a.txt'), 'big-a\n'); // exactly what the repo holds
+  git(fx.wt, ['update-index', '--assume-unchanged', 'big/a.txt']); // hidden from git status
+  const gd = gitDirOf(fx.wt);
+  const r = m.collapse(fx.wt, {});
+  assert.strictEqual(r.ok, false, `refused: ${JSON.stringify(r)}`);
+  assert.strictEqual(r.reason, 'hidden_index_flags', `refusal reason: ${r.reason}`);
+  assert.ok(fs.existsSync(path.join(fx.wt, 'big', 'a.txt')), 'the put-back file stays');
+  const left = fs.readdirSync(gd).filter((f) => f.startsWith('ap-collapse'));
+  assert.deepStrictEqual(left, [], `no marker file and no .sparse file: ${left}`);
   assert.strictEqual(m.inspect(fx.wt).state, 'none', 'no marker written');
   cleanupFx(fx);
 });

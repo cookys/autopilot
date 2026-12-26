@@ -648,7 +648,7 @@ function collapseInner(wt, opts, t0) {
   const sc = git(wt, ['config', '--get', 'core.sparseCheckout']);
   if (sc && sc.status === 0 && sc.stdout.toString().trim().toLowerCase() === 'true') {
     const idx = git(wt, ['config', '--get', 'index.sparse']);
-    if (idx && idx.status !== 0 && idx.status !== 1) {
+    if (!idx || (idx.status !== 0 && idx.status !== 1)) {
       return { ok: false, reason: 'git_failed', deleted: 0, ms: Date.now() - t0 };
     }
     if (idx && idx.status === 0 && idx.stdout.toString().trim().toLowerCase() === 'true') {
@@ -669,7 +669,10 @@ function collapseInner(wt, opts, t0) {
     if (sw === null) return { ok: false, reason: 'git_failed', deleted: 0, ms: Date.now() - t0 };
     sparseAbsent = new Set();
     for (const p of sw) {
-      try { fs.lstatSync(path.join(wtReal, p)); } catch (e) { sparseAbsent.add(p); }
+      try { fs.lstatSync(path.join(res.wtReal, p)); } catch (e) {
+        if (e.code !== 'ENOENT' && e.code !== 'ENOTDIR') return { ok: false, reason: 'git_failed', deleted: 0, ms: Date.now() - t0 };
+        sparseAbsent.add(p);
+      }
     }
   }
   // Hidden index flags hide real content from git status (the dirty check below cannot

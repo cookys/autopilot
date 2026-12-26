@@ -1,6 +1,6 @@
+#!/usr/bin/env bash
 # fast-gate: full-only (drives the real foreman rail with a stub kimi; well over the fast cap)
 # isolation-exempt: 會起派工沙箱（foreman 的 worker 沙箱需真 bwrap，隔離裡開不了第二層），同 dispatch-foreman
-#!/usr/bin/env bash
 # sparse-worktree-lib.test.sh — lib/sparse-worktree.sh (Fleet-Task 01MAEJYZDRT45WT106MRXJZZ9K):
 # dispatch-foreman.sh and lane-pipe/rewt.sh open worktrees thin under the repo's
 # sparse_exclude_dirs, the same policy as dispatch-hetero.sh.

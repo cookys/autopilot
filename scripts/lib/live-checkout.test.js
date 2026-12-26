@@ -11,6 +11,47 @@ const git = (args, cwd, env = {}) => {
   if (r.status !== 0) throw new Error(`git ${args.join(' ')} rc=${r.status} ${r.stderr}`);
   return r.stdout.trim();
 };
+test('live-checkout CLI check exit codes', () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'live-checkout-cli-'));
+  try {
+    const mk = (dir) => { fs.mkdirSync(dir, { recursive: true }); git(['init', '-q', '-b', 'main'], dir); git(['config', 'user.email', 't@t'], dir); git(['config', 'user.name', 't'], dir); fs.writeFileSync(path.join(dir, 'f.txt'), 'x\n'); git(['add', '.'], dir); git(['commit', '-q', '-m', 'init'], dir); };
+    const live = path.join(base, 'live'); const other = path.join(base, 'other');
+    mk(live); mk(other);
+    const env = { ...process.env, AUTOPILOT_LIVE_CHECKOUT: live };
+    const run = (args) => spawnSync(process.execPath, [path.join(__dirname, 'live-checkout.js'), ...args], { encoding: 'utf8', env });
+    const liveRes = run(['check', live]);
+    assert.equal(liveRes.status, 3, liveRes.stdout + liveRes.stderr);
+    assert.match(liveRes.stderr, /線上目錄/);
+    const otherRes = run(['check', other]);
+    assert.equal(otherRes.status, 0, otherRes.stdout + otherRes.stderr);
+    assert.equal(otherRes.stdout, ''); assert.equal(otherRes.stderr, '');
+    for (const args of [[], ['check'], ['check', live, 'extra'], ['bogus', live]]) assert.equal(run(args).status, 2, `args=${args.join(' ')}`);
+  } finally { fs.rmSync(base, { recursive: true, force: true }); }
+});
+
+test('dev-update.sh refuses the live checkout before pull', () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-update-live-'));
+  try {
+    const staged = path.join(base, 'repo');
+    fs.mkdirSync(path.join(staged, 'scripts', 'lib'), { recursive: true });
+    fs.copyFileSync(path.join(__dirname, '..', 'dev-update.sh'), path.join(staged, 'scripts', 'dev-update.sh'));
+    for (const f of ['live-checkout.js', 'bash-launch-rules.js', 'bash-wait-rules.js']) fs.copyFileSync(path.join(__dirname, f), path.join(staged, 'scripts', 'lib', f));
+    git(['init', '-q', '-b', 'main'], staged); git(['config', 'user.email', 't@t'], staged); git(['config', 'user.name', 't'], staged);
+    fs.writeFileSync(path.join(staged, 'f.txt'), 'x\n'); git(['add', '.'], staged); git(['commit', '-q', '-m', 'init'], staged);
+    const before = git(['rev-parse', 'HEAD'], staged);
+    const res = spawnSync('bash', ['scripts/dev-update.sh'], { cwd: staged, encoding: 'utf8', env: { ...process.env, AUTOPILOT_LIVE_CHECKOUT: staged } });
+    assert.equal(res.status, 3, res.stdout + res.stderr);
+    assert.equal(git(['rev-parse', 'HEAD'], staged), before);
+  } finally { fs.rmSync(base, { recursive: true, force: true }); }
+});
+
+test('ticket-run guards each merge --ff-only with live_ff_blocked', () => {
+  const lines = fs.readFileSync(path.join(__dirname, '..', 'ticket-run.sh'), 'utf8').split('\n');
+  const exec = lines.map((l, i) => (/\$\(timeout[^)]*git -C \S+ merge --ff-only/.test(l) ? i : -1)).filter((i) => i >= 0);
+  assert.equal(exec.length, 3, `expected 3 ff-only executions, got ${exec.length}`);
+  for (const i of exec) assert.match(lines.slice(Math.max(0, i - 6), i).join('\n'), /live_ff_blocked/, `line ${i + 1} lacks a live_ff_blocked call in the preceding 6 lines`);
+});
+
 test('live-checkout blocks writes to the live checkout only', () => {
   let base;
   try {

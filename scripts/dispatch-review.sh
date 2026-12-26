@@ -2416,6 +2416,15 @@ no_frame_engine_switch() {
     echo "dispatch-review: no verdict frame from ${RUNNER}/${MODEL} (${reason}); review-loop config unavailable — emitting no_verdict as-is" >&2
     return 1
   }
+  # A first attempt auto-selected by an earlier family_guard_select walk (the
+  # endpoint pre-probe retreat) leaves _FG_* holding that just-failed engine.
+  # Clear the selection state before picking a switch target, or the
+  # `[ -z "${_FG_ENGINE:-}" ]` cloud-rung gate below is skipped and the failed
+  # engine is dispatched again.
+  _FG_ENGINE=""
+  _FG_RUNNER=""
+  _FG_EFFORT=""
+  _FG_ENDPOINT=""
   family_guard_bind "${_RLS_RESOLVED}"
   local _sfam _mfam
   _mfam="$(_review_family_of "$MODEL")"
@@ -2453,6 +2462,13 @@ no_frame_engine_switch() {
       echo "dispatch-review: no verdict frame from ${RUNNER}/${MODEL} (${reason}); no cross-family reviewer left — emitting no_verdict as-is" >&2
       return 1
     fi
+  fi
+  # Never re-dispatch the engine that just failed: a rung selected above can
+  # still resolve back to the failed (runner, model) tuple (e.g. a custom rung
+  # naming it). Report no_verdict honestly instead of running it a second time.
+  if [ "${_FG_RUNNER:-}" = "$RUNNER" ] && [ "${_FG_ENGINE:-}" = "$MODEL" ]; then
+    echo "dispatch-review: no verdict frame from ${RUNNER}/${MODEL} (${reason}); selected switch target ${_FG_ENGINE}@${_FG_RUNNER} is the failed engine itself; not re-dispatching — emitting no_verdict as-is" >&2
+    return 1
   fi
   passive_capture "no_verdict"
   local served="${_FG_ENGINE}/${_FG_EFFORT}@${_FG_RUNNER}${_FG_ENDPOINT:+#${_FG_ENDPOINT}}"

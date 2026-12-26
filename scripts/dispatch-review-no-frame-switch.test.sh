@@ -20,6 +20,16 @@ set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SCRIPT="${AUTOPILOT_REVIEW_UNDER_TEST:-$ROOT/scripts/dispatch-review.sh}"
 
+# A TMPDIR whose parent is owned by neither the current user nor root is not a
+# trustworthy scratch base for this test (mktemp under it can pick up another
+# user's stale files); fall back to /tmp for this test file only.
+if [ -n "${TMPDIR:-}" ]; then
+  _tmp_parent="${TMPDIR%/}"; _tmp_parent="${_tmp_parent%/*}"; [ -n "$_tmp_parent" ] || _tmp_parent="/"
+  _tmp_owner="$(stat -c %u -- "$_tmp_parent" 2>/dev/null || echo '?')"
+  if [ "$_tmp_owner" != "$(id -u)" ] && [ "$_tmp_owner" != "0" ]; then TMPDIR="/tmp"; fi
+  unset _tmp_parent _tmp_owner
+fi
+
 TEST_TMP="$(mktemp -d "${TMPDIR:-/tmp}/dr-noframe-XXXXXX")" || {
   echo "no writable TMPDIR (${TMPDIR:-/tmp}) — set TMPDIR to a writable directory" >&2
   exit 2
@@ -213,6 +223,48 @@ assert_contains "$(jget error)" "rc=124" "(e) error names the timeout"
 assert_eq "1" "$(spawn_count "$OC_LOG")" "(e) first engine ran once"
 assert_eq "0" "$(spawn_count "$GROK_LOG")" "(e) a timeout is not a no-frame switch"
 assert_not_contains "$RUN_OUT" '"switched_from"' "(e) no switch fields on timeout"
+
+# --- (f) cloud rung resolves back to the failed engine itself ------------------
+# The local review seat is the failed (runner, model) tuple, and the custom
+# reviewer_cloud_fallback_rung also resolves to that same tuple (unknown-family
+# model, so neither the resolver's same-family rung ban nor the family re-select
+# in no_frame_engine_switch fires). The switch must not re-dispatch the failed
+# engine: exactly one grok spawn, honest no_verdict, no switch fields.
+CFG_SAME="$TEST_TMP/review-loop-config-same.md"
+{
+  printf '%s\n' "- on_engine_unavailable: ask"
+  printf '%s\n' "- override: reviewer | until 2099-01-01 | no-frame same-engine switch test"
+  printf '%s\n' "- consult_dispatch: off"
+  printf '%s\n' "- discuss_dispatch: off"
+  printf '%s\n' "- reviewer_engine: muse-1"
+  printf '%s\n' "- reviewer_runner: grok"
+  printf '%s\n' "- reviewer_effort: high"
+  printf '%s\n' "- reviewer_cloud_fallback_rung: muse-1/high@grok"
+} > "$CFG_SAME"
+
+run_review_same() { # $1 tag; first attempt: grok / muse-1 (unknown family in both family maps)
+  local tag="$1"
+  local out="$TEST_TMP/out-$tag" err="$TEST_TMP/err-$tag"
+  : > "$OC_LOG"; : > "$GROK_LOG"
+  AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/runs-$tag" \
+  AUTOPILOT_LIVE_DIR="$TEST_TMP/live-$tag" \
+  ENGINE_CAPABILITY_DIR="$TEST_TMP/cap-$tag" \
+  REVIEW_LOOP_CONFIG_OVERRIDE="$CFG_SAME" \
+  FAKE_OC_SPAWN_LOG="$OC_LOG" FAKE_GROK_SPAWN_LOG="$GROK_LOG" \
+  PATH="$FAKE_BIN:$PATH" \
+  "$SCRIPT" --runner grok --model muse-1 --diff-file "$DIFF" \
+    --context-window off >"$out" 2>"$err" < /dev/null
+  RUN_RC=$?
+  RUN_OUT="$(cat "$out")"
+  RUN_ERR="$(cat "$err")"
+}
+FAKE_GROK_MODE=say run_review_same f
+assert_eq "1" "$RUN_RC" "(f) same-engine switch target exits 1"
+assert_eq "no_verdict" "$(jget status)" "(f) status no_verdict"
+assert_eq "1" "$(spawn_count "$GROK_LOG")" "(f) failed engine ran exactly once (no re-dispatch of the same seat)"
+assert_eq "0" "$(spawn_count "$OC_LOG")" "(f) no other engine ran"
+assert_not_contains "$RUN_OUT" '"switched_from"' "(f) no switch fields when the target is the failed engine"
+assert_contains "$RUN_ERR" "is the failed engine itself" "(f) stderr says the selected target is the failed engine"
 
 echo
 echo "pass=$PASS fail=$FAIL"

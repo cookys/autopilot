@@ -11,6 +11,16 @@ export AUTOPILOT_QUALIFIED_FILE="$TEST_TMP/missing-qualified.json"
 export AUTOPILOT_PACE_FILE="$TEST_TMP/missing-pace.json"
 export AUTOPILOT_SESSION_MODE_DIR="$TEST_TMP/session-mode"
 export DISPATCH_DETACH=0 AUTOPILOT_SETTLE_MS=0 DISPATCH_QUIET=1
+# The grok home-deny sandbox needs a bwrap namespace probe (same probe as
+# scripts/lib/nonclaude-home-deny.sh:528). On a host that cannot create one the
+# dispatch fails closed before the worker starts, so every case below would
+# report the same precondition instead of testing the evidence pack: fall back
+# to the deny-off seam other grok stub suites use, and say the deny sandbox
+# itself was not exercised by this run.
+if ! command -v bwrap >/dev/null 2>&1 || ! bwrap --bind / / --dev-bind /dev /dev --proc /proc true >/dev/null 2>&1; then
+  echo "SKIP [dispatch-hetero-evidence-pack] bwrap namespace unavailable on this host; running with AUTOPILOT_NONCLAUDE_HOME_DENY=0 (home-deny sandbox not exercised)"
+  export AUTOPILOT_NONCLAUDE_HOME_DENY=0
+fi
 mkdir -p "$AUTOPILOT_SESSION_MODE_DIR" "$TEST_TMP/bin"
 
 GIT="git -c user.email=t@t -c user.name=t -c init.defaultBranch=develop -c commit.gpgsign=false"
@@ -28,16 +38,23 @@ case " $* " in
     exit 2 ;;
 esac
 if [ "${1:-}" = "--version" ]; then echo "grok-cli 0.2.111 (test stub)"; exit 0; fi
-if [ -n "${STUB_PROMPT_CAPTURE:-}" ]; then
+# run_worker spawns the worker through `env -i` with a fixed allowlist
+# (dispatch-hetero.sh WORKER_ENV_ALLOWLIST_*); STUB_* vars set on the dispatch
+# command are dropped before the stub runs. Derive both fixture seams from
+# AUTOPILOT_EVIDENCE_NOTES instead — it is on the base allowlist and the rail
+# sets it under AUTOPILOT_DISPATCH_RUNS_DIR for every inline dispatch:
+#   * prompt capture lands next to it as captured-prompt.txt
+#   * a `no-notes` marker next to it suppresses the notes write (case 2)
+if [ -n "${AUTOPILOT_EVIDENCE_NOTES:-}" ]; then
   while [ "$#" -gt 0 ]; do
-    if [ "$1" = "--prompt-file" ]; then cp "$2" "$STUB_PROMPT_CAPTURE"; break; fi
+    if [ "$1" = "--prompt-file" ]; then cp "$2" "$(dirname "$AUTOPILOT_EVIDENCE_NOTES")/captured-prompt.txt"; break; fi
     shift
   done
 fi
 printf 'evidence fixture\n' >> ev-fixture.txt
 git add ev-fixture.txt
 git commit -q -m "stub: edit ev-fixture.txt"
-if [ "${STUB_WRITE_NOTES:-1}" = "1" ]; then
+if [ -n "${AUTOPILOT_EVIDENCE_NOTES:-}" ] && [ ! -e "$(dirname "$AUTOPILOT_EVIDENCE_NOTES")/no-notes" ]; then
   NOTES_PATH="$(git rev-parse --git-path evidence-notes.md)"
   mkdir -p "$(dirname "$NOTES_PATH")"
   cat > "$NOTES_PATH" <<'NOTES'
@@ -58,9 +75,8 @@ printf 'Fleet-Task: 01ARZ3NDEKTSV4RRFFQ69G5FAV\nSize: S\nRole: implementer\nedit
 RUNS="$TEST_TMP/runs"
 mkdir -p "$RUNS"
 
-CAPTURED_PROMPT="$TEST_TMP/captured-prompt.txt"
+CAPTURED_PROMPT="$RUNS/captured-prompt.txt"
 OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" \
-  STUB_PROMPT_CAPTURE="$CAPTURED_PROMPT" STUB_WRITE_NOTES=1 \
   "$SCRIPT" --runner grok --pin-reason "test fixture" --grok-bin "$STUB_GROK" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off \
   --branch "feat/ev-pack-stub" --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/err")"
 EXIT=$?
@@ -95,8 +111,9 @@ CAPTURED_CONTENT="$(cat "$CAPTURED_PROMPT")"
 assert_contains "$CAPTURED_CONTENT" "evidence-notes.md" "prompt received by fake runner contains notes path"
 
 # Case 2: fake runner writes no notes -> mergeable=false with tests_not_green and risk_missing
+# (marker next to AUTOPILOT_EVIDENCE_NOTES: the env -i allowlist drops STUB_* vars, see stub)
+touch "$RUNS/no-notes"
 OUT2="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" \
-  STUB_WRITE_NOTES=0 \
   "$SCRIPT" --runner grok --pin-reason "test fixture" --grok-bin "$STUB_GROK" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off \
   --branch "feat/ev-pack-no-notes" --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/err2")"
 EXIT2=$?

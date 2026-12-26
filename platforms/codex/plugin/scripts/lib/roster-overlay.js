@@ -13,7 +13,8 @@
 // A group that does not qualify is IGNORED, never fatal (PM ruling): the whole group falls back to
 // the roster and one stderr line names the file, the field names and the fix. No half group is ever
 // mixed. Qualifying means: exactly one well-formed declaration (a group declared twice voids both),
-// and either no fields at all or the group's whole required field set. At most 8 such lines per run.
+// and a non-empty block carrying the group's whole required field set. Unqualified fields are
+// ignored with a reason line, and the rest of the file still applies. At most 8 such lines per run.
 //
 // stdout: [{"group","until","reason","expired"}] (only the overrides that were actually applied; expired = until is
 // before today's UTC date, a warning on stderr, never a refusal). Exit 0 ok, 3 only when the roster template or the
@@ -23,6 +24,9 @@
 'use strict';
 
 const fs = require('fs');
+const path = require('path');
+const { isChineseFamily } = require('./engine-spelling');
+const { familyOfEngine } = require('./stage-write');
 
 // Group membership of every seat field. Fields not matched here are non-seat knobs.
 const GROUPS = [
@@ -100,6 +104,90 @@ function parseDecl(decl) {
 // Today as a UTC date. An override is expired only after its until day: the day itself still counts.
 // ROSTER_OVERLAY_TODAY (YYYY-MM-DD) is a test-only clock seam; unset in production.
 function utcToday() { return process.env.ROSTER_OVERLAY_TODAY || new Date().toISOString().slice(0, 10); }
+
+// cn_models: deny (project knob, not a seat field): review/consult seats never land on a
+// Chinese-family engine. Unknown families count as unusable. The implementer is exempt:
+// this knob governs review and consultation only.
+const CN_SEAT_GROUPS = ['reviewer', 'verification_author', 'consult', 'discuss', 'plan_reviewer', 'plan_deep_reviewer'];
+function isCnEngine(engine) {
+  if (!engine) return false;
+  const fam = familyOfEngine(engine);
+  return fam === 'unknown' || isChineseFamily(fam);
+}
+function fallbackByModel() {
+  const map = new Map();
+  try {
+    const pace = JSON.parse(fs.readFileSync(path.join(__dirname, 'routing-table.json'), 'utf8')).pace || {};
+    for (const r of (pace.fallback && pace.fallback.reviewer) || []) {
+      const model = String((r && (r.model || r.engine)) || '').trim();
+      if (model && r.runner && r.effort) map.set(model.toLowerCase(), { engine: model, runner: String(r.runner), effort: String(r.effort) });
+    }
+  } catch { /* no routing table: no replacement candidate is usable */ }
+  return map;
+}
+const splitList = (v) => String(v || '').split(',').map((s) => s.trim()).filter(Boolean);
+// Returns { text, notes } for the deny transform, or null when not deny.
+function applyCnDeny(outText, cnEntry, notes) {
+  const entries = parse(outText).entries;
+  const byKey = new Map();
+  for (const e of entries) if (!byKey.has(e.key)) byKey.set(e.key, e);
+  const setVal = (key, val) => { if (byKey.has(key)) byKey.get(key).value = val; };
+  // The effective config must spell the decision the shell reads back: normalize (or add) the key.
+  if (byKey.has('cn_models')) setVal('cn_models', 'deny'); else entries.push({ key: 'cn_models', value: 'deny' });
+  const getVal = (key) => (byKey.has(key) ? byKey.get(key).value : '');
+  const log = (what, oldV, newV) => notes.push(`resolve-review-loop: cn_models=deny replaced ${what}: ${oldV} -> ${newV || 'none'}`);
+  const byModel = fallbackByModel();
+  const pref = splitList(getVal('reviewer_fallback_preference'));
+  const pickReplacement = () => {
+    for (const cand of pref) if (!isCnEngine(cand) && byModel.has(cand.toLowerCase())) return byModel.get(cand.toLowerCase());
+    return null;
+  };
+  let reviewerReplacedTo = '';
+  for (const g of CN_SEAT_GROUPS) {
+    const oldEngine = getVal(`${g}_engine`);
+    if (!isCnEngine(oldEngine)) continue;
+    const repl = pickReplacement();
+    if (repl) { setVal(`${g}_engine`, repl.engine); setVal(`${g}_runner`, repl.runner); setVal(`${g}_effort`, repl.effort); setVal(`${g}_endpoint`, ''); if (g === 'reviewer') reviewerReplacedTo = repl.engine; }
+    else { setVal(`${g}_engine`, ''); setVal(`${g}_runner`, ''); setVal(`${g}_effort`, ''); setVal(`${g}_endpoint`, ''); if (g === 'verification_author') setVal('verification_author_present', 'false'); }
+    log(g, oldEngine, repl ? repl.engine : '');
+  }
+  // A replacement that shares the cloud-fallback rung's family would be refused downstream;
+  // move the rung to the next non-CN fallback of a different family instead.
+  if (reviewerReplacedTo && getVal('reviewer_cloud_fallback_rung')) {
+    const rungEngine = getVal('reviewer_cloud_fallback_rung').split('/')[0].trim();
+    if (rungEngine && !isCnEngine(rungEngine) && familyOfEngine(rungEngine) === familyOfEngine(reviewerReplacedTo)) {
+      const next = pref.slice(pref.indexOf(reviewerReplacedTo) + 1).find((c) => !isCnEngine(c) && familyOfEngine(c) !== familyOfEngine(reviewerReplacedTo) && byModel.has(c.toLowerCase()));
+      const nr = next ? byModel.get(next.toLowerCase()) : null;
+      const oldRung = getVal('reviewer_cloud_fallback_rung');
+      setVal('reviewer_cloud_fallback_rung', nr ? `${nr.engine}/${nr.effort}@${nr.runner}` : '');
+      log('reviewer_cloud_fallback_rung', oldRung, nr ? nr.engine : '');
+    }
+  }
+  for (const key of ['reviewer_fallback_preference', 'reviewer_fallback_preference_low_risk']) {
+    const kept = [];
+    for (const item of splitList(getVal(key))) {
+      if (isCnEngine(item)) log(key, item, ''); else kept.push(item);
+    }
+    setVal(key, kept.join(', '));
+  }
+  for (const key of ['reviewer_cloud_fallback_rung', 'cloud_fallback_rung']) {
+    const rung = getVal(key);
+    if (rung && isCnEngine(rung.split('/')[0].trim())) { setVal(key, ''); log(key, rung, ''); }
+  }
+  const panel = splitList(getVal('qc_panel'));
+  const runners = splitList(getVal('qc_panel_runners')), efforts = splitList(getVal('qc_panel_efforts')), endpoints = splitList(getVal('qc_panel_endpoints'));
+  const keepIdx = [];
+  panel.forEach((engine, i) => { if (isCnEngine(engine)) log('qc_panel', engine, ''); else keepIdx.push(i); });
+  if (keepIdx.length !== panel.length) {
+    setVal('qc_panel', keepIdx.map((i) => panel[i]).join(', '));
+    setVal('qc_panel_runners', keepIdx.map((i) => runners[i]).filter(Boolean).join(', '));
+    setVal('qc_panel_efforts', keepIdx.map((i) => efforts[i]).filter(Boolean).join(', '));
+    setVal('qc_panel_endpoints', keepIdx.map((i) => endpoints[i]).filter(Boolean).join(', '));
+    const minRaw = getVal('min_panel_size');
+    if (/^[0-9]+$/.test(minRaw) && Number(minRaw) > keepIdx.length) { setVal('min_panel_size', String(keepIdx.length)); log('min_panel_size', minRaw, String(keepIdx.length)); }
+  }
+  return entries.map((e) => (e.value ? `- ${e.key}: ${e.value}` : `- ${e.key}:`)).join('\n') + '\n';
+}
 
 function overlay(templateText, repoText, repoPath) {
   const file = repoPath || 'the repo review-loop config';
@@ -187,7 +275,16 @@ function overlay(templateText, repoText, repoPath) {
   const overrides = [...applied.values()];
   // TTL reminds, never blocks (operator rule): an expired override still applies; the patrol lane reads `expired`.
   const warnings = overrides.filter((o) => o.expired).map((o) => `override for ${o.group} expired on ${o.until} (${o.reason}); it still applies, renew or delete it`);
-  return { text: `${out.join('\n')}\n`, overrides, warnings, ignored: ignored.slice(0, MAX_IGNORE_LINES) };
+  let text = `${out.join('\n')}\n`;
+  const cnNotes = [];
+  const cnEntry = repo.entries.find((e) => e.key === 'cn_models') || tpl.entries.find((e) => e.key === 'cn_models');
+  if (cnEntry) {
+    const raw = cnEntry.value.trim();
+    // `deny` is a normal setting: it applies silently (the seat-replacement notes below still print).
+    // The reason line is only for values that are neither `allow` nor `deny` (empty, wrong case, typo).
+    if (raw !== 'allow') { if (raw !== 'deny') cnNotes.unshift(`resolve-review-loop: cn_models=${raw} is not exactly "allow"; treated as deny (fail-closed: fewer seats, never a Chinese seat)`); const t = applyCnDeny(text, cnEntry, cnNotes); if (t) text = t; }
+  }
+  return { text, overrides, warnings, ignored: ignored.slice(0, MAX_IGNORE_LINES), cnNotes };
 }
 
 function main(argv) {
@@ -205,6 +302,7 @@ function main(argv) {
   fs.writeFileSync(args['--out'], res.text);
   for (const l of res.ignored) process.stderr.write(`${l}\n`);
   for (const w of res.warnings) process.stderr.write(`resolve-review-loop: ${w}\n`);
+  for (const n of res.cnNotes || []) process.stderr.write(`${n}\n`);
   process.stdout.write(`${JSON.stringify(res.overrides)}\n`);
 }
 

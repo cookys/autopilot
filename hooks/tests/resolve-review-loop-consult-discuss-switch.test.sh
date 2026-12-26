@@ -524,8 +524,11 @@ const propertyKeys = new Set(Object.keys(schema.properties));
 const fieldOrder = new Set(schema['x-field-order']);
 const required = new Set(schema.required);
 const ALWAYS_ON_EXCEPTIONS = new Set(['brain_seat']);
+// Declared in properties only, emitted solely when set to deny (same set as scripts/check-contract-schema.js).
+const CONDITIONAL_PROPERTIES = new Set(['cn_models']);
 const problems = [];
-for (const k of propertyKeys) if (!fieldOrder.has(k)) problems.push(`props-not-in-order:${k}`);
+for (const k of propertyKeys) if (!fieldOrder.has(k) && !CONDITIONAL_PROPERTIES.has(k)) problems.push(`props-not-in-order:${k}`);
+for (const k of CONDITIONAL_PROPERTIES) if (!propertyKeys.has(k) || fieldOrder.has(k) || required.has(k)) problems.push(`conditional-field-misplaced:${k}`);
 for (const k of fieldOrder) if (!propertyKeys.has(k)) problems.push(`order-not-in-props:${k}`);
 for (const k of fieldOrder) {
   if (ALWAYS_ON_EXCEPTIONS.has(k)) continue;

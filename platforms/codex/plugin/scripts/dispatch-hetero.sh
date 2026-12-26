@@ -726,6 +726,17 @@ for _lane_slot_fd in /proc/self/fd/*; do
   esac
   [ -n "${HETERO_ORIG_STDERR:-}" ] && [ "$_lane_slot_n" = "$HETERO_ORIG_STDERR" ] && continue
   _lane_slot_target="$(readlink "$_lane_slot_fd" 2>/dev/null)" || continue
+  # Same phantom-holder class for the worktree lifetime lock: a caller may hand us an fd
+  # on <worktree>/.autopilot-worktree.lock (a foreman holds one across its dispatches).
+  # Our detached children — the progress watcher's `sleep`, the watchdog nap — outlive
+  # this process and would keep that flock answerable on the shared open file
+  # description, so a managed reap reads "lifetime_lock_held" and preserves worktrees
+  # whose owners are gone. Closing our copy only drops our refcount; the caller's own
+  # fd and lock are untouched. This process opens its own lifetime lock only later,
+  # during run setup, so nothing of ours matches here.
+  case "$_lane_slot_target" in
+    */.autopilot-worktree.lock) eval "exec ${_lane_slot_n}>&-" 2>/dev/null || true ;;
+  esac
   # Bash case '*' matches '/', so */engines/*/slot.* would also close
   # .../engines/<engine>/logs/slot.stderr. Require single path components:
   # .../engines/<engine>/slot.<id>
@@ -7810,7 +7821,7 @@ write_manifest() {
       "$ledger_json" "$stage_json" "$ended_json" "$endep_json" "$final_json" "$usage_manifest_json" "$tip_verify_json" "$tip_verify_source_json" "$tip_verify_baseline_json" "$parent_json" "$root_json" "$depth_json" \
       "$mf_timeout_secs" "$(_flat_json_escape "$mf_timeout_source")" "$mf_timeout_enforced" "$tip_verify_reason_field" "$strict_manifest_fields" "$strike_suppressed_fields" "$capability_suppressed_fields" "$effort_manifest_fields$role_kit_manifest_fields" "$campaign_scope_fields" "$REPO_IDENTITY_FIELDS$(declare -F dispatch_attr_fields >/dev/null 2>&1 && dispatch_attr_fields "${PROMPT_FILE:-}" "$runner" "${ENDPOINT:-}" "${MANIFEST_FINAL_STATUS:+${OUTCOME_COMMIT:-}}" "${DISPATCH_BRIEF_HEADER_JSON:-null}" "${DISPATCH_SIZE_VALUE:-}")" \
       "$(declare -F manifest_session_id_json >/dev/null 2>&1 && manifest_session_id_json || printf null)" \
-      "$(declare -F manifest_child_session_json >/dev/null 2>&1 && manifest_child_session_json || printf null), \"local_fallback\": ${LOCAL_FALLBACK_JSON:-null}, \"local_slots\": ${LOCAL_SLOTS_JSON:-null}, \"local_lease\": $(local_lease_json), \"shed\": ${SHED_ROUTE_MANIFEST_JSON:-null}, \"knowledge_lookup\": ${KNOWLEDGE_LOOKUP_MANIFEST_JSON:-null}" \
+      "$(declare -F manifest_child_session_json >/dev/null 2>&1 && manifest_child_session_json || printf null), \"local_fallback\": ${LOCAL_FALLBACK_JSON:-null}, \"local_slots\": ${LOCAL_SLOTS_JSON:-null}, \"local_lease\": $(local_lease_json), \"shed\": ${SHED_ROUTE_MANIFEST_JSON:-null}, \"knowledge_lookup\": ${KNOWLEDGE_LOOKUP_MANIFEST_JSON:-null}, \"knowledge_touched\": ${KNOWLEDGE_TOUCHED_JSON:-null}" \
       "$([ "${FLEET_READONLY:-0}" -eq 1 ] 2>/dev/null && printf true || printf false)" \
       "$(target_precommit_json)" "$scratch_manifest_field, \"sparse_excluded_dirs\": ${SPARSE_EXCLUDED_JSON:-[]}, $(sparse_result_fields), \"worktree_collapsed\": $([ "${WORKTREE_COLLAPSED:-0}" = "1" ] && printf true || printf false), \"worktree_collapse_reason\": ${WORKTREE_COLLAPSE_MANIFEST_JSON:-null}, \"worktree_collapse_dirty_saved\": ${WORKTREE_COLLAPSE_DIRTY_SAVED_JSON:-null}" > "$tmp"
   } 2>/dev/null || { rm -f "$tmp" 2>/dev/null; return 0; }
@@ -21628,6 +21639,30 @@ classify_outcome() {
         OUTCOME_ERR="$STRICT_POSTCHECK_ERROR"
         OUTCOME_EXIT=1
       elif [ "$STRICT_CONTRACT" -ne 1 ]; then
+        # knowledge-touched (Fleet-Task 01MAKR8EC7GDBWZSNM3TE6X9GZ): the commit landed —
+        # ask once whether the files this round touched have prior records in the target
+        # repo's knowledge base. Best effort by contract: any failure, an absent script
+        # or an unreadable output leaves KNOWLEDGE_TOUCHED_JSON null and never changes
+        # the dispatch result or exit code. Inline on purpose — no new function, so the
+        # detach boundary (declare -f state) needs no new name.
+        KNOWLEDGE_TOUCHED_JSON=null
+        local _kt_repo="${REPO_ROOT:-${MAIN_CHECKOUT:-}}" _kt_out="" _kt_block=""
+        if [ -n "$_kt_repo" ] && [ -f "$SELF_DIR/lib/knowledge-touched.js" ]; then
+          _kt_out="$(node "$SELF_DIR/lib/knowledge-touched.js" --repo "$_kt_repo" --branch "$BRANCH" --base-ref origin/develop --timeout-ms 3000 2>/dev/null)" || _kt_out=""
+          # Keep the verdict only when it is the one-line JSON the tool emits.
+          case "$_kt_out" in
+            '{"result":"absent"'*|'{"result":"error"'*|'{"result":"timeout"'*|'{"result":"none"'*|'{"result":"hit"'*)
+              KNOWLEDGE_TOUCHED_JSON="$_kt_out" ;;
+          esac
+          case "$KNOWLEDGE_TOUCHED_JSON" in
+            '{"result":"hit"'*)
+              _kt_block="$(node -e 'try{const o=JSON.parse(process.argv[1]);if(typeof o.block==="string")process.stdout.write(o.block)}catch{}' "$KNOWLEDGE_TOUCHED_JSON" 2>/dev/null)" || _kt_block=""
+              if [ -n "$_kt_block" ]; then
+                printf '這次改到的檔，以前有紀錄：\n%s\n' "$_kt_block" >&2
+              fi
+              ;;
+          esac
+        fi
         run_tip_verify
         _tip_verify_rc=$?
         if [ "$_tip_verify_rc" -eq 2 ]; then

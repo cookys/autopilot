@@ -187,36 +187,11 @@ if [ -z "$tp" ] || [ ! -f "$tp" ] || [ ! -r "$tp" ]; then node_run; fi
 . "$ROOT/hooks/_shared/pm-seat.sh"
 
 # --- PM console: walk cwd up to the git root, read .claude/console.json --------
-# 1 = keep (undetermined); 0 only when a git root was reached and its console.json is not a
-# program-mode one — inside the drop rule (env-defined, non-pm seat) isPmConsole is then false.
-console_program=1
-case $cwd in
-  /*)
-    dir=$cwd
-    while :; do
-      marker=0
-      if [ -f "$dir/.git" ]; then
-        marker=1
-      elif [ -d "$dir/.git" ] && [ -f "$dir/.git/HEAD" ]; then
-        marker=1
-      fi
-      if [ "$marker" = 1 ]; then
-        console_program=0
-        f=$dir/.claude/console.json
-        if [ -f "$f" ] \
-          && grep -q 'autopilot\.console/1' "$f" 2>/dev/null \
-          && grep -q '"mode"[[:space:]]*:[[:space:]]*"program"' "$f" 2>/dev/null; then
-          console_program=1
-        fi
-        break
-      fi
-      parent=${dir%/*}
-      [ -n "$parent" ] || parent=/
-      [ "$parent" != "$dir" ] || break
-      dir=$parent
-    done
-    ;;
-esac
+# ONE shared copy in hooks/_shared/pm-console-walk.sh (also sourced by
+# hooks/opt-in-multiplexer-stop.sh); a missing lib keeps every member (node runs).
+[ -r "$ROOT/hooks/_shared/pm-console-walk.sh" ] || node_run
+. "$ROOT/hooks/_shared/pm-console-walk.sh"
+pm_console_walk "$cwd"
 
 # --- config file (opt-in switches) ----------------------------------------------
 cfg=${AUTOPILOT_CONFIG_FILE:-${HOME:+$HOME/.autopilot/config.json}}

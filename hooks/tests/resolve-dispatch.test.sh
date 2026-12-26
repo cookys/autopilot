@@ -59,10 +59,10 @@ assert_contains "$OUT" '"agent":"autopilot:planner"'         "legacy planner age
 assert_contains "$OUT" '"source":"default"'                  "legacy planner source=default"
 assert_not_contains "$OUT" '"table"'                         "legacy planner no table field"
 
-# reviewer → grok-4.7/plan (non-Claude; reviewer must not be the Claude family)
+# reviewer → gemini-4-neon-high/plan (non-Claude; reviewer must not be the Claude family)
 OUT="$(run_dispatch --role reviewer)"; EXIT=$?
 assert_eq "0" "$EXIT"                                        "legacy reviewer exit code"
-assert_contains "$OUT" '"model":"grok-4.7"'                  "legacy reviewer model=grok-4.7"
+assert_contains "$OUT" '"model":"gemini-4-neon-high"'        "legacy reviewer model=gemini-4-neon-high"
 assert_contains "$OUT" '"mode":"plan"'                       "legacy reviewer mode=plan"
 assert_contains "$OUT" '"agent":"autopilot:reviewer"'        "legacy reviewer agent"
 assert_not_contains "$OUT" '"table"'                         "legacy reviewer no table field"
@@ -220,7 +220,7 @@ assert_contains "$OUT" '"mode":"plan"'            "override legacy: mode from ba
 assert_contains "$OUT" '"source":"project"'       "override legacy: source=project"
 assert_not_contains "$OUT" '"table"'              "override legacy: no table field"
 
-# (c) config with ONLY bare implementer does NOT match --tree (falls back to tree default grok-4.7)
+# (c) config with ONLY bare implementer does NOT match --tree (falls back to tree default qwen4-a3b)
 OVERRIDE_FILE="$OVERRIDE_DIR/bare-only.md"
 cat > "$OVERRIDE_FILE" <<'CFGEOF'
 | Role | Model | Mode |
@@ -233,7 +233,7 @@ assert_contains "$OUT" '"model":"qwen4-a3b"'  "bare-only config: tree falls back
 assert_contains "$OUT" '"source":"default"'       "bare-only config: tree source=default"
 assert_contains "$OUT" '"table":"tree"'           "bare-only config: tree table present"
 
-# (d) config with ONLY tree:implementer does NOT match legacy lookups (falls back to grok-4.7)
+# (d) config with ONLY tree:implementer does NOT match legacy lookups (falls back to qwen4-a3b)
 OVERRIDE_FILE="$OVERRIDE_DIR/tree-only.md"
 cat > "$OVERRIDE_FILE" <<'CFGEOF'
 | Role | Model | Mode |

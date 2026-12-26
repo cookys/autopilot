@@ -45,9 +45,10 @@ function denyReason(stdout) {
 const TASK26 = '01M8NBBPZ1E5H01C4AD0X41TD6';
 
 // h07 (P0 01MA7Q5280): the guard no longer denies a brief header missing on prompt line 1 —
-// the remaining opus/fable rules (Model-Reason justification, guarded-engine reminder) flush
-// together in one payload; a header-less sonnet brief is allowed outright.
-test('dispatch-model-guard flushes every denial in one payload', () => {
+// an opus/fable dispatch whose only missing item is Model-Reason now downgrades to sonnet;
+// with another pending denial it still denies, and all denials flush together in one payload;
+// a header-less sonnet brief is allowed outright.
+test('dispatch-model-guard downgrades opus without Model-Reason and flushes denials in one payload', () => {
   const script = path.join(ROOT, 'hooks/dispatch-model-guard.js');
   const state = fs.mkdtempSync(path.join(os.tmpdir(), 'b1-state-'));
   const env = cleanEnv({ AUTOPILOT_STATE_DIR: state });
@@ -57,7 +58,22 @@ test('dispatch-model-guard flushes every denial in one payload', () => {
     tool_input: { model: 'opus', prompt: 'do x\nRole: reviewer' },
   }), env);
   assert.equal(many.status, 0);
-  const reason = denyReason(many.stdout);
+  const downgraded = JSON.parse(many.stdout.trim()).hookSpecificOutput;
+  assert.notEqual(downgraded.permissionDecision, 'deny');
+  assert.equal(downgraded.updatedInput.model, 'sonnet');
+  assert.match(downgraded.additionalContext, /沒寫 Model-Reason，已改用 sonnet/);
+
+  const manyDenied = runNode(script, JSON.stringify({
+    tool_name: 'Agent',
+    cwd: HOME,
+    tool_input: {
+      subagent_type: 'general-purpose',
+      model: 'opus',
+      prompt: 'Engine: opus\nRole: reviewer\nLane: x\nReview this.',
+    },
+  }), cleanEnv({ AUTOPILOT_STATE_DIR: state, AUTOPILOT_READONLY_ROLE_GUARD: 'enforce' }));
+  assert.equal(manyDenied.status, 0);
+  const reason = denyReason(manyDenied.stdout);
   assert.match(reason, /個問題一次列齊/);
   assert.doesNotMatch(reason, /prompt line 1/);
   assert.match(reason, /Model-Reason/);

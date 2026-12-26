@@ -14,12 +14,21 @@ const RESOLVE = path.join(ROOT, 'scripts', 'resolve-dispatch.sh');
 function run(args, extraEnv = {}) {
   const out = execFileSync('bash', [RESOLVE, ...args], {
     cwd: ROOT,
-    env: { ...process.env, AUTOPILOT_POOL_MECH_ROUTE: '0', ...extraEnv },
+    env: { ...process.env, AUTOPILOT_POOL_MECH_ROUTE: '0', ...HERMETIC, ...extraEnv },
     encoding: 'utf8',
   });
   const line = out.trim().split(/\n/).reverse().find((l) => l.trim().startsWith('{'));
   return JSON.parse(line);
 }
+
+// This file pins the DEFAULT table/ladder behavior. Keep the newer seams (quota-skip
+// fleet read, time-limited role order) pinned to inert values so the tests here are
+// hermetic and pass on hosts whose live `fleet` quota reports grok exhausted.
+const HERMETIC = {
+  AUTOPILOT_FLEET_QUOTA_CMD: path.join(os.tmpdir(), 'no-such-fleet-quota-cmd'),
+  ENGINE_CAPABILITY_FILE: path.join(os.tmpdir(), 'no-such-capability.jsonl'),
+  AUTOPILOT_ROLE_ORDER_TEMP_FILE: path.join(os.tmpdir(), 'no-such-role-order.json'),
+};
 
 test('unset engine: implementer and --tree resolve to local Qwen4, fallback qwen-local', () => {
   for (const args of [['--role', 'implementer'], ['--role', 'implementer', '--tree']]) {

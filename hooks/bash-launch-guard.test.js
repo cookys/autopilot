@@ -843,6 +843,96 @@ test('secret-print negative control: without the allow path, and without the den
   for (const cmd of searchDenied) assert.strictEqual(secretHit(noDefault, cmd), false, cmd);
 });
 
+// Fleet-Task 01MAHN0K14S49S765F8TDK8YC8: a literal-remote `git ls-remote` prints <sha>\t<refname>
+// lines — names, not values — so a grep/cut/head/tail/sort/wc filter chain over it is a name search.
+// (`--heads origin 2>&1 | grep -c` was already allowed on the base: -c counts, it never needed the feed.)
+const lsRemoteAllowed = [
+  'git ls-remote origin | grep exam-token',
+  'git ls-remote --heads origin | grep exam-token',
+  'git ls-remote --heads origin 2>&1 | grep -c token',
+  "git -C /tmp/x ls-remote origin 'refs/heads/*' | grep exam-token | cut -f2 | sort | head -5",
+  // the filter stages on the other side of the grep
+  'git ls-remote origin | cut -f2 | grep exam-token', 'git ls-remote origin | sort | grep exam-token',
+  'git ls-remote origin | tail | grep exam-token', 'git ls-remote origin | grep exam-token | head -5', 'git ls-remote origin | wc -l',
+  // the listed option forms of the cut/sort/wc filter stages
+  'git ls-remote origin | cut -c1-40 | grep exam-token', 'git ls-remote origin | cut -d / -f3 | grep exam-token',
+  'git ls-remote origin | sort -k2 | grep exam-token', 'git ls-remote origin | sort -u -t / -k3 | grep exam-token',
+  // stderr sinks after the cut/sort/wc stage: 2>&1 and 2>/dev/null still pass
+  'git ls-remote origin | cut -f2 2>&1 | grep exam-token', 'git ls-remote origin | cut -f2 2>/dev/null | grep exam-token',
+  'git ls-remote origin | sort 2>&1 | grep exam-token', 'git ls-remote origin | sort 2>/dev/null | grep exam-token',
+  'git ls-remote origin | wc -l 2>&1', 'git ls-remote origin | wc -l 2>/dev/null',
+];
+const lsRemoteDenied = [
+  'git remote -v | grep token',
+  'git config --list | grep token',
+  'git ls-remote 2>&1 | grep token',
+  'git ls-remote --get-url origin | grep token',
+  'git ls-remote "$URL" | grep token',
+  'git ls-remote https://h/x.git 2>&1 | grep token',
+  'git ls-remote origin | grep token .env',
+  'git ls-remote origin | grep x; cat .env | grep token',
+  'git ls-remote origin | grep x && env | grep token',
+  // a cut/sort/wc stage that names another file or an unlisted option is not a filter: the feed is judged dirty
+  'git ls-remote origin | sort --files0-from=list | grep token', 'git ls-remote origin | sort --files0=list | grep token',
+  'git ls-remote origin | sort -oout | grep token', 'git ls-remote origin | sort --out=out | grep token',
+  'git ls-remote origin | wc --files0-from=list | grep token', 'git ls-remote origin | cut -f1 list | grep token',
+  'git ls-remote origin | sort -- list | grep token', 'git ls-remote origin | sort < list | grep token',
+  // one unlisted option per tool that the old deny-list judge let through (red before the allow list)
+  'git ls-remote origin | cut -n | grep token', 'git ls-remote origin | wc --total-lines | grep token',
+  // uniq was never a recognized filter stage: no new exception
+  'git ls-remote origin | sort | uniq | grep token',
+  // an option value (glued or separated) or a redirection target that expands at run time: $ or a backtick
+  // (single-quoted so it evades the top-level $( / backtick check; the per-word check is what must catch it)
+  'git ls-remote origin | cut --output-delimiter=$X | grep token', 'git ls-remote origin | cut -f $X 2>&1 | grep token',
+  'git ls-remote origin | sort -k $X 2>&1 | grep token', 'git ls-remote origin | sort -S $X 2>&1 | grep token',
+  'git ls-remote origin | sort -t $X 2>&1 | grep token',
+  "git ls-remote origin | cut -d '`cmd`' | grep token", "git ls-remote origin | cut -d '$(cmd)' | grep token",
+  // only 2>&1 and 2>/dev/null are allowed: any other redirection (output, append, 2>, input) is not a filter
+  'git ls-remote origin | sort >out | grep token', 'git ls-remote origin | cut -f2 >>out | grep token',
+  'git ls-remote origin | sort 2>err | grep token',
+  // closed form: an option value that the shell expands into several words (brace / glob) no longer matches
+  'git ls-remote origin | sort -k {1,list} | grep token', 'git ls-remote origin | cut -f {1,list} | grep token',
+  'git ls-remote origin | cut -f [1l]* | grep token', 'git ls-remote origin | sort -k{1,list} | grep token',
+  // closed form: a redirection or process substitution glued onto an option no longer matches
+  'git ls-remote origin | cut -f1<list | grep token', 'git ls-remote origin | sort -k1>out | grep token',
+  'git ls-remote origin | sort -t :<list | grep token', 'git ls-remote origin | cut --output-delimiter=>(export) -f1 | grep token',
+  // closed form: a delimiter / separator outside the one-character set, and a value that is a file operand
+  "git ls-remote origin | cut -d'{' | grep token", "git ls-remote origin | sort -t '*' | grep token",
+  'git ls-remote origin | sort -k 1 list | grep token', 'git ls-remote origin | cut -f 1 list | grep token',
+];
+test('secret-print: a literal-remote ls-remote is a name list; the rest of the line is judged as before', () => {
+  const rules = require(RULES_FILE);
+  for (const cmd of lsRemoteAllowed) assert.strictEqual(secretHit(rules, cmd), false, cmd);
+  for (const cmd of lsRemoteDenied) assert.strictEqual(secretHit(rules, cmd), true, cmd);
+  // the same verdicts through the real hook
+  assert.strictEqual(run('git ls-remote origin | grep exam-token').deny, false);
+  assert.strictEqual(run("git -C /tmp/x ls-remote origin 'refs/heads/*' | grep exam-token | cut -f2 | sort | head -5").deny, false);
+  assert.strictEqual(run('git ls-remote origin | sort -u -t / -k3 | grep exam-token').deny, false);
+  for (const cmd of lsRemoteDenied) {
+    const r = run(cmd);
+    assert.strictEqual(r.status, 0, cmd);
+    assert.strictEqual(r.deny, true, cmd);
+    assert.strictEqual(r.reason, secretDenialBlocked, cmd);
+  }
+});
+test('secret-print negative control: the ls-remote exception taken out turns the allow samples red', () => {
+  const src = fs.readFileSync(RULES_FILE, 'utf8');
+  for (const [name, anchor, without, cmd] of [
+    ['lsremote', "if (args[i] === 'ls-remote') return lsRemoteStage(args);", 'if (false) return lsRemoteStage(args);', 'git ls-remote origin | grep exam-token'],
+    ['lsremote-flags', '--heads|-h|--tags|-t|--refs|-q|--quiet|--exit-code|--symref|--sort=', 'never-matches-flags', 'git ls-remote --heads origin | grep exam-token'],
+    ['stdin-tools', "if (['cut', 'sort', 'wc'].includes(name)) {", 'if (false) {', 'git ls-remote origin | cut -f2 | grep exam-token'],
+  ]) {
+    assert.strictEqual(src.split(anchor).length, 2, `${name}: mutation anchor not found once`);
+    const lib = path.join(__dirname, '..', 'scripts', 'lib');
+    const copy = path.join(lib, `bash-launch-rules.${name}-negcopy.js`);
+    fs.writeFileSync(copy, src.replace(anchor, () => without));
+    try {
+      const { detectSecretPrint } = require(copy);
+      assert.strictEqual(!!detectSecretPrint(cmd, { cwd: '/nonexistent/work', strict: true }), true, `${name}: ${cmd}`);
+    } finally { fs.rmSync(copy, { force: true }); }
+  }
+});
+
 test('secret-print mode config, env precedence, defaults and every-depth enforcement', () => {
   for (const mode of ['block', 'garbage']) {
     assert.strictEqual(run('printenv NAME', { env: { AUTOPILOT_BASH_GUARD_SECRET_MODE: mode } }).deny, true);
@@ -1992,6 +2082,7 @@ test('picked by name negative control: reading quoted signs as redirections agai
 const EVERY_SAMPLE = [
   MSG2, RMVAR_DENY, RMVAR_PASS, RM_PARSE_DENY, RM_PARSE_ALLOW, RM_WRAPPED_ALLOW, Object.values(RM_DENY).flat(), RM_ALLOW,
   secretDenied, searchAllowed, namedAllowed, searchDenied, credentialDenied, splitWordDenied, hiddenSeparatorDenied, borrowedDenied,
+  lsRemoteAllowed, lsRemoteDenied,
   namedReads, namedSettings, namedElsewhere, namedNowhere, PICKED_DENIED, PICKED_ALLOWED, PICKED_UNRULED, PICKED_ALREADY_DENIED,
   shapeCases.map(([cmd]) => cmd), QUOTED_SIGN_DENIED, REAL_SIGN_ALLOWED,
   // a script file written and then run, and programs started from an interpreter

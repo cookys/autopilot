@@ -691,6 +691,34 @@ test('previous job background process blocks reuse, with a negative control', as
   } finally { f.cleanup(); }
 });
 
+test('background process left by a job does not hold the tool open', async () => {
+  const f = fixture();
+  try {
+    const started = Date.now();
+    const first = spawnSync(process.execPath, [path.join(__dirname, 'clone-pool.js'), 'acquire', '--config', path.join(f.dir, 'config.json'), '--name', 'job', '--', 'sh', '-c', 'cd /; sleep 20 >/dev/null 2>&1 & exit 5'], { cwd: f.dir, env: f.env, encoding: 'utf8', timeout: 5000 });
+    assert.ok(!first.error, first.error && first.error.message);
+    assert.ok(Date.now() - started < 5000, `tool took ${Date.now() - started}ms`);
+    assert.equal(first.status, 5, first.stderr);
+    const second = f.acquire();
+    assert.equal(second.status, 0, second.stderr);
+    assert.match(second.stderr, /跳過 1：previous job alive/);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(f.dir, 'clone-pool.log'), 'utf8').trim().split('\n').at(-1)).action, 'overflow');
+  } finally {
+    for (const name of fs.readdirSync('/proc').filter((n) => /^\d+$/.test(n))) {
+      try { if (fs.readFileSync(`/proc/${name}/cmdline`, 'utf8') === 'sleep\x0020\x00') process.kill(Number(name), 'SIGTERM'); } catch { /* gone */ }
+    }
+    f.cleanup();
+  }
+});
+
+test('work command does not see fd 3', () => {
+  const f = fixture();
+  try {
+    const result = spawnSync(process.execPath, [path.join(__dirname, 'clone-pool.js'), 'acquire', '--config', path.join(f.dir, 'config.json'), '--name', 'job', '--', 'sh', '-c', 'test ! -e /proc/self/fd/3'], { cwd: f.dir, env: f.env, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+  } finally { f.cleanup(); }
+});
+
 test('broken job record prevents reuse, with a negative control', () => {
   const f = fixture();
   try {

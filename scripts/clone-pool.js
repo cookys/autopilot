@@ -212,7 +212,7 @@ function reusable(dir, pool, held) {
 // error returned. SIGTERM/SIGINT go to the whole process group.
 function runJob(dir, command) {
   return new Promise((resolve, reject) => {
-    const child = spawn('sh', ['-c', 'read -r _ <&3; exec "$@"', 'sh', ...command], { stdio: ['inherit', 'inherit', 'inherit', 'pipe'], detached: true, env: { ...cleanEnv(gitVariables.slice(0, 3)), CLONE: dir } });
+    const child = spawn('sh', ['-c', 'read -r _ <&3; exec "$@" 3<&-', 'sh', ...command], { stdio: ['inherit', 'inherit', 'inherit', 'pipe'], detached: true, env: { ...cleanEnv(gitVariables.slice(0, 3)), CLONE: dir } });
     const pid = child.pid;
     const groupKill = (sig) => {
       try { process.kill(-pid, sig); } catch { try { child.kill(sig); } catch { /* already gone */ } }
@@ -236,7 +236,7 @@ function runJob(dir, command) {
       finish(reject, error);
     };
     child.once('error', () => done(1));
-    child.once('exit', (status, signal) => done(status === null ? (signal === 'SIGTERM' ? 143 : signal === 'SIGINT' ? 130 : 1) : status));
+    child.once('exit', (status, signal) => { try { child.stdio[3]?.destroy(); } catch { /* already gone */ } done(status === null ? (signal === 'SIGTERM' ? 143 : signal === 'SIGINT' ? 130 : 1) : status); });
     const stat = procStatFields(pid);
     if (!stat) { fail(new Error(`clone-pool job record: /proc/${pid}/stat unreadable`)); return; }
     if (settled) return;

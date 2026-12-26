@@ -49,6 +49,19 @@
   },
   "entries": [
     {
+      "name": "AUTOPILOT_LIVE_CHECKOUT",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/lib/live-checkout.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Absolute path of the pinned live checkout; when unset, scripts/lib/live-checkout.js defaults to ~/projects/autopilot."
+    },
+    {
       "name": "AUTOPILOT_ISOLATED",
       "kind": "env",
       "audience": "internal",

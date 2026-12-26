@@ -226,6 +226,70 @@ test('a usage error exits 2 and deletes nothing', () => {
   assert.ok(fs.existsSync(f), 'a refused invocation deletes nothing');
 });
 
+// ── kbound2: the process table is realpath'd only for record-shaped paths, and the delete is
+// re-checked against the same regular file (a swapped-out path is kept, never deleted) ────────
+test('unrelated process-table paths are never realpath\'d, and a record swapped for a symlink before the delete is kept', () => {
+  // In-process so an fs.realpathSync counter sees every call the library makes.
+  const lib = require(LIB);
+  const fakeProc = (pid, fdTargets, cmdlineArgs) => {
+    const procRoot = scratchRoot('gbs-fakeproc-');
+    fs.mkdirSync(path.join(procRoot, String(pid), 'fd'), { recursive: true });
+    fdTargets.forEach((t, i) => fs.symlinkSync(t, path.join(procRoot, String(pid), 'fd', String(i))));
+    fs.writeFileSync(path.join(procRoot, String(pid), 'cmdline'), cmdlineArgs.join('\0') + '\0');
+    return procRoot;
+  };
+
+  // Part 1: a fake table whose fds and cmdline name many unrelated absolute paths (the shape a
+  // hung network mount arrives in) plus one record-shaped path. The sweep must still collect the
+  // stale record, and must never realpath a non-record-shaped path.
+  const root = scratchRoot();
+  const rec = makeRecord(root, 'dispatch-hetero-grok-boundary-tt77tt');
+  const unrelated = [];
+  for (let i = 0; i < 30; i++) unrelated.push(`/var/mnt/nfs-share${i}/some/unrelated/file${i}.log`);
+  const recordShaped = '/var/mnt/elsewhere/dispatch-hetero-grok-boundary-hh88ii';
+  const procRoot = fakeProc(424242, [...unrelated.slice(0, 15), recordShaped],
+    ['/usr/bin/strace', ...unrelated.slice(15), recordShaped]);
+  const realFs = fs.realpathSync;
+  const calls = [];
+  fs.realpathSync = function (p, ...rest) { calls.push(String(p)); return realFs.call(fs, p, ...rest); };
+  let res;
+  try { res = lib.sweep({ root, procRoot, max: 50, ageSecs: 24 * 3600 }); }
+  finally { fs.realpathSync = realFs; }
+  assert.deepStrictEqual(res.removed, [rec], 'the stale record itself is still collected');
+  assert.ok(calls.length > 0, 'record-shaped paths must still be realpath\'d');
+  for (const c of calls) {
+    assert.ok(path.basename(c).startsWith('dispatch-hetero-grok-boundary-'),
+      `only record-shaped paths may be resolved, got: ${c}`);
+  }
+  for (const u of unrelated) assert.ok(!calls.includes(u), `unrelated path must never be resolved: ${u}`);
+
+  // Part 2: between the candidate scan and the delete, the record path is swapped for a
+  // symlink (the hook fires on the doomed loop's realpath of the candidate). The re-lstat must
+  // see it is no longer the same regular file and keep it; the target is never touched.
+  const root2 = scratchRoot();
+  const rec2 = makeRecord(root2, 'dispatch-hetero-grok-boundary-ss55gg');
+  const target2 = path.join(scratchRoot('gbs-outside2-'), 'precious2');
+  fs.writeFileSync(target2, 'do not touch');
+  const procRoot2 = fakeProc(424243, [], ['sleep', '30']); // readable table, names nothing absolute
+  let swapped = false;
+  fs.realpathSync = function (p, ...rest) {
+    if (!swapped && String(p) === rec2) {
+      swapped = true;
+      fs.unlinkSync(rec2);
+      fs.symlinkSync(target2, rec2);
+    }
+    return realFs.call(fs, p, ...rest);
+  };
+  let res2;
+  try { res2 = lib.sweep({ root: root2, procRoot: procRoot2, max: 50, ageSecs: 24 * 3600 }); }
+  finally { fs.realpathSync = realFs; }
+  assert.ok(swapped, 'the swap hook must have fired');
+  assert.deepStrictEqual(res2.removed, [], 'a path swapped out before the delete is kept');
+  assert.deepStrictEqual(res2.notes, []);
+  assert.ok(fs.lstatSync(rec2).isSymbolicLink(), 'the symlink must survive');
+  assert.strictEqual(fs.readFileSync(target2, 'utf8'), 'do not touch', 'the target must be untouched');
+});
+
 // ── the wiring: dispatch-hetero.sh actually calls the sweep at grok dispatch start ──────────
 test('dispatch-hetero.sh sweeps at grok dispatch start, guarded, before the detach branch', () => {
   const src = fs.readFileSync(HETERO, 'utf8');
@@ -238,6 +302,7 @@ test('dispatch-hetero.sh sweeps at grok dispatch start, guarded, before the deta
   const fnBody = src.slice(defIdx, endIdx);
   assert.match(fnBody, /IS_GROK/, 'the sweep must be grok-only');
   assert.match(fnBody, /node "\$SELF_DIR\/lib\/grok-boundary-sweep\.js"/, 'the sweep must call the library');
+  assert.match(fnBody, /timeout 5 node "\$SELF_DIR\/lib\/grok-boundary-sweep\.js"/, 'the sweep call must carry the 5s cap (kbound2)');
   assert.match(fnBody, /\|\| true/, 'the sweep call must tolerate failure');
   // The call sits at the top level of the dispatch flow, before the detach decision, so it
   // runs exactly once per invocation (the detached child never re-runs the top level). The

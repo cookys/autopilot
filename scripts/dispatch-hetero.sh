@@ -18099,7 +18099,8 @@ grok_boundary_drop() { # 停掉精簡，刪掉這一輪的紀錄與附檔
 
 grok_boundary_sweep_stale() { # 收掉之前被強制結束的派工留下的過期紀錄；只在 grok 派工開始時由頂層呼叫，best effort，成敗都不影響派工
   [ "${IS_GROK:-0}" -eq 1 ] || return 0
-  node "$SELF_DIR/lib/grok-boundary-sweep.js" || true
+  # 5 秒上限（kbound2）：行程表卡在沒回應的網路掛載時 timeout 收掉掃描，派工開場永不被拖住
+  timeout 5 node "$SELF_DIR/lib/grok-boundary-sweep.js" || true
 }
 
 # --- Child-process environment allowlist (chain protection A) ---------------------------------

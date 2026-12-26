@@ -12,6 +12,28 @@ HELP_RC=$?
 assert_exit_code "$HELP_RC" "0" "--help exits 0"
 assert_contains "$HELP_OUT" "reviewer" "--help prints reviewer contract"
 
+# The reviewer qualifier fail-closes (exit 2) at its sandbox precondition before any case
+# runs on a host that blocks unprivileged user namespaces: scripts/engine-qualify.js:138
+# hardcodes /usr/bin/bwrap, verifySandboxRuntime (engine-qualify.js:1047) probes it for
+# every qualification run and every transport (engine-qualify.js:7132). On such a host
+# that is a host capability gap — the product correctly refuses to hold an exam without
+# its sandbox — not a product defect and not a stale expectation, so sections 2-5 below
+# SKIP with an explicit "does not count as passing" record instead of going red; section
+# 1 above needs no sandbox and runs everywhere. Same guard shape as the standalone
+# qualifier precondition in codex-plugin-package.test.sh, and as
+# nonclaude-home-deny.test.sh / campaign-dispatch-projection.test.sh. Skip only on the
+# named restriction (sysctl reads 1 AND the product's own probe fails); any other bwrap
+# failure stays red.
+if [[ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null)" == "1" ]] \
+  && ! /usr/bin/bwrap --die-with-parent --new-session --unshare-pid --unshare-net \
+    --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib /lib \
+    --symlink usr/lib64 /lib64 --proc /proc --dev /dev --tmpfs /tmp \
+    --dir /work --chdir /work --clearenv /bin/true >/dev/null 2>&1; then
+  echo "SKIP [engine-qualify-a] bwrap cannot create a namespace on this host (kernel.apparmor_restrict_unprivileged_userns=1): sections 2-5 (reviewer sandbox precondition) did not run and do not count as passing"
+  finalize_test
+  exit 0
+fi
+
 # 2) Correct panel verdicts -> evaluation passes, but serialized output has no authority.
 PASS_OUT="$($SCRIPT "${QUALIFY_ARGS[@]}" --panel-cmd "$PASS_PANEL" 2>&1)"
 PASS_RC=$?

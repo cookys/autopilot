@@ -33,7 +33,7 @@ Role name, model, and mode for `resolve-dispatch` live in `scripts/lib/routing-t
 | Role | Model | Mode | Rationale |
 |------|-------|------|-----------|
 | **planner** | sonnet | plan |  |
-| **reviewer** | grok-4.7 | plan |  |
+| **reviewer** | gemini-4-neon-high | plan |  |
 | **debugger** | opus | plan |  |
 | **implementer** | qwen4-a3b | default |  |
 | **foreman** | gpt-6.1-terra | default |  |

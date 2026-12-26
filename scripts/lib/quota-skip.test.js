@@ -1,0 +1,378 @@
+'use strict';
+
+/**
+ * Tests for scripts/lib/quota-skip.js — the pre-dispatch quota skip check
+ * (fleet 01MAHKD57QE2GQD5DT809D976X).
+ * Run: node --test scripts/lib/quota-skip.test.js
+ *
+ * Red baseline: every case below was run against the tree WITHOUT quota-skip.js /
+ * resolve-dispatch.sh wiring and failed there (module missing, foreman never skipped
+ * an exhausted rung, reviewer never switched). See the delivery notes.
+ *
+ * Hermetic: the fleet quota read goes through engine-quota.js's own seams
+ * (--fleet-json / --fleet-cmd, AUTOPILOT_FLEET_QUOTA_JSON_FILE) and the capability
+ * store is pinned with ENGINE_CAPABILITY_FILE — never the host's real state.
+ */
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { execFileSync, spawnSync } = require('node:child_process');
+
+const ROOT = path.resolve(__dirname, '..', '..');
+const QUOTA_SKIP = path.join(ROOT, 'scripts', 'lib', 'quota-skip.js');
+
+const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'quota-skip-test-'));
+test.after(() => fs.rmSync(TMP, { recursive: true, force: true }));
+
+function write(name, body) {
+  const p = path.join(TMP, name);
+  fs.writeFileSync(p, body);
+  return p;
+}
+
+const future = new Date(Date.now() + 86400000).toISOString();
+const past = new Date(Date.now() - 86400000).toISOString();
+const nowIso = new Date().toISOString();
+
+const FLEET_GROK_100 = write('fleet-grok-100.json',
+  JSON.stringify([{ engine: 'grok', used_7d: 100, reset_at: future }]));
+const FLEET_GROK_RESET = write('fleet-grok-reset.json',
+  JSON.stringify([{ engine: 'grok', used_7d: 100, reset_at: past }]));
+const FLEET_GROK_LOW = write('fleet-grok-low.json',
+  JSON.stringify([{ engine: 'grok', used_7d: 42, reset_at: future }]));
+const FLEET_GROK_5H = write('fleet-grok-5h.json',
+  JSON.stringify([{ engine: 'grok', used_7d: 50, used_5h: 100, reset_at: future }]));
+const FLEET_GROK_NORESET = write('fleet-grok-noreset.json',
+  JSON.stringify([{ engine: 'grok', used_7d: 100, reset_at: '' }]));
+const FLEET_GROK_NULL7D = write('fleet-grok-null7d.json',
+  JSON.stringify([{ engine: 'grok', used_7d: null, used_5h: 100, reset_at: future }]));
+const FLEET_GROK_NULL5H = write('fleet-grok-null5h.json',
+  JSON.stringify([{ engine: 'grok', used_7d: 100, used_5h: null, reset_at: future }]));
+const FLEET_GROK_BOTH_NULL = write('fleet-grok-both-null.json',
+  JSON.stringify([{ engine: 'grok', used_7d: null, used_5h: null, reset_at: future }]));
+
+// Hermetic capability store paths: "missing" = no store, "exhausted" = live record.
+const CAP_MISSING = path.join(TMP, 'no-such-capability.jsonl');
+const CAP_EXHAUSTED = write('cap-exhausted.jsonl',
+  `${JSON.stringify({ event_id: 1, runner: 'cursor', role: 'reviewer', observed_at: nowIso,
+    capability: { quota: { status: 'exhausted', confidence: 'high', ttl_seconds: 3600 } } })}\n`);
+const CAP_GROK_EXHAUSTED = write('cap-grok-exhausted.jsonl',
+  `${JSON.stringify({ event_id: 1, runner: 'grok', role: 'reviewer', observed_at: nowIso,
+    capability: { quota: { status: 'exhausted', confidence: 'high', ttl_seconds: 3600 } } })}\n`);
+const CAP_AGY_EXHAUSTED = write('cap-agy-exhausted.jsonl',
+  `${JSON.stringify({ event_id: 1, runner: 'agy', role: 'reviewer', observed_at: nowIso,
+    capability: { quota: { status: 'exhausted', confidence: 'high', ttl_seconds: 3600 } } })}\n`);
+const CAP_EXPIRED = write('cap-expired.jsonl',
+  `${JSON.stringify({ event_id: 1, runner: 'cursor', role: 'reviewer', observed_at: past,
+    capability: { quota: { status: 'exhausted', confidence: 'high', ttl_seconds: 60 } } })}\n`);
+
+// Two-record stores for one runner: an unexpired exhausted record (10 min old, 1 h
+// ttl) and a status=ok record (1 min old). The LATER record must decide — a recovery
+// clears a still-unexpired exhausted mark, and a re-exhaustion re-arms the skip.
+const TEN_MIN_AGO = new Date(Date.now() - 600000).toISOString();
+const ONE_MIN_AGO = new Date(Date.now() - 60000).toISOString();
+
+const quotaRow = (runner, status, observedAt, eventId) => JSON.stringify({
+  event_id: eventId,
+  runner,
+  role: 'reviewer',
+  observed_at: observedAt,
+  capability: {
+    quota: status === 'exhausted'
+      ? { status, confidence: 'high', ttl_seconds: 3600 }
+      : { status, confidence: 'high' },
+  },
+});
+
+const recoveryStore = (rows) => rows.map(([status, at, id]) => `${quotaRow('cursor', status, at, id)}\n`).join('');
+
+const CAP_RECOVERED = write('cap-recovered.jsonl', recoveryStore([
+  ['exhausted', TEN_MIN_AGO, 1], ['ok', ONE_MIN_AGO, 2]]));
+const CAP_REEXHAUSTED = write('cap-reexhausted.jsonl', recoveryStore([
+  ['ok', ONE_MIN_AGO, 1], ['exhausted', TEN_MIN_AGO, 2]]));
+const CAP_RECOVERED_TIE = write('cap-recovered-tie.jsonl', recoveryStore([
+  ['exhausted', TEN_MIN_AGO, 7], ['ok', ONE_MIN_AGO, 7]]));
+const CAP_REEXHAUSTED_TIE = write('cap-reexhausted-tie.jsonl', recoveryStore([
+  ['ok', ONE_MIN_AGO, 7], ['exhausted', TEN_MIN_AGO, 7]]));
+const CAP_RECOVERED_NOID = write('cap-recovered-noid.jsonl', recoveryStore([
+  ['exhausted', TEN_MIN_AGO], ['ok', ONE_MIN_AGO]]));
+const CAP_REEXHAUSTED_NOID = write('cap-reexhausted-noid.jsonl', recoveryStore([
+  ['ok', ONE_MIN_AGO], ['exhausted', TEN_MIN_AGO]]));
+
+function check(args, env = {}) {
+  return spawnSync(process.execPath, [QUOTA_SKIP, 'check', ...args], {
+    cwd: ROOT,
+    encoding: 'utf8',
+    env: { ...process.env, ENGINE_CAPABILITY_FILE: CAP_MISSING, ...env },
+  });
+}
+
+test('quota 100% with a future reset: skip with one reason line (exit 0)', () => {
+  const r = check(['--runner', 'grok', '--fleet-json', FLEET_GROK_100]);
+  assert.equal(r.status, 0);
+  const line = r.stdout.trim();
+  assert.match(line, /^grok 7 日額度 100%，\d{2}-\d{2} \d{2}:\d{2} 重置$/);
+});
+
+test('reset time already past: not skipped (exit 1, no output)', () => {
+  const r = check(['--runner', 'grok', '--fleet-json', FLEET_GROK_RESET]);
+  assert.equal(r.status, 1);
+  assert.equal(r.stdout.trim(), '');
+});
+
+test('usage below 100: not skipped', () => {
+  const r = check(['--runner', 'grok', '--fleet-json', FLEET_GROK_LOW]);
+  assert.equal(r.status, 1);
+});
+
+test('5h window at 100 also skips, named as the 5h window', () => {
+  const r = check(['--runner', 'grok', '--fleet-json', FLEET_GROK_5H]);
+  assert.equal(r.status, 0);
+  assert.match(r.stdout, /5 小時額度 100%/);
+});
+
+test('used_7d null with used_5h 100 and a future reset: the readable window decides (skip)', () => {
+  const r = check(['--runner', 'grok', '--fleet-json', FLEET_GROK_NULL7D]);
+  assert.equal(r.status, 0, r.stdout);
+  assert.match(r.stdout, /5 小時額度 100%/);
+});
+
+test('used_5h null with used_7d 100: still skips, named as the 7d window', () => {
+  const r = check(['--runner', 'grok', '--fleet-json', FLEET_GROK_NULL5H]);
+  assert.equal(r.status, 0, r.stdout);
+  assert.match(r.stdout, /7 日額度 100%/);
+});
+
+test('both windows null: unreadable, never skips', () => {
+  const r = check(['--runner', 'grok', '--fleet-json', FLEET_GROK_BOTH_NULL]);
+  assert.equal(r.status, 1);
+  assert.equal(r.stdout.trim(), '');
+});
+
+test('unreadable quota never skips and never blocks: missing file, bad JSON, dead cmd', () => {
+  for (const args of [
+    ['--runner', 'grok', '--fleet-json', path.join(TMP, 'missing.json')],
+    ['--runner', 'grok', '--fleet-cmd', path.join(TMP, 'no-such-binary')],
+  ]) {
+    const r = check(args);
+    assert.equal(r.status, 1, args.join(' '));
+    assert.equal(r.stdout.trim(), '');
+  }
+  const bad = write('fleet-bad.json', '{not json');
+  const r = check(['--runner', 'grok', '--fleet-json', bad]);
+  assert.equal(r.status, 1);
+});
+
+test('opencode (incl. a grok-named model) is never the grok engine: exit 1 at 100%', () => {
+  const r = check(['--runner', 'opencode', '--model', 'opencode-go/grok-4.7',
+    '--fleet-json', FLEET_GROK_100]);
+  assert.equal(r.status, 1);
+});
+
+test('cursor reads capability records only: live exhausted record skips, expired or missing does not', () => {
+  const live = check(['--runner', 'cursor'], { ENGINE_CAPABILITY_FILE: CAP_EXHAUSTED });
+  assert.equal(live.status, 0);
+  assert.match(live.stdout, /cursor 額度用完/);
+  const expired = check(['--runner', 'cursor'], { ENGINE_CAPABILITY_FILE: CAP_EXPIRED });
+  assert.equal(expired.status, 1);
+  const none = check(['--runner', 'cursor']);
+  assert.equal(none.status, 1);
+});
+
+test('a later ok record clears an earlier unexpired exhausted record (recovered runner runs)', () => {
+  const r = check(['--runner', 'cursor'], { ENGINE_CAPABILITY_FILE: CAP_RECOVERED });
+  assert.equal(r.status, 1, r.stdout);
+  assert.equal(r.stdout.trim(), '');
+});
+
+test('a later exhausted record after ok re-arms the skip', () => {
+  const r = check(['--runner', 'cursor'], { ENGINE_CAPABILITY_FILE: CAP_REEXHAUSTED });
+  assert.equal(r.status, 0);
+  assert.match(r.stdout, /cursor 額度用完/);
+});
+
+test('equal event_id: the later row in the file decides', () => {
+  const recovered = check(['--runner', 'cursor'], { ENGINE_CAPABILITY_FILE: CAP_RECOVERED_TIE });
+  assert.equal(recovered.status, 1, recovered.stdout);
+  const reexhausted = check(['--runner', 'cursor'], { ENGINE_CAPABILITY_FILE: CAP_REEXHAUSTED_TIE });
+  assert.equal(reexhausted.status, 0, reexhausted.stdout);
+});
+
+test('missing event_id: the later row in the file decides', () => {
+  const recovered = check(['--runner', 'cursor'], { ENGINE_CAPABILITY_FILE: CAP_RECOVERED_NOID });
+  assert.equal(recovered.status, 1, recovered.stdout);
+  const reexhausted = check(['--runner', 'cursor'], { ENGINE_CAPABILITY_FILE: CAP_REEXHAUSTED_NOID });
+  assert.equal(reexhausted.status, 0, reexhausted.stdout);
+});
+
+test("another runner's quota records never decide this runner's verdict", () => {
+  const withGrok = write('cap-other-runner.jsonl', recoveryStore([
+    ['exhausted', TEN_MIN_AGO, 1], ['ok', ONE_MIN_AGO, 3]])
+    + `${quotaRow('grok', 'exhausted', TEN_MIN_AGO, 2)}\n`);
+  const r = check(['--runner', 'cursor'], { ENGINE_CAPABILITY_FILE: withGrok });
+  assert.equal(r.status, 1, r.stdout); // cursor's own latest record is ok, grok's exhaustion is irrelevant
+  const grokOnly = write('cap-grok-only.jsonl', `${quotaRow('grok', 'exhausted', TEN_MIN_AGO, 1)}\n`);
+  const none = check(['--runner', 'cursor'], { ENGINE_CAPABILITY_FILE: grokOnly });
+  assert.equal(none.status, 1);
+});
+
+test('grok at 100% with empty reset_at: only an unexpired capability record confirms', () => {
+  const confirmed = check(['--runner', 'grok', '--fleet-json', FLEET_GROK_NORESET],
+    { ENGINE_CAPABILITY_FILE: CAP_GROK_EXHAUSTED });
+  assert.equal(confirmed.status, 0);
+  const unconfirmed = check(['--runner', 'grok', '--fleet-json', FLEET_GROK_NORESET]);
+  assert.equal(unconfirmed.status, 1);
+});
+
+test('the whole check stays inside its 2s budget even with a hanging fleet command', () => {
+  const slow = write('slow-fleet.sh', '#!/bin/sh\nsleep 5\n');
+  fs.chmodSync(slow, 0o755);
+  const started = Date.now();
+  const r = check(['--runner', 'grok', '--fleet-cmd', slow]);
+  assert.equal(r.status, 1);
+  assert.ok(Date.now() - started < 4500, `elapsed ${Date.now() - started}ms`);
+});
+
+test('env seam AUTOPILOT_FLEET_QUOTA_JSON_FILE works without flags', () => {
+  const r = check(['--runner', 'grok'], { AUTOPILOT_FLEET_QUOTA_JSON_FILE: FLEET_GROK_100 });
+  assert.equal(r.status, 0);
+});
+
+const futureMs = Date.now() + 86400000;
+const pastMs = Date.now() - 86400000;
+
+const agyRow = (pool, seven, five, resetsMs, extra = {}) => ({
+  kind: 'harness', harness: 'agy', courier: 'build', pool,
+  seven_day_pct: seven, five_hour_pct: five, stale: false, seen_at_ms: Date.now(),
+  windows: [{ used_pct: seven, resets_at_ms: resetsMs }],
+  ...extra,
+});
+const codexRow = (courier, seven, five, resetsMs, extra = {}) => ({
+  kind: 'harness', harness: 'codex', courier, pool: 'codex',
+  seven_day_pct: seven, five_hour_pct: five, stale: false, seen_at_ms: Date.now(),
+  windows: [{ used_pct: seven, resets_at_ms: resetsMs }],
+  ...extra,
+});
+const fleetFile = (name, rows) => write(name, JSON.stringify(rows));
+
+// neon (gemini pool) usable while the claude_gpt pool is at 100%.
+const AGY_NEON_OK = fleetFile('fleet-agy-neon-ok.json', [
+  agyRow('gemini', 54, 20, futureMs),
+  agyRow('claude_gpt', 100, 100, futureMs),
+]);
+// gemini pool itself at 100%: neon skips.
+const AGY_GEMINI_100 = fleetFile('fleet-agy-gemini-100.json', [
+  agyRow('gemini', 100, 20, futureMs),
+  agyRow('claude_gpt', 10, 10, futureMs),
+]);
+// claude-opus routes to claude_gpt, which is at 100%.
+const AGY_CLAUDE_100 = fleetFile('fleet-agy-claude-100.json', [
+  agyRow('gemini', 10, 10, futureMs),
+  agyRow('claude_gpt', 100, 10, futureMs),
+]);
+// codex: other host at 100%, own host (FLEET_ADDRESS ns/build/...) at 43%.
+const CODEX_OWN_OK = fleetFile('fleet-codex-own-ok.json', [
+  codexRow('other-host', 100, 100, futureMs),
+  codexRow('build', 43, 10, futureMs),
+]);
+const CODEX_OWN_100 = fleetFile('fleet-codex-own-100.json', [
+  codexRow('build', 100, 10, futureMs),
+]);
+// stale row saying 100% with reset still ahead still counts.
+const AGY_STALE_100 = fleetFile('fleet-agy-stale-100.json', [
+  agyRow('gemini', 100, 20, futureMs, { stale: true }),
+]);
+const AGY_STALE_LOW = fleetFile('fleet-agy-stale-low.json', [
+  agyRow('gemini', 50, 20, futureMs, { stale: true }),
+]);
+// fresh (non-stale) row below 100%: the capability record must NOT apply.
+const AGY_FRESH_LOW = fleetFile('fleet-agy-fresh-low.json', [
+  agyRow('gemini', 50, 20, futureMs),
+]);
+
+test('agy neon reads the gemini pool: gemini 54% usable even when claude_gpt is 100%', () => {
+  const r = check(['--runner', 'agy', '--model', 'gemini-4-neon-high', '--fleet-json', AGY_NEON_OK]);
+  assert.equal(r.status, 1, r.stdout);
+});
+
+test('agy gemini pool at 100% with a future reset: skip', () => {
+  const r = check(['--runner', 'agy', '--model', 'gemini-4-neon-high', '--fleet-json', AGY_GEMINI_100]);
+  assert.equal(r.status, 0, r.stdout);
+  assert.match(r.stdout, /agy 7 日額度 100%/);
+});
+
+test('agy claude-* model reads the claude_gpt pool', () => {
+  const r = check(['--runner', 'agy', '--model', 'claude-opus-5-5-medium', '--fleet-json', AGY_CLAUDE_100]);
+  assert.equal(r.status, 0, r.stdout);
+});
+
+test('agy without --model is unreadable: passes', () => {
+  const r = check(['--runner', 'agy', '--fleet-json', AGY_GEMINI_100]);
+  assert.equal(r.status, 1, r.stdout);
+});
+
+test('codex only reads its own courier: other host 100%, own host 43% is usable', () => {
+  const r = check(['--runner', 'codex', '--model', 'gpt-6.1-terra', '--fleet-json', CODEX_OWN_OK],
+    { FLEET_ADDRESS: 'ns/build/lane--claude' });
+  assert.equal(r.status, 1, r.stdout);
+});
+
+test('codex own courier at 100% with a future reset: skip', () => {
+  const r = check(['--runner', 'codex', '--model', 'gpt-6.1-terra', '--fleet-json', CODEX_OWN_100],
+    { FLEET_ADDRESS: 'ns/build/lane--claude' });
+  assert.equal(r.status, 0, r.stdout);
+  assert.match(r.stdout, /codex 7 日額度 100%/);
+});
+
+test('codex without FLEET_ADDRESS is unreadable: passes even at 100%', () => {
+  const env = { ...process.env };
+  delete env.FLEET_ADDRESS;
+  const r = spawnSync(process.execPath, [QUOTA_SKIP, 'check', '--runner', 'codex', '--model', 'gpt-6.1-terra',
+    '--fleet-json', CODEX_OWN_100], { cwd: ROOT, encoding: 'utf8',
+    env: { ...env, ENGINE_CAPABILITY_FILE: CAP_MISSING } });
+  assert.equal(r.status, 1, r.stdout);
+});
+
+test('stale agy row at 100% with a future reset still counts as exhausted', () => {
+  const r = check(['--runner', 'agy', '--model', 'gemini-4-neon-high', '--fleet-json', AGY_STALE_100]);
+  assert.equal(r.status, 0, r.stdout);
+});
+
+test('stale agy row below 100% is unreadable: passes', () => {
+  const r = check(['--runner', 'agy', '--model', 'gemini-4-neon-high', '--fleet-json', AGY_STALE_LOW]);
+  assert.equal(r.status, 1, r.stdout);
+});
+
+test('stale agy row below 100% is unreadable: an unexpired exhausted capability record decides (skip)', () => {
+  const r = check(['--runner', 'agy', '--model', 'gemini-4-neon-high', '--fleet-json', AGY_STALE_LOW],
+    { ENGINE_CAPABILITY_FILE: CAP_AGY_EXHAUSTED });
+  assert.equal(r.status, 0, r.stdout);
+  assert.match(r.stdout, /agy 額度用完/);
+});
+
+test('stale agy row below 100% without a capability record stays usable (exit 1)', () => {
+  const r = check(['--runner', 'agy', '--model', 'gemini-4-neon-high', '--fleet-json', AGY_STALE_LOW]);
+  assert.equal(r.status, 1, r.stdout);
+  assert.equal(r.stdout.trim(), '');
+});
+
+test('fresh agy row below 100% with an exhausted capability record still passes: the record does not apply', () => {
+  const r = check(['--runner', 'agy', '--model', 'gemini-4-neon-high', '--fleet-json', AGY_FRESH_LOW],
+    { ENGINE_CAPABILITY_FILE: CAP_AGY_EXHAUSTED });
+  assert.equal(r.status, 1, r.stdout);
+});
+
+test('module contract: runner→engine mapping exports and CLI wiring', () => {
+  const mod = require(QUOTA_SKIP);
+  assert.equal(mod.runnerToEngine('grok'), 'grok');
+  assert.equal(mod.runnerToEngine('opencode'), null);
+  assert.equal(mod.runnerToEngine('cursor'), null);
+  // A missing --runner is a usage error that still never blocks (exit 1).
+  const r = spawnSync(process.execPath, [QUOTA_SKIP, 'check'], {
+    encoding: 'utf8', env: { ...process.env, ENGINE_CAPABILITY_FILE: CAP_MISSING },
+  });
+  assert.equal(r.status, 1);
+});

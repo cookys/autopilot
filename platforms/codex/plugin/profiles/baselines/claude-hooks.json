@@ -202,7 +202,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/gate-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/operator-quote-source-guard.js",
+            "command": "f=${CLAUDE_PLUGIN_ROOT}/hooks/operator-quote-source-guard.sh;[ -f \"$f\" ]|| { echo \"hook 檔不存在，已放行: operator-quote-source-guard.sh\" >&2; l=${AUTOPILOT_HOOK_LOG:-${XDG_STATE_HOME:-$HOME/.local/state}/autopilot/hook-log.jsonl}; [ \"$l\" != off ]&& { [ \"${l#*/}\" != \"$l\" ]&&mkdir -p \"${l%/*}\"; printf '{\"at\":\"%s\",\"event\":\"PreToolUse\",\"file\":\"operator-quote-source-guard.sh\",\"result\":\"missing_file\"}\\n' \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\" >>\"$l\"; } 2>/dev/null; exit 0; }; exec sh \"$f\"",
             "timeout": 5,
             "onFailure": "continue"
           }
@@ -357,7 +357,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/proc-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/opt-in-multiplexer.js Stop"
+            "command": "f=${CLAUDE_PLUGIN_ROOT}/hooks/opt-in-multiplexer-stop.sh;[ -f \"$f\" ]|| { echo \"hook 檔不存在，已放行: opt-in-multiplexer-stop.sh\" >&2; l=${AUTOPILOT_HOOK_LOG:-${XDG_STATE_HOME:-$HOME/.local/state}/autopilot/hook-log.jsonl}; [ \"$l\" != off ]&& { [ \"${l#*/}\" != \"$l\" ]&&mkdir -p \"${l%/*}\"; printf '{\"at\":\"%s\",\"event\":\"Stop\",\"file\":\"opt-in-multiplexer-stop.sh\",\"result\":\"missing_file\"}\\n' \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\" >>\"$l\"; } 2>/dev/null; exit 0; }; exec sh \"$f\""
           }
         ]
       },
@@ -384,7 +384,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/proc-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/unmerged-ship-advisory.js"
+            "command": "f=${CLAUDE_PLUGIN_ROOT}/hooks/unmerged-ship-advisory.sh;[ -f \"$f\" ]|| { echo \"hook 檔不存在，已放行: unmerged-ship-advisory.sh\" >&2; l=${AUTOPILOT_HOOK_LOG:-${XDG_STATE_HOME:-$HOME/.local/state}/autopilot/hook-log.jsonl}; [ \"$l\" != off ]&& { [ \"${l#*/}\" != \"$l\" ]&&mkdir -p \"${l%/*}\"; printf '{\"at\":\"%s\",\"event\":\"Stop\",\"file\":\"unmerged-ship-advisory.sh\",\"result\":\"missing_file\"}\\n' \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\" >>\"$l\"; } 2>/dev/null; exit 0; }; exec sh \"$f\""
           }
         ]
       },

@@ -28,6 +28,7 @@ const {
 function usage() {
   process.stdout.write('usage: model-pool.js show [--role R]\n');
   process.stdout.write('       model-pool.js consult --role R --model M [--runner U]\n');
+  process.stdout.write('       model-pool.js pool-rows --role R\n');
   process.stdout.write('       model-pool.js default-model --runner U --role R\n');
   process.stdout.write('       model-pool.js rename-model --runner U --model M\n');
   process.stdout.write('       model-pool.js source\n');
@@ -142,6 +143,23 @@ function main(argv) {
     const loaded = loadModelPool();
     if (loaded.source === 'builtin') return 0;
     return roleAllows(role, runner, model) ? 0 : 1;
+  }
+
+  if (cmd === 'pool-rows') {
+    // Dispatch rails (resolve-dispatch.sh reviewer fallback): the role's published pool
+    // rows in pool order — side, runner, model, one TSV line each. Listing only; the
+    // caller owns the skip rules and checks `source` before walking.
+    if (!role) {
+      process.stderr.write('model-pool: pool-rows needs --role\n');
+      return 2;
+    }
+    const { pool } = rolePool(role);
+    for (const side of ['cloud', 'local']) {
+      for (const row of pool[side] || []) {
+        process.stdout.write(`${side}\t${row.runner}\t${row.model}\n`);
+      }
+    }
+    return 0;
   }
 
   process.stderr.write(`model-pool: unknown command ${cmd}\n`);

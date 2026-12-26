@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "entries": [
+    {
+      "role": "foreman",
+      "until": "2026-12-31T03:42:00Z",
+      "seat": {
+        "model": "claude-sonnet-5-5",
+        "mode": "default",
+        "agent": "",
+        "runner": "claude-native",
+        "effort": "medium"
+      },
+      "on_unavailable": "stop",
+      "source": "fleet 01MAHKD57QE2GQD5DT809D976X"
+    }
+  ]
+}

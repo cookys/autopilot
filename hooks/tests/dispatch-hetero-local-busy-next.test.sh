@@ -1125,4 +1125,36 @@ fi
 SCRIPT="$LBN_SCRIPT_SAVE"
 lbn_clear_pool
 
+# (23) allowlist + local probe not_in_allowlist: stop with engine_unavailable, no engine runs.
+lbn_fresh_quota_dir
+lbn_pool_rows '[{"runner":"grok","model":"grok-4.7","hint":"test grok"},{"runner":"cc-shim","model":"MiniMax-M3","endpoint":"minimax","hint":"test minimax"}]'
+run_case allow-not-in-list \
+  'LBN_SLOT_RESULT={"choose":false,"reason":"not_in_allowlist","detail":"model_not_in_allowlist","local_lease":{"status":null},"local_slots":{"free":0}}' \
+  'AUTOPILOT_LOCAL_MODEL_ALLOW=qwen4-a3b'
+assert_eq "$CASE_EXIT" 1 'allow-not-in-list: exits 1'
+assert_contains "$CASE_OUT" 'engine_unavailable' 'allow-not-in-list: engine_unavailable is printed'
+assert_contains "$CASE_OUT" 'reason not_in_allowlist' 'allow-not-in-list: the slot reason is named'
+for _lbn_eng in grok claude cursor codex agy opencode; do lbn_calls_absent "$_lbn_eng" 'allow-not-in-list'; done
+
+# (24) allowlist + local probe no_free_slot: same stop, never the cloud fallback.
+lbn_fresh_quota_dir
+lbn_pool_rows '[{"runner":"grok","model":"grok-4.7","hint":"test grok"},{"runner":"cc-shim","model":"MiniMax-M3","endpoint":"minimax","hint":"test minimax"}]'
+run_case allow-no-free-slot \
+  'LBN_SLOT_RESULT={"choose":false,"reason":"no_free_slot","detail":"all_full","local_lease":{"status":null},"local_slots":{"free":0}}' \
+  'AUTOPILOT_LOCAL_MODEL_ALLOW=qwen4-a3b'
+assert_eq "$CASE_EXIT" 1 'allow-no-free-slot: exits 1'
+assert_contains "$CASE_OUT" 'engine_unavailable' 'allow-no-free-slot: engine_unavailable is printed'
+assert_contains "$CASE_OUT" 'reason no_free_slot' 'allow-no-free-slot: the slot reason is named'
+for _lbn_eng in grok claude cursor codex agy opencode; do lbn_calls_absent "$_lbn_eng" 'allow-no-free-slot'; done
+
+# (25) no allowlist + no_free_slot: unchanged — moves to the next engine (grok, then minimax).
+lbn_fresh_quota_dir
+lbn_pool_rows '[{"runner":"grok","model":"grok-4.7","hint":"test grok"},{"runner":"cc-shim","model":"MiniMax-M3","endpoint":"minimax","hint":"test minimax"}]'
+run_case no-allow-no-free-slot \
+  'LBN_SLOT_RESULT={"choose":false,"reason":"no_free_slot","detail":"all_full","local_lease":{"status":null},"local_slots":{"free":0}}'
+assert_eq "$CASE_EXIT" 0 'no-allow-no-free-slot: the dispatch completes on a later engine'
+lbn_calls_count grok 1 'no-allow-no-free-slot'
+lbn_calls_count claude 1 'no-allow-no-free-slot'
+lbn_clear_pool
+
 finalize_test

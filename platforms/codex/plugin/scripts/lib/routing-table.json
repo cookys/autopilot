@@ -1,7 +1,7 @@
 {
   "roles": {
     "planner": { "model": "sonnet", "mode": "plan", "agent": "autopilot:planner" },
-    "reviewer": { "model": "grok-4.7", "mode": "plan", "agent": "autopilot:reviewer", "runner": "grok", "effort": "low" },
+    "reviewer": { "model": "gemini-4-neon-high", "mode": "plan", "agent": "autopilot:reviewer", "runner": "agy", "effort": "high" },
     "debugger": { "model": "opus", "mode": "plan", "agent": "autopilot:debugger" },
     "implementer": { "model": "qwen4-a3b", "mode": "default", "agent": "", "runner": "cc-shim", "endpoint": "qwen4_35b_local", "sandbox": "bwrap", "fallback": { "model": "qwen-local", "endpoint": "qwen_local", "effort": "medium", "runner": "cc-shim" } },
     "foreman": { "model": "gpt-6.1-terra", "mode": "default", "agent": "", "runner": "codex", "effort": "medium" },
@@ -207,7 +207,7 @@
         {
           "key": "hydrogen",
           "runner": "agy",
-          "model": "gemini-helium-high",
+          "model": "gemini-4-neon-high",
           "effort": "high",
           "family": "google"
         },

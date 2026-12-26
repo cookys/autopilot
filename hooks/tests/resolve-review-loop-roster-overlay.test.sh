@@ -22,6 +22,7 @@ TEMPLATE="$REPO_ROOT/project-config-template/review-loop-config.md"
 
 # jq-free field read from the resolver's JSON.
 jget() { node -e 'const d=JSON.parse(require("fs").readFileSync(0,"utf8"));const v=d[process.argv[1]];process.stdout.write(typeof v==="string"?v:JSON.stringify(v));' "$1"; }
+has_key() { node -e 'const d=JSON.parse(require("fs").readFileSync(0,"utf8"));process.stdout.write(String(Object.prototype.hasOwnProperty.call(d, process.argv[1])));' "$1"; }
 
 # 1. roster resolved straight from the template (no repo file in the way).
 ROSTER_JSON="$(REVIEW_LOOP_CONFIG_OVERRIDE="$TEMPLATE" bash "$SCRIPT" 2>/dev/null)"; rc=$?
@@ -38,6 +39,7 @@ for k in reviewer_engine reviewer_effort reviewer_runner reviewer_endpoint \
          qc_panel min_panel_size qc_panel_aggregation consult_engine discuss_engine; do
   assert_eq "$(printf '%s' "$ROSTER_JSON" | jget "$k")" "$(printf '%s' "$STUB_JSON" | jget "$k")" "stub follows the roster for $k"
 done
+assert_eq "false" "$(printf '%s' "$STUB_JSON" | has_key cn_models)" "default (unset cn_models) omits cn_models from JSON (absent means allow)"
 assert_eq "Qwen3.8-27B-QUASAR-NVFP4" "$(printf '%s' "$STUB_JSON" | jget reviewer_engine)" "roster loop reviewer is the local qwen"
 assert_eq "anthropic-compatible" "$(printf '%s' "$STUB_JSON" | jget reviewer_runner)" "roster loop reviewer runner is anthropic-compatible"
 assert_eq "default" "$(printf '%s' "$STUB_JSON" | jget reviewer_effort)" "roster loop reviewer effort is default"
@@ -282,6 +284,7 @@ assert_eq "0" "$rc" "check-contract-schema.js exits 0 at the tip"
 DENY="$TEST_TMP/cn-deny.md"; printf -- '- cn_models: deny\n' > "$DENY"
 DENY_JSON="$(REVIEW_LOOP_CONFIG_OVERRIDE="$DENY" bash "$SCRIPT" 2>"$TEST_TMP/cn-deny.err")"; rc=$?
 assert_eq "0" "$rc" "cn_models: deny resolves"
+assert_eq "true" "$(printf '%s' "$DENY_JSON" | has_key cn_models)" "deny emits cn_models in JSON"
 assert_eq "deny" "$(printf '%s' "$DENY_JSON" | jget cn_models)" "JSON reports cn_models deny"
 assert_eq "gemini-helium-high" "$(printf '%s' "$DENY_JSON" | jget reviewer_engine)" "deny replaces the qwen reviewer with the first non-CN fallback"
 assert_eq "agy" "$(printf '%s' "$DENY_JSON" | jget reviewer_runner)" "deny replacement runner comes from routing-table fallback.reviewer"
@@ -309,7 +312,8 @@ node "$REPO_ROOT/scripts/lib/roster-overlay.js" --template "$TEMPLATE" --repo "$
 diff <(sort "$TEST_TMP/cn-allow.eff") <(sort "$TEST_TMP/cn-unset.eff") > "$TEST_TMP/cn-diff.txt" || true
 assert_eq "" "$(cat "$TEST_TMP/cn-diff.txt")" "allow and unset carry the same lines (only the cn_models line's position differs by source)"
 ALLOW_JSON="$(REVIEW_LOOP_CONFIG_OVERRIDE="$ALLOW" bash "$SCRIPT" 2>/dev/null)"
-assert_eq "allow" "$(printf '%s' "$ALLOW_JSON" | jget cn_models)" "JSON reports cn_models allow"
+assert_eq "false" "$(printf '%s' "$ALLOW_JSON" | has_key cn_models)" "cn_models: allow omits cn_models from JSON (absent means allow)"
+assert_eq "allow" "$(REVIEW_LOOP_CONFIG_OVERRIDE="$ALLOW" bash "$SCRIPT" --field cn_models 2>/dev/null)" "--field cn_models still prints allow when JSON omits it"
 assert_eq "$(printf '%s' "$STUB_JSON" | jget reviewer_engine)" "$(printf '%s' "$ALLOW_JSON" | jget reviewer_engine)" "allow keeps the roster reviewer"
 
 # An unknown value is treated as deny, with one stderr reason line.

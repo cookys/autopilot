@@ -4158,7 +4158,6 @@ const validPayload = {
   roster_overrides: [],
   reviewer_on_engine_unavailable: '',
   reviewer_cloud_fallback_rung: null,
-  cn_models: 'allow',
   strict_l5_policy_override: '',
   brain_seat: null,
 };

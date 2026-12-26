@@ -99,8 +99,7 @@
     "review_fresh_context",
     "roster_overrides",
     "reviewer_on_engine_unavailable",
-    "reviewer_cloud_fallback_rung",
-    "cn_models"
+    "reviewer_cloud_fallback_rung"
   ],
   "properties": {
     "reviewer_engine": {
@@ -927,7 +926,7 @@
     "cn_models": {
       "type": "string",
       "enum": ["allow", "deny"],
-      "description": "Project knob (not a seat): deny keeps Chinese-family engines out of review/consult seats (roster-overlay.js swaps them for the first non-Chinese fallback, filters the fallback lists and qc_panel, clears Chinese cloud-fallback rungs). Any other written value is treated as deny. The implementer seat is untouched."
+      "description": "Project knob (not a seat): deny keeps Chinese-family engines out of review/consult seats (roster-overlay.js swaps them for the first non-Chinese fallback, filters the fallback lists and qc_panel, clears Chinese cloud-fallback rungs). Any other written value is treated as deny. The implementer seat is untouched. Emitted only when the project config sets it to deny; absent means allow."
     }
   },
   "required": [
@@ -1024,8 +1023,7 @@
     "review_fresh_context",
     "roster_overrides",
     "reviewer_on_engine_unavailable",
-    "reviewer_cloud_fallback_rung",
-    "cn_models"
+    "reviewer_cloud_fallback_rung"
   ],
   "additionalProperties": true
 }

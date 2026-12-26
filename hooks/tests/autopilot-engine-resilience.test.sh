@@ -33,7 +33,21 @@ const engine = new AutopilotEngine({
         insertions: 10,
         deletions: 1,
         commit: '1111111111111111111111111111111111111111',
-        worktree: '$HOME/.gemini/antigravity-cli/scratch/some-run/worktree',
+        // The gate needs an ABSOLUTE path outside --cwd. The old fixture
+        // '$HOME/.gemini/...' was a literal (the heredoc is quoted, so no
+        // shell expansion) and therefore relative, and lib.sh points both HOME
+        // and TMPDIR inside TEST_TMP — so no home/tmpdir-derived form can ever
+        // escape. A sibling of the task cwd is outside it by construction.
+        worktree: path.resolve(
+          testTmp,
+          '..',
+          'agent-home',
+          '.gemini',
+          'antigravity-cli',
+          'scratch',
+          'some-run',
+          'worktree',
+        ),
         agent_log: '/tmp/fake.log',
         error: null,
       },

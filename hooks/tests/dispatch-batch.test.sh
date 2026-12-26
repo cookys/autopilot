@@ -165,10 +165,17 @@ mkunit "$R6" ui  run6 "src/ui/a.ts"  "ui change"
 mkunit "$R6" api run6 "src/api/b.ts" "api change"
 # The integration worktree is transient; a post-checkout hook (run inside each new worktree)
 # records where it was placed. Run from an unrelated cwd: placement follows --repo, not the cwd.
+# This leg guards the in-repo placement, so pin the fast root off for this call only:
+# lib.sh pins AUTOPILOT_FAST_ROOT under TEST_TMP, and resolve-repo-placement.js
+# then (correctly) prefers <fast-root>/hetero-wt over <repo>/.claude/worktrees/.
+# With the fast root off the resolver falls back to the in-repo leg asserted below.
 R6_HOOKLOG="$TEST_TMP/r6-checkouts.log"
 printf '#!/bin/sh\npwd -P >> "%s"\n' "$R6_HOOKLOG" > "$R6/.git/hooks/post-checkout"; chmod +x "$R6/.git/hooks/post-checkout"
 mkdir -p "$TEST_TMP/elsewhere"
+R6_FAST_ROOT_SAVED="${AUTOPILOT_FAST_ROOT:-}"
+export AUTOPILOT_FAST_ROOT=off
 OUT="$(cd "$TEST_TMP/elsewhere" && "$SCRIPT" merge-back --repo "$R6" --units "$TEST_TMP/units3.jsonl" --run-id run6 --base main)"; EXIT=$?
+if [ -n "$R6_FAST_ROOT_SAVED" ]; then export AUTOPILOT_FAST_ROOT="$R6_FAST_ROOT_SAVED"; else unset AUTOPILOT_FAST_ROOT; fi
 rm -f "$R6/.git/hooks/post-checkout"
 INTEG_PLACED="$(grep '/batch-integ-run6-' "$R6_HOOKLOG" 2>/dev/null | head -n 1)"
 case "$INTEG_PLACED" in "$(realpath "$R6")/.claude/worktrees/batch-integ-run6-"??????) __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) ;; *) fail "merge-back: integration worktree under --repo's .claude/worktrees/ (got '$INTEG_PLACED')" ;; esac

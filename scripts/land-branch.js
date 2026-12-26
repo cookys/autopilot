@@ -236,6 +236,7 @@ function parseArgs(argv) {
     hosts: 'hosts',
     kind: 'kind',
     next: 'next',
+    repo: 'repo',
   };
   for (let i = 0; i < argv.length; i += 1) {
     const flag = argv[i];
@@ -1076,6 +1077,17 @@ function main() {
       status: 'usage', sha: null, new_red: [], checks: {}, log: log.logPath, detail: error.message,
     })}\n`);
     process.exit(2);
+  }
+  try {
+    if (opts.repo) process.chdir(opts.repo);
+    const { liveRoots, isLive, hint } = require('./lib/live-checkout.js');
+    const target = opts.repo ? path.resolve(opts.repo) : process.cwd();
+    if (isLive(target, liveRoots({ pluginRoot: null, env: process.env }))) {
+      finish({ status: 'live_checkout', detail: hint(target) }, 2);
+    }
+  } catch (error) {
+    if (error && error.constructor && error.constructor.name === 'MemberExit') throw error;
+    /* live-checkout guard is best-effort; fall through to normal handling */
   }
   try {
     opts.review = readReview(opts.reviewJson);

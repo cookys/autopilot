@@ -619,6 +619,25 @@ for (const cmd of [
     assert.strictEqual(r.reason, secretDenialBlocked);
   });
 }
+// guardmsg4b: a recursive key-name search over the whole current dir gets one extra sentence
+// pointing at a content-free way to search. The verdict is unchanged; the sentence appears in
+// this case only — every other secret-print denial keeps the plain message above.
+const keyWalkHint = '搜原始碼用 git grep，或加 --include 指定副檔名。';
+const keyWalkDenialBlocked = secretDenial.replace(' (secret-print)', `${keyWalkHint} (secret-print)`) + secretDenialBlocked.slice(secretDenial.length);
+test('secret-print: a recursive key-name walk of the whole current dir adds the git-grep hint', () => {
+  for (const cmd of ['rg TOKEN', 'grep -rn TOKEN .', 'grep -Rn TOKEN .']) {
+    const r = run(cmd);
+    assert.strictEqual(r.status, 0, cmd);
+    assert.strictEqual(r.deny, true, cmd);
+    assert.strictEqual(r.reason, keyWalkDenialBlocked, cmd);
+  }
+  // same key name, not a whole-dir walk: the plain message stays
+  for (const cmd of ['grep -n TOKEN app.yaml', 'grep -rn TOKEN src', 'rg TOKEN src', 'rg -t yaml PASSWORD config/']) {
+    const r = run(cmd);
+    assert.strictEqual(r.deny, true, cmd);
+    assert.strictEqual(r.reason, secretDenialBlocked, cmd);
+  }
+});
 for (const cmd of [
   'grep -c PASSWORD .env', 'grep -l SECRET -r config', 'rg -q TOKEN x',
   'egrep -L SECRET config.yml', 'git grep -l DB_PASSWORD',

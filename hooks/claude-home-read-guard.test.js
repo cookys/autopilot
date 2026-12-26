@@ -3663,7 +3663,7 @@ function globSegAlts(patSeg) {
     .replace('module.exports = { handle, expand, protectedHomes, targetDecision, bashDecision, isPlainNameFind };',
       'module.exports = { handle, expand, protectedHomes, targetDecision, bashDecision, isPlainNameFind, globExpandSteps: () => globExpandSteps };');
   const stage = fs.mkdtempSync(path.join(temp, 'chrg-brace-stage-'));
-  for (const rel of ['_shared/hook-log.js', 'gates.tsv', 'lib/gate-mode.js', 'lib/gate-hint.js', 'lib/seat-tool-allowlist.json', 'gate-modes.json']) {
+  for (const rel of ['_shared/hook-log.js', '_shared/guard-progress.js', 'gates.tsv', 'lib/gate-mode.js', 'lib/gate-hint.js', 'lib/seat-tool-allowlist.json', 'gate-modes.json']) {
     const dest = path.join(stage, rel);
     fs.mkdirSync(path.dirname(dest), { recursive: true });
     fs.copyFileSync(path.join(__dirname, rel), dest);
@@ -6924,4 +6924,92 @@ test('01MAHJ9DHE0ZHNA2NJV09P8M1R locked parent of the config dir: ls <parent>/*/
   try {
     denied(call('Bash', { command: `ls ${home}/*/x` }));
   } finally { fs.readdirSync = realReaddir; }
+});
+
+// ── guardmsg4b: a trigger line that may carry a password keeps file + line, withholds the line ──
+// 01MAHJ9DHE0ZHNA2NJV09P8M1R: when the trigger line itself matches a password-like form, the
+// deny message and the gate-deny row keep the file name and line number but do not print the
+// line. Every case below was already a denial; only what the message and the row may say
+// changes. The value is assembled at run time so no secret sits in this source.
+const PW = 'FK' + crypto.randomBytes(8).toString('hex') + 'LK';
+const PW_CASES = [
+  `DB_PASSWORD=${PW}; cat $HOME/.claude/settings.json`,
+  `DB_PASSWORD="${PW}"; cat $HOME/.claude/settings.json`,
+  `export API_TOKEN=${PW}; cat $HOME/.claude/settings.json`,
+  `password=${PW}; cat $HOME/.claude/settings.json`,
+  `echo --password=${PW}; cat $HOME/.claude/settings.json`,
+  `echo -p ${PW}; cat $HOME/.claude/settings.json`,
+  `echo --token ${PW}; cat $HOME/.claude/settings.json`,
+  `echo 'password: ${PW}'; cat $HOME/.claude/settings.json`,
+  `echo http://user:${PW}@host.example; cat $HOME/.claude/settings.json`,
+  `curl -u user:${PW} 2>/dev/null; cat $HOME/.claude/settings.json`,
+  `echo 'Authorization: Bearer ${PW}'; cat $HOME/.claude/settings.json`,
+  `echo "\${DB_PASSWORD:-${PW}}"; cat $HOME/.claude/settings.json`,
+  `SECRET_KEY=${PW}; cat $HOME/.claude/settings.json`,
+];
+
+test('guardmsg4b: password-like trigger lines print file and line number only, never the line', () => {
+  const git = gmsInitRepo();
+  const s = path.join(gmsRepo, 's.sh');
+  try {
+    for (const line of PW_CASES) {
+      const log = path.join(temp, `deny-pw-${PW.slice(2, 10)}`, 'gate-deny.jsonl');
+      try { fs.rmSync(path.dirname(log), { recursive: true, force: true }); } catch {}
+      fs.writeFileSync(s, `#!/bin/sh\ntrue\n${line}\n`, { mode: 0o755 });
+      git(['add', 's.sh']);
+      const res = call('Bash', { command: 'bash s.sh' }, { AUTOPILOT_GATE_DENY_LOG: log }, gmsRepo);
+      denied(res);
+      const msg = res.hookSpecificOutput.permissionDecisionReason;
+      assert.ok(msg.includes(`觸發的字在 ${s} 第 3 行（該行可能含密碼，不顯示）`), `${line.slice(0, 18)}…: ${msg}`);
+      assert.ok(!msg.includes(PW), `value leaked into the message for: ${line.slice(0, 18)}…`);
+      assert.ok(!msg.includes(PW.slice(0, 8)), `value prefix leaked into the message for: ${line.slice(0, 18)}…`);
+      const raw = fs.readFileSync(log, 'utf8');
+      const rows = readDenyRows(log);
+      assert.equal(rows.length, 1, `one row per case: ${line.slice(0, 18)}…`);
+      assert.equal(rows[0].file, s, `row keeps the file: ${line.slice(0, 18)}…`);
+      assert.equal(rows[0].line, 3, `row keeps the line number: ${line.slice(0, 18)}…`);
+      const b64 = (raw.match(/[A-Za-z0-9+/=]{20,}/g) || [])
+        .map((x) => Buffer.from(x, 'base64').toString('utf8')).join('\n') + '\n' + Buffer.from(raw, 'base64').toString('utf8');
+      for (const view of [raw, raw.replace(/"/g, ''), b64]) {
+        assert.ok(!view.includes(PW), `value leaked into the row for: ${line.slice(0, 18)}…`);
+        assert.ok(!view.includes(PW.slice(0, 8)), `value prefix leaked into the row for: ${line.slice(0, 18)}…`);
+      }
+    }
+  } finally { fs.rmSync(gmsRepo, { recursive: true, force: true }); }
+});
+
+test('guardmsg4b: a trigger line without any password-like word still prints its line text', () => {
+  const git = gmsInitRepo();
+  const s = path.join(gmsRepo, 's.sh');
+  const line = 'cat $HOME/.claude/xNORMAL4B';
+  fs.writeFileSync(s, `#!/bin/sh\ntrue\n${line}\n`, { mode: 0o755 });
+  git(['add', 's.sh']);
+  try {
+    const res = call('Bash', { command: 'bash s.sh' }, {}, gmsRepo);
+    denied(res);
+    const msg = res.hookSpecificOutput.permissionDecisionReason;
+    assert.ok(msg.includes(`觸發的字在 ${s} 第 3 行：${line}`), msg);
+    assert.ok(!msg.includes('（該行可能含密碼，不顯示）'), msg);
+  } finally { fs.rmSync(gmsRepo, { recursive: true, force: true }); }
+});
+
+test('guardmsg4b: handing the interpreter the whole own-project dir denies with the single-.jsonl sentence', () => {
+  const top = fs.mkdtempSync(path.join(temp, 'own-dir-msg-'));
+  const work = path.join(top, 'work');
+  const projects = path.join(home, '.claude', 'projects');
+  const own = path.join(projects, work.replace(/[^a-zA-Z0-9]/g, '-'));
+  for (const d of [work, own]) fs.mkdirSync(d, { recursive: true });
+  fs.writeFileSync(path.join(own, 'a.jsonl'), '{}\n');
+  fs.writeFileSync(path.join(work, 'count.py'), 'import sys\nprint(sum(len(open(p).read()) for p in sys.argv[1:]))\n');
+  try {
+    const res = call('Bash', { command: `python3 count.py ${own}` }, { CLAUDE_PROJECT_DIR: work }, work);
+    denied(res);
+    const msg = res.hookSpecificOutput.permissionDecisionReason;
+    assert.ok(msg.includes('只能指定單一 .jsonl 檔，不能給整個目錄。'), msg);
+    assert.ok(!msg.includes('才不受限'), msg);
+    // control: an ordinary config-dir denial keeps the old sentence
+    const ctl = call('Bash', { command: 'cat ~/.claude/settings.json' });
+    denied(ctl);
+    assert.ok(ctl.hookSpecificOutput.permissionDecisionReason.includes('才不受限'), ctl.hookSpecificOutput.permissionDecisionReason);
+  } finally { fs.rmSync(top, { recursive: true, force: true }); }
 });

@@ -166,15 +166,19 @@ wait_relay() { # <expected-rows> — bounded wait for the detached relay to land
 mkdir -p "$TEST_TMP/home"
 
 # ---- (a) no task id AND no seam: the dispatch proceeds unchanged, no relay call, no block ------
-# No --fleet-task, no env task, a brief with no Fleet-Task line: the base pm-check gate still
-# refuses (precondition_failed) EXACTLY as before this change — the relay seam adds NO blocking
-# condition of its own — and with no id to hand over the relay is never called.
+# No --fleet-task, no env task, a brief with no Fleet-Task line. The Fleet-Task precondition
+# (pm-check) gate was REMOVED on PM ruling 2026-12-19 (01MA7Q5280E081C83MCY7SBA7E;
+# dispatch-hetero.sh "Fleet-Task precondition gate: REMOVED", fleet-task-ref.js header), so the
+# base behavior this case pins is now a COMPLETED dispatch — the rail explicitly proceeds with
+# no id (dispatch-hetero.sh 沒綁單…照常派工) — and the relay seam adds NO blocking condition of
+# its own: with no id to hand over the relay is never called. The worktree count pins that the
+# proceeding run created exactly its own worker worktree and nothing else.
 rm -f "$TEST_TMP/relay.log"
 run_dispatch feat/relay-a "$SCRIPT" --no-seam
-assert_eq "$(jstatus "$(last_json "$RUN_OUT")")" precondition_failed "(a) no task id -> precondition_failed (base gate, unchanged)"
+assert_eq "$(jstatus "$(last_json "$RUN_OUT")")" committed "(a) no task id -> dispatch proceeds unchanged (pm-check gate removed, PM ruling 2026-12-19)"
 assert_eq "$(relay_rows)" 0 "(a) no relay call without a ticket id"
 WT_COUNT="$(git -C "$SBX" worktree list --porcelain | grep -c '^worktree ' || true)"
-assert_eq "$WT_COUNT" 1 "(a) no worker worktree was created"
+assert_eq "$WT_COUNT" 2 "(a) the proceeding dispatch created exactly its own worker worktree"
 
 # ---- (b) committed terminal: relay spawned ONCE with the ticket id, lock NOT held -------------
 rm -f "$TEST_TMP/relay.log"
@@ -251,13 +255,16 @@ rm -f "$TEST_TMP/relay.log"
 DIGEST_FLEET_STUB="$TEST_TMP/fleet-digest-held"
 cat > "$DIGEST_FLEET_STUB" <<'SH'
 #!/usr/bin/env bash
-# lock acquire -> acquired (the local ticket flock is free; only the fleet-side name is held).
+# lock acquire -> HELD refusal: a name held by ANOTHER member is never answered acquired
+#               (the hub contract — cf. the lib.sh sentinel's "fleet lock: <name> is held by
+#               <holder>"); the rail's pre-list only refuses self-held rows, so this held
+#               answer is what sends the rail to the list that fires the lane_busy refusal.
 # lock list  -> the digest name held by ANOTHER member (the refusal trigger). Everything else
-# exits 1: the pm-check open-state probe stays on its fail-open path, exactly like the (a)-(e)
-# open-state stub the runner exports.
+#               exits 1: the open-state probe stays on its fail-open path, exactly like the
+#               (a)-(e) open-state stub the runner exports.
 case "$1 ${2:-}" in
   'whoami '|'whoami --json') printf '%s\n' '{"address":"testns/build/lane--claude","courier":"build"}' ;;
-  'lock acquire') printf 'acquired: %s holder=other ttl=86400s\n' "${3:-}" ;;
+  'lock acquire') printf 'fleet lock: %s is held by other-seat\n' "${3:-}" >&2; exit 1 ;;
   'lock list')
     printf '{"name":"digest:%s","holder":"other-seat","state":"ACTIVE","mine":false}\n' "${DIGEST_HELD_TASK:-}"
     ;;

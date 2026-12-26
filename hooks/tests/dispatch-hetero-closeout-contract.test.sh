@@ -61,7 +61,7 @@ run_grok() { # stub branch task
       --grok-bin "$1" --branch "$2" --prompt-file "$PROMPT" --worktree-parent "$WTP" --context-window off 2>&1)
 }
 run_grok_root() { # stub branch task root
-  (cd "$SBX" && AUTOPILOT_WORKTREE_ROOT_RUN_ID="$4" env -u AUTOPILOT_FLEET_TASK -u HETERO_FLEET_TASK_ID "$SCRIPT" --fleet-task "$3" --no-verify-tip --runner grok --pin-reason "test fixture" --model grok-4.7 --effort low \
+  (cd "$SBX" && AUTOPILOT_WORKTREE_ROOT_RUN_ID="$4" env -u AUTOPILOT_FLEET_TASK -u HETERO_FLEET_TASK_ID "$SCRIPT" --fleet-task "$3" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner grok --pin-reason "test fixture" --model grok-4.7 --effort low \
       --grok-bin "$1" --branch "$2" --prompt-file "$PROMPT" --worktree-parent "$WTP" --context-window off 2>&1)
 }
 last_json() { printf '%s\n' "$1" | grep '^{' | tail -n 1; }
@@ -185,7 +185,7 @@ H_PATH="$(jget "$H_J" path)"
 H_OLD_TIP="$(git -C "$SBX" rev-parse refs/heads/feat/reuse-h)"
 git -C "$SBX" commit -q --allow-empty -m advance
 NEW_BASE="$(git -C "$SBX" rev-parse HEAD)"
-H2_OUT="$(cd "$SBX" && AUTOPILOT_WORKTREE_ROOT_RUN_ID=keep-h env -u AUTOPILOT_FLEET_TASK -u HETERO_FLEET_TASK_ID "$SCRIPT" --fleet-task 01MAEJYZDRT45WT106MRXJZZ8X --no-verify-tip --runner grok --pin-reason "test fixture" --model grok-4.7 --effort low \
+H2_OUT="$(cd "$SBX" && AUTOPILOT_WORKTREE_ROOT_RUN_ID=keep-h env -u AUTOPILOT_FLEET_TASK -u HETERO_FLEET_TASK_ID "$SCRIPT" --fleet-task 01MAEJYZDRT45WT106MRXJZZ8X --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner grok --pin-reason "test fixture" --model grok-4.7 --effort low \
   --grok-bin "$STUB_N" --branch feat/reuse-h --base "$NEW_BASE" --reuse-branch --prompt-file "$PROMPT" --worktree-parent "$WTP" --context-window off 2>&1)"
 H2_J="$(last_json "$H2_OUT")"
 assert_eq "$(jget "$H2_J" status)" no_op "(h) re-dispatch of stale empty branch succeeds"

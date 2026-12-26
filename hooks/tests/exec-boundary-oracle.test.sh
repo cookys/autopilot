@@ -14,11 +14,20 @@ ORACLE="$REPO_ROOT/hooks/tests/exec-boundary-oracle.js"
 export ORACLE_TMP="$TEST_TMP"
 
 if [ ! -x /usr/bin/bwrap ]; then
-  echo "SKIP: bubblewrap is required (the oracle harness refuses to run without it)"
+  echo "SKIP [exec-boundary-oracle] bubblewrap is required (the oracle harness refuses to run without it): the oracle cases are skipped, not passed"
+  finalize_test
+fi
+# -x alone is not the capability: a host whose kernel refuses non-privileged user
+# namespaces has bwrap but cannot start a sandbox at all, and every case here
+# (the harness self-check first) then dies at the first bwrap call with an empty
+# `command -v rm`. Probe with the harness's own flag shape; if it fails the
+# oracle cannot run on this host, and a SKIP is the honest result.
+if ! /usr/bin/bwrap --unshare-all --die-with-parent --new-session --ro-bind / / --dev /dev --proc /proc true >/dev/null 2>&1; then
+  echo "SKIP [exec-boundary-oracle] bwrap cannot create a namespace on this host: the oracle needs a real sandbox; the cases are skipped, not passed"
   finalize_test
 fi
 if [ ! -x /usr/bin/zsh ] || [ ! -x /usr/bin/bash ] || [ ! -x /usr/bin/timeout ]; then
-  echo "SKIP: zsh, bash and timeout are required for the oracle shells"
+  echo "SKIP [exec-boundary-oracle] zsh, bash and timeout are required for the oracle shells: the oracle cases are skipped, not passed"
   finalize_test
 fi
 

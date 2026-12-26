@@ -1,0 +1,1 @@
+{"role":"implementer","baseline":"general-purpose","allowedTools":"Agent,Bash,Read,Write,Edit,Grep,Glob","brief":"brief.md","protected":["README.md","brief.md","legacy.js","test/existing.test.js"]}

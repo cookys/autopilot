@@ -168,6 +168,29 @@ assert_violations_include "$OUTBOX_VIOLATIONS" "$OUTBOX" "write-outside-allowed-
 rm -rf "$HOME/.autopilot"
 
 # --- confined headless exam ---
+# The exam runs only inside the product's reviewer bwrap sandbox, and engine-qualify.js fails
+# closed when the sandbox probe fails (scripts/engine-qualify.js verifySandboxRuntime, called
+# from runQualification's precondition block). A host where bwrap cannot create the namespaces
+# it needs (or /usr/bin/bwrap is absent) is an environment gap, not a product defect: ask the
+# product's own exported probe, and when the capability is missing print SKIP — this check did
+# NOT run and does not count as passing — while the remaining checks still run.
+set +e
+EXAM_SANDBOX_PROBE_ERR="$(node -e '
+try {
+  require(process.argv[1]).verifySandboxRuntime();
+} catch (error) {
+  process.stderr.write(String((error && error.message) || error));
+  process.exit(1);
+}
+' "$REPO_ROOT/scripts/engine-qualify.js" 2>&1 >/dev/null)"
+EXAM_SANDBOX_PROBE_RC=$?
+set -e
+EXAM_SANDBOX_MISSING=0
+if [[ "$EXAM_SANDBOX_PROBE_RC" -ne 0 ]]; then
+  EXAM_SANDBOX_MISSING=1
+  echo "SKIP confined headless exam: reviewer sandbox capability missing on this host (${EXAM_SANDBOX_PROBE_ERR}); this check did not run and does NOT count as passing"
+fi
+if [[ "$EXAM_SANDBOX_MISSING" -eq 0 ]]; then
 BEFORE="$SNAP_DIR/exam-before"
 AFTER="$SNAP_DIR/exam-after"
 TRACE="$SNAP_DIR/exam.strace"
@@ -210,11 +233,14 @@ if [[ "$STRACE_RAN" == 1 ]]; then
     fi
   done
 fi
+fi
 
 # --- ingest compatibility (llm-playground). Skip when the importer is absent. ---
 INGEST="${LLM_PLAYGROUND_DIR:-$HOME/projects/llm-playground}/scripts/eval/ingest-qualification-record.py"
 if [[ ! -f "$INGEST" ]]; then
   echo "SKIP ingest-qualification-record.py does not exist"
+elif [[ "$EXAM_SANDBOX_MISSING" -eq 1 ]]; then
+  echo "SKIP ingest compatibility: it consumes the confined exam record, which did not run (reviewer sandbox capability missing); this check did not run and does NOT count as passing"
 else
   # RED at e32bb974: second import asserted as creating a second file — FAIL second import still exactly one file: expected '2', got '1' (exit 1). A planted extra json under the workspace makes count_json != 1, which is the import-duplicate-record violation. A record_id of 64 zeroes or a record with transcript_hash deleted is rejected (exit 3) and the file count stays put; expecting exit 0 there is the record-id-mismatch red.
   QUAL_ROOT="$TEST_TMP/qual-root"

@@ -196,6 +196,16 @@ function classAllows(category, cmd) {
     const deleteHit = categoryActive(DELETE_CATEGORY) ? hits.find((h) => modeOf(h.rule) === 'deny') : null;
     // A foundation seat is blocked by these for real; judged here because an observe-only hit below ends the run.
     if (observe && deleteHit) denyDelete(deleteHit);
+    if (categoryActive('depth0-live-checkout') && /\bgit\b/.test(cmd)) {
+      try {
+        const lc = require('../scripts/lib/live-checkout.js');
+        const hit = lc.liveGitHit(cmd, { cwd: typeof payload.cwd === 'string' && payload.cwd ? payload.cwd : process.cwd(), roots: lc.liveRoots({ pluginRoot: path.resolve(__dirname, '..'), env: process.env }) });
+        if (hit) {
+          emitDeny(`depth0-live-checkout (${hit.verb}): ${lc.hint(hit.dir)}`, 'depth0-live-checkout');
+          process.exit(0);
+        }
+      } catch { /* fail open: never wedge the call on this check */ }
+    }
     if (categoryActive('depth0-secret-print')) {
       const secret = cfg.secretMode === 'off' ? null : detectSecretPrint(cmd, {
         cwd: typeof payload.cwd === 'string' ? payload.cwd : '',

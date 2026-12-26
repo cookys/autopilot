@@ -815,6 +815,11 @@ const SOURCE_EXT = '(?:m?js|cjs|tsx?|jsx|py|sh|bash|rs|go|rb|java|cc?|h|[ch]pp|m
 const SOURCE_EXT_RE = new RegExp(`\\.(?:${SOURCE_EXT}|\\{${SOURCE_EXT}(?:,${SOURCE_EXT})*\\})$`, 'i');
 const SECRET_STEM_RE = new RegExp(`^(?:secrets?|credentials?)\\.${SOURCE_EXT}$`, 'i');
 const SECRET_MESSAGE = '這個指令會印出秘密。要檢查設定，請用 safe-inspect（自動遮罩），或用 grep -c / -l 只看有沒有、在哪一行。整行指令一起判斷：同一行若也在建檔或寫檔，請把建檔和讀取拆成兩次執行。';
+// guardmsg4b (01MAHJ9DHE0ZHNA2NJV09P8M1R): ONE extra sentence, appended to SECRET_MESSAGE only
+// when the denied command is a recursive key-name search over the WHOLE current directory.
+const SECRET_KEY_WALK_HINT = '搜原始碼用 git grep，或加 --include 指定副檔名。';
+// Set by the grep branch of secretWords for exactly that case, read by detectSecretPrint.
+let secretKeyWalkDeny = false;
 function secretPath(word) {
   const base = path.posix.basename(word);
   return /^(?:\.env(?:\..*)?|.*\.env|config_main\.php|dbdef\.h|.*\.(?:pem|key|token)|auth\.json|\.netrc|\.pgpass|my\.cnf)$/i.test(base)
@@ -965,7 +970,37 @@ function walksCodeForSplitWord(scope) {
     && scope.files.every((f) => /^[^`<>(){}\n]+$/.test(f) && CODE_DIRS.has(path.posix.basename(f)))
     && !scope.patterns.some((p) => SECRET_GREP_NAME.test(p.replace(SPLIT_WORD_RE, '')));
 }
+// guardmsg4b: the denied search is a RECURSIVE walk of the WHOLE current directory — no
+// --include/-g/-t source limit, and every operand is the cwd (or rg, which walks the cwd
+// when given none). A subdirectory, a named file, a pipe or a git walk is not this case.
+function keyNameRootWalk(name, args, ctx) {
+  const scope = grepScope(name, args, !!ctx.git);
+  if (!scope || !scope.recursive || scope.scopes.length) return false;
+  if (scope.files.some(namesSecret)) return false;
+  return scope.files.length ? scope.files.every((f) => f === '.' || f === './') : name === 'rg';
+}
 const DATA_PATH_RE = /\.(?:json[lc5]?|ya?ml|toml|ini|conf|cfg|cnf|envrc|\w*rc|txt|log|xml|properties|plist|tfvars|php|bak|orig)~?$|\.\w+~$/i;
+// `git ls-remote <remote>` prints `<sha>\t<refname>` lines: names, not values. The exception is narrow —
+// the remote is one literal simple name (alphanumerics, . _ -, not starting with -: a URL, path, variable or
+// substitution can carry or print a credential), git global options are limited to -C <literal path>, and
+// ls-remote's own flags to the read-only ones that still list refs. Anything else returns to the ordinary judge.
+function lsRemoteStage(args) {
+  let i = 0;
+  for (; i < args.length && args[i].startsWith('-'); i += 1) {
+    if (args[i] === '-C') { if (!/^[A-Za-z0-9._/-]+$/.test(args[i += 1] || '')) return null; continue; }
+    return null; // -c …, --exec-path, --upload-pack, --get-url: judged as before
+  }
+  if (args[i] !== 'ls-remote') return null;
+  for (i += 1; i < args.length && args[i].startsWith('-'); i += 1)
+    if (!/^(?:--heads|-h|--tags|-t|--refs|-q|--quiet|--exit-code|--symref|--sort=[A-Za-z0-9._:*-]+)$/.test(args[i])) return null;
+  if (!/^[A-Za-z0-9._-]+$/.test(args[i] || '')) return null; // the remote name
+  for (i += 1; i < args.length; i += 1) {
+    const redirect = REDIR_RE.exec(args[i]);
+    if (redirect) { if (args[i] !== '2>&1' && args[i] !== '2>/dev/null') return null; continue; }
+    if (!/^[A-Za-z0-9.*_/-]+$/.test(args[i])) return null; // refname patterns
+  }
+  return 'source';
+}
 // git output that carries names, messages or tracked source; a named data or credential file is not that.
 function gitStage(args) {
   let i = 0;
@@ -974,6 +1009,7 @@ function gitStage(args) {
     else if (['-C', '--git-dir', '--work-tree'].includes(args[i])) i += 1;
     else if (!/^(?:-P|--no-pager|--git-dir=.*|--work-tree=.*)$/.test(args[i])) return null;
   }
+  if (args[i] === 'ls-remote') return lsRemoteStage(args); // the narrower global-option rules re-apply
   const sub = args[i];
   const rest = args.slice(i + 1);
   if (rest.some((a) => /^--(?:format|pretty)/.test(a) && a.includes('$'))) return null; // prints the variable
@@ -1012,6 +1048,43 @@ function pipeStage(segText, kind = unknownKind) {
   if (name === 'ls') return 'source';
   if (name === 'find') return rest.some((a, k) => /^-(?:exec|ok)/.test(a) || (/^-printf$/.test(a) && (rest[k + 1] || '').includes('$'))) ? null : 'source';
   if (name === 'git') return gitStage(rest);
+  // cut/sort/wc on piped stdin reorder, cut or count the lines they receive and print nothing else. Closed form:
+  // every word must be exactly one of the listed options (its value glued on, or a following word) or one of the
+  // two stderr sinks. A file operand, `--`, any unlisted option (sort -o / --out=, wc --files0-from, cut
+  // --output-delimiter=, …) or any other redirection reads or writes other data: judged.
+  if (['cut', 'sort', 'wc'].includes(name)) {
+    const FIELDS = /^[0-9,-]+$/; // cut -f/-c/-b: a list of fields/characters/bytes
+    const KEY = /^[0-9.,bdfghinrMRV]+$/; // sort -k: a key spec
+    const SEP = /^[-\/:,.=_ \t]$/; // cut -d / sort -t: exactly one delimiter character
+    // true: the word is a complete option. a RegExp: the option takes a following word that must match it.
+    // null: an unlisted option.
+    const opt = (a) => {
+      if (name === 'cut') {
+        if (a === '-s' || /^-[fcb][0-9,-]+$/.test(a) || /^-d[-\/:,.=_ \t]$/.test(a)) return true; // value glued on
+        if (/^-[fcb]$/.test(a)) return FIELDS; // value follows
+        if (a === '-d') return SEP;
+        return null;
+      }
+      if (name === 'sort') {
+        if (/^-[bdfghiMnRruVzcCm]+$/.test(a) || /^--(?:reverse|unique|numeric-sort|version-sort|stable)$/.test(a)) return true;
+        if (/^-k[0-9.,bdfghinrMRV]+$/.test(a) || /^-t[-\/:,.=_ \t]$/.test(a)) return true; // value glued on
+        if (a === '-k') return KEY;
+        if (a === '-t') return SEP;
+        return null;
+      }
+      if (/^-[clmwL]+$/.test(a) || a === '--lines' || a === '--words' || a === '--bytes' || a === '--chars') return true;
+      return null;
+    };
+    for (let i = 0; i < rest.length; i += 1) {
+      const a = rest[i];
+      if (a === '2>&1' || a === '2>/dev/null') continue;
+      if (REDIR_RE.test(a) || !a.startsWith('-')) return null; // any other redirection, or a file operand
+      const v = opt(a);
+      if (v === null) return null;
+      if (v !== true) { i += 1; const n = rest[i]; if (n === undefined || !v.test(n)) return null; } // the value follows
+    }
+    return 'filter';
+  }
   if (SECRET_GREP.has(name)) {
     const scope = grepScope(name, rest);
     if (!scope) return null;
@@ -1268,9 +1341,12 @@ function secretWords(head, args, depth, sanitized = false, ctx = {}) {
       }
       files.push(a);
     }
-    return !safeOutput && !(sanitized && SECRET_GREP.has(name))
-      && (files.some(secretPath)
-        || (searchPatterns.some((p) => SECRET_GREP_NAME.test(p)) && !searchIsSafe(name, args, ctx)));
+    const keyNameUnsafe = searchPatterns.some((p) => SECRET_GREP_NAME.test(p)) && !searchIsSafe(name, args, ctx);
+    const deny = !safeOutput && !(sanitized && SECRET_GREP.has(name))
+      && (files.some(secretPath) || keyNameUnsafe);
+    // The extra sentence is for this denial only: a recursive key-name search over the whole current dir.
+    if (deny && keyNameUnsafe && keyNameRootWalk(name, args, ctx)) secretKeyWalkDeny = true;
+    return deny;
   }
   if (name === 'systemctl') {
     // Options may precede the verb. Their values are not verbs (e.g. --host cat status).
@@ -1907,7 +1983,11 @@ function pickedReads(segs, vars = new Set(), depth = 0, input = null, run = { le
 function detectSecretPrint(cmd, opts) {
   try {
     const cwd = opts && typeof opts.cwd === 'string' && opts.cwd ? opts.cwd : null;
-    return secretText(cmd, 0, cwd) ? { rule: 'secret-print', why: SECRET_MESSAGE } : null;
+    secretKeyWalkDeny = false;
+    const hit = secretText(cmd, 0, cwd);
+    if (!hit) return null;
+    // The whole-dir key-name walk is the one case that gets the extra sentence (guardmsg4b).
+    return { rule: 'secret-print', why: secretKeyWalkDeny ? SECRET_MESSAGE + SECRET_KEY_WALK_HINT : SECRET_MESSAGE };
   }
   catch (e) {
     if (opts && opts.strict) throw e; // the caller blocks what could not be judged

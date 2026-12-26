@@ -307,6 +307,39 @@ export async function writeFleetSummaryFile(deps: FleetFileDeps, home: string, s
   return dest
 }
 
+// The reader side of the same file (forge-stats reads it from pane split P2 on; the atom `autopilot.fleet` is still written until P3).
+// A missing, unreadable, non-JSON, wrong-schema or wrong-v document is null: the caller draws the empty summary (register.ts holds that default), never a half-read file.
+export function fleetSummaryFromDocument(doc: unknown): FleetSummary | null {
+  if (doc === null || typeof doc !== 'object' || Array.isArray(doc)) return null
+  const d = doc as Record<string, unknown>
+  if (d.schema !== FLEET_SUMMARY_SCHEMA || d.v !== FLEET_SUMMARY_V) return null
+  // totals is null on a failed fetch, else the five counts; lanes is an array (empty when totals is null). Anything else is a half-written file: null, not a guess.
+  const totals = d.totals
+  const COUNT_KEYS: readonly (keyof FleetCounts)[] = ['needYou', 'failed', 'stuck', 'running', 'waiting']
+  if (totals !== null && (typeof totals !== 'object' || Array.isArray(totals))) return null
+  if (totals !== null && typeof totals === 'object' && COUNT_KEYS.some(k => typeof (totals as Record<string, unknown>)[k] !== 'number')) return null
+  if (!Array.isArray(d.lanes)) return null
+  const { schema: _schema, ...summary } = d
+  return summary as FleetSummary
+}
+export type FleetFileRead = (path: string) => Promise<string | null>
+export async function readFleetSummaryFile(deps: { read: FleetFileRead }, home: string): Promise<FleetSummary | null> {
+  let text: string | null
+  try {
+    text = await deps.read(fleetSummaryPath(home))
+  } catch (_e) {
+    return null
+  }
+  if (text === null) return null
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(text)
+  } catch (_e) {
+    return null
+  }
+  return fleetSummaryFromDocument(parsed)
+}
+
 // ---- the other hosts' cards (fleetcards phase 1, PM 01M6W4RNP6): READ-ONLY view of two files the PM host keeps (scripts/fleet-card-mirror.js writes the mirror; the PM keeps the to-do file) ----
 // Both files are outside input: every row is checked here again; a row of the wrong shape is skipped and counted, a file that is not JSON is an error line, never an empty table.
 // The panel runs no command and answers nothing: the card is answered in the session named on its row.

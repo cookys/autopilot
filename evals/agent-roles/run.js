@@ -161,6 +161,8 @@ function makePlugin({ runDir, role, agentFile }) {
 function childEnv() {
   const env = { ...process.env };
   delete env.FLEET_ADDRESS; // 子行程不走本機 fleet
+  // 外層把子代理丟到背景會先結束、子代理還沒寫報告，這一次就被當 0 分；關掉背景任務避免這種廢 run。
+  env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS = '1';
   return env;
 }
 
@@ -358,6 +360,7 @@ module.exports = {
   taskPrompt,
   subagentTypeFor,
   shellQuote,
+  childEnv,
   loadCase,
   runDirName,
   TIMEOUT_MS,

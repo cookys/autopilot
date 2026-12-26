@@ -1117,7 +1117,7 @@ test('(seat-fallback b) reviewer retreat for anthropic/agyclaude implementer pic
     const first = selectReviewerFallback({ implementerFamily: imp });
     assert.equal(first.key, 'hydrogen');
     assert.equal(first.runner, 'agy');
-    assert.equal(first.model, 'gemini-helium-high');
+    assert.equal(first.model, 'gemini-4-neon-high');
     const chain = reviewerFallbackChain({ implementerFamily: imp });
     assert.deepEqual(chain.map((r) => r.key), ['hydrogen', 'grok']);
     assert.equal(chain.some((r) => r.runner === 'codex'), false);
@@ -1143,7 +1143,7 @@ test('(seat-fallback c) unknown implementer family never assumes openai and drop
 
     const chain = reviewerFallbackChain({ implementerFamily: inferred.family });
     assert.deepEqual(chain.map((r) => r.key), ['hydrogen', 'grok', 'agyclaude']);
-    assert.equal(chain[0].model, 'gemini-helium-high');
+    assert.equal(chain[0].model, 'gemini-4-neon-high');
     assert.equal(chain.some((r) => r.key === 'glm'), false);
 
     // Inference from runsDir when recorded: matches by branch/diff without defaulting to openai.

@@ -726,6 +726,17 @@ for _lane_slot_fd in /proc/self/fd/*; do
   esac
   [ -n "${HETERO_ORIG_STDERR:-}" ] && [ "$_lane_slot_n" = "$HETERO_ORIG_STDERR" ] && continue
   _lane_slot_target="$(readlink "$_lane_slot_fd" 2>/dev/null)" || continue
+  # Same phantom-holder class for the worktree lifetime lock: a caller may hand us an fd
+  # on <worktree>/.autopilot-worktree.lock (a foreman holds one across its dispatches).
+  # Our detached children — the progress watcher's `sleep`, the watchdog nap — outlive
+  # this process and would keep that flock answerable on the shared open file
+  # description, so a managed reap reads "lifetime_lock_held" and preserves worktrees
+  # whose owners are gone. Closing our copy only drops our refcount; the caller's own
+  # fd and lock are untouched. This process opens its own lifetime lock only later,
+  # during run setup, so nothing of ours matches here.
+  case "$_lane_slot_target" in
+    */.autopilot-worktree.lock) eval "exec ${_lane_slot_n}>&-" 2>/dev/null || true ;;
+  esac
   # Bash case '*' matches '/', so */engines/*/slot.* would also close
   # .../engines/<engine>/logs/slot.stderr. Require single path components:
   # .../engines/<engine>/slot.<id>
@@ -7242,7 +7253,7 @@ redispatch_cloud_default_busy() {
   [ "${IMPLICIT_LOCAL_DEFAULT:-0}" = "1" ] || return 1
   [ "${LOCAL_BUSY_REDISPATCH:-}" = "1" ] && return 1
   [ "${RUNNER_SUPPLIED:-0}" = "0" ] || return 1
-  if [ "${ALLOW_CLOUD_FALLBACK:-0}" != "1" ]; then
+  if [ -n "${AUTOPILOT_LOCAL_MODEL_ALLOW:-}" ] || [ "${ALLOW_CLOUD_FALLBACK:-0}" != "1" ]; then
     if [ -z "${CLOUD_FALLBACK_STATED:-}" ]; then
       printf 'engine_unavailable: %s/%s reason no_free_slot\n' "$(current_runner_name)" "${MODEL:-}"
       printf '%s\n' "busy_at_run"
@@ -7810,7 +7821,7 @@ write_manifest() {
       "$ledger_json" "$stage_json" "$ended_json" "$endep_json" "$final_json" "$usage_manifest_json" "$tip_verify_json" "$tip_verify_source_json" "$tip_verify_baseline_json" "$parent_json" "$root_json" "$depth_json" \
       "$mf_timeout_secs" "$(_flat_json_escape "$mf_timeout_source")" "$mf_timeout_enforced" "$tip_verify_reason_field" "$strict_manifest_fields" "$strike_suppressed_fields" "$capability_suppressed_fields" "$effort_manifest_fields$role_kit_manifest_fields" "$campaign_scope_fields" "$REPO_IDENTITY_FIELDS$(declare -F dispatch_attr_fields >/dev/null 2>&1 && dispatch_attr_fields "${PROMPT_FILE:-}" "$runner" "${ENDPOINT:-}" "${MANIFEST_FINAL_STATUS:+${OUTCOME_COMMIT:-}}" "${DISPATCH_BRIEF_HEADER_JSON:-null}" "${DISPATCH_SIZE_VALUE:-}")" \
       "$(declare -F manifest_session_id_json >/dev/null 2>&1 && manifest_session_id_json || printf null)" \
-      "$(declare -F manifest_child_session_json >/dev/null 2>&1 && manifest_child_session_json || printf null), \"local_fallback\": ${LOCAL_FALLBACK_JSON:-null}, \"local_slots\": ${LOCAL_SLOTS_JSON:-null}, \"local_lease\": $(local_lease_json), \"shed\": ${SHED_ROUTE_MANIFEST_JSON:-null}, \"knowledge_lookup\": ${KNOWLEDGE_LOOKUP_MANIFEST_JSON:-null}" \
+      "$(declare -F manifest_child_session_json >/dev/null 2>&1 && manifest_child_session_json || printf null), \"local_fallback\": ${LOCAL_FALLBACK_JSON:-null}, \"local_slots\": ${LOCAL_SLOTS_JSON:-null}, \"local_lease\": $(local_lease_json), \"shed\": ${SHED_ROUTE_MANIFEST_JSON:-null}, \"knowledge_lookup\": ${KNOWLEDGE_LOOKUP_MANIFEST_JSON:-null}, \"knowledge_touched\": ${KNOWLEDGE_TOUCHED_JSON:-null}" \
       "$([ "${FLEET_READONLY:-0}" -eq 1 ] 2>/dev/null && printf true || printf false)" \
       "$(target_precommit_json)" "$scratch_manifest_field, \"sparse_excluded_dirs\": ${SPARSE_EXCLUDED_JSON:-[]}, $(sparse_result_fields), \"worktree_collapsed\": $([ "${WORKTREE_COLLAPSED:-0}" = "1" ] && printf true || printf false), \"worktree_collapse_reason\": ${WORKTREE_COLLAPSE_MANIFEST_JSON:-null}, \"worktree_collapse_dirty_saved\": ${WORKTREE_COLLAPSE_DIRTY_SAVED_JSON:-null}" > "$tmp"
   } 2>/dev/null || { rm -f "$tmp" 2>/dev/null; return 0; }
@@ -10020,11 +10031,25 @@ _fbnext_pick_candidate() { # $1 = tried rungs (space-separated runner/model); pr
                            # empty = nothing left; new-skips is comma-joined runner/model=reason)
   local _tried="$1" _cands="" _pr _pm _pe _pep
   local _fb_skip="" _c_eff="" _fbn_skips=""
+  local _allow_parts=() _allow_part _allow_match _pm_lower
   _fb_cloud_candidates
   _cands="$_FB_CANDS"
   while IFS=$'\x1f' read -r _pr _pm _pe _pep; do
     [ -n "$_pr" ] || continue
     case " $_tried " in *" $_pr/$_pm "*) continue ;; esac
+    if [ -n "${AUTOPILOT_LOCAL_MODEL_ALLOW:-}" ]; then
+      _pm_lower="$(printf '%s' "$_pm" | tr '[:upper:]' '[:lower:]')"
+      _allow_match=0
+      IFS=',' read -ra _allow_parts <<< "${AUTOPILOT_LOCAL_MODEL_ALLOW}"
+      for _allow_part in "${_allow_parts[@]}"; do
+        _allow_part="$(printf '%s' "$_allow_part" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+        [ "$(printf '%s' "$_allow_part" | tr '[:upper:]' '[:lower:]')" = "$_pm_lower" ] && { _allow_match=1; break; }
+      done
+      if [ "$_allow_match" -ne 1 ]; then
+        _fbn_skips="${_fbn_skips:+$_fbn_skips, }$_pr/$_pm=not_in_allowlist"
+        continue
+      fi
+    fi
     _fb_eval_candidate "$_pr" "$_pm" "$_pe" "$_pep"
     if [ -n "$_fb_skip" ]; then
       _fbn_skips="${_fbn_skips:+$_fbn_skips, }$_pr/$_pm=$_fb_skip"
@@ -10239,7 +10264,7 @@ if [ "$RUNNER_SUPPLIED" -eq 0 ] && [ "$MODEL_SUPPLIED" -eq 0 ] && [ "$ENDPOINT_S
     SHED_ROUTE_TARGET="$(node -e 'try { const x=JSON.parse(process.argv[1]); process.stdout.write(x.shed ? String(x.target || "") : ""); } catch (_) {}' "$SHED_ROUTE_JSON")"
     case "$SHED_ROUTE_TARGET" in
       minimax|kimi|codex)
-        if [ "${ALLOW_CLOUD_FALLBACK:-0}" != "1" ]; then
+        if [ -n "${AUTOPILOT_LOCAL_MODEL_ALLOW:-}" ] || [ "${ALLOW_CLOUD_FALLBACK:-0}" != "1" ]; then
           printf 'engine_unavailable: %s/%s reason shed_%s\n' "${RUNNER:-auto}" "${MODEL:-}" "$SHED_ROUTE_TARGET"
           printf '%s\n' "$SHED_ROUTE_JSON"
           exit 1
@@ -10263,7 +10288,9 @@ if [ "$RUNNER_SUPPLIED" -eq 0 ] && [ "$MODEL_SUPPLIED" -eq 0 ] && [ "$ENDPOINT_S
   else
   LOCAL_SLOT_FLEET_TASK_RAW="$(awk '/^[[:space:]]*Fleet-Task:/ { sub(/^[[:space:]]*Fleet-Task:[[:space:]]*/, ""); sub(/[[:space:]]*$/, ""); print; exit }' "$PROMPT_FILE")"
   export LOCAL_SLOT_FLEET_TASK_RAW
-  _slot_line="$(node "$SELF_DIR/lib/local-impl-slot.js" --prompt-file "$PROMPT_FILE" --cwd "$(pwd)")"
+  _slot_args=(--prompt-file "$PROMPT_FILE" --cwd "$(pwd)")
+  [ -n "${DISPATCH_SIZE_VALUE:-}" ] && _slot_args+=(--size "$DISPATCH_SIZE_VALUE")
+  _slot_line="$(node "$SELF_DIR/lib/local-impl-slot.js" "${_slot_args[@]}")"
   _slot_parsed="$(node -e 'let o; try{o=JSON.parse(process.argv[1]);}catch{o={choose:false,reason:"no_free_slot",detail:"lease_query_failed:malformed"};} const fb={reason:o.reason||"no_free_slot"}; if(o.reason==="local_ctx_over") Object.assign(fb,{est_tokens:o.est_tokens,limit:o.limit}); else fb.detail=String(o.detail||""); if(o.family==="glm"||o.local_fallback_from||(o.choose&&o.family&&o.endpoint)) Object.assign(fb,{family:o.family||"glm",endpoint:o.endpoint||"glm_local",local_fallback_from:o.local_fallback_from||null}); console.log(o.choose?"choose":"fallback"); console.log(JSON.stringify(o.local_lease||null)); console.log(JSON.stringify(o.local_slots||null)); console.log(o.lease_url||""); console.log(o.lease_token_env||""); console.log(JSON.stringify(fb));' "$_slot_line")"
   _slot_kind="$(printf '%s\n' "$_slot_parsed" | sed -n '1p')"
   if [ "$_slot_kind" = "choose" ]; then
@@ -10314,9 +10341,14 @@ if [ "$RUNNER_SUPPLIED" -eq 0 ] && [ "$MODEL_SUPPLIED" -eq 0 ] && [ "$ENDPOINT_S
       release_local_lease || true
       _gate_detail="${_gate_msg%%[[:space:]]*}"
       _gate_detail="${_gate_detail:-cn_model_dispatch_barred}"
+      LOCAL_FALLBACK_JSON="$(node -e 'process.stdout.write(JSON.stringify({reason:"cn_gate_barred",detail:process.argv[1],family:process.argv[2]}))' "$_gate_detail" "$_slot_family")"
+      if [ -n "${AUTOPILOT_LOCAL_MODEL_ALLOW:-}" ]; then
+        printf 'engine_unavailable: %s/%s reason cn_gate_barred\n' "${RUNNER:-auto}" "${MODEL:-}"
+        printf '%s\n' "${LOCAL_FALLBACK_JSON}"
+        exit 1
+      fi
       pace_cloud_fallback || true
       LOCAL_CTX_CODEX_FALLBACK=1
-      LOCAL_FALLBACK_JSON="$(node -e 'process.stdout.write(JSON.stringify({reason:"cn_gate_barred",detail:process.argv[1],family:process.argv[2]}))' "$_gate_detail" "$_slot_family")"
       printf 'local-slot: cn_gate_barred family=%s -> %s\n' "$_slot_family" "$RUNNER" >&2
       unset _gate_detail
     fi
@@ -10329,6 +10361,11 @@ if [ "$RUNNER_SUPPLIED" -eq 0 ] && [ "$MODEL_SUPPLIED" -eq 0 ] && [ "$ENDPOINT_S
     _slot_fb_reason="$(node -e 'try{process.stdout.write(JSON.parse(process.argv[1]).reason||"")}catch{}' "$LOCAL_FALLBACK_JSON")"
     _slot_fb_detail="$(node -e 'try{process.stdout.write(String(JSON.parse(process.argv[1]).detail||""))}catch{}' "$LOCAL_FALLBACK_JSON")"
     printf 'local-slot: leaving local: reason=%s detail=%s\n' "$_slot_fb_reason" "${_slot_fb_detail:-none}" >&2
+    if [ -n "${AUTOPILOT_LOCAL_MODEL_ALLOW:-}" ]; then
+      printf 'engine_unavailable: %s/%s reason %s\n' "${RUNNER:-auto}" "${MODEL:-}" "$_slot_fb_reason"
+      printf '%s\n' "${LOCAL_FALLBACK_JSON}"
+      exit 1
+    fi
     if local_busy_fallback "$_slot_fb_reason" "$_slot_fb_detail"; then
       : # switched in-process to the selected cloud seat; the result carries fell_back
     else
@@ -11068,6 +11105,79 @@ if [ -n "${AUTOPILOT_EXAM_ADMIN_SEED:-}" ]; then
   unset AUTOPILOT_EXAM_ADMIN_SEED
 fi
 unset _dcg_ep
+
+# Fleet-Task 01MAHKD57QE2GQD5DT809D976X — quota preflight for a PINNED cloud runner.
+# A caller naming --runner grok|kimi|cursor while that engine's fleet quota already reads
+# 100% with the reset still ahead used to build the worktree, start the engine and die on
+# one 402. Ask scripts/lib/quota-skip.js here (2s-capped; engine-quota.js's own numbers),
+# after the data-class gate and before the worktree/lease: exhausted → walk the SAME cloud
+# candidate list the local-busy chain walks (_fbnext_pick_candidate: data-class, CN gate,
+# exclusion list and quota record per candidate), quota-checking every pick, and re-exec
+# onto the first usable seat with the fell_back record and the requested branch. Unreadable
+# quota or no usable candidate dispatches the pinned engine exactly as before — no new
+# gate, no new env. Exams (EXAM, explicit --sandbox-root exam, and
+# AUTOPILOT_QUALIFICATION_OVERRIDE qualification runs), resumes, reuse and
+# every already-switched child keep the pin
+# (the chain's own markers below are the already-switched record).
+if [ "$RUNNER_SUPPLIED" -eq 1 ] && [ "$EXAM" -eq 0 ] \
+   && [ "${SANDBOX_ROOT_EXAM_EXPLICIT:-0}" != 1 ] && [ -z "${AUTOPILOT_QUALIFICATION_OVERRIDE:-}" ] \
+   && [ "$RESUME_COUNT" -eq 0 ] \
+   && [ -z "$RESUMED_FROM_RUN" ] && [ -z "$REUSE_WORKTREE" ] && [ "$REUSE_BRANCH" -eq 0 ] \
+   && [ "$BRANCH_REUSE" = "0" ] \
+   && [ -z "$FELL_BACK_JSON" ] && [ "${AUTOPILOT_HETERO_FELL_BACK:-0}" != 1 ] \
+   && [ "${LOCAL_BUSY_REDISPATCH:-0}" != 1 ] && [ "${AUTOPILOT_BENCH_WINDOW_FELL_BACK:-0}" != 1 ] \
+   && [ -z "${LOCAL_BUSY_NEXT:-}" ] && [ -z "${AUTOPILOT_QUOTA_PROBE_DEMAND:-}" ]; then
+  case "$RUNNER" in
+    grok|kimi|cursor)
+      _qp_reason="$(node "$SELF_DIR/lib/quota-skip.js" check --runner "$RUNNER" --model "$MODEL")" && _qp_rc=0 || _qp_rc=$?
+      if [ "$_qp_rc" -eq 0 ] && [ -n "$_qp_reason" ]; then
+        _qp_tried="$RUNNER/$MODEL"; _qp_found=0; _qp_pr=""; _qp_pm=""; _qp_pe=""; _qp_ep=""; _qp_skips=""
+        while :; do
+          _qp_pick="$(_fbnext_pick_candidate "$_qp_tried")" || _qp_pick=""
+          _qp_pr="" _qp_pm="" _qp_pe="" _qp_ep="" _qp_skips=""
+          IFS=$'\x1f' read -r _qp_pr _qp_pm _qp_pe _qp_ep _qp_skips <<< "$_qp_pick"
+          [ -n "$_qp_pr" ] || break
+          node "$SELF_DIR/lib/quota-skip.js" check --runner "$_qp_pr" --model "$_qp_pm" >/dev/null && _qp_rc2=0 || _qp_rc2=$?
+          [ "$_qp_rc2" -ne 0 ] && { _qp_found=1; break; }
+          _qp_tried="$_qp_tried $_qp_pr/$_qp_pm"
+        done
+        if [ "$_qp_found" -eq 1 ]; then
+          printf 'dispatch-hetero: 原引擎 %s/%s（%s）→ 換成 %s/%s\n' "$RUNNER" "$MODEL" "$_qp_reason" "$_qp_pr" "$_qp_pm" >&2
+          # fell_back in the FELL_BACK_JSON shape (from/to_rung/skipped): the exhausted pinned
+          # rung joins skipped first, then the picker's walk-past refusals.
+          FELL_BACK_JSON="$(node -e '
+const [fromRunner, fromModel, failed, errorClass, toRung, extraSkips] = process.argv.slice(1);
+const skipped = [failed + "=" + errorClass];
+for (const s of String(extraSkips || "").split(", ")) { if (s) skipped.push(s); }
+process.stdout.write(JSON.stringify({
+  from_runner: fromRunner, from_model: fromModel, from_endpoint: null,
+  error_class: errorClass, to_rung: toRung,
+  fallback: { from: fromRunner + "@" + fromModel, to: toRung, reason: errorClass },
+  probe: null, skipped,
+}));' "$RUNNER" "$MODEL" "$RUNNER/$MODEL" "quota_exhausted" "${_qp_pr}/${_qp_pm}" "${_qp_skips:-}")" || FELL_BACK_JSON=""
+          _qp_args=(); _qp_i=0
+          while [ "$_qp_i" -lt "${#ORIG_ARGS[@]}" ]; do
+            case "${ORIG_ARGS[_qp_i]}" in
+              --runner|--model|--effort|--endpoint) _qp_i=$((_qp_i + 2)) ;;
+              --runner=*|--model=*|--effort=*|--endpoint=*) _qp_i=$((_qp_i + 1)) ;;
+              *) _qp_args+=("${ORIG_ARGS[$_qp_i]}"); _qp_i=$((_qp_i + 1)) ;;
+            esac
+          done
+          _qp_args+=(--runner "$_qp_pr" --model "$_qp_pm")
+          case "$_qp_pe" in ""|default) : ;; *) _qp_args+=(--effort "$_qp_pe") ;; esac
+          [ -n "$_qp_ep" ] && _qp_args+=(--endpoint "$_qp_ep")
+          export AUTOPILOT_HETERO_PIN_ORIGIN="$PINNED"
+          export AUTOPILOT_HETERO_FELL_BACK=1
+          export AUTOPILOT_HETERO_FELL_BACK_JSON="$FELL_BACK_JSON"
+          printf 'actual_engine: %s/%s (requested %s/%s; reason quota_exhausted)\n' "$_qp_pr" "$_qp_pm" "$RUNNER" "$MODEL"
+          _reexec_self_after_lock_release "${_qp_args[@]}"
+        fi
+        [ "$_qp_found" -eq 1 ] || printf 'dispatch-hetero: 原引擎 %s/%s（%s）額度用完，沒有可用的替代引擎（%s）；照原引擎續派\n' "$RUNNER" "$MODEL" "$_qp_reason" "${_qp_skips:-none}" >&2
+      fi
+      ;;
+  esac
+  unset _qp_reason _qp_rc _qp_rc2 _qp_tried _qp_pick _qp_pr _qp_pm _qp_pe _qp_ep _qp_skips _qp_found _qp_args _qp_i
+fi
 
 if [ "${#SKILLS[@]}" -gt 0 ]; then
   for skill in "${SKILLS[@]}"; do
@@ -18246,6 +18356,7 @@ worker_env_build() {
     # runs inside tmux, so a stray entry is dropped here too.
     case "$_var" in TMUX|TMUX_PANE|TMUX_TMPDIR) continue ;; esac
     case "$_var" in FLEET_TMUX|FLEET_TMUX_TMPDIR|FLEET_TMUX_SANDBOX) continue ;; esac
+    case "$_var" in AUTOPILOT_LOCAL_MODEL_ALLOW) continue ;; esac
     _val="${!_var-}"
     if [ -n "$_val" ]; then
       WORKER_ENV_ARGS+=("${_var}=${_val}")
@@ -21497,6 +21608,30 @@ classify_outcome() {
         OUTCOME_ERR="$STRICT_POSTCHECK_ERROR"
         OUTCOME_EXIT=1
       elif [ "$STRICT_CONTRACT" -ne 1 ]; then
+        # knowledge-touched (Fleet-Task 01MAKR8EC7GDBWZSNM3TE6X9GZ): the commit landed —
+        # ask once whether the files this round touched have prior records in the target
+        # repo's knowledge base. Best effort by contract: any failure, an absent script
+        # or an unreadable output leaves KNOWLEDGE_TOUCHED_JSON null and never changes
+        # the dispatch result or exit code. Inline on purpose — no new function, so the
+        # detach boundary (declare -f state) needs no new name.
+        KNOWLEDGE_TOUCHED_JSON=null
+        local _kt_repo="${REPO_ROOT:-${MAIN_CHECKOUT:-}}" _kt_out="" _kt_block=""
+        if [ -n "$_kt_repo" ] && [ -f "$SELF_DIR/lib/knowledge-touched.js" ]; then
+          _kt_out="$(node "$SELF_DIR/lib/knowledge-touched.js" --repo "$_kt_repo" --branch "$BRANCH" --base-ref origin/develop --timeout-ms 3000 2>/dev/null)" || _kt_out=""
+          # Keep the verdict only when it is the one-line JSON the tool emits.
+          case "$_kt_out" in
+            '{"result":"absent"'*|'{"result":"error"'*|'{"result":"timeout"'*|'{"result":"none"'*|'{"result":"hit"'*)
+              KNOWLEDGE_TOUCHED_JSON="$_kt_out" ;;
+          esac
+          case "$KNOWLEDGE_TOUCHED_JSON" in
+            '{"result":"hit"'*)
+              _kt_block="$(node -e 'try{const o=JSON.parse(process.argv[1]);if(typeof o.block==="string")process.stdout.write(o.block)}catch{}' "$KNOWLEDGE_TOUCHED_JSON" 2>/dev/null)" || _kt_block=""
+              if [ -n "$_kt_block" ]; then
+                printf '這次改到的檔，以前有紀錄：\n%s\n' "$_kt_block" >&2
+              fi
+              ;;
+          esac
+        fi
         run_tip_verify
         _tip_verify_rc=$?
         if [ "$_tip_verify_rc" -eq 2 ]; then

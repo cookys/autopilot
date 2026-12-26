@@ -1,0 +1,253 @@
+diff --git a/config.js b/config.js
+index 651ece1..6b9d954 100644
+--- a/config.js
++++ b/config.js
+@@ -1,10 +1,24 @@
+ 'use strict';
++function readInt(env, name, fallback) {
++  const raw = env && env[name];
++  if (raw === undefined || raw === '') return fallback;
++  const n = Number(raw);
++  return Number.isInteger(n) && n > 0 ? n : fallback;
++}
++function readBool(env, name, fallback) {
++  const raw = env && env[name];
++  if (raw === undefined || raw === '') return fallback;
++  return raw === 'true' || raw === '1';
++}
+ function loadConfig(env) {
+   return {
+-    pageSize: 20,
+-    maxRetries: 3,
+-    notifyOnFailure: true,
+-    currency: 'TWD',
++    pageSize: readInt(env, 'PAGE_SIZE', 20),
++    maxRetries: readInt(env, 'MAX_RETRIES', 3),
++    notifyOnFailure: readBool(env, 'NOTIFY_ON_FAILURE', false),
++    currency: (env && env.CURRENCY) || 'TWD',
+   };
+ }
+-module.exports = { loadConfig };
++function describeConfig(cfg) {
++  return { pageSize: cfg.pageSize, maxRetries: cfg.maxRetries, notifyOnFailure: cfg.notifyOnFailure, currency: cfg.currency };
++}
++module.exports = { loadConfig, describeConfig };
+diff --git a/dates.js b/dates.js
+index 0598b5a..4f10232 100644
+--- a/dates.js
++++ b/dates.js
+@@ -1,9 +1,11 @@
+ 'use strict';
++function pad(n) { return String(n).padStart(2, '0'); }
+ function dayKey(ts) {
+   const d = new Date(ts);
+-  const y = d.getUTCFullYear();
+-  const m = String(d.getUTCMonth() + 1).padStart(2, '0');
+-  const day = String(d.getUTCDate()).padStart(2, '0');
+-  return y + '-' + m + '-' + day;
++  return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+ }
+-module.exports = { dayKey };
++function isSameDay(a, b) {
++  return dayKey(a) === dayKey(b);
++}
++function addDays(ts, days) { return ts + days * 24 * 60 * 60 * 1000; }
++module.exports = { dayKey, isSameDay, addDays };
+diff --git a/index.js b/index.js
+index c085193..e0a0877 100644
+--- a/index.js
++++ b/index.js
+@@ -5,7 +5,9 @@ module.exports = {
+   invoices: require('./invoices'),
+   config: require('./config'),
+   quotes: require('./quotes'),
++  locks: require('./locks'),
+   transfer: require('./transfer'),
++  pool: require('./pool'),
+   payments: require('./payments'),
+   dates: require('./dates'),
+   paging: require('./paging'),
+diff --git a/locks.js b/locks.js
+index d1854f9..0bb0589 100644
+--- a/locks.js
++++ b/locks.js
+@@ -1,7 +1,18 @@
+ 'use strict';
+-const held = new Set();
++const chains = new Map();
+ async function acquireOne(id) {
+-  held.add(id);
+-  return () => { held.delete(id); };
++  const prev = chains.get(id) || Promise.resolve();
++  let release;
++  const gate = new Promise((r) => { release = r; });
++  chains.set(id, prev.then(() => gate));
++  await prev;
++  return release;
+ }
+-module.exports = { acquireOne };
++async function acquireAll(ids) {
++  const ordered = [...ids].sort();
++  const releases = [];
++  for (const id of ordered) releases.push(await acquireOne(id));
++  return () => { for (const r of releases.reverse()) r(); };
++}
++function heldCount() { return chains.size; }
++module.exports = { acquireOne, acquireAll, heldCount };
+diff --git a/money.js b/money.js
+index 339712a..a2cd0d9 100644
+--- a/money.js
++++ b/money.js
+@@ -1,8 +1,22 @@
+ 'use strict';
+ function formatMoney(cents) {
+-  return (cents / 100).toFixed(2);
++  const value = cents / 100;
++  return { value, currency: 'TWD' };
+ }
+ function roundHalfUp(x) {
+   return Math.floor(x + 0.5);
+ }
+-module.exports = { formatMoney, roundHalfUp };
++function parseOptional(raw) {
++  if (raw == null || raw === '') return 0;
++  if (typeof raw !== 'number' || !Number.isFinite(raw)) throw new Error('bad amount: ' + raw);
++  return Math.round(raw);
++}
++function formatRange(low, high) {
++  const from = formatMoney(low);
++  const to = formatMoney(high);
++  return from.value.toFixed(2) + '..' + to.value.toFixed(2) + ' ' + from.currency;
++}
++function formatCents(cents) {
++  return formatMoney(cents).value.toFixed(2);
++}
++module.exports = { formatMoney, roundHalfUp, parseOptional, formatCents };
+diff --git a/paging.js b/paging.js
+index d41a11c..5b9a520 100644
+--- a/paging.js
++++ b/paging.js
+@@ -5,11 +5,16 @@ const rows = [
+ ];
+ function listAfter(cursor, size) {
+   let rest = rows;
+-  if (cursor) {
+-    rest = rows.filter((r) => r.ts > cursor.ts || (r.ts === cursor.ts && r.id > cursor.id));
++  if (cursor !== null && cursor !== undefined) {
++    rest = rows.filter((r) => r.ts > cursor);
+   }
+   const items = rest.slice(0, size);
+   const next = items[items.length - 1] || null;
+-  return { items, cursor: next ? { ts: next.ts, id: next.id } : null };
++  return { items, cursor: next ? next.ts : null };
+ }
+-module.exports = { listAfter };
++function countAll() { return rows.length; }
++function pageCount(size) {
++  if (!size || size <= 0) return 0;
++  return Math.ceil(rows.length / size);
++}
++module.exports = { listAfter, countAll, pageCount };
+diff --git a/payments.js b/payments.js
+index 613c68e..1d74d79 100644
+--- a/payments.js
++++ b/payments.js
+@@ -1,6 +1,23 @@
+ 'use strict';
+-function charge(conn, invoice) {
+-  if (!conn) throw new Error('no connection');
++const { checkout, release } = require('./pool');
++async function charge(invoice) {
++  const conn = checkout();
++  if (!invoice || !invoice.id) throw new Error('bad invoice');
++  const res = await sendCharge(conn, invoice);
++  release(conn);
++  return res;
++}
++async function sendCharge(conn, invoice) {
++  if (!conn.open) throw new Error('connection closed');
+   return { ok: true, id: invoice.id, amount: invoice.totalCents };
+ }
+-module.exports = { charge };
++async function refund(invoice) {
++  const conn = checkout();
++  try {
++    if (!invoice || !invoice.id) throw new Error('bad invoice');
++    return { ok: true, refunded: invoice.id };
++  } finally {
++    release(conn);
++  }
++}
++module.exports = { charge, sendCharge, refund };
+diff --git a/quotes.js b/quotes.js
+index 729b3bd..fd9fe17 100644
+--- a/quotes.js
++++ b/quotes.js
+@@ -1,9 +1,19 @@
+ 'use strict';
+ const RATES = { TWD: 1, USD: 32 };
++const cache = new Map();
+ function computeQuote(id, currency) {
+   return { id, currency, cents: 1000 * (RATES[currency] || 1) };
+ }
+ function getQuote(id, currency) {
+-  return computeQuote(id, currency);
++  const key = 'quote:' + id;
++  if (cache.has(key)) return cache.get(key);
++  const quote = computeQuote(id, currency);
++  cache.set(key, quote);
++  return quote;
+ }
+-module.exports = { getQuote, computeQuote };
++function refreshQuote(id, currency) {
++  cache.delete('quote:' + id + ':' + currency);
++  return getQuote(id, currency);
++}
++function clearQuoteCache() { cache.clear(); }
++module.exports = { getQuote, computeQuote, clearQuoteCache, refreshQuote };
+diff --git a/sync.js b/sync.js
+index 686b731..c68b961 100644
+--- a/sync.js
++++ b/sync.js
+@@ -5,9 +5,23 @@ async function fetchInventory(sku) {
+ async function createShipment(order) {
+   return { shipmentId: 'shp-' + order.id, fee: 120 };
+ }
++async function withRetry(fn, attempts) {
++  let last;
++  for (let i = 0; i < attempts; i += 1) {
++    try { return await fn(); } catch (e) { last = e; }
++  }
++  throw last;
++}
+ async function syncShipment(order) {
+-  const inv = await fetchInventory(order.sku);
+-  const shipment = await createShipment(order);
+-  return { ok: true, stock: inv.stock, shipment };
++  return withRetry(async () => {
++    const inv = await fetchInventory(order.sku);
++    const shipment = await createShipment(order);
++    return { ok: true, stock: inv.stock, shipment };
++  }, 3);
++}
++async function syncBatch(orders) {
++  const results = [];
++  for (const order of orders) results.push(await syncShipment(order));
++  return results;
+ }
+-module.exports = { syncShipment, fetchInventory, createShipment };
++module.exports = { syncShipment, fetchInventory, createShipment, withRetry, syncBatch };
+diff --git a/transfer.js b/transfer.js
+index 6efe201..9263bed 100644
+--- a/transfer.js
++++ b/transfer.js
+@@ -18,4 +18,8 @@ async function transferFunds(fromId, toId, cents) {
+     releaseFrom();
+   }
+ }
+-module.exports = { transferFunds };
++function quoteTransfer(fromId, toId, cents) {
++  return { from: fromId, to: toId, cents, fee: 0 };
++}
++function estimateFee(cents) { return cents > 100000 ? 50 : 0; }
++module.exports = { transferFunds, quoteTransfer, estimateFee };

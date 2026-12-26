@@ -35,10 +35,66 @@ const DEFAULT_HEALTH_ENDPOINTS = Object.freeze([
   ...LOCAL_FAMILIES.map((entry) => entry.endpoint).filter((ep) => ep !== 'glm_local'),
 ]);
 
+const VALID_SIZES = Object.freeze(['XS', 'S', 'M', 'L', 'XL']);
+
+// Only a listed size participates in size-based ordering; anything else
+// (missing, L/XL, or a typo) behaves exactly as no size was given.
+function normalizeSize(value) {
+  return VALID_SIZES.includes(value) ? value : undefined;
+}
+
+// Alias-aware model match: resolve both names through the routing table's
+// implementer-engine alias list (the file's existing matcher), so e.g.
+// 'qwen4' and a published 'qwen4-a3b' row are the same engine. Falls back to
+// a case-insensitive direct comparison of the row's model / endpoint.
+function modelMatchesWanted(row, wanted) {
+  if (!row || !wanted) return false;
+  const direct = [row.model, row.endpoint].some(
+    (v) => typeof v === 'string' && v.toLowerCase() === String(wanted).toLowerCase());
+  if (direct) return true;
+  try {
+    const rt = require('./routing-table');
+    const wantedEntry = rt.findImplementerEngine(wanted);
+    if (!wantedEntry) return false;
+    return [row.model, row.endpoint].some((v) => v && rt.findImplementerEngine(v) === wantedEntry);
+  } catch { return false; }
+}
+
+// Stable size reorder of the published list: rows whose model matches the
+// size's order move to the front in wanted-list order (stable within a
+// wanted entry); all other rows keep their published rank order. No size or
+// no order for it leaves the list untouched.
+function reorderBySize(publishedOrder, size, orderMap) {
+  const wanted = normalizeSize(size) && orderMap && typeof orderMap === 'object'
+    ? orderMap[normalizeSize(size)] : null;
+  if (!Array.isArray(wanted) || !wanted.length || !publishedOrder.length) return publishedOrder;
+  const matched = [];
+  const rest = [];
+  for (const row of publishedOrder) {
+    const idx = wanted.findIndex((w) => modelMatchesWanted(row, w));
+    if (idx >= 0) matched.push({ row, idx });
+    else rest.push(row);
+  }
+  matched.sort((a, b) => a.idx - b.idx); // Array.prototype.sort is stable
+  return [...matched.map((m) => m.row), ...rest];
+}
+
 function childEnv(env) {
   const result = { ...process.env, ...env };
   delete result.AUTOPILOT_TOKEN_SEAT;
   return result;
+}
+
+// AUTOPILOT_LOCAL_MODEL_ALLOW (comma-separated, set by redo-dispatch from
+// dispatch.redo_models): exact, case-insensitive model-name match. Unset/empty = no limit;
+// a candidate with no model name is not in the list.
+function parseModelAllowlist(env) {
+  const raw = env && typeof env.AUTOPILOT_LOCAL_MODEL_ALLOW === 'string' ? env.AUTOPILOT_LOCAL_MODEL_ALLOW : '';
+  const list = raw.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+  return list.length ? new Set(list) : null;
+}
+function modelInAllowlist(allow, model) {
+  return !!allow && typeof model === 'string' && allow.has(model.toLowerCase());
 }
 
 function readConfig(env) {
@@ -692,6 +748,7 @@ function filterFullSteps(steps, caps) {
 
 async function chooseEndpoint(env, endpoints, knownEndpoints = {}, leaseConfig, guard) {
   const rrFile = endpoints.length > 1 ? roundRobinFile(env) : null;
+  const allow = parseModelAllowlist(env);
   const ordered = rrFile ? rotateByPrevious(endpoints, previousFamily(rrFile), endpointFamily) : endpoints;
   const failures = [];
   let leaseFailure;
@@ -705,6 +762,10 @@ async function chooseEndpoint(env, endpoints, knownEndpoints = {}, leaseConfig, 
     // (Fleet 01M9K9EM79). Fix: probe it for reachability with the token, same auth
     // headers as endpoint-probe.js. The lease branch stays first.
     const token = info.ready && info.tokenEnv ? String(env[info.tokenEnv] || '') : '';
+    if (allow && info.ready && !info.health && leaseConfig && !modelInAllowlist(allow, info.model)) {
+      failures.push(`${family}=not_in_allowlist`);
+      continue;
+    }
     if (info.ready && !info.health && leaseConfig) {
       const lease = await acquireLocalLease({ env, cfg: leaseConfig, endpoint: info, family });
       if (lease.choose) {
@@ -718,6 +779,10 @@ async function chooseEndpoint(env, endpoints, knownEndpoints = {}, leaseConfig, 
     const probeable = info.ready && (info.health || token);
     const result = probeable ? await probeLocalHealth(info, token, HTTP_TIMEOUT_MS, endpoint, env) : { error: 'endpoint_not_ready' };
     if (!result.error) {
+      if (allow && !modelInAllowlist(allow, result.model)) {
+        failures.push(`${family}=not_in_allowlist`);
+        continue;
+      }
       // An optional guard rejects a served model id the caller must not dispatch (e.g. a
       // fallback seat whose id cc-shim does not recognize); the rejection counts as a probe
       // failure and the next candidate is tried.
@@ -831,9 +896,9 @@ async function decide(opts = {}) {
     // never disagree about which engine is first.
     let poolMiss = '';
     if (!(Array.isArray(opts.endpoints) && opts.endpoints.length)) {
-      const picked = await selectByPool({ env, role: 'implementer', publishedOnly: true });
+      const picked = await selectByPool({ env, role: 'implementer', publishedOnly: true, size: opts.size });
       if (picked.publishedOrder.length) {
-        process.stderr.write(modelPoolLine(picked.result, picked.poolDoc, picked.publishedOrder));
+        process.stderr.write(modelPoolLine(picked.result, picked.poolDoc, picked.publishedOrder, opts.size));
         if (picked.result.choose) return { ...picked.result, local_slots: null };
         poolMiss = picked.result.detail || '';
       }
@@ -857,7 +922,7 @@ async function decide(opts = {}) {
 
 // The --probe-only seat selection (published list, preferred seat, in-code pool), shared
 // with decide() so both entries pick the same engine. `role` undefined = no --role given.
-async function selectByPool({ env = process.env, role, publishedOnly = false } = {}) {
+async function selectByPool({ env = process.env, role, publishedOnly = false, size } = {}) {
   const config = require('./routing-table').load().local_first;
   // Candidate order (Fleet 01M9TH43500T3NVNW7517GKB3V; priority re-fixed in round 4,
   // 01MAEC9WN3: 名單有寫就用名單，名單沒列到的程式內端點（含 preferred）排後面；
@@ -889,7 +954,7 @@ async function selectByPool({ env = process.env, role, publishedOnly = false } =
   // the published state/free columns are carry-through values and never gate here.
   let poolDoc = null;
   const publishedKnown = {};
-  const publishedOrder = [];
+  let publishedOrder = [];
   try {
     const cand = require('./model-pool').dispatchCandidates(role !== undefined ? role : 'implementer', { env: env });
     poolDoc = { source: cand.source, version: cand.version, skipped: cand.skipped };
@@ -903,6 +968,13 @@ async function selectByPool({ env = process.env, role, publishedOnly = false } =
       publishedKnown[row.endpoint] = info;
     }
   } catch { /* no readable pool: the in-code table alone, exactly as before */ }
+  // Size preference (Fleet 01MAHKD57QE2GQD5DT809D976X): only the published
+  // order is re-ranked here; capacity, health and guard checks below run in
+  // the new order, so a full or unavailable preferred engine falls through.
+  const normSize = normalizeSize(size);
+  if (normSize && publishedOrder.length) {
+    publishedOrder = reorderBySize(publishedOrder, normSize, config?.size_model_order);
+  }
   // decide() asks for the published list only: with none, probe nothing (and leave the
   // round-robin state alone) so its own flow behaves exactly as before.
   if (publishedOnly && !publishedOrder.length) return { result: null, poolDoc, publishedOrder };
@@ -1095,20 +1167,20 @@ async function selectByPool({ env = process.env, role, publishedOnly = false } =
   return { result, poolDoc, publishedOrder, capacity };
 }
 
-function modelPoolLine(result, poolDoc, publishedOrder) {
+function modelPoolLine(result, poolDoc, publishedOrder, size) {
   const skipNote = result.detail || result.preferred_detail || result.skipped || '';
   return `local-impl-slot: model-pool source=${poolDoc.source} version=${poolDoc.version == null ? 'unset' : poolDoc.version}`
     + ` published=${publishedOrder.map((r) => r.endpoint).join(',') || 'none'}`
-    + ` chose=${result.choose ? `${result.endpoint}/${result.model}` : 'none'}`
+    + ` chose=${result.choose ? `${result.endpoint}/${result.model}` : 'none'} size=${normalizeSize(size) || 'none'}`
     + `${skipNote ? ` skipped=${skipNote}` : ''}\n`;
 }
 
 // Append each candidate's live used/max to the model-pool line so the stderr
 // record names why the choice was made (Fleet-Task 01MAEC9WN3). Only called
 // when the capacity probe ran; without it the line is byte-identical to before.
-function modelPoolCapacityLine(result, poolDoc, publishedOrder, capacity) {
+function modelPoolCapacityLine(result, poolDoc, publishedOrder, capacity, size) {
   if (!capacity || !capacity.length) return '';
-  return `local-impl-slot: model-pool capacity ${capacity.map((c) => `${c.endpoint}:used=${c.used ?? 'unknown'}/max=${c.max ?? 'unknown'}`).join(' ')} chose=${result.choose ? result.endpoint : 'none'}\n`;
+  return `local-impl-slot: model-pool capacity ${capacity.map((c) => `${c.endpoint}:used=${c.used ?? 'unknown'}/max=${c.max ?? 'unknown'}`).join(' ')} chose=${result.choose ? result.endpoint : 'none'} size=${normalizeSize(size) || 'none'}\n`;
 }
 
 async function main() {
@@ -1145,7 +1217,9 @@ async function main() {
         return;
       }
     }
-    const { result, poolDoc, publishedOrder, capacity } = await selectByPool({ env: process.env, role: roleArg >= 0 ? role : undefined });
+    const sizeIdx = process.argv.indexOf('--size');
+    const sizeArg = sizeIdx >= 0 ? process.argv[sizeIdx + 1] : undefined;
+    const { result, poolDoc, publishedOrder, capacity } = await selectByPool({ env: process.env, role: roleArg >= 0 ? role : undefined, size: sizeArg });
     if (poolDoc) {
       // Source of the selection is visible: list version, what was chosen, and why each
       // earlier candidate was skipped (detail / preferred_detail name every probe failure).
@@ -1155,8 +1229,8 @@ async function main() {
         published: publishedOrder,
         skipped: poolDoc.skipped,
       };
-      process.stderr.write(modelPoolLine(result, poolDoc, publishedOrder));
-      process.stderr.write(modelPoolCapacityLine(result, poolDoc, publishedOrder, capacity));
+      process.stderr.write(modelPoolLine(result, poolDoc, publishedOrder, sizeArg));
+      process.stderr.write(modelPoolCapacityLine(result, poolDoc, publishedOrder, capacity, sizeArg));
     }
     console.log(JSON.stringify(result));
     // Not chosen exits 1, so resolve-dispatch keeps pool and load routing for this role.
@@ -1179,7 +1253,8 @@ async function main() {
   const promptFile = i >= 0 ? process.argv[i + 1] : '';
   const cwdIdx = process.argv.indexOf('--cwd');
   const cwd = cwdIdx >= 0 ? process.argv[cwdIdx + 1] : process.cwd();
-  process.stdout.write(`${JSON.stringify(await decide({ promptFile, cwd }))}\n`);
+  const sizeIdx = process.argv.indexOf('--size');
+  process.stdout.write(`${JSON.stringify(await decide({ promptFile, cwd, size: sizeIdx >= 0 ? process.argv[sizeIdx + 1] : undefined }))}\n`);
 }
 
 if (require.main === module) main();
@@ -1198,6 +1273,8 @@ module.exports = {
   previousFamily,
   recordFamily,
   chooseEndpoint,
+  parseModelAllowlist,
+  modelInAllowlist,
   selectByPool,
   probeLocalHealth,
   probeLaneValue,

@@ -349,6 +349,8 @@ fi
 source "$SELF_DIR/lib/main-checkout-boundary.sh"
 # shellcheck source=lib/worktree-reap.sh
 source "$SELF_DIR/lib/worktree-reap.sh"   # _wt_record_retention (R1 retention record on keep)
+# shellcheck source=lib/sparse-worktree.sh
+source "$SELF_DIR/lib/sparse-worktree.sh" # sparse_exclude_dirs reader + worktree applier, shared with dispatch-hetero.sh
 # Validate any --sibling-ref-prefix / --sibling-path-prefix the operator declared (gap 2: two
 # foremen dispatched concurrently on one repo should name each other's namespaces here) with the
 # SAME rules dispatch-hetero.sh applies to its own flags of the same name.
@@ -400,10 +402,35 @@ if [ "$RESUME" -eq 0 ]; then
   worktree_intent_write "$(git rev-parse --path-format=absolute --git-common-dir)" \
     "${AUTOPILOT_WORKTREE_ROOT_RUN_ID:-$RUN_ID}" "$RUN_ID" "$RUN_ID" "$BRANCH" "$BASE_SHA" "$WT" \
     || die_precondition "cannot publish worktree creation record: $WORKTREE_INTENT_ERROR"
-  if ! git worktree add --quiet "$WT" -b "$BRANCH" "$BASE_SHA" >/dev/null 2>&1; then
+  # Sparse checkout policy: the same .claude/dispatch-config.md sparse_exclude_dirs reader
+  # and applier as dispatch-hetero.sh (lib/sparse-worktree.sh; Fleet-Task
+  # 01MAEJYZDRT45WT106MRXJZZ9K). An unconfigured repo keeps the legacy path byte-for-byte:
+  # no config grep hit, no node spawn, plain `git worktree add` full checkout.
+  SPARSE_EXCLUDED_JSON='[]'
+  SPARSE_ADD_ARGS=()
+  if sparse_config_configured "$MAIN_CHECKOUT" ".claude/dispatch-config.md"; then
+    SPARSE_EXCLUDED_JSON="$(sparse_excluded_dirs_parse "$MAIN_CHECKOUT" /dev/null '[]' ".claude/dispatch-config.md" 1 dispatch-foreman)" \
+      || SPARSE_EXCLUDED_JSON='[]'
+    [ "$SPARSE_EXCLUDED_JSON" = '[]' ] || SPARSE_ADD_ARGS=(--no-checkout)
+  fi
+  if ! git worktree add --quiet "${SPARSE_ADD_ARGS[@]}" "$WT" -b "$BRANCH" "$BASE_SHA" >/dev/null 2>&1; then
     git update-ref -d "refs/heads/$BRANCH" >/dev/null 2>&1 || true
     worktree_intent_clear
     die_precondition "git worktree add failed for $WT"
+  fi
+  # Thin the new tree before anything reads it. Apply failure fails the dispatch exactly
+  # like dispatch-hetero.sh's apply failure does (the --no-checkout tree has no checkout
+  # to fall back to); the intent record above lets the next run's reaper collect it.
+  if [ "$SPARSE_EXCLUDED_JSON" != '[]' ]; then
+    sparse_worktree_apply "$WT" "$SPARSE_EXCLUDED_JSON" dispatch-foreman "$MAIN_CHECKOUT" \
+      || { git update-ref -d "refs/heads/$BRANCH" >/dev/null 2>&1 || true
+           worktree_intent_clear
+           die_precondition "cannot configure sparse checkout for $WT"; }
+  elif [ "$(git -C "$WT" config --get core.sparseCheckout 2>/dev/null || true)" = "true" ]; then
+    sparse_worktree_disable_inherited "$WT" dispatch-foreman "$MAIN_CHECKOUT" \
+      || { git update-ref -d "refs/heads/$BRANCH" >/dev/null 2>&1 || true
+           worktree_intent_clear
+           die_precondition "cannot disable the inherited sparse checkout in $WT"; }
   fi
   # Test seam (hooks/tests/dispatch-foreman.test.sh section 14): die in the add-before-marker window.
   if [ -n "${FOREMAN_TEST_CRASH_AFTER_ADD:-}" ]; then kill -KILL "$$"; fi

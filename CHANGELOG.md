@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- 開工作樹也照 repo 設定開薄的樹（Fleet-Task 01MAEJYZDRT45WT106MRXJZZ9K）：`sparse_exclude_dirs` 的讀取與工作樹套用抽成 `scripts/lib/sparse-worktree.sh`，`dispatch-foreman.sh` 與 `lane-pipe/rewt.sh` 和 `dispatch-hetero.sh` 共用同一套（hetero 行為不變）；沒設定的 repo 照舊開整棵，設定解析失敗印一行警告退回整棵，審查與測試用的開樹路徑不動。測試：新 `hooks/tests/sparse-worktree-lib.test.sh`。
 - 刪工作樹的判斷不再把 .scratch、.local/state 和工作樹自己宣告的目錄當成可丟（Fleet-Task 01MAEJYZDRT45WT106MRXJZZ9K）。
 - 合併後的掛鉤不再刪派工工作樹和分支，只記成「可收」；背景派工的工作樹合併後也會重判（Fleet-Task 01MAEJYZDRT45WT106MRXJZZ9K）。
 - 派工收尾遇到 `.git` 指標檔對不上的工作樹，改成留下並記原因，不再整個刪掉（Fleet-Task 01MAEJYZDRT45WT106MRXJZZ9K）。

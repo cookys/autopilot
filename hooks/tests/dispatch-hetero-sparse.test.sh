@@ -114,20 +114,24 @@ manifest="$AUTOPILOT_DISPATCH_RUNS_DIR/$(jget "$J" run_id).manifest.json"
 assert_eq "$(jget "$(cat "$manifest" 2>/dev/null)" sparse_excluded_dirs)" '["data"]' "manifest records excluded directory"
 assert_contains "$(git -C "$SBX" show "$commit:prompt-copy.txt" 2>/dev/null)" "data" "worker prompt identifies excluded data"
 # Negative control: run a real dispatch from a copy of dispatch-hetero.sh in the same
-# scripts dir with the item-5 sparse intake protection disabled. Same fixture/case; its
-# commit must fail the no-deletions assertion.
+# scripts dir with the item-5 sparse intake protection disabled, plus a copy of
+# lib/sparse-worktree.sh with the populate/reset step disabled (the script copy is
+# redirected to source the lib copy). Same fixture/case; its commit must carry the false
+# deletion — the red the intake protections exist to prevent.
 NEG_SCRIPT="$ROOT/scripts/.dispatch-hetero-neg-$$.sh"
-cp "$SCRIPT" "$NEG_SCRIPT"
-chmod +x "$NEG_SCRIPT"
+NEG_LIB="$ROOT/scripts/lib/.sparse-worktree-neg-$$.sh"
 sed -e '/^_sparse_restore_skip_worktree$/d' \
     -e '/^  _sparse_bad_del=/d' \
     -e '/^  if \[ -n "${_sparse_bad_del:-}" \]; then SPARSE_VIOLATION=/d' \
-    -e 's@^  git -C "$WT" reset --hard --quiet HEAD || _wt_lock_fail "cannot populate sparse checkout"$@  :  # MUTANT: sparse populate/reset protection removed@' \
+    -e "s@^source \"\$SELF_DIR/lib/sparse-worktree.sh\"@source \"\$SELF_DIR/lib/$(basename "$NEG_LIB")\"@" \
     "$SCRIPT" > "$NEG_SCRIPT"
+sed -e 's@^  git -C "$_wt" reset --hard --quiet HEAD || {$@  : "MUTANT: sparse populate/reset removed" || {@' \
+    "$ROOT/scripts/lib/sparse-worktree.sh" > "$NEG_LIB"
+chmod +x "$NEG_SCRIPT"
 new_repo negative yes
 run_case_script "$NEG_SCRIPT"
 neg_exit="$EXIT"; neg_json="$J"
-rm -f "$NEG_SCRIPT"
+rm -f "$NEG_SCRIPT" "$NEG_LIB"
 assert_eq "$neg_exit" 0 "negative control dispatch completes: $neg_json/$OUT"
 neg_commit="$(jget "$neg_json" commit)"
 neg_deleted="$(git -C "$SBX" diff --name-only --diff-filter=D develop "$neg_commit" 2>/dev/null)"
@@ -199,7 +203,7 @@ assert_eq "$(git -C "$SBX" show "$(jget "$J" commit):sub/new.txt" 2>/dev/null)" 
 NEG_SCRIPT="$ROOT/scripts/.dispatch-hetero-neg-sparse-$$.sh"
 cp "$SCRIPT" "$NEG_SCRIPT"
 chmod +x "$NEG_SCRIPT"
-sed -e 's@^  git -C "$WT" sparse-checkout disable .*@  :  # MUTANT: inherited-sparse disable removed@' \
+sed -e 's@^  sparse_worktree_disable_inherited .*@  :  # MUTANT: inherited-sparse disable removed@' \
     "$SCRIPT" > "$NEG_SCRIPT"
 new_repo_subsparse subsparse-neg no make-subedit
 run_case_script "$NEG_SCRIPT"

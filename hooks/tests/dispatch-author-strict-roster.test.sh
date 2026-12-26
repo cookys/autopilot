@@ -159,6 +159,30 @@ rm -f "$SENTINEL"
 OUT="$(DISPATCH_QUIET=1 "$SCRIPT" --strict-roster --repo-root "$CASE6_DIR" --prompt-file "$PROMPT" --bin "$FAKE_RUNNER" 2>"$TEST_TMP/dispatch.stderr")"; EXIT=$?; ERR="$(cat "$TEST_TMP/dispatch.stderr")"
 assert_precondition_failed "$OUT" "$EXIT" "incomplete" "Case 6: incomplete tuple fails closed"
 
+# Cases 7 and 8 dispatch a non-Claude runner (grok / agy), so both need a working bwrap:
+#   - case 7 via the Claude-home deny sandbox: scripts/lib/nonclaude-home-deny.sh:480
+#     nonclaude_home_deny_prepare probes `bwrap --bind / / --dev-bind /dev /dev --proc /proc true`
+#     and fails closed at :529 with error nonclaude_home_deny_bwrap_unavailable (exit 2);
+#   - case 8 also via the agy containment wrapper scripts/dispatch-author.sh:2818, which puts the
+#     runner behind `bwrap --ro-bind / / --unshare-pid --die-with-parent` unconditionally (the
+#     presence-only check at :1710 passes, so the wall is hit at execution, not at the gate).
+# On a host whose kernel refuses unprivileged user namespaces neither starts: the fake runner never
+# executes, case 8's raw log stays empty, and every composition assertion below reads nothing.
+# Verified on this host: `bwrap --ro-bind / / true` exits 1 "No permissions to create a new
+# namespace"; `unshare -U` creates the namespace but writing /proc/self/uid_map is denied, and
+# /usr/bin/bwrap is not setuid — so bwrap cannot be made to work here by any repo-side change.
+# That is a host restriction, not a product or test defect: the product's expectations are still
+# current (scripts/lib/agy-stream-json.js:72 STREAM_FLAGS still emits --input-format/--output-format
+# stream-json and --print=, and dispatch-author.sh:2818 still composes --model/--effort/
+# --dangerously-skip-permissions, exactly what case 8 asserts), so no expected value is relaxed.
+# The two cases SKIP — run.sh's collect_skips() records the line as not-run, never as a pass —
+# while cases 1-6 stop at preconditions and need no sandbox, so they still run. The probe is the
+# deny sandbox's own, matching hooks/tests/campaign-dispatch-projection.test.sh:608.
+if ! command -v bwrap >/dev/null 2>&1 || ! bwrap --bind / / --dev-bind /dev /dev --proc /proc true >/dev/null 2>&1; then
+  echo "SKIP [$TEST_NAME] cases 7-8 (grok / agy dispatch) need a working bwrap namespace; not run on this host, not counted as passing"
+  finalize_test
+fi
+
 # Case 7: an isolated tracked roster selects the Grok 4.5 verification author
 # for the Spark implementer without allowing caller-supplied tuple flags.
 CASE7_DIR="$TEST_TMP/case7"

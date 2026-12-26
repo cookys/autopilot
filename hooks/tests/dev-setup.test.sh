@@ -190,17 +190,20 @@ assert_eq "$EXIT" "0" "codex --install proceeds when no Codex session is running
 assert_not_contains "$(cat "$QUIET_MARKER")" "plugin remove" "quiet update never runs plugin remove"
 assert_not_contains "$OUT" "still reference" "quiet update prints no restart note"
 
-cat > "$STUB_BIN/opencode2" <<'SH'
+# Stub must be named `opencode`: the installer probes `opencode` (renamed from
+# opencode2, plan 2026-12-14-conv-OC1). A stub named opencode2 never reached
+# the version gate — the exit 1 came from "opencode not found" instead.
+cat > "$STUB_BIN/opencode" <<'SH'
 #!/usr/bin/env bash
-echo "opencode2 v0.0.0-next-mismatch"
+echo "opencode v0.0.0-next-mismatch"
 SH
-chmod +x "$STUB_BIN/opencode2"
+chmod +x "$STUB_BIN/opencode"
 # Keep REAL node+npm reachable: the installer preflights npm and reads the pin
 # via `node -p` BEFORE the version check. On hosts whose node lives outside
 # /usr/bin (nvm), or whose PATH puts a node without a sibling npm first
 # (/usr/bin/node with no /usr/bin/npm), the stripped PATH would fail those
 # gates and never reach the mismatch branch under test — prepend a PATH
-# entry that holds BOTH node and npm while still shadowing opencode2.
+# entry that holds BOTH node and npm while still shadowing opencode.
 NODE_BIN_DIR="$(pick_node_npm_dir)" || fail "install-opencode preflight needs a PATH entry with both node and npm"
 OUT="$(HOME="$CHECK_HOME" PATH="$STUB_BIN:$NODE_BIN_DIR:/usr/bin:/bin" bash "$REPO_ROOT/scripts/install-opencode.sh" 2>&1)"; EXIT=$?
 assert_eq "$EXIT" "1" "OpenCode installer fails closed on version mismatch"

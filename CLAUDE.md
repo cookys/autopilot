@@ -47,12 +47,12 @@
 
 ## Worktree 與分支衛生
 - **先確認分支再動手**：編輯前、恢復 session 或換情境後，先跑 `git status` 與 `git branch --show-current`。
-- **一件工作一條分支一個 worktree**：分支用 `feat/<slug>` 或 `fix/<slug>`，從最新 develop（或本 repo 主幹）開出。hetero worktree 放 `<repo>/.claude/worktrees/`，由 hetero rail script 建立、`scripts/reap-dispatch-worktrees.sh` 清理。主 checkout 只做整合，不在上面開發。同時只留 1～2 個，換單用 `git switch` 重用。
+- **一件工作一條分支一個 worktree**：分支用 `feat/<slug>` 或 `fix/<slug>`，從最新 develop（或本 repo 主幹）開出。hetero worktree 放 `<repo>/.claude/worktrees/`，由 hetero rail script 建立、`scripts/reap-dispatch-worktrees.sh` 清理。主 checkout 只做整合，不在上面開發。換單用 `git switch` 重用。
 - **平行 worktree 不共用相依目錄**：各自的 node_modules、venv、build 輸出，不用 symlink。
 - **commit 帶 trailer**：每個 commit 加 `Fleet-Task: <26 碼單號>`。不在 develop 或 main 直接 commit 功能改動。
 - **合併**：`git merge --no-ff` 合進 develop，訊息寫審查結論和 tip 綠燈；main 只在 PM 給 go 後合；共用分支禁止 force-push 和改寫歷史。
 - **合併後當場清乾淨**（tier 0）：刪本地與遠端分支（`git branch -d`、`git push origin --delete`），`git worktree remove` 對應 worktree，最後 `git worktree prune`。
-- **不留孤兒**：逾 3 天沒 commit 又沒對應活單的分支或 worktree，開單接手或刪掉；沒合併過的工作刪前留本機參照（`refs/archive/`），不推公開遠端。
+- **不留孤兒**：長期沒 commit 又沒對應活單的分支或 worktree，只自動刪已合併、乾淨、沒人在用的；其餘通知原席，未合併一律不刪，刪前留 `refs/archive/` 本機參照。
 - **不把 stash 當倉庫**：一輪結束還有未提交的工作，就在分支提交 WIP commit，不留 stash。
 - **live 只跑 pin 住的 sha 或 tag**，不跑分支最新 commit。換版走既有流程：每台主機先備份並記下 sha16，寫好回滾指令。
 - **測試不碰正式環境**：worktree 和測試一律用沙箱 HOME 或暫存目錄，不讀寫 live 的設定、狀態、憑證。

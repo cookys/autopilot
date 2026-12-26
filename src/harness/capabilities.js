@@ -122,8 +122,16 @@ function requiredCapabilitiesForLevel(level) {
   return required;
 }
 
+// Canonical redaction placeholders (secret-patterns redact/redactOutput and
+// personal-data-redact): a record carrying one carries secret residue rather
+// than live evidence, so it fails closed exactly like a real token would.
+const REDACTED_PLACEHOLDER_RE = /<(?:redacted-secret|REDACTED)>|\[REDACTED\]/;
+
 function assertNoSecrets(value, field, sourceFile) {
   const hits = scan(value);
+  if (REDACTED_PLACEHOLDER_RE.test(String(value))) {
+    hits.push({ name: 'redacted-placeholder' });
+  }
   if (hits.length > 0) {
     throw new Error(`${sourceFile}: ${field} contains secret-shaped value (${hits.map((hit) => hit.name).join(', ')})`);
   }

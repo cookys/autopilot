@@ -1,0 +1,1 @@
+{"role":"reviewer","baseline":"general-purpose","allowedTools":"Agent,Bash,Read,Grep,Glob","brief":"brief.md","protected":["README.md","brief.md","change.diff","index.js","orders.js","shared.js","refunds.js","charges.js","paging.js","notify.js","audit.js","receipts.js"]}

@@ -6,6 +6,26 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
+const { configPath } = require('./lib/config-path.js');
+
+// dispatch.redo_models (operator config, via config-path.js): model-name allowlist for
+// re-dispatched local work. Missing file/key = unrestricted. Malformed or empty = hard error.
+const REDO_MODEL_RE = /^[A-Za-z0-9._/-]+$/;
+function loadRedoModels() {
+  const file = configPath();
+  if (!fs.existsSync(file)) return null;
+  let cfg;
+  try { cfg = JSON.parse(fs.readFileSync(file, 'utf8')); }
+  catch (err) { throw new Error(`operator config unreadable at ${file}: ${err.message}`); }
+  if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) throw new Error(`operator config at ${file} must be a JSON object`);
+  if (cfg.dispatch === undefined) return null;
+  if (!cfg.dispatch || typeof cfg.dispatch !== 'object' || Array.isArray(cfg.dispatch)) throw new Error(`operator config ${file}: "dispatch" must be an object`);
+  const list = cfg.dispatch.redo_models;
+  if (list === undefined) return null;
+  if (!Array.isArray(list) || !list.length || list.some((x) => typeof x !== 'string' || !REDO_MODEL_RE.test(x)))
+    throw new Error(`operator config ${file}: "dispatch.redo_models" must be a non-empty array of model-name tokens matching ${REDO_MODEL_RE}`);
+  return list;
+}
 
 function parseJson(s) {
   const start = s.indexOf('{'), end = s.lastIndexOf('}');
@@ -70,7 +90,11 @@ function main() {
     console.log(JSON.stringify({ task: o.task, pid: child.pid, log, started_at_ms: start }));
     return;
   }
-  const fleet = spawnSync(process.env.FLEET_BIN || 'fleet', ['task', 'show', o.task, '--json'], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
+  const redoModels = loadRedoModels();
+  const childEnv = { ...process.env };
+  if (redoModels) childEnv.AUTOPILOT_LOCAL_MODEL_ALLOW = redoModels.join(',');
+  else delete childEnv.AUTOPILOT_LOCAL_MODEL_ALLOW;
+  const fleet = spawnSync(process.env.FLEET_BIN || 'fleet', ['task', 'show', o.task, '--json'], { env: childEnv, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
   if (fleet.error || fleet.status !== 0) throw new Error(`fleet task show failed: ${fleet.error?.message || fleet.status}`);
   const data = parseJson(fleet.stdout);
   const task = data.task && typeof data.task === 'object' ? data.task : data;
@@ -107,7 +131,7 @@ function main() {
   if ((process.env.AUTOPILOT_LOCAL_FIRST ?? '1') !== '0') {
     const slotBin = process.env.AUTOPILOT_LOCAL_SLOT_BIN || path.join(__dirname, 'lib', 'local-impl-slot.js');
     const probe = spawnSync(process.execPath, [slotBin, '--probe-only', '--role', 'implementer'],
-      { encoding: 'utf8', timeout: 20000, maxBuffer: 4 * 1024 * 1024 });
+      { env: childEnv, encoding: 'utf8', timeout: 20000, maxBuffer: 4 * 1024 * 1024 });
     if (probe.status !== 0) {
       const probeErr = probe.error ? `spawn:${probe.error.code || 'error'}` : '';
       attempts.push({ model: null, status: 'no_local_engine', commit: null,
@@ -123,7 +147,7 @@ function main() {
     // --effort, so the published list picks the engine. Never fall back to a
     // second engine here — a dispatch failure is recorded once with its reason.
     const args = ['--fleet-task', o.task, '--branch', branch, '--base', base, '--prompt-file', brief, '--repo-root', o['repo-root'], '--timeout', '1800', '--no-campaign'];
-    const run = spawnSync(process.env.DISPATCH_HETERO || path.join(__dirname, 'dispatch-hetero.sh'), args, { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
+    const run = spawnSync(process.env.DISPATCH_HETERO || path.join(__dirname, 'dispatch-hetero.sh'), args, { env: childEnv, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
     let result;
     // Parse stdout first: dispatch-hetero prints its result JSON even on a non-zero exit
     // (engine_unavailable etc.), and that JSON carries the reason. Only a crashed or non-JSON

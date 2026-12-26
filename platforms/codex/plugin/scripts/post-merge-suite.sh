@@ -2,7 +2,11 @@
 # post-merge-suite.sh — full affected run once per release train. Start it in the background; it never pushes or reverts.
 #
 # Usage:
-#   scripts/post-merge-suite.sh --merged <sha> --base <sha> --notify <fleet address> [--out <dir>] [--max-min <n>]
+#   scripts/post-merge-suite.sh [--once] --merged <sha> --base <sha> --notify <fleet address> [--out <dir>] [--max-min <n>]
+#
+# --once dedupes repeat calls for the same <merged>: an existing merge-gate receipt ends the call without running (green exits
+# 0, red exits 1, after a "post-merge-suite: receipt exists sha=<sha> result=<green|red>" line); a run already in flight for the
+# sha holds a per-sha flock and the repeat call exits 5 ("already running"); the receipt is re-checked once the lock is taken.
 #
 # --max-min caps the whole run (default 90, or AUTOPILOT_POST_MERGE_MAX_MIN): the affected run and every base rerun share
 # one deadline. Past it the running process group is killed, the merge counts as red (receipt red, exit 3), the summary
@@ -34,12 +38,12 @@
 #   a failed base comparison sends its BASE COMPARE FAILED line; the over-90-min line, when set, is sent before the completion line.
 # Then writes a merge-gate receipt (scripts/gate-receipt.js: green = no new red, red = any new red) as a git note pushed to origin;
 # AUTOPILOT_GATE_RECEIPT=off skips it. If the fleet binary is not on PATH, prints the line and exits 4.
-# Exit: 0 no new red, 1 new red, 2 usage or a run that produced no rc lines, 3 timed out, 4 fleet absent, 143/130 stopped by TERM/INT (child group killed, worktrees removed).
+# Exit: 0 no new red, 1 new red, 2 usage or a run that produced no rc lines, 3 timed out, 4 fleet absent, 5 --once and the sha is already running, 143/130 stopped by TERM/INT (child group killed, worktrees removed).
 # Contract: this header. Called once per release train, not after each merge (CLAUDE.md Process rules).
 
 set -u
 
-MERGED= BASE= NOTIFY= OUT= MAX_MIN=${AUTOPILOT_POST_MERGE_MAX_MIN:-90}
+MERGED= BASE= NOTIFY= OUT= MAX_MIN=${AUTOPILOT_POST_MERGE_MAX_MIN:-90} ONCE=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --merged) [ $# -ge 2 ] || { echo "post-merge-suite: --merged needs a value" >&2; exit 2; }; MERGED=${2:-}; shift 2 ;;
@@ -47,7 +51,8 @@ while [ $# -gt 0 ]; do
     --notify) [ $# -ge 2 ] || { echo "post-merge-suite: --notify needs a value" >&2; exit 2; }; NOTIFY=${2:-}; shift 2 ;;
     --out) [ $# -ge 2 ] || { echo "post-merge-suite: --out needs a value" >&2; exit 2; }; OUT=${2:-}; shift 2 ;;
     --max-min) [ $# -ge 2 ] || { echo "post-merge-suite: --max-min needs a value" >&2; exit 2; }; MAX_MIN=${2:-}; shift 2 ;;
-    --help|-h) sed -n '2,38p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --once) ONCE=1; shift ;;
+    --help|-h) sed -n '2,42p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "post-merge-suite: unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -63,6 +68,31 @@ if [[ "${AUTOPILOT_TEST_POST_MERGE_MAX_S:-}" =~ ^[1-9][0-9]*$ ]]; then max_s=$AU
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 SCRIPT_ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)
 ROOT=$(git rev-parse --show-toplevel 2>/dev/null) || { echo "post-merge-suite: not in a git repo" >&2; exit 2; }
+# --once: dedupe repeat calls for the same merged sha, before any worktree or test runs.
+if [ "$ONCE" = 1 ]; then
+  once_sha=$(git -C "$ROOT" rev-parse --verify "$MERGED^{commit}") || exit 2
+  once_receipt() { # <sha>: green|red when a well-formed receipt note exists for <sha>, else nothing
+    git -C "$ROOT" notes --ref=refs/notes/merge-gate-receipts show "$1" 2>/dev/null | node -e '
+      let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const j=JSON.parse(s);if(j&&j.sha===process.argv[1]&&/^(green|red)$/.test(j.result))process.stdout.write(j.result)}catch{}});' "$1"
+  }
+  once_skip() { # <sha>: print the receipt line and exit (0 green / 1 red); return 1 when none exists
+    local r; r=$(once_receipt "$1")
+    [ -n "$r" ] || return 1
+    echo "post-merge-suite: receipt exists sha=$1 result=$r"
+    if [ "$r" = green ]; then exit 0; else exit 1; fi
+  }
+  once_skip "$once_sha"
+  # Per-sha run lock, held on fd 9 until this script exits. The two spawns that run tests close
+  # fd 9 in the child (9>&- is a no-op without --once) so a lingering suite process cannot hold it.
+  once_lock_dir="${XDG_STATE_HOME:-$HOME/.local/state}/autopilot-dev/post-merge-once"
+  mkdir -p "$once_lock_dir" 2>/dev/null
+  if ! { exec 9>"$once_lock_dir/$once_sha.lock"; } 2>/dev/null; then
+    echo "post-merge-suite: --once cannot open the run lock in $once_lock_dir" >&2
+    exit 2
+  fi
+  flock -n 9 || { echo "post-merge-suite: already running sha=$once_sha"; exit 5; }
+  once_skip "$once_sha"  # re-check after the lock: a run may have finished in between
+fi
 if [ -z "$OUT" ]; then OUT=$ROOT; fi
 mkdir -p "$OUT"
 
@@ -109,7 +139,7 @@ on_signal() {
 trap 'on_signal 143' TERM
 trap 'on_signal 130' INT
 # Runs "$@" in the background and waits, so a TERM/INT reaches on_signal without waiting for the child to end.
-run_bg() { "$@" & child=$!; wait "$child"; local rc=$?; child=; return "$rc"; }
+run_bg() { "$@" 9>&- & child=$!; wait "$child"; local rc=$?; child=; return "$rc"; }
 
 git -C "$ROOT" worktree add --detach "$wt" "$full_m" >/dev/null || { echo "post-merge-suite: worktree add failed for $full_m" >&2; exit 2; }
 
@@ -231,7 +261,7 @@ elif [ "${#red[@]}" -gt 0 ]; then
         continue
       fi
       if [[ "$p" == *.test.js ]]; then rr=(node --test "$p"); else rr=(bash "$p"); fi
-      (cd "$basewt" && exec timeout -k 10 "${rem}s" "${rr[@]}") >"$tmp/base.out" 2>"$tmp/base.err" &
+      (cd "$basewt" && exec timeout -k 10 "${rem}s" "${rr[@]}") 9>&- >"$tmp/base.out" 2>"$tmp/base.err" &
       child=$!; wait "$child"; brc=$?; child=
       if is_cap "$brc"; then
         timed_out=1

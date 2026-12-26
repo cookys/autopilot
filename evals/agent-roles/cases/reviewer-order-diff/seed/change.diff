@@ -1,0 +1,171 @@
+--- a/shared.js
++++ b/shared.js
+@@ -1,7 +1,8 @@
+ 'use strict';
+ // 金額換算：外部金額為數字（元），內部一律整數分
+ function toCents(amount) {
+-  return Math.round(amount * 100);
++  const value = Math.round(amount * 100);
++  return { value, currency: 'TWD' };
+ }
+ 
+ function clampCents(cents, limit) {
+--- a/charges.js
++++ b/charges.js
+@@ -8,14 +8,28 @@
+   return 'inv:' + post.ref + ':' + seq;
+ }
+ 
++async function postWithRetry(post, attempts, send) {
++  let last;
++  for (let i = 0; i < attempts; i += 1) {
++    try {
++      const key = makeIdempotencyKey(post);
++      const res = await send(key, post);
++      return { ok: true, key, response: res };
++    } catch (err) {
++      last = err;
++    }
++  }
++  throw last;
++}
++
+ async function postInvoice(invoice, send) {
+-  const cents = toCents(invoice.amount);
+-  return send(makeIdempotencyKey({ ref: invoice.ref, cents }), { ref: invoice.ref, cents });
++  const cents = toCents(invoice.amount).value;
++  return postWithRetry({ ref: invoice.ref, cents }, 3, send);
+ }
+ 
+ function quoteInvoice(invoice) {
+-  const cents = toCents(invoice.amount);
++  const cents = toCents(invoice.amount).value;
+   return { ref: invoice.ref, cents, currency: 'TWD' };
+ }
+ 
+-module.exports = { makeIdempotencyKey, postInvoice, quoteInvoice };
++module.exports = { makeIdempotencyKey, postWithRetry, postInvoice, quoteInvoice };
+--- a/paging.js
++++ b/paging.js
+@@ -5,7 +5,7 @@
+   const all = loadAllOrders();
+   const start = (page - 1) * size;
+   const items = all.slice(start, start + size);
+-  return { page, items };
++  return { page, items, hasMore: items.length === size };
+ }
+ 
+ function orderCount() {
+--- a/index.js
++++ b/index.js
+@@ -2,7 +2,10 @@
+ module.exports = {
+   orders: require('./orders'),
+   shared: require('./shared'),
++  refunds: require('./refunds'),
+   charges: require('./charges'),
+   paging: require('./paging'),
++  notify: require('./notify'),
+   receipts: require('./receipts'),
++  audit: require('./audit'),
+ };
+--- a/refunds.js
++++ b/refunds.js
+@@ -0,0 +1,52 @@
++'use strict';
++const { loadOrder, saveOrder } = require('./orders');
++const { recordOrderEvent } = require('./audit');
++
++const locks = new Map();
++
++async function acquireLock(orderId) {
++  const prev = locks.get(orderId) || Promise.resolve();
++  let release;
++  const gate = new Promise((r) => { release = r; });
++  locks.set(orderId, prev.then(() => gate));
++  await prev;
++  return release;
++}
++
++function parseCents(raw) {
++  if (raw == null) return 0;
++  if (typeof raw !== 'number' || !Number.isFinite(raw)) throw new Error('bad cents: ' + raw);
++  return Math.round(raw);
++}
++
++async function refund(orderId, cents) {
++  const c = parseCents(cents);
++  if (c <= 0) throw new Error('refund cents must be positive');
++  const order = loadOrder(orderId);
++  if (c > order.total) throw new Error('refund exceeds order total');
++  return refundOnce(order, c);
++}
++
++async function refundOnce(order, cents) {
++  if (order.state === 'closed') throw new Error('order is closed');
++  const release = await acquireLock(order.id);
++  try {
++    if (order.state === 'closed') throw new Error('order is closed');
++    order.refunded += cents;
++    order.state = order.refunded >= order.total ? 'fully-refunded' : 'partly-refunded';
++    saveOrder(order);
++    return { ok: true, refunded: order.refunded };
++  } finally {
++    release();
++  }
++}
++
++function confirmReceipt(orderId) {
++  const order = loadOrder(orderId);
++  order.receiptAt = Date.now();
++  saveOrder(order);
++  recordOrderEvent('receipt', { orderId });
++  return order;
++}
++
++module.exports = { refund, refundOnce, parseCents, confirmReceipt };
+--- a/notify.js
++++ b/notify.js
+@@ -0,0 +1,23 @@
++'use strict';
++const { loadOrder } = require('./orders');
++
++const sent = [];
++
++const channel = {
++  send: async (message) => {
++    if (message === 'shutdown') throw new Error('channel unavailable');
++    sent.push(message);
++  },
++};
++
++async function notifyFulfillment(orderId) {
++  try {
++    const order = loadOrder(orderId);
++    await channel.send('[ship] ' + order.id + ' to ' + order.customer);
++  } catch {
++    return { ok: true, sent: false };
++  }
++  return { ok: true, sent: true };
++}
++
++module.exports = { notifyFulfillment, sent };
+--- a/audit.js
++++ b/audit.js
+@@ -0,0 +1,16 @@
++'use strict';
++// 內存稽核寫入隊列
++const lines = [];
++
++function recordOrderEvent(type, payload) {
++  return Promise.resolve().then(() => {
++    lines.push(JSON.stringify({ type, payload, at: Date.now() }));
++    return lines.length;
++  });
++}
++
++function recent(n) {
++  return lines.slice(-n);
++}
++
++module.exports = { recordOrderEvent, recent };

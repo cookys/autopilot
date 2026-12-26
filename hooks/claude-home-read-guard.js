@@ -3873,14 +3873,41 @@ function redirectScriptDecision(segment, here, depth, deadline, fullCommand) {
 // a quoted literal without `$`/backtick/backslash/newline/quote, or a single-dash option (grep bars f/r/R) —
 // any `--` word bars the shape; a redirect is `>`/`>>` plus a bare filename (no `/`, no `..`); a heredoc is
 // only a quoted `<<'word'` right after `cat`, one per segment — `<<-`, `<<<`, `<`, `2>`, `&>` and a second
-// cd bar the exception.
+// cd bar the exception. The memory test also accepts the link-resolved
+// `projects/<hash>/memory`, requires `p/MEMORY.md` to pass the full-path read
+// decision, and requires `p` (walked, capped at 5,000 entries) to hold no symlink.
 const CD_OWN_READERS = new Set(['ls', 'cat', 'head', 'tail', 'wc', 'grep', 'echo']);
 const CD_OWN_FILE_RE = /^[A-Za-z0-9_.-]+$/;
+// The cd target has no symlink at or below it (files or dirs); unreadable, unwalkable or
+// over 5,000 entries fail closed — any link under a cd'd memory dir would let a relative
+// word escape it, which the fixed shape below cannot see.
+function memoryDirHasSymlink(dir) {
+  let count = 0;
+  const stack = [dir];
+  while (stack.length) {
+    const dir = stack.pop();
+    let entries;
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return true; }
+    for (const e of entries) {
+      if (++count > 5000) return true;
+      if (e.isSymbolicLink()) return true;
+      if (e.isDirectory()) stack.push(path.join(dir, e.name));
+    }
+  }
+  return false;
+}
 function cdOwnReadFixedShape(p, payload, command, depth, parts, si) {
   if (depth !== 0) return false;
   const roots = ownProjectRoots(payload);
-  if (!roots.some((o) => exceptionAllows(p, o, false, process.env.AUTOPILOT_CLAUDE_HOME_EXCEPTION))) return false;
-  if (!roots.some((o) => { const m = path.join(o, 'memory'); return p === m || p.startsWith(m + path.sep); })) return false;
+  // Own-memory test in both spellings: the seat config's literal `projects/<hash>/memory`
+  // and its link-resolved form (a `projects` symlink makes `p` land under the default
+  // config while `ownProjectRoots` stays literal).
+  if (!roots.some((o) => [path.join(o, 'memory'), realOrLexical(path.join(o, 'memory'))]
+    .some((m) => p === m || p.startsWith(m + path.sep)))) return false;
+  // Same bar as a full-path read of a file under `p`: if the guard would deny
+  // `p/MEMORY.md`, the cd exception does not apply (redline accounts included).
+  if (targetDecision(path.join(p, 'MEMORY.md'), payload)) return false;
+  if (memoryDirHasSymlink(p)) return false;
   for (const s of parts.slice(0, si + 1)) {
     const w = rawWords(s.text);
     if (w.length !== 2 || w[0] !== 'cd' || !/^~?[A-Za-z0-9_.\/-]+$/.test(w[1]) || w[1].includes('..') || w[1].startsWith('-')) return false;

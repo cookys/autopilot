@@ -6659,6 +6659,7 @@ const otherHash = otherProject.replace(/[^a-zA-Z0-9]/g, '-');
 const otherMemory = path.join(home, '.claude', 'projects', otherHash, 'memory');
 fs.mkdirSync(otherProject, { recursive: true });
 fs.mkdirSync(otherMemory, { recursive: true });
+fs.mkdirSync(ownMemory, { recursive: true });
 const ownSub = path.join(cwd, 'sub');
 fs.mkdirSync(ownSub, { recursive: true });
 const cfgSettings = path.join(home, '.claude', 'settings.json');
@@ -6737,4 +6738,44 @@ test('01MAHJ9DHE0ZHNA2NJV09P8M1R: a memory dir linking elsewhere or to the confi
     denied(call('Bash', { command: `cd ${linkProjectsDir}/memory && ls` }, projectDirEnv));
     denied(call('Bash', { command: `cd ${linkProjectsDir}/memory-root && ls` }, projectDirEnv));
   }
+});
+test('guardmem5: cd into own memory via a symlinked seat-config projects dir rides the read exception', () => {
+  fs.mkdirSync(ownMemory, { recursive: true });
+  const profile = path.join(temp, 'profiles', 'guardmem5');
+  fs.mkdirSync(profile, { recursive: true });
+  fs.symlinkSync(path.join(home, '.claude', 'projects'), path.join(profile, 'projects'));
+  const linkedMemory = path.join(profile, 'projects', ownHash, 'memory');
+  const plain = { CLAUDE_CONFIG_DIR: profile, AUTOPILOT_CLAUDE_HOME_REDLINE_ACCOUNTS: 'someone-else' };
+  allowed(call('Bash', { command: `cd ${linkedMemory} && cat MEMORY.md` }, plain));
+  allowed(call('Bash', { command: `cd ${linkedMemory} && echo x >> MEMORY.md` }, plain));
+  allowed(call('Bash', { command: `cd ${linkedMemory} && ls -la` }, plain));
+  for (const redline of ['*', 'seat']) {
+    const env2 = { CLAUDE_CONFIG_DIR: profile, AUTOPILOT_CLAUDE_HOME_REDLINE_ACCOUNTS: redline };
+    denied(call('Bash', { command: `cd ${linkedMemory} && cat MEMORY.md` }, env2));
+    denied(call('Bash', { command: `cd ${linkedMemory} && ls -la` }, env2));
+  }
+});
+test('guardmem5: a symlink inside the memory dir bars the cd exception, direct and linked layouts', () => {
+  fs.mkdirSync(ownMemory, { recursive: true });
+  const profile = path.join(temp, 'profiles', 'guardmem5');
+  const linkedMemory = path.join(profile, 'projects', ownHash, 'memory');
+  const plain = { CLAUDE_CONFIG_DIR: profile, AUTOPILOT_CLAUDE_HOME_REDLINE_ACCOUNTS: 'someone-else' };
+  const fileLink = path.join(ownMemory, 'evil.md');
+  const dirLink = path.join(ownMemory, 'up');
+  fs.symlinkSync(cfgSettings, fileLink);
+  fs.symlinkSync(path.join(home, '.claude'), dirLink);
+  try {
+    for (const mem of [ownMemory, linkedMemory]) {
+      const env2 = mem === linkedMemory ? plain : {};
+      denied(call('Bash', { command: `cd ${mem} && cat *.md` }, env2));
+      denied(call('Bash', { command: `cd ${mem} && ls -LR` }, env2));
+      denied(call('Bash', { command: `cd ${mem} && cat up/settings.json` }, env2));
+    }
+  } finally { fs.rmSync(fileLink, { force: true }); fs.rmSync(dirLink, { force: true }); }
+  const sub = path.join(ownMemory, 'sub');
+  fs.mkdirSync(sub, { recursive: true });
+  const deepLink = path.join(sub, 'deep.md');
+  fs.symlinkSync(cfgSettings, deepLink);
+  try { denied(call('Bash', { command: `cd ${ownMemory} && ls` })); }
+  finally { fs.rmSync(deepLink, { force: true }); fs.rmSync(sub, { recursive: true, force: true }); }
 });

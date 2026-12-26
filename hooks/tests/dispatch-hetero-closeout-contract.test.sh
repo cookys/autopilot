@@ -2,14 +2,13 @@
 #!/usr/bin/env bash
 # Closeout contract (fleet 01MA5P31X7ZBGZS5WVABSE8FGR):
 #  (a) a committed tip keeps its worktree, result JSON carries "kept": true + "path"
-#  (b) no_commit (no_op) still removes the worktree
-#  (c) lane-end removes the kept committed worktree even with build junk left behind: the
-#      residue cleanliness check passes the rail's per-worktree core.excludesFile
-#      (<gitdir>/autopilot-build-junk-exclude), or target/ etc. read dirty and removal is
-#      refused (exclude-file-closeout-mismatch fix)
+#  (b) no_commit (no_op) keeps the worktree (record-only closeout), result JSON "kept": true
+#  (c) lane-end keeps the committed worktree even with build junk left behind: closeout is
+#      record-only, so worktree.kept is true, the directory stays, and git still lists it
 #  (d) build junk (target/ .scratch/ node_modules/ .target-local/) never enters the commit
-#  (e) negative control: with the keep condition removed, (a) goes red (run on a mutant COPY
-#      of dispatch-residue.js outside the repo; nothing mutated is committed)
+#  (e) negative control: restoring a real `git worktree remove --force` at the
+#      closeout_record_only site in a mutant COPY of dispatch-residue.js deletes the worktree
+#      (run outside the repo; nothing mutated is committed)
 . "$(dirname "$0")/lib.sh"
 pin_fake_build_host
 install_cli_sentinels
@@ -78,19 +77,19 @@ for junk in target/ .scratch/ node_modules/ .target-local/; do
   assert_not_contains "$FILES" "$junk" "(d) $junk not in commit"
 done
 
-# (b) no_commit: worktree gone
+# (b) no_commit: worktree kept (record-only closeout)
 STUB_N="$(mkstub grok-noop ':')"
 OUT="$(run_grok "$STUB_N" feat/keep-b 01MA5P31X7ZBGZS5WVABSE8FA2)"; J="$(last_json "$OUT")"
 assert_eq "$(jget "$J" status)" no_op "(b) status no_op"
-NB="$(git -C "$SBX" worktree list --porcelain | grep -c '^worktree .*/keep-b' || true)"
-assert_eq "$NB" 0 "(b) no_op worktree removed"
-assert_eq "$(jget "$J" kept)" "" "(b) no kept field on no_op"
+BPATH="$(jget "$J" path)"
+[ -n "$BPATH" ] && [ -d "$BPATH" ] || fail "(b) result path is not a live worktree dir ($BPATH)"
+NB="$(git -C "$SBX" worktree list --porcelain | grep -cxF "worktree $BPATH" || true)"
+assert_eq "$NB" 1 "(b) no_op worktree kept (exactly one in git worktree list)"
+assert_eq "$(jget "$J" kept)" true "(b) kept:true on no_op"
 
-# (c) lane-end removes the kept committed worktree even with build junk left behind. The rail
-# leaves its per-worktree exclude file (<gitdir>/autopilot-build-junk-exclude) in the worktree
-# gitdir; the residue closeout must pass -c core.excludesFile=<that file> on its cleanliness
-# check and its worktree remove, or target/ etc. read dirty and removal is refused
-# (exclude-file-closeout-mismatch fix, fleet 01MA5P31X7ZBGZS5WVABSE8FGR).
+# (c) lane-end keeps the committed worktree even with build junk left behind: closeout is
+# record-only (closeout_record_only), so the junk-carrying tree stays on disk and in
+# `git worktree list` with worktree.kept true, whatever the cleanliness check would say.
 LWT="$TEST_TMP/junk-wt"; git -C "$SBX" worktree add -q -b feat/junk-c "$LWT"
 echo j > "$LWT/j.txt"; git -C "$LWT" add j.txt; git -C "$LWT" commit -q -m j
 mkdir -p "$LWT/target" "$LWT/.scratch" "$LWT/node_modules/p" "$LWT/.target-local"
@@ -101,25 +100,45 @@ CTIP="$(git -C "$LWT" rev-parse HEAD)"
 COUT="$(node "$REPO_ROOT/scripts/lib/dispatch-residue.js" closeout --repo "$SBX" --run junk-c \
   --branch feat/junk-c --tip "$CTIP" --worktree "$LWT" --outcome committed \
   --phase lane-end --integration-ref develop 2>/dev/null)"
-assert_eq "$(jget "$COUT" worktree.kept)" false "(c) lane-end removed the junk-carrying worktree"
-[ ! -d "$LWT" ] || fail "(c) lane-end left the worktree on disk"
+assert_eq "$(jget "$COUT" worktree.kept)" true "(c) lane-end kept the junk-carrying worktree"
+[ -d "$LWT" ] || fail "(c) lane-end removed the worktree from disk"
 git -C "$SBX" worktree list --porcelain | grep -qxF "worktree $LWT" \
-  && fail "(c) git still lists the removed worktree" || true
+  || fail "(c) git no longer lists the kept worktree"
 
-# (e) negative control on a mutant copy: no committed_tip keep => closeout removes the worktree
-MUT="$TEST_TMP/mut-lib"; mkdir -p "$MUT"; cp "$REPO_ROOT"/scripts/lib/*.js "$MUT"/ 2>/dev/null
-# Portable rewrite (node, not GNU-only sed -i): disable the tip guard. Target the CURRENT shape
-# (`if (tipGuard) {`); the old pattern (`if (outcome === 'committed' && ...)`) no longer exists
-# in dispatch-residue.js and a stale target makes this control fail unconditionally.
+# (e) negative control on a mutant copy: restore a real `git worktree remove --force` at the
+# closeout_record_only site (in the mutant copy only) => closeout deletes the worktree, so
+# (c)'s kept:true / dir-exists / still-listed assertions would go red on deleting code.
+# Mirror the repo layout (scripts/lib + src/status): worktree-removal-log.js requires
+# ../../src/status/git-env, which a flat lib copy cannot resolve (fail-open, kept).
+MUT="$TEST_TMP/mut-tree/scripts/lib"; mkdir -p "$MUT" "$TEST_TMP/mut-tree/src/status"
+cp "$REPO_ROOT"/scripts/lib/*.js "$MUT"/ 2>/dev/null
+cp "$REPO_ROOT/src/status/git-env.js" "$TEST_TMP/mut-tree/src/status/" 2>/dev/null
+# Portable rewrite (node, not GNU-only sed -i): replace the record-only branch with a real
+# removal. If the target shape is gone the mutant is not produced and the control fails.
 node -e '
 const fs = require("fs");
 const f = process.argv[1];
 const src = fs.readFileSync(f, "utf8");
-const out = src.replace("if (tipGuard) {", "if (false) {");
-if (out === src) { console.error("mutant target not found"); process.exit(1); }
+const target = "        } else {\n          worktreeKept = true;\n          reasons.push(\x27closeout_record_only\x27);\n        }";
+if (!src.includes(target)) { console.error("mutant target not found"); process.exit(1); }
+const repl = [
+  "        } else {",
+  "          const _mutRemoved = git(repo, [\x27worktree\x27, \x27remove\x27, \x27--force\x27, \x27--\x27, worktree]);",
+  "          if (_mutRemoved.status === 0 && !fs.existsSync(worktree)) {",
+  "            worktreeKept = false;",
+  "            reasons.push(\x27mutant_worktree_remove\x27);",
+  "          } else {",
+  "            worktreeKept = true;",
+  "            reasons.push(\x27mutant_remove_failed\x27);",
+  "          }",
+  "        }",
+].join("\n");
+const out = src.replace(target, repl);
+if (out === src || out.includes("closeout_record_only")) { console.error("mutant was not produced"); process.exit(1); }
 fs.writeFileSync(f, out);
 ' "$MUT/dispatch-residue.js" || fail "(e) mutant was not produced"
-grep -q "if (false) {" "$MUT/dispatch-residue.js" || fail "(e) mutant was not produced"
+grep -q "worktree.*remove.*--force" "$MUT/dispatch-residue.js" || fail "(e) mutant was not produced"
+grep -q "closeout_record_only" "$MUT/dispatch-residue.js" && fail "(e) mutant still has closeout_record_only" || true
 land="$TEST_TMP/neg"; mkdir -p "$land"; git -C "$land" init -q -b develop
 git -C "$land" config user.email t@t; git -C "$land" config user.name t
 git -C "$land" commit -q --allow-empty -m base
@@ -127,9 +146,9 @@ nwt="$TEST_TMP/neg-wt"; git -C "$land" worktree add -q -b fix/neg "$nwt"
 echo x > "$nwt/x.txt"; git -C "$nwt" add x.txt; git -C "$nwt" commit -q -m x
 tip="$(git -C "$nwt" rev-parse HEAD)"
 node "$MUT/dispatch-residue.js" closeout --repo "$land" --run neg-1 --branch fix/neg --tip "$tip" \
-  --worktree "$nwt" --outcome committed --integration-ref develop >"$TEST_TMP/neg.json" 2>/dev/null
-[ ! -d "$nwt" ] && echo "NEG-CONTROL: mutant removed the committed worktree (red as expected)" \
-  || fail "(e) mutant still kept the worktree: control is not discriminating"
+  --worktree "$nwt" --outcome committed --phase lane-end --integration-ref develop >"$TEST_TMP/neg.json" 2>/dev/null
+[ ! -d "$nwt" ] && echo "NEG-CONTROL: mutant restoring worktree remove deleted the worktree (red as expected)" \
+  || fail "(e) mutant restoring worktree remove still kept the worktree: control is not discriminating"
 node "$REPO_ROOT/scripts/lib/dispatch-residue.js" closeout --repo "$land" --run neg-2 --branch fix/neg --tip "$tip" \
   --worktree "$nwt" --outcome committed --integration-ref develop >/dev/null 2>&1
 finalize_test

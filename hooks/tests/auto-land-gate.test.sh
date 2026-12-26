@@ -15,7 +15,7 @@ env = {**os.environ, 'GIT_CONFIG_GLOBAL': '/dev/null', 'GIT_CONFIG_NOSYSTEM': '1
 def git(*a):
     return subprocess.run(['git', '-c', 'user.name=t', '-c', 'user.email=t@example.com', '-C', t, *a], check=True, capture_output=True, text=True, env=env).stdout.strip()
 
-SEED = {'hooks/seed.js': "require('../evals/loaded.js');\n", 'scripts/seed.js': '//\n', 'mods/seed.js': '//\n', 'evals/loaded.js': '//\n',
+SEED = {'hooks/seed.js': "require('../evals/loaded.js');\nrequire('../evals/short');\nrequire('../evals/pack');\nload(path.join(root, 'evals', 'parts.js'));\n", 'scripts/seed.js': '//\n', 'mods/seed.js': '//\n', 'evals/loaded.js': '//\n',
         'evals/run.js': 'old();\n', 'hooks/tests/a.test.sh': 'assert_eq 1 1 "keep"\necho x\n', 'docs/a.md': 'a\n', 'CHANGELOG.md': '# c\n'}
 os.makedirs(t)
 git('init', '-q')
@@ -26,7 +26,7 @@ git('add', '-A')
 git('commit', '-qm', 'base')
 base = git('rev-parse', 'HEAD')
 
-def judge(change, verdict='SHIP-AS-IS', other_head=False, rows='hooks/tests/z.test.sh new rc=0 1s fails=0 skips=0\n'):
+def judge(change, verdict='SHIP-AS-IS', other_head=False, rows='hooks/tests/z.test.sh new rc=0 1s fails=0 skips=0\n', merged=()):
     git('checkout', '-q', '-f', '-B', 'c', base)
     git('clean', '-fdq')
     change()
@@ -39,7 +39,7 @@ def judge(change, verdict='SHIP-AS-IS', other_head=False, rows='hooks/tests/z.te
     else:
         path = tmp + '/rows'
         open(path, 'w').write(rows)
-    p = subprocess.run([sys.executable, '-I', gate, 'judge', t, base, head, tmp + '/r.json', path], capture_output=True, text=True, env=env)
+    p = subprocess.run([sys.executable, '-I', gate, 'judge', t, base, head, tmp + '/r.json', path, *merged], capture_output=True, text=True, env=env)
     return p.returncode, p.stdout.strip() or p.stderr.strip()[-200:]
 
 def put(f, body, mode='w'):
@@ -68,7 +68,7 @@ want('像 rm 的字不算', put('evals/run.js', 'const norm = arm(form); perform
 # 範圍外
 for f in ('scripts/x.js', 'hooks/x.js', 'mods/x.ts', 'src/a.py', 'package.json', '.gitattributes', '.github/workflows/a.yml', 'agents/a.md', 'skills/a/b.md',
           'references/a.md', 'platforms/codex/plugin/skills/a/b.md', 'platforms/codex/plugin/scripts/x.js', 'CLAUDE.md', 'docs/CLAUDE.md', 'evals/a/SKILL.md',
-          '.claude/a.md', 'profiles/a.md', 'scripts/list.txt', 'unknown', 'evals-other/a.js', 'evals/壞.js'):
+          'hooks/tests/中文.test.sh', 'skills/a/tests/範例.md', '.claude/a.md', 'profiles/a.md', 'scripts/list.txt', 'unknown', 'evals-other/a.js', 'evals/壞.js'):
     want('範圍外 ' + f, put(f, 'x\n'), OUT)
 want('範圍內外混在一起', lambda: (put('docs/a.md', 'b\n')(), put('scripts/x.js', 'x\n')()), OUT)
 # 刪除動作的各種寫法
@@ -86,6 +86,14 @@ want('測試拿掉斷言', put('hooks/tests/a.test.sh', 'echo x\n'), '測試拿�
 want('測試加 skip', put('hooks/tests/a.test.sh', SEED['hooks/tests/a.test.sh'] + 'skip "x"\n'), '測試加 skip')
 # 其他認不出來的
 want('守門會載入 evals 檔', put('evals/loaded.js', 'x();\n'), '守門會載入')
+want('守門載入時沒寫副檔名', put('evals/short.js', 'x();\n'), '守門會載入')
+want('守門分段寫路徑', put('evals/parts.js', 'x();\n'), '守門會載入')
+want('守門載入整個目錄', put('evals/pack/index.js', 'x();\n'), '守門會載入')
+put('hooks/late.js', "require('../evals/run.js');\n")()
+git('add', '-A')
+git('commit', '-qm', 'late')
+LATE = git('rev-parse', 'HEAD')
+want('主線後來才載入', put('evals/run.js', 'new();\n'), '守門會載入', merged=(LATE,))
 want('刪檔', lambda: os.remove(t + '/docs/a.md'), '刪檔')
 want('連結', lambda: os.symlink('../scripts/seed.js', t + '/evals/link.js'), '不是一般檔')
 want('二進位', put('evals/a.bin', b'\0\1\2', 'wb'), '二進位檔')

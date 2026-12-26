@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """自動合併的判定（只判不動）。單 01MAKP7V4X40WFAHKSXPHECZT1。
 用法：
-  auto-land-gate.py judge <clone> <底40> <頭40> <review.json> <rows|-> → 印「併」或「留：原因」，結束碼 0／3
+  auto-land-gate.py judge <clone> <底40> <頭40> <review.json> <rows|-> [和主線併好的提交40] → 印「併」或「留：原因」，結束碼 0／3
   auto-land-gate.py replay <clone> <起 ISO 時間> <審查紀錄根目錄>       → 已合併的逐次重放，印 tsv
 預設留下。先看範圍：每個檔都要是 evals/、測試檔、不是規則的說明文件或 CHANGELOG.md，有一個不是就留。
 範圍內再看四類（刪除、守門、憑證、換版）、審查 SHIP-AS-IS 而且審的就是頭、受影響的測試在隔離裡沒有新紅。
@@ -36,6 +36,8 @@ def git(c, *a):
 
 def kind(f):
     """範圍：回 log、test、doc、evals，認不出來回 None。"""
+    if f.startswith('"'):   # git 替特殊字元的檔名加了引號，後面的比對都對不準
+        return None
     f = MIRROR.sub('', f)
     if f == 'CHANGELOG.md':
         return 'log'
@@ -82,7 +84,9 @@ def loaded_by_hooks(c, sha):
                     done.add((w, isjs))
                     todo += [x for x in by.get(w, []) if x.endswith('.sh') != isjs]
     # evals/ 的檔名重複太多，不照檔名比，只看這些檔的內文有沒有寫到它的完整路徑。
-    CACHE[sha] = seen | set(re.findall(r'evals/[A-Za-z0-9_./-]+', '\n'.join(text[f] for f in seen)))
+    # 'evals', 'x.js' 這種分段寫的先接成一條；沒寫副檔名的，比對時也去掉副檔名。
+    body = re.sub(r'["\']\s*,\s*["\']', '/', '\n'.join(text[f] for f in seen))
+    CACHE[sha] = seen | {x.rstrip('./') for x in re.findall(r'evals/[A-Za-z0-9_./-]+', body)}
     return CACHE[sha]
 
 
@@ -95,8 +99,8 @@ def changed_lines(c, base, head, f):
     return [(l[0], l[1:]) for l in d[start:] if l[:1] in ('+', '-')]
 
 
-def scope(c, base, head):
-    """回 (原因清單, 檔案清單)。"""
+def scope(c, base, head, merged=None):
+    """回 (原因清單, 檔案清單)。merged：和主線併好的提交，主線新加的載入也要算。"""
     why, files = [], []
     st = [l.split('\t', 1) for l in git(c, 'diff', '--raw', '--no-renames', base, head).split('\n') if l]
     if not st:
@@ -105,7 +109,7 @@ def scope(c, base, head):
     for meta, f in st:
         files.append(f)
         _, mode, _, _, s = meta.split()
-        k = kind(f)   # 檔名有特殊字元時 git 會加引號，對不上任何範圍，照樣留
+        k = kind(f)
         if k is None:
             why.append(f'不在可自動併的範圍 {f}')
             continue
@@ -116,8 +120,9 @@ def scope(c, base, head):
         bare = MIRROR.sub('', f)
         if k in ('test', 'evals'):
             if hooked is None:
-                hooked = loaded_by_hooks(c, head) | loaded_by_hooks(c, base)
-            if bare in hooked:
+                hooked = set().union(*(loaded_by_hooks(c, x) for x in (base, head, merged) if x))
+            stem = re.sub(r'\.[A-Za-z0-9]+$', '', bare)
+            if {bare, stem, re.sub(r'/index$', '', stem)} & hooked:
                 why.append(f'守門會載入 {f}')
         if k != 'log' and not (k == 'doc' and bare.rsplit('/', 1)[-1] == 'README.md'):
             why += [f'{name} {f}' for name, rx in PATHS if rx.search(bare)][:1]
@@ -176,9 +181,9 @@ def tests(rows, need):
 
 def main():
     a = sys.argv[1:]
-    if len(a) == 6 and a[0] == 'judge':
-        _, c, base, head, rj, rows = a
-        why, files = scope(c, base, head)
+    if len(a) in (6, 7) and a[0] == 'judge':
+        _, c, base, head, rj, rows = a[:6]
+        why, files = scope(c, base, head, *a[6:])
         why += review(rj, head)
         if rows != '-':
             why += tests(rows, [f for f in files if not MIRROR.match(f) and re.search(r'\.test\.(sh|js)$', f)])

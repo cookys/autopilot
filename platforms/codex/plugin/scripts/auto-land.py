@@ -52,8 +52,8 @@ def git(*a):
     return p.stdout.strip()
 
 
-def judge(rows):
-    p = sh('python3', '-I', HERE + '/auto-land-gate.py', 'judge', K, base, head, rj, rows)
+def judge(rows, *merged):
+    p = sh('python3', '-I', HERE + '/auto-land-gate.py', 'judge', K, base, head, rj, rows, *merged)
     out = p.stdout.strip()
     if p.returncode == 0 and out == '併':
         return []
@@ -102,7 +102,7 @@ if not suites or len(suites) > MAX:
 pool = f'al{name[:12]}{int(time.time()) % 100000}'
 sh('python3', 'tools/pv-pool4.py', H, dev, clone, '3', env={'POOL': pool, 'TREE': pool, 'BOTH': '1', 'NT': '3', 'TMO': '1800'}, input='\n'.join(suites) + '\n')
 rows = f'{R}/tmp/v10/{pool}-1225-v/rows'
-why = judge(rows)
+why = judge(rows, H)
 got = {l.split()[0] for l in open(rows) if ' new ' in l} if os.path.exists(rows) else set()
 why += [f'沒跑到 {s}' for s in suites if s not in got]
 if why:

@@ -181,7 +181,7 @@ AUTOPILOT_CHECKPOINT_FLEET=off checkpoint
 assert_not_contains "$OUT" "## Fleet State" "kill switch off: no fleet block"
 assert_contains "$OUT" "TAILMARK-user-turn" "kill switch off: restore intact"
 
-# --- 8. full load (last: it leaves a dirty repo, a big model note and a long ledger behind): the body stays within BODY_CAP, the fleet suffix survives SessionStart, coverage = injected text ---------
+# --- 8. full load (last: it leaves a dirty repo, a big model note and a long ledger behind): the body stays within BODY_CAP, the fleet suffix survives into the checkpoint body and the compact injection stays within its cap, coverage = injected text ---------
 # stuck is uncapped (the 80-line case below). One short stuck row keeps this body inside BODY_CAP; the tree flood still hits its cap.
 mkfleet 'case "$*" in *--stuck*) echo "STUCKFULL-0 short";; *--tree*) i=0; while [ $i -lt 40 ]; do echo "TREEFULL-$i $(printf "t%.0s" $(seq 1 140))"; i=$((i+1)); done;; esac'
 i=1; while [ $i -le 30 ]; do printf -- '- 2026-11-13T10:%02dZ FULLLEDGER-%d %s\n' "$i" "$i" "$(printf 'l%.0s' $(seq 1 120))"; i=$((i+1)); done > "$LEDGER/2026-11-13-go-ledger.md"
@@ -204,8 +204,17 @@ assert_contains "$(cat "$FULL")" "## Unanswered Fleet Messages" "full load: inbo
 run_hook session-start.js "{\"source\":\"compact\",\"session_id\":\"$SID\",\"cwd\":\"$REPO\"}"
 CTX="$(node -e 'const j=JSON.parse(require("fs").readFileSync(0,"utf8"));process.stdout.write((j.hookSpecificOutput&&j.hookSpecificOutput.additionalContext)||"")' <<< "$__RUN_STDOUT")"
 if [ "${#CTX}" -le 10000 ]; then assert_eq 1 1 "full load: SessionStart injection ${#CTX} chars <= 10000"; else assert_eq "${#CTX}" "<=10000" "full load: injection over the limit"; fi
-assert_contains "$CTX" "overdue_open: $U1 (days 3)" "full load: ar-gate line survives the injection"
-assert_contains "$CTX" "FULLLEDGER-30" "full load: ledger tail survives the injection"
+# The fleet suffix no longer rides the compact injection as text. slimFleetBody externalizes the list
+# to <file>.state and keepCompactRestoredFields (session-start.js, Fleet-Task 01M9G8VWFXS9HMZE51VMNN6F2W)
+# keeps only the fields the compaction summary lacks, so a dropped resume cannot put the duplicate
+# fleet body back. The data is still not lost — it stays in the checkpoint body asserted above — so the
+# guard moves from "inlined" to "within the documented cap and not duplicated into the injection".
+# Same contract session-start-compact-inject.test.js asserts for source=compact.
+RS="$(printf '%s\n' "$CTX" | sed -n '/<autopilot-restored-state>/,/<\/autopilot-restored-state>/p')"
+RSB="$(printf '%s' "$RS" | wc -c | tr -d ' ')"
+if [ "$RSB" -gt 0 ] && [ "$RSB" -le 1200 ]; then assert_eq 1 1 "full load: restored-state block present, ${RSB} B <= 1200 cap"; else assert_eq "$RSB" "1..1200" "full load: restored-state block missing or over cap"; fi
+assert_not_contains "$CTX" "overdue_open:" "full load: ar-gate rows stay out of the compact injection (externalized, not lost)"
+assert_not_contains "$CTX" "FULLLEDGER-" "full load: ledger tail stays out of the compact injection (externalized, not lost)"
 # coverage ids come from the text actually injected: an id past the cut is not recorded
 UE="01TEST""EEEE""EEEEEEEEEEEEEEEE"; UL="01TEST""MMMM""MMMMMMMMMMMMMMMM"
 { printf '# Autopilot Compaction Checkpoint\nEARLY %s\n' "$UE"; printf 'z%.0s' $(seq 1 12000); printf '\nLATE %s\n' "$UL"; } > "$FILE"
@@ -311,9 +320,15 @@ assert_exit_code "$__RUN_EXIT" 0 "55 open tasks: session-start exits 0"
 CTX="$(node -e 'const j=JSON.parse(require("fs").readFileSync(0,"utf8"));process.stdout.write((j.hookSpecificOutput&&j.hookSpecificOutput.additionalContext)||"")' <<< "$__RUN_STDOUT")"
 if [ "${#CTX}" -le 10000 ]; then assert_eq 1 1 "55 open tasks: SessionStart injection ${#CTX} chars <= 10000"; else assert_eq "${#CTX}" "<=10000" "55 open tasks: injection over limit"; fi
 assert_contains "$CTX" "</autopilot-restored-state>" "55 open tasks: closing wrapper tag intact"
-assert_contains "$CTX" "full list (55):" "55 open tasks: injected context keeps full-list pointer"
-selected_ctx=$(printf '%s\n' "$CTX" | grep -E '^01M7[A-Z0-9]+ (running|waiting|open) .{70}' | wc -l | tr -d ' ')
-if [ "$selected_ctx" -gt 0 ]; then assert_eq 1 1 "55 open tasks: injected context selects readable task titles"; else assert_eq "$selected_ctx" ">0" "55 open tasks: no readable task title selected"; fi
+# The dump no longer rides the compact injection (see case 8): slimFleetBody externalizes it and
+# keepCompactRestoredFields keeps only the fields the summary lacks. What the pointer and the
+# readable selection existed to guarantee — after compaction the seat can still reach every open task
+# and read its title — now lives in the checkpoint body and the full-list file asserted above, so
+# assert it there, and assert the injection does not duplicate the dump back in.
+assert_contains "$open_sec" "full list (55):" "55 open tasks: checkpoint body keeps full-list pointer"
+selected_file=$(printf '%s\n' "$open_sec" | grep -E '^01M7[A-Z0-9]+ (running|waiting|open) .{70}' | wc -l | tr -d ' ')
+if [ "$selected_file" -gt 0 ]; then assert_eq 1 1 "55 open tasks: checkpoint body selects readable task titles"; else assert_eq "$selected_file" ">0" "55 open tasks: no readable task title selected"; fi
+assert_not_contains "$CTX" "full list (55):" "55 open tasks: open-task dump stays out of the compact injection"
 assert_not_contains "$CTX" "01M7D0NE000000000000000001" "55 open tasks: done task excluded"
 assert_not_contains "$CTX" "01M7FA99000000000000000002" "55 open tasks: failed task excluded"
 assert_not_contains "$CTX" "01M7DEC9000000000000000003" "55 open tasks: declined task excluded"
@@ -345,9 +360,13 @@ checkpoint
 run_hook session-start.js "{\"source\":\"compact\",\"session_id\":\"$SID\",\"cwd\":\"$REPO\"}"
 CTX100="$(node -e 'const j=JSON.parse(require("fs").readFileSync(0,"utf8"));process.stdout.write((j.hookSpecificOutput&&j.hookSpecificOutput.additionalContext)||"")' <<< "$__RUN_STDOUT")"
 if [ "${#CTX100}" -le 10000 ]; then assert_eq 1 1 "100 open tasks: injection ${#CTX100} <= 10000"; else assert_eq "${#CTX100}" "<=10000" "100 open tasks: injection over limit"; fi
-assert_contains "$CTX100" "full list (100):" "100 open tasks: injected context keeps full-list pointer"
-selected100=$(printf '%s\n' "$CTX100" | grep -E '^01M7BBB[0-9]+ open .{70}' | wc -l | tr -d ' ')
-if [ "$selected100" -gt 0 ]; then assert_eq 1 1 "100 open tasks: selected titles remain readable"; else assert_eq "$selected100" ">0" "100 open tasks: no readable title selected"; fi
+# Same contract as case 11: the pointer and the readable selection are guaranteed in the checkpoint
+# body, and the compact injection must not carry the dump back in.
+open_sec100=$(printf '%s\n' "$OUT" | awk '/^### Open fleet tasks/{f=1;next} /^### /{f=0} f')
+assert_contains "$open_sec100" "full list (100):" "100 open tasks: checkpoint body keeps full-list pointer"
+selected100=$(printf '%s\n' "$open_sec100" | grep -E '^01M7BBB[0-9]+ open .{70}' | wc -l | tr -d ' ')
+if [ "$selected100" -gt 0 ]; then assert_eq 1 1 "100 open tasks: checkpoint body keeps titles readable"; else assert_eq "$selected100" ">0" "100 open tasks: no readable title selected"; fi
+assert_not_contains "$CTX100" "full list (100):" "100 open tasks: open-task dump stays out of the compact injection"
 
 cat > "$STUB/fleet-open3" <<'EOF'
 #!/usr/bin/env node

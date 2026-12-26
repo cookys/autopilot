@@ -172,11 +172,14 @@ acc_site_ok "$DR" || fail "review: the claude-account.js launch env line lost CL
 __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
 acc_site_ok "$AUTHOR" || fail "author: the claude-account.js launch env line lost CLAUDE_CODE_DISABLE_CLAUDE_MDS=1"
 __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
-# Both scripts carry exactly three isolation sites each (cc-shim + two claude-native launches).
-# Both scripts carry exactly three isolation launch sites each (cc-shim + two claude-native
-# launches); header doc lines mentioning the variable do not count.
+# Exact isolation-site counts per script (non-comment lines carrying the var):
+# review = 4 (cc-shim has two launch branches — lane-gateway subshell and direct
+# launch — plus the two claude-native launches); author = 3 (its cc-shim launch
+# is one shared function reused on retry, plus the two claude-native launches).
+# Header doc lines mentioning the variable do not count. Exact counts, not a
+# floor: a launch site added or dropped without the var must go red here.
 site_count() { grep 'CLAUDE_CODE_DISABLE_CLAUDE_MDS=1' "$1" | grep -cv '^[[:space:]]*#'; }
-assert_eq "3" "$(site_count "$DR")" "review: three isolated launch sites"
+assert_eq "4" "$(site_count "$DR")" "review: four isolated launch sites"
 assert_eq "3" "$(site_count "$AUTHOR")" "author: three isolated launch sites"
 
 finalize_test

@@ -89,7 +89,31 @@ for dirpath, dirnames, filenames in os.walk(root):
 PY
 }
 
+# --- implementer-exam sandbox capability (gates cases (a) and (f)) ---
+# A cc-shim implementer administration runs its candidate inside bwrap and
+# engine-qualify.js fails closed (exit 3, no record, no spend) when that sandbox
+# cannot start (verifyImplSandbox, scripts/engine-qualify.js:3860). A host whose
+# kernel refuses unprivileged user namespaces cannot run cases (a) and (f) at
+# all, so this probe separates the two explanations:
+#   1. capability probe — the namespace creation the product itself needs and
+#      nothing more (net unshare + the ro bind/proc/dev the product mounts). If
+#      even this cannot start, bwrap is unusable here: SKIP loudly (never a
+#      silent pass), printing the real error text, and every case that needs no
+#      sandbox still runs. Deliberately NOT stricter than the product: an extra
+#      --unshare-pid or a full-/ bind would skip a host the product can use.
+#   2. when the probe starts, cases (a) and (f) run unchanged, so an
+#      engine-qualify exit 3 there is a real failure, never a skip.
+BWRAP_PROBE_ERR="$TEST_TMP/bwrap-probe.err"
+if bwrap --unshare-net --ro-bind /usr /usr --proc /proc --dev /dev -- true \
+     >"$BWRAP_PROBE_ERR" 2>&1; then
+  IMPL_SANDBOX_OK=1
+else
+  IMPL_SANDBOX_OK=0
+  echo "SKIP [$TEST_NAME] cases (a) and (f): bwrap cannot create a namespace on this host, so the live implementer exam never starts and no record is emitted — skipped, NOT passed: $(tr '\n' ' ' <"$BWRAP_PROBE_ERR" 2>/dev/null | head -c 300)"
+fi
+
 # --- (a) seat file alone, plus store/raw/emit-record, emits a record ---
+if [ "$IMPL_SANDBOX_OK" = 1 ]; then
 STORE_A="$TEST_TMP/store-a"
 RAW_A="$TEST_TMP/raw-a"
 OUT_A="$TEST_TMP/a.out"
@@ -110,6 +134,7 @@ if (rec.raw.runner_version !== "1.2.3") { console.error("runner " + rec.raw.runn
 if (rec.raw.family !== "minimax") { console.error("family " + rec.raw.family); process.exit(1); }
 ' "$REPO_ROOT/scripts/lib/qualification-metrics.js" "$OUT_A"
 assert_eq "$?" "0" "emit-record is a valid record with derived runner_version and family"
+fi
 
 # --- (b) pins + constants match the sweep plan for the event-331 corpus ---
 ROSTER_SRC="$REPO_ROOT/evidence/2026-10-20-minimax-m31-flash-ga-qualify/roster-m31.json"
@@ -260,6 +285,8 @@ assert_eq "$(dir_snapshot "$EMPTY")" "$BEFORE_E" "seat-preview writes nothing un
 assert_file_absent "$TEST_TMP/no-write-store" "seat-preview does not create a store"
 
 # --- (f) preview equals the administration that just ran ---
+# Consumes case (a)'s record, so it is gated by the same sandbox probe.
+if [ "$IMPL_SANDBOX_OK" = 1 ]; then
 "$NODE_BIN" -e '
 const fs = require("fs");
 const rec = JSON.parse(fs.readFileSync(process.argv[1], "utf8").trim());
@@ -285,6 +312,7 @@ for (const [got, exp, name] of checks) {
 }
 ' "$OUT_A" "$PRE_E" "$EQJS"
 assert_eq "$?" "0" "seat-preview parameters equal the administered record"
+fi
 
 # --- (g) vendor tokens beat the generic "flash" class ---
 # Named assertion: MiniMax-M3.1-Flash derives minimax (the roster family),

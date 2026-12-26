@@ -90,7 +90,9 @@ for label, body in (("detached", detached), ("inline", inline)):
     assert fin < close < emit, (label, fin, close, emit)
     assert "DISPATCH_CLOSEOUT_ARMED=1" not in body, label
 
-add = text.find('git worktree add --quiet "${SPARSE_ADD_ARGS[@]}" "$WT" -b "$BRANCH" "$BASE_SHA"')
+# Primary (non-reuse) attach now goes through sparse_worktree_git with "$WT"
+# before -b; the arm still follows every attach path and precedes run_agent.
+add = text.find('sparse_worktree_git "$SPARSE_EXCLUDED_JSON" worktree add --quiet "${SPARSE_ADD_ARGS[@]}" "$WT" -b "$BRANCH" "$BASE_SHA"')
 arm = text.find("DISPATCH_CLOSEOUT_ARMED=1", add)
 run = text.find("\nrun_agent\n", arm)
 assert add != -1 and add < arm < run, (add, arm, run)

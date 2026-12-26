@@ -266,7 +266,10 @@ chmod +x "$STUB_CONCURRENT"
 make_agy_stub_versioned "$STUB_CONCURRENT"
 (
   cd "$SBX"
-  AUTOPILOT_DISPATCH_RUNS_DIR="$MANIFEST_H" bash "$SCRIPT" \
+  # Distinct fleet tasks: the per-ticket flock (dispatch-hetero.sh _ticket_lock)
+  # would otherwise fence the second caller as lane_busy before the durable
+  # tuple preclaim is ever reached, masking the guard under test here.
+  AUTOPILOT_FLEET_TASK=01MA7A9WVFYTBD6ZWYFHF02946 AUTOPILOT_DISPATCH_RUNS_DIR="$MANIFEST_H" bash "$SCRIPT" \
     --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/concurrent --prompt-file "$PROMPT" --runner agy --pin-reason "test stub engine" --agy-bin "$STUB_CONCURRENT" \
     --ledger "$LEDGER_H" --run-id same-tuple --stage implement \
     > "$TEST_TMP/h/first.out" 2> "$TEST_TMP/h/first.err"
@@ -277,7 +280,7 @@ if ! poll_until 20 grep -q '"state":"leased"' "$LEDGER_H"; then
 fi
 (
   cd "$SBX"
-  AUTOPILOT_DISPATCH_RUNS_DIR="$MANIFEST_H" bash "$SCRIPT" \
+  AUTOPILOT_FLEET_TASK=01MA7A9WVFYTBD6ZWYFHF02947 AUTOPILOT_DISPATCH_RUNS_DIR="$MANIFEST_H" bash "$SCRIPT" \
     --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/concurrent-second --prompt-file "$PROMPT" --runner agy --pin-reason "test stub engine" --agy-bin "$STUB_CONCURRENT" \
     --ledger "$LEDGER_H" --run-id same-tuple --stage implement
 ) > "$TEST_TMP/h/second.out" 2> "$TEST_TMP/h/second.err"
@@ -337,7 +340,9 @@ chmod +x "$STUB_CONCURRENT_H2"
 make_agy_stub_versioned "$STUB_CONCURRENT_H2"
 (
   cd "$SBX"
-  PATH="$FAKEBIN_H2:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$MANIFEST_H2" bash "$SCRIPT" \
+  # Distinct fleet tasks (see section (h)): isolate the durable tuple lease
+  # from the per-ticket flock, which would otherwise answer lane_busy first.
+  PATH="$FAKEBIN_H2:$PATH" AUTOPILOT_FLEET_TASK=01MA7A9WVFYTBD6ZWYFHF02948 AUTOPILOT_DISPATCH_RUNS_DIR="$MANIFEST_H2" bash "$SCRIPT" \
     --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/concurrent-no-setsid --prompt-file "$PROMPT" \
     --runner agy --pin-reason "test stub engine" --agy-bin "$STUB_CONCURRENT_H2" \
     --ledger "$LEDGER_H2" --run-id same-tuple-no-setsid --stage implement \
@@ -356,7 +361,7 @@ assert_eq "1" "$H2_WORKTREES_DURING" \
   "no-setsid first caller owns exactly one worktree while runner is active"
 (
   cd "$SBX"
-  PATH="$FAKEBIN_H2:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$MANIFEST_H2" bash "$SCRIPT" \
+  PATH="$FAKEBIN_H2:$PATH" AUTOPILOT_FLEET_TASK=01MA7A9WVFYTBD6ZWYFHF02949 AUTOPILOT_DISPATCH_RUNS_DIR="$MANIFEST_H2" bash "$SCRIPT" \
     --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/concurrent-no-setsid-second --prompt-file "$PROMPT" \
     --runner agy --pin-reason "test stub engine" --agy-bin "$STUB_CONCURRENT_H2" \
     --ledger "$LEDGER_H2" --run-id same-tuple-no-setsid --stage implement
@@ -378,7 +383,10 @@ H2_MANIFESTS="$(find "$MANIFEST_H2" -maxdepth 1 -name '*.manifest.json' -type f 
 assert_eq "1" "$H2_MANIFESTS" "no-setsid same tuple creates at most one manifest"
 H2_WORKTREES_AFTER="$(git -C "$SBX" worktree list --porcelain \
   | grep -c '^branch refs/heads/feat/concurrent-no-setsid$' || true)"
-assert_eq "0" "$H2_WORKTREES_AFTER" "no-setsid inline path reaps its sole worktree after completion"
+# A committed tip's worktree is kept until merge / lane end (dispatch-residue
+# closeout reason committed_tip), on the inline path too — the no-setsid
+# fallback does not reap it at completion.
+assert_eq "1" "$H2_WORKTREES_AFTER" "no-setsid inline path keeps its sole committed worktree until merge"
 assert_eq "no" "$(
   git -C "$SBX" rev-parse --verify --quiet refs/heads/feat/concurrent-no-setsid-second \
     >/dev/null && echo yes || echo no
@@ -487,15 +495,24 @@ chmod +x "$STUB_OK"
 make_agy_stub_versioned "$STUB_OK"
 
 normalize() { # strip run-volatile fields (commit sha / worktree / agent_log / branch /
-  # observability run_id + wall_secs — Stage 1 additive fields, volatile per run) → stable text
+  # observability run_id + wall_secs — Stage 1 additive fields, volatile per run; plus
+  # the closeout block's own run_id/record/kept-path and artifacts_cleaned.at, which
+  # differ between two runs even on the same code path) → stable text. The `g` flags
+  # matter: the result JSON is one line, so a bare s/// would only wash the first
+  # occurrence and leave the closeout copy volatile.
   printf '%s' "$1" | sed -E \
-    -e 's/"commit": "[0-9a-f]{40}"/"commit": "SHA"/' \
-    -e 's#"worktree": "[^"]*"#"worktree": "WT"#' \
-    -e 's#"agent_log": "[^"]*"#"agent_log": "LOG"#' \
-    -e 's#"branch": "[^"]*"#"branch": "BR"#' \
-    -e 's#"run_id": "[^"]*"#"run_id": "RID"#' \
-    -e 's#"evidence_pack": "[^"]*"#"evidence_pack": "EP"#' \
-    -e 's#"wall_secs": [0-9]+#"wall_secs": W#'
+    -e 's/"commit" *: *"[0-9a-f]{40}"/"commit": "SHA"/g' \
+    -e 's#"worktree" *: *"[^"]*"#"worktree": "WT"#g' \
+    -e 's#"agent_log" *: *"[^"]*"#"agent_log": "LOG"#g' \
+    -e 's#"branch" *: *"[^"]*"#"branch": "BR"#g' \
+    -e 's#"name" *: *"[^"]*"#"name": "BR"#g' \
+    -e 's#"run_id" *: *"[^"]*"#"run_id": "RID"#g' \
+    -e 's#"evidence_pack" *: *"[^"]*"#"evidence_pack": "EP"#g' \
+    -e 's#"wall_secs" *: *[0-9]+#"wall_secs": W#g' \
+    -e 's#"record" *: *"[^"]*"#"record": "REC"#g' \
+    -e 's#"path" *: *"[^"]*"#"path": "PATH"#g' \
+    -e 's#"at" *: *"[^"]*"#"at": "AT"#g' \
+    -e 's#"ms" *: *[0-9]+#"ms": 0#g'
 }
 
 # Baseline: a NO-coords run (unambiguously the legacy inline path).
@@ -511,8 +528,12 @@ OUT_OFF="$(cd "$SBX" && DISPATCH_DETACH=0 bash "$SCRIPT" --no-verify-tip --no-ve
 assert_eq "$EXIT_BASE" "$EXIT_OFF" "DISPATCH_DETACH=0: exit code matches the legacy inline path"
 assert_eq "0" "$EXIT_OFF" "DISPATCH_DETACH=0: committed success exit 0"
 assert_eq "$(normalize "$OUT_BASE")" "$(normalize "$OUT_OFF")" "DISPATCH_DETACH=0: stdout JSON byte-identical to inline (modulo run-volatile paths)"
-# inline path removes the worktree on success → worktree null (detach keeps it, so this proves inline ran)
-assert_contains "$OUT_OFF" '"worktree": null' "DISPATCH_DETACH=0: inline path removed the worktree on success"
+# A committed tip's worktree is kept until merge / lane end (dispatch-residue
+# closeout reason committed_tip) — the inline path reports the kept path, not
+# null. Detach also keeps it, so the kept claim alone does not prove the inline
+# path ran; the no-heartbeat / no-durable-result assertions below do.
+assert_contains "$OUT_OFF" '"worktree": "' "DISPATCH_DETACH=0: inline path reports the kept committed worktree"
+assert_contains "$OUT_OFF" '"kept": true' "DISPATCH_DETACH=0: closeout kept the committed worktree"
 # and NO ledger side effects at all (detach fully bypassed)
 HB_B="$(grep -c '"kind":"heartbeat"' "$LEDGER_B" 2>/dev/null)"; HB_B="${HB_B:-0}"
 assert_eq "0" "$HB_B" "DISPATCH_DETACH=0: no heartbeat rows (detach bypassed)"
@@ -523,7 +544,8 @@ assert_file_absent "${LEDGER_B}.results/rb.implement.result.json" "DISPATCH_DETA
 # =========================================================================================
 OUT_NC="$(cd "$SBX" && bash "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --branch feat/nocoords --prompt-file "$PROMPT" --runner agy --pin-reason "test stub engine" --agy-bin "$STUB_OK" 2>/dev/null)"; EXIT_NC=$?
 assert_eq "0" "$EXIT_NC" "no ledger coords: inline committed exit 0"
-assert_contains "$OUT_NC" '"worktree": null' "no ledger coords: inline path (worktree removed)"
+assert_contains "$OUT_NC" '"worktree": "' "no ledger coords: inline path reports the kept committed worktree"
+assert_contains "$OUT_NC" '"kept": true' "no ledger coords: closeout kept the committed worktree"
 
 # =========================================================================================
 # (e) READ RAIL wiring: dispatch-review.sh detach engages only with coords, byte-identical off

@@ -1112,12 +1112,21 @@ cn_gate_reviewer_ok() {
   return 0
 }
 
+# BL-0591: exit 0 when the rung names the endpoint that just failed the probe. A rung that
+# names no endpoint is never skipped.
+family_guard_endpoint_avoided() { # $1 rung endpoint  $2 endpoint to avoid
+  [ -n "${1:-}" ] && [ -n "${2:-}" ] && [ "$1" = "$2" ]
+}
+
 # $1 engine  $2 effort  $3 runner  $4 resolved JSON  $5 endpoint (optional)
 # $6 exclude (optional): a model to skip — the post-failure retreat passes the failed model
 #    so the re-selection can only land on a DIFFERENT seat (Fleet-Task 01MAPY2SXRVQSA1C3FJ4W1CZZQ).
+# $7 avoid_endpoint (optional): an endpoint to skip — the post-probe retreat passes the endpoint
+#    that just failed so the walk tries the NEXT eligible rung instead of the caller refusing the
+#    whole retreat (BL-0591). Every other caller omits it and keeps its behaviour.
 # Sets _FG_ENGINE _FG_EFFORT _FG_RUNNER _FG_ENDPOINT _FG_DEMOTED_JSON. return 0 when a cross-family rung is chosen.
 family_guard_select() {
-  local eng="$1" eff="$2" run="$3" resolved="$4" rung_ep="${5:-}" exclude="${6:-}" prefs item e f r ep fam dem x_live x_fam ex_fam
+  local eng="$1" eff="$2" run="$3" resolved="$4" rung_ep="${5:-}" exclude="${6:-}" avoid_ep="${7:-}" prefs item e f r ep fam dem x_live x_fam ex_fam
   local has_override="0" custom_prefs="0" custom_rung="0"
   _FG_ENGINE=""
   _FG_EFFORT=""
@@ -1148,7 +1157,9 @@ process.stdout.write([hasOv, rungCustom, prefsCustom].join("|"));
 
   if [[ "$has_override" == "1" && "$custom_rung" == "1" && "$run" != "codex" && -n "$eng" && -n "$eff" && -n "$run" ]]; then
     if ! family_guard_same "$eng"; then
-      if cn_gate_reviewer_ok "$run" "$eng" "$rung_ep"; then
+      if family_guard_endpoint_avoided "$rung_ep" "$avoid_ep"; then
+        echo "family-guard: skipping rung ${eng}/${eff}@${run}#${rung_ep} (endpoint ${avoid_ep} just failed)" >&2
+      elif cn_gate_reviewer_ok "$run" "$eng" "$rung_ep"; then
         _FG_ENGINE="$eng"
         _FG_EFFORT="$eff"
         _FG_RUNNER="$run"
@@ -1207,6 +1218,10 @@ for (const x of a) process.stdout.write(String(x).replace(/\n/g, " ") + "\n");
           continue
         fi
       fi
+      if family_guard_endpoint_avoided "$ep" "$avoid_ep"; then
+        echo "family-guard: skipping rung ${e}/${f}@${r}${ep:+#${ep}} (endpoint ${avoid_ep} just failed)" >&2
+        continue
+      fi
       cn_gate_reviewer_ok "$r" "$e" "$ep" || continue
       _FG_ENGINE="$e"
       _FG_EFFORT="$f"
@@ -1233,7 +1248,18 @@ for (const x of a) process.stdout.write(String(x).replace(/\n/g, " ") + "\n");
       [ -n "${_ps_effort:-}" ] && _FG_EFFORT="$_ps_effort"
       unset _ps_effort
     fi
-    return 0
+    if family_guard_endpoint_avoided "$_FG_ENDPOINT" "$avoid_ep"; then
+      # The quota pick names the endpoint that just failed: drop it and keep walking the
+      # legacy chain below, which skips that endpoint too. Never return it to the caller.
+      echo "family-guard: skipping pace pick ${_FG_ENGINE}/${_FG_EFFORT}@${_FG_RUNNER}#${_FG_ENDPOINT} (endpoint ${avoid_ep} just failed)" >&2
+      _FG_ENGINE=""
+      _FG_EFFORT=""
+      _FG_RUNNER=""
+      _FG_ENDPOINT=""
+      _FG_PACE_CHOICE_JSON=""
+    else
+      return 0
+    fi
   fi
 
   # Legacy fallback.reviewer chain when pace is unknown.
@@ -1255,6 +1281,10 @@ for (const r of plan.chain) {
   while IFS='|' read -r e f r ep dem; do
     [ -n "${e:-}" ] && [ -n "${r:-}" ] || continue
     [ "$r" = "codex" ] && continue
+    if family_guard_endpoint_avoided "${ep:-}" "$avoid_ep"; then
+      echo "family-guard: skipping rung ${e}/${f}@${r}${ep:+#${ep}} (endpoint ${avoid_ep} just failed)" >&2
+      continue
+    fi
     if [ -n "${exclude:-}" ]; then
       # Re-selection after a fleet-renamed failure: the chain may list the failed seat under its
       # config spelling, or a same-family seat (e.g. the hydrogen rung for a neon failure) — the
@@ -1895,7 +1925,9 @@ process.stdout.write(row.map(clean).join("|"));
             unreachable|busy)
               echo "dispatch-review: endpoint pre-probe ${ENDPOINT}: ${PROBE_DECISION} (status ${PROBE_STATUS:-none}, ${PROBE_MS:-0} ms, ${PROBE_REASON}); nothing sent" >&2
               # Never retreat onto the endpoint that just failed (manual cc-shim calls may name it).
-              if family_guard_select "$_rv_re" "$_rv_rf" "$_rv_rr" "$_rv_resolved" "$_rv_rep" && [[ -z "$_FG_ENDPOINT" || "$_FG_ENDPOINT" != "$ENDPOINT" ]]; then
+              # The walk itself skips that endpoint and returns the next eligible rung (BL-0591);
+              # the inequality clause stays as the last line of defence.
+              if family_guard_select "$_rv_re" "$_rv_rf" "$_rv_rr" "$_rv_resolved" "$_rv_rep" "" "$ENDPOINT" && [[ -z "$_FG_ENDPOINT" || "$_FG_ENDPOINT" != "$ENDPOINT" ]]; then
                 _rv_from_seat="${MODEL}@${RUNNER}${ENDPOINT:+#${ENDPOINT}}"
                 _rv_to_rung="${_FG_ENGINE}/${_FG_EFFORT}@${_FG_RUNNER}${_FG_ENDPOINT:+#${_FG_ENDPOINT}}"
                 _rv_fb_reason="${PROBE_CLASS:-endpoint_${PROBE_DECISION}}"

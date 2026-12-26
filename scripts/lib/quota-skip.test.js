@@ -62,6 +62,9 @@ const CAP_EXHAUSTED = write('cap-exhausted.jsonl',
 const CAP_GROK_EXHAUSTED = write('cap-grok-exhausted.jsonl',
   `${JSON.stringify({ event_id: 1, runner: 'grok', role: 'reviewer', observed_at: nowIso,
     capability: { quota: { status: 'exhausted', confidence: 'high', ttl_seconds: 3600 } } })}\n`);
+const CAP_AGY_EXHAUSTED = write('cap-agy-exhausted.jsonl',
+  `${JSON.stringify({ event_id: 1, runner: 'agy', role: 'reviewer', observed_at: nowIso,
+    capability: { quota: { status: 'exhausted', confidence: 'high', ttl_seconds: 3600 } } })}\n`);
 const CAP_EXPIRED = write('cap-expired.jsonl',
   `${JSON.stringify({ event_id: 1, runner: 'cursor', role: 'reviewer', observed_at: past,
     capability: { quota: { status: 'exhausted', confidence: 'high', ttl_seconds: 60 } } })}\n`);
@@ -285,6 +288,10 @@ const AGY_STALE_100 = fleetFile('fleet-agy-stale-100.json', [
 const AGY_STALE_LOW = fleetFile('fleet-agy-stale-low.json', [
   agyRow('gemini', 50, 20, futureMs, { stale: true }),
 ]);
+// fresh (non-stale) row below 100%: the capability record must NOT apply.
+const AGY_FRESH_LOW = fleetFile('fleet-agy-fresh-low.json', [
+  agyRow('gemini', 50, 20, futureMs),
+]);
 
 test('agy neon reads the gemini pool: gemini 54% usable even when claude_gpt is 100%', () => {
   const r = check(['--runner', 'agy', '--model', 'gemini-4-neon-high', '--fleet-json', AGY_NEON_OK]);
@@ -336,6 +343,25 @@ test('stale agy row at 100% with a future reset still counts as exhausted', () =
 
 test('stale agy row below 100% is unreadable: passes', () => {
   const r = check(['--runner', 'agy', '--model', 'gemini-4-neon-high', '--fleet-json', AGY_STALE_LOW]);
+  assert.equal(r.status, 1, r.stdout);
+});
+
+test('stale agy row below 100% is unreadable: an unexpired exhausted capability record decides (skip)', () => {
+  const r = check(['--runner', 'agy', '--model', 'gemini-4-neon-high', '--fleet-json', AGY_STALE_LOW],
+    { ENGINE_CAPABILITY_FILE: CAP_AGY_EXHAUSTED });
+  assert.equal(r.status, 0, r.stdout);
+  assert.match(r.stdout, /agy 額度用完/);
+});
+
+test('stale agy row below 100% without a capability record stays usable (exit 1)', () => {
+  const r = check(['--runner', 'agy', '--model', 'gemini-4-neon-high', '--fleet-json', AGY_STALE_LOW]);
+  assert.equal(r.status, 1, r.stdout);
+  assert.equal(r.stdout.trim(), '');
+});
+
+test('fresh agy row below 100% with an exhausted capability record still passes: the record does not apply', () => {
+  const r = check(['--runner', 'agy', '--model', 'gemini-4-neon-high', '--fleet-json', AGY_FRESH_LOW],
+    { ENGINE_CAPABILITY_FILE: CAP_AGY_EXHAUSTED });
   assert.equal(r.status, 1, r.stdout);
 });
 

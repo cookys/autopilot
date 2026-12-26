@@ -126,7 +126,16 @@ function directQuotaExhausted(opts, fleet, nowMs) {
     return hit ? `${opts.runner} 額度用完（engine-capability-state exhausted 紀錄）` : null;
   }
   const used = Math.max(...readings);
-  if (used < 100) return null; // readable and not exhausted — capability record does not apply
+  if (used < 100) {
+    if (row.stale === true) {
+      // Stale below 100% is unreadable (only a stale 100% with a reset still ahead
+      // counts), so it falls back to an unexpired capability record like every
+      // other unreadable case above.
+      const hit = capabilityExhausted(opts.runner, nowMs);
+      return hit ? `${opts.runner} 額度用完（engine-capability-state exhausted 紀錄）` : null;
+    }
+    return null; // readable and not exhausted — capability record does not apply
+  }
   const isSeven = used7 !== null && (used5 === null || used7 >= used5);
   const resetMs = resetMsFor(row, isSeven ? used7 : used5, isSeven);
   if (row.stale === true) {

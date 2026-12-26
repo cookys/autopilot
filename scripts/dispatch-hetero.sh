@@ -18097,6 +18097,11 @@ grok_boundary_drop() { # 停掉精簡，刪掉這一輪的紀錄與附檔
   GROK_BOUNDARY_LOG=""
 }
 
+grok_boundary_sweep_stale() { # 收掉之前被強制結束的派工留下的過期紀錄；只在 grok 派工開始時由頂層呼叫，best effort，成敗都不影響派工
+  [ "${IS_GROK:-0}" -eq 1 ] || return 0
+  node "$SELF_DIR/lib/grok-boundary-sweep.js" || true
+}
+
 # --- Child-process environment allowlist (chain protection A) ---------------------------------
 # Every heterogeneous implementer worker spawned by run_worker runs under `env -i` so ambient
 # secrets (unrelated AUTOPILOT_ENDPOINT_*_TOKEN, CLAUDE_CODE_MESSAGING_TOKEN, SECRET_*, cloud
@@ -23037,6 +23042,13 @@ node "$SELF_DIR/lib/dispatch-usage.js" start --role "${AUTOPILOT_DISPATCH_ROLE:-
 # writes no ticket line — the run is located from the local usage ledger
 # (node lib/dispatch-usage.js list --task <id>); only the failure paths still comment.
 [ -n "${DISPATCH_QUIET:-}" ] || echo "dispatch-hetero: run_id=${DISPATCH_RUN_ID} manifest=${MANIFEST_FILE:-none} log=${LOG} (watch: scripts/dispatch-status.js --run ${DISPATCH_RUN_ID})" >&2
+# grok dispatch start: collect the boundary records a force-killed dispatch left in the same
+# big-scratch root (Fleet-Task 01MAKYB4TMTV3W1E6EQFZS6BN2). The sweep library keeps anything it
+# cannot prove stale (name shape, >24 h, no live process holds or names it, own uid, regular
+# file, top level only, cap 50/run), prints at most one stderr line, and the function above
+# tolerates any failure — this dispatch's exit code and behaviour are unchanged. Only grok
+# dispatches sweep; the detached child never re-runs the top level, so it happens once per run.
+grok_boundary_sweep_stale
 if detach_on && [ -n "$LEDGER" ] && [ -n "$RUN_ID" ] && [ -n "$STAGE" ] && [ "${HAVE_SETSID:-0}" -eq 1 ]; then
   RESULTS_DIR="${LEDGER}.results"
   RESULT_FILE="$RESULTS_DIR/${RUN_ID}.${STAGE}.result.json"

@@ -303,7 +303,7 @@ assert_contains "$CASE_ERR" '→ 換成 codex/gpt-6.1-terra' 'dc-refused: the ha
 qpre_pool "$QP_POOL_GROK_CURSOR"
 qpre_quota 100 "2030-01-01T00:00:00Z"
 QP_EXTRA_ARGS=(--runner grok --model grok-4.7)
-run_case already AUTOPILOT_HETERO_FELL_BACK=1 AUTOPILOT_HETERO_FELL_BACK_JSON='{"from_runner":"grok","from_model":"grok-4.7","to_rung":"grok/grok-4.7","fallback":{"from":"grok@grok-4.7","to":"grok/grok-4.7","reason":"quota_exhausted"},"skipped":[]}'
+run_case already AUTOPILOT_HETERO_FELL_BACK=1 AUTOPILOT_HETERO_FELL_BACK_JSON='{"from_runner":"grok","from_model":"grok-4.7","to_rung":"grok/grok-4.7","fallback":{"from":"grok'"@"'grok-4.7","to":"grok/grok-4.7","reason":"quota_exhausted"},"skipped":[]}'
 unset QP_EXTRA_ARGS
 qp_calls_count grok 1 'already'
 qp_calls_absent cursor 'already'

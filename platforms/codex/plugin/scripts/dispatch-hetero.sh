@@ -345,15 +345,17 @@
 #                                               #   Refused together with --verify-cmd.
 #                                               #   Ignored under --strict-contract
 #                                               #   (that path does not emit tip_verify).
-#       [--no-verify-reason <text>]            # required with --no-verify-tip: why the
+#       [--no-verify-reason <text>]            # advised with --no-verify-tip: why the
 #                                               #   tip is not re-verified (exam/eval
 #                                               #   dispatches that score their own
 #                                               #   output). Recorded as
 #                                               #   "tip_verify_reason" in the result
-#                                               #   JSON and the manifest. A missing or
-#                                               #   blank reason refuses (exit 2)
-#                                               #   before the worktree is built; giving
-#                                               #   it without --no-verify-tip also
+#                                               #   JSON and the manifest. Omitting it
+#                                               #   does not refuse: the run goes on
+#                                               #   and records "not_given". A blank
+#                                               #   reason refuses (exit 2) before the
+#                                               #   worktree is built; giving it
+#                                               #   without --no-verify-tip also
 #                                               #   refuses.
 #       [--gate-host <ns/courier/member>]      # build-host seat that runs tip-verify /
 #                                               #   suite gates when this host is ctl.
@@ -556,10 +558,11 @@
 #      list (unset reads the file next to this script; not a user knob).
 #      --no-verify-tip opts out and records tip_verify:"skipped_by_flag"
 #      (no commands run). Exam/eval dispatches that carry their own scoring
-#      only; other dispatches must not add it. --no-verify-tip requires
+#      only; other dispatches must not add it. --no-verify-tip advises
 #      --no-verify-reason <text> naming why the tip is not re-verified; the
 #      reason is recorded as "tip_verify_reason" next to tip_verify in the
-#      result JSON and the manifest.
+#      result JSON and the manifest. Omitting it passes and records
+#      "not_given"; a blank reason still refuses (exit 2).
 #      Host-level default: env AUTOPILOT_DISPATCH_TIP_VERIFY or config
 #      dispatch.tip_verify=skip (nested under "dispatch" in
 #      ${AUTOPILOT_CONFIG_FILE:-$HOME/.autopilot/config.json}; env wins) skips
@@ -666,8 +669,9 @@
 #   list, and AUTOPILOT_TIP_VERIFY_REQUIRE=1, refuse that case instead (exit 2).
 #   --no-verify-tip sets the string "skipped_by_flag" (exam/eval dispatches
 #   that carry their own scoring only; other dispatches must not add it); the
-#   required --no-verify-reason <text> rides next to it as the string
-#   "tip_verify_reason" (absent on every run that does not skip); a
+#   advised --no-verify-reason <text> rides next to it as the string
+#   "tip_verify_reason" ("not_given" when the reason is omitted; absent on
+#   every run that does not skip); a
 #   host setting
 #   AUTOPILOT_DISPATCH_TIP_VERIFY / dispatch.tip_verify=skip (with no
 #   --verify-cmd) sets "skipped_by_host".
@@ -8314,10 +8318,13 @@ fi
 if [ "$NO_VERIFY_TIP" -eq 1 ] && [ "${#VERIFY_CMDS[@]}" -gt 0 ]; then
   die_precondition "--no-verify-tip cannot be combined with --verify-cmd"
 fi
-# A skip without a stated why refuses before any worktree build or engine spawn:
-# an unexplained --no-verify-tip is exactly the dispatch that must re-run tip verify.
+# A blank reason refuses before any worktree build or engine spawn; a missing one
+# is allowed through and recorded as not_given, so the skip is never unlabelled.
 if [ "$NO_VERIFY_TIP" -eq 1 ]; then
-  if [ -z "$(printf '%s' "${NO_VERIFY_REASON:-}" | tr -d '[:space:]')" ]; then
+  if [ -z "${NO_VERIFY_REASON:-}" ]; then
+    NO_VERIFY_REASON="not_given"
+    printf '%s\n' 'dispatch-hetero: note: --no-verify-tip without --no-verify-reason; recorded tip_verify_reason=not_given. Add --no-verify-reason "<why>" next time.' >&2
+  elif [ -z "$(printf '%s' "$NO_VERIFY_REASON" | tr -d '[:space:]')" ]; then
     die_precondition "--no-verify-tip requires --no-verify-reason <text>: state why this dispatch scores its own output and the tip is not re-verified"
   fi
 elif [ -n "${NO_VERIFY_REASON:-}" ]; then

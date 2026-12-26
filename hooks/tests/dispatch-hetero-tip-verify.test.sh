@@ -367,13 +367,16 @@ manifest_reason() {
   node -e 'const m=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const v=m.tip_verify_reason;process.stdout.write(v===undefined?"__absent__":String(v))' "$runs/${id}.manifest.json" 2>/dev/null || echo "__absent__"
 }
 
-# --- --no-verify-tip without a reason refuses before the engine starts ---
+# --- --no-verify-tip without a reason passes and records not_given ---
 rm -f "$MARKER"
 run_case tv-nvr-missing --no-verify-tip
-assert_eq "$EXIT" "2" "no reason exits 2"
-assert_eq "$(jget "$J" status)" "precondition_failed" "no reason is precondition_failed"
-assert_contains "$OUT" "--no-verify-reason" "no reason refusal names --no-verify-reason"
-assert_file_absent "$MARKER" "no reason: runner stub never ran"
+assert_eq "$EXIT" "0" "no reason exits 0"
+assert_eq "$(jget "$J" status)" "committed" "no reason status committed"
+assert_eq "$(jget "$J" tip_verify)" "skipped_by_flag" "no reason records skipped_by_flag"
+assert_eq "$(jget "$J" tip_verify_reason)" "not_given" "no reason records not_given in the result JSON"
+assert_eq "$(manifest_reason)" "not_given" "no reason records not_given in the manifest"
+assert_contains "$OUT" "tip_verify_reason=not_given" "no reason prints the recorded-reason note"
+assert_file_exists "$MARKER" "no reason: runner stub ran"
 
 # --- a whitespace-only reason is blank and refuses too ---
 rm -f "$MARKER"

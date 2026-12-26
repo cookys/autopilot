@@ -55,6 +55,18 @@ if ! command -v script >/dev/null 2>&1 || ! command -v bwrap >/dev/null 2>&1; th
   echo "SKIP [$TEST_NAME] script or bwrap missing"
   exit 0
 fi
+# Capability, not presence: every case below launches agy through
+# bwrap --unshare-pid (the RUN_SH wrapper in dispatch-author.sh) and the
+# non-Claude home-deny bwrap probe, so a bwrap that cannot create a
+# namespace (blocked unprivileged user namespaces on this host) makes the
+# product correctly fail closed as precondition_failed (exit 2) before the
+# runner ever starts — no case can exercise the timeout logic. Skip
+# explicitly (not a pass) instead of reporting those preconditions as
+# timeout failures.
+if ! timeout 10 bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs /dev/shm --tmpfs /run/user --unshare-pid true >/dev/null 2>&1; then
+  echo "SKIP [$TEST_NAME] bwrap cannot create a namespace on this host (not a pass): every case launches agy via bwrap --unshare-pid"
+  exit 0
+fi
 
 # --- case 1: TERM-ignoring sleeper is reaped and classified timeout ---
 STUB_AGY_HANG="$TEST_TMP/runner-agy-hang"
@@ -133,9 +145,11 @@ EOF
 chmod +x "$STUB_AGY_OK"
 make_agy_stdin_stub "$STUB_AGY_OK"
 
+set +e
 OK_OUT="$(DISPATCH_QUIET=1 AUTOPILOT_SETTLE_MS=0 AUTOPILOT_AUTHOR_KILL_GRACE_SECS=2 \
   "$SCRIPT" --runner agy --model gpt-test --prompt-file "$PROMPT" --bin "$STUB_AGY_OK" --timeout 3s 2>&1)"
 OK_EXIT=$?
+set -e
 assert_eq "0" "$OK_EXIT" "normal agy stub exits 0"
 assert_contains "$OK_OUT" '"status": "authored"' "normal agy stub returns authored"
 
@@ -144,9 +158,11 @@ assert_contains "$OK_OUT" '"status": "authored"' "normal agy stub returns author
 FRESH_HOME="$TEST_TMP/fresh-home-no-gemini"
 mkdir -p "$FRESH_HOME"
 test ! -e "$FRESH_HOME/.gemini"
+set +e
 FRESH_OUT="$(HOME="$FRESH_HOME" DISPATCH_QUIET=1 AUTOPILOT_SETTLE_MS=0 AUTOPILOT_AUTHOR_KILL_GRACE_SECS=2 \
   "$SCRIPT" --runner agy --model gpt-test --prompt-file "$PROMPT" --bin "$STUB_AGY_OK" --timeout 3s 2>&1)"
 FRESH_EXIT=$?
+set -e
 assert_eq "0" "$FRESH_EXIT" "fresh HOME with no .gemini exits 0"
 assert_contains "$FRESH_OUT" '"status": "authored"' "fresh HOME with no .gemini returns authored"
 test -d "$FRESH_HOME/.gemini/antigravity-cli/log"

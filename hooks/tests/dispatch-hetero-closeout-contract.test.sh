@@ -60,6 +60,10 @@ run_grok() { # stub branch task
   (cd "$SBX" && env -u AUTOPILOT_FLEET_TASK -u HETERO_FLEET_TASK_ID "$SCRIPT" --fleet-task "$3" --no-verify-tip --runner grok --pin-reason "test fixture" --model grok-4.7 --effort low \
       --grok-bin "$1" --branch "$2" --prompt-file "$PROMPT" --worktree-parent "$WTP" --context-window off 2>&1)
 }
+run_grok_root() { # stub branch task root
+  (cd "$SBX" && AUTOPILOT_WORKTREE_ROOT_RUN_ID="$4" env -u AUTOPILOT_FLEET_TASK -u HETERO_FLEET_TASK_ID "$SCRIPT" --fleet-task "$3" --no-verify-tip --runner grok --pin-reason "test fixture" --model grok-4.7 --effort low \
+      --grok-bin "$1" --branch "$2" --prompt-file "$PROMPT" --worktree-parent "$WTP" --context-window off 2>&1)
+}
 last_json() { printf '%s\n' "$1" | grep '^{' | tail -n 1; }
 jget() { node -e 'const o=JSON.parse(process.argv[1]);let v=o;for(const k of process.argv[2].split("."))v=v?.[k];process.stdout.write(v===undefined||v===null?"":String(v))' "$1" "$2"; }
 
@@ -149,6 +153,88 @@ node "$MUT/dispatch-residue.js" closeout --repo "$land" --run neg-1 --branch fix
   --worktree "$nwt" --outcome committed --phase lane-end --integration-ref develop >"$TEST_TMP/neg.json" 2>/dev/null
 [ ! -d "$nwt" ] && echo "NEG-CONTROL: mutant restoring worktree remove deleted the worktree (red as expected)" \
   || fail "(e) mutant restoring worktree remove still kept the worktree: control is not discriminating"
+# (f) five no-commit dispatches under one root all succeed: closeout-kept
+# trees (record-only) no longer occupy the per-root budget.
+F_PATHS=""
+for i in 1 2 3 4 5; do
+  OUT="$(run_grok_root "$STUB_N" "feat/keep-f$i" "01MAEJYZDRT45WT106MRXJZZ${i}X" keep-f)"
+  J="$(last_json "$OUT")"
+  assert_eq "$(jget "$J" status)" no_op "(f) dispatch $i under shared root is no_op, not resource_budget_exceeded"
+  P="$(jget "$J" path)"
+  [ -n "$P" ] && [ -d "$P" ] || fail "(f) dispatch $i kept worktree missing: $P"
+  F_PATHS="$F_PATHS $P"
+done
+# (g) negative control: with the closeout records removed, four kept trees
+# occupy the budget again and the fifth dispatch is refused.
+for i in 1 2 3 4; do
+  OUT="$(run_grok_root "$STUB_N" "feat/keep-g$i" "01MAEJYZDRT45WT106MRXJZZ${i}Y" keep-g)"
+  assert_eq "$(jget "$(last_json "$OUT")" status)" no_op "(g) setup dispatch $i is no_op"
+done
+G_COMMON="$(git -C "$SBX" rev-parse --path-format=absolute --git-common-dir)"
+rm -f "$G_COMMON"/autopilot/residue/*.json
+OUT="$(run_grok_root "$STUB_N" feat/keep-g5 01MAEJYZDRT45WT106MRXJZZ6X keep-g)"
+assert_contains "$OUT" '"resource_budget"' "(g) fifth dispatch blocked once closeout records are gone"
+assert_contains "$OUT" '"status": "precondition_failed"' "(g) blocked dispatch is precondition_failed"
+
+# (h) re-dispatch the same (empty) branch after the mainline advanced: a
+# -c<nonce> branch starts at the new base; old tree and branch are untouched.
+H_OUT="$(run_grok_root "$STUB_N" feat/reuse-h 01MAEJYZDRT45WT106MRXJZZ7X keep-h)"
+H_J="$(last_json "$H_OUT")"
+assert_eq "$(jget "$H_J" status)" no_op "(h) first empty dispatch is no_op"
+H_PATH="$(jget "$H_J" path)"
+H_OLD_TIP="$(git -C "$SBX" rev-parse refs/heads/feat/reuse-h)"
+git -C "$SBX" commit -q --allow-empty -m advance
+NEW_BASE="$(git -C "$SBX" rev-parse HEAD)"
+H2_OUT="$(cd "$SBX" && AUTOPILOT_WORKTREE_ROOT_RUN_ID=keep-h env -u AUTOPILOT_FLEET_TASK -u HETERO_FLEET_TASK_ID "$SCRIPT" --fleet-task 01MAEJYZDRT45WT106MRXJZZ8X --no-verify-tip --runner grok --pin-reason "test fixture" --model grok-4.7 --effort low \
+  --grok-bin "$STUB_N" --branch feat/reuse-h --base "$NEW_BASE" --reuse-branch --prompt-file "$PROMPT" --worktree-parent "$WTP" --context-window off 2>&1)"
+H2_J="$(last_json "$H2_OUT")"
+assert_eq "$(jget "$H2_J" status)" no_op "(h) re-dispatch of stale empty branch succeeds"
+H2_PATH="$(jget "$H2_J" path)"
+case "$(git -C "$H2_PATH" symbolic-ref --short HEAD)" in feat/reuse-h-c*) __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) ;; *) fail "(h) new branch is not feat/reuse-h-c*: $(git -C "$H2_PATH" symbolic-ref --short HEAD)" ;; esac
+assert_eq "$(git -C "$H2_PATH" rev-parse HEAD)" "$NEW_BASE" "(h) continuation starts at the new base"
+[ -d "$H_PATH" ] || fail "(h) old worktree was removed"
+assert_eq "$(git -C "$SBX" rev-parse refs/heads/feat/reuse-h)" "$H_OLD_TIP" "(h) old branch tip unchanged"
+# (i) lifecycle blockers (the same worktreeBlockers/branchBlockers issue and
+# check both use): a closeout-kept owned worktree and its no-own-commit
+# branch are not blockers while the closeout record exists; removing the
+# record makes both blockers reappear.
+I_WT="$TEST_TMP/i-wt"; git -C "$SBX" worktree add -q -b hetero/keep-i "$I_WT" develop
+I_BASE="$(git -C "$SBX" rev-parse develop)"; I_TIP="$(git -C "$I_WT" rev-parse HEAD)"
+{
+  printf 'created_at=%s\n' "$(date +%s)"
+  printf 'branch=%s\n' "hetero/keep-i"
+  printf 'base_sha=%s\n' "$I_BASE"
+  printf 'run_id=%s\n' "keep-i"
+  printf 'root_run_id=%s\n' "keep-i"
+  printf 'loop_id=%s\n' "keep-i-loop"
+  printf 'schema=2\n'
+} > "$I_WT/.autopilot-worktree"
+: > "$I_WT/.autopilot-worktree.lock"
+printf '%s\n' dirty > "$I_WT/dirty.txt"
+node "$REPO_ROOT/scripts/lib/dispatch-residue.js" closeout --repo "$SBX" --run keep-i \
+  --branch hetero/keep-i --tip "$I_TIP" --worktree "$I_WT" --outcome no_op \
+  --phase dispatch --integration-ref develop --base-sha "$I_BASE" >/dev/null 2>&1
+node - "$REPO_ROOT" "$SBX" "$I_WT" "$I_TIP" <<'NODE'
+const path = require("path");
+const L = require(path.join(process.argv[2], "scripts", "lifecycle-residue-receipt"));
+const ctx = L.repoContext(process.argv[3]);
+const scan = { owned: [{ path: process.argv[4], state: "dirty", reason: "worktree_not_clean" }] };
+const branches = [{ name: "hetero/keep-i", tip: process.argv[5], disposition: "preserved", bundle: null, acknowledged: false }];
+if (L.worktreeBlockers(ctx, scan).length !== 0) process.exit(1);
+if (L.branchBlockers(ctx, branches).length !== 0) process.exit(2);
+NODE
+assert_exit_code "$?" "0" "(i) closeout-kept worktree and branch are not blockers"
+node -e 'const fs=require("fs"),path=require("path");const d=path.join(process.argv[1],".git","autopilot","residue");for(const n of fs.readdirSync(d)){try{const v=JSON.parse(fs.readFileSync(path.join(d,n),"utf8"));if(v.worktree===process.argv[2])fs.unlinkSync(path.join(d,n))}catch{}}' "$SBX" "$I_WT"
+node - "$REPO_ROOT" "$SBX" "$I_WT" "$I_TIP" <<'NODE'
+const path = require("path");
+const L = require(path.join(process.argv[2], "scripts", "lifecycle-residue-receipt"));
+const ctx = L.repoContext(process.argv[3]);
+const scan = { owned: [{ path: process.argv[4], state: "dirty", reason: "worktree_not_clean" }] };
+const branches = [{ name: "hetero/keep-i", tip: process.argv[5], disposition: "preserved", bundle: null, acknowledged: false }];
+if (!L.worktreeBlockers(ctx, scan).some((b) => b.kind === "dirty_worktree")) process.exit(1);
+if (!L.branchBlockers(ctx, branches).some((b) => b.kind === "branch_disposition_pending")) process.exit(2);
+NODE
+assert_exit_code "$?" "0" "(i) removing the record restores worktree and branch blockers"
 node "$REPO_ROOT/scripts/lib/dispatch-residue.js" closeout --repo "$land" --run neg-2 --branch fix/neg --tip "$tip" \
   --worktree "$nwt" --outcome committed --integration-ref develop >/dev/null 2>&1
 finalize_test

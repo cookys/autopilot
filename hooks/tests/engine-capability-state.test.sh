@@ -291,7 +291,20 @@ legacy_only=$(node "$CLI" current --runner codex --model gpt-5.5 --role implemen
   || bad "14: probe_effort=$probe_effort probe_endpoint=$probe_endpoint exact=$exact_status neighbor=$neighbor_status exact_after_legacy=$exact_after_legacy legacy_only=$legacy_only"
 
 # 15. G37 S3: claude -p wraps a plain HTTP 429 as "(not your usage limit)"; that is rate_limited, not quota
-FIX15="$ROOT/evidence/2026-11-03-g37-account-spikes/fixtures"
+# The spike's raw capture envelopes lived under evidence/2026-11-03-g37-account-spikes/fixtures/,
+# but /evidence/ is git-ignored (raw spike artifacts never land in this public repo), so
+# require()ing them from a checkout was permanently red. The envelopes below mirror the tracked
+# synthetic claude -p 429 fixtures in scripts/lib/account-fixtures/shim-install.js (R429 /
+# R429_USAGE) — same result-envelope shape and strings — written into $TESTDIR so the
+# envelope -> .result -> classify-error chain stays intact and hermetic. Expectations unchanged.
+FIX15="$TESTDIR/g37-s3-fixtures"
+mkdir -p "$FIX15"
+cat >"$FIX15/s3-claude-p-429.envelope.json" <<'JSON'
+{"type":"result","subtype":"success","is_error":true,"api_error_status":429,"terminal_reason":"api_error","result":"API Error: Server is temporarily limiting requests (not your usage limit) · This request would exceed your account's rate limit. (local synthetic)"}
+JSON
+cat >"$FIX15/s3-claude-p-429-usage.envelope.json" <<'JSON'
+{"type":"result","subtype":"success","is_error":true,"api_error_status":429,"terminal_reason":"api_error","result":"API Error: 429 Claude AI usage limit reached|1799999999"}
+JSON
 res429=$(node -e "process.stdout.write(require(process.argv[1]).result)" "$FIX15/s3-claude-p-429.envelope.json")
 res429u=$(node -e "process.stdout.write(require(process.argv[1]).result)" "$FIX15/s3-claude-p-429-usage.envelope.json")
 c15a=$(node "$CLI" classify-error --string "$res429")

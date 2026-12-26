@@ -8,9 +8,12 @@
 # with that ANTHROPIC_BASE_URL and a placeholder bearer (local-no-auth), and CLAUDE_CODE_OAUTH_TOKEN
 # is unset so it can never fall back to the host login (same exemption dispatch-hetero already had).
 #
-# Positive: --runner local (→ cc-shim + qwen_local) or --endpoint <local> on a token seat, no OAuth,
+# Positive: --runner local (→ cc-shim + llmgw) or --endpoint <local> on a token seat, no OAuth,
 #           reaches the stub runner (no "token seat refused") and the child sees the loopback base_url,
-#           the placeholder bearer, and NO host-login env.
+#           the placeholder bearer, and NO host-login env. The fixture endpoint must be a
+#           registry no_token:true endpoint (llmgw): dispatch-author refuses a token_present:false
+#           endpoint that is not no_token (dispatch-author.sh:1802), and --runner local only
+#           resolves a model the registry lists (dispatch-review.sh:1240).
 # Negative controls (same token-seat env): a public https endpoint, or cc-shim with no local endpoint,
 #           is still refused and the stub is never invoked.
 #
@@ -38,8 +41,8 @@ printf '{}\n' > "$AUTOPILOT_CONFIG_FILE"
 # A loopback endpoint with NO bearer: URL set, TOKEN set-but-empty ⇒ resolver reports token_present:false
 # and transport_security:loopback. Port 9 (discard) is never dialed — the stub never makes a request.
 LOCAL_URL="http://127.0.0.1:9"
-export AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL="$LOCAL_URL"
-export AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN=""          # set-but-empty ⇒ token_present:false
+export AUTOPILOT_ENDPOINT_LLMGW_URL="$LOCAL_URL"
+export AUTOPILOT_ENDPOINT_LLMGW_TOKEN=""          # set-but-empty ⇒ token_present:false
 export AUTOPILOT_ENDPOINT_PREPROBE=off                  # no /models probe against the dead port
 export AUTOPILOT_TEST_CN_GATE_OFF=1                     # qwen is a roster local name; isolate from the CN gate
 export DISPATCH_QUIET=1 AUTOPILOT_SETTLE_MS=0
@@ -89,9 +92,9 @@ run_review() { (cd "$TEST_TMP/scratch" && timeout 60 "$REVIEW" --runner "$1" --m
 run_author() { (cd "$TEST_TMP/scratch" && timeout 60 "$AUTHOR" --runner "$1" --model "$2" \
     --prompt-file "$PROMPT" --bin "$BIN/claude" --timeout 30s ${3:+--endpoint "$3"} 2>&1); }
 
-# --- Positive: review --runner local (token seat, no OAuth, loopback qwen_local) is NOT refused. ---
+# --- Positive: review --runner local (token seat, no OAuth, loopback llmgw) is NOT refused. ---
 reset_case
-OUT="$(AUTOPILOT_TOKEN_SEAT=1 run_review local haiku)"; RC=$?
+OUT="$(AUTOPILOT_TOKEN_SEAT=1 run_review local glimmer-1.5)"; RC=$?
 assert_exit_code "$RC" "0" "(review --runner local) tokenless local endpoint dispatches (rc 0)"
 assert_not_contains "$OUT" "token seat refused" "(review --runner local) no token-seat refusal"
 assert_file_exists "$INVOKED" "(review --runner local) stub was invoked"
@@ -100,17 +103,17 @@ assert_contains "$(cat "$FACTS" 2>/dev/null)" "OAUTH=unset" "(review --runner lo
 assert_contains "$(cat "$FACTS" 2>/dev/null)" "AUTH=local-no-auth" "(review --runner local) child got the placeholder bearer"
 assert_not_contains "$(cat "$FACTS" 2>/dev/null)" "API_KEY=fixture" "(review --runner local) child has no API key"
 
-# --- Positive: author --endpoint qwen_local (token seat, no OAuth) is NOT refused. ---
+# --- Positive: author --endpoint llmgw (token seat, no OAuth) is NOT refused. ---
 # (author --runner local additionally wraps in bwrap, which this host blocks; the cc-shim+endpoint
 #  path exercises the same tokenless exemption without the sandbox.)
 reset_case
-OUT="$(AUTOPILOT_TOKEN_SEAT=1 run_author cc-shim qwen-local qwen_local)"; RC=$?
-assert_exit_code "$RC" "0" "(author --endpoint qwen_local) tokenless local endpoint dispatches (rc 0)"
-assert_not_contains "$OUT" "token seat refused" "(author --endpoint qwen_local) no token-seat refusal"
-assert_file_exists "$INVOKED" "(author --endpoint qwen_local) stub was invoked"
-assert_contains "$(cat "$FACTS" 2>/dev/null)" "BASE_URL=$LOCAL_URL" "(author --endpoint qwen_local) child got the loopback base_url"
-assert_contains "$(cat "$FACTS" 2>/dev/null)" "OAUTH=unset" "(author --endpoint qwen_local) child has CLAUDE_CODE_OAUTH_TOKEN unset"
-assert_contains "$(cat "$FACTS" 2>/dev/null)" "AUTH=local-no-auth" "(author --endpoint qwen_local) child got the placeholder bearer"
+OUT="$(AUTOPILOT_TOKEN_SEAT=1 run_author cc-shim glimmer-1.5 llmgw)"; RC=$?
+assert_exit_code "$RC" "0" "(author --endpoint llmgw) tokenless local endpoint dispatches (rc 0)"
+assert_not_contains "$OUT" "token seat refused" "(author --endpoint llmgw) no token-seat refusal"
+assert_file_exists "$INVOKED" "(author --endpoint llmgw) stub was invoked"
+assert_contains "$(cat "$FACTS" 2>/dev/null)" "BASE_URL=$LOCAL_URL" "(author --endpoint llmgw) child got the loopback base_url"
+assert_contains "$(cat "$FACTS" 2>/dev/null)" "OAUTH=unset" "(author --endpoint llmgw) child has CLAUDE_CODE_OAUTH_TOKEN unset"
+assert_contains "$(cat "$FACTS" 2>/dev/null)" "AUTH=local-no-auth" "(author --endpoint llmgw) child got the placeholder bearer"
 
 # --- Negative control 1: token seat + a PUBLIC https endpoint is still refused (no local exemption). ---
 reset_case

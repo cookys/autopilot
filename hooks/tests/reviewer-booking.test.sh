@@ -15,6 +15,9 @@
 #     excluded from the re-selection.
 #   green 3c: a caller-named runner/model behaves exactly as before and records
 #     reviewer_booking {used:false, reason:"explicit"}.
+#   green 5: the five caller-designation shapes — only --model, only --runner, both, neither
+#     with a booking (consumed), neither without one (default selection). A half-named seat
+#     walks the pre-booking selection path: the roster completes the missing half.
 #   green 4: reviewer-booking-readback.js counts — a same-family booking, an unbooked run
 #     and a booked-after-start run all stay unqualified.
 #
@@ -287,6 +290,58 @@ assert_eq "explicit" "$(printf '%s' "$OUT" | node -e 'let s="";process.stdin.on(
   "a named runner/model records reason explicit"
 assert_eq "false" "$(printf '%s' "$OUT" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{process.stdout.write(String(JSON.parse(s).reviewer_booking.used))}catch{}})')" \
   "a named runner/model never consumes the booking"
+
+# green 5: the five caller-designation shapes (01MASSMWFWAHW21FTJZ7X6772T). A half-named
+# seat walks the pre-booking selection path — pace-select runs with the named flags, the
+# roster completes the missing half, and the booking stays explicit throughout. Negative
+# control: with the selection guard reverted to "skip on any named field", 5a/5b die on
+# --runner/--model is required and go red.
+# 5a: only --model — the roster completes the runner
+OUT="$(rv_result --model grok-4.7 --bin "$STUB_VERDICT")"
+assert_eq "0" "$?" "model-only review completes"
+assert_eq "grok" "$(printf '%s' "$OUT" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{process.stdout.write(JSON.parse(s).runner)}catch{}})')" \
+  "model-only fills the runner from the roster"
+assert_eq "grok-4.7" "$(printf '%s' "$OUT" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{process.stdout.write(JSON.parse(s).model)}catch{}})')" \
+  "model-only keeps the named model"
+assert_eq "explicit" "$(printf '%s' "$OUT" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{process.stdout.write(String(JSON.parse(s).reviewer_booking.reason))}catch{}})')" \
+  "model-only records reason explicit"
+# 5b: only --runner — the roster completes the model
+OUT="$(rv_result --runner grok --bin "$STUB_VERDICT")"
+assert_eq "0" "$?" "runner-only review completes"
+assert_eq "grok" "$(printf '%s' "$OUT" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{process.stdout.write(JSON.parse(s).runner)}catch{}})')" \
+  "runner-only keeps the named runner"
+assert_eq "grok-4.7" "$(printf '%s' "$OUT" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{process.stdout.write(JSON.parse(s).model)}catch{}})')" \
+  "runner-only fills the model from the roster"
+assert_eq "explicit" "$(printf '%s' "$OUT" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{process.stdout.write(String(JSON.parse(s).reviewer_booking.reason))}catch{}})')" \
+  "runner-only records reason explicit"
+# 5c: both named — the pins survive untouched
+OUT="$(rv_result --runner grok --model grok-4.7 --bin "$STUB_VERDICT")"
+assert_eq "0" "$?" "fully named review completes"
+assert_eq "grok" "$(printf '%s' "$OUT" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{process.stdout.write(JSON.parse(s).runner)}catch{}})')" \
+  "fully named keeps the named runner"
+assert_eq "grok-4.7" "$(printf '%s' "$OUT" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{process.stdout.write(JSON.parse(s).model)}catch{}})')" \
+  "fully named keeps the named model"
+# 5d: nothing named, a booking exists — the booked seat is consumed
+mk_manifest "5-none-booked" "grok" "-10"
+OUT="$(rv_result --bin "$STUB_VERDICT")"
+assert_eq "0" "$?" "unpinned review with a booking completes"
+assert_eq "true" "$(printf '%s' "$OUT" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{process.stdout.write(String(JSON.parse(s).reviewer_booking.used))}catch{}})')" \
+  "nothing named consumes the booking"
+assert_eq "hetero-5-none-booked" "$(printf '%s' "$OUT" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{process.stdout.write(String(JSON.parse(s).reviewer_booking.run_id))}catch{}})')" \
+  "the consumed booking names its run"
+# 5e: nothing named and nothing booked — the default selection runs. A fresh runs dir
+# keeps the matrix's own earlier no-commit review records from tripping the
+# three-discard stop on the grok seat (seven same-diff reviews precede this call).
+RV_RUNS="$TEST_TMP/review-runs-5e"; mkdir -p "$RV_RUNS"
+mk_manifest "5-none-nobooking" "null" "-10"
+OUT="$(rv_result --bin "$STUB_VERDICT")"
+assert_eq "0" "$?" "unpinned review without a booking completes"
+assert_eq "false" "$(printf '%s' "$OUT" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{process.stdout.write(String(JSON.parse(s).reviewer_booking.used))}catch{}})')" \
+  "nothing booked is recorded as not used"
+assert_eq "no_booking" "$(printf '%s' "$OUT" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{process.stdout.write(String(JSON.parse(s).reviewer_booking.reason))}catch{}})')" \
+  "the unbooked record names no_booking"
+assert_eq "grok" "$(printf '%s' "$OUT" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{process.stdout.write(JSON.parse(s).runner)}catch{}})')" \
+  "the default selection still lands on the pace fixture seat"
 
 # ── green 4: the readback counts only qualifying records ─────────────────────────
 RB_RUNS="$TEST_TMP/rb-runs"; mkdir -p "$RB_RUNS"

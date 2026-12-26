@@ -1341,14 +1341,46 @@ if [ -z "${RUNNER:-}${MODEL:-}${ENDPOINT:-}" ]; then
   [ -z "${IMPLEMENTER_FAMILY:-}" ] || _ps_args+=(--exclude-family "$IMPLEMENTER_FAMILY")
   reviewer_booking_consume
 fi
-# The booking consumed the seat (RUNNER/MODEL now set): the default pace selection is skipped.
-if [ -z "${RUNNER:-}${MODEL:-}${ENDPOINT:-}" ]; then
+# The default pace selection is skipped only when the booking actually placed the seat. A
+# caller-named seat (half or full) walks the same selection path it walked before the booking
+# existed, with the named flags passed through unchanged; with nothing named and no usable
+# booking the default selection runs exactly as before (01MASSMWFWAHW21FTJZ7X6772T).
+_booking_used=0
+case "${REVIEWER_BOOKING_JSON:-}" in *'"used": true'*) _booking_used=1 ;; esac
+if [ "$_booking_used" -eq 0 ]; then
 _ps_parsed="$(node "$_REVIEW_SELF_DIR/pace-select.js" "${_ps_args[@]}")" || die_precondition "pace selection refused"
 if [ -n "$_ps_parsed" ]; then
   _ps_ep=""
   { IFS= read -r RUNNER; IFS= read -r MODEL; IFS= read -r _ps_ep; IFS= read -r _ps_full; IFS= read -r PACE_CHOICE_JSON; } <<< "$_ps_parsed"
   [ -n "${ENDPOINT:-}" ] || ENDPOINT="$_ps_ep"
 fi
+fi
+# A half-named seat is completed from the same roster the selection ranks on
+# (pace.role_models.reviewer, else pace.unpinned_seats): the named half always wins and only
+# the missing half is filled, so --model alone or --runner alone reaches the review exactly as
+# a full pin does (01MASSMWFWAHW21FTJZ7X6772T). agy's model keeps its model-pool default below;
+# an unmatched half still fails closed at the runner/model checks.
+if [ -n "${MODEL:-}" ] && [ -z "${RUNNER:-}" ]; then
+  RUNNER="$(node -e '
+const p = require(process.argv[1]).pace() || {};
+const want = String(process.argv[2]).toLowerCase();
+for (const [runner, model] of Object.entries((p.role_models || {}).reviewer || {})) {
+  if (String(model).toLowerCase() === want) { process.stdout.write(runner); process.exit(0); }
+}
+for (const [runner, row] of Object.entries(p.unpinned_seats || {})) {
+  if (row && String(row.model || "").toLowerCase() === want) { process.stdout.write(runner); process.exit(0); }
+}
+' "$_REVIEW_SELF_DIR/lib/routing-table.js" "$MODEL" 2>/dev/null || true)"
+  [ -z "$RUNNER" ] || echo "dispatch-review: no --runner; using roster seat ${RUNNER}/${MODEL}" >&2
+fi
+if [ -n "${RUNNER:-}" ] && [ -z "${MODEL:-}" ] && [ "$RUNNER" != "agy" ]; then
+  MODEL="$(node -e '
+const p = require(process.argv[1]).pace() || {};
+const r = String(process.argv[2]);
+const m = ((p.role_models || {}).reviewer || {})[r] || ((p.unpinned_seats || {})[r] || {}).model || "";
+process.stdout.write(m);
+' "$_REVIEW_SELF_DIR/lib/routing-table.js" "$RUNNER" 2>/dev/null || true)"
+  [ -z "$MODEL" ] || echo "dispatch-review: no --model; using roster default ${RUNNER}/${MODEL}" >&2
 fi
 
 [[ -n "$RUNNER" ]] || die_precondition "--runner is required (codex|agy|grok|cc-shim|local|anthropic-compatible|claude-native|qoderclicn|kimi|cursor|opencode)"

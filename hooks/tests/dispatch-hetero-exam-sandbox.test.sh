@@ -967,6 +967,96 @@ else
   fail "rust toolchain probe report missing (out: $(printf '%s' "$OUT" | head -c 300))"
 fi
 
+# ── build output: CARGO_TARGET_DIR points at the dispatch's own leaf under the ─
+# state root (never the worktree), the leaf is writable and reaped at dispatch
+# end (buildout1). A caller-set CARGO_TARGET_DIR wins verbatim and is never reaped.
+BUILD_BIN="$TEST_WORK/build-bin"
+mkdir -p "$BUILD_BIN"
+cat > "$BUILD_BIN/claude" <<EOS
+#!/usr/bin/env bash
+cat >/dev/null
+{
+  echo "CARGO_TARGET_DIR=\${CARGO_TARGET_DIR:-}"
+  if [ -n "\${CARGO_TARGET_DIR:-}" ] && mkdir -p "\${CARGO_TARGET_DIR}" && printf 'built\n' > "\${CARGO_TARGET_DIR}/build-probe.txt" 2>/dev/null; then
+    echo BUILD_WRITABLE=1
+  else
+    echo BUILD_WRITABLE=0
+  fi
+} > build-probe-report.txt 2>&1
+echo edited > answer.txt
+printf '%s' '{"type":"result","is_error":false,"result":"ok"}'
+EOS
+chmod +x "$BUILD_BIN/claude"
+RC=0
+OUT="$(cd "$SBX" && env \
+    AUTOPILOT_TEST_CN_GATE_OFF=1 AUTOPILOT_TEST_ALLOW_HETERO_SEAMS=1 \
+    AUTOPILOT_ENDPOINT_PREPROBE=off AUTOPILOT_LANE=exam-lane \
+    AUTOPILOT_ENDPOINT_GLM_LOCAL_URL="http://127.0.0.1:$HOST_PORT" \
+    EXAM_KEY_PROXY_UPSTREAM="http://127.0.0.1:$HOST_PORT" \
+    ANTHROPIC_BASE_URL="http://127.0.0.1:$HOST_PORT" ANTHROPIC_AUTH_TOKEN="fake-build-token-$$" \
+    PATH="$BUILD_BIN:$PATH" \
+    "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner local --pin-reason "test fixture" \
+    --model GLM-5.3-Flash --endpoint glm_local --prompt-file "$PROMPT" \
+    --branch feat/exam-build-output --sandbox-root exam --sandbox bwrap \
+    --worktree-parent "$WTPARENT" 2>"$TEST_TMP/build.err")" || RC=$?
+assert_eq "$RC" "0" "build-output dispatch with a fake engine exits 0 (stderr $(tail -c 300 "$TEST_TMP/build.err")) ($(seal_error_tail "$TEST_TMP/build.err"))"
+BUILD_WT="$(printf '%s\n' "$OUT" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{process.stdout.write(JSON.parse(s).worktree||"")}catch{}})')"
+if [ -n "$BUILD_WT" ] && [ -f "$BUILD_WT/build-probe-report.txt" ]; then
+  BUILDPROBE="$(cat "$BUILD_WT/build-probe-report.txt")"
+  BUILD_DIR="$(printf '%s\n' "$BUILDPROBE" | sed -n 's/^CARGO_TARGET_DIR=//p')"
+  assert_contains "$BUILDPROBE" "BUILD_WRITABLE=1" "the build output leaf is writable inside the sandbox"
+  case "$BUILD_DIR" in
+    "$BUILD_WT"|"$BUILD_WT"/*) fail "CARGO_TARGET_DIR lives in the worktree: $BUILD_DIR" ;;
+    "$TEST_WORK/runs/build/"*) assert_eq "0" "0" "CARGO_TARGET_DIR is the state-root leaf (build/<ticket>/<run-id>), never the worktree" ;;
+    *) fail "CARGO_TARGET_DIR is not the state-root leaf: $BUILD_DIR" ;;
+  esac
+  case "$BUILD_DIR" in
+    "$TEST_WORK/runs/build/01ARZ3NDEKTSV4RRFFQ69G5FAV/"*) assert_eq "0" "0" "the leaf carries the ticket and the run id" ;;
+    *) fail "leaf path lacks the ticket/run-id shape: $BUILD_DIR" ;;
+  esac
+  if [ -e "$BUILD_DIR" ]; then
+    fail "build output leaf survived the dispatch end: $BUILD_DIR"
+  else
+    assert_eq "0" "0" "the build output leaf is deleted at dispatch end"
+  fi
+  if [ -f "$BUILD_WT/build-probe-report.txt" ] && [ ! -e "$BUILD_WT/target" ]; then
+    assert_eq "0" "0" "the dispatch leaves no target/ directory in the worktree"
+  else
+    fail "the worktree grew a target/ directory: $BUILD_WT/target"
+  fi
+else
+  fail "build output probe report missing (out: $(printf '%s' "$OUT" | head -c 300))"
+fi
+# Caller preset: the caller's value crosses the seal verbatim and survives the dispatch.
+CALLER_TARGET="$TEST_WORK/caller-target"
+mkdir -p "$CALLER_TARGET"
+printf '%s\n' 'caller-marker' > "$CALLER_TARGET/caller-marker.txt"
+RC=0
+OUT="$(cd "$SBX" && env CARGO_TARGET_DIR="$CALLER_TARGET" \
+    AUTOPILOT_TEST_CN_GATE_OFF=1 AUTOPILOT_TEST_ALLOW_HETERO_SEAMS=1 \
+    AUTOPILOT_ENDPOINT_PREPROBE=off AUTOPILOT_LANE=exam-lane \
+    AUTOPILOT_ENDPOINT_GLM_LOCAL_URL="http://127.0.0.1:$HOST_PORT" \
+    EXAM_KEY_PROXY_UPSTREAM="http://127.0.0.1:$HOST_PORT" \
+    ANTHROPIC_BASE_URL="http://127.0.0.1:$HOST_PORT" ANTHROPIC_AUTH_TOKEN="fake-build-caller-token-$$" \
+    PATH="$BUILD_BIN:$PATH" \
+    "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner local --pin-reason "test fixture" \
+    --model GLM-5.3-Flash --endpoint glm_local --prompt-file "$PROMPT" \
+    --branch feat/exam-build-output-caller --sandbox-root exam --sandbox bwrap \
+    --worktree-parent "$WTPARENT" 2>"$TEST_TMP/build-caller.err")" || RC=$?
+assert_eq "$RC" "0" "caller-set CARGO_TARGET_DIR dispatch exits 0 (stderr $(tail -c 300 "$TEST_TMP/build-caller.err")) ($(seal_error_tail "$TEST_TMP/build-caller.err"))"
+CALLER_WT="$(printf '%s\n' "$OUT" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{process.stdout.write(JSON.parse(s).worktree||"")}catch{}})')"
+if [ -n "$CALLER_WT" ] && [ -f "$CALLER_WT/build-probe-report.txt" ]; then
+  CALLERPROBE="$(cat "$CALLER_WT/build-probe-report.txt")"
+  assert_contains "$CALLERPROBE" "CARGO_TARGET_DIR=$CALLER_TARGET" "the caller's own CARGO_TARGET_DIR crosses the seal verbatim"
+else
+  fail "caller-set probe report missing (out: $(printf '%s' "$OUT" | head -c 300))"
+fi
+if [ -f "$CALLER_TARGET/caller-marker.txt" ]; then
+  assert_eq "0" "0" "the caller's target dir survives the dispatch (never reaped)"
+else
+  fail "the caller's target dir was deleted by the dispatch"
+fi
+
 # upstream is one-shot per test; restart it for the next suite section if needed
 kill "$UP_PID" 2>/dev/null || true
 wait "$UP_PID" 2>/dev/null || true

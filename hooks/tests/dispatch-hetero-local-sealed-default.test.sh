@@ -289,6 +289,117 @@ if [ -s "$NOARG_BIN" ]; then
 else
   fail "nocargo argv driver produced no argv: $DRIVER2_OUT"
 fi
+# ── build output (buildout1): setup / apply / cleanup unit cases ─────────────
+# Same extraction contract as the seal driver above: the shipped functions, not a copy.
+awk '/^opencode_seal_auth_path\(\) \{$/{p=1} p{print} /^# sandbox_setup: make the per-dispatch scratch dir/{exit}' "$SCRIPT" > "$TEST_WORK/bo-fns.sh"
+grep -q '^sandbox_build_out_setup()' "$TEST_WORK/bo-fns.sh" \
+  || fail "build-output function extraction is stale (sandbox_build_out_setup is outside the seal range)"
+BO_DRIVER="$TEST_WORK/bo-driver.sh"
+cat > "$BO_DRIVER" <<'EOS'
+#!/usr/bin/env bash
+# <mode> <fns> <base>: default | caller | symlink
+set -u
+mode="$1" fns="$2" base="$3"
+HETERO_FLEET_TASK_ID="01MAEA6AGY0KW7Y5V3JM6HWT3K"
+DISPATCH_RUN_ID="hetero-buildout-$$"
+MANIFEST_DIR_PATH="$base/runs"
+WT="$base/wt"
+mkdir -p "$base/runs" "$WT"
+source "$fns"
+sandbox_build_out_setup
+mounts=(); envs=()
+sandbox_build_out_apply mounts envs
+printf 'SETUP_DIR=%s\n' "$SANDBOX_BUILD_OUT_DIR"
+printf 'TARGET=%s\n' "${CARGO_TARGET_DIR:-}"
+[ -n "${CARGO_TARGET_DIR:-}" ] && printf 'WROTE=%s\n' "$(printf built > "$CARGO_TARGET_DIR/write-probe.txt" 2>/dev/null && echo ok || echo no)"
+printf '%s\0' "${mounts[@]}" > "$base/mounts.bin"
+printf '%s\0' "${envs[@]}" > "$base/envs.bin"
+if [ "$mode" = symlink ]; then
+  rm -rf -- "$SANDBOX_BUILD_OUT_DIR"
+  ln -s "$base/runs/elsewhere" "$SANDBOX_BUILD_OUT_DIR"
+  mkdir -p "$base/runs/elsewhere"
+  printf 'keep\n' > "$base/runs/elsewhere/precious.txt"
+fi
+sandbox_build_out_cleanup
+printf 'AFTER_SET=%s\n' "$SANDBOX_BUILD_OUT_DIR"
+[ -e "${SANDBOX_BUILD_OUT_DIR:-/nonexistent-}" ] && printf 'LEAF_STILL_THERE=1\n' || printf 'LEAF_STILL_THERE=0\n'
+exit 0
+EOS
+chmod +x "$BO_DRIVER"
+bo_get() { # <out> <key>
+  printf '%s\n' "$1" | sed -n "s/^$2=//p"
+}
+# Default: the leaf is created under the state root (ticket + run id, never the worktree),
+# CARGO_TARGET_DIR points at <leaf>/cargo, the worker can write it, and cleanup removes it.
+BO_BASE="$TEST_WORK/bo-default"
+BO_OUT="$(bash "$BO_DRIVER" default "$TEST_WORK/bo-fns.sh" "$BO_BASE" 2>"$TEST_WORK/bo-default.err")"
+BO_DIR="$(bo_get "$BO_OUT" SETUP_DIR)"
+BO_TARGET="$(bo_get "$BO_OUT" TARGET)"
+case "$BO_DIR" in
+  "$BO_BASE/runs/build/$TICKET/"*) assert_eq "0" "0" "build output leaf is created under the state root with ticket + run id" ;;
+  *) fail "build output leaf is not <state-root>/build/<ticket>/<run-id>: $BO_DIR" ;;
+esac
+case "$BO_DIR" in
+  "$BO_BASE/wt"|"$BO_BASE/wt"/*) fail "build output leaf lives in the worktree: $BO_DIR" ;;
+  *) assert_eq "0" "0" "build output leaf is not in the worktree" ;;
+esac
+assert_eq "$BO_TARGET" "$BO_DIR/cargo" "CARGO_TARGET_DIR points at <leaf>/cargo"
+assert_eq "$(bo_get "$BO_OUT" WROTE)" "ok" "the fake worker can write into the leaf"
+assert_eq "$(has_pair "$BO_BASE/mounts.bin" --bind "$BO_DIR" "$BO_DIR")" "yes" "apply binds the leaf writable at its own path"
+assert_eq "$(has_pair "$BO_BASE/envs.bin" --setenv CARGO_TARGET_DIR "$BO_TARGET")" "yes" "apply sets CARGO_TARGET_DIR"
+if [ -e "$BO_DIR" ]; then
+  fail "build output leaf survived cleanup: $BO_DIR"
+else
+  assert_eq "0" "0" "cleanup removed the leaf at dispatch end"
+fi
+# Caller preset: the caller's value wins verbatim — no leaf created, value forwarded, never reaped.
+BO2_BASE="$TEST_WORK/bo-caller"
+mkdir -p "$BO2_BASE/caller-target"
+printf 'caller\n' > "$BO2_BASE/caller-target/marker.txt"
+BO2_OUT="$(env CARGO_TARGET_DIR="$BO2_BASE/caller-target" bash "$BO_DRIVER" caller "$TEST_WORK/bo-fns.sh" "$BO2_BASE" 2>"$TEST_WORK/bo-caller.err")"
+assert_eq "$(bo_get "$BO2_OUT" SETUP_DIR)" "" "caller-set CARGO_TARGET_DIR creates no leaf"
+assert_eq "$(bo_get "$BO2_OUT" TARGET)" "$BO2_BASE/caller-target" "the caller's value is forwarded, not overridden"
+assert_eq "$(has_pair "$BO2_BASE/envs.bin" --setenv CARGO_TARGET_DIR "$BO2_BASE/caller-target")" "yes" "apply forwards the caller's CARGO_TARGET_DIR"
+assert_eq "$(bo_get "$BO2_OUT" WROTE)" "ok" "the worker writes into the caller's dir"
+if [ -f "$BO2_BASE/caller-target/marker.txt" ]; then
+  assert_eq "0" "0" "the caller's dir is never reaped"
+else
+  fail "the caller's target dir was deleted by cleanup"
+fi
+# Negative control (red before green): a leaf replaced by a symlink is NOT deleted — the guard
+# keeps it and prints one stderr line — so rm never runs on a path the dispatch did not create.
+BO3_BASE="$TEST_WORK/bo-symlink"
+BO3_OUT="$(bash "$BO_DRIVER" symlink "$TEST_WORK/bo-fns.sh" "$BO3_BASE" 2>"$TEST_WORK/bo-symlink.err")"
+BO3_DIR="$(bo_get "$BO3_OUT" SETUP_DIR)"
+case "$BO3_DIR" in
+  "$BO3_BASE/runs/build/$TICKET/"*) assert_eq "0" "0" "symlink case: leaf created as usual" ;;
+  *) fail "symlink case: no leaf to protect: $BO3_DIR" ;;
+esac
+assert_eq "$(bo_get "$BO3_OUT" LEAF_STILL_THERE)" "1" "a leaf replaced by a symlink is kept, not deleted"
+if [ -f "$BO3_BASE/runs/elsewhere/precious.txt" ]; then
+  assert_eq "0" "0" "the symlink target's contents are untouched"
+else
+  fail "cleanup followed the symlink and damaged the target"
+fi
+assert_contains "$(cat "$TEST_WORK/bo-symlink.err")" "build output kept" "keeping a replaced leaf prints one stderr line"
+# Negative control (red before green): with the symlink and inode guards mutated away, the reaper
+# removes the replaced leaf — the outcome flip the green case above exists to prevent.
+sed -e 's/if \[ -L "\$leaf" \] || \[ ! -d "\$leaf" \]; then/if false; then/' \
+    -e 's/if \[ -z "\$now_inode" \] || \[ "\$now_inode" != "\${SANDBOX_BUILD_OUT_INODE:-}" \]; then/if false; then/' \
+    "$SCRIPT" > "$TEST_WORK/bo-mut.sh" || fail "build-output mutation copy could not be written"
+bash -n "$TEST_WORK/bo-mut.sh" || fail "build-output mutation copy is not valid shell"
+cmp -s "$SCRIPT" "$TEST_WORK/bo-mut.sh" && fail "build-output mutation did not apply (identical copy)"
+awk '/^opencode_seal_auth_path\(\) \{$/{p=1} p{print} /^# sandbox_setup: make the per-dispatch scratch dir/{exit}' "$TEST_WORK/bo-mut.sh" > "$TEST_WORK/bo-mut-fns.sh"
+grep -q '^sandbox_build_out_cleanup()' "$TEST_WORK/bo-mut-fns.sh" || fail "build-output mutation extraction is stale"
+BO4_BASE="$TEST_WORK/bo-mut-run"
+BO4_OUT="$(bash "$BO_DRIVER" symlink "$TEST_WORK/bo-mut-fns.sh" "$BO4_BASE" 2>"$TEST_WORK/bo-mut.err")"
+assert_eq "$(bo_get "$BO4_OUT" LEAF_STILL_THERE)" "0" "build-output mutation red: without the guards the replaced leaf is deleted"
+if [ -f "$BO4_BASE/runs/elsewhere/precious.txt" ]; then
+  assert_eq "0" "0" "even the mutated reaper never follows the symlink into the target"
+else
+  fail "the mutated reaper damaged the symlink target"
+fi
+
 # Negative control (red before green): a mutated argv without the network
 # isolation is caught by the very check above.
 sed 's/--unshare-ipc --unshare-uts --unshare-net/--unshare-ipc --unshare-uts/g' "$SCRIPT" > "$TEST_WORK/mut-no-net.sh" \

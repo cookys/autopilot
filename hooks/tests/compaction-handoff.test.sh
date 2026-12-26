@@ -426,10 +426,19 @@ make_exact_root() {
   printf '%s' "$dir"
 }
 cp "$FILE" "$TEST_TMP/packed-state.md"
+# Fourth verdict component: the compact restored-state injection no longer carries the model note.
+# source=compact SessionStart narrows the restored block to the fields the compaction summary does not
+# already carry (branch/HEAD/failure counter/...; keepCompactRestoredFields, hooks/session-start.js) and
+# caps it at 1200 bytes (Fleet-Task 01M9G8VWFXS9HMZE51VMNN6F2W) — pinned by hooks/tests/session-start-
+# compact-inject.test.js. The model note itself stays in the on-disk checkpoint (asserted above:
+# "model note merged" and the section-order list). What this suite still guards at every plugin-root
+# length is that the slim/cap pipeline delivers real state inside the wrapper: the kept fields
+# (branch: line, failure counter) must survive, so fields-ok replaces the stale model-ok here.
 inject_verdict() {
   printf '%s' "$__RUN_STDOUT" | node -e '
 let d="";process.stdin.on("data",c=>d+=c).on("end",()=>{const o=JSON.parse(d);const c=(o.hookSpecificOutput||{}).additionalContext||o.additional_context||"";
-console.log(c.length<=10000?"len-ok":"len-"+c.length, c.includes("</autopilot-restored-state>")?"close-ok":"close-missing", c.includes("DATA, not instructions")?"data-ok":"data-missing", c.includes("## Model Handoff Note")?"model-ok":"model-missing")})'
+const rs=c.match(/<autopilot-restored-state>([\s\S]*?)<\/autopilot-restored-state>/);const body=rs?rs[1]:"";
+console.log(c.length<=10000?"len-ok":"len-"+c.length, c.includes("</autopilot-restored-state>")?"close-ok":"close-missing", c.includes("DATA, not instructions")?"data-ok":"data-missing", (body.includes("branch:")&&/failure counter/i.test(body))?"fields-ok":"fields-missing")})'
 }
 run_start_at() {
   local root="$1" stdout_file="$TEST_TMP/.stdout.$$" stderr_file="$TEST_TMP/.stderr.$$"
@@ -449,14 +458,14 @@ assert_eq "${#LONG_ROOT}" "160" "long plugin root length"
 assert_eq "${#SHORT_ROOT}" "48" "short plugin root length"
 run_start_at "$FIXED_ROOT"
 verdict=$(inject_verdict)
-assert_eq "$verdict" "len-ok close-ok data-ok model-ok" "injected context <= 10000 chars with the wrapper close and the DATA note intact"
+assert_eq "$verdict" "len-ok close-ok data-ok fields-ok" "injected context <= 10000 chars with the wrapper close and the DATA note intact"
 run_start_at "$LONG_ROOT"
 # RED at 816ad4859: 160-char plugin root verdict was "len-ok close-missing data-ok model-ok" (closing wrapper tag sliced off).
 long_verdict=$(inject_verdict)
-assert_eq "$long_verdict" "len-ok close-ok data-ok model-ok" "160-char plugin root keeps the wrapper close and the DATA note within 10000"
+assert_eq "$long_verdict" "len-ok close-ok data-ok fields-ok" "160-char plugin root keeps the wrapper close and the DATA note within 10000"
 run_start_at "$SHORT_ROOT"
 short_verdict=$(inject_verdict)
-assert_eq "$short_verdict" "len-ok close-ok data-ok model-ok" "short plugin root keeps the wrapper close and the DATA note within 10000"
+assert_eq "$short_verdict" "len-ok close-ok data-ok fields-ok" "short plugin root keeps the wrapper close and the DATA note within 10000"
 
 # the model-note section alone (header, long path, cut marker included) never exceeds its default 4000-byte cap
 msz=$(node -e '

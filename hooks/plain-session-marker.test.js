@@ -622,6 +622,11 @@ test('UserPromptSubmit opt-in signals without git: knob =1, config in the work t
   const log = path.join(f.base, 'git-calls.log');
   const realGit = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim();
   fs.writeFileSync(path.join(bin, 'git'), `#!/bin/sh\necho "$*" >> "${log}"\nexec "${realGit}" "$@"\n`, { mode: 0o755 });
+  // Current product behavior: an opted-in UserPromptSubmit reaches the watcher launch (one spawn attempt per
+  // prompt). The detached watcher inherits this PATH, so its async git polling would land in this log and
+  // pollute the measurement below. Stub flock(1) as held (exit 1): startWatcherDetached then takes its
+  // documented silent 'busy' path -- no watcher, no launch record -- and the log holds only the hook's own git calls.
+  fs.writeFileSync(path.join(bin, 'flock'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
   const env = { PATH: `${bin}:${process.env.PATH}`, AUTOPILOT_RUNS_WATCH_IDLE_EXIT_S: '1', AUTOPILOT_RUNS_WATCH_INTERVAL_S: '1' };
   const sawGit = () => { const s = fs.existsSync(log); fs.rmSync(log, { force: true }); return s; };
   startHook(f, 'UserPromptSubmit', null, { env, knob: '1' });

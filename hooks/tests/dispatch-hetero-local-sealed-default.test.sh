@@ -152,6 +152,18 @@ SELF_DIR="\$4"
 DISPATCH_ID="driver"
 HOME="\$base/home"
 export HOME
+# Hermetic toolchain lookup: an inherited CARGO_HOME/RUSTUP_HOME would make the
+# seal mount the host's real toolchain instead of the driver's fake HOME, and
+# the nocargo case would still see it. The seal falls back to \$HOME/.cargo and
+# \$HOME/.rustup, so clearing them pins both cases to the fixture dirs below.
+unset CARGO_HOME RUSTUP_HOME
+# Hermetic engine: the argv driver only stages a copy of `claude` (never runs
+# it), so a stub executable on PATH is enough and hosts without the real CLI
+# no longer fail every argv case with "claude binary not resolvable on PATH".
+mkdir -p "\$base/fakebin"
+printf '#!/bin/sh\nexit 0\n' > "\$base/fakebin/claude"
+chmod +x "\$base/fakebin/claude"
+export PATH="\$base/fakebin:\$PATH"
 # The fake Rust toolchain lives in the driver's own HOME: cargo {bin,registry,git}
 # plus a login file at the cargo root (credentials), rustup whole. nocargo drops it.
 if [ "\$mode" != nocargo ]; then

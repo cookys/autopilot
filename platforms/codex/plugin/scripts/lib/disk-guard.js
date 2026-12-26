@@ -432,7 +432,7 @@ function usableDir(p) {
 // a repo is skipped in every sandbox mode; dispatch-hetero.sh keeps its own bwrap backstop.
 function insideRepoTree(p) {
   let cur;
-  try { cur = path.resolve(p); } catch { return true; }
+  try { cur = fs.realpathSync(p); } catch { return true; }
   for (;;) {
     try { if (fs.existsSync(path.join(cur, '.git'))) return true; } catch { return true; }
     const up = path.dirname(cur);

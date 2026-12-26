@@ -435,6 +435,44 @@ test('fallback candidates inside a repository working tree are skipped in every 
   }
 });
 
+// A configured fallback root that is a symlink into a repository working tree is skipped too:
+// the check must resolve the link before walking up for .git.
+test('fallback: a configured root symlinked into a repo is skipped, next candidate used', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dg-fb-symlink-'));
+  const runs = path.join(home, 'runs');
+  const seam = path.join(home, 'statfs.json');
+  const cfg = path.join(home, 'config.json');
+  fs.mkdirSync(runs);
+  const targetRepo = path.join(home, 'target-repo');
+  git(['init', '-q', '-b', 'main', targetRepo]);
+  const inside = path.join(targetRepo, 'pool');
+  fs.mkdirSync(inside);
+  const link = path.join(home, 'link');
+  fs.symlinkSync(inside, link, 'dir');
+  const clean = path.join(home, 'clean');
+  fs.mkdirSync(clean);
+  fs.writeFileSync(cfg, JSON.stringify({ disk_guard: { fallback_roots: [link, clean] } }));
+  fs.writeFileSync(seam, JSON.stringify({
+    total_bytes: 400 * GIB,
+    free_bytes: Math.round(25.1 * GIB),
+    mounts: [
+      { root: link, total_bytes: 300 * GIB, free_bytes: 200 * GIB },
+      { root: clean, total_bytes: 300 * GIB, free_bytes: 200 * GIB },
+    ],
+  }));
+  try {
+    const r = spawnSync(process.execPath, [GUARD, 'check', '--path', home, '--estimated-bytes', '4300', '--fallback'], {
+      encoding: 'utf8', timeout: 25000,
+      env: { ...GUARD_ENV, HOME: home, AUTOPILOT_CONFIG_FILE: cfg, AUTOPILOT_DISPATCH_RUNS_DIR: runs, AUTOPILOT_DISK_GUARD_FAKE_STATFS: seam },
+    });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stderr, new RegExp(`fallback-root: ${clean.replace(/[^A-Za-z0-9/._-]/g, (c) => `\\${c}`)}`));
+    assert.doesNotMatch(r.stderr, new RegExp(`fallback-root: ${link.replace(/[^A-Za-z0-9/._-]/g, (c) => `\\${c}`)}$`, 'm'));
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
 // 3. The mount scan accepts local disk filesystems only; fake seam mounts carry an fstype too.
 test('the fallback mount scan accepts local disk filesystems only', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dg-localfs3-'));

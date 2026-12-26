@@ -37,9 +37,14 @@ fields only inside an override block: a declaration line of the shape
 `- reviewer_engine: value` and so on). The block replaces the roster's group as a whole.
 
 The groups are `reviewer`, `implementer`, `verification_author`, `qc_panel`, `consult`, `discuss`,
-`plan_reviewer`, `plan_deep_reviewer`. A repo file with seat fields outside an override block
-is refused by the resolver (exit 3). Non-seat knobs (`loop_max_rounds` and the like) are written
-in the repo file as before, or left out to follow this file.
+`plan_reviewer`, `plan_deep_reviewer`. A group that does not qualify — its seat fields sit outside an
+override block, its declaration is malformed or names no seat group, its date does not exist, its
+reason is empty, the group is declared twice, or the block is empty or missing a required field — is
+**ignored, not refused**: that whole group falls back to this roster and the resolver prints one
+`resolve-review-loop: ignored` line per group on stderr (field names only, never values, at most 8
+lines). A group is all-or-nothing; the effective config never half-mixes it with this roster. The
+resolver still exits 3 only when this roster or the repo file cannot be read. Non-seat knobs
+(`loop_max_rounds` and the like) are written in the repo file as before, or left out to follow this file.
 
 ### Roster changelog
 

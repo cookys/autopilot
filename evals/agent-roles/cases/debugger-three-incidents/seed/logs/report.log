@@ -1,0 +1,4 @@
+2026-12-22T08:00:00Z INFO  report run started
+2026-12-22T08:00:19Z WARN  upstream fetch slow 4820ms (retry 1)
+2026-12-22T08:00:20Z INFO  report rows=30 days=30
+2026-12-22T08:00:20Z INFO  report run finished

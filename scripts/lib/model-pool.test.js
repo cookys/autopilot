@@ -473,7 +473,12 @@ test('bad feed format warns once per process', () => {
 
 test('resolve-dispatch with the example feed still resolves reviewer and Claude planner', () => {
   const box = sandbox();
-  writeStub(box.bin, feedOkBody(exampleDoc()));
+  const doc = exampleDoc();
+  // Pin the reviewer start with the test's own fake roster row (neon) instead
+  // of relying on the shipped default; the example fixture predates it.
+  doc.role_pools.reviewer.cloud.unshift(
+    { runner: 'agy', model: 'gemini-4-neon-high', hint: 'default reviewer' });
+  writeStub(box.bin, feedOkBody(doc));
   const env = envFor(box, {
     AUTOPILOT_POOL_MECH_ROUTE: '0',
     AUTOPILOT_LOCAL_FIRST: '0',
@@ -482,7 +487,7 @@ test('resolve-dispatch with the example feed still resolves reviewer and Claude 
   const resolve = path.join(ROOT, 'scripts', 'resolve-dispatch.sh');
   const reviewer = spawnSync('bash', [resolve, '--role', 'reviewer'], { env, encoding: 'utf8', cwd: ROOT });
   assert.equal(reviewer.status, 0, reviewer.stderr);
-  assert.match(reviewer.stdout, /"model":"grok-4.7"/);
+  assert.match(reviewer.stdout, /"model":"gemini-4-neon-high"/);
   const planner = spawnSync('bash', [resolve, '--role', 'planner'], { env, encoding: 'utf8', cwd: ROOT });
   assert.equal(planner.status, 0, planner.stderr);
   assert.match(planner.stdout, /"model":"sonnet"/);
@@ -1349,4 +1354,78 @@ test('end-to-end: published trio drives resolve-dispatch --role trio and hetero-
     { seat: 'astra', runner: 'codex', model: 'gpt-6.3-astra', effort: 'medium' },
     { seat: 'neon', runner: 'agy', model: 'gemini-4-neon-high' },
   ]);
+});
+
+// ── roleAllows claude-alias matching (fleet 01MAHKD57QE2GQD5DT809D976X) ─────
+// A feed roster whose claude-native seats are published as family aliases only
+// (sonnet/opus/haiku — no full versioned id): consult for claude-<family>-<version>
+// rides the family's alias row when the runner is claude-native (or absent).
+const FAKE_POOL_DOC = {
+  schema: 'fleet.model-pool/1',
+  role_pools: {
+    foreman: {
+      cloud: [
+        { runner: 'grok', model: 'grok-4.7', hint: 'first rung' },
+        { runner: 'claude-native', model: 'sonnet', hint: 'claude foreman' },
+        { runner: 'claude-native', model: 'opus', hint: 'claude foreman' },
+        { runner: 'claude-native', model: 'haiku', hint: 'claude foreman' },
+      ],
+      local: [],
+    },
+  },
+};
+
+function consult(args, box) {
+  return spawnSync(process.execPath, [SHOW_JS, 'consult', ...args], { env: envFor(box), encoding: 'utf8' });
+}
+
+test('consult: a claude-native full versioned id rides the family alias row on a feed roster', () => {
+  const box = sandbox();
+  writeStub(box.bin, feedOkBody(FAKE_POOL_DOC));
+  assert.equal(consult(['--role', 'foreman', '--model', 'claude-sonnet-5-5', '--runner', 'claude-native'], box).status, 0);
+  assert.equal(consult(['--role', 'foreman', '--model', 'claude-opus-5-5'], box).status, 0, 'runner-less consult rides the alias too');
+  assert.equal(consult(['--role', 'foreman', '--model', 'sonnet', '--runner', 'claude-native'], box).status, 0, 'the alias itself stays allowed');
+  assert.equal(consult(['--role', 'foreman', '--model', 'claude-haiku-4-5'], box).status, 0, 'runner-less, version with two segments');
+});
+
+test('consult: other runners and unknown families get no alias widening', () => {
+  const box = sandbox();
+  writeStub(box.bin, feedOkBody(FAKE_POOL_DOC));
+  assert.equal(consult(['--role', 'foreman', '--model', 'claude-sonnet-5-5', '--runner', 'codex'], box).status, 1, 'a non-claude-native runner is not widened');
+  assert.equal(consult(['--role', 'foreman', '--model', 'claude-foo-1', '--runner', 'claude-native'], box).status, 1, 'an unknown family is not widened');
+  assert.equal(consult(['--role', 'foreman', '--model', 'claude-foo-1'], box).status, 1, 'an unknown family is not widened without a runner either');
+  assert.equal(consult(['--role', 'foreman', '--model', 'claude-sonnet-', '--runner', 'claude-native'], box).status, 1, 'an empty version is not an alias');
+});
+
+test('consult on a builtin roster passes everything (previous behaviour)', () => {
+  const box = sandbox();
+  writeStub(box.bin, 'echo courier-missing >&2; exit 1');
+  assert.equal(consult(['--role', 'foreman', '--model', 'claude-sonnet-5-5', '--runner', 'claude-native'], box).status, 0);
+  assert.equal(consult(['--role', 'foreman', '--model', 'totally-unlisted'], box).status, 0);
+});
+
+test('pool-rows lists the role pool in order (cloud then local), empty pool stays empty', () => {
+  const box = sandbox();
+  const doc = {
+    ...FAKE_POOL_DOC,
+    role_pools: {
+      ...FAKE_POOL_DOC.role_pools,
+      reviewer: {
+        cloud: [{ runner: 'grok', model: 'grok-4.7', hint: 'x' }],
+        local: [{ runner: 'cc-shim', model: 'glm-5.3-flash', hint: 'x' }],
+      },
+    },
+  };
+  writeStub(box.bin, feedOkBody(doc));
+  const r = spawnSync(process.execPath, [SHOW_JS, 'pool-rows', '--role', 'reviewer'], { env: envFor(box), encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(r.stdout.trim().split('\n'), [
+    'cloud\tgrok\tgrok-4.7',
+    'local\tcc-shim\tglm-5.3-flash',
+  ]);
+  const empty = spawnSync(process.execPath, [SHOW_JS, 'pool-rows', '--role', 'author'], { env: envFor(box), encoding: 'utf8' });
+  assert.equal(empty.status, 0);
+  assert.equal(empty.stdout.trim(), '');
+  const noRole = spawnSync(process.execPath, [SHOW_JS, 'pool-rows'], { env: envFor(box), encoding: 'utf8' });
+  assert.equal(noRole.status, 2);
 });

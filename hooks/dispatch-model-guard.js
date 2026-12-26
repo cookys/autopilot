@@ -14,11 +14,15 @@
  * model runs at worker level; local or non-Claude seats inherit their main model instead. `mode: ask`
  * opts back into the interactive dialog for guarded engines.
  * An opus/fable dispatch (any alias the cost-line normaliser recognises, see
- * isOpusFableModel) is allowed only when the brief's first 8 lines carry a non-empty
- * `Model-Reason: <why>` line; otherwise it is denied naming the line to add, and the
- * Model-Reason line also acknowledges the guarded-engine check (like `(intentional: …)` —
- * which alone no longer suffices for opus/fable). Every opus/fable dispatch that reaches
- * that gate appends one JSONL line {ts, session, lane, model, reason|null, allowed} to
+ * isOpusFableModel) is allowed on that model only when the brief's first 8 lines carry a
+ * non-empty `Model-Reason: <why>` line; when that is the only thing missing the dispatch
+ * is allowed with `model` rewritten to "sonnet" via hookSpecificOutput.updatedInput (every
+ * other tool_input field verbatim) plus one advisory line naming the original model. Any
+ * other pending deny reason still denies the whole dispatch; non-Claude chairs are never
+ * downgraded to sonnet, and mode: ask and mode: warn are unchanged. The Model-Reason line also
+ * acknowledges the guarded-engine check (like `(intentional: …)` — which alone no longer
+ * suffices for opus/fable). Every opus/fable dispatch that reaches that gate appends one
+ * JSONL line {ts, session, lane, model, reason|null, allowed[, downgraded]} to
  * ${AUTOPILOT_STATE_DIR:-$HOME/.local/state/autopilot}/brain-tier-dispatch.jsonl
  * (fail-open on write; read by scripts/brain-tier-report.js for the PM's daily report).
  * 操作員 2026-12-19 PM msg 01MA83P46J：sonnet 實作/工頭放行；fable/opus 照舊
@@ -783,6 +787,22 @@ function modelReasonFromBrief(prompt) {
   return null;
 }
 
+function briefEngineHeaderModel(prompt) {
+  for (const line of headLines(prompt, 8)) {
+    const m = /^Engine:[ \t]*(\S+)/.exec(line);
+    if (m) return m[1];
+  }
+  return '';
+}
+
+function missingReasonDowngradeLine(modelRaw, prompt) {
+  const engine = briefEngineHeaderModel(prompt);
+  const note = engine && isOpusFableModel(engine)
+    ? `（brief 內文 Engine: 標頭仍寫 ${engine}，內文不改）`
+    : '';
+  return `沒寫 Model-Reason，已改用 sonnet；真的需要 ${modelRaw} 就在前 8 行加 Model-Reason: <原因> 重派${note}`;
+}
+
 // Trio Claude-family seats are dispatched by the chair Agent tool. The `trio-seat:`
 // marker is caller-controlled, so it never substitutes for Model-Reason.
 function trioSeatFromBrief(prompt) {
@@ -813,9 +833,9 @@ function ambientLane() {
 
 // One JSONL line per opus/fable dispatch that reaches the Model-Reason gate. `allowed` is the
 // gate's decision: a warn-mode dispatch proceeds (true) in both outcomes; remind denies without
-// a reason (false); ask leaves it pending (false). Spend measurement, not a gate: any write
-// error fails open.
-function recordBrainTierDispatch(input, prompt, modelRaw, reason, allowed) {
+// a reason (false); ask leaves it pending (false); a sonnet downgrade records false plus
+// `downgraded: "sonnet"`. Spend measurement, not a gate: any write error fails open.
+function recordBrainTierDispatch(input, prompt, modelRaw, reason, allowed, downgraded = null) {
   try {
     const dir = process.env.AUTOPILOT_STATE_DIR
       || path.join(os.homedir(), '.local', 'state', 'autopilot');
@@ -828,6 +848,7 @@ function recordBrainTierDispatch(input, prompt, modelRaw, reason, allowed) {
       model: modelRaw,
       reason,
       allowed: !!allowed,
+      ...(downgraded ? { downgraded } : {}),
     };
     fs.appendFileSync(path.join(dir, 'brain-tier-dispatch.jsonl'), JSON.stringify(entry) + '\n');
   } catch {
@@ -1001,13 +1022,18 @@ try {
       ? `implementer 預設路線：sonnet 工頭＋${engine.model} 實作（要例外就加 Implementer-exception: <理由>）`
       : 'implementer 預設路線：池內沒有讀得到餘量的引擎，退回 sonnet 實作（fallback）');
   }
+  let downgradedInput = null;
   const exitAllow = () => {
     flushDenials();
-    recordAgentDispatchUsage(input, toolInput, typeof toolInput.prompt === 'string' ? toolInput.prompt : '', routed ? routed.model : modelRaw, routed && routed.route);
+    const updatedInput = routed
+      ? (downgradedInput ? { ...routed, model: 'sonnet' } : routed)
+      : downgradedInput;
+    const effectiveModel = downgradedInput ? 'sonnet' : (routed ? routed.model : modelRaw);
+    recordAgentDispatchUsage(input, toolInput, typeof toolInput.prompt === 'string' ? toolInput.prompt : '', effectiveModel, routed && routed.route);
     if (advisories.length > 0) {
       const msg = advisories.join('\n');
       process.stderr.write(msg + '\n');
-      process.stdout.write(`${JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', ...(routed ? { updatedInput: routed } : {}), additionalContext: msg } })}\n`);
+      process.stdout.write(`${JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', ...(updatedInput ? { updatedInput } : {}), additionalContext: msg } })}\n`);
     }
     process.exit(0);
   };
@@ -1120,6 +1146,17 @@ try {
     && /^Engine:/.test(firstLine)
     && (INTENTIONAL_RE.test(firstLine) || brainReason !== null);
 
+  // Missing Model-Reason only: downgrade to sonnet via updatedInput on the allow path — and
+  // only in a mode that blocks (remind, the default). Any other pending denial keeps the whole
+  // dispatch denied; mode: ask, mode: warn (remind-only: the original model proceeds) and
+  // non-Claude chairs keep their existing rule and are never rewritten to sonnet.
+  const downgraded = brainReason === null
+    && isOpusFableModel(modelRaw)
+    && config.mode !== 'ask'
+    && config.mode !== 'warn'
+    && chairIsClaude()
+    && denials.length === 0;
+
   if (isOpusFableModel(modelRaw)) {
     // The implementer route's rewrite applies only on the allow path (exitAllow); a deny or a
     // guarded warn/ask exit leaves the requested model.
@@ -1130,21 +1167,27 @@ try {
       promptRaw,
       brainDenied ? modelRaw : (runsRouted ? routed.model : modelRaw),
       brainReason,
-      brainDenied ? false : (brainReason !== null ? config.mode !== 'ask' : config.mode === 'warn'),
+      downgraded ? false : (brainDenied ? false : (brainReason !== null ? config.mode !== 'ask' : config.mode === 'warn')),
+      downgraded ? 'sonnet' : null,
     );
     if (brainReason === null) {
-      handleDeny(
-        `dispatch-model-guard: model '${modelRaw}' (opus/fable) requires its justification — add a non-empty `
-        + '"Model-Reason: <why>" line within the first 8 lines of the brief and re-dispatch'
-        + gateHint('在 brief 前 8 行補一行 "Model-Reason: <why>" 再重新派工', 'hooks/README.md'),
-        config.mode,
-      );
+      if (downgraded) {
+        downgradedInput = routed ? { ...routed, model: 'sonnet' } : { ...toolInput, model: 'sonnet' };
+        advisories.push(missingReasonDowngradeLine(modelRaw, promptRaw));
+      } else {
+        handleDeny(
+          `dispatch-model-guard: model '${modelRaw}' (opus/fable) requires its justification — add a non-empty `
+          + '"Model-Reason: <why>" line within the first 8 lines of the brief and re-dispatch'
+          + gateHint('在 brief 前 8 行補一行 "Model-Reason: <why>" 再重新派工', 'hooks/README.md'),
+          config.mode,
+        );
+      }
     }
   }
 
-  applyCpRoute(promptRaw, routed ? routed.model : modelRaw, advisories, config.mode);
+  applyCpRoute(promptRaw, downgraded ? 'sonnet' : (routed ? routed.model : modelRaw), advisories, config.mode);
 
-  if (hit) {
+  if (hit && !downgraded) {
     handleGuard(
       `dispatch-model-guard: model '${modelRaw}' is a guarded expensive engine`
       + gateHint('改派便宜引擎（scripts/resolve-dispatch.sh --role <role>），或保留此引擎並在 Engine: 行加 (intentional: <why>)', 'hooks/README.md'),

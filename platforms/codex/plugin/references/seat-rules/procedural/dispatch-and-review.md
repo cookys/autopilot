@@ -15,7 +15,7 @@ Cost: 最貴的模型，會燒光共用池；只做最難的判斷，讀檔、�
 Model-Reason: <why>
 ```
 
-- `Cost:` 與 `Model-Reason:` 僅在派 `opus` / `fable` 時必填；中價 `sonnet` 視需要提示機械讀檔可轉 `haiku`。
+- `Cost:` 與 `Model-Reason:` 是派 `opus` / `fable` 的標頭；沒寫 `Model-Reason:` 時 `dispatch-model-guard` 直接改用 `sonnet` 放行（寫了才照原模型），中價 `sonnet` 視需要提示機械讀檔可轉 `haiku`。
 - 禁止在 skill 內寫死派工模型／模式，一律以 `scripts/resolve-dispatch.sh` 解析角色對應設定。
 - 禁止於文件寫「手動檢查 TODO/FIXME」，一律呼叫 `scripts/completeness-scan.sh`；審查禁止語句檢查呼叫 `scripts/check-redispatch-prompt.sh`。
 

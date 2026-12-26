@@ -11,7 +11,7 @@ function tmp() { return fs.mkdtempSync(path.join(os.tmpdir(), 'when-test-')); }
 function run(args, opts = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [BIN, 'when', ...args], {
-      env: { ...process.env, AUTOPILOT_WHEN_POLL_MS: '50', AUTOPILOT_WHEN_KILL_GRACE_MS: '200', ...opts.env },
+      env: { ...process.env, AUTOPILOT_WHEN_POLL_MS: '50', ...opts.env },
       stdio: ['inherit', 'pipe', 'pipe'],
     });
     let out = '', err = '';
@@ -73,7 +73,7 @@ test('--max kills whole group, lock immediately reacquirable', async () => {
   const d = tmp(); const lock = path.join(d, 'l.lock'); const pidfile = path.join(d, 'pids');
   const script = path.join(d, 'parent.js');
   fs.writeFileSync(script, `const fs=require('fs');const {spawn}=require('child_process');const c=spawn('sleep',['30']);fs.writeFileSync(${JSON.stringify(pidfile)}, JSON.stringify([process.pid,c.pid]));setTimeout(()=>{},30000);`);
-  const r = await run(['--lock', lock, '--max', '1s', '--', 'node', script]);
+  const r = await run(['--lock', lock, '--max', '1s', '--grace', '1s', '--', 'node', script]);
   assert.equal(r.code, 124); assert.match(lastLine(r), /^when: timed-out after /);
   const [pp, cp] = JSON.parse(fs.readFileSync(pidfile, 'utf8'));
   assert.ok(!alive(pp), 'parent dead'); assert.ok(!alive(cp), 'child dead');
@@ -121,9 +121,107 @@ test('missing command (no --) is rc 2', async () => {
   const r = await run([]);
   assert.equal(r.code, 2);
 });
-test('--help fits in 24 lines', async () => {
+test('--help fits in 32 lines', async () => {
   const r = await run(['--help']);
   assert.equal(r.code, 0);
-  assert.ok(r.stderr.trim().split('\n').length <= 24, r.stderr);
+  assert.ok(r.stderr.trim().split('\n').length <= 32, r.stderr);
   assert.match(r.stderr, /heavy-run -m 8G -- <command>/);
+  assert.match(r.stderr, /--detach/); assert.match(r.stderr, /76/); assert.match(r.stderr, /124/);
+});
+async function waitFor(fn, ms = 10000) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) { if (fn()) return; await new Promise(r => setTimeout(r, 50)); }
+  throw new Error('waitFor timeout');
+}
+test('--until becomes true then runs', async () => {
+  const d = tmp(); const flag = path.join(d, 'flag'); const marker = path.join(d, 'ran');
+  setTimeout(() => fs.writeFileSync(flag, 'x'), 300);
+  const r = await run(['--until', `test -f ${flag}`, '--wait', '5s', '--', 'node', '-e', `require('fs').writeFileSync(${JSON.stringify(marker)},'x')`]);
+  assert.equal(r.code, 0); assert.ok(fs.existsSync(marker));
+});
+test('--until hanging check is killed at timeout, not stuck', async () => {
+  const d = tmp(); const marker = path.join(d, 'ran');
+  const t0 = Date.now();
+  const r = await run(['--until', 'sleep 30', '--wait', '1s', '--', 'node', '-e', `require('fs').writeFileSync(${JSON.stringify(marker)},'x')`], { env: { AUTOPILOT_WHEN_UNTIL_TIMEOUT_MS: '200' } });
+  assert.equal(r.code, 75); assert.ok(Date.now() - t0 < 5000); assert.ok(!fs.existsSync(marker));
+});
+test('--before already past: 75, command not run', async () => {
+  const d = tmp(); const marker = path.join(d, 'ran');
+  const past = new Date(Date.now() - 3600000).toISOString();
+  const r = await run(['--before', past, '--', 'node', '-e', `require('fs').writeFileSync(${JSON.stringify(marker)},'x')`]);
+  assert.equal(r.code, 75); assert.equal(lastLine(r), `when: not-started: past --before ${past}`); assert.ok(!fs.existsSync(marker));
+});
+test('--floor stops running command, 76, descendants dead', async () => {
+  const d = tmp(); const pidfile = path.join(d, 'pids');
+  const script = path.join(d, 's.js');
+  fs.writeFileSync(script, `const fs=require('fs');const {spawn}=require('child_process');const c=spawn('sleep',['30']);fs.writeFileSync(${JSON.stringify(pidfile)},JSON.stringify([process.pid,c.pid]));setTimeout(()=>{},30000);`);
+  const r = await run(['--floor', `${d}:999999999`, '--grace', '1s', '--', 'node', script]);
+  assert.equal(r.code, 76); assert.equal(lastLine(r), `when: stopped: ${d} below 999999999 GiB`);
+  const [pp, cp] = JSON.parse(fs.readFileSync(pidfile, 'utf8'));
+  assert.ok(!alive(pp)); assert.ok(!alive(cp));
+});
+test('--grace: TERM-cleanup file is removed on --max', async () => {
+  const d = tmp(); const cleaned = path.join(d, 'cleaned');
+  const script = path.join(d, 's.js');
+  fs.writeFileSync(script, `const fs=require('fs');fs.writeFileSync(${JSON.stringify(cleaned)},'x');process.on('SIGTERM',()=>{fs.unlinkSync(${JSON.stringify(cleaned)});process.exit(0);});setTimeout(()=>{},30000);`);
+  const r = await run(['--max', '1s', '--grace', '2s', '--', 'node', script]);
+  assert.equal(r.code, 124); assert.ok(!fs.existsSync(cleaned));
+});
+test('--grace: TERM-ignoring command is KILLed after grace', async () => {
+  const d = tmp(); const pidfile = path.join(d, 'pid');
+  const script = path.join(d, 's.js');
+  fs.writeFileSync(script, `require('fs').writeFileSync(${JSON.stringify(pidfile)},String(process.pid));process.on('SIGTERM',()=>{});setTimeout(()=>{},30000);`);
+  const t0 = Date.now();
+  const r = await run(['--max', '1s', '--grace', '1s', '--', 'node', script]);
+  assert.equal(r.code, 124); assert.ok(Date.now() - t0 >= 1900); assert.ok(!alive(Number(fs.readFileSync(pidfile, 'utf8'))));
+});
+test('--detach via setsid survives caller exit, writes result JSON', async () => {
+  const d = tmp(); const result = path.join(d, 'job.json'); const marker = path.join(d, 'ran');
+  const r = await run(['--detach', result, '--wait', '10s', '--', 'node', '-e', `setTimeout(()=>require('fs').writeFileSync(${JSON.stringify(marker)},'x'),500)`], { env: { AUTOPILOT_WHEN_DETACH_MODE: 'setsid' } });
+  assert.equal(r.code, 0); assert.match(r.stderr, /when: detached via setsid pid\/unit \d+ result /);
+  await waitFor(() => fs.existsSync(result));
+  const j = JSON.parse(fs.readFileSync(result, 'utf8'));
+  assert.equal(j.state, 'exit'); assert.equal(j.code, 0); assert.ok(j.started_at); assert.ok(j.ended_at); assert.ok(fs.existsSync(marker));
+  assert.ok(fs.existsSync(`${result}.log`));
+});
+test('--detach: command exit 75 has state exit', async () => {
+  const d = tmp(); const result = path.join(d, 'job.json');
+  const r = await run(['--detach', result, '--', 'node', '-e', 'process.exit(75)'], { env: { AUTOPILOT_WHEN_DETACH_MODE: 'setsid' } });
+  assert.equal(r.code, 0);
+  await waitFor(() => fs.existsSync(result));
+  const j = JSON.parse(fs.readFileSync(result, 'utf8'));
+  assert.equal(j.state, 'exit'); assert.equal(j.code, 75);
+});
+test('--detach: existing result file is rc 2, command not run', async () => {
+  const d = tmp(); const result = path.join(d, 'job.json'); const marker = path.join(d, 'ran');
+  fs.writeFileSync(result, 'keep');
+  const r = await run(['--detach', result, '--', 'node', '-e', `require('fs').writeFileSync(${JSON.stringify(marker)},'x')`], { env: { AUTOPILOT_WHEN_DETACH_MODE: 'setsid' } });
+  assert.equal(r.code, 2); assert.equal(fs.readFileSync(result, 'utf8'), 'keep'); assert.ok(!fs.existsSync(marker));
+});
+test('--result distinguishes command exit 75 from not-started', async () => {
+  const d = tmp(); const result = path.join(d, 'r.json');
+  const r = await run(['--result', result, '--', 'node', '-e', 'process.exit(75)']);
+  assert.equal(r.code, 75);
+  const j = JSON.parse(fs.readFileSync(result, 'utf8'));
+  assert.equal(j.state, 'exit'); assert.equal(j.code, 75);
+});
+test('post-lock recheck: --until gone after lock held, command not run, lock released', async () => {
+  const d = tmp(); const lock = path.join(d, 'l.lock'); const flag = path.join(d, 'flag'); const marker = path.join(d, 'ran');
+  fs.writeFileSync(flag, 'x');
+  const holder = spawn('flock', [lock, 'sh', '-c', `sleep 0.5; rm ${flag}; sleep 1`], { stdio: 'ignore' });
+  await new Promise(r => setTimeout(r, 200));
+  const r = await run(['--lock', lock, '--until', `test -f ${flag}`, '--wait', '5s', '--', 'node', '-e', `require('fs').writeFileSync(${JSON.stringify(marker)},'x')`]);
+  assert.equal(r.code, 75); assert.ok(!fs.existsSync(marker));
+  execFileSync('flock', ['-n', lock, 'true']);
+});
+test('docker run without --memory warns, with --memory does not', async () => {
+  const d = tmp(); const bindir = path.join(d, 'bin'); fs.mkdirSync(bindir);
+  fs.writeFileSync(path.join(bindir, 'docker'), '#!/bin/sh\nexit 0\n'); fs.chmodSync(path.join(bindir, 'docker'), 0o755);
+  const env = { PATH: `${bindir}:${process.env.PATH}` };
+  const no = await run(['--', 'docker', 'run', 'img'], { env });
+  assert.equal(no.code, 0); assert.match(no.stderr, /when: warning: container memory is not limited by heavy-run; add --memory/);
+  const yes = await run(['--', 'docker', 'run', '--memory', '1g', 'img'], { env });
+  assert.equal(yes.code, 0); assert.doesNotMatch(yes.stderr, /container memory is not limited/);
+  const heavy = await run(['--', 'heavy-run', '2G', '--', 'docker', 'run', 'img'], { env });
+  assert.match(heavy.stderr, /container memory is not limited/);
 });

@@ -2,17 +2,27 @@
 // autopilot when: run a command only once all conditions hold.
 const fs = require('node:fs');
 const os = require('node:os');
-const { spawn, execFileSync } = require('node:child_process');
+const { spawn, execFileSync, spawnSync } = require('node:child_process');
 
-const HELP = `Usage: autopilot when [--after <time>] [--disk <path>:<GiB>] [--mem-free <GiB>]
-                      [--lock <file>] [--wait <duration>] [--max <duration>] -- <command> [args...]
-  --after <time>     HH:MM (local; past times are already true) or ISO-8601 with timezone
-  --disk <path>:<GiB>  available space at <path> >= <GiB> (repeatable)
-  --mem-free <GiB>   MemAvailable >= <GiB>
-  --lock <file>      wait for exclusive flock on <file>; released when command ends
-  --wait <duration>  max wait (default 2h)
-  --max <duration>   max command runtime (default: no limit)
-Durations: 30s, 10m, 2h. Polls every 5s (AUTOPILOT_WHEN_POLL_MS).
+const HELP = `Usage: autopilot when [--after <time>] [--before <time>] [--disk <path>:<GiB>]
+                      [--mem-free <GiB>] [--until '<check>'] [--floor <path>:<GiB>]
+                      [--lock <file>] [--wait <duration>] [--max <duration>]
+                      [--grace <duration>] [--result <file>] [--detach <result-file>]
+                      -- <command> [args...]
+  --after <time>       HH:MM (local; past times are already true) or ISO-8601 with timezone
+  --before <time>      same format; if passed before starting, exit 75 without running
+  --disk <path>:<GiB>  available space at <path> >= <GiB> (repeatable, byte-exact)
+  --mem-free <GiB>     MemAvailable >= <GiB>
+  --until '<check>'    sh -c check exits 0 (repeatable; max 30s each, output discarded)
+  --floor <path>:<GiB> stop the running command with 76 if space falls below (repeatable)
+  --lock <file>        wait for exclusive flock on <file>; released when command ends
+  --wait <duration>    max wait (default 2h); --max <duration> max runtime (default: none)
+  --grace <duration>   SIGTERM to SIGKILL delay (default 10s)
+  --result <file>      atomically write result JSON (state, code, started_at, ended_at, reason)
+  --detach <file>      run detached (systemd-run --user, else setsid); result in <file>, log in <file>.log
+Exit codes: 75 not-started, 124 timed-out, 76 stopped by --floor, or the command's own code.
+Durations: 30s, 10m, 2h. Polls every 5s. Other env vars are not passed to a systemd --detach.
+Example: autopilot when --detach /tmp/job.json --wait 1h -- node job.js
 To limit a command's memory, write it as: heavy-run -m 8G -- <command>`;
 
 const SIG_NUM = {};
@@ -20,7 +30,10 @@ for (const [name, num] of Object.entries(os.constants.signals)) SIG_NUM[name] = 
 
 function err(msg) { process.stderr.write(`when: ${msg}\n`); }
 function fail2(msg) { err(msg); process.exit(2); }
-
+function envMs(name, fallback) {
+  const v = Number(process.env[name]);
+  return Number.isFinite(v) && v > 0 ? Math.floor(v) : fallback;
+}
 function parseDuration(v, name) {
   const m = /^([0-9]+)(s|m|h)$/.exec(v || '');
   if (!m) fail2(`invalid --${name} duration: ${v || ''} (expected e.g. 30s, 10m, 2h)`);
@@ -32,38 +45,45 @@ function parseGiB(v, name) {
   }
   return Number(v);
 }
-function parseAfter(v) {
+function parseTime(v, name) {
   const m = /^([01][0-9]|2[0-3]):([0-5][0-9])$/.exec(v);
   if (m) {
     const now = new Date();
     return new Date(now.getFullYear(), now.getMonth(), now.getDate(), Number(m[1]), Number(m[2])).getTime();
   }
   if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})$/.test(v)) {
-    fail2(`invalid --after time: ${v} (expected HH:MM or ISO-8601 with timezone)`);
+    fail2(`invalid --${name} time: ${v} (expected HH:MM or ISO-8601 with timezone)`);
   }
   const t = Date.parse(v);
-  if (!Number.isFinite(t)) fail2(`invalid --after time: ${v}`);
+  if (!Number.isFinite(t)) fail2(`invalid --${name} time: ${v}`);
   return t;
 }
-
+function parsePathGiB(v, name) {
+  const idx = v.lastIndexOf(':');
+  if (idx <= 0 || idx === v.length - 1) fail2(`invalid --${name} value: ${v} (expected <path>:<GiB>)`);
+  return { path: v.slice(0, idx), gib: parseGiB(v.slice(idx + 1), name) };
+}
 function parseArgs(argv) {
-  const opts = { disks: [], waitMs: 2 * 3600000, maxMs: null, afterMs: null, memGiB: null, lock: null };
+  const opts = { disks: [], floors: [], untils: [], waitMs: 2 * 3600000, maxMs: null, graceMs: 10000,
+    afterMs: null, beforeMs: null, beforeRaw: null, memGiB: null, lock: null, result: null, detach: null, detachChild: false };
   const take = (i, name) => { if (i + 1 >= argv.length) fail2(`--${name} requires a value`); return argv[i + 1]; };
   let i = 0;
   for (; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--') { i++; break; }
-    if (a === '--after') { opts.afterMs = parseAfter(take(i, 'after')); i++; }
-    else if (a === '--disk') {
-      const v = take(i, 'disk'); i++;
-      const idx = v.lastIndexOf(':');
-      if (idx <= 0 || idx === v.length - 1) fail2(`invalid --disk value: ${v} (expected <path>:<GiB>)`);
-      opts.disks.push({ path: v.slice(0, idx), gib: parseGiB(v.slice(idx + 1), 'disk') });
-    }
+    if (a === '--after') { opts.afterMs = parseTime(take(i, 'after'), 'after'); i++; }
+    else if (a === '--before') { opts.beforeRaw = take(i, 'before'); opts.beforeMs = parseTime(opts.beforeRaw, 'before'); i++; }
+    else if (a === '--disk') { opts.disks.push(parsePathGiB(take(i, 'disk'), 'disk')); i++; }
+    else if (a === '--floor') { opts.floors.push(parsePathGiB(take(i, 'floor'), 'floor')); i++; }
     else if (a === '--mem-free') { opts.memGiB = parseGiB(take(i, 'mem-free'), 'mem-free'); i++; }
+    else if (a === '--until') { opts.untils.push(take(i, 'until')); i++; }
     else if (a === '--lock') { opts.lock = take(i, 'lock'); i++; }
     else if (a === '--wait') { opts.waitMs = parseDuration(take(i, 'wait'), 'wait'); i++; }
     else if (a === '--max') { opts.maxMs = parseDuration(take(i, 'max'), 'max'); i++; }
+    else if (a === '--grace') { opts.graceMs = parseDuration(take(i, 'grace'), 'grace'); i++; }
+    else if (a === '--result') { opts.result = take(i, 'result'); i++; }
+    else if (a === '--detach') { opts.detach = take(i, 'detach'); i++; }
+    else if (a === '--detach-child') { opts.detachChild = true; }
     else fail2(`unknown option: ${a}`);
   }
   if (i >= argv.length || argv.length - i === 0) fail2('missing -- <command>');
@@ -71,32 +91,46 @@ function parseArgs(argv) {
   return opts;
 }
 
-function envMs(name, fallback) {
-  const v = Number(process.env[name]);
-  return Number.isFinite(v) && v > 0 ? Math.floor(v) : fallback;
+function untilOk(cmd) {
+  return new Promise((resolve) => {
+    let done = false;
+    const child = spawn('sh', ['-c', cmd], { detached: true, stdio: 'ignore' });
+    const settle = (v) => { if (!done) { done = true; clearTimeout(timer); resolve(v); } };
+    const timer = setTimeout(() => { settle(false); killGroup(child.pid, 'SIGKILL'); }, envMs('AUTOPILOT_WHEN_UNTIL_TIMEOUT_MS', 30000));
+    child.on('error', () => settle(false));
+    child.on('close', (code) => settle(code === 0));
+  });
 }
-// Returns pending [{kind, detail}] or null when all conditions hold. Throws {fatal} for unreadable inputs.
-function checkConditions(opts) {
+// Async: returns pending [{kind, detail}] or null when all conditions hold. Throws {fatal} for unreadable inputs.
+async function checkConditions(opts) {
   const now = Date.now();
   const pending = [];
   if (opts.afterMs !== null && now < opts.afterMs) {
     pending.push({ kind: 'after', detail: `after not reached (need ${new Date(opts.afterMs).toISOString()}, now ${new Date(now).toISOString()})` });
   }
+  if (opts.beforeMs !== null && now >= opts.beforeMs) {
+    pending.push({ kind: 'before', detail: `past --before ${opts.beforeRaw}` });
+  }
   for (const d of opts.disks) {
     let st;
-    try { st = fs.statfsSync(d.path); }
-    catch (e) { throw { fatal: `cannot statfs ${d.path}: ${e.code || e.message}` }; }
-    const avail = (st.bavail * st.bsize) / 1024 ** 3;
-    if (avail < d.gib) pending.push({ kind: `disk:${d.path}`, detail: `disk ${d.path} available ${avail.toFixed(2)}GiB < ${d.gib}GiB` });
+    try { st = fs.statfsSync(d.path); } catch (e) { throw { fatal: `cannot statfs ${d.path}: ${e.code || e.message}` }; }
+    const availBytes = st.bavail * st.bsize;
+    if (availBytes < d.gib * 1024 ** 3) {
+      pending.push({ kind: `disk:${d.path}`, detail: `disk ${d.path} available ${(availBytes / 1024 ** 3).toFixed(2)}GiB < ${d.gib}GiB` });
+    }
   }
   if (opts.memGiB !== null) {
     let text;
-    try { text = fs.readFileSync('/proc/meminfo', 'utf8'); }
-    catch (e) { throw { fatal: `cannot read /proc/meminfo: ${e.code || e.message}` }; }
+    try { text = fs.readFileSync('/proc/meminfo', 'utf8'); } catch (e) { throw { fatal: `cannot read /proc/meminfo: ${e.code || e.message}` }; }
     const m = /^MemAvailable:\s+(\d+)\s*kB/m.exec(text);
     if (!m) throw { fatal: 'MemAvailable not found in /proc/meminfo' };
-    const avail = Number(m[1]) / 1024 / 1024;
-    if (avail < opts.memGiB) pending.push({ kind: 'mem', detail: `mem-free available ${avail.toFixed(2)}GiB < ${opts.memGiB}GiB` });
+    const availBytes = Number(m[1]) * 1024;
+    if (availBytes < opts.memGiB * 1024 ** 3) {
+      pending.push({ kind: 'mem', detail: `mem-free available ${(availBytes / 1024 ** 3).toFixed(2)}GiB < ${opts.memGiB}GiB` });
+    }
+  }
+  for (const cmd of opts.untils) {
+    if (!(await untilOk(cmd))) pending.push({ kind: 'until', detail: `until check not satisfied: ${cmd}` });
   }
   return pending.length ? pending : null;
 }
@@ -105,53 +139,197 @@ function hasFlock() {
   catch { return false; }
 }
 function killGroup(pid, sig) {
+  if (!pid) return;
   try { process.kill(-pid, sig); } catch { try { process.kill(pid, sig); } catch {} }
 }
+function effectiveCommand(command) {
+  if (command[0] === 'heavy-run') {
+    const idx = command.indexOf('--');
+    if (idx >= 0) return command.slice(idx + 1);
+  }
+  return command;
+}
+function warnDocker(opts) {
+  const c = effectiveCommand(opts.command);
+  if ((c[0] === 'docker' || c[0] === 'podman') && c[1] === 'run'
+    && !c.slice(2).some(a => a === '-m' || a === '--memory' || a.startsWith('--memory='))) {
+    err('warning: container memory is not limited by heavy-run; add --memory');
+  }
+}
+function floorBelow(f) {
+  let st;
+  try { st = fs.statfsSync(f.path); } catch { return true; }
+  return st.bavail * st.bsize < f.gib * 1024 ** 3;
+}
 
-// Resolves to an exit code, or 'lock-busy' when flock -n refused (no started marker seen).
+// Returns {code, state, reason, startedAt} or {code:'lock-busy'|'recheck'} or {fatal}.
 function runCommand(opts) {
   return new Promise((resolve) => {
     const useLock = Boolean(opts.lock);
     const child = useLock
       ? spawn('flock', ['-n', '-o', '-E', '75', opts.lock, 'sh', '-c',
-          'printf r >&3; exec 3>&-; exec "$@"', 'sh', ...opts.command],
-          { detached: true, stdio: ['inherit', 'inherit', 'inherit', 'pipe'] })
+          'printf r >&3; exec 3>&-; IFS= read -r ans <&4; if [ "$ans" = g ]; then exec "$@"; else exit 75; fi',
+          'sh', ...opts.command],
+          { detached: true, stdio: ['inherit', 'inherit', 'inherit', 'pipe', 'pipe'] })
       : spawn(opts.command[0], opts.command.slice(1), { detached: true, stdio: 'inherit' });
     const startTime = Date.now();
-    let started = false, timedOut = false, maxTimer = null, graceTimer = null;
-    const onSignal = (sig) => killGroup(child.pid, sig);
+    let started = false, startedAt = null, timedOut = false, stoppedFloor = null, killedSig = null, recheckFailed = false;
+    let maxTimer = null, graceTimer = null, floorTimer = null;
+    const armGrace = () => { if (!graceTimer) graceTimer = setTimeout(() => killGroup(child.pid, 'SIGKILL'), opts.graceMs); };
+    const onSignal = (sig) => { killedSig = sig; killGroup(child.pid, sig); armGrace(); };
     const handlers = { SIGINT: () => onSignal('SIGINT'), SIGTERM: () => onSignal('SIGTERM'), SIGHUP: () => onSignal('SIGHUP') };
     for (const s of Object.keys(handlers)) process.once(s, handlers[s]);
-    const finish = (code) => {
+    const finish = (res) => {
       if (maxTimer) clearTimeout(maxTimer);
       if (graceTimer) clearTimeout(graceTimer);
+      if (floorTimer) clearInterval(floorTimer);
       for (const s of Object.keys(handlers)) process.removeListener(s, handlers[s]);
-      resolve(code);
+      resolve(res);
     };
     const markStarted = () => {
       if (started) return;
-      started = true;
-      err(`started ${new Date().toISOString()} after ${Math.round((Date.now() - startTime) / 1000)}s pid ${child.pid}`);
-      if (opts.maxMs !== null) {
-        maxTimer = setTimeout(() => {
-          timedOut = true; killGroup(child.pid, 'SIGTERM');
-          graceTimer = setTimeout(() => killGroup(child.pid, 'SIGKILL'), envMs('AUTOPILOT_WHEN_KILL_GRACE_MS', 10000));
-        }, opts.maxMs);
-      }
+      started = true; startedAt = Date.now();
+      warnDocker(opts);
+      err(`started ${new Date(startedAt).toISOString()} after ${Math.round((startedAt - startTime) / 1000)}s pid ${child.pid}`);
+      if (opts.maxMs !== null) maxTimer = setTimeout(() => {
+        timedOut = true; killGroup(child.pid, 'SIGTERM'); armGrace();
+      }, opts.maxMs);
+      if (opts.floors.length) floorTimer = setInterval(() => {
+        for (const f of opts.floors) {
+          if (floorBelow(f)) {
+            stoppedFloor = f;
+            if (floorTimer) { clearInterval(floorTimer); floorTimer = null; }
+            killGroup(child.pid, 'SIGTERM'); armGrace();
+            return;
+          }
+        }
+      }, Math.min(Math.max(20, envMs('AUTOPILOT_WHEN_POLL_MS', 5000)), 250));
     };
-    if (useLock && child.stdio && child.stdio[3]) child.stdio[3].once('data', markStarted);
-    else markStarted();
+    if (useLock && child.stdio && child.stdio[3]) {
+      child.stdio[3].once('data', async () => {
+        let pending = null;
+        try { pending = await checkConditions(opts); }
+        catch (e) { if (e && e.fatal) { try { child.stdio[4].write('x\n'); } catch {} recheckFailed = true; finish({ fatal: e.fatal }); return; } throw e; }
+        if (pending) {
+          recheckFailed = true;
+          try { child.stdio[4].write('x\n'); } catch {}
+        } else {
+          try { child.stdio[4].write('g\n'); } catch {}
+          markStarted();
+        }
+      });
+    } else markStarted();
     child.on('error', (e) => {
-      if (useLock && !started) { finish('lock-busy'); return; }
-      err('exit 127'); finish(127);
+      if (useLock && !started) { finish({ code: 'lock-busy' }); return; }
+      err('exit 127'); finish({ code: 127, state: 'exit', reason: `spawn failed: ${e.message}`, startedAt });
     });
     child.on('close', (code, signal) => {
-      if (useLock && !started) { finish('lock-busy'); return; }
-      if (timedOut) { err(`timed-out after ${Math.round((Date.now() - startTime) / 1000)}s`); finish(124); return; }
-      if (signal) { err(`killed by ${signal}`); finish(128 + (SIG_NUM[signal] || 0)); return; }
-      err(`exit ${code}`); finish(code ?? 1);
+      if (recheckFailed) { finish({ code: 'recheck' }); return; }
+      if (useLock && !started) { finish({ code: 'lock-busy' }); return; }
+      if (timedOut) { err(`timed-out after ${Math.round((Date.now() - startTime) / 1000)}s`); finish({ code: 124, state: 'timed-out', reason: `--max ${opts.maxMs}ms exceeded`, startedAt }); return; }
+      if (stoppedFloor) {
+        err(`stopped: ${stoppedFloor.path} below ${stoppedFloor.gib} GiB`);
+        finish({ code: 76, state: 'stopped', reason: `${stoppedFloor.path} below ${stoppedFloor.gib} GiB`, startedAt }); return;
+      }
+      if (signal || killedSig) {
+        const sig = signal || killedSig;
+        err(`killed by ${sig}`); finish({ code: 128 + (SIG_NUM[sig] || 0), state: 'killed', reason: `killed by ${sig}`, startedAt }); return;
+      }
+      err(`exit ${code}`); finish({ code: code ?? 1, state: 'exit', reason: null, startedAt });
     });
   });
+}
+function writeResult(opts, res) {
+  if (!opts.result) return;
+  const data = {
+    state: res.state, code: res.code,
+    started_at: res.startedAt ? new Date(res.startedAt).toISOString() : null,
+    ended_at: new Date().toISOString(), reason: res.reason ?? null,
+  };
+  const tmp = `${opts.result}.tmp-${process.pid}`;
+  fs.writeFileSync(tmp, JSON.stringify(data) + '\n');
+  fs.renameSync(tmp, opts.result);
+}
+function childArgsForDetach(argv, opts) {
+  const out = [];
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === '--detach') { i++; continue; }
+    out.push(argv[i]);
+  }
+  out.push('--detach-child', '--result', opts.detach);
+  const sep = out.indexOf('--');
+  if (sep >= 0) { const flags = out.splice(-3); out.splice(sep, 0, ...flags); }
+  return out;
+}
+function spawnDetach(argv, opts) {
+  const log = `${opts.detach}.log`;
+  const childArgs = childArgsForDetach(argv, opts);
+  const mode = process.env.AUTOPILOT_WHEN_DETACH_MODE || 'auto';
+  if (mode !== 'setsid') {
+    const unit = `autopilot-when-${process.pid}-${Date.now()}`;
+    const envArgs = [];
+    for (const k of ['PATH', 'HOME', 'LANG', 'TMPDIR']) if (process.env[k]) envArgs.push(`--setenv=${k}=${process.env[k]}`);
+    try { fs.writeFileSync(log, '', { flag: 'a' }); } catch {}
+    const r = spawnSync('systemd-run', ['--user', `--unit=${unit}`, '--collect',
+      `--working-directory=${process.cwd()}`, `--property=StandardOutput=append:${log}`,
+      `--property=StandardError=append:${log}`, ...envArgs, '--', process.execPath, __filename, ...childArgs],
+      { encoding: 'utf8', timeout: 10000 });
+    if (r.status === 0) { err(`detached via systemd pid/unit ${unit} result ${opts.detach}`); return; }
+    if (mode === 'systemd') fail2(`systemd-run --user failed: ${(r.stderr || r.error?.message || '').trim()}`);
+  }
+  const fd = fs.openSync(log, 'a');
+  const child = spawn('setsid', [process.execPath, __filename, ...childArgs],
+    { detached: true, stdio: ['ignore', fd, fd], env: process.env });
+  fs.closeSync(fd);
+  child.unref();
+  err(`detached via setsid pid/unit ${child.pid} result ${opts.detach}`);
+}
+async function runWhen(opts) {
+  const start = Date.now();
+  const deadline = start + opts.waitMs;
+  let lastKey = null, interrupted = null;
+  const onWait = (sig) => { interrupted = sig; };
+  const waitHandlers = { SIGINT: () => onWait('SIGINT'), SIGTERM: () => onWait('SIGTERM'), SIGHUP: () => onWait('SIGHUP') };
+  for (const s of Object.keys(waitHandlers)) process.once(s, waitHandlers[s]);
+  const cleanup = () => { for (const s of Object.keys(waitHandlers)) process.removeListener(s, waitHandlers[s]); };
+  const printWaiting = (pending) => {
+    const key = pending.map(p => p.kind).sort().join(',');
+    if (key !== lastKey) { err(`waiting: ${pending.map(p => p.detail).join('; ')}`); lastKey = key; }
+  };
+  const sleep = async () => new Promise(r => setTimeout(r, Math.min(envMs('AUTOPILOT_WHEN_POLL_MS', 5000), Math.max(0, deadline - Date.now()))));
+  while (true) {
+    if (interrupted) {
+      err(`not-started: interrupted by ${interrupted}`);
+      return { code: 128 + (SIG_NUM[interrupted] || 0), state: 'not-started', reason: `interrupted by ${interrupted}`, startedAt: null };
+    }
+    let pending;
+    try { pending = await checkConditions(opts); }
+    catch (e) { if (e && e.fatal) fail2(e.fatal); throw e; }
+    if (pending && pending.some(p => p.kind === 'before')) {
+      err(`not-started: past --before ${opts.beforeRaw}`);
+      return { code: 75, state: 'not-started', reason: `past --before ${opts.beforeRaw}`, startedAt: null };
+    }
+    if (pending) printWaiting(pending);
+    if (!pending) {
+      const res = await runCommand(opts);
+      if (res.fatal) fail2(res.fatal);
+      if (res.code === 'lock-busy' || res.code === 'recheck') {
+        printWaiting([{ kind: 'lock', detail: `lock ${opts.lock} held by another process` }]);
+        if (Date.now() >= deadline) {
+          err(`not-started: lock ${opts.lock} still held after ${Math.round(opts.waitMs / 1000)}s`);
+          return { code: 75, state: 'not-started', reason: `lock ${opts.lock} still held`, startedAt: null };
+        }
+        await sleep(); continue;
+      }
+      cleanup();
+      return res;
+    }
+    if (Date.now() >= deadline) {
+      err(`not-started: conditions not met after ${Math.round(opts.waitMs / 1000)}s`);
+      return { code: 75, state: 'not-started', reason: 'conditions not met', startedAt: null };
+    }
+    await sleep();
+  }
 }
 
 async function main(argv) {
@@ -159,41 +337,13 @@ async function main(argv) {
   const head = sep === -1 ? argv : argv.slice(0, sep);
   if (head.includes('--help') || head.includes('-h')) { process.stderr.write(HELP + '\n'); process.exit(0); }
   const opts = parseArgs(argv);
+  if (opts.detach && opts.result) fail2('--detach and --result are mutually exclusive');
+  if (opts.detach && fs.existsSync(opts.detach)) fail2(`result file already exists: ${opts.detach}`);
   if (opts.lock && !hasFlock()) fail2('flock not found (required by --lock)');
-  const start = Date.now();
-  const deadline = start + opts.waitMs;
-  let lastKey = null, interrupted = null;
-  const onWait = (sig) => { interrupted = sig; };
-  const waitHandlers = { SIGINT: () => onWait('SIGINT'), SIGTERM: () => onWait('SIGTERM'), SIGHUP: () => onWait('SIGHUP') };
-  for (const s of Object.keys(waitHandlers)) process.once(s, waitHandlers[s]);
-  const printWaiting = (pending) => {
-    const key = pending.map(p => p.kind).sort().join(',');
-    if (key !== lastKey) { err(`waiting: ${pending.map(p => p.detail).join('; ')}`); lastKey = key; }
-  };
-  while (true) {
-    if (interrupted) { err(`not-started: interrupted by ${interrupted}`); process.exit(128 + (SIG_NUM[interrupted] || 0)); }
-    let pending;
-    try { pending = checkConditions(opts); }
-    catch (e) { if (e && e.fatal) fail2(e.fatal); throw e; }
-    if (pending) printWaiting(pending);
-    if (!pending) {
-      if (opts.lock) {
-        const code = await runCommand(opts);
-        if (code === 'lock-busy') {
-          printWaiting([{ kind: 'lock', detail: `lock ${opts.lock} held by another process` }]);
-          if (Date.now() >= deadline) { err(`not-started: lock ${opts.lock} still held after ${Math.round(opts.waitMs / 1000)}s`); process.exit(75); }
-          await new Promise(r => setTimeout(r, Math.min(envMs('AUTOPILOT_WHEN_POLL_MS', 5000), Math.max(0, deadline - Date.now()))));
-          continue;
-        }
-        for (const s of Object.keys(waitHandlers)) process.removeListener(s, waitHandlers[s]);
-        process.exit(code);
-      }
-      for (const s of Object.keys(waitHandlers)) process.removeListener(s, waitHandlers[s]);
-      process.exit(await runCommand(opts));
-    }
-    if (Date.now() >= deadline) { err(`not-started: conditions not met after ${Math.round(opts.waitMs / 1000)}s`); process.exit(75); }
-    await new Promise(r => setTimeout(r, Math.min(envMs('AUTOPILOT_WHEN_POLL_MS', 5000), Math.max(0, deadline - Date.now()))));
-  }
+  if (opts.detach) { spawnDetach(argv, opts); process.exit(0); }
+  const res = await runWhen(opts);
+  try { writeResult(opts, res); } catch (e) { fail2(`cannot write result file: ${e.message}`); }
+  process.exit(res.code);
 }
 
 if (require.main === module) main(process.argv.slice(2));

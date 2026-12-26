@@ -9924,6 +9924,12 @@ _fb_eval_candidate() { # $1 runner, $2 model, $3 row effort, $4 row endpoint
 local_busy_fallback() { # $1 slot reason, $2 slot detail (every candidate's failure)
   [ -z "${PACE_ROLE:-}" ] || return 1
   case "${1:-}" in no_free_slot|draining) ;; *) return 1 ;; esac
+  if [ -n "${AUTOPILOT_LOCAL_MODEL_ALLOW:-}" ]; then
+    # Allowlist mode: only allowlisted local models may run; never fall to cloud/other engines.
+    printf 'engine_unavailable: local/%s reason %s\n' "${MODEL:-}" "${1:-no_free_slot}" >&2
+    printf 'local-busy-fallback: no allowlisted local engine available; refusing cloud fallback\n' >&2
+    exit 1
+  fi
   local _reason="$1" _detail="${2:-}"
   local _fb_cands="" _fb_skipped=() _fb_sel_runner="" _fb_sel_model="" _fb_sel_effort="" _fb_sel_endpoint="" _fb_sel_row_effort="" _fb_selected=0
   local _fb_first_runner="" _fb_first_model=""
@@ -10025,6 +10031,10 @@ _fbnext_pick_candidate() { # $1 = tried rungs (space-separated runner/model); pr
   while IFS=$'\x1f' read -r _pr _pm _pe _pep; do
     [ -n "$_pr" ] || continue
     case " $_tried " in *" $_pr/$_pm "*) continue ;; esac
+    if [ -n "${AUTOPILOT_LOCAL_MODEL_ALLOW:-}" ] && ! printf '%s' ",${AUTOPILOT_LOCAL_MODEL_ALLOW}," | grep -qi ",${_pm},"; then
+      _fbn_skips="${_fbn_skips:+$_fbn_skips, }$_pr/$_pm=not_in_allowlist"
+      continue
+    fi
     _fb_eval_candidate "$_pr" "$_pm" "$_pe" "$_pep"
     if [ -n "$_fb_skip" ]; then
       _fbn_skips="${_fbn_skips:+$_fbn_skips, }$_pr/$_pm=$_fb_skip"
@@ -18246,6 +18256,7 @@ worker_env_build() {
     # runs inside tmux, so a stray entry is dropped here too.
     case "$_var" in TMUX|TMUX_PANE|TMUX_TMPDIR) continue ;; esac
     case "$_var" in FLEET_TMUX|FLEET_TMUX_TMPDIR|FLEET_TMUX_SANDBOX) continue ;; esac
+    case "$_var" in AUTOPILOT_LOCAL_MODEL_ALLOW) continue ;; esac
     _val="${!_var-}"
     if [ -n "$_val" ]; then
       WORKER_ENV_ARGS+=("${_var}=${_val}")

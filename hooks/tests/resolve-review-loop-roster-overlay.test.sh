@@ -328,10 +328,46 @@ cat > "$GLM_OVR" <<'EOF'
 - reviewer_runner: cc-shim
 - reviewer_effort: high
 - reviewer_endpoint: glm
+- reviewer_fallback_preference: gemini-helium-high, grok-4.7, GLM-5.3
 EOF
 GLM_JSON="$(REVIEW_LOOP_CONFIG_OVERRIDE="$GLM_OVR" bash "$SCRIPT" 2>"$TEST_TMP/cn-glm-override.err")"; rc=$?
 assert_eq "0" "$rc" "GLM override plus deny resolves"
 assert_eq "gemini-helium-high" "$(printf '%s' "$GLM_JSON" | jget reviewer_engine)" "deny wins over a project GLM override"
 assert_contains "$(cat "$TEST_TMP/cn-glm-override.err")" "resolve-review-loop: cn_models=deny replaced reviewer: GLM-5.3 -> gemini-helium-high" "deny logs the override being replaced"
+
+# cn_models is exact-case: only `allow` allows. `Allow` and an empty value are deny,
+# with one stderr reason, and the effective config spells `- cn_models: deny`.
+for _case in Allow empty; do
+  if [[ "$_case" == "Allow" ]]; then printf -- '- cn_models: Allow\n' > "$TEST_TMP/cn-$_case.md"; else printf -- '- cn_models:\n' > "$TEST_TMP/cn-$_case.md"; fi
+  CN_CASE_JSON="$(REVIEW_LOOP_CONFIG_OVERRIDE="$TEST_TMP/cn-$_case.md" bash "$SCRIPT" 2>"$TEST_TMP/cn-$_case.err")"; rc=$?
+  assert_eq "0" "$rc" "cn_models: $_case resolves as deny"
+  assert_eq "deny" "$(printf '%s' "$CN_CASE_JSON" | jget cn_models)" "cn_models: $_case reads as deny"
+  assert_eq "gemini-helium-high" "$(printf '%s' "$CN_CASE_JSON" | jget reviewer_engine)" "cn_models: $_case reviewer is not a Chinese model"
+  assert_contains "$(cat "$TEST_TMP/cn-$_case.err")" "cn_models" "cn_models: $_case prints a stderr reason"
+  node "$REPO_ROOT/scripts/lib/roster-overlay.js" --template "$TEMPLATE" --repo "$TEST_TMP/cn-$_case.md" --out "$TEST_TMP/cn-$_case.eff" >/dev/null 2>&1
+  assert_contains "$(grep '^- cn_models:' "$TEST_TMP/cn-$_case.eff")" "- cn_models: deny" "cn_models: $_case effective config spells deny"
+done
+CN_CAP_FIELD="$(REVIEW_LOOP_CONFIG_OVERRIDE="$TEST_TMP/cn-Allow.md" bash "$SCRIPT" --field cn_models 2>/dev/null)"; rc=$?
+assert_eq "0" "$rc" "--field cn_models resolves for cn_models: Allow"
+assert_eq "deny" "$CN_CAP_FIELD" "--field cn_models prints deny for cn_models: Allow"
+
+# No usable replacement: a preference naming only a Chinese model leaves the seat empty
+# (`-> none`), instead of scanning the whole routing table for some other engine.
+NOREPL="$TEST_TMP/cn-only-glm.md"
+cat > "$NOREPL" <<'EOF'
+- cn_models: deny
+- override: reviewer | until 2099-01-01 | only GLM preferred
+- reviewer_engine: GLM-5.3
+- reviewer_runner: cc-shim
+- reviewer_effort: high
+- reviewer_endpoint: glm
+- reviewer_fallback_preference: GLM-5.3
+EOF
+node "$REPO_ROOT/scripts/lib/roster-overlay.js" --template "$TEMPLATE" --repo "$NOREPL" --out "$TEST_TMP/cn-only-glm.eff" >"$TEST_TMP/cn-only-glm.out" 2>"$TEST_TMP/cn-only-glm.err"; rc=$?
+assert_eq "0" "$rc" "cn_models: deny with only a Chinese fallback resolves"
+assert_contains "$(cat "$TEST_TMP/cn-only-glm.err")" "replaced reviewer: GLM-5.3 -> none" "no usable replacement leaves the reviewer seat empty"
+assert_contains "$(grep '^- reviewer_engine:' "$TEST_TMP/cn-only-glm.eff")" "- reviewer_engine:" "the reviewer seat is empty in the effective config"
+assert_not_contains "$(grep '^- reviewer_engine:' "$TEST_TMP/cn-only-glm.eff")" "gemini-helium-high" "no whole-table fallback fills the seat"
+assert_contains "$(grep '^- cn_models:' "$TEST_TMP/cn-only-glm.eff")" "- cn_models: deny" "effective config spells cn_models: deny"
 
 finalize_test

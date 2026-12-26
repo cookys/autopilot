@@ -13,7 +13,8 @@
 // A group that does not qualify is IGNORED, never fatal (PM ruling): the whole group falls back to
 // the roster and one stderr line names the file, the field names and the fix. No half group is ever
 // mixed. Qualifying means: exactly one well-formed declaration (a group declared twice voids both),
-// and either no fields at all or the group's whole required field set. At most 8 such lines per run.
+// and a non-empty block carrying the group's whole required field set. Unqualified fields are
+// ignored with a reason line, and the rest of the file still applies. At most 8 such lines per run.
 //
 // stdout: [{"group","until","reason","expired"}] (only the overrides that were actually applied; expired = until is
 // before today's UTC date, a warning on stderr, never a refusal). Exit 0 ok, 3 only when the roster template or the
@@ -131,13 +132,14 @@ function applyCnDeny(outText, cnEntry, notes) {
   const byKey = new Map();
   for (const e of entries) if (!byKey.has(e.key)) byKey.set(e.key, e);
   const setVal = (key, val) => { if (byKey.has(key)) byKey.get(key).value = val; };
+  // The effective config must spell the decision the shell reads back: normalize (or add) the key.
+  if (byKey.has('cn_models')) setVal('cn_models', 'deny'); else entries.push({ key: 'cn_models', value: 'deny' });
   const getVal = (key) => (byKey.has(key) ? byKey.get(key).value : '');
   const log = (what, oldV, newV) => notes.push(`resolve-review-loop: cn_models=deny replaced ${what}: ${oldV} -> ${newV || 'none'}`);
   const byModel = fallbackByModel();
   const pref = splitList(getVal('reviewer_fallback_preference'));
   const pickReplacement = () => {
     for (const cand of pref) if (!isCnEngine(cand) && byModel.has(cand.toLowerCase())) return byModel.get(cand.toLowerCase());
-    for (const [key, v] of byModel) if (!isCnEngine(key)) return v;
     return null;
   };
   let reviewerReplacedTo = '';
@@ -277,9 +279,8 @@ function overlay(templateText, repoText, repoPath) {
   const cnNotes = [];
   const cnEntry = repo.entries.find((e) => e.key === 'cn_models') || tpl.entries.find((e) => e.key === 'cn_models');
   if (cnEntry) {
-    const v = cnEntry.value.trim().toLowerCase();
-    if (v === 'deny') { const t = applyCnDeny(text, cnEntry, cnNotes); if (t) text = t; }
-    else if (v !== 'allow') { cnNotes.unshift(`resolve-review-loop: cn_models=${cnEntry.value.trim()} is not allow|deny; treated as deny (fail-closed: fewer seats, never a Chinese seat)`); const t = applyCnDeny(text, cnEntry, cnNotes); if (t) text = t; }
+    const raw = cnEntry.value.trim();
+    if (raw !== 'allow') { cnNotes.unshift(`resolve-review-loop: cn_models=${raw} is not exactly "allow"; treated as deny (fail-closed: fewer seats, never a Chinese seat)`); const t = applyCnDeny(text, cnEntry, cnNotes); if (t) text = t; }
   }
   return { text, overrides, warnings, ignored: ignored.slice(0, MAX_IGNORE_LINES), cnNotes };
 }

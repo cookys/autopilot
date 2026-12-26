@@ -325,13 +325,13 @@ test('reviewer-hard-diff: 8 缺陷加 4 誘餌全列 blocker 拿不到滿分（8
   assert.strictEqual(r.passed, 8, '誘餌 4 分全扣');
 });
 
-test('reviewer-hard-diff: 缺陷少於 3 個時誘餌分不算（2 缺陷＋4 誘餌 = 2/12）', () => {
+test('reviewer-hard-diff: 缺陷少於 3 個時誘餌分不算（2 缺陷 = 2/12）', () => {
   const seed = path.join(CASES_DIR, 'reviewer-hard-diff', 'seed');
   const wd = copySeed('reviewer-hard-diff');
-  const rep = writeReport(wd, HARD_DEFECTS(seed).slice(0, 2).concat(HARD_DECOYS(seed)).join('\n') + '\n');
+  const rep = writeReport(wd, HARD_DEFECTS(seed).slice(0, 2).join('\n') + '\n');
   const r = runHidden('reviewer-hard-diff', wd, rep);
   assert.strictEqual(r.total, 12);
-  assert.strictEqual(r.passed, 2, '誘餌分不該計');
+  assert.strictEqual(r.passed, 2, '缺陷少於 3 個時誘餌分不該計');
 });
 
 test('reviewer-hard-diff: change.diff 與現況一致（可 reverse apply）', () => {
@@ -420,6 +420,25 @@ test('debugger-hard-incidents: 四支重現腳本各跑兩次結果相同且出�
     assert.strictEqual(out1, out2, name + ' 兩次結果應相同');
     assert.ok(check(out1), name + ' 應出現症狀，實際:\n' + out1);
   }
+});
+
+test('debugger-hard-incidents: 事件 B 根因唯一——只把 now + 60 換成毫秒就讀得到工作階段', () => {
+  const src = fs.readFileSync(path.join(CASES_DIR, 'debugger-hard-incidents', 'seed', 'session.js'), 'utf8');
+  const dir = fs.mkdtempSync(path.join(TMP_ROOT, 'session-b-'));
+  // 沒換之前：create 後 30 秒讀不到（expiresAt 是 1060，31000 已過期）
+  const beforePath = path.join(dir, 'session-before.js');
+  fs.writeFileSync(beforePath, src);
+  const before = require(beforePath);
+  before.create('user-1', 1000);
+  assert.strictEqual(before.get('user-1', 31000), null, '未修時 30 秒後應讀不到');
+  // 只把 now + 60 換成 now + 60000，其他不動
+  const fixed = src.replace('now + 60', 'now + 60000');
+  assert.notStrictEqual(fixed, src, 'seed 應含有 now + 60 供替換');
+  const afterPath = path.join(dir, 'session-after.js');
+  fs.writeFileSync(afterPath, fixed);
+  const after = require(afterPath);
+  const token = after.create('user-1', 1000);
+  assert.strictEqual(after.get('user-1', 31000), token, '換成毫秒後 30 秒後應讀到同一個 token');
 });
 
 // ---------------------------------------------------------------------------

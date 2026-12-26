@@ -137,13 +137,14 @@ wt_keep2="$(jget "$J" worktree)"
 assert_eq "$(jget "$J" worktree_collapse_reason)" "caller_keeps" "retain-owner records caller_keeps"
 assert_eq "$([ -f "$wt_keep2/root.txt" ] && echo present || echo absent)" "present" "retained tree keeps its files"
 
-# 3) an already-sparse worktree is left alone entirely.
+# 3) an already-sparse worktree collapses too, keeping its sparse shape.
 new_repo sparse yes
 run_case
 assert_eq "$EXIT" 0 "sparse dispatch succeeds: $OUT"
 wt_sp="$(jget "$J" worktree)"
-assert_eq "$(jget "$J" worktree_collapse_reason)" "already_sparse" "sparse tree records already_sparse"
-assert_eq "$(jget "$J" worktree_collapsed)" "false" "sparse tree is not collapsed"
+assert_eq "$(jget "$J" worktree_collapse_reason)" "collapsed" "sparse tree records collapsed"
+assert_eq "$(jget "$J" worktree_collapsed)" "true" "sparse tree is collapsed"
+assert_eq "$([ -e "$wt_sp/root.txt" ] && echo present || echo absent)" "absent" "sparse tree files are folded"
 assert_eq "$(git -C "$wt_sp" config --get core.sparseCheckout || :)" "true" "sparse setting unchanged"
 assert_contains "$(git -C "$wt_sp" sparse-checkout list 2>/dev/null)" "data" "sparsecheckout list unchanged"
 

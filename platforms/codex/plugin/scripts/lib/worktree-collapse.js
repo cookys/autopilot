@@ -643,9 +643,18 @@ function collapseInner(wt, opts, t0) {
   if (res.gitDir === res.commonDir) {
     return { ok: false, reason: 'main_checkout', deleted: 0, ms: Date.now() - t0 };
   }
+  let isSparse = false;
+  let sparseAbsent = null;
   const sc = git(wt, ['config', '--get', 'core.sparseCheckout']);
   if (sc && sc.status === 0 && sc.stdout.toString().trim().toLowerCase() === 'true') {
-    return { ok: false, reason: 'already_sparse', deleted: 0, ms: Date.now() - t0 };
+    const idx = git(wt, ['config', '--get', 'index.sparse']);
+    if (!idx || (idx.status !== 0 && idx.status !== 1)) {
+      return { ok: false, reason: 'git_failed', deleted: 0, ms: Date.now() - t0 };
+    }
+    if (idx && idx.status === 0 && idx.stdout.toString().trim().toLowerCase() === 'true') {
+      return { ok: false, reason: 'already_sparse', deleted: 0, ms: Date.now() - t0 };
+    }
+    isSparse = true;
   }
   const marker = readMarker(res.gitDir);
   if (marker && marker.state === 'collapsed') {
@@ -655,11 +664,25 @@ function collapseInner(wt, opts, t0) {
     const rec = expand(wt, {});
     if (!rec.ok) return { ok: false, reason: 'recover_' + rec.reason, deleted: 0, ms: Date.now() - t0 };
   }
+  if (isSparse) {
+    const sw = skipWorktreePaths(wt);
+    if (sw === null) return { ok: false, reason: 'git_failed', deleted: 0, ms: Date.now() - t0 };
+    sparseAbsent = new Set();
+    for (const p of sw) {
+      try { fs.lstatSync(path.join(res.wtReal, p)); } catch (e) {
+        if (e.code !== 'ENOENT' && e.code !== 'ENOTDIR') return { ok: false, reason: 'git_failed', deleted: 0, ms: Date.now() - t0 };
+        sparseAbsent.add(p);
+      }
+    }
+  }
   // Hidden index flags hide real content from git status (the dirty check below cannot
   // see it): refuse the fold and name the reason, tree untouched. Checked on EVERY fold,
   // also when resuming an interrupted one — a flag may have been set mid-collapse.
-  const flagged = hiddenFlaggedPaths(wt);
-  if (flagged === null) return { ok: false, reason: 'git_failed', deleted: 0, ms: Date.now() - t0 };
+  // A sparse tree's originally-absent paths are exempt: their bits are the sparse
+  // checkout, not hidden content. A flagged path still on disk is not exempt.
+  const flaggedAll = hiddenFlaggedPaths(wt);
+  if (flaggedAll === null) return { ok: false, reason: 'git_failed', deleted: 0, ms: Date.now() - t0 };
+  const flagged = sparseAbsent ? flaggedAll.filter((p) => !sparseAbsent.has(p)) : flaggedAll;
   if (flagged.length > 0) {
     return { ok: false, reason: 'hidden_index_flags', paths: flagged, deleted: 0, ms: Date.now() - t0 };
   }
@@ -755,7 +778,14 @@ function collapseInner(wt, opts, t0) {
   // The dirty flag rides the FIRST marker write: an interruption from this point on (a
   // kill, or any verify failure below) must expand without resurrecting the deliberately
   // deleted paths the saved dirty state stands for.
-  writeMarker(res.gitDir, { state: 'collapsing', head, at: new Date().toISOString(), ...((dirtyInfo || keepDisk.race) ? { dirty: true } : {}) });
+  if (isSparse) {
+    try {
+      writeAtomic(res.gitDir, MARKER_NAME + '.sparse', Buffer.from([...sparseAbsent].join('\0')));
+    } catch (e) {
+      return { ok: false, reason: 'git_failed', deleted: 0, ms: Date.now() - t0 };
+    }
+  }
+  writeMarker(res.gitDir, { state: 'collapsing', head, at: new Date().toISOString(), ...(isSparse ? { sparse: true } : {}), ...((dirtyInfo || keepDisk.race) ? { dirty: true } : {}) });
   onStage('after_marker');
   const feed = list.length ? list.join('\0') + '\0' : '';
   if (!ok(git(wt, ['update-index', '-z', '--skip-worktree', '--stdin'], feed))) {
@@ -834,7 +864,7 @@ function collapseInner(wt, opts, t0) {
     const rec = expand(wt, {});
     return { ok: false, reason: rec.ok ? 'verify_failed' : 'restore_failed', deleted, ms: Date.now() - t0 };
   }
-  writeMarker(res.gitDir, { state: 'collapsed', head, at: new Date().toISOString(), ...(dirtyInfo ? { dirty: true } : {}) });
+  writeMarker(res.gitDir, { state: 'collapsed', head, at: new Date().toISOString(), ...(isSparse ? { sparse: true } : {}), ...(dirtyInfo ? { dirty: true } : {}) });
   const out = { ok: true, reason: 'collapsed', deleted, ms: Date.now() - t0 };
   if (dirtyInfo) out.dirty_saved = dirtyInfo.dir;
   // Large trees pay real time in the unfiltered fold verification: report it.
@@ -872,6 +902,15 @@ function expandInner(wt, opts, t0) {
   }
   const marker = readMarker(res.gitDir);
   if (!marker) return { ok: true, reason: 'not_collapsed', restored: 0, ms: Date.now() - t0 };
+  let sparseSet = null;
+  if (marker.sparse === true) {
+    try {
+      const raw = fs.readFileSync(path.join(res.gitDir, MARKER_NAME + '.sparse'));
+      sparseSet = new Set(raw.toString('utf8').split('\0').filter((s) => s.length > 0));
+    } catch (e) {
+      return { ok: false, reason: 'restore_failed', restored: 0, ms: Date.now() - t0 };
+    }
+  }
   const resumed = marker.restoring === true;
   // A killed expand leaves its git child holding index.lock for a moment: bounded wait,
   // then treat a fresh lock (>120 s would be stale) as busy. Never delete a fresh lock.
@@ -893,8 +932,16 @@ function expandInner(wt, opts, t0) {
       try { fs.unlinkSync(lockPath); } catch (e) { /* a concurrent claimant won */ }
     }
   }
-  const withBits = skipWorktreePaths(wt);
-  if (withBits === null) return { ok: false, reason: 'restore_failed', restored: 0, ms: Date.now() - t0 };
+  const withBitsAll = skipWorktreePaths(wt);
+  if (withBitsAll === null) return { ok: false, reason: 'restore_failed', restored: 0, ms: Date.now() - t0 };
+  // Sparse paths still absent on disk keep their sparse bit: restoring them would
+  // check out what the sparse checkout left out.
+  const withBits = sparseSet
+    ? withBitsAll.filter((p) => {
+        if (!sparseSet.has(p)) return true;
+        try { fs.lstatSync(path.join(res.wtReal, p)); return true; } catch (e) { return false; }
+      })
+    : withBitsAll;
   // Restore FIRST, while the bits are still set: a failed checkout then leaves the tree in
   // the same clean-looking collapsed shape (bits set, files absent) instead of a bitless
   // fileless tree that reads as deletions. Bits are cleared only after every file is back.
@@ -962,11 +1009,15 @@ function expandInner(wt, opts, t0) {
       return { ok: false, reason: 'restore_incomplete', restored, ms: Date.now() - t0 };
     }
   }
-  const bitsLeft = skipWorktreePaths(wt);
+  const bitsLeftAll = skipWorktreePaths(wt);
+  const bitsLeft = (bitsLeftAll === null ? null : sparseSet ? bitsLeftAll.filter((p) => !sparseSet.has(p)) : bitsLeftAll);
   if (bitsLeft === null || bitsLeft.length > 0) {
     return { ok: false, reason: 'restore_incomplete', restored, ms: Date.now() - t0 };
   }
   try { fs.unlinkSync(path.join(res.gitDir, MARKER_NAME)); } catch (e) { /* keep going */ }
+  if (sparseSet) {
+    try { fs.unlinkSync(path.join(res.gitDir, MARKER_NAME + '.sparse')); } catch (e) { /* keep going */ }
+  }
   return { ok: true, reason: 'expanded', restored, ms: Date.now() - t0 };
 }
 
@@ -980,7 +1031,14 @@ function inspect(wt) {
     if (!marker) return { state: 'none', stray: [] };
     const stray = [];
     const bits = skipWorktreePaths(wt) || [];
+    let sparseSet = null;
+    if (marker.sparse === true) {
+      try {
+        sparseSet = new Set(fs.readFileSync(path.join(res.gitDir, MARKER_NAME + '.sparse'), 'utf8').split('\0').filter((s) => s.length > 0));
+      } catch (e) { /* unreadable: fall back to the plain stray report */ }
+    }
     for (const p of bits) {
+      if (sparseSet && sparseSet.has(p)) continue;
       try { fs.lstatSync(path.join(res.wtReal, p)); stray.push(p); } catch (e) { /* absent: fine */ }
     }
     return { state: marker.state === 'collapsed' ? 'collapsed' : 'collapsing', stray };

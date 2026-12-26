@@ -8990,12 +8990,13 @@ esac
 [ -r "$PROMPT_FILE" ] || die_precondition "prompt file not readable: $PROMPT_FILE"
 # Sparse checkout policy: .claude/dispatch-config.md sparse_exclude_dirs (whole-line keys),
 # --need-dir, and brief need_dir lines. An unconfigured repo with no --need-dir keeps the
-# legacy path byte-for-byte: no brief parse, no node spawn.
+# legacy path byte-for-byte: no brief parse, no node spawn. The reader and the worktree
+# applier live in lib/sparse-worktree.sh, shared with dispatch-foreman.sh and
+# lane-pipe/rewt.sh (Fleet-Task 01MAEJYZDRT45WT106MRXJZZ9K) — this rail's behavior is unchanged.
+source "$SELF_DIR/lib/sparse-worktree.sh"
 _sparse_config_file=".claude/dispatch-config.md"
 _sparse_configured=0
-if [ -r "$_sparse_config_file" ] && grep -q '^sparse_exclude_dirs:' "$_sparse_config_file" 2>/dev/null; then
-  _sparse_configured=1
-fi
+sparse_config_configured . "$_sparse_config_file" && _sparse_configured=1
 _sparse_reuse_json() { # read existing exclusions from a retained worktree (no reconfigure)
   local sparse_file="" line dir out item seen entry
   local -a items=()
@@ -9041,84 +9042,14 @@ if [ -n "$REUSE_WORKTREE" ]; then
   # --need-dir (operator input still fails closed) but never apply config/brief exclusions.
   if [ "${#SPARSE_NEED_DIRS[@]}" -gt 0 ]; then
     _sparse_need_json="$(node -e 'process.stdout.write(JSON.stringify(process.argv.slice(1)))' "${SPARSE_NEED_DIRS[@]}")"
-    _sparse_parse="$(node - "$PROMPT_FILE" "$_sparse_need_json" "$_sparse_config_file" 0 <<'NODE'
-const fs=require('fs'), cp=require('child_process'), path=require('path');
-const [brief, cli, cfg, configuredFlag]=process.argv.slice(2);
-const configured = configuredFlag === '1';
-const strip=p=>typeof p==='string'?p.replace(/\/+$/,''):p;
-const valid=p0=>{
-  const p=strip(p0);
-  if(typeof p!=='string' || !p || p.startsWith('/') || p.split('/').some(s=>!s || s==='.' || s==='..') || /[\\*?\[\]\n\r]/.test(p) || /\s$/.test(p)) return false;
-  try {
-    const root=fs.realpathSync('.');
-    const resolved=fs.realpathSync(p);
-    return resolved.startsWith(root+path.sep) && fs.statSync(resolved).isDirectory();
-  } catch {
-    try { return cp.execFileSync('git',['cat-file','-t','HEAD:'+p],{stdio:['ignore','pipe','ignore']}).toString().trim()==='tree'; }
-    catch { return false; }
-  }
-};
-const cliNeeds=JSON.parse(cli).map(strip);
-if(cliNeeds.some(p=>!valid(p))) { console.error('dispatch-hetero: invalid need_dir: expected a relative directory without ..'); process.exit(2); }
-if(!configured) { process.stdout.write('[]'); process.exit(0); }
-let text=''; try {text=fs.readFileSync(cfg,'utf8')} catch {}
-const matches=text.split(/\r?\n/).filter(l=>/^sparse_exclude_dirs:/.test(l));
-let dirs=[];
-try {
-  if(matches.length!==1) throw Error();
-  dirs=JSON.parse(matches[0].replace(/^sparse_exclude_dirs:\s*/,''));
-  if(!Array.isArray(dirs)||dirs.some(p=>!valid(p))) throw Error();
-  dirs=dirs.map(strip);
-} catch { console.error('dispatch-hetero: warning: invalid sparse_exclude_dirs; using full checkout'); process.stdout.write('[]'); process.exit(0); }
-const briefNeeds=fs.readFileSync(brief,'utf8').split(/\r?\n/).map(l=>/^\s*need_dir:\s*(.*?)\s*$/.exec(l)).filter(Boolean).map(m=>strip(m[1]));
-if(briefNeeds.some(p=>!valid(p))) { console.error('dispatch-hetero: warning: invalid need_dir in brief; using full checkout'); process.stdout.write('[]'); process.exit(0); }
-const needs=cliNeeds.concat(briefNeeds);
-dirs=[...new Set(dirs)].filter(d=>!needs.some(n=>n===d || n.startsWith(d+'/') || d.startsWith(n+'/')));
-process.stdout.write(JSON.stringify(dirs));
-NODE
-)" || die_precondition "invalid need_dir"
+    _sparse_parse="$(sparse_excluded_dirs_parse . "$PROMPT_FILE" "$_sparse_need_json" "$_sparse_config_file" 0 dispatch-hetero)" || die_precondition "invalid need_dir"
   fi
   SPARSE_EXCLUDED_JSON="$(_sparse_reuse_json)"
 elif [ "$_sparse_configured" -eq 0 ] && [ "${#SPARSE_NEED_DIRS[@]}" -eq 0 ]; then
   SPARSE_EXCLUDED_JSON="[]"
 else
   _sparse_need_json="$(node -e 'process.stdout.write(JSON.stringify(process.argv.slice(1)))' "${SPARSE_NEED_DIRS[@]}")"
-  _sparse_parse="$(node - "$PROMPT_FILE" "$_sparse_need_json" "$_sparse_config_file" "$_sparse_configured" <<'NODE'
-const fs=require('fs'), cp=require('child_process'), path=require('path');
-const [brief, cli, cfg, configuredFlag]=process.argv.slice(2);
-const configured = configuredFlag === '1';
-const strip=p=>typeof p==='string'?p.replace(/\/+$/,''):p;
-const valid=p0=>{
-  const p=strip(p0);
-  if(typeof p!=='string' || !p || p.startsWith('/') || p.split('/').some(s=>!s || s==='.' || s==='..') || /[\\*?\[\]\n\r]/.test(p) || /\s$/.test(p)) return false;
-  try {
-    const root=fs.realpathSync('.');
-    const resolved=fs.realpathSync(p);
-    return resolved.startsWith(root+path.sep) && fs.statSync(resolved).isDirectory();
-  } catch {
-    try { return cp.execFileSync('git',['cat-file','-t','HEAD:'+p],{stdio:['ignore','pipe','ignore']}).toString().trim()==='tree'; }
-    catch { return false; }
-  }
-};
-const cliNeeds=JSON.parse(cli).map(strip);
-if(cliNeeds.some(p=>!valid(p))) { console.error('dispatch-hetero: invalid need_dir: expected a relative directory without ..'); process.exit(2); }
-if(!configured) { process.stdout.write('[]'); process.exit(0); }
-let text=''; try {text=fs.readFileSync(cfg,'utf8')} catch {}
-const matches=text.split(/\r?\n/).filter(l=>/^sparse_exclude_dirs:/.test(l));
-let dirs=[];
-try {
-  if(matches.length!==1) throw Error();
-  dirs=JSON.parse(matches[0].replace(/^sparse_exclude_dirs:\s*/,''));
-  if(!Array.isArray(dirs)||dirs.some(p=>!valid(p))) throw Error();
-  dirs=dirs.map(strip);
-} catch { console.error('dispatch-hetero: warning: invalid sparse_exclude_dirs; using full checkout'); process.stdout.write('[]'); process.exit(0); }
-const briefNeeds=fs.readFileSync(brief,'utf8').split(/\r?\n/).map(l=>/^\s*need_dir:\s*(.*?)\s*$/.exec(l)).filter(Boolean).map(m=>strip(m[1]));
-if(briefNeeds.some(p=>!valid(p))) { console.error('dispatch-hetero: warning: invalid need_dir in brief; using full checkout'); process.stdout.write('[]'); process.exit(0); }
-const needs=cliNeeds.concat(briefNeeds);
-dirs=[...new Set(dirs)].filter(d=>!needs.some(n=>n===d || n.startsWith(d+'/') || d.startsWith(n+'/')));
-process.stdout.write(JSON.stringify(dirs));
-NODE
-)" || die_precondition "invalid need_dir"
+  _sparse_parse="$(sparse_excluded_dirs_parse . "$PROMPT_FILE" "$_sparse_need_json" "$_sparse_config_file" "$_sparse_configured" dispatch-hetero)" || die_precondition "invalid need_dir"
   SPARSE_EXCLUDED_JSON="$_sparse_parse"
   if [ "$SCRATCH" -eq 1 ]; then SPARSE_EXCLUDED_JSON='[]'; fi
 fi
@@ -16499,7 +16430,7 @@ elif [ "$WORKTREE_REUSED" -eq 0 ] && [ "$REUSE_BRANCH_TIP_RESOLVED" -eq 1 ]; the
     # REUSE_BRANCH_TIP_RESOLVED, so the pre-existing tip is never deleted.
     _rb_add_out=""
     _rb_add_rc=0
-    _rb_add_out="$(git worktree add --quiet "${SPARSE_ADD_ARGS[@]}" "$WT" "$BRANCH" 2>&1)" || _rb_add_rc=$?
+    _rb_add_out="$(sparse_worktree_git "$SPARSE_EXCLUDED_JSON" worktree add --quiet "${SPARSE_ADD_ARGS[@]}" "$WT" "$BRANCH" 2>&1)" || _rb_add_rc=$?
     if [ "$_rb_add_rc" -ne 0 ]; then
       [ -n "$_rb_add_out" ] && printf '%s\n' "$_rb_add_out" >&2
       exec {REUSE_BRANCH_LOCK_FD}>&- || true
@@ -16647,7 +16578,7 @@ elif [ "$WORKTREE_REUSED" -eq 0 ] && [ "$REUSE_BRANCH_TIP_RESOLVED" -eq 1 ]; the
     fi
     [ -n "${HETERO_ORIG_STDERR:-}" ] && exec {HETERO_ORIG_STDERR}>&-
     _rb_wt_rc=0
-    git worktree add --quiet "${SPARSE_ADD_ARGS[@]}" -b "$_rb_new" "$WT" "$_rb_start" >"$_rb_gout" 2>&1 || _rb_wt_rc=$?
+    sparse_worktree_git "$SPARSE_EXCLUDED_JSON" worktree add --quiet "${SPARSE_ADD_ARGS[@]}" -b "$_rb_new" "$WT" "$_rb_start" >"$_rb_gout" 2>&1 || _rb_wt_rc=$?
     [ -n "${HETERO_ORIG_STDERR:-}" ] && exec {HETERO_ORIG_STDERR}>&2
     _rb_fail_line=""
     if [ "$_rb_wt_rc" -ne 0 ]; then
@@ -16681,7 +16612,7 @@ elif [ "$WORKTREE_REUSED" -eq 0 ] && [ "$REUSE_BRANCH_TIP_RESOLVED" -eq 1 ]; the
   exec {REUSE_BRANCH_LOCK_FD}>&- || true
   REUSE_BRANCH_LOCK_FD=""
 elif [ "$WORKTREE_REUSED" -eq 0 ] \
-  && ! git worktree add --quiet "${SPARSE_ADD_ARGS[@]}" "$WT" -b "$BRANCH" "$BASE_SHA"; then
+  && ! sparse_worktree_git "$SPARSE_EXCLUDED_JSON" worktree add --quiet "${SPARSE_ADD_ARGS[@]}" "$WT" -b "$BRANCH" "$BASE_SHA"; then
   # `git worktree add -b` creates the branch ref BEFORE the dir, so the ref leaks
   # even when dir creation fails (verified 2026-06-22). Reap it before bailing.
   _wt_lock_fail "git worktree add failed"
@@ -16690,13 +16621,7 @@ fi
 # worktreeConfig upgrade did not change the caller's effective setting.
 # --reuse-worktree keeps the retained worktree's existing sparse state (never reconfigure it).
 if [ "$SPARSE_EXCLUDED_JSON" != '[]' ] && [ "$SCRATCH" -ne 1 ] && [ "$WORKTREE_REUSED" -eq 0 ]; then
-  _sparse_before="$(git config --get core.sparseCheckout 2>/dev/null || true)"
-  _sparse_patterns="$(node -e 'for(const d of JSON.parse(process.argv[1])) console.log("!/"+d+"/")' "$SPARSE_EXCLUDED_JSON")"
-  { printf '/*\n'; printf '%s\n' "$_sparse_patterns"; } | git -C "$WT" sparse-checkout set --no-cone --stdin \
-    || _wt_lock_fail "cannot configure sparse checkout"
-  [ "$(git config --get core.sparseCheckout 2>/dev/null || true)" = "$_sparse_before" ] \
-    || _wt_lock_fail "sparse checkout changed the caller configuration"
-  git -C "$WT" reset --hard --quiet HEAD || _wt_lock_fail "cannot populate sparse checkout"
+  sparse_worktree_apply "$WT" "$SPARSE_EXCLUDED_JSON" dispatch-hetero || _wt_lock_fail "cannot configure sparse checkout"
   _sparse_after_parts="$(MAIN_CHECKOUT_FP_MODE=parts main_checkout_fingerprint)"
   # Only the shared config upgrade is expected here. Preserve the boundary for
   # every other measured component across worktree creation and sparse setup.
@@ -16715,10 +16640,7 @@ elif [ "$SPARSE_EXCLUDED_JSON" = '[]' ] && [ "$SCRATCH" -ne 1 ] && [ "$WORKTREE_
   # worktree only — the caller's effective sparse setting and pattern list stay untouched;
   # the worktreeConfig upgrade below is the one shared-config change the fingerprint
   # re-measure accepts. --reuse-worktree keeps the retained worktree's sparse state as-is.
-  _sparse_before="$(git config --get core.sparseCheckout 2>/dev/null || true)"
-  git -C "$WT" sparse-checkout disable || _wt_lock_fail "cannot disable the inherited sparse checkout in $WT"
-  [ "$(git config --get core.sparseCheckout 2>/dev/null || true)" = "$_sparse_before" ] \
-    || _wt_lock_fail "sparse checkout disable changed the caller configuration"
+  sparse_worktree_disable_inherited "$WT" dispatch-hetero || _wt_lock_fail "cannot disable the inherited sparse checkout in $WT"
   _sparse_after_parts="$(MAIN_CHECKOUT_FP_MODE=parts main_checkout_fingerprint)"
   [ "$(printf '%s\n' "$MAIN_CHECKOUT_BEFORE_PARTS" | sed '/^P cfg /d; /^D /d')" = \
     "$(printf '%s\n' "$_sparse_after_parts" | sed '/^P cfg /d; /^D /d')" ] \

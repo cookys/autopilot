@@ -107,6 +107,8 @@ usage() { sed -n '2,84p' "$0" | sed 's/^# \{0,1\}//'; }
 
 # shellcheck source=lib/json-emit.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib/json-emit.sh"
+# shellcheck source=lib/sparse-worktree.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/sparse-worktree.sh"
 # shellcheck source=lib/agent-event-emit.sh
 [ -r "$REPO_ROOT_GUESS/scripts/lib/agent-event-emit.sh" ] && . "$REPO_ROOT_GUESS/scripts/lib/agent-event-emit.sh" && {
   agent_event_emit_init "batch" "claude" "${RUN_ID:-}"
@@ -417,8 +419,27 @@ if [ "$MODE" = merge-back ]; then
   # Disk guard (build-artifact-reap): only exit 3 refuses; a guard crash degrades.
   _dg_out="$(node "$(dirname "${BASH_SOURCE[0]}")/lib/disk-guard.js" check --path "$INTEG_WT" --repo "$REPO" 2>&1 >/dev/null)" && _dg_rc=0 || _dg_rc=$?
   [ "$_dg_rc" -ne 3 ] || err_usage "$_dg_out"
-  if ! git -C "$REPO" worktree add --quiet --detach "$INTEG_WT" "$base_sha" >/dev/null 2>&1; then
+  # The integration tree only runs `git merge` (no tests, no agent reads it), so the
+  # same sparse policy as dispatch-foreman.sh thins it when the repo's MAIN CHECKOUT
+  # carries sparse_exclude_dirs (Fleet-Task 01MAEJYZDRT45WT106MRXJZZ9K). An unconfigured
+  # repo keeps the legacy full checkout. An apply failure falls back to a full checkout
+  # too — a thinned integration tree must never be the reason a merge-back fails.
+  SPARSE_EXCLUDED_JSON='[]'
+  SPARSE_ADD_ARGS=()
+  if sparse_config_configured "$REPO" ".claude/dispatch-config.md"; then
+    SPARSE_EXCLUDED_JSON="$(sparse_excluded_dirs_parse "$REPO" /dev/null '[]' ".claude/dispatch-config.md" 1 dispatch-batch)" \
+      || SPARSE_EXCLUDED_JSON='[]'
+    [ "$SPARSE_EXCLUDED_JSON" = '[]' ] || SPARSE_ADD_ARGS=(--no-checkout)
+  fi
+  if ! sparse_worktree_git "$SPARSE_EXCLUDED_JSON" -C "$REPO" worktree add --quiet --detach "${SPARSE_ADD_ARGS[@]+"${SPARSE_ADD_ARGS[@]}"}" "$INTEG_WT" "$base_sha" >/dev/null 2>&1; then
     err_usage "could not create integration worktree"
+  fi
+  if [ "$SPARSE_EXCLUDED_JSON" != '[]' ] \
+    && ! sparse_worktree_apply "$INTEG_WT" "$SPARSE_EXCLUDED_JSON" dispatch-batch "$REPO"; then
+    git -C "$REPO" worktree remove --force "$INTEG_WT" >/dev/null 2>&1 || true
+    if ! sparse_worktree_git '[]' -C "$REPO" worktree add --quiet --detach "$INTEG_WT" "$base_sha" >/dev/null 2>&1; then
+      err_usage "could not create integration worktree"
+    fi
   fi
 
   merged_ok=""

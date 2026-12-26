@@ -12,7 +12,7 @@ export AUTOPILOT_FOREMAN_ALLOW_KIMI=1  # 01M9K9EM79: kimi foreman gate — this 
 #   1  preconditions and argv hygiene
 #   2  completed run: inputs copied read-only, -p stays small, stream OUTSIDE the worktree,
 #      env allowlist (secret absent, KIMI_* present, push block present, depth=1), worktree
-#      removed, branch left at base
+#      kept with a foreman_completed retention record, branch left at base
 #   3  tool cap: kill at N > cap, process group empty, forced handoff turn (-c, same cwd),
 #      HANDOFF.md → handoff_written=true, worktree retained
 #   4  deadline: no handoff written → handoff_written=false is DISTINGUISHABLE from a cap
@@ -175,7 +175,8 @@ case "$WT2" in
   *) fail "2: worktree sits under the fast-root placement or the sandbox's .claude/worktrees/ (got $WT2)" ;;
 esac
 case "$RD" in "$WT2"*) fail "2: run dir must be OUTSIDE the worktree" ;; *) __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) ;; esac
-[ -d "$WT2" ] && fail "2: worktree removed after clean completion" || __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1))
+[ -d "$WT2" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "2: worktree kept after clean completion (its commits are not on the trunk yet)"
+assert_contains "$(cat "$WT2/.autopilot-worktree")" 'retention_reason=foreman_completed' "2: kept worktree marker says why it was kept"
 assert_eq "$(stat -c %a "$RD/brief.md")" "444" "2: brief copied read-only"
 assert_file_exists "$RD/protocol.md" "2: protocol written"
 assert_contains "$(cat "$RD/protocol.md")" "hands/r2/" "2: protocol names the hands namespace"
@@ -286,7 +287,7 @@ assert_contains "$(cat "$SD5/argv.1")" "ANSWER.md" "5: resume points at the answ
 assert_eq "$(cat "$SD5/cwd.1")" "$WT5" "5: resume runs in the original worktree"
 assert_file_exists "$RD/ANSWER.md" "5: answer copied into the run dir"
 assert_file_exists "$RD/foreman.stream.resume1.jsonl" "5: resume stream captured separately"
-[ -d "$WT5" ] && fail "5: worktree removed after resumed completion" || __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1))
+[ -d "$WT5" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "5: worktree kept after resumed completion"
 
 # ======================================================================= 6 main checkout touched
 STUB_SCRIPT="$TEST_TMP/touch-main.sh"; printf 'echo tainted >> "%s/README.md"\n' "$SBX" > "$STUB_SCRIPT"
@@ -792,5 +793,73 @@ printf 'cap\n' > "$STUBDIR/codex.mode"; rm -f "$STUBDIR"/codex.argv.*
 OUT="$(cd "$SBX" && bash "$SCRIPT" --brief-file "$BRIEF" --plan-file "$PLAN" --model gpt-6.1-terra \
   --codex-bin "$STUBDIR/codex" --run-id codex-cap2 --run-dir "$RUNS/codex-cap2" --tool-cap 1 --poll 0.1 2>/dev/null)"
 assert_file_absent "$RUNS/codex-cap2/foreman.stream.2.json" "17: no second codex turn after the cap is spent"
+
+# ======================================================================= 18 sparse worktree + brief need_dir
+# sparse_exclude_dirs thins the foreman worktree; a need_dir: line in the BRIEF (read from
+# the run's own copy under the run dir) puts an excluded directory back; the main checkout's
+# core.sparseCheckout and git status survive byte-identical (Fleet-Task 01MAEJYZDRT45WT106MRXJZZ9K).
+mkdir -p "$SBX/data" && printf 'large data\n' > "$SBX/data/tracked.txt"
+git -C "$SBX" add data/tracked.txt && git -C "$SBX" -c user.email=t@t -c user.name=t commit -q -m data
+mkdir -p "$SBX/.claude"
+printf 'sparse_exclude_dirs: ["data"]\n' > "$SBX/.claude/dispatch-config.md"
+git -C "$SBX" add .claude/dispatch-config.md && git -C "$SBX" -c user.email=t@t -c user.name=t commit -q -m "sparse config"
+cat > "$TEST_TMP/sparse-observe.sh" <<'EOF'
+if [ -e data/tracked.txt ]; then echo present > sparse-observed.txt; else echo absent > sparse-observed.txt; fi
+git add sparse-observed.txt && git -c user.email=t@t -c user.name=t commit -q -m "observe sparse state"
+EOF
+STUB_SCRIPT="$TEST_TMP/sparse-observe.sh"
+BRIEF="$TEST_TMP/brief-sparse.md"
+echo "brief: observe the tree" > "$BRIEF"
+SPARSE_CFG_BEFORE="$(git -C "$SBX" config --get core.sparseCheckout || :)"
+SPARSE_STATUS_BEFORE="$(git -C "$SBX" status --porcelain)"
+# The target repo's own post-checkout collapse hook (it honors FLEET_WT_FULL) records what
+# its env looked like on every checkout this section triggers: a full checkout must arrive
+# with FLEET_WT_FULL=1 so the hook leaves the tree alone, a --no-checkout add fires no
+# checkout at all.
+WT_FULL_LOG="$TEST_TMP/wt-full.log"
+cat > "$SBX/.git/hooks/post-checkout" <<EOF
+#!/bin/sh
+printf 'FLEET_WT_FULL=%s\n' "\${FLEET_WT_FULL:-unset}" >> "$WT_FULL_LOG"
+EOF
+chmod +x "$SBX/.git/hooks/post-checkout"
+# 18a configured: the excluded directory is absent from the tree the foreman's hand sees
+: > "$WT_FULL_LOG"
+run_foreman script sparse-a
+assert_eq "$RC" "0" "18a: sparse foreman run completes: $OUT"
+assert_eq "$(field "$OUT" status)" "completed" "18a: status completed"
+assert_eq "$(git -C "$SBX" show foreman/sparse-a:sparse-observed.txt 2>/dev/null)" "absent" "18a: excluded data absent from the foreman worktree"
+assert_not_contains "$(cat "$WT_FULL_LOG" 2>/dev/null)" "FLEET_WT_FULL=1" "18a: sparse --no-checkout add never shows the collapse hook FLEET_WT_FULL=1"
+# 18b brief need_dir: the named directory is materialized in the new tree
+printf 'brief: observe the tree\nneed_dir: data\n' > "$BRIEF"
+: > "$WT_FULL_LOG"
+run_foreman script sparse-b
+assert_eq "$RC" "0" "18b: need_dir foreman run completes: $OUT"
+assert_eq "$(git -C "$SBX" show foreman/sparse-b:sparse-observed.txt 2>/dev/null)" "present" "18b: brief need_dir materializes data"
+assert_contains "$(cat "$WT_FULL_LOG" 2>/dev/null)" "FLEET_WT_FULL=1" "18b: full checkout tells the collapse hook FLEET_WT_FULL=1"
+# 18c unconfigured repo: full checkout (legacy path byte-for-byte)
+printf 'brief: observe the tree\n' > "$BRIEF"
+git -C "$SBX" rm -q .claude/dispatch-config.md && git -C "$SBX" -c user.email=t@t -c user.name=t commit -q -m "drop sparse config"
+: > "$WT_FULL_LOG"
+run_foreman script sparse-c
+assert_eq "$RC" "0" "18c: unconfigured foreman run completes: $OUT"
+assert_eq "$(git -C "$SBX" show foreman/sparse-c:sparse-observed.txt 2>/dev/null)" "present" "18c: unconfigured repo is fully checked out"
+assert_contains "$(cat "$WT_FULL_LOG" 2>/dev/null)" "FLEET_WT_FULL=1" "18c: unconfigured full checkout tells the collapse hook FLEET_WT_FULL=1"
+# 18d the main checkout's sparse config and status are unchanged across all three runs
+assert_eq "$(git -C "$SBX" config --get core.sparseCheckout || :)" "$SPARSE_CFG_BEFORE" "18: main repo core.sparseCheckout unchanged"
+assert_eq "$(git -C "$SBX" status --porcelain)" "$SPARSE_STATUS_BEFORE" "18: main checkout git status unchanged"
+
+# ======================================================================= 19 sparse_worktree_git helper
+# Sourced directly: the FLEET_WT_FULL=1 assignment reaches only the child git process (the
+# calling shell's own variable stays unset) and a git failure passes its exit code through.
+. "$REPO_ROOT/scripts/lib/sparse-worktree.sh"
+unset FLEET_WT_FULL
+sparse_worktree_git '[]' -C "$SBX" rev-parse --quiet --verify HEAD >/dev/null 2>&1
+assert_eq "$(printenv FLEET_WT_FULL)" "" "19: full-checkout call leaves the shell's FLEET_WT_FULL unset"
+sparse_worktree_git '["data"]' -C "$SBX" rev-parse --quiet --verify HEAD >/dev/null 2>&1
+assert_eq "$(printenv FLEET_WT_FULL)" "" "19: sparse call leaves the shell's FLEET_WT_FULL unset"
+sparse_worktree_git '[]' -C "$SBX" rev-parse --quiet --verify HEAD >/dev/null 2>&1
+assert_eq "$?" "0" "19: full-checkout call passes git success through"
+sparse_worktree_git '[]' -C "$SBX" rev-parse --quiet --verify refs/heads/no-such-ref-xyz >/dev/null 2>&1
+assert_eq "$?" "1" "19: git failure exit code passes through unchanged"
 
 finalize_test

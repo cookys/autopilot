@@ -2432,7 +2432,7 @@ process.stdout.write(JSON.stringify({ run_id: process.argv[1] ? process.argv[1] 
 # (unknown family compares nothing, same convention as the exclude rule). The child
 # re-runs the full preflight (outbound scan + data-class guard included) on the same
 # diff. Gates (one switch per invocation; never blind/exam; --no-engine-switch; no
-# chaining on top of the agy retreat) make it return 1 — the caller then emits
+# chaining on top of the agy retreat or the endpoint pre-probe retreat) make it return 1 — the caller then emits
 # no_verdict exactly as before. Returns 0 only by exiting via review_retreat_rerun
 # on a child exit 0; when the switch child fails non-zero, review_retreat_rerun
 # returns 1 instead, so the caller emits the FIRST attempt's no_verdict (exit 1)
@@ -2442,6 +2442,7 @@ no_frame_engine_switch() {
   local reason="$1"
   [ "${AUTOPILOT_REVIEW_NO_FRAME_RETRIED:-}" = "1" ] && return 1   # already switched once
   [ "${AUTOPILOT_AGY_REVIEW_RETREATED:-}" = "1" ] && return 1      # never chain after a retreat
+  [ -n "${FALLBACK_LOG_ROW:-}" ] && return 1                       # the pre-probe retreat already spent the one switch
   [ "${NO_ENGINE_SWITCH:-0}" = "1" ] && return 1                   # caller opted out
   [ "${AUTOPILOT_BLIND_DISCOVERY:-0}" = "1" ] && return 1          # blind discovery never switches
   [ -n "${REVIEW_SUPPLIER_LANE:-}" ] && return 1                   # exam lane (resolved lane)

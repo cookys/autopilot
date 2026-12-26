@@ -136,3 +136,26 @@ test('failed probe records its reason', t => {
   const r=run(env); assert.equal(r.status,0,r.stderr);
   const a=JSON.parse(r.stdout).attempts[0]; assert.equal(a.exit_code,3); assert.equal(a.reason,'endpoint_not_ready');
 });
+
+test('dispatch.redo_models is passed to probe and dispatch as AUTOPILOT_LOCAL_MODEL_ALLOW', t => {
+  const {dir,env}=setup(); t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const cfg=path.join(dir,'config.json');
+  fs.writeFileSync(cfg, JSON.stringify({dispatch:{redo_models:['qwen4-a3b','glimmer-1.5']}}));
+  fs.writeFileSync(path.join(dir,'resolve'), `#!/usr/bin/env node\nrequire('fs').appendFileSync(process.env.TEST_DIR+'/probe-env', String(process.env.AUTOPILOT_LOCAL_MODEL_ALLOW||'')+'\\n'); process.exit(0);\n`, {mode:0o755});
+  fs.writeFileSync(path.join(dir,'dispatch'), `#!/usr/bin/env node\nrequire('fs').appendFileSync(process.env.TEST_DIR+'/dispatch-env', String(process.env.AUTOPILOT_LOCAL_MODEL_ALLOW||'')+'\\n'); console.log(JSON.stringify({status:'committed',model:'qwen4-a3b',commit:'abc123'}));\n`, {mode:0o755});
+  const r=run({...env, AUTOPILOT_CONFIG_FILE:cfg}); assert.equal(r.status,0,r.stderr);
+  assert.equal(JSON.parse(r.stdout).attempts[0].model,'qwen4-a3b');
+  assert.equal(fs.readFileSync(path.join(dir,'probe-env'),'utf8').trim(),'qwen4-a3b,glimmer-1.5');
+  assert.equal(fs.readFileSync(path.join(dir,'dispatch-env'),'utf8').trim(),'qwen4-a3b,glimmer-1.5');
+});
+
+test('bad or empty dispatch.redo_models stops before any dispatch', t => {
+  for (const cfgDoc of [{dispatch:{redo_models:[]}}, {dispatch:{redo_models:'qwen4-a3b'}}, {dispatch:{redo_models:[123]}}, {dispatch:{redo_models:['bad name']}}]) {
+    const {dir,env}=setup(); t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+    const cfg=path.join(dir,'config.json'); fs.writeFileSync(cfg, JSON.stringify(cfgDoc));
+    const r=run({...env, AUTOPILOT_CONFIG_FILE:cfg});
+    assert.notEqual(r.status,0, JSON.stringify(cfgDoc));
+    assert.match(r.stderr, /redo_models/);
+    assert.ok(!fs.existsSync(path.join(dir,'calls')),'no dispatch on bad allowlist');
+  }
+});

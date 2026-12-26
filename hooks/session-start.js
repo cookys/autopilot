@@ -961,6 +961,20 @@ function run() {
       } catch { /* best effort: the ctx threshold in the gate still applies */ }
     }
 
+    // Which conversation this seat is on: a background auto-clear checks it before sending. Headless children
+    // (`claude -p`, entrypoint sdk-*) share the seat env and must not take the record over.
+    if (!String(process.env.CLAUDE_CODE_ENTRYPOINT || '').startsWith('sdk')) {
+      try {
+        const lib = require('./context-budget-lib.js');
+        const lds = require('../scripts/lib/live-state-dir.js');
+        const sid = lib.sessionIdOf(payload);
+        if (sid && readContextBudget({ home: homeDir }).autoRestart === true) {
+          const seat = require('./lib/pm-resume.js').resolveSeat(payload, process.env);
+          if (seat && seat.member) require('./lib/seat-auto-restart.js').writeCurrentSession(lib.stateDirOf(lds.resolveLiveDir().base), seat.member, sid);
+        }
+      } catch { /* fail-open */ }
+    }
+
     // Startup fingerprint for the courier. Compact does not rewrite it. Fail-open.
     if (source === 'startup' || source === 'clear' || source === 'resume') {
       try {
@@ -1061,18 +1075,6 @@ function run() {
         }
       }
     }
-
-    // Resume Hint is not injected. git branch and the checkpoint already name where the seat was.
-    let intentHint = '';
-
-    // --- intent-capture disabled warning ---
-    const disableFlag = path.join(homeDir, '.autopilot', 'intent-capture.disabled');
-    let disableWarning = '';
-    try {
-      if (fs.existsSync(disableFlag)) {
-        disableWarning = `\n\n⚠ intent-capture hook disabled due to repeated failures.\n  Diagnostics: ~/.autopilot/.state-checkpoint.log\n  Re-enable: rm ${disableFlag}`;
-      }
-    } catch { /* ignore */ }
 
     startPricesFetch(homeDir);
 
@@ -1226,7 +1228,7 @@ function run() {
     const resumeTextForPointer = resumeBlock;
     let parked = '';
     if (moveVolatile) {
-      const parts = [volatileBaseLines(cwd), intentHint, handoffInjected, disableWarning, budgetWarning ? `\n\n${budgetWarning}` : '', updateNotice ? `\n\n${updateNotice}` : '', resumeBlock];
+      const parts = [volatileBaseLines(cwd), handoffInjected, budgetWarning ? `\n\n${budgetWarning}` : '', updateNotice ? `\n\n${updateNotice}` : '', resumeBlock];
       parked = parts.filter(Boolean).join('');
       // A failed park (unwritable runtime dir) would make the blocks vanish: keep the full output in that case.
       if (!parkVolatile(payload.session_id, parked)) moveVolatile = false;
@@ -1238,8 +1240,6 @@ function run() {
       resumeParts = null;
       budgetWarning = '';
       handoffInjected = '';
-      intentHint = '';
-      disableWarning = '';
       updateNotice = '';
     }
     // Opt-in three-layer seat rules (single-seat canary; default off unless seat is allowlisted).
@@ -1256,8 +1256,6 @@ function run() {
     const composedPrefix = composeSessionStartContext({
       budgetWarning,
       handoffInjected,
-      intentHint,
-      disableWarning,
       updateNotice,
       injectHandoffSection,
       limit: EXTRA_CONTEXT_LIMIT,

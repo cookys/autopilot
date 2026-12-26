@@ -124,7 +124,7 @@ run_dispatch() { # script branch mode
   reset_ready_file "$ready"
   install_stub "$stub" "$mode" "$ready" "$SBX"
   if [ "$mode" = foreign ] || [ "$mode" = foreigntmp ]; then
-    (cd "$SBX" && "$script" --no-verify-tip --runner grok --pin-reason "test fixture" \
+    (cd "$SBX" && "$script" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner grok --pin-reason "test fixture" \
       --model grok-4.7 --effort low --grok-bin "$stub" --branch "$branch" \
       --prompt-file "$PROMPT" --timeout 60s >"$TEST_TMP/$mode.out" 2>"$TEST_TMP/$mode.err") &
     local pid=$!
@@ -139,7 +139,7 @@ run_dispatch() { # script branch mode
     wait "$pid" || true
     cat "$TEST_TMP/$mode.out"
   else
-    (cd "$SBX" && "$script" --no-verify-tip --runner grok --pin-reason "test fixture" \
+    (cd "$SBX" && "$script" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner grok --pin-reason "test fixture" \
       --model grok-4.7 --effort low --grok-bin "$stub" --branch "$branch" \
       --prompt-file "$PROMPT" --timeout 60s 2>&1) || true
   fi
@@ -613,7 +613,7 @@ run_detached_boundary() { # branch mode run-id
   install_stub "$stub" "$2" "$ready" "$SBX"
   if [ "$2" = foreign ] || [ "$2" = foreignheld ]; then
     (cd "$SBX" && AUTOPILOT_FLEET_BIN="$TEST_TMP/fleet" PATH="$TEST_TMP:$PATH" \
-      "$SCRIPT" --no-verify-tip --runner grok --pin-reason "test fixture" \
+      "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner grok --pin-reason "test fixture" \
       --model grok-4.7 --effort low --grok-bin "$stub" --branch "$1" \
       --prompt-file "$PROMPT" --timeout 60s \
       --ledger "$LEDGER" --run-id "$3" --stage implement >"$TEST_TMP/$2-$3.out" 2>"$TEST_TMP/$2-$3.err") &
@@ -633,7 +633,7 @@ run_detached_boundary() { # branch mode run-id
     cat "$TEST_TMP/$2-$3.out"
   else
     (cd "$SBX" && AUTOPILOT_FLEET_BIN="$TEST_TMP/fleet" PATH="$TEST_TMP:$PATH" \
-      "$SCRIPT" --no-verify-tip --runner grok --pin-reason "test fixture" \
+      "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner grok --pin-reason "test fixture" \
       --model grok-4.7 --effort low --grok-bin "$stub" --branch "$1" \
       --prompt-file "$PROMPT" --timeout 60s \
       --ledger "$LEDGER" --run-id "$3" --stage implement 2>&1) || true
@@ -675,7 +675,7 @@ ready="$TEST_TMP/ready-owncap-$READY_SEQ"
 reset_ready_file "$ready"
 install_stub "$stub" owncap "$ready" "$SBX"
 (cd "$SBX" && GROK_BOUNDARY_COMPACT_POLL=60 \
-  "$SCRIPT" --no-verify-tip --runner grok --pin-reason "test fixture" \
+  "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner grok --pin-reason "test fixture" \
   --model grok-4.7 --effort low --grok-bin "$stub" --branch feat/grok-cap \
   --prompt-file "$PROMPT" --timeout 60s >"$TEST_TMP/owncap.out" 2>"$TEST_TMP/owncap.err") &
 cap_pid=$!

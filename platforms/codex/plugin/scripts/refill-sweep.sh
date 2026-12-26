@@ -1031,6 +1031,9 @@ if [ "$STATUS" -eq 1 ] || [ "$BATCH_READ" -eq 1 ]; then
       }
     }
     const usageKeys = ["input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "reasoning_tokens"];
+    // The total sums every column but reasoning_tokens: that one is a share of output_tokens
+    // (the agy thinking_tokens field, measured), so adding it again would count the thinking twice.
+    const sumKeys = usageKeys.filter((k) => k !== "reasoning_tokens");
     // Every run inside the window; `usage_missing` counts the ones that carry no usage at all.
     const inWindow = (row) => {
       const at = typeof row.ended_at === "number" ? row.ended_at * 1000
@@ -1052,7 +1055,7 @@ if [ "$STATUS" -eq 1 ] || [ "$BATCH_READ" -eq 1 ]; then
       for (const row of scoped) {
         const u = row.usage && typeof row.usage === "object" ? row.usage : null;
         if (!hasNumericUsage(u)) { missing += 1; continue; }
-        for (const k of usageKeys) if (typeof u[k] === "number" && u[k] >= 0) total += u[k];
+        for (const k of sumKeys) if (typeof u[k] === "number" && u[k] >= 0) total += u[k];
       }
       // Any missing numerator makes the sum an under-count, and an under-count divided by tickets
       // reads as a real cost. Only a complete set of rows yields a number.

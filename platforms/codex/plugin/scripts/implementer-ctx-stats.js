@@ -140,7 +140,7 @@ function collectTranscripts({ projectsDir, since }) {
         const meta = readJson(path.join(sd, f.replace(/\.jsonl$/, '.meta.json'))) || {};
         // only the agent type label and the worktree flag are read from the meta file (never the description)
         const type = typeof meta.agentType === 'string' ? meta.agentType : '';
-        if (type !== 'general-purpose' && type !== 'claude') continue;
+        if (type !== 'general-purpose' && type !== 'claude' && type !== 'autopilot:implementer') continue;
         let txt = '';
         try { txt = fs.readFileSync(path.join(sd, f), 'utf8'); } catch { continue; }
         const reqs = new Map(); let tools = 0; let first = null; let last = null; let thinkingCfg = null;

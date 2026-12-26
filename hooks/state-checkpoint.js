@@ -12,8 +12,7 @@
  * - Per-block thinking truncation (preserves reasoning shape, prevents bloat)
  * - Visible failure diagnostic INTO checkpoint file + stderr emit
  * - Diagnostic log at ~/.autopilot/.state-checkpoint.log (JSONL, rotate 1MB)
- * - Fail-open: exit 0 even on errors (matches large-file-warner / log-error
- *   / reload-watch convention)
+ * - Fail-open: exit 0 even on errors (matches log-error / reload-watch convention)
  * - chmod 600 on all output files
  * - Reads only what the transcript gained since the last compaction: ~/.autopilot/compaction-cursor-<session_id>.json
  *   (0600, tmp + rename) keeps the file identity (inode, prefix anchor), the byte offset of the last complete line, the

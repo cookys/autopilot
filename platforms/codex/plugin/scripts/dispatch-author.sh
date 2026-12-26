@@ -772,10 +772,16 @@ emit_result() {
     # The endpoint is whatever the routing table's implementer row resolved to, not a literal.
     extra_fields="${extra_fields}, \"resolved_runner\": \"cc-shim\", \"endpoint\": \"$(json_escape "${ENDPOINT:-}")\""
   fi
-  _au_json="$(printf '{ "runner": "%s", "model": "%s", "status": "%s", "raw_log": %s, "error": %s, "selection_source": "%s", "selection_path": %s, "verification_author": %s%s }' \
+  # usage: only a runner that measured it sets AUTHOR_USAGE_JSON (the agy rail: the envelope's own
+  # usage object, or null when it could not be read); every other runner emits no usage field at all.
+  local _au_usage=""
+  if [ -n "${AUTHOR_USAGE_JSON:-}" ]; then
+    _au_usage=", \"usage\": ${AUTHOR_USAGE_JSON}"
+  fi
+  _au_json="$(printf '{ "runner": "%s", "model": "%s", "status": "%s", "raw_log": %s, "error": %s, "selection_source": "%s", "selection_path": %s, "verification_author": %s%s%s }' \
     "$(json_escape "$_pub_runner")" "$(json_escape "$MODEL")" "$(json_escape "$status")" \
     "$raw_log_json" "$error_json" "$(json_escape "$SELECTION_SOURCE")" "$selection_path_json" \
-    "$verification_author_json" "$extra_fields")"
+    "$verification_author_json" "$_au_usage" "$extra_fields")"
   printf '%s\n' "$_au_json"
   # dispatch_usage/1 ledger row (never affects the result or the exit code; lib/dispatch-usage.js). A run that was
   # refused before any model call (precondition_failed) has no run and writes no row.
@@ -1071,7 +1077,13 @@ ccshim_scratch_setup() {
     if [ -n "${_AP_HOST_TMUX_TMPDIR:-}" ] && [ -d "${_AP_HOST_TMUX_TMPDIR}/tmux-$(id -u)" ]; then
       _local_tmux_args+=(--tmpfs "${_AP_HOST_TMUX_TMPDIR}/tmux-$(id -u)")
     fi
-    _LOCAL_WRAP=(bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs /dev/shm --tmpfs /run/user ${_local_tmux_args[@]+"${_local_tmux_args[@]}"} --bind "$CCSHIM_CWD" "$CCSHIM_CWD" --unshare-pid --die-with-parent)
+    # Same fleet socket covers as dispatch-hetero. No-op when the three are unset,
+    # and a no-op when this function is extracted without the deny lib (declare -F).
+    local -a _local_fleet_args=()
+    if declare -F ap_fleet_tmux_mask_into >/dev/null 2>&1; then
+      ap_fleet_tmux_mask_into _local_fleet_args
+    fi
+    _LOCAL_WRAP=(bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs /dev/shm --tmpfs /run/user ${_local_tmux_args[@]+"${_local_tmux_args[@]}"} --bind "$CCSHIM_CWD" "$CCSHIM_CWD" ${_local_fleet_args[@]+"${_local_fleet_args[@]}"} --unshare-pid --die-with-parent)
   else
     _LOCAL_WRAP=()
   fi
@@ -1589,8 +1601,16 @@ case "$RUNNER" in cc-shim|claude-native) declare -F child_session_mint >/dev/nul
 # else pace.unpinned_seats.<runner>.model) — the same table pace-select emits for an unpinned dispatch.
 # A runner with no roster entry (cursor, cc-shim, ...) still fails closed below.
 if [[ -z "$MODEL" && -n "$RUNNER" ]]; then
-  MODEL="$(node -e 'const p=require(process.argv[1]).pace()||{};const r=process.argv[2];const m=((p.role_models||{}).author||{})[r]||((p.unpinned_seats||{})[r]||{}).model||"";process.stdout.write(m)' "$_AUTHOR_SELF_DIR/lib/routing-table.js" "$RUNNER" 2>/dev/null || true)"
-  [[ -z "$MODEL" ]] || echo "dispatch-author: no --model; using roster default ${RUNNER}/${MODEL}" >&2
+  if [[ "$RUNNER" = "agy" ]] && [ "${AUTOPILOT_AGY_POOL_RENAME:-}" != "off" ]; then
+    # Fleet-Task 01MAPY2SXRVQSA1C3FJ4W1CZZQ: the agy default is the fleet model pool's
+    # runnerDefaults.agy.author (builtin gemini-4-neon-high), never the roster row (a stale
+    # seat name). Exam/qualification paths keep the roster behavior.
+    MODEL="$(agy_default_model author)"
+    [[ -n "$MODEL" ]] || echo "dispatch-author: no --model; agy pool default unavailable" >&2
+  else
+    MODEL="$(node -e 'const p=require(process.argv[1]).pace()||{};const r=process.argv[2];const m=((p.role_models||{}).author||{})[r]||((p.unpinned_seats||{})[r]||{}).model||"";process.stdout.write(m)' "$_AUTHOR_SELF_DIR/lib/routing-table.js" "$RUNNER" 2>/dev/null || true)"
+    [[ -z "$MODEL" ]] || echo "dispatch-author: no --model; using roster default ${RUNNER}/${MODEL}" >&2
+  fi
 fi
 [[ -n "$MODEL" ]] || die_precondition "--model is required"
 # Fleet-Task 01M9K9EM79K96S5PTNVZQ6WQER: a local endpoint's roster rejects an unknown model name
@@ -1673,6 +1693,15 @@ fi
 if [ "$RUNNER" = "agy" ]; then
   AGY_BIN="$(runner_bin_fallback "${BIN:-agy}")"
   command -v "$AGY_BIN" >/dev/null 2>&1 || die_precondition "agy binary not found: $AGY_BIN"
+  # Fleet-Task 01MAPY2SXRVQSA1C3FJ4W1CZZQ: the fleet model pool renames a configured agy
+  # seat (carbon/argon/hydrogen/flash -> live id) before it is used — before the alias
+  # resolution below and before the first usage record (the ledger row carries the renamed
+  # name). Effort is recomputed from the renamed id unless the caller pinned --effort.
+  # Exam/qualification paths (AUTOPILOT_AGY_POOL_RENAME=off) may name old models: never rename.
+  if [ "${AUTOPILOT_AGY_POOL_RENAME:-}" != "off" ] && [ -n "$MODEL" ]; then
+    MODEL="$(agy_rename_model "$MODEL")"
+    [ "$EFFORT_EXPLICIT" -eq 1 ] || EFFORT="$(agy_effort_for_model "$MODEL" "$EFFORT")"
+  fi
   # `|| die` in the PARENT — the resolver never dies inside `$( )` (a die there would be
   # captured into MODEL instead of exiting).
   MODEL="$(agy_resolve_model_alias "$MODEL" "$AGY_BIN" "$EFFORT")" \
@@ -1865,25 +1894,13 @@ timeout_to_ms() {
 # Author logs live under the existing dispatch-runs directory in author-logs/ and are capped to
 # the newest 200 named files when residue.tmp_prune is on;
 # only this rail's own dispatch-author-log-XXXXXX format is ever pruned, and default off.
+# The sweep itself is the shared rail sweeper (lib/repo-identity.sh, Fleet-Task
+# 01MAEJYRZ78J2R6PKNBTW3730B): same newest-200 cap, same config gate — this wrapper only
+# pins the author-log name so the call site below is unchanged.
 AUTHOR_LOG_DIR=""
 prune_author_logs() {
-  local dir="$1" name keep=200 cfg enabled
-  [ -d "$dir" ] || return 0
-  cfg="$_AUTHOR_SELF_DIR/lib/residue-config.js"
-  [ -f "$cfg" ] || return 0
-  command -v node >/dev/null 2>&1 || return 0
-  enabled="$(node "$cfg" --field tmp_prune 2>/dev/null)" || return 0
-  [ "$enabled" = "true" ] || return 0
-  while IFS= read -r name; do
-    case "$name" in ''|*/*) continue ;; esac
-    [[ "$name" =~ ^dispatch-author-log-[A-Za-z0-9]{6}$ ]] || continue
-    rm -f -- "${dir%/}/$name" 2>/dev/null || true
-  done < <(
-    find "$dir" -mindepth 1 -maxdepth 1 -type f -name 'dispatch-author-log-??????' -printf '%T@\t%f\n' 2>/dev/null \
-      | LC_ALL=C sort -t $'\t' -k1,1nr -k2,2r \
-      | tail -n +$((keep + 1)) \
-      | cut -f2-
-  )
+  declare -F prune_dispatch_run_logs >/dev/null 2>&1 || return 0
+  prune_dispatch_run_logs "$1" 'dispatch-author-log-??????' '^dispatch-author-log-[A-Za-z0-9]{6}$' 0 200 tmp_prune
 }
 RAW_LOG=""
 _author_runs_dir=""
@@ -2088,6 +2105,8 @@ GITCONFIG_DRIFT_KEYS=""
 GROK_CWD=""
 CCSHIM_CWD=""
 AGY_CWD=""
+AGY_ENVELOPE=""
+AGY_USAGE_FILE=""
 CNATIVE_CWD=""
 CNATIVE_ACCOUNT=0
 CNATIVE_CFG=""   # seeded credentials-only CLAUDE_CONFIG_DIR for claude-native (BL-0290)
@@ -2108,6 +2127,8 @@ cleanup() {
   declare -F codeforge_collect_claude_dir >/dev/null 2>&1 && [ -n "$CCSHIM_CWD" ] && codeforge_collect_claude_dir "$CCSHIM_CWD/.claude" || true
   [ -n "$CCSHIM_CWD" ] && rm -rf "$CCSHIM_CWD" || true
   [ -n "$AGY_CWD" ] && rm -rf "$AGY_CWD" || true
+  [ -n "$AGY_ENVELOPE" ] && rm -f "$AGY_ENVELOPE" || true
+  [ -n "$AGY_USAGE_FILE" ] && rm -f "$AGY_USAGE_FILE" || true
   [ -n "$CNATIVE_CWD" ] && rm -rf "$CNATIVE_CWD" || true
   [ -n "$CNATIVE_CFG" ] && rm -rf "$CNATIVE_CFG" || true
   [ -n "$CURSOR_CWD" ] && rm -rf "$CURSOR_CWD" || true
@@ -2763,16 +2784,46 @@ else
   if [ "${NONCLAUDE_HOME_DENY_ACTIVE:-0}" -eq 1 ] && [ "${#NONCLAUDE_HOME_DENY_BWRAP_ARGS[@]}" -gt 0 ]; then
     printf -v _agy_deny_args ' %q' "${NONCLAUDE_HOME_DENY_BWRAP_ARGS[@]}"
   fi
+  # The agy result's usage (input / output / thinking) reaches the result JSON's `usage` field, so
+  # the dispatch_usage/1 ledger row carries it. `null` until the envelope has been read; an agy run
+  # whose usage cannot be read still authors exactly as before.
+  AUTHOR_USAGE_JSON="null"
+  AGY_ENVELOPE="$(mktemp -t dispatch-author-agy-envelope-XXXXXX)" || die_precondition "cannot create the agy envelope temp file"
+  AGY_USAGE_FILE="$(mktemp -t dispatch-author-agy-usage-XXXXXX)" || die_precondition "cannot create the agy usage temp file"
+  _AGY_ENVELOPE_JS='
+const fs = require("fs");
+let env = null;
+try {
+  const line = fs.readFileSync(process.argv[1], "utf8").split("\n").filter((l) => l.trim()).pop();
+  if (line) env = JSON.parse(line);
+} catch (e) { env = null; }
+if (env && typeof env === "object" && typeof env.response === "string") {
+  const buf = Buffer.from(env.response, "utf8");
+  let off = 0;
+  while (off < buf.length) off += fs.writeSync(1, buf, off, buf.length - off);
+}
+let usage = null;
+if (env && env.usage && typeof env.usage === "object" && !Array.isArray(env.usage)) usage = env.usage;
+try { fs.writeFileSync(process.argv[2], JSON.stringify(usage)); } catch (e) { /* usage is optional */ }
+'
   {
     printf '#!/usr/bin/env bash\n'
     printf 'cd %q || exit 9\n' "$AGY_CWD"
     # The prompt travels on STDIN as stream-json (lib/agy-stream-json.js appends the stream flags and
-    # unwraps the `result` event), so there is no argv-size ceiling; the helper prints result.response.
-    printf 'exec node %q run --prompt-file %q -- bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs /dev/shm --tmpfs /run/user --bind %q %q --tmpfs %q --tmpfs %q --tmpfs %q%s --unshare-pid --die-with-parent --chdir %q %q --model %q %s --dangerously-skip-permissions --print-timeout %q\n' \
+    # re-emits the `result` event as the legacy json envelope, like dispatch-review.sh), so there is
+    # no argv-size ceiling. The envelope goes to a side file and the wrapper then prints
+    # result.response on stdout byte for byte, exactly as the response emit did, so the captured
+    # draft is unchanged; the envelope's usage lands next to it for the result JSON. The helper's
+    # exit status stays the wrapper's.
+    printf 'node %q run --prompt-file %q --emit envelope -- bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs /dev/shm --tmpfs /run/user --bind %q %q --tmpfs %q --tmpfs %q --tmpfs %q%s --unshare-pid --die-with-parent --chdir %q %q --model %q %s --dangerously-skip-permissions --print-timeout %q > %q\n' \
       "$_AUTHOR_SELF_DIR/lib/agy-stream-json.js" "$PROMPT_FILE" \
       "$AGY_CWD" "$AGY_CWD" "$AGY_STATE_LOG" "$AGY_STATE_CRASHES" "$AGY_STATE_BIN" \
       "$_agy_deny_args" \
-      "$AGY_CWD" "$AGY_BIN" "$MODEL" "${AGY_EFFORT:+--effort $AGY_EFFORT}" "$AGY_PRINT_TIMEOUT"
+      "$AGY_CWD" "$AGY_BIN" "$MODEL" "${AGY_EFFORT:+--effort $AGY_EFFORT}" "$AGY_PRINT_TIMEOUT" \
+      "$AGY_ENVELOPE"
+    printf '_agy_rc=$?\n'
+    printf 'node -e %q %q %q\n' "$_AGY_ENVELOPE_JS" "$AGY_ENVELOPE" "$AGY_USAGE_FILE"
+    printf 'exit "$_agy_rc"\n'
   } > "$RUN_SH"
   chmod +x "$RUN_SH"
   # agy ignores SIGTERM. The shared kill-after (author_kill_grace /
@@ -2787,6 +2838,21 @@ else
   author_remap_kill_exit "$AGY_TIMEOUT_START"
   set -e
   rm -rf "$RUN_SH"
+  # Usage from the envelope (never a guess): an object or null, nothing else reaches the result JSON.
+  if [ -s "$AGY_USAGE_FILE" ]; then
+    _agy_usage="$(node -e '
+      const fs = require("fs");
+      let u = null;
+      try {
+        const v = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+        if (v && typeof v === "object" && !Array.isArray(v)) u = v;
+      } catch (e) { u = null; }
+      process.stdout.write(JSON.stringify(u));
+    ' "$AGY_USAGE_FILE" 2>/dev/null || true)"
+    if [ -n "$_agy_usage" ]; then
+      AUTHOR_USAGE_JSON="$_agy_usage"
+    fi
+  fi
 fi
 
 author_note_watch

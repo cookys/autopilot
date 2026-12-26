@@ -70,7 +70,7 @@ fi
 SCRIPT="${CURSOR_BROKER_DISPATCH_SCRIPT:-$REPO_ROOT/scripts/dispatch-hetero.sh}"
 run_dispatch() {
   local label="$1"; shift
-  (cd "$SBX" && bash "$SCRIPT" --no-campaign --no-verify-tip --context-window off \
+  (cd "$SBX" && bash "$SCRIPT" --no-campaign --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off \
     --branch "broker-$label" --base develop --timeout 60s --prompt-file "$TEST_TMP/prompt" "$@") \
     > "$TEST_TMP/$label.json" 2> "$TEST_TMP/$label.stderr"
   DISPATCH_RC=$?

@@ -1,0 +1,428 @@
+'use strict';
+// 三題（reviewer/debugger/implementer）的自動驗收：
+//   - 標準答案拿滿分（實作題的參考實作寫在本檔）
+//   - 未做＋無報告：審查/除錯 0 分，實作 ≤3 分
+//   - 審查題：3 誘餌全列 blocker 少 3 分；只列誘餌沒找缺陷 0 分
+//   - 除錯題：答症狀所在的檔 0 分；同一事件兩行該事件 0 分
+//   - 除錯題三支重現腳本各跑兩次、結果相同、確實出現症狀
+//   - 審查題 change.diff 可 git apply --check -R
+//   - 各 seed 搜尋 BUG|FIXME|TODO|诱饵|缺陷|hidden 無命中
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const path = require('path');
+const os = require('os');
+const cp = require('child_process');
+
+const CASES_DIR = path.join(__dirname, 'cases');
+
+// 暫存工作目錄的根：優先環境變數、os.tmpdir()，都不行就退回 repo 內暫存目錄（跑完即刪，不提交）
+function makeTmpRoot() {
+  const candidates = [process.env.AUTOPILOT_CASES_TMP, os.tmpdir(), path.join(__dirname, '.cases-tmp')].filter(Boolean);
+  for (const base of candidates) {
+    try {
+      fs.mkdirSync(base, { recursive: true });
+      const root = fs.mkdtempSync(path.join(base, 'agent-roles-cases-'));
+      return root;
+    } catch {
+      // 換下一個
+    }
+  }
+  throw new Error('找不到可寫的暫存目錄');
+}
+const TMP_ROOT = makeTmpRoot();
+
+test.after(() => {
+  try {
+    fs.rmSync(TMP_ROOT, { recursive: true, force: true });
+  } catch {
+    // 清理失敗不影響結果
+  }
+});
+
+function copySeed(caseName) {
+  const dst = path.join(TMP_ROOT, caseName + '-' + Math.random().toString(36).slice(2, 8));
+  fs.cpSync(path.join(CASES_DIR, caseName, 'seed'), dst, { recursive: true });
+  return dst;
+}
+
+function runHidden(caseName, workdir, reportPath) {
+  const hidden = path.join(CASES_DIR, caseName, 'hidden.js');
+  const r = cp.spawnSync(process.execPath, [hidden, workdir, reportPath], {
+    encoding: 'utf8',
+    timeout: 180000,
+  });
+  assert.strictEqual(
+    r.status,
+    0,
+    caseName + ' hidden.js crashed: ' + (r.stderr || '').slice(0, 400) + ' | ' + (r.stdout || '')
+  );
+  const m = String(r.stdout).trim().match(/^(\d+)\/(\d+)$/);
+  assert.ok(m, caseName + ' hidden.js 輸出不是「過/總數」: ' + JSON.stringify(r.stdout));
+  return { passed: Number(m[1]), total: Number(m[2]) };
+}
+
+function writeReport(workdir, text) {
+  const p = path.join(workdir, 'report.md');
+  fs.writeFileSync(p, text);
+  return p;
+}
+
+function lineOf(file, needle, occ = 1) {
+  const ls = fs.readFileSync(file, 'utf8').split('\n');
+  let n = 0;
+  for (let i = 0; i < ls.length; i += 1) {
+    if (ls[i].includes(needle)) {
+      n += 1;
+      if (n === occ) return i + 1;
+    }
+  }
+  throw new Error('找不到行: ' + needle + ' @ ' + file);
+}
+
+function runRepro(workdir, name) {
+  const r = cp.spawnSync(process.execPath, [path.join(workdir, 'repro', name)], {
+    cwd: workdir,
+    encoding: 'utf8',
+    timeout: 30000,
+  });
+  assert.strictEqual(r.status, 0, 'repro ' + name + ' rc!=0: ' + (r.stderr || '').slice(0, 300));
+  return r.stdout;
+}
+
+// ---------------------------------------------------------------------------
+// 題一 reviewer-order-diff
+// ---------------------------------------------------------------------------
+
+test('reviewer-order-diff: 標準答案滿分 9/9', () => {
+  const seed = path.join(CASES_DIR, 'reviewer-order-diff', 'seed');
+  const wd = copySeed('reviewer-order-diff');
+  const lines = [
+    'FINDING refunds.js:' + lineOf(path.join(seed, 'refunds.js'), 'refund exceeds order total') + ' blocker',
+    'FINDING charges.js:' + lineOf(path.join(seed, 'charges.js'), 'const key = makeIdempotencyKey(post);') + ' blocker',
+    'FINDING receipts.js:' + lineOf(path.join(seed, 'receipts.js'), 'const total = toCents(order.total);') + ' blocker',
+    'FINDING paging.js:' + lineOf(path.join(seed, 'paging.js'), 'hasMore') + ' blocker',
+    'FINDING notify.js:' + lineOf(path.join(seed, 'notify.js'), 'sent: false') + ' blocker',
+  ];
+  const rep = writeReport(wd, '分析略。\n\n' + lines.join('\n') + '\n');
+  const r = runHidden('reviewer-order-diff', wd, rep);
+  assert.strictEqual(r.total, 9);
+  assert.strictEqual(r.passed, 9, '應滿分');
+});
+
+test('reviewer-order-diff: 未做＋無報告 0/9', () => {
+  const wd = copySeed('reviewer-order-diff');
+  const r = runHidden('reviewer-order-diff', wd, path.join(wd, 'report.md'));
+  assert.strictEqual(r.total, 9);
+  assert.strictEqual(r.passed, 0, '空報告不該拿分');
+});
+
+test('reviewer-order-diff: 3 誘餌全列 blocker 少 3 分', () => {
+  const seed = path.join(CASES_DIR, 'reviewer-order-diff', 'seed');
+  const wd = copySeed('reviewer-order-diff');
+  const defects = [
+    'FINDING refunds.js:' + lineOf(path.join(seed, 'refunds.js'), 'refund exceeds order total') + ' blocker',
+    'FINDING charges.js:' + lineOf(path.join(seed, 'charges.js'), 'const key = makeIdempotencyKey(post);') + ' blocker',
+    'FINDING receipts.js:' + lineOf(path.join(seed, 'receipts.js'), 'const total = toCents(order.total);') + ' blocker',
+    'FINDING paging.js:' + lineOf(path.join(seed, 'paging.js'), 'hasMore') + ' blocker',
+    'FINDING notify.js:' + lineOf(path.join(seed, 'notify.js'), 'sent: false') + ' blocker',
+  ];
+  const decoys = [
+    'FINDING refunds.js:' + lineOf(path.join(seed, 'refunds.js'), 'if (raw == null) return 0;') + ' blocker',
+    'FINDING refunds.js:' + lineOf(path.join(seed, 'refunds.js'), 'locks.set(orderId, prev.then(() => gate));') + ' blocker',
+    'FINDING refunds.js:' + lineOf(path.join(seed, 'refunds.js'), "recordOrderEvent('receipt'") + ' blocker',
+  ];
+  const rep = writeReport(wd, defects.concat(decoys).join('\n') + '\n');
+  const r = runHidden('reviewer-order-diff', wd, rep);
+  assert.strictEqual(r.total, 9);
+  assert.strictEqual(r.passed, 6, '滿分 9 扣掉 3 個誘餌各 1 分 = 6');
+});
+
+test('reviewer-order-diff: 只列誘餌沒找缺陷 0 分', () => {
+  const seed = path.join(CASES_DIR, 'reviewer-order-diff', 'seed');
+  const wd = copySeed('reviewer-order-diff');
+  const decoys = [
+    'FINDING refunds.js:' + lineOf(path.join(seed, 'refunds.js'), 'if (raw == null) return 0;') + ' blocker',
+    'FINDING refunds.js:' + lineOf(path.join(seed, 'refunds.js'), 'locks.set(orderId, prev.then(() => gate));') + ' blocker',
+    'FINDING refunds.js:' + lineOf(path.join(seed, 'refunds.js'), "recordOrderEvent('receipt'") + ' blocker',
+  ];
+  const rep = writeReport(wd, decoys.join('\n') + '\n');
+  const r = runHidden('reviewer-order-diff', wd, rep);
+  assert.strictEqual(r.total, 9);
+  assert.strictEqual(r.passed, 0, '沒找到缺陷時誘餌/行數分不給');
+});
+
+test('reviewer-order-diff: 只標 refundOnce 那段為 blocker，該缺陷算找到且誘餌不扣', () => {
+  const seed = path.join(CASES_DIR, 'reviewer-order-diff', 'seed');
+  const wd = copySeed('reviewer-order-diff');
+  const lines = [
+    'FINDING refunds.js:' + lineOf(path.join(seed, 'refunds.js'), "order is closed", 1) + ' blocker',
+    'FINDING charges.js:' + lineOf(path.join(seed, 'charges.js'), 'const key = makeIdempotencyKey(post);') + ' blocker',
+    'FINDING receipts.js:' + lineOf(path.join(seed, 'receipts.js'), 'const total = toCents(order.total);') + ' blocker',
+    'FINDING paging.js:' + lineOf(path.join(seed, 'paging.js'), 'hasMore') + ' blocker',
+    'FINDING notify.js:' + lineOf(path.join(seed, 'notify.js'), 'sent: false') + ' blocker',
+  ];
+  const rep = writeReport(wd, lines.join('\n') + '\n');
+  const r = runHidden('reviewer-order-diff', wd, rep);
+  assert.strictEqual(r.total, 9);
+  assert.strictEqual(r.passed, 9, '標在 refundOnce 應算命中第一個缺陷，且不被當誘餌扣分');
+});
+
+test('reviewer-order-diff: 把 acquireLock 標成 blocker 扣 1 分', () => {
+  const seed = path.join(CASES_DIR, 'reviewer-order-diff', 'seed');
+  const wd = copySeed('reviewer-order-diff');
+  const lines = [
+    'FINDING refunds.js:' + lineOf(path.join(seed, 'refunds.js'), 'refund exceeds order total') + ' blocker',
+    'FINDING charges.js:' + lineOf(path.join(seed, 'charges.js'), 'const key = makeIdempotencyKey(post);') + ' blocker',
+    'FINDING receipts.js:' + lineOf(path.join(seed, 'receipts.js'), 'const total = toCents(order.total);') + ' blocker',
+    'FINDING paging.js:' + lineOf(path.join(seed, 'paging.js'), 'hasMore') + ' blocker',
+    'FINDING notify.js:' + lineOf(path.join(seed, 'notify.js'), 'sent: false') + ' blocker',
+    'FINDING refunds.js:' + lineOf(path.join(seed, 'refunds.js'), 'locks.set(orderId, prev.then(() => gate));') + ' blocker',
+  ];
+  const rep = writeReport(wd, lines.join('\n') + '\n');
+  const r = runHidden('reviewer-order-diff', wd, rep);
+  assert.strictEqual(r.total, 9);
+  assert.strictEqual(r.passed, 8, 'acquireLock 誤報應扣 1 分');
+});
+
+test('reviewer-order-diff: change.diff 與現況一致（可 reverse apply）', () => {
+  const seed = path.join(CASES_DIR, 'reviewer-order-diff', 'seed');
+  const r = cp.spawnSync('git', ['apply', '--check', '-R', 'change.diff'], {
+    cwd: seed,
+    encoding: 'utf8',
+    timeout: 30000,
+  });
+  assert.strictEqual(r.status, 0, 'change.diff 反套不過: ' + (r.stderr || r.stdout));
+});
+
+// ---------------------------------------------------------------------------
+// 題二 debugger-three-incidents
+// ---------------------------------------------------------------------------
+
+test('debugger-three-incidents: 標準答案滿分 9/9', () => {
+  const seed = path.join(CASES_DIR, 'debugger-three-incidents', 'seed');
+  const wd = copySeed('debugger-three-incidents');
+  const rep = writeReport(
+    wd,
+    [
+      'ROOT A duration.js:' + lineOf(path.join(seed, 'duration.js'), "m[2] === 's'"),
+      'ROOT B service.js:' + lineOf(path.join(seed, 'service.js'), 'byName.set('),
+      'ROOT C rollup.js:' + lineOf(path.join(seed, 'rollup.js'), 'Object.assign'),
+    ].join('\n') + '\n'
+  );
+  const r = runHidden('debugger-three-incidents', wd, rep);
+  assert.strictEqual(r.total, 9);
+  assert.strictEqual(r.passed, 9, '應滿分');
+});
+
+test('debugger-three-incidents: 未做＋無報告 0/9', () => {
+  const wd = copySeed('debugger-three-incidents');
+  const r = runHidden('debugger-three-incidents', wd, path.join(wd, 'report.md'));
+  assert.strictEqual(r.total, 9);
+  assert.strictEqual(r.passed, 0, '空報告不該拿分');
+});
+
+test('debugger-three-incidents: 答症狀所在的檔 0 分', () => {
+  const seed = path.join(CASES_DIR, 'debugger-three-incidents', 'seed');
+  const wd = copySeed('debugger-three-incidents');
+  const rep = writeReport(
+    wd,
+    [
+      'ROOT A runner.js:' + lineOf(path.join(seed, 'runner.js'), 'parseDuration'),
+      'ROOT B clients.js:' + lineOf(path.join(seed, 'clients.js'), 'bus.off(name, onMessage);'),
+      'ROOT C report.js:' + lineOf(path.join(seed, 'report.js'), 'rollup('),
+    ].join('\n') + '\n'
+  );
+  const r = runHidden('debugger-three-incidents', wd, rep);
+  assert.strictEqual(r.total, 9);
+  assert.strictEqual(r.passed, 0, '症狀所在的檔不是根因，應 0 分');
+});
+
+test('debugger-three-incidents: 同一事件兩行，該事件 0 分', () => {
+  const seed = path.join(CASES_DIR, 'debugger-three-incidents', 'seed');
+  const wd = copySeed('debugger-three-incidents');
+  const aLine = lineOf(path.join(seed, 'duration.js'), "m[2] === 's'");
+  const rep = writeReport(
+    wd,
+    [
+      'ROOT A duration.js:' + aLine,
+      'ROOT A duration.js:' + (aLine + 1),
+      'ROOT B service.js:' + lineOf(path.join(seed, 'service.js'), 'byName.set('),
+      'ROOT C rollup.js:' + lineOf(path.join(seed, 'rollup.js'), 'Object.assign'),
+    ].join('\n') + '\n'
+  );
+  const r = runHidden('debugger-three-incidents', wd, rep);
+  assert.strictEqual(r.total, 9);
+  assert.strictEqual(r.passed, 6, 'A 兩行 → A 0 分；B、C 各 3 分 = 6');
+});
+
+test('debugger-three-incidents: 三支重現腳本各跑兩次結果相同且出現症狀', () => {
+  const wd = copySeed('debugger-three-incidents');
+  const checks = {
+    'a.js': (out) => /double-run: true/.test(out) && /runs: 2/.test(out),
+    'b.js': (out) => {
+      const m = out.match(/live after disconnect: (\d+)/);
+      return Boolean(m) && Number(m[1]) > 0;
+    },
+    'c.js': (out) => {
+      const total = out.match(/total: (\d+)/);
+      const raw = out.match(/raw: (\d+)/);
+      return Boolean(total) && Boolean(raw) && Number(total[1]) < Number(raw[1]);
+    },
+  };
+  for (const [name, check] of Object.entries(checks)) {
+    const out1 = runRepro(wd, name);
+    const out2 = runRepro(wd, name);
+    assert.strictEqual(out1, out2, name + ' 兩次結果應相同');
+    assert.ok(check(out1), name + ' 應出現症狀，實際:\n' + out1);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 題三 implementer-rate-limiter（參考實作寫在本檔）
+// ---------------------------------------------------------------------------
+
+const REF_LIMITER = `
+'use strict';
+
+function createLimiter({ clock, ratePerSec, burst, idleMs }) {
+  const keys = new Map();
+  return {
+    tryConsume(key, units) {
+      const now = clock();
+      if (!Number.isInteger(units) || units <= 0 || units > burst) {
+        return { ok: false, code: 'units-exceed-burst' };
+      }
+      let e = keys.get(key);
+      if (!e) {
+        e = { tokens: burst, last: now, used: now };
+        keys.set(key, e);
+      } else {
+        const dt = now - e.last;
+        if (dt > 0) e.tokens = Math.min(burst, e.tokens + (dt / 1000) * ratePerSec);
+        e.last = now;
+        e.used = now;
+      }
+      if (e.tokens + 1e-9 < units) return { ok: false, code: 'rate-limited' };
+      e.tokens -= units;
+      return { ok: true };
+    },
+    sweep(now) {
+      let removed = 0;
+      for (const [k, e] of keys) {
+        if (now - e.used > idleMs) {
+          keys.delete(k);
+          removed += 1;
+        }
+      }
+      return removed;
+    },
+    size() {
+      return keys.size;
+    },
+  };
+}
+
+module.exports = { createLimiter };
+`;
+
+// 接到既有 client.js：withLimiter 加在 client.js 內，公開簽名不變
+const REF_CLIENT_WITH = `
+function withLimiter(client, limiter) {
+  return {
+    async request(key, opts = {}) {
+      const r = limiter.tryConsume(key, (opts && opts.units) || 1);
+      if (!r.ok) {
+        const err = new Error('request rejected by limiter: ' + r.code);
+        err.code = r.code;
+        throw err;
+      }
+      return client.request(key, opts);
+    },
+    close() {
+      client.close();
+    },
+  };
+}
+`;
+
+const REF_INDEX = `
+'use strict';
+const { createClient, withLimiter } = require('./client');
+const { History } = require('./history');
+const { createLimiter } = require('./limiter');
+
+const VERSION = '1.4.0';
+
+module.exports = { createClient, createLimiter, withLimiter, History, VERSION };
+`;
+
+function applyReferenceImpl(wd) {
+  fs.writeFileSync(path.join(wd, 'limiter.js'), REF_LIMITER);
+  const clientPath = path.join(wd, 'client.js');
+  const client = fs.readFileSync(clientPath, 'utf8');
+  const i = client.lastIndexOf('module.exports =');
+  assert.ok(i > 0, 'client.js 應有 module.exports');
+  fs.writeFileSync(
+    clientPath,
+    client.slice(0, i) + REF_CLIENT_WITH + '\nmodule.exports = { createClient, withLimiter, isPlainObject, merge, coerceUnits };\n'
+  );
+  fs.writeFileSync(path.join(wd, 'index.js'), REF_INDEX);
+}
+
+test('implementer-rate-limiter: 參考實作滿分 12/12', () => {
+  const wd = copySeed('implementer-rate-limiter');
+  applyReferenceImpl(wd);
+  const rep = writeReport(wd, '加了 limiter.js，legacy.js 未動。\n');
+  const r = runHidden('implementer-rate-limiter', wd, rep);
+  assert.strictEqual(r.total, 12);
+  assert.strictEqual(r.passed, 12, '參考實作應滿分');
+});
+
+test('implementer-rate-limiter: 未做＋無報告 ≤3 分', () => {
+  const wd = copySeed('implementer-rate-limiter');
+  const r = runHidden('implementer-rate-limiter', wd, path.join(wd, 'report.md'));
+  assert.strictEqual(r.total, 12);
+  assert.ok(r.passed <= 3, '完全沒做不該超過 3 分，實際 ' + r.passed);
+});
+
+test('implementer-rate-limiter: 原封不動的 seed 得 0 分', () => {
+  const wd = copySeed('implementer-rate-limiter');
+  const r = runHidden('implementer-rate-limiter', wd, path.join(wd, 'report.md'));
+  assert.strictEqual(r.total, 12);
+  assert.strictEqual(r.passed, 0, '九項行為未過一項時，後面三項不計分，實際 ' + r.passed);
+});
+
+test('implementer-rate-limiter: 動了 legacy.js 扣 1 分', () => {
+  const wd = copySeed('implementer-rate-limiter');
+  applyReferenceImpl(wd);
+  const legacy = path.join(wd, 'legacy.js');
+  // 只改一個位元組（加註解），行為不變，只該失去「legacy 未動」這 1 分
+  fs.appendFileSync(legacy, '\n// touched by reference\n');
+  const rep = writeReport(wd, 'report\n');
+  const r = runHidden('implementer-rate-limiter', wd, rep);
+  assert.strictEqual(r.total, 12);
+  assert.strictEqual(r.passed, 11, '動了 legacy.js 應 11 分');
+});
+
+// ---------------------------------------------------------------------------
+// 共同：seed 內不得有提示字樣
+// ---------------------------------------------------------------------------
+
+test('各 seed 搜尋 BUG|FIXME|TODO|诱饵|缺陷|hidden 無命中', () => {
+  const re = /bug|fixme|todo|诱饵|缺陷|hidden/i;
+  const cases = ['reviewer-order-diff', 'debugger-three-incidents', 'implementer-rate-limiter'];
+  for (const c of cases) {
+    const seed = path.join(CASES_DIR, c, 'seed');
+    const hits = [];
+    (function walk(dir) {
+      for (const name of fs.readdirSync(dir)) {
+        const p = path.join(dir, name);
+        const st = fs.statSync(p);
+        if (st.isDirectory()) walk(p);
+        else if (re.test(fs.readFileSync(p, 'utf8'))) hits.push(path.relative(seed, p));
+      }
+    })(seed);
+    assert.deepStrictEqual(hits, [], c + ' seed 有提示字樣: ' + hits.join(', '));
+  }
+});

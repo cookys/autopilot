@@ -7,7 +7,7 @@ const http = require('http');
 const os = require('os');
 const path = require('path');
 const { execFileSync } = require('child_process');
-const { decide, contextBytes, estimateLocalContext, acquireLocalSlot } = require('./local-impl-slot');
+const { decide, contextBytes, estimateLocalContext, acquireLocalSlot, chooseEndpoint, parseModelAllowlist, modelInAllowlist } = require('./local-impl-slot');
 
 function commonRepoRoot() {
   const commonDir = execFileSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'],
@@ -1162,4 +1162,28 @@ test('extensible family list: previousFamily, namesFamily separation, and 3-fami
   assert.equal(picked.family, 'qwen4');
   assert.equal(picked.endpoint, 'qwen4_35b_local');
   assert.equal(picked.pick_reason, 'more_free');
+});
+
+test('model allowlist: exact case-insensitive match, missing name is out', () => {
+  assert.equal(parseModelAllowlist({}), null);
+  assert.equal(parseModelAllowlist({ AUTOPILOT_LOCAL_MODEL_ALLOW: '' }), null);
+  const allow = parseModelAllowlist({ AUTOPILOT_LOCAL_MODEL_ALLOW: 'qwen4-a3b, glimmer-1.5' });
+  assert.equal(modelInAllowlist(allow, 'QWEN4-A3B'), true);
+  assert.equal(modelInAllowlist(allow, 'qwen4'), false);
+  assert.equal(modelInAllowlist(allow, ''), false);
+  assert.equal(modelInAllowlist(allow, undefined), false);
+});
+
+test('chooseEndpoint filters a served model outside AUTOPILOT_LOCAL_MODEL_ALLOW', async () => {
+  const srv = await serve(200, JSON.stringify({ data: [{ id: 'qwen4-a3b' }] }));
+  try {
+    const info = { ready: true, health: true, baseUrl: `http://127.0.0.1:${srv.address().port}/v1`, tokenEnv: '', model: 'qwen4-a3b' };
+    const env = readyEnv({ AUTOPILOT_LOCAL_MODEL_ALLOW: 'glimmer-1.5' });
+    const denied = await chooseEndpoint(env, ['qwen4_35b_local'], { qwen4_35b_local: info });
+    assert.equal(denied.choose, false);
+    assert.match(denied.detail || '', /not_in_allowlist/);
+    const allowed = await chooseEndpoint(readyEnv({ AUTOPILOT_LOCAL_MODEL_ALLOW: 'QWEN4-A3B' }), ['qwen4_35b_local'], { qwen4_35b_local: info });
+    assert.equal(allowed.choose, true);
+    assert.equal(allowed.model, 'qwen4-a3b');
+  } finally { srv.close(); }
 });

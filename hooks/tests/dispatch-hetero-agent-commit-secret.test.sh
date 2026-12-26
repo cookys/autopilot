@@ -144,7 +144,7 @@ printf 'edit the tree\n' > "$PROMPT"
 run_case() {
   local br="$1" stub="$2"
   EXIT=0
-  OUT="$(cd "$SBX" && "$SCRIPT" --branch "$br" --prompt-file "$PROMPT" --agy-bin "$stub" --runner agy --pin-reason "test fixture" --no-verify-tip 2>&1)" || EXIT=$?
+  OUT="$(cd "$SBX" && "$SCRIPT" --branch "$br" --prompt-file "$PROMPT" --agy-bin "$stub" --runner agy --pin-reason "test fixture" --no-verify-tip --no-verify-reason test-stub-scores-own-output 2>&1)" || EXIT=$?
   J="$(last_json "$OUT")"
 }
 

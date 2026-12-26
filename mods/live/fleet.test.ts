@@ -1,7 +1,7 @@
 // mods/live/fleet.test.ts — the Fleet tab's data, pure half (fleet.ts): parsing the hub's task tree, the stuck rules, the lane grouping and the feed's TTL.
 // The mounted half (the tab drawn from a mocked `fleet tasks --tree --json`) is in live.test.ts ("G23 Fleet tab"). Run through `bash mods/live/run-tests.sh`.
 import { test, expect } from 'claude-code/testing'
-import { FLEET_ARGV, FLEET_MAX_BYTES, FLEET_TITLE_MAX, capTitle, fleetLanes, fleetSummary, fleetView, makeFleetFeed, othersView, utf8Bytes, OPEN_UNACCEPTED_MS, parseFleetTasks, QUIET_MS, STALE_NO_PROGRESS_MS, stuckOf, taskTitle, ulidMs } from './fleet'
+import { FLEET_MAX_BYTES, FLEET_TITLE_MAX, capTitle, fleetArgv, fleetLanes, fleetSummary, fleetSummaryDocument, fleetView, makeFleetFeed, othersView, utf8Bytes, OPEN_UNACCEPTED_MS, parseFleetTasks, QUIET_MS, STALE_NO_PROGRESS_MS, stuckOf, taskTitle, ulidMs } from './fleet'
 import type { FleetLane, FleetRow, FleetTask } from './fleet'
 import { stateOf } from './ui'
 import { fleetTabLines } from './tabs'
@@ -9,6 +9,8 @@ import { makeT, T_EN } from './i18n'
 import type { LiveSnapshot } from './model'
 
 const NOW = Date.parse('2026-11-03T00:00:00.000Z')
+// the argv the caller builds (register.ts, over the plugin root): node running the slimming script
+const ARGV = fleetArgv('.')
 const CROCKFORD = '0123456789ABCDEFGHJKMNPQRSTVWXYZ'
 // a ULID for `ms` (the test's own encoder, so the decoder is checked against an independent writer)
 function ulid(ms: number, tail = 'Q'.repeat(16)): string {
@@ -82,10 +84,10 @@ test('an output over the byte bound, or one the engine cut, is refused and the l
   let reply: { exitCode: number; stdout: string; stderr: string; isStdoutTruncated?: boolean } = { exitCode: 0, stdout: good, stderr: '' }
   const feed = makeFleetFeed(0)
   const run = async () => reply
-  expect(await feed.refresh(run, NOW)).toBe(true)
+  expect(await feed.refresh(run, ARGV, NOW)).toBe(true)
   expect(feed.rows().map(r => r.title)).toEqual(['kept'])
   reply = { exitCode: 0, stdout: '[' + ' '.repeat(FLEET_MAX_BYTES) + ']', stderr: '' }
-  expect(await feed.refresh(run, NOW + 1)).toBe(true)
+  expect(await feed.refresh(run, ARGV, NOW + 1)).toBe(true)
   expect(feed.error()).toContain('not read')
   expect(feed.rows().map(r => r.title)).toEqual(['kept'])
   expect(feed.fetchedMs()).toBe(NOW)
@@ -94,12 +96,12 @@ test('an output over the byte bound, or one the engine cut, is refused and the l
   expect(cjk.length).toBeLessThan(FLEET_MAX_BYTES)
   expect(utf8Bytes(cjk)).toBeGreaterThan(FLEET_MAX_BYTES)
   reply = { exitCode: 0, stdout: cjk, stderr: '' }
-  expect(await feed.refresh(run, NOW + 2)).toBe(true)
+  expect(await feed.refresh(run, ARGV, NOW + 2)).toBe(true)
   expect(feed.error()).toContain('not read')
   expect(feed.rows().map(r => r.title)).toEqual(['kept'])
   expect(feed.fetchedMs()).toBe(NOW)
   reply = { exitCode: 0, stdout: good.replace('kept', 'cut'), stderr: '', isStdoutTruncated: true }
-  expect(await feed.refresh(run, NOW + 3)).toBe(true)
+  expect(await feed.refresh(run, ARGV, NOW + 3)).toBe(true)
   expect(feed.error()).toContain('not read')
   expect(feed.rows().map(r => r.title)).toEqual(['kept'])
 })
@@ -254,24 +256,25 @@ test('the feed runs the CLI once per TTL and never twice at once; a failed run k
     return reply
   }
   const feed = makeFleetFeed(30_000)
-  expect(await feed.refresh(run, NOW)).toBe(true)
-  expect(calls).toEqual([FLEET_ARGV.join(' ')])
+  expect(ARGV).toEqual(['node', './scripts/fleet-rows.js']) // node runs the slimming script, no direct fleet call
+  expect(await feed.refresh(run, ARGV, NOW)).toBe(true)
+  expect(calls).toEqual([ARGV.join(' ')])
   expect(feed.rows().length).toBe(1)
   expect(feed.fetchedMs()).toBe(NOW)
-  expect(await feed.refresh(run, NOW + 29_999)).toBe(false) // inside the TTL
+  expect(await feed.refresh(run, ARGV, NOW + 29_999)).toBe(false) // inside the TTL
   gate = new Promise<void>(res => { release = res })
-  const slow = feed.refresh(run, NOW + 30_000)
-  expect(await feed.refresh(run, NOW + 90_000, true)).toBe(false) // one run at a time, even forced
+  const slow = feed.refresh(run, ARGV, NOW + 30_000)
+  expect(await feed.refresh(run, ARGV, NOW + 90_000, true)).toBe(false) // one run at a time, even forced
   release()
   expect(await slow).toBe(true)
   gate = null
   reply = { exitCode: 2, stdout: '', stderr: 'hub unreachable\nretry later' }
-  expect(await feed.refresh(run, NOW + 60_000)).toBe(true)
+  expect(await feed.refresh(run, ARGV, NOW + 60_000)).toBe(true)
   expect(feed.error()).toBe('hub unreachable')
   expect(feed.rows().length).toBe(1) // the last good rows stay
   expect(feed.fetchedMs()).toBe(NOW + 30_000) // and their time: the pane shows how old they are
   reply = { exitCode: 0, stdout: 'not json', stderr: '' }
-  expect(await feed.refresh(run, NOW + 90_000)).toBe(true)
+  expect(await feed.refresh(run, ARGV, NOW + 90_000)).toBe(true)
   expect(feed.error()).not.toBe(null)
   expect(calls.length).toBe(4)
 })
@@ -310,11 +313,19 @@ test('fleetSummary: topStuck is the first flagged row in the tab order with its 
   const s = summaryOf([
     r({ id: ulid(NOW - 1000, 'A'.repeat(16)), lane: 'a--claude', state: 'running' }),
     r({ id: ulid(NOW - OPEN_UNACCEPTED_MS - 5, 'B'.repeat(16)), lane: 'a--claude', state: 'open', title: 'nobody took it', createdMs: NOW - OPEN_UNACCEPTED_MS - 5 }),
-  ], { fetchedMs: NOW - 40_000, error: 'hub unreachable', capped: 7 })
+  ], { fetchedMs: NOW - 40_000, capped: 7 })
   expect(s.topStuck).toEqual({ lane: 'a--claude', host: 'h', title: 'nobody took it', ageMs: OPEN_UNACCEPTED_MS + 5, rule: 'unaccepted' })
-  expect([s.fetchedMs, s.error, s.capped]).toEqual([NOW - 40_000, 'hub unreachable', 7])
+  expect([s.fetchedMs, s.error, s.capped]).toEqual([NOW - 40_000, null, 7])
   expect(summaryOf([r({ state: 'running' })]).topStuck).toBe(null)
   expect(summaryOf([], { fetchedMs: null }).fetchedMs).toBe(null)
+  // an errored fetch publishes no counts at all, last-good rows included: unreadable is not zero
+  const e = summaryOf([
+    r({ id: ulid(NOW - 1000, 'A'.repeat(16)), lane: 'a--claude', state: 'running' }),
+    r({ id: ulid(NOW - OPEN_UNACCEPTED_MS - 5, 'B'.repeat(16)), lane: 'a--claude', state: 'open', title: 'nobody took it', createdMs: NOW - OPEN_UNACCEPTED_MS - 5 }),
+  ], { fetchedMs: NOW - 40_000, error: 'hub unreachable', capped: 7 })
+  expect(e.topStuck).toBe(null)
+  expect(e.totals).toBe(null)
+  expect(e.lanes).toEqual([])
 })
 
 test('capTitle: at most FLEET_TITLE_MAX characters (CJK counts one each), ending in … only when cut', () => {
@@ -332,6 +343,18 @@ test('capTitle: at most FLEET_TITLE_MAX characters (CJK counts one each), ending
 test('fleetView feeds fleetSummary unchanged (the register.ts path): a fresh feed with no run yet publishes no time and no lanes', () => {
   const s = fleetSummary(fleetView(makeFleetFeed(), NOW), drawn)
   expect(s).toEqual({ v: 1, fetchedMs: null, error: null, capped: 0, totals: { needYou: 0, failed: 0, stuck: 0, running: 0, waiting: 0 }, lanes: [], topStuck: null })
+})
+
+test('a failed fetch publishes no counts: totals null, lanes empty, topStuck null — the written JSON carries "totals":null, never zeros', async () => {
+  const feed = makeFleetFeed(0)
+  await feed.refresh(async () => ({ exitCode: 2, stdout: '', stderr: 'hub unreachable' }), ARGV, NOW)
+  expect(feed.error()).toBe('hub unreachable')
+  const s = fleetSummary(fleetView(feed, NOW), drawn)
+  expect(s.totals).toBe(null)
+  expect(s.lanes).toEqual([])
+  expect(s.topStuck).toBe(null)
+  expect(s.error).toBe('hub unreachable')
+  expect(JSON.stringify(fleetSummaryDocument(s))).toContain('"totals":null')
 })
 
 // ---- fleetcards 1: othersView (the PM host's mirror and to-do files, read only) ----

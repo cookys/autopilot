@@ -21,11 +21,16 @@ const {
   assembleDoc,
   fleetFieldError,
   validateTrioBlock,
+  runnerDefaultModel,
+  renameModel,
 } = require('./lib/model-pool');
 
 function usage() {
   process.stdout.write('usage: model-pool.js show [--role R]\n');
   process.stdout.write('       model-pool.js consult --role R --model M [--runner U]\n');
+  process.stdout.write('       model-pool.js pool-rows --role R\n');
+  process.stdout.write('       model-pool.js default-model --runner U --role R\n');
+  process.stdout.write('       model-pool.js rename-model --runner U --model M\n');
   process.stdout.write('       model-pool.js source\n');
   process.stdout.write('       model-pool.js compose --trio F --version N\n');
   process.stdout.write('       model-pool.js check --file F\n');
@@ -110,6 +115,26 @@ function main(argv) {
     return 0;
   }
 
+  if (cmd === 'default-model' || cmd === 'rename-model') {
+    // Dispatch consults for the bash rails (lib/agy-model-alias.sh): the runner's
+    // default model for a role, and the fleet rename for a model. Each prints one
+    // line — the model id — and exits 0; an empty line means "no configured row".
+    if (cmd === 'default-model' && (!runner || !role)) {
+      process.stderr.write('model-pool: default-model needs --runner and --role\n');
+      return 2;
+    }
+    if (cmd === 'rename-model' && (!runner || !model)) {
+      process.stderr.write('model-pool: rename-model needs --runner and --model\n');
+      return 2;
+    }
+    if (cmd === 'default-model') {
+      process.stdout.write(`${runnerDefaultModel(runner, role)}\n`);
+    } else {
+      process.stdout.write(`${renameModel(runner, model).model}\n`);
+    }
+    return 0;
+  }
+
   if (cmd === 'consult') {
     if (!role || !model) {
       process.stderr.write('model-pool: consult needs --role and --model\n');
@@ -118,6 +143,23 @@ function main(argv) {
     const loaded = loadModelPool();
     if (loaded.source === 'builtin') return 0;
     return roleAllows(role, runner, model) ? 0 : 1;
+  }
+
+  if (cmd === 'pool-rows') {
+    // Dispatch rails (resolve-dispatch.sh reviewer fallback): the role's published pool
+    // rows in pool order — side, runner, model, one TSV line each. Listing only; the
+    // caller owns the skip rules and checks `source` before walking.
+    if (!role) {
+      process.stderr.write('model-pool: pool-rows needs --role\n');
+      return 2;
+    }
+    const { pool } = rolePool(role);
+    for (const side of ['cloud', 'local']) {
+      for (const row of pool[side] || []) {
+        process.stdout.write(`${side}\t${row.runner}\t${row.model}\n`);
+      }
+    }
+    return 0;
   }
 
   process.stderr.write(`model-pool: unknown command ${cmd}\n`);

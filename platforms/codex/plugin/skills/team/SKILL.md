@@ -47,11 +47,13 @@ L/XL-size task
 
 | Role | subagent_type | Use Case |
 |------|--------------|----------|
-| backend-dev | `general-purpose` | Backend/server changes |
-| frontend-dev | `general-purpose` | Frontend/client changes |
+| backend-dev | `autopilot:implementer` | Backend/server changes |
+| frontend-dev | `autopilot:implementer` | Frontend/client changes |
 | auditor | `Explore` | Code audit, investigation |
 | researcher | `Explore` | Architecture research, comparison |
 | tester | `general-purpose` | E2E/stress testing |
+
+**Default to a type without the Skill tool** (it starts with no skill listing). A role that changes files and needs no skill is `autopilot:implementer`; `general-purpose` is only for a teammate that must invoke a skill, or needs web or MCP tools. A role whose SKILLS block below names a real skill is such a teammate: use `general-purpose` for it.
 
 ## Team Size Rules
 

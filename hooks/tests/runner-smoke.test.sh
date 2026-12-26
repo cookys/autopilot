@@ -78,7 +78,9 @@ cat > "$FAKE_BIN/fleet" <<'EOF'
 #!/usr/bin/env bash
 # `fleet event emit` and `fleet whoami` are the rails' own identity and event channel, not the smoke notify under test.
 # `fleet task update` is the dispatch rail's own progress breadcrumb (probe- callers), not the smoke notify either.
-case "${1:-}" in event) cat >/dev/null; exit 0 ;; whoami) exit 1 ;; task) exit 0 ;; esac
+# `fleet feed show` is the model-pool config read (runner-smoke resolves the agy smoke model from the
+# fleet pool): answered with an empty entry list so it stays silent and never lands in the notify log.
+case "${1:-}" in event) cat >/dev/null; exit 0 ;; whoami) exit 1 ;; task) exit 0 ;; feed) printf '{"entries":[]}\n'; exit 0 ;; esac
 printf '%s\n' "$*" >> "$FLEET_LOG"
 exit 0
 EOF
@@ -508,13 +510,13 @@ const codex = doc.runners.find((r) => r.runner === "codex");
 if (!codex || codex.effort !== "high") process.exit(2);
 if (codex.model !== "gpt-6.2-sol") process.exit(5);
 const agy = doc.runners.find((r) => r.runner === "agy");
-if (!agy || agy.model !== "gemini-4-hydrogen-high") process.exit(6);
+if (!agy || agy.model !== "gemini-helium-low") process.exit(6);
 if (doc.runners.some((r) => /fable|astra|carbon|argon/i.test(r.model))) process.exit(7);
 if (doc.runners.some((r) => r.effort === "xhigh")) process.exit(3);
 if (doc.runners.length !== 5) process.exit(4);
 process.stdout.write("ok");
 ')"
-assert_eq "$DRY_PLAN_CHECK" "ok" "--dry-run plan uses schema autopilot.runner-smoke/1, cheap models (gpt-6.2-sol, gemini-4-hydrogen-high), and codex effort high"
+assert_eq "$DRY_PLAN_CHECK" "ok" "--dry-run plan uses schema autopilot.runner-smoke/1, cheap models (gpt-6.2-sol, gemini-helium-low), and codex effort high"
 
 # --- 3b. runner-smoke.js default receipt filename uses host local date, not UTC date ---
 FAKE_CLOCK_JS="$TEST_TMP/fake-clock.js"

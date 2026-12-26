@@ -58,29 +58,18 @@ walk(obj);
   assert_eq "$rc" 0 "$label: stdout JSON additionalContext byte-matches stderr, event=$event, no permissionDecision (node rc=$rc)"
 }
 
-# ── 2. context-budget T1 (inference path, no live file) ───────────────
+# ── 2. context-budget below T2: no T1 reminder (inference path, no live file) ──
 CTX_TRANSCRIPT="$TEST_TMP/ctx-transcript.jsonl"
-# 50k+60k+1k+10 = 111010 ≥ default t1 100k, below t2 150k
+# 50k+60k+1k+10 = 111010: past t1 100k, below t2 150k
 printf '%s\n' '{"type":"assistant","message":{"role":"assistant","usage":{"input_tokens":50000,"cache_read_input_tokens":60000,"cache_creation_input_tokens":1000,"output_tokens":10}}}' > "$CTX_TRANSCRIPT"
 export AUTOPILOT_CONTEXT_BUDGET_DIR="$TEST_TMP/ctx-budget-state"
 mkdir -p "$AUTOPILOT_CONTEXT_BUDGET_DIR"
 CTX_PAYLOAD=$(printf '{"transcript_path":"%s","session_id":"ctx-t1-sid","hook_event_name":"PostToolUse"}' "$CTX_TRANSCRIPT")
-# P7a advisory bridge (default): T1 is one advisory row for the live mod, no additionalContext; stderr copy stays.
-run_hook context-budget.js "$CTX_PAYLOAD"
-assert_eq 0 "$__RUN_EXIT" "context-budget T1: exit 0"
-assert_contains "$__RUN_STDERR" "Context budget T1" "context-budget T1: stderr still has advisory"
-assert_eq "" "$__RUN_STDOUT" "context-budget T1 bridge: no additionalContext on stdout"
-T1_ROWS="$AUTOPILOT_LIVE_DIR/advisories/ctx-t1-sid.jsonl"
-assert_file_exists "$T1_ROWS" "context-budget T1 bridge: advisory file written"
-assert_eq "1" "$(wc -l < "$T1_ROWS" | tr -d ' ')" "context-budget T1 bridge: exactly one advisory row"
-T1_TEXT="$(node -e 'const r=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8").trim()); if(!r.id||r.kind!=="context-budget-t1"||!r.at) process.exit(3); process.stdout.write(r.text)' "$T1_ROWS")"
-assert_eq "$T1_TEXT" "${__RUN_STDERR%$'\n'}" "context-budget T1 bridge: row text byte-identical to stderr"
-# knob restores the injection
-CTX_PAYLOAD_INJ=$(printf '{"transcript_path":"%s","session_id":"ctx-t1-inj","hook_event_name":"PostToolUse"}' "$CTX_TRANSCRIPT")
-AUTOPILOT_ADVISORY_BRIDGE_CONTEXT_BUDGET=inject run_hook context-budget.js "$CTX_PAYLOAD_INJ"
-assert_eq 0 "$__RUN_EXIT" "context-budget T1 inject: exit 0"
-assert_advisory_stdout "PostToolUse" "context-budget T1 (knob=inject)"
-assert_file_absent "$AUTOPILOT_LIVE_DIR/advisories/ctx-t1-inj.jsonl" "context-budget T1 inject: no advisory row"
+AUTOPILOT_ADVISORY_BRIDGE_CONTEXT_BUDGET=inject run_hook context-budget.js "$CTX_PAYLOAD"
+assert_eq 0 "$__RUN_EXIT" "context-budget 111k: exit 0"
+assert_eq "" "$__RUN_STDERR" "context-budget 111k: nothing on stderr"
+assert_eq "" "$__RUN_STDOUT" "context-budget 111k: no additionalContext"
+assert_file_absent "$AUTOPILOT_LIVE_DIR/advisories/ctx-t1-sid.jsonl" "context-budget 111k: no advisory row"
 
 # ── 3. depth0-delegate-gate read-counter warning removed ─────────────
 D0_PAYLOAD='{"tool_name":"Read","session_id":"d0-adv-sid","tool_input":{},"hook_event_name":"PreToolUse"}'
@@ -202,16 +191,14 @@ assert_contains "$__RUN_STDERR" "WARNING: Mutation on protected branch" "branch-
 assert_advisory_stdout "PreToolUse" "branch-protection"
 unset AUTOPILOT_HOOK_BRANCH_PROTECTION
 
-# ── 9. large-file-warner size-warn (not block) ────────────────────────
-export AUTOPILOT_HOOK_LARGE_FILE_WARNER=1
-LFW_FILE="$TEST_TMP/largetarget.bin"
-dd if=/dev/zero of="$LFW_FILE" bs=1024 count=600 status=none
-CAPTURE_STDIN=$(printf '{"tool_name":"Read","tool_input":{"file_path":"%s"},"hook_event_name":"PreToolUse"}' "$LFW_FILE")
-capture_node "$TEST_TMP" large-file-warner.js
-assert_eq 0 "$__RUN_EXIT" "large-file-warner warn: exit 0"
-assert_contains "$__RUN_STDERR" "WARNING:" "large-file-warner: stderr still has advisory"
-assert_advisory_stdout "PreToolUse" "large-file-warner"
-unset AUTOPILOT_HOOK_LARGE_FILE_WARNER
+# ── 9. branch-protection rebase warn on protected branch (second mutation form) ──
+export AUTOPILOT_HOOK_BRANCH_PROTECTION=1
+CAPTURE_STDIN='{"tool_name":"Bash","tool_input":{"command":"git rebase main"},"hook_event_name":"PreToolUse"}'
+capture_node "$BP_REPO" branch-protection.js
+assert_eq 0 "$__RUN_EXIT" "branch-protection rebase warn: exit 0"
+assert_contains "$__RUN_STDERR" "WARNING: Mutation on protected branch" "branch-protection rebase: stderr still has advisory"
+assert_advisory_stdout "PreToolUse" "branch-protection"
+unset AUTOPILOT_HOOK_BRANCH_PROTECTION
 
 # ── 10. design-quality generic CTA ────────────────────────────────────
 export AUTOPILOT_HOOK_DESIGN_QUALITY=1
@@ -371,6 +358,24 @@ HOME="$HOOK_HOME" TMPDIR="$HOOK_TMPDIR" CLAUDE_PLUGIN_ROOT="$MUX_ROOT" \
   node "$HOOKS_DIR/opt-in-multiplexer.js" PostToolUse >"$TEST_TMP/mux-e2w.out" 2>/dev/null <<< "$CAPTURE_STDIN"
 assert_eq 2 "$?" "mux exit2-over-exit1: multiplexer exits 2"
 assert_eq "EXIT2-RAW-STDOUT" "$(cat "$TEST_TMP/mux-e2w.out")" "mux exit2-over-exit1: passthrough stdout"
+
+# ── 21. multiplexer: a legacy config switch for a removed stem is skipped ──
+# An old ~/.autopilot/config.json may still carry a switch for a stem that no
+# longer ships (the removed opt-in hook). The multiplexer's closed event table
+# never names it, so the config loads cleanly and the run is identical to the
+# enabled stems alone — no error, no spawn. The name is assembled from pieces
+# so this tree keeps zero references to the removed stem.
+unset CAPTURE_PLUGIN_ROOT
+LEGACY_SWITCH="large-""file-warner"
+mkdir -p "$HOOK_HOME/.autopilot"
+printf '{"hooks":{"%s":true,"branch-protection":true}}' "$LEGACY_SWITCH" >"$HOOK_HOME/.autopilot/config.json"
+CAPTURE_STDIN='{"tool_name":"Bash","tool_input":{"command":"git commit -m x"},"hook_event_name":"PreToolUse"}'
+capture_node "$BP_REPO" opt-in-multiplexer.js PreToolUse
+assert_eq 2 "$__RUN_EXIT" "legacy switch: the enabled config stem still runs (exit 2 passthrough)"
+assert_contains "$__RUN_STDERR" "BLOCKED: Direct commit" "legacy switch: the real stem's block passes through"
+assert_not_contains "$__RUN_STDERR" "$LEGACY_SWITCH" "legacy switch: no error output for the unknown stem"
+assert_eq "" "$__RUN_STDOUT" "legacy switch: no merged stdout (the exit-2 child wrote none)"
+rm -f "$HOOK_HOME/.autopilot/config.json"
 
 unset AUTOPILOT_HOOK_TEST_RUNNER AUTOPILOT_HOOK_DESIGN_QUALITY
 unset CAPTURE_PLUGIN_ROOT

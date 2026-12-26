@@ -1845,6 +1845,18 @@ function globReachesConfigOnePat(pat, root, homes, payload = null, targetOpts = 
       // depth0-D (01M9SR0FB3BSVNRP8ZT2NPXARR): an unreadable dir the walk cannot prove misses a
       // config dir still fails closed; a dir provably unrelated may be treated as empty.
       unrelatedDir: makeUnrelatedDir(cfgDirs),
+      // 01MAHJ9DHE0ZHNA2NJV09P8M1R 誤擋三收緊: the start-hit exemption in globWildReaches holds
+      // only at depth 0, for a single precise segment, when the start is a strict parent of a
+      // protected config dir that really exists — never a config dir itself, nor inside one.
+      // (The homes root itself carries only a phantom lexical <root>/.claude entry; a parent of
+      // that kind is not the seat home the exemption serves.) Judged on the existing protection
+      // list through the existing configRoot and cachedStat, without new path matching.
+      inCfgDir: (p) => Boolean(configRoot(p, homes, cfgDirs)),
+      cfgStrictParent: (p) => cfgDirs.some((cfg) => {
+        if (path.dirname(cfg) !== p) return false;
+        const st = cachedStat(cfg);
+        return Boolean(st && st.isDirectory());
+      }),
       // 01MAKP7V4X40WFAHKSXPHECZT1: the protected names a following pattern segment could hit.
       cfgNamesAt: makeCfgNamesAt(cfgDirs),
     };
@@ -1988,6 +2000,44 @@ function readGlobEntries(dir, budget, matchSeg, nextSeg) {
   if (budget.bounded ? budget.scanned > budget.maxScanned : (budget.dirs > 1 && budget.scanned > budget.maxScanned)) return null;
   return ents;
 }
+// 01MAHJ9DHE0ZHNA2NJV09P8M1R 誤擋二: the lstat of `p` failed with EACCES/EPERM, so some
+// ancestor along the way is not searchable by this uid. lstat does not need any permission
+// on `p` itself, so with every proper prefix of the failing component stat-able, the missing
+// search bit sits on the DEEPEST stat-able prefix — that prefix is the unreadable layer.
+// A vanished path, an error code that is not EACCES/EPERM, or a path that is fully
+// stat-able now (the error no longer holds) makes the layer unjudgeable: return null.
+// 收緊: a layer this uid OWNS is no proof at all — the judged command can chmod it back open
+// in the same line and read through it. The layer is realpath'd and stat'd first; an error,
+// a vanished layer or a self-owned layer returns null (fail closed), and only a layer owned
+// by another user is returned — as the RESOLVED path, which is what the caller then judges
+// with unrelatedDir.
+function unreadableLayer(p) {
+  let cur = '';
+  let deepest = null;
+  for (const seg of p.split('/')) {
+    if (!seg) continue;
+    cur = cur === '/' ? `/${seg}` : `${cur}/${seg}`;
+    let st;
+    try { st = fs.lstatSync(cur, { throwIfNoEntry: false }) || null; }
+    catch (e) {
+      if (!(e && (e.code === 'EACCES' || e.code === 'EPERM'))) return null;
+      return otherOwnedLayer(deepest);
+    }
+    if (!st) return null;
+    deepest = cur;
+  }
+  return null;
+}
+function otherOwnedLayer(layer) {
+  if (!layer) return null;
+  let real;
+  let st;
+  try { real = fs.realpathSync(layer); st = fs.statSync(real, { throwIfNoEntry: false }); }
+  catch { return null; }
+  if (!st) return null;
+  if (typeof process.geteuid === 'function' && st.uid === process.geteuid()) return null;
+  return real;
+}
 // Walk a purely literal tail beneath a plain (non-symlink) directory during a disjoint,
 // non-descending read without charging plain entries against budget.visited; any symlink
 // segment (e.g. /proc/<pid>/cwd or a planted leaf symlink) still counts against visited
@@ -2004,6 +2054,17 @@ function literalTailReaches(base, tail, depth, budget, inProtected, matchLeaf, n
     let st = null;
     try { st = fs.lstatSync(next, { throwIfNoEntry: false }) || null; }
     catch (e) {
+      if (e && (e.code === 'EACCES' || e.code === 'EPERM')) {
+        // 01MAHJ9DHE0ZHNA2NJV09P8M1R 誤擋二: the command runs as this same uid, so a subtree
+        // its parent dir cannot search is invisible to it too — no expandable entry, no
+        // reachable symlink. When the unreadable layer is provably unrelated to every
+        // protected config dir, the literal tail (no `..`, no glob, per its caller) can hit
+        // nothing: treat it as a miss. The layer being a config dir, a config-dir ancestor,
+        // or anything unjudgeable keeps the fail-closed hit.
+        const layer = unreadableLayer(next);
+        if (layer && budget.unrelatedDir && budget.unrelatedDir(layer)) return false;
+        return true;
+      }
       if (e && e.code !== 'ENOENT' && e.code !== 'ENOTDIR' && e.code !== 'ESRCH') return true;
       st = null;
     }
@@ -2048,7 +2109,22 @@ function globWildReaches(cur, rest, depth, budget, inProtected, matchLeaf = inPr
   }
   if (!budget.workspaceRead || curIsLink) budget.visited += 1;
   // `find ~/*/bin`: the start is only listed for names, never descended into.
-  if (budget.descend && !(budget.homeToolDirs && depth === 0) && inProtected(cur)) return true;
+  // 01MAHJ9DHE0ZHNA2NJV09P8M1R 誤擋三: `du -sh ~/.fleet*` used to hit on the START (the
+  // protected home) before any name was compared, although a single pattern segment that
+  // provably cannot name a protected entry (`preciseGlobSeg` + `segMissesCfgNames`) can
+  // only ever match what is listed below. In exactly that shape the start is not a hit and
+  // the matched entries are judged one by one as before; two or more segments, imprecise
+  // segments (braces, classes, variables) and a segment that could name a protected entry
+  // keep the start hit.
+  // 收緊: the exemption also requires depth 0 and a start that is a strict parent of a
+  // protected config dir — the start itself must not be a config dir or sit inside one
+  // (`cat a?` with cwd in the config dir matches protected entries directly), and a mere
+  // config-dir ANCESTOR higher up (a homes root) keeps the fail-closed start hit.
+  if (budget.descend && !(budget.homeToolDirs && depth === 0) && inProtected(cur)) {
+    const strictParent = depth === 0 && !budget.inCfgDir(cur) && budget.cfgStrictParent(cur);
+    const singleProvablyMiss = strictParent && rest.length === 1 && preciseGlobSeg(rest[0]) && segMissesCfgNames(rest[0], cur, budget);
+    if (!singleProvablyMiss) return true;
+  }
   if (!rest.length) return namesOnlyLeaf ? false : matchLeaf(cur);
   const seg = rest[0];
   const tail = rest.slice(1);
@@ -2694,6 +2770,78 @@ function binaryContentSkip(file, buf, n) {
   try { st = fs.statSync(resolved); } catch { return false; }
   return st.isFile() && st.uid === 0 && !(st.mode & 0o022);
 }
+// 01MAHJ9DHE0ZHNA2NJV09P8M1R 誤擋一: a file the command executes directly is not script
+// text when the kernel would really load it as ELF. The four magic bytes, little-endian
+// e_ident (EI_DATA 1 — every supported architecture is little-endian, so the big-endian
+// read path is gone) and version 1 are required; so are the rest of e_ident (bytes 7-8
+// below 0x20 and not 0x0a, bytes 9-15 zero), the bitness the running architecture demands
+// (EI_CLASS 2 for x64/arm64, 1 for ia32 — the class is bound to the architecture, a header
+// claiming the wrong bitness is not loadable), the class-sized header (52/64 bytes, the file
+// at least that long), e_type 2 or 3, e_machine equal to this architecture (x64→62,
+// arm64→183, ia32→3; any other architecture never qualifies), e_version 1, e_ehsize equal
+// to the header size, e_phentsize 32/56, e_phnum 1..512, and the whole program header table
+// inside the file (fstat size) AND inside the bytes read. The whole program header table is
+// walked before any verdict — no early return on the first qualifying PT_LOAD: at least one
+// PT_LOAD must have a file range inside the file with a non-zero file size, and PT_INTERP
+// (type 3) is judged wherever it sits in the table: at most one entry, and when present its
+// file size is 2..4096, the whole segment lies inside the bytes read, the first byte is '/'
+// and the last is NUL. Any miss means the kernel rejects the image and the shell falls back
+// to running the file as text, so the body scan runs as before — a file fed to
+// bash/sh/python/node/source/. is scanned no matter what its header says, and ELF magic with
+// an otherwise invalid header is still scanned.
+const ELF_MACHINE = { x64: 62, arm64: 183, ia32: 3 };
+function validElfHeader(buf, n, fileSize) {
+  if (n < 64) return false;
+  if (buf[0] !== 0x7f || buf[1] !== 0x45 || buf[2] !== 0x4c || buf[3] !== 0x46) return false;
+  // Bitness bound to the running architecture: x64/arm64 demand EI_CLASS 2, ia32 demands 1.
+  const cls = buf[4];
+  if (cls !== (process.arch === 'ia32' ? 1 : 2)) return false;
+  // Little-endian only (EI_DATA 1): all supported architectures are little-endian.
+  if (buf[5] !== 1) return false;
+  if (buf[6] !== 1) return false;
+  if (buf[7] >= 0x20 || buf[7] === 0x0a || buf[8] >= 0x20 || buf[8] === 0x0a) return false;
+  for (let i = 9; i <= 15; i++) if (buf[i] !== 0) return false;
+  const ehsize = cls === 1 ? 52 : 64;
+  if (!Number.isFinite(fileSize) || fileSize < ehsize) return false;
+  const u16 = (o) => buf.readUInt16LE(o);
+  const u32 = (o) => buf.readUInt32LE(o);
+  const u64 = (o) => Number(buf.readBigUInt64LE(o));
+  const eType = u16(16);
+  if (eType !== 2 && eType !== 3) return false;
+  const wantMachine = ELF_MACHINE[process.arch];
+  if (!wantMachine || u16(18) !== wantMachine) return false;
+  if (u32(20) !== 1) return false;
+  if (u16(cls === 1 ? 40 : 52) !== ehsize) return false;
+  const phentsize = cls === 1 ? 32 : 56;
+  if (u16(cls === 1 ? 42 : 54) !== phentsize) return false;
+  const phnum = u16(cls === 1 ? 44 : 56);
+  if (phnum < 1 || phnum > 512) return false;
+  const phoff = cls === 1 ? u32(28) : u64(32);
+  const tableEnd = phoff + phnum * phentsize;
+  if (tableEnd > fileSize || tableEnd > n) return false;
+  // Walk the whole table; only then return. A qualifying PT_LOAD does not end the scan —
+  // a PT_INTERP later in the table can still disqualify the header.
+  let sawLoad = false;
+  let interpAt = -1;
+  for (let i = 0; i < phnum; i++) {
+    const at = phoff + i * phentsize;
+    const type = u32(at);
+    if (type === 1) { // PT_LOAD
+      const pOffset = cls === 1 ? u32(at + 4) : u64(at + 8);
+      const pFilesz = cls === 1 ? u32(at + 16) : u64(at + 32);
+      if (pFilesz > 0 && pOffset <= fileSize && pFilesz <= fileSize - pOffset) sawLoad = true;
+    } else if (type === 3) { // PT_INTERP
+      if (interpAt >= 0) return false; // more than one PT_INTERP: the kernel would not load it
+      interpAt = at;
+      const pOffset = cls === 1 ? u32(at + 4) : u64(at + 8);
+      const pFilesz = cls === 1 ? u32(at + 16) : u64(at + 32);
+      if (pFilesz < 2 || pFilesz > 4096) return false;
+      if (pOffset > n || pFilesz > n - pOffset) return false; // whole segment inside the bytes read
+      if (buf[pOffset] !== 0x2f || buf[pOffset + pFilesz - 1] !== 0) return false; // '/…\0'
+    }
+  }
+  return sawLoad;
+}
 function isSqliteData(buf, n) {
   if (n < 100 || !buf.subarray(0, 16).equals(Buffer.from('SQLite format 3\0'))) return false;
   const pageSize = buf.readUInt16BE(16);
@@ -2702,15 +2850,17 @@ function isSqliteData(buf, n) {
     buf[21] === 64 && buf[22] === 32 && buf[23] === 32;
 }
 let bodiesRead = new Set(); // by the current handle()
-function readBounded(file, { dataArg = false } = {}) {
+function readBounded(file, { dataArg = false, directExec = false } = {}) {
   bodiesRead.add(file);
   try {
-    if (!fs.statSync(file).isFile()) return null;
+    const st = fs.statSync(file);
+    if (!st.isFile()) return null;
     const fd = fs.openSync(file, 'r');
     try {
       const buf = Buffer.alloc(SCRIPT_SCAN_BYTES);
       const n = fs.readSync(fd, buf, 0, SCRIPT_SCAN_BYTES, 0);
       if (binaryContentSkip(file, buf, n)) return null;
+      if (directExec && validElfHeader(buf, n, st.size)) return null;
       if (dataArg && isSqliteData(buf, n)) return null;
       return buf.toString('utf8', 0, n);
     } finally { fs.closeSync(fd); }
@@ -3499,6 +3649,89 @@ function capturedDigest(segment) {
   const m = CAPTURED_DIGEST_RE.exec(segment);
   return Boolean(m) && !commandRedefined(m[1]);
 }
+// `bash $A/gate.sh …` where this same command set A once, earlier, to a literal absolute path is the
+// literal script call: returns { script, rest } or null. Only the statement shapes listed here may
+// surround it; every other shape returns null.
+const VAR_SCRIPT_RE = /^("?)\$(?:([A-Z])|\{([A-Z])\})((?:\/[A-Za-z0-9_.-]+)+)\1$/;
+const VAR_NULL_REDIRECT_RE = /(?:(?:&|2)?>\s*\/dev\/null|2>&1)(?=[\s)};]|$)/g;
+const VAR_LITERAL_DIR_RE = /^[A-Za-z0-9_./-]+$/;
+const VAR_PLAIN_WORD_RE = /^[A-Za-z0-9_][A-Za-z0-9_./-]*$/;
+function literalVarScript(segment, command) {
+  const argv = redirAwareWords(String(segment).replace(/^\s*(?:[({]\s*)+/, ''));
+  if (!SHELLS.has(argv[0]) && argv[0] !== 'dash') return null;
+  const m = VAR_SCRIPT_RE.exec(argv[1] || '');
+  const text = String(command || '');
+  if (!m || /`|[<>]\(|<</.test(text)) return null;
+  const name = m[2] || m[3];
+  // No other `$` anywhere in the command: only `$A` and `${A}` of this one letter.
+  if (new RegExp(`\\$(?!${name}(?![A-Za-z0-9_])|\\{${name}\\})`).test(text)) return null;
+  const parts = splitCommandsWithSeps(text);
+  const assign = new RegExp(`^${name}=(/[A-Za-z0-9_./-]+)$`);
+  const at = parts.findIndex((part) => assign.test(part.text));
+  // A statement of its own: not after && || | &, not itself piped or backgrounded, not inside a group.
+  const plainSep = (sep) => sep === ';' || sep === '\n' || sep === '';
+  if (at < 0 || !plainSep(parts[at].sep) || (at > 0 && !plainSep(parts[at - 1].sep))) return null;
+  if (parts.slice(0, at).some((part) => /[(){}]/.test(part.text))) return null;
+  if (parts.filter((part) => part.text === segment).length !== 1 || parts.findIndex((part) => part.text === segment) < at) return null;
+  const value = assign.exec(parts[at].text)[1];
+  const script = path.normalize(value + m[4]);
+  const dir = realOrLexical(value);
+  const within = (child, parent) => child === parent || child.startsWith(`${parent.replace(/\/$/, '')}/`);
+  // The script is a regular file, not a link, really under the directory, and nowhere near a .git.
+  if (value.split('/').includes('..') || m[4].split('/').includes('..') || !cachedLstat(script)?.isFile()) return null;
+  const real = realOrLexical(script);
+  if (!within(real, dir) || [value, script, dir, real].some((file) => file.split('/').includes('.git'))) return null;
+  // The script call alone may send its output to a literal log file outside the directory, never appending.
+  const logOutside = (file) => !file.split('/').includes('..') && !/^\/(?:dev|proc)\//.test(file)
+    && !within(path.normalize(file), path.normalize(value)) && !within(realOrLexical(file), dir);
+  const writes = (part, call) => {
+    let bare = part.replace(/\\.|'[^']*'|"(?:\\.|[^"\\])*"/g, 'Q').replace(VAR_NULL_REDIRECT_RE, ' ');
+    if (call) bare = bare.replace(/(?:&|1|2)?>\s*(\/[A-Za-z0-9_./-]+)(?=[\s)};]|$)/g, (all, file) => (logOutside(file) ? ' ' : all));
+    return bare.includes('>');
+  };
+  const marker = new RegExp(`^\\$(?:${name}|\\{${name}\\})/([A-Za-z0-9_.-]+\\.DONE)$`);
+  const markers = (list) => list.length > 0 && list.every((word) => {
+    const found = marker.exec(word);
+    return Boolean(found) && path.join(value, found[1]) !== script;
+  });
+  const shapes = {
+    cd: (args) => args.length === 1 && args[0].startsWith('/') && VAR_LITERAL_DIR_RE.test(args[0]),
+    git: (args) => {
+      const rest = args[0] === '-C' ? args.slice(2) : args;
+      if (args[0] === '-C' && !VAR_LITERAL_DIR_RE.test(args[1] || '')) return false;
+      return rest[0] === 'push' && rest.slice(1).every((w) => w === '-q' || w === '--quiet' || VAR_PLAIN_WORD_RE.test(w));
+    },
+    tail: (args) => args.every((w) => /^-\d+$/.test(w)),
+    head: (args) => args.every((w) => /^-\d+$/.test(w)),
+    rm: (args) => args[0] === '-f' && markers(args.slice(1)),
+    touch: markers,
+    echo: (args) => args.every((w) => VAR_PLAIN_WORD_RE.test(w)),
+    true: (args) => args.length === 0,
+  };
+  const safe = (part, i) => {
+    if (i === at) return true;
+    const call = part.text === segment;
+    if (writes(part.text, call)) return false;
+    if (call) return !words(part.text).some((w) => /^[({]*[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=/.test(w));
+    const ws = [];
+    const raw = redirAwareWords(part.text.replace(/^\s*(?:[({]\s*)+/, ''));
+    for (let k = 0; k < raw.length; k += 1) {
+      const red = redirTok(raw[k]);
+      if (red) { if (red.needsTarget) k += 1; continue; }
+      const word = raw[k].replace(/[)}]+$/, '').replace(/^"(.*)"$/, '$1');
+      if (word) ws.push(word);
+    }
+    return Object.hasOwn(shapes, ws[0]) && shapes[ws[0]](ws.slice(1));
+  };
+  if (!parts.every(safe)) return null;
+  // A redirect and its target are not arguments: the target keeps being judged.
+  const rest = [];
+  for (let i = 2; i < argv.length; i += 1) {
+    const red = redirTok(argv[i]);
+    if (red) { if (red.needsTarget) i += 1; } else rest.push(argv[i]);
+  }
+  return { script, rest };
+}
 function redirectScriptDecision(segment, here, depth, deadline, fullCommand) {
   const cwd = here.cwd || process.cwd();
   const cands = String(segment).split(/[\s<>|&;()'"`\\$]+/).filter(Boolean);
@@ -3512,6 +3745,13 @@ function redirectScriptDecision(segment, here, depth, deadline, fullCommand) {
     const st = cachedStat(p); if (!st) continue; if (st.isFile() && !hangarBinSeatTool(p) && !rootSbinHelperSkip(p, cwd)) files.push(p);
   }
   const dropArgs = new Set(trailingScriptArgPaths(segment, cwd));
+  const viaVar = literalVarScript(segment, fullCommand);
+  if (viaVar) {
+    // Its arguments are data like a literal script call's; the script itself is opened and judged.
+    for (const a of viaVar.rest) if (!a.startsWith('-') && !/[`$<>]/.test(a)) dropArgs.add(expand(a.replace(/^['"]|['"]$/g, ''), cwd));
+    dropArgs.delete(viaVar.script);
+    if (!files.includes(viaVar.script) && !hangarBinSeatTool(viaVar.script) && !rootSbinHelperSkip(viaVar.script, cwd)) files.push(viaVar.script);
+  }
   // 守門修正
   const plainOut = new Set();
   const alsoUsed = new Set();
@@ -3875,7 +4115,12 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
       // strength of the helper's ownership — the argument is the user's word on the command line, not the
       // program's body, and is judged like any other operand.
       skipBodyScan = Boolean(scriptPath) && rootSbinHelperSkip(scriptPath, cwd);
-      let content = skipBodyScan ? null : (script ? readBounded(scriptPath) : null);
+      // 01MAHJ9DHE0ZHNA2NJV09P8M1R 誤擋一: the file the command executes DIRECTLY may be a
+      // binary (valid ELF header) whose bytes are not script text. A file a shell or an
+      // interpreter (bash/sh/python/node/source/.) reads is judged from its text regardless
+      // of the header, so directExec is true only for the non-shell, non-interpreter form.
+      const directExec = Boolean(script) && !SHELLS.has(cmd) && !INTERPRETERS.has(cmd) && cmd !== 'source' && cmd !== '.';
+      let content = skipBodyScan ? null : (script ? readBounded(scriptPath, { directExec }) : null);
       if ((cmd === 'source' || cmd === '.') && content === null) redefinedNames.add('*');
       // readhole3: 磁碟上讀得到的檔，與同一條命令裡每個寫到同一路徑的 heredoc 內文（> 與 >>、
       // 不論先後）全部各判一次，任一該擋就擋：守門無法從命令文字確定哪一次寫入真正生效
@@ -4089,6 +4334,72 @@ function stripDocHeredocs(command) {
   }
   return open === 0 && bodies ? out.join('\n') : null;
 }
+// 01MAKTWEPZ85GNT0Z1P04M7VP0: heredoc 把文字寫成檔案（任務書、設定檔）——內文提到設定目錄
+// 不該被當指令判。只有整條命令每一行（去行尾空白後）都屬於下列固定句型才回傳可略過的
+// 內文行範圍 [start, end)（含收尾行）；任何一行不屬於、讀不到收尾行，回 null，判法一字不改。
+// 逐行整行錨定（^…$）比對；不解析引號、跳脫、管線。收尾行要整行剛好等於收尾字，不去空白。
+// 副檔名白名單不含 md 與 sh：md 已由 stripDocHeredocs 負責（既有 MUTANT 題把「沒有該行
+// 就必須拒」釘死）；sh 被既有題釘死為「heredoc 寫 .sh 且內文是讀設定檔」要拒（寫 a.sh）。
+// 本單禁止改既有的題，所以這兩個副檔名不進這裡，其余照單子。
+const PLAIN_WRITE_FILE = `[A-Za-z0-9_./-]+\\.(?:jsonl|json|txt|js|ts|py|tsv|csv|yml|yaml|sql)`;
+const PLAIN_WRITE_OPENERS = [
+  new RegExp(`^cat[ \t]*(?:>>|>)[ \t]*(?<f>${PLAIN_WRITE_FILE})[ \t]*<<'(?<w>[A-Za-z_][A-Za-z0-9_]*)'$`),
+  new RegExp(`^cat[ \t]*<<'(?<w>[A-Za-z_][A-Za-z0-9_]*)'[ \t]*(?:>>|>)[ \t]*(?<f>${PLAIN_WRITE_FILE})$`),
+  new RegExp(`^tee[ \t]+(?<f>${PLAIN_WRITE_FILE})[ \t]*>[ \t]*/dev/null[ \t]*<<'(?<w>[A-Za-z_][A-Za-z0-9_]*)'$`),
+  new RegExp(`^tee[ \t]+(?<f>${PLAIN_WRITE_FILE})[ \t]*<<'(?<w>[A-Za-z_][A-Za-z0-9_]*)'$`),
+];
+const PLAIN_WRITE_CONT = [
+  new RegExp(`^wc[ \t]+-[lc][ \t]+(${PLAIN_WRITE_FILE})$`),
+  new RegExp(`^ls[ \t]+-la?[ \t]+(${PLAIN_WRITE_FILE})$`),
+  new RegExp(`^ls[ \t]+(${PLAIN_WRITE_FILE})$`),
+  new RegExp(`^cat[ \t]+(${PLAIN_WRITE_FILE})$`),
+  new RegExp(`^head[ \t]+(?:-[0-9]+|-n[ \t]*[0-9]+)[ \t]+(${PLAIN_WRITE_FILE})$`),
+  new RegExp(`^tail[ \t]+(?:-[0-9]+|-n[ \t]*[0-9]+)[ \t]+(${PLAIN_WRITE_FILE})$`),
+  new RegExp(`^sed[ \t]+-n[ \t]+(?:'[0-9]+(?:,[0-9]+)?p'|[0-9]+(?:,[0-9]+)?p)[ \t]+(${PLAIN_WRITE_FILE})$`),
+  new RegExp(`^sha256sum[ \t]+(${PLAIN_WRITE_FILE})$`),
+  new RegExp(`^git[ \t]+add[ \t]+(${PLAIN_WRITE_FILE})$`),
+  new RegExp(`^grep[ \t]+-c[ \t]+[A-Za-z0-9_][A-Za-z0-9_-]*[ \t]+(${PLAIN_WRITE_FILE})$`),
+];
+const PLAIN_WRITE_ECHO_WORD = /^[A-Za-z0-9_./:=\u4e00-\u9fff-]+$/;
+function plainFileWriteBodies(command) {
+  if (typeof command !== 'string' || /[\r\0]/.test(command)) return null;
+  // 檔名只有這些字、不以 - 開頭、沒有 ..、任何一段不以 . 開頭（./ 開頭的 . 除外）、
+  // 副檔名在白名單；json 檔不准叫 settings.json、settings.local.json。
+  const fileOk = (f) => f && f[0] !== '-' && !f.includes('..') &&
+    !/^(?:settings\.local|settings)\.json$/.test(f.split('/').pop()) &&
+    f.split('/').every((s, i) => !s.startsWith('.') || (i === 0 && s === '.'));
+  const lines = command.split('\n');
+  const files = new Set();
+  const ranges = [];
+  for (let i = 0; i < lines.length;) {
+    const l = lines[i].replace(/[ \t]+$/, '');
+    if (l === '') { i += 1; continue; }
+    let m = null;
+    for (const re of PLAIN_WRITE_OPENERS) { m = re.exec(l); if (m) break; }
+    if (m) {
+      if (!fileOk(m.groups.f)) return null;
+      files.add(m.groups.f);
+      let j = i + 1;
+      while (j < lines.length && lines[j] !== m.groups.w) j += 1;
+      if (j >= lines.length) return null;
+      ranges.push([i + 1, j + 1]); // 內文到收尾行（含）為止
+      i = j + 1;
+      continue;
+    }
+    if (l.startsWith('echo')) {
+      if (!/^echo[ \t]/.test(l)) return null;
+      const ws = l.slice(4).trim().split(/\s+/);
+      if (!ws.length || !ws.every((w) => PLAIN_WRITE_ECHO_WORD.test(w))) return null;
+      i += 1; continue;
+    }
+    m = null;
+    for (const re of PLAIN_WRITE_CONT) { m = re.exec(l); if (m) break; }
+    // 後續行的檔要就是這條命令某個開頭行寫的檔，字串完全一樣。
+    if (!m || !files.has(m[1])) return null;
+    i += 1;
+  }
+  return files.size ? ranges : null;
+}
 // 01MAKP7V4X40WFAHKSXPHECZT1: the deny message and the recorded hit may only carry words the
 // tool input already had. Anything else (script body text, a link's real target, an expanded
 // variable, a directory listing) is replaced by fixed wording, never echoed.
@@ -4274,6 +4585,14 @@ function handle(payload) {
     const command = input.command || '';
     hit = bashDecision(command, payload); rule = 'bashDecision';
     if (hit) { const rest = stripDocHeredocs(command); if (rest !== null && !bashDecision(rest, payload)) hit = null; }
+    if (hit) {
+      const bodies = plainFileWriteBodies(command);
+      if (bodies) {
+        const stripped = command.split('\n');
+        for (const [s, e] of bodies) for (let k = s; k < e; k++) stripped[k] = '';
+        if (!bashDecision(stripped.join('\n'), payload)) hit = null;
+      }
+    }
     if (mentionsFleetDrift(command)) {
       if (!(driftCommandExact(command) && driftGrantUsed())) { if (!hit) rule = 'fleetDrift'; hit = hit || driftMdPath(); }
       else hit = null;
@@ -4356,3 +4675,4 @@ if (require.main === module) {
 module.exports = { handle, expand, protectedHomes, targetDecision, bashDecision, isPlainNameFind };
 module.exports.extractPathCandidates = extractPathCandidates;
 module.exports.rememberBlocked = rememberBlocked;
+module.exports.plainFileWriteBodies = plainFileWriteBodies;

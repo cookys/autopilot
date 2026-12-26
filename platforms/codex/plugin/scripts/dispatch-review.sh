@@ -615,6 +615,44 @@ _REVIEW_ORIG_ENV_FLEET_TASK="${AUTOPILOT_FLEET_TASK:-}"
 _REVIEW_ORIG_ENV_UPSTREAM="${AUTOPILOT_UPSTREAM_TASK_ID:-}"
 review_bind_upstream_task_from_head || true
 
+# Two MORE ledger sources after the head bind above, same fail-soft shape (01MAPY2SXRVQSA1C3FJ4W1CZZQ):
+# (e) the task brief (--spec-file) may carry a `Fleet-Task:` line naming the ticket this review
+# serves (same ULID grammar as fleet-task-ref.js find-in-file: first match wins); (f) the task id
+# the dispatching parent already carries — AUTOPILOT_FLEET_TASK as captured pre-export in
+# _REVIEW_ORIG_ENV_FLEET_TASK above (01MAM0R0V: the agent-event resolution keeps reading these
+# pre-export values, so exporting here cannot reorder its sources). The precedence of (a)-(d)
+# above is untouched: this fires only when the bind above left AUTOPILOT_UPSTREAM_TASK_ID empty.
+# When BOTH new sources speak and disagree, no guess is made and the binding stays empty (one
+# stderr line says so); when neither speaks the run proceeds with one stderr line asking for
+# --fleet-task. Best effort throughout: a missing/unreadable spec file changes nothing.
+review_bind_upstream_task_from_spec_and_parent() {
+  [ -n "${AUTOPILOT_UPSTREAM_TASK_ID:-}" ] && return 0
+  local _spec_id="" _parent_id="" _bound=""
+  if [ -n "${SPEC_FILE:-}" ] && [ -r "$SPEC_FILE" ]; then
+    _spec_id="$(node "$_REVIEW_SELF_DIR/lib/fleet-task-ref.js" find-in-file "$SPEC_FILE" 2>/dev/null || true)"
+  fi
+  case "${_REVIEW_ORIG_ENV_FLEET_TASK:-}" in
+    none) _parent_id="" ;;
+    *)
+      if [[ "${_REVIEW_ORIG_ENV_FLEET_TASK:-}" =~ ^[0-9A-HJKMNP-TV-Z]{26}$ ]]; then
+        _parent_id="$_REVIEW_ORIG_ENV_FLEET_TASK"
+      fi
+      ;;
+  esac
+  if [ -n "$_spec_id" ] && [ -n "$_parent_id" ] && [ "$_spec_id" != "$_parent_id" ]; then
+    echo "dispatch-review: 規格檔與派工上層帶了不同單號（${_spec_id} / ${_parent_id}），不猜，留空；請帶 --fleet-task" >&2
+    return 0
+  fi
+  _bound="${_spec_id:-${_parent_id:-}}"
+  if [ -n "$_bound" ]; then
+    export AUTOPILOT_UPSTREAM_TASK_ID="$_bound"
+    return 0
+  fi
+  echo "dispatch-review: 這次審查沒有單號，請帶 --fleet-task" >&2
+  return 0
+}
+review_bind_upstream_task_from_spec_and_parent || true
+
 # --- C5 head-sha pin (01MA1HY7AEYEPF35RGCFV7XERG) ----------------------------------------------------------------
 # --head-sha used to be echoed only: the review read whatever sat in the caller's cwd, so a
 # stale worktree reviewed stale code while the receipt claimed the caller's head. When
@@ -912,9 +950,11 @@ cn_gate_reviewer_ok() {
 }
 
 # $1 engine  $2 effort  $3 runner  $4 resolved JSON  $5 endpoint (optional)
+# $6 exclude (optional): a model to skip — the post-failure retreat passes the failed model
+#    so the re-selection can only land on a DIFFERENT seat (Fleet-Task 01MAPY2SXRVQSA1C3FJ4W1CZZQ).
 # Sets _FG_ENGINE _FG_EFFORT _FG_RUNNER _FG_ENDPOINT _FG_DEMOTED_JSON. return 0 when a cross-family rung is chosen.
 family_guard_select() {
-  local eng="$1" eff="$2" run="$3" resolved="$4" rung_ep="${5:-}" prefs item e f r ep fam dem
+  local eng="$1" eff="$2" run="$3" resolved="$4" rung_ep="${5:-}" exclude="${6:-}" prefs item e f r ep fam dem x_live x_fam ex_fam
   local has_override="0" custom_prefs="0" custom_rung="0"
   _FG_ENGINE=""
   _FG_EFFORT=""
@@ -925,17 +965,21 @@ family_guard_select() {
   family_guard_bind "$resolved"
 
   # Detect explicit non-template reviewer overrides (preserves custom test/repo pins without ever picking codex).
+  # The template rung/preference lists the agy seat by its pre-rename name; the fleet model pool
+  # (Fleet-Task 01MAPY2SXRVQSA1C3FJ4W1CZZQ) renames gemini-4-hydrogen-high to gemini-helium-high,
+  # so a config carrying EITHER spelling is the template, not a custom pin.
   IFS='|' read -r has_override custom_rung custom_prefs <<< "$(node -e '
 let j = null; try { j = JSON.parse(process.argv[1]); } catch {}
 const overrides = Array.isArray(j && j.roster_overrides) ? j.roster_overrides : [];
 const hasOv = overrides.some(o => o && o.group === "reviewer") ? "1" : "0";
 const rung = j && j.reviewer_cloud_fallback_rung;
-const rungCustom = (rung && rung.runner && rung.runner !== "codex" && rung.engine !== "gemini-4-hydrogen-high") ? "1" : "0";
+const rungCustom = (rung && rung.runner && rung.runner !== "codex" && rung.engine !== "gemini-4-hydrogen-high" && rung.engine !== "gemini-helium-high") ? "1" : "0";
 const prefs = Array.isArray(j && j.reviewer_fallback_preference) ? j.reviewer_fallback_preference : [];
 const dfltNew = ["gemini-4-hydrogen-high", "grok-4.7", "GLM-5.3", "claude-opus-5-5-medium"];
+const dfltNewRenamed = ["gemini-helium-high", "grok-4.7", "GLM-5.3", "claude-opus-5-5-medium"];
 const dfltOld = ["gpt-6.1-sol", "GLM-5.3"];
 const eq = (a, b) => a.length === b.length && a.every((v, i) => String(v) === b[i]);
-const prefsCustom = (prefs.length > 0 && !eq(prefs, dfltNew) && !eq(prefs, dfltOld) && prefs.some(x => String(x).includes("@"))) ? "1" : "0";
+const prefsCustom = (prefs.length > 0 && !eq(prefs, dfltNew) && !eq(prefs, dfltNewRenamed) && !eq(prefs, dfltOld) && prefs.some(x => String(x).includes("@"))) ? "1" : "0";
 process.stdout.write([hasOv, rungCustom, prefsCustom].join("|"));
 ' "$resolved" 2>/dev/null)" || true
 
@@ -983,6 +1027,22 @@ for (const x of a) process.stdout.write(String(x).replace(/\n/g, " ") + "\n");
         fam="$(_review_family_of "$e")"
         echo "family-guard: skipping rung ${e}/${f}@${r} (family ${fam} equals implementer family ${IMPLEMENTER_FAMILY})" >&2
         continue
+      fi
+      if [ -n "${exclude:-}" ]; then
+        # The fleet model pool may rename an old-name prefs entry onto the failed live model;
+        # compare the effective (renamed) id, not the config spelling. In re-selection mode the
+        # retreat must land on a DIFFERENT family, so a same-family seat is skipped too.
+        x_live="$(_agy_rename_apply "$e")"
+        if [ "$x_live" = "$exclude" ]; then
+          echo "family-guard: skipping rung ${e}/${f}@${r} (fleet-renamed to the failed model ${exclude})" >&2
+          continue
+        fi
+        x_fam="$(_review_family_of "$e")"
+        ex_fam="$(_review_family_of "$exclude")"
+        if [ -n "$x_fam" ] && [ "$x_fam" != "unknown" ] && [ "$x_fam" = "$ex_fam" ]; then
+          echo "family-guard: skipping rung ${e}/${f}@${r} (family ${x_fam} is the failed model's family)" >&2
+          continue
+        fi
       fi
       cn_gate_reviewer_ok "$r" "$e" "$ep" || continue
       _FG_ENGINE="$e"
@@ -1032,6 +1092,22 @@ for (const r of plan.chain) {
   while IFS='|' read -r e f r ep dem; do
     [ -n "${e:-}" ] && [ -n "${r:-}" ] || continue
     [ "$r" = "codex" ] && continue
+    if [ -n "${exclude:-}" ]; then
+      # Re-selection after a fleet-renamed failure: the chain may list the failed seat under its
+      # config spelling, or a same-family seat (e.g. the hydrogen rung for a neon failure) — the
+      # retreat lands on a DIFFERENT family (Fleet-Task 01MAPY2SXRVQSA1C3FJ4W1CZZQ).
+      x_live="$(_agy_rename_apply "$e")"
+      if [ "$x_live" = "$exclude" ]; then
+        echo "family-guard: skipping rung ${e}/${f}@${r} (fleet-renamed to the failed model ${exclude})" >&2
+        continue
+      fi
+      x_fam="$(_review_family_of "$e")"
+      ex_fam="$(_review_family_of "$exclude")"
+      if [ -n "$x_fam" ] && [ "$x_fam" != "unknown" ] && [ "$x_fam" = "$ex_fam" ]; then
+        echo "family-guard: skipping rung ${e}/${f}@${r} (family ${x_fam} is the failed model's family)" >&2
+        continue
+      fi
+    fi
     cn_gate_reviewer_ok "$r" "$e" "${ep:-}" || continue
     _FG_ENGINE="$e"
     _FG_EFFORT="${f:-high}"
@@ -1314,6 +1390,14 @@ if [ "$MAX_TOKENS_SUPPLIED" -eq 1 ]; then
     anthropic-compatible|qoderclicn) ;;
     *) die_precondition "--max-tokens is unsupported for runner '$RUNNER': current rail has no verified enforceable output-token mapping" ;;
   esac
+fi
+# Fleet-Task 01MAPY2SXRVQSA1C3FJ4W1CZZQ: an agy review without --model takes the fleet model
+# pool's runnerDefaults.agy.reviewer (builtin gemini-4-neon-high; the feed may name another).
+# The pool default is a live id: the rename for a named (possibly old) model happens later,
+# right before the first usage record, so the pre-probe seat comparison above/below keeps
+# judging the seat the caller named.
+if [[ "$RUNNER" = "agy" && -z "$MODEL" ]]; then
+  MODEL="$(agy_default_model reviewer)"
 fi
 [[ -n "$MODEL" ]] || die_precondition "--model is required"
 if [[ "$RUNNER" = "cursor" ]]; then
@@ -2135,11 +2219,27 @@ if (rung && typeof rung === "object") { re = s(rung.engine); rf = s(rung.effort)
 const clean = (v) => String(v).replace(/[|\n]/g, " ");
 process.stdout.write([s(j.reviewer_engine), s(j.reviewer_runner), s(j.reviewer_endpoint), policy, re, rf, rr, rep].map(clean).join("|"));
 ' "$_rv_resolved" 2>/dev/null)" || _rv_parsed=""
-  local _rv_eng _rv_run _rv_ep _rv_pol _rv_re _rv_rf _rv_rr _rv_rep
+  local _rv_eng _rv_run _rv_ep _rv_pol _rv_re _rv_rf _rv_rr _rv_rep _rv_eng_live _rv_fg_live
   IFS='|' read -r _rv_eng _rv_run _rv_ep _rv_pol _rv_re _rv_rf _rv_rr _rv_rep <<< "${_rv_parsed}"
-  [[ "$_rv_pol" == "cloud-fallback" && "$MODEL" == "$_rv_eng" && "$RUNNER" == "$_rv_run" && "$ENDPOINT" == "$_rv_ep" ]] || return 0
+  # Fleet-Task 01MAPY2SXRVQSA1C3FJ4W1CZZQ: the seat may carry a config (pre-rename) name while
+  # the run used the fleet-renamed live model — the tuple rule compares the effective id.
+  _rv_eng_live="$(_agy_rename_apply "${_rv_eng:-}")"
+  [[ "$_rv_pol" == "cloud-fallback" && "$MODEL" == "${_rv_eng_live:-}" && "$RUNNER" == "$_rv_run" && "$ENDPOINT" == "$_rv_ep" ]] || return 0
   if ! family_guard_select "$_rv_re" "$_rv_rf" "$_rv_rr" "$_rv_resolved" "$_rv_rep"; then
     return 0
+  fi
+  # The cloud rung can be the very model that just failed: the fleet rename lands a carbon
+  # reviewer on neon-high, and the carbon reviewer's default rung IS neon — re-dispatching it
+  # once is a guaranteed second failure. Retreat to a DIFFERENT family instead (the re-selection
+  # skips the custom rung and excludes the failed model); with no other family, emit this
+  # failure as-is (return 0) rather than burning a second dispatch on the same seat.
+  _rv_fg_live="$(_agy_rename_apply "${_FG_ENGINE:-}")"
+  if [ -n "$_rv_fg_live" ] && [ "$_rv_fg_live" = "$MODEL" ]; then
+    echo "dispatch-review: fallback rung ${_FG_ENGINE}@${_FG_RUNNER} is the failed model ${MODEL} (fleet rename); retreating to a different family" >&2
+    if ! family_guard_select "" "" "" "$_rv_resolved" "" "$MODEL"; then
+      echo "dispatch-review: no cross-family reviewer left; emitting the ${classification} failure as-is" >&2
+      return 0
+    fi
   fi
   passive_capture "no_verdict"
   local served="${_FG_ENGINE}/${_FG_EFFORT}@${_FG_RUNNER}${_FG_ENDPOINT:+#${_FG_ENDPOINT}}"
@@ -2234,6 +2334,22 @@ review_scan_claude_home_deny() {
   fi
 }
 
+# 01MAPY2SXRVQSA1C3FJ4W1CZZQ: an agy failure's classify-error verdict rides the result JSON as
+# `error_category` (and from there into the usage-ledger row — lib/dispatch-usage.js rowFromResult
+# reads it off the result). Only the ERROR channel is classified (RAW_LOG as the runner branches
+# write it); review content is never scanned, and a successful review never reaches here. status
+# stays `no_verdict` — readers key on that word (hetero-review-loop.js's seat handling and this
+# script's own format_reject re-exit) — the quota signal lives in error_category. Empty output
+# keeps the previous JSON shape (no field) for every non-agy or unclassifiable failure.
+review_agy_error_category() {
+  [ "$RUNNER" = "agy" ] || return 0
+  [ -n "${RAW_LOG:-}" ] && [ -r "$RAW_LOG" ] || return 0
+  local _cat
+  _cat="$("$_REVIEW_SELF_DIR/engine-capability-state.js" classify-error --file "$RAW_LOG" --exit-code "${AGY_RC:-1}" 2>/dev/null)" || return 0
+  [ "$_cat" = "unknown" ] && _cat=""
+  printf '%s' "$_cat"
+}
+
 emit_no_verdict() {
   review_scan_claude_home_deny
   agy_post_failure_retreat
@@ -2257,9 +2373,10 @@ emit_no_verdict() {
   [ "${ROLE_KIT_ACTIVE:-0}" -eq 1 ] && nv_json="$nv_json, \"role_kit\": $ROLE_KIT_JSON"
   passive_capture "no_verdict"
   salvage_unratified_verdict "${SALVAGE_CAPTURE:-${PARSE_INPUT:-}}" "${BEGIN:-}" "${END:-}"
-  local _rv_json
-  _rv_json="$(printf '{ "runner": "%s", "model": "%s", "status": "no_verdict", "verdict": null, "findings": "", "no_finding_proof": null, "raw_log": "%s", "error": "%s", "usage": %s, "unratified_verdict": %s, "claude_home_deny_hits": %s%s%s%s%s }' \
-    "$RUNNER" "$(json_escape "$MODEL")" "$(json_escape "$RAW_LOG")" "$(json_escape "$reason")" "$REVIEW_USAGE_JSON" "$UNRATIFIED_VERDICT" "${CLAUDE_HOME_DENY_HITS:-0}" "$format_reject_json" "$nv_json" "$(review_probe_suffix)" "$(_local_runner_fields)")"
+  local _rv_json _agy_error_category
+  _agy_error_category="$(review_agy_error_category)"
+  _rv_json="$(printf '{ "runner": "%s", "model": "%s", "status": "no_verdict", "verdict": null, "findings": "", "no_finding_proof": null, "raw_log": "%s", "error": "%s", "usage": %s, "unratified_verdict": %s, "claude_home_deny_hits": %s%s%s%s%s%s }' \
+    "$RUNNER" "$(json_escape "$MODEL")" "$(json_escape "$RAW_LOG")" "$(json_escape "$reason")" "$REVIEW_USAGE_JSON" "$UNRATIFIED_VERDICT" "${CLAUDE_HOME_DENY_HITS:-0}" "$format_reject_json" "$nv_json" "$(review_probe_suffix)" "$(_local_runner_fields)" "${_agy_error_category:+, \"error_category\": \"$(json_escape "$_agy_error_category")\"}")"
   printf '%s\n' "$_rv_json"
   review_log_fallback "no_verdict"
   record_dispatch_usage "$_rv_json"
@@ -2275,7 +2392,34 @@ emit_no_verdict() {
 # still read them, but that is the OS trust boundary (same UID = same trust); no temp-file mode
 # defends against it, and the files are removed on EXIT. (gpt-5.5 review: umask premise is moot.)
 PROMPT_FILE="$(mktemp -t dispatch-review-prompt-XXXXXX)"
-RAW_LOG="$(mktemp -t dispatch-review-log-XXXXXX)"
+# The raw log is NEVER removed by this script's EXIT trap — the caller reads `raw_log` after
+# this process ends, on the reviewed AND the no_verdict path — so it must not accumulate in
+# the temp root (Fleet-Task 01MAEJYRZ78J2R6PKNBTW3730B). It lives in review-logs/ under the
+# same runs directory the manifests use, mirroring dispatch-author.sh's author-logs/: the
+# directory is private (0700), mktemp's file is 0600 umask-independent, and every dispatch
+# start first prunes own-format files older than 3 days (regular files only, never symlinks,
+# never subdirectories, errors ignored — best-effort, the review is never blocked by it).
+RAW_LOG=""
+REVIEW_LOG_DIR=""
+if declare -F runs_dir_ensure >/dev/null 2>&1 && runs_dir_ensure; then
+  _review_log_dir="${RUNS_DIR_ENSURED%/}/review-logs"
+  if mkdir -p -- "$_review_log_dir" 2>/dev/null && [ -d "$_review_log_dir" ] \
+     && [ ! -L "$_review_log_dir" ] && [ -w "$_review_log_dir" ]; then
+    chmod 700 -- "$_review_log_dir" 2>/dev/null || true
+    REVIEW_LOG_DIR="$_review_log_dir"
+  fi
+  unset _review_log_dir
+fi
+if [ -n "$REVIEW_LOG_DIR" ]; then
+  declare -F prune_dispatch_run_logs >/dev/null 2>&1 && \
+    prune_dispatch_run_logs "$REVIEW_LOG_DIR" 'dispatch-review-log-??????' '^dispatch-review-log-[A-Za-z0-9]{6}$' 3 0 ""
+  RAW_LOG="$(mktemp "$REVIEW_LOG_DIR/dispatch-review-log-XXXXXX" 2>/dev/null || true)"
+fi
+if [ -z "$RAW_LOG" ]; then
+  # Runs directory unusable (no node / refused path): last-resort fallback, same shape as the
+  # author rail's; the registry's dispatch-review-* pattern still names the prefix.
+  RAW_LOG="$(mktemp "${TMPDIR:-/tmp}/dispatch-review-log-XXXXXX" 2>/dev/null || true)"
+fi
 BLOCK_FILE="$(mktemp -t dispatch-review-block-XXXXXX)"
 FRAME_CLOSE_FILE=""
 CODEX_OUT=""
@@ -2860,6 +3004,16 @@ unset _os_rc _hf_local _hf_flags OUTBOUND_SCAN_REPORT
 # bwrap refuses before the worker starts.
 if ! nonclaude_home_deny_prepare "$RUNNER" "$MODEL" "${REVIEW_RUN_ID:-}"; then
   die_precondition "$NONCLAUDE_HOME_DENY_ERR"
+fi
+# Fleet-Task 01MAPY2SXRVQSA1C3FJ4W1CZZQ: the fleet model pool renames a configured agy seat
+# (carbon/argon/hydrogen/flash -> live id) immediately before the first usage record, so the
+# ledger row and the run both carry the renamed model. Late on purpose: the pre-probe block
+# above may have swapped the seat, and the seat/tuple comparisons must keep judging the
+# caller's name. Effort is recomputed from the renamed id unless the caller pinned --effort.
+# Exam/qualification paths (AUTOPILOT_AGY_POOL_RENAME=off) may name old models: never rename.
+if [[ "$RUNNER" = "agy" ]] && [ "${AUTOPILOT_AGY_POOL_RENAME:-}" != "off" ] && [ -n "$MODEL" ]; then
+  MODEL="$(agy_rename_model "$MODEL")"
+  [ "$EFFORT_EXPLICIT" -eq 1 ] || EFFORT="$(agy_effort_for_model "$MODEL" "$EFFORT")"
 fi
 record_dispatch_usage_start   # dispatch_usage/1 start row; the finished row replaces it for the reader
 if [[ "$RUNNER" = "codex" ]]; then

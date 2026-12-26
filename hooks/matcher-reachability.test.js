@@ -173,12 +173,12 @@ test('base 2997a67801 matchers still reach their hooks via hooks.json and the co
 test('review matchers start the multiplexer exactly once for that event', () => {
   const current = JSON.parse(fs.readFileSync(path.join(ROOT, 'hooks/hooks.json'), 'utf8')).hooks;
   const cases = [
-    // No member left in the multiplexer for these three tools; it must still start once, not twice.
+    // No member left in the multiplexer for these four tools; it must still start once, not twice.
     ['PreToolUse', 'ScheduleWakeup', null],
     ['PreToolUse', 'Task', null],
     ['PreToolUse', 'Agent', null],
     ['PreToolUse', 'Bash', 'exec-boundary'],
-    ['PreToolUse', 'Read', 'large-file-warner'],
+    ['PreToolUse', 'Read', null],
     ['PostToolUse', 'Task', 'reload-watch'],
     ['PostToolUse', 'Agent', 'reload-watch'],
     ['PostToolUse', 'Read', 'reload-watch'],

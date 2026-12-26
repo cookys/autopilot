@@ -897,6 +897,22 @@
       "type": "string"
     },
     {
+      "kind": "config_key",
+      "audience": "user",
+      "group": "residue",
+      "doc": "docs/guide/settings-reference.md",
+      "name": "worktree_artifacts.clean",
+      "default": null,
+      "readers": [
+        "scripts/lib/worktree-artifacts.js"
+      ],
+      "relates": [
+        "AUTOPILOT_WORKTREE_ARTIFACTS_CLEAN"
+      ],
+      "summary": "Opt-in switch for the closeout build-output cleaner (config.json form of AUTOPILOT_WORKTREE_ARTIFACTS_CLEAN, which wins over this key). true/1 or an on word enables; false/0 or an off word disables; unset = off, and a disabled closeout keeps every candidate with reason disabled. Read fresh at each closeout, never cached.",
+      "type": "boolean"
+    },
+    {
       "kind": "env",
       "audience": "user",
       "group": "Hook switches",
@@ -983,6 +999,21 @@
         "bash_workdir"
       ],
       "summary": "Set to 0 to disable the PreToolUse Bash workdir cd-prefix hook (bash-workdir-prefix)."
+    },
+    {
+      "kind": "env",
+      "audience": "user",
+      "group": "Hook switches",
+      "doc": "docs/guide/settings-reference.md",
+      "name": "AUTOPILOT_FLEET_TASK_NOW",
+      "default": "1",
+      "readers": [
+        "hooks/fleet-task-now.js"
+      ],
+      "relates": [
+        "AUTOPILOT_BASH_WORKDIR_PREFIX"
+      ],
+      "summary": "Set to 0 to disable the bare `fleet task show` --now rewrite hook (fleet-task-now)."
     },
     {
       "kind": "config_key",
@@ -1154,6 +1185,19 @@
       ],
       "relates": [],
       "note": "Append-only JSON audit file for root-scan refusals (created mode 0600). Unset means stderr only."
+    },
+    {
+      "name": "AUTOPILOT_ROLE_ORDER_TEMP_FILE",
+      "kind": "env",
+      "audience": "internal",
+      "class": "path_seam",
+      "default": null,
+      "readers": [
+        "scripts/resolve-dispatch.sh"
+      ],
+      "doc": "docs/scripts-inventory.md",
+      "relates": [],
+      "note": "Test seam: path of the time-limited role order (role-order-temp.json) to read instead of the shipped one."
     },
     {
       "name": "AUTOPILOT_CURSOR_BROKER_SOCK",
@@ -1382,7 +1426,7 @@
       "relates": [
         "AUTOPILOT_CONTEXT_BUDGET_MODE"
       ],
-      "summary": "\"off\" silences the context-budget reminders and the SessionStart window check; \"warn\" keeps them; \"once\" keeps them but each tier (T1, T2) speaks at most once per session.",
+      "summary": "\"off\" silences the context-budget reminders and the SessionStart window check; \"warn\" keeps them; \"once\" keeps them but each tier (T2, T3) speaks at most once per session.",
       "type": "enum",
       "allowed": [
         "off",
@@ -1480,7 +1524,7 @@
         "AUTOPILOT_CONTEXT_BUDGET_T1",
         "context_budget.t2"
       ],
-      "summary": "Context size (tokens) at which the first reminder fires: plan a checkpoint and avoid loading large files inline.",
+      "summary": "No reminder is tied to this value any more. From this size on the hook reads the transcript on every tool call instead of every fifth one.",
       "type": "number"
     },
     {
@@ -2439,6 +2483,19 @@
       "note": "Timeout in ms for the fleet call that writes a dispatch ending line to the parent Fleet-Task; on timeout the hook swallows it and exits 0. Tests shorten it."
     },
     {
+      "name": "AUTOPILOT_AP_SCAN",
+      "kind": "env",
+      "audience": "internal",
+      "class": "path_seam",
+      "default": null,
+      "readers": [
+        "src/status/residue.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Absolute path of the ap-scan binary for the read-only residue scan in src/status/residue.js. When unset or not an executable absolute path, residue looks for ap-scan beside the realpath of fleet on PATH, then bin/native/ap-scan, and otherwise runs the node sweep."
+    },
+    {
       "name": "AUTOPILOT_FLEET_BIN",
       "kind": "env",
       "audience": "internal",
@@ -2637,6 +2694,19 @@
       "note": "Test-only list of extra tmp roots accepted by repo placement resolution. Tests only."
     },
     {
+      "name": "AUTOPILOT_TEST_PROC_ROOT",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "scripts/lib/worktree-artifacts.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Test-only: points the CLI's process-in-use scan (reused from safe-delete) at a fake proc root instead of the host /proc, so tests never depend on the host /proc being quiet. Honoured only with AUTOPILOT_TEST_ALLOW_HETERO_SEAMS=1; production always scans /proc. Tests only."
+    },
+    {
       "name": "AUTOPILOT_NOW",
       "kind": "env",
       "audience": "internal",
@@ -2713,7 +2783,7 @@
         "AUTOPILOT_PACE_FILE",
         "AUTOPILOT_PACE_ROLES"
       ],
-      "note": "Pool map file for scripts/noncq.js drain and scripts/pace-select.js, replacing scripts/lib/noncq-pools.json. Test seam: noncq.test.js (h) uses a fixture map with a null-model entry."
+      "note": "Pool map file for scripts/noncq.js drain and scripts/pace-select.js, replacing scripts/lib/noncq-pools.json."
     },
     {
       "name": "AUTOPILOT_DS_SEAM_DAYS_FILE",
@@ -3172,6 +3242,70 @@
       "note": "Exactly 0 skips fleet-hookq and uses the fleet-hook run path; anything else routes through fleet-hookq when its binary exists."
     },
     {
+      "name": "AUTOPILOT_AP_WATCH_COMMIT",
+      "kind": "env",
+      "audience": "internal",
+      "class": "path_seam",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-hetero.sh",
+        "scripts/lib/dispatch-author-codex-transport.sh"
+      ],
+      "doc": null,
+      "relates": [
+        "AUTOPILOT_NATIVE_BIN_DIR"
+      ],
+      "note": "Path of the ap-watch-commit binary. When it is executable it wins over AUTOPILOT_NATIVE_BIN_DIR and a copy beside the real fleet binary. Unset or unusable falls through those later lookups, then the bash commit-quiet loop."
+    },
+    {
+      "name": "AUTOPILOT_AP_WATCH_IDLE",
+      "kind": "env",
+      "audience": "internal",
+      "class": "path_seam",
+      "default": null,
+      "readers": [
+        "scripts/lib/idle-watch.sh"
+      ],
+      "doc": null,
+      "relates": [
+        "AUTOPILOT_NATIVE_BIN_DIR",
+        "AUTOPILOT_AP_WATCH_FORCE_BASH"
+      ],
+      "note": "Path of the ap-watch-idle binary (the event-driven idle watcher). When it is executable it wins over AUTOPILOT_NATIVE_BIN_DIR and a copy beside the real fleet binary; after a one-shot --help probe (rc 126/127 or its own 'not supported on this platform' line fall back) idle-watch.sh execs it instead of the bash stat/sleep loop. Unset or unusable falls through those later lookups, then the bash loop."
+    },
+    {
+      "name": "AUTOPILOT_AP_WATCH_FORCE_BASH",
+      "kind": "env",
+      "audience": "internal",
+      "class": "probe_toggle",
+      "default": null,
+      "readers": [
+        "scripts/lib/idle-watch.sh"
+      ],
+      "doc": null,
+      "relates": [
+        "AUTOPILOT_AP_WATCH_IDLE"
+      ],
+      "note": "Exactly 1 forces idle-watch.sh to keep the bash stat/sleep loop even when a usable ap-watch-idle binary is reachable; anything else (or unset) lets the native lookup run."
+    },
+    {
+      "name": "AUTOPILOT_NATIVE_BIN_DIR",
+      "kind": "env",
+      "audience": "internal",
+      "class": "path_seam",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-hetero.sh",
+        "scripts/lib/dispatch-author-codex-transport.sh",
+        "scripts/lib/idle-watch.sh"
+      ],
+      "doc": null,
+      "relates": [
+        "AUTOPILOT_AP_WATCH_COMMIT"
+      ],
+      "note": "Directory of fleet native binaries. Empty means none. Used only when AUTOPILOT_AP_WATCH_COMMIT is unset or not executable: an executable ap-watch-commit in this directory is preferred, else the copy beside the real fleet binary, else the bash commit-quiet loop. The same directory is probed for ap-watch-idle by scripts/lib/idle-watch.sh when AUTOPILOT_AP_WATCH_IDLE is unset or not executable."
+    },
+    {
       "name": "AUTOPILOT_NATIVE_MSG_SCAN_MS",
       "kind": "env",
       "audience": "internal",
@@ -3591,6 +3725,22 @@
       "type": "array"
     },
     {
+      "name": "dispatch.redo_models",
+      "kind": "config_key",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": [],
+      "readers": [
+        "scripts/redo-dispatch.js"
+      ],
+      "doc": null,
+      "relates": [
+        "AUTOPILOT_LOCAL_MODEL_ALLOW"
+      ],
+      "note": "Non-empty array of exact, case-insensitive local model names allowed for a re-dispatch, passed by scripts/redo-dispatch.js as AUTOPILOT_LOCAL_MODEL_ALLOW to the local-slot probe and dispatch-hetero.sh. Missing key = unrestricted; a malformed or empty list is a hard error and stops before any dispatch.",
+      "type": "array"
+    },
+    {
       "name": "ui.locale",
       "kind": "config_key",
       "audience": "user",
@@ -3698,6 +3848,19 @@
       "doc": null,
       "relates": [],
       "note": "Hours of recent on-disk activity that keep a clean worktree out of every removal path (default 24); 0 turns it off for fixtures that age nothing."
+    },
+    {
+      "name": "AUTOPILOT_RESIDUE_SWEEP",
+      "kind": "env",
+      "audience": "internal",
+      "class": "path_seam",
+      "default": null,
+      "readers": [
+        "src/status/residue.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Path of repo-residue-sweep.js that the watcher hands to the ap-scan binary so printed commands carry an absolute script path."
     },
     {
       "name": "AUTOPILOT_AGY_FILE_FALLBACK",
@@ -4313,6 +4476,30 @@
       "default": null,
       "readers": [
         "scripts/lib/dispatch-branch-ledger.sh"
+      ],
+      "doc": null,
+      "relates": []
+    },
+    {
+      "name": "AUTOPILOT_DO_RAIL",
+      "kind": "env",
+      "audience": "internal",
+      "class": "path_seam",
+      "default": null,
+      "readers": [
+        "scripts/lib/cli-do-review.js"
+      ],
+      "doc": null,
+      "relates": []
+    },
+    {
+      "name": "AUTOPILOT_REVIEW_RAIL",
+      "kind": "env",
+      "audience": "internal",
+      "class": "path_seam",
+      "default": null,
+      "readers": [
+        "scripts/lib/cli-do-review.js"
       ],
       "doc": null,
       "relates": []
@@ -5041,6 +5228,23 @@
         "AUTOPILOT_LOCAL_BUSY_NEXT_EFFORT"
       ],
       "note": "The ORIGINAL call's own --effort (empty when the user gave none), captured at the first chain hop and carried verbatim; in-chain candidate evaluation falls back to the roster effort, then the engine default, instead of reading the hop's own --effort as a user choice."
+    },
+    {
+      "name": "AUTOPILOT_LOCAL_MODEL_ALLOW",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-hetero.sh",
+        "scripts/lib/local-impl-slot.js",
+        "scripts/redo-dispatch.js"
+      ],
+      "doc": null,
+      "relates": [
+        "dispatch.redo_models"
+      ],
+      "note": "Comma-separated exact, case-insensitive local model names allowed for a re-dispatch (set by scripts/redo-dispatch.js from dispatch.redo_models). When set and non-empty, dispatch-hetero stops with engine_unavailable instead of falling back to a cloud/other engine when no allowlisted local model is available."
     },
     {
       "name": "AUTOPILOT_LOCAL_SLOTS_CMD",
@@ -7961,19 +8165,6 @@
       "summary": "Per-hook shadow/enforce/off mode override (block is an alias for enforce); <STEM> is the hook stem upper-cased with dashes as underscores (e.g. AUTOPILOT_HOOK_MODE_CLASS_CLOSE_GUARD=enforce)."
     },
     {
-      "name": "AUTOPILOT_INTENT_CAPTURE",
-      "kind": "env",
-      "audience": "user",
-      "group": "hooks",
-      "default": "on",
-      "readers": [
-        "hooks/intent-capture.js"
-      ],
-      "doc": "docs/guide/settings-reference.md",
-      "relates": [],
-      "summary": "Set to \"false\" to stop the per-directory intent capture used for cross-session resume hints."
-    },
-    {
       "name": "AUTOPILOT_LIVE_DIR",
       "kind": "env",
       "audience": "user",
@@ -9877,6 +10068,22 @@
       "note": "Test runners pin AUTOPILOT_ACCOUNTS_DIR to a path that does not exist so no suite reads the operator's real account registry; 1 keeps the caller's value (only the isolation negative control in scripts/account-rails.test.js uses it)."
     },
     {
+      "name": "AUTOPILOT_AGY_POOL_RENAME",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-hetero.sh",
+        "scripts/dispatch-review.sh",
+        "scripts/dispatch-author.sh",
+        "scripts/qualification-sweep.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Set to off by the qualification-sweep stage-0 probe (and available to any caller that names its own agy model): the dispatch rails then skip the fleet model-pool rename (and pool default fill for dispatch-author), so a dispatch may deliberately name an old seat name (Fleet-Task 01MAPY2SXRVQSA1C3FJ4W1CZZQ). Exam paths are additionally gated on --exam / --sandbox-root exam in dispatch-hetero.sh."
+    },
+    {
       "name": "AUTOPILOT_AGY_REVIEW_RETREATED",
       "kind": "env",
       "audience": "internal",
@@ -10343,6 +10550,21 @@
       "doc": "docs/guide/settings-reference.md",
       "relates": [],
       "summary": "Explicit percentage override for disks smaller than 500 GiB; otherwise the guard uses the configured floor and per-lane estimate."
+    },
+    {
+      "name": "AUTOPILOT_WORKTREE_ARTIFACTS_CLEAN",
+      "kind": "env",
+      "audience": "user",
+      "group": "residue",
+      "default": null,
+      "readers": [
+        "scripts/lib/worktree-artifacts.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "worktree_artifacts.clean"
+      ],
+      "summary": "Opt-in switch for the closeout build-output cleaner. 1/on/true/yes (or worktree_artifacts.clean set on) enables it; 0/off/false/no disables it even over an enabled config key; unset or any other value = off, and a disabled closeout keeps every candidate with reason disabled. Read fresh at each closeout, never cached."
     },
     {
       "name": "AUTOPILOT_DISK_GUARD_FLOOR_GB",
@@ -10936,7 +11158,7 @@
       "relates": [
         "AUTOPILOT_MECHANICAL_REROUTE"
       ],
-      "summary": "Read-only Role on a general-purpose subagent: off, shadow (default, logs to the hook log) or enforce (denies, naming the read-only type to use)."
+      "summary": "Read-only Role on a general-purpose or autopilot:implementer subagent: off, shadow (default, logs to the hook log) or enforce (denies, naming the read-only type to use)."
     },
     {
       "name": "AUTOPILOT_MECHANICAL_REROUTE",
@@ -11849,6 +12071,19 @@
       "doc": null,
       "relates": [],
       "note": "Array of host/owner/name origin pins; a source repo whose normalized origin matches one infers that lane (name segment) for the CN data-class gate. Unreadable or invalid -> built-in defaults."
+    },
+    {
+      "name": "AUTOPILOT_AFTER_STOP_DELAYS_MS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "tuning",
+      "default": "5000,15000,40000",
+      "readers": [
+        "hooks/lib/deferred-clear.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Waits (ms, comma separated) before each try of an auto-clear the courier refused as busy during the Stop; the number of entries is the number of tries."
     },
     {
       "name": "AUTOPILOT_DEFER_POLL_MS",
@@ -13369,6 +13604,38 @@
       "relates": [],
       "type": "string",
       "note": "Optional read-only batch command for safe-delete root-process checks. It receives symlink-resolved absolute directory paths NUL-separated on stdin (at most 200 per invocation, 20 s timeout) and answers one JSON line per directory in input order: {\"v\":1,\"path\":\"...\",\"state\":\"in_use|clear|unknown\",\"users\":[{\"pid\":1,\"comm\":\"x\"}],\"reason\":\"\"}. Any non-zero exit, timeout, line-count mismatch, invalid JSON, or path mismatch makes the whole batch unknown. Unset means no query: unreadable root processes then block deletion with needs_root_query. Run as root by the operator; never set it to a command that writes."
+    },
+    {
+      "name": "AUTOPILOT_DISPATCH_MEM_MAX_GB",
+      "kind": "env",
+      "audience": "user",
+      "group": "dispatch",
+      "default": "",
+      "readers": [
+        "scripts/lib/scope-memory.sh"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "dispatch.mem_max_gb"
+      ],
+      "summary": "Memory cap in GiB for dispatch systemd-run --user --scope groups (MemoryMax). Beats dispatch.mem_max_gb. \"off\" disables the cap; a value that is not an integer in 1..4096 falls back to the default (a quarter of total RAM, clamped to 4..32) with one stderr line."
+    },
+    {
+      "name": "dispatch.mem_max_gb",
+      "kind": "config_key",
+      "audience": "user",
+      "group": "dispatch",
+      "default": null,
+      "readers": [
+        "scripts/lib/scope-memory.sh"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "AUTOPILOT_DISPATCH_MEM_MAX_GB"
+      ],
+      "summary": "Memory cap in GiB for dispatch systemd-run --user --scope groups (MemoryMax), used when AUTOPILOT_DISPATCH_MEM_MAX_GB is unset. \"off\" disables the cap; a value that is not an integer in 1..4096 falls back to the default (a quarter of total RAM, clamped to 4..32) with one stderr line.",
+      "type": "number",
+      "invalid_effect": "A non-integer or out-of-range value is ignored; the cap falls back to the computed default and one stderr line is printed."
     }
   ]
 }

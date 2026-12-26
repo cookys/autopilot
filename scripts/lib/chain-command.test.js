@@ -11,12 +11,12 @@ const { parseChainCommand, unwrapHookCommand } = require('./chain-command.js');
 const REPO = path.resolve(__dirname, '..', '..');
 
 test('plain, quoted and escaped script paths parse to the same ordered members', () => {
-  const want = { members: ['intent-capture', 'audit-log', 'log-error'] };
-  assert.deepEqual(parseChainCommand('node ${CLAUDE_PLUGIN_ROOT}/hooks/post-tool-chain.js intent-capture audit-log log-error'), want);
-  assert.deepEqual(parseChainCommand('node "/tmp/my dir/post-tool-chain.js" intent-capture audit-log log-error'), want);
-  assert.deepEqual(parseChainCommand("node '/tmp/post-tool-chain.js' intent-capture 'audit-log' log-error"), want);
-  assert.deepEqual(parseChainCommand('node /tmp/my\\ dir/post-tool-chain.js intent-capture audit-log log-error'), want);
-  assert.deepEqual(parseChainCommand('node --no-warnings /x/post-tool-chain.js intent-capture audit-log log-error'), want);
+  const want = { members: ['intent-capture', 'reload-watch', 'audit-log'] };
+  assert.deepEqual(parseChainCommand('node ${CLAUDE_PLUGIN_ROOT}/hooks/post-tool-chain.js intent-capture reload-watch audit-log'), want);
+  assert.deepEqual(parseChainCommand('node "/tmp/my dir/post-tool-chain.js" intent-capture reload-watch audit-log'), want);
+  assert.deepEqual(parseChainCommand("node '/tmp/post-tool-chain.js' intent-capture 'reload-watch' audit-log"), want);
+  assert.deepEqual(parseChainCommand('node /tmp/my\\ dir/post-tool-chain.js intent-capture reload-watch audit-log'), want);
+  assert.deepEqual(parseChainCommand('node --no-warnings /x/post-tool-chain.js intent-capture reload-watch audit-log'), want);
 });
 
 test('other commands return null (the chain is recognised by the executed script, not by a substring)', () => {
@@ -111,6 +111,34 @@ test('unwraps the pure-sh prefilters in front of their .js hooks', () => {
   // command is not a prefilter unwrap either
   assert.equal(unwrapHookCommand('sh ${CLAUDE_PLUGIN_ROOT}/hooks/other-gate.sh'), 'sh ${CLAUDE_PLUGIN_ROOT}/hooks/other-gate.sh');
   assert.equal(unwrapHookCommand('bash hooks/dirty-protected-paths.sh'), 'bash hooks/dirty-protected-paths.sh');
+});
+
+test('strips the inline missing-file let-through guard and unwraps to the bare sh form (01MAKP7V4X40WFAHKSXPHECZT1)', () => {
+  // The guard shape is pinned in hooks/hooks.json (the one source): read the real Stop /
+  // SubagentStop guard commands from there, never retype them here.
+  const hooks = JSON.parse(fs.readFileSync(path.join(REPO, 'hooks', 'hooks.json'), 'utf8')).hooks;
+  const guarded = {};
+  for (const event of ['Stop', 'SubagentStop']) {
+    guarded[event] = [];
+    for (const group of hooks[event] || [])
+      for (const h of group.hooks || []) if (/^f=/.test(h.command || '')) guarded[event].push(h.command);
+  }
+  assert.deepEqual(guarded.Stop.map((c) => c.match(/^f=([^\s;]+)\.sh/)[1].split('/').pop()), ['dirty-protected-paths', 'stop-aggregator-prefilter']);
+  assert.deepEqual(guarded.SubagentStop.map((c) => c.match(/^f=([^\s;]+)\.sh/)[1].split('/').pop()), ['per-turn-gate-subagent']);
+  // each guard unwraps to exactly the node command the bare sh form would have given
+  assert.equal(unwrapHookCommand(guarded.Stop[0]), 'node ${CLAUDE_PLUGIN_ROOT}/hooks/dirty-protected-paths.js');
+  assert.equal(unwrapHookCommand(guarded.Stop[1]), 'node ${CLAUDE_PLUGIN_ROOT}/hooks/stop-aggregator.js native-msg-record redo-on-reject askpm-remind context-land-gate per-turn-gate pm-p0-stop-gate pm-backlog-stop-gate');
+  assert.equal(unwrapHookCommand(guarded.SubagentStop[0]), 'node ${CLAUDE_PLUGIN_ROOT}/hooks/per-turn-gate.js');
+  // and the unwrapped aggregator guard still parses as the chain (its members stay credited)
+  assert.deepEqual(
+    parseChainCommand(unwrapHookCommand(guarded.Stop[1])),
+    { members: ['native-msg-record', 'redo-on-reject', 'askpm-remind', 'context-land-gate', 'per-turn-gate', 'pm-p0-stop-gate', 'pm-backlog-stop-gate'], chain: 'stop-aggregator' },
+  );
+  // negative control: a mutated guard (the exec target no longer the literal "$f") is not the
+  // pinned shape and must NOT be stripped — it is returned as written
+  const mutated = guarded.Stop[0].replace('; exec sh "$f"', '; exec sh $f');
+  assert.notEqual(mutated, guarded.Stop[0], 'mutation must change the command');
+  assert.equal(unwrapHookCommand(mutated), mutated, 'a mutated guard must not unwrap');
 });
 
 test('--parallel is a mode flag, not a member', () => {

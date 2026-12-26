@@ -234,7 +234,7 @@ dispatch_wtf() {
       AUTOPILOT_WORKTREE_ROOT_RUN_ID="wtf-root-$run" \
       AUTOPILOT_DISPATCH_DEPTH=1 \
       "${envs[@]}" \
-      "$DISPATCH" --no-verify-tip \
+      "$DISPATCH" --no-verify-tip --no-verify-reason test-stub-scores-own-output \
         --branch "$branch" \
         --prompt-file "$PROMPT" \
         --runner agy \
@@ -434,7 +434,7 @@ dispatch_with() { # $1=dispatch script, $2=repo, $3=run, $4=branch, $5=state-roo
       AUTOPILOT_DISPATCH_DEPTH=1 \
       AUTOPILOT_WT_REGISTRY_CLI="$REG" \
       WT_REGISTRY_STATE="$state_root" \
-      "$script" --no-verify-tip \
+      "$script" --no-verify-tip --no-verify-reason test-stub-scores-own-output \
         --branch "$branch" \
         --prompt-file "$PROMPT" \
         --runner agy \
@@ -625,7 +625,7 @@ dispatch_r2() {
       AUTOPILOT_WT_REGISTRY_CLI="$REG" \
       WT_REGISTRY_STATE="$state_root" \
       "${envs[@]}" \
-      "$script" --no-verify-tip \
+      "$script" --no-verify-tip --no-verify-reason test-stub-scores-own-output \
         --branch "$branch" \
         --prompt-file "$PROMPT" \
         --runner agy \

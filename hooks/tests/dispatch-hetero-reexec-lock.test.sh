@@ -102,7 +102,7 @@ cat > "$BINDIR/bwrap" <<'BWRAP_SHIM'
 workdir=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --ro-bind|--bind|--dev-bind|--rbind|--setenv)
+    --ro-bind|--ro-bind-try|--bind|--dev-bind|--rbind|--setenv|--symlink)
       case "$1" in --setenv) export "$2=$3" ;; esac
       shift 3 ;;
     --dev|--proc|--tmpfs) shift 2 ;;

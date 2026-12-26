@@ -32,6 +32,17 @@ test('live-checkout blocks writes to the live checkout only', () => {
     // Allow: read-only, detach forms, 40-hex checkout, path restore, quiet HEAD reset.
     for (const cmd of ['git log -5', 'git diff', 'git status -sb', 'git fetch origin', 'git reflog', `git checkout --detach ${sha}`, `git checkout ${sha}`, 'git checkout -- f.txt', 'git checkout HEAD -- f.txt', 'git reset -q HEAD', 'git merge --abort', 'git switch --detach main']) assert.equal(hit(cmd, live), null, `should allow: ${cmd}`);
     assert.equal(hit(`git -C ${live} checkout --detach ${sha}`, other), null);
+    // Allow: -C / --git-dir / --work-tree that cannot be computed (no fallback to cwd), reset -- paths,
+    // and unknown cd (no arg, -, $VAR) before a git write. cwd is the live checkout throughout.
+    for (const cmd of ['C=/x; git -C $C checkout develop', 'git -C "$W" merge --no-ff abc', 'git -C ../other checkout develop',
+      'git reset -- a.txt', 'git --git-dir=/x/.git merge a', 'git --work-tree=/x merge a', 'git -C . -C $X checkout develop',
+      'cd "$D" && git merge abc', 'cd && git merge abc', 'cd - && git merge abc',
+      '(cd /tmp/other-clone && git checkout develop)']) assert.equal(hit(cmd, live), null, `should allow: ${cmd}`);
+    // Block: computable -C . from the live cwd, and a subshell cd that does not leak out.
+    // Chosen handling: segments() exposes sub/lvl, so `(cd /tmp && true)` is computable and the
+    // outer cwd is still the live checkout — block, rather than treating it as unknown.
+    assert.ok(hit('git -C . checkout develop', live), 'should block: git -C . checkout develop');
+    assert.ok(hit('(cd /tmp && true); git merge abc', live), 'should block: subshell cd does not leak');
     // Allow: worktree under the live repo and an independent clone.
     assert.equal(hit('git merge x', wt), null);
     assert.equal(hit('git checkout develop', clone), null);

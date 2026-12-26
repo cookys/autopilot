@@ -26,8 +26,10 @@ function dangerous(verb, args) {
   if (['merge', 'rebase', 'cherry-pick'].includes(verb) && args.includes('--abort')) return false;
   if (['merge', 'pull', 'rebase', 'cherry-pick', 'revert', 'commit', 'am'].includes(verb)) return true;
   if (verb === 'reset') {
-    if (args.some((a) => ['--hard', '--soft', '--mixed', '--keep', '--merge'].includes(a))) return true;
-    return args.some((a) => !a.startsWith('-') && a !== 'HEAD');
+    const dd = args.indexOf('--');
+    const pre = dd >= 0 ? args.slice(0, dd) : args; // paths after -- are restores, not a reset target
+    if (pre.some((a) => ['--hard', '--soft', '--mixed', '--keep', '--merge'].includes(a))) return true;
+    return pre.some((a) => !a.startsWith('-') && a !== 'HEAD');
   }
   if (verb === 'switch') return !(args.includes('--detach') || args.includes('-d'));
   if (verb === 'checkout') {
@@ -39,18 +41,33 @@ function dangerous(verb, args) {
 }
 function liveGitHit(command, { cwd, roots } = {}) {
   if (!command || !Array.isArray(roots) || !roots.length) return null;
-  const home = os.homedir(); let cur = cwd ? path.resolve(cwd) : null;
+  const home = os.homedir();
+  // Cwd per shell level: a `cd` inside a `( … )` subshell must not leak to the outer shell.
+  const cwdByLvl = new Map([[0, cwd ? path.resolve(cwd) : null]]);
   for (const seg of segments(String(command))) {
+    if (!cwdByLvl.has(seg.lvl)) cwdByLvl.set(seg.lvl, seg.plvl != null && cwdByLvl.has(seg.plvl) ? cwdByLvl.get(seg.plvl) : null);
+    let cur = cwdByLvl.get(seg.lvl);
     let pos; try { pos = commandPosition(seg.text, { decode: true }); } catch { continue; }
     if (!pos.head) continue;
-    if (pos.head === 'cd') { cur = pos.rest.length === 1 ? literal(pos.rest[0], cur, home) : null; continue; }
+    if (pos.head === 'cd') {
+      // No argument (`cd` = $HOME, depends on session state) or `cd -` (OLDPWD) is unknown; a
+      // single literal target is tracked, anything else ($VAR, glob, $()) makes the cwd unknown.
+      cwdByLvl.set(seg.lvl, pos.rest.length === 1 && pos.rest[0] !== '-' ? literal(pos.rest[0], cur, home) : null);
+      continue;
+    }
     if (pos.head !== 'git') continue;
-    let dir = null; let i = 0; const a = pos.rest;
+    let dir = null; let unknown = false; let i = 0; const a = pos.rest;
     while (i < a.length && a[i].startsWith('-') && a[i] !== '--') {
-      if (a[i] === '-C') { dir = literal(a[i + 1], cur, home); i += 2; }
-      else if (['-c', '--git-dir', '--work-tree'].includes(a[i])) i += 2;
+      if (a[i] === '-C') { // successive -C stack: each resolves against the previous one
+        dir = literal(a[i + 1], dir || cur, home); if (dir === null) unknown = true; i += 2;
+      } else if (a[i].startsWith('-C') && a[i].length > 2) {
+        dir = literal(a[i].slice(2), dir || cur, home); if (dir === null) unknown = true; i += 1;
+      } else if (a[i] === '--git-dir' || a[i] === '--work-tree' || a[i].startsWith('--git-dir=') || a[i].startsWith('--work-tree=')) {
+        unknown = true; i += a[i].includes('=') ? 1 : 2; // target repo is not the -C/cwd repo
+      } else if (a[i] === '-c') i += 2;
       else i += 1;
     }
+    if (unknown) continue; // uncomputable -C / --git-dir / --work-tree: never fall back to cwd
     const verb = a[i]; if (!verb || !dangerous(verb, a.slice(i + 1))) continue;
     const eff = dir || cur; if (!eff || !isLive(eff, roots)) continue;
     return { verb, dir: eff };

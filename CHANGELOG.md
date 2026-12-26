@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- 新增 `scripts/auto-land.py` 與 `scripts/auto-land-gate.py`：審過、測試沒新紅、只改 evals、測試或說明文件的分支由腳本直接併進 develop；預設留給主線，認不出來就留。(01MAKP7V4X40WFAHKSXPHECZT1)
 - 刪工作樹的判斷不再把 .scratch、.local/state 和工作樹自己宣告的目錄當成可丟（Fleet-Task 01MAEJYZDRT45WT106MRXJZZ9K）。
 - 合併後的掛鉤不再刪派工工作樹和分支，只記成「可收」；背景派工的工作樹合併後也會重判（Fleet-Task 01MAEJYZDRT45WT106MRXJZZ9K）。
 - 派工收尾遇到 `.git` 指標檔對不上的工作樹，改成留下並記原因，不再整個刪掉（Fleet-Task 01MAEJYZDRT45WT106MRXJZZ9K）。

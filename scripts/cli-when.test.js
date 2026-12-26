@@ -313,3 +313,43 @@ test('SIGTERM during slow post-lock recheck: 143, one not-started line, command 
   assert.equal(err.split('\n').filter(l => l === line).length, 1, err);
   assert.ok(!fs.existsSync(ran), 'command not run');
 });
+test('SIGTERM during --until check: 143, not-started, command not run', async () => {
+  const d = tmp(); const marker = path.join(d, 'ran');
+  const child = spawn(process.execPath, [BIN, 'when', '--until', 'sleep 1; exit 0', '--wait', '10s', '--', 'node', '-e', `require('fs').writeFileSync(${JSON.stringify(marker)},'x')`], { env: { ...process.env, AUTOPILOT_WHEN_POLL_MS: '50' }, stdio: ['inherit', 'pipe', 'pipe'] });
+  let err = ''; child.stderr.on('data', x => { err += x; });
+  setTimeout(() => child.kill('SIGTERM'), 200);
+  const code = await new Promise(r => child.on('close', r));
+  assert.equal(code, 143); assert.match(err, /when: not-started: interrupted by SIGTERM/); assert.ok(!fs.existsSync(marker));
+});
+test('SIGTERM during 5s poll sleep: ends within 1.5s, 143', async () => {
+  const d = tmp(); const marker = path.join(d, 'ran');
+  const child = spawn(process.execPath, [BIN, 'when', '--disk', `${d}:999999999`, '--wait', '10h', '--', 'node', '-e', `require('fs').writeFileSync(${JSON.stringify(marker)},'x')`], { env: { ...process.env, AUTOPILOT_WHEN_POLL_MS: '5000' }, stdio: ['inherit', 'pipe', 'pipe'] });
+  let err = ''; child.stderr.on('data', x => { err += x; });
+  await waitFor(() => err.includes('when: waiting:'), 10000);
+  const t0 = Date.now(); child.kill('SIGTERM');
+  const code = await new Promise(r => child.on('close', r));
+  assert.ok(Date.now() - t0 < 1500, `took ${Date.now() - t0}ms`);
+  assert.equal(code, 143); assert.ok(!fs.existsSync(marker));
+});
+test('--lock command leaving background sleep returns within 3s, rc 0', async () => {
+  const d = tmp(); const t0 = Date.now();
+  const r = await run(['--lock', path.join(d, 'l.lock'), '--', 'sh', '-c', 'sleep 5 >/dev/null 2>&1 &']);
+  assert.ok(Date.now() - t0 < 3000, `took ${Date.now() - t0}ms`);
+  assert.equal(r.code, 0);
+});
+test('--detach with relative path (setsid) writes result and .log in cwd', async () => {
+  const d = tmp(); fs.mkdirSync(path.join(d, 'rel'));
+  const child = spawn(process.execPath, [BIN, 'when', '--detach', 'rel/job.json', '--', 'node', '-e', 'process.exit(0)'], { cwd: d, env: { ...process.env, AUTOPILOT_WHEN_POLL_MS: '50', AUTOPILOT_WHEN_DETACH_MODE: 'setsid' }, stdio: ['inherit', 'pipe', 'pipe'] });
+  let err = ''; child.stderr.on('data', x => { err += x; });
+  const code = await new Promise(r => child.on('close', r));
+  assert.equal(code, 0);
+  assert.match(err, new RegExp(`result ${path.resolve(d, 'rel/job.json').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
+  await waitFor(() => fs.existsSync(path.join(d, 'rel/job.json')));
+  assert.ok(fs.existsSync(path.join(d, 'rel/job.json.log')));
+  assert.equal(JSON.parse(fs.readFileSync(path.join(d, 'rel/job.json'), 'utf8')).code, 0);
+});
+test('--detach into nonexistent directory: rc 2, no child started', async () => {
+  const d = tmp(); const marker = path.join(d, 'ran');
+  const r = await run(['--detach', path.join(d, 'nope', 'job.json'), '--', 'node', '-e', `require('fs').writeFileSync(${JSON.stringify(marker)},'x')`], { env: { AUTOPILOT_WHEN_DETACH_MODE: 'setsid' } });
+  assert.equal(r.code, 2); assert.match(r.stderr, /nope/); assert.ok(!fs.existsSync(marker));
+});

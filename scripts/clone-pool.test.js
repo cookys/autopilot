@@ -732,3 +732,154 @@ test('broken job record prevents reuse, with a negative control', () => {
     assert.equal(JSON.parse(fs.readFileSync(path.join(f.dir, 'clone-pool.log'), 'utf8').trim().split('\n').at(-1)).action, 'reused');
   } finally { f.cleanup(); }
 });
+
+// --- namespace ancestor mounts (reuse is not deletion) -----------------------
+
+// Mutation anchors over the reuse-level recheck in clone-pool.js.
+const disableRecount = ['const recount = reuseAncestorOnly(dir, ctx);', 'const recount = null;'];
+const dropInsideMountCheck = ['if (underOrEqual(row.root, target.root)) return null;', 'if (false) return null;'];
+const dropCategoryGate = ["if (verdict.category !== 'namespace' || verdict.alsoUnknown) return null;", 'if (false) return null;'];
+
+const bwrapSkip = (() => {
+  const probe = spawnSync('bwrap', ['--dev-bind', '/', '/', '--proc', '/proc', '--dev', '/dev', 'true'], { encoding: 'utf8', timeout: 15000 });
+  if (probe.status === 0) return null;
+  return `bwrap unavailable: ${probe.error ? (probe.error.code || probe.error.message) : `exit ${probe.status}${probe.stderr ? ` (${probe.stderr.trim()})` : ''}`}`;
+})();
+
+// A background bwrap sandbox that bind-mounts bindTarget at /mnt/outer and
+// stays up until the ready file is removed.
+async function startSandbox(f, label, bindTarget, cwd) {
+  const ready = path.join(f.dir, `sandbox-ready-${label}`);
+  const child = spawn('bwrap', ['--dev-bind', '/', '/', '--proc', '/proc', '--dev', '/dev', '--bind', bindTarget, '/mnt/outer', process.execPath, '-e', 'const fs = require("fs"); fs.writeFileSync(process.argv[1], "ok"); const t = setInterval(() => { if (!fs.existsSync(process.argv[1])) process.exit(0); }, 50);', ready], { cwd, env: f.env, stdio: 'ignore' });
+  for (let n = 0; n < 150 && !fs.existsSync(ready); n++) await new Promise((resolve) => setTimeout(resolve, 20));
+  return { child, ready };
+}
+
+async function stopSandbox(sandbox) {
+  if (!sandbox) return;
+  try { fs.rmSync(sandbox.ready, { force: true }); } catch { /* already gone */ }
+  await new Promise((resolve) => { sandbox.child.once('exit', resolve); sandbox.child.kill('SIGTERM'); });
+}
+
+function lastLogRow(f) {
+  return JSON.parse(fs.readFileSync(path.join(f.dir, 'clone-pool.log'), 'utf8').trim().split('\n').at(-1));
+}
+
+for (const [name, bind, cwdInClone] of [['parent of the clone', 'ancestor', false], ['clone itself', 'clone', false], ['parent with cwd inside the clone', 'ancestor', true]]) {
+  test(`bwrap sandbox mounting the ${name} is judged at reuse`, { skip: bwrapSkip || false }, async () => {
+    const f = fixture();
+    let sandbox;
+    try {
+      sandbox = await startSandbox(f, String(cwdInClone) + bind, bind === 'clone' ? f.clone : f.dir, cwdInClone ? f.clone : f.dir);
+      assert.ok(sandbox.ready, 'bwrap sandbox did not start');
+      if (cwdInClone) {
+        // 3: an ancestor is mounted but the cwd sits inside the clone —
+        // reuse stays blocked.
+        const result = f.acquire();
+        assert.equal(result.status, 0, result.stderr);
+        assert.match(result.stderr, /跳過 1：.*in_use/);
+        assert.equal(lastLogRow(f).action, 'overflow');
+        // 反向控制：拿掉類別關卡，cwd 在副本裡的行程被重算略過。
+        const unsafe = mutant(f, [dropCategoryGate]);
+        assert.equal(unsafe.status, 0, unsafe.stderr);
+        assert.equal(lastLogRow(f).action, 'reused');
+      } else if (bind === 'clone') {
+        // 2: the clone itself is mounted elsewhere — reuse stays blocked.
+        const result = f.acquire();
+        assert.equal(result.status, 0, result.stderr);
+        assert.match(result.stderr, /跳過 1：.*in_use/);
+        assert.equal(lastLogRow(f).action, 'overflow');
+        // 反向控制：拿掉「來源在副本裡」的判斷就會錯誤重用。
+        const unsafe = mutant(f, [dropInsideMountCheck]);
+        assert.equal(unsafe.status, 0, unsafe.stderr);
+        assert.equal(lastLogRow(f).action, 'reused');
+      } else {
+        // 1: only an ancestor of the clone is mounted — the clone is reused
+        // and the ancestor mounts are counted.
+        const result = f.acquire();
+        assert.equal(result.status, 0, result.stderr);
+        const row = lastLogRow(f);
+        assert.equal(row.action, 'reused');
+        assert.ok(row.ancestor_mounts >= 1, `ancestor_mounts missing: ${row.ancestor_mounts}`);
+        // 反向控制：拿掉重算，上層掛載又擋回來。
+        const unsafe = mutant(f, [disableRecount]);
+        assert.equal(unsafe.status, 0, unsafe.stderr);
+        assert.match(unsafe.stderr, /跳過 1：.*in_use/);
+        assert.equal(lastLogRow(f).action, 'overflow');
+      }
+    } finally {
+      await stopSandbox(sandbox);
+      f.cleanup();
+    }
+  });
+}
+
+// A fake proc root in the shape safe-delete.test.js uses: self/ carries the
+// own mountinfo and namespace identity, 4242/ carries the judged process's
+// mountinfo. The own view is one root row on device 0:42, so the clone maps
+// to its realpath minus the leading slash as the filesystem-internal root.
+function fakeProcRoot(f, procMountinfo) {
+  const root = path.join(f.dir, 'proc-fake');
+  fs.mkdirSync(path.join(root, 'self', 'ns'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'self', 'ns', 'mnt'), '');
+  fs.writeFileSync(path.join(root, 'self', 'mountinfo'), '36 35 0:42 / / rw - ext4 /dev/sda1 rw\n');
+  fs.mkdirSync(path.join(root, '4242'), { recursive: true });
+  fs.writeFileSync(path.join(root, '4242', 'mountinfo'), procMountinfo);
+  return root;
+}
+
+function fakeProcPreload(root) {
+  const uid = typeof process.getuid === 'function' ? process.getuid() : 0;
+  return `const safe = require(${JSON.stringify(path.join(__dirname, 'lib', 'safe-delete.js'))}); const original = safe.createContext; safe.createContext = (...args) => { const ctx = original(...args); ctx.procRoot = ${JSON.stringify(root)}; ctx.procSnapshot = { unknown: false, processes: [{ pid: 4242, paths: [], unreadable: null, uids: { real: ${uid}, eff: ${uid} }, nsId: 'ns-fake-4242' }] }; return ctx; };`;
+}
+
+for (const [kind, expected] of [['ancestor-only mount', 'reused'], ['mount of the clone itself', 'overflow']]) {
+  test(`fake proc: a ${kind} of another namespace is ${expected === 'reused' ? 'not blocking reuse and counted' : 'blocking reuse'}`, () => {
+    const f = fixture();
+    try {
+      // The own view is one root row on device 0:42 with mountPoint '/', so
+      // a filesystem-internal root is the realpath itself (leading slash).
+      const targetRoot = fs.realpathSync(f.clone);
+      const source = expected === 'reused' ? path.posix.dirname(targetRoot) : targetRoot;
+      const root = fakeProcRoot(f, `37 36 0:42 ${source} /mnt/outer rw - ext4 /dev/sda1 rw\n`);
+      const preload = path.join(f.dir, 'fake-proc.cjs');
+      fs.writeFileSync(preload, fakeProcPreload(root));
+      const env = { NODE_OPTIONS: `--require=${preload}` };
+      const result = f.acquire(env);
+      assert.equal(result.status, 0, result.stderr);
+      if (expected === 'reused') {
+        const row = lastLogRow(f);
+        assert.equal(row.action, 'reused');
+        assert.ok(row.ancestor_mounts >= 1, `ancestor_mounts missing: ${row.ancestor_mounts}`);
+        // 反向控制：拿掉重算，上層掛載又擋回來。
+        const unsafe = mutant(f, [disableRecount], env);
+        assert.equal(unsafe.status, 0, unsafe.stderr);
+        assert.match(unsafe.stderr, /跳過 1：.*in_use/);
+        assert.equal(lastLogRow(f).action, 'overflow');
+      } else {
+        assert.match(result.stderr, /跳過 1：.*in_use/);
+        assert.equal(lastLogRow(f).action, 'overflow');
+        // 反向控制：拿掉「來源在副本裡」的判斷就會錯誤重用。
+        const unsafe = mutant(f, [dropInsideMountCheck], env);
+        assert.equal(unsafe.status, 0, unsafe.stderr);
+        assert.equal(lastLogRow(f).action, 'reused');
+      }
+    } finally { f.cleanup(); }
+  });
+}
+
+test('gate closed without the go line leaves the command unexecuted', () => {
+  const f = fixture();
+  try {
+    const marker = path.join(f.dir, 'ran');
+    const code = `require("fs").writeFileSync(${JSON.stringify(marker)}, "ok")`;
+    const brokenGate = ["gate.write('go\\n');", "gate.destroy();"];
+    const broken = mutant(f, [brokenGate], {}, code);
+    assert.equal(broken.status, 1, broken.stderr);
+    assert.ok(!fs.existsSync(marker), 'command must not run when the gate closes unwritten');
+    // 反向控制：把 && 拿掉，管線關閉後指令照跑。
+    const unsafe = mutant(f, [brokenGate, ['read -r _ <&3 && exec', 'read -r _ <&3; exec']], {}, code);
+    assert.equal(unsafe.status, 0, unsafe.stderr);
+    assert.ok(fs.existsSync(marker), 'without the fix the command runs anyway');
+  } finally { f.cleanup(); }
+});

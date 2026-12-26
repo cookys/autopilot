@@ -263,8 +263,21 @@ test('M1 slot: backlog class sits after consistency and the gate is the last mem
 
 test('e2e through the registered aggregator: a RED backlog does not block the Stop; the hint is queued and audited', () => {
   fresh(); setFleet([task({ overdue: true })]);
+  // The Stop registration is the stop-aggregator-prefilter.sh wrapper, not stop-aggregator.js
+  // directly (ticket 01M9V94HT5PSXH5PH9X1P428SF put a pure-sh member router in front of node):
+  // the prefilter drops provably-idle members and execs node on hooks/stop-aggregator.js with
+  // the survivors. Same lookup shape as stop-aggregator.test.js registeredCommand().
   const stop = JSON.parse(fs.readFileSync(path.join(REPO, 'hooks', 'hooks.json'), 'utf8')).hooks.Stop;
-  const cmd = stop.flatMap((g) => g.hooks.map((h) => h.command)).find((c) => /stop-aggregator\.js/.test(c)).replace('${CLAUDE_PLUGIN_ROOT}', REPO);
+  const agg = stop.flatMap((g) => g.hooks.map((h) => h.command)).filter((c) => /stop-aggregator(\.js|-prefilter\.sh)/.test(c));
+  assert.equal(agg.length, 1, 'exactly one aggregator registration in the Stop event');
+  const wrapper = agg[0];
+  assert.match(wrapper, /stop-aggregator-prefilter\.sh/, 'the aggregator is reached through its prefilter wrapper');
+  const execAt = wrapper.indexOf('exec sh "$f" ');
+  assert.notEqual(execAt, -1, 'the prefilter wrapper carries the member list after exec sh "$f"');
+  const members = wrapper.slice(execAt + 'exec sh "$f" '.length).trim().split(/\s+/);
+  assert.deepEqual(members, MEMBERS, 'the registered member list is MEMBERS');
+  assert.ok(members.includes('pm-backlog-stop-gate'), 'this gate is one of the registered members');
+  const cmd = wrapper.replace('${CLAUDE_PLUGIN_ROOT}', REPO);
   const s = sid('agg');
   const r = spawnSync('sh', ['-c', cmd], { input: JSON.stringify({ hook_event_name: 'Stop', session_id: s, transcript_path: transcript(WAKE), cwd: SB, stop_hook_active: false }), encoding: 'utf8', env: envFor({ AUTOPILOT_CONFIG_FILE: path.join(SB, 'none.json'), AUTOPILOT_SESSION_MODE_DIR: path.join(SB, 'modes') }), cwd: SB, timeout: 90000 });
   assert.equal(r.status, 0, r.stderr);

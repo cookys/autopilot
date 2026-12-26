@@ -26,7 +26,8 @@ CODE = [
 KILL = CODE[1][1]
 MIRROR = re.compile(r'^platforms/[^/]+/plugin/')
 TEST = re.compile(r'(^|/)(tests?|__tests__)/|\.test\.(js|sh)$')
-NOTRUN = re.compile(r'\.test\.(?!(js|sh)$)[^/]+$|(^|/)test_[^/]+\.py$')   # 測試佇列只跑 .test.sh 和 .test.js，別種沒人跑過就留
+RUN = re.compile(r'\.test\.(js|sh)$')   # 測試佇列只跑這兩種；測試目錄裡的其他檔沒人單獨跑過，就留
+NOTRUN = re.compile(r'\.test\.[^/]+$|(^|/)test_[^/]+\.py$')
 DOC = re.compile(r'\.md$|^docs/.*\.txt$')
 RULES = re.compile(r'(^|/)(CLAUDE|AGENTS|SKILL)\.md$|^(agents|skills|references|profiles|commands|project-config-template)/|(^|/)\.', re.I)
 
@@ -40,14 +41,16 @@ def kind(f):
     if f.startswith('"'):   # git 替特殊字元的檔名加了引號，後面的比對都對不準
         return None
     f = MIRROR.sub('', f)
+    if f.startswith('platforms/'):
+        return None
     if f == 'CHANGELOG.md':
         return 'log'
     if RULES.search(f):
         return None
-    if NOTRUN.search(f):
-        return None
-    if TEST.search(f):
+    if RUN.search(f):
         return 'test'
+    if TEST.search(f) or NOTRUN.search(f):
+        return None
     if f.startswith('evals/'):
         return 'evals'
     return 'doc' if DOC.search(f) else None
@@ -93,6 +96,11 @@ def loaded_by_hooks(c, sha):
     return CACHE[sha]
 
 
+def blob(c, sha, f):
+    """檔案的類型、權限和內容編號；沒有這個檔就回空字串。"""
+    return git(c, 'ls-tree', sha, '--', ':(literal)' + f).split('\t')[0]
+
+
 def changed_lines(c, base, head, f):
     """這個檔加的、刪的行；git 說是二進位就回 None。"""
     d = git(c, 'diff', '--no-renames', '--no-ext-diff', '--no-textconv', '-U0', base, head, '--', ':(literal)' + f).split('\n')
@@ -121,6 +129,8 @@ def scope(c, base, head, merged=None):
         elif mode not in ('100644', '100755'):
             why.append(f'不是一般檔 {f}')
         bare = MIRROR.sub('', f)
+        if bare != f and s != 'D' and blob(c, head, f) != blob(c, head, bare):
+            why.append(f'鏡像和本尊不同 {f}')
         if k in ('test', 'evals'):
             if hooked is None:
                 hooked = set().union(*(loaded_by_hooks(c, x) for x in (base, head, merged) if x))
@@ -189,7 +199,7 @@ def main():
         why, files = scope(c, base, head, *a[6:])
         why += review(rj, head)
         if rows != '-':
-            why += tests(rows, [f for f in files if not MIRROR.match(f) and re.search(r'\.test\.(sh|js)$', f)])
+            why += tests(rows, sorted({MIRROR.sub('', f) for f in files if RUN.search(f)}))
         else:
             why.append('沒有測試結果')
         print('留：' + '；'.join(why[:12]) if why else '併')

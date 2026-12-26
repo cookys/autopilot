@@ -68,9 +68,16 @@ want('像 rm 的字不算', put('evals/run.js', 'const norm = arm(form); perform
 # 範圍外
 for f in ('scripts/x.js', 'hooks/x.js', 'mods/x.ts', 'src/a.py', 'package.json', '.gitattributes', '.github/workflows/a.yml', 'agents/a.md', 'skills/a/b.md',
           'references/a.md', 'platforms/codex/plugin/skills/a/b.md', 'platforms/codex/plugin/scripts/x.js', 'CLAUDE.md', 'docs/CLAUDE.md', 'evals/a/SKILL.md',
-          'hooks/tests/中文.test.sh', 'skills/a/tests/範例.md', '.claude/a.md', 'profiles/a.md', 'scripts/list.txt', 'unknown', 'evals-other/a.js', 'evals/壞.js', 'evals/test_a.py', 'hooks/tests/a.test.mjs', 'scripts/a.test.py', 'mods/a.test.ts'):
+          'hooks/tests/中文.test.sh', 'skills/a/tests/範例.md', '.claude/a.md', 'profiles/a.md', 'scripts/list.txt', 'unknown', 'evals-other/a.js', 'evals/壞.js', 'evals/test_a.py', 'hooks/tests/a.test.mjs', 'scripts/a.test.py', 'mods/a.test.ts', 'hooks/tests/lib.sh', 'hooks/tests/foo_test.sh', 'scripts/tests/foo_test.py', 'scripts/tests/foo.spec.js',
+          'platforms/codex/skills/a.md', 'platforms/codex/a.md'):
     want('範圍外 ' + f, put(f, 'x\n'), OUT)
 want('範圍內外混在一起', lambda: (put('docs/a.md', 'b\n')(), put('scripts/x.js', 'x\n')()), OUT)
+# 鏡像
+MR = 'platforms/codex/plugin/evals/run.js'
+want('只改鏡像', put(MR, 'new();\n'), '鏡像和本尊不同')
+want('鏡像沒有本尊', put('platforms/codex/plugin/evals/only.js', 'new();\n'), '鏡像和本尊不同')
+want('鏡像和本尊一起改', lambda: (put('evals/run.js', 'new();\n')(), put(MR, 'new();\n')()), '')
+want('鏡像的測試要跑本尊', lambda: [put(p + 'hooks/tests/new.test.sh', 'assert_eq 1 1 x\n')() for p in ('', 'platforms/codex/plugin/')], '沒跑到 hooks/tests/new.test.sh')
 # 刪除動作的各種寫法
 for body in (f'{R} "$f"', f'{R} $x', f'{R} -rf "$d"', f'\\{R} "$f"', f'/bin/{R} x', f'await fs.{R}(p);', f'await fsp.{R}(p);', f'fs.{R}Sync(p);', 'rimraf(dir);',
              f'spawnSync("{R}", [p]);', 'fs.unlink(p, cb);', f'find "$d" -name x -exec {R} {{}} +', 'find "$d" -name x -delete', f'ls | xargs {R}',

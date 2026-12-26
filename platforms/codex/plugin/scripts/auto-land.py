@@ -82,7 +82,8 @@ if m.returncode or not g:
 H, W = g.groups()
 dev = git('merge-base', H, 'origin/develop')
 
-files = [f for f in git('diff', '--name-only', '--no-renames', dev, H).splitlines() if f != 'CHANGELOG.md' and not f.startswith('platforms/')]
+# 鏡像照本尊的路徑選測試；判定已確認兩份相同。
+files = sorted({re.sub(r'^platforms/[^/]+/plugin/', '', f) for f in git('diff', '--name-only', '--no-renames', dev, H).splitlines()} - {'CHANGELOG.md'})
 own = [f for f in files if re.search(r'\.test\.(sh|js)$', f) and sh('git', '-C', K, 'cat-file', '-e', f'{H}:{f}').returncode == 0]
 prod = [f for f in files if f not in own]
 suites = []

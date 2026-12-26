@@ -22,6 +22,12 @@ fi
 BRANCH="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo '?')"
 BEFORE="$(git rev-parse --short HEAD 2>/dev/null || echo '?')"
 
+live_rc=0
+node "$REPO_DIR/scripts/lib/live-checkout.js" check "$REPO_DIR" || live_rc=$?
+if [[ "$live_rc" -ne 0 ]]; then
+  exit "$live_rc"
+fi
+
 echo "Pulling latest on $BRANCH (in $REPO_DIR)…"
 git pull --ff-only
 

@@ -87,3 +87,11 @@ function hint(dir) {
   return '這是線上目錄，全帳號的席都在跑它；換版只能用換版工具。\n開發與合併請到 ~/projects/autopilot-dev（沒有就先 git clone），或自己的工作樹。';
 }
 module.exports = { liveRoots, isLive, liveGitHit, hint };
+if (require.main === module) {
+  const [cmd, dir] = process.argv.slice(2);
+  if (cmd !== 'check' || !dir || process.argv.length !== 4) process.exit(2);
+  if (isLive(dir, liveRoots({ pluginRoot: null, env: process.env }))) {
+    process.stderr.write(hint(dir) + '\n');
+    process.exit(3);
+  }
+}

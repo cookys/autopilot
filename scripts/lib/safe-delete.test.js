@@ -677,7 +677,7 @@ function withPathPrefix(dir, fn) {
   try { return fn(); } finally { process.env.PATH = saved; }
 }
 
-test('must-keep: declared build artifacts are not dirty, directory rules reject same-name files', (t) => {
+test('must-keep: a worktree-declared build artifact dir is dirty; directory rules reject same-name files', (t) => {
   const fx = fixture(t, 'declared-art', { ignore: ['courier/target/'] });
   fs.mkdirSync(path.join(fx.repo, '.autopilot'));
   fs.writeFileSync(path.join(fx.repo, '.autopilot', 'build-artifacts.json'), '{"paths":["courier/target"]}\n');
@@ -687,8 +687,12 @@ test('must-keep: declared build artifacts are not dirty, directory rules reject 
   const wt = addWorktree(fx, 'declared', 'feat/declared', { from: 'develop' });
   fs.mkdirSync(path.join(wt, 'courier', 'target', 'debug'), { recursive: true });
   fs.writeFileSync(path.join(wt, 'courier', 'target', 'debug', 'out.bin'), 'x\n');
+  // The worktree's own declaration no longer widens the disposable range:
+  // ignored content of courier/target/ is dirt and the tree is kept.
   const j = SD.judgeWorktree({ path: wt, repo: fx.repo, ctx: ctxFor(emptyProc(fx.base)) });
-  assert.equal(j.deletable, true, JSON.stringify(j));
+  assert.equal(j.deletable, false, JSON.stringify(j));
+  assert.ok(j.reasons.includes('dirty_ignored'), JSON.stringify(j));
+  assert.equal(fs.existsSync(path.join(wt, 'courier', 'target', 'debug', 'out.bin')), true);
 
   const fxFile = fixture(t, 'junk-file', { ignore: ['target'] });
   const wtFile = addWorktree(fxFile, 'junk-file', 'feat/junk-file');
@@ -1164,10 +1168,11 @@ test('round3: build-junk exemptions stay anchored to declared directories and re
   fs.rmSync(path.join(wt, 'target'));
 
   const mutant = mutantSafeDelete(t, 'r3-junk',
-    'out.push(`/${segments.join(\'/\')}/`);',
-    'out.push(`${segments.join(\'/\')}/`);');
+    "if (xy !== '!!') return false;",
+    '');
   const jm = mutant.judgeWorktree({ path: wt, repo: fx.repo, ctx: ctxFor(emptyProc(fx.base)) });
-  assert.equal(jm.deletable, true, JSON.stringify(jm));
+  assert.equal(jm.deletable, false,
+    `the declaration no longer exempts, so dropping the ignored-only guard does not free the tree: ${JSON.stringify(jm)}`);
 });
 
 test('round3: process root is not taken from the environment', (t) => {
@@ -1561,18 +1566,19 @@ test('round4: removal excludes live in the worktree admin dir and leave shared i
     fs.mkdirSync(path.join(fx.repo, '.autopilot'), { recursive: true });
     fs.writeFileSync(
       path.join(fx.repo, '.autopilot', 'build-artifacts.json'),
-      '{"paths":["buildout"]}\n',
+      '{"paths":["build"]}\n',
     );
-    // sdgap3t: only IGNORED content of a declared dir is disposable, so the
-    // fixture ignores buildout/ in the SAME commit as the declaration — the
-    // untracked buildout content written below must read `!!`, not `??`.
-    fs.writeFileSync(path.join(fx.repo, '.gitignore'), 'buildout/\n');
+    // build/ is an entirely ignored top-level build-output directory, so it
+    // is exempt on its own; the build-artifacts.json declaration no longer
+    // widens the disposable range, but the removal-exclude plumbing below is
+    // exercised on a genuinely deletable tree either way.
+    fs.writeFileSync(path.join(fx.repo, '.gitignore'), 'build/\n');
     git(fx.repo, ['add', '-A']);
-    git(fx.repo, ['commit', '-qm', 'declare buildout']);
+    git(fx.repo, ['commit', '-qm', 'declare build']);
     git(fx.repo, ['push', '-q', 'origin', 'develop']);
     const wt = addWorktree(fx, label, `feat/${label}`, { from: 'develop' });
-    fs.mkdirSync(path.join(wt, 'buildout', 'debug'), { recursive: true });
-    fs.writeFileSync(path.join(wt, 'buildout', 'debug', 'out.bin'), 'artifact\n');
+    fs.mkdirSync(path.join(wt, 'build', 'debug'), { recursive: true });
+    fs.writeFileSync(path.join(wt, 'build', 'debug', 'out.bin'), 'artifact\n');
     const common = git(fx.repo, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
     const exclude = path.join(common, 'info', 'exclude');
     fs.mkdirSync(path.dirname(exclude), { recursive: true });
@@ -1727,13 +1733,16 @@ test('round5: removal excludes escape git glob characters without matching build
   const ok = setup('r5-brackets');
   fs.mkdirSync(path.join(ok.wt, 'build[debug]'), { recursive: true });
   fs.writeFileSync(path.join(ok.wt, 'build[debug]', 'artifact.bin'), 'artifact\n');
+  // The declaration no longer exempts: ignored content of build[debug]/ is
+  // dirt and the tree is kept.
   const j = SD.judgeWorktree({ path: ok.wt, repo: ok.fx.repo, ctx: ctxFor(emptyProc(ok.fx.base)) });
-  assert.equal(j.deletable, true, JSON.stringify(j));
+  assert.equal(j.deletable, false, JSON.stringify(j));
+  assert.ok(j.reasons.includes('dirty_ignored'), JSON.stringify(j));
   const res = SD.deleteWorktree({
     path: ok.wt, repo: ok.fx.repo, ctx: ctxFor(emptyProc(ok.fx.base)),
   });
-  assert.equal(res.removed, true, JSON.stringify(res));
-  assert.equal(fs.existsSync(ok.wt), false);
+  assert.equal(res.removed, false, JSON.stringify(res));
+  assert.equal(fs.existsSync(ok.wt), true);
 
   const kept = setup('r5-buildd');
   fs.mkdirSync(path.join(kept.wt, 'buildd'), { recursive: true });
@@ -1749,15 +1758,11 @@ test('round5: removal excludes escape git glob characters without matching build
   assert.equal(fs.existsSync(kept.wt), true);
   assert.equal(fs.existsSync(path.join(kept.wt, 'buildd', 'keep.txt')), true);
 
-  // sdgap3t: with the repo .gitignore ignoring the literal dir, the escaped
-  // excludes no longer change the removal VERDICT — so the escape is verified
-  // directly on the per-worktree excludes file, captured by a pass-through git
-  // wrapper while the removal runs. The mutation below drops the escaping; its
-  // excludes file must then carry the raw unescaped pattern (red vs green).
+  // Declared dirs no longer feed the removal excludes at all, so the excludes
+  // file is verified directly on a deletable tree: it must carry the generic
+  // junk patterns and no build[debug] entry (escaped or raw).
   function captureRemoveExcludes(label) {
     const cap = setup(label);
-    fs.mkdirSync(path.join(cap.wt, 'build[debug]'), { recursive: true });
-    fs.writeFileSync(path.join(cap.wt, 'build[debug]', 'artifact.bin'), 'artifact\n');
     const captured = path.join(cap.fx.base, 'captured-remove-excludes');
     const bin = installGitWrapper(t, label, `
 for a in "$@"; do
@@ -1775,9 +1780,10 @@ exec "$REAL_GIT" "$@"
     path: escOk.cap.wt, repo: escOk.cap.fx.repo, ctx: ctxFor(emptyProc(escOk.cap.fx.base)),
   }));
   const escOkContent = fs.readFileSync(escOk.captured, 'utf8');
+  assert.ok(escOkContent.includes('target/'), `capture worked: ${escOkContent}`);
   assert.ok(
-    escOkContent.includes('build\\[debug\\]/'),
-    `removal excludes must escape the declared glob characters: ${escOkContent}`,
+    !escOkContent.includes('build[debug]/') && !escOkContent.includes('build\\[debug\\]/'),
+    `declared dir must not appear in removal excludes: ${escOkContent}`,
   );
 
   const mut = captureRemoveExcludes('r5-brackets-mut');
@@ -1788,9 +1794,10 @@ exec "$REAL_GIT" "$@"
     path: mut.cap.wt, repo: mut.cap.fx.repo, ctx: ctxFor(emptyProc(mut.cap.fx.base)),
   }));
   const mutContent = fs.readFileSync(mut.captured, 'utf8');
+  assert.ok(mutContent.includes('target/'), `capture worked: ${mutContent}`);
   assert.ok(
-    mutContent.includes('build[debug]/') && !mutContent.includes('build\\[debug\\]/'),
-    `without the escaping the excludes carry the raw glob pattern — the escaped form above goes red: ${mutContent}`,
+    !mutContent.includes('build[debug]/') && !mutContent.includes('build\\[debug\\]/'),
+    `dropping the escaping does not resurrect the declared dir in removal excludes: ${mutContent}`,
   );
 });
 
@@ -4915,16 +4922,17 @@ test('residued2 B: a tracked file changed inside a declared build dir is dirty (
   assert.ok(j.reasons.includes('dirty'), JSON.stringify(j));
   git(fx.repo, ['worktree', 'remove', '--force', wt]);
 
-  // negative control: without the ignored-only guard the tracked modification is
-  // exempted again — red
+  // negative control: dropping the ignored-only guard alone no longer frees
+  // the tree — with no declared-artifact patterns left, there is nothing for
+  // the guard removal to whitewash the tracked modification with.
   const mutant = mutantSafeDelete(t, 'residued2-no-xy-guard',
     "if (xy !== '!!') return false;",
     '');
   const wt2 = addWorktree(fx, 'residued2-b2', 'feat/residued2-b2');
   fs.writeFileSync(path.join(wt2, 'out', 'keep.txt'), 'modified tracked input\n');
   const jm = mutant.judgeWorktree({ path: wt2, repo: fx.repo, ctx: ctxFor(emptyProc(fx.base)) });
-  assert.equal(jm.deletable, true,
-    `without the guard the tracked modification reads clean — the assertions above go red: ${JSON.stringify(jm)}`);
+  assert.equal(jm.deletable, false,
+    `without declared patterns the guard removal still keeps the tree: ${JSON.stringify(jm)}`);
 });
 
 // ── sdgap1-1225: a declared disposable dir excuses only IGNORED (`!!`) content ───────────────────
@@ -4948,20 +4956,21 @@ test('sdgap1: an untracked file in a declared disposable dir keeps the worktree 
   assert.ok(j.reasons.includes('dirty'), JSON.stringify(j));
   git(fx.repo, ['worktree', 'remove', '--force', wt]);
 
-  // negative control: without the ignored-only guard the untracked file inside the
-  // declared dir is exempted again — the OLD rule reads the tree clean — red
+  // negative control: dropping the ignored-only guard alone no longer frees
+  // the untracked file — the declaration that used to exempt it is gone, so
+  // there is no pattern left for the guard removal to whitewash it with.
   const mutant = mutantSafeDelete(t, 'sdgap1-no-xy-guard',
     "if (xy !== '!!') return false;",
     '');
   const wt2 = addWorktree(fx, 'sdgap1-a2', 'feat/sdgap1-a2');
   fs.writeFileSync(path.join(wt2, 'out', 'notes.txt'), 'work in progress\n');
   const jm = mutant.judgeWorktree({ path: wt2, repo: fx.repo, ctx: ctxFor(emptyProc(fx.base)) });
-  assert.equal(jm.deletable, true,
-    `without the guard the untracked file in the declared dir reads clean — the assertions above go red: ${JSON.stringify(jm)}`);
+  assert.equal(jm.deletable, false,
+    `without declared patterns the guard removal still keeps the tree: ${JSON.stringify(jm)}`);
   git(fx.repo, ['worktree', 'remove', '--force', wt2]);
 });
 
-test('sdgap1: a declared disposable dir holding only ignored files is clean and deletable', (t) => {
+test('sdgap1: a declared disposable dir holding only ignored files is dirty and kept', (t) => {
   const fx = fixture(t, 'sdgap1-ignored', { ignore: ['*.log'] });
   fs.mkdirSync(path.join(fx.repo, '.autopilot'), { recursive: true });
   fs.mkdirSync(path.join(fx.repo, 'out'), { recursive: true });
@@ -4971,23 +4980,84 @@ test('sdgap1: a declared disposable dir holding only ignored files is clean and 
   git(fx.repo, ['commit', '-qm', 'declare out']);
   git(fx.repo, ['push', '-q', 'origin', 'develop']);
   const judge = (wt) => SD.judgeWorktree({ path: wt, repo: fx.repo, ctx: ctxFor(emptyProc(fx.base)) });
-  // build.log matches the ignore pattern, so git reports `!!` — exempt under the
-  // sdgap1 rule: only ignored content keeps its exemption inside a declared dir.
+  // build.log matches the ignore pattern, so git reports `!!` — but the
+  // declaration no longer exempts it: ignored content of a declared dir is
+  // dirt and the tree is kept.
   const wt = addWorktree(fx, 'sdgap1-b', 'feat/sdgap1-b');
   fs.writeFileSync(path.join(wt, 'out', 'build.log'), 'ignored build output\n');
   const j = judge(wt);
-  assert.equal(j.deletable, true, JSON.stringify(j));
+  assert.equal(j.deletable, false, JSON.stringify(j));
+  assert.ok(j.reasons.includes('dirty_ignored'), JSON.stringify(j));
+  assert.equal(fs.existsSync(path.join(wt, 'out', 'build.log')), true);
   git(fx.repo, ['worktree', 'remove', '--force', wt]);
 
-  // the old rule (no ignored-only guard) exempts the same content — green there too
+  // dropping the ignored-only guard changes nothing either: no declared
+  // patterns remain to exempt the file.
   const mutant = mutantSafeDelete(t, 'sdgap1-b-no-xy-guard',
     "if (xy !== '!!') return false;",
     '');
   const wt2 = addWorktree(fx, 'sdgap1-b2', 'feat/sdgap1-b2');
   fs.writeFileSync(path.join(wt2, 'out', 'build.log'), 'ignored build output\n');
   const jm = mutant.judgeWorktree({ path: wt2, repo: fx.repo, ctx: ctxFor(emptyProc(fx.base)) });
-  assert.equal(jm.deletable, true, JSON.stringify(jm));
+  assert.equal(jm.deletable, false, JSON.stringify(jm));
   git(fx.repo, ['worktree', 'remove', '--force', wt2]);
+});
+
+// ── safejunk: .scratch/ and .local/state/ are dirt, not disposable ──────────
+
+test('safejunk: only ignored files under .scratch/ and .local/state/ keep the worktree', (t) => {
+  const fx = fixture(t, 'safejunk-scratch-state', { ignore: ['.scratch/', '.local/state/'] });
+  const wt = addWorktree(fx, 'safejunk-ss', 'feat/safejunk-ss');
+  const ctx = ctxFor(emptyProc(fx.base));
+
+  fs.mkdirSync(path.join(wt, '.scratch'), { recursive: true });
+  fs.writeFileSync(path.join(wt, '.scratch', 'note.txt'), 'scratch note\n');
+  let j = SD.judgeWorktree({ path: wt, repo: fx.repo, ctx });
+  assert.equal(j.deletable, false, JSON.stringify(j));
+  assert.ok(j.reasons.includes('dirty_ignored'), JSON.stringify(j));
+  const res = SD.deleteWorktree({ path: wt, repo: fx.repo, ctx });
+  assert.equal(res.removed, false, JSON.stringify(res));
+  assert.equal(fs.existsSync(wt), true);
+  assert.equal(fs.existsSync(path.join(wt, '.scratch', 'note.txt')), true);
+  fs.rmSync(path.join(wt, '.scratch'), { recursive: true, force: true });
+
+  fs.mkdirSync(path.join(wt, '.local', 'state'), { recursive: true });
+  fs.writeFileSync(path.join(wt, '.local', 'state', 'x.json'), '{}\n');
+  j = SD.judgeWorktree({ path: wt, repo: fx.repo, ctx });
+  assert.equal(j.deletable, false, JSON.stringify(j));
+  assert.ok(j.reasons.includes('dirty_ignored'), JSON.stringify(j));
+  const res2 = SD.deleteWorktree({ path: wt, repo: fx.repo, ctx });
+  assert.equal(res2.removed, false, JSON.stringify(res2));
+  assert.equal(fs.existsSync(wt), true);
+  assert.equal(fs.existsSync(path.join(wt, '.local', 'state', 'x.json')), true);
+});
+
+test('safejunk: a worktree-declared out/ with only ignored files is dirty; target/ stays clean', (t) => {
+  const fx = fixture(t, 'safejunk-declared-out', { ignore: ['out/', 'target/'] });
+  fs.mkdirSync(path.join(fx.repo, '.autopilot'), { recursive: true });
+  fs.writeFileSync(path.join(fx.repo, '.autopilot', 'build-artifacts.json'), '{"paths":["out"]}\n');
+  git(fx.repo, ['add', '.autopilot/build-artifacts.json']);
+  git(fx.repo, ['commit', '-qm', 'declare out']);
+  git(fx.repo, ['push', '-q', 'origin', 'develop']);
+  const wt = addWorktree(fx, 'safejunk-decl', 'feat/safejunk-decl', { from: 'develop' });
+  const ctx = ctxFor(emptyProc(fx.base));
+
+  fs.mkdirSync(path.join(wt, 'out'), { recursive: true });
+  fs.writeFileSync(path.join(wt, 'out', 'artifact.bin'), 'ignored artifact\n');
+  let j = SD.judgeWorktree({ path: wt, repo: fx.repo, ctx });
+  assert.equal(j.deletable, false, JSON.stringify(j));
+  assert.ok(j.reasons.includes('dirty_ignored'), JSON.stringify(j));
+  const res = SD.deleteWorktree({ path: wt, repo: fx.repo, ctx });
+  assert.equal(res.removed, false, JSON.stringify(res));
+  assert.equal(fs.existsSync(wt), true);
+  assert.equal(fs.existsSync(path.join(wt, 'out', 'artifact.bin')), true);
+  fs.rmSync(path.join(wt, 'out'), { recursive: true, force: true });
+
+  // control: an entirely ignored top-level target/ is still disposable.
+  fs.mkdirSync(path.join(wt, 'target'), { recursive: true });
+  fs.writeFileSync(path.join(wt, 'target', 'build.o'), 'build output\n');
+  j = SD.judgeWorktree({ path: wt, repo: fx.repo, ctx });
+  assert.equal(j.deletable, true, JSON.stringify(j));
 });
 
 // ── residued2-1224 C: the junk-exclude file only honors what dispatch-hetero.sh itself writes ────
@@ -5030,7 +5100,7 @@ test('residued2 C: a private junk-exclude entry is not disposable build output; 
     `without the guards the private dir reads disposable again — the fixed assertions above go red: ${JSON.stringify(jm)}`);
 });
 
-test('residued2 C: the shipped DISPATCH_JUNK_DIRS equal the names dispatch-hetero.sh writes', () => {
+test('residued2 C: DISPATCH_JUNK_DIRS is the dispatcher names minus .scratch/ and .local/state/', () => {
   const rail = fs.readFileSync(path.join(__dirname, '..', 'dispatch-hetero.sh'), 'utf8');
   const fnAt = rail.indexOf('_wt_junk_excludes_file()');
   assert.ok(fnAt > 0, 'dispatch-hetero.sh still has _wt_junk_excludes_file');
@@ -5038,8 +5108,13 @@ test('residued2 C: the shipped DISPATCH_JUNK_DIRS equal the names dispatch-heter
   const line = body.split('\n').find((l) => l.includes("printf '%s\\n'"));
   assert.ok(line, 'the fixed-name printf line is there');
   const quoted = line.match(/'([^']+)'/g).map((s) => s.slice(1, -1)).filter((s) => s.endsWith('/'));
-  assert.deepEqual([...SD.DISPATCH_JUNK_DIRS].sort(), quoted.sort(),
-    'the constant and the dispatcher write the same directory names');
+  // dispatch-hetero.sh still writes .scratch/ and .local/state/ into the
+  // junk-exclude file, but safe-delete no longer honors those two: anything
+  // under them counts as dirt. The shipped constant is therefore the
+  // dispatcher's names with exactly those two dropped.
+  const honored = quoted.filter((name) => name !== '.scratch/' && name !== '.local/state/');
+  assert.deepEqual([...SD.DISPATCH_JUNK_DIRS].sort(), honored.sort(),
+    'the constant is the dispatcher names minus .scratch/ and .local/state/');
 });
 
 // ── residued2-1224 D: the delete names what the backup excluded, before removing the tree ┒───────

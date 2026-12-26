@@ -98,7 +98,7 @@ const ROOT_WHITELIST = new Set(['.autopilot-worktree', '.autopilot-worktree.lock
 // residuec1-1224 #1: the generic build-output directory names whose ENTIRE ignored TOP-LEVEL
 // directory is exempt from the dirty judgment. Shared by statusPathExempt — the only copy.
 const AUTO_CLEAN_IGNORED_DIRS = new Set(['node_modules', 'target', 'dist', 'build', '.venv', '__pycache__', '.pytest_cache', '.next', 'coverage']);
-const DEFAULT_BUILD_JUNK = ['target/', '.target-local/', '.scratch/', 'node_modules/', '.local/state/', 'build/', 'dist/', '.venv/', '__pycache__', '.pytest_cache/', '.next/', 'coverage/'];
+const DEFAULT_BUILD_JUNK = ['target/', '.target-local/', 'node_modules/', 'build/', 'dist/', '.venv/', '__pycache__', '.pytest_cache/', '.next/', 'coverage/'];
 const UNMERGED_LIMIT = 20;
 const GONE_CODES = new Set(['ENOENT', 'ESRCH']);
 const PF_KTHREAD = 0x00200000;
@@ -916,34 +916,17 @@ function checkMerged(repo, tips, ctx) {
   };
 }
 
-function declaredArtifactPatterns(worktree) {
-  let doc;
-  try {
-    doc = JSON.parse(fs.readFileSync(path.join(worktree, '.autopilot', 'build-artifacts.json'), 'utf8'));
-  } catch { return []; }
-  if (!doc || !Array.isArray(doc.paths)) return [];
-  const out = [];
-  for (const raw of doc.paths) {
-    if (typeof raw !== 'string' || !raw) continue;
-    const normalized = raw.replace(/\\/g, '/').replace(/^\.\/+/, '');
-    if (!normalized || path.posix.isAbsolute(normalized)) continue;
-    const segments = normalized.split('/').filter((part) => part && part !== '.');
-    if (!segments.length || segments.includes('..')) continue;
-    out.push(`/${segments.join('/')}/`);
-  }
-  return out;
-}
-
-// Worktree-DECLARED junk directories only: the junk-exclude lines shipped in
-// the worktree's own gitdir and the .autopilot/build-artifacts.json paths.
-// Used by statusPathExempt's anchored leg and by buildJunkPatterns below.
+// Junk-exclude lines shipped in the worktree's own gitdir only. A worktree's
+// own .autopilot/build-artifacts.json declaration does not widen the
+// disposable range. Used by statusPathExempt's anchored leg and by
+// buildJunkPatterns below.
 //
 // residued2-1224: the junk-exclude file is WRITTEN by scripts/dispatch-hetero.sh
 // (_wt_junk_excludes_file): a fixed list of directory names, then the user's
 // global git excludesFile appended verbatim. Only the names the dispatcher
 // itself writes are junk; every other line in the file is a user ignore entry
 // and never reads as disposable build output.
-const DISPATCH_JUNK_DIRS = Object.freeze(['target/', '.target-local/', '.scratch/', 'node_modules/', '.local/state/']);
+const DISPATCH_JUNK_DIRS = Object.freeze(['target/', '.target-local/', 'node_modules/']);
 const DISPATCH_JUNK_DIR_SET = new Set(DISPATCH_JUNK_DIRS);
 function customJunkPatterns(worktree) {
   const patterns = [];
@@ -961,7 +944,6 @@ function customJunkPatterns(worktree) {
       }
     }
   } catch { /* keep whatever was collected */ }
-  for (const pattern of declaredArtifactPatterns(worktree)) patterns.push(pattern);
   return patterns;
 }
 
@@ -1021,10 +1003,10 @@ function indexFlagsDirty(worktree) {
 // directory is listed ONCE in directory form). Exempt:
 //   · a lifecycle file at the repo root;
 //   · an ENTIRE ignored TOP-LEVEL build-output directory (`!! build/`);
-//   · IGNORED (`!!`) content of a repo-declared artifact directory or a
-//     worktree's own junk-exclude directory (anchored, real directory
-//     required) — an UNTRACKED (`??`) file there is dirt that keeps the
-//     tree (sdgap1-1225).
+//   · IGNORED (`!!`) content of a junk-exclude directory (anchored, real
+//     directory required) — an UNTRACKED (`??`) file there is dirt that keeps
+//     the tree (sdgap1-1225). A worktree's own build-artifacts.json
+//     declaration does not exempt anything.
 // Everything else is dirt that keeps the tree — in particular every plain
 // untracked (`??`) entry, an individually ignored file such as
 // `build/secret.env` (only the file matches `*.env`; the directory is not
@@ -1045,11 +1027,11 @@ function statusPathExempt(worktree, xy, rawPath, patterns) {
       && !p.slice(0, -1).includes('/') && AUTO_CLEAN_IGNORED_DIRS.has(p.slice(0, -1))) {
     return true;
   }
-  // sdgap1-1225: a declared build/junk directory excuses only IGNORED (`!!`)
+  // sdgap1-1225: a junk-exclude directory excuses only IGNORED (`!!`)
   // content — disposable build output git already hides. Every other entry is
-  // dirt even when it lives inside a declared directory: untracked (`??`)
+  // dirt even when it lives inside such a directory: untracked (`??`)
   // files there can be work in progress, and a TRACKED entry (modified,
-  // staged, deleted, renamed) is never whitewashed by a declaration.
+  // staged, deleted, renamed) is never whitewashed by a junk-exclude line.
   if (xy !== '!!') return false;
   return underDeclaredJunkDir(worktree, clean, patterns);
 }
@@ -1062,9 +1044,8 @@ function isRealDirectory(worktree, rel) {
   } catch { return false; }
 }
 
-// Anchored match against the worktree-DECLARED junk directories only — the
-// .autopilot/build-artifacts.json paths and the junk-exclude lines. The
-// generic DEFAULT_BUILD_JUNK names are deliberately NOT matched here: they
+// Anchored match against the junk-exclude lines only. The generic
+// DEFAULT_BUILD_JUNK names are deliberately NOT matched here: they
 // exempt only an entirely ignored top-level directory (above), never deep
 // content.
 function underDeclaredJunkDir(worktree, rel, patterns) {

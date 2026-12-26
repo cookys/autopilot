@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- 刪工作樹的判斷不再把 .scratch、.local/state 和工作樹自己宣告的目錄當成可丟（Fleet-Task 01MAEJYZDRT45WT106MRXJZZ9K）。
 - 合併後的掛鉤不再刪派工工作樹和分支，只記成「可收」；背景派工的工作樹合併後也會重判（Fleet-Task 01MAEJYZDRT45WT106MRXJZZ9K）。
 - 派工收尾遇到 `.git` 指標檔對不上的工作樹，改成留下並記原因，不再整個刪掉（Fleet-Task 01MAEJYZDRT45WT106MRXJZZ9K）。
 - 更新紀錄檔合併時兩邊的條目都留，不再每次衝突（Fleet-Task 01MAKP7V4X40WFAHKSXPHECZT1）

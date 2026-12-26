@@ -11078,9 +11078,13 @@ unset _dcg_ep
 # exclusion list and quota record per candidate), quota-checking every pick, and re-exec
 # onto the first usable seat with the fell_back record and the requested branch. Unreadable
 # quota or no usable candidate dispatches the pinned engine exactly as before — no new
-# gate, no new env. Exams, resumes, reuse and every already-switched child keep the pin
+# gate, no new env. Exams (EXAM, explicit --sandbox-root exam, and
+# AUTOPILOT_QUALIFICATION_OVERRIDE qualification runs), resumes, reuse and
+# every already-switched child keep the pin
 # (the chain's own markers below are the already-switched record).
-if [ "$RUNNER_SUPPLIED" -eq 1 ] && [ "$EXAM" -eq 0 ] && [ "$RESUME_COUNT" -eq 0 ] \
+if [ "$RUNNER_SUPPLIED" -eq 1 ] && [ "$EXAM" -eq 0 ] \
+   && [ "${SANDBOX_ROOT_EXAM_EXPLICIT:-0}" != 1 ] && [ -z "${AUTOPILOT_QUALIFICATION_OVERRIDE:-}" ] \
+   && [ "$RESUME_COUNT" -eq 0 ] \
    && [ -z "$RESUMED_FROM_RUN" ] && [ -z "$REUSE_WORKTREE" ] && [ "$REUSE_BRANCH" -eq 0 ] \
    && [ "$BRANCH_REUSE" = "0" ] \
    && [ -z "$FELL_BACK_JSON" ] && [ "${AUTOPILOT_HETERO_FELL_BACK:-0}" != 1 ] \

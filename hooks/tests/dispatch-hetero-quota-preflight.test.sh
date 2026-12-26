@@ -310,4 +310,25 @@ qp_calls_absent cursor 'already'
 qp_json 'o.fell_back && o.fell_back.to_rung==="grok/grok-4.7"' 'already: the preset fell_back rides through, no new record'
 assert_not_contains "$CASE_ERR" '換成' 'already: no second handover'
 
+# (9) explicit --sandbox-root exam (a real exam): never re-route, even at grok 100%.
+#     The exam sandbox may fail to build early in this sandbox — that is fine;
+#     what must hold is no handover line and no candidate engine started.
+qpre_pool "$QP_POOL_GROK_CURSOR"
+qpre_quota 100 "2030-01-01T00:00:00Z"
+QP_EXTRA_ARGS=(--runner grok --model grok-4.7 --sandbox-root exam)
+run_case exam-explicit
+unset QP_EXTRA_ARGS
+qp_calls_absent cursor 'exam-explicit'
+assert_not_contains "$CASE_ERR" '換成' 'exam-explicit: no handover line'
+
+# (10) qualification override: never re-route, even at grok 100%.
+qpre_pool "$QP_POOL_GROK_CURSOR"
+qpre_quota 100 "2030-01-01T00:00:00Z"
+QP_EXTRA_ARGS=(--runner grok --model grok-4.7)
+run_case qualification AUTOPILOT_QUALIFICATION_OVERRIDE=test
+unset QP_EXTRA_ARGS
+qp_calls_count grok 1 'qualification'
+qp_calls_absent cursor 'qualification'
+assert_not_contains "$CASE_ERR" '換成' 'qualification: no handover line'
+
 finalize_test

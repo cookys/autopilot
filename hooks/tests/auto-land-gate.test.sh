@@ -68,7 +68,7 @@ want('像 rm 的字不算', put('evals/run.js', 'const norm = arm(form); perform
 # 範圍外
 for f in ('scripts/x.js', 'hooks/x.js', 'mods/x.ts', 'src/a.py', 'package.json', '.gitattributes', '.github/workflows/a.yml', 'agents/a.md', 'skills/a/b.md',
           'references/a.md', 'platforms/codex/plugin/skills/a/b.md', 'platforms/codex/plugin/scripts/x.js', 'CLAUDE.md', 'docs/CLAUDE.md', 'evals/a/SKILL.md',
-          'hooks/tests/中文.test.sh', 'skills/a/tests/範例.md', '.claude/a.md', 'profiles/a.md', 'scripts/list.txt', 'unknown', 'evals-other/a.js', 'evals/壞.js'):
+          'hooks/tests/中文.test.sh', 'skills/a/tests/範例.md', '.claude/a.md', 'profiles/a.md', 'scripts/list.txt', 'unknown', 'evals-other/a.js', 'evals/壞.js', 'evals/test_a.py', 'hooks/tests/a.test.mjs', 'scripts/a.test.py', 'mods/a.test.ts'):
     want('範圍外 ' + f, put(f, 'x\n'), OUT)
 want('範圍內外混在一起', lambda: (put('docs/a.md', 'b\n')(), put('scripts/x.js', 'x\n')()), OUT)
 # 刪除動作的各種寫法
@@ -106,6 +106,7 @@ want('測試結果是空的', E, '測試結果是空的', rows='')
 want('測試結果看不懂', E, '測試結果讀不到', rows='x new rc=0\n')
 want('新紅', E, '新紅', rows='a new rc=1 1s fails=1 skips=0\na base rc=0 1s fails=0 skips=0\n')
 want('紅得更多', E, '新紅', rows='a new rc=1 1s fails=3 skips=0\na base rc=1 1s fails=2 skips=0\n')
+want('有失敗卻回 0', E, '沒正常跑完', rows='a new rc=0 1s fails=1 skips=0\n')
 want('逾時', E, '沒正常跑完', rows='a new rc=124 1s fails=0 skips=0\n')
 want('新舊同紅', E, '', rows='a new rc=1 1s fails=2 skips=0\na base rc=1 1s fails=2 skips=0\n')
 want('改到的測試沒跑', put('hooks/tests/new.test.sh', 'assert_eq 1 1 x\n'), '沒跑到')

@@ -25,7 +25,8 @@ CODE = [
 ]
 KILL = CODE[1][1]
 MIRROR = re.compile(r'^platforms/[^/]+/plugin/')
-TEST = re.compile(r'(^|/)(tests?|__tests__)/|\.test\.(js|sh|py|ts|mjs)$|(^|/)test_[^/]+\.py$')
+TEST = re.compile(r'(^|/)(tests?|__tests__)/|\.test\.(js|sh)$')
+NOTRUN = re.compile(r'\.test\.(?!(js|sh)$)[^/]+$|(^|/)test_[^/]+\.py$')   # 測試佇列只跑 .test.sh 和 .test.js，別種沒人跑過就留
 DOC = re.compile(r'\.md$|^docs/.*\.txt$')
 RULES = re.compile(r'(^|/)(CLAUDE|AGENTS|SKILL)\.md$|^(agents|skills|references|profiles|commands|project-config-template)/|(^|/)\.', re.I)
 
@@ -42,6 +43,8 @@ def kind(f):
     if f == 'CHANGELOG.md':
         return 'log'
     if RULES.search(f):
+        return None
+    if NOTRUN.search(f):
         return None
     if TEST.search(f):
         return 'test'
@@ -170,7 +173,7 @@ def tests(rows, need):
     w = [] if new else ['測試結果是空的']
     w += [f'沒跑到 {t}' for t in need if t not in new]
     for t, (rc, fails) in new.items():
-        if rc == 'rc=0':
+        if rc == 'rc=0' and fails == 0:
             continue
         if rc != 'rc=1':
             w.append(f'沒正常跑完 {t} {rc}')

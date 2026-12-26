@@ -1,4 +1,3 @@
-# fast-gate: full-only (three end-to-end detached dispatches + one static audit; runs in post-merge-suite only)
 # isolation-exempt: (f) 會起派工沙箱（claude-native 需真 bwrap，隔離裡開不了第二層），同 dispatch-hetero-claude-native
 #!/usr/bin/env bash
 # dispatch-detach-functions.test.sh — the detached child's serialized state carries every

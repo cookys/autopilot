@@ -375,6 +375,10 @@ NOREPL_FIELD="$(REVIEW_LOOP_CONFIG_OVERRIDE="$NOREPL" bash "$SCRIPT" --field rev
 assert_eq "3" "$rc" "the resolver refuses the config whose reviewer seat deny blanked (blank reviewer_runner)"
 assert_eq "" "$NOREPL_FIELD" "reviewer_engine is truly empty: --field reviewer_engine prints nothing"
 assert_not_contains "$(grep '^- reviewer_engine:' "$TEST_TMP/cn-only-glm.eff")" "gemini-helium-high" "no whole-table fallback fills the seat"
+# The --field readback above can pass even if the seat kept GLM, because the resolver exits 3 on
+# the blank reviewer_runner before printing any field. Pin the effective config line itself.
+assert_eq "- reviewer_engine:" "$(grep '^- reviewer_engine:' "$TEST_TMP/cn-only-glm.eff" | sed 's/[[:space:]]*$//')" "the effective config line itself is blank after the colon"
+assert_eq "- reviewer_runner:" "$(grep '^- reviewer_runner:' "$TEST_TMP/cn-only-glm.eff" | sed 's/[[:space:]]*$//')" "the effective config reviewer_runner line is blank after the colon too"
 assert_contains "$(grep '^- cn_models:' "$TEST_TMP/cn-only-glm.eff")" "- cn_models: deny" "effective config spells cn_models: deny"
 
 finalize_test

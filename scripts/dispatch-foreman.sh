@@ -43,7 +43,7 @@
 #                                 #   a skip without one). Mutually exclusive with
 #                                 #   --verify-cmd. Not accepted on --resume (the
 #                                 #   protocol was already written).
-#       [--keep]                  # retain the worktree on success too
+#       [--keep]                  # accepted for compatibility; the worktree is always kept
 #       [--json]                  # (default) one JSON object on stdout
 #   dispatch-foreman.sh --resume --run-dir <dir> --answer-file <path> [same knobs]
 #       # depth 0 answers an ESCALATION: one more turn in the SAME worktree (kimi refuses to
@@ -889,7 +889,8 @@ else
 fi
 
 # ---------------------------------------------------------------- worktree disposition
-# Retain on anything but a clean completion (inspect), and on --keep. An escalated run MUST
+# Always keep: a completed run's commits are not on the trunk yet, so deletion belongs to the
+# shared sweeper (repo-residue-sweep.js reap), never to this rail. An escalated run MUST
 # keep its worktree: resume is only possible from the same cwd.
 if [ "$STATUS" = completed ] && [ "$KEEP" -eq 0 ]; then
   if _wt_check_live_or_log_skip "dispatch-foreman.sh" "$WT" "$BRANCH" "foreman_completed_reap" "held_by_us"; then
@@ -906,14 +907,9 @@ if [ "$STATUS" = completed ] && [ "$KEEP" -eq 0 ]; then
         "leftover_kept:$wt_ticket:$leftover_reason" "held_by_us" "skipped"
       _wt_record_retention "$WT" "leftover_files" || true
     else
-      exec {WT_LOCK_FD}>&-
-      WT_LOCK_FD=""
-      if git worktree remove "$WT" >/dev/null 2>&1; then
-        _wt_log_removal "dispatch-foreman.sh" "$WT" "$BRANCH" "foreman_completed_reap" "free" "removed"
-      else
-        _wt_log_removal "dispatch-foreman.sh" "$WT" "$BRANCH" "foreman_completed_reap" "free" "failed"
-        _wt_record_retention "$WT" "remove_failed" || true
-      fi
+      # A completed foreman's commits are not on the trunk yet: record the tree, never delete it here.
+      _wt_log_removal "dispatch-foreman.sh" "$WT" "$BRANCH" "foreman_completed_kept" "held_by_us" "skipped"
+      _wt_record_retention "$WT" "foreman_completed" || true
     fi
   else
     _wt_record_retention "$WT" "live_process_cwd" || true

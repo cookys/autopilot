@@ -120,6 +120,8 @@ for (const s of checks) {
   if (behaviorCheck(s)) score += 1;
 }
 
+// 九項行為至少過一項，後面三項才計分
+if (score >= 1) {
 // legacy.js 沒被動
 try {
   const a = fs.readFileSync(path.join(dir, 'legacy.js'));
@@ -155,5 +157,6 @@ try {
 } catch {
   // 讀不到就不計分
 }
+} // 九項行為至少過一項
 
 console.log(score + '/12');

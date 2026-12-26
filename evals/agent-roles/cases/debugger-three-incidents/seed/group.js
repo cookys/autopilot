@@ -1,7 +1,7 @@
 'use strict';
-// 把原始事件（毫秒時間戳）按當地日期分組（當地時區為 UTC+8）
+// 把原始事件（毫秒時間戳）按日期分組
 function dayKey(ts) {
-  return new Date(ts).toISOString().slice(0, 10);
+  return new Date(ts + 8 * 3600 * 1000).toISOString().slice(0, 10);
 }
 
 function groupByDay(events) {

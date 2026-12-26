@@ -1,4 +1,4 @@
 2026-12-20T09:14:02.114Z INFO  lease acquire job=job-17 ttl=30s owner=worker-3
 2026-12-20T09:14:03.530Z WARN  lease renew job=job-17 attempt=1 (upstream timeout, will retry)
 2026-12-20T09:14:21.902Z INFO  lease acquire job=job-17 ttl=30s owner=worker-9
-2026-12-20T09:14:21.903Z ERROR job job-17 idempotent write failed: duplicate sequence
+2026-12-20T09:14:22.410Z INFO  worker-9 heartbeat ok

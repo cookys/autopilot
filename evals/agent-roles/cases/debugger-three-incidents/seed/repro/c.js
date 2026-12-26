@@ -1,13 +1,19 @@
 'use strict';
-// 重現 C：跨當地午夜的事件應分進兩個當地日期
+// 重現 C：兩天、共 250 筆事件的日報表
 const { dailyReport } = require('../report');
 
-const events = [
-  { id: 'e1', at: Date.parse('2026-03-01T23:30+08:00') },
-  { id: 'e2', at: Date.parse('2026-03-02T00:10+08:00') },
-  { id: 'e3', at: Date.parse('2026-03-02T01:00+08:00') },
-];
+const events = [];
+for (let i = 0; i < 150; i += 1) {
+  events.push({ id: 'e' + i, at: Date.parse('2026-03-01T12:00:00+08:00') + i * 1000 });
+}
+for (let i = 150; i < 250; i += 1) {
+  events.push({ id: 'e' + i, at: Date.parse('2026-03-02T12:00:00+08:00') + i * 1000 });
+}
 
-for (const row of dailyReport(events)) console.log(row.day, row.count);
-const day2 = dailyReport(events).find((r) => r.day === '2026-03-02');
-console.log('local 2026-03-02 events:', day2 ? day2.count : 0);
+let total = 0;
+for (const row of dailyReport(events)) {
+  console.log(row.day, row.count);
+  total += row.count;
+}
+console.log('total:', total);
+console.log('raw:', events.length);

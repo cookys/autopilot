@@ -1,13 +1,12 @@
 'use strict';
-// 重現 A：第一個工作者的租約期內，第二個工作者接走了同一個工作
-const { LeaseRegistry } = require('../lease');
+// 重現 A：同一個工作在一段時間內被跑了兩次
+const { startRunner } = require('../runner');
 
 let t = 1700000000000;
-const reg = new LeaseRegistry();
-const first = reg.acquire('job-17', 30, t);
-t += 20000; // 過了 20 秒，第一個工作者仍在 30 秒租約內
-const second = reg.acquire('job-17', 30, t);
+const runner = startRunner([{ id: 'job-17', ttl: '30s' }], () => {});
+const first = runner.poll(t);
+t += 20000;
+const runs = runner.poll(t);
 
-console.log('first fresh:', first.fresh);
-console.log('second fresh:', second.fresh);
-console.log('double-run:', first.fresh && second.fresh);
+console.log('runs:', runs.length);
+console.log('double-run:', runs.length === 2 && first.length === 1);

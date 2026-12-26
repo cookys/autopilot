@@ -1,11 +1,8 @@
 'use strict';
-const { groupByDay } = require('./group');
+const { rollup } = require('./rollup');
 
 function dailyReport(events) {
-  const groups = groupByDay(events);
-  return Object.keys(groups)
-    .sort()
-    .map((day) => ({ day, count: groups[day].length }));
+  return rollup(events);
 }
 
 module.exports = { dailyReport };

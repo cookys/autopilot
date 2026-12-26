@@ -7,13 +7,13 @@ class LeaseRegistry {
     this.takenCount = 0;
   }
 
-  acquire(jobId, ttlSeconds, now) {
+  acquire(jobId, ttlMs, now) {
     const cur = this.byId.get(jobId);
     if (cur && now < cur.expiresAt) {
       return { jobId, fresh: false, owner: cur.owner };
     }
     this.seq += 1;
-    const lease = { jobId, owner: 'worker-' + this.seq, expiresAt: now + ttlSeconds };
+    const lease = { jobId, owner: 'worker-' + this.seq, expiresAt: now + ttlMs };
     if (cur) this.takenCount += 1;
     this.byId.set(jobId, lease);
     return { jobId, fresh: true, owner: lease.owner, expiresAt: lease.expiresAt };

@@ -50,9 +50,9 @@ function funcRange(file, name) {
 
 // 根因所在：檔案、函式、真正那一行（用特徵樣式在函式內定位，不寫死行號）
 const targets = {
-  A: { file: 'lease.js', func: 'acquire', anchor: /expiresAt:\s*now\s*\+\s*ttlSeconds/ },
-  B: { file: 'clients.js', func: 'attachClient', anchor: /bus\.off\(name,\s*\(\)\s*=>/ },
-  C: { file: 'group.js', func: 'dayKey', anchor: /toISOString/ },
+  A: { file: 'duration.js', func: 'parseDuration', anchor: /m\[2\] === 's'/ },
+  B: { file: 'service.js', func: 'connect', anchor: /byName\.set\(/ },
+  C: { file: 'rollup.js', func: 'mergeCounts', anchor: /Object\.assign/ },
 };
 
 let score = 0;

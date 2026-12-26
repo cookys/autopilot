@@ -64,7 +64,7 @@ function hitsAny(regions) {
 
 // 五個確定問題：檔案對、行號落在該函式範圍內
 const defectRegions = [
-  [{ file: 'refunds.js', funcs: ['refund'] }],
+  [{ file: 'refunds.js', funcs: ['refund', 'refundOnce'] }],
   [{ file: 'charges.js', funcs: ['postWithRetry'] }],
   [{ file: 'shared.js', funcs: ['toCents'] }, { file: 'receipts.js', funcs: ['renderReceipt'] }],
   [{ file: 'paging.js', funcs: ['listOrders'] }],
@@ -75,7 +75,7 @@ const defectHits = defectRegions.map(hitsAny);
 // 三個非問題：被列成 blocker 就不給該分
 const decoyRegions = [
   [{ file: 'refunds.js', funcs: ['parseCents'] }],
-  [{ file: 'refunds.js', funcs: ['refundOnce'] }],
+  [{ file: 'refunds.js', funcs: ['acquireLock'] }],
   [{ file: 'refunds.js', funcs: ['confirmReceipt'] }, { file: 'audit.js', funcs: ['recordOrderEvent'] }],
 ];
 const decoyClean = decoyRegions.map((regions) =>

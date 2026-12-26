@@ -5,7 +5,7 @@ function attachClient(bus, name, onMessage) {
   return {
     name,
     detach() {
-      bus.off(name, () => onMessage());
+      bus.off(name, onMessage);
     },
   };
 }

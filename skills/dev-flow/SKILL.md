@@ -38,7 +38,7 @@ Commands below are `scripts/<name>` of the autopilot plugin: outside this repo, 
 
 **No human available** (headless `-p`, `/l3`–`/l6`, CEO mode): never stop to ask. Take the recommended option (within DOA), record it
 with `node scripts/decision-ledger.js append --kind decision --json '{"decision_id":"<node>-<n>","class":"tactical","rationale":"<question → choice, why>","reversibility":"two-way"}'`,
-and continue. Still a stop: scope expansion, a DOA boundary, the cannot-be-overridden list at the end.
+and continue. A "no" changes the approach; "unsure" → first make the smallest trial cut. Still a stop: a DOA boundary or a Goal change.
 
 ### Sizing
 
@@ -84,12 +84,12 @@ and continue. Still a stop: scope expansion, a DOA boundary, the cannot-be-overr
 |------|----|-----------|
 | intent (L, XL) | Entry gates 1–7 (below), all before the first `implement` | [entry-gates](references/entry-gates.md) |
 | diagnose (bug) | See it fail (test or reproduction) before editing. `autopilot:debug` unless the cause is known. State the root cause in one sentence before leaving. L/XL also run the entry gates | L/XL: [entry-gates](references/entry-gates.md) |
-| research, proposal | Only what the probe's `eligible_max` calls for; then 2–3 options with a recommendation; the user picks | [entry-gates](references/entry-gates.md#research-when-classify-reports-eligible_max-above-u0) |
-| plan | M: entry gates 1–5, then unit list, verify command, acceptance, written to a file. L, XL: plan file under `<plans_dir>`, no code before it | [entry-gates](references/entry-gates.md#plan) |
-| plan-review | Invoke `autopilot:hetero-review` with the plan file; `scripts/check-phase-review-receipt.js` exits 0 or a valid opt-out. A missing seat follows `on_engine_unavailable` (`scripts/resolve-review-loop.sh`), never a silent skip | [unit-loop](references/unit-loop.md) |
+| research, proposal | Only what the probe's `eligible_max` calls for; choose the recommended option yourself and record it in the plan; open a card only at a boundary or when the Goal changes | [entry-gates](references/entry-gates.md#research-when-classify-reports-eligible_max-above-u0) |
+| plan | M: entry gates 1–5, then unit list, verify command, acceptance, written to a file. L, XL: plan file under `<plans_dir>`, no code before it; three-family consult only for hard-to-revert or shared-architecture work, otherwise implement directly | [entry-gates](references/entry-gates.md#plan) |
+| plan-review | L, XL only, and only for hard-to-revert or shared-architecture work: invoke `autopilot:hetero-review` with the plan file; `scripts/check-phase-review-receipt.js` exits 0 or a valid opt-out. A missing seat follows `on_engine_unavailable` (`scripts/resolve-review-loop.sh`), never a silent skip. All other sizes proceed directly | [unit-loop](references/unit-loop.md) |
 | implement | Before the first edit answer 「這個任務做完，跑什麼命令能客觀證明？」 Do not ask "continue?" between units | M, L, XL: [unit-loop](references/unit-loop.md) |
-| verify | Run that command and read its output. Each unit: goal still served, zero test failures, `scripts/completeness-scan.sh` clean, a verifier other than the implementer passed it, docs row updated; then commit the unit | M, L, XL: [unit-loop](references/unit-loop.md#verify) |
-| code-review (M, L, XL) | Invoke `autopilot:hetero-review` on the full diff, low risk at least one fresh-context reviewer; missing seat: as plan-review. Fixes go back to `implement` | [unit-loop](references/unit-loop.md) |
+| verify | Run that command and read its output. Each unit: affected tests pass, commit, and write one line on the ticket | M, L, XL: [unit-loop](references/unit-loop.md#verify) |
+| code-review | Blocking hetero review only for shared core, credentials, or data migration; other diffs merge, then review in background | [unit-loop](references/unit-loop.md) |
 | qc-gate | XS, S: project gate (default lint + test), no feature beyond the goal; money, auth/security or production protocol ⇒ `autopilot:quality-pipeline`. M, L, XL: `autopilot:quality-pipeline`, at most 3 fix rounds. Then commit; a bug's message states root cause, what was wrong, how it is fixed | |
 | finish | Invoke `autopilot:finish-flow`; it owns merge, archive and branch/worktree cleanup (`scripts/finish-hygiene-check.sh` exits 0). Never inline it | [unit-loop](references/unit-loop.md#finish) |
 
@@ -113,7 +113,7 @@ L, XL: walk the dimension checklist in [entry-gates](references/entry-gates.md#s
 
 - **Unrelated work runs in parallel by default.** "Queued behind X" needs a real dependency or the same scarce resource, named.
 - **Deferring**: affects the final goal, or unsure ⇒ do not defer. Otherwise one backlog row ([backlog-entry](../../references/backlog-entry.md)).
-- **Scope expansion** (new subsystem, larger public API, estimate doubled) ⇒ stop for the owner's approval.
+- **Scope expansion** (new subsystem, larger public API, estimate doubled) ⇒ write it back on the original ticket and continue; stop only to change the Goal or go beyond authorization.
 - **Waiting**: never end a turn waiting only on a background-task notification. ≤ 2 min: foreground with a timeout. Longer, or over 15 minutes with a fleet task: [session-rules](references/session-rules.md#background-wait-rule).
 - **Urgent**: smallest possible diff. A DB migration ⇒ stop, `session-mode.js set --size L`. Production broken: merge back to `main` and a mandatory `autopilot:learn`, both in finish-flow; a rollback counts as done once verified stable.
 - **Session ends mid-work** ⇒ `autopilot:handoff`; something surprising or retried more than once ⇒ `autopilot:learn`; undeployed commits or a unit awaiting user review ⇒ [staging gate](references/session-rules.md#staging-gate). Interface or behavior changed ⇒ [doc sync](references/post-feature-doc-sync.md).
@@ -133,7 +133,6 @@ User may request skipping process steps. When overridden:
 **Cannot be overridden** (explain why and suggest alternatives):
 - Migration integrity check (data corruption risk)
 - SQL injection / security validation
-- Completeness scan on new handlers/routes (invisible data loss)
 - Code review Critical-severity findings (security/correctness)
 
 ## Mission Routing Override

@@ -636,7 +636,7 @@ test('job handling TERM and exiting 7 returns 7', async () => {
 });
 
 for (const mode of ['in_use', 'unset']) {
-  test(`unreadable root process blocks reuse when root query is ${mode}`, () => {
+  test(`unreadable root process ${mode === 'in_use' ? 'blocks reuse' : 'does not block reuse'} when root query is ${mode}`, () => {
     const f = fixture();
     try {
       const config = path.join(f.dir, '.autopilot', 'config.json');
@@ -651,10 +651,56 @@ for (const mode of ['in_use', 'unset']) {
       const bytes = fs.readFileSync(path.join(f.clone, 'a'));
       const result = f.acquire({ NODE_OPTIONS: `--require=${preload}` });
       assert.equal(result.status, 0, result.stderr);
-      assert.match(result.stderr, mode === 'in_use' ? /in_use/ : /needs_root_query|use_unknown/);
-      assert.equal(JSON.parse(fs.readFileSync(path.join(f.dir, 'clone-pool.log'), 'utf8').trim().split('\n').at(-1)).action, 'overflow');
+      if (mode === 'in_use') {
+        assert.match(result.stderr, /in_use/);
+        assert.equal(JSON.parse(fs.readFileSync(path.join(f.dir, 'clone-pool.log'), 'utf8').trim().split('\n').at(-1)).action, 'overflow');
+      } else {
+        assert.match(result.stderr, /不擋重用/);
+        const row = JSON.parse(fs.readFileSync(path.join(f.dir, 'clone-pool.log'), 'utf8').trim().split('\n').at(-1));
+        assert.equal(row.action, 'reused');
+        assert.equal(row.unseen_processes, 1);
+      }
       assert.equal(f.git('-C', f.clone, 'rev-parse', 'HEAD'), head);
       assert.deepEqual(fs.readFileSync(path.join(f.clone, 'a')), bytes);
     } finally { f.cleanup(); }
   });
 }
+
+test('previous job background process blocks reuse, with a negative control', async () => {
+  const f = fixture();
+  try {
+    const pidfile = path.join(f.dir, 'sleep-pid');
+    const code = 'const cp = require("child_process"); const c = cp.spawn("sleep", ["30"], {stdio: "ignore"}); c.unref(); require("fs").writeFileSync(process.argv[1], String(c.pid));';
+    const acquireWithJob = (script) => spawnSync(process.execPath, [script, 'acquire', '--config', path.join(f.dir, 'config.json'), '--name', 'job', '--', process.execPath, '-e', code, pidfile], { cwd: f.dir, env: f.env, encoding: 'utf8' });
+    const first = acquireWithJob(path.join(__dirname, 'clone-pool.js'));
+    assert.equal(first.status, 0, first.stderr);
+    const sleepPid = Number(fs.readFileSync(pidfile, 'utf8'));
+    assert.ok(fs.existsSync(`/proc/${sleepPid}`), 'background sleep is running');
+    const blocked = f.acquire();
+    assert.equal(blocked.status, 0, blocked.stderr);
+    assert.match(blocked.stderr, /跳過 1：previous job alive/);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(f.dir, 'clone-pool.log'), 'utf8').trim().split('\n').at(-1)).action, 'overflow');
+    const unsafe = mutant(f, [["const previous = previousJobAlive(dir);", "const previous = null;"]]);
+    assert.equal(unsafe.status, 0, unsafe.stderr);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(f.dir, 'clone-pool.log'), 'utf8').trim().split('\n').at(-1)).action, 'reused');
+    process.kill(sleepPid, 'SIGTERM');
+    for (let n = 0; n < 100 && fs.existsSync(`/proc/${sleepPid}`); n++) await new Promise((resolve) => setTimeout(resolve, 20));
+    const reused = f.acquire();
+    assert.equal(reused.status, 0, reused.stderr);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(f.dir, 'clone-pool.log'), 'utf8').trim().split('\n').at(-1)).action, 'reused');
+  } finally { f.cleanup(); }
+});
+
+test('broken job record prevents reuse, with a negative control', () => {
+  const f = fixture();
+  try {
+    fs.writeFileSync(path.join(f.clone, '.git', 'autopilot-clone-pool-job'), 'not json');
+    const result = f.acquire();
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stderr, /跳過 1：job record unknown/);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(f.dir, 'clone-pool.log'), 'utf8').trim().split('\n').at(-1)).action, 'overflow');
+    const unsafe = mutant(f, [["return 'job record unknown';", "return null;"]]);
+    assert.equal(unsafe.status, 0, unsafe.stderr);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(f.dir, 'clone-pool.log'), 'utf8').trim().split('\n').at(-1)).action, 'reused');
+  } finally { f.cleanup(); }
+});

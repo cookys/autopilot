@@ -3,6 +3,14 @@
 
 // acquire --config FILE --name POOL -- COMMAND... selects a locked clone;
 // stats --config FILE --name POOL --hours N reports usage and allocated bytes.
+// Reuse: the slot's previous job must be over — its process group and session
+// (recorded in .git/autopilot-clone-pool-job before the command starts, the
+// command gated behind fd 3 until the record is on disk) must have no live
+// non-zombie member. Processes whose usage position cannot be seen (the
+// needs_root_query leg: root or own-uid processes this account cannot read)
+// only count — recorded as unseen_processes in clone-pool.log, they do not
+// block reuse. A failed process table scan is a different reason code
+// (use_unknown) and still blocks.
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -73,7 +81,79 @@ function sameIdentity(dir, held) {
   } catch { return false; }
 }
 
+// Processes of this slot whose usage position could not be seen, from the
+// last reusable() judgment. Logged as unseen_processes on the acquire row.
+let unseenProcesses = 0;
+
+// pgrp (field 5), session (field 6) and start time (field 22) of a live pid,
+// or null when the process is gone or its stat cannot be parsed.
+function procStatFields(pid) {
+  try {
+    const text = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+    const close = text.lastIndexOf(')');
+    if (close < 0) return null;
+    const fields = text.slice(close + 2).trim().split(/\s+/);
+    if (fields.length < 20) return null;
+    const pgrp = Number(fields[2]);
+    const session = Number(fields[3]);
+    const start = Number(fields[19]);
+    if (!Number.isSafeInteger(pgrp) || !Number.isSafeInteger(session) || !Number.isSafeInteger(start)) return null;
+    return { pgrp, session, start };
+  } catch { return null; }
+}
+
+// Returns the reason the slot's previous job must be treated as still
+// running, or null when the job is over. The job record (written by runJob
+// before the command starts) carries the process group, the session and the
+// leader's start time; any live non-zombie process in that group or session
+// keeps the slot. A record that cannot be read or parsed is never treated as
+// "no previous job"; a missing record is (a copy left by an older version, or
+// one never run). A stat that cannot be read is "cannot tell" and counts as
+// alive — only a vanished process (ENOENT/ESRCH) is skipped.
+function previousJobAlive(dir) {
+  let text;
+  try { text = fs.readFileSync(path.join(dir, '.git', 'autopilot-clone-pool-job'), 'utf8'); } catch (error) {
+    return error.code === 'ENOENT' ? null : 'job record unknown';
+  }
+  let job;
+  try { job = JSON.parse(text); } catch { return 'job record unknown'; }
+  const pgid = Number(job && job.pgid);
+  const sid = Number(job && job.session);
+  const start = Number(job && job.start);
+  if (!Number.isSafeInteger(pgid) || pgid < 1 || !Number.isSafeInteger(sid) || sid < 1 || !Number.isSafeInteger(start) || start < 0) return 'job record unknown';
+  let names;
+  try { names = fs.readdirSync('/proc'); } catch { return 'previous job alive'; }
+  for (const name of names) {
+    if (!/^\d+$/.test(name)) continue;
+    let fields;
+    try {
+      const stat = fs.readFileSync(`/proc/${name}/stat`, 'utf8');
+      const close = stat.lastIndexOf(')');
+      if (close < 0) return 'previous job alive';
+      fields = stat.slice(close + 2).trim().split(/\s+/);
+      if (fields.length < 20) return 'previous job alive';
+    } catch (error) {
+      if (error.code === 'ENOENT' || error.code === 'ESRCH') continue;
+      return 'previous job alive';
+    }
+    if (fields[0] === 'Z' || fields[0] === 'X' || fields[0] === 'x') continue;
+    if (Number(fields[2]) !== pgid && Number(fields[3]) !== sid) continue;
+    // The pid the group was named after may have been recycled; its start
+    // time is the recorded leader's only when the group really is ours.
+    if (name === String(pgid) && Number(fields[19]) !== start) continue;
+    return 'previous job alive';
+  }
+  return null;
+}
+
+// The whole process table could not be read (a /proc scan failure reports
+// use_unknown for the scan itself, not for individual unseen processes).
+function scanFailed(ctx) {
+  return !ctx.procSnapshot || ctx.procSnapshot.unknown === true;
+}
+
 function reusable(dir, pool, held) {
+  unseenProcesses = 0;
   if (!sameIdentity(dir, held)) return 'identity changed';
   if (!fs.existsSync(path.join(dir, '.git', 'autopilot-clone-pool-ready'))) return 'incomplete';
   if (git(dir, ['fetch', 'origin']).status !== 0) return 'fetch failed';
@@ -89,7 +169,23 @@ function reusable(dir, pool, held) {
     for (const key of gitVariables) delete process.env[key];
     judgment = safeDelete.judgeWorktree({ path: dir, repo: dir, ctx });
   } finally { Object.assign(process.env, savedEnv); }
-  const reasons = judgment.reasons.filter((reason) => reason !== 'main_worktree');
+  // Reuse is not deletion: processes whose usage position cannot be seen
+  // only count, they do not block. safe-delete reports them as use_unknown
+  // (its needs_root_query reason is collapsed into use_unknown whenever
+  // main_worktree is present — always, here). The two uses of the code are
+  // told apart by the process table on the context: when the scan itself
+  // failed (procSnapshot.unknown, e.g. /proc unreadable or empty) the
+  // use_unknown is the scan-failure code and still blocks; when the scan
+  // succeeded and blockers were reported, the use_unknown is unseen
+  // processes and is dropped after counting them.
+  let reasons = judgment.reasons.filter((reason) => reason !== 'main_worktree');
+  if (!scanFailed(ctx) && reasons.includes('use_unknown') && (judgment.blocker_total || 0) > 0) {
+    unseenProcesses = judgment.blocker_total;
+    console.error(`使用位置看不到的行程 ${unseenProcesses} 個，不擋重用`);
+    reasons = reasons.filter((reason) => reason !== 'use_unknown');
+  }
+  const previous = previousJobAlive(dir);
+  if (previous) reasons.push(previous);
   if (reasons.length) return reasons.join(',');
   const stash = git(dir, ['stash', 'list', '--format=%H']);
   if (stash.status !== 0 || stash.stdout.trim()) return 'stash';
@@ -107,20 +203,53 @@ function reusable(dir, pool, held) {
   return null;
 }
 
+// Runs the work command as its own process group (detached: the gate shell
+// becomes session and group leader), gated behind fd 3: the shell reads one
+// line from fd 3 before exec'ing the command, so the job record — the group
+// id, the session id and the leader's start time, written atomically via a
+// temp file — is fully on disk before the command starts. A record that
+// cannot be written means the job never starts: the gate is killed and the
+// error returned. SIGTERM/SIGINT go to the whole process group.
 function runJob(dir, command) {
-  return new Promise((resolve) => {
-    const child = spawn(command[0], command.slice(1), { stdio: 'inherit', env: { ...cleanEnv(gitVariables.slice(0, 3)), CLONE: dir } });
-    const onTerm = () => { child.kill('SIGTERM'); };
-    const onInt = () => { child.kill('SIGINT'); };
+  return new Promise((resolve, reject) => {
+    const child = spawn('sh', ['-c', 'read -r _ <&3; exec "$@"', 'sh', ...command], { stdio: ['inherit', 'inherit', 'inherit', 'pipe'], detached: true, env: { ...cleanEnv(gitVariables.slice(0, 3)), CLONE: dir } });
+    const pid = child.pid;
+    const groupKill = (sig) => {
+      try { process.kill(-pid, sig); } catch { try { child.kill(sig); } catch { /* already gone */ } }
+    };
+    const onTerm = () => groupKill('SIGTERM');
+    const onInt = () => groupKill('SIGINT');
     process.on('SIGTERM', onTerm);
     process.on('SIGINT', onInt);
-    const done = (status) => {
+    let settled = false;
+    const finish = (fn, value) => {
+      if (settled) return;
+      settled = true;
       process.removeListener('SIGTERM', onTerm);
       process.removeListener('SIGINT', onInt);
-      resolve(status);
+      fn(value);
+    };
+    const done = (status) => finish(resolve, status);
+    const fail = (error) => {
+      if (settled) return;
+      groupKill('SIGKILL');
+      finish(reject, error);
     };
     child.once('error', () => done(1));
     child.once('exit', (status, signal) => done(status === null ? (signal === 'SIGTERM' ? 143 : signal === 'SIGINT' ? 130 : 1) : status));
+    const stat = procStatFields(pid);
+    if (!stat) { fail(new Error(`clone-pool job record: /proc/${pid}/stat unreadable`)); return; }
+    if (settled) return;
+    try {
+      const tmp = path.join(dir, '.git', `autopilot-clone-pool-job.${process.pid}.tmp`);
+      fs.writeFileSync(tmp, `${JSON.stringify({ pgid: stat.pgrp, session: stat.session, start: stat.start })}\n`);
+      fs.renameSync(tmp, path.join(dir, '.git', 'autopilot-clone-pool-job'));
+    } catch (error) { fail(error); return; }
+    if (settled) return;
+    const gate = child.stdio[3];
+    gate.on('error', () => { /* the command may be gone before the write lands */ });
+    gate.write('go\n');
+    gate.end();
   });
 }
 
@@ -222,7 +351,7 @@ async function main(argv) {
     failure = error.message;
     throw error;
   } finally {
-    try { fs.appendFileSync(path.join(pool.root, 'clone-pool.log'), `${JSON.stringify({ time: new Date().toISOString(), pool: values['--name'], action, sequence, skipped, ...(failure ? { error: failure } : {}) })}\n`); }
+    try { fs.appendFileSync(path.join(pool.root, 'clone-pool.log'), `${JSON.stringify({ time: new Date().toISOString(), pool: values['--name'], action, sequence, skipped, ...(unseenProcesses > 0 ? { unseen_processes: unseenProcesses } : {}), ...(failure ? { error: failure } : {}) })}\n`); }
     catch (error) { console.error(`clone-pool log: ${error.message}`); }
   }
 }

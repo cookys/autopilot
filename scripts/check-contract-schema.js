@@ -58,13 +58,17 @@ function main() {
   // exception is a field that is conditionally emitted (present in x-field-order
   // /properties but deliberately absent from `required`); today that is exactly
   // `brain_seat` (nullable, emitted only when a brain seat is configured).
+  // `cn_models` is the other shape: declared in `properties` only, absent from
+  // x-field-order and `required` — emitted solely when the project config sets
+  // it to deny; absent means allow.
   const ALWAYS_ON_EXCEPTIONS = new Set(['brain_seat']);
+  const CONDITIONAL_PROPERTIES = new Set(['cn_models']);
   const properties = schema.properties || {};
   const propertyKeys = new Set(Object.keys(properties));
   const requiredFields = Array.isArray(schema.required) ? schema.required : [];
   const requiredSet = new Set(requiredFields);
 
-  const propsNotInOrder = [...propertyKeys].filter((f) => !schemaFields.has(f));
+  const propsNotInOrder = [...propertyKeys].filter((f) => !schemaFields.has(f) && !CONDITIONAL_PROPERTIES.has(f));
   const orderNotInProps = fieldOrder.filter((f) => !propertyKeys.has(f));
   if (propsNotInOrder.length || orderNotInProps.length) {
     fail(

@@ -22,6 +22,7 @@ TEMPLATE="$REPO_ROOT/project-config-template/review-loop-config.md"
 
 # jq-free field read from the resolver's JSON.
 jget() { node -e 'const d=JSON.parse(require("fs").readFileSync(0,"utf8"));const v=d[process.argv[1]];process.stdout.write(typeof v==="string"?v:JSON.stringify(v));' "$1"; }
+has_key() { node -e 'const d=JSON.parse(require("fs").readFileSync(0,"utf8"));process.stdout.write(String(Object.prototype.hasOwnProperty.call(d, process.argv[1])));' "$1"; }
 
 # 1. roster resolved straight from the template (no repo file in the way).
 ROSTER_JSON="$(REVIEW_LOOP_CONFIG_OVERRIDE="$TEMPLATE" bash "$SCRIPT" 2>/dev/null)"; rc=$?
@@ -38,6 +39,7 @@ for k in reviewer_engine reviewer_effort reviewer_runner reviewer_endpoint \
          qc_panel min_panel_size qc_panel_aggregation consult_engine discuss_engine; do
   assert_eq "$(printf '%s' "$ROSTER_JSON" | jget "$k")" "$(printf '%s' "$STUB_JSON" | jget "$k")" "stub follows the roster for $k"
 done
+assert_eq "false" "$(printf '%s' "$STUB_JSON" | has_key cn_models)" "default (unset cn_models) omits cn_models from JSON (absent means allow)"
 assert_eq "Qwen3.8-27B-QUASAR-NVFP4" "$(printf '%s' "$STUB_JSON" | jget reviewer_engine)" "roster loop reviewer is the local qwen"
 assert_eq "anthropic-compatible" "$(printf '%s' "$STUB_JSON" | jget reviewer_runner)" "roster loop reviewer runner is anthropic-compatible"
 assert_eq "default" "$(printf '%s' "$STUB_JSON" | jget reviewer_effort)" "roster loop reviewer effort is default"
@@ -277,5 +279,110 @@ assert_eq "0" "$rc" "a legacy full copy still resolves when the roster comes fro
 # 8. production caller: check-contract-schema.js passes the template itself through REVIEW_LOOP_CONFIG_OVERRIDE.
 node "$REPO_ROOT/scripts/check-contract-schema.js" >/dev/null 2>&1 </dev/null; rc=$?
 assert_eq "0" "$rc" "check-contract-schema.js exits 0 at the tip"
+
+# 8b. cn_models: deny — review/consult seats never land on a Chinese-family engine.
+DENY="$TEST_TMP/cn-deny.md"; printf -- '- cn_models: deny\n' > "$DENY"
+DENY_JSON="$(REVIEW_LOOP_CONFIG_OVERRIDE="$DENY" bash "$SCRIPT" 2>"$TEST_TMP/cn-deny.err")"; rc=$?
+assert_eq "0" "$rc" "cn_models: deny resolves"
+assert_eq "true" "$(printf '%s' "$DENY_JSON" | has_key cn_models)" "deny emits cn_models in JSON"
+assert_eq "deny" "$(printf '%s' "$DENY_JSON" | jget cn_models)" "JSON reports cn_models deny"
+assert_eq "gemini-helium-high" "$(printf '%s' "$DENY_JSON" | jget reviewer_engine)" "deny replaces the qwen reviewer with the first non-CN fallback"
+assert_eq "agy" "$(printf '%s' "$DENY_JSON" | jget reviewer_runner)" "deny replacement runner comes from routing-table fallback.reviewer"
+assert_eq "high" "$(printf '%s' "$DENY_JSON" | jget reviewer_effort)" "deny replacement effort comes from routing-table fallback.reviewer"
+assert_eq "" "$(printf '%s' "$DENY_JSON" | jget reviewer_endpoint)" "deny replacement clears the endpoint"
+assert_eq '["gemini-helium-high","grok-4.7","claude-opus-5-5-medium"]' "$(printf '%s' "$DENY_JSON" | jget reviewer_fallback_preference)" "deny drops GLM from the fallback preference, order kept"
+assert_eq '["gpt-6-astra","gpt-6.1-sol","gemini-4-neon-high"]' "$(printf '%s' "$DENY_JSON" | jget qc_panel)" "deny drops GLM from qc_panel"
+node "$REPO_ROOT/scripts/lib/roster-overlay.js" --template "$TEMPLATE" --repo "$DENY" --out "$TEST_TMP/cn-deny.eff" >/dev/null 2>&1
+assert_contains "$(grep '^- qc_panel_runners:' "$TEST_TMP/cn-deny.eff")" "codex, codex, agy" "qc_panel_runners drops the same position"
+assert_contains "$(grep '^- qc_panel_efforts:' "$TEST_TMP/cn-deny.eff")" "low, medium, high" "qc_panel_efforts drops the same position"
+assert_contains "$(grep '^- qc_panel_endpoints:' "$TEST_TMP/cn-deny.eff")" "@none, @none, @none" "qc_panel_endpoints drops the same position"
+for _cn in Qwen GLM glm qwen kimi deepseek minimax; do
+  assert_not_contains "$(printf '%s' "$DENY_JSON" | jget reviewer_engine)" "$_cn" "deny reviewer_engine has no $_cn"
+  assert_not_contains "$(printf '%s' "$DENY_JSON" | jget qc_panel)" "$_cn" "deny qc_panel has no $_cn"
+  assert_not_contains "$(printf '%s' "$DENY_JSON" | jget reviewer_fallback_preference)" "$_cn" "deny fallback preference has no $_cn"
+  assert_not_contains "$(printf '%s' "$DENY_JSON" | jget verification_author_engine)" "$_cn" "deny verification_author has no $_cn"
+done
+assert_contains "$(cat "$TEST_TMP/cn-deny.err")" "resolve-review-loop: cn_models=deny replaced reviewer: Qwen3.8-27B-QUASAR-NVFP4 -> gemini-helium-high" "deny logs the reviewer replacement"
+assert_not_contains "$(cat "$TEST_TMP/cn-deny.err")" "is not exactly" "cn_models: deny is a normal setting: no 'is not exactly' reason line, only the replacement notes"
+
+# allow / unset: effective config identical to before except the cn_models line itself.
+ALLOW="$TEST_TMP/cn-allow.md"; printf -- '- cn_models: allow\n' > "$ALLOW"
+node "$REPO_ROOT/scripts/lib/roster-overlay.js" --template "$TEMPLATE" --repo "$ALLOW" --out "$TEST_TMP/cn-allow.eff" >/dev/null 2>&1
+node "$REPO_ROOT/scripts/lib/roster-overlay.js" --template "$TEMPLATE" --repo "$STUB" --out "$TEST_TMP/cn-unset.eff" >/dev/null 2>&1
+diff <(sort "$TEST_TMP/cn-allow.eff") <(sort "$TEST_TMP/cn-unset.eff") > "$TEST_TMP/cn-diff.txt" || true
+assert_eq "" "$(cat "$TEST_TMP/cn-diff.txt")" "allow and unset carry the same lines (only the cn_models line's position differs by source)"
+ALLOW_JSON="$(REVIEW_LOOP_CONFIG_OVERRIDE="$ALLOW" bash "$SCRIPT" 2>/dev/null)"
+assert_eq "false" "$(printf '%s' "$ALLOW_JSON" | has_key cn_models)" "cn_models: allow omits cn_models from JSON (absent means allow)"
+assert_eq "allow" "$(REVIEW_LOOP_CONFIG_OVERRIDE="$ALLOW" bash "$SCRIPT" --field cn_models 2>/dev/null)" "--field cn_models still prints allow when JSON omits it"
+assert_eq "$(printf '%s' "$STUB_JSON" | jget reviewer_engine)" "$(printf '%s' "$ALLOW_JSON" | jget reviewer_engine)" "allow keeps the roster reviewer"
+
+# An unknown value is treated as deny, with one stderr reason line.
+MAYBE="$TEST_TMP/cn-maybe.md"; printf -- '- cn_models: maybe\n' > "$MAYBE"
+MAYBE_JSON="$(REVIEW_LOOP_CONFIG_OVERRIDE="$MAYBE" bash "$SCRIPT" 2>"$TEST_TMP/cn-maybe.err")"; rc=$?
+assert_eq "0" "$rc" "cn_models: maybe does not refuse"
+assert_eq "deny" "$(printf '%s' "$MAYBE_JSON" | jget cn_models)" "unknown cn_models value reads as deny"
+assert_eq "gemini-helium-high" "$(printf '%s' "$MAYBE_JSON" | jget reviewer_engine)" "unknown cn_models value behaves as deny"
+assert_contains "$(cat "$TEST_TMP/cn-maybe.err")" "cn_models" "unknown cn_models value prints a stderr reason"
+
+# A project override naming a Chinese engine still loses to deny.
+GLM_OVR="$TEST_TMP/cn-glm-override.md"
+cat > "$GLM_OVR" <<'EOF'
+- cn_models: deny
+- override: reviewer | until 2099-01-01 | project pins GLM
+- reviewer_engine: GLM-5.3
+- reviewer_runner: cc-shim
+- reviewer_effort: high
+- reviewer_endpoint: glm
+- reviewer_fallback_preference: gemini-helium-high, grok-4.7, GLM-5.3
+EOF
+GLM_JSON="$(REVIEW_LOOP_CONFIG_OVERRIDE="$GLM_OVR" bash "$SCRIPT" 2>"$TEST_TMP/cn-glm-override.err")"; rc=$?
+assert_eq "0" "$rc" "GLM override plus deny resolves"
+assert_eq "gemini-helium-high" "$(printf '%s' "$GLM_JSON" | jget reviewer_engine)" "deny wins over a project GLM override"
+assert_contains "$(cat "$TEST_TMP/cn-glm-override.err")" "resolve-review-loop: cn_models=deny replaced reviewer: GLM-5.3 -> gemini-helium-high" "deny logs the override being replaced"
+
+# cn_models is exact-case: only `allow` allows. `Allow` and an empty value are deny,
+# with one stderr reason, and the effective config spells `- cn_models: deny`.
+for _case in Allow empty; do
+  if [[ "$_case" == "Allow" ]]; then printf -- '- cn_models: Allow\n' > "$TEST_TMP/cn-$_case.md"; else printf -- '- cn_models:\n' > "$TEST_TMP/cn-$_case.md"; fi
+  CN_CASE_JSON="$(REVIEW_LOOP_CONFIG_OVERRIDE="$TEST_TMP/cn-$_case.md" bash "$SCRIPT" 2>"$TEST_TMP/cn-$_case.err")"; rc=$?
+  assert_eq "0" "$rc" "cn_models: $_case resolves as deny"
+  assert_eq "deny" "$(printf '%s' "$CN_CASE_JSON" | jget cn_models)" "cn_models: $_case reads as deny"
+  assert_eq "gemini-helium-high" "$(printf '%s' "$CN_CASE_JSON" | jget reviewer_engine)" "cn_models: $_case reviewer is not a Chinese model"
+  assert_contains "$(cat "$TEST_TMP/cn-$_case.err")" "cn_models" "cn_models: $_case prints a stderr reason"
+  node "$REPO_ROOT/scripts/lib/roster-overlay.js" --template "$TEMPLATE" --repo "$TEST_TMP/cn-$_case.md" --out "$TEST_TMP/cn-$_case.eff" >/dev/null 2>&1
+  assert_contains "$(grep '^- cn_models:' "$TEST_TMP/cn-$_case.eff")" "- cn_models: deny" "cn_models: $_case effective config spells deny"
+done
+CN_CAP_FIELD="$(REVIEW_LOOP_CONFIG_OVERRIDE="$TEST_TMP/cn-Allow.md" bash "$SCRIPT" --field cn_models 2>/dev/null)"; rc=$?
+assert_eq "0" "$rc" "--field cn_models resolves for cn_models: Allow"
+assert_eq "deny" "$CN_CAP_FIELD" "--field cn_models prints deny for cn_models: Allow"
+
+# No usable replacement: a preference naming only a Chinese model leaves the seat empty
+# (`-> none`), instead of scanning the whole routing table for some other engine.
+NOREPL="$TEST_TMP/cn-only-glm.md"
+cat > "$NOREPL" <<'EOF'
+- cn_models: deny
+- override: reviewer | until 2099-01-01 | only GLM preferred
+- reviewer_engine: GLM-5.3
+- reviewer_runner: cc-shim
+- reviewer_effort: high
+- reviewer_endpoint: glm
+- reviewer_fallback_preference: GLM-5.3
+EOF
+node "$REPO_ROOT/scripts/lib/roster-overlay.js" --template "$TEMPLATE" --repo "$NOREPL" --out "$TEST_TMP/cn-only-glm.eff" >"$TEST_TMP/cn-only-glm.out" 2>"$TEST_TMP/cn-only-glm.err"; rc=$?
+assert_eq "0" "$rc" "cn_models: deny with only a Chinese fallback resolves"
+assert_contains "$(cat "$TEST_TMP/cn-only-glm.err")" "replaced reviewer: GLM-5.3 -> none" "no usable replacement leaves the reviewer seat empty"
+# The seat is truly empty, not just "a - reviewer_engine: line exists": the resolver reads the
+# blanked seat back as nothing through --field reviewer_engine. It exits 3 on the blanked
+# reviewer_runner before emitting any field (the blank seat IS the refusal's cause), so the rc
+# is pinned next to the empty readback.
+NOREPL_FIELD="$(REVIEW_LOOP_CONFIG_OVERRIDE="$NOREPL" bash "$SCRIPT" --field reviewer_engine 2>/dev/null)"; rc=$?
+assert_eq "3" "$rc" "the resolver refuses the config whose reviewer seat deny blanked (blank reviewer_runner)"
+assert_eq "" "$NOREPL_FIELD" "reviewer_engine is truly empty: --field reviewer_engine prints nothing"
+assert_not_contains "$(grep '^- reviewer_engine:' "$TEST_TMP/cn-only-glm.eff")" "gemini-helium-high" "no whole-table fallback fills the seat"
+# The --field readback above can pass even if the seat kept GLM, because the resolver exits 3 on
+# the blank reviewer_runner before printing any field. Pin the effective config line itself.
+assert_eq "- reviewer_engine:" "$(grep '^- reviewer_engine:' "$TEST_TMP/cn-only-glm.eff" | sed 's/[[:space:]]*$//')" "the effective config line itself is blank after the colon"
+assert_eq "- reviewer_runner:" "$(grep '^- reviewer_runner:' "$TEST_TMP/cn-only-glm.eff" | sed 's/[[:space:]]*$//')" "the effective config reviewer_runner line is blank after the colon too"
+assert_contains "$(grep '^- cn_models:' "$TEST_TMP/cn-only-glm.eff")" "- cn_models: deny" "effective config spells cn_models: deny"
 
 finalize_test

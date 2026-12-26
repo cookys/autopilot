@@ -215,6 +215,15 @@ Ruled by the PM (Q1 of the roster-single-source design, go 2026-11-06).
 - unknown_budget_u2: 1
 - unknown_budget_u3: 1
 - allow_same_runner_dual_seat: off
+- cn_models: allow
+
+> **`cn_models`** (`allow` default, `deny`): a project that must not use Chinese
+> models for review writes `- cn_models: deny`. The resolver then swaps every
+> review/consult seat (reviewer, verification_author, consult, discuss, plan
+> reviewers) on a Chinese-family engine for the first non-Chinese fallback, drops
+> Chinese engines from the fallback lists and `qc_panel`, and clears Chinese
+> cloud-fallback rungs. Any other value is treated as `deny`. The `implementer`
+> seat is untouched: this knob governs review and consultation only.
 
 > **The terminal qc panel** (`qc_panel`) is the authoritative depth-0 gate — a
 > **disjoint-family** panel (OpenAI / Anthropic / Google), distinct from the inner-loop

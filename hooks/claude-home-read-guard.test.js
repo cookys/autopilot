@@ -6960,6 +6960,8 @@ test('01MAHJ9DHE0ZHNA2NJV09P8M1R: cd into the own project memory rides the read 
     `cd ${ownMemory} && cat 'a b.md'`,
     `cd ${ownMemory} && grep -n foo MEMORY.md`,
     `cd ${ownMemory} && echo '- x' >> MEMORY.md`,
+    `cd ${ownMemory} && cat 'MEMORY.md'`,
+    `cd ${ownMemory} && echo 'see ../x for more' >> MEMORY.md`,
   ];
   const deniedCases = [
     `cd ${otherMemory} && ls`,
@@ -7011,6 +7013,15 @@ test('01MAHJ9DHE0ZHNA2NJV09P8M1R: cd into the own project memory rides the read 
     `cd ${ownMemory} && sort '--files0-from=list'`,
     `cd ${ownMemory} && grep -"f" list x`,
     `cd ${ownMemory} && grep -''r foo .`,
+    // guardmem8: quoted `..` operands do not ride the exception (echo text excepted).
+    `cd ${ownMemory} && cat '../../../settings.json'`,
+    `cd ${ownMemory} && cat "../../../settings.json"`,
+    `cd ${ownMemory} && grep x '../../../settings.json'`,
+    `cd ${ownMemory} && grep '../../../settings.json' '../../../settings.json'`,
+    `cd ${ownMemory} && cat MEMORY.md '../../../settings.json'`,
+    `cd ${ownMemory} && ls -la '../../..'`,
+    `cd ${ownMemory} && head -n 5 '../../../settings.json'`,
+    `cd ${ownMemory} && cat './../../../settings.json'`,
   ];
   for (const projectDirEnv of [{}, { CLAUDE_PROJECT_DIR: '' }]) {
     for (const command of allowedCases) allowed(call('Bash', { command }, projectDirEnv));

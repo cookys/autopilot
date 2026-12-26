@@ -3946,6 +3946,7 @@ function cdOwnReadFixedShape(p, payload, command, depth, parts, si) {
       const q = /^(['"])([^\n]*)\1$/.exec(t);
       if (q && !/[$`\\'"]/.test(q[2])) {
         if (q[2].startsWith('-') && w[0] !== 'echo') return false;
+        if (q[2].includes('..') && w[0] !== 'echo') return false;
         continue;
       }
       return false;

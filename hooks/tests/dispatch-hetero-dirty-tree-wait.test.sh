@@ -99,6 +99,15 @@ assert_eq "$(git -C "$SBX" show "$BR:keep.txt")" keep "late_restore: lasting edi
 wt="$(json_get "$J" worktree)"
 if [ -n "$wt" ] && [ -d "$wt" ]; then
   assert_eq "$(git -C "$wt" status --porcelain)" "" "late_restore: worktree clean"
+  # Closeout now folds a clean committed worktree onto skip-worktree bits
+  # (worktree_collapsed=true), so tracked files are deliberately off disk
+  # while git still reports the tree clean. Restore via the documented
+  # expand path before reading the file back; an uncollapsed tree is
+  # checked as-is, so a genuinely missing/restored file still fails.
+  if [ "$(json_get "$J" worktree_collapsed)" = "true" ]; then
+    node "$REPO_ROOT/scripts/lib/worktree-collapse.js" expand "$wt" >/dev/null
+  fi
+  assert_eq "$(git -C "$wt" status --porcelain)" "" "late_restore: worktree clean after expand"
   assert_eq "$(cat "$wt/tracked.txt")" v0 "late_restore: worktree tracked.txt restored"
 fi
 

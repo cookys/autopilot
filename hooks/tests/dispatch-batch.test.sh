@@ -412,6 +412,15 @@ RS="$TEST_TMP/rsparse"; mkrepo "$RS"
 mkdir -p "$RS/.claude"
 printf 'sparse_exclude_dirs: ["src/api"]\n' > "$RS/.claude/dispatch-config.md"
 git -C "$RS" add -A && git -C "$RS" commit -q -m "sparse config"
+# The target repo's own post-checkout collapse hook (it honors FLEET_WT_FULL) records what
+# its env looked like on every checkout: a full integration checkout must arrive with
+# FLEET_WT_FULL=1 so the hook leaves the tree alone, a --no-checkout add fires no checkout.
+RS_FULL_LOG="$TEST_TMP/wt-full.log"
+cat > "$RS/.git/hooks/post-checkout" <<EOF
+#!/bin/sh
+printf 'FLEET_WT_FULL=%s\n' "\${FLEET_WT_FULL:-unset}" >> "$RS_FULL_LOG"
+EOF
+chmod +x "$RS/.git/hooks/post-checkout"
 mkunit "$RS" ui  runs "src/ui/a.ts"  "ui change"
 mkunit "$RS" api runs "src/api/b.ts" "api change"
 cat > "$TEST_TMP/units_sparse.jsonl" <<EOF
@@ -421,10 +430,14 @@ EOF
 RS_CFG_BEFORE="$(git -C "$RS" config --get core.sparseCheckout || :)"
 RS_PATTERNS_BEFORE="$(cat "$RS/.git/info/sparse-checkout" 2>/dev/null || :)"
 RS_WT_BEFORE="$(git -C "$RS" worktree list --porcelain | grep -c '^worktree ')"
+: > "$RS_FULL_LOG"
 OUT="$("$SCRIPT" merge-back --repo "$RS" --units "$TEST_TMP/units_sparse.jsonl" --run-id runs --base main)"; EXIT=$?
 assert_eq "0" "$EXIT" "sparse merge-back exit 0: $OUT"
 assert_contains "$OUT" '"verdict": "merged"' "sparse merge-back verdict merged"
 assert_contains "$OUT" '"merged": ["ui", "api"]' "sparse merge-back merged both units"
+# configured, no brief need_dir: the integration tree opens --no-checkout, so the collapse
+# hook never sees FLEET_WT_FULL=1 (negative control)
+assert_not_contains "$(cat "$RS_FULL_LOG" 2>/dev/null)" "FLEET_WT_FULL=1" "sparse merge-back: --no-checkout add never shows the collapse hook FLEET_WT_FULL=1"
 # the unit whose ONLY change sits inside the excluded directory lands on base
 assert_eq "$(git -C "$RS" show main:src/api/b.ts | tail -1)" "api change" "sparse merge-back: excluded-dir-only unit landed on base"
 assert_eq "$(git -C "$RS" show main:src/ui/a.ts | tail -1)" "ui change" "sparse merge-back: ui unit landed on base"
@@ -434,6 +447,26 @@ assert_eq "$(cat "$RS/.git/info/sparse-checkout" 2>/dev/null || :)" "$RS_PATTERN
 # the transient integration tree is gone (registry + disk)
 assert_eq "$(git -C "$RS" worktree list --porcelain | grep -c '^worktree ')" "$RS_WT_BEFORE" "sparse merge-back: integration worktree removed from the registry"
 assert_eq "$(ls -d "$RS"/.claude/worktrees/batch-integ-runs-* 2>/dev/null | wc -l | tr -d ' ')" "0" "sparse merge-back: no integration tree left on disk"
+git -C "$RS" worktree prune 2>/dev/null || true
+
+# ── 12b. unconfigured repo: the integration tree opens FULL and the collapse hook ──
+#     sees FLEET_WT_FULL=1 (the full-checkout leg of the same rail)
+git -C "$RS" rm -q .claude/dispatch-config.md && git -C "$RS" commit -q -m "drop sparse config"
+mkunit "$RS" ui2 runs2 "src/ui/a.ts"  "ui change 2"
+mkunit "$RS" api2 runs2 "src/api/b.ts" "api change 2"
+cat > "$TEST_TMP/units_full.jsonl" <<EOF
+{"id":"ui2","scope":"src/ui/**","base":"main"}
+{"id":"api2","scope":"src/api/**","base":"main"}
+EOF
+: > "$RS_FULL_LOG"
+RS_WT_BEFORE2="$(git -C "$RS" worktree list --porcelain | grep -c '^worktree ')"
+OUT="$("$SCRIPT" merge-back --repo "$RS" --units "$TEST_TMP/units_full.jsonl" --run-id runs2 --base main)"; EXIT=$?
+assert_eq "0" "$EXIT" "full merge-back exit 0: $OUT"
+assert_contains "$OUT" '"verdict": "merged"' "full merge-back verdict merged"
+assert_contains "$OUT" '"merged": ["ui2", "api2"]' "full merge-back merged both units"
+assert_contains "$(cat "$RS_FULL_LOG" 2>/dev/null)" "FLEET_WT_FULL=1" "full merge-back: full integration checkout tells the collapse hook FLEET_WT_FULL=1"
+assert_eq "$(git -C "$RS" worktree list --porcelain | grep -c '^worktree ')" "$RS_WT_BEFORE2" "full merge-back: integration worktree removed from the registry"
+assert_eq "$(ls -d "$RS"/.claude/worktrees/batch-integ-runs2-* 2>/dev/null | wc -l | tr -d ' ')" "0" "full merge-back: no integration tree left on disk"
 git -C "$RS" worktree prune 2>/dev/null || true
 
 finalize_test

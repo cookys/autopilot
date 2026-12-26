@@ -30,6 +30,11 @@
 #       sparse state (fleet 01MAGKNZE7THCFNBPGSJGBTV01: inherited skip-worktree bits make
 #       `git add` silently drop subdirectory edits). Same guard and return contract as
 #       sparse_worktree_apply.
+#   sparse_worktree_git <excluded_json> <git args…>
+#     → run `git <args…>` with FLEET_WT_FULL=1 (that command's environment only, never
+#       the caller's shell) when <excluded_json> is `[]` — the tree opens full, so the
+#       target repo's tree-collapse post-checkout hook, which honors FLEET_WT_FULL, must
+#       leave it alone; plain `git` otherwise. Exit code, stdout and stderr pass through.
 
 sparse_config_configured() { # <repo_root> <config_rel> → rc 0 when the config carries sparse_exclude_dirs
   local _f="$1/${2:-.claude/dispatch-config.md}"
@@ -74,6 +79,15 @@ dirs=[...new Set(dirs)].filter(d=>!needs.some(n=>n===d || n.startsWith(d+'/') ||
 process.stdout.write(JSON.stringify(dirs));
 NODE
   )
+}
+
+sparse_worktree_git() { # <excluded_json> <git args…> → git, with FLEET_WT_FULL=1 in the child env on a full checkout
+  local _json="$1"; shift
+  if [ "$_json" = '[]' ]; then
+    FLEET_WT_FULL=1 git "$@"
+  else
+    git "$@"
+  fi
 }
 
 sparse_worktree_apply() { # <wt> <excluded_json> <label> [<config_repo>] → thin <wt>; rc 1 + one stderr line on failure

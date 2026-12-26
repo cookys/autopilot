@@ -811,24 +811,54 @@ BRIEF="$TEST_TMP/brief-sparse.md"
 echo "brief: observe the tree" > "$BRIEF"
 SPARSE_CFG_BEFORE="$(git -C "$SBX" config --get core.sparseCheckout || :)"
 SPARSE_STATUS_BEFORE="$(git -C "$SBX" status --porcelain)"
+# The target repo's own post-checkout collapse hook (it honors FLEET_WT_FULL) records what
+# its env looked like on every checkout this section triggers: a full checkout must arrive
+# with FLEET_WT_FULL=1 so the hook leaves the tree alone, a --no-checkout add fires no
+# checkout at all.
+WT_FULL_LOG="$TEST_TMP/wt-full.log"
+cat > "$SBX/.git/hooks/post-checkout" <<EOF
+#!/bin/sh
+printf 'FLEET_WT_FULL=%s\n' "\${FLEET_WT_FULL:-unset}" >> "$WT_FULL_LOG"
+EOF
+chmod +x "$SBX/.git/hooks/post-checkout"
 # 18a configured: the excluded directory is absent from the tree the foreman's hand sees
+: > "$WT_FULL_LOG"
 run_foreman script sparse-a
 assert_eq "$RC" "0" "18a: sparse foreman run completes: $OUT"
 assert_eq "$(field "$OUT" status)" "completed" "18a: status completed"
 assert_eq "$(git -C "$SBX" show foreman/sparse-a:sparse-observed.txt 2>/dev/null)" "absent" "18a: excluded data absent from the foreman worktree"
+assert_not_contains "$(cat "$WT_FULL_LOG" 2>/dev/null)" "FLEET_WT_FULL=1" "18a: sparse --no-checkout add never shows the collapse hook FLEET_WT_FULL=1"
 # 18b brief need_dir: the named directory is materialized in the new tree
 printf 'brief: observe the tree\nneed_dir: data\n' > "$BRIEF"
+: > "$WT_FULL_LOG"
 run_foreman script sparse-b
 assert_eq "$RC" "0" "18b: need_dir foreman run completes: $OUT"
 assert_eq "$(git -C "$SBX" show foreman/sparse-b:sparse-observed.txt 2>/dev/null)" "present" "18b: brief need_dir materializes data"
+assert_contains "$(cat "$WT_FULL_LOG" 2>/dev/null)" "FLEET_WT_FULL=1" "18b: full checkout tells the collapse hook FLEET_WT_FULL=1"
 # 18c unconfigured repo: full checkout (legacy path byte-for-byte)
 printf 'brief: observe the tree\n' > "$BRIEF"
 git -C "$SBX" rm -q .claude/dispatch-config.md && git -C "$SBX" -c user.email=t@t -c user.name=t commit -q -m "drop sparse config"
+: > "$WT_FULL_LOG"
 run_foreman script sparse-c
 assert_eq "$RC" "0" "18c: unconfigured foreman run completes: $OUT"
 assert_eq "$(git -C "$SBX" show foreman/sparse-c:sparse-observed.txt 2>/dev/null)" "present" "18c: unconfigured repo is fully checked out"
+assert_contains "$(cat "$WT_FULL_LOG" 2>/dev/null)" "FLEET_WT_FULL=1" "18c: unconfigured full checkout tells the collapse hook FLEET_WT_FULL=1"
 # 18d the main checkout's sparse config and status are unchanged across all three runs
 assert_eq "$(git -C "$SBX" config --get core.sparseCheckout || :)" "$SPARSE_CFG_BEFORE" "18: main repo core.sparseCheckout unchanged"
 assert_eq "$(git -C "$SBX" status --porcelain)" "$SPARSE_STATUS_BEFORE" "18: main checkout git status unchanged"
+
+# ======================================================================= 19 sparse_worktree_git helper
+# Sourced directly: the FLEET_WT_FULL=1 assignment reaches only the child git process (the
+# calling shell's own variable stays unset) and a git failure passes its exit code through.
+. "$REPO_ROOT/scripts/lib/sparse-worktree.sh"
+unset FLEET_WT_FULL
+sparse_worktree_git '[]' -C "$SBX" rev-parse --quiet --verify HEAD >/dev/null 2>&1
+assert_eq "$(printenv FLEET_WT_FULL)" "" "19: full-checkout call leaves the shell's FLEET_WT_FULL unset"
+sparse_worktree_git '["data"]' -C "$SBX" rev-parse --quiet --verify HEAD >/dev/null 2>&1
+assert_eq "$(printenv FLEET_WT_FULL)" "" "19: sparse call leaves the shell's FLEET_WT_FULL unset"
+sparse_worktree_git '[]' -C "$SBX" rev-parse --quiet --verify HEAD >/dev/null 2>&1
+assert_eq "$?" "0" "19: full-checkout call passes git success through"
+sparse_worktree_git '[]' -C "$SBX" rev-parse --quiet --verify refs/heads/no-such-ref-xyz >/dev/null 2>&1
+assert_eq "$?" "1" "19: git failure exit code passes through unchanged"
 
 finalize_test

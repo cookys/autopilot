@@ -34,7 +34,7 @@ if [[ -z $wt ]]; then
     SPARSE_EXCLUDED_JSON="$(sparse_excluded_dirs_parse "$REPO" /dev/null '[]' ".claude/dispatch-config.md" 1 rewt)" || SPARSE_EXCLUDED_JSON='[]'
     [[ $SPARSE_EXCLUDED_JSON == '[]' ]] || SPARSE_ADD_ARGS=(--no-checkout)
   fi
-  git -C "$REPO" worktree add -q "${SPARSE_ADD_ARGS[@]}" "$wt" "$branch"
+  sparse_worktree_git "$SPARSE_EXCLUDED_JSON" -C "$REPO" worktree add -q "${SPARSE_ADD_ARGS[@]}" "$wt" "$branch"
   if [[ $SPARSE_EXCLUDED_JSON != '[]' ]]; then
     # Apply failure fails the tree creation, exactly like dispatch-hetero.sh's apply path.
     sparse_worktree_apply "$wt" "$SPARSE_EXCLUDED_JSON" rewt "$REPO" || {

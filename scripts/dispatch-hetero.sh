@@ -16408,7 +16408,7 @@ elif [ "$WORKTREE_REUSED" -eq 0 ] && [ "$REUSE_BRANCH_TIP_RESOLVED" -eq 1 ]; the
     # REUSE_BRANCH_TIP_RESOLVED, so the pre-existing tip is never deleted.
     _rb_add_out=""
     _rb_add_rc=0
-    _rb_add_out="$(git worktree add --quiet "${SPARSE_ADD_ARGS[@]}" "$WT" "$BRANCH" 2>&1)" || _rb_add_rc=$?
+    _rb_add_out="$(sparse_worktree_git "$SPARSE_EXCLUDED_JSON" worktree add --quiet "${SPARSE_ADD_ARGS[@]}" "$WT" "$BRANCH" 2>&1)" || _rb_add_rc=$?
     if [ "$_rb_add_rc" -ne 0 ]; then
       [ -n "$_rb_add_out" ] && printf '%s\n' "$_rb_add_out" >&2
       exec {REUSE_BRANCH_LOCK_FD}>&- || true
@@ -16550,7 +16550,7 @@ elif [ "$WORKTREE_REUSED" -eq 0 ] && [ "$REUSE_BRANCH_TIP_RESOLVED" -eq 1 ]; the
     fi
     [ -n "${HETERO_ORIG_STDERR:-}" ] && exec {HETERO_ORIG_STDERR}>&-
     _rb_wt_rc=0
-    git worktree add --quiet "${SPARSE_ADD_ARGS[@]}" -b "$_rb_new" "$WT" "$REUSE_BRANCH_PRE_TIP" >"$_rb_gout" 2>&1 || _rb_wt_rc=$?
+    sparse_worktree_git "$SPARSE_EXCLUDED_JSON" worktree add --quiet "${SPARSE_ADD_ARGS[@]}" -b "$_rb_new" "$WT" "$REUSE_BRANCH_PRE_TIP" >"$_rb_gout" 2>&1 || _rb_wt_rc=$?
     [ -n "${HETERO_ORIG_STDERR:-}" ] && exec {HETERO_ORIG_STDERR}>&2
     _rb_fail_line=""
     if [ "$_rb_wt_rc" -ne 0 ]; then
@@ -16580,7 +16580,7 @@ elif [ "$WORKTREE_REUSED" -eq 0 ] && [ "$REUSE_BRANCH_TIP_RESOLVED" -eq 1 ]; the
   exec {REUSE_BRANCH_LOCK_FD}>&- || true
   REUSE_BRANCH_LOCK_FD=""
 elif [ "$WORKTREE_REUSED" -eq 0 ] \
-  && ! git worktree add --quiet "${SPARSE_ADD_ARGS[@]}" "$WT" -b "$BRANCH" "$BASE_SHA"; then
+  && ! sparse_worktree_git "$SPARSE_EXCLUDED_JSON" worktree add --quiet "${SPARSE_ADD_ARGS[@]}" "$WT" -b "$BRANCH" "$BASE_SHA"; then
   # `git worktree add -b` creates the branch ref BEFORE the dir, so the ref leaks
   # even when dir creation fails (verified 2026-06-22). Reap it before bailing.
   _wt_lock_fail "git worktree add failed"

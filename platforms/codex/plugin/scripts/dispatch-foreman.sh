@@ -419,7 +419,7 @@ if [ "$RESUME" -eq 0 ]; then
       || SPARSE_EXCLUDED_JSON='[]'
     [ "$SPARSE_EXCLUDED_JSON" = '[]' ] || SPARSE_ADD_ARGS=(--no-checkout)
   fi
-  if ! git worktree add --quiet "${SPARSE_ADD_ARGS[@]}" "$WT" -b "$BRANCH" "$BASE_SHA" >/dev/null 2>&1; then
+  if ! sparse_worktree_git "$SPARSE_EXCLUDED_JSON" worktree add --quiet "${SPARSE_ADD_ARGS[@]}" "$WT" -b "$BRANCH" "$BASE_SHA" >/dev/null 2>&1; then
     git update-ref -d "refs/heads/$BRANCH" >/dev/null 2>&1 || true
     worktree_intent_clear
     die_precondition "git worktree add failed for $WT"

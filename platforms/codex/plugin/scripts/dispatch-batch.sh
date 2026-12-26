@@ -431,13 +431,13 @@ if [ "$MODE" = merge-back ]; then
       || SPARSE_EXCLUDED_JSON='[]'
     [ "$SPARSE_EXCLUDED_JSON" = '[]' ] || SPARSE_ADD_ARGS=(--no-checkout)
   fi
-  if ! git -C "$REPO" worktree add --quiet --detach "${SPARSE_ADD_ARGS[@]+"${SPARSE_ADD_ARGS[@]}"}" "$INTEG_WT" "$base_sha" >/dev/null 2>&1; then
+  if ! sparse_worktree_git "$SPARSE_EXCLUDED_JSON" -C "$REPO" worktree add --quiet --detach "${SPARSE_ADD_ARGS[@]+"${SPARSE_ADD_ARGS[@]}"}" "$INTEG_WT" "$base_sha" >/dev/null 2>&1; then
     err_usage "could not create integration worktree"
   fi
   if [ "$SPARSE_EXCLUDED_JSON" != '[]' ] \
     && ! sparse_worktree_apply "$INTEG_WT" "$SPARSE_EXCLUDED_JSON" dispatch-batch "$REPO"; then
     git -C "$REPO" worktree remove --force "$INTEG_WT" >/dev/null 2>&1 || true
-    if ! git -C "$REPO" worktree add --quiet --detach "$INTEG_WT" "$base_sha" >/dev/null 2>&1; then
+    if ! sparse_worktree_git '[]' -C "$REPO" worktree add --quiet --detach "$INTEG_WT" "$base_sha" >/dev/null 2>&1; then
       err_usage "could not create integration worktree"
     fi
   fi

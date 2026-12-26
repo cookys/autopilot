@@ -75,7 +75,8 @@ stop() {  # $1 optional extra json merged into the payload; prints the hook's st
   fi
   return "$rc"
 }
-undelivered() { node -e 'const f=process.argv[1],s=JSON.parse(require("fs").readFileSync(f,"utf8"));if(s.tierPrompted)delete s.tierPrompted[process.argv[2]];require("fs").writeFileSync(f,JSON.stringify(s))' "$STATE" "${1:-T2}"; }
+# The product keys tierPrompted by the LOWERCASE tier (TIERS in hooks/context-land-gate.js, st.tierPrompted[fireTier] in hooks/context-budget.js), so the tier is lowercased here: this simulates "this session was never prompted for the tier", which is what the Stop gate prompts on. Deleting an uppercase key was a silent no-op and left every prompt case red.
+undelivered() { node -e 'const f=process.argv[1],s=JSON.parse(require("fs").readFileSync(f,"utf8"));if(s.tierPrompted)delete s.tierPrompted[String(process.argv[2]).toLowerCase()];require("fs").writeFileSync(f,JSON.stringify(s))' "$STATE" "${1:-T2}"; }
 NOTE_JSON='{"intent":"把交接模型段入口做完並過驗證，讓每個席位壓縮後都拿到有內容的交接","next_steps":[{"kind":"wait","text":"等 PM 對下一階段的裁定","who":"pm"}],"decisions":[],"traps":[],"open_questions":[],"landing":["none"]}'
 write_note() {  # $1 = seat member name: file a valid model section through the real entry
   local role=worker; [ "$1" = "pm--claude" ] && role=pm

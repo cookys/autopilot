@@ -52,6 +52,11 @@ const world = () => {
   w.deps = {
     now: async () => w.t, read: async () => w.st, update: async fn => { w.st = fn(w.st) }, pool: st => B.actionable(CARDS, w.batch ?? B.NO_BATCH, st),
     post: async text => { w.posts.push(text) },
+    // SendDeps.register is required (decideundo.ts): sendNow registers every non-correction job before it composes the reply, so a
+    // world without it throws inside the batch and the card never goes out. This host has no courier (AUTOPILOT_FLEET_BIN above), so
+    // the registration answers ok with answer_id null — the shape register.ts gets when no `fleet decision` speaks: the line goes out
+    // without an id. The clock, the state and the posts stay the test's; only the registration step is stubbed.
+    register: async () => ({ ok: true, answer_id: null, reason: null }),
   }
   return w
 }
@@ -85,7 +90,11 @@ for (const surface of ['terminal', 'desktop']) {
   exp(surface + ' (b) the window ends at DECIDE_UNDO_MS', w.st.hold, { 'd-aaaaaaa1': M.DECIDE_UNDO_MS })
   w.t = 4000
   ls = lines(w, surface)
-  exp(surface + ' (b) the card shows the undo button with the seconds left', ls.some(l => l.text.includes('撤回（剩 6 秒）')), true)
+  // The wording is the countdown 「N 秒後送出，按 u 收回」 (PM 2026-12-24, fleet 01MAHJ9DP4NJ91ZB3VJ0AG12VJ: the old 即將送出，可撤回 /
+  // 撤回（剩 N 秒） became the countdown, the string mods/live/locales/zh-TW.json:384 `decide.undo` draws). What this guards is unchanged:
+  // the undo button is on the card and it counts the seconds left — 6 here, DECIDE_UNDO_MS - 4000. mods/live/decide.test.ts:95 and
+  // mods/live/pages/undokey1224.test.ts:171 pin the same string, so the expectation follows the product rather than the other way round.
+  exp(surface + ' (b) the card shows the undo button with the seconds left', ls.some(l => l.text.includes('6 秒後送出，按 u 收回')), true)
   exp(surface + ' (b) the card takes no option press while it waits', presses(ls).filter(p => p.startsWith('pick:d-aaaaaaa1')), [])
   exp(surface + ' (b) a pick landing in the window is refused', U.applyPick(w.st, 'd-aaaaaaa1', 0), w.st)
   await U.tickHold(w.deps, ids => U.sendNow({ ...w.deps }, ids))
@@ -170,13 +179,24 @@ red() { # <label> <file under mods/live> <sed command>
   echo "  mutant $1: $c expectations red" >&2
   [ "$c" -gt 0 ]; assert_eq "$?" 0 "control $1: caught ($c expectations red)"
 }
+# The anchors below are the product's CURRENT text. Five had drifted (the send path was reworked into the `fire` helper, the window
+# bookkeeping gained `pending`, and the send row's counter was split in two), so the sed hit nothing, `__sed_apply` flagged the miss and
+# the control was silently dead: a negative control that cannot apply guards nothing. Each is re-pointed at the same line and guards the
+# same defect as before.
 red a-press-marks-sent decideundo.ts 's/  return { ...s, picks }/  return { ...s, picks, sent: { ...s.sent, [id]: 1 } }/'
-red b-undo-keeps-window decideundo.ts 's/{ ...s, hold: dropIds(s.hold, \[id\]) }/s/'
-red c-window-zero decideundo.ts 's/const until = (await d.now()) + DECIDE_UNDO_MS/const until = (await d.now()) + 0/'
-red c-hold-not-dropped decideundo.ts 's/await d.update(s => ({ ...s, hold: dropIds(s.hold, due) }))/await d.update(s => s)/'
-red f-send-awaits-prompt decideundo.ts 's/      void d.post(reply.text).catch(async (err: unknown) => {/      await d.post(reply.text).catch(async (err: unknown) => {/'
+red b-undo-keeps-window decideundo.ts 's/{ ...s, hold: dropIds(s.hold, \[id\]), pending }/{ ...s, pending }/'   # undoHold (decideundo.ts:135): the hold entry survives
+red c-window-zero decideundo.ts 's/const until = now + DECIDE_UNDO_MS/const until = now + 0/'                    # holdSend (decideundo.ts:89): the window is 0 ms long
+red c-hold-not-dropped decideundo.ts 's/hold: dropIds(s.hold, flipped.map(j => j.id))/hold: s.hold/'             # tickHold (decideundo.ts:186): the tick leaves the card in `hold`
+# (f) the send must not wait for the prompt. The old anchor swapped `void d.post(...)` for `await` at the post site; that code is gone —
+# the post now goes through the non-async `fire` helper (decideundo.ts:340), where `await` would not parse. The same defect is re-expressed
+# at the first-answer call site (decideundo.ts:350): await the post inline instead of firing it, so sendNow — and with it the tick —
+# blocks on a prompt that never settles. The extra arguments are ignored by post.
+# Read the count as 11, not 2: the block happens inside tickHold's `await send(batch)`, so the module-level `ticking` latch
+# (decideundo.ts:167) is never cleared and every later tickHold returns early — the second surface's ticks stop sending too. The guard
+# itself is the first red line, `terminal (f) a prompt that never settles does not hold the tick: got "blocked" want "finished"`.
+red f-send-awaits-prompt decideundo.ts 's/fire(\[DECIDE_REPLY_HEAD/await d.post([DECIDE_REPLY_HEAD/'
 red d-head-changed model.ts 's/\[待決回覆\\u00b7更正\]/[待決回覆-更正]/'
-red d-pick-not-needed-for-send tabs.ts "s/const answered = open.filter(d => !decideHeld(d, dv) \&\& decideLine(d, dv) !== null).length/const answered = 1/"
+red d-pick-not-needed-for-send tabs.ts 's/const answered = answeredIds.length + resent.length/const answered = 1/'   # tabs.ts:517 -> :521 `answered > 0 ? { press: 'submit' }`: send pressable with nothing chosen
 
 # --- (d) the receiving hook: the REAL advisory-relay.js on a seeded decision store
 OD="$REPO_ROOT/scripts/open-decision.js"

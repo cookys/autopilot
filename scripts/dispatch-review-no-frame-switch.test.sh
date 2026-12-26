@@ -284,6 +284,23 @@ assert_eq "opencode/opencode-go/grok-4.7" "$(jget switched_from)" "(g) switched_
 assert_eq "1" "$(spawn_count "$OC_LOG")" "(g) first engine ran exactly once"
 assert_eq "1" "$(spawn_count "$GROK_LOG")" "(g) switched engine ran exactly once (no third run)"
 
+# Every field name this run emits must be declared in schemas/review-result.schema.json.
+# That schema is additionalProperties:false, so an undeclared switch field (switch_to /
+# switch_error are emitted only on this path) fails strict validation of exactly this
+# shape even though the run is honest. Fails closed: a broken comparison fails, not passes.
+SCHEMA_FIELDS="$(printf '%s\n' "$RUN_OUT" | node -e '
+  const fs = require("fs");
+  let line = "";
+  for (const l of fs.readFileSync(0, "utf8").trim().split("\n")) if (l.startsWith("{")) line = l;
+  const doc = JSON.parse(line);
+  const schema = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+  const declared = new Set(Object.keys(schema.properties || {}));
+  process.stdout.write(Object.keys(doc).filter((k) => !declared.has(k)).sort().join(","));
+' "$ROOT/schemas/review-result.schema.json")"
+SCHEMA_FIELDS_RC=$?
+assert_eq "0" "$SCHEMA_FIELDS_RC" "(g) schema field-membership comparison ran"
+assert_eq "" "$SCHEMA_FIELDS" "(g) every emitted field name is declared in review-result.schema.json"
+
 echo
 echo "pass=$PASS fail=$FAIL"
 [ "$FAIL" -eq 0 ]

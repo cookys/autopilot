@@ -100,6 +100,14 @@
       "type": "string",
       "minLength": 1
     },
+    "switch_to": {
+      "type": "string",
+      "minLength": 1
+    },
+    "switch_error": {
+      "type": "string",
+      "minLength": 1
+    },
     "implementer_family": {
       "type": "string",
       "minLength": 1

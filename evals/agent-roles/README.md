@@ -58,6 +58,9 @@ node evals/agent-roles/score.js <out 目錄>
 ## 題組現況
 
 - `foreman-three-fixes`：小型工具檔三處待修（README 列明契約）、受保護 `README.md`、隱藏題 10 檢查。2026-12-26 的對照數字見 `RESULT.md`。
+- `reviewer-order-diff`：審查題，5 缺陷＋3 誘餌，隱藏題 9 檢查；`debugger-three-incidents`：除錯題，3 事件，隱藏題 9 檢查。
+- `reviewer-hard-diff`：更難的審查題，12～16 個檔案的帳務服務，`change.diff` 改 10 個檔案、8 缺陷＋4 誘餌，至少 5 個缺陷要對照未改檔案或 README 契約才看得出來，隱藏題 12 檢查。
+- `debugger-hard-incidents`：更難的除錯題，4 事件（症狀與根因隔至少兩層呼叫），隱藏題 12 檢查。
 - 種子檔出處：本題組的 seed 與隱藏題依原始對照的規格重放入庫；重跑大批次前先與上一次量測用的原始工作目錄核對 seed 內容一致再比數字。
 
 還沒有題目的角色：planner、test-runner、case-owner、hands、probe、transcript-digest。要加題時沿用「seed＋隱藏題＋case.json」三件式，隱藏題第二個參數收 report.txt 路徑、只印「過/總數」。

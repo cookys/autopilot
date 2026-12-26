@@ -6681,6 +6681,9 @@ test('01MAHJ9DHE0ZHNA2NJV09P8M1R: cd into the own project memory rides the read 
     `cd ${ownMemory} && grep -n 'foo bar' a.md`,
     `cd ${ownMemory} && cat > b.md <<'EOF'\n# note\nEOF\necho '- b' >> MEMORY.md`,
     `cd ${ownMemory} && cat > c.md <<'EOF'\nuse $(date) and ../x in text\nEOF`,
+    `cd ${ownMemory} && cat 'a b.md'`,
+    `cd ${ownMemory} && grep -n foo MEMORY.md`,
+    `cd ${ownMemory} && echo '- x' >> MEMORY.md`,
   ];
   const deniedCases = [
     `cd ${otherMemory} && ls`,
@@ -6724,6 +6727,14 @@ test('01MAHJ9DHE0ZHNA2NJV09P8M1R: cd into the own project memory rides the read 
     `cd ${ownMemory} && grep -r foo .`,
     `cd ${ownMemory} && ls & cat a.md`,
     `cd ${ownMemory} || ls`,
+    // guardmem7: quoted flags (and partially-quoted flags) do not ride the exception.
+    `cd ${ownMemory} && wc '--files0-from=list'`,
+    `cd ${ownMemory} && grep '-f' list x`,
+    `cd ${ownMemory} && grep "-r" foo .`,
+    `cd ${ownMemory} && wc --"files0-from"=list`,
+    `cd ${ownMemory} && sort '--files0-from=list'`,
+    `cd ${ownMemory} && grep -"f" list x`,
+    `cd ${ownMemory} && grep -''r foo .`,
   ];
   for (const projectDirEnv of [{}, { CLAUDE_PROJECT_DIR: '' }]) {
     for (const command of allowedCases) allowed(call('Bash', { command }, projectDirEnv));

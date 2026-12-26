@@ -3936,7 +3936,11 @@ function cdOwnReadFixedShape(p, payload, command, depth, parts, si) {
       if (t.startsWith('-')) { if (!/^-[A-Za-z0-9]+$/.test(t) || (w[0] === 'grep' && /[fRr]/.test(t))) return false; continue; }
       if (/^[A-Za-z0-9_.:,=+@%\/-]+$/.test(t) && !t.includes('..')) continue;
       if (/^\*(\.[A-Za-z0-9]+)?$/.test(t)) continue;
-      const q = /^(['"])([^\n]*)\1$/.exec(t); if (q && !/[$`\\'"]/.test(q[2])) continue;
+      const q = /^(['"])([^\n]*)\1$/.exec(t);
+      if (q && !/[$`\\'"]/.test(q[2])) {
+        if (q[2].startsWith('-') && w[0] !== 'echo') return false;
+        continue;
+      }
       return false;
     }
   }

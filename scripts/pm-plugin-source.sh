@@ -5,8 +5,11 @@
 #
 # From the current checkout, export a tree (git archive of HEAD when the tree is clean
 # and already contains mods/register-pm.ts; otherwise a working-tree copy),
-# rewrite the export's hooks/hooks.json modules to ["../mods/register-pm.ts"], and if
-# `claude` is on PATH, run `claude plugin validate` on the export. Idempotent for the same
+# rewrite the export's hooks/hooks.json modules to ["../mods/register-pm.ts"], move the
+# repo-root pm-skills/* (PM-edition fleet docs; canonical in the fleet repo, fingerprints
+# in scripts/lib/fleet-skill-source.json) into the export's skills/ so the PM seat loads
+# them as regular skills, drop pm-skills/ from the export, and if `claude` is on PATH,
+# run `claude plugin validate` on the export. Idempotent for the same
 # sha: a rerun replaces the output directory with the same content. Prints one audit line:
 # sha and output dir. The repo's own hooks/hooks.json is never rewritten.
 #
@@ -101,6 +104,19 @@ if [ "$repo_modules" != "../mods/register.ts" ]; then
   exit 1
 fi
 
+# The PM-seat package carries the PM edition of the fleet docs as a regular skill: move the
+# repo-root pm-skills/* into the export's skills/ and drop pm-skills/ from the package.
+# Both export paths (git archive, working-tree copy) carry pm-skills/ at the export root,
+# so both converge on the same package shape here.
+pm_src="$ROOT/pm-skills"
+if [ ! -d "$pm_src" ]; then
+  echo "pm-plugin-source: pm-skills/ missing at repo root" >&2
+  exit 1
+fi
+mkdir -p "$STAGE/skills"
+cp -R "$pm_src"/. "$STAGE/skills/"
+rm -rf "$STAGE/pm-skills"
+
 if command -v claude >/dev/null 2>&1; then
   vhome="$(mktemp -d "$stage_root/pm-validate-home.XXXXXX")"
   mkdir -p "$vhome/config" "$vhome/tmp"
@@ -113,6 +129,13 @@ if [ ! -f "$STAGE/hooks/hooks.json" ] || [ ! -f "$STAGE/mods/register-pm.ts" ]; 
   echo "pm-plugin-source: export missing hooks.json or mods/register-pm.ts" >&2
   exit 1
 fi
+for pm_skill_dir in "$pm_src"/*/; do
+  [ -d "$pm_skill_dir" ] || continue
+  if [ ! -f "$STAGE/skills/$(basename "$pm_skill_dir")/SKILL.md" ]; then
+    echo "pm-plugin-source: export missing skills/$(basename "$pm_skill_dir")/SKILL.md (pm-skills move failed)" >&2
+    exit 1
+  fi
+done
 
 rm -rf "$OUT"
 mkdir -p "$OUT"

@@ -11,15 +11,14 @@
  * this hook reads the actual curve.
  *
  * Tiers (defaults; override via ~/.autopilot/config.json context_budget
- * {t1,t2,step,mode} or env AUTOPILOT_CONTEXT_BUDGET_T1/T2/STEP/MODE):
+ * {t1,t2,step,mode} (t1 is parse cadence only) or env AUTOPILOT_CONTEXT_BUDGET_T1/T2/STEP/MODE):
  *  - Per-model tiers (BL-0205): context_budget.per_model {"<model glob>": {t1,t2}}, matched against the live
  *    file's model.id (most literal characters wins; no match or no id keeps the top-level tiers; env T1/T2
  *    still beat it). See scripts/lib/config-path.js.
  *  - Defaults are ABSOLUTE (100k/150k) whatever the window: cost is turns x context, so a 1M
  *    window does not move them up. Only a window smaller than 200K scales them down.
- *  - T1 (100k): stderr nudge, exit 0 (user-visible). On a known 1M window with no auto-compact
- *    window set and compaction on (scripts/lib/autocompact-window.js), it adds one line telling
- *    the owner to set autoCompactWindow.
+ *  - There is no T1 reminder (removed: it only ever reached the user, never the model). `t1` (100k) is still read: from
+ *    that size on the hook parses the transcript on every call (see Cost control).
  *  - T2 (150k) and T3 (default 70% of an exactly known window, only above t2; config t3 / env
  *    AUTOPILOT_CONTEXT_BUDGET_T3): a fixed land checklist (what the session holds that is not yet in the
  *    repo, where it goes, then /handoff) delivered as a prompt — stderr plus additionalContext, exit 0,
@@ -29,14 +28,18 @@
  *    seat keeps the state-file wording and is never gated. For a known window
  *    T2 = compaction point x t2_ratio. Only when that exceeds point - 33000 - gap (gap default 17000; and that value is positive) does the cap bind: T2 becomes point - 33000 - gap (200k -> 150k, 250k -> 200k, autoCompactWindow 320k -> 270k); the one exception is a 1M model whose point is at most 200k, which becomes round((point - 33000) x t2_ratio) (autoCompactWindow 200k -> 141950). Uncapped cases stay on the formula (1M with none set -> 850k). T1 is pulled below T2 if the cap leaves it at or above. Env T2 wins. For T2 to remind BEFORE compaction,
  *    t2 + gap <= window - 33000 (session-start warns otherwise).
+ *  - soft_trigger (default 200k) / hard_trigger (default 260k): at/above soft_trigger and below both the hard
+ *    trigger and the seat's land T2, the T2 land path fires with the threshold swapped to soft_trigger — same
+ *    checklist, the fire and the nag keyed to `soft` with thr = the threshold actually used. soft_trigger 0
+ *    keeps the old record-only behaviour; a land T2 at/below soft_trigger keeps the plain T2 path (no duplicate).
  *  - Re-reminder throttle is per TOKEN STEP, not per call: a tier refires only after context
  *    grew >= step (default 50000; config context_budget.step / env AUTOPILOT_CONTEXT_BUDGET_STEP)
  *    since that tier's last fire; the context at last fire lives in the state file
- *    (lastT1Context/lastT2Context). step 0 = remind on every call past the threshold.
+ *    (lastT2Context/lastT3Context). step 0 = remind on every call past the threshold.
  *    mode "once" (config context_budget.mode / env AUTOPILOT_CONTEXT_BUDGET_MODE=once): each tier speaks at most
- *    once per session, however far context grows; flags onceT1Fired/onceT2Fired in the same state file, never
+ *    once per session, however far context grows; flags onceT2Fired/onceT3Fired in the same state file, never
  *    cleared by a drop below the threshold. The default mode (warn) is unchanged.
- *    PostToolUse paste (T1/T2/T3 each a layer): the first reminder of a layer is the full text. Later reminders
+ *    PostToolUse paste (T2/T3 each a layer): the first reminder of a layer is the full text. Later reminders
  *    of the same layer are one line (tier, current usage, handoff still missing) and only after context grew by
  *    AUTOPILOT_CONTEXT_BUDGET_NAG_INTERVAL (default 20000) since the last reminder of that layer. A handoff the
  *    Stop gate already accepts as newer than that layer's fire (scripts/lib/handoff-note-validate.js gateStatus,
@@ -56,6 +59,8 @@
  * T1, every call (burst-overshoot finding). State (call counters, last-fire
  * marks) lives in ~/.autopilot/context-budget/<sid>.json — host-stable, NOT
  * TMPDIR (docker-exec visibility); corrupt state ⇒ one remind-log line, no reminder, exit 0.
+ * State fields knownAcw/knownAcwModel (the seat's autoCompactWindow and the model it was read
+ * for) are read by fleet — notify fleet before renaming them.
  *
  * Default-on (since v2.35.15, no enabling step). Opt out: context_budget.mode=off in ~/.autopilot/config.json or
  * AUTOPILOT_CONTEXT_BUDGET_MODE=off (case-insensitive; any other value is warned about and ignored).
@@ -64,7 +69,7 @@
  * Post-compact (BL-0271): state-checkpoint arms one check per PostCompact in this state file. The next
  * time a fresh statusline live total is readable, that total is recorded. Above
  * context_budget.post_compact_warn (default 100000; 0 disables; env
- * AUTOPILOT_CONTEXT_BUDGET_POST_COMPACT_WARN) one T1-channel advisory fires. The check never changes
+ * AUTOPILOT_CONTEXT_BUDGET_POST_COMPACT_WARN) one owner advisory fires. The check never changes
  * compaction. A missing live total leaves the check armed and exits 0. A live file written before
  * the arm (postCompactArmedAt, ms) is the pre-compaction value and is skipped until a newer one lands.
  * State file updates run under a short lock (<state>.lock via scripts/lib/jsonl-store.js) shared with
@@ -238,7 +243,7 @@ function applyModelTiers(st, cfg) {
 }
 
 function freshState() {
-  return { calls: 0, lastT1Context: 0, lastT2Context: 0, lastT3Context: 0, lastContext: 0, observedMax: 0 };
+  return { calls: 0, lastT2Context: 0, lastT3Context: 0, lastContext: 0, observedMax: 0 };
 }
 // Absent ⇒ start clean. Unreadable or not a state object ⇒ fail open (caller logs and does not remind).
 function loadState(file) {
@@ -276,7 +281,6 @@ function acwOf(st, payload) {
 // A tier's step throttle restarts when context falls back under that tier's threshold
 // (compaction / clear): the next climb past it is a NEW cycle and must remind at once.
 function resetBelowTiers(st, contextTokens, cfg) {
-  if (contextTokens < cfg.t1) { st.lastT1Context = 0; clearNagTier(st, 't1'); }
   if (contextTokens < cfg.t2) { st.lastT2Context = 0; clearLandFire(st, 't2'); clearNagTier(st, 't2'); }
   if (contextTokens < cfg.t3) { st.lastT3Context = 0; clearLandFire(st, 't3'); clearNagTier(st, 't3'); }
   if (Number.isFinite(cfg.softTrigger) && contextTokens < cfg.softTrigger) {
@@ -327,19 +331,40 @@ function holdFreshT2(st, d, contextTokens, softTrigger, cfg, member) {
   if (growth > 0 && Number.isFinite(contextTokens) && Number.isFinite(st.freshBase) && contextTokens - st.freshBase >= growth) return d;
   return held;
 }
-// Soft trigger: record landFire.soft and do not emit a handoff ask. Stop (context-land-gate) asks.
+// Soft trigger: record landFire.soft on every call at/above soft_trigger (thr = soft_trigger; the
+// below-land-T2 prompt that reuses the T2 land path via withHard updates thr to the threshold it
+// actually used, without rewriting `at`). Stop (context-land-gate) asks; PostToolUse prompts when
+// the decision fires.
 function noteSoft(st, contextTokens, cfg) {
   if (!(cfg.softTrigger > 0) || contextTokens < cfg.softTrigger) return;
   recordLandFire(st, { tier: 'soft', land: true }, contextTokens, { soft: cfg.softTrigger });
 }
 // Hard trigger uses the current T2 land path when the window-scaled T2 is still above this context.
+// The soft trigger takes the same path one notch earlier: at/above soft_trigger (default 200k) but
+// below the hard trigger and the seat's land T2, the decision's t2 becomes soft_trigger, so the same
+// land checklist fires with the soft threshold in the text and the soft key in the nag/fire state.
+// soft_trigger 0/disabled keeps the old record-only behaviour; a land T2 at/below soft_trigger keeps
+// the plain T2 path (no duplicate prompt).
 function withHard(decisionCfg, contextTokens, cfg) {
-  if (!(cfg.hardTrigger > 0) || contextTokens < cfg.hardTrigger) return decisionCfg;
-  if (!(decisionCfg.t2 > cfg.hardTrigger) || !(contextTokens < decisionCfg.t2)) return decisionCfg;
-  return { ...decisionCfg, t2: cfg.hardTrigger, t3: 0 };
+  const swap = cfg.hardTrigger > 0 && contextTokens >= cfg.hardTrigger
+    ? cfg.hardTrigger
+    : cfg.softTrigger > 0 && contextTokens >= cfg.softTrigger ? cfg.softTrigger : 0;
+  if (!(swap > 0) || contextTokens < swap) return decisionCfg;
+  if (!(decisionCfg.t2 > swap) || !(contextTokens < decisionCfg.t2)) return decisionCfg;
+  return { ...decisionCfg, t2: swap, t3: 0 };
 }
 function clearLandFire(st, tier) {
   if (st.landFire && st.landFire[tier]) delete st.landFire[tier];
+}
+// A below-land-T2 prompt (soft/hard trigger under the seat's land T2) keys its fire to landFire.soft:
+// thr is the threshold the prompt actually used (soft_trigger or hard_trigger), so the Stop gate's
+// staleness check compares against the real one. An existing fire keeps its `at` (the cycle start).
+function recordSoftFire(st, contextTokens, thr) {
+  if (!st.landFire || typeof st.landFire !== 'object') st.landFire = {};
+  if (!st.landFire.soft || typeof st.landFire.soft !== 'object') {
+    st.landFire.soft = { at: Date.now(), ctx: contextTokens, blocks: 0, done: false };
+  }
+  if (Number.isFinite(thr)) st.landFire.soft.thr = thr;
 }
 
 // Repeat gap for a PostToolUse reminder that is not the first of its tier. Env overrides the constant.
@@ -367,16 +392,17 @@ function handoffLanded(seat, triggerAt) {
     return !!(gate && gate.valid && Number.isFinite(ts) && ts >= triggerAt);
   } catch { return false; }
 }
-// A T2 decision below the window land T2 is the hard trigger. Its land time lives on landFire.soft
-// (noteSoft), and resetBelowTiers drops nag.t2 whenever context is still under land T2. Key that nag
-// as soft so the same cycle throttles and a newer handoff can silence it.
+// A T2 decision below the window land T2 is the soft/hard trigger swap. Its land time lives on
+// landFire.soft (noteSoft, recordSoftFire), and resetBelowTiers drops nag.soft whenever context is
+// still under soft_trigger. Key that nag as soft so the same cycle throttles and a newer handoff
+// can silence it.
 function remindTierKey(d, contextTokens, landTiers) {
   if (d && d.tier === 't2' && landTiers && Number.isFinite(landTiers.t2) && contextTokens < landTiers.t2) return 'soft';
   return d ? d.tier : null;
 }
 // null ⇒ do not paste. Otherwise {tier, kind, text} with kind 完整段 or 一行.
 function consumeRemind(st, d, contextTokens, landTiers) {
-  if (!d || (d.tier !== 't1' && d.tier !== 't2' && d.tier !== 't3') || !d.message) return null;
+  if (!d || (d.tier !== 't2' && d.tier !== 't3') || !d.message) return null;
   const tier = remindTierKey(d, contextTokens, landTiers);
   if (!st.nag || typeof st.nag !== 'object') st.nag = {};
   if (!st.nag[tier] || typeof st.nag[tier] !== 'object') st.nag[tier] = {};
@@ -399,41 +425,46 @@ function consumeRemind(st, d, contextTokens, landTiers) {
 // Writes the reminder when consumeRemind allows it. Always returns 0.
 // Post-2026-12 (Fleet-Task 01MA7R9VKDB3BBTVEJJW4R13CZ): T2/T3 never blocks — the paste is delivered
 // through additionalContext (the model sees it) plus one stderr line, and the return stays 0.
-function applyRemind(st, d, contextTokens, sid, stDir, cfg, landTiers, tip) {
+function applyRemind(st, d, contextTokens, sid, stDir, cfg, landTiers, decisionCfg) {
   const shaped = consumeRemind(st, d, contextTokens, landTiers);
   if (!shaped) return 0;
-  let text = shaped.text;
-  if (shaped.kind === '完整段' && d.tier === 't1' && tip) text = withAutocompactTip(text, tip.window, tip.payload, tip.model);
-  if (d.tier === 't1') st.lastT1Context = contextTokens;
-  else if (d.tier === 't2') st.lastT2Context = contextTokens;
+  const text = shaped.text;
+  if (d.tier === 't2') st.lastT2Context = contextTokens;
   else if (d.tier === 't3') st.lastT3Context = contextTokens;
   process.stderr.write(`${text}\n`);
   remindLog(stDir, sid, `${shaped.tier} chars=${text.length} ${shaped.kind}`);
   onceMark(st, cfg, d);
-  if (d.tier === 't1') { emitT1(sid, text); return 0; }
   if (d.advisory) { emitInjected(text); return 0; }
-  recordLandFire(st, d, contextTokens, landTiers);
+  // A t2 decision under the seat's land T2 is the soft/hard trigger swap: its fire keys to
+  // landFire.soft with the threshold actually used, never a landFire.t2 that resetBelowTiers
+  // would clear on every later call under the land T2.
+  const fireTier = remindTierKey(d, contextTokens, landTiers) === 'soft' ? 'soft' : d.tier;
+  if (fireTier === 'soft') {
+    if (d.land) recordSoftFire(st, contextTokens, decisionCfg && Number.isFinite(decisionCfg.t2) ? decisionCfg.t2 : undefined);
+  } else {
+    recordLandFire(st, d, contextTokens, landTiers);
+  }
   emitInjected(text); // T2/T3: prompt only, never a block — the paste reaches the model through additionalContext.
-  if (st.landFire && st.landFire[d.tier]) {
+  if (st.landFire && st.landFire[fireTier]) {
     if (!st.tierPrompted || typeof st.tierPrompted !== 'object') st.tierPrompted = {};
-    st.tierPrompted[d.tier] = true;
+    st.tierPrompted[fireTier] = true;
   }
   return 0;
 }
 
 // context_budget.mode "once" (BL-0309 gap 6): each tier speaks at most once per session. The flags live in the
-// same state file as the step marks (onceT1Fired / onceT2Fired) and, unlike lastT1Context/lastT2Context, are NOT
+// same state file as the step marks (onceT2Fired / onceT3Fired) and, unlike lastT2Context/lastT3Context, are NOT
 // cleared when context falls back under the threshold. onceFilter only SUPPRESSES; onceMark sets the flag and is
 // called at the point where a message is actually written, so a decision that is not delivered never spends the
 // tier's one reminder. Any other mode returns the decision untouched / marks nothing.
 function onceFilter(st, cfg, d) {
   if (cfg.mode !== 'once' || !d || !d.tier) return d;
-  const key = d.tier === 't3' ? 'onceT3Fired' : d.tier === 't2' ? 'onceT2Fired' : 'onceT1Fired';
+  const key = d.tier === 't3' ? 'onceT3Fired' : 'onceT2Fired';
   return st[key] === true ? { tier: null, message: null } : d;
 }
 function onceMark(st, cfg, d) {
   if (cfg.mode !== 'once' || !d || !d.tier) return;
-  st[d.tier === 't3' ? 'onceT3Fired' : d.tier === 't2' ? 'onceT2Fired' : 'onceT1Fired'] = true;
+  st[d.tier === 't3' ? 'onceT3Fired' : 'onceT2Fired'] = true;
 }
 
 function saveState(file, st) {
@@ -451,19 +482,6 @@ function emitInjected(message) {
   })}\n`);
 }
 
-// T1 is an owner nudge, not a model instruction (P7a advisory bridge): one advisory row for the live mod, no
-// additionalContext. AUTOPILOT_ADVISORY_BRIDGE_CONTEXT_BUDGET=inject restores the injection. T2 never comes here.
-// A 1M-window session with no auto-compact window set compacts only near 1M, so T1 also tells the
-// owner how to set one (evidence: evidence/2026-10-12-context-reset-cost/README.md).
-// Read only when T1 fires; any read failure leaves the message as it was.
-function withAutocompactTip(message, window, payload, model) {
-  try {
-    const projectDir = process.env.CLAUDE_PROJECT_DIR || (payload && typeof payload.cwd === 'string' ? payload.cwd : undefined);
-    const tip = autocompact.recommendation(autocompact.resolve({ projectDir, model }), window);
-    return tip ? `${message} ${tip}` : message;
-  } catch { return message; }
-}
-
 // BL-0124: the effective auto-compact window, only when compaction is on and this context is
 // already at T2 (the only place it matters; avoids settings reads on every tool call).
 function autocompactForT2(contextTokens, t2, payload, model) {
@@ -475,6 +493,8 @@ function autocompactForT2(contextTokens, t2, payload, model) {
   } catch { return null; }
 }
 
+// Owner notice (the post-compaction check below), not a model instruction (P7a advisory bridge): one advisory row for
+// the live mod, no additionalContext. AUTOPILOT_ADVISORY_BRIDGE_CONTEXT_BUDGET=inject restores the injection.
 function emitT1(sid, message) {
   const sink = require('./_shared/advisory-sink.js');
   if (sink.advisoryMode('context_budget') === 'inject') { emitInjected(message); return; }
@@ -482,7 +502,7 @@ function emitT1(sid, message) {
 }
 
 // One measurement per PostCompact generation. liveTokens is the statusline total, or null when
-// that file cannot be read. Null leaves the generation armed. The advisory uses the T1 channel.
+// that file cannot be read. Null leaves the generation armed. The advisory uses the owner-notice channel (emitT1).
 function advisePostCompact(st, sid, liveTokens, cfg) {
   const gen = Number.isFinite(st.postCompactGen) ? st.postCompactGen : 0;
   const seen = Number.isFinite(st.postCompactSeen) ? st.postCompactSeen : 0;
@@ -645,10 +665,10 @@ function liveTotalOf(cw, window) {
         contextTokens, cfg,
       );
       const d = onceFilter(st, cfg, holdFreshT2(st, budgetDecision(
-        { contextTokens, calls: st.calls, lastT1Context: st.lastT1Context, lastT2Context: st.lastT2Context, lastT3Context: st.lastT3Context },
+        { contextTokens, calls: st.calls, lastT2Context: st.lastT2Context, lastT3Context: st.lastT3Context },
         liveDecisionCfg,
       ), contextTokens, cfg.softTrigger, cfg, seatMember));
-      const liveExit = applyRemind(st, d, contextTokens, sid, stDir, cfg, liveCfg, { window: liveWindow, payload, model: st.knownModel });
+      const liveExit = applyRemind(st, d, contextTokens, sid, stDir, cfg, liveCfg, liveDecisionCfg);
       if (liveExit === 2) exitCode = 2; // unreachable: applyRemind never returns 2 since 2026-12 (prompt, do not block)
     } else {
       // Unchanged inference path: no usable live file (absent, stale, wrong
@@ -705,10 +725,10 @@ function liveTotalOf(cw, window) {
             tokens, cfg,
           );
           const d = onceFilter(st, cfg, holdFreshT2(st, budgetDecision(
-            { contextTokens: tokens, calls: st.calls, lastT1Context: st.lastT1Context, lastT2Context: st.lastT2Context, lastT3Context: st.lastT3Context },
+            { contextTokens: tokens, calls: st.calls, lastT2Context: st.lastT2Context, lastT3Context: st.lastT3Context },
             inferredDecisionCfg,
           ), tokens, cfg.softTrigger, cfg, seatMember));
-          const inferredExit = applyRemind(st, d, tokens, sid, stDir, cfg, effCfg, { window: rememberedWindow, payload, model: st.knownModel });
+          const inferredExit = applyRemind(st, d, tokens, sid, stDir, cfg, effCfg, inferredDecisionCfg);
           if (inferredExit === 2) exitCode = 2; // unreachable: applyRemind never returns 2 since 2026-12 (prompt, do not block)
         }
       }

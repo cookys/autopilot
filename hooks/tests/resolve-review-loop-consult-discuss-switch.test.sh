@@ -154,7 +154,7 @@ const problems = [];
 // byte-identical value (the parity template pins consult_dispatch: off, so the
 // consult seat fields are '' on both sides on every host).
 // qc_panel / qc_panel_seats moved on purpose after the pre-D6 pin (three seats: gpt-6.1-sol at low, claude-opus-5-5,
-// gemini-4-argon-high; now four seats: gpt-6-astra low, gpt-6.1-sol high, GLM-5.3 via glm (glmback 2026-11-09, after sol), gemini-4-carbon-high): they are not compared with the old output but
+// gemini-4-argon-high; now four seats: gpt-6-astra low, gpt-6.1-sol high, GLM-5.3 via glm (glmback 2026-11-09, after sol), gemini-4-neon-high (01MAPY2SXRVQSA1C3FJ4W1CZZQ, was carbon-high): they are not compared with the old output but
 // asserted against the exact new values below (same values resolve-review-loop-b pins).
 // reviewer_effort moved on purpose (2026-11-09, the roster loop reviewer is the local qwen at effort `default`,
 // a value the frozen resolver does not accept): asserted against the exact new value, not the old output.
@@ -165,11 +165,11 @@ for (const [key, oldVal] of Object.entries(oldJson)) {
   if (!(key in newJson)) { problems.push(`missing-in-new:${key}`); continue; }
   if (INTENTIONAL_DEFAULT_MOVE.has(key)) {
     const want = key === 'reviewer_effort' ? 'default' : key === 'on_engine_unavailable' ? 'cloud-fallback' : key === 'qc_panel'
-      ? ['gpt-6-astra', 'gpt-6.1-sol', 'GLM-5.3', 'gemini-4-carbon-high']
+      ? ['gpt-6-astra', 'gpt-6.1-sol', 'GLM-5.3', 'gemini-4-neon-high']
       : [{role:'qc',runner:'codex',model:'gpt-6-astra',effort:'low',endpoint:null,family:'openai'},
          {role:'qc',runner:'codex',model:'gpt-6.1-sol',effort:'medium',endpoint:null,family:'openai'},
          {role:'qc',runner:'anthropic-compatible',model:'GLM-5.3',effort:'high',endpoint:'glm',family:'zhipu'},
-         {role:'qc',runner:'agy',model:'gemini-4-carbon-high',effort:'high',endpoint:null,family:'google'}];
+         {role:'qc',runner:'agy',model:'gemini-4-neon-high',effort:'high',endpoint:null,family:'google'}];
     if (JSON.stringify(newJson[key]) !== JSON.stringify(want)) problems.push(`new-value-drift:${key}`);
     continue;
   }
@@ -524,8 +524,11 @@ const propertyKeys = new Set(Object.keys(schema.properties));
 const fieldOrder = new Set(schema['x-field-order']);
 const required = new Set(schema.required);
 const ALWAYS_ON_EXCEPTIONS = new Set(['brain_seat']);
+// Declared in properties only, emitted solely when set to deny (same set as scripts/check-contract-schema.js).
+const CONDITIONAL_PROPERTIES = new Set(['cn_models']);
 const problems = [];
-for (const k of propertyKeys) if (!fieldOrder.has(k)) problems.push(`props-not-in-order:${k}`);
+for (const k of propertyKeys) if (!fieldOrder.has(k) && !CONDITIONAL_PROPERTIES.has(k)) problems.push(`props-not-in-order:${k}`);
+for (const k of CONDITIONAL_PROPERTIES) if (!propertyKeys.has(k) || fieldOrder.has(k) || required.has(k)) problems.push(`conditional-field-misplaced:${k}`);
 for (const k of fieldOrder) if (!propertyKeys.has(k)) problems.push(`order-not-in-props:${k}`);
 for (const k of fieldOrder) {
   if (ALWAYS_ON_EXCEPTIONS.has(k)) continue;

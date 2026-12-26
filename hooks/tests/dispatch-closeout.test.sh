@@ -46,8 +46,9 @@ import json, sys
 row = json.load(open(sys.argv[1]))
 assert row["zero_residue"] is False, row
 assert row["branch_state"] == "kept", row
+assert row["reapable_after_merge"] is True, row
 assert row["worktree_kept"] is True, row
-assert "closeout_record_only" in row["reasons"], row
+assert "reapable_after_merge" in row["reasons"], row
 assert row["integration_ref"] == "develop"
 PY
 assert_eq "$?" 0 "post-merge keeps worktree and branch (record-only)"

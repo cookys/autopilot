@@ -6,5 +6,5 @@
 
 # | Role | subagent_type | Use Case |
 # |------|--------------|----------|
-# | server-dev | `general-purpose` | C++ server changes |
+# | server-dev | `autopilot:implementer` | C++ server changes |
 # | sdk-dev | `<role-plugin>:typescript-pro` | TypeScript SDK changes |

@@ -25,7 +25,7 @@ run() { # tag, then dispatch args
   local tag="$1"; shift
   : > "$GATE_LOG"
   OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/runs-$tag" DISPATCH_QUIET=1 \
-    "$SCRIPT" --no-verify-tip --context-window off --branch "feat/gate-$tag" --prompt-file "$PROMPT" "$@" </dev/null 2>&1)"; EXIT=$?
+    "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --branch "feat/gate-$tag" --prompt-file "$PROMPT" "$@" </dev/null 2>&1)"; EXIT=$?
   GATE="$(cat "$GATE_LOG")"
 }
 run pi --runner pi --model MiniMax-M3.1-Flash --pi-bin "$TEST_TMP/pi-stub"

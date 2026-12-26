@@ -50,7 +50,7 @@ function sandbox(llmgwPort) {
   return root;
 }
 
-function decide(root, extra = {}, scripts = SCRIPTS) {
+function decide(root, extra = {}, scripts = SCRIPTS, extraArgs = []) {
   const env = {
     PATH: process.env.PATH, HOME: root, AUTOPILOT_HOME: path.join(root, '.autopilot'), TMPDIR: os.tmpdir(),
     AUTOPILOT_FLEET_BIN: path.join(root, 'fleet'), AUTOPILOT_LOCAL_SLOT_RR_FILE: path.join(root, 'rr.json'),
@@ -58,7 +58,7 @@ function decide(root, extra = {}, scripts = SCRIPTS) {
   };
   return new Promise((resolve) => {
     const child = spawn(process.execPath, [path.join(scripts, 'lib', 'local-impl-slot.js'),
-      '--prompt-file', path.join(root, 'brief.txt'), '--cwd', root], { env });
+      '--prompt-file', path.join(root, 'brief.txt'), '--cwd', root, ...extraArgs], { env });
     let out = '';
     let err = '';
     child.stdout.on('data', (d) => { out += d; });
@@ -197,7 +197,7 @@ test('negative control: without the selectByPool call in decide(), llmgw is not 
     fs.cpSync(SCRIPTS, path.join(copy, 'scripts'), { recursive: true });
     const file = path.join(copy, 'scripts', 'lib', 'local-impl-slot.js');
     const src = fs.readFileSync(file, 'utf8');
-    const call = "await selectByPool({ env, role: 'implementer', publishedOnly: true })";
+    const call = "await selectByPool({ env, role: 'implementer', publishedOnly: true, size: opts.size })";
     assert.ok(src.includes(call), 'the call site under test exists');
     fs.writeFileSync(file, src.replace(call, '{ publishedOrder: [] }'));
     const { got } = await decide(sandbox(gw.port), {}, path.join(copy, 'scripts'));
@@ -449,6 +449,79 @@ test('capacity: a 404 slot probe is no cap data, chosen in list order and not sk
     assert.doesNotMatch(err, /skipped=.*llmgw/);
     assert.ok(gw.modelHits() > 0, 'the 404 row is still health-probed');
   } finally { gw.server.close(); }
+});
+
+// --- Size-based engine order (Fleet 01MAHKD57QE2GQD5DT809D976X) ---
+// Published list: glimmer-1.5 rank 5, qwen4-a3b rank 10.
+
+test('size S and XS prefer qwen4-a3b over the lower-ranked glimmer', async () => {
+  for (const size of ['S', 'XS']) {
+    const llmgw = await capGateway('glimmer-1.5', { used: 0, max: 10 });
+    const q4 = await capGateway('qwen4-a3b', { used: 0, max: 10 });
+    try {
+      const { got, err } = await decide(sandboxTwo(llmgw.port, q4.port), {}, SCRIPTS, ['--size', size]);
+      assert.equal(got.choose, true, JSON.stringify(got));
+      assert.equal(got.endpoint, 'qwen4_35b_local', `size=${size}`);
+      assert.equal(got.model, 'qwen4-a3b');
+      assert.match(err, new RegExp(`size=${size}`));
+    } finally { llmgw.server.close(); q4.server.close(); }
+  }
+});
+
+test('size M, L, missing and bogus keep the published order (glimmer first)', async () => {
+  for (const args of [['--size', 'M'], ['--size', 'L'], [], ['--size', 'bogus']]) {
+    const llmgw = await capGateway('glimmer-1.5', { used: 0, max: 10 });
+    const q4 = await capGateway('qwen4-a3b', { used: 0, max: 10 });
+    try {
+      const { got } = await decide(sandboxTwo(llmgw.port, q4.port), {}, SCRIPTS, args);
+      assert.equal(got.choose, true, JSON.stringify(got));
+      assert.equal(got.endpoint, 'llmgw', `args=${args.join(' ')}`);
+    } finally { llmgw.server.close(); q4.server.close(); }
+  }
+});
+
+test('size S but qwen4-a3b full falls through to glimmer and names qwen4', async () => {
+  const llmgw = await capGateway('glimmer-1.5', { used: 0, max: 10 });
+  const q4 = await capGateway('qwen4-a3b', { used: 10, max: 10 });
+  try {
+    const { got } = await decide(sandboxTwo(llmgw.port, q4.port), {}, SCRIPTS, ['--size', 'S']);
+    assert.equal(got.choose, true, JSON.stringify(got));
+    assert.equal(got.endpoint, 'llmgw');
+    assert.match(got.skipped || '', /qwen4_35b_local=full:10\/10/);
+  } finally { llmgw.server.close(); q4.server.close(); }
+});
+
+test('size S but qwen4-a3b draining (paused) falls through to glimmer and names qwen4', async () => {
+  const gw = await sharedGateway({}, { state: 'draining', inFlight: 0, freeForCaller: 0 });
+  try {
+    const { got } = await decide(sandboxShared(gw.port), {}, SCRIPTS, ['--size', 'S']);
+    assert.equal(got.choose, true, JSON.stringify(got));
+    assert.equal(got.endpoint, 'llmgw');
+    assert.match(got.skipped || '', /qwen4_35b_local=unavailable:state=draining/);
+  } finally { gw.server.close(); }
+});
+
+test('size M but glimmer full falls through to qwen4-a3b', async () => {
+  const gw = await sharedGateway({ freeForCaller: 0 }, {});
+  try {
+    const { got } = await decide(sandboxShared(gw.port), {}, SCRIPTS, ['--size', 'M']);
+    assert.equal(got.choose, true, JSON.stringify(got));
+    assert.equal(got.endpoint, 'qwen4_35b_local');
+    assert.match(got.skipped || '', /llmgw=full:/);
+  } finally { gw.server.close(); }
+});
+
+test('no published list: size S behaves exactly like no size', async () => {
+  const q = await gateway('qwen', 200, { requireLane: false });
+  const q4 = await gateway('qwen4-a3b', 200, { requireLane: false });
+  const env = { ...localEnv('QWEN_LOCAL', q.port), ...localEnv('QWEN4_35B_LOCAL', q4.port) };
+  try {
+    const plain = await decide(sandbox(null), env);
+    const sized = await decide(sandbox(null), env, SCRIPTS, ['--size', 'S']);
+    assert.equal(sized.got.endpoint, plain.got.endpoint);
+    assert.equal(sized.got.endpoint, 'qwen_local');
+    assert.equal(sized.got.model, plain.got.model);
+  } finally { q.server.close(); q4.server.close(); }
 });
 
 test('capacity negative control: dropping the fullness judgment makes the first full row win', async () => {

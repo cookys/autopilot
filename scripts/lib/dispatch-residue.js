@@ -429,7 +429,7 @@ function decide(input, existing) {
     removeWt = false;
     reasons.push('resume');
   }
-  if (detachKeep || outcome === 'detach_keep') {
+  if ((detachKeep || outcome === 'detach_keep') && input.phase !== 'post-merge') {
     removeWt = false;
     reasons.push('detach_keep');
   }
@@ -450,7 +450,7 @@ function decide(input, existing) {
       && !keep
       && !reuse
       && !resume
-      && !detachKeep
+      && !(detachKeep && input.phase !== 'post-merge')
       && !leaseActive
       && !tipGuard;
     if (dropEmpty) {
@@ -1232,7 +1232,27 @@ function applyCloseout(repo, input) {
     let worktreeKept = true;
     let branchState = existing.branch_state || 'kept';
 
-    if (decision.removeWt && worktree && fs.existsSync(worktree)) {
+    let reapableAfterMerge = false;
+    if (input.phase === 'post-merge' && decision.removeWt && worktree && fs.existsSync(worktree)) {
+      // Post-merge only re-judges: never delete, mark reapable when the existing checks pass.
+      const onBranch = tampered ? null : worktreeBranch(repo, worktree);
+      if (!gitdir) {
+        reasons.push('unregistered_worktree');
+      } else if (onBranch && branch && onBranch !== branch) {
+        reasons.push('path_reused');
+      } else {
+        const pids = livePids(worktree);
+        if (pids === null || pids.length) {
+          reasons.push('live_pid');
+        } else if (!tampered && !dirtyTree(worktree)) {
+          reapableAfterMerge = true;
+          reasons.push('reapable_after_merge');
+        } else if (!tampered) {
+          reasons.push('dirty');
+        }
+      }
+      worktreeKept = true;
+    } else if (decision.removeWt && worktree && fs.existsSync(worktree)) {
       const onBranch = tampered ? null : worktreeBranch(repo, worktree);
       if (!gitdir) {
         worktreeKept = true;
@@ -1280,7 +1300,9 @@ function applyCloseout(repo, input) {
     if (!haveBranch && (existing.branch_state === 'deleted' || input.phase === 'post-merge')) {
       branchState = 'deleted';
     } else if (wantDelete) {
-      if (worktree && fs.existsSync(worktree)) {
+      if (tampered) {
+        branchState = 'kept';
+      } else if (worktree && fs.existsSync(worktree)) {
         branchState = existing.branch_state === 'awaiting_merge' ? 'awaiting_merge' : 'kept';
       } else if (isProtected(branch, integrationRef, head.stdout, originBranch)) {
         branchState = 'kept';
@@ -1303,6 +1325,8 @@ function applyCloseout(repo, input) {
         if (!up.ok) {
           branchState = 'kept';
           reasons.push('upstream_other');
+        } else if (input.phase === 'post-merge') {
+          branchState = 'kept'; // post-merge never deletes branches; sweep owns removal
         } else {
           const deleted = git(repo, ['branch', '-d', branch]);
           if (deleted.status === 0) {
@@ -1313,7 +1337,7 @@ function applyCloseout(repo, input) {
           }
         }
       }
-    } else if (!worktreeKept && haveBranch) {
+    } else if (!worktreeKept && haveBranch && input.phase !== 'post-merge') {
       branchState = 'awaiting_merge';
     } else if (haveBranch) {
       branchState = existing.branch_state || 'kept';
@@ -1352,6 +1376,7 @@ function applyCloseout(repo, input) {
       reuse: Boolean(decision.reuse),
       resume: Boolean(decision.resume),
       detach_keep: Boolean(decision.detachKeep),
+      reapable_after_merge: reapableAfterMerge,
       worktree_kept: worktreeKept,
       branch_state: branchState,
       remote_tip: remoteKept || null,

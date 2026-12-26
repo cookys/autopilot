@@ -84,6 +84,7 @@ cp -r "$here/../viewer" "$tmp/mods/viewer"
 cp -r "$here/../tux" "$tmp/mods/tux"
 mkdir -p "$tmp/scripts"
 cp "$here/../../scripts/publish-fleet-file.js" "$tmp/scripts/"
+cp "$here/../../scripts/fleet-rows.js" "$tmp/scripts/"
 rm -f "$tmp/mods/tux/"*.test.js
 rm -f "$tmp/mods/live/run-tests.sh"
 rm -f "$tmp/mods/core/"*.test.ts "$tmp/mods/core/"*.test.js "$tmp/mods/core/run-tests.sh" # the core suites run from their own wrapper

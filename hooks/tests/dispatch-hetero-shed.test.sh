@@ -60,7 +60,7 @@ node -e '
     tokens: { access_token: jwt, refresh_token: "FAKE-REFRESH-NOT-REAL" } }) + "\n", { mode: 0o600 });
 ' "$TEST_TMP/codex-home/auth.json"
 export CODEX_HOME="$TEST_TMP/codex-home"
-OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" "$SCRIPT" --no-verify-tip --context-window off --codex-bin "$TEST_TMP/bin/codex" --branch feat/shed-test --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/dispatch.err")"
+OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --codex-bin "$TEST_TMP/bin/codex" --branch feat/shed-test --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/dispatch.err")"
 EXIT=$?
 assert_eq 0 "$EXIT" 'shed codex dispatch exits successfully'
 case "$OUT" in actual_engine:*) ;; *) fail "shed opt-in first line is actual_engine: $(printf '%s' "$OUT" | head -n 1)" ;; esac
@@ -144,7 +144,7 @@ cat > "$TEST_TMP/burn-more.json" <<EOF_JSON
 {"schema":"capacity.burn_more/1","run_id":"bm-hook-fixture","generated_at":"$NOW","shed":{"pools":[{"pool":"fixture-pool","seats":["capacity--claude"]}],"rules":{"mechanical_classes":["文件"],"targets_in_order":["minimax","kimi","codex"],"keep_on_origin":[],"prefer":"from scratch"}}}
 EOF_JSON
 rm -f "$AUTOPILOT_DISPATCH_RUNS_DIR"/*
-OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" SHED_TEST_GATE=reject-restricted "$SCRIPT" --no-verify-tip --context-window off --codex-bin "$TEST_TMP/bin/codex" --grok-bin "$TEST_TMP/bin/grok" --branch feat/shed-skip --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/skip.err")"
+OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" SHED_TEST_GATE=reject-restricted "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --codex-bin "$TEST_TMP/bin/codex" --grok-bin "$TEST_TMP/bin/grok" --branch feat/shed-skip --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/skip.err")"
 EXIT=$?
 assert_eq 0 "$EXIT" 'refused shed targets fall through to codex'
 JSON="$(printf '%s\n' "$OUT" | "$REAL_NODE" -e 'let s="";process.stdin.on("data",x=>s+=x).on("end",()=>{const o=s.trim().split(/\r?\n/).filter(x=>x.startsWith("{")).map(JSON.parse).pop();process.stdout.write(JSON.stringify(o||{}))})')"
@@ -152,7 +152,7 @@ JSON="$(printf '%s\n' "$OUT" | "$REAL_NODE" -e 'let s="";process.stdin.on("data"
 
 sed -i 's/"targets_in_order":\["minimax","kimi","codex"\]/"targets_in_order":["minimax","kimi"]/' "$TEST_TMP/burn-more.json"
 rm -f "$AUTOPILOT_DISPATCH_RUNS_DIR"/*
-OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" SHED_TEST_GATE=reject-restricted "$SCRIPT" --no-verify-tip --context-window off --grok-bin "$TEST_TMP/bin/grok" --branch feat/shed-all-refused --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/all-refused.err")"
+OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" SHED_TEST_GATE=reject-restricted "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --grok-bin "$TEST_TMP/bin/grok" --branch feat/shed-all-refused --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/all-refused.err")"
 EXIT=$?
 assert_eq 0 "$EXIT" 'all refused shed targets preserve ordinary routing'
 JSON="$(printf '%s\n' "$OUT" | "$REAL_NODE" -e 'let s="";process.stdin.on("data",x=>s+=x).on("end",()=>{const o=s.trim().split(/\r?\n/).filter(x=>x.startsWith("{")).map(JSON.parse).pop();process.stdout.write(JSON.stringify(o||{}))})')"
@@ -162,7 +162,7 @@ node -e 'const o=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));
 
 sed -i 's/"targets_in_order":\["minimax","kimi"\]/"targets_in_order":["minimax","kimi","codex"]/' "$TEST_TMP/burn-more.json"
 rm -f "$AUTOPILOT_DISPATCH_RUNS_DIR"/*
-OUT="$(cd "$SBX" && timeout 60 env PATH="$TEST_TMP/bin:$PATH" SHED_TEST_GATE=reject-all "$SCRIPT" --no-verify-tip --context-window off --codex-bin "$TEST_TMP/bin/codex" --grok-bin "$TEST_TMP/bin/grok" --branch feat/shed-codex-refused --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/codex-refused.err")"
+OUT="$(cd "$SBX" && timeout 60 env PATH="$TEST_TMP/bin:$PATH" SHED_TEST_GATE=reject-all "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --codex-bin "$TEST_TMP/bin/codex" --grok-bin "$TEST_TMP/bin/grok" --branch feat/shed-codex-refused --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/codex-refused.err")"
 EXIT=$?
 assert_eq 0 "$EXIT" 'refused codex shed target terminates within 60 seconds'
 JSON="$(printf '%s\n' "$OUT" | "$REAL_NODE" -e 'let s="";process.stdin.on("data",x=>s+=x).on("end",()=>{const o=s.trim().split(/\r?\n/).filter(x=>x.startsWith("{")).map(JSON.parse).pop();process.stdout.write(JSON.stringify(o||{}))})')"
@@ -172,7 +172,7 @@ node -e 'const o=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));
 if ! node -e 'const s=require("fs").readFileSync(process.argv[1],"utf8"); if(!s.includes("shed route pre-check exceeded target limit; falling back to normal routing")) process.exit(1)' "$TEST_TMP/codex-refused.err"; then fail 'refused codex emits iteration-limit warning'; fi
 
 rm -f "$AUTOPILOT_DISPATCH_RUNS_DIR"/*
-OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_SHED_ROUTE=0 "$SCRIPT" --no-verify-tip --context-window off --grok-bin "$TEST_TMP/bin/grok" --branch feat/shed-off --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/off.err")"
+OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_SHED_ROUTE=0 "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --grok-bin "$TEST_TMP/bin/grok" --branch feat/shed-off --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/off.err")"
 EXIT=$?
 assert_eq 0 "$EXIT" 'disabled shedding preserves ordinary routing'
 MF="$(node -e 'const fs=require("fs"),p=process.argv[1]; const f=fs.readdirSync(p).find(x=>x.endsWith(".manifest.json")); process.stdout.write(f?`${p}/${f}`:"" )' "$AUTOPILOT_DISPATCH_RUNS_DIR")"
@@ -189,7 +189,7 @@ run_pinned_case() {
   local runs="$TEST_TMP/runs-$tag"
   mkdir -p "$runs"
   OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$runs" \
-    "$SCRIPT" --no-verify-tip --context-window off --codex-bin "$TEST_TMP/bin/codex" --grok-bin "$TEST_TMP/bin/grok" \
+    "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --codex-bin "$TEST_TMP/bin/codex" --grok-bin "$TEST_TMP/bin/grok" \
     --branch "feat/$tag" --prompt-file "$PROMPT" "$@" </dev/null 2>"$TEST_TMP/$tag.err")"
   EXIT=$?
   if [ "$EXIT" -ne 0 ]; then cat "$TEST_TMP/$tag.err" >&2; printf 'dispatch output: %s\n' "$OUT" >&2; fi
@@ -214,7 +214,7 @@ assert_eq "" "$(cat "$TEST_TMP/slot-calls")" 'explicit model takes no local slot
 : > "$TEST_TMP/slot-calls"
 : > "$TEST_TMP/shed-calls"
 ENDPOINT_OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/runs-explicit-endpoint" \
-  "$SCRIPT" --no-verify-tip --context-window off --endpoint qwen_local --sandbox bwrap \
+  "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --endpoint qwen_local --sandbox bwrap \
   --branch feat/explicit-endpoint --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/explicit-endpoint.err")"
 ENDPOINT_EXIT=$?
 assert_eq 2 "$ENDPOINT_EXIT" 'endpoint-only cc-shim call reaches existing required-model precondition'
@@ -239,7 +239,7 @@ export SHED_TEST_TARGET=local SHED_TEST_SLOT_RESULT='{"choose":false,"reason":"n
 RUNS="$TEST_TMP/runs-local-no-slot"
 mkdir -p "$RUNS"
 OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" \
-  "$SCRIPT" --no-verify-tip --context-window off --codex-bin "$TEST_TMP/bin/codex" \
+  "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --codex-bin "$TEST_TMP/bin/codex" \
   --branch feat/local-no-slot --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/local-no-slot.err")"
 EXIT=$?
 assert_eq 0 "$EXIT" 'local shed target without a free slot falls back successfully'
@@ -256,7 +256,7 @@ assert_contains "$(cat "$TEST_TMP/slot-calls")" 'local-impl-slot.js' 'local shed
 unset SHED_TEST_TARGET SHED_TEST_SLOT_RESULT SHED_TEST_ALLOW_LOCAL
 DENY_RC=0
 OUT_DENY="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_ALLOW_CLOUD_FALLBACK=0 \
-  "$SCRIPT" --no-verify-tip --context-window off --codex-bin "$TEST_TMP/bin/codex" \
+  "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --codex-bin "$TEST_TMP/bin/codex" \
   --branch feat/shed-deny --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/shed-deny.err")" || DENY_RC=$?
 assert_eq "$DENY_RC" 1 'shed codex without --allow-cloud-fallback exits 1'
 case "$OUT_DENY" in

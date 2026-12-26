@@ -413,20 +413,39 @@ test('CLI: unknown member names fail open (exit 0, one stderr line) and run noth
   assert.strictEqual(r.stdout, '');
 });
 
-// An unknown name is skipped; a known neighbour still runs. All-unknown does not fall back to the default set.
+// A tombstoned name (log-error, removed 2026-12-25) is dropped silently; an unknown name is warned about and
+// skipped; a known neighbour still runs. All-unknown does not fall back to the default set.
 test('CLI: one unknown sequential name is skipped and the known member still runs', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ptc-skip-seq-'));
   const payload = JSON.stringify({
     hook_event_name: 'PostToolUse', tool_name: 'Bash', cwd: home,
-    tool_response: 'fatal error from the tool', is_error: true,
+    tool_input: { command: 'echo boom' }, tool_response: 'fatal error from the tool', is_error: true, exit_code: 1,
   });
-  const r = spawnSync(process.execPath, [path.join(HOOKS, 'post-tool-chain.js'), 'rm-rf', 'log-error'], {
+  const r = spawnSync(process.execPath, [path.join(HOOKS, 'post-tool-chain.js'), 'rm-rf', 'failure-escalation'], {
     input: payload, encoding: 'utf8', env: { ...process.env, HOME: home, USERPROFILE: home },
   });
   try {
     assert.strictEqual(r.status, 0);
     assert.match(r.stderr, /unknown member\(s\): rm-rf/);
-    assert.ok(fs.existsSync(path.join(home, '.claude', 'error-log.md')), 'log-error still wrote the error log');
+    assert.strictEqual(fs.readdirSync(path.join(home, '.autopilot')).filter((f) => f.startsWith('.failure_count_')).length, 1, 'failure-escalation still ran');
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
+});
+
+test('CLI: the tombstoned log-error and intent-capture names are accepted without an unknown-member line and run nothing', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ptc-tombstone-seq-'));
+  const payload = JSON.stringify({
+    hook_event_name: 'PostToolUse', tool_name: 'Bash', cwd: home,
+    tool_input: { command: 'echo boom' }, tool_response: 'fatal error from the tool', is_error: true,
+  });
+  const r = spawnSync(process.execPath, [path.join(HOOKS, 'post-tool-chain.js'), 'audit-log', 'log-error', 'intent-capture'], {
+    input: payload, encoding: 'utf8', env: { ...process.env, HOME: home, USERPROFILE: home },
+  });
+  try {
+    assert.strictEqual(r.status, 0);
+    assert.doesNotMatch(r.stderr, /unknown member/);
+    assert.equal(fs.existsSync(path.join(home, '.claude', 'bash-commands.log')), false, 'audit-log writes no command log');
+    assert.equal(fs.existsSync(path.join(home, '.claude', 'error-log.md')), false, 'log-error writes no error log');
+    assert.equal(fs.existsSync(path.join(home, '.autopilot', 'intent')), false, 'intent-capture writes no intent dir');
   } finally { fs.rmSync(home, { recursive: true, force: true }); }
 });
 
@@ -434,15 +453,15 @@ test('CLI: one unknown --parallel name is skipped and the known member still run
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ptc-skip-par-'));
   const payload = JSON.stringify({
     hook_event_name: 'PostToolUse', tool_name: 'Bash', cwd: home,
-    tool_response: 'fatal error from the tool', is_error: true,
+    tool_input: { command: 'echo boom' }, tool_response: 'fatal error from the tool', is_error: true, exit_code: 1,
   });
-  const r = spawnSync(process.execPath, [path.join(HOOKS, 'post-tool-chain.js'), '--parallel', 'not-a-member', 'log-error'], {
+  const r = spawnSync(process.execPath, [path.join(HOOKS, 'post-tool-chain.js'), '--parallel', 'not-a-member', 'failure-escalation'], {
     input: payload, encoding: 'utf8', env: { ...process.env, HOME: home, USERPROFILE: home },
   });
   try {
     assert.strictEqual(r.status, 0);
     assert.match(r.stderr, /unknown member\(s\): not-a-member/);
-    assert.ok(fs.existsSync(path.join(home, '.claude', 'error-log.md')), 'log-error still wrote the error log');
+    assert.strictEqual(fs.readdirSync(path.join(home, '.autopilot')).filter((f) => f.startsWith('.failure_count_')).length, 1, 'failure-escalation still ran');
   } finally { fs.rmSync(home, { recursive: true, force: true }); }
 });
 
@@ -450,7 +469,7 @@ test('CLI: --parallel names that are all unknown run nothing and do not fall bac
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ptc-skip-none-'));
   const payload = JSON.stringify({
     hook_event_name: 'PostToolUse', tool_name: 'Bash', cwd: home,
-    tool_response: 'fatal error from the tool', is_error: true,
+    tool_input: { command: 'echo boom' }, tool_response: 'fatal error from the tool', is_error: true,
   });
   const r = spawnSync(process.execPath, [path.join(HOOKS, 'post-tool-chain.js'), '--parallel', 'rm-rf', 'also-gone'], {
     input: payload, encoding: 'utf8', env: { ...process.env, HOME: home, USERPROFILE: home },
@@ -485,11 +504,11 @@ test('hooks.json registers one parallel chain for every PARALLEL_MEMBERS hook', 
   const members = require(LIB).PARALLEL_MEMBERS;
   assert.ok(wiringOk(members, hooksJson));
   // reload-watch registers on its own via fleet-hook-run.sh (fleet-hookq), so it is no longer a chain member
-  for (const m of MEMBERS.filter((x) => x !== 'reload-watch')) assert.ok(members.includes(m) || m === 'intent-capture', `${m} is still wired`);
+  for (const m of MEMBERS.filter((x) => x !== 'reload-watch')) assert.ok(members.includes(m), `${m} is still wired`);
   // negative controls: dropping a member, or registering one directly as well, is detected
   assert.ok(!wiringOk(members.slice(1), hooksJson));
   const dup = JSON.parse(JSON.stringify(hooksJson));
-  dup.hooks.PostToolUse[0].hooks.push({ type: 'command', command: 'node ${CLAUDE_PLUGIN_ROOT}/hooks/log-error.js' });
+  dup.hooks.PostToolUse[0].hooks.push({ type: 'command', command: 'node ${CLAUDE_PLUGIN_ROOT}/hooks/audit-log.js' });
   assert.ok(!wiringOk(members, dup));
   // a folded member's own command without the switch would run it twice
   const unguarded = JSON.parse(JSON.stringify(hooksJson).split(JSON.stringify(FOLD_GUARD).slice(1, -1)).join(''));
@@ -514,7 +533,7 @@ function parEnv(extra = {}) {
 }
 // The old configuration: one process per registration whose matcher hits the tool (three observers shared one).
 const hit = (stem, tool) => new RegExp(`^(?:${PARALLEL_SPEC[stem].matcher})$`).test(tool);
-const OBSERVERS = ['intent-capture', 'audit-log', 'log-error'];
+const OBSERVERS = ['audit-log', 'failure-escalation'];
 function runOld(dir, members, input, env, killMs = 20000) {
   const tool = JSON.parse(input).tool_name;
   const units = [];
@@ -573,6 +592,39 @@ test('parallel: real hooks, old per-hook registrations and the chain give the sa
   assert.ok(sawContext && sawUpdate, `the corpus exercises context (${sawContext}) and output rewrite (${sawUpdate})`);
 });
 
+// Tombstone contract (log-error and intent-capture removed 2026-12-25): a seat that has not reloaded still passes the
+// OLD registration argv, both tombstoned names included. The chain must take the same bytes and exit code as the new
+// list, redact as before, keep every other member running and write none of the removed hooks' files (error-log.md,
+// bash-commands.log, intent/<sha1>.json). Negative control: without the tombstone acceptance in post-tool-chain.js
+// (isKnown), the "unknown member(s)" line comes back and this test goes red.
+test('parallel: the old registration argv (with log-error and intent-capture) gives the same bytes, redaction and exit as the new list', () => {
+  const payload = (i) => JSON.stringify({
+    session_id: 'ptc-tombstone', hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_use_id: `t${i}`,
+    tool_input: { command: 'false' }, cwd: '/',
+    tool_response: { stdout: `contact someone${'@'}fixture.test`, stderr: 'boom', exit_code: 1, interrupted: false },
+    exit_code: 1,
+  });
+  const OLD_LIST = ['intent-capture', 'audit-log', 'log-error', 'failure-escalation', 'opt-in-multiplexer', 'secret-output-redact', 'suggest-compact', 'pm-output-cap'];
+  const oldEnv = parEnv(); const newEnv = parEnv();
+  const withTomb = runNew(OLD_LIST, payload(1), oldEnv.env);
+  const withoutTomb = runNew(OLD_LIST.filter((s) => s !== 'log-error' && s !== 'intent-capture'), payload(1), newEnv.env);
+  assert.strictEqual(withTomb.status, withoutTomb.status, `exit: ${withTomb.stderr}`);
+  assert.strictEqual(withTomb.stdout.toString(), withoutTomb.stdout.toString(), 'stdout bytes');
+  assert.doesNotMatch(withTomb.stderr, /unknown member/);
+  // secret-output-redact still ran: the email came back masked as an updatedToolOutput, not verbatim
+  const out = JSON.parse(withTomb.stdout);
+  const updated = out.hookSpecificOutput && out.hookSpecificOutput.updatedToolOutput;
+  const text = typeof updated === 'string' ? updated : JSON.stringify(updated);
+  assert.ok(updated && /PII:email|masked|REDACTED/.test(text) && !text.includes('someone@fixture.test'), `redaction: ${text}`);
+  // failure-escalation still ran in the same process: its counter file exists for the failed Bash call
+  const home = oldEnv.env.HOME;
+  assert.strictEqual(fs.readdirSync(path.join(home, '.autopilot')).filter((f) => f.startsWith('.failure_count_')).length, 1, 'failure-escalation still ran');
+  // none of the three removed-log files come back
+  assert.equal(fs.existsSync(path.join(home, '.claude', 'error-log.md')), false, 'no error log is written');
+  assert.equal(fs.existsSync(path.join(home, '.claude', 'bash-commands.log')), false, 'no bash-commands.log is written');
+  assert.equal(fs.existsSync(path.join(home, '.autopilot', 'intent')), false, 'no intent dir is written');
+});
+
 const ctxScript = (text) => `process.stdout.write(JSON.stringify({hookSpecificOutput:{hookEventName:'PostToolUse',additionalContext:${JSON.stringify(text)}}}));`;
 function fakeDir(scripts) {
   const d = parTmp('ptc-fake-');
@@ -580,10 +632,10 @@ function fakeDir(scripts) {
   return d;
 }
 const FAKES = {
-  'intent-capture': `const p=JSON.parse(fs.readFileSync(0,'utf8'));${ctxScript('first').replace('"first"', '"first "+p.tool_name')}process.exit(0);`,
+  'audit-log': `const p=JSON.parse(fs.readFileSync(0,'utf8'));${ctxScript('first').replace('"first"', '"first "+p.tool_name')}process.exit(0);`,
   'failure-escalation': 'process.stdout.write("half");throw new Error("kaput");',
   'secret-output-redact': 'process.stdout.write("never");for(;;);',
-  'audit-log': 'fs.writeSync(2,"BLOCKED: no\\n");process.exit(2);',
+  'opt-in-multiplexer': `module.exports={hasEnabled:()=>true};if(require.main===module){fs.writeSync(2,"BLOCKED: no\\n");process.exit(2);}`,
   'pm-output-cap': `process.on('exit',()=>{});if(require.main===module){${ctxScript('last')}}`,
 };
 const BASH = JSON.stringify({ hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_input: {}, session_id: 's' });
@@ -600,7 +652,7 @@ function assertSame({ old, neu }) {
 }
 
 test('parallel: a throwing member and a hung member (busy loop) do not affect the others', () => {
-  const { 'audit-log': _drop, ...rest } = FAKES;
+  const { 'opt-in-multiplexer': _drop, ...rest } = FAKES;
   const r = fakeRun(rest);
   assertSame(r);
   assert.strictEqual(r.neu.status, 0);
@@ -611,7 +663,7 @@ test('parallel: a throwing member and a hung member (busy loop) do not affect th
 });
 
 test('parallel: exit 2 alone stays exit 2 with that stderr; beside JSON output it becomes decision:block and nothing is lost', () => {
-  const alone = fakeRun({ 'audit-log': FAKES['audit-log'], 'failure-escalation': 'process.stderr.write("noise\\n");' });
+  const alone = fakeRun({ 'opt-in-multiplexer': FAKES['opt-in-multiplexer'], 'failure-escalation': 'process.stderr.write("noise\\n");' });
   assert.strictEqual(alone.neu.status, 2);
   assert.strictEqual(alone.neu.stderr, 'BLOCKED: no\n');
   assert.strictEqual(alone.neu.stdout, '');
@@ -633,12 +685,12 @@ test('parallel: negative controls, a chain without the time cap or without conte
     return path.join(d, 'post-tool-chain.js');
   };
   const noCap = mutant('if (options.capMs) runMemberWithinCap(memberBody, options.capMs);\n    else memberBody();', 'memberBody();');
-  assert.throws(() => assertSame(fakeRun({ 'intent-capture': FAKES['intent-capture'], 'secret-output-redact': FAKES['secret-output-redact'] }, noCap)));
+  assert.throws(() => assertSame(fakeRun({ 'audit-log': FAKES['audit-log'], 'secret-output-redact': FAKES['secret-output-redact'] }, noCap)));
   // the executor must continue after a stuck member: stopping the loop drops the later member
   const noResume = mutant('        continue;\n      }\n      results[unit.index] = guards.settle(unit.stem, {\n        stem: unit.stem,\n        ms: Date.now() - start,', '        return;\n      }\n      results[unit.index] = guards.settle(unit.stem, {\n        stem: unit.stem,\n        ms: Date.now() - start,');
   assert.throws(() => assertSame(fakeRun({ 'secret-output-redact': FAKES['secret-output-redact'], 'pm-output-cap': FAKES['pm-output-cap'] }, noResume)));
   const noMerge = mutant("join(merged[key], hookKey, hookValue)", 'void 0');
-  assert.throws(() => assertSame(fakeRun({ 'intent-capture': FAKES['intent-capture'], 'pm-output-cap': FAKES['pm-output-cap'] }, noMerge)));
+  assert.throws(() => assertSame(fakeRun({ 'audit-log': FAKES['audit-log'], 'pm-output-cap': FAKES['pm-output-cap'] }, noMerge)));
 });
 
 test('parallel: when both rewrite the Bash output, truncation and redaction both survive', () => {
@@ -745,7 +797,7 @@ test('parallel: exit listeners and try/catch around process.exit keep the standa
 // --- review class 3: the multiplexer's time cap when its process group is already gone ---
 test('parallel: a timeout whose process group already exited does not take the chain down', () => {
   const r = fakeRun({
-    'intent-capture': FAKES['intent-capture'],
+    'audit-log': FAKES['audit-log'],
     'opt-in-multiplexer': `module.exports={hasEnabled:()=>true};if(require.main===module){require('child_process').spawn(process.execPath,['-e','setTimeout(()=>{},5000)'],{detached:true,stdio:'inherit'}).unref();}`,
   });
   assert.strictEqual(r.neu.status, 0, r.neu.stderr);
@@ -755,7 +807,7 @@ test('parallel: a timeout whose process group already exited does not take the c
 
 test('parallel: a busy-loop member times out with the same message, and the members before and after still emit', () => {
   const r = fakeRun({
-    'intent-capture': FAKES['intent-capture'],
+    'audit-log': FAKES['audit-log'],
     'secret-output-redact': FAKES['secret-output-redact'],
     'pm-output-cap': FAKES['pm-output-cap'],
   });
@@ -767,7 +819,7 @@ test('parallel: a busy-loop member times out with the same message, and the memb
 
 test('parallel: a timed-out member does not leave env, listeners, or process.exit behind', () => {
   const r = fakeRun({
-    'intent-capture': `const n=process.listeners('exit').length; process.stdout.write(JSON.stringify({hookSpecificOutput:{hookEventName:'PostToolUse',additionalContext:'exits '+n}}));`,
+    'audit-log': `const n=process.listeners('exit').length; process.stdout.write(JSON.stringify({hookSpecificOutput:{hookEventName:'PostToolUse',additionalContext:'exits '+n}}));`,
     'secret-output-redact': `process.env.PTC_HP5_POISON='1'; process.on('exit',()=>{process.stderr.write('LEAK\\n')}); process.exit=()=>{process.stderr.write('HIJACK\\n')}; for(;;);`,
     'pm-output-cap': `const n=process.listeners('exit').length; if(process.env.PTC_HP5_POISON) process.stderr.write('poisoned\\n'); process.stdout.write(JSON.stringify({hookSpecificOutput:{hookEventName:'PostToolUse',additionalContext:'exits '+n}})); process.exit(0);`,
   });

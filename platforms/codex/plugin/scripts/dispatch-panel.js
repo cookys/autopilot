@@ -54,7 +54,7 @@ const { spawn, spawnSync } = require('child_process');
 const { findSameFamilyVote } = require('./lib/review-family-gate');
 
 const { CLAUDE_CLI_ALIASES: SEAT_CLAUDE_ALIASES, isClaudeNativeModel } = require('./lib/seat-model-id');
-const { readTrioSnapshot } = require('./lib/model-pool');
+const { readTrioSnapshot, renameModel, runnerDefaultModel } = require('./lib/model-pool');
 const NONCQ_POOLS = require('./lib/noncq-pools.json');
 const PACE_ROLES = require('./lib/routing-table').pace();
 
@@ -72,12 +72,19 @@ const SUPPORTED_RUNNERS = new Set([
   'claude-native',
   'cursor',
 ]);
+// The agy short names (older configs still spell them) no longer carry a literal
+// default model: hydrogen is an implementer seat, carbon a reviewer seat, and the
+// default comes from the fleet pool's runner_defaults via
+// runnerDefaultModel('agy', <role>), renamed through the fleet table before output
+// (Fleet-Task 01MAPY2SXRVQSA1C3FJ4W1CZZQ). The MODEL_ALIASES literals below stay
+// only as the fallback for a fleet document that lists no agy runner_defaults.
+const AGY_SHORT_NAME_ROLES = Object.freeze({ hydrogen: 'implementer', carbon: 'reviewer' });
 const RUNNER_ALIASES = Object.freeze({
   'codex-cli': { runner: 'codex' },
   'grok-cli': { runner: 'grok' },
   agyclaude: { runner: 'agy' },
-  hydrogen: { runner: 'agy', defaultModel: 'gemini-4-hydrogen-high' },
-  carbon: { runner: 'agy', defaultModel: 'gemini-4-carbon-high' },
+  hydrogen: { runner: 'agy', role: AGY_SHORT_NAME_ROLES.hydrogen },
+  carbon: { runner: 'agy', role: AGY_SHORT_NAME_ROLES.carbon },
   glm: { runner: 'cc-shim', endpoint: 'glm' },
   minimax: { runner: 'cc-shim', endpoint: 'minimax' },
   deepseek: { runner: 'anthropic-compatible', endpoint: 'deepseek' },
@@ -85,7 +92,7 @@ const RUNNER_ALIASES = Object.freeze({
 });
 const MODEL_ALIASES = Object.freeze({
   hydrogen: 'gemini-4-hydrogen-high',
-  carbon: 'gemini-4-carbon-high',
+  carbon: 'gemini-4-neon-high',
   astra: 'gpt-6.3-astra', // rollback: set back to 'gpt-6.2-astra'
 });
 const CLAUDE_CLI_ALIASES = new Set(SEAT_CLAUDE_ALIASES);
@@ -118,6 +125,10 @@ const SUPPLEMENTAL_MODELS_BY_RUNNER = Object.freeze({
     'gemini-4-hydrogen-high',
     'gemini-4-hydrogen-medium',
     'gemini-4-hydrogen-low',
+    'gemini-helium-low',
+    'gemini-helium-medium',
+    'gemini-helium-high',
+    'gemini-helium-xhigh',
     'gemini-4-neon-high',
     'gemini-4-neon-medium',
     'gemini-4-neon-low',
@@ -589,8 +600,15 @@ function resolveSeat(parsedSeat, promptPath, cwd = path.dirname(promptPath)) {
     const fromFeed = snapshotTrioSeats().find((seat) => seat && seat.seat === 'astra' && seat.model);
     model = fromFeed ? String(fromFeed.model) : (MODEL_ALIASES.astra || rawModel);
   } else {
-    const modelAlias = MODEL_ALIASES[rawModel.toLowerCase()];
-    model = modelAlias || rawModel;
+    const short = rawModel.toLowerCase();
+    if (AGY_SHORT_NAME_ROLES[short]) {
+      // Fleet pool default for the short name's role, renamed through the fleet
+      // table; the MODEL_ALIASES literal only covers a fleet doc without agy.
+      model = renameModel('agy', runnerDefaultModel('agy', AGY_SHORT_NAME_ROLES[short]) || MODEL_ALIASES[short]).model;
+    } else {
+      const modelAlias = MODEL_ALIASES[short];
+      model = modelAlias || rawModel;
+    }
   }
 
   if (!SUPPORTED_RUNNERS.has(runner)) {

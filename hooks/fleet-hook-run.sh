@@ -11,6 +11,10 @@
 # Leftover $TMPDIR/autopilot-fleet-hook.* dirs (a run killed with SIGKILL never reaches the cleanup trap) are
 # reaped by the hangar tmp-gc timer, not here: the hot path forks no cleanup process (fork-storm finding, fleet 01MA8T4RNZBP3D9DQCRG5KWVT8).
 # FLEET_HOOK_OFF=1 (exactly) skips the binary. FLEET_HOOK_NODE=<name>[,..]|all is read inside the binary.
+# Chain-events marker (單 01MA6CR59EE13MR5XBR6A7CWF4): when <hookq>.chain-events-v1 exists, hookq writes the
+# post-tool-chain chain's own per-member events; the wrapper then routes that hook's --parallel fold and
+# observer cases to hookq first, and a hookq run without a usable verdict falls straight to node (the native
+# `fleet-hook run` stage writes no per-member events). Without the marker nothing changes.
 CLAUDE_PLUGIN_ROOT=${CLAUDE_PLUGIN_ROOT:-$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)}
 name=$1
 # One stats row for the exits below that never start node (or whose node died). The file next to this script wins, so a
@@ -108,6 +112,15 @@ if [ "$name" = post-tool-chain ] && [ "${2-}" = --pre ]; then
 fi
 bin=${FLEET_HOOK_BIN:-$HOME/.local/share/fleet/current/bin/fleet-hook}
 hookq=${FLEET_HOOKQ_BIN:-$HOME/.local/share/fleet/current/bin/fleet-hookq}
+
+# chain-events capability (單 01MA6CR59EE13MR5XBR6A7CWF4): pure builtins, no process. A hookq build that
+# writes the chain's own per-member events says so with an empty marker file beside the executable; only
+# then do the post-tool-chain paths below hand the chain to hookq instead of pre-empting it with node.
+# Without the marker every path below behaves exactly as it did before.
+chain_events=
+if [ -x "$hookq" ] && [ -f "${hookq}.chain-events-v1" ]; then
+  chain_events=1
+fi
 
 # Opt-in skip: if $name is listed in opt-in-manifest.json's `opt_in` array (not `opt_in_sub_stems`),
 # consult hooks/_shared/opt-in.js before spawning hookq, fleet-hook, or the member script.
@@ -604,7 +617,7 @@ node_fallback_replay() {
 # can never diverge from what the chain actually runs. Fail-safe, every doubt falls through to node (one extra node
 # startup beats a missed guard): only post-tool-chain early-exits; only a PreToolUse payload with a parseable
 # tool_name; only when the derived matcher set is non-empty and no entry matches. The --parallel set carries `.*`
-# matchers (intent-capture, audit-log, log-error, failure-escalation, opt-in-multiplexer), so that event can never
+# matchers (audit-log, failure-escalation, opt-in-multiplexer), so that event can never
 # declare a match-less tool. AUTOPILOT_SH_EARLY_EXIT=0 is the rollback switch (pre-S5 shape: everything goes to node).
 if [ "$name" = post-tool-chain ] && [ "${AUTOPILOT_SH_EARLY_EXIT:-1}" != 0 ]; then
   # Read stdin into a temp file (preserving every byte, including trailing newlines that $(cat) strips),
@@ -730,9 +743,63 @@ if [ "$name" = post-tool-chain ] && [ "${AUTOPILOT_SH_EARLY_EXIT:-1}" != 0 ]; th
   esac
 fi
 
+# Pre-Bash member pre-filter (單 01MA6CR59EE13MR5XBR6A7CWF4): a --pre member that only acts on a Bash
+# command carrying certain words (PRE_BASH_NEEDS in hooks/post-tool-chain-lib.js) is dropped from the
+# argument list when the payload cannot contain them, so node starts for nothing less often. Builtins
+# only, no process. The search runs over the whole raw payload, which can only find MORE than node's
+# command-only scan, and every doubt keeps the member: node matches on the command with ['"\] stripped,
+# so a payload holding a backslash (an escaped quote, \\ or a \u escape) or a single quote may spell a
+# word across escapes — nothing is dropped then. No payload in hand (the early-exit scan did not run or
+# failed) and AUTOPILOT_PRE_PREFILTER=0 drop nothing; the node side keeps deciding per member either way.
+if [ "$name" = post-tool-chain ] && [ "${2-}" = --pre ] && [ "$pttool" = Bash ] &&
+   [ -n "$ptpayload" ] && [ "${AUTOPILOT_PRE_PREFILTER:-1}" != 0 ]; then
+  pthas() {
+    case $ptpayload in *"$1"*) return 0 ;; esac
+    return 1
+  }
+  ptkeep_seat=1 ptkeep_poll=1 ptkeep_task=1
+  case $ptpayload in
+    *\\*|*\'*) : ;;
+    *)
+      pthas bats || pthas cargo || pthas npm || pthas yarn || ptkeep_seat=
+      pthas sleep || ptkeep_poll=
+      if [ -n "$ptkeep_poll" ]; then
+        pthas while || pthas until || ptkeep_poll=
+      fi
+      pthas fleet && pthas task && pthas show || ptkeep_task=
+      ;;
+  esac
+  ptdropped=
+  count=$#
+  while [ "$count" -gt 0 ]; do
+    arg=$1
+    shift
+    case $arg in
+      seat-test-direct-log)
+        if [ -n "$ptkeep_seat" ]; then set -- "$@" "$arg"; else ptdropped=1; fi ;;
+      session-poll-warn)
+        if [ -n "$ptkeep_poll" ]; then set -- "$@" "$arg"; else ptdropped=1; fi ;;
+      fleet-task-now)
+        if [ -n "$ptkeep_task" ]; then set -- "$@" "$arg"; else ptdropped=1; fi ;;
+      *) set -- "$@" "$arg" ;;
+    esac
+    count=$((count - 1))
+  done
+  unset -f pthas
+  if [ -n "$ptdropped" ] && [ "$#" -le 2 ]; then
+    # Every member that could have acted was dropped: the chain has nothing left to run. No trap is
+    # installed yet at this point, so unlink the replay file here like the early exit above does.
+    rm -f "$ptreplay" 2>/dev/null
+    proc_row_fast "$name" "$pttool" PreToolUse
+    exit 0
+  fi
+fi
+
 # context-budget / lease-progress-emit as --parallel members: only the node chain is known to run them, so a
 # registration that lists them never takes a native stage while they are folded (hooks/post-tool-chain-lib.js).
-if [ "$name" = post-tool-chain ] && [ "${2-}" = --parallel ] && [ "${AUTOPILOT_HOOK_FOLD:-1}" != 0 ]; then
+# With chain_events the hookq path writes the chain's own events, so the node pre-emption is skipped and the
+# registration falls through to hookq like every other post-tool-chain call (單 01MA6CR59EE13MR5XBR6A7CWF4).
+if [ "$name" = post-tool-chain ] && [ "${2-}" = --parallel ] && [ "${AUTOPILOT_HOOK_FOLD:-1}" != 0 ] && [ -z "$chain_events" ]; then
   case " $* " in *' context-budget '*|*' lease-progress-emit '*) node_fallback_replay "$@" ;; esac
 fi
 
@@ -742,7 +809,8 @@ if [ "$name" = post-tool-chain ] && [ -r "$gate_cli" ]; then
   case "$gate_action" in
     filter) node_fallback_replay "$@" ;;
     observer)
-      if [ "${AUTOPILOT_GATE_EVENTS:-}" != off ]; then
+      # With chain_events hookq writes the per-gate events itself: fall through to it (單 01MA6CR59EE13MR5XBR6A7CWF4).
+      if [ -z "$chain_events" ] && [ "${AUTOPILOT_GATE_EVENTS:-}" != off ]; then
         case $ptpayload in ''|*'"tool_name"'*) node_fallback_replay "$@" ;; esac
       fi ;;
   esac
@@ -828,10 +896,12 @@ stage_done() {
 # FLEET_HOOK_NODE (read inside the native binary): its native twin is still on the pre-2026-12-21
 # behaviour and over-blocks operations the node side already relaxed. REMOVE this pin once fleet
 # ticket 01MAJQ5887TFBF77EMBHS3BPWQ's fix is live and read back.
+# 單 01MA6CR59EE13MR5XBR6A7CWF4 adds claude-home-read-guard to the pin: its native twin is not yet
+# verified against the same rules as the node hook, so it judges on the node side too.
 # Pure builtins (this runs on every tool call). node_fallback is untouched: the node hooks never
 # read the variable. A preset all/1 is kept as is; an existing list keeps the caller's entries
-# first and gains the name appended — the binary tolerates a repeated name.
-fleet_hook_node_pin=depth0-delegate-gate
+# first and gains the pin list appended — the binary tolerates a repeated name.
+fleet_hook_node_pin=depth0-delegate-gate,claude-home-read-guard
 case ${FLEET_HOOK_NODE-} in
   ''|0) FLEET_HOOK_NODE=$fleet_hook_node_pin ;;
   all|1) : ;;
@@ -865,7 +935,15 @@ fi
 
 # The group redirect swallows the shell's own "Segmentation fault"/"Killed" report; binary stderr goes to $tmp/err.
 status=1
-if stage_cap 2000; then
+# 單 01MA6CR59EE13MR5XBR6A7CWF4: when hookq writes the chain's own per-member events and gave no usable
+# answer (crash, cut, exit 1), the native `fleet-hook run` stage — which records no per-member events —
+# must not run between hookq and node: fall through to node, whose chain records every member. The
+# `chain_skip_bin=1` assignment is the line the negative control in the chain-events test neuters.
+chain_skip_bin=
+if [ -n "$chain_events" ] && [ "$name" = post-tool-chain ] && [ "${AUTOPILOT_GATE_EVENTS:-}" != off ]; then
+  chain_skip_bin=1
+fi
+if [ -z "$chain_skip_bin" ] && stage_cap 2000; then
   {
     timeout -k 0.2 "$left_s" "$bin" run "$@" <"$tmp/in" >"$tmp/out" 2>"$tmp/err"
     status=$?

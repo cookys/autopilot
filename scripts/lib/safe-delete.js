@@ -8,12 +8,16 @@
 //      come from `git ls-remote origin refs/heads/develop refs/heads/main`; a
 //      missing object is fetched with `--no-tags --no-write-fetch-head --refmap=`.
 //      Patch-equivalent, squash and cherry-pick are NOT merged. Unreachable
-//      origin, no origin, neither branch, or a shallow clone is unknown.
+//      origin, neither branch, or a shallow clone is unknown. A repo with NO
+//      origin at all is never deletable (`no_remote_backup`) — a caller's own
+//      merge verdict cannot stand in for the remote check (sdgap1-1225).
 //   2. clean: `git status --porcelain --ignored --untracked-files=all` has no
-//      entry except the root .autopilot-worktree / .autopilot-worktree.lock and
-//      the explicit build-junk directories. In-progress merge/rebase/cherry-pick/
-//      bisect, assume-unchanged/skip-worktree entries still on disk, or a git
-//      failure all count as not clean.
+//      entry except the root .autopilot-worktree / .autopilot-worktree.lock,
+//      an entirely ignored top-level build-output directory, and IGNORED (`!!`)
+//      content inside the explicit build-junk directories — untracked (`??`)
+//      content there still counts as dirt (sdgap1-1225). In-progress merge/
+//      rebase/cherry-pick/bisect, assume-unchanged/skip-worktree entries still
+//      on disk, or a git failure all count as not clean.
 //   3. unused: .autopilot-worktree.lock is not held and no process cwd, exe,
 //      open fd or mapped file is inside the directory. An unreadable process is
 //      not one bucket: kernel threads (stat flags PF_KTHREAD) are skipped; a
@@ -81,13 +85,20 @@ const worktreeCollapse = require('./worktree-collapse.js');
 // residuec1-1224 #2: deleteOrphanDir re-verifies the live directory against the
 // backup with orphan-backup's own comparison before any removal.
 const orphanBackup = require('./orphan-backup.js');
+// registered-list mode: the durable removal record goes through the SAME shared
+// audit logger every automatic remover uses (worktree-removals.jsonl), extended
+// with the registration id this mode ran under.
+const { logWorktreeRemoval } = require('./worktree-removal-log.js');
+// This seat's own address (FLEET_ADDRESS, else `fleet whoami --session <id>`;
+// never guessed). The registration check is judged against it.
+const { ownerAddress } = require('./fleet-task.js');
 
 const SCHEMA = 'autopilot.safe-delete/1';
 const ROOT_WHITELIST = new Set(['.autopilot-worktree', '.autopilot-worktree.lock']);
 // residuec1-1224 #1: the generic build-output directory names whose ENTIRE ignored TOP-LEVEL
 // directory is exempt from the dirty judgment. Shared by statusPathExempt — the only copy.
 const AUTO_CLEAN_IGNORED_DIRS = new Set(['node_modules', 'target', 'dist', 'build', '.venv', '__pycache__', '.pytest_cache', '.next', 'coverage']);
-const DEFAULT_BUILD_JUNK = ['target/', '.target-local/', '.scratch/', 'node_modules/', '.local/state/', 'build/', 'dist/', '.venv/', '__pycache__', '.pytest_cache/', '.next/', 'coverage/'];
+const DEFAULT_BUILD_JUNK = ['target/', '.target-local/', 'node_modules/', 'build/', 'dist/', '.venv/', '__pycache__', '.pytest_cache/', '.next/', 'coverage/'];
 const UNMERGED_LIMIT = 20;
 const GONE_CODES = new Set(['ENOENT', 'ESRCH']);
 const PF_KTHREAD = 0x00200000;
@@ -96,9 +107,18 @@ const ROOT_QUERY_BATCH = 200;
 const ROOT_QUERY_CONFIG_KEY = 'safe_delete.root_query_command';
 const BLOCKER_LIMIT = 5;
 const PROTECTED_BRANCHES = new Set(['develop', 'main']);
+// registered-list mode: both fleet asks (task approvals, whoami) sit under the
+// same 10 s cap; a failure, a timeout or an unreadable answer fails the
+// registration check closed.
+const REGISTRATION_TIMEOUT_MS = 10000;
+// Taipei is UTC+8 year-round (no DST); the deadline 「到 MM-DD HH:MM」 reads in it.
+const TAIPEI_OFFSET_MS = 8 * 60 * 60 * 1000;
 const REASON_CODES = new Set([
   'not_merged',
   'merge_unknown',
+  // sdgap1-1225 #1: the repo has no origin at all — nothing remote to merge
+  // into, so the caller's merge verdict can never stand in (沒有遠端備份).
+  'no_remote_backup',
   'dirty',
   'dirty_ignored',
   'collapsed_stray',
@@ -119,6 +139,10 @@ const REASON_CODES = new Set([
   'tip_changed',
   'source_changed',
   'backup_changed',
+  // registered-list mode (01MAEJYZDRT45WT106MRXJZZ9K): the registered branch
+  // leg that REPLACES the merged-to-mainline leg, and the batch-wide gate.
+  'not_on_registered_branch',
+  'registration_invalid',
 ]);
 
 function gitEnv(opts = {}) {
@@ -188,6 +212,10 @@ function createContext(opts = {}) {
     // tests inject a short value so a hanging git shim times out fast.
     // Not a judgment bypass: it never changes what is deletable.
     removeTimeoutMs: opts.removeTimeoutMs || 60000,
+    // Test seam for the registered-list remote leg: a remote URL that
+    // resolves to a path on this machine judges NOT backed up. Only direct
+    // callers (tests) may set it; no CLI flag turns it on.
+    allowLocalRemote: false,
     remoteCache: new Map(),
     defaultBranchCache: new Map(),
     junkCache: new Map(),
@@ -822,16 +850,15 @@ function getRemoteTrunk(repo, ctx) {
 }
 
 // residued11-1224: the ONE origin-read judgment, shared by judgeWorktree and judgeBranch
-// (one copy, one behavior), now in THREE states. 'no': the remote list READS clean (exit 0 —
-// the config was readable) and does not list origin. 'yes': it reads clean and lists origin.
-// 'unknown': the read itself failed, timed out or was otherwise unusable — NOT "has origin"
-// and NOT "no origin". A caller verdict stands in for the remote-mainline legs only in the
-// 'no' state; in the 'unknown' state the caller keeps with merge_unknown. The remote
-// reads still happen — originDefaultBranch and getRemoteTrunk run their queries either
-// way (judgeBranch asks originDefaultBranch before the state is known; deleteWorktree
-// warms getRemoteTrunk unconditionally) — only their results no longer affect the keep:
-// a merge verdict adopted from a read that failed is exactly the misdelete
-// residued10-1224 left open.
+// (one copy, one behavior), still in THREE states. 'no': the remote list READS clean (exit 0 —
+// the config was readable) and does not list origin — the tree and branch KEEP with
+// no_remote_backup (sdgap1-1225: a caller's merge verdict can no longer stand in for the
+// remote-mainline legs). 'yes': it reads clean and lists origin — the remote-mainline legs
+// decide. 'unknown': the read itself failed, timed out or was otherwise unusable — NOT "has
+// origin" and NOT "no origin" — and the caller keeps with merge_unknown. The remote reads
+// still happen in the 'yes' state — originDefaultBranch and getRemoteTrunk run their queries
+// (judgeBranch asks originDefaultBranch before the state is known; deleteWorktree warms
+// getRemoteTrunk unconditionally).
 function repoOriginState(repo) {
   const r = git(repo, ['remote']);
   if (r.status !== 0) return 'unknown';
@@ -889,34 +916,17 @@ function checkMerged(repo, tips, ctx) {
   };
 }
 
-function declaredArtifactPatterns(worktree) {
-  let doc;
-  try {
-    doc = JSON.parse(fs.readFileSync(path.join(worktree, '.autopilot', 'build-artifacts.json'), 'utf8'));
-  } catch { return []; }
-  if (!doc || !Array.isArray(doc.paths)) return [];
-  const out = [];
-  for (const raw of doc.paths) {
-    if (typeof raw !== 'string' || !raw) continue;
-    const normalized = raw.replace(/\\/g, '/').replace(/^\.\/+/, '');
-    if (!normalized || path.posix.isAbsolute(normalized)) continue;
-    const segments = normalized.split('/').filter((part) => part && part !== '.');
-    if (!segments.length || segments.includes('..')) continue;
-    out.push(`/${segments.join('/')}/`);
-  }
-  return out;
-}
-
-// Worktree-DECLARED junk directories only: the junk-exclude lines shipped in
-// the worktree's own gitdir and the .autopilot/build-artifacts.json paths.
-// Used by statusPathExempt's anchored leg and by buildJunkPatterns below.
+// Junk-exclude lines shipped in the worktree's own gitdir only. A worktree's
+// own .autopilot/build-artifacts.json declaration does not widen the
+// disposable range. Used by statusPathExempt's anchored leg and by
+// buildJunkPatterns below.
 //
 // residued2-1224: the junk-exclude file is WRITTEN by scripts/dispatch-hetero.sh
 // (_wt_junk_excludes_file): a fixed list of directory names, then the user's
 // global git excludesFile appended verbatim. Only the names the dispatcher
 // itself writes are junk; every other line in the file is a user ignore entry
 // and never reads as disposable build output.
-const DISPATCH_JUNK_DIRS = Object.freeze(['target/', '.target-local/', '.scratch/', 'node_modules/', '.local/state/']);
+const DISPATCH_JUNK_DIRS = Object.freeze(['target/', '.target-local/', 'node_modules/']);
 const DISPATCH_JUNK_DIR_SET = new Set(DISPATCH_JUNK_DIRS);
 function customJunkPatterns(worktree) {
   const patterns = [];
@@ -934,7 +944,6 @@ function customJunkPatterns(worktree) {
       }
     }
   } catch { /* keep whatever was collected */ }
-  for (const pattern of declaredArtifactPatterns(worktree)) patterns.push(pattern);
   return patterns;
 }
 
@@ -994,8 +1003,10 @@ function indexFlagsDirty(worktree) {
 // directory is listed ONCE in directory form). Exempt:
 //   · a lifecycle file at the repo root;
 //   · an ENTIRE ignored TOP-LEVEL build-output directory (`!! build/`);
-//   · a repo-declared artifact directory or a worktree's own junk-exclude
-//     directory (anchored, real directory required).
+//   · IGNORED (`!!`) content of a junk-exclude directory (anchored, real
+//     directory required) — an UNTRACKED (`??`) file there is dirt that keeps
+//     the tree (sdgap1-1225). A worktree's own build-artifacts.json
+//     declaration does not exempt anything.
 // Everything else is dirt that keeps the tree — in particular every plain
 // untracked (`??`) entry, an individually ignored file such as
 // `build/secret.env` (only the file matches `*.env`; the directory is not
@@ -1016,10 +1027,12 @@ function statusPathExempt(worktree, xy, rawPath, patterns) {
       && !p.slice(0, -1).includes('/') && AUTO_CLEAN_IGNORED_DIRS.has(p.slice(0, -1))) {
     return true;
   }
-  // residued2-1224: a TRACKED entry (any code but `!!` ignored / `??` untracked —
-  // modified, staged, deleted, renamed) is dirt even when it lives inside a
-  // declared build/junk directory: a declared dir never whitewashes tracked changes.
-  if (xy !== '!!' && xy !== '??') return false;
+  // sdgap1-1225: a junk-exclude directory excuses only IGNORED (`!!`)
+  // content — disposable build output git already hides. Every other entry is
+  // dirt even when it lives inside such a directory: untracked (`??`)
+  // files there can be work in progress, and a TRACKED entry (modified,
+  // staged, deleted, renamed) is never whitewashed by a junk-exclude line.
+  if (xy !== '!!') return false;
   return underDeclaredJunkDir(worktree, clean, patterns);
 }
 
@@ -1031,9 +1044,8 @@ function isRealDirectory(worktree, rel) {
   } catch { return false; }
 }
 
-// Anchored match against the worktree-DECLARED junk directories only — the
-// .autopilot/build-artifacts.json paths and the junk-exclude lines. The
-// generic DEFAULT_BUILD_JUNK names are deliberately NOT matched here: they
+// Anchored match against the junk-exclude lines only. The generic
+// DEFAULT_BUILD_JUNK names are deliberately NOT matched here: they
 // exempt only an entirely ignored top-level directory (above), never deep
 // content.
 function underDeclaredJunkDir(worktree, rel, patterns) {
@@ -1258,6 +1270,21 @@ function readProcUids(procRoot, name) {
     return { real, eff };
   } catch {
     return null;
+  }
+}
+
+// The process's working directory, with the same gone/unreadable split the scan uses:
+// a gone read (ENOENT/ESRCH) means the process exited mid-check and is NOT unreadable;
+// any other read failure (including a fake-tree `<pid>/cwd.err`) is unreadable. Returns
+// { state: 'ok', path } | { state: 'gone' } | { state: 'unreadable' }.
+function procCwdState(procRoot, pid) {
+  const name = String(pid);
+  try {
+    const fake = readFakeErr(procRoot, name, 'cwd');
+    if (fake) throw fake;
+    return { state: 'ok', path: fs.readlinkSync(path.join(procRoot, name, 'cwd')) };
+  } catch (e) {
+    return isGone(codeOf(e)) ? { state: 'gone' } : { state: 'unreadable' };
   }
 }
 
@@ -2419,7 +2446,7 @@ function inspectWorktreeStructure(wt, repoArg) {
   return { parsed, owner, repoOk, reasons };
 }
 
-function judgeWorktree({ path: worktreePath, repo: repoArg, ctx, mergedVerdictHead } = {}) {
+function judgeWorktree({ path: worktreePath, repo: repoArg, ctx, registeredMode } = {}) {
   const c = normalizeCtx(ctx);
   if (!c.privateAncestorCache) c.privateAncestorCache = new Map();
   const result = {
@@ -2480,24 +2507,20 @@ function judgeWorktree({ path: worktreePath, repo: repoArg, ctx, mergedVerdictHe
   reasons.push(...clean.reasons);
   if (clean.collapsed_stray) result.collapsed_stray = clean.collapsed_stray;
 
-  if (repoOk) {
-    // residued9-1224 #1, residued10-1224: a caller that already judged the tree's
-    // head merged against its own explicit integration ref (reap's
-    // --integration-ref) passes that head as mergedVerdictHead. The verdict
-    // stands in for the remote-mainline leg ONLY when the repo provably has no
-    // origin (repoOriginState 'no'): a repo WITH an origin must sit on the
-    // remote trunk exactly as before — a tip merged only into a local
-    // integration branch, an origin that cannot be answered (unreachable
-    // ls-remote), or an origin whose config cannot be read all keep the tree.
-    // Any other shape falls back to the remote-mainline rule below.
-    // residued11-1224: the origin read runs ALWAYS — verdict passed or not. When
-    // it cannot be read ('unknown') the tree keeps with merge_unknown and the
-    // remote legs below never run, even when they would have answered merged.
-    const verdictHead = typeof mergedVerdictHead === 'string' && /^[0-9a-f]{7,64}$/i.test(mergedVerdictHead)
-      ? mergedVerdictHead
-      : null;
+  // registered-list mode (01MAEJYZDRT45WT106MRXJZZ9K): the merged-to-remote-trunk
+  // leg below is REPLACED by the caller's registered-branch check
+  // (not_on_registered_branch, judged exactly once per tree outside this
+  // function). Every other leg — structure, head, clean, use — is the shared
+  // rule, unchanged and unloosened.
+  if (repoOk && !registeredMode) {
+    // sdgap1-1225 #1: the origin read runs ALWAYS, and the caller's merge verdict
+    // (reap judged the head merged against its own --integration-ref) can no
+    // longer stand in for the remote-mainline legs: a repo with NO origin keeps
+    // with no_remote_backup — nothing remote holds the commits, whatever a local
+    // integration branch says. An unreadable read ('unknown') keeps with
+    // merge_unknown and the remote legs below never run, even when they would
+    // have answered merged. Only a proven origin ('yes') faces checkMerged.
     const originState = repoOriginState(owner);
-    const noOrigin = verdictHead !== null && originState === 'no';
     const tips = [];
     if (result.head) tips.push(result.head);
     if (result.branch) {
@@ -2514,7 +2537,9 @@ function judgeWorktree({ path: worktreePath, repo: repoArg, ctx, mergedVerdictHe
       reasons.push('merge_unknown');
     } else if (originState === 'unknown') {
       reasons.push('merge_unknown');
-    } else if (!(noOrigin && tips.every((t) => t === verdictHead))) {
+    } else if (originState === 'no') {
+      reasons.push('no_remote_backup');
+    } else {
       const merge = checkMerged(owner, tips, c);
       if (merge.status === 'not_merged') {
         reasons.push('not_merged');
@@ -2533,7 +2558,7 @@ function judgeWorktree({ path: worktreePath, repo: repoArg, ctx, mergedVerdictHe
   return finish(result, reasons);
 }
 
-function judgeBranch({ repo: repoArg, branch: branchArg, ctx, mergedVerdictTip } = {}) {
+function judgeBranch({ repo: repoArg, branch: branchArg, ctx } = {}) {
   const c = normalizeCtx(ctx);
   const result = {
     deletable: false,
@@ -2562,29 +2587,20 @@ function judgeBranch({ repo: repoArg, branch: branchArg, ctx, mergedVerdictTip }
     return finish(result, reasons);
   }
   if (PROTECTED_BRANCHES.has(branch)) reasons.push('main_worktree');
-  // residued9-1224 #1, residued10-1224: a caller that has already established
-  // the merge verdict for one exact tip (reap judged the branch integrated
-  // against its explicit --integration-ref) passes that tip as mergedVerdictTip.
-  // While the live head still equals it, the verdict stands in for the
-  // remote-mainline legs below — but ONLY when the repo provably has no origin,
-  // the SAME repoOriginState judgment judgeWorktree uses. A repo with
-  // an origin must sit on the remote trunk: an origin that cannot be answered
-  // (unreachable ls-remote) or whose config read fails keeps the branch. Every
-  // other guard (checked_out, symbolic, status, the caller's own CAS on the
-  // same tip) is unchanged, and a moved branch falls back to the
-  // remote-mainline rule.
-  // residued11-1224: the origin read runs ALWAYS — verdict passed or not. An
-  // unreadable origin ('unknown') keeps the branch with merge_unknown and the
-  // remote-mainline leg below never runs, even when it would have answered
-  // merged.
-  const verdictTip = typeof mergedVerdictTip === 'string' && /^[0-9a-f]{7,64}$/i.test(mergedVerdictTip)
-    ? mergedVerdictTip
-    : null;
+  // sdgap1-1225 #1: the origin read runs ALWAYS, and a caller's merge verdict
+  // (reap judged the tip integrated against its explicit --integration-ref) can
+  // no longer stand in for the remote-mainline legs: a repo with NO origin keeps
+  // with no_remote_backup — nothing remote holds the commits, whatever a local
+  // integration branch says. An unreadable origin ('unknown') keeps the branch
+  // with merge_unknown and the remote-mainline leg below never runs, even when
+  // it would have answered merged. Every other guard (checked_out, symbolic,
+  // status, the caller's own CAS on the same tip) is unchanged.
   const originState = repoOriginState(repo);
-  const noOrigin = verdictTip !== null && originState === 'no';
   const defaultBranch = originDefaultBranch(repo, c);
+  if (originState === 'no') reasons.push('no_remote_backup');
   if (!defaultBranch) {
-    if (!noOrigin) reasons.push('merge_unknown');
+    // A proven no-origin repo is not an unknown: no_remote_backup above says why.
+    if (originState !== 'no') reasons.push('merge_unknown');
   } else if (branch === defaultBranch) {
     reasons.push('main_worktree');
   }
@@ -2608,15 +2624,12 @@ function judgeBranch({ repo: repoArg, branch: branchArg, ctx, mergedVerdictTip }
     const tipProbe = classifiedRefProbe(repo, `refs/heads/${branch}`);
     if (tipProbe.state === 'ok') {
       result.head = tipProbe.sha;
-      // The caller verdict binds to the exact judged tip: while it does — and
-      // only when the repo provably has no origin (residued10-1224) — the
-      // verdict replaces the remote-mainline rule; a head that moved since the
-      // verdict (or no verdict) falls back onto that rule below.
-      // residued11-1224: an unreadable origin read keeps the branch with
-      // merge_unknown without consulting the remote trunk at all.
+      // The remote-mainline rule decides only for a proven origin: a no-origin
+      // repo already keeps with no_remote_backup above, and an unreadable
+      // origin read keeps with merge_unknown (sdgap1-1225).
       if (originState === 'unknown') {
         reasons.push('merge_unknown');
-      } else if (!noOrigin || verdictTip !== result.head) {
+      } else if (originState !== 'no') {
         const merge = checkMerged(repo, [result.head], c);
         if (merge.status === 'not_merged') {
           reasons.push('not_merged');
@@ -2959,7 +2972,7 @@ function pinDetachedHead(owner, wt, judgment) {
 // worktree whose commit is not an ancestor of the remote mainline is judged
 // not_merged and kept — listed only, never deleted.
 
-function deleteWorktree({ path: worktreePath, repo: repoArg, ctx, expect, mergedVerdict } = {}) {
+function deleteWorktree({ path: worktreePath, repo: repoArg, ctx, expect, registeredMode } = {}) {
   const c = normalizeCtx(ctx);
   const freshCtx = createContext({
     procRoot: c.procRoot,
@@ -2970,25 +2983,25 @@ function deleteWorktree({ path: worktreePath, repo: repoArg, ctx, expect, merged
     removeTimeoutMs: c.removeTimeoutMs,
   });
   if (!worktreePath || typeof worktreePath !== 'string') {
-    return { ...judgeWorktree({ path: worktreePath, repo: repoArg, ctx: freshCtx }), removed: false };
+    return { ...judgeWorktree({ path: worktreePath, repo: repoArg, ctx: freshCtx, registeredMode }), removed: false };
   }
   const wt = path.resolve(worktreePath);
   let isDir = false;
   try { isDir = fs.lstatSync(wt).isDirectory(); } catch { isDir = false; }
   if (!isDir) {
-    return { ...judgeWorktree({ path: worktreePath, repo: repoArg, ctx: freshCtx }), removed: false };
+    return { ...judgeWorktree({ path: worktreePath, repo: repoArg, ctx: freshCtx, registeredMode }), removed: false };
   }
   const structure = inspectWorktreeStructure(wt, repoArg);
   const headAtEntry = git(wt, ['rev-parse', '--verify', '--quiet', 'HEAD']);
   const headAtEntrySha = headAtEntry.status === 0 ? headAtEntry.stdout : null;
   if (structure.reasons.length > 0 || !structure.owner) {
-    return { ...judgeWorktree({ path: worktreePath, repo: repoArg, ctx: freshCtx }), removed: false };
+    return { ...judgeWorktree({ path: worktreePath, repo: repoArg, ctx: freshCtx, registeredMode }), removed: false };
   }
   getRemoteTrunk(structure.owner, freshCtx);
   const lockPath = path.join(wt, '.autopilot-worktree.lock');
   const lockInfo = createLockIfAbsent(lockPath);
   if (!lockInfo.valid) {
-    const judgment = judgeWorktree({ path: worktreePath, repo: repoArg, ctx: freshCtx });
+    const judgment = judgeWorktree({ path: worktreePath, repo: repoArg, ctx: freshCtx, registeredMode });
     return {
       ...judgment,
       deletable: false,
@@ -2999,7 +3012,7 @@ function deleteWorktree({ path: worktreePath, repo: repoArg, ctx, expect, merged
   }
   const held = acquireLifetimeLock(lockPath);
   if (held.state === 'held') {
-    const judgment = judgeWorktree({ path: worktreePath, repo: repoArg, ctx: freshCtx });
+    const judgment = judgeWorktree({ path: worktreePath, repo: repoArg, ctx: freshCtx, registeredMode });
     return {
       ...judgment,
       deletable: false,
@@ -3009,7 +3022,7 @@ function deleteWorktree({ path: worktreePath, repo: repoArg, ctx, expect, merged
     };
   }
   if (held.state !== 'locked') {
-    const judgment = judgeWorktree({ path: worktreePath, repo: repoArg, ctx: freshCtx });
+    const judgment = judgeWorktree({ path: worktreePath, repo: repoArg, ctx: freshCtx, registeredMode });
     return {
       ...judgment,
       deletable: false,
@@ -3026,7 +3039,7 @@ function deleteWorktree({ path: worktreePath, repo: repoArg, ctx, expect, merged
     // HEAD is also merged and clean.
     const headUnderLock = git(wt, ['rev-parse', '--verify', '--quiet', 'HEAD']);
     if (headAtEntrySha && headUnderLock.status === 0 && headUnderLock.stdout !== headAtEntrySha) {
-      const j = judgeWorktree({ path: worktreePath, repo: repoArg, ctx: freshCtx });
+      const j = judgeWorktree({ path: worktreePath, repo: repoArg, ctx: freshCtx, registeredMode });
       return { ...j, deletable: false, reasons: ['head_changed'], removed: false };
     }
     // The first judgment uses a snapshot taken before the lock; a process
@@ -3034,19 +3047,10 @@ function deleteWorktree({ path: worktreePath, repo: repoArg, ctx, expect, merged
     // re-scans immediately before deciding, then the judgment is taken on
     // the fresh table (the re-scan replaces the cached snapshot).
     refreshProcSnapshot(freshCtx);
-    // residued9-1224 #1: mergedVerdict === true carries the caller's integration-ref
-    // verdict for exactly the head it scanned (expect.head). The head re-reads under
-    // the lifetime lock above — a moved head fails head_changed before this point, and
-    // the judgment re-binds the verdict to the live HEAD below. residued10-1224: the
-    // verdict applies only when the repo provably has no origin
-    // (repoOriginState 'no'); with an origin the remote-mainline leg decides.
-    const verdictHead = mergedVerdict === true
-      && expect && typeof expect === 'object'
-      && typeof expect.head === 'string' && /^[0-9a-f]{7,64}$/i.test(expect.head)
-      && !/^0{40,64}$/.test(expect.head)
-      ? expect.head
-      : null;
-    const judgment = judgeWorktree({ path: worktreePath, repo: repoArg, ctx: freshCtx, mergedVerdictHead: verdictHead });
+    // sdgap1-1225 #1: the shared rule's own merge verdict is final — the caller's
+    // integration-ref verdict is no longer adopted even for a repo with no
+    // origin; a no-origin repo keeps with no_remote_backup inside the judgment.
+    const judgment = judgeWorktree({ path: worktreePath, repo: repoArg, ctx: freshCtx, registeredMode });
     // The merge leg is the rule's OWN final verdict, never the caller's: not_merged and
     // merge_unknown keep the tree even when the caller (repo-residue-sweep's release
     // condition) already judged the tip against a pinned remote mainline. The caller's
@@ -3179,7 +3183,7 @@ function deleteWorktree({ path: worktreePath, repo: repoArg, ctx, expect, merged
   }
 }
 
-function deleteBranch({ repo: repoArg, branch: branchArg, expect, ctx, mergedVerdict } = {}) {
+function deleteBranch({ repo: repoArg, branch: branchArg, expect, ctx } = {}) {
   const c = normalizeCtx(ctx);
   const freshCtx = createContext({
     procRoot: c.procRoot,
@@ -3188,13 +3192,10 @@ function deleteBranch({ repo: repoArg, branch: branchArg, expect, ctx, mergedVer
     rootQueryPids: c.rootQueryPids || null,
     configFile: c.configFile || null,
   });
-  // residued9-1224 #1: mergedVerdict === true carries the caller's own merge
-  // verdict for the scanned tip (reap: the branch was judged integrated against
-  // an explicit --integration-ref). The verdict binds to expect.tip — without a
-  // usable expect tip there is nothing to bind to, and the shared rule's
-  // remote-mainline legs apply unchanged. residued10-1224: the verdict applies
-  // only when the repo provably has no origin; with an origin the branch must
-  // sit on the remote trunk.
+  // sdgap1-1225 #1: the caller's merge verdict is no longer adopted — the shared
+  // rule's remote-mainline legs decide, and a repo with no origin keeps with
+  // no_remote_backup. expect.tip still binds the deletion to the scanned tip
+  // (tip_changed) exactly as before.
   const expectTip = expect && typeof expect === 'object' && !Array.isArray(expect)
     ? expect.tip
     : undefined;
@@ -3202,7 +3203,6 @@ function deleteBranch({ repo: repoArg, branch: branchArg, expect, ctx, mergedVer
     repo: repoArg,
     branch: branchArg,
     ctx: freshCtx,
-    mergedVerdictTip: mergedVerdict === true ? expectTip : undefined,
   });
   if (!judgment.deletable) return { ...judgment, removed: false };
   // residued6-1224 #6: bind the deletion to the tip the caller scanned. A
@@ -3335,10 +3335,379 @@ function blockedOnlyByUnreadable(items) {
     && item.reasons.every((r) => r === 'use_unknown')).length;
 }
 
+// ── registered-list mode (Fleet-Task 01MAEJYZDRT45WT106MRXJZZ9K) ────────────
+// A list already registered and released by its owner (approvals on a fleet
+// task, commits on a backup branch on a private remote) is deletable without
+// the merged-to-origin-mainline verdict: the registered remote branch leg
+// REPLACES it. Without the three mode arguments not one judgment below
+// changes — the shared rule keeps its exact shape and output.
+
+// Validate a --registered-list file: a strict JSON array, every row
+// {repo, path, head, remote, remote_branch, remote_repo?} — path absolute,
+// head 40-hex, remote a remote NAME (never a URL), remote_branch a branch
+// name, and the optional remote_repo an absolute path naming ANOTHER repo to
+// verify the registered remote from (for worktrees whose own repo cannot
+// reach the private hub). One bad row rejects the whole list before a single
+// tree is judged.
+function parseRegisteredList(raw) {
+  let items;
+  const trimmed = String(raw).trim();
+  if (!trimmed.startsWith('[')) return { error: 'list_parse_failed' };
+  try { items = JSON.parse(trimmed); } catch { return { error: 'list_parse_failed' }; }
+  if (!Array.isArray(items)) return { error: 'list_not_array' };
+  for (const item of items) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return { error: 'list_bad_item' };
+    if (typeof item.repo !== 'string' || !item.repo) return { error: 'list_missing_repo' };
+    if (typeof item.path !== 'string' || !item.path || !path.isAbsolute(item.path)) return { error: 'list_bad_path' };
+    if (typeof item.head !== 'string' || !/^[0-9a-f]{40}$/.test(item.head)) return { error: 'list_bad_head' };
+    if (typeof item.remote !== 'string' || !item.remote || /\s/.test(item.remote) || item.remote.includes('://')
+      || item.remote.startsWith('-')) {
+      return { error: 'list_bad_remote' };
+    }
+    if (typeof item.remote_branch !== 'string' || !item.remote_branch || /\s/.test(item.remote_branch)
+      || item.remote_branch.startsWith('-')) {
+      return { error: 'list_bad_remote_branch' };
+    }
+    if (item.remote_repo !== undefined
+      && (typeof item.remote_repo !== 'string' || !item.remote_repo || !path.isAbsolute(item.remote_repo))) {
+      return { error: 'list_bad_remote_repo' };
+    }
+  }
+  return { items };
+}
+
+function fleetBinary(env = process.env) {
+  return (env && (env.AUTOPILOT_FLEET_BIN || env.FLEET_BIN)) || 'fleet';
+}
+
+// 「到 MM-DD HH:MM」 in the scope text, Taipei time, 24:00 = next-day 00:00.
+// Exactly ONE match must exist; the year is the nearest one whose deadline
+// instant sits after the registration time at_ms. Returns {ok, epoch} or
+// {ok: false, why}.
+function scopeDeadlineEpoch(scope, atMs) {
+  const matches = [];
+  const re = /到\s*(\d{2})-(\d{2})\s+(\d{2}):(\d{2})/g;
+  let m;
+  while ((m = re.exec(String(scope))) !== null) matches.push(m);
+  if (matches.length === 0) return { ok: false, why: 'scope_deadline_missing' };
+  if (matches.length > 1) return { ok: false, why: 'scope_deadline_ambiguous' };
+  const [, mmS, ddS, hhS, minS] = matches[0];
+  const mm = Number(mmS); const dd = Number(ddS); const hh = Number(hhS); const min = Number(minS);
+  if (mm < 1 || mm > 12 || dd < 1 || dd > 31 || hh > 24 || min > 59) return { ok: false, why: 'scope_deadline_invalid' };
+  if (hh === 24 && min !== 0) return { ok: false, why: 'scope_deadline_invalid' };
+  const epochFor = (year) => Date.UTC(year, mm - 1, dd, hh, min) - TAIPEI_OFFSET_MS;
+  let year = new Date(atMs + TAIPEI_OFFSET_MS).getUTCFullYear();
+  while (epochFor(year) < atMs) year += 1;
+  // Round-trip guard: 02-29 must not silently roll onto 03-01 in a non-leap
+  // year. 24:00 legitimately rolls onto the next day and is judged above.
+  if (hh < 24) {
+    const taipei = new Date(epochFor(year) + TAIPEI_OFFSET_MS);
+    if (taipei.getUTCMonth() !== mm - 1 || taipei.getUTCDate() !== dd) return { ok: false, why: 'scope_deadline_invalid' };
+  }
+  return { ok: true, epoch: epochFor(year) };
+}
+
+// The one registration check, run once before the batch and once again before
+// every delete. Any failure, timeout or unreadable answer fails it closed.
+// fleet answers `task approvals <id> --json` with
+//   {"matched": true, "approvals": [{"by", "scope", "at_ms", "msg_id",
+//     "executors", "source", "constraints"}]}
+// where at_ms is a STRING epoch-ms and executors an array of addresses. Only
+// stdout is parsed; a shape that drifts from this, a parse failure, two rows
+// sharing the msg_id, or any non-empty constraints all fail closed. There is
+// deliberately NO text-format fallback: the imagined key=value rows parsed
+// before never matched what fleet actually prints.
+function verifyRegistration({ task, msgId, listSha256, env = process.env } = {}) {
+  const fail = (why) => ({ ok: false, why });
+  if (!task || !msgId || !listSha256) return fail('registration_args_missing');
+  const r = spawnSync(fleetBinary(env), ['task', 'approvals', String(task), '--json'], {
+    encoding: 'utf8',
+    timeout: REGISTRATION_TIMEOUT_MS,
+    maxBuffer: 8 << 20,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  if (r.error || r.status !== 0 || !r.stdout) {
+    return fail(r.error && r.error.code === 'ETIMEDOUT' ? 'approvals_timeout' : 'approvals_unavailable');
+  }
+  let answer;
+  try { answer = JSON.parse(String(r.stdout)); } catch { return fail('approvals_parse_failed'); }
+  if (!answer || typeof answer !== 'object' || Array.isArray(answer) || !Array.isArray(answer.approvals)) {
+    return fail('approvals_not_array');
+  }
+  const want = String(msgId);
+  const matched = answer.approvals.filter((row) => row
+    && typeof row === 'object'
+    && !Array.isArray(row)
+    && row.msg_id === want);
+  if (matched.length === 0) return fail('approval_not_found');
+  // The same msg_id twice is not a registration this tool can read one way.
+  if (matched.length > 1) return fail('approval_ambiguous');
+  const row = matched[0];
+  if (typeof row.source !== 'string' || typeof row.scope !== 'string'
+    || typeof row.at_ms !== 'string' || typeof row.constraints !== 'string'
+    || !Array.isArray(row.executors) || !row.executors.every((e) => typeof e === 'string' && e)) {
+    return fail('approval_bad_row');
+  }
+  // The approving row carries source=approve (pm_ruling and every other
+  // source keep the batch stopped).
+  if (row.source !== 'approve') return fail('approval_not_found');
+  // This seat's address, from the shared fleet-task helper — unresolvable
+  // means unverified.
+  const seat = ownerAddress();
+  if (!seat) return fail('seat_unresolved');
+  if (!row.executors.includes(seat)) return fail('executor_not_seat');
+  // The tool cannot read extra conditions; an approval that carries any is
+  // not one it may act on.
+  if (row.constraints !== '') return fail('constraints_present');
+  const sha16 = String(listSha256).toLowerCase().slice(0, 16);
+  if (!sha16 || !row.scope.includes(sha16)) return fail('scope_sha_missing');
+  const atMs = Number(row.at_ms);
+  if (!Number.isFinite(atMs) || atMs <= 0) return fail('at_ms_missing');
+  const deadline = scopeDeadlineEpoch(row.scope, atMs);
+  if (!deadline.ok) return fail(deadline.why);
+  if (Date.now() > deadline.epoch) return fail('registration_expired');
+  return { ok: true, why: null, seat, deadline: deadline.epoch };
+}
+
+// The remote leg's precondition, judged BEFORE any network call: the
+// registered remote must be a name this repo's `git remote` actually lists
+// (never a URL — the list format check refuses one — and never an option, a
+// leading '-' the list check also refuses), and the branch must pass git's
+// own ref-name check. A miss keeps the tree as not_on_registered_branch.
+function registeredRemoteListed(repo, remote, remoteBranch) {
+  const ls = git(repo, ['remote']);
+  if (ls.status !== 0) return false;
+  const names = String(ls.stdout || '').split('\n').map((l) => l.trim()).filter(Boolean);
+  if (!names.includes(remote)) return false;
+  return git(repo, ['check-ref-format', '--branch', remoteBranch]).status === 0;
+}
+
+// Live remote check for one registered row: the list's head must be an
+// ancestor of — or exactly — the tip the remote answers for
+// refs/heads/<remote_branch> RIGHT NOW. Not found, unreachable, timed out or
+// unreadable all fail closed. Missing objects go through the SAME fetch shape
+// getRemoteTrunk uses — no ref is ever written.
+function registeredBranchContains(repo, remote, remoteBranch, head) {
+  const ref = `refs/heads/${remoteBranch}`;
+  const ls = git(repo, ['ls-remote', remote, ref], { timeout: 60000 });
+  if (ls.status !== 0) return { ok: false, remoteSha: null };
+  let remoteSha = null;
+  for (const line of ls.stdout.split('\n')) {
+    const parts = line.trim().split(/\s+/);
+    if (parts.length >= 2 && parts[1] === ref && /^[0-9a-f]{40}$/i.test(parts[0])) remoteSha = parts[0];
+  }
+  if (!remoteSha) return { ok: false, remoteSha: null };
+  if (remoteSha === head) return { ok: true, remoteSha };
+  let anc = git(repo, ['merge-base', '--is-ancestor', head, remoteSha]);
+  if (anc.status !== 0 && anc.status !== 1) {
+    const fetched = git(repo, [
+      'fetch', '--no-tags', '--no-write-fetch-head', '--refmap=', remote, remoteBranch,
+    ], { timeout: 120000 });
+    if (fetched.status !== 0) return { ok: false, remoteSha };
+    anc = git(repo, ['merge-base', '--is-ancestor', head, remoteSha]);
+  }
+  return { ok: anc.status === 0, remoteSha };
+}
+
+// A remote URL that names a path on THIS machine — absolute, relative or
+// file:// — means the "backup" lives on the same disk the worktree does: not
+// a backup, the leg refuses it. allowLocalRemote is a ctx test seam (the CLI
+// has no flag for it): the test fixtures' throwaway remotes are local paths.
+function remoteUrlIsLocalPath(url) {
+  const u = String(url || '').trim();
+  if (!u) return true; // unreadable answers as same-machine, fail closed
+  if (/^file:/i.test(u)) return true;
+  if (path.isAbsolute(u)) return true;
+  if (/^[a-z][a-z0-9+.-]*:/i.test(u)) return false; // a real transport: https:, ssh:, ...
+  if (/^[^/]*@[^/]*:/.test(u)) return false; // scp-like user@host:path
+  if (/^[^/:]+:[^/]/.test(u)) return false; // scp-like host:path
+  return true; // a relative path
+}
+
+// The row named ANOTHER repo to verify from: it must exist right now as a
+// real directory — never through a link — and be a working git repo.
+function registeredRemoteRepoUsable(remoteRepo) {
+  let st;
+  try { st = fs.lstatSync(remoteRepo); } catch { return false; }
+  if (st.isSymbolicLink() || !st.isDirectory()) return false;
+  return gitRepoAvailable(remoteRepo);
+}
+
+// The whole registered-remote leg for ONE row. When the row carries
+// remote_repo, every remote-side step — the remote-name check, the URL
+// locality check, ls-remote, the object fetch and the ancestry verdict — runs
+// in that other repo; without it, all of them run in repo itself and the
+// judgment is exactly what it was before the field existed. Every other leg
+// (path, HEAD, branch, clean, processes, mounts) keeps using repo either way.
+function registeredRemoteLeg({ repo, remote, remoteBranch, head, remoteRepo, allowLocalRemote } = {}) {
+  const legRepo = remoteRepo || repo;
+  if (remoteRepo && !registeredRemoteRepoUsable(remoteRepo)) return { ok: false, remoteSha: null };
+  if (!registeredRemoteListed(legRepo, remote, remoteBranch)) return { ok: false, remoteSha: null };
+  if (!allowLocalRemote) {
+    const u = git(legRepo, ['remote', 'get-url', remote]);
+    if (u.status !== 0 || remoteUrlIsLocalPath(u.stdout)) return { ok: false, remoteSha: null };
+  }
+  return registeredBranchContains(legRepo, remote, remoteBranch, head);
+}
+
+// The list path must BE the path git registered for the worktree — exactly,
+// never through a link — and must be a real directory right now.
+function registeredPathExact(repo, itemPath) {
+  let st;
+  try { st = fs.lstatSync(itemPath); } catch { return { ok: false, why: 'path_missing' }; }
+  if (st.isSymbolicLink() || !st.isDirectory()) return { ok: false, why: 'path_not_registered' };
+  const list = parseWorktreeList(repo);
+  if (!list) return { ok: false, why: 'worktree_list_unavailable' };
+  const wanted = path.resolve(itemPath);
+  if (!list.some((entry) => entry.path === wanted)) return { ok: false, why: 'path_not_registered' };
+  return { ok: true };
+}
+
+// The registered judgment for ONE row: the exact-path, live-HEAD, branch-tip
+// and registered-remote legs of this mode, over the shared rule's structure,
+// clean and use legs (judgeWorktree with registeredMode — the merged-mainline
+// leg alone is replaced, nothing else is touched).
+function judgeRegisteredWorktree({ item, ctx } = {}) {
+  const c = normalizeCtx(ctx);
+  if (!c.privateAncestorCache) c.privateAncestorCache = new Map();
+  const result = {
+    deletable: false,
+    reasons: [],
+    head: null,
+    branch: null,
+    blockers: [],
+    blocker_total: 0,
+    unmerged: emptyUnmerged(),
+  };
+  const reasons = [];
+  const exact = registeredPathExact(item.repo, item.path);
+  if (!exact.ok) reasons.push('git_metadata_missing');
+  const judged = judgeWorktree({ path: item.path, repo: item.repo, ctx: c, registeredMode: true });
+  reasons.push(...judged.reasons);
+  result.head = judged.head;
+  result.branch = judged.branch;
+  result.blockers = judged.blockers;
+  result.blocker_total = judged.blocker_total;
+  // The registered head is the commitment: the live HEAD — and the tip of any
+  // branch the worktree still has attached — must both be exactly it.
+  if (judged.head && judged.head !== item.head) reasons.push('head_changed');
+  if (judged.branch) {
+    const tip = classifiedRefProbe(item.repo, `refs/heads/${judged.branch}`);
+    if (tip.state !== 'ok' || tip.sha !== item.head) reasons.push('head_changed');
+  }
+  const remote = registeredRemoteLeg({
+    repo: item.repo,
+    remote: item.remote,
+    remoteBranch: item.remote_branch,
+    head: item.head,
+    remoteRepo: item.remote_repo,
+    allowLocalRemote: c.allowLocalRemote === true,
+  });
+  if (!remote.ok) reasons.push('not_on_registered_branch');
+  return finish(result, reasons);
+}
+
+// The registered-list driver: one JSON row per list entry, then a summary
+// line. The registration gates the batch up front, and again before EVERY
+// delete — a check that stops holding stops the whole rest of the batch.
+function runRegisteredList({ items, listSha256, registration, task, repo, yes, ctx } = {}) {
+  const printRow = (row) => process.stdout.write(`${JSON.stringify(row)}\n`);
+  const rows = [];
+  let regOk = true;
+  let regWhy = null;
+  const first = verifyRegistration({ task, msgId: registration, listSha256 });
+  if (!first.ok) { regOk = false; regWhy = first.why; }
+  let deleted = 0;
+  for (const item of items) {
+    const itemRepo = item.repo || repo;
+    const row = {
+      path: path.resolve(item.path),
+      head: item.head,
+      // The row echoes the optional second repo it was verified from.
+      ...(item.remote_repo !== undefined ? { remote_repo: item.remote_repo } : {}),
+      deletable: false,
+      reasons: [],
+      removed: false,
+      registration: regOk
+        ? { task, msg_id: registration, valid: true }
+        : { task, msg_id: registration, valid: false, why: regWhy },
+    };
+    if (!regOk) {
+      row.reasons = ['registration_invalid'];
+    } else if (!yes) {
+      const j = judgeRegisteredWorktree({ item: { ...item, repo: itemRepo }, ctx });
+      row.deletable = j.deletable;
+      row.reasons = j.reasons;
+      if (j.head) row.head = j.head;
+      row.judged_only = true;
+    } else {
+      const again = verifyRegistration({ task, msgId: registration, listSha256 });
+      if (!again.ok) {
+        regOk = false;
+        regWhy = again.why;
+        row.registration = { task, msg_id: registration, valid: false, why: regWhy };
+        row.reasons = ['registration_invalid'];
+      } else {
+        const j = judgeRegisteredWorktree({ item: { ...item, repo: itemRepo }, ctx });
+        if (!j.deletable) {
+          row.deletable = false;
+          row.reasons = j.reasons;
+        } else {
+          const d = deleteWorktree({
+            path: item.path,
+            repo: itemRepo,
+            ctx,
+            expect: { head: item.head, branch: null, markerSha256: null },
+            registeredMode: true,
+          });
+          row.deletable = d.deletable;
+          row.reasons = d.reasons;
+          row.removed = Boolean(d.removed);
+          if (row.removed) {
+            deleted += 1;
+            logWorktreeRemoval({
+              remover: 'safe-delete.js',
+              repo: itemRepo,
+              path: row.path,
+              branch: d.branch || null,
+              reason: 'registered_list',
+              lock: 'held_by_us',
+              live_pids: [],
+              outcome: 'removed',
+              registration,
+            });
+          }
+        }
+      }
+    }
+    printRow(row);
+    rows.push(row);
+  }
+  const reasons = {};
+  let skipped = 0;
+  for (const row of rows) {
+    if (row.removed) continue;
+    skipped += 1;
+    for (const r of row.reasons) reasons[r] = (reasons[r] || 0) + 1;
+  }
+  process.stdout.write(`${JSON.stringify({
+    schema: SCHEMA,
+    mode: 'registered-list',
+    total: rows.length,
+    deleted,
+    skipped,
+    reasons,
+  })}\n`);
+  return 0;
+}
+
+
 function usage() {
   process.stderr.write(
     'usage: safe-delete.js judge|delete --repo <dir> [--worktree <path>]... [--branch <name>]... '
-    + '[--list <file>] [--yes] [--test-proc-root <dir>] --json\n',
+    + '[--list <file>] [--yes] [--test-proc-root <dir>] --json\n'
+    + '       safe-delete.js judge|delete --repo <dir> '
+    + '--registered-list <file> --registration <msg-id> --task <id> [--yes] [--test-proc-root <dir>]\n',
   );
 }
 
@@ -3354,6 +3723,9 @@ function main(argv) {
   let expectBranch = null;
   let expectMarkerSha256 = null;
   let listFile = null;
+  let registeredListFile = null;
+  let registration = null;
+  let task = null;
   let yes = false;
   const worktrees = [];
   const branches = [];
@@ -3372,6 +3744,15 @@ function main(argv) {
     } else if (a === '--list') {
       if (i + 1 >= argv.length) { usage(); return 2; }
       listFile = argv[++i];
+    } else if (a === '--registered-list') {
+      if (i + 1 >= argv.length) { usage(); return 2; }
+      registeredListFile = argv[++i];
+    } else if (a === '--registration') {
+      if (i + 1 >= argv.length) { usage(); return 2; }
+      registration = argv[++i];
+    } else if (a === '--task') {
+      if (i + 1 >= argv.length) { usage(); return 2; }
+      task = argv[++i];
     } else if (a === '--yes') {
       yes = true;
     } else if (a === '--test-proc-root') {
@@ -3400,8 +3781,41 @@ function main(argv) {
     return 2;
   }
   if (command !== 'delete' && yes) { usage(); return 2; }
+  // registered-list mode: the three arguments are inseparable, and the mode
+  // never mixes with the plain --list / --worktree / --branch forms.
+  const regArgs = [registeredListFile, registration, task].filter((v) => v !== null);
+  if (regArgs.length > 0 && regArgs.length < 3) { usage(); return 2; }
+  if (registeredListFile && (listFile || worktrees.length > 0 || branches.length > 0)) {
+    usage();
+    return 2;
+  }
   void json;
   const ctx = createContext(testProcRoot ? { procRoot: testProcRoot } : {});
+  if (registeredListFile) {
+    // Read ONCE: the sha256 the registration is checked against is computed
+    // from exactly these bytes, and the file is never re-read.
+    let rawList;
+    try { rawList = fs.readFileSync(registeredListFile); } catch {
+      process.stderr.write('safe-delete: --registered-list file unreadable\n');
+      return 2;
+    }
+    const parsed = parseRegisteredList(rawList.toString('utf8'));
+    if (parsed.error) {
+      // One malformed row rejects the whole list: nothing is judged or deleted.
+      process.stderr.write(`safe-delete: --registered-list rejected: ${parsed.error}\n`);
+      return 2;
+    }
+    const listSha256 = crypto.createHash('sha256').update(rawList).digest('hex');
+    return runRegisteredList({
+      items: parsed.items,
+      listSha256,
+      registration,
+      task,
+      repo,
+      yes,
+      ctx,
+    });
+  }
   if (listFile) {
     let raw;
     try { raw = fs.readFileSync(listFile, 'utf8'); } catch {
@@ -3548,13 +3962,23 @@ module.exports = {
   refreshProcSnapshot,
   processUsesDir,
   classifyProcess,
+  targetPrefixes,
+  procCwdState,
   hasPrivateOwnedAncestor,
+  ownMountInsideTarget,
   buildJunkPatterns,
   autoCleanStatus,
   statusPathExempt,
   backupInsideTarget,
   listUnmerged,
   removeOwnScratch,
+  parseRegisteredList,
+  verifyRegistration,
+  scopeDeadlineEpoch,
+  judgeRegisteredWorktree,
+  runRegisteredList,
+  registeredBranchContains,
+  registeredPathExact,
   suggestWorktreeRemove,
   suggestWorktreeRemovePinned,
   suggestBranchDelete,

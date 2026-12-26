@@ -25,9 +25,12 @@
 #   3. $REPO_ROOT/.claude/review-loop-config.md    (autopilot's own repo, dogfood)
 #   4. project-config-template/review-loop-config.md  (the roster itself)
 # The template is the only roster (unreadable = exit 3). A repo file is overlaid on it by
-# scripts/lib/roster-overlay.js: seat fields are legal only inside an override block
-# (`- override: <group> | until YYYY-MM-DD | <reason>` + the group's whole field set), otherwise
-# exit 3 with the fix printed. JSON gains roster_overrides: [{group, until, reason}].
+# scripts/lib/roster-overlay.js: seat fields belong inside an override block
+# (`- override: <group> | until YYYY-MM-DD | <reason>` + the group's whole field set). A group that does
+# not qualify is IGNORED, not fatal: that whole group falls back to the roster, one stderr line per group
+# names the file, the field names and the fix, and at most 8 such lines are printed. Exit 3 stays for an
+# unreadable roster or repo file only. JSON gains roster_overrides: [{group, until, reason}] for the
+# overrides that actually applied.
 # REVIEW_LOOP_ROSTER_TEMPLATE (TEST-ONLY) replaces the roster file; REVIEW_LOOP_CONFIG_OVERRIDE only chooses the repo-layer file and
 # follows the same overlay rules (it never bypasses the roster).
 #
@@ -61,6 +64,15 @@ set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+
+# Fleet-Task 01MAPY2SXRVQSA1C3FJ4W1CZZQ: the fleet model pool owns the agy defaults and renames
+# (lib/agy-model-alias.sh: agy_default_model <role>, agy_rename_model <model>). An unreadable lib
+# leaves the static slug and no rename in place, so resolution never depends on it.
+_AGY_POOL_LIB="$SCRIPT_DIR/lib/agy-model-alias.sh"
+if [[ -r "$_AGY_POOL_LIB" ]]; then
+  # shellcheck source=lib/agy-model-alias.sh
+  . "$_AGY_POOL_LIB"
+fi
 
 # Built-in defaults for NON-SEAT knobs only. Seats (reviewer / implementer / verification author /
 # qc_panel / consult / discuss) have no built-in values: the roster is
@@ -733,6 +745,8 @@ if [[ -n "$PACKET_DENY_EXTRA_RAW" ]]; then
   PACKET_DENY_EXTRA_JSON+="]"
 fi
 MIN_PANEL_SIZE="$(read_field "$CONFIG" min_panel_size "$DEF_MIN_PANEL_SIZE")"
+CN_MODELS="$(read_field "$CONFIG" cn_models "allow")"
+case "$CN_MODELS" in allow|deny) ;; *) CN_MODELS="deny" ;; esac
 # Fail-safe: must be an integer >= 1, else fall back to the safe default. Standalone —
 # NOT coupled to required_review_families (lens diversity != family decorrelation).
 if ! { [[ "$MIN_PANEL_SIZE" =~ ^[0-9]+$ ]] && [[ "$MIN_PANEL_SIZE" -ge 1 ]]; }; then
@@ -772,19 +786,114 @@ family_of() {
   esac
 }
 
-# Static agy slug for the gemini-flash alias. Rails that accept a
-# gemini-flash[-tier] alias still re-query `agy models` before spend and fail
-# closed when the host has no match. This case arm is the only copy of the slug.
+# The gemini-flash alias resolves to the fleet model pool's agy reviewer default
+# (lib/agy-model-alias.sh agy_default_model reviewer). Rails that accept a gemini-flash[-tier] alias
+# still re-query `agy models` before spend and fail closed when the host has no match. This case arm
+# is the only copy of the slug.
+# Exam/qualification paths (AUTOPILOT_AGY_POOL_RENAME=off) keep the static slug.
 normalize_agy_alias() {
   case "$1" in
-    gemini-flash) printf '%s' 'gemini-4-carbon-high' ;;
+    gemini-flash)
+      if [[ "${AUTOPILOT_AGY_POOL_RENAME:-}" != "off" ]] && declare -F agy_default_model >/dev/null 2>&1; then
+        printf '%s' "$(agy_default_model reviewer)"
+      else
+        printf '%s' 'gemini-4-neon-high'
+      fi
+      ;;
     *) printf '%s' "$1" ;;
   esac
+}
+
+# agy seat with no written retreat (Fleet-Task 01MAPY2SXRVQSA1C3FJ4W1CZZQ): the general retreat
+# rule's first seat of a DIFFERENT family. Candidates come from the same routing-table.json (pace)
+# lists the dispatch side walks — reviewer: fallback.reviewer; implementer: priority.implementer
+# joined with noncq-pools.json + role_models.implementer — never codex, never a rung that needs an
+# endpoint these fields cannot spell. Prints "<model>\t<effort>\t<runner>" for the first candidate
+# whose family differs from the seat's (and from a declared verification author, so a synthesized
+# rung cannot trip the Famguard below); prints nothing when no other family is available.
+agy_cross_family_rung() { # $1 = reviewer|implementer, $2 = seat model
+  local _seat_family _va_family _line _model _effort _runner _family
+  _seat_family="$(family_of "$2")"
+  [[ -n "$_seat_family" && "$_seat_family" != "unknown" ]] || return 0
+  _va_family="unknown"
+  if [[ "${VER_AUTH_PRESENT:-false}" == "true" ]]; then
+    _va_family="$(family_of "${VER_AUTH_ENGINE:-}")"
+  fi
+  while IFS=$'\t' read -r _model _effort _runner; do
+    [[ -n "$_model" && -n "$_effort" && -n "$_runner" ]] || continue
+    _family="$(family_of "$_model")"
+    [[ "$_family" == "unknown" || "$_family" == "$_seat_family" ]] && continue
+    [[ "$_va_family" != "unknown" && "$_family" == "$_va_family" ]] && continue
+    printf '%s\t%s\t%s' "$_model" "$_effort" "$_runner"
+    return 0
+  done < <(node -e '
+const fs = require("fs");
+const read = (p) => { try { return JSON.parse(fs.readFileSync(p, "utf8")) || {}; } catch (e) { return {}; } };
+const roles = read(process.argv[1]);
+const pools = read(process.argv[2]);
+const role = process.argv[3];
+const pace = (roles && roles.pace) || {};
+const EFFORTS = new Set(["default", "low", "medium", "high", "xhigh", "max"]);
+const out = [];
+const push = (model, effort, runner, runners) => {
+  const m = String(model || "").trim();
+  const e = String(effort || "high").trim() || "high";
+  const r = String(runner || "").trim();
+  if (!m || !r || !EFFORTS.has(e) || !runners.has(r)) return;
+  if (/[\s@#]/.test(m) || /[\s@#\/]/.test(r) || /[\s@#\/]/.test(e)) return;
+  out.push([m, e, r].join("\t"));
+};
+if (role === "reviewer") {
+  const runners = new Set(["agy", "grok", "cursor", "kimi"]);
+  const list = (pace.fallback && Array.isArray(pace.fallback.reviewer)) ? pace.fallback.reviewer : [];
+  for (const r of list) {
+    if (!r || typeof r !== "object" || r.endpoint) continue;
+    push(r.model || r.engine, r.effort, r.runner, runners);
+  }
+} else {
+  const runners = new Set(["auto", "agy", "grok", "cc-shim", "pi", "claude-native", "cursor", "opencode", "kimi", "qoderclicn"]);
+  const keys = Array.isArray(pace.priority && pace.priority.implementer) ? pace.priority.implementer : [];
+  const roleModels = (pace.role_models && pace.role_models.implementer) || {};
+  const index = new Map();
+  const src = (pools && typeof pools === "object" && !Array.isArray(pools)) ? pools : {};
+  for (const [k, v] of Object.entries(src)) {
+    if (!v || typeof v !== "object") continue;
+    const key = String(v.key || k || "").trim();
+    if (key && !index.has(key)) index.set(key, v);
+  }
+  for (const raw of keys) {
+    const k = String(raw || "").trim();
+    if (!k || k === "codex") continue;
+    const pool = index.get(k);
+    if (!pool || pool.endpoint) continue;
+    push(roleModels[k] || pool.model, pool.effort, pool.runner, runners);
+  }
+}
+process.stdout.write(out.length ? out.join("\n") + "\n" : "");
+' "$SCRIPT_DIR/lib/routing-table.json" "$SCRIPT_DIR/lib/noncq-pools.json" "$1" 2>/dev/null)
+  return 0
 }
 
 # The reviewer seat is not expanded with the qc_panel loop above. A config that
 # writes the alias (or inherits one) must emit the same slug.
 REV_ENGINE="$(normalize_agy_alias "$REV_ENGINE")"
+
+# Fleet-Task 01MAPY2SXRVQSA1C3FJ4W1CZZQ: an agy reviewer / implementer seat that names an old model
+# is renamed to its live id HERE, before the ladder synthesis, the cloud-fallback rungs and the
+# family checks below are computed from it. The announcement goes to stderr only; stdout stays the
+# JSON. Exam/qualification paths (AUTOPILOT_AGY_POOL_RENAME=off) never rename, and the "claude via
+# agy" seat (agyclaude: an anthropic model on the agy rail) is not an agy pool seat, so it is left
+# alone. *_CFG keeps the name the config wrote: the carbon rules below still recognise that seat.
+REV_ENGINE_CFG="$REV_ENGINE"
+IMPL_ENGINE_CFG="$IMPL_ENGINE"
+if [[ "${AUTOPILOT_AGY_POOL_RENAME:-}" != "off" ]] && declare -F agy_rename_model >/dev/null 2>&1; then
+  if [[ "$REV_RUNNER" == "agy" && -n "$REV_ENGINE" && "$(family_of "$REV_ENGINE")" == "google" ]]; then
+    REV_ENGINE="$(agy_rename_model "$REV_ENGINE")"
+  fi
+  if [[ "$IMPL_RUNNER" == "agy" && -n "$IMPL_ENGINE" && "$(family_of "$IMPL_ENGINE")" == "google" ]]; then
+    IMPL_ENGINE="$(agy_rename_model "$IMPL_ENGINE")"
+  fi
+fi
 
 # Expand the "all-calibrated" preset to the calibrated 5-family roster if matched exactly (trimmed/case-insensitive)
 _qc_panel_norm="$(printf '%s' "$QC_PANEL_RAW" | tr '[:upper:]' '[:lower:]' | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')"
@@ -1100,14 +1209,20 @@ elif [[ -n "$IMPL_LADDER_RAW" ]]; then
   IMPL_LADDER_JSON+="]"
   [[ "$_ladder_first" -eq 1 ]] && IMPL_LADDER_JSON="[]"
 fi
-# agy carbon implementer, ladder left empty: rung 0 is that id, rung 1 is neon
-# of the same tier. The existing ladder climb (repair round) is the next rung.
-# `auto` and an explicit list are left alone. The roster implementer is not carbon.
-if [[ -z "$IMPL_LADDER_RAW" && "$IMPL_RUNNER" == "agy" && "$IMPL_ENGINE" == gemini-4-carbon-* ]]; then
+# agy carbon implementer, ladder left empty: rung 0 is that id (the live id after the pool rename
+# above), rung 1 is the general retreat rule's first seat of a DIFFERENT family — the old
+# neon-same-tier rung is the renamed seat itself, a model retreating to itself. The existing ladder
+# climb (repair round) is the next rung. `auto` and an explicit list are left alone, and so is a
+# seat that was not written as carbon. No other family available ⇒ the ladder stays empty.
+if [[ -z "$IMPL_LADDER_RAW" && "$IMPL_RUNNER" == "agy" && "$IMPL_ENGINE_CFG" == gemini-4-carbon-* ]]; then
   _impl_tier="${IMPL_ENGINE##*-}"
   case "$_impl_tier" in
     low|medium|high)
-      IMPL_LADDER_JSON="[{\"engine\": \"$(json_escape "$IMPL_ENGINE")\", \"effort\": \"${_impl_tier}\", \"runner\": \"agy\"}, {\"engine\": \"gemini-4-neon-${_impl_tier}\", \"effort\": \"${_impl_tier}\", \"runner\": \"agy\"}]"
+      _impl_r1_engine=""; _impl_r1_effort=""; _impl_r1_runner=""
+      IFS=$'\t' read -r _impl_r1_engine _impl_r1_effort _impl_r1_runner < <(agy_cross_family_rung implementer "$IMPL_ENGINE") || true
+      if [[ -n "$_impl_r1_engine" && -n "$_impl_r1_effort" && -n "$_impl_r1_runner" ]]; then
+        IMPL_LADDER_JSON="[{\"engine\": \"$(json_escape "$IMPL_ENGINE")\", \"effort\": \"${_impl_tier}\", \"runner\": \"agy\"}, {\"engine\": \"$(json_escape "$_impl_r1_engine")\", \"effort\": \"${_impl_r1_effort}\", \"runner\": \"${_impl_r1_runner}\"}]"
+      fi
       ;;
   esac
 fi
@@ -1159,16 +1274,22 @@ case "$REVIEWER_ON_ENGINE_UNAVAILABLE" in
     ;;
 esac
 REVIEWER_CLOUD_FALLBACK_RUNGS_RAW="$(read_field "$CONFIG" reviewer_cloud_fallback_rung "")"
-# agy carbon reviewer: an empty rung is neon of the same tier. An explicit rung is kept.
-# An unset reviewer policy becomes cloud-fallback whether the rung was supplied or defaulted,
-# so carbon failing retreats without asking. The global on_engine_unavailable is not rewritten.
-# A spelled gemini-4-carbon-* id lands here. Non-agy and non-carbon reviewers are unchanged.
-if [[ "$REV_RUNNER" == "agy" && "$REV_ENGINE" == gemini-4-carbon-* ]]; then
-  _agy_tier="${REV_ENGINE##*-}"
+# agy carbon reviewer: an empty rung is the general retreat rule's first seat of a DIFFERENT family
+# (the old neon-same-tier fill is the renamed seat itself); with no other family available the rung
+# stays empty. An explicit rung is kept. An unset reviewer policy becomes cloud-fallback whether the
+# rung was supplied or defaulted, so carbon failing retreats without asking. The global
+# on_engine_unavailable is not rewritten. A spelled gemini-4-carbon-* id lands here. Non-agy and
+# non-carbon reviewers are unchanged.
+if [[ "$REV_RUNNER" == "agy" && "$REV_ENGINE_CFG" == gemini-4-carbon-* ]]; then
+  _agy_tier="${REV_ENGINE_CFG##*-}"
   case "$_agy_tier" in
     low|medium|high)
       if [[ -z "$REVIEWER_CLOUD_FALLBACK_RUNGS_RAW" ]]; then
-        REVIEWER_CLOUD_FALLBACK_RUNGS_RAW="gemini-4-neon-${_agy_tier}/${_agy_tier}@agy"
+        _agy_r1_engine=""; _agy_r1_effort=""; _agy_r1_runner=""
+        IFS=$'\t' read -r _agy_r1_engine _agy_r1_effort _agy_r1_runner < <(agy_cross_family_rung reviewer "$REV_ENGINE") || true
+        if [[ -n "$_agy_r1_engine" && -n "$_agy_r1_effort" && -n "$_agy_r1_runner" ]]; then
+          REVIEWER_CLOUD_FALLBACK_RUNGS_RAW="${_agy_r1_engine}/${_agy_r1_effort}@${_agy_r1_runner}"
+        fi
       fi
       if [[ "$_reviewer_policy_unset" -eq 1 ]]; then
         REVIEWER_ON_ENGINE_UNAVAILABLE="cloud-fallback"
@@ -1970,14 +2091,16 @@ fi
 # retreat is the implementer's model on purpose (gpt-6.1-sol, openai) while the reviewer seat
 # stays alibaba. The explicit-ladder rung-0 check is below; an empty ladder is not an explicit
 # rung 0, so the shipped gpt-6.1-sol retreat still resolves.
-# One exception: agy carbon to agy neon of the same tier. Every other same-family pair exits 3.
+# One exception: a seat written as agy carbon with an EXPLICIT agy neon rung of the same tier (the
+# name the config wrote is what counts: the seat itself may already carry the renamed live id).
+# Every other same-family pair exits 3.
 if [[ "$REVIEWER_CLOUD_FALLBACK_RUNG_JSON" != "null" ]]; then
   _rcf_family="$(family_of "$_rcfe")"
   _agy_model_step=0
   if [[ "$REV_RUNNER" == "agy" && "$_rcfr" == "agy" \
-        && "$REV_ENGINE" == gemini-4-carbon-* \
+        && "$REV_ENGINE_CFG" == gemini-4-carbon-* \
         && "$_rcfe" == gemini-4-neon-* \
-        && "${REV_ENGINE##*-}" == "${_rcfe##*-}" ]]; then
+        && "${REV_ENGINE_CFG##*-}" == "${_rcfe##*-}" ]]; then
     _agy_model_step=1
   fi
   if [[ "$_agy_model_step" -eq 0 && "$_rcf_family" != "unknown" && "$_rcf_family" == "$REV_FAMILY" ]]; then
@@ -2153,7 +2276,8 @@ if (seats.length === 0) {
     if (s.endpoint) kv.push(prefix + "_endpoint=" + s.endpoint);
   };
   // A repo file may hold seat fields only inside a dated override of their group (roster-overlay.js), so each
-  // group written gets its declaration line first; without it the next resolve exits 3.
+  // group written gets its declaration line first; without it the overlay ignores the group and the next
+  // resolve seats the roster engine instead of the recommendation.
   const until = new Date(Date.now() + 90 * 86400000).toISOString().slice(0, 10);
   const decl = (group) => kv.push("override=" + group + " | until " + until + " | recommended by resolve-review-loop from the topology when plan_review is auto and the topology has no plan_review_panel");
   decl("plan_reviewer");
@@ -3394,6 +3518,7 @@ if [[ -n "$FIELD" ]]; then
     brain_seat) printf '%s\n' "$BRAIN_SEAT_JSON" ;;
     override_admitted_seats) printf '%s\n' "$OVERRIDE_ADMITTED_JSON" ;;
     roster_overrides) printf '%s\n' "$ROSTER_OVERRIDES_JSON" ;;
+    cn_models) printf '%s\n' "$CN_MODELS" ;;
     *) echo "unknown field: $FIELD" >&2; exit 2 ;;
   esac
   exit "$ENFORCE_EXIT"
@@ -3422,6 +3547,13 @@ SEATS_ARGS=(
   "$(json_escape "$REVIEWER_ON_ENGINE_UNAVAILABLE")"
   "$REVIEWER_CLOUD_FALLBACK_RUNG_JSON"
 )
+# cn_models is emitted only when deny (like cloud_fallback_rung above); absent means allow.
+CN_MODELS_FMT=""
+CN_MODELS_ARGS=()
+if [[ "$CN_MODELS" == "deny" ]]; then
+  CN_MODELS_FMT=', "cn_models": "%s"'
+  CN_MODELS_ARGS=("$CN_MODELS")
+fi
 PLAN_FMT=', "plan_review": "%s", "plan_review_resolved_from": "%s", "plan_review_same_family_as_depth0": %s, "hetero_review": "%s", "hetero_review_resolved_from": "%s", "plan_reviewer_engine": "%s", "plan_reviewer_effort": "%s", "plan_reviewer_runner": "%s", "plan_reviewer_endpoint": "%s", "plan_deep_reviewer_engine": "%s", "plan_deep_reviewer_effort": "%s", "plan_deep_reviewer_runner": "%s", "plan_deep_reviewer_endpoint": "%s", "plan_review_max_generations": %s, "plan_review_max_wall_seconds": %s, "plan_review_growth_warn_ratio": %s, "plan_review_growth_stop_ratio": %s'
 PLAN_ARGS=(
   "$PLAN_REVIEW"
@@ -3453,7 +3585,7 @@ if [[ -n "$CLOUD_FALLBACK_RUNG_JSON" ]]; then
 fi
 
 if [[ "$CHECK_SCORECARD" == "1" ]]; then
-  printf '{ "reviewer_engine": "%s", "reviewer_effort": "%s", "reviewer_runner": "%s", "implementer_engine": "%s", "implementer_effort": "%s", "implementer_runner": "%s", "implementer_ladder": %s, "ladder_start_rung_judgment": %s, "loop_max_rounds": %s, "loop_convergence_verdict": "%s", "spec_review": "%s", "independent_harness": "%s", "qc_panel": %s, "qc_panel_aggregation": "%s", "in_rail_review": "%s", "review_risk": "%s", "required_review_families": %s, "l1_required": %s, "cross_family_required": %s, "cross_family_satisfied": %s, "review_diff_scope": "%s", "review_packet_deny_extra": %s, "source": "%s", "work_domain": "%s", "domain_source": "%s", "reviewer_qualified": %s, "fallback_ladder": %s, "fallback_ladder_implementer_family": "%s", "capability_state_source": "%s", "quota_status": "%s", "quota_reset_at": %s, "skill_mode_requested": "%s", "skill_mode_effective": "%s", "capability_warnings": %s, "reviewer_endpoint": "%s", "reviewer_family": "%s", "implementer_endpoint": "%s", "verification_author_present": %s, "verification_author_engine": "%s", "verification_author_runner": "%s", "verification_author_effort": "%s", "verification_author_endpoint": "%s", "verification_author_family": "%s", "implementer_family": "%s", "config_path": "%s", "min_panel_size": %s, "on_engine_unavailable": "%s", "reviewer_engine_low_risk": "%s", "reviewer_effort_low_risk": "%s", "on_family_conflict": "%s", "reviewer_fallback_preference": %s, "reviewer_fallback_preference_low_risk": %s'"${READINESS_FMT}""${PLAN_FMT}""${SEATS_FMT}""${FMT_SUFFIX}" \
+  printf '{ "reviewer_engine": "%s", "reviewer_effort": "%s", "reviewer_runner": "%s", "implementer_engine": "%s", "implementer_effort": "%s", "implementer_runner": "%s", "implementer_ladder": %s, "ladder_start_rung_judgment": %s, "loop_max_rounds": %s, "loop_convergence_verdict": "%s", "spec_review": "%s", "independent_harness": "%s", "qc_panel": %s, "qc_panel_aggregation": "%s", "in_rail_review": "%s", "review_risk": "%s", "required_review_families": %s, "l1_required": %s, "cross_family_required": %s, "cross_family_satisfied": %s, "review_diff_scope": "%s", "review_packet_deny_extra": %s, "source": "%s", "work_domain": "%s", "domain_source": "%s", "reviewer_qualified": %s, "fallback_ladder": %s, "fallback_ladder_implementer_family": "%s", "capability_state_source": "%s", "quota_status": "%s", "quota_reset_at": %s, "skill_mode_requested": "%s", "skill_mode_effective": "%s", "capability_warnings": %s, "reviewer_endpoint": "%s", "reviewer_family": "%s", "implementer_endpoint": "%s", "verification_author_present": %s, "verification_author_engine": "%s", "verification_author_runner": "%s", "verification_author_effort": "%s", "verification_author_endpoint": "%s", "verification_author_family": "%s", "implementer_family": "%s", "config_path": "%s", "min_panel_size": %s, "on_engine_unavailable": "%s", "reviewer_engine_low_risk": "%s", "reviewer_effort_low_risk": "%s", "on_family_conflict": "%s", "reviewer_fallback_preference": %s, "reviewer_fallback_preference_low_risk": %s'"${READINESS_FMT}""${PLAN_FMT}""${SEATS_FMT}""${CN_MODELS_FMT}""${FMT_SUFFIX}" \
     "$(json_escape "$REV_ENGINE")" "$REV_EFFORT" "$REV_RUNNER" \
     "$(json_escape "$IMPL_ENGINE")" "$IMPL_EFFORT" "$IMPL_RUNNER" "$IMPL_LADDER_JSON" "$LADDER_START_RUNG_JUDGMENT" \
     "$MAX_ROUNDS" "$(json_escape "$CONVERGE")" "$SPEC_REVIEW" "$HARNESS" \
@@ -3462,9 +3594,9 @@ if [[ "$CHECK_SCORECARD" == "1" ]]; then
     "$REVIEWER_QUALIFIED" "$FALLBACK_LADDER_JSON" "$IMPL_FAMILY" \
     "$CAP_STATE_SOURCE" "$CAP_QUOTA_STATUS" "$CAP_QUOTA_RESET_AT" "$CAP_SKILL_MODE_REQ" "$CAP_SKILL_MODE_EFF" "$CAP_WARNINGS_JSON" \
     "$REV_ENDPOINT" "$(json_escape "$REV_FAMILY")" "$IMPL_ENDPOINT" "$VER_AUTH_PRESENT" "$(json_escape "$VER_AUTH_ENGINE")" "$(json_escape "$VER_AUTH_RUNNER")" "$(json_escape "$VER_AUTH_EFFORT")" "$(json_escape "$VER_AUTH_ENDPOINT")" "$(json_escape "$VER_AUTH_FAMILY")" "$(json_escape "$IMPL_FAMILY")" "$(json_escape "$CONFIG_PATH")" \
-    "$MIN_PANEL_SIZE" "$(json_escape "$ON_ENGINE_UNAVAILABLE")" "$(json_escape "$REV_ENGINE_LOW_RISK")" "$REV_EFFORT_LOW_RISK" "$ON_FAMILY_CONFLICT" "$REV_FB_PREF_JSON" "$REV_FB_PREF_LOW_JSON" "${READINESS_ARGS[@]}" "${PLAN_ARGS[@]}" "${SEATS_ARGS[@]}" "${ARGS_SUFFIX[@]}"
+    "$MIN_PANEL_SIZE" "$(json_escape "$ON_ENGINE_UNAVAILABLE")" "$(json_escape "$REV_ENGINE_LOW_RISK")" "$REV_EFFORT_LOW_RISK" "$ON_FAMILY_CONFLICT" "$REV_FB_PREF_JSON" "$REV_FB_PREF_LOW_JSON" "${READINESS_ARGS[@]}" "${PLAN_ARGS[@]}" "${SEATS_ARGS[@]}" "${CN_MODELS_ARGS[@]}" "${ARGS_SUFFIX[@]}"
 else
-  printf '{ "reviewer_engine": "%s", "reviewer_effort": "%s", "reviewer_runner": "%s", "implementer_engine": "%s", "implementer_effort": "%s", "implementer_runner": "%s", "implementer_ladder": %s, "ladder_start_rung_judgment": %s, "loop_max_rounds": %s, "loop_convergence_verdict": "%s", "spec_review": "%s", "independent_harness": "%s", "qc_panel": %s, "qc_panel_aggregation": "%s", "in_rail_review": "%s", "review_risk": "%s", "required_review_families": %s, "l1_required": %s, "cross_family_required": %s, "cross_family_satisfied": %s, "review_diff_scope": "%s", "review_packet_deny_extra": %s, "source": "%s", "work_domain": "%s", "domain_source": "%s", "capability_state_source": "%s", "quota_status": "%s", "quota_reset_at": %s, "skill_mode_requested": "%s", "skill_mode_effective": "%s", "capability_warnings": %s, "reviewer_endpoint": "%s", "reviewer_family": "%s", "implementer_endpoint": "%s", "verification_author_present": %s, "verification_author_engine": "%s", "verification_author_runner": "%s", "verification_author_effort": "%s", "verification_author_endpoint": "%s", "verification_author_family": "%s", "implementer_family": "%s", "config_path": "%s", "min_panel_size": %s, "on_engine_unavailable": "%s", "reviewer_engine_low_risk": "%s", "reviewer_effort_low_risk": "%s", "on_family_conflict": "%s", "reviewer_fallback_preference": %s, "reviewer_fallback_preference_low_risk": %s'"${READINESS_FMT}""${PLAN_FMT}""${SEATS_FMT}""${FMT_SUFFIX}" \
+  printf '{ "reviewer_engine": "%s", "reviewer_effort": "%s", "reviewer_runner": "%s", "implementer_engine": "%s", "implementer_effort": "%s", "implementer_runner": "%s", "implementer_ladder": %s, "ladder_start_rung_judgment": %s, "loop_max_rounds": %s, "loop_convergence_verdict": "%s", "spec_review": "%s", "independent_harness": "%s", "qc_panel": %s, "qc_panel_aggregation": "%s", "in_rail_review": "%s", "review_risk": "%s", "required_review_families": %s, "l1_required": %s, "cross_family_required": %s, "cross_family_satisfied": %s, "review_diff_scope": "%s", "review_packet_deny_extra": %s, "source": "%s", "work_domain": "%s", "domain_source": "%s", "capability_state_source": "%s", "quota_status": "%s", "quota_reset_at": %s, "skill_mode_requested": "%s", "skill_mode_effective": "%s", "capability_warnings": %s, "reviewer_endpoint": "%s", "reviewer_family": "%s", "implementer_endpoint": "%s", "verification_author_present": %s, "verification_author_engine": "%s", "verification_author_runner": "%s", "verification_author_effort": "%s", "verification_author_endpoint": "%s", "verification_author_family": "%s", "implementer_family": "%s", "config_path": "%s", "min_panel_size": %s, "on_engine_unavailable": "%s", "reviewer_engine_low_risk": "%s", "reviewer_effort_low_risk": "%s", "on_family_conflict": "%s", "reviewer_fallback_preference": %s, "reviewer_fallback_preference_low_risk": %s'"${READINESS_FMT}""${PLAN_FMT}""${SEATS_FMT}""${CN_MODELS_FMT}""${FMT_SUFFIX}" \
     "$(json_escape "$REV_ENGINE")" "$REV_EFFORT" "$REV_RUNNER" \
     "$(json_escape "$IMPL_ENGINE")" "$IMPL_EFFORT" "$IMPL_RUNNER" "$IMPL_LADDER_JSON" "$LADDER_START_RUNG_JUDGMENT" \
     "$MAX_ROUNDS" "$(json_escape "$CONVERGE")" "$SPEC_REVIEW" "$HARNESS" \
@@ -3472,6 +3604,6 @@ else
     "$REQUIRED_REVIEW_FAMILIES" "$L1_REQUIRED" "$CROSS_FAMILY_REQUIRED" "$CROSS_FAMILY_SATISFIED" "$DIFF_SCOPE" "$PACKET_DENY_EXTRA_JSON" "$SOURCE" "$DWORK_DOMAIN" "$DOMAIN_SOURCE" \
     "$CAP_STATE_SOURCE" "$CAP_QUOTA_STATUS" "$CAP_QUOTA_RESET_AT" "$CAP_SKILL_MODE_REQ" "$CAP_SKILL_MODE_EFF" "$CAP_WARNINGS_JSON" \
     "$REV_ENDPOINT" "$(json_escape "$REV_FAMILY")" "$IMPL_ENDPOINT" "$VER_AUTH_PRESENT" "$(json_escape "$VER_AUTH_ENGINE")" "$(json_escape "$VER_AUTH_RUNNER")" "$(json_escape "$VER_AUTH_EFFORT")" "$(json_escape "$VER_AUTH_ENDPOINT")" "$(json_escape "$VER_AUTH_FAMILY")" "$(json_escape "$IMPL_FAMILY")" "$(json_escape "$CONFIG_PATH")" \
-    "$MIN_PANEL_SIZE" "$(json_escape "$ON_ENGINE_UNAVAILABLE")" "$(json_escape "$REV_ENGINE_LOW_RISK")" "$REV_EFFORT_LOW_RISK" "$ON_FAMILY_CONFLICT" "$REV_FB_PREF_JSON" "$REV_FB_PREF_LOW_JSON" "${READINESS_ARGS[@]}" "${PLAN_ARGS[@]}" "${SEATS_ARGS[@]}" "${ARGS_SUFFIX[@]}"
+    "$MIN_PANEL_SIZE" "$(json_escape "$ON_ENGINE_UNAVAILABLE")" "$(json_escape "$REV_ENGINE_LOW_RISK")" "$REV_EFFORT_LOW_RISK" "$ON_FAMILY_CONFLICT" "$REV_FB_PREF_JSON" "$REV_FB_PREF_LOW_JSON" "${READINESS_ARGS[@]}" "${PLAN_ARGS[@]}" "${SEATS_ARGS[@]}" "${CN_MODELS_ARGS[@]}" "${ARGS_SUFFIX[@]}"
 fi
 exit "$ENFORCE_EXIT"

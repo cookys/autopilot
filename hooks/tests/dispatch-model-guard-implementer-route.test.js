@@ -15,7 +15,7 @@ const HOOK = process.env.HOOK_UNDER_TEST || path.join(__dirname, '..', 'dispatch
 // Worker-role Agent/Task used to be denied by claude-worker-agent-block; that rule is deleted
 // (operator ruling 2026-12-19, fleet 01MA7R9VKDB3BBTVEJJW4R13CZ). The gate-mode pin below is
 // kept so this file stays independent of the gate table either way. It asserts the sonnet
-// route, the opus Model-Reason deny, and that warn/ask do not rewrite.
+// route, the opus Model-Reason sonnet downgrade, and that warn/ask do not rewrite.
 const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'impl-route-'));
 
 // capacity.pace/1 fixture: pool name -> used_pct (fresh rows, dated now).
@@ -53,9 +53,11 @@ t('explicit sonnet implementer and foreman pass without rewriting', () => {
     }
   }
 });
-t('opus implementer remains blocked', () => {
+t('opus implementer without Model-Reason downgrades to sonnet with the route', () => {
   const out = run({ model: 'opus', prompt: brief('implementer').replace('Engine: sonnet', 'Engine: opus') });
-  assert.strictEqual(out.permissionDecision, 'deny');
+  assert.notStrictEqual(out.permissionDecision, 'deny');
+  assert.strictEqual(out.updatedInput.model, 'sonnet');
+  assert.ok(out.updatedInput.prompt.includes(ROUTE_MARKER));
 });
 t('injects route and sonnet when no route', () => {
   const out = run({ model: 'haiku', prompt: brief('implementer') });
@@ -146,10 +148,14 @@ t('allowed opus brief runs sonnet and is not logged as opus', () => {
   assert.ok(out.updatedInput.prompt.startsWith('Engine: sonnet |'));
   assert.deepStrictEqual(ledger('led1').map((r) => r.model), ['sonnet']);
 });
-t('opus brief without Model-Reason is still denied and logged as opus', () => {
+t('opus brief without Model-Reason downgrades to sonnet and is logged with downgraded', () => {
   const out = run({ model: 'opus', prompt: opusBrief('') }, { AUTOPILOT_STATE_DIR: path.join(sandbox, 'led2') });
-  assert.strictEqual(out.permissionDecision, 'deny');
-  assert.deepStrictEqual(ledger('led2').map((r) => r.model), ['opus']);
+  assert.notStrictEqual(out.permissionDecision, 'deny');
+  assert.strictEqual(out.updatedInput.model, 'sonnet');
+  const rows = ledger('led2');
+  assert.deepStrictEqual(rows.map((r) => r.model), ['opus']);
+  assert.strictEqual(rows[0].allowed, false);
+  assert.strictEqual(rows[0].downgraded, 'sonnet');
 });
 t('warn mode keeps opus (no rewrite) and logs opus', () => {
   const out = run({ model: 'opus', prompt: opusBrief('Model-Reason: hard\n') }, { AUTOPILOT_STATE_DIR: path.join(sandbox, 'led3'), DISPATCH_GUARD_CONFIG_OVERRIDE: warnCfg });
@@ -177,7 +183,7 @@ t('pool: grok exhausted -> codex, then agy', () => {
   assert.ok(codex.includes('--runner codex --model gpt-6.1-terra --effort low'), codex);
   assert.ok(codex.includes('grok: over ceiling, used 97%'), codex);
   const agy = routeFor({ 'grok-cli': 97, 'codex A': 90, agy: 20 });
-  assert.ok(agy.includes('--runner agy --model gemini-4-hydrogen-low --effort low'), agy);
+  assert.ok(agy.includes('--runner agy --model gemini-helium-low --effort low'), agy);
 });
 t('pool: all exhausted -> labelled sonnet fallback, no rail command', () => {
   const block = routeFor({ 'grok-cli': 97, 'codex A': 90, agy: 88, glm: 99 });

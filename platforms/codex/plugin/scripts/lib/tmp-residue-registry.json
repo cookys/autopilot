@@ -171,6 +171,13 @@
    "reason": "grok strace log of one worker round under lib/big-tmp.js's root (pattern also covers the .part and .pos sidecars). A normal end is removed by the parent cleanup() or by the detached child's EXIT trap (grok_boundary_drop). A round killed before that trap runs leaves its files there: nothing deletes them automatically today."
   },
   {
+   "pattern": "dispatch-oom-count-*",
+   "kind": "scratch",
+   "owner": "scripts/lib/scope-memory.sh via scope_memory_wrap_prepare (dispatch-hetero.sh, dispatch-foreman.sh, scripts/lib/dispatch-author-codex-transport.sh)",
+   "retention_days": 1,
+   "reason": "Per-dispatch oom_kill count file the in-scope sh shell writes before systemd removes the empty scope; created 0600 and removed by the caller right after scope_memory_read_oom_kills (foreman: at turn end; transport: before its final return)."
+  },
+  {
    "pattern": "dispatch-author-codex-*",
    "kind": "evidence",
    "owner": "scripts/lib/dispatch-author-codex-transport.sh",
@@ -1565,6 +1572,20 @@
    "owner": "scripts/lib/opencode-containment.js",
    "retention_days": 1,
    "reason": "Implementer OpenCode config dir created when isolateImplementPluginInstall is called without a caller root; the returned OPENCODE_CONFIG_DIR must outlive the helper for the opencode process, and age-reap removes it."
+  },
+  {
+   "pattern": "knowledge-touched-*",
+   "kind": "scratch",
+   "owner": "scripts/lib/knowledge-touched.js",
+   "retention_days": 1,
+   "reason": "Per-invocation temp dir holding the knowledge-touched.py stdout capture; removed in the script's try/finally (only the exact directory it allocated). The test suite's knowledge-touched-{repo,bare,link,dir,cap}-* sandboxes share this prefix and are removed by their t.after; age-reap is the backstop after a hard kill."
+  },
+  {
+   "pattern": "changelog-union-*",
+   "kind": "scratch",
+   "owner": "scripts/tests/changelog-union.test.js",
+   "retention_days": 1,
+   "reason": "Throwaway git repo of the CHANGELOG union-merge test (two branches each adding a line under ## Unreleased, merged with the real .gitattributes); the test's finally block rmSync's it, age-reaped after a hard kill."
   }
  ]
 }

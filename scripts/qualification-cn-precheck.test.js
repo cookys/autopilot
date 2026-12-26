@@ -103,7 +103,7 @@ try {
   // named explicitly; env-only accommodation, every assertion below unchanged.
   const sandboxParent = writableTmp('qcn-sbx-parent-');
   const dh = (src, ...flags) => {
-    const r = spawnSync('bash', [path.join(__dirname, 'dispatch-hetero.sh'), '--branch', cases[0].branch, '--prompt-file', briefPath, '--runner', 'cc-shim', '--model', MM.model, '--endpoint', 'minimax', '--base', 'HEAD', '--timeout', '5', '--scaffold-tier', 'off', '--no-verify-tip', '--source-repo', src, ...flags],
+    const r = spawnSync('bash', [path.join(__dirname, 'dispatch-hetero.sh'), '--branch', cases[0].branch, '--prompt-file', briefPath, '--runner', 'cc-shim', '--model', MM.model, '--endpoint', 'minimax', '--base', 'HEAD', '--timeout', '5', '--scaffold-tier', 'off', '--no-verify-tip', '--no-verify-reason', 'test-stub-scores-own-output', '--source-repo', src, ...flags],
       { cwd: examRepo, encoding: 'utf8', env: { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: process.env.TMPDIR, XDG_RUNTIME_DIR: rt, AUTOPILOT_LOCAL_SANDBOX_PARENT: sandboxParent, AUTOPILOT_CN_WORK_TIER: 'T0', AUTOPILOT_ACCOUNTS_DIR: path.join(root, 'accounts'), AUTOPILOT_DISPATCH_ROLE: 'engine-qualify', DISPATCH_QUIET: '1', FLEET_ADDRESS: 'testns/build/lane--claude', AUTOPILOT_ENDPOINT_MINIMAX_URL: MM.endpoint, AUTOPILOT_ENDPOINT_MINIMAX_TOKEN: 'synthetic-test-token' } });
     return String(r.stdout) + String(r.stderr);
   };

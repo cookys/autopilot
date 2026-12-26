@@ -149,7 +149,7 @@ assert_r1_grok_enforced_timeout_kills() {
   start="$(date +%s)"
   out="$(cd "$SBX" && timeout 30 env AUTOPILOT_DISPATCH_RUNS_DIR="$runs" \
     HETERO_TEST_PIDFILE="$pidfile" HETERO_TEST_SLEEP=120 \
-    "$SCRIPT" --no-verify-tip --runner grok --model grok-4.5 --effort high --grok-bin "$stub" \
+    "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner grok --model grok-4.5 --effort high --grok-bin "$stub" \
     --branch feat/wdog-grok --prompt-file "$PROMPT" --timeout 3s --idle-timeout 3s 2>&1)" || true
   now="$(date +%s)"; elapsed=$((now - start))
   assert_timeout_kill_result "$out" "$elapsed" "$pidfile" "assert_r1_grok_enforced_timeout_kills"
@@ -167,7 +167,7 @@ assert_r1_second_rail_enforced() {
   out="$(cd "$SBX" && timeout 90 env AUTOPILOT_DISPATCH_RUNS_DIR="$runs" \
     HETERO_TEST_PIDFILE="$pidfile" HETERO_TEST_SLEEP=120 \
     AUTOPILOT_CURSOR_GROUP_WRAPPER="$stub" \
-    "$SCRIPT" --no-verify-tip --runner cursor --model composer-2.5 \
+    "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner cursor --model composer-2.5 \
     --branch feat/wdog-cursor --prompt-file "$PROMPT" --timeout 60s --idle-timeout 60s 2>&1)" || true
   now="$(date +%s)"; elapsed=$((now - start))
   assert_timeout_kill_result "$out" "$elapsed" "$pidfile" "assert_r1_second_rail_enforced" 75
@@ -180,7 +180,7 @@ assert_r1_default_not_enforced() {
   local out json mf
   out="$(cd "$SBX" && env AUTOPILOT_DISPATCH_RUNS_DIR="$runs" \
     HETERO_TEST_PIDFILE="$pidfile" HETERO_TEST_SLEEP=5 \
-    "$SCRIPT" --no-verify-tip --runner grok --model grok-4.5 --effort high --grok-bin "$stub" \
+    "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner grok --model grok-4.5 --effort high --grok-bin "$stub" \
     --branch feat/wdog-default --prompt-file "$PROMPT" 2>&1)" || true
   json="$(last_json "$out")"
   [ -n "$json" ] || fail "assert_r1_default_not_enforced: missing JSON: $out"
@@ -201,7 +201,7 @@ assert_r1_no_stray_watchdog() {
   local owner="wdog-owner-$$-$RANDOM" p
   for i in 1 2 3 4 5; do
     (cd "$SBX" && env AUTOPILOT_DISPATCH_RUNS_DIR="$runs" HETERO_TEST_SLEEP=0 HETERO_TEST_WDOG_OWNER="$owner" \
-      "$SCRIPT" --no-verify-tip --runner grok --model grok-4.5 --effort high --grok-bin "$stub" \
+      "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner grok --model grok-4.5 --effort high --grok-bin "$stub" \
       --branch "feat/wdog-fast-$i" --prompt-file "$PROMPT" --timeout 60s >/dev/null 2>&1) || true
     for p in $(pgrep -f 'hetero-wall-watchdog' 2>/dev/null || true); do
       if tr '\0' '\n' < "/proc/$p/environ" 2>/dev/null | grep -qx "HETERO_TEST_WDOG_OWNER=$owner"; then
@@ -219,7 +219,7 @@ assert_r1_term_ignoring_worker_killed() {
   start="$(date +%s)"
   out="$(cd "$SBX" && timeout 40 env AUTOPILOT_DISPATCH_RUNS_DIR="$runs" \
     HETERO_TEST_PIDFILE="$pidfile" HETERO_TEST_SLEEP=120 HETERO_TEST_IGNORE_TERM=1 \
-    "$SCRIPT" --no-verify-tip --runner grok --model grok-4.5 --effort high --grok-bin "$stub" \
+    "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner grok --model grok-4.5 --effort high --grok-bin "$stub" \
     --branch feat/wdog-trap --prompt-file "$PROMPT" --timeout 3s --idle-timeout 3s --hard-timeout 3s 2>&1)" || true
   now="$(date +%s)"; elapsed=$((now - start))
   [ "$elapsed" -lt 40 ] || fail "term-ignore: took ${elapsed}s"
@@ -252,7 +252,7 @@ EOF
   start="$(date +%s)"
   out="$(cd "$SBX" && timeout 30 env PATH="$hide:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$runs" \
     HETERO_TEST_PIDFILE="$pidfile" HETERO_TEST_SLEEP=120 \
-    "$SCRIPT" --no-verify-tip --runner grok --model grok-4.5 --effort high --grok-bin "$stub" \
+    "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner grok --model grok-4.5 --effort high --grok-bin "$stub" \
     --branch feat/wdog-setsid --prompt-file "$PROMPT" --timeout 3s --idle-timeout 3s 2>&1)" || true
   now="$(date +%s)"; elapsed=$((now - start))
   assert_timeout_kill_result "$out" "$elapsed" "$pidfile" "assert_setsid_wait_path_enforced_timeout_kills"
@@ -278,7 +278,7 @@ EOF
   start="$(date +%s)"
   out="$(cd "$SBX" && timeout 30 env PATH="$hide:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$runs" \
     HETERO_TEST_PIDFILE="$pidfile" HETERO_TEST_BUSYLOOP=1 HETERO_TEST_IGNORE_TERM=1 \
-    "$SCRIPT" --no-verify-tip --runner grok --model grok-4.5 --effort high --grok-bin "$stub" \
+    "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner grok --model grok-4.5 --effort high --grok-bin "$stub" \
     --branch feat/wdog-setsid-trap --prompt-file "$PROMPT" --timeout 3s --idle-timeout 3s --hard-timeout 3s 2>&1)" || true
   now="$(date +%s)"; elapsed=$((now - start))
   [ "$elapsed" -lt 20 ] || fail "assert_setsid_wait_path_term_ignore_kills: took ${elapsed}s (want 3s + 10s grace + SIGKILL)"
@@ -314,7 +314,7 @@ assert_detached_path_enforced_timeout_kills() {
   (
     cd "$SBX" && env AUTOPILOT_DISPATCH_RUNS_DIR="$runs" \
       HETERO_TEST_PIDFILE="$pidfile" HETERO_TEST_SLEEP=120 \
-      "$SCRIPT" --no-verify-tip --runner grok --model grok-4.5 --effort high --grok-bin "$stub" \
+      "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner grok --model grok-4.5 --effort high --grok-bin "$stub" \
       --branch feat/wdog-detach --prompt-file "$PROMPT" --timeout 3s --idle-timeout 3s \
       --ledger "$ledger" --run-id wdog-detach --stage implement
   ) >/dev/null 2>&1 &
@@ -404,7 +404,7 @@ assert_reap_does_not_disarm_wall_timeout() {
   (
     cd "$SBX" && timeout --foreground 25 env TMPDIR="$priv" AUTOPILOT_DISPATCH_RUNS_DIR="$runs" \
       HETERO_TEST_PIDFILE="$pidfile" HETERO_TEST_SLEEP=120 \
-      "$SCRIPT" --no-verify-tip --runner grok --model grok-4.5 --effort high --grok-bin "$stub" \
+      "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner grok --model grok-4.5 --effort high --grok-bin "$stub" \
       --branch feat/wdog-reap --prompt-file "$PROMPT" --timeout 4s --idle-timeout 4s
   ) >"$outf" 2>&1 &
   dpid=$!
@@ -531,7 +531,7 @@ assert_vanished_token_still_enforces_timeout() {
     cd "$SBX" && timeout --foreground 20 env HOME="$home" TMPDIR="$priv" \
       AUTOPILOT_DISPATCH_RUNS_DIR="$runs" \
       HETERO_TEST_PIDFILE="$pidfile" HETERO_TEST_SLEEP=120 \
-      "$SCRIPT" --no-verify-tip --runner grok --model grok-4.5 --effort high --grok-bin "$stub" \
+      "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner grok --model grok-4.5 --effort high --grok-bin "$stub" \
       --branch feat/wdog-vanish --prompt-file "$PROMPT" --timeout 3s --idle-timeout 3s
   ) >"$outf" 2>&1 &
   dpid=$!
@@ -608,7 +608,7 @@ assert_clean_finish_leaves_no_watchdog_residue() {
   start="$(date +%s)"
   out="$(cd "$SBX" && env HOME="$home" TMPDIR="$priv" AUTOPILOT_DISPATCH_RUNS_DIR="$runs" \
     HETERO_TEST_PIDFILE="$pidfile" HETERO_TEST_SLEEP=1 HETERO_TEST_TERM_LOG="$termlog" \
-    "$SCRIPT" --no-verify-tip --runner grok --model grok-4.5 --effort high --grok-bin "$stub" \
+    "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner grok --model grok-4.5 --effort high --grok-bin "$stub" \
     --branch feat/wdog-clean --prompt-file "$PROMPT" --timeout 30s 2>&1)" || true
   now="$(date +%s)"; elapsed=$((now - start))
   [ "$elapsed" -lt 20 ] || fail "assert_clean_finish_leaves_no_watchdog_residue: took ${elapsed}s (runner sleeps 1s inside a 30s timeout)"
@@ -666,7 +666,7 @@ EOF
   out="$(cd "$SBX" && timeout --foreground 25 env HOME="$home" TMPDIR="$priv" PATH="$hide:$PATH" \
     AUTOPILOT_DISPATCH_RUNS_DIR="$runs" \
     HETERO_TEST_CHILD_PIDFILE="$childpidfile" \
-    "$SCRIPT" --no-verify-tip --runner grok --model grok-4.5 --effort high --grok-bin "$stub" \
+    "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner grok --model grok-4.5 --effort high --grok-bin "$stub" \
     --branch feat/wdog-case-c --prompt-file "$PROMPT" --timeout 3s --idle-timeout 3s --hard-timeout 3s 2>&1)" || true
   now="$(date +%s)"; elapsed=$((now - start))
   childpid="$(cat "$childpidfile" 2>/dev/null || true)"
@@ -712,7 +712,7 @@ EOF
   chmod +x "$stub"
   local out json
   out="$(cd "$SBX" && env AUTOPILOT_DISPATCH_RUNS_DIR="$runs" \
-    "$SCRIPT" --no-verify-tip --runner grok --model grok-4.5 --effort high --grok-bin "$stub" \
+    "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner grok --model grok-4.5 --effort high --grok-bin "$stub" \
     --branch feat/wdog-refused --prompt-file "$PROMPT" --timeout 60s 2>&1)" || true
   json="$(last_json "$out")"
   [ -n "$json" ] || fail "assert_connection_refused_not_rail_timeout: missing JSON"
@@ -721,5 +721,135 @@ EOF
 }
 
 assert_connection_refused_not_rail_timeout
+
+# ── memory_limit classification (01MAMZ6M6HPM97Y6FGMZVQ1KW1) ─────────────
+# The 2026-12-25 incident: an OOM-killed dispatch was recorded as
+# network_failed, so it looked re-dispatchable and the as-is retry ate the
+# memory again. With the cap feature on, the worker runs under the sh outer
+# shell that records the group's oom_kill count into a count file; the
+# dispatcher reads it and, on an unfinished run, classifies memory_limit.
+# The fake systemd-run below stands in for the counting shell: it satisfies the
+# probes, writes HETERO_TEST_OOM_COUNT into the wrapper's count file (arg 5 of
+# the payload `sh -c SCRIPT sh COUNTFILE worker...`) and execs the worker. The
+# real shell's own cgroup read is covered by the real-trigger case in
+# scope-memory.test.sh.
+MEMCAP_HIDE="$TEST_TMP/hide-memcap"
+mkdir -p "$MEMCAP_HIDE"
+cat > "$MEMCAP_HIDE/systemd-run" <<'EOF'
+#!/usr/bin/env bash
+args=(); seen=0
+for a in "$@"; do
+  if [ "$seen" = 1 ]; then args+=("$a"); fi
+  if [ "$a" = "--" ]; then seen=1; fi
+done
+if [ "${#args[@]}" -gt 5 ] && [ "${args[0]}" = "sh" ]; then
+  printf '%s' "${HETERO_TEST_OOM_COUNT:-0}" > "${args[4]}" 2>/dev/null || :
+  exec env -u HETERO_TEST_OOM_COUNT "${args[@]:5}"
+fi
+exec "${args[@]}"
+EOF
+chmod +x "$MEMCAP_HIDE/systemd-run"
+
+# memcap_grok_stub <dest> <body>: shared probe/list-models prologue + body
+memcap_grok_stub() {
+  local dest="$1" body="$2"
+  cat > "$dest" <<EOF
+#!/usr/bin/env bash
+if [ "\${1:-}" = "--list-models" ]; then
+  echo "cursor-grok-4.6-low - Grok 4.6 (low)"
+  exit 0
+fi
+case " \$* " in *" __autopilot_probe__ "*)
+  echo "Error: unknown effort" >&2
+  exit 1 ;;
+esac
+$body
+EOF
+  chmod +x "$dest"
+}
+
+assert_memcap_case() { # <oom> <stub> <branch-suffix> <label>
+  local oom="$1" stub="$2" suffix="$3" label="$4"
+  local runs="$TEST_TMP/runs-memcap-$suffix" out json
+  mkdir -p "$runs"
+  out="$(cd "$SBX" && env PATH="$MEMCAP_HIDE:$PATH" AUTOPILOT_DISPATCH_MEM_MAX_GB=1 \
+    HETERO_TEST_OOM_COUNT="$oom" AUTOPILOT_DISPATCH_RUNS_DIR="$runs" \
+    "$SCRIPT" --no-verify-tip --no-verify-reason "test fixture" --runner grok --model grok-4.5 --effort high --grok-bin "$stub" \
+    --branch "feat/memcap-$suffix" --prompt-file "$PROMPT" --timeout 60s 2>&1)" || true
+  json="$(last_json "$out")"
+  [ -n "$json" ] || fail "$label: missing result JSON (out: $out)"
+  printf '%s' "$json"
+}
+
+assert_memcap_oom_beats_network_failed() {
+  local stub="$TEST_TMP/grok-memcap-refused"
+  memcap_grok_stub "$stub" "printf '%s\n' 'connection refused'
+exit 1"
+  local json; json="$(assert_memcap_case 1 "$stub" refused1 "oom-killed+refused")"
+  # no commit + non-zero exit → question_suspected (in the classification set)
+  assert_eq "question_suspected" "$(json_get "$json" status)" "oom-killed+refused status"
+  assert_eq "memory_limit" "$(json_get "$json" error_category)" "oom-killed+refused error_category memory_limit (not network_failed)"
+  assert_contains "$(json_get "$json" error)" "上限 1 GB" "oom-killed+refused error names the cap"
+  assert_eq "true" "$(json_get "$json" memory_limit_hit)" "oom-killed+refused memory_limit_hit"
+}
+
+assert_memcap_log_timeout_text_still_memory_limit() {
+  local stub="$TEST_TMP/grok-memcap-timetext"
+  memcap_grok_stub "$stub" "printf '%s\n' 'request timed out while dialing'
+exit 1"
+  local json; json="$(assert_memcap_case 1 "$stub" timetext1 "oom-killed+timeout-text")"
+  assert_eq "memory_limit" "$(json_get "$json" error_category)" "oom-killed+timeout-text error_category memory_limit"
+}
+
+assert_memcap_zero_oom_stays_network_failed() {
+  local stub="$TEST_TMP/grok-memcap-refused0"
+  memcap_grok_stub "$stub" "printf '%s\n' 'connection refused'
+exit 1"
+  local json; json="$(assert_memcap_case 0 "$stub" refused0 "no-oom+refused")"
+  assert_eq "network_failed" "$(json_get "$json" error_category)" "no-oom+refused error_category network_failed"
+  [ "$(json_get "$json" memory_limit_hit)" = "true" ] && fail "no-oom+refused: memory_limit_hit must be absent at oom_kill=0" || __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1))
+}
+
+assert_memcap_committed_status_unchanged() {
+  local stub="$TEST_TMP/grok-memcap-commit"
+  memcap_grok_stub "$stub" 'echo ok > ok.txt
+git add ok.txt
+git -c user.email=w@t -c user.name=w commit -q -m memcap-ok
+exit 0'
+  local json; json="$(assert_memcap_case 1 "$stub" commit1 "committed+oom")"
+  assert_eq "committed" "$(json_get "$json" status)" "committed+oom status unchanged"
+  assert_eq "null" "$(json_get "$json" error_category)" "committed+oom error_category untouched"
+  assert_eq "true" "$(json_get "$json" memory_limit_hit)" "committed+oom still carries memory_limit_hit"
+}
+
+# Negative control: with the memory_limit classification stripped from a copy,
+# the oom-killed+refused case falls back to the passive-capture class — the
+# same case above is red without the fix.
+assert_memcap_negative_control_without_classification() {
+  # The dispatcher resolves repo-root paths (src/engine/...), so the stripped
+  # copy needs the whole repo tree, not just scripts/.
+  local stripped_root="$TEST_TMP/repo-stripped"
+  mkdir -p "$stripped_root"
+  (cd "$REPO_ROOT" && tar cf - --exclude=.git --exclude=node_modules --exclude=.scratch .) | tar xf - -C "$stripped_root"
+  sed -i '/memory_limit (01MAMZ6M6HPM97Y6FGMZVQ1KW1): begin/,/memory_limit (01MAMZ6M6HPM97Y6FGMZVQ1KW1): end/d' "$stripped_root/scripts/dispatch-hetero.sh"
+  grep -q 'memory_limit (01MAMZ6M6HPM97Y6FGMZVQ1KW1)' "$stripped_root/scripts/dispatch-hetero.sh" && fail "negative control: classification block survived the strip"
+  local stub="$TEST_TMP/grok-memcap-stripped" runs="$TEST_TMP/runs-memcap-stripped" out json
+  memcap_grok_stub "$stub" "printf '%s\n' 'connection refused'
+exit 1"
+  mkdir -p "$runs"
+  out="$(cd "$SBX" && env PATH="$MEMCAP_HIDE:$PATH" AUTOPILOT_DISPATCH_MEM_MAX_GB=1 \
+    HETERO_TEST_OOM_COUNT=1 AUTOPILOT_DISPATCH_RUNS_DIR="$runs" \
+    "$stripped_root/scripts/dispatch-hetero.sh" --no-verify-tip --no-verify-reason "test fixture" --runner grok --model grok-4.5 --effort high --grok-bin "$stub" \
+    --branch feat/memcap-stripped --prompt-file "$PROMPT" --timeout 60s 2>&1)" || true
+  json="$(last_json "$out")"
+  [ -n "$json" ] || fail "negative control: missing result JSON (out: $out)"
+  assert_eq "network_failed" "$(json_get "$json" error_category)" "negative control: without the classification the case is network_failed (red on base)"
+}
+
+assert_memcap_oom_beats_network_failed
+assert_memcap_log_timeout_text_still_memory_limit
+assert_memcap_zero_oom_stays_network_failed
+assert_memcap_committed_status_unchanged
+assert_memcap_negative_control_without_classification
 
 finalize_test

@@ -75,7 +75,7 @@ run_dispatch() {
   local err="$1"; shift
   (
     cd "$SBX" || exit 99
-    bash "$SCRIPT" --no-verify-tip --context-window off --timeout 60s \
+    bash "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --timeout 60s \
       --fleet-task 01M9BD3C4R8MSM7APD6ZWPYW6W "$@"
   ) >"$TEST_TMP/out.json" 2>"$err"
 }
@@ -143,7 +143,7 @@ ISO="$TEST_TMP/codex-iso.log"
 (
   cd "$SBX" || exit 99
   CODEX_HOME="$CTRL" CONTROLLER_CODEX_HOME="$CTRL" CODEX_ISOLATION_LOG="$ISO" CODEX_THREAD_ID=controller-thread \
-    bash "$SCRIPT" --no-verify-tip --context-window off --timeout 60s \
+    bash "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --timeout 60s \
     --fleet-task 01M9BD3C4R8MSM7APD6ZWPYW6W \
     --runner codex --pin-reason "test fixture" --model gpt-6.1-terra --needs git_local \
     --codex-bin "$CODEX" --branch feat/cap-codex-local --prompt-file "$PROMPT"

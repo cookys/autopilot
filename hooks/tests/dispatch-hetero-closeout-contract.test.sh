@@ -57,7 +57,7 @@ mkstub() { # name body
   chmod +x "$f"; printf '%s' "$f"
 }
 run_grok() { # stub branch task
-  (cd "$SBX" && env -u AUTOPILOT_FLEET_TASK -u HETERO_FLEET_TASK_ID "$SCRIPT" --fleet-task "$3" --no-verify-tip --runner grok --pin-reason "test fixture" --model grok-4.7 --effort low \
+  (cd "$SBX" && env -u AUTOPILOT_FLEET_TASK -u HETERO_FLEET_TASK_ID "$SCRIPT" --fleet-task "$3" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner grok --pin-reason "test fixture" --model grok-4.7 --effort low \
       --grok-bin "$1" --branch "$2" --prompt-file "$PROMPT" --worktree-parent "$WTP" --context-window off 2>&1)
 }
 run_grok_root() { # stub branch task root

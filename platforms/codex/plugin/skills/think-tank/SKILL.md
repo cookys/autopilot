@@ -56,8 +56,8 @@ Chain: survey output → feed into think-tank → Decision Brief → (optional e
 
 > **voltagent is optional — degrade gracefully (autopilot is standalone-capable).** The `voltagent-*`
 > subagent_type values are preferred, not required. If no `voltagent-*` agents are installed
-> (autopilot ships only `reviewer`/`debugger`/`planner`), dispatch each role via `general-purpose`
-> with the inline role prompt (this panel MUST run with zero voltagent agents present).
+> (autopilot ships only `reviewer`/`debugger`/`planner`), dispatch each role via `autopilot:implementer`
+> (no Skill tool; tell it not to edit files) with the inline role prompt (this panel MUST run with zero voltagent agents present).
 
 ### Quick Mode (3 Roles)
 

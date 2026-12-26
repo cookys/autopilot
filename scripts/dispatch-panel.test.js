@@ -548,7 +548,7 @@ test('glm seat, other CN seats, unknown runner, and unknown model are barred and
     const calls = readCalls(sb.logDir);
     assert.equal(calls.length, 2);
     const pairs = calls.map((c) => `${c.runner}:${c.model}`).sort();
-    assert.deepEqual(pairs, ['agy:gemini-4-carbon-high', 'codex:gpt-6.1-sol']);
+    assert.deepEqual(pairs, ['agy:gemini-4-neon-high', 'codex:gpt-6.1-sol']);
   } finally {
     sb.cleanup();
   }
@@ -693,7 +693,7 @@ test('cross-runner model mismatch and unknown models on known runners are barred
     const calls = readCalls(sb.logDir);
     assert.equal(calls.length, 2);
     const pairs = calls.map((c) => `${c.runner}:${c.model}`).sort();
-    assert.deepEqual(pairs, ['agy:gemini-4-hydrogen-high', 'claude-native:opus']);
+    assert.deepEqual(pairs, ['agy:gemini-helium-low', 'claude-native:opus']);
   } finally {
     sb.cleanup();
   }
@@ -1052,7 +1052,7 @@ const fs = require('fs');
 const path = require('path');
 const kind = path.basename(process.argv[1]);
 const a = process.argv.slice(2);
-if (a[0] === 'models') { process.stdout.write('gemini-4-carbon-high\\n'); process.exit(0); }
+if (a[0] === 'models') { process.stdout.write('gemini-4-neon-high\\n'); process.exit(0); }
 if (a.includes('--help') || a.includes('--version')) process.exit(0);
 if (kind === 'codex' && !a.includes('exec')) process.exit(0);
 const i = a.indexOf('--prompt-file');
@@ -1099,7 +1099,7 @@ test('real rail: fable/agy/grok run in one command and save three outputs', () =
     const panel = runRealRail(sb, { args: FLEET_TASK_ARGS });
     assert.deepEqual(panel.seats.map((s) => s.status), ['ok', 'ok', 'ok'], JSON.stringify(panel));
     assert.deepEqual(panel.seats.map((s) => fs.readFileSync(s.out_path, 'utf8').trim()), [
-      'answer-from-claude fable', 'answer-from-agy gemini-4-carbon-high', 'answer-from-grok grok-4.7',
+      'answer-from-claude fable', 'answer-from-agy gemini-4-neon-high', 'answer-from-grok grok-4.7',
     ]);
   } finally { sb.cleanup(); }
 });

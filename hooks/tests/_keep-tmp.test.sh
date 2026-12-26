@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
-# dispatch-hetero-reuse-timeout.test.sh — timeout re-dispatch (Fleet-Task 01M9SR04N8KPJG6QNF0NPXWRNR):
+# _keep-tmp.test.sh — keep-tmp scratch pinning under the reuse-branch rail (subset of
+# dispatch-hetero-reuse-timeout.test.sh, Fleet-Task 01M9SR04N8KPJG6QNF0NPXWRNR):
 #   (1) inherited-gates: a --reuse-branch attach inherits the killed attempt's commits as the
 #       per-attempt DIFF_BASE, but the TARGET pre-commit must still validate the COMPLETE
 #       unverified range (the caller's base up to the tip), never the per-attempt delta.
-#   (2) retained-worktree: the timed-out attempt's rail-retained worktree holds the branch, so
-#       a bare `git worktree add <wt> <branch>` is refused; the attach must release the owned
-#       checkout (detach the holder — never delete it) before attaching.
+#   (2) branch-held: another worktree (the holder) holds the branch, so a bare
+#       `git worktree add <wt> <branch>` is refused; the rail must NOT read, lock or detach
+#       the holder — it continues on a per-call continuation branch `<branch>-c<nonce>` at
+#       the branch's tip and leaves every holder byte untouched.
 . "$(dirname "$0")/lib.sh"
 pin_fake_build_host
 install_cli_sentinels
@@ -71,7 +73,9 @@ json_field() {
   node -e 'const o=JSON.parse(require("fs").readFileSync(0,"utf8")); let v=o; for(const k of process.argv[1].split("."))v=v==null?undefined:v[k]; process.stdout.write(v===undefined?"<absent>":JSON.stringify(v));' "$1"
 }
 last_json() { printf '%s\n' "$1" | sed -n '/^{/h; ${x;p;}' ; }
-BRANCH=""   # run_case sets BRANCH per case (arg 2 is the pre-created case branch)
+BRANCH=""   # run_case sets BRANCH per case, but callers pass it as an assignment prefix
+            # (`BRANCH=… run_case`) and bash pops function-call assignments on return, so
+            # case assertions must read $BRANCH_holder, never $BRANCH.
 new_target() {
   TARGET="$TEST_TMP/target-$1"
   mkdir -p "$TARGET"
@@ -96,7 +100,7 @@ run_case() { # <case-name> <pre-created-branch> [extra dispatch flags...]
   out="$(cd "$TARGET" && env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
     PATH="$BINDIR:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/runs-$name" \
     AUTOPILOT_WORKTREE_ROOT="$TEST_TMP/wts-$name" STUB_CONTENT="${CONTENT:-clean edit}" \
-    timeout 30 "$SCRIPT" --no-verify-tip --runner grok --pin-reason "test fixture" --model cursor-grok-4.6 --grok-bin "$BINDIR/grok" \
+    timeout 30 "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner grok --pin-reason "test fixture" --model cursor-grok-4.6 --grok-bin "$BINDIR/grok" \
     --branch "$branch" --prompt-file "$PROMPT" --timeout 15s "$@" 2>"$TEST_TMP/$name.err")" || rc=$?
   OUT="$out"; RC="$rc"; JSON="$(last_json "$OUT")"
   [ -n "$JSON" ] || fail "$name: missing result JSON (rc=$RC) stderr=$(cat "$TEST_TMP/$name.err")"
@@ -123,7 +127,9 @@ BRANCH_holder="$(case_branch negative)"
 git -C "$TARGET" checkout -q -b "$BRANCH_holder"
 printf 'FORBIDDEN inherited\n' > "$TARGET/inherited.txt"
 git -C "$TARGET" add inherited.txt
-git -C "$TARGET" -c user.email=t@t -c user.name=t commit -qm "killed attempt: FORBIDDEN"
+# The fixture commit must LAND (it is the killed attempt, not the test subject): bypass the
+# hook installed above, exactly as the sibling suite's fixture commits do.
+git -C "$TARGET" -c core.hooksPath=/dev/null -c user.email=t@t -c user.name=t commit -qm "killed attempt: FORBIDDEN"
 git -C "$TARGET" checkout -q develop
 BRANCH="$BRANCH_holder" AUTOPILOT_TARGET_PRECOMMIT_TEST_SKIP=1 run_case negative "$BRANCH_holder" --reuse-branch
 assert_eq '"skipped"' "$(printf '%s' "$JSON" | json_field target_precommit.status)" "negative control bypass is visible"
@@ -143,18 +149,20 @@ BRANCH_holder="$(case_branch inherited)"
 git -C "$TARGET" checkout -q -b "$BRANCH_holder"
 printf 'FORBIDDEN inherited\n' > "$TARGET/inherited.txt"
 git -C "$TARGET" add inherited.txt
-git -C "$TARGET" -c user.email=t@t -c user.name=t commit -qm "killed attempt: FORBIDDEN"
+# Same fixture bypass as the negative case: the killed attempt's FORBIDDEN commit must be on
+# the branch before the attach, or the range below never contains the violation.
+git -C "$TARGET" -c core.hooksPath=/dev/null -c user.email=t@t -c user.name=t commit -qm "killed attempt: FORBIDDEN"
 git -C "$TARGET" checkout -q develop
 BRANCH="$BRANCH_holder" run_case inherited "$BRANCH_holder" --reuse-branch
 check_result target_precommit_failed fail inherited
 assert_eq "$(printf '%s' "$JSON" | json_field target_precommit.rc)" '1' "inherited FORBIDDEN rc"
-assert_eq "$(git -C "$TARGET" show-ref --verify --quiet "refs/heads/$BRANCH" && echo true || echo false)" 'true' "inherited branch commit remains"
+assert_eq "$(git -C "$TARGET" show-ref --verify --quiet "refs/heads/$BRANCH_holder" && echo true || echo false)" 'true' "inherited branch commit remains"
 assert_eq "$(git -C "$TARGET" status --porcelain)" '' "inherited main checkout clean"
 
-# (b) retained-worktree: the rail-retained worktree holds the branch; a bare
-# `git worktree add <wt> <branch>` is refused by git. The attach releases the owned checkout
-# (detach, never delete) and the run commits. Without the holder-release the dispatch dies
-# precondition_failed before the worker ever runs.
+# (b) branch-held: the holder worktree holds the branch; a bare `git worktree add <wt> <branch>`
+# is refused by git. The rail must NOT read, lock or detach the holder (D0H4S3 RULE 1/RULE 2):
+# it continues on a per-call continuation branch `<branch>-c<nonce>` at the branch's tip and
+# leaves every holder byte untouched.
 new_target retained
 BRANCH_holder="$(case_branch retained)"
 git -C "$TARGET" checkout -q -b "$BRANCH_holder"
@@ -162,13 +170,27 @@ printf 'retained base\n' > "$TARGET/retained.txt"
 git -C "$TARGET" add retained.txt
 git -C "$TARGET" -c user.email=t@t -c user.name=t commit -qm "retained base"
 git -C "$TARGET" checkout -q develop
+# Install the gate AFTER the fixture commit (sibling branch-free pattern): the complete-range
+# check must actually run here, so the fixture cannot honestly report "absent".
+mkdir -p "$TARGET/.git/hooks"
+cat > "$TARGET/.git/hooks/pre-commit" <<'HOOK'
+#!/usr/bin/env bash
+if git diff --cached --name-only -z | xargs -0 -r grep -l FORBIDDEN >/dev/null; then exit 1; fi
+HOOK
+chmod +x "$TARGET/.git/hooks/pre-commit"
 git -C "$TARGET" worktree add -q "$TEST_TMP/holder-retained" "$BRANCH_holder"
 BRANCH="$BRANCH_holder" run_case retained "$BRANCH_holder" --reuse-branch
 check_result committed pass retained
-# The retained holder was detached, not deleted: the dir still holds the preserved candidate.
+# The holder was never touched; the dispatch continued on a nonced continuation branch.
+CONT="$(printf '%s' "$JSON" | json_field branch | tr -d '"')"
+case "$CONT" in
+  "${BRANCH_holder}-c"??????*) : ;;
+  *) fail "retained: the continuation name '$CONT' lacks the per-call nonce suffix (want ${BRANCH_holder}-c + nonce)" ;;
+esac
 assert_eq "$(git -C "$TARGET" worktree list --porcelain | grep -c "worktree $TEST_TMP/holder-retained" || true)" '1' "retained holder dir still registered"
-assert_eq "$(git -C "$TEST_TMP/holder-retained" symbolic-ref --quiet --short HEAD 2>/dev/null || echo detached)" '' "retained holder is detached, branch released"
+assert_eq "$BRANCH_holder" "$(git -C "$TEST_TMP/holder-retained" symbolic-ref --quiet --short HEAD 2>/dev/null || echo detached)" "retained holder stays attached to the branch (never detached)"
 assert_eq "$(git -C "$TEST_TMP/holder-retained" rev-parse HEAD 2>/dev/null)" "$(git -C "$TARGET" rev-parse "$BRANCH_holder" 2>/dev/null)" "retained holder still holds the branch tip commit"
+assert_eq 'clean edit' "$(git -C "$TARGET" show "$CONT:result.txt" 2>/dev/null)" "wrapper commit landed on the continuation branch"
 assert_eq "$(git -C "$TARGET" status --porcelain)" '' "retained main checkout clean"
 
 # (c) a clean inherited commit passes: the complete-range gate does not break the happy path.
@@ -179,6 +201,14 @@ printf 'clean inherited\n' > "$TARGET/inherited.txt"
 git -C "$TARGET" add inherited.txt
 git -C "$TARGET" -c user.email=t@t -c user.name=t commit -qm "killed attempt: clean"
 git -C "$TARGET" checkout -q develop
+# Fixed-form gate (sibling branch-free pattern): installed after the fixture commit, the
+# complete-range check runs on clean content and must exit 0 — not report "absent".
+mkdir -p "$TARGET/.git/hooks"
+cat > "$TARGET/.git/hooks/pre-commit" <<'HOOK'
+#!/usr/bin/env bash
+if git diff --cached --name-only -z | xargs -0 -r grep -l FORBIDDEN >/dev/null; then exit 1; fi
+HOOK
+chmod +x "$TARGET/.git/hooks/pre-commit"
 BRANCH="$BRANCH_holder" run_case clean-inherit "$BRANCH_holder" --reuse-branch
 check_result committed pass clean-inherit
 

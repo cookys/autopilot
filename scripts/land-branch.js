@@ -116,30 +116,6 @@
 // reap-failed (the reap threw). A writeback problem never fails the land: it only shows as
 // writeback: spooled|failed on the JSON line (no stderr line).
 //
-// Release wait (landed only): after the local record and the [land] comment,
-// the same fleet bin and task id receive one more call: `fleet task progress
-// <task> waiting --waiting-on release:<component>@<merge-sha12> land-branch:
-// merged, awaiting rollout readback`. This parks the ticket on the fleet's
-// standing release wait, so when <component> rolls out to <sha12> the assignee
-// is woken for the read-only verification. The component defaults to the repo
-// name from `git remote get-url <remote>` (path prefix, trailing slash, and
-// .git suffix stripped) and can be overridden with --component <name>. A merge
-// whose files are only tests or docs still follows the existing auto-close
-// judgment (stage-event skips the typed wait and ticket-run may close); this
-// land-branch wait itself runs for every pushed land that resolved a task id.
-// Stdout adds release_wait (ok | failed | skipped): 'skipped' for every
-// non-landed status and when no task id resolved, 'failed' when the progress
-// call fails (for example the caller is not the assignee and the fleet
-// refuses) or when a pushed land has a task but no component name. Like a
-// writeback problem, a failed release wait never changes status or the exit
-// code. The land-records.jsonl line is appended once, before the comment and
-// before the progress call, and is never rewritten. Its release_wait is the
-// intention, not the outcome: "requested" when this land was pushed, a task
-// id resolved, and a component name is known (the progress call comes next),
-// otherwise "skipped". ok / failed / skipped of the call itself appear only
-// on the stdout JSON. Order is always local record, then the [land] comment,
-// then this wait. Any one of them failing leaves the merge result and the
-// exit code unchanged.
 // The land line carries what the post-live step needs, decided at land time:
 // --kind and --next are a pair (exactly one is usage, exit 2, before any git
 // command); with neither, the first `cmd <command> =~ <needle>` done_when item
@@ -150,7 +126,7 @@
 // --component <name>. kind=close requires hosts=none and, after a successful
 // comment, hands the ticket in once with `fleet task result <task> done`.
 // The record line is {"v":2,"task","seat","merge","target","cleanup","train",
-// "component","hosts":[],"kind","next","release_wait","at"}; seat is this seat's full address
+// "component","hosts":[],"kind","next","at"}; seat is this seat's full address
 // via fleet-task's ownerAddress(), or '' when unresolvable.
 //
 // A parseable review object is accepted. A verdict other than SHIP-AS-IS, including
@@ -260,6 +236,7 @@ function parseArgs(argv) {
     hosts: 'hosts',
     kind: 'kind',
     next: 'next',
+    repo: 'repo',
   };
   for (let i = 0; i < argv.length; i += 1) {
     const flag = argv[i];
@@ -1008,7 +985,6 @@ function emit(logPath, git, result, code) {
   if (result.stderr_tail !== undefined) payload.stderr_tail = result.stderr_tail;
   if (result.detail) payload.detail = result.detail;
   if (result.writeback) payload.writeback = result.writeback;
-  if (result.release_wait) payload.release_wait = result.release_wait;
   if (result.handin) payload.handin = result.handin;
   if (result.task) payload.task = result.task;
   process.stdout.write(`${JSON.stringify(payload)}\n`);
@@ -1101,6 +1077,23 @@ function main() {
       status: 'usage', sha: null, new_red: [], checks: {}, log: log.logPath, detail: error.message,
     })}\n`);
     process.exit(2);
+  }
+  const target = opts.repo ? path.resolve(opts.repo) : process.cwd();
+  if (opts.repo) {
+    try {
+      process.chdir(target);
+    } catch (error) {
+      finish({ status: 'repo_not_found', detail: error.message }, 2);
+    }
+  }
+  try {
+    const { liveRoots, isLive, hint } = require('./lib/live-checkout.js');
+    if (isLive(target, liveRoots({ pluginRoot: null, env: process.env }))) {
+      finish({ status: 'live_checkout', detail: hint(target) }, 2);
+    }
+  } catch (error) {
+    if (error && error.constructor && error.constructor.name === 'MemberExit') throw error;
+    /* live-checkout guard is best-effort; fall through to normal handling */
   }
   try {
     opts.review = readReview(opts.reviewJson);
@@ -1308,12 +1301,13 @@ function main() {
   if (!opts.push) {
     // No push, so no reap ran: the merge lives only on the local HEAD.
     const writeback = writebackMergeResult(opts, git, {
+      repo: git(['rev-parse', '--show-toplevel']).stdout.trim(),
       cleanup: 'partial:not-pushed',
       target: mergeTargetBranch(opts.baseRef, opts.remote),
       notPushed: true,
     });
     noteMerged(git, opts.fleetTask);
-    finish({ status: 'merged_not_pushed', checks, base_red: baseRed, writeback: writeback.writeback, release_wait: writeback.releaseWait, handin: writeback.handin, task: writeback.task }, 0);
+    finish({ status: 'merged_not_pushed', checks, base_red: baseRed, writeback: writeback.writeback, handin: writeback.handin, task: writeback.task }, 0);
   }
 
   const again = git(['fetch', opts.remote]);
@@ -1370,15 +1364,15 @@ function main() {
   // merged branch commits resolve the task id even after the branch was reaped.
   const cleanup = reapStatus === 'ok' ? 'ok' : `partial:${reapStatus}`;
   const writeback = writebackMergeResult(opts, git, {
+    repo: git(['rev-parse', '--show-toplevel']).stdout.trim(),
     cleanup,
     target: mergeTargetBranch(opts.baseRef, opts.remote),
     notPushed: false,
   });
-  // This path already decided the release wait (requested, failed, or skipped,
-  // including component unknown). stage-event still records [stage:merged] and
-  // must not park a second wait or backfill a failed/skipped one.
-  noteMerged(git, opts.fleetTask, { parkReleaseWait: false });
-  finish({ status: 'landed', checks, base_red: baseRed, writeback: writeback.writeback, release_wait: writeback.releaseWait, handin: writeback.handin, task: writeback.task }, 0);
+  // The [stage:merged] progress line only: no release wait (the [land] line
+  // above is the post-merge record).
+  noteMerged(git, opts.fleetTask);
+  finish({ status: 'landed', checks, base_red: baseRed, writeback: writeback.writeback, handin: writeback.handin, task: writeback.task }, 0);
 }
 
 // The base ref moved after the review: merge it into the local merge so the push carries
@@ -1404,13 +1398,12 @@ function mergeMovedBase(git, opts, logPath) {
   return { status: 'ok' };
 }
 
-function noteMerged(git, taskId, { parkReleaseWait = true } = {}) {
+function noteMerged(git, taskId) {
   const sha = headSha(git);
   if (!sha) return;
   try {
     require('./lib/stage-event').emitStage({
       taskId, stage: 'merged', sha, detail: sha, repoRoot: process.cwd(),
-      parkReleaseWait,
     });
   } catch (error) {
     process.stderr.write(`stage-event: ${error.message}\n`);
@@ -1424,42 +1417,12 @@ function noteMerged(git, taskId, { parkReleaseWait = true } = {}) {
 // first two parents (never the current HEAD) for changed files and the
 // Fleet-Task trailer. A --not-pushed merge still writes the [land] line but
 // never hands kind=close in (lib/land-writeback.js --not-pushed rule).
-function repoNameFromRemote(url) {
-  const s = String(url || '').trim().replace(/\/+$/, '').replace(/\.git$/, '');
-  const colon = s.lastIndexOf(':');
-  const slash = s.lastIndexOf('/');
-  const cut = Math.max(colon, slash);
-  const name = cut >= 0 ? s.slice(cut + 1) : s;
-  return name || null;
-}
-
-// Park the ticket on the fleet's standing release wait for this merge's version.
-// Returns {ok: true} or {ok: false, error}. A failure never fails the land.
-function requestReleaseWait(taskId, component, merge12) {
-  try {
-    const fleetBin = require('./lib/fleet-task').bin();
-    const result = spawnSync(
-      fleetBin,
-      ['task', 'progress', taskId, 'waiting', '--waiting-on', `release:${component}@${merge12}`,
-        'land-branch: merged, awaiting rollout readback'],
-      { encoding: 'utf8', timeout: 8000, stdio: ['ignore', 'pipe', 'pipe'] },
-    );
-    if (result.error) return { ok: false, error: result.error.message };
-    if (result.status !== 0) {
-      const detail = (result.stderr || result.stdout || '').trim().split('\n')[0];
-      return { ok: false, error: detail || `exit ${result.status}` };
-    }
-    return { ok: true };
-  } catch (error) {
-    return { ok: false, error: error.message };
-  }
-}
-
-function writebackMergeResult(opts, git, { cleanup, target, notPushed }) {
+function writebackMergeResult(opts, git, { repo, cleanup, target, notPushed }) {
   const merge = headSha(git);
-  if (!merge) return { writeback: 'failed', releaseWait: 'skipped' };
-  const outcome = require('./lib/land-writeback').writebackMergeResult(
+  if (!merge) return { writeback: 'failed' };
+  return require('./lib/land-writeback').writebackMergeResult(
     {
+      repo,
       fleetTask: opts.fleetTask,
       component: opts.component,
       hosts: opts.hosts,
@@ -1467,28 +1430,10 @@ function writebackMergeResult(opts, git, { cleanup, target, notPushed }) {
       next: opts.next,
       remote: opts.remote,
       notPushed: !!notPushed,
-      // The shared writer appends one record and decides release_wait once
-      // (requested|skipped). This caller registers from that same decision,
-      // including when the local record could not be written. The call outcome
-      // stays on stdout only; the jsonl line is not rewritten.
-      recordReleaseWait: true,
     },
     git,
     { merge, cleanup, target, checks: opts.lastChecks || {} },
   );
-  // The record's requested/skipped and this call are one decision. A failed
-  // local write still registers when that decision is requested. Component
-  // `unknown` is skipped on both sides.
-  let releaseWait = 'skipped';
-  if (outcome.releaseWaitIntent === 'requested') {
-    releaseWait = requestReleaseWait(
-      outcome.releaseWaitTask,
-      outcome.releaseWaitComponent,
-      merge.slice(0, 12),
-    ).ok ? 'ok' : 'failed';
-  }
-  const { releaseWaitIntent, releaseWaitTask, releaseWaitComponent, ...rest } = outcome;
-  return { ...rest, releaseWait };
 }
 
 // completion-repair.js (unit 3, plan 2026-12-19-refill-own-completion.md) reuses the

@@ -258,6 +258,12 @@ SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 . "$SELF_DIR/lib/git-env-sanitize.sh"
 git_env_sanitize
 HETERO_SCRIPT="${TICKET_RUN_HETERO:-$SELF_DIR/dispatch-hetero.sh}"
+live_ff_blocked() { # <dir> — 0 and LIVE_FF_HINT set when <dir> is the live checkout
+  local out rc=0
+  out="$(node "$SELF_DIR/lib/live-checkout.js" check "$1" 2>&1)" || rc=$?
+  if [ "$rc" -eq 3 ]; then LIVE_FF_HINT="$out"; return 0; fi
+  return 1
+}
 REVIEW_SCRIPT="${TICKET_RUN_REVIEW:-$SELF_DIR/dispatch-review.sh}"
 SUITES_SCRIPT="${TICKET_RUN_SUITES:-$SELF_DIR/affected-suites.js}"
 # The landing rail (--known-red merge path only): same seam precedence as lane-ops.sh.
@@ -284,10 +290,11 @@ FLEET_TASK_JS="${AUTOPILOT_FLEET_TASK_JS:-$SELF_DIR/lib/fleet-task.js}"
 # the writeback must never fall back to task.version — the admit dedup key, free text).
 # AUTOPILOT_TICKET_CLAIM_KEY_JS overrides the path (test seam), same precedence as the others.
 TICKET_CLAIM_KEY_JS="${AUTOPILOT_TICKET_CLAIM_KEY_JS:-$SELF_DIR/lib/ticket-claim-key.js}"
-# The merged-stage stage event (scripts/lib/stage-event.js): one progress line for the merged
-# transition, and the typed release wait. Both are written: the `[land]` line (component,
-# hosts, kind, next) and `fleet task progress … waiting --waiting-on release:…`. A pure
-# test/docs merge still skips that wait and may auto-close. AUTOPILOT_STAGE_EVENT_JS
+# The merged-stage stage event (scripts/lib/stage-event.js): one `[stage:merged]` progress
+# line for the merged transition — and nothing else. No typed release wait is parked on
+# merge: the `[land]` line (component, hosts, kind, next) is the post-merge record, and the
+# close judgment (close_merged_ticket) decides auto-close vs rollout-readback wait.
+# AUTOPILOT_STAGE_EVENT_JS
 # overrides the path (test seam), same precedence as dispatch-hetero.sh / land-branch.js.
 STAGE_EVENT_JS="${AUTOPILOT_STAGE_EVENT_JS:-$SELF_DIR/lib/stage-event.js}"
 # The delivery-receipt attach (scripts/attach-receipt.js + lib/delivery-receipt.js): on the merged
@@ -1428,7 +1435,7 @@ write_state() { # terminal [extra_json_object]
   local terminal="$1" extra="${2:-}"
   local out_dir out_tmp cp_rc mv_rc
   node -e '
-    const [task,branch,base,repoRoot,stepsJson,terminal,extraJson,hasLive,liveJson,tokensJson,rounds,hasHot,hotJson,hasKnownRed,knownRedJson,writebackJson,trioSnap,modelPoolJs,closeState,releaseWaitSkipped,seatWriteJs,closeGapJson] = process.argv.slice(1);
+    const [task,branch,base,repoRoot,stepsJson,terminal,extraJson,hasLive,liveJson,tokensJson,rounds,hasHot,hotJson,hasKnownRed,knownRedJson,writebackJson,trioSnap,modelPoolJs,closeState,seatWriteJs,closeGapJson] = process.argv.slice(1);
     const doc = {
       task, branch, base, repo_root: repoRoot,
       steps: JSON.parse(stepsJson),
@@ -1451,10 +1458,6 @@ write_state() { # terminal [extra_json_object]
     doc.outbox = { queued: [], close: closeState || "none" };
     if (closeState === "queued") doc.outbox.note = "合併了，但單還沒結，排在佇列裡";
     if (closeState === "release_wait") doc.outbox.note = "合併了，但單要等上線讀回，留給 release-handin 讀回後交件";
-    // obswait-1224: the stage event did NOT write the release wait (failure, refusal,
-    // timeout, missing script) — the close is withheld and the record says the wait is
-    // missing, never that a readback is coming.
-    if (closeState === "wait_unwritten") doc.outbox.note = "合併了，但上線等待沒寫成，單未結";
     // obsfin3-1224: a withheld close lists WHAT the ticket is still missing — the same items
     // the stderr line and the close_note comment carry, on the record too.
     if (closeState === "withheld" && closeGapJson) {
@@ -1462,11 +1465,6 @@ write_state() { # terminal [extra_json_object]
         const g = JSON.parse(closeGapJson);
         if (Array.isArray(g.close_gap) && g.close_gap.length) doc.close_gap = g.close_gap;
       } catch {}
-    }
-    // obsnorel-1224: a pure test/docs merge parks no release wait and auto-closes — the result
-    // file says so in words, so the record explains why no release wait and no readback follow.
-    if (releaseWaitSkipped === "no_product_files") {
-      doc.release_wait = { skipped: "no_product_files", note: "純測試或文件改動，不寫上線等待" };
     }
     try {
       const w = require(seatWriteJs);
@@ -1481,7 +1479,7 @@ write_state() { # terminal [extra_json_object]
       } catch {}
     }
     process.stdout.write(JSON.stringify(doc, null, 2) + "\n");
-  ' "$FLEET_TASK" "$BRANCH" "$BASE" "$REPO_ROOT" "$STEPS_JSON" "$terminal" "$extra" "$HAS_LIVE_FLAG" "$LIVE_JSON" "$TOKENS_JSON" "$ROUNDS" "${HAS_HOT_FLAG:-}" "${HOT_STATE:-}" "${HAS_KNOWN_RED_FLAG:-}" "${KNOWN_RED_JSON:-}" "${WRITEBACK_JSON:-}" "${AUTOPILOT_TRIO_SNAPSHOT:-}" "$SELF_DIR/lib/model-pool.js" "${CLOSE_STATE:-none}" "${RELEASE_WAIT_SKIPPED:-}" "$SEAT_WRITE_JS" "${CLOSE_GAP_JSON:-}" > "$STATE_TMP" \
+  ' "$FLEET_TASK" "$BRANCH" "$BASE" "$REPO_ROOT" "$STEPS_JSON" "$terminal" "$extra" "$HAS_LIVE_FLAG" "$LIVE_JSON" "$TOKENS_JSON" "$ROUNDS" "${HAS_HOT_FLAG:-}" "${HOT_STATE:-}" "${HAS_KNOWN_RED_FLAG:-}" "${KNOWN_RED_JSON:-}" "${WRITEBACK_JSON:-}" "${AUTOPILOT_TRIO_SNAPSHOT:-}" "$SELF_DIR/lib/model-pool.js" "${CLOSE_STATE:-none}" "$SEAT_WRITE_JS" "${CLOSE_GAP_JSON:-}" > "$STATE_TMP" \
     || { echo "ticket-run: cannot write state" >&2; exit 1; }
   # Write a sibling temp, then mv onto --out so readers never see a partial file.
   out_dir="$(dirname "$OUT")"
@@ -1659,81 +1657,16 @@ run_live_check() {
   intake_comment "readback" "${HEAD_SHA12:--}" "$LAST_REVIEW" "-" "-" "$LAST_READBACK" "ticket"
 }
 
-# The merged stage event: one [stage:merged] progress line. Both are written: the `[land]`
-# line and the typed release wait (`waiting --waiting-on release:…`). A pure test/docs merge
-# still skips the wait. AUTOPILOT_TICKET_RUN_NO_COMMENT=1 suppresses
-# it with the [intake] comments. A missing script, timeout or non-zero exit is one stderr line
-# and never changes the terminal or the exit code.
-# obswait-1224: the merged stage event did NOT report a deliberate no-wait (a failed or
-# refused write, a timeout, a missing script, an unknown skip): the typed release wait is not
-# on the ticket, so the close must NOT fire. RELEASE_WAIT_PARKED withholds the close;
-# RELEASE_WAIT_UNWRITTEN makes close_merged_ticket say the wait is MISSING (nothing for
-# release-handin to read back) instead of "waits for the readback".
-stage_wait_unwritten() {
-  RELEASE_WAIT_PARKED=1
-  RELEASE_WAIT_UNWRITTEN=1
-}
-
-emit_merged_stage_event() { # $1 merge sha, $2 head sha (this run's reviewed tip)
-  local sha="${1:-}" head_sha="${2:-}"
-  if [ -z "$sha" ]; then
-    echo "ticket-run: stage event not written (no merge sha)" >&2
-    stage_wait_unwritten
-    return 0
+# Write the merged stage event; a failure does not change the merge result.
+emit_merged_stage_event() {
+  local sha="${1:-}"
+  if ! AUTOPILOT_HUB_BREAKER=0 timeout 15 node -e '
+    const [js, task, sha, repoRoot] = process.argv.slice(1);
+    const res = require(js).emitStage({ taskId: task, stage: "merged", sha, detail: sha, repoRoot });
+    if (!res.ok) process.exitCode = 1;
+  ' "$STAGE_EVENT_JS" "$FLEET_TASK" "$sha" "$REPO_ROOT"; then
+    echo "ticket-run: stage event not written" >&2
   fi
-  if [ ! -f "$STAGE_EVENT_JS" ]; then
-    echo "ticket-run: stage event not written (stage-event missing)" >&2
-    stage_wait_unwritten
-    return 0
-  fi
-  local rc=0 wait_parked=""
-  wait_parked="$(AUTOPILOT_HUB_BREAKER=0 timeout 15 node -e '
-    const [js, task, sha, repoRoot, headSha] = process.argv.slice(1);
-    const res = require(js).emitStage({ taskId: task, stage: "merged", sha, detail: sha, repoRoot, headSha });
-    // 1 = the typed release wait is parked (written, queued, or already there from an earlier
-    // pass) — the close must NOT fire. skip:<reason> = the wait was deliberately NOT written
-    // because the merge is a pure test/docs change (obsnorel-1224) — only that explicit
-    // answer may let the close fire. Everything else — a failed or refused write, fleet
-    // down, an unknown skip (obswait-1224) — is "the wait was NOT written": the close must
-    // not fire, so the answer is "fail", never "0". On a failure the reason rides stdout as
-    // fail:<reason> (newlines and runs of whitespace collapsed to one space, 200 chars max):
-    // the shell folds it into its one stderr line, so no scratch file is needed
-    // (obsprefix-1224). exitCode 3 marks the failure for the shell rc branch.
-    const parked = res.ok === true && (!res.skipped || res.skipped === "duplicate");
-    if (parked) {
-      process.stdout.write("1");
-    } else if (res.ok === true) {
-      process.stdout.write(`skip:${res.skipped}`);
-    } else {
-      const reason = String(res.error || res.skipped || "unknown").replace(/\s+/g, " ").trim().slice(0, 200);
-      process.stdout.write(reason ? `fail:${reason}` : "fail");
-      process.exitCode = 3;
-    }
-  ' "$STAGE_EVENT_JS" "$FLEET_TASK" "$sha" "$REPO_ROOT" "$head_sha" 2>/dev/null)" || rc=$?
-  # The node pass answers on stdout: 1, skip:<reason> or fail[:<reason>]. A fail reason (why
-  # the wait was not written) rides the same one stderr line below.
-  if [ "$rc" -ne 0 ]; then
-    case "$wait_parked" in
-      fail:*) echo "ticket-run: stage event not written (rc $rc, ${wait_parked#fail:})" >&2 ;;
-      *) echo "ticket-run: stage event not written (rc $rc)" >&2 ;;
-    esac
-    stage_wait_unwritten
-  elif [ "$wait_parked" = "1" ]; then
-    RELEASE_WAIT_PARKED=1
-  elif [ "$wait_parked" = "skip:no_product_files" ]; then
-    RELEASE_WAIT_SKIPPED="no_product_files"
-    echo "ticket-run: 純測試或文件改動，不寫上線等待，合併即結單（task $FLEET_TASK）" >&2
-  else
-    # Anything that is not an explicit, deliberate no-wait is an unwritten wait: the close
-    # must not fire (obswait-1224). The mapped fail reason (the fail: prefix stripped) rides
-    # the same stderr line.
-    case "$wait_parked" in
-      fail:*) echo "ticket-run: stage event not written (${wait_parked#fail:})" >&2 ;;
-      *) echo "ticket-run: stage event not written (${wait_parked:-no answer})" >&2 ;;
-    esac
-    stage_wait_unwritten
-  fi
-  return 0
 }
 
 # ---- delivery receipt (attach-receipt) ----
@@ -2073,19 +2006,6 @@ CLOSE_STATE="none"
 # obsfin3-1224: the close-gap items (close_merged_ticket's withheld judgment) ride the result
 # file as close_gap — empty until a withheld close fills it.
 CLOSE_GAP_JSON=""
-# 1 = this run parked the typed release wait on the ticket (the merged stage event landed,
-# written or queued): the close is withheld and release-handin.js hands the ticket in after
-# the rollout readback. Set by emit_merged_stage_event.
-RELEASE_WAIT_PARKED=0
-# obsnorel-1224: the merged stage event deliberately wrote NO release wait because every
-# changed file of the merge is test/docs (reason: no_product_files). The close then fires as
-# for a ticket with no online need; the reason rides the result file (write_state).
-RELEASE_WAIT_SKIPPED=""
-# obswait-1224: 1 = the merged stage event did NOT write the release wait (a failed or
-# refused write, a timeout, a missing stage-event script, an unknown skip): the close is
-# withheld as wait_unwritten and the record says the wait is missing — never "waits for the
-# readback", which would promise a readback nothing can produce.
-RELEASE_WAIT_UNWRITTEN=0
 # obsfin4-1224: the ONE close_note a withheld close leaves. The dedup record lives in THIS
 # run's state directory — the directory holding this run's --out state JSON, next to every
 # other run's record, keyed on the run id (no new env var, no config key): the same run_id
@@ -2127,35 +2047,28 @@ leave_close_note() { # <comment> <after>
 }
 close_merged_ticket() { # — called with the terminal; fires only on a merged, successfully written-back run
   [ "$1" = "merged" ] || return 0
-  # obsfin-1224: a MISSING release wait must be recorded even when the writeback was refused —
-  # the wait is absent from the ticket whether or not the result record landed, so this state
-  # is judged BEFORE the writeback verdict guard below, which returns early on a refusal and
-  # used to leave CLOSE_STATE at none with the wait loss unrecorded. Only this one case moved
-  # ahead of the guard; the release_wait path further down keeps its order.
-  if [ "${RELEASE_WAIT_PARKED:-0}" = "1" ] && [ "${RELEASE_WAIT_UNWRITTEN:-0}" = "1" ]; then
-    CLOSE_STATE="wait_unwritten"
-    echo "ticket-run: 上線等待沒寫成，單未結（task ${FLEET_TASK:-}）" >&2
-    return 0
-  fi
   [ "${WRITEBACK_VERDICT:-}" = "success" ] || return 0
   [ -n "$FLEET_TASK" ] || return 0
-  # A ticket with an online wait is NOT closed at merge: release-handin.js hands it in after
-  # the rollout readback (a closed ticket reads as handed_in there and is skipped forever —
-  # the Goal is 合併、上線讀回). Two signals, one criterion — release-handin's own sense of
-  # "parks on a release": this run just parked the typed release wait (RELEASE_WAIT_PARKED,
-  # written or queued by the merged stage event), or the writeback re-read found a release
-  # wait already declared on the ticket (release_wait in the record below). Only a run that
-  # needs no online readback auto-closes here. obswait-1224: when this run's stage event
-  # FAILED to write the wait, the close is withheld as wait_unwritten — the record must not
-  # claim a readback is coming when nothing was written for it to read.
-  if [ "${RELEASE_WAIT_PARKED:-0}" = "1" ]; then
-    CLOSE_STATE="release_wait"
-    echo "ticket-run: 合併了，但單要等上線讀回，不結單，留給 release-handin 讀回後交件（task $FLEET_TASK）" >&2
-    return 0
-  fi
   if [ "$(node -e 'try{process.stdout.write(JSON.parse(process.argv[1]).release_wait?"1":"0")}catch{process.stdout.write("0")}' "${WRITEBACK_JSON:-}" 2>/dev/null)" = "1" ]; then
     CLOSE_STATE="release_wait"
     echo "ticket-run: 合併了，但單要等上線讀回，不結單，留給 release-handin 讀回後交件（task $FLEET_TASK）" >&2
+    return 0
+  fi
+  # Classify only this run's merge, using the same gate as land writeback.
+  if ! node -e '
+    const { spawnSync } = require("child_process");
+    const [lib, repo, merge, head, task] = process.argv.slice(1);
+    if (!merge || !head || !task) process.exit(1);
+    const env = { ...process.env };
+    delete env.GIT_DIR; delete env.GIT_WORK_TREE; delete env.GIT_INDEX_FILE;
+    const result = spawnSync(process.execPath, ["-e", `
+      const [lib, repo, merge, head, task] = process.argv.slice(1);
+      process.stdout.write(require(lib).mergedWaitSkipReason(repo, merge, head, task));
+    `, lib, repo, merge, head, task], { encoding: "utf8", timeout: 60000, env });
+    process.exit(result.status === 0 && result.stdout === "no_product_files" ? 0 : 1);
+  ' "$SELF_DIR/lib/stage-event.js" "$REPO_ROOT" "${MERGE_SHA:-}" "${HEAD_SHA:-}" "$FLEET_TASK"; then
+    CLOSE_STATE="withheld"
+    echo "ticket-run: 合併包含產品碼或無法判定變更，單未結（task $FLEET_TASK）" >&2
     return 0
   fi
   local res_json state
@@ -2321,12 +2234,12 @@ finish() { # terminal exit_code [extra_json_object]
     local handin_next="ticket"
     [ "$terminal" = "merged" ] && handin_next="finish-triage"
     intake_comment "handin" "${MERGE_SHA:0:12}" "$LAST_REVIEW" "-" "-" "$LAST_READBACK" "$handin_next"
-    # S8: the merged terminal also parks the ticket on the typed release wait via the
-    # stage event, so the rollout readback (release-handin.js) has something to act on.
+    # S8: the merged terminal writes the [stage:merged] progress event via the stage event —
+    # no typed release wait is parked here: the [land] comment is the post-merge record, and
+    # close_merged_ticket decides auto-close vs rollout-readback wait (release-handin.js).
     # obsocl-1224: on the already-merged rerun path MERGE_SHA is empty — fall back to this
-    # run's HEAD_SHA so the classification either sees THIS run's own merge (second parent
-    # == HEAD_SHA) or refuses and writes the wait; never someone else's merge, never a
-    # silent return that skips the classification without marking the wait unwritten.
+    # run's HEAD_SHA so the event key is THIS run's own merge (second parent == HEAD_SHA),
+    # never someone else's merge and never a silently skipped event.
     [ "$terminal" = "merged" ] && emit_merged_stage_event "${MERGE_SHA:-$HEAD_SHA}" "$HEAD_SHA"
     # The merged terminal attaches the delivery receipt to the ticket's done_when items
     # (attach-receipt.js reads this run's state: task, commit, tip_verify, evidence).
@@ -3052,7 +2965,12 @@ adopt_round_commit() {
   if [ -n "$checked_out" ]; then
     # The branch is checked out: merge --ff-only moves ref, index and work tree together
     # (same rule as the develop fast-forward below). update-ref would move the ref only.
-    if ! ff_out="$(timeout "$TIMEOUT_GIT" git -C "$checked_out" merge --ff-only "$resolved" 2>&1)"; then
+    if live_ff_blocked "$checked_out"; then
+      ff_out="$LIVE_FF_HINT"
+      printf '%s\n' "$ff_out" >&2
+      LAST_REVIEW="$(review_receipt_path "$VERDICT")"
+      escalate_finish "$(node -e 'process.stdout.write(JSON.stringify({detail:{reason:"fast-forward of the branch onto the implementer commit failed",commit:process.argv[1]||null}}))' "$resolved")"
+    elif ! ff_out="$(timeout "$TIMEOUT_GIT" git -C "$checked_out" merge --ff-only "$resolved" 2>&1)"; then
       printf '%s\n' "$ff_out" >&2
       LAST_REVIEW="$(review_receipt_path "$VERDICT")"
       escalate_finish "$(node -e 'process.stdout.write(JSON.stringify({detail:{reason:"fast-forward of the branch onto the implementer commit failed",commit:process.argv[1]||null}}))' "$resolved")"
@@ -4668,7 +4586,10 @@ else
     if [ "$REPO_ROOT_HEAD" = develop ] && [ -n "$REPO_ROOT_COMMON" ] && [ "$REPO_ROOT_COMMON" = "$REPO_ROOT_GITDIR" ]; then
       # develop is the main checkout's branch: merge it forward in place.
       FF_OUT=""
-      if ! FF_OUT="$(timeout "$TIMEOUT_GIT" git -C "$REPO_ROOT" merge --ff-only "$MERGE_SHA" 2>&1)"; then
+      if live_ff_blocked "$REPO_ROOT"; then
+        FF_OUT="$LIVE_FF_HINT"
+        printf '%s\n' "$FF_OUT" >>"$MERGE_LOG"
+      elif ! FF_OUT="$(timeout "$TIMEOUT_GIT" git -C "$REPO_ROOT" merge --ff-only "$MERGE_SHA" 2>&1)"; then
         printf '%s\n' "$FF_OUT" >>"$MERGE_LOG"
         # Untracked-collision shape only: git refuses before touching anything when an
         # untracked file of the operator's would be overwritten. Move each named file
@@ -4708,7 +4629,10 @@ else
             # were. Only recorded paths restore — a failed backup's (possibly truncated)
             # copy is never written back over the intact operator file.
             if [ "$RESTORE_OK" -eq 1 ]; then
-              if FF_OUT="$(timeout "$TIMEOUT_GIT" git -C "$REPO_ROOT" merge --ff-only "$MERGE_SHA" 2>&1)"; then
+              if live_ff_blocked "$REPO_ROOT"; then
+                FF_OUT="$LIVE_FF_HINT"
+                printf '%s\n' "$FF_OUT" >>"$MERGE_LOG"
+              elif FF_OUT="$(timeout "$TIMEOUT_GIT" git -C "$REPO_ROOT" merge --ff-only "$MERGE_SHA" 2>&1)"; then
                 :
               else
                 printf '%s\n' "$FF_OUT" >>"$MERGE_LOG"

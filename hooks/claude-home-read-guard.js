@@ -10,6 +10,9 @@ require('./_shared/hook-log.js').armStats('claude-home-read-guard', module);
 const fs = require('node:fs');
 const path = require('node:path');
 const deniedTrigger = new Map();
+// 被拒時「整個自己的專案目錄被交給直譯器」的目錄（guardmsg4b，01MAHJ9DHE0ZHNA2NJV09P8M1R）：
+// 只換 deny 訊息裡的那一句話，不改判定。handle() 每輪清掉。
+const ownDirToInterp = new Set();
 
 const READ_COMMANDS = new Set('cat head tail less more grep egrep rg ugrep ag find fd jq sed awk ls stat tree du tar zip xxd od strings diff python python3 node ruby perl sqlite3 base64 file wc sha256sum'.split(' '));
 const WRITE_COMMANDS = new Set('cp mv rsync install ln tee truncate touch mkdir rm rmdir chmod chown'.split(' '));
@@ -1076,7 +1079,10 @@ function ownProjectRoots(payload) {
   const cfg = seatConfigDir();
   const dirs = [];
   if (process.env.CLAUDE_PROJECT_DIR) dirs.push(path.resolve(process.env.CLAUDE_PROJECT_DIR));
-  let cur = path.resolve(payload.cwd || process.cwd());
+  // 01MAHJ9DHE0ZHNA2NJV09P8M1R: baseCwd is the tool call's starting cwd (stamped by bashDecision).
+  // Walking up from it keeps the own-project set fixed for the whole command — a cd neither adds
+  // another project's roots nor loses the caller's own.
+  let cur = path.resolve(payload.baseCwd || payload.cwd || process.cwd());
   const stop = path.resolve(home);
   for (;;) {
     dirs.push(cur);
@@ -1845,6 +1851,18 @@ function globReachesConfigOnePat(pat, root, homes, payload = null, targetOpts = 
       // depth0-D (01M9SR0FB3BSVNRP8ZT2NPXARR): an unreadable dir the walk cannot prove misses a
       // config dir still fails closed; a dir provably unrelated may be treated as empty.
       unrelatedDir: makeUnrelatedDir(cfgDirs),
+      // 01MAHJ9DHE0ZHNA2NJV09P8M1R 誤擋三收緊: the start-hit exemption in globWildReaches holds
+      // only at depth 0, for a single precise segment, when the start is a strict parent of a
+      // protected config dir that really exists — never a config dir itself, nor inside one.
+      // (The homes root itself carries only a phantom lexical <root>/.claude entry; a parent of
+      // that kind is not the seat home the exemption serves.) Judged on the existing protection
+      // list through the existing configRoot and cachedStat, without new path matching.
+      inCfgDir: (p) => Boolean(configRoot(p, homes, cfgDirs)),
+      cfgStrictParent: (p) => cfgDirs.some((cfg) => {
+        if (path.dirname(cfg) !== p) return false;
+        const st = cachedStat(cfg);
+        return Boolean(st && st.isDirectory());
+      }),
       // 01MAKP7V4X40WFAHKSXPHECZT1: the protected names a following pattern segment could hit.
       cfgNamesAt: makeCfgNamesAt(cfgDirs),
     };
@@ -1988,6 +2006,44 @@ function readGlobEntries(dir, budget, matchSeg, nextSeg) {
   if (budget.bounded ? budget.scanned > budget.maxScanned : (budget.dirs > 1 && budget.scanned > budget.maxScanned)) return null;
   return ents;
 }
+// 01MAHJ9DHE0ZHNA2NJV09P8M1R 誤擋二: the lstat of `p` failed with EACCES/EPERM, so some
+// ancestor along the way is not searchable by this uid. lstat does not need any permission
+// on `p` itself, so with every proper prefix of the failing component stat-able, the missing
+// search bit sits on the DEEPEST stat-able prefix — that prefix is the unreadable layer.
+// A vanished path, an error code that is not EACCES/EPERM, or a path that is fully
+// stat-able now (the error no longer holds) makes the layer unjudgeable: return null.
+// 收緊: a layer this uid OWNS is no proof at all — the judged command can chmod it back open
+// in the same line and read through it. The layer is realpath'd and stat'd first; an error,
+// a vanished layer or a self-owned layer returns null (fail closed), and only a layer owned
+// by another user is returned — as the RESOLVED path, which is what the caller then judges
+// with unrelatedDir.
+function unreadableLayer(p) {
+  let cur = '';
+  let deepest = null;
+  for (const seg of p.split('/')) {
+    if (!seg) continue;
+    cur = cur === '/' ? `/${seg}` : `${cur}/${seg}`;
+    let st;
+    try { st = fs.lstatSync(cur, { throwIfNoEntry: false }) || null; }
+    catch (e) {
+      if (!(e && (e.code === 'EACCES' || e.code === 'EPERM'))) return null;
+      return otherOwnedLayer(deepest);
+    }
+    if (!st) return null;
+    deepest = cur;
+  }
+  return null;
+}
+function otherOwnedLayer(layer) {
+  if (!layer) return null;
+  let real;
+  let st;
+  try { real = fs.realpathSync(layer); st = fs.statSync(real, { throwIfNoEntry: false }); }
+  catch { return null; }
+  if (!st) return null;
+  if (typeof process.geteuid === 'function' && st.uid === process.geteuid()) return null;
+  return real;
+}
 // Walk a purely literal tail beneath a plain (non-symlink) directory during a disjoint,
 // non-descending read without charging plain entries against budget.visited; any symlink
 // segment (e.g. /proc/<pid>/cwd or a planted leaf symlink) still counts against visited
@@ -2004,6 +2060,17 @@ function literalTailReaches(base, tail, depth, budget, inProtected, matchLeaf, n
     let st = null;
     try { st = fs.lstatSync(next, { throwIfNoEntry: false }) || null; }
     catch (e) {
+      if (e && (e.code === 'EACCES' || e.code === 'EPERM')) {
+        // 01MAHJ9DHE0ZHNA2NJV09P8M1R 誤擋二: the command runs as this same uid, so a subtree
+        // its parent dir cannot search is invisible to it too — no expandable entry, no
+        // reachable symlink. When the unreadable layer is provably unrelated to every
+        // protected config dir, the literal tail (no `..`, no glob, per its caller) can hit
+        // nothing: treat it as a miss. The layer being a config dir, a config-dir ancestor,
+        // or anything unjudgeable keeps the fail-closed hit.
+        const layer = unreadableLayer(next);
+        if (layer && budget.unrelatedDir && budget.unrelatedDir(layer)) return false;
+        return true;
+      }
       if (e && e.code !== 'ENOENT' && e.code !== 'ENOTDIR' && e.code !== 'ESRCH') return true;
       st = null;
     }
@@ -2048,7 +2115,22 @@ function globWildReaches(cur, rest, depth, budget, inProtected, matchLeaf = inPr
   }
   if (!budget.workspaceRead || curIsLink) budget.visited += 1;
   // `find ~/*/bin`: the start is only listed for names, never descended into.
-  if (budget.descend && !(budget.homeToolDirs && depth === 0) && inProtected(cur)) return true;
+  // 01MAHJ9DHE0ZHNA2NJV09P8M1R 誤擋三: `du -sh ~/.fleet*` used to hit on the START (the
+  // protected home) before any name was compared, although a single pattern segment that
+  // provably cannot name a protected entry (`preciseGlobSeg` + `segMissesCfgNames`) can
+  // only ever match what is listed below. In exactly that shape the start is not a hit and
+  // the matched entries are judged one by one as before; two or more segments, imprecise
+  // segments (braces, classes, variables) and a segment that could name a protected entry
+  // keep the start hit.
+  // 收緊: the exemption also requires depth 0 and a start that is a strict parent of a
+  // protected config dir — the start itself must not be a config dir or sit inside one
+  // (`cat a?` with cwd in the config dir matches protected entries directly), and a mere
+  // config-dir ANCESTOR higher up (a homes root) keeps the fail-closed start hit.
+  if (budget.descend && !(budget.homeToolDirs && depth === 0) && inProtected(cur)) {
+    const strictParent = depth === 0 && !budget.inCfgDir(cur) && budget.cfgStrictParent(cur);
+    const singleProvablyMiss = strictParent && rest.length === 1 && preciseGlobSeg(rest[0]) && segMissesCfgNames(rest[0], cur, budget);
+    if (!singleProvablyMiss) return true;
+  }
   if (!rest.length) return namesOnlyLeaf ? false : matchLeaf(cur);
   const seg = rest[0];
   const tail = rest.slice(1);
@@ -2694,6 +2776,78 @@ function binaryContentSkip(file, buf, n) {
   try { st = fs.statSync(resolved); } catch { return false; }
   return st.isFile() && st.uid === 0 && !(st.mode & 0o022);
 }
+// 01MAHJ9DHE0ZHNA2NJV09P8M1R 誤擋一: a file the command executes directly is not script
+// text when the kernel would really load it as ELF. The four magic bytes, little-endian
+// e_ident (EI_DATA 1 — every supported architecture is little-endian, so the big-endian
+// read path is gone) and version 1 are required; so are the rest of e_ident (bytes 7-8
+// below 0x20 and not 0x0a, bytes 9-15 zero), the bitness the running architecture demands
+// (EI_CLASS 2 for x64/arm64, 1 for ia32 — the class is bound to the architecture, a header
+// claiming the wrong bitness is not loadable), the class-sized header (52/64 bytes, the file
+// at least that long), e_type 2 or 3, e_machine equal to this architecture (x64→62,
+// arm64→183, ia32→3; any other architecture never qualifies), e_version 1, e_ehsize equal
+// to the header size, e_phentsize 32/56, e_phnum 1..512, and the whole program header table
+// inside the file (fstat size) AND inside the bytes read. The whole program header table is
+// walked before any verdict — no early return on the first qualifying PT_LOAD: at least one
+// PT_LOAD must have a file range inside the file with a non-zero file size, and PT_INTERP
+// (type 3) is judged wherever it sits in the table: at most one entry, and when present its
+// file size is 2..4096, the whole segment lies inside the bytes read, the first byte is '/'
+// and the last is NUL. Any miss means the kernel rejects the image and the shell falls back
+// to running the file as text, so the body scan runs as before — a file fed to
+// bash/sh/python/node/source/. is scanned no matter what its header says, and ELF magic with
+// an otherwise invalid header is still scanned.
+const ELF_MACHINE = { x64: 62, arm64: 183, ia32: 3 };
+function validElfHeader(buf, n, fileSize) {
+  if (n < 64) return false;
+  if (buf[0] !== 0x7f || buf[1] !== 0x45 || buf[2] !== 0x4c || buf[3] !== 0x46) return false;
+  // Bitness bound to the running architecture: x64/arm64 demand EI_CLASS 2, ia32 demands 1.
+  const cls = buf[4];
+  if (cls !== (process.arch === 'ia32' ? 1 : 2)) return false;
+  // Little-endian only (EI_DATA 1): all supported architectures are little-endian.
+  if (buf[5] !== 1) return false;
+  if (buf[6] !== 1) return false;
+  if (buf[7] >= 0x20 || buf[7] === 0x0a || buf[8] >= 0x20 || buf[8] === 0x0a) return false;
+  for (let i = 9; i <= 15; i++) if (buf[i] !== 0) return false;
+  const ehsize = cls === 1 ? 52 : 64;
+  if (!Number.isFinite(fileSize) || fileSize < ehsize) return false;
+  const u16 = (o) => buf.readUInt16LE(o);
+  const u32 = (o) => buf.readUInt32LE(o);
+  const u64 = (o) => Number(buf.readBigUInt64LE(o));
+  const eType = u16(16);
+  if (eType !== 2 && eType !== 3) return false;
+  const wantMachine = ELF_MACHINE[process.arch];
+  if (!wantMachine || u16(18) !== wantMachine) return false;
+  if (u32(20) !== 1) return false;
+  if (u16(cls === 1 ? 40 : 52) !== ehsize) return false;
+  const phentsize = cls === 1 ? 32 : 56;
+  if (u16(cls === 1 ? 42 : 54) !== phentsize) return false;
+  const phnum = u16(cls === 1 ? 44 : 56);
+  if (phnum < 1 || phnum > 512) return false;
+  const phoff = cls === 1 ? u32(28) : u64(32);
+  const tableEnd = phoff + phnum * phentsize;
+  if (tableEnd > fileSize || tableEnd > n) return false;
+  // Walk the whole table; only then return. A qualifying PT_LOAD does not end the scan —
+  // a PT_INTERP later in the table can still disqualify the header.
+  let sawLoad = false;
+  let interpAt = -1;
+  for (let i = 0; i < phnum; i++) {
+    const at = phoff + i * phentsize;
+    const type = u32(at);
+    if (type === 1) { // PT_LOAD
+      const pOffset = cls === 1 ? u32(at + 4) : u64(at + 8);
+      const pFilesz = cls === 1 ? u32(at + 16) : u64(at + 32);
+      if (pFilesz > 0 && pOffset <= fileSize && pFilesz <= fileSize - pOffset) sawLoad = true;
+    } else if (type === 3) { // PT_INTERP
+      if (interpAt >= 0) return false; // more than one PT_INTERP: the kernel would not load it
+      interpAt = at;
+      const pOffset = cls === 1 ? u32(at + 4) : u64(at + 8);
+      const pFilesz = cls === 1 ? u32(at + 16) : u64(at + 32);
+      if (pFilesz < 2 || pFilesz > 4096) return false;
+      if (pOffset > n || pFilesz > n - pOffset) return false; // whole segment inside the bytes read
+      if (buf[pOffset] !== 0x2f || buf[pOffset + pFilesz - 1] !== 0) return false; // '/…\0'
+    }
+  }
+  return sawLoad;
+}
 function isSqliteData(buf, n) {
   if (n < 100 || !buf.subarray(0, 16).equals(Buffer.from('SQLite format 3\0'))) return false;
   const pageSize = buf.readUInt16BE(16);
@@ -2702,15 +2856,21 @@ function isSqliteData(buf, n) {
     buf[21] === 64 && buf[22] === 32 && buf[23] === 32;
 }
 let bodiesRead = new Set(); // by the current handle()
-function readBounded(file, { dataArg = false } = {}) {
+// guardmsg1: LIFO chain of files whose on-disk content the current handle() is judging,
+// outermost first; the real trigger file is the top entry at the moment a hit is produced.
+let contentChain = [];
+let hitChainSnapshot = null; // chain copied at the first innermost hit; null until then
+function readBounded(file, { dataArg = false, directExec = false } = {}) {
   bodiesRead.add(file);
   try {
-    if (!fs.statSync(file).isFile()) return null;
+    const st = fs.statSync(file);
+    if (!st.isFile()) return null;
     const fd = fs.openSync(file, 'r');
     try {
       const buf = Buffer.alloc(SCRIPT_SCAN_BYTES);
       const n = fs.readSync(fd, buf, 0, SCRIPT_SCAN_BYTES, 0);
       if (binaryContentSkip(file, buf, n)) return null;
+      if (directExec && validElfHeader(buf, n, st.size)) return null;
       if (dataArg && isSqliteData(buf, n)) return null;
       return buf.toString('utf8', 0, n);
     } finally { fs.closeSync(fd); }
@@ -3423,7 +3583,7 @@ function ownTranscriptMisuse(cmd, rawCmd, segment, previous, here) {
     const p = expand(glob < 0 ? value : value.slice(0, value.lastIndexOf('/', glob) + 1) || '.', cwd);
     const rel = ownProjectRel(p, here);
     if (rel === null ? !(glob >= 0 && p === projects) : /^memory(?:\/|$)/.test(rel)) continue;
-    if (glob >= 0 || cachedStat(p)?.isDirectory()) return p;
+    if (glob >= 0 || cachedStat(p)?.isDirectory()) { ownDirToInterp.add(p); return p; }
   }
   return null;
 }
@@ -3690,7 +3850,7 @@ function redirectScriptDecision(segment, here, depth, deadline, fullCommand) {
     const hit = textWriteDecision(segment, here, { outerText: readerOnly }); if (hit) return hit;
     if (cands.some((w) => INTERPRETERS.has(path.basename(w)))) for (const p of judged) {
       const content = readBounded(p, { dataArg: dataArg(p) }); if (content === null) continue;
-      const hit = textWriteDecision(content, here, { jsComments: !/^#!\s*\S*\/(?:env\s+)?(?:ba|z)?sh\b/.test(content) && (cands.some((w) => path.basename(w) === 'node') || /^#!\s*\S*\/(?:env\s+)?node\b/.test(content)) });
+      const hit = withFileJudgment(p, content, () => textWriteDecision(content, here, { jsComments: !/^#!\s*\S*\/(?:env\s+)?(?:ba|z)?sh\b/.test(content) && (cands.some((w) => path.basename(w) === 'node') || /^#!\s*\S*\/(?:env\s+)?node\b/.test(content)) }));
       if (hit) return hit;
     }
   }
@@ -3708,12 +3868,97 @@ function redirectScriptDecision(segment, here, depth, deadline, fullCommand) {
     if (seenAt !== undefined && seenAt <= nextDepth) continue;
     const content = readBounded(p, { dataArg: dataArg(p) }); if (content === null) continue;
     here.scriptSeen.set(key, nextDepth);
-    const hit = bashDecision(content, { ...here, scriptPath: p, scriptLines: content.split('\n').length }, nextDepth, deadline);
+    const hit = withFileJudgment(p, content, () => bashDecision(content, { ...here, scriptPath: p, scriptLines: content.split('\n').length }, nextDepth, deadline));
     if (hit) return hit;
   }
   return null;
 }
+// 01MAHJ9DHE0ZHNA2NJV09P8M1R: the cd-into-own-memory exception is a FIXED SHAPE — any doubt fails closed to
+// enter-and-block. The segments up to and including the target cd are each exactly `cd <word>` (word
+// `~?[A-Za-z0-9_.\/-]+`, no `..`, no leading `-`); after it, segments join only on `&&`/`;`/newline/`|` and
+// are led by a plain reader (no printf/stat); every word is a plain word (no `..`), a whole `*` or `*.ext`,
+// a quoted literal without `$`/backtick/backslash/newline/quote, or a single-dash option (grep bars f/r/R) —
+// any `--` word bars the shape; a redirect is `>`/`>>` plus a bare filename (no `/`, no `..`); a heredoc is
+// only a quoted `<<'word'` right after `cat`, one per segment — `<<-`, `<<<`, `<`, `2>`, `&>` and a second
+// cd bar the exception. The memory test also accepts the link-resolved
+// `projects/<hash>/memory`, requires `p/MEMORY.md` to pass the full-path read
+// decision, and requires `p` (walked, capped at 5,000 entries) to hold no symlink.
+const CD_OWN_READERS = new Set(['ls', 'cat', 'head', 'tail', 'wc', 'grep', 'echo']);
+const CD_OWN_FILE_RE = /^[A-Za-z0-9_.-]+$/;
+// The cd target has no symlink at or below it (files or dirs); unreadable, unwalkable or
+// over 5,000 entries fail closed — any link under a cd'd memory dir would let a relative
+// word escape it, which the fixed shape below cannot see.
+function memoryDirHasSymlink(dir) {
+  let count = 0;
+  const stack = [dir];
+  while (stack.length) {
+    const dir = stack.pop();
+    let entries;
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return true; }
+    for (const e of entries) {
+      if (++count > 5000) return true;
+      if (e.isSymbolicLink()) return true;
+      if (e.isDirectory()) stack.push(path.join(dir, e.name));
+    }
+  }
+  return false;
+}
+function cdOwnReadFixedShape(p, payload, command, depth, parts, si) {
+  if (depth !== 0) return false;
+  const roots = ownProjectRoots(payload);
+  // Own-memory test in both spellings: the seat config's literal `projects/<hash>/memory`
+  // and its link-resolved form (a `projects` symlink makes `p` land under the default
+  // config while `ownProjectRoots` stays literal).
+  if (!roots.some((o) => [path.join(o, 'memory'), realOrLexical(path.join(o, 'memory'))]
+    .some((m) => p === m || p.startsWith(m + path.sep)))) return false;
+  // Same bar as a full-path read of a file under `p`: if the guard would deny
+  // `p/MEMORY.md`, the cd exception does not apply (redline accounts included).
+  if (targetDecision(path.join(p, 'MEMORY.md'), payload)) return false;
+  if (memoryDirHasSymlink(p)) return false;
+  for (const s of parts.slice(0, si + 1)) {
+    const w = rawWords(s.text);
+    if (w.length !== 2 || w[0] !== 'cd' || !/^~?[A-Za-z0-9_.\/-]+$/.test(w[1]) || w[1].includes('..') || w[1].startsWith('-')) return false;
+  }
+  let after = command.slice(parts[si].end);
+  for (const s of heredocBodySpans(after).sort((a, b) => b.start - a.start)) {
+    const term = after.indexOf('\n', s.end);
+    after = after.slice(0, s.start) + '\n' + after.slice(term < 0 ? after.length : term + 1);
+  }
+  const rest = splitCommandsWithSeps(after);
+  for (let i = 0; i < rest.length; i++) {
+    const seg = rest[i];
+    const sep = i === 0 ? parts[si].sep : rest[i - 1].sep;
+    const sepAt = i === 0 ? 0 : rest[i - 1].end;
+    if (!/^[;&|\n]$/.test(sep)
+      || (sep === '&' && after[sepAt + 1] !== '&') || (sep === '|' && after[sepAt + 1] === '|')) return false;
+    const w = rawWords(seg.text);
+    if (!CD_OWN_READERS.has(w[0])) return false;
+    let hdoc = 0;
+    for (let k = 1; k < w.length; k++) {
+      const t = w[k];
+      if (/^<<(['"])[A-Za-z0-9_]+\1$/.test(t)) { if (w[0] !== 'cat' || ++hdoc > 1) return false; continue; }
+      if (/^[<&]/.test(t) || t.startsWith('--')) return false;
+      if (/^>>?$/.test(t)) { const f = w[k + 1] || ''; if (!CD_OWN_FILE_RE.test(f) || f.includes('..')) return false; k++; continue; }
+      if (t.startsWith('>')) { const f = t[1] === '>' ? t.slice(2) : t.slice(1); if (!CD_OWN_FILE_RE.test(f) || f.includes('..')) return false; continue; }
+      if (t.startsWith('-')) { if (!/^-[A-Za-z0-9]+$/.test(t) || (w[0] === 'grep' && /[fRr]/.test(t))) return false; continue; }
+      if (/^[A-Za-z0-9_.:,=+@%\/-]+$/.test(t) && !t.includes('..')) continue;
+      if (/^\*(\.[A-Za-z0-9]+)?$/.test(t)) continue;
+      const q = /^(['"])([^\n]*)\1$/.exec(t);
+      if (q && !/[$`\\'"]/.test(q[2])) {
+        if (q[2].startsWith('-') && w[0] !== 'echo') return false;
+        if (q[2].includes('..') && w[0] !== 'echo') return false;
+        continue;
+      }
+      return false;
+    }
+  }
+  return true;
+}
 function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_EXPAND_TIMEOUT_MS, forceComposed = false) {
+  // 01MAHJ9DHE0ZHNA2NJV09P8M1R: the own project is decided by the tool call's starting payload
+  // (CLAUDE_PROJECT_DIR and the cwd it started with), never by a cd inside the command. Nested
+  // calls spread this payload, so the stamp survives every depth.
+  if (payload.baseCwd === undefined) payload.baseCwd = payload.cwd || process.cwd();
   // Latch dotglob from the outer text before judging substitutions, so a glob inside $(...) sees it.
   if (depth === 0) { cmdDotglob = false; cfgDirVars.clear(); fnDefsAtDepth0 = null; payload.scriptSeen = new Map(); redefinedNames = new Set(); }
   noteRedefinitions(String(command || ''));
@@ -3869,7 +4114,12 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
       if (!target) { cwd = realOrLexical(process.env.HOME || require('node:os').homedir()); if (!hasRedir) continue; }
       else if (!/^(?:&>>?|\d*>[>|]?|\d*<)/.test(target)) {
         const p = expand(target, cwd);
-        if (configRoot(p, homes)) entered = p; else cwd = p;
+        // 01MAHJ9DHE0ZHNA2NJV09P8M1R 誤擋二: a cd into the own project's memory (or below) rides the
+        // same read exception a full-path read already gets, instead of the enter-and-block; relative
+        // paths after it keep the existing rules. The roots come from baseCwd, so a cd cannot switch
+        // projects. No other exception is consulted here.
+        const cdOwnRead = cdOwnReadFixedShape(p, payload, command, depth, parts, si);
+        if (configRoot(p, homes) && !cdOwnRead) entered = p; else cwd = p;
         if (!hasRedir) continue;
       }
     }
@@ -3965,7 +4215,12 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
       // strength of the helper's ownership — the argument is the user's word on the command line, not the
       // program's body, and is judged like any other operand.
       skipBodyScan = Boolean(scriptPath) && rootSbinHelperSkip(scriptPath, cwd);
-      let content = skipBodyScan ? null : (script ? readBounded(scriptPath) : null);
+      // 01MAHJ9DHE0ZHNA2NJV09P8M1R 誤擋一: the file the command executes DIRECTLY may be a
+      // binary (valid ELF header) whose bytes are not script text. A file a shell or an
+      // interpreter (bash/sh/python/node/source/.) reads is judged from its text regardless
+      // of the header, so directExec is true only for the non-shell, non-interpreter form.
+      const directExec = Boolean(script) && !SHELLS.has(cmd) && !INTERPRETERS.has(cmd) && cmd !== 'source' && cmd !== '.';
+      let content = skipBodyScan ? null : (script ? readBounded(scriptPath, { directExec }) : null);
       if ((cmd === 'source' || cmd === '.') && content === null) redefinedNames.add('*');
       // readhole3: 磁碟上讀得到的檔，與同一條命令裡每個寫到同一路徑的 heredoc 內文（> 與 >>、
       // 不論先後）全部各判一次，任一該擋就擋：守門無法從命令文字確定哪一次寫入真正生效
@@ -3995,13 +4250,15 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
         const seenAt = diskCopy && isShellScript && here.scriptSeen ? here.scriptSeen.get(seenKey) : undefined;
         const judged = seenAt !== undefined && seenAt <= depth + 1;
         if (diskCopy && isShellScript && here.scriptSeen && !judged) here.scriptSeen.set(seenKey, depth + 1);
-        const hit = judged ? null : isShellScript
+        const judge = () => (judged ? null : isShellScript
           ? bashDecision(text, { ...here, scriptPath, scriptLines: text.split('\n').length }, depth + 1, deadline)
           // readhole1b: an interpreter script body that opens or lists a literal protected path is
           // judged for reads too, with the same candidates and exceptions as the write pass.
           : (textWriteDecision(text, here, { home: childHome, jsComments: isJsScript, pyComments: isPyScript })
-            || (OPEN_BODY_HINT.test(text) && textWriteDecision(text, here, { home: childHome, jsComments: isJsScript, pyComments: isPyScript, reads: true })));
-        return hit;
+            || (OPEN_BODY_HINT.test(text) && textWriteDecision(text, here, { home: childHome, jsComments: isJsScript, pyComments: isPyScript, reads: true }))));
+        // guardmsg1: only a DISK copy joins the chain — a heredoc body is the command's own
+        // text, already covered by the command-line-visible presentation.
+        return scriptPath && diskCopy ? withFileJudgment(scriptPath, text, judge) : judge();
       };
       {
         const seen = new Set();
@@ -4179,6 +4436,72 @@ function stripDocHeredocs(command) {
   }
   return open === 0 && bodies ? out.join('\n') : null;
 }
+// 01MAKTWEPZ85GNT0Z1P04M7VP0: heredoc 把文字寫成檔案（任務書、設定檔）——內文提到設定目錄
+// 不該被當指令判。只有整條命令每一行（去行尾空白後）都屬於下列固定句型才回傳可略過的
+// 內文行範圍 [start, end)（含收尾行）；任何一行不屬於、讀不到收尾行，回 null，判法一字不改。
+// 逐行整行錨定（^…$）比對；不解析引號、跳脫、管線。收尾行要整行剛好等於收尾字，不去空白。
+// 副檔名白名單不含 md 與 sh：md 已由 stripDocHeredocs 負責（既有 MUTANT 題把「沒有該行
+// 就必須拒」釘死）；sh 被既有題釘死為「heredoc 寫 .sh 且內文是讀設定檔」要拒（寫 a.sh）。
+// 本單禁止改既有的題，所以這兩個副檔名不進這裡，其余照單子。
+const PLAIN_WRITE_FILE = `[A-Za-z0-9_./-]+\\.(?:jsonl|json|txt|js|ts|py|tsv|csv|yml|yaml|sql)`;
+const PLAIN_WRITE_OPENERS = [
+  new RegExp(`^cat[ \t]*(?:>>|>)[ \t]*(?<f>${PLAIN_WRITE_FILE})[ \t]*<<'(?<w>[A-Za-z_][A-Za-z0-9_]*)'$`),
+  new RegExp(`^cat[ \t]*<<'(?<w>[A-Za-z_][A-Za-z0-9_]*)'[ \t]*(?:>>|>)[ \t]*(?<f>${PLAIN_WRITE_FILE})$`),
+  new RegExp(`^tee[ \t]+(?<f>${PLAIN_WRITE_FILE})[ \t]*>[ \t]*/dev/null[ \t]*<<'(?<w>[A-Za-z_][A-Za-z0-9_]*)'$`),
+  new RegExp(`^tee[ \t]+(?<f>${PLAIN_WRITE_FILE})[ \t]*<<'(?<w>[A-Za-z_][A-Za-z0-9_]*)'$`),
+];
+const PLAIN_WRITE_CONT = [
+  new RegExp(`^wc[ \t]+-[lc][ \t]+(${PLAIN_WRITE_FILE})$`),
+  new RegExp(`^ls[ \t]+-la?[ \t]+(${PLAIN_WRITE_FILE})$`),
+  new RegExp(`^ls[ \t]+(${PLAIN_WRITE_FILE})$`),
+  new RegExp(`^cat[ \t]+(${PLAIN_WRITE_FILE})$`),
+  new RegExp(`^head[ \t]+(?:-[0-9]+|-n[ \t]*[0-9]+)[ \t]+(${PLAIN_WRITE_FILE})$`),
+  new RegExp(`^tail[ \t]+(?:-[0-9]+|-n[ \t]*[0-9]+)[ \t]+(${PLAIN_WRITE_FILE})$`),
+  new RegExp(`^sed[ \t]+-n[ \t]+(?:'[0-9]+(?:,[0-9]+)?p'|[0-9]+(?:,[0-9]+)?p)[ \t]+(${PLAIN_WRITE_FILE})$`),
+  new RegExp(`^sha256sum[ \t]+(${PLAIN_WRITE_FILE})$`),
+  new RegExp(`^git[ \t]+add[ \t]+(${PLAIN_WRITE_FILE})$`),
+  new RegExp(`^grep[ \t]+-c[ \t]+[A-Za-z0-9_][A-Za-z0-9_-]*[ \t]+(${PLAIN_WRITE_FILE})$`),
+];
+const PLAIN_WRITE_ECHO_WORD = /^[A-Za-z0-9_./:=\u4e00-\u9fff-]+$/;
+function plainFileWriteBodies(command) {
+  if (typeof command !== 'string' || /[\r\0]/.test(command)) return null;
+  // 檔名只有這些字、不以 - 開頭、沒有 ..、任何一段不以 . 開頭（./ 開頭的 . 除外）、
+  // 副檔名在白名單；json 檔不准叫 settings.json、settings.local.json。
+  const fileOk = (f) => f && f[0] !== '-' && !f.includes('..') &&
+    !/^(?:settings\.local|settings)\.json$/.test(f.split('/').pop()) &&
+    f.split('/').every((s, i) => !s.startsWith('.') || (i === 0 && s === '.'));
+  const lines = command.split('\n');
+  const files = new Set();
+  const ranges = [];
+  for (let i = 0; i < lines.length;) {
+    const l = lines[i].replace(/[ \t]+$/, '');
+    if (l === '') { i += 1; continue; }
+    let m = null;
+    for (const re of PLAIN_WRITE_OPENERS) { m = re.exec(l); if (m) break; }
+    if (m) {
+      if (!fileOk(m.groups.f)) return null;
+      files.add(m.groups.f);
+      let j = i + 1;
+      while (j < lines.length && lines[j] !== m.groups.w) j += 1;
+      if (j >= lines.length) return null;
+      ranges.push([i + 1, j + 1]); // 內文到收尾行（含）為止
+      i = j + 1;
+      continue;
+    }
+    if (l.startsWith('echo')) {
+      if (!/^echo[ \t]/.test(l)) return null;
+      const ws = l.slice(4).trim().split(/\s+/);
+      if (!ws.length || !ws.every((w) => PLAIN_WRITE_ECHO_WORD.test(w))) return null;
+      i += 1; continue;
+    }
+    m = null;
+    for (const re of PLAIN_WRITE_CONT) { m = re.exec(l); if (m) break; }
+    // 後續行的檔要就是這條命令某個開頭行寫的檔，字串完全一樣。
+    if (!m || !files.has(m[1])) return null;
+    i += 1;
+  }
+  return files.size ? ranges : null;
+}
 // 01MAKP7V4X40WFAHKSXPHECZT1: the deny message and the recorded hit may only carry words the
 // tool input already had. Anything else (script body text, a link's real target, an expanded
 // variable, a directory listing) is replaced by fixed wording, never echoed.
@@ -4313,6 +4636,49 @@ function referencedBodyFileWord(payload, texts) {
   }
   return null;
 }
+// guardmsg1: judging happens inside these wrappers only where a file's ON-DISK content is
+// opened and judged (never the command's own text). The innermost frame that produces a hit
+// copies the chain at that moment; outer frames keep it (a later post-hit re-judgment cannot
+// clobber it). Push/pop is balanced, so a null result leaves the chain exactly as before.
+// guardmsg2: only a TRUTHY hit snapshots — a judge that returns false (a clean script) is
+// not a hit, and snapshotting it would point a later real trigger's message at this file.
+function withFileJudgment(file, text, fn) {
+  const top = contentChain[contentChain.length - 1];
+  const pushed = !top || top.file !== file;
+  if (pushed) contentChain.push({ file, text });
+  try {
+    const hit = fn();
+    if (hit && hitChainSnapshot === null) hitChainSnapshot = contentChain.slice();
+    return hit;
+  } finally { if (pushed) contentChain.pop(); }
+}
+function lineOfWord(text, word) {
+  const w = String(word === undefined || word === null ? '' : word);
+  if (!w) return null;
+  const needle = w.includes('\n') ? (w.split('\n').find((l) => l.trim()) || '') : w;
+  if (!needle) return null;
+  const lines = String(text || '').split('\n');
+  for (let i = 0; i < lines.length; i += 1) if (lines[i].includes(needle)) return i + 1;
+  return null;
+}
+// The real trigger file (innermost chain entry), the 1-based line of the trigger word in it,
+// and the route (outermost → trigger). Called only on the deny path; every uncertainty
+// degrades to a missing detail, never to a changed verdict. The deny message names only
+// the file and line number — never the line's text, which may carry a password in a form
+// no word list can recognise.
+function contentTrigger(hit, payload) {
+  const chain = hitChainSnapshot || [];
+  if (!chain.length) return null;
+  const top = chain[chain.length - 1];
+  const raw = deniedTrigger.get(String(hit));
+  let line = lineOfWord(top.text, raw);
+  if (line === null) line = lineOfWord(top.text, String(hit));
+  return { file: top.file, line, chain: chain.map((e) => e.file) };
+}
+function contentHitPhrase(t) {
+  const core = t.line ? `觸發的字在 ${t.file} 第 ${t.line} 行` : `觸發的字在 ${t.file} 裡`;
+  return core + (t.chain.length > 1 ? `。走法：${t.chain.join(' → ')}` : '');
+}
 // The exit-side presentation of a deny: which path and trigger word may be printed, the rule
 // and segment tag, and whether the hit came from file content (recorded as a fixed literal).
 function denyPresentation(payload, hit, rule) {
@@ -4324,9 +4690,13 @@ function denyPresentation(payload, hit, rule) {
   const shown = hitIn ? hitText : rawIn ? String(raw) : null;
   let fileWord = null;
   let pathText = shown;
+  let trigger = null;
   if (!shown) {
+    // fileWord still feeds the segment tag below exactly as before; the message prefers the
+    // real trigger file (with line) when the chain knows it, else the old fixed wording.
     fileWord = referencedBodyFileWord(payload, texts);
-    pathText = `${FILE_CONTENT_PHRASE}${fileWord ? `（檔：${fileWord}）` : ''}`;
+    trigger = contentTrigger(hit, payload);
+    pathText = trigger ? contentHitPhrase(trigger) : `${FILE_CONTENT_PHRASE}${fileWord ? `（檔：${fileWord}）` : ''}`;
   }
   const extra = rawIn ? ` 觸發字：${String(raw).replace(/\r?\n/g, ' ').slice(0, 80)}` : '';
   const tagParts = [`規則 ${rule}`];
@@ -4334,7 +4704,7 @@ function denyPresentation(payload, hit, rule) {
     const seg = commandSegmentOf(String((payload.tool_input || {}).command || ''), shown || fileWord);
     if (seg) tagParts.push(`第 ${seg} 段`);
   }
-  return { pathText, extra, tag: `（${tagParts.join(' ')}）`, fromContent: !shown };
+  return { pathText, extra, tag: `（${tagParts.join(' ')}）`, fromContent: !shown, trigger, hitSha: shown ? pathText : (trigger ? trigger.file : 'file-content') };
 }
 function denyExtra(payload, hit, extra) { try {
   if (payload.tool_name !== 'Bash') return extra;
@@ -4343,9 +4713,14 @@ function denyExtra(payload, hit, extra) { try {
   if (/\bgit\b[^\n;&|]*\bcommit\b/.test(s)) s = s.replace(/\s-[A-Za-z]*m\s*(?:"(?:[^"\\]|\\.)*"|'[^']*')/g, '');
   return s === orig || bashDecision(s, payload) ? extra : `${extra} 這段是文字內容的話，請用 Write 工具寫成檔案，再用檔名引用（git commit -F 檔案）`;
 } catch { return extra; } }
-function deny(p, extra = '', tag = '') {
+function deny(p, extra = '', tag = '', ownDir = false) {
+  // guardmsg4b: when the whole own-project dir was handed to an interpreter, the
+  // single-.jsonl sentence replaces the "own session files are unrestricted" sentence.
+  const ownNote = ownDir
+    ? '只能指定單一 .jsonl 檔，不能給整個目錄。'
+    : '直接讀自己這席的 session 檔（~/.claude/projects/<本專案>/）才不受限。';
   return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason:
-    `這個操作會讀到真正的 Claude 預設設定目錄（${p}）。依紅線要操作員本人的卡才能讀；直接讀自己這席的 session 檔（~/.claude/projects/<本專案>/）才不受限。 [claude-home-read-guard]`
+    `這個操作會讀到真正的 Claude 預設設定目錄（${p}）。依紅線要操作員本人的卡才能讀；${ownNote} [claude-home-read-guard]`
     + require('./lib/gate-hint.js').gateHint('只讀自己專案的 session 檔（~/.claude/projects/<本專案>/）；要看別席設定就開 fleet task 請操作員處理', 'hooks/README.md') + extra + tag } };
 }
 function handle(payload) {
@@ -4359,13 +4734,27 @@ function handle(payload) {
   deniedTrigger.clear(); deniedTrigger.started = performance.now();
   seenClass = 0;
   bodiesRead = new Set();
+  contentChain = [];
+  hitChainSnapshot = null;
+  ownDirToInterp.clear();
   const name = payload.tool_name; const input = payload.tool_input || {}; let hit = null; let rule = 'targetDecision';
   if (name === 'Bash') {
     const command = input.command || '';
     hit = bashDecision(command, payload); rule = 'bashDecision';
     if (hit) { const rest = stripDocHeredocs(command); if (rest !== null && !bashDecision(rest, payload)) hit = null; }
+    if (hit) {
+      const bodies = plainFileWriteBodies(command);
+      if (bodies) {
+        const stripped = command.split('\n');
+        for (const [s, e] of bodies) for (let k = s; k < e; k++) stripped[k] = '';
+        if (!bashDecision(stripped.join('\n'), payload)) hit = null;
+      }
+    }
     if (mentionsFleetDrift(command)) {
-      if (!(driftCommandExact(command) && driftGrantUsed())) { if (!hit) rule = 'fleetDrift'; hit = hit || driftMdPath(); }
+      if (!(driftCommandExact(command) && driftGrantUsed())) {
+        if (!hit) { rule = 'fleetDrift'; hitChainSnapshot = null; }
+        hit = hit || driftMdPath();
+      }
       else hit = null;
     }
   } else if (name === 'Read') {
@@ -4384,19 +4773,39 @@ function handle(payload) {
   if (hit && rule === 'fleetDrift') deniedTrigger.set(hit, 'fleet-drift');
   if (hit) {
     const shown = denyPresentation(payload, hit, rule);
-    recordDenyRow(rule, shown.fromContent ? 'file-content' : shown.pathText, hit);
+    recordDenyRow(rule, shown, hit);
     noteClass(pathClass(String(hit), protectedHomes()));
-    return deny(shown.pathText, denyExtra(payload, hit, shown.extra), shown.tag);
+    return deny(shown.pathText, denyExtra(payload, hit, shown.extra), shown.tag, ownDirToInterp.has(String(hit)));
   }
   return null;
 }
-// A deny row for the 7-day count. Never throws; the verdict does not depend on it.
-function recordDenyRow(rule, hit, operatorDirHit) {
+// A deny row for the 7-day count. Same shape as the gate-mode row (ts, seat, gate, rule,
+// hit_sha, operator_dir); hit_sha is the fingerprint of what the deny named — for a
+// content hit that is the real trigger file, not a fixed literal. file/line ride along
+// only when a trigger file is known. Never throws; the verdict does not depend on it.
+function recordDenyRow(rule, shown, hit) {
   try {
+    const gm = require('./lib/gate-mode.js');
+    if (gm.gateMode('claude-home-read-guard') === 'off') return;
     const text = String(hit);
-    const src = String(operatorDirHit === undefined ? text : operatorDirHit);
+    const src = shown.fromContent ? text : String(shown.pathText);
     const operatorDir = !isUnresolvedPath(src) && /(^|\/)\.claude(\/|$)/.test(src);
-    require('./lib/gate-mode.js').recordDeny('claude-home-read-guard', { rule, hit: text, operatorDir });
+    const file = gm.denyLogPath();
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    const row = {
+      ts: new Date().toISOString(),
+      seat: (process.env.FLEET_ADDRESS || '').trim(),
+      gate: 'claude-home-read-guard',
+      rule: String(rule || 'unknown'),
+      hit_sha: require('node:crypto').createHash('sha256').update(String(shown.hitSha)).digest('hex').slice(0, 16),
+      operator_dir: operatorDir,
+    };
+    const trigger = shown.trigger;
+    if (trigger) {
+      row.file = trigger.file;
+      if (trigger.line !== null && trigger.line !== undefined) row.line = trigger.line;
+    }
+    fs.appendFileSync(file, `${JSON.stringify(row)}\n`, { mode: 0o600 });
   } catch { /* logging must never change the verdict */ }
 }
 // The same command again within two minutes of a block (_shared/guard-resend.js).
@@ -4446,3 +4855,4 @@ if (require.main === module) {
 module.exports = { handle, expand, protectedHomes, targetDecision, bashDecision, isPlainNameFind };
 module.exports.extractPathCandidates = extractPathCandidates;
 module.exports.rememberBlocked = rememberBlocked;
+module.exports.plainFileWriteBodies = plainFileWriteBodies;

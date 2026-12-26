@@ -20,6 +20,10 @@ RECEIPT="$REPO_ROOT/scripts/lifecycle-residue-receipt.js"
 ROOT_RUN_ID="wlb-root-p0"
 PROMPT="$TEST_TMP/prompt.txt"
 printf '%s\n' "create the fixture artifact" > "$PROMPT"
+# The barrier stub's release signal. The stub body carries the path as a literal:
+# the agy worker runs under `env -i` with a fixed allowlist (WORKER_ENV_ALLOWLIST_AGY),
+# so an exported variable never reaches the stub and the barrier always timed out.
+RELEASE_FILE="$TEST_TMP/release-concurrent"
 
 # Canonical strict agy envelope used by production dispatch parsing. Fake agents
 # must exercise the same response/usage boundary as the live runner.
@@ -61,8 +65,9 @@ make_agy_stub_versioned "$STUB_AGY"
 STUB_BARRIER="$TEST_TMP/agy-barrier"
 cat > "$STUB_BARRIER" <<'STUB'
 #!/usr/bin/env bash
+release_file="__WLB_RELEASE_FILE__"
 deadline=$((SECONDS + 20))
-while [ ! -f "$WLB_RELEASE_FILE" ]; do
+while [ ! -f "$release_file" ]; do
   if [ "$SECONDS" -ge "$deadline" ]; then
     printf '%s\n' "barrier timeout" >&2
     exit 124
@@ -74,6 +79,7 @@ git add wlb-leaf.txt
 git -c user.email=wlb@test -c user.name=wlb commit -q -m "test: concurrent retained leaf"
 "$AGY_FIXTURE_HELPER"
 STUB
+sed -i "s|__WLB_RELEASE_FILE__|$RELEASE_FILE|" "$STUB_BARRIER"
 chmod +x "$STUB_BARRIER"
 make_agy_stub_versioned "$STUB_BARRIER"
 
@@ -123,7 +129,7 @@ dispatch_leaf() {
       AUTOPILOT_ROOT_RUN_ID="$ROOT_RUN_ID" \
       AUTOPILOT_WORKTREE_ROOT_RUN_ID="$ROOT_RUN_ID" \
       AUTOPILOT_DISPATCH_DEPTH=1 \
-      "$DISPATCH" --no-verify-tip \
+      "$DISPATCH" --no-verify-tip --no-verify-reason test-stub-scores-own-output \
         --branch "$branch" \
         --prompt-file "$PROMPT" \
         --runner agy \
@@ -222,6 +228,10 @@ for index in 1 2 3 4; do
   assert_exit_code "$?" "0" \
     "dogfood leaf $index is integrated before destructive disposition"
 done
+# The shared deletion rule keeps a tip that is not on remote develop/main
+# (no_remote_backup). Publish the merged develop so the four integrated leaf
+# tips are remotely backed before the reap judges them.
+publish_origin "$SEQ_REPO"
 for held_fd in "${SEQ_LOCK_FDS[@]}"; do
   exec {held_fd}>&-
 done
@@ -283,17 +293,21 @@ assert_exit_code "$?" "0" \
 # eight creators race. A common-dir transaction must yield exactly 4 + 4.
 CONCURRENT_REPO="$TEST_TMP/concurrent-repo"
 init_repo "$CONCURRENT_REPO"
-RELEASE_FILE="$TEST_TMP/release-concurrent"
 PIDS=()
 
 for index in 1 2 3 4 5 6 7 8; do
   (
-    export WLB_RELEASE_FILE="$RELEASE_FILE"
     # The eight creators are siblings committing hetero/wlb-concurrent-* refs in
     # ONE checkout. Since 3f5c8588 (main-checkout boundary) any ref delta other
     # than a leaf's own branch is main_checkout_mutated unless the caller declares
     # the sibling namespace it owns — the documented env default for that.
     export AUTOPILOT_DISPATCH_SIBLING_REF_PREFIX="refs/heads/hetero/"
+    # lib.sh pins ONE fleet task for every suite, and the per-ticket admission
+    # lock (one implementation per ticket; a held lock is a non-blocking
+    # lane_busy, exit 75) would serialize these racers down to a single winner.
+    # Give each creator its own ticket so the per-root occupancy budget — the
+    # layer under test — is the only arbiter of the race.
+    export AUTOPILOT_FLEET_TASK="01ARZ3NDEKTSV4RRFFQ69G5FA${index}"
     dispatch_leaf \
       "$CONCURRENT_REPO" \
       "hetero/wlb-concurrent-$index" \
@@ -739,7 +753,14 @@ for level in l5 l6; do
     "RED: $level contract carries stable root resource identity"
   assert_contains "$LEVEL_CONTRACT" "max_leaf_worktrees_per_root" \
     "RED: $level contract exposes bounded leaf occupancy"
-  assert_contains "$LEVEL_CONTRACT" "never computes" \
+  # The finish-authority denial is worded per level: l5's contract card carries
+  # it in the terminal-status gate ("... alone is not task completion"), l6's
+  # rail text still says "never computes". Pin each level's own current wording.
+  case "$level" in
+    l5) level_finish_needle="is not task completion" ;;
+    l6) level_finish_needle="never computes" ;;
+  esac
+  assert_contains "$LEVEL_CONTRACT" "$level_finish_needle" \
     "RED: $level lifecycle rail does not claim task finish authority"
 done
 

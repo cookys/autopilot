@@ -185,14 +185,6 @@ assert_not_contains "$__RUN_STDOUT" "[Autopilot Resume Hint]" "should not contai
 # Clean up intent file
 rm -f "$intent_file"
 
-# 7. Test Intent Capture Disabled Warning
-echo "1" > "$HOOK_HOME/.autopilot/intent-capture.disabled"
-run_hook session-start.js
-assert_contains "$__RUN_STDOUT" "⚠ intent-capture hook disabled" "contains disabled warning"
-
-# Clean up warning flag
-rm -f "$HOOK_HOME/.autopilot/intent-capture.disabled"
-
 # 9. Test Fail-Open Posture (corrupt config.json / syntax error handling or unexpected crashes)
 # Write a broken JSON to config.json
 echo "invalid json content" > "$HOOK_HOME/.autopilot/config.json"

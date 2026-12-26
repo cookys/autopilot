@@ -75,7 +75,7 @@ printf 'x\n' > "$TEST_TMP/unlisted-prompt.txt"
 rc=0
 err="$(
   cd "$UNLISTED_REPO" && AUTOPILOT_ENDPOINTS_ENV="$EMPTY_ENV" TMPDIR="$TEST_TMP/unlisted-tmp" \
-  bash "$DISPATCH_SH" --no-verify-tip --context-window off --runner local --pin-reason "test fixture" \
+  bash "$DISPATCH_SH" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner local --pin-reason "test fixture" \
     --endpoint unlisted_test_ep --prompt-file "$TEST_TMP/unlisted-prompt.txt" --branch feat/unlisted 2>&1 >/dev/null
 )" || rc=$?
 assert_contains "$err" "NOTE — --endpoint unlisted_test_ep is not listed" "unlisted endpoint prints a NOTE"

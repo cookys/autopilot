@@ -71,7 +71,7 @@ import { petTag, validSteps } from './speed'
 import type { Step } from './speed'
 import { COL_GAP, SPEED_ROWS, speedLabelParts, speedLayout } from './speedview'
 import { addrSuggestions, makeAddrFeed } from './addrcomplete'
-import { FLEET_SUMMARY_V, fleetSummary, fleetSummaryDocument, fleetSummaryPath, fleetView, makeFleetFeed, othersView, utf8Bytes } from './fleet'
+import { FLEET_SUMMARY_V, fleetArgv, fleetSummary, fleetSummaryDocument, fleetSummaryPath, fleetView, makeFleetFeed, othersView, readFleetSummaryFile, utf8Bytes } from './fleet'
 import type { FleetSummary, FleetTask, FleetView } from './fleet'
 import type { BandPageId, BarTabId, ScrollView } from './tabs'
 import { BODY_ROWS, MAIN_CONTENT_ROWS, SHELL_MENUS, SHELL_MIN_ROWS, SHELL_ROWS, type ShellMenuId, type ShellPlan, cardRows, freshCount, isCompact, leftItems, leftTitle, legacyUsageRows, newestSeq, nextShellMenu, parseRoom, progressSegs, roomLines, shellContentRows, shellGeometry, shellPlan } from './shell'
@@ -487,7 +487,7 @@ export async function v74CtxOf($: EngineInterface, withStore = false): Promise<V
   const pmErr = pmFeed.error()
   const decErr = decideFeed.error()
   const fltErr = fleetFeed.error()
-  const fleetSum = await read($, FLEET)
+  const fleetSum = await readFleetSummary($)
   return {
     pm: pmFeed.status(),
     pmFetchedMs: pmFeed.fetchedMs(),
@@ -518,7 +518,16 @@ export async function v74CtxOf($: EngineInterface, withStore = false): Promise<V
 // The summary other plugins read (PM G33a; fleet.ts `FleetSummary`, `v: 1`): written by the feed after each run, success or failure, never while drawing. Each row is counted
 // by the state the Fleet tab draws for it, so the band reader and the tab never disagree.
 // P2 also writes ~/.autopilot/state/fleet.json (schema autopilot.fleet/1). The atom stays until P3 移除 atom.
-const FLEET = atom({ plugin: 'autopilot', key: 'fleet' } as const, { v: FLEET_SUMMARY_V, fetchedMs: null, error: null, capped: 0, totals: { needYou: 0, failed: 0, stuck: 0, running: 0, waiting: 0 }, lanes: [], topStuck: null } as FleetSummary)
+// The empty summary: what the atom holds before its first write, and what the fleet.json reader falls back to (a missing, unreadable, non-JSON or foreign-version file draws the same thing).
+const noFleetSummary = (): FleetSummary => ({ v: FLEET_SUMMARY_V, fetchedMs: null, error: null, capped: 0, totals: { needYou: 0, failed: 0, stuck: 0, running: 0, waiting: 0 }, lanes: [], topStuck: null })
+const FLEET = atom({ plugin: 'autopilot', key: 'fleet' } as const, noFleetSummary() as FleetSummary)
+// The read side of the pane split (P2): the three forge-stats readers below take the published ~/.autopilot/state/fleet.json (kickFleetSeen → publishFleetSummary writes it; the
+// same HOME resolution as the write side). The atom write stays until P3; the band reader and the tab now draw one file, so their counts cannot drift apart.
+async function readFleetSummary($: EngineInterface): Promise<FleetSummary> {
+  const home = await $.env.get('HOME').catch(() => undefined)
+  if (typeof home !== 'string' || home.trim() === '') return noFleetSummary()
+  return (await readFleetSummaryFile({ read: p => readText($, p) }, home.trim())) ?? noFleetSummary()
+}
 const fleetState = (task: FleetTask): string => stateOf('fleetTask', { state: task.state, stuck: task.stuck !== null, stale: task.stale }).id
 // The band's three fleet feeds (pm/decide, fleet tree, console) share ONE per-host cache (fleetcache.ts): a single fleet start per distinct argv per 30 s across
 // every seat of this host, single-flight under flock, every real start under `nice -n 10` (hangar M-task 01M8RDFZQ). seatQuota below stays outside: it reads the
@@ -566,7 +575,7 @@ function kickFleet($: EngineInterface, nowMs: number): void {
   void pollSeen($, nowMs).then(seen => { if (seen || (v74Open && fleetFeed.fetchedMs() === null)) kickFleetSeen($, nowMs) }, () => {}).catch(() => {})
 }
 function kickFleetSeen($: EngineInterface, nowMs: number): void {
-  void fleetFeed.refresh(cliRunner($), nowMs).then(async ran => {
+  void fleetFeed.refresh(cliRunner($), fleetArgv($.plugin.root), nowMs).then(async ran => {
     if (!ran) return
     const summary = fleetSummary(fleetView(fleetFeed, nowMs), fleetState)
     await update($, FLEET, () => summary) // P3 移除 atom
@@ -3143,12 +3152,12 @@ export function registerLive(on: Parameters<Register>[0]): void {
     let bandPreset: { segs: Seg[]; width: number } | null = null
     const snap = snapshot
     const bandNow = await $.clock.now()
-    const fleetNow = await read($, FLEET)
+    const fleetNow = await readFleetSummary($)
     // X3: a bus snapshot owns every pane/band count. Preserve the existing
     // task-only band when no console snapshot has ever been available.
     // r10 #3: in the v7.4 band the 產線 counts are the 現況 page's own (v74PmCounts over fleet pm status), so the band and the page never disagree; before that feed answers, the older sources stay
     const pmNow = v74 ? pmFeed.status() : null
-    const fleetCounts = pmNow !== null ? v74LineCounts(pmNow) : consoleSnap !== null ? consoleFleetCounts(consoleSnap, t) : fleetNow.fetchedMs !== null
+    const fleetCounts = pmNow !== null ? v74LineCounts(pmNow) : consoleSnap !== null ? consoleFleetCounts(consoleSnap, t) : fleetNow.fetchedMs !== null && fleetNow.totals !== null
       ? { stuck: fleetNow.totals.stuck, running: fleetNow.totals.running, waiting: fleetNow.totals.waiting } : null
     const fleetSlot = snap !== null && snap.band !== null && (!consoleOn || v74) ? slotFleet(fleetCounts, t, v74) : null // v7.4: the band row carries the fleet counts in console mode too (design S1)
     if (fleetSlot !== null && snap !== null && snap.band !== null) {
@@ -3472,7 +3481,7 @@ export function registerLive(on: Parameters<Register>[0]): void {
     if (shellFits) {
       const nowMs = await $.clock.now()
       const panelRaw = await ($.state.get as (ref: { plugin: string; key: string }) => Promise<{ value: unknown }>)({ plugin: 'forge-stats', key: 'panel' }).then(g => g.value, () => null)
-      const fleet = await read($, FLEET)
+      const fleet = await readFleetSummary($)
       const lanes: FleetLaneSum[] = fleet.lanes.map(l => ({ lane: l.lane, needYou: l.needYou, failed: l.failed, stuck: l.stuck, running: l.running, waiting: l.waiting }))
       const grouped = new Map<string, LiveDecision[]>()
       for (const d of pendingAll) {

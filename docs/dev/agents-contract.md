@@ -100,7 +100,7 @@ Claude Code enforces this allowlist. The agents **cannot patch source files via 
 
 **Scope of the guarantee**: The allowlist prevents `Edit` / `Write` use. It does **not** sandbox `Bash`, which the agents retain for read-only diagnostics (`git log`, `docker logs`, `grep`, running test commands). Each agent's system prompt explicitly forbids Bash-side mutations (`rm`, `git commit`, `curl -X POST`, destructive DB commands, etc.). The prompt-level discipline plus `Edit` / `Write` mechanical denial together give you: methodology agents **read and reason**, caller skills **decide and apply**.
 
-**Child-hop caveat (planner)**: a nested child's toolset comes from the *child's* agent type, not the parent's allowlist — a planner child dispatched as `general-purpose` would have Edit/Write. The planner contract therefore mandates `subagent_type: Explore` (read-only by construction) or an explicit read-only prompt preamble (`agents/planner.md` § Research Children). For the child hop the guarantee is **convention-enforced, not mechanical**.
+**Child-hop caveat (planner)**: a nested child's toolset comes from the *child's* agent type, not the parent's allowlist — a planner child dispatched as `general-purpose` would have Edit/Write. The planner contract therefore mandates `subagent_type: Explore` (read-only by construction) or `autopilot:probe` or an explicit read-only prompt preamble (`agents/planner.md` § Research Children). For the child hop the guarantee is **convention-enforced, not mechanical**.
 
 ## Further reading
 

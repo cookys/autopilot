@@ -287,6 +287,29 @@ function repoWithTicketOnMergedBranch(dir, branchTicket, otherTicket) {
   return { merge2, feat2Tip };
 }
 
+test('handInClose shares the prior-ticket and test-only classification', () => {
+  const dir = path.join(tmpDir(), 'repo');
+  const ticket = '01MREPRO123ABC';
+  const { merge2 } = repoWithPriorMerge(dir, ticket);
+  const log = path.join(path.dirname(dir), 'handin.log');
+  const savedFleet = process.env.FLEET_BIN;
+  const savedSuppression = process.env.AUTOPILOT_TICKET_RUN_NO_COMMENT;
+  process.env.FLEET_BIN = makeFleetStub(log);
+  delete process.env.AUTOPILOT_TICKET_RUN_NO_COMMENT;
+  try {
+    const { handInClose } = require('./land-writeback');
+    const withheld = handInClose(ticket, merge2, 'main', {}, null, dir);
+    assert.strictEqual(withheld.withheld, true);
+    assert.doesNotMatch(fs.readFileSync(log, 'utf8'), /task result/);
+    const allowed = handInClose('01MOTHER999XYZ', merge2, 'main', {}, null, dir);
+    assert.strictEqual(allowed.ok, true);
+    assert.match(fs.readFileSync(log, 'utf8'), /task result 01MOTHER999XYZ done/);
+  } finally {
+    if (savedFleet === undefined) delete process.env.FLEET_BIN; else process.env.FLEET_BIN = savedFleet;
+    if (savedSuppression === undefined) delete process.env.AUTOPILOT_TICKET_RUN_NO_COMMENT; else process.env.AUTOPILOT_TICKET_RUN_NO_COMMENT = savedSuppression;
+  }
+});
+
 test('mergedWaitSkipReason: a prior merge whose branch carried this ticket writes the wait', () => {
   const { mergedWaitSkipReason } = require(SE_PATH);
   const dir = path.join(tmpDir(), 'repo');
@@ -329,4 +352,18 @@ test('mergedWaitSkipReason: a failed history lookup writes the wait (fail-safe)'
   } finally {
     process.env.PATH = oldPath;
   }
+});
+test('emitStage merged writes one stage update and no release wait', () => {
+  const dir = tmpDir();
+  const logFile = path.join(dir, 'fleet-calls.log');
+  const stub = makeFleetStub(logFile);
+  const result = spawnSync(process.execPath, ['-e', `
+    const result = require(process.argv[1]).emitStage({ taskId: 'TASK123', stage: 'merged', sha: 'abcdef123456', detail: 'abcdef123456' });
+    if (!result.ok) process.exit(1);
+  `, SE_PATH], { encoding: 'utf8', env: { ...process.env, FLEET_BIN: stub, AUTOPILOT_SESSION_MODE_DIR: dir, XDG_RUNTIME_DIR: '' } });
+  assert.strictEqual(result.status, 0, result.stderr);
+  const calls = fs.readFileSync(logFile, 'utf8').trim().split('\n');
+  assert.strictEqual(calls.length, 1);
+  assert.match(calls[0], /task update TASK123 \[stage:merged\]/);
+  assert.doesNotMatch(calls[0], /--waiting-on/);
 });

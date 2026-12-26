@@ -152,7 +152,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh post-tool-chain --pre opt-in-multiplexer lease-progress-emit bash-workdir-prefix cn-cli-outbound-guard depth0-delegate-gate claude-home-read-guard seat-test-direct-log session-poll-warn"
+            "command": "sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh post-tool-chain --pre opt-in-multiplexer lease-progress-emit bash-workdir-prefix cn-cli-outbound-guard depth0-delegate-gate claude-home-read-guard seat-test-direct-log session-poll-warn fleet-task-now"
           }
         ]
       },
@@ -202,7 +202,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/gate-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/operator-quote-source-guard.js",
+            "command": "f=${CLAUDE_PLUGIN_ROOT}/hooks/operator-quote-source-guard.sh;[ -f \"$f\" ]|| { echo \"hook 檔不存在，已放行: operator-quote-source-guard.sh\" >&2; l=${AUTOPILOT_HOOK_LOG:-${XDG_STATE_HOME:-$HOME/.local/state}/autopilot/hook-log.jsonl}; [ \"$l\" != off ]&& { [ \"${l#*/}\" != \"$l\" ]&&mkdir -p \"${l%/*}\"; printf '{\"at\":\"%s\",\"event\":\"PreToolUse\",\"file\":\"operator-quote-source-guard.sh\",\"result\":\"missing_file\"}\\n' \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\" >>\"$l\"; } 2>/dev/null; exit 0; }; exec sh \"$f\"",
             "timeout": 5,
             "onFailure": "continue"
           }
@@ -215,7 +215,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh post-tool-chain --parallel intent-capture audit-log log-error failure-escalation opt-in-multiplexer secret-output-redact suggest-compact pm-output-cap context-budget lease-progress-emit"
+            "command": "sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh post-tool-chain --parallel audit-log failure-escalation opt-in-multiplexer secret-output-redact suggest-compact pm-output-cap context-budget lease-progress-emit"
           },
           {
             "type": "command",
@@ -357,7 +357,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/proc-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/opt-in-multiplexer.js Stop"
+            "command": "f=${CLAUDE_PLUGIN_ROOT}/hooks/opt-in-multiplexer-stop.sh;[ -f \"$f\" ]|| { echo \"hook 檔不存在，已放行: opt-in-multiplexer-stop.sh\" >&2; l=${AUTOPILOT_HOOK_LOG:-${XDG_STATE_HOME:-$HOME/.local/state}/autopilot/hook-log.jsonl}; [ \"$l\" != off ]&& { [ \"${l#*/}\" != \"$l\" ]&&mkdir -p \"${l%/*}\"; printf '{\"at\":\"%s\",\"event\":\"Stop\",\"file\":\"opt-in-multiplexer-stop.sh\",\"result\":\"missing_file\"}\\n' \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\" >>\"$l\"; } 2>/dev/null; exit 0; }; exec sh \"$f\""
           }
         ]
       },
@@ -375,7 +375,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh ${CLAUDE_PLUGIN_ROOT}/hooks/dirty-protected-paths.sh"
+            "command": "f=${CLAUDE_PLUGIN_ROOT}/hooks/dirty-protected-paths.sh;[ -f \"$f\" ]|| { echo \"hook 檔不存在，已放行: dirty-protected-paths.sh\" >&2; l=${AUTOPILOT_HOOK_LOG:-${XDG_STATE_HOME:-$HOME/.local/state}/autopilot/hook-log.jsonl}; [ \"$l\" != off ]&& { [ \"${l#*/}\" != \"$l\" ]&&mkdir -p \"${l%/*}\"; printf '{\"at\":\"%s\",\"event\":\"Stop\",\"file\":\"dirty-protected-paths.sh\",\"result\":\"missing_file\"}\\n' \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\" >>\"$l\"; } 2>/dev/null; exit 0; }; exec sh \"$f\""
           }
         ]
       },
@@ -384,7 +384,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/proc-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/unmerged-ship-advisory.js"
+            "command": "f=${CLAUDE_PLUGIN_ROOT}/hooks/unmerged-ship-advisory.sh;[ -f \"$f\" ]|| { echo \"hook 檔不存在，已放行: unmerged-ship-advisory.sh\" >&2; l=${AUTOPILOT_HOOK_LOG:-${XDG_STATE_HOME:-$HOME/.local/state}/autopilot/hook-log.jsonl}; [ \"$l\" != off ]&& { [ \"${l#*/}\" != \"$l\" ]&&mkdir -p \"${l%/*}\"; printf '{\"at\":\"%s\",\"event\":\"Stop\",\"file\":\"unmerged-ship-advisory.sh\",\"result\":\"missing_file\"}\\n' \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\" >>\"$l\"; } 2>/dev/null; exit 0; }; exec sh \"$f\""
           }
         ]
       },
@@ -393,7 +393,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh ${CLAUDE_PLUGIN_ROOT}/hooks/stop-aggregator-prefilter.sh native-msg-record redo-on-reject askpm-remind context-land-gate per-turn-gate pm-p0-stop-gate pm-backlog-stop-gate",
+            "command": "f=${CLAUDE_PLUGIN_ROOT}/hooks/stop-aggregator-prefilter.sh;[ -f \"$f\" ]|| { echo \"hook 檔不存在，已放行: stop-aggregator-prefilter.sh\" >&2; l=${AUTOPILOT_HOOK_LOG:-${XDG_STATE_HOME:-$HOME/.local/state}/autopilot/hook-log.jsonl}; [ \"$l\" != off ]&& { [ \"${l#*/}\" != \"$l\" ]&&mkdir -p \"${l%/*}\"; printf '{\"at\":\"%s\",\"event\":\"Stop\",\"file\":\"stop-aggregator-prefilter.sh\",\"result\":\"missing_file\"}\\n' \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\" >>\"$l\"; } 2>/dev/null; exit 0; }; exec sh \"$f\" native-msg-record redo-on-reject askpm-remind context-land-gate per-turn-gate pm-p0-stop-gate pm-backlog-stop-gate",
             "timeout": 70,
             "onFailure": "continue"
           }
@@ -471,7 +471,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh ${CLAUDE_PLUGIN_ROOT}/hooks/per-turn-gate-subagent.sh",
+            "command": "f=${CLAUDE_PLUGIN_ROOT}/hooks/per-turn-gate-subagent.sh;[ -f \"$f\" ]|| { echo \"hook 檔不存在，已放行: per-turn-gate-subagent.sh\" >&2; l=${AUTOPILOT_HOOK_LOG:-${XDG_STATE_HOME:-$HOME/.local/state}/autopilot/hook-log.jsonl}; [ \"$l\" != off ]&& { [ \"${l#*/}\" != \"$l\" ]&&mkdir -p \"${l%/*}\"; printf '{\"at\":\"%s\",\"event\":\"SubagentStop\",\"file\":\"per-turn-gate-subagent.sh\",\"result\":\"missing_file\"}\\n' \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\" >>\"$l\"; } 2>/dev/null; exit 0; }; exec sh \"$f\"",
             "timeout": 60
           },
           {
@@ -494,6 +494,12 @@
             "type": "command",
             "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/proc-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/subagent-refill.js",
             "timeout": 8,
+            "onFailure": "continue"
+          },
+          {
+            "type": "command",
+            "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/proc-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/cost-tracker.js",
+            "timeout": 5,
             "onFailure": "continue"
           }
         ]

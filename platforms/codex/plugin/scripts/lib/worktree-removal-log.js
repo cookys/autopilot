@@ -160,6 +160,9 @@ function logWorktreeRemoval(entry = {}, env = process.env) {
         head: prov.head,
         head_on_remote_trunk: prov.head_on_remote_trunk,
       };
+      // registered-list mode (safe-delete.js) carries the registration id its
+      // removal ran under; callers that do not set it keep byte-identical rows.
+      if (typeof entry.registration === 'string' && entry.registration) row.registration = entry.registration;
       line = `${JSON.stringify(row)}\n`;
     }
     appendLine(logPath, line);

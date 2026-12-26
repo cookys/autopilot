@@ -102,3 +102,79 @@ agy_effort_omit() {
   esac
   return 1
 }
+
+# ── Fleet model-pool consults (Fleet-Task 01MAPY2SXRVQSA1C3FJ4W1CZZQ) ─────────────────────────
+# The fleet publishes runnerDefaults (per-role default model) and modelRenames (old seat name ->
+# live model id) for runner agy; scripts/model-pool.js consults feed -> cache -> builtin and
+# degrades per section. The two functions below are the bash side for the dispatch rails:
+#   agy_default_model <role>   -> the pool's default model for that role
+#   agy_rename_model <model>   -> the model after the pool's rename (one pass, no chaining)
+# Both ALWAYS answer (rc 0, non-empty stdout): a dispatch must never fail because the pool is
+# unreadable, so a node failure/timeout falls back to the builtin tables mirrored here. A rail
+# that must not consult the pool (exam / qualification paths — they may name old models) does
+# not call these; the rename callers also gate on AUTOPILOT_AGY_POOL_RENAME=off.
+
+# __agypool_model_pool_js — scripts/model-pool.js next to this lib's scripts/ dir.
+__agypool_model_pool_js() {
+  printf '%s/model-pool.js\n' "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+}
+
+# __agypool_builtin_default <role> — mirror of BUILTIN_RUNNER_DEFAULTS.agy in lib/model-pool.js
+# (keep in lockstep; model-pool.test.js pins the node side).
+__agypool_builtin_default() {
+  case "${1:-default}" in
+    implementer) printf '%s' 'gemini-helium-low' ;;
+    reviewer|author|research|plan-review) printf '%s' 'gemini-4-neon-high' ;;
+    *) printf '%s' 'gemini-helium-low' ;;  # the runner's `default` row
+  esac
+}
+
+# __agypool_builtin_rename <model> — mirror of BUILTIN_MODEL_RENAMES.agy: full id or a prefix
+# ending in exactly one `*`; first match top-down wins, applied once (no chaining).
+__agypool_builtin_rename() {
+  case "${1:-}" in
+    gemini-4-carbon*) printf '%s' 'gemini-4-neon-high' ;;
+    gemini-4-argon*) printf '%s' 'gemini-4-neon-high' ;;
+    gemini-4-hydrogen-low) printf '%s' 'gemini-helium-low' ;;
+    gemini-4-hydrogen-medium) printf '%s' 'gemini-helium-medium' ;;
+    gemini-4-hydrogen-high) printf '%s' 'gemini-helium-high' ;;
+    gemini-4-hydrogen-xhigh) printf '%s' 'gemini-helium-xhigh' ;;
+    gemini-flash*) printf '%s' 'gemini-4-neon-high' ;;
+    *) printf '%s' "${1:-}" ;;
+  esac
+}
+
+# _agy_rename_apply <model> — the pool rename for a model WITHOUT the announcement line (for
+# comparisons that only need the effective id). Same pool/builtin path as agy_rename_model.
+_agy_rename_apply() {
+  local from="${1:-}" pool_js to
+  [ -n "$from" ] || { printf '%s' "$from"; return 0; }
+  pool_js="$(__agypool_model_pool_js)"
+  to="$(timeout 20 node "$pool_js" rename-model --runner agy --model "$from" 2>/dev/null)" || to=""
+  [ -n "$to" ] || to="$(__agypool_builtin_rename "$from")"
+  printf '%s' "$to"
+}
+
+# agy_default_model <role> — the fleet pool's default model for runner agy (prints the id).
+agy_default_model() {
+  local pool_js resolved
+  pool_js="$(__agypool_model_pool_js)"
+  resolved="$(timeout 20 node "$pool_js" default-model --runner agy --role "${1:-default}" 2>/dev/null)" || resolved=""
+  if [ -n "$resolved" ]; then
+    printf '%s' "$resolved"
+  else
+    __agypool_builtin_default "${1:-default}"
+  fi
+}
+
+# agy_rename_model <model> — the fleet pool's rename for this model. Prints the effective model
+# id on stdout and returns 0. When a rename applies it also prints exactly one stderr line
+# `agy：<原名> 已改用 <新名>` — visible, never blocking, never changing the exit status.
+agy_rename_model() {
+  local from="${1:-}" to
+  to="$(_agy_rename_apply "$from")" || to="$from"
+  if [ -n "$from" ] && [ "$to" != "$from" ]; then
+    printf 'agy：%s 已改用 %s\n' "$from" "$to" >&2
+  fi
+  printf '%s' "$to"
+}

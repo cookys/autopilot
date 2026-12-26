@@ -82,7 +82,7 @@ Summary:
 |----------|----------|
 | Single clear failure | Read the test file + implementation directly |
 | Multiple failures or unclear root cause | Dispatch `Explore` agent for deep investigation |
-| Possible cross-module impact | Dispatch `general-purpose` agent for full analysis |
+| Possible cross-module impact | Dispatch `autopilot:reviewer` agent for full analysis |
 
 ## Affected-suite selector (the test step's first action)
 

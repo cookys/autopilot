@@ -70,7 +70,7 @@ assert_eq "$(wc -c <"$out" | tr -d ' ')" 0 "wait-bench-window never writes stdou
 # preconditions first never queries the lock ---
 held_json >"$STATE"
 : >"$LOG"
-timeout 30 bash "$SCRIPT" --no-verify-tip --verify-cmd true >"$TEST_TMP/disp.out" 2>"$TEST_TMP/disp.err"
+timeout 30 bash "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --verify-cmd true >"$TEST_TMP/disp.out" 2>"$TEST_TMP/disp.err"
 assert_eq "$?" 2 "a bare dispatch reaches its precondition at once while the claim is ACTIVE"
 assert_not_contains "$(cat "$TEST_TMP/disp.err")" "strix-bench-window" "a bare dispatch prints no bench-window line"
 
@@ -79,7 +79,7 @@ held_json >"$STATE"
 export AUTOPILOT_BENCH_WINDOW_MAX_S=20
 : >"$LOG"
 cout="$TEST_TMP/cloud.out"; cerr="$TEST_TMP/cloud.err"
-timeout 30 bash "$SCRIPT" --runner codex --model gpt-6.3-astra --no-verify-tip --verify-cmd true >"$cout" 2>"$cerr"
+timeout 30 bash "$SCRIPT" --runner codex --model gpt-6.3-astra --no-verify-tip --no-verify-reason test-stub-scores-own-output --verify-cmd true >"$cout" 2>"$cerr"
 assert_eq "$?" 2 "codex dispatch reaches the precondition at once while the claim is ACTIVE"
 assert_not_contains "$(cat "$cerr")" "strix-bench-window" "codex dispatch prints no bench-window line"
 assert_not_contains "$(cat "$LOG")" "lock list" "codex dispatch never queries the lock"
@@ -88,14 +88,14 @@ assert_not_contains "$(cat "$LOG")" "lock list" "codex dispatch never queries th
 for args in "--runner cc-shim --endpoint some_cloud_gw" "--runner codex --model gpt-6.3-astra --endpoint qwen_local"; do
   : >"$LOG"
   # shellcheck disable=SC2086
-  timeout 30 bash "$SCRIPT" $args --no-verify-tip --verify-cmd true >/dev/null 2>"$TEST_TMP/ep.err"
+  timeout 30 bash "$SCRIPT" $args --no-verify-tip --no-verify-reason test-stub-scores-own-output --verify-cmd true >/dev/null 2>"$TEST_TMP/ep.err"
   assert_not_contains "$(cat "$LOG")" "lock list" "$args never queries the lock"
   assert_not_contains "$(cat "$TEST_TMP/ep.err")" "waiting on strix-bench-window" "$args does not wait"
 done
 
 # --- auto with an explicit cloud model does not query the lock ---
 : >"$LOG"
-timeout 30 bash "$SCRIPT" --runner auto --model gpt-6.3-astra --no-verify-tip --verify-cmd true >/dev/null 2>"$TEST_TMP/auto.err"
+timeout 30 bash "$SCRIPT" --runner auto --model gpt-6.3-astra --no-verify-tip --no-verify-reason test-stub-scores-own-output --verify-cmd true >/dev/null 2>"$TEST_TMP/auto.err"
 assert_not_contains "$(cat "$LOG")" "lock list" "auto + cloud model never queries the lock"
 
 # --- acceptance: a full codex dispatch runs while the lock is ACTIVE; its fleet events still go out ---
@@ -144,7 +144,7 @@ frc=0
   AUTOPILOT_NONCLAUDE_HOME_DENY=0 \
   DISPATCH_DETACH=0 AUTOPILOT_SETTLE_MS=0 AUTOPILOT_FLEET_TASK=01M9BB6PEJXW8TJTXASDCM3YF6 \
   PATH="$TEST_TMP/bin:$PATH" \
-  bash "$SCRIPT" --no-campaign --no-verify-tip --runner codex --model gpt-6.3-astra --pin-reason "bench-window test" \
+  bash "$SCRIPT" --no-campaign --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner codex --model gpt-6.3-astra --pin-reason "bench-window test" \
   --codex-bin "$STUB_CODEX" --timeout 30s --prompt-file "$TEST_TMP/prompt.txt" --branch "feat/bench-$RANDOM" \
   >"$TEST_TMP/full.out" 2>"$TEST_TMP/full.err") || frc=$?
 assert_eq "$frc" 0 "codex dispatch completes while the claim is ACTIVE ($(tail -c 300 "$TEST_TMP/full.out"))"
@@ -189,7 +189,7 @@ export AUTOPILOT_RESOLVE_DISPATCH="$REPO_ROOT/scripts/resolve-dispatch.sh"
 export AUTOPILOT_LOCAL_FIRST=0 AUTOPILOT_POOL_MECH_ROUTE=0
 export ENDPOINT="\${ENDPOINT:-qwen_local}" RUNNER="\${RUNNER:-cc-shim}" MODEL="\${MODEL:-qwen}"
 export PACE_ROLE="\${PACE_ROLE:-implementer}"
-ORIG_ARGS=(--no-campaign --no-verify-tip --runner cc-shim --endpoint qwen_local --sandbox bwrap --model qwen --pin-reason "bench-window test")
+ORIG_ARGS=(--no-campaign --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner cc-shim --endpoint qwen_local --sandbox bwrap --model qwen --pin-reason "bench-window test")
 mode="\${1:-applies}"
 if [ "\$mode" = applies ]; then
   bench_window_applies
@@ -291,7 +291,7 @@ c_rc=0
   AUTOPILOT_FLEET_TASK=01M9BB6PEJXW8TJTXASDCM3YF6 \
   DISPATCH_DETACH=0 AUTOPILOT_SETTLE_MS=0 DISPATCH_QUIET=1 \
   PATH="$TEST_TMP:$PATH" \
-  bash "$SCRIPT" --no-campaign --no-verify-tip --context-window off \
+  bash "$SCRIPT" --no-campaign --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off \
   --runner cc-shim --model qwen --endpoint TESTEP --pin-reason "bench-window test" \
   --grok-bin "$STUB_GROK_C" --timeout 60s --prompt-file "$C_PROMPT" --branch "$C_BRANCH" \
   >"$cout" 2>"$cerr") || c_rc=$?

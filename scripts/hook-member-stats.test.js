@@ -244,16 +244,25 @@ test('e2e: real guard-stats emitted by hook-log armStats pairs cleanly in hook-m
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hook-e2e-pair-'));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const env = { HOME: home, AUTOPILOT_LIVE_DIR: path.join(home, 'live'), PATH: process.env.PATH };
-  const hook = path.join(__dirname, '..', 'hooks', 'large-file-warner.js');
-  const big = path.join(home, 'E2E_CANARY_NO_LEAK.bin');
-  const payload = JSON.stringify({ session_id: 'e2e-pair-session', tool_name: 'Read', tool_input: { file_path: big } });
+  const hook = path.join(__dirname, '..', 'hooks', 'branch-protection.js');
+  const repo = path.join(home, 'repo');
+  fs.mkdirSync(repo);
+  const git = (args) => spawnSync('git', args, { cwd: repo, encoding: 'utf8' });
+  git(['init', '-q', '-b', 'main']);
+  git(['config', 'user.email', 't@t']);
+  git(['config', 'user.name', 't']);
+  fs.writeFileSync(path.join(repo, 'f'), 'a\n');
+  git(['add', 'f']);
+  git(['commit', '-qm', 'init']);
+  // The canary rides in the command text: guard-stats must never carry it (digest is sha16+len only).
+  const payload = JSON.stringify({ session_id: 'e2e-pair-session', tool_name: 'Bash',
+    tool_input: { command: 'git commit -m E2E_CANARY_NO_LEAK' } });
   const run = () => spawnSync(process.execPath, [hook],
-    { input: payload, env: { ...env, AUTOPILOT_HOOK_LARGE_FILE_WARNER: '1' }, encoding: 'utf8', timeout: 30000 });
-  // First call: the file is over the 2MB limit -> blocked. Second: same input, file now small -> allowed.
-  fs.writeFileSync(big, Buffer.alloc(3 * 1024 * 1024));
+    { input: payload, cwd: repo, env: { ...env, AUTOPILOT_HOOK_BRANCH_PROTECTION: '1' }, encoding: 'utf8', timeout: 30000 });
+  // First call: commit on protected main -> blocked. Second: same commit on a feature branch -> allowed.
   const blocked = run();
   assert.equal(blocked.status, 2, blocked.stderr);
-  fs.writeFileSync(big, 'small');
+  git(['checkout', '-q', '-b', 'feature/x']);
   const allowed = run();
   assert.equal(allowed.status, 0, allowed.stderr);
 
@@ -262,6 +271,6 @@ test('e2e: real guard-stats emitted by hook-log armStats pairs cleanly in hook-m
 
   const report = JSON.parse(execFileSync(process.execPath, [path.join(__dirname, 'hook-member-stats.js'),
     '--days', '2', '--json'], { env, timeout: 30000 }));
-  const row = report.members.find(r => r.member === 'large-file-warner');
+  const row = report.members.find(r => r.member === 'branch-protection');
   assert.deepEqual(row.retry, { matched: 1, total: 1, ratio: 1 });
 });

@@ -260,8 +260,8 @@ assert_eq "$(jget "$RUN_OUT" runner)" "grok" "a4: neon skipped, grok preference 
 assert_eq "$(jget "$RUN_OUT" model)" "grok-4.7" "a4: model is grok-4.7"
 assert_contains "$RUN_ERR" "family-guard: skipping rung gemini-4-neon-high/high@agy" "a4: stderr names the skipped neon rung"
 assert_not_contains "$RUN_ERR" "$GUARD_LINE" "a4: a grok preference is not a refusal"
-assert_eq "$(grep -c -- "--model $NEON" "$RUN_LOG" || true)" "0" "a4: neon model is not spawned"
-assert_eq "$(grep -c -- "--model $CARBON" "$RUN_LOG" || true)" "1" "a4: the first carbon attempt still ran"
+assert_eq "$(grep -c -- "--model $NEON" "$RUN_LOG" || true)" "1" "a4: neon runs exactly once (the carbon attempt is renamed to neon)"
+assert_eq "$(grep -c -- "--model $CARBON" "$RUN_LOG" || true)" "0" "a4: carbon never reaches argv (renamed to neon)"
 assert_contains "$(cat "$RUN_GROK")" "--model grok-4.7" "a4: grok stub saw grok-4.7"
 assert_not_contains "$(cat "$RUN_LOG")" "--bin " "a4: bwrap log is the agy attempt only"
 
@@ -272,8 +272,8 @@ assert_eq "$RUN_RC" "1" "a5: no cross-family retreat exits 1"
 assert_eq "$(jget "$RUN_OUT" status)" "no_verdict" "a5: status is no_verdict"
 assert_contains "$RUN_ERR" "$GUARD_LINE" "a5: stderr is the family-guard refusal"
 assert_contains "$RUN_ERR" "family-guard: skipping rung gemini-4-neon-high/high@agy" "a5: neon rung is skipped"
-assert_eq "$(grep -c -- "--model $NEON" "$RUN_LOG" || true)" "0" "a5: neon is not spawned"
-assert_eq "$(grep -c -- "--model $CARBON" "$RUN_LOG" || true)" "1" "a5: only the first carbon attempt ran"
+assert_eq "$(grep -c -- "--model $NEON" "$RUN_LOG" || true)" "1" "a5: neon runs exactly once (the carbon attempt is renamed to neon)"
+assert_eq "$(grep -c -- "--model $CARBON" "$RUN_LOG" || true)" "0" "a5: carbon never reaches argv (renamed to neon)"
 assert_eq "$(line_count "$RUN_GROK")" "0" "a5: grok is not spawned"
 
 # (b) negative control: same-family VA dies with the existing message.
@@ -562,23 +562,23 @@ assert_eq "$(jget "$RUN_OUT" implementer_family)" "google" "fb-a: receipt keeps 
 assert_contains "$(cat "$FB_GROK")" "--model grok-4.7" "fb-a: grok stub invoked with grok-4.7"
 assert_eq "$(line_count "$FB_CLAUDE")" "0" "fb-a: glm/cc-shim is not the first retreat"
 assert_eq "$(line_count "$FB_AGY")" "0" "fb-a: hydrogen/agy is skipped for google implementer"
-assert_not_contains "$(cat "$FB_BWRAP")" "--model gemini-4-hydrogen-high" "fb-a: hydrogen/agy is not wrapped by bwrap for google implementer"
+assert_not_contains "$(cat "$FB_BWRAP")" "--model gemini-helium-high" "fb-a: helium/agy is not wrapped by bwrap for google implementer"
 assert_eq "$(line_count "$FB_CODEX")" "0" "fb-a: codex is never spawned"
 
-# (fb-b) qwen busy/unreachable + implementer family anthropic (agyclaude) -> picks hydrogen first, never codex.
+# (fb-b) qwen busy/unreachable + implementer family anthropic (agyclaude) -> picks helium first, never codex.
 fb_review_run "fbb" "$CFG_FB_DFLT" "--implementer-family anthropic"
-assert_eq "$(jget "$RUN_OUT" runner)" "agy" "fb-b: anthropic implementer retreats to hydrogen/agy"
-assert_eq "$(jget "$RUN_OUT" model)" "gemini-4-hydrogen-high" "fb-b: hydrogen model is gemini-4-hydrogen-high"
-assert_eq "$(jget "$RUN_OUT" served_by)" "gemini-4-hydrogen-high/high@agy" "fb-b: served_by names hydrogen"
-assert_eq "$(jget "$RUN_OUT" fallback.to)" "gemini-4-hydrogen-high/high@agy" "fb-b: fallback.to records hydrogen"
-assert_contains "$(cat "$FB_BWRAP")" "--model gemini-4-hydrogen-high" "fb-b: agy invoked with gemini-4-hydrogen-high"
+assert_eq "$(jget "$RUN_OUT" runner)" "agy" "fb-b: anthropic implementer retreats to helium/agy"
+assert_eq "$(jget "$RUN_OUT" model)" "gemini-helium-high" "fb-b: helium model is gemini-helium-high"
+assert_eq "$(jget "$RUN_OUT" served_by)" "gemini-helium-high/high@agy" "fb-b: served_by names helium"
+assert_eq "$(jget "$RUN_OUT" fallback.to)" "gemini-helium-high/high@agy" "fb-b: fallback.to records helium"
+assert_contains "$(cat "$FB_BWRAP")" "--model gemini-helium-high" "fb-b: agy invoked with gemini-helium-high"
 assert_eq "$(line_count "$FB_CODEX")" "0" "fb-b: codex is never spawned"
 
-# (fb-c) no --implementer-family and nothing to infer -> family unknown, picks hydrogen first, no openai assumption.
+# (fb-c) no --implementer-family and nothing to infer -> family unknown, picks helium first, no openai assumption.
 fb_review_run "fbc" "$CFG_FB_DFLT" ""
 assert_eq "$(jget "$RUN_OUT" implementer_family)" "unknown" "fb-c: unrecorded implementer defaults to unknown, not openai"
-assert_eq "$(jget "$RUN_OUT" runner)" "agy" "fb-c: unknown implementer picks hydrogen first (agy)"
-assert_eq "$(jget "$RUN_OUT" model)" "gemini-4-hydrogen-high" "fb-c: hydrogen model chosen first"
+assert_eq "$(jget "$RUN_OUT" runner)" "agy" "fb-c: unknown implementer picks helium first (agy)"
+assert_eq "$(jget "$RUN_OUT" model)" "gemini-helium-high" "fb-c: helium model chosen first"
 assert_not_contains "$RUN_ERR" "family openai" "fb-c: no openai assumption in logs"
 assert_eq "$(line_count "$FB_CODEX")" "0" "fb-c: codex is never spawned"
 

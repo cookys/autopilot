@@ -14,12 +14,25 @@ const test = require('node:test');
 
 const SCRIPT = path.join(__dirname, 'roundtable-window.js');
 
+test('tmux environment helper returns a copy without changing its input', () => {
+  const { tmuxEnv } = require('./lib/tmux-env');
+  const env = Object.freeze({ TMUX: '', TMUX_TMPDIR: '/sandbox', FLEET_TMUX: '/real,1,0', FLEET_TMUX_SANDBOX: '/sandbox' });
+  const result = tmuxEnv(env);
+  assert.notEqual(result, env);
+  assert.equal(result.TMUX, '/real,1,0');
+  assert.equal(Object.hasOwn(result, 'TMUX_TMPDIR'), false);
+  assert.equal(env.TMUX_TMPDIR, '/sandbox');
+  const ordinary = Object.freeze({ TMUX: '/current' });
+  assert.deepEqual(tmuxEnv(ordinary), ordinary);
+  assert.notEqual(tmuxEnv(ordinary), ordinary);
+});
+
 function scratch() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rt-window-test-'));
   const env = { ...process.env, AUTOPILOT_ROOMS_DIR: dir };
   delete env.AUTOPILOT_SESSION_ID;
   delete env.CLAUDE_CODE_SESSION_ID;
-  delete env.TMUX;
+  for (const key of ['TMUX', 'TMUX_PANE', 'TMUX_TMPDIR', 'FLEET_TMUX', 'FLEET_TMUX_TMPDIR', 'FLEET_TMUX_SANDBOX']) delete env[key];
   delete env.ROUNDTABLE_SEATS;
   delete env.NO_COLOR;
   return {
@@ -265,6 +278,39 @@ test('wrap and owner colour: a mixed line stays inside the column count, indent 
   assert.equal(/\x1b\[10\d*m/.test(painted), false);
   assert.equal(/\x1b\[7m/.test(painted), false);
   assert.equal(painted.includes('\x1b[36m'), false);
+});
+
+test('open restores fleet tmux only for a matching nonempty sandbox', () => {
+  const s = scratch();
+  try {
+    const log = path.join(s.dir, 'env.log');
+    const tmux = writeFake(s.dir, 'tmux', `#!/usr/bin/env node
+require('fs').appendFileSync(process.env.TMUX_ARGV_LOG, JSON.stringify({ tmux: process.env.TMUX, tmpdir: process.env.TMUX_TMPDIR ?? null }) + '\\n');
+`);
+    const base = { ...s.env, ROUNDTABLE_TMUX_BIN: tmux, TMUX_ARGV_LOG: log };
+    const read = () => fs.readFileSync(log, 'utf8').trim().split('\n').map(JSON.parse);
+    const fleet = { FLEET_TMUX: '/real/socket,1,0', FLEET_TMUX_SANDBOX: '/sandbox', TMUX_TMPDIR: '/sandbox' };
+    let r = run(['open', 'room-o'], { ...base, ...fleet, FLEET_TMUX_TMPDIR: '/real' });
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(read(), Array(2).fill({ tmux: '/real/socket,1,0', tmpdir: '/real' }));
+    fs.unlinkSync(log);
+    r = run(['open', 'room-o'], { ...base, ...fleet, FLEET_TMUX_TMPDIR: '' });
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(read(), Array(2).fill({ tmux: '/real/socket,1,0', tmpdir: null }));
+    fs.unlinkSync(log);
+    for (const vars of [
+      { FLEET_TMUX: '/real/socket,1,0', FLEET_TMUX_SANDBOX: '', TMUX_TMPDIR: '' },
+      { ...fleet, TMUX_TMPDIR: '/other' },
+      {},
+    ]) {
+      r = run(['open', 'room-o'], { ...base, ...vars });
+      assert.equal(r.status, 2, r.stderr);
+      assert.equal(fs.existsSync(log), false);
+    }
+    r = run(['open', 'room-o'], { ...base, ...fleet, TMUX: '/current/socket,2,0' });
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(read(), Array(2).fill({ tmux: '/current/socket,2,0', tmpdir: '/sandbox' }));
+  } finally { s.cleanup(); }
 });
 
 test('open inside TMUX splits a window; outside TMUX exits 2', () => {

@@ -441,7 +441,7 @@ export GOTOOLCHAIN=local
 case " ${GOFLAGS:-} " in *" -modcacherw "*) ;; *) export GOFLAGS="${GOFLAGS:+$GOFLAGS }-modcacherw" ;; esac
 
 # Some hooks also write to os.tmpdir() (accumulator.js, batch-format.js,
-# suggest-compact.js, intent-capture.js SESSION_TOOL_COUNTER). Redirect TMPDIR
+# suggest-compact.js). Redirect TMPDIR
 # alongside HOME so test runs don't leak `/tmp/claude-*` files into the host
 # tmp namespace. The hook-spawning `run_hook` exports this for the child.
 HOOK_TMPDIR="$TEST_TMP/tmp"

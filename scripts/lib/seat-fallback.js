@@ -9,7 +9,7 @@
  *
  * Rules:
  *   - Reviewer retreat walks `fallback.reviewer` in routing-table.json `pace`:
- *     hydrogen (agy, gemini-4-hydrogen-high) -> grok (grok, grok-4.7)
+ *     hydrogen (agy, gemini-helium-high) -> grok (grok, grok-4.7)
  *     -> glm (cc-shim --endpoint glm, glm-5.3) -> agyclaude (agy, claude-opus-5-5-medium).
  *   - Implementer retreat walks `priority.implementer` in routing-table.json `pace` joined
  *     with noncq-pools.json + `role_models.implementer` (agy -> grok -> glm -> agyclaude).
@@ -219,7 +219,7 @@ function readLowKeys(opts = {}, roles = {}, poolsDoc = {}) {
   for (const [k, isLow] of keyLow.entries()) {
     if (isLow) lowKeys.add(k);
   }
-  // `hydrogen` (gemini-4-hydrogen-high) shares the `agy` pool/quota per routing-table.json (pace)
+  // `hydrogen` (gemini-helium-high) shares the `agy` pool/quota per routing-table.json (pace)
   // unless an explicit fresh `hydrogen` reading says otherwise.
   if (lowKeys.has('agy') && !keyLow.has('hydrogen')) {
     lowKeys.add('hydrogen');

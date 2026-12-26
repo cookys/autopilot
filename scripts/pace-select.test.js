@@ -308,12 +308,12 @@ test('routing-table.json (pace): matches scorecard qualification allowlists, cod
     author: ['agy', 'grok', 'codex', 'glm', 'agyclaude'],
   });
   for (const role of ['implementer', 'reviewer', 'author']) {
-    assert.equal(roles.role_models[role].agy, 'gemini-4-hydrogen-low');
+    assert.equal(roles.role_models[role].agy, role === 'implementer' ? 'gemini-helium-low' : 'gemini-4-neon-high');
     assert.equal(roles.role_models[role].codex, 'gpt-6.1-terra');
     assert.equal(roles.role_models[role].grok, 'grok-4.7');
     assert.equal(roles.role_models[role].opencode, undefined);
   }
-  assert.equal(roles.unpinned_seats.agy.model, 'gemini-4-hydrogen-low');
+  assert.equal(roles.unpinned_seats.agy.model, 'gemini-helium-low');
   assert.equal(roles.unpinned_seats.codex.model, 'gpt-6.1-terra');
   assert.equal(roles.implementer.includes('agyclaude'), false);
 
@@ -696,7 +696,7 @@ test('(f) alias rows of one key: the larger fresh slack is used', () => {
   assert.deepEqual(withoutRankedCandidates(out), {
     engine: 'agy',
     runner: 'agy',
-    model: 'gemini-4-hydrogen-low',
+    model: 'gemini-helium-low',
     pool: 'agy(alias 2)',
     slack_pts: 28,
     used_pct: 12,
@@ -904,7 +904,7 @@ test('(i) qualified.v1.json eligibility: fail-only excluded, provisional allowed
       rows: [
         { engine: 'grok-4.7', runner: 'grok', role: 'author', result: 'fail', date: '2026-11-12', event_id: 1 },
         { engine: 'glm-5.3', runner: 'cc-shim', role: 'author', result: 'provisional', date: '2026-11-11', event_id: 2 },
-        { engine: 'gemini-4-hydrogen-low', runner: 'agy', role: 'author', result: 'pass', date: '2026-11-10', event_id: 3 },
+        { engine: 'gemini-4-neon-high', runner: 'agy', role: 'author', result: 'pass', date: '2026-11-10', event_id: 3 },
       ],
     };
     fs.writeFileSync(qPath, `${JSON.stringify(qualifiedDoc, null, 2)}\n`, 'utf8');
@@ -922,6 +922,9 @@ test('(i) qualified.v1.json eligibility: fail-only excluded, provisional allowed
     assert.deepEqual(flagOut.candidates, [
       { engine: 'agy', pool: 'agy', slack_pts: -25, basis: 'pace', demoted: 'ahead' },
       { engine: 'glm', pool: 'glm', slack_pts: -3 },
+      // agyneon shares agy's runner and (since role_models.author.agy moved to
+      // gemini-4-neon-high) its role model id, so the pass row admits it too.
+      { engine: 'agyneon', reason: 'unknown' },
     ]);
 
     const viaEnv = cli(['--role', 'author', '--pace', paceFile, '--json'], {
@@ -1019,7 +1022,7 @@ test('(i) qualified.v1.json eligibility: fail-only excluded, provisional allowed
     const rPass = spawnSync(process.execPath, [SCORECARD_CLI, 'record'], {
       encoding: 'utf8',
       env: scEnv,
-      input: `${makeRow('gemini-4-hydrogen-low', 'agy', 'google', 'qualified', '2026-11-13')}\n`,
+      input: `${makeRow('gemini-4-neon-high', 'agy', 'google', 'qualified', '2026-11-13')}\n`,
     });
     assert.equal(rPass.status, 0, rPass.stderr);
     const expRes = spawnSync(process.execPath, [SCORECARD_CLI, 'export-qualified', '--out', exportedPath], {
@@ -1034,7 +1037,10 @@ test('(i) qualified.v1.json eligibility: fail-only excluded, provisional allowed
     const authorOut = JSON.parse(authorPick.stdout);
     assert.equal(authorOut.engine, 'agy');
     assert.equal(authorOut.qualified_source, exportedPath);
-    assert.deepEqual(authorOut.candidates, [{ engine: 'agy', pool: 'agy', slack_pts: -25, basis: 'pace', demoted: 'ahead' }]);
+    assert.deepEqual(authorOut.candidates, [
+      { engine: 'agy', pool: 'agy', slack_pts: -25, basis: 'pace', demoted: 'ahead' },
+      { engine: 'agyneon', reason: 'unknown' },
+    ]);
 
     // 5. Negative control: invalid schema or invented result in an existing qualified file fails closed (exit 2).
     const badPath = path.join(tmpDir, 'bad-qualified.json');
@@ -1068,10 +1074,10 @@ test('quota tie-breaks: score, slack, then configured priority; role model and f
   assert.equal(run().engine, 'codex'); // equal score, codex has larger slack
   pace.rows[0].expected_pct = 60;
   assert.equal(run().engine, 'agy'); // exact tie uses priority
-  assert.equal(run().model, 'gemini-4-hydrogen-low');
+  assert.equal(run().model, 'gemini-helium-low');
   assert.deepEqual(run().reviewer_exclude, ['agy']);
-  assert.equal(run('reviewer').model, 'gemini-4-hydrogen-low');
-  assert.equal(run('author').model, 'gemini-4-hydrogen-low');
+  assert.equal(run('reviewer').model, 'gemini-4-neon-high');
+  assert.equal(run('author').model, 'gemini-4-neon-high');
   pace.rows[1].used_pct = 13;
   assert.equal(run('reviewer').engine, 'codex'); // priority never beats quota
   pace.rows[1].stale = true;
@@ -1111,7 +1117,7 @@ test('(seat-fallback b) reviewer retreat for anthropic/agyclaude implementer pic
     const first = selectReviewerFallback({ implementerFamily: imp });
     assert.equal(first.key, 'hydrogen');
     assert.equal(first.runner, 'agy');
-    assert.equal(first.model, 'gemini-4-hydrogen-high');
+    assert.equal(first.model, 'gemini-4-neon-high');
     const chain = reviewerFallbackChain({ implementerFamily: imp });
     assert.deepEqual(chain.map((r) => r.key), ['hydrogen', 'grok']);
     assert.equal(chain.some((r) => r.runner === 'codex'), false);
@@ -1137,7 +1143,7 @@ test('(seat-fallback c) unknown implementer family never assumes openai and drop
 
     const chain = reviewerFallbackChain({ implementerFamily: inferred.family });
     assert.deepEqual(chain.map((r) => r.key), ['hydrogen', 'grok', 'agyclaude']);
-    assert.equal(chain[0].model, 'gemini-4-hydrogen-high');
+    assert.equal(chain[0].model, 'gemini-4-neon-high');
     assert.equal(chain.some((r) => r.key === 'glm'), false);
 
     // Inference from runsDir when recorded: matches by branch/diff without defaulting to openai.
@@ -1202,7 +1208,7 @@ test('(seat-fallback cn) reviewer fallback drops every barred Chinese-model rung
 test('(seat-fallback d) unset on_engine_unavailable fails closed; explicit cloud-fallback still retreats', () => withEnv({ AUTOPILOT_PACE_FILE: MISSING_PACE }, () => {
   const chainAll = implementerFallbackChain({ now: '2026-12-31' });
   assert.deepEqual(chainAll.map((r) => r.key), ['agy', 'grok', 'glm', 'deepseek-flash']);
-  assert.equal(chainAll[0].model, 'gemini-4-hydrogen-low');
+  assert.equal(chainAll[0].model, 'gemini-helium-low');
   assert.equal(chainAll[1].key, 'grok');
   assert.equal(chainAll[1].runner, 'grok');
   assert.equal(chainAll[1].model, 'grok-4.7');
@@ -1210,7 +1216,7 @@ test('(seat-fallback d) unset on_engine_unavailable fails closed; explicit cloud
 
   const afterAgy = selectImplementerFallback({
     failedRunner: 'agy',
-    failedModel: 'gemini-4-hydrogen-low',
+    failedModel: 'gemini-helium-low',
   });
   assert.equal(afterAgy.key, 'grok');
   assert.equal(afterAgy.runner, 'grok');
@@ -2104,7 +2110,7 @@ test('quota gates: endpoint readiness, qualification and disabled keys precede r
   assert.equal(run({ roles: { ...loadRoles(), _disabled: ['codex'] } }).engine, 'agy');
   const qualified = { schema: QUALIFIED_SCHEMA, rows: [
     { runner: 'codex', engine: 'gpt-6.1-terra', role: 'reviewer', result: 'fail' },
-    { runner: 'agy', engine: 'gemini-4-hydrogen-low', role: 'reviewer', result: 'pass' },
+    { runner: 'agy', engine: 'gemini-4-neon-high', role: 'reviewer', result: 'pass' },
   ] };
   assert.equal(run({ qualified }).engine, 'agy');
 });

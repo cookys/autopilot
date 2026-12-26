@@ -5,3 +5,5 @@
 
 # union merge: inventory is an append-only table, parallel branches each add rows
 docs/scripts-inventory.md merge=union
+# union merge: every branch adds its own lines under "## Unreleased"
+CHANGELOG.md merge=union

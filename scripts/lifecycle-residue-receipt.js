@@ -6,6 +6,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const residue = require('./lib/dispatch-residue.js');
 
 const RECEIPT_KEYS = [
   'artifact_type',
@@ -397,8 +398,40 @@ function verifyBundle(context, branch) {
   }
 }
 
-function worktreeBlockers(scan) {
+function keptPathsByReal(context) {
+  const kept = new Set();
+  for (const p of residue.keptWorktreePaths(context.repo)) {
+    kept.add(p);
+    try { kept.add(fs.realpathSync(p)); } catch { /* keep raw path only */ }
+  }
+  return kept;
+}
+
+function pathIsKept(context, kept, p) {
+  if (kept.has(p)) return true;
+  try { return kept.has(fs.realpathSync(p)); } catch { return false; }
+}
+
+function branchCloseoutExempt(context, branch) {
+  let currentTip;
+  try {
+    currentTip = git(context.repo, ['rev-parse', '--verify', `--quiet`, `refs/heads/${branch.name}^{commit}`], 'branch tip');
+  } catch { return false; }
+  if (!currentTip) return false;
+  for (const record of residue.loadCloseoutRecords(context.repo)) {
+    if (record.worktree_kept !== true) continue;
+    if (record.branch !== branch.name) continue;
+    if (record.recorded_tip && record.recorded_tip !== currentTip) continue;
+    const integration = record.integration_ref || 'develop';
+    const isAncestor = run('git', ['-C', context.repo, 'merge-base', '--is-ancestor', currentTip, integration], 'ancestor check');
+    if (isAncestor.status === 0) return true;
+  }
+  return false;
+}
+
+function worktreeBlockers(context, scan) {
   const blockers = [];
+  const kept = keptPathsByReal(context);
   const kindForState = {
     dirty: 'dirty_worktree',
     live: 'live_worktree',
@@ -408,6 +441,8 @@ function worktreeBlockers(scan) {
     raced: 'raced_worktree',
   };
   for (const item of scan.owned || []) {
+    if (!['live', 'lock_unsupported', 'raced', 'malformed'].includes(item.state)
+        && pathIsKept(context, kept, item.path)) continue;
     blockers.push({
       kind: kindForState[item.state] || 'owned_worktree',
       subject: item.path,
@@ -461,6 +496,7 @@ function branchBlockers(context, branches) {
       }
     } else if (!branch.acknowledged || !branchExistsAt(context, branch.name, branch.tip)) {
       const exact = branchExistsAt(context, branch.name, branch.tip);
+      if (exact && branchCloseoutExempt(context, branch)) continue;
       blockers.push({
         kind: 'branch_disposition_pending',
         subject: `refs/heads/${branch.name}`,
@@ -644,7 +680,7 @@ function issue(options) {
   }
   const first = observeLifecycle(context, options.rootRunId, branches);
   const blockers = [
-    ...worktreeBlockers(first.scan),
+    ...worktreeBlockers(context, first.scan),
     ...branchBlockers(context, branches),
   ];
   const second = observeLifecycle(context, options.rootRunId, branches);
@@ -698,7 +734,7 @@ function inspectLifecycleReceipt(options) {
   }
   const first = observeLifecycle(context, receipt.root_run_id, receipt.branches);
   const currentBlockers = [
-    ...worktreeBlockers(first.scan),
+    ...worktreeBlockers(context, first.scan),
     ...branchBlockers(context, receipt.branches),
   ];
   const second = observeLifecycle(context, receipt.root_run_id, receipt.branches);
@@ -773,4 +809,7 @@ if (require.main === module) main();
 
 module.exports = {
   inspectLifecycleReceipt,
+  repoContext,
+  worktreeBlockers,
+  branchBlockers,
 };

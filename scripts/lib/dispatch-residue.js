@@ -1238,9 +1238,7 @@ function applyCloseout(repo, input) {
           worktreeKept = true;
           reasons.push('live_pid');
         } else if (tampered && gitdir) {
-          fs.rmSync(worktree, { recursive: true, force: true });
-          spawnSync('git', ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', `--git-dir=${path.dirname(path.dirname(dir))}`, 'worktree', 'prune'], { env: gitEnv(), encoding: 'utf8' });
-          worktreeKept = fs.existsSync(worktree);
+          worktreeKept = true;
         } else if (dirtyTree(worktree)) {
           worktreeKept = true;
           reasons.push('dirty');
@@ -1276,7 +1274,9 @@ function applyCloseout(repo, input) {
     if (!haveBranch && (existing.branch_state === 'deleted' || input.phase === 'post-merge')) {
       branchState = 'deleted';
     } else if (wantDelete) {
-      if (isProtected(branch, integrationRef, head.stdout, originBranch)) {
+      if (tampered) {
+        branchState = 'kept';
+      } else if (isProtected(branch, integrationRef, head.stdout, originBranch)) {
         branchState = 'kept';
         reasons.push('protected');
       } else if (tip && current.stdout !== tip) {

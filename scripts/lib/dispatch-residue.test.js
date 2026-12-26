@@ -276,10 +276,11 @@ test('an unregistered directory is kept without running git inside it', () => {
 });
 
 for (const damage of ['missing', 'dangling symlink']) {
-  test(`registered worktree with ${damage} .git remains identifiable and is removed as tampered`, () => {
+  test(`registered worktree with ${damage} .git remains identifiable and is kept as tampered`, () => {
     const repo = initRepo();
     const wt = addWorktree(repo, `fix/${damage.replace(' ', '-')}`);
     const tip = git(wt, ['rev-parse', 'HEAD']);
+    fs.writeFileSync(path.join(wt, 'payload.txt'), 'payload\n');
     const gitfile = path.join(wt, '.git');
     const gitdir = path.resolve(wt, fs.readFileSync(gitfile, 'utf8').trim().slice('gitdir: '.length));
     fs.unlinkSync(gitfile);
@@ -290,10 +291,30 @@ for (const damage of ['missing', 'dangling symlink']) {
       outcome: 'committed', 'integration-ref': 'develop', phase: 'lane-end',
     });
     assert.ok(summary.reasons.includes('tampered'));
-    assert.equal(summary.worktree.kept, false);
-    assert.equal(fs.existsSync(wt), false);
+    assert.equal(summary.worktree.kept, true);
+    assert.equal(fs.existsSync(wt), true);
+    assert.equal(fs.readFileSync(path.join(wt, 'payload.txt'), 'utf8'), 'payload\n');
+    assert.equal(git(repo, ['rev-parse', `refs/heads/fix/${damage.replace(' ', '-')}`]), tip);
   });
 }
+
+test('closeout phase keeps a tampered worktree and its untracked file untouched', () => {
+  const repo = initRepo();
+  const wt = addWorktree(repo, 'fix/tampered-closeout');
+  const tip = git(wt, ['rev-parse', 'HEAD']);
+  fs.writeFileSync(path.join(wt, 'untracked-payload.txt'), 'do not delete\n');
+  fs.unlinkSync(path.join(wt, '.git')); // tamper: the .git pointer no longer matches the registration
+  const summary = closeout(repo, {
+    run: 'run-tampered-closeout', branch: 'fix/tampered-closeout', tip, worktree: wt,
+    outcome: 'no_op', 'integration-ref': 'develop', phase: 'dispatch',
+  });
+  assert.ok(summary.reasons.includes('tampered'));
+  assert.equal(summary.worktree.kept, true);
+  assert.equal(summary.branch.state, 'kept');
+  assert.equal(fs.existsSync(wt), true);
+  assert.equal(fs.readFileSync(path.join(wt, 'untracked-payload.txt'), 'utf8'), 'do not delete\n');
+  assert.equal(git(repo, ['rev-parse', 'refs/heads/fix/tampered-closeout']), tip);
+});
 
 test('protected branch names are not deleted', () => {
   const repo = initRepo();

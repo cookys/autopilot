@@ -2,6 +2,7 @@
 
 ## Unreleased
 - 合併後的掛鉤不再刪派工工作樹和分支，只記成「可收」；背景派工的工作樹合併後也會重判（Fleet-Task 01MAEJYZDRT45WT106MRXJZZ9K）。
+- 派工收尾遇到 `.git` 指標檔對不上的工作樹，改成留下並記原因，不再整個刪掉（Fleet-Task 01MAEJYZDRT45WT106MRXJZZ9K）。
 - 專案可寫 `cn_models: deny` 讓審查與諮詢不選中國模型（Fleet-Task 01MAPY2SXRVQSA1C3FJ4W1CZZQ，no version bump）：`roster-overlay.js` 在 deny 時把中國家族（`isChineseFamily`＋`familyOfEngine`，unknown 視同不可用）的審查席換成 `reviewer_fallback_preference` 第一個非中國模型（runner／effort 取 `routing-table.json` 的 `pace.fallback.reviewer`），清掉備援清單與 `qc_panel` 的中國模型、清空中國 cloud-fallback rung，`min_panel_size` 隨剩餘席數下降，`implementer` 不動；其他值視同 deny 並印原因，每處更換印一行 `cn_models=deny replaced …`；`resolve-review-loop.sh` 輸出新增 `cn_models` 欄位（schema 同步）。範本加 `- cn_models: allow` 與說明。測試：`hooks/tests/resolve-review-loop-roster-overlay.test.sh` 新增 deny／allow／未寫／錯值／override GLM 五題。
 - 線上目錄守門（Fleet-Task 01MAKP7V4X40WFAHKSXPHECZT1，no version bump）：`scripts/lib/live-checkout.js` 辨識固定在提交上的線上目錄，`hooks/depth0-delegate-gate.js` 新增 `depth0-live-checkout` 類別擋下在線上目錄切分支、合併、pull 或 reset 的 git 指令，`scripts/land-branch.js` 對線上目錄以 `live_checkout` 結束碼 2 拒絕；唯讀指令與換版工具的 detached 寫法照常放行。測試：`scripts/lib/live-checkout.test.js`。
 - 派工依大小選本機引擎：S 先 a3b，M 先 glimmer（Fleet-Task 01MAHKD57QE2GQD5DT809D976X）：`routing-table.json` 的 `local_first.size_model_order` 記 XS/S→qwen4-a3b、M→glimmer-1.5；`local-impl-slot.js` 收集完發布名單後依大小穩定重排（別名比對沿用 routing-table），滿了或停用照舊往下一列走；`dispatch-hetero.sh` 與 `resolve-dispatch.sh` 把 `--size` 傳進選角，`chose=` 行附 `size=`。

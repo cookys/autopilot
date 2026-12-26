@@ -6210,38 +6210,52 @@ ccshim_exam_seal_setup() {
   done
   return 0
 }
-# Per-dispatch build-output root (CARGO_TARGET_DIR, buildout1 2026-12-26): cargo target trees are
-# multi-GB and used to land in the worktree, occupying it until the worktree is reaped. The leaf
-# is created OUTSIDE the sandbox next to the outbox — same dispatch state root, same restricted
-# mkdir (umask 077 subshell), run id in the name — bound writable, handed to the worker as
-# CARGO_TARGET_DIR, and DELETED at dispatch end. Degrade, never block: no ticket id, no usable
-# run id, or no state root leaves everything empty and the build lands in the worktree as before.
+# Per-dispatch build-output root (CARGO_TARGET_DIR, buildout1 2026-12-26, root moved in
+# buildout2): cargo target trees are multi-GB and used to land in the worktree, occupying it
+# until the worktree is reaped. The leaf now lives under the fast-tmp parent picked by
+# _dispatch_tmpdir_pick (fast-root/tmp, else /tmp — never the dispatch state root under
+# ~/.autopilot, whose disk a single cargo build could fill), named
+# autopilot-build-<run-id> directly under that parent, created OUTSIDE the sandbox with the
+# same restricted mkdir (umask 077 subshell) — the leaf itself with a bare mkdir, so an
+# already-existing name is never reused, and cargo/ inside it afterwards — bound writable,
+# handed to the worker as CARGO_TARGET_DIR, and DELETED at dispatch end. Degrade, never
+# block: no usable run id, no picked parent, a name that already exists, or fewer than
+# AUTOPILOT_BUILD_OUT_MIN_FREE_GB GiB free on the parent's filesystem leaves everything
+# empty and the build lands in the worktree as before. No ticket id is required.
 # A caller-set CARGO_TARGET_DIR always wins: nothing is created, nothing is reaped, and the
 # caller's value is forwarded verbatim into seals that run --clearenv. The export also covers the
 # host-side acceptance runs (tip verify / pre-commit), so they reuse the same dir instead of
 # recompiling into the worktree.
 SANDBOX_BUILD_OUT_DIR=""   # the leaf this dispatch created; empty = none (nothing to bind or reap)
 SANDBOX_BUILD_OUT_INODE="" # <dev>:<inode> of the leaf at creation; the reap guard re-checks it
-SANDBOX_BUILD_OUT_ROOT=""  # state root the leaf was created under; the reap guard re-checks it
+SANDBOX_BUILD_OUT_ROOT=""  # tmp parent the leaf was created under; the reap guard re-checks it
 sandbox_build_out_setup() {
   [ -z "${SANDBOX_BUILD_OUT_DIR:-}" ] || return 0   # already set up this run (worker retries, seals)
   [ -z "${CARGO_TARGET_DIR:-}" ] || return 0        # the caller's own value wins; nothing created
-  local ticket="${HETERO_FLEET_TASK_ID:-}"
-  [[ "$ticket" =~ ^[0-9A-HJKMNP-TV-Z]{26}$ ]] || return 0   # no ticket id -> create nothing (outbox precedent)
   local rid="${DISPATCH_RUN_ID:-}"
   case "$rid" in
     ''|*/*|*..*) echo "sandbox: build output skipped: run id unusable ($rid)" >&2; return 0 ;;
   esac
-  local root="${MANIFEST_DIR_PATH:-}"
-  if [ -z "$root" ] && declare -F runs_dir_ensure >/dev/null 2>&1 && runs_dir_ensure; then root="$RUNS_DIR_ENSURED"; fi
-  if [ -z "$root" ] || [ ! -d "$root" ]; then echo "sandbox: build output skipped: no dispatch state root" >&2; return 0; fi
-  local leaf="$root/build/$ticket/$rid"
-  if [ -e "$leaf" ] && [ ! -d "$leaf" ]; then echo "sandbox: build output skipped: $leaf exists and is not a directory" >&2; return 0; fi
-  # umask 077 in a SUBSHELL, exactly like sandbox_outbox_setup: only the mkdir runs restricted,
-  # the dispatch process keeps its own umask.
-  if ! (umask 077; mkdir -p -- "$leaf/cargo"); then echo "sandbox: build output skipped: could not create $leaf" >&2; return 0; fi
+  local parent
+  parent="$(_dispatch_tmpdir_pick "${WT:-}" 2>/dev/null)" || parent=""
+  if [ -z "$parent" ]; then echo "sandbox: build output skipped: no usable tmp parent" >&2; return 0; fi
+  local min_gb="${AUTOPILOT_BUILD_OUT_MIN_FREE_GB:-20}"
+  case "$min_gb" in ''|*[!0-9]*) min_gb=20 ;; esac
+  local avail_kb
+  avail_kb="$(df -Pk -- "$parent" 2>/dev/null | awk 'NR == 2 {print $4}')"
+  case "$avail_kb" in ''|*[!0-9]*) echo "sandbox: build output skipped: free space on $parent unknown" >&2; return 0 ;; esac
+  if [ "$avail_kb" -lt $((min_gb * 1024 * 1024)) ]; then
+    echo "sandbox: build output skipped: $parent has less than ${min_gb} GiB free" >&2; return 0
+  fi
+  local leaf="$parent/autopilot-build-$rid"
+  # umask 077 in a SUBSHELL, exactly like sandbox_outbox_setup: only the mkdirs run restricted,
+  # the dispatch process keeps its own umask. The leaf is a bare mkdir (no -p): a name that
+  # already exists is not reused, and cargo/ is created inside it only after that succeeds.
+  if ! (umask 077; mkdir -- "$leaf" 2>/dev/null && mkdir -- "$leaf/cargo" 2>/dev/null); then
+    echo "sandbox: build output skipped: could not create $leaf (already exists or unwritable)" >&2; return 0
+  fi
   SANDBOX_BUILD_OUT_DIR="$leaf"
-  SANDBOX_BUILD_OUT_ROOT="$(readlink -m -- "$root" 2>/dev/null || printf '%s' "$root")"
+  SANDBOX_BUILD_OUT_ROOT="$(readlink -m -- "$parent" 2>/dev/null || printf '%s' "$parent")"
   SANDBOX_BUILD_OUT_INODE="$(stat -c '%d:%i' -- "$leaf" 2>/dev/null || true)"
   export CARGO_TARGET_DIR="$leaf/cargo"
   return 0
@@ -6262,7 +6276,7 @@ sandbox_build_out_apply() {
 # sandbox_build_out_cleanup: dispatch end (EXIT finalization, beside the outbox end line) deletes
 # the leaf this dispatch created. Guarded before the rm: the path is still a regular directory
 # (not a symlink), its <dev>:<inode> still matches the one recorded at creation, and it still sits
-# under the state root recorded then. Any mismatch — including the leaf having been swapped for a
+# under the tmp parent recorded then. Any mismatch — including the leaf having been swapped for a
 # symlink — keeps the tree and prints ONE stderr line; never rm on a path we did not create.
 sandbox_build_out_cleanup() {
   local leaf="${SANDBOX_BUILD_OUT_DIR:-}"
@@ -6272,7 +6286,7 @@ sandbox_build_out_cleanup() {
     return 0
   fi
   if [ -z "${SANDBOX_BUILD_OUT_ROOT:-}" ]; then
-    printf 'sandbox: build output kept (no state root recorded): %s\n' "$leaf" >&2
+    printf 'sandbox: build output kept (no tmp parent recorded): %s\n' "$leaf" >&2
     return 0
   fi
   local now_inode="$(stat -c '%d:%i' -- "$leaf" 2>/dev/null || true)"
@@ -6284,7 +6298,7 @@ sandbox_build_out_cleanup() {
   case "$leaf_real" in
     "$SANDBOX_BUILD_OUT_ROOT" | "$SANDBOX_BUILD_OUT_ROOT"/*) ;;
     *)
-      printf 'sandbox: build output kept (outside the dispatch state root): %s\n' "$leaf" >&2
+      printf 'sandbox: build output kept (outside the recorded tmp parent): %s\n' "$leaf" >&2
       return 0 ;;
   esac
   if rm -rf -- "$leaf"; then

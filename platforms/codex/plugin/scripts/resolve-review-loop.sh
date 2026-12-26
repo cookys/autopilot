@@ -25,9 +25,12 @@
 #   3. $REPO_ROOT/.claude/review-loop-config.md    (autopilot's own repo, dogfood)
 #   4. project-config-template/review-loop-config.md  (the roster itself)
 # The template is the only roster (unreadable = exit 3). A repo file is overlaid on it by
-# scripts/lib/roster-overlay.js: seat fields are legal only inside an override block
-# (`- override: <group> | until YYYY-MM-DD | <reason>` + the group's whole field set), otherwise
-# exit 3 with the fix printed. JSON gains roster_overrides: [{group, until, reason}].
+# scripts/lib/roster-overlay.js: seat fields belong inside an override block
+# (`- override: <group> | until YYYY-MM-DD | <reason>` + the group's whole field set). A group that does
+# not qualify is IGNORED, not fatal: that whole group falls back to the roster, one stderr line per group
+# names the file, the field names and the fix, and at most 8 such lines are printed. Exit 3 stays for an
+# unreadable roster or repo file only. JSON gains roster_overrides: [{group, until, reason}] for the
+# overrides that actually applied.
 # REVIEW_LOOP_ROSTER_TEMPLATE (TEST-ONLY) replaces the roster file; REVIEW_LOOP_CONFIG_OVERRIDE only chooses the repo-layer file and
 # follows the same overlay rules (it never bypasses the roster).
 #
@@ -2271,7 +2274,8 @@ if (seats.length === 0) {
     if (s.endpoint) kv.push(prefix + "_endpoint=" + s.endpoint);
   };
   // A repo file may hold seat fields only inside a dated override of their group (roster-overlay.js), so each
-  // group written gets its declaration line first; without it the next resolve exits 3.
+  // group written gets its declaration line first; without it the overlay ignores the group and the next
+  // resolve seats the roster engine instead of the recommendation.
   const until = new Date(Date.now() + 90 * 86400000).toISOString().slice(0, 10);
   const decl = (group) => kv.push("override=" + group + " | until " + until + " | recommended by resolve-review-loop from the topology when plan_review is auto and the topology has no plan_review_panel");
   decl("plan_reviewer");

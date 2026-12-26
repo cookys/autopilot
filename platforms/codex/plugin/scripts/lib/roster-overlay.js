@@ -10,10 +10,16 @@
 // declared an override and the roster's whole group otherwise; non-seat knobs come from the repo
 // when it writes them and from the roster otherwise.
 //
-// stdout: [{"group","until","reason","expired"}] (the declared overrides; expired = until is before today's UTC date,
-// a warning on stderr, never a refusal). A non-existent date such as 2026-02-31 is refused. Exit 0 ok, 3 refused.
-// Node built-ins only. Parsing matches scripts/lib/resolve-config.sh: HTML comments are removed
-// first, a field is `key: value` with an optional leading dash.
+// A group that does not qualify is IGNORED, never fatal (PM ruling): the whole group falls back to
+// the roster and one stderr line names the file, the field names and the fix. No half group is ever
+// mixed. Qualifying means: exactly one well-formed declaration (a group declared twice voids both),
+// and either no fields at all or the group's whole required field set. At most 8 such lines per run.
+//
+// stdout: [{"group","until","reason","expired"}] (only the overrides that were actually applied; expired = until is
+// before today's UTC date, a warning on stderr, never a refusal). Exit 0 ok, 3 only when the roster template or the
+// repo file cannot be read, or on a usage error (exit 2). A date that does not exist such as 2026-02-31 is an
+// ignored declaration, not a refusal. Node built-ins only. Parsing matches scripts/lib/resolve-config.sh: HTML
+// comments are removed first, a field is `key: value` with an optional leading dash.
 'use strict';
 
 const fs = require('fs');
@@ -51,6 +57,9 @@ function visibleLines(text) {
 const FIELD_RE = /^\s*-?\s*([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(.*?)\s*$/;
 const OVERRIDE_RE = /^\s*-?\s*override\s*:\s*(.*?)\s*$/i;
 
+// One stderr line per ignored group, at most this many per run.
+const MAX_IGNORE_LINES = 8;
+
 function parse(text) {
   const entries = [];
   const decls = [];
@@ -69,19 +78,22 @@ function fail(lines) {
   process.exit(3);
 }
 
+// Names the group whenever the first part is a known group name, even when the rest is malformed, so a
+// broken declaration can still be attributed to the group whose fields it was meant to cover.
 function parseDecl(decl) {
   const parts = decl.split('|').map((s) => s.trim());
-  if (parts.length < 3) return { error: `needs three parts "<group> | until YYYY-MM-DD | <reason>": ${decl}` };
-  const group = parts[0];
+  const known = GROUPS.some((g) => g.name === parts[0]);
+  const group = known ? parts[0] : null;
+  if (parts.length < 3) return { group, error: 'needs three parts "<group> | until YYYY-MM-DD | <reason>"' };
   const until = /^until\s+(\d{4}-\d{2}-\d{2})$/.exec(parts[1]);
   const reason = parts.slice(2).join('|').trim();
-  if (!GROUPS.some((g) => g.name === group)) return { error: `unknown group "${group}": ${decl}` };
-  if (!until) return { error: `second part must be "until YYYY-MM-DD": ${decl}` };
-  // A date that does not exist (02-31, month 13) is an input error: rebuild it from the parsed parts and compare.
+  if (!known) return { group: null, error: `unknown group "${parts[0]}"` };
+  if (!until) return { group, error: 'second part must be "until YYYY-MM-DD"' };
+  // A date that does not exist (02-31, month 13) voids the declaration: rebuild it from the parsed parts and compare.
   const [y, mo, d] = until[1].split('-').map(Number);
   const dt = new Date(Date.UTC(y, mo - 1, d));
-  if (dt.toISOString().slice(0, 10) !== until[1]) return { error: `date ${until[1]} does not exist: ${decl}` };
-  if (!reason) return { error: `reason is empty: ${decl}` };
+  if (dt.toISOString().slice(0, 10) !== until[1]) return { group, error: `date ${until[1]} does not exist` };
+  if (!reason) return { group, error: 'reason is empty' };
   return { group, until: until[1], reason };
 }
 
@@ -89,52 +101,93 @@ function parseDecl(decl) {
 // ROSTER_OVERLAY_TODAY (YYYY-MM-DD) is a test-only clock seam; unset in production.
 function utcToday() { return process.env.ROSTER_OVERLAY_TODAY || new Date().toISOString().slice(0, 10); }
 
-function overlay(templateText, repoText) {
+function overlay(templateText, repoText, repoPath) {
+  const file = repoPath || 'the repo review-loop config';
   const tpl = parse(templateText);
   const repo = parse(repoText);
-  const problems = [];
+  const shape = (g) => `- override: ${g} | until YYYY-MM-DD | <reason>`;
+  // Field NAMES only, never values (the line goes to stderr and to review text).
+  const names = (ks) => (ks.length ? ks.join(', ') : '(no fields)');
+  const line = (ks, why, fix) => `resolve-review-loop: ignored ${names(ks)} in ${file}: ${why}; fix: ${fix}`;
 
-  const declared = new Map();
-  for (const d of repo.decls) {
-    const p = parseDecl(d);
-    if (p.error) { problems.push(`override declaration ${p.error}`); continue; }
-    if (declared.has(p.group)) { problems.push(`override declared twice for group ${p.group}`); continue; }
-    declared.set(p.group, { group: p.group, until: p.until, reason: p.reason, expired: p.until < utcToday() });
+  const decls = repo.decls.map(parseDecl);
+  const countOf = new Map();
+  for (const p of decls) if (p.group) countOf.set(p.group, (countOf.get(p.group) || 0) + 1);
+
+  // Seat fields the repo file wrote, bucketed by group in order of first appearance.
+  const byGroup = new Map();
+  for (const e of repo.entries) {
+    const g = groupOf(e.key);
+    if (!g) continue;
+    if (!byGroup.has(g)) byGroup.set(g, []);
+    byGroup.get(g).push(e.key);
   }
 
-  const repoSeatFields = repo.entries.filter((e) => groupOf(e.key));
-  const outside = repoSeatFields.filter((e) => !declared.has(groupOf(e.key)));
-  if (outside.length) {
-    const groups = [...new Set(outside.map((e) => groupOf(e.key)))];
-    problems.push(
-      `seat fields outside an override block: ${outside.map((e) => e.key).join(', ')}`,
-      'The roster (project-config-template/review-loop-config.md) is the only place seats are written.',
-      'Fix: delete those lines so this repo follows the roster, or keep a group on purpose by putting a line',
-      `  - override: ${groups[0]} | until YYYY-MM-DD | <reason>`,
-      'above that group\'s whole field set.',
-    );
+  const order = [];
+  for (const p of decls) if (p.group && !order.includes(p.group)) order.push(p.group);
+  for (const [g] of byGroup) if (!order.includes(g)) order.push(g);
+
+  const applied = new Map();
+  const ignored = [];
+  // Group lines first: they name the fields to fix, so the 8-line budget is spent on those before the
+  // bare "this declaration names no seat group" lines.
+  for (const g of order) {
+    const fields = byGroup.get(g) || [];
+    const required = GROUPS.find((x) => x.name === g).required;
+    const n = countOf.get(g) || 0;
+    if (n > 1) {
+      ignored.push(line(fields, `override for ${g} is declared ${n} times, so neither declaration counts and the roster's whole group is used`,
+        `keep exactly one ${shape(g)} line above the group's whole field set`));
+      continue;
+    }
+    if (!n) {
+      ignored.push(line(fields, `seat fields outside an override block, so the roster's whole ${g} group is used`,
+        `delete those lines to follow the roster, or put ${shape(g)} above the group's whole field set`));
+      continue;
+    }
+    const p = decls.find((d) => d.group === g);
+    if (p.error) {
+      ignored.push(line(fields, `the override for ${g} does not count (${p.error}), so the roster's whole group is used`,
+        `write ${shape(g)} with a real date and a reason`));
+      continue;
+    }
+    // A group is all-or-nothing: an empty or incomplete block never mixes with the roster's fields.
+    if (!fields.length) {
+      ignored.push(line([], `the override for ${g} has no fields, so the roster's whole group is used`,
+        `write the group's whole field set (${required.join(', ')}) under the declaration, or delete it`));
+      continue;
+    }
+    const need = required.filter((k) => !fields.includes(k));
+    if (need.length) {
+      ignored.push(line(fields, `the override for ${g} is incomplete, missing: ${need.join(', ')}, so the roster's whole group is used`,
+        `add ${need.join(', ')} to the block, or delete the whole block`));
+      continue;
+    }
+    applied.set(g, { group: g, until: p.until, reason: p.reason, expired: p.until < utcToday() });
   }
-  for (const [group, d] of declared) {
-    const have = new Set(repoSeatFields.filter((e) => groupOf(e.key) === group).map((e) => e.key));
-    if (!have.size) problems.push(`override for ${group} has no fields (${d.until})`);
-    const need = GROUPS.find((g) => g.name === group).required.filter((k) => !have.has(k));
-    if (have.size && need.length) problems.push(`override for ${group} is incomplete, missing: ${need.join(', ')}`);
+  for (const p of decls) {
+    if (p.group) continue;
+    ignored.push(line([], `the override declaration names no seat group (${p.error}), so it does not count`,
+      `declare a seat group instead (${GROUPS.map((g) => g.name).join(', ')})`));
   }
-  if (problems.length) return { problems };
 
   const repoKeys = new Set(repo.entries.filter((e) => !groupOf(e.key)).map((e) => e.key));
   const out = [];
   for (const e of tpl.entries) {
     const g = groupOf(e.key);
     if (REPO_ONLY_KEYS.has(e.key)) continue;
-    if (g) { if (!declared.has(g)) out.push(e.raw); continue; }
+    if (g) { if (!applied.has(g)) out.push(e.raw); continue; }
     if (!repoKeys.has(e.key)) out.push(e.raw);
   }
-  for (const e of repo.entries) out.push(e.raw);
-  const overrides = [...declared.values()];
+  for (const e of repo.entries) {
+    const g = groupOf(e.key);
+    if (g && !applied.has(g)) continue; // ignored: the group falls back to the roster, field for field
+    out.push(e.raw);
+  }
+  const overrides = [...applied.values()];
   // TTL reminds, never blocks (operator rule): an expired override still applies; the patrol lane reads `expired`.
   const warnings = overrides.filter((o) => o.expired).map((o) => `override for ${o.group} expired on ${o.until} (${o.reason}); it still applies, renew or delete it`);
-  return { text: `${out.join('\n')}\n`, overrides, warnings };
+  return { text: `${out.join('\n')}\n`, overrides, warnings, ignored: ignored.slice(0, MAX_IGNORE_LINES) };
 }
 
 function main(argv) {
@@ -148,9 +201,9 @@ function main(argv) {
   let r;
   try { t = fs.readFileSync(args['--template'], 'utf8'); } catch (e) { fail([`roster template unreadable: ${args['--template']}`]); }
   try { r = fs.readFileSync(args['--repo'], 'utf8'); } catch (e) { fail([`repo review-loop config unreadable: ${args['--repo']}`]); }
-  const res = overlay(t, r);
-  if (res.problems) fail([`resolve-review-loop: roster overlay refused ${args['--repo']}`, ...res.problems.map((p) => `  ${p}`)]);
+  const res = overlay(t, r, args['--repo']);
   fs.writeFileSync(args['--out'], res.text);
+  for (const l of res.ignored) process.stderr.write(`${l}\n`);
   for (const w of res.warnings) process.stderr.write(`resolve-review-loop: ${w}\n`);
   process.stdout.write(`${JSON.stringify(res.overrides)}\n`);
 }

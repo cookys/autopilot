@@ -44,13 +44,18 @@ assert_eq "$?" 0 "post-merge hook exits 0"
 python3 - "$record" <<'PY'
 import json, sys
 row = json.load(open(sys.argv[1]))
-assert row["zero_residue"] is True, row
-assert row["branch_state"] == "deleted", row
+assert row["zero_residue"] is False, row
+assert row["branch_state"] == "kept", row
+assert row["worktree_kept"] is True, row
+assert "closeout_record_only" in row["reasons"], row
 assert row["integration_ref"] == "develop"
 PY
-assert_eq "$?" 0 "post-merge zero_residue"
-if git -C "$land" rev-parse --verify refs/heads/fix/land >/dev/null 2>&1; then
-  fail "post-merge left the landed branch"
+assert_eq "$?" 0 "post-merge keeps worktree and branch (record-only)"
+if [ ! -d "$wt" ] || [ ! -f "$wt/ok.txt" ]; then
+  fail "post-merge removed the kept worktree"
+fi
+if ! git -C "$land" rev-parse --verify refs/heads/fix/land >/dev/null 2>&1; then
+  fail "post-merge removed the kept landed branch"
 fi
 
 # hooks/git/post-merge bridges to .githooks/post-merge.
@@ -84,7 +89,7 @@ for label, body in (("detached", detached), ("inline", inline)):
     assert fin < close < emit, (label, fin, close, emit)
     assert "DISPATCH_CLOSEOUT_ARMED=1" not in body, label
 
-add = text.find('git worktree add --quiet "$WT"')
+add = text.find('git worktree add --quiet "${SPARSE_ADD_ARGS[@]}" "$WT" -b "$BRANCH" "$BASE_SHA"')
 arm = text.find("DISPATCH_CLOSEOUT_ARMED=1", add)
 run = text.find("\nrun_agent\n", arm)
 assert add != -1 and add < arm < run, (add, arm, run)

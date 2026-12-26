@@ -111,16 +111,19 @@ test('committed KEEPS the worktree until merge / lane end (fleet 01MA5P31X7ZBGZS
   assert.ok(row.reasons.includes('committed_tip'));
 });
 
-test('committed worktree is removed by the lane-end phase, branch left awaiting merge', () => {
+test('committed worktree is kept by the lane-end phase, branch left kept', () => {
   const repo = initRepo();
   const wt = addWorktree(repo, 'fix/laneend');
   const tip = commitFile(wt, 'ok.txt');
   closeout(repo, { run: 'run-le', branch: 'fix/laneend', tip, worktree: wt, outcome: 'committed', 'integration-ref': 'develop' });
   assert.equal(fs.existsSync(wt), true);
   const end = closeout(repo, { run: 'run-le', branch: 'fix/laneend', tip, worktree: wt, outcome: 'committed', 'integration-ref': 'develop', phase: 'lane-end' });
-  assert.equal(end.worktree.kept, false);
-  assert.equal(fs.existsSync(wt), false);
-  assert.equal(end.branch.state, 'awaiting_merge');
+  assert.equal(end.worktree.kept, true);
+  assert.equal(fs.existsSync(wt), true);
+  assert.equal(fs.readFileSync(path.join(wt, 'ok.txt'), 'utf8'), 'ok.txt\n');
+  assert.equal(end.branch.state, 'kept');
+  assert.equal(git(repo, ['rev-parse', 'refs/heads/fix/laneend']), tip);
+  assert.ok(end.reasons.includes('closeout_record_only'));
 });
 
 for (const outcome of ['verify_failed', 'question_suspected', 'engine_unavailable', 'failure', 'boundary_rejected', 'target_precommit_failed']) {
@@ -138,7 +141,7 @@ for (const outcome of ['verify_failed', 'question_suspected', 'engine_unavailabl
   });
 }
 
-test('sealed no_op on an ancestor tip removes the worktree and the branch', () => {
+test('sealed no_op on an ancestor tip keeps the worktree and the branch', () => {
   const repo = initRepo();
   const wt = addWorktree(repo, 'fix/noop');
   const tip = git(wt, ['rev-parse', 'HEAD']);
@@ -146,13 +149,15 @@ test('sealed no_op on an ancestor tip removes the worktree and the branch', () =
     run: 'run-noop', branch: 'fix/noop', tip, worktree: wt,
     outcome: 'sealed_no_op', 'integration-ref': 'develop',
   });
-  assert.equal(summary.worktree.kept, false);
-  assert.equal(summary.branch.state, 'deleted');
-  assert.equal(summary.zero_residue, true);
-  assert.throws(() => git(repo, ['rev-parse', 'refs/heads/fix/noop']));
+  assert.equal(summary.worktree.kept, true);
+  assert.equal(summary.branch.state, 'kept');
+  assert.equal(summary.zero_residue, false);
+  assert.equal(fs.existsSync(wt), true);
+  assert.equal(git(repo, ['rev-parse', 'refs/heads/fix/noop']), tip);
+  assert.ok(summary.reasons.includes('closeout_record_only'));
 });
 
-test('ordinary no_op matches the sealed no_op removal', () => {
+test('ordinary no_op matches the sealed no_op keep', () => {
   const repo = initRepo();
   const wt = addWorktree(repo, 'fix/plain-noop');
   const tip = git(wt, ['rev-parse', 'HEAD']);
@@ -160,7 +165,12 @@ test('ordinary no_op matches the sealed no_op removal', () => {
     run: 'run-plain-noop', branch: 'fix/plain-noop', tip, worktree: wt,
     outcome: 'no_op', 'integration-ref': 'develop',
   });
-  assert.equal(summary.zero_residue, true);
+  assert.equal(summary.worktree.kept, true);
+  assert.equal(summary.branch.state, 'kept');
+  assert.equal(summary.zero_residue, false);
+  assert.equal(fs.existsSync(wt), true);
+  assert.equal(git(repo, ['rev-parse', 'refs/heads/fix/plain-noop']), tip);
+  assert.ok(summary.reasons.includes('closeout_record_only'));
 });
 
 test('detach, lease, reuse, and resume keep the worktree', () => {
@@ -229,6 +239,7 @@ test('a moved tip is not deleted', () => {
     outcome: 'committed', 'integration-ref': 'develop', phase: 'lane-end',
   });
   const again = fs.mkdtempSync(path.join(os.tmpdir(), 'residue-wt-'));
+  git(repo, ['worktree', 'remove', wt]); // closeout keeps the tree; the fixture rebuilds it elsewhere
   git(repo, ['worktree', 'add', '-q', again, 'fix/moved']);
   const moved = commitFile(again, 'b.txt');
   assert.notEqual(moved, recorded);
@@ -272,11 +283,16 @@ test('an unregistered directory is kept without running git inside it', () => {
   assert.equal(summary.worktree.kept, true);
   assert.ok(summary.reasons.includes('unregistered_worktree'));
   assert.equal(fs.readFileSync(marker, 'utf8'), 'keep\n');
-  assert.ok(!fs.readFileSync(log, 'utf8').split('\n').includes(wt));
+  // No judgement git inside the unregistered dir: the closeout must not run
+  // status/worktree-remove against it. The removal-audit log's read-only head
+  // provenance (-C <wt> rev-parse) is the only permitted touch.
+  const gitArgs = fs.readFileSync(log, 'utf8').split('\n');
+  assert.ok(!gitArgs.includes('status'));
+  assert.ok(!gitArgs.includes('remove'));
 });
 
 for (const damage of ['missing', 'dangling symlink']) {
-  test(`registered worktree with ${damage} .git remains identifiable and is removed as tampered`, () => {
+  test(`registered worktree with ${damage} .git remains identifiable and is kept as tampered`, () => {
     const repo = initRepo();
     const wt = addWorktree(repo, `fix/${damage.replace(' ', '-')}`);
     const tip = git(wt, ['rev-parse', 'HEAD']);
@@ -290,8 +306,10 @@ for (const damage of ['missing', 'dangling symlink']) {
       outcome: 'committed', 'integration-ref': 'develop', phase: 'lane-end',
     });
     assert.ok(summary.reasons.includes('tampered'));
-    assert.equal(summary.worktree.kept, false);
-    assert.equal(fs.existsSync(wt), false);
+    assert.equal(summary.worktree.kept, true);
+    assert.equal(fs.existsSync(wt), true);
+    assert.equal(summary.branch.state, 'kept');
+    assert.equal(git(repo, ['rev-parse', `refs/heads/fix/${damage.replace(' ', '-')}`]), tip);
   });
 }
 
@@ -307,7 +325,7 @@ test('protected branch names are not deleted', () => {
   assert.equal(git(repo, ['rev-parse', 'refs/heads/develop']), tip);
 });
 
-test('a same-named remote ref is left in place when the local branch is deleted', () => {
+test('a same-named remote ref is left in place when the local branch is kept', () => {
   const repo = initRepo();
   const wt = addWorktree(repo, 'fix/remote');
   const tip = git(wt, ['rev-parse', 'HEAD']);
@@ -316,8 +334,10 @@ test('a same-named remote ref is left in place when the local branch is deleted'
     run: 'run-remote', branch: 'fix/remote', tip, worktree: wt,
     outcome: 'no_op', 'integration-ref': 'develop',
   });
-  assert.equal(summary.branch.state, 'deleted');
+  assert.equal(summary.branch.state, 'kept');
+  assert.equal(git(repo, ['rev-parse', 'refs/heads/fix/remote']), tip);
   assert.equal(git(repo, ['rev-parse', 'refs/remotes/origin/fix/remote']), tip);
+  assert.ok(summary.reasons.includes('closeout_record_only'));
 });
 
 test('an upstream that is not the integration ref keeps the branch', () => {
@@ -356,7 +376,7 @@ test('negative: a tip that is not an ancestor is not deleted', () => {
   assert.notEqual(summary.branch.state, 'deleted');
 });
 
-test('post-merge deletes the recorded branch once it is an ancestor and ignores fast-forward shape', () => {
+test('post-merge keeps the recorded branch and worktree once it is an ancestor and ignores fast-forward shape', () => {
   const repo = initRepo();
   const wt = addWorktree(repo, 'fix/land');
   const tip = commitFile(wt, 'land.txt');
@@ -364,14 +384,18 @@ test('post-merge deletes the recorded branch once it is an ancestor and ignores 
     run: 'run-land', branch: 'fix/land', tip, worktree: wt,
     outcome: 'committed', 'integration-ref': 'develop', phase: 'lane-end',
   });
-  assert.equal(fs.existsSync(wt), false);
+  assert.equal(fs.existsSync(wt), true);
   git(repo, ['merge', '--ff-only', 'fix/land']);
   const result = spawnSync(process.execPath, [script, 'post-merge', '--repo', repo], { encoding: 'utf8' });
   assert.equal(result.status, 0, result.stderr);
   const row = recordOf(repo, 'run-land');
-  assert.equal(row.zero_residue, true);
-  assert.equal(row.branch_state, 'deleted');
-  assert.throws(() => git(repo, ['rev-parse', '--verify', 'refs/heads/fix/land']));
+  assert.equal(row.zero_residue, false);
+  assert.equal(row.branch_state, 'kept');
+  assert.equal(row.worktree_kept, true);
+  assert.ok(row.reasons.includes('closeout_record_only'));
+  assert.equal(fs.existsSync(wt), true);
+  assert.equal(fs.readFileSync(path.join(wt, 'land.txt'), 'utf8'), 'land.txt\n');
+  assert.equal(git(repo, ['rev-parse', 'refs/heads/fix/land']), tip);
 });
 
 test('post-merge honors persisted keep, lease, reuse, resume, and detach-keep', () => {
@@ -444,7 +468,7 @@ for (const outcome of ['verify_failed', 'verify_timeout']) {
   });
 }
 
-test('verify_failed with no tip and no new commits is removed as before', () => {
+test('verify_failed with no tip and no new commits is kept as closeout_record_only', () => {
   const repo = initRepo();
   const base = git(repo, ['rev-parse', 'HEAD']);
   const wt = addWorktree(repo, 'fix/vf-notip');
@@ -452,12 +476,14 @@ test('verify_failed with no tip and no new commits is removed as before', () => 
     run: 'run-vf-notip', branch: 'fix/vf-notip', worktree: wt,
     outcome: 'verify_failed', 'integration-ref': 'develop', 'base-sha': base,
   });
-  assert.equal(summary.worktree.kept, false);
-  assert.equal(fs.existsSync(wt), false);
+  assert.equal(summary.worktree.kept, true);
+  assert.equal(summary.branch.state, 'kept');
+  assert.equal(fs.existsSync(wt), true);
   assert.ok(!summary.reasons.includes('committed_tip'));
+  assert.ok(summary.reasons.includes('closeout_record_only'));
 });
 
-test('verify_failed with no new commits and a clean tree is removed as no_commits', () => {
+test('verify_failed with no new commits and a clean tree is kept as no_commits', () => {
   const repo = initRepo();
   const base = git(repo, ['rev-parse', 'HEAD']);
   const wt = addWorktree(repo, 'fix/vf-clean');
@@ -465,9 +491,11 @@ test('verify_failed with no new commits and a clean tree is removed as no_commit
     run: 'run-vf-clean', branch: 'fix/vf-clean', tip: base, worktree: wt,
     outcome: 'verify_failed', 'integration-ref': 'develop', 'base-sha': base,
   });
-  assert.equal(summary.worktree.kept, false);
-  assert.equal(fs.existsSync(wt), false);
+  assert.equal(summary.worktree.kept, true);
+  assert.equal(summary.branch.state, 'kept');
+  assert.equal(fs.existsSync(wt), true);
   assert.ok(summary.reasons.includes('no_commits'));
+  assert.ok(summary.reasons.includes('closeout_record_only'));
 });
 
 test('verify_failed with new commits keeps the worktree', () => {
@@ -565,6 +593,95 @@ test('dirty tree is kept', () => {
   });
   assert.equal(summary.worktree.kept, true);
   assert.ok(summary.reasons.includes('dirty'));
+});
+
+// Closeout always keeps the worktree (record-only): each phase below leaves the
+// directory and its file contents untouched and keeps the branch.
+test('closeout record-only: lane-end committed clean tree stays intact', () => {
+  const repo = initRepo();
+  const wt = addWorktree(repo, 'fix/keep-lane-end');
+  const tip = commitFile(wt, 'keep.txt');
+  const summary = closeout(repo, {
+    run: 'run-keep-lane-end', branch: 'fix/keep-lane-end', tip, worktree: wt,
+    outcome: 'committed', 'integration-ref': 'develop', phase: 'lane-end',
+  });
+  assert.equal(summary.worktree.kept, true);
+  assert.equal(summary.branch.state, 'kept');
+  assert.equal(fs.existsSync(wt), true);
+  assert.equal(fs.readFileSync(path.join(wt, 'keep.txt'), 'utf8'), 'keep.txt\n');
+  assert.equal(git(repo, ['rev-parse', 'refs/heads/fix/keep-lane-end']), tip);
+  assert.ok(summary.reasons.includes('closeout_record_only'));
+});
+
+test('closeout record-only: post-merge tip already in the integration branch stays intact', () => {
+  const repo = initRepo();
+  const wt = addWorktree(repo, 'fix/keep-post-merge');
+  const tip = commitFile(wt, 'landed.txt');
+  git(repo, ['merge', '--ff-only', 'fix/keep-post-merge']);
+  const summary = closeout(repo, {
+    run: 'run-keep-post-merge', branch: 'fix/keep-post-merge', tip, worktree: wt,
+    outcome: 'committed', 'integration-ref': 'develop', phase: 'post-merge',
+  });
+  assert.equal(summary.worktree.kept, true);
+  assert.equal(summary.branch.state, 'kept');
+  assert.equal(fs.existsSync(wt), true);
+  assert.equal(fs.readFileSync(path.join(wt, 'landed.txt'), 'utf8'), 'landed.txt\n');
+  assert.equal(git(repo, ['rev-parse', 'refs/heads/fix/keep-post-merge']), tip);
+  assert.ok(summary.reasons.includes('closeout_record_only'));
+});
+
+test('closeout record-only: post-merge with .git pointer removed stays intact', () => {
+  const repo = initRepo();
+  const wt = addWorktree(repo, 'fix/keep-no-gitfile');
+  const tip = commitFile(wt, 'still.txt');
+  fs.unlinkSync(path.join(wt, '.git'));
+  const summary = closeout(repo, {
+    run: 'run-keep-no-gitfile', branch: 'fix/keep-no-gitfile', tip, worktree: wt,
+    outcome: 'committed', 'integration-ref': 'develop', phase: 'post-merge',
+  });
+  assert.equal(summary.worktree.kept, true);
+  assert.equal(summary.branch.state, 'kept');
+  assert.equal(fs.existsSync(wt), true);
+  assert.equal(fs.readFileSync(path.join(wt, 'still.txt'), 'utf8'), 'still.txt\n');
+  assert.ok(summary.reasons.includes('tampered'));
+});
+
+test('closeout record-only: lane-end with an ignored file stays intact', () => {
+  const repo = initRepo();
+  const wt = addWorktree(repo, 'fix/keep-ignored');
+  fs.writeFileSync(path.join(wt, '.gitignore'), 'ignored.txt\n');
+  git(wt, ['add', '.gitignore']);
+  git(wt, ['commit', '-q', '-m', 'ignore']);
+  const tip = git(wt, ['rev-parse', 'HEAD']);
+  fs.writeFileSync(path.join(wt, 'ignored.txt'), 'secret-ish\n');
+  const summary = closeout(repo, {
+    run: 'run-keep-ignored', branch: 'fix/keep-ignored', tip, worktree: wt,
+    outcome: 'committed', 'integration-ref': 'develop', phase: 'lane-end',
+  });
+  assert.equal(summary.worktree.kept, true);
+  assert.equal(summary.branch.state, 'kept');
+  assert.equal(fs.existsSync(wt), true);
+  assert.equal(fs.readFileSync(path.join(wt, 'ignored.txt'), 'utf8'), 'secret-ish\n');
+  assert.equal(fs.readFileSync(path.join(wt, '.gitignore'), 'utf8'), 'ignored.txt\n');
+});
+
+test('closeout record-only: a kept removal decision appends exactly one skipped log row', () => {
+  const repo = initRepo();
+  const wt = addWorktree(repo, 'fix/keep-logged');
+  const tip = git(wt, ['rev-parse', 'HEAD']);
+  const xdg = fs.mkdtempSync(path.join(os.tmpdir(), 'residue-xdg-'));
+  const logFile = path.join(xdg, 'autopilot', 'worktree-removals.jsonl');
+  const before = fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8').split('\n').filter(Boolean).length : 0;
+  const summary = closeout(repo, {
+    run: 'run-keep-logged', branch: 'fix/keep-logged', tip, worktree: wt,
+    outcome: 'no_op', 'integration-ref': 'develop',
+  }, { ...process.env, XDG_RUNTIME_DIR: xdg });
+  assert.equal(summary.worktree.kept, true);
+  const rows = fs.readFileSync(logFile, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  assert.equal(rows.length, before + 1);
+  assert.equal(rows[rows.length - 1].outcome, 'skipped');
+  assert.equal(rows[rows.length - 1].path, wt);
+  assert.equal(rows[rows.length - 1].remover, 'dispatch-residue');
 });
 
 // ---------------------------------------------------------------- ticket-aware reclaim

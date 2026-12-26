@@ -1218,29 +1218,25 @@ function applyCloseout(repo, input) {
           worktreeKept = true;
           reasons.push('live_pid');
         } else if (tampered && gitdir) {
-          fs.rmSync(worktree, { recursive: true, force: true });
-          spawnSync('git', ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', `--git-dir=${path.dirname(path.dirname(dir))}`, 'worktree', 'prune'], { env: gitEnv(), encoding: 'utf8' });
-          worktreeKept = fs.existsSync(worktree);
+          worktreeKept = true;
         } else if (dirtyTree(worktree)) {
           worktreeKept = true;
           reasons.push('dirty');
         } else {
-          // git worktree remove refuses a tree with untracked files (the build junk the rail
-          // excludes from its own calls): pass the same per-worktree excludesFile as the
-          // dirtyTree check above so the two agree (exclude-file-closeout-mismatch fix).
-          const removed = git(repo, ['worktree', 'remove', '--', worktree], { excludesFile: buildJunkExcludes(worktree) });
-          if (removed.status === 0 && !fs.existsSync(worktree)) {
-            worktreeKept = false;
-          } else {
-            worktreeKept = fs.existsSync(worktree);
-            reasons.push(removed.stderr || 'worktree_remove_failed');
-          }
+          worktreeKept = true;
+          reasons.push('closeout_record_only');
         }
       }
     } else if (decision.removeWt) {
       worktreeKept = Boolean(worktree && fs.existsSync(worktree));
     } else {
       worktreeKept = Boolean(worktree && fs.existsSync(worktree));
+    }
+    if (decision.removeWt && worktree && worktreeKept && fs.existsSync(worktree)) {
+      try {
+        const { logWorktreeRemoval } = require('./worktree-removal-log');
+        logWorktreeRemoval({ remover: 'dispatch-residue', path: worktree, branch, reason: [...new Set(reasons.filter(Boolean))].join(','), outcome: 'skipped' });
+      } catch { /* the audit log never fails the closeout */ }
     }
 
     const head = git(repo, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
@@ -1256,7 +1252,9 @@ function applyCloseout(repo, input) {
     if (!haveBranch && (existing.branch_state === 'deleted' || input.phase === 'post-merge')) {
       branchState = 'deleted';
     } else if (wantDelete) {
-      if (isProtected(branch, integrationRef, head.stdout, originBranch)) {
+      if (worktree && fs.existsSync(worktree)) {
+        branchState = existing.branch_state === 'awaiting_merge' ? 'awaiting_merge' : 'kept';
+      } else if (isProtected(branch, integrationRef, head.stdout, originBranch)) {
         branchState = 'kept';
         reasons.push('protected');
       } else if (tip && current.stdout !== tip) {

@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+- 合併後的掛鉤不再刪派工工作樹和分支，只記成「可收」；背景派工的工作樹合併後也會重判（Fleet-Task 01MAEJYZDRT45WT106MRXJZZ9K）。
+- 派工收尾遇到 `.git` 指標檔對不上的工作樹，改成留下並記原因，不再整個刪掉（Fleet-Task 01MAEJYZDRT45WT106MRXJZZ9K）。
 - 更新紀錄檔合併時兩邊的條目都留，不再每次衝突（Fleet-Task 01MAKP7V4X40WFAHKSXPHECZT1）
 - 派工驗收命令改在隔離裡跑（Fleet-Task 01MA7A9WVFYTBD6ZWYFHF02945）：`run_tip_verify` 的底版與交件兩次執行都經 `scripts/isolated-run.sh`（`--workdir`、變更清單目錄 `--ro`），隔離起不來（97）記為失敗不裸跑。
 - 專案可寫 `cn_models: deny` 讓審查與諮詢不選中國模型（Fleet-Task 01MAPY2SXRVQSA1C3FJ4W1CZZQ，no version bump）：`roster-overlay.js` 在 deny 時把中國家族（`isChineseFamily`＋`familyOfEngine`，unknown 視同不可用）的審查席換成 `reviewer_fallback_preference` 第一個非中國模型（runner／effort 取 `routing-table.json` 的 `pace.fallback.reviewer`），清掉備援清單與 `qc_panel` 的中國模型、清空中國 cloud-fallback rung，`min_panel_size` 隨剩餘席數下降，`implementer` 不動；其他值視同 deny 並印原因，每處更換印一行 `cn_models=deny replaced …`；`resolve-review-loop.sh` 輸出新增 `cn_models` 欄位（schema 同步）。範本加 `- cn_models: allow` 與說明。測試：`hooks/tests/resolve-review-loop-roster-overlay.test.sh` 新增 deny／allow／未寫／錯值／override GLM 五題。

@@ -44,13 +44,14 @@ assert_eq "$?" 0 "post-merge hook exits 0"
 python3 - "$record" <<'PY'
 import json, sys
 row = json.load(open(sys.argv[1]))
-assert row["zero_residue"] is True, row
-assert row["branch_state"] == "deleted", row
+assert row["zero_residue"] is False, row
+assert row["branch_state"] == "kept", row
+assert row["reapable_after_merge"] is True, row
 assert row["integration_ref"] == "develop"
 PY
-assert_eq "$?" 0 "post-merge zero_residue"
-if git -C "$land" rev-parse --verify refs/heads/fix/land >/dev/null 2>&1; then
-  fail "post-merge left the landed branch"
+assert_eq "$?" 0 "post-merge marks reapable and keeps residue"
+if ! git -C "$land" rev-parse --verify refs/heads/fix/land >/dev/null 2>&1; then
+  fail "post-merge deleted the landed branch"
 fi
 
 # hooks/git/post-merge bridges to .githooks/post-merge.

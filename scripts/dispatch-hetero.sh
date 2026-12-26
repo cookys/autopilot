@@ -1930,7 +1930,7 @@ dispatch_residue_closeout() {
      && [ -d "${WT:-}" ]; then
     extra+=(--reuse 1)
   fi
-  if [ "${KEEP:-0}" = 1 ]; then
+  if [ "${KEEP:-0}" = 1 ] && { [ "${IN_DETACHED_CHILD:-0}" != 1 ] || [ "${KEEP_FLAG_EXPLICIT:-0}" = 1 ]; }; then
     extra+=(--keep 1)
     [ -n "${RETENTION_EXPIRES_AT:-}" ] && extra+=(--lease-until "$RETENTION_EXPIRES_AT")
   fi

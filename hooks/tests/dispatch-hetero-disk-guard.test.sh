@@ -199,4 +199,74 @@ assert_eq "2" "$RC" "reclaim dispatch refuses below 1 GiB free"
 assert_file_absent "$RAN" "runner was not started for the sub-1GiB reclaim"
 assert_contains "$(cat "$DG_RECLAIM_ERR")" "min 1G" "the sub-1GiB refusal names the 1 GiB floor"
 
+# ---- small-disk per-lane estimate + fallback disk (fleet 01MAQ031YN7KN6CV80WHQQY7DN).
+# The reservation is the checkout size plus the measured build scratch (512 MiB floor when nothing
+# is measurable), no longer a flat 5G/lane: the incident readings (42.4-42.7 GiB free, 3 lanes,
+# ~4.3 KB checkout) dispatch where the old rule needed 45G. A primary disk below the threshold
+# moves the worktree to a fallback root instead of dying; the refusal names the real gap.
+dg_live_manifests() {
+  local i
+  for i in 0 1 2; do
+    mkdir -p "$TEST_TMP/lane$i"
+    printf '{"pid":%s,"worktree":"%s"}\n' "$$" "$TEST_TMP/lane$i" > "$RUNS_DIR/dg-lane$i.manifest.json"
+  done
+}
+dg_clean_worktrees() {
+  git -C "$SBX" worktree list --porcelain | sed -n 's/^worktree //p' | tail -n +2 | while IFS= read -r _w; do
+    git -C "$SBX" worktree remove --force "$_w" >/dev/null 2>&1 || rm -rf "$_w"
+  done
+  git -C "$SBX" for-each-ref --format='%(refname:short)' refs/heads/ | grep -v '^develop$' | while IFS= read -r _b; do
+    git -C "$SBX" branch -D "$_b" >/dev/null 2>&1 || true
+  done
+  true
+}
+dg_live_manifests
+# (1) Incident replay, one full dispatch at 42.4 GiB free with 3 live lanes: passes, worktree created.
+printf '{"total_bytes":%s,"free_bytes":%s}\n' "$((400 * DG_GIB))" "$(awk 'BEGIN{printf "%d", 42.4*1024*1024*1024}')" > "$TEST_TMP/dg-statfs.json"
+OUT="$(run_dispatch_refusal --branch feat/dg-est-ok --no-campaign)"; RC=$?
+assert_eq "0" "$RC" "42.4 GiB free with 3 lanes dispatches at the measured estimate: $OUT"
+assert_file_exists "$RAN" "runner ran for the small-disk estimate case"
+dg_clean_worktrees
+
+# (2) 25.1 GiB free, second disk big enough: the worktree is placed on the fallback disk and the
+# result files carry that path (marker, pending record and manifest all follow $WT).
+DG_DISK2="$TEST_TMP/disk2"
+mkdir -p "$DG_DISK2/worktrees"
+dg_seam() {
+  printf '{"total_bytes":%s,"free_bytes":%s,"mounts":[{"root":"%s","total_bytes":%s,"free_bytes":%s}]}\n' \
+    "$((400 * DG_GIB))" "$(awk -v g="$1" 'BEGIN{printf "%d", g*1024*1024*1024}')" \
+    "$DG_DISK2" "$((300 * DG_GIB))" "$(awk -v g="$2" 'BEGIN{printf "%d", g*1024*1024*1024}')"
+}
+dg_seam 25.1 200 > "$TEST_TMP/dg-statfs.json"
+OUT="$(run_dispatch_refusal --branch feat/dg-fb-move --no-campaign)"; RC=$?
+assert_eq "0" "$RC" "25.1 GiB primary with a fitting second disk dispatches onto it: $OUT"
+assert_file_exists "$RAN" "runner ran for the fallback case"
+assert_contains "$(cat "$DG_ERR")" "fallback-root: $DG_DISK2/worktrees" "the guard announced the fallback root"
+assert_contains "$(git -C "$SBX" worktree list --porcelain)" "$DG_DISK2/worktrees" "the worktree lives on the fallback disk"
+dg_clean_worktrees
+
+# (3) Second disk too small as well: refuse, state the gap, print no command that fails again.
+# The guard's refusal text travels inside the die_precondition JSON on stdout (OUT), so the gap
+# lines are asserted there; the caller's own stderr lines stay in DG_ERR.
+dg_seam 25.1 5 > "$TEST_TMP/dg-statfs.json"
+OUT="$(run_dispatch_refusal --branch feat/dg-fb-small --no-campaign)"; RC=$?
+assert_eq "2" "$RC" "refused when neither disk fits"
+assert_contains "$(status_line "$OUT")" '"status": "precondition_failed"' "precondition_failed"
+assert_file_absent "$RAN" "runner was not started for the double-full case"
+assert_contains "$OUT" "還差" "the refusal states the gap"
+assert_contains "$OUT" "沒有可自動清的東西" "no command is printed when nothing can pass"
+assert_not_contains "$OUT" "reap-build-artifacts.js" "no cleanup command when it would not cover the gap"
+assert_not_contains "$(cat "$DG_ERR")" "reap-build-artifacts.js" "no cleanup command on the caller's stderr either"
+
+# (4) 24 GiB free and no second disk: unchanged refusal shape, gap stated, no failing command.
+printf '{"total_bytes":%s,"free_bytes":%s}\n' "$((400 * DG_GIB))" "$(awk 'BEGIN{printf "%d", 24*1024*1024*1024}')" > "$TEST_TMP/dg-statfs.json"
+OUT="$(run_dispatch_refusal --branch feat/dg-refuse24 --no-campaign)"; RC=$?
+assert_eq "2" "$RC" "24 GiB with no second disk refuses"
+assert_contains "$(status_line "$OUT")" '"status": "precondition_failed"' "precondition_failed"
+assert_file_absent "$RAN" "runner was not started for the 24G refusal"
+assert_contains "$OUT" "還差" "the 24G refusal states the gap"
+assert_contains "$OUT" "沒有可自動清的東西" "the 24G refusal prints no command"
+assert_not_contains "$OUT" "reap-build-artifacts.js" "the 24G refusal offers no failing command"
+assert_not_contains "$OUT" " && " "no composed command when nothing can pass"
+
 finalize_test

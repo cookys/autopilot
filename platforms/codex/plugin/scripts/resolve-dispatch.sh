@@ -71,6 +71,7 @@ DATA_CLASS=""
 MODEL_PROBE=""
 ENDPOINT=""
 ENGINE_SELECT=""
+SIZE_VALUE=""
 ALLOW_CLOUD_FALLBACK="${AUTOPILOT_ALLOW_CLOUD_FALLBACK:-0}"
 LOCAL_FIRST_MISS=0
 LOCAL_FIRST_REASON=""
@@ -211,6 +212,11 @@ while [[ $# -gt 0 ]]; do
         echo "missing --engine value" >&2; exit 2
       fi
       ENGINE_SELECT="$2"; shift 2 ;;
+    --size)
+      if [[ $# -lt 2 || -z "${2:-}" || "${2:-}" == --* ]]; then
+        echo "missing --size value" >&2; exit 2
+      fi
+      SIZE_VALUE="$2"; shift 2 ;;
     --emit-command) EMIT_COMMAND=1; shift ;;
     --allow-cloud-fallback) ALLOW_CLOUD_FALLBACK=1; shift ;;
     --prompt-file) EMIT_PROMPT="${2:-}"; shift 2 ;;
@@ -356,7 +362,9 @@ local_first=0
 probe=""
 probe_rc=0
 if [[ "${AUTOPILOT_LOCAL_FIRST:-1}" != 0 ]]; then
-  probe="$(node "$SCRIPT_DIR/lib/local-impl-slot.js" --probe-only --role "$ROLE")" && probe_rc=0 || probe_rc=$?
+  _probe_args=(--probe-only --role "$ROLE")
+  [[ -n "$SIZE_VALUE" ]] && _probe_args+=(--size "$SIZE_VALUE")
+  probe="$(node "$SCRIPT_DIR/lib/local-impl-slot.js" "${_probe_args[@]}")" && probe_rc=0 || probe_rc=$?
 fi
 if [[ "$probe_rc" -eq 2 ]]; then
   printf 'resolve-dispatch: endpoint policy refused; no dispatch\n' >&2

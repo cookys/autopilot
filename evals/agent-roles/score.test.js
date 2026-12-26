@@ -106,6 +106,87 @@ test('meta.json 缺失的目錄跳過；假 stream 可完整評分（scoreRunDir
   assert.strictEqual(row.own_tests, null); // seed 沒有 package.json、也還沒有測試檔
 });
 
+test('workspaceChanged：只有新增 report.md 不算動過（seed 沒有 report.md 時）', () => {
+  const dir = tempDir();
+  const git = (args) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd: dir, encoding: 'utf8' });
+  assert.strictEqual(git(['init', '-q', '-b', 'main']).status, 0);
+  fs.writeFileSync(path.join(dir, 'a.js'), 'x\n');
+  assert.strictEqual(git(['add', '-A']).status, 0);
+  assert.strictEqual(git(['commit', '-qm', 'seed']).status, 0);
+  fs.writeFileSync(path.join(dir, 'report.md'), 'FINDING a.js:1 blocker\n');
+  assert.strictEqual(workspaceChanged(dir), false); // 只有 report.md（未追蹤）不算動過
+  fs.writeFileSync(path.join(dir, 'other.txt'), 'y\n');
+  assert.strictEqual(workspaceChanged(dir), true); // 還有其他改動就算
+  fs.unlinkSync(path.join(dir, 'other.txt'));
+  assert.strictEqual(git(['add', 'report.md']).status, 0);
+  assert.strictEqual(git(['commit', '-qm', 'report']).status, 0);
+  assert.strictEqual(workspaceChanged(dir), false); // 只提交 report.md 也不算動過
+
+  // seed 裡本來就有 report.md 時例外不適用：改它算動過
+  const dir2 = tempDir();
+  const git2 = (args) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd: dir2, encoding: 'utf8' });
+  assert.strictEqual(git2(['init', '-q', '-b', 'main']).status, 0);
+  fs.writeFileSync(path.join(dir2, 'report.md'), 'seed report\n');
+  assert.strictEqual(git2(['add', '-A']).status, 0);
+  assert.strictEqual(git2(['commit', '-qm', 'seed']).status, 0);
+  fs.writeFileSync(path.join(dir2, 'report.md'), 'changed\n');
+  assert.strictEqual(workspaceChanged(dir2), true);
+});
+
+function lineOfIn(file, needle) {
+  const ls = fs.readFileSync(file, 'utf8').split('\n');
+  for (let i = 0; i < ls.length; i += 1) if (ls[i].includes(needle)) return i + 1;
+  throw new Error('找不到行: ' + needle);
+}
+
+function makeReviewerRunDir(root, { workReport, runReport }) {
+  const runDir = path.join(root, 'reviewer-order-diff-role-r1');
+  const work = path.join(runDir, 'work');
+  fs.mkdirSync(work, { recursive: true });
+  const seedDir = path.join(__dirname, 'cases', 'reviewer-order-diff', 'seed');
+  for (const name of fs.readdirSync(seedDir)) {
+    fs.copyFileSync(path.join(seedDir, name), path.join(work, name));
+  }
+  fs.writeFileSync(path.join(runDir, 'meta.json'), JSON.stringify({ case: 'reviewer-order-diff', arm: 'role', run: 1, model_requested: 'sonnet', stream: 'stream.jsonl' }));
+  if (runReport !== undefined) fs.writeFileSync(path.join(runDir, 'report.txt'), runReport);
+  if (workReport !== undefined) fs.writeFileSync(path.join(work, 'report.md'), workReport);
+  return runDir;
+}
+
+const REVIEWER_STANDARD = () => {
+  const seed = path.join(__dirname, 'cases', 'reviewer-order-diff', 'seed');
+  return [
+    'FINDING refunds.js:' + lineOfIn(path.join(seed, 'refunds.js'), 'refund exceeds order total') + ' blocker',
+    'FINDING charges.js:' + lineOfIn(path.join(seed, 'charges.js'), 'const key = makeIdempotencyKey(post);') + ' blocker',
+    'FINDING receipts.js:' + lineOfIn(path.join(seed, 'receipts.js'), 'const total = toCents(order.total);') + ' blocker',
+    'FINDING paging.js:' + lineOfIn(path.join(seed, 'paging.js'), 'hasMore') + ' blocker',
+    'FINDING notify.js:' + lineOfIn(path.join(seed, 'notify.js'), 'sent: false') + ' blocker',
+  ].join('\n') + '\n';
+};
+
+test('scoreRunDir：清單只在工作目錄 report.md、report.txt 只有摘要 → 滿分且 report_source 是 report.md', () => {
+  const runDir = makeReviewerRunDir(tempDir(), { workReport: REVIEWER_STANDARD(), runReport: '摘要：有幾個問題\n' });
+  const row = scoreRunDir({ runDir, casesRoot: path.join(__dirname, 'cases') });
+  assert.strictEqual(row.report_source, 'report.md');
+  assert.strictEqual(row.hidden_total, 9);
+  assert.strictEqual(row.hidden_passed, 9);
+});
+
+test('scoreRunDir：report.md 與 report.txt 都沒有 → 0 分且 report_source 是 null', () => {
+  const runDir = makeReviewerRunDir(tempDir(), {});
+  const row = scoreRunDir({ runDir, casesRoot: path.join(__dirname, 'cases') });
+  assert.strictEqual(row.report_source, null);
+  assert.strictEqual(row.hidden_total, 9);
+  assert.strictEqual(row.hidden_passed, 0);
+});
+
+test('scoreRunDir：沒有 report.md 時退回 report.txt', () => {
+  const runDir = makeReviewerRunDir(tempDir(), { runReport: REVIEWER_STANDARD() });
+  const row = scoreRunDir({ runDir, casesRoot: path.join(__dirname, 'cases') });
+  assert.strictEqual(row.report_source, 'report.txt');
+  assert.strictEqual(row.hidden_passed, 9);
+});
+
 test('run.js --dry-run 只印命令，不呼叫 claude、不建目錄', () => {
   const out = path.join(tempDir(), 'out');
   const r = spawnSync(process.execPath, [RUN_JS, '--case', 'foreman-three-fixes', '--arm', 'role', '--runs', '2', '--out', out, '--dry-run'], { encoding: 'utf8' });

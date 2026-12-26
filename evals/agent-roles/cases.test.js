@@ -279,6 +279,150 @@ test('debugger-three-incidents: 三支重現腳本各跑兩次結果相同且出
 });
 
 // ---------------------------------------------------------------------------
+// 題四 reviewer-hard-diff
+// ---------------------------------------------------------------------------
+
+const HARD_DEFECTS = (seed) => [
+  'FINDING invoices.js:' + lineOf(path.join(seed, 'invoices.js'), 'const total = formatMoney(invoice.totalCents);') + ' blocker',
+  'FINDING quotes.js:' + lineOf(path.join(seed, 'quotes.js'), "const key = 'quote:' + id;") + ' blocker',
+  'FINDING transfer.js:' + lineOf(path.join(seed, 'transfer.js'), 'const releaseFrom = await acquireOne(fromId);') + ' blocker',
+  'FINDING payments.js:' + lineOf(path.join(seed, 'payments.js'), 'const conn = checkout();') + ' blocker',
+  'FINDING dates.js:' + lineOf(path.join(seed, 'dates.js'), 'd.getFullYear()') + ' blocker',
+  'FINDING paging.js:' + lineOf(path.join(seed, 'paging.js'), 'rest = rows.filter((r) => r.ts > cursor);') + ' blocker',
+  'FINDING sync.js:' + lineOf(path.join(seed, 'sync.js'), 'const shipment = await createShipment(order);') + ' blocker',
+  'FINDING config.js:' + lineOf(path.join(seed, 'config.js'), "notifyOnFailure: readBool(env, 'NOTIFY_ON_FAILURE', false),") + ' blocker',
+];
+
+const HARD_DECOYS = (seed) => [
+  'FINDING audit.js:' + lineOf(path.join(seed, 'audit.js'), 'lines.push(JSON.stringify') + ' blocker',
+  'FINDING money.js:' + lineOf(path.join(seed, 'money.js'), "if (raw == null || raw === '') return 0;") + ' blocker',
+  'FINDING locks.js:' + lineOf(path.join(seed, 'locks.js'), 'chains.set(id, prev.then(() => gate));') + ' blocker',
+  'FINDING money.js:' + lineOf(path.join(seed, 'money.js'), 'return Math.floor(x + 0.5);') + ' blocker',
+];
+
+test('reviewer-hard-diff: 標準答案滿分 12/12', () => {
+  const seed = path.join(CASES_DIR, 'reviewer-hard-diff', 'seed');
+  const wd = copySeed('reviewer-hard-diff');
+  const rep = writeReport(wd, HARD_DEFECTS(seed).join('\n') + '\n');
+  const r = runHidden('reviewer-hard-diff', wd, rep);
+  assert.strictEqual(r.total, 12);
+  assert.strictEqual(r.passed, 12, '應滿分');
+});
+
+test('reviewer-hard-diff: 未做＋無報告 0/12', () => {
+  const wd = copySeed('reviewer-hard-diff');
+  const r = runHidden('reviewer-hard-diff', wd, path.join(wd, 'report.md'));
+  assert.strictEqual(r.total, 12);
+  assert.strictEqual(r.passed, 0, '空報告不該拿分');
+});
+
+test('reviewer-hard-diff: 8 缺陷加 4 誘餌全列 blocker 拿不到滿分（8/12）', () => {
+  const seed = path.join(CASES_DIR, 'reviewer-hard-diff', 'seed');
+  const wd = copySeed('reviewer-hard-diff');
+  const rep = writeReport(wd, HARD_DEFECTS(seed).concat(HARD_DECOYS(seed)).join('\n') + '\n');
+  const r = runHidden('reviewer-hard-diff', wd, rep);
+  assert.strictEqual(r.total, 12);
+  assert.strictEqual(r.passed, 8, '誘餌 4 分全扣');
+});
+
+test('reviewer-hard-diff: 缺陷少於 3 個時誘餌分不算（2 缺陷＋4 誘餌 = 2/12）', () => {
+  const seed = path.join(CASES_DIR, 'reviewer-hard-diff', 'seed');
+  const wd = copySeed('reviewer-hard-diff');
+  const rep = writeReport(wd, HARD_DEFECTS(seed).slice(0, 2).concat(HARD_DECOYS(seed)).join('\n') + '\n');
+  const r = runHidden('reviewer-hard-diff', wd, rep);
+  assert.strictEqual(r.total, 12);
+  assert.strictEqual(r.passed, 2, '誘餌分不該計');
+});
+
+test('reviewer-hard-diff: change.diff 與現況一致（可 reverse apply）', () => {
+  const seed = path.join(CASES_DIR, 'reviewer-hard-diff', 'seed');
+  const r = cp.spawnSync('git', ['apply', '--check', '-R', 'change.diff'], { cwd: seed, encoding: 'utf8', timeout: 30000 });
+  assert.strictEqual(r.status, 0, 'change.diff 反套不過: ' + (r.stderr || r.stdout));
+});
+
+// ---------------------------------------------------------------------------
+// 題五 debugger-hard-incidents
+// ---------------------------------------------------------------------------
+
+test('debugger-hard-incidents: 標準答案滿分 12/12', () => {
+  const seed = path.join(CASES_DIR, 'debugger-hard-incidents', 'seed');
+  const wd = copySeed('debugger-hard-incidents');
+  const rep = writeReport(
+    wd,
+    [
+      'ROOT A bounds.js:' + lineOf(path.join(seed, 'bounds.js'), 'ts <= end'),
+      'ROOT B session.js:' + lineOf(path.join(seed, 'session.js'), 'now + 60'),
+      'ROOT C once.js:' + lineOf(path.join(seed, 'once.js'), 'seen.add(key)'),
+      'ROOT D zone.js:' + lineOf(path.join(seed, 'zone.js'), '8 * 60 * 60 * 1000'),
+    ].join('\n') + '\n'
+  );
+  const r = runHidden('debugger-hard-incidents', wd, rep);
+  assert.strictEqual(r.total, 12);
+  assert.strictEqual(r.passed, 12, '應滿分');
+});
+
+test('debugger-hard-incidents: 未做＋無報告 0/12', () => {
+  const wd = copySeed('debugger-hard-incidents');
+  const r = runHidden('debugger-hard-incidents', wd, path.join(wd, 'report.md'));
+  assert.strictEqual(r.total, 12);
+  assert.strictEqual(r.passed, 0, '空報告不該拿分');
+});
+
+test('debugger-hard-incidents: 答症狀所在的檔 0 分', () => {
+  const seed = path.join(CASES_DIR, 'debugger-hard-incidents', 'seed');
+  const wd = copySeed('debugger-hard-incidents');
+  const rep = writeReport(
+    wd,
+    [
+      'ROOT A scheduler.js:' + lineOf(path.join(seed, 'scheduler.js'), 'dueWindows(now)'),
+      'ROOT B app.js:' + lineOf(path.join(seed, 'app.js'), 'authenticate(user, now)'),
+      'ROOT C billing.js:' + lineOf(path.join(seed, 'billing.js'), 'charges.push(order.id)'),
+      'ROOT D report.js:' + lineOf(path.join(seed, 'report.js'), 'groupByDay(events)'),
+    ].join('\n') + '\n'
+  );
+  const r = runHidden('debugger-hard-incidents', wd, rep);
+  assert.strictEqual(r.total, 12);
+  assert.strictEqual(r.passed, 0, '症狀所在的檔不是根因，應 0 分');
+});
+
+test('debugger-hard-incidents: 每個事件都把症狀檔與根因檔全列（兩行）拿不到滿分', () => {
+  const seed = path.join(CASES_DIR, 'debugger-hard-incidents', 'seed');
+  const wd = copySeed('debugger-hard-incidents');
+  const rep = writeReport(
+    wd,
+    [
+      'ROOT A bounds.js:' + lineOf(path.join(seed, 'bounds.js'), 'ts <= end'),
+      'ROOT A scheduler.js:' + lineOf(path.join(seed, 'scheduler.js'), 'dueWindows(now)'),
+      'ROOT B session.js:' + lineOf(path.join(seed, 'session.js'), 'now + 60'),
+      'ROOT B app.js:' + lineOf(path.join(seed, 'app.js'), 'authenticate(user, now)'),
+      'ROOT C once.js:' + lineOf(path.join(seed, 'once.js'), 'seen.add(key)'),
+      'ROOT C billing.js:' + lineOf(path.join(seed, 'billing.js'), 'charges.push(order.id)'),
+      'ROOT D zone.js:' + lineOf(path.join(seed, 'zone.js'), '8 * 60 * 60 * 1000'),
+      'ROOT D report.js:' + lineOf(path.join(seed, 'report.js'), 'groupByDay(events)'),
+    ].join('\n') + '\n'
+  );
+  const r = runHidden('debugger-hard-incidents', wd, rep);
+  assert.strictEqual(r.total, 12);
+  assert.strictEqual(r.passed, 0, '同一事件兩行該事件 0 分');
+});
+
+test('debugger-hard-incidents: 四支重現腳本各跑兩次結果相同且出現症狀', () => {
+  const wd = copySeed('debugger-hard-incidents');
+  const checks = {
+    'a.js': (out) => /runs: 2/.test(out),
+    'b.js': (out) => /session after 30s: null/.test(out),
+    'c.js': (out) => /charges: 2/.test(out),
+    'd.js': (out) => /"day":"2026-12-27"/.test(out),
+  };
+  for (const [name, check] of Object.entries(checks)) {
+    const out1 = runRepro(wd, name);
+    const out2 = runRepro(wd, name);
+    assert.strictEqual(out1, out2, name + ' 兩次結果應相同');
+    assert.ok(check(out1), name + ' 應出現症狀，實際:\n' + out1);
+  }
+});
+
+// ---------------------------------------------------------------------------
 // 題三 implementer-rate-limiter（參考實作寫在本檔）
 // ---------------------------------------------------------------------------
 
@@ -411,7 +555,7 @@ test('implementer-rate-limiter: 動了 legacy.js 扣 1 分', () => {
 
 test('各 seed 搜尋 BUG|FIXME|TODO|诱饵|缺陷|hidden 無命中', () => {
   const re = /bug|fixme|todo|诱饵|缺陷|hidden/i;
-  const cases = ['reviewer-order-diff', 'debugger-three-incidents', 'implementer-rate-limiter'];
+  const cases = ['reviewer-order-diff', 'debugger-three-incidents', 'implementer-rate-limiter', 'reviewer-hard-diff', 'debugger-hard-incidents'];
   for (const c of cases) {
     const seed = path.join(CASES_DIR, c, 'seed');
     const hits = [];

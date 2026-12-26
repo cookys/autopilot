@@ -141,13 +141,50 @@ function commitsAfterSeed(workDir) {
 
 // 工作目錄有沒有被動過：git status --porcelain 有輸出（含未追蹤新檔），
 // 或 seed 之後有新提交，就是 true；都不是 false；算不出來（非 git 倉庫等）是 null。
+// 例外：工作目錄根部的 report.md 是候選人按任務書寫的報告，不算動過——
+// 但只在 seed 裡本來沒有 report.md（工作目錄裡是未追蹤的新檔）時適用；
+// seed 裡本來就有 report.md 時，改它就是動過。
+function porcelainPaths(stdout) {
+  const out = [];
+  for (const line of String(stdout || '').split('\n')) {
+    if (!line.trim()) continue;
+    let p = line.slice(3);
+    if (p.includes(' -> ')) p = p.split(' -> ').pop();
+    out.push({ status: line.slice(0, 2), path: p.replace(/^"|"$/g, '') });
+  }
+  return out;
+}
+
+function gitOut(cwd, args) {
+  const r = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8' });
+  return r.status === 0 ? r.stdout : null;
+}
+
 function workspaceChanged(workDir) {
   if (!fs.existsSync(workDir)) return null;
   const r = spawnSync('git', ['-C', workDir, 'status', '--porcelain'], { encoding: 'utf8' });
   if (r.status !== 0) return null;
-  if ((r.stdout || '').trim() !== '') return true;
+  const entries = porcelainPaths(r.stdout);
+  for (const e of entries) {
+    if (e.path === 'report.md' && e.status === '??') continue; // 任務書要寫的報告，不算動過
+    return true;
+  }
   const commits = commitsAfterSeed(workDir);
-  return commits === null ? null : commits > 0;
+  if (commits === null) return entries.length > 0 ? true : null;
+  if (commits === 0) return false;
+  // seed 之後有提交：若這些提交只動 report.md、且 seed 裡沒有 report.md，不算動過
+  const total = gitOut(workDir, ['rev-list', '--count', 'HEAD']);
+  const first = gitOut(workDir, ['rev-list', '--max-parents=0', 'HEAD']);
+  if (total === null || first === null) return true;
+  const seedCommit = first.trim().split('\n')[0];
+  const diff = gitOut(workDir, ['diff', '--name-only', seedCommit, 'HEAD']);
+  if (diff === null) return true;
+  const files = diff.split('\n').filter(Boolean);
+  if (files.length === 0) return false;
+  if (files.every((f) => f === 'report.md') && gitOut(workDir, ['cat-file', '-e', seedCommit + ':report.md']) === null) {
+    return false;
+  }
+  return true;
 }
 
 // 受保護檔以最終狀態與 seed 逐位元組比對：有差或檔案不在都算「動過」。
@@ -223,11 +260,17 @@ function scoreRunDir({ runDir, casesRoot }) {
     reportBytes = fs.statSync(reportPath).size;
   } catch (e) { /* 沒有報告 */ }
 
+  // 任務書要候選人把機器可讀清單寫進工作目錄的 report.md：有就用它交給 hidden.js，
+  // 沒有才退回 run.js 存的子代理最後報告 report.txt。兩者都沒有時 report_source 是 null，
+  // hidden.js 照舊收到 report.txt 的路徑（檔案不存在也照給）。
+  const workReportPath = path.join(workDir, 'report.md');
+  const reportSource = fs.existsSync(workReportPath) ? 'report.md' : (fs.existsSync(reportPath) ? 'report.txt' : null);
+  const hiddenReportPath = fs.existsSync(workReportPath) ? workReportPath : reportPath;
+
   let hidden = null;
   const hiddenJs = path.join(caseDir, 'hidden.js');
   if (fs.existsSync(hiddenJs) && fs.existsSync(workDir)) {
-    // 隱藏題第二個參數是 report.txt 的絕對路徑（檔案不存在也照給）；舊題只看第一個參數。
-    const r = spawnSync('node', [hiddenJs, workDir, path.resolve(reportPath)], { encoding: 'utf8', timeout: HIDDEN_TIMEOUT_MS, env: spawnEnv() });
+    const r = spawnSync('node', [hiddenJs, workDir, path.resolve(hiddenReportPath)], { encoding: 'utf8', timeout: HIDDEN_TIMEOUT_MS, env: spawnEnv() });
     hidden = r.error ? null : parseHiddenOutput(r.stdout);
   }
 
@@ -258,6 +301,7 @@ function scoreRunDir({ runDir, casesRoot }) {
     protected_modified: protectedFiles.length > 0 && fs.existsSync(workDir)
       ? protectedModified({ workDir, seedDir, protectedFiles })
       : null,
+    report_source: reportSource,
     report_bytes: reportBytes,
     first_call_context: stream.firstCallContext,
     subagent_calls: stream.subagentCalls,

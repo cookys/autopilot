@@ -815,6 +815,11 @@ const SOURCE_EXT = '(?:m?js|cjs|tsx?|jsx|py|sh|bash|rs|go|rb|java|cc?|h|[ch]pp|m
 const SOURCE_EXT_RE = new RegExp(`\\.(?:${SOURCE_EXT}|\\{${SOURCE_EXT}(?:,${SOURCE_EXT})*\\})$`, 'i');
 const SECRET_STEM_RE = new RegExp(`^(?:secrets?|credentials?)\\.${SOURCE_EXT}$`, 'i');
 const SECRET_MESSAGE = '這個指令會印出秘密。要檢查設定，請用 safe-inspect（自動遮罩），或用 grep -c / -l 只看有沒有、在哪一行。整行指令一起判斷：同一行若也在建檔或寫檔，請把建檔和讀取拆成兩次執行。';
+// guardmsg4b (01MAHJ9DHE0ZHNA2NJV09P8M1R): ONE extra sentence, appended to SECRET_MESSAGE only
+// when the denied command is a recursive key-name search over the WHOLE current directory.
+const SECRET_KEY_WALK_HINT = '搜原始碼用 git grep，或加 --include 指定副檔名。';
+// Set by the grep branch of secretWords for exactly that case, read by detectSecretPrint.
+let secretKeyWalkDeny = false;
 function secretPath(word) {
   const base = path.posix.basename(word);
   return /^(?:\.env(?:\..*)?|.*\.env|config_main\.php|dbdef\.h|.*\.(?:pem|key|token)|auth\.json|\.netrc|\.pgpass|my\.cnf)$/i.test(base)
@@ -964,6 +969,15 @@ function walksCodeForSplitWord(scope) {
     && (scope.fixed ? /^[^\n]+$/ : /^[^\\.*+?[\](){}|^$\n]+$/).test(scope.patterns[0])
     && scope.files.every((f) => /^[^`<>(){}\n]+$/.test(f) && CODE_DIRS.has(path.posix.basename(f)))
     && !scope.patterns.some((p) => SECRET_GREP_NAME.test(p.replace(SPLIT_WORD_RE, '')));
+}
+// guardmsg4b: the denied search is a RECURSIVE walk of the WHOLE current directory — no
+// --include/-g/-t source limit, and every operand is the cwd (or rg, which walks the cwd
+// when given none). A subdirectory, a named file, a pipe or a git walk is not this case.
+function keyNameRootWalk(name, args, ctx) {
+  const scope = grepScope(name, args, !!ctx.git);
+  if (!scope || !scope.recursive || scope.scopes.length) return false;
+  if (scope.files.some(namesSecret)) return false;
+  return scope.files.length ? scope.files.every((f) => f === '.' || f === './') : name === 'rg';
 }
 const DATA_PATH_RE = /\.(?:json[lc5]?|ya?ml|toml|ini|conf|cfg|cnf|envrc|\w*rc|txt|log|xml|properties|plist|tfvars|php|bak|orig)~?$|\.\w+~$/i;
 // `git ls-remote <remote>` prints `<sha>\t<refname>` lines: names, not values. The exception is narrow —
@@ -1327,9 +1341,12 @@ function secretWords(head, args, depth, sanitized = false, ctx = {}) {
       }
       files.push(a);
     }
-    return !safeOutput && !(sanitized && SECRET_GREP.has(name))
-      && (files.some(secretPath)
-        || (searchPatterns.some((p) => SECRET_GREP_NAME.test(p)) && !searchIsSafe(name, args, ctx)));
+    const keyNameUnsafe = searchPatterns.some((p) => SECRET_GREP_NAME.test(p)) && !searchIsSafe(name, args, ctx);
+    const deny = !safeOutput && !(sanitized && SECRET_GREP.has(name))
+      && (files.some(secretPath) || keyNameUnsafe);
+    // The extra sentence is for this denial only: a recursive key-name search over the whole current dir.
+    if (deny && keyNameUnsafe && keyNameRootWalk(name, args, ctx)) secretKeyWalkDeny = true;
+    return deny;
   }
   if (name === 'systemctl') {
     // Options may precede the verb. Their values are not verbs (e.g. --host cat status).
@@ -1966,7 +1983,11 @@ function pickedReads(segs, vars = new Set(), depth = 0, input = null, run = { le
 function detectSecretPrint(cmd, opts) {
   try {
     const cwd = opts && typeof opts.cwd === 'string' && opts.cwd ? opts.cwd : null;
-    return secretText(cmd, 0, cwd) ? { rule: 'secret-print', why: SECRET_MESSAGE } : null;
+    secretKeyWalkDeny = false;
+    const hit = secretText(cmd, 0, cwd);
+    if (!hit) return null;
+    // The whole-dir key-name walk is the one case that gets the extra sentence (guardmsg4b).
+    return { rule: 'secret-print', why: secretKeyWalkDeny ? SECRET_MESSAGE + SECRET_KEY_WALK_HINT : SECRET_MESSAGE };
   }
   catch (e) {
     if (opts && opts.strict) throw e; // the caller blocks what could not be judged

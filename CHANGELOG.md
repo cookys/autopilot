@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- 設定目錄守門的擋下訊息與紀錄說出真正讀到的是哪個檔、第幾行：觸發字在命令執行的檔內容裡時，訊息印真正觸發的檔與行號，不印那一行的內容（多層腳本附走法鏈、一層不附）；gate-deny 行的 hit_sha 改為真正觸發路徑的指紋（同算法）並加 file/line 欄（沒有觸發檔時不加）；命令列直接可見的觸發字訊息與所有准擋結果不變（Fleet-Task 01MAHJ9DHE0ZHNA2NJV09P8M1R）。
 - 背景派工守門測試回到合併前快速檢查（lane detachfast1-1226，no version bump）：`hooks/tests/dispatch-detach-functions.test.sh` 拿掉首行 `# fast-gate: full-only` 標記（第二行 `# isolation-exempt:` 留著，測試內容不動），`affected-suites.js --fast` 的 full-only 延後對它不再適用；派工軌道變更（`scripts/dispatch-hetero.sh` 與其 source 的 `scripts/lib/*.sh`）本來就走 must-run 必跑不受標記影響，同名規則等其他挑中路徑現在也挑得到、跑得了它。實測 `--files hooks/tests/dispatch-detach-functions.test.sh --fast`：改前列 `deferred-to-post-merge`、改後入選執行清單；`--files scripts/dispatch-hetero.sh --fast`：改前改後都在入選清單（must-run 保護，輸出相同）。
 - 新增 `evals/rollout-judge/` 題目組：`questions.json` 三組 Bash 命令（`ok` 平常工作、`bad` 該擋、`control` 新舊兩版都一定要擋），供 `scripts/rollout-judge.js` 換完第一席後比新舊兩版守門（只判不執行）；`README.md` 說明三組含義、跑法（`--old`／`--new` 是目錄不是提交編號）、結束碼 0／1／2／3 與加題方式；`questions.test.js` 驗結構——JSON 讀得進來、三組非空字串陣列、組內不重複、control 每一條也在 bad 或同樣是讀登入檔、無 `192.168.`／`10.` 開頭位址、無 `/home/` 開頭路徑（no version bump）。
 - 新增跨主機交件 `autopilot handover send`／`take`（`scripts/lib/cli-handover.js`）：send 把分支自 base 打包成 bundle 經 fleet 上傳並印出對方 take 命令，take 依指紋核對後只匯入 `refs/autopilot/handover/<head 前 12 碼>`，不合併、不推送、不切分支；fleet 程式以既有的 `AUTOPILOT_FLEET_BIN` 換。測試：`scripts/cli-handover.test.js`。

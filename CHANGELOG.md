@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- 派工依大小選本機引擎：S 先 a3b，M 先 glimmer（Fleet-Task 01MAHKD57QE2GQD5DT809D976X）：`routing-table.json` 的 `local_first.size_model_order` 記 XS/S→qwen4-a3b、M→glimmer-1.5；`local-impl-slot.js` 收集完發布名單後依大小穩定重排（別名比對沿用 routing-table），滿了或停用照舊往下一列走；`dispatch-hetero.sh` 與 `resolve-dispatch.sh` 把 `--size` 傳進選角，`chose=` 行附 `size=`。
 - 審查預設改 gemini-4-neon-high（agy/high）；退路第一列同改 neon，額度檢查接上 agy（依 `--model` 分 `gemini`／`claude_gpt` 兩池、取最新列）與 codex（只看本機 courier 的列），`resolve-dispatch.sh` 任何 reviewer 預設被排除或額度用完都往下換（Fleet-Task 01MAHKD57QE2GQD5DT809D976X）。
 - 審查、除錯題組改成外層不能把子代理丟背景；丟了的那次標成無效，不再算 0 分。
 - 貴模型（opus/fable）沒寫 `Model-Reason` 時不再擋下，改用 sonnet 放行（Fleet-Task 01MAM0TYW9Q45M7T0KVAXZJBYD，no version bump）：`hooks/dispatch-model-guard.js` 只在缺 `Model-Reason` 且沒有其他擋下理由時，以 `hookSpecificOutput.updatedInput` 把 `model` 改成 `sonnet`（其他欄位逐字不變），stderr 與 `additionalContext` 附一行 `沒寫 Model-Reason，已改用 sonnet；真的需要 <原模型> 就在前 8 行加 Model-Reason: <原因> 重派`；brief 的 `Engine:` 標頭仍寫 opus/fable 時內文不改，只在該行提醒；有寫 `Model-Reason:` 照舊放行原模型；其他擋下理由（executor 無登記核准、`brief_size_used_by: deny` 等）同時存在時整筆照舊擋，不降級；已有實作派工改道時合成同一份 `updatedInput`，非 Claude 主席不改寫成 sonnet，`mode: ask`/`off` 不變。`brain-tier-dispatch.jsonl` 照舊記一列（`allowed: false`）加 `downgraded: "sonnet"`，`scripts/brain-tier-report.js` 照舊讀得動。新增 `hooks/dispatch-model-guard-autofill.test.js` 五題；既有預期「沒理由就擋」的題改驗新行為，其他斷言不動。`hooks/README.md` 與 `references/seat-rules` 說明同步，codex 鏡像以 `sync-codex-plugin-skills.sh` 同步。

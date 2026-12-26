@@ -968,8 +968,10 @@ else
 fi
 
 # ── build output: CARGO_TARGET_DIR points at the dispatch's own leaf under the ─
-# state root (never the worktree), the leaf is writable and reaped at dispatch
-# end (buildout1). An ambient CARGO_TARGET_DIR never wins (buildout3).
+# picked tmp parent — autopilot-build-<run-id>/cargo (buildout2 moved the leaf off
+# the state root) — never the worktree and never $TEST_WORK/runs; the leaf is
+# writable and reaped at dispatch end (buildout1). An ambient CARGO_TARGET_DIR
+# never wins (buildout3).
 BUILD_BIN="$TEST_WORK/build-bin"
 mkdir -p "$BUILD_BIN"
 cat > "$BUILD_BIN/claude" <<EOS
@@ -988,7 +990,7 @@ printf '%s' '{"type":"result","is_error":false,"result":"ok"}'
 EOS
 chmod +x "$BUILD_BIN/claude"
 RC=0
-OUT="$(cd "$SBX" && env -u CARGO_TARGET_DIR -u AUTOPILOT_BUILD_OUT_DIR \
+OUT="$(cd "$SBX" && env -u CARGO_TARGET_DIR -u AUTOPILOT_BUILD_OUT_DIR AUTOPILOT_FAST_ROOT=off \
     AUTOPILOT_TEST_CN_GATE_OFF=1 AUTOPILOT_TEST_ALLOW_HETERO_SEAMS=1 \
     AUTOPILOT_ENDPOINT_PREPROBE=off AUTOPILOT_LANE=exam-lane \
     AUTOPILOT_ENDPOINT_GLM_LOCAL_URL="http://127.0.0.1:$HOST_PORT" \
@@ -1005,15 +1007,19 @@ if [ -n "$BUILD_WT" ] && [ -f "$BUILD_WT/build-probe-report.txt" ]; then
   BUILDPROBE="$(cat "$BUILD_WT/build-probe-report.txt")"
   BUILD_DIR="$(printf '%s\n' "$BUILDPROBE" | sed -n 's/^CARGO_TARGET_DIR=//p')"
   assert_contains "$BUILDPROBE" "BUILD_WRITABLE=1" "the build output leaf is writable inside the sandbox"
+  BUILD_RID="$(printf '%s\n' "$OUT" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{const o=JSON.parse(s);process.stdout.write(typeof o.run_id==="string"?o.run_id:"")}catch{}})')"
   case "$BUILD_DIR" in
     "$BUILD_WT"|"$BUILD_WT"/*) fail "CARGO_TARGET_DIR lives in the worktree: $BUILD_DIR" ;;
-    "$TEST_WORK/runs/build/"*) assert_eq "0" "0" "CARGO_TARGET_DIR is the state-root leaf (build/<ticket>/<run-id>), never the worktree" ;;
-    *) fail "CARGO_TARGET_DIR is not the state-root leaf: $BUILD_DIR" ;;
+    "$TEST_WORK/runs/"*) fail "CARGO_TARGET_DIR lives under the dispatch state root: $BUILD_DIR" ;;
+    *) assert_eq "0" "0" "CARGO_TARGET_DIR is neither in the worktree nor under the state root" ;;
   esac
-  case "$BUILD_DIR" in
-    "$TEST_WORK/runs/build/01ARZ3NDEKTSV4RRFFQ69G5FAV/"*) assert_eq "0" "0" "the leaf carries the ticket and the run id" ;;
-    *) fail "leaf path lacks the ticket/run-id shape: $BUILD_DIR" ;;
-  esac
+  if [ -z "$BUILD_RID" ]; then
+    fail "the result JSON carries no run id, cannot verify the leaf shape: $BUILD_DIR"
+  elif [ "$BUILD_DIR" = "/tmp/autopilot-build-$BUILD_RID/cargo" ]; then
+    assert_eq "0" "0" "CARGO_TARGET_DIR is <picked tmp root>/autopilot-build-<run-id>/cargo (AUTOPILOT_FAST_ROOT=off picks /tmp)"
+  else
+    fail "leaf path is not <picked tmp root>/autopilot-build-<run-id>/cargo: $BUILD_DIR (run id: $BUILD_RID)"
+  fi
   if [ -e "$BUILD_DIR" ]; then
     fail "build output leaf survived the dispatch end: $BUILD_DIR"
   else

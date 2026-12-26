@@ -6223,6 +6223,9 @@ ccshim_exam_seal_setup() {
 # AUTOPILOT_BUILD_OUT_MIN_FREE_GB GiB free on the parent's filesystem unsets
 # CARGO_TARGET_DIR (never forwarding an ambient/shared value into a seal that does not
 # mount it) and the build lands in the worktree as before. No ticket id is required.
+# The FIRST decision sticks for the whole run (SANDBOX_BUILD_OUT_DONE): a later pass never
+# re-decides, so a parent that suddenly has enough free space cannot grow a leaf that no
+# seal ever mounted.
 # An ambient CARGO_TARGET_DIR never wins: a per-dispatch leaf is always created instead.
 # To reuse a directory of one's own, set AUTOPILOT_BUILD_OUT_DIR to an absolute existing
 # directory: it is bound writable and used as CARGO_TARGET_DIR, never created or reaped.
@@ -6232,8 +6235,11 @@ SANDBOX_BUILD_OUT_DIR=""   # the leaf this dispatch created, or a valid AUTOPILO
 SANDBOX_BUILD_OUT_EXTERNAL="" # 1 when SANDBOX_BUILD_OUT_DIR is a caller-specified dir (never reap)
 SANDBOX_BUILD_OUT_INODE="" # <dev>:<inode> of the leaf at creation; the reap guard re-checks it
 SANDBOX_BUILD_OUT_ROOT=""  # tmp parent the leaf was created under; the reap guard re-checks it
+SANDBOX_BUILD_OUT_DONE=""  # 1 once the first pass decided (leaf created OR deliberately not); the decision sticks for the run
 sandbox_build_out_setup() {
   [ -z "${SANDBOX_BUILD_OUT_DIR:-}" ] || return 0   # already set up this run (worker retries, seals)
+  [ -z "${SANDBOX_BUILD_OUT_DONE:-}" ] || return 0  # first pass decided (created OR not): never re-decide
+  SANDBOX_BUILD_OUT_DONE=1
   if [ -n "${AUTOPILOT_BUILD_OUT_DIR:-}" ]; then
     if [ "${AUTOPILOT_BUILD_OUT_DIR#/}" != "$AUTOPILOT_BUILD_OUT_DIR" ] && [ ! -L "$AUTOPILOT_BUILD_OUT_DIR" ] && [ -d "$AUTOPILOT_BUILD_OUT_DIR" ]; then
       SANDBOX_BUILD_OUT_DIR="$AUTOPILOT_BUILD_OUT_DIR"
@@ -6262,8 +6268,14 @@ sandbox_build_out_setup() {
   # umask 077 in a SUBSHELL, exactly like sandbox_outbox_setup: only the mkdirs run restricted,
   # the dispatch process keeps its own umask. The leaf is a bare mkdir (no -p): a name that
   # already exists is not reused, and cargo/ is created inside it only after that succeeds.
-  if ! (umask 077; mkdir -- "$leaf" 2>/dev/null && mkdir -- "$leaf/cargo" 2>/dev/null); then
+  # If the leaf lands but cargo/ cannot, the EMPTY leaf is removed with rmdir (never rm -rf:
+  # nothing of the worker's is in it yet) and the run degrades exactly as a failed create does.
+  if ! (umask 077; mkdir -- "$leaf" 2>/dev/null); then
     unset CARGO_TARGET_DIR; echo "sandbox: build output skipped: could not create $leaf (already exists or unwritable)" >&2; return 0
+  fi
+  if ! (umask 077; mkdir -- "$leaf/cargo" 2>/dev/null); then
+    rmdir -- "$leaf" 2>/dev/null || true
+    unset CARGO_TARGET_DIR; echo "sandbox: build output skipped: could not create $leaf/cargo (unwritable); the empty leaf was removed" >&2; return 0
   fi
   SANDBOX_BUILD_OUT_DIR="$leaf"
   SANDBOX_BUILD_OUT_ROOT="$(readlink -m -- "$parent" 2>/dev/null || printf '%s' "$parent")"
@@ -6275,7 +6287,9 @@ sandbox_build_out_setup() {
 # by every seal: a writable bind of the leaf at its own path + the CARGO_TARGET_DIR env. $1 names
 # the mounts array, $2 the env array (the same array may be named twice). Only a leaf this
 # dispatch created or a valid AUTOPILOT_BUILD_OUT_DIR is forwarded; an ambient CARGO_TARGET_DIR
-# is never forwarded (setup replaces it, or unsets it when no leaf could be made).
+# is never forwarded (setup replaces it, or unsets it when no leaf could be made). The target
+# path crosses the eval as a variable reference (\"\$_bo_target\"), never inlined: a path holding
+# shell metacharacters stays data, not code.
 sandbox_build_out_apply() {
   [ -n "${SANDBOX_BUILD_OUT_DIR:-}" ] || return 0
   eval "$1+=(--bind \"\$SANDBOX_BUILD_OUT_DIR\" \"\$SANDBOX_BUILD_OUT_DIR\")"
@@ -6283,7 +6297,7 @@ sandbox_build_out_apply() {
   if [ -z "$_bo_target" ]; then
     if [ -n "${SANDBOX_BUILD_OUT_EXTERNAL:-}" ]; then _bo_target="$SANDBOX_BUILD_OUT_DIR"; else _bo_target="$SANDBOX_BUILD_OUT_DIR/cargo"; fi
   fi
-  eval "$2+=(--setenv CARGO_TARGET_DIR \"$_bo_target\")"
+  eval "$2+=(--setenv CARGO_TARGET_DIR \"\$_bo_target\")"
   return 0
 }
 # sandbox_build_out_cleanup: dispatch end (EXIT finalization, beside the outbox end line) deletes
@@ -6297,15 +6311,18 @@ sandbox_build_out_cleanup() {
   [ -z "${SANDBOX_BUILD_OUT_EXTERNAL:-}" ] || return 0  # caller-specified dir: never created, never reaped
   if [ -L "$leaf" ] || [ ! -d "$leaf" ]; then
     printf 'sandbox: build output kept (not the directory this dispatch created): %s\n' "$leaf" >&2
+    SANDBOX_BUILD_OUT_DIR=""
     return 0
   fi
   if [ -z "${SANDBOX_BUILD_OUT_ROOT:-}" ]; then
     printf 'sandbox: build output kept (no tmp parent recorded): %s\n' "$leaf" >&2
+    SANDBOX_BUILD_OUT_DIR=""
     return 0
   fi
   local now_inode="$(stat -c '%d:%i' -- "$leaf" 2>/dev/null || true)"
   if [ -z "$now_inode" ] || [ "$now_inode" != "${SANDBOX_BUILD_OUT_INODE:-}" ]; then
     printf 'sandbox: build output kept (inode changed since creation): %s\n' "$leaf" >&2
+    SANDBOX_BUILD_OUT_DIR=""
     return 0
   fi
   local leaf_real="$(readlink -m -- "$leaf" 2>/dev/null || printf '%s' "$leaf")"
@@ -6313,12 +6330,14 @@ sandbox_build_out_cleanup() {
     "$SANDBOX_BUILD_OUT_ROOT" | "$SANDBOX_BUILD_OUT_ROOT"/*) ;;
     *)
       printf 'sandbox: build output kept (outside the recorded tmp parent): %s\n' "$leaf" >&2
+      SANDBOX_BUILD_OUT_DIR=""
       return 0 ;;
   esac
   if rm -rf -- "$leaf"; then
     SANDBOX_BUILD_OUT_DIR=""
   else
     printf 'sandbox: build output kept (rm failed): %s\n' "$leaf" >&2
+    SANDBOX_BUILD_OUT_DIR=""
   fi
   return 0
 }
@@ -22726,7 +22745,7 @@ dispatch_detached_run() {
     # overwrite is "always for an explicitly requested exam, only when nothing
     # was committed for the daily default" and the detached child owns that
     # closeout (Fleet-Task 01MAEA6AGY).
-    declare -p FLEET_READONLY FLEET_BROKER_PID FLEET_BROKER_DIR SANDBOX SANDBOX_ARGV CNATIVE_BWRAP_ARGV SANDBOX_TMP SANDBOX_TMP_PATH SANDBOX_WT_PATH SANDBOX_TMP_LOCAL SANDBOX_OUTBOX SANDBOX_OUTBOX_PATH SANDBOX_BUILD_OUT_DIR SANDBOX_BUILD_OUT_INODE SANDBOX_BUILD_OUT_ROOT CARGO_TARGET_DIR SANDBOX_DENIED SANDBOX_BLOCKED SANDBOX_BLOCKED_SAMPLES SANDBOX_FAIL WORKTREE_PARENT FELL_BACK_JSON FELL_BACK_LOGGED LOCAL_RUNNER CCSHIM_TOKENLESS CCSHIM_CONFIG_TMP GATEWAY_TOKEN_SOURCE CODEX_RO_SANDBOX_ARG OPENCODE_SEAL EXAM_KEY_PROXY_PID EXAM_KEY_PROXY_DIR EXAM_KEY_PROXY_SOCK_DIR EXAM_KEY_PROXY_ENV_FAIL OPENCODE_SEAL_ENV_ERROR OPENCODE_SEAL_PROXY_ERR SANDBOX_ROOT SANDBOX_ROOT_SUPPLIED SANDBOX_ROOT_EXAM_EXPLICIT EXAM_KEY_PROXY_FAKE_KEY EXAM_SEAL_HOME OPENCODE_SEAL_MOUNT_ERR OPENCODE_SEAL_BASE_MOUNTS OPENCODE_SEAL_NODE_MOUNTS OPENCODE_SEAL_NODE_STAGE ANTHROPIC_AUTH_TOKEN 2>/dev/null || true
+    declare -p FLEET_READONLY FLEET_BROKER_PID FLEET_BROKER_DIR SANDBOX SANDBOX_ARGV CNATIVE_BWRAP_ARGV SANDBOX_TMP SANDBOX_TMP_PATH SANDBOX_WT_PATH SANDBOX_TMP_LOCAL SANDBOX_OUTBOX SANDBOX_OUTBOX_PATH SANDBOX_BUILD_OUT_DIR SANDBOX_BUILD_OUT_INODE SANDBOX_BUILD_OUT_ROOT SANDBOX_BUILD_OUT_EXTERNAL SANDBOX_BUILD_OUT_DONE CARGO_TARGET_DIR SANDBOX_DENIED SANDBOX_BLOCKED SANDBOX_BLOCKED_SAMPLES SANDBOX_FAIL WORKTREE_PARENT FELL_BACK_JSON FELL_BACK_LOGGED LOCAL_RUNNER CCSHIM_TOKENLESS CCSHIM_CONFIG_TMP GATEWAY_TOKEN_SOURCE CODEX_RO_SANDBOX_ARG OPENCODE_SEAL EXAM_KEY_PROXY_PID EXAM_KEY_PROXY_DIR EXAM_KEY_PROXY_SOCK_DIR EXAM_KEY_PROXY_ENV_FAIL OPENCODE_SEAL_ENV_ERROR OPENCODE_SEAL_PROXY_ERR SANDBOX_ROOT SANDBOX_ROOT_SUPPLIED SANDBOX_ROOT_EXAM_EXPLICIT EXAM_KEY_PROXY_FAKE_KEY EXAM_SEAL_HOME OPENCODE_SEAL_MOUNT_ERR OPENCODE_SEAL_BASE_MOUNTS OPENCODE_SEAL_NODE_MOUNTS OPENCODE_SEAL_NODE_STAGE ANTHROPIC_AUTH_TOKEN 2>/dev/null || true
     # --runner local lane identity: the parent computes LOCAL_LANE/LOCAL_LANE_GATEWAY in
     # apply_runner_local and the lane-gateway step; the detached child's cc-shim arm reads
     # LOCAL_LANE unguarded (x-lane header) under set -u, so a missing value kills the child

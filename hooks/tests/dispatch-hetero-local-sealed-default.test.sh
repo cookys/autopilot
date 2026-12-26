@@ -300,11 +300,15 @@ grep -q '^_dispatch_tmpdir_pick()' "$TEST_WORK/bo-pick-fns.sh" \
 BO_DRIVER="$TEST_WORK/bo-driver.sh"
 cat > "$BO_DRIVER" <<'EOS'
 #!/usr/bin/env bash
-# <mode> <pick-fns> <fns> <base>: default | ambient | external | symlink | lowfree | preexist
+# <mode> <pick-fns> <fns> <base>: default | ambient | external | symlink | lowfree | preexist | weird | twice
 set -u
 mode="$1" pick_fns="$2" fns="$3" base="$4"
+# weird mode: run from $base so a name-borne command substitution (the red case this
+# mode exists to catch) lands where the test can look for it.
+if [ "$mode" = weird ]; then cd "$base" || exit 1; fi
 if [ "$mode" = external ] && [ -n "${AUTOPILOT_BUILD_OUT_DIR:-}" ]; then mkdir -p -- "$AUTOPILOT_BUILD_OUT_DIR"; fi
 DISPATCH_RUN_ID="hetero-buildout-$$"
+printf 'RUN_ID=%s\n' "$DISPATCH_RUN_ID"
 WT="$base/wt"
 mkdir -p "$WT"
 AUTOPILOT_FAST_ROOT=off  # deterministic pick: /tmp (never a host fast root)
@@ -318,6 +322,18 @@ if [ "$mode" = preexist ]; then
   printf 'precious\n' > "$_preexist_leaf/precious.txt"
 fi
 source "$fns"
+if [ "$mode" = twice ]; then
+  # buildout4 item 2: the first pass decides NOT to build (threshold above any
+  # real disk); the second pass, threshold lowered, must NOT re-decide and build.
+  AUTOPILOT_BUILD_OUT_MIN_FREE_GB=999999
+  sandbox_build_out_setup
+  AUTOPILOT_BUILD_OUT_MIN_FREE_GB=1
+  sandbox_build_out_setup
+  printf 'TWICE_DIR=%s\n' "$SANDBOX_BUILD_OUT_DIR"
+  printf 'TWICE_TARGET=%s\n' "${CARGO_TARGET_DIR:-}"
+  printf 'TWICE_DONE=%s\n' "${SANDBOX_BUILD_OUT_DONE:-}"
+  exit 0
+fi
 sandbox_build_out_setup
 mounts=(); envs=()
 sandbox_build_out_apply mounts envs
@@ -333,9 +349,12 @@ if [ "$mode" = symlink ]; then
   mkdir -p "$base/runs/elsewhere"
   printf 'keep\n' > "$base/runs/elsewhere/precious.txt"
 fi
+# cleanup now clears SANDBOX_BUILD_OUT_DIR on kept paths too, so the leaf's presence is
+# checked from the path captured BEFORE cleanup, not from the (possibly cleared) variable.
+_bo_leaf_before_cleanup="$SANDBOX_BUILD_OUT_DIR"
 sandbox_build_out_cleanup
 printf 'AFTER_SET=%s\n' "$SANDBOX_BUILD_OUT_DIR"
-[ -e "${SANDBOX_BUILD_OUT_DIR:-/nonexistent-}" ] && printf 'LEAF_STILL_THERE=1\n' || printf 'LEAF_STILL_THERE=0\n'
+[ -e "${_bo_leaf_before_cleanup:-/nonexistent-}" ] && printf 'LEAF_STILL_THERE=1\n' || printf 'LEAF_STILL_THERE=0\n'
 exit 0
 EOS
 chmod +x "$BO_DRIVER"
@@ -462,6 +481,75 @@ else
   fail "setup reused or deleted the pre-existing leaf: $BO6_LEAF"
 fi
 rm -rf -- "$BO6_LEAF"
+
+# buildout4 item 1: a caller-specified directory whose NAME carries shell
+# metacharacters ($(...), $var, spaces, quotes) crosses apply as DATA — the argv
+# value is verbatim and nothing in the name is ever executed or expanded. The red
+# case: the old inline-eval form ran $(touch X) in the driver's cwd and expanded
+# $seat into the value.
+BO8_BASE="$TEST_WORK/bo-weird"
+mkdir -p "$BO8_BASE"
+BO8_DIR="$BO8_BASE/weird \$(touch X) \$seat 'q' dir"
+mkdir -p -- "$BO8_DIR"
+BO8_OUT="$(env -u CARGO_TARGET_DIR seat='SEAT-INJECTED' AUTOPILOT_BUILD_OUT_DIR="$BO8_DIR" bash "$BO_DRIVER" weird "$TEST_WORK/bo-pick-fns.sh" "$TEST_WORK/bo-fns.sh" "$BO8_BASE" 2>"$TEST_WORK/bo-weird.err")"
+assert_eq "$(bo_get "$BO8_OUT" SETUP_DIR)" "$BO8_DIR" "the weird-named directory is used as-is"
+assert_eq "$(bo_get "$BO8_OUT" TARGET)" "$BO8_DIR" "CARGO_TARGET_DIR is the weird-named directory verbatim"
+assert_eq "$(has_pair "$BO8_BASE/envs.bin" --setenv CARGO_TARGET_DIR "$BO8_DIR")" "yes" "apply forwards the weird path verbatim (\$seat stays \$seat, \$(touch X) stays text)"
+assert_eq "$(has_pair "$BO8_BASE/mounts.bin" --bind "$BO8_DIR" "$BO8_DIR")" "yes" "apply binds the weird path verbatim"
+if [ -e "$BO8_BASE/X" ]; then
+  fail "the directory name's command substitution ran: $BO8_BASE/X was created"
+else
+  assert_eq "0" "0" "nothing in the directory name is executed or expanded"
+fi
+# buildout4 item 2: the first setup pass decides NOT to build (free-space threshold
+# above any real disk); a second pass with the threshold lowered must not re-decide
+# and grow a leaf no seal ever mounted. The hint prints exactly once.
+BO9_BASE="$TEST_WORK/bo-twice"
+BO9_OUT="$(env -u CARGO_TARGET_DIR -u AUTOPILOT_BUILD_OUT_DIR bash "$BO_DRIVER" twice "$TEST_WORK/bo-pick-fns.sh" "$TEST_WORK/bo-fns.sh" "$BO9_BASE" 2>"$TEST_WORK/bo-twice.err")"
+assert_eq "$(bo_get "$BO9_OUT" TWICE_DIR)" "" "a second setup pass never builds after the first decided not to"
+assert_eq "$(bo_get "$BO9_OUT" TWICE_TARGET)" "" "the second pass leaves CARGO_TARGET_DIR unset"
+assert_eq "$(bo_get "$BO9_OUT" TWICE_DONE)" "1" "the first decision is recorded (SANDBOX_BUILD_OUT_DONE=1)"
+assert_eq "$(grep -c 'build output' "$TEST_WORK/bo-twice.err")" "1" "the skip hint prints exactly one line across both passes"
+# buildout4 item 3: the leaf lands but cargo/ cannot be created — the EMPTY leaf is
+# removed with rmdir (never rm -rf) and the run degrades exactly as a failed create
+# does. A real cargo-mkdir failure needs privileges the suite cannot assume, so the
+# failure is forced by mutation (the cargo mkdir target gets one level too deep);
+# the rmdir cleanup itself is the shipped code.
+BO10_BASE="$TEST_WORK/bo-cargofail"
+sed 's|mkdir -- "\$leaf/cargo" 2>/dev/null); then|mkdir -- "\$leaf/cargo/forced-fail" 2>/dev/null); then|' \
+  "$SCRIPT" > "$TEST_WORK/bo-cargofail.sh" || fail "cargofail mutation copy could not be written"
+bash -n "$TEST_WORK/bo-cargofail.sh" || fail "cargofail mutation copy is not valid shell"
+cmp -s "$SCRIPT" "$TEST_WORK/bo-cargofail.sh" && fail "cargofail mutation did not apply (identical copy)"
+awk '/^opencode_seal_auth_path\(\) \{$/{p=1} p{print} /^# sandbox_setup: make the per-dispatch scratch dir/{exit}' "$TEST_WORK/bo-cargofail.sh" > "$TEST_WORK/bo-cargofail-fns.sh"
+grep -q '^sandbox_build_out_setup()' "$TEST_WORK/bo-cargofail-fns.sh" || fail "cargofail extraction is stale"
+BO10_OUT="$(env -u CARGO_TARGET_DIR -u AUTOPILOT_BUILD_OUT_DIR bash "$BO_DRIVER" default "$TEST_WORK/bo-pick-fns.sh" "$TEST_WORK/bo-cargofail-fns.sh" "$BO10_BASE" 2>"$TEST_WORK/bo-cargofail.err")"
+BO10_LEAF="/tmp/autopilot-build-$(bo_get "$BO10_OUT" RUN_ID)"
+assert_eq "$(bo_get "$BO10_OUT" SETUP_DIR)" "" "a cargo-mkdir failure creates no leaf"
+assert_eq "$(bo_get "$BO10_OUT" TARGET)" "" "a cargo-mkdir failure leaves CARGO_TARGET_DIR unset"
+if [ -e "$BO10_LEAF" ]; then
+  fail "the empty leaf survived a cargo-mkdir failure: $BO10_LEAF"
+else
+  assert_eq "0" "0" "the empty leaf is removed (rmdir) when cargo/ cannot be created"
+fi
+assert_contains "$(cat "$TEST_WORK/bo-cargofail.err")" "the empty leaf was removed" "a cargo-mkdir failure says the empty leaf was removed"
+# Negative control (red before green): with the rmdir mutated away, the same forced
+# cargo failure leaves the empty leaf behind — the residue this fix exists to remove.
+BO11_BASE="$TEST_WORK/bo-cargofail-nr"
+sed -e 's|mkdir -- "\$leaf/cargo" 2>/dev/null); then|mkdir -- "\$leaf/cargo/forced-fail" 2>/dev/null); then|' \
+    -e 's~rmdir -- "\$leaf" 2>/dev/null || true~true ~' \
+  "$SCRIPT" > "$TEST_WORK/bo-cargofail-nr.sh" || fail "cargofail-nr mutation copy could not be written"
+bash -n "$TEST_WORK/bo-cargofail-nr.sh" || fail "cargofail-nr mutation copy is not valid shell"
+cmp -s "$TEST_WORK/bo-cargofail.sh" "$TEST_WORK/bo-cargofail-nr.sh" && fail "cargofail-nr mutation did not apply (identical to cargofail)"
+awk '/^opencode_seal_auth_path\(\) \{$/{p=1} p{print} /^# sandbox_setup: make the per-dispatch scratch dir/{exit}' "$TEST_WORK/bo-cargofail-nr.sh" > "$TEST_WORK/bo-cargofail-nr-fns.sh"
+grep -q '^sandbox_build_out_setup()' "$TEST_WORK/bo-cargofail-nr-fns.sh" || fail "cargofail-nr extraction is stale"
+BO11_OUT="$(env -u CARGO_TARGET_DIR -u AUTOPILOT_BUILD_OUT_DIR bash "$BO_DRIVER" default "$TEST_WORK/bo-pick-fns.sh" "$TEST_WORK/bo-cargofail-nr-fns.sh" "$BO11_BASE" 2>"$TEST_WORK/bo-cargofail-nr.err")"
+BO11_LEAF="/tmp/autopilot-build-$(bo_get "$BO11_OUT" RUN_ID)"
+if [ -e "$BO11_LEAF" ]; then
+  assert_eq "0" "0" "cargofail red: without the rmdir the empty leaf survives (the residue the fix removes)"
+else
+  fail "cargofail red control did not reproduce: the leaf is gone even without the rmdir"
+fi
+rm -rf -- "$BO11_LEAF"
 
 # Negative control (red before green): a mutated argv without the network
 # isolation is caught by the very check above.

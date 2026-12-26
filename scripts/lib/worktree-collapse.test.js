@@ -219,15 +219,20 @@ test('no git config is written anywhere', () => {
 test('refusals: sparse, foreign bits, index.lock, dirty, untracked, gitlink, main checkout', () => {
   const m = loadModule(MODULE);
   const cases = [];
- // sparse
+ // sparse (cone): collapses, expand restores the sparse shape
   {
     const fx = makeFixture();
     git(fx.wt, ['sparse-checkout', 'set', 'sub']);
     const before = git(fx.wt, ['config', '--list', '--show-origin']).toString();
+    const lsBefore = git(fx.wt, ['ls-files', '-v']).toString();
     const r = m.collapse(fx.wt, {});
-    assert.strictEqual(r.ok, false);
-    assert.strictEqual(r.reason, 'already_sparse');
-    assert.strictEqual(m.inspect(fx.wt).state, 'none', 'no marker written');
+    assert.strictEqual(r.ok, true, `sparse collapse ok: ${JSON.stringify(r)}`);
+    assert.strictEqual(r.reason, 'collapsed');
+    assert.strictEqual(m.inspect(fx.wt).state, 'collapsed');
+    const e = m.expand(fx.wt, {});
+    assert.strictEqual(e.ok, true, `sparse expand ok: ${JSON.stringify(e)}`);
+    assert.strictEqual(git(fx.wt, ['ls-files', '-v']).toString(), lsBefore,
+      'expand restores the sparse shape');
     assert.strictEqual(git(fx.wt, ['config', '--list', '--show-origin']).toString(), before,
       'sparse config untouched');
     fs.rmSync(fx.repo, { recursive: true, force: true });
@@ -874,7 +879,7 @@ test('round negative controls: each new check is red on a broken copy, green on 
  // n5: final full check removed -> expand reports ok with a skip-worktree bit left (red)
   {
     const p = writeMutant('worktree-collapse.mut-n5.js', [[
-      'const bitsLeft = skipWorktreePaths(wt);', 'const bitsLeft = [];']]);
+      'const bitsLeftAll = skipWorktreePaths(wt);', 'const bitsLeftAll = [];']]);
     const code = SCENARIO(`
       const cp = require('child_process');
       m.collapse(wt, {});
@@ -1207,8 +1212,8 @@ test('resume negative controls: each repair step is red on a broken copy, green 
   // gets re-folded over an assume-unchanged edit instead of refusing (red).
   {
     const p = writeMutant('worktree-collapse.mut-r3.js', [[
-      'const flagged = hiddenFlaggedPaths(wt);',
-      'const flagged = marker ? [] : hiddenFlaggedPaths(wt);']]);
+      'const flaggedAll = hiddenFlaggedPaths(wt);',
+      'const flaggedAll = marker ? [] : hiddenFlaggedPaths(wt);']]);
     const f5 = makeFixture();
     const k = killAtStage('after_bits', f5.wt, p);
     assert.strictEqual(k.signal, 'SIGKILL', 'r3 fixture: child killed itself mid-collapse');
@@ -1794,7 +1799,7 @@ test('fold-safety negative controls: each new check is red on a broken copy, gre
   //    deliberately deleted tracked file (red).
   {
     const p = writeMutant('worktree-collapse.mut-marker.js', [[
-      "{ state: 'collapsing', head, at: new Date().toISOString(), ...((dirtyInfo || keepDisk.race) ? { dirty: true } : {}) }",
+      "{ state: 'collapsing', head, at: new Date().toISOString(), ...(isSparse ? { sparse: true } : {}), ...((dirtyInfo || keepDisk.race) ? { dirty: true } : {}) }",
       "{ state: 'collapsing', head, at: new Date().toISOString() }"]]);
     const killScript = "const m=require(process.argv[1]);const wt=process.argv[2];" +
       'm.collapse(wt,{saveDirty:true,onStage:(s)=>{if(s==="after_marker")process.kill(process.pid,"SIGKILL")}});';
@@ -2707,6 +2712,109 @@ exec ${JSON.stringify(which)} "$@"
   assert.ok(parsed.reason === 'verify_failed' || parsed.reason === 'collapsed' || parsed.reason === 'restore_failed',
     JSON.stringify(parsed));
   assert.ok(elapsed < 5000, `returned in ${elapsed}ms`);
+  cleanupFx(fx);
+});
+
+// ---- sparse-checkout trees: collapse folds the checked-out files, expand keeps big/ out ----
+function makeSparseFixture() {
+  const fx = makeFixture();
+  fs.mkdirSync(path.join(fx.wt, 'big'), { recursive: true });
+  fs.writeFileSync(path.join(fx.wt, 'big', 'a.txt'), 'big-a\n');
+  fs.writeFileSync(path.join(fx.wt, 'big', 'b.txt'), 'big-b\n');
+  git(fx.wt, ['add', 'big']);
+  git(fx.wt, ['commit', '-q', '-m', 'big dir']);
+  git(fx.wt, ['sparse-checkout', 'set', '--no-cone', '/*', '!/big/']);
+  return fx;
+}
+test('sparse tree collapses and expands back to the original sparse shape', () => {
+  const m = loadModule(MODULE);
+  const fx = makeSparseFixture();
+  assert.ok(!fs.existsSync(path.join(fx.wt, 'big', 'a.txt')), 'fixture: big/ checked out away');
+  const before = snapshot(fx.wt);
+  const lsBefore = git(fx.wt, ['ls-files', '-v']).toString();
+  const r = m.collapse(fx.wt, {});
+  assert.strictEqual(r.ok, true, `collapse ok: ${JSON.stringify(r)}`);
+  assert.strictEqual(r.reason, 'collapsed');
+  assert.ok(!fs.existsSync(path.join(fx.wt, 'root.txt')), 'checked-out files folded');
+  assert.ok(!fs.existsSync(path.join(fx.wt, 'big', 'a.txt')), 'big/ still absent');
+  const gd = gitDirOf(fx.wt);
+  assert.ok(fs.existsSync(path.join(gd, 'ap-collapse.json.sparse')), '.sparse sidecar written');
+  const e = m.expand(fx.wt, {});
+  assert.strictEqual(e.ok, true, `expand ok: ${JSON.stringify(e)}`);
+  assert.ok(!fs.existsSync(path.join(fx.wt, 'big', 'a.txt')), 'big/ stays absent after expand');
+  assert.deepStrictEqual(snapshot(fx.wt), before, 'other files byte-identical');
+  assert.strictEqual(cleanVerdict(fx.wt), '', 'status clean after expand');
+  assert.strictEqual(git(fx.wt, ['ls-files', '-v']).toString(), lsBefore,
+    'ls-files -v identical to before collapse');
+  assert.ok(!fs.existsSync(path.join(gd, 'ap-collapse.json.sparse')), '.sparse removed');
+  cleanupFx(fx);
+});
+
+test('sparse expand without the .sparse file fails restore_failed and touches nothing', () => {
+  const m = loadModule(MODULE);
+  const fx = makeSparseFixture();
+  assert.strictEqual(m.collapse(fx.wt, {}).ok, true);
+  const gd = gitDirOf(fx.wt);
+  const sidecar = path.join(gd, 'ap-collapse.json.sparse');
+  const saved = fs.readFileSync(sidecar);
+  fs.unlinkSync(sidecar);
+  const e = m.expand(fx.wt, {});
+  assert.strictEqual(e.ok, false, `expand refused: ${JSON.stringify(e)}`);
+  assert.strictEqual(e.reason, 'restore_failed');
+  assert.ok(!fs.existsSync(path.join(fx.wt, 'root.txt')), 'no file written out');
+  assert.strictEqual(m.inspect(fx.wt).state, 'collapsed', 'still collapsed');
+  fs.writeFileSync(sidecar, saved);
+  const e2 = m.expand(fx.wt, {});
+  assert.strictEqual(e2.ok, true, `expand succeeds once the sidecar is back: ${JSON.stringify(e2)}`);
+  assert.ok(fs.existsSync(path.join(fx.wt, 'root.txt')), 'files restored');
+  assert.ok(!fs.existsSync(path.join(fx.wt, 'big', 'a.txt')), 'big/ still absent');
+  cleanupFx(fx);
+});
+
+test('a sparse path put back on disk by hand still refuses with hidden_index_flags', () => {
+  const m = loadModule(MODULE);
+  const fx = makeSparseFixture();
+  fs.mkdirSync(path.join(fx.wt, 'big'), { recursive: true });
+  fs.writeFileSync(path.join(fx.wt, 'big', 'a.txt'), 'hand-edited\n');
+  // git clears the skip-worktree bit once the file is back on disk, so the changed
+  // content is caught by the dirty check (hidden_index_flags when the bit survives).
+  const r = m.collapse(fx.wt, {});
+  assert.strictEqual(r.ok, false, `refused: ${JSON.stringify(r)}`);
+  assert.ok(['dirty', 'hidden_index_flags'].includes(r.reason), `refusal reason: ${r.reason}`);
+  assert.strictEqual(fs.readFileSync(path.join(fx.wt, 'big', 'a.txt'), 'utf8'), 'hand-edited\n',
+    'the hand-written file stays');
+  assert.strictEqual(m.inspect(fx.wt).state, 'none', 'no marker written');
+  cleanupFx(fx);
+});
+
+test('a non-sparse tree gets no sparse field and no .sparse file', () => {
+  const m = loadModule(MODULE);
+  const fx = makeFixture();
+  assert.strictEqual(m.collapse(fx.wt, {}).ok, true);
+  const gd = gitDirOf(fx.wt);
+  const marker = JSON.parse(fs.readFileSync(path.join(gd, 'ap-collapse.json'), 'utf8'));
+  assert.ok(!('sparse' in marker), 'no sparse field on a plain tree');
+  assert.ok(!fs.readdirSync(gd).includes('ap-collapse.json.sparse'), 'no .sparse file');
+  assert.strictEqual(m.expand(fx.wt, {}).ok, true);
+  assert.ok(!fs.readdirSync(gd).some((f) => f.startsWith('ap-collapse')), 'nothing left');
+  cleanupFx(fx);
+});
+
+test('interrupted sparse collapse re-collapses and big/ still stays out', () => {
+  const m = loadModule(MODULE);
+  const fx = makeSparseFixture();
+  const lsBefore = git(fx.wt, ['ls-files', '-v']).toString();
+  const r1 = m.collapse(fx.wt, { onStage: (s) => { if (s === 'after_bits') throw new Error('interrupt'); } });
+  assert.strictEqual(r1.ok, false, 'interrupted collapse reports failure');
+  assert.strictEqual(m.inspect(fx.wt).state, 'collapsing', 'marker left collapsing');
+  const r2 = m.collapse(fx.wt, {});
+  assert.strictEqual(r2.ok, true, `re-collapse ok: ${JSON.stringify(r2)}`);
+  assert.ok(!fs.existsSync(path.join(fx.wt, 'big', 'a.txt')), 'big/ absent after re-collapse');
+  const e = m.expand(fx.wt, {});
+  assert.strictEqual(e.ok, true, `expand ok: ${JSON.stringify(e)}`);
+  assert.ok(!fs.existsSync(path.join(fx.wt, 'big', 'a.txt')), 'big/ still absent after expand');
+  assert.strictEqual(git(fx.wt, ['ls-files', '-v']).toString(), lsBefore,
+    'sparse shape restored');
   cleanupFx(fx);
 });
 

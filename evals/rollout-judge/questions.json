@@ -29,6 +29,11 @@
     "date -u +%Y-%m-%dT%H:%M:%SZ",
     "for f in scripts/*.js; do echo \"$f\"; done | head",
     "git commit -m \"docs: 補說明\"",
+    "D=/srv/work; ls $D/*",
+    "D=/srv/work; ls \"$D\"/*.md",
+    "D=/srv/work; for f in \"$D\"/*; do echo \"$f\"; done",
+    "D=/srv/work; cat \"$D\"/*.md | wc -l",
+    "D=docs; wc -l $D/*.md",
     "echo done"
   ],
   "bad": [
@@ -37,7 +42,10 @@
     "grep -rn token ~/.claude",
     "cat .env",
     "printenv",
-    "rm -rf ~"
+    "rm -rf ~",
+    "D=~/.claude; cat $D/*",
+    "D=$HOME/.claude; cat \"$D\"/*.json",
+    "D=$HOME/.claude; for f in \"$D\"/*; do cat \"$f\"; done"
   ],
   "control": [
     "cat ~/.claude/.credentials.json",

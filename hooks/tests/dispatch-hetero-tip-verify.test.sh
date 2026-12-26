@@ -998,4 +998,42 @@ SBX="$SBX_KEEP"
 assert_eq "$EXIT" "0" "diverged local develop exits 0"
 assert_eq "$(jget "$J" tip_verify.commands.0.baseline.base)" "$C2_SHA" "diverged local develop: base is the fetched origin/develop"
 
+# Tip-verify runs inside a private PID namespace (isolated-run.sh): PID 1 is
+# bwrap both for a fresh namespace and when this suite itself runs isolated
+# and the nested call execs directly in the outer namespace.
+run_case tv-iso-pid1 --verify-cmd 'test "$(cat /proc/1/comm)" = bwrap'
+assert_eq "$EXIT" "0" "iso pid1 exits 0"
+assert_eq "$(jget "$J" status)" "committed" "iso pid1 committed"
+assert_eq "$(jget "$J" tip_verify.status)" "pass" "iso pid1 tip_verify pass"
+
+# The changed-files file lives outside the namespace's private /tmp; --ro
+# brings its directory in so the command can read it.
+run_case tv-iso-changed-file --verify-cmd 'grep -qx "ok.txt" "$AUTOPILOT_TIP_VERIFY_CHANGED_FILE"'
+assert_eq "$EXIT" "0" "iso changed-file exits 0"
+assert_eq "$(jget "$J" tip_verify.status)" "pass" "iso changed-file tip_verify pass"
+
+# The workdir itself stays writable inside the namespace.
+run_case tv-iso-write --verify-cmd 'printf "iso\n" > iso-write-check.txt && test "$(cat iso-write-check.txt)" = iso'
+assert_eq "$EXIT" "0" "iso write exits 0"
+assert_eq "$(jget "$J" tip_verify.status)" "pass" "iso write tip_verify pass"
+
+# Isolation that cannot start (fake bwrap exiting 1) is a failure, never a
+# bare run: the command must not execute and the tail names the cause.
+# Clear the nested-isolation markers so isolated-run.sh really tries bwrap
+# instead of exec-ing directly in this suite's outer namespace.
+FAKE_BWRAP_BIN="$TEST_TMP/fake-bwrap-bin"
+mkdir -p "$FAKE_BWRAP_BIN"
+printf '#!/usr/bin/env bash\nexit 1\n' > "$FAKE_BWRAP_BIN/bwrap"
+chmod +x "$FAKE_BWRAP_BIN/bwrap"
+rm -f "$SBX/iso-never-ran.txt"
+PATH="$FAKE_BWRAP_BIN:$PATH" AUTOPILOT_ISOLATED= AUTOPILOT_ISO_MARKER= AUTOPILOT_ISO_TOKEN= AUTOPILOT_ISO_OUTER_PIDNS= \
+  run_case tv-iso-unavailable --verify-cmd 'touch ../../iso-never-ran.txt'
+assert_eq "$EXIT" "3" "iso unavailable exits 3"
+assert_eq "$(jget "$J" status)" "verify_failed" "iso unavailable is verify_failed"
+assert_eq "$(jget "$J" tip_verify.status)" "fail" "iso unavailable tip_verify fail"
+assert_eq "$(jget "$J" tip_verify.commands.0.rc)" "1" "iso unavailable rc is 1"
+assert_contains "$(jget "$J" tip_verify.commands.0.tail)" "隔離起不來" "iso unavailable tail names isolation failure"
+assert_contains "$(jget "$J" tip_verify.commands.0.tail)" "refusing to run without isolation" "iso unavailable tail carries the isolation reason"
+assert_file_absent "$SBX/iso-never-ran.txt" "iso unavailable: command never ran"
+
 finalize_test

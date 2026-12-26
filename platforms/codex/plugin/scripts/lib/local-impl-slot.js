@@ -41,6 +41,18 @@ function childEnv(env) {
   return result;
 }
 
+// AUTOPILOT_LOCAL_MODEL_ALLOW (comma-separated, set by redo-dispatch from
+// dispatch.redo_models): exact, case-insensitive model-name match. Unset/empty = no limit;
+// a candidate with no model name is not in the list.
+function parseModelAllowlist(env) {
+  const raw = env && typeof env.AUTOPILOT_LOCAL_MODEL_ALLOW === 'string' ? env.AUTOPILOT_LOCAL_MODEL_ALLOW : '';
+  const list = raw.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+  return list.length ? new Set(list) : null;
+}
+function modelInAllowlist(allow, model) {
+  return !!allow && typeof model === 'string' && allow.has(model.toLowerCase());
+}
+
 function readConfig(env) {
   const file = configPath({ env });
   try {
@@ -692,6 +704,7 @@ function filterFullSteps(steps, caps) {
 
 async function chooseEndpoint(env, endpoints, knownEndpoints = {}, leaseConfig, guard) {
   const rrFile = endpoints.length > 1 ? roundRobinFile(env) : null;
+  const allow = parseModelAllowlist(env);
   const ordered = rrFile ? rotateByPrevious(endpoints, previousFamily(rrFile), endpointFamily) : endpoints;
   const failures = [];
   let leaseFailure;
@@ -705,6 +718,10 @@ async function chooseEndpoint(env, endpoints, knownEndpoints = {}, leaseConfig, 
     // (Fleet 01M9K9EM79). Fix: probe it for reachability with the token, same auth
     // headers as endpoint-probe.js. The lease branch stays first.
     const token = info.ready && info.tokenEnv ? String(env[info.tokenEnv] || '') : '';
+    if (allow && info.ready && !info.health && leaseConfig && !modelInAllowlist(allow, info.model)) {
+      failures.push(`${family}=not_in_allowlist`);
+      continue;
+    }
     if (info.ready && !info.health && leaseConfig) {
       const lease = await acquireLocalLease({ env, cfg: leaseConfig, endpoint: info, family });
       if (lease.choose) {
@@ -718,6 +735,10 @@ async function chooseEndpoint(env, endpoints, knownEndpoints = {}, leaseConfig, 
     const probeable = info.ready && (info.health || token);
     const result = probeable ? await probeLocalHealth(info, token, HTTP_TIMEOUT_MS, endpoint, env) : { error: 'endpoint_not_ready' };
     if (!result.error) {
+      if (allow && !modelInAllowlist(allow, result.model)) {
+        failures.push(`${family}=not_in_allowlist`);
+        continue;
+      }
       // An optional guard rejects a served model id the caller must not dispatch (e.g. a
       // fallback seat whose id cc-shim does not recognize); the rejection counts as a probe
       // failure and the next candidate is tried.
@@ -1198,6 +1219,8 @@ module.exports = {
   previousFamily,
   recordFamily,
   chooseEndpoint,
+  parseModelAllowlist,
+  modelInAllowlist,
   selectByPool,
   probeLocalHealth,
   probeLaneValue,

@@ -12,14 +12,14 @@ const MAX_BUNDLE = 50 * 1024 * 1024;
 const HEX40 = /^[0-9a-f]{40}$/;
 const HEX_ID = /^[0-9a-f]{16,64}$/;
 
-function git(args) { return spawnSync('git', args, { encoding: 'utf8' }); }
+function git(args) { return spawnSync('git', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }); }
 function gitOk(args) {
   const r = git(args);
   return r.status === 0 ? (r.stdout || '').trim() : null;
 }
 function fleetBin() { return process.env.AUTOPILOT_FLEET_BIN || 'fleet'; }
 function runFleet(args) {
-  const r = spawnSync(fleetBin(), args, { encoding: 'utf8' });
+  const r = spawnSync(fleetBin(), args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
   if (r.error) return { status: 1, missing: r.error.code === 'ENOENT', error: r.error };
   return r;
 }
@@ -48,6 +48,9 @@ function doSend(argv) {
   if (error) return usageError(error);
   if (pos.length !== 1) return usageError('usage: autopilot handover send <branch> [--base <ref>] [--to <addr>] [--task <id>] [--json]');
   const branch = pos[0];
+  if (branch.startsWith('-')) return usageError(`branch must not start with "-": ${branch}`);
+  if (opt.base && opt.base.startsWith('-')) return usageError(`--base must not start with "-": ${opt.base}`);
+  if (opt.to && opt.to.startsWith('-')) return usageError(`--to must not start with "-": ${opt.to}`);
   const head = gitOk(['rev-parse', '--verify', `${branch}^{commit}`]);
   if (!head || !HEX40.test(head)) return usageError(`branch does not resolve to a commit: ${branch}`);
   let base;
@@ -65,10 +68,11 @@ function doSend(argv) {
   const count = Number(gitOk(['rev-list', '--count', `${base}..${head}`]));
   if (!Number.isFinite(count) || count < 1) return usageError('no new commits on the branch');
   const repo = path.basename(gitOk(['rev-parse', '--show-toplevel']) || process.cwd());
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'autopilot-handover-'));
-  const bundlePath = path.join(tmp, 'handover.bundle');
-  const tmpRef = `refs/autopilot/handover/${crypto.randomBytes(8).toString('hex')}`;
+  let tmp;
   try {
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'autopilot-handover-'));
+    const bundlePath = path.join(tmp, 'handover.bundle');
+    const tmpRef = `refs/autopilot/handover/${crypto.randomBytes(8).toString('hex')}`;
     if (git(['update-ref', tmpRef, head]).status !== 0) return fail('git update-ref failed');
     let br;
     try { br = git(['bundle', 'create', bundlePath, tmpRef, `^${base}`]); }
@@ -87,26 +91,28 @@ function doSend(argv) {
     const m = out.match(/([0-9a-f]{64})/);
     if (!m) return fail('fleet upload output contains no 64-hex fingerprint');
     if (m[1] !== digest) return fail('fleet upload fingerprint does not match local sha256');
-    const names = gitOk(['diff', '--name-only', `${base}..${head}`]);
-    const fileCount = names ? names.split('\n').filter(Boolean).length : 0;
+    const names = git(['diff', '--name-only', `${base}..${head}`]);
+    if (names.status !== 0) return fail('git diff --name-only failed', names);
+    const fileCount = (names.stdout || '').split('\n').filter(Boolean).length;
     const id = digest.slice(0, 32);
     const lines = [`repo: ${repo}`, `branch: ${branch}`, `base: ${base.slice(0, 12)}`,
       `head: ${head}`, `commits: ${count}`, `files: ${fileCount}`, `handover: ${id}`,
       `autopilot handover take ${id} --head ${head} --base ${base}`];
     if (opt.task) lines.splice(1, 0, `task_id: ${opt.task}`);
     const text = lines.join('\n');
+    let printed = false;
     if (opt.json) console.log(JSON.stringify({ repo, branch, base, head, commits: count, files: fileCount, id }));
-    else console.log(text);
+    else { console.log(text); printed = true; }
     if (opt.to) {
       const sent = runFleet(['send', opt.to, text]);
       if (sent.missing || sent.status !== 0) {
         console.error('檔案已上傳，訊息沒送出');
-        console.log(text); // let the operator paste it themselves
+        if (!printed) console.log(text); // let the operator paste it themselves
         return 1;
       }
     }
     return 0;
-  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+  } finally { if (tmp) fs.rmSync(tmp, { recursive: true, force: true }); }
 }
 
 function doTake(argv) {
@@ -119,9 +125,10 @@ function doTake(argv) {
   if (!opt.head || !HEX40.test(opt.head)) return usageError('--head must be a 40-hex commit');
   if (opt.base !== undefined && !HEX40.test(opt.base)) return usageError('--base must be a 40-hex commit');
   const head = opt.head, base = opt.base;
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'autopilot-handover-'));
-  const file = path.join(tmp, 'handover.bundle');
+  let tmp;
   try {
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'autopilot-handover-'));
+    const file = path.join(tmp, 'handover.bundle');
     const f = runFleet(['fetch', id, '--out', file]);
     if (f.missing) return fail(`fleet program not found: ${fleetBin()}`);
     if (f.status !== 0) return fail('fleet fetch failed', f);
@@ -159,7 +166,7 @@ function doTake(argv) {
       console.log('還沒合併；由這個 repo 的負責席審查後合併');
     }
     return 0;
-  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+  } finally { if (tmp) fs.rmSync(tmp, { recursive: true, force: true }); }
 }
 
 const HELP = `Usage: autopilot handover <send|take> [options]

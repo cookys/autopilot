@@ -201,3 +201,19 @@ test('10: temp dir removed after success and failure', () => {
   assert.equal(handover(src, ['send', 'no-such-branch']).status, 2);
   assert.deepEqual(tmpEntries(), before);
 });
+
+test('11: send failure with --to prints the take line exactly once (non-json)', () => {
+  const { src, base } = makeSource();
+  const r = handover(src, ['send', 'feat/work', '--base', base, '--to', 'ns/host-a/seat-b'], { FLEET_SEND_FAIL: '1' });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /檔案已上傳，訊息沒送出/);
+  const takeLines = r.stdout.split('\n').filter((l) => l.startsWith('autopilot handover take '));
+  assert.equal(takeLines.length, 1, `take line printed ${takeLines.length} times:\n${r.stdout}`);
+});
+
+test('12: values starting with "-" (branch, --base, --to) are usage errors, exit 2', () => {
+  const { src, base } = makeSource();
+  assert.equal(handover(src, ['send', '-x']).status, 2, 'branch -x');
+  assert.equal(handover(src, ['send', 'feat/work', '--base', '-x']).status, 2, '--base -x');
+  assert.equal(handover(src, ['send', 'feat/work', '--base', base, '--to', '-x']).status, 2, '--to -x');
+});

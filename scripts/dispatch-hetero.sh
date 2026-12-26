@@ -726,6 +726,17 @@ for _lane_slot_fd in /proc/self/fd/*; do
   esac
   [ -n "${HETERO_ORIG_STDERR:-}" ] && [ "$_lane_slot_n" = "$HETERO_ORIG_STDERR" ] && continue
   _lane_slot_target="$(readlink "$_lane_slot_fd" 2>/dev/null)" || continue
+  # Same phantom-holder class for the worktree lifetime lock: a caller may hand us an fd
+  # on <worktree>/.autopilot-worktree.lock (a foreman holds one across its dispatches).
+  # Our detached children — the progress watcher's `sleep`, the watchdog nap — outlive
+  # this process and would keep that flock answerable on the shared open file
+  # description, so a managed reap reads "lifetime_lock_held" and preserves worktrees
+  # whose owners are gone. Closing our copy only drops our refcount; the caller's own
+  # fd and lock are untouched. This process opens its own lifetime lock only later,
+  # during run setup, so nothing of ours matches here.
+  case "$_lane_slot_target" in
+    */.autopilot-worktree.lock) eval "exec ${_lane_slot_n}>&-" 2>/dev/null || true ;;
+  esac
   # Bash case '*' matches '/', so */engines/*/slot.* would also close
   # .../engines/<engine>/logs/slot.stderr. Require single path components:
   # .../engines/<engine>/slot.<id>

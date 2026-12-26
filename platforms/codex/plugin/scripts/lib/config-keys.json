@@ -4506,6 +4506,42 @@
       "relates": []
     },
     {
+      "name": "AUTOPILOT_WHEN_POLL_MS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": 5000,
+      "readers": [
+        "scripts/lib/cli-when.js"
+      ],
+      "doc": null,
+      "relates": []
+    },
+    {
+      "name": "AUTOPILOT_WHEN_UNTIL_TIMEOUT_MS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": 30000,
+      "readers": [
+        "scripts/lib/cli-when.js"
+      ],
+      "doc": null,
+      "relates": []
+    },
+    {
+      "name": "AUTOPILOT_WHEN_DETACH_MODE",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": "auto",
+      "readers": [
+        "scripts/lib/cli-when.js"
+      ],
+      "doc": null,
+      "relates": []
+    },
+    {
       "name": "AUTOPILOT_DISPATCH_DEPTH",
       "kind": "env",
       "audience": "internal",

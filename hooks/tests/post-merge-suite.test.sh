@@ -7,6 +7,9 @@
 # The scratch repo's only selected suite is red on head AND red on base, so a successful base
 # comparison leaves new_red empty (a pre-existing red, not a new one) — that is what makes the
 # positive control green and the failure case's "unknown" the only signal of trouble.
+# Cases 6-9 cover --once: an existing receipt for the sha ends the call without running (green 0,
+# red 1), a held per-sha lock ends it with 5, and a receipt naming a different sha does not
+# suppress the run (positive control).
 # suite-timeout-secs: 180
 . "$(dirname "$0")/lib.sh"
 
@@ -133,5 +136,86 @@ timeout 5 bash "$PMS" --merged >"$TEST_TMP/pms-merged.out" 2>"$TEST_TMP/pms-merg
 assert_eq "2" "$?" "case5: --merged without a value exits 2 within 5 s"
 assert_contains "$(cat "$TEST_TMP/pms-merged.err")" "post-merge-suite: --merged needs a value" \
   "case5: the error names --merged"
+
+# ── --once helpers (cases 6-9) ──
+
+# Runs post-merge-suite --once in <repo>; the lock state is pinned under TEST_TMP so a --once run
+# never touches the real state dir. Sets PMS_RC and writes PMS_OUT/PMS_ERR.
+run_pms_once() { # <repo> <out> [ENV=VAL ...]
+  local repo="$1" out="$2"; shift 2
+  local base head
+  base=$(git -C "$repo" rev-parse HEAD~1)
+  head=$(git -C "$repo" rev-parse HEAD)
+  PMS_OUT="$TEST_TMP/pms-once.out"; PMS_ERR="$TEST_TMP/pms-once.err"
+  ( cd "$repo" && env PATH="$FLEET_STUB_DIR:$PATH" \
+      AUTOPILOT_GATE_RECEIPT=off AUTOPILOT_TEST_POST_MERGE_MAX_S=120 XDG_STATE_HOME="$TEST_TMP/state" \
+      "$@" bash "$PMS" --once --merged "$head" --base "$base" --notify test-user --out "$out" \
+      >"$PMS_OUT" 2>"$PMS_ERR" )
+  PMS_RC=$?
+}
+
+# A fake repo whose selected suite touches <marker> when it runs, so "no test ran" is observable.
+make_repo_with_marker() { # <dir> <marker>
+  make_repo "$1"
+  printf '#!/usr/bin/env bash\ntouch "%s"\nnode "$ROOT/scripts/other.js" >/dev/null 2>&1 || true\nexit 1\n' "$2" \
+    > "$1/hooks/tests/other.test.sh"
+  printf 'console.log("other-changed-2");\n' > "$1/scripts/other.js"
+  git -C "$1" add -A
+  git -C "$1" -c user.email=t@t -c user.name=t commit -q -m marker-suite
+}
+
+# Writes a merge-gate receipt note on <attach-to> whose sha field names <content-sha>.
+write_receipt_note() { # <repo> <attach-to> <content-sha> <result>
+  git -C "$1" -c user.email=t@t -c user.name=t notes --ref=refs/notes/merge-gate-receipts add \
+    -m "{\"sha\":\"$3\",\"result\":\"$4\",\"time\":\"2026-12-26T00:00:00Z\"}" "$2"
+}
+
+# ── Case 6: --once with a green receipt for the sha -> exit 0, no test ran ──
+REPO6="$TEST_TMP/repo6"; OUT6="$TEST_TMP/out6"; mkdir -p "$OUT6"
+make_repo_with_marker "$REPO6" "$TEST_TMP/marker6"
+head6=$(git -C "$REPO6" rev-parse HEAD)
+write_receipt_note "$REPO6" "$head6" "$head6" green
+run_pms_once "$REPO6" "$OUT6"
+assert_eq "0" "$PMS_RC" "case6: a green receipt ends the call with 0 (rc=$PMS_RC)"
+assert_contains "$(cat "$PMS_OUT")" "receipt exists sha=$head6 result=green" "case6: prints the receipt line"
+assert_file_absent "$TEST_TMP/marker6" "case6: no test ran"
+assert_file_absent "$OUT6/post-merge.json" "case6: no run summary was written"
+
+# ── Case 7: --once with a red receipt for the sha -> exit 1, no test ran ──
+REPO7="$TEST_TMP/repo7"; OUT7="$TEST_TMP/out7"; mkdir -p "$OUT7"
+make_repo_with_marker "$REPO7" "$TEST_TMP/marker7"
+head7=$(git -C "$REPO7" rev-parse HEAD)
+write_receipt_note "$REPO7" "$head7" "$head7" red
+run_pms_once "$REPO7" "$OUT7"
+assert_eq "1" "$PMS_RC" "case7: a red receipt ends the call with 1 (rc=$PMS_RC)"
+assert_contains "$(cat "$PMS_OUT")" "receipt exists sha=$head7 result=red" "case7: prints the receipt line"
+assert_file_absent "$TEST_TMP/marker7" "case7: no test ran"
+assert_file_absent "$OUT7/post-merge.json" "case7: no run summary was written"
+
+# ── Case 8: --once while another process holds the per-sha lock -> exit 5, no test ran ──
+REPO8="$TEST_TMP/repo8"; OUT8="$TEST_TMP/out8"; mkdir -p "$OUT8"
+make_repo_with_marker "$REPO8" "$TEST_TMP/marker8"
+head8=$(git -C "$REPO8" rev-parse HEAD)
+once_dir8="$TEST_TMP/state/autopilot-dev/post-merge-once"
+mkdir -p "$once_dir8"
+{ exec {holder8_fd}>"$once_dir8/$head8.lock"; } 2>/dev/null || fail "case8: cannot open the holder lock file"
+flock -n "$holder8_fd" || fail "case8: cannot take the holder lock"
+run_pms_once "$REPO8" "$OUT8"
+assert_eq "5" "$PMS_RC" "case8: a held lock ends the call with 5 (rc=$PMS_RC)"
+assert_contains "$(cat "$PMS_OUT")" "already running sha=$head8" "case8: prints the already-running line"
+assert_file_absent "$TEST_TMP/marker8" "case8: no test ran"
+assert_file_absent "$OUT8/post-merge.json" "case8: no run summary was written"
+
+# ── Case 9 (positive control): the receipt names a different sha -> the run proceeds as usual ──
+REPO9="$TEST_TMP/repo9"; OUT9="$TEST_TMP/out9"; mkdir -p "$OUT9"
+make_repo_with_marker "$REPO9" "$TEST_TMP/marker9"
+head9=$(git -C "$REPO9" rev-parse HEAD)
+base9=$(git -C "$REPO9" rev-parse HEAD~1)
+write_receipt_note "$REPO9" "$head9" "$base9" green
+run_pms_once "$REPO9" "$OUT9"
+assert_eq "0" "$PMS_RC" "case9: a receipt for another sha does not suppress the run (rc=$PMS_RC)"
+assert_file_exists "$OUT9/post-merge.json" "case9: the run wrote its summary"
+assert_file_exists "$TEST_TMP/marker9" "case9: the suite actually ran"
+assert_not_contains "$(cat "$PMS_OUT")" "receipt exists" "case9: no receipt line"
 
 finalize_test "post-merge-suite"

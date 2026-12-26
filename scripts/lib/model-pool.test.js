@@ -473,7 +473,12 @@ test('bad feed format warns once per process', () => {
 
 test('resolve-dispatch with the example feed still resolves reviewer and Claude planner', () => {
   const box = sandbox();
-  writeStub(box.bin, feedOkBody(exampleDoc()));
+  const doc = exampleDoc();
+  // Pin the reviewer start with the test's own fake roster row (neon) instead
+  // of relying on the shipped default; the example fixture predates it.
+  doc.role_pools.reviewer.cloud.unshift(
+    { runner: 'agy', model: 'gemini-4-neon-high', hint: 'default reviewer' });
+  writeStub(box.bin, feedOkBody(doc));
   const env = envFor(box, {
     AUTOPILOT_POOL_MECH_ROUTE: '0',
     AUTOPILOT_LOCAL_FIRST: '0',
@@ -482,7 +487,7 @@ test('resolve-dispatch with the example feed still resolves reviewer and Claude 
   const resolve = path.join(ROOT, 'scripts', 'resolve-dispatch.sh');
   const reviewer = spawnSync('bash', [resolve, '--role', 'reviewer'], { env, encoding: 'utf8', cwd: ROOT });
   assert.equal(reviewer.status, 0, reviewer.stderr);
-  assert.match(reviewer.stdout, /"model":"grok-4.7"/);
+  assert.match(reviewer.stdout, /"model":"gemini-4-neon-high"/);
   const planner = spawnSync('bash', [resolve, '--role', 'planner'], { env, encoding: 'utf8', cwd: ROOT });
   assert.equal(planner.status, 0, planner.stderr);
   assert.match(planner.stdout, /"model":"sonnet"/);

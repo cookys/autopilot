@@ -121,9 +121,9 @@ const BUILTIN_ROLE_POOLS = Object.freeze({
   },
   reviewer: {
     cloud: [
-      { runner: 'grok', model: 'grok-4.7', hint: 'default reviewer; stays off the Claude family' },
-      { runner: 'agy', model: 'gemini-4-neon-high', hint: 'agy reviewer' },
+      { runner: 'agy', model: 'gemini-4-neon-high', hint: 'default reviewer' },
       { runner: 'codex', model: 'gpt-6.1-terra', hint: 'codex reviewer' },
+      { runner: 'grok', model: 'grok-4.7', hint: 'reviewer; stays off the Claude family' },
       { runner: 'claude-native', model: 'sonnet', hint: 'Claude reviewer when the routing table or override names it' },
       { runner: 'claude-native', model: 'opus', hint: 'Claude reviewer when the routing table or override names it' },
       { runner: 'claude-native', model: 'haiku', hint: 'Claude reviewer when the routing table or override names it' },

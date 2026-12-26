@@ -92,22 +92,28 @@ test('off: no log row', () => {
   fs.rmSync(home, { recursive: true, force: true });
 });
 
-test('read-only agent types pass the PM Fleet-Task gate without a task id', () => {
+test('read-only agent types pass without a task id; read-only Role on general-purpose is denied in enforce', () => {
+  // PM Console Fleet-Task admission gate was removed 2026-12-19 (dispatch-model-guard.js:423-425),
+  // so no task id no longer denies either type. The remaining contrast: a read-only type
+  // passes, while a read-only Role dispatched on write-capable general-purpose is denied in enforce.
   const { home, env } = sandbox();
-  const e = { ...env, AUTOPILOT_SEAT_ROLE: 'pm' };
+  const e = { ...env, AUTOPILOT_SEAT_ROLE: 'pm', AUTOPILOT_READONLY_ROLE_GUARD: 'enforce' };
   const ti = { subagent_type: 'autopilot:probe', model: 'haiku', prompt: 'Engine: haiku\nRole: probe\nlook' };
   assert.notStrictEqual(run(GUARD, e, ti, home).decision, 'deny');
-  const ti2 = { ...ti, subagent_type: 'general-purpose' };
+  const ti2 = { ...ti, subagent_type: 'general-purpose', prompt: 'Engine: haiku\nRole: reviewer\nlook' };
   assert.strictEqual(run(GUARD, e, ti2, home).decision, 'deny');
   fs.rmSync(home, { recursive: true, force: true });
 });
 
 test('subagent-budget: Lane-less Engine brief on a read-only type is exempt from lane_missing', () => {
   const { home, env } = sandbox();
+  // Default mode is warn, which intentionally neither prints nor blocks lane_missing
+  // (subagent-budget.js:1586-1587); remind mode is needed to observe the deny contrast.
+  const e = { ...env, AUTOPILOT_SUBAGENT_BUDGET_MODE: 'remind' };
   const b = `Engine: haiku\nFleet-Task: ${TASK}\nlook`;
-  const ok = run(BUDGET, env, { subagent_type: 'probe', model: 'haiku', prompt: b }, home);
+  const ok = run(BUDGET, e, { subagent_type: 'probe', model: 'haiku', prompt: b }, home);
   assert.ok(!/lane_missing|valid "Lane:"/.test(ok.r.stdout + ok.r.stderr), ok.r.stdout);
-  const bad = run(BUDGET, env, { subagent_type: 'general-purpose', model: 'haiku', prompt: b }, home);
+  const bad = run(BUDGET, e, { subagent_type: 'general-purpose', model: 'haiku', prompt: b }, home);
   assert.match(bad.r.stdout + bad.r.stderr, /Lane:/);
   fs.rmSync(home, { recursive: true, force: true });
 });

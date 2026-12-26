@@ -6659,12 +6659,15 @@ const otherHash = otherProject.replace(/[^a-zA-Z0-9]/g, '-');
 const otherMemory = path.join(home, '.claude', 'projects', otherHash, 'memory');
 fs.mkdirSync(otherProject, { recursive: true });
 fs.mkdirSync(otherMemory, { recursive: true });
-fs.mkdirSync(ownMemory, { recursive: true });
 const ownSub = path.join(cwd, 'sub');
 fs.mkdirSync(ownSub, { recursive: true });
 const cfgSettings = path.join(home, '.claude', 'settings.json');
 const memHeredoc = (body) => `cat > a.md <<'EOF'\n${body}\nEOF`;
 test('01MAHJ9DHE0ZHNA2NJV09P8M1R: cd into the own project memory rides the read exception', () => {
+  const ownProjectDir = path.join(home, '.claude', 'projects', ownHash);
+  try { if (fs.lstatSync(ownProjectDir).isSymbolicLink()) fs.rmSync(ownProjectDir, { force: true }); }
+  catch (e) { if (e.code !== 'ENOENT') throw e; }
+  fs.mkdirSync(ownMemory, { recursive: true });
   const allowedCases = [
     `cd ${ownMemory} && ls`,
     `cd ${ownMemory} && ls | head; ${memHeredoc('# note')}\necho '- a' >> MEMORY.md`,
@@ -6754,10 +6757,14 @@ test('guardmem5: cd into own memory via a symlinked seat-config projects dir rid
     denied(call('Bash', { command: `cd ${linkedMemory} && cat MEMORY.md` }, env2));
     denied(call('Bash', { command: `cd ${linkedMemory} && ls -la` }, env2));
   }
+  fs.rmSync(path.join(profile, 'projects'), { force: true });
 });
 test('guardmem5: a symlink inside the memory dir bars the cd exception, direct and linked layouts', () => {
   fs.mkdirSync(ownMemory, { recursive: true });
   const profile = path.join(temp, 'profiles', 'guardmem5');
+  fs.mkdirSync(profile, { recursive: true });
+  try { fs.symlinkSync(path.join(home, '.claude', 'projects'), path.join(profile, 'projects')); }
+  catch (e) { if (e.code !== 'EEXIST') throw e; }
   const linkedMemory = path.join(profile, 'projects', ownHash, 'memory');
   const plain = { CLAUDE_CONFIG_DIR: profile, AUTOPILOT_CLAUDE_HOME_REDLINE_ACCOUNTS: 'someone-else' };
   const fileLink = path.join(ownMemory, 'evil.md');
@@ -6778,4 +6785,5 @@ test('guardmem5: a symlink inside the memory dir bars the cd exception, direct a
   fs.symlinkSync(cfgSettings, deepLink);
   try { denied(call('Bash', { command: `cd ${ownMemory} && ls` })); }
   finally { fs.rmSync(deepLink, { force: true }); fs.rmSync(sub, { recursive: true, force: true }); }
+  fs.rmSync(path.join(profile, 'projects'), { force: true });
 });

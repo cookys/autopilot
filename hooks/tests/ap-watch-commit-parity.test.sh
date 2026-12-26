@@ -9,6 +9,7 @@ set -u
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 BIN="${AUTOPILOT_AP_WATCH_COMMIT:-}"
 [ -n "$BIN" ] && [ -x "$BIN" ] || { echo "skip: set AUTOPILOT_AP_WATCH_COMMIT" >&2; exit 0; }
+. "$ROOT/hooks/tests/lib.sh"
 
 SCRATCH="$ROOT/.scratch/ap-watch-parity-$$"
 mkdir -p "$SCRATCH"

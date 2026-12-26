@@ -889,7 +889,7 @@ mkdir -p "$MUT_ROOT/scripts"
 for _mut_f in "$REPO_ROOT"/scripts/*; do ln -s "$_mut_f" "$MUT_ROOT/scripts/$(basename "$_mut_f")"; done
 rm -f "$MUT_ROOT/scripts/dispatch-hetero.sh"
 sed_mutant "$REPO_ROOT/scripts/dispatch-hetero.sh" "$MUT_ROOT/scripts/dispatch-hetero.sh" \
-  's#^  if \[ -z "\$_rb_holder" \]; then#  if true; then#' || exit 1
+  's#^  if \[ -z "\$_rb_holder" \] && \[ "\$_rb_behind" -eq 0 \]; then#  if true; then#' || exit 1
 bash -n "$MUT_ROOT/scripts/dispatch-hetero.sh" || fail "branch-held-mutant: mutated script is not valid bash (sed anchor drifted)"
 new_target branch-held-mutant
 BRANCH_holder="$(case_branch branch-held-mutant)"

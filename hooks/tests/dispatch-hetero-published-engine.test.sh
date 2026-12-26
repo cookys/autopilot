@@ -541,6 +541,18 @@ for __v in $(compgen -e | grep -E '^(AUTOPILOT_ENDPOINT_|AUTOPILOT_LOCAL_|AUTOPI
 export AUTOPILOT_ENDPOINTS_ENV="$TEST_TMP/no-endpoints.env"
 unset AUTOPILOT_DATA_CLASS_LANES_PATH AUTOPILOT_DATA_CLASS_LANE_MODE LANES
 export AUTOPILOT_FLEET_TASK=01MAF5TRCK0CETR6Q0D2DNC9CF
+# Since 2026-12-23 a cc-shim dispatch on a listed local endpoint implies --sandbox
+# bwrap (dispatch-hetero.sh require_local_implementer_sandbox) and needs a
+# disk-backed worktree parent outside the repo (local-sandbox-parent.js,
+# fail-closed): without both the real dispatch below dies in precondition with no
+# manifest. The shared sealed fixture plays that shape where a real bwrap cannot
+# start (its fake bwrap parses the sealed argv) and pins
+# AUTOPILOT_LOCAL_SANDBOX_PARENT through the product's own judge when the ambient
+# chain cannot qualify — same adoption as dispatch-hetero-local-default.test.sh.
+# Sourced AFTER the reset loop above, which unsets every AUTOPILOT_LOCAL_* var and
+# would otherwise erase the fixture's pin.
+. "$(dirname "$0")/lib/sealed-fixture.sh"
+sealed_fixture_install "$TEST_TMP/bin"
 cat > "$TEST_TMP/bin/claude" <<'EOF_CLAUDE'
 #!/usr/bin/bash
 cat >/dev/null
@@ -605,4 +617,6 @@ run_case e2e-glimmer --grok-bin "$TEST_TMP/bin/grok"
 assert_eq "$CASE_EXIT" 0 'e2e: unpinned dispatch after kestrel-2 row removed exits 0'
 assert_neq "$(manifest_get model)" kestrel-2 'e2e: row removed: manifest model is not kestrel-2'
 
+sealed_fixture_shim_leak_check published-engine
+sealed_fixture_cleanup
 finalize_test

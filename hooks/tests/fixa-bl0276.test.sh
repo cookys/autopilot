@@ -1,7 +1,19 @@
 #!/usr/bin/env bash
-# BL-0276: quoted open-decision path, first-line reply wording, shared autocompact buffer,
+# BL-0276: quoted open-decision path, reply-marker wording, shared autocompact buffer,
 # token-discipline --check exit 3 when nothing is installed.
 # RED at 50e9b5350: 3 passed, 8 failed — space path's first node arg was ".../plugin" not ".../plugin dir/scripts/open-decision.js" (guard and session-start); session-start wording was "bad"; handoff source still had literal 33000; --check exit was 1 when nothing was installed; two "not installed" lines were WARN (INFO count 0); drift left WARNINGS at 5 -> 5.
+# RED at 8681968 (2026-12-27): 8 passed, 4 failed — all four are the test falling behind the product, not a product break:
+#   (a) the space-path copy predated the guard's shared transcript reader: owner-question-guard.js:32 now requires
+#       hooks/transcript-reader-lib.js (which requires hooks/state-checkpoint-lib.js), neither copied -> MODULE_NOT_FOUND,
+#       empty reason, both quoting assertions read '';
+#   (b) since Fleet-Task 01M9JGGC86QZG68P7YXQS9DZ87 "open a card" (open-decision.js) is pm/lead-only
+#       (src/hooks/handlers/session-start.js:19-26; a solo seat — no $HOME/.autopilot/team.json — is told to ask via
+#       request-decision.js), so buildBaseContext carried no "node <path> open --category" line to match: the two
+#       session-start quoting assertions read '';
+#   (c) the same change removed the first-line sentence from the startup context (session-start.js:133-135: the brief
+#       first line is enforced at dispatch time by dispatch-model-guard), so the wording pin's "a message whose first
+#       line is [待決回覆]" phrase no longer occurs -> "bad". The wording assertion now pins the marker-semantics line
+#       the context does state and still rejects the old false "starting with" claim (see the wording section).
 . "$(dirname "$0")/lib.sh"
 
 GUARD_SRC="$REPO_ROOT/hooks/owner-question-guard.js"
@@ -22,8 +34,18 @@ mkdir -p "$SPACE/hooks/lib" "$SPACE/scripts/lib" "$SPACE/src/hooks/handlers"
 cp "$GUARD_SRC" "$SPACE/hooks/owner-question-guard.js"
 cp -R "$REPO_ROOT/hooks/lib/." "$SPACE/hooks/lib/"
 cp -R "$REPO_ROOT/hooks/_shared" "$SPACE/hooks/_shared"
+# The guard reads its transcript tail through hooks/transcript-reader-lib.js (owner-question-guard.js:32),
+# which in turn needs hooks/state-checkpoint-lib.js:27. Both sit at hooks/ top level, outside the lib/ and
+# _shared/ copies above; without them the copied guard dies with MODULE_NOT_FOUND (RED at 8681968 (a)).
+cp "$REPO_ROOT/hooks/transcript-reader-lib.js" "$SPACE/hooks/transcript-reader-lib.js"
+cp "$REPO_ROOT/hooks/state-checkpoint-lib.js" "$SPACE/hooks/state-checkpoint-lib.js"
 cp -R "$REPO_ROOT/scripts/lib/." "$SPACE/scripts/lib/"
 cp "$START_SRC" "$SPACE/src/hooks/handlers/session-start.js"
+# "open a card" (open-decision.js) is pm/lead-only since Fleet-Task 01M9JGGC86QZG68P7YXQS9DZ87
+# (session-start.js:19-26); the seat's role comes from $HOME/.autopilot/team.json (scripts/lib/team.js:20-23).
+# A pm seat makes buildBaseContext carry the open-decision line this suite's quoting assertions guard.
+mkdir -p "$TEST_TMP/.autopilot"
+printf '%s\n' '{"role":"pm"}' > "$TEST_TMP/.autopilot/team.json"
 printf '%s\n' '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Should I continue?"}]}}' > "$TEST_TMP/transcript.jsonl"
 
 GUARD_REASON="$(HOME="$TEST_TMP" node -e '
@@ -83,14 +105,20 @@ process.stdout.write("ok");
 assert_eq "$PLAIN_START" "ok" "session-start: a path without spaces stays unquoted"
 
 # --- wording ---
+# The first-line sentence itself left the startup context on purpose (Fleet-Task 01M9JGGC86QZG68P7YXQS9DZ87,
+# session-start.js:133-135: dispatch-model-guard enforces the brief first line at dispatch time), so the old
+# "a message whose first line is [待決回覆]" pin can no longer hold (RED at 8681968 (c)). What the context must
+# still state is what the marker DOES — "[待決回覆]: act; cards close." (session-start.js:158,162) — which matches
+# the real close rule (hooks/advisory-relay.js closeDecideReply: cards close only when the FIRST line is exactly
+# [待決回覆], not merely when a message "starts with" it), and the false old claim must not return.
 WORD="$(HOME="$TEST_TMP" node -e '
 const { buildBaseContext } = require(process.argv[1]);
 const t = buildBaseContext("/tmp");
-const good = t.includes("a message whose first line is [待決回覆]");
+const good = t.includes("[待決回覆]: act; cards close");
 const bad = t.includes("starting with [待決回覆]");
 process.stdout.write(good && !bad ? "ok" : "bad");
 ' "$START_SRC")"
-assert_eq "$WORD" "ok" "session-start names the first line and drops the starting-with claim"
+assert_eq "$WORD" "ok" "session-start names the reply marker's act/close semantics and drops the starting-with claim"
 
 # --- shared buffer ---
 BUF="$(node -e '

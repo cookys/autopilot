@@ -19,7 +19,7 @@
  * is allowed with `model` rewritten to "sonnet" via hookSpecificOutput.updatedInput (every
  * other tool_input field verbatim) plus one advisory line naming the original model. Any
  * other pending deny reason still denies the whole dispatch; non-Claude chairs are never
- * downgraded to sonnet, and mode: ask is unchanged. The Model-Reason line also
+ * downgraded to sonnet, and mode: ask and mode: warn are unchanged. The Model-Reason line also
  * acknowledges the guarded-engine check (like `(intentional: …)` — which alone no longer
  * suffices for opus/fable). Every opus/fable dispatch that reaches that gate appends one
  * JSONL line {ts, session, lane, model, reason|null, allowed[, downgraded]} to
@@ -1143,12 +1143,14 @@ try {
     && /^Engine:/.test(firstLine)
     && (INTENTIONAL_RE.test(firstLine) || brainReason !== null);
 
-  // Missing Model-Reason only: downgrade to sonnet via updatedInput on the allow path. Any
-  // other pending denial keeps the whole dispatch denied; mode: ask and non-Claude chairs keep
-  // their existing rule and are never rewritten to sonnet.
+  // Missing Model-Reason only: downgrade to sonnet via updatedInput on the allow path — and
+  // only in a mode that blocks (remind, the default). Any other pending denial keeps the whole
+  // dispatch denied; mode: ask, mode: warn (remind-only: the original model proceeds) and
+  // non-Claude chairs keep their existing rule and are never rewritten to sonnet.
   const downgraded = brainReason === null
     && isOpusFableModel(modelRaw)
     && config.mode !== 'ask'
+    && config.mode !== 'warn'
     && chairIsClaude()
     && denials.length === 0;
 

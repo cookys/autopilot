@@ -241,7 +241,9 @@ assert_eq 0 "$__RUN_EXIT" "case11-exit"
 assert_eq "" "$__RUN_STDOUT" "case11-silent"
 unset DISPATCH_GUARD_CONFIG_OVERRIDE
 
-# Case 12: Config mode: warn → model fable: stdout empty, stderr non-empty
+# Case 12: Config mode: warn → model fable without Model-Reason: remind-only never rewrites
+# the model (PM ruling, fleet 01MAM0TYW9Q45M7T0KVAXZJBYD) — the dispatch proceeds on fable and
+# the reminder rides stderr + additionalContext; no permissionDecision, no sonnet downgrade.
 printf '%s\n' "- mode: warn" > "$TEST_TMP/config12.md"
 export DISPATCH_GUARD_CONFIG_OVERRIDE="$TEST_TMP/config12.md"
 PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"fable","prompt":"Engine: fable@agy effort=low\nRole: probe\n'"$COST_FABLE_OPUS"'\nDo work."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
@@ -249,7 +251,9 @@ run_hook dispatch-model-guard.js "$PAYLOAD"
 assert_eq 0 "$__RUN_EXIT" "case12-exit"
 assert_contains "$__RUN_STDOUT" '"additionalContext"' "case12-stdout-advisory"
 assert_not_contains "$__RUN_STDOUT" '"permissionDecision"' "case12-warn never permissionDecision"
-assert_contains "$__RUN_STDERR" "沒寫 Model-Reason，已改用 sonnet" "case12-stderr-carries-warn-advisory"
+assert_not_contains "$__RUN_STDOUT" '"model":"sonnet"' "case12-warn keeps the original model (no downgrade rewrite)"
+assert_contains "$__RUN_STDERR" "requires its justification" "case12-stderr-carries-warn-reminder"
+assert_not_contains "$__RUN_STDERR" "已改用 sonnet" "case12-warn stderr no longer carries the downgrade advisory"
 unset DISPATCH_GUARD_CONFIG_OVERRIDE
 
 # Case 13: Config garbage mode: yolo → model fable reminded/denied (fail-closed, no dialog)

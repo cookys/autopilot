@@ -179,3 +179,57 @@ test('downloaded ledger row carries downgraded and brain-tier-report.js still re
     fs.rmSync(state, { recursive: true, force: true });
   }
 });
+
+// The warn-vs-default pair below shares one input: an opus dispatch with no Model-Reason line.
+const missingReasonToolInput = {
+  model: 'opus',
+  subagent_type: 'general-purpose',
+  description: 'check the tests',
+  prompt: 'Engine: opus\nRole: probe\nDo work.',
+};
+
+test('warn mode keeps the original model: opus without Model-Reason proceeds with the reminder, ledger allowed with no downgraded', () => {
+  const { state, env } = baseEnv();
+  const cfg = path.join(state, 'guard-config.md');
+  fs.writeFileSync(cfg, '- mode: warn\n');
+  const warnEnv = { ...env, DISPATCH_GUARD_CONFIG_OVERRIDE: cfg };
+  try {
+    const res = runGuard({ tool_name: 'Agent', cwd: state, tool_input: { ...missingReasonToolInput } }, warnEnv);
+    assert.equal(res.status, 0, res.stderr);
+    const out = res.json.hookSpecificOutput;
+    assert.notEqual(out.permissionDecision, 'deny');
+    // Remind-only host (mode: warn): the model is never rewritten, the dispatch proceeds as sent.
+    assert.equal(out.updatedInput, undefined);
+    assert.match(res.stderr, /requires its justification/);
+    assert.match(out.additionalContext, /requires its justification/);
+    const ledgerFile = path.join(warnEnv.AUTOPILOT_STATE_DIR, 'brain-tier-dispatch.jsonl');
+    const rows = fs.readFileSync(ledgerFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].model, 'opus');
+    assert.equal(rows[0].reason, null);
+    assert.equal(rows[0].allowed, true);
+    assert.ok(!('downgraded' in rows[0]), 'warn-mode row must not carry downgraded');
+  } finally {
+    fs.rmSync(state, { recursive: true, force: true });
+  }
+});
+
+test('default mode rewrites the same opus input to sonnet', () => {
+  const { state, env } = baseEnv();
+  try {
+    const toolInput = { ...missingReasonToolInput };
+    const res = runGuard({ tool_name: 'Agent', cwd: state, tool_input: toolInput }, env);
+    assert.equal(res.status, 0, res.stderr);
+    const out = res.json.hookSpecificOutput;
+    assert.notEqual(out.permissionDecision, 'deny');
+    assert.deepEqual(out.updatedInput, { ...toolInput, model: 'sonnet' });
+    assert.ok(out.additionalContext.includes('沒寫 Model-Reason，已改用 sonnet'), out.additionalContext);
+    const ledgerFile = path.join(env.AUTOPILOT_STATE_DIR, 'brain-tier-dispatch.jsonl');
+    const rows = fs.readFileSync(ledgerFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].allowed, false);
+    assert.equal(rows[0].downgraded, 'sonnet');
+  } finally {
+    fs.rmSync(state, { recursive: true, force: true });
+  }
+});

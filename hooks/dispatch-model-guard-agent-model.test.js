@@ -11,11 +11,30 @@ const { spawnSync } = require('node:child_process');
 const HOOK_PATH = path.resolve(__dirname, 'dispatch-model-guard.js');
 
 function runGuard(payload, env = {}) {
+  // Hermetic seat/config env: the hook resolves seat and chair from ANTHROPIC_* /
+  // AUTOPILOT_CHAIR_FAMILY and reads DISPATCH_GUARD_CONFIG_OVERRIDE, so a caller shell
+  // behind a local proxy would flip these cases onto the non-Claude-seat path. Same
+  // strip list as dispatch-model-guard-autofill.test.js baseEnv().
+  const inherited = { ...process.env };
+  for (const key of [
+    'AUTOPILOT_DISPATCH_MODEL_GUARD_MODE',
+    'AUTOPILOT_CHAIR_FAMILY',
+    'AUTOPILOT_PACE_FILE',
+    'AUTOPILOT_QUOTA_MIRROR',
+    'DISPATCH_GUARD_CONFIG_OVERRIDE',
+    'DISABLE_AUTOUPDATER',
+    'ANTHROPIC_BASE_URL',
+    'ANTHROPIC_MODEL',
+    'ANTHROPIC_DEFAULT_SONNET_MODEL',
+    'CLAUDE_CODE_SUBAGENT_MODEL',
+  ]) {
+    delete inherited[key];
+  }
   const res = spawnSync(process.execPath, [HOOK_PATH], {
     input: JSON.stringify(payload),
     encoding: 'utf8',
     env: {
-      ...process.env,
+      ...inherited,
       AUTOPILOT_DISPATCH_MODEL_GUARD_MODE: '',
       AUTOPILOT_MECHANICAL_REROUTE: 'off',
       AUTOPILOT_FLEET_TASK: '01M7ZDSR7X7C6GVSB6T3Q6YC3G',

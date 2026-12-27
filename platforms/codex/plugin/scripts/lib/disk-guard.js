@@ -30,8 +30,9 @@
 // "at least 1 GiB free" — the percentage and large-disk rules do not apply — so a P0 reclaim ticket
 // can still be dispatched on a nearly full disk; below 1 GiB it still refuses.
 // --estimated-bytes: what the coming checkout will write; it is taken off the free space before the
-// rule is applied — except in lane mode with a measured reservation, which already contains the
-// checkout size — and the refusal names free, estimate and threshold. Omitted = unchanged.
+// rule is applied — the lane threshold under a measured reservation is the only exception, because
+// that reservation already contains the checkout size — and the refusal names free, estimate and
+// threshold. Omitted = unchanged.
 // --fallback: when the lane-threshold rule refuses the primary disk, try other roots with the same
 // threshold on that disk's own numbers: disk_guard.fallback_roots (string array, env
 // AUTOPILOT_DISK_GUARD_FALLBACK_ROOTS ':'-separated wins), else a scan of other local filesystems'
@@ -536,16 +537,18 @@ function main(argv) {
   const largeMin = !reclaim && Number.isFinite(free.total) && (free.total >= 500 * gib || (fallback && laneMode))
     ? largeDiskMinGb()
     : LARGE_MIN_DEFAULT;
-  // Checkout bytes this run will write are spent before the rule is applied — except in lane mode
-  // with a measured estimate, which already contains the checkout size and would count it twice.
+  // Checkout bytes this run will write are spent before a rule is applied. The only exception is
+  // the lane threshold line: a measured lane estimate already contains the checkout size and would
+  // count it twice, so spentCheckout() is 0 there. The reclaim, large-disk and percentage rules
+  // always spend the estimate, so a large fallback disk is judged on the space left after checkout.
   // A percent-only fixture has no byte count to spend them from, so it keeps the plain percentage
   // rule.
   const spentCheckout = () => (measuredLane ? 0 : checkoutEstimate || 0);
   const enough = (space, count) => {
-    const left = space.bytes - spentCheckout();
+    const left = space.bytes - (checkoutEstimate || 0);
     if (reclaim) return left >= gib;
     if (space.total >= 500 * gib) return left >= largeMin * gib;
-    if (!percent) return left >= neededFor(count) * gib;
+    if (!percent) return space.bytes - spentCheckout() >= neededFor(count) * gib;
     return (Number.isFinite(space.total) ? (100 * left) / space.total : space.pct) >= min;
   };
   if (enough(free, flight.count)) return 0;

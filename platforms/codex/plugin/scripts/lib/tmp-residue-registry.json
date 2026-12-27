@@ -168,7 +168,7 @@
    "kind": "scratch",
    "owner": "scripts/dispatch-hetero.sh",
    "retention_days": 1,
-   "reason": "grok strace log of one worker round under lib/big-tmp.js's root (pattern also covers the .part and .pos sidecars). A normal end is removed by the parent cleanup() or by the detached child's EXIT trap (grok_boundary_drop). A round killed before that trap runs leaves its files there: the next grok dispatch start sweeps them (scripts/lib/grok-boundary-sweep.js, only records older than 24 h that no live process holds open or names, max 50 per run), and the host's daily cleanup timer stays the backstop for the rest."
+   "reason": "grok strace log of one worker round under lib/big-tmp.js's root (pattern also covers the .part and .pos sidecars). A normal end is removed by the parent cleanup() or by the detached child's EXIT trap (grok_boundary_drop). A round killed before that trap runs leaves its files there: the next grok dispatch start only lists records older than 24 h into a stale list (scripts/lib/grok-boundary-stale-list.js writes stateDir()/grok-boundary-stale.list, one full path per line, oldest first) and deletes nothing; actual removal is a separate, PM-registered batch pass over the listed full paths — re-check before each removal that no process still holds the file, the list is evidence of age, not of absence of users — and the host's daily cleanup timer stays the backstop for the rest."
   },
   {
    "pattern": "dispatch-oom-count-*",

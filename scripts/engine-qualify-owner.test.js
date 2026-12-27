@@ -3,6 +3,7 @@
 'use strict';
 
 const assert = require('assert');
+const { spawnSync } = require('child_process');
 const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
@@ -202,6 +203,30 @@ function main() {
       invalid.ledger_transition.previous_event_hash = 'ledger_head_invalid';
       check(ownerRuleViolations(invalid).includes('ledger-continuity'), 'malformed matching ledger ids violate continuity');
     }
+  }
+
+  // Sandbox-dependent cases below all go through runQualification, whose
+  // precondition (engine-qualify.js verifySandboxRuntime) requires a working
+  // bwrap isolation probe. On a host where the kernel refuses unprivileged
+  // user namespaces that precondition can never pass, so those cases are
+  // skipped loudly — not counted as passed — while the pre-sandbox corpus /
+  // rule checks above still run. Probe with the product's exact argument
+  // list so a genuine product failure (probe would pass, cases fail) is
+  // not masked as a SKIP.
+  const sandboxProbe = spawnSync('/usr/bin/bwrap', [
+    '--die-with-parent', '--new-session', '--unshare-pid', '--unshare-net',
+    '--ro-bind', '/usr', '/usr',
+    '--symlink', 'usr/bin', '/bin',
+    '--symlink', 'usr/lib', '/lib',
+    '--symlink', 'usr/lib64', '/lib64',
+    '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp',
+    '--dir', '/work', '--chdir', '/work', '--clearenv', '/bin/true',
+  ], { encoding: 'utf8', timeout: 10_000 });
+  if (sandboxProbe.error || sandboxProbe.status !== 0) {
+    process.stdout.write('SKIP engine-qualify-owner: reviewer sandbox isolation probe failed (bwrap cannot create a new namespace on this host); sandbox-dependent qualification cases were not run and do not count as passed\n');
+    if (assertions !== 59) throw new Error(`engine-qualify-owner: expected exactly 59 pre-sandbox assertions before SKIP, got ${assertions}`);
+    process.stdout.write(`owner qualifier: ${assertions} pre-sandbox assertions passed\n`);
+    return;
   }
 
   const passed = runMode('honest', 'honest');

@@ -31,13 +31,15 @@ export AUTOPILOT_SETTLE_MS=0
 export AGY_STUB_MODELS="$(printf 'gemini-3.7-flash-high\tGemini 3.7 Flash (High)')"
 mkdir -p "$ENGINE_CAPABILITY_DIR" "$AUTOPILOT_SESSION_MODE_DIR" "$AUTOPILOT_DISPATCH_RUNS_DIR"
 
-if ! command -v bwrap >/dev/null 2>&1; then
-  echo "FAIL [nonclaude-home-deny] bwrap not installed on host"
-  finalize_test; exit 1
-fi
-if ! bwrap --ro-bind / / --dev /dev --proc /proc true >/dev/null 2>&1; then
-  echo "SKIP [nonclaude-home-deny] bwrap cannot create a namespace on this host"
-  finalize_test; exit 0
+# Live-bwrap sections below need a working namespace; the fail-closed
+# (missing/broken bwrap), log-scanner and deny-plan sections do not. Never
+# exit 0 with zero assertions: when bwrap is unusable, run those sections
+# and only skip the live-bwrap ones.
+BWRAP_USABLE=0
+if command -v bwrap >/dev/null 2>&1 && bwrap --ro-bind / / --dev /dev --proc /proc true >/dev/null 2>&1; then
+  BWRAP_USABLE=1
+else
+  echo "SKIP [nonclaude-home-deny] live-bwrap sections: bwrap cannot create a namespace on this host (fail-closed, scanner and deny-plan sections still run)"
 fi
 
 # --- Sandbox HOME + symlinked external targets (never touches real ~/.claude) ---
@@ -303,6 +305,7 @@ assert_jsonl_has_hit() {
   assert_eq "yes" "$ok" "$label: jsonl has valid hit row for runner=$runner"
 }
 
+if [ "$BWRAP_USABLE" = "1" ]; then
 # ============================================================================
 # 1. dispatch-hetero.sh + codex (default ON)
 # ============================================================================
@@ -412,6 +415,7 @@ DIS_OK="$(node -e '
 ' "$DENY_JSONL")"
 assert_eq "yes" "$DIS_OK" "disabled switch: jsonl records disabled row"
 
+fi # end live-bwrap: sections 1-5
 # ============================================================================
 # 6. Fail-closed when bwrap is NOT on PATH
 # ============================================================================
@@ -452,6 +456,7 @@ assert_file_absent "$CALLED_NB" "missing bwrap (author): stub worker never start
 assert_contains "$OUT_NB_AUTH $(cat "$TEST_TMP/err-nb-auth.txt")" "requires bwrap" "missing bwrap (author): clear error mentions requires bwrap"
 assert_eq "nonclaude_home_deny_bwrap_unavailable" "$(json_field "$(last_json "$OUT_NB_AUTH")" error)" "missing bwrap (author): JSON error is nonclaude_home_deny_bwrap_unavailable"
 
+if [ "$BWRAP_USABLE" = "1" ]; then
 # ============================================================================
 # 7. Real codex sandbox smoke test + inner sandbox mode switch
 # ============================================================================
@@ -531,6 +536,7 @@ else
   echo "SKIP [nonclaude-home-deny] real codex sandbox smoke skipped: codex binary not found on PATH"
 fi
 
+fi # end live-bwrap: section 7
 # ============================================================================
 # 8. Passwd homedir also masked + warning when HOME != passwd homedir
 # ============================================================================
@@ -541,6 +547,7 @@ printf '{"s":"CANARY_PW_H1"}\n' > "$PW_H1/.claude/s.json"
 printf '{"s":"CANARY_PW_H2"}\n' > "$PW_H2/.claude/s.json"
 printf '{"j":"CANARY_PW_J2"}\n' > "$PW_H2/.claude.json"
 
+if [ "$BWRAP_USABLE" = "1" ]; then
 PW_CHECK="$(node -e '
   const path = require("path");
   const { execFileSync } = require("child_process");
@@ -561,6 +568,7 @@ PW_CHECK="$(node -e '
 ' "$REPO_ROOT/scripts/lib/nonclaude-home-deny.js" "$PW_H1" "$PW_H2")"
 assert_eq '{"hasH1":true,"hasH2":true,"hasJ2":true,"hasWarn":true,"leaked":false}' "$PW_CHECK" \
   "passwd homedir: denies both HOME and passwd homedir (.claude + .claude.json) and warns"
+fi # end live-bwrap: passwd homedir probe
 
 # Real os.userInfo().homedir warning check (never reads any file under real home)
 PW_CLI_ERR="$(env -u DISPATCH_QUIET HOME="$SBX_HOME" node "$REPO_ROOT/scripts/lib/nonclaude-home-deny.js" resolve-args --home "$SBX_HOME" 2>&1 >/dev/null)"
@@ -655,6 +663,7 @@ SYM_CHECK="$(node -e '
 assert_eq '{"hasProtWarn":true,"homeNotDenied":true,"deepDenied":true,"tooDeepSkipped":true}' "$SYM_CHECK" \
   "symlink handling: warns on protected ancestor, recursively denies projects/ symlinks within depth cap, survives cycles"
 
+if [ "$BWRAP_USABLE" = "1" ]; then
 # ============================================================================
 # 12. G1 + G2 reverse probes: /run/user, /dev/shm, /tmp vs TMPDIR,
 #     .claude.json.bak.1, and throwaway CODEX_HOME in review path
@@ -770,5 +779,6 @@ assert_contains "$REV_CH_TEXT" "TMP_CODEX_RW=1" "review codex: throwaway CODEX_H
 assert_contains "$REV_CH_TEXT" "REAL_CODEX_RW=0" "review codex: real ~/.codex is read-only"
 assert_file_absent "$REV_CH_DIR" "review codex: throwaway CODEX_HOME cleaned up on exit"
 assert_file_absent "$REV_TD_DIR" "review codex: dedicated TMPDIR cleaned up on exit"
+fi # end live-bwrap: section 12
 
 finalize_test

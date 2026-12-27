@@ -1242,7 +1242,8 @@ assert_eq "0" "$EXIT" "author missing FLEET_BIN fails open (exit 0)"
 rm -f "$AU_FLEET_LOG"
 OUT="$(env -u AUTOPILOT_FLEET_TASK -u AUTOPILOT_UPSTREAM_TASK_ID FLEET_BIN="$AU_FLEET_OPEN" AUTOPILOT_DISPATCH_USAGE=off DISPATCH_QUIET=1 "$SCRIPT" --runner codex --model gpt-5.5 --prompt-file "$PROMPT" --bin "$STUB_COD" 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT" "author no-task exits 0"
-assert_file_absent "$AU_FLEET_LOG" "author no-task writes no progress line"
+AU_NOTASK_LINES="$(cat "$AU_FLEET_LOG" 2>/dev/null | grep -c 'task update' || true)"
+assert_eq "0" "$AU_NOTASK_LINES" "author no-task writes no progress line"
 
 OUT="$(env -u AUTOPILOT_FLEET_TASK FLEET_BIN="$AU_FLEET_EXIT3" AUTOPILOT_UPSTREAM_TASK_ID="$AU_TASK_ID" AUTOPILOT_DISPATCH_USAGE=off DISPATCH_QUIET=1 "$SCRIPT" --runner codex --model gpt-5.5 --prompt-file "$PROMPT" --bin "$STUB_COD" 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT" "author fail-soft keeps exit 0 when FLEET_BIN exits 3"

@@ -6,6 +6,7 @@ description: 呼叫任何 fleet 工具（send、watch、upload、fetch、task_*�
 # fleet-usage
 
 先查下表，不要靠推論。`<席>` 寫完整位址 `namespace/courier/member`，`directory` 可以查。
+不確定哪條命令能查用量、等待或單子時，先跑 `autopilot find 'KEYWORD'`（把 `'KEYWORD'` 換成要找的關鍵字；表在 `references/lookup-commands.json`，不複製進來）。
 有同名 MCP 工具時用工具；工具斷線時，右邊的 `fleet …` 命令在 shell 照樣能用。
 被拒絕就把原因抄下來，照「請 PM 做」那段提，不換寫法重試。
 

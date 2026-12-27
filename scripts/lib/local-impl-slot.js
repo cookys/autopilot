@@ -12,6 +12,13 @@
 // No command: HTTP GET <origin>/v1/local/slots (origin from qwen_local), 2s, no token.
 // Tokenless plaintext-private endpoints use GET /v1/models for health, rotating across healthy endpoints via the shared round-robin state file.
 // Token-backed endpoints acquire a gateway lease.
+// --switch-engine --model <id> --endpoint <ep> [--size S|M|...]: free-slot pre-check for an
+// explicitly named local engine (Fleet-Task 01MAQ031YN7KN6CV80WHQQY7DN). Prints one JSON line:
+//   {"switch":true,"from":{model,endpoint},"to":{model,endpoint,sandbox,family},"free":N,"slots":{...}}
+// or {"switch":false,"from":{...},"to":null,"detail":"named_free|slot_query_failed|all_full|named_unresolved"}.
+// Local engines only; the slot query is the existing /v1/local/slots (or AUTOPILOT_LOCAL_SLOTS_CMD);
+// a failed query or an all-full chain keeps the named engine. The chain order lives in
+// routing-table.json local_first.switch_order, 27B (qwen_local) always last.
 
 const fs = require('fs');
 const os = require('os');
@@ -474,17 +481,26 @@ function interpretPayload(o, source, env = process.env, families = LOCAL_FAMILIE
   return null;
 }
 
-function slotsFromCmd(cmd, env, families = LOCAL_FAMILIES) {
+// Raw /v1/local/slots read through AUTOPILOT_LOCAL_SLOTS_CMD. Returns the parsed
+// payload wrapped as { doc } or an error as { error } — never a bare doc, so a
+// payload that itself carries an `error` field cannot read as a fetch failure.
+function runSlotsCmd(cmd, env) {
   const r = spawnSync('timeout', ['--signal=KILL', '3', 'bash', '-c', cmd], {
     env: childEnv(env), encoding: 'utf8', timeout: 5000,
   });
-  if (r.error || r.signal || r.status === 124 || r.status === 137 || r.status == null) return queryFailed('cmd', 'timeout');
-  if (r.status !== 0) return queryFailed('cmd', 'unreachable');
+  if (r.error || r.signal || r.status === 124 || r.status === 137 || r.status == null) return { error: 'timeout' };
+  if (r.status !== 0) return { error: 'unreachable' };
   const line = String(r.stdout || '').split(/\r?\n/).map((s) => s.trim()).find((s) => s.startsWith('{'));
-  if (!line) return queryFailed('cmd', 'malformed');
+  if (!line) return { error: 'malformed' };
   let o;
-  try { o = JSON.parse(line); } catch { return queryFailed('cmd', 'malformed'); }
-  return interpretPayload(o, 'cmd', env, families) || queryFailed('cmd', 'malformed');
+  try { o = JSON.parse(line); } catch { return { error: 'malformed' }; }
+  return { doc: o };
+}
+
+function slotsFromCmd(cmd, env, families = LOCAL_FAMILIES) {
+  const run = runSlotsCmd(cmd, env);
+  if (run.error) return queryFailed('cmd', run.error);
+  return interpretPayload(run.doc, 'cmd', env, families) || queryFailed('cmd', 'malformed');
 }
 
 // Health probes for no_token endpoints carry x-lane (Fleet 01MAEC9WN3ZTB4RSVJZH0F7F47):
@@ -1182,6 +1198,234 @@ async function selectByPool({ env = process.env, role, publishedOnly = false, si
   return { result, poolDoc, publishedOrder, capacity };
 }
 
+// --switch-engine — free-slot pre-check for an explicitly named local engine
+// (Fleet-Task 01MAQ031YN7KN6CV80WHQQY7DN). A `--runner local --model <engine>`
+// dispatch used to queue at a full gateway while sibling local engines sat idle.
+// The chain is local engines only, 27B (qwen_local) always last; a failed slot
+// query or an all-full chain keeps the named engine. Concurrent picks rotate
+// through the shared round-robin state file (roundRobinFile) so several lanes
+// starting at once do not all land on the same engine.
+const SWITCH_CHAIN_DEFAULTS = Object.freeze({
+  // XS/S (and an unknown size) fall a3b -> Glimmer -> GLM -> 27B; M and above never
+  // fall onto a3b. Keys are endpoint names — model, sandbox and runner for each row
+  // resolve at runtime from the routing table / sandbox registry, never hardcoded here.
+  S: Object.freeze(['qwen4_35b_local', 'llmgw', 'glm_local', 'qwen_local']),
+  M: Object.freeze(['llmgw', 'glm_local', 'qwen_local']),
+});
+
+function switchChainForSize(size, table) {
+  const big = ['M', 'L', 'XL'].includes(String(size || '').toUpperCase());
+  const configured = table && table.local_first && table.local_first.switch_order;
+  const list = big ? (configured && configured.M) : (configured && configured.S);
+  const clean = Array.isArray(list) ? list.filter((x) => typeof x === 'string' && x.trim()) : [];
+  return clean.length ? clean : SWITCH_CHAIN_DEFAULTS[big ? 'M' : 'S'];
+}
+
+// One switch candidate: the routing-table implementer row when the name (alias,
+// endpoint or model) matches one, else the sandbox registry record. Needles are
+// every id the gateway may carry for this engine; the slots answer is matched
+// against them, so nothing here hardcodes an endpoint's values.
+function switchCandidate(name, env) {
+  const needle = String(name || '').trim();
+  if (!needle) return null;
+  try {
+    const entry = require('./routing-table').findImplementerEngine(needle);
+    if (entry && entry.local === true && typeof entry.endpoint === 'string' && entry.endpoint.trim()) {
+      const fromRoster = require('./local-sandbox-roster').aliasesOf(require('./local-sandbox-roster').load(), entry.endpoint);
+      return {
+        endpoint: entry.endpoint.trim(),
+        model: typeof entry.model === 'string' && entry.model ? entry.model : entry.endpoint.trim(),
+        sandbox: typeof entry.sandbox === 'string' && entry.sandbox ? entry.sandbox : 'bwrap',
+        family: entry.key || needle,
+        needles: [needle, entry.key, entry.model, entry.endpoint, ...(Array.isArray(entry.aliases) ? entry.aliases : []), ...fromRoster],
+      };
+    }
+  } catch { /* unreadable table: the registry row below */ }
+  try {
+    const roster = require('./local-sandbox-roster');
+    const doc = roster.load();
+    const hit = roster.find(doc, needle);
+    if (hit) {
+      const models = Array.isArray(hit.rec.models) ? hit.rec.models.filter((x) => typeof x === 'string') : [];
+      return {
+        endpoint: hit.key,
+        model: models[0] || hit.key,
+        sandbox: 'bwrap',
+        family: hit.key,
+        needles: [needle, hit.key, ...(Array.isArray(hit.rec.aliases) ? hit.rec.aliases : []), ...models],
+      };
+    }
+  } catch { /* unreadable registry: no row */ }
+  return null;
+}
+
+// The named seat: resolved by the endpoint the dispatch already picked, with the
+// caller's own model id kept (an alias spelling stays the running id).
+function resolveNamedCandidate(model, endpoint, env) {
+  const base = (endpoint ? switchCandidate(endpoint, env) : null) || (model ? switchCandidate(model, env) : null);
+  if (!base) return null;
+  const needles = [...new Set([model, endpoint, ...base.needles].filter((x) => typeof x === 'string' && x && x.trim()))];
+  return { ...base, model: (typeof model === 'string' && model.trim()) || base.model, needles };
+}
+
+function endpointMatchesNeedle(ep, lowerNeedles) {
+  const ids = [];
+  if (typeof ep.id === 'string') ids.push(ep.id.toLowerCase());
+  if (typeof ep.model === 'string') ids.push(ep.model.toLowerCase());
+  const models = ep.models;
+  if (models && typeof models === 'object' && !Array.isArray(models)) {
+    for (const k of Object.keys(models)) ids.push(k.toLowerCase());
+  } else if (Array.isArray(models)) {
+    for (const m of models) {
+      if (typeof m === 'string') ids.push(m.toLowerCase());
+      else if (m && typeof m === 'object') {
+        const id = m.id || m.name || m.alias;
+        if (typeof id === 'string') ids.push(id.toLowerCase());
+      }
+    }
+  }
+  return lowerNeedles.some((n) => ids.includes(n));
+}
+
+// State of one candidate out of a /v1/local/slots payload (Fleet-Task
+// 01MAQ031YN7KN6CV80WHQQY7DN, the 503 "已暫停接單" incident): 停收 beats the full/free
+// decision — a backend whose state is not `up` (paused / down / draining), or an engine
+// the answer does not list at all, is unusable no matter what the free counts read, and
+// only an `up` backend with free slots is pickable. Returns { state, free } where state
+// is one of: free | full | paused | down | draining | <joined states> | absent | unknown
+// (`absent` = not listed, `unknown` = no readable answer; a joined state like
+// `paused+down` marks mixed backends). `free` keeps the freeFromSlotsDoc reading.
+function candidateStateFromSlotsDoc(doc, needles) {
+  if (!doc || typeof doc !== 'object' || Array.isArray(doc)) return { state: 'unknown', free: null };
+  const lower = (needles || []).filter((n) => typeof n === 'string' && n.trim()).map((n) => n.trim().toLowerCase());
+  if (!lower.length) return { state: 'unknown', free: null };
+  if (!Array.isArray(doc.endpoints)) {
+    if (doc.draining === true) return { state: 'draining', free: 0 };
+    if (Number.isInteger(doc.free) && doc.free >= 0) return { state: doc.free > 0 ? 'free' : 'full', free: doc.free };
+    return { state: 'unknown', free: null };
+  }
+  const hit = doc.endpoints.filter((ep) => ep && typeof ep === 'object' && !Array.isArray(ep) && endpointMatchesNeedle(ep, lower));
+  if (!hit.length) return { state: 'absent', free: null };
+  let free = 0;
+  let sawUp = false;
+  const downStates = [];
+  for (const ep of hit) {
+    if (typeof ep.state === 'string' && ep.state !== 'up') { downStates.push(ep.state); continue; }
+    const f = freeOf(ep);
+    if (f === null) continue;
+    sawUp = true;
+    free += f;
+  }
+  if (sawUp) return { state: free > 0 ? 'free' : 'full', free };
+  if (downStates.length) {
+    // Matched backends are all non-up: the engine is 停收, not full.
+    return { state: [...new Set(downStates)].join('+'), free: 0 };
+  }
+  return { state: 'unknown', free: null };
+}
+
+// Free concurrency for one candidate out of a /v1/local/slots payload. Handles the
+// single-endpoint shape ({free, draining}) and the gateway shape ({endpoints:[...]}),
+// matching backends by the candidate's needles. Returns a free count, or null when
+// the payload carries no answer for this candidate (unknown, never treated as full).
+function freeFromSlotsDoc(doc, needles) {
+  return candidateStateFromSlotsDoc(doc, needles).free;
+}
+
+async function switchEngineFor(opts = {}) {
+  const env = opts.env || process.env;
+  const cfg = opts.cfg || readConfig(env);
+  const from = { model: String(opts.model || ''), endpoint: String(opts.endpoint || '') };
+  const named = resolveNamedCandidate(opts.model, opts.endpoint, env);
+  if (!named) return { switch: false, from, to: null, detail: 'named_unresolved' };
+  // 停收 beats full (Fleet-Task 01MAQ031YN7KN6CV80WHQQY7DN): the named seat's state
+  // decides the branch before any free-count reading. `pinned` (--pin-reason given)
+  // keeps the original keep-named behavior for a merely-FULL seat but a pause-like one
+  // still switches — a pin is a preference, following it into a paused seat always
+  // fails. `assumeDead` models the mid-run death (the worker already saw the 503): the
+  // named seat is unusable no matter what the slots answer still claims. `skipEndpoints`
+  // carries the engines this dispatch already tried (one attempt each, ever).
+  const pinned = opts.pinned === true;
+  const assumeDead = opts.assumeDead === true;
+  const skip = new Set((Array.isArray(opts.skipEndpoints) ? opts.skipEndpoints : [])
+    .flatMap((s) => String(s).split(',')).map((s) => s.trim().toLowerCase()).filter(Boolean));
+  let table = null;
+  try { table = require('./routing-table').load(); } catch { /* in-code defaults */ }
+  const seen = new Set([named.endpoint.toLowerCase()]);
+  const chain = switchChainForSize(opts.size, table)
+    .map((name) => switchCandidate(name, env))
+    .filter((c) => c && c.endpoint && !seen.has(c.endpoint.toLowerCase()) && seen.add(c.endpoint.toLowerCase()));
+  const candidates = [named, ...chain];
+  const cmd = Object.prototype.hasOwnProperty.call(env, 'AUTOPILOT_LOCAL_SLOTS_CMD')
+    ? String(env.AUTOPILOT_LOCAL_SLOTS_CMD).trim()
+    : String(cfg.local_slots_cmd || '').trim();
+  const docCache = { byUrl: new Map(), cmdDoc: undefined };
+  const docFor = async (endpoint) => {
+    if (cmd) {
+      if (docCache.cmdDoc === undefined) docCache.cmdDoc = runSlotsCmd(cmd, env);
+      return docCache.cmdDoc && docCache.cmdDoc.error ? null : (docCache.cmdDoc ? docCache.cmdDoc.doc : null);
+    }
+    const info = endpointInfo(env, endpoint);
+    if (!info.ready || !info.baseUrl) return null;
+    const url = slotsUrl(cfg, env, info.baseUrl);
+    if (!url) return null;
+    if (docCache.byUrl.has(url)) return docCache.byUrl.get(url);
+    const res = await httpGet(url, HTTP_TIMEOUT_MS);
+    let doc = null;
+    if (res && !res.error && res.status === 200) {
+      try { doc = JSON.parse(res.body); } catch { doc = null; }
+    }
+    docCache.byUrl.set(url, doc);
+    return doc;
+  };
+  const state = new Map();
+  for (const cand of candidates) {
+    if (skip.has(cand.endpoint.toLowerCase())) {
+      state.set(cand.endpoint, { state: 'tried', free: null });
+      continue;
+    }
+    state.set(cand.endpoint, candidateStateFromSlotsDoc(await docFor(cand.endpoint), cand.needles));
+  }
+  const slots = Object.fromEntries(candidates.map((c) => [c.endpoint, (state.get(c.endpoint) || {}).free ?? null]));
+  const states = Object.fromEntries(candidates.map((c) => [c.endpoint, (state.get(c.endpoint) || {}).state || 'unknown']));
+  const namedState = state.get(named.endpoint) || { state: 'unknown', free: null };
+  const pauseLike = (s) => assumeDead || s === 'paused' || s === 'down' || s === 'draining' || s === 'absent'
+    || (typeof s === 'string' && s.includes('+'));
+  if (!assumeDead && namedState.state === 'unknown') {
+    // No readable answer for the named seat: keep it, exactly like before.
+    return { switch: false, from, to: null, detail: 'slot_query_failed', slots, states };
+  }
+  if (!assumeDead && !pauseLike(namedState.state) && namedState.state === 'full' && pinned) {
+    return { switch: false, from, to: null, detail: 'named_pinned_full', slots, states };
+  }
+  if (!assumeDead && namedState.state === 'free') {
+    return { switch: false, from, to: null, detail: 'named_free', slots, states };
+  }
+  // Named seat unusable (full, pause-like, or dead): the first free chain candidate in
+  // chain order wins, rotated by the shared round-robin state so a burst of lanes
+  // spreads over the free engines. Pause-like chain engines never pick.
+  const freeCandidates = candidates.filter((c) => c.endpoint !== named.endpoint
+    && !skip.has(c.endpoint.toLowerCase())
+    && (state.get(c.endpoint) || {}).state === 'free'
+    && (state.get(c.endpoint) || {}).free > 0);
+  let pick = freeCandidates[0] || null;
+  if (freeCandidates.length > 1) {
+    const rrFile = roundRobinFile(env);
+    pick = rotateByPrevious(freeCandidates, previousFamily(rrFile), (c) => c.endpoint)[0];
+  }
+  if (pick) recordFamily(roundRobinFile(env), pick.endpoint);
+  return {
+    switch: !!pick,
+    from,
+    to: pick ? { model: pick.model, endpoint: pick.endpoint, sandbox: pick.sandbox, family: pick.family } : null,
+    free: pick ? state.get(pick.endpoint).free : undefined,
+    detail: pick ? (pauseLike(namedState.state) ? 'named_paused' : 'named_full')
+      : (pauseLike(namedState.state) ? 'all_unavailable' : 'all_full'),
+    slots,
+    states,
+  };
+}
+
 function modelPoolLine(result, poolDoc, publishedOrder, size) {
   const skipNote = result.detail || result.preferred_detail || result.skipped || '';
   return `local-impl-slot: model-pool source=${poolDoc.source} version=${poolDoc.version == null ? 'unset' : poolDoc.version}`
@@ -1199,6 +1443,20 @@ function modelPoolCapacityLine(result, poolDoc, publishedOrder, capacity, size) 
 }
 
 async function main() {
+  const swIdx = process.argv.indexOf('--switch-engine');
+  if (swIdx >= 0) {
+    const argOf = (name) => {
+      const i = process.argv.indexOf(name);
+      return i >= 0 ? process.argv[i + 1] : undefined;
+    };
+    const skipEndpoints = [];
+    for (let i = swIdx + 1; i < process.argv.length; i++) {
+      if (process.argv[i] === '--skip-endpoint' && i + 1 < process.argv.length) skipEndpoints.push(process.argv[i + 1]);
+    }
+    process.stdout.write(`${JSON.stringify(await switchEngineFor({ model: argOf('--model'), endpoint: argOf('--endpoint'), size: argOf('--size'),
+      pinned: process.argv.includes('--pinned'), assumeDead: process.argv.includes('--assume-dead'), skipEndpoints }))}\n`);
+    return;
+  }
   if (process.argv.includes('--probe-only')) {
     // Load the endpoints env into process.env BEFORE probing, the same way dispatch-hetero.sh
     // does (autopilot_load_endpoints_env). resolve-endpoint.sh loads the file in its OWN child
@@ -1293,4 +1551,10 @@ module.exports = {
   selectByPool,
   probeLocalHealth,
   probeLaneValue,
+  switchEngineFor,
+  switchChainForSize,
+  switchCandidate,
+  candidateStateFromSlotsDoc,
+  freeFromSlotsDoc,
+  runSlotsCmd,
 };

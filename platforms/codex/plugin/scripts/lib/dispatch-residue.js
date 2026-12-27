@@ -21,6 +21,9 @@ const { gitfileIntact, expectedGitdir } = require('./gitfile-intact');
 const KEEP_OUTCOMES = new Set([
   'verify_failed',
   'verify_timeout',
+  'no_matching_test',
+  'verify_env_error',
+  'verify_inconclusive',
   'question_suspected',
   'engine_unavailable',
   'failure',
@@ -413,9 +416,12 @@ function decide(input, existing) {
   // A committed tip is kept until the merge (post-merge phase) or the lane's own end removes it:
   // fleet seats used to rebuild the worktree by hand between closeout and merge (fleet task
   // 01MA5P31X7ZBGZS5WVABSE8FGR). no_op / sealed_no_op carry no commit and still go at closeout.
-  // verify_failed / verify_timeout that carry a tip hold the same commit, so they get the same guard.
+  // verify_failed / verify_timeout / the three "not verified" verdicts carry the same
+  // committed tip, so they get the same guard.
   const tipGuard = (outcome === 'committed'
-    || ((outcome === 'verify_failed' || outcome === 'verify_timeout') && String(input.tip || '').trim() !== '' && !input.noNewCommits))
+    || ((outcome === 'verify_failed' || outcome === 'verify_timeout'
+      || outcome === 'no_matching_test' || outcome === 'verify_env_error' || outcome === 'verify_inconclusive')
+      && String(input.tip || '').trim() !== '' && !input.noNewCommits))
     && input.phase !== 'post-merge' && input.phase !== 'lane-end';
   if (tipGuard) {
     removeWt = false;

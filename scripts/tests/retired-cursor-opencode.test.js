@@ -12,7 +12,17 @@ const ROOT = path.join(__dirname, '..', '..');
 const RETIRED = /cursor|opencode/i;
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'retired-co-'));
 test.after(() => fs.rmSync(home, { recursive: true, force: true }));
-const env = { ...process.env, HOME: home, AUTOPILOT_LIVE_DIR: path.join(home, 'live') };
+// Hermetic env: a reachable-by-config glm local slot (fixed fake URL/token) so
+// resolve-dispatch reaches its pick instead of failing closed on endpoint_not_ready,
+// and a live dir under the temp home so no real state is read.
+const env = {
+  ...process.env,
+  HOME: home,
+  AUTOPILOT_LIVE_DIR: path.join(home, 'live'),
+  AUTOPILOT_ENDPOINT_GLM_URL: 'https://glm.example.invalid/v1',
+  AUTOPILOT_ENDPOINT_GLM_TOKEN: 'test-glm-token',
+  AUTOPILOT_FLEET_READ_CACHE: '0',
+};
 
 // Negative control input: both retired pools look fresh, far behind pace and nearly unused, so the old table picked them.
 const pace = path.join(home, 'pace.json');
@@ -20,24 +30,23 @@ const row = (pool) => ({ pool, class: 'other', status: 'ALERT_behind', stale: fa
 fs.writeFileSync(pace, JSON.stringify({ schema: 'capacity.pace/1', generated_at: new Date().toISOString(),
   rows: [row('cursor'), row('opencode'), { ...row('agy'), status: 'WARN_ahead', used_pct: 80, expected_pct: 30, hours_to_reset: 84 }] }));
 
-function walk(v, p, out) {
-  if (Array.isArray(v)) v.forEach((x, i) => walk(x, `${p}[${i}]`, out));
-  else if (v && typeof v === 'object') {
-    for (const [k, x] of Object.entries(v)) {
-      if (p === '$.pace' && (k === '_why' || k === '_disabled')) continue; // prose and the retirement mechanism itself
-      if (RETIRED.test(k)) out.push(`${p}.${k}`);
-      walk(x, `${p}.${k}`, out);
-    }
-  } else if (typeof v === 'string' && RETIRED.test(v)) out.push(`${p}=${v}`);
-}
-
 for (const file of ['scripts/lib/routing-table.json', 'platforms/codex/plugin/scripts/lib/routing-table.json']) {
-  test(`${file} has no selectable cursor/opencode registration`, () => {
+  test(`${file}: cursor is no selectable seat; opencode only as the CN-gated deepseek-flash seat`, () => {
     const t = JSON.parse(fs.readFileSync(path.join(ROOT, file), 'utf8'));
-    const hits = [];
-    walk(t, '$', hits);
-    assert.deepEqual(hits, []);
-    assert.ok(t.pace._disabled.includes('cursor') && t.pace._disabled.includes('opencode'));
+    // 01MASSMV6GZ231ZP3GB69SF3RZ: _disabled is empty — paid subscriptions, readings and
+    // hit-limit messages gate instead of a static list; cursor is simply not a seat.
+    assert.deepEqual(t.pace._disabled, []);
+    assert.deepEqual(Object.keys(t.pace.pools).filter((k) => RETIRED.test(k) && k !== 'deepseek-flash'), []);
+    for (const [roleName, roleKeys] of Object.entries({ implementer: t.pace.implementer, reviewer: t.pace.reviewer, author: t.pace.author })) {
+      assert.ok(roleKeys.every((k) => !RETIRED.test(k)), `${roleName} list names a retired engine: ${roleKeys}`);
+    }
+    assert.ok(t.pace.paid_subscriptions.cursor === undefined, 'no cursor paid subscription');
+    // opencode survives only as the deepseek-flash seat: CN-gated pool under the
+    // opencode-go subscription cap, never a general role pick. (Lane route2b adds
+    // cloud_cn: true — the game-repo bar reads that flag — and the glm-go sibling
+    // under the same cap.)
+    assert.deepEqual(t.pace.pools['deepseek-flash'], { key: 'deepseek-flash', runner: 'opencode', model: 'opencode-go/deepseek-v4.1-flash', family: 'deepseek', cloud_cn: true, cn_gate: true });
+    assert.equal(t.pace.implementer.includes('deepseek-flash'), true);
   });
 }
 

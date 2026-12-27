@@ -65,6 +65,7 @@
     "key": "kimi",
     "runner": "kimi",
     "model": "kimi-code/kimi-for-coding",
+    "cloud_cn": true,
     "max_parallel": 2
   },
   "minimax": {
@@ -72,6 +73,7 @@
     "runner": "cc-shim",
     "endpoint": "minimax",
     "model": "MiniMax-M3.1-Flash",
+    "cloud_cn": true,
     "max_parallel": 2
   },
   "minimax-m4": {

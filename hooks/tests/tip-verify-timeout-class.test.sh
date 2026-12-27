@@ -138,10 +138,12 @@ assert_neq "$(jget "$J" status)" "committed" "timeout is not scored committed"
 
 # ---------------------------------------------------------------------------
 # (b) NEGATIVE CONTROL: a tip verify that really fails is still verify_failed / 3.
-#     If the timeout class swallowed real failures this case goes red.
+#     If the timeout class swallowed real failures this case goes red. The command
+#     must be red only on the tip (ok.txt exists only there): a base-red command
+#     now classifies verify_inconclusive, not verify_failed.
 # ---------------------------------------------------------------------------
 rm -f "$MARKER"
-run_case tv-timeout-real-fail --verify-cmd 'false' --verify-timeout 20
+run_case tv-timeout-real-fail --verify-cmd 'test ! -f ok.txt' --verify-timeout 20
 assert_eq "$EXIT" "3" "real failure still exits 3"
 assert_eq "$(jget "$J" status)" "verify_failed" "real failure status verify_failed"
 assert_eq "$(jget "$J" tip_verify.status)" "fail" "real failure tip_verify.status fail"
@@ -355,9 +357,10 @@ assert_eq "$(step_status impl)" "impl_failed" "a real verify failure is impl_fai
 assert_eq "$(step_status review)" "skipped" "a real verify failure skips review"
 assert_eq "$(jget "$TR_JSON" terminal)" "impl_failed" "a real verify failure is terminal impl_failed"
 
-# --- The verify environment lacks a program: tip and base stop on the same missing name. The error
-# names it; nothing was verified, so status and exit stay verify_failed / 3. One run, every shape.
-# Fleet-Task 01MAHJ9DHE0ZHNA2NJV09P8M1R
+# --- The verify environment lacks a program: tip and base stop on the same missing name.
+# Every red command classifies env_error (scripts/lib/tip-verify-verdict.js), so the run is
+# verify_env_error with exit 0 and the error carries the found-program line.
+# One run, every shape. Fleet-Task 01MAHJ9DHE0ZHNA2NJV09P8M1R, retyped 01MAVT43MVH272QAGS4G1MQ791.
 run_case tvc-missing \
   --verify-cmd "echo 'run-tests: missing-dependency: batsx not installed (see README)' >&2; exit 3" \
   --verify-cmd "no-such-prog-batsx --run" \
@@ -365,9 +368,9 @@ run_case tvc-missing \
   --verify-cmd "ignored-probe || true; bash -c '/opt/no-such-dir/bin/after-bare'" \
   --verify-cmd "missing-runner || { rc=\$?; cat < ./reports/result.xml || true; exit \"\$rc\"; }" \
   --verify-cmd "'/opt/no such dir/bin/spaced'"
-assert_eq "$EXIT" "3" "missing programs: still exits 3"
-assert_eq "$(jget "$J" status)" "verify_failed" "missing programs: still verify_failed"
-assert_contains "$(jget "$J" error)" "核對指令回報找不到：batsx、no-such-prog-batsx、/opt/no-such-dir/bin/batsx、ignored-probe、/opt/no-such-dir/bin/after-bare（還有 3 個）；" "missing programs: the error lists five in order and counts the rest"
+assert_eq "$EXIT" "0" "missing programs: exits 0"
+assert_eq "$(jget "$J" status)" "verify_env_error" "missing programs: verify_env_error"
+assert_contains "$(jget "$J" error)" "環境問題，測試沒跑起來：找不到程式：batsx" "missing programs: the error names the first command's missing program"
 assert_eq "$(jget "$J" tip_verify.commands.1.baseline.missing_program)" "no-such-prog-batsx" "a single missing program is listed alone"
 assert_eq "$(jget "$J" tip_verify.commands.3.baseline.missing_program)" "ignored-probe、/opt/no-such-dir/bin/after-bare" "an ignored probe and the path after it are both listed"
 assert_eq "$(jget "$J" tip_verify.commands.4.baseline.missing_program)" "missing-runner、./reports/result.xml" "the runner stays listed next to a missing redirection target"

@@ -130,9 +130,15 @@ function normalizeFallbacks(list) {
 }
 
 // input: flat object (see rowFromResult). Missing means null. Returns the row object (not yet validated).
-// Task size label: only XS|S|M|L|XL, anything else (absent, unknown value) is null; never guessed.
+// Task size label: only XS|S|M|L|XL (or the literal "unknown" a dispatcher records when neither the
+// --size flag, the task book nor the task ticket named one — task 01MASSMV6GZ231ZP3GB69SF3RZ);
+// anything else (absent, unknown value) is null; never guessed.
 const SIZES = ['XS', 'S', 'M', 'L', 'XL'];
-function normalizeSize(v) { return typeof v === 'string' && SIZES.includes(v) ? v : null; }
+function normalizeSize(v) {
+  if (typeof v !== 'string') return null;
+  if (v === 'unknown') return v;
+  return SIZES.includes(v) ? v : null;
+}
 
 function normalizeRow(i) {
   const x = i || {};
@@ -672,7 +678,7 @@ function main(argv, env) {
 
 module.exports = {
   SCHEMA, ROLES, USAGE_KEYS, CLAUDE_FAMILY, SEAT_SOURCES,
-  accountFor, normalizeUsage, normalizeRow, validateRow, rowFromResult, ledgerFileName, appendRow, courierFromFleet, listRows, main,
+  accountFor, normalizeUsage, normalizeSize, normalizeRow, validateRow, rowFromResult, ledgerFileName, appendRow, courierFromFleet, listRows, main,
   taskFromText, taskFromBrief, laneFromText, laneFromBrief, laneFromAddress, resolveLane, seatFromEnv, agentEntry, seatOfTaskAssignee, publishDue, publishThrottleFile,
 };
 

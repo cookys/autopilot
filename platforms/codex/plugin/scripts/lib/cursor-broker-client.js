@@ -151,6 +151,53 @@ function brokerAvailableDirect(runner = 'kimi', { env = process.env, now } = {})
     return runner === 'kimi' ? !quota.exhaustedKimi({ env, now }) : quota.cursorState({ env, now }) !== 'exhausted';
   } catch { return false; }
 }
+
+// route5c point 4: WHY is kimi unavailable? `kimi_broker_not_configured` — nothing was
+// ever set up on this host: no paths file names a kimi entry, no env override names a
+// socket, and the deployment-default socket does not exist either (message:
+// 「Kimi 路徑沒設定」). Everything else — a paths file with a kimi entry, an env
+// override, a broken paths file, a default socket that cannot be reached — is
+// `kimi_broker_unreachable`. This names the reason only: the available/unavailable
+// verdict stays with brokerAvailable and is unchanged.
+function kimiBrokerUnavailableReason(env = process.env, { socketExists = defaultSocketExists } = {}) {
+  const UNREACHABLE = { reason: 'kimi_broker_unreachable', message: 'kimi broker socket unreachable' };
+  const NOT_CONFIGURED = { reason: 'kimi_broker_not_configured', message: 'Kimi 路徑沒設定' };
+  if (env.AUTOPILOT_KIMI_BROKER_SOCK) return UNREACHABLE;
+  const configFile = env.AUTOPILOT_BROKER_PATHS_FILE
+    || path.join(env.XDG_CONFIG_HOME || path.join(env.HOME || os.homedir(), '.config'), 'autopilot', 'broker-paths.json');
+  let namedKimi = false;
+  try {
+    const data = JSON.parse(fs.readFileSync(configFile, 'utf8'));
+    namedKimi = !!(data && typeof data === 'object' && !Array.isArray(data) && data.kimi && typeof data.kimi === 'object');
+  } catch (err) {
+    // A file that exists but cannot be read/parsed was set up by someone; only a
+    // missing file leaves the question to the default socket.
+    if (err && err.code !== 'ENOENT') return UNREACHABLE;
+  }
+  if (namedKimi) return UNREACHABLE;
+  let socket;
+  try {
+    socket = brokerConfig('kimi', env).socket;
+  } catch {
+    return UNREACHABLE; // a config error is a setup problem, not an absent setup
+  }
+  let present;
+  try {
+    present = !!socketExists(socket);
+  } catch {
+    present = false;
+  }
+  return present ? UNREACHABLE : NOT_CONFIGURED;
+}
+
+function defaultSocketExists(socket) {
+  try {
+    return fs.statSync(socket).isSocket();
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return false;
+    return true; // exists but unstattable: reachable enough to be "configured"
+  }
+}
 function shQuote(value) {
   return `'${String(value).replace(/'/g, `'\\''`)}'`;
 }
@@ -237,7 +284,7 @@ async function main(argv) {
   fs.writeFileSync(args.out, JSON.stringify(response) + '\n', { mode: 0o600 });
   return success ? 0 : 1;
 }
-module.exports = { EDIT_ONLY, MAX_PROMPT_BYTES, brokerConfig, resolveBrokerGroup, brokerGroup, validateModel, brokerAvailable, observeQuota, readPrompt, request, projectReply, socketDenied, main };
+module.exports = { EDIT_ONLY, MAX_PROMPT_BYTES, brokerConfig, resolveBrokerGroup, brokerGroup, validateModel, brokerAvailable, brokerAvailableDirect, kimiBrokerUnavailableReason, observeQuota, readPrompt, request, projectReply, socketDenied, main };
 if (require.main === module) main(process.argv.slice(2)).then(rc => { process.exitCode = rc; }).catch(err => {
   process.stderr.write(`${err.message}\n`); process.exitCode = 2;
 });

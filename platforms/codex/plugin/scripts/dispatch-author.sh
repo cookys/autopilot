@@ -788,7 +788,7 @@ emit_result() {
   if [ -n "${AUTHOR_STARTED_EPOCH:-}" ] && { [ "$status" != "precondition_failed" ] || [ -n "${AUTHOR_USAGE_STARTED:-}" ]; }; then
     local _au_role="${AUTOPILOT_DISPATCH_ROLE:-author}"
     printf '%s' "$_au_json" | node "$_AUTHOR_SELF_DIR/lib/dispatch-usage.js" append --from-result - --role "$_au_role" \
-      --run-id "${AUTHOR_RUN_ID:-}" --parent-run-id "${LINEAGE_PARENT:-}" --root-run-id "${LINEAGE_ROOT:-}" \
+      --size "${DISPATCH_SIZE_VALUE:-}" --run-id "${AUTHOR_RUN_ID:-}" --parent-run-id "${LINEAGE_PARENT:-}" --root-run-id "${LINEAGE_ROOT:-}" \
       --started-at "${AUTHOR_STARTED_EPOCH:-}" --endpoint "${ENDPOINT:-}" \
       --provider-session-id "${CHILD_SESSION_ID:-}" || true
     if [ -n "${AUTHOR_FLEET_TASK_ID:-}" ]; then
@@ -1942,6 +1942,20 @@ PROMPT_FILE_ORIG="${PROMPT_FILE_ORIG:-$PROMPT_FILE}"
 AUTHOR_FLEET_TASK_ID="$(node "$_AUTHOR_SELF_DIR/lib/fleet-task-ref.js" resolve-parent ${FLEET_TASK_ARG:+--fleet-task "$FLEET_TASK_ARG"} --prompt-file "${PROMPT_FILE_ORIG:-$PROMPT_FILE}" 2>/dev/null || true)"
 declare -F dispatch_export_attribution >/dev/null 2>&1 && dispatch_export_attribution "${PROMPT_FILE_ORIG:-$PROMPT_FILE}" # child cost rows inherit lane + fleet task
 [ -z "${AUTHOR_FLEET_TASK_ID:-}" ] || export AUTOPILOT_FLEET_TASK="$AUTHOR_FLEET_TASK_ID"
+# Every dispatch records a size (task 01MASSMV6GZ231ZP3GB69SF3RZ): the task book first
+# (the brief header the resolver reads), then the task ticket; when neither names one the
+# record says "unknown" with one stderr line. The dispatch is never blocked by it.
+DISPATCH_SIZE_VALUE=""
+if declare -F dispatch_size_value >/dev/null 2>&1; then
+  DISPATCH_SIZE_VALUE="$(dispatch_size_value "${PROMPT_FILE_ORIG:-$PROMPT_FILE}")"
+fi
+if [ -z "${DISPATCH_SIZE_VALUE:-}" ] && declare -F dispatch_task_size >/dev/null 2>&1; then
+  DISPATCH_SIZE_VALUE="$(dispatch_task_size "${AUTHOR_FLEET_TASK_ID:-}")"
+fi
+if [ -z "${DISPATCH_SIZE_VALUE:-}" ]; then
+  DISPATCH_SIZE_VALUE="unknown"
+  printf '%s\n' "dispatch-author: no size from the task book or the task ticket; recording size=unknown" >&2
+fi
 # Lineage — same env names as dispatch-hetero.sh. parent/root JSON null and depth 0
 # when the corresponding env is unexported; with a parent, root falls back to parent.
 LINEAGE_PARENT="${AUTOPILOT_PARENT_RUN_ID:-}"
@@ -2022,7 +2036,7 @@ write_author_manifest() {
   local _rk_ident="$REPO_IDENTITY_FIELDS, \"mount_containment\": \"$(worker_mount_manifest_value)\""
   [ "${ROLE_KIT_ACTIVE:-0}" -eq 1 ] && _rk_ident="$_rk_ident, \"role_kit\": $ROLE_KIT_JSON"
   [ -n "${PACE_CHOICE_JSON:-}" ] && _rk_ident="$_rk_ident, \"pace_choice\": $PACE_CHOICE_JSON"
-  declare -F dispatch_attr_fields >/dev/null 2>&1 && _rk_ident="$_rk_ident$(dispatch_attr_fields "${PROMPT_FILE_ORIG:-$PROMPT_FILE}" "${AUTHOR_PUBLIC_RUNNER:-$RUNNER}" "${ENDPOINT:-}")"
+  declare -F dispatch_attr_fields >/dev/null 2>&1 && _rk_ident="$_rk_ident$(dispatch_attr_fields "${PROMPT_FILE_ORIG:-$PROMPT_FILE}" "${AUTHOR_PUBLIC_RUNNER:-$RUNNER}" "${ENDPOINT:-}" "" "" "${DISPATCH_SIZE_VALUE:-}")"
   [[ "${LOCAL_RUNNER:-0}" -eq 1 ]] && _rk_ident="$_rk_ident, \"resolved_runner\": \"cc-shim\""
   # knowledge_lookup (Fleet-Task 01MAKR8EC7GDBWZSNM3TE6X9GZ): the one-line verdict the
   # attach tool printed (attached / engine_not_allowed / scan_hit / timeout / too_large /

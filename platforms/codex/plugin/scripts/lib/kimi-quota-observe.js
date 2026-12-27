@@ -22,6 +22,28 @@ const RATE_RE = /\b429\b|rate[ _-]?limit|too many requests/i;
 const QUOTA_RE = /quota|usage[ _-]?limit|insufficient (?:balance|credit)|limit (?:reached|exceeded)/i;
 const UNITS = { s: 1, sec: 1, second: 1, m: 60, min: 60, minute: 60, h: 3600, hr: 3600, hour: 3600, d: 86400, day: 86400 };
 
+// Task 01MASSMV6GZ231ZP3GB69SF3RZ: the same dispatch-observed limit record now covers
+// every paid subscription without a quota reading (kimi, minimax, opencode-go,
+// qoder-cn). kimi stays the default provider, so every existing caller is unchanged.
+//
+// Backoff window (same task): a limit message that names its window but no reset time
+// stops the subscription until THAT window's reset, resolved by the caller against the
+// current quota readings (refusalFor's windowResets). A message that names neither a
+// time nor a window stops for UNKNOWN_RESET_TTL_S (60 min) — never the whole week.
+// MiniMax's "Token Plan usage limit reached … (2056)" names no window: unidentifiable.
+const FIVE_HOUR_WINDOW_RE = /\b(?:5[ -]?h(?:ours?|r?s?)?|five[ -]?h(?:ours?|r?s?))\b/i;
+const WEEK_WINDOW_RE = /\b(?:weekly|week)\b/i;
+const MONTH_WINDOW_RE = /\b(?:monthly|month)\b/i;
+const WINDOW_KINDS = Object.freeze(['five_hour', 'week', 'month']);
+
+function windowOf(text) {
+  const t = String(text || '');
+  if (FIVE_HOUR_WINDOW_RE.test(t)) return 'five_hour';
+  if (WEEK_WINDOW_RE.test(t)) return 'week';
+  if (MONTH_WINDOW_RE.test(t)) return 'month';
+  return null;
+}
+
 function parseResetAt(text, nowS) {
   let m = /retry[- ]after:?\s*(\d+)\b/i.exec(text) || /(?:try again|retry|resets?|available again) in\s+(\d+(?:\.\d+)?)\s*(seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h|days?|d)\b/i.exec(text);
   if (m) {
@@ -36,25 +58,30 @@ function parseResetAt(text, nowS) {
   return null;
 }
 
-// -> { state:'exhausted', reason, reset_at } | { state:'available' } | null (unrelated failure: no observation)
+// -> { state:'exhausted', reason, reset_at, window } | { state:'available' } | null (unrelated failure: no observation)
 function classify(rc, text, nowS) {
   const t = String(text || '');
   if (RATE_RE.test(t) || QUOTA_RE.test(t)) {
-    return { state: 'exhausted', reason: RATE_RE.test(t) && !QUOTA_RE.test(t) ? 'rate_limit' : 'quota', reset_at: parseResetAt(t, nowS) };
+    // The message's own reset time wins; the window kind is recorded only when the
+    // message names one (the caller resolves that window's reset from the readings).
+    const reset_at = parseResetAt(t, nowS);
+    return { state: 'exhausted', reason: RATE_RE.test(t) && !QUOTA_RE.test(t) ? 'rate_limit' : 'quota', reset_at, window: windowOf(t) };
   }
   return Number(rc) === 0 ? { state: 'available' } : null;
 }
 
-function record(c, nowS) {
-  const base = { schema: obs.SCHEMA, provider: PROVIDER, alias: ALIAS, visibility: 'L1', windows: [] };
+function record(c, nowS, provider = PROVIDER) {
+  const base = { schema: obs.SCHEMA, provider: provider || PROVIDER, alias: ALIAS, visibility: 'L1', windows: [] };
   if (c.state === 'exhausted') {
-    return Object.assign(base, { refusal: { observed_at: nowS, retry_at: c.reset_at, reason: c.reason } });
+    const refusal = { observed_at: nowS, retry_at: c.reset_at, reason: c.reason };
+    if (c.window) refusal.window = c.window;
+    return Object.assign(base, { refusal });
   }
   return Object.assign(base, { refusal: null, token_state: 'ok', token_state_at: nowS });
 }
 
-// observe({rc, text, liveDir, now}) -> { wrote, state, code? }
-function observe({ rc, text, verdict, liveDir, now, env = process.env, billing_confirmed = false } = {}) {
+// observe({rc, text, liveDir, now, provider}) -> { wrote, state, code? }
+function observe({ rc, text, verdict, liveDir, now, env = process.env, billing_confirmed = false, provider = PROVIDER } = {}) {
   const nowS = Math.floor((now === undefined ? Date.now() : now) / 1000);
   const dir = liveDir || obs.liveDirOrNull({ env });
   if (!dir) return { wrote: false, code: 'live_dir_unavailable' };
@@ -64,25 +91,56 @@ function observe({ rc, text, verdict, liveDir, now, env = process.env, billing_c
     : verdict === 'stopped_billing' ? { state: 'exhausted', reason: 'quota', reset_at: nowS + UNKNOWN_RESET_TTL_S }
       : verdict === 'done' ? { state: 'available' } : null;
   if (!c) return { wrote: false, state: null };
-  const b = obs.buildRecord(record(c, nowS));
+  const b = obs.buildRecord(record(c, nowS, provider));
   if (!b.ok) return { wrote: false, state: c.state, code: b.code };
   const w = obs.writeLocalRow(dir, b.record, {});
   return { wrote: w.ok === true, state: c.state, code: w.ok ? undefined : w.code, reset_at: c.reset_at };
 }
 
+// -> {observed_at, retry_at, reason, window} while a recorded refusal is still standing,
+// else null. Standing precedence (task 01MASSMV6GZ231ZP3GB69SF3RZ): the message's own
+// reset time, then — when the message named its window — that window's reset resolved
+// by the caller against the current quota readings (windowResets: {five_hour, week,
+// month} epoch seconds), then the 1 h TTL when nothing named a reset. A window whose
+// reset already passed (or is unknown to the readings) never extends the stop.
+function refusalFor(provider, { liveDir, now, env, windowResets } = {}) {
+  const nowMs = now instanceof Date ? now.getTime() : (now === undefined || now === null ? Date.now() : now);
+  const nowS = Math.floor(nowMs / 1000);
+  let dir = liveDir;
+  try { dir = dir || obs.liveDirOrNull({ env: env || process.env }); } catch { return null; }
+  if (!dir) return null;
+  const r = obs.readView(dir, provider || PROVIDER, ALIAS, {});
+  if (!r.view) return null;
+  for (const row of r.view.rows) {
+    const rf = row.record && row.record.refusal;
+    if (!rf) continue;
+    let windowResetS = null;
+    if (rf.retry_at === null || rf.retry_at === undefined) {
+      const mapped = rf.window && windowResets ? windowResets[rf.window] : undefined;
+      if (typeof mapped === 'number' && Number.isFinite(mapped)) windowResetS = Math.floor(mapped);
+    }
+    const standing = rf.retry_at !== null && rf.retry_at !== undefined
+      ? rf.retry_at > nowS
+      : windowResetS !== null
+        ? windowResetS > nowS
+        : rf.observed_at + UNKNOWN_RESET_TTL_S > nowS;
+    if (standing) {
+      return { observed_at: rf.observed_at, retry_at: rf.retry_at ?? windowResetS ?? null, reason: rf.reason ?? null, window: rf.window ?? null };
+    }
+  }
+  return null;
+}
+
 // True when the stored local row is a refusal whose reset has not passed (or, with no reset, within the TTL).
 function exhaustedKimi({ liveDir, now, env } = {}) {
-  const nowS = Math.floor((now === undefined ? Date.now() : now) / 1000);
-  let dir = liveDir;
-  try { dir = dir || obs.liveDirOrNull({ env: env || process.env }); } catch { return false; }
-  if (!dir) return false;
-  const r = obs.readView(dir, PROVIDER, ALIAS, {});
-  if (!r.view) return false;
-  return r.view.rows.some((row) => {
-    const rf = row.record && row.record.refusal;
-    if (!rf) return false;
-    return rf.retry_at !== null && rf.retry_at !== undefined ? rf.retry_at > nowS : rf.observed_at + UNKNOWN_RESET_TTL_S > nowS;
-  });
+  return refusalFor(PROVIDER, { liveDir, now, env }) !== null;
+}
+
+// Provider-aware verdict for pace-select: kimi keeps the historical boolean
+// (exhaustedKimi); the other paid subscriptions expose the standing refusal.
+function exhaustedProvider(provider, opts = {}) {
+  if (provider === PROVIDER) return exhaustedKimi(opts);
+  return refusalFor(provider, opts) !== null;
 }
 
 function main(argv) {
@@ -91,13 +149,13 @@ function main(argv) {
   if (argv[0] === 'observe') {
     let text = '';
     try { text = fs.readFileSync(a['log-file'], 'utf8').slice(-65536); } catch { /* no log: classify on rc alone */ }
-    try { observe({ rc: a.rc, text }); } catch { /* best effort: never fail a dispatch over bookkeeping */ }
+    try { observe({ rc: a.rc, text, provider: a.provider || PROVIDER }); } catch { /* best effort: never fail a dispatch over bookkeeping */ }
     return 0;
   }
-  if (argv[0] === 'exhausted') return exhaustedKimi() ? 3 : 0;
-  process.stderr.write('usage: kimi-quota-observe.js observe --rc N --log-file F | exhausted\n');
+  if (argv[0] === 'exhausted') return exhaustedProvider(a.provider || PROVIDER, {}) ? 3 : 0;
+  process.stderr.write('usage: kimi-quota-observe.js observe --rc N --log-file F [--provider <sub>] | exhausted [--provider <sub>]\n');
   return 64;
 }
 
-module.exports = { PROVIDER, ALIAS, UNKNOWN_RESET_TTL_S, classify, parseResetAt, record, observe, exhaustedKimi };
+module.exports = { PROVIDER, ALIAS, UNKNOWN_RESET_TTL_S, WINDOW_KINDS, classify, parseResetAt, windowOf, record, observe, exhaustedKimi, exhaustedProvider, refusalFor };
 if (require.main === module) process.exitCode = main(process.argv.slice(2));

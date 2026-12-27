@@ -163,11 +163,12 @@ assert_not_contains "$(cat "$TEST_TMP/probe-stderr")" "fake-value" "case 2: stde
 # qwen_local now implies --sandbox bwrap (dispatch-hetero.sh:8536-8538, sealed exam sandbox);
 # a host that cannot create a namespace (nested bwrap blocked) makes every case-3 dispatch
 # precondition_fail before the worker runs, so the effort assertions cannot be exercised at
-# all. Probe the same --unshare-net capability the seal needs and SKIP case 3 only (cases 1-2
-# above already ran); a SKIP is not a pass.
+# all. Probe the same --unshare-net capability the seal needs and fail case 3 only
+# (cases 1-2 above already ran); an unrun case 3 is not a pass, so record it with
+# fail() before finalize_test — a bare finalize_test here would exit 0.
 if ! command -v bwrap >/dev/null 2>&1 \
    || ! bwrap --die-with-parent --unshare-net --unshare-pid --ro-bind / / --dev /dev --proc /proc -- true >/dev/null 2>&1; then
-  echo "SKIP [dispatch-hetero-effort-rejected] case 3: bwrap --unshare-net cannot start on this host (namespace creation blocked); qwen_local effort cases not run — not a pass"
+  fail "case 3: bwrap --unshare-net cannot start on this host (namespace creation blocked); qwen_local effort cases not run — not a pass"
   finalize_test
 fi
 cat > "$STUB" <<'EOF'

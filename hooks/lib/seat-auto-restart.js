@@ -104,7 +104,9 @@ function moveOldLog(stateDir, name, env) {
       fs.appendFileSync(fresh, fs.readFileSync(moving), { mode: 0o600 });
       fs.unlinkSync(moving);
     } catch {
-      if (!fs.existsSync(old)) fs.renameSync(moving, old); // otherwise the claim file stays on disk
+      // Append back rather than rename: an older process may have recreated the old file meanwhile. The next write retries.
+      fs.appendFileSync(old, fs.readFileSync(moving), { mode: 0o600 });
+      fs.unlinkSync(moving);
     }
   } catch { /* migration is best effort */ }
 }

@@ -1019,3 +1019,18 @@ test('moveOldLog keeps the old record when the new place cannot be written', (t)
   assert.equal(fs.existsSync(old), false);
   assert.equal(fs.readFileSync(clearLogFile('auto-restart.log', env), 'utf8'), 'row\n');
 });
+
+test('moveOldLog puts the claimed record back when an older process recreated the old file and the append fails', (t) => {
+  const { moveOldLog } = require('./seat-auto-restart.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'old-log-race-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const stateDir = path.join(dir, 'state'); fs.mkdirSync(stateDir);
+  const old = path.join(stateDir, 'auto-restart.log');
+  fs.writeFileSync(old, 'first\n');
+  fs.writeFileSync(path.join(dir, 'blocked'), '');
+  const rename = fs.renameSync;
+  fs.renameSync = (from, to) => { rename(from, to); if (from === old) fs.writeFileSync(old, 'late\n'); };
+  try { moveOldLog(stateDir, 'auto-restart.log', { AUTOPILOT_CLEAR_LOG_DIR: path.join(dir, 'blocked') }); } finally { fs.renameSync = rename; }
+  assert.deepEqual(fs.readFileSync(old, 'utf8').split('\n').filter(Boolean).sort(), ['first', 'late']);
+  assert.deepEqual(fs.readdirSync(stateDir), ['auto-restart.log']);
+});

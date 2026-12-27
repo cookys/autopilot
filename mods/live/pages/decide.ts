@@ -885,15 +885,45 @@ function boxOpen(c: DecideCard, i: number, nav: DecideNav, ctx: PageCtx, fit: Fi
 
 // The host Pane keeps a card's complete text in its own vertical window. Actions
 // remain outside this body and frameRows always places them above the footer.
+// panrows1-1227: the split follows the card, not a fixed window. The open card first keeps the rows it
+// fully needs (title, background, options, note, wrapped at the current width); the list takes the rest
+// of the room, floored at what it got before (the old expression, fixed 8 included). Only when the card
+// is too long for its remainder does the room split half-and-half and the card scrolls in its own window
+// — a long list never squeezes the card's full content, and the send row stays outside this body.
 function pendingBody(ctx: PageCtx, cards: DecideCard[], nav: DecideNav, cursor: number, room: number): Row[] {
   const state = ctx.pendingScroll!
   const width = Math.min(DECIDE_SINGLE_MAX_COLS, Math.min(80, ctx.size.cols)) - 1
-  const listRows = Math.min(cards.length, 8, Math.max(1, Math.floor(room / 2) - 1))
-  keyedGrow(state.list, cards.map(c => c.id))
-  if (state.cursor !== cards[cursor].id) {
-    if (cursor < state.list.offset || cursor >= state.list.offset + listRows) state.list.offset = Math.floor(cursor / listRows) * listRows
-    state.cursor = cards[cursor].id
+  const model = state.detail
+  keyed(model, cards[cursor].id)
+  const full = boxOpen(cards[cursor], cursor, nav, { ...ctx, size: { ...ctx.size, cols: width } }, { loose: false, collapse: false, between: true, desc: true }).flatMap(row => wrapRow(row, width, 5))
+  // The range row always draws and an overflowing list adds one hint row, so the card's block is what
+  // the list's budget leaves. The floor is the old window size: the list never gets fewer rows than before.
+  const listFloor = Math.min(cards.length, 8, Math.max(1, Math.floor(room / 2) - 1))
+  const listFor = (cardBlock: number): number => {
+    const all = room - 1 - cardBlock
+    if (all >= cards.length) return cards.length // every card fits, no overflow hint
+    return Math.max(1, all - 1)
   }
+  let cardBlock = Math.max(1, Math.min(full.length, room - 2))
+  let listRows = listFor(cardBlock)
+  if (listRows < listFloor) { // the card is too long for the rest of the room: half-and-half, the card scrolls in its window
+    cardBlock = Math.max(1, Math.floor(room / 2))
+    listRows = listFor(cardBlock)
+  }
+  if (listRows < cards.length && 1 + listRows + 1 + cardBlock > room) cardBlock = Math.max(1, room - 2 - listRows) // the overflow hint owns its row: the card yields to it
+  state.list.key = cards.map(c => c.id).join('\u0001')
+  const changed = state.cursor !== cards[cursor].id
+  if (changed) {
+    state.cursor = cards[cursor].id
+    state.wheeled = false
+  }
+  const panelShrank = state.panelRows !== undefined && ctx.size.rows < state.panelRows
+  const listShrank = listRows < state.list.room
+  const outside = cursor < state.list.offset || cursor >= state.list.offset + listRows
+  if (outside && (changed || panelShrank || (!state.wheeled && listShrank))) {
+    state.list.offset = Math.floor(cursor / listRows) * listRows
+  }
+  state.panelRows = ctx.size.rows
   const list = fixedWindow(cards.length, listRows, state.list)
   const queue: Row[] = [[dimSeg(ctx.t('page.decide.range', { a: list.offset + 1, b: list.offset + list.rows, n: cards.length }) + (ctx.box === true ? ' · ' + ctx.t('v74.d.head', { n: cards.length, k: cursor + 1 }) : ''))],
     ...cards.slice(list.offset, list.offset + list.rows).map((c, k) => {
@@ -908,11 +938,7 @@ function pendingBody(ctx: PageCtx, cards: DecideCard[], nav: DecideNav, cursor: 
     list.above > 0 ? ctx.t('page.decide.more_up', { n: list.above, arrow: GLYPHS.structure.up }) + ctx.t('shell.scroll_key_up') : '',
     list.below > 0 ? ctx.t('page.decide.more_down', { n: list.below, arrow: GLYPHS.structure.behind }) + ctx.t('shell.scroll_key_down') : '',
   ].filter(Boolean).join('  '))])
-  room = Math.max(1, room - queue.length)
-  const model = state.detail
-  keyed(model, cards[cursor].id)
-  const full = boxOpen(cards[cursor], cursor, nav, { ...ctx, size: { ...ctx.size, cols: width } }, { loose: false, collapse: false, between: true, desc: true }).flatMap(row => wrapRow(row, width, 5))
-  const win = fixedWindow(full.length, Math.max(1, room - (full.length > room ? 1 : 0)), model)
+  const win = fixedWindow(full.length, Math.max(1, cardBlock - (full.length > cardBlock ? 1 : 0)), model)
   const thumb = thumbOf(full.length, win.rows, win.offset)
   const shown = full.slice(win.offset, win.offset + win.rows).map((row, i) => {
     if (thumb === null) return row

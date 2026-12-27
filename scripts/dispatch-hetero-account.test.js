@@ -49,6 +49,24 @@ function git(cwd, args, env) {
   execFileSync('git', ['-c', 'user.email=fixture', '-c', 'user.name=t', ...args], { cwd, env, stdio: 'ignore' });
 }
 
+// Test double for bwrap, same as scripts/account-rails.test.js:45. This host allows no unprivileged
+// user namespaces (unshare/bwrap --unshare-pid -> EPERM), and the rail's claude-native precheck
+// cnative_bwrap_setup (scripts/dispatch-hetero.sh:11606, probe at :11619) fails closed when that probe
+// fails, so EVERY case here died with precondition_failed before any spawn. The double answers the
+// probe form (no `--`) and execs the wrapped command after `--` on the host. It stands in for the
+// kernel capability only: the account wiring under test (alias, fingerprint, gate-rules, T-GIT env)
+// is untouched, and the decoy/credentials assertions are unchanged.
+const FAKE_BWRAP = [
+  '#!/usr/bin/env bash',
+  '# test double for bwrap (no user namespaces on this host): pass the probe, exec the wrapped command',
+  'args=("$@")',
+  'for i in "${!args[@]}"; do',
+  '  if [ "${args[$i]}" = "--" ]; then exec "${args[@]:$((i+1))}"; fi',
+  'done',
+  'exec "${args[${#args[@]}-1]}"',
+  '',
+].join('\n');
+
 function world(opts) {
   const fx = makeFixture(opts);
   const repo = path.join(fx.root, 'repo');
@@ -85,6 +103,30 @@ function world(opts) {
   });
   fs.mkdirSync(env.AUTOPILOT_DISPATCH_RUNS_DIR, { recursive: true });
   for (const k of ['AUTOPILOT_SESSION_ID', 'CLAUDE_CODE_SESSION_ID', 'CHILD_SESSION_ID']) delete env[k];
+  // Two fixture gaps that the PRODUCT legitimately closed, not defects in it:
+  // (a) bwrap: this host allows no user namespaces, so the rail's fail-closed claude-native precheck
+  //     (scripts/dispatch-hetero.sh:11606) refused every spawn. Ship the double beside the shim.
+  fs.writeFileSync(path.join(fx.shim.binDir, 'bwrap'), FAKE_BWRAP, { mode: 0o755 });
+  // (b) credentials: seed-claude-config.js dropped its default tier on purpose (fleet
+  //     01MA8P5YX9SNJ1BM7VSCN50GKZ, scripts/lib/seed-claude-config.js:179-184) — the plain
+  //     $HOME/.claude/.credentials.json is never consulted, so a seat that declares no pool config
+  //     dir fails closed. The decoy above stays exactly where it was (the N9 case still proves an
+  //     ambient credential is unreachable); the LEGACY path now needs a declared source, so the
+  //     fixture seat declares one: tier "env" via CLAUDE_CONFIG_DIR, holding a FAKE token with a
+  //     future expiry (login-copy.js refuses a file whose expiry cannot be read). No CLAUDE_CODE_
+  //     OAUTH_TOKEN is set, so the shim still records an empty fingerprint on the legacy path.
+  const poolDir = path.join(fx.root, 'pool-cfg');
+  fs.mkdirSync(poolDir, { mode: 0o700 });
+  fs.writeFileSync(path.join(poolDir, '.credentials.json'),
+    JSON.stringify({ claudeAiOauth: { accessToken: 'FAKE-pool-credentials-not-real', expiresAt: Date.now() + 3 * 86400000 } }) + '\n',
+    { mode: 0o600 });
+  env.CLAUDE_CONFIG_DIR = poolDir;
+  // (c) worktree placement: the fixture HOME is under /tmp, and this host's /fast/<user> is writable, so
+  //     resolve-repo-placement.js (guardTestFastRoot, scripts/resolve-repo-placement.js:98-107) exits 3
+  //     rather than let a sandboxed run place a worktree on the real host root. 'off' keeps it inside the
+  //     fixture repo — the same setting scripts/account-rails.test.js:495 uses, and the placement BL-0418
+  //     wants anyway (nothing may land outside the fixture tmp dir).
+  env.AUTOPILOT_FAST_ROOT = 'off';
   // A capturing `claude` in front of the fixture shim: records the worker's stdin and a copy of the --settings
   // file (the rail removes it when the worker ends), then hands both to the real fixture shim. The capture dir
   // is baked into the wrapper because the child env is an allowlist.
@@ -219,6 +261,14 @@ test('no registry: legacy seeded path, no alias reaches the shim', () => {
     assert.equal(calls.length, 1);
     assert.equal(calls[0].account, null);
     assert.ok(calls[0].config_dir && calls[0].config_dir !== path.join(w.fx.realHome, '.claude'), 'seeded dir, not the real one');
+    // The fixture seat DECLARES a pool config dir (env.CLAUDE_CONFIG_DIR) as the seeder's source. The
+    // child must get a fresh throwaway copy, never that declared dir: were it handed straight through,
+    // the line above would still pass (the pool dir is not $HOME/.claude) while "seeded" stopped being
+    // proved at all. Red control: farm the rail with the --json-source seeder call (scripts/
+    // dispatch-hetero.sh:18835) replaced by `printf '%s' "{\"dir\":\"$CLAUDE_CONFIG_DIR\",...}"` and run
+    // this case — it fails here with actual === expected. (SCRATCH_CONFIG_DIR is NOT a usable route:
+    // the rail resets it to "" at :1080, so an env injection never reaches the :18830 read.)
+    assert.notEqual(calls[0].config_dir, w.env.CLAUDE_CONFIG_DIR, 'the child got a seeded copy, not the declared pool dir');
   } finally { w.fx.cleanup(); }
 });
 
@@ -271,7 +321,12 @@ test('N9 mutation: wiring removed (state forced to legacy) -> the registry-prese
 test('N9 mutation: --settings dropped from the account arm -> the gate-rules assertion goes red', () => {
   const w = world();
   try {
-    const rail = farmWith(w, { 'dispatch-hetero.sh': (s) => s.replace('        ${GATE_ARGV[@]+--settings "${GATE_ARGV[0]}"} --output-format json\n        ${ROLE_KIT_ARGV[@]+"${ROLE_KIT_ARGV[@]}"})\n      run_worker env HOME=', '        --output-format json\n        ${ROLE_KIT_ARGV[@]+"${ROLE_KIT_ARGV[@]}"})\n      run_worker env HOME=') });
+    // Anchor is the two argv lines only: the product grew `KNOWLEDGE_NO_WEB` and
+    // `WORKER_ENV_CNATIVE_ACCOUNT=1` between the account arm's closing `)` and `run_worker`
+    // (scripts/dispatch-hetero.sh:18814-18816), so the old three-line anchor matched nothing and the
+    // mutation silently never applied. The mutation still removes --settings from the account arm and
+    // nowhere else (the two-line anchor is unique in the file).
+    const rail = farmWith(w, { 'dispatch-hetero.sh': (s) => s.replace('        ${GATE_ARGV[@]+--settings "${GATE_ARGV[0]}"} --output-format json\n        ${ROLE_KIT_ARGV[@]+"${ROLE_KIT_ARGV[@]}"})\n', '        --output-format json\n        ${ROLE_KIT_ARGV[@]+"${ROLE_KIT_ARGV[@]}"})\n') });
     assert.throws(() => checkWired(w, rail), /settings argument preserved/);
   } finally { w.fx.cleanup(); }
 });

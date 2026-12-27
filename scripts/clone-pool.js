@@ -288,12 +288,16 @@ function reusable(dir, pool, held) {
   ancestorMountCount = 0;
   if (!sameIdentity(dir, held)) return 'identity changed';
   if (!fs.existsSync(path.join(dir, '.git', 'autopilot-clone-pool-ready'))) return 'incomplete';
-  if (git(dir, ['fetch', 'origin']).status !== 0) return 'fetch failed';
+  if (git(dir, ['fetch', '--prune', 'origin']).status !== 0) return 'fetch failed';
   if (!sameIdentity(dir, held)) return 'identity changed';
   const trunk = resolveTrunk(dir, pool);
   if (!trunk) return 'refs unknown';
+  const remoteRefs = git(dir, ['for-each-ref', '--format=%(refname) %(objectname)', 'refs/remotes/origin/']);
+  if (remoteRefs.status !== 0) return 'refs unknown';
+  const remoteTargets = [...new Set(remoteRefs.stdout.trim().split('\n').filter(Boolean).map((line) => { const [ref, sha] = line.trim().split(/\s+/); return ref === 'refs/remotes/origin/HEAD' ? null : sha; }).filter(Boolean))];
+  if (!remoteTargets.length) return 'refs unknown';
   const ctx = safeDelete.createContext();
-  ctx.remoteCache.set(path.resolve(dir), { ok: true, targets: [trunk], partialUnknown: false, reason: null });
+  ctx.remoteCache.set(path.resolve(dir), { ok: true, targets: remoteTargets, partialUnknown: false, reason: null });
   ctx.ownLock = { path: path.join(dir, '.autopilot-worktree.lock'), ino: held.st.ino, dev: held.st.dev };
   const savedEnv = Object.fromEntries(gitVariables.filter((key) => Object.hasOwn(process.env, key)).map((key) => [key, process.env[key]]));
   let judgment;
@@ -335,7 +339,7 @@ function reusable(dir, pool, held) {
   const refs = git(dir, ['for-each-ref', '--format=%(objectname)', 'refs/heads']);
   if (refs.status !== 0) return 'refs unknown';
   for (const tip of [judgment.head, ...refs.stdout.trim().split('\n').filter(Boolean)]) {
-    if (!tip || git(dir, ['merge-base', '--is-ancestor', tip, trunk]).status !== 0) return 'unmerged';
+    if (!tip || !remoteTargets.some((target) => git(dir, ['merge-base', '--is-ancestor', tip, target]).status === 0)) return 'unmerged';
   }
   if (!sameIdentity(dir, held)) return 'identity changed';
   const exclude = path.join(dir, '.git', 'info', 'exclude');

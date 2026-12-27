@@ -53,7 +53,7 @@ function mutant(f, replacements, extraEnv = {}, code = '') {
 }
 
 const bypassReasons = ["if (reasons.length) return reasons.join(',');", "if (false) return reasons.join(',');"];
-const bypassTips = ["if (!tip || git(dir, ['merge-base', '--is-ancestor', tip, trunk]).status !== 0) return 'unmerged';", "if (false) return 'unmerged';"];
+const bypassTips = ["if (!tip || !remoteTargets.some((target) => git(dir, ['merge-base', '--is-ancestor', tip, target]).status === 0)) return 'unmerged';", "if (false) return 'unmerged';"];
 const bypassStash = ["if (stash.status !== 0 || stash.stdout.trim()) return 'stash';", "if (false) return 'stash';"];
 
 for (const branch of ['current', 'other']) {
@@ -239,7 +239,7 @@ test('fetch failure keeps slot and uses overflow', () => {
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stderr, /跳過 1：fetch failed/);
     assert.equal(f.git('-C', f.clone, 'rev-parse', 'HEAD'), old);
-    const unsafe = mutant(f, [bypassReasons, ["if (git(dir, ['fetch', 'origin']).status !== 0) return 'fetch failed';", "git(dir, ['fetch', 'origin']);"], ["if (remote.status !== 0 || remote.stdout.trim() !== `${trunk.stdout.trim()}\\trefs/heads/${branch}`) return null;", "if (false) return null;"]]);
+    const unsafe = mutant(f, [bypassReasons, ["if (git(dir, ['fetch', '--prune', 'origin']).status !== 0) return 'fetch failed';", "git(dir, ['fetch', '--prune', 'origin']);"], ["if (remote.status !== 0 || remote.stdout.trim() !== `${trunk.stdout.trim()}\\trefs/heads/${branch}`) return null;", "if (false) return null;"]]);
     assert.equal(unsafe.status, 0, unsafe.stderr);
     assert.equal(JSON.parse(fs.readFileSync(path.join(f.dir, 'clone-pool.log'), 'utf8').trim().split('\n').at(-1)).action, 'reused', unsafe.stderr);
   } finally { f.cleanup(); }
@@ -272,7 +272,7 @@ test('configured custom trunk is reused and retains its own safety checks', () =
     f.git('-C', f.clone, 'checkout', '--detach', 'origin/release');
     const config = path.join(f.dir, 'config.json');
     const doc = JSON.parse(fs.readFileSync(config)); doc.pools.job.trunk = 'origin/release'; fs.writeFileSync(config, JSON.stringify(doc));
-    const legacy = mutant(f, [["ctx.remoteCache.set(path.resolve(dir), { ok: true, targets: [trunk], partialUnknown: false, reason: null });", "// omitted custom trunk cache"]]);
+    const legacy = mutant(f, [["ctx.remoteCache.set(path.resolve(dir), { ok: true, targets: remoteTargets, partialUnknown: false, reason: null });", "// omitted custom trunk cache"]]);
     assert.equal(legacy.status, 0, legacy.stderr);
     assert.match(legacy.stderr, /跳過 1：.*not_merged/);
     const good = f.acquire();
@@ -319,7 +319,7 @@ test('a local branch cannot be used as the remote trunk', () => {
     assert.equal(result.status, 2, result.stderr);
     assert.match(result.stderr, /跳過 1：refs unknown/);
     assert.equal(f.git('-C', f.clone, 'rev-parse', 'private'), sha);
-    const unsafe = mutant(f, [[" || remoteRef.status !== 0 || !remoteRef.stdout.startsWith('refs/remotes/origin/')", ""], ["if (remote.status !== 0 || remote.stdout.trim() !== `${trunk.stdout.trim()}\\trefs/heads/${branch}`) return null;", "if (false) return null;"]]);
+    const unsafe = mutant(f, [[" || remoteRef.status !== 0 || !remoteRef.stdout.startsWith('refs/remotes/origin/')", ""], ["if (remote.status !== 0 || remote.stdout.trim() !== `${trunk.stdout.trim()}\\trefs/heads/${branch}`) return null;", "if (false) return null;"], ["targets: remoteTargets", "targets: [trunk]"], bypassTips]);
     assert.equal(unsafe.status, 0, unsafe.stderr);
     assert.equal(JSON.parse(fs.readFileSync(path.join(f.dir, 'clone-pool.log'), 'utf8').trim().split('\n').at(-1)).action, 'reused');
   } finally { f.cleanup(); }
@@ -561,6 +561,59 @@ for (const branch of ['current', 'other']) {
     } finally { f.cleanup(); }
   });
 }
+
+test('pushed but unmerged branch on a remote branch reuses the same slot', () => {
+  const f = fixture();
+  try {
+    f.git('-C', f.clone, 'checkout', '-b', 'private');
+    fs.writeFileSync(path.join(f.clone, 'a'), 'pushed');
+    f.git('-C', f.clone, 'commit', '-am', 'pushed');
+    const sha = f.git('-C', f.clone, 'rev-parse', 'HEAD');
+    f.git('-C', f.clone, 'push', 'origin', 'private');
+    const result = f.acquire();
+    assert.equal(result.status, 0, result.stderr);
+    const row = JSON.parse(fs.readFileSync(path.join(f.dir, 'clone-pool.log'), 'utf8').trim().split('\n').at(-1));
+    assert.equal(row.action, 'reused');
+    assert.equal(row.sequence, 1);
+    assert.equal(f.git('-C', f.clone, 'rev-parse', 'private'), sha);
+  } finally { f.cleanup(); }
+});
+
+test('unpushed branch commit is not reused, with a negative control', () => {
+  const f = fixture();
+  try {
+    f.git('-C', f.clone, 'checkout', '-b', 'private');
+    fs.writeFileSync(path.join(f.clone, 'a'), 'unpushed');
+    f.git('-C', f.clone, 'commit', '-am', 'unpushed');
+    const sha = f.git('-C', f.clone, 'rev-parse', 'HEAD');
+    const result = f.acquire();
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stderr, /跳過 1：.*(unmerged|not_merged)/);
+    assert.equal(f.git('-C', f.clone, 'rev-parse', 'private'), sha);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(f.dir, 'clone-pool.log'), 'utf8').trim().split('\n').at(-1)).action, 'overflow');
+    // 反向驗證：把新判法改成一律視為遠端已有（繞過 judgeWorktree 與末端檢查），此題會變紅。
+    const unsafe = mutant(f, [bypassReasons, bypassTips]);
+    assert.equal(unsafe.status, 0, unsafe.stderr);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(f.dir, 'clone-pool.log'), 'utf8').trim().split('\n').at(-1)).action, 'reused');
+  } finally { f.cleanup(); }
+});
+
+test('branch deleted on the remote after push is not reused', () => {
+  const f = fixture();
+  try {
+    f.git('-C', f.clone, 'checkout', '-b', 'private');
+    fs.writeFileSync(path.join(f.clone, 'a'), 'pushed then deleted');
+    f.git('-C', f.clone, 'commit', '-am', 'pushed then deleted');
+    const sha = f.git('-C', f.clone, 'rev-parse', 'HEAD');
+    f.git('-C', f.clone, 'push', 'origin', 'private');
+    f.git('-C', f.clone, 'push', 'origin', ':private');
+    const result = f.acquire();
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stderr, /跳過 1：.*(unmerged|not_merged)/);
+    assert.equal(f.git('-C', f.clone, 'rev-parse', 'private'), sha);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(f.dir, 'clone-pool.log'), 'utf8').trim().split('\n').at(-1)).action, 'overflow');
+  } finally { f.cleanup(); }
+});
 
 for (const kind of ['modified', 'untracked', 'stash']) {
   test(`${kind} content is preserved byte for byte`, () => {

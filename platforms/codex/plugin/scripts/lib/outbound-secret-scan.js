@@ -174,7 +174,7 @@ const RE_USER_HOST = /(?<![\w.@-])([A-Za-z][A-Za-z0-9._-]*)@([A-Za-z][A-Za-z0-9.
 // Public addresses count; only the documentation example ranges are skipped (isDocRangeV4).
 // The user name may start with a digit.
 const RE_USER_NUMHOST = /(?<![\w.@-])([A-Za-z0-9][A-Za-z0-9._-]*)@(\d{1,3}(?:\.\d{1,3}){3})(?![A-Za-z0-9])(?!\.\d)(?::(\S+))?/g;
-const RE_HOST_SUFFIX = /(?<![\w-])([A-Za-z0-9][A-Za-z0-9-]*)\.(?:lan|local|internal)(?![A-Za-z0-9-])(?!\.[A-Za-z0-9])(?!\()/gi;
+const RE_HOST_SUFFIX = /(?<![\w-])([A-Za-z0-9][A-Za-z0-9-]*)\.(?:lan|local|internal)(?![A-Za-z0-9_-])(?!\.[A-Za-z0-9])(?!\()/gi;
 const PUBLIC_FORGES = new Set(['github.com', 'gitlab.com', 'bitbucket.org']);
 
 function isPrivateV4(a, b, c, d) {

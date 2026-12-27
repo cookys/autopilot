@@ -319,6 +319,20 @@ assert_eq "0" "$?" "hostfact excl: old scan clean"
 HF_OUT="$(AUTOPILOT_OUTBOUND_HOST_NAMES="$HF_NAMES" node "$SCAN" --host-facts "$HF_EXCL" 2>&1)"
 assert_eq "0" "$?" "hostfact excl: no false positive on any excluded shape"
 
+# 誤判回歸: Rust 的 `self.local_model = None;` 曾被判成以 .local 結尾的主機名（字尾後接底線
+# 不是詞邊界）。同一行在 --host-facts 下必須乾淨。
+HF_LOCAL_ATTR="$(hf_file localattr "self.local_model = None;")"
+HF_OUT="$(AUTOPILOT_OUTBOUND_HOST_NAMES="$HF_NAMES" node "$SCAN" --host-facts "$HF_LOCAL_ATTR" 2>&1)"
+assert_eq "0" "$?" "hostfact local-attr: self.local_model is not a host_fact"
+assert_not_contains "$HF_OUT" "host_fact" "hostfact local-attr: no host_fact category reported"
+# 對照題: 以 .local 結尾的假主機名仍要被擋（名稱執行時組出，照上方 suffix 題的組法）。
+HF_LOCAL_HOST="node""7".local
+HF_LOCAL_FAKED="$(hf_file localfake "deploy to ${HF_LOCAL_HOST} tonight")"
+HF_OUT="$(AUTOPILOT_OUTBOUND_HOST_NAMES="$HF_NAMES" node "$SCAN" --host-facts "$HF_LOCAL_FAKED" 2>&1)"
+assert_eq "1" "$?" "hostfact local-fake: a fake .local hostname is a hit"
+assert_contains "$HF_OUT" ":1: host_fact" "hostfact local-fake: category host_fact"
+assert_not_contains "$HF_OUT" "$HF_LOCAL_HOST" "hostfact local-fake: matched text never printed"
+
 # List file missing: one warning line, and the three built-in kinds still scan.
 HF_OUT="$(AUTOPILOT_OUTBOUND_HOST_NAMES="$TEST_TMP/hf-absent" node "$SCAN" --host-facts \
   "$(hf_file mixed "gateway ${HF_IP} then ${HF_SSH} then ${HF_SUFFIXED}")" 2>&1)"

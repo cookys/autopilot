@@ -24,6 +24,16 @@ mk_fixture() {
   eval "$FX"
 }
 mk_fixture
+# Legacy (seeded) path: seed-claude-config.js no longer falls back to
+# $HOME/.claude/.credentials.json (the fixture decoy); it only seeds from a
+# pool config dir (CLAUDE_CONFIG_DIR / helper) or a token seat, else it fails
+# closed before spawning. Give legacy runs a legitimate pool source with a
+# far-future expiry so the seeded path is exercised, not the missing-source
+# refusal. The account (active) path never consults the seeder.
+LEGACY_POOL="$TEST_TMP/legacy-pool"; mkdir -p "$LEGACY_POOL"
+printf '{"claudeAiOauth":{"accessToken":"legacy-pool","expiresAt":%s}}\n' \
+  "$(( $(date +%s) * 1000 + 3 * 86400000 ))" > "$LEGACY_POOL/.credentials.json"
+chmod 0600 "$LEGACY_POOL/.credentials.json"
 printf 'diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-x\n+y\n' > "$TEST_TMP/d.diff"
 export AUTOPILOT_SETTLE_MS=0 DISPATCH_QUIET=1
 unset AUTOPILOT_SESSION_ID CLAUDE_CODE_SESSION_ID CLAUDE_CONFIG_DIR
@@ -34,6 +44,7 @@ run_rail() {
   : > "$FX_LOG"; : > "$TEST_TMP/stub.log"
   OUT="$(env HOME="$FX_HOME" PATH="$FX_BIN:$PATH" TMPDIR="$FX_TMP" XDG_RUNTIME_DIR="$FX_RUN" G37_STUB_LOG="$TEST_TMP/stub.log" "$@" \
     AUTOPILOT_ACCOUNTS_DIR="$FX_ACC" AUTOPILOT_LIVE_DIR="$FX_LIVE" AUTOPILOT_STATE_DIR="$FX_STATE" AUTOPILOT_CONFIG="$FX_CFG" \
+    CLAUDE_CONFIG_DIR="$LEGACY_POOL" \
     "$sd/dispatch-review.sh" --runner claude-native --model haiku --diff-file "$TEST_TMP/d.diff" --bin "$FX_BIN/claude" --timeout 30s 2>&1 < /dev/null)"
   RC=$?
   NSPAWN="$(( $(grep -c . "$FX_LOG" 2>/dev/null || true) + $(grep -c . "$TEST_TMP/stub.log" 2>/dev/null || true) ))"

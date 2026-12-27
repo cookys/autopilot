@@ -2,8 +2,39 @@
 #!/usr/bin/env bash
 # qoderclicn is explicit-only. A stub via --qoder-bin records argv and stdin.
 # Never invokes the real qoderclicn binary.
+#
+# Sandbox-layout seam (test-only): some engine sandboxes mount the checkout's
+# .git as a gitfile pointing at the MAIN gitdir, not <common>/worktrees/<name>.
+# scripts/isolated-run.sh refuses that layout with exit 2 before ever trying
+# bwrap, which bypasses isolate-entry's designed exit-97 -> isolation-fallback
+# path. Only when pid 1 is bwrap (already inside an engine sandbox) AND the
+# gitfile is not a worktree pointer do we present a 97 runner, so the fallback
+# itself decides (pid-1 bwrap + no tmux socket + no session bus); on a real
+# host neither condition holds and isolation runs unchanged. A caller-set
+# AUTOPILOT_TEST_ISO_RUNNER is always respected.
+if [ -z "${AUTOPILOT_TEST_ISO_RUNNER:-}" ] && [ "$(cat /proc/1/comm 2>/dev/null)" = "bwrap" ]; then
+  __qoder_root="$(cd "$(dirname "$0")/../.." && pwd)"
+  if [ -f "$__qoder_root/.git" ] && [ ! -L "$__qoder_root/.git" ]; then
+    __qoder_gitdir="$(sed -n 's/^gitdir: //p' "$__qoder_root/.git" | head -n 1)"
+    case "$__qoder_gitdir" in /*) ;; *) __qoder_gitdir="$__qoder_root/$__qoder_gitdir" ;; esac
+    case "${__qoder_gitdir%/*}" in
+      */worktrees) ;;
+      *)
+        __qoder_iso97="$(mktemp /tmp/autopilot-iso97.XXXXXX 2>/dev/null || true)"
+        if [ -n "$__qoder_iso97" ]; then
+          printf '#!/bin/sh\nexit 97\n' > "$__qoder_iso97" && chmod +x "$__qoder_iso97" \
+            && { export AUTOPILOT_TEST_ISO_RUNNER="$__qoder_iso97"; __qoder_created_iso97=1; }
+        fi
+        ;;
+    esac
+  fi
+  unset __qoder_root __qoder_gitdir __qoder_iso97
+fi
 export AUTOPILOT_TEST_CN_GATE_OFF=1
 . "$(dirname "$0")/lib.sh"
+# The 97 runner was only needed for isolate-entry's re-exec attempt above;
+# lib.sh overwrites any EXIT trap, so remove it now rather than leak it in /tmp.
+if [ -n "${__qoder_created_iso97:-}" ]; then rm -f "${AUTOPILOT_TEST_ISO_RUNNER:-}"; unset __qoder_created_iso97 AUTOPILOT_TEST_ISO_RUNNER; fi
 pin_fake_build_host
 
 unset AUTOPILOT_LEVEL AUTOPILOT_ROOT_RUN_ID AUTOPILOT_MISSION_ROOT_RUN_ID \
@@ -15,6 +46,13 @@ REVIEW="$REPO_ROOT/scripts/dispatch-review.sh"
 export AUTOPILOT_CONTEXT_WINDOW_GATE=off
 export AUTOPILOT_SETTLE_MS=0
 export DISPATCH_QUIET=1
+# bwrap is unavailable on some hosts (unprivileged user namespaces denied); the
+# non-Claude home-deny sandbox then fail-closes before any worktree and no stub
+# ever runs. This suite asserts the qoder argv/stdin contract, not the deny
+# sandbox, so use the product's documented override (it warns + logs one row).
+# Same override the sibling hetero suites use (_keep-tmp.test.sh,
+# agy-usage-and-roster.test.sh, bench-window-yield.test.sh).
+export AUTOPILOT_NONCLAUDE_HOME_DENY=0
 export ENGINE_CAPABILITY_DIR="$TEST_TMP/cap"
 mkdir -p "$ENGINE_CAPABILITY_DIR"
 
@@ -33,16 +71,41 @@ has_arg() { # file needle
 }
 
 # Implementer stub: one argv per line, stdin bytes saved. Exit 0 with no edit.
+# The record paths are BAKED into the stub (unquoted heredoc), not passed via env:
+# dispatch-hetero.sh's run_worker spawns every implementer worker under `env -i`
+# with the chain-protection allowlist (WORKER_ENV_ALLOWLIST_QODER, which carries
+# only QODER_API_KEY/QODER_BASE_URL/QODER_PERSONAL_ACCESS_TOKEN), so exported
+# QODER_ARGV_FILE/QODER_STDIN_FILE never reach the stub. Same baked-path pattern
+# as the codex stub in hooks/tests/bench-window-yield.test.sh. The allowlist is
+# isolation machinery — the test adapts to it; every assertion below is unchanged.
+ARGV="$TEST_TMP/impl.argv"
+STDIN="$TEST_TMP/impl.stdin"
+rm -f "$ARGV" "$STDIN"
 STUB="$TEST_TMP/qoder-stub"
-cat > "$STUB" <<'EOF'
+cat > "$STUB" <<EOF
 #!/usr/bin/env bash
-printf '%s\n' "$@" > "${QODER_ARGV_FILE:?}"
-cat > "${QODER_STDIN_FILE:?}"
+printf '%s\n' "\$@" > "$ARGV"
+cat > "$STDIN"
 exit 0
 EOF
 chmod +x "$STUB"
 
+# Second implementer stub for the --qoder-config-dir case: same shape, own record paths.
+ARGV2="$TEST_TMP/impl2.argv"
+STDIN2="$TEST_TMP/impl2.stdin"
+rm -f "$ARGV2" "$STDIN2"
+STUB_CFG="$TEST_TMP/qoder-stub-cfg"
+cat > "$STUB_CFG" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$@" > "$ARGV2"
+cat > "$STDIN2"
+exit 0
+EOF
+chmod +x "$STUB_CFG"
+
 # Reviewer stub: argv + a well-formed verdict frame echoed from the stdin prompt.
+# Env seams survive here on purpose: the review rail (dispatch-review.sh) does NOT
+# spawn workers under env -i, so QODER_ARGV_FILE/QODER_STDIN_FILE reach this stub.
 RSTUB="$TEST_TMP/qoder-review-stub"
 cat > "$RSTUB" <<'EOF'
 #!/usr/bin/env bash
@@ -63,10 +126,7 @@ exit 0
 EOF
 chmod +x "$RSTUB"
 
-ARGV="$TEST_TMP/impl.argv"
-STDIN="$TEST_TMP/impl.stdin"
-rm -f "$ARGV" "$STDIN"
-OUT="$(cd "$SBX" && timeout 90 env QODER_ARGV_FILE="$ARGV" QODER_STDIN_FILE="$STDIN" \
+OUT="$(cd "$SBX" && timeout 90 \
   "$HETERO" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner qoderclicn --model qwen3-coder --effort high \
   --qoder-bin "$STUB" --branch "feat/qoder-$RANDOM" --prompt-file "$PROMPT" --timeout 30s \
   2>&1)" || true
@@ -82,12 +142,9 @@ assert_not_contains "$(cat "$ARGV")" "-o" "implementer argv has no -o json"
 
 CFG="$TEST_TMP/qoder-cfg"
 mkdir -p "$CFG"
-ARGV2="$TEST_TMP/impl2.argv"
-STDIN2="$TEST_TMP/impl2.stdin"
-rm -f "$ARGV2" "$STDIN2"
-OUT="$(cd "$SBX" && timeout 90 env QODER_ARGV_FILE="$ARGV2" QODER_STDIN_FILE="$STDIN2" \
+OUT="$(cd "$SBX" && timeout 90 \
   "$HETERO" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner qoderclicn --model qwen3-coder --effort high \
-  --qoder-bin "$STUB" --qoder-config-dir "$CFG" --branch "feat/qoder-cfg-$RANDOM" \
+  --qoder-bin "$STUB_CFG" --qoder-config-dir "$CFG" --branch "feat/qoder-cfg-$RANDOM" \
   --prompt-file "$PROMPT" --timeout 30s 2>&1)" || true
 assert_file_exists "$ARGV2" "implementer stub invoked with config dir"
 has_arg "$ARGV2" "--config-dir" || fail "implementer argv missing --config-dir"

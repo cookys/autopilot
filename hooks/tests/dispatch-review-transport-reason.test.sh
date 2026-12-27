@@ -7,6 +7,10 @@
 # RED at 2f4157c7c (cut before mask): 4 FAIL of 18 - key fragment survives the 2000-byte cut (x2), token=x expansion gives len 4240 > 2000, schema rejects.
 # RED at f1749e8a6: 8 FAIL (5 passed) - exit_code/stage/stderr_tail absent from runner and cleanroom no_verdict (expected "<undef>", got "3"/"5"),
 #   and store.recordFailure is not a function.
+# Model id: supplier-preflight (scripts/lib/supplier-preflight.js:142-147, called at
+# scripts/dispatch-review.sh:3164 before any runner spawn) refuses a model with no known family,
+# so the placeholder --model fixture ended every case at status refused (exit 3) without reaching
+# the transport-failure path guarded here. gpt-5.5 -> family openai, as in dispatch-review-a.
 . "$(dirname "$0")/lib.sh"
 . "$(dirname "$0")/lib/dispatch-review-fixtures.sh"
 
@@ -22,7 +26,7 @@ EOS
 chmod +x "$STUB"
 field() { printf '%s' "$1" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const j=JSON.parse(s.slice(s.indexOf("{")));const v=j[process.argv[1]];process.stdout.write(v===undefined?"<undef>":String(v))})' "$2"; }
 
-OUT="$(AUTOPILOT_SETTLE_MS=0 DISPATCH_QUIET=1 "$SCRIPT" --runner codex --model fixture --diff-file "$DIFF" --bin "$STUB" 2>/dev/null)"
+OUT="$(AUTOPILOT_SETTLE_MS=0 DISPATCH_QUIET=1 "$SCRIPT" --runner codex --model gpt-5.5 --diff-file "$DIFF" --bin "$STUB" 2>/dev/null)"
 assert_eq "no_verdict" "$(field "$OUT" status)" "runner failure is no_verdict"
 assert_eq "3" "$(field "$OUT" exit_code)" "runner failure carries exit_code"
 assert_eq "runner" "$(field "$OUT" stage)" "runner failure carries stage runner"
@@ -49,7 +53,7 @@ chmod +x "$CR_BINDIR/codex"; printf 'host\n' > "$CR_BINDIR/codex-code-mode-host"
 CR_AUTH="$TEST_TMP/cr-auth.json"; printf '{"dummy":true}\n' > "$CR_AUTH"
 OUT="$(AUTOPILOT_BLIND_DISCOVERY=1 AUTOPILOT_REVIEW_PACKET_DIR="$PKT" AUTOPILOT_CLEANROOM_BWRAP="$FAKE_BWRAP" \
   AUTOPILOT_CLEANROOM_LAUNCHER="$LAUNCHER" AUTOPILOT_CLEANROOM_CODEX_AUTH="$CR_AUTH" AUTOPILOT_SETTLE_MS=0 DISPATCH_QUIET=1 \
-  "$SCRIPT" --runner codex --model fixture --diff-file "$DIFF" --bin "$CR_BINDIR/codex" 2>/dev/null)"
+  "$SCRIPT" --runner codex --model gpt-5.5 --diff-file "$DIFF" --bin "$CR_BINDIR/codex" 2>/dev/null)"
 assert_eq "no_verdict" "$(field "$OUT" status)" "cleanroom failure is no_verdict"
 assert_eq "5" "$(field "$OUT" exit_code)" "cleanroom failure carries exit_code"
 assert_eq "cleanroom" "$(field "$OUT" stage)" "cleanroom failure carries stage cleanroom"
@@ -73,7 +77,7 @@ printf 'x\n' >&2
 exit 3
 EOS
 chmod +x "$STUB2"
-OUT="$(AUTOPILOT_SETTLE_MS=0 DISPATCH_QUIET=1 "$SCRIPT" --runner codex --model fixture --diff-file "$DIFF" --bin "$STUB2" 2>/dev/null)"
+OUT="$(AUTOPILOT_SETTLE_MS=0 DISPATCH_QUIET=1 "$SCRIPT" --runner codex --model gpt-5.5 --diff-file "$DIFF" --bin "$STUB2" 2>/dev/null)"
 TAIL="$(field "$OUT" stderr_tail)"
 assert_not_contains "$TAIL" "GGggHHhh01" "no key fragment survives the cut (tail of key)"
 assert_not_contains "$TAIL" "EEeeFFffGG" "no key fragment survives the cut (middle of key)"
@@ -86,7 +90,7 @@ echo >&2
 exit 3
 EOS
 chmod +x "$STUB3"
-OUT="$(AUTOPILOT_SETTLE_MS=0 DISPATCH_QUIET=1 "$SCRIPT" --runner codex --model fixture --diff-file "$DIFF" --bin "$STUB3" 2>/dev/null)"
+OUT="$(AUTOPILOT_SETTLE_MS=0 DISPATCH_QUIET=1 "$SCRIPT" --runner codex --model gpt-5.5 --diff-file "$DIFF" --bin "$STUB3" 2>/dev/null)"
 TAIL="$(field "$OUT" stderr_tail)"
 assert_eq "ok" "$([ "${#TAIL}" -le 2000 ] && echo ok || echo "len ${#TAIL}")" "expanded mask output is capped at 2000"
 printf '%s\n' "$OUT" > "$TEST_TMP/long-result.json"
@@ -105,7 +109,7 @@ printf 'ENDMARK-long-line' >&2
 exit 3
 EOS
 chmod +x "$STUB4"
-OUT="$(AUTOPILOT_SETTLE_MS=0 DISPATCH_QUIET=1 "$SCRIPT" --runner codex --model fixture --diff-file "$DIFF" --bin "$STUB4" 2>/dev/null)"
+OUT="$(AUTOPILOT_SETTLE_MS=0 DISPATCH_QUIET=1 "$SCRIPT" --runner codex --model gpt-5.5 --diff-file "$DIFF" --bin "$STUB4" 2>/dev/null)"
 TAIL="$(field "$OUT" stderr_tail)"
 assert_contains "$TAIL" "ENDMARK-long-line" "single line over 8000 bytes still leaves its ending in stderr_tail"
 assert_eq "ok" "$([ -n "$TAIL" ] && [ "${#TAIL}" -le 2000 ] && echo ok || echo "len ${#TAIL}")" "long-line tail is non-empty and <= 2000"
@@ -121,7 +125,7 @@ for i in \$(seq 1 2660); do printf 'ab ' >&2; done
 exit 3
 EOS
 chmod +x "$STUB5"
-OUT="$(AUTOPILOT_SETTLE_MS=0 DISPATCH_QUIET=1 "$SCRIPT" --runner codex --model fixture --diff-file "$DIFF" --bin "$STUB5" 2>/dev/null)"
+OUT="$(AUTOPILOT_SETTLE_MS=0 DISPATCH_QUIET=1 "$SCRIPT" --runner codex --model gpt-5.5 --diff-file "$DIFF" --bin "$STUB5" 2>/dev/null)"
 TAIL="$(field "$OUT" stderr_tail)"
 FRAG="${KEY:20}"; LEAK=none
 for ((i=0; i+8<=${#FRAG}; i++)); do case "$TAIL" in *"${FRAG:i:8}"*) LEAK="${FRAG:i:8}";; esac; done
@@ -139,7 +143,7 @@ python3 -c "import sys; sys.stderr.buffer.write(('中'*$N+' END').encode())"
 exit 3
 EOS
   chmod +x "$STUBU"
-  AUTOPILOT_SETTLE_MS=0 DISPATCH_QUIET=1 "$SCRIPT" --runner codex --model fixture --diff-file "$DIFF" --bin "$STUBU" > "$TEST_TMP/utf8-$N.json" 2>/dev/null
+  AUTOPILOT_SETTLE_MS=0 DISPATCH_QUIET=1 "$SCRIPT" --runner codex --model gpt-5.5 --diff-file "$DIFF" --bin "$STUBU" > "$TEST_TMP/utf8-$N.json" 2>/dev/null
   UCHK="$(python3 -I - "$TEST_TMP/utf8-$N.json" <<'PY'
 import sys, json
 try:

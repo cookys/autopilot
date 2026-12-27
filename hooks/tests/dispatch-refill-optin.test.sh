@@ -62,7 +62,11 @@ assert_contains "$out" "no_refill_optin" "3: queue field absent + no list entry 
 assert_eq "$(grep -c . "$TICKET_RUN_ARGS_FILE" 2>/dev/null || true)" "0" "3: ticket-run not called"
 assert_eq "$(grep -c 'task show' "$FLEET_ARGS_FILE" 2>/dev/null || true)" "0" "3: no task show to look for a mark"
 assert_eq "$(grep -c 'task approvals' "$FLEET_ARGS_FILE" 2>/dev/null || true)" "0" "3: no approvals on an unmarked queue"
-assert_eq "$(grep -c . "$GITLOG" 2>/dev/null || true)" "0" "3: no worktree/git scan on the early exit"
+# The one git call the early exit legitimately makes is the startup
+# git_env_sanitize probe (`git rev-parse --local-env-vars`, no repo argument)
+# in scripts/lib/git-env-sanitize.sh, which runs before any argument or repo
+# work. Filter it out: the guard is no worktree/git *scan* against a repo.
+assert_eq "$(grep -v '^rev-parse --local-env-vars$' "$GITLOG" | grep -c . || true)" "0" "3: no worktree/git scan on the early exit"
 
 # 4. --task + --manual bypasses the opt-in.
 setup_fleet; show_one "unmarked" "do the thing" open false

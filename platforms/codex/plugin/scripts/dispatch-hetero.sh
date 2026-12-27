@@ -20041,6 +20041,10 @@ compute_scratch_skips() {
       if [ -z "$_hit" ] && [ -n "${_dir_cached[$_cur]:-}" ]; then
         _hit="$_cur"; _reason="cachedir"
       fi
+      # Rule d (build dirs) only sees paths in the ls-files listing above:
+      # node_modules/ and target/ are excluded by _wt_junk_excludes_file, so
+      # they never appear here and are never listed in skipped_untracked.
+      # Rule d covers the remaining non-ignored build dirs (dist, build, ...).
       if [ -z "$_hit" ]; then
         case "$_comp" in
           node_modules|target|dist|build|.venv|__pycache__|.pytest_cache|.next|coverage)
@@ -20065,40 +20069,6 @@ compute_scratch_skips() {
     done
     [ -n "$_hit" ] && _excl["$_hit"]="$_reason"
   done
-  # Rule d also needs a filesystem pass: the junk excludesFile _wt_git injects
-  # (target/, node_modules/, ...) hides those dirs from the --exclude-standard
-  # listing above, so they never reach the loop. Shallowest first; a dir already
-  # covered by an ancestor exclusion, SCOPE-named, or holding a tracked file is
-  # left alone (tracked checks share the _tracked_checked cache above).
-  while IFS= read -r -d '' _rec; do
-    _cur="${_rec#*$'\t'}"; _cur="${_cur#"$WT"/}"
-    _dir="${_cur%/*}"; [ "$_dir" = "$_cur" ] && _dir=""
-    _rest="$_dir"; _hit=""; _anc=""
-    while [ -n "$_rest" ]; do
-      _comp="${_rest%%/*}"
-      if [ "$_comp" = "$_rest" ]; then _rest=""; else _rest="${_rest#*/}"; fi
-      _anc="${_anc:+$_anc/}$_comp"
-      [ -n "${_excl[$_anc]:-}" ] && { _hit=1; break; }
-    done
-    [ -z "$_hit" ] || continue
-    [ -z "${_excl[$_cur]:-}" ] || continue
-    _in_scope=0
-    if [ "${#_scope_paths[@]}" -gt 0 ]; then
-      for _sp in "${_scope_paths[@]}"; do
-        if [ "$_sp" = "$_cur" ] || [ "$_sp" = "$_cur/" ] || [[ "$_sp" == "$_cur"/* ]]; then
-          _in_scope=1; break
-        fi
-      done
-    fi
-    [ "$_in_scope" -eq 0 ] || continue
-    if [ -z "${_tracked_checked[$_cur]:-}" ]; then
-      _tracked_checked[$_cur]=1
-      [ -n "$(_wt_git ls-files -- ":(literal)$_cur" 2>/dev/null)" ] && _dir_tracked[$_cur]=1
-    fi
-    [ -z "${_dir_tracked[$_cur]:-}" ] || continue
-    [ -n "$(find "$WT/$_cur" -type f -print -quit 2>/dev/null)" ] || continue
-    _excl["$_cur"]="build_dir"
-  done < <(find "$WT" -name .git -prune -o -type d \( -name node_modules -o -name target -o -name dist -o -name build -o -name .venv -o -name __pycache__ -o -name .pytest_cache -o -name .next -o -name coverage \) -printf '%d\t%p\0' 2>/dev/null | sort -t$'\t' -k1,1n -z)
   # Rule c in one traversal (no per-file process): untracked files over 20 MiB whose tree
   # is not already covered by a directory exclusion. The brief's SCOPE paths commit as
   # usual, so they are exempt here (exact-path match, same as lib/write-scope.js).

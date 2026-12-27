@@ -108,9 +108,11 @@ case "$mode" in
     echo k > \$'\nlead.txt'
     ;;
   build-residue)
-    mkdir -p node_modules/x sub/target
+    mkdir -p node_modules/x sub/target dist sub/build
     echo x > node_modules/x/index.js
     echo o > sub/target/a.o
+    echo js > dist/a.js
+    echo o > sub/build/b.o
     echo normal > normal.txt
     ;;
   build-tracked)
@@ -279,12 +281,16 @@ assert_eq "$(git -C "$REPO" ls-tree -r -z --name-only "$(json_field "$RES" 'o.co
   "$(printf '\nlead.txt\0README.md\0' | od -An -c | tr -d ' \n')" "newline name: the commit holds the file"
 
 # ---- case 7: untracked build-output dirs are skipped, normal file commits ---------
-echo "case 7: untracked node_modules/sub-target are build_dir skips"
+echo "case 7: untracked dist/sub-build are build_dir skips; node_modules/sub-target excluded by junk excludes"
 dispatch_case build build-residue
 assert_eq "$(json_field "$RES" 'o.status')" "committed" "build residue: status is committed"
 assert_eq "$(committed_files "$REPO" "$RES")" "normal.txt" "build residue: commit holds only normal.txt"
 assert_eq "$(json_field "$RES" 'o.skipped_untracked.map(e=>e.path+":"+e.reason).sort().join("|")')" \
-  "node_modules:build_dir|sub/target:build_dir" "build residue: both dirs reported as build_dir"
+  "dist:build_dir|sub/build:build_dir" "build residue: only dist and sub/build reported as build_dir"
+WT7="$(json_field "$RES" 'o.worktree')"
+for f in node_modules/x/index.js sub/target/a.o dist/a.js sub/build/b.o; do
+  [ -f "$WT7/$f" ] && pass "build residue: $f still on disk" || fail "build residue: $f still on disk"
+done
 
 # ---- case 8: a build-named dir with tracked files is source, not residue ----------
 echo "case 8: tracked build/keep.sh means new build/new.sh commits"

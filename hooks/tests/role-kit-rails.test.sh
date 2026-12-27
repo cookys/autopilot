@@ -121,6 +121,9 @@ no_kit_flags() { # recorded argv carries neither kit flag
   node -e 'const a=require("fs").readFileSync(process.argv[1],"latin1").split("\0");process.stdout.write(a.includes("--system-prompt")||a.includes("--plugin-dir")?"kit flag present":"")' "$ARGV_NUL"
 }
 tools_arg() { node -e 'const a=require("fs").readFileSync(process.argv[1],"latin1").split("\0");a.pop();const i=a.indexOf("--tools");process.stdout.write(i<0?"ABSENT":"["+a[i+1]+"]")' "$ARGV_NUL"; }
+mds_env() { # child env recorded by the stub: "1" when CLAUDE_CODE_DISABLE_CLAUDE_MDS=1, else UNSET
+  if grep -q '^CLAUDE_CODE_DISABLE_CLAUDE_MDS=1$' "$ARGV_NUL.env" 2>/dev/null; then printf '1'; else printf 'UNSET'; fi
+}
 sha_of() { sha256sum "$1" | cut -d' ' -f1; }
 ROLE_SHA="$(sha_of "$KIT/role.md")"; TOOLS_SHA="$(sha_of "$KIT/tools")"
 KIT_REAL="$(cd "$KIT" && pwd -P)"
@@ -144,6 +147,7 @@ for KIND in review author hetero; do
   assert_eq "1" "$NCALLS" "(a) $KIND: no kit -> one claude call"
   assert_eq "" "$(no_kit_flags)" "(a) $KIND: no kit -> no --system-prompt/--plugin-dir"
   if [ "$KIND" = hetero ]; then assert_eq "ABSENT" "$(tools_arg)" "(a) hetero: no kit -> no --tools (today's argv)"
+    assert_eq "UNSET" "$(mds_env)" "(a) hetero: no kit -> CLAUDE_CODE_DISABLE_CLAUDE_MDS unset"
   else assert_eq "[]" "$(tools_arg)" "(a) $KIND: no kit -> --tools \"\" (today's argv)"; fi
   assert_not_contains "$OUT" '"role_kit"' "(a) $KIND: no kit -> result JSON has no role_kit field"
 
@@ -151,6 +155,7 @@ for KIND in review author hetero; do
   run_rail "$SCRIPT_K" "$KIND" --role-kit "$KIT"
   assert_eq "1" "$NCALLS" "(b) $KIND: kit -> one claude call (rc=$RC)"
   assert_eq "" "$(argv_check "$KIT/role.md" "Read,Grep" "$KIT_REAL/plugin")" "(b) $KIND: argv has exact role.md, --plugin-dir, --tools Read,Grep"
+  if [ "$KIND" = hetero ]; then assert_eq "1" "$(mds_env)" "(b) hetero: kit -> CLAUDE_CODE_DISABLE_CLAUDE_MDS=1"; fi
   assert_eq "" "$(json_has_kit "$OUT")" "(b) $KIND: result JSON records the kit (path + role.md and tools sha256)"
 
   # (b2) kit without plugin/, tools none
@@ -428,6 +433,7 @@ assert_eq "$REAL_TOOLS" "$PLACEBO_TOOLS" "(j) implementer and placebo tools are 
 KIT_RUNNER=cc-shim run_rail "$HETERO" hetero --role-kit "$REAL_KIT"
 assert_eq "1" "$NCALLS" "(j) cc-shim implementer: one claude call (rc=$RC)"
 assert_eq "" "$(argv_check "$REAL_KIT/role.md" "$REAL_TOOLS" "$REAL_KIT_REAL/plugin")" "(j) cc-shim implementer: --system-prompt is role.md byte-for-byte"
+assert_eq "1" "$(mds_env)" "(j) cc-shim implementer: CLAUDE_CODE_DISABLE_CLAUDE_MDS=1"
 assert_eq "" "$(json_has_kit "$OUT" "$REAL_KIT_REAL" "$REAL_ROLE_SHA" "$REAL_TOOLS_SHA")" "(j) cc-shim implementer: result JSON role_kit"
 RUN_ID="$(printf '%s' "$OUT" | sed -n 's/.*"run_id": "\([^"]*\)".*/\1/p' | tail -1)"
 MF="$AUTOPILOT_DISPATCH_RUNS_DIR/$RUN_ID.manifest.json"
@@ -439,6 +445,7 @@ KIT_RUNNER=""
 KIT_RUNNER=local KIT_MODEL=qwen-local run_rail "$HETERO" hetero --role-kit "$REAL_KIT"
 assert_eq "1" "$NCALLS" "(j) local implementer: one claude call (rc=$RC)"
 assert_eq "" "$(argv_check "$REAL_KIT/role.md" "$REAL_TOOLS" "$REAL_KIT_REAL/plugin")" "(j) local implementer: --system-prompt is role.md byte-for-byte"
+assert_eq "1" "$(mds_env)" "(j) local implementer: CLAUDE_CODE_DISABLE_CLAUDE_MDS=1"
 assert_eq "" "$(json_has_kit "$OUT" "$REAL_KIT_REAL" "$REAL_ROLE_SHA" "$REAL_TOOLS_SHA")" "(j) local implementer: result JSON role_kit"
 RUN_ID="$(printf '%s' "$OUT" | sed -n 's/.*"run_id": "\([^"]*\)".*/\1/p' | tail -1)"
 MF="$AUTOPILOT_DISPATCH_RUNS_DIR/$RUN_ID.manifest.json"
@@ -462,6 +469,7 @@ for R in cc-shim local; do
   assert_eq "1" "$NCALLS" "(j) $R no kit: one claude call (rc=$RC)"
   assert_eq "" "$(no_kit_flags)" "(j) $R no kit: no --system-prompt/--plugin-dir"
   assert_eq "ABSENT" "$(tools_arg)" "(j) $R no kit: no --tools"
+  assert_eq "UNSET" "$(mds_env)" "(j) $R no kit: CLAUDE_CODE_DISABLE_CLAUDE_MDS unset"
   assert_not_contains "$OUT" '"role_kit"' "(j) $R no kit: result JSON has no role_kit"
   RUN_ID="$(printf '%s' "$OUT" | sed -n 's/.*"run_id": "\([^"]*\)".*/\1/p' | tail -1)"
   MF="$AUTOPILOT_DISPATCH_RUNS_DIR/$RUN_ID.manifest.json"

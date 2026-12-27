@@ -6134,6 +6134,9 @@ ccshim_exam_seal_setup() {
   if [ "$_seal_cargo_n" -gt 0 ]; then
     _seal_path="$_seal_path:$_seal_cargo/bin"
   fi
+  # --clearenv below drops the env -i worker env, so a role kit's
+  # CLAUDE_CODE_DISABLE_CLAUDE_MDS must be re-set here to reach claude.
+  local -a _seal_mds=(); [ "${ROLE_KIT_ACTIVE:-0}" -eq 1 ] && _seal_mds=(--setenv CLAUDE_CODE_DISABLE_CLAUDE_MDS 1)
   # npm from node's OWN install prefix (Fleet-Task 01MAEA6AGY): the module dir
   # (npm itself, npx, their libraries) read-only at /opt/node/lib/node_modules and
   # the two CLI links at /opt/node/bin, so `npm run` / `npm test` work inside the
@@ -6181,6 +6184,7 @@ ccshim_exam_seal_setup() {
     --setenv EXAM_KEY_PROXY_BRIDGE 1
     --setenv DISABLE_AUTOUPDATER 1
     ${_seal_extra_env[@]+"${_seal_extra_env[@]}"}
+    ${_seal_mds[@]+"${_seal_mds[@]}"}
     --chdir "$WT" --)
   local _seal_i _seal_src _seal_src_real
   for ((_seal_i = 0; _seal_i < ${#SANDBOX_ARGV[@]}; _seal_i++)); do
@@ -18628,6 +18632,12 @@ worker_env_build() {
       fi
     done
   fi
+  # Role kit: a kit replaces the project instruction files, so the claude child
+  # must not load CLAUDE.md. Rail-constructed (never inherited): without a kit
+  # nothing is added and the child env is byte-identical to before.
+  if [ "${ROLE_KIT_ACTIVE:-0}" -eq 1 ] && { [ "${IS_CCSHIM:-0}" -eq 1 ] || [ "${IS_CNATIVE:-0}" -eq 1 ]; }; then
+    WORKER_ENV_ARGS+=("CLAUDE_CODE_DISABLE_CLAUDE_MDS=1")
+  fi
   # Test-only worker stub knobs (same seam family as the fixture helpers above): the
   # worker's env -i would otherwise drop them. Honoured only with the test-mode switch.
   if [ "${AUTOPILOT_TEST_ALLOW_HETERO_SEAMS:-}" = "1" ]; then
@@ -19059,7 +19069,8 @@ Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (l
     # the account allowlist, so it rides in the inner argv through env(1). --settings (gate-rules) is kept.
     if [ "$_CN_STATE" = active ]; then
       _ts_msg="$(token_seat_guard)" || die_precondition "$_ts_msg"
-      CNATIVE_ARGV=(env ${HANDS_GIT_ENV[@]+"${HANDS_GIT_ENV[@]}"} claude -p ${CHILD_SESSION_ID:+--session-id "$CHILD_SESSION_ID"} --model "$MODEL"
+      _cn_mds=(); [ "${ROLE_KIT_ACTIVE:-0}" -eq 1 ] && _cn_mds=(CLAUDE_CODE_DISABLE_CLAUDE_MDS=1)
+      CNATIVE_ARGV=(env ${_cn_mds[@]+"${_cn_mds[@]}"} ${HANDS_GIT_ENV[@]+"${HANDS_GIT_ENV[@]}"} claude -p ${CHILD_SESSION_ID:+--session-id "$CHILD_SESSION_ID"} --model "$MODEL"
         --strict-mcp-config --dangerously-skip-permissions ${CLAUDE_EFFORT_ARG:+--effort "$CLAUDE_EFFORT_ARG"}
         ${GATE_ARGV[@]+--settings "${GATE_ARGV[0]}"} --output-format json
         ${ROLE_KIT_ARGV[@]+"${ROLE_KIT_ARGV[@]}"})

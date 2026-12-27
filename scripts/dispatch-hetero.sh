@@ -9909,14 +9909,14 @@ _fb_eval_candidate() { # $1 runner, $2 model, $3 row effort, $4 row endpoint
 local_busy_fallback() { # $1 slot reason, $2 slot detail (every candidate's failure)
   # Unreachable is not busy: without the opt-in, a local seat that cannot be reached ends the run.
   if [ "${ALLOW_CLOUD_FALLBACK:-0}" != "1" ] && [ "${1:-}" = "no_free_slot" ]; then
-    # endpoint_not_ready / lease_query_failed:unconfigured are exempt (local-default case e) only
-    # when EVERY candidate segment is one of them; any other failure needs the opt-in.
+    # Not-configured and busy (lease_429/409) segments are not "unreachable": only when some
+    # candidate segment shows another failure is the opt-in required.
     case "${2:-}" in
       *health_probe_failed*|*lease_query_failed*)
         local _d="${2#health_probe_failed:}" _seg _segs=() _real=0
         IFS=';' read -r -a _segs <<< "$_d"
         for _seg in "${_segs[@]}"; do
-          case "${_seg#*=}" in ''|endpoint_not_ready|lease_query_failed:unconfigured) ;; *) _real=1 ;; esac
+          case "${_seg#*=}" in ''|endpoint_not_ready|lease_query_failed:unconfigured|lease_429|lease_409) ;; *) _real=1 ;; esac
         done
         if [ "$_real" = 1 ]; then
           printf 'engine_unavailable: local/%s reason %s\n' "${MODEL:-}" "$1"

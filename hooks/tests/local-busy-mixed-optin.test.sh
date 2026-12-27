@@ -51,6 +51,10 @@ check 0 0 "glm=$NOCFG;qwen=lease_query_failed:http_500"
 check 1 0 "$NOCFG"
 check 1 0 'endpoint_not_ready'
 check 1 0 "glm=$NOCFG;qwen=$NOCFG"
+# busy is not unreachable
+check 1 0 "glm=$NOCFG;qwen=lease_429"
+check 1 0 "glm=$NOCFG;qwen=lease_409"
+check 0 0 "glm=lease_429;qwen=$DEAD"
 # opt-in still works
 check 1 1 "$DEAD"
 

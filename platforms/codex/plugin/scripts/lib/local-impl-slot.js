@@ -1188,7 +1188,7 @@ async function selectByPool({ env = process.env, role, publishedOnly = false, si
     }
     result = manifestResult;
   }
-  if (result && engineConfig) { result.engine_source = engineConfig.source; result.engine_config_version = engineConfig.version; result.engine_config_key = engineConfig.key; }
+  if (result && engineConfig) { result.engine_source = engineConfig.source; result.engine_config_version = engineConfig.version; result.engine_config_item = engineConfig.key; }
   return { result, poolDoc, publishedOrder, capacity };
 }
 

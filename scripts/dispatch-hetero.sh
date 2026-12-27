@@ -4295,7 +4295,7 @@ NODE
     "$provider_session_json" "$provider_reused_json" "$worktree_reused_json" "$retention_lease_json" \
     "$strict_fields" "$campaign_fields" "$strict_boundary_fields" "$boundary_reject_fields$secret_reject_fields$scope_reject_fields$boundary_warning_fields" "$identity_fields" \
     "$provider_error_fields" "$timeout_fields" ", \"error_category\": $error_category_json$agent_last_suffix$no_op_kind_suffix" "$unavail_reason_fields" "$effort_fields$role_kit_fields" "$probe_fields" "$sandbox_fields$fell_back_fields" "$tip_verify_fields" "${per_request_tokens_fields}${repo_root_branch_fields}${closeout_fields}${preflight_fields}${cred_source_fields}${SCRATCH_SKIP_FIELDS:-}${memory_fields}" "$gate_bins_fields$resume_fields, \"sparse_excluded_dirs\": ${SPARSE_EXCLUDED_JSON:-[]}, $(sparse_result_fields), \"worktree_collapsed\": ${worktree_collapsed_json}, \"worktree_collapse_reason\": ${worktree_collapse_reason_json}, \"worktree_collapse_dirty_saved\": ${worktree_collapse_dirty_saved_json}, \"artifacts_cleaned\": ${ARTIFACTS_CLEANED_JSON:-null}")"
-  _emit_json="$(node -e 'const o=JSON.parse(process.argv[1]); o.engine_source=process.argv[2]||null; const v=process.argv[3]; o.engine_config_version=(v===""||v==="null")?null:Number(v); o.engine_config_key=process.argv[4]||null; o.item_key=process.argv[5]||null; process.stdout.write(JSON.stringify(o));' "$_emit_json" "${ENGINE_SOURCE:-}" "${ENGINE_CONFIG_VERSION:-}" "${ENGINE_CONFIG_KEY:-}" "${ITEM_KEY:-}" 2>/dev/null || printf '%s' "$_emit_json")"
+  _emit_json="$(node -e 'const o=JSON.parse(process.argv[1]); o.engine_source=process.argv[2]||null; const v=process.argv[3]; o.engine_config_version=(v===""||v==="null")?null:Number(v); o.engine_config_item=process.argv[4]||null; o.item_key=process.argv[5]||null; process.stdout.write(JSON.stringify(o));' "$_emit_json" "${ENGINE_SOURCE:-}" "${ENGINE_CONFIG_VERSION:-}" "${ENGINE_CONFIG_ITEM:-}" "${ITEM_KEY:-}" 2>/dev/null || printf '%s' "$_emit_json")"
   printf '%s\n' "$_emit_json"
   # Lane end line (plan 2026-12-19 P1): name the sandbox outbox when this dispatch made one, so
   # the main line knows where the worker's readback waits. stderr only; never part of the JSON.
@@ -4347,7 +4347,7 @@ NODE
     --size "${DISPATCH_SIZE_VALUE:-}" --run-id "${DISPATCH_RUN_ID:-}" --parent-run-id "${LINEAGE_PARENT:-}" --root-run-id "${LINEAGE_ROOT:-}" \
     --started-at "${DISPATCH_STARTED_EPOCH:-}" --endpoint "${ENDPOINT:-}" --brief-file "${PROMPT_FILE:-}" \
     --provider-session-id "${PROVIDER_SESSION_ID:-${CHILD_SESSION_ID:-}}" \
-    ${ledger_usage_json:+--usage-json "$ledger_usage_json"} --engine-source "${ENGINE_SOURCE:-}" --engine-config-version "${ENGINE_CONFIG_VERSION:-}" --engine-config-key "${ENGINE_CONFIG_KEY:-}" --item-key "${ITEM_KEY:-}" || true
+    ${ledger_usage_json:+--usage-json "$ledger_usage_json"} --engine-source "${ENGINE_SOURCE:-}" --engine-config-version "${ENGINE_CONFIG_VERSION:-}" --engine-config-item "${ENGINE_CONFIG_ITEM:-}" --item-key "${ITEM_KEY:-}" || true
   # Auto-refill trigger (fleet 01M9K9EM79K96S5PTNVZQ6WQER): after the finished ledger row, a
   # background dispatch-refill.sh water-level round keeps the seat at its target when
   # AUTOPILOT_AUTO_REFILL=1. lane-pipe-cutover u1: this is ONE of the auto-refill entries — the
@@ -7837,6 +7837,15 @@ write_manifest() {
       "$([ "${FLEET_READONLY:-0}" -eq 1 ] 2>/dev/null && printf true || printf false)" \
       "$(target_precommit_json)" "$scratch_manifest_field, \"sparse_excluded_dirs\": ${SPARSE_EXCLUDED_JSON:-[]}, $(sparse_result_fields), \"worktree_collapsed\": $([ "${WORKTREE_COLLAPSED:-0}" = "1" ] && printf true || printf false), \"worktree_collapse_reason\": ${WORKTREE_COLLAPSE_MANIFEST_JSON:-null}, \"worktree_collapse_dirty_saved\": ${WORKTREE_COLLAPSE_DIRTY_SAVED_JSON:-null}" > "$tmp"
   } 2>/dev/null || { rm -f "$tmp" 2>/dev/null; return 0; }
+  # Engine selection (ENGINE_SOURCE / ENGINE_CONFIG_VERSION / ENGINE_CONFIG_ITEM), same
+  # values and null rule as emit()'s last line: empty reads as null, so a write before
+  # the engine is chosen carries null and every later write carries the chosen values.
+  MF_ENG_SOURCE="${ENGINE_SOURCE:-}" MF_ENG_VERSION="${ENGINE_CONFIG_VERSION:-}" MF_ENG_ITEM="${ENGINE_CONFIG_ITEM:-}" \
+    node -e 'const fs=require("fs"),f=process.argv[1];const j=JSON.parse(fs.readFileSync(f,"utf8"));const e=process.env;
+      j.engine_source=e.MF_ENG_SOURCE||null;
+      j.engine_config_version=(e.MF_ENG_VERSION===""||e.MF_ENG_VERSION==="null")?null:Number(e.MF_ENG_VERSION);
+      j.engine_config_item=e.MF_ENG_ITEM||null;
+      fs.writeFileSync(f,JSON.stringify(j)+"\n")' "$tmp" 2>/dev/null || { rm -f "$tmp" 2>/dev/null; return 0; }
   if [ -n "${ENGINE_PREFLIGHT_JSON:-}" ]; then
     node -e 'const fs=require("fs"),f=process.argv[1],v=JSON.parse(process.argv[2]);const j=JSON.parse(fs.readFileSync(f,"utf8"));j.engine_preflight=v;fs.writeFileSync(f,JSON.stringify(j)+"\n")' "$tmp" "$ENGINE_PREFLIGHT_JSON" 2>/dev/null || { rm -f "$tmp" 2>/dev/null; return 0; }
   fi
@@ -8411,7 +8420,7 @@ fi
 ITEM_KEY=""
 ENGINE_SOURCE=""
 ENGINE_CONFIG_VERSION=""
-ENGINE_CONFIG_KEY=""
+ENGINE_CONFIG_ITEM=""
 if [ "${RUNNER_SUPPLIED:-0}" = 1 ] || [ "${MODEL_SUPPLIED:-0}" = 1 ]; then ENGINE_SOURCE="explicit"; fi
 _dc_task="${FLEET_TASK_ARG:-${AUTOPILOT_FLEET_TASK:-}}"
 [ -n "$_dc_task" ] || _dc_task="$(awk '/^[ \t]*Fleet-Task:/ { sub(/^[ \t]*Fleet-Task:[ \t]*/, ""); sub(/[ \t]*$/, ""); print; exit }' "${PROMPT_FILE:-/dev/null}" 2>/dev/null || true)"
@@ -10256,8 +10265,8 @@ if [ "$RUNNER_SUPPLIED" -eq 0 ] && [ "$MODEL_SUPPLIED" -eq 0 ] && [ "$ENDPOINT_S
   _slot_args=(--prompt-file "$PROMPT_FILE" --cwd "$(pwd)")
   [ -n "${DISPATCH_SIZE_VALUE:-}" ] && _slot_args+=(--size "$DISPATCH_SIZE_VALUE")
   _slot_line="$(node "$SELF_DIR/lib/local-impl-slot.js" "${_slot_args[@]}")"
-  _dc_eng="$(node -e 'const o=JSON.parse(process.argv[1]); process.stdout.write([o.engine_source||"", o.engine_config_version==null?"":String(o.engine_config_version), o.engine_config_key||""].join("\t"))' "$_slot_line" 2>/dev/null || true)"
-  IFS=$'\t' read -r ENGINE_SOURCE ENGINE_CONFIG_VERSION ENGINE_CONFIG_KEY <<< "$_dc_eng"
+  _dc_eng="$(node -e 'const o=JSON.parse(process.argv[1]); process.stdout.write([o.engine_source||"", o.engine_config_version==null?"":String(o.engine_config_version), o.engine_config_item||""].join("\t"))' "$_slot_line" 2>/dev/null || true)"
+  IFS=$'\t' read -r ENGINE_SOURCE ENGINE_CONFIG_VERSION ENGINE_CONFIG_ITEM <<< "$_dc_eng"
   [ -n "$ENGINE_SOURCE" ] || ENGINE_SOURCE="builtin"
   _slot_parsed="$(node -e 'let o; try{o=JSON.parse(process.argv[1]);}catch{o={choose:false,reason:"no_free_slot",detail:"lease_query_failed:malformed"};} const fb={reason:o.reason||"no_free_slot"}; if(o.reason==="local_ctx_over") Object.assign(fb,{est_tokens:o.est_tokens,limit:o.limit}); else fb.detail=String(o.detail||""); if(o.family==="glm"||o.local_fallback_from||(o.choose&&o.family&&o.endpoint)) Object.assign(fb,{family:o.family||"glm",endpoint:o.endpoint||"glm_local",local_fallback_from:o.local_fallback_from||null}); console.log(o.choose?"choose":"fallback"); console.log(JSON.stringify(o.local_lease||null)); console.log(JSON.stringify(o.local_slots||null)); console.log(o.lease_url||""); console.log(o.lease_token_env||""); console.log(JSON.stringify(fb));' "$_slot_line")"
   _slot_kind="$(printf '%s\n' "$_slot_parsed" | sed -n '1p')"

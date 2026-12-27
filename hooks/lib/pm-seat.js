@@ -22,16 +22,17 @@
  * `note` field. A blocked call passes only when (a) this seat is the PM seat, (b) the call
  * carries a non-empty `note` (at least four characters after trim), and (c) the skipped rule is
  * not in the never-bypass set (isNeverBypass: tier-2 destructive ops, credentials/keys,
- * ~/.claude read/write, fleet approve). Every pass appends ONE JSON line to
+ * ~/.claude read/write). Fleet approve is deliberately NOT in that set any more: the PM seat
+ * may now press the permission confirmation, so a fleet-approve rule force-passes with a note
+ * like any other rule (and is audited the same way). Every pass appends ONE JSON line to
  * `<fleet state dir>/pm-force-pass.jsonl` (state dir from the existing helper
  * hooks/lib/lease-lib.js fleetStateDir):
  *   { at, seat, task_id, hook, rule, reason }
  * Fail closed: if the audit line cannot be written, the call is NOT let through.
  *
  * WHO MAY CALL notePass — hooks/pm-terminal-call-guard.js (rule 'terminal-call').
- * The red-line guards (tier-2 destructive ops, credential/key scans, claude-home-read-guard,
- * fleet approve) never call this module, and isNeverBypass() keeps their rule categories out of
- * the pass path.
+ * The red-line guards (tier-2 destructive ops, credential/key scans, claude-home-read-guard)
+ * never call this module, and isNeverBypass() keeps their rule categories out of the pass path.
  *
  * This module deliberately does NOT require lib/pm-force.js: pm-force.test.js pins the
  * caller set of that module against the whole hooks/ tree.
@@ -50,14 +51,15 @@ const { fleetStateDir } = require('./lease-lib.js');
 const PM_ADDR_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
 const ID26 = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 
-// Rule categories a PM seat may NEVER force through, even with a note. The four guard hooks
+// Rule categories a PM seat may NEVER force through, even with a note. The guard hooks
 // name their skipped rule here; these patterns are the shared never-bypass list (tier-2
-// destructive ops, credentials/keys, the real ~/.claude, fleet approve judgement).
+// destructive ops, credentials/keys, the real ~/.claude). Fleet approve judgement is NOT a
+// never-bypass category any more (2026-12-28): the PM seat may now press the permission
+// confirmation, so a fleet-approve rule is force-passable with a note (audited like any pass).
 const NEVER_BYPASS_PATTERNS = [
   /\b(tier2|tier-2|destructive|unrecoverable)\b/i, // tier-2 破壞性操作
   /\b(secret|secrets|credential|credentials|key|keys|pii|redact|leak|token|certificate|password)\b/i, // 憑證或金鑰
   /\bclaude[-_ ]?home\b/i, // 讀寫 ~/.claude
-  /\b(approve|approval)\b/i, // fleet approve
 ];
 
 // The courier decisions file: env override (tests) else the fleet courier's own path

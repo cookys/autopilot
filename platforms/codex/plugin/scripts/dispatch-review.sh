@@ -693,12 +693,17 @@ review_bind_upstream_task_from_spec_and_parent || true
 # after it replaces the early EXIT trap.
 review_headlock_teardown() {
   [ -n "${HEADLOCK_CWD:-}" ] || return 0
-  local _hl_parent="" _hl_err=""
+  local _hl_parent="" _hl_err="" _hl_rc=0
   _hl_parent="$(dirname -- "$HEADLOCK_CWD")"
   # 只移除本次建的那一棵；移不掉（例如有沒提交的內容）就印路徑和原因並留著。
-  if [ -n "${HEADLOCK_REPO:-}" ] \
-     && ! _hl_err="$(LC_ALL=C git -C "$HEADLOCK_REPO" worktree remove -- "$HEADLOCK_CWD" 2>&1)" \
-     && [ -e "$HEADLOCK_CWD" ]; then
+  if [ -n "${HEADLOCK_REPO:-}" ]; then
+    _hl_err="$(LC_ALL=C git -C "$HEADLOCK_REPO" worktree remove -- "$HEADLOCK_CWD" 2>&1)" || _hl_rc=$?
+    # add 失敗、根本沒建出來的情況不算移除失敗。
+    if [ "$_hl_rc" -ne 0 ] && [ ! -e "$HEADLOCK_CWD" ]; then
+      case "$_hl_err" in *"is not a working tree"*) _hl_rc=0 ;; esac
+    fi
+  fi
+  if [ "$_hl_rc" -ne 0 ]; then
     printf 'dispatch-review: 工作樹沒有移除，保留在 %s：%s\n' "$HEADLOCK_CWD" "$_hl_err" >&2
   else
     rmdir -- "$_hl_parent" 2>/dev/null || true

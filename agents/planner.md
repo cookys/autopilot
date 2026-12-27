@@ -2,7 +2,7 @@
 name: planner
 description: Use when breaking fuzzy requirements into parallelizable subtasks, decomposing L-size work, or producing structured Task Breakdowns — applies autopilot's six-element Task Prompt contract (goal / scope / input / output / acceptance / boundaries). Read-only — does not write code or apply edits. Dispatched by autopilot:dev-flow on L-size tasks and by autopilot:think-tank for structured decomposition.
 tools: Read, Grep, Glob, Bash, WebSearch, WebFetch, Agent
-model: sonnet
+model: claude-sonnet-5-6
 ---
 
 # Planner — Autopilot Six-Element Task Decomposer

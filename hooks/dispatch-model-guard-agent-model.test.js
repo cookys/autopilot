@@ -169,6 +169,10 @@ test('opus Model-Reason not opening with a justification category downgrades to 
       res.json?.hookSpecificOutput?.additionalContext || '',
       /設計、取捨、根因（同一問題兩次沒修好）、操作員指定/,
     );
+    const row = JSON.parse(fs.readFileSync(path.join(state, 'brain-tier-dispatch.jsonl'), 'utf8').trim());
+    assert.equal(row.reason, '實作一個函式');
+    assert.equal(row.allowed, false);
+    assert.equal(row.downgraded, 'sonnet');
   } finally {
     fs.rmSync(state, { recursive: true, force: true });
   }

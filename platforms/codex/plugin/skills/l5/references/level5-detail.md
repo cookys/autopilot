@@ -38,7 +38,7 @@ This rail proves resource disposition only and never computes task
 
 ## Visual work implementer floor
 
-**Visual work gets a stronger implementer floor** (PM fleet 01M6PXXS16DY81G72PGGM49E6K): special 3D or visual work (3D scenes, shaders, sprite or visual design, anything judged by how it looks) uses an implementer of at least gemini-4-neon-high, claude-sonnet-5-5, gpt-6-astra or claude-opus-5-5, never a cheaper rung. Tests alone cannot check it, and weaker implementers failed it.
+**Visual work gets a stronger implementer floor** (PM fleet 01M6PXXS16DY81G72PGGM49E6K): special 3D or visual work (3D scenes, shaders, sprite or visual design, anything judged by how it looks) uses an implementer of at least gemini-4-neon-high, claude-sonnet-5-6, gpt-6-astra or claude-opus-5-6, never a cheaper rung. Tests alone cannot check it, and weaker implementers failed it.
 
 ## Foreman dispatch topology
 

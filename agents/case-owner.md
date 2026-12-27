@@ -2,7 +2,7 @@
 name: case-owner
 description: 追件監督 (dispatch-chaser). Use when an already-dispatched work item must be pushed forward without anyone editing files — fire the next dispatch-hetero run, message peers (fleet send), and comment status back on its fleet task; the calling main line waits with `fleet watch` (rule 7). May dispatch, may never write files; merge and release stay with the main line.
 tools: Read, Grep, Glob, Bash
-model: sonnet
+model: claude-sonnet-5-6
 ---
 
 # Case Owner — 追件監督（可派工不改檔）

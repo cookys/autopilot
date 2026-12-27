@@ -39,7 +39,7 @@ const EXCLUDED_FILE = /\.test\.js$/;
 // hook needs a reason; lowering it (a use was removed) is required, see above.
 const WHITELIST = {
   'hooks/_shared/fleet-seat.js': 1,
-  'hooks/_shared/gate-registry.js': 2, // default-param env for register()/registry(), in-process
+  'hooks/_shared/gate-registry.js': 8, // default-param env for register()/registry()/gateEventsTarget()/note()/renewalsFile()/readRenewals() (in-process single-key readers); two recordGate() telemetry calls hand it over as an argument
   'hooks/_transcript-timing-probe.js': 1,
   'hooks/ask-decision.js': 4, // argument to ask-guard readers, in-process
   'hooks/audit-log.js': 0, // tombstoned command logging gone (2026-12-25): a pure host of the PostToolUse legs, no env use
@@ -58,13 +58,13 @@ const WHITELIST = {
   'hooks/opt-in-multiplexer.js': 1,
   'hooks/past-reference-recall.js': 2, // opts.env test seam fallback, single keys read
   'hooks/per-turn-gate.js': 2,
-  'hooks/post-tool-chain-lib.js': 3,
+  'hooks/post-tool-chain-lib.js': 4, // snapshot/restore of the env (spread + Object.keys diff, in-process), listener.call(process, ...), unfolded(process.env) reads two named keys
   'hooks/runs-watch-autostart.js': 4,
   'hooks/stuck-hand-lib.js': 1,
   'hooks/subagent-budget.js': 3, // ticket ledger default env; dispatchUsageLedgerFiles in-process alias reads named keys; infra-seat check default env
   'hooks/transcript-reader-lib.js': 4,
   'hooks/unmerged-ship-advisory.js': 1,
-  'hooks/_shared/seat-cap.js': 3, // seat lookups read single keys; one is the env of the re-exec of the same hook
+  'hooks/_shared/seat-cap.js': 8, // seat lookups read single keys through env || process.env fallbacks (test seams); notifyPatrol()/isNeverAskSeat() take it as an in-process argument; one is the env of the re-exec of the same hook
   'hooks/lib/implementer-pick.js': 1, // default-param env; only passed on as a probe child env
   'hooks/lib/implementer-route.js': 1, // default-param env for in-process readers
   'hooks/lib/shed-routing.js': 2, // readBurnMoreSignal env + orderTargets env (the AUTOPILOT_SHED_ROUTE switch reads a single key, not counted)
@@ -78,7 +78,7 @@ const WHITELIST = {
   'hooks/_shared/hook-output.js': 3,
   'hooks/_shared/slim-prefix.js': 1,
   'hooks/agent-usage-close.js': 2,
-  'hooks/context-land-gate.js': 3,
+  'hooks/context-land-gate.js': 4, // git and deferred-clear child env; hasRunningBackgroundWork()/inFlightSource() take it as an in-process argument
   'hooks/lib/pm-seat.js': 7,
   'hooks/lib/rolling-input.js': 4,
   'hooks/lib/seat-auto-restart.js': 2,
@@ -90,6 +90,10 @@ const WHITELIST = {
   'hooks/seat-test-direct-log.js': 2,
   'hooks/subagent-refill.js': 16,
   'hooks/task-boundary-clear.js': 1,
+  'hooks/depth0-delegate-gate.js': 2, // classEventsEnv()/liveRoots() take it as an in-process argument (telemetry + live-checkout roots)
+  'hooks/fleet-task-now.js': 1, // local `const env = process.env` alias; the AUTOPILOT_FLEET_TASK_NOW read goes through it
+  'hooks/lib/deferred-clear.js': 1, // seat-auto-restart hasRunningBackgroundWork() takes it as an in-process argument
+  'hooks/session-start.js': 2, // two pm-resume resolveSeat() calls (recent-hint block + auto-restart seat tracking) take it as an in-process argument
 };
 
 // Members of `process` that never hand out the whole env. Every one has to stay that way.
@@ -97,6 +101,8 @@ const SAFE_MEMBERS = [
   'argv', 'argv0', 'execArgv', 'execPath', 'exit', 'exitCode', 'cwd', 'chdir', 'pid', 'ppid', 'platform', 'arch',
   'version', 'versions', 'release', 'stdout', 'stderr', 'stdin', 'on', 'once', 'off', 'kill', 'hrtime', 'nextTick',
   'uptime', 'memoryUsage', 'emitWarning', 'umask', 'getuid', 'getgid', 'geteuid', 'title', 'features', 'config',
+  // process stats readers (siblings of memoryUsage): hand back CPU/RSS numbers, never the env
+  'resourceUsage', 'cpuUsage',
   // EventEmitter surface (post-tool-chain-lib snapshots and restores listeners): none of it returns the env
   'eventNames', 'rawListeners', 'listeners', 'listenerCount', 'removeAllListeners', 'removeListener', 'addListener',
   'prependListener', 'emit', 'setMaxListeners', 'getMaxListeners',
@@ -286,6 +292,7 @@ const POS = {
   'comment inside env access': 'console.log(process.env /* c */ .X);',
   'process?.env?.X': 'console.log(process?.env?.X);',
   'safe members with optional chain': 'console.log(process?.cwd(), process.platform, process.stdout.write("x"));',
+  'process stats readers are not counted': 'const ru = process.resourceUsage(); const cpu = process.cpuUsage(); console.log(ru.maxRSS, cpu.user);',
   'x.process is not process': 'console.log(ctx.process, other?.process);',
   'single var in an object': 'console.log(JSON.stringify({ home: process.env.HOME, n: 1 }));',
   'comment only': '// process.env is documented here\n/* process.env */\n/**\n * process.env\n */',

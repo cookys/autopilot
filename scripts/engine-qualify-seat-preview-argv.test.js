@@ -29,7 +29,31 @@ test('seat-preview --role implementer --model glimmer-1.5 parses as seat-preview
   assert.match(res.stderr, /--seat-file is required/);
 });
 
-test('seat-preview with glimmer seat file, --role, and --model exits 0', () => {
+// The glimmer seat file carries runner: "local", which engine-qualify derives
+// --runner-version from by probing the `claude` binary on PATH
+// (scripts/lib/runner-binary.js: RUNNER_VERSION_BINARY.local = 'claude',
+// resolveBinaryPath searches PATH only for this runner — no HOME fallback).
+// On a host without that binary the derivation correctly fails closed with
+// exit 2 (`--runner-version could not be derived: missing_binary`), so this
+// case cannot pass there; skip it (not a pass) instead of going red, while
+// the argv-parsing cases below still run. This mirrors the product's own
+// PATH-only lookup; it does not read HOME or any process environment dump.
+function claudeOnPath() {
+  for (const dir of (process.env.PATH || '').split(path.delimiter).filter(Boolean)) {
+    const candidate = path.join(dir, 'claude');
+    try {
+      fs.accessSync(candidate, fs.constants.X_OK);
+      if (fs.statSync(candidate).isFile()) return true;
+    } catch { /* keep scanning */ }
+  }
+  return false;
+}
+
+test('seat-preview with glimmer seat file, --role, and --model exits 0', (t) => {
+  if (!claudeOnPath()) {
+    t.skip('claude binary not on PATH: runner-version derivation for runner local fails closed (missing_binary, exit 2); not a pass');
+    return;
+  }
   const res = runQualify([
     'seat-preview',
     '--seat-file', SEAT,

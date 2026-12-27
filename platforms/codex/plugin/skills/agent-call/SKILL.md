@@ -41,4 +41,6 @@ For long evidence, send a concise summary plus a path or commit SHA rather than 
 Choosing *who* receives a message — one session, one handle, one repo, or the
 whole fleet — is [`references/peer-addressing.md`](../../references/peer-addressing.md).
 Read it before any `@channel` send: a broadcast costs every reader a turn, and an
-address you did not verify against `fleet peers` is not a delivery.
+address you did not verify against `fleet peers` is not a delivery. The same
+reference's "Mark no-reply messages FYI" section binds every `send` and `reply`,
+not just `@channel` — read it before sending a message that needs no answer.

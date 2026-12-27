@@ -3863,6 +3863,14 @@ manifest_stamp_usage() {
 }
 
 emit() { # status commit files ins del worktree error
+  # fd 2 may have been muted to /dev/null by an earlier stale-fd close (see the
+  # _ticket_lock_release note: a failed redirection-only exec keeps 2>/dev/null
+  # persisted). The startup dup in HETERO_ORIG_STDERR still names the caller's
+  # stderr, so re-dup fd 2 from it before the containment warnings below — the
+  # drift / restore-FAILED lines are operator-visible receipts, not log noise.
+  if [ -n "${HETERO_ORIG_STDERR:-}" ] && [ -e "/proc/self/fd/${HETERO_ORIG_STDERR}" ]; then
+    exec 2>&"${HETERO_ORIG_STDERR}"
+  fi
   # Identity containment rail (shared emit path — every outcome): compare post-run
   # consuming-repo user.name/email to the pre-run snapshot; restore + flag on drift.
   # A bare `git config user.*` inside a worktree writes through the shared .git/config.

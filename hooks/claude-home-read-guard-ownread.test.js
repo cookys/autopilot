@@ -142,3 +142,22 @@ test('ownread control: unknown flag, transcript stays denied', () => {
     `node --no-deprecation shape.js ${mine} 2>&1`,
   ]) denied(command);
 });
+
+test('ownread: a path wrapped in one pair of quotes is still data', () => {
+  allowed(`node ${FLAG} shape.js "${mine}" 2>&1`);
+  allowed(`node ${FLAG} 'shape.js' '${mine}' 2>&1`);
+});
+
+test('ownread control: words the shell reads differently stay denied', () => {
+  for (const name of ["''linked.js", "''--eval=1+global.js", '[l]inked.js', '{a,shape}.js', 'a b.js']) put(path.join(cwd, name), '\n');
+  for (const command of [
+    `node ${FLAG} ''linked.js ${mine} 2>&1`,
+    `node ${FLAG} ''--eval=1+global.js ${mine} 2>&1`,
+    `node ${FLAG} [l]inked.js ${mine} 2>&1`,
+    `node ${FLAG} {a,shape}.js ${mine} 2>&1`,
+    `node ${FLAG} a b.js ${mine} 2>&1`,
+    `node ${FLAG} shape.js < ''${mine} ${mine} 2>&1`,
+    `node ${FLAG} shape.js < ${own}/[o]ne.jsonl ${mine} 2>&1`,
+    `node ${FLAG} shape.js < ${own}/one\\.jsonl ${mine} 2>&1`,
+  ]) denied(command);
+});

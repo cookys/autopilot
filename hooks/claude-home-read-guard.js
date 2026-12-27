@@ -4103,18 +4103,22 @@ function literalVarScript(segment, command, cwd) {
 const OWN_DATA_EXTRA_OPTION = {
   node: /^--(?:stack-size|max-old-space-size|max-semi-space-size)=\d+$/,
 };
+// 只收 shell 讀到的就是字面的詞：沒有引號，或整個詞剛好包一層；~ 只認沒引號的開頭 ~/。
+const OWN_DATA_PLAIN_WORD = /^(?:[^'"~]+|~\/[^'"~]*|'[^'"~]*'|"[^'"~]*")$/;
 function ownTranscriptData(segment, here) {
   const out = new Set();
   const cwd = here.cwd || process.cwd();
-  if (/[`$]|[<>]\(/.test(segment) || LEAD_WRAP_RE.test(segment)) return out;
+  // 反斜線、萬用字元、大括號、#、空白與 tab 以外的空白字元：守門看到的詞和 shell 拿到的可能不同。
+  if (/[`$\\*?[\]{}#]|[^\S \t]|[<>]\(/.test(segment) || LEAD_WRAP_RE.test(segment)) return out;
   const raw = redirAwareWords(segment);
   const ws = [];
   const redirected = new Set();
   for (let i = 0; i < raw.length; i += 1) {
     const red = redirTok(raw[i]);
-    if (!red) { ws.push(raw[i].replace(/^(['"])(.*)\1$/, '$2')); continue; }
-    const target = (red.needsTarget ? raw[++i] || '' : red.target).replace(/^['"]|['"]$/g, '');
-    if (target) redirected.add(expand(target, cwd));
+    const token = red ? (red.needsTarget ? raw[++i] || '' : red.target) : raw[i];
+    if (!OWN_DATA_PLAIN_WORD.test(token)) return out;
+    const word = token.replace(/^(['"])(.*)\1$/, '$2');
+    if (red) redirected.add(expand(word, cwd)); else ws.push(word);
   }
   const cmd = ws[0];
   if (!/^(?:node|python3?)$/.test(cmd || '') || commandRedefined(cmd)) return out;

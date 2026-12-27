@@ -4103,21 +4103,24 @@ function literalVarScript(segment, command, cwd) {
 const OWN_DATA_EXTRA_OPTION = {
   node: /^--(?:stack-size|max-old-space-size|max-semi-space-size)=\d+$/,
 };
-// 只收 shell 讀到的就是字面的詞：沒有引號，或整個詞剛好包一層；~ 只認沒引號的開頭 ~/。
-const OWN_DATA_PLAIN_WORD = /^(?:[^'"~]+|~\/[^'"~]*|'[^'"~]*'|"[^'"~]*")$/;
+// 正面清單：整段只能有這些字元；每個詞剝掉剛好一層外引號後，只能是普通路徑字元且不含 .. 段
+// （node 按字面解 ..，守門按真路徑解），或 --名稱=數字 這種旗標。其他一律照舊掃。
+const OWN_DATA_SEGMENT = /^[A-Za-z0-9_./=<>&'" \t-]*$/;
+const OWN_DATA_PLAIN_WORD = /^(?:'([^'"]*)'|"([^'"]*)"|([^'"]*))$/;
+const OWN_DATA_PATH_WORD = /^(?!(?:.*\/)?\.\.(?:\/|$))(?:[A-Za-z0-9_./-]+|--[a-z-]+=\d+)$/;
 function ownTranscriptData(segment, here) {
   const out = new Set();
   const cwd = here.cwd || process.cwd();
-  // 反斜線、萬用字元、大括號、#、空白與 tab 以外的空白字元：守門看到的詞和 shell 拿到的可能不同。
-  if (/[`$\\*?[\]{}#]|[^\S \t]|[<>]\(/.test(segment) || LEAD_WRAP_RE.test(segment)) return out;
+  if (!OWN_DATA_SEGMENT.test(segment) || LEAD_WRAP_RE.test(segment)) return out;
   const raw = redirAwareWords(segment);
   const ws = [];
   const redirected = new Set();
   for (let i = 0; i < raw.length; i += 1) {
     const red = redirTok(raw[i]);
     const token = red ? (red.needsTarget ? raw[++i] || '' : red.target) : raw[i];
-    if (!OWN_DATA_PLAIN_WORD.test(token)) return out;
-    const word = token.replace(/^(['"])(.*)\1$/, '$2');
+    const plain = OWN_DATA_PLAIN_WORD.exec(token);
+    const word = plain ? plain[1] ?? plain[2] ?? plain[3] : '';
+    if (!OWN_DATA_PATH_WORD.test(word)) return out;
     if (red) redirected.add(expand(word, cwd)); else ws.push(word);
   }
   const cmd = ws[0];

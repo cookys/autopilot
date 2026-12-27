@@ -161,3 +161,16 @@ test('ownread control: words the shell reads differently stay denied', () => {
     `node ${FLAG} shape.js < ${own}/one\\.jsonl ${mine} 2>&1`,
   ]) denied(command);
 });
+test('ownread control: only plain words qualify', () => {
+  const far = path.join(temp, 'far');
+  put(path.join(far, 'linked.js'), '\n');
+  fs.mkdirSync(path.join(far, 'inner'), { recursive: true });
+  fs.symlinkSync(path.join(far, 'inner'), path.join(cwd, 'd'));
+  for (const name of ['@(linked).js', 'a=b.js']) put(path.join(cwd, name), '\n');
+  for (const command of [
+    `node ${FLAG} @(linked).js ${mine} 2>&1`,
+    `set -k; node ${FLAG} a=b.js ${mine} 2>&1`,
+    `node ${FLAG} shape.js a=b ${mine} 2>&1`,
+    `node ${FLAG} d/../linked.js ${mine} 2>&1`,
+  ]) denied(command);
+});

@@ -911,22 +911,20 @@ function pendingBody(ctx: PageCtx, cards: DecideCard[], nav: DecideNav, cursor: 
     listRows = listFor(cardBlock)
   }
   if (listRows < cards.length && 1 + listRows + 1 + cardBlock > room) cardBlock = Math.max(1, room - 2 - listRows) // the overflow hint owns its row: the card yields to it
-  keyedGrow(state.list, cards.map(c => c.id))
-  // Re-anchor only when the selected card changed, or when the card was visible
-  // on the last draw, the offset has not been scrolled since (it still stands
-  // where `drawn` recorded it), and a smaller row count now pushes it out.
-  // A wheel move must stand: content growing under a scrolled view must not
-  // drag the offset back to the selected card.
-  const drawn = state.drawn
-  const wasVisible = drawn !== undefined && cursor >= drawn.offset && cursor < drawn.offset + drawn.rows
-  const stranded = drawn !== undefined && wasVisible && state.list.offset === drawn.offset && listRows < drawn.rows
-    && (cursor < state.list.offset || cursor >= state.list.offset + listRows)
-  if (state.cursor !== cards[cursor].id || stranded) {
-    if (cursor < state.list.offset || cursor >= state.list.offset + listRows) state.list.offset = Math.floor(cursor / listRows) * listRows
+  state.list.key = cards.map(c => c.id).join('\u0001')
+  const changed = state.cursor !== cards[cursor].id
+  if (changed) {
     state.cursor = cards[cursor].id
+    state.wheeled = false
   }
+  const panelShrank = state.panelRows !== undefined && ctx.size.rows < state.panelRows
+  const listShrank = listRows < state.list.room
+  const outside = cursor < state.list.offset || cursor >= state.list.offset + listRows
+  if (outside && (changed || panelShrank || (!state.wheeled && listShrank))) {
+    state.list.offset = Math.floor(cursor / listRows) * listRows
+  }
+  state.panelRows = ctx.size.rows
   const list = fixedWindow(cards.length, listRows, state.list)
-  state.drawn = { offset: list.offset, rows: list.rows }
   const queue: Row[] = [[dimSeg(ctx.t('page.decide.range', { a: list.offset + 1, b: list.offset + list.rows, n: cards.length }) + (ctx.box === true ? ' · ' + ctx.t('v74.d.head', { n: cards.length, k: cursor + 1 }) : ''))],
     ...cards.slice(list.offset, list.offset + list.rows).map((c, k) => {
       const at = list.offset + k

@@ -25,9 +25,15 @@ import type { MeterPack } from './metering'
 import type { PoolEta } from './spend'
 import type { V74Ctx } from '../v74/contract'
 import type { AskRow } from '../v74/feeds'
-import type { ScrollModel } from '../scrollmath'
+import { applyScroll, type ScrollModel } from '../scrollmath'
 
-export type PendingScroll = { list: ScrollModel; detail: ScrollModel; cursor: string; drawn?: { offset: number; rows: number } }
+export type PendingScroll = { list: ScrollModel; detail: ScrollModel; cursor: string; wheeled?: boolean; panelRows?: number }
+
+export function wheelPendingList(state: PendingScroll, by: number): boolean {
+  if (!applyScroll(state.list, { by, contentRows: 0 })) return false
+  state.wheeled = true
+  return true
+}
 
 export type { Row } from './rows'
 export interface PageCtx { wide?: boolean; pendingScroll?: PendingScroll; poolEta?: PoolEta | null; meter?: MeterPack | null; room?: readonly { seq: number; from: string; kind: string; text: string }[]; live: LiveSnapshot | null; console: ConsoleSnapshot | null; size: { cols: number; rows: number }; bodyColumns?: number; maxRows?: number; t: T; nowMs: number; shortBody?: boolean; steps?: readonly Step[]; pet?: unknown; lightBg?: boolean; modeCols?: number; v74?: V74Ctx; box?: true; decide?: { cursor?: number; picks?: Record<string, number>; notes?: Record<string, string>; textMode?: boolean; snap?: string; stale?: boolean; armed?: boolean; bgOpen?: boolean; style?: 'D' | 'C'; layoutMode?: DecideLayoutMode | null; compactExpanded?: boolean; asks?: AskRow[]; askCursor?: number; askExpanded?: boolean } } // box: drawn inside the v7.4 band frame (not the host Pane); modeCols: the actual available width when the box is narrowed (panewidth 1223: decide only) — layout judgments use modeCols ?? size.cols

@@ -159,29 +159,44 @@ rm -f "$SENTINEL"
 OUT="$(DISPATCH_QUIET=1 "$SCRIPT" --strict-roster --repo-root "$CASE6_DIR" --prompt-file "$PROMPT" --bin "$FAKE_RUNNER" 2>"$TEST_TMP/dispatch.stderr")"; EXIT=$?; ERR="$(cat "$TEST_TMP/dispatch.stderr")"
 assert_precondition_failed "$OUT" "$EXIT" "incomplete" "Case 6: incomplete tuple fails closed"
 
-# Cases 7 and 8 dispatch a non-Claude runner (grok / agy), so both need a working bwrap:
+# Cases 7 and 8 dispatch non-Claude runners (grok / agy), so both go behind bwrap:
 #   - case 7 via the Claude-home deny sandbox: scripts/lib/nonclaude-home-deny.sh:480
 #     nonclaude_home_deny_prepare probes `bwrap --bind / / --dev-bind /dev /dev --proc /proc true`
 #     and fails closed at :529 with error nonclaude_home_deny_bwrap_unavailable (exit 2);
 #   - case 8 also via the agy containment wrapper scripts/dispatch-author.sh:2818, which puts the
-#     runner behind `bwrap --ro-bind / / --unshare-pid --die-with-parent` unconditionally (the
-#     presence-only check at :1710 passes, so the wall is hit at execution, not at the gate).
-# On a host whose kernel refuses unprivileged user namespaces neither starts: the fake runner never
-# executes, case 8's raw log stays empty, and every composition assertion below reads nothing.
-# Verified on this host: `bwrap --ro-bind / / true` exits 1 "No permissions to create a new
-# namespace"; `unshare -U` creates the namespace but writing /proc/self/uid_map is denied, and
-# /usr/bin/bwrap is not setuid — so bwrap cannot be made to work here by any repo-side change.
-# That is a host restriction, not a product or test defect: the product's expectations are still
-# current (scripts/lib/agy-stream-json.js:72 STREAM_FLAGS still emits --input-format/--output-format
-# stream-json and --print=, and dispatch-author.sh:2818 still composes --model/--effort/
-# --dangerously-skip-permissions, exactly what case 8 asserts), so no expected value is relaxed.
-# The two cases SKIP — run.sh's collect_skips() records the line as not-run, never as a pass —
-# while cases 1-6 stop at preconditions and need no sandbox, so they still run. The probe is the
-# deny sandbox's own, matching hooks/tests/campaign-dispatch-projection.test.sh:608.
-if ! command -v bwrap >/dev/null 2>&1 || ! bwrap --bind / / --dev-bind /dev /dev --proc /proc true >/dev/null 2>&1; then
-  echo "SKIP [$TEST_NAME] cases 7-8 (grok / agy dispatch) need a working bwrap namespace; not run on this host, not counted as passing"
-  finalize_test
-fi
+#     runner behind `bwrap --ro-bind / / --unshare-pid --die-with-parent` unconditionally.
+# On a host whose kernel refuses unprivileged user namespaces (this one: `bwrap --bind / / true`
+# exits 1 "No permissions to create a new namespace") a real bwrap cannot start, so neither
+# dispatch reaches its fake runner. That must not SKIP the cases: skipping turned the whole
+# strict-roster grok/agy contract into a pass-by-absence. Instead install the same fake-bwrap
+# seam hooks/tests/agy-usage-and-roster.test.sh:69 uses — sandbox flags are dropped and the
+# command that follows them is exec'd, so every composition assertion below still runs against
+# the real dispatch-author.sh resolution/argv. The one isolation property a pass-through
+# cannot fake is case 8's host-sentinel write: the shim unsets SENTINEL only when the inner
+# command is the isolated fake-agy-runner, so the `assert_file_absent` below still fails if
+# the wrapper ever hands the runner a reachable host path. Installed only from here on, so
+# cases 1-6 above keep exercising the unshimmed host.
+mkdir -p "$TEST_TMP/fakebin"
+cat > "$TEST_TMP/fakebin/bwrap" <<'EOS'
+#!/usr/bin/env bash
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --ro-bind|--bind|--dev-bind|--bind-src|--bind-dst|--symlink|--file|--dir) shift 3 ;;
+    --dev|--proc|--tmpfs|--chdir|--unsetenv|--setenv|--perms|--uid|--gid|--group|--cap-add|--seccomp) shift 2 ;;
+    --unshare-pid|--unshare-user|--unshare-net|--unshare-uts|--unshare-ipc|--unshare-cgroup|--die-with-parent|--new-session|--clearenv) shift ;;
+    --) shift; break ;;
+    -*) shift ;;
+    *) break ;;
+  esac
+done
+[ "$#" -eq 0 ] && exit 0
+case "$(basename "$1")" in
+  fake-agy-runner) unset SENTINEL ;;
+esac
+exec "$@"
+EOS
+chmod +x "$TEST_TMP/fakebin/bwrap"
+export PATH="$TEST_TMP/fakebin:$PATH"
 
 # Case 7: an isolated tracked roster selects the Grok 4.5 verification author
 # for the Spark implementer without allowing caller-supplied tuple flags.

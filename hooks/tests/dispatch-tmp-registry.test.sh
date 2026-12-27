@@ -265,6 +265,22 @@ _H_OUTER="$TEST_TMP/h-outer3/hetero-h3"; mkdir -p "$_H_OUTER/hetero-h3"
 printf '{"task": "T", "pid": "123", "name": "hetero-h3", "child": "hetero-h3"}\n' > "$_H_OUTER/.tmp-owner.json"
 rmdir "$_H_OUTER/hetero-h3"; _wt_tmp_registry_cleanup_outer "$_H_OUTER/hetero-h3" >/dev/null 2>&1
 assert_file_absent "$_H_OUTER" "h: outer with matching name/child marker removed"
+# --- h4/h5: same name/child but a different registration identity is kept;
+# the expected pid/task carried into cleanup must match before removal. ---
+_H_OUTER="$TEST_TMP/h-outer4/hetero-h4"; mkdir -p "$_H_OUTER/hetero-h4"
+printf '{"task": "T", "pid": "999999", "name": "hetero-h4", "child": "hetero-h4"}\n' > "$_H_OUTER/.tmp-owner.json"
+rmdir "$_H_OUTER/hetero-h4"; _wt_tmp_registry_cleanup_outer "$_H_OUTER/hetero-h4" "123" "T" >/dev/null 2>&1
+assert_file_exists "$_H_OUTER/.tmp-owner.json" "h4: outer with foreign pid kept despite matching name/child"
+rm -f -- "$_H_OUTER/.tmp-owner.json"; rmdir "$_H_OUTER" 2>/dev/null || true
+_H_OUTER="$TEST_TMP/h-outer5/hetero-h5"; mkdir -p "$_H_OUTER/hetero-h5"
+printf '{"task": "T", "pid": "123", "name": "hetero-h5", "child": "hetero-h5"}\n' > "$_H_OUTER/.tmp-owner.json"
+rmdir "$_H_OUTER/hetero-h5"; _wt_tmp_registry_cleanup_outer "$_H_OUTER/hetero-h5" "123" "other-task" >/dev/null 2>&1
+assert_file_exists "$_H_OUTER/.tmp-owner.json" "h5: outer with wrong expected task kept"
+_WT_TMP_OWNER_PID_OLD="${WT_TMP_OWNER_PID:-}"; _WT_TMP_OWNER_TASK_OLD="${WT_TMP_OWNER_TASK:-}"
+WT_TMP_OWNER_PID="123"; WT_TMP_OWNER_TASK="T"
+_wt_tmp_registry_cleanup_outer "$_H_OUTER/hetero-h5" >/dev/null 2>&1
+assert_file_absent "$_H_OUTER" "h6: outer removed when carried WT_TMP_OWNER_PID/TASK match marker"
+WT_TMP_OWNER_PID="$_WT_TMP_OWNER_PID_OLD"; WT_TMP_OWNER_TASK="$_WT_TMP_OWNER_TASK_OLD"; unset _WT_TMP_OWNER_PID_OLD _WT_TMP_OWNER_TASK_OLD
 
 # --- i: allocate failure leaves a foreign-pid outer at the planned path ---
 REL_I="$TEST_TMP/release-i"; make_release "$REL_I" ok

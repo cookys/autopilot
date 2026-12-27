@@ -15930,6 +15930,8 @@ _wt_reg_closeout() { # the unified A02 closeout (plan step 5): fail-open, never 
 }
 WT_TMP_OUTER=""
 WT_TMP_REGISTERED=0
+WT_TMP_OWNER_PID=""
+WT_TMP_OWNER_TASK=""
 # _wt_tmp_registry_cleanup_outer / _wt_tmp_registry_cleanup_dir come from
 # scripts/lib/worktree-reap.sh (sourced above); single shared definition.
 # Registry failure may have already created the outer dir at the planned
@@ -15943,7 +15945,12 @@ WT_TMP_REGISTERED=0
 _wt_allocate_mark_owned() {
   _WT_ALLOCATE_OWNED_OUTER=0
   [ -n "${WT:-}" ] && [ -d "$WT" ] || return 0
-  if _wt_tmp_owner_marker_matches "$WT/.tmp-owner.json" "$(basename "$WT")" "$(basename "$WT")" "$$"; then
+  # A directory already present before the registry call is pre-existing,
+  # never created by this attempt — a matching marker alone (e.g. from an
+  # earlier registration by this same process) must not authorize its
+  # deletion. Only a fresh planned path may be dropped on retry.
+  [ "${_WT_ALLOCATE_OUTER_PREEXISTED:-0}" -eq 0 ] || return 0
+  if _wt_tmp_owner_marker_matches "$WT/.tmp-owner.json" "$(basename "$WT")" "$(basename "$WT")" "$$" "${HETERO_FLEET_TASK_ID:-}"; then
     _WT_ALLOCATE_OWNED_OUTER=1
   fi
 }
@@ -15960,7 +15967,7 @@ _wt_allocate_retry_flat() {
 # now-orphaned outer (registry-only) before dying. Shared by every
 # die_precondition between _wt_allocate and the add.
 _wt_die_after_allocate() {
-  [ -n "${WT:-}" ] && _wt_tmp_registry_cleanup_outer "$WT"
+  [ -n "${WT:-}" ] && _wt_tmp_registry_cleanup_outer "$WT" "$$" "${HETERO_FLEET_TASK_ID:-}"
   die_precondition "$1"
 }
 # Allocate a fresh worktree path. Only the external (WORKTREE_PARENT) path
@@ -16015,6 +16022,8 @@ _wt_allocate() {
   esac
   WT_TMP_OUTER="$_parent/$_name"
   WT_TMP_REGISTERED=1
+  WT_TMP_OWNER_PID="$$"
+  WT_TMP_OWNER_TASK="${HETERO_FLEET_TASK_ID:-}"
   WT="$_out"
   return 0
 }
@@ -16120,8 +16129,8 @@ if [ "$SANDBOX" = "bwrap" ] && _sbx_nested="$(sandbox_nested_repo "$WT")"; then
   # The first allocation may already have registered an outer (the new
   # WORKTREE_PARENT is outside the repo, so a registry hit is possible);
   # drop only that first outer before replacing WT with the second path.
-  [ -n "${WT:-}" ] && _wt_tmp_registry_cleanup_outer "$WT"
-  WT_TMP_OUTER=""; WT_TMP_REGISTERED=0
+  [ -n "${WT:-}" ] && _wt_tmp_registry_cleanup_outer "$WT" "$$" "${HETERO_FLEET_TASK_ID:-}"
+  WT_TMP_OUTER=""; WT_TMP_REGISTERED=0; WT_TMP_OWNER_PID=""; WT_TMP_OWNER_TASK=""
   _wt_allocate || die_precondition "cannot allocate worktree path"
   _wt_canonical="$(realpath -m "$WT" 2>/dev/null)" \
     || _wt_die_after_allocate "cannot canonicalize planned worktree path"
@@ -16177,7 +16186,7 @@ _wt_lock_fail() {
   if [ -n "${WT:-}" ] && [ -d "$WT" ]; then
     if _wt_check_live_or_log_skip "dispatch-hetero.sh" "$WT" "$BRANCH" "lock_or_marker_setup_failed" "$_fail_lock_state"; then
       if git worktree remove "$WT" >/dev/null 2>&1; then
-        _wt_tmp_registry_cleanup_outer "$WT"
+        _wt_tmp_registry_cleanup_outer "$WT" "$$" "${HETERO_FLEET_TASK_ID:-}"
         _wt_log_removal "dispatch-hetero.sh" "$WT" "$BRANCH" "lock_or_marker_setup_failed" "$_fail_lock_state" "removed"
       else
         _wt_log_removal "dispatch-hetero.sh" "$WT" "$BRANCH" "lock_or_marker_setup_failed" "$_fail_lock_state" "failed"
@@ -16210,7 +16219,7 @@ _wt_lock_fail() {
   [ -n "$WT_BUDGET_LOCK_FD" ] && exec {WT_BUDGET_LOCK_FD}>&-
   # Pre-`git worktree add` failure: the inner dir was never created, so a
   # registered outer holds only .tmp-owner.json — drop it (rm -f + rmdir).
-  [ -n "${WT:-}" ] && [ ! -d "$WT" ] && _wt_tmp_registry_cleanup_outer "$WT"
+  [ -n "${WT:-}" ] && [ ! -d "$WT" ] && _wt_tmp_registry_cleanup_outer "$WT" "$$" "${HETERO_FLEET_TASK_ID:-}"
   WT_PENDING_RECORD=""
   WT_BUDGET_LOCK_FD=""
   die_precondition "$1"
@@ -22809,6 +22818,7 @@ dispatch_detached_run() {
     # so a missing name degrades the drop to "command not found" and the outer
     # stays behind.
     declare -f _wt_tmp_registry_cleanup_dir _wt_tmp_registry_cleanup_outer _wt_tmp_owner_marker_matches 2>/dev/null || true
+    declare -p WT_TMP_OUTER WT_TMP_REGISTERED WT_TMP_OWNER_PID WT_TMP_OWNER_TASK 2>/dev/null || true
     # Memory cap (01MAKQK7M6B8X0KF897WM3HM6Q, oom counter 01MAMZ6M6HPM97Y6FGMZVQ1KW1):
     # run_worker calls scope_memory_args_into / scope_memory_wrap_prepare /
     # scope_memory_read_oom_kills inside the detached child, and the child sources this

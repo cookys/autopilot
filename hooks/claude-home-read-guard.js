@@ -4211,23 +4211,6 @@ function registeredCounter(command, scriptPath, payload, pins) {
   } catch { return false; }
 }
 
-// Only change the outer command split. Preserve offsets and the original text for
-// stdin, redirects and path checks. Ambiguous headers and terminators fall back.
-function quotedDataView(command, payload) {
-  if (!command.includes('<<')) return command;
-  const nl = command.indexOf('\n');
-  if (nl < 0) return command;
-  const header = /^[ \t]*(?:cd[ \t]+([\w./-]+)[ \t]*(?:;|&&)[ \t]*)?(?:python3?|node)(?:[ \t]+-)?[ \t]*<<[ \t]*(['"])(\w+)\2[ \t]*$/.exec(command.slice(0, nl));
-  if (!header) return command;
-  const [, dir, , tag] = header;
-  const end = command.indexOf('\n' + tag, nl);
-  if (end <= nl || (command[end + tag.length + 1] || '\n') !== '\n') return command;
-  const body = command.slice(nl + 1, end);
-  if (/subprocess|os\s*\.\s*(?:system|popen|exec|spawn)|pty|child_process|exec|eval|__import__|importlib|runpy|compile|spawn|require|\\|\x60/i.test(body)) return command;
-  const here = dir ? { ...payload, cwd: path.resolve(payload.cwd || process.cwd(), dir) } : payload;
-  if (textWriteDecision(body, here) || textWriteDecision(body, here, { reads: true })) return command;
-  return command.slice(0, nl + 1) + body.replace(/[^\n]/g, ' ') + command.slice(end);
-}
 function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_EXPAND_TIMEOUT_MS, forceComposed = false, pins = COUNTER_PINS) {
   // 01MAHJ9DHE0ZHNA2NJV09P8M1R: the own project is decided by the tool call's starting payload
   // (CLAUDE_PROJECT_DIR and the cwd it started with), never by a cd inside the command. Nested
@@ -4329,7 +4312,7 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
     }
   }
   const homes = protectedHomes(); let cwd = payload.cwd || process.cwd(); let entered = null;
-  const parts = splitCommandsWithSeps(depth ? command : quotedDataView(command, payload));
+  const parts = splitCommandsWithSeps(command);
   const segments = parts.map((p) => p.text);
   const casePatterns = casePatternItems(command, parts);
   // Composition is a property of ONE command, not of the whole text (01MA2PNGPK87CS0JBGD2CXVKJ3). Testing the

@@ -111,7 +111,7 @@ test('guardtool3 registered counter reads one own transcript', () => {
   allowed(run(base));
 });
 
-test('guarddoc1 quoted data and surrounding commands', async (t) => {
+test('guarddoc1 setsid wrapper and subshell', async (t) => {
   const repo = fs.mkdtempSync(path.join(cwd, 'guarddoc1-'));
   fs.mkdirSync(path.join(repo, 'tests'));
   fs.mkdirSync(path.join(repo, 'bin'));
@@ -126,12 +126,9 @@ open('bin/x', 'w').write(s)
 E
 git commit -qam x`;
   const gate = `${edit}\nGATE_EXEC=1 timeout 3000 bin/gate-run.sh ${'a'.repeat(40)} tests/seat-launch.bats tests/lint.bats`;
-  const literal = edit.replace('s = open', "text = 'python<tests/seat-launch.bats'\ns = open");
   await t.test('original edit', () => allowed(run(edit)));
-  await t.test('literal in edit', () => allowed(run(literal)));
   await t.test('edit followed by gate', () => {
     allowed(run(gate));
-    allowed(run(gate.replace(edit, literal)));
   });
   const runner = `bin/gate-run.sh ${'a'.repeat(40)} tests/seat-launch.bats`;
   const background = out => `(GATE_EXEC=1 setsid timeout 3000 ${runner} tests/lint.bats > ${out} 2>&1 </dev/null; echo "rc=$?" >> ${out}) & sleep 1`;

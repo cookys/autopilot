@@ -502,6 +502,7 @@ codex_transport_run() {
   fi
 
   CODEX_DEADLINE_HIT=0
+  CODEX_OOM_KILLS=""
   CODEX_INCOMPLETE_TREE=0
   CODEX_WORKER_PGID=""
   CODEX_CONTAINMENT="setsid"
@@ -940,6 +941,10 @@ codex_transport_run() {
     CODEX_CONTAINED=0
   fi
   # The counting shell (scope_memory_wrap_prepare) is done with its file by now.
+  if [ -n "$_oom_countfile" ]; then
+    scope_memory_read_oom_kills "${CODEX_CGROUP_UNIT:-none}" "$_oom_countfile"
+    CODEX_OOM_KILLS="$WORKER_OOM_KILLS"
+  fi
   [ -n "$_oom_countfile" ] && rm -f "$_oom_countfile" || true
   return 0
 }

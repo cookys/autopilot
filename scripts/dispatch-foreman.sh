@@ -192,6 +192,7 @@ SESSION_ID=""; STREAM_LOG=""; TOOL_CALLS=0; CONTAINMENT="setsid"; ELAPSED=0
 # Deliberately conservative: one unverified turn downgrades the whole run's field.
 FOREMAN_CONTAINMENT_VERIFIED=1
 MAIN_CHECKOUT_BOUNDARY="not-measured"; HANDS_JSON="[]"
+FOREMAN_OOM_KILLS=0
 START_TS="$(date +%s)"
 
 emit() {
@@ -204,12 +205,15 @@ emit() {
   local pt="[]"
   if [ "${ENV_PASSTHROUGH[*]+set}" = set ]; then pt="$(json_array_from_lines "$(printf '%s\n' "${ENV_PASSTHROUGH[@]}")")"; fi
   ELAPSED=$(( $(date +%s) - START_TS ))
-  printf '{"status":"%s","run_id":"%s","run_dir":"%s","worktree":"%s","foreman_branch":"%s","foreman_head":"%s","base_sha":"%s","foreman_commits":%s,"hands_branches":%s,"report_written":%s,"report_path":"%s","handoff_written":%s,"handoff_path":"%s","escalation_path":%s,"session_id":"%s","stream_log":"%s","tool_calls":%s,"tool_cap":%s,"containment":"%s","env_policy":"allowlist","env_passthrough":%s,"egress_policy":"unbounded","audit_note":"stream_log is the audit record; the kimi session store under HOME is resume state, not audit","deadline_secs":%s,"elapsed_secs":%s,"main_checkout_boundary":"%s","runner":"kimi","backend":"%s","model":"%s","error":"%s"}\n' \
+  local mem=""
+  WORKER_OOM_KILLS="${FOREMAN_OOM_KILLS:-0}"
+  mem="$(scope_memory_json_fields)"
+  printf '{"status":"%s","run_id":"%s","run_dir":"%s","worktree":"%s","foreman_branch":"%s","foreman_head":"%s","base_sha":"%s","foreman_commits":%s,"hands_branches":%s,"report_written":%s,"report_path":"%s","handoff_written":%s,"handoff_path":"%s","escalation_path":%s,"session_id":"%s","stream_log":"%s","tool_calls":%s,"tool_cap":%s,"containment":"%s","env_policy":"allowlist","env_passthrough":%s,"egress_policy":"unbounded","audit_note":"stream_log is the audit record; the kimi session store under HOME is resume state, not audit","deadline_secs":%s,"elapsed_secs":%s,"main_checkout_boundary":"%s","runner":"kimi","backend":"%s","model":"%s","error":"%s"%s}\n' \
     "$s" "$(json_escape "$RUN_ID")" "$(json_escape "$RUN_DIR")" "$(json_escape "$WT")" "$(json_escape "$BRANCH")" \
     "$FOREMAN_HEAD" "$BASE_SHA" "${FOREMAN_COMMITS:-0}" "$HANDS_JSON" "$report_w" "$(json_escape "${RUN_DIR:+$RUN_DIR/REPORT.md}")" \
     "$handoff_w" "$(json_escape "${RUN_DIR:+$RUN_DIR/HANDOFF.md}")" "$esc" "$(json_escape "$SESSION_ID")" "$(json_escape "$STREAM_LOG")" \
     "${TOOL_CALLS:-0}" "${TOOL_CAP:-0}" "$CONTAINMENT" "$pt" "${TIMEOUT_SECS:-0}" "$ELAPSED" "$MAIN_CHECKOUT_BOUNDARY" \
-    "$(json_escape "$FOREMAN_BACKEND")" "$(json_escape "$MODEL")" "$(json_escape "$ERROR")"
+    "$(json_escape "$FOREMAN_BACKEND")" "$(json_escape "$MODEL")" "$(json_escape "$ERROR")" "$mem"
   exit "$rc"
 }
 die_precondition() { STATUS="precondition_failed"; ERROR="$1"; emit; }
@@ -756,6 +760,10 @@ run_turn() {
   done
   wait "$pid" 2>/dev/null; TURN_EXIT=$?
   _foreman_reap_turn
+  if [ -n "${_oom_countfile:-}" ]; then
+    scope_memory_read_oom_kills "${FOREMAN_TURN_SCOPE:-none}" "$_oom_countfile"
+    FOREMAN_OOM_KILLS=$(( FOREMAN_OOM_KILLS + ${WORKER_OOM_KILLS:-0} ))
+  fi
   [ -n "${_oom_countfile:-}" ] && rm -f "$_oom_countfile" || true
   cnt="$(count_bash_calls "$stream")"; TOOL_CALLS="${cnt%% *}"
   [ -n "${cnt#* }" ] && SESSION_ID="${cnt#* }"

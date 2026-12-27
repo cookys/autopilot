@@ -105,7 +105,7 @@ _scope_memory_resolve() {
     [ -n "$gb" ] || return 0   # /proc/meminfo unreadable → no cap
   else
     if scope_memory_gb_is_valid "$raw"; then
-      gb="$raw"
+      gb=$((10#$raw))
     else
       gb="$(scope_memory_default_gb)"
       [ -n "$gb" ] || return 0

@@ -325,20 +325,25 @@ fleet_show_row() {
 }
 
 # fleet_approvals_row <id> — prints {"status":"ok","approvals":[...]} or
-# {"status":"unreadable"}; any read / parse failure is unreadable (fail closed).
+# {"status":"unreadable"}. The read itself is the ONE shared reader in
+# lib/dispatch-eligibility.js (readFleetApprovals), so this entry, the --target round
+# and the classic PICK cannot drift on the exit-code rule: exit 0 (matched) and exit 3
+# (none matched, same JSON shape) are both readable; 4 scope mismatch, 5 hub_too_old,
+# a timeout and a signal death stay unreadable. A node or module failure also prints
+# unreadable (fail closed) — the row is never silently empty.
 fleet_approvals_row() {
-  local out
-  out="$(timeout 20 "$FLEET" task approvals "$1" --json 2>/dev/null)" || { echo '{"status":"unreadable"}'; return 0; }
-  printf '%s' "$out" | node -e '
-    let s = ""; process.stdin.on("data", (d) => { s += d; }); process.stdin.on("end", () => {
-      const start = s.indexOf("{"); const end = s.lastIndexOf("}");
-      if (start === -1 || end <= start) { process.stdout.write(JSON.stringify({ status: "unreadable" })); return; }
-      try {
-        const j = JSON.parse(s.slice(start, end + 1));
-        if (j && Array.isArray(j.approvals)) process.stdout.write(JSON.stringify({ status: "ok", approvals: j.approvals }));
-        else process.stdout.write(JSON.stringify({ status: "unreadable" }));
-      } catch { process.stdout.write(JSON.stringify({ status: "unreadable" })); }
-    });'
+  local out rc
+  out="$(node -e '
+    let read;
+    try { read = require(process.argv[1]).readFleetApprovals; } catch {}
+    if (typeof read !== "function") { process.stdout.write(JSON.stringify({ status: "unreadable" })); process.exit(0); }
+    let res;
+    try { res = read(process.argv[2], process.argv[3]); } catch { res = null; }
+    if (!res || res.status !== "ok" || !Array.isArray(res.approvals)) process.stdout.write(JSON.stringify({ status: "unreadable" }));
+    else process.stdout.write(JSON.stringify({ status: "ok", approvals: res.approvals }));
+  ' "$REFILL_ELIGIBILITY_JS" "$FLEET" "$1" 2>/dev/null)"; rc=$?
+  if [ "$rc" -ne 0 ] || [ -z "$out" ]; then echo '{"status":"unreadable"}'; return 0; fi
+  printf '%s' "$out"
 }
 
 # ---- early-exit pre-scan (Fleet-Task 01MAF6JC0RNHA6TMDY6MF16KK9, section 4) ----
@@ -1712,17 +1717,22 @@ if [ -n "$TARGET" ]; then
         } catch {}
         let eligibilityVerdict = null;
         let formatSkipLine = null;
+        let readFleetApprovals = null;
         try {
           const eligMod = require(process.argv[3]);
           eligibilityVerdict = eligMod.eligibilityVerdict;
           formatSkipLine = eligMod.formatSkipLine;
+          readFleetApprovals = eligMod.readFleetApprovals;
           if (typeof eligibilityVerdict !== "function") eligibilityVerdict = null;
           if (typeof formatSkipLine !== "function") formatSkipLine = null;
-        } catch { eligibilityVerdict = null; formatSkipLine = null; }
+          if (typeof readFleetApprovals !== "function") readFleetApprovals = null;
+        } catch { eligibilityVerdict = null; formatSkipLine = null; readFleetApprovals = null; }
         if (!eligibilityVerdict || !formatSkipLine) {
           process.stderr.write("dispatch-refill: eligibility verdict (dispatch-eligibility.js) unavailable; queue not dispatched\n");
           process.exit(2);
         }
+        // No shared reader (an older module copy): unreadable, never a local re-implementation.
+        if (!readFleetApprovals) readFleetApprovals = () => ({ status: "unreadable" });
         const refillSeat = process.argv[4] || "";
         let selfOpenedSkipMinutes = NaN;
         try {
@@ -1749,14 +1759,10 @@ if [ -n "$TARGET" ]; then
           if (start === -1 || end <= start) return null;
           try { const j = JSON.parse(r.stdout.slice(start, end + 1)); return j && j.task && typeof j.task === "object" ? j.task : j; } catch { return null; }
         };
-        const approvalsFor = (id) => {
-          const r = spawnSync(process.argv[7], ["task", "approvals", id, "--json"], { encoding: "utf8", timeout: 20000 });
-          if (r.status !== 0 || !r.stdout) return { status: "unreadable" };
-          const start = r.stdout.indexOf("{"); const end = r.stdout.lastIndexOf("}");
-          if (start === -1 || end <= start) return { status: "unreadable" };
-          try { const j = JSON.parse(r.stdout.slice(start, end + 1)); return j && Array.isArray(j.approvals) ? { status: "ok", approvals: j.approvals } : { status: "unreadable" }; }
-          catch { return { status: "unreadable" }; }
-        };
+        // The ONE approvals reader, shared with the classic PICK below and the bash
+        // fleet_approvals_row (scripts/lib/dispatch-eligibility.js): exit 0 and 3 are both
+        // readable, everything else is unreadable.
+        const approvalsFor = (id) => readFleetApprovals(process.argv[7], id);
         const optinCtx = { refillSeat, selfOpenedSkipMinutes, optin: { list: optinList, show: (row) => showFor(row.task_id || row.id) }, approvals: (row) => approvalsFor(row.task_id || row.id) };
         const out = [];
         for (const r of rows) {
@@ -2123,19 +2129,24 @@ candidates="$(printf '%s' "$queue_json" | node -e '
     } catch {}
     let eligibilityVerdict = null;
     let formatSkipLine = null;
+    let readFleetApprovals = null;
     try {
       const eligMod = require(process.argv[3]);
       eligibilityVerdict = eligMod.eligibilityVerdict;
       formatSkipLine = eligMod.formatSkipLine;
+      readFleetApprovals = eligMod.readFleetApprovals;
       if (typeof eligibilityVerdict !== "function") eligibilityVerdict = null;
       if (typeof formatSkipLine !== "function") formatSkipLine = null;
-    } catch { eligibilityVerdict = null; formatSkipLine = null; }
+      if (typeof readFleetApprovals !== "function") readFleetApprovals = null;
+    } catch { eligibilityVerdict = null; formatSkipLine = null; readFleetApprovals = null; }
     if (!eligibilityVerdict || !formatSkipLine) {
       // The eligibility verdict could not be loaded: pickability is undecidable,
       // and an undecidable verdict must not make ANY ticket eligible (fail closed).
       process.stderr.write("dispatch-refill: eligibility verdict (dispatch-eligibility.js) unavailable; queue not dispatched\n");
       process.exit(2);
     }
+    // No shared reader (an older module copy): unreadable, never a local re-implementation.
+    if (!readFleetApprovals) readFleetApprovals = () => ({ status: "unreadable" });
     const refillSeat = process.argv[4] || "";
     let selfOpenedSkipMinutes = NaN;
     try {
@@ -2160,14 +2171,10 @@ candidates="$(printf '%s' "$queue_json" | node -e '
       if (start === -1 || end <= start) return null;
       try { const j = JSON.parse(r.stdout.slice(start, end + 1)); return j && j.task && typeof j.task === "object" ? j.task : j; } catch { return null; }
     };
-    const approvalsFor = (id) => {
-      const r = spawnSync(process.argv[7], ["task", "approvals", id, "--json"], { encoding: "utf8", timeout: 20000 });
-      if (r.status !== 0 || !r.stdout) return { status: "unreadable" };
-      const start = r.stdout.indexOf("{"); const end = r.stdout.lastIndexOf("}");
-      if (start === -1 || end <= start) return { status: "unreadable" };
-      try { const j = JSON.parse(r.stdout.slice(start, end + 1)); return j && Array.isArray(j.approvals) ? { status: "ok", approvals: j.approvals } : { status: "unreadable" }; }
-      catch { return { status: "unreadable" }; }
-    };
+    // The ONE approvals reader, shared with the --target round above and the bash
+    // fleet_approvals_row (scripts/lib/dispatch-eligibility.js): exit 0 and 3 are both
+    // readable, everything else is unreadable.
+    const approvalsFor = (id) => readFleetApprovals(process.argv[7], id);
     const optinCtx = { refillSeat, selfOpenedSkipMinutes, optin: { list: optinList, show: (row) => showFor(row.task_id || row.id) }, approvals: (row) => approvalsFor(row.task_id || row.id) };
     const out = [];
     for (const r of rows) {

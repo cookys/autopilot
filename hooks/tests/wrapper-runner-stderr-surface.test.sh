@@ -27,6 +27,14 @@ export ENGINE_CAPABILITY_DIR="$TEST_TMP/ecd"; mkdir -p "$ENGINE_CAPABILITY_DIR"
 export AUTOPILOT_STRIKE_WRITER=off
 export AUTOPILOT_GROK_EFFORT_PROBE=0
 
+# Outer userns sandboxes cannot nest bwrap; only disable nonclaude-home-deny when bwrap cannot
+# start (same probe as codex-effort-cap.test.sh / dispatch-hetero-grok-identity.test.sh). Without
+# this, a namespace-less host dies in the home-deny precondition (exit 2) before any BL-0229
+# assertion runs. Never a skip: the assertions below still run either way.
+if ! bwrap --ro-bind / / --dev /dev --proc /proc true >/dev/null 2>&1; then
+  export AUTOPILOT_NONCLAUDE_HOME_DENY=0
+fi
+
 # --- dispatch-author.sh ---------------------------------------------------------------
 ERR="$TEST_TMP/author.err"
 OUT="$(DISPATCH_QUIET=1 AUTOPILOT_SETTLE_MS=10 "$AUTHOR" --runner grok --model grok-4.5 \
@@ -40,7 +48,15 @@ assert_not_contains "$OUT" 'sk-abcdefghijklmnop' "author: JSON masks the key"
 
 # --- dispatch-review.sh (codex) -------------------------------------------------------
 ERR="$TEST_TMP/review.err"
-OUT="$(DISPATCH_QUIET=1 AUTOPILOT_SETTLE_MS=10 "$REVIEW" --runner codex --model bad-model-preview \
+# supplier-preflight (dispatch-review.sh, review_supplier_preflight_cli before any runner
+# spawn) refuses a model with no known family: exit 3, status refused. The old
+# --model bad-model-preview matches no family, so it was refused here and the stub runner
+# was never spawned. Pass a known-family (openai) model — the same codex model the sibling
+# dispatch-review-a.test.sh uses — so the runner is still spawned and rejects it. The
+# BL-0229 guard is unchanged: the wrapper must surface the runner's stderr in the JSON
+# stderr_tail asserted below (MSG is the stub's fixed stderr marker, independent of --model,
+# exactly as in the grok author section above).
+OUT="$(DISPATCH_QUIET=1 AUTOPILOT_SETTLE_MS=10 "$REVIEW" --runner codex --model gpt-5.5 \
   --diff-file "$DIFF" --bin "$STUB" 2>"$ERR" < /dev/null)"; RC=$?
 assert_eq "1" "$RC" "review: exit code unchanged (1)"
 assert_contains "$OUT" '"status": "no_verdict"' "review: no_verdict"

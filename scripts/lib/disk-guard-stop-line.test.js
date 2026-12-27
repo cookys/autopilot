@@ -41,7 +41,24 @@ function run(totalGiB, freeGiB, opts = {}) {
   const runs = path.join(home, 'runs');
   fs.mkdirSync(runs);
   fs.writeFileSync(seam, JSON.stringify({ total_bytes: totalGiB * GIB, free_bytes: freeGiB * GIB }));
-  if (opts.pool !== undefined) fs.writeFileSync(path.join(home, 'model-pool.cache.json'), opts.pool);
+  if (opts.pool !== undefined) {
+    const poolFile = path.join(home, 'model-pool.cache.json');
+    fs.writeFileSync(poolFile, opts.pool);
+    if (opts.staleCache) {
+      const old = new Date(Date.now() - 30 * 24 * 3600 * 1000);
+      fs.utimesSync(poolFile, old, old);
+    }
+  }
+  let fleetMarker = null;
+  let fleetBin = '/nonexistent-fleet';
+  if (opts.fakeFleet) {
+    const binDir = path.join(home, 'bin');
+    fs.mkdirSync(binDir, { recursive: true });
+    fleetMarker = path.join(home, 'fleet-called');
+    fleetBin = path.join(binDir, 'fleet');
+    fs.writeFileSync(fleetBin, `#!/bin/sh\ntouch ${fleetMarker}\nsleep 5\n`);
+    fs.chmodSync(fleetBin, 0o755);
+  }
   if (opts.override !== undefined) {
     const dir = path.join(home, 'dispatch-config');
     fs.mkdirSync(dir, { recursive: true });
@@ -53,15 +70,19 @@ function run(totalGiB, freeGiB, opts = {}) {
   const env = {
     ...process.env, HOME: home, AUTOPILOT_HOME: home, AUTOPILOT_CONFIG_FILE: cfg,
     AUTOPILOT_DISK_GUARD_FAKE_STATFS: seam, AUTOPILOT_DISPATCH_RUNS_DIR: runs,
-    AUTOPILOT_FLEET_ADDRESS: SEAT, AUTOPILOT_FLEET_BIN: '/nonexistent-fleet',
+    AUTOPILOT_FLEET_ADDRESS: SEAT, AUTOPILOT_FLEET_BIN: fleetBin,
     AUTOPILOT_MODEL_POOL_FEED_TIMEOUT_MS: '200',
   };
   for (const name of ['AUTOPILOT_DISK_GUARD_LARGE_MIN_GB', 'AUTOPILOT_DISK_GUARD_MIN_FREE_PCT', 'AUTOPILOT_DISK_GUARD_FLOOR_GB', 'AUTOPILOT_DISK_GUARD_EST_GB']) delete env[name];
+  if (opts.minFreePctEnv != null) env.AUTOPILOT_DISK_GUARD_MIN_FREE_PCT = opts.minFreePctEnv;
   if (opts.env != null) env.AUTOPILOT_DISK_GUARD_LARGE_MIN_GB = opts.env;
   const args = [GUARD, 'check', '--path', home];
   if (opts.reclaim) args.push('--reclaim');
   if (opts.minFreePct) args.push('--min-free-pct', opts.minFreePct);
+  const started = Date.now();
   const r = spawnSync(process.execPath, args, { encoding: 'utf8', timeout: 25000, env });
+  r.elapsedMs = Date.now() - started;
+  r.fleetCalled = fleetMarker ? fs.existsSync(fleetMarker) : null;
   fs.rmSync(home, { recursive: true, force: true });
   return r;
 }
@@ -123,5 +144,28 @@ test('small 300 GiB disk: disk_stop_gb does not apply', () => {
 
 test('env 200 beats fleet default 600, free 500: allows', () => {
   assert.equal(run(2000, 500, { pool: default600(), env: '200' }).status, 0);
+});
+
+test('no cache: guard finishes <1s, never invokes the feed, uses the 100 floor', () => {
+  const r = run(2000, 150, { fakeFleet: true });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.fleetCalled, false);
+  assert.ok(r.elapsedMs < 1000, `elapsed ${r.elapsedMs}ms`);
+});
+
+test('stale but valid cache still applies disk_stop_gb', () => {
+  const no = run(2000, 500, { pool: default600(), staleCache: true });
+  assert.equal(no.status, 3, no.stderr);
+  assert.match(no.stderr, /< min 600G/);
+  assert.match(no.stderr, /機隊預設/);
+});
+
+test('percent threshold: broken pool cache is never read, no warning', () => {
+  for (const opts of [{ minFreePct: '20' }, { minFreePctEnv: '20' }]) {
+    const no = run(2000, 50, { pool: '{not json', ...opts });
+    assert.equal(no.status, 3, no.stderr);
+    assert.match(no.stderr, /< min 100G/);
+    assert.doesNotMatch(no.stderr, /warn|model-pool/i);
+  }
 });
 

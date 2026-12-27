@@ -12,7 +12,9 @@
 // An effective dispatch disk_stop_gb (seat override > fleet default) raises, never
 // lowers, that floor; the env var above still wins outright over disk_stop_gb.
 // That setting is parsed only when the large-disk rule applies (not --reclaim,
-// and total >= 500 GiB). Other branches do not read it and do not warn.
+// and total >= 500 GiB) and only from the local model-pool cache — never the
+// feed. An explicit --min-free-pct or AUTOPILOT_DISK_GUARD_MIN_FREE_PCT makes
+// the threshold percent-based, so disk_stop_gb is not read at all then.
 // Set it in ~/.autopilot/config.json or AUTOPILOT_DISK_GUARD_LARGE_MIN_GB (env wins).
 // Blank, non-numeric, or values outside 1..10000 are ignored and 100 is used.
 // Smaller disks require a 25 GiB floor plus 5 GiB per lane including this dispatch;
@@ -52,7 +54,7 @@ function parseLargeMinGb(raw) {
 // Returns { gb, stop } where stop is the disk_stop_gb entry (source/until) only when it
 // raised gb above the env/config/default floor; env wins outright and never consults it.
 // A pool/override that cannot be read, is broken, expired or unset leaves gb untouched.
-function largeDiskMinGb() {
+function largeDiskMinGb({ useStopLine = true } = {}) {
   const base = () => {
     if (process.env[LARGE_MIN_ENV] != null) {
       const n = parseLargeMinGb(process.env[LARGE_MIN_ENV]);
@@ -86,11 +88,13 @@ function largeDiskMinGb() {
     return { gb: n, stop: null };
   };
   const result = base();
-  if (process.env[LARGE_MIN_ENV] != null) return result; // env wins; disk_stop_gb never consulted
+  if (!useStopLine || process.env[LARGE_MIN_ENV] != null) return result; // percent threshold / env wins; disk_stop_gb never consulted
   try {
-    const env = { ...process.env, AUTOPILOT_MODEL_POOL_FEED_TIMEOUT_MS: process.env.AUTOPILOT_MODEL_POOL_FEED_TIMEOUT_MS || '200' };
-    const poolDoc = require('./model-pool').loadModelPool({ env }).doc;
-    const eff = require('./dispatch-config').effectiveItem('disk_stop_gb', { env, poolDoc });
+    // Cache only: no feed, no network, no wait. loadCache parses and validates
+    // with model-pool's own rules and ignores cache age; !ok keeps the floor.
+    const cached = require('./model-pool').loadCache();
+    if (!cached || !cached.ok) return result;
+    const eff = require('./dispatch-config').effectiveItem('disk_stop_gb', { poolDoc: cached.doc });
     if (eff && (eff.source === 'override' || eff.source === 'default')
       && Number.isSafeInteger(eff.value) && eff.value > result.gb) {
       return { gb: eff.value, stop: { source: eff.source, until: eff.until || null } };
@@ -301,8 +305,9 @@ function main(argv) {
   if (flight.unknown) process.stderr.write('disk-guard: in_flight unknown (manifest directory unreadable; assuming 0)\n');
   const needed = floor + estimate * (1 + flight.count);
   // Skip the config/env read unless the large-disk floor can actually refuse.
+  const explicitPercent = o['min-free-pct'] != null || process.env.AUTOPILOT_DISK_GUARD_MIN_FREE_PCT != null;
   const large = !reclaim && Number.isFinite(free.total) && free.total >= 500 * gib
-    ? largeDiskMinGb()
+    ? largeDiskMinGb({ useStopLine: !explicitPercent })
     : { gb: LARGE_MIN_DEFAULT, stop: null };
   const largeMin = large.gb;
   const enough = (space) => {

@@ -1601,6 +1601,10 @@ module.exports = {
   HARD_DENY_NAMES,
   HARD_RESTRICTED_OPERATORS,
   loadModelPool,
+  // Cache-only read: file parse + unpackCache/validate, no feed, no expiry
+  // check. Returns { ok, doc, ... } or { ok: false, why }; callers that must
+  // not touch the network (disk-guard) use this and fall back on !ok.
+  loadCache,
   resetMemo,
   validate,
   assembleDoc,

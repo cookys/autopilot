@@ -39,6 +39,7 @@
       "kind": "engine",
       "context_cap": 262144,
       "autocompact_tokens": 200000,
+      "max_output_tokens": 50000,
       "aliases": ["qwen_local", "qwen-local"]
     },
     "llmgw": {

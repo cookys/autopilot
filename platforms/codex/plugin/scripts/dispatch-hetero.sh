@@ -1562,6 +1562,7 @@ SANDBOX_TMP=""         # bwrap: this dispatch's own writable scratch dir (made b
 SANDBOX_TMP_LOCAL=""   # local/cc-shim non-bwrap: the same per-dispatch scratch dir, parent-side TMPDIR source (removed by reap_sandbox_config_dir)
 SANDBOX_OUTBOX=""      # bwrap + a resolved ticket: <state root>/outbox/<ticket>/<dispatch-id>, made OUTSIDE the sandbox, bound writable-only at this leaf, kept for outbox-collect.sh; reap never deletes it (sandbox outbox, plan 2026-12-19)
 PER_REQUEST_TOKENS_JSON="null"  # cc-shim transcript rows; read before the config dir is reaped; null otherwise
+OUTPUT_TRUNCATION_JSON="null"  # cc-shim transcript max_tokens scan {"output_truncated","output_truncation_count"}; read before the config dir is reaped; null otherwise
 TOOL_CALLS_JSON="null"  # cc-shim per-tool-call record summary {"path","count"} or {"error",...}; read before the config dir is reaped; null otherwise
 # BL-0435: set on the cloud-seat re-exec after a failed endpoint pre-probe. Empty on the first attempt.
 ALLOW_CLOUD_FALLBACK="${AUTOPILOT_ALLOW_CLOUD_FALLBACK:-0}"  # --allow-cloud-fallback / AUTOPILOT_ALLOW_CLOUD_FALLBACK=1
@@ -4236,7 +4237,13 @@ NODE
     _prt_emit="$(printf '%s' "$_prt_emit" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{const j=JSON.parse(s);process.stdout.write(Array.isArray(j)?JSON.stringify(j):"null")}catch{process.stdout.write("null")}})' || printf 'null')"
     local _tc_emit="${TOOL_CALLS_JSON:-null}"
     _tc_emit="$(printf '%s' "$_tc_emit" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{const j=JSON.parse(s);process.stdout.write(j&&typeof j==="object"&&!Array.isArray(j)?JSON.stringify(j):"null")}catch{process.stdout.write("null")}})' || printf 'null')"
-    per_request_tokens_fields=", \"per_request_tokens\": ${_prt_emit:-null}, \"tool_calls\": ${_tc_emit:-null}"
+    local _ot_emit="${OUTPUT_TRUNCATION_JSON:-null}"
+    # Two top-level fields: output_truncated (true|false|null) and
+    # output_truncation_count (int|null, null exactly when the transcript
+    # was unreadable). Observation only — the status is decided elsewhere.
+    local _ot_trunc _ot_count
+    read -r _ot_trunc _ot_count <<< "$(printf '%s' "$_ot_emit" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{const j=JSON.parse(s);if(j&&typeof j==="object"&&!Array.isArray(j)&&(j.output_truncated===true||j.output_truncated===false||j.output_truncated===null))process.stdout.write(j.output_truncated+" "+(Number.isSafeInteger(j.output_truncation_count)?j.output_truncation_count:"null"));else process.stdout.write("null null")}catch{process.stdout.write("null null")}})' 2>/dev/null || printf 'null null')"
+    per_request_tokens_fields=", \"per_request_tokens\": ${_prt_emit:-null}, \"tool_calls\": ${_tc_emit:-null}, \"output_truncated\": ${_ot_trunc:-null}, \"output_truncation_count\": ${_ot_count:-null}"
   fi
   local repo_root_branch_fields=""
   if [ -n "${REPO_ROOT_BRANCH_JSON:-}" ]; then
@@ -18406,6 +18413,17 @@ worker_env_build() {
       fi
     done
   fi
+  # cc-shim only: cap the 27B models' output (registry max_output_tokens,
+  # next to context_cap). Caller-set CLAUDE_CODE_MAX_OUTPUT_TOKENS is
+  # respected but clamped by the helper; other models get nothing.
+  if [ "${IS_CCSHIM:-0}" -eq 1 ] && command -v node >/dev/null 2>&1; then
+    local _max_out_tokens=""
+    _max_out_tokens="$(node "$SELF_DIR/lib/local-max-output-tokens.js" "${MODEL:-}" "${ENDPOINT:-}" 2>/dev/null || true)"
+    if [[ "$_max_out_tokens" =~ ^[0-9]+$ ]]; then
+      WORKER_ENV_ARGS+=("CLAUDE_CODE_MAX_OUTPUT_TOKENS=$_max_out_tokens")
+    fi
+    unset _max_out_tokens
+  fi
   # Test-only worker stub knobs (same seam family as the fixture helpers above): the
   # worker's env -i would otherwise drop them. Honoured only with the test-mode switch.
   if [ "${AUTOPILOT_TEST_ALLOW_HETERO_SEAMS:-}" = "1" ]; then
@@ -19066,6 +19084,13 @@ Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (l
     # bwrap uses $SANDBOX_TMP/claude-config, already folded into $_ccshim_config above.
     _prt_raw="$(node "$SELF_DIR/lib/per-request-tokens.js" --config-dir "$_ccshim_config" --session "${CHILD_SESSION_ID:-}" 2>/dev/null || true)"
     PER_REQUEST_TOKENS_JSON="$(printf '%s' "$_prt_raw" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{const j=JSON.parse(s);process.stdout.write(Array.isArray(j)?JSON.stringify(j):"null")}catch{process.stdout.write("null")}})' || printf 'null')"
+    # Output truncation: any assistant turn ending stop_reason=max_tokens in the
+    # disposable transcript. Observation only — never changes the outcome.
+    OUTPUT_TRUNCATION_JSON="$(node "$SELF_DIR/lib/transcript-truncation.js" --config-dir "$_ccshim_config" --session "${CHILD_SESSION_ID:-}" 2>/dev/null || printf '{"output_truncated":null,"output_truncation_count":null}')"
+    OUTPUT_TRUNCATION_JSON="$(printf '%s' "$OUTPUT_TRUNCATION_JSON" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{const j=JSON.parse(s);process.stdout.write(j&&typeof j==="object"&&!Array.isArray(j)&&"output_truncated"in j&&"output_truncation_count"in j?JSON.stringify(j):"null")}catch{process.stdout.write("null")}})' || printf 'null')"
+    case "$OUTPUT_TRUNCATION_JSON" in
+      *'"output_truncated":true'*) echo "dispatch-hetero: warning: cc-shim output truncated (stop_reason=max_tokens): $OUTPUT_TRUNCATION_JSON" >&2 ;;
+    esac
     # One record per tool call the child made, next to the evidence pack (same dir, same prefix,
     # same retention). Write failure must never touch the dispatch outcome, so the whole call is
     # || true and a non-object stdout is dropped by the emit-side validator.

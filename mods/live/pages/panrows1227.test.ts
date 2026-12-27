@@ -59,7 +59,7 @@ const ctxOf = (o: { cards: unknown[]; cols?: number; rows?: number; cursor?: num
 }) as never
 const render = (o: { cards: unknown[]; cols?: number; rows?: number; cursor?: number }) => decidePage.render(ctxOf(o))
 // one mounted panel's scroll state, shared across draws: a resize or a wheel move reuses it
-const sharedState = () => ({ list: newScroll(), detail: newScroll(), cursor: '' })
+const sharedState = () => ({ list: newScroll(), detail: newScroll(), cursor: '', drawn: undefined as { offset: number; rows: number } | undefined })
 const renderShared = (state: ReturnType<typeof sharedState>, o: { cards: unknown[]; rows: number; cursor: number }) => decidePage.render({ ...ctxOf(o), pendingScroll: state } as never)
 
 test('panrows1227: 93 cols x 40 rows with 18 medium cards draws all 18 (old fixed 8 drew 8 and left ~18 rows empty)', () => {
@@ -137,6 +137,49 @@ test('panrows1227: shrinking 40 -> 24 rows re-anchors the cursor card; a wheel m
   const wheeled = renderShared(state, { cards, rows: 24, cursor: 17 }).body.map(text).join('\n')
   expect(wheeled).toContain(t('page.decide.range', { a: 1, b: 8, n: 18 }))
   expect(state.list.offset).toBe(0)
+})
+
+test('panrows1227: a scrolled view stays put when the selected card grows and the list shrinks', () => {
+  const cards = Array.from({ length: 18 }, (_, i) => short(i + 1))
+  const state = sharedState()
+  const first = renderShared(state, { cards, rows: 24, cursor: 2 }).body.map(text).join('\n')
+  expect(first).toContain(t('page.decide.range', { a: 1, b: 11, n: 18 }))
+  expect(state.drawn).toEqual({ offset: 0, rows: 11 })
+  // wheel away from the selected card; the list now starts at card 8
+  expect(applyScroll(state.list, { by: 999, contentRows: 1000 })).toBe(true)
+  expect(state.list.offset).toBe(7)
+  // the selected card grows (7 -> 13 open rows): the list drops 11 -> 8 rows, but the scrolled offset stands
+  const grown = cards.map((c, i) => (i === 2 ? { ...medium(3), id: 'prs-3' } : c))
+  const redrawn = renderShared(state, { cards: grown, rows: 24, cursor: 2 }).body.map(text).join('\n')
+  expect(state.list.offset).toBe(7)
+  expect(state.drawn).toEqual({ offset: 7, rows: 8 })
+  expect(redrawn).toContain(t('page.decide.range', { a: 8, b: 15, n: 18 }))
+})
+
+test('panrows1227: an unscrolled selected card that grows out of view is followed', () => {
+  const cards = Array.from({ length: 18 }, (_, i) => short(i + 1))
+  const state = sharedState()
+  const first = renderShared(state, { cards, rows: 24, cursor: 10 }).body.map(text).join('\n')
+  expect(first).toContain(t('page.decide.range', { a: 1, b: 11, n: 18 }))
+  // no wheel move: the selected card grows and the list drops 11 -> 8 rows, pushing card 11 out of the window
+  const grown = cards.map((c, i) => (i === 10 ? { ...medium(11), id: 'prs-11' } : c))
+  const redrawn = renderShared(state, { cards: grown, rows: 24, cursor: 10 }).body.map(text).join('\n')
+  expect(redrawn).toContain(t('page.decide.range', { a: 9, b: 16, n: 18 }))
+  expect(redrawn).toContain('11. 卡 11')
+  expect(state.list.offset).toBe(8)
+})
+
+test('panrows1227: a scrolled view redrawn three times keeps its offset', () => {
+  const cards = Array.from({ length: 18 }, (_, i) => short(i + 1))
+  const state = sharedState()
+  renderShared(state, { cards, rows: 24, cursor: 2 })
+  expect(applyScroll(state.list, { by: 5, contentRows: 1000 })).toBe(true)
+  expect(state.list.offset).toBe(5)
+  for (let i = 0; i < 3; i++) {
+    const drawn = renderShared(state, { cards, rows: 24, cursor: 2 }).body.map(text).join('\n')
+    expect(state.list.offset).toBe(5)
+    expect(drawn).toContain(t('page.decide.range', { a: 6, b: 16, n: 18 }))
+  }
 })
 
 // ---- the host: the dock Pane's decide page draws the host's own bodyRows, and follows when they grow ----

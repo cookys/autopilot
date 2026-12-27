@@ -15,8 +15,10 @@ export AUTOPILOT_TEST_CN_GATE_OFF=1  # cn-model gate: sentinel dispatch tests ca
 #       <C>.json has parent_session_id == P.
 #   (f) per rail, scrub: with C pre-set in the rail's own environment, every other runner's stub sees C unset on every
 #       invocation (`--version` and `--help` included). A runner with no stub that ran is `not_run` = FAIL.
-#       Non-claude cases whose deny guard needs a bwrap namespace are reported as SKIP -- explicitly not passed --
-#       on a host that cannot create one; see ns_case in (f).
+#       Non-claude cases whose deny guard needs a bwrap namespace still run on a host that
+#       cannot create one: the guard is disabled (AUTOPILOT_NONCLAUDE_HOME_DENY=0) and the
+#       scrub assertion -- exercised by the rail's own env handling, not by the bwrap
+#       home-deny sandbox -- is checked for real; see ns_case in (f).
 # Seams: stub binaries that dump their own environment; the hook paths run for real against scratch dirs.
 . "$(dirname "$0")/lib.sh"
 pin_fake_build_host
@@ -309,15 +311,43 @@ eq "refused_parent" "$(env -i HOME="$HOME" AUTOPILOT_PARENT_SESSION_ID="$P" AUTO
 # The product's non-Claude-home deny guard (scripts/lib/nonclaude-home-deny.sh prepare, called by the
 # author/review/hetero rails before any non-claude worker) fail-closes on a host where bwrap cannot
 # create a user namespace (nonclaude_home_deny_bwrap_unavailable) -- a host capability, not a product
-# defect. Those cases are reported as SKIP -- explicitly not passed -- and the rest of the suite still
-# runs. Claude-family rails (cc-shim, claude-native) are exempt from the guard and never take this
-# path. The probe shape matches the product's own (nonclaude-home-deny.sh) and the
-# campaign-dispatch-projection suite.
+# defect. The scrub assertion (the worker sees no AUTOPILOT_CHILD_SESSION_ID) is exercised by the
+# rail's own env handling (env -i allowlists, explicit unsets), not by the bwrap home-deny sandbox,
+# so on such a host the guard is disabled (AUTOPILOT_NONCLAUDE_HOME_DENY=0, the product's own
+# override) and the case runs for real instead of being skipped. Claude-family rails (cc-shim,
+# claude-native) are exempt from the guard and never take this path. The probe shape matches the
+# product's own (nonclaude-home-deny.sh) and the campaign-dispatch-projection suite.
 BWRAP_NS_OK=1
 if ! command -v bwrap >/dev/null 2>&1 || ! bwrap --bind / / --dev-bind /dev /dev --proc /proc true >/dev/null 2>&1; then BWRAP_NS_OK=0; fi
-ns_case() { # <label> <cmd...>: scrub_case, SKIPped (not passed) when bwrap namespaces are unavailable
+# Test-only passthrough bwrap double, used ONLY for the author-agy case when BWRAP_NS_OK=0: that
+# rail wraps its runner in `bwrap --ro-bind / / ...` itself (not just the deny guard), so without a
+# namespace the runner never starts at all. The double drops mount/namespace options and execs the
+# final command, so the scrub assertion still runs against the real rail; filesystem isolation is
+# not asserted by this suite. On a bwrap-capable host the real bwrap is used (see the agy call).
+BWRAP_SHIMBIN="$TEST_TMP/bwrap-shim"; mkdir -p "$BWRAP_SHIMBIN"
+cat > "$BWRAP_SHIMBIN/bwrap" <<'EOS'
+#!/usr/bin/env bash
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --ro-bind|--bind|--dev-bind|--overlay-src|--bind-data) shift 3 ;;
+    --tmpfs|--dir|--chdir|--hostname|--sethostname|--seccomp|--apparmor|--cap-add|--cap-drop|--dev|--proc) shift 2 ;;
+    --symlink|--setenv) shift 3 ;;
+    --unsetenv) shift 2 ;;
+    --unshare*|--die-with-parent|--new-session|--clearenv|--nodev) shift ;;
+    --) shift; break ;;
+    --*) shift ;;
+    *) break ;;
+  esac
+done
+exec "$@"
+EOS
+chmod +x "$BWRAP_SHIMBIN/bwrap"
+ns_case() { # <label> <cmd...>: scrub_case; when bwrap namespaces are unavailable, run it with the
+  # deny guard disabled (AUTOPILOT_NONCLAUDE_HOME_DENY=0) instead of skipping: the scrub
+  # assertion (no AUTOPILOT_CHILD_SESSION_ID in the worker) is exercised by the rail's own
+  # env handling, not by the bwrap home-deny sandbox, so the check stays mandatory.
   if [ "$BWRAP_NS_OK" != 1 ]; then
-    echo "SKIP [child-parent-record] $1: bwrap cannot create a namespace on this host (non-claude home deny precondition); skipped, not passed"
+    scrub_case "$1" AUTOPILOT_NONCLAUDE_HOME_DENY=0 "${@:2}"
     return 0
   fi
   scrub_case "$@"
@@ -326,7 +356,14 @@ echo "create ok" > "$TEST_TMP/author-prompt.txt"
 ns_case "(f) author codex" PATH="$BINDIR:$PATH" bash "$AUTHOR" --runner codex --model gpt-5.5 --prompt-file "$PROMPT" --bin "$USTUB" --timeout 30s --run-id cpr-a-codex
 # the kimi transport resolves `kimi` from PATH itself (--bin is only an existence check), so the stub is named kimi
 ns_case "(f) author kimi" PATH="$PROBEBIN:$PATH" bash "$AUTHOR" --runner kimi --model kimi-code/k3 --prompt-file "$PROMPT" --bin kimi --timeout 30s --run-id cpr-a-kimi
-ns_case "(f) author agy" PATH="$BINDIR:$PATH" bash "$AUTHOR" --runner agy --model gemini-test --prompt-file "$PROMPT" --bin "$AGYSTUB" --timeout 30s --run-id cpr-a-agy
+# author agy wraps its runner in `bwrap --ro-bind / /` itself, so on a host without namespaces
+# the passthrough double above (first on PATH) lets the scrub check run; on a capable host the
+# real bwrap runs, via ns_case.
+if [ "$BWRAP_NS_OK" != 1 ]; then
+  scrub_case "(f) author agy" AUTOPILOT_NONCLAUDE_HOME_DENY=0 PATH="$BWRAP_SHIMBIN:$BINDIR:$PATH" bash "$AUTHOR" --runner agy --model gemini-test --prompt-file "$PROMPT" --bin "$AGYSTUB" --timeout 30s --run-id cpr-a-agy
+else
+  ns_case "(f) author agy" PATH="$BINDIR:$PATH" bash "$AUTHOR" --runner agy --model gemini-test --prompt-file "$PROMPT" --bin "$AGYSTUB" --timeout 30s --run-id cpr-a-agy
+fi
 ns_case "(f) review codex" PATH="$BINDIR:$PATH" bash "$REVIEW" --runner codex --model gpt-5.5 --diff-file "$DIFF" --bin "$USTUB" --run-id cpr-r-codex
 # the review rail's supplier preflight (scripts/lib/supplier-preflight.js, family step) refuses a model id
 # with no known family before any runner spawns; the stub ignores the model, so name one the static
@@ -343,9 +380,16 @@ hetero_scrub() {
   HN2=$((HN2+1)); local id="cpr-hs$HN2" led="$TEST_TMP/ledger-hs-$HN2.jsonl"
   local -a coords=(--run-id "$id"); local flag=0
   if [ "$detached" = 1 ]; then bash "$REPO_ROOT/scripts/run-ledger.sh" init --ledger "$led" >/dev/null; coords=(--ledger "$led" --run-id "$id" --stage implement); flag=1; fi
+  # The hetero worker's env -i allowlist drops STUB_DUMP, so the universal stub inside the worker
+  # has no dump target and the scrub check would go not_run on every host. Bake the dump path
+  # (the same one scrub_case computes from the label) into a wrapper that sets STUB_DUMP before
+  # exec'ing the real stub; a launcher-provided STUB_DUMP still wins.
+  local dump="$DUMPS/${label//[^A-Za-z0-9_-]/_}.env" baked="$TEST_TMP/baked-$HN2"
+  printf '#!/usr/bin/env bash\nexport STUB_DUMP="${STUB_DUMP:-%s}"\nexec %q "$@"\n' "$dump" "$stub" > "$baked"
+  chmod +x "$baked"
   # ns_case: every hetero scrub runner here is non-claude, so each sits behind the deny guard's bwrap
-  # precondition -- SKIP (not passed) on a host without user namespaces.
-  ns_case "$label" DISPATCH_DETACH="$flag" PATH="$BINDIR:$PATH" bash "$script" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner "$runner" --model m "$binflag" "$stub" --branch "feat/$id" --prompt-file "$PROMPT" "${coords[@]}"
+  # precondition -- on a host without user namespaces it runs with the guard disabled (see ns_case).
+  ns_case "$label" DISPATCH_DETACH="$flag" PATH="$BINDIR:$PATH" bash "$script" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner "$runner" --model m "$binflag" "$baked" --branch "feat/$id" --prompt-file "$PROMPT" "${coords[@]}"
 }
 # Reverse case for homeExpandedPath: the archived receipt's binary_realpath is the
 # public `$HOME/...` literal. Dropping the expansion makes this red (absolute-path

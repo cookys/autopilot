@@ -8,15 +8,16 @@
 #
 # Negative controls (a deliberately broken case that must be blocked, shown red before
 # green): a fabricated definition missing omitClaudeMd, one missing the 硬邊界
-# section, one with a commented-out omitClaudeMd, one with an empty 硬邊界 section,
-# and one missing the opening `---`, must all be rejected; a complete definition
+# section, one with a commented-out omitClaudeMd, one with an empty 硬邊界 section
+# followed by a `###` subheading with five bullets, and one missing the opening `---`,
+# must all be rejected; a complete definition
 # must be accepted.
 . "$(dirname "$0")/lib.sh"
 
 # check_agent_file <path>
 #   exit 0 = frontmatter carries an exact `omitClaudeMd: true` line AND the body has
 #           an exact `## 硬邊界` heading with at least five `- ` bullets before the
-#           next `# `/`## ` heading
+#           next heading of any level (one to six `#` followed by whitespace)
 #   exit 1 = rejected (reason on stderr) — or the file is missing / unclosed frontmatter,
 #           or a non-allowlisted file has no frontmatter
 #   exit 2 = skipped (AGENTS.md / CLAUDE.md / README.md with no frontmatter)
@@ -41,7 +42,7 @@ check_agent_file() {
   fi
   body="$(sed -n "$((closer + 1)),\$p" "$f")"
   hard_count="$(printf '%s\n' "$body" | awk '
-    in_section && (/^## / || /^# /) { exit }
+    in_section && /^#{1,6}[ \t]/ { exit }
     $0 == "## 硬邊界" { in_section = 1; next }
     in_section && /^- / { count++ }
     END { print count + 0 }')"
@@ -161,6 +162,32 @@ omitClaudeMd: true
 EOF
 check_agent_file "$TEST_TMP/fake-empty-hard.md" >/dev/null 2>&1
 assert_neq "$?" 0 "negative control: an empty 硬邊界 section is rejected (check goes red)"
+
+# Negative control 6: an empty 硬邊界 section followed by a `###` subheading
+# with five `- ` bullets -> must be rejected; a `###` heading also ends the
+# section, so the bullets under it do not count.
+cat > "$TEST_TMP/fake-empty-hard-subheading.md" <<'EOF'
+---
+name: fake-empty-hard-subheading
+description: control agent
+tools: Read
+omitClaudeMd: true
+---
+
+# Fake Empty Hard Subheading
+
+## 硬邊界
+
+### Other
+
+- 不在硬邊界段落內的條列不算數。
+- 不在硬邊界段落內的條列不算數。
+- 不在硬邊界段落內的條列不算數。
+- 不在硬邊界段落內的條列不算數。
+- 不在硬邊界段落內的條列不算數。
+EOF
+check_agent_file "$TEST_TMP/fake-empty-hard-subheading.md" >/dev/null 2>&1
+assert_neq "$?" 0 "negative control: an empty 硬邊界 section before a '###' subheading with five bullets is rejected (check goes red)"
 
 # Negative control 5: a definition file missing the opening `---` -> must be
 # rejected, not skipped as frontmatter-less.

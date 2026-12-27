@@ -37,6 +37,12 @@ git -C "$REPO" init -q
 KEY="$(cd "$REPO" && node -e 'process.stdout.write(require(process.argv[1]).scopeFromCwd(process.cwd()).project_key)' "$REPO_ROOT/src/status/project-key.js")"
 LOCK="$LIVE/runs/$KEY.lock"
 ENV_FILE="$LIVE/runs/$KEY.json"
+# The writer ends by itself once nothing holds it open (no dispatch of this project, no live session, no open card).
+# Everything below asserts the LOCK, so the fixture has to give it something to watch: an unexpired orchestrator
+# marker for this project, which sessionLiveSignals counts as a live session. Without it every start_watcher would
+# exit within a second and tests 1-4 and 6 would measure a process that is no longer there.
+MARKER_DIR="$FAKE_HOME/.autopilot/session-mode"; mkdir -p "$MARKER_DIR"
+node -e 'const fs=require("fs");const [d,k,r]=process.argv.slice(1);const n=Date.now();fs.writeFileSync(d+"/"+k+".json",JSON.stringify({session_id:"runs-watch-lock-fixture",level:"l4",repo_root:r,project_key:k,started_at:new Date(n).toISOString(),expires_at:new Date(n+3600e3).toISOString()},null,2)+"\n")' "$MARKER_DIR" "$KEY" "$REPO"
 
 wenv() { # command... : run with the fully isolated environment
   env -u AUTOPILOT_SESSION_ID -u CLAUDE_CODE_SESSION_ID \

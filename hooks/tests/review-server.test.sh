@@ -41,6 +41,12 @@ cleanup_rs() {
 trap 'cleanup_rs; cleanup_test_tmp' EXIT
 git -C "$REPO" init -q
 KEY="$(cd "$REPO" && node -e 'process.stdout.write(require(process.argv[1]).scopeFromCwd(process.cwd()).project_key)' "$REPO_ROOT/src/status/project-key.js")"
+# The watcher ends by itself once nothing holds it open (no dispatch of this project, no live session, no open
+# card), and its final publish then sets writer to null. These assertions are about the review server the watcher
+# ensures while it lives, so the fixture gives it something to watch: an unexpired orchestrator marker for this
+# project. Without it wait_writer would never see a writer pid.
+mkdir -p "$AH/session-mode"
+node -e 'const fs=require("fs");const [d,k,r]=process.argv.slice(1);const n=Date.now();fs.writeFileSync(d+"/"+k+".json",JSON.stringify({session_id:"review-server-fixture",level:"l4",repo_root:r,project_key:k,started_at:new Date(n).toISOString(),expires_at:new Date(n+3600e3).toISOString()},null,2)+"\n")' "$AH/session-mode" "$KEY" "$REPO"
 
 wenv() {
   env -u AUTOPILOT_SESSION_ID -u CLAUDE_CODE_SESSION_ID \

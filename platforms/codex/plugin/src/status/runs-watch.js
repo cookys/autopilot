@@ -1048,7 +1048,11 @@ function createWatcher({
     if (idleExitS && state.idleSince !== null && nowMs - state.idleSince >= idleExitS * 1000 && !sessionLive) {
       return { published, changed, exit: 'idle_exit' };
     }
-    return { published, changed, heartbeat: published && !changed };
+    // Nothing holds this watcher open: no confirmed-live and no fresh-unknown run of this project, no unexpired
+    // orchestrator marker, no recent session file, no open owner card. Ticking on that is pure CPU, so the tick
+    // reports it and the writer ends. Kept out of `exit` on purpose: callers that only read `exit` keep their
+    // contract, and the window-based `idle_exit` above still wins when it fires first.
+    return { published, changed, idle: !sessionLive && runHold === 0, heartbeat: published && !changed };
   }
 
   function finalPublish(reason) {
@@ -1401,6 +1405,7 @@ function runWriter({ key, interval, idleExit, enrichCap, collect, render, cwd, e
   if (!ensuredRuns.ok) return fail(`dispatch runs directory unusable: ${ensuredRuns.reason}`);
   let watcher;
   let firstExit = null;
+  let firstIdle = false;
   try {
     const runsDir = path.join(liveBaseOf(env), 'runs');
     fs.mkdirSync(path.join(runsDir, 'paths'), { recursive: true, mode: 0o700 });
@@ -1413,6 +1418,7 @@ function runWriter({ key, interval, idleExit, enrichCap, collect, render, cwd, e
     const first = watcher.tick();
     if (first.error) return fail(first.error);
     firstExit = first.exit || null;
+    firstIdle = !first.exit && first.idle === true;
     reportLaunch(env, true, null);
     // One review server per host (plan R4.1): ensure it fail-open; it is detached, not our child.
     if (env.AUTOPILOT_REVIEW_SERVER_AUTOSTART !== '0') {
@@ -1434,14 +1440,23 @@ function runWriter({ key, interval, idleExit, enrichCap, collect, render, cwd, e
     watcher.finalPublish(reason);
     process.exit(0);
   };
+  // One line before the process ends when there is nothing to watch. stdout is the terminal when the watcher is
+  // run by hand and the watcher log when it is detached (startWatcherDetached hands it the same fd), so either
+  // way the exit is explained instead of the process vanishing.
+  const stopIdle = () => {
+    try { process.stdout.write(`nothing to watch: no dispatch running for ${key}\n`); } catch (_error) { /* stdout closed */ }
+    stopWith('idle_exit');
+  };
   process.on('SIGTERM', () => stopWith('stopped'));
   process.on('SIGINT', () => stopWith('stopped'));
-  if (firstExit) stopWith(firstExit);
+  if (firstIdle) stopIdle();
+  else if (firstExit) stopWith(firstExit);
   const loop = () => {
     setTimeout(() => {
       try {
         const r = watcher.tick();
         if (r && r.exit) { stopWith(r.exit); return; }
+        if (r && r.idle) { stopIdle(); return; } // the last dispatch ended: results are already published, say so and go
       } catch (error) { watcher.log(`tick failed: ${error.message}`); }
       loop();
     }, watcher.nextDelayMs());

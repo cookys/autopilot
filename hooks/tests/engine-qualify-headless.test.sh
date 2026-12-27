@@ -27,12 +27,37 @@ SCRIPT="$REPO_ROOT/scripts/engine-qualify.sh"
 # sandbox still run.
 
 # Capability probe: the product's own verifySandboxRuntime, so the test never drifts from the
-# product's definition of "the exam sandbox can start".
+# product's definition of "the exam sandbox can start". Only the three errors that
+# verifySandboxRuntime itself throws for a missing/unusable bwrap (scripts/engine-qualify.js)
+# may SKIP the exam-dependent assertions. Any other failure — module load, a missing or
+# renamed export, a non-sandbox throw, node itself failing — means the probe is broken,
+# not that the host lacks a sandbox, and must FAIL instead of silently skipping the
+# exit-code, record and corpus assertions below.
 EXAM_SANDBOX_OK=0
-if node -e 'try { require(process.argv[1]).verifySandboxRuntime(); } catch { process.exit(1); }' \
-  "$REPO_ROOT/scripts/engine-qualify.js" >/dev/null 2>&1; then
-  EXAM_SANDBOX_OK=1
-fi
+EXAM_SANDBOX_PROBE_ERR="$TEST_TMP/sandbox-probe.err"
+EXAM_SANDBOX_PROBE_RC=0
+node -e '
+  const CAPABILITY = /^(required reviewer sandbox is unavailable:|required reviewer sandbox is not an executable regular file:|required reviewer sandbox failed its isolation probe:)/;
+  try {
+    const mod = require(process.argv[1]);
+    if (typeof mod.verifySandboxRuntime !== "function") {
+      console.error("verifySandboxRuntime is not exported");
+      process.exit(2);
+    }
+    mod.verifySandboxRuntime();
+  } catch (e) {
+    console.error(String((e && e.message) || e));
+    process.exit(CAPABILITY.test(String((e && e.message) || e)) ? 1 : 2);
+  }
+' "$REPO_ROOT/scripts/engine-qualify.js" >/dev/null 2>"$EXAM_SANDBOX_PROBE_ERR" || EXAM_SANDBOX_PROBE_RC=$?
+case "$EXAM_SANDBOX_PROBE_RC" in
+  0) EXAM_SANDBOX_OK=1 ;;
+  1) : ;; # sandbox capability missing on this host: exam-dependent blocks SKIP
+  *)
+    fail "sandbox capability probe itself failed (rc=$EXAM_SANDBOX_PROBE_RC): $(head -c 300 "$EXAM_SANDBOX_PROBE_ERR" | tr '\n' ' ')"
+    exit 1
+    ;;
+esac
 skip_exam() {
   # run.sh collects lines starting with "SKIP [" ; a skipped question must never read as passed.
   echo "SKIP [engine-qualify-headless] $1: bwrap cannot start the exam sandbox on this host; skipped, NOT passed"

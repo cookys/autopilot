@@ -64,6 +64,12 @@ const BASE_ALLOW = new Set([
   'GIT_CONFIG_GLOBAL',
   'GIT_CONFIG_NOSYSTEM',
   'GIT_CEILING_DIRECTORIES',
+  // Product-set, not caller env: dispatch-hetero.sh exports DISABLE_AUTOUPDATER=1 before any
+  // child spawn and WORKER_ENV_ALLOWLIST_BASE (dispatch-hetero.sh:18127) forwards it, so the
+  // pinned claude CLI cannot self-update mid-dispatch (Fleet-Task 01MAD3WH9H4FGKWFCME0H944AR;
+  // asserted by hooks/tests/dispatch-no-autoupdate.test.sh). Added to this mirror when the
+  // product gained it — the leak checks below still reject every caller-planted var.
+  'DISABLE_AUTOUPDATER',
 ]);
 
 const RAIL_AND_SHELL_ALLOW = new Set([

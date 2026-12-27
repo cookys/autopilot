@@ -93,6 +93,7 @@ role-kit-rails
 scripts/account-rails.test.js
 scripts/dispatch-hetero-env-allowlist.test.js
 scripts/dispatch-hetero-outbound-scan.test.js
+scripts/dispatch-panel.test.js
 scripts/engine-qualify-brain.test.js
 scripts/engine-qualify-consult.test.js
 scripts/engine-qualify-discuss.test.js
@@ -168,7 +169,7 @@ CENSUS="$(printf '%s\n%s\n%s\n%s' "$ACTUAL_LIST" "$SCRIPTS_LIST" "$HOOKS_JS_LIST
 EXPECTED_SORTED="$(printf '%s\n' "$EXPECTED_LIST" | LC_ALL=C sort)"
 
 assert_contains "$EXPECTED_SORTED" "isolate-self" "expected list includes the isolation tooling's own test"
-assert_eq "$(printf '%s\n' "$EXPECTED_SORTED" | grep -c .)" "95" "expected list: 68 hooks/tests suites + 26 scripts suites + 1 evals suite"
+assert_eq "$(printf '%s\n' "$EXPECTED_SORTED" | grep -c .)" "96" "expected list: 68 hooks/tests suites + 27 scripts suites + 1 evals suite"
 
 MISSING="$(comm -23 <(printf '%s\n' "$EXPECTED_SORTED") <(printf '%s\n' "$CENSUS"))"
 EXTRA="$(comm -13 <(printf '%s\n' "$EXPECTED_SORTED") <(printf '%s\n' "$CENSUS"))"

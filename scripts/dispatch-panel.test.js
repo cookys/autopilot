@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// isolation-exempt: 會起派工沙箱，隔離裡開不了第二層 bwrap
 // fast-gate: full-only (14-day gate review: over 10s, no red record; runs in post-merge-suite only)
 'use strict';
 require('../hooks/tests/isolate-self.js');
@@ -1041,11 +1042,27 @@ process.exit(2);
 });
 
 // Real dispatch-author.sh, stub claude/agy/grok CLIs, sandbox HOME: one command, three saved outputs.
+// Same probe as the sibling dispatch tests (dispatch-hetero-outbound-scan.test.js): the deny
+// sandbox wraps non-Claude workers in bwrap; a host that cannot create namespaces fails closed
+// with nonclaude_home_deny_bwrap_unavailable, and these tests assert panel seat behaviour, not
+// the wrapper, so the knob is disabled only when bwrap cannot run.
+const BWRAP_WORKS = (() => {
+  const r = spawnSync('bwrap', ['--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', 'true'], { stdio: 'ignore', timeout: 5000 });
+  return !r.error && r.status === 0;
+})();
 function runRealRail(sb, { noFrame = [], args = [], hang = null, timeout = '90s', extraSeats = [], env: envExtra = {} } = {}) {
   const home = path.join(sb.dir, 'home');
-  fs.mkdirSync(path.join(home, '.claude'), { recursive: true });
   fs.mkdirSync(path.join(home, '.gemini', 'antigravity-cli'), { recursive: true });
-  fs.writeFileSync(path.join(home, '.claude', '.credentials.json'), '{"fake":true}\n', { mode: 0o600 });
+  // The seeder has no default tier: $HOME/.claude/.credentials.json is never consulted and a seat
+  // with no pool config dir fails closed (scripts/lib/seed-claude-config.js header, fleet
+  // 01MA8P5YX9SNJ1BM7VSCN50GKZ; refusal at scripts/dispatch-author.sh:2636). The claude-native
+  // seat's credentials now come from the CLAUDE_CONFIG_DIR env tier — fixture shape copied from
+  // hooks/tests/dispatch-hetero-claude-native.test.sh (stub token, +3d expiry passes the
+  // hard-deadline login-copy gate; expiresAt is ms).
+  const cfgDir = path.join(sb.dir, 'claude-cfg');
+  fs.mkdirSync(cfgDir, { recursive: true });
+  fs.writeFileSync(path.join(cfgDir, '.credentials.json'),
+    `{"claudeAiOauth":{"accessToken":"stub","expiresAt":${Date.now() + 3 * 86400000}}}\n`, { mode: 0o600 });
   const stub = `#!/usr/bin/env node
 'use strict';
 const fs = require('fs');
@@ -1077,11 +1094,13 @@ process.stdout.write(kind === 'agy'
   const env = {
     PATH: `${sb.binDir}:${process.env.PATH}`,
     HOME: home,
+    CLAUDE_CONFIG_DIR: cfgDir,
     AUTOPILOT_DISPATCH_RUNS_DIR: sb.runsDir,
     AUTOPILOT_LEAK_GUARD_HOSTS: sb.hostsFile,
     AUTOPILOT_SETTLE_MS: '200',
     ...envExtra,
   };
+  if (!BWRAP_WORKS) env.AUTOPILOT_NONCLAUDE_HOME_DENY = '0';
   const seatArgs = ['--seat', 'claude-native:fable', '--seat', 'agy:carbon', '--seat', 'grok:grok-4.7'];
   for (const seat of extraSeats) seatArgs.push('--seat', seat);
   const res = spawnSync(process.execPath, [PANEL_JS, '--prompt-file', promptFile,
@@ -1093,7 +1112,15 @@ process.stdout.write(kind === 'agy'
 
 const FLEET_TASK_ARGS = ['--fleet-task', '01ARZ3NDEKTSV4RRFFQ69G5FAV'];
 
-test('real rail: fable/agy/grok run in one command and save three outputs', () => {
+// The agy seat hard-requires working bwrap: the agy rail wraps the engine in an
+// unconditional bwrap containment (scripts/dispatch-author.sh, the RUN_SH `bwrap --ro-bind / / …
+// --unshare-pid` line) with no override knob, unlike the non-Claude deny sandbox (knob
+// AUTOPILOT_NONCLAUDE_HOME_DENY=0, used below via BWRAP_WORKS). On a host that cannot create
+// namespaces the agy seat always exits runner_failed, so this test SKIPs there — a SKIP is not a
+// pass; the other real-rail tests below still run (their agy seat is not asserted).
+test('real rail: fable/agy/grok run in one command and save three outputs', {
+  skip: BWRAP_WORKS ? false : 'host cannot create namespaces: the agy rail requires bwrap containment (dispatch-author.sh agy wrapper); SKIP is not a pass',
+}, () => {
   const sb = makeSandbox();
   try {
     const panel = runRealRail(sb, { args: FLEET_TASK_ARGS });

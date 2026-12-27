@@ -20003,10 +20003,13 @@ _sparse_staged_deletion_dir() {
 # --- untracked scratch/cache/large skip (fleet 01MAKQK7M6B8X0KF897WM3HM6Q) ---
 # The wrapper commit must not sweep the worker's throwaway residue into history (a Rust
 # toolchain under a scratch dir once grew a target repo by ~6 GB, unrecoverable from
-# history). Three kinds of NOT-YET-TRACKED paths stay out of the wrapper `git add -A`:
+# history). Four kinds of NOT-YET-TRACKED paths stay out of the wrapper `git add -A`:
 #   a. any directory named `.*-scratch` (any level),
 #   b. any directory directly holding a CACHEDIR.TAG (cargo's cache marker),
-#   c. any single file over 20 MiB (lifted for paths the brief's SCOPE line names).
+#   c. any single file over 20 MiB (lifted for paths the brief's SCOPE line names),
+#   d. any build-output directory (`node_modules`, `target`, `dist`, `build`, `.venv`,
+#      `__pycache__`, `.pytest_cache`, `.next`, `coverage`) holding no tracked files
+#      (lifted when the brief's SCOPE line names the directory or a path under it).
 # Skipped paths are left in place, never deleted, and tracked files under them still
 # commit as usual (add -u runs unfiltered; the add -A sweep carries the exclusions).
 # SCRATCH_SKIP_ARGS is computed ONCE per run and shared by every "is the worktree clean"
@@ -20022,17 +20025,34 @@ compute_scratch_skips() {
   SCRATCH_SKIP_ARGS=()
   SCRATCH_SKIP_FIELDS=""
   [ -n "${WT:-}" ] && [ -d "$WT" ] || return 0
-  local -A _untracked=() _dir_checked=() _dir_cached=() _excl=() _bytes=()
+  local -A _untracked=() _dir_checked=() _dir_cached=() _dir_tracked=() _excl=() _bytes=()
   local -a _scope_paths=()
-  local _p _comp _rest _cur _dir _hit _reason _rec _sz _in_scope _sp _scope_resolved=0 _scope_csv
+  local _p _comp _rest _cur _dir _hit _reason _rec _sz _in_scope _sp _scope_resolved=0 _scope_csv _tracked_loaded=0 _tf _tcomp _trest _tcur
   # The exact set `git add -A` would stage (untracked, non-ignored), NUL-separated — the
   # junk excludesFile _wt_git injects applies here too, same as to the add.
   while IFS= read -r -d '' _p; do
     _untracked["$_p"]=1
   done < <(_wt_git ls-files --others -z --exclude-standard -- . ':(exclude).local/state' ':(exclude).local/state/**' 2>/dev/null)
   [ "${#_untracked[@]}" -gt 0 ] || return 0
-  # Rules a+b, shallowest directory wins so the exclusion list stays one entry per
-  # directory, never one per file. Pure string work plus one cached -f test per unique dir.
+  # Resolve the brief's SCOPE paths once, up front: rule d (build dirs) and rule c
+  # (large files) both exempt SCOPE-named paths. Same sources as before: an explicit
+  # WRITE_SCOPE_* override, else the PROMPT_FILE's SCOPE line via lib/write-scope.js.
+  if [ -n "${WRITE_SCOPE_PATHS+x}" ] && [ "${#WRITE_SCOPE_PATHS[@]}" -gt 0 ]; then
+    _scope_paths=("${WRITE_SCOPE_PATHS[@]}")
+  elif [ -n "${WRITE_SCOPE_ARG:-}" ]; then
+    local -a _scope_raw=()
+    IFS=',' read -r -a _scope_raw <<< "$WRITE_SCOPE_ARG"
+    for _sp in "${_scope_raw[@]}"; do
+      _sp="${_sp#"${_sp%%[![:space:]]*}"}"; _sp="${_sp%"${_sp##*[![:space:]]}"}"
+      [ -n "$_sp" ] && _scope_paths+=("$_sp")
+    done
+  elif [ -n "${PROMPT_FILE:-}" ] && [ -r "${PROMPT_FILE:-}" ] && [ -n "${SELF_DIR:-}" ]; then
+    _scope_csv="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE node "$SELF_DIR/lib/write-scope.js" scope --brief "$PROMPT_FILE" 2>/dev/null)" || _scope_csv=""
+    if [ -n "$_scope_csv" ]; then IFS=',' read -r -a _scope_paths <<< "$_scope_csv"; fi
+  fi
+  _scope_resolved=1
+  # Rules a+b+d, shallowest directory wins so the exclusion list stays one entry per
+  # directory, never one per file. Pure string work plus one cached test per unique dir.
   for _p in "${!_untracked[@]}"; do
     _dir="${_p%/*}"; [ "$_dir" = "$_p" ] && _dir=""
     _rest="$_dir"; _cur=""; _hit=""; _reason=""
@@ -20049,6 +20069,44 @@ compute_scratch_skips() {
       fi
       if [ -z "$_hit" ] && [ -n "${_dir_cached[$_cur]:-}" ]; then
         _hit="$_cur"; _reason="cachedir"
+      fi
+      # Rule d (build dirs) only sees paths in the ls-files listing above:
+      # node_modules/ and target/ are excluded by _wt_junk_excludes_file, so
+      # they never appear here and are never listed in skipped_untracked.
+      # Rule d covers the remaining non-ignored build dirs (dist, build, ...).
+      if [ -z "$_hit" ]; then
+        case "$_comp" in
+          node_modules|target|dist|build|.venv|__pycache__|.pytest_cache|.next|coverage)
+            _in_scope=0
+            if [ "${#_scope_paths[@]}" -gt 0 ]; then
+              for _sp in "${_scope_paths[@]}"; do
+                if [ "$_sp" = "$_cur" ] || [ "$_sp" = "$_cur/" ] || [[ "$_sp" == "$_cur"/* ]]; then
+                  _in_scope=1; break
+                fi
+              done
+            fi
+            if [ "$_in_scope" -eq 0 ]; then
+              # One `ls-files -z` for every build-dir decision: mark every
+              # ancestor directory of every tracked file (NUL-safe, literal
+              # names — spaces, newlines, brackets, colons included), then
+              # only consult the array. Loaded lazily, only if a build dir
+              # outside SCOPE is ever seen.
+              if [ "$_tracked_loaded" -eq 0 ]; then
+                _tracked_loaded=1
+                while IFS= read -r -d '' _tf; do
+                  _trest="$_tf"; _tcur=""
+                  while [ -n "$_trest" ]; do
+                    _tcomp="${_trest%%/*}"
+                    if [ "$_tcomp" = "$_trest" ]; then _trest=""; else _trest="${_trest#*/}"; fi
+                    _tcur="$_tcur${_tcur:+/}$_tcomp"
+                    _dir_tracked[$_tcur]=1
+                  done
+                done < <(_wt_git ls-files -z 2>/dev/null)
+              fi
+              [ -z "${_dir_tracked[$_cur]:-}" ] && { _hit="$_cur"; _reason="build_dir"; }
+            fi
+            ;;
+        esac
       fi
     done
     [ -n "$_hit" ] && _excl["$_hit"]="$_reason"
@@ -20070,23 +20128,7 @@ compute_scratch_skips() {
       [ -n "${_excl[$_cur]:-}" ] && { _hit="$_cur"; break; }
     done
     [ -z "$_hit" ] || continue
-    if [ "${_scope_resolved:-0}" != 1 ]; then
-      _scope_resolved=1
-      if [ -n "${WRITE_SCOPE_PATHS+x}" ] && [ "${#WRITE_SCOPE_PATHS[@]}" -gt 0 ]; then
-        _scope_paths=("${WRITE_SCOPE_PATHS[@]}")
-      elif [ -n "${WRITE_SCOPE_ARG:-}" ]; then
-        local -a _scope_raw=()
-        IFS=',' read -r -a _scope_raw <<< "$WRITE_SCOPE_ARG"
-        for _sp in "${_scope_raw[@]}"; do
-          _sp="${_sp#"${_sp%%[![:space:]]*}"}"; _sp="${_sp%"${_sp##*[![:space:]]}"}"
-          [ -n "$_sp" ] && _scope_paths+=("$_sp")
-        done
-      elif [ -n "${PROMPT_FILE:-}" ] && [ -r "${PROMPT_FILE:-}" ] && [ -n "${SELF_DIR:-}" ]; then
-        _scope_csv=""
-        _scope_csv="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE node "$SELF_DIR/lib/write-scope.js" scope --brief "$PROMPT_FILE" 2>/dev/null)" || _scope_csv=""
-        if [ -n "$_scope_csv" ]; then IFS=',' read -r -a _scope_paths <<< "$_scope_csv"; fi
-      fi
-    fi
+    # _scope_paths was resolved once before the a+b+d loop above.
     if [ "${#_scope_paths[@]}" -gt 0 ]; then
       _in_scope=0
       for _sp in "${_scope_paths[@]}"; do [ "$_sp" = "$_p" ] && { _in_scope=1; break; }; done

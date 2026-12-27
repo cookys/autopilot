@@ -1117,6 +1117,56 @@ function noteClass(name) {
   seenClass = at;
   require('./_shared/guard-progress.js').report({ path_class: name });
 }
+// Account-pool login files. The verdict above this never changes: targetDecision and the glob walk only
+// note a login file under a pool, and handle() denies on that note when the verdict was to allow.
+const POOL_LOGIN_NAMES = ['.credentials.json', 'oauth-token'];
+let poolLoginSeen = null;
+let poolRootsCache = null;
+function poolRoots() {
+  if (poolRootsCache) return poolRootsCache;
+  const home = process.env.HOME || require('node:os').homedir();
+  const parents = new Set();
+  for (const h of [home, ...protectedHomes()]) for (const d of ['.claude-pools', '.claude-profiles']) parents.add(path.join(h, d));
+  try { parents.add(path.resolve(require('../scripts/lib/seed-claude-config.js').poolsDir({ env: process.env }))); }
+  catch { /* the default parents above still apply */ }
+  // `parents` hold one directory per pool; `exact` is a pool itself.
+  const exact = process.env.CLAUDE_CONFIG_DIR ? [path.resolve(process.env.CLAUDE_CONFIG_DIR)] : [];
+  const both = (list) => [...new Set(list.flatMap((d) => [d, realOrLexical(d)]).filter((d) => !isUnresolvedPath(d)))];
+  poolRootsCache = { parents: both([...parents]), exact: both(exact) };
+  return poolRootsCache;
+}
+function isPoolLogin(p) {
+  if (!POOL_LOGIN_NAMES.includes(path.basename(p))) return false;
+  const { parents, exact } = poolRoots();
+  return parents.some((d) => p.startsWith(d + path.sep)) || exact.some((d) => p.startsWith(d + path.sep));
+}
+// Both the written path and the resolved one: a link into a pool, and a pool name that links elsewhere.
+function notePoolLogin(raw, resolvedPath, cwd, home) {
+  if (poolLoginSeen) return;
+  const written = path.resolve(cwd, expandHomeVars(raw, home));
+  for (const p of [written, resolvedPath]) if (!isUnresolvedPath(p) && isPoolLogin(p)) { poolLoginSeen = p; return; }
+}
+// A wildcard names a login file when it matches one that exists in a pool.
+function notePoolGlob(pattern, cwd) {
+  if (poolLoginSeen || typeof pattern !== 'string') return;
+  const { parents, exact } = poolRoots();
+  const list = (d) => { try { return fs.readdirSync(d); } catch { return []; } };
+  const pools = [...exact, ...parents.flatMap((d) => list(d).map((n) => path.join(d, n)))];
+  const files = pools.flatMap((d) => POOL_LOGIN_NAMES.map((n) => path.join(d, n))).filter((f) => cachedLstat(f));
+  if (!files.length) return;
+  const savedDots = globShellDots;
+  globShellDots = !cmdDotglob;
+  try {
+    for (const one of expandBashBraces(expandHomeVars(pattern)).list) {
+      const segs = path.resolve(cwd, one).split(path.sep);
+      const hit = files.find((f) => {
+        const want = f.split(path.sep);
+        return want.length === segs.length && want.every((w, i) => segs[i] === w || (HAS_GLOB.test(segs[i]) && globSegMatches(segs[i], w)));
+      });
+      if (hit) { poolLoginSeen = hit; return; }
+    }
+  } finally { globShellDots = savedDots; }
+}
 function targetDecision(raw, payload, { write = false, hooksRead = true, homes = null, cfgDirs = null, resolved = false, variant = false, home = null, namesOnly = false } = {}) {
   if (typeof raw !== 'string' || !raw) return null;
   if (!resolved && !variant) {
@@ -1128,6 +1178,7 @@ function targetDecision(raw, payload, { write = false, hooksRead = true, homes =
     return null;
   }
   const p = resolved ? raw : expand(raw, payload.cwd || process.cwd(), home);
+  notePoolLogin(raw, p, payload.cwd || process.cwd(), home);
   if (isUnresolvedPath(p)) { noteClass('unresolved'); return p; }
   const resolvedHomes = homes || protectedHomes();
   const root = configRoot(p, resolvedHomes, cfgDirs);
@@ -1847,6 +1898,7 @@ function braceOverflowPrefixDenies(pattern, homes) {
 // symlinks via realOrLexical) to a canonical base `cur`, then decide whether `cur` itself or any path reachable by
 // the remaining glob segments can hit a protected config directory.
 function globReachesConfig(pattern, root, homes, payload = null, targetOpts = undefined) {
+  notePoolGlob(pattern, root);
   const rawPattern = String(pattern || '');
   if (!rawPattern.includes('{')) return globReachesConfigOne(pattern, root, homes, payload, targetOpts);
   const expanded = expandBashBraces(rawPattern);
@@ -5408,6 +5460,18 @@ function deny(p, extra = '', tag = '', ownDir = false) {
     `這個操作會讀到真正的 Claude 預設設定目錄（${p}）。依紅線要操作員本人的卡才能讀；${ownNote} [claude-home-read-guard]`
     + require('./lib/gate-hint.js').gateHint('只讀自己專案的 session 檔（~/.claude/projects/<本專案>/）；要看別席設定就開 fleet task 請操作員處理', 'hooks/README.md') + extra + tag } };
 }
+// Text that is only written into a file is not an access: take the note again from what is left, using the
+// same two strippers the verdict above uses. A stripped text that is denied keeps the earlier note.
+function rejudgePoolNote(command, payload) {
+  const again = (text) => { const seen = poolLoginSeen; poolLoginSeen = null; if (bashDecision(text, payload)) poolLoginSeen = seen; };
+  const rest = stripDocHeredocs(command);
+  if (rest !== null) again(rest);
+  const bodies = poolLoginSeen && plainFileWriteBodies(command);
+  if (!bodies) return;
+  const stripped = command.split('\n');
+  for (const [s, e] of bodies) for (let k = s; k < e; k++) stripped[k] = '';
+  again(stripped.join('\n'));
+}
 function handle(payload, pins = COUNTER_PINS, runnerPins = RUNNER_PINS) {
   if (payload?.hook_event_name !== 'PreToolUse') return null;
   cmdDotglob = false;
@@ -5424,6 +5488,8 @@ function handle(payload, pins = COUNTER_PINS, runnerPins = RUNNER_PINS) {
   hitChainSnapshot = null;
   runnerRepinHint = null;
   ownDirToInterp.clear();
+  poolLoginSeen = null;
+  poolRootsCache = null;
   const name = payload.tool_name; const input = payload.tool_input || {}; let hit = null; let rule = 'targetDecision';
   if (name === 'Bash') {
     const command = input.command || '';
@@ -5437,6 +5503,7 @@ function handle(payload, pins = COUNTER_PINS, runnerPins = RUNNER_PINS) {
         if (!bashDecision(stripped.join('\n'), payload)) hit = null;
       }
     }
+    if (!hit && poolLoginSeen) rejudgePoolNote(command, payload);
     if (mentionsFleetDrift(command)) {
       if (!(driftCommandExact(command) && driftGrantUsed())) {
         if (!hit) { rule = 'fleetDrift'; hitChainSnapshot = null; }
@@ -5466,6 +5533,12 @@ function handle(payload, pins = COUNTER_PINS, runnerPins = RUNNER_PINS) {
     // the fixed wording around it and the segment tag stay exactly as before.
     const reason = runnerRepinHint && rule === 'bashDecision' ? runnerRepinPhrase(runnerRepinHint) : shown.pathText;
     return deny(reason, denyExtra(payload, hit, shown.extra), shown.tag, ownDirToInterp.has(String(hit)));
+  }
+  if (poolLoginSeen) {
+    recordDenyRow('poolLogin', { hitSha: poolLoginSeen }, poolLoginSeen);
+    noteClass('key_file');
+    return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason:
+      '這個操作會碰到帳號池裡的登入檔。任何指令都不能讀、寫、搬、刪它。 [claude-home-read-guard]' } };
   }
   return null;
 }

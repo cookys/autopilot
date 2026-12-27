@@ -593,6 +593,16 @@ emit_array() {
   printf ']'
 }
 
+_wt_tmp_registry_cleanup_outer() {
+  local _outer
+  [ -n "${1:-}" ] || return 0
+  _outer="$(dirname "$1")"
+  [ -f "$_outer/.tmp-owner.json" ] || return 0
+  [ -z "$(find "$_outer" -mindepth 1 -maxdepth 1 ! -name '.tmp-owner.json' -print -quit 2>/dev/null)" ] || return 0
+  rm -f -- "$_outer/.tmp-owner.json"
+  rmdir "$_outer" 2>/dev/null || true
+}
+
 worktree_object() {
   local path="$1" branch="$2" tip="$3" state="$4" reason="$5"
   printf '{"path":"%s","branch":"%s","tip":"%s","state":"%s","reason":"%s"}' \
@@ -1234,6 +1244,7 @@ for path in "${snapshot_paths[@]}"; do
       "${_sd_proc_args[@]}" --json 2>/dev/null || true)"
     _sd_deleted="$(printf '%s' "$_sd_delete_json" | jq -c '.worktrees[0]' 2>/dev/null || true)"
     if [ -n "$_sd_deleted" ] && [ "$(printf '%s' "$_sd_deleted" | jq -r '.removed == true' 2>/dev/null || true)" = "true" ]; then
+      _wt_tmp_registry_cleanup_outer "$path"
       _wt_log_removal "reap-dispatch-worktrees.sh" "$path" "$branch" "dead_clean_exact" "held_by_us" "removed"
       reaped_item="$(worktree_object "$path" "$branch" "$tip" "reaped" "dead_clean_exact")"
       append_item reaped_items "$reaped_item"

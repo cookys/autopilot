@@ -15928,6 +15928,57 @@ _wt_reg_closeout() { # the unified A02 closeout (plan step 5): fail-open, never 
   fi
   return 0
 }
+WT_TMP_OUTER=""
+WT_TMP_REGISTERED=0
+# Remove a temp-registry outer dir after its inner worktree is gone: only
+# when the outer still holds just .tmp-owner.json (rm -f + rmdir, never -rf).
+_wt_tmp_registry_cleanup_outer() {
+  local _outer
+  [ -n "${1:-}" ] || return 0
+  _outer="$(dirname "$1")"
+  [ -f "$_outer/.tmp-owner.json" ] || return 0
+  [ -z "$(find "$_outer" -mindepth 1 -maxdepth 1 ! -name '.tmp-owner.json' -print -quit 2>/dev/null)" ] || return 0
+  rm -f -- "$_outer/.tmp-owner.json"
+  rmdir "$_outer" 2>/dev/null || true
+}
+# Allocate a fresh worktree path. Only the external (WORKTREE_PARENT) path
+# goes through fleet's shared tmp-owner.py registry; in-repo paths are
+# unchanged. Registry failure never fails the dispatch.
+_wt_allocate() {
+  WT="$(mktemp -u -d "$_wt_template")" || return 1
+  [ -n "$WORKTREE_PARENT" ] || return 0
+  local _parent _name _fleet _resolved _release _tool _out _rc
+  local -a _args
+  _parent="$(realpath -m "$(dirname "$WT")")"
+  _name="$(basename "$WT")"
+  _fleet="$(command -v fleet 2>/dev/null || true)"
+  if [ -z "$_fleet" ]; then
+    echo "dispatch-hetero: NOTE — temp registry not written: fleet not found on PATH" >&2
+    return 0
+  fi
+  _resolved="$(readlink -f "$_fleet" 2>/dev/null || printf '%s' "$_fleet")"
+  _release="$(dirname "$(dirname "$_resolved")")"
+  _tool="$_release/app/deploy/tmp-owner.py"
+  if [ ! -f "$_tool" ]; then
+    echo "dispatch-hetero: NOTE — temp registry not written: tmp-owner.py not found at $_tool" >&2
+    return 0
+  fi
+  _args=(new --root "$_parent" --pid "$$" --name "$_name" --child "$_name")
+  if [ -n "${HETERO_FLEET_TASK_ID:-}" ]; then
+    _args=(new --root "$_parent" --task "$HETERO_FLEET_TASK_ID" --pid "$$" --name "$_name" --child "$_name")
+  fi
+  _out="$(python3 -I "$_tool" "${_args[@]}" 2>/dev/null)"; _rc=$?
+  if [ "$_rc" -ne 0 ] || [ -z "$_out" ]; then
+    echo "dispatch-hetero: NOTE — temp registry not written: tmp-owner.py exited $_rc" >&2
+    return 0
+  fi
+  case "$_out" in *$'\n'*) echo "dispatch-hetero: NOTE — temp registry not written: tmp-owner.py printed multiple lines" >&2; return 0 ;; esac
+  WT_TMP_OUTER="$_parent/$_name"
+  WT_TMP_REGISTERED=1
+  WT="$_out"
+  return 0
+}
+
 if [ -n "$REUSE_WORKTREE" ]; then
   WT="$(realpath "$REUSE_WORKTREE" 2>/dev/null)" \
     || die_precondition "cannot canonicalize retained worktree path"
@@ -16010,7 +16061,7 @@ else
   if [ -n "$WORKTREE_PARENT" ]; then
     _wt_template="$(realpath "$WORKTREE_PARENT")/$(basename "$_wt_template")"
   fi
-  WT="$(mktemp -u -d "$_wt_template")"
+  _wt_allocate || die_precondition "cannot allocate worktree path"
   WT="$(realpath -m "$WT" 2>/dev/null)" \
     || die_precondition "cannot canonicalize planned worktree path"
 fi
@@ -16025,7 +16076,7 @@ if [ "$SANDBOX" = "bwrap" ] && _sbx_nested="$(sandbox_nested_repo "$WT")"; then
   if [ -n "$WORKTREE_PARENT" ]; then
     _wt_template="$(realpath "$WORKTREE_PARENT")/$(basename "$_wt_template")"
   fi
-  WT="$(mktemp -u -d "$_wt_template")"
+  _wt_allocate || die_precondition "cannot allocate worktree path"
   WT="$(realpath -m "$WT" 2>/dev/null)" \
     || die_precondition "cannot canonicalize planned worktree path"
   echo "dispatch-hetero: NOTE — worktree moved outside repo working tree: $WT" >&2
@@ -16079,6 +16130,7 @@ _wt_lock_fail() {
   if [ -n "${WT:-}" ] && [ -d "$WT" ]; then
     if _wt_check_live_or_log_skip "dispatch-hetero.sh" "$WT" "$BRANCH" "lock_or_marker_setup_failed" "$_fail_lock_state"; then
       if git worktree remove "$WT" >/dev/null 2>&1; then
+        _wt_tmp_registry_cleanup_outer "$WT"
         _wt_log_removal "dispatch-hetero.sh" "$WT" "$BRANCH" "lock_or_marker_setup_failed" "$_fail_lock_state" "removed"
       else
         _wt_log_removal "dispatch-hetero.sh" "$WT" "$BRANCH" "lock_or_marker_setup_failed" "$_fail_lock_state" "failed"
@@ -16109,6 +16161,9 @@ _wt_lock_fail() {
     fi
   fi
   [ -n "$WT_BUDGET_LOCK_FD" ] && exec {WT_BUDGET_LOCK_FD}>&-
+  # Pre-`git worktree add` failure: the inner dir was never created, so a
+  # registered outer holds only .tmp-owner.json — drop it (rm -f + rmdir).
+  [ -n "${WT:-}" ] && [ ! -d "$WT" ] && _wt_tmp_registry_cleanup_outer "$WT"
   WT_PENDING_RECORD=""
   WT_BUDGET_LOCK_FD=""
   die_precondition "$1"

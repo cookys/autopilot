@@ -35,6 +35,18 @@ _wt_git_worktree_remove() {
   return "$rc"
 }
 
+# Drop a temp-registry outer dir after its inner worktree is gone: only when
+# the outer holds just .tmp-owner.json (rm -f + rmdir, never -rf).
+_wt_tmp_registry_cleanup_outer() {
+  local _outer
+  [ -n "${1:-}" ] || return 0
+  _outer="$(dirname "$1")"
+  [ -f "$_outer/.tmp-owner.json" ] || return 0
+  [ -z "$(find "$_outer" -mindepth 1 -maxdepth 1 ! -name '.tmp-owner.json' -print -quit 2>/dev/null)" ] || return 0
+  rm -f -- "$_outer/.tmp-owner.json"
+  rmdir "$_outer" 2>/dev/null || true
+}
+
 # _wt_read_marker_created_at <marker-file>
 # Prints created_at epoch or empty on failure.
 _wt_read_marker_created_at() {
@@ -693,6 +705,7 @@ reap_worktree() {
     printf 'WARN: worktree remove failed; orphan kept at %s (%s)\n' "$wt" "$rm_stderr" >&2
     OUTCOME_ORPHAN="$wt"
   else
+    _wt_tmp_registry_cleanup_outer "$wt"
     # fully reclaimed (or already gone)
     if [ -n "${WT:-}" ] && [ "$WT" = "$wt" ]; then
       WT=""
@@ -732,6 +745,7 @@ reap_worktree_minimal() {
   wt_branch="$(git -C "$wt" symbolic-ref --quiet --short HEAD 2>/dev/null || true)"
   payload="$(node -e 'process.stdout.write(JSON.stringify({path:process.argv[1],branch:process.argv[2],site:"minimal_abort_reap",lock:"free"}))' "$wt" "$wt_branch")"
   printf '%s\n' "$payload" | _wt_safe_remove_batch "${_wt_repo_root:-${repo:-.}}" fresh-base "${BASE_SHA:-}" "worktree-reap.sh" || true
+  [ ! -d "$wt" ] && _wt_tmp_registry_cleanup_outer "$wt"
   if [ -d "$wt" ]; then
     _wt_append_orphan_path "$wt" || printf 'WARN: cannot record orphan worktree: %s\n' "$wt" >&2
   fi

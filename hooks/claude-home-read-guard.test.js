@@ -15,6 +15,11 @@ try {
   if (tmpReal === cwdReal || tmpReal.startsWith(`${cwdReal}${path.sep}`)) tempBase = path.resolve(cwdReal, '..');
 } catch { /* os.tmpdir stays */ }
 const temp = fs.mkdtempSync(path.join(tempBase, 'claude-home-guard-'));
+// The write-glob cap treats any path containing "claud" as config-anchored (fail closed
+// past 256 entries), and a seat TMPDIR may itself carry "claude" (namespace …--claude).
+// The disjoint-dir cases below must be disjoint in the guard's eyes too, so they build
+// under a claud-free base; /tmp is outside every protected home this suite creates.
+const disjointBase = /claud/i.test(tempBase) ? '/tmp' : tempBase;
 const home = path.join(temp, 'homes', 'seat');
 const operator = path.join(temp, 'homes', 'operator');
 const cwd = path.join(temp, 'project');
@@ -685,7 +690,7 @@ test('home glob protections and session exception survive large-directory reads'
 test('absolute write glob over a large dir outside the config dir is allowed; config globs stay denied', (t) => {
   // Hermetic: a >256-entry directory disjoint from HOME and from every protected
   // config dir (its own mkdtemp, no "claud" in the path), so the write cap branch runs.
-  const big = fs.mkdtempSync(path.join(os.tmpdir(), 'rg-glob-big-'));
+  const big = fs.mkdtempSync(path.join(disjointBase, 'rg-glob-big-'));
   t.after(() => fs.rmSync(big, { recursive: true, force: true }));
   for (let i = 0; i < 300; i++) fs.writeFileSync(path.join(big, `grokprobe-${i}`), 'x');
   allowed(call('Bash', { command: `rm -rf ${big}/grokprobe-*` }));
@@ -723,7 +728,7 @@ test('write glob under a populated tmpdir segment is not the config dir; a glob 
   for (let i = 0; i < 257; i++) fs.mkdirSync(path.join(many, `grokprobe-${i}`));
   denied(call('Bash', { command: `rm -rf ${many}/grokprobe-*` }));
   // A disjoint directory (not under HOME, no config-dir substring) keeps the single-dir read.
-  const foo = fs.mkdtempSync(path.join(os.tmpdir(), 'rg-foo-'));
+  const foo = fs.mkdtempSync(path.join(disjointBase, 'rg-foo-'));
   t.after(() => fs.rmSync(foo, { recursive: true, force: true }));
   for (let i = 0; i < 300; i++) fs.writeFileSync(path.join(foo, `grokprobe-${i}`), 'x');
   allowed(call('Bash', { command: `rm -rf ${foo}/grokprobe-*` }));

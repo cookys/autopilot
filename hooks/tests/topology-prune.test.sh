@@ -83,9 +83,14 @@ assert_exit_code "$RC" 0 "prune --check on the pruned file exits 0"
 # 9. lint: the live tree is clean; a retired name put back into a TEMP copy of the known-runner map goes red
 node "$PRUNE" --lint >/dev/null; RC=$?
 assert_exit_code "$RC" 0 "lint passes on the repo"
-sed "s/^  codex: 'codex',/  codex: 'codex',\n  qoderclicn: 'qoderclicn',/" "$REPO_ROOT/scripts/lib/runner-binary.js" > "$TEST_TMP/runner-binary-bad.js"
-if cmp -s "$REPO_ROOT/scripts/lib/runner-binary.js" "$TEST_TMP/runner-binary-bad.js"; then echo "mutation did not apply: runner-binary.js anchor drifted" >&2; exit 1; fi
-LINT="$(node "$PRUNE" --lint --runner-binary "$TEST_TMP/runner-binary-bad.js")"; RC=$?
+# The mutant needs runner-capabilities.json beside it: runner-binary.js reads that sibling by
+# __dirname at load, so a bare copy in TEST_TMP throws ENOENT before --lint can inspect the map.
+MUT_LIB="$TEST_TMP/mut-lib"
+mkdir -p "$MUT_LIB"
+cp "$REPO_ROOT/scripts/lib/runner-capabilities.json" "$MUT_LIB/runner-capabilities.json"
+sed "s/^  codex: 'codex',/  codex: 'codex',\n  qoderclicn: 'qoderclicn',/" "$REPO_ROOT/scripts/lib/runner-binary.js" > "$MUT_LIB/runner-binary.js"
+if cmp -s "$REPO_ROOT/scripts/lib/runner-binary.js" "$MUT_LIB/runner-binary.js"; then echo "mutation did not apply: runner-binary.js anchor drifted" >&2; exit 1; fi
+LINT="$(node "$PRUNE" --lint --runner-binary "$MUT_LIB/runner-binary.js")"; RC=$?
 assert_exit_code "$RC" 1 "lint fails when a retired runner is back in the known list"
 assert_contains "$LINT" "qoderclicn still in the known-runner map" "lint names the runner"
 

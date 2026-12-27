@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- 派工自動提交新增 `build_dir` 排除：未追蹤且無已追蹤檔的 `node_modules`／`target`／`dist`／`build` 等編譯目錄（除非 brief 的 SCOPE 點名）不再進 wrapper 提交，記入 `skipped_untracked`（Fleet-Task 01MAVWCW8GK2PPGD4YKYMMP12Y）。
 - 派工收尾只移除本次自己建的工作樹，不再對整個倉庫跑 `git worktree prune`（Fleet-Task 01MAVHAE01V2YA1SP9XVHX5YJ9，no version bump）：三個收尾點（審查 pin 樹、目標倉庫 pre-commit 樹、`--reuse-branch` 的消失持有者）不 `--force`、移不掉就印路徑和原因並留著；持有者目錄確認不了真的不在（上層看不到、是掛載點、在 tmpfs）就停下、不移除登記。其他腳本與測試輔助碼對真倉庫的 prune 一併拿掉。
 - 稀疏簽出的工作樹收尾時也會收薄，展開後維持原本沒攤開的資料夾（Fleet-Task 01MAEJYZDRT45WT106MRXJZZ9K）。
 - 工頭正常完成後工作樹保留並記錄，不再當場刪除（Fleet-Task 01MAEJYZDRT45WT106MRXJZZ9K）：`dispatch-foreman.sh` 的 `STATUS=completed` 且無遺留檔時只記一列（`foreman_completed_kept`／`retention_reason=foreman_completed`），刪除交給共用的掃描工具；`--keep` 照收、行為不變。測試：`hooks/tests/dispatch-foreman.test.sh` 第 2、5 節改驗樹還在。

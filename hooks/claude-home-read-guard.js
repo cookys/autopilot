@@ -4097,6 +4097,49 @@ function literalVarScript(segment, command, cwd) {
   }
   return { script, rest };
 }
+// 01MATMAXSKJW23Q3356C76WXA7：本席本專案的單一 .jsonl 排在腳本後面當資料時，不把它的內文當腳本掃。
+// 只認「node|python 選項… 腳本 資料…」這一種形狀，看不懂就回空集合、照舊掃。只給這個例外用的
+// 額外選項（--name=數字：不吃下一個詞、不執行也不載入別的檔），不改直譯器的旗標判斷。
+const OWN_DATA_EXTRA_OPTION = {
+  node: /^--(?:stack-size|max-old-space-size|max-semi-space-size)=\d+$/,
+};
+// 正面清單：整段只能有這些字元；每個詞剝掉剛好一層外引號後，只能是普通路徑字元且不含 .. 段
+// （node 按字面解 ..，守門按真路徑解），或 --名稱=數字 這種旗標。其他一律照舊掃。
+const OWN_DATA_SEGMENT = /^[A-Za-z0-9_./=<>&'" \t-]*$/;
+const OWN_DATA_PLAIN_WORD = /^(?:'([^'"]*)'|"([^'"]*)"|([^'"]*))$/;
+const OWN_DATA_PATH_WORD = /^(?!(?:.*\/)?\.\.(?:\/|$))(?:[A-Za-z0-9_./-]+|--[a-z-]+=\d+)$/;
+function ownTranscriptData(segment, here) {
+  const out = new Set();
+  const cwd = here.cwd || process.cwd();
+  if (!OWN_DATA_SEGMENT.test(segment) || LEAD_WRAP_RE.test(segment)) return out;
+  const raw = redirAwareWords(segment);
+  const ws = [];
+  const redirected = new Set();
+  for (let i = 0; i < raw.length; i += 1) {
+    const red = redirTok(raw[i]);
+    const token = red ? (red.needsTarget ? raw[++i] || '' : red.target) : raw[i];
+    const plain = OWN_DATA_PLAIN_WORD.exec(token);
+    const word = plain ? plain[1] ?? plain[2] ?? plain[3] : '';
+    if (!OWN_DATA_PATH_WORD.test(word)) return out;
+    if (red) redirected.add(expand(word, cwd)); else ws.push(word);
+  }
+  const cmd = ws[0];
+  if (!/^(?:node|python3?)$/.test(cmd || '') || commandRedefined(cmd)) return out;
+  let at = 1;
+  while (at < ws.length && (NO_VALUE_OPTION[cmd].test(ws[at]) || OWN_DATA_EXTRA_OPTION[cmd]?.test(ws[at]))) at += 1;
+  const script = ws[at];
+  if (!script || script.startsWith('-') || !/\.(?:js|cjs|mjs|py)$/.test(script) || !cachedStat(expand(script, cwd))?.isFile()) return out;
+  // 腳本本身與它前面的詞指到的檔（含連結指過去的）一律照舊掃：那是當程式執行。
+  const before = new Set(ws.slice(0, at + 1).map((w) => expand(w, cwd)));
+  for (const w of ws.slice(at + 1)) {
+    if (!w.endsWith('.jsonl')) continue;
+    const p = expand(w, cwd);
+    if (!p.endsWith('.jsonl') || before.has(p) || redirected.has(p)) continue;
+    const st = cachedStat(p);
+    if (st?.isFile() && st.nlink === 1 && ownProjectRel(p, here) !== null) out.add(p);
+  }
+  return out;
+}
 function redirectScriptDecision(segment, here, depth, deadline, fullCommand, runnerPins = RUNNER_PINS) {
   const cwd = here.cwd || process.cwd();
   const cands = String(segment).split(/[\s<>|&;()'"`\\$]+/).filter(Boolean);
@@ -4194,8 +4237,10 @@ function redirectScriptDecision(segment, here, depth, deadline, fullCommand, run
       (rel && rel !== '.' && !rel.startsWith('..') && dashCOtherText.includes(rel));
     return !elsewhere;
   };
+  const ownData = ownTranscriptData(segment, here);
   const judged = files.filter((p) => {
     if (dropArgs.has(p)) return false;
+    if (ownData.has(p)) return false;
     if (plainOut.has(p) && !alsoUsed.has(p)) return false;
     return true;
   });

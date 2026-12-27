@@ -972,8 +972,21 @@ async function selectByPool({ env = process.env, role, publishedOnly = false, si
   // order is re-ranked here; capacity, health and guard checks below run in
   // the new order, so a full or unavailable preferred engine falls through.
   const normSize = normalizeSize(size);
+  let engineConfig = null;
   if (normSize && publishedOrder.length) {
-    publishedOrder = reorderBySize(publishedOrder, normSize, config?.size_model_order);
+    // One entry point: seat override > dispatch_defaults > builtin size_model_order.
+    // loadModelPool is memoized, so this adds no second hub call. Falls back to the
+    // builtin order when dispatch-config cannot be read.
+    let orderMap = null;
+    try {
+      const dc = require('./dispatch-config');
+      const loaded = require('./model-pool').loadModelPool({ env });
+      const repo = dc.resolveRepo(env);
+      const picked = dc.orderForSize({ env, size: normSize, repo, poolDoc: loaded.doc });
+      if (picked.order) { orderMap = { [normSize]: picked.order }; engineConfig = { source: picked.entry.source, version: picked.entry.version, key: picked.key }; }
+    } catch { /* keep builtin order below */ }
+    publishedOrder = reorderBySize(publishedOrder, normSize, orderMap || config?.size_model_order);
+    if (!engineConfig) engineConfig = { source: 'builtin', version: null, key: `engine_by_size.${normSize}` };
   }
   // decide() asks for the published list only: with none, probe nothing (and leave the
   // round-robin state alone) so its own flow behaves exactly as before.
@@ -1164,6 +1177,7 @@ async function selectByPool({ env = process.env, role, publishedOnly = false, si
     }
     result = manifestResult;
   }
+  if (result && engineConfig) { result.engine_source = engineConfig.source; result.engine_config_version = engineConfig.version; result.engine_config_key = engineConfig.key; }
   return { result, poolDoc, publishedOrder, capacity };
 }
 

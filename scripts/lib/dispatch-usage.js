@@ -195,6 +195,10 @@ function normalizeRow(i) {
     // Same task id as upstream.task_id: rail rows arrive with only upstream_task_id set, hook rows with only
     // fleet_task set. The explicit value wins; neither source known means null, never a guess.
     fleet_task: str(x.fleet_task) || str(x.upstream_task_id),
+    engine_source: ['explicit', 'override', 'default', 'builtin'].includes(x.engine_source) ? x.engine_source : null,
+    engine_config_version: typeof x.engine_config_version === 'number' ? x.engine_config_version : null,
+    engine_config_key: str(x.engine_config_key),
+    item_key: str(x.item_key),
   };
 }
 
@@ -291,6 +295,10 @@ function rowFromResult(result, ctx) {
     sandbox_blocked_writes: r.sandbox_blocked_writes,
     per_request_tokens: r.per_request_tokens,
     size: c.size !== undefined && c.size !== null ? c.size : r.size,
+    engine_source: str(c.engine_source) || r.engine_source,
+    engine_config_version: c.engine_config_version != null ? c.engine_config_version : r.engine_config_version,
+    engine_config_key: str(c.engine_config_key) || r.engine_config_key,
+    item_key: str(c.item_key) || r.item_key,
     entry: c.entry,
     fleet_task: c.fleet_task,
   };
@@ -605,6 +613,7 @@ function runAppend(args, env, nowSecs, isStart) {
     size: args.size !== undefined
       ? normalizeSize(str(args.size))
       : normalizeSize(str(env.AUTOPILOT_DISPATCH_SIZE) || str(env.AUTOPILOT_TASK_SIZE)),
+    engine_source: str(args.engine_source), engine_config_version: args.engine_config_version !== undefined && args.engine_config_version !== '' ? Number(args.engine_config_version) : null, engine_config_key: str(args.engine_config_key), item_key: str(args.item_key),
     upstream_task_id: upstreamTask,
     upstream_message_id: str(args.upstream_message_id) || str(env.AUTOPILOT_UPSTREAM_MESSAGE_ID),
     ...ctx0,

@@ -22,6 +22,19 @@ test('model match alone (no endpoint) still resolves the 27B cap', () => {
   assert.equal(resolve('qwen-local', '', {}).tokens, 50000);
 });
 
+test('named model not in the table does not fall back to the qwen_local endpoint cap', () => {
+  assert.equal(resolve('acme-unknown-9', 'qwen_local', {}).tokens, null);
+});
+
+test('no named model falls back to the qwen_local endpoint cap', () => {
+  assert.equal(resolve('', 'qwen_local', {}).tokens, 50000);
+});
+
+test('both named 27B target models get the cap via qwen_local', () => {
+  assert.equal(resolve('qwen-local', 'qwen_local', {}).tokens, 50000);
+  assert.equal(resolve('Qwen3.8-27B-QUASAR-NVFP4', 'qwen_local', {}).tokens, 50000);
+});
+
 test('other models are untouched (no cap)', () => {
   assert.equal(resolve('qwen4-a3b', 'qwen4_35b_local', {}).tokens, null);
   assert.equal(resolve('GLM-5.3-Flash', 'glm_local', {}).tokens, null);

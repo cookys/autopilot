@@ -39,8 +39,10 @@ function capForRecord(rec) {
 }
 
 // The 27B ids are matched against models/aliases so both spellings
-// (qwen-local and Qwen3.8-27B-QUASAR-NVFP4) get the cap; the endpoint record
-// is the fallback when the model match finds no capped record.
+// (qwen-local and Qwen3.8-27B-QUASAR-NVFP4) get the cap. A named model is
+// resolved only by model: if it is not in the table there is no cap, even
+// when the endpoint is qwen_local. The endpoint is consulted only when
+// no model is named.
 function capFor(model, endpoint, doc) {
   if (!doc || !doc.endpoints || typeof doc.endpoints !== 'object' || Array.isArray(doc.endpoints)) return null;
   const needle = String(model || '').trim().toLowerCase();
@@ -53,6 +55,7 @@ function capFor(model, endpoint, doc) {
         if (cap !== null) return cap;
       }
     }
+    return null;
   }
   const ep = String(endpoint || '').trim().toLowerCase();
   if (ep) {

@@ -114,14 +114,14 @@ function procStatFields(pid) {
 // running, or null when the job is over. The job record (written by runJob
 // before the command starts) carries the process group, the session and the
 // leader's start time; any live non-zombie process in that group or session
-// keeps the slot. A record that cannot be read or parsed is never treated as
-// "no previous job"; a missing record is (a copy left by an older version, or
-// one never run). A stat that cannot be read is "cannot tell" and counts as
-// alive — only a vanished process (ENOENT/ESRCH) is skipped.
+// keeps the slot. A record that cannot be read or parsed — including a
+// missing record (a copy hand-placed without a job record) — is never
+// treated as "no previous job". A stat that cannot be read is "cannot tell"
+// and counts as alive — only a vanished process (ENOENT/ESRCH) is skipped.
 function previousJobAlive(dir) {
   let text;
-  try { text = fs.readFileSync(path.join(dir, '.git', 'autopilot-clone-pool-job'), 'utf8'); } catch (error) {
-    return error.code === 'ENOENT' ? null : 'job record unknown';
+  try { text = fs.readFileSync(path.join(dir, '.git', 'autopilot-clone-pool-job'), 'utf8'); } catch {
+    return 'job record unknown';
   }
   let job;
   try { job = JSON.parse(text); } catch { return 'job record unknown'; }
@@ -283,6 +283,22 @@ function reuseAncestorOnly(dir, ctx) {
   return ancestors;
 }
 
+// Branch endpoints origin lists right now (git ls-remote --heads origin)
+// whose object this clone also has. Local refs/remotes/origin/* are not
+// evidence: a narrowed fetch refspec leaves stale ones --prune cannot clear.
+// Returns null when ls-remote fails (refs unknown).
+function remoteHeadTargets(dir) {
+  const listed = git(dir, ['ls-remote', '--heads', 'origin']);
+  if (listed.status !== 0) return null;
+  const targets = [];
+  for (const line of listed.stdout.trim().split('\n').filter(Boolean)) {
+    const [sha, ref] = line.trim().split(/\s+/);
+    if (!sha || !ref || !ref.startsWith('refs/heads/')) continue;
+    if (git(dir, ['cat-file', '-e', `${sha}^{commit}`]).status === 0 && !targets.includes(sha)) targets.push(sha);
+  }
+  return targets;
+}
+
 function reusable(dir, pool, held) {
   unseenProcesses = 0;
   ancestorMountCount = 0;
@@ -292,10 +308,8 @@ function reusable(dir, pool, held) {
   if (!sameIdentity(dir, held)) return 'identity changed';
   const trunk = resolveTrunk(dir, pool);
   if (!trunk) return 'refs unknown';
-  const remoteRefs = git(dir, ['for-each-ref', '--format=%(refname) %(objectname)', 'refs/remotes/origin/']);
-  if (remoteRefs.status !== 0) return 'refs unknown';
-  const remoteTargets = [...new Set(remoteRefs.stdout.trim().split('\n').filter(Boolean).map((line) => { const [ref, sha] = line.trim().split(/\s+/); return ref === 'refs/remotes/origin/HEAD' ? null : sha; }).filter(Boolean))];
-  if (!remoteTargets.length) return 'refs unknown';
+  const remoteTargets = remoteHeadTargets(dir);
+  if (!remoteTargets || !remoteTargets.length) return 'refs unknown';
   const ctx = safeDelete.createContext();
   ctx.remoteCache.set(path.resolve(dir), { ok: true, targets: remoteTargets, partialUnknown: false, reason: null });
   ctx.ownLock = { path: path.join(dir, '.autopilot-worktree.lock'), ino: held.st.ino, dev: held.st.dev };

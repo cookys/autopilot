@@ -239,7 +239,7 @@ test('fetch failure keeps slot and uses overflow', () => {
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stderr, /跳過 1：fetch failed/);
     assert.equal(f.git('-C', f.clone, 'rev-parse', 'HEAD'), old);
-    const unsafe = mutant(f, [bypassReasons, ["if (git(dir, ['fetch', '--prune', 'origin']).status !== 0) return 'fetch failed';", "git(dir, ['fetch', '--prune', 'origin']);"], ["if (remote.status !== 0 || remote.stdout.trim() !== `${trunk.stdout.trim()}\\trefs/heads/${branch}`) return null;", "if (false) return null;"]]);
+    const unsafe = mutant(f, [bypassReasons, ["if (git(dir, ['fetch', '--prune', 'origin']).status !== 0) return 'fetch failed';", "git(dir, ['fetch', '--prune', 'origin']);"], ["if (remote.status !== 0 || remote.stdout.trim() !== `${trunk.stdout.trim()}\\trefs/heads/${branch}`) return null;", "if (false) return null;"], ["const remoteTargets = remoteHeadTargets(dir);", "const remoteTargets = [trunk];"]]);
     assert.equal(unsafe.status, 0, unsafe.stderr);
     assert.equal(JSON.parse(fs.readFileSync(path.join(f.dir, 'clone-pool.log'), 'utf8').trim().split('\n').at(-1)).action, 'reused', unsafe.stderr);
   } finally { f.cleanup(); }
@@ -781,6 +781,44 @@ test('broken job record prevents reuse, with a negative control', () => {
     assert.match(result.stderr, /跳過 1：job record unknown/);
     assert.equal(JSON.parse(fs.readFileSync(path.join(f.dir, 'clone-pool.log'), 'utf8').trim().split('\n').at(-1)).action, 'overflow');
     const unsafe = mutant(f, [["return 'job record unknown';", "return null;"]]);
+    assert.equal(unsafe.status, 0, unsafe.stderr);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(f.dir, 'clone-pool.log'), 'utf8').trim().split('\n').at(-1)).action, 'reused');
+  } finally { f.cleanup(); }
+});
+
+test('ready clone with no job record is not reused, with a negative control', () => {
+  const f = fixture();
+  try {
+    fs.unlinkSync(path.join(f.clone, '.git', 'autopilot-clone-pool-job'));
+    assert.ok(fs.existsSync(path.join(f.clone, '.git', 'autopilot-clone-pool-ready')));
+    const result = f.acquire();
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stderr, /跳過 1：job record unknown/);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(f.dir, 'clone-pool.log'), 'utf8').trim().split('\n').at(-1)).action, 'overflow');
+    const unsafe = mutant(f, [["    return 'job record unknown';\n  }", "    return null;\n  }"]]);
+    assert.equal(unsafe.status, 0, unsafe.stderr);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(f.dir, 'clone-pool.log'), 'utf8').trim().split('\n').at(-1)).action, 'reused');
+  } finally { f.cleanup(); }
+});
+
+test('stale local remote ref for a branch deleted on origin is not reused', () => {
+  const f = fixture();
+  try {
+    f.git('-C', f.clone, 'checkout', '-b', 'private');
+    fs.writeFileSync(path.join(f.clone, 'a'), 'pushed then deleted');
+    f.git('-C', f.clone, 'commit', '-am', 'pushed then deleted');
+    const sha = f.git('-C', f.clone, 'rev-parse', 'HEAD');
+    f.git('-C', f.clone, 'push', 'origin', 'private');
+    assert.equal(f.git('-C', f.clone, 'rev-parse', '--verify', 'refs/remotes/origin/private'), sha);
+    f.git('-C', f.clone, 'config', 'remote.origin.fetch', '+refs/heads/develop:refs/remotes/origin/develop');
+    f.git('-C', f.clone, 'push', 'origin', ':private');
+    const result = f.acquire();
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stderr, /跳過 1：.*(unmerged|not_merged)/);
+    assert.equal(f.git('-C', f.clone, 'rev-parse', 'private'), sha);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(f.dir, 'clone-pool.log'), 'utf8').trim().split('\n').at(-1)).action, 'overflow');
+    const localRefs = "const remoteTargets = (() => { const r = git(dir, ['for-each-ref', '--format=%(refname) %(objectname)', 'refs/remotes/origin/']); if (r.status !== 0) return null; return [...new Set(r.stdout.trim().split('\\n').filter(Boolean).map((line) => { const [ref, sha] = line.trim().split(/\\s+/); return ref === 'refs/remotes/origin/HEAD' ? null : sha; }).filter(Boolean))]; })();";
+    const unsafe = mutant(f, [['const remoteTargets = remoteHeadTargets(dir);', localRefs]]);
     assert.equal(unsafe.status, 0, unsafe.stderr);
     assert.equal(JSON.parse(fs.readFileSync(path.join(f.dir, 'clone-pool.log'), 'utf8').trim().split('\n').at(-1)).action, 'reused');
   } finally { f.cleanup(); }

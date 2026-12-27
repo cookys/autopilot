@@ -2,37 +2,52 @@
 # agents/*.md omit the user/project/local CLAUDE.md (omitClaudeMd: true) and carry the
 # hard-boundary ("## 硬邊界") section inline in the body, because omitting CLAUDE.md means
 # those boundaries must live in the definition itself. Every agents/*.md WITH frontmatter
-# must carry both; files without frontmatter (e.g. an agents/CLAUDE.md or AGENTS.md) are
-# skipped, not failed.
+# must carry both, with an exact `omitClaudeMd: true` line and at least five `- ` bullets
+# under the hard-boundary heading. Only AGENTS.md, CLAUDE.md and README.md may lack
+# frontmatter and be skipped; any other agents/*.md without frontmatter fails.
 #
 # Negative controls (a deliberately broken case that must be blocked, shown red before
-# green): a fabricated definition missing omitClaudeMd, and one missing the 硬邊界
-# section, must both be rejected; a complete definition must be accepted.
+# green): a fabricated definition missing omitClaudeMd, one missing the 硬邊界
+# section, one with a commented-out omitClaudeMd, one with an empty 硬邊界 section,
+# and one missing the opening `---`, must all be rejected; a complete definition
+# must be accepted.
 . "$(dirname "$0")/lib.sh"
 
 # check_agent_file <path>
-#   exit 0 = frontmatter carries `omitClaudeMd: true` AND the body has `## 硬邊界`
-#   exit 1 = rejected (reason on stderr) — or the file is missing / unclosed frontmatter
-#   exit 2 = skipped (no frontmatter)
+#   exit 0 = frontmatter carries an exact `omitClaudeMd: true` line AND the body has
+#           an exact `## 硬邊界` heading with at least five `- ` bullets before the
+#           next `# `/`## ` heading
+#   exit 1 = rejected (reason on stderr) — or the file is missing / unclosed frontmatter,
+#           or a non-allowlisted file has no frontmatter
+#   exit 2 = skipped (AGENTS.md / CLAUDE.md / README.md with no frontmatter)
 check_agent_file() {
-  local f="$1" line1 closer fm body
+  local f="$1" line1 closer fm body base hard_count
   [ -f "$f" ] || { echo "not a file: $f" >&2; return 1; }
+  base="$(basename "$f")"
   line1="$(sed -n '1p' "$f")"
-  [ "$line1" = "---" ] || return 2                   # no frontmatter: skipped
+  if [ "$line1" != "---" ]; then
+    case "$base" in
+      AGENTS.md|CLAUDE.md|README.md) return 2 ;;   # allowlisted: no frontmatter, skipped
+      *) echo "$f: definition lacks frontmatter (opening '---')" >&2; return 1 ;;
+    esac
+  fi
   closer="$(awk 'NR>1 && /^---$/{print NR; exit}' "$f")"
   if [ -z "$closer" ]; then
     echo "$f: frontmatter opened but never closed" >&2; return 1
   fi
   fm="$(sed -n "2,$((closer - 1))p" "$f")"
-  case "$fm" in
-    *"omitClaudeMd: true"*) ;;
-    *) echo "$f: frontmatter lacks 'omitClaudeMd: true'" >&2; return 1 ;;
-  esac
+  if ! printf '%s\n' "$fm" | grep -qx 'omitClaudeMd: true'; then
+    echo "$f: frontmatter lacks an exact 'omitClaudeMd: true' line" >&2; return 1
+  fi
   body="$(sed -n "$((closer + 1)),\$p" "$f")"
-  case "$body" in
-    *"## 硬邊界"*) ;;
-    *) echo "$f: body lacks the '## 硬邊界' section" >&2; return 1 ;;
-  esac
+  hard_count="$(printf '%s\n' "$body" | awk '
+    in_section && (/^## / || /^# /) { exit }
+    $0 == "## 硬邊界" { in_section = 1; next }
+    in_section && /^- / { count++ }
+    END { print count + 0 }')"
+  if [ "$hard_count" -lt 5 ]; then
+    echo "$f: '## 硬邊界' section has $hard_count '- ' bullet(s), need at least 5" >&2; return 1
+  fi
   return 0
 }
 
@@ -63,6 +78,10 @@ omitClaudeMd: true
 
 ## 硬邊界
 - 不讀、不印、不寫憑證。
+- 不做不可復原的刪除或覆蓋。
+- 不 force-push、不改寫共用分支歷史。
+- 測試不碰正式環境。
+- 只改交代清楚的地方。
 
 Body.
 EOF
@@ -101,10 +120,72 @@ EOF
 check_agent_file "$TEST_TMP/fake-no-hard.md" >/dev/null 2>&1
 assert_neq "$?" 0 "negative control: a definition missing the 硬邊界 section is rejected (check goes red)"
 
-# A file with no frontmatter is skipped, not failed.
-printf '# No Frontmatter\n\nJust a doc.\n' > "$TEST_TMP/fake-doc.md"
-check_agent_file "$TEST_TMP/fake-doc.md" >/dev/null 2>&1
-assert_eq "$?" 2 "no-frontmatter file is skipped (exit 2), not failed"
+# Negative control 3: omitClaudeMd only present as a comment -> must be rejected.
+cat > "$TEST_TMP/fake-commented-omit.md" <<'EOF'
+---
+name: fake-commented-omit
+description: control agent
+tools: Read
+# omitClaudeMd: true
+---
+
+# Fake Commented Omit
+
+## 硬邊界
+- 不讀、不印、不寫憑證。
+- 不做不可復原的刪除或覆蓋。
+- 不 force-push、不改寫共用分支歷史。
+- 測試不碰正式環境。
+- 只改交代清楚的地方。
+EOF
+check_agent_file "$TEST_TMP/fake-commented-omit.md" >/dev/null 2>&1
+assert_neq "$?" 0 "negative control: a commented-out omitClaudeMd is rejected (check goes red)"
+
+# Negative control 4: 硬邊界 heading present but with fewer than five `- ` bullets
+# before the next heading -> must be rejected.
+cat > "$TEST_TMP/fake-empty-hard.md" <<'EOF'
+---
+name: fake-empty-hard
+description: control agent
+tools: Read
+omitClaudeMd: true
+---
+
+# Fake Empty Hard
+
+## 硬邊界
+
+## Next
+
+- 不在硬邊界段落內的條列不算數。
+EOF
+check_agent_file "$TEST_TMP/fake-empty-hard.md" >/dev/null 2>&1
+assert_neq "$?" 0 "negative control: an empty 硬邊界 section is rejected (check goes red)"
+
+# Negative control 5: a definition file missing the opening `---` -> must be
+# rejected, not skipped as frontmatter-less.
+cat > "$TEST_TMP/fake-no-open.md" <<'EOF'
+name: fake-no-open
+description: control agent
+tools: Read
+omitClaudeMd: true
+
+# Fake No Open
+
+## 硬邊界
+- 不讀、不印、不寫憑證。
+- 不做不可復原的刪除或覆蓋。
+- 不 force-push、不改寫共用分支歷史。
+- 測試不碰正式環境。
+- 只改交代清楚的地方。
+EOF
+check_agent_file "$TEST_TMP/fake-no-open.md" >/dev/null 2>&1
+assert_eq "$?" 1 "negative control: a definition missing the opening '---' is rejected, not skipped"
+
+# An allowlisted doc with no frontmatter is skipped, not failed.
+printf '# No Frontmatter\n\nJust a doc.\n' > "$TEST_TMP/AGENTS.md"
+check_agent_file "$TEST_TMP/AGENTS.md" >/dev/null 2>&1
+assert_eq "$?" 2 "allowlisted no-frontmatter file is skipped (exit 2), not failed"
 
 echo "agent-slim: $checked checked, $skipped skipped (no-frontmatter)"
 finalize_test

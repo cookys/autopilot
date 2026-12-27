@@ -1352,21 +1352,24 @@ function run() {
         : null,
     });
     // Persist injected_unverified only when the refill text actually rode in the final string.
-    // A budget drop leaves ids unchanged so the next compact can retry the originals.
+    // A budget drop leaves ids unchanged so the next compact can retry the originals. The shown record
+    // inside this block is independent of the commit: it is sent first, so a failed write cannot swallow it.
     if (recentFillPending && recentFillPending.snapFile && Array.isArray(recentFillPending.items) && recentFillPending.items.length) {
       try {
         const kept = Array.isArray(budget.kept) && budget.kept.includes('recent-fill');
         const present = kept && recentFillBlock && budget.text.includes(recentFillBlock);
         if (present) {
+          // Fleet-side shown record for the messages whose bodies actually printed inline
+          // (Fleet-Task 01MAT1XC61Y059SAZHAHA811XV): shownIds is [] for an index-only refill, and a
+          // budget-dropped refill never reaches here. Sent BEFORE the snapshot commit, which throws when the
+          // snapshot dir is not writable — markRecentShown never throws and never writes, so the record must
+          // not depend on that commit succeeding (review recentshown-commit-order): an old fleet rejecting
+          // --shown stays invisible, and the ids ride again next time.
+          markRecentShown(recentFillPending.shownIds);
           require('../scripts/lib/recent-fill.js').commitInjected({
             path: recentFillPending.snapFile,
             items: recentFillPending.items,
           });
-          // Fleet-side shown record for the messages whose bodies actually printed inline
-          // (Fleet-Task 01MAT1XC61Y059SAZHAHA811XV): shownIds is [] for an index-only refill, and a
-          // budget-dropped refill never reaches here. markRecentShown never throws and never writes —
-          // an old fleet rejecting --shown stays invisible; the ids ride again next time.
-          markRecentShown(recentFillPending.shownIds);
         }
       } catch (err) {
         process.stderr.write(`[session-start] recent-fill commit skipped: ${String(err && err.message || err).slice(0, 160)}\n`);

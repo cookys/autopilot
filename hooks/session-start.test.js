@@ -409,6 +409,33 @@ test('recent --shown: an old fleet rejecting --shown changes nothing in the star
   }
 });
 
+test('recent --shown: a snapshot that cannot be written still records the shown ids', () => {
+  // Red-on-old contrast: the shown record used to ride AFTER commitInjected inside the same try, so an
+  // unwritable snapshot dir threw before markRecentShown ran and the same messages were listed again next
+  // time even though their bodies had printed. Read-only dir makes the atomic write fail (EACCES) for any
+  // non-root user; root bypasses file modes, so skip there.
+  if (typeof process.getuid === 'function' && process.getuid() === 0) return;
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ss-shown-nowrite-'));
+  try {
+    const sid = 'shown-nowrite';
+    writeRecentFillSnapshot(home, sid);
+    const fleet = writeFakeFleet(home, [{ id: 'msg-a', content: 'body-msg-a' }]);
+    const ap = path.join(home, '.autopilot');
+    fs.chmodSync(ap, 0o500); // snapshot still readable, the commit's write not
+    try {
+      const r = runCompactStart(home, sid, fleet);
+      assert.strictEqual(r.status, 0, r.stderr);
+      const ctx = JSON.parse(r.stdout).hookSpecificOutput.additionalContext;
+      assert.ok(ctx.includes('body-msg-a'), 'the body printed inline');
+      const log = fs.readFileSync(path.join(home, 'fleet-calls.log'), 'utf8');
+      assert.deepStrictEqual(
+        log.split('\n').filter((l) => l.startsWith('recent --shown')),
+        ['recent --shown msg-a'],
+        'the shown record fired despite the failed snapshot commit');
+    } finally { fs.chmodSync(ap, 0o700); }
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
+});
+
 test('recent --shown: an empty refill (no messages, no gaps) emits no section', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ss-shown-empty-'));
   try {

@@ -203,6 +203,11 @@ drop_wt "$OUT" feat/tmpreg-g3
 # not be left behind (regression: it was only replaced, never cleaned).
 BWRAP_BIN="$TEST_TMP/bin-g4"; mkdir -p "$BWRAP_BIN"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$BWRAP_BIN/bwrap"; chmod +x "$BWRAP_BIN/bwrap"
+# cc-shim drives the Claude Code CLI and refuses at `command -v claude`
+# (dispatch-hetero.sh) before the first registry call. The stub satisfies the
+# check only — the fake bwrap above never execs the worker argv, so it never
+# runs: no network, no real HOME.
+printf '#!/usr/bin/env bash\nexit 0\n' > "$BWRAP_BIN/claude"; chmod +x "$BWRAP_BIN/claude"
 INSIDE_PARENT="$SBX/inside-parent-g4"; mkdir -p "$INSIDE_PARENT" "$TEST_TMP/nest-tmp-g4"
 REL_G4="$TEST_TMP/release-g4"; make_release "$REL_G4" ok
 export TMP_OWNER_LOG="$TEST_TMP/owner-g4.log"; : > "$TMP_OWNER_LOG"

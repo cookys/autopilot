@@ -381,7 +381,7 @@ function resolveAgentFrontmatterModel(subagentType, cwd) {
   if (!rawType) return { model: '', found: false, searchable: false };
   const agentName = rawType.includes(':') ? rawType.split(':').pop().trim() : rawType;
   if (!agentName || /[\\/]/.test(agentName) || agentName === '.' || agentName === '..') {
-    return { model: '', found: false, searchable: false };
+    return { model: '', found: false, searchable: false, unsafe: true };
   }
   const dirs = [];
   if (cwd) {
@@ -397,8 +397,8 @@ function resolveAgentFrontmatterModel(subagentType, cwd) {
   for (const dir of dirs) {
     const hit = findAgentInDir(dir, agentName);
     if (hit.found) {
-      found = true;
-      if (hit.model) return { model: hit.model, found: true, searchable: true };
+      // First matching file wins, even without a model: do not keep searching up.
+      return { model: hit.model, found: true, searchable: true };
     }
   }
   return { model: '', found, searchable: true };
@@ -1159,7 +1159,7 @@ try {
     const agentNameForMessage = subagentTypeRaw.includes(':')
       ? subagentTypeRaw.split(':').pop().trim()
       : subagentTypeRaw;
-    if (subagentTypeRaw && agentLookup.searchable && !agentLookup.found
+    if (subagentTypeRaw && (agentLookup.searchable || agentLookup.unsafe) && !agentLookup.found
       && !BUILTIN_SUBAGENT_TYPES.has(subagentTypeRaw)) {
       advisories.push(`找不到角色檔 ${agentNameForMessage}，改用 sonnet`);
     } else {

@@ -237,6 +237,47 @@ test('reports missing agent file when no agent file is found anywhere', () => {
   }
 });
 
+test('first matching agent file without a model wins over a farther file with a model', () => {
+  const cwd = makeTree({
+    '.git/HEAD': 'ref: refs/heads/develop\n',
+    'sub/agents/dmg-shadow-role.md': '---\nname: dmg-shadow-role\ndescription: nearer, no model\n---\nBody\n',
+    'agents/dmg-shadow-role.md': '---\nname: dmg-shadow-role\nmodel: haiku\n---\nBody\n',
+    'sub/deep/keep': '',
+  });
+  try {
+    const res = runGuard({
+      tool_name: 'Agent',
+      cwd: path.join(cwd, 'sub', 'deep'),
+      tool_input: { subagent_type: 'dmg-shadow-role', prompt: 'Do the task.' },
+    });
+    assert.equal(res.status, 0);
+    assert.equal(res.json?.hookSpecificOutput?.updatedInput?.model, 'sonnet');
+    const text = `${res.stderr}\n${res.json?.hookSpecificOutput?.additionalContext || ''}`;
+    assert.match(text, /預設 worker 等級 sonnet/);
+    assert.doesNotMatch(text, /找不到角色檔/);
+  } finally {
+    fs.rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test('unsafe subagent_type rejected by filename safety check reports missing agent file', () => {
+  const cwd = makeTree({ '.git/HEAD': 'ref: refs/heads/develop\n' });
+  try {
+    const res = runGuard({
+      tool_name: 'Agent',
+      cwd,
+      tool_input: { subagent_type: 'dmg/bad-role', prompt: 'Do the task.' },
+    });
+    assert.equal(res.status, 0);
+    assert.equal(res.json?.hookSpecificOutput?.updatedInput?.model, 'sonnet');
+    const text = `${res.stderr}\n${res.json?.hookSpecificOutput?.additionalContext || ''}`;
+    assert.match(text, /找不到角色檔 dmg\/bad-role/);
+    assert.match(text, /改用 sonnet/);
+  } finally {
+    fs.rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
 test('builtin types do not report a missing agent file', () => {
   const cwd = makeTree({ '.git/HEAD': 'ref: refs/heads/develop\n' });
   try {

@@ -4169,7 +4169,43 @@ function cdOwnReadFixedShape(p, payload, command, depth, parts, si) {
   }
   return true;
 }
-function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_EXPAND_TIMEOUT_MS, forceComposed = false) {
+// Update the pin in the same commit as the registered counter.
+const COUNTER_PINS = Object.freeze({
+  'seat-ctx': 'c538ec18933782ea418a163dc476cc40c679860c44daf024669776ba83985ae7',
+});
+
+function registeredCounter(command, scriptPath, payload, pins) {
+  // guardTokens tolerates subshell delimiters and output operators for other callers.
+  if (/[()\r\n;&|<>$`\\*?{}[\]]/.test(command)) return false;
+  const tokens = guardTokens(command);
+  if (!tokens || tokens.some(t => t.op)) return false;
+  const [node, script, ...args] = tokens.map(t => t.value);
+  if (node !== 'node' || script !== scriptPath || !path.isAbsolute(script)) return false;
+
+  let file;
+  for (let i = args[0] === 'unused' ? 1 : 0; i < args.length; i++) {
+    const flag = args[i];
+    if (flag === '--line' || flag === '--json') continue;
+    if (flag === '--transcripts') {
+      if (file !== undefined) return false;
+      file = args[++i];
+      if (!file || !path.isAbsolute(file) || !file.endsWith('.jsonl')) return false;
+    } else if (['--seat', '--hours', '--days', '--now'].includes(flag)) {
+      const value = args[++i];
+      if (!value || value.startsWith('--') || !/^[A-Za-z0-9._-]+$/.test(value)) return false;
+    } else return false;
+  }
+  if (!file) return false;
+  try {
+    const real = fs.realpathSync(file);
+    if (!real.endsWith('.jsonl') || !ownProjectRel(real, payload) || !fs.statSync(real).isFile()) return false;
+    if (!fs.lstatSync(script).isFile()) return false;
+    const digest = require('node:crypto').createHash('sha256').update(fs.readFileSync(script)).digest('hex');
+    return Object.values(pins).includes(digest);
+  } catch { return false; }
+}
+
+function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_EXPAND_TIMEOUT_MS, forceComposed = false, pins = COUNTER_PINS) {
   // 01MAHJ9DHE0ZHNA2NJV09P8M1R: the own project is decided by the tool call's starting payload
   // (CLAUDE_PROJECT_DIR and the cwd it started with), never by a cd inside the command. Nested
   // calls spread this payload, so the stamp survives every depth.
@@ -4431,6 +4467,9 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
       // strength of the helper's ownership — the argument is the user's word on the command line, not the
       // program's body, and is judged like any other operand.
       skipBodyScan = Boolean(scriptPath) && rootSbinHelperSkip(scriptPath, cwd);
+      if (scriptPath && depth === 0 && command === payload.tool_input?.command) {
+        skipBodyScan ||= registeredCounter(command, scriptPath, here, pins);
+      }
       // 01MAHJ9DHE0ZHNA2NJV09P8M1R 誤擋一: the file the command executes DIRECTLY may be a
       // binary (valid ELF header) whose bytes are not script text. A file a shell or an
       // interpreter (bash/sh/python/node/source/.) reads is judged from its text regardless
@@ -4939,7 +4978,7 @@ function deny(p, extra = '', tag = '', ownDir = false) {
     `這個操作會讀到真正的 Claude 預設設定目錄（${p}）。依紅線要操作員本人的卡才能讀；${ownNote} [claude-home-read-guard]`
     + require('./lib/gate-hint.js').gateHint('只讀自己專案的 session 檔（~/.claude/projects/<本專案>/）；要看別席設定就開 fleet task 請操作員處理', 'hooks/README.md') + extra + tag } };
 }
-function handle(payload) {
+function handle(payload, pins = COUNTER_PINS) {
   if (payload?.hook_event_name !== 'PreToolUse') return null;
   cmdDotglob = false;
   cfgDirVars.clear();
@@ -4957,7 +4996,7 @@ function handle(payload) {
   const name = payload.tool_name; const input = payload.tool_input || {}; let hit = null; let rule = 'targetDecision';
   if (name === 'Bash') {
     const command = input.command || '';
-    hit = bashDecision(command, payload); rule = 'bashDecision';
+    hit = bashDecision(command, payload, 0, undefined, false, pins); rule = 'bashDecision';
     if (hit) { const rest = stripDocHeredocs(command); if (rest !== null && !bashDecision(rest, payload)) hit = null; }
     if (hit) {
       const bodies = plainFileWriteBodies(command);
@@ -5073,3 +5112,4 @@ module.exports = { handle, expand, protectedHomes, targetDecision, bashDecision,
 module.exports.extractPathCandidates = extractPathCandidates;
 module.exports.rememberBlocked = rememberBlocked;
 module.exports.plainFileWriteBodies = plainFileWriteBodies;
+module.exports.registeredCounter = registeredCounter;

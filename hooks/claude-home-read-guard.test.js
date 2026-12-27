@@ -38,6 +38,79 @@ function call(tool_name, tool_input, extraEnv = {}, cwdOverride = cwd, guard = h
 function denied(result) { assert.equal(result?.hookSpecificOutput?.permissionDecision, 'deny'); }
 function allowed(result) { assert.equal(result, null); }
 
+function counterFixture(filename, source) {
+  const dir = fs.mkdtempSync(path.join(temp, 'counter-'));
+  const profile = path.join(dir, 'profile');
+  const projects = path.join(profile, 'projects');
+  const own = path.join(projects, ownHash);
+  fs.mkdirSync(own, { recursive: true });
+  const file = path.join(own, 'one.jsonl');
+  fs.writeFileSync(file, '{}');
+  const script = path.join(dir, filename);
+  fs.writeFileSync(script, source);
+  const pins = { 'seat-ctx': require('node:crypto').createHash('sha256').update(source).digest('hex') };
+  const run = command => call('Bash', { command }, { CLAUDE_CONFIG_DIR: profile }, cwd, p => handle(p, pins));
+  const base = `node ${script} --transcripts ${file}`;
+  return { projects, own, file, script, pins, run, base };
+}
+
+const counterSource = `require('fs').readFileSync('${home}/.claude/settings.json');`;
+
+test('guardtool4 accepts seat-ctx.js with the seat-ctx pin', () => {
+  const { run, base } = counterFixture('seat-ctx.js', counterSource);
+  allowed(run(base));
+});
+
+test('guardtool4 checks the digest of a counter referencing the default config directory', () => {
+  const source = `require('fs').readdirSync('${home}/.claude');`;
+  const { script, run, base } = counterFixture('seat-ctx.js', source);
+  allowed(run(base));
+  fs.writeFileSync(script, source.replace('fs', 'Fs'));
+  denied(run(base));
+});
+
+test('guardtool3 registered counter reads one own transcript', () => {
+  const source = counterSource;
+  const { projects, own, file, script, pins, run, base } = counterFixture('seat-ctx', source);
+  const other = path.join(projects, '-other', 'two.jsonl');
+  fs.mkdirSync(path.dirname(other));
+  fs.writeFileSync(other, '{}');
+  const link = path.join(own, 'link.jsonl');
+  fs.symlinkSync(other, link);
+  for (const target of [other, own, own + '/*.jsonl', link, own + '/missing.jsonl']) {
+    denied(run(`node ${script} --transcripts ${target}`));
+  }
+  for (const suffix of ['; cat x', ' && cat x', ' | cat', '\ncat x', ' > x', ' &',
+    ` --transcripts ${file}`, ` --also-transcripts ${file}`, ' --out-dir x',
+    ' --seat $USER', ' --hours $(date)', ' --days', ' --now a:b']) {
+    denied(run(base + suffix));
+  }
+  denied(run('X=1 ' + base));
+  denied(run('NODE_OPTIONS=--trace-warnings ' + base));
+  const { registeredCounter } = require('./claude-home-read-guard.js');
+  assert.equal(registeredCounter(base.replace('node ', 'node -r x.js '), script, { cwd }, pins), false);
+  fs.writeFileSync(path.join(cwd, 'x.js'), source);
+  denied(run(base.replace('node ', 'node -r x.js ')));
+  fs.unlinkSync(path.join(cwd, 'x.js'));
+  denied(run(`node ${script} --json`));
+  fs.writeFileSync(script, source + ' ');
+  denied(run(base));
+  fs.writeFileSync(script, source);
+  fs.renameSync(script, script + '.real');
+  fs.symlinkSync(script + '.real', script);
+  denied(run(base));
+  fs.unlinkSync(script);
+  fs.renameSync(script + '.real', script);
+
+  allowed(run(base));
+  allowed(run(base + ' --line'));
+  allowed(run(`node ${script} unused --days 30 --transcripts ${file}`));
+  allowed(run(base + ' --json --seat a-1_b.c --hours 1 --now 123'));
+  fs.renameSync(projects, projects + '-store');
+  fs.symlinkSync(projects + '-store', projects);
+  allowed(run(base));
+});
+
 test('incident: Read of another home .claude settings is denied', () => denied(call('Read', { file_path: `${operator}/.claude/settings.json` })));
 test('own project transcript allowed, other project transcript denied', () => {
   allowed(call('Read', { file_path: `${home}/.claude/projects/${ownHash}/abc.jsonl` }));

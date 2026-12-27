@@ -967,6 +967,109 @@ else
   fail "rust toolchain probe report missing (out: $(printf '%s' "$OUT" | head -c 300))"
 fi
 
+# ── build output: CARGO_TARGET_DIR points at the dispatch's own leaf under the ─
+# picked tmp parent — autopilot-build-<run-id>/cargo (buildout2 moved the leaf off
+# the state root) — never the worktree and never $TEST_WORK/runs; the leaf is
+# writable and reaped at dispatch end (buildout1). An ambient CARGO_TARGET_DIR
+# never wins (buildout3).
+BUILD_BIN="$TEST_WORK/build-bin"
+mkdir -p "$BUILD_BIN"
+cat > "$BUILD_BIN/claude" <<EOS
+#!/usr/bin/env bash
+cat >/dev/null
+{
+  echo "CARGO_TARGET_DIR=\${CARGO_TARGET_DIR:-}"
+  if [ -n "\${CARGO_TARGET_DIR:-}" ] && mkdir -p "\${CARGO_TARGET_DIR}" && printf 'built\n' > "\${CARGO_TARGET_DIR}/build-probe.txt" 2>/dev/null; then
+    echo BUILD_WRITABLE=1
+  else
+    echo BUILD_WRITABLE=0
+  fi
+} > build-probe-report.txt 2>&1
+echo edited > answer.txt
+printf '%s' '{"type":"result","is_error":false,"result":"ok"}'
+EOS
+chmod +x "$BUILD_BIN/claude"
+RC=0
+OUT="$(cd "$SBX" && env -u CARGO_TARGET_DIR -u AUTOPILOT_BUILD_OUT_DIR AUTOPILOT_FAST_ROOT=off \
+    AUTOPILOT_TEST_CN_GATE_OFF=1 AUTOPILOT_TEST_ALLOW_HETERO_SEAMS=1 \
+    AUTOPILOT_ENDPOINT_PREPROBE=off AUTOPILOT_LANE=exam-lane \
+    AUTOPILOT_ENDPOINT_GLM_LOCAL_URL="http://127.0.0.1:$HOST_PORT" \
+    EXAM_KEY_PROXY_UPSTREAM="http://127.0.0.1:$HOST_PORT" \
+    ANTHROPIC_BASE_URL="http://127.0.0.1:$HOST_PORT" ANTHROPIC_AUTH_TOKEN="fake-build-token-$$" \
+    PATH="$BUILD_BIN:$PATH" \
+    "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner local --pin-reason "test fixture" \
+    --model GLM-5.3-Flash --endpoint glm_local --prompt-file "$PROMPT" \
+    --branch feat/exam-build-output --sandbox-root exam --sandbox bwrap \
+    --worktree-parent "$WTPARENT" 2>"$TEST_TMP/build.err")" || RC=$?
+assert_eq "$RC" "0" "build-output dispatch with a fake engine exits 0 (stderr $(tail -c 300 "$TEST_TMP/build.err")) ($(seal_error_tail "$TEST_TMP/build.err"))"
+BUILD_WT="$(printf '%s\n' "$OUT" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{process.stdout.write(JSON.parse(s).worktree||"")}catch{}})')"
+if [ -n "$BUILD_WT" ] && [ -f "$BUILD_WT/build-probe-report.txt" ]; then
+  BUILDPROBE="$(cat "$BUILD_WT/build-probe-report.txt")"
+  BUILD_DIR="$(printf '%s\n' "$BUILDPROBE" | sed -n 's/^CARGO_TARGET_DIR=//p')"
+  assert_contains "$BUILDPROBE" "BUILD_WRITABLE=1" "the build output leaf is writable inside the sandbox"
+  BUILD_RID="$(printf '%s\n' "$OUT" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{const o=JSON.parse(s);process.stdout.write(typeof o.run_id==="string"?o.run_id:"")}catch{}})')"
+  case "$BUILD_DIR" in
+    "$BUILD_WT"|"$BUILD_WT"/*) fail "CARGO_TARGET_DIR lives in the worktree: $BUILD_DIR" ;;
+    "$TEST_WORK/runs/"*) fail "CARGO_TARGET_DIR lives under the dispatch state root: $BUILD_DIR" ;;
+    *) assert_eq "0" "0" "CARGO_TARGET_DIR is neither in the worktree nor under the state root" ;;
+  esac
+  if [ -z "$BUILD_RID" ]; then
+    fail "the result JSON carries no run id, cannot verify the leaf shape: $BUILD_DIR"
+  elif [ "$BUILD_DIR" = "/tmp/autopilot-build-$BUILD_RID/cargo" ]; then
+    assert_eq "0" "0" "CARGO_TARGET_DIR is <picked tmp root>/autopilot-build-<run-id>/cargo (AUTOPILOT_FAST_ROOT=off picks /tmp)"
+  else
+    fail "leaf path is not <picked tmp root>/autopilot-build-<run-id>/cargo: $BUILD_DIR (run id: $BUILD_RID)"
+  fi
+  if [ -e "$BUILD_DIR" ]; then
+    fail "build output leaf survived the dispatch end: $BUILD_DIR"
+  else
+    assert_eq "0" "0" "the build output leaf is deleted at dispatch end"
+  fi
+  if [ -f "$BUILD_WT/build-probe-report.txt" ] && [ ! -e "$BUILD_WT/target" ]; then
+    assert_eq "0" "0" "the dispatch leaves no target/ directory in the worktree"
+  else
+    fail "the worktree grew a target/ directory: $BUILD_WT/target"
+  fi
+else
+  fail "build output probe report missing (out: $(printf '%s' "$OUT" | head -c 300))"
+fi
+# Ambient preset (buildout3): a shared CARGO_TARGET_DIR never wins — the dispatch uses
+# its own dedicated leaf, the shared dir is never written, and nothing is reaped from it.
+SHARED_TARGET="$TEST_WORK/shared-target"
+mkdir -p "$SHARED_TARGET"
+printf '%s\n' 'shared-marker' > "$SHARED_TARGET/shared-marker.txt"
+RC=0
+OUT="$(cd "$SBX" && env -u AUTOPILOT_BUILD_OUT_DIR CARGO_TARGET_DIR="$SHARED_TARGET" \
+    AUTOPILOT_TEST_CN_GATE_OFF=1 AUTOPILOT_TEST_ALLOW_HETERO_SEAMS=1 \
+    AUTOPILOT_ENDPOINT_PREPROBE=off AUTOPILOT_LANE=exam-lane \
+    AUTOPILOT_ENDPOINT_GLM_LOCAL_URL="http://127.0.0.1:$HOST_PORT" \
+    EXAM_KEY_PROXY_UPSTREAM="http://127.0.0.1:$HOST_PORT" \
+    ANTHROPIC_BASE_URL="http://127.0.0.1:$HOST_PORT" ANTHROPIC_AUTH_TOKEN="fake-build-shared-token-$$" \
+    PATH="$BUILD_BIN:$PATH" \
+    "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner local --pin-reason "test fixture" \
+    --model GLM-5.3-Flash --endpoint glm_local --prompt-file "$PROMPT" \
+    --branch feat/exam-build-output-shared --sandbox-root exam --sandbox bwrap \
+    --worktree-parent "$WTPARENT" 2>"$TEST_TMP/build-shared.err")" || RC=$?
+assert_eq "$RC" "0" "ambient CARGO_TARGET_DIR dispatch exits 0 (stderr $(tail -c 300 "$TEST_TMP/build-shared.err")) ($(seal_error_tail "$TEST_TMP/build-shared.err"))"
+SHARED_WT="$(printf '%s\n' "$OUT" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{process.stdout.write(JSON.parse(s).worktree||"")}catch{}})')"
+if [ -n "$SHARED_WT" ] && [ -f "$SHARED_WT/build-probe-report.txt" ]; then
+  SHAREDPROBE="$(cat "$SHARED_WT/build-probe-report.txt")"
+  SHARED_DIR="$(printf '%s\n' "$SHAREDPROBE" | sed -n 's/^CARGO_TARGET_DIR=//p')"
+  assert_contains "$SHAREDPROBE" "BUILD_WRITABLE=1" "the dedicated leaf is writable inside the sandbox despite the ambient value"
+  if [ "$SHARED_DIR" = "$SHARED_TARGET" ]; then
+    fail "ambient CARGO_TARGET_DIR was used verbatim inside the seal: $SHARED_DIR"
+  else
+    assert_eq "0" "0" "ambient CARGO_TARGET_DIR is replaced by a dedicated leaf"
+  fi
+else
+  fail "ambient-preset probe report missing (out: $(printf '%s' "$OUT" | head -c 300))"
+fi
+if [ -f "$SHARED_TARGET/shared-marker.txt" ] && [ ! -e "$SHARED_TARGET/build-probe.txt" ]; then
+  assert_eq "0" "0" "the ambient shared dir is neither written nor reaped"
+else
+  fail "the ambient shared dir was written to or damaged by the dispatch"
+fi
+
 # upstream is one-shot per test; restart it for the next suite section if needed
 kill "$UP_PID" 2>/dev/null || true
 wait "$UP_PID" 2>/dev/null || true

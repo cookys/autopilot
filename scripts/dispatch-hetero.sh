@@ -6844,6 +6844,7 @@ dispatch_remove_own_worktree() { # <repo> <path>
 # 目錄所在的掛載點（往上找第一個 mountpoint）。
 _wt_mount_of() { # <existing dir>
   local p
+  mountpoint -q / || return 1 # 指令本身不能用時（讀不到掛載表）不可當成「不是掛載點」
   p="$(cd -P -- "$1" 2>/dev/null && pwd)" || return 1
   while [ "$p" != / ] && ! mountpoint -q -- "$p"; do p="$(dirname -- "$p")"; done
   printf '%s' "$p"

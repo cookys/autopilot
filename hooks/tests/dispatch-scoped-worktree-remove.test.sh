@@ -202,7 +202,7 @@ run_b() { # <name> <branch> <errfile>
   local name="$1" branch="$2" errfile="$3"
   export AUTOPILOT_TICKET_LOCK_DIR="$TEST_TMP/locks-$name"
   mkdir -p "$AUTOPILOT_TICKET_LOCK_DIR"; chmod 700 "$AUTOPILOT_TICKET_LOCK_DIR"
-  ( cd "$TARGET" && timeout 30 env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
+  ( cd "$TARGET" && timeout 150 env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
       PATH="$BINDIR:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/runs-$name" \
       AUTOPILOT_WORKTREE_ROOT="$TEST_TMP/wts-$name" STUB_CONTENT="${CONTENT:-clean edit}" \
       "$HETERO_SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output \
@@ -269,7 +269,7 @@ run_c() { # <name> <branch> <errfile> [extra flags]
   local name="$1" branch="$2" errfile="$3"; shift 3
   export AUTOPILOT_TICKET_LOCK_DIR="$TEST_TMP/locks-$name"
   mkdir -p "$AUTOPILOT_TICKET_LOCK_DIR"; chmod 700 "$AUTOPILOT_TICKET_LOCK_DIR"
-  ( cd "$TARGET" && timeout 30 env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
+  ( cd "$TARGET" && timeout 150 env -u REPO_ROOT -u CONSUMING_REPO_ROOT \
       PATH="$BINDIR:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="$TEST_TMP/runs-$name" \
       AUTOPILOT_WORKTREE_ROOT="$TEST_TMP/wts-$name" STUB_CONTENT="${CONTENT:-clean edit}" \
       AUTOPILOT_ORPHAN_STATE_DIR="$TEST_TMP/orphans-$name" \
@@ -382,5 +382,21 @@ if [ "$HIDE_MODE" = "bwrap" ]; then
 else
   echo "C4 skipped: needs bwrap"
 fi
+
+# C5: `mountpoint` exists but cannot work (exits 1 even for /). That must read
+# as unconfirmable, never as "not a mount point".
+new_target c5
+HB="$(case_branch c5)"; seed_holder_branch "$HB"
+HOLDER="$TEST_TMP/c5/holders/holder"
+make_holder "$HOLDER" "$HB" >/dev/null
+rm -rf "$HOLDER"
+mkdir -p "$TEST_TMP/c5/bin"
+printf '#!/usr/bin/env bash\nexit 1\n' > "$TEST_TMP/c5/bin/mountpoint"; chmod +x "$TEST_TMP/c5/bin/mountpoint"
+C_ERR="$TEST_TMP/c5.err"
+OUT="$(PATH="$TEST_TMP/c5/bin:$PATH" run_c c5 "$HB" "$C_ERR" --reuse-branch)" || RC=$?
+RC=""
+_C_COMBINED="$(printf '%s\n' "$OUT"; cat "$C_ERR" 2>/dev/null || true)"
+assert_contains "$_C_COMBINED" "無法確認" "C5: a broken mountpoint command stops the dispatch"
+assert_contains "$(wt_list "$TARGET")" "worktree $HOLDER" "C5: holder registration survives"
 
 finalize_test

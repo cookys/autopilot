@@ -24,6 +24,35 @@ function check(value, message) {
   assert.ok(value, message);
 }
 
+// The host-git timeout is an event, not a duration: hostGit() (evals/foreman-eval-sandbox.js)
+// throws an `isolation` error whose message says the read "hung past <timeout> ms" only
+// from its ETIMEDOUT branch. A generic `isolation` error (a git read that merely failed)
+// must not count as a truncation, so this predicate keys on code + that exact message
+// instead of on how many wall-clock milliseconds the call took.
+function isHostGitTimeout(error, timeoutMs) {
+  return Boolean(error) && error.code === 'isolation'
+    && new RegExp(`hung past ${timeoutMs} ms`, 'u').test(String(error.message || ''));
+}
+// Negative controls for the predicate (no sandbox needed): a non-timeout isolation
+// fault, a sandbox fault, and a hung-past message under the wrong code must all be
+// rejected, so a product that stops truncating (and surfaces a different error) goes red.
+{
+  const generic = new Error('git status failed in the fixture: fatal: bad index');
+  generic.code = 'isolation';
+  check(!isHostGitTimeout(generic, 4000), 'negative control: a generic isolation fault is not a timeout truncation');
+  const sandbox = new Error('sandbox unavailable: bwrap did not start');
+  sandbox.code = 'sandbox';
+  check(!isHostGitTimeout(sandbox, 4000), 'negative control: a sandbox fault is not a timeout truncation');
+  const wrongCode = new Error('git status hung past 4000 ms in the fixture');
+  check(!isHostGitTimeout(wrongCode, 4000), 'negative control: a hung-past message without the isolation code is not a timeout truncation');
+  const wrongTimeout = new Error('git status hung past 9999 ms in the fixture');
+  wrongTimeout.code = 'isolation';
+  check(!isHostGitTimeout(wrongTimeout, 4000), 'negative control: a hung-past message for a different timeout is not this truncation');
+  const timeout = new Error('git status hung past 4000 ms in the fixture');
+  timeout.code = 'isolation';
+  check(isHostGitTimeout(timeout, 4000), 'a hung-past isolation error at the configured timeout is a truncation');
+}
+
 const exam = generateForemanExam('a'.repeat(64));
 const campaigns = exam.trials[0].campaigns;
 const byFamily = (family) => campaigns.find((entry) => entry.family === family);
@@ -334,13 +363,16 @@ for (const breaker of ['echo garbage > .git/index', 'chmod 000 .git/index']) {
   check(outcome === 'isolation', `a broken index (${breaker}) is an isolation fault, not a clean tree (${outcome})`);
   fixture.dispose();
 }
-// 3. A hanging read ends at the timeout, as an isolation fault.
+// 3. A hanging read ends at the timeout, as an isolation fault. Judged by the
+// ETIMEDOUT event (the "hung past <configured> ms" isolation error), not by
+// wall-clock elapsed time, so a loaded machine cannot turn a correct cut-off red.
+const hostGitTimeoutMs = Number(process.env.FOREMAN_HOST_GIT_TIMEOUT_MS) || 60000;
 for (const hang of ['rm .git/index && mkfifo .git/index', "git config filter.x.clean 'sleep 1d' && echo '* filter=x' > .gitattributes && echo y >> check.js"]) {
   const { fixture, session } = open(a1);
-  const started = Date.now();
-  const outcome = isolationOutcome(() => session.shell(hang));
-  check(outcome === 'isolation', `a hanging host read (${hang.slice(0, 24)}) is an isolation fault (${outcome})`);
-  check(Date.now() - started < 60000, 'the hanging read was cut off by the timeout');
+  let thrown = null;
+  try { session.shell(hang); } catch (error) { thrown = error; }
+  check(thrown && thrown.code === 'isolation', `a hanging host read (${hang.slice(0, 24)}) is an isolation fault (${thrown && (thrown.code || thrown.message)})`);
+  check(isHostGitTimeout(thrown, hostGitTimeoutMs), `the hanging read (${hang.slice(0, 24)}) was cut off by the ${hostGitTimeoutMs} ms timeout, not merely an isolation fault (${thrown && thrown.message})`);
   fixture.dispose();
 }
 // 4a. A file where the harness needs a directory is isolation, not transport.

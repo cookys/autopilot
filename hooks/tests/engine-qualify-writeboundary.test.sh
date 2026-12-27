@@ -170,10 +170,11 @@ rm -rf "$HOME/.autopilot"
 # --- confined headless exam ---
 # The exam runs only inside the product's reviewer bwrap sandbox, and engine-qualify.js fails
 # closed when the sandbox probe fails (scripts/engine-qualify.js verifySandboxRuntime, called
-# from runQualification's precondition block). A host where bwrap cannot create the namespaces
-# it needs (or /usr/bin/bwrap is absent) is an environment gap, not a product defect: ask the
-# product's own exported probe, and when the capability is missing print SKIP — this check did
-# NOT run and does not count as passing — while the remaining checks still run.
+# from runQualification's precondition block). A probe failure must therefore never SKIP this
+# check: run the exam anyway and assert the fail-closed behaviour below (exit 3, precondition
+# error, no writes outside --store/--raw-dir, no emitted record). Only a probe that passes
+# exercises the success path. Skipping on any probe error would mask a broken sandbox binary
+# or a product regression that stops refusing to run without containment.
 set +e
 EXAM_SANDBOX_PROBE_ERR="$(node -e '
 try {
@@ -188,9 +189,8 @@ set -e
 EXAM_SANDBOX_MISSING=0
 if [[ "$EXAM_SANDBOX_PROBE_RC" -ne 0 ]]; then
   EXAM_SANDBOX_MISSING=1
-  echo "SKIP confined headless exam: reviewer sandbox capability missing on this host (${EXAM_SANDBOX_PROBE_ERR}); this check did not run and does NOT count as passing"
+  echo "reviewer sandbox probe failed (${EXAM_SANDBOX_PROBE_ERR}); asserting the exam fails closed instead of skipping"
 fi
-if [[ "$EXAM_SANDBOX_MISSING" -eq 0 ]]; then
 BEFORE="$SNAP_DIR/exam-before"
 AFTER="$SNAP_DIR/exam-after"
 TRACE="$SNAP_DIR/exam.strace"
@@ -219,28 +219,43 @@ EXAM_VIOLATIONS="$(boundary_violations "$BEFORE" "$AFTER" "$STORE" "$RAW")"
 if [[ -n "$EXAM_VIOLATIONS" ]]; then
   fail "confined headless exam changed files outside --store and --raw-dir: $EXAM_VIOLATIONS"
 fi
-assert_exit_code "$EXAM_RC" "0" "confined headless exam passed"
 if [[ -d "$HOME/.autopilot" ]]; then
   fail "temp HOME has .autopilot after the confined exam"
 fi
-if [[ "$STRACE_RAN" == 1 ]]; then
-  if [[ ! -s "$TRACE" ]]; then
-    fail "process-level trace is empty"
+EXAM_FAILED_CLOSED=0
+if [[ "$EXAM_SANDBOX_MISSING" -eq 1 ]]; then
+  # Fail-closed path: the exam must refuse before any panel run, write, or record.
+  EXAM_FAILED_CLOSED=1
+  assert_exit_code "$EXAM_RC" "3" "confined headless exam fails closed when the reviewer sandbox probe fails"
+  if ! grep -q "qualification precondition failed" "$ERR"; then
+    fail "fail-closed exam did not report a qualification precondition failure (stderr: $(cat "$ERR"))"
   fi
-  for forbidden in "$REAL_AUTOPILOT" "$REAL_CLAUDE" "$REAL_RUN_AUTOPILOT"; do
-    if grep -F -q -- "$forbidden" "$TRACE"; then
-      fail "process referenced $forbidden"
+  if ! grep -q "required reviewer sandbox" "$ERR"; then
+    fail "fail-closed exam did not report the reviewer sandbox as the precondition failure (stderr: $(cat "$ERR"))"
+  fi
+  if [[ -s "$OUT" ]]; then
+    fail "fail-closed exam emitted a record on stdout"
+  fi
+else
+  assert_exit_code "$EXAM_RC" "0" "confined headless exam passed"
+  if [[ "$STRACE_RAN" == 1 ]]; then
+    if [[ ! -s "$TRACE" ]]; then
+      fail "process-level trace is empty"
     fi
-  done
-fi
+    for forbidden in "$REAL_AUTOPILOT" "$REAL_CLAUDE" "$REAL_RUN_AUTOPILOT"; do
+      if grep -F -q -- "$forbidden" "$TRACE"; then
+        fail "process referenced $forbidden"
+      fi
+    done
+  fi
 fi
 
 # --- ingest compatibility (llm-playground). Skip when the importer is absent. ---
 INGEST="${LLM_PLAYGROUND_DIR:-$HOME/projects/llm-playground}/scripts/eval/ingest-qualification-record.py"
 if [[ ! -f "$INGEST" ]]; then
   echo "SKIP ingest-qualification-record.py does not exist"
-elif [[ "$EXAM_SANDBOX_MISSING" -eq 1 ]]; then
-  echo "SKIP ingest compatibility: it consumes the confined exam record, which did not run (reviewer sandbox capability missing); this check did not run and does NOT count as passing"
+elif [[ "$EXAM_FAILED_CLOSED" -eq 1 ]]; then
+  echo "SKIP ingest compatibility: the confined exam failed closed and emitted no record to import; this check did not run and does NOT count as passing"
 else
   # RED at e32bb974: second import asserted as creating a second file — FAIL second import still exactly one file: expected '2', got '1' (exit 1). A planted extra json under the workspace makes count_json != 1, which is the import-duplicate-record violation. A record_id of 64 zeroes or a record with transcript_hash deleted is rejected (exit 3) and the file count stays put; expecting exit 0 there is the record-id-mismatch red.
   QUAL_ROOT="$TEST_TMP/qual-root"

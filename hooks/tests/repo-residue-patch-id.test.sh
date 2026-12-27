@@ -177,4 +177,41 @@ node "$SCRIPT" reap --repo "$SBX" --auto --yes --integration-ref develop >/dev/n
 git -C "$SBX" rev-parse --verify -q refs/heads/hands/abc >/dev/null && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1)) || fail "abc: must not be deleted"
 git -C "$SBX" cat-file -e develop:x.txt >/dev/null 2>&1 && fail "abc: develop must not contain x" || __TEST_PASS_COUNT=$((__TEST_PASS_COUNT+1))
 
+# --- 7. trunk ahead by more than 500 commits: verdict unchanged, report capped ---
+# The pairing report must not pay for an unbounded `git log -p` over the trunk range: past 500
+# non-merge commits between merge-base and the integration tip, matches is empty. The verdict
+# (integrated by patch_id) is decided upstream and must not change.
+SBX="$(new_repo big)"
+old_commit_file "$SBX" base a.txt base >/dev/null
+git -C "$SBX" checkout -q --detach
+A="$(old_commit_file "$SBX" one f.txt one)"
+B="$(old_commit_file "$SBX" two g.txt two)"
+# Advance develop with 502 filler commits via commit-tree (no worktree writes, fast).
+# commit-tree takes a TREE first; -p chains the parents. Empty commits, one tree.
+filler_tree="$(git -C "$SBX" rev-parse 'develop^{tree}')"
+tip="$(git -C "$SBX" rev-parse develop)"
+i=0
+while [ "$i" -lt 502 ]; do
+  tip="$(git -C "$SBX" commit-tree "$filler_tree" -p "$tip" -m "filler $i")" || break
+  i=$((i + 1))
+done
+[ "$i" -eq 502 ] || fail "big: filler commit-tree loop broke at $i"
+git -C "$SBX" update-ref refs/heads/develop "$tip"
+git -C "$SBX" checkout -q develop
+git -C "$SBX" -c user.email=t@t -c user.name=t cherry-pick "$A" "$B" >/dev/null
+no_reflog_branch "$SBX" hands/big "$B"
+SCAN="$(node "$SCRIPT" scan --repo "$SBX" --integration-ref develop)"
+ROW="$(branch_row hands/big "$SCAN")"
+assert_eq "$(jx "$ROW" 'j.class')" "integrated" "big: class integrated"
+assert_eq "$(jx "$ROW" 'j.integrated')" "true" "big: integrated true"
+assert_eq "$(jx "$ROW" 'j.integrated_by')" "patch_id" "big: integrated_by patch_id"
+assert_eq "$(jx "$ROW" 'j.patch_id_matches.length')" "0" "big: report capped past 500 commits, matches empty"
+# Control: a small trunk lead still reports the pairing (the cap must not swallow normal cases).
+SBX="$(new_repo bigctl)"
+read -r _TIP _P1 _P2 < <(seed_two "$SBX" hands/bigctl both)
+SCAN="$(node "$SCRIPT" scan --repo "$SBX" --integration-ref develop)"
+ROW="$(branch_row hands/bigctl "$SCAN")"
+assert_eq "$(jx "$ROW" 'j.integrated_by')" "patch_id" "big-ctl: integrated_by patch_id"
+assert_eq "$(jx "$ROW" 'j.patch_id_matches.length')" "2" "big-ctl: small lead still pairs matches"
+
 finalize_test

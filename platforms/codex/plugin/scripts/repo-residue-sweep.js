@@ -550,7 +550,8 @@ function isIntegrated(repo, ref, integrationSha) {
 // The per-commit accounting for a patch-equivalent verdict: [{branch, target}], one entry per branch
 // commit whose patch-id pairs with a target commit, each target commit spent at most once.
 // [] when the pairing cannot be drawn — a squash re-land (N branch commits, one target commit), an
-// empty cherry range, or an unreadable range. Reporting only: the verdict is already decided.
+// empty cherry range, an unreadable range, or a range past the reporting cap (see below). Reporting
+// only: the verdict is already decided.
 function patchMatches(repo, ref, integrationSha) {
   const mb = git(repo, ['merge-base', integrationSha, ref]);
   // Exit 1 is "no common ancestor"; any other failure is unverifiable. Either way the verdict stands.
@@ -570,7 +571,15 @@ function patchMatches(repo, ref, integrationSha) {
     if (m[1] !== '-') return []; // a commit the target does not carry: no pairing to report
     branchShas.push(m[2]);
   }
-  const upstream = patchIdMap(repo, `${mb.out.trim()}..${integrationSha}`);
+  // Reporting cap, not a verdict gate: the pairing must not cost an unbounded `git log -p` over the
+  // whole trunk range (this runs once per worktree and branch on big repos). Same window as
+  // scripts/lib/merged-status.js: past 500 non-merge commits in the range, report no pairing.
+  const range = `${mb.out.trim()}..${integrationSha}`;
+  const count = git(repo, ['rev-list', '--count', '--no-merges', range]);
+  if (!count.ok) return [];
+  const n = Number(count.out.trim());
+  if (!Number.isFinite(n) || n > 500) return [];
+  const upstream = patchIdMap(repo, range);
   if (upstream === null) return [];
   // Per-call copies. The cache is shared across refs and must not be mutated.
   const remaining = new Map();

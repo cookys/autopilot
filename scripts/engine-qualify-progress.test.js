@@ -20,6 +20,21 @@ const { runConsultQualification } = require('./engine-qualify');
 const gen = require('../evals/consult-eval-generator');
 const seals = require('./lib/qualification-asset-seals');
 
+// Both sections drive the real case-broker transport, whose sandbox client
+// needs bwrap to create a user namespace. On a host that forbids unprivileged
+// namespaces (e.g. this seat) every case infra-fails after a 75s transaction
+// wait, so the abort case can never observe a SIGKILL and the full run can
+// never complete — the capability is absent, not the progress logic. Probe
+// once (same probe as engine-qualify-impl-lanebusy.test.js) and SKIP loudly
+// instead of burning 120s; a SKIP is not a pass.
+const bwrapProbe = spawnSync('/usr/bin/bwrap',
+  ['--die-with-parent', '--unshare-all', '--ro-bind', '/', '/', '--', 'true'],
+  { encoding: 'utf8', timeout: 10_000 });
+if (bwrapProbe.error || bwrapProbe.status !== 0) {
+  process.stdout.write('SKIP engine-qualify-progress: bwrap cannot create a user namespace on this host (not a pass)\n');
+  process.exit(0);
+}
+
 const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'autopilot-progress-e2e-'));
 let assertions = 0;
 function check(v, m) { assertions += 1; assert.ok(v, m); }

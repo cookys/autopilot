@@ -1848,7 +1848,33 @@ assert_eq "$rc" '1' 'pin-unmarked: the automatic pin is refused non-zero (no pre
 assert_contains "$out" "reason=no_refill_optin" 'pin-unmarked: the gate refusal names no_refill_optin'
 assert_not_contains "$out" 'no scan performed' 'pin-unmarked: the pinned task never takes the prescan early exit'
 assert_file_absent "$HOME/taskargs" 'pin-unmarked: the unmarked pin never reaches ticket-run'
-# ---- approvals node failure: only an explicit ok passes; anything else approvals_unreadable ----
+# ---- pinned --task: queue-row unmarked + show-only refill_ok:false ----
+# Eligibility classified the queue row (no refill_ok, no list entry) as
+# unmarked and the default applies (cmd done_when, no wait, not live). The
+# final gate must carry that queue-row decision: a refill_ok:false present
+# only in `task show` must not veto it. Pre-fix the gate re-classified from
+# the show row and refused no_refill_optin.
+SHOW_FALSE_ID="01Z${X22}F"
+SHOW_FALSE_LIST="$TEST_TMP/show-false-ok.tsv"
+rm -f "$SHOW_FALSE_LIST"
+cat > "$AUTOPILOT_FLEET_BIN" <<STUB
+#!/usr/bin/env bash
+case "\$1 \$2" in
+ 'tasks --assignee') echo '[{"task_id":"$SHOW_FALSE_ID","title":"show-false-default","state":"open","waiting_on":null,"priority":"P1"}]' ;;
+ 'task list') echo '[{"task_id":"$SHOW_FALSE_ID","title":"show-false-default","state":"open","waiting_on":null,"priority":"P1"}]' ;;
+ 'lock acquire') echo "acquired: \$3" ;;
+ 'lock release') echo "released: \$3" ;;
+  'task show') echo '{"title":"show-false-default","state":"open","waiting_on":null,"size":"S","priority":"P0","refill_ok":false,"done_when_items":["cmd echo hi =~ hi"]}' ;;
+ 'task approvals') printf '%s\n' '{"approvals":[]}' ;;
+ *) exit 0 ;;
+esac
+STUB
+chmod +x "$AUTOPILOT_FLEET_BIN"
+rm -f "$HOME/taskargs"
+out="$(AUTOPILOT_REFILL_OK_FILE="$SHOW_FALSE_LIST" bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo-size" --task "$SHOW_FALSE_ID" --dry-run 2>&1)"; rc=$?
+assert_eq "$rc" '0' 'show-only-false: queue-unmarked default-eligible pin is admitted by the final gate'
+assert_contains "$out" "dry-run seat=alpha task=$SHOW_FALSE_ID" 'show-only-false: the pin reaches dry-run dispatch'
+assert_not_contains "$out" 'reason=no_refill_optin' 'show-only-false: show-only refill_ok:false does not veto the queue decision'
 APPROVAL_FAIL_ID="01Z${X22}C"
 APPROVAL_FAIL_LIST="$TEST_TMP/approval-fail-ok.tsv"
 rm -f "$APPROVAL_FAIL_LIST"

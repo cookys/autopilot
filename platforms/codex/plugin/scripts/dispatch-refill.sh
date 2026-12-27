@@ -1557,14 +1557,39 @@ if [ "$MANUAL" -eq 0 ] && [ -n "$TARGET" ] && [ -z "$TASK_PIN" ]; then
   # queue_unreadable handling.
 fi
 
-# refill_optin_gate <id> <show-json-or-empty> — the opt-in / approvals /
-# live_service gate for ONE candidate that already passed the shared verdict.
-# Prints "ok" or the refusal reason; prints the stderr line itself. Manual
-# (--task + --manual) callers never reach here. The show row rides stdin; the
-# opt-in list is read in node through refill-optin.js. An unreadable or
+# queue_row_for_id <id> — the seat's queue row for one id as JSON, or empty
+# when the queue cannot be read or carries no such row. The queue row is the
+# marker source (refill-optin.js); `fleet task show` is not.
+queue_row_for_id() {
+  local id="$1" q=""
+  q="$(timeout 20 "$FLEET" task list --assignee "$SEAT" --json 2>/dev/null)" || q=""
+  if [ -z "$q" ]; then
+    q="$(timeout 20 "$FLEET" tasks --assignee "$SEAT" --json 2>/dev/null)" || q=""
+  fi
+  [ -n "$q" ] || return 0
+  printf '%s' "$q" | node -e '
+    let s = ""; process.stdin.on("data", (d) => { s += d; }); process.stdin.on("end", () => {
+      try {
+        const rows = JSON.parse(s);
+        if (!Array.isArray(rows)) return;
+        const hit = rows.find((r) => r && typeof r === "object" && (r.task_id === process.argv[1] || r.id === process.argv[1]));
+        if (hit) process.stdout.write(JSON.stringify(hit));
+      } catch {}
+    });' "$id" 2>/dev/null || true
+}
+
+# refill_optin_gate <id> <show-json-or-empty> [queue-row-json] — the opt-in /
+# approvals / live_service gate for ONE candidate that already passed the shared
+# verdict. Prints "ok" or the refusal reason; prints the stderr line itself.
+# Manual (--task + --manual) callers never reach here. The show row rides
+# stdin; an optional queue row (argv[2] to node) carries the marker decision
+# eligibility already made from the queue row — when present, the mark is
+# classified from THAT row, never from a `refill_ok` present only in task
+# show. Without a queue row, classification falls back to the show row.
+# The opt-in list is read in node through refill-optin.js. An unreadable or
 # unparseable show row is refused as show_unreadable.
 refill_optin_gate() {
-  local id="$1" show_json="${2:-}"
+  local id="$1" show_json="${2:-}" queue_row="${3:-}"
   local result status verdict
   result="$(printf '%s' "$show_json" | node -e '
     let s = ""; process.stdin.on("data", (d) => { s += d; }); process.stdin.on("end", () => {
@@ -1578,8 +1603,15 @@ refill_optin_gate() {
       let row = null;
       try { const j = JSON.parse(s); row = j && j.task && typeof j.task === "object" ? j.task : j; } catch {}
       if (!row || typeof row !== "object" || Array.isArray(row)) { process.stdout.write(status + "\tshow_unreadable"); return; }
+      let markRow = row;
+      try {
+        const qr = JSON.parse(process.argv[2] || "");
+        if (qr && typeof qr === "object" && !Array.isArray(qr)) {
+          markRow = { ...qr, task_id: qr.task_id || qr.id || process.argv[3] };
+        }
+      } catch {}
       let mark = "out";
-      try { mark = mod.refillMark(row, list); } catch {}
+      try { mark = mod.refillMark(markRow, list); } catch {}
       if (mark === "unmarked") {
         // Default: cmd done_when + no wait + not live; a broken list
         // suppresses the default. Live refusal keeps its own reason.
@@ -1593,7 +1625,7 @@ refill_optin_gate() {
       let live = false;
       try { live = mod.isLiveService(row); } catch {}
       process.stdout.write(status + "\t" + (live ? "live_service" : "opted_in"));
-    });' "$REFILL_OPTIN_JS" 2>/dev/null)" || result="unreadable"$'\t'"show_unreadable"
+    });' "$REFILL_OPTIN_JS" "$queue_row" "$id" 2>/dev/null)" || result="unreadable"$'\t'"show_unreadable"
   status="${result%%$'\t'*}"
   verdict="${result#*$'\t'}"
   case "$status" in
@@ -1687,7 +1719,7 @@ if [ -n "$TARGET" ]; then
         # Opt-in / go-approval / live-service gate (automatic only — --target
         # rounds are never --manual): the pin's show row decides opt-in, the
         # list is the fallback, approvals are read once.
-        _optin_gate="$(refill_optin_gate "$TASK_PIN" "$target_show")"
+        _optin_gate="$(refill_optin_gate "$TASK_PIN" "$target_show" "$(queue_row_for_id "$TASK_PIN")")"
         if [ "$_optin_gate" = "ok" ]; then
           target_candidates="$TASK_PIN"
         else
@@ -2016,7 +2048,7 @@ if [ -n "$TASK_PIN" ]; then
   # live-service gate; only --task + --manual skips it. The gate runs before the
   # state verdict so an unmarked pin is refused with its own reason.
   if [ "$MANUAL" -eq 0 ]; then
-    _pin_gate="$(refill_optin_gate "$pick_id" "$pinned_json")"
+    _pin_gate="$(refill_optin_gate "$pick_id" "$pinned_json" "$(queue_row_for_id "$pick_id")")"
     if [ "$_pin_gate" != "ok" ]; then
       pinned_refusal "auto-refill refusal: reason=$_pin_gate"
     fi

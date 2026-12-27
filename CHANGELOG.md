@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- 本機引擎連不到時不再默默改派雲端（Fleet-Task 01MATJ43WB3VY3Y6DWP65MJ5AX）：審查席與諮詢席的退雲、本機型審查的無結論換引擎、未指定引擎派工在本機健康檢查失敗時的改派，一律要 `--allow-cloud-fallback` 或 `AUTOPILOT_ALLOW_CLOUD_FALLBACK=1`。本機滿了的改派與沒設本機端點的主機照舊。
 - 稀疏簽出的工作樹收尾時也會收薄，展開後維持原本沒攤開的資料夾（Fleet-Task 01MAEJYZDRT45WT106MRXJZZ9K）。
 - 工頭正常完成後工作樹保留並記錄，不再當場刪除（Fleet-Task 01MAEJYZDRT45WT106MRXJZZ9K）：`dispatch-foreman.sh` 的 `STATUS=completed` 且無遺留檔時只記一列（`foreman_completed_kept`／`retention_reason=foreman_completed`），刪除交給共用的掃描工具；`--keep` 照收、行為不變。測試：`hooks/tests/dispatch-foreman.test.sh` 第 2、5 節改驗樹還在。
 - 開工作樹也照 repo 設定開薄的樹（Fleet-Task 01MAEJYZDRT45WT106MRXJZZ9K）：`sparse_exclude_dirs` 的讀取與工作樹套用抽成 `scripts/lib/sparse-worktree.sh`，`dispatch-foreman.sh` 與 `lane-pipe/rewt.sh` 和 `dispatch-hetero.sh` 共用同一套（hetero 行為不變）；沒設定的 repo 照舊開整棵，設定解析失敗印一行警告退回整棵，審查與測試用的開樹路徑不動。測試：新 `hooks/tests/sparse-worktree-lib.test.sh`。

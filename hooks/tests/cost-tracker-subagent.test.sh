@@ -7,8 +7,16 @@
 
 TR="$TEST_TMP/transcript.jsonl"
 SUBDIR="$TEST_TMP/transcript/subagents"
+# Cursors still live under <config dir>/metrics/.cursors (metricsDirOf), but the ledger moved OUT of
+# the config dir: hooks/cost-tracker.js:4-6 writes it via config-path.js costsFileOf (scripts/lib/
+# config-path.js:52-55) to <XDG_STATE_HOME or $HOME/.local/state>/autopilot/costs/<profile>.jsonl;
+# the legacy <config dir>/metrics/costs.jsonl is no longer written. Resolve it through the shared
+# ledger_of helper the sibling suites use (cost-tracker-account.test.sh:9), and pin the state root
+# + drop any host AUTOPILOT_COSTS_FILE override so the sandbox, never the host, decides the path.
 METRICS="$HOOK_HOME/.claude/metrics"
-LEDGER="$METRICS/costs.jsonl"
+export XDG_STATE_HOME="$TEST_TMP/state"
+unset AUTOPILOT_COSTS_FILE
+LEDGER="$(ledger_of "")"
 payload() { printf '{"session_id":"ct-sub-session","transcript_path":"%s","hook_event_name":"Stop","cwd":"%s"}' "$TR" "$TEST_TMP"; }
 # line <message.id> <requestId> <input> <cache_read> <cache_write> [extra top-level json]
 line() {

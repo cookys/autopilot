@@ -1882,4 +1882,100 @@ out="$(PATH="$APPROVAL_NODE_FAIL_DIR:$PATH" AUTOPILOT_REFILL_OK_FILE="$APPROVAL_
 assert_eq "$rc" '1' 'approvals-node-fail: a failed approvals verdict node refuses the pin'
 assert_contains "$out" 'reason=approvals_unreadable' 'approvals-node-fail: the refusal falls back to approvals_unreadable'
 assert_file_absent "$HOME/taskargs" 'approvals-node-fail: nothing is dispatched on an unreadable approvals verdict'
+# ---- approvals exit 3 (Fleet-Task 01MA5P35TD47ZYS64P6YQDVNYV) -------------------------------------------------
+# `fleet task approvals` documents exit 3 as "no matching approvals" and still prints
+# {"approvals":[],"matched":false} — a readable EMPTY read, not a failure. The old reader
+# treated every non-zero rc as unreadable, so an exit-3 read (the common no-approval state)
+# refused every opt-in pin with approvals_unreadable. Negative control: on the pre-fix
+# reader the exit-3 pin is refused (the "is admitted" assertion red) while exit 5 still is.
+# The pinned --task path goes through fleet_approvals_row, so both cases exercise it.
+for APR_RC in 3 5; do
+  if [ "$APR_RC" = 3 ]; then APR_ID="01Z${X22}D"; else APR_ID="01Z${X22}E"; fi
+  APR_LIST="$TEST_TMP/approval-rc$APR_RC-ok.tsv"
+  rm -f "$APR_LIST"
+  cat > "$AUTOPILOT_FLEET_BIN" <<STUB
+#!/usr/bin/env bash
+case "\$1 \$2" in
+ 'tasks --assignee') echo '[]' ;;
+ 'task list') exit 1 ;;
+ 'lock acquire') echo "acquired: \$3" ;;
+ 'lock release') echo "released: \$3" ;;
+  'task show') echo '{"title":"marked","state":"open","waiting_on":null,"size":"S","priority":"P0","refill_ok":true}' ;;
+ 'task approvals') printf '%s\n' '{"approvals":[],"matched":false}'; exit $APR_RC ;;
+ *) exit 0 ;;
+esac
+STUB
+  chmod +x "$AUTOPILOT_FLEET_BIN"
+  rm -f "$HOME/taskargs"
+  out="$(AUTOPILOT_REFILL_OK_FILE="$APR_LIST" bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo-size" --task "$APR_ID" --dry-run 2>&1)"; rc=$?
+  if [ "$APR_RC" = 3 ]; then
+    assert_eq "$rc" '0' "approvals-rc$APR_RC: an exit-3 no-approvals read passes the pinned gate"
+    assert_contains "$out" "dry-run seat=alpha task=$APR_ID" "approvals-rc$APR_RC: the pinned ticket is admitted, not refused"
+    assert_not_contains "$out" 'approvals_unreadable' "approvals-rc$APR_RC: no unreadable fallback on a readable empty read"
+  else
+    assert_eq "$rc" '1' "approvals-rc$APR_RC: an exit-5 scope-mismatch read is still unreadable"
+    assert_contains "$out" 'reason=approvals_unreadable' "approvals-rc$APR_RC: the refusal names approvals_unreadable"
+    assert_file_absent "$HOME/taskargs" "approvals-rc$APR_RC: nothing is dispatched on a scope-mismatched read"
+  fi
+done
+# ---- approvals exit 3 on the TWO queue readers (Fleet-Task 01MA5P35TD47ZYS64P6YQDVNYV) ---------------
+# The pinned --task case above only exercises the bash fleet_approvals_row. The two inline
+# node `approvalsFor` copies (the --target water-level round and the classic queue PICK) kept
+# their own `r.status !== 0` rule, so EVERY opted-in ticket on a seat's queue was refused with
+# approvals_unreadable whenever the seat had no approvals — the common state. ticket-run's
+# finishing hook enters through the --target form, so that round is the one that silently
+# stopped refilling. All three readers now call the ONE readFleetApprovals in
+# scripts/lib/dispatch-eligibility.js. Negative control: on the pre-fix copies the exit-3
+# assertions below are red (the ticket is skipped, eligible=0) while exit 5 stays refused.
+# Case A: the classic queue PICK — no --task, no --target.
+# Case B: the ticket-run finishing hook's call form — --seat/--repo-root/--target, no --task.
+for APR_QUEUE_MODE in pick target; do
+  if [ "$APR_QUEUE_MODE" = pick ]; then APR_Q_SEAT="alpha"; else APR_Q_SEAT="t-qread"; fi
+  for APR_RC in 3 5; do
+    if [ "$APR_RC" = 3 ]; then APR_Q_ID="01Z${X22}F"; else APR_Q_ID="01Z${X22}G"; fi
+    APR_Q_LIST="$TEST_TMP/approval-queue-rc$APR_RC-$APR_QUEUE_MODE.tsv"
+    rm -f "$APR_Q_LIST"
+    cat > "$AUTOPILOT_FLEET_BIN" <<STUB
+#!/usr/bin/env bash
+case "\$1 \$2" in
+ 'tasks --assignee') echo '[{"task_id":"$APR_Q_ID","title":"queue-read","state":"open","priority":"P1","refill_ok":true}]' ;;
+ 'task list') exit 1 ;;
+ 'lock acquire') echo "acquired: \$3" ;;
+ 'lock release') echo "released: \$3" ;;
+  'task show') echo '{"title":"queue-read","state":"open","waiting_on":null,"refill_ok":true}' ;;
+ 'task approvals') printf '%s\n' '{"approvals":[],"matched":false}'; exit $APR_RC ;;
+ *) exit 0 ;;
+esac
+STUB
+    chmod +x "$AUTOPILOT_FLEET_BIN"
+    rm -rf "$AUTOPILOT_STATE_DIR/refill-leases"
+    rm -f "$AUTOPILOT_STATE_DIR/refill-sweep-failures.jsonl" "$HOME/taskargs" "$HOME/args"
+    if [ "$APR_QUEUE_MODE" = pick ]; then
+      out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat "$APR_Q_SEAT" --repo-root "$TEST_TMP/repo" --dry-run 2>&1)"; rc=$?
+    else
+      out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat "$APR_Q_SEAT" --repo-root "$TEST_TMP/repo" --target 1 --dry-run 2>&1)"; rc=$?
+    fi
+    if [ "$APR_RC" = 3 ]; then
+      # The readable empty read must ADMIT the ticket: it is picked (A) / eligible and started
+      # (B), and the output never names approvals_unreadable.
+      if [ "$APR_QUEUE_MODE" = pick ]; then
+        # The dry-run ADMIT line, not a bare task=<id>: the skip line names the same id.
+        assert_contains "$out" "dry-run seat=$APR_Q_SEAT task=$APR_Q_ID" "approvals-queue-$APR_QUEUE_MODE-rc$APR_RC: the exit-3 ticket is picked off the queue"
+      else
+        assert_contains "$out" "eligible=1" "approvals-queue-$APR_QUEUE_MODE-rc$APR_RC: the exit-3 ticket is eligible in the --target round"
+        assert_contains "$out" "started=1" "approvals-queue-$APR_QUEUE_MODE-rc$APR_RC: the exit-3 ticket starts in the --target round"
+      fi
+      assert_not_contains "$out" 'approvals_unreadable' "approvals-queue-$APR_QUEUE_MODE-rc$APR_RC: no unreadable fallback on a readable empty read"
+    else
+      # exit 5 (hub_too_old / scope) is NOT a readable read: the ticket stays refused.
+      assert_contains "$out" 'reason=approvals_unreadable' "approvals-queue-$APR_QUEUE_MODE-rc$APR_RC: an exit-5 read is still unreadable"
+      if [ "$APR_QUEUE_MODE" = pick ]; then
+        assert_contains "$out" 'refill: none' "approvals-queue-$APR_QUEUE_MODE-rc$APR_RC: nothing is picked on an unreadable read"
+      else
+        assert_contains "$out" 'eligible=0' "approvals-queue-$APR_QUEUE_MODE-rc$APR_RC: nothing is eligible on an unreadable read"
+        assert_contains "$out" 'started=0' "approvals-queue-$APR_QUEUE_MODE-rc$APR_RC: nothing starts on an unreadable read"
+      fi
+    fi
+  done
+done
 finalize_test

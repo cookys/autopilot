@@ -225,6 +225,12 @@ chmod +x "$STUB_BIN"
 export FLEET_BIN="$STUB_BIN"
 export STUB_MARKER
 
+# Each case below is a DIFFERENT session on purpose. resolveSeat() (hooks/lib/ask-guard.js) answers from
+# scripts/lib/fleet-identity-cache.js — per-session, TTL 10 min, keyed by session id + uid — before it ever
+# spawns the fleet bin, and a successful whoami writes that cache (scripts/lib/fleet-task.js whoamiSessionRaw).
+# Sharing one session id across these cases let case (a)'s gpu-lead answer short-circuit (b)-(d): the stub
+# under test was never consulted and every case judged the cached seat. A fresh id per case keeps the cache
+# cold, which is the state the whoami-fallback branches exist to exercise.
 # (a) no env address + stub prints user/placeholder-host/gpu-lead--claude exit 0 + enforce_from in the past -> deny
 export CLAUDE_CODE_SESSION_ID="sess-whoami-a"
 export STUB_OUT="user/placeholder-host/gpu-lead--claude"
@@ -232,18 +238,21 @@ export STUB_EXIT="0"
 set_cfg "$PAST"
 expect_deny "whoami fallback: gpu-lead--claude is denied"
 
-# (b) same with stub printing user/placeholder-host/pm--claude -> allow
+# (b) same with stub printing user/placeholder-host/pm--claude -> denied by NEVER_ASK_ROLES, pointing at open-decision.js
+export CLAUDE_CODE_SESSION_ID="sess-whoami-b"
 export STUB_OUT="user/placeholder-host/pm--claude"
 export STUB_EXIT="0"
 expect_pm_deny "whoami fallback: pm--claude is denied"
 
 # (c) stub exit 2 -> allow
+export CLAUDE_CODE_SESSION_ID="sess-whoami-c"
 export STUB_OUT=""
 export STUB_EXIT="2"
 rm -f "$HITS"
 expect_allow "whoami fallback: exit 2 (session_unknown) is allowed"
 
 # (d) stub exit 3 -> allow + hits line seat_unresolved
+export CLAUDE_CODE_SESSION_ID="sess-whoami-d"
 export STUB_OUT=""
 export STUB_EXIT="3"
 rm -f "$HITS"
@@ -274,7 +283,8 @@ cp "$REPO_ROOT/hooks/ask-decision.js" "$MUT3/hooks/ask-decision.js"
 for f in "$REPO_ROOT"/hooks/lib/*.js; do [ "$(basename "$f")" = ask-guard.js ] || ln -s "$f" "$MUT3/hooks/lib/$(basename "$f")"; done
 sed_mutant "$REPO_ROOT/hooks/lib/ask-guard.js" "$MUT3/hooks/lib/ask-guard.js" \
   's#if (fromEnv) return { address: fromEnv, unresolved: false };#return { address: fromEnv, unresolved: false };#'
-export CLAUDE_CODE_SESSION_ID="sess-whoami-a"
+# Its own session id: the control must reach the whoami path with a cold cache, exactly like case (a) above.
+export CLAUDE_CODE_SESSION_ID="sess-whoami-mut3"
 export STUB_OUT="user/placeholder-host/gpu-lead--claude"
 export STUB_EXIT="0"
 set_cfg "$PAST"

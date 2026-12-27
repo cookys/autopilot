@@ -124,7 +124,12 @@ wait
 SEOF
 chmod +x "$STUB_HANG"
 for SIG in TERM INT; do
-  EXPECT_RC=130
+  # Exit status is the one an untrapped signal would give: TERM 143, INT 130
+  # (scripts/dispatch-review.sh _acct_forward + the outer re-ask traps; contract
+  # pinned by dispatch-review-engine-term.test.sh). This suite guards the tree
+  # kill (child + grandchild reaped, bystander untouched), not one uniform code
+  # for both signals — the old blanket EXPECT_RC=130 reddened TERM (143) only.
+  case "$SIG" in INT) EXPECT_RC=130 ;; *) EXPECT_RC=143 ;; esac
   rm -f "$CH_PID_FILE" "$GC_PID_FILE"
   sleep 300 > /dev/null 2>&1 < /dev/null &
   BYSTANDER=$!

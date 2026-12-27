@@ -14,12 +14,12 @@ export DISPATCH_DETACH=0 AUTOPILOT_SETTLE_MS=0 DISPATCH_QUIET=1
 # The grok home-deny sandbox needs a bwrap namespace probe (same probe as
 # scripts/lib/nonclaude-home-deny.sh:528). On a host that cannot create one the
 # dispatch fails closed before the worker starts, so every case below would
-# report the same precondition instead of testing the evidence pack: fall back
-# to the deny-off seam other grok stub suites use, and say the deny sandbox
-# itself was not exercised by this run.
+# report the same precondition instead of testing the evidence pack. Do not
+# fall back to the deny-off seam: that would let the cases pass without the
+# home-deny sandbox they run under, so skip the whole test instead.
 if ! command -v bwrap >/dev/null 2>&1 || ! bwrap --bind / / --dev-bind /dev /dev --proc /proc true >/dev/null 2>&1; then
-  echo "SKIP [dispatch-hetero-evidence-pack] bwrap namespace unavailable on this host; running with AUTOPILOT_NONCLAUDE_HOME_DENY=0 (home-deny sandbox not exercised)"
-  export AUTOPILOT_NONCLAUDE_HOME_DENY=0
+  echo "SKIP [dispatch-hetero-evidence-pack] bwrap namespace unavailable on this host; home-deny sandbox not exercised"
+  finalize_test; exit 0
 fi
 mkdir -p "$AUTOPILOT_SESSION_MODE_DIR" "$TEST_TMP/bin"
 

@@ -124,6 +124,16 @@ test('(f2) qwen4_35b_local is a registered local name, but only when it resolves
   const loc = check({ runner: 'cc-shim', model: 'Qwen4-35B-A3B', endpoint: 'qwen4_35b_local', cwd, files: [prompt], env: { ...endpointEnv('qwen4_35b_local', dead), XDG_RUNTIME_DIR: RT, AUTOPILOT_CONFIG: config } });
   assert.equal(loc.allowed, true, 'a loopback resolution of the registered name is local');
 }));
+test('(f5) qwen_local is a registered local name, but only when it resolves to a local host', () => fixture((root) => {
+  const cwd = path.join(root, 'repo'); repo(cwd); const prompt = brief(cwd);
+  const config = path.join(root, 'config.json'); fs.writeFileSync(config, '{}');
+  const dead = 'http://' + [127, 0, 0, 1].join('.') + ':9/v1';
+  const loc = check({ runner: 'cc-shim', model: 'Qwen3.8-27B-QUASAR-NVFP4', endpoint: 'qwen_local', cwd, files: [prompt], env: { ...endpointEnv('qwen_local', dead), XDG_RUNTIME_DIR: RT, AUTOPILOT_CONFIG: config } });
+  assert.equal(loc.allowed, true, 'a loopback resolution of the registered qwen_local name is local');
+  const ext = check({ runner: 'cc-shim', model: 'Qwen3.8-27B-QUASAR-NVFP4', endpoint: 'qwen_local', cwd, files: [prompt], env: { ...endpointEnv('qwen_local', 'https://external.example/v1'), XDG_RUNTIME_DIR: RT, AUTOPILOT_CONFIG: config } });
+  assert.equal(ext.allowed, false, 'the qwen_local name alone never admits an external host');
+  assert.equal(ext.cls, 'local_name_external_host');
+}));
 test('(f3) a roster local name on a private LAN IP is our own hardware (PM 01M9F5DHC4); public IP and unlisted hostname stay barred', () => fixture((root) => {
   const { isRosterLanHost } = require('./lib/cn-model-dispatch-gate.js');
   const cwd = path.join(root, 'repo'); repo(cwd); const prompt = brief(cwd);

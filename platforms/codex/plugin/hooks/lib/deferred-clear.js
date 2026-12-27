@@ -121,7 +121,7 @@ function round(ctx) {
         if (!cur.clearDefer) return true;
         delete cur.clearDefer;
         fs.writeFileSync(stateFile, JSON.stringify(cur));
-        require('./seat-auto-restart.js').logDecision(stateDir, sid, 'left-pending', 'gave-up-waiting', process.env);
+        require('./seat-auto-restart.js').logDecision(stateDir, sid, 'left-pending', 'gave-up-waiting');
         return true;
       } finally { try { rel(); } catch { /* ignore */ } }
     }
@@ -137,7 +137,7 @@ function round(ctx) {
         if (!cur.clearDefer) return true;
         cur.clearDefer.afterStop = { ...after, at: Date.now(), calls: st.calls || 0, tries: 0, first: after.first || after.at, waits: (after.waits || 0) + 1 };
         fs.writeFileSync(stateFile, JSON.stringify(cur));
-        require('./seat-auto-restart.js').logDecision(stateDir, sid, 'skipped', 'seat-working-again', process.env);
+        require('./seat-auto-restart.js').logDecision(stateDir, sid, 'skipped', 'seat-working-again');
         return false;
       } finally { try { rel(); } catch { /* ignore */ } }
     }
@@ -170,13 +170,15 @@ function round(ctx) {
     const curAfter = cur.clearDefer.afterStop || after;
     if (curAfter && (curAfter.waits || 0) > 0) {
       try {
-        const seat = require('../context-budget-lib.js').storeSeat();
+        const { storeSeat, noteCovers } = require('../context-budget-lib.js');
+        const seat = storeSeat();
         if (seat) {
           const gate = require('../../scripts/lib/handoff-note-validate.js').gateStatus(seat);
-          if (!gate || !gate.valid) {
+          // Same judgement as the Stop gate: valid, and newer than the fire or still within the reuse window.
+          if (!noteCovers(cur, gate, Math.max(...pending.map((t) => cur.landFire[t].at)))) {
             delete cur.clearDefer;
             fs.writeFileSync(stateFile, JSON.stringify(cur));
-            try { require('./seat-auto-restart.js').logDecision(stateDir, sid, 'left-pending', 'note-invalid', process.env); } catch { /* best effort */ }
+            try { require('./seat-auto-restart.js').logDecision(stateDir, sid, 'left-pending', 'note-invalid'); } catch { /* best effort */ }
             return true;
           }
         }

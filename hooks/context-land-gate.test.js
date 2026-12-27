@@ -1011,6 +1011,20 @@ test('the seat started working again, then goes quiet: the timer waits and still
   }
 });
 
+test('the seat worked far past the reuse window after a pre-fire note: the timer drops the clear', () => {
+  busySandbox([BUSY, ['ok', 0]], (t) => {
+    const st = busyStop(t, 'grew-note', (file) => {
+      const s = JSON.parse(fs.readFileSync(file, 'utf8'));
+      const note = fs.readFileSync(path.join(t.sb.work, 'hroot', t.seat, 'LATEST_WITH_NOTE'), 'utf8').trim();
+      s.calls += 1; s.noteSeen = { file: note, ctx: 160000 }; s.lastContext = 200000; s.landFire.t2.at = Date.now() + 60000;
+      fs.writeFileSync(file, JSON.stringify(s));
+    });
+    assert.strictEqual(clears(t), 1);
+    assert.ok(!st.clearDefer);
+    assert.match(fs.readFileSync(path.join(t.sb.clearLogDir, 'auto-restart.log'), 'utf8'), /grew-note left-pending: note-invalid/);
+  });
+});
+
 test('open work changed while the seat was working again: the timer drops the clear (note-invalid)', () => {
   busySandbox([BUSY, ['ok', 0]], (t) => {
     const st = busyStop(t, 'stale-note', (file) => {

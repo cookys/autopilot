@@ -621,7 +621,8 @@ test('unresolved seat does not record session_read', (t) => {
   require('./pm-resume.js').buildResumeBlock({ source: 'clear', session_id: 'sid2' }, {
     env: { ...process.env, FLEET_ADDRESS: '', FLEET_BIN: path.join(fleet.dir, 'missing'), AUTOPILOT_CONTEXT_BUDGET_DIR: dir, AUTOPILOT_CLEAR_LOG_DIR: path.join(fleet.dir, 'clear-log') },
   });
-  assert.equal(fs.existsSync(path.join(fleet.dir, 'clear-log', 'handoff-clear.jsonl')), false);
+  // The records are shared by all event kinds now, so look for the one this path must not write.
+  assert.deepEqual(rowsOf(fleet.dir).filter((r) => r.event === 'session_read'), []);
 });
 
 // Resolved-seat negatives (astra MUTE7 read-negative-control): the unresolved case above exits at
@@ -1001,4 +1002,20 @@ test('a pre-existing auto-restart.log in the state dir is moved to the clear-log
     assert.match(log, /old-line/);
     assert.match(log, /sid-move skipped: not-landed/);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('moveOldLog keeps the old record when the new place cannot be written', (t) => {
+  const { moveOldLog, clearLogFile } = require('./seat-auto-restart.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'old-log-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const stateDir = path.join(dir, 'state'); fs.mkdirSync(stateDir);
+  const old = path.join(stateDir, 'auto-restart.log');
+  fs.writeFileSync(old, 'row\n');
+  fs.writeFileSync(path.join(dir, 'blocked'), ''); // a file where the directory should go
+  moveOldLog(stateDir, 'auto-restart.log', { AUTOPILOT_CLEAR_LOG_DIR: path.join(dir, 'blocked') });
+  assert.equal(fs.readFileSync(old, 'utf8'), 'row\n');
+  const env = { AUTOPILOT_CLEAR_LOG_DIR: path.join(dir, 'clear-log') };
+  moveOldLog(stateDir, 'auto-restart.log', env);
+  assert.equal(fs.existsSync(old), false);
+  assert.equal(fs.readFileSync(clearLogFile('auto-restart.log', env), 'utf8'), 'row\n');
 });

@@ -412,7 +412,7 @@ function lockStateFile(file) {
 
 // Track the seat's newest handoff-with-note and the context size when this session first saw it.
 // The note already there at the first call is only a baseline (ctx null) and is never reused.
-function trackNote(st, seat, env = process.env) {
+function trackNote(st, seat, env) {
   if (!st || !seat) return;
   let name = null;
   try {
@@ -433,11 +433,11 @@ function trackNote(st, seat, env = process.env) {
 // Does this gate's handoff cover a fire at fireAt? A note at/after the fire covers it directly.
 // A note written BEFORE the fire (handoff, then the next PostToolUse fires) covers it only when this
 // session saw it appear and the context has grown no more than the reuse limit since.
-function noteCovers(st, gate, fireAt, env = process.env) {
+function noteCovers(st, gate, fireAt, env) {
   if (!gate || !gate.valid) return false;
   const ts = Date.parse(gate.ts);
   if (Number.isFinite(ts) && ts >= fireAt) return true;
-  const raw = env && env.AUTOPILOT_HANDOFF_REUSE_TOKENS;
+  const raw = env ? env.AUTOPILOT_HANDOFF_REUSE_TOKENS : process.env.AUTOPILOT_HANDOFF_REUSE_TOKENS;
   const limit = typeof raw === 'string' && /^\d+$/.test(raw) ? Number(raw) : 30000;
   if (!(limit > 0) || !st || !st.noteSeen) return false;
   if (st.noteSeen.file !== gate.file) return false;

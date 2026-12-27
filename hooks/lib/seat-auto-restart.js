@@ -50,7 +50,7 @@ function watchdogSpawnSeconds(env, stateDir, member) {
 
 // One best-effort jsonl row explaining why the override was rejected (the seat's own key, like every
 // other handoff-clear event). Without a stateDir/member there is nowhere to record it: skipped silently.
-function watchdogFallback(stateDir, member, why, value, env = process.env) {
+function watchdogFallback(stateDir, member, why, value, env) {
   try {
     if (!stateDir || !member) return;
     appendHandoffEvent(stateDir, seatArg(member), 'watchdog_timeout_invalid', undefined, `${value}:${why}`, undefined, undefined, env);
@@ -76,21 +76,22 @@ function spawnClearWatchdog({ stateDir, member, ts, timeoutSecs, env, sid, spawn
 // Clear records (auto-restart.log, handoff-clear.jsonl) live outside the state dir: the state
 // dir is RAM-backed (/run/user) and vanishes on reboot, while the records are the durable audit
 // trail. State, stamps, locks and autorestart-log-<sid>.json stay in the state dir.
-function clearLogFile(name, env = process.env) {
-  const dir = env && env.AUTOPILOT_CLEAR_LOG_DIR
-    ? env.AUTOPILOT_CLEAR_LOG_DIR
-    : path.join((env && env.XDG_STATE_HOME) || path.join((env && env.HOME) || os.homedir(), '.local', 'state'), 'autopilot', 'clear-log');
+// `env` omitted means this process's environment (read key by key).
+function clearLogFile(name, env) {
+  const get = (k) => (env ? env[k] : process.env[k]);
+  const dir = get('AUTOPILOT_CLEAR_LOG_DIR')
+    || path.join(get('XDG_STATE_HOME') || path.join(get('HOME') || os.homedir(), '.local', 'state'), 'autopilot', 'clear-log');
   return path.join(dir, name);
 }
 
-function ensureClearLogDir(name, env = process.env) {
+function ensureClearLogDir(name, env) {
   fs.mkdirSync(path.dirname(clearLogFile(name, env)), { recursive: true, mode: 0o700 });
 }
 
 // One-shot migration of a record file written to the state dir before the move. The rename to a
 // per-pid .moving file is the claim: only the process that wins it moves the contents, appends
-// them to the new file and deletes the claim file. Best effort throughout.
-function moveOldLog(stateDir, name, env = process.env) {
+// them to the new file and deletes the claim file. A failed append puts the old file back.
+function moveOldLog(stateDir, name, env) {
   try {
     if (!stateDir) return;
     const old = path.join(stateDir, name);
@@ -101,11 +102,14 @@ function moveOldLog(stateDir, name, env = process.env) {
     try {
       ensureClearLogDir(name, env);
       fs.appendFileSync(fresh, fs.readFileSync(moving), { mode: 0o600 });
-    } finally { try { fs.unlinkSync(moving); } catch { /* best effort */ } }
+      fs.unlinkSync(moving);
+    } catch {
+      if (!fs.existsSync(old)) fs.renameSync(moving, old); // otherwise the claim file stays on disk
+    }
   } catch { /* migration is best effort */ }
 }
 
-function logDecision(stateDir, sid, outcome, reason, env = process.env) {
+function logDecision(stateDir, sid, outcome, reason, env) {
   try {
     const file = path.join(stateDir, `autorestart-log-${sid}.json`);
     let seen = {};
@@ -358,7 +362,7 @@ function withHandoffLock(stateDir, fn, { lockWaitMs = LOCK_WAIT_MS } = {}) {
   }
 }
 
-function appendHandoffEvent(stateDir, seat, event, session, rc, ts, stderr, env = process.env) {
+function appendHandoffEvent(stateDir, seat, event, session, rc, ts, stderr, env) {
   try {
     moveOldLog(stateDir, 'handoff-clear.jsonl', env);
     ensureClearLogDir('handoff-clear.jsonl', env);

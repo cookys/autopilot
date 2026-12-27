@@ -3862,6 +3862,12 @@ async function paneTree($: EngineInterface, e: { props: any; surface: string }, 
   const v74 = legacy ? undefined : await v74CtxOf($, boxRows !== null)
   const askRowsRaw = asksFeed.rows()
   if (panePage === 'decide' || paneTab === 'decide') noteTakenSeen(decideState) // rule 6: this draw shows the notices
+  // panrows1-1227: the dock's rows are `e.props.scroll?.bodyRows` itself, re-read on every ui.render —
+  // the next draw follows when the host grows the dock. The `?? 24` in the `rows:` below fires only on
+  // first paints where the host has not passed `scroll` yet: the page draws 24 rows then, and the
+  // program holds no other value for the dock's own height. The band box (boxRows path) is a different
+  // surface — its rows are e.props.maxRows - 1 (at most half the terminal); the 11-row five-card repro
+  // is that surface, never producible by the dock path from a 40-row host value.
   const tree = Pane(
     $.ui.resolve(e), snapshot, paneTab, (t: PaneTab) => { void paneTabPress($, t, legacy) }, tr, e.props.bodyColumns,
     () => { paneTab = nextTab(paneTab); panePage = pageOfTab(paneTab); $.ui.invalidate('ui.render') },

@@ -23,6 +23,11 @@ if os.environ.get("TMP_OWNER_FAIL") == "1":
 opts = dict(zip(args[1::2], args[2::2]))
 root, name, child = opts["--root"], opts["--name"], opts["--child"]
 outer = os.path.join(root, name)
+if os.environ.get("TMP_OWNER_CREATE_THEN_FAIL") == "1":
+    os.makedirs(outer, mode=0o700)
+    with open(os.path.join(outer, ".tmp-owner.json"), "w") as f:
+        json.dump({"task": opts.get("--task", ""), "pid": opts.get("--pid", ""), "name": name, "child": child}, f)
+    sys.exit(1)
 os.makedirs(outer, mode=0o700)
 with open(os.path.join(outer, ".tmp-owner.json"), "w") as f:
     json.dump({"task": opts.get("--task", ""), "pid": opts.get("--pid", ""), "name": name, "child": child}, f)
@@ -36,12 +41,21 @@ run_dispatch() { # script branch release-dir|"-" extra-env...
   export AUTOPILOT_NONCLAUDE_HOME_DENY=0
   local path_prefix=""
   [ "$rel" != "-" ] && path_prefix="$rel/bin:"
-  ( cd "$SBX" && env ${path_prefix:+PATH="$path_prefix$PATH"} "$@" \
+  local -a _keep=()
+  [ "${RUN_KEEP:-1}" = "1" ] && _keep=(--keep-worktree --retain-owner tmpreg-test --retain-reason tmpreg --retain-until "$RETAIN_UNTIL")
+  local _out_file="$TEST_TMP/run-dispatch-out.txt"
+  # No subshell around the dispatch: $! must be dispatch-hetero.sh itself
+  # (the --pid it passes is its own $$), not a wrapper shell.
+  cd "$SBX" || return 1
+  env ${path_prefix:+PATH="$path_prefix$PATH"} "$@" \
       "$script" --no-verify-tip --no-verify-reason test-stub-scores-own-output \
-      --runner agy --pin-reason "test fixture" --agy-bin "$STUB_OK" \
+      --runner agy --pin-reason "test fixture" --agy-bin "${AGY_BIN:-$STUB_OK}" \
       --fleet-task "$TASK" --branch "$branch" --prompt-file "$PROMPT" \
-      --worktree-parent "$WTPARENT" --keep-worktree --retain-owner tmpreg-test \
-      --retain-reason tmpreg --retain-until "$RETAIN_UNTIL" 2>&1 )
+      --worktree-parent "$WTPARENT" "${_keep[@]}" >"$_out_file" 2>&1 &
+  printf '%s' "$!" > "$TEST_TMP/last-dispatch.pid"
+  local _rc=0; wait "$!" || _rc=$?
+  cat "$_out_file"
+  return "$_rc"
 }
 wt_of() { printf '%s' "$1" | grep -o '"worktree": "[^"]*"' | head -1 | cut -d'"' -f4; }
 drop_wt() { local wt; wt="$(wt_of "$1")"; [ -n "$wt" ] && [ -d "$wt" ] && git -C "$SBX" worktree remove --force "$wt" >/dev/null 2>&1 || true; git -C "$SBX" branch -D "$2" >/dev/null 2>&1 || true; }
@@ -60,6 +74,8 @@ assert_contains "$(cat "$TMP_OWNER_LOG")" "$TASK" "a: correct task id"
 assert_contains "$(cat "$TMP_OWNER_LOG")" --root "a: --root passed"
 assert_contains "$(cat "$TMP_OWNER_LOG")" "$(realpath "$WTPARENT")" "a: correct --root"
 assert_contains "$(cat "$TMP_OWNER_LOG")" --pid "a: --pid passed"
+_LOG_PID="$(grep -o -- '--pid [0-9][0-9]*' "$TMP_OWNER_LOG" | head -1 | awk '{print $2}')"
+assert_eq "$_LOG_PID" "$(cat "$TEST_TMP/last-dispatch.pid")" "a: --pid equals dispatch process pid"
 drop_wt "$OUT" feat/tmpreg-a
 
 # --- b: no fleet on PATH -> dispatch succeeds, NOTE on stderr ---
@@ -84,16 +100,57 @@ assert_contains "$OUT" '"status": "committed"' "c: committed"
 assert_contains "$OUT" 'dispatch-hetero: NOTE — temp registry not written:' "c: NOTE on stderr"
 drop_wt "$OUT" feat/tmpreg-c
 
-# --- d: outer cleanup helper (sourced lib) ---
+# --- f: tool creates the outer dir, then fails -> fresh flat path, no outer left ---
+REL_F="$TEST_TMP/release-f"; make_release "$REL_F" ok
+export TMP_OWNER_LOG="$TEST_TMP/owner-f.log"; : > "$TMP_OWNER_LOG"
+_REG_COUNT_BEFORE="$(find "$WTPARENT" -name '.tmp-owner.json' | wc -l | tr -d ' ')"
+OUT="$(run_dispatch "$REAL_SCRIPT" feat/tmpreg-f "$REL_F" TMP_OWNER_CREATE_THEN_FAIL=1)"; EXIT=$?
+assert_eq "$EXIT" "0" "f: dispatch succeeds when tool creates outer then fails"
+assert_contains "$OUT" '"status": "committed"' "f: committed"
+assert_contains "$OUT" 'dispatch-hetero: NOTE — temp registry not written:' "f: NOTE on stderr"
+WT="$(wt_of "$OUT")"; assert_eq "$(realpath "$WTPARENT")" "$(dirname "$WT")" "f: worktree directly under parent on fresh path"
+assert_eq "$(find "$WTPARENT" -name '.tmp-owner.json' | wc -l | tr -d ' ')" "$_REG_COUNT_BEFORE" "f: failed attempt outer not left"
+drop_wt "$OUT" feat/tmpreg-f
+
+# --- d: real removal path: nested dispatch, then reap_worktree removes it ---
+# Dispatch keeps the tree on success, so removal goes through the shared
+# reap_worktree path (scripts/lib/worktree-reap.sh) — the same call dispatch
+# makes on teardown. The stub for d2 drops an extra file into the outer
+# before reap, so the outer must be kept; d1's registry-only outer must be
+# gone. Removing the post-removal cleanup call turns both assertions red.
+STUB_EXTRA="$TEST_TMP/agy-extra"
+cat > "$STUB_EXTRA" <<'EOF'
+#!/usr/bin/env bash
+echo ok > ok.txt
+git add ok.txt
+git -c user.email=t@t -c user.name=t commit -q -m "test: smoke"
+printf 'x' > ../extra
+"$AGY_FIXTURE_HELPER" "self-report: DONE"
+EOF
+chmod +x "$STUB_EXTRA"; make_agy_stub_versioned "$STUB_EXTRA"
+REL_D="$TEST_TMP/release-d"; make_release "$REL_D" ok
+export TMP_OWNER_LOG="$TEST_TMP/owner-d.log"; : > "$TMP_OWNER_LOG"
 . "$REPO_ROOT/scripts/lib/worktree-reap.sh"
-OUTER1="$WTPARENT/outer-d1/inner"; mkdir -p "$(dirname "$OUTER1")"; printf '{}' > "$(dirname "$OUTER1")/.tmp-owner.json"
-_wt_tmp_registry_cleanup_outer "$OUTER1"
-assert_file_absent "$(dirname "$OUTER1")/.tmp-owner.json" "d: registry-only outer registry removed"
-[ ! -d "$(dirname "$OUTER1")" ]; assert_eq "$?" "0" "d: registry-only outer removed"
-OUTER2="$WTPARENT/outer-d2/inner"; mkdir -p "$OUTER2"; printf '{}' > "$(dirname "$OUTER2")/.tmp-owner.json"; printf 'x' > "$(dirname "$OUTER2")/extra"
-_wt_tmp_registry_cleanup_outer "$OUTER2"
-assert_file_exists "$(dirname "$OUTER2")/.tmp-owner.json" "d: outer with extra file kept"
-assert_file_exists "$(dirname "$OUTER2")/extra" "d: extra file untouched"
+TEARDOWN_CONFIG_LOADED=1; TEARDOWN_HOOK=""
+export XDG_RUNTIME_DIR="$TEST_TMP/xdg-runtime"; mkdir -p "$XDG_RUNTIME_DIR"
+unset AUTOPILOT_WORKTREE_ROOT_RUN_ID
+OUT="$(run_dispatch "$REAL_SCRIPT" feat/tmpreg-d "$REL_D")"; EXIT=$?
+assert_eq "$EXIT" "0" "d: nested dispatch succeeds"
+assert_contains "$OUT" '"status": "committed"' "d: committed"
+WT="$(wt_of "$OUT")"; assert_file_exists "$WT/.git" "d: nested worktree exists before reap"
+( cd "$SBX" && reap_worktree "$WT" ) >/dev/null 2>&1
+assert_file_absent "$WT" "d: worktree removed by reap_worktree"
+assert_file_absent "$(dirname "$WT")" "d: registry-only outer removed after removal"
+git -C "$SBX" branch -D feat/tmpreg-d >/dev/null 2>&1 || true
+OUT="$(AGY_BIN="$STUB_EXTRA" run_dispatch "$REAL_SCRIPT" feat/tmpreg-d2 "$REL_D")"; EXIT=$?
+assert_eq "$EXIT" "0" "d: extra-file dispatch succeeds"
+WT="$(wt_of "$OUT")"; assert_file_exists "$WT/.git" "d: extra-file nested worktree exists before reap"
+( cd "$SBX" && reap_worktree "$WT" ) >/dev/null 2>&1
+assert_file_absent "$WT" "d: extra-file worktree removed by reap_worktree"
+assert_file_exists "$(dirname "$WT")/.tmp-owner.json" "d: outer with extra file kept"
+assert_file_exists "$(dirname "$WT")/extra" "d: extra file untouched"
+rm -f -- "$(dirname "$WT")/.tmp-owner.json" "$(dirname "$WT")/extra"; rmdir "$(dirname "$WT")" 2>/dev/null || true
+git -C "$SBX" branch -D feat/tmpreg-d2 >/dev/null 2>&1 || true
 
 # --- e: negative control: stripped copy (no _wt_allocate call) must be red on (a) ---
 # The copy lives beside the real script (SELF_DIR is script-relative) and is

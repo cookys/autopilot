@@ -593,15 +593,8 @@ emit_array() {
   printf ']'
 }
 
-_wt_tmp_registry_cleanup_outer() {
-  local _outer
-  [ -n "${1:-}" ] || return 0
-  _outer="$(dirname "$1")"
-  [ -f "$_outer/.tmp-owner.json" ] || return 0
-  [ -z "$(find "$_outer" -mindepth 1 -maxdepth 1 ! -name '.tmp-owner.json' -print -quit 2>/dev/null)" ] || return 0
-  rm -f -- "$_outer/.tmp-owner.json"
-  rmdir "$_outer" 2>/dev/null || true
-}
+# _wt_tmp_registry_cleanup_outer comes from lib/worktree-reap.sh (sourced
+# above); single shared definition.
 
 worktree_object() {
   local path="$1" branch="$2" tip="$3" state="$4" reason="$5"

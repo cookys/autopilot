@@ -35,16 +35,23 @@ _wt_git_worktree_remove() {
   return "$rc"
 }
 
-# Drop a temp-registry outer dir after its inner worktree is gone: only when
-# the outer holds just .tmp-owner.json (rm -f + rmdir, never -rf).
-_wt_tmp_registry_cleanup_outer() {
-  local _outer
-  [ -n "${1:-}" ] || return 0
-  _outer="$(dirname "$1")"
-  [ -f "$_outer/.tmp-owner.json" ] || return 0
-  [ -z "$(find "$_outer" -mindepth 1 -maxdepth 1 ! -name '.tmp-owner.json' -print -quit 2>/dev/null)" ] || return 0
-  rm -f -- "$_outer/.tmp-owner.json"
+# Drop a temp-registry outer dir: only when it is empty, or holds just
+# .tmp-owner.json (rm -f + rmdir, never -rf). Anything else is kept.
+_wt_tmp_registry_cleanup_dir() {
+  local _outer="${1:-}"
+  [ -n "$_outer" ] || return 0
+  [ -d "$_outer" ] || return 0
+  if [ -n "$(find "$_outer" -mindepth 1 -maxdepth 1 ! -name '.tmp-owner.json' -print -quit 2>/dev/null)" ]; then
+    return 0
+  fi
+  [ -f "$_outer/.tmp-owner.json" ] && rm -f -- "$_outer/.tmp-owner.json"
   rmdir "$_outer" 2>/dev/null || true
+}
+
+# Drop a temp-registry outer dir after its inner worktree is gone.
+_wt_tmp_registry_cleanup_outer() {
+  [ -n "${1:-}" ] || return 0
+  _wt_tmp_registry_cleanup_dir "$(dirname "$1")"
 }
 
 # _wt_read_marker_created_at <marker-file>

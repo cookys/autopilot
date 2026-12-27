@@ -15930,16 +15930,24 @@ _wt_reg_closeout() { # the unified A02 closeout (plan step 5): fail-open, never 
 }
 WT_TMP_OUTER=""
 WT_TMP_REGISTERED=0
-# Remove a temp-registry outer dir after its inner worktree is gone: only
-# when the outer still holds just .tmp-owner.json (rm -f + rmdir, never -rf).
-_wt_tmp_registry_cleanup_outer() {
-  local _outer
-  [ -n "${1:-}" ] || return 0
-  _outer="$(dirname "$1")"
-  [ -f "$_outer/.tmp-owner.json" ] || return 0
-  [ -z "$(find "$_outer" -mindepth 1 -maxdepth 1 ! -name '.tmp-owner.json' -print -quit 2>/dev/null)" ] || return 0
-  rm -f -- "$_outer/.tmp-owner.json"
-  rmdir "$_outer" 2>/dev/null || true
+# _wt_tmp_registry_cleanup_outer / _wt_tmp_registry_cleanup_dir come from
+# scripts/lib/worktree-reap.sh (sourced above); single shared definition.
+# Registry failure may have already created the outer dir at the planned
+# $WT path: drop it (only when empty / registry-only) and re-pick a fresh
+# flat path so `git worktree add` does not trip over the existing dir.
+_wt_allocate_retry_flat() {
+  if [ -n "${WT:-}" ] && [ -d "$WT" ]; then
+    _wt_tmp_registry_cleanup_dir "$WT"
+  fi
+  WT="$(mktemp -u -d "$_wt_template")" || return 1
+  return 0
+}
+# Pre-`git worktree add` refusal after a successful registry write: drop the
+# now-orphaned outer (registry-only) before dying. Shared by every
+# die_precondition between _wt_allocate and the add.
+_wt_die_after_allocate() {
+  [ -n "${WT:-}" ] && _wt_tmp_registry_cleanup_outer "$WT"
+  die_precondition "$1"
 }
 # Allocate a fresh worktree path. Only the external (WORKTREE_PARENT) path
 # goes through fleet's shared tmp-owner.py registry; in-repo paths are
@@ -15970,9 +15978,10 @@ _wt_allocate() {
   _out="$(python3 -I "$_tool" "${_args[@]}" 2>/dev/null)"; _rc=$?
   if [ "$_rc" -ne 0 ] || [ -z "$_out" ]; then
     echo "dispatch-hetero: NOTE — temp registry not written: tmp-owner.py exited $_rc" >&2
+    _wt_allocate_retry_flat || return 1
     return 0
   fi
-  case "$_out" in *$'\n'*) echo "dispatch-hetero: NOTE — temp registry not written: tmp-owner.py printed multiple lines" >&2; return 0 ;; esac
+  case "$_out" in *$'\n'*) echo "dispatch-hetero: NOTE — temp registry not written: tmp-owner.py printed multiple lines" >&2; _wt_allocate_retry_flat || return 1; return 0 ;; esac
   WT_TMP_OUTER="$_parent/$_name"
   WT_TMP_REGISTERED=1
   WT="$_out"
@@ -16062,8 +16071,9 @@ else
     _wt_template="$(realpath "$WORKTREE_PARENT")/$(basename "$_wt_template")"
   fi
   _wt_allocate || die_precondition "cannot allocate worktree path"
-  WT="$(realpath -m "$WT" 2>/dev/null)" \
-    || die_precondition "cannot canonicalize planned worktree path"
+  _wt_canonical="$(realpath -m "$WT" 2>/dev/null)" \
+    || _wt_die_after_allocate "cannot canonicalize planned worktree path"
+  WT="$_wt_canonical"
 fi
 
 if [ "$SANDBOX" = "bwrap" ] && _sbx_nested="$(sandbox_nested_repo "$WT")"; then
@@ -16077,11 +16087,12 @@ if [ "$SANDBOX" = "bwrap" ] && _sbx_nested="$(sandbox_nested_repo "$WT")"; then
     _wt_template="$(realpath "$WORKTREE_PARENT")/$(basename "$_wt_template")"
   fi
   _wt_allocate || die_precondition "cannot allocate worktree path"
-  WT="$(realpath -m "$WT" 2>/dev/null)" \
-    || die_precondition "cannot canonicalize planned worktree path"
+  _wt_canonical="$(realpath -m "$WT" 2>/dev/null)" \
+    || _wt_die_after_allocate "cannot canonicalize planned worktree path"
+  WT="$_wt_canonical"
   echo "dispatch-hetero: NOTE — worktree moved outside repo working tree: $WT" >&2
   if _sbx_nested="$(sandbox_nested_repo "$WT")"; then
-    die_precondition "--sandbox bwrap refused: the worktree $WT sits inside the working tree of a repo ($_sbx_nested). The sandbox needs the worktree outside every repo (independent clone, not a nested .claude/worktrees); pass --worktree-parent <dir outside any repo> or --reuse-worktree <such a path>"
+    _wt_die_after_allocate "--sandbox bwrap refused: the worktree $WT sits inside the working tree of a repo ($_sbx_nested). The sandbox needs the worktree outside every repo (independent clone, not a nested .claude/worktrees); pass --worktree-parent <dir outside any repo> or --reuse-worktree <such a path>"
   fi
 fi
 

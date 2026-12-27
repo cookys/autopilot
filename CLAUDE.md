@@ -11,9 +11,9 @@
 
 長期維護：權責內壞了、過時、重複、沒測的，不等指示就修；修不了的進 backlog 並註明影響。
 
-## 權責內只做到驗收
+## 權責內不到驗收不停
 
-做到驗收為止（全域「Done = used」）：已合併、live 釘在該 SHA、有實際使用證據。閘門類變更另需在 live 做一次反向探測（故意違規，確認擋得住）。
+不到驗收不停（全域「Done = used」）：已合併、live 釘在該 SHA、有實際使用證據。閘門類變更另需在 live 做一次反向探測（故意違規，確認擋得住）。
 
 ## How we work
 - 工作狀態只記在 fleet task：開工、卡住、改期、交件都寫回單。
@@ -68,21 +68,21 @@
 
 - 閘門、檢查、hook、審查輪、流程規定：先答 pm repo `knowledge/harness-structure-earns-its-place.md` 第 3 節九條；審查新增檢查時要作者附第 1、5、6 條答案。
 - Mission graphs：node `verification_commands` 保持快且固定，絕不 `bash hooks/tests/run.sh`；整套 suite 在 campaign 合進 `develop` 前單獨跑一次，紅就不合。改封存過的 graph 會壞掉釘住的 digest。
-- Pre-merge：`affected-suites.js --base develop --fast --run`（上限 5 分鐘，exit 5 = 拆單）；`develop` 有動但 `git merge-tree` 乾淨可免重跑。`scripts/post-merge-suite.sh` 每個 release train 一次，不每張單跑；出現新紅就 revert 引進的那次合併。`QC-Verdict` 只算 first-parent 的 `develop`/`main` 合併，不算 lane commit。慢關卡開 fleet task：當輪砍掉點名的測試。
-- 合併關卡對合併後的分支尖端跑 `check-phase-review-receipt.js`，不是最後受審的 head；審後改產品碼要重審；到輪數上限只有 PM 裁定加 post-head 帳本能過（[`hetero-loops.md`](skills/dev-flow/references/hetero-loops.md)）。
+- Pre-merge：`affected-suites.js --base develop --fast --run`（上限 5 分鐘，exit 5 = 拆單）；`develop` 有動但 `git merge-tree` 乾淨可免重跑。`scripts/post-merge-suite.sh` 每個 release train 一次，不每張單跑；出現新紅就 revert 引進的那次合併。`QC-Verdict` 只算 first-parent 的 `develop`/`main` 合併，不算 lane commit。慢關卡開 fleet task：砍掉該輪點名的測試。
+- 合併關卡對被合併分支的尖端跑 `check-phase-review-receipt.js`，不是最後受審的 head；審後改產品碼要重審；到輪數上限只有 PM 裁定加 post-head 帳本能過（[`hetero-loops.md`](skills/dev-flow/references/hetero-loops.md)）。
 - 沒有 hosted CI（操作員裁定）；suite 與合併關卡都在本機跑。
 - 不讀、不印、不複製憑證；派工子席給一次性 config 目錄，只種 `.credentials.json`，不用真的 `~/.claude`（[`references/hetero-dispatch.md`](references/hetero-dispatch.md)）；破壞性操作照全域 Red lines 分級。
 - SHIP-AS-IS 審過的分支在 suite 綠了就合進 `develop`，不批次囤合；逾 1 小時 `check-unmerged-ship.js` 會標。
-- CN gate 跟著 endpoint 操作員：受限雲端要乾淨任務書加全新非 repo 沙箱；私有 repo 工作拒絕；本地名稱要在本地解析。
+- CN gate 跟著 endpoint 營運方：受限雲端要乾淨任務書加全新非 repo 沙箱；私有 repo 工作拒絕；本地名稱要在本地解析。
 
 ## Don't
 
-- 使用者要看的檔案或 diff 不 `cat`、不重打：呼叫 `mcp__autopilot__show`（`path`/`diff`），僅 user 席、一行；分析用 Read。
+- 使用者要看的檔案或 diff 不 `cat`、不重打：呼叫 `mcp__autopilot__show`（`path`/`diff`），只給使用者看、回一行；分析用 Read。
 - 派工的 model/mode 不寫死在 skills；用 `scripts/resolve-dispatch.sh`。
 - 文件不寫「手動檢查 TODO/FIXME」；呼叫 `scripts/completeness-scan.sh`。
 - 審查邏輯不內列禁語；呼叫 `scripts/check-redispatch-prompt.sh`。
 - 不新增嚴重度詞彙；用上面統一的四級。
-- 不加信任機制（hash 鏈、帳本、attestation）；用獨立重導驗證（[ADR-0001](docs/dev/adr/0001-verification-over-attestation.md)）。
+- 不加信任機制（hash 鏈、帳本、attestation）；用獨立重新推導驗證（[ADR-0001](docs/dev/adr/0001-verification-over-attestation.md)）。
 - 不複述審查者會讀的內容：code-review.md Invocation § 為準，reviewer.md Workflow §1 引它。
 - Scripts-inventory 不放 release notes；歷史歸 `CHANGELOG.md`（`scripts/CLAUDE.md`）。
 - 不宣稱未驗證的跨平台 env var/CLI 子命令（[doc](references/multi-agent-portability.md) § "Corrected — previously mislabelled"）。

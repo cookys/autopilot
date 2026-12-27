@@ -8,3 +8,4 @@
 {"op_id":"01M7DK3781NQMDMF14FW481F60","actor":"import/autopilot-backlog","at":"2026-11-13T00:00:00.000Z","kind":"set","field":"tags/trigger:ready","value":true,"supersedes":[],"create_nonce":"e47d5df8e9dafdeb0161dddfbeb4522a"}
 {"op_id":"01M7DK3781NQMDMF14FW481F61","actor":"import/autopilot-backlog","at":"2026-11-13T00:00:00.000Z","kind":"set","field":"visibility","value":"internal","supersedes":[],"create_nonce":"e47d5df8e9dafdeb0161dddfbeb4522a"}
 {"op_id":"01M7DK3781NQMDMF14FW481F62","actor":"import/autopilot-backlog","at":"2026-11-13T00:00:00.000Z","kind":"body","body_sha":"sha256:dcdd81b99ebe11ab43e4fdfaa4504b3516e9b33b28e6ce498bc14f18e3fa3d64","supersedes":[],"create_nonce":"e47d5df8e9dafdeb0161dddfbeb4522a"}
+{"op_id":"01MAW6B0BBPV6Z0K3042Z2MF9P","actor":"seat/project-record","at":"2026-12-27T16:46:29.739Z","kind":"close","field":"status","value":"done","supersedes":["01M7DK3781NQMDMF14FW481F5V"],"create_nonce":"e47d5df8e9dafdeb0161dddfbeb4522a"}

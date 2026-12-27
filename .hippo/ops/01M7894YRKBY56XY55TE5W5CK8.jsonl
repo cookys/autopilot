@@ -8,3 +8,4 @@
 {"op_id":"01M7894YRKBY56XY55TE5W5CKG","actor":"import/autopilot-backlog","at":"2026-11-04T21:18:19.000Z","kind":"set","field":"tags/trigger:peer","value":true,"supersedes":[],"create_nonce":"de2296341a8b036d5d35bed3ca5c6c88"}
 {"op_id":"01M7894YRKBY56XY55TE5W5CKH","actor":"import/autopilot-backlog","at":"2026-11-04T21:18:19.000Z","kind":"set","field":"visibility","value":"internal","supersedes":[],"create_nonce":"de2296341a8b036d5d35bed3ca5c6c88"}
 {"op_id":"01M7894YRKBY56XY55TE5W5CKJ","actor":"import/autopilot-backlog","at":"2026-11-04T21:18:19.000Z","kind":"body","body_sha":"sha256:5440e5d3bf965fb7eb81eec526d52cb3f836c2a84171957ef89fe43fef9dafec","supersedes":[],"create_nonce":"de2296341a8b036d5d35bed3ca5c6c88"}
+{"op_id":"01MAW6AMKXF7TGHE0GQ3QW56R2","actor":"local/cookys","at":"2026-12-27T16:46:17.725Z","kind":"set","field":"priority","value":"p2","supersedes":[],"create_nonce":"de2296341a8b036d5d35bed3ca5c6c88"}

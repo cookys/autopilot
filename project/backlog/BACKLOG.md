@@ -281,20 +281,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Pointer**: project/backlog/peer-coordination-skill-ruled-in-blocked-on-a-spike-sweep.md
 - **Context**: autopilot models subordinates (`team`, `l3`–`l6`) and future-self (`handoff`) but has
 
-### mods P5 proxy-decision reminders (writer first)
-- **Id**: BL-0110
-- **Status**: open
-- **Since**: 2026-10-04
-- **Origin**: owner
-- **Problem**: 擁有者要求 mods 介面能顯示「代理替你做的決定」提醒。目前沒有任何地方記錄這類決定，所以介面無從顯示；要先做記錄寫入，再做監看，最後才是顯示。 (draft)
-- **Impact**: 擁有者想看到代理的決定卻看不到；屬新功能，排在 mods 隨 3.0.0 發布之後。 (draft)
-- **Trigger**: 3.0.0 之後；after mods ship with 3.0.0
-- **Trigger-Type**: owner
-- **Effort**: M
-- **Source**: owner request and C4 research, 2026-10-04
-- **Pointer**: project/backlog/mods-p5-proxy-decision-reminders.md
-- **Context**: no live decision ledger exists and nothing writes proxy-decision rows, so the live band cannot show them yet; writer, then watcher sidecar, then display.
-
 ### mods/live recent conversation: groups expand by mouse only
 - **Id**: BL-0123
 - **Status**: open
@@ -395,34 +381,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Source**: owner 2026-09-07 dirty-tree hook; restored 2026-10-19; dropped by 061cc11c7; audit evidence/2026-10-19-backlog-deletion-audit/
 - **Pointer**: project/backlog/per-hook-per-harness-support-matrix-with-verification-dates-hook-inventory-that.md
 - **Context**: Old id BL-0026. 2cdefb419 wired only the 60-day advisory into preflight. Left: most cells unverified (no fired evidence), plus owner call on grok/agy native rows. See sidecar.
-
-### Upstream report for agy install symlinked-destination truncation
-- **Id**: BL-0236
-- **Status**: open
-- **Since**: 2026-06-11
-- **Origin**: owner
-- **Problem**: 安裝時若目的地是符號連結，會把來源檔案截成空檔。防護已出貨，向上游回報仍要擁有者同意才能送。
-- **Impact**: 上游不知道這個會清掉檔案的行為，別人的安裝仍可能踩到。
-- **Trigger**: Before the next agy plugin install of autopilot in the fleet, or the next hardening slot; owner must send the report
-- **Trigger-Type**: owner
-- **Effort**: S
-- **Source**: 2026-06-11 incident plus sandbox repro; restored 2026-10-19; dropped by 5d0b29c1d; audit evidence/2026-10-19-backlog-deletion-audit/
-- **Pointer**: project/backlog/agy-install-symlinked-dest-upstream-report.md
-- **Context**: Guard shipped in v2.15.1. The upstream report still needs the owner account and identity consent.
-
-### Watcher roots set has no upper bound
-- **Id**: BL-0239
-- **Status**: open
-- **Since**: 2026-10-04
-- **Origin**: self
-- **Problem**: 監看器記錄的專案根目錄清單沒有上限。其餘強化已修完，這項留給後續階段。
-- **Impact**: 長時間追蹤很多專案時，這份清單會一直變大。
-- **Trigger**: 3.0.0 之後；P3 start
-- **Trigger-Type**: event
-- **Effort**: M
-- **Source**: mods P1a reviews, 2026-10-04; restored 2026-10-19; dropped by a1cc180cb; audit evidence/2026-10-19-backlog-deletion-audit/
-- **Pointer**: project/backlog/mods-p1a-known-follow-ups.md
-- **Context**: Old id BL-0109. Everything else in that row was already fixed. P3 owns the bound.
 
 ### workflow-snapshot P3: handoff reads the snapshot and dev-flow calls task-card
 - **Id**: BL-0243
@@ -1213,34 +1171,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Pointer**: none
 - **Context**: Acceptance: warn when the final reply lists more than 2 decision-card ids (d- plus 8 hex) neither opened nor closed this turn. Negative control: a reply listing 3 untouched ids warns; one that opens or closes them does not.
 
-### agy 實作回合被預設列印逾時切斷
-- **Id**: BL-0438
-- **Status**: open
-- **Since**: 2026-11-13
-- **Origin**: self
-- **Problem**: 異質派工用 agy 當執行器時，預設列印逾時是九分鐘，會把還在進行的實作回合切斷。今晚有兩回合因此失敗，被記成網路失敗或疑似在提問。
-- **Impact**: 實作回合做不完，而且失敗種類記錯，會被當成網路問題。
-- **Trigger**: ready
-- **Trigger-Type**: ready
-- **Effort**: S
-- **Source**: autopilot lane（PM 01M78BH1）
-- **Pointer**: none
-- **Context**: 修正已合併（fe285ab0e、23987a217）：agy 列印逾時改用硬上限。尚未以真實 agy 跑過。剩餘：列印逾時仍未歸類為 timeout（failure-kind 只做一半）。
-
-### 合併差異裡的假憑證要到推送才被擋下
-- **Id**: BL-0439
-- **Status**: open
-- **Since**: 2026-11-13
-- **Origin**: self
-- **Problem**: 合併提交裡的測試夾具若含假的憑證字面，要到推送時洩漏檢查才抓到，那時主工作目錄已經快轉前進。
-- **Impact**: 推送被擋之前主線工作目錄已經前進，假憑證字面進入歷史。
-- **Trigger**: ready
-- **Trigger-Type**: ready
-- **Effort**: S
-- **Source**: autopilot lane（PM 01M78BH1）
-- **Pointer**: none
-- **Context**: Proposal: run leak-guard at pre-commit, or in the merge recipe, on the merge diff.
-
 ### GLM registry has two engine names differing only by case (glm-5.3 / GLM-5.3)
 - **Id**: BL-0446
 - **Status**: open
@@ -1254,34 +1184,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Source**: autopilot lane 2026-11-13
 - **Pointer**: none
 - **Context**: glm-5.3 in scripts/lib/noncq-pools.json vs GLM-5.3 in src/readiness/provider-bootstrap.js; unify.
-
-### dispatch-anthropic-review validateBaseUrl and endpoint transport rule disagree on plaintext-private
-- **Id**: BL-0448
-- **Status**: open
-- **Since**: 2026-11-13
-- **Origin**: self
-- **Problem**: 審查派工的網址檢查只接受 https 或本機回環位址，無視端點設定已標明走私有明文傳輸，兩套規則不一致。
-- **Impact**: 走私有明文傳輸的審查端點每次都在呼叫模型前就失敗，那條路線完全不能用。
-- **Trigger**: ready
-- **Trigger-Type**: ready
-- **Effort**: S
-- **Source**: autopilot lane 2026-11-13
-- **Pointer**: none
-- **Context**: validateBaseUrl takes https/loopback only and ignores AUTOPILOT_ENDPOINT_<X>_TRANSPORT=plaintext-private; anthropic-compatible + qwen_local fails rc=2 before any model call; cc-shim works.
-
-### LookTarget type and cleaning logic exist in three places; consolidate
-- **Id**: BL-0452
-- **Status**: open
-- **Since**: 2026-11-13
-- **Origin**: self
-- **Problem**: 查看目標的型別定義有兩份、清理邏輯也有兩份，散在不同檔案，改一處其他處不會跟著一致。
-- **Impact**: 三邊遲早行為不一致，同一張查看卡在不同入口被清成不同結果。
-- **Trigger**: ready
-- **Trigger-Type**: ready
-- **Effort**: S
-- **Source**: autopilot lane（PM 01M7A0JM）
-- **Pointer**: none
-- **Context**: LookTarget type in mods/viewer/show.ts and mods/live/model.ts; cleaning in model.ts parseLookTarget and src/status/decision-input.js cleanLookTarget.
 
 ### D9 PM 專用驗證器：S4 檢查結尾行與快照執行、S9 統計抓漏數
 - **Id**: BL-0462
@@ -1400,20 +1302,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Source**: PM 01M7RQPX
 - **Pointer**: none
 
-### guard-port Phase 1 已建未註冊：決定註冊進 chain 或刪除
-- **Id**: BL-0480
-- **Status**: open
-- **Since**: 2026-11-21
-- **Origin**: self
-- **Problem**: Phase 1 code built 2026-10-25 but not registered in the hook chain.
-- **Impact**: dead code that looks shipped.
-- **Trigger**: owner decides whether to register Phase 1 into the hook chain or delete it
-- **Trigger-Type**: owner
-- **Effort**: S
-- **Source**: PM 01M7XQRV 裁 6A
-- **Pointer**: project/plans/2026-10-23-guard-port.md
-- **Context**: owner autopilot lane.
-
 ### 執行中的腳本遭直接修改會靜默失敗
 - **Id**: BL-0481
 - **Status**: open
@@ -1435,32 +1323,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Problem**: 呼叫 cn-model-dispatch-gate 時若以 repo 目錄為 cwd，閘門會判定為私有工作目錄，即使實際送出的是空沙盒。建議呼叫閘門時一律帶入實際 worker cwd。
 - **Impact**: 從頭做的單會被誤擋。
 - **Trigger**: 從 repo 呼叫中國模型閘門時
-- **Trigger-Type**: event
-- **Effort**: S
-- **Source**: autopilot lane, 2026-11-21
-- **Pointer**: none
-
-### 更換審查 panel 時沿用舊計畫狀態
-- **Id**: BL-0483
-- **Status**: open
-- **Since**: 2026-11-21
-- **Origin**: self
-- **Problem**: plan review 的 manifest 換 panel 時沿用舊的 logical plan id，會讀回舊狀態。建議換 panel 時更換 logical id 或先清除 state。
-- **Impact**: 審查結果可能混入上一輪。
-- **Trigger**: plan review 的 manifest 更換 panel 時
-- **Trigger-Type**: event
-- **Effort**: S
-- **Source**: autopilot lane, 2026-11-21
-- **Pointer**: none
-
-### 本地端點未就緒時被閘門誤判為外部主機
-- **Id**: BL-0484
-- **Status**: open
-- **Since**: 2026-11-21
-- **Origin**: self
-- **Problem**: 本地端點因缺少 TRANSPORT opt-in 而未就緒時，閘門把本地 27B 和本地 GLM 判為外部主機（local_name_external_host）。建議閘門只檢查主機名是否在本地清單，不看就緒狀態。
-- **Impact**: 裸跑閘門或環境未載入 endpoints.env 時，本地單會被擋下。
-- **Trigger**: 本地端點缺少 TRANSPORT opt-in 時
 - **Trigger-Type**: event
 - **Effort**: S
 - **Source**: autopilot lane, 2026-11-21
@@ -1537,20 +1399,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Source**: PM 01M7Z6NK 2026-11-16
 - **Pointer**: none
 
-### 單件選套件漏跑 session 模式 plain 測試
-- **Id**: BL-0491
-- **Status**: open
-- **Since**: 2026-11-21
-- **Origin**: self
-- **Problem**: 修改 session 模式相關程式時，單件挑選沒有選到對應的 plain session 測試檔，整包才抓到。
-- **Impact**: 只跑挑選套件會漏掉 session 模式迴歸。
-- **Trigger**: 下次修改 session 模式或單件套件挑選邏輯時
-- **Trigger-Type**: event
-- **Effort**: S
-- **Source**: autopilot lane 2026-11-16
-- **Pointer**: none
-- **Context**: 無法重現。列保留，待決定是否刪除。
-
 ### fleet 巡查對等待中 P1 仍每十分鐘喚醒
 - **Id**: BL-0492
 - **Status**: open
@@ -1593,19 +1441,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Source**: autopilot lane, 2026-11-22 (01M801WE / 01M7V30B / 01M802A25 follow-ups)
 - **Pointer**: none
 - **Context**: 修正已合併（bb3c0bc37）：明確宣告且走本地 proxy 的 Claude 座次 不再視為 local。剩餘：只設 proxy URL、沒有宣告的 座次 仍被當成 local。
-
-### 端點預探測放過以 /v1 結尾的錯誤端點
-- **Id**: BL-0497
-- **Status**: open
-- **Since**: 2026-11-22
-- **Origin**: self
-- **Problem**: runner 預探測跳過以 /v1 結尾的端點，諮詢派工與審查派工的端點參數也沒有 /v1 防線，組態錯誤的端點能通過預探測。
-- **Impact**: 端點配錯時預探測通過，真正呼叫時才失敗。
-- **Trigger**: 下次修改 runner 預探測或派工端點參數時
-- **Trigger-Type**: event
-- **Effort**: XS
-- **Source**: autopilot lane, 2026-11-22 (01M801WE / 01M7V30B / 01M802A25 follow-ups)
-- **Pointer**: none
 
 ### CN 閘門擋下本地席位後的雲端備援，帶 pace 檔的情形沒有測試
 - **Id**: BL-0498
@@ -1677,20 +1512,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Effort**: M
 - **Source**: PEER-REPORTED hangar 2026-11-22
 - **Pointer**: none
-
-### cursor 成功送達的單被標成認證失敗
-- **Id**: BL-0504
-- **Status**: open
-- **Since**: 2026-11-22
-- **Origin**: self
-- **Problem**: 派工把 cursor 引擎成功送達的單標成認證失敗（auth_failed），失敗分類標錯，實際上是成功的送達。
-- **Impact**: 成功單被計入失敗分類，人會去查登入，失敗統計失真。
-- **Trigger**: 下次修改派工失敗分類標記邏輯時
-- **Trigger-Type**: event
-- **Effort**: XS
-- **Source**: autopilot lane 2026-11-22 (run hetero-1795275899-3318601-9099)
-- **Pointer**: none
-- **Context**: 與 BL-0441（auth_failed 誤標）同一家族，本列是 cursor 成功送達被誤標的實例。
 
 ### 經 hippo 寫目標端 backlog 會撞上寫外檢查，合併要多帶原號
 - **Id**: BL-0505
@@ -2132,60 +1953,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Source**: fleet 01M8WN9QQ4YK9R2PT3BQP1YXPE；PM 01M8X2GZ8KC8WVSZH02RCA9EMF（dispatch-hetero 一支）
 - **Pointer**: none
 
-### M6 閘計畫 repo 指錯時放行
-- **Id**: BL-0562
-- **Status**: open
-- **Since**: 2026-12-03
-- **Origin**: self
-- **Problem**: P1。Plan 指的 repo 與 AUTOPILOT_PLAN_REPO 不同時回 fail_open rc=0。
-- **Impact**: 新機制未驗收據即可併入
-- **Trigger**: 下次改 new-mechanism-gate 時
-- **Trigger-Type**: event
-- **Effort**: S
-- **Source**: 01M8X2FTP0ARGRMMPN3VBSEF4J
-- **Pointer**: none
-- **Context**: 修法：plan repo 依 trailer 的 <repo>: 前綴解析。反向樣本：--mech-gate --plan-repo-root /srv/git/pm-fleet.git，Plan 指 autopilot sha 128ecbd18
-
-### 匯出掃描器把 throw 之後的 regex 當程式碼掃
-- **Id**: BL-0563
-- **Status**: open
-- **Since**: 2026-12-03
-- **Origin**: self
-- **Problem**: 匯出掃描器不認得 throw 等運算式起點，正規表示式裡的 require 字樣會被當成引用。
-- **Impact**: 匯出可能誤擋（不會漏放）。
-- **Trigger**: 匯出掃描器下次修改時
-- **Trigger-Type**: event
-- **Effort**: XS
-- **Source**: codex gpt-6.1-sol 第三代審查 fix/bl-0559；PM 裁定 01M8XCECBQ
-- **Pointer**: none
-- **Context**: 程式在 tools/release/export-public.js 的 canBeRegex（不認 throw 等起點）。
-
-### 匯出掃描器漏掉前導零的大括號 Unicode 跳脫
-- **Id**: BL-0564
-- **Status**: open
-- **Since**: 2026-12-03
-- **Origin**: self
-- **Problem**: decodeJsString 只收 1 到 6 位十六進位；超過 6 位（前導零）的合法大括號跳脫不解碼。
-- **Impact**: 用這種寫法引用被排除的測試檔時，匯出不會擋下。
-- **Trigger**: 匯出掃描器下次修改時
-- **Trigger-Type**: event
-- **Effort**: XS
-- **Source**: codex gpt-6.1-sol 第三代審查 fix/bl-0559；PM 裁定 01M8XCECBQ
-- **Pointer**: none
-
-### 匯出掃描器的插值內行註解只認 LF 結尾
-- **Id**: BL-0565
-- **Status**: open
-- **Since**: 2026-12-03
-- **Origin**: self
-- **Problem**: template 插值裡的行註解若以 CR 或 U+2028/2029 結尾，掃描器會吞掉後面的內容。
-- **Impact**: 之後的引用可能漏掃，匯出不會擋下。
-- **Trigger**: 匯出掃描器下次修改時
-- **Trigger-Type**: event
-- **Effort**: XS
-- **Source**: codex gpt-6.1-sol 第三代審查 fix/bl-0559；PM 裁定 01M8XCECBQ
-- **Pointer**: none
-
 ### 卡庫未讀判定的三個既有缺口（BL-0561 覆審）
 - **Id**: BL-0566
 - **Status**: open
@@ -2244,20 +2011,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Pointer**: none
 - **Context**: mods/viewer 與 mods/roundtable 的 run-tests.sh 只清 mods/live/*.test.ts，漏 pages/、wide/。改遞迴刪並加負向對照。
 
-### PATH 沒有 claude 時 mods 測試腳本只回 127、訊息不清
-- **Id**: BL-0577
-- **Status**: open
-- **Since**: 2026-12-03
-- **Origin**: self
-- **Problem**: 沒有指定 Claude 執行檔、系統路徑上也找不到時，模組測試只回失敗碼，沒有說明缺的是什麼。
-- **Impact**: 看不出是環境缺 claude 還是 timeout 或包裝壞掉，要人工追查。
-- **Trigger**: ready
-- **Trigger-Type**: ready
-- **Effort**: XS
-- **Source**: autopilot lane 2026-12-03
-- **Pointer**: none
-- **Context**: mods/lib/real-claude-env.sh 退出碼 127。BL-0458 已加缺 claude 的訊息，本列很可能可結案。
-
 ### 派工共用同一個 clone 時別席合併會誤標 boundary_rejected
 - **Id**: BL-0574
 - **Status**: open
@@ -2314,20 +2067,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Source**: PM 01M8XXE63P 要求記錄；本次合併已另帶參數手動重跑，結果 pass。
 - **Pointer**: none
 
-### 讀回守門的詞法有兩個 heredoc 邊角
-- **Id**: BL-0580
-- **Status**: open
-- **Since**: 2026-12-03
-- **Origin**: self
-- **Problem**: (a) <<'END-OF' 這類非識別字分隔詞的內文被當指令掃描而誤擋。(b) "$(echo '<<EOF' 換行 讀回 > /tmp/o 換行 EOF 換行 )" 內層引號的記號被當 heredoc，重導向的讀回漏擋。
-- **Impact**: 兩例都需刻意構造；(a) 誤擋合法指令，(b) 讀回輸出可被導走而守門放行（develop 版同樣放行）
-- **Trigger**: 下次要改讀回守門詞法時
-- **Trigger-Type**: event
-- **Effort**: S
-- **Source**: codex gpt-6.1-terra 審查 fix/rb-capture-group2（2026-12-03）
-- **Pointer**: none
-- **Context**: 重現：對 hooks/pm-terminal-call-guard.js 開 AUTOPILOT_PM_TERMINAL_GUARD=1 與 AUTOPILOT_PM_READBACK=1 餵上述指令。建議改成單一詞法器，不再逐項補。Fleet-Task 01M8WGE7KWR1DV3RA1H43C0VHF
-
 ### cost.turn 只存本機 costs.jsonl，沒接進 fleet 事件或 hub
 - **Id**: BL-0581
 - **Status**: open
@@ -2343,33 +2082,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Effort**: S
 - **Source**: fleet task 01M8XQSRQJN9VYJ8NE2Y71QSWZ 探針；建議：Stop hook 寫列後以 fleet fyi 事件送 member、task、model、token、cost_usd
 - **Pointer**: none
-
-### 從 store 重繪 BACKLOG.md 列的機制（清掉 store-drift 已知漂移）
-- **Id**: BL-0582
-- **Status**: open
-- **Since**: 2026-12-03
-- **Origin**: self
-- **Problem**: BL-0537/0550/0563 的 Context、BL-0571/0572 的 Pointer 列與 store 不一致，只能掛 store-drift.json；沒有工具把列從 store 重繪。
-- **Impact**: 漂移清單無法縮減，閘長期帶 5 筆已知項。
-- **Trigger**: BL-0579~0581 併入 develop 後
-- **Trigger-Type**: event
-- **Effort**: S
-- **Source**: PM 01M8Y7VA2J；後續單 01M8Y7ZS6GZD35QA3A85ZSG8MH
-- **Pointer**: none
-
-### develop 既有紅：hooks/tests/test-identity-guard（4 支）
-- **Id**: BL-0583
-- **Status**: open
-- **Since**: 2026-12-03
-- **Origin**: self
-- **Problem**: 乾淨 origin/develop 上 hooks/tests/test-identity-guard 就紅（4 支）：scripts/check-backlog-single-writer-bigdiff.test.js:15 含 PII 樣式 email、scripts/handoff-write.test.js:28 含 a@b.c、guard-stats.test.sh 呼叫 git 卻沒載入 lib.sh。與任何分支改動無關。
-- **Impact**: 每次 affected 都出現分支外紅，需人工比對 develop 基準才能判讀，會讓真正的新紅被淹沒。
-- **Trigger**: ready
-- **Trigger-Type**: ready
-- **Effort**: S
-- **Source**: autopilot lane base3 evidence 2026-12-03
-- **Pointer**: none
-- **Context**: 修法方向：測試改用佔位網域與 example.invalid 身分，guard-stats.test.sh 補 lib.sh。證據：scratchpad base3/evidence.md 與 odvs 回報。尚未收入 standing-reds 記憶清單。
 
 ### owner-question-guard 對「請操作員確認」不擋，是否新增規則待 PM 決定
 - **Id**: BL-0584
@@ -2426,19 +2138,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Source**: fleet task 01M8TEEJBS79SN260H5FM2N81E
 - **Pointer**: none
 
-### codex plugin payload 與基準不同步，擋住 WIP commit
-- **Id**: BL-0588
-- **Status**: open
-- **Since**: 2026-12-03
-- **Origin**: self
-- **Problem**: 分支 fix/bl-0395 worktree 有 WIP commit 待交時，pre-commit 拒絕：platforms/codex/plugin/profiles/baselines/claude-hooks.json was deleted 且 codex plugin payload has drifted。需跑 sync-codex-plugin-skills.sh dry-run 查因並修正或寫明。
-- **Impact**: 帶這個漂移的分支都無法 commit。
-- **Trigger**: 平台線排入；現在即可開工
-- **Trigger-Type**: ready
-- **Effort**: S
-- **Source**: fleet task 01M8TEEJBS79SN260H5FM2N81E
-- **Pointer**: none
-
 ### develop 乾淨底既有紅 5 項逐支查因並修好或標為已知
 - **Id**: BL-0589
 - **Status**: open
@@ -2480,20 +2179,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Effort**: S
 - **Source**: 併 blr 批次的審查（codex/gpt-6.1-sol 2026-12-03）
 - **Pointer**: none
-
-### 審查退回的端點不同防護沒有測試，刪掉仍全綠
-- **Id**: BL-0592
-- **Status**: open
-- **Since**: 2026-12-04
-- **Origin**: self
-- **Problem**: 手動 --runner cc-shim --endpoint X，X 恰是 reviewer rung 的端點且探測為 down 時，dispatch-review.sh 約 1102 行的 _FG_ENDPOINT != $ENDPOINT 防護沒有測試；刪掉該防護測試仍全綠。
-- **Impact**: 防護被誤刪不會被發現，可能向剛失敗的同一端點再退回一次（BL-0591 的直接防線）。
-- **Trigger**: 下次修改 dispatch-review.sh 退回選擇或 reviewer-cloud-fallback 測試時
-- **Trigger-Type**: event
-- **Effort**: XS
-- **Source**: BL-0450 審查 c04db43ef（ad166a7dfd03772cb）
-- **Pointer**: none
-- **Context**: 出處：commit c04db43ef 的審查 ad166a7dfd03772cb。要在 hooks/tests/reviewer-cloud-fallback.test.sh 補一條斷言。
 
 ### DNS 暫時失效讓 resolve-review-loop 整體失敗
 - **Id**: BL-0593
@@ -2542,23 +2227,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Source**: PM 裁定 01M8ZBMR5KAGYJACNSAHMR033G（單 01M8WGE7M8MZRSXRH2PGM2A0DC）
 - **Pointer**: none
 - **Context**: 出處：73bd2df86。PM 裁定採整行掃描，多報可接受，漏報不可。
-
-### benchmark-hook-latency.test.js 在乾淨 develop 上紅
-- **Id**: BL-0596
-- **Status**: open
-- **Since**: 2026-12-04
-- **Origin**: self
-- **Reporter**: autopilot--claude
-- **Report**: 01M8ZD1S5B4XZGB5RETMFTND5M
-- **Reply**: none
-- **Problem**: hooks/tests/benchmark-hook-latency.test.js 在乾淨 develop 上失敗，原因未查。
-- **Impact**: 完整套件多一支紅，合併時要與既有紅清單比對；可能是主機負載造成。
-- **Trigger**: 下次跑完整套件或改動 hooks 效能基準時
-- **Trigger-Type**: event
-- **Effort**: S
-- **Source**: 本席 2026-12-04 在乾淨 develop 觀察（單 01M8YNB1YX14JNJ9N6VC7FMNH3）
-- **Pointer**: none
-- **Context**: 先在無負載主機重跑確認是否環境因素。
 
 ### redact-tree 的 email 佔位對 shell／TS 測試不安全，且會碰 .hippo 與 project/backlog
 - **Id**: BL-0597
@@ -2609,19 +2277,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Pointer**: none
 - **Context**: scripts/lib/new-mechanism-gate.js；完成條件：拿 trio 的 M1/M2/M3 合併重跑，閘要放行；附反向：缺一個 id 的檔仍被擋
 
-### hookq.test.js wiring 斷言紅：PostToolUse 通配組命令數 6，測試預期 5
-- **Id**: BL-0600
-- **Status**: open
-- **Since**: 2026-12-04
-- **Origin**: self
-- **Problem**: hooks/hookq.test.js:137 斷言 postCmds.length 為 5，實際 6（develop 與分支皆紅）。修法方向：核對 hooks/hooks.json 通配 PostToolUse 多出的命令，有意新增就改預期為 6 並更新註解，否則移除該命令。
-- **Impact**: hookq 套件固定有 1 支紅，合併判紅時混淆新增紅與既有紅，掩蓋此套件之後的真回歸。
-- **Trigger**: 下次改 hooks.json PostToolUse 或 hookq 測試時處理
-- **Trigger-Type**: ready
-- **Effort**: XS
-- **Source**: fix/t9-rest 合併 89c956458 時發現，分支與 base 同紅，非該分支造成
-- **Pointer**: none
-
 ### owner-question-guard 結構判定殘餘五類誤判
 - **Id**: BL-0601
 - **Status**: open
@@ -2635,33 +2290,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Source**: oqg codex review 01M91H6QSG
 - **Pointer**: none
 - **Context**: PM 裁決 01M91Q5SMKQJ5FHZQ96XND29VC，世代上限 pm_adjudicated
-
-### stop-aggregator 回收死鎖的競態：兩行程同時回收同一把死鎖
-- **Id**: BL-0602
-- **Status**: open
-- **Since**: 2026-12-04
-- **Origin**: self
-- **Problem**: notifyPatrol 回收已死持有者的鎖時，兩個行程可能同時判定死鎖並各自回收，兩邊都寫入彙整列。
-- **Impact**: 每次持有者當機最多多出一列 fail-open 通知，不會漏報也不會卡住。
-- **Trigger**: patrol 彙整出現同一小時兩列重複 fail-open 通知
-- **Trigger-Type**: ready
-- **Effort**: M
-- **Source**: failopen rollup review 01M91K70NV
-- **Pointer**: none
-- **Context**: PM 裁決 01M91NH7H0ZEPSR13N1EKPJSE4
-
-### owner-question-guard BARE_IMPERATIVE 名詞主語誤擋與窄情境誤放行（已知啟發式）
-- **Id**: BL-0603
-- **Status**: open
-- **Since**: 2026-12-05
-- **Origin**: self
-- **Problem**: develop 的 BARE_IMPERATIVE 會把「操作員不用到場」等完成句誤擋；分支 fix/oqg-operator-noun 71ce79ba9dc0 修了但 codex 六輪仍各找到窄情境誤放行，如「操作員先按下開關再回報」，審查世代已到上限，PM 決定先不併。
-- **Impact**: 完成句被擋時回覆需改寫；分支修法要改成結構判定而非字面名單才能收斂
-- **Trigger**: oqg 修正審查六輪未收斂，PM 決定先不併
-- **Trigger-Type**: event
-- **Effort**: M
-- **Source**: 01M91H6QSGYTQ4EM0P8XGN2Z08
-- **Pointer**: none
 
 ### check-test-cli-timeout 的 fleet-call 檢查改用 tokenizer 重寫（現為已知啟發式）
 - **Id**: BL-0604

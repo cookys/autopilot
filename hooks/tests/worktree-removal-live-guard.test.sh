@@ -480,7 +480,10 @@ XDG_WR1_RM="$TEST_TMP/xdg-wr1-rm"
   reap_worktree "$WT_WR1" 2>/dev/null
 ) < /dev/null
 assert_file_absent "$WT_WR1" "3d: reap_worktree removes dead worktree"
-assert_audit_line "$XDG_WR1_RM" 1 0 "worktree-reap.sh" "$WT_WR1" "feat/wr-full" "removed" 0 \
+# Record-first: an intent row lands before the delete, the removed row after it.
+assert_audit_line "$XDG_WR1_RM" 2 0 "worktree-reap.sh" "$WT_WR1" "feat/wr-full" "intent" 0 \
+  "3d: reap_worktree writes the intent row before removing"
+assert_audit_line "$XDG_WR1_RM" 2 1 "worktree-reap.sh" "$WT_WR1" "feat/wr-full" "removed" 0 \
   "3d: reap_worktree writes 1 removed JSONL line"
 
 start_live_sleep "$WT_WR2"

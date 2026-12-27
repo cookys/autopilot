@@ -95,21 +95,30 @@ PY
 # cannot start (verifyImplSandbox, scripts/engine-qualify.js:3860). A host whose
 # kernel refuses unprivileged user namespaces cannot run cases (a) and (f) at
 # all, so this probe separates the two explanations:
-#   1. capability probe — the namespace creation the product itself needs and
-#      nothing more (net unshare + the ro bind/proc/dev the product mounts). If
-#      even this cannot start, bwrap is unusable here: SKIP loudly (never a
-#      silent pass), printing the real error text, and every case that needs no
-#      sandbox still runs. Deliberately NOT stricter than the product: an extra
-#      --unshare-pid or a full-/ bind would skip a host the product can use.
+#   1. capability probe — the EXACT probe verifyImplSandbox runs (same binary,
+#      same args), so a pass here means the product's own gate can start. A
+#      failure is a SKIP only when the error is the host-capability signature
+#      ("No permissions to create a new namespace"): then (a)'s record and
+#      (f)'s record-vs-preview comparison cannot exist, and the fail-closed
+#      branch of (a) below still asserts exit 3 / no record / no writes.
+#      Any other failure (missing or broken bwrap, a mount the product needs
+#      but this host refuses for another reason) is a defect, never a skip.
 #   2. when the probe starts, cases (a) and (f) run unchanged, so an
 #      engine-qualify exit 3 there is a real failure, never a skip.
 BWRAP_PROBE_ERR="$TEST_TMP/bwrap-probe.err"
-if bwrap --unshare-net --ro-bind /usr /usr --proc /proc --dev /dev -- true \
+if /usr/bin/bwrap --die-with-parent --unshare-net \
+     --ro-bind /usr /usr --ro-bind-try /bin /bin \
+     --ro-bind-try /lib /lib --ro-bind-try /lib64 /lib64 \
+     --dev /dev --proc /proc --tmpfs /tmp \
+     --clearenv --setenv PATH /usr/bin:/bin -- true \
      >"$BWRAP_PROBE_ERR" 2>&1; then
   IMPL_SANDBOX_OK=1
+elif grep -q "No permissions to create a new namespace" "$BWRAP_PROBE_ERR" 2>/dev/null; then
+  IMPL_SANDBOX_OK=0
+  echo "SKIP [$TEST_NAME] cases (a) record and (f) preview comparison: bwrap cannot create a namespace on this host, so the live implementer exam never starts and no record is emitted — skipped, NOT passed (fail-closed behaviour is still asserted in (a)): $(tr '\n' ' ' <"$BWRAP_PROBE_ERR" 2>/dev/null | head -c 300)"
 else
   IMPL_SANDBOX_OK=0
-  echo "SKIP [$TEST_NAME] cases (a) and (f): bwrap cannot create a namespace on this host, so the live implementer exam never starts and no record is emitted — skipped, NOT passed: $(tr '\n' ' ' <"$BWRAP_PROBE_ERR" 2>/dev/null | head -c 300)"
+  fail "bwrap probe failed for a non-capability reason (not a skip): $(tr '\n' ' ' <"$BWRAP_PROBE_ERR" 2>/dev/null | head -c 300)"
 fi
 
 # --- (a) seat file alone, plus store/raw/emit-record, emits a record ---
@@ -134,6 +143,22 @@ if (rec.raw.runner_version !== "1.2.3") { console.error("runner " + rec.raw.runn
 if (rec.raw.family !== "minimax") { console.error("family " + rec.raw.family); process.exit(1); }
 ' "$REPO_ROOT/scripts/lib/qualification-metrics.js" "$OUT_A"
 assert_eq "$?" "0" "emit-record is a valid record with derived runner_version and family"
+else
+  # Capability-missing host: the record and (f)'s comparison cannot exist,
+  # but the protection itself is still asserted — the administration must
+  # fail closed (exit 3, sandbox named, nothing printed, no store/raw)
+  # instead of silently emitting a record without the sandbox.
+  STORE_A="$TEST_TMP/store-a"
+  RAW_A="$TEST_TMP/raw-a"
+  OUT_A="$TEST_TMP/a.out"
+  run_q "$OUT_A" implementer --seat-file "$SEAT" \
+    --store "$STORE_A" --raw-dir "$RAW_A" --emit-record \
+    --dispatch-bin "$STUB"
+  assert_exit_code "$RUN_RC" "3" "unusable bwrap fails closed (exit 3) instead of emitting a record"
+  assert_contains "$(cat "$TEST_TMP/err.txt")" "required implementer sandbox failed its probe" "fail-closed exit names the sandbox probe"
+  assert_eq "$(wc -c <"$OUT_A" | tr -d ' ')" "0" "fail-closed exit prints no record"
+  assert_file_absent "$STORE_A" "fail-closed exit creates no --store"
+  assert_file_absent "$RAW_A" "fail-closed exit creates no --raw-dir"
 fi
 
 # --- (b) pins + constants match the sweep plan for the event-331 corpus ---
@@ -285,7 +310,9 @@ assert_eq "$(dir_snapshot "$EMPTY")" "$BEFORE_E" "seat-preview writes nothing un
 assert_file_absent "$TEST_TMP/no-write-store" "seat-preview does not create a store"
 
 # --- (f) preview equals the administration that just ran ---
-# Consumes case (a)'s record, so it is gated by the same sandbox probe.
+# Consumes case (a)'s record, so it runs only when (a) actually emitted one
+# (capability-missing hosts have no record to compare; (a) still asserted
+# fail-closed above).
 if [ "$IMPL_SANDBOX_OK" = 1 ]; then
 "$NODE_BIN" -e '
 const fs = require("fs");

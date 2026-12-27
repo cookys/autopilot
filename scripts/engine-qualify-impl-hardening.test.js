@@ -166,7 +166,23 @@ test('non-committed dispatch outcomes are contract violations; committed is the 
 });
 
 // ── parser / output bomb ──
-const hasBwrap = fs.existsSync('/usr/bin/bwrap');
+// Existence of /usr/bin/bwrap is not enough: on hosts whose kernel forbids
+// unprivileged user namespaces the binary exists but every sandbox probe
+// exits non-zero (verifyImplSandbox in scripts/engine-qualify.js fails
+// closed the same way). Probe once, mirroring that product probe, and skip
+// only when the host lacks the capability — a skip is not a pass; the other
+// tests still run.
+const hasBwrap = (() => {
+  if (!fs.existsSync('/usr/bin/bwrap')) return false;
+  const probe = spawnSync('/usr/bin/bwrap', [
+    '--die-with-parent', '--unshare-net',
+    '--ro-bind', '/usr', '/usr', '--ro-bind-try', '/bin', '/bin',
+    '--ro-bind-try', '/lib', '/lib', '--ro-bind-try', '/lib64', '/lib64',
+    '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/tmp',
+    '--clearenv', '--setenv', 'PATH', '/usr/bin:/bin', '--', 'true',
+  ], { encoding: 'utf8', timeout: 10_000 });
+  return !probe.error && probe.status === 0;
+})();
 test('an oracle module that floods stdout is the candidate oracle_miss, not a pass', { skip: !hasBwrap }, () => {
   const tree = fs.mkdtempSync(path.join(tempRoot, 'tree-'));
   fs.mkdirSync(path.join(tree, 'src'));

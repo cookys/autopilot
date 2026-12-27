@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- 待辦分流寫回：關 27 條、標嚴重度 54 條；其中 BL-0596（本席自報的 benchmark-hook-latency 紅燈）在乾淨樹整套 17/17 綠、不再重現，關閉（Fleet-Task 01MATM9N9QED9CK59VGQ7T1CK0）。
 - 派工自動提交新增 `build_dir` 排除：未追蹤且無已追蹤檔的 `dist`／`build` 等未被忽略的編譯目錄（除非 brief 的 SCOPE 點名）不再進 wrapper 提交，記入 `skipped_untracked`；`node_modules`／`target` 由 `_wt_junk_excludes_file` 排除、不列在 `skipped_untracked`（Fleet-Task 01MAVWCW8GK2PPGD4YKYMMP12Y）。
 - 派工收尾只移除本次自己建的工作樹，不再對整個倉庫跑 `git worktree prune`（Fleet-Task 01MAVHAE01V2YA1SP9XVHX5YJ9，no version bump）：三個收尾點（審查 pin 樹、目標倉庫 pre-commit 樹、`--reuse-branch` 的消失持有者）不 `--force`、移不掉就印路徑和原因並留著；持有者目錄確認不了真的不在（上層看不到、是掛載點、在 tmpfs）就停下、不移除登記。其他腳本與測試輔助碼對真倉庫的 prune 一併拿掉。
 - 稀疏簽出的工作樹收尾時也會收薄，展開後維持原本沒攤開的資料夾（Fleet-Task 01MAEJYZDRT45WT106MRXJZZ9K）。

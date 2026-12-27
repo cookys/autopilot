@@ -111,6 +111,107 @@ test('guardtool3 registered counter reads one own transcript', () => {
   allowed(run(base));
 });
 
+test('guarddays registered counter: multi-file and recent-days', () => {
+  const { projects, own, file, script, pins, run, base } = counterFixture('seat-ctx', counterSource);
+  const profile = path.dirname(projects);
+  const runP = (command, extra, cwdOverride = cwd) => call('Bash', { command }, { CLAUDE_CONFIG_DIR: profile }, cwdOverride, p => handle({ ...p, ...extra }, pins));
+  const sess = path.join(own, 'sess1.jsonl');
+  fs.writeFileSync(sess, '{}');
+  const two = path.join(own, 'two.jsonl');
+  fs.writeFileSync(two, '{}');
+  const subDir = path.join(own, 'sess1', 'subagents');
+  fs.mkdirSync(subDir, { recursive: true });
+  const agent = path.join(subDir, 'agent-abc.jsonl');
+  fs.writeFileSync(agent, '{}');
+  const otherDir = path.join(projects, '-other');
+  fs.mkdirSync(otherDir, { recursive: true });
+  const otherFile = path.join(otherDir, 'other.jsonl');
+  fs.writeFileSync(otherFile, '{}');
+  const tp = { transcript_path: sess, session_id: 'sess1' };
+  const multi = `node ${script} --transcripts ${file} --transcripts ${two}`;
+  // 1-2 multi allow
+  allowed(runP(multi, tp));
+  allowed(runP(`node ${script} --transcripts ${file} --also-transcripts ${two} --also-transcripts ${agent}`, tp));
+  // 3 recent allow
+  allowed(runP(`node ${script} --recent-days 7`, tp));
+  allowed(runP(`node ${script} unused --recent-days 7 --json`, tp));
+  allowed(runP(`node ${script} --recent-days 1`, tp));
+  allowed(runP(`node ${script} --recent-days 30 --seat a --now 123 --line`, tp));
+  // 4 cwd elsewhere, transcript_path still own
+  const otherRepo = fs.mkdtempSync(path.join(temp, 'other-repo-'));
+  allowed(runP(`node ${script} --recent-days 7`, tp, otherRepo));
+  // 5 single with and without transcript_path
+  allowed(runP(base, tp));
+  allowed(run(base));
+  // 6 other seat first / last
+  denied(runP(`node ${script} --transcripts ${otherFile} --transcripts ${two}`, tp));
+  denied(runP(`node ${script} --transcripts ${file} --transcripts ${otherFile}`, tp));
+  // 7 config-dir file, and .jsonl fake inside config dir
+  const settings = path.join(profile, 'settings.json');
+  fs.writeFileSync(settings, '{}');
+  denied(runP(`node ${script} --transcripts ${file} --also-transcripts ${settings}`, tp));
+  const fake = path.join(profile, 'fake.jsonl');
+  fs.writeFileSync(fake, '{}');
+  denied(runP(`node ${script} --transcripts ${file} --also-transcripts ${fake}`, tp));
+  // 8 symlink file and symlink subagents dir
+  const linkFile = path.join(own, 'link2.jsonl');
+  fs.symlinkSync(otherFile, linkFile);
+  denied(runP(`node ${script} --transcripts ${file} --also-transcripts ${linkFile}`, tp));
+  const otherSub = path.join(otherDir, 'sessX', 'subagents');
+  fs.mkdirSync(otherSub, { recursive: true });
+  const otherAgent = path.join(otherSub, 'agent-evil.jsonl');
+  fs.writeFileSync(otherAgent, '{}');
+  const linkSub = path.join(own, 'sessX');
+  fs.mkdirSync(linkSub, { recursive: true });
+  fs.symlinkSync(otherSub, path.join(linkSub, 'subagents'));
+  denied(runP(`node ${script} --transcripts ${file} --also-transcripts ${path.join(linkSub, 'subagents', 'agent-evil.jsonl')}`, tp));
+  // 9 cwd is other repo, multi includes that other project's file
+  const otherHash = otherRepo.replace(/[^a-zA-Z0-9]/g, '-');
+  const otherProj = path.join(projects, otherHash);
+  fs.mkdirSync(otherProj, { recursive: true });
+  const otherProjFile = path.join(otherProj, 'x.jsonl');
+  fs.writeFileSync(otherProjFile, '{}');
+  denied(runP(`node ${script} --transcripts ${file} --also-transcripts ${otherProjFile}`, tp, otherRepo));
+  // 10 fingerprint mismatch (extra space) for both shapes
+  fs.writeFileSync(script, counterSource + ' ');
+  denied(runP(multi, tp));
+  denied(runP(`node ${script} --recent-days 7`, tp));
+  fs.writeFileSync(script, counterSource);
+  // 11 directory / glob / forbidden options for both shapes
+  denied(runP(`node ${script} --transcripts ${file} --also-transcripts ${own}`, tp));
+  denied(runP(`node ${script} --transcripts ${file} --also-transcripts ${own}/*.jsonl`, tp));
+  denied(runP(`node ${script} --recent-days 7 --repo x`, tp));
+  denied(runP(multi + ' --old-repo x', tp));
+  denied(runP(multi + ' --out-dir x', tp));
+  denied(runP(`node ${script} --recent-days 7 --out-dir x`, tp));
+  // 12 chained / prefixed for both shapes
+  for (const suffix of ['; cat x', ' && cat x', ' | cat', '\ncat x', ' > x', ' &']) {
+    denied(runP(multi + suffix, tp));
+    denied(runP(`node ${script} --recent-days 7` + suffix, tp));
+  }
+  denied(runP('X=1 ' + multi, tp));
+  denied(runP(`X=1 node ${script} --recent-days 7`, tp));
+  // 13 bad N, duplicate, mutual exclusion
+  for (const bad of ['0', '31', '07', '1.5', '-1', '$N']) denied(runP(`node ${script} --recent-days ${bad}`, tp));
+  denied(runP(`node ${script} --recent-days`, tp));
+  denied(runP(`node ${script} --recent-days 7 --recent-days 7`, tp));
+  denied(runP(`node ${script} --recent-days 7 --transcripts ${file}`, tp));
+  denied(runP(`node ${script} --recent-days 7 --also-transcripts ${two}`, tp));
+  denied(runP(`node ${script} --recent-days 7 --days 3`, tp));
+  denied(runP(`node ${script} --recent-days 7 --hours 3`, tp));
+  // 14 transcript_path problems
+  denied(runP(`node ${script} --recent-days 7`, {}));
+  allowed(runP(`node ${script} --recent-days 7`, { transcript_path: sess }));
+  const tpLink = path.join(own, 'tplink.jsonl');
+  fs.symlinkSync(sess, tpLink);
+  denied(runP(`node ${script} --recent-days 7`, { transcript_path: tpLink, session_id: 'tplink' }));
+  const notProj = path.join(temp, 'notprojects', 'sess1.jsonl');
+  fs.mkdirSync(path.dirname(notProj), { recursive: true });
+  fs.writeFileSync(notProj, '{}');
+  denied(runP(`node ${script} --recent-days 7`, { transcript_path: notProj, session_id: 'sess1' }));
+  denied(runP(`node ${script} --recent-days 7`, { transcript_path: sess, session_id: 'different' }));
+});
+
 test('guarddoc1 setsid wrapper and subshell', async (t) => {
   const repo = fs.mkdtempSync(path.join(cwd, 'guarddoc1-'));
   fs.mkdirSync(path.join(repo, 'tests'));

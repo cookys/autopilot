@@ -4188,23 +4188,66 @@ function registeredCounter(command, scriptPath, payload, pins) {
   const [node, script, ...args] = tokens.map(t => t.value);
   if (node !== 'node' || script !== scriptPath || !path.isAbsolute(script)) return false;
 
-  let file;
+  const files = [];
+  let recentDays = null;
+  let hasHours = false, hasDays = false, hasPrimary = false;
   for (let i = args[0] === 'unused' ? 1 : 0; i < args.length; i++) {
     const flag = args[i];
     if (flag === '--line' || flag === '--json') continue;
-    if (flag === '--transcripts') {
-      if (file !== undefined) return false;
-      file = args[++i];
-      if (!file || !path.isAbsolute(file) || !file.endsWith('.jsonl')) return false;
+    if (flag === '--transcripts' || flag === '--also-transcripts') {
+      if (flag === '--transcripts') hasPrimary = true;
+      const value = args[++i];
+      if (!value || !path.isAbsolute(value) || !value.endsWith('.jsonl')) return false;
+      files.push(value);
+    } else if (flag === '--recent-days') {
+      if (recentDays !== null) return false;
+      const value = args[++i];
+      if (!value || !/^[1-9][0-9]?$/.test(value) || Number(value) > 30) return false;
+      recentDays = value;
     } else if (['--seat', '--hours', '--days', '--now'].includes(flag)) {
+      if (flag === '--hours') hasHours = true;
+      if (flag === '--days') hasDays = true;
       const value = args[++i];
       if (!value || value.startsWith('--') || !/^[A-Za-z0-9._-]+$/.test(value)) return false;
     } else return false;
   }
-  if (!file) return false;
+  if (recentDays !== null) {
+    if (files.length || hasHours || hasDays) return false;
+    // Seat project dir from this session's own transcript_path only, never cwd/env.
+    try {
+      const tp = payload?.transcript_path;
+      if (typeof tp !== 'string' || !path.isAbsolute(tp) || !tp.endsWith('.jsonl')) return false;
+      if (!fs.lstatSync(tp).isFile() || fs.lstatSync(tp).isSymbolicLink()) return false;
+      const realTp = fs.realpathSync(tp);
+      if (path.basename(path.dirname(path.dirname(realTp))) !== 'projects') return false;
+      if (payload.session_id && payload.session_id !== path.basename(tp, '.jsonl')) return false;
+    } catch { return false; }
+  } else {
+    if (!files.length || !hasPrimary) return false;
+  }
   try {
-    const real = fs.realpathSync(file);
-    if (!real.endsWith('.jsonl') || !ownProjectRel(real, payload) || !fs.statSync(real).isFile()) return false;
+    if (!recentDays && files.length >= 2) {
+      const tp = payload?.transcript_path;
+      if (typeof tp !== 'string' || !path.isAbsolute(tp) || !tp.endsWith('.jsonl')) return false;
+      if (!fs.lstatSync(tp).isFile() || fs.lstatSync(tp).isSymbolicLink()) return false;
+      const realTp = fs.realpathSync(tp);
+      const dir = path.dirname(realTp);
+      if (path.basename(path.dirname(dir)) !== 'projects') return false;
+      if (payload.session_id && payload.session_id !== path.basename(tp, '.jsonl')) return false;
+      for (const file of files) {
+        const real = fs.realpathSync(file);
+        if (!real.endsWith('.jsonl') || !fs.statSync(real).isFile()) return false;
+        // Strict shapes: <dir>/<name>.jsonl or <dir>/<session>/subagents/agent-<name>.jsonl
+        const rel = path.relative(dir, real);
+        const parts = rel.split(path.sep);
+        const ok = !rel.startsWith('..' + path.sep) && rel !== '..'
+          && (parts.length === 1 || (parts.length === 3 && parts[1] === 'subagents' && parts[2].startsWith('agent-')));
+        if (!ok) return false;
+      }
+    } else if (!recentDays) {
+      const real = fs.realpathSync(files[0]);
+      if (!real.endsWith('.jsonl') || !ownProjectRel(real, payload) || !fs.statSync(real).isFile()) return false;
+    }
     if (!fs.lstatSync(script).isFile()) return false;
     const digest = require('node:crypto').createHash('sha256').update(fs.readFileSync(script)).digest('hex');
     return Object.values(pins).includes(digest);

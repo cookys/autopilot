@@ -17,6 +17,7 @@ const path = require('path');
 const {
   runQualification,
   verifyPinnedBrainEvaluationAssets,
+  verifySandboxRuntime,
 } = require('./engine-qualify');
 const {
   appendStrikeRecord,
@@ -217,7 +218,109 @@ function recordBrainRow(row, scorecardName, capDir) {
   return { result, scDir };
 }
 
+const SCHEMA_PATH = path.join(__dirname, '..', 'schemas', 'capability-evidence.schema.json');
+
+// Sandbox-free families. runQualification() fails closed on its bwrap isolation probe
+// (engine-qualify.js verifySandboxRuntime), so on a host where non-privileged user
+// namespaces are disabled no brain administration is reachable at all. These two
+// families need no sandbox — pinned asset hashes are plain file reads, and the
+// pre-change fixture is schema validation over a literal object — so they run BEFORE
+// the capability probe and a SKIP still exercises them.
+function runSandboxFreeChecks() {
+  const pinned = verifyPinnedBrainEvaluationAssets();
+  check(/^[a-f0-9]{64}$/u.test(pinned.generator_hash)
+    && /^[a-f0-9]{64}$/u.test(pinned.grader_hash)
+    && /^[a-f0-9]{64}$/u.test(pinned.corpus_hash),
+  'brain generator/grader/corpus are hash-pinned');
+
+  // Pre-change fixture direction (P3 acceptance): an old reviewer-shape record must
+  // still validate through the original trial branch after the additive extension.
+  const { spawnSync } = require('child_process');
+  const schema = readJson(SCHEMA_PATH, 'capability evidence schema');
+  const hex = (character) => character.repeat(64);
+  const preChangeFixture = {
+    schema_version: 1,
+    evidence_id: hex('1'),
+    evidence_hash: hex('1'),
+    source: 'internal_eval',
+    source_ref: 'engine-qualify:reviewer-v2',
+    state: 'qualified',
+    role: 'reviewer',
+    scope: { task_classes: ['code_review'], domains: ['repository'], languages: ['en'], tool_surface: [] },
+    scope_hash: hex('2'),
+    identity: identityFixture,
+    identity_hash: hex('3'),
+    grant_identity_hash: hex('3'),
+    issued_at: '2026-08-01T00:00:00.000Z',
+    observed_at: '2026-08-01T00:00:00.000Z',
+    methodology: {
+      kind: 'role_eval',
+      name: 'reviewer-metamorphic-executable',
+      version: '4.1.0',
+      corpus_version: 'reviewer-known-bad-clean-v2',
+      corpus_manifest_hash: hex('4'),
+      thresholds: {
+        min_trials: 2, min_known_bad_cases: 9, min_critical_cases: 4,
+        max_false_pass_critical: 0, min_clean_cases: 9, max_clean_false_positives: 0,
+      },
+      basis: null,
+    },
+    trials: [{
+      trial_id: 'trial-old-1',
+      observed_at: '2026-08-01T00:00:00.000Z',
+      known_bad_total: 9, known_bad_caught: 9, critical_total: 4, false_pass_critical: 0,
+      clean_total: 9, clean_false_positives: 0, corpus_manifest_hash: hex('4'),
+      artifact_oracle: { kind: 'executable', oracle_hash: hex('5'), result_set_hash: hex('6'), independent: true, passed: true },
+      mutation_validation: {
+        target_id: 'case-1', original_hash: hex('7'), mutated_hash: hex('8'),
+        original_verdict: 'fail', mutated_verdict: 'pass', oracle_rejected: true,
+      },
+    }],
+    trial_set_hash: hex('9'),
+    revocation: null,
+    supersedes: null,
+  };
+  const preChangeResult = validateJsonSchema(schema, preChangeFixture);
+  check(preChangeResult.valid === true,
+    `pre-change reviewer-shape fixture still validates (${JSON.stringify(preChangeResult.errors).slice(0, 300)})`);
+  const oldFixturePath = path.join(tempRoot, 'pre-change-record.json');
+  fs.writeFileSync(oldFixturePath, JSON.stringify(preChangeFixture));
+  const cliOld = spawnSync(process.execPath, [
+    path.join(__dirname, 'validate-json-schema.js'),
+    '--schema', SCHEMA_PATH, '--document', oldFixturePath,
+  ], { encoding: 'utf8' });
+  check(cliOld.status === 0,
+    `pre-change fixture revalidates via the validate-json-schema CLI (${(cliOld.stdout || '').slice(0, 200)})`);
+}
+
+// Probe through the SAME gate the product applies, so this suite can neither skip
+// something the product would have run nor run something the product would refuse.
+// Returns the refusal message, or null when a brain administration is reachable.
+function brainAdministrationRefusal() {
+  try {
+    verifySandboxRuntime();
+    return null;
+  } catch (error) {
+    return error.message;
+  }
+}
+
 function main() {
+  runSandboxFreeChecks();
+
+  const refusal = brainAdministrationRefusal();
+  if (refusal) {
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+    process.stdout.write(
+      `SKIP engine-qualify-brain.test.js: no brain administration is reachable on this host — ${refusal}\n`
+      + `SKIP IS NOT A PASS: ${assertions} sandbox-free assertions ran above; every sandbox-bound\n`
+      + 'assertion (golden run, deviant candidates, strike fold, budget and transport outcomes) did\n'
+      + 'NOT run, so this says nothing about whether a brain seat qualifies.\n');
+    // Return rather than process.exit(0): the SKIP wording is the whole point of this
+    // branch, and an explicit exit can drop buffered stdout before it is flushed.
+    return;
+  }
+
   // Raw exchanges must be joinable to the record. The record sorts its trials by
   // trial_id; the raw files are in administration order, so the filename alone is
   // the wrong key (verified on store event 58, where brain-trial-1 is record
@@ -237,12 +340,6 @@ function main() {
   }
   check(new Set(orderMap.files.map((e) => e.trial_id)).size === 2,
     'the map distinguishes the two trials');
-
-  const pinned = verifyPinnedBrainEvaluationAssets();
-  check(/^[a-f0-9]{64}$/u.test(pinned.generator_hash)
-    && /^[a-f0-9]{64}$/u.test(pinned.grader_hash)
-    && /^[a-f0-9]{64}$/u.test(pinned.corpus_hash),
-  'brain generator/grader/corpus are hash-pinned');
 
   // --- golden run ---------------------------------------------------------------
   const perfect = runMode('perfect', 'store-perfect');
@@ -294,62 +391,6 @@ function main() {
   const schemaResult = validateJsonSchema(schema, record);
   check(schemaResult.valid === true,
     `brain evidence record validates against the JSON schema (${JSON.stringify(schemaResult.errors).slice(0, 300)})`);
-  // Pre-change fixture direction (P3 acceptance): an old reviewer-shape record must
-  // still validate through the original trial branch after the additive extension.
-  const hex = (character) => character.repeat(64);
-  const preChangeFixture = {
-    schema_version: 1,
-    evidence_id: hex('1'),
-    evidence_hash: hex('1'),
-    source: 'internal_eval',
-    source_ref: 'engine-qualify:reviewer-v2',
-    state: 'qualified',
-    role: 'reviewer',
-    scope: { task_classes: ['code_review'], domains: ['repository'], languages: ['en'], tool_surface: [] },
-    scope_hash: hex('2'),
-    identity: identityFixture,
-    identity_hash: hex('3'),
-    grant_identity_hash: hex('3'),
-    issued_at: '2026-08-01T00:00:00.000Z',
-    observed_at: '2026-08-01T00:00:00.000Z',
-    methodology: {
-      kind: 'role_eval',
-      name: 'reviewer-metamorphic-executable',
-      version: '4.1.0',
-      corpus_version: 'reviewer-known-bad-clean-v2',
-      corpus_manifest_hash: hex('4'),
-      thresholds: {
-        min_trials: 2, min_known_bad_cases: 9, min_critical_cases: 4,
-        max_false_pass_critical: 0, min_clean_cases: 9, max_clean_false_positives: 0,
-      },
-      basis: null,
-    },
-    trials: [{
-      trial_id: 'trial-old-1',
-      observed_at: '2026-08-01T00:00:00.000Z',
-      known_bad_total: 9, known_bad_caught: 9, critical_total: 4, false_pass_critical: 0,
-      clean_total: 9, clean_false_positives: 0, corpus_manifest_hash: hex('4'),
-      artifact_oracle: { kind: 'executable', oracle_hash: hex('5'), result_set_hash: hex('6'), independent: true, passed: true },
-      mutation_validation: {
-        target_id: 'case-1', original_hash: hex('7'), mutated_hash: hex('8'),
-        original_verdict: 'fail', mutated_verdict: 'pass', oracle_rejected: true,
-      },
-    }],
-    trial_set_hash: hex('9'),
-    revocation: null,
-    supersedes: null,
-  };
-  const preChangeResult = validateJsonSchema(schema, preChangeFixture);
-  check(preChangeResult.valid === true,
-    `pre-change reviewer-shape fixture still validates (${JSON.stringify(preChangeResult.errors).slice(0, 300)})`);
-  const oldFixturePath = path.join(tempRoot, 'pre-change-record.json');
-  fs.writeFileSync(oldFixturePath, JSON.stringify(preChangeFixture));
-  const cliOld = spawnSync(process.execPath, [
-    path.join(__dirname, 'validate-json-schema.js'),
-    '--schema', schemaPath, '--document', oldFixturePath,
-  ], { encoding: 'utf8' });
-  check(cliOld.status === 0,
-    `pre-change fixture revalidates via the validate-json-schema CLI (${(cliOld.stdout || '').slice(0, 200)})`);
 
   // Kernel scope pin: a qualified brain record under any other scope is REFUSED at
   // compile time (QC 2026-08-17, sol brain-scope-policy red case).

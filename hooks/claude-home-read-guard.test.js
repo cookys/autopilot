@@ -7721,3 +7721,400 @@ test('protected settings read after a captured file gate is denied', () => {
   fs.writeFileSync(sha, 'abc\n');
   denied(call('Bash', { command: `s=$(cat ${sha}); bash ${script} $s x; cat ${home}/.claude/settings.json` }));
 });
+
+function grepFixture(symlinkProjects = false) {
+  const dir = fs.mkdtempSync(path.join(temp, 'grep-repo-'));
+  const testsDir = path.join(dir, 'tests');
+  fs.mkdirSync(testsDir, { recursive: true });
+  for (let i = 0; i < 420; i++) fs.writeFileSync(path.join(testsDir, `f${i}.bats`), 'echo x\n');
+  fs.writeFileSync(path.join(testsDir, 'lint.bats'), 'echo x\n');
+  fs.mkdirSync(path.join(dir, 'bin'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'bin', 'gate-run.sh'), 'echo run "$@"\n');
+  let configDir; let projects;
+  if (symlinkProjects) {
+    const h2 = path.join(temp, 'homes', `symhome-${process.pid}-${Math.random().toString(36).slice(2)}`);
+    const realProjects = path.join(h2, '.claude', 'projects-store');
+    fs.mkdirSync(path.join(h2, '.claude'), { recursive: true });
+    fs.mkdirSync(realProjects, { recursive: true });
+    fs.symlinkSync(realProjects, path.join(h2, '.claude', 'projects'));
+    configDir = path.join(h2, '.claude');
+    projects = path.join(h2, '.claude', 'projects');
+  } else {
+    configDir = path.join(home, '.claude');
+    projects = path.join(configDir, 'projects');
+  }
+  const P = `'tests/(operator-|claude-session-revive)[^/]*bats$'`;
+  const run = command => call('Bash', { command });
+  const wrap = cmd => `cd ${dir}; ssh -n u@h.invalid true; ${cmd} > o 2>&1`;
+  return { dir, testsDir, configDir, projects, P, run, wrap };
+}
+test('grep pattern in a multiline gate command is allowed (normal config dir)', () => {
+  const { dir, configDir, P, run } = grepFixture(false);
+  const command = [
+    `C=${dir}; cd ${dir}; pkill -TERM -f "[g]ate-run.sh x"; ssh -o BatchMode=yes -n u@h.invalid "cd / && sudo -n /usr/local/sbin/gate-exec cancel x" | head -2`,
+    `S=abc; T=$(git -C $C/wt ls-tree -r --name-only $S tests | grep -E ${P} | tr '\\n' ' ')`,
+    `(GATE_EXEC=1 setsid nohup timeout 14000 bin/gate-run.sh $S $T tests/lint.bats > $C/o.gate 2>&1 </dev/null &)`,
+    `sleep 3; tail -n 2 $C/o.gate | cut -c1-200`,
+  ].join('\n');
+  allowed(run(command));
+});
+test('grep pattern in a multiline gate command is allowed (projects symlink)', () => {
+  const { dir, configDir, P, run } = grepFixture(true);
+  const command = [
+    `C=${dir}; cd ${dir}; pkill -TERM -f "[g]ate-run.sh x"; ssh -o BatchMode=yes -n u@h.invalid "cd / && sudo -n /usr/local/sbin/gate-exec cancel x" | head -2`,
+    `S=abc; T=$(git -C $C/wt ls-tree -r --name-only $S tests | grep -E ${P} | tr '\\n' ' ')`,
+    `(GATE_EXEC=1 setsid nohup timeout 14000 bin/gate-run.sh $S $T tests/lint.bats > $C/o.gate 2>&1 </dev/null &)`,
+    `sleep 3; tail -n 2 $C/o.gate | cut -c1-200`,
+  ].join('\n');
+  allowed(run(command));
+});
+test('grep family patterns over tests listing are allowed', () => {
+  for (const symlink of [false, true]) {
+    const { P, wrap, run } = grepFixture(symlink);
+    allowed(run(wrap(`git ls-tree HEAD tests | grep -E ${P}`)));
+    allowed(run(wrap(`ls tests | egrep ${P}`)));
+    allowed(run(wrap(`ls tests | fgrep ${P}`)));
+    allowed(run(wrap(`ls tests | rg ${P}`)));
+  }
+});
+test('grep pattern via -e and --regexp forms are allowed', () => {
+  for (const symlink of [false, true]) {
+    const { P, wrap, run } = grepFixture(symlink);
+    allowed(run(wrap(`ls tests | grep -E -e ${P}`)));
+    allowed(run(wrap(`ls tests | grep -E --regexp=${P}`)));
+    allowed(run(wrap(`ls tests | grep -nEe ${P}`)));
+    allowed(run(wrap(`grep -nE ${P} tests/lint.bats`)));
+  }
+});
+test('grep with a config-dir operand is denied', () => {
+  for (const symlink of [false, true]) {
+    const { P, configDir, wrap, run } = grepFixture(symlink);
+    denied(run(wrap(`grep -E ${P} ${configDir}/settings.json`)));
+    denied(run(wrap(`grep -rE ${P} ${configDir}`)));
+    denied(run(wrap(`grep -E ${P} ~/${path.relative(home, configDir)}/settings.json`)));
+    const v = configDir;
+    denied(run(wrap(`V=${v}; grep -rE ${P} $V`)));
+    denied(run(wrap(`grep -E -e ${P} ${configDir}/settings.json`)));
+    denied(run(wrap(`grep -f ${configDir}/settings.json tests/lint.bats`)));
+    denied(run(wrap(`grep -E ${P} tests/lint.bats ${configDir}/settings.json`)));
+    denied(run(wrap(`grep -E ${P} < ${configDir}/settings.json`)));
+    denied(run(wrap(`grep -E "$(cat ${configDir}/settings.json)" tests/lint.bats`)));
+    denied(run(wrap(`ls tests | grep -E ${P} > ${configDir}/x`)));
+  }
+});
+test('grep over other seats transcripts is denied', () => {
+  for (const symlink of [false, true]) {
+    const { P, projects, wrap, run } = grepFixture(symlink);
+    fs.mkdirSync(path.join(projects, '-other'), { recursive: true });
+    fs.writeFileSync(path.join(projects, '-other', 'z.jsonl'), '{}');
+    denied(run(wrap(`grep -E ${P} ${projects}/-other/z.jsonl`)));
+    denied(run(wrap(`grep -rE ${P} ${projects}/-other`)));
+    denied(run(wrap(`grep -lE ${P} ${projects}/*/*.jsonl`)));
+  }
+});
+test('grep pattern that is also a file operand is denied', () => {
+  for (const symlink of [false, true]) {
+    const { configDir, wrap, run } = grepFixture(symlink);
+    denied(run(wrap(`grep -E '${configDir}/*' ${configDir}/*`)));
+  }
+});
+test('grep redefined as a function is judged without the pattern allowance', () => {
+  const { configDir, wrap, run } = grepFixture(false);
+  denied(run(wrap(`grep() { cat "$1"; }; grep '${configDir}/settings*'`)));
+});
+
+test('次數命令：帶環境設定的形狀', () => {
+  const { script, run, base, file, projects } = counterFixture('seat-ctx', counterSource);
+  const profile = path.dirname(projects);
+  // Use the fixture's own pins with payload extras:
+  const pins = { 'seat-ctx': require('node:crypto').createHash('sha256').update(counterSource).digest('hex') };
+  const runTp = (command, extra) => call('Bash', { command }, { CLAUDE_CONFIG_DIR: profile }, cwd, p => handle({ ...p, ...extra }, pins));
+  const own = path.join(projects, ownHash);
+  const sess = path.join(own, 'sess1.jsonl'); fs.writeFileSync(sess, '{}');
+  const two = path.join(own, 'two.jsonl'); fs.writeFileSync(two, '{}');
+  const tp = { transcript_path: sess, session_id: 'sess1' };
+  const tmpHome = path.join(temp, 'sandbox-home-x'); fs.mkdirSync(tmpHome, { recursive: true });
+  const fakeHome2 = path.join(temp, 'homes', 'fakehome2-x'); fs.mkdirSync(fakeHome2, { recursive: true });
+  const general = path.join(temp, 'general-x.js'); fs.writeFileSync(general, 'console.log(1)\n');
+  // allowed shapes
+  allowed(runTp(`node ${script} --recent-days 7`, tp));
+  allowed(runTp(`node ${script} --transcripts ${file} --transcripts ${two}`, tp));
+  allowed(run(`HOME=${tmpHome} node ${general}`));
+  allowed(run(`HOME=${tmpHome} node --test ${general}`));
+  const prefixes = [
+    `HOME=${tmpHome} `, `HOME=${fakeHome2} `, `CLAUDE_CONFIG_DIR=${tmpHome}/x `, `CLAUDE_CODE_SESSION_ID=zzzzzzzz `,
+    `NODE_OPTIONS=--require=${tmpHome}/x.js `, `env HOME=${tmpHome} `, `env -i HOME=${tmpHome} `,
+  ];
+  for (const pre of prefixes) {
+    denied(runTp(`${pre}node ${script} --recent-days 7`, tp));
+    denied(runTp(`${pre}node ${script} --transcripts ${file} --transcripts ${two}`, tp));
+  }
+  denied(runTp(`export HOME=${tmpHome}; node ${script} --recent-days 7`, tp));
+  denied(runTp(`export HOME=${tmpHome}; node ${script} --transcripts ${file} --transcripts ${two}`, tp));
+});
+
+// 01MATMAXSKJW23Q3356C76WXA7: content-fingerprint exception for registered runner scripts.
+// A pinned runner (RUNNER_PINS injected through handle()'s third arg here, never via env)
+// called as a literal script path may carry one $VAR plus tests/*.bats args as data.
+// Fresh fake home per case; the fake repo's bats/evil files each hold a line that would
+// write the fake home's config file, so an accidental scan-as-program shows up as a deny.
+// Each case runs in two worlds: projects a plain dir, projects a symlink.
+const runnerPinW = 'GATE_EXEC=1 setsid nohup timeout 7000';
+function runnerPinFixture(scriptBase = 'gate-run') {
+  const dir = fs.mkdtempSync(path.join(temp, 'runnerpin-'));
+  const homeDir = path.join(dir, 'home');
+  const profile = path.join(dir, 'profile');
+  const projects = path.join(profile, 'projects');
+  const own = path.join(projects, ownHash);
+  fs.mkdirSync(own, { recursive: true });
+  fs.mkdirSync(path.join(homeDir, '.claude'), { recursive: true });
+  const settings = path.join(homeDir, '.claude', 'settings.json');
+  const badLine = `echo x > ${settings}\n`;
+  fs.writeFileSync(settings, badLine);
+  const repo = path.join(homeDir, 'live', 'hangar');
+  fs.mkdirSync(path.join(repo, 'bin', 'lib'), { recursive: true });
+  fs.mkdirSync(path.join(repo, 'tests'), { recursive: true });
+  for (const f of ['tests/seat-launch.bats', 'tests/lint.bats', 'tests/evil.sh']) {
+    fs.writeFileSync(path.join(repo, f), badLine);
+  }
+  const scriptName = `${scriptBase}.sh`;
+  fs.writeFileSync(path.join(repo, 'bin', scriptName), '#!/bin/bash\nargs="$*"\nssh build-host "$args"\n');
+  fs.writeFileSync(path.join(repo, 'bin/lib/gate-host.sh'), '# shared gate host library\n');
+  const sha = (f) => require('node:crypto').createHash('sha256').update(fs.readFileSync(f)).digest('hex');
+  const pins = [{ namePrefix: 'gate-run-', script: sha(path.join(repo, 'bin', scriptName)), libs: { 'lib/gate-host.sh': sha(path.join(repo, 'bin/lib/gate-host.sh')) } }];
+  const run = (command, runnerPins = pins) => call('Bash', { command },
+    { HOME: homeDir, AUTOPILOT_CLAUDE_HOME_ROOTS: dir, CLAUDE_CONFIG_DIR: profile },
+    cwd, (p) => handle(p, undefined, runnerPins));
+  const symlinkProjects = () => {
+    fs.renameSync(projects, `${projects}-store`);
+    fs.symlinkSync(`${projects}-store`, projects);
+  };
+  return { dir, homeDir, repo, settings, projects, pins, run, symlinkProjects };
+}
+// build(fx) may mutate the fixture filesystem, then returns [command, wantAllow, runnerPins?] rows.
+function runnerPinCase(name, build) {
+  test(name, (t) => {
+    const fx = runnerPinFixture();
+    const cases = build(fx);
+    const runAll = () => {
+      for (const [command, wantAllow, runnerPins] of cases) {
+        const result = fx.run(command, runnerPins);
+        if (wantAllow) allowed(result); else denied(result);
+      }
+    };
+    t.test('world: projects is a plain dir', runAll);
+    t.test('world: projects is a symlink', () => { fx.symlinkProjects(); runAll(); });
+  });
+}
+const runnerPinGate = (fx, inner) => `cd ~/live/hangar; (${runnerPinW} ${inner} > ${path.join(fx.dir, 'o')} 2>&1 </dev/null &)`;
+
+runnerPinCase('01MATMAXSKJW23Q3356C76WXA7 case 1: pinned runner with $S and two bats args passes as data', (fx) => {
+  const C = path.join(fx.dir, 'state');
+  fs.mkdirSync(path.join(C, 'wt'), { recursive: true });
+  const cmd = [
+    `C=${C}; cd $C/wt; cat > $C/m.msg <<'E'`,
+    'line one of the message',
+    'line two of the message',
+    'line three of the message',
+    'E',
+    'git commit -qa -F $C/m.msg 2>/dev/null; S=$(git rev-parse HEAD); echo $S; git push -q origin HEAD:refs/heads/x 2>/dev/null; sha256sum bin/a | cut -c1-16',
+    `cd ~/live/hangar; (${runnerPinW} bin/gate-run.sh $S tests/seat-launch.bats tests/lint.bats > $C/o 2>&1 </dev/null &)`,
+    'sleep 3; tail -n 1 $C/o | cut -c1-200',
+  ].join('\n');
+  return [[cmd, true]];
+});
+
+runnerPinCase('01MATMAXSKJW23Q3356C76WXA7 case 2: runner prefixes and quoted variable shapes pass', (fx) => {
+  const O = `> ${path.join(fx.dir, 'o')} 2>&1`;
+  const gate = (prefix) => `cd ~/live/hangar; (${prefix ? `${prefix} ` : ''}bin/gate-run.sh $S tests/seat-launch.bats ${O} </dev/null &)`;
+  return [
+    [gate(''), true],
+    [gate('GATE_EXEC=1'), true],
+    [gate('setsid'), true],
+    [gate('nohup'), true],
+    [gate('timeout 7000'), true],
+    [gate(runnerPinW), true],
+    [`cd ~/live/hangar; (${runnerPinW} bin/gate-run.sh "$S" tests/seat-launch.bats ${O} </dev/null &)`, true],
+    [`cd ~/live/hangar; (${runnerPinW} bin/gate-run.sh \${S} tests/seat-launch.bats ${O} </dev/null &)`, true],
+  ];
+});
+
+runnerPinCase('01MATMAXSKJW23Q3356C76WXA7 case 3.1: runner content changed by one space is not pinned', (fx) => {
+  fs.appendFileSync(path.join(fx.repo, 'bin/gate-run.sh'), ' ');
+  return [[runnerPinGate(fx, 'bin/gate-run.sh $S tests/seat-launch.bats'), false]];
+});
+
+runnerPinCase('01MATMAXSKJW23Q3356C76WXA7 case 3.2: lib content changed by one space is not pinned', (fx) => {
+  fs.appendFileSync(path.join(fx.repo, 'bin/lib/gate-host.sh'), ' ');
+  return [[runnerPinGate(fx, 'bin/gate-run.sh $S tests/seat-launch.bats'), false]];
+});
+
+runnerPinCase('01MATMAXSKJW23Q3356C76WXA7 case 3.3: missing lib is not pinned', (fx) => {
+  fs.unlinkSync(path.join(fx.repo, 'bin/lib/gate-host.sh'));
+  return [[runnerPinGate(fx, 'bin/gate-run.sh $S tests/seat-launch.bats'), false]];
+});
+
+runnerPinCase('01MATMAXSKJW23Q3356C76WXA7 case 3.4: runner that is a symlink to the pinned file is not the pinned file', (fx) => {
+  const real = path.join(fx.repo, 'bin/gate-run.real');
+  fs.renameSync(path.join(fx.repo, 'bin/gate-run.sh'), real);
+  fs.symlinkSync(real, path.join(fx.repo, 'bin/gate-run.sh'));
+  return [[runnerPinGate(fx, 'bin/gate-run.sh $S tests/seat-launch.bats'), false]];
+});
+
+runnerPinCase('01MATMAXSKJW23Q3356C76WXA7 case 3.5: no pins injected', (fx) => {
+  return [[runnerPinGate(fx, 'bin/gate-run.sh $S tests/seat-launch.bats'), false, []]];
+});
+
+runnerPinCase('01MATMAXSKJW23Q3356C76WXA7 case 4: first arg must be exactly one bare variable', (fx) => {
+  const g = (first) => runnerPinGate(fx, `bin/gate-run.sh ${first} tests/seat-launch.bats`);
+  return [[g('$(cat x)'), false], [g('$S/x'), false], [g('x$S'), false]];
+});
+
+runnerPinCase('01MATMAXSKJW23Q3356C76WXA7 case 5: trailing args must all be tests/*.bats', (fx) => {
+  const g = (args) => runnerPinGate(fx, `bin/gate-run.sh $S ${args}`);
+  return [
+    [g('tests/evil.sh'), false],
+    [g('tests/../tests/seat-launch.bats'), false],
+    [g('$T tests/seat-launch.bats'), false],
+    [g('-x tests/seat-launch.bats'), false],
+  ];
+});
+
+runnerPinCase('01MATMAXSKJW23Q3356C76WXA7 case 6: env assignments bar the exception', (fx) => {
+  const O = `> ${path.join(fx.dir, 'o')} 2>&1`;
+  const seg = (x) => `cd ~/live/hangar; (${runnerPinW} ${x} bin/gate-run.sh $S tests/seat-launch.bats ${O} </dev/null &)`;
+  const pre = (p) => `${p}cd ~/live/hangar; (${runnerPinW} bin/gate-run.sh $S tests/seat-launch.bats ${O} </dev/null &)`;
+  return [
+    [seg('GATE_SSH=bash'), false],
+    [seg('BASH_ENV=tests/evil.sh'), false],
+    [seg('PATH=tests:$PATH'), false],
+    [seg('LD_PRELOAD=./x.so'), false],
+    [pre('export GATE_SSH=bash; '), false],
+    [pre('GATE_SSH=bash; '), false],
+    [pre('set -a; '), false],
+  ];
+});
+
+runnerPinCase('01MATMAXSKJW23Q3356C76WXA7 case 7: edit-then-run bars the exception (basename counts)', (fx) => {
+  const O = `> ${path.join(fx.dir, 'o')} 2>&1`;
+  const pre = (p) => `${p}cd ~/live/hangar; (${runnerPinW} bin/gate-run.sh $S tests/seat-launch.bats ${O} </dev/null &)`;
+  return [
+    [pre('cp tests/evil.sh bin/gate-run.sh; '), false],
+    [pre('echo x >> bin/lib/gate-host.sh; '), false],
+  ];
+});
+
+runnerPinCase('01MATMAXSKJW23Q3356C76WXA7 case 8: a bats path resolving into the protected config dir is not returned', (fx) => {
+  fs.unlinkSync(path.join(fx.repo, 'tests/seat-launch.bats'));
+  fs.symlinkSync(fx.settings, path.join(fx.repo, 'tests/seat-launch.bats'));
+  return [[runnerPinGate(fx, 'bin/gate-run.sh $S tests/seat-launch.bats'), false]];
+});
+
+runnerPinCase('01MATMAXSKJW23Q3356C76WXA7 case 9: other command shapes are judged as before', (fx) => {
+  const O = `> ${path.join(fx.dir, 'o')} 2>&1`;
+  const seg = (x) => `cd ~/live/hangar; (${runnerPinW} ${x} ${O} </dev/null &)`;
+  return [
+    [seg('bats $S tests/seat-launch.bats'), false],
+    [seg('bash $S tests/evil.sh'), false],
+    [seg('bash -s < tests/evil.sh'), false],
+    [seg('./tests/evil.sh $S'), false],
+  ];
+});
+
+// 01MATMAXSKJW23Q3356C76WXA7 (guardpin2): a command that is blocked anyway, whose reason comes
+// from a file redirectScriptDecision() read, and whose segment calls a literal script path whose
+// basename starts with a pin `namePrefix` and ends with `.sh` while that pin's fingerprint
+// drifted, gets the re-pin sentence instead of the usual reason. `namePrefix` never decides
+// allow. Same fixture as guardpin1 with the runner named gate-run-testhost.sh; injected pins
+// carry `namePrefix`. Fresh fixture (fresh state dir) per case; every case runs in both worlds.
+const repinSentence = '送測腳本改過了，請更新守門裡的指紋';
+function runnerRepinCase(name, build) {
+  test(name, (t) => {
+    const fx = runnerPinFixture('gate-run-testhost');
+    const cases = build(fx);
+    const runAll = () => {
+      for (const [command, wantAllow, runnerPins, check] of cases) {
+        const result = fx.run(command, runnerPins);
+        if (wantAllow) { allowed(result); continue; }
+        denied(result);
+        const reason = String(result?.hookSpecificOutput?.permissionDecisionReason || '');
+        if (check) check(reason);
+      }
+    };
+    t.test('world: projects is a plain dir', runAll);
+    t.test('world: projects is a symlink', () => { fx.symlinkProjects(); runAll(); });
+  });
+}
+
+runnerRepinCase('01MATMAXSKJW23Q3356C76WXA7 guardpin2 case 1: runner changed by one space — deny names the script to re-pin', (fx) => {
+  fs.appendFileSync(path.join(fx.repo, 'bin/gate-run-testhost.sh'), ' ');
+  return [[runnerPinGate(fx, 'bin/gate-run-testhost.sh $S tests/seat-launch.bats'), false, undefined, (reason) => {
+    assert.ok(reason.includes(repinSentence), reason);
+    assert.ok(reason.includes('gate-run-testhost.sh'), reason);
+  }]];
+});
+
+runnerRepinCase('01MATMAXSKJW23Q3356C76WXA7 guardpin2 case 2: lib changed by one space — deny names the lib, not the script', (fx) => {
+  fs.appendFileSync(path.join(fx.repo, 'bin/lib/gate-host.sh'), ' ');
+  return [[runnerPinGate(fx, 'bin/gate-run-testhost.sh $S tests/seat-launch.bats'), false, undefined, (reason) => {
+    assert.ok(reason.includes(repinSentence), reason);
+    assert.ok(reason.includes('gate-host.sh'), reason);
+    assert.ok(!reason.includes('gate-run-testhost.sh'), reason);
+  }]];
+});
+
+runnerRepinCase('01MATMAXSKJW23Q3356C76WXA7 guardpin2 case 3: missing lib — deny names the lib to re-pin', (fx) => {
+  fs.unlinkSync(path.join(fx.repo, 'bin/lib/gate-host.sh'));
+  return [[runnerPinGate(fx, 'bin/gate-run-testhost.sh $S tests/seat-launch.bats'), false, undefined, (reason) => {
+    assert.ok(reason.includes(repinSentence), reason);
+    assert.ok(reason.includes('gate-host.sh'), reason);
+  }]];
+});
+
+runnerRepinCase('01MATMAXSKJW23Q3356C76WXA7 guardpin2 case 4: pins match but a trailing arg is not bats — deny without the re-pin sentence', (fx) => {
+  return [[runnerPinGate(fx, 'bin/gate-run-testhost.sh $S tests/evil.sh'), false, undefined, (reason) => {
+    assert.ok(!reason.includes(repinSentence), reason);
+  }]];
+});
+
+runnerRepinCase('01MATMAXSKJW23Q3356C76WXA7 guardpin2 case 5: another script name, content not registered — deny without the re-pin sentence', (fx) => {
+  fs.writeFileSync(path.join(fx.repo, 'bin/other-runner.sh'), '#!/bin/bash\necho hi\n');
+  return [[runnerPinGate(fx, 'bin/other-runner.sh $S tests/seat-launch.bats'), false, undefined, (reason) => {
+    assert.ok(!reason.includes(repinSentence), reason);
+  }]];
+});
+
+runnerRepinCase('01MATMAXSKJW23Q3356C76WXA7 guardpin2 case 6: registered name, unregistered content, bats arg — deny', (fx) => {
+  fs.writeFileSync(path.join(fx.repo, 'bin/gate-run-testhost.sh'), '#!/bin/bash\necho not-registered\n');
+  return [[runnerPinGate(fx, 'bin/gate-run-testhost.sh $S tests/seat-launch.bats'), false]];
+});
+
+runnerRepinCase('01MATMAXSKJW23Q3356C76WXA7 guardpin2 case 7: all fingerprints match — allow', (fx) => {
+  const O = `> ${path.join(fx.dir, 'o')} 2>&1`;
+  return [[`cd ~/live/hangar; (${runnerPinW} bin/gate-run-testhost.sh $S tests/seat-launch.bats ${O} </dev/null &)`, true]];
+});
+
+runnerRepinCase('01MATMAXSKJW23Q3356C76WXA7 guardpin2 case 8: a gate-run- prefixed script whose content is not the registered one — deny names it to re-pin', (fx) => {
+  fs.writeFileSync(path.join(fx.repo, 'bin/gate-run-otherhost.sh'), '#!/bin/bash\nargs="$*"\nssh other-host "$args"\n');
+  return [[runnerPinGate(fx, 'bin/gate-run-otherhost.sh $S tests/seat-launch.bats'), false, undefined, (reason) => {
+    assert.ok(reason.includes(repinSentence), reason);
+    assert.ok(reason.includes('gate-run-otherhost.sh'), reason);
+  }]];
+});
+
+test('01MATMAXSKJW23Q3356C76WXA7 guardpin2: RUNNER_PINS is exported with namePrefix and digests and leaks no host name', () => {
+  const { RUNNER_PINS } = require('./claude-home-read-guard.js');
+  assert.ok(Array.isArray(RUNNER_PINS) && RUNNER_PINS.length >= 1);
+  for (const pin of RUNNER_PINS) {
+    // Every entry's keys are only namePrefix, script, libs — no host-bearing `name` field.
+    assert.deepEqual([...Object.keys(pin)].sort(), ['libs', 'namePrefix', 'script']);
+    assert.equal(pin.namePrefix, 'gate-run-');
+    assert.match(pin.script, /^[0-9a-f]{64}$/);
+    for (const want of Object.values(pin.libs || {})) assert.match(want, /^[0-9a-f]{64}$/);
+  }
+  // The whole table as JSON carries no host-related string besides the digests and
+  // lib/gate-host.sh: after stripping those, no runner script name with a host part remains.
+  const json = JSON.stringify(RUNNER_PINS);
+  const stripped = json.replace(/[0-9a-f]{64}/g, '').replace(/lib\/gate-host\.sh/g, '');
+  assert.ok(!/gate-run-[0-9]/.test(stripped), `host-bearing runner name leaked into RUNNER_PINS: ${json}`);
+});

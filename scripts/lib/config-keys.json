@@ -10682,13 +10682,58 @@
       "kind": "env",
       "audience": "user",
       "group": "residue",
-      "default": "5",
+      "default": null,
       "readers": [
         "scripts/lib/disk-guard.js"
       ],
       "doc": "docs/guide/settings-reference.md",
       "relates": [],
-      "summary": "Estimated GiB per dispatch lane on small disks."
+      "summary": "Explicit per-lane GiB reservation on small disks. When set to a valid number it wins over the measured estimate (checkout size plus build scratch, 512 MiB floor)."
+    },
+    {
+      "name": "disk_guard.fallback_roots",
+      "kind": "config_key",
+      "audience": "user",
+      "group": "residue",
+      "default": null,
+      "readers": [
+        "scripts/lib/disk-guard.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "AUTOPILOT_DISK_GUARD_FALLBACK_ROOTS"
+      ],
+      "summary": "Directories a dispatch worktree may be moved to when the primary disk fails the small-disk lane threshold. Array of existing absolute paths; used verbatim, never created. Unset (or invalid, which warns) falls back to scanning other local filesystems for an existing <mount>/worktrees directory.",
+      "type": "string_array",
+      "invalid_effect": "A non-array value warns and is ignored; the mount scan runs instead."
+    },
+    {
+      "name": "AUTOPILOT_DISK_GUARD_FALLBACK_ROOTS",
+      "kind": "env",
+      "audience": "user",
+      "group": "residue",
+      "default": null,
+      "readers": [
+        "scripts/lib/disk-guard.js"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [
+        "disk_guard.fallback_roots"
+      ],
+      "summary": "':'-separated fallback roots for dispatch worktrees; beats disk_guard.fallback_roots. Roots must already exist and be writable or owned by the caller."
+    },
+    {
+      "name": "AUTOPILOT_DISK_GUARD_FAKE_DU",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "scripts/lib/disk-guard.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "summary": "Test seam: path of a JSON file mapping absolute paths to du byte readings in scripts/lib/disk-guard.js; no real du runs while it is set."
     },
     {
       "name": "AUTOPILOT_DISK_GUARD_LARGE_MIN_GB",
@@ -10716,7 +10761,7 @@
       ],
       "doc": null,
       "relates": [],
-      "summary": "Test seam: path of a JSON file {\"free_pct\": N or [N, ...]} that replaces statfs in scripts/lib/disk-guard.js."
+      "summary": "Test seam: path of a JSON file {\"free_pct\": N or [N, ...]} or {\"total_bytes\":..,\"free_bytes\":..} that replaces statfs in scripts/lib/disk-guard.js; an optional \"mounts\":[{root,total_bytes,free_bytes}] list stands in for /proc/mounts and answers per-root readings."
     },
     {
       "name": "AUTOPILOT_LEAK_GUARD_HOSTS",

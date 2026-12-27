@@ -16378,13 +16378,18 @@ if [ "$WORKTREE_REUSED" -eq 0 ]; then
   _dg_extra=""
   [ "$_dg_reclaim" -eq 1 ] && _dg_extra="--reclaim"
   [ -z "$CHECKOUT_ESTIMATE_BYTES" ] || _dg_extra="$_dg_extra --estimated-bytes $CHECKOUT_ESTIMATE_BYTES"
-  _dg_out="$(node "$SELF_DIR/lib/disk-guard.js" check --path "$WT" --repo "$(git rev-parse --show-toplevel 2>/dev/null)" $_dg_extra 2>&1 >/dev/null)" && _dg_rc=0 || _dg_rc=$?
   # The original argv, verbatim, for the rerun line (ORIG_ARGS was captured before any shift).
   _dr_rerun=""
   if [ "${#ORIG_ARGS[@]}" -gt 0 ]; then
     _dr_rerun="$(printf '%q ' "$0" "${ORIG_ARGS[@]}")"
     _dr_rerun="${_dr_rerun% }"
   fi
+  # --fallback (fleet 01MAQ031YN7KN6CV80WHQQY7DN): when the primary disk fails the lane threshold,
+  # the guard itself picks a fitting fallback root (disk_guard.fallback_roots, else a scanned
+  # <mount>/worktrees) and announces it as "disk-guard: fallback-root: <root>"; WT is re-pointed
+  # below, before anything exists. A reclaim dispatch exists to clean the full disk — no fallback.
+  [ "$_dg_reclaim" -eq 1 ] || _dg_extra="$_dg_extra --fallback"
+  _dg_out="$(node "$SELF_DIR/lib/disk-guard.js" check --path "$WT" --repo "$(git rev-parse --show-toplevel 2>/dev/null)" --rerun-cmd "$_dr_rerun" $_dg_extra 2>&1 >/dev/null)" && _dg_rc=0 || _dg_rc=$?
   _dr_reason="${_dg_out:-disk-guard exited $_dg_rc without a reason}"
   # The row's reason is ONE line (the spec): the guard's first stderr line; the occupant detail
   # lines stay on the terminal via die_precondition, not in the ledger row.
@@ -16406,6 +16411,30 @@ if [ "$WORKTREE_REUSED" -eq 0 ]; then
     if node "$_dr_js" record --task "$_dr_task" --branch "$BRANCH" --label "$_dr_label" \
       --prompt-file "${PROMPT_FILE:-}" --reason "$_dr_reason" --rerun "$_dr_rerun" --kind guard_unreadable \
       >/dev/null 2>&1; then _DR_RECORDED=1; fi
+  fi
+  if [ "$_dg_rc" -eq 0 ]; then
+    # Fallback root chosen by the guard (fleet 01MAQ031YN7KN6CV80WHQQY7DN): re-point the worktree
+    # BEFORE anything exists, so the marker, the pending record and the manifest all carry the
+    # actual path. Downstream consumers already follow $WT from here: the sandbox binds the path
+    # as it is now, and reuse/residue/teardown work from the recorded absolute path. The
+    # nested-repo isolation check re-runs at the same strength as the placement block above —
+    # never loosened for the fallback location. disk-guard itself already skips fallback
+    # candidates inside any repo working tree in EVERY sandbox mode (fleet
+    # 01MAQ031YN7KN6CV80WHQQY7DN); this bwrap leg stays as the placement-time backstop.
+    _dg_root="$(printf '%s\n' "$_dg_out" | sed -n 's/^disk-guard: fallback-root: //p' | tail -n 1)"
+    if [ -n "$_dg_root" ]; then
+      # The move notice is the operator-facing record of the fallback (the guard's own stderr was
+      # captured into _dg_out and would otherwise never reach the terminal).
+      printf '%s\n' "$_dg_out" >&2
+      _wt_template="$_dg_root/$(basename "$_wt_template")"
+      WT="$(mktemp -u -d "$_wt_template")"
+      WT="$(realpath -m "$WT" 2>/dev/null)" \
+        || die_precondition "cannot canonicalize fallback worktree path"
+      if [ "$SANDBOX" = "bwrap" ] && _sbx_nested="$(sandbox_nested_repo "$WT")"; then
+        die_precondition "disk-guard fallback worktree $WT sits inside the working tree of a repo ($_sbx_nested); set disk_guard.fallback_roots to a directory outside every repo"
+      fi
+      unset _dg_root _sbx_nested
+    fi
   fi
 fi
 

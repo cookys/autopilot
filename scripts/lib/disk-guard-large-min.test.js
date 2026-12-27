@@ -120,3 +120,57 @@ test('g: invalid large min is unread on reclaim and on a small disk', () => {
   assert.match(large.stderr, /AUTOPILOT_DISK_GUARD_LARGE_MIN_GB is invalid; using 100 GiB/);
   assert.match(large.stderr, /< min 100G/);
 });
+
+// Lane-mode reservation (fleet 01MAQ031YN7KN6CV80WHQQY7DN) vs the large-disk floor: the measured
+// lane reservation already contains the checkout size, so the lane threshold line does not spend
+// the estimate again — but the reclaim, large-disk and percentage rules always do. A small primary
+// with a large fallback candidate must be judged on the free space left AFTER the checkout.
+// Fixture: 400 GiB primary, a 3 GiB checkout (-> 2x = 6 GiB/lane reservation, 25+6 = 31 GiB lane
+// threshold), and an optional fallback root whose own disk reads 600 GiB total.
+function runLane(opts = {}) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dg-lane-large-'));
+  const seam = path.join(home, 'statfs.json');
+  const cfg = path.join(home, 'config.json');
+  const runs = path.join(home, 'runs');
+  const fb = path.join(home, 'fb-worktrees');
+  fs.mkdirSync(runs);
+  fs.mkdirSync(fb);
+  const seamData = { total_bytes: 400 * GIB, free_bytes: Math.round(opts.primaryFreeGiB * GIB) };
+  if (opts.fbFreeGiB != null) {
+    seamData.mounts = [{ root: fb, total_bytes: 600 * GIB, free_bytes: Math.round(opts.fbFreeGiB * GIB) }];
+  }
+  fs.writeFileSync(seam, JSON.stringify(seamData));
+  if (opts.config !== undefined) fs.writeFileSync(cfg, opts.config);
+  const env = { ...process.env, HOME: home, AUTOPILOT_CONFIG_FILE: cfg, AUTOPILOT_DISPATCH_RUNS_DIR: runs, AUTOPILOT_DISK_GUARD_FAKE_STATFS: seam };
+  for (const name of ['AUTOPILOT_DISK_GUARD_LARGE_MIN_GB', 'AUTOPILOT_DISK_GUARD_MIN_FREE_PCT', 'AUTOPILOT_DISK_GUARD_FLOOR_GB', 'AUTOPILOT_DISK_GUARD_EST_GB', 'AUTOPILOT_DISK_GUARD_FALLBACK_ROOTS', 'AUTOPILOT_DISK_GUARD_FAKE_DU']) delete env[name];
+  // The candidate is configured, not scanned: the scan only finds <mount>/worktrees directories,
+  // while the fixture's seam entry answers statfs for the fallback root itself.
+  env.AUTOPILOT_DISK_GUARD_FALLBACK_ROOTS = fb;
+  const args = [GUARD, 'check', '--path', home, '--estimated-bytes', String(3 * GIB)];
+  if (opts.fallback) args.push('--fallback');
+  const r = spawnSync(process.execPath, args, { encoding: 'utf8', timeout: 25000, env });
+  fs.rmSync(home, { recursive: true, force: true });
+  return r;
+}
+
+test('lane mode: a measured reservation blocks a small primary without spending the checkout twice', () => {
+  // The reservation already contains the 3 GiB checkout, so 31 GiB free passes the 31 GiB
+  // threshold; a naive extra deduction of the estimate would refuse here.
+  assert.equal(runLane({ primaryFreeGiB: 31 }).status, 0);
+  const no = runLane({ primaryFreeGiB: 30 });
+  assert.equal(no.status, 3);
+  assert.match(no.stderr, /need 31G/);
+  assert.match(no.stderr, /estimate 6G\/lane/);
+});
+
+test('lane mode: a large fallback disk spends the checkout before the 100 GiB floor is applied', () => {
+  // Free exactly at the large-disk floor: after the 3 GiB checkout only 97 GiB remain, below the
+  // floor -> the candidate must be refused and the dispatch fails overall.
+  const atFloor = runLane({ primaryFreeGiB: 30, fallback: true, fbFreeGiB: 100 });
+  assert.equal(atFloor.status, 3, atFloor.stderr);
+  assert.doesNotMatch(atFloor.stderr, /fallback-root/);
+  // Floor plus the checkout: the checkout fits above the floor -> the candidate is used.
+  const above = runLane({ primaryFreeGiB: 30, fallback: true, fbFreeGiB: 103 });
+  assert.equal(above.status, 0, above.stderr);
+  assert.match(above.stderr, /fallback-root/);
+});

@@ -42,7 +42,7 @@ check_agent_file() {
   fi
   body="$(sed -n "$((closer + 1)),\$p" "$f")"
   hard_count="$(printf '%s\n' "$body" | awk '
-    in_section && /^#{1,6}[ \t]/ { exit }
+    in_section && /^#+[ \t]/ { exit }
     $0 == "## 硬邊界" { in_section = 1; next }
     in_section && /^- / { count++ }
     END { print count + 0 }')"

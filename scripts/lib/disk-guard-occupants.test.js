@@ -614,3 +614,71 @@ test('the printed cleanup command single-quotes paths and escapes embedded quote
     fs.rmSync(home, { recursive: true, force: true });
   }
 });
+
+// 7. A measured lane reservation already contains the checkout size, so enough() must not spend
+// the checkout bytes a second time (fleet 01MAQ031YN7KN6CV80WHQQY7DN).
+test('a measured lane estimate is not reduced by the checkout size a second time', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dg-nodouble7-'));
+  const runs = path.join(home, 'runs');
+  const seam = path.join(home, 'statfs.json');
+  fs.mkdirSync(runs);
+  // No --repo: nothing is measured, so the reservation is 2x the 10G checkout = 20G and the
+  // one-lane threshold is floor 25G + 20G = 45G. No live lane, no fallback.
+  const check = (freeGiB, extra = {}) => {
+    fs.writeFileSync(seam, JSON.stringify({ total_bytes: 400 * GIB, free_bytes: Math.round(freeGiB * GIB) }));
+    return spawnSync(process.execPath, [GUARD, 'check', '--path', home, '--estimated-bytes', String(10 * GIB)], {
+      encoding: 'utf8', timeout: 25000,
+      env: { ...GUARD_ENV, HOME: home, AUTOPILOT_DISPATCH_RUNS_DIR: runs, AUTOPILOT_DISK_GUARD_FAKE_STATFS: seam, ...extra },
+    });
+  };
+  try {
+    // Negative control: an explicit AUTOPILOT_DISK_GUARD_EST_GB estimate carries no checkout
+    // size, so the deduction still applies and 50G free refuses with 50 - 10 = 40 < 45.
+    const explicit = check(50, { AUTOPILOT_DISK_GUARD_EST_GB: '20' });
+    assert.equal(explicit.status, 3, explicit.stderr);
+    assert.match(explicit.stderr, /need 45G/);
+    // The measured reservation contains the checkout: 50G free covers the 45G threshold.
+    assert.equal(check(50).status, 0, 'spending the checkout twice turned 50G free into a refusal');
+    // 40G free stays below the 45G threshold with or without the single deduction.
+    assert.equal(check(40).status, 3);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+// 8. usableDir requires real write+search permission even when the directory is owned by us:
+// a first fallback directory with mode 500 is skipped and the next candidate is used
+// (fleet 01MAQ031YN7KN6CV80WHQQY7DN).
+test('a fallback directory without write permission is skipped even when owned by us', (t) => {
+  if (typeof process.getuid === 'function' && process.getuid() === 0) t.skip('root writes anyway');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dg-usabledir8-'));
+  const runs = path.join(home, 'runs');
+  const seam = path.join(home, 'statfs.json');
+  fs.mkdirSync(runs);
+  const ro = path.join(home, 'ro-pool');
+  const rw = path.join(home, 'rw-pool');
+  fs.mkdirSync(path.join(ro, 'worktrees'), { recursive: true });
+  fs.mkdirSync(path.join(rw, 'worktrees'), { recursive: true });
+  fs.chmodSync(path.join(ro, 'worktrees'), 0o500);
+  fs.writeFileSync(seam, JSON.stringify({
+    total_bytes: 400 * GIB,
+    free_bytes: Math.round(25.1 * GIB),
+    mounts: [
+      { root: ro, total_bytes: 300 * GIB, free_bytes: 200 * GIB },
+      { root: rw, total_bytes: 300 * GIB, free_bytes: 200 * GIB },
+    ],
+  }));
+  try {
+    const r = spawnSync(process.execPath, [GUARD, 'check', '--path', home, '--estimated-bytes', '4300', '--fallback'], {
+      encoding: 'utf8', timeout: 25000,
+      env: { ...GUARD_ENV, HOME: home, AUTOPILOT_DISPATCH_RUNS_DIR: runs, AUTOPILOT_DISK_GUARD_FAKE_STATFS: seam },
+    });
+    assert.equal(r.status, 0, r.stderr);
+    // The first (read-only) candidate is passed over; the second is announced.
+    assert.doesNotMatch(r.stderr, new RegExp(`fallback-root: ${ro.replace(/[^A-Za-z0-9/._-]/g, (c) => `\\${c}`)}/worktrees`));
+    assert.match(r.stderr, new RegExp(`fallback-root: ${rw.replace(/[^A-Za-z0-9/._-]/g, (c) => `\\${c}`)}/worktrees`));
+  } finally {
+    fs.chmodSync(path.join(ro, 'worktrees'), 0o700); // let the cleanup take the tree down
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});

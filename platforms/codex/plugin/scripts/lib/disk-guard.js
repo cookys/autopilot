@@ -30,14 +30,15 @@
 // "at least 1 GiB free" — the percentage and large-disk rules do not apply — so a P0 reclaim ticket
 // can still be dispatched on a nearly full disk; below 1 GiB it still refuses.
 // --estimated-bytes: what the coming checkout will write; it is taken off the free space before the
-// rule is applied, and the refusal names free, estimate and threshold. Omitted = unchanged.
+// rule is applied — except in lane mode with a measured reservation, which already contains the
+// checkout size — and the refusal names free, estimate and threshold. Omitted = unchanged.
 // --fallback: when the lane-threshold rule refuses the primary disk, try other roots with the same
 // threshold on that disk's own numbers: disk_guard.fallback_roots (string array, env
 // AUTOPILOT_DISK_GUARD_FALLBACK_ROOTS ':'-separated wins), else a scan of other local filesystems'
-// mount points for an existing, owned-or-writable <mount>/worktrees directory (nothing is created,
-// no host path hardcoded; the scan accepts local disk filesystems only — ext2/3/4, xfs, btrfs,
-// zfs, f2fs, bcachefs — never tmpfs, overlay, nfs, cifs or fuse; a configured root bypasses the
-// scan and that filter). A candidate inside any repository working tree (a .git entry anywhere
+// mount points for an existing, writable <mount>/worktrees directory (W_OK|X_OK, owner or not;
+// nothing is created, no host path hardcoded; the scan accepts local disk filesystems only — ext2/3/4,
+// xfs, btrfs, zfs, f2fs, bcachefs — never tmpfs, overlay, nfs, cifs or fuse; a configured root
+// bypasses the scan and that filter). A candidate inside any repository working tree (a .git entry anywhere
 // above it) is skipped in every sandbox mode. The first fitting root is announced on stderr as
 // "disk-guard: fallback-root: <root>" and the caller re-points the worktree there; none fitting →
 // refusal as below. A lane-mode refusal ends with a command that passes when copied verbatim
@@ -418,13 +419,13 @@ function configFallbackRoots() {
   return block.fallback_roots.filter((p) => typeof p === 'string' && p.trim());
 }
 
-// Existing directory owned by us or writable to us. Nothing is ever created.
+// Existing directory we can actually use: writable and enterable, owner or not — an own directory
+// with mode 500 still cannot hold a worktree. Nothing is ever created.
 function usableDir(p) {
   let st;
   try { st = fs.statSync(p); } catch { return false; }
   if (!st.isDirectory()) return false;
-  if (typeof process.getuid === 'function' && st.uid === process.getuid()) return true;
-  try { fs.accessSync(p, fs.constants.W_OK); return true; } catch { return false; }
+  try { fs.accessSync(p, fs.constants.W_OK | fs.constants.X_OK); return true; } catch { return false; }
 }
 
 // True when `p` sits inside a repository working tree: some directory from p upwards holds a .git
@@ -517,10 +518,16 @@ function main(argv) {
   const laneMode = !reclaim && !percent && Number.isFinite(free.total) && free.total < 500 * gib;
   let estimate = 0;
   let neededFor = () => 0;
+  // True when the reservation already contains the checkout size, so the bytes must not be spent
+  // twice: a measured estimate (perLaneEstimateGiB) adds the checkout itself. An explicit
+  // AUTOPILOT_DISK_GUARD_EST_GB estimate carries no checkout size, and no non-lane rule does,
+  // so only the measured-lane case skips the deduction.
+  let measuredLane = false;
   if (laneMode) {
     // An explicit AUTOPILOT_DISK_GUARD_EST_GB still wins; otherwise the reservation is measured.
     const explicitEst = configuredGb('AUTOPILOT_DISK_GUARD_EST_GB', -1);
     estimate = explicitEst >= 0 ? explicitEst : perLaneEstimateGiB(repo, checkoutEstimate);
+    measuredLane = explicitEst < 0;
     neededFor = (count) => floor + estimate * (1 + count);
   }
   // Read the config/env unless the large-disk floor can never refuse: --reclaim never consults it,
@@ -529,10 +536,13 @@ function main(argv) {
   const largeMin = !reclaim && Number.isFinite(free.total) && (free.total >= 500 * gib || (fallback && laneMode))
     ? largeDiskMinGb()
     : LARGE_MIN_DEFAULT;
+  // Checkout bytes this run will write are spent before the rule is applied — except in lane mode
+  // with a measured estimate, which already contains the checkout size and would count it twice.
+  // A percent-only fixture has no byte count to spend them from, so it keeps the plain percentage
+  // rule.
+  const spentCheckout = () => (measuredLane ? 0 : checkoutEstimate || 0);
   const enough = (space, count) => {
-    // The bytes this checkout will write are spent before the rule is applied. A percent-only
-    // fixture has no byte count to spend them from, so it keeps the plain percentage rule.
-    const left = space.bytes - (checkoutEstimate || 0);
+    const left = space.bytes - spentCheckout();
     if (reclaim) return left >= gib;
     if (space.total >= 500 * gib) return left >= largeMin * gib;
     if (!percent) return left >= neededFor(count) * gib;
@@ -604,9 +614,9 @@ function main(argv) {
   // artifacts when they cover the shortfall (then the caller's own argv), or the honest gap with
   // no command — never a command that fails again.
   if (laneMode && Number.isFinite(free.bytes)) {
-    const shortfallG = Math.ceil((Math.max(neededFor(flight.count) * gib - (free.bytes - (checkoutEstimate || 0)), 0) / gib) * 10) / 10;
+    const shortfallG = Math.ceil((Math.max(neededFor(flight.count) * gib - (free.bytes - spentCheckout()), 0) / gib) * 10) / 10;
     const sweepCmd = `node ${shQuote(path.join(__dirname, '..', 'reap-build-artifacts.js'))} sweep --repo ${shQuote(repo)} --idle-min 0`;
-    if (repo && reclaimableTotal > 0 && reclaimableTotal >= neededFor(flight.count) * gib - (free.bytes - (checkoutEstimate || 0))) {
+    if (repo && reclaimableTotal > 0 && reclaimableTotal >= neededFor(flight.count) * gib - (free.bytes - spentCheckout())) {
       process.stderr.write(rerunCmd
         ? `disk-guard: shortfall ${shortfallG}G; to make the rerun pass now: ${sweepCmd} && ${rerunCmd}\n`
         : `disk-guard: shortfall ${shortfallG}G; ${sweepCmd} frees about ${human(reclaimableTotal)}\n`);

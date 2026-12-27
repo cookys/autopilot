@@ -290,9 +290,41 @@ test('negative control: endpoints.env rejects a lookalike TRANSPORT key', () => 
   assert.equal(keyAllowed('AUTOPILOT_ENDPOINT_LLMGW_TRANSPORTX'), false);
 });
 
+const { versionBinaryFor } = require('./lib/runner-binary');
+
+// seat-preview derives --runner-version fail-closed from the runner's version
+// binary (scripts/lib/runner-binary.js: missing_binary -> exit 2). A host
+// without that binary cannot exercise the derivation at all, so the
+// seat-preview cases skip (not pass) there; with the binary present they
+// still assert exit 0 and the argv identity. PATH-only probe: never HOME.
+// Returns true when the test was skipped (caller must return at once —
+// t.skip() marks the test but does not stop the callback).
+function skipIfRunnerBinaryMissing(t, seat) {
+  let runner;
+  try {
+    runner = JSON.parse(fs.readFileSync(seat, 'utf8')).runner;
+  } catch {
+    return false; // unreadable seat must fail the assertion below, not skip
+  }
+  const binary = versionBinaryFor(runner);
+  if (!binary) return false; // unknown runner must fail below, not skip
+  const found = (process.env.PATH || '').split(path.delimiter).some((dir) => {
+    try {
+      fs.accessSync(path.join(dir, binary), fs.constants.X_OK);
+      return fs.statSync(path.join(dir, binary)).isFile();
+    } catch { return false; }
+  });
+  if (!found) {
+    t.skip(`SKIP (not a pass): runner binary '${binary}' for runner '${runner}' is missing on this host (missing_binary)`);
+    return true;
+  }
+  return false;
+}
+
 for (const role of ROLES) {
-  test(`seat-preview ${role} glimmer-1.5 exits 0 and prints argv`, () => {
+  test(`seat-preview ${role} glimmer-1.5 exits 0 and prints argv`, (t) => {
     const seat = path.join(SEAT_DIR, `${role}.json`);
+    if (skipIfRunnerBinaryMissing(t, seat)) return;
     const res = spawnSync(process.execPath, [
       QUALIFY, 'seat-preview', '--role', role, '--seat-file', seat,
     ], { encoding: 'utf8', timeout: 30000 });
@@ -306,10 +338,11 @@ for (const role of ROLES) {
   });
 }
 
-test('any two roles do not share the same semantic-fingerprint', () => {
+test('any two roles do not share the same semantic-fingerprint', (t) => {
   const prints = {};
   for (const role of ROLES) {
     const seat = path.join(SEAT_DIR, `${role}.json`);
+    if (skipIfRunnerBinaryMissing(t, seat)) return;
     const res = spawnSync(process.execPath, [
       QUALIFY, 'seat-preview', '--role', role, '--seat-file', seat,
     ], { encoding: 'utf8', timeout: 30000 });

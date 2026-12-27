@@ -406,15 +406,20 @@ test('local_slots_cmd may print the gateway JSON', async () => {
   assert.equal(decided.local_slots.backend, 'gpu-cmd');
 });
 
-function leaseServer(status = 201, body = '{"lease_id":"lease-test"}') {
+function leaseServer(status = 201, body = '{"lease_id":"lease-test"}', opts = {}) {
   const requests = [];
   const srv = http.createServer((req, res) => {
     const chunks = [];
     req.on('data', (c) => chunks.push(c));
     req.on('end', () => {
       requests.push({ method: req.method, url: req.url, auth: req.headers.authorization, body: Buffer.concat(chunks).toString() });
-      res.writeHead(status, { 'content-type': 'application/json' });
-      res.end(body);
+      // The lease branch health-probes GET /v1/models before taking the lease
+      // (BL-0500), so the default fake endpoint serves a model list there;
+      // { health: false } keeps the old answer-everything-alike shape for the
+      // health-branch fixtures, which never enter the lease branch.
+      const probe = opts.health !== false && req.method === 'GET' && req.url === '/v1/models';
+      res.writeHead(probe ? 200 : status, { 'content-type': 'application/json' });
+      res.end(probe ? '{"data":[{"id":"qwen"}]}' : body);
     });
   });
   return new Promise((resolve) => srv.listen(0, '127.0.0.1', () => resolve({ srv, requests })));
@@ -432,9 +437,11 @@ test('lease grant 201 chooses local and validates lease id without exposing toke
     assert.equal(result.local_lease.id, 'lease-test');
     assert.equal(result.local_lease.granted, true);
     assert.equal(result.local_lease.status, 201);
-    assert.equal(requests[0].method, 'POST');
-    assert.equal(requests[0].url, '/v1/local/lease');
-    assert.equal(requests[0].auth, 'Bearer fake-test-token');
+    assert.equal(requests[0].method, 'GET');
+    assert.equal(requests[0].url, '/v1/models');
+    assert.equal(requests[1].method, 'POST');
+    assert.equal(requests[1].url, '/v1/local/lease');
+    assert.equal(requests[1].auth, 'Bearer fake-test-token');
     assert.equal(JSON.stringify(result).includes('fake-test-token'), false);
   } finally { srv.close(); }
 });
@@ -498,8 +505,46 @@ test('gateway down returns quickly without blocking', async () => {
   const started = Date.now();
   const result = await decide({ env: leaseEnv(1), promptFile: '', cwd: os.tmpdir() });
   assert.equal(result.choose, false);
-  assert.match(result.detail, /^lease_query_failed:/);
+  // The pre-lease health probe fails first (BL-0500): the detail keeps the
+  // health branch's probe-failure format instead of lease_query_failed.
+  assert.match(result.detail, /^health_probe_failed:qwen=(unreachable|timeout)$/);
   assert.ok(Date.now() - started < 5000);
+});
+
+test('lease branch probes /v1/models before the lease and still leases a live endpoint', async () => {
+  const { srv, requests } = await leaseServer();
+  try {
+    const result = await decide({ env: leaseEnv(srv.address().port), promptFile: '', cwd: os.tmpdir() });
+    assert.equal(result.choose, true);
+    assert.equal(result.local_lease.granted, true);
+    assert.equal(result.local_lease.id, 'lease-test');
+    // The health probe precedes the lease request on the same fake endpoint and
+    // carries the token (Fleet 01M9K9EM79), so a live endpoint leases as before.
+    assert.deepEqual(requests.map((r) => [r.method, r.url]), [['GET', '/v1/models'], ['POST', '/v1/local/lease']]);
+    assert.equal(requests[0].auth, 'Bearer fake-test-token');
+  } finally { srv.close(); }
+});
+
+test('lease branch skips a down endpoint without leasing it and takes the next candidate', async () => {
+  // Negative control: a deliberately dead model endpoint (models probe 503) must
+  // be blocked from the lease — red while the lease went out unprobed, because
+  // the POST landed on the dead server first.
+  const down = await leaseServer(503, '{}', { health: false });
+  const up = await leaseServer();
+  try {
+    // glm_local is the first default candidate; its models probe fails, so no
+    // lease is requested there and qwen_local (next candidate) is taken.
+    const env = leaseEnv(up.srv.address().port, {
+      AUTOPILOT_ENDPOINT_GLM_LOCAL_URL: `http://127.0.0.1:${down.srv.address().port}/v1`,
+      AUTOPILOT_ENDPOINT_GLM_LOCAL_TOKEN: 'fake-test-token',
+    });
+    const result = await decide({ env, promptFile: '', cwd: os.tmpdir() });
+    assert.equal(result.choose, true);
+    assert.equal(result.endpoint, 'qwen_local');
+    assert.equal(result.local_lease.granted, true);
+    assert.deepEqual(down.requests.map((r) => [r.method, r.url]), [['GET', '/v1/models']]);
+    assert.deepEqual(up.requests.map((r) => [r.method, r.url]), [['GET', '/v1/models'], ['POST', '/v1/local/lease']]);
+  } finally { down.srv.close(); up.srv.close(); }
 });
 
 for (const [label, glmStatus, qwenStatus, family] of [
@@ -948,7 +993,7 @@ test('_MODEL and _TRANSPORT that live only in the endpoints env file reach the h
 });
 
 async function healthFixture(t, name, body) {
-  const { srv, requests } = await leaseServer(200, body);
+  const { srv, requests } = await leaseServer(200, body, { health: false });
   t.after(() => srv.close());
   const prefix = 'AUTOPILOT_ENDPOINT_' + name.toUpperCase() + '_LOCAL_';
   return { requests, env: {
@@ -1008,7 +1053,8 @@ test('no ready endpoint keeps endpoint_not_ready without probing', async () => {
 });
 
 test('mixed-failure-detail', async t => {
-  const glmSrv = await leaseServer(503, '{}');
+  // glm is a health-branch fixture: every answer is 503, models probe included.
+  const glmSrv = await leaseServer(503, '{}', { health: false });
   t.after(() => glmSrv.srv.close());
   const glm = { env: { AUTOPILOT_ENDPOINT_GLM_LOCAL_URL: 'http://127.0.0.1:' + glmSrv.srv.address().port,
     AUTOPILOT_ENDPOINT_GLM_LOCAL_TOKEN: '', AUTOPILOT_ENDPOINT_GLM_LOCAL_TRANSPORT: 'plaintext-private',
@@ -1021,7 +1067,8 @@ test('mixed-failure-detail', async t => {
   assert.equal(result.local_lease.status, 429);
   assert.equal(result.local_lease.granted, false);
   assert.equal(result.detail, 'glm=http_503;qwen=lease_429');
-  assert.equal(qwen.requests.length, 1);
+  // qwen (lease branch) is health-probed before the 429 lease answer: GET + POST.
+  assert.equal(qwen.requests.length, 2);
 });
 
 async function startHealthEndpoints(t, specs) {

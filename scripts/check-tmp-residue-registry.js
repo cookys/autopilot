@@ -45,6 +45,30 @@ const CREATOR = /mkdtemp|mktemp/;
 
 function usage(msg) { const e = new Error(msg); e.usage = true; return e; }
 
+// ---------------------------------------------------------------- index fallback
+// A sparse / skip-worktree checkout omits some tracked files from disk while they
+// remain in the index. "Not on disk" is not "missing": fall back to `git show :<rel>`.
+
+function indexContent(rootAbs, rel) {
+  const r = cp.spawnSync('git', ['-C', rootAbs, 'show', `:${rel}`], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  return r.status === 0 ? r.stdout : null;
+}
+
+function relToRoot(rootAbs, file) {
+  const rel = path.relative(path.resolve(rootAbs), path.resolve(file));
+  return rel && rel !== '..' && !rel.startsWith(`..${path.sep}`) ? rel : null;
+}
+
+function readFileOrIndex(rootAbs, file) {
+  if (fs.existsSync(file)) return fs.readFileSync(file, 'utf8');
+  const rel = relToRoot(rootAbs, file);
+  return rel ? indexContent(rootAbs, rel) : null;
+}
+
+function isPresent(rootAbs, rel) {
+  return fs.existsSync(path.join(rootAbs, rel)) || indexContent(rootAbs, rel) !== null;
+}
+
 // ---------------------------------------------------------------- file discovery
 
 function trackedFiles(rootAbs) {
@@ -55,7 +79,7 @@ function trackedFiles(rootAbs) {
   if (top.stdout.trim() !== real) return null; // rootAbs is not itself the checkout root
   const ls = cp.spawnSync('git', ['-C', rootAbs, 'ls-files', '-c', '-z', '--', ...SCAN_ROOTS], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
   if (ls.status !== 0) return null;
-  return ls.stdout.split('\0').filter((f) => f && inScope(f) && fs.existsSync(path.join(rootAbs, f)));
+  return ls.stdout.split('\0').filter((f) => f && inScope(f));
 }
 
 function walk(rootAbs, relDir, out) {
@@ -222,10 +246,11 @@ function shGuaranteed(lines, idx) {
 
 // ---------------------------------------------------------------- scanning
 
-function loadAllowlist(file) {
-  if (!file || !fs.existsSync(file)) return { entries: [], problems: [] };
+function loadAllowlist(file, rootAbs) {
+  const text = rootAbs ? readFileOrIndex(rootAbs, file) : (fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null);
+  if (text === null) return { entries: [], problems: [] };
   let doc;
-  try { doc = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { throw new Error(`allowlist unreadable: ${e.message}`); }
+  try { doc = JSON.parse(text); } catch (e) { throw new Error(`allowlist unreadable: ${e.message}`); }
   const entries = Array.isArray(doc.entries) ? doc.entries : [];
   const problems = [];
   entries.forEach((e, i) => {
@@ -242,12 +267,18 @@ function findAllowed(allow, rel, line) {
 }
 
 function readSource(rootAbs, rel, fromIndex) {
-  if (!fromIndex) return fs.readFileSync(path.join(rootAbs, rel), 'utf8');
   // --staged: judge the bytes that will be committed, not the working tree (a planted line that is
   // staged and then reverted in the worktree must still be seen).
-  const r = cp.spawnSync('git', ['-C', rootAbs, 'show', `:${rel}`], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
-  if (r.status !== 0) throw new Error(`git show :${rel} failed: ${r.stderr.trim()}`);
-  return r.stdout;
+  if (fromIndex) {
+    const r = cp.spawnSync('git', ['-C', rootAbs, 'show', `:${rel}`], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+    if (r.status !== 0) throw new Error(`git show :${rel} failed: ${r.stderr.trim()}`);
+    return r.stdout;
+  }
+  const disk = path.join(rootAbs, rel);
+  if (fs.existsSync(disk)) return fs.readFileSync(disk, 'utf8');
+  const fromIdx = indexContent(rootAbs, rel); // skip-worktree: present in index, absent on disk
+  if (fromIdx !== null) return fromIdx;
+  throw new Error(`cannot read ${rel}: not on disk and not in git index`);
 }
 
 function scanFile(rootAbs, rel, ctx) {
@@ -286,10 +317,22 @@ function scanFile(rootAbs, rel, ctx) {
 
 function reaperPatterns(rootAbs) {
   const reaper = path.join(rootAbs, REAPER_REL);
-  if (!fs.existsSync(reaper)) return { error: `${REAPER_REL} not found` };
-  const r = cp.spawnSync('bash', ['-c', 'source "$1" >/dev/null 2>&1; printf "%s\\n" "${_SRR_PATTERNS[@]}"', '_', reaper], { encoding: 'utf8' });
-  if (r.status !== 0) return { error: `sourcing ${REAPER_REL} failed (rc=${r.status})` };
-  return { patterns: r.stdout.split('\n').filter(Boolean) };
+  const sourceReaper = (file) => cp.spawnSync('bash', ['-c', 'source "$1" >/dev/null 2>&1; printf "%s\\n" "${_SRR_PATTERNS[@]}"', '_', file], { encoding: 'utf8' });
+  const finish = (r) => {
+    if (r.status !== 0) return { error: `sourcing ${REAPER_REL} failed (rc=${r.status})` };
+    return { patterns: r.stdout.split('\n').filter(Boolean) };
+  };
+  if (fs.existsSync(reaper)) return finish(sourceReaper(reaper));
+  const content = indexContent(rootAbs, REAPER_REL); // skip-worktree: in index, not on disk
+  if (content === null) return { error: `${REAPER_REL} not found` };
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tmp-residue-reaper-'));
+  try {
+    const tmpFile = path.join(tmpDir, 'suite-residue-reap.sh');
+    fs.writeFileSync(tmpFile, content);
+    return finish(sourceReaper(tmpFile));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 }
 
 function checkParity(rootAbs, doc, findings) {
@@ -314,12 +357,14 @@ function runGate(opts) {
   const findings = [];
   let doc;
   try {
-    doc = JSON.parse(fs.readFileSync(registryFile, 'utf8'));
+    const registryText = readFileOrIndex(rootAbs, registryFile);
+    if (registryText === null) throw new Error(`registry not found: ${registryFile}`);
+    doc = JSON.parse(registryText);
     if (!doc || !Array.isArray(doc.entries)) throw new Error('entries[] missing');
   } catch (e) {
     return { findings: [{ code: 'registry_invalid', at: registryFile, detail: e.message }], scanned: 0 };
   }
-  const allow = loadAllowlist(allowFile);
+  const allow = loadAllowlist(allowFile, rootAbs);
   for (const p of allow.problems) findings.push({ code: 'allowlist_invalid', at: allowFile, detail: p });
   const ctx = { entries: doc.entries, allow, allowUsed: new Set(), findings, fromIndex: !!opts.staged };
 
@@ -332,7 +377,7 @@ function runGate(opts) {
     files = trackedFiles(rootAbs);
     if (files === null) { files = []; for (const r of SCAN_ROOTS) walk(rootAbs, r, files); }
   }
-  else files = opts.files.map((f) => f.replace(/^\.\//, '')).filter((f) => inScope(f) && fs.existsSync(path.join(rootAbs, f)));
+  else files = opts.files.map((f) => f.replace(/^\.\//, '')).filter((f) => inScope(f) && isPresent(rootAbs, f));
   files.sort();
   for (const rel of files) {
     try { scanFile(rootAbs, rel, ctx); } catch (e) { findings.push({ code: 'scan_error', at: rel, detail: e.message }); }
@@ -354,8 +399,8 @@ function selfTest() {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'tmp-residue-gate-selftest-'));
   const results = [];
   try {
-    const realReaper = fs.readFileSync(path.join(REPO, REAPER_REL), 'utf8');
-    const realRegistry = fs.readFileSync(path.join(REPO, 'scripts/lib/tmp-residue-registry.json'), 'utf8');
+    const realReaper = readFileOrIndex(REPO, path.join(REPO, REAPER_REL)) ?? fs.readFileSync(path.join(REPO, REAPER_REL), 'utf8');
+    const realRegistry = readFileOrIndex(REPO, path.join(REPO, 'scripts/lib/tmp-residue-registry.json')) ?? fs.readFileSync(path.join(REPO, 'scripts/lib/tmp-residue-registry.json'), 'utf8');
     let n = 0;
     const mkRoot = (files, opts = {}) => {
       const root = path.join(base, `fx${++n}`);

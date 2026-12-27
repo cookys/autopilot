@@ -767,6 +767,21 @@ async function chooseEndpoint(env, endpoints, knownEndpoints = {}, leaseConfig, 
       continue;
     }
     if (info.ready && !info.health && leaseConfig) {
+      // A ready lease candidate used to take the lease with no liveness check, so
+      // dispatch could be sent to an endpoint that was actually down (BL-0500,
+      // Fleet-Task 01MATM9N9QED9CK59VGQ7T1CK0). Probe /v1/models first with the
+      // same probe the health branch uses — HTTP_TIMEOUT_MS and the already
+      // resolved candidate info, no new config and no new wait beyond the
+      // existing probe — and on a failed probe follow the same skip-to-next
+      // flow as below. Only when the endpoint answers does the lease go out;
+      // a token-less candidate keeps the lease flow's own unreachable failure.
+      if (token) {
+        const health = await probeLocalHealth(info, token, HTTP_TIMEOUT_MS, endpoint, env);
+        if (health.error) {
+          failures.push(`${family}=${health.error}`);
+          continue;
+        }
+      }
       const lease = await acquireLocalLease({ env, cfg: leaseConfig, endpoint: info, family });
       if (lease.choose) {
         if (rrFile) recordFamily(rrFile, family);

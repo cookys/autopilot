@@ -884,6 +884,31 @@ function createWatcher({
     if (!markerCache.has(cacheKey)) markerCache.set(cacheKey, readLiveMarkers(dir, key, nowMs));
     return markerCache.get(cacheKey);
   }
+  // The session-liveness signals both idle exits share: an unexpired orchestrator marker, a recent session file,
+  // or an open owner card while this watcher is not orphaned. The normal path uses the counts for its hold notes;
+  // the collect-failure path (BL-0512) needs the boolean — a live session holds the watcher open there too.
+  function sessionLiveSignals(nowMs) {
+    const idleWindowS = idleExitS || ROOT_RETENTION_S;
+    const holdMarkers = tickMarkers(nowMs).records.filter(isOrchestratorMarker).filter((m) => {
+      const exp = Date.parse(m && m.expires_at);
+      return Number.isFinite(exp) && exp > nowMs;
+    });
+    const sessionN = recentSessionFiles(env, key, nowMs, idleWindowS);
+    const otherLive = holdMarkers.length > 0 || sessionN > 0;
+    // An open owner card (the owner is deciding, no prompt or tool call needed) holds the watcher only while it is not an orphan:
+    // cards have no expiry, so a card left open after the terminal and session are gone must not pin the process forever.
+    let cardN = 0;
+    let cardHolds = false;
+    if (!otherLive) {
+      cardN = openDecisionCount(identity, key);
+      if (cardN > 0) {
+        const orphan = isOrphaned();
+        if (orphan && !state.orphanLogged) { state.orphanLogged = true; log(`orphaned (${orphan}): an open owner card no longer holds the watcher`); }
+        cardHolds = !orphan;
+      }
+    }
+    return { holdMarkers, sessionN, cardN, cardHolds, sessionLive: otherLive || cardHolds };
+  }
   function tick() {
     const nowMs = now();
     markerCache = new Map();
@@ -895,6 +920,14 @@ function createWatcher({
       rows = Array.isArray(selected) ? selected : selected.runs;
     } catch (error) {
       log(`collect failed: ${error.message}`);
+      // BL-0512: a collect that fails on every tick must not orphan the watcher. Run the same idle clock as the
+      // normal path, under the same `!sessionLive` guard: a live session (unexpired marker, recent session file,
+      // open owner card) holds the watcher open and resets the clock; only a fully idle window exits.
+      if (idleExitS) {
+        if (sessionLiveSignals(nowMs).sessionLive) state.idleSince = null;
+        else if (state.idleSince === null) state.idleSince = nowMs;
+        if (state.idleSince !== null && nowMs - state.idleSince >= idleExitS * 1000) return { published: false, error: error.message, exit: 'idle_exit' };
+      }
       return { published: false, error: error.message };
     }
     if (!identity) {
@@ -991,27 +1024,9 @@ function createWatcher({
     //     (idleExitS, else ROOT_RETENTION_S). A stuck unknown must not pin the process for hours.
     const total = counts.get(null);
     const idleWindowS = idleExitS || ROOT_RETENTION_S;
-    const holdMarkers = markers.filter((m) => {
-      const exp = Date.parse(m && m.expires_at);
-      return Number.isFinite(exp) && exp > nowMs;
-    });
-    const sessionN = recentSessionFiles(env, key, nowMs, idleWindowS);
-    const otherLive = holdMarkers.length > 0 || sessionN > 0;
-    // An open owner card (the owner is deciding, no prompt or tool call needed) holds the watcher only while it is not an orphan:
-    // cards have no expiry, so a card left open after the terminal and session are gone must not pin the process forever.
-    let cardN = 0;
-    let cardHolds = false;
-    if (!otherLive) {
-      cardN = openDecisionCount(identity, key);
-      if (cardN > 0) {
-        const orphan = isOrphaned();
-        if (orphan && !state.orphanLogged) { state.orphanLogged = true; log(`orphaned (${orphan}): an open owner card no longer holds the watcher`); }
-        cardHolds = !orphan;
-      }
-    }
+    const { holdMarkers, sessionN, cardN, cardHolds, sessionLive } = sessionLiveSignals(nowMs);
     const freshUnknown = rows.reduce((n, r) => n + (isUnknownRow(r, bound) && unknownHoldsIdle(r, nowMs, idleWindowS) ? 1 : 0), 0);
     const runHold = total.confirmed_live + freshUnknown;
-    const sessionLive = otherLive || cardHolds;
     if (sessionLive || runHold > 0) {
       state.idleSince = null; // a live session or a still-fresh run holds the watcher open; the clock restarts when it ends
     } else if (state.idleSince === null) {

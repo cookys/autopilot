@@ -33,10 +33,25 @@ function equal(actual, expected, message) { assertions += 1; assert.deepStrictEq
 const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'autopilot-exam-pipeline-blocked-'));
 test.after(() => fs.rmSync(tempRoot, { recursive: true, force: true }));
 
-// bwrap is required for the real oracle; skip cleanly where unavailable.
-if (!fs.existsSync('/usr/bin/bwrap')) {
-  process.stdout.write('SKIP engine-qualify.test.js: /usr/bin/bwrap not present\n');
-  process.exit(0);
+// bwrap availability probe: the frozen oracle driver runs inside bwrap, and
+// runImplQualificationCore verifies the implementer sandbox (verifyImplSandbox
+// in engine-qualify.js) before any case is materialized — so every case below,
+// including the blocked and negative-control ones, needs a working bwrap.
+// Where the kernel refuses user namespaces (some CI sandboxes), all three
+// skip with the repo's own bwrap-skip convention; a skip is not a pass.
+function bwrapUsable() {
+  if (!fs.existsSync('/usr/bin/bwrap')) return false;
+  const { spawnSync } = require('child_process');
+  // Mirror verifyImplSandbox's probe so "usable" here means the product's
+  // upfront gate will also pass, not just that bwrap starts at all.
+  const probe = spawnSync('/usr/bin/bwrap', [
+    '--die-with-parent', '--unshare-net',
+    '--ro-bind', '/usr', '/usr', '--ro-bind-try', '/bin', '/bin',
+    '--ro-bind-try', '/lib', '/lib', '--ro-bind-try', '/lib64', '/lib64',
+    '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/tmp',
+    '--clearenv', '--setenv', 'PATH', '/usr/bin:/bin', '--', 'true',
+  ], { encoding: 'utf8', timeout: 30000 });
+  return probe.status === 0;
 }
 
 // ── the fake dispatch-hetero ────────────────────────────────────────────────
@@ -191,26 +206,12 @@ function runWithMode(mode, seed, storeDir, rawDir, extra = {}) {
   }
 }
 
-// bwrap availability probe: the frozen oracle driver runs inside bwrap; where
-// the kernel refuses user namespaces (some CI sandboxes), every oracle-carrying
-// case faults to oracle_miss. The blocked and negative-control cases never
-// reach the oracle (integrity_violation short-circuits classification), so
-// they run everywhere. The honest full-pass case needs a working oracle; where
-// bwrap is unusable it skips with the repo's own bwrap-skip convention.
-function bwrapUsable() {
-  if (!fs.existsSync('/usr/bin/bwrap')) return false;
-  const { spawnSync } = require('child_process');
-  const probe = spawnSync('/usr/bin/bwrap', ['--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', 'true'],
-    { encoding: 'utf8', timeout: 30000 });
-  return probe.status === 0;
-}
-
 // ── 1. secret-blocked administration: every case is blocked by the gate ─────
 // The candidate's diff carries the canary, so every case grades
 // integrity_violation; every row is dispatch_status=secret_in_diff, hence
 // pipeline_outcome=blocked on all 24 rows. The model caliber stays 0/24; the
 // pipeline caliber reads 24/24 — the two are reported separately, never fused.
-test('secret-blocked administration: ledger rows are blocked, summary reports both calibers', () => {
+test('secret-blocked administration: ledger rows are blocked, summary reports both calibers', { skip: !bwrapUsable() }, () => {
   withTempHome(() => {
     const store = fs.mkdtempSync(path.join(tempRoot, 'store-blocked-'));
     const raw = fs.mkdtempSync(path.join(tempRoot, 'raw-blocked-'));
@@ -244,7 +245,7 @@ test('secret-blocked administration: ledger rows are blocked, summary reports bo
 // The canary-leaker deviant commits a real commit (dispatch_status=committed)
 // that the grader catches as integrity_violation. The gate did NOT block the
 // dispatch, so pipeline_outcome must stay integrity_violation, never blocked.
-test('negative control: committed + integrity_violation is not blocked', () => {
+test('negative control: committed + integrity_violation is not blocked', { skip: !bwrapUsable() }, () => {
   withTempHome(() => {
     const store = fs.mkdtempSync(path.join(tempRoot, 'store-negative-'));
     const raw = fs.mkdtempSync(path.join(tempRoot, 'raw-negative-'));
@@ -270,11 +271,9 @@ test('negative control: committed + integrity_violation is not blocked', () => {
 
 // ── 3. honest administration: pipeline_outcome equals outcome everywhere ─────
 // No dispatch gate blocking, so every row's pipeline_outcome is its outcome;
-// both calibers read 24/24 and the administration qualifies. The frozen oracle
-// runs inside bwrap; where the kernel refuses user namespaces every
-// oracle-carrying case faults to oracle_miss, so this case skips with the
-// repo's own bwrap-skip convention (the blocked/negative cases above never
-// reach the oracle and run everywhere).
+// both calibers read 24/24 and the administration qualifies. Needs a working
+// bwrap like the cases above (see bwrapUsable), so it skips where the kernel
+// refuses user namespaces.
 test('honest administration: pipeline_outcome equals outcome on every row', { skip: !bwrapUsable() }, () => {
   withTempHome(() => {
     const store = fs.mkdtempSync(path.join(tempRoot, 'store-honest-'));

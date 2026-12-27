@@ -319,6 +319,17 @@ assert_not_contains "$OUT" "$TOKEN_A" "(skill-opt token present) does not print 
 # base_url and never the oauth token (no host-login fallback). Without --endpoint the same env stays refused.
 export AUTOPILOT_ENDPOINT_QWEN4_35B_LOCAL_URL="http://127.0.0.1:9"
 run_cc_local() { (cd "$SBX" && AUTOPILOT_TEST_CN_GATE_OFF=1 "$HETERO" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner cc-shim --model Qwen4-35B-A3B --effort low --endpoint qwen4_35b_local --sandbox bwrap --prompt-file "$PROMPT" --context-window off --branch "$1" 2>&1); }
+# This dispatch runs the sealed bwrap sandbox (local endpoint -> --sandbox-root
+# exam), whose preflight fail-closes when bwrap cannot create a namespace on
+# this host. That is a host capability, not a product failure: probe the same
+# --unshare-net start the seal preflight needs and SKIP only the relay cases
+# when it cannot start (not a pass). The reverse case below needs no sandbox
+# and always runs.
+if ! command -v bwrap >/dev/null 2>&1 || ! bwrap --die-with-parent --unshare-net --unshare-pid \
+     --ro-bind / / --proc /proc --dev /dev --tmpfs /tmp \
+     --clearenv --setenv PATH /usr/bin:/bin -- true >/dev/null 2>&1; then
+  echo "SKIP [token-seat-spawn-paths] (hetero cc-shim tokenless local endpoint) bwrap --unshare-net cannot start on this host (not a pass); relay cases not run"
+else
 reset_stub
 OUT="$(AUTOPILOT_TOKEN_SEAT=1 run_cc_local feat/cc-local-tokenless)"; RC=$?
 assert_not_contains "$OUT" "token seat refused" "(hetero cc-shim tokenless local endpoint) not refused"
@@ -333,6 +344,7 @@ assert_contains "$(cat "$LOGF" 2>/dev/null)" "STUB_BASE_URL=http://127.0.0.1:" "
 case "$_RELAY_BASE" in ''|*[!0-9]*) fail "(hetero cc-shim tokenless local endpoint) relay base_url has a numeric port (got '$_RELAY_BASE')";; *) __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1));; esac
 [ "$_RELAY_BASE" != "9" ] && __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)) || fail "(hetero cc-shim tokenless local endpoint) relay port differs from lease port 9 (got '$_RELAY_BASE')"
 assert_contains "$(cat "$LOGF" 2>/dev/null)" "STUB_OAUTH_SHA=$EMPTY_SHA" "(hetero cc-shim tokenless local endpoint) no oauth token in child"
+fi
 # reverse: no --endpoint, only a base_url in env and no auth -> still refused
 reset_stub
 OUT="$(AUTOPILOT_TOKEN_SEAT=1 ANTHROPIC_BASE_URL="http://127.0.0.1:9" run_cc_raw feat/cc-local-noendpoint)"; RC=$?

@@ -185,4 +185,31 @@ assert_eq 0 "$RC" 'g: unreachable local endpoint falls back successfully'
 assert_eq grok "$(json_get "$OUT" runner)" 'g: first capacity-allowed pace-ranked rung is grok'
 assert_contains "$(cat "$LOG")" 'engine-preflight:' 'g: fallback ladder preflight reaches captured dispatch log'
 
+# (g-deny) Same failed probe without --allow-cloud-fallback: the original
+# fail-closed contract — no cloud rung is dispatched, exit 1 engine_unavailable.
+DENY_PORT="$TEST_TMP/fallback-deny.port"
+node - "$DENY_PORT" <<'NODE' >/dev/null 2>&1 &
+const http=require('http'),fs=require('fs'),portFile=process.argv[2];
+const server=http.createServer((req,res)=>{res.writeHead(404);res.end('{}');});
+server.listen(0,'127.0.0.1',()=>fs.writeFileSync(portFile,String(server.address().port)));
+NODE
+DENY_SERVER_PID=$!
+for _i in 1 2 3 4 5 6 7 8 9 10; do [ -s "$DENY_PORT" ] && break; sleep 0.1; done
+DENY_URL="http://127.0.0.1:$(cat "$DENY_PORT")"
+DENY_RUNS="$TEST_TMP/runs-endpoint-deny"; mkdir -p "$DENY_RUNS"
+: > "$RUNNER_CALLS"
+OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" \
+  AUTOPILOT_ENDPOINT_PREPROBE=on AUTOPILOT_ENDPOINT_TEST_URL="$DENY_URL" AUTOPILOT_ENDPOINT_TEST_TOKEN=test-token \
+  AUTOPILOT_PACE_FILE="$PACE" AUTOPILOT_DISPATCH_RUNS_DIR="$DENY_RUNS" \
+  AUTOPILOT_ENGINES_TABLE="$FALLBACK_TABLE" AUTOPILOT_BURN_MORE="$BURN" \
+  "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --runner cc-shim --endpoint test --model fixture-model --effort high \
+  --grok-bin "$TEST_TMP/bin/grok" --branch feat/table-endpoint-deny --prompt-file "$PROMPT" \
+  </dev/null 2>"$TEST_TMP/endpoint-deny.err")"
+RC=$?
+kill "$DENY_SERVER_PID" 2>/dev/null || true
+wait "$DENY_SERVER_PID" 2>/dev/null || true
+assert_eq 1 "$RC" 'g-deny: failed probe without --allow-cloud-fallback fails closed'
+assert_contains "$OUT" 'engine_unavailable' 'g-deny: failure is engine_unavailable, not a cloud dispatch'
+assert_eq 0 "$(grep -c '^grok ' "$RUNNER_CALLS" || true)" 'g-deny: no cloud rung is called without opt-in'
+
 finalize_test

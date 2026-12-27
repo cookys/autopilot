@@ -683,7 +683,7 @@ review_bind_upstream_task_from_spec_and_parent || true
 # the run manifest. Fail-open by design: an unresolvable sha (or a failed worktree add) keeps
 # the OLD cwd behavior with one stderr line and no read_sha — the pin is additive, never a new
 # dispatch blocker. The caller's worktree is never switched or modified; the pin worktree is
-# removed (and pruned) by the EXIT trap. AUTOPILOT_HEAD_SHA_PIN=0 disables the pin (test seam).
+# removed by the EXIT trap. AUTOPILOT_HEAD_SHA_PIN=0 disables the pin (test seam).
 #
 # `head` in the manifest must stay the CALLER's cwd HEAD (what check-unmerged-ship.js compares
 # against the branch), so the caller's HEAD and toplevel are captured here — before any cd —
@@ -693,15 +693,15 @@ review_bind_upstream_task_from_spec_and_parent || true
 # after it replaces the early EXIT trap.
 review_headlock_teardown() {
   [ -n "${HEADLOCK_CWD:-}" ] || return 0
-  if [ -n "${HEADLOCK_REPO:-}" ]; then
-    git -C "$HEADLOCK_REPO" worktree remove --force -- "$HEADLOCK_CWD" >/dev/null 2>&1 || true
-    git -C "$HEADLOCK_REPO" worktree prune >/dev/null 2>&1 || true
-  fi
-  local _hl_parent=""
+  local _hl_parent="" _hl_err=""
   _hl_parent="$(dirname -- "$HEADLOCK_CWD")"
-  rm -rf -- "$HEADLOCK_CWD"
-  if [ -n "$_hl_parent" ] && [ "$_hl_parent" != "/" ] && [ "$_hl_parent" != "." ]; then
-    rm -rf -- "$_hl_parent"
+  # 只移除本次建的那一棵；移不掉（例如有沒提交的內容）就印路徑和原因並留著。
+  if [ -n "${HEADLOCK_REPO:-}" ] \
+     && ! _hl_err="$(LC_ALL=C git -C "$HEADLOCK_REPO" worktree remove -- "$HEADLOCK_CWD" 2>&1)" \
+     && [ -e "$HEADLOCK_CWD" ]; then
+    printf 'dispatch-review: 工作樹沒有移除，保留在 %s：%s\n' "$HEADLOCK_CWD" "$_hl_err" >&2
+  else
+    rmdir -- "$_hl_parent" 2>/dev/null || true
   fi
   HEADLOCK_CWD=""
   HEADLOCK_REPO=""

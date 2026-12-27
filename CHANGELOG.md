@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- 派工收尾只移除本次自己建的工作樹，不再對整個倉庫跑 `git worktree prune`（Fleet-Task 01MAVHAE01V2YA1SP9XVHX5YJ9，no version bump）：三個收尾點（審查 pin 樹、目標倉庫 pre-commit 樹、`--reuse-branch` 的消失持有者）不 `--force`、移不掉就印路徑和原因並留著；持有者目錄確認不了真的不在（上層看不到、是掛載點、在 tmpfs）就停下、不移除登記。其他腳本與測試輔助碼對真倉庫的 prune 一併拿掉。
 - 稀疏簽出的工作樹收尾時也會收薄，展開後維持原本沒攤開的資料夾（Fleet-Task 01MAEJYZDRT45WT106MRXJZZ9K）。
 - 工頭正常完成後工作樹保留並記錄，不再當場刪除（Fleet-Task 01MAEJYZDRT45WT106MRXJZZ9K）：`dispatch-foreman.sh` 的 `STATUS=completed` 且無遺留檔時只記一列（`foreman_completed_kept`／`retention_reason=foreman_completed`），刪除交給共用的掃描工具；`--keep` 照收、行為不變。測試：`hooks/tests/dispatch-foreman.test.sh` 第 2、5 節改驗樹還在。
 - 開工作樹也照 repo 設定開薄的樹（Fleet-Task 01MAEJYZDRT45WT106MRXJZZ9K）：`sparse_exclude_dirs` 的讀取與工作樹套用抽成 `scripts/lib/sparse-worktree.sh`，`dispatch-foreman.sh` 與 `lane-pipe/rewt.sh` 和 `dispatch-hetero.sh` 共用同一套（hetero 行為不變）；沒設定的 repo 照舊開整棵，設定解析失敗印一行警告退回整棵，審查與測試用的開樹路徑不動。測試：新 `hooks/tests/sparse-worktree-lib.test.sh`。

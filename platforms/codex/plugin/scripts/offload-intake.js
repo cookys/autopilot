@@ -1107,8 +1107,10 @@ function mainGate(taskId, p) {
   // 3) the throwaway worktree goes (the scratch dir itself goes via cleanup/exit),
   //    then the bundle's temp ref — only the exact full ref name this run created.
   const rem = git(repo.root, ['worktree', 'remove', '--force', wt], 30000);
-  if (rem.rc !== 0) process.stderr.write(`offload-intake: warn: git worktree remove failed (rc=${rem.rc}); pruning\n`);
-  git(repo.root, ['worktree', 'prune'], 15000);
+  if (rem.rc !== 0 && fs.existsSync(wt)) {
+    process.stderr.write(`offload-intake: warn: git worktree remove failed (rc=${rem.rc}) for ${wt}: ${firstLine(rem.err || rem.out) || 'unknown error'}\n`);
+    SCRATCH = '';
+  }
   deleteGateTempRef(repo.root, tempRef);
 
   if (FAILED) handInFailure(taskId);

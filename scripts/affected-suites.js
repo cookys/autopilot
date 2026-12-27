@@ -2046,9 +2046,16 @@ async function runSelected(root, docIn, alwaysIn, budget, entryTimeout, jobs, fa
 // (always removed, also on TERM/INT), then label each preexisting (non-zero at base, finished normally), new, or unattributed (base timed out or exited 124,
 // which may be a timeout inside the suite; fail-closed, never washed into preexisting).
 function removeWorktree(root, tmp, wt) {
-  try { execFileSync('git', ['worktree', 'remove', '--force', wt], { cwd: root, stdio: 'ignore' }); } catch { /* fall through to rm */ }
+  try {
+    execFileSync('git', ['worktree', 'remove', '--force', wt], { cwd: root, stdio: ['ignore', 'ignore', 'pipe'] });
+  } catch (err) {
+    if (fs.existsSync(wt)) {
+      const detail = err && err.stderr ? String(err.stderr).trim() : (err && err.message ? err.message : 'unknown error');
+      process.stderr.write(`warning: worktree not removed, kept at ${wt}: ${detail}\n`);
+      return;
+    }
+  }
   removeCreatedTree(tmp);
-  try { execFileSync('git', ['worktree', 'prune'], { cwd: root, stdio: 'ignore' }); } catch { /* best effort */ }
 }
 
 // True when any process still in the group is alive (a zombie has already exited and holds nothing).

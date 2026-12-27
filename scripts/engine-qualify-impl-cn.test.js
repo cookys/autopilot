@@ -6,16 +6,23 @@ require('./lib/test-git-env');
 // must pre-check the wrapped synthetic brief, send that brief, and pass --exam / --source-repo / tier T0 to dispatch-hetero.
 // A non-CN engine is untouched. A refused pre-check ends the administration with no verdict and never dispatches.
 // Only the dispatcher is faked (records argv, the prompt file, the tier env, then exits as no_op).
+// The bwrap probe is faked too (testBwrapPath, same seam as engine-qualify-impl-lanebusy /
+// engine-qualify-glimmer-exam): implSandboxMode() is always 'bwrap', so verifyImplSandbox
+// probes the real /usr/bin/bwrap, which fails on hosts whose kernel denies unprivileged
+// user namespaces. The product fail-closed probe is correct; this test guards CN-gate
+// argv/wrapping, not sandbox isolation, so it must not depend on host namespace policy.
 const assert = require('assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { runImplQualification } = require('./engine-qualify');
 
-if (!fs.existsSync('/usr/bin/bwrap')) { process.stdout.write('SKIP engine-qualify-impl-cn: /usr/bin/bwrap not present\n'); process.exit(0); }
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'impl-cn-test-'));
+const fakeBwrap = path.join(tmp, 'fake-bwrap');
+fs.writeFileSync(fakeBwrap, '#!/bin/sh\nexit 0\n');
+fs.chmodSync(fakeBwrap, 0o755);
 let passed = 0;
 const check = (c, m) => { assert.ok(c, m); passed += 1; };
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'impl-cn-test-'));
 const rt = fs.mkdtempSync('/dev/shm/impl-cn-rt-');
 const log = path.join(tmp, 'seen.jsonl');
 const fake = path.join(tmp, 'disp.sh');
@@ -36,7 +43,7 @@ const opts = (store, over) => ({
   engine: 'e', model: 'MiniMax-M4', modelVersion: '2026-08-22', versionSource: 'operator-asserted',
   runner: 'cc-shim', runnerVersion: '1', family: 'minimax', harnessVersion: 'h', effort: 'high',
   promptConfigHash: d('a'), semanticFingerprint: d('b'), containmentFingerprint: d('c'),
-  dispatchBin: fake, panelReadOnlyBinds: [], panelEnvironment: [], providerEnvironment: [], testTruncateAfterCases: 3,
+  dispatchBin: fake, testBwrapPath: fakeBwrap, panelReadOnlyBinds: [], panelEnvironment: [], providerEnvironment: [], testTruncateAfterCases: 3,
   ...over,
 });
 const saved = { ...process.env };

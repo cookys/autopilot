@@ -11,8 +11,9 @@
 // A PM address is exactly three segments (namespace/courier/member); a two-segment address is
 // never a valid PM seat. Unwritable audit keeps the block (fail closed). Never bypassed even
 // with note: tier-2 destructive ops, credentials/keys, ~/.claude (lib/pm-seat.js
-// isNeverBypass). Fleet approve is NOT in the set any more: the PM seat may now press the
-// permission confirmation, so a fleet-approve rule force-passes with a note like any other.
+// isNeverBypass). A fleet-approve rule is the sole approval exception: the PM seat may now
+// press the permission confirmation, so a fleet-approve rule force-passes with a note like
+// any other; other approval rules (expense-approval, a bare `approval`) stay never-bypassed.
 //
 // Fleet-Task 01M9REQBEPA0D22J8S571AVPSF.
 //
@@ -26,8 +27,9 @@
 // root-level key; python3 unavailable (empty PATH) -> not the PM and the hook does not throw;
 // audit unwritable -> blocked; PM seat + note on a red-line rule -> never bypassed and
 // claude-home-read-guard (a red-line guard that never calls pm-seat) still denies a PM seat
-// reading the real ~/.claude with a note; a fleet-approve rule is no longer never-bypassed —
-// the PM seat with a note passes it and the pass is audited. A set-but-malformed FLEET_ADDRESS
+// reading the real ~/.claude with a note; a fleet-approve rule is exempt from the approval
+// never-bypass pattern — the PM seat with a note passes it and the pass is audited, while a
+// non-fleet approval rule stays refused. A set-but-malformed FLEET_ADDRESS
 // (ns/c/worker+1) is the seat AUTHORITATIVELY: unresolvable, never repaired by the
 // ownerAddress()/whoami fallback
 // (a qualifying note stays blocked even when `fleet whoami --session` resolves the seat to the
@@ -548,22 +550,24 @@ test('(g) python3 unavailable (empty PATH) is not the PM and does not throw', ()
   }
 });
 
-test('lib: isNeverBypass covers tier-2 / credentials / claude-home only — fleet approve is NOT in the set', () => {
-  for (const rule of ['tier2-destructive', 'tier-2', 'unrecoverable', 'secret-scan', 'credential-leak', 'key-rotation', 'claude-home-read', 'claude_home']) {
+test('lib: isNeverBypass covers tier-2 / credentials / claude-home / non-fleet approval — fleet approve is the sole approval exception', () => {
+  for (const rule of ['tier2-destructive', 'tier-2', 'unrecoverable', 'secret-scan', 'credential-leak', 'key-rotation', 'claude-home-read', 'claude_home', 'approval', 'approvals', 'approve', 'expense-approval', 'expense-approve', 'go-approval', 'approval-gate', 'auto-approve']) {
     assert.equal(pmSeat.isNeverBypass(rule), true, `${rule} must never be bypassed`);
   }
-  for (const rule of ['terminal-call', 'sleep', 'while-wait', 'bash-cap', 'context-ceiling', 'reserve', 'monitor', 'bash-poll-loop', 'intake-verdict', 'constraint-forbid', 'constraint-compliance', 'ref-unreadable', 'liveness-poll', 'leaf-output-read', 'fleet-approve', 'approval']) {
+  for (const rule of ['terminal-call', 'sleep', 'while-wait', 'bash-cap', 'context-ceiling', 'reserve', 'monitor', 'bash-poll-loop', 'intake-verdict', 'constraint-forbid', 'constraint-compliance', 'ref-unreadable', 'liveness-poll', 'leaf-output-read', 'fleet-approve', 'fleet_approve', 'fleet approve', 'fleet-approval', 'fleet-approvals']) {
     assert.equal(pmSeat.isNeverBypass(rule), false, `${rule} may be bypassed by the PM note`);
   }
   assert.equal(pmSeat.isNeverBypass(''), false, 'no rule: no never-bypass decision');
 });
 
-// The PM may now press the fleet-approve permission confirmation: fleet approve is no longer a
-// never-bypass category. Red before the lib change (the approve|approval pattern still listed
-// it), green after.
-test('lib: fleet approve is no longer listed as never-bypass — a PM seat with a note passes it', () => {
+// The PM may now press the fleet-approve permission confirmation: a fleet-approve rule is
+// exempt from the approval never-bypass pattern, but other approval rules are not. Red
+// before the lib fix (the whole approve|approval pattern was deleted, so bare/other
+// approval rules also passed), green after.
+test('lib: fleet approve is exempt from the approval never-bypass — a PM seat with a note passes it, other approvals stay refused', () => {
   assert.equal(pmSeat.isNeverBypass('fleet-approve'), false, 'fleet-approve may be bypassed by the PM note');
-  assert.equal(pmSeat.isNeverBypass('approval'), false, 'a bare approval rule may be bypassed too');
+  assert.equal(pmSeat.isNeverBypass('approval'), true, 'a bare approval rule stays never-bypassed');
+  assert.equal(pmSeat.isNeverBypass('expense-approval'), true, 'a non-fleet approval rule stays never-bypassed');
   const home = mkScratch('pm-note-fapprove-');
   try {
     writeDecisions(home, PM, []);
@@ -573,6 +577,13 @@ test('lib: fleet approve is no longer listed as never-bypass — a PM seat with 
     assert.equal(r.record.rule, 'fleet-approve');
     assert.equal(r.record.reason, 'operator override');
     assert.equal(passLines(home).length, 1, 'the fleet-approve pass is audited like any pass');
+    // A PM seat with a qualifying note must NOT pass a non-fleet approval rule.
+    assert.deepEqual(
+      pmSeat.notePass({ toolName: 'mcp__fleet__task_cancel', toolInput: { task_id: ID26, note: 'operator override' }, hook: 'h', rule: 'expense-approval', env }),
+      { ok: false, why: 'never-bypass' },
+      'expense-approval stays refused even for the PM seat with a note',
+    );
+    assert.equal(passLines(home).length, 1, 'no audit line for the refused non-fleet approval');
   } finally {
     rmScratch(home);
   }

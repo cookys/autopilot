@@ -95,6 +95,8 @@ for (const surface of ['terminal', 'desktop']) {
   // the undo button is on the card and it counts the seconds left — 6 here, DECIDE_UNDO_MS - 4000. mods/live/decide.test.ts:95 and
   // mods/live/pages/undokey1224.test.ts:171 pin the same string, so the expectation follows the product rather than the other way round.
   exp(surface + ' (b) the card shows the undo button with the seconds left', ls.some(l => l.text.includes('6 秒後送出，按 u 收回')), true)
+  exp(surface + ' (b) the undo button is pressable', presses(ls).includes('undo:d-aaaaaaa1'), true)
+  exp(surface + ' (b) the old countdown wording is gone', ls.some(l => l.text.includes('撤回（剩') || l.text.includes('即將送出，可撤回')), false)
   exp(surface + ' (b) the card takes no option press while it waits', presses(ls).filter(p => p.startsWith('pick:d-aaaaaaa1')), [])
   exp(surface + ' (b) a pick landing in the window is refused', U.applyPick(w.st, 'd-aaaaaaa1', 0), w.st)
   await U.tickHold(w.deps, ids => U.sendNow({ ...w.deps }, ids))

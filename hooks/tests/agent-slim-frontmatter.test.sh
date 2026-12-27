@@ -9,15 +9,17 @@
 # Negative controls (a deliberately broken case that must be blocked, shown red before
 # green): a fabricated definition missing omitClaudeMd, one missing the 硬邊界
 # section, one with a commented-out omitClaudeMd, one with an empty 硬邊界 section
-# followed by a `###` subheading with five bullets, and one missing the opening `---`,
-# must all be rejected; a complete definition
-# must be accepted.
+# followed by a `###` subheading with five bullets, one with an empty 硬邊界
+# section followed by a bare `##` line with five bullets, and one missing the opening `---`,
+# must all be rejected; a complete definition, and one whose 硬邊界 section
+# holds a seven-`#` line before five bullets, must be accepted.
 . "$(dirname "$0")/lib.sh"
 
 # check_agent_file <path>
 #   exit 0 = frontmatter carries an exact `omitClaudeMd: true` line AND the body has
 #           an exact `## 硬邊界` heading with at least five `- ` bullets before the
-#           next heading of any level (one to six `#` followed by whitespace)
+#           next heading of any level (one to six `#` followed by whitespace
+#           or end of line)
 #   exit 1 = rejected (reason on stderr) — or the file is missing / unclosed frontmatter,
 #           or a non-allowlisted file has no frontmatter
 #   exit 2 = skipped (AGENTS.md / CLAUDE.md / README.md with no frontmatter)
@@ -42,7 +44,7 @@ check_agent_file() {
   fi
   body="$(sed -n "$((closer + 1)),\$p" "$f")"
   hard_count="$(printf '%s\n' "$body" | awk '
-    in_section && /^#+[ \t]/ { exit }
+    in_section && /^(#|##|###|####|#####|######)([ \t]|$)/ { exit }
     $0 == "## 硬邊界" { in_section = 1; next }
     in_section && /^- / { count++ }
     END { print count + 0 }')"
@@ -188,6 +190,58 @@ omitClaudeMd: true
 EOF
 check_agent_file "$TEST_TMP/fake-empty-hard-subheading.md" >/dev/null 2>&1
 assert_neq "$?" 0 "negative control: an empty 硬邊界 section before a '###' subheading with five bullets is rejected (check goes red)"
+
+# Negative control 7: an empty 硬邊界 section followed by a lone `##` line
+# (no text after the hashes) with five `- ` bullets -> must be rejected; a
+# bare `##` is still a heading and ends the section.
+cat > "$TEST_TMP/fake-empty-hard-bare-heading.md" <<'EOF'
+---
+name: fake-empty-hard-bare-heading
+description: control agent
+tools: Read
+omitClaudeMd: true
+---
+
+# Fake Empty Hard Bare Heading
+
+## 硬邊界
+
+##
+
+- 不在硬邊界段落內的條列不算數。
+- 不在硬邊界段落內的條列不算數。
+- 不在硬邊界段落內的條列不算數。
+- 不在硬邊界段落內的條列不算數。
+- 不在硬邊界段落內的條列不算數。
+EOF
+check_agent_file "$TEST_TMP/fake-empty-hard-bare-heading.md" >/dev/null 2>&1
+assert_neq "$?" 0 "negative control: an empty 硬邊界 section before a bare '##' heading with five bullets is rejected (check goes red)"
+
+# Positive control: a line starting with seven `#` is not a Markdown
+# heading (headings are one to six `#`), so it does not end the 硬邊界
+# section; the five `- ` bullets after it still count.
+cat > "$TEST_TMP/fake-seven-hash.md" <<'EOF'
+---
+name: fake-seven-hash
+description: control agent
+tools: Read
+omitClaudeMd: true
+---
+
+# Fake Seven Hash
+
+## 硬邊界
+
+####### 七個井字號不是標題
+
+- 不讀、不印、不寫憑證。
+- 不做不可復原的刪除或覆蓋。
+- 不 force-push、不改寫共用分支歷史。
+- 測試不碰正式環境。
+- 只改交代清楚的地方。
+EOF
+check_agent_file "$TEST_TMP/fake-seven-hash.md" >/dev/null 2>&1
+assert_eq "$?" 0 "positive control: a seven-# line inside 硬邊界 does not end the section; five bullets after it are accepted"
 
 # Negative control 5: a definition file missing the opening `---` -> must be
 # rejected, not skipped as frontmatter-less.

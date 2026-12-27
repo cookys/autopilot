@@ -327,8 +327,11 @@ fleet_show_row() {
 # fleet_approvals_row <id> — prints {"status":"ok","approvals":[...]} or
 # {"status":"unreadable"}; any read / parse failure is unreadable (fail closed).
 fleet_approvals_row() {
-  local out
-  out="$(timeout 20 "$FLEET" task approvals "$1" --json 2>/dev/null)" || { echo '{"status":"unreadable"}'; return 0; }
+  local out rc
+  out="$(timeout 20 "$FLEET" task approvals "$1" --json 2>/dev/null)"; rc=$?
+  # exit 0 = approvals matched, exit 3 = none matched (a readable EMPTY read, same JSON shape).
+  # Anything else — 4 scope mismatch, 5 hub_too_old, timeout 124, a signal death — stays unreadable.
+  if [ "$rc" -ne 0 ] && [ "$rc" -ne 3 ]; then echo '{"status":"unreadable"}'; return 0; fi
   printf '%s' "$out" | node -e '
     let s = ""; process.stdin.on("data", (d) => { s += d; }); process.stdin.on("end", () => {
       const start = s.indexOf("{"); const end = s.lastIndexOf("}");

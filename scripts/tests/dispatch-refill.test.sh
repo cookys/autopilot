@@ -1882,4 +1882,40 @@ out="$(PATH="$APPROVAL_NODE_FAIL_DIR:$PATH" AUTOPILOT_REFILL_OK_FILE="$APPROVAL_
 assert_eq "$rc" '1' 'approvals-node-fail: a failed approvals verdict node refuses the pin'
 assert_contains "$out" 'reason=approvals_unreadable' 'approvals-node-fail: the refusal falls back to approvals_unreadable'
 assert_file_absent "$HOME/taskargs" 'approvals-node-fail: nothing is dispatched on an unreadable approvals verdict'
+# ---- approvals exit 3 (Fleet-Task 01MA5P35TD47ZYS64P6YQDVNYV) -------------------------------------------------
+# `fleet task approvals` documents exit 3 as "no matching approvals" and still prints
+# {"approvals":[],"matched":false} — a readable EMPTY read, not a failure. The old reader
+# treated every non-zero rc as unreadable, so an exit-3 read (the common no-approval state)
+# refused every opt-in pin with approvals_unreadable. Negative control: on the pre-fix
+# reader the exit-3 pin is refused (the "is admitted" assertion red) while exit 5 still is.
+# The pinned --task path goes through fleet_approvals_row, so both cases exercise it.
+for APR_RC in 3 5; do
+  if [ "$APR_RC" = 3 ]; then APR_ID="01Z${X22}D"; else APR_ID="01Z${X22}E"; fi
+  APR_LIST="$TEST_TMP/approval-rc$APR_RC-ok.tsv"
+  rm -f "$APR_LIST"
+  cat > "$AUTOPILOT_FLEET_BIN" <<STUB
+#!/usr/bin/env bash
+case "\$1 \$2" in
+ 'tasks --assignee') echo '[]' ;;
+ 'task list') exit 1 ;;
+ 'lock acquire') echo "acquired: \$3" ;;
+ 'lock release') echo "released: \$3" ;;
+  'task show') echo '{"title":"marked","state":"open","waiting_on":null,"size":"S","priority":"P0","refill_ok":true}' ;;
+ 'task approvals') printf '%s\n' '{"approvals":[],"matched":false}'; exit $APR_RC ;;
+ *) exit 0 ;;
+esac
+STUB
+  chmod +x "$AUTOPILOT_FLEET_BIN"
+  rm -f "$HOME/taskargs"
+  out="$(AUTOPILOT_REFILL_OK_FILE="$APR_LIST" bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo-size" --task "$APR_ID" --dry-run 2>&1)"; rc=$?
+  if [ "$APR_RC" = 3 ]; then
+    assert_eq "$rc" '0' "approvals-rc$APR_RC: an exit-3 no-approvals read passes the pinned gate"
+    assert_contains "$out" "dry-run seat=alpha task=$APR_ID" "approvals-rc$APR_RC: the pinned ticket is admitted, not refused"
+    assert_not_contains "$out" 'approvals_unreadable' "approvals-rc$APR_RC: no unreadable fallback on a readable empty read"
+  else
+    assert_eq "$rc" '1' "approvals-rc$APR_RC: an exit-5 scope-mismatch read is still unreadable"
+    assert_contains "$out" 'reason=approvals_unreadable' "approvals-rc$APR_RC: the refusal names approvals_unreadable"
+    assert_file_absent "$HOME/taskargs" "approvals-rc$APR_RC: nothing is dispatched on a scope-mismatched read"
+  fi
+done
 finalize_test

@@ -260,6 +260,11 @@ test('seat discovery uses a sandbox HOME and ignores an inherited transcript roo
   const stub = writeStub(home, PLAIN_STUB);
   const prev = process.env.AR_FRICTION_TRANSCRIPT_ROOT;
   process.env.AR_FRICTION_TRANSCRIPT_ROOT = path.join(home, 'missing-root');
+  // The product resolves CLAUDE_CONFIG_DIR before $HOME (transcriptRoot in ar-friction.js,
+  // added for the 2026-12-12 hangar ctl infra seat); a host that sets it would point
+  // discovery away from the sandbox HOME fixture, so neutralize it here and restore after.
+  const prevCfg = process.env.CLAUDE_CONFIG_DIR;
+  delete process.env.CLAUDE_CONFIG_DIR;
   try {
     const res = run(
       ['extract', '--seat', `ns/courier/${member}`, '--since', SINCE, '--task', 'TASKHOME'],
@@ -271,6 +276,8 @@ test('seat discovery uses a sandbox HOME and ignores an inherited transcript roo
   } finally {
     if (prev === undefined) delete process.env.AR_FRICTION_TRANSCRIPT_ROOT;
     else process.env.AR_FRICTION_TRANSCRIPT_ROOT = prev;
+    if (prevCfg === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+    else process.env.CLAUDE_CONFIG_DIR = prevCfg;
     fs.rmSync(home, { recursive: true, force: true });
   }
 });

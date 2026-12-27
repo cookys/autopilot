@@ -48,10 +48,18 @@ _wt_tmp_registry_cleanup_dir() {
   rmdir "$_outer" 2>/dev/null || true
 }
 
-# Drop a temp-registry outer dir after its inner worktree is gone.
+# Drop a temp-registry outer dir after its inner worktree is gone. Only an
+# outer this registry actually created may go: it must hold .tmp-owner.json
+# and its directory name must equal the inner worktree's name (the registry
+# tool builds root/<name>/<name>). An empty caller-supplied parent, or a
+# parent holding an unrelated .tmp-owner.json, is never touched.
 _wt_tmp_registry_cleanup_outer() {
   [ -n "${1:-}" ] || return 0
-  _wt_tmp_registry_cleanup_dir "$(dirname "$1")"
+  local _outer="$(dirname "$1")"
+  [ -d "$_outer" ] || return 0
+  [ -f "$_outer/.tmp-owner.json" ] || return 0
+  [ "$(basename "$_outer")" = "$(basename "$1")" ] || return 0
+  _wt_tmp_registry_cleanup_dir "$_outer"
 }
 
 # _wt_read_marker_created_at <marker-file>

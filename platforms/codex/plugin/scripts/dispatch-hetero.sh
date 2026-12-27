@@ -15934,9 +15934,13 @@ WT_TMP_REGISTERED=0
 # scripts/lib/worktree-reap.sh (sourced above); single shared definition.
 # Registry failure may have already created the outer dir at the planned
 # $WT path: drop it (only when empty / registry-only) and re-pick a fresh
-# flat path so `git worktree add` does not trip over the existing dir.
+# flat path so `git worktree add` does not trip over the existing dir. The
+# drop is only for an outer this call itself just asked the registry tool
+# to create: $WT (the planned outer) must not have existed before the tool
+# ran (_WT_ALLOCATE_OUTER_PREEXISTED, set by _wt_allocate). A pre-existing
+# directory at that path is someone else's and is left alone.
 _wt_allocate_retry_flat() {
-  if [ -n "${WT:-}" ] && [ -d "$WT" ]; then
+  if [ "${_WT_ALLOCATE_OUTER_PREEXISTED:-1}" -ne 1 ] && [ -n "${WT:-}" ] && [ -d "$WT" ]; then
     _wt_tmp_registry_cleanup_dir "$WT"
   fi
   WT="$(mktemp -u -d "$_wt_template")" || return 1
@@ -15955,7 +15959,7 @@ _wt_die_after_allocate() {
 _wt_allocate() {
   WT="$(mktemp -u -d "$_wt_template")" || return 1
   [ -n "$WORKTREE_PARENT" ] || return 0
-  local _parent _name _fleet _resolved _release _tool _out _rc
+  local _parent _name _fleet _resolved _release _tool _out _rc _out_file _out_extra
   local -a _args
   _parent="$(realpath -m "$(dirname "$WT")")"
   _name="$(basename "$WT")"
@@ -15975,13 +15979,26 @@ _wt_allocate() {
   if [ -n "${HETERO_FLEET_TASK_ID:-}" ]; then
     _args=(new --root "$_parent" --task "$HETERO_FLEET_TASK_ID" --pid "$$" --name "$_name" --child "$_name")
   fi
-  _out="$(python3 -I "$_tool" "${_args[@]}" 2>/dev/null)"; _rc=$?
+  _out_file="$(mktemp "${TMPDIR:-/tmp}/tmp-owner-out.XXXXXX")" || return 1
+  _WT_ALLOCATE_OUTER_PREEXISTED=0
+  [ -d "$WT" ] && _WT_ALLOCATE_OUTER_PREEXISTED=1
+  python3 -I "$_tool" "${_args[@]}" >"$_out_file" 2>/dev/null; _rc=$?
+  _out="$(cat "$_out_file")"
+  # A trailing blank line is still multiple lines: command substitution
+  # strips trailing newlines, so judge the raw file — deleting its last
+  # line must leave nothing for a single-line reply.
+  _out_extra="$(sed -e '$d' "$_out_file")"
+  rm -f -- "$_out_file"
   if [ "$_rc" -ne 0 ] || [ -z "$_out" ]; then
     echo "dispatch-hetero: NOTE — temp registry not written: tmp-owner.py exited $_rc" >&2
     _wt_allocate_retry_flat || return 1
     return 0
   fi
-  case "$_out" in *$'\n'*) echo "dispatch-hetero: NOTE — temp registry not written: tmp-owner.py printed multiple lines" >&2; _wt_allocate_retry_flat || return 1; return 0 ;; esac
+  if [ -n "$_out_extra" ]; then
+    echo "dispatch-hetero: NOTE — temp registry not written: tmp-owner.py printed multiple lines" >&2
+    _wt_allocate_retry_flat || return 1
+    return 0
+  fi
   WT_TMP_OUTER="$_parent/$_name"
   WT_TMP_REGISTERED=1
   WT="$_out"
@@ -16086,6 +16103,11 @@ if [ "$SANDBOX" = "bwrap" ] && _sbx_nested="$(sandbox_nested_repo "$WT")"; then
   if [ -n "$WORKTREE_PARENT" ]; then
     _wt_template="$(realpath "$WORKTREE_PARENT")/$(basename "$_wt_template")"
   fi
+  # The first allocation may already have registered an outer (the new
+  # WORKTREE_PARENT is outside the repo, so a registry hit is possible);
+  # drop only that first outer before replacing WT with the second path.
+  [ -n "${WT:-}" ] && _wt_tmp_registry_cleanup_outer "$WT"
+  WT_TMP_OUTER=""; WT_TMP_REGISTERED=0
   _wt_allocate || die_precondition "cannot allocate worktree path"
   _wt_canonical="$(realpath -m "$WT" 2>/dev/null)" \
     || _wt_die_after_allocate "cannot canonicalize planned worktree path"

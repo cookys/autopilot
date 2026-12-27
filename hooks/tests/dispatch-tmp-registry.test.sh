@@ -32,6 +32,8 @@ os.makedirs(outer, mode=0o700)
 with open(os.path.join(outer, ".tmp-owner.json"), "w") as f:
     json.dump({"task": opts.get("--task", ""), "pid": opts.get("--pid", ""), "name": name, "child": child}, f)
 print(os.path.join(outer, child))
+if os.environ.get("TMP_OWNER_TRAILING_BLANK") == "1":
+    print()
 EOF
   chmod +x "$rel/app/deploy/tmp-owner.py"
 }
@@ -151,6 +153,80 @@ assert_file_exists "$(dirname "$WT")/.tmp-owner.json" "d: outer with extra file 
 assert_file_exists "$(dirname "$WT")/extra" "d: extra file untouched"
 rm -f -- "$(dirname "$WT")/.tmp-owner.json" "$(dirname "$WT")/extra"; rmdir "$(dirname "$WT")" 2>/dev/null || true
 git -C "$SBX" branch -D feat/tmpreg-d2 >/dev/null 2>&1 || true
+
+# --- g1: flat (no fleet) removal keeps the empty WORKTREE_PARENT ---
+# _wt_tmp_registry_cleanup_outer used to rmdir any empty outer, deleting the
+# caller's parent. With no .tmp-owner.json it must stay.
+dispatch_flat() { # branch parent
+  (cd "$SBX" && AUTOPILOT_NONCLAUDE_HOME_DENY=0 PATH="$NOFLEET" "$REAL_SCRIPT" \
+    --no-verify-tip --no-verify-reason test-stub-scores-own-output \
+    --runner agy --pin-reason "test fixture" --agy-bin "$STUB_OK" \
+    --fleet-task "$TASK" --branch "$1" --prompt-file "$PROMPT" \
+    --worktree-parent "$2" --keep-worktree --retain-owner tmpreg-test \
+    --retain-reason tmpreg --retain-until "$RETAIN_UNTIL" 2>&1)
+}
+OUT="$(dispatch_flat feat/tmpreg-g1 "$WTPARENT")"; EXIT=$?
+assert_eq "$EXIT" "0" "g1: flat dispatch succeeds"
+WT="$(wt_of "$OUT")"; assert_file_exists "$WT/.git" "g1: flat worktree exists"
+(cd "$SBX" && reap_worktree "$WT") >/dev/null 2>&1
+assert_file_absent "$WT" "g1: flat worktree removed by reap_worktree"
+assert_file_exists "$WTPARENT" "g1: empty WORKTREE_PARENT kept after flat removal"
+git -C "$SBX" branch -D feat/tmpreg-g1 >/dev/null 2>&1 || true
+
+# --- g2: an unrelated .tmp-owner.json in WORKTREE_PARENT is not deleted ---
+UNRELATED_PARENT="$TEST_TMP/wt-parent-unrelated"; mkdir -p "$UNRELATED_PARENT"
+printf '{"unrelated": true}\n' > "$UNRELATED_PARENT/.tmp-owner.json"
+OUT="$(dispatch_flat feat/tmpreg-g2 "$UNRELATED_PARENT")"; EXIT=$?
+assert_eq "$EXIT" "0" "g2: flat dispatch succeeds with unrelated marker in parent"
+WT="$(wt_of "$OUT")"; assert_file_exists "$WT/.git" "g2: flat worktree exists"
+(cd "$SBX" && reap_worktree "$WT") >/dev/null 2>&1
+assert_file_absent "$WT" "g2: flat worktree removed by reap_worktree"
+assert_file_exists "$UNRELATED_PARENT/.tmp-owner.json" "g2: unrelated .tmp-owner.json kept"
+rm -f -- "$UNRELATED_PARENT/.tmp-owner.json"; rmdir "$UNRELATED_PARENT" 2>/dev/null || true
+git -C "$SBX" branch -D feat/tmpreg-g2 >/dev/null 2>&1 || true
+
+# --- g3: trailing blank line from tmp-owner.py is multiple lines -> flat ---
+REL_G3="$TEST_TMP/release-g3"; make_release "$REL_G3" ok
+export TMP_OWNER_LOG="$TEST_TMP/owner-g3.log"; : > "$TMP_OWNER_LOG"
+_REG_COUNT_BEFORE="$(find "$WTPARENT" -name '.tmp-owner.json' | wc -l | tr -d ' ')"
+OUT="$(run_dispatch "$REAL_SCRIPT" feat/tmpreg-g3 "$REL_G3" TMP_OWNER_TRAILING_BLANK=1)"; EXIT=$?
+assert_eq "$EXIT" "0" "g3: dispatch succeeds when tool prints trailing blank line"
+assert_contains "$OUT" '"status": "committed"' "g3: committed"
+assert_contains "$OUT" 'tmp-owner.py printed multiple lines' "g3: trailing blank treated as multiple lines"
+WT="$(wt_of "$OUT")"; assert_eq "$(realpath "$WTPARENT")" "$(dirname "$WT")" "g3: worktree directly under parent on trailing blank"
+assert_eq "$(find "$WTPARENT" -name '.tmp-owner.json' | wc -l | tr -d ' ')" "$_REG_COUNT_BEFORE" "g3: no new outer left on trailing blank"
+drop_wt "$OUT" feat/tmpreg-g3
+
+# --- g4: bwrap re-allocation drops the first (registered) outer ---
+# First allocation registers under --worktree-parent inside the repo; the
+# bwrap nested-repo check then re-allocates outside. The first outer must
+# not be left behind (regression: it was only replaced, never cleaned).
+BWRAP_BIN="$TEST_TMP/bin-g4"; mkdir -p "$BWRAP_BIN"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$BWRAP_BIN/bwrap"; chmod +x "$BWRAP_BIN/bwrap"
+INSIDE_PARENT="$SBX/inside-parent-g4"; mkdir -p "$INSIDE_PARENT" "$TEST_TMP/nest-tmp-g4"
+REL_G4="$TEST_TMP/release-g4"; make_release "$REL_G4" ok
+export TMP_OWNER_LOG="$TEST_TMP/owner-g4.log"; : > "$TMP_OWNER_LOG"
+# The re-allocation's parent comes from local-sandbox-parent.js, which
+# refuses tmpfs/ramfs bases. On a host where every writable mount is tmpfs
+# (this sandbox) the second allocation cannot run at all, so the check is
+# skipped rather than faked; where a parent resolves, both assertions run.
+if ! node "$REPO_ROOT/scripts/lib/local-sandbox-parent.js" "$TEST_TMP/nest-tmp-g4" >/dev/null 2>&1; then
+  echo "g4: SKIP — local-sandbox-parent unusable in this sandbox; second allocation cannot run"
+else
+OUT="$(cd "$SBX" && PATH="$BWRAP_BIN:$REL_G4/bin:$PATH" TMPDIR="$TEST_TMP/nest-tmp-g4" \
+  AUTOPILOT_NONCLAUDE_HOME_DENY=0 AUTOPILOT_ENDPOINT_PREPROBE=off \
+  AUTOPILOT_ENDPOINT_QWEN_LOCAL_URL=http://127.0.0.1:9 \
+  AUTOPILOT_ENDPOINT_QWEN_LOCAL_TOKEN=fake-test-token \
+  "$REAL_SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output \
+  --context-window off --runner cc-shim --pin-reason "test fixture" \
+  --endpoint qwen_local --model qwen-local --sandbox bwrap \
+  --fleet-task "$TASK" --worktree-parent "$INSIDE_PARENT" \
+  --branch feat/tmpreg-g4 --prompt-file "$PROMPT" 2>&1)"; EXIT=$?
+assert_contains "$OUT" "NOTE — worktree moved outside repo working tree:" "g4: nested bwrap worktree moved (rc $EXIT)"
+_FIRST_NAME="$(grep -o -- '--name [^ ]*' "$TMP_OWNER_LOG" | head -1 | awk '{print $2}')"
+assert_file_absent "$INSIDE_PARENT/$_FIRST_NAME" "g4: first registered outer not left after second allocation"
+git -C "$SBX" branch -D feat/tmpreg-g4 >/dev/null 2>&1 || true
+fi
 
 # --- e: negative control: stripped copy (no _wt_allocate call) must be red on (a) ---
 # The copy lives beside the real script (SELF_DIR is script-relative) and is

@@ -61,7 +61,7 @@ function findLibDir(start) {
 const libDir = findLibDir(__dirname)
 const { hasWait, notDispatchable, pinnedToOtherSeat } = require(path.join(libDir, 'dispatch-skip.js'))
 const { refillPickSkip } = require(path.join(libDir, 'refill-pick-skip.js'))
-const { isRefillOptedIn, isLiveService } = require(path.join(libDir, 'refill-optin.js'))
+const { isLiveService, refillMark, defaultRefillEligible } = require(path.join(libDir, 'refill-optin.js'))
 
 function rowTitleReason(r) {
   const title = String(r.title || '').trim()
@@ -109,21 +109,31 @@ function eligibilityVerdict(row, ctx) {
   // { status: 'unreadable' }. Unmarked rows make no show/approvals calls.
   if (!c.manual) {
     if (!c.optin) return { ok: false, reason: 'no_refill_optin' } // fail closed: no opt-in evidence
-    if (!isRefillOptedIn(row, c.optin.list)) {
-      return { ok: false, reason: 'no_refill_optin' }
+    const mark = refillMark(row, c.optin.list)
+    if (mark === 'out' || mark === 'weird') return { ok: false, reason: 'no_refill_optin' }
+    if (mark === 'unmarked' && (c.optin.listStatus === 'unreadable' || c.optin.listStatus === 'bad_format')) {
+      return { ok: false, reason: 'no_refill_optin' } // broken list must not swallow a `no`
     }
     let effRow = row
     let shown = null
     // The queue row carries only the title; body / done_when live in `task
     // show`. A marked row always reads `task show` when the caller provides
     // it, so the live_service and approval judgments see the full row; an
-    // unreadable or unparseable show refuses as show_unreadable.
+    // unreadable or unparseable show refuses as show_unreadable. An
+    // unmarked row reads it too, but only to judge the default: cmd
+    // done_when, no wait, not live. Without a show provider the default
+    // cannot be verified and the row stays unmarked.
     if (c.optin.show) {
       try { shown = c.optin.show(row) } catch { shown = null }
       if (!shown || typeof shown !== 'object' || Array.isArray(shown)) {
         return { ok: false, reason: 'show_unreadable' }
       }
       effRow = { ...shown, ...effRow }
+    } else if (mark === 'unmarked') {
+      return { ok: false, reason: 'no_refill_optin' }
+    }
+    if (mark === 'unmarked' && !defaultRefillEligible(row, shown, c.optin.listStatus)) {
+      return { ok: false, reason: 'no_refill_optin' }
     }
     if (typeof c.approvals === 'function') {
       const res = c.approvals(effRow)

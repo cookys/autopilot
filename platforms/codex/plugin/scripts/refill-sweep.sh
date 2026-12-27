@@ -1624,9 +1624,10 @@ seat_queue_rows() {
         }
       } catch {}
       let optinList = new Map();
+      let optinListStatus = "ok";
       try {
         const optinMod = require(process.argv[6]);
-        optinList = optinMod.readRefillOkList(optinMod.refillOkFilePath()).map;
+        const _lr = optinMod.readRefillOkList(optinMod.refillOkFilePath()); optinList = _lr.map; optinListStatus = _lr.status || "ok";
       } catch {}
       // One cached `task show` read per ticket per sweep: the cache files are
       // shared with the shell task_show_cached (digest census / progress probe).
@@ -1666,7 +1667,7 @@ seat_queue_rows() {
         try { const j = JSON.parse(r.stdout.slice(start, end + 1)); return j && Array.isArray(j.approvals) ? { status: "ok", approvals: j.approvals } : { status: "unreadable" }; }
         catch { return { status: "unreadable" }; }
       };
-      const optinCtx = { optin: { list: optinList, show: (row) => showFor(row.task_id || row.id) }, approvals: (row) => approvalsFor(row.task_id || row.id) };
+      const optinCtx = { optin: { list: optinList, listStatus: optinListStatus, show: (row) => showFor(row.task_id || row.id) }, approvals: (row) => approvalsFor(row.task_id || row.id) };
       const refillSeat = process.argv[4] || "";
       let selfOpenedSkipMinutes = NaN;
       try {
@@ -1701,7 +1702,7 @@ seat_queue_rows() {
         // A ticket already known running (manifest/worktree) is skipped as running
         // later; it needs no task show body/live_service read here.
         const verdict = eligibilityVerdict(r, knownRunning.has(id)
-          ? { optin: { list: optinList }, refillSeat, selfOpenedSkipMinutes }
+          ? { optin: { list: optinList, listStatus: optinListStatus }, refillSeat, selfOpenedSkipMinutes }
           : { ...optinCtx, refillSeat, selfOpenedSkipMinutes });
         if (!verdict.ok) {
           if (verdict.reason !== "state_not_pickable") reasons.push({ id, reason: verdict.reason });
@@ -1824,14 +1825,18 @@ prescan_judge() { # <queue-text> <seat> -> node rc: 0 marked, 10 no-marked row o
     const { isRefillOptedIn, readRefillOkList, refillOkFilePath } = require(optinMod);
     const listRes = readRefillOkList(refillOkFilePath());
     const list = listRes.map;
-    let marked = 0, skipped = 0;
+    let marked = 0, skipped = 0, unmarked = 0;
     for (const r of rows) {
       if (!r || typeof r !== "object") continue;
       const id = typeof r.task_id === "string" ? r.task_id : (typeof r.id === "string" ? r.id : "");
       if (!/^[0-9A-HJKMNP-TV-Z]{26}$/.test(id)) continue;
       if (isRefillOptedIn(r, list)) marked++; else skipped++;
+      try { if (require(optinMod).refillMark(r, list) === "unmarked") unmarked++; } catch {}
     }
     if (marked > 0) process.exit(0);
+    // Unmarked rows may qualify under the default (cmd done_when, no wait,
+    // not live) — that needs task show, so a readable list proceeds.
+    if (unmarked > 0 && (listRes.status === "ok" || listRes.status === "missing")) process.exit(0);
     const at = new Date().toISOString().replace(/\.\d+Z$/, "Z");
     process.stdout.write(JSON.stringify({ at, seat, running: 0, started: 0, startable: 0, candidates: [], reasons: [{ id: "-", reason: "no_refill_optin" }], no_scan: true, no_refill_optin_skipped: Number(skipped) || 0, list_status: listRes.status || "ok" }) + "\n");
     process.exit(10);

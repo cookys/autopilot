@@ -377,13 +377,17 @@ refill_optin_prescan_judge() { # <pinned:0|1> <pinned-id> ; queue/show JSON on s
       } catch { process.exit(isPinned ? 0 : 1); }
       const listRes = readRefillOkList(refillOkFilePath());
       const list = listRes.map;
-      let marked = 0, skipped = 0;
+      let marked = 0, skipped = 0, unmarked = 0;
       for (const r of rows) {
         if (!r || typeof r !== "object") continue;
         const id = typeof r.task_id === "string" ? r.task_id : (typeof r.id === "string" ? r.id : "");
         if (!isPinned && !/^[0-9A-HJKMNP-TV-Z]{26}$/.test(id)) continue;
         if (isRefillOptedIn(r, list)) marked++; else skipped++;
+        try { if (require(process.argv[1]).refillMark(r, list) === "unmarked") unmarked++; } catch {}
       }
+      // Unmarked rows may qualify under the default (cmd done_when, no wait,
+      // not live) — that needs task show, so a readable list proceeds.
+      if (marked === 0 && unmarked > 0 && (listRes.status === "ok" || listRes.status === "missing")) process.exit(0);
       if (marked === 0) {
         process.stdout.write(skipped + "\t" + (listRes.status || "ok"));
         process.exit(10);
@@ -1574,9 +1578,18 @@ refill_optin_gate() {
       let row = null;
       try { const j = JSON.parse(s); row = j && j.task && typeof j.task === "object" ? j.task : j; } catch {}
       if (!row || typeof row !== "object" || Array.isArray(row)) { process.stdout.write(status + "\tshow_unreadable"); return; }
-      let opted = false;
-      try { opted = mod.isRefillOptedIn(row, list); } catch {}
-      if (!opted) { process.stdout.write(status + "\tno_refill_optin"); return; }
+      let mark = "out";
+      try { mark = mod.refillMark(row, list); } catch {}
+      if (mark === "unmarked") {
+        // Default: cmd done_when + no wait + not live; a broken list
+        // suppresses the default. Live refusal keeps its own reason.
+        let live = false;
+        try { live = mod.isLiveService(row); } catch {}
+        if (live) { process.stdout.write(status + "\tlive_service"); return; }
+        let def = false;
+        try { def = mod.defaultRefillEligible(row, row, status); } catch {}
+        if (!def) { process.stdout.write(status + "\tno_refill_optin"); return; }
+      } else if (mark !== "in") { process.stdout.write(status + "\tno_refill_optin"); return; }
       let live = false;
       try { live = mod.isLiveService(row); } catch {}
       process.stdout.write(status + "\t" + (live ? "live_service" : "opted_in"));
@@ -1748,9 +1761,10 @@ if [ -n "$TARGET" ]; then
         // approvals` are fetched here, only for rows passing every other judgment.
         const { spawnSync } = require("child_process");
         let optinList = new Map();
+      let optinListStatus = "ok";
         try {
           const optinMod = require(process.argv[6]);
-          optinList = optinMod.readRefillOkList(optinMod.refillOkFilePath()).map;
+          const _lr = optinMod.readRefillOkList(optinMod.refillOkFilePath()); optinList = _lr.map; optinListStatus = _lr.status || "ok";
         } catch {}
         const showFor = (id) => {
           const r = spawnSync(process.argv[7], ["task", "show", id, "--json"], { encoding: "utf8", timeout: 20000 });
@@ -1763,7 +1777,7 @@ if [ -n "$TARGET" ]; then
         // fleet_approvals_row (scripts/lib/dispatch-eligibility.js): exit 0 and 3 are both
         // readable, everything else is unreadable.
         const approvalsFor = (id) => readFleetApprovals(process.argv[7], id);
-        const optinCtx = { refillSeat, selfOpenedSkipMinutes, optin: { list: optinList, show: (row) => showFor(row.task_id || row.id) }, approvals: (row) => approvalsFor(row.task_id || row.id) };
+        const optinCtx = { refillSeat, selfOpenedSkipMinutes, optin: { list: optinList, listStatus: optinListStatus, show: (row) => showFor(row.task_id || row.id) }, approvals: (row) => approvalsFor(row.task_id || row.id) };
         const out = [];
         for (const r of rows) {
           if (!r || typeof r !== "object") continue;
@@ -2160,9 +2174,10 @@ candidates="$(printf '%s' "$queue_json" | node -e '
 
     const { spawnSync } = require("child_process");
     let optinList = new Map();
+      let optinListStatus = "ok";
     try {
       const optinMod = require(process.argv[6]);
-      optinList = optinMod.readRefillOkList(optinMod.refillOkFilePath()).map;
+      const _lr = optinMod.readRefillOkList(optinMod.refillOkFilePath()); optinList = _lr.map; optinListStatus = _lr.status || "ok";
     } catch {}
     const showFor = (id) => {
       const r = spawnSync(process.argv[7], ["task", "show", id, "--json"], { encoding: "utf8", timeout: 20000 });
@@ -2175,7 +2190,7 @@ candidates="$(printf '%s' "$queue_json" | node -e '
     // fleet_approvals_row (scripts/lib/dispatch-eligibility.js): exit 0 and 3 are both
     // readable, everything else is unreadable.
     const approvalsFor = (id) => readFleetApprovals(process.argv[7], id);
-    const optinCtx = { refillSeat, selfOpenedSkipMinutes, optin: { list: optinList, show: (row) => showFor(row.task_id || row.id) }, approvals: (row) => approvalsFor(row.task_id || row.id) };
+    const optinCtx = { refillSeat, selfOpenedSkipMinutes, optin: { list: optinList, listStatus: optinListStatus, show: (row) => showFor(row.task_id || row.id) }, approvals: (row) => approvalsFor(row.task_id || row.id) };
     const out = [];
     for (const r of rows) {
       if (!r || typeof r !== "object") continue;

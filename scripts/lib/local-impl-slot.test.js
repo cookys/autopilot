@@ -15,14 +15,12 @@ function commonRepoRoot() {
   return path.dirname(commonDir);
 }
 
-test('f53c prompt is rejected by the token-window estimate before slot acquisition', async () => {
+test('f53c prompt passes the token-window estimate and stays local-sized', async () => {
   const promptFile = path.join(__dirname, 'fixtures/local-ctx/f53c-prompt.md');
+  const estimate = estimateLocalContext(promptFile, commonRepoRoot());
+  assert.ok(estimate.est_tokens < 230144, `estimated ${estimate.est_tokens}`);
   const d = await decide({ env: readyEnv(), promptFile, cwd: commonRepoRoot() });
-  assert.equal(d.choose, false);
-  assert.equal(d.reason, 'local_ctx_over');
-  assert.ok(d.est_tokens > 230144, `estimated ${d.est_tokens}`);
-  assert.equal(d.limit, 230144);
-  assert.ok(Array.isArray(d.files));
+  assert.notEqual(d.reason, 'local_ctx_over');
 });
 
 test('context estimator counts a small named file and ignores missing paths', () => {
@@ -76,6 +74,29 @@ test('ten files each above 120000 bytes still exceed the local limit', () => {
   assert.equal(estimate.total_bytes, fs.statSync(prompt).size + 10 * 120000);
   assert.ok(estimate.est_tokens > 230144, `estimated ${estimate.est_tokens}`);
   fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('ten files of exactly 120000 bytes each are rejected as local_ctx_over', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'local-ctx-ten-cap-'));
+  try {
+    fs.mkdirSync(path.join(dir, 'src'));
+    const names = [];
+    for (let i = 0; i < 10; i += 1) {
+      const name = `f${i}.ts`;
+      names.push(name);
+      fs.writeFileSync(path.join(dir, 'src', name), 'y'.repeat(120000));
+    }
+    const prompt = path.join(dir, 'prompt.md');
+    fs.writeFileSync(prompt, `Inspect ${names.map((n) => `\`src/${n}\``).join(' ')}`);
+    const d = await decide({ env: readyEnv(), promptFile: prompt, cwd: dir });
+    assert.equal(d.choose, false);
+    assert.equal(d.reason, 'local_ctx_over');
+    assert.equal(d.limit, 230144);
+    assert.ok(d.est_tokens > 230144, `estimated ${d.est_tokens}`);
+    assert.ok(Array.isArray(d.files));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('raising local_context_tokens lets the f53c prompt pass the estimate', async () => {

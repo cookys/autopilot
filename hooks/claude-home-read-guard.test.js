@@ -7228,3 +7228,62 @@ test('guardmsg4b: handing the interpreter the whole own-project dir denies with 
     assert.ok(ctl.hookSpecificOutput.permissionDecisionReason.includes('才不受限'), ctl.hookSpecificOutput.permissionDecisionReason);
   } finally { fs.rmSync(top, { recursive: true, force: true }); }
 });
+
+// ── 資料檔內容豁免：直譯器把「程式本體以外的檔」也當程式稿掃內容，.tsv／.md 資料檔的
+// 註解或欄位文字寫到設定目錄就被誤擋（複合指令：python3 heredoc 改兩個版控內的 tsv 表、
+// git diff、再跑 repo 裡帶 capture 子命令的腳本）。只放掉固定形狀：程式本體全文可見
+//（heredoc 內文）且無動態執行字樣；每個放行測例配一個同形的必擋對照。──
+test('data-file content: .tsv/.md data args merely mentioning the config dir are allowed', () => {
+  const work = path.join(temp, 'data-file-content');
+  fs.mkdirSync(path.join(work, 'scripts'), { recursive: true });
+  fs.mkdirSync(path.join(work, 'tables'), { recursive: true });
+  // a.tsv 第 2 行是資料（欄位文字）帶設定目錄路徑；save／copy 是表格裡的一般字，湊成寫入字樣。
+  fs.writeFileSync(path.join(work, 'a.tsv'), 'name\tnote\nsave\t~/.claude/settings.json\ncopy\t~/.claude/CLAUDE.md\n');
+  fs.writeFileSync(path.join(work, 'b.tsv'), '# 註解：本表設定在 ~/.claude\nname\tvalue\nx\ty\n');
+  fs.writeFileSync(path.join(work, 'NOTES.md'), '備註：專案設定在 ~/.claude/settings.json，備份用 > 覆寫\n');
+  fs.writeFileSync(path.join(work, 'prod.env'), 'save=~/.claude/settings.json\n');
+  fs.writeFileSync(path.join(work, 'capture.sh'), '#!/bin/sh\ncase "$1" in\n  capture)\n    cat tables/summary.tsv >/dev/null\n    ;;\nesac\n');
+  fs.writeFileSync(path.join(work, 'tables', 'summary.tsv'), 'k\tv\n');
+  const pythonEdit = (file) => [
+    'python3',
+    `for f in ('${file}', 'b.tsv'):`,
+    '    s = open(f).read()',
+    "    open(f, 'w').write(s.replace('x', 'y'))",
+  ];
+  const compound = (file) => [
+    `python3 - ${file} b.tsv <<'PY'`,
+    ...pythonEdit(file).slice(1),
+    'PY',
+    'git diff',
+    'bash scripts/capture.sh capture',
+  ].join('\n');
+
+  // 放行：tsv／md 資料引數的欄位或註解文字帶路徑——完整事故複合指令與最小形。
+  allowed(call('Bash', { command: compound('a.tsv') }, {}, work));
+  allowed(call('Bash', { command: compound('NOTES.md') }, {}, work));
+  allowed(call('Bash', { command: `python3 - a.tsv b.tsv <<'PY'\n${pythonEdit('a.tsv').slice(1).join('\n')}\nPY` }, {}, work));
+  allowed(call('Bash', { command: `python3 - b.tsv <<'PY'\n${pythonEdit('b.tsv').slice(1).join('\n')}\nPY` }, {}, work));
+
+  // 同形必擋對照 1：同一個檔當直譯器第一運算元（程式本體）→ 照舊擋，訊息印檔名與行號。
+  for (const [file, line] of [['a.tsv', 2], ['NOTES.md', 1]]) {
+    const res = call('Bash', { command: `python3 ${file}` }, {}, work);
+    denied(res);
+    const msg = res.hookSpecificOutput.permissionDecisionReason;
+    assert.ok(msg.includes(`觸發的字在 ${path.join(work, file)} 第 ${line} 行`), msg);
+  }
+
+  // 同形必擋對照 2：程式本體（heredoc 內文）有動態執行字樣 → 照舊擋。
+  denied(call('Bash', { command: `python3 - a.tsv <<'PY'\nimport os\nos.system("bash a.tsv")\nPY` }, {}, work));
+  denied(call('Bash', { command: `python3 - a.tsv <<'PY'\nexec(open('a.tsv').read())\nPY` }, {}, work));
+
+  // 同形必擋對照 3：.env 資料引數不在固定副檔名清單 → 照舊擋（訊息一樣印檔名與行號）。
+  const envRes = call('Bash', { command: `python3 - prod.env <<'PY'\nopen('prod.env', 'w').write('x')\nPY` }, {}, work);
+  denied(envRes);
+  assert.ok(envRes.hookSpecificOutput.permissionDecisionReason.includes(`觸發的字在 ${path.join(work, 'prod.env')} 第 1 行`), envRes.hookSpecificOutput.permissionDecisionReason);
+
+  // 同形必擋對照 4：stdin 重導（<）餵進去的檔是程式本體 → 照舊擋。
+  denied(call('Bash', { command: `python3 - < a.tsv <<'PY'\nPY` }, {}, work));
+
+  // 程式本體經管道餵入（看不清程式全文）→ 照舊判。
+  denied(call('Bash', { command: 'echo x | python3 - a.tsv' }, {}, work));
+});

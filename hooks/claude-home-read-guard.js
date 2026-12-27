@@ -47,6 +47,19 @@ const OPEN_BODY_HINT = /\b(?:open\s*\(|Path\s*\(|listdir|scandir|iterdir|read_te
 // hooks-read grants (d-194fa034) cover only commands that cannot write: no sed/awk/perl/python/node -i, no find -delete/-exec, no fd -x, no xxd -r, no tree -o, rg/ugrep/ag --pre, file -C.
 const HOOKS_READ_SAFE = new Set('cat head tail grep egrep jq ls stat du diff strings wc'.split(' '));   // only commands with no output-file, exec or compile flag (review: tree -o, rg --pre, file -C wrote)
 
+// 資料檔內容豁免（誤擋修正）：直譯器把「程式本體以外的檔」也當程式稿掃內容，.tsv／.md 資料檔的
+// 註解或欄位文字寫到設定目錄就被誤擋。豁免是固定形狀的正面清單，任何一項看不出來就照舊掃描：
+// 副檔名只有 .tsv／.md（憑證、金鑰、.env 這類名稱一律不在清單，照舊掃描）；程式本體全文可見
+//（heredoc 內文或 -c 稿）且沒有動態執行字樣——這時資料檔的內文不會被執行，路徑文字只是資料，不算讀。
+const DATA_FILE_EXTS = new Set(['.tsv', '.md']);
+// 動態執行字樣：程式本體裡出現任何一個，就不知道資料檔會不會被它執行，照舊掃描（fail closed）。
+// exec/spawn 當詞幹比對（含 os.execv、loader.exec_module、os.spawnl、posix_spawn 這類接續），
+// 其餘整字比對；不分大小寫。execfile／os.system／os.popen 分別被 exec 詞幹與整字 system／popen 覆蓋。
+const DYNAMIC_EXEC_RE = /(?:exec|spawn|\beval\b|\bcompile\b|\brunpy\b|\bimport_module\b|\b__import__\b|\bload_extension\b|\bpopen\b|\bsystem\b|\bimportlib\b|\bmarshal\b|\bpickle\b|\bctypes\b|\bpdb\b|\bInteractiveInterpreter\b|\bgetattr\b|\bglobals\b|\bvars\b|\b__builtins__\b|\bsubprocess\b|\bpty\b)/i;
+function dynamicExecFree(texts) {
+  return texts.length > 0 && texts.every((t) => !DYNAMIC_EXEC_RE.test(String(t).replace(/\.(?:execute|executemany|executescript)\b/g, ' ')));
+}
+
 function unquote(s) { return String(s).replace(/^(['"])(.*)\1$/, '$2'); }
 function splitCommands(src) {
   return splitCommandsWithSeps(src).map((s) => s.text);
@@ -3819,10 +3832,8 @@ function redirectScriptDecision(segment, here, depth, deadline, fullCommand) {
   // the file not fed in via stdin, process substitution, or another segment of the same command.
   // Anything not provably safe (including a missing or opaque `-c` body) keeps the old scan.
   const dashCBody = python && script === '-c' ? words[scriptIndex + 1] : null;
-  // Fleet-Task 01MAKJRRJ4GY3V1K0XDS49SZ5S: 動態執行字樣不給跳過。exec/spawn 當詞幹比對（含
-  // os.execv、loader.exec_module、os.spawnl、posix_spawn 這類接續），其餘整字比對；不分大小寫。
-  // execfile／os.system／os.popen 分別被 exec 詞幹與整字 system／popen 覆蓋，不再另列。
-  const dashCDynamic = /(?:exec|spawn|\beval\b|\bcompile\b|\brunpy\b|\bimport_module\b|\b__import__\b|\bload_extension\b|\bpopen\b|\bsystem\b|\bimportlib\b|\bmarshal\b|\bpickle\b|\bctypes\b|\bpdb\b|\bInteractiveInterpreter\b|\bgetattr\b|\bglobals\b|\bvars\b|\b__builtins__\b|\bsubprocess\b|\bpty\b)/i;
+  // Fleet-Task 01MAKJRRJ4GY3V1K0XDS49SZ5S: 動態執行字樣不給跳過；字樣表上移成模組層 DYNAMIC_EXEC_RE
+  //（exec/spawn 當詞幹比對，其餘整字比對，不分大小寫），資料檔豁免與這裡共用同一份。
   const cmdText = String(fullCommand || '');
   const dashCAt = cmdText.indexOf(segment);
   const dashCOtherText = dashCAt >= 0 ? cmdText.slice(0, dashCAt) + cmdText.slice(dashCAt + segment.length) : '';
@@ -3833,11 +3844,18 @@ function redirectScriptDecision(segment, here, depth, deadline, fullCommand) {
     }
     // execute/executemany/executescript 是 sqlite3 的方法：前面有點號且名稱完全相等時不算動態執行。
     if (!dashCBody || /[`$]/.test(dashCBody) ||
-        dashCDynamic.test(dashCBody.replace(/\.(?:execute|executemany|executescript)\b/g, ' '))) return false;
+        DYNAMIC_EXEC_RE.test(dashCBody.replace(/\.(?:execute|executemany|executescript)\b/g, ' '))) return false;
     const rel = path.relative(cwd, p);
     const elsewhere = dashCOtherText.includes(p) ||
       (rel && rel !== '.' && !rel.startsWith('..') && dashCOtherText.includes(rel));
     return !elsewhere;
+  };
+  // 資料檔豁免用的「不是程式本體」判定：stdin 重導（<）與行程替換餵進去的檔可能是程式本身；
+  // 直譯器從 stdin 讀程式（scriptReal 為 null）時，段裡其餘的檔都是資料引數。
+  const notProgramOperand = (p) => {
+    if (stdinPaths.has(p) || /<\(/.test(segment)) return false;
+    if (!scriptReal) return true;
+    try { return fs.realpathSync(p) !== scriptReal; } catch { return false; }
   };
   const judged = files.filter((p) => {
     if (dropArgs.has(p)) return false;
@@ -3848,10 +3866,20 @@ function redirectScriptDecision(segment, here, depth, deadline, fullCommand) {
     // 只讀命令（grep、cat 這類）的樣式裡剛好有 ssh 這個字：不是在跑程式，寫入字樣只看命令本身。
     const readerOnly = HOOKS_READ_SAFE.has(words[0]) && !commandRedefined(words[0]) && !cands.some((w) => INTERPRETERS.has(path.basename(w))) && !/\$\(|`|[<>]\(/.test(segment);
     const hit = textWriteDecision(segment, here, { outerText: readerOnly }); if (hit) return hit;
-    if (cands.some((w) => INTERPRETERS.has(path.basename(w)))) for (const p of judged) {
-      const content = readBounded(p, { dataArg: dataArg(p) }); if (content === null) continue;
-      const hit = withFileJudgment(p, content, () => textWriteDecision(content, here, { jsComments: !/^#!\s*\S*\/(?:env\s+)?(?:ba|z)?sh\b/.test(content) && (cands.some((w) => path.basename(w) === 'node') || /^#!\s*\S*\/(?:env\s+)?node\b/.test(content)) }));
-      if (hit) return hit;
+    if (cands.some((w) => INTERPRETERS.has(path.basename(w)))) {
+      // 資料檔豁免（見 DATA_FILE_EXTS）：程式本體是本段 heredoc 或 -c 稿、全文可見且無動態執行
+      // 字樣時，不是程式本體、也不經 stdin 重導的 .tsv／.md 引數只是資料，不照程式稿掃內容。
+      // 程式本體不在命令文字裡（管道另一頭、互動 stdin）或看得出有動態執行，一律照舊掃描。
+      const programTexts = [];
+      if (/<</.test(segment)) for (const body of heredocBodies(String(fullCommand || ''))) programTexts.push(body);
+      if (dashCBody) programTexts.push(dashCBody);
+      const exemptDataFiles = dynamicExecFree(programTexts);
+      for (const p of judged) {
+        if (exemptDataFiles && notProgramOperand(p) && DATA_FILE_EXTS.has(path.extname(p))) continue;
+        const content = readBounded(p, { dataArg: dataArg(p) }); if (content === null) continue;
+        const hit = withFileJudgment(p, content, () => textWriteDecision(content, here, { jsComments: !/^#!\s*\S*\/(?:env\s+)?(?:ba|z)?sh\b/.test(content) && (cands.some((w) => path.basename(w) === 'node') || /^#!\s*\S*\/(?:env\s+)?node\b/.test(content)) }));
+        if (hit) return hit;
+      }
     }
   }
   if (!cands.some(isShell) && (!leadWrap || (groupedNonExec(segment) && !files.some((p) => targetDecision(p, here, { write: true }))))) return null;
@@ -4262,8 +4290,18 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
       };
       {
         const seen = new Set();
+        // 資料檔豁免（見 DATA_FILE_EXTS）：直譯器從本段 heredoc（stdin）讀程式本體時，
+        // scriptOperand 會把第一個資料引數誤當程式稿（firstOperand 跳過 `-`）。程式本體全文
+        // 可見且無動態執行字樣時，.tsv／.md 資料引數在磁碟上的內文照資料放行；heredoc 寫入體
+        // 是命令自己的文字，照舊逐個判。
+        let dataOperandExempt = false;
+        if (script && content !== null && INTERPRETERS.has(cmd) && /<</.test(segment)
+            && DATA_FILE_EXTS.has(path.extname(scriptPath)) && consumesStdin(cmd, ws.slice(1))) {
+          dataOperandExempt = dynamicExecFree(heredocBodies(String(command || '')));
+        }
         for (const text of [content, ...heredocWrites]) {
           if (text === null || seen.has(text)) continue;
+          if (dataOperandExempt && text === content) continue;
           seen.add(text);
           const hit = judgeBody(text);
           if (hit) return hit;

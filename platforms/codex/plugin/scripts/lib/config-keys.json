@@ -13366,7 +13366,6 @@
       "class": "experiment_flag",
       "default": "0",
       "readers": [
-        "scripts/dispatch-hetero.sh",
         "scripts/repo-residue-sweep.js"
       ],
       "doc": null,

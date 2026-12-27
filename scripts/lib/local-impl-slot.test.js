@@ -1214,6 +1214,16 @@ test('model allowlist: exact case-insensitive match, missing name is out', () =>
   assert.equal(modelInAllowlist(allow, undefined), false);
 });
 
+test('effectiveCap takes the smaller of gateway max and published max_concurrency', () => {
+  const { effectiveCap } = require('./local-impl-slot');
+  assert.equal(effectiveCap(14, 10), 10); // gateway 14, list 10 -> 10 (used 10 is full)
+  assert.equal(effectiveCap(8, 10), 8); // gateway 8, list 10 -> 8
+  assert.equal(effectiveCap(14, null), 14); // only gateway
+  assert.equal(effectiveCap(null, 10), 10); // only list
+  assert.equal(effectiveCap(null, null), null);
+  assert.equal(effectiveCap('14', 10), 10); // non-integer gateway ignored
+});
+
 test('chooseEndpoint filters a served model outside AUTOPILOT_LOCAL_MODEL_ALLOW', async () => {
   const srv = await serve(200, JSON.stringify({ data: [{ id: 'qwen4-a3b' }] }));
   try {

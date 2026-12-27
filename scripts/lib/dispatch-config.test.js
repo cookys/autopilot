@@ -42,6 +42,25 @@ const rows = [
 ];
 fs.writeFileSync(path.join(state, 'dispatch-usage-202612.jsonl'), rows.map((r) => JSON.stringify(r)).join('\n') + '\n');
 assert.equal(dc.countRealFailures('k1', { ...env, AUTOPILOT_STATE_DIR: state }), 2);
+// Review dispatches are not real failures: role reviewer / plan-review, a
+// review/ branch, or a readonly flag on the ledger row never counts, while
+// plain implementer failures still do (three review failures + one real = 1).
+assert.equal(dc.isRealFailure({ status: 'failed', role: 'reviewer' }), false);
+assert.equal(dc.isRealFailure({ status: 'failed', role: 'Reviewer' }), false);
+assert.equal(dc.isRealFailure({ status: 'failed', role: 'plan-review' }), false);
+assert.equal(dc.isRealFailure({ status: 'failed', branch: 'review/01MATMHQ9YV89W8Q315XTZCGCD' }), false);
+assert.equal(dc.isRealFailure({ status: 'failed', readonly: true }), false);
+assert.equal(dc.isRealFailure({ status: 'failed', role: 'implementer' }), true);
+assert.equal(dc.isRealFailure({ status: 'failed', branch: 'feat/dynb1' }), true);
+const state3 = path.join(tmp, 'state3'); fs.mkdirSync(state3, { recursive: true });
+const reviewRows = [
+  { item_key: 'kr', status: 'failed', role: 'reviewer' },
+  { item_key: 'kr', status: 'failed', role: 'reviewer' },
+  { item_key: 'kr', status: 'failed', role: 'reviewer' },
+  { item_key: 'kr', status: 'failed', role: 'implementer' },
+];
+fs.writeFileSync(path.join(state3, 'dispatch-usage-202612.jsonl'), reviewRows.map((r) => JSON.stringify(r)).join('\n') + '\n');
+assert.equal(dc.countRealFailures('kr', { ...env, AUTOPILOT_STATE_DIR: state3 }, Date.UTC(2026, 11, 27)), 1);
 
 // --- round 2: precedence, fill, dotted repos, repo resolution, ledger, locks, status ---
 const { execFileSync } = require('child_process');

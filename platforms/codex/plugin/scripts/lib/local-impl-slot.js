@@ -719,6 +719,16 @@ function gatewayCapacity(eps, model) {
   return { used, max };
 }
 
+// Effective cap is the smaller of the gateway's live max and the published
+// list cap (row max_concurrency, else registry max_running); when only one
+// side answers, that side governs. Either side must be a safe integer >= 1.
+function effectiveCap(liveMax, listCap) {
+  const live = Number.isSafeInteger(liveMax) && liveMax >= 1 ? liveMax : null;
+  const list = Number.isSafeInteger(listCap) && listCap >= 1 ? listCap : null;
+  if (live != null && list != null) return Math.min(live, list);
+  return live ?? list;
+}
+
 function candidateCap(env, endpoint, row) {
   if (row && Number.isSafeInteger(row.max_concurrency) && row.max_concurrency >= 1) return row.max_concurrency;
   try {
@@ -1107,7 +1117,7 @@ async function selectByPool({ env = process.env, role, publishedOnly = false, si
       const info = knownInfo[step.endpoint] || endpointInfo(env, step.endpoint);
       const live = await probeCandidateCapacity(info, step.endpoint, env, info.model);
       const row = publishedOrder.find((r) => r.endpoint === step.endpoint);
-      const cap = live && Number.isSafeInteger(live.max) ? live.max : candidateCap(env, step.endpoint, row);
+      const cap = effectiveCap(live && Number.isSafeInteger(live.max) ? live.max : null, candidateCap(env, step.endpoint, row));
       // Fullness rides on `error` so the filter drops the candidate while
       // keeping its real used/max on the record and in the stderr line. A
       // gateway answer without `error` but used >= max is full by the same
@@ -1291,6 +1301,7 @@ module.exports = {
   chooseEndpoint,
   parseModelAllowlist,
   modelInAllowlist,
+  effectiveCap,
   selectByPool,
   probeLocalHealth,
   probeLaneValue,

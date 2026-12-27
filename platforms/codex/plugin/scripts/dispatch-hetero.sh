@@ -8410,7 +8410,7 @@ _dc_task="${FLEET_TASK_ARG:-${AUTOPILOT_FLEET_TASK:-}}"
 [ -n "$_dc_task" ] || _dc_task="$(awk '/^[ \t]*Fleet-Task:/ { sub(/^[ \t]*Fleet-Task:[ \t]*/, ""); sub(/[ \t]*$/, ""); print; exit }' "${PROMPT_FILE:-/dev/null}" 2>/dev/null || true)"
 if [ -n "$_dc_task" ] && [ -n "${PROMPT_FILE:-}" ] && [ -f "$PROMPT_FILE" ]; then
   ITEM_KEY="$(node -e 'const dc=require(process.argv[1]); process.stdout.write(dc.itemKeyFor(process.argv[2], process.argv[3], process.env)||"")' "$SELF_DIR/lib/dispatch-config.js" "$_dc_task" "$PROMPT_FILE" 2>/dev/null || true)"
-  if [ -n "$ITEM_KEY" ]; then
+  if [ -n "$ITEM_KEY" ] && ! dispatch_is_review_class; then
     _dc_cap="$(node -e 'const dc=require(process.argv[1]); const loaded=require(process.argv[2]).loadModelPool({env:process.env}); const max=dc.maxAttempts({repo:dc.resolveRepo(process.env),poolDoc:loaded.doc}); const n=dc.countRealFailures(process.argv[3], process.env); if(max!=null && n>=max){process.stdout.write("BLOCKED:"+n);}else{process.stdout.write("");}' "$SELF_DIR/lib/dispatch-config.js" "$SELF_DIR/lib/model-pool.js" "$ITEM_KEY" 2>/dev/null || true)"
     if [[ "$_dc_cap" == BLOCKED:* ]]; then
       die_precondition "同一件已派 ${_dc_cap#BLOCKED:} 次，請拆單或改寫後換標題"

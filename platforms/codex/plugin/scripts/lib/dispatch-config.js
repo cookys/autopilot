@@ -250,8 +250,20 @@ function itemKeyFor(taskId, promptFile, env = process.env) {
   return itemKeyFromText(taskId, text);
 }
 const REAL_FAILURE_STATUSES = new Set(['failed', 'failure', 'verify_failed', 'no_op', 'closeout_failed']);
+const REVIEW_ROLES = new Set(['reviewer', 'plan-review', 'review']);
+// A ledger row is a review dispatch (not an implementation attempt) when its
+// recorded role is a review role, its branch is a review/ branch, or it was
+// written with a readonly flag. Ledger rows already carry role (dispatch-usage
+// --role) and branch, so no extra write-side field is needed.
+function isReviewRow(row) {
+  if (!row || typeof row !== 'object') return false;
+  if (REVIEW_ROLES.has(String(row.role || '').toLowerCase())) return true;
+  if (typeof row.branch === 'string' && row.branch.startsWith('review/')) return true;
+  return row.readonly === true || row.read_only === true || String(row.readonly || row.read_only || '').toLowerCase() === 'true';
+}
 function isRealFailure(row) {
   if (!row || !REAL_FAILURE_STATUSES.has(String(row.status || ''))) return false;
+  if (isReviewRow(row)) return false;
   const ec = String(row.error_category || '').toLowerCase();
   return !/(busy|disk|precondition|environment|env_|cancel|stop|timeout)/.test(ec);
 }
@@ -398,6 +410,6 @@ module.exports = {
   homeDir, overrideDir, overridePath, statusPath, resolveSeat, resolveRepo,
   parseItem, isItemKey, knownEngineNames, validateValue,
   readOverride, readOverrideChecked, effectiveItem, effective, orderForSize,
-  itemKeyFromText, itemKeyFor, isRealFailure, ledgerDir, ledgerFiles, readLedgerRows, countRealFailures, maxAttempts,
+  itemKeyFromText, itemKeyFor, isRealFailure, isReviewRow, ledgerDir, ledgerFiles, readLedgerRows, countRealFailures, maxAttempts,
   readStatus, recordDispatch, refreshSeatStatus, statusItemsFor, acquireLock, releaseLock, withLock, withLockPath, writeStatus, trimStatus,
 };

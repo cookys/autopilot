@@ -2043,6 +2043,39 @@ test('registered hangar bin seat tool is allowed; a copy outside hangar/bin and 
   denied(call('Bash', { command: `${hangar}/ops-keys.sh capture; cat ~/.claude/projects/x/y.jsonl` }));
 });
 
+function seatSwitchFixture() {
+  const body = '#!/bin/bash\nCFGDIR=${SFR_DEFAULT_CONFIG:-$HOME/.claude}\necho "$CFGDIR/.claude.json"\n';
+  const root = fs.mkdtempSync(path.join(temp, 'ssw-'));
+  const repo = path.join(root, 'hangar');
+  const other = path.join(root, 'other');
+  for (const dir of [repo, other]) {
+    fs.mkdirSync(path.join(dir, 'bin'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'bin', 'seat-switch'), body, { mode: 0o755 });
+  }
+  fs.writeFileSync(path.join(repo, 'bin', 'seat-switch2'), body, { mode: 0o755 });
+  const migration = path.join(root, 'migration.tsv');
+  fs.writeFileSync(migration, 'x\n');
+  const run = (command) => call('Bash', { command }, {}, repo);
+  return { other, migration, run };
+}
+
+test('seat-switch in hangar/bin is allowed with --dry', () => {
+  const { migration, run } = seatSwitchFixture();
+  allowed(run(`SS_MIGRATION=${migration} bin/seat-switch --seat x --dry`));
+});
+
+test('seat-switch in hangar/bin is allowed with ordinary arguments', () => {
+  const { migration, run } = seatSwitchFixture();
+  allowed(run(`SS_MIGRATION=${migration} bin/seat-switch --seat x`));
+});
+
+test('seat-switch exemption keeps other directories, direct config reads and similar names denied', () => {
+  const { other, migration, run } = seatSwitchFixture();
+  denied(run(`SS_MIGRATION=${migration} ${other}/bin/seat-switch --seat x --dry`));
+  denied(run(`SS_MIGRATION=${migration} bin/seat-switch --seat x --dry; cat ~/.claude/projects/x/y.jsonl`));
+  denied(run(`SS_MIGRATION=${migration} bin/seat-switch2 --seat x --dry`));
+});
+
 // Fleet-Task 01MA4NE690VCZ1JR0YAKQ6YHEA (做法 B): the ONE relaxation of the executed-program body scan.
 // A program that runs must be a root-owned, non-writable helper under the sbin root; only then is its
 // BODY skipped. The command line is judged exactly as before. The real /usr/local/sbin is never touched:

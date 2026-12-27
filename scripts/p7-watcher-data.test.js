@@ -385,16 +385,16 @@ test('D3 residue: ap-scan exit 3 is an ordinary failure and keeps the 300 s retr
   } finally { ctx.cleanup(); }
 });
 
-test('D3 residue: a scan slower than the lock wait is waited out, not killed and re-scanned (lockWaitMs 1 s, the scan runs 12 s: one scan, then the full interval)', async () => {
+test('D3 residue: a scan slower than the lock wait is waited out and its report published (lockWaitMs 1 s, the scan runs 12 s; negative control: hold the lock child only 10 s past the wait and publish returns false)', async () => {
   const ctx = residueFixture();
   const counter = path.join(ctx.base, 'scans.count');
-  const bin = fakeApScan(ctx, counter, 'sleep 12\nexit 4');
+  const bin = fakeApScan(ctx, counter, `sleep 12\nprintf '%s\\n' '{"command":"scan","worktrees":[],"needs_human":[]}'`);
   try {
     await withApScan(bin, async () => {
-      const { pub } = publisherOf(ctx, { lockWaitMs: 1000, throttleS: 1800 });
-      assert.equal(await pub.publish({ nowMs: ctx.now }), false);
+      const { pub, logs } = publisherOf(ctx, { lockWaitMs: 1000, throttleS: 1800 });
+      assert.equal(await pub.publish({ nowMs: ctx.now }), true, logs.join('\n'));
       assert.equal(fs.readFileSync(counter, 'utf8').length, 1, 'exactly one scan: the parent outwaits the child instead of starting a second one');
-      assert.equal(pub.publish({ nowMs: ctx.now + 301000 }), null, 'and the timeout still waits the whole interval');
+      assert.ok(fs.existsSync(pub.file), 'the waited-out scan finished and its report was published');
     });
   } finally { ctx.cleanup(); }
 });

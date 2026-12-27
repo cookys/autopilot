@@ -77,6 +77,7 @@ function annotate(filePath, buf) {
 function classify(p) {
   const segs = p.split('/');
   const base = segs[segs.length - 1];
+  if (segs.includes('.hippo')) return 'excluded';
   if (segs.slice(0, -1).some((s) => EXCLUDE_SEGMENTS.has(s))) return 'excluded';
   if (EXCLUDE_BASENAME.some((re) => re.test(base))) return 'excluded';
   if (base.includes('.test.')) return 'excluded';

@@ -15959,7 +15959,7 @@ _wt_die_after_allocate() {
 _wt_allocate() {
   WT="$(mktemp -u -d "$_wt_template")" || return 1
   [ -n "$WORKTREE_PARENT" ] || return 0
-  local _parent _name _fleet _resolved _release _tool _out _rc _out_file _out_extra
+  local _parent _name _fleet _resolved _release _tool _out _rc
   local -a _args
   _parent="$(realpath -m "$(dirname "$WT")")"
   _name="$(basename "$WT")"
@@ -15979,26 +15979,27 @@ _wt_allocate() {
   if [ -n "${HETERO_FLEET_TASK_ID:-}" ]; then
     _args=(new --root "$_parent" --task "$HETERO_FLEET_TASK_ID" --pid "$$" --name "$_name" --child "$_name")
   fi
-  _out_file="$(mktemp "${TMPDIR:-/tmp}/tmp-owner-out.XXXXXX")" || return 1
   _WT_ALLOCATE_OUTER_PREEXISTED=0
   [ -d "$WT" ] && _WT_ALLOCATE_OUTER_PREEXISTED=1
-  python3 -I "$_tool" "${_args[@]}" >"$_out_file" 2>/dev/null; _rc=$?
-  _out="$(cat "$_out_file")"
-  # A trailing blank line is still multiple lines: command substitution
-  # strips trailing newlines, so judge the raw file — deleting its last
-  # line must leave nothing for a single-line reply.
-  _out_extra="$(sed -e '$d' "$_out_file")"
-  rm -f -- "$_out_file"
+  # Capture into a variable with a sentinel: command substitution strips
+  # trailing newlines, so a trailing blank line would look single-line.
+  # Append 'x', strip it back, then strip only ONE trailing newline — the
+  # remainder still ending in \n means multiple lines.
+  _rc=0; _out="$(python3 -I "$_tool" "${_args[@]}" 2>/dev/null; _r=$?; printf x; exit "$_r")" || _rc=$?
+  _out="${_out%x}"
+  _out="${_out%$'\n'}"
   if [ "$_rc" -ne 0 ] || [ -z "$_out" ]; then
     echo "dispatch-hetero: NOTE — temp registry not written: tmp-owner.py exited $_rc" >&2
     _wt_allocate_retry_flat || return 1
     return 0
   fi
-  if [ -n "$_out_extra" ]; then
-    echo "dispatch-hetero: NOTE — temp registry not written: tmp-owner.py printed multiple lines" >&2
-    _wt_allocate_retry_flat || return 1
-    return 0
-  fi
+  case "$_out" in
+    *$'\n'*)
+      echo "dispatch-hetero: NOTE — temp registry not written: tmp-owner.py printed multiple lines" >&2
+      _wt_allocate_retry_flat || return 1
+      return 0
+      ;;
+  esac
   WT_TMP_OUTER="$_parent/$_name"
   WT_TMP_REGISTERED=1
   WT="$_out"

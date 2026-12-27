@@ -109,7 +109,7 @@ function writeList(out, listed) {
   const tmp = `${out}.${process.pid}.tmp`;
   let body = '';
   for (const c of listed) body += `${c.full}\n`;
-  fs.writeFileSync(tmp, body);
+  fs.writeFileSync(tmp, body, { flag: 'wx' });
   fs.renameSync(tmp, out);
 }
 

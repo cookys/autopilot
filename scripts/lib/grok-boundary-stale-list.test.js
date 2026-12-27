@@ -94,6 +94,7 @@ test('records younger than 24h, names outside the shape, and symlinks are not li
   fs.utimesSync(target, t, t);
   const link = path.join(root, 'dispatch-hetero-grok-boundary-sy1234');
   fs.symlinkSync(target, link);
+  fs.lutimesSync(link, t, t);
   const r = runList(['--root', root, '--out', out]);
   for (const m of [fresh, edge, ...odd]) assert.ok(fs.existsSync(m.full), `must survive: ${m.full}`);
   assert.strictEqual(readList(out), '', 'nothing stale: the list is empty');
@@ -150,6 +151,20 @@ test('a usage error exits 2 and lists nothing', () => {
   }
   assert.ok(fs.existsSync(f.full), 'a refused invocation changes nothing');
   assert.ok(!fs.existsSync(out), 'a refused invocation writes no list');
+});
+
+// ── case 6: a pre-existing tmp path (planted symlink) fails writeList with EEXIST, nothing touched ──
+test('writeList fails with EEXIST when the tmp path already exists, and touches neither target nor list', () => {
+  const { writeList } = require('./grok-boundary-stale-list.js');
+  const dir = scratchRoot('gbsl-wx-');
+  const out = path.join(dir, 'stale.list');
+  const victim = path.join(dir, 'precious');
+  fs.writeFileSync(victim, 'do not touch');
+  const tmp = `${out}.${process.pid}.tmp`;
+  fs.symlinkSync(victim, tmp);
+  assert.throws(() => writeList(out, []), { code: 'EEXIST' }, 'a pre-existing tmp path must fail with EEXIST');
+  assert.strictEqual(fs.readFileSync(victim, 'utf8'), 'do not touch', 'the symlink target is never touched');
+  assert.ok(!fs.existsSync(out), 'no list is written when the tmp write fails');
 });
 
 // ── the library source holds no deletion call of any kind ─────────────────────────────────────

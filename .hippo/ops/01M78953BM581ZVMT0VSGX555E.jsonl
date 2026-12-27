@@ -9,3 +9,4 @@
 {"op_id":"01M78953BM581ZVMT0VSGX555Q","actor":"import/autopilot-backlog","at":"2026-11-05T00:00:00.000Z","kind":"set","field":"tags/trigger:owner","value":true,"supersedes":[],"create_nonce":"51b4859117ed29720dc9e8cc4757a78a"}
 {"op_id":"01M78953BM581ZVMT0VSGX555R","actor":"import/autopilot-backlog","at":"2026-11-05T00:00:00.000Z","kind":"set","field":"visibility","value":"internal","supersedes":[],"create_nonce":"51b4859117ed29720dc9e8cc4757a78a"}
 {"op_id":"01M78953BM581ZVMT0VSGX555S","actor":"import/autopilot-backlog","at":"2026-11-05T00:00:00.000Z","kind":"body","body_sha":"sha256:4c6cdba877b43b014e3e8874d17a7bee82811287e9883dd2996504cff0bc5bec","supersedes":[],"create_nonce":"51b4859117ed29720dc9e8cc4757a78a"}
+{"op_id":"01MAW6AVYXZZ6Q7M7CXJB25S1C","actor":"local/cookys","at":"2026-12-27T16:46:25.245Z","kind":"set","field":"priority","value":"p2","supersedes":[],"create_nonce":"51b4859117ed29720dc9e8cc4757a78a"}

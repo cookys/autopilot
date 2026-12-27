@@ -336,6 +336,69 @@ test('D3 residue: an unchanged repo is not rescanned every throttle window; a re
   } finally { ctx.cleanup(); }
 });
 
+// A scan that ran out of time is the one failure that does NOT get the RETRY_S short retry: the box already spent
+// a whole scan on it, so the next attempt waits the full interval. The fake native scan below is the probe: it
+// appends one character to a counter per run, so "how many scans ran" is a fact, not an inference. `publisherOf`
+// takes the native path only when it is NOT given a `sweep` (apScan is resolved only when `sweep === SWEEP`).
+function fakeApScan(ctx, counter, body) {
+  const bin = path.join(ctx.base, 'fake-ap-scan');
+  fs.writeFileSync(bin, `#!/bin/sh\nprintf 'x' >> ${JSON.stringify(counter)}\n${body}\n`, { mode: 0o755 });
+  return bin;
+}
+async function withApScan(bin, fn) {
+  const prev = process.env.AUTOPILOT_AP_SCAN;
+  process.env.AUTOPILOT_AP_SCAN = bin;
+  try { return await fn(); } finally {
+    if (prev === undefined) delete process.env.AUTOPILOT_AP_SCAN; else process.env.AUTOPILOT_AP_SCAN = prev;
+  }
+}
+
+test('D3 residue: a scan that TIMES OUT waits the whole interval instead of retrying after RETRY_S (negative control: call retrySoon on the timeout path and the +301 s publish comes back null, and the scan count is 1 where it must be 2)', async () => {
+  const ctx = residueFixture();
+  const counter = path.join(ctx.base, 'scans.count');
+  const bin = fakeApScan(ctx, counter, 'exit 4');
+  try {
+    await withApScan(bin, async () => {
+      const { pub, logs } = publisherOf(ctx, { throttleS: 1800 });
+      assert.equal(await pub.publish({ nowMs: ctx.now }), false, logs.join('\n'));
+      assert.equal(pub.publish({ nowMs: ctx.now + 301000 }), null, 'a timed-out scan does not get the 300 s retry');
+      const p = pub.publish({ nowMs: ctx.now + 1801000 });
+      assert.ok(p, 'the whole interval has passed, so the next scan is due');
+      assert.equal(await p, false);
+      assert.equal(fs.readFileSync(counter, 'utf8').length, 2, 'one scan per interval, no extra scan on the retry path');
+    });
+  } finally { ctx.cleanup(); }
+});
+
+test('D3 residue: ap-scan exit 3 is an ordinary failure and keeps the 300 s retry (a timeout is exit 4, not 3)', async () => {
+  const ctx = residueFixture();
+  const counter = path.join(ctx.base, 'scans.count');
+  const bin = fakeApScan(ctx, counter, 'exit 3');
+  try {
+    await withApScan(bin, async () => {
+      const { pub } = publisherOf(ctx, { throttleS: 1800 });
+      assert.equal(await pub.publish({ nowMs: ctx.now }), false);
+      const p = pub.publish({ nowMs: ctx.now + 301000 });
+      assert.ok(p, 'exit 3 keeps the short retry: due again after RETRY_S');
+      assert.equal(await p, false);
+    });
+  } finally { ctx.cleanup(); }
+});
+
+test('D3 residue: a scan slower than the lock wait is waited out, not killed and re-scanned (lockWaitMs 1 s, the scan runs 12 s: one scan, then the full interval)', async () => {
+  const ctx = residueFixture();
+  const counter = path.join(ctx.base, 'scans.count');
+  const bin = fakeApScan(ctx, counter, 'sleep 12\nexit 4');
+  try {
+    await withApScan(bin, async () => {
+      const { pub } = publisherOf(ctx, { lockWaitMs: 1000, throttleS: 1800 });
+      assert.equal(await pub.publish({ nowMs: ctx.now }), false);
+      assert.equal(fs.readFileSync(counter, 'utf8').length, 1, 'exactly one scan: the parent outwaits the child instead of starting a second one');
+      assert.equal(pub.publish({ nowMs: ctx.now + 301000 }), null, 'and the timeout still waits the whole interval');
+    });
+  } finally { ctx.cleanup(); }
+});
+
 // ---- S1 cross-seat shared scan cache (Fleet-Task 01MA2NT7CXBBXXWECXJG2EMNA3, cpu4 §1.5) --------------------------------
 // The shared cache lives in <git-common-dir>/autopilot-residue-scan.json: two publishers (two seats) on the same
 // repo must not each spawn a full scan while the fingerprint is unchanged. The counting stub below is the

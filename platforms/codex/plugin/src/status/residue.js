@@ -75,7 +75,8 @@ const THROTTLE_S = DEFAULTS.scan_interval_s;
 // or a complete one whose fingerprint no longer matches, is reused only while it is younger than the scan interval,
 // so a busy repo shares one truncated scan instead of repeating it on every watcher.
 const MAX_AGE_S = 3600;
-// A failed or partial scan does not wait the whole interval.
+// A failed or partial scan does not wait the whole interval. A scan that TIMED OUT is the exception: it waits the
+// full interval, because the box already spent a whole scan on it and retrying in RETRY_S only repeats that.
 const RETRY_S = 300;
 const SCAN_TIMEOUT_MS = 45000;
 // The sweep's own soft deadline, passed as --deadline-ms on every spawn: it stops classifying further rows
@@ -317,16 +318,19 @@ function writePartialScanCache(common, fingerprint, scannedAtMs, report, measure
 }
 
 // Run `flock -w <s> <lockfile> node -e <program> <args...>` and await its exit. -> Promise<{ code, out } | null>
-// (null = flock could not run: unavailable binary or spawn error, or the wait was killed; the caller then works
-// without the lock). Async on purpose: the lock child may run a whole scan, and publish() must never block the
-// watcher's loop — the same "never on the tick's critical path" rule the scan itself follows.
-function runUnderFlock(lockPath, program, args, timeoutMs) {
+// (null = flock could not run: unavailable binary or spawn error; the caller then works without the lock.
+// `{ code: 4, out: '' }` = the wait ran past `timeoutMs + holdMs` and the child was killed — the scan TIMED OUT,
+// which is not a plain failure: the caller waits the whole scan interval instead of retrying after RETRY_S.
+// `holdMs` is how much longer than the lock wait the child is allowed to live, because the child may run a whole
+// scan with its own (longer) bound.) Async on purpose: the lock child may run a whole scan, and publish() must
+// never block the watcher's loop — the same "never on the tick's critical path" rule the scan itself follows.
+function runUnderFlock(lockPath, program, args, timeoutMs, holdMs = 10000) {
   return new Promise((resolve) => {
     let out = '';
     let settled = false;
     let child;
     const done = (r) => { if (settled) return; settled = true; clearTimeout(timer); resolve(r); };
-    const timer = setTimeout(() => { try { child.kill('SIGKILL'); } catch (_e) { /* gone */ } done(null); }, timeoutMs + 10000);
+    const timer = setTimeout(() => { try { child.kill('SIGKILL'); } catch (_e) { /* gone */ } done({ code: 4, out: '' }); }, timeoutMs + holdMs);
     timer.unref();
     try {
       child = spawn('flock', ['-w', String(Math.round(timeoutMs / 1000)), lockPath, process.execPath, '-e', program, ...args], {
@@ -398,7 +402,7 @@ try {
     ? spawn(apScan, ['residue', '--repo', repo, '--json', '--deadline-ms', '${NATIVE_DEADLINE_MS}'], { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, AUTOPILOT_RESIDUE_SWEEP: sweep } })
     : spawn(nodeBin, [sweep, 'scan', '--repo', repo, '--json', '--deadline-ms', deadlineMs], { stdio: ['ignore', 'pipe', 'pipe'] });
   const fail = (r) => { if (!settled) { settled = true; clearTimeout(timer); try { child.kill('SIGKILL'); } catch (_e) { /* gone */ } done(r); } };
-  const timer = setTimeout(() => fail({ code: null }), Number(apScan ? (nativeTimeout || ${NATIVE_TIMEOUT_MS}) : timeoutMs));
+  const timer = setTimeout(() => fail({ code: 4 }), Number(apScan ? (nativeTimeout || ${NATIVE_TIMEOUT_MS}) : timeoutMs));
   timer.unref();
   child.stdout.on('data', (d) => { if (out.length < 8 * 1024 * 1024) out += d; });
   child.on('error', (e) => fail({ code: 1, err: 'spawn error ' + e.message }));
@@ -428,7 +432,7 @@ try {
 `;
 
 // `repo` is a directory or a function returning one (the watcher passes a function: its repository root can change).
-function createResiduePublisher({ runsDir, key, repo, writeAtomic, log = () => {}, now = Date.now, sweep = SWEEP, nodeBin = process.execPath, throttleS = THROTTLE_S, maxAgeS = MAX_AGE_S, scanDeadlineMs = SCAN_DEADLINE_MS }) {
+function createResiduePublisher({ runsDir, key, repo, writeAtomic, log = () => {}, now = Date.now, sweep = SWEEP, nodeBin = process.execPath, throttleS = THROTTLE_S, maxAgeS = MAX_AGE_S, scanDeadlineMs = SCAN_DEADLINE_MS, lockWaitMs = SCAN_LOCK_WAIT_MS }) {
   const file = path.join(runsDir, `${key}.residue.json`);
   let lastStartMs = null;
   let inflight = null; // Promise while a publish runs (cache read or scan)
@@ -479,6 +483,10 @@ function createResiduePublisher({ runsDir, key, repo, writeAtomic, log = () => {
     lastStartMs = nowMs;
     // Counting from `fromMs`, make the next start due after RETRY_S instead of the whole interval.
     const retrySoon = (fromMs) => { lastStartMs = fromMs - Math.max(0, throttleS - RETRY_S) * 1000; };
+    // This publish's scan ran out of time. A timeout is the one failure that does NOT get the short retry: the
+    // machine was already busy for a whole scan, so `lastStartMs` stays at `nowMs` and the next attempt waits the
+    // full interval. One flag per publish (this closure), never shared between publishes.
+    let timedOut = false;
     const run = async () => {
       try {
         const repoDir = typeof repo === 'function' ? repo() : repo;
@@ -525,14 +533,20 @@ function createResiduePublisher({ runsDir, key, repo, writeAtomic, log = () => {
         const apScan = sweep === SWEEP ? resolveApScan() : null;
         const lockArgs = (mode) => [scanCachePath(common), mode, print, String(maxAgeS * 1000), String(nowMs), nodeBin, sweep, main, String(scanDeadlineMs), String(SCAN_TIMEOUT_MS), partialCachePath(common), String(throttleS * 1000), String(RETRY_S * 1000), apScan || '', String(NATIVE_TIMEOUT_MS)];
         if (print !== null && lockPath) {
-          const r = await runUnderFlock(lockPath, SCAN_LOCK_PROGRAM, lockArgs('scan'), SCAN_LOCK_WAIT_MS);
+          const r = await runUnderFlock(lockPath, SCAN_LOCK_PROGRAM, lockArgs('scan'), lockWaitMs, (apScan ? NATIVE_TIMEOUT_MS : SCAN_TIMEOUT_MS) + 5000);
           // code 0 with stdout: the lock child printed the report it decided on, plus that report's own
           // scanned_at and rule. Adopt those. Do not re-read the cache after the lock drops — another seat
           // may have replaced the file with a newer entry, and the next scan time follows the report we got.
-          // code null: flock could not run or the child died on its timeout — scan in-process.
-          if (apScan && r && (r.code === 3 || r.code === 4)) {
-            try { process.stderr.write(`residue: ap-scan exit ${r.code}; keeping the previous file\n`); } catch (_e) { /* gone */ }
-            return scanFailed(`residue: ap-scan exit ${r.code}`);
+          // code 4: the scan TIMED OUT (the child's own bound, or the parent's hold on it). Do not scan again
+          // here and do not take the short retry — wait the whole interval.
+          // code null: flock could not run — scan in-process.
+          if (r && (r.code === 4 || (apScan && r.code === 3))) {
+            if (r.code === 4) timedOut = true;
+            if (apScan) {
+              try { process.stderr.write(`residue: ap-scan exit ${r.code}; keeping the previous file\n`); } catch (_e) { /* gone */ }
+              return scanFailed(`residue: ap-scan exit ${r.code}`);
+            }
+            return scanFailed('residue: scan timed out');
           }
           if (r && r.code === 0 && r.out) {
             const published = adoptLocked(r.out);
@@ -540,7 +554,7 @@ function createResiduePublisher({ runsDir, key, repo, writeAtomic, log = () => {
           }
           // The waiter's re-check (`cache` mode) also runs under the lock: the winner may have left a fresh entry
           // for this fingerprint the moment it released. A second waiter or a failed scan just finds nothing.
-          const served = await runUnderFlock(lockPath, SCAN_LOCK_PROGRAM, lockArgs('cache'), SCAN_LOCK_WAIT_MS);
+          const served = await runUnderFlock(lockPath, SCAN_LOCK_PROGRAM, lockArgs('cache'), lockWaitMs);
           if (served && served.code === 0 && served.out) {
             const published = adoptLocked(served.out);
             if (published !== null) return published;
@@ -548,10 +562,11 @@ function createResiduePublisher({ runsDir, key, repo, writeAtomic, log = () => {
         }
         const res = await scanAndPublish(main, common, print, nowMs);
         if (res.partial) retrySoon(nowMs);
+        if (res.timedOut) timedOut = true;
         return res.published;
       } catch (e) { log(`residue publish failed: ${e.message}`); return false; }
     };
-    inflight = run().then((ok) => { if (!ok) retrySoon(nowMs); return ok; }).finally(() => { inflight = null; });
+    inflight = run().then((ok) => { if (!ok && !timedOut) retrySoon(nowMs); return ok; }).finally(() => { inflight = null; });
     return inflight;
   }
 
@@ -569,6 +584,9 @@ function createResiduePublisher({ runsDir, key, repo, writeAtomic, log = () => {
     if (apScan && (scanned.code === 3 || scanned.code === 4)) {
       try { process.stderr.write(`residue: ap-scan exit ${scanned.code}; keeping the previous file\n`); } catch (_e) { /* gone */ }
     }
+    // A capture that hit its own bound, or ap-scan reporting its deadline (exit 4), is a timeout: the caller waits
+    // the whole interval instead of the short retry.
+    const timedOut = (scanned.error && scanned.error.message === 'timeout') || Boolean(apScan && scanned.code === 4);
     const res = finishPartial(scanned, readAutoRecord(common), measuredMs);
     if (res.published && print !== null && common && scanned.out.length < MAX_OUT_BYTES) {
       try {
@@ -577,7 +595,7 @@ function createResiduePublisher({ runsDir, key, repo, writeAtomic, log = () => {
         else writeScanCache(common, print, nowMs, report, measuredMs);
       } catch (_e) { /* best-effort; the fact file is already published */ }
     }
-    return res;
+    return { ...res, timedOut };
   }
 
   return { publish, file };

@@ -48,16 +48,111 @@ const OPEN_BODY_HINT = /\b(?:open\s*\(|Path\s*\(|listdir|scandir|iterdir|read_te
 const HOOKS_READ_SAFE = new Set('cat head tail grep egrep jq ls stat du diff strings wc'.split(' '));   // only commands with no output-file, exec or compile flag (review: tree -o, rg --pre, file -C wrote)
 
 // 資料檔內容豁免（誤擋修正）：直譯器把「程式本體以外的檔」也當程式稿掃內容，.tsv／.md 資料檔的
-// 註解或欄位文字寫到設定目錄就被誤擋。豁免是固定形狀的正面清單，任何一項看不出來就照舊掃描：
-// 副檔名只有 .tsv／.md（憑證、金鑰、.env 這類名稱一律不在清單，照舊掃描）；程式本體全文可見
-//（heredoc 內文或 -c 稿）且沒有動態執行字樣——這時資料檔的內文不會被執行，路徑文字只是資料，不算讀。
+// 註解或欄位文字寫到設定目錄就被誤擋。豁免是固定形狀的正面清單（pyDataProgramShape +
+// dataFileExemptProgram），只有「python 直譯器從 stdin 讀程式、程式本體是本段自己的加引號
+// heredoc、內文逐行只做讀檔／切欄／比對／印出或寫固定字面路徑」這種形狀才放行；副檔名只有
+// .tsv／.md（憑證、金鑰、.env 這類名稱一律不在清單）。任何一項看不懂就照舊掃描（fail closed）。
 const DATA_FILE_EXTS = new Set(['.tsv', '.md']);
-// 動態執行字樣：程式本體裡出現任何一個，就不知道資料檔會不會被它執行，照舊掃描（fail closed）。
+const PY_INTERPRETER_RE = /^python(?:3(?:\.\d+)?)?$/;
+// 動態執行字樣：-c 稿被當資料判讀時（dataArg），程式本體裡出現任何一個就照舊掃描（fail closed）。
 // exec/spawn 當詞幹比對（含 os.execv、loader.exec_module、os.spawnl、posix_spawn 這類接續），
 // 其餘整字比對；不分大小寫。execfile／os.system／os.popen 分別被 exec 詞幹與整字 system／popen 覆蓋。
 const DYNAMIC_EXEC_RE = /(?:exec|spawn|\beval\b|\bcompile\b|\brunpy\b|\bimport_module\b|\b__import__\b|\bload_extension\b|\bpopen\b|\bsystem\b|\bimportlib\b|\bmarshal\b|\bpickle\b|\bctypes\b|\bpdb\b|\bInteractiveInterpreter\b|\bgetattr\b|\bglobals\b|\bvars\b|\b__builtins__\b|\bsubprocess\b|\bpty\b)/i;
-function dynamicExecFree(texts) {
-  return texts.length > 0 && texts.every((t) => !DYNAMIC_EXEC_RE.test(String(t).replace(/\.(?:execute|executemany|executescript)\b/g, ' ')));
+// 資料檔豁免的正面文法：stdin 程式本體的每一行都要落進 PY_DATA_SHAPES 其中一個形狀。open() 的
+// 路徑引數只能是 for 迴圈綁住的檔名變數、或不帶 / 與 ~ 的字面檔名——資料檔讀出來的值（指定出來的
+// 變數、下標、巢狀呼叫的結果）因此當不了路徑；巢狀 open、import、exec、看不懂的行，整段不合形狀。
+const PY_DATA_TEXT = "(?:open\\([A-Za-z_]\\w*\\)\\.read\\(\\)(?:(?:\\.(?:split|rsplit|strip|lstrip|rstrip|replace|lower|upper|startswith|endswith)\\([^()\\n]*\\))|\\[\\d+\\])*|[A-Za-z_]\\w*|'[^'\\\\]*')(?:(?:\\.(?:split|rsplit|strip|lstrip|rstrip|replace|lower|upper|startswith|endswith)\\([^()\\n]*\\))|\\[\\d+\\])*";
+const PY_DATA_FOR_TUPLE_RE = /^for ([A-Za-z_]\w*) in \((?:'[^'\\]*'(?:, ?)?)+\):$/;
+const PY_DATA_SHAPES = [
+  { re: /^for ([A-Za-z_]\w*) in open\(([A-Za-z_]\w*)\):$/, bind: 1 },
+  { re: new RegExp(`^([A-Za-z_]\\w*) = (?:${PY_DATA_TEXT})$`), bind: 1 },
+  { re: new RegExp(`^open\\((?:[A-Za-z_]\\w*|'[^'\\\\]*'), 'w'\\)\\.write\\((?:${PY_DATA_TEXT})\\)$`) },
+  { re: new RegExp(`^print\\((?:${PY_DATA_TEXT})\\)$`) },
+  { re: new RegExp(`^if (?:${PY_DATA_TEXT}) (?:==|!=) '[^'\\\\]*':$`) },
+];
+// open() 的路徑引數白單：for 迴圈變數，或不帶 / 與 ~ 的字面檔名。
+function pyDataOpenPathsOk(line, fileVars) {
+  for (const m of line.matchAll(/open\(([^()\n]*)\)/g)) {
+    const first = m[1].split(',')[0].trim();
+    if (fileVars.has(first)) continue;
+    if (/^'[^'\\/~]*'$/.test(first)) continue;
+    return false;
+  }
+  return true;
+}
+function pyDataProgramShape(bodies) {
+  const lines = [];
+  for (const body of Array.isArray(bodies) ? bodies : []) {
+    for (const raw of String(body).split('\n')) {
+      const line = raw.trim();
+      if (!line || line.startsWith('#')) continue;
+      lines.push(line);
+    }
+  }
+  if (!lines.length) return false;
+  const fileVars = new Set();
+  for (const line of lines) {
+    const m = PY_DATA_FOR_TUPLE_RE.exec(line);
+    if (m) fileVars.add(m[1]);
+  }
+  for (const line of lines) {
+    if (PY_DATA_FOR_TUPLE_RE.test(line)) continue;
+    let ok = false;
+    for (const shape of PY_DATA_SHAPES) {
+      const m = shape.re.exec(line);
+      if (!m) continue;
+      if (shape.bind !== undefined && fileVars.has(m[shape.bind])) break; // 迴圈變數被重綁：資料值可變路徑
+      ok = true;
+      break;
+    }
+    if (!ok || !pyDataOpenPathsOk(line, fileVars)) return false;
+  }
+  return true;
+}
+// 本段自己的 heredoc：運算子要在本段內、結束字有加引號（'…'、"…"），內文從整條命令裡該運算子
+// 那一行的下一行取到收尾字行（整行等於結束字）為止。段內出現未加引號的結束字（shell 會展開內文，
+// 看不住）、<<-、<<<、數字 fd 的 2<<、單獨的 '<'（stdin 被重導）或 <() 時回 null → 照舊掃描。
+function dataFileExemptProgram(segment, fullCommand) {
+  const seg = String(segment || '');
+  const cmd = String(fullCommand || '');
+  const segAt = cmd.indexOf(seg);
+  if (segAt < 0) return null;
+  const ops = [];
+  let quote = '';
+  for (let i = 0; i < seg.length; i++) {
+    const c = seg[i];
+    if (quote) { if (c === quote) quote = ''; continue; }
+    if (c === "'" || c === '"') { quote = c; continue; }
+    if (c !== '<') continue;
+    if (seg[i + 1] === '<') {
+      if (seg[i + 2] === '<') return null;
+      if (i > 0 && seg[i - 1] >= '0' && seg[i - 1] <= '9') return null;
+      let j = i + 2;
+      if (seg[j] === '-') return null;
+      while (seg[j] === ' ' || seg[j] === '\t') j += 1;
+      if (seg[j] !== "'" && seg[j] !== '"') return null;
+      const end = seg.indexOf(seg[j], j + 1);
+      if (end < 0) return null;
+      ops.push({ delim: seg.slice(j + 1, end), headAt: segAt + i });
+      i = end;
+    } else return null;
+  }
+  if (!ops.length) return null;
+  const bodies = [];
+  for (const op of ops) {
+    const nl = cmd.indexOf('\n', op.headAt);
+    const lines = [];
+    let k = nl < 0 ? cmd.length : nl + 1;
+    while (k < cmd.length) {
+      const eol = cmd.indexOf('\n', k);
+      const line = eol < 0 ? cmd.slice(k) : cmd.slice(k, eol);
+      if (line === op.delim) break;
+      lines.push(line);
+      k = eol < 0 ? cmd.length : eol + 1;
+    }
+    bodies.push(lines.join('\n'));
+  }
+  return bodies;
 }
 
 function unquote(s) { return String(s).replace(/^(['"])(.*)\1$/, '$2'); }
@@ -3807,7 +3902,7 @@ function redirectScriptDecision(segment, here, depth, deadline, fullCommand) {
   // Only a direct, literal interpreter invocation with a distinct script can treat SQLite as data.
   const words = positional;
   const interpreter = path.basename(words[0] || '');
-  const python = /^python(?:3(?:\.\d+)?)?$/.test(interpreter);
+  const python = PY_INTERPRETER_RE.test(interpreter);
   let scriptIndex = 1;
   if (python) while (/^-[IBuEsO]+$/.test(words[scriptIndex] || '')) scriptIndex++;
   const script = words[scriptIndex];
@@ -3867,13 +3962,12 @@ function redirectScriptDecision(segment, here, depth, deadline, fullCommand) {
     const readerOnly = HOOKS_READ_SAFE.has(words[0]) && !commandRedefined(words[0]) && !cands.some((w) => INTERPRETERS.has(path.basename(w))) && !/\$\(|`|[<>]\(/.test(segment);
     const hit = textWriteDecision(segment, here, { outerText: readerOnly }); if (hit) return hit;
     if (cands.some((w) => INTERPRETERS.has(path.basename(w)))) {
-      // 資料檔豁免（見 DATA_FILE_EXTS）：程式本體是本段 heredoc 或 -c 稿、全文可見且無動態執行
-      // 字樣時，不是程式本體、也不經 stdin 重導的 .tsv／.md 引數只是資料，不照程式稿掃內容。
-      // 程式本體不在命令文字裡（管道另一頭、互動 stdin）或看得出有動態執行，一律照舊掃描。
-      const programTexts = [];
-      if (/<</.test(segment)) for (const body of heredocBodies(String(fullCommand || ''))) programTexts.push(body);
-      if (dashCBody) programTexts.push(dashCBody);
-      const exemptDataFiles = dynamicExecFree(programTexts);
+      // 資料檔豁免（見 DATA_FILE_EXTS）：正面形狀——python 從 stdin 讀程式（沒有磁碟稿、沒有
+      // -c/-e/-m），程式本體是「本段自己的」加引號 heredoc，內文逐行落進 pyDataProgramShape 的
+      // 固定文法（資料值當不了 open 的路徑）。其餘——node／ruby 等其他直譯器、磁碟稿（scriptReal
+      // 有值）、-c 稿、未加引號的結束字、stdin 重導與 <()——一律照舊掃描。
+      const exemptDataFiles = python && !scriptReal && consumesStdin(words[0], words.slice(1)) &&
+        pyDataProgramShape(dataFileExemptProgram(segment, fullCommand));
       for (const p of judged) {
         if (exemptDataFiles && notProgramOperand(p) && DATA_FILE_EXTS.has(path.extname(p))) continue;
         const content = readBounded(p, { dataArg: dataArg(p) }); if (content === null) continue;
@@ -4290,14 +4384,15 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
       };
       {
         const seen = new Set();
-        // 資料檔豁免（見 DATA_FILE_EXTS）：直譯器從本段 heredoc（stdin）讀程式本體時，
-        // scriptOperand 會把第一個資料引數誤當程式稿（firstOperand 跳過 `-`）。程式本體全文
-        // 可見且無動態執行字樣時，.tsv／.md 資料引數在磁碟上的內文照資料放行；heredoc 寫入體
-        // 是命令自己的文字，照舊逐個判。
+        // 資料檔豁免（見 DATA_FILE_EXTS）：正面形狀——python 從「本段自己的」加引號 heredoc
+        //（stdin）讀程式本體，內文逐行落進 pyDataProgramShape 的固定文法。scriptOperand 會把
+        // 第一個資料引數誤當程式稿（firstOperand 跳過 `-`），豁免跳過的只是這個資料引數在磁碟
+        // 上的內文；段內有 stdin 重導、<()、未加引號結束字、herestring 或其他看不懂的形狀，
+        // 或直譯器不是 python 時，一律照舊掃描。heredoc 寫入體是命令自己的文字，照舊逐個判。
         let dataOperandExempt = false;
-        if (script && content !== null && INTERPRETERS.has(cmd) && /<</.test(segment)
+        if (script && content !== null && PY_INTERPRETER_RE.test(cmd)
             && DATA_FILE_EXTS.has(path.extname(scriptPath)) && consumesStdin(cmd, ws.slice(1))) {
-          dataOperandExempt = dynamicExecFree(heredocBodies(String(command || '')));
+          dataOperandExempt = pyDataProgramShape(dataFileExemptProgram(segment, command));
         }
         for (const text of [content, ...heredocWrites]) {
           if (text === null || seen.has(text)) continue;

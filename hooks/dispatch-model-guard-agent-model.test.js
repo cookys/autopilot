@@ -150,6 +150,76 @@ test('explicit caller model overrides agent frontmatter model and downgrades opu
   }
 });
 
+// Opus Model-Reason category gate (2026-12): the reason must START with a justification
+// category word; anything else takes the missing-reason sonnet downgrade.
+test('opus Model-Reason not opening with a justification category downgrades to sonnet', () => {
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), 'dmg-cat-'));
+  try {
+    const res = runGuard({
+      tool_name: 'Agent',
+      tool_input: {
+        model: 'opus',
+        prompt: 'Engine: opus\nRole: probe\nModel-Reason: 實作一個函式\nDo work.',
+      },
+    }, { AUTOPILOT_STATE_DIR: state });
+    assert.equal(res.status, 0);
+    assert.notEqual(res.json?.hookSpecificOutput?.permissionDecision, 'deny');
+    assert.equal(res.json?.hookSpecificOutput?.updatedInput?.model, 'sonnet');
+    assert.match(
+      res.json?.hookSpecificOutput?.additionalContext || '',
+      /設計、取捨、根因（同一問題兩次沒修好）、操作員指定/,
+    );
+  } finally {
+    fs.rmSync(state, { recursive: true, force: true });
+  }
+});
+
+test('opus Model-Reason opening with a justification category stays on opus', () => {
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), 'dmg-cat-'));
+  try {
+    const res = runGuard({
+      tool_name: 'Agent',
+      tool_input: {
+        model: 'opus',
+        prompt: 'Engine: opus\nRole: probe\nModel-Reason: 設計 X 的介面\nDo work.',
+      },
+    }, { AUTOPILOT_STATE_DIR: state });
+    assert.equal(res.status, 0);
+    assert.equal(res.json, null); // silent allow, no rewrite
+  } finally {
+    fs.rmSync(state, { recursive: true, force: true });
+  }
+});
+
+test('fable keeps the any-non-empty Model-Reason rule', () => {
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), 'dmg-cat-'));
+  try {
+    const res = runGuard({
+      tool_name: 'Agent',
+      tool_input: {
+        model: 'fable',
+        prompt: 'Engine: fable\nRole: probe\nModel-Reason: 實作一個函式\nDo work.',
+      },
+    }, { AUTOPILOT_STATE_DIR: state });
+    assert.equal(res.status, 0);
+    assert.equal(res.json, null); // silent allow on fable, no downgrade
+  } finally {
+    fs.rmSync(state, { recursive: true, force: true });
+  }
+});
+
+test('no agents/*.md frontmatter declares model: opus', () => {
+  const agentsDir = path.resolve(__dirname, '..', 'agents');
+  for (const name of fs.readdirSync(agentsDir).filter((f) => f.endsWith('.md'))) {
+    const text = fs.readFileSync(path.join(agentsDir, name), 'utf8');
+    const m = text.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
+    const frontmatter = m ? m[1] : '';
+    const modelLine = frontmatter.match(/^\s*model\s*:\s*(.+?)\s*$/m);
+    const model = modelLine ? modelLine[1].replace(/^['"]|['"]$/g, '') : '';
+    assert.doesNotMatch(model, /opus/i, `${name} frontmatter model must not be opus`);
+  }
+});
+
 test('M11: an allowed Agent dispatch leaves a ledger row with role, subagent_type, model, usd (usd unknown = null)', () => {
   const live = fs.mkdtempSync(path.join(os.tmpdir(), 'dmg-ledger-'));
   try {

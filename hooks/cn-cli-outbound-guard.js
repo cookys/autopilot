@@ -147,18 +147,162 @@ function words(seg) {
 /**
  * The command without heredoc bodies. A body is data fed to the command, not a command: its lines must not be read as
  * programs (a line that starts with a `.kimi-code` path used to look like starting the kimi CLI). The text that would be
- * SENT is still scanned whole by outboundText; this only decides which program runs.
+ * SENT is still scanned whole by outboundText; this only decides which program runs. In doubt, keep the lines.
  */
 function stripHeredocBodies(command) {
   const lines = command.split('\n');
   const out = [];
-  let end = null;
-  for (const line of lines) {
-    if (end !== null) { if (line.trim() === end) end = null; continue; }
-    out.push(line);
-    const m = /<<-?\s*(?:'([^']+)'|"([^"]+)"|([A-Za-z_][\w-]*))/.exec(line);
-    // a heredoc fed to a shell (`bash <<EOF`, `cat <<EOF | sh`) IS commands: keep its body so the program test still sees them
-    if (m && !/(?:^|[\s/|])(?:ba|z|da)?sh(?:\s|$)/.test(line)) end = m[1] || m[2] || m[3];
+  const stack = [{ type: 'code', depth: 0 }];
+  let queue = [];
+  let noStrip = false;
+  let logical = [];
+  const isBlank = (c) => c === ' ' || c === '\t';
+  const wordStart = (line, i) => i === 0 || isBlank(line[i - 1]) || '; & | ( )'.includes(line[i - 1]);
+  const shellFeeds = (line) => /(?:^|[\s/|])(?:ba|z|da)?sh(?:\s|$)/.test(line);
+
+  let idx = 0;
+  while (idx < lines.length) {
+    const line = lines[idx];
+    let continuation = false;
+    let outLine = line;
+    let i = 0;
+    while (i < line.length) {
+      const top = stack[stack.length - 1];
+      const ch = line[i];
+      if (top.type === 'squote') {
+        if (ch === "'") stack.pop();
+        i++; continue;
+      }
+      if (top.type === 'ansi') {
+        if (ch === '\\' && i + 1 < line.length) { i += 2; continue; }
+        if (ch === '\\' && i + 1 === line.length) continuation = true;
+        if (ch === "'") stack.pop();
+        i++; continue;
+      }
+      if (top.type === 'arith') {
+        if (ch === '\\' && i + 1 < line.length) { i += 2; continue; }
+        if (ch === '\\' && i + 1 === line.length) continuation = true;
+        if (ch === '(') { top.parens++; i++; continue; }
+        if (ch === ')') {
+          if (top.parens > 0) { top.parens--; i++; continue; }
+          if (line[i + 1] === ')') { stack.pop(); i += 2; continue; }
+          stack.pop(); i++; continue;
+        }
+        i++; continue;
+      }
+      // Backslash escapes the next char everywhere else.
+      if (ch === '\\' && i + 1 < line.length) { i += 2; continue; }
+      if (ch === '\\' && i + 1 === line.length) { continuation = true; i++; continue; }
+      if (top.type === 'dquote') {
+        if (ch === '"') { stack.pop(); i++; continue; }
+        if (ch === '`') { stack.push({ type: 'backtick', depth: 0 }); i++; continue; }
+        if (ch === '$' && line[i + 1] === '(') {
+          if (line[i + 2] === '(') { stack.push({ type: 'arith', parens: 0 }); i += 3; }
+          else { stack.push({ type: 'code', depth: 1, sub: true }); i += 2; }
+          continue;
+        }
+        i++; continue;
+      }
+      // code or backtick
+      if (top.type === 'backtick' && ch === '`') { stack.pop(); i++; continue; }
+      if (ch === "'") { stack.push({ type: 'squote' }); i++; continue; }
+      if (ch === '"') { stack.push({ type: 'dquote' }); i++; continue; }
+      if (top.type === 'code' && ch === '`') { stack.push({ type: 'backtick', depth: 0 }); i++; continue; }
+      if (ch === '$' && line[i + 1] === "'") { stack.push({ type: 'ansi' }); i += 2; continue; }
+      if (ch === '$' && line[i + 1] === '(') {
+        if (line[i + 2] === '(') { stack.push({ type: 'arith', parens: 0 }); i += 3; }
+        else { stack.push({ type: 'code', depth: 1, sub: true }); i += 2; }
+        continue;
+      }
+      if (ch === '#' && wordStart(line, i)) {
+        outLine = line.slice(0, i) + line.slice(i).replace(/['"\\]/g, ' ');
+        break;
+      }
+      if (ch === '<' && line[i + 1] === '<') {
+        if (line[i + 2] === '<') { i += 3; continue; }
+        let j = i + 2;
+        let dash = false;
+        if (line[j] === '-') { dash = true; j++; }
+        while (j < line.length && isBlank(line[j])) j++;
+        let delim = '';
+        while (j < line.length) {
+          const c = line[j];
+          if (isBlank(c) || '; & | < > ( )'.includes(c)) break;
+          if (c === "'") {
+            j++;
+            while (j < line.length && line[j] !== "'") { delim += line[j]; j++; }
+            if (j < line.length) j++;
+            continue;
+          }
+          if (c === '"') {
+            j++;
+            while (j < line.length && line[j] !== '"') {
+              if (line[j] === '\\' && j + 1 < line.length) { delim += line[j + 1]; j += 2; }
+              else { delim += line[j]; j++; }
+            }
+            if (j < line.length) j++;
+            continue;
+          }
+          if (c === '\\') {
+            if (j + 1 < line.length) { delim += line[j + 1]; j += 2; }
+            else { j++; }
+            continue;
+          }
+          delim += c; j++;
+        }
+        if (delim) queue.push({ delim, dash, opener: line });
+        i = j; continue;
+      }
+      if (ch === '(' && line[i + 1] === '(' && wordStart(line, i)) {
+        stack.push({ type: 'arith', parens: 0 }); i += 2; continue;
+      }
+      if (ch === '(') { top.depth++; i++; continue; }
+      if (ch === ')') {
+        if (top.depth > 1) top.depth--;
+        else if (top.depth === 1 && top.type === 'code' && top.sub) stack.pop();
+        else if (top.depth > 0) top.depth = 0;
+        i++; continue;
+      }
+      i++;
+    }
+    out.push(outLine);
+    idx++;
+    logical.push(line);
+    const top = stack[stack.length - 1];
+    if (continuation || noStrip || queue.length === 0 || (top.type !== 'code' && top.type !== 'backtick')) {
+      if (!continuation && (top.type === 'code' || top.type === 'backtick')) logical = [];
+      continue;
+    }
+    const logicalText = logical.join('\n');
+    logical = [];
+    // Consume queued heredoc bodies in order.
+    const segments = [];
+    let start = idx;
+    let foundAll = true;
+    for (const h of queue) {
+      let j = start;
+      while (j < lines.length) {
+        const cand = h.dash ? lines[j].replace(/^\t+/, '') : lines[j];
+        if (cand === h.delim) break;
+        j++;
+      }
+      if (j >= lines.length) { foundAll = false; break; }
+      segments.push({ h, bodyStart: start, term: j });
+      start = j + 1;
+    }
+    queue = [];
+    if (!foundAll) {
+      noStrip = true;
+      continue;
+    }
+    for (const seg of segments) {
+      if (shellFeeds(logicalText)) {
+        const bodyLines = lines.slice(seg.bodyStart, seg.term);
+        if (bodyLines.length) out.push(stripHeredocBodies(bodyLines.join('\n')));
+        out.push(lines[seg.term]);
+      }
+    }
+    idx = start;
   }
   return out.join('\n');
 }

@@ -229,3 +229,49 @@ test('a brace list that names a CN CLI still blocks', () => {
   blocked(run(`>/tmp/ls {kimi,-p,hi} ${IP}`));
   blocked(run(`PAGER=/bin/cat env -u X {kimi,-p,hi} ${IP}`));
 });
+
+const CALL = `kimi -p "host ${IP}"`;
+
+[
+  ['true # <<X', CALL],
+  ['ls # see <<X', CALL],
+  ['echo "<<X"', CALL],
+  ["echo '<<X'", CALL],
+  ['echo "a', '<<X', 'b"', CALL],
+  ['echo $((1<<n))', CALL],
+  ['((a=1<<b))', CALL],
+  ['cat <<<word', CALL],
+  ['echo \\<<X', CALL],
+  ['cat <<END.1', 'body', 'END.1', CALL],
+  ['cat <<\\END', 'body', 'END', CALL],
+  ['cat <<EOF', 'text', CALL],
+  ['cat <<EOF', ' EOF', "don't", 'EOF', CALL],
+  ["# don't", CALL],
+  ['# x \\', CALL],
+  ['cat <<A <<B', 'x', 'A', 'y', 'B', CALL],
+  ['pct=$(( ((done + 1) * 100) / total ))', "# don't", CALL],
+  ["bash <<'EOF'", "# don't", CALL, 'EOF'],
+  ['x=$(cat <<EOF', 'text', 'EOF)', "# don't", CALL],
+  ["cat <<'EOF' \\", '  | bash', CALL, 'EOF'],
+  ['bash \\', "  <<'EOF'", CALL, 'EOF'],
+  ['cat <<\'EOF\' | bash -s "line1', 'line2"', CALL, 'EOF'],
+  ['bash -s "line1', 'line2" <<\'EOF\'', CALL, 'EOF'],
+].forEach((lines, i) => {
+  test(`cn-cli-outbound-guard.js:159 group A ${i + 1}`, () => blocked(run(lines.join('\n'))));
+});
+
+[
+  ['cat > notes.txt <<EOF', CALL, 'EOF'],
+  ['git commit -m "$(cat <<\'EOF\'', `kimi host ${IP}`, 'EOF', ')"'],
+  ['cat <<-EOF', `\tkimi ${IP}`, '\tEOF'],
+  ['cat <<A <<B', 'x', 'A', `kimi ${IP}`, 'B'],
+  ["cat <<EOF # it's a note", `kimi ${IP}`, 'EOF'],
+  ['python3 - <<"PY" | tee out.txt', `kimi ${IP}`, 'PY'],
+  ['echo $((1<<2)) # <<X', `ls ${IP}`],
+  ['pct=$(( ((done + 1) * 100) / total ))', 'cat <<EOF', `kimi ${IP}`, 'EOF'],
+  ['x=$(( (a + (b)) << 1 ))', `ls ${IP}`],
+  ['((cd a) && ls)', 'cat <<EOF', `kimi ${IP}`, 'EOF'],
+  ['cat <<EOF \\', '  > out.txt', `kimi ${IP}`, 'EOF'],
+].forEach((lines, i) => {
+  test(`cn-cli-outbound-guard.js:159 group N ${i + 1}`, () => allowed(run(lines.join('\n'))));
+});

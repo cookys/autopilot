@@ -48,17 +48,47 @@ _wt_tmp_registry_cleanup_dir() {
   rmdir "$_outer" 2>/dev/null || true
 }
 
+# _wt_tmp_owner_marker_matches <marker> <outer-name> <inner-name> [pid]
+# 0 only when the marker is JSON written by a registration for exactly this
+# outer/inner pair: name=<outer-name> and child=<inner-name> (the fields
+# tmp-owner.py records from --name/--child). When [pid] is given the marker's
+# pid must also equal it (registration passes the dispatcher's $$), which
+# proves this invocation — not a racing process — created the outer.
+# Unparsable, missing-field, or mismatched markers never match.
+_wt_tmp_owner_marker_matches() {
+  local marker="${1:-}" outer_name="${2:-}" inner_name="${3:-}" pid="${4:-}"
+  [ -n "$marker" ] && [ -n "$outer_name" ] && [ -n "$inner_name" ] || return 1
+  [ -f "$marker" ] && [ ! -L "$marker" ] || return 1
+  node -e '
+    const fs = require("fs");
+    let m;
+    try { m = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); }
+    catch { process.exit(1); }
+    if (!m || typeof m !== "object" || Array.isArray(m)) process.exit(1);
+    if (m.name !== process.argv[2] || m.child !== process.argv[3]) process.exit(1);
+    if (process.argv.length > 4 && process.argv[4] !== "") {
+      if (String(m.pid) !== process.argv[4]) process.exit(1);
+    }
+    process.exit(0);
+  ' "$marker" "$outer_name" "$inner_name" "$pid" >/dev/null 2>&1
+}
+
 # Drop a temp-registry outer dir after its inner worktree is gone. Only an
 # outer this registry actually created may go: it must hold .tmp-owner.json
-# and its directory name must equal the inner worktree's name (the registry
-# tool builds root/<name>/<name>). An empty caller-supplied parent, or a
-# parent holding an unrelated .tmp-owner.json, is never touched.
+# whose recorded name/child match this outer/inner pair, and its directory
+# name must equal the inner worktree's name (the registry tool builds
+# root/<name>/<name>). A parent holding an unrelated .tmp-owner.json — even
+# one under a same-shaped name — is never touched; the keep is logged.
 _wt_tmp_registry_cleanup_outer() {
   [ -n "${1:-}" ] || return 0
   local _outer="$(dirname "$1")"
   [ -d "$_outer" ] || return 0
   [ -f "$_outer/.tmp-owner.json" ] || return 0
   [ "$(basename "$_outer")" = "$(basename "$1")" ] || return 0
+  if ! _wt_tmp_owner_marker_matches "$_outer/.tmp-owner.json" "$(basename "$_outer")" "$(basename "$1")"; then
+    printf '留著：%s 原因：tmp-owner marker does not prove this registration (name/child mismatch)\n' "$_outer" >&2
+    return 0
+  fi
   _wt_tmp_registry_cleanup_dir "$_outer"
 }
 

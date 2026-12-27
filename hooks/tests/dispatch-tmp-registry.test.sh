@@ -28,6 +28,13 @@ if os.environ.get("TMP_OWNER_CREATE_THEN_FAIL") == "1":
     with open(os.path.join(outer, ".tmp-owner.json"), "w") as f:
         json.dump({"task": opts.get("--task", ""), "pid": opts.get("--pid", ""), "name": name, "child": child}, f)
     sys.exit(1)
+if os.environ.get("TMP_OWNER_CREATE_FOREIGN_THEN_FAIL") == "1":
+    # Simulates another process's registration appearing at the planned path:
+    # same name/child, but a foreign pid. Cleanup must not delete it.
+    os.makedirs(outer, mode=0o700)
+    with open(os.path.join(outer, ".tmp-owner.json"), "w") as f:
+        json.dump({"task": opts.get("--task", ""), "pid": "999999", "name": name, "child": child}, f)
+    sys.exit(1)
 os.makedirs(outer, mode=0o700)
 with open(os.path.join(outer, ".tmp-owner.json"), "w") as f:
     json.dump({"task": opts.get("--task", ""), "pid": opts.get("--pid", ""), "name": name, "child": child}, f)
@@ -240,6 +247,35 @@ else
 fi
 git -C "$SBX" branch -D feat/tmpreg-g4 >/dev/null 2>&1 || true
 fi
+
+# --- h: cleanup_outer proves ownership from marker content, not name alone ---
+# Same-shaped outer/inner name but a marker recording a different name/child
+# (or no JSON fields at all) must survive; a marker recording this pair goes.
+_H_OUTER="$TEST_TMP/h-outer/hetero-h"; mkdir -p "$_H_OUTER/hetero-h"
+printf '{"name": "someone-else", "child": "someone-else", "pid": "999999"}\n' > "$_H_OUTER/.tmp-owner.json"
+rmdir "$_H_OUTER/hetero-h"; _wt_tmp_registry_cleanup_outer "$_H_OUTER/hetero-h" >/dev/null 2>&1
+assert_file_exists "$_H_OUTER/.tmp-owner.json" "h: outer with foreign name/child marker kept"
+rm -f -- "$_H_OUTER/.tmp-owner.json"; rmdir "$_H_OUTER/hetero-h" "$_H_OUTER" 2>/dev/null || true
+_H_OUTER="$TEST_TMP/h-outer2/hetero-h2"; mkdir -p "$_H_OUTER/hetero-h2"
+printf 'not json\n' > "$_H_OUTER/.tmp-owner.json"
+rmdir "$_H_OUTER/hetero-h2"; _wt_tmp_registry_cleanup_outer "$_H_OUTER/hetero-h2" >/dev/null 2>&1
+assert_file_exists "$_H_OUTER/.tmp-owner.json" "h: outer with unparsable marker kept"
+rm -f -- "$_H_OUTER/.tmp-owner.json"; rmdir "$_H_OUTER/hetero-h2" "$_H_OUTER" 2>/dev/null || true
+_H_OUTER="$TEST_TMP/h-outer3/hetero-h3"; mkdir -p "$_H_OUTER/hetero-h3"
+printf '{"task": "T", "pid": "123", "name": "hetero-h3", "child": "hetero-h3"}\n' > "$_H_OUTER/.tmp-owner.json"
+rmdir "$_H_OUTER/hetero-h3"; _wt_tmp_registry_cleanup_outer "$_H_OUTER/hetero-h3" >/dev/null 2>&1
+assert_file_absent "$_H_OUTER" "h: outer with matching name/child marker removed"
+
+# --- i: allocate failure leaves a foreign-pid outer at the planned path ---
+REL_I="$TEST_TMP/release-i"; make_release "$REL_I" ok
+export TMP_OWNER_LOG="$TEST_TMP/owner-i.log"; : > "$TMP_OWNER_LOG"
+OUT="$(run_dispatch "$REAL_SCRIPT" feat/tmpreg-i "$REL_I" TMP_OWNER_CREATE_FOREIGN_THEN_FAIL=1)"; EXIT=$?
+assert_eq "$EXIT" "0" "i: dispatch succeeds when foreign outer appears then tool fails"
+assert_contains "$OUT" '"status": "committed"' "i: committed"
+_FOREIGN_NAME="$(grep -o -- '--name [^ ]*' "$TMP_OWNER_LOG" | head -1 | awk '{print $2}')"
+assert_file_exists "$WTPARENT/$_FOREIGN_NAME/.tmp-owner.json" "i: foreign-pid outer not deleted by allocate retry"
+rm -f -- "$WTPARENT/$_FOREIGN_NAME/.tmp-owner.json"; rmdir "$WTPARENT/$_FOREIGN_NAME" 2>/dev/null || true
+drop_wt "$OUT" feat/tmpreg-i
 
 # --- e: negative control: stripped copy (no _wt_allocate call) must be red on (a) ---
 # The copy lives beside the real script (SELF_DIR is script-relative) and is

@@ -15936,12 +15936,22 @@ WT_TMP_REGISTERED=0
 # $WT path: drop it (only when empty / registry-only) and re-pick a fresh
 # flat path so `git worktree add` does not trip over the existing dir. The
 # drop is only for an outer this call itself just asked the registry tool
-# to create: $WT (the planned outer) must not have existed before the tool
-# ran (_WT_ALLOCATE_OUTER_PREEXISTED, set by _wt_allocate). A pre-existing
-# directory at that path is someone else's and is left alone.
+# to create, proven by _WT_ALLOCATE_OWNED_OUTER: the marker at $WT must
+# record this planned name/child and this process's pid. A directory that
+# merely appeared after the pre-existence check (another process's, or a
+# pre-existing one) is left alone — appearance alone is not ownership.
+_wt_allocate_mark_owned() {
+  _WT_ALLOCATE_OWNED_OUTER=0
+  [ -n "${WT:-}" ] && [ -d "$WT" ] || return 0
+  if _wt_tmp_owner_marker_matches "$WT/.tmp-owner.json" "$(basename "$WT")" "$(basename "$WT")" "$$"; then
+    _WT_ALLOCATE_OWNED_OUTER=1
+  fi
+}
 _wt_allocate_retry_flat() {
-  if [ "${_WT_ALLOCATE_OUTER_PREEXISTED:-1}" -ne 1 ] && [ -n "${WT:-}" ] && [ -d "$WT" ]; then
+  if [ "${_WT_ALLOCATE_OWNED_OUTER:-0}" -eq 1 ] && [ -n "${WT:-}" ] && [ -d "$WT" ]; then
     _wt_tmp_registry_cleanup_dir "$WT"
+  elif [ -n "${WT:-}" ] && [ -d "$WT" ]; then
+    printf '留著：%s 原因：tmp-owner marker does not prove this registration (pid/name mismatch)\n' "$WT" >&2
   fi
   WT="$(mktemp -u -d "$_wt_template")" || return 1
   return 0
@@ -15981,6 +15991,7 @@ _wt_allocate() {
   fi
   _WT_ALLOCATE_OUTER_PREEXISTED=0
   [ -d "$WT" ] && _WT_ALLOCATE_OUTER_PREEXISTED=1
+  _WT_ALLOCATE_OWNED_OUTER=0
   # Capture into a variable with a sentinel: command substitution strips
   # trailing newlines, so a trailing blank line would look single-line.
   # Append 'x', strip it back, then strip only ONE trailing newline — the
@@ -15990,12 +16001,14 @@ _wt_allocate() {
   _out="${_out%$'\n'}"
   if [ "$_rc" -ne 0 ] || [ -z "$_out" ]; then
     echo "dispatch-hetero: NOTE — temp registry not written: tmp-owner.py exited $_rc" >&2
+    _wt_allocate_mark_owned
     _wt_allocate_retry_flat || return 1
     return 0
   fi
   case "$_out" in
     *$'\n'*)
       echo "dispatch-hetero: NOTE — temp registry not written: tmp-owner.py printed multiple lines" >&2
+      _wt_allocate_mark_owned
       _wt_allocate_retry_flat || return 1
       return 0
       ;;
@@ -22795,7 +22808,7 @@ dispatch_detached_run() {
     # after a successful removal; the child sources the state file, not the lib,
     # so a missing name degrades the drop to "command not found" and the outer
     # stays behind.
-    declare -f _wt_tmp_registry_cleanup_dir _wt_tmp_registry_cleanup_outer 2>/dev/null || true
+    declare -f _wt_tmp_registry_cleanup_dir _wt_tmp_registry_cleanup_outer _wt_tmp_owner_marker_matches 2>/dev/null || true
     # Memory cap (01MAKQK7M6B8X0KF897WM3HM6Q, oom counter 01MAMZ6M6HPM97Y6FGMZVQ1KW1):
     # run_worker calls scope_memory_args_into / scope_memory_wrap_prepare /
     # scope_memory_read_oom_kills inside the detached child, and the child sources this

@@ -130,9 +130,11 @@ assert_neq "$(jget "$ac1" at)" "" "artifacts_cleaned records the closeout time"
 assert_eq "$(jget "$ac1" run_id)" "$(jget "$J" run_id)" "artifacts_cleaned records this run's id"
 
 # 2) a failing dispatch (verify_failed, exit 3) on a KEPT worktree strips it too —
-#    every closeout status reaches the cleaner, not only success.
+#    every closeout status reaches the cleaner, not only success. The failing command is
+#    red only on the tip (prompt-copy.txt exists only there): a base-red command now
+#    classifies verify_inconclusive instead of verify_failed.
 new_repo fail no
-run_case --keep-worktree "${RET_ARGS[@]}" --verify-cmd 'exit 1'
+run_case --keep-worktree "${RET_ARGS[@]}" --verify-cmd 'test ! -f prompt-copy.txt'
 assert_eq "$EXIT" 3 "verify_failed dispatch exits 3: $OUT"
 assert_eq "$(jget "$J" status)" "verify_failed" "status stays verify_failed"
 no_command_not_found "$OUT" || fail "fail-mode run hit a command not found: $OUT"

@@ -2833,6 +2833,21 @@
       "note": "Override path to capacity.pace/1 JSON read by scripts/pace-select.js (and via dispatch-hetero.sh --pace-role). Default: $HOME/projects/capacity/out/pace.v1.json."
     },
     {
+      "name": "AUTOPILOT_PACE_ROUTE_LEGACY",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/pace-select.js"
+      ],
+      "doc": null,
+      "relates": [
+        "AUTOPILOT_PACE_FILE"
+      ],
+      "note": "Rollback switch (task 01MASSMV6GZ231ZP3GB69SF3RZ): =1 routes pace-select local-first (routing-table implementer_engines local rows, then the fleet.model-pool list) instead of quota-scored cloud seats. Every gate, cap, refusal and repo rule still applies — only the order changes."
+    },
+    {
       "name": "AUTOPILOT_INVENTORY_PACE",
       "kind": "env",
       "audience": "internal",
@@ -5278,6 +5293,21 @@
         "AUTOPILOT_LOCAL_BUSY_NEXT_EFFORT"
       ],
       "note": "The ORIGINAL call's own --effort (empty when the user gave none), captured at the first chain hop and carried verbatim; in-chain candidate evaluation falls back to the roster effort, then the engine default, instead of reading the hop's own --effort as a user choice."
+    },
+    {
+      "name": "AUTOPILOT_LOCAL_PAUSED_NEXT",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-hetero.sh"
+      ],
+      "doc": null,
+      "relates": [
+        "AUTOPILOT_LOCAL_BUSY_NEXT"
+      ],
+      "note": "Comma-separated local engine endpoints the paused-engine switch chain (Fleet-Task 01MAQ031YN7KN6CV80WHQQY7DN) already tried, carried across the re-exec onto the next local engine so each engine runs at most once per dispatch."
     },
     {
       "name": "AUTOPILOT_LOCAL_MODEL_ALLOW",

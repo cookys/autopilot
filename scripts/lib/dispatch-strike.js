@@ -12,6 +12,14 @@ function isFleetReadonly(manifest) {
   return manifest != null && typeof manifest === 'object' && manifest.fleet_readonly === true;
 }
 
+// The three "not verified" tip outcomes (scripts/lib/tip-verify-verdict.js): the work
+// landed and nothing failed — the check could not judge the commit. Like a readback,
+// their manifests are skipped whole: no strike, and the consecutive run is not broken.
+const UNVERIFIED_STATUSES = new Set(['no_matching_test', 'verify_env_error', 'verify_inconclusive']);
+function isUnverified(manifest) {
+  return manifest != null && typeof manifest === 'object' && UNVERIFIED_STATUSES.has(manifest.final_status);
+}
+
 function strikes(manifestsDir, { since, fleetTask }) {
   const dir = manifestsDir || runsDir();
   let names;
@@ -23,7 +31,7 @@ function strikes(manifestsDir, { since, fleetTask }) {
     let m;
     try { m = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8')); } catch (e) { if (e instanceof SyntaxError || e.code === 'ENOENT') continue; throw e; }
     if (m.fleet_task !== fleetTask || !m.final_status) continue;
-    if (isFleetReadonly(m)) continue;
+    if (isFleetReadonly(m) || isUnverified(m)) continue;
     const time = Date.parse(m.started_at);
     if (!Number.isFinite(time) || time < cutoff) continue;
     records.push({ time, name, run_id: m.run_id, runner: m.runner, status: m.final_status, commit: m.commit ?? null });

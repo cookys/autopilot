@@ -242,7 +242,11 @@
 #                                              #   (see --idle-timeout / --hard-timeout below).
 #       [--idle-timeout 5m]                    # no output-byte or process-tree CPU growth for
 #                                              #   this long kills the worker group (default 5m;
-#                                              #   local runner with no limit flags: 5m).
+#                                              #   local runner with no limit flags: 5m). Broker
+#                                              #   runs (cursor/kimi via broker) ignore it: the
+#                                              #   client sees no output until the broker replies,
+#                                              #   so only --timeout + 60s grace (or a shorter
+#                                              #   --hard-timeout) ends the run.
 #                                              #   AUTOPILOT_HETERO_SAMPLE_S is the sample period
 #                                              #   (default 15; tests set it lower).
 #       [--hard-timeout 4h]                    # wall cap even while progress continues
@@ -453,7 +457,7 @@
 # OUTPUT: one JSON object on stdout (agent stdout goes to a log file, never
 # stdout — keeps the JSON parseable):
 #   { "status": "committed" | "no_op" | "question_suspected" | "dirty"
-#               | "failure" | "precondition_failed" | "verify_failed" | "verify_timeout" | "capability_refused" | "secret_in_diff" | "scope_violation",
+#               | "failure" | "precondition_failed" | "verify_failed" | "verify_timeout" | "no_matching_test" | "verify_env_error" | "verify_inconclusive" | "capability_refused" | "secret_in_diff" | "scope_violation",
 #     "runner": "codex"|"agy"|"grok"|"cc-shim"|"local"|"pi"|"cursor"|"opencode"|"kimi"|"claude-native"|"qoderclicn", "model": "...",   # engine provenance (model = --model)
 #     "resolved_runner": "cc-shim", "endpoint": "<the endpoint whose models/aliases list --model (the routing-table implementer endpoint when none), or the listed --endpoint>",   # only when --runner local
 #     "gateway_token": "lane-file"|"endpoint"|"no_token",   # only when --runner local; which auth source won (no_token = registry no_token endpoint, no bearer), never the secret
@@ -469,8 +473,8 @@
 #       (when present; caller = no-contract --timeout, caller_within_wall = within
 #        a Mission contract wall, contract_wall = contract-supplied). The run
 #        manifest additionally uses default for an unenforced run.
-#     "idle_timeout_seconds": N, "idle_timeout_source": "flag"|"default_local"|"env"|"default",
-#     "hard_timeout_seconds": N, "hard_timeout_source": "flag"|"default_local"|"env"|"default"
+#     "idle_timeout_seconds": N, "idle_timeout_source": "flag"|"default_local"|"env"|"default"|"broker_disabled",
+#     "hard_timeout_seconds": N, "hard_timeout_source": "flag"|"default_local"|"env"|"default"|"broker"
 #       (the limits actually adopted; default_local = the local runner's progress-based
 #        defaults. One stderr line records the same three: "watch limits: idle=… hard=… wall=…".)
 #     "skill_mode_effective": "...", "skills_injected": [...],
@@ -509,7 +513,13 @@
 #           still remove it at closeout. Fleet 01MA5P31X7ZBGZS5WVABSE8FGR), or
 #           verify_timeout (same commit, clean tree and agent exit 0, but a
 #           tip-verify command timed out: the work landed and the check was cut
-#           short, so the run is not a failure. Commit and worktree are KEPT.)
+#           short, so the run is not a failure. Commit and worktree are KEPT),
+#           or one of no_matching_test / verify_env_error / verify_inconclusive
+#           (same commit, clean tree and agent exit 0, and every red tip-verify
+#           command proves nothing about the commit — no test maps to the
+#           change, the environment never ran the test, or the base is red the
+#           same way. Same shape as verify_timeout: exit 0, commit and worktree
+#           KEPT, "unverified": {kind, line} rides the result JSON.)
 #       1 = ran but did not yield a reviewable clean commit — one of: failure,
 #           dirty, no_op, question_suspected, secret_in_diff, scope_violation (worktree KEPT for inspection — clean up
 #           with `git worktree remove`)
@@ -528,7 +538,10 @@
 #           refs/heads/<branch> off the committed sha).
 #           Distinct from 0. The commit stays on the branch for inspection and
 #           the worktree is kept. Not a success. A command that TIMED OUT is not
-#           this: it is verify_timeout, exit 0.
+#           this: it is verify_timeout, exit 0. A red that proves nothing about
+#           the commit (every red command classified by lib/tip-verify-verdict.js)
+#           is one of no_matching_test / verify_env_error / verify_inconclusive,
+#           exit 0.
 #
 # Tip verification (default on; --strict-contract does not use this path and
 # does not emit tip_verify):
@@ -676,7 +689,10 @@
 #   AUTOPILOT_DISPATCH_TIP_VERIFY / dispatch.tip_verify=skip (with no
 #   --verify-cmd) sets "skipped_by_host".
 # A non-zero rc that baseline comparison did not accept → dispatch status
-# verify_failed, exit 3. A timeout instead → dispatch status verify_timeout,
+# verify_failed, exit 3 — unless scripts/lib/tip-verify-verdict.js classifies every
+# red command as proving nothing about the commit (no_matching_test, env_error,
+# inconclusive): then the status is that kind with exit 0, like verify_timeout.
+# A timeout instead → dispatch status verify_timeout,
 # error_category "environment", exit 0: the commit already landed and the tree
 # is clean, so a slow verification is the environment's fault, not the work's.
 # The commit and the worktree are kept on both paths.
@@ -1004,6 +1020,11 @@ if [ -n "${AUTOPILOT_LOCAL_BUSY_NEXT_EFFORT+x}" ]; then
 fi
 LOCAL_BUSY_NEXT_USER_EFFORT="${AUTOPILOT_LOCAL_BUSY_NEXT_USER_EFFORT-}"
 unset AUTOPILOT_LOCAL_BUSY_NEXT AUTOPILOT_LOCAL_BUSY_NEXT_EFFORT AUTOPILOT_LOCAL_BUSY_NEXT_USER_EFFORT
+# Same one-process-only rule for the paused-engine chain (Fleet-Task
+# 01MAQ031YN7KN6CV80WHQQY7DN): the tried local endpoints are for THIS process; the hop
+# re-exports the list with its own endpoint appended.
+LOCAL_PAUSED_SKIP="${AUTOPILOT_LOCAL_PAUSED_NEXT:-}"
+unset AUTOPILOT_LOCAL_PAUSED_NEXT
 
 # qualified default below (grok-4.7, codex gpt-6.1-terra, agy the fleet pool default, opencode beam-free, cursor/kimi
 # broker). Every other runner without a default dies "--model is required". Never default to an expensive seat.
@@ -1031,6 +1052,7 @@ WATCHDOG_IDLE_S=""
 WATCHDOG_HARD_S=""
 WATCHDOG_SAMPLE_S=""
 WATCHDOG_SOFT_S=""
+WATCHDOG_BROKER=0   # 1 for cursor/kimi broker runs: no idle kill; only BROKER_TIMEOUT_S+60 (or a shorter --hard-timeout) ends the run
 WORKER_TIMEOUT_KIND=""
 KILLED_ELAPSED_S=""
 KILLED_LAST_PROGRESS_S=""
@@ -3623,6 +3645,10 @@ task_fail_line_mode() {
     # A timeout still comments once (01MADH1YJND6JC30JQXR4DP99G, uncounted: the work landed
     # and the check was cut short by a slow environment, so it never strikes the ticket).
     verify_timeout) printf '%s' uncounted; return 0 ;;
+    # The three "not verified" verdicts (no_matching_test / verify_env_error /
+    # verify_inconclusive): the work landed and nothing failed — the check could not
+    # judge the commit, so there is no delivery to fail and no line to write.
+    no_matching_test|verify_env_error|verify_inconclusive) printf '%s' skip; return 0 ;;
     # Preflight refusals (_pf_refuse) stop before any engine runs: not an implementation
     # failure, so no [fail:實作] line and no strike (PM 01M9PG7V95).
     already_merged) printf '%s' skip; return 0 ;;
@@ -4298,14 +4324,14 @@ NODE
   local _dr_task="${FLEET_TASK_ARG:-${HETERO_FLEET_TASK_ID:-${AUTOPILOT_FLEET_TASK:-}}}"
   local _dr_branch="${BRANCH:--}"
   case "$1" in
-    committed|attached|consumed|verify_timeout)
+    committed|attached|consumed|verify_timeout|no_matching_test|verify_env_error|verify_inconclusive)
       node "$_dr_js" clear --task "$_dr_task" >/dev/null 2>&1 || true ;;
   esac
   if [ "${FLEET_READONLY:-0}" -eq 1 ] && [ "$1" = "no_op" ]; then
     : # a read-only readback that produced no commit is the normal result: no row
   elif [ "${_DR_RECORDED:-0}" -ne 1 ]; then
     case "$1" in
-      committed|attached|consumed|verify_timeout) ;; # cleared above; nothing further to record
+      committed|attached|consumed|verify_timeout|no_matching_test|verify_env_error|verify_inconclusive) ;; # cleared above; nothing further to record
       *)
         # One line (the spec): the error text's first line, else the worktree/detail arg, else the status.
         local _dr_reason="${7:-}"
@@ -7526,6 +7552,110 @@ maybe_redispatch_cloud_busy() {
 }
 
 # Worktree filesystem-instance hash: the same digest --expected-worktree-instance carries.
+# Named local engine died MID-RUN with a 停收-shaped failure (503 paused / unreachable /
+# unhealthy; Fleet-Task 01MAQ031YN7KN6CV80WHQQY7DN): hand the SAME task to the next local
+# engine in the switch chain instead of ending the round on a dead seat, and never retry
+# against the seat that just paused. The worktree is REUSED, not reaped — committed and
+# working-tree changes stay and the next engine continues on the same tree
+# (--reuse-worktree; LOCAL_BUSY_REDISPATCH=1 skips the retention-lease re-checks). Each
+# engine runs at most once per round: the tried endpoint list rides
+# AUTOPILOT_LOCAL_PAUSED_NEXT, and the JS side refuses both tried and pause-like chain
+# seats. Local engines only — the chain never leaves local; the child's own preflight
+# re-applies the CN gate and the data-class lane check on the new seat. When every chain
+# engine is out the current engine_unavailable result stands, naming each engine's slots
+# state. Runs BEFORE the final emit so the round still prints exactly one result JSON;
+# rc 1 = the current result stands.
+local_paused_next_retry() {
+  [ "${OUTCOME_STATUS:-}" = "engine_unavailable" ] || return 1
+  [ "${LOCAL_RUNNER:-0}" -eq 1 ] && [ "${MODEL_SUPPLIED:-0}" -eq 1 ] || return 1
+  [ "${LOCAL_BUSY_REDISPATCH:-0}" -eq 0 ] || return 1
+  case "${CLASSIFIED_ERROR:-}" in
+    endpoint_busy|overloaded|endpoint_unreachable) ;;
+    *) return 1 ;;
+  esac
+  [ -n "${WT:-}" ] && [ -d "$WT" ] || return 1
+  local _lp_line _lp_pick _lp_to_model _lp_to_endpoint _lp_to_sandbox _lp_states _lp_exhausted
+  _lp_line="$(node "$SELF_DIR/lib/local-impl-slot.js" --switch-engine --model "${MODEL:?}" --endpoint "${ENDPOINT:-}" \
+    ${DISPATCH_SIZE_VALUE:+"--size" "$DISPATCH_SIZE_VALUE"} --assume-dead \
+    ${LOCAL_PAUSED_SKIP:+"--skip-endpoint" "$LOCAL_PAUSED_SKIP"} 2>/dev/null)" || _lp_line=""
+  _lp_pick="$(node -e 'const f=["","","","",""];let o;try{o=JSON.parse(process.argv[1])}catch{};if(o&&o.switch&&o.to){f[0]=String(o.to.model||"");f[1]=String(o.to.endpoint||"");f[2]=String(o.to.sandbox||"")}if(o&&o.states&&typeof o.states==="object"){f[3]=Object.entries(o.states).map(([k,v])=>k+"="+v).join(" ");f[4]=JSON.stringify(o.states)}process.stdout.write(f.join("\n"))' "$_lp_line")" || _lp_pick=""
+  _lp_to_model="$(printf '%s\n' "$_lp_pick" | sed -n '1p')"
+  _lp_to_endpoint="$(printf '%s\n' "$_lp_pick" | sed -n '2p')"
+  _lp_to_sandbox="$(printf '%s\n' "$_lp_pick" | sed -n '3p')"
+  _lp_exhausted="$(printf '%s\n' "$_lp_pick" | sed -n '4p')"
+  _lp_states="$(printf '%s\n' "$_lp_pick" | sed -n '5p')"
+  if [ -z "$_lp_to_model" ]; then
+    # Every chain engine is out (or the slots answer is unreadable): the current
+    # engine_unavailable result stands, enriched with each engine's state.
+    OUTCOME_ERR="${OUTCOME_ERR:-}; local paused-switch exhausted: ${_lp_exhausted:-${_lp_states:-no local engine available}}"
+    return 1
+  fi
+  local _lp_err="${OUTCOME_ERR:-engine unavailable (${CLASSIFIED_ERROR:-})}"
+  _lp_err="${_lp_err:0:200}" # 錯誤原文截 200 字
+  local _lp_from="${MODEL:?}@${ENDPOINT:-none}"
+  # Hop record: original engine, error text (≤200 chars), who takes over — chained onto
+  # the inherited record when this is already a paused-switch hop, and carried to the
+  # child through the existing AUTOPILOT_LOCAL_FALLBACK_PRESET channel so the result JSON
+  # lands with local_fallback filled.
+  local _lp_preset
+  _lp_preset="$(node -e '
+const [inh, from, err, to] = process.argv.slice(1);
+let o; try { o = JSON.parse(inh === "null" ? "null" : inh); } catch { o = null; }
+const hop = { from, error: err, to };
+if (o && o.reason === "engine_paused_midrun" && Array.isArray(o.hops)) o.hops.push(hop);
+else o = { reason: "engine_paused_midrun", from, error: err, to, hops: [hop] };
+process.stdout.write(JSON.stringify(o));
+' "${LOCAL_FALLBACK_JSON:-null}" "$_lp_from" "$_lp_err" "${_lp_to_model}@${_lp_to_endpoint:-none}")" || _lp_preset=""
+  local _lp_inst=""
+  _lp_inst="$(_wt_instance_hash "$WT" 2>/dev/null || true)"
+  # Rebuild argv with the next engine pinned; --branch and every other caller flag
+  # travel, so the final success carries the originally requested branch. The sandbox
+  # travels with the engine (same rule as the opening switch's SANDBOX="$_sw_to_sandbox"):
+  # a sandbox registered for the next engine replaces the caller's old-engine one; with
+  # nothing registered the caller's own --sandbox stays — never drops to no sandbox.
+  local -a _lp_args=()
+  local _i=0 _a
+  local _lp_caller_sandbox="" _lp_saw_sandbox=0
+  while [ "$_i" -lt "${#ORIG_ARGS[@]}" ]; do
+    _a="${ORIG_ARGS[$_i]}"
+    case "$_a" in
+      --model|--endpoint) _i=$((_i + 2)) ;;
+      --model=*|--endpoint=*) _i=$((_i + 1)) ;;
+      --sandbox) _lp_caller_sandbox="${ORIG_ARGS[$((_i + 1))]}"; _lp_saw_sandbox=1; _i=$((_i + 2)) ;;
+      --sandbox=*) _lp_caller_sandbox="${_a#--sandbox=}"; _lp_saw_sandbox=1; _i=$((_i + 1)) ;;
+      *) _lp_args+=("$_a"); _i=$((_i + 1)) ;;
+    esac
+  done
+  _lp_args+=(--model "$_lp_to_model")
+  [ -n "$_lp_to_endpoint" ] && _lp_args+=(--endpoint "$_lp_to_endpoint")
+  if [ -n "$_lp_to_sandbox" ]; then
+    _lp_args+=(--sandbox "$_lp_to_sandbox")
+  elif [ "$_lp_saw_sandbox" -eq 1 ]; then
+    _lp_args+=(--sandbox "$_lp_caller_sandbox")
+  fi
+  # Release this process's worktree locks, then hand the tree over UNREAPED: the next
+  # engine continues on the same worktree with every committed and dirty change intact.
+  if [ -n "${WT_LOCK_FD:-}" ]; then
+    exec {WT_LOCK_FD}>&- || true
+    WT_LOCK_FD=""
+  fi
+  if [ -n "${WT_BUDGET_LOCK_FD:-}" ]; then
+    exec {WT_BUDGET_LOCK_FD}>&- || true
+    WT_BUDGET_LOCK_FD=""
+  fi
+  _lp_args+=(--reuse-worktree "$WT")
+  [ -n "$_lp_inst" ] && _lp_args+=(--expected-worktree-instance "$_lp_inst")
+  [ -n "${WORKTREE_ROOT_RUN_ID:-}" ] && export AUTOPILOT_WORKTREE_ROOT_RUN_ID="$WORKTREE_ROOT_RUN_ID"
+  unset ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN
+  export LOCAL_BUSY_REDISPATCH=1
+  export AUTOPILOT_LOCAL_PAUSED_NEXT="${LOCAL_PAUSED_SKIP:+${LOCAL_PAUSED_SKIP},}${ENDPOINT:-}"
+  export AUTOPILOT_LOCAL_FALLBACK_PRESET="$_lp_preset"
+  release_local_lease 2>/dev/null || true
+  printf 'local-paused-next: %s@%s 停收 (%s); trying %s@%s\n' "${MODEL:?}" "${ENDPOINT:-none}" "${CLASSIFIED_ERROR:-}" "$_lp_to_model" "${_lp_to_endpoint:-none}" >&2
+  record_task_fail_line "engine_unavailable" "" "local paused-switch: ${_lp_from} ${CLASSIFIED_ERROR:-}: ${_lp_err} -> ${_lp_to_model}@${_lp_to_endpoint:-none}"
+  _reexec_self_after_lock_release "${_lp_args[@]}"
+}
+
 _wt_instance_hash() {
   local wt="${1:-}"
   [ -n "$wt" ] && [ -d "$wt" ] || return 1
@@ -9817,6 +9947,17 @@ if [ "${SIZE_ARG_SUPPLIED:-0}" -eq 1 ]; then
 elif declare -F dispatch_size_value >/dev/null 2>&1; then
   DISPATCH_SIZE_VALUE="$(dispatch_size_value "$PROMPT_FILE" "${DISPATCH_BRIEF_HEADER_JSON:-}")"
 fi
+# Every dispatch records a size (task 01MASSMV6GZ231ZP3GB69SF3RZ): --size wins, then the
+# task book (the brief header the resolver just read), then the task ticket. When nothing
+# names one, the record says "unknown" with one stderr line — the dispatch itself is never
+# blocked, and the hub-facing sends below keep the empty value (the hub only takes XS|S|M|L|XL).
+if [ "${SIZE_ARG_SUPPLIED:-0}" -ne 1 ] && [ -z "${DISPATCH_SIZE_VALUE:-}" ] && declare -F dispatch_task_size >/dev/null 2>&1; then
+  DISPATCH_SIZE_VALUE="$(dispatch_task_size "${HETERO_FLEET_TASK_ID:-}")"
+fi
+if [ "${SIZE_ARG_SUPPLIED:-0}" -ne 1 ] && [ -z "${DISPATCH_SIZE_VALUE:-}" ]; then
+  DISPATCH_SIZE_VALUE="unknown"
+  printf '%s\n' "dispatch-hetero: no size from --size, the task book or the task ticket; recording size=unknown" >&2
+fi
 declare -F dispatch_export_attribution >/dev/null 2>&1 && dispatch_export_attribution "$PROMPT_FILE" # the child (its cost-tracker rows) inherits lane + fleet task
 [ -z "${HETERO_FLEET_TASK_ID:-}" ] || export AUTOPILOT_FLEET_TASK="$HETERO_FLEET_TASK_ID"
 # Cloud fallback through pace-select (fleet task 01M806DD / 01M7QARG): the local fallback
@@ -10338,6 +10479,63 @@ SHED_ROUTE_JSON=null
 SHED_ROUTE_MANIFEST_JSON=null
 SHED_ROUTE_TARGET=""
 IMPLICIT_LOCAL_DEFAULT=0
+# Named local engine at full concurrency: switch once to the next local engine with a
+# free slot (Fleet-Task 01MAQ031YN7KN6CV80WHQQY7DN). Only --runner local with an
+# explicitly named model. Under --pin-reason a merely-full seat stays pinned (original
+# behavior), but a 停收 seat — state paused/down/draining, or absent from the slots
+# answer — still switches: a pin is a preference, following it into a paused seat always
+# fails. Local engines only — the chain never leaves local. A failed slot query or an
+# all-full chain keeps the named engine. The new seat passes the model-name roster here;
+# the CN gate and the data-class lane check below run on whatever seat is left standing.
+if [ "${LOCAL_RUNNER:-0}" -eq 1 ] && [ "$MODEL_SUPPLIED" -eq 1 ]; then
+  _sw_flags=()
+  [ "$PIN_REASON_SUPPLIED" -eq 1 ] && _sw_flags+=(--pinned)
+  [ -n "${LOCAL_PAUSED_SKIP:-}" ] && _sw_flags+=(--skip-endpoint "$LOCAL_PAUSED_SKIP")
+  _sw_line="$(node "$SELF_DIR/lib/local-impl-slot.js" --switch-engine --model "$MODEL" --endpoint "${ENDPOINT:-}" ${DISPATCH_SIZE_VALUE:+"--size" "$DISPATCH_SIZE_VALUE"} ${_sw_flags[@]+"${_sw_flags[@]}"} 2>/dev/null)" || _sw_line=""
+  _sw_parsed="$(node -e 'const f=["","","","","","","",""];let o;try{o=JSON.parse(process.argv[1])}catch{};if(o&&o.switch&&o.to){f[0]=String(o.to.model||"");f[1]=String(o.to.endpoint||"");f[2]=String(o.to.sandbox||"");f[3]=String(o.from&&o.from.model||"");f[4]=String(o.from&&o.from.endpoint||"");f[5]=String(o.free==null?"":o.free)}if(o){f[6]=String(o.detail||"");if(o.states&&typeof o.states==="object")f[7]=JSON.stringify(o.states)}process.stdout.write(f.join("\n"))' "$_sw_line")"
+  _sw_to_model="$(printf '%s\n' "$_sw_parsed" | sed -n '1p')"
+  if [ -n "$_sw_to_model" ]; then
+    _sw_to_endpoint="$(printf '%s\n' "$_sw_parsed" | sed -n '2p')"
+    _sw_to_sandbox="$(printf '%s\n' "$_sw_parsed" | sed -n '3p')"
+    _sw_from_model="$(printf '%s\n' "$_sw_parsed" | sed -n '4p')"
+    _sw_from_endpoint="$(printf '%s\n' "$_sw_parsed" | sed -n '5p')"
+    _sw_free="$(printf '%s\n' "$_sw_parsed" | sed -n '6p')"
+    _sw_detail="$(printf '%s\n' "$_sw_parsed" | sed -n '7p')"
+    # 停收優先於滿載: the detail names which kind of unusable seat we are leaving, and the
+    # result record carries the matching reason.
+    case "$_sw_detail" in
+      named_paused) _sw_reason="named_engine_paused"; _sw_how="停收" ;;
+      *) _sw_reason="named_engine_full"; _sw_how="滿載" ;;
+    esac
+    _sw_lmn_rc=0
+    _sw_lmn_out="$(node "$SELF_DIR/lib/local-model-names.js" check "$_sw_to_endpoint" "$_sw_to_model" 2>&1)" || _sw_lmn_rc=$?
+    if [ "$_sw_lmn_rc" -eq 2 ]; then
+      printf 'dispatch-hetero: not switching: endpoint %s does not serve %s (model roster)\n' "$_sw_to_endpoint" "$_sw_to_model" >&2
+    else
+      if [[ "$_sw_lmn_out" == warning:* ]]; then
+        echo "dispatch-hetero: $_sw_lmn_out" >&2
+      fi
+      printf 'dispatch-hetero: 指名 %s %s，改用 %s（endpoint %s，free=%s）\n' "$_sw_from_model" "$_sw_how" "$_sw_to_model" "$_sw_to_endpoint" "${_sw_free:-unknown}" >&2
+      printf 'actual_engine: cc-shim/%s (requested local/%s; reason %s)\n' "$_sw_to_model" "$_sw_from_model" "$_sw_reason"
+      MODEL="$_sw_to_model"
+      ENDPOINT="$_sw_to_endpoint"
+      if [ -n "$_sw_to_sandbox" ]; then SANDBOX="$_sw_to_sandbox"; fi
+      MODEL_IS_DEFAULT=0
+      LOCAL_FALLBACK_JSON="$(node -e 'process.stdout.write(JSON.stringify({reason:process.argv[1],detail:process.argv[2],endpoint:process.argv[3],local_fallback_from:{model:process.argv[4],endpoint:process.argv[5]}}))' \
+        "$_sw_reason" "named engine ${_sw_from_model} ${_sw_how}; switched to ${_sw_to_endpoint}" "$_sw_to_endpoint" "$_sw_from_model" "$_sw_from_endpoint")"
+      # The lane identity is endpoint-configured: re-resolve it for the seat we now run.
+      resolve_local_lane
+    fi
+  else
+    _sw_detail="$(printf '%s\n' "$_sw_parsed" | sed -n '7p')"
+    _sw_states="$(printf '%s\n' "$_sw_parsed" | sed -n '8p')"
+    if [ "$_sw_detail" = "all_unavailable" ]; then
+      printf 'dispatch-hetero: 指名 %s 停收且備援鏈沒有可用引擎（%s）；照指名執行，停收時由中途換引擎接手\n' "${MODEL:-}" "${_sw_states:-{}}"
+    fi
+    unset _sw_states
+  fi
+  unset _sw_line _sw_parsed _sw_to_model _sw_to_endpoint _sw_to_sandbox _sw_from_model _sw_from_endpoint _sw_free _sw_lmn_rc _sw_lmn_out _sw_detail _sw_reason _sw_how _sw_flags
+fi
 _impl_role="${PACE_ROLE:-${AUTOPILOT_DISPATCH_ROLE:-implementer}}"
 if [ "$RUNNER_SUPPLIED" -eq 0 ] && [ "$MODEL_SUPPLIED" -eq 0 ] && [ "$ENDPOINT_SUPPLIED" -eq 0 ] && [ "$RUNNER" = "auto" ] && [ "$STRICT_CONTRACT" -eq 0 ] \
    && [ -z "${ENGINE_CHOICE_JSON:-}" ] && [ -z "${AUTOPILOT_QUALIFICATION_OVERRIDE:-}" ] \
@@ -10426,7 +10624,8 @@ if [ "$RUNNER_SUPPLIED" -eq 0 ] && [ "$MODEL_SUPPLIED" -eq 0 ] && [ "$ENDPOINT_S
   LOCAL_SLOT_FLEET_TASK_RAW="$(awk '/^[[:space:]]*Fleet-Task:/ { sub(/^[[:space:]]*Fleet-Task:[[:space:]]*/, ""); sub(/[[:space:]]*$/, ""); print; exit }' "$PROMPT_FILE")"
   export LOCAL_SLOT_FLEET_TASK_RAW
   _slot_args=(--prompt-file "$PROMPT_FILE" --cwd "$(pwd)")
-  [ -n "${DISPATCH_SIZE_VALUE:-}" ] && _slot_args+=(--size "$DISPATCH_SIZE_VALUE")
+  # A record-only "unknown" never reaches a fleet-facing call: only XS|S|M|L|XL does.
+  case "${DISPATCH_SIZE_VALUE:-}" in XS|S|M|L|XL) _slot_args+=(--size "$DISPATCH_SIZE_VALUE") ;; esac
   _slot_line="$(node "$SELF_DIR/lib/local-impl-slot.js" "${_slot_args[@]}")"
   _slot_parsed="$(node -e 'let o; try{o=JSON.parse(process.argv[1]);}catch{o={choose:false,reason:"no_free_slot",detail:"lease_query_failed:malformed"};} const fb={reason:o.reason||"no_free_slot"}; if(o.reason==="local_ctx_over") Object.assign(fb,{est_tokens:o.est_tokens,limit:o.limit}); else fb.detail=String(o.detail||""); if(o.family==="glm"||o.local_fallback_from||(o.choose&&o.family&&o.endpoint)) Object.assign(fb,{family:o.family||"glm",endpoint:o.endpoint||"glm_local",local_fallback_from:o.local_fallback_from||null}); console.log(o.choose?"choose":"fallback"); console.log(JSON.stringify(o.local_lease||null)); console.log(JSON.stringify(o.local_slots||null)); console.log(o.lease_url||""); console.log(o.lease_token_env||""); console.log(JSON.stringify(fb));' "$_slot_line")"
   _slot_kind="$(printf '%s\n' "$_slot_parsed" | sed -n '1p')"
@@ -10806,8 +11005,10 @@ fi
 # One line: the limits actually adopted and where each came from (flag / default_local / env / default).
 # Called after every resolution (initial, size precheck, local-progress wall) so each prints once.
 _hetero_watch_limits_line() {
+  local _idle_src="${IDLE_TIMEOUT_SOURCE:-default}"
+  [ "${WATCHDOG_BROKER:-0}" -eq 1 ] && _idle_src="broker_disabled"
   printf 'dispatch-hetero: watch limits: idle=%ss (%s), hard=%ss (%s), wall=%ss (%s)\n' \
-    "${WATCHDOG_IDLE_S:-}" "${IDLE_TIMEOUT_SOURCE:-default}" \
+    "${WATCHDOG_IDLE_S:-}" "$_idle_src" \
     "${WATCHDOG_HARD_S:-}" "${HARD_TIMEOUT_SOURCE:-default}" \
     "${WATCHDOG_SOFT_S:-}" "${TIMEOUT_SOURCE:-default}"
 }
@@ -10834,15 +11035,34 @@ _hetero_shortest_stop_seconds() {
     [[ "$cand" =~ ^[1-9][0-9]*$ ]] || continue
     if [ -z "$best" ] || [ "$cand" -lt "$best" ]; then best="$cand"; fi
   done
-  if [ "${IDLE_TIMEOUT_SUPPLIED:-0}" -ne 1 ] && [ "${LOCAL_PROGRESS_DEFAULTS:-0}" -ne 1 ]; then
+  if [ "${IDLE_TIMEOUT_SUPPLIED:-0}" -ne 1 ] && [ "${LOCAL_PROGRESS_DEFAULTS:-0}" -ne 1 ] && [ "${WATCHDOG_BROKER:-0}" -ne 1 ]; then
     for cand in "${WATCHDOG_SOFT_S:-}" \
                 "$(normalize_timeout_seconds "${TIMEOUT:-}" 2>/dev/null || true)"; do
       [[ "$cand" =~ ^[1-9][0-9]*$ ]] || continue
       if [ -z "$best" ] || [ "$cand" -lt "$best" ]; then best="$cand"; fi
     done
   fi
+  # Broker runs: WATCHDOG_HARD_S already carries BROKER_TIMEOUT_S + 60 (or a
+  # shorter explicit --hard-timeout) via _hetero_apply_broker_watch_limits —
+  # never at the soft wall, which is excluded above for broker runs.
   if [ -n "$best" ]; then printf '%s' "$best"; return 0; fi
   return 1
+}
+# Broker runs end only at BROKER_TIMEOUT_S + 60s grace (or a shorter explicit
+# --hard-timeout). Fold that into the resolved globals once, so the printed
+# limits, the result JSON and the watchdog all read the same effective cap.
+# Idempotent: a shorter explicit flag keeps its value and "flag" source.
+_hetero_apply_broker_watch_limits() {
+  [ "${WATCHDOG_BROKER:-0}" -eq 1 ] || return 0
+  [[ "${BROKER_TIMEOUT_S:-}" =~ ^[0-9]+$ ]] || return 0
+  local cap=$((BROKER_TIMEOUT_S + 60))
+  if [ "${HARD_TIMEOUT_SUPPLIED:-0}" -eq 1 ] && [[ "${WATCHDOG_HARD_S:-}" =~ ^[0-9]+$ ]] && [ "$WATCHDOG_HARD_S" -lt "$cap" ]; then
+    : # shorter explicit --hard-timeout wins, value and source unchanged
+  else
+    WATCHDOG_HARD_S="$cap"
+    HARD_TIMEOUT_SOURCE="broker"
+  fi
+  WATCHDOG_SOFT_S="$WATCHDOG_HARD_S"
 }
 # Idle / hard / sample limits. --timeout stays a soft deadline (WATCHDOG_SOFT_S);
 # an unenforced default still parses so a later arm uses the same numbers.
@@ -10873,12 +11093,14 @@ _hetero_resolve_watch_limits() {
     idle_spec="${IDLE_TIMEOUT:-5m}"
     IDLE_TIMEOUT_SOURCE="default"
   fi
+  [ "${WATCHDOG_BROKER:-0}" -eq 1 ] && IDLE_TIMEOUT_SOURCE="broker_disabled"
   parsed="$(node "$SELF_DIR/lib/idle-watch.js" parse --idle "$idle_spec" --hard "$hard_spec" --sample "$sample" 2>&1)" || return 1
   read -r WATCHDOG_IDLE_S WATCHDOG_HARD_S WATCHDOG_SAMPLE_S <<<"$parsed"
   [[ "$WATCHDOG_IDLE_S" =~ ^[1-9][0-9]*$ ]] || return 1
   [[ "$WATCHDOG_HARD_S" =~ ^[1-9][0-9]*$ ]] || return 1
   WATCHDOG_SOFT_S="$(normalize_timeout_seconds "${TIMEOUT:-}" 2>/dev/null || true)"
   [[ "${WATCHDOG_SOFT_S:-}" =~ ^[1-9][0-9]*$ ]] || return 1
+  _hetero_apply_broker_watch_limits
   return 0
 }
 # A busy re-dispatch re-execs with --runner grok --model grok-4.7 pinned: the new process is
@@ -10894,7 +11116,8 @@ if [ "${LOCAL_PROGRESS_DEFAULTS:-0}" -eq 1 ] && [ "${TIMEOUT_SUPPLIED:-0}" -eq 0
   [ -n "${TIMEOUT_SOURCE:-}" ] || TIMEOUT_SOURCE="default_local"
 fi
 _hetero_resolve_watch_limits || die_precondition "invalid --timeout/--idle-timeout/--hard-timeout (or AUTOPILOT_HETERO_HARD_TIMEOUT / AUTOPILOT_HETERO_SAMPLE_S)"
-_hetero_watch_limits_line >&2
+# The watch-limits line is printed after the broker arms below set WATCHDOG_BROKER,
+# so a broker run reports idle as broker_disabled from the first line.
 if [ -n "$CAMPAIGN_CONTRACT_FILE" ]; then
   run_campaign_projection_preflight
 fi
@@ -11055,7 +11278,7 @@ if (o.effort_applied && o.effort) process.stdout.write("effort " + o.effort + "\
   done <<< "$_pc_apply"
   if [ "$_pc_timeout_applied" -eq 1 ]; then
     _hetero_resolve_watch_limits || die_precondition "invalid size timeout from dispatch-precheck ($TIMEOUT)"
-    _hetero_watch_limits_line >&2
+    # Watch-limits line deferred to after the broker arms (broker_disabled).
     if [ "${RUNNER_RESOLVED:-0}" -eq 1 ] \
       && [ "${IS_CODEX:-0}${IS_GROK:-0}${IS_CCSHIM:-0}${IS_PI:-0}${IS_CURSOR:-0}${IS_OPENCODE:-0}${IS_KIMI:-0}${IS_QODER:-0}${IS_CNATIVE:-0}" = "000000000" ]; then
       _AGY_TIMEOUT_CHECK="$(agy_print_timeout "$TIMEOUT")" || die_precondition "$_AGY_TIMEOUT_CHECK"
@@ -11112,6 +11335,7 @@ elif [ "$IS_CURSOR" -eq 1 ]; then
   BROKER_TIMEOUT_S="$(normalize_timeout_seconds "$TIMEOUT")" || die_precondition "invalid cursor broker timeout"
   [[ "$BROKER_TIMEOUT_S" =~ ^[0-9]+$ ]] && [ "$BROKER_TIMEOUT_S" -ge 60 ] && [ "$BROKER_TIMEOUT_S" -le 3600 ] \
     || die_precondition "cursor broker timeout must be 60-3600 seconds"
+  WATCHDOG_BROKER=1; IDLE_TIMEOUT_SOURCE="broker_disabled"
 fi
 
 # Explicit --kimi-bin remains a hermetic local-CLI seam; the normal seat uses the broker.
@@ -11123,7 +11347,13 @@ if [ "$IS_KIMI" -eq 1 ] && [ "$BIN_FLAG_KIMI" -eq 0 ]; then
   BROKER_TIMEOUT_S="$(normalize_timeout_seconds "$TIMEOUT")" || die_precondition "invalid kimi broker timeout"
   [[ "$BROKER_TIMEOUT_S" =~ ^[0-9]+$ ]] && [ "$BROKER_TIMEOUT_S" -ge 60 ] && [ "$BROKER_TIMEOUT_S" -le 3600 ] \
     || die_precondition "kimi broker timeout must be 60-3600 seconds"
+  WATCHDOG_BROKER=1; IDLE_TIMEOUT_SOURCE="broker_disabled"
 fi
+if [ "${WATCHDOG_BROKER:-0}" -eq 1 ]; then
+  [ "${IDLE_TIMEOUT_SUPPLIED:-0}" -eq 1 ] && printf 'dispatch-hetero: --idle-timeout %s does not apply to broker runs: no output is visible until the broker replies, so the run ends only at --timeout %ss + 60s grace (or a shorter --hard-timeout)\n' "$IDLE_TIMEOUT" "$BROKER_TIMEOUT_S" >&2
+  _hetero_apply_broker_watch_limits
+fi
+_hetero_watch_limits_line >&2
 
 if [ "$IS_CODEX" -eq 0 ] && [ "$IS_GROK" -eq 0 ] && [ "$IS_CCSHIM" -eq 0 ] \
    && [ "$IS_PI" -eq 0 ] && [ "$IS_CURSOR" -eq 0 ] && [ "$IS_OPENCODE" -eq 0 ] && [ "$IS_KIMI" -eq 0 ] && [ "$IS_QODER" -eq 0 ] && [ "$IS_CNATIVE" -eq 0 ]; then
@@ -12392,6 +12622,11 @@ NODE
     TIP_VERIFY_CMDS_JSON="$extracted"
     return 0
   fi
+  # The brief yielded no fenced command: remind once about the ## Acceptance shape and
+  # keep going (repo config / grace still apply). Never blocks, never changes the outcome.
+  if [ -n "${PROMPT_FILE:-}" ] && [ -r "$PROMPT_FILE" ]; then
+    printf '%s\n' "dispatch-hetero: 提醒：任務書沒有 ## Acceptance 或那一節沒有圍欄命令；格式是 ## Acceptance 底下一個 \`\`\`bash 圍欄，一行一條命令，不能用多行寫法" >&2
+  fi
   repo_root="$(git rev-parse --show-toplevel 2>/dev/null || true)"
   if [ -n "$repo_root" ] && [ -r "$repo_root/.claude/quality-gate-config.md" ]; then
     cfg_line="$(node "$SELF_DIR/lib/tip-verify-repo-default.js" "$repo_root/.claude/quality-gate-config.md")" || cfg_line=""
@@ -13191,7 +13426,11 @@ function stripRunRoot(text, root) {
   for (const r of roots.sort((a, b) => b.length - a.length)) s = replaceExactRoot(s, r);
   return s;
 }
+// The base text of the most recent compareOnBase run, kept in memory only: the verdict
+// lib diffs tip against base verbatim, but the raw text never rides the payload.
+let lastBaseText = "";
 function refusedBaseline(tipResult, error) {
+  lastBaseText = "";
   const tipReds = parseIds(stripRunRoot(combinedText(tipResult && tipResult.stdout, tipResult && tipResult.stderr), worktree));
   return {
     base: baseSha,
@@ -13267,6 +13506,7 @@ function compareOnBase(cmd, tipResult, tipRc) {
   if (baseRc === null) return refusedBaseline(tipResult, "base run did not exit normally");
   const tipText = stripRunRoot(combinedText(tipResult.stdout, tipResult.stderr), worktree);
   const baseText = stripRunRoot(combinedText(baseResult.stdout, baseResult.stderr), cwd);
+  lastBaseText = baseText;
   const tipReds = parseIds(tipText);
   const baseReds = parseIds(baseText);
   const newReds = multisetDiff(tipReds, baseReds);
@@ -13296,6 +13536,11 @@ function compareOnBase(cmd, tipResult, tipRc) {
 }
 const commands = [];
 let verifyTail = "";
+// Red commands the baseline did not accept, plus a flag for reds that say nothing at all
+// (isolation, timeout, tip move, spawn error). Raw text stays in memory for the verdict
+// lib; only the classified one-liner ever reaches the payload, through maskOut.
+const reds = [];
+let anyUnclassifiable = false;
 // Everything written to the payload, manifest or receipt goes through maskOut. Raw text stays in memory for parseIds only.
 // Fail closed: when the helper cannot be loaded, no tail is output, one withheld line instead.
 const TAIL_WITHHELD = "tail withheld: mask unavailable";
@@ -13409,6 +13654,16 @@ for (const cmd of cmds) {
   }
   const row = { cmd: maskOut(String(cmd)), rc, duration_s, tail: maskOut(tail) };
   if (baseline) row.baseline = maskBaseline(baseline);
+  if (rc !== 0 && !(baseline && baseline.accepted === true)) {
+    if (!normalFail) {
+      // Isolation, timeout, tip move or a spawn error: the run never judged the commit,
+      // so no verdict is possible for the whole run (stays a plain fail).
+      anyUnclassifiable = true;
+    } else {
+      const redTipText = stripRunRoot(combinedText(result.stdout, result.stderr), worktree);
+      reds.push({ cmd: String(cmd), rc, tipText: redTipText, baseText: lastBaseText, tipIds: parseIds(redTipText), crashSigs: crashSigs(redTipText), baseline });
+    }
+  }
   // Evidence for a red run that names nothing: rc != 0, no tip red and no new red. Keep the last 20 lines, masked.
   if (rc !== 0) {
     const tipRedsHere = baseline ? baseline.tip_reds : parseIds(tail);
@@ -13432,6 +13687,18 @@ if (verifyTail) payload.verify_tail = verifyTail;
 const redRows = commands.filter((c) => c.rc !== 0 && !(c.baseline && c.baseline.accepted === true));
 if (status === "fail" && redRows.length > 0 && redRows.every((c) => c.baseline && c.baseline.missing_program)) {
   payload.missing_program = missingLabel([...missingSeen]);
+}
+// Red commands the baseline did not accept: one shared verdict (scripts/lib/tip-verify-verdict.js)
+// says whether they prove nothing about the commit. The status stays "fail" and payload.unverified
+// names the one kind every red command shares; the caller decides the outcome. A lib load failure
+// or any unclassifiable red (isolation, timeout, tip move, spawn error) stays a plain fail.
+let verdictLib = null;
+try {
+  verdictLib = require(path.join(scriptsDir, "lib", "tip-verify-verdict.js"));
+} catch (e) { verdictLib = null; }
+if (status === "fail" && verdictLib && !anyUnclassifiable) {
+  const unverified = verdictLib.verdict(reds);
+  if (unverified) payload.unverified = { kind: unverified.kind, line: maskOut(unverified.line) };
 }
 emit(payload, code);
 NODE
@@ -14672,8 +14939,9 @@ process.stdout.write(JSON.stringify(payload) + "\n");
   # The hub refuses a dispatch without --size; when a size resolved, this is the same
   # classified value the local path stamps — never an invented one (the size source
   # contract is "never guessed"): an empty size sends without the flag and the hub's
-  # own refusal surfaces through offload_target_unavailable.
-  [ -n "${DISPATCH_SIZE_VALUE:-}" ] && send_args+=(--size "$DISPATCH_SIZE_VALUE")
+  # own refusal surfaces through offload_target_unavailable. A record-only "unknown"
+  # (nothing named a size) sends without the flag for the same reason.
+  case "${DISPATCH_SIZE_VALUE:-}" in XS|S|M|L|XL) send_args+=(--size "$DISPATCH_SIZE_VALUE") ;; esac
   # Nest under the caller's fleet task when there is one; otherwise this is deliberately
   # a root (a shell dispatch has no "current task" to inherit).
   if [ -n "${HETERO_FLEET_TASK_ID:-}" ]; then
@@ -17633,6 +17901,9 @@ _arm_worker_watchdog() {
   local tag="${tok##*/}"
   local idle="${WATCHDOG_IDLE_S:-300}"
   local hard="${WATCHDOG_HARD_S:-14400}"
+  local broker="${WATCHDOG_BROKER:-0}"
+  # Broker runs: hard already carries BROKER_TIMEOUT_S + 60s grace (or a
+  # shorter explicit --hard-timeout) via _hetero_apply_broker_watch_limits.
   local sample="${WATCHDOG_SAMPLE_S:-15}"
   local log="${LOG:-}"
   # fleet writes <state dir>/reclaim/<session_id>.json when it takes the task back for lack of progress
@@ -17654,11 +17925,10 @@ _arm_worker_watchdog() {
       now="$(date +%s)"
       nap="$sample"
       until_soft=$((start + soft - now))
-      until_idle=$((last_progress + idle - now))
       until_hard=$((start + hard - now))
-      until="$until_soft"
-      [ "$until_idle" -lt "$until" ] && until="$until_idle"
-      [ "$until_hard" -lt "$until" ] && until="$until_hard"
+      until="$until_hard"
+      [ "$broker" -ne 1 ] && { until_idle=$((last_progress + idle - now)); [ "$until_idle" -lt "$until" ] && until="$until_idle"; }
+      [ "$broker" -ne 1 ] && [ "$until_soft" -lt "$until" ] && until="$until_soft"
       [ "$until" -lt 1 ] && until=1
       [ "$nap" -gt "$until" ] && nap="$until"
       if [ "${HETERO_TEST_NO_SETSID:-}" != "1" ] && command -v setsid >/dev/null 2>&1; then
@@ -17717,13 +17987,14 @@ _arm_worker_watchdog() {
         _watchdog_fire "$tok" hard "$elapsed" "$ago"
         exit 0
       fi
-      if [ "$ago" -ge "$idle" ]; then
+      if [ "$broker" -ne 1 ] && [ "$ago" -ge "$idle" ]; then
         _watchdog_fire "$tok" idle "$elapsed" "$ago"
         exit 0
       fi
       # --timeout is a wall kill. --idle-timeout (or the local progress default) opts
       # into extending past it while output bytes or process-tree CPU are still moving.
-      if [ "$elapsed" -ge "$soft" ]; then
+      # Broker runs never fire here: their sole cap is the effective hard above.
+      if [ "$broker" -ne 1 ] && [ "$elapsed" -ge "$soft" ]; then
         if { [ "${IDLE_TIMEOUT_SUPPLIED:-0}" -eq 1 ] || [ "${LOCAL_PROGRESS_DEFAULTS:-0}" -eq 1 ]; } && [ -n "$last_sig" ] && [ "$ago" -lt "$idle" ]; then
           if [ $((now - last_extend)) -ge "$idle" ]; then
             printf 'dispatch-hetero: extend: progress seen (%s), past --timeout\n' "$last_sig" >> "$log" 2>/dev/null || true
@@ -18206,6 +18477,21 @@ _wait_worker_with_watchdog() {
   AGENT_EXIT=$?
   grok_boundary_compact_stop
   [ "$COMMIT_QUIET_ENDED" -eq 1 ] && AGENT_EXIT=0
+  # Paid subscriptions without a quota reading learn their limits from the dispatch result
+  # (task 01MASSMV6GZ231ZP3GB69SF3RZ): the worker exit is the provider's quota signal for
+  # kimi, minimax (runner pi, or cc-shim on the minimax endpoint) and opencode-go. Best
+  # effort — a failed observation never fails the dispatch.
+  case "${RUNNER:-}" in
+    kimi) _dispatch_sub_provider=kimi ;;
+    pi) _dispatch_sub_provider=minimax ;;
+    opencode) _dispatch_sub_provider=opencode-go ;;
+    cc-shim) case "${ENDPOINT:-}" in minimax) _dispatch_sub_provider=minimax ;; *) _dispatch_sub_provider="" ;; esac ;;
+    *) _dispatch_sub_provider="" ;;
+  esac
+  if [ -n "${_dispatch_sub_provider:-}" ]; then
+    node "$SELF_DIR/lib/kimi-quota-observe.js" observe --provider "$_dispatch_sub_provider" --rc "${AGENT_EXIT:-0}" --log-file "$LOG" >/dev/null 2>&1 || true
+  fi
+  unset _dispatch_sub_provider
   if [ -n "${WATCHDOG_TOKEN_FILE:-}" ] && [ -f "${WATCHDOG_TOKEN_FILE}.fired" ]; then
     # Fired means TERM was sent and the watchdog is inside its grace window.
     # Do not cancel it: the grace loop exits on the cancel marker and would
@@ -21888,14 +22174,48 @@ classify_outcome() {
           # Set after passive_capture so a log-text classification cannot win.
           CLASSIFIED_ERROR="environment"
         elif [ "$_tip_verify_rc" -ne 0 ]; then
-          # Tip re-run failed. The commit stays; this is not done.
-          passive_capture "verify_failed"
-          OUTCOME_STATUS="verify_failed"
-          OUTCOME_COMMIT="$HEAD_SHA"; OUTCOME_FILES="$FILES"; OUTCOME_INS="$INS"; OUTCOME_DEL="$DEL"; OUTCOME_WT="$WT"
-          OUTCOME_ERR="tip verification failed at $HEAD_SHA; commit kept for inspection; worktree kept"
-          _tv_missing="$(node -e 'try{const m=JSON.parse(process.argv[1]).missing_program;if(typeof m==="string")process.stdout.write(m)}catch{}' "${TIP_VERIFY_RESULT_JSON:-}" 2>/dev/null || true)"
-          [ -z "$_tv_missing" ] || OUTCOME_ERR="核對指令回報找不到：${_tv_missing}；底版和新提交都跑不起來，$HEAD_SHA 還沒有驗過; commit kept for inspection; worktree kept"
-          OUTCOME_EXIT=3
+          # A red the baseline did not accept: the verdict lib (scripts/lib/tip-verify-verdict.js)
+          # may classify the whole run as "not verified" — the commit proves nothing either way.
+          # Like verify_timeout: exit 0, commit and worktree kept, fields filled as usual.
+          _tv_kind="$(node -e 'try{const m=JSON.parse(process.argv[1]).unverified;if(m&&typeof m.kind==="string")process.stdout.write(m.kind)}catch{}' "${TIP_VERIFY_RESULT_JSON:-}" 2>/dev/null || true)"
+          _tv_line="$(node -e 'try{const m=JSON.parse(process.argv[1]).unverified;if(m&&typeof m.line==="string")process.stdout.write(m.line)}catch{}' "${TIP_VERIFY_RESULT_JSON:-}" 2>/dev/null || true)"
+          # unverified.kind is the verdict lib's vocabulary (no_matching_test | env_error |
+          # inconclusive); the outcome status names it maps to are in the table below.
+          case "$_tv_kind" in
+            no_matching_test|env_error|inconclusive)
+              if [ "$_tv_kind" = "no_matching_test" ]; then
+                passive_capture "no_matching_test"
+                OUTCOME_STATUS="no_matching_test"
+                OUTCOME_ERR="沒有對應測試，要補驗收指令：${_tv_line}; $HEAD_SHA 沒有驗過; commit kept; worktree kept"
+              elif [ "$_tv_kind" = "env_error" ]; then
+                passive_capture "verify_env_error"
+                OUTCOME_STATUS="verify_env_error"
+                OUTCOME_ERR="環境問題，測試沒跑起來：${_tv_line}; $HEAD_SHA 沒有驗過; commit kept; worktree kept"
+              else
+                passive_capture "verify_inconclusive"
+                OUTCOME_STATUS="verify_inconclusive"
+                OUTCOME_ERR="沒有結論：底版同樣紅、結束碼相同，列不出新紅：${_tv_line}; $HEAD_SHA 沒有驗過; commit kept; worktree kept"
+              fi
+              OUTCOME_COMMIT="$HEAD_SHA"; OUTCOME_FILES="$FILES"; OUTCOME_INS="$INS"; OUTCOME_DEL="$DEL"; OUTCOME_WT="$WT"
+              OUTCOME_EXIT=0
+              # The verify helper never reads the worker log, so nothing here is a
+              # runner or engine verdict. Set after passive_capture so a log-text
+              # classification cannot win (same shape as verify_timeout).
+              if [ "$_tv_kind" = "env_error" ]; then
+                CLASSIFIED_ERROR="environment"
+              fi
+              ;;
+            *)
+              # Tip re-run failed. The commit stays; this is not done.
+              passive_capture "verify_failed"
+              OUTCOME_STATUS="verify_failed"
+              OUTCOME_COMMIT="$HEAD_SHA"; OUTCOME_FILES="$FILES"; OUTCOME_INS="$INS"; OUTCOME_DEL="$DEL"; OUTCOME_WT="$WT"
+              OUTCOME_ERR="tip verification failed at $HEAD_SHA; commit kept for inspection; worktree kept"
+              _tv_missing="$(node -e 'try{const m=JSON.parse(process.argv[1]).missing_program;if(typeof m==="string")process.stdout.write(m)}catch{}' "${TIP_VERIFY_RESULT_JSON:-}" 2>/dev/null || true)"
+              [ -z "$_tv_missing" ] || OUTCOME_ERR="核對指令回報找不到：${_tv_missing}；底版和新提交都跑不起來，$HEAD_SHA 還沒有驗過; commit kept for inspection; worktree kept"
+              OUTCOME_EXIT=3
+              ;;
+          esac
         fi
       fi
       # A target pre-commit failure leaves the status empty here on purpose: its override below is authoritative.
@@ -22753,7 +23073,7 @@ dispatch_detached_run() {
   {
   declare -p SPARSE_EXCLUDED_JSON SPARSE_SOURCE SPARSE_REASON CHECKOUT_ESTIMATE_BYTES CHECKOUT_ESTIMATE_UNKNOWN MODEL BASE BASE_INPUT TIMEOUT AGY_BIN AGY_EDIT_ONLY_MODE GROK_BIN CODEX_BIN CURSOR_BIN OPENCODE_BIN OPENCODE_VER KIMI_BIN QODER_BIN QODER_CONFIG_DIR KEEP KEEP_FLAG_EXPLICIT RETENTION_OWNER RETENTION_REASON RETENTION_REASON_SHA256 RETENTION_EXPIRES_AT REUSE_WORKTREE RESUME_SESSION_ID PROVIDER_SESSION_ID PROVIDER_SESSION_REUSED WORKTREE_REUSED BRANCH PROMPT_FILE RUNNER ENDPOINT PACE_ROLE ENGINE_CHOICE_JSON PACE_CHOICE_JSON ENGINE_PREFLIGHT_JSON SHED_ROUTE_JSON SHED_ROUTE_MANIFEST_JSON SHED_ROUTE_TARGET EFFORT CLAUDE_EFFORT_ARG \
       SELF_DIR IS_CODEX IS_GROK IS_CCSHIM IS_PI IS_CURSOR IS_OPENCODE IS_KIMI IS_QODER IS_CNATIVE CNATIVE_CONFIG_DIR CNATIVE_CRED_SOURCE RUNNER_RESOLVED CURSOR_FAST CURSOR_LOCAL PI_BIN MANAGED_CODEX_HOME CONTAINMENT CONTAINED IDENTITY_DRIFT IDENTITY_PRE_NAME IDENTITY_PRE_EMAIL IDENTITY_SNAP_NAME IDENTITY_SNAP_EMAIL IDENTITY_REPO_ROOT GITCONFIG_SNAPSHOT_FILE GITCONFIG_DRIFT_KEYS EFFECTIVE_SKILL_MODE SKILLS_INJECTED_JSON \
-      BROKER_TIMEOUT_S BROKER_RESULT BROKER_VERDICT BROKER_REASON BROKER_VERDICT_KIND BROKER_VERDICT_UNKNOWN BROKER_VERDICT_UNKNOWN_SET BROKER_RUNNER BIN_FLAG_KIMI \
+      BROKER_TIMEOUT_S BROKER_RESULT BROKER_VERDICT BROKER_REASON BROKER_VERDICT_KIND BROKER_VERDICT_UNKNOWN BROKER_VERDICT_UNKNOWN_SET BROKER_RUNNER WATCHDOG_BROKER BIN_FLAG_KIMI \
       WT LOG BASE_SHA DIFF_BASE_SHA CONTENT_BASE_SHA HAVE_CGROUP HAVE_SETSID SCOPE_UNIT WORKER_SID WORKER_FALLBACK_PGID WORKER_RP WORKER_RP_START GROK_PROMPT_FILE EFFORT_SENT CCSHIM_PROMPT_FILE KNOWLEDGE_PROMPT_FILE KNOWLEDGE_NO_WEB OPENCODE_PROMPT_FILE KIMI_PROMPT_FILE QODER_PROMPT_FILE KIMI_EDIT_ONLY \
       KNOWLEDGE_LOOKUP_MANIFEST_JSON \
       AGY_ENVELOPE AGY_STDERR AGY_PRINT_TIMED_OUT AGY_PARSED AGY_USAGE_JSON CCSHIM_ENVELOPE \
@@ -22931,7 +23251,7 @@ dispatch_detached_run() {
     # detached_main releases the local lease and runs the fixture-literal advisory; both must cross the setsid boundary.
     declare -f release_local_lease local_lease_json run_fixture_literal_advisory 2>/dev/null || true
     declare -f dispatch_lane_json dispatch_seat_json dispatch_seat_source dispatch_seat_name _dispatch_seat_pick dispatch_fleet_task_json dispatch_pool_json dispatch_brief_header_json dispatch_size_value dispatch_size_json dispatch_attr_fields 2>/dev/null || true
-    declare -f sparse_result_fields agy_print_timeout agy_edit_only_directive agy_assert_disposable_home die_precondition fell_back_json_suffix hetero_log_fallback child_session_env_setup worker_env_build repo_identity_of _repo_identity_json_str repo_identity_resolve_fields manifest_session_id_json manifest_child_session_json child_session_mint json_escape _flat_json_escape extract_json_value json_array_first _task_fail_note task_fail_line_mode record_task_fail_line emit grok_effort_live_enum grok_effort_clamp grok_effort_note reap_container worker_group_signal_target prepare_managed_codex_home cleanup_managed_codex_home _self_pgid _watchdog_sleeppid_cmdline_has_tag _cancel_worker_watchdog _setsid_wait_worker_sid _watchdog_worker_alive _watchdog_signal_worker _hetero_resolve_watch_limits _hetero_watch_limits_line _watchdog_sleep_sample _watchdog_progress_sample _watchdog_fire _arm_worker_watchdog _worker_has_busy_descendant _watchdog_proc_stat_rest _watchdog_proc_starttime _watchdog_leader_alive _watchdog_group_has_live_member _worker_tree_diag _cq_diag _ap_watch_commit_bin _cq_leader_identity _cq_group_members _cq_still_live _supervise_commit_quiet _hetero_registry_start _hetero_registry_end _wait_worker_with_watchdog _verify_no_setsid_watchdog_or_disarm normalize_timeout_seconds _runner_tree_live_pids _wait_runner_tree_empty run_worker run_agent compute_artifacts compute_scratch_skips _sparse_restore_skip_worktree _sparse_staged_deletion_dir capture_structured_provider_error _prefer_structured_classified_error passive_capture opencode_seal_proxy_alive \
+    declare -f sparse_result_fields agy_print_timeout agy_edit_only_directive agy_assert_disposable_home die_precondition fell_back_json_suffix hetero_log_fallback child_session_env_setup worker_env_build repo_identity_of _repo_identity_json_str repo_identity_resolve_fields manifest_session_id_json manifest_child_session_json child_session_mint json_escape _flat_json_escape extract_json_value json_array_first _task_fail_note task_fail_line_mode record_task_fail_line emit grok_effort_live_enum grok_effort_clamp grok_effort_note reap_container worker_group_signal_target prepare_managed_codex_home cleanup_managed_codex_home _self_pgid _watchdog_sleeppid_cmdline_has_tag _cancel_worker_watchdog _setsid_wait_worker_sid _watchdog_worker_alive _watchdog_signal_worker _hetero_resolve_watch_limits _hetero_apply_broker_watch_limits _hetero_watch_limits_line _watchdog_sleep_sample _watchdog_progress_sample _watchdog_fire _arm_worker_watchdog _worker_has_busy_descendant _watchdog_proc_stat_rest _watchdog_proc_starttime _watchdog_leader_alive _watchdog_group_has_live_member _worker_tree_diag _cq_diag _ap_watch_commit_bin _cq_leader_identity _cq_group_members _cq_still_live _supervise_commit_quiet _hetero_registry_start _hetero_registry_end _wait_worker_with_watchdog _verify_no_setsid_watchdog_or_disarm normalize_timeout_seconds _runner_tree_live_pids _wait_runner_tree_empty run_worker run_agent compute_artifacts compute_scratch_skips _sparse_restore_skip_worktree _sparse_staged_deletion_dir capture_structured_provider_error _prefer_structured_classified_error passive_capture opencode_seal_proxy_alive \
       _is_engine_unavailable _hetero_runner_token _capability_write_note _capability_write_suppress_now seat_strike_capture mirror_sync classify_outcome _emit_question_waiting_event _repo_root_common_git_dir _candidate_mainline_ref _candidate_ancestry_ok sync_branch_to_repo_root publish_candidate_branch heartbeat_loop detached_main seal_runner_prompt_bytes write_manifest manifest_finalize run_strict_contract_postchecks run_strict_boundary_postcheck run_strict_staged_precheck run_wrapper_diff_secret_scan run_wrapper_write_scope_check write_scope_absent_log run_strict_acceptance_checks resolve_tip_verify_commands run_tip_verify _verify_slot_acquire _verify_slot_release _fp_unverifiable _fp_part _fp_head _fp_ancestor _fp_run_commits _fp_own_ref _fp_walk_untracked _fp_idx_flags _fp_detail_clean_path _fp_detail_clean_lines main_checkout_fingerprint main_checkout_parts_digest main_checkout_describe_delta main_checkout_describe_changes main_checkout_detail_walk main_checkout_detail_names main_checkout_ro_warning_eligible main_checkout_worker_ro_proof main_checkout_wt_symlink_leaks main_checkout_validate_sibling_ref_prefix main_checkout_validate_sibling_path_prefix main_checkout_seed_sibling_env_defaults build_hands_git_env grok_boundary_foreign_ignored main_checkout_ref_advance_ignorable check_main_checkout_boundary check_main_checkout_ro_warning boundary_warning_json_build grok_boundary_arm grok_boundary_compact_start grok_boundary_compact_stop grok_boundary_drop run_hands_content_gate run_hands_backlog_gate run_hands_backlog_reconcile_gate emit_result_usage_json emit_result_ledger_usage_json manifest_stamp_usage outbound_scan_report scope_memory_json_fields \
       capture_scratch_files exam_proxy_death_capture_commit _cont_terminal_on_exit _cont_finalize_or_die local_lease_json release_local_lease run_fixture_literal_advisory \
       reap_worktree reap_worktree_minimal _wt_append_orphan_path _wt_open_lock_fd _wt_ensure_config _wt_validate_path _wt_git_worktree_remove \
@@ -23351,6 +23671,11 @@ fi
 # cloud candidate. Before the finalizer: the re-exec'd process owns the whole tail, so
 # exactly one result JSON is ever printed for the round.
 local_busy_next_retry || true
+# Named local engine died mid-run on a paused/unreachable seat (Fleet-Task
+# 01MAQ031YN7KN6CV80WHQQY7DN): one handoff onto the next local engine, same worktree,
+# before the finalizer — the re-exec'd process owns the whole tail, so exactly one
+# result JSON is ever printed for the round.
+local_paused_next_retry || true
 # Terminal finalizer before success JSON — never emit success with a nonterminal claimed WO.
 # Closeout is after the finalizer so a downgraded failure is recorded, not "committed".
 _cont_finalizer_failed=0

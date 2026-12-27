@@ -72,7 +72,7 @@ edit the tree
 `tip_verify.status` is not a command.
 
 ```bash
-bash -c 'exit 3'
+test ! -f ok.txt
 ```
 
 ## Notes
@@ -237,8 +237,10 @@ assert_eq "$(jget "$J" tip_verify.commit)" "$TIP" "true tip_verify.commit is the
 assert_eq "$(jget "$J" tip_verify.source)" "flag" "true source flag"
 assert_file_exists "$MARKER" "true: runner stub ran"
 
-# --- flag false: verify_failed, non-zero exit, rc 1 ---
-run_case tv-false --verify-cmd false
+# --- tip red, base green: verify_failed, non-zero exit, rc 1 ---
+# (was --verify-cmd false: base-red commands now classify as verify_inconclusive, so the
+# "really red" case names a failure the base does not have — ok.txt exists only on the tip.)
+run_case tv-false --verify-cmd 'test ! -f ok.txt'
 assert_neq "$EXIT" "0" "false exits non-zero"
 assert_eq "$EXIT" "3" "false exits 3"
 assert_eq "$(jget "$J" status)" "verify_failed" "false status verify_failed"
@@ -247,15 +249,16 @@ assert_eq "$(jget "$J" tip_verify.commands.0.rc)" "1" "false records rc 1"
 FALSE_TIP="$(git -C "$SBX" rev-parse refs/heads/tv-false)"
 assert_eq "$(jget "$J" tip_verify.commit)" "$FALSE_TIP" "false commit stays on the branch"
 
-# --- hydrogen: worker commits and claims green; brief command exits 3 ---
+# --- hydrogen: worker commits and claims green; brief command is red on the tip, green on the base ---
 CASE_PROMPT="$PROMPT_ACC"
 run_case tv-hydrogen
 CASE_PROMPT="$PROMPT_PLAIN"
 assert_neq "$EXIT" "0" "hydrogen exits non-zero"
+assert_eq "$EXIT" "3" "hydrogen exits 3"
 assert_eq "$(jget "$J" status)" "verify_failed" "hydrogen status verify_failed"
 assert_eq "$(jget "$J" tip_verify.source)" "brief" "hydrogen source brief"
-assert_eq "$(jget "$J" tip_verify.commands.0.cmd)" "bash -c 'exit 3'" "hydrogen command text"
-assert_eq "$(jget "$J" tip_verify.commands.0.rc)" "3" "hydrogen records rc 3"
+assert_eq "$(jget "$J" tip_verify.commands.0.cmd)" "test ! -f ok.txt" "hydrogen command text"
+assert_eq "$(jget "$J" tip_verify.commands.0.rc)" "1" "hydrogen records rc 1"
 assert_eq "$(jget "$J" tip_verify.commands.1.cmd)" "" "non-command span is not a command"
 assert_manifest_tip fail brief "hydrogen"
 
@@ -463,7 +466,7 @@ assert_eq "$(jget "$J" tip_verify.source)" "repo_config" "real quality-gate-conf
 assert_eq "$(jget "$J" tip_verify.commands.0.cmd)" "node scripts/affected-suites.js --base develop --fast --jobs 2 --run" "real quality-gate-config command"
 assert_eq "$(jget "$J" tip_verify.commands.1.cmd)" "" "real quality-gate-config is one command"
 
-# --- negative control: ignore a failing rc → the false case goes wrongly green ---
+# --- negative control: ignore a failing rc → the base-green/tip-red case goes wrongly green ---
 FARM="$TEST_TMP/farm-tip"
 rm -rf "$FARM"
 mkdir -p "$FARM"
@@ -490,10 +493,10 @@ grep -q 'if \[ "\$tip_verify_rc" -ne 0 \]; then' "$SCRIPT" \
   || fail "negative control: original gate was modified"
 SAVED_SCRIPT="$SCRIPT"
 SCRIPT="$BROKEN"
-run_case tv-neg --verify-cmd false
+run_case tv-neg --verify-cmd 'test ! -f ok.txt'
 SCRIPT="$SAVED_SCRIPT"
 if [ "$(jget "$J" status)" = "verify_failed" ]; then
-  fail "negative control: false case stayed verify_failed (assertion did not go red)"
+  fail "negative control: base-green tip-red case stayed verify_failed (assertion did not go red)"
 else
   __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
 fi
@@ -679,8 +682,8 @@ assert_contains "$NEW_MF" 'new_one' "new red manifest names new_one"
 assert_contains "$NEW_MF" '"accepted":false' "new red manifest accepted false"
 
 run_case tv-base-unparsed --verify-cmd 'printf "no case id\n"; exit 1'
-assert_eq "$EXIT" "3" "unparsed non-zero exits 3"
-assert_eq "$(jget "$J" status)" "verify_failed" "unparsed non-zero is verify_failed"
+assert_eq "$EXIT" "0" "unparsed non-zero exits 0"
+assert_eq "$(jget "$J" status)" "verify_inconclusive" "unparsed non-zero with the same red on base is verify_inconclusive"
 assert_eq "$(jget "$J" tip_verify.commands.0.baseline.accepted)" "false" "unparsed non-zero is not accepted"
 assert_eq "$(jget "$J" tip_verify.commands.0.baseline.tip_reds)" "[]" "unparsed tip set empty"
 assert_eq "$(jget "$J" tip_verify.commands.0.baseline.base_reds)" "[]" "unparsed base set empty"
@@ -867,10 +870,11 @@ assert_eq "$(jget "$J" tip_verify.commands.0.baseline.tip_reds)" '["[s] old"]' "
 assert_eq "$(jget "$J" tip_verify.commands.0.baseline.base_reds)" '["[s] old"]' "summary count change base set is the named failure"
 assert_eq "$(jget "$J" tip_verify.commands.0.baseline.new_reds)" "[]" "summary count change new_reds empty"
 
-# A summary with no named failure is still a failure.
+# A summary with no named failure is still not a pass — and when the base carries the
+# same summary-only red, the verdict is verify_inconclusive (nothing names the change).
 run_case tv-base-summary-only --verify-cmd 'printf "FAIL [s] 3 passed, 1 failed\n"; exit 1'
-assert_eq "$EXIT" "3" "summary alone exits 3"
-assert_eq "$(jget "$J" status)" "verify_failed" "summary alone is verify_failed"
+assert_eq "$EXIT" "0" "summary alone exits 0"
+assert_eq "$(jget "$J" status)" "verify_inconclusive" "summary alone with the same base red is verify_inconclusive"
 assert_eq "$(jget "$J" tip_verify.commands.0.baseline.accepted)" "false" "summary alone is not accepted"
 assert_eq "$(jget "$J" tip_verify.commands.0.baseline.tip_reds)" "[]" "summary alone tip set empty"
 assert_eq "$(jget "$J" tip_verify.commands.0.baseline.new_reds)" "[]" "summary alone new_reds empty"

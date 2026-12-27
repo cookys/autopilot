@@ -53,6 +53,7 @@ test('install is opt-in, idempotent, and never calls systemctl', () => {
   assert.ok(timer.includes(MARKER));
   assert.ok(!service.includes('<repo>'));
   assert.match(service, /ExecStart=\/usr\/bin\/env node .+\/scripts\/quota-mirror-tick\.js\n/);
+  assert.ok(!service.split('\n').some((l) => l.startsWith('ExecStart=') && l.includes('--steps')), 'active ExecStart must run every step, including fleet-seats');
   assert.match(timer, /^OnCalendar=\*:0\/10$/m);
   assert.match(timer, /^Persistent=true$/m);
   assert.match(timer, /^RandomizedDelaySec=30$/m);

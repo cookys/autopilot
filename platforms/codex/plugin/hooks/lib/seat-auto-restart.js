@@ -185,9 +185,9 @@ function fullMemberAddress(x) { return String(x || '').trim().replace(/@.*$/, ''
 function memberOf(addr) { return normMember(addr); }
 
 // Natural breakpoint (task boundary): a seat closed a fleet task as done and its context is at least
-// config.boundaryClearMin (default 120k; 0 disables). Pure decision, no IO.
+// config.boundaryClearMin (default 100k; 0 disables). Pure decision, no IO.
 function boundaryDecision(config, contextTokens) {
-  const min = config && Number.isFinite(config.boundaryClearMin) ? config.boundaryClearMin : 120_000;
+  const min = config && Number.isFinite(config.boundaryClearMin) ? config.boundaryClearMin : 100_000;
   if (!(min > 0)) return { clear: false, reason: 'disabled' };
   if (!Number.isFinite(contextTokens)) return { clear: false, reason: 'no-context' };
   return contextTokens >= min ? { clear: true, reason: 'at-boundary' } : { clear: false, reason: 'below-min' };

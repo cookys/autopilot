@@ -181,6 +181,8 @@ test('boundaryDecision / requestAtBoundary: >= 120k clears, < 120k does not, 0 d
   assert.equal(boundaryDecision({ boundaryClearMin: 120000 }, 120000).clear, true);
   assert.equal(boundaryDecision({ boundaryClearMin: 120000 }, 119999).clear, false);
   assert.equal(boundaryDecision({}, 130000).clear, true);
+  assert.equal(boundaryDecision({}, 100000).clear, true, 'the built-in default is 100k');
+  assert.equal(boundaryDecision({}, 99999).clear, false, 'the built-in default is 100k');
   assert.equal(boundaryDecision({ boundaryClearMin: 0 }, 900000).clear, false);
   const fleet = fakeFleet();
   const addr = 'cookys/testhost/worker--claude';

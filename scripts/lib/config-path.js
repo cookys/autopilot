@@ -161,7 +161,7 @@ function applyPerModel(cfg, modelId) {
 function readContextBudget(opts) {
   const o = opts || {};
   const env = o.env || process.env;
-  const cfg = { t1: 100_000, t2: 150_000, t3: 0, explicitT3: false, gap: 17_000, mode: 'warn', explicitT1: false, explicitT2: false, envT1: false, envT2: false, perModel: [], t2PctBySeat: { pm: 23 }, t2Ratio: 0.85, t2HardBlock: false, liveWrite: true, autoRestart: false, autoRestartExclude: ['llm-playground--claude-2'], autoRestartInclude: [], boundaryClearMin: 120_000, freshGraceGrowth: 50_000, autoAction: 'clear', fingerprintFiles: [], softTrigger: 200_000, hardTrigger: 260_000, step: 50_000, warnings: [] };
+  const cfg = { t1: 100_000, t2: 150_000, t3: 0, explicitT3: false, gap: 17_000, mode: 'warn', explicitT1: false, explicitT2: false, envT1: false, envT2: false, perModel: [], t2PctBySeat: { pm: 23 }, t2Ratio: 0.85, t2HardBlock: false, liveWrite: true, autoRestart: false, autoRestartExclude: ['llm-playground--claude-2'], autoRestartInclude: [], boundaryClearMin: 100_000, freshGraceGrowth: 50_000, autoAction: 'clear', fingerprintFiles: [], softTrigger: 200_000, hardTrigger: 260_000, step: 50_000, warnings: [] };
   try {
     const user = JSON.parse(fs.readFileSync(configPath({ env, home: o.home }), 'utf8'));
     const cb = user && user.context_budget;

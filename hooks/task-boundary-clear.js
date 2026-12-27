@@ -4,10 +4,17 @@
  *
  * Natural breakpoint (context lifecycle slice 3), in two steps so a running piece of work is never cut:
  *  1. PostToolUse on task_result `done`: only MARK the session (`boundaryPending` in the context-budget state file). No clear.
+ *     When the live context is already >= boundary_clear_min and the seat is on the auto_restart_include whitelist, the
+ *     mark is accompanied by one `additionalContext` prompt telling the model to write the handoff note (scripts/handoff-note.js)
+ *     before ending the turn — the clear only fires once that note exists (step 2), so the ask must come at the mark.
  *  2. Stop (the turn ended): if nothing is in flight (only `dispatch_running` and `background_commands` from
  *     scripts/lib/handoff-profiles/common.js inFlightSource count; schedules and typed waiting_on do NOT, a seat waiting after
  *     done must still clear) and the CURRENT context (transcript tail, not the stale `lastContext`) is
- *     >= context_budget.boundary_clear_min (default 120000; 0 disables), ask the courier for `fleet seat clear`.
+ *     >= context_budget.boundary_clear_min (default 100000; 0 disables), AND the seat's store holds a qualified handoff
+ *     (handoff-note-validate.js gateStatus) newer than the mark (context-budget-lib.js noteCovers, the same judgment as
+ *     context-land-gate; a session with no fleet seat has no store and never clears), AND the human has not typed recently
+ *     (rolling-input deferDecision, the deferred-clear judgment; an unreadable rolling file proceeds as before), ask the
+ *     courier for `fleet seat clear`.
  *     Busy, or the in-flight probe throws / times out / returns a non-object / lacks an array (or the unconfigured-source 'unknown')
  *     in either key (fail-closed = busy): the mark stays and the next Stop retries. A `sentAt` flag is written under the lock before
  *     the courier call so one mark is sent at most once (a kill in between never re-sends). The mark is also kept on outcomes failed, error, skip-cooldown, skip-backoff, courier-skipped; every other outcome drops it
@@ -41,6 +48,15 @@ function updateState(lib, file, fn) {
   } finally { if (rel) { try { rel(); } catch { /* ignore */ } } }
 }
 
+function emitInjected(message) {
+  process.stdout.write(`${JSON.stringify({
+    hookSpecificOutput: {
+      hookEventName: 'PostToolUse',
+      additionalContext: `${message}`,
+    },
+  })}\n`);
+}
+
 function mark(payload) {
   const input = payload.tool_input || {};
   if ((input.result || input.status) !== 'done') return;
@@ -50,6 +66,17 @@ function mark(payload) {
   const p = statePaths(payload);
   if (!fs.existsSync(p.file)) return;
   updateState(p.lib, p.file, (st) => { st.boundaryPending = { at: Date.now() }; });
+  // Over the threshold and on the whitelist: ask the model to write the handoff NOW (same channel as
+  // context-budget.js emitInjected). Silent below the threshold or off the whitelist.
+  try {
+    const { boundaryDecision, seatIncluded } = require('./lib/seat-auto-restart.js');
+    const tokens = typeof payload.transcript_path === 'string' ? p.lib.readContextTokens(payload.transcript_path) : null;
+    const member = p.lib.ownerMember();
+    if (!boundaryDecision(cfg, tokens).clear || !seatIncluded(cfg, member)) return;
+    const role = member === 'pm--claude' ? 'pm' : 'worker';
+    const cmd = `node ${path.join(__dirname, '../scripts/handoff-note.js')} --seat ${member} --role ${role} --trigger stop --json-file <你的 JSON 檔>`;
+    emitInjected(`已交件（fleet task_result done），context 約 ${Math.round(tokens / 1000)}k，已達邊界清除門檻。結束這一輪前先寫交接：用 \`${cmd}\` 交一份 JSON，next_steps 要列在途單。交接寫好的那次 Stop 才會送清除；沒有比交件新的合格交接就不清。`);
+  } catch { /* the ask is best effort; the mark alone stands */ }
 }
 
 function onStop(payload) {
@@ -80,6 +107,31 @@ function onStop(payload) {
   } catch { busy = true; }
   if (busy) return; // keep the mark; the next Stop retries
   const tokens = typeof payload.transcript_path === 'string' ? p.lib.readContextTokens(payload.transcript_path) : null;
+  // Handoff gate (same judgment as context-land-gate, never mtime): the store must hold a qualified model
+  // section newer than the mark (gateStatus + noteCovers). A session with no fleet seat has no store to
+  // judge and never clears. A gate read failure keeps the mark (fail-closed, like the probe above).
+  try {
+    const seat = p.lib.storeSeat();
+    if (!seat) return;
+    const gate = require('../scripts/lib/handoff-note-validate.js').gateStatus(seat);
+    if (!p.lib.noteCovers(st, gate, st.boundaryPending.at)) return; // missing, older or invalid: the next Stop retries
+  } catch { return; }
+  // The human typed recently: let the pause happen first (deferred-clear's judgment, defer_idle_s;
+  // an unreadable rolling file leaves the existing behaviour untouched and proceeds).
+  try {
+    const R = require('./lib/rolling-input.js');
+    const rc = R.readConfig();
+    const d = R.deferDecision({
+      now: Date.now(),
+      lastPromptMs: R.lastPromptMs(R.rollingFile(R.seatKey())),
+      since: null,
+      idleS: rc.idleS,
+      maxS: rc.maxS,
+      ctx: tokens,
+      hard: cfg.hardTrigger,
+    });
+    if (d.defer) return; // human present: keep the mark; the next Stop retries
+  } catch { /* unreadable: proceed as before */ }
   const { requestAtBoundary } = require('./lib/seat-auto-restart.js');
   const readAt = st.boundaryPending.at;
   const before = JSON.stringify(st.autoRestart || {});

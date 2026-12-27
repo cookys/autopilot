@@ -19996,9 +19996,9 @@ compute_scratch_skips() {
   SCRATCH_SKIP_ARGS=()
   SCRATCH_SKIP_FIELDS=""
   [ -n "${WT:-}" ] && [ -d "$WT" ] || return 0
-  local -A _untracked=() _dir_checked=() _dir_cached=() _tracked_checked=() _dir_tracked=() _excl=() _bytes=()
+  local -A _untracked=() _dir_checked=() _dir_cached=() _dir_tracked=() _excl=() _bytes=()
   local -a _scope_paths=()
-  local _p _comp _rest _cur _dir _hit _reason _rec _sz _in_scope _sp _scope_resolved=0 _scope_csv
+  local _p _comp _rest _cur _dir _hit _reason _rec _sz _in_scope _sp _scope_resolved=0 _scope_csv _tracked_loaded=0 _tf _tcomp _trest _tcur
   # The exact set `git add -A` would stage (untracked, non-ignored), NUL-separated — the
   # junk excludesFile _wt_git injects applies here too, same as to the add.
   while IFS= read -r -d '' _p; do
@@ -20057,9 +20057,22 @@ compute_scratch_skips() {
               done
             fi
             if [ "$_in_scope" -eq 0 ]; then
-              if [ -z "${_tracked_checked[$_cur]:-}" ]; then
-                _tracked_checked[$_cur]=1
-                [ -n "$(_wt_git ls-files -- ":(literal)$_cur" 2>/dev/null)" ] && _dir_tracked[$_cur]=1
+              # One `ls-files -z` for every build-dir decision: mark every
+              # ancestor directory of every tracked file (NUL-safe, literal
+              # names — spaces, newlines, brackets, colons included), then
+              # only consult the array. Loaded lazily, only if a build dir
+              # outside SCOPE is ever seen.
+              if [ "$_tracked_loaded" -eq 0 ]; then
+                _tracked_loaded=1
+                while IFS= read -r -d '' _tf; do
+                  _trest="$_tf"; _tcur=""
+                  while [ -n "$_trest" ]; do
+                    _tcomp="${_trest%%/*}"
+                    if [ "$_tcomp" = "$_trest" ]; then _trest=""; else _trest="${_trest#*/}"; fi
+                    _tcur="$_tcur${_tcur:+/}$_tcomp"
+                    _dir_tracked[$_tcur]=1
+                  done
+                done < <(_wt_git ls-files -z 2>/dev/null)
               fi
               [ -z "${_dir_tracked[$_cur]:-}" ] && { _hit="$_cur"; _reason="build_dir"; }
             fi

@@ -794,24 +794,43 @@ const dropInsideMountCheck = ['if (underOrEqual(row.root, target.root)) return n
 const dropCategoryGate = ["if (verdict.category !== 'namespace' || verdict.alsoUnknown) return null;", 'if (false) return null;'];
 
 const bwrapSkip = (() => {
-  const probe = spawnSync('bwrap', ['--dev-bind', '/', '/', '--proc', '/proc', '--dev', '/dev', 'true'], { encoding: 'utf8', timeout: 15000 });
+  // Probe with the same bind shape startSandbox uses: a real source bound
+  // onto a fresh, user-writable mount point. A probe without --bind would
+  // pass on hosts where /mnt/outer cannot be created.
+  const source = fs.mkdtempSync(path.join(os.tmpdir(), 'clone-pool-bwrap-probe-src-'));
+  const mountPoint = fs.mkdtempSync(path.join(os.tmpdir(), 'clone-pool-bwrap-probe-mnt-'));
+  let probe;
+  try {
+    probe = spawnSync('bwrap', ['--dev-bind', '/', '/', '--proc', '/proc', '--dev', '/dev', '--bind', source, mountPoint, 'true'], { encoding: 'utf8', timeout: 15000 });
+  } finally {
+    fs.rmSync(source, { recursive: true, force: true });
+    fs.rmSync(mountPoint, { recursive: true, force: true });
+  }
   if (probe.status === 0) return null;
   return `bwrap unavailable: ${probe.error ? (probe.error.code || probe.error.message) : `exit ${probe.status}${probe.stderr ? ` (${probe.stderr.trim()})` : ''}`}`;
 })();
 
-// A background bwrap sandbox that bind-mounts bindTarget at /mnt/outer and
-// stays up until the ready file is removed.
+// A background bwrap sandbox that bind-mounts bindTarget at a fresh
+// user-writable mount point (never under f.dir or the clone) and stays up
+// until the ready file is removed.
 async function startSandbox(f, label, bindTarget, cwd) {
   const ready = path.join(f.dir, `sandbox-ready-${label}`);
-  const child = spawn('bwrap', ['--dev-bind', '/', '/', '--proc', '/proc', '--dev', '/dev', '--bind', bindTarget, '/mnt/outer', process.execPath, '-e', 'const fs = require("fs"); fs.writeFileSync(process.argv[1], "ok"); const t = setInterval(() => { if (!fs.existsSync(process.argv[1])) process.exit(0); }, 50);', ready], { cwd, env: f.env, stdio: 'ignore' });
+  const mountPoint = fs.mkdtempSync(path.join(os.tmpdir(), 'clone-pool-bwrap-mnt-'));
+  const child = spawn('bwrap', ['--dev-bind', '/', '/', '--proc', '/proc', '--dev', '/dev', '--bind', bindTarget, mountPoint, process.execPath, '-e', 'const fs = require("fs"); fs.writeFileSync(process.argv[1], "ok"); const t = setInterval(() => { if (!fs.existsSync(process.argv[1])) process.exit(0); }, 50);', ready], { cwd, env: f.env, stdio: 'ignore' });
   for (let n = 0; n < 150 && !fs.existsSync(ready); n++) await new Promise((resolve) => setTimeout(resolve, 20));
-  return { child, ready };
+  return { child, ready, mountPoint, started: fs.existsSync(ready) };
 }
 
 async function stopSandbox(sandbox) {
   if (!sandbox) return;
   try { fs.rmSync(sandbox.ready, { force: true }); } catch { /* already gone */ }
-  await new Promise((resolve) => { sandbox.child.once('exit', resolve); sandbox.child.kill('SIGTERM'); });
+  if (sandbox.child.exitCode !== null || sandbox.child.signalCode !== null) {
+    // Already exited (e.g. bwrap failed to start): waiting on 'exit' again
+    // would hang forever.
+  } else {
+    await new Promise((resolve) => { sandbox.child.once('exit', resolve); sandbox.child.kill('SIGTERM'); });
+  }
+  if (sandbox.mountPoint) fs.rmSync(sandbox.mountPoint, { recursive: true, force: true });
 }
 
 function lastLogRow(f) {
@@ -824,7 +843,7 @@ for (const [name, bind, cwdInClone] of [['parent of the clone', 'ancestor', fals
     let sandbox;
     try {
       sandbox = await startSandbox(f, String(cwdInClone) + bind, bind === 'clone' ? f.clone : f.dir, cwdInClone ? f.clone : f.dir);
-      assert.ok(sandbox.ready, 'bwrap sandbox did not start');
+      assert.ok(sandbox.started, 'bwrap sandbox did not start');
       if (cwdInClone) {
         // 3: an ancestor is mounted but the cwd sits inside the clone —
         // reuse stays blocked.

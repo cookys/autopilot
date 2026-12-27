@@ -9,8 +9,12 @@
 // Exit 0 ok, 3 refused (one-line reason on stderr: free %, threshold, biggest reclaimable declared
 // artifact dirs). Below the threshold it first runs `sweep` (non-dry) on the repo and re-checks.
 // Disks >= 500 GiB require disk_guard.large_min_gb GiB free (default 100).
+// An effective dispatch disk_stop_gb (seat override > fleet default) raises, never
+// lowers, that floor; the env var above still wins outright over disk_stop_gb.
 // That setting is parsed only when the large-disk rule applies (not --reclaim,
-// and total >= 500 GiB). Other branches do not read it and do not warn.
+// and total >= 500 GiB) and only from the local model-pool cache — never the
+// feed. An explicit --min-free-pct or AUTOPILOT_DISK_GUARD_MIN_FREE_PCT makes
+// the threshold percent-based, so disk_stop_gb is not read at all then.
 // Set it in ~/.autopilot/config.json or AUTOPILOT_DISK_GUARD_LARGE_MIN_GB (env wins).
 // Blank, non-numeric, or values outside 1..10000 are ignored and 100 is used.
 // Smaller disks require a 25 GiB floor plus 5 GiB per lane including this dispatch;
@@ -47,37 +51,56 @@ function parseLargeMinGb(raw) {
 
 // Host config disk_guard.large_min_gb, overridden by AUTOPILOT_DISK_GUARD_LARGE_MIN_GB.
 // Invalid values and a broken config file use 100 and say so on stderr. A missing file is the default.
-function largeDiskMinGb() {
-  if (process.env[LARGE_MIN_ENV] != null) {
-    const n = parseLargeMinGb(process.env[LARGE_MIN_ENV]);
-    if (n == null) {
-      process.stderr.write(`disk-guard: ${LARGE_MIN_ENV} is invalid; using 100 GiB (need a number from 1 to 10000)\n`);
-      return LARGE_MIN_DEFAULT;
+// Returns { gb, stop } where stop is the disk_stop_gb entry (source/until) only when it
+// raised gb above the env/config/default floor; env wins outright and never consults it.
+// A pool/override that cannot be read, is broken, expired or unset leaves gb untouched.
+function largeDiskMinGb({ useStopLine = true } = {}) {
+  const base = () => {
+    if (process.env[LARGE_MIN_ENV] != null) {
+      const n = parseLargeMinGb(process.env[LARGE_MIN_ENV]);
+      if (n == null) {
+        process.stderr.write(`disk-guard: ${LARGE_MIN_ENV} is invalid; using 100 GiB (need a number from 1 to 10000)\n`);
+        return { gb: LARGE_MIN_DEFAULT, stop: null };
+      }
+      return { gb: n, stop: null };
     }
-    return n;
-  }
-  let cfg;
+    let cfg;
+    try {
+      cfg = JSON.parse(fs.readFileSync(configPath(), 'utf8'));
+    } catch (e) {
+      if (e && e.code === 'ENOENT') return { gb: LARGE_MIN_DEFAULT, stop: null };
+      process.stderr.write('disk-guard: config.json is unreadable; disk_guard.large_min_gb ignored, using 100 GiB\n');
+      return { gb: LARGE_MIN_DEFAULT, stop: null };
+    }
+    if (!cfg || typeof cfg !== 'object') return { gb: LARGE_MIN_DEFAULT, stop: null };
+    const block = cfg.disk_guard;
+    if (block == null) return { gb: LARGE_MIN_DEFAULT, stop: null };
+    if (typeof block !== 'object' || Array.isArray(block) || block.large_min_gb === undefined) {
+      if (typeof block === 'object' && !Array.isArray(block) && block.large_min_gb === undefined) return { gb: LARGE_MIN_DEFAULT, stop: null };
+      process.stderr.write('disk-guard: disk_guard.large_min_gb is invalid; using 100 GiB (need a number from 1 to 10000)\n');
+      return { gb: LARGE_MIN_DEFAULT, stop: null };
+    }
+    const n = parseLargeMinGb(block.large_min_gb);
+    if (n == null) {
+      process.stderr.write('disk-guard: disk_guard.large_min_gb is invalid; using 100 GiB (need a number from 1 to 10000)\n');
+      return { gb: LARGE_MIN_DEFAULT, stop: null };
+    }
+    return { gb: n, stop: null };
+  };
+  const result = base();
+  if (!useStopLine || process.env[LARGE_MIN_ENV] != null) return result; // percent threshold / env wins; disk_stop_gb never consulted
   try {
-    cfg = JSON.parse(fs.readFileSync(configPath(), 'utf8'));
-  } catch (e) {
-    if (e && e.code === 'ENOENT') return LARGE_MIN_DEFAULT;
-    process.stderr.write('disk-guard: config.json is unreadable; disk_guard.large_min_gb ignored, using 100 GiB\n');
-    return LARGE_MIN_DEFAULT;
-  }
-  if (!cfg || typeof cfg !== 'object') return LARGE_MIN_DEFAULT;
-  const block = cfg.disk_guard;
-  if (block == null) return LARGE_MIN_DEFAULT;
-  if (typeof block !== 'object' || Array.isArray(block) || block.large_min_gb === undefined) {
-    if (typeof block === 'object' && !Array.isArray(block) && block.large_min_gb === undefined) return LARGE_MIN_DEFAULT;
-    process.stderr.write('disk-guard: disk_guard.large_min_gb is invalid; using 100 GiB (need a number from 1 to 10000)\n');
-    return LARGE_MIN_DEFAULT;
-  }
-  const n = parseLargeMinGb(block.large_min_gb);
-  if (n == null) {
-    process.stderr.write('disk-guard: disk_guard.large_min_gb is invalid; using 100 GiB (need a number from 1 to 10000)\n');
-    return LARGE_MIN_DEFAULT;
-  }
-  return n;
+    // Cache only: no feed, no network, no wait. loadCache parses and validates
+    // with model-pool's own rules and ignores cache age; !ok keeps the floor.
+    const cached = require('./model-pool').loadCache();
+    if (!cached || !cached.ok) return result;
+    const eff = require('./dispatch-config').effectiveItem('disk_stop_gb', { poolDoc: cached.doc });
+    if (eff && (eff.source === 'override' || eff.source === 'default')
+      && Number.isSafeInteger(eff.value) && eff.value > result.gb) {
+      return { gb: eff.value, stop: { source: eff.source, until: eff.until || null } };
+    }
+  } catch { /* unreadable/broken/expired pool or override: keep the original floor */ }
+  return result;
 }
 
 function inFlight(dir, target) {
@@ -282,9 +305,11 @@ function main(argv) {
   if (flight.unknown) process.stderr.write('disk-guard: in_flight unknown (manifest directory unreadable; assuming 0)\n');
   const needed = floor + estimate * (1 + flight.count);
   // Skip the config/env read unless the large-disk floor can actually refuse.
-  const largeMin = !reclaim && Number.isFinite(free.total) && free.total >= 500 * gib
-    ? largeDiskMinGb()
-    : LARGE_MIN_DEFAULT;
+  const explicitPercent = o['min-free-pct'] != null || process.env.AUTOPILOT_DISK_GUARD_MIN_FREE_PCT != null;
+  const large = !reclaim && Number.isFinite(free.total) && free.total >= 500 * gib
+    ? largeDiskMinGb({ useStopLine: !explicitPercent })
+    : { gb: LARGE_MIN_DEFAULT, stop: null };
+  const largeMin = large.gb;
   const enough = (space) => {
     // The bytes this checkout will write are spent before the rule is applied. A percent-only
     // fixture has no byte count to spend them from, so it keeps the plain percentage rule.
@@ -316,7 +341,9 @@ function main(argv) {
   const fixHint = reclaim
     ? 'this check ran with --reclaim (min 1 GiB free); free at least 1 GiB and rerun'
     : 'if this is a disk-cleanup dispatch, add a whole line "Reclaim: disk" to the brief or rerun with --reclaim (min 1 GiB free)';
-  const settingNote = largeDisk
+  const settingNote = largeDisk && large.stop
+    ? `; remaining ${human(free.bytes)}; required ${minLabel} GiB; disk_stop_gb source: ${large.stop.source === 'override' ? '席位覆寫' : '機隊預設'}${large.stop.until ? ` until=${large.stop.until}` : ''}`
+    : largeDisk
     ? `; remaining ${human(free.bytes)}; required ${minLabel} GiB; set disk_guard.large_min_gb or AUTOPILOT_DISK_GUARD_LARGE_MIN_GB`
     : '';
   const threshold = reclaim ? gib : largeDisk ? largeMin * gib : percent ? (free.total * min) / 100 : needed * gib;

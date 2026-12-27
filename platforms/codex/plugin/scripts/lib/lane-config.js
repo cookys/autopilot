@@ -37,7 +37,7 @@
 const fs = require('fs');
 
 const SCHEMA = 1;
-const SIZES = ['XS', 'S', 'M', 'L', 'XL'];
+const SIZES = ['XS', 'S', 'S_compile', 'M', 'L', 'XL'];
 const DISPATCH_FLAG_ALLOWLIST = new Set(['no-campaign', 'allow-umbrella', 'allow-merged']);
 const ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const REF_RE = /^[A-Za-z0-9][A-Za-z0-9._\/-]*$/;
@@ -425,7 +425,7 @@ function main(argv) {
         process.stderr.write(`lane-config: ${out.errors[0]}\n`);
         return 2;
       }
-      if (!eng.model_by_size[effSize]) {
+      if (!eng.model_by_size[effSize] && !(effSize === 'S_compile' && eng.model_by_size.S)) {
         const out = { ok: false, errors: [`size: unknown size ${effSize} for engine ${engine}`] };
         process.stdout.write(JSON.stringify(out) + '\n');
         process.stderr.write(`lane-config: ${out.errors[0]}\n`);

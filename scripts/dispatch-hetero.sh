@@ -10917,6 +10917,18 @@ if [ "$MISSION_NOOP_SHORT_CIRCUIT" -eq 1 ]; then
     "Mission no-op marker requires the exact matching sealed zero_diff_receipt"
 fi
 set_runner_flags
+# Sealed-sandbox review refusal (Fleet-Task 01MAVWRZDVHDMV6R850J3N5C6K): the seal packs
+# only HEAD's git dir (opencode_seal_git_setup) — no review base rides inside, so a
+# review seat cannot see the diff and would answer blind. Refuse HERE, before the
+# worktree and before any engine starts; reviews ride scripts/dispatch-review.sh,
+# which carries the diff as text. Exam isolation itself (mounts, git packing, exam
+# flow) is untouched by this refusal.
+if [ "${SANDBOX:-off}" = "bwrap" ] && { [ "${SANDBOX_ROOT:-host}" = "exam" ] || [ "${IS_OPENCODE:-0}" -eq 1 ]; }; then
+  _sealed_review_role="${PACE_ROLE:-${AUTOPILOT_DISPATCH_ROLE:-implementer}}"
+  if dispatch_is_review_class || [[ "${_sealed_review_role,,}" == review* || "${_sealed_review_role,,}" == readback ]]; then
+    die_precondition "密封沙箱沒有審查底版（git 目錄只打包 HEAD），引擎看不到差異；唯讀審查請改用 scripts/dispatch-review.sh，差異用文字帶入"
+  fi
+fi
 # codex effort: an unpinned codex call sends low (scorecard event 38). The literal EFFORT="xhigh"
 # is a script default, not a seat decision. An explicit --effort always wins.
 if [ "${IS_CODEX:-0}" -eq 1 ] && [ "$EFFORT_EXPLICIT" -eq 0 ] && ! { [ "${LOCAL_BUSY_FALLBACK:-}" = "1" ] && [ -n "${LOCAL_BUSY_FALLBACK_ROW_EFFORT:-}" ]; }; then

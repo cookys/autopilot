@@ -119,6 +119,119 @@ result_json "$TEST_TMP/readonly-refused.out" > "$TEST_TMP/readonly-refused.json"
 assert_eq "$(jget "$TEST_TMP/readonly-refused.json" status)" "precondition_failed" "fleet-readonly refusal reports precondition_failed"
 assert_contains "$(cat "$TEST_TMP/readonly-refused.err")$(cat "$TEST_TMP/readonly-refused.json")" "唯讀代理" "fleet-readonly refusal names the missing broker"
 
+# ── review-purpose refusal on the sealed route + controls (Fleet-Task 01MAVWRZDVHDMV6R850J3N5C6K) ──
+# The seal packs only HEAD's git dir (opencode_seal_git_setup) — no review base
+# rides inside, so a review seat cannot see the diff. The rail must refuse such a
+# dispatch BEFORE the worktree and BEFORE any engine starts, and name
+# scripts/dispatch-review.sh (the diff goes as text there). These cases run
+# everywhere: a pass-through bwrap stub (test-only: the command after the final
+# `--` runs on the host, un-sandboxed) satisfies the in-function seal preflight —
+# which runs INSIDE set_runner_flags, before the refusal point — so the refusal
+# is what the dispatch hits, with or without a startable real bwrap on the host.
+# The stub engine records its own argv, so "the engine was never invoked" is
+# observable. The exam isolation itself (mounts, git packing, exam flow) is
+# untouched by the refusal — the controls below pin that an implementer brief on
+# the same sealed route, and an explicit --sandbox-root exam dispatch, are NOT
+# blocked by it.
+SEALREV_BIN="$TEST_WORK/sealrev-bin"
+mkdir -p "$SEALREV_BIN"
+cat > "$SEALREV_BIN/bwrap" <<'EOS'
+#!/usr/bin/env bash
+# Test-only bwrap: run the command after the final `--` on the host, un-sandboxed.
+args=("$@")
+i=-1
+for ((j = ${#args[@]} - 1; j >= 0; j--)); do
+  [ "${args[j]}" = "--" ] && { i=$j; break; }
+done
+[ "$i" -ge 0 ] || exit 0
+exec "${args[@]:i+1}"
+EOS
+cat > "$SEALREV_BIN/claude" <<EOS
+#!/usr/bin/env bash
+cat >/dev/null 2>/dev/null || true
+if [ "\$1" = "--version" ]; then echo "2.9.9 (test stub)"; exit 0; fi
+printf '%s\n' "\$@" >> "$TEST_WORK/argv-sealrev-engine"
+echo edited > answer.txt
+printf '%s' '{"type":"result","is_error":false,"result":"ok"}'
+EOS
+chmod +x "$SEALREV_BIN/bwrap" "$SEALREV_BIN/claude"
+SEALREV_FRAGMENT="沒有審查底版"
+REVIEW_BRIEF="$TEST_WORK/review-brief.txt"
+printf 'Role: reviewer\nread-only: review answer.txt; do not edit anything\n' > "$REVIEW_BRIEF"
+
+# ── refusal: review-purpose brief (Role: reviewer in the first lines) on the sealed local route ──
+WT_BEFORE="$(ls -A "$WTPARENT" | LC_ALL=C sort)"
+rm -f "$TEST_WORK/argv-sealrev-engine"
+RC=0
+OUT="$(cd "$SBX" && env -u AUTOPILOT_FLEET_TASK \
+  AUTOPILOT_ENDPOINT_GLM_LOCAL_URL="http://127.0.0.1:9" \
+  ANTHROPIC_BASE_URL="http://127.0.0.1:9" ANTHROPIC_AUTH_TOKEN="fake-sealrev-token-$$" \
+  PATH="$SEALREV_BIN:$PATH" \
+  "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner local --model GLM-5.3-Flash --endpoint glm_local \
+  --prompt-file "$REVIEW_BRIEF" --context-window off --branch feat/sealed-review-refused \
+  --worktree-parent "$WTPARENT" 2>"$TEST_TMP/sealrev-refused.err")" || RC=$?
+printf '%s\n' "$OUT" > "$TEST_TMP/sealrev-refused.out"
+result_json "$TEST_TMP/sealrev-refused.out" > "$TEST_TMP/sealrev-refused.json"
+assert_eq "$RC" "2" "review-purpose brief on the sealed route exits 2 (stderr $(tail -c 200 "$TEST_TMP/sealrev-refused.err"))"
+assert_eq "$(jget "$TEST_TMP/sealrev-refused.json" status)" "precondition_failed" "sealed review refusal reports precondition_failed"
+assert_eq "$(jget "$TEST_TMP/sealrev-refused.json" worktree)" "null" "sealed review refusal reports no worktree"
+assert_contains "$(cat "$TEST_TMP/sealrev-refused.err")$(cat "$TEST_TMP/sealrev-refused.json")" "dispatch-review.sh" "sealed review refusal names scripts/dispatch-review.sh"
+assert_contains "$(cat "$TEST_TMP/sealrev-refused.err")$(cat "$TEST_TMP/sealrev-refused.json")" "$SEALREV_FRAGMENT" "sealed review refusal states the reason (no review base, diff invisible)"
+WT_AFTER="$(ls -A "$WTPARENT" | LC_ALL=C sort)"
+assert_eq "$WT_AFTER" "$WT_BEFORE" "sealed review refusal creates no worktree"
+if [ -e "$TEST_WORK/argv-sealrev-engine" ]; then
+  fail "sealed review refusal still started the fake engine"
+else
+  assert_eq "0" "0" "sealed review refusal never starts an engine"
+fi
+
+# ── refusal: same sealed route, no Role line — the seat names itself via the environment ──
+WT_BEFORE="$(ls -A "$WTPARENT" | LC_ALL=C sort)"
+rm -f "$TEST_WORK/argv-sealrev-engine"
+RC=0
+OUT="$(cd "$SBX" && env -u AUTOPILOT_FLEET_TASK \
+  AUTOPILOT_ENDPOINT_GLM_LOCAL_URL="http://127.0.0.1:9" \
+  ANTHROPIC_BASE_URL="http://127.0.0.1:9" ANTHROPIC_AUTH_TOKEN="fake-sealrev-env-token-$$" \
+  AUTOPILOT_DISPATCH_ROLE=reviewer \
+  PATH="$SEALREV_BIN:$PATH" \
+  "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner local --model GLM-5.3-Flash --endpoint glm_local \
+  --prompt-file "$PROMPT" --context-window off --branch feat/sealed-review-env-refused \
+  --worktree-parent "$WTPARENT" 2>"$TEST_TMP/sealrev-env-refused.err")" || RC=$?
+printf '%s\n' "$OUT" > "$TEST_TMP/sealrev-env-refused.out"
+result_json "$TEST_TMP/sealrev-env-refused.out" > "$TEST_TMP/sealrev-env-refused.json"
+assert_eq "$RC" "2" "AUTOPILOT_DISPATCH_ROLE=reviewer on the sealed route exits 2 (stderr $(tail -c 200 "$TEST_TMP/sealrev-env-refused.err"))"
+assert_eq "$(jget "$TEST_TMP/sealrev-env-refused.json" status)" "precondition_failed" "sealed review refusal via env role reports precondition_failed"
+assert_eq "$(jget "$TEST_TMP/sealrev-env-refused.json" worktree)" "null" "sealed review refusal via env role reports no worktree"
+assert_contains "$(cat "$TEST_TMP/sealrev-env-refused.err")$(cat "$TEST_TMP/sealrev-env-refused.json")" "dispatch-review.sh" "sealed review refusal via env role names scripts/dispatch-review.sh"
+WT_AFTER="$(ls -A "$WTPARENT" | LC_ALL=C sort)"
+assert_eq "$WT_AFTER" "$WT_BEFORE" "sealed review refusal via env role creates no worktree"
+if [ -e "$TEST_WORK/argv-sealrev-engine" ]; then
+  fail "sealed review refusal via env role still started the fake engine"
+else
+  assert_eq "0" "0" "sealed review refusal via env role never starts an engine"
+fi
+
+# ── control (照跑): the same sealed route does NOT block an ordinary implementer
+# brief, and an explicit --sandbox-root exam dispatch is NOT blocked by it either.
+# Only the refusal fragment's absence is asserted; everything after the refusal
+# point is out of this segment's scope.
+for SEALREV_CTL in plain exam; do
+  rm -f "$TEST_WORK/argv-sealrev-engine"
+  RC=0
+  SEALREV_ARGS=()
+  [ "$SEALREV_CTL" = exam ] && SEALREV_ARGS=(--sandbox-root exam)
+  OUT="$(cd "$SBX" && env -u AUTOPILOT_FLEET_TASK \
+    AUTOPILOT_ENDPOINT_GLM_LOCAL_URL="http://127.0.0.1:9" \
+    ANTHROPIC_BASE_URL="http://127.0.0.1:9" ANTHROPIC_AUTH_TOKEN="fake-sealrev-ctl-$SEALREV_CTL-token-$$" \
+    PATH="$SEALREV_BIN:$PATH" \
+    "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner local --model GLM-5.3-Flash --endpoint glm_local \
+    --prompt-file "$PROMPT" --context-window off --branch "feat/sealed-review-ctl-$SEALREV_CTL" \
+    --worktree-parent "$WTPARENT" \
+    ${SEALREV_ARGS[@]+"${SEALREV_ARGS[@]}"} 2>"$TEST_TMP/sealrev-ctl-$SEALREV_CTL.err")" || RC=$?
+  printf '%s\n' "$OUT" > "$TEST_TMP/sealrev-ctl-$SEALREV_CTL.out"
+  assert_not_contains "$(cat "$TEST_TMP/sealrev-ctl-$SEALREV_CTL.err")$(cat "$TEST_TMP/sealrev-ctl-$SEALREV_CTL.out")" "$SEALREV_FRAGMENT" "control ($SEALREV_CTL): implementer dispatch is not blocked by the sealed review refusal"
+done
+
 # ── bare cc-shim + listed endpoint, no --sandbox: sealed by default now ───────
 # The daily default no longer waits for an explicit --sandbox: the decision runs
 # after runner+endpoint resolve, so a bare cc-shim call on a listed endpoint

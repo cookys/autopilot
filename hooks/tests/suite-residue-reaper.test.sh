@@ -602,7 +602,6 @@ if git -C "$REPO_ROOT" worktree add --detach "$CASE22_WT" HEAD >/dev/null 2>&1; 
   # (keeps this test from polluting the real repo's worktree list on a
   # regression instead of just failing its own assertions).
   git -C "$REPO_ROOT" worktree remove --force "$CASE22_WT" >/dev/null 2>&1 || true
-  git -C "$REPO_ROOT" worktree prune >/dev/null 2>&1 || true
 else
   fail "case22: setup — git worktree add --detach failed, cannot exercise the dangling-admin-entry path"
 fi

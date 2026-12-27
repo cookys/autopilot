@@ -1127,9 +1127,13 @@ def add_worktree(repo_dir, worktree_root, commit_sha):
 
 
 def remove_worktrees(repo_dir, paths):
+    all_removed = True
     for path in paths:
-        run_command(["git", "-C", repo_dir, "worktree", "remove", "--force", path], repo_dir, check=False)
-    run_command(["git", "-C", repo_dir, "worktree", "prune"], repo_dir, check=False)
+        res = run_command(["git", "-C", repo_dir, "worktree", "remove", "--force", path], repo_dir, check=False)
+        if res.returncode != 0 and os.path.exists(path):
+            all_removed = False
+            print(f"warning: worktree not removed, kept at {path}: {(res.stderr or res.stdout or '').strip()}", file=sys.stderr)
+    return all_removed
 
 
 def check_worker_pgid(pgid):
@@ -1524,8 +1528,7 @@ def run_l1_analysis(
             l1_summary["override_status"] = verdict_msg
         return l1_summary
     finally:
-        remove_worktrees(repo_dir, created)
-        if remove_worktree_parent:
+        if remove_worktrees(repo_dir, created) and remove_worktree_parent:
             shutil.rmtree(worktree_root, ignore_errors=True)
 
 

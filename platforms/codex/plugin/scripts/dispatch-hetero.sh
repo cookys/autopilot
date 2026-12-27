@@ -6985,8 +6985,53 @@ target_precommit_json() {
   '
 }
 
+# 只移除本次建立的那一棵；移不掉就印路徑和原因並留著（不 --force、不 prune）。
+dispatch_remove_own_worktree() { # <repo> <path>
+  local _err
+  _err="$(LC_ALL=C git -C "$1" worktree remove -- "$2" 2>&1)" && return 0
+  if [ ! -e "$2" ]; then case "$_err" in *"is not a working tree"*) return 0 ;; esac; fi
+  printf 'dispatch-hetero: 工作樹沒有移除，保留在 %s：%s\n' "$2" "$_err" >&2
+}
+
+# 目錄所在的掛載點：直接讀一次掛載表取最長前綴。讀不到就失敗，不猜。
+_wt_mount_of() { # <existing dir>
+  local dir target best=""
+  dir="$(cd -P -- "$1" 2>/dev/null && pwd -P)" || return 1
+  while read -r _ _ _ _ target _; do
+    printf -v target '%b' "$target"
+    case "$dir/" in
+      "${target%/}/"*) if [ "${#target}" -ge "${#best}" ]; then best="$target"; fi ;;
+    esac
+  done < /proc/self/mountinfo || return 1
+  [ -n "$best" ] || return 1
+  printf '%s' "$best"
+}
+
+# 印出「無法確認這個目錄真的不在」的原因；確認得了就什麼都不印。
+# 隔離環境的遮蔽掛載會讓別人的工作樹看起來不存在。
+_wt_holder_unconfirmed_reason() { # <path>
+  local path="$1" parent real_parent fstype common parent_mount repo_mount
+  parent="$(dirname -- "$path")"
+  case "$path" in /run/user/*|/dev/shm/*) printf '%s' "路徑在沙箱會遮蔽的 /run/user 或 /dev/shm 底下"; return 0 ;; esac
+  [ -d "$parent" ] || { printf '上層目錄 %s 看不到' "$parent"; return 0; }
+  real_parent="$(cd -P -- "$parent" 2>/dev/null && pwd -P)" || real_parent=""
+  parent_mount="$(_wt_mount_of "$parent")" || parent_mount=""
+  if [ -z "$real_parent" ] || [ -z "$parent_mount" ]; then printf '上層目錄 %s 的掛載點無法判讀' "$parent"; return 0; fi
+  if [ "$parent_mount" = "$real_parent" ]; then printf '上層目錄 %s 是掛載點' "$parent"; return 0; fi
+  fstype="$(stat -f -c %T -- "$parent" 2>/dev/null)" || fstype=""
+  case "$fstype" in ''|tmpfs|ramfs) printf '上層目錄 %s 的檔案系統是 %s' "$parent" "${fstype:-無法判讀}"; return 0 ;; esac
+  # 上層任何一層被另外掛載時，持有者和倉庫的共用 git 目錄會落在不同掛載點。
+  common="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || common=""
+  repo_mount=""
+  if [ -n "$common" ]; then repo_mount="$(_wt_mount_of "$common")" || repo_mount=""; fi
+  if [ -z "$repo_mount" ] || [ "$parent_mount" != "$repo_mount" ]; then
+    printf '上層目錄 %s 的掛載點（%s）和倉庫的（%s）不同' "$parent" "$parent_mount" "${repo_mount:-無法判讀}"
+  fi
+  return 0
+}
+
 run_target_precommit() {
-  local base="$1" tip="$2" setting timeout_s top hooks_path hook hook_rel tmp out rc=0 git_dir index_path cfg_path
+  local base="$1" tip="$2" setting timeout_s top hooks_path hook hook_rel tmp out rc=0 git_dir index_path cfg_path tree_loaded=0
   TARGET_PRECOMMIT_STATUS="skipped"; TARGET_PRECOMMIT_HOOK=""; TARGET_PRECOMMIT_RC=""; TARGET_PRECOMMIT_TAIL="no new commits"
   [ "${AUTOPILOT_TARGET_PRECOMMIT_TEST_SKIP:-0}" = 1 ] && { TARGET_PRECOMMIT_TAIL="disabled by test negative control"; return 0; }
   [ -n "$base" ] && [ -n "$tip" ] && [ "$base" != "$tip" ] || return 0
@@ -7018,6 +7063,7 @@ run_target_precommit() {
     || { [ "${SCRATCH:-0}" -ne 1 ] && ! git -C "$tmp" read-tree -m -u "$tip" >>"$out" 2>&1; }; then
     rc=1
   else
+    tree_loaded=1
     git_dir="$(git -C "$tmp" rev-parse --absolute-git-dir 2>/dev/null)"
     index_path="$(git -C "$tmp" rev-parse --path-format=absolute --git-path index 2>/dev/null)"
     timeout --signal=TERM --kill-after=2 "${timeout_s}s" env GIT_DIR="$git_dir" GIT_WORK_TREE="$tmp" GIT_INDEX_FILE="$index_path" \
@@ -7034,8 +7080,9 @@ const text = secrets.redactOutput(fs.readFileSync(process.argv[3], 'utf8'));
 process.stdout.write(text.split(/\r?\n/).slice(-20).join('\n'));
 NODE
   )"
-  git -C "$top" worktree remove --force "$tmp" >/dev/null 2>&1 || true
-  git -C "$top" worktree prune >/dev/null 2>&1 || true
+  # 這棵的 index 就是已提交的 tip：HEAD 移到 tip 後，hook 沒改東西就是乾淨的，一般 remove 即可。
+  if [ "$tree_loaded" -eq 1 ]; then git -C "$tmp" reset --quiet --soft "$tip" >/dev/null 2>&1 || true; fi
+  dispatch_remove_own_worktree "$top" "$tmp"
   rm -f -- "$out" "$cfg_path"
 }
 
@@ -16560,12 +16607,15 @@ elif [ "$WORKTREE_REUSED" -eq 0 ] && [ "$REUSE_BRANCH_TIP_RESOLVED" -eq 1 ]; the
     esac
   done < <(git worktree list --porcelain -z 2>/dev/null)
   if [ -n "$_rb_holder" ] && [ ! -e "$_rb_holder" ]; then
-    # Stale holder (01M9SR04N8KPJG6QNF0NPXWRNR item 4): the registration names a checkout
-    # whose directory is gone (reaped by hand, tmp wipe). Nothing on disk is touched by
-    # `git worktree prune` (it drops only registrations with a missing dir; locked entries
-    # survive), so attach the existing branch back instead of forking a -c<nonce> branch.
-    # Re-read the listing after the prune: only a holder that is really gone is released.
-    git worktree prune >/dev/null 2>&1 || true
+    # 目錄看不到不等於不在（隔離環境會遮住）。確認得了才移除這一條分支的登記，確認不了就停下。
+    _rb_why="$(_wt_holder_unconfirmed_reason "$_rb_holder")"
+    if [ -n "$_rb_why" ]; then
+      exec {REUSE_BRANCH_LOCK_FD}>&- || true
+      REUSE_BRANCH_LOCK_FD=""
+      _wt_lock_fail "無法確認 ${BRANCH} 原本的工作樹真的不在（${_rb_holder}：${_rb_why}），沒有移除登記。確認目錄已刪除後執行 git worktree remove -- '${_rb_holder}' 再重派"
+    fi
+    _rb_rm_out="$(LC_ALL=C git worktree remove -- "$_rb_holder" 2>&1)" \
+      || printf 'dispatch-hetero: 工作樹登記沒有移除，保留 %s：%s\n' "$_rb_holder" "$_rb_rm_out" >&2
     _rb_holder=""
     _rb_path=""
     while IFS= read -r -d '' _rb_record; do
@@ -22815,7 +22865,7 @@ dispatch_detached_run() {
     declare -p WORKER_ENV_ALLOWLIST_BASE WORKER_ENV_ALLOWLIST_CCSHIM WORKER_ENV_ALLOWLIST_CNATIVE_LEGACY WORKER_ENV_ALLOWLIST_CNATIVE_ACCOUNT WORKER_ENV_ALLOWLIST_CODEX WORKER_ENV_ALLOWLIST_GROK WORKER_ENV_ALLOWLIST_AGY WORKER_ENV_ALLOWLIST_QODER WORKER_ENV_ALLOWLIST_OPENCODE WORKER_ENV_ALLOWLIST_KIMI_CLI WORKER_ENV_ALLOWLIST_BROKER WORKER_ENV_ALLOWLIST_PI WORKER_ENV_CNATIVE_ACCOUNT 2>/dev/null || true
     declare -p NONCLAUDE_HOME_DENY_LIB_DIR NONCLAUDE_HOME_DENY_JS NONCLAUDE_HOME_DENY_ACTIVE NONCLAUDE_HOME_DENY_DISABLED NONCLAUDE_HOME_DENY_PREPARED NONCLAUDE_HOME_DENY_RUNNER NONCLAUDE_HOME_DENY_BWRAP_BIN NONCLAUDE_HOME_DENY_BWRAP_ARGS NONCLAUDE_HOME_DENY_WRITABLE NONCLAUDE_HOME_DENY_PREFIX NONCLAUDE_HOME_DENY_TARGETS NONCLAUDE_HOME_DENY_ORIG_CLAUDE_CONFIG_DIR NONCLAUDE_HOME_DENY_TMPDIR NONCLAUDE_HOME_DENY_CODEX_HOME NONCLAUDE_HOME_DENY_ERR CLAUDE_HOME_DENY_HITS CLAUDE_HOME_DENY_SCANNED 2>/dev/null || true
     declare -f nonclaude_home_deny_is_claude_runner _nonclaude_home_deny_real_dir nonclaude_home_deny_prepare_scratch_tmp nonclaude_home_deny_require_regular_auth nonclaude_home_deny_prepare_codex_home nonclaude_home_deny_cleanup nonclaude_home_deny_build_prefix nonclaude_home_deny_prepare nonclaude_home_deny_scan_logs ap_fleet_tmux_mask_into ap_fleet_tmux_unsetenv_into 2>/dev/null || true
-    declare -f wt_gitfile_resolve wt_gitfile_check _wt_safe_run _wt_git target_precommit_setting host_tip_verify_mode target_precommit_json run_target_precommit 2>/dev/null || true
+    declare -f wt_gitfile_resolve wt_gitfile_check _wt_safe_run _wt_git target_precommit_setting host_tip_verify_mode target_precommit_json run_target_precommit dispatch_remove_own_worktree 2>/dev/null || true
     declare -f oc_plan_drop oc_janitor_start oc_janitor_release current_runner_name sandbox_preflight sandbox_nested_repo sandbox_outbox_setup sandbox_outbox_end_line sandbox_build_out_setup sandbox_build_out_apply sandbox_build_out_cleanup sandbox_setup sandbox_teardown sandbox_count_denied sandbox_count_blocked sandbox_json sandbox_gate_bins_json _gb_json_escape _gb_abs_path reap_cnative_config_dir reap_sandbox_config_dir codeforge_collect_claude_dir opencode_seal_auth_path opencode_seal_mount_ok opencode_seal_step_fail opencode_seal_short_sock_root opencode_seal_base_mount_args opencode_seal_resolve_exec opencode_seal_ensure_node_mounts opencode_seal_preflight opencode_seal_version_probe opencode_seal_git_setup opencode_seal_proxy_alive opencode_seal_proxy_err_last opencode_seal_add_bind opencode_seal_state_under opencode_seal_setup ccshim_exam_seal_setup local_sandbox_endpoint_no_token 2>/dev/null || true
     # token_seat_guard (lib/token-seat.sh) is called inside run_agent's claude branches; without it the
     # detached child dies with "command not found" before the claude worker starts.

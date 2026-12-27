@@ -162,7 +162,7 @@ RB="$TMP/reg-boot"; mk_wt "$RB" docs
 # P1 is HEAD itself
 RP="$TMP/reg-p1";   mk_wt "$RP" project
 RW="$TMP/reg-symlink"; mk_wt "$RW" docs
-trap 'git -C "$REPO_ROOT" worktree remove --force "$RB" 2>/dev/null; git -C "$REPO_ROOT" worktree remove --force "$RP" 2>/dev/null; git -C "$REPO_ROOT" worktree remove --force "$RW" 2>/dev/null; git -C "$REPO_ROOT" worktree prune; rm -rf "$TMP"; cleanup_test_tmp' EXIT
+trap 'git -C "$REPO_ROOT" worktree remove --force "$RB" 2>/dev/null; git -C "$REPO_ROOT" worktree remove --force "$RP" 2>/dev/null; git -C "$REPO_ROOT" worktree remove --force "$RW" 2>/dev/null; rm -rf "$TMP"; cleanup_test_tmp' EXIT
 eq "bootstrap registry: backlog -> docs/" "docs/BACKLOG.md" "$(bash "$R" --target "$RB" --field backlog)"
 eq "bootstrap registry: index -> docs/"   "docs/projects/INDEX.md" "$(bash "$R" --target "$RB" --field index)"
 eq "bootstrap registry: source is registry" "registry" "$(bash "$R" --target "$RB" --field source)"

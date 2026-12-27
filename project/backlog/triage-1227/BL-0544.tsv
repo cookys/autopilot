@@ -1,0 +1,1 @@
+BL-0544	DONE	scripts/mechanical-reroute-report.js:75	byModelRole[model][role] = (byModelRole[model][role] || 0) + 1;	報告原先只按 seat/role/subagent_type 分組、shadow 帳雖記 model 卻出不了 model×role 結論；現補 by_model 與 by_model_role 彙總並由紅測試轉綠。

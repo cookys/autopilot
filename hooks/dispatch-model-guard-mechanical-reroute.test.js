@@ -138,6 +138,8 @@ assert.strictEqual(decision(bad), undefined);
 const rep = spawnSync(process.execPath, [REPORT, '--json', '--since', '1h'], { encoding: 'utf8', env: baseEnv({}) });
 const rj = JSON.parse(rep.stdout);
 assert.ok(rj.total >= 3 && rj.by_seat.lead >= 1 && rj.by_role.stats >= 1 && rj.by_subagent_type['general-purpose'] >= 1);
+assert.ok(rj.by_model && rj.by_model.sonnet >= 1, 'report must break down by model');
+assert.ok(rj.by_model_role && rj.by_model_role.sonnet && rj.by_model_role.sonnet.stats >= 1, 'report must break down by model x role');
 const old = JSON.stringify({ ts: '2000-01-01T00:00:00Z', seat: 'pm', role: 'docs', subagent_type: 'x' });
 fs.appendFileSync(logPath, old + '\n');
 const rj2 = JSON.parse(spawnSync(process.execPath, [REPORT, '--json'], { encoding: 'utf8', env: baseEnv({}) }).stdout);

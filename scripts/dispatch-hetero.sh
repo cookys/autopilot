@@ -9909,15 +9909,21 @@ _fb_eval_candidate() { # $1 runner, $2 model, $3 row effort, $4 row endpoint
 local_busy_fallback() { # $1 slot reason, $2 slot detail (every candidate's failure)
   # Unreachable is not busy: without the opt-in, a local seat that cannot be reached ends the run.
   if [ "${ALLOW_CLOUD_FALLBACK:-0}" != "1" ] && [ "${1:-}" = "no_free_slot" ]; then
-    # endpoint_not_ready / lease_query_failed:unreachable mean no local endpoint is configured on
-    # this host; that keeps the cloud default (local-default case e).
+    # endpoint_not_ready / lease_query_failed:unconfigured are exempt (local-default case e) only
+    # when EVERY candidate segment is one of them; any other failure needs the opt-in.
     case "${2:-}" in
-      *lease_query_failed:unreachable*) ;;
       *health_probe_failed*|*lease_query_failed*)
-        printf 'engine_unavailable: local/%s reason %s\n' "${MODEL:-}" "$1"
-        printf '%s\n' "${LOCAL_FALLBACK_JSON:-$1}"
-        record_task_fail_line "engine_unavailable" "" "local unreachable; cloud fallback not allowed"
-        exit 1 ;;
+        local _d="${2#health_probe_failed:}" _seg _segs=() _real=0
+        IFS=';' read -r -a _segs <<< "$_d"
+        for _seg in "${_segs[@]}"; do
+          case "${_seg#*=}" in ''|endpoint_not_ready|lease_query_failed:unconfigured) ;; *) _real=1 ;; esac
+        done
+        if [ "$_real" = 1 ]; then
+          printf 'engine_unavailable: local/%s reason %s\n' "${MODEL:-}" "$1"
+          printf '%s\n' "${LOCAL_FALLBACK_JSON:-$1}"
+          record_task_fail_line "engine_unavailable" "" "local unreachable; cloud fallback not allowed"
+          exit 1
+        fi ;;
     esac
   fi
   [ -z "${PACE_ROLE:-}" ] || return 1
@@ -9988,7 +9994,7 @@ process.stdout.write(JSON.stringify({
   fallback: { from: "local@" + fromModel + "#" + fromEndpoint, to: toRung, reason: reason },
   probe: null,
   skipped,
-}));
+  }));
 ' "$_fb_from_model" "$_fb_from_endpoint" "$_reason" "$_detail" "$_fb_trigger" "$_fb_to_rung" "${_fb_skipped[@]}")" || FELL_BACK_JSON=""
   if [ -z "$FELL_BACK_JSON" ]; then
     printf 'engine_unavailable: %s/%s reason %s\n' "$_fb_sel_runner" "$_fb_sel_model" "$_reason"

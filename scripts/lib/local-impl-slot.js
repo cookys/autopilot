@@ -252,7 +252,7 @@ async function acquireLocalLease(opts = {}) {
   const token = info.tokenEnv && env[info.tokenEnv] ? String(env[info.tokenEnv]) : '';
   const fail = (detail, status = null, reason = 'no_free_slot') => ({ choose: false, reason, detail, local_slots: null,
     local_lease: { id: null, granted: false, status, heartbeats: 0, released: false, detail } });
-  if (!info.ready || !base || !token) return fail('lease_query_failed:unreachable');
+  if (!info.ready || !base || !token) return fail('lease_query_failed:unconfigured');
   const parsedTtl = Number.parseInt(env.AUTOPILOT_LOCAL_LEASE_TTL_S || '180', 10);
   const ttl = Number.isInteger(parsedTtl) && parsedTtl > 0 ? parsedTtl : 180;
   const body = { model: opts.family || 'qwen', ...(opts.backend ? { backend: opts.backend } : {}), est_context_tokens: 8192, ttl_s: ttl };

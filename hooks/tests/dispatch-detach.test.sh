@@ -494,25 +494,28 @@ EOF
 chmod +x "$STUB_OK"
 make_agy_stub_versioned "$STUB_OK"
 
-normalize() { # strip run-volatile fields (commit sha / worktree / agent_log / branch /
-  # observability run_id + wall_secs — Stage 1 additive fields, volatile per run; plus
-  # the closeout block's own run_id/record/kept-path and artifacts_cleaned.at, which
-  # differ between two runs even on the same code path) → stable text. The `g` flags
-  # matter: the result JSON is one line, so a bare s/// would only wash the first
-  # occurrence and leave the closeout copy volatile.
-  printf '%s' "$1" | sed -E \
-    -e 's/"commit" *: *"[0-9a-f]{40}"/"commit": "SHA"/g' \
-    -e 's#"worktree" *: *"[^"]*"#"worktree": "WT"#g' \
-    -e 's#"agent_log" *: *"[^"]*"#"agent_log": "LOG"#g' \
-    -e 's#"branch" *: *"[^"]*"#"branch": "BR"#g' \
-    -e 's#"name" *: *"[^"]*"#"name": "BR"#g' \
-    -e 's#"run_id" *: *"[^"]*"#"run_id": "RID"#g' \
-    -e 's#"evidence_pack" *: *"[^"]*"#"evidence_pack": "EP"#g' \
-    -e 's#"wall_secs" *: *[0-9]+#"wall_secs": W#g' \
-    -e 's#"record" *: *"[^"]*"#"record": "REC"#g' \
-    -e 's#"path" *: *"[^"]*"#"path": "PATH"#g' \
-    -e 's#"at" *: *"[^"]*"#"at": "AT"#g' \
-    -e 's#"ms" *: *[0-9]+#"ms": 0#g'
+normalize() { # Mask ONLY identified run-volatile values, by exact JSON path.
+  # The old sed version rewrote every "name"/"path"/"branch" value anywhere in
+  # the one-line JSON, so a real divergence in closeout.branch.name,
+  # closeout.worktree.path, top-level path, or any nested path was silently
+  # washed away. Mask the volatile fields that are volatile for a known
+  # reason (per-run commit / worktree / agent_log / run_id / wall clock /
+  # evidence_pack path, plus closeout's record path and artifacts_cleaned
+  # timestamp/ms) and leave every other field -- including every other
+  # name/path -- compared verbatim. Branch identity is asserted separately
+  # below, because the two runs deliberately use different branches.
+  printf '%s' "$1" | jq -c '
+    .commit = "SHA" | .worktree = "WT" | .agent_log = "LOG" | .branch = "BR"
+    | if has("path") then .path = "WT" else . end
+    | .run_id = "RID" | .wall_secs = 0 | .evidence_pack = "EP"
+    | if .closeout then
+        .closeout.worktree.path = "WT" | .closeout.branch.name = "BR"
+        | .closeout.run_id = "RID" | .closeout.record = "REC"
+      else . end
+    | if .artifacts_cleaned then
+        .artifacts_cleaned.at = "AT" | .artifacts_cleaned.run_id = "RID"
+        | .artifacts_cleaned.ms = 0
+      else . end'
 }
 
 # Baseline: a NO-coords run (unambiguously the legacy inline path).
@@ -528,6 +531,23 @@ OUT_OFF="$(cd "$SBX" && DISPATCH_DETACH=0 bash "$SCRIPT" --no-verify-tip --no-ve
 assert_eq "$EXIT_BASE" "$EXIT_OFF" "DISPATCH_DETACH=0: exit code matches the legacy inline path"
 assert_eq "0" "$EXIT_OFF" "DISPATCH_DETACH=0: committed success exit 0"
 assert_eq "$(normalize "$OUT_BASE")" "$(normalize "$OUT_OFF")" "DISPATCH_DETACH=0: stdout JSON byte-identical to inline (modulo run-volatile paths)"
+# Checks the blanket name/path normalization used to skip: each run must report
+# ITS OWN branch, in both the top-level and closeout copies, and the kept
+# worktree path must agree across top-level worktree/path and
+# closeout.worktree.path, and still exist on disk.
+assert_eq "feat/inline-base" "$(printf '%s' "$OUT_BASE" | jq -r '.branch' 2>/dev/null)" "inline baseline: top-level branch is the invoked branch"
+assert_eq "feat/inline-off" "$(printf '%s' "$OUT_OFF" | jq -r '.branch' 2>/dev/null)" "DISPATCH_DETACH=0: top-level branch is the invoked branch"
+assert_eq "feat/inline-base" "$(printf '%s' "$OUT_BASE" | jq -r '.closeout.branch.name' 2>/dev/null)" "inline baseline: closeout branch name is the invoked branch"
+assert_eq "feat/inline-off" "$(printf '%s' "$OUT_OFF" | jq -r '.closeout.branch.name' 2>/dev/null)" "DISPATCH_DETACH=0: closeout branch name is the invoked branch"
+assert_eq "$(printf '%s' "$OUT_OFF" | jq -r '.worktree' 2>/dev/null)" "$(printf '%s' "$OUT_OFF" | jq -r '.path' 2>/dev/null)" "DISPATCH_DETACH=0: top-level path agrees with worktree"
+assert_eq "$(printf '%s' "$OUT_OFF" | jq -r '.worktree' 2>/dev/null)" "$(printf '%s' "$OUT_OFF" | jq -r '.closeout.worktree.path' 2>/dev/null)" "DISPATCH_DETACH=0: closeout worktree path agrees with worktree"
+assert_eq "true" "$(printf '%s' "$OUT_OFF" | jq -r '.closeout.worktree.kept' 2>/dev/null)" "DISPATCH_DETACH=0: closeout worktree kept flag is true"
+[ -d "$(printf '%s' "$OUT_OFF" | jq -r '.worktree' 2>/dev/null)" ] || fail "DISPATCH_DETACH=0: kept worktree path exists on disk"
+# New contract for the worktree-count change (was: closeout removed the
+# worktree, count 0): closeout is record-only, so a committed tip is kept
+# (count 1, asserted in (h)/(h2)) and removal is deferred to reap/sweep.
+# Pin the reason, not just the count, so a keep for the wrong reason fails.
+assert_contains "$OUT_OFF" 'committed_tip' "DISPATCH_DETACH=0: kept worktree carries the committed_tip reason"
 # A committed tip's worktree is kept until merge / lane end (dispatch-residue
 # closeout reason committed_tip) — the inline path reports the kept path, not
 # null. Detach also keeps it, so the kept claim alone does not prove the inline

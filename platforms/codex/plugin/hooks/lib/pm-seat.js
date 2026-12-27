@@ -69,6 +69,9 @@ const APPROVAL_PATTERN = /\b(approve|approval|approves|approvals)\b/i;
 // `-`/`_`/` ` separated, e.g. fleet-approve, fleet_approval, fleet approve). Other
 // approval-bearing rules are NOT fleet-approve.
 const FLEET_APPROVE_RE = /\bfleet[-_ ]?(?:approve|approval)s?\b|\b(?:approve|approval)s?[-_ ]?fleet\b/i;
+// Global form for stripping EVERY fleet-approve phrase, so a separate non-fleet
+// approval in the same rule is still seen by the approval check below.
+const FLEET_APPROVE_GLOBAL_RE = /\bfleet[-_ ]?(?:approve|approval)s?\b|\b(?:approve|approval)s?[-_ ]?fleet\b/gi;
 function isFleetApprove(rule) {
   return FLEET_APPROVE_RE.test(String(rule || ''));
 }
@@ -213,8 +216,10 @@ function isNeverBypass(rule) {
   const r = String(rule || '');
   if (!r) return false;
   if (NEVER_BYPASS_PATTERNS.some((re) => re.test(r))) return true;
-  // Approval rules stay never-bypassed, except a fleet-approve rule (see above).
-  if (APPROVAL_PATTERN.test(r) && !isFleetApprove(r)) return true;
+  // Approval rules stay never-bypassed, except a fleet-approve phrase: exempt only
+  // that phrase, then re-check the remainder — a separate non-fleet approval in
+  // the same rule (e.g. `fleet-approve expense-approval`) stays never-bypassed.
+  if (APPROVAL_PATTERN.test(r.replace(FLEET_APPROVE_GLOBAL_RE, ' '))) return true;
   return false;
 }
 

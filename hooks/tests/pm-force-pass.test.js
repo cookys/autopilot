@@ -589,6 +589,32 @@ test('lib: fleet approve is exempt from the approval never-bypass — a PM seat 
   }
 });
 
+// A fleet-approve phrase in the same rule must not exempt a separate non-fleet
+// approval in that rule: only the fleet-approve phrase is exempt, the remaining
+// approval match stays never-bypassed. Red before the fix (isFleetApprove exempted
+// the whole rule), green after (approval re-checked on the fleet-approve-stripped rule).
+test('lib: a fleet-approve phrase does not exempt a separate non-fleet approval in the same rule', () => {
+  for (const rule of ['fleet-approve expense-approval', 'expense-approval fleet-approve', 'fleet approve approval', 'fleet-approval go-approval', 'approve-fleet expense-approve']) {
+    assert.equal(pmSeat.isNeverBypass(rule), true, `${rule} must never be bypassed: the non-fleet approval remains`);
+  }
+  for (const rule of ['fleet-approve', 'fleet approve fleet-approval', 'fleet-approve fleet-approvals']) {
+    assert.equal(pmSeat.isNeverBypass(rule), false, `${rule} is fleet-approve only and may be bypassed`);
+  }
+  const home = mkScratch('pm-note-mixed-approve-');
+  try {
+    writeDecisions(home, PM, []);
+    const env = { FLEET_ADDRESS: PM, HOME: home, AUTOPILOT_FLEET_STATE_DIR: path.join(home, 'fleet-state') };
+    assert.deepEqual(
+      pmSeat.notePass({ toolName: 'mcp__fleet__task_cancel', toolInput: { task_id: ID26, note: 'operator override' }, hook: 'h', rule: 'fleet-approve expense-approval', env }),
+      { ok: false, why: 'never-bypass' },
+      'the mixed rule stays refused even for the PM seat with a note',
+    );
+    assert.equal(passLines(home).length, 0, 'no audit line for the refused mixed rule');
+  } finally {
+    rmScratch(home);
+  }
+});
+
 // The other red lines stay closed: tier-2, credentials/keys and claude-home are still never
 // bypassed, even for a PM seat with a qualifying note.
 test('lib: the other red lines are still never-bypassed for a PM seat with a note', () => {

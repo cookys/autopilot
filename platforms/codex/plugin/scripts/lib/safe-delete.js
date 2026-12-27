@@ -143,6 +143,7 @@ const REASON_CODES = new Set([
   // leg that REPLACES the merged-to-mainline leg, and the batch-wide gate.
   'not_on_registered_branch',
   'registration_invalid',
+  'removal_record_failed',
 ]);
 
 function gitEnv(opts = {}) {
@@ -3653,29 +3654,66 @@ function runRegisteredList({ items, listSha256, registration, task, repo, yes, c
           row.deletable = false;
           row.reasons = j.reasons;
         } else {
-          const d = deleteWorktree({
-            path: item.path,
+          // Record-first: an intent row carrying the pre-delete head must land
+          // before deleteWorktree; no readable head or no writable record
+          // keeps the tree and reports removal_record_failed.
+          const intentHead = typeof j.head === 'string' && /^[0-9a-f]{40}$/.test(j.head) ? j.head
+            : (typeof item.head === 'string' && /^[0-9a-f]{40}$/.test(item.head) ? item.head : null);
+          const intentOk = Boolean(intentHead) && logWorktreeRemoval({
+            remover: 'safe-delete.js',
             repo: itemRepo,
-            ctx,
-            expect: { head: item.head, branch: null, markerSha256: null },
-            registeredMode: true,
+            path: row.path,
+            branch: j.branch || null,
+            reason: 'registered_list',
+            lock: 'held_by_us',
+            live_pids: [],
+            outcome: 'intent',
+            head: intentHead,
+            registration,
           });
-          row.deletable = d.deletable;
-          row.reasons = d.reasons;
-          row.removed = Boolean(d.removed);
-          if (row.removed) {
-            deleted += 1;
-            logWorktreeRemoval({
-              remover: 'safe-delete.js',
+          if (!intentOk) {
+            row.deletable = false;
+            row.reasons = dedupeReasons([...j.reasons, 'removal_record_failed']);
+            row.removed = false;
+          } else {
+            const d = deleteWorktree({
+              path: item.path,
               repo: itemRepo,
-              path: row.path,
-              branch: d.branch || null,
-              reason: 'registered_list',
-              lock: 'held_by_us',
-              live_pids: [],
-              outcome: 'removed',
-              registration,
+              ctx,
+              expect: { head: item.head, branch: null, markerSha256: null },
+              registeredMode: true,
             });
+            row.deletable = d.deletable;
+            row.reasons = d.reasons;
+            row.removed = Boolean(d.removed);
+            if (row.removed) {
+              deleted += 1;
+              logWorktreeRemoval({
+                remover: 'safe-delete.js',
+                repo: itemRepo,
+                path: row.path,
+                branch: d.branch || null,
+                reason: 'registered_list',
+                lock: 'held_by_us',
+                live_pids: [],
+                outcome: 'removed',
+                head: intentHead,
+                registration,
+              });
+            } else {
+              logWorktreeRemoval({
+                remover: 'safe-delete.js',
+                repo: itemRepo,
+                path: row.path,
+                branch: d.branch || null,
+                reason: 'registered_list',
+                lock: 'held_by_us',
+                live_pids: [],
+                outcome: 'failed',
+                head: intentHead,
+                registration,
+              });
+            }
           }
         }
       }

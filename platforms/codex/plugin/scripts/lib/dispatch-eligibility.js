@@ -107,9 +107,15 @@ function eligibilityVerdict(row, ctx) {
   // (the caller owns the I/O; null = unreadable).
   // ctx.approvals(row) returns { status: 'ok', approvals: [...] } or
   // { status: 'unreadable' }. Unmarked rows make no show/approvals calls.
+  // The marker decision eligibility made from the QUEUE row, carried on a
+  // successful verdict so a later final gate (a spawned pinned child) reuses
+  // THIS decision instead of re-fetching the queue and falling back to the
+  // show row when that fetch fails or omits the task.
+  let decidedMark = null
   if (!c.manual) {
     if (!c.optin) return { ok: false, reason: 'no_refill_optin' } // fail closed: no opt-in evidence
     const mark = refillMark(row, c.optin.list)
+    decidedMark = mark
     if (mark === 'out' || mark === 'weird') return { ok: false, reason: 'no_refill_optin' }
     if (mark === 'unmarked' && (c.optin.listStatus === 'unreadable' || c.optin.listStatus === 'bad_format')) {
       return { ok: false, reason: 'no_refill_optin' } // broken list must not swallow a `no`
@@ -146,7 +152,7 @@ function eligibilityVerdict(row, ctx) {
     // field on the queue row must not hide a live_service body from `show`.
     if (isLiveService(row) || (shown && isLiveService(shown))) return { ok: false, reason: 'live_service' }
   }
-  return { ok: true }
+  return decidedMark ? { ok: true, mark: decidedMark } : { ok: true }
 }
 
 // The stderr line the dispatch-refill entries print for one verdict. The sweep does not

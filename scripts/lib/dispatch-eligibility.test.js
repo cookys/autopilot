@@ -217,6 +217,11 @@ test('default 3: unmarked passes only with cmd done_when, no wait, not live', ()
   assert.equal(eligibilityVerdict(row({}), defCtx({ done_when: { items: [{ text: 'cmd git status =~ clean' }] } })).ok, true)
 })
 
+test('successful verdict carries the queue-row mark for the final gate', () => {
+  assert.equal(eligibilityVerdict(row({}), defCtx(CMD_SHOW)).mark, 'unmarked')
+  assert.equal(eligibilityVerdict(row({ refill_ok: true }), defCtx(CMD_SHOW)).mark, 'in')
+})
+
 test('default 4: non-boolean weird values never default in', () => {
   for (const v of ['true', 1, { x: true }]) {
     assert.equal(eligibilityVerdict(row({ refill_ok: v }), defCtx(CMD_SHOW)).reason, 'no_refill_optin')

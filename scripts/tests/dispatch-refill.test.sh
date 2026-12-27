@@ -1875,6 +1875,39 @@ out="$(AUTOPILOT_REFILL_OK_FILE="$SHOW_FALSE_LIST" bash "$REPO_ROOT/scripts/disp
 assert_eq "$rc" '0' 'show-only-false: queue-unmarked default-eligible pin is admitted by the final gate'
 assert_contains "$out" "dry-run seat=alpha task=$SHOW_FALSE_ID" 'show-only-false: the pin reaches dry-run dispatch'
 assert_not_contains "$out" 'reason=no_refill_optin' 'show-only-false: show-only refill_ok:false does not veto the queue decision'
+# ---- --target: eligibility mark propagates to the spawned pinned child ----
+# The round's eligibility reads an unmarked queue row and accepts the cmd
+# default; every later queue query (the child's gate re-fetch) fails or omits
+# the task, and task show carries refill_ok:false. The child must reuse the
+# mark eligibility made, not fall back to the show row. Pre-fix the child
+# refused no_refill_optin and ticket-run never ran.
+MARK_ID="01Z${X22}G"
+MARK_QC="$TEST_TMP/mark-queue-calls"; : > "$MARK_QC"
+cat > "$AUTOPILOT_FLEET_BIN" <<STUB
+#!/usr/bin/env bash
+case "\$1 \$2" in
+ 'task list')
+   n=\$(wc -l < "$MARK_QC" 2>/dev/null || echo 0); echo x >> "$MARK_QC"
+   if [ "\${n:-0}" -le 1 ]; then
+     echo '[{"task_id":"$MARK_ID","title":"mark-prop","state":"open","waiting_on":null,"priority":"P1","created_at":"2026-12-12T01:00:00Z"}]'
+   else exit 1; fi ;;
+ 'tasks --assignee') echo '[]' ;;
+ 'lock acquire') echo "acquired: \$3" ;;
+ 'lock release') echo "released: \$3" ;;
+  'task show') echo '{"title":"mark-prop","state":"open","waiting_on":null,"size":"S","priority":"P0","refill_ok":false,"done_when_items":["cmd echo hi =~ hi"]}' ;;
+ 'task approvals') printf '%s\n' '{"approvals":[]}' ;;
+ *) exit 0 ;;
+esac
+STUB
+chmod +x "$AUTOPILOT_FLEET_BIN"
+rm -f "$HOME/target-calls" "$AUTOPILOT_STATE_DIR/refill-census.jsonl" "$AUTOPILOT_STATE_DIR/refill-sweep-starts.jsonl" "$AUTOPILOT_STATE_DIR/refill-sweep-failures.jsonl"
+rm -rf "$AUTOPILOT_STATE_DIR/refill-leases"
+out="$(AUTOPILOT_REFILL_OK_FILE="$TEST_TMP/no-such-mark-list.tsv" bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat t-markprop --repo-root "$TEST_TMP/repo" --target 1 2>&1)"; rc=$?
+assert_eq "$rc" '0' 'mark-prop: the target round exits 0'
+assert_contains "$out" "started=1" 'mark-prop: the round starts the default-eligible ticket'
+wait_lines "$HOME/target-calls" 1 || fail 'mark-prop: spawned child never reached ticket-run (gate re-derived the mark from show)'
+assert_eq "$(grep -c . "$HOME/target-calls")" '1' 'mark-prop: exactly one run reached ticket-run despite later queue failures'
+lease_gone || fail 'mark-prop: the spawned run never ended its lease'
 APPROVAL_FAIL_ID="01Z${X22}C"
 APPROVAL_FAIL_LIST="$TEST_TMP/approval-fail-ok.tsv"
 rm -f "$APPROVAL_FAIL_LIST"

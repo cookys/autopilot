@@ -1714,12 +1714,12 @@ seat_queue_rows() {
         // revision fields are claim keys, so a version with spaces can never reach the
         // version grammar and fail the ticket.
         const revision = [r.task?.revision, r.revision].find(v => typeof v === "string" && v !== "") || "";
-        cands.push({ id, prio, created: Number.isFinite(created) ? created : Number.MAX_SAFE_INTEGER, title: String(r.title || "").split("\n")[0].replace(/[\t\n]/g, " ").slice(0, 120), revision });
+        cands.push({ id, prio, created: Number.isFinite(created) ? created : Number.MAX_SAFE_INTEGER, title: String(r.title || "").split("\n")[0].replace(/[\t\n]/g, " ").slice(0, 120), revision, mark: verdict.mark || "" });
       }
       cands.sort((a, b) => (a.prio - b.prio) || (a.created - b.created) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
       for (const c of cands) {
         const rev = typeof c.revision === "string" ? c.revision : "";
-        process.stdout.write(c.id + "\t" + rev + "\t" + c.title + "\n");
+        process.stdout.write(c.id + "\t" + rev + "\t" + (typeof c.mark === "string" ? c.mark : "") + "\t" + c.title + "\n");
       }
       process.stderr.write(JSON.stringify(reasons));
   ' "$queue_file" "$state_dir/refill-sweep-failures.jsonl" "$REFILL_ELIGIBILITY_JS" "${2:-}" "$REFILL_DEFAULTS_JSON" "$REFILL_OPTIN_JS" "$FLEET" "$REFILL_TASK_SHOW_DIR" "$REFILL_SWEEP_LIVE_FILE" || rows_rc=$?
@@ -2200,13 +2200,15 @@ sweep_seat() { # <member>
     startable=0
     while IFS= read -r row; do
       [ -n "$row" ] || continue
-      # The stream line is id<TAB>revision<TAB>title: split on the tabs explicitly so an EMPTY
+      # The stream line is id<TAB>revision<TAB>mark<TAB>title: split on the tabs explicitly so an EMPTY
       # revision stays empty (bash `read -r cid _crev _ctitle` with IFS=tab collapses the empty
       # middle field and lets the TITLE land in _crev, which then reaches refill-claim as a
-      # --revision and is refused by its charset). cid/rev/title below keep that contract.
+      # --revision and is refused by its charset). cid/rev/mark/title below keep that contract.
       cid="${row%%$'\t'*}"
       row="${row#*$'\t'}"
       _crev="${row%%$'\t'*}"
+      row="${row#*$'\t'}"
+      _cmark="${row%%$'\t'*}"
       _ctitle="${row#*$'\t'}"
       [ "$row" = "$_ctitle" ] && _ctitle=""
       [ -n "$cid" ] || continue
@@ -2268,7 +2270,9 @@ sweep_seat() { # <member>
         # The budget (round cap clamped to the per-seat and machine headroom left) and the notes
         # gate are applied here, once, so the start block below never re-derives them.
         if [ "$DRY_RUN" -ne 1 ] && [ -z "$notes" ] && [ "$startable" -le "$start_budget" ]; then
-          start_ids="${start_ids:+$start_ids$'\n'}${cid}"$'\t'"${_crev}"
+          # id<TAB>mark<TAB>revision: mark first (never empty) so an empty
+          # revision cannot collapse into it under IFS=tab read.
+          start_ids="${start_ids:+$start_ids$'\n'}${cid}"$'\t'"${_cmark:-}"$'\t'"${_crev}"
         fi
         continue
       fi
@@ -2295,7 +2299,7 @@ sweep_seat() { # <member>
   if [ "$DRY_RUN" -ne 1 ] && [ -n "$start_ids" ]; then
     local sid="" spawn_pid="" start_log="" target_out="" target_rc=0 target_admitted="" target_token="" target_started=0
     if mkdir -p "$starts_log_dir" 2>/dev/null; then
-      while IFS=$'\t' read -r sid srev; do
+      while IFS=$'\t' read -r sid smark srev; do
         [ -n "$sid" ] || continue
         # The round cap is the sweep's own bound; the water-level path re-checks it per ticket.
         [ "$target_started" -lt "$max_start_per_round" ] || break
@@ -2320,7 +2324,7 @@ sweep_seat() { # <member>
         # TARGET_ADMITTED=1 means the reservation is in the store and the sweep spawns the run
         # with the reservation token; anything else means no start happened (the census row
         # names why) and the sweep's claim is released, never left dangling.
-        target_out="$(REFILL_CLAIM_TOKEN="$claim_token" AUTOPILOT_TICKET_VERSION="$claim_ver" REFILL_TICKET_RUN_ID="$RUN_ID" \
+        target_out="$(AUTOPILOT_REFILL_MARK="${smark:-}" REFILL_CLAIM_TOKEN="$claim_token" AUTOPILOT_TICKET_VERSION="$claim_ver" REFILL_TICKET_RUN_ID="$RUN_ID" \
           timeout "$START_TIMEOUT_SECS" bash "$REFILL_SH" --seat "$seat" --repo-root "$REPO_ROOT" \
           --target "$PER_SEAT" --task "$sid" 2>&1 9>&-)"
         target_rc=$?
@@ -2336,10 +2340,10 @@ sweep_seat() { # <member>
         # token handoff the water-level round's own spawn uses). The sweep's claim token,
         # version and run id ride along so ticket-run binds them.
         if command -v setsid >/dev/null 2>&1; then
-          DISPATCH_REFILL_RESERVE_TOKEN="$target_token" REFILL_CLAIM_TOKEN="$claim_token" AUTOPILOT_TICKET_VERSION="$claim_ver" REFILL_TICKET_RUN_ID="$RUN_ID" \
+          AUTOPILOT_REFILL_MARK="${smark:-}" DISPATCH_REFILL_RESERVE_TOKEN="$target_token" REFILL_CLAIM_TOKEN="$claim_token" AUTOPILOT_TICKET_VERSION="$claim_ver" REFILL_TICKET_RUN_ID="$RUN_ID" \
             setsid nohup timeout "$START_TIMEOUT_SECS" bash "$REFILL_SH" --task "$sid" --foreground --seat "$seat" --repo-root "$REPO_ROOT" >"$start_log" 2>&1 </dev/null 9>&- &
         else
-          DISPATCH_REFILL_RESERVE_TOKEN="$target_token" REFILL_CLAIM_TOKEN="$claim_token" AUTOPILOT_TICKET_VERSION="$claim_ver" REFILL_TICKET_RUN_ID="$RUN_ID" \
+          AUTOPILOT_REFILL_MARK="${smark:-}" DISPATCH_REFILL_RESERVE_TOKEN="$target_token" REFILL_CLAIM_TOKEN="$claim_token" AUTOPILOT_TICKET_VERSION="$claim_ver" REFILL_TICKET_RUN_ID="$RUN_ID" \
             nohup timeout "$START_TIMEOUT_SECS" bash "$REFILL_SH" --task "$sid" --foreground --seat "$seat" --repo-root "$REPO_ROOT" >"$start_log" 2>&1 </dev/null 9>&- &
         fi
         spawn_pid=$!

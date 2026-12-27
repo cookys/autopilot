@@ -1578,18 +1578,22 @@ queue_row_for_id() {
     });' "$id" 2>/dev/null || true
 }
 
-# refill_optin_gate <id> <show-json-or-empty> [queue-row-json] — the opt-in /
+# refill_optin_gate <id> <show-json-or-empty> [queue-row-json] [explicit-mark] — the opt-in /
 # approvals / live_service gate for ONE candidate that already passed the shared
 # verdict. Prints "ok" or the refusal reason; prints the stderr line itself.
 # Manual (--task + --manual) callers never reach here. The show row rides
 # stdin; an optional queue row (argv[2] to node) carries the marker decision
 # eligibility already made from the queue row — when present, the mark is
 # classified from THAT row, never from a `refill_ok` present only in task
-# show. Without a queue row, classification falls back to the show row.
+# show. An explicit mark (argv[4], in/out/unmarked/weird) is the marker
+# decision eligibility already made and propagated by the parent (target
+# round / sweep spawn); when present it wins outright and no queue fetch or
+# show-row fallback may override it. Without either, classification falls
+# back to the show row.
 # The opt-in list is read in node through refill-optin.js. An unreadable or
 # unparseable show row is refused as show_unreadable.
 refill_optin_gate() {
-  local id="$1" show_json="${2:-}" queue_row="${3:-}"
+  local id="$1" show_json="${2:-}" queue_row="${3:-}" explicit_mark="${4:-}"
   local result status verdict
   result="$(printf '%s' "$show_json" | node -e '
     let s = ""; process.stdin.on("data", (d) => { s += d; }); process.stdin.on("end", () => {
@@ -1611,7 +1615,11 @@ refill_optin_gate() {
         }
       } catch {}
       let mark = "out";
-      try { mark = mod.refillMark(markRow, list); } catch {}
+      if (["in", "out", "unmarked", "weird"].includes(process.argv[4])) {
+        mark = process.argv[4];
+      } else {
+        try { mark = mod.refillMark(markRow, list); } catch {}
+      }
       if (mark === "unmarked") {
         // Default: cmd done_when + no wait + not live; a broken list
         // suppresses the default. Live refusal keeps its own reason.
@@ -1625,7 +1633,7 @@ refill_optin_gate() {
       let live = false;
       try { live = mod.isLiveService(row); } catch {}
       process.stdout.write(status + "\t" + (live ? "live_service" : "opted_in"));
-    });' "$REFILL_OPTIN_JS" "$queue_row" "$id" 2>/dev/null)" || result="unreadable"$'\t'"show_unreadable"
+    });' "$REFILL_OPTIN_JS" "$queue_row" "$id" "$explicit_mark" 2>/dev/null)" || result="unreadable"$'\t'"show_unreadable"
   status="${result%%$'\t'*}"
   verdict="${result#*$'\t'}"
   case "$status" in
@@ -1717,9 +1725,11 @@ if [ -n "$TARGET" ]; then
     case "$target_skip" in
       ok)
         # Opt-in / go-approval / live-service gate (automatic only — --target
-        # rounds are never --manual): the pin's show row decides opt-in, the
-        # list is the fallback, approvals are read once.
-        _optin_gate="$(refill_optin_gate "$TASK_PIN" "$target_show" "$(queue_row_for_id "$TASK_PIN")")"
+        # rounds are never --manual): an explicit mark propagated from
+        # eligibility wins (no queue re-fetch); otherwise the pin's show row
+        # decides opt-in via the queue row, the list is the fallback.
+        if [ -n "${AUTOPILOT_REFILL_MARK:-}" ]; then _qr=""; else _qr="$(queue_row_for_id "$TASK_PIN")"; fi
+        _optin_gate="$(refill_optin_gate "$TASK_PIN" "$target_show" "$_qr" "${AUTOPILOT_REFILL_MARK:-}")"
         if [ "$_optin_gate" = "ok" ]; then
           target_candidates="$TASK_PIN"
         else
@@ -1838,10 +1848,12 @@ if [ -n "$TARGET" ]; then
           // seat_queue_rows in refill-sweep.sh uses, so the settled check below
           // reads the same version the sweep reads for this queue row.
           const revision = [r.task?.revision, r.revision].find(v => typeof v === "string" && v !== "") || "";
-          out.push({ id, prio, created: Number.isFinite(created) ? created : Number.MAX_SAFE_INTEGER, revision });
+          out.push({ id, prio, created: Number.isFinite(created) ? created : Number.MAX_SAFE_INTEGER, revision, mark: verdict.mark || "" });
         }
         out.sort((a, b) => (a.prio - b.prio) || (a.created - b.created) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-        for (const c of out) process.stdout.write(c.id + "\t" + (typeof c.revision === "string" ? c.revision : "") + "\n");
+        // id<TAB>mark<TAB>revision: mark first (never empty on an ok verdict)
+        // so an EMPTY revision cannot collapse into it under IFS=tab read.
+        for (const c of out) process.stdout.write(c.id + "\t" + (typeof c.mark === "string" ? c.mark : "") + "\t" + (typeof c.revision === "string" ? c.revision : "") + "\n");
       });' "$EXCLUDE" "${AUTOPILOT_STATE_DIR:-${AUTOPILOT_HOME:-$HOME/.autopilot}/state}/refill-sweep-failures.jsonl" "$REFILL_ELIGIBILITY_JS" "$SEAT" "$REFILL_DEFAULTS_JSON" "$REFILL_OPTIN_JS" "$FLEET")"
     if [ $? -ne 0 ]; then
       target_reason="queue_unparseable"
@@ -1855,9 +1867,11 @@ if [ -n "$TARGET" ]; then
   # id<TAB>revision (empty when the row carries no revision; a blank line must stay empty, not
   # shift into the id field — read -r splits on tabs explicitly for that).
   target_eligible_ids=""
+  target_marks=""
   if [ -z "$target_reason" ]; then
-    while IFS=$'\t' read -r cid _crev; do
+    while IFS=$'\t' read -r cid _cmark _crev; do
       [ -n "$cid" ] || continue
+      target_marks="${target_marks:+$target_marks$'\n'}${cid}"$'\t'"${_cmark:-}"
       if ticket_is_settled "$cid" "$_crev"; then
         echo "refill: skip task=$cid reason=settled" >&2
         continue
@@ -1975,7 +1989,11 @@ if [ -n "$TARGET" ]; then
       fi
       target_log="$STATE_DIR_T/refill-sweep/refill-target-$SEAT-$cid.log"
       mkdir -p "$(dirname "$target_log")" 2>/dev/null || true
-      AUTOPILOT_REFILL_CHILD=1 DISPATCH_REFILL_RESERVE_TOKEN="$token" \
+      # Pass the marker decision eligibility made from the queue row, so the
+      # spawned child's final gate does not re-fetch the queue (and fall back
+      # to the show row) when that fetch fails or omits the task.
+      _cid_mark="$(printf '%s\n' "$target_marks" | awk -F '\t' -v id="$cid" '$1 == id {print $2; exit}')"
+      AUTOPILOT_REFILL_MARK="$_cid_mark" AUTOPILOT_REFILL_CHILD=1 DISPATCH_REFILL_RESERVE_TOKEN="$token" \
         setsid nohup bash "$0" --seat "$SEAT" --task "$cid" --foreground \
         --repo-root "$REPO_ROOT" >"$target_log" 2>&1 </dev/null &
       target_started_pid=$!
@@ -2048,7 +2066,8 @@ if [ -n "$TASK_PIN" ]; then
   # live-service gate; only --task + --manual skips it. The gate runs before the
   # state verdict so an unmarked pin is refused with its own reason.
   if [ "$MANUAL" -eq 0 ]; then
-    _pin_gate="$(refill_optin_gate "$pick_id" "$pinned_json" "$(queue_row_for_id "$pick_id")")"
+    if [ -n "${AUTOPILOT_REFILL_MARK:-}" ]; then _pin_qr=""; else _pin_qr="$(queue_row_for_id "$pick_id")"; fi
+    _pin_gate="$(refill_optin_gate "$pick_id" "$pinned_json" "$_pin_qr" "${AUTOPILOT_REFILL_MARK:-}")"
     if [ "$_pin_gate" != "ok" ]; then
       pinned_refusal "auto-refill refusal: reason=$_pin_gate"
     fi

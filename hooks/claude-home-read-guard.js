@@ -4177,7 +4177,7 @@ function cdOwnReadFixedShape(p, payload, command, depth, parts, si) {
 }
 // Update the pin in the same commit as the registered counter.
 const COUNTER_PINS = Object.freeze({
-  'seat-ctx': 'c538ec18933782ea418a163dc476cc40c679860c44daf024669776ba83985ae7',
+  'seat-ctx': 'f3ee35cad073c99844dcca746a16579784c02ff95f119f439112a6dbec635f4a',
 });
 
 function registeredCounter(command, scriptPath, payload, pins) {

@@ -672,13 +672,10 @@ function exceptionAllows(p, ownRoot, isWrite, envMode) {
     const rel = path.relative(defaultOwn, p);
     if (rel === 'memory' || rel.startsWith(`memory${path.sep}`)) return true;
   } else {
-    // Anchor the own-project allowlist at a FIXED lexical path beneath the seat's resolved config dir:
-    // never re-resolve ownRoot, because a symlink planted at projects/<ownHash> would otherwise
-    // redirect the allowlist to another project or profile. p arrives already realpath-resolved, so a
-    // symlink at the anchor can only move the target outside this fixed prefix — which then fails the
-    // prefix check and is denied.
+    // Keep the existing lexical scope. Resolved aliases cover session files only.
     const ownLex = path.join(seatConfigDir(), 'projects', path.basename(ownRoot));
     if (isOwnProject(p, ownLex)) return true;
+    if (ownRoot !== ownLex && isOwnProject(p, ownRoot) && p.endsWith('.jsonl') && cachedStat(p)?.isFile()) return true;
   }
   if (envMode === 'usage' && !isWrite) {
     const projects = realOrLexical(path.join(home, '.claude', 'projects'));
@@ -1090,7 +1087,16 @@ function ownProjectRoots(payload) {
     if (parent === cur || parent === stop) break;
     cur = parent;
   }
-  return dirs.map((d) => path.join(cfg, 'projects', d.replace(/[^a-zA-Z0-9]/g, '-')));
+  const roots = new Set();
+  for (const dir of dirs) {
+    const hash = dir.replace(/[^a-zA-Z0-9]/g, '-');
+    const lexical = path.join(cfg, 'projects', hash);
+    const resolved = realOrLexical(lexical);
+    if (isUnresolvedPath(resolved)) continue;
+    roots.add(lexical);
+    if (path.basename(resolved) === hash) roots.add(resolved);
+  }
+  return [...roots];
 }
 // The kind of path seen so far, for the event rows: a name from this list, never the path. The last one that applies stays.
 const PATH_CLASSES = ['not_parsed', 'general', 'unresolved', 'ancestor', 'session', 'seat_config', 'operator_config', 'card_file', 'key_file'];
@@ -1264,6 +1270,13 @@ let cmdDotglob = false;
 // path-leading expansion of it keeps its bare `*`/`**` segments fail closed (leadingExpansionProtected),
 // because the wildcard then really lists the config dir's entries.
 const cfgDirVars = new Set();
+// Same-command literal assignments (`D=/…`, `export D=/…`, `env D=/…`, a leading `D=/…`)
+// collected whole-text like collectCfgDirVars above. Only a value with no expansion or
+// substitution is stored; anything else (another variable, command substitution, `+=`, a
+// second distinct value) leaves the name unresolved instead of guessing.
+const literalVarValues = new Map();
+const literalVarAmbiguous = new Set();
+const varRhsByName = new Map();
 const PROJECT_WORKTREES_RE = new RegExp('(?<=[^\\s/~}]/)\\.' + 'claude/worktrees(?=/|$)', 'g');
 function cfgDirVarRefs(rhs) {
   return [...String(rhs).matchAll(/\$(?:\{([A-Za-z_][A-Za-z0-9_]*)|([A-Za-z_][A-Za-z0-9_]*))/g)].map((m) => m[1] || m[2]);
@@ -1300,6 +1313,145 @@ function collectCfgDirVars(command) {
       if (namesCfgDir(rhs) || cfgDirVarRefs(rhs).some((v) => cfgDirVars.has(v))) { cfgDirVars.add(n); grew = true; }
     }
   }
+}
+// Read one complete shell word. Keep spelling for policy checks and expand
+// only plain references, recording their names even when no value is known.
+function guardWord(s, start = 0, lookup = () => undefined) {
+  let i = start, quote = '', value = '', uncertain = false;
+  const names = [], unknown = [];
+  while (i < s.length) {
+    const c = s[i];
+    if (!quote && ' \t\n;&|<>'.includes(c)) break;
+    if ((!quote && c === '(') || (quote !== "'" && s.startsWith('$(', i))) {
+      uncertain = true;
+      i = readBalanced(s, i + Number(c === '$'), '(', ')');
+      continue;
+    }
+    if (!quote && c === ')') break;
+    if (!quote && '{}*?[]'.includes(c)) uncertain = true;
+    i++;
+    if (c === quote) { quote = ''; continue; }
+    if (quote === "'") { value += c; continue; }
+    if (!quote && (c === '"' || c === "'")) { quote = c; continue; }
+    if (c === '\\') {
+      if (i === s.length) return null;
+      const next = s[i++];
+      if (next === '\n') continue;
+      if (quote && !'"$`\\'.includes(next)) value += '\\';
+      value += next;
+      continue;
+    }
+    if (c === '`') {
+      uncertain = true;
+      while (i < s.length && s[i] !== '`') i += s[i] === '\\' ? 2 : 1;
+      if (i < s.length) i++;
+      continue;
+    }
+    if (c !== '$') { value += c; continue; }
+    const brace = s[i] === '{';
+    if (brace) i++;
+    const begin = i;
+    while (i < s.length && /[A-Za-z0-9_]/.test(s[i])) i++;
+    const name = s.slice(begin, i);
+    if (brace && s[i] !== '}') {
+      uncertain = true;
+      i = readBalanced(s, begin - 1, '{', '}');
+      continue;
+    }
+    if (brace) i++;
+    if (!name || /[0-9]/.test(name[0])) { uncertain = true; continue; }
+    names.push(name);
+    const replacement = lookup(name);
+    if (replacement === undefined) unknown.push(name);
+    else value += replacement;
+  }
+  if (quote || i === start) return null;
+  return { raw: s.slice(start, i), end: i, value, names, unknown, uncertain };
+}
+
+// Only recognize output operators at token boundaries. Any unsupported
+// syntax leaves the command to the ordinary script scan.
+function guardTokens(s, lookup) {
+  const tokens = [];
+  // splitCommandsWithSeps may leave the two ends of a subshell in
+  // separate statements. Keep the closing delimiter out of the last word.
+  let i = s.startsWith('(') ? 1 : 0;
+  let closed = false;
+  while (i < s.length) {
+    if (' \t'.includes(s[i])) { i++; continue; }
+    const op = ['2>&1', '&>', '1>', '2>', '>'].find(o => s.startsWith(o, i));
+    if (op === '2>&1') {
+      tokens.push({ op });
+      i += op.length;
+    } else {
+      if (op) {
+        i += op.length;
+        while (s[i] === ' ' || s[i] === '\t') i++;
+      }
+      const word = guardWord(s, i, lookup);
+      if (!word || word.uncertain || word.unknown.length) return null;
+      tokens.push(op ? { op, target: word } : word);
+      i = word.end;
+    }
+    if (s[i] === ')' && !closed) { closed = true; i++; }
+    if (i < s.length && !' \t'.includes(s[i])) return null;
+  }
+  return tokens;
+}
+function collectLiteralVarValues(command) {
+  const text = String(command || '');
+  if (!text.includes('=')) return;
+  const re = /(?<![A-Za-z0-9_-])([A-Za-z_][A-Za-z0-9_]*)(\+?)=/g;
+  for (const m of text.matchAll(re)) {
+    const [, name, append] = m;
+    const start = m.index + m[0].length;
+    const word = guardWord(text, start);
+    const raw = word ? word.raw : ' \t\n;&|<>'.includes(text[start] || '') ? '' : text.slice(start);
+    if (!varRhsByName.has(name)) varRhsByName.set(name, []);
+    const rhs = raw.replace(/['"\\]/g, '');
+    varRhsByName.get(name).push({ rhs, refs: cfgDirVarRefs(rhs) });
+    const value = word?.value;
+    if (append || !value || word.uncertain || word.names.length || /[$`;\s|&()<>]/.test(value)) {
+      literalVarAmbiguous.add(name);
+      continue;
+    }
+    if (literalVarValues.has(name) && literalVarValues.get(name) !== value) literalVarAmbiguous.add(name);
+    else literalVarValues.set(name, value);
+  }
+}
+// Substitute plain `$NAME` / `${NAME}` references in one argument from the literal
+// assignments collected for this command. Returns null when the argument holds no
+// reference, { value, substituted } when every reference resolved, or
+// { unresolved: true, names } when any reference is ambiguous or not literally known.
+function substituteLiteralVar(arg) {
+  const s = String(arg || '');
+  if (!s.includes('$')) return null;
+  const word = guardWord(s, 0, name => literalVarAmbiguous.has(name) ? undefined : literalVarValues.get(name));
+  if (!word || word.uncertain || word.end !== s.length) return { unresolved: true, names: cfgDirVarRefs(s) };
+  if (!word.names.length) return null;
+  if (word.unknown.length) return { unresolved: true, names: word.names };
+  return { value: word.value, substituted: true };
+}
+function unresolvedVarMentionsCfg(sub, cwd) {
+  if (!sub || !sub.unresolved) return false;
+  // Only the value the variable was assigned (following one level of re-hands) can
+  // name a protected dir; a `.claude` fragment elsewhere in the segment is a
+  // project-local path, not evidence about this variable.
+  const seen = new Set(); const stack = [...sub.names];
+  while (stack.length) {
+    const n = stack.pop();
+    if (seen.has(n)) continue; seen.add(n);
+    for (const { rhs, refs } of varRhsByName.get(n) || []) {
+      if (namesCfgDir(rhs)) {
+        // A project-relative config default can feed script data. Still follow the override.
+        const fallback = /^\$\{(\w+):-([.]claude\/[\w-]+[.]md)\}$/.exec(rhs);
+        if (!fallback || fallback[1] === 'CLAUDE_CONFIG_DIR'
+          || configRoot(realOrLexical(fallback[2], cwd), protectedHomes())) return true;
+      }
+      for (const ref of refs) if (!seen.has(ref)) stack.push(ref);
+    }
+  }
+  return false;
 }
 const DOTGLOB_RE = /(?:\bshopt\b[^;\n&|]*\s-s\b[^;\n&|]*\bdotglob\b|\bset\b[^;\n&|]*-o\s+dotglob\b|\bbash\b[^;\n&|]*\s-[A-Za-z]*O\s+dotglob\b|\b(?:SHELLOPTS|BASHOPTS)=[^\s;]*dotglob)/;
 // The shell drops quotes and backslashes before it reads the option name ('dotglob', dot"glob", $'dotglob'), so the
@@ -3558,31 +3710,53 @@ function ownTranscriptMisuse(cmd, rawCmd, segment, previous, here) {
   const { words: ws, stdin } = splitRedirects(redirAwareWords(segment));
   const args = unwrapCommand(ws, 0).args;
   const program = scriptOperand(cmd, rawCmd, args);
-  if (program && isOwnTranscript(program, here)) return expand(program, cwd);
+  const subProgram = program ? substituteLiteralVar(program) : null;
+  if (subProgram?.unresolved && unresolvedVarMentionsCfg(subProgram, cwd)) return program;
+  if (subProgram ? isOwnTranscript(subProgram.value, here) : program && isOwnTranscript(program, here)) return expand(subProgram ? subProgram.value : program, cwd);
   if (consumesStdin(cmd, args) && cmd !== 'ssh') {
     const fed = [...stdin];
     if (previous && previous.sep === '|') {
       const producer = unwrapCommand(words(previous.text), 0);
       if (['cat', 'head', 'tail'].includes(producer.cmd)) fed.push(...producer.args);
     }
-    const hit = fed.find((a) => isOwnTranscript(a, here));
-    if (hit) return expand(hit, cwd);
+    const hit = fed.find((a) => {
+      const sub = substituteLiteralVar(a);
+      if (sub?.unresolved) return unresolvedVarMentionsCfg(sub, cwd);
+      return isOwnTranscript(sub ? sub.value : a, here);
+    });
+    if (hit) return expand((substituteLiteralVar(hit) || {}).value || hit, cwd);
   }
   if (!INTERPRETERS.has(cmd)) return null;
   const projects = path.join(seatConfigDir(), 'projects');
+  const resolved = realOrLexical(projects);
+  const roots = [projects];
+  if (!isUnresolvedPath(resolved) && resolved !== projects) roots.push(resolved);
   for (let i = 0; i < args.length; i++) {
-    const eq = args[i].startsWith('-') ? args[i].indexOf('=') : -1;
-    if (args[i].startsWith('-') && eq < 0) continue;
-    const value = args[i].slice(eq + 1);
+    const sub = substituteLiteralVar(args[i]);
+    if (sub?.unresolved) {
+      if (unresolvedVarMentionsCfg(sub, cwd)) return args[i];
+      // Tokenization strips quotes. Resolve the directory separately from the wildcard.
+      if (args[i].endsWith('/*')) {
+        const dir = substituteLiteralVar(args[i].slice(0, -2))?.value;
+        if (dir && roots.includes(expand(dir, cwd))) return args[i];
+      }
+      continue;
+    }
+    const arg = sub ? sub.value : args[i];
+    const eq = arg.startsWith('-') ? arg.indexOf('=') : -1;
+    if (arg.startsWith('-') && eq < 0) continue;
+    const value = arg.slice(eq + 1);
     if (!value || /[\s'"`();]/.test(value)) continue;
-    if (OUTPUT_OPTION_RE.test(eq < 0 ? args[i - 1] || '' : args[i].slice(0, eq))) {
+    if (OUTPUT_OPTION_RE.test(eq < 0 ? args[i - 1] || '' : arg.slice(0, eq))) {
       const hit = targetDecision(value, here, { write: true }); if (hit) return hit;
       continue;
     }
     const glob = value.search(/[*?[\]{}]/);
     const p = expand(glob < 0 ? value : value.slice(0, value.lastIndexOf('/', glob) + 1) || '.', cwd);
     const rel = ownProjectRel(p, here);
-    if (rel === null ? !(glob >= 0 && p === projects) : /^memory(?:\/|$)/.test(rel)) continue;
+    if (rel !== null && /^memory(?:\/|$)/.test(rel)) continue;
+    if (sub && roots.some((root) => isOwnProject(p, root)) && !(rel !== null && p.endsWith('.jsonl'))) return p;
+    if (rel === null && !(glob >= 0 && roots.includes(p))) continue;
     if (glob >= 0 || cachedStat(p)?.isDirectory()) { ownDirToInterp.add(p); return p; }
   }
   return null;
@@ -3663,10 +3837,9 @@ function capturedDigest(segment) {
 // literal script call: returns { script, rest } or null. Only the statement shapes listed here may
 // surround it; every other shape returns null.
 const VAR_SCRIPT_RE = /^("?)\$(?:([A-Z])|\{([A-Z])\})((?:\/[A-Za-z0-9_.-]+)+)\1$/;
-const VAR_NULL_REDIRECT_RE = /(?:(?:&|2)?>\s*\/dev\/null|2>&1)(?=[\s)};]|$)/g;
 const VAR_LITERAL_DIR_RE = /^[A-Za-z0-9_./-]+$/;
 const VAR_PLAIN_WORD_RE = /^[A-Za-z0-9_][A-Za-z0-9_./-]*$/;
-function literalVarScript(segment, command) {
+function literalVarScript(segment, command, cwd) {
   const argv = redirAwareWords(String(segment).replace(/^\s*(?:[({]\s*)+/, ''));
   if (!SHELLS.has(argv[0]) && argv[0] !== 'dash') return null;
   const m = VAR_SCRIPT_RE.exec(argv[1] || '');
@@ -3694,10 +3867,50 @@ function literalVarScript(segment, command) {
   // The script call alone may send its output to a literal log file outside the directory, never appending.
   const logOutside = (file) => !file.split('/').includes('..') && !/^\/(?:dev|proc)\//.test(file)
     && !within(path.normalize(file), path.normalize(value)) && !within(realOrLexical(file), dir);
+  const lookup = key => key === name ? value : undefined;
+  const invocation = guardTokens(segment, lookup);
+  if (!invocation || invocation[0]?.raw !== argv[0] || invocation[1]?.raw !== argv[1]) return null;
+  const args = invocation.slice(2).filter(t => !t.op);
   const writes = (part, call) => {
-    let bare = part.replace(/\\.|'[^']*'|"(?:\\.|[^"\\])*"/g, 'Q').replace(VAR_NULL_REDIRECT_RE, ' ');
-    if (call) bare = bare.replace(/(?:&|1|2)?>\s*(\/[A-Za-z0-9_./-]+)(?=[\s)};]|$)/g, (all, file) => (logOutside(file) ? ' ' : all));
-    return bare.includes('>');
+    const tokens = call ? invocation : guardTokens(part, lookup);
+    if (!tokens) return true;
+    const logs = tokens.filter(t => t.target && t.target.raw !== '/dev/null');
+    if (!logs.length) return false;
+    if (!call) return true;
+    // Argument files (for the target-equals-an-argument check), resolved the same
+    // way the caller later expands `rest`.
+    const argPaths = new Set();
+    const addArgPath = (lexical) => {
+      if (!lexical) return;
+      argPaths.add(path.normalize(lexical));
+      const resolved = realOrLexical(lexical, cwd);
+      if (!isUnresolvedPath(resolved)) argPaths.add(resolved);
+    };
+    for (const arg of args) {
+      addArgPath(path.resolve(cwd, arg.value));
+      if (arg.raw.startsWith('~')) addArgPath(expand(arg.value, cwd));
+    }
+    const targetSafe = (lexical) => {
+      if (!lexical || lexical.split('/').includes('..') || lexical.split('/').includes('.git')) return false;
+      if (cachedLstat(lexical)?.isSymbolicLink()) return false;
+      const resolved = realOrLexical(lexical);
+      if (isUnresolvedPath(resolved) || resolved.split('/').includes('.git')) return false;
+      if (path.normalize(lexical) === path.normalize(script) || resolved === real || resolved === realOrLexical(script)) return false;
+      if (argPaths.has(path.normalize(lexical)) || argPaths.has(resolved)) return false;
+      // Handed to the existing write judgment: a target in a protected config
+      // dir is never a safe log, even when it sits under the script directory.
+      const cfgDirs = protectedConfigDirs(protectedHomes());
+      if (configRoot(resolved, protectedHomes(), cfgDirs) || configRoot(path.normalize(lexical), protectedHomes(), cfgDirs)) return false;
+      return true;
+    };
+    return logs.some(({ target }) => {
+      const file = target.value;
+      if (!path.isAbsolute(file) || !VAR_LITERAL_DIR_RE.test(file) || file.split('/').includes('..')) return true;
+      const normalized = path.normalize(file);
+      const inside = within(normalized, path.normalize(value));
+      if (target.names.length ? !inside : target.raw !== file || (!inside && !logOutside(file))) return true;
+      return !targetSafe(normalized);
+    });
   };
   const marker = new RegExp(`^\\$(?:${name}|\\{${name}\\})/([A-Za-z0-9_.-]+\\.DONE)$`);
   const markers = (list) => list.length > 0 && list.every((word) => {
@@ -3734,11 +3947,13 @@ function literalVarScript(segment, command) {
     return Object.hasOwn(shapes, ws[0]) && shapes[ws[0]](ws.slice(1));
   };
   if (!parts.every(safe)) return null;
-  // A redirect and its target are not arguments: the target keeps being judged.
-  const rest = [];
-  for (let i = 2; i < argv.length; i += 1) {
-    const red = redirTok(argv[i]);
-    if (red) { if (red.needsTarget) i += 1; } else rest.push(argv[i]);
+  // Keep raw spelling for the caller's existing data-argument exemption.
+  const rest = args.map(arg => arg.raw);
+  const cfgDirs = protectedConfigDirs(protectedHomes());
+  for (const arg of args) {
+    if (!arg.value || arg.value.startsWith('-')) continue;
+    const p = expand(arg.value, cwd);
+    if (configRoot(path.normalize(p), protectedHomes(), cfgDirs) || configRoot(realOrLexical(p), protectedHomes(), cfgDirs)) return null;
   }
   return { script, rest };
 }
@@ -3755,7 +3970,7 @@ function redirectScriptDecision(segment, here, depth, deadline, fullCommand) {
     const st = cachedStat(p); if (!st) continue; if (st.isFile() && !hangarBinSeatTool(p) && !rootSbinHelperSkip(p, cwd)) files.push(p);
   }
   const dropArgs = new Set(trailingScriptArgPaths(segment, cwd));
-  const viaVar = literalVarScript(segment, fullCommand);
+  const viaVar = literalVarScript(segment, fullCommand, cwd);
   if (viaVar) {
     // Its arguments are data like a literal script call's; the script itself is opened and judged.
     for (const a of viaVar.rest) if (!a.startsWith('-') && !/[`$<>]/.test(a)) dropArgs.add(expand(a.replace(/^['"]|['"]$/g, ''), cwd));
@@ -3960,10 +4175,11 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
   // calls spread this payload, so the stamp survives every depth.
   if (payload.baseCwd === undefined) payload.baseCwd = payload.cwd || process.cwd();
   // Latch dotglob from the outer text before judging substitutions, so a glob inside $(...) sees it.
-  if (depth === 0) { cmdDotglob = false; cfgDirVars.clear(); fnDefsAtDepth0 = null; payload.scriptSeen = new Map(); redefinedNames = new Set(); }
+  if (depth === 0) { cmdDotglob = false; cfgDirVars.clear(); literalVarValues.clear(); literalVarAmbiguous.clear(); varRhsByName.clear(); fnDefsAtDepth0 = null; payload.scriptSeen = new Map(); redefinedNames = new Set(); }
   noteRedefinitions(String(command || ''));
   if (dotglobOn(command)) cmdDotglob = true;
   collectCfgDirVars(command);
+  collectLiteralVarValues(command);
   // Function bodies defined in THIS text, collected once: a call of the name is re-judged against its body
   // (grok review fn-consumer-skips-pattern, 01MA2PNGPK87CS0JBGD2CXVKJ3). Definitions do not run, so the
   // definition segment itself is skipped; the body is judged at the call site, composed when a consumer
@@ -4727,6 +4943,7 @@ function handle(payload) {
   if (payload?.hook_event_name !== 'PreToolUse') return null;
   cmdDotglob = false;
   cfgDirVars.clear();
+  literalVarValues.clear(); literalVarAmbiguous.clear(); varRhsByName.clear();
   lstatByPath.clear();
   statByPath.clear();
   resolvedByPathKey.clear();

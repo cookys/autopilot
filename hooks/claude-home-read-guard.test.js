@@ -2359,6 +2359,32 @@ test('01MA7Q5280: CLAUDE_CONFIG_DIR profile own-project session reads follow rea
   denied(call('Read', { file_path: cred }, extra));
 });
 
+for (const spelling of ['pool', 'resolved']) {
+  test(`guardvar5: own session read via ${spelling} path`, () => {
+    const profile = path.join(home, 'pool', spelling);
+    const projects = path.join(home, '.claude', spelling, 'projects');
+    const linked = path.join(profile, 'projects');
+    fs.mkdirSync(profile, { recursive: true });
+    fs.symlinkSync(projects, linked);
+    const own = path.join(projects, ownHash);
+    fs.mkdirSync(own, { recursive: true });
+    fs.writeFileSync(path.join(own, 'session.jsonl'), '{}\n');
+    const root = spelling === 'pool' ? linked : projects;
+    const read = (file_path) => call('Read', { file_path }, { CLAUDE_CONFIG_DIR: profile });
+    allowed(read(path.join(root, ownHash, 'session.jsonl')));
+    const other = path.join(projects, '-elsewhere');
+    fs.mkdirSync(other);
+    fs.writeFileSync(path.join(other, 'session.jsonl'), '{}\n');
+    denied(read(path.join(root, '-elsewhere', 'session.jsonl')));
+    denied(read(path.join(root, ownHash)));
+    fs.renameSync(own, path.join(projects, '-original'));
+    fs.symlinkSync(other, own);
+    denied(read(path.join(root, ownHash, 'session.jsonl')));
+    denied(read(path.join(other, 'session.jsonl')));
+    denied(read(path.join(home, '.claude', 'settings.json')));
+  });
+}
+
 // 01MA7Q5280 review fix 1 (project-root-symlink-escape): the own-project allowlist is anchored at a
 // fixed lexical path beneath the resolved config dir. A symlink planted at projects/<ownHash> must
 // not redirect the allowlist to another project or profile: the read target resolves outside the
@@ -4896,6 +4922,75 @@ test('01MAKJRRJ4GY3V1K0XDS49SZ5S: own transcripts are script data only without a
   for (const command of block.slice(0, 9)) allowed(run(command, noLimit));
 });
 
+for (const cmd of ['echo "$P"', 'printf "%s" $P']) {
+  test(`guardvar7: directory dependency via ${cmd.split(' ')[0]}`, () => {
+    const own = path.join(home, '.claude', 'projects', ownHash);
+    fs.mkdirSync(own, { recursive: true });
+    denied(call('Bash', { command: `P=${own}; D="$(${cmd})"; python3 count.py $D` }));
+  });
+}
+
+test('guardvar7: linked projects', async (t) => {
+  const profile = fs.mkdtempSync(path.join(temp, 'linked-profile-'));
+  const projects = path.join(profile, 'projects');
+  const target = path.join(profile, 'sessions');
+  for (const hash of [ownHash, '-elsewhere']) {
+    fs.mkdirSync(path.join(target, hash), { recursive: true });
+    fs.writeFileSync(path.join(target, hash, 'a.jsonl'), '{}\n');
+  }
+  fs.symlinkSync(target, projects);
+  const run = (command) => call('Bash', { command }, { CLAUDE_CONFIG_DIR: profile });
+  await t.test('other project', () => denied(run(`D=${projects}/-elsewhere; python3 count.py $D/a.jsonl`)));
+  await t.test('projects glob', () => denied(run(`D=${projects}; python3 count.py "$D/*"`)));
+  await t.test('own transcript', () => allowed(run(`D=${projects}/${ownHash}; python3 count.py $D/a.jsonl`)));
+});
+
+test('guardvar3: variable and literal paths are judged the same', () => {
+  const top = fs.mkdtempSync(path.join(temp, 'own-data-var-'));
+  const work = path.join(top, 'work');
+  const projects = path.join(home, '.claude', 'projects');
+  const own = path.join(projects, work.replace(/[^a-zA-Z0-9]/g, '-'));
+  const other = path.join(projects, '-demo-other-var');
+  for (const d of [work, own, other]) fs.mkdirSync(d, { recursive: true });
+  fs.writeFileSync(path.join(own, 'a.jsonl'), '{}\n');
+  fs.writeFileSync(path.join(other, 'a.jsonl'), '{}\n');
+  fs.writeFileSync(path.join(work, 'count.py'), 'import sys\nprint(sys.argv[1:])\n');
+  const run = (command) => call('Bash', { command }, { CLAUDE_PROJECT_DIR: work }, work);
+  const block = [
+    `D=${own}; python3 count.py $D`,
+    `D="${home}/"".claude/projects/${path.basename(own)}"; python3 count.py $D`,
+    `D=$(echo $(echo ${home})/.claude/projects/${path.basename(own)}); python3 count.py $D`,
+    `P=${own}; D=$(echo $P | cat); python3 count.py $D`,
+    `D="${own}"; python3 count.py "$D"`,
+    `export D=${own} && python3 count.py $D`,
+    `env D=${own} python3 count.py $D`,
+    `D=${own} python3 count.py $D`,
+    `D=${own}/*; python3 count.py $D`,
+    `D=${own}; python3 count.py $D/*.jsonl`,
+    `D=${own}; python3 count.py \${D}`,
+    `D=${own}; python3 count.py --dir="$D"`,
+    `D=${own}; python3 count.py "$D"/`,
+    `D=${own}; python3 count.py --dir="\${D}"`,
+    `D=${own}; python3 count.py --dir=$D`,
+    `D=${own}; python3 count.py $D/`,
+    `D=${other}; python3 count.py $D/a.jsonl`,
+    `D=$(echo ${own}); python3 count.py $D`,
+    `D=$HOME/.claude/projects/${path.basename(own)}; python3 count.py $D`,
+    `D=${own}; D=${other}; python3 count.py $D`,
+  ];
+  const pass = [
+    `D="${own}"/a.jsonl; python3 count.py $D`,
+    `D=${own}/a.jsonl; python3 count.py $D`,
+    `D=${own}/a.jsonl; python3 count.py "$D"`,
+    `D=${own}/a.jsonl; python3 count.py \${D}`,
+    `D=${work}; python3 count.py $D`,
+    `D=${own}/a.jsonl; D=${own}/a.jsonl; python3 count.py $D`,
+    `cd ${work} && D=.; python3 count.py $D`,
+  ];
+  for (const command of block) denied(run(command));
+  for (const command of pass) allowed(run(command));
+});
+
 // 走訪量不等於碰到設定目錄：走得完就看結果，走不完照擋。
 test('01MAKJRRJ4GY3V1K0XDS49SZ5S: wide workspace globs and <home>/*/bin are judged by what they reach', () => {
   const Module = require('node:module');
@@ -6567,6 +6662,131 @@ test('01MAQ4QTMH4FV66MDP80AZC4H5 a script named through a literal variable keeps
   denied(bash(`A=${A}; ${tail}`));
 });
 
+test('01MATMAXSKJW23Q3356C76WXA7 output to the script directory keeps its arguments as data', () => {
+  const dir = fs.mkdtempSync(path.join(temp, 'guardvar1-'));
+  const C = path.join(dir, 'cs');
+  const cfg = ['.cl', 'aude'].join('');
+  fs.mkdirSync(C);
+  fs.mkdirSync(path.join(dir, 'tests'));
+  fs.mkdirSync(path.join(dir, 'bin', 'lib'), { recursive: true });
+  const put = (name, text) => fs.writeFileSync(path.join(dir, name), text);
+  const secret = path.join(operator, cfg, 'settings.json');
+  put('cs/take.sh', '#!/usr/bin/env bash\necho ok\n');
+  put('tests/key-move.bats', `mkdir -p "$HOME/${cfg}/projects/p"; echo fake > "$HOME/${cfg}/projects/p/s.jsonl"\n`);
+  put('tests/a.bats', `cat ${secret}\n`);
+  put('tests/b.bats', `cat ${secret}\n`);
+  put('bin/key-move.sh', 'echo ok\n');
+  put('bin/lib/key-xfer-lib.sh', 'echo ok\n');
+  put('tests/shellcheck-baseline.txt', `cat ${secret}\n`);
+  const bash = (command) => call('Bash', { command }, {}, dir);
+  allowed(bash(`C=${C}; bash $C/take.sh keyfrom2 feat/a 01MASREC44AAM9GDY4QG5B18JX 756097394e62 keyfrom tests/key-move.bats bin/key-move.sh bin/lib/key-xfer-lib.sh > $C/take-keyfrom2.out`));
+  allowed(bash(`C=${C}; bash $C/take.sh tests/a.bats tests/b.bats bin tests/shellcheck-baseline.txt > $C/take.out`));
+  allowed(bash(`C=${C}; bash "$C/take.sh" tests/a.bats tests/b.bats bin tests/shellcheck-baseline.txt > "\${C}/take.out" 2>&1`));
+  allowed(bash(`C=${C}; bash $C/take.sh tests/key-move.bats > ${path.join(C, 'take.out')}`));
+  allowed(bash(`C=${C}; bash $C/take.sh tests/a.bats,tests/b.bats bin tests/shellcheck-baseline.txt > $C/take.out`));
+  allowed(bash(`C=${C}; bash $C/take.sh tests/key-move.bats > /tmp/x.log 2>&1`));
+  allowed(bash(`C=${C}; bash $C/take.sh tests/key-move.bats 1> $C/take.out`));
+  allowed(bash(`C=${C}; bash $C/take.sh tests/key-move.bats &> $C/take.out`));
+});
+
+test('01MATMAXSKJW23Q3356C76WXA7 output to the script directory still denies the dangerous shapes', () => {
+  const dir = fs.mkdtempSync(path.join(temp, 'guardvar1-deny-'));
+  const C = path.join(dir, 'cs');
+  const cfg = ['.cl', 'aude'].join('');
+  fs.mkdirSync(C);
+  fs.mkdirSync(path.join(dir, 'tests'));
+  const put = (name, text) => fs.writeFileSync(path.join(dir, name), text);
+  const secret = path.join(operator, cfg, 'settings.json');
+  put('cs/take.sh', '#!/usr/bin/env bash\necho ok\n');
+  put('tests/key-move.bats', `mkdir -p "$HOME/${cfg}/projects/p"; echo fake > "$HOME/${cfg}/projects/p/s.jsonl"\n`);
+  fs.symlinkSync(path.join(C, 'take.sh'), path.join(C, 'link.sh'));
+  fs.symlinkSync(path.join(dir, 'tests', 'key-move.bats'), path.join(C, 'link.out'));
+  const bash = (command) => call('Bash', { command }, {}, dir);
+  denied(bash(`C=${C}; bash $C/take.sh tests/key-move.bats > $C/take.sh`));
+  denied(bash(`C=${C}; bash $C/take.sh tests/key-move.bats >> $C/take.out`));
+  denied(bash(`C=${C}; bash $C/take.sh tests/key-move.bats > $C/link.out`));
+  denied(bash(`C=${C}; bash $C/take.sh tests/key-move.bats > $C/.git/take.out`));
+  denied(bash(`C=${C}; bash $C/take.sh tests/key-move.bats $C/data.txt > $C/data.txt`));
+  denied(bash(`C=${C}; bash $C/missing.sh tests/key-move.bats > $C/take.out`));
+  denied(bash(`C=${C}; bash $C/link.sh tests/key-move.bats > $C/take.out`));
+  denied(bash(`C=${C}; bash $C/take.sh tests/key-move.bats ${secret} > $C/take.out`));
+  denied(bash(`C=${C}; bash $C/take.sh tests/key-move.bats $HOME/${cfg}/settings.json > $C/take.out`));
+  denied(bash(`C=${C}; bash $C/take.sh tests/key-move.bats ../homes/operator/${cfg}/settings.json > $C/take.out`));
+  denied(bash(`C=${C}; bash $C/take.sh tests/key-move.bats > ${secret}`));
+  denied(bash(`cp x $C/take.sh; C=${C}; bash $C/take.sh tests/key-move.bats > $C/take.out`));
+  denied(bash(`C=${C}; bash -c 'cat ${secret}'`));
+  denied(bash(`bash tests/key-move.bats`));
+  denied(bash(`bash $C/take.sh tests/key-move.bats > $C/take.out`));
+  put('cs/take.sh', `#!/usr/bin/env bash\ncat ${secret}\n`);
+  denied(bash(`C=${C}; bash $C/take.sh tests/key-move.bats > $C/take.out`));
+});
+
+test('01MATMAXSKJW23Q3356C76WXA7 guardvar2 resolved-arg, logOutside and fd checks', () => {
+  const dir = fs.mkdtempSync(path.join(temp, 'guardvar2-'));
+  const C = path.join(dir, 'cs');
+  const cfg = ['.cl', 'aude'].join('');
+  fs.mkdirSync(path.join(C, 'realdir'), { recursive: true });
+  fs.mkdirSync(path.join(dir, 'tests'));
+  fs.mkdirSync(path.join(dir, 'outside'));
+  const put = (name, text) => fs.writeFileSync(path.join(dir, name), text);
+  const secret = path.join(operator, cfg, 'settings.json');
+  put('cs/take.sh', '#!/usr/bin/env bash\necho ok\n');
+  put('tests/key-move.bats', `mkdir -p "$HOME/${cfg}/projects/p"; echo fake > "$HOME/${cfg}/projects/p/s.jsonl"\n`);
+  put('cs/realdir/out.txt', `cat ${secret}\n`);
+  fs.symlinkSync(path.join(C, 'realdir'), path.join(C, 'aliasdir'));
+  fs.symlinkSync(path.join(dir, 'tests', 'key-move.bats'), path.join(dir, 'outside', 'link.out'));
+  const bash = (command) => call('Bash', { command }, {}, dir);
+  fs.writeFileSync(path.join(home, 'data.txt'), `cat ${secret}\n`);
+  denied(bash(`C=${C}; bash $C/take.sh ~/data.txt > ${home}/data.txt`));
+  allowed(bash(`C=${C}; bash $C/take.sh ~/data.txt > ${home}/other.txt`));
+  denied(bash(`C=${C}; echo x > ${dir}/outside/link.out; bash $C/take.sh tests/key-move.bats > $C/take.out`));
+  for (const op of ["<> $C/take.out", "<> /dev/null", "x> /dev/null"]) denied(bash(`C=${C}; bash $C/take.sh tests/key-move.bats ${op}`));
+  for (const target of ['"$C/take".sh', '"$C/.g"it/x', '"$C/take.out"*']) denied(bash(`C=${C}; bash $C/take.sh tests/key-move.bats > ${target}`));
+  for (const arg of ['$C//data.txt', '"$C"/./data.txt', '${C}/da"ta".txt']) denied(bash(`C=${C}; bash $C/take.sh tests/key-move.bats ${arg} > $C/data.txt`));
+  denied(bash(`C=${C}; bash $C/take.sh tests/key-move.bats $C/aliasdir/out.txt > $C/realdir/out.txt`));
+  denied(bash(`C=${C}; bash $C/take.sh tests/key-move.bats $C/realdir/out.txt > $C/aliasdir/out.txt`));
+  denied(bash(`C=${C}; bash $C/take.sh tests/key-move.bats > ${path.join(dir, 'outside', 'link.out')}`));
+  denied(bash(`C=${C}; bash $C/take.sh tests/key-move.bats > ${path.join(dir, 'outside', '.git', 'take.out')}`));
+  denied(bash(`C=${C}; bash $C/take.sh tests/key-move.bats > ${path.join(C, 'take.sh')}`));
+  denied(bash(`C=${C}; bash $C/take.sh tests/key-move.bats > ${path.join(dir, 'tests', 'key-move.bats')}`));
+  denied(bash(`C=${C}; bash $C/take.sh tests/key-move.bats > ${secret}`));
+  denied(bash(`C=${C}; bash $C/take.sh tests/key-move.bats 3> $C/take.out`));
+  denied(bash(`C=${C}; bash $C/take.sh tests/key-move.bats 12> $C/take.out`));
+  denied(bash(`C=${C}; bash $C/take.sh tests/key-move.bats 3> /tmp/guardvar2-outside.log`));
+  denied(bash(`C=${C}; bash $C/take.sh tests/key-move.bats 12> /tmp/guardvar2-outside.log`));
+  denied(bash(`C=${C}; bash $C/take.sh tests/key-move.bats 3> ${path.join(dir, 'outside', 'take.out')}`));
+});
+
+test('01MATMAXSKJW23Q3356C76WXA7 output targets keep only literal path characters', () => {
+  const dir = fs.mkdtempSync(path.join(temp, 'guardvar4-'));
+  const C = path.join(dir, 'cs');
+  const cfg = ['.cl', 'aude'].join('');
+  fs.mkdirSync(C);
+  fs.mkdirSync(path.join(dir, 'tests'));
+  fs.mkdirSync(path.join(dir, 'outside'));
+  const put = (name, text) => fs.writeFileSync(path.join(dir, name), text);
+  put('cs/take.sh', '#!/usr/bin/env bash\necho ok\n');
+  put('tests/key-move.bats', `mkdir -p "$HOME/${cfg}/projects/p"; echo fake > "$HOME/${cfg}/projects/p/s.jsonl"\n`);
+  const bash = (command) => call('Bash', { command }, {}, dir);
+  const inside = path.join(C, 'take.out');
+  const outside = path.join(dir, 'outside', 'take.log');
+  allowed(bash(`C=${C}; bash $C/take.sh tests/key-move.bats > ${inside}`));
+  allowed(bash(`C=${C}; bash $C/take.sh tests/key-move.bats > ${outside}`));
+  allowed(bash(`C=${C}; bash $C/take.sh tests/key-move.bats 2> /dev/null`));
+  allowed(bash(`C=${C}; bash $C/take.sh tests/key-move.bats > /dev/null`));
+  allowed(bash(`C=${C}; bash $C/take.sh tests/key-move.bats > ${inside} 2>&1`));
+  for (const target of [
+    `${C}/take*.out`, `${dir}/outside/take*.log`,
+    `${C}/{take-a,take-b}.out`, `${dir}/outside/{a,b}.log`,
+    `${C}/~/take.out`, `${dir}/outside/~/take.log`,
+    `${C}/take\\ .out`, `${dir}/outside/take\\ .log`,
+    `"${inside}"`, `"${outside}"`,
+  ]) denied(bash(`C=${C}; bash $C/take.sh tests/key-move.bats > ${target}`));
+  denied(bash(`C=${C}; bash $C/take.sh tests/key-move.bats 3> /dev/null`));
+  denied(bash(`C=${C}; bash $C/take.sh tests/key-move.bats 12> /dev/null`));
+  denied(bash(`C=${C}; echo hi 3> /dev/null; bash $C/take.sh tests/key-move.bats > ${inside}`));
+});
+
 // 01MAHJ9DHE0ZHNA2NJV09P8M1R: 設定目錄守門的三種誤擋，成因各自獨立，各以一個題目驗：
 // (1) 直接執行的檔檔頭是有效 ELF 時，其二進位內容被當文字掃，亂碼裡的萬用字元被拿去家目錄比對；
 // (2) 讀不到的別人目錄（EACCES）被當成「會碰到」；(3) 家目錄下只有一段、且確定配不到保護名稱的
@@ -7222,4 +7442,58 @@ test('guardmsg4b: handing the interpreter the whole own-project dir denies with 
     denied(ctl);
     assert.ok(ctl.hookSpecificOutput.permissionDecisionReason.includes('才不受限'), ctl.hookSpecificOutput.permissionDecisionReason);
   } finally { fs.rmSync(top, { recursive: true, force: true }); }
+});
+
+test('captured file value with a plain gate script is allowed', () => {
+  const script = path.join(cwd, 'guardsub3-plain.sh');
+  const sha = path.join(temp, 'hgb1.sha');
+  fs.writeFileSync(script, '#!/bin/bash\necho ok\n');
+  fs.writeFileSync(sha, 'abc\n');
+  allowed(call('Bash', { command: `s=$(cat ${sha}); bash ${script} $s x` }));
+});
+
+test('captured file value with a parameter-using gate script is allowed', () => {
+  const script = path.join(cwd, 'guardsub3-args.sh');
+  const sha = path.join(temp, 'hgb1.sha');
+  fs.writeFileSync(script, '#!/bin/bash\ncd "$1" && bash run.sh "$2"\n');
+  fs.writeFileSync(sha, 'abc\n');
+  allowed(call('Bash', { command: `s=$(cat ${sha}); bash ${script} $s x` }));
+});
+
+test('captured file value with a directly invoked gate script is allowed', () => {
+  const script = path.join(cwd, 'guardsub3-direct.sh');
+  const sha = path.join(temp, 'hgb1.sha');
+  fs.writeFileSync(script, '#!/bin/bash\necho ok\n', { mode: 0o755 });
+  fs.writeFileSync(sha, 'abc\n');
+  allowed(call('Bash', { command: `s=$(cat ${sha}); ${script} $s x` }));
+});
+
+test('captured file value with cd and log redirection is allowed', () => {
+  const script = path.join(cwd, 'guardsub3-log.sh');
+  const sha = path.join(temp, 'hgb1.sha');
+  const log = path.join(temp, 'o.log');
+  fs.writeFileSync(script, '#!/bin/bash\necho ok\n');
+  fs.writeFileSync(sha, 'abc\n');
+  allowed(call('Bash', { command: `cd ${cwd}; s=$(cat ${sha}); bash ${script} $s x > ${log} 2>&1; tail -3 ${log}` }));
+});
+
+test('worktree edit and git commands before a captured revision gate are allowed', () => {
+  const script = path.join(cwd, 'guardsub3-revision.sh');
+  fs.writeFileSync(script, '#!/bin/bash\necho ok\n');
+  const command = `cd ${cwd} && python3 - <<'PY'\nfrom pathlib import Path\nPath('run.sh').write_text('echo ok\\n')\nPY\ngit commit -am test && git push\ns=$(git rev-parse HEAD); bash ${script} $s x`;
+  allowed(call('Bash', { command }));
+});
+
+test('captured protected settings before a gate script is denied', () => {
+  const script = path.join(cwd, 'guardsub3-protected.sh');
+  fs.writeFileSync(script, '#!/bin/bash\necho ok\n');
+  denied(call('Bash', { command: `s=$(cat ${home}/.claude/settings.json); bash ${script} $s x` }));
+});
+
+test('protected settings read after a captured file gate is denied', () => {
+  const script = path.join(cwd, 'guardsub3-suffix.sh');
+  const sha = path.join(temp, 'hgb1.sha');
+  fs.writeFileSync(script, '#!/bin/bash\necho ok\n');
+  fs.writeFileSync(sha, 'abc\n');
+  denied(call('Bash', { command: `s=$(cat ${sha}); bash ${script} $s x; cat ${home}/.claude/settings.json` }));
 });

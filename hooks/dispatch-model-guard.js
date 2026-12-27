@@ -297,12 +297,12 @@ function handleGuard(reason, mode, { acknowledged = false, onAllow = null } = {}
   );
 }
 
-function parseFrontmatterModel(markdown) {
+function parseFrontmatterField(markdown, field) {
   const m = String(markdown || '').match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
   if (!m) return '';
-  const modelLine = m[1].match(/^\s*model\s*:\s*(.+?)\s*$/m);
-  if (!modelLine) return '';
-  let val = modelLine[1].trim();
+  const line = m[1].match(new RegExp(`^\\s*${field}\\s*:\\s*(.+?)\\s*$`, 'm'));
+  if (!line) return '';
+  let val = line[1].trim();
   if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
     val = val.slice(1, -1).trim();
   } else {
@@ -311,32 +311,97 @@ function parseFrontmatterModel(markdown) {
   return val;
 }
 
-function resolveAgentFrontmatterModel(subagentType, cwd) {
-  const rawType = String(subagentType || '').trim();
-  if (!rawType) return '';
-  const agentName = rawType.includes(':') ? rawType.split(':').pop().trim() : rawType;
-  if (!agentName || /[\\/]/.test(agentName) || agentName === '.' || agentName === '..') {
-    return '';
-  }
-  const candidates = [];
-  if (cwd) {
-    candidates.push(path.join(cwd, 'agents', `${agentName}.md`));
-    candidates.push(path.join(cwd, '.claude', 'agents', `${agentName}.md`));
-  }
-  const pluginRoot = path.resolve(__dirname, '..');
-  candidates.push(path.join(pluginRoot, 'agents', `${agentName}.md`));
+function parseFrontmatterModel(markdown) {
+  return parseFrontmatterField(markdown, 'model');
+}
 
-  for (const filePath of candidates) {
-    try {
-      if (fs.existsSync(filePath)) {
-        const model = parseFrontmatterModel(fs.readFileSync(filePath, 'utf8'));
-        if (model) return model;
-      }
-    } catch {
-      // try next candidate
+function parseFrontmatterName(markdown) {
+  return parseFrontmatterField(markdown, 'name');
+}
+
+const BUILTIN_SUBAGENT_TYPES = new Set([
+  'general-purpose', 'claude', 'Explore', 'Plan', 'fork', 'statusline-setup', 'claude-code-guide', 'web-fetch',
+]);
+
+function readAgentFile(filePath) {
+  try {
+    return fs.readFileSync(filePath, 'utf8');
+  } catch {
+    return null; // fail-open: unreadable file counts as absent
+  }
+}
+
+// Look in one agents directory: the same-name file first (used as-is when it has no
+// `name` field or its name matches), otherwise every *.md (capped at 200) for a
+// frontmatter `name` equal to the requested role name.
+function findAgentInDir(dir, agentName) {
+  const sameNamePath = path.join(dir, `${agentName}.md`);
+  const sameName = readAgentFile(sameNamePath);
+  if (sameName !== null) {
+    const name = parseFrontmatterName(sameName);
+    if (!name || name === agentName) {
+      return { found: true, model: parseFrontmatterModel(sameName) };
     }
   }
-  return '';
+  let entries;
+  try {
+    entries = fs.readdirSync(dir).filter((n) => n.endsWith('.md')).sort().slice(0, 200);
+  } catch {
+    return { found: false, model: '' };
+  }
+  for (const entry of entries) {
+    if (entry === `${agentName}.md`) continue;
+    const content = readAgentFile(path.join(dir, entry));
+    if (content !== null && parseFrontmatterName(content) === agentName) {
+      return { found: true, model: parseFrontmatterModel(content) };
+    }
+  }
+  return { found: false, model: '' };
+}
+
+// Ancestors of cwd up to (and including) the repo root — the first directory
+// containing `.git`. Without any `.git`, only cwd itself.
+function ancestorDirs(cwd) {
+  const start = path.resolve(cwd);
+  const dirs = [];
+  let cur = start;
+  for (;;) {
+    dirs.push(cur);
+    let isRoot = false;
+    try { isRoot = fs.existsSync(path.join(cur, '.git')); } catch { /* fail-open */ }
+    if (isRoot) return dirs;
+    const parent = path.dirname(cur);
+    if (parent === cur) return [start];
+    cur = parent;
+  }
+}
+
+function resolveAgentFrontmatterModel(subagentType, cwd) {
+  const rawType = String(subagentType || '').trim();
+  if (!rawType) return { model: '', found: false, searchable: false };
+  const agentName = rawType.includes(':') ? rawType.split(':').pop().trim() : rawType;
+  if (!agentName || /[\\/]/.test(agentName) || agentName === '.' || agentName === '..') {
+    return { model: '', found: false, searchable: false };
+  }
+  const dirs = [];
+  if (cwd) {
+    for (const ancestor of ancestorDirs(cwd)) {
+      dirs.push(path.join(ancestor, '.claude', 'agents'));
+      dirs.push(path.join(ancestor, 'agents'));
+    }
+  }
+  const pluginRoot = path.resolve(__dirname, '..');
+  dirs.push(path.join(pluginRoot, 'agents'));
+
+  let found = false;
+  for (const dir of dirs) {
+    const hit = findAgentInDir(dir, agentName);
+    if (hit.found) {
+      found = true;
+      if (hit.model) return { model: hit.model, found: true, searchable: true };
+    }
+  }
+  return { model: '', found, searchable: true };
 }
 
 const CLAUDE_WORKER_AGENT_GATE = 'claude-worker-agent-block';
@@ -1038,9 +1103,10 @@ try {
     process.exit(0);
   };
   const explicitModelRaw = String(toolInput.model || '').trim();
-  const agentModelRaw = !explicitModelRaw
+  const agentLookup = !explicitModelRaw
     ? resolveAgentFrontmatterModel(toolInput.subagent_type, cwd)
-    : '';
+    : { model: '', found: false, searchable: false };
+  const agentModelRaw = agentLookup.model;
   const modelRaw = explicitModelRaw || agentModelRaw;
   const model = modelRaw.toLowerCase();
 
@@ -1089,7 +1155,16 @@ try {
       exitAllow();
     }
     recordAgentDispatchUsage(input, toolInput, promptAbsent, 'sonnet', routed && routed.route);
-    advisories.push('預設 worker 等級 sonnet');
+    const subagentTypeRaw = String(toolInput.subagent_type || '').trim();
+    const agentNameForMessage = subagentTypeRaw.includes(':')
+      ? subagentTypeRaw.split(':').pop().trim()
+      : subagentTypeRaw;
+    if (subagentTypeRaw && agentLookup.searchable && !agentLookup.found
+      && !BUILTIN_SUBAGENT_TYPES.has(subagentTypeRaw)) {
+      advisories.push(`找不到角色檔 ${agentNameForMessage}，改用 sonnet`);
+    } else {
+      advisories.push('預設 worker 等級 sonnet');
+    }
     const msg = advisories.join('\n');
     process.stderr.write(msg + '\n');
     process.stdout.write(`${JSON.stringify({

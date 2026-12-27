@@ -86,8 +86,10 @@ run_hidden() {
     # the variables they read into a child bash.
     local _state
     _state="$(declare -f run_a run_b run_c; declare -p REVIEW_SCRIPT HETERO_SCRIPT TEST_TMP BINDIR PROMPT TARGET A_REPO A_NEW A_DIFF 2>/dev/null)"
+    local _hide_args=(--tmpfs "$hide")
+    if [ -n "${HIDE_SRC:-}" ]; then _hide_args=(--bind "$HIDE_SRC" "$hide"); fi
     bwrap --die-with-parent --ro-bind / / --dev /dev --proc /proc \
-      --bind "$TEST_TMP" "$TEST_TMP" --tmpfs "$hide" -- \
+      --bind "$TEST_TMP" "$TEST_TMP" "${_hide_args[@]}" -- \
       bash -c 'eval "$1"; shift; "$@"' bwrap-child "$_state" "$@"
     return $?
   fi
@@ -352,5 +354,33 @@ esac
 assert_contains "$(wt_list "$TARGET")" "worktree $HOLDER" "C3: locked holder registration survives"
 assert_contains "$(cat "$C_ERR")" "保留" "C3: stderr says the locked holder is retained"
 assert_others_present "$TARGET" "C3"
+
+# C4: the holder's parent exists, but an ancestor of it is bind-mounted with a
+# decoy. The direct parent looks normal (no mountpoint, real fstype), so only
+# the ancestor mount-point comparison can confirm the holder is unverifiable.
+if [ "$HIDE_MODE" = "bwrap" ]; then
+  new_target c4
+  HB="$(case_branch c4)"; seed_holder_branch "$HB"
+  HOLDER="$TEST_TMP/c4/anc/holders/holder"
+  make_holder "$HOLDER" "$HB" >/dev/null
+  mkdir -p "$TEST_TMP/c4/decoy/holders"
+  C_ERR="$TEST_TMP/c4.err"
+  HIDE_SRC="$TEST_TMP/c4/decoy"
+  OUT="$(run_hidden "$TEST_TMP/c4/anc" run_c c4 "$HB" "$C_ERR" --reuse-branch)" || RC=$?
+  HIDE_SRC=""
+  _RC="${RC:-0}"; RC=""
+  JSON="$(last_json "$OUT")"
+  _STATUS="$(printf '%s' "$JSON" | json_field status)"
+  if [ "$_RC" != "0" ] || [ "$_STATUS" != '"committed"' ]; then
+    __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+  else
+    fail "C4: dispatch did not stop (rc=$_RC status=$_STATUS)"
+  fi
+  _C_COMBINED="$(printf '%s\n' "$OUT"; cat "$C_ERR" 2>/dev/null || true)"
+  assert_contains "$_C_COMBINED" "無法確認" "C4: output says the holder cannot be confirmed"
+  assert_contains "$(wt_list "$TARGET")" "worktree $HOLDER" "C4: holder registration survives"
+else
+  echo "C4 skipped: needs bwrap"
+fi
 
 finalize_test

@@ -6841,10 +6841,18 @@ dispatch_remove_own_worktree() { # <repo> <path>
   printf 'dispatch-hetero: 工作樹沒有移除，保留在 %s：%s\n' "$2" "$_err" >&2
 }
 
+# 目錄所在的掛載點（往上找第一個 mountpoint）。
+_wt_mount_of() { # <existing dir>
+  local p
+  p="$(cd -P -- "$1" 2>/dev/null && pwd)" || return 1
+  while [ "$p" != / ] && ! mountpoint -q -- "$p"; do p="$(dirname -- "$p")"; done
+  printf '%s' "$p"
+}
+
 # 印出「無法確認這個目錄真的不在」的原因；確認得了就什麼都不印。
 # 隔離環境的遮蔽掛載會讓別人的工作樹看起來不存在。
 _wt_holder_unconfirmed_reason() { # <path>
-  local path="$1" parent fstype
+  local path="$1" parent fstype common parent_mount repo_mount
   parent="$(dirname -- "$path")"
   case "$path" in /run/user/*|/dev/shm/*) printf '%s' "路徑在沙箱會遮蔽的 /run/user 或 /dev/shm 底下"; return 0 ;; esac
   [ -d "$parent" ] || { printf '上層目錄 %s 看不到' "$parent"; return 0; }
@@ -6852,6 +6860,14 @@ _wt_holder_unconfirmed_reason() { # <path>
   if mountpoint -q -- "$parent"; then printf '上層目錄 %s 是掛載點' "$parent"; return 0; fi
   fstype="$(stat -f -c %T -- "$parent" 2>/dev/null)" || fstype=""
   case "$fstype" in ''|tmpfs|ramfs) printf '上層目錄 %s 的檔案系統是 %s' "$parent" "${fstype:-無法判讀}" ;; esac
+  case "$fstype" in ''|tmpfs|ramfs) return 0 ;; esac
+  # 上層任何一層被另外掛載時，持有者和倉庫的共用 git 目錄會落在不同掛載點。
+  common="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || common=""
+  repo_mount="$(_wt_mount_of "$common")" || repo_mount=""
+  parent_mount="$(_wt_mount_of "$parent")" || parent_mount=""
+  if [ -z "$common" ] || [ -z "$repo_mount" ] || [ "$parent_mount" != "$repo_mount" ]; then
+    printf '上層目錄 %s 的掛載點（%s）和倉庫的（%s）不同' "$parent" "${parent_mount:-無法判讀}" "${repo_mount:-無法判讀}"
+  fi
   return 0
 }
 

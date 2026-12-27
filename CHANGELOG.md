@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- 設定目錄守門：本席本專案的單一 .jsonl 只是腳本的參數時（node／python 後面第一個認得出的腳本檔之後），不再因同段有 2>&1 這類重導向就把紀錄內文當腳本掃；腳本本身照舊判。多認得的 node 旗標只有 --stack-size／--max-old-space-size／--max-semi-space-size=數字；會執行程式碼、載入別檔或認不得的旗標照舊擋。非帳號池佈局下指令文字那一層的擋法沒改（Fleet-Task 01MATMAXSKJW23Q3356C76WXA7，no version bump）。
 - 稀疏簽出的工作樹收尾時也會收薄，展開後維持原本沒攤開的資料夾（Fleet-Task 01MAEJYZDRT45WT106MRXJZZ9K）。
 - 工頭正常完成後工作樹保留並記錄，不再當場刪除（Fleet-Task 01MAEJYZDRT45WT106MRXJZZ9K）：`dispatch-foreman.sh` 的 `STATUS=completed` 且無遺留檔時只記一列（`foreman_completed_kept`／`retention_reason=foreman_completed`），刪除交給共用的掃描工具；`--keep` 照收、行為不變。測試：`hooks/tests/dispatch-foreman.test.sh` 第 2、5 節改驗樹還在。
 - 開工作樹也照 repo 設定開薄的樹（Fleet-Task 01MAEJYZDRT45WT106MRXJZZ9K）：`sparse_exclude_dirs` 的讀取與工作樹套用抽成 `scripts/lib/sparse-worktree.sh`，`dispatch-foreman.sh` 與 `lane-pipe/rewt.sh` 和 `dispatch-hetero.sh` 共用同一套（hetero 行為不變）；沒設定的 repo 照舊開整棵，設定解析失敗印一行警告退回整棵，審查與測試用的開樹路徑不動。測試：新 `hooks/tests/sparse-worktree-lib.test.sh`。

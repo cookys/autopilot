@@ -10,7 +10,11 @@
  *  2. Stop (the turn ended): if nothing is in flight (only `dispatch_running` and `background_commands` from
  *     scripts/lib/handoff-profiles/common.js inFlightSource count; schedules and typed waiting_on do NOT, a seat waiting after
  *     done must still clear) and the CURRENT context (transcript tail, not the stale `lastContext`) is
- *     >= context_budget.boundary_clear_min (default 100000; 0 disables), AND the seat's store holds a qualified handoff
+ *     >= context_budget.boundary_clear_min (default 100000; 0 disables) AND the seat is on the
+ *     auto_restart_include whitelist — judged FIRST, right after the transcript is measured: not eligible
+ *     drops the mark on the spot (only a mark written meanwhile survives), so a note written later for
+ *     another reason can never cover a stale below-threshold mark and clear a conversation mid-task —
+ *     AND the seat's store holds a qualified handoff
  *     (handoff-note-validate.js gateStatus) newer than the mark (context-budget-lib.js noteCovers, the same judgment as
  *     context-land-gate; a session with no fleet seat has no store and never clears), AND the human has not typed recently
  *     (rolling-input deferDecision, the deferred-clear judgment; an unreadable rolling file proceeds as before), ask the
@@ -57,6 +61,10 @@ function emitInjected(message) {
   })}\n`);
 }
 
+// POSIX single-quote a word for the shell (same one-liner as bash-workdir-prefix.js): the injected
+// handoff ask names the script by absolute path, and a plugin install dir can contain spaces.
+function shQuote(s) { return `'${String(s).replace(/'/g, `'\\''`)}'`; }
+
 function mark(payload) {
   const input = payload.tool_input || {};
   if ((input.result || input.status) !== 'done') return;
@@ -74,7 +82,7 @@ function mark(payload) {
     const member = p.lib.ownerMember();
     if (!boundaryDecision(cfg, tokens).clear || !seatIncluded(cfg, member)) return;
     const role = member === 'pm--claude' ? 'pm' : 'worker';
-    const cmd = `node ${path.join(__dirname, '../scripts/handoff-note.js')} --seat ${member} --role ${role} --trigger stop --json-file <你的 JSON 檔>`;
+    const cmd = `node ${shQuote(path.join(__dirname, '../scripts/handoff-note.js'))} --seat ${member} --role ${role} --trigger stop --json-file <你的 JSON 檔>`;
     emitInjected(`已交件（fleet task_result done），context 約 ${Math.round(tokens / 1000)}k，已達邊界清除門檻。結束這一輪前先寫交接：用 \`${cmd}\` 交一份 JSON，next_steps 要列在途單。交接寫好的那次 Stop 才會送清除；沒有比交件新的合格交接就不清。`);
   } catch { /* the ask is best effort; the mark alone stands */ }
 }
@@ -107,6 +115,19 @@ function onStop(payload) {
   } catch { busy = true; }
   if (busy) return; // keep the mark; the next Stop retries
   const tokens = typeof payload.transcript_path === 'string' ? p.lib.readContextTokens(payload.transcript_path) : null;
+  // Eligibility BEFORE the handoff gate: below the threshold (or off the whitelist, or no address) this
+  // Stop would end in a skip-below-min / skip-not-included drop anyway — drop the mark here, so a note
+  // written later for another reason can never "cover" a stale mark and clear a conversation mid-task.
+  let eligible;
+  try {
+    const { boundaryDecision, seatIncluded } = require('./lib/seat-auto-restart.js');
+    eligible = boundaryDecision(cfg, tokens).clear && seatIncluded(cfg, p.lib.ownerMember());
+  } catch { eligible = null; } // cannot judge: fall through, the gates below stay fail-closed as before
+  if (eligible === false) {
+    const readAt = st.boundaryPending.at; // only THIS mark: one written meanwhile survives
+    updateState(p.lib, p.file, (cur) => { if (cur.boundaryPending && cur.boundaryPending.at === readAt) delete cur.boundaryPending; });
+    return;
+  }
   // Handoff gate (same judgment as context-land-gate, never mtime): the store must hold a qualified model
   // section newer than the mark (gateStatus + noteCovers). A session with no fleet seat has no store to
   // judge and never clears. A gate read failure keeps the mark (fail-closed, like the probe above).

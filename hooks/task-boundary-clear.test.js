@@ -54,7 +54,7 @@ function setup(ctxTokens, cb, { busy = false, waiting = false, throwProbe = fals
   const note = () => writeNote(dir, env);
   const argv = () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((a) => a[0] === 'seat') : []);
   const state = () => JSON.parse(fs.readFileSync(path.join(stDir, 'sid1.json'), 'utf8'));
-  return { dir, go, done, stop, note, argv, state, bg };
+  return { dir, env, tr, go, done, stop, note, argv, state, bg };
 }
 
 test('done only marks; the clear waits for the Stop (turn end) and uses the live transcript size', () => {
@@ -144,7 +144,9 @@ test('(d) skip-cooldown keeps the mark; skip-below-min drops it', () => {
     cd.done(); cd.note(); cd.stop();
     assert.deepEqual(cd.argv(), []);
     assert.ok(cd.state().boundaryPending, 'cooldown keeps the mark');
-    lo.done(); lo.note(); lo.stop();
+    // no handoff written on purpose: eligibility (below the threshold) is judged BEFORE the handoff
+    // gate, so the mark is dropped without needing a note to carry the decision
+    lo.done(); lo.stop();
     assert.equal(lo.state().boundaryPending, undefined);
   } finally { for (const x of [cd, lo]) fs.rmSync(x.dir, { recursive: true, force: true }); }
 });
@@ -289,9 +291,25 @@ test('mark prompt: over the threshold + whitelisted injects the handoff ask; off
     const ask = injectedOf(on.done());
     assert.ok(ask, 'whitelisted + over the threshold: one additionalContext');
     assert.equal(ask.hookEventName, 'PostToolUse');
-    assert.match(ask.additionalContext, /scripts\/handoff-note\.js --seat worker--claude --role worker --trigger stop/);
+    assert.match(ask.additionalContext, /scripts\/handoff-note\.js'? --seat worker--claude --role worker --trigger stop/);
     assert.match(ask.additionalContext, /130k/);
     assert.equal(injectedOf(off.done()), null, 'off the whitelist: silent');
     assert.equal(injectedOf(lo.done()), null, 'below the threshold: silent');
   } finally { for (const x of [on, off, lo]) fs.rmSync(x.dir, { recursive: true, force: true }); }
+});
+
+test('mark prompt: the handoff command shell-quotes the script path (install dir with a space)', () => {
+  const t = setup(130_000, {});
+  try {
+    // run the hook from a copy whose install path contains a space, like a plugin mounted there
+    const root = path.join(t.dir, 'plug dir');
+    fs.cpSync(__dirname, path.join(root, 'autopilot', 'hooks'), { recursive: true });
+    fs.cpSync(path.join(__dirname, '..', 'scripts'), path.join(root, 'autopilot', 'scripts'), { recursive: true });
+    const hook = path.join(root, 'autopilot', 'hooks', 'task-boundary-clear.js');
+    const run = (payload) => spawnSync('node', [hook], { input: JSON.stringify({ session_id: 'sid1', transcript_path: t.tr, ...payload }), encoding: 'utf8', env: t.env });
+    const ask = injectedOf(run({ tool_name: 'mcp__fleet__task_result', tool_input: { result: 'done' } }));
+    assert.ok(ask, 'over the threshold + whitelisted: the ask is injected');
+    const noteJs = path.join(root, 'autopilot', 'scripts', 'handoff-note.js');
+    assert.ok(ask.additionalContext.includes(`node '${noteJs}' --seat worker--claude`), `quoted path expected, got: ${ask.additionalContext}`);
+  } finally { fs.rmSync(t.dir, { recursive: true, force: true }); }
 });

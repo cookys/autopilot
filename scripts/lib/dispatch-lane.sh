@@ -130,7 +130,7 @@ dispatch_brief_header_json() {
   return 0
 }
 
-# dispatch_size_value [prompt-file] [brief-header-json]  prints XS|S|M|L|XL or the empty string. Source order: $AUTOPILOT_DISPATCH_SIZE,
+# dispatch_size_value [prompt-file] [brief-header-json]  prints XS|S|S_compile|M|L|XL or the empty string. Source order: $AUTOPILOT_DISPATCH_SIZE,
 # then $AUTOPILOT_TASK_SIZE, then the brief header Size (from the given header json, else parsed from the file). Anything outside the five
 # values is "" (never guessed, no case folding for env; a header size is upper-cased first). A non-empty env always decides: an invalid
 # value is "" and does NOT fall through to the brief.
@@ -138,14 +138,15 @@ dispatch_size_value() {
   local v="${AUTOPILOT_DISPATCH_SIZE:-}" h="${2:-}"
   [ -n "$v" ] || v="${AUTOPILOT_TASK_SIZE:-}"
   if [ -n "$v" ]; then
-    case "$v" in XS|S|M|L|XL) printf '%s' "$v" ;; esac
+    case "$v" in XS|S|S_compile|M|L|XL) printf '%s' "$v" ;; esac
     return 0
   fi
   [ -n "$h" ] || h="$(dispatch_brief_header_json "${1:-}")"
   # Only the top-level "size" of the outermost header object counts (nested objects are ignored, a duplicated key takes the last, as JSON does);
   # the value is trimmed and upper-cased ("m" -> M). Unparsable json, a non-object or a non-string size gives "" (null), never a guess.
   v="$(node -e 'try{const o=JSON.parse(process.argv[1]);if(o&&typeof o==="object"&&!Array.isArray(o)&&typeof o.size==="string")process.stdout.write(o.size.trim().toUpperCase())}catch(e){}' "$h" 2>/dev/null)"
-  case "$v" in XS|S|M|L|XL) printf '%s' "$v" ;; esac
+  case "$v" in S_COMPILE) v="S_compile" ;; esac
+  case "$v" in XS|S|S_compile|M|L|XL) printf '%s' "$v" ;; esac
   return 0
 }
 
@@ -153,7 +154,7 @@ dispatch_size_value() {
 # set (even empty) is a size resolved earlier in the run and is used as is, so the manifest and the ledger cannot disagree.
 dispatch_size_json() {
   local v
-  if [ "$#" -ge 3 ]; then v="$3"; case "$v" in XS|S|M|L|XL) ;; *) v="" ;; esac; else v="$(dispatch_size_value "${1:-}" "${2:-}")"; fi
+  if [ "$#" -ge 3 ]; then v="$3"; case "$v" in XS|S|S_compile|M|L|XL) ;; *) v="" ;; esac; else v="$(dispatch_size_value "${1:-}" "${2:-}")"; fi
   if [ -n "$v" ]; then printf '"%s"' "$v"; else printf 'null'; fi
 }
 

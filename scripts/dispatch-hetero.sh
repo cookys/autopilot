@@ -9634,7 +9634,7 @@ DISPATCH_BRIEF_HEADER_JSON=null # same: parsed from the original brief, before P
 declare -F dispatch_brief_header_json >/dev/null 2>&1 && DISPATCH_BRIEF_HEADER_JSON="$(dispatch_brief_header_json "$PROMPT_FILE")"
 DISPATCH_SIZE_VALUE=""
 if [ "${SIZE_ARG_SUPPLIED:-0}" -eq 1 ]; then
-  case "${SIZE_ARG:-}" in XS|S|M|L|XL) DISPATCH_SIZE_VALUE="$SIZE_ARG" ;; esac
+  case "${SIZE_ARG:-}" in XS|S|S_compile|M|L|XL) DISPATCH_SIZE_VALUE="$SIZE_ARG" ;; esac
 elif declare -F dispatch_size_value >/dev/null 2>&1; then
   DISPATCH_SIZE_VALUE="$(dispatch_size_value "$PROMPT_FILE" "${DISPATCH_BRIEF_HEADER_JSON:-}")"
 fi

@@ -19,6 +19,7 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 const { configPath } = require('./config-path');
 
+const MAX_FILE_CONTEXT_BYTES = 120000;
 const DEFAULT_BYTES = 400000;
 const DEFAULT_CONTEXT_TOKENS = 262144;
 const DEFAULT_OUTPUT_RESERVE_TOKENS = 32000;
@@ -35,7 +36,7 @@ const DEFAULT_HEALTH_ENDPOINTS = Object.freeze([
   ...LOCAL_FAMILIES.map((entry) => entry.endpoint).filter((ep) => ep !== 'glm_local'),
 ]);
 
-const VALID_SIZES = Object.freeze(['XS', 'S', 'M', 'L', 'XL']);
+const VALID_SIZES = Object.freeze(['XS', 'S', 'S_compile', 'M', 'L', 'XL']);
 
 // Only a listed size participates in size-based ordering; anything else
 // (missing, L/XL, or a typo) behaves exactly as no size was given.
@@ -66,7 +67,7 @@ function modelMatchesWanted(row, wanted) {
 // no order for it leaves the list untouched.
 function reorderBySize(publishedOrder, size, orderMap) {
   const wanted = normalizeSize(size) && orderMap && typeof orderMap === 'object'
-    ? orderMap[normalizeSize(size)] : null;
+    ? (orderMap[normalizeSize(size)] || (normalizeSize(size) === 'S_compile' ? orderMap.S : null)) : null;
   if (!Array.isArray(wanted) || !wanted.length || !publishedOrder.length) return publishedOrder;
   const matched = [];
   const rest = [];
@@ -129,7 +130,7 @@ function contextBytes(promptFile, cwd) {
   try { n += fs.statSync(promptFile).size; } catch { /* missing prompt is zero */ }
   for (const rel of scopePaths(promptFile)) {
     const target = path.isAbsolute(rel) ? rel : path.resolve(cwd, rel);
-    try { n += fs.statSync(target).size; } catch { /* absent scope file counts 0 */ }
+    try { n += Math.min(fs.statSync(target).size, MAX_FILE_CONTEXT_BYTES); } catch { /* absent scope file counts 0 */ }
   }
   return n;
 }
@@ -161,7 +162,7 @@ function estimateLocalContext(promptFile, cwd) {
     if (relative.startsWith('..') || path.isAbsolute(relative)) continue;
     try {
       const stat = fs.statSync(target);
-      if (stat.isFile()) files.set(relative, { path: relative, bytes: stat.size });
+      if (stat.isFile()) files.set(relative, { path: relative, bytes: Math.min(stat.size, MAX_FILE_CONTEXT_BYTES) });
     } catch { /* missing references do not contribute */ }
   }
   // Resolve a basename only when the prompt also names one directory that contains it.
@@ -177,7 +178,7 @@ function estimateLocalContext(promptFile, cwd) {
     }
     if (matches.length === 1) {
       const target = path.resolve(cwd, matches[0]);
-      files.set(matches[0], { path: matches[0], bytes: fs.statSync(target).size });
+      files.set(matches[0], { path: matches[0], bytes: Math.min(fs.statSync(target).size, MAX_FILE_CONTEXT_BYTES) });
     }
   }
   const ordered = [...files.values()].sort((a, b) => b.bytes - a.bytes || a.path.localeCompare(b.path));
@@ -1281,6 +1282,7 @@ module.exports = {
   acquireLocalLease,
   leaseRequest,
   DEFAULT_BYTES,
+  MAX_FILE_CONTEXT_BYTES,
   LOCAL_FAMILIES,
   DEFAULT_HEALTH_ENDPOINTS,
   namesFamily,

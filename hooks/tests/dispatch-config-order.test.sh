@@ -16,6 +16,10 @@ assert.deepEqual(dc.orderForSize({seat:'seat-a',size:'S',poolDoc:{},builtinMap:b
 // explicit engine_source marking is a dispatch-hetero concern; lib exposes maxAttempts
 assert.equal(dc.maxAttempts({poolDoc:pool}),3);
 assert.equal(dc.maxAttempts({poolDoc:{}}),null);
+// S_compile set in dispatch_defaults uses its own list (builtin S fills the rest).
+assert.deepEqual(dc.orderForSize({seat:'seat-a',size:'S_compile',poolDoc:{version:17,dispatch_defaults:{engine_by_size:{S_compile:['glimmer-1.5']}}},builtinMap:builtin}).order,['glimmer-1.5','qwen4-a3b']);
+// S_compile unset falls back to the S order.
+assert.deepEqual(dc.orderForSize({seat:'seat-a',size:'S_compile',poolDoc:pool,builtinMap:builtin}).order,['qwen4-a3b','glimmer-1.5']);
 JS
 [ "$fail" = 0 ] && echo "dispatch-config-order: ok"
 exit $fail

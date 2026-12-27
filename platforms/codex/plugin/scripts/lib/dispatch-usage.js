@@ -131,8 +131,9 @@ function normalizeFallbacks(list) {
 
 // input: flat object (see rowFromResult). Missing means null. Returns the row object (not yet validated).
 // Task size label: only XS|S|M|L|XL, anything else (absent, unknown value) is null; never guessed.
+// S_compile is graded as S.
 const SIZES = ['XS', 'S', 'M', 'L', 'XL'];
-function normalizeSize(v) { return typeof v === 'string' && SIZES.includes(v) ? v : null; }
+function normalizeSize(v) { return v === 'S_compile' ? 'S' : (typeof v === 'string' && SIZES.includes(v) ? v : null); }
 
 function normalizeRow(i) {
   const x = i || {};

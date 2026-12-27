@@ -38,6 +38,46 @@ test('context estimator counts a small named file and ignores missing paths', ()
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
+test('a 1.4 MB named file counts at most 120000 bytes and stays local-sized', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'local-ctx-cap-'));
+  fs.writeFileSync(path.join(dir, 'big.sh'), 'x'.repeat(1400000));
+  const prompt = path.join(dir, 'prompt.md');
+  fs.writeFileSync(prompt, 'Inspect scripts/big.sh.');
+  // prompt mentions only big.sh by relative name below via a path form:
+  fs.writeFileSync(prompt, 'Inspect `big.sh`.');
+  const estimate = estimateLocalContext(prompt, dir);
+  // bare name without a named directory does not resolve; use a directory form
+  fs.mkdirSync(path.join(dir, 'scripts'));
+  fs.writeFileSync(path.join(dir, 'scripts', 'big.sh'), 'x'.repeat(1400000));
+  fs.writeFileSync(prompt, 'Inspect `scripts/big.sh`.');
+  const capped = estimateLocalContext(prompt, dir);
+  assert.equal(capped.files[0].bytes, 120000);
+  assert.ok(capped.est_tokens < 230144, `estimated ${capped.est_tokens}`);
+  assert.ok(contextBytes(prompt, dir) < 400000);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('ten files each above 120000 bytes still exceed the local limit', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'local-ctx-cap-many-'));
+  const names = [];
+  for (let i = 0; i < 10; i += 1) {
+    const name = `f${i}.ts`;
+    names.push(name);
+    fs.writeFileSync(path.join(dir, name), 'y'.repeat(130000));
+  }
+  const prompt = path.join(dir, 'prompt.md');
+  fs.writeFileSync(prompt, `Scope: ${names.join(', ')}\nInspect ${names.map((n) => `\`${n}\``).join(' ')}`);
+  // contextBytes uses Scope: header; estimate uses named paths with a directory:
+  fs.mkdirSync(path.join(dir, 'src'));
+  for (const name of names) fs.writeFileSync(path.join(dir, 'src', name), 'y'.repeat(130000));
+  fs.writeFileSync(prompt, `Scope: ${names.join(', ')}\nInspect ${names.map((n) => `\`src/${n}\``).join(' ')}`);
+  assert.ok(contextBytes(prompt, dir) > 400000);
+  const estimate = estimateLocalContext(prompt, dir);
+  assert.equal(estimate.total_bytes, fs.statSync(prompt).size + 10 * 120000);
+  assert.ok(estimate.est_tokens > 230144, `estimated ${estimate.est_tokens}`);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
 test('raising local_context_tokens lets the f53c prompt pass the estimate', async () => {
   const config = path.join(os.tmpdir(), `local-ctx-config-${process.pid}.json`);
   fs.writeFileSync(config, JSON.stringify({ local_context_tokens: 1000000 }));

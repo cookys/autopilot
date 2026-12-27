@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "description": "Exam items that have been exposed and must no longer be used for comparison. A record only: no script reads this file.",
+  "items": [
+    {
+      "item_id": "0683ea528366",
+      "seed": "strix-3model-compare-20261228",
+      "reason": "雲端實際作答 11 次（其中 10 次由空跑測試觸發），程式產生的合成題",
+      "date": "2026-12-27"
+    }
+  ]
+}

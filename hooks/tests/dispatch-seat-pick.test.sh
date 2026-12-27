@@ -13,7 +13,7 @@ export AUTOPILOT_HOME="$HOME/.autopilot" AUTOPILOT_ENDPOINTS_ENV="$TEST_TMP/no-e
 unset CLAUDE_CONFIG_DIR 2>/dev/null || true
 
 LIB="$REPO_ROOT/scripts/lib/dispatch-lane.sh"
-HETERO="$REPO_ROOT/scripts/dispatch-hetero.sh"
+LOCAL_LANE_LIB="$REPO_ROOT/scripts/lib/local-lane.sh"
 NONE="$TEST_TMP/no-lane.txt"; printf 'create ok.txt\n' > "$NONE"
 LANED="$TEST_TMP/laned.txt"; printf 'Engine: sonnet | Lane: brief-lane | Size: S\n\ncreate ok.txt\n' > "$LANED"
 
@@ -44,7 +44,13 @@ trap cleanup_seat EXIT
 for _i in $(seq 1 100); do [ -s "$PORT_FILE" ] && break; sleep 0.05; done
 
 . "$LIB"
-eval "$(sed -n '/^_local_lane_from_seat_env() {/,/^}/p' "$HETERO")"
+# _local_lane_from_seat_env lives in the shared local-lane lib, which the rail
+# sources (dispatch-hetero.sh `. "$SELF_DIR/lib/local-lane.sh"`). Source the lib
+# rather than scraping the function body out of the rail: the scrape silently
+# yielded nothing once the function moved, and the empty x-lane read as a
+# product failure. Source order matches the rail's: dispatch-lane first, so
+# _dispatch_seat_pick exists before local-lane resolves through it.
+. "$LOCAL_LANE_LIB"
 seat_json="$(unset FLEET_ADDRESS AUTOPILOT_FLEET_ADDRESS FLEET_MEMBER FLEET_SEAT; FLEET_ADDRESS='ns/build/!!!' FLEET_MEMBER='member-seat' dispatch_seat_json "$NONE")"
 seat_src="$(unset FLEET_ADDRESS AUTOPILOT_FLEET_ADDRESS FLEET_MEMBER FLEET_SEAT; FLEET_ADDRESS='ns/build/!!!' FLEET_MEMBER='member-seat' dispatch_seat_source "$NONE")"
 x_lane="$(unset FLEET_ADDRESS AUTOPILOT_FLEET_ADDRESS FLEET_MEMBER FLEET_SEAT; FLEET_ADDRESS='ns/build/!!!' FLEET_MEMBER='member-seat' _local_lane_from_seat_env)"

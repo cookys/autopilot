@@ -445,7 +445,7 @@
 #       [--expected-worktree-instance <sha256>] # required identity fence for retained reuse
 #       [--resume-session <uuid>]               # Grok repair: resume the exact prior session
 #   (`--gc`, `--reap-unmarked`, `--yes` and the `stale_reaper_age_days` setting were removed at 3.0.0;
-#    the automatic reaper is `scripts/repo-residue-sweep.js reap --auto --yes`, run by the SessionStart hook.)
+#    the automatic residue time-points are list-only (`scripts/repo-residue-sweep.js reap --auto --dry-run` via scripts/residue-list-only.js).)
 #   ⏳ TIMEOUT: the implementer run can take MANY minutes. Under Claude Code's Bash tool,
 #   pass a generous `timeout` — the 120s tool default SIGTERMs long runs (exit 143). Persist
 #   once with BASH_DEFAULT_TIMEOUT_MS (and BASH_MAX_TIMEOUT_MS) in ~/.claude/settings.json `env`.
@@ -1962,36 +1962,22 @@ dispatch_residue_closeout() {
   if [ -n "${WT_RUN_ID:-}" ]; then
     _wt_reg_closeout || true
   fi
-  # Reap expired hetero-clone worktrees without blocking or changing this exit.
+  # List-only residue sweep (sweeplist1): automatic time-points never delete.
+  # The shared helper runs `repo-residue-sweep.js reap --auto --dry-run --json`,
+  # throttles to once per repo per 10 minutes, and appends one line to the
+  # state dir's residue-would-remove.jsonl. No auto_reap gate (it deletes
+  # nothing) and no dispatch-residue reclaim child. Background, ticket fds
+  # closed, 120 s cap, exit code unaffected.
   if [ "${AUTOPILOT_DISPATCH_END_SWEEP:-1}" != "0" ]; then
-    local auto_reap=""
-    if command -v node >/dev/null 2>&1 && [ -f "$SELF_DIR/lib/residue-config.js" ]; then
-      auto_reap="$(node "$SELF_DIR/lib/residue-config.js" --field auto_reap 2>/dev/null)" || auto_reap=""
-    fi
-    if [ "$auto_reap" = "true" ]; then
-      local sweep_integ; sweep_integ="$(_end_sweep_integration_ref "$repo" "$integ")"
-      echo "dispatch-hetero: end-sweep integration-ref=$sweep_integ" >>"${ORPHAN_LOG:-/dev/stderr}" 2>/dev/null || true
-      # Ticket-aware reclaim first: this run's own ticket, when it already has a merge record and
-      # nothing uses the worktree (Fleet-Task 01MA1SX5R37CNEKBH2T86BMMTQ). Idempotent, never blocks
-      # the sweep, never changes this exit; the repo-wide sweep below owns the rest. OFF by default
-      # (deleter-before-retirement fix): the same opt-in switch the repo-wide ticket release reads,
-      # AUTOPILOT_RESIDUE_TICKET_RECLAIM=1 — the automatic ticket remove stays off until asked for.
-      if [ -n "${HETERO_FLEET_TASK_ID:-}" ] && [ "${AUTOPILOT_RESIDUE_TICKET_RECLAIM:-0}" = "1" ]; then
-        (
-          [ -z "${_ticket_lock_fd:-}" ] || { exec {_ticket_lock_fd}>&-; } 2>/dev/null || true
-          [ -z "${_ticket_meta_fd:-}" ] || { exec {_ticket_meta_fd}>&-; } 2>/dev/null || true
-          exec setsid timeout 60 node "$js" reclaim --repo "$repo" --fleet-task "$HETERO_FLEET_TASK_ID"
-        ) >>"${ORPHAN_LOG:-/dev/null}" 2>&1 </dev/null &
-        true
-      fi
-      (
-        [ -z "${_ticket_lock_fd:-}" ] || { exec {_ticket_lock_fd}>&-; } 2>/dev/null || true
-        [ -z "${_ticket_meta_fd:-}" ] || { exec {_ticket_meta_fd}>&-; } 2>/dev/null || true
-        exec setsid timeout 120 node "$SELF_DIR/repo-residue-sweep.js" reap --auto --yes --repo "$repo" \
-          --integration-ref "$sweep_integ"
-      ) >>"${ORPHAN_LOG:-/dev/null}" 2>&1 </dev/null &
-      true
-    fi
+    local sweep_integ; sweep_integ="$(_end_sweep_integration_ref "$repo" "$integ")"
+    echo "dispatch-hetero: end-sweep integration-ref=$sweep_integ" >>"${ORPHAN_LOG:-/dev/stderr}" 2>/dev/null || true
+    (
+      [ -z "${_ticket_lock_fd:-}" ] || { exec {_ticket_lock_fd}>&-; } 2>/dev/null || true
+      [ -z "${_ticket_meta_fd:-}" ] || { exec {_ticket_meta_fd}>&-; } 2>/dev/null || true
+      exec setsid timeout 120 node "$SELF_DIR/residue-list-only.js" --repo "$repo" \
+        --integration-ref "$sweep_integ"
+    ) >>"${ORPHAN_LOG:-/dev/null}" 2>&1 </dev/null &
+    true
   fi
   return 0
 }
@@ -2945,6 +2931,9 @@ cleanup() {
   [ -n "${SCRATCH_CONFIG_DIR:-}" ] && rm -rf -- "$SCRATCH_CONFIG_DIR"
   [ -n "${SCRATCH_HOME:-}" ] && rm -rf -- "$SCRATCH_HOME"
   reap_sandbox_config_dir || true
+  # Build output leaf (buildout1): the worker is done, so the multi-GB cargo tree goes with the
+  # dispatch. Guarded inside (inode + state root + not a symlink); best-effort, never fails EXIT.
+  declare -F sandbox_build_out_cleanup >/dev/null 2>&1 && sandbox_build_out_cleanup || true
   codex_notes_copyback || true
   declare -F nonclaude_home_deny_cleanup >/dev/null 2>&1 && nonclaude_home_deny_cleanup
   [ -n "${GATE_ARMED_SESSION:-}" ] && node "$SELF_DIR/per-turn-gate-arm.js" disarm --session "$GATE_ARMED_SESSION" >/dev/null 2>&1
@@ -4292,6 +4281,9 @@ NODE
   # Lane end line (plan 2026-12-19 P1): name the sandbox outbox when this dispatch made one, so
   # the main line knows where the worker's readback waits. stderr only; never part of the JSON.
   declare -F sandbox_outbox_end_line >/dev/null 2>&1 && { _ob_line="$(sandbox_outbox_end_line)"; [ -n "$_ob_line" ] && echo "dispatch-hetero: $_ob_line" >&2; }
+  # Build output leaf (buildout1): reaped at the same end-of-dispatch point as the outbox line
+  # (idempotent — the EXIT trap calls it again on every path that skipped the result JSON).
+  declare -F sandbox_build_out_cleanup >/dev/null 2>&1 && sandbox_build_out_cleanup || true
   # Lane hook (plan 2026-12-18-lane-launch.md): remember the final result JSON so the caller
   # can persist it as the hook's LANE_IMPL_JSON. Telemetry only; emit's contract is unchanged.
   _LAST_EMIT_JSON="$_emit_json"
@@ -5866,6 +5858,15 @@ opencode_seal_setup() {
   opencode_seal_mount_ok "$seal_git_ptr" || { opencode_seal_step_fail "mount source rejected ($seal_git_ptr)"; return 1; }
   cfg="$(node -e 'process.stdout.write(JSON.stringify({provider:{"opencode-go":{options:{baseURL:"http://127.0.0.1:41999/v1",apiKey:process.argv[1]}}}}))' "$fake_key")" \
     || { opencode_seal_step_fail "building the sandbox endpoint config failed"; return 1; }
+  # Build output (CARGO_TARGET_DIR, buildout1): same two members as the other seals, through the
+  # same shared helper; the leaf is admitted through the per-call extra-exam parameter.
+  local _seal_extra_mounts=() _seal_extra_env=()
+  declare -F sandbox_build_out_setup >/dev/null 2>&1 && sandbox_build_out_setup || true
+  if [ -n "${SANDBOX_BUILD_OUT_DIR:-}" ]; then
+    opencode_seal_mount_ok "$SANDBOX_BUILD_OUT_DIR" "$SANDBOX_BUILD_OUT_DIR" \
+      || { opencode_seal_step_fail "mount source rejected ($SANDBOX_BUILD_OUT_DIR)"; return 1; }
+  fi
+  sandbox_build_out_apply _seal_extra_mounts _seal_extra_env
   SANDBOX_ARGV=(bwrap --die-with-parent --new-session --unshare-pid --unshare-ipc --unshare-uts --unshare-net
     "${OPENCODE_SEAL_BASE_MOUNTS[@]}"
     --ro-bind "$SANDBOX_TMP/etc" /etc
@@ -5874,6 +5875,7 @@ opencode_seal_setup() {
     --dir /opt/bridge --ro-bind "$staged_bridge" /opt/bridge/exam-key-proxy.js
     --dir /sandbox --bind "$SANDBOX_TMP/home" /sandbox/home
     --bind "$WT" "$WT"
+    ${_seal_extra_mounts[@]+"${_seal_extra_mounts[@]}"}
     --dir /opt/gitdir --ro-bind "$seal_git" /opt/gitdir
     --ro-bind "$seal_git_ptr" "$WT/.git"
     --dir /run --ro-bind "$EXAM_KEY_PROXY_SOCK_DIR" /run/examkey
@@ -5893,6 +5895,7 @@ opencode_seal_setup() {
     --setenv OPENCODE_DISABLE_AUTOUPDATE 1
     --setenv OPENCODE_DISABLE_DEFAULT_PLUGINS 1
     --setenv OPENCODE_DISABLE_LSP_DOWNLOAD 1
+    ${_seal_extra_env[@]+"${_seal_extra_env[@]}"}
     ${AUTOPILOT_HOT_HOSTS:+--setenv AUTOPILOT_HOT_HOSTS "$AUTOPILOT_HOT_HOSTS"}
     --chdir "$WT" --)
   local _seal_i _seal_src _seal_src_real
@@ -6091,6 +6094,16 @@ ccshim_exam_seal_setup() {
     _seal_extra_mounts+=(--bind "$SANDBOX_OUTBOX" "$SANDBOX_OUTBOX")
     _seal_extra_env+=(--setenv AUTOPILOT_OUTBOX "$SANDBOX_OUTBOX")
   fi
+  # Build output (CARGO_TARGET_DIR, buildout1): the leaf lives next to the outbox under the
+  # dispatch state root; admitted through the per-call extra-exam parameter like the outbox
+  # leaf, bound writable + env via the shared helper. A caller-set CARGO_TARGET_DIR is
+  # forwarded verbatim (--clearenv would drop it).
+  declare -F sandbox_build_out_setup >/dev/null 2>&1 && sandbox_build_out_setup || true
+  if [ -n "${SANDBOX_BUILD_OUT_DIR:-}" ]; then
+    opencode_seal_mount_ok "$SANDBOX_BUILD_OUT_DIR" "$SANDBOX_BUILD_OUT_DIR" \
+      || { opencode_seal_step_fail "mount source rejected ($SANDBOX_BUILD_OUT_DIR)"; return 1; }
+  fi
+  sandbox_build_out_apply _seal_extra_mounts _seal_extra_env
   # Rust toolchain, read-only at the host's absolute paths (Fleet-Task 01MAEA6AGY):
   # rustup is mounted whole; the cargo home contributes ONLY bin/registry/git — never
   # the cargo home itself, which can hold login files. Each mounted source is admitted
@@ -6187,6 +6200,137 @@ ccshim_exam_seal_setup() {
   done
   return 0
 }
+# Per-dispatch build-output root (CARGO_TARGET_DIR, buildout1 2026-12-26, root moved in
+# buildout2): cargo target trees are multi-GB and used to land in the worktree, occupying it
+# until the worktree is reaped. The leaf now lives under the fast-tmp parent picked by
+# _dispatch_tmpdir_pick (fast-root/tmp, else /tmp — never the dispatch state root under
+# ~/.autopilot, whose disk a single cargo build could fill), named
+# autopilot-build-<run-id> directly under that parent, created OUTSIDE the sandbox with the
+# same restricted mkdir (umask 077 subshell) — the leaf itself with a bare mkdir, so an
+# already-existing name is never reused, and cargo/ inside it afterwards — bound writable,
+# handed to the worker as CARGO_TARGET_DIR, and DELETED at dispatch end. Degrade, never
+# block: no usable run id, no picked parent, a name that already exists, or fewer than
+# AUTOPILOT_BUILD_OUT_MIN_FREE_GB GiB free on the parent's filesystem unsets
+# CARGO_TARGET_DIR (never forwarding an ambient/shared value into a seal that does not
+# mount it) and the build lands in the worktree as before. No ticket id is required.
+# The FIRST decision sticks for the whole run (SANDBOX_BUILD_OUT_DONE): a later pass never
+# re-decides, so a parent that suddenly has enough free space cannot grow a leaf that no
+# seal ever mounted.
+# An ambient CARGO_TARGET_DIR never wins: a per-dispatch leaf is always created instead.
+# To reuse a directory of one's own, set AUTOPILOT_BUILD_OUT_DIR to an absolute existing
+# directory: it is bound writable and used as CARGO_TARGET_DIR, never created or reaped.
+# An invalid AUTOPILOT_BUILD_OUT_DIR (relative, missing, not a directory, or a symlink)
+# prints one line and falls back to a per-dispatch leaf.
+SANDBOX_BUILD_OUT_DIR=""   # the leaf this dispatch created, or a valid AUTOPILOT_BUILD_OUT_DIR; empty = none
+SANDBOX_BUILD_OUT_EXTERNAL="" # 1 when SANDBOX_BUILD_OUT_DIR is a caller-specified dir (never reap)
+SANDBOX_BUILD_OUT_INODE="" # <dev>:<inode> of the leaf at creation; the reap guard re-checks it
+SANDBOX_BUILD_OUT_ROOT=""  # tmp parent the leaf was created under; the reap guard re-checks it
+SANDBOX_BUILD_OUT_DONE=""  # 1 once the first pass decided (leaf created OR deliberately not); the decision sticks for the run
+sandbox_build_out_setup() {
+  [ -z "${SANDBOX_BUILD_OUT_DIR:-}" ] || return 0   # already set up this run (worker retries, seals)
+  [ -z "${SANDBOX_BUILD_OUT_DONE:-}" ] || return 0  # first pass decided (created OR not): never re-decide
+  SANDBOX_BUILD_OUT_DONE=1
+  if [ -n "${AUTOPILOT_BUILD_OUT_DIR:-}" ]; then
+    if [ "${AUTOPILOT_BUILD_OUT_DIR#/}" != "$AUTOPILOT_BUILD_OUT_DIR" ] && [ ! -L "$AUTOPILOT_BUILD_OUT_DIR" ] && [ -d "$AUTOPILOT_BUILD_OUT_DIR" ]; then
+      SANDBOX_BUILD_OUT_DIR="$AUTOPILOT_BUILD_OUT_DIR"
+      SANDBOX_BUILD_OUT_EXTERNAL=1
+      export CARGO_TARGET_DIR="$AUTOPILOT_BUILD_OUT_DIR"
+      return 0
+    fi
+    echo "sandbox: build output: AUTOPILOT_BUILD_OUT_DIR unusable ($AUTOPILOT_BUILD_OUT_DIR); creating a per-dispatch leaf" >&2
+  fi
+  local rid="${DISPATCH_RUN_ID:-}"
+  case "$rid" in
+    ''|*/*|*..*) unset CARGO_TARGET_DIR; echo "sandbox: build output skipped: run id unusable ($rid)" >&2; return 0 ;;
+  esac
+  local parent
+  parent="$(_dispatch_tmpdir_pick "${WT:-}" 2>/dev/null)" || parent=""
+  if [ -z "$parent" ]; then unset CARGO_TARGET_DIR; echo "sandbox: build output skipped: no usable tmp parent" >&2; return 0; fi
+  local min_gb="${AUTOPILOT_BUILD_OUT_MIN_FREE_GB:-20}"
+  case "$min_gb" in ''|*[!0-9]*) min_gb=20 ;; esac
+  local avail_kb
+  avail_kb="$(df -Pk -- "$parent" 2>/dev/null | awk 'NR == 2 {print $4}')"
+  case "$avail_kb" in ''|*[!0-9]*) unset CARGO_TARGET_DIR; echo "sandbox: build output skipped: free space on $parent unknown" >&2; return 0 ;; esac
+  if [ "$avail_kb" -lt $((min_gb * 1024 * 1024)) ]; then
+    unset CARGO_TARGET_DIR; echo "sandbox: build output skipped: $parent has less than ${min_gb} GiB free" >&2; return 0
+  fi
+  local leaf="$parent/autopilot-build-$rid"
+  # umask 077 in a SUBSHELL, exactly like sandbox_outbox_setup: only the mkdirs run restricted,
+  # the dispatch process keeps its own umask. The leaf is a bare mkdir (no -p): a name that
+  # already exists is not reused, and cargo/ is created inside it only after that succeeds.
+  # If the leaf lands but cargo/ cannot, the EMPTY leaf is removed with rmdir (never rm -rf:
+  # nothing of the worker's is in it yet) and the run degrades exactly as a failed create does.
+  if ! (umask 077; mkdir -- "$leaf" 2>/dev/null); then
+    unset CARGO_TARGET_DIR; echo "sandbox: build output skipped: could not create $leaf (already exists or unwritable)" >&2; return 0
+  fi
+  if ! (umask 077; mkdir -- "$leaf/cargo" 2>/dev/null); then
+    rmdir -- "$leaf" 2>/dev/null || true
+    unset CARGO_TARGET_DIR; echo "sandbox: build output skipped: could not create $leaf/cargo (unwritable); the empty leaf was removed" >&2; return 0
+  fi
+  SANDBOX_BUILD_OUT_DIR="$leaf"
+  SANDBOX_BUILD_OUT_ROOT="$(readlink -m -- "$parent" 2>/dev/null || printf '%s' "$parent")"
+  SANDBOX_BUILD_OUT_INODE="$(stat -c '%d:%i' -- "$leaf" 2>/dev/null || true)"
+  export CARGO_TARGET_DIR="$leaf/cargo"
+  return 0
+}
+# sandbox_build_out_apply: the TWO build-output members for a bwrap argv through ONE helper shared
+# by every seal: a writable bind of the leaf at its own path + the CARGO_TARGET_DIR env. $1 names
+# the mounts array, $2 the env array (the same array may be named twice). Only a leaf this
+# dispatch created or a valid AUTOPILOT_BUILD_OUT_DIR is forwarded; an ambient CARGO_TARGET_DIR
+# is never forwarded (setup replaces it, or unsets it when no leaf could be made). The target
+# path crosses the eval as a variable reference (\"\$_bo_target\"), never inlined: a path holding
+# shell metacharacters stays data, not code.
+sandbox_build_out_apply() {
+  [ -n "${SANDBOX_BUILD_OUT_DIR:-}" ] || return 0
+  eval "$1+=(--bind \"\$SANDBOX_BUILD_OUT_DIR\" \"\$SANDBOX_BUILD_OUT_DIR\")"
+  local _bo_target="${CARGO_TARGET_DIR:-}"
+  if [ -z "$_bo_target" ]; then
+    if [ -n "${SANDBOX_BUILD_OUT_EXTERNAL:-}" ]; then _bo_target="$SANDBOX_BUILD_OUT_DIR"; else _bo_target="$SANDBOX_BUILD_OUT_DIR/cargo"; fi
+  fi
+  eval "$2+=(--setenv CARGO_TARGET_DIR \"\$_bo_target\")"
+  return 0
+}
+# sandbox_build_out_cleanup: dispatch end (EXIT finalization, beside the outbox end line) deletes
+# the leaf this dispatch created. Guarded before the rm: the path is still a regular directory
+# (not a symlink), its <dev>:<inode> still matches the one recorded at creation, and it still sits
+# under the tmp parent recorded then. Any mismatch — including the leaf having been swapped for a
+# symlink — keeps the tree and prints ONE stderr line; never rm on a path we did not create.
+sandbox_build_out_cleanup() {
+  local leaf="${SANDBOX_BUILD_OUT_DIR:-}"
+  [ -n "$leaf" ] || return 0
+  [ -z "${SANDBOX_BUILD_OUT_EXTERNAL:-}" ] || return 0  # caller-specified dir: never created, never reaped
+  if [ -L "$leaf" ] || [ ! -d "$leaf" ]; then
+    printf 'sandbox: build output kept (not the directory this dispatch created): %s\n' "$leaf" >&2
+    SANDBOX_BUILD_OUT_DIR=""
+    return 0
+  fi
+  if [ -z "${SANDBOX_BUILD_OUT_ROOT:-}" ]; then
+    printf 'sandbox: build output kept (no tmp parent recorded): %s\n' "$leaf" >&2
+    SANDBOX_BUILD_OUT_DIR=""
+    return 0
+  fi
+  local now_inode="$(stat -c '%d:%i' -- "$leaf" 2>/dev/null || true)"
+  if [ -z "$now_inode" ] || [ "$now_inode" != "${SANDBOX_BUILD_OUT_INODE:-}" ]; then
+    printf 'sandbox: build output kept (inode changed since creation): %s\n' "$leaf" >&2
+    SANDBOX_BUILD_OUT_DIR=""
+    return 0
+  fi
+  local leaf_real="$(readlink -m -- "$leaf" 2>/dev/null || printf '%s' "$leaf")"
+  case "$leaf_real" in
+    "$SANDBOX_BUILD_OUT_ROOT" | "$SANDBOX_BUILD_OUT_ROOT"/*) ;;
+    *)
+      printf 'sandbox: build output kept (outside the recorded tmp parent): %s\n' "$leaf" >&2
+      SANDBOX_BUILD_OUT_DIR=""
+      return 0 ;;
+  esac
+  if rm -rf -- "$leaf"; then
+    SANDBOX_BUILD_OUT_DIR=""
+  else
+    printf 'sandbox: build output kept (rm failed): %s\n' "$leaf" >&2
+    SANDBOX_BUILD_OUT_DIR=""
+  fi
+  return 0
+}
 # sandbox_setup: make the per-dispatch scratch dir and the bwrap argv prefix (SANDBOX_ARGV).
 sandbox_setup() {
   # AUTOPILOT_SANDBOX_HIDE_PATHS is bwrap-only: the opencode seal arm below and
@@ -6228,6 +6372,9 @@ sandbox_setup() {
   # it is bound writable-only later in this function. Degrade, never block: a missing outbox
   # costs the readback, not the dispatch.
   declare -F sandbox_outbox_setup >/dev/null 2>&1 && sandbox_outbox_setup || true
+  # Build output leaf (CARGO_TARGET_DIR, buildout1): created beside the outbox, bound writable
+  # later in this function together with its env. Idempotent (worker_env_build may have run it).
+  declare -F sandbox_build_out_setup >/dev/null 2>&1 && sandbox_build_out_setup || true
   # AUTOPILOT_SANDBOX_HIDE_PATHS (colon-separated absolute paths, e.g. the role-kit
   # exam's source repo / topics / other worktrees): masked immediately after the
   # read-only root bind, before any other bind, so the binds that follow (worktree,
@@ -6359,6 +6506,11 @@ sandbox_setup() {
   if [ -n "${SANDBOX_OUTBOX:-}" ]; then
     SANDBOX_ARGV+=(--bind "$SANDBOX_OUTBOX" "$SANDBOX_OUTBOX")
   fi
+  # Build output (buildout1): the leaf binds writable at its own path and CARGO_TARGET_DIR rides
+  # the --setenv block, both appended here by the shared helper (the general seal keeps the
+  # inherited env, so the setenv is belt-and-braces, matching the outbox's AUTOPILOT_OUTBOX).
+  # declare -F: an extracted sandbox_setup (tests) has not sourced the seal section.
+  declare -F sandbox_build_out_apply >/dev/null 2>&1 && sandbox_build_out_apply SANDBOX_ARGV SANDBOX_ARGV || true
   [ -d "$_ap_tmux_uid_dir" ] && SANDBOX_ARGV+=(--tmpfs "$_ap_tmux_uid_dir")
   # TMUX_TMPDIR is unset near the top of this script; the caller's original value rides in
   # _AP_HOST_TMUX_TMPDIR (saved there, and across the detach state file, before the unset).
@@ -8116,7 +8268,7 @@ while [ $# -gt 0 ]; do
     --stage) STAGE="${2:-}"; shift 2 ;;
     --continuation-checkpoint) CONTINUATION_CHECKPOINT="${2:-}"; shift 2 ;;
     --continuation-durable) CONTINUATION_DURABLE="${2:-}"; shift 2 ;;
-    --gc|--reap-unmarked|--yes) die_precondition "$1 was removed at 3.0.0 (BL-0115): dispatch-hetero.sh no longer has a stale-worktree reaper; use 'node scripts/repo-residue-sweep.js reap --auto --yes' (the SessionStart hook runs it automatically); for unmarked hetero-* worktrees use 'repo-residue-sweep.js scan', then 'preserve' / 'reap --yes'" ;;
+    --gc|--reap-unmarked|--yes) die_precondition "$1 was removed at 3.0.0 (BL-0115): dispatch-hetero.sh no longer has a stale-worktree reaper; use 'node scripts/repo-residue-sweep.js reap --auto --dry-run' (automatic time-points list only); for unmarked hetero-* worktrees use 'repo-residue-sweep.js scan', then 'preserve' / 'reap --yes'" ;;
     --help|-h) usage; exit 0 ;;
     *) die_precondition "unknown argument: $1" ;;
   esac
@@ -18147,6 +18299,12 @@ grok_boundary_drop() { # 停掉精簡，刪掉這一輪的紀錄與附檔
   GROK_BOUNDARY_LOG=""
 }
 
+grok_boundary_list_stale() { # 把之前被強制結束的派工留下的過期紀錄列成清單（只列不刪）；只在 grok 派工開始時由頂層呼叫，best effort，成敗都不影響派工
+  [ "${IS_GROK:-0}" -eq 1 ] || return 0
+  # 5 秒上限（kbound2）：列舉卡住時 timeout 收掉，派工開場永不被拖住
+  timeout 5 node "$SELF_DIR/lib/grok-boundary-stale-list.js" || true
+}
+
 # --- Child-process environment allowlist (chain protection A) ---------------------------------
 # Every heterogeneous implementer worker spawned by run_worker runs under `env -i` so ambient
 # secrets (unrelated AUTOPILOT_ENDPOINT_*_TOKEN, CLAUDE_CODE_MESSAGING_TOKEN, SECRET_*, cloud
@@ -18184,6 +18342,10 @@ WORKER_ENV_ALLOWLIST_BASE=(
   DISABLE_AUTOUPDATER
   AUTOPILOT_EVIDENCE_NOTES
   AUTOPILOT_HOT_HOSTS
+  # Build output (buildout1): the direct-run worker gets the rail-created leaf (or the caller's
+  # own value, forwarded verbatim) through the env -i allowlist; sandboxed workers get it via
+  # sandbox_build_out_apply's --setenv.
+  CARGO_TARGET_DIR
   GIT_AUTHOR_NAME
   GIT_AUTHOR_EMAIL
   GIT_COMMITTER_NAME
@@ -18348,6 +18510,10 @@ WORKER_ENV_CNATIVE_ACCOUNT=0
 
 worker_env_build() {
   WORKER_ENV_ARGS=()
+  # Build output (CARGO_TARGET_DIR, buildout1): created BEFORE the allowlist loop so the
+  # `env -i` direct-run path carries it too. Idempotent: a seal that already set it up (or a
+  # caller-set CARGO_TARGET_DIR) wins and this call creates nothing.
+  declare -F sandbox_build_out_setup >/dev/null 2>&1 && sandbox_build_out_setup || true
   local -a names=("${WORKER_ENV_ALLOWLIST_BASE[@]}")
   if [ "${IS_CCSHIM:-0}" -eq 1 ]; then
     names+=(${WORKER_ENV_ALLOWLIST_CCSHIM[@]+"${WORKER_ENV_ALLOWLIST_CCSHIM[@]}"})
@@ -22628,7 +22794,7 @@ dispatch_detached_run() {
     # overwrite is "always for an explicitly requested exam, only when nothing
     # was committed for the daily default" and the detached child owns that
     # closeout (Fleet-Task 01MAEA6AGY).
-    declare -p FLEET_READONLY FLEET_BROKER_PID FLEET_BROKER_DIR SANDBOX SANDBOX_ARGV CNATIVE_BWRAP_ARGV SANDBOX_TMP SANDBOX_TMP_PATH SANDBOX_WT_PATH SANDBOX_TMP_LOCAL SANDBOX_OUTBOX SANDBOX_OUTBOX_PATH SANDBOX_DENIED SANDBOX_BLOCKED SANDBOX_BLOCKED_SAMPLES SANDBOX_FAIL WORKTREE_PARENT FELL_BACK_JSON FELL_BACK_LOGGED LOCAL_RUNNER CCSHIM_TOKENLESS CCSHIM_CONFIG_TMP GATEWAY_TOKEN_SOURCE CODEX_RO_SANDBOX_ARG OPENCODE_SEAL EXAM_KEY_PROXY_PID EXAM_KEY_PROXY_DIR EXAM_KEY_PROXY_SOCK_DIR EXAM_KEY_PROXY_ENV_FAIL OPENCODE_SEAL_ENV_ERROR OPENCODE_SEAL_PROXY_ERR SANDBOX_ROOT SANDBOX_ROOT_SUPPLIED SANDBOX_ROOT_EXAM_EXPLICIT EXAM_KEY_PROXY_FAKE_KEY EXAM_SEAL_HOME OPENCODE_SEAL_MOUNT_ERR OPENCODE_SEAL_BASE_MOUNTS OPENCODE_SEAL_NODE_MOUNTS OPENCODE_SEAL_NODE_STAGE ANTHROPIC_AUTH_TOKEN 2>/dev/null || true
+    declare -p FLEET_READONLY FLEET_BROKER_PID FLEET_BROKER_DIR SANDBOX SANDBOX_ARGV CNATIVE_BWRAP_ARGV SANDBOX_TMP SANDBOX_TMP_PATH SANDBOX_WT_PATH SANDBOX_TMP_LOCAL SANDBOX_OUTBOX SANDBOX_OUTBOX_PATH SANDBOX_BUILD_OUT_DIR SANDBOX_BUILD_OUT_INODE SANDBOX_BUILD_OUT_ROOT SANDBOX_BUILD_OUT_EXTERNAL SANDBOX_BUILD_OUT_DONE CARGO_TARGET_DIR SANDBOX_DENIED SANDBOX_BLOCKED SANDBOX_BLOCKED_SAMPLES SANDBOX_FAIL WORKTREE_PARENT FELL_BACK_JSON FELL_BACK_LOGGED LOCAL_RUNNER CCSHIM_TOKENLESS CCSHIM_CONFIG_TMP GATEWAY_TOKEN_SOURCE CODEX_RO_SANDBOX_ARG OPENCODE_SEAL EXAM_KEY_PROXY_PID EXAM_KEY_PROXY_DIR EXAM_KEY_PROXY_SOCK_DIR EXAM_KEY_PROXY_ENV_FAIL OPENCODE_SEAL_ENV_ERROR OPENCODE_SEAL_PROXY_ERR SANDBOX_ROOT SANDBOX_ROOT_SUPPLIED SANDBOX_ROOT_EXAM_EXPLICIT EXAM_KEY_PROXY_FAKE_KEY EXAM_SEAL_HOME OPENCODE_SEAL_MOUNT_ERR OPENCODE_SEAL_BASE_MOUNTS OPENCODE_SEAL_NODE_MOUNTS OPENCODE_SEAL_NODE_STAGE ANTHROPIC_AUTH_TOKEN 2>/dev/null || true
     # --runner local lane identity: the parent computes LOCAL_LANE/LOCAL_LANE_GATEWAY in
     # apply_runner_local and the lane-gateway step; the detached child's cc-shim arm reads
     # LOCAL_LANE unguarded (x-lane header) under set -u, so a missing value kills the child
@@ -22700,7 +22866,7 @@ dispatch_detached_run() {
     declare -p NONCLAUDE_HOME_DENY_LIB_DIR NONCLAUDE_HOME_DENY_JS NONCLAUDE_HOME_DENY_ACTIVE NONCLAUDE_HOME_DENY_DISABLED NONCLAUDE_HOME_DENY_PREPARED NONCLAUDE_HOME_DENY_RUNNER NONCLAUDE_HOME_DENY_BWRAP_BIN NONCLAUDE_HOME_DENY_BWRAP_ARGS NONCLAUDE_HOME_DENY_WRITABLE NONCLAUDE_HOME_DENY_PREFIX NONCLAUDE_HOME_DENY_TARGETS NONCLAUDE_HOME_DENY_ORIG_CLAUDE_CONFIG_DIR NONCLAUDE_HOME_DENY_TMPDIR NONCLAUDE_HOME_DENY_CODEX_HOME NONCLAUDE_HOME_DENY_ERR CLAUDE_HOME_DENY_HITS CLAUDE_HOME_DENY_SCANNED 2>/dev/null || true
     declare -f nonclaude_home_deny_is_claude_runner _nonclaude_home_deny_real_dir nonclaude_home_deny_prepare_scratch_tmp nonclaude_home_deny_require_regular_auth nonclaude_home_deny_prepare_codex_home nonclaude_home_deny_cleanup nonclaude_home_deny_build_prefix nonclaude_home_deny_prepare nonclaude_home_deny_scan_logs ap_fleet_tmux_mask_into ap_fleet_tmux_unsetenv_into 2>/dev/null || true
     declare -f wt_gitfile_resolve wt_gitfile_check _wt_safe_run _wt_git target_precommit_setting host_tip_verify_mode target_precommit_json run_target_precommit dispatch_remove_own_worktree 2>/dev/null || true
-    declare -f oc_plan_drop oc_janitor_start oc_janitor_release current_runner_name sandbox_preflight sandbox_nested_repo sandbox_outbox_setup sandbox_outbox_end_line sandbox_setup sandbox_teardown sandbox_count_denied sandbox_count_blocked sandbox_json sandbox_gate_bins_json _gb_json_escape _gb_abs_path reap_cnative_config_dir reap_sandbox_config_dir codeforge_collect_claude_dir opencode_seal_auth_path opencode_seal_mount_ok opencode_seal_step_fail opencode_seal_short_sock_root opencode_seal_base_mount_args opencode_seal_resolve_exec opencode_seal_ensure_node_mounts opencode_seal_preflight opencode_seal_version_probe opencode_seal_git_setup opencode_seal_proxy_alive opencode_seal_proxy_err_last opencode_seal_add_bind opencode_seal_state_under opencode_seal_setup ccshim_exam_seal_setup local_sandbox_endpoint_no_token 2>/dev/null || true
+    declare -f oc_plan_drop oc_janitor_start oc_janitor_release current_runner_name sandbox_preflight sandbox_nested_repo sandbox_outbox_setup sandbox_outbox_end_line sandbox_build_out_setup sandbox_build_out_apply sandbox_build_out_cleanup sandbox_setup sandbox_teardown sandbox_count_denied sandbox_count_blocked sandbox_json sandbox_gate_bins_json _gb_json_escape _gb_abs_path reap_cnative_config_dir reap_sandbox_config_dir codeforge_collect_claude_dir opencode_seal_auth_path opencode_seal_mount_ok opencode_seal_step_fail opencode_seal_short_sock_root opencode_seal_base_mount_args opencode_seal_resolve_exec opencode_seal_ensure_node_mounts opencode_seal_preflight opencode_seal_version_probe opencode_seal_git_setup opencode_seal_proxy_alive opencode_seal_proxy_err_last opencode_seal_add_bind opencode_seal_state_under opencode_seal_setup ccshim_exam_seal_setup local_sandbox_endpoint_no_token 2>/dev/null || true
     # token_seat_guard (lib/token-seat.sh) is called inside run_agent's claude branches; without it the
     # detached child dies with "command not found" before the claude worker starts.
     declare -f token_seat_guard _reap_ccshim_env_dir no_redirect_relay_start no_redirect_relay_stop no_redirect_relay_finish _proc_stat_start_ppid _proc_pid_live _no_redirect_relay_identity_ok _detach_exit_sidecar_write _detach_exit_sidecar_skip _endpoint_error_class 2>/dev/null || true
@@ -23087,6 +23253,15 @@ node "$SELF_DIR/lib/dispatch-usage.js" start --role "${AUTOPILOT_DISPATCH_ROLE:-
 # writes no ticket line — the run is located from the local usage ledger
 # (node lib/dispatch-usage.js list --task <id>); only the failure paths still comment.
 [ -n "${DISPATCH_QUIET:-}" ] || echo "dispatch-hetero: run_id=${DISPATCH_RUN_ID} manifest=${MANIFEST_FILE:-none} log=${LOG} (watch: scripts/dispatch-status.js --run ${DISPATCH_RUN_ID})" >&2
+# grok dispatch start: list the boundary records a force-killed dispatch left in the same
+# big-scratch root into a stale-list file (Fleet-Task 01MAKYB4TMTV3W1E6EQFZS6BN2). The list
+# library deletes nothing: a record is listed when its name matches the record's fixed shape, it
+# is a regular file of this uid older than 24 h at the top level of the big-scratch root; the
+# list is rewritten each run (one full path per line, oldest first), at most one stderr line is
+# printed and only when something was listed, and the function above tolerates any failure —
+# this dispatch's exit code and behaviour are unchanged. Only grok dispatches list; the
+# detached child never re-runs the top level, so it happens once per run.
+grok_boundary_list_stale
 if detach_on && [ -n "$LEDGER" ] && [ -n "$RUN_ID" ] && [ -n "$STAGE" ] && [ "${HAVE_SETSID:-0}" -eq 1 ]; then
   RESULTS_DIR="${LEDGER}.results"
   RESULT_FILE="$RESULTS_DIR/${RUN_ID}.${STAGE}.result.json"

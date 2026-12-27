@@ -395,16 +395,16 @@ _wt_safe_remove_batch() {
     case "$action" in
       REMOVED)
         _WT_SAFE_ACTION["$path"]="removed"
-        _wt_log_removal "$remover" "$path" "$branch" "${site:-safe_remove}" "${lock:-free}" "removed"
+        _wt_log_removal "$remover" "$path" "$branch" "${site:-safe_remove}" "${lock:-free}" "removed" || true
         ;;
       FAILED)
         _WT_SAFE_ACTION["$path"]="failed"
-        _wt_log_removal "$remover" "$path" "$branch" "${site:-safe_remove}" "${lock:-free}" "failed" "$pids"
+        _wt_log_removal "$remover" "$path" "$branch" "${site:-safe_remove}" "${lock:-free}" "failed" "$pids" || true
         ;;
       KEPT|*)
         _WT_SAFE_ACTION["$path"]="kept"
         _wt_announce_kept "$path" "${reasons:-use_unknown}"
-        _wt_log_removal "$remover" "$path" "$branch" "${site:-safe_remove}:${reasons:-use_unknown}" "${lock:-free}" "kept" "$pids"
+        _wt_log_removal "$remover" "$path" "$branch" "${site:-safe_remove}:${reasons:-use_unknown}" "${lock:-free}" "kept" "$pids" || true
         ;;
     esac
   done <<< "$out"
@@ -412,13 +412,15 @@ _wt_safe_remove_batch() {
   return 0
 }
 
-# _wt_log_removal <remover> <path> <branch> <reason> [lock] <outcome> [live_pids]
+# _wt_log_removal <remover> <path> <branch> <reason> [lock] <outcome> [live_pids] [head]
+# Returns the logger's status (0 written, non-zero not written) so pre-delete
+# callers can refuse to delete; legacy callers ignore the status as before.
 _wt_log_removal() {
-  local remover="${1:-worktree-reap.sh}" path="${2:-}" branch="${3:-}" reason="${4:-}" lock="${5:-}" outcome="${6:-failed}" live_pids="${7:-}"
-  local js
+  local remover="${1:-worktree-reap.sh}" path="${2:-}" branch="${3:-}" reason="${4:-}" lock="${5:-}" outcome="${6:-failed}" live_pids="${7:-}" head="${8:-}"
+  local js rc
   [ -n "$path" ] || return 0
   js="$(_wt_removal_log_script)"
-  [ -f "$js" ] || return 0
+  [ -f "$js" ] || return 1
   node "$js" log \
     --remover "$remover" \
     --path "$path" \
@@ -426,8 +428,26 @@ _wt_log_removal() {
     --reason "$reason" \
     ${lock:+--lock "$lock"} \
     --outcome "$outcome" \
-    ${live_pids:+--live-pids "$live_pids"} >/dev/null 2>&1 || true
-  return 0
+    ${live_pids:+--live-pids "$live_pids"} \
+    ${head:+--head "$head"} >/dev/null 2>&1
+  rc=$?
+  return "$rc"
+}
+
+# _wt_head40 <path> — print the worktree's 40-hex HEAD; fail when unreadable.
+_wt_head40() {
+  local h
+  h="$(git -C "$1" rev-parse HEAD 2>/dev/null)" || return 1
+  [[ "$h" =~ ^[0-9a-f]{40}$ ]] || return 1
+  printf '%s' "$h"
+}
+
+# _wt_log_intent <remover> <path> <branch> <reason> [lock] <head>
+# Pre-delete record: succeeds only with a 40-hex head and a written intent row.
+_wt_log_intent() {
+  local remover="${1:-worktree-reap.sh}" path="${2:-}" branch="${3:-}" reason="${4:-}" lock="${5:-}" head="${6:-}"
+  [[ "$head" =~ ^[0-9a-f]{40}$ ]] || return 1
+  _wt_log_removal "$remover" "$path" "$branch" "$reason" "$lock" "intent" "" "$head"
 }
 
 # _wt_record_retention <worktree> <reason> [hours]
@@ -594,7 +614,7 @@ _wt_ensure_config() {
 reap_worktree() {
   local wt="${1:-}"
   local hook_abs="" repo_root hook_rc rm_status rm_stderr managed_tip=""
-  local wt_branch="" wt_lock_state=""
+  local wt_branch="" wt_lock_state="" hook_intent_head="" hook_intent_ok=0
 
   OUTCOME_ORPHAN="${OUTCOME_ORPHAN:-}"
   if [ -z "$wt" ]; then
@@ -631,7 +651,7 @@ reap_worktree() {
        || ! bash "$SELF_DIR/reap-dispatch-worktrees.sh" journal \
       --repo "$repo_root" --root-run-id "$AUTOPILOT_WORKTREE_ROOT_RUN_ID" \
       --path "$wt" >/dev/null 2>&1; then
-      _wt_log_removal "worktree-reap.sh" "$wt" "$wt_branch" "managed_journal_failed" "free" "failed"
+      _wt_log_removal "worktree-reap.sh" "$wt" "$wt_branch" "managed_journal_failed" "free" "failed" || true
       printf 'WARN: managed worktree journal failed; preserving %s\n' "$wt" >&2
       OUTCOME_ORPHAN="$wt"
       return 0
@@ -640,6 +660,15 @@ reap_worktree() {
 
   if [ -n "${TEARDOWN_HOOK:-}" ]; then
     if hook_abs="$(_wt_validate_path "$TEARDOWN_HOOK" "$repo_root")"; then
+      # Record-first: an intent row (with the pre-delete head) must land before
+      # the hook can delete the tree; if it cannot, do not call the hook.
+      if ! hook_intent_head="$(_wt_head40 "$wt")" \
+         || ! _wt_log_intent "worktree-reap.sh" "$wt" "$wt_branch" "teardown_hook_removed" "$wt_lock_state" "$hook_intent_head"; then
+        printf 'WARN: removal record could not be written before teardown hook; preserving %s\n' "$wt" >&2
+        OUTCOME_ORPHAN="$wt"
+        return 0
+      fi
+      hook_intent_ok=1
       # argv exec under timeout; fail-open
       if command -v timeout >/dev/null 2>&1; then
         timeout 120 "$hook_abs" "$wt" >&2
@@ -673,19 +702,30 @@ reap_worktree() {
     )"
     rm_status=$?
     if [ "$hook_removed" -eq 1 ] && [ ! -d "$wt" ]; then
-      _wt_log_removal "worktree-reap.sh" "$wt" "$wt_branch" "teardown_hook_removed" "free" "removed"
+      _wt_log_removal "worktree-reap.sh" "$wt" "$wt_branch" "teardown_hook_removed" "free" "removed" "" "$hook_intent_head" || true
     fi
     if [ "$rm_status" -eq 0 ] && [ -d "$wt" ]; then
       rm_status=1
       rm_stderr="lifecycle controller preserved the managed worktree"
     fi
   else
+    local reap_head="$hook_intent_head"
+    if [ "$hook_intent_ok" -ne 1 ]; then
+      # Record-first: intent (with the pre-delete head) before the delete;
+      # no readable head or no writable record means keep the tree.
+      if ! reap_head="$(_wt_head40 "$wt")" \
+         || ! _wt_log_intent "worktree-reap.sh" "$wt" "$wt_branch" "round_committed_reap" "$wt_lock_state" "$reap_head"; then
+        printf 'WARN: removal record could not be written; preserving %s\n' "$wt" >&2
+        OUTCOME_ORPHAN="$wt"
+        return 0
+      fi
+    fi
     rm_stderr="$(_wt_git_worktree_remove "$wt")"
     rm_status=$?
     if [ "$rm_status" -ne 0 ] && [ -d "$wt" ]; then
-      _wt_log_removal "worktree-reap.sh" "$wt" "$wt_branch" "remove_failed" "$wt_lock_state" "failed"
+      _wt_log_removal "worktree-reap.sh" "$wt" "$wt_branch" "remove_failed" "$wt_lock_state" "failed" "" "$reap_head" || true
     else
-      _wt_log_removal "worktree-reap.sh" "$wt" "$wt_branch" "round_committed_reap" "$wt_lock_state" "removed"
+      _wt_log_removal "worktree-reap.sh" "$wt" "$wt_branch" "round_committed_reap" "$wt_lock_state" "removed" "" "$reap_head" || true
     fi
   fi
 

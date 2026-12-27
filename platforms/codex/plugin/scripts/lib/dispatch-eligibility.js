@@ -32,8 +32,11 @@
 // `extra` carries exactly what the callers' output formats need: `state` for
 // state_not_pickable, `size` for size_requires_plan, `ageMin` for self_opened_recent,
 // and `skip` (the raw refillPickSkip object) for formatters that render from it.
-// dispatch-eligibility.js is PURE: no I/O, no state, no clock read except the nowMs the
-// caller passes through for the self-opened window. The caller owns the fail-closed
+// The VERDICT is PURE: no I/O, no state, no clock read except the nowMs the caller passes
+// through for the self-opened window. The module also hosts readFleetApprovals() at the
+// bottom — the ONE `fleet task approvals` reader the three dispatch-refill entries share —
+// because its exit-code rule is exactly the judgment that drifted into three copies
+// (Fleet-Task 01MA5P35TD47ZYS64P6YQDVNYV). The caller owns the fail-closed
 // policy: when this module cannot be loaded, the entry refuses the queue, never
 // re-admits every ticket.
 
@@ -152,4 +155,36 @@ function formatSkipLine(id, verdict) {
   }
 }
 
-module.exports = { eligibilityVerdict, formatSkipLine }
+// ---- the ONE `fleet task approvals` reader (Fleet-Task 01MA5P35TD47ZYS64P6YQDVNYV) -------------
+// `fleet task approvals <id> --json` exits 0 when approvals matched and 3 when NONE
+// matched, printing the SAME shape both ways ({"approvals":[],"matched":false} on 3).
+// Exit 3 is therefore a readable EMPTY read, not a failure: treating it as unreadable
+// refused every opt-in ticket on the common no-approval state. Only 0 and 3 are
+// readable; 4 (scope mismatch), 5 (hub_too_old), a timeout, a signal death, empty
+// stdout, unparseable JSON, or JSON without an approvals array are all unreadable and
+// the caller refuses (fail closed). stdout is parsed from the first `{` to the last `}`
+// so a leading log line cannot hide the payload.
+// Returns { status: 'ok', approvals: [...] } or { status: 'unreadable' }.
+function readFleetApprovals(fleetBin, id) {
+  const unreadable = { status: 'unreadable' }
+  if (!fleetBin || typeof id !== 'string' || !id) return unreadable
+  let r
+  try {
+    r = require('child_process').spawnSync(fleetBin, ['task', 'approvals', id, '--json'],
+      { encoding: 'utf8', timeout: 20000 })
+  } catch { return unreadable }
+  // A timeout or a signal death leaves status null; neither is 0 or 3.
+  if (!r || (r.status !== 0 && r.status !== 3)) return unreadable
+  const out = typeof r.stdout === 'string' ? r.stdout : ''
+  if (!out.trim()) return unreadable
+  const start = out.indexOf('{')
+  const end = out.lastIndexOf('}')
+  if (start === -1 || end <= start) return unreadable
+  try {
+    const j = JSON.parse(out.slice(start, end + 1))
+    if (!j || !Array.isArray(j.approvals)) return unreadable
+    return { status: 'ok', approvals: j.approvals }
+  } catch { return unreadable }
+}
+
+module.exports = { eligibilityVerdict, formatSkipLine, readFleetApprovals }

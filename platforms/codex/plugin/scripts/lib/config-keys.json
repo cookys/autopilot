@@ -12586,6 +12586,32 @@
       "note": "Legacy env read by scripts/dispatch-hetero.sh; registered during gw-traffic pre-commit debt sweep (12-12)."
     },
     {
+      "name": "AUTOPILOT_BUILD_OUT_MIN_FREE_GB",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": "20",
+      "readers": [
+        "scripts/dispatch-hetero.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Minimum GiB free on the _dispatch_tmpdir_pick parent's filesystem before sandbox_build_out_setup creates the autopilot-build-<run-id> leaf; below it (or a non-integer value, which falls back to 20) no leaf is created and the build lands in the worktree."
+    },
+    {
+      "name": "AUTOPILOT_BUILD_OUT_DIR",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-hetero.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Absolute path of an existing directory to use as CARGO_TARGET_DIR for a dispatch instead of a per-dispatch leaf: bound writable, never created or reaped. A relative, missing, non-directory, or symlink value prints one line and falls back to a per-dispatch leaf."
+    },
+    {
       "name": "AUTOPILOT_FAST_ROOT",
       "kind": "env",
       "audience": "internal",
@@ -13366,7 +13392,6 @@
       "class": "experiment_flag",
       "default": "0",
       "readers": [
-        "scripts/dispatch-hetero.sh",
         "scripts/repo-residue-sweep.js"
       ],
       "doc": null,

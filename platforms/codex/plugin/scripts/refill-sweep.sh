@@ -1658,7 +1658,9 @@ seat_queue_rows() {
       };
       const approvalsFor = (id) => {
         const r = spawnSync(process.argv[7], ["task", "approvals", id, "--json"], { encoding: "utf8", timeout: 20000 });
-        if (r.status !== 0 || !r.stdout) return { status: "unreadable" };
+        // exit 0 = matched approvals, exit 3 = none matched (still a readable empty read);
+        // anything else (4 scope, 5 hub_too_old, timeout/signal) stays unreadable.
+        if ((r.status !== 0 && r.status !== 3) || !r.stdout) return { status: "unreadable" };
         const start = r.stdout.indexOf("{"); const end = r.stdout.lastIndexOf("}");
         if (start === -1 || end <= start) return { status: "unreadable" };
         try { const j = JSON.parse(r.stdout.slice(start, end + 1)); return j && Array.isArray(j.approvals) ? { status: "ok", approvals: j.approvals } : { status: "unreadable" }; }

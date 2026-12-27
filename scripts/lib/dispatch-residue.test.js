@@ -898,7 +898,7 @@ test('closeout refuses a non-ULID fleet task as the release key', () => {
   assert.equal(recordOf(repo, 'run-task-bad').fleet_task, null);
 });
 
-test('reclaim releases a worktree whose ticket has a merge record (renamed branch)', () => {
+test('reclaim leaves a worktree whose ticket has a merge record for the sweep (renamed branch)', () => {
   const repo = initRepo();
   const wt = addWorktree(repo, 'fx/renamed-branch');
   createLifetimeLock(wt);
@@ -911,12 +911,14 @@ test('reclaim releases a worktree whose ticket has a merge record (renamed branc
   const env = { ...process.env, XDG_RUNTIME_DIR: fs.mkdtempSync(path.join(os.tmpdir(), 'residue-log-')) };
   const result = reclaimDetached(repo, TASK, env);
   assert.equal(result.ok, true);
-  assert.equal(result.released.length, 1);
-  assert.equal(fs.existsSync(wt), false);
+  // reclaim never deletes: the tree is still there, released is empty, and the record is
+  // kept with left_for_sweep for repo-residue-sweep.js to judge and reap.
+  assert.equal(result.released.length, 0);
+  assert.equal(result.kept.length, 1);
+  assert.equal(result.kept[0].why, 'left_for_sweep');
+  assert.equal(fs.existsSync(wt), true);
   const log = removalLogLines(env);
-  // The legacy removed line AND the durable decision/result rows (finding 5: audit-delete-anyway)
-  // all carry reason ticket_merged + outcome removed; the count is the audit trail's, not one row.
-  assert.equal(log.filter((l) => l.reason === 'ticket_merged' && l.outcome === 'removed').length, 2);
+  assert.equal(log.filter((l) => l.reason === 'left_for_sweep' && l.outcome === 'kept').length, 1);
 });
 
 test('reclaim keeps a worktree whose ticket has no merge record (negative control)', () => {
@@ -1128,4 +1130,11 @@ test('reclaim keeps a worktree registered via a symlink path when a process stan
   } finally {
     holder.kill('SIGKILL');
   }
+});
+
+test('reclaimTicket source never removes a worktree (noautorm1 reverse check)', () => {
+  const src = fs.readFileSync(script, 'utf8');
+  const fn = src.slice(src.indexOf('function reclaimTicket'), src.indexOf('function loadCloseoutRecords'));
+  assert.ok(fn.length > 0, 'reclaimTicket source not found');
+  assert.equal(fn.includes("'worktree', 'remove'"), false);
 });

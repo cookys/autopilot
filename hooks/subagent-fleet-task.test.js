@@ -67,7 +67,11 @@ test('SubagentStop writes stopped progress line when first user message has Flee
     assert.equal(r.stdout, '');
     const log = fs.readFileSync(argvLog, 'utf8');
     assert.equal(log.trim().split('\n').length, 1);
-    assert.match(log, new RegExp(`^task update ${TASK_ID} \\[dispatch:implementer\\] agent-xyz stopped sha=${SHA} log=\\S*agent-agent-xyz\\.jsonl$`, 'm'));
+    // The writeback body goes through shortHex (scripts/lib/fleet-task.js): fleet refuses any body
+    // carrying a 32+ hex run as a secret (long_hex_run), so the 40-hex sha reaches fleet truncated
+    // to its first 16 chars. Truncation is pinned by scripts/lib/fleet-task.test.js; what this test
+    // still guards is that the sha came from the transcript's last assistant line.
+    assert.match(log, new RegExp(`^task update ${TASK_ID} \\[dispatch:implementer\\] agent-xyz stopped sha=${SHA.slice(0, 16)} log=\\S*agent-agent-xyz\\.jsonl$`, 'm'));
   });
 });
 

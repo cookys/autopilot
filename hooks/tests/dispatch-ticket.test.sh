@@ -257,4 +257,34 @@ if log_has_both "$removal_log" "$wt_ignored" "$id_ignored"; then :; else fail "(
 
 # Also assert a skipped record for the kept case above.
 if grep -q '"outcome":"skipped"' "$removal_log" 2>/dev/null; then :; else fail "(a-c) kept worktree has no skipped record"; fi
+# record-first: the empty-branch removal wrote intent before removed, both with the head.
+EMPTY_HEAD="$(git -C "$repo" rev-parse HEAD)"
+if node - "$removal_log" "$sandbox/hetero-wt/empty" "$EMPTY_HEAD" <<'NODE'
+const fs = require('fs');
+const rows = fs.readFileSync(process.argv[2], 'utf8').trim().split('\n').map((l) => JSON.parse(l))
+  .filter((r) => r.path === process.argv[3]);
+if (rows.length < 2 || rows[rows.length - 2].outcome !== 'intent' || rows[rows.length - 1].outcome !== 'removed') process.exit(1);
+if (rows[rows.length - 2].head !== process.argv[4] || rows[rows.length - 1].head !== process.argv[4]) process.exit(1);
+NODE
+then :; else fail "record-first: intent must precede removed with the same 40-hex head"; fi
+
+# record-first negative: an unwritable removal-record dir keeps the tree and takes a suffixed branch.
+blocked_repo="$sandbox/blocked-repo"
+git init -q "$blocked_repo"
+git -C "$blocked_repo" commit -q --allow-empty -m base
+git -C "$blocked_repo" update-ref refs/remotes/origin/develop HEAD
+id_blocked=01M9RGEMT45SDZMXAA0STQQ40C
+blocked_branch=feat/0stqq40c
+git -C "$blocked_repo" branch "$blocked_branch"
+mkdir -p "$sandbox/hetero-wt"
+git -C "$blocked_repo" worktree add -q "$sandbox/hetero-wt/blocked" "$blocked_branch"
+BLOCKED_XDG="$sandbox/blocked-xdg"; mkdir -p "$BLOCKED_XDG"
+printf 'blocker\n' > "$BLOCKED_XDG/autopilot"
+export XDG_RUNTIME_DIR="$BLOCKED_XDG"
+out_blocked="$(timeout 30 bash "$root/scripts/dispatch-ticket.sh" "$id_blocked" --repo-root "$blocked_repo" 2>"$sandbox/blocked.err")"
+export XDG_RUNTIME_DIR="$sandbox/xdg"
+[ -d "$sandbox/hetero-wt/blocked" ] || fail "record-first: worktree removed despite unwritable removal record"
+git -C "$blocked_repo" show-ref --verify --quiet "refs/heads/$blocked_branch" || fail "record-first: original branch deleted despite unwritable removal record"
+[[ "$out_blocked" == *"\"branch\":\"$blocked_branch-2\""* ]] || fail "record-first: expected suffixed branch $blocked_branch-2, got $out_blocked"
+
 finalize_test

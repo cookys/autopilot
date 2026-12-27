@@ -864,4 +864,25 @@ EOF
 gb_fake_strace_case warn0 0
 gb_fake_strace_case fail1 1
 
+# Stale list: the grok dispatch start lists boundary records older than 24 h that a force-killed
+# round left behind into a list file — and deletes nothing (PM ruling: automatic deletion by code
+# is limited to merged worktrees and branches). Earlier questions leave no boundary files in
+# $GBROOT (the detach question asserts a zero count across $TEST_TMP mid-file, and every later
+# round drops its own log through the EXIT trap), so this question reuses $GBROOT.
+OLDREC="$GBROOT/dispatch-hetero-grok-boundary-old111"
+: > "$OLDREC"
+touch -d '2 days ago' "$OLDREC"
+export AUTOPILOT_STATE_DIR="$TEST_TMP/gb-stale-state"
+OUT="$(run_dispatch "$SCRIPT" feat/grok-stale-list foreign)"
+JSON="$(last_json "$OUT")"
+[ -n "$JSON" ] || fail "stale-list: missing JSON: $OUT"
+assert_eq "$(json_get "$JSON" status)" "committed" "stale-list: the dispatch still completes (err=$(json_get "$JSON" error))"
+if [ -f "$OLDREC" ]; then :; else fail "stale-list: the old record must survive (list only, never delete)"; fi
+GBSTALE_LIST="$AUTOPILOT_STATE_DIR/grok-boundary-stale.list"
+if [ -f "$GBSTALE_LIST" ]; then :; else fail "stale-list: no list file at $GBSTALE_LIST"; fi
+assert_contains "$(cat "$GBSTALE_LIST")" "$OLDREC" "stale-list: the list carries the old record's full path"
+LEFTSTALE="$(find "$GBROOT" -maxdepth 1 -name 'dispatch-hetero-grok-boundary-*' ! -name 'dispatch-hetero-grok-boundary-old111' 2>/dev/null | wc -l | tr -d ' ')"
+assert_eq "$LEFTSTALE" "0" "stale-list: nothing else in the big-tmp root; this round's own log was dropped (left $LEFTSTALE)"
+unset AUTOPILOT_STATE_DIR
+
 finalize_test

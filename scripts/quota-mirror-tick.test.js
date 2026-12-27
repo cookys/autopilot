@@ -18,6 +18,7 @@ const IDS = [
   'sync-statusline',
   'sync-provider-minimax',
   'sync-provider-glm',
+  'fleet-seats',
 ];
 
 function writeStub(dir, id, code, log, stderrText) {
@@ -81,8 +82,8 @@ test('a pass whose producers write nothing still writes tick-last.json', () => {
     const j = JSON.parse(fs.readFileSync(file, 'utf8'));
     assert.strictEqual(j.schema, 'autopilot.quota-mirror-tick/1');
     assert.strictEqual(j.state, 'ok');
-    assert.strictEqual(j.ok, 4);
-    assert.strictEqual(j.total, 4);
+    assert.strictEqual(j.ok, 5);
+    assert.strictEqual(j.total, 5);
     assert.deepStrictEqual(j.skipped, []);
     assert.strictEqual(typeof j.ts, 'number');
     const names = fs.readdirSync(path.join(live, 'quota'));
@@ -100,8 +101,9 @@ test('all steps ok: exit 0, every stub ran, child output is not relayed', () => 
     'sync-statusline',
     'sync-provider-minimax --provider minimax',
     'sync-provider-glm --provider glm',
+    'fleet-seats seats --quota --by-pool --all --json',
   ]);
-  assert.match(r.stdout, /quota-mirror-tick: 4\/4 ok/);
+  assert.match(r.stdout, /quota-mirror-tick: 5\/5 ok/);
   assert.ok(!r.stdout.includes(SENTINEL));
   assert.ok(!r.stderr.includes(SENTINEL));
   assert.ok(!r.stdout.includes(live));
@@ -115,7 +117,7 @@ test('one step fails: the others still run and the tick exits 0', () => {
   assert.strictEqual(r.status, 0, r.stderr);
   assert.deepStrictEqual(lines.map((l) => l.split(' ')[0]), IDS);
   assert.match(r.stdout, /quota-mirror-tick: sync-statusline fail exit=1/);
-  assert.match(r.stdout, /quota-mirror-tick: 3\/4 ok/);
+  assert.match(r.stdout, /quota-mirror-tick: 4\/5 ok/);
 });
 
 test('failed usage probe reports its last stderr line as a failure', () => {
@@ -131,7 +133,7 @@ test('every step fails: exit non-zero after all of them ran', () => {
   const { r, lines } = runTick(all(1));
   assert.notStrictEqual(r.status, 0);
   assert.deepStrictEqual(lines.map((l) => l.split(' ')[0]), IDS);
-  assert.match(r.stdout, /quota-mirror-tick: 0\/4 ok/);
+  assert.match(r.stdout, /quota-mirror-tick: 0\/5 ok/);
 });
 
 test('every non-skipped producer fails writes no tick-last.json and leaves an old one', () => {
@@ -188,6 +190,7 @@ test('every step skip prints nothing_applicable, warns on stderr, and exits 3', 
     'sync-statusline': 'mode_off',
     'sync-provider-minimax': 'token_missing',
     'sync-provider-glm': 'registry_not_configured',
+    'fleet-seats': 'token_missing',
   }, true);
   try {
     assert.strictEqual(r.status, 3, r.stderr);
@@ -202,6 +205,7 @@ test('every step skip prints nothing_applicable, warns on stderr, and exits 3', 
     assert.match(warn[0], /sync-statusline: mode_off/);
     assert.match(warn[0], /sync-provider-minimax: token_missing/);
     assert.match(warn[0], /sync-provider-glm: registry_not_configured/);
+    assert.match(warn[0], /fleet-seats: token_missing/);
     assert.match(warn[0], /docs\/guide\/accounts\.md/);
     // The heartbeat is still written, marked as having had no data source.
     const j = JSON.parse(fs.readFileSync(path.join(live, 'quota', 'tick-last.json'), 'utf8'));
@@ -222,11 +226,11 @@ test('some steps skip and one producer is ok: exit 0, heartbeat state ok', () =>
   }, true);
   try {
     assert.strictEqual(r.status, 0, r.stderr);
-    assert.match(r.stdout, /quota-mirror-tick: 2\/2 ok/);
+    assert.match(r.stdout, /quota-mirror-tick: 3\/3 ok/);
     assert.ok(!r.stderr.includes('no quota source'), r.stderr);
     const j = JSON.parse(fs.readFileSync(path.join(live, 'quota', 'tick-last.json'), 'utf8'));
     assert.strictEqual(j.state, 'ok');
-    assert.strictEqual(j.ok, 2);
+    assert.strictEqual(j.ok, 3);
     assert.deepStrictEqual(j.skipped, ['sync-provider-minimax', 'sync-provider-glm']);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
@@ -255,7 +259,7 @@ test('exit 2 with registry_not_configured is a skip, not a failure', () => {
   assert.deepStrictEqual(lines.map((l) => l.split(' ')[0]), IDS);
   assert.match(r.stdout, /quota-mirror-tick: usage-probe skip registry_not_configured/);
   assert.ok(!r.stdout.includes('usage-probe fail'));
-  assert.match(r.stdout, /quota-mirror-tick: 3\/3 ok/);
+  assert.match(r.stdout, /quota-mirror-tick: 4\/4 ok/);
   const probeLines = r.stdout.split('\n').filter((l) => l.includes('usage-probe'));
   assert.deepStrictEqual(probeLines, ['quota-mirror-tick: usage-probe skip registry_not_configured']);
 });
@@ -280,7 +284,7 @@ test('failure reason is the last stderr line, filtered and capped at 120', () =>
   assert.strictEqual(statusLines.length, 1);
 });
 
-test('step list is the four producers and a missing check script is not spawned', () => {
+test('step list is the five producers and a missing check script is not spawned', () => {
   const { r, lines } = runTick(all(0));
   assert.strictEqual(r.status, 0, r.stderr);
   assert.deepStrictEqual(lines.map((l) => l.split(' ')[0]), IDS);
@@ -544,7 +548,134 @@ test('one producer ok: exit 0', () => {
   assert.strictEqual(r.status, 0, r.stderr);
   assert.deepStrictEqual(lines.map((l) => l.split(' ')[0]), IDS);
   assert.match(r.stdout, /quota-mirror-tick: usage-probe ok/);
-  assert.match(r.stdout, /quota-mirror-tick: 1\/4 ok/);
+  assert.match(r.stdout, /quota-mirror-tick: 1\/5 ok/);
   assert.ok(!r.stdout.includes('fail missing'), r.stdout);
   assert.ok(!r.stdout.includes('smoke'), r.stdout);
+});
+
+// --- fleet-seats: fake `fleet` executable only, never the real one ---
+
+function runFleetSeats(payload, opts) {
+  const o = opts || {};
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'quota-fleet-seats-'));
+  const bin = path.join(root, 'bin');
+  const out = path.join(root, 'out');
+  fs.mkdirSync(bin); fs.mkdirSync(out, { mode: 0o750 });
+  let fleetPath = path.join(bin, 'fleet');
+  if (o.missing) fleetPath = path.join(bin, 'no-such-fleet');
+  else {
+    const dataFile = path.join(root, 'fleet.json');
+    fs.writeFileSync(dataFile, typeof payload === 'string' ? payload : JSON.stringify(payload));
+    fs.writeFileSync(fleetPath, `#!/bin/sh\nfor a in "$@"; do printf '%s ' "$a" >> '${path.join(root, 'fleet-args')}'; done\nprintf '\\n' >> '${path.join(root, 'fleet-args')}'\ncat '${dataFile}'\nexit ${o.exitCode || 0}\n`, { mode: 0o755 });
+  }
+  const env = {
+    PATH: `${bin}:${process.env.PATH}`, HOME: root, TMPDIR: root,
+    AUTOPILOT_LIVE_DIR: path.join(root, 'live'), FLEET_BIN: fleetPath,
+  };
+  const r = spawnSync(process.execPath, [TICK, '--steps', 'fleet-seats', '--out-dir', out], { encoding: 'utf8', env });
+  const args = fs.existsSync(path.join(root, 'fleet-args')) ? fs.readFileSync(path.join(root, 'fleet-args'), 'utf8') : '';
+  return { r, root, out, args };
+}
+
+function readOnlyRow(out, provider, alias) {
+  const file = path.join(out, 'quota', provider, `${alias}.json`);
+  if (!fs.existsSync(file)) return null;
+  const view = JSON.parse(fs.readFileSync(file, 'utf8'));
+  return { file, text: fs.readFileSync(file, 'utf8'), view };
+}
+
+test('fleet-seats: normal pool row writes a fleet.quota/1 row with percentages and original read time', () => {
+  const fx = runFleetSeats([
+    { kind: 'harness', harness: 'codex', seven_day_pct: 99 },
+    { kind: 'pool', pool: 'team-a', vendor: 'anthropic', aliases: ['main'], pool_display: 'Team A',
+      five_hour_pct: 40, seven_day_pct: 20, seven_day_resets_at_ms: 1800003600000, read_at_ms: 1799996400000, stale: true, unknown_reason: null },
+  ]);
+  try {
+    assert.strictEqual(fx.r.status, 0, fx.r.stderr);
+    assert.strictEqual(fx.args, 'seats --quota --by-pool --all --json \n');
+    assert.match(fx.r.stdout, /fleet-seats ok/);
+    const got = readOnlyRow(fx.out, 'anthropic', 'main');
+    assert.ok(got, 'mirror file written');
+    assert.strictEqual(got.view.schema, 'fleet.quota-view/1');
+    const rec = got.view.rows[0].record;
+    assert.strictEqual(rec.schema, 'fleet.quota/1');
+    assert.strictEqual(rec.provider, 'anthropic');
+    assert.strictEqual(rec.alias, 'main');
+    assert.strictEqual(rec.visibility, 'L3');
+    assert.deepStrictEqual(rec.windows.map((w) => [w.kind, w.utilization, w.resets_at, w.observed_at]), [
+      ['rolling_5h', 0.4, null, 1799996400],
+      ['weekly', 0.2, 1800003600, 1799996400],
+    ]);
+    assert.ok(!got.text.includes('Team A'), 'pool_display is not carried over');
+  } finally { fs.rmSync(fx.root, { recursive: true, force: true }); }
+});
+
+test('fleet-seats: {rows:[...]} shape works and a null percentage writes no window for that kind', () => {
+  const fx = runFleetSeats({ rows: [
+    { kind: 'pool', pool: 'solo', vendor: 'openai', aliases: [], five_hour_pct: null, seven_day_pct: 55,
+      seven_day_resets_at_ms: 1800000000000, read_at_ms: 1799990000000 },
+  ]});
+  try {
+    assert.strictEqual(fx.r.status, 0, fx.r.stderr);
+    const got = readOnlyRow(fx.out, 'openai', 'solo');
+    assert.ok(got);
+    assert.deepStrictEqual(got.view.rows[0].record.windows.map((w) => w.kind), ['weekly']);
+    assert.strictEqual(got.view.rows[0].record.windows[0].utilization, 0.55);
+  } finally { fs.rmSync(fx.root, { recursive: true, force: true }); }
+});
+
+test('fleet-seats: both percentages null is no data (skip, no file, null never written as 0)', () => {
+  const fx = runFleetSeats([
+    { kind: 'pool', pool: 'empty', vendor: 'google', aliases: ['empty'], five_hour_pct: null, seven_day_pct: null, read_at_ms: 1799990000000 },
+  ]);
+  try {
+    assert.strictEqual(fx.r.status, 3, fx.r.stdout);
+    assert.match(fx.r.stdout, /fleet-seats skip no_data/);
+    assert.ok(!fs.existsSync(path.join(fx.out, 'quota', 'google', 'empty.json')));
+  } finally { fs.rmSync(fx.root, { recursive: true, force: true }); }
+});
+
+test('fleet-seats: email / account-id / org / seat fields never enter the mirror file', () => {
+  const fx = runFleetSeats([
+    { kind: 'pool', pool: 'team-b', vendor: 'xai', aliases: ['t@t'], account: 't@t', canonical_account: '987654321',
+      org: 'org-555', seat_refs: ['seat-aaa', 't@t'], merged_accounts: ['t@t', '987654321'],
+      pool_display: 't@t', five_hour_pct: 10, seven_day_pct: 30, seven_day_resets_at_ms: 1800000000000, read_at_ms: 1799990000000 },
+    { kind: 'pool', pool: 'team-c', vendor: 'moonshot', aliases: ['deadbeef1234'], five_hour_pct: 5, seven_day_pct: null, read_at_ms: 1799990000000 },
+  ]);
+  try {
+    assert.strictEqual(fx.r.status, 0, fx.r.stderr);
+    const a = readOnlyRow(fx.out, 'xai', 'team-b'); // email alias rejected, pool name used
+    const b = readOnlyRow(fx.out, 'moonshot', 'team-c'); // id-like alias rejected, pool name used
+    assert.ok(a); assert.ok(b);
+    for (const got of [a, b]) {
+      assert.ok(!got.text.includes('t@t'), got.text);
+      assert.ok(!got.text.includes('987654321'), got.text);
+      assert.ok(!got.text.includes('org-555'), got.text);
+      assert.ok(!got.text.includes('seat-aaa'), got.text);
+      assert.ok(!got.text.includes('deadbeef1234'), got.text);
+    }
+  } finally { fs.rmSync(fx.root, { recursive: true, force: true }); }
+});
+
+test('fleet-seats: fleet failure is a failure, and fleet missing is a skip with a reason', () => {
+  const bad = runFleetSeats('[]', { exitCode: 1 });
+  try {
+    assert.strictEqual(bad.r.status, 1, bad.r.stdout);
+    assert.match(bad.r.stdout, /fleet-seats fail exit=1/);
+  } finally { fs.rmSync(bad.root, { recursive: true, force: true }); }
+  const missing = runFleetSeats(null, { missing: true });
+  try {
+    assert.strictEqual(missing.r.status, 3, missing.r.stdout);
+    assert.match(missing.r.stdout, /fleet-seats skip fleet_missing/);
+    assert.match(missing.r.stdout, /nothing_applicable/);
+  } finally { fs.rmSync(missing.root, { recursive: true, force: true }); }
+});
+
+test('fleet-seats: pure conversion rejects non-pool, unknown vendor, and id-like aliases', () => {
+  const tickMod = require('./quota-mirror-tick.js');
+  assert.strictEqual(tickMod.fleetSeatRecord({ kind: 'harness', vendor: 'anthropic', aliases: ['a'], five_hour_pct: 1, seven_day_pct: 1 }), null);
+  assert.strictEqual(tickMod.fleetSeatRecord({ kind: 'pool', vendor: 'nope', aliases: ['a'], five_hour_pct: 1, seven_day_pct: 1 }), null);
+  assert.strictEqual(tickMod.fleetAliasForRow({ aliases: ['12345'], pool: 'fallback' }), 'fallback');
+  assert.strictEqual(tickMod.fleetAliasForRow({ aliases: ['t@t'], pool: 't@t' }), null);
+  assert.deepStrictEqual(tickMod.parseFleetSeatsOutput('{bad'), null);
 });

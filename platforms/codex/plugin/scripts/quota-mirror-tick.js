@@ -173,20 +173,46 @@ const FLEET_VENDORS = new Set(['anthropic', 'openai', 'google', 'zhipu', 'xai', 
 const FLEET_ALIAS_RE = /^[a-z0-9-]{1,24}$/;
 // Account-id-like: a bare number, a long hex string, or a UUID-ish token — never a safe alias.
 const FLEET_ID_LIKE_RE = /^(?:\d+|[0-9a-f]{8,}|[0-9a-f]{8}-[0-9a-f-]{8,})$/i;
+// Prefixed account identifiers: a sensitive prefix (acct/account/org/user/seat/...) carrying a
+// digit or a long alphanumeric/hex body, e.g. acct-123456789, user-987654321, acct-deadbeef1234.
+// Ordinary names like team-1 or main stay usable.
+const FLEET_ACCOUNT_PREFIX_RE = /^(?:acct|account|acc|org|organisation|organization|user|seat|member|uid|user-id|account-id|org-id)[-_]?(.+)$/i;
 
-function fleetNameUsable(name) {
+function fleetSensitiveValues(row) {
+  const values = new Set();
+  const add = (v) => {
+    if (typeof v === 'string' && v !== '') { values.add(v); values.add(v.toLowerCase()); }
+    else if (typeof v === 'number' && Number.isFinite(v)) values.add(String(v));
+  };
+  if (!row || typeof row !== 'object') return values;
+  for (const key of ['account', 'canonical_account', 'account_id', 'org', 'org_id', 'organization', 'organisation']) add(row[key]);
+  for (const key of ['seat_refs', 'merged_accounts', 'accounts']) {
+    if (Array.isArray(row[key])) for (const v of row[key]) add(v);
+  }
+  return values;
+}
+
+function fleetNameUsable(name, sensitive) {
   if (typeof name !== 'string' || name === '' || name.includes('@')) return false;
   if (!FLEET_ALIAS_RE.test(name)) return false;
   if (FLEET_ID_LIKE_RE.test(name)) return false;
+  if (sensitive && (sensitive.has(name) || sensitive.has(name.toLowerCase()))) return false;
+  if (/\d{4,}/.test(name)) return false; // a run of 4+ digits is an account number, not a label
+  if (/-[0-9a-f]{8,}$/i.test(name)) return false; // prefixed long hex id
+  const prefixed = FLEET_ACCOUNT_PREFIX_RE.exec(name);
+  if (prefixed && (/^\d/.test(prefixed[1]) || /\d/.test(prefixed[1]) || prefixed[1].length >= 6)) return false;
   return true;
 }
 
 // First alias when usable; otherwise the pool name when usable; otherwise null (skip the row).
+// A candidate that appears in a sensitive account/org/seat field is never usable, even if it
+// looks like an ordinary label, and the check runs before the alias or the pool name is chosen.
 function fleetAliasForRow(row) {
   if (!row || typeof row !== 'object') return null;
+  const sensitive = fleetSensitiveValues(row);
   const aliases = Array.isArray(row.aliases) ? row.aliases : [];
-  if (aliases.length > 0 && fleetNameUsable(aliases[0])) return aliases[0];
-  if (fleetNameUsable(row.pool)) return row.pool;
+  if (aliases.length > 0 && fleetNameUsable(aliases[0], sensitive)) return aliases[0];
+  if (fleetNameUsable(row.pool, sensitive)) return row.pool;
   return null;
 }
 
@@ -285,11 +311,15 @@ function runFleetSeatsStep(outDir) {
     }
   }
   let written = 0;
+  let failed = 0;
   for (const record of records) {
     const w = observation.writeLocalRow(base, record, { shared });
     if (w.ok === true) written += 1;
+    else failed += 1;
   }
-  if (written === 0) return { id: 'fleet-seats', ok: false, detail: 'write_failed' };
+  // Partial write is a failure: some records are missing from the mirror, and reporting
+  // ok would let the next pass (and the status line) treat the run as complete.
+  if (failed > 0 || written === 0) return { id: 'fleet-seats', ok: false, detail: 'write_failed' };
   return { id: 'fleet-seats', ok: true, detail: '' };
 }
 

@@ -572,6 +572,7 @@ function runFleetSeats(payload, opts) {
     PATH: `${bin}:${process.env.PATH}`, HOME: root, TMPDIR: root,
     AUTOPILOT_LIVE_DIR: path.join(root, 'live'), FLEET_BIN: fleetPath,
   };
+  if (typeof o.prep === 'function') o.prep(out);
   const r = spawnSync(process.execPath, [TICK, '--steps', 'fleet-seats', '--out-dir', out], { encoding: 'utf8', env });
   const args = fs.existsSync(path.join(root, 'fleet-args')) ? fs.readFileSync(path.join(root, 'fleet-args'), 'utf8') : '';
   return { r, root, out, args };
@@ -669,6 +670,67 @@ test('fleet-seats: fleet failure is a failure, and fleet missing is a skip with 
     assert.match(missing.r.stdout, /fleet-seats skip fleet_missing/);
     assert.match(missing.r.stdout, /nothing_applicable/);
   } finally { fs.rmSync(missing.root, { recursive: true, force: true }); }
+});
+
+test('fleet-seats: prefixed account ids and sensitive-field values are not usable as alias or pool', () => {
+  const tickMod = require('./quota-mirror-tick.js');
+  // Prefixed account number (the review's failure scenario): alias rejected, safe pool used.
+  assert.strictEqual(
+    tickMod.fleetAliasForRow({ aliases: ['acct-123456789'], account: 'acct-123456789', pool: 'safe-pool' }),
+    'safe-pool');
+  assert.strictEqual(
+    tickMod.fleetAliasForRow({ aliases: ['user-987654321'], pool: 'pool-x' }), 'pool-x');
+  assert.strictEqual(
+    tickMod.fleetAliasForRow({ aliases: ['acct-deadbeef1234'], pool: 'pool-x' }), 'pool-x');
+  assert.strictEqual(
+    tickMod.fleetAliasForRow({ aliases: ['pool-deadbeef1234'], pool: 'pool-x' }), 'pool-x');
+  // A clean-looking candidate that is itself a sensitive-field value is rejected.
+  assert.strictEqual(
+    tickMod.fleetAliasForRow({ aliases: ['sharedname'], account: 'sharedname', pool: 'good-pool' }), 'good-pool');
+  assert.strictEqual(
+    tickMod.fleetAliasForRow({ aliases: ['member1'], merged_accounts: ['member1'], pool: 'good-pool' }), 'good-pool');
+  // Pool name that is a sensitive-field value (org) is rejected too: no writable name.
+  assert.strictEqual(
+    tickMod.fleetAliasForRow({ aliases: ['t@t'], pool: 'org-555', org: 'org-555' }), null);
+  // Ordinary names still usable.
+  assert.strictEqual(tickMod.fleetAliasForRow({ aliases: ['main'], pool: 'team-a' }), 'main');
+  assert.strictEqual(tickMod.fleetAliasForRow({ aliases: ['team-1'], pool: 'team-a' }), 'team-1');
+});
+
+test('fleet-seats: acct-prefixed alias never reaches the mirror file or filename', () => {
+  const fx = runFleetSeats([
+    { kind: 'pool', pool: 'safe-pool', vendor: 'anthropic', aliases: ['acct-123456789'],
+      account: 'acct-123456789', five_hour_pct: 10, seven_day_pct: null, read_at_ms: 1799990000000 },
+  ]);
+  try {
+    assert.strictEqual(fx.r.status, 0, fx.r.stderr);
+    const got = readOnlyRow(fx.out, 'anthropic', 'safe-pool');
+    assert.ok(got);
+    assert.ok(!fs.existsSync(path.join(fx.out, 'quota', 'anthropic', 'acct-123456789.json')));
+    assert.ok(!got.text.includes('acct-123456789'), got.text);
+  } finally { fs.rmSync(fx.root, { recursive: true, force: true }); }
+});
+
+test('fleet-seats: one vendor write failing reports failure even when another vendor wrote', () => {
+  const fx = runFleetSeats([
+    { kind: 'pool', pool: 'main', vendor: 'anthropic', aliases: ['main'],
+      five_hour_pct: 10, seven_day_pct: null, read_at_ms: 1799990000000 },
+    { kind: 'pool', pool: 'gpt', vendor: 'openai', aliases: ['gpt'],
+      five_hour_pct: 20, seven_day_pct: null, read_at_ms: 1799990000000 },
+  ], {
+    // Block only the openai vendor directory: a regular file where the dir must be created.
+    prep(out) {
+      const dir = path.join(out, 'quota');
+      fs.mkdirSync(dir, { mode: 0o750 });
+      fs.writeFileSync(path.join(dir, 'openai'), 'blocked', { mode: 0o600 });
+    },
+  });
+  try {
+    assert.strictEqual(fx.r.status, 1, fx.r.stdout);
+    assert.match(fx.r.stdout, /fleet-seats fail write_failed/);
+    assert.ok(readOnlyRow(fx.out, 'anthropic', 'main'), 'anthropic row still written');
+    assert.strictEqual(fs.statSync(path.join(fx.out, 'quota', 'openai')).isFile(), true);
+  } finally { fs.rmSync(fx.root, { recursive: true, force: true }); }
 });
 
 test('fleet-seats: pure conversion rejects non-pool, unknown vendor, and id-like aliases', () => {

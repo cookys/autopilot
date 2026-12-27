@@ -912,10 +912,14 @@ function pendingBody(ctx: PageCtx, cards: DecideCard[], nav: DecideNav, cursor: 
   }
   if (listRows < cards.length && 1 + listRows + 1 + cardBlock > room) cardBlock = Math.max(1, room - 2 - listRows) // the overflow hint owns its row: the card yields to it
   keyedGrow(state.list, cards.map(c => c.id))
-  if (state.cursor !== cards[cursor].id) {
+  // A changed visible-row count can strand the cursor (40 rows showed every card; 24 rows
+  // leave it on page 1) even though the cursor itself did not move, so re-anchor then too.
+  // With the same row count a wheel move must stand: only a cursor change re-anchors.
+  if (state.cursor !== cards[cursor].id || (state.listRows !== undefined && state.listRows !== listRows)) {
     if (cursor < state.list.offset || cursor >= state.list.offset + listRows) state.list.offset = Math.floor(cursor / listRows) * listRows
     state.cursor = cards[cursor].id
   }
+  state.listRows = listRows
   const list = fixedWindow(cards.length, listRows, state.list)
   const queue: Row[] = [[dimSeg(ctx.t('page.decide.range', { a: list.offset + 1, b: list.offset + list.rows, n: cards.length }) + (ctx.box === true ? ' · ' + ctx.t('v74.d.head', { n: cards.length, k: cursor + 1 }) : ''))],
     ...cards.slice(list.offset, list.offset + list.rows).map((c, k) => {

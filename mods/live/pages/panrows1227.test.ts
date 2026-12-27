@@ -12,7 +12,7 @@ import { test, expect, mock } from 'claude-code/testing'
 import type { On } from 'claude-code'
 import { decidePage, NO_NAV } from './decide'
 import { makeT } from '../i18n'
-import { newScroll } from '../scrollmath'
+import { newScroll, applyScroll } from '../scrollmath'
 
 const NOW = 1_800_000_000_000
 const t = makeT('zh-TW')
@@ -58,6 +58,9 @@ const ctxOf = (o: { cards: unknown[]; cols?: number; rows?: number; cursor?: num
   v74: { pm: null, pmFetchedMs: null, decide: o.cards, todo: [], nav: { cursor: o.cursor ?? 0, picks: {}, notes: {}, noteMode: false } },
 }) as never
 const render = (o: { cards: unknown[]; cols?: number; rows?: number; cursor?: number }) => decidePage.render(ctxOf(o))
+// one mounted panel's scroll state, shared across draws: a resize or a wheel move reuses it
+const sharedState = () => ({ list: newScroll(), detail: newScroll(), cursor: '' })
+const renderShared = (state: ReturnType<typeof sharedState>, o: { cards: unknown[]; rows: number; cursor: number }) => decidePage.render({ ...ctxOf(o), pendingScroll: state } as never)
 
 test('panrows1227: 93 cols x 40 rows with 18 medium cards draws all 18 (old fixed 8 drew 8 and left ~18 rows empty)', () => {
   const cards = Array.from({ length: 18 }, (_, i) => medium(i + 1))
@@ -116,6 +119,24 @@ test('panrows1227: the cursor on the last card is visible (the window stands at 
   const last = lines.find(l => l.includes('18. 卡 18'))
   expect(last).toBeDefined()
   expect(last!.startsWith('‣')).toBe(true) // U+2023 cursor mark on the last card
+})
+
+test('panrows1227: shrinking 40 -> 24 rows re-anchors the cursor card; a wheel move at the same row count stands', () => {
+  const cards = Array.from({ length: 18 }, (_, i) => medium(i + 1))
+  const state = sharedState()
+  const first = renderShared(state, { cards, rows: 40, cursor: 17 }).body.map(text).join('\n')
+  expect(first).toContain(t('page.decide.range', { a: 1, b: 18, n: 18 }))
+  // the panel shrinks, the cursor does not move: the list must follow to the page holding card 18
+  const shrunk = renderShared(state, { cards, rows: 24, cursor: 17 }).body.map(text).join('\n')
+  expect(shrunk).toContain(t('page.decide.range', { a: 11, b: 18, n: 18 }))
+  expect(shrunk).toContain('18. 卡 18')
+  // the user wheels back to the top (one window per wheel step), then the same 24 rows draw again: the view stays put
+  expect(applyScroll(state.list, { by: -999, contentRows: 0 })).toBe(true)
+  expect(applyScroll(state.list, { by: -999, contentRows: 0 })).toBe(true)
+  expect(state.list.offset).toBe(0)
+  const wheeled = renderShared(state, { cards, rows: 24, cursor: 17 }).body.map(text).join('\n')
+  expect(wheeled).toContain(t('page.decide.range', { a: 1, b: 8, n: 18 }))
+  expect(state.list.offset).toBe(0)
 })
 
 // ---- the host: the dock Pane's decide page draws the host's own bodyRows, and follows when they grow ----
@@ -192,13 +213,14 @@ const drawnRows = (tree: any): number => walk(tree).filter(n => typeof n.props?.
 test('panrows1227: the dock Pane draws the bodyRows the host gives (40 -> 40 rows, all 18 cards), and follows a host that grows from no-scroll to 40', async ($, on) => {
   await dockHost($, on)
   // first paint: the host has not passed scroll yet — the documented 24-row fallback, nothing more
-  let pane = await $.ui.mount({ plugin: 'autopilot', surface: 'terminal', component: 'Pane', requestId: 'autopilot-live', props: { title: 'Autopilot', isFocused: true, bodyColumns: 93, placement: 'dock', view: { agentId: undefined } }, viewport: { columns: 115, rows: 49, isFullscreen: true } })
+  const props = { title: 'Autopilot', isFocused: true, bodyColumns: 93, placement: 'dock', view: { agentId: undefined } }
+  const pane = await $.ui.mount({ plugin: 'autopilot', surface: 'terminal', component: 'Pane', requestId: 'autopilot-live', props, viewport: { columns: 115, rows: 49, isFullscreen: true } })
   let tree = await pane.drawn()
   expect(drawnRows(tree)).toBe(24)
   expect(treeText(tree)).toContain(t('page.decide.range', { a: 1, b: 8, n: 18 }))
-  await pane.unmount()
-  // the host gives the dock 40 rows: the next draw is 40 rows (never 11, never the stale 24) with every card on screen
-  pane = await $.ui.mount({ plugin: 'autopilot', surface: 'terminal', component: 'Pane', requestId: 'autopilot-live', props: { title: 'Autopilot', isFocused: true, bodyColumns: 93, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: { agentId: undefined } }, viewport: { columns: 115, rows: 49, isFullscreen: true } })
+  // the host gives the dock 40 rows: update the props of the same mounted panel and draw
+  // again (no unmount/remount) — the same panel must follow to 40 rows, all 18 cards
+  await pane.redraw({ ...props, scroll: { offset: 0, bodyRows: 40 } })
   tree = await pane.drawn()
   expect(drawnRows(tree)).toBe(40)
   expect(treeText(tree)).toContain(t('page.decide.range', { a: 1, b: 18, n: 18 }))

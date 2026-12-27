@@ -35,7 +35,7 @@ fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(process.argv.slice(2)) 
 }
 
 function rows(dir) {
-  const file = path.join(dir, 'handoff-clear.jsonl');
+  const file = path.join(path.dirname(dir), 'clear-log', 'handoff-clear.jsonl');
   if (!fs.existsSync(file)) return [];
   return fs.readFileSync(file, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse);
 }
@@ -45,7 +45,7 @@ function rows(dir) {
 // fully injected env: a fake FLEET_BIN and a private live dir, so the real fleet and the real breaker
 // state are never touched (the 06:03-style leak must not be reproduced by the test itself).
 function fakeEnv(bin, dir) {
-  return { ...process.env, FLEET_BIN: bin, AUTOPILOT_LIVE_DIR: path.join(dir, 'live'), HOME: dir };
+  return { ...process.env, FLEET_BIN: bin, AUTOPILOT_LIVE_DIR: path.join(dir, 'live'), HOME: dir, AUTOPILOT_CLEAR_LOG_DIR: path.join(dir, 'clear-log') };
 }
 
 const CLEAR_TS = '2026-12-15T06:03:33.000Z';
@@ -88,8 +88,8 @@ test('watch: no session_read after clear_sent -> the fake fleet argv gets seat r
   fs.mkdirSync(stateDir, { recursive: true });
   // The dispatch side already recorded pause_ok + clear_sent before spawning the watchdog.
   const { appendHandoffEvent } = require('../../hooks/lib/seat-auto-restart.js');
-  appendHandoffEvent(stateDir, SEAT, 'pause_ok', 'sid1', 0, '2026-12-15T06:03:32.000Z');
-  appendHandoffEvent(stateDir, SEAT, 'clear_sent', 'sid1', undefined, CLEAR_TS);
+  appendHandoffEvent(stateDir, SEAT, 'pause_ok', 'sid1', 0, '2026-12-15T06:03:32.000Z', undefined, fakeEnv(typeof fleet !== 'undefined' && fleet ? fleet.bin : bin, typeof fleet !== 'undefined' && fleet ? fleet.dir : dir));
+  appendHandoffEvent(stateDir, SEAT, 'clear_sent', 'sid1', undefined, CLEAR_TS, undefined, fakeEnv(typeof fleet !== 'undefined' && fleet ? fleet.bin : bin, typeof fleet !== 'undefined' && fleet ? fleet.dir : dir));
   try {
     const r = await watch({ stateDir, member: ADDR, clearTs: CLEAR_TS, timeoutSecs: 1, sleepMs: 5, env: fakeEnv(fleet.bin, fleet.dir) });
     assert.equal(r.action, 'resume');
@@ -107,11 +107,11 @@ test('watch: a session_read after clear_sent does NOT lift the pause (P0-08) -> 
   const stateDir = path.join(fleet.dir, 'state');
   fs.mkdirSync(stateDir, { recursive: true });
   const { appendHandoffEvent } = require('../../hooks/lib/seat-auto-restart.js');
-  appendHandoffEvent(stateDir, SEAT, 'clear_sent', 'sid1', undefined, CLEAR_TS);
+  appendHandoffEvent(stateDir, SEAT, 'clear_sent', 'sid1', undefined, CLEAR_TS, undefined, fakeEnv(typeof fleet !== 'undefined' && fleet ? fleet.bin : bin, typeof fleet !== 'undefined' && fleet ? fleet.dir : dir));
   // The new session's SessionStart runs while the watchdog waits: session_read lands after clear_sent.
   // Read-only telemetry is NOT a lift (P0-08 owner ruling): the pause is still held, so the watchdog
   // must send the resume itself.
-  appendHandoffEvent(stateDir, SEAT, 'session_read', 'sid2', undefined, '2026-12-15T06:04:00.000Z');
+  appendHandoffEvent(stateDir, SEAT, 'session_read', 'sid2', undefined, '2026-12-15T06:04:00.000Z', undefined, fakeEnv(typeof fleet !== 'undefined' && fleet ? fleet.bin : bin, typeof fleet !== 'undefined' && fleet ? fleet.dir : dir));
   try {
     const r = await watch({ stateDir, member: ADDR, clearTs: CLEAR_TS, timeoutSecs: 1, sleepMs: 5, env: fakeEnv(fleet.bin, fleet.dir) });
     assert.equal(r.action, 'resume');
@@ -126,8 +126,8 @@ test('watch: a resume_ok already in the jsonl lifts the pause -> no resume sent'
   const stateDir = path.join(fleet.dir, 'state');
   fs.mkdirSync(stateDir, { recursive: true });
   const { appendHandoffEvent } = require('../../hooks/lib/seat-auto-restart.js');
-  appendHandoffEvent(stateDir, SEAT, 'clear_sent', 'sid1', undefined, CLEAR_TS);
-  appendHandoffEvent(stateDir, SEAT, 'resume_ok', 'sid9', 0, '2026-12-15T06:03:40.000Z');
+  appendHandoffEvent(stateDir, SEAT, 'clear_sent', 'sid1', undefined, CLEAR_TS, undefined, fakeEnv(typeof fleet !== 'undefined' && fleet ? fleet.bin : bin, typeof fleet !== 'undefined' && fleet ? fleet.dir : dir));
+  appendHandoffEvent(stateDir, SEAT, 'resume_ok', 'sid9', 0, '2026-12-15T06:03:40.000Z', undefined, fakeEnv(typeof fleet !== 'undefined' && fleet ? fleet.bin : bin, typeof fleet !== 'undefined' && fleet ? fleet.dir : dir));
   try {
     const r = await watch({ stateDir, member: ADDR, clearTs: CLEAR_TS, timeoutSecs: 1, sleepMs: 5, env: fakeEnv(fleet.bin, fleet.dir) });
     assert.equal(r.action, 'skip');
@@ -152,12 +152,12 @@ test('watch: pause -> resume_failed -> session_read stays NOT lifted; an owner r
   const { appendHandoffEvent } = require('../../hooks/lib/seat-auto-restart.js');
   // The cycle's journal as it stands when the task's scenario begins: the seat was paused, the clear
   // went out, and a resume trip already FAILED (rc from the courier). No lift has happened.
-  appendHandoffEvent(stateDir, SEAT, 'pause_ok', 'sid1', 0, '2026-12-15T06:03:32.000Z');
-  appendHandoffEvent(stateDir, SEAT, 'clear_sent', 'sid1', undefined, CLEAR_TS);
-  appendHandoffEvent(stateDir, SEAT, 'resume_failed', 'sid1', 7, '2026-12-15T06:03:40.000Z');
+  appendHandoffEvent(stateDir, SEAT, 'pause_ok', 'sid1', 0, '2026-12-15T06:03:32.000Z', undefined, fakeEnv(typeof fleet !== 'undefined' && fleet ? fleet.bin : bin, typeof fleet !== 'undefined' && fleet ? fleet.dir : dir));
+  appendHandoffEvent(stateDir, SEAT, 'clear_sent', 'sid1', undefined, CLEAR_TS, undefined, fakeEnv(typeof fleet !== 'undefined' && fleet ? fleet.bin : bin, typeof fleet !== 'undefined' && fleet ? fleet.dir : dir));
+  appendHandoffEvent(stateDir, SEAT, 'resume_failed', 'sid1', 7, '2026-12-15T06:03:40.000Z', undefined, fakeEnv(typeof fleet !== 'undefined' && fleet ? fleet.bin : bin, typeof fleet !== 'undefined' && fleet ? fleet.dir : dir));
 
   // Still 未解除 with the pure decision alone: a session_read at/after the clear is read-only.
-  appendHandoffEvent(stateDir, SEAT, 'session_read', 'sid2', undefined, '2026-12-15T06:04:00.000Z');
+  appendHandoffEvent(stateDir, SEAT, 'session_read', 'sid2', undefined, '2026-12-15T06:04:00.000Z', undefined, fakeEnv(typeof fleet !== 'undefined' && fleet ? fleet.bin : bin, typeof fleet !== 'undefined' && fleet ? fleet.dir : dir));
   assert.equal(decide(rows(stateDir), SEAT, CLEAR_TS), 'resume', '未解除: resume_failed + session_read must not read as lifted');
 
   // And the full worker agrees end to end: the pause is still held, so the watchdog sends the resume.
@@ -182,8 +182,8 @@ test('watch: a stale 04:00 resume_ok before the 06:03 clear_sent does NOT suppre
   const stateDir = path.join(fleet.dir, 'state');
   fs.mkdirSync(stateDir, { recursive: true });
   const { appendHandoffEvent } = require('../../hooks/lib/seat-auto-restart.js');
-  appendHandoffEvent(stateDir, SEAT, 'resume_ok', 'sid0', 0, '2026-12-15T04:00:00.000Z');
-  appendHandoffEvent(stateDir, SEAT, 'clear_sent', 'sid1', undefined, CLEAR_TS);
+  appendHandoffEvent(stateDir, SEAT, 'resume_ok', 'sid0', 0, '2026-12-15T04:00:00.000Z', undefined, fakeEnv(typeof fleet !== 'undefined' && fleet ? fleet.bin : bin, typeof fleet !== 'undefined' && fleet ? fleet.dir : dir));
+  appendHandoffEvent(stateDir, SEAT, 'clear_sent', 'sid1', undefined, CLEAR_TS, undefined, fakeEnv(typeof fleet !== 'undefined' && fleet ? fleet.bin : bin, typeof fleet !== 'undefined' && fleet ? fleet.dir : dir));
   try {
     const r = await watch({ stateDir, member: ADDR, clearTs: CLEAR_TS, timeoutSecs: 1, sleepMs: 5, env: fakeEnv(fleet.bin, fleet.dir) });
     assert.equal(r.action, 'resume');
@@ -200,8 +200,8 @@ test('watch: a newer clear_sent supersedes this watchdog -> no resume, watchdog_
   const stateDir = path.join(fleet.dir, 'state');
   fs.mkdirSync(stateDir, { recursive: true });
   const { appendHandoffEvent } = require('../../hooks/lib/seat-auto-restart.js');
-  appendHandoffEvent(stateDir, SEAT, 'clear_sent', 'sid1', undefined, CLEAR_TS); // 06:03:33
-  appendHandoffEvent(stateDir, SEAT, 'clear_sent', 'sid1', undefined, '2026-12-15T06:14:33.000Z'); // 660 s later
+  appendHandoffEvent(stateDir, SEAT, 'clear_sent', 'sid1', undefined, CLEAR_TS, undefined, fakeEnv(typeof fleet !== 'undefined' && fleet ? fleet.bin : bin, typeof fleet !== 'undefined' && fleet ? fleet.dir : dir)); // 06:03:33
+  appendHandoffEvent(stateDir, SEAT, 'clear_sent', 'sid1', undefined, '2026-12-15T06:14:33.000Z', undefined, fakeEnv(typeof fleet !== 'undefined' && fleet ? fleet.bin : bin, typeof fleet !== 'undefined' && fleet ? fleet.dir : dir)); // 660 s later
   try {
     const r = await watch({ stateDir, member: ADDR, clearTs: CLEAR_TS, timeoutSecs: 1, sleepMs: 5, env: fakeEnv(fleet.bin, fleet.dir) });
     assert.equal(r.action, 'skip');
@@ -238,11 +238,11 @@ test('watch: a session_read recorded during the wait does NOT stand the watchdog
   const stateDir = path.join(fleet.dir, 'state');
   fs.mkdirSync(stateDir, { recursive: true });
   const { appendHandoffEvent } = require('../../hooks/lib/seat-auto-restart.js');
-  appendHandoffEvent(stateDir, SEAT, 'clear_sent', 'sid1', undefined, CLEAR_TS);
+  appendHandoffEvent(stateDir, SEAT, 'clear_sent', 'sid1', undefined, CLEAR_TS, undefined, fakeEnv(typeof fleet !== 'undefined' && fleet ? fleet.bin : bin, typeof fleet !== 'undefined' && fleet ? fleet.dir : dir));
   try {
     // The SessionStart lands 3 ms into a 10 ms wait: the post-deadline read still sees it — and
     // session_read is read-only telemetry, never a lift (P0-08): the watchdog resumes anyway.
-    const pending = setTimeout(() => appendHandoffEvent(stateDir, SEAT, 'session_read', 'sid2', undefined, '2026-12-15T06:04:00.000Z'), 3);
+    const pending = setTimeout(() => appendHandoffEvent(stateDir, SEAT, 'session_read', 'sid2', undefined, '2026-12-15T06:04:00.000Z', undefined, fakeEnv(typeof fleet !== 'undefined' && fleet ? fleet.bin : bin, typeof fleet !== 'undefined' && fleet ? fleet.dir : dir)), 3);
     const r = await watch({ stateDir, member: ADDR, clearTs: CLEAR_TS, timeoutSecs: 1, sleepMs: 10, env: fakeEnv(fleet.bin, fleet.dir) });
     clearTimeout(pending);
     assert.equal(r.action, 'resume');
@@ -272,7 +272,7 @@ test('watch: an unreadable jsonl acts (a leaked pause is worse than a redundant 
   const fleet = fakeFleet();
   const stateDir = path.join(fleet.dir, 'state');
   fs.mkdirSync(stateDir, { recursive: true });
-  fs.writeFileSync(path.join(stateDir, 'handoff-clear.jsonl'), 'not json\n{{{\n');
+  fs.mkdirSync(path.join(fleet.dir, 'clear-log'), { recursive: true }); fs.writeFileSync(path.join(fleet.dir, 'clear-log', 'handoff-clear.jsonl'), 'not json\n{{{\n');
   try {
     const r = await watch({ stateDir, member: ADDR, clearTs: CLEAR_TS, timeoutSecs: 1, sleepMs: 1, env: fakeEnv(fleet.bin, fleet.dir) });
     assert.equal(r.action, 'resume');
@@ -295,7 +295,7 @@ test('watch: a clear_sent accepted during the locked decision window does NOT ge
   const stateDir = path.join(fleet.dir, 'state');
   fs.mkdirSync(stateDir, { recursive: true });
   const { appendHandoffEvent } = require('../../hooks/lib/seat-auto-restart.js');
-  appendHandoffEvent(stateDir, SEAT, 'clear_sent', 'sid1', undefined, CLEAR_TS); // 06:03:33, this worker's
+  appendHandoffEvent(stateDir, SEAT, 'clear_sent', 'sid1', undefined, CLEAR_TS, undefined, fakeEnv(typeof fleet !== 'undefined' && fleet ? fleet.bin : bin, typeof fleet !== 'undefined' && fleet ? fleet.dir : dir)); // 06:03:33, this worker's
   const lockPath = path.join(stateDir, 'handoff-clear.lock');
   // A real competing process on its OWN clock (this test's event loop is blocked by withHandoffLock's
   // Atomics.wait, so no in-test timer can land inside the worker's lock wait): it flocks the path,
@@ -304,7 +304,7 @@ test('watch: a clear_sent accepted during the locked decision window does NOT ge
   const SLEEP_MS = 30;
   const HOLD_MS = 400;
   const ackPath = `${lockPath}.ack.${process.pid}`;
-  const journalPath = path.join(stateDir, 'handoff-clear.jsonl');
+  const journalPath = path.join(fleet.dir, 'clear-log', 'handoff-clear.jsonl');
   // Rows the holder appends on its own clock (echo adds the real newline; the JSON carries no
   // single quotes, so single-quoting is safe).
   const pauseRow = JSON.stringify({ seat: SEAT, event: 'pause_ok', ts: '2026-12-15T06:14:33.000Z', session: 'sid2', rc: 0 });
@@ -349,7 +349,7 @@ test('watch: the resume decision runs under handoff-clear.lock (the lock file is
   const stateDir = path.join(fleet.dir, 'state');
   fs.mkdirSync(stateDir, { recursive: true });
   const { appendHandoffEvent, withHandoffLock } = require('../../hooks/lib/seat-auto-restart.js');
-  appendHandoffEvent(stateDir, SEAT, 'clear_sent', 'sid1', undefined, CLEAR_TS);
+  appendHandoffEvent(stateDir, SEAT, 'clear_sent', 'sid1', undefined, CLEAR_TS, undefined, fakeEnv(typeof fleet !== 'undefined' && fleet ? fleet.bin : bin, typeof fleet !== 'undefined' && fleet ? fleet.dir : dir));
   try {
     const r = await watch({ stateDir, member: ADDR, clearTs: CLEAR_TS, timeoutSecs: 1, sleepMs: 1, env: fakeEnv(fleet.bin, fleet.dir) });
     assert.equal(r.action, 'resume');
@@ -378,7 +378,7 @@ test('watch: a FIFO at handoff-clear.lock does not hang the watchdog — fail-op
   assert.ok(fs.statSync(lockPath).isFIFO(), 'fixture must be a FIFO');
   t.after(() => fs.rmSync(fleet.dir, { recursive: true, force: true }));
   const { appendHandoffEvent } = require('../../hooks/lib/seat-auto-restart.js');
-  appendHandoffEvent(stateDir, SEAT, 'clear_sent', 'sid1', undefined, CLEAR_TS);
+  appendHandoffEvent(stateDir, SEAT, 'clear_sent', 'sid1', undefined, CLEAR_TS, undefined, fakeEnv(typeof fleet !== 'undefined' && fleet ? fleet.bin : bin, typeof fleet !== 'undefined' && fleet ? fleet.dir : dir));
   const started = Date.now();
   const r = await watch({ stateDir, member: ADDR, clearTs: CLEAR_TS, timeoutSecs: 1, sleepMs: 5, env: fakeEnv(fleet.bin, fleet.dir) });
   // Unavailable lock: the decision ran (fail-open) and the resume went out — but without ever
@@ -402,10 +402,10 @@ test('watch: a contended lock defers until the holder releases; newer clear_sent
   fs.mkdirSync(stateDir, { recursive: true });
   t.after(() => fs.rmSync(fleet.dir, { recursive: true, force: true }));
   const { appendHandoffEvent } = require('../../hooks/lib/seat-auto-restart.js');
-  appendHandoffEvent(stateDir, SEAT, 'clear_sent', 'sid1', undefined, CLEAR_TS); // this worker's clear
+  appendHandoffEvent(stateDir, SEAT, 'clear_sent', 'sid1', undefined, CLEAR_TS, undefined, fakeEnv(typeof fleet !== 'undefined' && fleet ? fleet.bin : bin, typeof fleet !== 'undefined' && fleet ? fleet.dir : dir)); // this worker's clear
   const lockPath = path.join(stateDir, 'handoff-clear.lock');
   const ackPath = `${lockPath}.ack.${process.pid}`;
-  const journalPath = path.join(stateDir, 'handoff-clear.jsonl');
+  const journalPath = path.join(fleet.dir, 'clear-log', 'handoff-clear.jsonl');
   // A real holder on its own clock: flocks the path, acks, appends a NEWER cycle's pause_ok +
   // clear_sent while holding, keeps holding for HOLD_MS, then exits (releasing the flock).
   const SLEEP_MS = 30;   // this worker's initial sleep before it queues on the lock
@@ -453,7 +453,7 @@ test('watch: the lock stays held past the retry window -> fail-open resume + one
   fs.mkdirSync(stateDir, { recursive: true });
   t.after(() => fs.rmSync(fleet.dir, { recursive: true, force: true }));
   const { appendHandoffEvent } = require('../../hooks/lib/seat-auto-restart.js');
-  appendHandoffEvent(stateDir, SEAT, 'clear_sent', 'sid1', undefined, CLEAR_TS);
+  appendHandoffEvent(stateDir, SEAT, 'clear_sent', 'sid1', undefined, CLEAR_TS, undefined, fakeEnv(typeof fleet !== 'undefined' && fleet ? fleet.bin : bin, typeof fleet !== 'undefined' && fleet ? fleet.dir : dir));
   const lockPath = path.join(stateDir, 'handoff-clear.lock');
   const ackPath = `${lockPath}.ack.${process.pid}`;
   // A holder that takes the lock and never lets go until killed.
@@ -499,7 +499,7 @@ test('watch: a holder keeps the lock 5 s past the deadline -> the watchdog still
   fs.mkdirSync(stateDir, { recursive: true });
   t.after(() => fs.rmSync(fleet.dir, { recursive: true, force: true }));
   const { appendHandoffEvent } = require('../../hooks/lib/seat-auto-restart.js');
-  appendHandoffEvent(stateDir, SEAT, 'clear_sent', 'sid1', undefined, CLEAR_TS);
+  appendHandoffEvent(stateDir, SEAT, 'clear_sent', 'sid1', undefined, CLEAR_TS, undefined, fakeEnv(typeof fleet !== 'undefined' && fleet ? fleet.bin : bin, typeof fleet !== 'undefined' && fleet ? fleet.dir : dir));
   const lockPath = path.join(stateDir, 'handoff-clear.lock');
   const ackPath = `${lockPath}.ack.${process.pid}`;
   // The holder (its own process, its own clock): flocks the path, acks, then sleeps 5.05 s and
@@ -552,7 +552,7 @@ fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(process.argv.slice(2)) 
 if (process.argv[2] === 'seat' && process.argv[3] === 'resume') process.exit(7);
 `, { mode: 0o755 });
   const { appendHandoffEvent } = require('../../hooks/lib/seat-auto-restart.js');
-  appendHandoffEvent(stateDir, SEAT, 'clear_sent', 'sid1', undefined, CLEAR_TS);
+  appendHandoffEvent(stateDir, SEAT, 'clear_sent', 'sid1', undefined, CLEAR_TS, undefined, fakeEnv(typeof fleet !== 'undefined' && fleet ? fleet.bin : bin, typeof fleet !== 'undefined' && fleet ? fleet.dir : dir));
   const argv = () => fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line));
   // resumeRetryMs 50 compresses the 30 s retry; the lock window/cadence stay at production defaults
   // (the lock is uncontended here, so the window is spent in one attempt).
@@ -596,7 +596,7 @@ test('watch: a failed trip is NOT retried unlocked over a newer in-flight clear 
   fs.mkdirSync(stateDir, { recursive: true });
   t.after(() => fs.rmSync(fleet.dir, { recursive: true, force: true }));
   const { appendHandoffEvent } = require('../../hooks/lib/seat-auto-restart.js');
-  appendHandoffEvent(stateDir, SEAT, 'clear_sent', 'sid1', undefined, CLEAR_TS); // this worker's clear
+  appendHandoffEvent(stateDir, SEAT, 'clear_sent', 'sid1', undefined, CLEAR_TS, undefined, fakeEnv(typeof fleet !== 'undefined' && fleet ? fleet.bin : bin, typeof fleet !== 'undefined' && fleet ? fleet.dir : dir)); // this worker's clear
   // A courier that refuses the FIRST trip's two internal attempts (log length < 2) and accepts the
   // second trip — so, without the fix, the over-lift the finding describes is actually SENT and
   // visible in argv.
@@ -609,7 +609,7 @@ fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(process.argv.slice(2)) 
 if (process.argv[2] === 'seat' && process.argv[3] === 'resume' && n < 2) process.exit(7);
 `, { mode: 0o755 });
   const lockPath = path.join(stateDir, 'handoff-clear.lock');
-  const journalPath = path.join(stateDir, 'handoff-clear.jsonl');
+  const journalPath = path.join(fleet.dir, 'clear-log', 'handoff-clear.jsonl');
   // The holder, on its own clock: waits (polling the journal, no lock) until the first trip's
   // resume_failed row lands — the retry window has just started — then takes the lock and pauses
   // the seat (newer pause_ok), keeps holding while its clear_sent is still pending, writes the
@@ -647,9 +647,11 @@ if (process.argv[2] === 'seat' && process.argv[3] === 'resume' && n < 2) process
 test('readHandoffRows tolerates a missing file and torn rows', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clearwd-rows-'));
   try {
-    assert.deepEqual(readHandoffRows(dir), []); // missing file
-    fs.writeFileSync(path.join(dir, 'handoff-clear.jsonl'), '{"seat":"a","event":"x"}\nbroken\n{"seat":"b","event":"y"}\n');
-    const got = readHandoffRows(dir);
+    const env = { ...process.env, AUTOPILOT_CLEAR_LOG_DIR: path.join(dir, 'clear-log') };
+    assert.deepEqual(readHandoffRows(dir, env), []); // missing file
+    fs.mkdirSync(path.join(dir, 'clear-log'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'clear-log', 'handoff-clear.jsonl'), '{"seat":"a","event":"x"}\nbroken\n{"seat":"b","event":"y"}\n');
+    const got = readHandoffRows(dir, env);
     assert.equal(got.length, 2); // the torn row is dropped, the rest survive
     assert.equal(got[0].seat, 'a');
     assert.equal(got[1].seat, 'b');

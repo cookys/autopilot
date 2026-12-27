@@ -8,6 +8,7 @@
  * requestFreshRestart stays and always sends the fresh restart command.
  */
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { spawnSync, spawn } = require('child_process');
 
@@ -35,12 +36,12 @@ function watchdogSpawnSeconds(env, stateDir, member) {
   // the regex is the single gate (a whitespace-padded value fails it and leaves exactly one row), so
   // every rejected form leaves exactly one telemetry row.
   if (!/^\d+$/.test(s)) {
-    watchdogFallback(stateDir, member, 'not-digits-in-0..3600', s.slice(0, 60));
+    watchdogFallback(stateDir, member, 'not-digits-in-0..3600', s.slice(0, 60), env);
     return WATCHDOG_DEFAULT_SECS;
   }
   const n = Number(s);
   if (!Number.isSafeInteger(n) || n > WATCHDOG_MAX_SECS) { // 2147484 overflows setTimeout's 32-bit ms ceiling
-    watchdogFallback(stateDir, member, `outside-1..${WATCHDOG_MAX_SECS}`, s.slice(0, 60));
+    watchdogFallback(stateDir, member, `outside-1..${WATCHDOG_MAX_SECS}`, s.slice(0, 60), env);
     return WATCHDOG_DEFAULT_SECS;
   }
   if (n === 0) return 0; // explicit opt-out: no spawn, no telemetry
@@ -49,17 +50,17 @@ function watchdogSpawnSeconds(env, stateDir, member) {
 
 // One best-effort jsonl row explaining why the override was rejected (the seat's own key, like every
 // other handoff-clear event). Without a stateDir/member there is nowhere to record it: skipped silently.
-function watchdogFallback(stateDir, member, why, value) {
+function watchdogFallback(stateDir, member, why, value, env = process.env) {
   try {
     if (!stateDir || !member) return;
-    appendHandoffEvent(stateDir, seatArg(member), 'watchdog_timeout_invalid', undefined, `${value}:${why}`);
+    appendHandoffEvent(stateDir, seatArg(member), 'watchdog_timeout_invalid', undefined, `${value}:${why}`, undefined, undefined, env);
   } catch { /* best effort */ }
 }
 
 // Detached, stdio-ignored, unref'd: never blocks the hook, never inherits its pipes. A spawn failure is
 // one telemetry row (watchdog_spawn_failed) and nothing else — the hook's return is untouched.
 function spawnClearWatchdog({ stateDir, member, ts, timeoutSecs, env, sid, spawnImpl = spawn } = {}) {
-  const fail = (e) => appendHandoffEvent(stateDir, seatArg(member), 'watchdog_spawn_failed', sid, String((e && e.message) || e).slice(0, 120));
+  const fail = (e) => appendHandoffEvent(stateDir, seatArg(member), 'watchdog_spawn_failed', sid, String((e && e.message) || e).slice(0, 120), undefined, undefined, env);
   try {
     const watchdog = path.join(__dirname, '../../scripts/lib/handoff-clear-watchdog.js');
     const child = spawnImpl(process.execPath, [watchdog, stateDir, member, ts, String(timeoutSecs)],
@@ -72,7 +73,39 @@ function spawnClearWatchdog({ stateDir, member, ts, timeoutSecs, env, sid, spawn
   }
 }
 
-function logDecision(stateDir, sid, outcome, reason) {
+// Clear records (auto-restart.log, handoff-clear.jsonl) live outside the state dir: the state
+// dir is RAM-backed (/run/user) and vanishes on reboot, while the records are the durable audit
+// trail. State, stamps, locks and autorestart-log-<sid>.json stay in the state dir.
+function clearLogFile(name, env = process.env) {
+  const dir = env && env.AUTOPILOT_CLEAR_LOG_DIR
+    ? env.AUTOPILOT_CLEAR_LOG_DIR
+    : path.join((env && env.XDG_STATE_HOME) || path.join((env && env.HOME) || os.homedir(), '.local', 'state'), 'autopilot', 'clear-log');
+  return path.join(dir, name);
+}
+
+function ensureClearLogDir(name, env = process.env) {
+  fs.mkdirSync(path.dirname(clearLogFile(name, env)), { recursive: true, mode: 0o700 });
+}
+
+// One-shot migration of a record file written to the state dir before the move. The rename to a
+// per-pid .moving file is the claim: only the process that wins it moves the contents, appends
+// them to the new file and deletes the claim file. Best effort throughout.
+function moveOldLog(stateDir, name, env = process.env) {
+  try {
+    if (!stateDir) return;
+    const old = path.join(stateDir, name);
+    const fresh = clearLogFile(name, env);
+    if (old === fresh || !fs.existsSync(old)) return;
+    const moving = `${old}.moving.${process.pid}`;
+    try { fs.renameSync(old, moving); } catch { return; }
+    try {
+      ensureClearLogDir(name, env);
+      fs.appendFileSync(fresh, fs.readFileSync(moving), { mode: 0o600 });
+    } finally { try { fs.unlinkSync(moving); } catch { /* best effort */ } }
+  } catch { /* migration is best effort */ }
+}
+
+function logDecision(stateDir, sid, outcome, reason, env = process.env) {
   try {
     const file = path.join(stateDir, `autorestart-log-${sid}.json`);
     let seen = {};
@@ -82,7 +115,9 @@ function logDecision(stateDir, sid, outcome, reason) {
     if (outcome === 'requested' || outcome === 'gave-up') seen = {};
     seen[key] = true;
     fs.writeFileSync(file, JSON.stringify(seen));
-    fs.appendFileSync(path.join(stateDir, 'auto-restart.log'), `${new Date().toISOString()} ${sid} ${outcome}: ${reason}\n`);
+    moveOldLog(stateDir, 'auto-restart.log', env);
+    ensureClearLogDir('auto-restart.log', env);
+    fs.appendFileSync(clearLogFile('auto-restart.log', env), `${new Date().toISOString()} ${sid} ${outcome}: ${reason}\n`, { mode: 0o600 });
   } catch { /* diagnostics are best effort */ }
 }
 
@@ -240,7 +275,7 @@ function seatControl(action, env, stateDir, addr, sid) {
   if (action === 'resume' && res.rc !== 0) res = attempt(); // one retry: a missed resume holds the seat until its cap
   const ok = res.rc === 0;
   if (!ok) console.error(`handoff-clear ${action} failed (${res.rc}${res.stderr ? ` ${res.stderr}` : ''})`);
-  appendHandoffEvent(stateDir, seatArg(addr), `${action}_${ok ? 'ok' : 'failed'}`, sid, res.rc, undefined, ok ? undefined : res.stderr);
+  appendHandoffEvent(stateDir, seatArg(addr), `${action}_${ok ? 'ok' : 'failed'}`, sid, res.rc, undefined, ok ? undefined : res.stderr, env);
   return ok;
 }
 
@@ -323,13 +358,14 @@ function withHandoffLock(stateDir, fn, { lockWaitMs = LOCK_WAIT_MS } = {}) {
   }
 }
 
-function appendHandoffEvent(stateDir, seat, event, session, rc, ts, stderr) {
+function appendHandoffEvent(stateDir, seat, event, session, rc, ts, stderr, env = process.env) {
   try {
-    fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+    moveOldLog(stateDir, 'handoff-clear.jsonl', env);
+    ensureClearLogDir('handoff-clear.jsonl', env);
     const row = { seat, event, ts: ts || new Date().toISOString(), session };
     if (rc !== undefined) row.rc = rc;
     if (stderr) row.stderr = String(stderr).slice(0, 200); // first stderr line of the failed courier call
-    fs.appendFileSync(path.join(stateDir, 'handoff-clear.jsonl'), JSON.stringify(row) + '\n', { mode: 0o600 });
+    fs.appendFileSync(clearLogFile('handoff-clear.jsonl', env), JSON.stringify(row) + '\n', { mode: 0o600 });
   } catch { /* telemetry must never interrupt delivery */ }
 }
 
@@ -400,7 +436,14 @@ function dispatch({ tier, state, stateDir, config, env = process.env, sid, actio
         const current = readCurrentSession(stateDir, member);
         if (current && current !== sid) return { outcome: 'skip-other-session' };
         if (!current && waited) return { outcome: 'skip-session-unknown' };
-        const r = courier(args, env);
+        // A clear the background timer waited for may take longer than the Stop-path budget; a 5 s
+        // courier that succeeds must not be recorded as unknown.
+        let timeout = TIMEOUT_MS;
+        if (action === 'clear' && waited) {
+          const raw = env && env.AUTOPILOT_CLEAR_TIMEOUT_MS;
+          timeout = typeof raw === 'string' && /^\d+$/.test(raw) && Number(raw) > 0 ? Number(raw) : 20000;
+        }
+        const r = courier(args, env, timeout);
         const rc = r.error ? `error:${r.error.code || r.error.message}` : r.status;
         const reply = action === 'clear' ? clearReply(r) : { result: '', kind: !r.error && r.status === 0 ? 'sent' : 'failed' };
         accepted = reply.kind === 'sent' || reply.kind === 'unknown';
@@ -429,7 +472,7 @@ function dispatch({ tier, state, stateDir, config, env = process.env, sid, actio
             const ts = new Date().toISOString();
             // pause_ok (above) and clear_sent travel inside this one section: an older watchdog taking the
             // lock either sees both rows of this cycle or neither, never a half-written one.
-            appendHandoffEvent(stateDir, member, 'clear_sent', sid, undefined, ts);
+            appendHandoffEvent(stateDir, member, 'clear_sent', sid, undefined, ts, undefined, env);
             // Accepted clear: the same-trip finally resume is the guarantee; this watchdog is the backstop
             // for the case where no session ever starts (the 06:03 updater leak): it resumes the seat
             // after the deadline unless a resume_ok at or after this clear lifted the pause. Read-only
@@ -500,4 +543,4 @@ function requestAtBoundary(opts = {}) {
   return dispatch({ ...opts, tier: 'boundary', action: 'clear', memberGate: (m) => (seatIncluded(opts.config, m) ? null : 'skip-not-included') });
 }
 
-module.exports = { writeCurrentSession, readCurrentSession, appendHandoffEvent, seatControl, hasRunningBackgroundWork, requestFreshRestart, requestAfterHandoff, requestAtBoundary, boundaryDecision, seatIncluded, memberOf, logDecision, COOLDOWN_MS, watchdogSpawnSeconds, spawnClearWatchdog, withHandoffLock };
+module.exports = { writeCurrentSession, readCurrentSession, appendHandoffEvent, seatControl, hasRunningBackgroundWork, requestFreshRestart, requestAfterHandoff, requestAtBoundary, boundaryDecision, seatIncluded, memberOf, logDecision, clearLogFile, moveOldLog, COOLDOWN_MS, watchdogSpawnSeconds, spawnClearWatchdog, withHandoffLock };

@@ -410,6 +410,42 @@ function lockStateFile(file) {
   } catch { return null; }
 }
 
+// Track the seat's newest handoff-with-note and the context size when this session first saw it.
+// The note already there at the first call is only a baseline (ctx null) and is never reused.
+function trackNote(st, seat, env = process.env) {
+  if (!st || !seat) return;
+  let name = null;
+  try {
+    const store = require('../scripts/lib/handoff-store.js');
+    const dir = store.resolveDir(seat, undefined, env);
+    name = store.readPointer(dir, 'LATEST_WITH_NOTE');
+  } catch { /* no store read: nothing to track */ }
+  if (!st.noteSeen) { st.noteSeen = { file: name || null, ctx: null }; return; }
+  if (name && name !== st.noteSeen.file) {
+    st.noteSeen = { file: name, ctx: st.lastContext > 0 ? st.lastContext : null };
+    return;
+  }
+  if (typeof st.noteSeen.ctx === 'number' && st.lastContext > 0 && st.lastContext < st.noteSeen.ctx) {
+    st.noteSeen.ctx = null; // compaction / clear: the recorded context no longer describes this note
+  }
+}
+
+// Does this gate's handoff cover a fire at fireAt? A note at/after the fire covers it directly.
+// A note written BEFORE the fire (handoff, then the next PostToolUse fires) covers it only when this
+// session saw it appear and the context has grown no more than the reuse limit since.
+function noteCovers(st, gate, fireAt, env = process.env) {
+  if (!gate || !gate.valid) return false;
+  const ts = Date.parse(gate.ts);
+  if (Number.isFinite(ts) && ts >= fireAt) return true;
+  const raw = env && env.AUTOPILOT_HANDOFF_REUSE_TOKENS;
+  const limit = typeof raw === 'string' && /^\d+$/.test(raw) ? Number(raw) : 30000;
+  if (!(limit > 0) || !st || !st.noteSeen) return false;
+  if (st.noteSeen.file !== gate.file) return false;
+  if (typeof st.noteSeen.ctx !== 'number') return false;
+  const delta = st.lastContext - st.noteSeen.ctx;
+  return delta >= 0 && delta <= limit;
+}
+
 module.exports = {
   lockStateFile,
   readContextTokens,
@@ -422,6 +458,8 @@ module.exports = {
   stateDirOf,
   sessionHandoffPath,
   noteSkillLanding,
+  trackNote,
+  noteCovers,
   T3_WINDOW_RATIO,
   usageOf,
   inferWindowTokens,

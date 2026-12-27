@@ -16,7 +16,7 @@ const pause = ['seat', 'pause', 'worker--claude', '--reason', 'handoff-clear', '
 const resume = ['seat', 'resume', 'worker--claude', '--owner', 'handoff-clear'];
 
 function rowsOf(dir) {
-  const file = path.join(dir, 'state', 'handoff-clear.jsonl');
+  const file = path.join(dir, 'clear-log', 'handoff-clear.jsonl');
   if (!fs.existsSync(file)) return [];
   return fs.readFileSync(file, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse);
 }
@@ -63,7 +63,7 @@ function call(fleet, config, extra) {
       state,
       stateDir,
       config,
-      env: { ...process.env, FLEET_BIN: fleet.bin, FLEET_ADDRESS: addr, AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '0' },
+      env: { ...process.env, FLEET_BIN: fleet.bin,  AUTOPILOT_CLEAR_LOG_DIR: path.join(fleet.dir, 'clear-log'),FLEET_ADDRESS: addr, AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '0', AUTOPILOT_CLEAR_LOG_DIR: path.join(fleet.dir, 'clear-log') },
       ...extra, // extra.env (when present) replaces the whole env: the spawn tests use it to unset the pin
     });
     return { out, state, addr, fp: path.join(stateDir, 'fingerprint-sid1.json') };
@@ -79,7 +79,7 @@ function call(fleet, config, extra) {
 test('requestAfterHandoff default argv is seat clear', () => {
   const fleet = fakeFleet();
   try {
-    const r = call(fleet, { autoRestart: true }, { env: { ...process.env, FLEET_BIN: fleet.bin, AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '0' } });
+    const r = call(fleet, { autoRestart: true }, { env: { ...process.env, FLEET_BIN: fleet.bin,  AUTOPILOT_CLEAR_LOG_DIR: path.join(fleet.dir, 'clear-log'),AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '0' } });
     assert.equal(r.out && r.out.outcome, 'requested');
     // The handoff-level finally ALWAYS resumes in the same trip (PM 缺陷 01M9W0JH0N): pause + clear +
     // resume, whatever the clear returned. A resume on a seat that was paused and cleared is harmless;
@@ -149,7 +149,7 @@ test('requestAtBoundary: empty whitelist clears no seat (fail closed)', (t) => {
   try {
     const stateDir = path.join(fleet.dir, 'st0'); fs.mkdirSync(stateDir, { recursive: true });
     const state = {};
-    requestAtBoundary({ sid: 's', state, stateDir, contextTokens: 150000, config: { autoRestart: true, autoRestartInclude: [] }, env: { ...process.env, FLEET_BIN: fleet.bin, FLEET_ADDRESS: addr, AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '0' } });
+    requestAtBoundary({ sid: 's', state, stateDir, contextTokens: 150000, config: { autoRestart: true, autoRestartInclude: [] }, env: { ...process.env, FLEET_BIN: fleet.bin,  AUTOPILOT_CLEAR_LOG_DIR: path.join(fleet.dir, 'clear-log'),FLEET_ADDRESS: addr, AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '0' } });
     assert.equal(state.autoRestart.outcome, 'skip-not-included');
     assert.deepEqual(fleet.argv(), []);
   } finally { fs.rmSync(fleet.dir, { recursive: true, force: true }); }
@@ -163,7 +163,7 @@ test('requestAtBoundary: seat off a non-empty whitelist is skipped, seat on it i
   const run = (inc, sub) => {
     const stateDir = path.join(fleet.dir, 'st' + sub); fs.mkdirSync(stateDir, { recursive: true });
     const state = {};
-    requestAtBoundary({ sid: 's', state, stateDir, contextTokens: 150000, config: { autoRestart: true, autoRestartInclude: inc }, env: { ...process.env, FLEET_BIN: fleet.bin, FLEET_ADDRESS: addr, AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '0' } });
+    requestAtBoundary({ sid: 's', state, stateDir, contextTokens: 150000, config: { autoRestart: true, autoRestartInclude: inc }, env: { ...process.env, FLEET_BIN: fleet.bin,  AUTOPILOT_CLEAR_LOG_DIR: path.join(fleet.dir, 'clear-log'),FLEET_ADDRESS: addr, AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '0' } });
     return state.autoRestart.outcome;
   };
   try {
@@ -187,7 +187,7 @@ test('boundaryDecision / requestAtBoundary: >= 120k clears, < 120k does not, 0 d
   const run = (ctx, sub) => {
     const stateDir = path.join(fleet.dir, 'state' + sub);
     fs.mkdirSync(stateDir, { recursive: true });
-    return requestAtBoundary({ tier: 'x', sid: 's', state: {}, stateDir, contextTokens: ctx, config: { autoRestart: true, autoRestartInclude: ['worker--claude'], boundaryClearMin: 120000 }, env: { ...process.env, FLEET_BIN: fleet.bin, FLEET_ADDRESS: addr, AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '0' } });
+    return requestAtBoundary({ tier: 'x', sid: 's', state: {}, stateDir, contextTokens: ctx, config: { autoRestart: true, autoRestartInclude: ['worker--claude'], boundaryClearMin: 120000 }, env: { ...process.env, FLEET_BIN: fleet.bin,  AUTOPILOT_CLEAR_LOG_DIR: path.join(fleet.dir, 'clear-log'),FLEET_ADDRESS: addr, AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '0' } });
   };
   const prev = process.env.FLEET_ADDRESS; process.env.FLEET_ADDRESS = addr;
   try {
@@ -228,7 +228,7 @@ test('N5: a pre-upgrade stamp keyed with the @suffix still holds the cooldown; n
   // ownerAddress() strips `@suffix` today; force a suffixed address to model the pre-upgrade raw last-segment key
   const ft = require('../../scripts/lib/fleet-task.js'); const realOwner = ft.ownerAddress; ft.ownerAddress = () => addr;
   const stateDir = path.join(fleet.dir, 'st'); fs.mkdirSync(stateDir, { recursive: true });
-  const run = () => { const state = {}; requestAfterHandoff({ tier: 't2', sid: 's', state, stateDir, config: { autoRestart: true }, env: { ...process.env, FLEET_BIN: fleet.bin, FLEET_ADDRESS: addr, AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '0' } }); return state.autoRestart.outcome; };
+  const run = () => { const state = {}; requestAfterHandoff({ tier: 't2', sid: 's', state, stateDir, config: { autoRestart: true }, env: { ...process.env, FLEET_BIN: fleet.bin,  AUTOPILOT_CLEAR_LOG_DIR: path.join(fleet.dir, 'clear-log'),FLEET_ADDRESS: addr, AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '0' } }); return state.autoRestart.outcome; };
   try {
     fs.writeFileSync(path.join(stateDir, 'autorestart-worker--claude' + SFX + '.stamp'), String(Date.now()));
     assert.equal(run(), 'skip-cooldown');
@@ -256,7 +256,7 @@ test('a landed-handoff clear is not deferred by running shells or subagents, sta
     const live = path.join(fleet.dir, 'live');
     fs.mkdirSync(path.join(live, 'agents', 'sid1'), { recursive: true });
     fs.writeFileSync(path.join(live, 'agents', 'sid1', 'agent1.json'), JSON.stringify({ session_id: 'sid1', agent_id: 'agent1' }));
-    const r = call(fleet, { autoRestart: true }, { payload: { background_tasks: RUNNING }, env: { ...process.env, AUTOPILOT_LIVE_DIR: live, AUTOPILOT_HANDOFF_ROOT: path.join(fleet.dir, 'hroot'), FLEET_BIN: fleet.bin, FLEET_ADDRESS: 'cookys/testhost/worker--claude', AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '0' } });
+    const r = call(fleet, { autoRestart: true }, { payload: { background_tasks: RUNNING }, env: { ...process.env, AUTOPILOT_LIVE_DIR: live, AUTOPILOT_HANDOFF_ROOT: path.join(fleet.dir, 'hroot'), FLEET_BIN: fleet.bin,  AUTOPILOT_CLEAR_LOG_DIR: path.join(fleet.dir, 'clear-log'),FLEET_ADDRESS: 'cookys/testhost/worker--claude', AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '0' } });
     assert.equal(r.out.outcome, 'requested');
   } finally { fs.rmSync(fleet.dir, { recursive: true, force: true }); }
 });
@@ -282,7 +282,7 @@ test('restart and the boundary clear (no handoff) still hold shells and subagent
       assert.equal(r.out.outcome, 'deferred', row.type);
       process.env.FLEET_ADDRESS = 'cookys/testhost/worker--claude';
       const stateDir = path.join(fleet.dir, 'state');
-      const out = requestAtBoundary({ sid: 'sid1', state: {}, stateDir, contextTokens: 150000, payload: { background_tasks: [row] }, config: { autoRestart: true, autoRestartInclude: ['worker--claude'] }, env: { ...process.env, FLEET_BIN: fleet.bin } });
+      const out = requestAtBoundary({ sid: 'sid1', state: {}, stateDir, contextTokens: 150000, payload: { background_tasks: [row] }, config: { autoRestart: true, autoRestartInclude: ['worker--claude'] }, env: { ...process.env, FLEET_BIN: fleet.bin, AUTOPILOT_CLEAR_LOG_DIR: path.join(fleet.dir, 'clear-log') } });
       assert.equal(out.outcome, 'deferred', row.type);
     }
     assert.deepEqual(fleet.argv(), []);
@@ -326,7 +326,7 @@ if (a[1] === 'clear') process.stdout.write('seat_clear seat=x result=ok\\n');
     const state = {};
     // ownerAddress() strips the suffix in production; force a suffixed address to model a raw one reaching the argv.
     const ft = require('../../scripts/lib/fleet-task.js'); const realOwner = ft.ownerAddress; ft.ownerAddress = () => addr;
-    const out = require('./seat-auto-restart.js').requestAfterHandoff({ tier: 't2', sid: 's', state, stateDir, config: { autoRestart: true }, env: { ...process.env, FLEET_BIN: strict, FLEET_ADDRESS: addr, AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '0' } });
+    const out = require('./seat-auto-restart.js').requestAfterHandoff({ tier: 't2', sid: 's', state, stateDir, config: { autoRestart: true }, env: { ...process.env, FLEET_BIN: strict,  AUTOPILOT_CLEAR_LOG_DIR: path.join(fleet.dir, 'clear-log'),FLEET_ADDRESS: addr, AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '0' } });
     assert.equal(out.outcome, 'requested', `strict courier must accept the argv, got ${JSON.stringify(out)}`);
     const argv = fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
     assert.deepEqual(argv.shift(), pause);
@@ -354,7 +354,7 @@ test('session agent stamps defer boundary clear until ended, ignoring other sess
     const stamp = path.join(agents, 'agent1.json');
     fs.writeFileSync(stamp, JSON.stringify({ session_id: 'sid1', agent_id: 'agent1' }));
     const stateDir = path.join(fleet.dir, 'state'); fs.mkdirSync(stateDir);
-    const run = () => requestAtBoundary({ sid: 'sid1', state: {}, stateDir, contextTokens: 150000, config: { autoRestart: true, autoRestartInclude: ['worker--claude'] }, env: { ...process.env, AUTOPILOT_LIVE_DIR: live, FLEET_BIN: fleet.bin, AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '0' } });
+    const run = () => requestAtBoundary({ sid: 'sid1', state: {}, stateDir, contextTokens: 150000, config: { autoRestart: true, autoRestartInclude: ['worker--claude'] }, env: { ...process.env, AUTOPILOT_LIVE_DIR: live, FLEET_BIN: fleet.bin,  AUTOPILOT_CLEAR_LOG_DIR: path.join(fleet.dir, 'clear-log'),AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '0' } });
     assert.equal(run().outcome, 'deferred');
     assert.equal(fleet.argv().length, 0);
     fs.writeFileSync(stamp, JSON.stringify({ session_id: 'sid1', agent_id: 'agent1', ended_at: '2026-01-01T00:00:00Z' }));
@@ -368,7 +368,7 @@ test('session agent stamps defer boundary clear until ended, ignoring other sess
 test('pause failure still sends clear and resumes in the same trip', (t) => {
   const fleet = fakeFleet();
   t.after(() => fs.rmSync(fleet.dir, { recursive: true, force: true }));
-  const result = call(fleet, { autoRestart: true }, { env: { ...process.env, FLEET_BIN: fleet.bin, FAIL_ACTION: 'pause' } });
+  const result = call(fleet, { autoRestart: true }, { env: { ...process.env, FLEET_BIN: fleet.bin,  AUTOPILOT_CLEAR_LOG_DIR: path.join(fleet.dir, 'clear-log'),FAIL_ACTION: 'pause' } });
   assert.equal(result.out.outcome, 'requested');
   // The handoff-level finally ALWAYS resumes (PM 缺陷 01M9W0JH0N): even with an accepted clear and a
   // failed pause, the same trip lifts whatever pause state exists — the resume succeeds here.
@@ -378,7 +378,7 @@ test('pause failure still sends clear and resumes in the same trip', (t) => {
 test('unavailable courier does not record clear_sent', (t) => {
   const fleet = fakeFleet();
   t.after(() => fs.rmSync(fleet.dir, { recursive: true, force: true }));
-  const result = call(fleet, { autoRestart: true }, { env: { ...process.env, FLEET_BIN: path.join(fleet.dir, 'missing') } });
+  const result = call(fleet, { autoRestart: true }, { env: { ...process.env, FLEET_BIN: path.join(fleet.dir, 'missing'), AUTOPILOT_CLEAR_LOG_DIR: path.join(fleet.dir, 'clear-log') } });
   assert.equal(result.out.outcome, 'failed');
   // The clear was never accepted, so the finally ALWAYS resumes in the same trip even though the pause never
   // took (a resume on a seat that was not paused is harmless). The binary is missing, so nothing reaches
@@ -402,7 +402,7 @@ fs.appendFileSync(${JSON.stringify(path.join(fleet.dir, 'argv.log'))}, JSON.stri
 if (process.argv[2] === 'seat' && process.argv[3] === 'pause') { setTimeout(() => process.exit(0), 10000); }
 if (process.argv[2] === 'seat' && process.argv[3] === 'clear') process.exit(9);
 `, { mode: 0o755 });
-  const result = call(fleet, { autoRestart: true }, { env: { ...process.env, FLEET_BIN: bin, FLEET_ADDRESS: 'cookys/testhost/worker--claude' } });
+  const result = call(fleet, { autoRestart: true }, { env: { ...process.env, FLEET_BIN: bin,  AUTOPILOT_CLEAR_LOG_DIR: path.join(fleet.dir, 'clear-log'),FLEET_ADDRESS: 'cookys/testhost/worker--claude' } });
   assert.equal(result.out.outcome, 'failed');
   const argv = fleet.argv();
   assert.ok(argv.length >= 3, `expected pause + clear + resume, got ${JSON.stringify(argv)}`);
@@ -415,7 +415,7 @@ for (const action of ['clear', 'restart']) {
   test(action + ' rejection resumes immediately', (t) => {
     const fleet = fakeFleet();
     t.after(() => fs.rmSync(fleet.dir, { recursive: true, force: true }));
-    const env = { ...process.env, FLEET_BIN: fleet.bin, FAIL_ACTION: action };
+    const env = { ...process.env, FLEET_BIN: fleet.bin,  AUTOPILOT_CLEAR_LOG_DIR: path.join(fleet.dir, 'clear-log'),FAIL_ACTION: action };
     const result = call(fleet, { autoRestart: true, autoAction: action }, { env });
     assert.equal(result.out.outcome, 'failed');
     assert.deepEqual(fleet.argv().map(a => a[1]), ['pause', action, 'resume']);
@@ -435,7 +435,7 @@ const fs = require('fs');
 fs.appendFileSync(${JSON.stringify(path.join(fleet.dir, 'argv.log'))}, JSON.stringify(process.argv.slice(2)) + '\\n');
 if (process.argv[2] === 'seat' && process.argv[3] === 'clear') process.kill(process.pid, 'SIGKILL');
 `, { mode: 0o755 });
-  const result = call(fleet, { autoRestart: true }, { env: { ...process.env, FLEET_BIN: bin, FLEET_ADDRESS: 'cookys/testhost/worker--claude' } });
+  const result = call(fleet, { autoRestart: true }, { env: { ...process.env, FLEET_BIN: bin,  AUTOPILOT_CLEAR_LOG_DIR: path.join(fleet.dir, 'clear-log'),FLEET_ADDRESS: 'cookys/testhost/worker--claude' } });
   assert.equal(result.out.outcome, 'unknown');
   const verbs = fleet.argv().map(a => a[1]);
   assert.deepEqual(verbs, ['pause', 'clear', 'resume']);
@@ -449,7 +449,7 @@ if (process.argv[2] === 'seat' && process.argv[3] === 'clear') process.kill(proc
 test('an accepted clear still resumes in the same trip (finally, not the SessionStart handoff)', (t) => {
   const fleet = fakeFleet();
   t.after(() => fs.rmSync(fleet.dir, { recursive: true, force: true }));
-  const result = call(fleet, { autoRestart: true }, { env: { ...process.env, FLEET_BIN: fleet.bin, FLEET_ADDRESS: 'cookys/testhost/worker--claude' } });
+  const result = call(fleet, { autoRestart: true }, { env: { ...process.env, FLEET_BIN: fleet.bin,  AUTOPILOT_CLEAR_LOG_DIR: path.join(fleet.dir, 'clear-log'),FLEET_ADDRESS: 'cookys/testhost/worker--claude' } });
   assert.equal(result.out.outcome, 'requested'); // the clear was accepted
   assert.deepEqual(fleet.argv().map(a => a[1]), ['pause', 'clear', 'resume']);
   const rows = rowsOf(fleet.dir);
@@ -464,8 +464,8 @@ test('seatControl sends --owner handoff-clear on both pause and resume', (t) => 
   t.after(() => fs.rmSync(fleet.dir, { recursive: true, force: true }));
   const stateDir = path.join(fleet.dir, 'state');
   const mod = require('./seat-auto-restart.js');
-  assert.equal(mod.seatControl('pause', { ...process.env, FLEET_BIN: fleet.bin }, stateDir, 'cookys/testhost/worker--claude', 'sid-own'), true);
-  assert.equal(mod.seatControl('resume', { ...process.env, FLEET_BIN: fleet.bin }, stateDir, 'cookys/testhost/worker--claude', 'sid-own'), true);
+  assert.equal(mod.seatControl('pause', { ...process.env, FLEET_BIN: fleet.bin, AUTOPILOT_CLEAR_LOG_DIR: path.join(fleet.dir, 'clear-log') }, stateDir, 'cookys/testhost/worker--claude', 'sid-own'), true);
+  assert.equal(mod.seatControl('resume', { ...process.env, FLEET_BIN: fleet.bin, AUTOPILOT_CLEAR_LOG_DIR: path.join(fleet.dir, 'clear-log') }, stateDir, 'cookys/testhost/worker--claude', 'sid-own'), true);
   assert.deepEqual(fleet.argv(), [pause, resume]);
 });
 
@@ -489,7 +489,7 @@ if (process.argv[2] === 'seat' && process.argv[3] === 'resume') {
 }
 `, { mode: 0o755 });
   const stateDir = path.join(fleet.dir, 'state');
-  const ok = require('./seat-auto-restart.js').seatControl('resume', { ...process.env, FLEET_BIN: bin }, stateDir, 'cookys/testhost/worker--claude', 'sid-own2');
+  const ok = require('./seat-auto-restart.js').seatControl('resume', { ...process.env, FLEET_BIN: bin, AUTOPILOT_CLEAR_LOG_DIR: path.join(fleet.dir, 'clear-log') }, stateDir, 'cookys/testhost/worker--claude', 'sid-own2');
   assert.equal(ok, true); // without the key this seatControl fails both its attempts and returns false
   assert.deepEqual(fleet.argv(), [resume]);
   assert.deepEqual(rowsOf(fleet.dir).map((r) => r.event), ['resume_ok']);
@@ -510,7 +510,7 @@ if (process.argv[2] === 'seat' && process.argv[3] === 'resume') {
 }
 `, { mode: 0o755 });
   const stateDir = path.join(fleet.dir, 'state');
-  const ok = require('./seat-auto-restart.js').seatControl('resume', { ...process.env, FLEET_BIN: bin }, stateDir, 'cookys/testhost/worker--claude', 'sid-own3');
+  const ok = require('./seat-auto-restart.js').seatControl('resume', { ...process.env, FLEET_BIN: bin, AUTOPILOT_CLEAR_LOG_DIR: path.join(fleet.dir, 'clear-log') }, stateDir, 'cookys/testhost/worker--claude', 'sid-own3');
   assert.equal(ok, false);
   const rows = rowsOf(fleet.dir);
   assert.equal(rows.length, 1); // one row per trip: the internal retry shares it
@@ -524,11 +524,14 @@ function start(fleet, extra = {}) {
   // userRuntimeBase(env) ignores HOME: markers/cache go to XDG_RUNTIME_DIR/autopilot, else
   // /tmp/autopilot-<uid>. Redirect XDG to a private 0700 dir so nothing lands in the real one.
   const home = fakeHome();
-  const env = { ...process.env, HOME: home, XDG_RUNTIME_DIR: home, FLEET_BIN: fleet.bin, FLEET_ADDRESS: 'cookys/testhost/worker--claude',
-    AUTOPILOT_CONTEXT_BUDGET_DIR: path.join(fleet.dir, 'state'), ...extra };
+  const env = { ...process.env, HOME: home, XDG_RUNTIME_DIR: home, FLEET_BIN: fleet.bin,  AUTOPILOT_CLEAR_LOG_DIR: path.join(fleet.dir, 'clear-log'),FLEET_ADDRESS: 'cookys/testhost/worker--claude',
+    AUTOPILOT_CONTEXT_BUDGET_DIR: path.join(fleet.dir, 'state'), AUTOPILOT_CLEAR_LOG_DIR: path.join(fleet.dir, 'clear-log'), ...extra };
   // No injected runner: the PM resume goes through the real fakeFleet courier and lands in argv.log.
   // A stub here would hide whether `fleet pm resume` was actually invoked (astra MUTE7: weakened gate).
-  require('./pm-resume.js').buildResumeBlock({ source: 'clear', session_id: 'sid2' }, { env });
+  const prevClear = process.env.AUTOPILOT_CLEAR_LOG_DIR;
+  process.env.AUTOPILOT_CLEAR_LOG_DIR = path.join(fleet.dir, 'clear-log');
+  try { require('./pm-resume.js').buildResumeBlock({ source: 'clear', session_id: 'sid2' }, { env }); }
+  finally { if (prevClear === undefined) delete process.env.AUTOPILOT_CLEAR_LOG_DIR; else process.env.AUTOPILOT_CLEAR_LOG_DIR = prevClear; }
   return home;
 }
 
@@ -547,10 +550,13 @@ if (process.argv[2] === 'seat' && process.argv[3] === 'resume') {
 if (process.argv[2] === 'seat' && process.argv[3] === 'clear') process.stdout.write('seat_clear seat=x result=ok\\n');
 if (process.argv[2] === 'pm' && process.argv[3] === 'resume') process.stdout.write('no tasks\\n');
 `, { mode: 0o755 });
-  const env = { ...process.env, HOME: home, XDG_RUNTIME_DIR: home, FLEET_BIN: bin, FLEET_ADDRESS: 'cookys/testhost/worker--claude',
-    AUTOPILOT_CONTEXT_BUDGET_DIR: path.join(fleet.dir, 'state') };
+  const env = { ...process.env, HOME: home, XDG_RUNTIME_DIR: home, FLEET_BIN: bin,  AUTOPILOT_CLEAR_LOG_DIR: path.join(fleet.dir, 'clear-log'),FLEET_ADDRESS: 'cookys/testhost/worker--claude',
+    AUTOPILOT_CONTEXT_BUDGET_DIR: path.join(fleet.dir, 'state'), AUTOPILOT_CLEAR_LOG_DIR: path.join(fleet.dir, 'clear-log') };
   fs.mkdirSync(path.join(fleet.dir, 'state'), { recursive: true });
-  require('./pm-resume.js').buildResumeBlock({ source: 'clear', session_id: 'sid2' }, { env });
+  const prevClear = process.env.AUTOPILOT_CLEAR_LOG_DIR;
+  process.env.AUTOPILOT_CLEAR_LOG_DIR = path.join(fleet.dir, 'clear-log');
+  try { require('./pm-resume.js').buildResumeBlock({ source: 'clear', session_id: 'sid2' }, { env }); }
+  finally { if (prevClear === undefined) delete process.env.AUTOPILOT_CLEAR_LOG_DIR; else process.env.AUTOPILOT_CLEAR_LOG_DIR = prevClear; }
   return home;
 }
 
@@ -599,7 +605,7 @@ test('SessionStart resume goes out when resolveLiveDir throws and no budget dir 
   const liveDir = path.join(fleet.dir, 'live-is-a-file');
   fs.writeFileSync(liveDir, 'not a directory\n'); // resolveLiveDir refuses a non-directory override
   const env = { ...process.env, HOME: home, XDG_RUNTIME_DIR: home, FLEET_BIN: fleet.bin,
-    FLEET_ADDRESS: 'cookys/testhost/worker--claude', AUTOPILOT_LIVE_DIR: liveDir };
+    FLEET_ADDRESS: 'cookys/testhost/worker--claude', AUTOPILOT_LIVE_DIR: liveDir, AUTOPILOT_CLEAR_LOG_DIR: path.join(fleet.dir, 'clear-log') };
   delete env.AUTOPILOT_CONTEXT_BUDGET_DIR;
   const out = require('./pm-resume.js').buildResumeBlock({ source: 'clear', session_id: 'sid3' }, { env });
   assert.ok(out.includes('<fleet-pm-resume'), `resume block missing: ${out.slice(0, 120)}`);
@@ -613,9 +619,9 @@ test('unresolved seat does not record session_read', (t) => {
   const dir = path.join(fleet.dir, 'state');
   fs.mkdirSync(dir);
   require('./pm-resume.js').buildResumeBlock({ source: 'clear', session_id: 'sid2' }, {
-    env: { ...process.env, FLEET_ADDRESS: '', FLEET_BIN: path.join(fleet.dir, 'missing'), AUTOPILOT_CONTEXT_BUDGET_DIR: dir },
+    env: { ...process.env, FLEET_ADDRESS: '', FLEET_BIN: path.join(fleet.dir, 'missing'), AUTOPILOT_CONTEXT_BUDGET_DIR: dir, AUTOPILOT_CLEAR_LOG_DIR: path.join(fleet.dir, 'clear-log') },
   });
-  assert.equal(fs.existsSync(path.join(dir, 'handoff-clear.jsonl')), false);
+  assert.equal(fs.existsSync(path.join(fleet.dir, 'clear-log', 'handoff-clear.jsonl')), false);
 });
 
 // Resolved-seat negatives (astra MUTE7 read-negative-control): the unresolved case above exits at
@@ -626,11 +632,14 @@ test('unresolved seat does not record session_read', (t) => {
 // The positive control (`appends both events`) proves the same sites DO record when a handoff file
 // / store entry exists.
 function startNoStoreRead(fleet, extra = {}) {
-  const env = { ...process.env, HOME: fakeHome(), FLEET_BIN: fleet.bin, FLEET_ADDRESS: 'cookys/testhost/worker--claude',
-    AUTOPILOT_CONTEXT_BUDGET_DIR: path.join(fleet.dir, 'state'), ...extra };
+  const env = { ...process.env, HOME: fakeHome(), FLEET_BIN: fleet.bin,  AUTOPILOT_CLEAR_LOG_DIR: path.join(fleet.dir, 'clear-log'),FLEET_ADDRESS: 'cookys/testhost/worker--claude',
+    AUTOPILOT_CONTEXT_BUDGET_DIR: path.join(fleet.dir, 'state'), AUTOPILOT_CLEAR_LOG_DIR: path.join(fleet.dir, 'clear-log'), ...extra };
   fs.mkdirSync(path.join(fleet.dir, 'state'), { recursive: true }); // seatControl telemetry lands here
-  require('./pm-resume.js').buildResumeBlock({ source: 'clear', session_id: 'sid2' }, { env,
-    runner: () => ({ status: 0, stdout: 'no tasks', stderr: '' }) });
+  const prevClear = process.env.AUTOPILOT_CLEAR_LOG_DIR;
+  process.env.AUTOPILOT_CLEAR_LOG_DIR = path.join(fleet.dir, 'clear-log');
+  try { require('./pm-resume.js').buildResumeBlock({ source: 'clear', session_id: 'sid2' }, { env,
+    runner: () => ({ status: 0, stdout: 'no tasks', stderr: '' }) }); }
+  finally { if (prevClear === undefined) delete process.env.AUTOPILOT_CLEAR_LOG_DIR; else process.env.AUTOPILOT_CLEAR_LOG_DIR = prevClear; }
 }
 
 test('resolved seat with an empty handoff directory does not record session_read', (t) => {
@@ -675,7 +684,8 @@ for (const action of ['clear', 'restart']) {
     t.after(() => fs.rmSync(fleet.dir, { recursive: true, force: true }));
     const dir = path.join(fleet.dir, 'state');
     fs.mkdirSync(dir);
-    const file = path.join(dir, 'handoff-clear.jsonl');
+    fs.mkdirSync(path.join(fleet.dir, 'clear-log'), { recursive: true });
+    const file = path.join(fleet.dir, 'clear-log', 'handoff-clear.jsonl');
     fs.writeFileSync(file, '{}\n');
     fs.writeFileSync(path.join(fleet.dir, 'handoff.md'), 'handoff contents');
     call(fleet, { autoRestart: true, autoAction: action });
@@ -712,7 +722,7 @@ test('dispatch spawns the watchdog after an accepted handoff clear (injected spa
       const spawnImpl = (cmd, args, opts) => { calls.push({ cmd, args, opts }); return { unref() {}, on() {} }; };
       // call() pins the deadline env to '0' (no real child in the other tests); this test needs the
       // default, so pass a full env without the pin (extra.env replaces the helper's env).
-      const env = { ...process.env, FLEET_BIN: fleet.bin, FLEET_ADDRESS: 'cookys/testhost/worker--claude' };
+      const env = { ...process.env, FLEET_BIN: fleet.bin,  AUTOPILOT_CLEAR_LOG_DIR: path.join(fleet.dir, 'clear-log'),FLEET_ADDRESS: 'cookys/testhost/worker--claude' };
       delete env.AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S;
       const r = call(fleet, { autoRestart: true, autoAction }, { spawnImpl, env });
       assert.equal(r.out.outcome, 'requested');
@@ -819,7 +829,7 @@ test('dispatch: a contended handoff-clear.lock defers the trip instead of runnin
     const state = {};
     const out = require('./seat-auto-restart.js').requestAfterHandoff({
       tier: 't2', sid: 'sid1', state, stateDir, config: { autoRestart: true },
-      env: { ...process.env, FLEET_BIN: fleet.bin, FLEET_ADDRESS: addr, AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '0' },
+      env: { ...process.env, FLEET_BIN: fleet.bin,  AUTOPILOT_CLEAR_LOG_DIR: path.join(fleet.dir, 'clear-log'),FLEET_ADDRESS: addr, AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '0', AUTOPILOT_CLEAR_LOG_DIR: path.join(fleet.dir, 'clear-log') },
     });
     assert.equal(out.outcome, 'deferred');
     assert.equal(out.deferred, true);
@@ -879,12 +889,12 @@ test('watchdogSpawnSeconds: only /^\\d+$/ in 0..3600 is honoured; everything els
   const stateDir = path.join(fleet.dir, 'state');
   fs.mkdirSync(stateDir, { recursive: true });
   try {
-    assert.equal(watchdogSpawnSeconds({ AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '2147484' }, stateDir, 'worker--claude'), 180);
+    assert.equal(watchdogSpawnSeconds({ AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '2147484', AUTOPILOT_CLEAR_LOG_DIR: path.join(fleet.dir, 'clear-log') }, stateDir, 'worker--claude'), 180);
     // Fractional seconds are not a valid deadline either: default + row.
-    assert.equal(watchdogSpawnSeconds({ AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '45.5' }, stateDir, 'worker--claude'), 180);
+    assert.equal(watchdogSpawnSeconds({ AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '45.5', AUTOPILOT_CLEAR_LOG_DIR: path.join(fleet.dir, 'clear-log') }, stateDir, 'worker--claude'), 180);
     // Negative controls for the digit gate: "1e-400" parses finite (0) under Number() and would
     // silently disable the watchdog; "-5" and "45.5" carry signs/fractions. All must fall back.
-    assert.equal(watchdogSpawnSeconds({ AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '1e-400' }, stateDir, 'worker--claude'), 180);
+    assert.equal(watchdogSpawnSeconds({ AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '1e-400', AUTOPILOT_CLEAR_LOG_DIR: path.join(fleet.dir, 'clear-log') }, stateDir, 'worker--claude'), 180);
     const got = rowsWithTelemetry(fleet.dir);
     const bad = got.filter((row) => row.event === 'watchdog_timeout_invalid');
     assert.equal(bad.length, 3, `expected exactly three invalid rows, got ${JSON.stringify(got.map((x) => x.event))}`);
@@ -906,7 +916,7 @@ test('a throwing spawnImpl only records watchdog_spawn_failed and never changes 
   const fleet = fakeFleet();
   try {
     const spawnImpl = () => { throw new Error('ENOENT no such file'); };
-    const env = { ...process.env, FLEET_BIN: fleet.bin, FLEET_ADDRESS: 'cookys/testhost/worker--claude' };
+    const env = { ...process.env, FLEET_BIN: fleet.bin,  AUTOPILOT_CLEAR_LOG_DIR: path.join(fleet.dir, 'clear-log'),FLEET_ADDRESS: 'cookys/testhost/worker--claude' };
     delete env.AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S;
     const r = call(fleet, { autoRestart: true }, { spawnImpl, env });
     assert.equal(r.out.outcome, 'requested'); // the clear was accepted; the spawn failure changes nothing
@@ -927,19 +937,19 @@ test('watchdogSpawnSeconds: a whitespace-padded override is invalid — default 
   const stateDir = path.join(fleet.dir, 'state');
   fs.mkdirSync(stateDir, { recursive: true });
   try {
-    assert.equal(watchdogSpawnSeconds({ AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: ' 45' }, stateDir, 'worker--claude'), 180);
-    assert.equal(watchdogSpawnSeconds({ AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '45 ' }, stateDir, 'worker--claude'), 180);
-    assert.equal(watchdogSpawnSeconds({ AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '\t45\n' }, stateDir, 'worker--claude'), 180);
+    assert.equal(watchdogSpawnSeconds({ AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: ' 45', AUTOPILOT_CLEAR_LOG_DIR: path.join(fleet.dir, 'clear-log') }, stateDir, 'worker--claude'), 180);
+    assert.equal(watchdogSpawnSeconds({ AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '45 ', AUTOPILOT_CLEAR_LOG_DIR: path.join(fleet.dir, 'clear-log') }, stateDir, 'worker--claude'), 180);
+    assert.equal(watchdogSpawnSeconds({ AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '\t45\n', AUTOPILOT_CLEAR_LOG_DIR: path.join(fleet.dir, 'clear-log') }, stateDir, 'worker--claude'), 180);
     // Whitespace-only is whitespace-padded-invalid too: default 180 + row (only truly empty/unset
     // skips the row — "a value with surrounding whitespace is invalid, use the default").
-    assert.equal(watchdogSpawnSeconds({ AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '   ' }, stateDir, 'worker--claude'), 180);
+    assert.equal(watchdogSpawnSeconds({ AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '   ', AUTOPILOT_CLEAR_LOG_DIR: path.join(fleet.dir, 'clear-log') }, stateDir, 'worker--claude'), 180);
     const bad = rowsOf(fleet.dir).filter((row) => row.event === 'watchdog_timeout_invalid');
     assert.equal(bad.length, 4, `expected exactly four invalid rows, got ${JSON.stringify(rowsOf(fleet.dir).map((x) => x.event))}`);
     assert.ok(String(bad[0].rc).includes(' 45'), `rc must carry the rejected value: ${JSON.stringify(bad[0])}`);
     assert.ok(String(bad[1].rc).includes('45 '), `rc must carry the rejected value: ${JSON.stringify(bad[1])}`);
     assert.ok(bad[2].rc.startsWith('\t45\n'), `rc must carry the rejected value: ${JSON.stringify(bad[2])}`); // real tab/newline, shown escaped in JSON
     // A clean unpadded value still resolves as-is (the gate is digits-only, not whitespace-phobia).
-    assert.equal(watchdogSpawnSeconds({ AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '45' }, stateDir, 'worker--claude'), 45);
+    assert.equal(watchdogSpawnSeconds({ AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '45', AUTOPILOT_CLEAR_LOG_DIR: path.join(fleet.dir, 'clear-log') }, stateDir, 'worker--claude'), 45);
     assert.equal(rowsOf(fleet.dir).filter((row) => row.event === 'watchdog_timeout_invalid').length, 4);
   } finally { fs.rmSync(fleet.dir, { recursive: true, force: true }); }
 });
@@ -955,7 +965,7 @@ test('a boundary-tier clear never spawns the watchdog and never resumes (no paus
     fs.mkdirSync(stateDir, { recursive: true });
     const state = {};
     const { requestAtBoundary } = require('./seat-auto-restart.js');
-    requestAtBoundary({ sid: 's', state, stateDir, contextTokens: 150000, config: { autoRestart: true, autoRestartInclude: ['worker--claude'] }, env: { ...process.env, FLEET_BIN: fleet.bin, AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '0' }, spawnImpl });
+    requestAtBoundary({ sid: 's', state, stateDir, contextTokens: 150000, config: { autoRestart: true, autoRestartInclude: ['worker--claude'] }, env: { ...process.env, FLEET_BIN: fleet.bin,  AUTOPILOT_CLEAR_LOG_DIR: path.join(fleet.dir, 'clear-log'),AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S: '0' }, spawnImpl });
     assert.equal(state.autoRestart.outcome, 'requested');
     assert.equal(calls.length, 0, `boundary tier must not spawn the watchdog, got ${calls.length}`);
     // The boundary tier pauses nothing, so the finally resumes nothing: exactly one courier call.
@@ -964,4 +974,31 @@ test('a boundary-tier clear never spawns the watchdog and never resumes (no paus
     if (prev === undefined) delete process.env.FLEET_ADDRESS; else process.env.FLEET_ADDRESS = prev;
     fs.rmSync(fleet.dir, { recursive: true, force: true });
   }
+});
+
+test('logDecision writes to AUTOPILOT_CLEAR_LOG_DIR, not the state dir', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clear-log-'));
+  try {
+    const stateDir = path.join(dir, 'state');
+    fs.mkdirSync(stateDir, { recursive: true });
+    const env = { ...process.env, AUTOPILOT_CLEAR_LOG_DIR: path.join(dir, 'clear-log') };
+    require('./seat-auto-restart.js').logDecision(stateDir, 'sid-log', 'skipped', 'not-landed', env);
+    assert.equal(fs.existsSync(path.join(stateDir, 'auto-restart.log')), false);
+    assert.match(fs.readFileSync(path.join(dir, 'clear-log', 'auto-restart.log'), 'utf8'), /sid-log skipped: not-landed/);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a pre-existing auto-restart.log in the state dir is moved to the clear-log dir', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clear-log-move-'));
+  try {
+    const stateDir = path.join(dir, 'state');
+    fs.mkdirSync(stateDir, { recursive: true });
+    fs.writeFileSync(path.join(stateDir, 'auto-restart.log'), 'old-line\n');
+    const env = { ...process.env, AUTOPILOT_CLEAR_LOG_DIR: path.join(dir, 'clear-log') };
+    require('./seat-auto-restart.js').logDecision(stateDir, 'sid-move', 'skipped', 'not-landed', env);
+    assert.equal(fs.existsSync(path.join(stateDir, 'auto-restart.log')), false);
+    const log = fs.readFileSync(path.join(dir, 'clear-log', 'auto-restart.log'), 'utf8');
+    assert.match(log, /old-line/);
+    assert.match(log, /sid-move skipped: not-landed/);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });

@@ -48,9 +48,11 @@ function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
 // stripped, last `/` segment only. seatControl compares on this value, so the watchdog must too.
 function seatArg(addr) { return String(addr || '').trim().replace(/@.*$/, '').split('/').pop(); }
 
-function readHandoffRows(stateDir) {
+function readHandoffRows(stateDir, env = process.env) {
   try {
-    const file = path.join(stateDir, 'handoff-clear.jsonl');
+    const { clearLogFile, moveOldLog } = require('../../hooks/lib/seat-auto-restart.js');
+    moveOldLog(stateDir, 'handoff-clear.jsonl', env);
+    const file = clearLogFile('handoff-clear.jsonl', env);
     return fs.readFileSync(file, 'utf8').split('\n').filter(Boolean)
       .map((line) => { try { return JSON.parse(line); } catch { return null; } })
       .filter((row) => row && typeof row === 'object');
@@ -110,7 +112,7 @@ async function watch({ stateDir, member, clearTs, timeoutSecs, sleepMs = null, e
   // could lift a pause this clear never created. Log one row and end without sending.
   if (!Number.isFinite(Date.parse(clearTs))) {
     const { appendHandoffEvent } = require('../../hooks/lib/seat-auto-restart.js');
-    appendHandoffEvent(stateDir, seat, 'watchdog_bad_ts', undefined, undefined, clearTs);
+    appendHandoffEvent(stateDir, seat, 'watchdog_bad_ts', undefined, undefined, clearTs, undefined, env);
     return { action: 'skip', reason: 'bad-ts' };
   }
   // Phase 1 — wait out the deadline (dispatch already spent part of it before spawning this worker).
@@ -125,7 +127,7 @@ async function watch({ stateDir, member, clearTs, timeoutSecs, sleepMs = null, e
   const standDown = (fresh) => {
     const newer = fresh.find((row) => row.seat === seat && row.event === 'clear_sent' && Date.parse(row.ts) > Date.parse(clearTs));
     if (newer) {
-      appendHandoffEvent(stateDir, seat, 'watchdog_superseded', undefined, undefined, clearTs);
+      appendHandoffEvent(stateDir, seat, 'watchdog_superseded', undefined, undefined, clearTs, undefined, env);
       return { action: 'skip', reason: 'superseded' };
     }
     if (pauseLifted(fresh, seat, clearTs)) return { action: 'skip', reason: 'already-lifted' };
@@ -138,12 +140,12 @@ async function watch({ stateDir, member, clearTs, timeoutSecs, sleepMs = null, e
     const stand = standDown(rows);
     if (stand) return stand;
     if (seatControl('resume', env, stateDir, member)) {
-      appendHandoffEvent(stateDir, seat, 'resume_watchdog');
+      appendHandoffEvent(stateDir, seat, 'resume_watchdog', undefined, undefined, undefined, undefined, env);
       return { action: 'resume' };
     }
     return { action: 'pending-retry' };
   };
-  const section = () => attemptResume(readHandoffRows(stateDir));
+  const section = () => attemptResume(readHandoffRows(stateDir, env));
   // The bounded lock acquisition every trip travels (CLEARWD8 retry-lock-bypass): retry the lock
   // for up to lockWindowMs (default 60 s), once every retryMs (default 2 s), re-reading the journal
   // between attempts so a superseding clear_sent or an already-lifted pause ends the wait even
@@ -159,7 +161,7 @@ async function watch({ stateDir, member, clearTs, timeoutSecs, sleepMs = null, e
     const remainWindow = () => Math.max(0, windowAt - Date.now());
     let attempt = withHandoffLock(stateDir, section, { lockWaitMs: LOCK_ATTEMPT_MS });
     while (attempt === 'lock-contention') {
-      const stand = standDown(readHandoffRows(stateDir));
+      const stand = standDown(readHandoffRows(stateDir, env));
       if (stand) return stand;
       const left = remainWindow();
       if (left <= 0) break; // the whole window was spent with a demonstrable holder
@@ -168,8 +170,8 @@ async function watch({ stateDir, member, clearTs, timeoutSecs, sleepMs = null, e
     }
     if (typeof attempt === 'object') return attempt; // resume / stand-down / pending-retry, under the lock
     // The lock stayed held for the whole window: fail open — the pause must not outlive the worker.
-    appendHandoffEvent(stateDir, seat, 'watchdog-lock-timeout-resume');
-    return attemptResume(readHandoffRows(stateDir));
+    appendHandoffEvent(stateDir, seat, 'watchdog-lock-timeout-resume', undefined, undefined, undefined, undefined, env);
+    return attemptResume(readHandoffRows(stateDir, env));
   };
   // The 30 s retry after a failed trip: the SAME bounded lock window as the first trip; a second
   // failed trip is the last one — it already carries its own resume_failed row, and the worker

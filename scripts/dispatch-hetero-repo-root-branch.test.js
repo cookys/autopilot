@@ -4,11 +4,19 @@ require('../hooks/tests/isolate-self.js');
 require('./lib/test-git-env'); // drop ambient GIT_DIR & co so fixture git cannot write into the launching repo
 // node --test scripts/dispatch-hetero-repo-root-branch.test.js
 //
-// When dispatch-hetero.sh finishes with status=committed and --repo-root points
-// to a different repository than the worktree's clone, it fetches the candidate
-// branch back into --repo-root without force, without touching HEAD/working
-// tree/checked-out branch/remotes, and reports repo_root_branch (or null +
-// repo_root_branch_error on non-fast-forward / failure).
+// Current contract — the rail cds INTO --repo-root (dispatch-hetero.sh: "Drop
+// the process into the consuming repository"), so a committed candidate branch
+// is created inside --repo-root by the run itself and the fetch-back sync
+// skips as same-repo (repo_root_branch: null, no error field). What this file
+// guards: the candidate branch reaches --repo-root; HEAD/working tree/remotes
+// stay untouched; a pre-existing diverged branch there is never overwritten
+// (the run attaches at its tip and the candidate descends from it); a
+// checked-out branch is never touched (the run continues on a fresh
+// <branch>-c<nonce> branch); and the receipt's repo_root_branch stamp comes
+// from sync_branch_to_repo_root. The cross-repo fetch-back shape (non-fast-
+// forward => repo_root_branch_error) lives on the offload path, where a
+// source clone can still differ from --repo-root:
+// scripts/dispatch-hetero-offload.test.js.
 
 const test = require('node:test');
 const assert = require('node:assert');
@@ -115,6 +123,12 @@ function railEnv(dir) {
   env.AUTOPILOT_STABLE_POLLS = '1';
   env.AUTOPILOT_DISPATCH_RUNS_DIR = runsDir;
   env.AUTOPILOT_OUTBOUND_SCAN_ALLOW = path.join(dir, 'no-allow');
+  // AUTOPILOT_FAST_ROOT=off: the scratch HOME lives under TMPDIR (often /tmp or /fast/*/tmp), so
+  // resolve-repo-placement.js treats it as a sandbox and refuses the default /fast/<user>
+  // worktree parent (exit 3) — the rail maps that to precondition_failed "cannot resolve
+  // worktree placement" and every dispatch dies before the fetch-back logic under test runs.
+  // Same guard compliance as scripts/dispatch-hetero-offload.test.js and hooks/tests/lib.sh.
+  env.AUTOPILOT_FAST_ROOT = 'off';
   for (const key of [
     'AUTOPILOT_PARENT_RUN_ID',
     'AUTOPILOT_ROOT_RUN_ID',
@@ -208,7 +222,7 @@ function refExists(repo, ref, env) {
   return r.status === 0;
 }
 
-test('committed branch is fetched back to --repo-root while main repo HEAD, worktree, and remotes stay unchanged', { timeout: 90000 }, () => {
+test('committed branch lands in --repo-root while main repo HEAD, working tree, and remotes stay unchanged', { timeout: 90000 }, () => {
   const dir = mk('rrb-ok-');
   const { env, bin } = railEnv(dir);
   const { mainRepo, cloneRepo, baseSha } = initMainAndClone(dir, env);
@@ -221,7 +235,11 @@ test('committed branch is fetched back to --repo-root while main repo HEAD, work
   assert.strictEqual(parsed.status, 'committed', combined);
   assert.match(String(parsed.commit || ''), /^[0-9a-f]{40}$/, combined);
   assert.notStrictEqual(parsed.commit, baseSha);
-  assert.strictEqual(parsed.repo_root_branch, 'feat/rrb-ok', combined);
+  // Why null and not the branch name: the rail runs INSIDE --repo-root, so the
+  // candidate is committed there and sync_branch_to_repo_root skips as
+  // same-repo (null, no error field). Delivery into --repo-root — what this
+  // test has always guarded — now happens by execution; checked below.
+  assert.strictEqual(parsed.repo_root_branch, null, combined);
   assert.strictEqual('repo_root_branch_error' in parsed, false, `unexpected error field\n${combined}`);
 
   // Main repo received the branch commit, without moving HEAD, touching worktree, or adding remotes.
@@ -234,7 +252,7 @@ test('committed branch is fetched back to --repo-root while main repo HEAD, work
   assert.strictEqual(git(mainRepo, ['remote'], env), '');
 });
 
-test('existing non-fast-forward branch in --repo-root is not overwritten and reports repo_root_branch_error', { timeout: 90000 }, () => {
+test('existing diverged branch in --repo-root is not overwritten: the run attaches at its tip and the candidate descends from it', { timeout: 90000 }, () => {
   const dir = mk('rrb-nonff-');
   const { env, bin } = railEnv(dir);
   const { mainRepo, cloneRepo, baseSha } = initMainAndClone(dir, env);
@@ -253,22 +271,29 @@ test('existing non-fast-forward branch in --repo-root is not overwritten and rep
   assert.strictEqual(res.status, 0, `expected exit 0\n${combined}`);
   assert.ok(parsed, `expected JSON stdout\n${combined}`);
   assert.strictEqual(parsed.status, 'committed', combined);
-  assert.strictEqual(parsed.repo_root_branch, null, `expected repo_root_branch=null on non-ff\n${combined}`);
-  assert.strictEqual(typeof parsed.repo_root_branch_error, 'string', `expected repo_root_branch_error\n${combined}`);
-  assert.ok(parsed.repo_root_branch_error.length > 0, combined);
-  assert.match(parsed.repo_root_branch_error, /non-fast-forward|rejected/i, combined);
+  // Why no repo_root_branch_error anymore: there is no fetch left to refuse —
+  // the rail runs INSIDE --repo-root and commits the candidate there, so the
+  // sync skips as same-repo (null, no error). The diverged-fetch refusal shape
+  // is guarded on the offload path: dispatch-hetero-offload.test.js ("a
+  // diverged local branch in --repo-root reports repo_root_branch_error").
+  assert.strictEqual(parsed.repo_root_branch, null, combined);
+  assert.strictEqual('repo_root_branch_error' in parsed, false, combined);
 
-  // Main repo branch MUST NOT be overwritten, and HEAD stays on develop.
-  assert.strictEqual(git(mainRepo, ['rev-parse', 'refs/heads/feat/rrb-nonff'], env), divergedSha);
+  // The diverged branch MUST NOT be overwritten: the run attaches at its tip,
+  // so the candidate descends from it and the diverged commit stays reachable.
+  const anc = git(mainRepo, ['merge-base', '--is-ancestor', divergedSha, 'refs/heads/feat/rrb-nonff'], env, { allowFail: true, raw: true });
+  assert.strictEqual(anc.status, 0, 'the diverged commit must remain an ancestor of the branch tip');
+  assert.strictEqual(git(mainRepo, ['rev-parse', 'refs/heads/feat/rrb-nonff'], env), parsed.commit);
   assert.strictEqual(git(mainRepo, ['symbolic-ref', 'HEAD'], env), 'refs/heads/develop');
   assert.strictEqual(git(mainRepo, ['rev-parse', 'HEAD'], env), baseSha);
   assert.strictEqual(git(mainRepo, ['remote'], env), '');
-  // Clone still holds the committed candidate branch.
-  assert.strictEqual(git(cloneRepo, ['rev-parse', 'refs/heads/feat/rrb-nonff'], env), parsed.commit);
+  // Delivery is by execution inside --repo-root: the caller's clone never held
+  // the branch (the old fetch-from-clone expectation predates the cd).
+  assert.strictEqual(refExists(cloneRepo, 'refs/heads/feat/rrb-nonff', env), false);
   assert.notStrictEqual(parsed.commit, divergedSha);
 });
 
-test('checked-out branch of the same name in --repo-root is not overwritten and reports repo_root_branch_error', { timeout: 90000 }, () => {
+test('checked-out branch of the same name in --repo-root is not overwritten: the run continues on a fresh -c<nonce> branch', { timeout: 90000 }, () => {
   const dir = mk('rrb-checkedout-');
   const { env, bin } = railEnv(dir);
   const { mainRepo, cloneRepo, baseSha } = initMainAndClone(dir, env);
@@ -282,13 +307,20 @@ test('checked-out branch of the same name in --repo-root is not overwritten and 
   assert.strictEqual(res.status, 0, `expected exit 0\n${combined}`);
   assert.ok(parsed, `expected JSON stdout\n${combined}`);
   assert.strictEqual(parsed.status, 'committed', combined);
+  // Why no repo_root_branch_error anymore: no fetch is attempted — the rail
+  // runs INSIDE --repo-root, and the checked-out branch is preserved by
+  // continuing on a per-call random `<branch>-c<nonce>` branch that the
+  // receipt names in its branch field (sync skips as same-repo: null).
   assert.strictEqual(parsed.repo_root_branch, null, combined);
-  assert.strictEqual(typeof parsed.repo_root_branch_error, 'string', combined);
-  assert.ok(parsed.repo_root_branch_error.length > 0, combined);
+  assert.strictEqual('repo_root_branch_error' in parsed, false, combined);
+  assert.notStrictEqual(parsed.branch, 'feat/rrb-checkedout');
+  assert.match(String(parsed.branch || ''), /^feat\/rrb-checkedout-c[A-Za-z0-9]{6}$/);
+  assert.strictEqual(git(mainRepo, ['rev-parse', `refs/heads/${parsed.branch}`], env), parsed.commit);
 
   // Main repo checked-out branch, HEAD, and working tree are completely untouched.
   assert.strictEqual(git(mainRepo, ['symbolic-ref', 'HEAD'], env), 'refs/heads/feat/rrb-checkedout');
   assert.strictEqual(git(mainRepo, ['rev-parse', 'HEAD'], env), baseSha);
+  assert.strictEqual(git(mainRepo, ['rev-parse', 'refs/heads/feat/rrb-checkedout'], env), baseSha);
   assert.strictEqual(git(mainRepo, ['status', '--porcelain'], env), '');
 });
 
@@ -324,7 +356,7 @@ test('--repo-root equal to worktree clone skips fetch-back and sets repo_root_br
   assert.strictEqual(git(cloneRepo, ['rev-parse', 'refs/heads/feat/rrb-same'], env), parsed.commit);
 });
 
-test('negative control: removing sync_branch_to_repo_root leaves repo_root_branch field absent and main repo without the branch', { timeout: 90000 }, () => {
+test('negative control: removing sync_branch_to_repo_root leaves the repo_root_branch receipt stamp absent while the branch still lands in --repo-root', { timeout: 90000 }, () => {
   const dir = mk('rrb-neg-');
   const { env, bin } = railEnv(dir);
   const { mainRepo, cloneRepo } = initMainAndClone(dir, env);
@@ -342,7 +374,12 @@ test('negative control: removing sync_branch_to_repo_root leaves repo_root_branc
   assert.strictEqual(res.status, 0, `expected exit 0\n${combined}`);
   assert.ok(parsed, `expected JSON stdout\n${combined}`);
   assert.strictEqual(parsed.status, 'committed', combined);
+  // The stamp's only producer is the sync call: without it the receipt carries
+  // no repo_root_branch field at all (absent-vs-null is the observable delta).
   assert.strictEqual('repo_root_branch' in parsed, false, `expected repo_root_branch absent when push-back removed\n${combined}`);
   assert.strictEqual('repo_root_branch_error' in parsed, false, combined);
-  assert.strictEqual(refExists(mainRepo, 'refs/heads/feat/rrb-neg', env), false);
+  // Delivery does NOT depend on the sync call: the rail runs inside --repo-root
+  // and commits the candidate there regardless (the old "main repo without the
+  // branch" expectation predates the cd).
+  assert.strictEqual(refExists(mainRepo, 'refs/heads/feat/rrb-neg', env), true);
 });

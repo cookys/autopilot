@@ -45,6 +45,7 @@ description: 呼叫任何 fleet 工具（send、watch、upload、fetch、task_*�
 ### 工頭怎麼等
 
 工頭（派單的那一席）等在途件：用 `fleet watch`（`--until-file`／`--until`／`--pid`，都要帶 timeout）掛在事件檔、條件或程序上，然後結束這一輪，時間到了會被叫醒再看結果。不寫 sleep 輪詢，也不逐件送訊息問進度；多件在途就每件各掛一個 watch。
+要在自己的行程裡直接等（工頭子代理適用，不登記 courier）：`fleet watch --block --pid <pid>｜--until-file <絕對路徑>｜--until -- <argv...>｜--task-comment <單號> --contains <字串>｜--at <RFC3339|HH:MM> [--timeout 秒]`，條件到了同一行程被放行（exit 0；逾時 124）。
 
 ## 自己這一席
 

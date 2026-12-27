@@ -11,7 +11,7 @@ Lane: <slug>
 Size: XS|S|M|L|XL
 Used-by: user|e2e|n/a <reason>
 refs 已由派工端備好，不要 git fetch
-要等事情用 fleet watch --as <名>，不自己寫 sleep 迴圈
+要等事情用 fleet watch --block <條件>，不自己寫 sleep 迴圈
 Cost: 最貴的模型，會燒光共用池；只做最難的判斷，讀檔、搜尋、整理一律派 haiku/sonnet subagent
 Model-Reason: <why>
 ```

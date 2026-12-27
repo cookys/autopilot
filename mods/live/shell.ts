@@ -73,13 +73,14 @@ export function pickTier(tiers: Tiers | null, inner: number): PanelLine[] | null
   return best < 0 ? null : tiers[String(best)]
 }
 
-// the usage tab's table: the largest tier that fits, else the smallest there is (the main window is at most 76 wide and codeforge writes 40 and 60; a window under 40 gets the 40 clipped)
+// the usage tab's table: pickTier over the tiers that carry a line, and null when none is left. Two rules the plain pickTier does not add: a table is never
+// handed to a column narrower than its key (codeforge writes 40 and 60; under 40 usageRows says shell.usage_nolayout instead of drawing the 40 table clipped),
+// and an empty tier has no line to draw, so it never blocks a smaller tier that does fit.
 export function pickUsageTier(tiers: Tiers | null, inner: number): PanelLine[] | null {
   if (tiers === null) return null
-  const fit = pickTier(tiers, inner)
-  if (fit !== null) return fit
-  const keys = Object.keys(tiers).map(Number)
-  return keys.length === 0 ? null : tiers[String(Math.min(...keys))]
+  const filled: Tiers = {}
+  for (const k of Object.keys(tiers)) { const v = tiers[k]; if (Array.isArray(v) && v.length > 0) filled[k] = v }
+  return pickTier(filled, inner)
 }
 // whole minutes behind, once the data is older than STALE_MS; null while fresh (or no timestamp)
 export function staleMinutes(panel: PanelRead): number | null {

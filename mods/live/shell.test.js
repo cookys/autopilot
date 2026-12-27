@@ -517,18 +517,38 @@ test('usage reader: a line whose text carries `$` is not kept, the others are (t
   assert.ok(!usageText(p, 40).join('').includes('$'))
 })
 
-test('usage tier: the largest key not wider than the window; under 40 the smallest (40) clipped; pickTier alone gives nothing at 39', () => {
+test('usage tier: the largest key not wider than the window; nothing that fits gives nothing (no clipped fallback); pickTier alone gives nothing at 39', () => {
   const tiers = P.readLegacyUsage(USAGE(), 0).usage
-  const key = inner => S.pickUsageTier(tiers, inner)[0].map(p => p.text).join('').slice(0, 3)
+  const key = inner => { const r = S.pickUsageTier(tiers, inner); return r === null ? null : r[0].map(p => p.text).join('').slice(0, 3) }
   assert.equal(S.pickTier(tiers, 39), null)
-  assert.equal(key(39), 't40')
+  assert.equal(key(39), null, 'the 40 table is written for 40 cells, so 39 gets no table instead of a clipped one')
   assert.equal(key(40), 't40')
   assert.equal(key(59), 't40')
   assert.equal(key(60), 't60')
   assert.equal(key(75), 't60')
   const only60 = P.readLegacyUsage(USAGE({ usage: tiersOf([60]) }), 0).usage
-  assert.equal(S.pickUsageTier(only60, 45)[0][0].text, 'row 60', 'no 40 table: the smallest there is')
+  assert.equal(S.pickUsageTier(only60, 45), null, 'no 40 table and 60 does not fit: nothing, not the 60 table clipped')
+  assert.equal(S.pickUsageTier(only60, 60)[0][0].text, 'row 60', 'and the one table is drawn once it fits')
   assert.equal(S.pickUsageTier(null, 50), null)
+})
+
+test('usage tier: a column narrower than every tier written gets no table at all — the dim no-layout line, never a wider table clipped (BL-0424)', () => {
+  const tiers = P.readLegacyUsage(USAGE(), 0).usage
+  assert.equal(S.pickUsageTier(tiers, 39), null, '40 and 60 written, 39 cells: nothing fits')
+  assert.equal(S.pickUsageTier(P.readLegacyUsage(USAGE({ usage: tiersOf([60]) }), 0).usage, 45), null, 'the one table is written for 60: it is not handed to 45 cells')
+  assert.deepEqual(usageText(USAGE(), 39), ['shell.usage_nolayout'], 'the no-layout line, not the 40 table cut to 38 cells')
+  const narrow = S.usageRows(P.readLegacyUsage(USAGE(), 0), 20, 6, t)
+  assert.equal(narrow.length, 1)
+  assert.equal(narrow[0][0].dim, true)
+  assert.ok(!segText(narrow).includes('t40'), 'no clipped table row at 20 cells')
+})
+
+test('usage tier: an empty tier carries no line, so it never blocks a smaller tier that does fit; every tier empty is still the no-layout line (BL-0424)', () => {
+  const mixed = USAGE({ usage: { tiers: { 40: [line('t40 row 1'), line('t40 row 2')], 60: [] } } })
+  assert.deepEqual(Object.keys(P.readLegacyUsage(mixed, 0).usage).sort(), ['40', '60'], 'the reader keeps the empty 60 tier')
+  assert.deepEqual(usageText(mixed, 60), ['t40 row 1', 't40 row 2'], 'the empty 60 tier is skipped and the 40 table is drawn')
+  assert.deepEqual(usageText(USAGE({ usage: { tiers: { 40: [], 60: [] } } }), 60), ['shell.usage_nolayout'], 'nothing to draw at any tier')
+  assert.deepEqual(usageText(USAGE(), 60), ['t60 row 1', 't60 row 2', 't60 row 3'], 'a full 60 tier still wins over the 40 one')
 })
 
 test('usage rows: the picked table, each row cut to cols-1', () => {

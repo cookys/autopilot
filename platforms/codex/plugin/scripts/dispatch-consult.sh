@@ -123,6 +123,8 @@ AUTHOR_BIN="${AUTOPILOT_DISPATCH_AUTHOR_BIN:-$SCRIPT_DIR/dispatch-author.sh}"
 CONSULT_LANE=""
 CONSULT_BASE_URL=""
 
+ALLOW_CLOUD_FALLBACK="${AUTOPILOT_ALLOW_CLOUD_FALLBACK:-0}"
+
 while [ $# -gt 0 ]; do
   case "$1" in
     --question-file) [ $# -ge 2 ] || { echo "dispatch-consult: missing value for $1" >&2; exit 2; }; QUESTION_FILE="$2"; shift 2 ;;
@@ -132,6 +134,7 @@ while [ $# -gt 0 ]; do
     --dispatch-author-bin) [ $# -ge 2 ] || { echo "dispatch-consult: missing value for $1" >&2; exit 2; }; AUTHOR_BIN="$2"; shift 2 ;;
     --lane) { [ $# -ge 2 ] && [ -n "${2//[[:space:]]/}" ]; } || { echo "dispatch-consult: --lane requires a non-empty value" >&2; exit 2; }; CONSULT_LANE="${2#"${2%%[![:space:]]*}"}"; CONSULT_LANE="${CONSULT_LANE%"${CONSULT_LANE##*[![:space:]]}"}"; shift 2 ;;
     --base-url) [ $# -ge 2 ] || { echo "dispatch-consult: missing value for $1" >&2; exit 2; }; CONSULT_BASE_URL="$2"; shift 2 ;;
+    --allow-cloud-fallback) ALLOW_CLOUD_FALLBACK=1; shift ;;
     -h|--help) sed -n '2,50p' "$0"; exit 0 ;;
     --ladder-receipt) [ $# -ge 2 ] || die_usage "missing value for --ladder-receipt"; LADDER_RECEIPT="$2"; shift 2 ;;
     --ladder-terms) [ $# -ge 2 ] || die_usage "missing value for --ladder-terms"; LADDER_TERMS="$2"; shift 2 ;;
@@ -401,7 +404,7 @@ if (j && typeof j === "object" && j.engine && j.effort && j.runner) process.stdo
         IFS='|' read -r _g_engine _g_effort _g_runner <<< "$_rung"
         node "$SCRIPT_DIR/lib/cn-model-dispatch-gate.js" check --runner "$_g_runner" --model "$_g_engine" --endpoint "$_g_runner" --cwd "$(pwd)" ${QUESTION_FILE:+--prompt-file "$QUESTION_FILE"} >/dev/null 2>&1 || _rung=""   # operator gate: refused rung is not a fallback
       fi
-      if [ "$_on_unavail" = "cloud-fallback" ] && [ -n "$_rung" ]; then
+      if [ "$_on_unavail" = "cloud-fallback" ] && [ -n "$_rung" ] && [ "$ALLOW_CLOUD_FALLBACK" = "1" ]; then
         IFS='|' read -r _fb_engine _fb_effort _fb_runner <<< "$_rung"
         FALLBACK_LOG_ROW="$(node -e '
 process.stdout.write(JSON.stringify({ run_id: null, from_runner: process.argv[1], from_endpoint: process.argv[2], error_class: process.argv[3], to_rung: process.argv[4], branch: null, served_by: process.argv[4], probe: JSON.parse(process.argv[5]) }));

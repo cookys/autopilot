@@ -9907,6 +9907,19 @@ _fb_eval_candidate() { # $1 runner, $2 model, $3 row effort, $4 row endpoint
   fi
 }
 local_busy_fallback() { # $1 slot reason, $2 slot detail (every candidate's failure)
+  # Unreachable is not busy: without the opt-in, a local seat that cannot be reached ends the run.
+  if [ "${ALLOW_CLOUD_FALLBACK:-0}" != "1" ] && [ "${1:-}" = "no_free_slot" ]; then
+    # endpoint_not_ready / lease_query_failed:unreachable mean no local endpoint is configured on
+    # this host; that keeps the cloud default (local-default case e).
+    case "${2:-}" in
+      *lease_query_failed:unreachable*) ;;
+      *health_probe_failed*|*lease_query_failed*)
+        printf 'engine_unavailable: local/%s reason %s\n' "${MODEL:-}" "$1"
+        printf '%s\n' "${LOCAL_FALLBACK_JSON:-$1}"
+        record_task_fail_line "engine_unavailable" "" "local unreachable; cloud fallback not allowed"
+        exit 1 ;;
+    esac
+  fi
   [ -z "${PACE_ROLE:-}" ] || return 1
   case "${1:-}" in no_free_slot|draining) ;; *) return 1 ;; esac
   local _reason="$1" _detail="${2:-}"

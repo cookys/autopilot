@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """lane-standby.test.py：臨時資料夾 + 假 gauge HTTP 伺服器，不連外網。"""
 import http.server, json, os, subprocess, sys, tempfile, threading, time, unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 SCRIPT = HERE / "lane-standby.py"
 BASE = "a" * 40
 
-GAUGE = {"in_flight": {}, "queued": {}, "stale": False}
+GAUGE = {"in_flight": {}, "queued": {}, "stale": False, "missing": set(), "state": {}}
 
 
 def _handler(cls):
@@ -18,7 +19,8 @@ def _handler(cls):
             else:
                 ts = int(time.time() * 1000)
             backends = [{"id": f"be-{e}", "in_flight": GAUGE["in_flight"].get(e, 0),
-                         "queued": GAUGE["queued"].get(e, 0)} for e in ("a3b", "glimmer", "27b", "glm")]
+                         "queued": GAUGE["queued"].get(e, 0), "state": GAUGE["state"].get(e, "up")}
+                        for e in ("a3b", "glimmer", "27b", "glm") if e not in GAUGE["missing"]]
             body = json.dumps({"generated_at_ms": ts, "infrastructure": {"gateway_slots": {"backends": backends}}}).encode()
             self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers()
             self.wfile.write(body)
@@ -86,8 +88,23 @@ class Env:
 
 class StandbyTest(unittest.TestCase):
     def setUp(self):
-        GAUGE.update(in_flight={}, queued={}, stale=False)
+        GAUGE.update(in_flight={}, queued={}, stale=False, missing=set(), state={})
         self.env = Env(self)
+
+    def set_pause(self, eng, start_off, end_off, lead=None):
+        now = datetime.now(timezone.utc)
+        self.env.cfg["engine_paused"] = {eng: [[(now + timedelta(minutes=start_off)).isoformat(),
+                                                (now + timedelta(minutes=end_off)).isoformat()]]}
+        if lead is not None:
+            self.env.cfg["pause_lead_min"] = lead
+        self.env.write_cfg()
+        return self.env.cfg["engine_paused"][eng][0][1]
+
+    def lock_holder(self, path, seconds):
+        code = ("import fcntl,time,sys; f=open(sys.argv[1],'a+'); fcntl.flock(f,fcntl.LOCK_EX); "
+                f"time.sleep(float(sys.argv[2])); fcntl.flock(f,fcntl.LOCK_UN)")
+        return subprocess.Popen([sys.executable, "-c", code, str(path), str(seconds)],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     def test_low_water_only(self):
         e = self.env
@@ -185,9 +202,77 @@ class StandbyTest(unittest.TestCase):
     def test_concurrent_only_one(self):
         e = self.env; e.brief("j1"); e.brief("j2")
         e.add_pending([e.row("j1"), e.row("j2")])
-        (e.d / "state.json.lock").write_text(str(os.getpid()))  # 活著的持有者
-        r = e.run(); self.assertEqual(r.returncode, 0)
-        self.assertIn("state_lock_busy", r.stdout); self.assertEqual(e.queue(), [])
+        lock = e.d / "state.json.lock"; lock.write_text("")  # 空鎖檔常態存在
+        holder = self.lock_holder(lock, 5)
+        try:
+            time.sleep(0.4)
+            r = e.run()
+            self.assertIn("state_lock_busy", r.stdout); self.assertEqual(e.queue(), [])
+            self.assertTrue(lock.exists())
+        finally:
+            holder.terminate(); holder.wait()
+
+    def test_queue_lock_empty_file_acquires(self):
+        e = self.env; e.brief("j1"); e.add_pending([e.row("j1")])
+        (e.d / "queue.lock").write_text("")
+        e.run(); self.assertEqual(len(e.queue()), 1); self.assertTrue((e.d / "queue.lock").exists())
+
+    def test_queue_reread_under_lock_keeps_inserted(self):
+        e = self.env; e.brief("j1"); e.brief("j2"); e.add_pending([e.row("j1")])
+        e.cfg["queue_lock_timeout"] = 5; e.write_cfg()
+        holder = self.lock_holder(e.d / "queue.lock", 1.5)
+        try:
+            p = subprocess.Popen([sys.executable, str(SCRIPT), "--config", str(e.d / "cfg.json")],
+                                 stdout=subprocess.PIPE, text=True)
+            time.sleep(0.6)
+            with open(e.d / "pending.txt", "a") as f: f.write(e.row("j2") + "\n")
+            p.wait(timeout=20)
+        finally:
+            holder.wait()
+        self.assertEqual(sorted(q.split()[0] for q in e.queue()), ["j1", "j2"])
+
+    def test_dry_run_no_notify_or_lock_files(self):
+        e = self.env; e.brief("j1"); e.add_pending([e.row("j1")])
+        e.cfg["disk_min_gib"] = 10 ** 9; e.write_cfg()
+        e.run("--dry-run")
+        self.assertFalse(e.notify_log.exists())
+        self.assertFalse((e.d / "state.json.lock").exists())
+        self.assertFalse((e.d / "queue.lock").exists())
+
+    def test_unknown_engine_and_bad_fields_to_bad_when_busy(self):
+        GAUGE["in_flight"] = {"a3b": 99}
+        e = self.env
+        for s in ("good", "unk", "short"): e.brief(s)
+        e.add_pending([e.row("unk", "nope"), "short /c x 01M a3b M s", e.row("good")])
+        e.run()
+        bad = (e.d / "pending.txt.bad").read_text().splitlines()
+        self.assertEqual(len(bad), 2); self.assertEqual(e.pending(), [e.row("good")])
+
+    def test_command_failures_recorded(self):
+        e = self.env; e.brief("j1"); e.add_pending([e.row("j1")])
+        fail = lambda msg, rc: [sys.executable, "-c",
+                                f"import sys; print({msg!r}, file=sys.stderr); sys.exit({rc})"]
+        e.cfg["harvest_cmd"] = fail("boom harvest", 3)
+        e.cfg["filler_cmd"] = fail("boom filler", 2)
+        e.write_cfg()
+        out = json.loads(e.run().stdout)
+        by = {x["cmd"]: x for x in out["errors"]}
+        self.assertEqual((by["harvest_cmd"]["rc"], by["harvest_cmd"]["error"]), (3, "boom harvest"))
+        self.assertEqual((by["filler_cmd"]["rc"], by["filler_cmd"]["error"]), (2, "boom filler"))
+
+    def test_pending_low_notify_once_and_recover(self):
+        e = self.env; e.cfg.update(batch_max=1, pending_low=2); e.write_cfg()
+        for s in ("j1", "j2", "j3"): e.brief(s)
+        e.add_pending([e.row(s) for s in ("j1", "j2", "j3")])
+        e.run()  # 剩 2，不低於門檻
+        self.assertFalse(e.notify_log.exists())
+        e.run()  # 剩 1，通知一次
+        self.assertIn("待放剩 1 件", e.notify_log.read_text())
+        e.run()  # 剩 0，解除旗標、不再通知
+        self.assertEqual(e.notify_log.read_text().count("待放剩"), 1)
+        e.brief("k1"); e.brief("k2"); e.add_pending([e.row("k1", "glimmer"), e.row("k2", "27b")])
+        e.run()  # 剩 1，再通知
+        self.assertEqual(e.notify_log.read_text().count("待放剩"), 2)
 
     def test_dry_run_no_changes(self):
         e = self.env; e.brief("j1"); e.add_pending([e.row("j1")])
@@ -213,6 +298,72 @@ class StandbyTest(unittest.TestCase):
         e.run()
         self.assertEqual(e.pending(), [])
         self.assertEqual(len((e.d / "pending.txt.bad").read_text().splitlines()), 1)
+
+    def test_pause_inside_blocks_and_other_engine_places(self):
+        e = self.env; until = self.set_pause("a3b", -30, 60)
+        e.brief("j1"); e.brief("j2")
+        e.add_pending([e.row("j1", "a3b"), e.row("j2", "glimmer")]); r = e.run()
+        self.assertEqual([q.split()[0] for q in e.queue()], ["j2"])
+        self.assertIn(f"停收到 {until}", r.stdout)
+
+    def test_pause_lead_blocks(self):
+        e = self.env; self.set_pause("a3b", 10, 120)
+        e.brief("j1"); e.add_pending([e.row("j1")]); e.run()
+        self.assertEqual(e.queue(), [])
+
+    def test_pause_after_resumes(self):
+        e = self.env; self.set_pause("a3b", -120, -10)
+        e.brief("j1"); e.add_pending([e.row("j1")]); e.run()
+        self.assertEqual(len(e.queue()), 1)
+
+    def test_pause_cross_midnight(self):
+        e = self.env
+        now = datetime.now(timezone.utc)
+        start = now.replace(hour=23, minute=0, second=0, microsecond=0)
+        if start < now: start += timedelta(days=1)
+        e.cfg["engine_paused"] = {"a3b": [[start.isoformat(), (start + timedelta(hours=2)).isoformat()]]}
+        e.cfg["pause_lead_min"] = 2000; e.write_cfg()
+        e.brief("j1"); e.add_pending([e.row("j1")]); e.run()
+        self.assertEqual(e.queue(), [])
+
+    def test_pause_invalid_blocks_and_notifies_once(self):
+        e = self.env; e.cfg["engine_paused"] = {"a3b": [["bad", "2026-01-01T00:00:00+00:00"]]}; e.write_cfg()
+        e.brief("j1"); e.brief("j2"); e.add_pending([e.row("j1", "a3b"), e.row("j2", "glimmer")])
+        e.run(); e.run()
+        self.assertEqual([q.split()[0] for q in e.queue()], ["j2"])
+        self.assertEqual(len(e.notify_log.read_text().splitlines()), 1)
+
+    def test_pause_backend_missing_blocks_other_places(self):
+        GAUGE["missing"] = {"a3b"}
+        e = self.env; e.brief("j1"); e.brief("j2")
+        e.add_pending([e.row("j1", "a3b"), e.row("j2", "glimmer")]); e.run()
+        self.assertEqual([q.split()[0] for q in e.queue()], ["j2"])
+
+    def test_pause_backend_not_up_blocks(self):
+        GAUGE["state"] = {"a3b": "down"}
+        e = self.env; e.brief("j1"); e.add_pending([e.row("j1")]); e.run()
+        self.assertEqual(e.queue(), [])
+
+    def test_pause_failure_goes_to_replay_not_fail_ratio(self):
+        e = self.env
+        now = datetime.now(timezone.utc)
+        start, end = now - timedelta(hours=2), now + timedelta(hours=1)
+        e.cfg["engine_paused"] = {"a3b": [[start.isoformat(), end.isoformat()]]}; e.write_cfg()
+        st = {"placed": {"old1": {"engine": "a3b", "placed_at": (start - timedelta(hours=1)).isoformat()}},
+              "counted": {}, "fail_streak": 0, "fail_buffer": [], "bad_count": 0, "notified": {}, "last_run": None}
+        (e.d / "state.json").write_text(json.dumps(st))
+        (e.d / "results" / "old1.impl.json").write_text(
+            json.dumps({"status": "failed", "ended_at": (start + timedelta(minutes=30)).isoformat()}))
+        e.add_pending([])
+        e.run(); e.run()
+        self.assertEqual((e.d / "pending.txt.replay").read_text().splitlines(), ["old1"])
+        self.assertEqual(e.state()["fail_buffer"], [])
+        self.assertFalse((e.d / "stop").exists())
+
+    def test_status_shows_pause(self):
+        e = self.env; until = self.set_pause("a3b", -30, 60)
+        out = json.loads(e.run("--status").stdout)
+        self.assertTrue(out["paused"]["a3b"]["paused"]); self.assertEqual(out["paused"]["a3b"]["until"], until)
 
     def test_status(self):
         e = self.env; e.brief("j1"); e.add_pending([e.row("j1")])

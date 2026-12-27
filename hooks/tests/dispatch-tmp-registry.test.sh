@@ -224,7 +224,15 @@ OUT="$(cd "$SBX" && PATH="$BWRAP_BIN:$REL_G4/bin:$PATH" TMPDIR="$TEST_TMP/nest-t
   --branch feat/tmpreg-g4 --prompt-file "$PROMPT" 2>&1)"; EXIT=$?
 assert_contains "$OUT" "NOTE — worktree moved outside repo working tree:" "g4: nested bwrap worktree moved (rc $EXIT)"
 _FIRST_NAME="$(grep -o -- '--name [^ ]*' "$TMP_OWNER_LOG" | head -1 | awk '{print $2}')"
-assert_file_absent "$INSIDE_PARENT/$_FIRST_NAME" "g4: first registered outer not left after second allocation"
+if [ -z "$_FIRST_NAME" ]; then
+  # An empty capture would silently turn the assert below into a check of
+  # $INSIDE_PARENT itself (always present) — a misleading "outer not left"
+  # red that names the wrong thing. Fail plainly instead, and carry the
+  # dispatch's terminal line so the rc cause is readable from the failure.
+  fail "g4: first registered outer not left after second allocation: --name never logged in $TMP_OWNER_LOG (dispatch died before the first registry call? rc $EXIT; terminal line: $(printf '%s' "$OUT" | tail -n 1))"
+else
+  assert_file_absent "$INSIDE_PARENT/$_FIRST_NAME" "g4: first registered outer not left after second allocation"
+fi
 git -C "$SBX" branch -D feat/tmpreg-g4 >/dev/null 2>&1 || true
 fi
 

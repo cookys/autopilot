@@ -22789,6 +22789,13 @@ dispatch_detached_run() {
       _wt_read_schema2_marker _wt_record_retention _wt_residue_lease_hours \
       _wt_removal_log_script _wt_check_live_or_log_skip _wt_log_removal \
       dispatch_residue_closeout target_release_step _target_release_record _lane_hook_state_dir _lane_hook_write_receipt lane_after_run_hook fleet_relay_step _ticket_lock_owned _ticket_lock_family_pid _ticket_lock_release _digest_lock_note _digest_lock_release _resume_on_timeout_eligible clean_worktree_artifacts collapse_worktree_after_release _fleet_run_nolock 2>/dev/null || true
+    # Temp-registry outer cleanup (scripts/lib/worktree-reap.sh, Fleet-Task
+    # 01MAKH45BHW3V48XM9N67PB209): the carried reapers (reap_worktree,
+    # reap_worktree_minimal) drop the registered outer dir through these two
+    # after a successful removal; the child sources the state file, not the lib,
+    # so a missing name degrades the drop to "command not found" and the outer
+    # stays behind.
+    declare -f _wt_tmp_registry_cleanup_dir _wt_tmp_registry_cleanup_outer 2>/dev/null || true
     # Memory cap (01MAKQK7M6B8X0KF897WM3HM6Q, oom counter 01MAMZ6M6HPM97Y6FGMZVQ1KW1):
     # run_worker calls scope_memory_args_into / scope_memory_wrap_prepare /
     # scope_memory_read_oom_kills inside the detached child, and the child sources this

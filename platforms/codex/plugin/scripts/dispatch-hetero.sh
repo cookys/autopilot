@@ -10924,8 +10924,10 @@ set_runner_flags
 # which carries the diff as text. Exam isolation itself (mounts, git packing, exam
 # flow) is untouched by this refusal.
 if [ "${SANDBOX:-off}" = "bwrap" ] && { [ "${SANDBOX_ROOT:-host}" = "exam" ] || [ "${IS_OPENCODE:-0}" -eq 1 ]; }; then
-  _sealed_review_role="${PACE_ROLE:-${AUTOPILOT_DISPATCH_ROLE:-implementer}}"
-  if dispatch_is_review_class || [[ "${_sealed_review_role,,}" == review* || "${_sealed_review_role,,}" == readback ]]; then
+  # Both role variables are checked independently: a non-empty PACE_ROLE must not mask a review-class seat role.
+  _sealed_role_pr="${PACE_ROLE:-}"
+  _sealed_role_dr="${AUTOPILOT_DISPATCH_ROLE:-}"
+  if dispatch_is_review_class || [[ "${_sealed_role_pr,,}" == review* || "${_sealed_role_pr,,}" == readback || "${_sealed_role_dr,,}" == review* || "${_sealed_role_dr,,}" == readback ]]; then
     die_precondition "密封沙箱沒有審查底版（git 目錄只打包 HEAD），引擎看不到差異；唯讀審查請改用 scripts/dispatch-review.sh，差異用文字帶入"
   fi
 fi

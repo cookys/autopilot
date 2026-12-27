@@ -211,6 +211,42 @@ else
   assert_eq "0" "0" "sealed review refusal via env role never starts an engine"
 fi
 
+# ── refusal: a non-empty PACE_ROLE must not mask a review-class seat role ──
+# The script resets env PACE_ROLE at startup, so the masking path is reachable only
+# through --pace-role. dispatch_is_review_class catches exactly "reviewer", so the
+# reviewer row is the regression guard (always refused); the readback row is the
+# red-before-green control: before the fix PACE_ROLE=implementer masked
+# AUTOPILOT_DISPATCH_ROLE=readback in _sealed_review_role and the dispatch slipped
+# through. The refusal now checks both role variables independently.
+for SEALREV_MASK in reviewer readback; do
+  WT_BEFORE="$(ls -A "$WTPARENT" | LC_ALL=C sort)"
+  rm -f "$TEST_WORK/argv-sealrev-engine"
+  RC=0
+  OUT="$(cd "$SBX" && env -u AUTOPILOT_FLEET_TASK \
+    AUTOPILOT_ENDPOINT_GLM_LOCAL_URL="http://127.0.0.1:9" \
+    ANTHROPIC_BASE_URL="http://127.0.0.1:9" ANTHROPIC_AUTH_TOKEN="fake-sealrev-mask-$SEALREV_MASK-token-$$" \
+    AUTOPILOT_DISPATCH_ROLE="$SEALREV_MASK" \
+    PATH="$SEALREV_BIN:$PATH" \
+    "$SCRIPT" --no-verify-tip --no-verify-reason test-stub-scores-own-output --runner local --model GLM-5.3-Flash --endpoint glm_local \
+    --pace-role implementer \
+    --prompt-file "$PROMPT" --context-window off --branch "feat/sealed-review-mask-$SEALREV_MASK" \
+    --worktree-parent "$WTPARENT" 2>"$TEST_TMP/sealrev-mask-$SEALREV_MASK.err")" || RC=$?
+  printf '%s\n' "$OUT" > "$TEST_TMP/sealrev-mask-$SEALREV_MASK.out"
+  result_json "$TEST_TMP/sealrev-mask-$SEALREV_MASK.out" > "$TEST_TMP/sealrev-mask-$SEALREV_MASK.json"
+  assert_eq "$RC" "2" "PACE_ROLE=implementer + AUTOPILOT_DISPATCH_ROLE=$SEALREV_MASK on the sealed route exits 2 (stderr $(tail -c 200 "$TEST_TMP/sealrev-mask-$SEALREV_MASK.err"))"
+  assert_eq "$(jget "$TEST_TMP/sealrev-mask-$SEALREV_MASK.json" status)" "precondition_failed" "sealed review refusal (mask=$SEALREV_MASK) reports precondition_failed"
+  assert_eq "$(jget "$TEST_TMP/sealrev-mask-$SEALREV_MASK.json" worktree)" "null" "sealed review refusal (mask=$SEALREV_MASK) reports no worktree"
+  assert_contains "$(cat "$TEST_TMP/sealrev-mask-$SEALREV_MASK.err")$(cat "$TEST_TMP/sealrev-mask-$SEALREV_MASK.json")" "dispatch-review.sh" "sealed review refusal (mask=$SEALREV_MASK) names scripts/dispatch-review.sh"
+  assert_contains "$(cat "$TEST_TMP/sealrev-mask-$SEALREV_MASK.err")$(cat "$TEST_TMP/sealrev-mask-$SEALREV_MASK.json")" "$SEALREV_FRAGMENT" "sealed review refusal (mask=$SEALREV_MASK) states the reason"
+  WT_AFTER="$(ls -A "$WTPARENT" | LC_ALL=C sort)"
+  assert_eq "$WT_AFTER" "$WT_BEFORE" "sealed review refusal (mask=$SEALREV_MASK) creates no worktree"
+  if [ -e "$TEST_WORK/argv-sealrev-engine" ]; then
+    fail "sealed review refusal (mask=$SEALREV_MASK) still started the fake engine"
+  else
+    assert_eq "0" "0" "sealed review refusal (mask=$SEALREV_MASK) never starts an engine"
+  fi
+done
+
 # ── control (照跑): the same sealed route does NOT block an ordinary implementer
 # brief, and an explicit --sandbox-root exam dispatch is NOT blocked by it either.
 # Only the refusal fragment's absence is asserted; everything after the refusal

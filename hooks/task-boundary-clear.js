@@ -102,6 +102,21 @@ function onStop(payload) {
     updateState(p.lib, p.file, (cur) => { if (cur.boundaryPending && cur.boundaryPending.at === st.boundaryPending.at) delete cur.boundaryPending; });
     return;
   }
+  // Eligibility BEFORE the busy return and the handoff gate: below the threshold (or off the
+  // whitelist, or no address) this Stop would end in a skip-below-min / skip-not-included drop
+  // anyway — drop the mark here, so a note written later for another reason can never "cover" a
+  // stale mark and clear a conversation mid-task. Eligible (or unjudgeable) but busy keeps the mark.
+  const tokens = typeof payload.transcript_path === 'string' ? p.lib.readContextTokens(payload.transcript_path) : null;
+  let eligible;
+  try {
+    const { boundaryDecision, seatIncluded } = require('./lib/seat-auto-restart.js');
+    eligible = boundaryDecision(cfg, tokens).clear && seatIncluded(cfg, p.lib.ownerMember());
+  } catch { eligible = null; } // cannot judge: fall through, the gates below stay fail-closed as before
+  if (eligible === false) {
+    const readAt = st.boundaryPending.at; // only THIS mark: one written meanwhile survives
+    updateState(p.lib, p.file, (cur) => { if (cur.boundaryPending && cur.boundaryPending.at === readAt) delete cur.boundaryPending; });
+    return;
+  }
   let busy = true; // fail-closed: any probe failure, or anything but two arrays that are both empty, keeps the mark
   try {
     const sec = inFlightSource({ timeoutMs: 1500, cwd: payload.cwd || process.cwd(), env: process.env, sessionId: p.sid });
@@ -114,20 +129,6 @@ function onStop(payload) {
     }
   } catch { busy = true; }
   if (busy) return; // keep the mark; the next Stop retries
-  const tokens = typeof payload.transcript_path === 'string' ? p.lib.readContextTokens(payload.transcript_path) : null;
-  // Eligibility BEFORE the handoff gate: below the threshold (or off the whitelist, or no address) this
-  // Stop would end in a skip-below-min / skip-not-included drop anyway — drop the mark here, so a note
-  // written later for another reason can never "cover" a stale mark and clear a conversation mid-task.
-  let eligible;
-  try {
-    const { boundaryDecision, seatIncluded } = require('./lib/seat-auto-restart.js');
-    eligible = boundaryDecision(cfg, tokens).clear && seatIncluded(cfg, p.lib.ownerMember());
-  } catch { eligible = null; } // cannot judge: fall through, the gates below stay fail-closed as before
-  if (eligible === false) {
-    const readAt = st.boundaryPending.at; // only THIS mark: one written meanwhile survives
-    updateState(p.lib, p.file, (cur) => { if (cur.boundaryPending && cur.boundaryPending.at === readAt) delete cur.boundaryPending; });
-    return;
-  }
   // Handoff gate (same judgment as context-land-gate, never mtime): the store must hold a qualified model
   // section newer than the mark (gateStatus + noteCovers). A session with no fleet seat has no store to
   // judge and never clears. A gate read failure keeps the mark (fail-closed, like the probe above).

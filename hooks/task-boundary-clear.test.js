@@ -103,6 +103,16 @@ test('below 100k at the Stop: no clear (negative control); only done marks; thre
   } finally { for (const x of [lo, inp, hiMin, off]) fs.rmSync(x.dir, { recursive: true, force: true }); }
 });
 
+test('busy but below the threshold: the mark is dropped (eligibility judged before the busy return)', () => {
+  const t = setup(90_000, {}, { busy: true });
+  try {
+    t.done();
+    t.stop();
+    assert.deepEqual(t.argv(), [], 'no clear');
+    assert.equal(t.state().boundaryPending, undefined, 'ineligible mark must not survive a busy Stop');
+  } finally { fs.rmSync(t.dir, { recursive: true, force: true }); }
+});
+
 test('G4: HANDOFF_BG_COMMANDS_FILE set but corrupt or missing: unreadable source is busy, no clear', () => {
   for (const mode of ['corrupt', 'missing']) {
     const t = setup(130_000, {}, { busy: true });

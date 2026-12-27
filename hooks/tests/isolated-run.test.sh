@@ -1188,6 +1188,7 @@ assert_contains "$OUT" "fd9-stdin-line" "stdin content still reaches the command
 # --- PID namespace: outer sleep invisible; inner signal cannot reach it -----
 sleep 30 & OUTER_SLEEP=$!
 _ISO_OWN_PIDS+=("$OUTER_SLEEP")
+# allow-full-ps: one-off test probe — enumerates the inner PID namespace's own (bounded) process table to prove the outer sleep pid is invisible from inside; the enumeration IS the assertion, a known-pid /proc walk cannot prove it
 OUT="$(timeout -k 5 30 bash "$ISO" -- sh -c 'ps -eo pid,comm 2>/dev/null || ls /proc' 2>/dev/null || true)"
 # The outer sleep PID must not appear in the inner process listing.
 case " $OUT " in
@@ -1453,6 +1454,7 @@ else
   esac
   sleep 30 & MUT_SLEEP=$!
   _ISO_OWN_PIDS+=("$MUT_SLEEP")
+  # allow-full-ps: negative-control probe — the un-isolated mutant must see the outer sleep pid in its visible table; the enumeration IS the assertion, a known-pid /proc walk cannot prove visibility
   MOUT="$(timeout -k 5 60 bash "$MUTANT" -- sh -c 'ps -eo pid= 2>/dev/null || ls /proc' 2>/dev/null || true)"
   _found=0
   while IFS= read -r _line; do
@@ -1831,6 +1833,7 @@ else
   esac
   sleep 30 & MUT2_SLEEP=$!
   _ISO_OWN_PIDS+=("$MUT2_SLEEP")
+  # allow-full-ps: negative-control probe — the un-isolated mutant must see the outer sleep pid in its visible table; the enumeration IS the assertion, a known-pid /proc walk cannot prove visibility
   MOUT="$(timeout -k 5 60 bash "$MUTANT2" --workdir "$FAKE_WORK" -- sh -c 'ps -eo pid= 2>/dev/null || ls /proc' 2>/dev/null || true)"
   _found=0
   while IFS= read -r _line; do

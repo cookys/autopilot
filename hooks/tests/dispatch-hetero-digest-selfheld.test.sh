@@ -231,6 +231,7 @@ stop_dispatch_group() { # <label> <pgid> <run-id>
     sleep 0.1
   done
   if kill -0 -- "-$pgid" 2>/dev/null; then
+    # allow-full-ps: one-off teardown diagnostic — lists survivors of the just-KILLed dispatch group by pgid; group membership is unknowable without a whole-table walk, and this runs only on the failure path
     remaining="$(ps -eo pid=,pgid=,stat=,args= 2>/dev/null | awk -v g="$pgid" '$2 == g { print }')"
     echo "FAIL $label: dispatch group $pgid still alive after KILL: ${remaining:-?}" >&2
     return 1

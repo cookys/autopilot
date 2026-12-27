@@ -293,7 +293,8 @@ const OPERATOR_FROM_RE = /(?:^|\/)operator$/;
 // { disposition, rule } or null when the prefix is unknown (falls through to later rules).
 function classifyCourierItem(item) {
   const id = String((item && (item.message_id || item.id)) || '');
-  const first = String((item && item.content) || '').split('\n')[0].trim();
+  // Fleet notifications carry leading blank lines; the prefix is on the first non-empty line.
+  const first = String((item && item.content) || '').split('\n').map((l) => l.trim()).find((l) => l !== '') || '';
   if (/^result-wake-/.test(id) || /^\[fleet result\]/i.test(first)) {
     return { disposition: 'pending_decision', rule: 'courier_result' };
   }

@@ -12,8 +12,10 @@
 #       session-start quoting assertions read '';
 #   (c) the same change removed the first-line sentence from the startup context (session-start.js:133-135: the brief
 #       first line is enforced at dispatch time by dispatch-model-guard), so the wording pin's "a message whose first
-#       line is [待決回覆]" phrase no longer occurs -> "bad". The wording assertion now pins the marker-semantics line
-#       the context does state and still rejects the old false "starting with" claim (see the wording section).
+#       line is [待決回覆]" phrase no longer occurs -> "bad". The wording assertion keeps the marker-semantics line
+#       the context does state and still rejects the old false "starting with" claim, and separately pins the
+#       first-line position constraint at its enforcement point (advisory-relay.js closeDecideReply) — see the
+#       wording section. Checking act/close alone would lose that position constraint.
 . "$(dirname "$0")/lib.sh"
 
 GUARD_SRC="$REPO_ROOT/hooks/owner-question-guard.js"
@@ -111,6 +113,9 @@ assert_eq "$PLAIN_START" "ok" "session-start: a path without spaces stays unquot
 # still state is what the marker DOES — "[待決回覆]: act; cards close." (session-start.js:158,162) — which matches
 # the real close rule (hooks/advisory-relay.js closeDecideReply: cards close only when the FIRST line is exactly
 # [待決回覆], not merely when a message "starts with" it), and the false old claim must not return.
+# The position constraint itself is pinned at the enforcement point, not dropped: closeDecideReply must gate
+# on an exact first-line comparison (lines[0] !== DECIDE_REPLY_HEAD), never on a startsWith/includes anywhere
+# in the prompt. An act/close-only pin would pass even if that gate were relaxed to "marker anywhere".
 WORD="$(HOME="$TEST_TMP" node -e '
 const { buildBaseContext } = require(process.argv[1]);
 const t = buildBaseContext("/tmp");
@@ -119,6 +124,14 @@ const bad = t.includes("starting with [待決回覆]");
 process.stdout.write(good && !bad ? "ok" : "bad");
 ' "$START_SRC")"
 assert_eq "$WORD" "ok" "session-start names the reply marker's act/close semantics and drops the starting-with claim"
+FIRST_LINE="$(node -e '
+const fs = require("fs");
+const src = fs.readFileSync(process.argv[1], "utf8");
+const exactFirstLine = src.includes("if (lines[0] !== DECIDE_REPLY_HEAD) return;");
+const relaxed = /startsWith\(DECIDE_REPLY_HEAD\)|includes\(DECIDE_REPLY_HEAD\)|indexOf\(DECIDE_REPLY_HEAD\)/.test(src);
+process.stdout.write(exactFirstLine && !relaxed ? "ok" : "bad");
+' "$REPO_ROOT/hooks/advisory-relay.js")"
+assert_eq "$FIRST_LINE" "ok" "advisory-relay closes only when [待決回覆] is exactly the first line"
 
 # --- shared buffer ---
 BUF="$(node -e '

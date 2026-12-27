@@ -111,6 +111,59 @@ test('guardtool3 registered counter reads one own transcript', () => {
   allowed(run(base));
 });
 
+test('guarddoc1 quoted data and surrounding commands', async (t) => {
+  const repo = fs.mkdtempSync(path.join(cwd, 'guarddoc1-'));
+  fs.mkdirSync(path.join(repo, 'tests'));
+  fs.mkdirSync(path.join(repo, 'bin'));
+  fs.writeFileSync(path.join(repo, 'tests/seat-launch.bats'), `echo x > ${home}/.claude/settings.json\n`);
+  fs.writeFileSync(path.join(repo, 'bin/gate-run.sh'), '#!/bin/bash\nargs="$*"\nssh build-host "$args"\n');
+  const run = command => call('Bash', { command: `cd ${repo}; ${command}` });
+  const script = 'bash tests/seat-launch.bats';
+  const edit = `python3 - <<'E'
+s = open('bin/x').read()
+s = s.replace('a', '${script}')
+open('bin/x', 'w').write(s)
+E
+git commit -qam x`;
+  const gate = `${edit}\nGATE_EXEC=1 timeout 3000 bin/gate-run.sh ${'a'.repeat(40)} tests/seat-launch.bats tests/lint.bats`;
+  const literal = edit.replace('s = open', "text = 'python<tests/seat-launch.bats'\ns = open");
+  await t.test('original edit', () => allowed(run(edit)));
+  await t.test('literal in edit', () => allowed(run(literal)));
+  await t.test('edit followed by gate', () => {
+    allowed(run(gate));
+    allowed(run(gate.replace(edit, literal)));
+  });
+  const runner = `bin/gate-run.sh ${'a'.repeat(40)} tests/seat-launch.bats`;
+  const background = out => `(GATE_EXEC=1 setsid timeout 3000 ${runner} tests/lint.bats > ${out} 2>&1 </dev/null; echo "rc=$?" >> ${out}) & sleep 1`;
+  const settings = path.join(home, '.claude/settings.json');
+  await t.test('setsid gate', () => allowed(run(`(setsid ${runner})`)));
+  await t.test('background setsid gate', () => allowed(run(background(path.join(repo, 'gate.log')))));
+  for (const option of ['-c', '--ctty', '-f', '--fork', '-w', '--wait', '--']) {
+    await t.test(`setsid ${option}`, () => allowed(run(`(setsid ${option} ${runner})`)));
+  }
+  for (const command of [
+    `(setsid ${script})`, `setsid -f ${script}`, `(setsid timeout 9 ${script})`,
+    '(setsid tests/seat-launch.bats)', `(setsid cat ${settings})`, background(settings),
+    `(setsid -f --unknown ${runner})`,
+  ]) {
+    await t.test(`deny ${command}`, () => denied(run(command)));
+  }
+  const write = `cat > /tmp/z.sh <<'E'\n${script}\nE\n`;
+  for (const [target, next] of [
+    ['Makefile', 'make'], ['package.json', 'npm test'],
+    ['.git/hooks/pre-commit', 'git commit -qam x'], ['z.sh', 'run-parts .'],
+  ]) {
+    await t.test(`write ${target} then ${next}`, () => denied(run(write.replace('/tmp/z.sh', target) + next)));
+  }
+  for (const next of ['bash /tmp/z.sh', '. /tmp/z.sh', 'chmod +x /tmp/z.sh; /tmp/z.sh']) {
+    denied(run(write + next));
+  }
+  denied(run(script));
+  denied(run(edit + '; ' + script));
+  denied(run(`bash <<'E'\n${script}\nE`));
+  denied(run(edit.replace("<<'E'", `<<'E' > ${home}/.claude/settings.json`)));
+});
+
 test('incident: Read of another home .claude settings is denied', () => denied(call('Read', { file_path: `${operator}/.claude/settings.json` })));
 test('own project transcript allowed, other project transcript denied', () => {
   allowed(call('Read', { file_path: `${home}/.claude/projects/${ownHash}/abc.jsonl` }));

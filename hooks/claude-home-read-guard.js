@@ -2371,7 +2371,7 @@ function unwrapCommand(ws, depth = 0) {
   };
   while (i < ws.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(ws[i])) recordAssign(ws[i++]);
   let cmd = path.basename(ws[i] || '');
-  while (['env','timeout','nice','nohup','command','xargs','sudo'].includes(cmd)) {
+  while (['env','timeout','nice','nohup','setsid','command','xargs','sudo'].includes(cmd)) {
     const wrapper = cmd; i++;
     if (wrapper === 'env') {
       while (i < ws.length && ws[i].startsWith('-')) {
@@ -2384,6 +2384,12 @@ function unwrapCommand(ws, depth = 0) {
         else if (opt === '-C' || opt === '--chdir') i++;
       }
       while (i < ws.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(ws[i])) recordAssign(ws[i++]);
+    } else if (wrapper === 'setsid') {
+      let next = i;
+      while (ws[next]?.startsWith('-') && ['-c','--ctty','-f','--fork','-w','--wait'].includes(ws[next])) next++;
+      if (ws[next] === '--') next++;
+      else if (ws[next]?.startsWith('-')) { i--; break; }
+      i = next;
     } else if (wrapper === 'timeout') {
       while (i < ws.length && ws[i].startsWith('-')) { const opt = ws[i++]; if (['-k','--kill-after','-s','--signal','--foreground'].includes(opt) && ws[i]) i++; }
       if (ws[i]) i++;
@@ -4205,6 +4211,23 @@ function registeredCounter(command, scriptPath, payload, pins) {
   } catch { return false; }
 }
 
+// Only change the outer command split. Preserve offsets and the original text for
+// stdin, redirects and path checks. Ambiguous headers and terminators fall back.
+function quotedDataView(command, payload) {
+  if (!command.includes('<<')) return command;
+  const nl = command.indexOf('\n');
+  if (nl < 0) return command;
+  const header = /^[ \t]*(?:cd[ \t]+([\w./-]+)[ \t]*(?:;|&&)[ \t]*)?(?:python3?|node)(?:[ \t]+-)?[ \t]*<<[ \t]*(['"])(\w+)\2[ \t]*$/.exec(command.slice(0, nl));
+  if (!header) return command;
+  const [, dir, , tag] = header;
+  const end = command.indexOf('\n' + tag, nl);
+  if (end <= nl || (command[end + tag.length + 1] || '\n') !== '\n') return command;
+  const body = command.slice(nl + 1, end);
+  if (/subprocess|os\s*\.\s*(?:system|popen|exec|spawn)|pty|child_process|exec|eval|__import__|importlib|runpy|compile|spawn|require|\\|\x60/i.test(body)) return command;
+  const here = dir ? { ...payload, cwd: path.resolve(payload.cwd || process.cwd(), dir) } : payload;
+  if (textWriteDecision(body, here) || textWriteDecision(body, here, { reads: true })) return command;
+  return command.slice(0, nl + 1) + body.replace(/[^\n]/g, ' ') + command.slice(end);
+}
 function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_EXPAND_TIMEOUT_MS, forceComposed = false, pins = COUNTER_PINS) {
   // 01MAHJ9DHE0ZHNA2NJV09P8M1R: the own project is decided by the tool call's starting payload
   // (CLAUDE_PROJECT_DIR and the cwd it started with), never by a cd inside the command. Nested
@@ -4306,7 +4329,7 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
     }
   }
   const homes = protectedHomes(); let cwd = payload.cwd || process.cwd(); let entered = null;
-  const parts = splitCommandsWithSeps(command);
+  const parts = splitCommandsWithSeps(depth ? command : quotedDataView(command, payload));
   const segments = parts.map((p) => p.text);
   const casePatterns = casePatternItems(command, parts);
   // Composition is a property of ONE command, not of the whole text (01MA2PNGPK87CS0JBGD2CXVKJ3). Testing the
@@ -4327,7 +4350,10 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
     // definition itself is never judged. The body is judged where a CALL consumes it — see the fn-consumer
     // block below (grok review fn-consumer-skips-pattern, 01MA2PNGPK87CS0JBGD2CXVKJ3).
     if (definesShellFunctions(words(segment))) continue;
-    let ws = words(segment); if (!ws.length) continue;
+    // words() keeps subshell delimiters attached to the wrapper and last operand.
+    const invocation = /^\(\s*(?:\w+=\S+\s+)*setsid\s/.test(segment)
+      ? segment.slice(1).replace(/\)$/, '') : segment;
+    let ws = words(invocation); if (!ws.length) continue;
     // A compound-command keyword (`then asg`, `do asg`, `else asg`) leads the first command of its block: judge that command, not the keyword.
     let kw = 0; while (kw < ws.length - 1 && (ws[kw] === 'then' || ws[kw] === 'do' || ws[kw] === 'else')) kw++;
     if (kw) ws = ws.slice(kw);

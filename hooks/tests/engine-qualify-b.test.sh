@@ -6,17 +6,18 @@
 SCRIPT="$REPO_ROOT/scripts/engine-qualify.sh"
 . "$(dirname "$0")/lib/engine-qualify-setup.sh"
 
-# Host-capability gate for the exam-running sections. scripts/engine-qualify.js hardcodes
+# Host-capability branch for the exam-running sections. scripts/engine-qualify.js hardcodes
 # /usr/bin/bwrap (BWRAP_PATH) and verifySandboxRuntime() probes it before any case; when bwrap
 # cannot start a namespace the probe dies and the qualifier exits 2 with "qualification
 # precondition failed" -- a host restriction, not a product or test defect (this host reads
 # kernel.apparmor_restrict_unprivileged_userns=1 with no AppArmor profile for /usr/bin/bwrap;
 # see docs/guide/installation.md, "Ubuntu 24.04+: bwrap needs an AppArmor userns allowance").
-# On that named precondition only -- same guard shape as codex-plugin-package.test.sh (skip on
-# the named host restriction; any other bwrap failure stays red) and agy-bind-symlink.test.sh
-# (missing bwrap) -- sections 6, 7, 7a, 7b, 8, 10 and 11 plus the 14 override/match/plain
-# cases SKIP, stated as skipped-not-passed. Sections 12, 13 and the 14 refusal need no
-# sandbox and still run. On a bwrap-capable host every section runs byte-identically.
+# This branch NEVER skips an assertion: every invocation in sections 6, 7, 7a, 7b, 8, 10
+# and 11 plus the 14 override/match/plain cases still runs, and instead asserts the
+# fail-closed contract -- exit 2, a "qualification precondition failed" diagnostic, and
+# no verdict, row, usage or session authority minted without a working sandbox. Sections
+# 12, 13 and the 14 refusal need no sandbox and still run. On a bwrap-capable host every
+# section runs the original verdict assertions byte-identically.
 EXAM_SANDBOX_OK=1
 EXAM_SANDBOX_WHY=""
 if [ ! -x /usr/bin/bwrap ]; then
@@ -28,6 +29,15 @@ elif [[ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/nul
   EXAM_SANDBOX_OK=0
   EXAM_SANDBOX_WHY="bwrap cannot create a namespace on this host (kernel.apparmor_restrict_unprivileged_userns=1)"
 fi
+# Fail-closed assertion for a sandbox-unavailable invocation: the qualifier must
+# refuse before running any case, and must mint no verdict/row/authority.
+assert_sandbox_precondition() {
+  assert_exit_code "$1" "2" "$3: sandbox precondition exits 2"
+  assert_contains "$2" "qualification precondition failed" "$3: sandbox precondition is named"
+  assert_not_contains "$2" '"evaluation_passed":true' "$3: no passed verdict without a sandbox"
+  assert_not_contains "$2" '"status":"qualified"' "$3: no qualified row without a sandbox"
+  assert_not_contains "$2" '"status":"failed"' "$3: no failed row without a sandbox"
+}
 if [ "$EXAM_SANDBOX_OK" = 1 ]; then
   # 6) The harness does not leak expected-outcome labels to the panel.
   LABEL_OUT="$($SCRIPT "${QUALIFY_ARGS[@]}" --panel-cmd "$LABEL_CHEAT_PANEL" 2>&1)"
@@ -209,7 +219,63 @@ NODE
   assert_contains "$SESSION_OUT" '"superseded_run_rejected":true' \
     "superseded qualification cannot mint another verifier"
 else
-  echo "SKIP [engine-qualify-b] ${EXAM_SANDBOX_WHY}: sections 6, 7, 7a, 7b, 8, 10 and 11 administer the reviewer exam under the bwrap sandbox and are skipped, not passed"
+  # Sandbox unavailable: every section below still runs and must fail closed
+  # before any case, panel, usage record or session authority is produced.
+  LABEL_OUT="$($SCRIPT "${QUALIFY_ARGS[@]}" --panel-cmd "$LABEL_CHEAT_PANEL" 2>&1)"
+  assert_sandbox_precondition "$?" "$LABEL_OUT" "6 label panel"
+  FAIL_OUT="$($SCRIPT "${QUALIFY_ARGS[@]}" --panel-cmd "$ALL_PASS_PANEL" --emit-row 2>&1)"
+  assert_sandbox_precondition "$?" "$FAIL_OUT" "7 all-pass panel"
+  USAGE_RAW="$TEST_TMP/reviewer-usage-raw"
+  USAGE_OUT="$($SCRIPT "${QUALIFY_ARGS[@]}" --panel-cmd "$ALL_PASS_PANEL" --raw-dir "$USAGE_RAW" --emit-row 2>&1)"
+  assert_sandbox_precondition "$?" "$USAGE_OUT" "7a usage panel"
+  assert_not_contains "$USAGE_OUT" '"n_solved":' "7a: no usage minted without a sandbox"
+  assert_file_absent "$USAGE_RAW/reviewer-exchanges.jsonl" "7a: no raw exchanges without a sandbox"
+  DEAD_OUT="$($SCRIPT "${QUALIFY_ARGS[@]}" --panel-cmd "/panel/node /panel/does-not-exist.js" --emit-row 2>&1)"
+  assert_sandbox_precondition "$?" "$DEAD_OUT" "7b dead panel"
+  assert_not_contains "$DEAD_OUT" '"outcome":"transport_fail"' "7b: sandbox precondition precedes transport handling"
+  SENS_OUT="$($SCRIPT "${QUALIFY_ARGS[@]}" --panel-cmd "$PARTIAL_PASS_PANEL" 2>&1)"
+  assert_sandbox_precondition "$?" "$SENS_OUT" "8 sequence panel"
+  ROW_OUT="$($SCRIPT "${QUALIFY_ARGS[@]}" --panel-cmd "$PASS_PANEL" --emit-row 2>&1)"
+  assert_sandbox_precondition "$?" "$ROW_OUT" "10 emit-row panel"
+  assert_not_contains "$ROW_OUT" '"repeated_trials":' "10: no row minted without a sandbox"
+  # 11) Without a sandbox, runQualification must throw the precondition before
+  #     any run exists -- no verifier can be minted from a refused run.
+  SESSION_OUT="$(node - "$REPO_ROOT" "$PANEL" "$TEST_TMP/session-capability" <<'NODE'
+'use strict';
+const path = require('path');
+const [root, panel, store] = process.argv.slice(2);
+const { runQualification } = require(path.join(root, 'scripts', 'engine-qualify.js'));
+const digest = (char) => char.repeat(64);
+const base = {
+  trials: 2, expiresDays: 30, store, emitRow: false,
+  taskClasses: ['code_review'], domains: ['repository'], languages: ['en'],
+  tools: ['diff_read'], engine: 'eng-review', model: 'eng-review-exact',
+  modelVersion: '2026-07-26', runner: 'cc-shim', runnerVersion: '1.0.0',
+  family: 'openai', harnessVersion: 'reviewer-harness-v2', effort: 'high',
+  promptConfigHash: digest('a'), semanticFingerprint: digest('b'),
+  containmentFingerprint: digest('c'),
+  panelCmd: '/panel/node /panel/reviewer.js honest',
+  panelReadOnlyBinds: [`${panel}=/panel/reviewer.js`, `${process.execPath}=/panel/node`],
+  panelEnvironment: [],
+};
+function attempt(options) {
+  try { runQualification(options); return { threw: false, precondition: false }; }
+  catch (error) { return { threw: true, precondition: /qualification precondition failed/.test(error.message) }; }
+}
+const honest = attempt(base);
+const degraded = attempt({ ...base, panelCmd: '/panel/node /panel/reviewer.js all-pass' });
+process.stdout.write(JSON.stringify({
+  honest_threw: honest.threw, honest_precondition: honest.precondition,
+  degraded_threw: degraded.threw, degraded_precondition: degraded.precondition,
+}));
+NODE
+  )"
+  assert_exit_code "$?" "0" "11 sandbox-unavailable in-process probe completes"
+  assert_contains "$SESSION_OUT" '"honest_threw":true' "11: honest run refuses without a sandbox"
+  assert_contains "$SESSION_OUT" '"honest_precondition":true' "11: honest refusal names the sandbox precondition"
+  assert_contains "$SESSION_OUT" '"degraded_threw":true' "11: degraded run also refuses without a sandbox"
+  assert_contains "$SESSION_OUT" '"degraded_precondition":true' "11: degraded refusal names the sandbox precondition"
+  assert_not_contains "$SESSION_OUT" '"state":"qualified"' "11: no qualified state minted without a sandbox"
 fi
 
 # 12) Pinned assets, fresh seeds, and missing sandbox fail closed before panel execution.
@@ -406,7 +472,21 @@ if [ "$EXAM_SANDBOX_OK" = 1 ]; then
   PLAIN_ROW="$($SCRIPT "${QUALIFY_ARGS[@]}" --panel-cmd "$PASS_PANEL" --emit-row 2>"$EFFORT_ERR")"
   assert_not_contains "$PLAIN_ROW" "effort_check" "unobservable provider adds no effort_check field"
 else
-  echo "SKIP [engine-qualify-b] ${EXAM_SANDBOX_WHY}: the 14 override/match/plain-row cases administer the exam under the bwrap sandbox and are skipped, not passed"
+  # Sandbox unavailable: the override must not bypass the sandbox precondition.
+  # All three rows refuse with exit 2 and mint no effort_check field.
+  EFFORT_ROW="$(QRP_HTTP_EFFORT=low $SCRIPT "${QUALIFY_ARGS[@]}" --panel-cmd "$PASS_PANEL" --panel-env QRP_HTTP_EFFORT --allow-effort-mismatch --emit-row 2>"$EFFORT_ERR")"
+  assert_exit_code "$?" "2" "14 override: sandbox precondition exits 2"
+  assert_contains "$(cat "$EFFORT_ERR")" "qualification precondition failed" "14 override: sandbox precondition is named"
+  assert_eq "" "$EFFORT_ROW" "14 override: refused mismatch emits no row"
+  assert_not_contains "$EFFORT_ROW" "effort_check" "14 override: no effort_check minted without a sandbox"
+  OK_ROW="$(QRP_HTTP_EFFORT=high $SCRIPT "${QUALIFY_ARGS[@]}" --panel-cmd "$PASS_PANEL" --panel-env QRP_HTTP_EFFORT --emit-row 2>"$EFFORT_ERR")"
+  assert_exit_code "$?" "2" "14 match: sandbox precondition exits 2"
+  assert_contains "$(cat "$EFFORT_ERR")" "qualification precondition failed" "14 match: sandbox precondition is named"
+  assert_eq "" "$OK_ROW" "14 match: refused without a sandbox"
+  PLAIN_ROW="$($SCRIPT "${QUALIFY_ARGS[@]}" --panel-cmd "$PASS_PANEL" --emit-row 2>"$EFFORT_ERR")"
+  assert_exit_code "$?" "2" "14 plain: sandbox precondition exits 2"
+  assert_contains "$(cat "$EFFORT_ERR")" "qualification precondition failed" "14 plain: sandbox precondition is named"
+  assert_eq "" "$PLAIN_ROW" "14 plain: refused without a sandbox"
 fi
 
 finalize_test

@@ -214,3 +214,29 @@ test('reload: resetCoreStart then the next turn.step re-arms seat.tps', async ($
   await w.clock.advance(70_000)
   expect(ran.filter(isSeatTpsArgv).length).toBeGreaterThan(beforeReload)
 })
+
+test('seat.worktrees: missing, foreign and malformed snapshots are ignored; null survives and polling is throttled', async ($, on) => {
+  const ran: string[] = []
+  on('process.run', (_$, e) => { ran.push((e.argv as string[]).join(' ')); return { value: { exitCode: 0, stdout: '', stderr: '' } } })
+  const w = world(on, base())
+  const file = SEAT_TPS_LEDGER_DIR + '/worktree-count.json'
+  await start($)
+  await w.clock.advance(5000)
+  expect(ran.filter(s => s.includes('seat.worktrees')).length).toBe(0)
+  w.files[file] = j({ at_ms: Date.now(), publisher: 'other', values: { worktrees: 12 } })
+  await w.clock.advance(600_000)
+  expect(ran.filter(s => s.includes('seat.worktrees')).length).toBe(0)
+  w.files[file] = '{bad'
+  await w.clock.advance(600_000)
+  expect(ran.filter(s => s.includes('seat.worktrees')).length).toBe(0)
+  w.files[file] = j({ at_ms: Date.now(), publisher: 'pm--claude', values: { worktrees: 12, total_gb: null } })
+  await w.clock.advance(600_000)
+  const puts = ran.filter(s => s.includes('seat.worktrees'))
+  expect(puts.length).toBe(1)
+  expect(puts[0]).toContain('worktrees=12 total_gb=null counted_age_s=')
+  expect(puts[0]).toContain('--window-s 600')
+  await w.clock.advance(595_000)
+  expect(ran.filter(s => s.includes('seat.worktrees')).length).toBe(1)
+  await w.clock.advance(5000)
+  expect(ran.filter(s => s.includes('seat.worktrees')).length).toBe(2)
+})

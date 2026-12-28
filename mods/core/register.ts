@@ -162,6 +162,24 @@ async function seatTpsDir($: EngineInterface): Promise<string | null> {
   const home = text(await $.env.get('HOME').catch(() => undefined))
   return home !== '' ? home.replace(/\/+$/, '') + '/.local/state/autopilot' : null
 }
+let seatWorktreesMs = -Infinity
+async function seatWorktreesTick($: EngineInterface, nowMs: number): Promise<void> {
+  if (nowMs - seatWorktreesMs < 600_000) return
+  seatWorktreesMs = nowMs
+  const dir = await seatTpsDir($)
+  if (dir === null) return
+  const row = await readObject($, dir + '/worktree-count.json')
+  const member = await $.env.get('FLEET_SEAT').catch(() => undefined)
+  if (row === null || typeof member !== 'string' || member === '' || row.publisher !== member ||
+      typeof row.at_ms !== 'number' || !Number.isFinite(row.at_ms) || !isObject(row.values)) return
+  const entries = Object.entries(row.values)
+  if (entries.length > 15 || entries.some(([k, v]) => !/^[a-z_]+$/.test(k) || k === 'counted_age_s' ||
+      !(v === null || (typeof v === 'number' && Number.isFinite(v))))) return
+  const bin = (await $.env.get('AUTOPILOT_FLEET_BIN').catch(() => undefined)) ?? ''
+  const argv = [typeof bin === 'string' && bin.trim() !== '' ? bin.trim() : 'fleet', 'metrics', 'put', 'seat.worktrees',
+    ...entries.map(([k, v]) => `${k}=${String(v)}`), `counted_age_s=${(Date.now() - row.at_ms) / 1000}`, '--window-s', '600']
+  void $.process.run(argv, { timeoutMs: 1000 }).catch(() => undefined)
+}
 async function seatTpsLedgerPass($: EngineInterface, files: string[]): Promise<void> {
   const keep = new Set(files)
   for (const f of [...seatTpsLedger.offsets.keys()]) if (!keep.has(f)) seatTpsLedger.offsets.delete(f)
@@ -247,9 +265,11 @@ export async function coreTick($: EngineInterface): Promise<void> {
   const nowMs = await $.clock.now()
   await pollAdvisories($, nowMs)
   void seatTpsTick($, nowMs).catch(() => undefined)
+  void seatWorktreesTick($, nowMs).catch(() => undefined)
 }
 
 function resetSeatTpsState(): void {
+  seatWorktreesMs = -Infinity
   seatTpsMs = -Infinity
   seatTpsPublishedMs = -Infinity
   seatTpsLastDispatchZero = false

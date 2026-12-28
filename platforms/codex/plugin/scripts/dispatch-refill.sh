@@ -1388,30 +1388,55 @@ noop_equivalent_holds() { # <id>
 }
 
 # branch_delivered_holds <id> — "already someone is doing it", part 2b (01MATKAC9X5G9PBB9PMWDXQ44C):
-# the ticket's LAST auto-refill run ended terminal branch_delivered (ticket-run --branch-only):
+# the ticket's LATEST auto-refill run ended terminal branch_delivered (ticket-run --branch-only):
 # the branch is delivered, unreviewed and unmerged. A fresh dispatch would re-implement from
 # scratch on a rotated branch while the delivered work sits unlanded — hold instead; the next
 # step for a delivered branch is a land-branch continuation (ticket-run --from-branch), never a
-# fresh impl dispatch. The record is the run's own --out (refill-<id>.json under the runs dir,
-# the same source part 2/3 read) — the in-flight branch check cannot witness this branch: it
-# deliberately drops the rail's own feat/auto-<id8>[-rN] refs, which is the name the delivery
-# rode. Prints one "terminal=branch_delivered ..." line on stdout.
-#   rc 0 — the latest recorded terminal for the ticket is branch_delivered: hold.
-#   rc 1 — no recorded branch_delivered terminal for the ticket: nothing to hold.
+# fresh impl dispatch. Records are gathered from EVERY runs dir (refill-<id>.json under each,
+# the same source part 2/3 read); only the NEWEST record decides — by the record's own time
+# field (the newest ISO instant among its steps' started_at/ended_at), the file mtime only when
+# a record carries no time field — so a stale branch_delivered left in an old dir cannot hold a
+# ticket whose newest record is merged, and a fresh branch_delivered holds even over an older
+# merged record. The in-flight branch check cannot witness this branch: it deliberately drops
+# the rail's own feat/auto-<id8>[-rN] refs, which is the name the delivery rode.
+# Prints one "terminal=branch_delivered ..." line on stdout.
+#   rc 0 — the newest recorded terminal for the ticket is branch_delivered: hold.
+#   rc 1 — no record, or the newest recorded terminal is not branch_delivered: nothing to hold.
 branch_delivered_holds() { # <id>
   node -e '
     const fs = require("fs"), path = require("path");
     const [id, dirList] = process.argv.slice(1);
+    // Time field of the record: the newest ISO instant among its steps started_at/ended_at
+    // (ticket-run writes UTC ISO-8601 seconds per step). A record with no parseable time field
+    // falls back to the file mtime. Both paths yield epoch milliseconds, so one ordering.
+    const recordTs = (j, p) => {
+      let ts = 0;
+      if (j && Array.isArray(j.steps)) {
+        for (const s of j.steps) {
+          if (!s) continue;
+          for (const k of ["ended_at", "started_at"]) {
+            const v = typeof s[k] === "string" ? s[k] : "";
+            if (!v) continue;
+            const t = Date.parse(v);
+            if (!Number.isNaN(t) && t > ts) ts = t;
+          }
+        }
+      }
+      if (ts > 0) return ts;
+      try { return fs.statSync(p).mtimeMs; } catch { return 0; }
+    };
+    let best = null;
     for (const dir of dirList.split(":")) {
       if (!dir) continue;
       const p = path.join(dir, "refill-" + id + ".json");
       let j; try { j = JSON.parse(fs.readFileSync(p, "utf8")); } catch { continue; }
-      if (j && String(j.terminal || "") === "branch_delivered") {
-        process.stdout.write("terminal=branch_delivered branch=" + String(j.branch || "?") + " commit=" + String(j.commit || "?"));
-        process.exit(0);
-      }
+      if (!j || typeof j !== "object") continue;
+      const ts = recordTs(j, p);
+      if (!best || ts > best.ts) best = { ts, j };
     }
-    process.exit(1);
+    if (!best || String(best.j.terminal || "") !== "branch_delivered") process.exit(1);
+    process.stdout.write("terminal=branch_delivered branch=" + String(best.j.branch || "?") + " commit=" + String(best.j.commit || "?"));
+    process.exit(0);
   ' "$1" "${AUTOPILOT_REFILL_DISPATCH_RUN_DIRS:-$(runs_dir)}" 2>/dev/null
 }
 

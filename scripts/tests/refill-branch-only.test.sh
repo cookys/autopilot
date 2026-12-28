@@ -7,6 +7,7 @@
 #   manual-no-branch-only       --manual 派出的參數不含 --branch-only
 #   branch-delivered-holds      上一輪 branch_delivered 的單，下一輪不再派（reason=branch_delivered）
 #   hold-negative-control       反向對照：同一紀錄 terminal=merged 時照常派
+#   newest-record-across-runs-dirs  跨 runs 目錄只認最新一筆：舊 branch_delivered＋新 merged 不扣住；反過來扣住
 #
 # The fleet binary and ticket-run are fakes (the dispatch-refill.test.sh stub shape); no real
 # fleet, no real ticket and no real engine is contacted. Scratch lives under TEST_TMP, which
@@ -101,4 +102,45 @@ assert_eq "$rc" '0' 'negative-control dry-run exits 0'
 assert_contains "$out" 'would dispatch' 'a merged-terminal record does not hold the pick'
 assert_not_contains "$out" 'reason=branch_delivered' 'no branch_delivered skip on a merged record'
 
-echo "PASS [$TEST_NAME]"
+# ---- newest-record-across-runs-dirs --------------------------------------------------------
+# Two runs dirs (the AUTOPILOT_REFILL_DISPATCH_RUN_DIRS seam): only the NEWEST record decides
+# the hold — by the record's own time field (its steps' ISO instants), file mtime only when a
+# record carries no time field. A stale branch_delivered in an old dir must not hold a ticket
+# whose newest record is merged (the branch already landed); the reverse must hold.
+# write_record <dir> <terminal> <started-iso> <ended-iso> — one refill record, ticket-run shape.
+write_record() {
+  node -e '
+    const fs = require("fs"), path = require("path");
+    const [dir, terminal, start, end] = process.argv.slice(1);
+    const doc = {
+      terminal,
+      branch: "feat/auto-aaaaaaaa",
+      commit: "0123456789abcdef0123456789abcdef01234567",
+      steps: [{ step: "impl", status: "ok", sha: null, log: null, started_at: start, ended_at: end }],
+    };
+    fs.writeFileSync(path.join(dir, "refill-01AAAAAAAAAAAAAAAAAAAAAAAA.json"), JSON.stringify(doc, null, 2) + "\n");
+  ' "$1" "$2" "$3" "$4"
+}
+rm -rf "$TEST_TMP/runs-old" "$TEST_TMP/runs-new"
+mkdir -p "$TEST_TMP/runs-old" "$TEST_TMP/runs-new"
+export AUTOPILOT_REFILL_DISPATCH_RUN_DIRS="$TEST_TMP/runs-old:$TEST_TMP/runs-new"
+
+# (a) old dir branch_delivered + new dir merged → NOT held (red on the pre-fix code, which
+# held on ANY dir's branch_delivered and stuck this ticket forever).
+write_record "$TEST_TMP/runs-old" branch_delivered 2026-12-20T00:00:00Z 2026-12-20T01:00:00Z
+write_record "$TEST_TMP/runs-new" merged 2026-12-28T00:00:00Z 2026-12-28T01:00:00Z
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo" --dry-run 2>&1)"; rc=$?
+assert_eq "$rc" '0' 'newest-merged dry-run exits 0'
+assert_contains "$out" 'would dispatch' 'a newer merged record releases a stale branch_delivered hold'
+assert_not_contains "$out" 'reason=branch_delivered' 'a stale branch_delivered in an old runs dir does not hold'
+
+# (b) reversed: old dir merged + new dir branch_delivered → HELD (a freshly delivered branch
+# holds re-dispatch even when an older merged record exists).
+write_record "$TEST_TMP/runs-old" merged 2026-12-20T00:00:00Z 2026-12-20T01:00:00Z
+write_record "$TEST_TMP/runs-new" branch_delivered 2026-12-28T00:00:00Z 2026-12-28T01:00:00Z
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo" --dry-run 2>&1)"; rc=$?
+assert_eq "$rc" '0' 'newest-branch-delivered dry-run exits 0'
+assert_contains "$out" 'reason=branch_delivered' 'a newer branch_delivered record holds despite an older merged record'
+assert_not_contains "$out" 'would dispatch' 'a newest branch_delivered ticket is not re-dispatched'
+
+finalize_test

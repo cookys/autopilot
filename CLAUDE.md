@@ -48,7 +48,7 @@
 
 ## 這個 repo 是什麼
 
-[概覽](docs/dev/_archive/entry-docs/claude-md-detail.md#what-this-repo-is) · [context 索引](docs/dev/_archive/entry-docs/claude-md-detail.md#where-context-lives) · 34 skills, 3 methodology agents、64 hooks (63 wired, 1 disabled)。
+[概覽](docs/dev/_archive/entry-docs/claude-md-detail.md#what-this-repo-is) · [context 索引](docs/dev/_archive/entry-docs/claude-md-detail.md#where-context-lives) · 34 skills, 3 methodology agents、62 hooks (61 wired, 1 disabled)。
 
 ## Scripts（寧可腳本不靠判斷）
 

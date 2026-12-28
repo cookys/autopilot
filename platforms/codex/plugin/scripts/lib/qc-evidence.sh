@@ -1,7 +1,8 @@
-# scripts/lib/qc-evidence.sh — the ONE implementation of the pre-push qc-gate decision
+# scripts/lib/qc-evidence.sh — the ONE implementation of the qc-gate decision
 # ("does this range touch a protected path, and does it carry review evidence?").
-# Sourced by .githooks/pre-push and by scripts/qc-evidence-status.js (the status fact),
-# so the hook and the band chip can never disagree.
+# Sourced by scripts/qc-evidence-status.js (the status fact) and used by
+# hooks/tests/land-branch.test.sh to confirm landing merges carry evidence.
+# (.githooks/pre-push no longer enforces it; Fleet-Task 01MAKR2MQWD241R4T6S3KGD50Q.)
 #
 # Caller sets before calling:
 #   REPO_ROOT   work-tree top level (for .qc/<sha>.verdict.json)

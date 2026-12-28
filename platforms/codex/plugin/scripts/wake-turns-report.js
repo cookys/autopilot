@@ -22,7 +22,7 @@ const path = require('path');
 const readline = require('readline');
 
 // Hooks registered on one event only (hooks/hooks.json), so a guard-stats row (no event field) maps to one event.
-const STOP_ONLY = new Set(['decision-unbound-stop', 'unmerged-ship-advisory', 'dirty-protected-paths', 'pm-resume-stop', 'pm-backlog-stop-gate', 'pm-p0-stop-gate']);
+const STOP_ONLY = new Set(['decision-unbound-stop', 'unmerged-ship-advisory', 'dirty-protected-paths', 'pm-resume-stop', ]);
 const NOTICE_ONLY = new Set(['advisory-relay', 'past-reference-recall', 'session-mode-refresh', 'pm-intake-a']);
 
 function parseArgs(argv, env) {

@@ -177,6 +177,30 @@ scripts/dispatch-author.sh --prompt-file brief.md
 scripts/dispatch-review.sh --diff-file change.diff --spec-file brief.md
 ```
 
+### Reviewer seat booked before the implementer launches (Fleet task 01MASSMWFWAHW21FTJZ7X6772T)
+
+`dispatch-hetero.sh` books the review seat BEFORE the implementer worker starts (implementer role
+only; reviewer dispatches, verifiers and the foreman rail never book). The booking calls
+`pace-select.js --dispatch --role reviewer` with the author's family excluded — the family comes
+from `lib/cn-model-dispatch-gate.js` `familyOf` (the same judgment the CN gate and
+`--exclude-family` compare), plus the implementer choice's own `reviewer_exclude` keys — and with
+the same `--prompt-file` cloud gate, reading only the quota table, never calling a model. The
+record rides the manifest and result JSON as `reviewer_booked`
+(`{engine, runner, model, endpoint, family, implementer_family, booked_at, reason}`; `engine`
+null + `reason` + one stderr line when nothing was bookable — selection failure, 10 s timeout
+(`AUTOPILOT_REVIEWER_BOOK_TIMEOUT`), or no admissible seat never blocks the dispatch and never
+changes its exit code). Every manifest rewrite preserves the field.
+
+`dispatch-review.sh` consumes the booking when no runner/model was named: the matched dispatch
+record (the same `seat-fallback.js infer-family` lookup that infers the author family) carries a
+booked seat, the review uses it first, and the result records `reviewer_booking:
+{used: true, run_id}`. A seat that is same-family, quota-spent, auth-missing, CN-barred or
+otherwise unusable falls back to the default selection with `{used: false, reason}` and the booked
+key excluded; a caller-named runner/model behaves exactly as before and records
+`{used: false, reason: "explicit"}`. `scripts/reviewer-booking-readback.js` reads the run
+manifests and prints `讀回1 件數=<n> 開工前訂好=<n> 不同家=<n> 提交=<head12>` (`--json` lists each
+record's run_id and fail reasons; `--since <ISO>` scopes to post-launch records).
+
 A one-line dispatch (ordinary backlog work, no sealed campaign) must carry `--no-campaign`; under Mission enforce the rail refuses it with `precondition_failed` (exit 2) otherwise. An active l5/l6 session-mode marker also refuses `--no-campaign` (`precondition_failed`): the flag does not leave an active campaign.
 
 - **Eligibility before ranking**: merge `scripts/lib/noncq-pools.json` with `pools` in

@@ -70,7 +70,6 @@ const WHITELIST = {
   'hooks/lib/shed-routing.js': 2, // readBurnMoreSignal env + orderTargets env (the AUTOPILOT_SHED_ROUTE switch reads a single key, not counted)
   'hooks/lib/chair.js': 2, // default-param env for in-process readers (moved from agent-dispatch-shed.js)
   'hooks/lib/lane-rule-landing.js': 1, // realShowTask in-process reader env
-  'hooks/pm-backlog-stop-gate.js': 2, // argument to main() and notifyPatrol(), in-process
   'hooks/stop-aggregator-lib.js': 1, // opts.env test seam fallback; member hooks get it as their child env
   'hooks/_shared/hook-log.js': 7, // default-param/local env for in-process readers
   'hooks/lease-progress-emit.js': 6, // default-param/local env for in-process readers
@@ -86,7 +85,6 @@ const WHITELIST = {
   'hooks/lib/tri-state.js': 2,
   'hooks/lib/wake-digest.js': 5,
   'hooks/plan-receipt.js': 6,
-  'hooks/pm-p0-stop-gate.js': 2,
   'hooks/seat-test-direct-log.js': 2,
   'hooks/subagent-refill.js': 16,
   'hooks/task-boundary-clear.js': 1,

@@ -1165,6 +1165,8 @@ PROVIDER_SESSION_ID=""
 PROVIDER_SESSION_REUSED=0
 WORKTREE_REUSED=0
 WORKTREE_COLLAPSED=0
+WORKTREE_ARCHIVE_REF=""
+WORKTREE_ARCHIVE_COMMIT=""
 WORKTREE_COLLAPSE_REASON=""
 WORKTREE_COLLAPSE_DIRTY_SAVED=""
 WORKTREE_COLLAPSE_DIRTY_SAVED_JSON="null"
@@ -1184,6 +1186,19 @@ sparse_result_fields() { # JSON members shared by the result line and the manife
   [ -z "${SPARSE_REASON:-}" ] || reason="\"$(_flat_json_escape "$SPARSE_REASON")\""
   printf '"sparse_source": "%s", "sparse_reason": %s, "checkout_estimate_bytes": %s, "checkout_estimate_unknown": %s' \
     "${SPARSE_SOURCE:-none}" "$reason" "${CHECKOUT_ESTIMATE_BYTES:-null}" "${CHECKOUT_ESTIMATE_UNKNOWN:-0}"
+}
+# reviewer_booking_fields (fleet task 01MASSMWFWAHW21FTJZ7X6772T): the reviewer seat booked
+# before the implementer launched, plus the worker-launch timestamp the readback compares
+# booked_at against. REVIEWER_BOOKED_JSON is a single-line JSON object ({engine, runner,
+# model, endpoint, family, implementer_family, booked_at, reason}) or null; empty means no
+# booking attempt ran (non-implementer roles), which leaves both fields absent so every
+# pre-booking manifest and result stays byte-identical. Every write_manifest rewrite re-derives
+# both from the variables, so the field survives the closeout rewrites.
+reviewer_booking_fields() {
+  local s=""
+  [ -n "${WORKER_STARTED_AT:-}" ] && s=", \"worker_started_at\": \"${WORKER_STARTED_AT}\""
+  [ -n "${REVIEWER_BOOKED_JSON:-}" ] && s="$s, \"reviewer_booked\": ${REVIEWER_BOOKED_JSON}"
+  printf '%s' "$s"
 }
 CONTINUATION_CHECKPOINT=""
 CONTINUATION_DURABLE=""
@@ -1742,6 +1757,8 @@ MANIFEST_ENDED_AT=""
 MANIFEST_ENDED_EPOCH=""
 MANIFEST_FINAL_STATUS=""
 MANIFEST_RESULT_USAGE_JSON=""   # the run's usage object (one line, or null) — stamped by manifest_stamp_usage after emit parses it; null before any usage is known
+REVIEWER_BOOKED_JSON=""   # the pre-launch reviewer-seat booking record (one line, or empty = no attempt ran); see reviewer_booking_fields
+WORKER_STARTED_AT=""      # UTC stamp taken just before the worker launches; the booking readback compares booked_at against it
 OUTCOME_ORPHAN=""     # non-empty path when worktree remove failed and dir remains
 WT_LOCK_FD=""         # dedicated fd holding exclusive lifetime flock on the worktree lock
 WT_BUDGET_LOCK_FD=""  # common-dir creation transaction lock (managed lineage only)
@@ -3470,6 +3487,132 @@ clean_worktree_artifacts() {
   return 0
 }
 
+_dispatch_drop_inflight() {
+  local wt="${OUTCOME_WT:-${WT:-}}" gd
+  [ -n "$wt" ] && [ -d "$wt" ] || return 0
+  gd="$(git -C "$wt" rev-parse --path-format=absolute --git-dir 2>/dev/null)" || return 0
+  rm -f -- "$gd/autopilot-inflight" || true
+}
+
+# A "keep on purpose" return drops the inflight marker; a tree kept because it is in use
+# or could not be archived keeps the marker, so a later dispatch's sweep retries it.
+remove_own_worktree_after_release() {
+  local keep=0
+  [ "${AUTOPILOT_DISPATCH_REMOVE_OWN_WT:-1}" != 0 ] || keep=1
+  [ "${WORKTREE_REUSED:-0}" != 1 ] || [ "${AUTOPILOT_DISPATCH_RESUME_OWNS_WT:-0}" = 1 ] || keep=1
+  [ -z "${AFTER_RUN_CMD:-}${AFTER_RUN_TICKET_RUN:-}${RETENTION_OWNER:-}${LANE_PIPE_CONFIG:-}" ] || keep=1
+  [ "${KEEP_FLAG_EXPLICIT:-0}" != 1 ] || keep=1
+  # A timed-out attempt that will resume hands this same tree to its successor.
+  if [ "$keep" = 0 ] && declare -F _resume_on_timeout_eligible >/dev/null 2>&1 && _resume_on_timeout_eligible; then keep=1; fi
+  if [ "$keep" = 1 ]; then _dispatch_drop_inflight; return 1; fi
+  local wt="${OUTCOME_WT:-${WT:-}}" live_rc=0 probe_fd="" branch="" reason=""
+  [ -n "$wt" ] && [ -d "$wt" ] || return 1
+  if [ -n "${WT_LOCK_FD:-}" ]; then
+    eval "exec ${WT_LOCK_FD}>&-" 2>/dev/null || true
+    WT_LOCK_FD=""
+  fi
+  _wt_is_live "$wt" || live_rc=$?
+  probe_fd="${_WT_PROBE_FD:-}"
+  branch="$(git -C "$wt" symbolic-ref --quiet --short HEAD 2>/dev/null || true)"
+  if [ "$live_rc" -ne 0 ] || ! _wt_check_live_or_log_skip "dispatch-hetero.sh" "$wt" "$branch" "worktree_remove" "held_by_us"; then
+    reason=live
+  else
+    _dispatch_archive_remove "$wt" "${DISPATCH_RUN_ID:-}" || reason="${_DISPATCH_REMOVE_REASON:-archive_failed}"
+  fi
+  [ -z "$probe_fd" ] || eval "exec ${probe_fd}>&-" 2>/dev/null || true
+  if [ -n "$reason" ]; then
+    printf 'dispatch-hetero: worktree kept: %s (%s)\n' "$wt" "$reason" >&"${HETERO_ORIG_STDERR:-2}"
+    return 1
+  fi
+  WORKTREE_COLLAPSED=0
+  WORKTREE_COLLAPSE_REASON=removed
+  WORKTREE_COLLAPSE_MANIFEST_JSON='"removed"'
+  _wt_log_removal "dispatch-hetero.sh" "$wt" "$branch" "worktree_remove" "held_by_us" "removed"
+  local mf="${MANIFEST_FILE:-}" mf_dir safe_id
+  if [ -z "$mf" ] && [ -n "${DISPATCH_RUN_ID:-}" ]; then
+    mf_dir="${MANIFEST_DIR_PATH:-${RUNS_DIR_ENSURED:-}}"
+    if [ -n "$mf_dir" ]; then
+      safe_id="$(printf '%s' "$DISPATCH_RUN_ID" | tr -c 'A-Za-z0-9._-' '-')"
+      mf="$mf_dir/${safe_id}.manifest.json"
+    fi
+  fi
+  if [ -n "$mf" ] && [ -f "$mf" ]; then write_manifest >/dev/null 2>&1 || true; fi
+  printf 'dispatch-hetero: removed worktree %s; archive %s\n' "$wt" "$WORKTREE_ARCHIVE_REF" >&"${HETERO_ORIG_STDERR:-2}"
+  return 0
+}
+
+_dispatch_archive_remove() {
+  local wt="$1" run_id="$2" head dirty common index tree commit ref
+  _DISPATCH_REMOVE_REASON=archive_failed
+  [[ "$run_id" =~ ^[A-Za-z0-9._-]+$ ]] || return 1
+  head="$(git -C "$wt" rev-parse HEAD 2>/dev/null)" || return 1
+  _DISPATCH_REMOVE_REASON=status_failed
+  dirty="$(git -C "$wt" status --porcelain --untracked-files=all -- . ':(exclude).autopilot-worktree' ':(exclude).autopilot-worktree.lock' 2>/dev/null)" || return 1
+  # An embedded repository (untracked "dir/") or a dirty submodule cannot be carried by
+  # a commit of this tree, so removing it would lose content.
+  _DISPATCH_REMOVE_REASON=nested_repo
+  ! grep -qE '^\?\? .*/"?$' <<<"$dirty" || return 1
+  local sub
+  _DISPATCH_REMOVE_REASON=status_failed
+  sub="$(git -C "$wt" status --porcelain=v2 --ignore-submodules=none 2>/dev/null)" || return 1
+  _DISPATCH_REMOVE_REASON=dirty_submodule
+  ! grep -qE '^[12u] [^ ]+ S(C?M|.?.?U|.M)' <<<"$sub" || return 1
+  _DISPATCH_REMOVE_REASON=archive_failed
+  commit="$head"
+  if [ -n "$dirty" ]; then
+    # The throwaway index lives in the tree's own git admin dir: it goes away with the tree.
+    index="$(git -C "$wt" rev-parse --path-format=absolute --git-dir)/autopilot-archive-index" || return 1
+    rm -f -- "$index" || return 1
+    if ! GIT_INDEX_FILE="$index" git -C "$wt" read-tree HEAD || ! GIT_INDEX_FILE="$index" git -C "$wt" add -A -- . || ! GIT_INDEX_FILE="$index" git -C "$wt" rm -q --cached --ignore-unmatch -- .autopilot-worktree .autopilot-worktree.lock || ! tree="$(GIT_INDEX_FILE="$index" git -C "$wt" write-tree)" || ! commit="$(git -C "$wt" -c user.name=dispatch-hetero -c user.email=dispatch-hetero@localhost commit-tree "$tree" -p "$head" -m "WIP dispatch $run_id")"; then
+      rm -f -- "$index"; return 1
+    fi
+    rm -f -- "$index"
+  fi
+  ref="refs/archive/dispatch/$run_id"
+  git -C "$wt" update-ref "$ref" "$commit" || return 1
+  [ "$(git -C "$wt" rev-parse --verify "$ref" 2>/dev/null)" = "$commit" ] || return 1
+  common="$(git -C "$wt" rev-parse --path-format=absolute --git-common-dir)" || return 1
+  _DISPATCH_REMOVE_REASON=remove_failed
+  git --git-dir="$common" worktree remove --force "$wt" || return 1
+  WORKTREE_ARCHIVE_REF="$ref"
+  WORKTREE_ARCHIVE_COMMIT="$commit"
+}
+
+_dispatch_sweep_inflight() {
+  [ "${AUTOPILOT_DISPATCH_REMOVE_OWN_WT:-1}" != 0 ] || return 0
+  local record path="" gd id branch rc fd failures=0
+  if ! git worktree list --porcelain >/dev/null 2>&1; then
+    printf 'dispatch-hetero: warning: inflight scan failed\n' >&2
+    return 0
+  fi
+  while IFS= read -r -d '' record; do
+    case "$record" in
+      'worktree '*) path="${record#worktree }" ;;
+      '')
+        [ -n "$path" ] && [ -d "$path" ] || { path=""; continue; }
+        gd="$(git -C "$path" rev-parse --path-format=absolute --git-dir 2>/dev/null)" || { failures=1; path=""; continue; }
+        [ -f "$gd/autopilot-inflight" ] || { path=""; continue; }
+        id="$(cat "$gd/autopilot-inflight" 2>/dev/null)" || { failures=1; path=""; continue; }
+        rc=0; _wt_is_live "$path" || rc=$?; fd="${_WT_PROBE_FD:-}"
+        branch="$(git -C "$path" symbolic-ref --quiet --short HEAD 2>/dev/null || true)"
+        if [ "$rc" -eq 0 ] && _wt_check_live_or_log_skip "dispatch-hetero.sh" "$path" "$branch" "inflight_recovery" "held_by_us"; then
+          if _dispatch_archive_remove "$path" "$id"; then
+            _wt_log_removal "dispatch-hetero.sh" "$path" "$branch" "inflight_recovery" "held_by_us" "removed"
+          else
+            printf 'dispatch-hetero: worktree kept: %s (%s)\n' "$path" "$_DISPATCH_REMOVE_REASON" >&2
+            failures=1
+          fi
+        fi
+        [ -z "$fd" ] || eval "exec ${fd}>&-" 2>/dev/null || true
+        path=""
+        ;;
+    esac
+  done < <(git worktree list --porcelain -z)
+  [ "$failures" -eq 0 ] || printf 'dispatch-hetero: warning: inflight scan failed for one or more worktrees\n' >&2
+  WORKTREE_ARCHIVE_REF="" WORKTREE_ARCHIVE_COMMIT=""
+  return 0
+}
+
 collapse_worktree_after_release() {
   WORKTREE_COLLAPSED=0
   WORKTREE_COLLAPSE_REASON=""
@@ -3481,6 +3624,7 @@ collapse_worktree_after_release() {
   # below). Every other status keeps the old not_committed shape.
   local outcome_status="${OUTCOME_STATUS:-}"
   local save_dirty_args=()
+  remove_own_worktree_after_release && return 0
   case "$outcome_status" in
     committed) : ;;
     verify_failed|target_precommit_failed)
@@ -4000,6 +4144,10 @@ emit() { # status commit files ins del worktree error
   local commit_json="null" wt_json="null" err_json="null" orphan_json="null"
   local provider_session_json="null" provider_reused_json="false" worktree_reused_json="false"
   local worktree_collapsed_json="false" worktree_collapse_reason_json="null"
+  local worktree_removed_json="false" worktree_archive_ref_json="null" worktree_archive_commit_json="null"
+  [ "${WORKTREE_COLLAPSE_REASON:-}" = removed ] && worktree_removed_json=true
+  [ -z "${WORKTREE_ARCHIVE_REF:-}" ] || worktree_archive_ref_json="\"$(_flat_json_escape "$WORKTREE_ARCHIVE_REF")\""
+  [ -z "${WORKTREE_ARCHIVE_COMMIT:-}" ] || worktree_archive_commit_json="\"$(_flat_json_escape "$WORKTREE_ARCHIVE_COMMIT")\""
   local worktree_collapse_dirty_saved_json="null"
   local retention_lease_json="null"
   [ -n "${2:-}" ] && commit_json="\"$2\""
@@ -4391,7 +4539,7 @@ NODE
     "$run_id_json" "$usage_json" "$num_turns_json" "$wall_json" "$duplex_json" \
     "$provider_session_json" "$provider_reused_json" "$worktree_reused_json" "$retention_lease_json" \
     "$strict_fields" "$campaign_fields" "$strict_boundary_fields" "$boundary_reject_fields$secret_reject_fields$scope_reject_fields$boundary_warning_fields" "$identity_fields" \
-    "$provider_error_fields" "$timeout_fields" ", \"error_category\": $error_category_json$agent_last_suffix$no_op_kind_suffix" "$unavail_reason_fields" "$effort_fields$role_kit_fields" "$probe_fields" "$sandbox_fields$fell_back_fields" "$tip_verify_fields" "${per_request_tokens_fields}${repo_root_branch_fields}${closeout_fields}${preflight_fields}${cred_source_fields}${SCRATCH_SKIP_FIELDS:-}${memory_fields}" "$gate_bins_fields$resume_fields$x_backend_fields, \"sparse_excluded_dirs\": ${SPARSE_EXCLUDED_JSON:-[]}, $(sparse_result_fields), \"worktree_collapsed\": ${worktree_collapsed_json}, \"worktree_collapse_reason\": ${worktree_collapse_reason_json}, \"worktree_collapse_dirty_saved\": ${worktree_collapse_dirty_saved_json}, \"artifacts_cleaned\": ${ARTIFACTS_CLEANED_JSON:-null}")"
+    "$provider_error_fields" "$timeout_fields" ", \"error_category\": $error_category_json$agent_last_suffix$no_op_kind_suffix" "$unavail_reason_fields" "$effort_fields$role_kit_fields" "$probe_fields" "$sandbox_fields$fell_back_fields" "$tip_verify_fields" "${per_request_tokens_fields}${repo_root_branch_fields}${closeout_fields}${preflight_fields}${cred_source_fields}${SCRATCH_SKIP_FIELDS:-}${memory_fields}" "$gate_bins_fields$resume_fields$x_backend_fields, \"sparse_excluded_dirs\": ${SPARSE_EXCLUDED_JSON:-[]}, $(sparse_result_fields), \"worktree_collapsed\": ${worktree_collapsed_json}, \"worktree_collapse_reason\": ${worktree_collapse_reason_json}, \"worktree_collapse_dirty_saved\": ${worktree_collapse_dirty_saved_json}, \"worktree_removed\": ${worktree_removed_json}, \"worktree_archive_ref\": ${worktree_archive_ref_json}, \"worktree_archive_commit\": ${worktree_archive_commit_json}, \"artifacts_cleaned\": ${ARTIFACTS_CLEANED_JSON:-null}$(reviewer_booking_fields)")"
   _emit_json="$(node -e 'const o=JSON.parse(process.argv[1]); o.engine_source=process.argv[2]||null; const v=process.argv[3]; o.engine_config_version=(v===""||v==="null")?null:Number(v); o.engine_config_item=process.argv[4]||null; o.item_key=process.argv[5]||null; process.stdout.write(JSON.stringify(o));' "$_emit_json" "${ENGINE_SOURCE:-}" "${ENGINE_CONFIG_VERSION:-}" "${ENGINE_CONFIG_ITEM:-}" "${ITEM_KEY:-}" 2>/dev/null || printf '%s' "$_emit_json")"
   printf '%s\n' "$_emit_json"
   # Lane end line (plan 2026-12-19 P1): name the sandbox outbox when this dispatch made one, so
@@ -8079,6 +8227,7 @@ maybe_resume_on_timeout() {
   export AUTOPILOT_RESUME_REDISPATCH=1
   export AUTOPILOT_RESUME_COUNT="$(( ${RESUME_COUNT:-0} + 1 ))"
   export AUTOPILOT_RESUMED_FROM_RUN="$DISPATCH_RUN_ID"
+  [ "${WORKTREE_REUSED:-0}" = 1 ] || export AUTOPILOT_DISPATCH_RESUME_OWNS_WT=1
   printf 'dispatch-hetero: resume-on-timeout: re-dispatching %s from candidate %s (predecessor run %s, resume %s/1)\n' \
     "$BRANCH" "$_cand" "$DISPATCH_RUN_ID" "$AUTOPILOT_RESUME_COUNT" >&2
   _reexec_self_after_lock_release "${args[@]}"
@@ -8386,7 +8535,7 @@ write_manifest() {
       "$(declare -F manifest_session_id_json >/dev/null 2>&1 && manifest_session_id_json || printf null)" \
       "$(declare -F manifest_child_session_json >/dev/null 2>&1 && manifest_child_session_json || printf null), \"local_fallback\": ${LOCAL_FALLBACK_JSON:-null}, \"local_slots\": ${LOCAL_SLOTS_JSON:-null}, \"local_lease\": $(local_lease_json), \"shed\": ${SHED_ROUTE_MANIFEST_JSON:-null}, \"knowledge_lookup\": ${KNOWLEDGE_LOOKUP_MANIFEST_JSON:-null}, \"knowledge_touched\": ${KNOWLEDGE_TOUCHED_JSON:-null}" \
       "$([ "${FLEET_READONLY:-0}" -eq 1 ] 2>/dev/null && printf true || printf false)" \
-      "$(target_precommit_json)" "$scratch_manifest_field, \"sparse_excluded_dirs\": ${SPARSE_EXCLUDED_JSON:-[]}, $(sparse_result_fields), \"worktree_collapsed\": $([ "${WORKTREE_COLLAPSED:-0}" = "1" ] && printf true || printf false), \"worktree_collapse_reason\": ${WORKTREE_COLLAPSE_MANIFEST_JSON:-null}, \"worktree_collapse_dirty_saved\": ${WORKTREE_COLLAPSE_DIRTY_SAVED_JSON:-null}" > "$tmp"
+      "$(target_precommit_json)" "$scratch_manifest_field, \"sparse_excluded_dirs\": ${SPARSE_EXCLUDED_JSON:-[]}, $(sparse_result_fields), \"worktree_collapsed\": $([ "${WORKTREE_COLLAPSED:-0}" = "1" ] && printf true || printf false), \"worktree_collapse_reason\": ${WORKTREE_COLLAPSE_MANIFEST_JSON:-null}, \"worktree_collapse_dirty_saved\": ${WORKTREE_COLLAPSE_DIRTY_SAVED_JSON:-null}$(reviewer_booking_fields)" > "$tmp"
   } 2>/dev/null || { rm -f "$tmp" 2>/dev/null; return 0; }
   # Engine selection (ENGINE_SOURCE / ENGINE_CONFIG_VERSION / ENGINE_CONFIG_ITEM), same
   # values and null rule as emit()'s last line: empty reads as null, so a write before
@@ -17299,6 +17448,7 @@ MAIN_CHECKOUT_BEFORE_PARTS="$(MAIN_CHECKOUT_FP_MODE=parts main_checkout_fingerpr
 MAIN_CHECKOUT_BEFORE="$(main_checkout_parts_digest "$MAIN_CHECKOUT_BEFORE_PARTS")"
 build_hands_git_env
 
+if [ "$WORKTREE_REUSED" -eq 0 ]; then _dispatch_sweep_inflight; fi
 if [ "$WORKTREE_REUSED" -eq 0 ] && [ "$SCRATCH" -eq 1 ]; then
   if ! git worktree add --quiet --orphan -b "$BRANCH" "$WT"; then
     _wt_lock_fail "git worktree add failed"
@@ -17686,6 +17836,7 @@ if [ "$WORKTREE_REUSED" -eq 0 ]; then
     || _wt_lock_fail "cannot open worktree lifetime lock"
   WT_LOCK_FD="$_WT_SAFE_LOCK_FD"
   flock -x "$WT_LOCK_FD" || _wt_lock_fail "cannot acquire worktree lifetime lock"
+  _inflight_git_dir="$(git -C "$WT" rev-parse --path-format=absolute --git-dir 2>/dev/null)" && printf '%s\n' "$DISPATCH_RUN_ID" > "$_inflight_git_dir/autopilot-inflight" || printf 'dispatch-hetero: warning: cannot write inflight marker\n' >&2
 fi
 # Exam commit binding, second half (Fleet-Task 01MAHBT9BEX8VMXC7EX6PFTRMF): when a branch of the
 # same name already exists, the worktree ATTACHES to that branch's tip (git worktree add
@@ -18345,6 +18496,9 @@ _arm_worker_watchdog() {
   declare -F agent_event_reclaim_file >/dev/null 2>&1 && reclaim_file="$(agent_event_reclaim_file 2>/dev/null || true)"
   (
     [ -z "${_ticket_lock_fd:-}" ] || { exec {_ticket_lock_fd}>&-; } 2>/dev/null || true
+    # The sleepers must not inherit the worktree lifetime lock: they outlive a killed
+    # dispatcher and would make its tree look live to the next dispatch's sweep.
+    [ -z "${WT_LOCK_FD:-}" ] || { exec {WT_LOCK_FD}>&-; } 2>/dev/null || true
     trap 'kill "${sp:-}" 2>/dev/null; exit 0' TERM
     sp=""
     start="$(date +%s)"
@@ -23692,7 +23846,7 @@ dispatch_detached_run() {
   # written into it afterwards.
   ( umask 077; : > "$state_file.tmp" ) || die_precondition "detach: cannot create state temp $state_file.tmp 0600 (umask 077)"
   {
-  declare -p SPARSE_EXCLUDED_JSON SPARSE_SOURCE SPARSE_REASON CHECKOUT_ESTIMATE_BYTES CHECKOUT_ESTIMATE_UNKNOWN MODEL BASE BASE_INPUT TIMEOUT AGY_BIN AGY_EDIT_ONLY_MODE GROK_BIN CODEX_BIN CURSOR_BIN OPENCODE_BIN OPENCODE_VER KIMI_BIN QODER_BIN QODER_CONFIG_DIR KEEP KEEP_FLAG_EXPLICIT RETENTION_OWNER RETENTION_REASON RETENTION_REASON_SHA256 RETENTION_EXPIRES_AT REUSE_WORKTREE RESUME_SESSION_ID PROVIDER_SESSION_ID PROVIDER_SESSION_REUSED WORKTREE_REUSED BRANCH PROMPT_FILE RUNNER ENDPOINT PACE_ROLE ENGINE_CHOICE_JSON PACE_CHOICE_JSON ENGINE_PREFLIGHT_JSON SHED_ROUTE_JSON SHED_ROUTE_MANIFEST_JSON SHED_ROUTE_TARGET EFFORT CLAUDE_EFFORT_ARG \
+  declare -p SPARSE_EXCLUDED_JSON SPARSE_SOURCE SPARSE_REASON CHECKOUT_ESTIMATE_BYTES CHECKOUT_ESTIMATE_UNKNOWN MODEL BASE BASE_INPUT TIMEOUT AGY_BIN AGY_EDIT_ONLY_MODE GROK_BIN CODEX_BIN CURSOR_BIN OPENCODE_BIN OPENCODE_VER KIMI_BIN QODER_BIN QODER_CONFIG_DIR KEEP KEEP_FLAG_EXPLICIT RETENTION_OWNER RETENTION_REASON RETENTION_REASON_SHA256 RETENTION_EXPIRES_AT REUSE_WORKTREE RESUME_SESSION_ID PROVIDER_SESSION_ID PROVIDER_SESSION_REUSED WORKTREE_REUSED BRANCH PROMPT_FILE RUNNER ENDPOINT PACE_ROLE ENGINE_CHOICE_JSON PACE_CHOICE_JSON ENGINE_PREFLIGHT_JSON SHED_ROUTE_JSON SHED_ROUTE_MANIFEST_JSON SHED_ROUTE_TARGET EFFORT CLAUDE_EFFORT_ARG REVIEWER_BOOKED_JSON WORKER_STARTED_AT \
       SELF_DIR IS_CODEX IS_GROK IS_CCSHIM IS_PI IS_CURSOR IS_OPENCODE IS_KIMI IS_QODER IS_CNATIVE CNATIVE_CONFIG_DIR CNATIVE_CRED_SOURCE RUNNER_RESOLVED CURSOR_LOCAL PI_BIN MANAGED_CODEX_HOME CONTAINMENT CONTAINED IDENTITY_DRIFT IDENTITY_PRE_NAME IDENTITY_PRE_EMAIL IDENTITY_SNAP_NAME IDENTITY_SNAP_EMAIL IDENTITY_REPO_ROOT GITCONFIG_SNAPSHOT_FILE GITCONFIG_DRIFT_KEYS EFFECTIVE_SKILL_MODE SKILLS_INJECTED_JSON \
       BROKER_TIMEOUT_S BROKER_RESULT BROKER_VERDICT BROKER_REASON BROKER_VERDICT_KIND BROKER_VERDICT_UNKNOWN BROKER_VERDICT_UNKNOWN_SET BROKER_RUNNER WATCHDOG_BROKER BIN_FLAG_KIMI \
       WT LOG BASE_SHA DIFF_BASE_SHA CONTENT_BASE_SHA HAVE_CGROUP HAVE_SETSID SCOPE_UNIT WORKER_SID WORKER_FALLBACK_PGID WORKER_RP WORKER_RP_START GROK_PROMPT_FILE EFFORT_SENT CCSHIM_PROMPT_FILE KNOWLEDGE_PROMPT_FILE KNOWLEDGE_NO_WEB OPENCODE_PROMPT_FILE KIMI_PROMPT_FILE QODER_PROMPT_FILE KIMI_EDIT_ONLY \
@@ -23876,14 +24030,14 @@ dispatch_detached_run() {
     # detached_main releases the local lease and runs the fixture-literal advisory; both must cross the setsid boundary.
     declare -f release_local_lease local_lease_json run_fixture_literal_advisory 2>/dev/null || true
     declare -f dispatch_lane_json dispatch_seat_json dispatch_seat_source dispatch_seat_name _dispatch_seat_pick dispatch_fleet_task_json dispatch_pool_json dispatch_brief_header_json dispatch_size_value dispatch_size_json dispatch_attr_fields 2>/dev/null || true
-    declare -f sparse_result_fields agy_print_timeout agy_edit_only_directive agy_assert_disposable_home die_precondition fell_back_json_suffix hetero_log_fallback child_session_env_setup worker_env_build repo_identity_of _repo_identity_json_str repo_identity_resolve_fields manifest_session_id_json manifest_child_session_json child_session_mint json_escape _flat_json_escape extract_json_value json_array_first _task_fail_note task_fail_line_mode record_task_fail_line emit grok_effort_live_enum grok_effort_clamp grok_effort_note reap_container worker_group_signal_target prepare_managed_codex_home cleanup_managed_codex_home _self_pgid _watchdog_sleeppid_cmdline_has_tag _cancel_worker_watchdog _setsid_wait_worker_sid _watchdog_worker_alive _watchdog_signal_worker _hetero_resolve_watch_limits _hetero_apply_broker_watch_limits _hetero_watch_limits_line _watchdog_sleep_sample _watchdog_progress_sample _watchdog_fire _arm_worker_watchdog _worker_has_busy_descendant _watchdog_proc_stat_rest _watchdog_proc_starttime _watchdog_leader_alive _watchdog_group_has_live_member _worker_tree_diag _cq_diag _ap_watch_commit_bin _cq_leader_identity _cq_group_members _cq_still_live _supervise_commit_quiet _hetero_registry_start _hetero_registry_end _wait_worker_with_watchdog _verify_no_setsid_watchdog_or_disarm normalize_timeout_seconds _runner_tree_live_pids _wait_runner_tree_empty run_worker run_agent compute_artifacts compute_scratch_skips _sparse_restore_skip_worktree _sparse_staged_deletion_dir capture_structured_provider_error _prefer_structured_classified_error passive_capture opencode_seal_proxy_alive \
+    declare -f sparse_result_fields reviewer_booking_fields agy_print_timeout agy_edit_only_directive agy_assert_disposable_home die_precondition fell_back_json_suffix hetero_log_fallback child_session_env_setup worker_env_build repo_identity_of _repo_identity_json_str repo_identity_resolve_fields manifest_session_id_json manifest_child_session_json child_session_mint json_escape _flat_json_escape extract_json_value json_array_first _task_fail_note task_fail_line_mode record_task_fail_line emit grok_effort_live_enum grok_effort_clamp grok_effort_note reap_container worker_group_signal_target prepare_managed_codex_home cleanup_managed_codex_home _self_pgid _watchdog_sleeppid_cmdline_has_tag _cancel_worker_watchdog _setsid_wait_worker_sid _watchdog_worker_alive _watchdog_signal_worker _hetero_resolve_watch_limits _hetero_apply_broker_watch_limits _hetero_watch_limits_line _watchdog_sleep_sample _watchdog_progress_sample _watchdog_fire _arm_worker_watchdog _worker_has_busy_descendant _watchdog_proc_stat_rest _watchdog_proc_starttime _watchdog_leader_alive _watchdog_group_has_live_member _worker_tree_diag _cq_diag _ap_watch_commit_bin _cq_leader_identity _cq_group_members _cq_still_live _supervise_commit_quiet _hetero_registry_start _hetero_registry_end _wait_worker_with_watchdog _verify_no_setsid_watchdog_or_disarm normalize_timeout_seconds _runner_tree_live_pids _wait_runner_tree_empty run_worker run_agent compute_artifacts compute_scratch_skips _sparse_restore_skip_worktree _sparse_staged_deletion_dir capture_structured_provider_error _prefer_structured_classified_error passive_capture opencode_seal_proxy_alive \
       _is_engine_unavailable _hetero_runner_token _capability_write_note _capability_write_suppress_now seat_strike_capture mirror_sync classify_outcome _emit_question_waiting_event _repo_root_common_git_dir _candidate_mainline_ref _candidate_ancestry_ok sync_branch_to_repo_root publish_candidate_branch heartbeat_loop detached_main seal_runner_prompt_bytes write_manifest manifest_finalize run_strict_contract_postchecks run_strict_boundary_postcheck run_strict_staged_precheck run_wrapper_diff_secret_scan run_wrapper_write_scope_check write_scope_absent_log run_strict_acceptance_checks resolve_tip_verify_commands run_tip_verify _verify_slot_acquire _verify_slot_release _fp_unverifiable _fp_part _fp_head _fp_ancestor _fp_run_commits _fp_own_ref _fp_walk_untracked _fp_idx_flags _fp_detail_clean_path _fp_detail_clean_lines main_checkout_fingerprint main_checkout_parts_digest main_checkout_describe_delta main_checkout_describe_changes main_checkout_detail_walk main_checkout_detail_names main_checkout_ro_warning_eligible main_checkout_worker_ro_proof main_checkout_wt_symlink_leaks main_checkout_validate_sibling_ref_prefix main_checkout_validate_sibling_path_prefix main_checkout_seed_sibling_env_defaults build_hands_git_env grok_boundary_foreign_ignored main_checkout_ref_advance_ignorable check_main_checkout_boundary check_main_checkout_ro_warning boundary_warning_json_build grok_boundary_arm grok_boundary_compact_start grok_boundary_compact_stop grok_boundary_drop run_hands_content_gate run_hands_backlog_gate run_hands_backlog_reconcile_gate emit_result_usage_json emit_result_ledger_usage_json manifest_stamp_usage outbound_scan_report scope_memory_json_fields \
       capture_scratch_files exam_proxy_death_capture_commit _cont_terminal_on_exit _cont_finalize_or_die local_lease_json release_local_lease run_fixture_literal_advisory \
       reap_worktree reap_worktree_minimal _wt_append_orphan_path _wt_open_lock_fd _wt_ensure_config _wt_validate_path _wt_git_worktree_remove \
       _wt_has_control_chars _wt_resolve_repo_root _wt_read_marker_created_at _wt_json_escape _wt_is_live \
       _wt_read_schema2_marker _wt_record_retention _wt_residue_lease_hours \
       _wt_removal_log_script _wt_check_live_or_log_skip _wt_log_removal \
-      dispatch_residue_closeout target_release_step _target_release_record _lane_hook_state_dir _lane_hook_write_receipt lane_after_run_hook fleet_relay_step _ticket_lock_owned _ticket_lock_family_pid _ticket_lock_release _digest_lock_note _digest_lock_release _resume_on_timeout_eligible clean_worktree_artifacts collapse_worktree_after_release _fleet_run_nolock 2>/dev/null || true
+      dispatch_residue_closeout target_release_step _target_release_record _lane_hook_state_dir _lane_hook_write_receipt lane_after_run_hook fleet_relay_step _ticket_lock_owned _ticket_lock_family_pid _ticket_lock_release _digest_lock_note _digest_lock_release _resume_on_timeout_eligible clean_worktree_artifacts _dispatch_archive_remove _dispatch_drop_inflight remove_own_worktree_after_release collapse_worktree_after_release _fleet_run_nolock 2>/dev/null || true
     # Temp-registry outer cleanup (scripts/lib/worktree-reap.sh, Fleet-Task
     # 01MAKH45BHW3V48XM9N67PB209): the carried reapers (reap_worktree,
     # reap_worktree_minimal) drop the registered outer dir through these two
@@ -24171,6 +24325,106 @@ else
   MANIFEST_CONTAINMENT="plain"
 fi
 MANIFEST_MOUNT_CONTAINMENT="$(worker_mount_manifest_value)"
+# --- reviewer seat booking (fleet task 01MASSMWFWAHW21FTJZ7X6772T) ---
+# The implementer's engine is final here and the worker has not launched: book the review
+# seat NOW so review time does not depend on whatever families are still free then. The
+# selection only reads the quota table and the existing config (pace-select --role reviewer;
+# the prompt-file cloud gate applies unchanged) and never calls a model. A failed, timed-out
+# or empty selection books nothing: the record carries engine null plus the reason, one line
+# goes to stderr, and the dispatch proceeds with its exit code unchanged. Reviewer-role
+# dispatches, verifiers and the foreman rail never book (role != implementer returns early).
+reviewer_booking_record_null() { # <reason> — a booking record with no seat
+  { node -e 'process.stdout.write(JSON.stringify({ engine: null, runner: null, model: null, endpoint: null, family: null, implementer_family: process.argv[2] === "" ? null : process.argv[2], booked_at: new Date().toISOString(), reason: process.argv[1] }))' "${1:-}" "${_rb_author_fam:-}" 2>/dev/null \
+    || printf '{"engine":null,"runner":null,"model":null,"endpoint":null,"family":null,"implementer_family":null,"booked_at":null,"reason":"%s"}' "$(printf '%s' "${1:-}" | sed 's/["\\]/\\&/g')"; } | head -n 1
+}
+REVIEWER_BOOKED_JSON=""
+WORKER_STARTED_AT=""
+_rb_role="${PACE_ROLE:-${AUTOPILOT_DISPATCH_ROLE:-implementer}}"
+if [ "$_rb_role" = "implementer" ]; then
+  # The author family comes from the repo's existing judgment — the same
+  # cn-model-dispatch-gate familyOf the CN gate and pace-select's --exclude-family compare
+  # (canonical google/xai/openai/zhipu/anthropic/... vocabulary), never a second copy of a
+  # mapping table. Unknown never excludes (same convention as the review family guard).
+  _rb_author_fam="$(node -e '
+    const g = require(process.argv[1]);
+    let fam = "";
+    try { fam = String(g.familyOf(process.argv[2], process.argv[3], process.argv[4]) || ""); } catch {}
+    if (!fam || fam === "unknown") fam = "";
+    process.stdout.write(fam);
+  ' "$SELF_DIR/lib/cn-model-dispatch-gate.js" "${RUNNER:-}" "${MODEL:-}" "${ENDPOINT:-}" 2>/dev/null)" || _rb_author_fam=""
+  _rb_args=(--dispatch --role reviewer)
+  # reviewer_exclude is the implementer choice's own family keys (route-selected seats);
+  # the derived author family rides the existing --exclude-family parameter. Both are the
+  # selection's pre-existing exclusion mechanisms — nothing new is computed here.
+  _rb_keys=""
+  if [ -n "${ENGINE_CHOICE_JSON:-}" ]; then
+    _rb_keys="$(node -e 'try{const o=JSON.parse(process.argv[1]);process.stdout.write((Array.isArray(o.reviewer_exclude)?o.reviewer_exclude:[]).join(","))}catch{}' "$ENGINE_CHOICE_JSON" 2>/dev/null)" || _rb_keys=""
+  fi
+  [ -n "${AUTOPILOT_REVIEWER_BOOK_TIMEOUT:-}" ] || AUTOPILOT_REVIEWER_BOOK_TIMEOUT=10
+  case "${AUTOPILOT_REVIEWER_BOOK_TIMEOUT}" in *[!0-9]*|"") AUTOPILOT_REVIEWER_BOOK_TIMEOUT=10 ;; esac
+  [ "${AUTOPILOT_REVIEWER_BOOK_TIMEOUT}" -ge 1 ] || AUTOPILOT_REVIEWER_BOOK_TIMEOUT=10
+  [ -n "${_rb_author_fam}" ] || _rb_author_fam=""
+  [ -n "${_rb_author_fam}" ] && _rb_args+=(--exclude-family "$_rb_author_fam")
+  [ -n "${_rb_keys}" ] && _rb_args+=(--exclude "$_rb_keys")
+  [ -z "${PROMPT_FILE:-}" ] || _rb_args+=(--prompt-file "$PROMPT_FILE")
+  _rb_err="$(mktemp -t hetero-reviewer-booking-XXXXXX)"
+  _rb_out="" _rb_rc=0
+  if [ -n "${AUTOPILOT_REVIEWER_BOOK_BIN:-}" ]; then
+    _rb_out="$(timeout "${AUTOPILOT_REVIEWER_BOOK_TIMEOUT}" "${AUTOPILOT_REVIEWER_BOOK_BIN}" "${_rb_args[@]}" 2>"$_rb_err")" || _rb_rc=$?
+  else
+    _rb_out="$(timeout "${AUTOPILOT_REVIEWER_BOOK_TIMEOUT}" node "$SELF_DIR/pace-select.js" "${_rb_args[@]}" 2>"$_rb_err")" || _rb_rc=$?
+  fi
+  _rb_parsed=0
+  if [ "$_rb_rc" -eq 0 ] && [ -n "$_rb_out" ]; then
+    REVIEWER_BOOKED_JSON="$(printf '%s' "$_rb_out" | node -e '
+const p = require(process.argv[1]);
+const authorFam = process.argv[3] === "" ? null : process.argv[3];
+const at = new Date().toISOString().replace(/\.\d{3}Z$/, "Z"); // second precision: worker_started_at is stamped at seconds, and booked_at must never sort after it
+const lines = require("fs").readFileSync(0, "utf8").split("\n");
+const runner = (lines[0] || "").trim();
+const model = (lines[1] || "").trim();
+const endpoint = (lines[2] || "").trim();
+const full = lines[3] ? (() => { try { return JSON.parse(lines[3]); } catch { return null; } })() : null;
+let fam = "";
+// Canonical family vocabulary first (cn-gate judgment — the same families the
+// reviewer exclusion and the same-family consumption check compare against);
+// the pace-select engine key is only a fallback for seats the gate does not know.
+try { fam = String(require(process.argv[2]).familyOf(runner, model, endpoint) || ""); } catch {}
+if (!fam || fam === "unknown") fam = "";
+if (!fam) { try { fam = String(p.engineFamilyOf({ runner, model, endpoint }, p.loadPools()) || ""); } catch {} }
+if (!fam || fam === "unknown_engine") fam = "";
+const rec = (full && full.engine)
+  ? { engine: String(full.engine), runner: full.runner == null ? null : String(full.runner), model: full.model == null ? null : String(full.model), endpoint: endpoint || null, family: fam || null, implementer_family: authorFam, booked_at: at, reason: full.reason == null ? null : String(full.reason) }
+  : null;
+process.stdout.write(rec === null ? "" : JSON.stringify(rec));
+' "$SELF_DIR/pace-select.js" "$SELF_DIR/lib/cn-model-dispatch-gate.js" "${_rb_author_fam:-}" 2>/dev/null)" || REVIEWER_BOOKED_JSON=""
+    [ -n "${REVIEWER_BOOKED_JSON:-}" ] && _rb_parsed=1
+  fi
+  if [ "$_rb_parsed" -eq 0 ]; then
+    _rb_reason="pace_select_no_seat"
+    if [ "$_rb_rc" -eq 124 ]; then
+      _rb_reason="timeout"
+    elif [ "$_rb_rc" -ne 0 ]; then
+      _rb_reason="pace_select_failed"
+    elif [ -n "$_rb_out" ]; then
+      _rb_reason="record_parse_failed"
+    else
+      # A clean exit with no selection: pace-select already printed the reason
+      # ("pace: <reason>; ...") on stderr — carry it so the record says why.
+      _rb_pace_reason="$(sed -n 's/^pace: \([a-z_]*\);.*/\1/p' "$_rb_err" 2>/dev/null | head -n 1)"
+      [ -n "$_rb_pace_reason" ] && _rb_reason="$_rb_pace_reason"
+    fi
+    REVIEWER_BOOKED_JSON="$(reviewer_booking_record_null "$_rb_reason")"
+    printf 'reviewer-booking: no seat booked (reason=%s)\n' "$_rb_reason" >&2
+  fi
+  rm -f "$_rb_err"
+  unset _rb_args _rb_keys _rb_out _rb_rc _rb_err _rb_reason _rb_pace_reason _rb_parsed
+fi
+unset _rb_role _rb_author_fam
+# The worker-launch stamp the readback compares booked_at against ("開工前訂好"): taken
+# after the booking, just before the spawn, so a booked_at earlier than this is a booking
+# that happened before the implementer started.
+WORKER_STARTED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 write_manifest "$$"
 # --- strict pre-flight: every acceptance argv must at least be EXECUTABLE ---
 # run_strict_acceptance_checks() spawns these AFTER the runner has been paid for, and
@@ -24322,6 +24576,9 @@ if ! _cont_finalize_or_die; then
 fi
 dispatch_residue_closeout || true
 if [ "$_cont_finalizer_failed" = 1 ]; then
+  target_release_step || true
+  clean_worktree_artifacts || true
+  collapse_worktree_after_release || true
   emit "$OUTCOME_STATUS" "$OUTCOME_COMMIT" "$OUTCOME_FILES" "$OUTCOME_INS" "$OUTCOME_DEL" "$OUTCOME_WT" "$OUTCOME_ERR"
   # Lane hook: the finalizer-downgrade path also finalizes the result; persist the impl JSON
   # for the hook (cleanup calls lane_after_run_hook on this exit). MUST-FIX reexec-closeout-owner:

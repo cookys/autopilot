@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+export AUTOPILOT_DISPATCH_REMOVE_OWN_WT=0
 # Exercise the worktree collapse/expand rail through the real dispatcher using a disposable
 # agy runner (Fleet-Task 01MAEFWF7YH3SYDDV7XKWK91DG). Assertions put actual first.
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"

@@ -15,6 +15,11 @@
 # AUTOPILOT_FAST_ROOT=off is an operator shutdown of the fast-root candidate: the masked value is
 # then kept but the replacement is announced on stderr — a loud line, never a silent masked run.
 # No fast root => unchanged (degrade, never block a dispatch).
+# Every assignment exports AUTOPILOT_FAST_TMPDIR=<assigned value> alongside TMPDIR:
+# the origin marker runtime-paths.js's ensureRail* require before they may fall back
+# from a TMPDIR equal to <root>/tmp. A user who sets that path by hand never gets the
+# marker, so the equality is never mistaken for a rail assignment. The explicit
+# (* ) branch clears a stale marker from an inherited environment.
 autopilot_fast_root() {
   local r="${AUTOPILOT_FAST_ROOT:-}" cfg="${HOME:-}/.config/autopilot/fast-root"
   if [ -z "$r" ] && [ -r "$cfg" ]; then IFS= read -r r <"$cfg" || true; fi
@@ -30,14 +35,14 @@ autopilot_fast_tmp_default() {
     /run/user|/run/user/*)
       local r
       if r="$(autopilot_fast_root)"; then
-        mkdir -p -- "$r/tmp" 2>/dev/null && [ -w "$r/tmp" ] && export TMPDIR="$r/tmp" && return 0
+        mkdir -p -- "$r/tmp" 2>/dev/null && [ -w "$r/tmp" ] && export TMPDIR="$r/tmp" AUTOPILOT_FAST_TMPDIR="$r/tmp" && return 0
       fi
       # No usable fast-root alternate: keep the (masked) value but say so — degrade, never block.
       echo "dispatch: TMPDIR=${TMPDIR:-} is under /run/user (masked by the dispatch sandbox); no fast-root alternate available, keeping it — files written there may be invisible to the sandbox" >&2
       return 0 ;;
-    *) return 0 ;;
+    *) unset AUTOPILOT_FAST_TMPDIR; return 0 ;; # explicit TMPDIR: not rail-assigned
   esac
   local r; r="$(autopilot_fast_root)" || return 0
-  mkdir -p -- "$r/tmp" 2>/dev/null && [ -w "$r/tmp" ] && export TMPDIR="$r/tmp"
+  mkdir -p -- "$r/tmp" 2>/dev/null && [ -w "$r/tmp" ] && export TMPDIR="$r/tmp" AUTOPILOT_FAST_TMPDIR="$r/tmp"
   return 0
 }

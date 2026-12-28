@@ -1372,7 +1372,10 @@ if _tmpdir_is_broken; then
   # a candidate. Here no worktree exists yet, so the pick passes no WT containment question.
   _picked="$(_dispatch_tmpdir_pick)" || _picked=""
   if [ -n "$_picked" ]; then
-    export TMPDIR="$_picked"
+    # Origin marker (runtime-paths.js ensureRail*): a rail-picked TMPDIR may fall back
+    # on refusal; a user-set one may not. Only a non-/tmp pick (the <root>/tmp candidate)
+    # is fast-assigned; /tmp is the plain chain and needs no marker.
+    if [ "$_picked" != /tmp ]; then export TMPDIR="$_picked" AUTOPILOT_FAST_TMPDIR="$_picked"; else export TMPDIR="$_picked"; fi
   fi
   unset _picked
 fi
@@ -5379,11 +5382,12 @@ local_scratch_tmpdir_setup() {
   if [ -n "${TMPDIR+x}" ]; then
     _picked="$(_dispatch_tmpdir_pick "${WT:-}")" || _picked=""
     [ -n "$_picked" ] || return 1
-    export TMPDIR="$_picked"
+    if [ "$_picked" != /tmp ]; then export TMPDIR="$_picked" AUTOPILOT_FAST_TMPDIR="$_picked"; else export TMPDIR="$_picked"; fi
   fi
   SANDBOX_TMP_LOCAL="$(mktemp -d -t dispatch-hetero-sandbox-XXXXXX)" || return 1
   SANDBOX_TMP_LOCAL="$(realpath "$SANDBOX_TMP_LOCAL")" || return 1
   mkdir -p "$SANDBOX_TMP_LOCAL/tmp" || return 1
+  unset AUTOPILOT_FAST_TMPDIR # scratch TMPDIR below is per-dispatch, not the fast candidate
   export TMPDIR="$SANDBOX_TMP_LOCAL/tmp"
   return 0
 }
@@ -10477,6 +10481,7 @@ process.stdout.write(JSON.stringify(o));
     rm -rf "$SANDBOX_TMP_LOCAL" 2>/dev/null || true
     SANDBOX_TMP_LOCAL=""
     if [ -n "$_fbn_tmp_base" ] && [ -d "$_fbn_tmp_base" ]; then
+      unset AUTOPILOT_FAST_TMPDIR # restored base is a plain dir, not a rail fast assignment
       export TMPDIR="$_fbn_tmp_base"
     fi
   fi

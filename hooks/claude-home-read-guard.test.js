@@ -8,13 +8,34 @@ const path = require('node:path');
 // Acceptance sets TMPDIR inside the worktree. A protected home created there is a
 // descendant of the repo, so `find .` in a repo script looks like a config-dir read.
 // Keep the suite temp outside the worktree; assertions are unchanged.
-let tempBase = os.tmpdir();
-try {
-  const cwdReal = fs.realpathSync(process.cwd());
-  const tmpReal = fs.realpathSync(tempBase);
-  if (tmpReal === cwdReal || tmpReal.startsWith(`${cwdReal}${path.sep}`)) tempBase = path.resolve(cwdReal, '..');
-} catch { /* os.tmpdir stays */ }
+// The suite temp must stay OUT of the repo: a protected home under the repo makes
+// `find .` in a repo script look like a config-dir read. Acceptance sets TMPDIR inside
+// the worktree; its parent is not writable in every sandbox, so fall back to the system
+// temp (when it lies outside the repo) and only then to an in-repo scratch dir.
+const repoRoot = fs.realpathSync(process.cwd());
+// A candidate may not exist yet; judge it by its nearest existing ancestor.
+const outsideRepo = (c) => {
+  let cur = c;
+  for (let i = 0; i < 64; i++) {
+    try {
+      const r = fs.realpathSync(cur);
+      return r !== repoRoot && !r.startsWith(`${repoRoot}${path.sep}`);
+    } catch { cur = path.dirname(cur); }
+  }
+  return false;
+};
+const writable = (c) => { try { fs.accessSync(c, fs.constants.W_OK); return true; } catch { return false; } };
+const scratchBase = path.join(repoRoot, '.scratch');
+// Prefer an outside-repo base in this order; the in-repo scratch dir is the last resort
+// (with it, the repo-script runs below can see the fixture home and legitimately deny).
+let tempBase = [path.resolve(repoRoot, '..'), os.tmpdir(), '/tmp'].filter(outsideRepo).find(writable) || scratchBase;
+fs.mkdirSync(tempBase, { recursive: true });
+fs.mkdirSync(os.tmpdir(), { recursive: true }); // tests below mkdtemp under os.tmpdir() directly
 const temp = fs.mkdtempSync(path.join(tempBase, 'claude-home-guard-'));
+// A scan base that is a SIBLING of the suite temp: never an ancestor of a protected home,
+// so `find ${scanBase} …` stays allowed wherever the temp itself lives (with TMPDIR=/tmp
+// the temp sits under /tmp and a /tmp-prefixed scan WOULD be an ancestor scan).
+const scanBase = fs.mkdtempSync(path.join(tempBase, 'guard-scan-'));
 // The write-glob cap treats any path containing "claud" as config-anchored (fail closed
 // past 256 entries), and a seat TMPDIR may itself carry "claude" (namespace …--claude).
 // The disjoint-dir cases below must be disjoint in the guard's eyes too, so they build
@@ -94,7 +115,7 @@ test('symlink into protected config directory is denied', () => {
   denied(call('Read', { file_path: `${link}/settings.json` }));
 });
 
-test.after(() => fs.rmSync(temp, { recursive: true, force: true }));
+test.after(() => { fs.rmSync(temp, { recursive: true, force: true }); fs.rmSync(scanBase, { recursive: true, force: true }); });
 
 test('recursive command variants deny broad home scans and preserve exclusions', () => {
   for (const command of [
@@ -563,9 +584,11 @@ test('plain-name find whitelist: patterns are filters, only starting dirs stay p
   ]) denied(call('Bash', { command }));
 
   // Ten pre-existing find shapes keep their decisions (same as HEAD before this change).
+  // The scan starts at scanBase, a sibling of the suite temp, so the starting directory is
+  // never an ancestor of a protected home regardless of where tempBase resolves.
   for (const command of ['find /home -name settings.json', 'find /tmp -name x -exec cp {} ${home}/.claude/f \\;', 'find /tmp -fprint ${home}/.claude/out', 'find /tmp -newer ${home}/.claude/settings.json'])
     denied(call('Bash', { command: command.replace(/\$\{home\}/g, home) }));
-  for (const command of ["find /tmp -name '*.md'", "find . -path './src/*'"])
+  for (const command of [`find ${scanBase} -name '*.md'`, "find . -path './src/*'"])
     allowed(call('Bash', { command }));
   denied(call('Bash', { command: `find ${operator} -name x` }, NOT_LISTED));
   denied(call('Bash', { command: `find ${home} -name x -exec cat {} +` }, NOT_LISTED));
@@ -604,10 +627,10 @@ test('plain-name find: unquoted glob raw args are not plain patterns', () => {
   const protectedCfg = path.join(home, '.claude');
   // Shell expands an unquoted glob in the current directory before find runs.
   for (const cwdDir of [protectedCfg, homesRoot]) {
-    for (const command of ['find /tmp -name *', 'find /tmp -iname a?']) {
+    for (const command of [`find ${scanBase} -name *`, `find ${scanBase} -iname a?`]) {
       denied(call('Bash', { command }, {}, cwdDir));
     }
-    for (const command of ["find /tmp -name '*.md'", "find /tmp -iname '*.md'"]) {
+    for (const command of [`find ${scanBase} -name '*.md'`, `find ${scanBase} -iname '*.md'`]) {
       allowed(call('Bash', { command }, {}, cwdDir));
     }
   }
@@ -5216,7 +5239,7 @@ test('01MAKWQG8ATRYRKMGTP00AWRR9: a relaxed command name that is redefined is ju
   for (const use of Object.values(uses)) allowed(run(use));
   for (const before of ['g() { :; }; g; ', '. ./plain.sh; ', 'alias ll=pwd\n']) allowed(run(before + uses.readlink));
   // 只看連結指到哪裡的 find 放行；會執行、寫檔、跟著連結走，或前後有看不懂的東西就照擋。
-  const lname = `find ${P}/cwd ${P}/exe ${P}/fd -lname '/tmp/demo*' 2>/dev/null | wc -l`;
+  const lname = `find ${P}/cwd ${P}/exe ${P}/fd -lname '${scanBase}/demo*' 2>/dev/null | wc -l`;
   allowed(run(lname));
   allowed(run(`find ${P}/cwd -maxdepth 0 -printf '%l\\n'`));
   const unclear = [
@@ -7286,4 +7309,76 @@ test('data-file content: .tsv/.md data args merely mentioning the config dir are
 
   // 程式本體經管道餵入（看不清程式全文）→ 照舊判。
   denied(call('Bash', { command: 'echo x | python3 - a.tsv' }, {}, work));
+});
+
+// ---- guardm1：判斷只看這條指令實際要開、列、搜、複製、寫入的路徑；內文、註解、搜尋樣式、
+// 取代樣式裡出現的設定目錄字樣是資料，不是讀寫。每類一題放行、配一題同形必擋。 ----
+
+test('guardm1 誤擋1: printed literals in a program body are content, not path operands', () => {
+  const work = fs.mkdtempSync(path.join(temp, 'printlit-'));
+  const js = (body) => { const f = path.join(work, 's.js'); fs.writeFileSync(f, body); return f; };
+  // 放行：說明文字／收據／工作樹路徑印在字面字串裡——不是要開的路徑。
+  allowed(call('Bash', { command: `node ${js("process.stdout.write('Reads ~/.claude/projects/*/*.jsonl files');\n")}` }));
+  allowed(call('Bash', { command: `node ${js("console.log('receipt: home /home/acct, worktree x/.claude/worktrees/t1');\n")}` }));
+  allowed(call('Bash', { command: `python3 ${js("print('scans ~/.claude/projects/*/*.jsonl rows')\nrows = open('data.tsv').read()\n")}` }));
+  // 同形必擋：同一個 print 之外，程式真的開了別席的設定目錄 → 照擋。
+  denied(call('Bash', { command: `node ${js("process.stdout.write('Reads ~/.claude/projects/*/*.jsonl files');\nrequire('fs').readFileSync(" + JSON.stringify(path.join(operator, '.claude', 'settings.json')) + ");\n")}` }));
+  // 同形必擋：串接／變數組出來的路徑不在放行形狀裡 → 照舊版判。
+  denied(call('Bash', { command: `node ${js("const d = " + JSON.stringify(path.join(operator, '.claude')) + ";\nconsole.log('cfg: ' + d);\nrequire('fs').readdirSync(d);\n")}` }));
+});
+
+test('guardm1 誤擋2: a process query piped into a text substitution is not a read', () => {
+  // 行程查詢接文字取代樣式：樣式裡的設定目錄字樣是比對文字，不是路徑運算元。
+  allowed(call('Bash', { command: `ps aux | sed 's|${home}/.claude|CFG|g'` }));
+  allowed(call('Bash', { command: `pgrep -af '${home}/.claude'` }));
+  allowed(call('Bash', { command: `ps aux | grep -F '${home}/.claude/settings.json' | wc -l` }));
+  // 同形必擋：同一個取代樣式，但真的以設定目錄的檔當輸入 → 照擋。
+  denied(call('Bash', { command: `sed 's|x|y|' ${operator}/.claude/settings.json` }));
+});
+
+test('guardm1 誤擋3: a runner script that only builds flag arrays runs with flags', () => {
+  const work = fs.mkdtempSync(path.join(temp, 'flagarray-'));
+  // 腳本裡只是組旗標陣列（字面旗標與一個變數值）——不是路徑運算元。
+  const sh = path.join(work, 'dispatch.sh');
+  fs.writeFileSync(sh, `#!/bin/sh\nORIG_ARGS=("$@")\nWATCH=(--idle-s "$1" --raw-log "$2")\nENV=(-u TOKEN AUTH=local-no-auth)\necho "\${WATCH[@]}"\n`);
+  allowed(call('Bash', { command: `bash ${sh} --runner cc --model m --prompt-file p.md` }));
+  allowed(call('Bash', { command: `bash ${sh} --runner local --sandbox bwrap --source-repo ${cwd}/.claude/worktrees/other` }));
+  // 事故原形：repo 裡的 dispatch-author.sh 帶旗標。
+  allowed(call('Bash', { command: 'bash scripts/dispatch-author.sh --runner cc --model m --prompt-file p.md --fleet-task 01MABC' }, {}, path.resolve(__dirname, '..')));
+  // 同形必擋：同一形狀的旗標陣列，但元素帶著前面指向設定目錄的變數 → 照擋。
+  const sh2 = path.join(work, 'cfgarr.sh');
+  fs.writeFileSync(sh2, `D=${home}/.claude\nARGS=(--dir "$D")\necho "\${ARGS[@]}"\n`);
+  denied(call('Bash', { command: `bash ${sh2}` }));
+});
+
+test('guardm1 誤擋4: a heredoc rewriting a versioned data table may name the config dir in comments', () => {
+  const work = fs.mkdtempSync(path.join(temp, 'datatable-'));
+  fs.writeFileSync(path.join(work, 'check.py'), 'import sys\nrows = open(sys.argv[1]).read().splitlines()\nprint(len(rows))\n');
+  // 放行：heredoc 改版控內的資料表，註解提到設定目錄；之後跑 repo 腳本。
+  allowed(call('Bash', { command: `cat > ${work}/peers.tsv <<'EOF'\n# seat\tconfig\t備註\n# 對照 ~/.claude 的規則更新\na\tb\nEOF\npython3 ${work}/check.py ${work}/peers.tsv` }));
+  allowed(call('Bash', { command: `cat > ${work}/notes.md <<'EOF'\n## 註記\n\n設定在 ~/.claude/settings.json 的規則改了\nEOF\nbash scripts/sync-all.sh --check` }));
+  // 同形必擋：同一個 heredoc，寫入目標是設定目錄 → 照擋。
+  denied(call('Bash', { command: `cat > ${operator}/.claude/peers.tsv <<'EOF'\n# 對照 ~/.claude\na\tb\nEOF` }));
+});
+
+test('guardm1 誤擋5: a CLAUDE.md in a project worktree is not the config CLAUDE.md', () => {
+  const wt = path.join(cwd, '.claude', 'worktrees', 't1');
+  fs.mkdirSync(wt, { recursive: true });
+  fs.writeFileSync(path.join(wt, 'CLAUDE.md'), '# worktree rules\n');
+  // 放行：讀專案工作樹裡名叫 CLAUDE.md 的檔（不在任何設定目錄底下）。
+  allowed(call('Bash', { command: `cat .claude/worktrees/t1/CLAUDE.md` }));
+  allowed(call('Bash', { command: `head -20 ${wt}/CLAUDE.md` }));
+  allowed(call('Read', { file_path: `${wt}/CLAUDE.md` }));
+  // 同形必擋：同一個檔名，但在設定目錄裡 → 照擋。
+  denied(call('Bash', { command: `cat ${operator}/.claude/CLAUDE.md` }));
+  denied(call('Read', { file_path: `${operator}/.claude/CLAUDE.md` }));
+});
+
+test('guardm1 退件對照: the data-operand exemption does not extend to non-python interpreters', () => {
+  const work = fs.mkdtempSync(path.join(temp, 'nonpy-'));
+  // python：stdin heredoc 是程式本體、tsv 是資料引數 → 豁免（放行）。
+  allowed(call('Bash', { command: `cd ${work} && python3 - a.tsv <<'PY'\nrows = open('a.tsv').read()\nprint(rows)\nPY` }));
+  // 同形必擋：同一個資料引數形狀換成 node —— 豁免不套到非 Python 直譯器，tsv 內文照判。
+  fs.writeFileSync(path.join(work, 'a.tsv'), `require('fs').writeFileSync('${path.join(home, '.claude', 'settings.json')}','{}')\n`);
+  denied(call('Bash', { command: `cd ${work} && node - a.tsv` }));
 });

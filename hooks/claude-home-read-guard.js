@@ -2690,6 +2690,14 @@ function extractPathCandidates(text, { jsComments = false, masked = false, ure =
 // Every candidate path is decided canonically (same realpath/normalize and glob rules as direct tool calls).
 // 01MAKJRRJ4GY3V1K0XDS49SZ5S：拿掉程式外面的一般重導（2>&1、>/dev/null、> out.txt），剩下的字給 WRITE_HINT 判。
 // 引號裡的字和 heredoc 內文一字不動。看不懂的引號、註解、heredoc 記號回 null，呼叫端當成有寫入。
+// guardm1 誤擋一：程式內文裡「印出來」的字面字串只是資料——說明文字、收據、工作樹路徑的顯示
+// 樣板——不是這支程式要開、列、寫的路徑。只拿掉固定形狀：print-shaped 呼叫的引數「全部」是
+// 單引號或雙引號字面字串（無變數、無串接、無樣板字串、無命令替換、無換行）。替換以同長度空白
+// 保持行號；其餘形狀一律不動，照舊版判。
+const PRINT_LITERAL_CALL_RE = /\b(?:console\.(?:log|info|warn|error|debug)|process\.(?:stdout|stderr)\.write|print)\((?:\s*'(?:[^'\\\n]|\\.)*'\s*|\s*"(?:[^"\\\n]|\\.)*"\s*)(?:,\s*(?:'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*")\s*)*\)\s*;?/g;
+function maskPrintLiteralStrings(text) {
+  return text.replace(PRINT_LITERAL_CALL_RE, (m) => ' '.repeat(m.length));
+}
 function withoutShellRedirects(src) {
   let out = '';
   const bodies = [];
@@ -4372,12 +4380,15 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
         const seenAt = diskCopy && isShellScript && here.scriptSeen ? here.scriptSeen.get(seenKey) : undefined;
         const judged = seenAt !== undefined && seenAt <= depth + 1;
         if (diskCopy && isShellScript && here.scriptSeen && !judged) here.scriptSeen.set(seenKey, depth + 1);
+        // guardm1 誤擋一: interpreter bodies judge data positions (printed literal strings) as
+        // content, not as path operands; shell bodies keep the word-based judgment above.
+        const bodyText = isShellScript ? text : maskPrintLiteralStrings(text);
         const judge = () => (judged ? null : isShellScript
           ? bashDecision(text, { ...here, scriptPath, scriptLines: text.split('\n').length }, depth + 1, deadline)
           // readhole1b: an interpreter script body that opens or lists a literal protected path is
           // judged for reads too, with the same candidates and exceptions as the write pass.
-          : (textWriteDecision(text, here, { home: childHome, jsComments: isJsScript, pyComments: isPyScript })
-            || (OPEN_BODY_HINT.test(text) && textWriteDecision(text, here, { home: childHome, jsComments: isJsScript, pyComments: isPyScript, reads: true }))));
+          : (textWriteDecision(bodyText, here, { home: childHome, jsComments: isJsScript, pyComments: isPyScript })
+            || (OPEN_BODY_HINT.test(bodyText) && textWriteDecision(bodyText, here, { home: childHome, jsComments: isJsScript, pyComments: isPyScript, reads: true }))));
         // guardmsg1: only a DISK copy joins the chain — a heredoc body is the command's own
         // text, already covered by the command-line-visible presentation.
         return scriptPath && diskCopy ? withFileJudgment(scriptPath, text, judge) : judge();

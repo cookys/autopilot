@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 'use strict';
+// review-fulltext.js <diff-file> <sha|''> — prints each changed file in full at the reviewed commit; exit 1 with a 沒讀到 line when one is unreadable or the total exceeds AUTOPILOT_REVIEW_FULLTEXT_CAP.
 const fs = require('fs');
 const { spawnSync } = require('child_process');
 const [diffFile, sha] = process.argv.slice(2);

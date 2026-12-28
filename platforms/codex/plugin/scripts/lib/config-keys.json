@@ -307,6 +307,16 @@
       "note": "console v5 wide band (mods/live/wide); 1 turns it on at >= 200 columns, default off while the 209-column suites pin the v7.4 frame."
     },
     {
+      "name": "AUTOPILOT_REVIEW_FULLTEXT_CAP",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": "600000",
+      "readers": [
+        "scripts/lib/review-fulltext.js"
+      ]
+    },
+    {
       "name": "AUTOPILOT_REVIEW_RESOLVED_BASE_URL",
       "kind": "env",
       "audience": "internal",

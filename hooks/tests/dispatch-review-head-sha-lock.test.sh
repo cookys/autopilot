@@ -8,8 +8,7 @@
 #   2. the result JSON carries read_sha == the NEW commit;
 #   3. the caller's worktree HEAD and file content are unchanged afterwards;
 #   4. the run manifest carries read_sha too;
-#   5. an unresolvable --head-sha keeps the old cwd behavior (read_sha absent, review
-#      still runs) — the pin is additive, never a new dispatch blocker;
+#   5. an unresolvable --head-sha returns no_verdict without running the engine;
 #   6. NEGATIVE CONTROL: with the pin disabled (AUTOPILOT_HEAD_SHA_PIN=0) the runner
 #      reads the OLD worktree — this suite's pinned assertions would go RED.
 #
@@ -133,6 +132,7 @@ printf 'diff --git a/subject.txt b/subject.txt\n' > "$DIFF"
 cat > "$STUB_MARKER.pinned" <<'EOF'
 #!/usr/bin/env bash
 prompt="$(cat)"
+[ -z "${HEADLOCK_CALLED:-}" ] || : > "$HEADLOCK_CALLED"
 begin="$(printf '%s\n' "$prompt" | sed -n 's/^\(<<<AUTOPILOT-REVIEW-[0-9a-f]\{32\}>>>\)$/\1/p' | head -n1)"
 end="$(printf '%s\n' "$prompt" | sed -n 's/^\(<<<AUTOPILOT-END-[0-9a-f]\{32\}>>>\)$/\1/p' | head -n1)"
 [ -n "$begin" ] && [ -n "$end" ] || exit 0
@@ -171,11 +171,16 @@ field() { node -e 'const m=JSON.parse(require("fs").readFileSync(process.argv[1]
 assert_eq "$NEW_SHA" "$(field "$MANIFEST" read_sha)" "manifest records read_sha"
 assert_eq "$OLD_SHA" "$(field "$MANIFEST" head)" "manifest head stays the cwd HEAD"
 
-# 5. additive, not a blocker: an unresolvable --head-sha keeps the old behavior
-#    (review runs from cwd; read_sha absent; head still recorded).
+# 5. An unresolvable --head-sha must fail closed before the engine runs.
+export HEADLOCK_CALLED="$TEST_TMP/headlock-called"
+rm -f "$HEADLOCK_CALLED"
 OUT="$("$SCRIPT" --runner codex --model gpt-5.5 --diff-file "$DIFF" \
   --bin "$STUB_MARKER.pinned" --head-sha "$(printf 'ab%.0s' $(seq 1 20))" --run-id rv-unres 2>&1)"; EXIT=$?
-assert_eq "0" "$EXIT" "unresolvable --head-sha still reviews (additive pin)"
+assert_file_absent "$HEADLOCK_CALLED" "missing head does not launch engine"
+unset HEADLOCK_CALLED
+assert_eq "1" "$EXIT" "unresolvable --head-sha fails closed"
+assert_contains "$OUT" '"status": "no_verdict"' "unresolvable sha has no verdict"
+assert_contains "$OUT" "沒讀到: 提交" "unresolvable sha explains the missing commit"
 assert_not_contains "$OUT" '"read_sha"' "unresolvable --head-sha records no read_sha"
 assert_eq "$OLD_SHA" "$(git -C "$REPO" rev-parse HEAD)" "unresolvable pin leaves the caller worktree alone"
 
@@ -238,7 +243,7 @@ OUTSIDE="$TEST_TMP/outside-repo"
 mkdir -p "$OUTSIDE"
 WALK_DIFF="$REPO/walk-from-outside.diff"
 printf 'diff --git a/subject.txt b/subject.txt\n' > "$WALK_DIFF"
-OUT="$(cd "$OUTSIDE" && "$SCRIPT" --runner codex --model gpt-5.5 --diff-file "$WALK_DIFF" \
+OUT="$(cd "$OUTSIDE" && GIT_CEILING_DIRECTORIES="$TEST_TMP" "$SCRIPT" --runner codex --model gpt-5.5 --diff-file "$WALK_DIFF" \
   --bin "$STUB_MARKER.pinned" --head-sha "$NEW_SHA" --run-id rv-outsideroot 2>&1)"; EXIT=$?
 assert_eq "0" "$EXIT" "outside-repo pin still reviews"
 assert_contains "$OUT" "\"read_sha\": \"$NEW_SHA\"" "outside-repo pin records read_sha"
@@ -275,5 +280,67 @@ assert_contains "$OUT" "--spec-file must be a readable regular file" "spec preco
 assert_not_contains "$OUT" '"status": "reviewed"' "pinned commit spec is not reviewed"
 assert_not_contains "$OUT" "FROM-THE-PINNED-COMMIT" "pinned commit spec body is not loaded"
 assert_eq "$OLD_SHA" "$(git -C "$REPO" rev-parse HEAD)" "relative-spec pin leaves the caller worktree alone"
+
+# Packet-only seats must receive unchanged lines outside the diff context.
+printf 'REMOTE-CONTEXT-LINE\n' > "$REPO/long.txt"
+for i in $(seq 1 20); do printf 'padding-%s\n' "$i" >> "$REPO/long.txt"; done
+printf 'old-end\n' >> "$REPO/long.txt"
+git -C "$REPO" add long.txt
+git -C "$REPO" commit -qm packet-base
+sed -i 's/old-end/new-end/' "$REPO/long.txt"
+git -C "$REPO" add long.txt
+git -C "$REPO" commit -qm packet-head
+PACKET_SHA="$(git -C "$REPO" rev-parse HEAD)"
+git -C "$REPO" diff HEAD^ HEAD > "$TEST_TMP/packet.diff"
+cat > "$TEST_TMP/packet-engine" <<'EOF'
+#!/usr/bin/env bash
+prompt="$(cat)"
+printf '%s' "$prompt" > "$PACKET_CAPTURE"
+begin="$(printf '%s\n' "$prompt" | sed -n 's/^\(<<<AUTOPILOT-REVIEW-[0-9a-f]*>>>\)$/\1/p' | head -n1)"
+end="$(printf '%s\n' "$prompt" | sed -n 's/^\(<<<AUTOPILOT-END-[0-9a-f]*>>>\)$/\1/p' | head -n1)"
+printf '%s\nVERDICT: SHIP-AS-IS\nFINDINGS: none\nNO-FINDING-PROOF: checked=fixture; evidence=content; conclusion=complete\n%s\n' "$begin" "$end"
+EOF
+chmod +x "$TEST_TMP/packet-engine"
+export PACKET_CAPTURE="$TEST_TMP/packet-prompt"
+export CLAUDE_CONFIG_DIR="$TEST_TMP/claude-config"
+seed_fake_claude_credentials "$CLAUDE_CONFIG_DIR"
+OUT="$(cd "$REPO" && "$SCRIPT" --runner claude-native --model haiku --bin "$TEST_TMP/packet-engine" --diff-file "$TEST_TMP/packet.diff" --head-sha "$PACKET_SHA" 2>&1)"; EXIT=$?
+assert_contains "$(cat "$PACKET_CAPTURE" 2>/dev/null)" 'REMOTE-CONTEXT-LINE' 'packet receives content outside diff'
+rm -f "$PACKET_CAPTURE"
+OUT="$(cd "$REPO" && AUTOPILOT_REVIEW_FULLTEXT_CAP=1 "$SCRIPT" --runner claude-native --model haiku --bin "$TEST_TMP/packet-engine" --diff-file "$TEST_TMP/packet.diff" --head-sha "$PACKET_SHA" 2>&1)"; EXIT=$?
+assert_eq 1 "$EXIT" 'packet exceeding cap fails closed'
+assert_contains "$OUT" '沒讀到:' 'packet cap explains failure'
+assert_file_absent "$PACKET_CAPTURE" 'packet cap does not start engine'
+
+# Blob lookup without a head SHA uses the diff's new object, not the worktree.
+FULLTEXT_JS="$HL_REPO_ROOT/scripts/lib/review-fulltext.js"
+printf 'dirty worktree\n' > "$REPO/long.txt"
+BLOB_TEXT="$(cd "$REPO" && node "$FULLTEXT_JS" "$TEST_TMP/packet.diff" '')"; EXIT=$?
+assert_eq 0 "$EXIT" 'blob fulltext lookup succeeds'
+assert_contains "$BLOB_TEXT" 'REMOTE-CONTEXT-LINE' 'blob lookup uses committed content'
+assert_not_contains "$BLOB_TEXT" 'dirty worktree' 'blob lookup ignores dirty worktree'
+printf 'diff --git a/x b/x\n--- a/x\n+++ b/x\n' > "$TEST_TMP/no-index.diff"
+BLOB_TEXT="$(cd "$REPO" && node "$FULLTEXT_JS" "$TEST_TMP/no-index.diff" '')"; EXIT=$?
+assert_eq 0 "$EXIT" 'diff without index remains supported'
+assert_eq '' "$BLOB_TEXT" 'diff without index adds no fulltext'
+sed -E 's/^(index [0-9a-f]+\.\.)[0-9a-f]+/\1deadbeefdeadbeefdeadbeefdeadbeefdeadbeef/' "$TEST_TMP/packet.diff" > "$TEST_TMP/missing-blob.diff"
+BLOB_ERROR="$(cd "$REPO" && node "$FULLTEXT_JS" "$TEST_TMP/missing-blob.diff" '' 2>&1)"; EXIT=$?
+assert_eq 1 "$EXIT" 'missing blob fails closed'
+assert_contains "$BLOB_ERROR" '沒讀到: long.txt' 'missing blob identifies file'
+git -C "$REPO" restore long.txt
+printf 'binary\0data\n' > "$REPO/binary file.dat"
+git -C "$REPO" add 'binary file.dat'
+git -C "$REPO" commit -qm binary-add
+git -C "$REPO" diff HEAD^ HEAD > "$TEST_TMP/binary.diff"
+BLOB_TEXT="$(cd "$REPO" && node "$FULLTEXT_JS" "$TEST_TMP/binary.diff" '')"; EXIT=$?
+assert_eq 0 "$EXIT" 'binary blob lookup succeeds'
+assert_contains "$BLOB_TEXT" 'binary file.dat' 'binary path with spaces is identified'
+assert_contains "$BLOB_TEXT" '二進位檔，未附' 'binary content is not attached'
+git -C "$REPO" rm -q 'binary file.dat'
+git -C "$REPO" commit -qm binary-delete
+git -C "$REPO" diff HEAD^ HEAD > "$TEST_TMP/deleted.diff"
+BLOB_TEXT="$(cd "$REPO" && node "$FULLTEXT_JS" "$TEST_TMP/deleted.diff" '')"; EXIT=$?
+assert_eq 0 "$EXIT" 'deleted binary is skipped'
+assert_eq '' "$BLOB_TEXT" 'deleted binary adds no fulltext'
 
 finalize_test

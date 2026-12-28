@@ -160,7 +160,9 @@ function runReview(gw, opts) {
     AUTOPILOT_TEST_CN_GATE_OFF: '1',
     AUTOPILOT_DISPATCH_USAGE: 'off',
   };
-  const args = ['--runner', 'cc-shim', '--model', REAL, '--diff-file', diff, '--timeout', '30s', '--bin', stub];
+  // Explicit ticket id: this env is built from scratch, and dispatch-review refuses a review without one.
+  const args = ['--runner', 'cc-shim', '--model', REAL, '--diff-file', diff, '--timeout', '30s', '--bin', stub,
+    '--fleet-task', '01TEST00000000000000000000'];
   if (o.localEndpoint === false) {
     // Not a listed local endpoint: the raw base URL path, no relay, no x_backend field.
     env.ANTHROPIC_BASE_URL = `http://127.0.0.1:${gw.port}/anthropic`;

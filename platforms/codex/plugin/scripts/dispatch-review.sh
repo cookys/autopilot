@@ -3946,6 +3946,16 @@ elif [[ "$RUNNER" = "cc-shim" ]]; then
     _review_resolve_lane() { local PROMPT_FILE=""; resolve_local_lane; }
     _review_resolve_lane
     _FT_HEADER="${_FT_HEADER:+${_FT_HEADER}$'\n'}x-lane: ${LOCAL_LANE}"
+    # x-fleet-seat: the gateway also records which seat is in use. One shared lib
+    # call, listed endpoints only (this branch is exactly the x-lane condition); the
+    # lib prints the line or nothing and always exits 0. '' (unknown seat) -> the
+    # header stays byte-identical to the x-lane-only form. The seat name is not
+    # printed, like the lane.
+    _review_lane_seat="$(node "$_REVIEW_SELF_DIR/lib/fleet-task-header.js" --seat)"
+    if [ -n "$_review_lane_seat" ]; then
+      _FT_HEADER="${_FT_HEADER}"$'\n'"$_review_lane_seat"
+    fi
+    unset _review_lane_seat
   fi
   # Local-lane gateway (01MAKKKJQP2B8J3Y1P95GPG4RC): a listed local endpoint whose resolved URL
   # is a listed gateway host authenticates by LANE IDENTITY, not by the endpoint key — the same

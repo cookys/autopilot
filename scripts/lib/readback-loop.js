@@ -33,7 +33,11 @@
 //   prompt     --state-file <f> --task <id> --turn <n> --max-turns <n> --converge <0|1>
 //              --fixed-reads-file <f> --out <f>
 //   call-model --state-file <f> --base-url <u> --model <m> --lane <l> --task <id> --turn <n>
-//              [--token-env <name>] [--token-file <f>] --prompt-file <f> --out <f>
+//              [--token-env <name>] [--token-file <f>] [--seat-line <x-fleet-seat line>]
+//              --prompt-file <f> --out <f>
+//              --seat-line is the lib's own `x-fleet-seat: <seat>` line (lib/fleet-task-header.js
+//              --seat) or empty; it rides the request on the header line after x-lane, and an
+//              empty/unparseable value sends no line (the request is byte-identical to before).
 //   decide     --state-file <f> --task <id> --repo-root <d> --reply-file <f> --argv-file <f> --verdict-file <f>
 //              prints "<kind>\t<why>"
 //   take-verdict --state-file <f> --out <f>
@@ -45,6 +49,7 @@ const fs = require('fs');
 const http = require('http');
 const https = require('https');
 const path = require('path');
+const { parseSeatLine } = require('./fleet-task-header.js');
 
 const MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
 const MAX_TAIL_BYTES = 16 * 1024; // the fed-back reading is bounded; 40 lines is the plan's shape
@@ -154,7 +159,7 @@ function resolveMaxTokens(env = process.env, model = '') {
   return Number.isSafeInteger(n) && n > 0 ? n : fallback;
 }
 
-function postMessages({ baseUrl, token, tokenEnv, tokenFile, model, lane, prompt, timeoutMs }) {
+function postMessages({ baseUrl, token, tokenEnv, tokenFile, model, lane, seatLine, prompt, timeoutMs }) {
   const url = new URL(resolveEndpointUrl(baseUrl));
   // The local path is the one that carries x-lane through the fleet gateway (references/
   // hetero-dispatch.md): a hand-written local call without it is answered 401.
@@ -165,7 +170,16 @@ function postMessages({ baseUrl, token, tokenEnv, tokenFile, model, lane, prompt
     // hold the stub server (and any test harness) open past the run.
     connection: 'close',
   };
-  if (lane) headers['x-lane'] = String(lane).toLowerCase();
+  if (lane) {
+    headers['x-lane'] = String(lane).toLowerCase();
+    // x-fleet-seat: the gateway also records which seat is in use. The rail resolved the seat
+    // with the shared lib (lib/fleet-task-header.js --seat) and passes its line; the value is
+    // re-validated here (parseSeatLine) so an unvalidated argument never becomes a header.
+    // Unknown seat (empty/unparseable) -> no line: the request is byte-identical to before.
+    // Only the local path carries x-lane, so only it carries the seat line.
+    const seat = parseSeatLine(seatLine);
+    if (seat) headers['x-fleet-seat'] = seat;
+  }
   // The bearer is the raw token the caller already resolved (the local-gateway lane/endpoint
   // sources — dispatch-hetero keeps the bytes in-process the same way, in ANTHROPIC_AUTH_TOKEN),
   // else read from the env NAME resolve-endpoint.sh emitted (or, when the bearer came from
@@ -702,6 +716,7 @@ function main(argv) {
       tokenFile: arg(argv, 'token-file'),
       model: arg(argv, 'model'),
       lane: arg(argv, 'lane'),
+      seatLine: arg(argv, 'seat-line'),
       prompt,
       timeoutMs: arg(argv, 'model') === 'qwen-local' ? 300000 : 120000,
     }).then((body) => {

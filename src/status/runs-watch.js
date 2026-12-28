@@ -1355,12 +1355,13 @@ function exitWhenFlushed(code) {
   let remaining = pending.length;
   let exited = false;
   const finish = () => { if (!exited) { exited = true; process.exit(code); } };
-  setTimeout(finish, 1000).unref();
+  setTimeout(finish, 30000).unref();
   for (const stream of pending) {
     let done = false;
     const onDrain = () => { if (done) return; done = true; if (--remaining === 0) finish(); };
     stream.once('drain', onDrain);
     stream.once('error', onDrain);
+    stream.once('close', onDrain);
   }
 }
 

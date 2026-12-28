@@ -180,6 +180,42 @@ test('idle exit waits for a filled stdout pipe instead of discarding queued outp
   assert.deepStrictEqual(lines, [IDLE_LINE], `idle line must be the only non-flood line, got ${JSON.stringify(lines)}`);
 });
 
+test('idle exit waits out a reader paused 2s instead of discarding queued output', async () => {
+  const sb = fs.mkdtempSync(path.join(os.tmpdir(), 'rwie-pause-'));
+  const live = fs.mkdtempSync(path.join('/dev/shm', 'rwie-live-'));
+  fs.chmodSync(live, 0o700);
+  const home = path.join(sb, 'home');
+  fs.mkdirSync(home);
+  const child = spawn(process.execPath, ['-e', FLOOD_DRIVER, REPO], {
+    cwd: sb,
+    env: {
+      PATH: process.env.PATH, HOME: home, CLAUDE_CONFIG_DIR: path.join(home, '.claude'), AUTOPILOT_LIVE_DIR: live,
+      AUTOPILOT_REVIEW_SERVER_AUTOSTART: '0', TMPDIR: sb, WATCH_KEY: KEY,
+    },
+  });
+  let out = '';
+  let err = '';
+  // Pause reading for 2s: past the old 1s fallback, so a 1s fallback would exit and discard the queued flood.
+  const collected = new Promise((resolve) => { setTimeout(() => {
+    child.stdout.on('data', (c) => { out += c; });
+    child.stderr.on('data', (c) => { err += c; });
+    resolve();
+  }, 2000); });
+  const exited = new Promise((resolve) => {
+    const timer = setTimeout(() => { try { child.kill('SIGKILL'); } catch (_e) {} resolve({ status: 'timeout' }); }, 10000);
+    child.on('exit', (status, signal) => { clearTimeout(timer); resolve({ status, signal }); });
+  });
+  await collected;
+  const result = await exited;
+  fs.rmSync(sb, { recursive: true, force: true });
+  fs.rmSync(live, { recursive: true, force: true });
+  assert.strictEqual(result.status, 0, `paused-reader watcher must end 0 after flushing, got ${JSON.stringify(result)} stdout=${out.length} bytes stderr: ${JSON.stringify(err)}`);
+  const flood = out.split('\n').filter((l) => l.startsWith('FLOOD ')).length;
+  assert.strictEqual(flood, FLOOD_LINES, `all ${FLOOD_LINES} queued flood lines must survive a 2s reader pause, got ${flood} (stdout ${out.length} bytes)`);
+  const lines = out.split('\n').filter((l) => l !== '' && !l.startsWith('FLOOD '));
+  assert.deepStrictEqual(lines, [IDLE_LINE], `idle line must be the only non-flood line, got ${JSON.stringify(lines)}`);
+});
+
 test('a watcher with a dispatch still running does not end early', () => checkStays(REPO));
 
 test('negative control: a writer that ignores the idle signal fails the "ends" check', () => {

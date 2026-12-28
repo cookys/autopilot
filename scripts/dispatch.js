@@ -1,0 +1,196 @@
+#!/usr/bin/env node
+'use strict';
+// Dispatch entry: preflight, ordered engine fallback, and sandbox acceptance checks.
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawn, spawnSync } = require('node:child_process');
+const config = require('./lib/dispatch-config');
+const routing = require('./lib/routing-table');
+const endpoints = require('./lib/local-sandbox-endpoints.json').endpoints;
+const help = 'node scripts/dispatch.js <單號> <任務書> <大小>\n選填：--engine <名字>  --repo <目錄>  --base <ref>  --name <分支短名>  --check';
+const sizes = ['XS', 'S', 'S_compile', 'M', 'L', 'XL'];
+function run(cmd, args, opts = {}) { return spawnSync(cmd, args, { encoding: 'utf8', timeout: 5000, ...opts }); }
+function git(repo, ...args) { return run('git', ['-C', repo, ...args]); }
+function parse(args) {
+  if (args.length === 1 && args[0] === '--help') { console.log(help); process.exit(0); }
+  const positional = [], options = {};
+  while (args.length) {
+    const a = args.shift();
+    if (a === '--check') { if (options.check) throw Error('重複參數'); options.check = true; }
+    else if (['--engine', '--repo', '--base', '--name'].includes(a)) {
+      if (!args.length || args[0].startsWith('--') || options[a.slice(2)]) throw Error(`參數 ${a} 需要一個值`);
+      options[a.slice(2)] = args.shift();
+    } else if (a.startsWith('-')) throw Error(`未知參數 ${a}`);
+    else positional.push(a);
+  }
+  if (positional.length !== 3) throw Error('需要三個位置參數');
+  return { id: positional[0], brief: positional[1], size: positional[2], ...options };
+}
+function acceptance(text) {
+  const section = text.match(/^##\s+Acceptance\s*\r?\n([\s\S]*?)(?=^##\s|$(?![\s\S]))/im);
+  return section ? [...section[1].matchAll(/```(?:bash|sh|shell)?\s*\n([\s\S]*?)```/gi)].map(m => m[1].trim()).filter(Boolean) : [];
+}
+function hasFile(text, repo, base) {
+  for (const line of text.split(/\r?\n/)) {
+    const candidates = line.match(/[\w.@-]+(?:\/[\w.@-]+)+(?:[\w.@-]*)|[\w@-]+\.[\w.-]+/g) || [];
+    for (const file of candidates) {
+      if (git(repo, 'cat-file', '-e', `${base}:${file}`).status === 0) return true;
+      if (/新增|\bnew\b/i.test(line)) return true;
+    }
+  }
+  return false;
+}
+function resolveEngine(name) {
+  if (name.includes(':')) { const i = name.indexOf(':'); const runner = name.slice(0, i), model = name.slice(i + 1); if (!runner || !model) throw Error(`未知引擎 ${name}`); if (runner === 'local') { const resolved = resolveEngine(model); if (!resolved.local) throw Error(`找不到本機端點 ${model}`); return { ...resolved, name }; } return { name, runner, model }; }
+  const row = routing.implementerEngine(name);
+  if (row) return { name, runner: row.local ? 'local' : row.runner, model: row.model, endpoint: row.endpoint, local: row.local };
+  for (const [endpoint, row] of Object.entries(endpoints)) {
+    if ([...(row.models || []), ...(row.aliases || [])].includes(name)) return { name, runner: 'local', model: (row.models || []).includes(name) ? name : row.models[0], endpoint, local: true };
+  }
+  if (name.startsWith('gpt-')) return { name, runner: 'codex', model: name };
+  throw Error(`未知引擎 ${name}；可用：${Object.keys(routing.implementerEngines()).join('、')}、${Object.values(endpoints).flatMap(e => [...e.models, ...e.aliases]).join('、')}、gpt-*、runner:model`);
+}
+function engineNames(o, repo) {
+  if (o.engine) return [o.engine];
+  let poolDoc = {}; try { poolDoc = require('./lib/model-pool').loadModelPool({ env: process.env }).doc; } catch {}
+  const repoName = config.resolveRepo(process.env, repo), seat = config.resolveSeat();
+  const ctx = { seat, repo: repoName, poolDoc };
+  const get = key => config.effectiveItem(key, ctx)?.value;
+  let names = get(`engine_by_repo.${repoName}.${o.size}`) || get(`engine_by_size.${o.size}`) || get('engine_by_size.M') || [];
+  names = Array.isArray(names) ? [...names] : [names];
+  while (names.length < 3) names.push('codex:gpt-6.1-terra');
+  return names;
+}
+function probe(e) {
+  if (process.env.DISPATCH_ENTRY_PROBE === 'off') return true;
+  const p = e.local ? run(process.execPath, [path.join(__dirname, 'lib/endpoint-probe.js'), '--endpoint', e.endpoint, '--model', e.model]) : run(process.execPath, [path.join(__dirname, 'lib/engine-preflight.js'), '--candidate', `${e.runner}:${e.model}`]);
+  let data = {}; try { data = JSON.parse(p.stdout); } catch {}
+  const unavailable = e.local ? ['unreachable', 'busy'].includes(data.decision) || data.class === 'endpoint_auth_refused' : p.status === 3;
+  if (unavailable) console.log(`警告：${e.name} 不可用：${data.skipped?.[0]?.reason || data.decision || data.class || 'preflight'}`);
+  return !unavailable;
+}
+function sandbox(repo, base, commands) {
+  if (!commands.length) return false;
+  if (run('which', ['bwrap']).status !== 0) { console.log('沒有 bwrap，驗收沒試跑'); return false; }
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'dispatch-hetero-entry-check-'));
+  const wt = path.join(temp, 'tree');
+  if (git(repo, 'worktree', 'add', '--detach', wt, base).status !== 0) { console.log('驗收工作樹建立失敗，沒試跑'); fs.rmSync(temp, { recursive: true, force: true }); return false; }
+  let fatal = false; const start = Date.now();
+  try {
+    for (const cmd of commands) {
+      const tests = cmd.match(/(?:[\w.-]+\/)*[\w.-]+\.(?:test|spec)\.[\w.-]+/g) || [];
+      if (tests.some(f => git(repo, 'cat-file', '-e', `${base}:${f}`).status !== 0)) { console.log('驗收檔還不存在（本次要新增），沒試跑'); continue; }
+      const left = 20000 - (Date.now() - start);
+      if (left <= 0) { console.log('驗收 20 秒沒跑完，沙箱內能不能跑未確認'); break; }
+      const p = run('bwrap', ['--die-with-parent', '--unshare-pid', '--unshare-net', '--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/tmp', '--bind', wt, wt, '--chdir', wt, '--setenv', 'TMPDIR', '/tmp', 'bash', '-c', cmd], { timeout: left });
+      if (p.error?.code === 'ETIMEDOUT') { console.log('驗收 20 秒沒跑完，沙箱內能不能跑未確認'); break; }
+      if ([126, 127].includes(p.status)) { console.log(`驗收指令跑不起來 rc=${p.status} — 修正指令或安裝所需程式`); fatal = true; }
+      else if (/\b(?:SKIP|skipped)\b/i.test(p.stdout + p.stderr) && !/\b(?:PASS|passed|pass\s+[1-9])\b/i.test(p.stdout + p.stderr)) console.log(`驗收在沙箱裡整支跳過：${cmd}；引擎照樣交件，交件後在沙箱外補跑`);
+      else if (p.status !== 0) console.log(`驗收在 base 上是紅的 rc=${p.status}`);
+      else console.log('驗收在沙箱裡跑得起來');
+    }
+  } finally { git(repo, 'worktree', 'remove', '--force', wt); fs.rmSync(temp, { recursive: true, force: true }); }
+  return fatal;
+}
+function fleet(action, engine, o, name, status) {
+  const seat = config.resolveSeat(), sid = process.env.CLAUDE_CODE_SESSION_ID;
+  if (process.env.DISPATCH_ENTRY_PROBE === 'off' || !seat || !sid) return;
+  const args = ['child', action, '--seat', seat, '--session', sid, '--child', name, '--source', 'external', '--engine', engine.runner];
+  if (action === 'start') args.push('--model', engine.model, '--task', o.id, '--pid', String(process.pid));
+  else args.push('--task', o.id, '--status', status === 'committed' ? 'ok' : 'error', '--result', status);
+  run('fleet', args, { timeout: 10000, stdio: 'ignore' });
+}
+function fingerprint(wt) {
+  if (!wt) return '';
+  const head = git(wt, 'rev-parse', 'HEAD').stdout || '';
+  const status = run('git', ['-C', wt, 'status', '--porcelain', '-z'], { env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' } }).stdout || '';
+  const files = status.split('\0').filter(Boolean).map(s => s.slice(3));
+  return head + status + files.map(f => { try { return `${f}:${fs.statSync(path.join(wt, f)).mtimeMs}`; } catch { return f; } }).join('|');
+}
+async function attempt(engine, o, repo, base, branch, prompt, log, childName) {
+  const args = [process.env.DISPATCH_ENTRY_RAIL || path.join(__dirname, 'dispatch-hetero.sh'), '--runner', engine.runner];
+  if (engine.local) args.push('--sandbox', 'bwrap', '--endpoint', engine.endpoint);
+  args.push('--model', engine.model, '--fleet-task', o.id, '--size', o.size, '--repo-root', repo, '--base', base, '--branch', branch, '--prompt-file', prompt, '--no-campaign', '--allow-merged', '--pin-reason', 'dispatch entry: engine table order', '--timeout', '60m', '--hard-timeout', '3h');
+  fleet('start', engine, o, childName);
+  const fd = fs.openSync(log, 'w');
+  const child = spawn('bash', args, { detached: true, stdio: ['ignore', 'pipe', fd] });
+  fs.closeSync(fd);
+  let output = '', idle = false, worktree = '', last = '', changed = Date.now(), killTimer, signal = null;
+  child.stdout.setEncoding('utf8'); child.stdout.on('data', chunk => { output += chunk; });
+  const send = sig => { try { process.kill(-child.pid, sig); } catch {} };
+  const onInt = () => { signal = 'SIGINT'; send(signal); };
+  const onTerm = () => { signal = 'SIGTERM'; send(signal); };
+  process.on('SIGINT', onInt); process.on('SIGTERM', onTerm);
+  const poll = setInterval(() => {
+    try {
+      const logText = fs.readFileSync(log, 'utf8');
+      const matches = [...logText.matchAll(/\bmanifest=([^\s]+)/g)];
+      if (matches.length) worktree = JSON.parse(fs.readFileSync(matches.at(-1)[1], 'utf8')).worktree || worktree;
+    } catch {}
+    const current = fingerprint(worktree);
+    if (current !== last) { changed = Date.now(); last = current; }
+    if (!idle && Date.now() - changed >= Number(process.env.DISPATCH_ENTRY_IDLE_MS || 900000)) {
+      idle = true; send('SIGTERM'); killTimer = setTimeout(() => send('SIGKILL'), 30000);
+    }
+  }, Number(process.env.DISPATCH_ENTRY_POLL_MS || 60000));
+  await new Promise(resolve => { child.on('error', resolve); child.on('close', resolve); });
+  clearInterval(poll); clearTimeout(killTimer); process.off('SIGINT', onInt); process.off('SIGTERM', onTerm);
+  const lines = output.trim().split('\n'); let result;
+  for (const line of lines) { try { const obj = JSON.parse(line); if (obj && typeof obj === 'object' && !Array.isArray(obj)) result = obj; } catch {} }
+  const logText = fs.readFileSync(log, 'utf8');
+  try { const manifests = [...logText.matchAll(/\bmanifest=([^\s]+)/g)]; if (manifests.length) worktree = JSON.parse(fs.readFileSync(manifests.at(-1)[1], 'utf8')).worktree || worktree; } catch {}
+  const stderr = logText.trim().split('\n').filter(Boolean).at(-1) || '';
+  const status = idle ? '15 分鐘沒改動' : result?.status || '沒有結果 JSON';
+  worktree = result?.worktree || worktree;
+  const reason = result?.error || stderr;
+  fleet('end', engine, o, childName, status);
+  return { engine: engine.name, status, reason, worktree, result: result || {}, signal };
+}
+async function dispatch(o, repo, base, text, engines) {
+  const now = new Date(), stamp = [now.getHours(), now.getMinutes(), now.getSeconds()].map(n => String(n).padStart(2, '0')).join('');
+  const name = o.name || `${o.id.slice(-6).toLowerCase()}-${stamp}`;
+  const branch = `lane/${name}`;
+  if (git(repo, 'check-ref-format', '--branch', branch).status !== 0) { console.error('分支名稱無效 — 更換 --name'); return 2; }
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dispatch-hetero-entry-'));
+  const prompt = path.join(dir, 'prompt.md');
+  fs.writeFileSync(prompt, text + '\n\n## 沙箱須知（入口自動加）\n- 沙箱裡測試跑不了（整支跳過、沒網路、bwrap 起不來、目錄唯讀）不是停下理由：照樣改、照樣交件，最後寫一行「沒測到：<哪些>」。不要回 NO_OP。交件後入口會在沙箱外補跑驗收。\n- git 目錄與 /tmp 可能唯讀；暫存放工作樹內的 .scratch/。編譯輸出、快取、任務範圍外的檔不要提交。\n- 你是被派出來的實作者，直接自己改檔，不要再委派。\n');
+  const attempts = [];
+  const retry = ['engine_unavailable', 'question_suspected', 'failure', 'no_op', 'target_precommit_failed', 'dirty', '15 分鐘沒改動', '沒有結果 JSON'];
+  const delivered = ['committed', 'verify_failed', 'verify_timeout', 'no_matching_test', 'verify_env_error', 'verify_inconclusive'];
+  let last, usedBranch = branch;
+  for (let i = 0; i < Math.min(3, engines.length); i++) {
+    usedBranch = branch + (i ? `-r${i + 1}` : '');
+    last = await attempt(engines[i], o, repo, base, usedBranch, prompt, path.join(dir, `attempt-${i + 1}.log`), `${name}-${i + 1}`);
+    attempts.push({ engine: last.engine, status: last.status, reason: last.reason, worktree: last.worktree });
+    if (last.signal || !retry.includes(last.status)) break;
+  }
+  const tested = last.status === 'committed' && last.result.tip_verify === 'pass' ? '測試通過（沙箱外補跑）' : last.status === 'verify_failed' ? '測試紅' : '沒測到';
+  if (delivered.includes(last.status)) console.log(`交件：${last.status}；${tested}`);
+  else { for (const a of attempts) console.log(`${a.engine}、${a.status}、${a.reason}、${a.worktree}`); console.log('補法：檢查原因與工作樹，再修正後重試'); }
+  console.log(JSON.stringify({ status: last.status, branch: usedBranch, commit: last.result.commit || null, engine: last.engine, tested, attempts, log_dir: dir }));
+  return last.signal ? (last.signal === 'SIGINT' ? 130 : 143) : delivered.includes(last.status) && last.status !== 'verify_failed' ? 0 : 1;
+}
+async function main() {
+  let o; try { o = parse(process.argv.slice(2)); } catch (e) { console.error(`${e.message} — ${help}`); return 2; }
+  const problems = [];
+  if (!/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(o.id)) problems.push('單號格式錯誤 — 使用 26 碼 ULID');
+  if (!sizes.includes(o.size)) problems.push('大小無效 — 使用 XS S S_compile M L XL');
+  let text = ''; try { text = fs.readFileSync(path.resolve(o.brief), 'utf8'); } catch { problems.push('任務書讀不到 — 提供可讀檔案'); }
+  const repo = path.resolve(o.repo || git(process.cwd(), 'rev-parse', '--show-toplevel').stdout?.trim() || process.cwd());
+  if (git(repo, 'remote', 'get-url', 'origin').status === 0 && git(repo, 'fetch', '-q', 'origin').status !== 0) console.log('警告：無法 fetch origin');
+  const base = o.base || (git(repo, 'rev-parse', '--verify', 'origin/develop').status === 0 ? 'origin/develop' : 'origin/HEAD');
+  if (text && !hasFile(text, repo, base)) problems.push('任務書沒寫檔案 — 寫明 base 中的路徑或同一行標記新增的路徑');
+  if (text && !/改|加|刪|換|移|修|補|新增|實作|\b(?:add|change|replace|remove|delete|fix|rename|implement)\b/i.test(text)) problems.push('任務書沒寫怎麼改 — 描述修改動作');
+  const commands = acceptance(text);
+  let gate = ''; try { gate = fs.readFileSync(path.join(repo, '.claude/quality-gate-config.md'), 'utf8'); } catch {}
+  if (!commands.length && !/^##\s+Test Command\s*$/im.test(gate)) problems.push('沒有驗收指令 — 在 Acceptance 加 fenced 指令或設定 Test Command');
+  let engines = []; try { engines = engineNames(o, repo).map(resolveEngine).filter(probe); } catch (e) { problems.push(`${e.message} — 選擇可用引擎`); }
+  if (!engines.length) problems.push('沒有可用引擎 — 設定或啟動引擎');
+  if (sandbox(repo, base, commands)) problems.push('驗收指令無法執行 — 修正命令');
+  for (const p of problems) console.log(p);
+  if (problems.length) return 2;
+  if (o.check) { console.log('開工前檢查通過'); return 0; }
+  return dispatch(o, repo, base, text, engines);
+}
+main().then(code => { process.exitCode = code; }).catch(e => { console.error(e.message); process.exitCode = 1; });

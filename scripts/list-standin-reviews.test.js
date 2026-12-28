@@ -12,7 +12,8 @@
 //      the receipt's own for the last generation only
 //   5  a record with no timestamp stays out of every window and is counted
 //   6  the merge column answers yes/no/unknown from a real git repo (and unknown with no ref)
-//   7  whole-token model matching: `glm` hits GLM-5.3-Flash, not `glmish`
+//   7  whole-value model matching: the recorded engine must equal --model (case-insensitively);
+//      a longer name (GLM-5.3-Flash-v2) is a different engine and never matches
 //   8  --help and a bad flag
 //   9  an unreadable state dir is a warning, not a failure
 //  10  a ledger file that cannot be read: warned by path and errno, the rest still lists
@@ -27,6 +28,11 @@
 //  19  a direct-call result with no time of its own is windowed by file mtime
 //  20  a review present in both the ledger and a result file is listed once
 //  21  an oversized and an unparseable result file are skipped without failing the run
+//  22  a named file (review.json / receipt-*) holding a direct result that names no time is
+//      judged by content and windowed by the file mtime
+//  23  an engine that only extends the model name is a different engine: never listed for the
+//      shorter model, on the content and the named paths alike
+//  24  a named file over the size limit is skipped before it is read, like any unclaimed file
 
 const assert = require('assert');
 const fs = require('fs');
@@ -218,8 +224,10 @@ test('a receipt seat verdict is the seat\'s, then the generation\'s, then its st
 
 test('a record with no timestamp stays out of every window and is counted', () => {
   const root = tmp('llsr-root');
+  // No verdict: a direct result requires one, so this file is a seat result judged by its own
+  // (missing) timestamp, not a content-recognized direct result windowed by mtime.
   write(path.join(root, 'review.json'), {
-    status: 'reviewed', runner: 'glm', model: 'GLM-5.3-Flash', verdict: 'SHIP-AS-IS',
+    status: 'reviewed', runner: 'glm', model: 'GLM-5.3-Flash',
   });
   const r = runCli(['--root', root, '--since', '2026-12-28T00:00:00Z', '--until', '2026-12-29T00:00:00Z'], { AUTOPILOT_STATE_DIR: tmp('llsr-state') });
   assert.strictEqual(r.status, 0, r.stderr);
@@ -277,17 +285,17 @@ test('the merge column answers yes, no and unknown from a real git repo', () => 
   for (const x of body(noRef.stdout)) assert.strictEqual(x[6], 'unknown');
 });
 
-test('whole-token model matching: glm hits GLM-5.3-Flash but not glmish', () => {
+test('model matching is the whole value, case-insensitive: only the equal name hits', () => {
   const { modelMatcher } = require('./list-standin-reviews.js');
-  const glm = modelMatcher('glm');
-  assert.ok(glm('GLM-5.3-Flash'));
-  assert.ok(glm('glm-4.6'));
-  assert.ok(!glm('glmish'));
-  assert.ok(!glm('notglm'));
-  assert.ok(!glm(''));
   const exact = modelMatcher('GLM-5.3-Flash');
   assert.ok(exact('GLM-5.3-Flash'));
+  assert.ok(exact('glm-5.3-flash')); // the same name in another case
+  assert.ok(!exact('GLM-5.3-Flash-v2')); // a longer name is a different engine, never a prefix hit
   assert.ok(!exact('glm-4.6'));
+  assert.ok(!exact('glmish'));
+  assert.ok(!exact('notglm'));
+  assert.ok(!exact(''));
+  assert.ok(!exact(null));
   assert.strictEqual(modelMatcher('')('anything'), false);
 });
 
@@ -534,4 +542,67 @@ test('an oversized and an unparseable result file are skipped without failing th
   assert.strictEqual(rows.length, 1, 'only the small, parseable, complete result is listed');
   assert.ok(rows[0][7].startsWith(ok));
   assert.match(r.stderr, /larger than/, 'the oversized file is named on stderr, not fatal');
+});
+
+test('a named file holding a direct result that names no time is judged by content and windowed by mtime', () => {
+  const root = tmp('llsr-root');
+  const named = path.join(root, 'review.json');
+  write(named, directResult({ head_sha: '0123456789abcdef0123456789abcdef01234567' }));
+  putMtime(named, '2026-12-28T12:00:00Z');
+  const stale = path.join(root, 'stale', 'receipt-stale.json');
+  write(stale, directResult({}));
+  putMtime(stale, '2026-12-20T12:00:00Z');
+  const r = runCli(['--root', root, '--since', '2026-12-28T00:00:00Z', '--until', '2026-12-29T00:00:00Z'], { AUTOPILOT_STATE_DIR: tmp('llsr-state') });
+  assert.strictEqual(r.status, 0, r.stderr);
+  const rows = body(r.stdout);
+  assert.strictEqual(rows.length, 1, 'only the named file whose mtime is inside the window is listed');
+  assert.ok(rows[0][7].startsWith(`${named} `), 'the named file is the one listed');
+  assert.match(rows[0][7], /time from mtime/, 'the row says its time comes from the file mtime');
+  assert.strictEqual(rows[0][2], '0123456789abcdef0123456789abcdef01234567');
+  assert.strictEqual(rows[0][5], 'SHIP-AS-IS');
+  assert.strictEqual(rows[0][0], '', 'a direct result carries no seat: blank, not unknown');
+});
+
+test('an engine that only extends the model name is a different engine and is never listed for it', () => {
+  const root = tmp('llsr-root');
+  const v2 = path.join(root, 'out-v2', 'glm.json');
+  write(v2, directResult({ served_model: 'GLM-5.3-Flash-v2' }));
+  putMtime(v2, '2026-12-28T12:00:00Z');
+  const namedV2 = path.join(root, 'named-v2', 'review.json');
+  write(namedV2, {
+    status: 'reviewed', runner: 'glm', model: 'GLM-5.3-Flash-v2', verdict: 'SHIP-AS-IS',
+    written_at: '2026-12-28T12:00:00Z',
+  });
+  const exact = path.join(root, 'out-exact', 'glm.json');
+  write(exact, directResult({}));
+  putMtime(exact, '2026-12-28T12:00:00Z');
+  const lower = path.join(root, 'out-case', 'glm.json');
+  write(lower, directResult({ served_model: 'glm-5.3-flash' }));
+  putMtime(lower, '2026-12-28T12:00:00Z');
+  const r = runCli(['--root', root, '--since', '2026-12-28T00:00:00Z', '--until', '2026-12-29T00:00:00Z'], { AUTOPILOT_STATE_DIR: tmp('llsr-state') });
+  assert.strictEqual(r.status, 0, r.stderr);
+  const rows = body(r.stdout);
+  assert.strictEqual(rows.length, 2, 'the two records naming the model itself (either case); the -v2 extensions stay out on both paths');
+  const paths = rows.map((x) => x[7]);
+  assert.ok(paths.some((p) => p.startsWith(exact)), 'the exact served_model is listed');
+  assert.ok(paths.some((p) => p.startsWith(lower)), 'the same name in another case is listed');
+  assert.ok(!paths.some((p) => p.startsWith(v2)), 'the -v2 direct result is not listed');
+  assert.ok(!paths.some((p) => p.startsWith(namedV2)), 'the -v2 named seat result is not listed');
+});
+
+test('a named file over the size limit is skipped before it is read, like any unclaimed file', () => {
+  const { MAX_CONTENT_RECORD_BYTES } = require('./list-standin-reviews.js');
+  const root = tmp('llsr-root');
+  const big = path.join(root, 'review.json'); // a named shape, over the limit, with a time in the window
+  write(big, `{"model": "GLM-5.3-Flash", "verdict": "SHIP-AS-IS", "written_at": "2026-12-28T12:00:00Z", "padding": "${'x'.repeat(MAX_CONTENT_RECORD_BYTES)}"}`);
+  const small = path.join(root, 'out-small', 'glm.json');
+  write(small, directResult({}));
+  putMtime(small, '2026-12-28T12:00:00Z');
+  const r = runCli(['--root', root, '--since', '2026-12-28T00:00:00Z', '--until', '2026-12-29T00:00:00Z'], { AUTOPILOT_STATE_DIR: tmp('llsr-state') });
+  assert.strictEqual(r.status, 0, r.stderr);
+  const rows = body(r.stdout);
+  assert.strictEqual(rows.length, 1, 'the oversized named file is neither read nor listed');
+  assert.ok(rows[0][7].startsWith(small), 'the small file is still listed');
+  assert.match(r.stderr, new RegExp('review\\.json'), 'the oversized file is named on stderr');
+  assert.match(r.stderr, /larger than/, 'with the same size-limit warning, not fatal');
 });

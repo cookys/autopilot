@@ -16,8 +16,9 @@
 //                      into it). A --since/--until value that cannot be parsed is a usage error:
 //                      exit 2, no TSV. Without --since/--until every row is in scope.
 //   --model            the model name the review was dispatched for; default GLM-5.3-Flash.
-//                      Matched case-insensitively, whole-token: "glm" also matches
-//                      "GLM-5.3-Flash" and "glm-4.6", but never "glmish".
+//                      Matched case-insensitively, whole-value: the record's engine must equal
+//                      this name, so "GLM-5.3-Flash-v2" is a different engine and never matches
+//                      "GLM-5.3-Flash".
 //   --root             repeatable. A directory of review records to scan (the named shapes above
 //                      plus direct result files recognized by content; default: none, so only
 //                      the dispatch ledger is read).
@@ -39,8 +40,8 @@
 //      `served_by.runner` (the runner that actually served the response, blank when nothing named
 //      one); record path = the ledger file.
 //
-//   2. review records under each --root, found by name — and, for files no name claims, by
-//      content:
+//   2. review records under each --root, found by name — and by content for a direct result
+//      that names no time of its own (in a named or an unclaimed name):
 //      - `review.json` — a seat result in the shapes scripts/dispatch-review.sh emits
 //        (schemas/review-result.schema.json): model, runner, verdict, status, head_sha.
 //      - `receipt-<phase>.json` — the hetero-review-loop.js finalize receipt (chain, verdict,
@@ -53,16 +54,19 @@
 //        `--runner local --model GLM-5.3-Flash`) that never reached the usage ledger. Recognized
 //        by CONTENT only: it must parse to an object, name a non-empty string `verdict` and the
 //        engine — `served_model` (the transport's own name for who answered), else `model` — and
-//        the engine must match --model. An engine with a -NVFP4 suffix is the real engine that
-//        served, not a stand-in, and is not listed. Files over MAX_CONTENT_RECORD_BYTES (2 MB)
-//        are named on stderr and skipped; a file that does not parse is simply not a review
-//        result and is skipped without a word.
+//        the engine must equal --model. An engine with a -NVFP4 suffix is the real engine that
+//        served, not a stand-in, and is not listed. Every file over MAX_CONTENT_RECORD_BYTES
+//        (2 MB) is named on stderr and skipped BEFORE it is read — whether its name claims a
+//        shape or not; a name is no reason to pull an unbounded file into memory. A file that
+//        does not parse is simply not a review result and is skipped without a word.
 //      A record with no timestamp is OUT of every window (there is nothing to filter on, so
 //      printing it would answer a question the record cannot answer); it is counted in `scanned`.
-//      The one exception is a content-recognized direct result: it names no time of its own, so
-//      the file's mtime is its time, and its record_path carries ` (time from mtime)` so the row
-//      says where its time came from. A record whose run_id was already listed (from the ledger,
-//      or an earlier file) is the same review seen twice and is listed once, the earlier row kept.
+//      The one exception is a direct result that names no time of its own — whether it sits in
+//      an unclaimed name or in a named one (a review.json or receipt whose content is a direct
+//      result) — the file's mtime is its time, and its record_path carries ` (time from mtime)`
+//      so the row says where its time came from. A record whose run_id was already listed (from
+//      the ledger, or an earlier file) is the same review seen twice and is listed once, the
+//      earlier row kept.
 //      A direct result carries no seat or ticket at all, and those columns are blank for it.
 //
 // Columns (TSV, one header line, tab-separated, no quoting):
@@ -156,14 +160,13 @@ function epochMs(iso) {
 }
 
 // ---- model matching ------------------------------------------------------------------------------------------
-// Whole-token, case-insensitive: the token before and after the match must not be a word
-// character or a dot, so `glm` matches `GLM-5.3-Flash` and `glm-4.6` but not `glmish`.
+// Whole-value, case-insensitive: the record's engine must equal the --model name. A longer name
+// is a different engine — `GLM-5.3-Flash-v2` never matches `GLM-5.3-Flash` — and so is a name
+// that merely contains it.
 function modelMatcher(name) {
   const needle = String(name || '').trim().toLowerCase();
   if (!needle) return () => false;
-  const escaped = needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const re = new RegExp(`(^|[^\\w.])${escaped}([^\\w.]|$)`, 'i');
-  return (value) => typeof value === 'string' && re.test(value);
+  return (value) => typeof value === 'string' && value.trim().toLowerCase() === needle;
 }
 
 // ---- record time --------------------------------------------------------------------------------------
@@ -299,8 +302,9 @@ function walk(dir, out, depth) {
     if (st.isSymbolicLink()) continue;
     if (st.isDirectory()) { walk(full, out, depth + 1); continue; }
     if (!st.isFile()) continue;
-    // Every *.json is scanned: the name decides its shape, and a name no pattern claims is
-    // judged by content (a direct dispatch-review.sh result).
+    // Every *.json is scanned: the name decides its shape, and a file holding a direct result
+    // that names no time of its own is judged by content and windowed by mtime (named or
+    // unclaimed). The size limit is applied before any file is read.
     if (name.endsWith('.json')) out.push(full);
   }
 }
@@ -480,30 +484,38 @@ function run(argv, env) {
     walk(abs, found, 0);
     for (const file of found) {
       stats.records_scanned += 1;
+      let st;
+      try {
+        st = fs.statSync(file);
+      } catch (err) {
+        warn(`${file}: cannot stat (${fsErrno(err)}); skipped`);
+        continue;
+      }
+      // The size limit is applied before ANY file under a --root is read, whether its name
+      // claims a shape or not: a name is no reason to pull an unbounded file into memory.
+      if (st.size > MAX_CONTENT_RECORD_BYTES) {
+        warn(`${file}: larger than ${MAX_CONTENT_RECORD_BYTES} bytes; skipped`);
+        continue;
+      }
       const base = path.basename(file);
       const shape = SHAPES[base] || (RECEIPT_RE.test(base) ? 'finalize_receipt' : (SEAT_ARTIFACT_RE.test(base) ? 'seat_result' : null));
+      const doc = readJson(file);
       if (shape === null) {
         // A *.json no name pattern claimed: a direct dispatch-review.sh result, recognized by
         // content only (see directResultRecord).
-        let st;
-        try {
-          st = fs.statSync(file);
-        } catch (err) {
-          warn(`${file}: cannot stat (${fsErrno(err)}); skipped`);
-          continue;
-        }
-        if (st.size > MAX_CONTENT_RECORD_BYTES) {
-          warn(`${file}: larger than ${MAX_CONTENT_RECORD_BYTES} bytes; skipped`);
-          continue;
-        }
-        const doc = readJson(file);
         if (!doc) continue; // not a JSON object: not a review result, and there is nothing to name
         const rec = directResultRecord(doc, file, st, matches);
         if (rec) emitFileRecord(rec);
         continue;
       }
-      const doc = readJson(file);
       if (!doc) { warn(`${file}: not a JSON object; skipped`); continue; }
+      // A named file holding a direct result that names no time of its own (model and verdict,
+      // no timestamp field) is judged by content like an unclaimed file: its mtime is its time,
+      // instead of staying out of every window.
+      if (timeOf(doc) === null) {
+        const rec = directResultRecord(doc, file, st, matches);
+        if (rec) { emitFileRecord(rec); continue; }
+      }
       if (shape === 'finalize_receipt') receiptRecords(doc, file, matches, emitFileRecord);
       else seatResultRecords(doc, file, matches, emitFileRecord);
     }

@@ -47,6 +47,13 @@ KEY="$(cd "$REPO" && node -e 'process.stdout.write(require(process.argv[1]).scop
 # project. Without it wait_writer would never see a writer pid.
 mkdir -p "$AH/session-mode"
 node -e 'const fs=require("fs");const [d,k,r]=process.argv.slice(1);const n=Date.now();fs.writeFileSync(d+"/"+k+".json",JSON.stringify({session_id:"review-server-fixture",level:"l4",repo_root:r,project_key:k,started_at:new Date(n).toISOString(),expires_at:new Date(n+3600e3).toISOString()},null,2)+"\n")' "$AH/session-mode" "$KEY" "$REPO"
+# A session marker alone no longer holds the watcher open (idle exit is about dispatches, not
+# sessions): give it an un-ended dispatch manifest for this project, as runs-watch-lock.test.sh
+# does, so the watcher stays alive through wait_writer instead of exiting and clearing the writer.
+IDENT="$(cd "$REPO" && node -e 'process.stdout.write(require(process.argv[1]).scopeFromCwd(process.cwd()).repo_identity)' "$REPO_ROOT/src/status/project-key.js")"
+NOW=$(date +%s)
+printf '{"schema":1,"run_id":"review-server-fixture-run","role":"implementer","runner":"codex","model":"m","started_at":"%s","started_epoch":%s,"ended_at":null,"ended_epoch":null,"final_status":null,"log_path":"/nonexistent","lock_path":null,"pid":null,"scope_unit":null,"log_format":"plain","ledger":"%s/ledger.jsonl","stage":"impl","repo_identity":"%s","root_run_id":"REVSRVROOT","parent_run_id":null,"depth":0}\n' \
+  "$(date -u -d "@$NOW" +%Y-%m-%dT%H:%M:%SZ)" "$NOW" "$SB" "$IDENT" > "$RUNS/review-server-fixture-run.manifest.json"
 
 wenv() {
   env -u AUTOPILOT_SESSION_ID -u CLAUDE_CODE_SESSION_ID \

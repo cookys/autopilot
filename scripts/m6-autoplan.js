@@ -814,7 +814,7 @@ function runReceipt(flags, counterPath) {
   for (const sha of revList.stdout.split('\n').map((s) => s.trim()).filter(Boolean)) {
     const changed = commitChangedFiles(repoRoot, sha);
     if (changed === null) return stop(2, 'usage', `cannot diff commit ${sha}`);
-    const isCode = changed.some((f) => f !== planPath && !f.startsWith('.autopilot/mech-receipts/'));
+    const isCode = changed.some((f) => !f.startsWith('project/plans/') && !f.startsWith('.autopilot/mech-receipts/'));
     if (isCode) codeCommits.push(sha);
   }
   if (!codeCommits.length) {
@@ -830,13 +830,15 @@ function runReceipt(flags, counterPath) {
     if (!codeSet.has(m.commit.toLowerCase())) continue;
     const fam = manifestFamily(m);
     if (fam === 'unknown') return stop(2, 'unknown_impl_family', `cannot derive family for implementer manifest ${m.run_id} (${m.runner}/${m.model})`);
-    if (!commitFam.has(m.commit.toLowerCase())) commitFam.set(m.commit.toLowerCase(), fam);
+    const key = m.commit.toLowerCase();
+    if (!commitFam.has(key)) commitFam.set(key, new Set());
+    commitFam.get(key).add(fam);
   }
   const missingImpl = codeCommits.filter((sha) => !commitFam.has(sha.toLowerCase()));
   if (missingImpl.length) {
     return stop(2, 'no_impl_manifest', `code commit(s) without implementer manifest: ${missingImpl.join(', ')}`, { missing: missingImpl });
   }
-  implFamilies = [...new Set(codeCommits.map((sha) => commitFam.get(sha.toLowerCase())))];
+  implFamilies = [...new Set(codeCommits.flatMap((sha) => [...(commitFam.get(sha.toLowerCase()) || [])]))];
   implFamily = implFamilies.length === 1 ? implFamilies[0] : implFamilies.join(',');
   // Reviewer manifest: same runner/model/read_sha/log_path/verdict as review JSON.
   if (typeof rv.raw_log !== 'string' || !rv.raw_log.trim()) {
@@ -857,9 +859,10 @@ function runReceipt(flags, counterPath) {
     return stop(2, 'review_head_not_ancestor', `review head_sha ${rv.head_sha} is not an ancestor of ${flags.branch} (${branchTip})`);
   }
   if (headSha !== branchTip) {
-    // Only ADDED tool-owned files (this plan / this id's receipt+trio) may
-    // follow the review head; modifying or deleting planPath or an existing
-    // receipt file is unreviewed drift.
+    // Only tool-owned files (this plan / this id's receipt+trio) may follow
+    // the review head: the plan is added only, while receipt+trio may be
+    // added or modified (a rerun receipt rewrites them in place); any other
+    // status or path is unreviewed drift.
     const drift = gate.git(repoRoot, ['diff', '--name-status', '-z', headSha, branchTip]);
     const bad = [];
     if (drift.status !== 0) bad.push('<diff failed>');
@@ -874,7 +877,9 @@ function runReceipt(flags, counterPath) {
           continue;
         }
         const f = parts[i + 1];
-        if (!f || status !== 'A' || !autoplanOwned.has(f)) bad.push(f || '<missing-path>');
+        const allowed = f && ((f === planPath && status === 'A')
+          || ((f === receiptRel || f === trioRel) && (status === 'A' || status === 'M')));
+        if (!allowed) bad.push(f || '<missing-path>');
         i += 1;
       }
     }

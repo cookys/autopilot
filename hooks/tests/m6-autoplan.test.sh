@@ -747,4 +747,54 @@ LAND_OUT="$(cd "$LAND_WORK" && LAND_BRANCH_CHECK_CMDS="$OK_CHECKS_JSON" timeout 
 assert_neq "$?" "0" "L3: land-branch refuses trio-only post-review commit ($LAND_OUT)"
 assert_eq "$(jget "$LAND_OUT" status)" "review_head_moved" "L3: status=review_head_moved"
 
+# =========================================================================
+# D1: same code commit, second implementer manifest in reviewer family -> block
+# =========================================================================
+RD1="$TEST_TMP/repo-d1"; setup_x "$RD1" d1 codex
+REV_D1="$TEST_TMP/rev-d1.json"; write_review_json "$REV_D1" "agy" "gemini-2.5-pro" "SHIP-AS-IS" "$X_SHA"
+mk_manifests "codex" "gpt-5.5" "$X_SHA" "agy" "gemini-2.5-pro" "$X_SHA" "SHIP-AS-IS" "$REV_D1.log"
+node -e 'const fs=require("fs");fs.writeFileSync(process.argv[1],JSON.stringify({run_id:"impl-dup",role:"implementer",runner:"agy",model:"gemini-2.5-pro",branch:"feat/x",base_sha:"0".repeat(40),commit:process.argv[2],final_status:"committed",started_epoch:1700000099}));' "$AUTOPILOT_DISPATCH_RUNS_DIR/impl-dup.manifest.json" "$X_SHA"
+OUT="$(timeout 60 node "$SCRIPT" receipt --repo-root "$RD1" --branch feat/x --plan "${P_X_PATH}@${P_X_SHA}" --id d1 --review-json "$REV_D1" --base develop --body-file "$BODY1" --out-body "$TEST_TMP/out-d1.txt" 2>/dev/null)"
+assert_eq "$?" "2" "D1: second manifest in reviewer family exits 2"
+assert_eq "$(jget "$OUT" reason)" "same_family_review" "D1: reason=same_family_review"
+
+# =========================================================================
+# D2: commit touching only another project/plans/ file needs no implementer manifest
+# =========================================================================
+RD2="$TEST_TMP/repo-d2"; make_fixture_repo "$RD2"
+write_brief "$TEST_TMP/brief-d2.md" "S" "codex" $'- scripts/x.js\n- project/plans/2026-12-11-other.md'
+PD2="$(timeout 60 node "$SCRIPT" plan --repo-root "$RD2" --brief-file "$TEST_TMP/brief-d2.md" --id d2 --base develop --date 2026-12-10)"
+PD2_PATH="$(jget "$PD2" plan_path)"; PD2_SHA="$(jget "$PD2" plan_sha)"
+git -C "$RD2" switch -q -c feat/x "$PD2_SHA"
+printf 'if (process.argv.length < 2) process.exit(2);\n' > "$RD2/scripts/x.js"
+git -C "$RD2" add scripts/x.js; git -C "$RD2" commit -q -m "feat: x"
+D2_IMPL="$(git -C "$RD2" rev-parse HEAD)"
+printf '# other plan\n' > "$RD2/project/plans/2026-12-11-other.md"
+git -C "$RD2" add project/plans/2026-12-11-other.md; git -C "$RD2" commit -q -m "chore: other plan only"
+D2_TIP="$(git -C "$RD2" rev-parse HEAD)"; git -C "$RD2" switch -q develop
+REV_D2="$TEST_TMP/rev-d2.json"; write_review_json "$REV_D2" "agy" "gemini-2.5-pro" "SHIP-AS-IS" "$D2_TIP"
+mk_manifests "codex" "gpt-5.5" "$D2_IMPL" "agy" "gemini-2.5-pro" "$D2_TIP" "SHIP-AS-IS" "$REV_D2.log"
+OUT="$(timeout 60 node "$SCRIPT" receipt --repo-root "$RD2" --branch feat/x --plan "${PD2_PATH}@${PD2_SHA}" --id d2 --review-json "$REV_D2" --base develop --body-file "$BODY1" --out-body "$TEST_TMP/out-d2.txt" 2>"$TEST_TMP/d2.err")"
+assert_eq "$?" "0" "D2: other-plan-only commit needs no manifest (err=$(cat "$TEST_TMP/d2.err"))"
+assert_eq "$(jget "$OUT" m6)" "generated" "D2: receipt m6=generated"
+
+# =========================================================================
+# D3: receipt -> fix commit -> re-review -> rerun receipt (M) -> land passes
+# =========================================================================
+setup_land_x rerun1
+REV_R1="$TEST_TMP/rev-rerun1.json"; write_review_json "$REV_R1" "agy" "gemini-2.5-pro" "SHIP-AS-IS" "$X_SHA"
+mk_manifests "codex" "gpt-5.5" "$X_SHA" "agy" "gemini-2.5-pro" "$X_SHA" "SHIP-AS-IS" "$REV_R1.log"
+OUT="$(timeout 60 node "$SCRIPT" receipt --repo-root "$LAND_WORK" --branch feat/x --plan "${P_X_PATH}@${P_X_SHA}" --id rerun1 --review-json "$REV_R1" --base origin/develop --body-file "$BODY1" --out-body "$TEST_TMP/out-rerun1.txt" 2>"$TEST_TMP/rerun1.err")"
+assert_eq "$?" "0" "D3: first receipt exits 0 (err=$(cat "$TEST_TMP/rerun1.err"))"
+git -C "$LAND_WORK" checkout -q feat/x
+printf '// fix\n' >> "$LAND_WORK/scripts/x.js"; git -C "$LAND_WORK" add scripts/x.js; git -C "$LAND_WORK" commit -q -m "fix: post-review fix"
+FIX_R="$(git -C "$LAND_WORK" rev-parse HEAD)"; git -C "$LAND_WORK" checkout -q develop
+REV_R2="$TEST_TMP/rev-rerun2.json"; write_review_json "$REV_R2" "agy" "gemini-2.5-pro" "SHIP-AS-IS" "$FIX_R"
+mk_manifests "codex" "gpt-5.5" "$X_SHA,$FIX_R" "agy" "gemini-2.5-pro" "$FIX_R" "SHIP-AS-IS" "$REV_R2.log"
+OUT="$(timeout 60 node "$SCRIPT" receipt --repo-root "$LAND_WORK" --branch feat/x --plan "${P_X_PATH}@${P_X_SHA}" --id rerun1 --review-json "$REV_R2" --base origin/develop --body-file "$BODY1" --out-body "$TEST_TMP/out-rerun2.txt" 2>"$TEST_TMP/rerun2.err")"
+assert_eq "$?" "0" "D3: rerun receipt exits 0 (err=$(cat "$TEST_TMP/rerun2.err"))"
+LAND_OUT="$(cd "$LAND_WORK" && LAND_BRANCH_CHECK_CMDS="$OK_CHECKS_JSON" timeout 60 node "$LAND_SCRIPT" --branch feat/x --review-json "$REV_R2" --fleet-task "$FLEET_ID" --body-file "$TEST_TMP/out-rerun2.txt" --review-generation 1 --suites none --push 2>"$TEST_TMP/rerun-land.err")"
+assert_eq "$?" "0" "D3: land-branch lands rerun receipt ($LAND_OUT)"
+assert_eq "$(jget "$LAND_OUT" status)" "landed" "D3: status=landed"
+
 finalize_test

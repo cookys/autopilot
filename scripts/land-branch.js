@@ -628,12 +628,12 @@ function contentTreeFingerprint(git, sha) {
   return rows.join('\n');
 }
 
-// m6-autoplan receipt commits only add tool-owned paths after the review head:
-// this id's plan file (project/plans/<date>-<id>.md) and this id's receipt /
-// trio (.autopilot/mech-receipts/{mech-receipt,trio}-<id>.json). Every added
-// path must share one id, and a receipt must actually name that id and the
-// review head as its source head — any other added/modified/deleted path is
-// unreviewed drift.
+// m6-autoplan receipt commits only add/modify tool-owned paths after the review head:
+// this id's plan file (project/plans/<date>-<id>.md, added only) and this id's
+// receipt / trio (.autopilot/mech-receipts/{mech-receipt,trio}-<id>.json, added or
+// modified — a rerun receipt rewrites them in place). Every such path must share
+// one id, and a receipt must actually name that id and the review head as its
+// source head — any other added/modified/deleted path is unreviewed drift.
 function autoplanOwnedDiffOnly(git, a, b) {
   const d = git(['diff', '--name-status', '-z', a, b]);
   if (d.status !== 0) return false;
@@ -645,11 +645,12 @@ function autoplanOwnedDiffOnly(git, a, b) {
     const status = parts[i++];
     const pathName = parts[i];
     if (status.startsWith('R') || status.startsWith('C')) { i++; return false; }
-    if (!pathName || status !== 'A') return false;
+    if (!pathName) return false;
     let m = /^project\/plans\/\d{4}-\d{2}-\d{2}-([A-Za-z0-9_-]+)\.md$/.exec(pathName);
-    if (m) { ids.add(m[1]); continue; }
+    if (m) { if (status !== 'A') return false; ids.add(m[1]); continue; }
     m = /^\.autopilot\/mech-receipts\/mech-receipt-([A-Za-z0-9_-]+)\.json$/.exec(pathName);
     if (m) {
+      if (status !== 'A' && status !== 'M') return false;
       ids.add(m[1]);
       const shown = git(['show', `${b}:${pathName}`]);
       if (shown.status !== 0) return false;
@@ -664,6 +665,7 @@ function autoplanOwnedDiffOnly(git, a, b) {
     }
     m = /^\.autopilot\/mech-receipts\/trio-([A-Za-z0-9_-]+)\.json$/.exec(pathName);
     if (m) {
+      if (status !== 'A' && status !== 'M') return false;
       ids.add(m[1]);
       const shown = git(['show', `${b}:${pathName}`]);
       if (shown.status !== 0) return false;

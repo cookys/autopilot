@@ -8,13 +8,20 @@
 //   1  a review row inside the window is listed, one outside it is not
 //   2  a non-GLM row is never listed
 //   3  --root reads a review.json seat result and a receipt-*.json finalize receipt
-//   4  a record with no timestamp stays out of every window and is counted
-//   5  the merge column answers yes/no/unknown from a real git repo (and unknown with no ref)
-//   6  whole-token model matching: `glm` hits GLM-5.3-Flash, not `glmish`
-//   7  --help and a bad flag
-//   8  an unreadable state dir is a warning, not a failure
-//   9  an unparseable --since/--until exits 2 and prints no TSV
-//  10  parseArgs reports errors on its result, never on process.exitCode
+//   4  a receipt seat's verdict: the seat's own, the generation's, the generation's status, and
+//      the receipt's own for the last generation only
+//   5  a record with no timestamp stays out of every window and is counted
+//   6  the merge column answers yes/no/unknown from a real git repo (and unknown with no ref)
+//   7  whole-token model matching: `glm` hits GLM-5.3-Flash, not `glmish`
+//   8  --help and a bad flag
+//   9  an unreadable state dir is a warning, not a failure
+//  10  a ledger file that cannot be read: warned by path and errno, the rest still lists
+//  11  a --root that is not a directory: warned by path and errno, exit 0 with no rows
+//  12  an unreadable subdirectory under --root is warned about and the walk carries on
+//  13  an entry that cannot be lstat'd mid-walk is warned about and the walk carries on
+//  14  a torn ledger line is skipped, and its count is reported
+//  15  an unparseable --since/--until exits 2 and prints no TSV
+//  16  parseArgs reports errors on its result, never on process.exitCode
 
 const assert = require('assert');
 const fs = require('fs');
@@ -143,6 +150,65 @@ test('--root reads a review.json seat result and a receipt finalize receipt', ()
   const receipt = byPath.get('receipt-land.json');
   assert.strictEqual(receipt[0], 'glm-seat'); // only the GLM seat of the two
   assert.strictEqual(receipt[2], 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb');
+  // The seat names no verdict and neither the seat nor its generation names a status, so the
+  // receipt's own verdict (FIX-THEN-SHIP, above) is what this last generation's seat answers with.
+  assert.strictEqual(receipt[5], 'FIX-THEN-SHIP');
+});
+
+test('a receipt seat verdict is the seat\'s, then the generation\'s, then its status, then the receipt\'s own', () => {
+  const root = tmp('llsr-root');
+  write(path.join(root, 'review-land', 'receipt-land.json'), {
+    kind: 'review',
+    phase: 'land',
+    written_at: '2026-12-28T13:00:00Z',
+    verdict: 'DOC-VERDICT',
+    chain: [
+      {
+        generation: 1,
+        head: 'c1',
+        verdict: 'GEN1-VERDICT',
+        status: 'GEN1-STATUS',
+        seats: [
+          { id: 'seat-own', engine: 'GLM-5.3-Flash', verdict: 'SEAT-VERDICT' },
+          { id: 'gen-verdict', engine: 'GLM-5.3-Flash' },
+        ],
+      },
+      {
+        generation: 2,
+        head: 'c2',
+        status: 'GEN2-STATUS',
+        seats: [{ id: 'gen-status', engine: 'GLM-5.3-Flash' }],
+      },
+      // Neither a verdict nor a status on a NON-last generation: unknown, because the receipt's
+      // own verdict describes the final outcome and must not be read back onto an earlier round.
+      {
+        generation: 3,
+        head: 'c3',
+        seats: [{ id: 'nothing-early', engine: 'GLM-5.3-Flash' }],
+      },
+      {
+        generation: 4,
+        head: 'c4',
+        seats: [{ id: 'last-fallback', engine: 'GLM-5.3-Flash' }],
+      },
+    ],
+  });
+  // A receipt that names no verdict anywhere: the last generation still answers unknown.
+  write(path.join(root, 'review-land', 'receipt-empty.json'), {
+    kind: 'review',
+    phase: 'land',
+    written_at: '2026-12-28T13:00:00Z',
+    chain: [{ generation: 1, head: 'c1', seats: [{ id: 'bare-seat', engine: 'GLM-5.3-Flash' }] }],
+  });
+  const r = runCli(['--root', root], { AUTOPILOT_STATE_DIR: tmp('llsr-state') });
+  assert.strictEqual(r.status, 0, r.stderr);
+  const bySeat = new Map(body(r.stdout).map((x) => [x[0], x]));
+  assert.strictEqual(bySeat.get('seat-own')[5], 'SEAT-VERDICT');
+  assert.strictEqual(bySeat.get('gen-verdict')[5], 'GEN1-VERDICT');
+  assert.strictEqual(bySeat.get('gen-status')[5], 'GEN2-STATUS');
+  assert.strictEqual(bySeat.get('nothing-early')[5], 'unknown');
+  assert.strictEqual(bySeat.get('last-fallback')[5], 'DOC-VERDICT');
+  assert.strictEqual(bySeat.get('bare-seat')[5], 'unknown');
 });
 
 test('a record with no timestamp stays out of every window and is counted', () => {
@@ -235,6 +301,70 @@ test('an unreadable state dir is a warning, not a failure', () => {
   assert.strictEqual(r.status, 0, r.stderr);
   assert.strictEqual(body(r.stdout).length, 0);
   assert.match(r.stderr, /no ledger rows/);
+});
+
+// A read error is reported by path and errno and then stepped over: a listing that quietly dropped
+// a file would read as "no reviews there", which is a different answer.
+const NOT_ROOT = { skip: typeof process.getuid === 'function' && process.getuid() === 0 };
+
+test('a ledger file that cannot be read is named on stderr and the other files still list', NOT_ROOT, () => {
+  const state = tmp('llsr-state');
+  const bad = path.join(state, 'dispatch-usage-202611.jsonl');
+  ledger(state, [row({ run_id: 'ok' })]); // the readable 202612 file
+  fs.writeFileSync(bad, `${JSON.stringify(row({ run_id: 'lost' }))}\n`);
+  fs.chmodSync(bad, 0o000);
+  try {
+    const r = runCli(['--since', '2026-01-01T00:00:00Z', '--until', '2027-01-01T00:00:00Z'], { AUTOPILOT_STATE_DIR: state });
+    assert.strictEqual(r.status, 0, r.stderr);
+    assert.match(r.stderr, new RegExp('dispatch-usage-202611\\.jsonl'));
+    assert.match(r.stderr, /EACCES/);
+    // The readable file in the same directory is still read, so the lost file is one gap, not zero rows.
+    assert.strictEqual(body(r.stdout).length, 1);
+    assert.ok(body(r.stdout)[0][7].endsWith('dispatch-usage-202612.jsonl'));
+  } finally {
+    fs.chmodSync(bad, 0o644);
+  }
+});
+
+test('a --root that is not a directory is named on stderr and lists nothing', () => {
+  const root = tmp('llsr-root');
+  const file = path.join(root, 'not-a-dir.txt');
+  write(file, 'x\n');
+  const r = runCli(['--root', file], { AUTOPILOT_STATE_DIR: tmp('llsr-state') });
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.strictEqual(body(r.stdout).length, 0);
+  assert.match(r.stderr, new RegExp('not-a-dir\\.txt'));
+  assert.match(r.stderr, /ENOTDIR/);
+});
+
+test('an unreadable subdirectory and an unstatable entry are named and the walk carries on', NOT_ROOT, () => {
+  const root = tmp('llsr-root');
+  write(path.join(root, 'review.json'), {
+    status: 'reviewed', runner: 'glm', model: 'GLM-5.3-Flash', verdict: 'SHIP-AS-IS',
+    written_at: '2026-12-28T12:00:00Z', task_id: '01MAY3MJADXHZ6N29VPTRXKJWV',
+  });
+  // mode 000: readdir itself fails (EACCES). mode 0400: the names list, but looking one up fails.
+  const noRead = path.join(root, 'no-read');
+  const noStat = path.join(root, 'no-stat');
+  write(path.join(noRead, 'review.json'), { status: 'reviewed', runner: 'glm', model: 'GLM-5.3-Flash' });
+  write(path.join(noStat, 'review.json'), { status: 'reviewed', runner: 'glm', model: 'GLM-5.3-Flash' });
+  fs.chmodSync(noRead, 0o000);
+  fs.chmodSync(noStat, 0o400);
+  try {
+    const r = runCli(['--root', root], { AUTOPILOT_STATE_DIR: tmp('llsr-state') });
+    assert.strictEqual(r.status, 0, r.stderr);
+    assert.match(r.stderr, new RegExp('no-read'));
+    assert.match(r.stderr, /EACCES/);
+    // The entry that could be listed but not stat'd is named by its own path, not just its directory.
+    assert.match(r.stderr, new RegExp('no-stat'));
+    // A record beside the two broken directories is still read.
+    const rows = body(r.stdout);
+    assert.strictEqual(rows.length, 1);
+    assert.strictEqual(rows[0][5], 'SHIP-AS-IS');
+  } finally {
+    fs.chmodSync(noRead, 0o755);
+    fs.chmodSync(noStat, 0o755);
+  }
 });
 
 test('a torn ledger line is skipped, and its count is reported', () => {

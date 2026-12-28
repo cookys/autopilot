@@ -43,7 +43,9 @@
 //        (schemas/review-result.schema.json): model, runner, verdict, status, head_sha.
 //      - `receipt-<phase>.json` — the hetero-review-loop.js finalize receipt (chain, verdict,
 //        phase). Each chain generation's seats are listed; a seat whose engine matches --model is
-//        printed with that generation's head.
+//        printed with that generation's head. Its verdict is the seat's own, else the generation's
+//        `verdict`, else the generation's `status`; only the last generation falls back to the
+//        receipt's own `verdict`, since that describes the round rather than one seat in it.
 //      - `seat-<id>.json` under a `review-<phase>/g<N>/` directory — the per-seat artifact.
 //      A record with no timestamp is OUT of every window (there is nothing to filter on, so
 //      printing it would answer a question the record cannot answer); it is counted in `scanned`.
@@ -113,6 +115,16 @@ function parseArgs(argv) {
 
 function warn(msg) {
   try { fs.writeSync(2, `list-standin-reviews: ${msg}\n`); } catch (_) { /* nothing left to do */ }
+}
+
+// A filesystem failure's errno name (EACCES, ENOTDIR, ...), or the message when the error carries no
+// code. The code is the part that says what to go look at — EACCES is a permission, ENOENT a path,
+// EISDIR a shape mistake — and Node's own message would repeat both the code and the path the
+// warning already names.
+function fsErrno(err) {
+  if (err && typeof err.code === 'string' && err.code) return err.code;
+  if (err && typeof err.message === 'string' && err.message) return err.message;
+  return 'error';
 }
 
 // An ISO timestamp -> epoch ms, or null. `Date.parse` already rejects a bare name and a
@@ -199,7 +211,10 @@ function readJsonl(file) {
   let text = '';
   try {
     text = fs.readFileSync(file, 'utf8');
-  } catch (_) {
+  } catch (err) {
+    // The file is named and the run continues: the rows in it are simply not in this listing, and
+    // a warning is the only thing that keeps that from reading as "there were none".
+    warn(`${file}: cannot read (${fsErrno(err)}); its rows are missing from this listing`);
     return { rows, torn: 0 };
   }
   let torn = 0;
@@ -246,7 +261,8 @@ function walk(dir, out, depth) {
   let names = [];
   try {
     names = fs.readdirSync(dir);
-  } catch (_) {
+  } catch (err) {
+    warn(`${dir}: cannot list (${fsErrno(err)}); whatever is inside it is missing from this listing`);
     return;
   }
   names.sort();
@@ -255,7 +271,11 @@ function walk(dir, out, depth) {
     let st;
     try {
       st = fs.lstatSync(full);
-    } catch (_) { continue; }
+    } catch (err) {
+      // One unreadable entry does not stop the walk: the rest of the tree is still worth listing.
+      warn(`${full}: cannot stat (${fsErrno(err)}); skipped`);
+      continue;
+    }
     if (st.isSymbolicLink()) continue;
     if (st.isDirectory()) { walk(full, out, depth + 1); continue; }
     if (!st.isFile()) continue;
@@ -275,9 +295,31 @@ function readJson(file) {
 // A chain generation's seats: hetero-review-loop.js writes `{ id, status, engine, family, ... }`.
 // The family there is a stored value; this script re-derives it from the engine name instead, so a
 // stale or wrong stored family never reaches the report.
+//
+// The verdict is the most specific thing the record names for that seat: the seat's own, then the
+// generation's, then the generation's `status` (the field older receipts used for the same thing).
+// Only the LAST generation falls back to the receipt's own `verdict` — that one describes the round
+// as a whole, so reading it onto an earlier generation would report a conclusion that seat was not
+// part of. Nothing named is `unknown`.
+function receiptVerdict(seat, gen, doc, isLastGen) {
+  const candidates = [seat.verdict, gen.verdict, gen.status];
+  if (isLastGen) candidates.push(doc.verdict);
+  for (const v of candidates) {
+    if (typeof v === 'string' && v) return v;
+  }
+  return UNKNOWN;
+}
+
 function receiptRecords(doc, file, matches, emit) {
   const chain = Array.isArray(doc.chain) ? doc.chain : [];
-  for (const gen of chain) {
+  // The last generation that is actually a generation: a malformed trailing entry must not change
+  // what the real last generation answers with.
+  let lastGen = -1;
+  for (let i = chain.length - 1; i >= 0; i -= 1) {
+    if (chain[i] && typeof chain[i] === 'object') { lastGen = i; break; }
+  }
+  for (let i = 0; i < chain.length; i += 1) {
+    const gen = chain[i];
     if (!gen || typeof gen !== 'object') continue;
     const head = typeof gen.head === 'string' && gen.head ? gen.head : UNKNOWN;
     const seats = Array.isArray(gen.seats) ? gen.seats : [];
@@ -291,7 +333,7 @@ function receiptRecords(doc, file, matches, emit) {
         head,
         family: familyOfEngine(engine),
         x_backend: '',
-        verdict: typeof gen.status === 'string' && gen.status ? gen.status : UNKNOWN,
+        verdict: receiptVerdict(seat, gen, doc, i === lastGen),
         record_path: file,
         time_ms: timeOf(doc),
         model: engine,

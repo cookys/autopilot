@@ -2563,7 +2563,7 @@ lane_after_run_hook() {
           # fallback chain instead of ending the run (lane.log 2026-12-20:
           # engine=glm engine_unavailable rc=1 ended without falling back to config fallback).
           case "${CLASSIFIED_ERROR:-}" in
-            quota_exhausted|rate_limited|auth_failed|overloaded|network_failed|endpoint_busy|endpoint_unreachable)
+            quota_exhausted|rate_limited|auth_failed|overloaded|network_failed|endpoint_busy|endpoint_unreachable|endpoint_auth_refused)
               cls="retryable_no_commit" ;;
             *) cls="terminal" ;;
           esac ;;
@@ -7570,7 +7570,7 @@ local_paused_next_retry() {
   [ "${LOCAL_RUNNER:-0}" -eq 1 ] && [ "${MODEL_SUPPLIED:-0}" -eq 1 ] || return 1
   [ "${LOCAL_BUSY_REDISPATCH:-0}" -eq 0 ] || return 1
   case "${CLASSIFIED_ERROR:-}" in
-    endpoint_busy|overloaded|endpoint_unreachable) ;;
+    endpoint_busy|overloaded|endpoint_unreachable|endpoint_auth_refused) ;;
     *) return 1 ;;
   esac
   [ -n "${WT:-}" ] && [ -d "$WT" ] || return 1
@@ -21886,7 +21886,7 @@ NODE
 # this account cannot use. It stays on the ordinary failure/question_suspected status.
 _is_engine_unavailable() {
   case "${1:-}" in
-    quota_exhausted|rate_limited|auth_failed|overloaded|endpoint_busy|endpoint_unreachable) return 0 ;;
+    quota_exhausted|rate_limited|auth_failed|overloaded|endpoint_busy|endpoint_unreachable|endpoint_auth_refused) return 0 ;;
     *) return 1 ;;
   esac
 }

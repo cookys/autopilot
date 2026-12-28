@@ -165,7 +165,7 @@ function postMessages({ baseUrl, token, tokenEnv, tokenFile, model, lane, prompt
     // hold the stub server (and any test harness) open past the run.
     connection: 'close',
   };
-  if (lane) headers['x-lane'] = lane;
+  if (lane) headers['x-lane'] = String(lane).toLowerCase();
   // The bearer is the raw token the caller already resolved (the local-gateway lane/endpoint
   // sources — dispatch-hetero keeps the bytes in-process the same way, in ANTHROPIC_AUTH_TOKEN),
   // else read from the env NAME resolve-endpoint.sh emitted (or, when the bearer came from

@@ -13168,6 +13168,22 @@
       "note": "Set to 1 by dispatch-refill.sh on its ticket-run child env so the finished row triggers the NEXT refill (one layer at a time); the slot cap bounds the chain."
     },
     {
+      "name": "AUTOPILOT_REFILL_MARK",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-refill.sh",
+        "scripts/refill-sweep.sh"
+      ],
+      "doc": null,
+      "relates": [
+        "AUTOPILOT_REFILL_CHILD"
+      ],
+      "note": "Marker decision (in/out/unmarked/weird) eligibility made from the queue row, propagated by dispatch-refill.sh / refill-sweep.sh to a spawned pinned child so its final gate reuses that decision instead of re-fetching the queue and falling back to the show row."
+    },
+    {
       "name": "AUTOPILOT_REFILL_DISPATCH_RUN_DIRS",
       "kind": "env",
       "audience": "internal",

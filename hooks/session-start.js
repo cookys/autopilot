@@ -785,7 +785,8 @@ function readRecentListed(stateDir, member) {
 function writeRecentListed(stateDir, member, added) {
   // Returns true when the record stands after the call (written, or nothing to record), false when a
   // write was attempted and failed. The caller has already re-probed writability this run (see
-  // openRecentListed), so a false here is simply ignored: the fresh ids ride again next time.
+  // openRecentListed), so a false here is a race: the caller reverts this run to the un-filtered
+  // listing and writes nothing more.
   const name = recentListedName(member);
   if (!name) return true;
   const ids = (Array.isArray(added) ? added : []).filter((id) => typeof id === 'string' && id);
@@ -877,7 +878,7 @@ function recentFillOverflowBody(items) {
   return items.map((it) => `${it.message_id}\n${it.content == null ? '' : it.content}`).join('\n\n');
 }
 function buildRecentFillBlock(payload, stateDir, ttlSeconds, listed) {
-  const empty = { text: '', items: [], snapFile: null, shownIds: [], listedIds: [], recordIds: [] };
+  const empty = { text: '', items: [], snapFile: null, shownIds: [], listedIds: [], recordIds: [], unfiltered: null };
   const snapName = recentFillSnapshotName(payload && payload.session_id);
   if (!snapName) return empty;
   const snapFile = path.join(stateDir, snapName);
@@ -904,7 +905,7 @@ function buildRecentFillBlock(payload, stateDir, ttlSeconds, listed) {
     .map((it) => it.message_id);
   // Nothing refilled and no gaps: emit no section at all — a header-only block is pure noise
   // (Fleet-Task 01MAT1XC61Y059SAZHAHA811XV). Gaps alone still ride, as before.
-  if (!filledItems.length && !gapLines.length) return { text: '', items: [], snapFile: null, shownIds: [], listedIds, recordIds: [] };
+  if (!filledItems.length && !gapLines.length) return { text: '', items: [], snapFile: null, shownIds: [], listedIds, recordIds: [], unfiltered: null };
   // The inline-vs-index decision is made on the ORIGINAL (un-filtered) refill result (review:
   // filter-then-measure made a body that fit the 800-byte cap ride as an index — or not at all —
   // and never sent it --shown). A listed id whose body still fits prints exactly as before the
@@ -916,13 +917,30 @@ function buildRecentFillBlock(payload, stateDir, ttlSeconds, listed) {
     // time than marked read on a truncated body (Fleet-Task 01MAT1XC61Y059SAZHAHA811XV).
     // recordIds is [] here: an inline body is 「已讀」-able, an index listing is only 「列過」.
     const shownIds = filledItems.filter((it) => !it.limited).map((it) => it.message_id);
-    return { text: full, items: filledItems, snapFile, shownIds, listedIds, recordIds: [] };
+    return { text: full, items: filledItems, snapFile, shownIds, listedIds, recordIds: [], unfiltered: null };
   }
   // Index path ONLY: here — and only here — already-listed ids collapse out of the per-item
   // listing into the caller's one 「上次列過」 line. A listed id's body never printed, so it
   // still needs listing next time; 「列過」 is not 「已讀」, so no `--shown` is ever sent for it.
   const items = filledItems.filter((it) => !(it && it.message_id && listedSet.has(it.message_id)));
-  if (!items.length && !gapLines.length) return { text: '', items: [], snapFile: null, shownIds: [], listedIds, recordIds: [] };
+  // The un-filtered twin, built from the SAME filledItems/gapLines already fetched (never a second
+  // fleet recent call): rewrites the overflow file with ALL items and returns the full index shape.
+  // Only when an id was actually collapsed — otherwise the filtered result already is the full one.
+  const unfiltered = listedIds.length ? () => {
+    const overflowName = recentFillOverflowName(payload.session_id);
+    const overflow = path.join(stateDir, overflowName);
+    fs.writeFileSync(overflow, recentFillOverflowBody(filledItems), { mode: 0o600 });
+    try { fs.chmodSync(overflow, 0o600); } catch { /* ignore */ }
+    return {
+      text: recentFillIndexText(filledItems, recentFillGapBlock(gapLines), overflow),
+      items: filledItems,
+      snapFile,
+      shownIds: [],
+      listedIds: [],
+      recordIds: [],
+    };
+  } : null;
+  if (!items.length && !gapLines.length) return { text: '', items: [], snapFile: null, shownIds: [], listedIds, recordIds: [], unfiltered };
   const overflowName = recentFillOverflowName(payload.session_id);
   const overflow = path.join(stateDir, overflowName);
   fs.writeFileSync(overflow, recentFillOverflowBody(items), { mode: 0o600 });
@@ -938,6 +956,7 @@ function buildRecentFillBlock(payload, stateDir, ttlSeconds, listed) {
     shownIds: [],
     listedIds,
     recordIds: items.map((it) => it.message_id),
+    unfiltered,
   };
 }
 
@@ -1615,8 +1634,8 @@ function run() {
         recentFillBlock ? { name: 'recent-fill', text: recentFillBlock } : null,
       ];
     };
-    // The budget pass runs ONCE up front; there is no write-failure revert to re-run it (review
-    // restructure: the record is gated once, before any of this, by openRecentListed).
+    // The budget pass runs ONCE up front (re-run only if the single record write fails and the
+    // listing reverts to un-filtered; see below). There is no other write-failure revert.
     const budgetFor = () => fitInjection({
       base: `${compactHintPrefix}${baseSlimmed}`,
       blocks: blocksForBudget(compactionRecovery && compactionRecovery.body ? { name: 'restored-state', text: compactionRecovery.head + compactionRecovery.body + compactionRecovery.tail } : null),
@@ -1626,11 +1645,52 @@ function run() {
         : null,
     });
     let budget = budgetFor();
-    // Persist injected_unverified only when the refill text actually rode in the final string.
-    // A budget drop leaves ids unchanged so the next compact can retry the originals. The shown record
-    // inside this block is independent of the commit: it is sent first, so a failed write cannot swallow it.
+    // ONE extension write per run (shownidx8): the fill's confirmed recordIds (only when its index
+    // text rode in budget.text — the same `present` judgment commitInjected uses) plus the hint's
+    // freshIds, decided BEFORE markRecentShown/commitInjected/outputContext. A false here means the
+    // record could not be extended this run, so the whole run reverts to the un-filtered listing:
+    // both sections rebuilt with an empty listed set, both listedIds cleared, budget recomputed, and
+    // no second record write follows. recentFillPresent is still judged against the recomputed budget.
     const recentListedMember = recentListedSeat && recentListedSeat.member;
     let recentFillPresent = false;
+    let recentFillIndexPresent = false;
+    if (recentListedUsable) {
+      let present = false;
+      if (recentFillPending && recentFillPending.snapFile && Array.isArray(recentFillPending.items) && recentFillPending.items.length) {
+        present = Array.isArray(budget.kept) && budget.kept.includes('recent-fill')
+          && !!recentFillBlock && budget.text.includes(recentFillBlock);
+        recentFillIndexPresent = present && Array.isArray(recentFillPending.recordIds) && recentFillPending.recordIds.length > 0;
+      }
+      const toRecord = [
+        ...(recentFillIndexPresent ? recentFillPending.recordIds : []),
+        ...recentItemsFreshIds,
+      ];
+      if (!writeRecentListed(stateDir, recentListedMember, toRecord)) {
+        // The record write failed: revert to the un-filtered listing. The fill's unfiltered()
+        // reuses the filledItems/gapLines already fetched (no second fleet recent call, and it
+        // rewrites the overflow file with every item); the inline path never filtered, so its
+        // text stands — only its listedIds clear. The hint block is rebuilt from the local file
+        // with an empty listed set.
+        if (recentFillPending && typeof recentFillPending.unfiltered === 'function') {
+          const full = recentFillPending.unfiltered();
+          recentFillPending = full;
+          recentFillBlock = full.text || '';
+        } else if (recentFillPending) {
+          recentFillPending = { ...recentFillPending, listedIds: [] };
+        }
+        try {
+          const rebuilt = buildRecentItemsBlock(recentListedSeat, new Set());
+          recentItemsBlock = rebuilt.text;
+          recentItemsFreshIds = rebuilt.freshIds;
+          recentItemsListedIds = [];
+        } catch {
+          recentItemsBlock = '';
+          recentItemsFreshIds = [];
+          recentItemsListedIds = [];
+        }
+        budget = budgetFor();
+      }
+    }
     if (recentFillPending && recentFillPending.snapFile && Array.isArray(recentFillPending.items) && recentFillPending.items.length) {
       try {
         const kept = Array.isArray(budget.kept) && budget.kept.includes('recent-fill');
@@ -1654,22 +1714,6 @@ function run() {
         }
       } catch (err) {
         process.stderr.write(`[session-start] recent-fill commit skipped: ${String(err && err.message || err).slice(0, 160)}\n`);
-      }
-    }
-    // Seat-side already-listed record writes (review restructure): reached only when the one upfront
-    // gate (openRecentListed) proved the record readable AND writable in place. The fill's ids are
-    // recorded only when the index text is confirmed in the final string (the same `present` judgment
-    // as commitInjected; recordIds is [] for an inline refill — those bodies printed and ride the
-    // unchanged --shown path). A failed extension write is IGNORED — the fresh ids simply ride again
-    // next time — and never rewrites this run's output: the gate already guaranteed the record was
-    // writable this run, so a failure here is a race, and re-listing is the lossless direction.
-    if (recentListedUsable) {
-      if (recentFillPresent && recentFillPending && Array.isArray(recentFillPending.recordIds) && recentFillPending.recordIds.length) {
-        writeRecentListed(stateDir, recentListedMember, recentFillPending.recordIds);
-      }
-      // The recent-hint ids are confirmed by construction (their block rides after the budget pass, below).
-      if (recentItemsFreshIds.length) {
-        writeRecentListed(stateDir, recentListedMember, recentItemsFreshIds);
       }
     }
     // Coverage measurement (scripts/checkpoint-coverage.js): the ids named by the text that was ACTUALLY injected —
@@ -1699,7 +1743,7 @@ function run() {
     // ceiling and its truncation must not cut an id — 120 ids are ≈ 3.3 KB on their own.
     if (recentItemsBlock) {
       outputContext += recentItemsBlock;
-      // (the fresh ids' record write already ran above, gated on the one upfront record gate)
+      // (the fresh ids were recorded in the single write above, before markRecentShown/commitInjected)
     }
     // One line per injection (shownidx1): ids an earlier confirmed injection already listed, still
     // unprocessed. N is the deduped count across both blocks; 0 prints nothing. When every message is

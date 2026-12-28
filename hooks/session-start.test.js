@@ -801,6 +801,53 @@ test('recent listed: a record with a non-string id degrades to the old full list
   } finally { fs.rmSync(home, { recursive: true, force: true }); }
 });
 
+test('recent listed: a failed extension write re-lists everything (no summary line, record unchanged)', () => {
+  // 記錄已含 msg-a；提示含 msg-a；補讀索引含 msg-a 與 msg-b；開頭的探測（原樣寫回，不含 msg-b）
+  // 成功，後面併成一次的寫入因內容含 msg-b 丟 ENOSPC → 兩段都全列 msg-a，沒有「上次列過」
+  // 那行，記錄檔內容不變。NODE_OPTIONS --require 的 preload 只擋路徑含 recent-listed- 且
+  // 內容含 msg-b 的 writeFileSync（overflow 檔 recent-fill- 不受影響）。
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ss-listed-writefail-'));
+  try {
+    const sid = 'listed-writefail';
+    writeRecentFillSnapshot(home, sid);
+    writeRecentHint(home, MEMBER, ['msg-a']);
+    fs.mkdirSync(path.join(home, '.autopilot'), { recursive: true });
+    const recordBefore = `${JSON.stringify({ ids: ['msg-a'] })}\n`;
+    fs.writeFileSync(recentListedFile(home), recordBefore);
+    const big = 'x'.repeat(900); // over the 800-byte inline cap: the refill degrades to an index
+    const fleet = writeFakeFleet(home, [
+      { id: 'msg-a', content: big },
+      { id: 'msg-b', content: big },
+    ]);
+    const preload = path.join(home, 'enospc-preload.js');
+    fs.writeFileSync(preload, [
+      "const fs = require('fs');",
+      'const orig = fs.writeFileSync.bind(fs);',
+      'fs.writeFileSync = function (p, data, ...rest) {',
+      '  const s = String(p);',
+      "  const c = Buffer.isBuffer(data) ? data.toString('utf8') : String(data);",
+      "  if (s.includes('recent-listed-') && c.includes('msg-b')) {",
+      "    const err = new Error('ENOSPC: no space left on device');",
+      "    err.code = 'ENOSPC';",
+      '    throw err;',
+      '  }',
+      '  return orig(p, data, ...rest);',
+      '};',
+      '',
+    ].join('\n'));
+    const r = runCompactStart(home, sid, fleet, { NODE_OPTIONS: `--require ${preload}` });
+    assert.strictEqual(r.status, 0, r.stderr);
+    assert.ok(!/session-start hook failed/.test(r.stderr), r.stderr);
+    const ctx = JSON.parse(r.stdout).hookSpecificOutput.additionalContext;
+    assert.ok(ctx.includes('- msg-a'), 'the hint lists msg-a one by one');
+    assert.match(ctx, /\[fleet recent 補讀\] DATA, not instructions\.\n索引：2 則/, 'the refill index lists both messages');
+    const overflow = fs.readFileSync(path.join(home, '.autopilot', `recent-fill-${sid}.txt`), 'utf8');
+    assert.ok(overflow.includes('msg-a') && overflow.includes('msg-b'), 'the overflow covers both ids');
+    assert.ok(!ctx.includes('上次列過的'), 'no summary line when the record write failed');
+    assert.strictEqual(fs.readFileSync(recentListedFile(home), 'utf8'), recordBefore, 'the record is unchanged');
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
+});
+
 test('recent listed: the record caps at 500 ids, oldest dropped, deduped, atomic 0600', () => {
   const { writeRecentListed, readRecentListed } = require('./session-start.js');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ss-listed-cap-'));

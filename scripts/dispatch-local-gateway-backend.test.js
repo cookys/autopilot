@@ -68,7 +68,7 @@ function startGateway(mode) {
 
 function startRelay(upstream, backendFile, stateFile) {
   const child = spawn(process.execPath, [RELAY_JS, '--state', stateFile, '--backend-file', backendFile], {
-    env: { PATH: process.env.PATH, AUTOPILOT_NO_REDIRECT_UPSTREAM_URL: upstream },
+    env: { PATH: process.env.PATH, AUTOPILOT_ACCOUNTS_DIR: '/nonexistent/accounts', AUTOPILOT_NO_REDIRECT_UPSTREAM_URL: upstream },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   return new Promise((resolve, reject) => {
@@ -398,7 +398,7 @@ function runRelayLib(dir, selfDir, upstream, body) {
     // TMPDIR is the dir the residue is counted in: `mktemp -t` allocates there, so without this
     // the lib's files would land in the ambient temp root and the check would pass vacuously.
     const child = spawn('bash', [file, dir, selfDir, RELAY_SH, upstream],
-      { env: { PATH: process.env.PATH, TMPDIR: dir }, stdio: ['ignore', 'pipe', 'pipe'] });
+      { env: { PATH: process.env.PATH, TMPDIR: dir, AUTOPILOT_ACCOUNTS_DIR: '/nonexistent/accounts' }, stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = '';
     let stderr = '';
     const timer = setTimeout(() => { child.kill('SIGKILL'); reject(new Error('relay lifecycle timed out')); }, 30000);

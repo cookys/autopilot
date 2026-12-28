@@ -22,6 +22,7 @@ function sandbox() {
   fs.writeFileSync(configFile, JSON.stringify({ context_budget: { t1: 100000, t2: 150000, step: 50000 } }));
   const stateDir = path.join(work, 'state');
   fs.mkdirSync(stateDir, { recursive: true });
+  const clearLogDir = path.join(work, 'clear-log');
   const env = {
     ...process.env,
     HOME: home,
@@ -29,12 +30,14 @@ function sandbox() {
     AUTOPILOT_CONFIG_FILE: configFile,
     AUTOPILOT_LIVE_DIR: live,
     AUTOPILOT_CONTEXT_BUDGET_DIR: stateDir,
+    AUTOPILOT_CLEAR_LOG_DIR: clearLogDir,
   };
   delete env.FLEET_ADDRESS;
   delete env.AUTOPILOT_FLEET_ADDRESS;
   delete env.CLAUDE_CODE_SESSION_ID;
+  delete env.CLAUDE_CODE_ENTRYPOINT;
   delete env.AUTOPILOT_SESSION_ID;
-  return { home, live, runtime, work, stateDir, configFile, env };
+  return { home, live, runtime, work, stateDir, clearLogDir, configFile, env };
 }
 
 function rm(sb) {
@@ -356,7 +359,7 @@ test('auto restart: skipped decisions are logged once per session and reason', (
     const t = restartSandbox(opts);
     try {
       for (let i = 0; i < 2; i++) { t.state('s1'); stop(t.sb, 's1', t.env); }
-      const log = fs.readFileSync(path.join(t.sb.stateDir, 'auto-restart.log'), 'utf8');
+      const log = fs.readFileSync(path.join(t.sb.clearLogDir, 'auto-restart.log'), 'utf8');
       assert.strictEqual(log.split('\n').filter((line) => line.includes(`s1 skipped: ${reason}`)).length, 1);
     } finally { rm(t.sb); }
   }
@@ -365,7 +368,7 @@ test('auto restart: skipped decisions are logged once per session and reason', (
     t.state('missing');
     stop(t.sb, 'missing', t.env);
     stop(t.sb, 'missing', t.env);
-    const log = fs.readFileSync(path.join(t.sb.stateDir, 'auto-restart.log'), 'utf8');
+    const log = fs.readFileSync(path.join(t.sb.clearLogDir, 'auto-restart.log'), 'utf8');
     assert.strictEqual(log.split('\n').filter((line) => line.includes('missing skipped: not-landed')).length, 1);
   } finally { rm(t.sb); }
 });
@@ -417,7 +420,7 @@ test('auto restart: repeated failures are bounded and diagnosed', () => {
     const old = (Date.now() - 31 * 60 * 1000) / 1000;
     fs.utimesSync(fail, old, old);
     stop(t.sb, 's1', t.env);
-    const log = fs.readFileSync(path.join(t.sb.stateDir, 'auto-restart.log'), 'utf8');
+    const log = fs.readFileSync(path.join(t.sb.clearLogDir, 'auto-restart.log'), 'utf8');
     // The stub fails every verb: the clear is never accepted, so each trip is pause + clear + resume pair
     // (the resume fails too and seatControl retries once) — 4 lines per trip. Trips that spawn: the first
     // Stop, the two post-backoff retries (the third failure gives up; the next Stop is skip-gave-up): 3×4=12.
@@ -508,7 +511,7 @@ test('deferred clear logs disabled when auto restart is turned off', () => {
     const r = spawnSync(process.execPath, [path.join(__dirname, 'lib/deferred-clear.js'), stateFile, sid, 't2', t.sb.stateDir],
       { env: { ...t.sb.env, ...t.env, AUTOPILOT_AUTO_RESTART: '0' }, timeout: 8000 });
     assert.strictEqual(r.status, 0);
-    assert.match(fs.readFileSync(path.join(t.sb.stateDir, 'auto-restart.log'), 'utf8'), /defer-disabled skipped: disabled/);
+    assert.match(fs.readFileSync(path.join(t.sb.clearLogDir, 'auto-restart.log'), 'utf8'), /defer-disabled skipped: disabled/);
   } finally { rm(t.sb); }
 });
 
@@ -768,7 +771,7 @@ test('soft tier with a waiting_on ticket and no handoff for this fire: no prompt
     assert.strictEqual(prompts(r), 0);
     assert.strictEqual(t.argv().length, 0);
     assert.strictEqual(t.read('soft-unwritten').landFire.soft.done, false);
-    assert.match(fs.readFileSync(path.join(t.sb.stateDir, 'auto-restart.log'), 'utf8'), /skipped: in-flight/);
+    assert.match(fs.readFileSync(path.join(t.sb.clearLogDir, 'auto-restart.log'), 'utf8'), /skipped: in-flight/);
   } finally { rm(t.sb); }
 });
 
@@ -879,7 +882,7 @@ test('courier skipped:*: nothing was sent, so it stays pending and goes again af
       t.stopAt('skip');
       assert.strictEqual(clears(t), 1, `${result}: not before the cooldown`);
       assert.notStrictEqual(t.read('skip').landFire.t2.done, true, result);
-      assert.match(fs.readFileSync(path.join(t.sb.stateDir, 'auto-restart.log'), 'utf8'), new RegExp(`courier-skipped: .*${result}`));
+      assert.match(fs.readFileSync(path.join(t.sb.clearLogDir, 'auto-restart.log'), 'utf8'), new RegExp(`courier-skipped: .*${result}`));
       for (let i = 0; i < 3; i += 1) { cooldownPasses(t, 'skip'); t.stopAt('skip'); }
       assert.strictEqual(clears(t), 4, `${result}: a skip never counts as a failure`);
     } finally { rm(t.sb); }
@@ -940,7 +943,7 @@ function courierReplies(t, ...replies) {
 }
 const BUSY = ['refused:skipped:busy', 2];
 // One Stop whose clear is answered busy, then the worker it started, run here with short delays.
-function busyStop(t, sid, between = () => {}) {
+function busyStop(t, sid, between = () => {}, maxMs) {
   sessionStarts(t, sid, 'startup');
   t.state(sid);
   Object.assign(t.env, { AUTOPILOT_AFTER_STOP_DELAYS_MS: '600000', AUTOPILOT_DEFER_POLL_MS: '50' });
@@ -956,7 +959,7 @@ function busyStop(t, sid, between = () => {}) {
   fs.writeFileSync(file, JSON.stringify(st));
   between(file);
   const r = spawnSync(process.execPath, [path.join(__dirname, 'lib/deferred-clear.js'), file, sid, 't2', t.sb.stateDir],
-    { env: { ...t.sb.env, ...t.env, AUTOPILOT_AFTER_STOP_DELAYS_MS: '50,100,150' }, timeout: 8000 });
+    { env: { ...t.sb.env, ...t.env, AUTOPILOT_AFTER_STOP_DELAYS_MS: '50,100,150', ...(maxMs ? { AUTOPILOT_AFTER_STOP_MAX_MS: String(maxMs) } : {}) }, timeout: 8000 });
   assert.strictEqual(r.status, 0);
   return t.read(sid);
 }
@@ -974,27 +977,75 @@ test('busy during the Stop: the timer sends once the Stop is over', () => {
   });
 });
 
-test('still busy at every try: bounded, then left for the next Stop after the cooldown', () => {
+test('still busy at every try: retries without a cap until the overall deadline, then gave-up-waiting', () => {
   busySandbox([BUSY], (t) => {
-    const st = busyStop(t, 'busy-all');
-    assert.strictEqual(clears(t), 4, 'the Stop plus three tries');
+    const st = busyStop(t, 'busy-all', () => {}, 400);
+    assert.ok(clears(t) >= 4, `unbounded tries until the deadline, got ${clears(t)}`);
     assert.notStrictEqual(st.landFire.t2.done, true);
     assert.ok(!st.clearDefer);
-    assert.ok(fs.existsSync(stampFile(t)), 'cooldown');
+    assert.ok(!fs.existsSync(stampFile(t)), 'busy retries never write a cooldown stamp');
     assert.ok(!fs.existsSync(path.join(t.sb.stateDir, 'autorestart-failure-busy-all.json')), 'not a failure');
+    assert.match(fs.readFileSync(path.join(t.sb.clearLogDir, 'auto-restart.log'), 'utf8'), /busy-all left-pending: gave-up-waiting/);
   });
 });
 
-test('the seat started working again, or the conversation changed: the timer sends nothing', () => {
+test('busy four times, ok on the fifth: the timer keeps trying and sends', () => {
+  busySandbox([BUSY, BUSY, BUSY, BUSY, ['ok', 0]], (t) => {
+    const st = busyStop(t, 'busy-five');
+    assert.strictEqual(clears(t), 5);
+    assert.strictEqual(st.landFire.t2.done, true);
+    assert.ok(!st.clearDefer);
+  });
+});
+
+test('the seat started working again, then goes quiet: the timer waits and still sends', () => {
   const tool = (file) => { const s = JSON.parse(fs.readFileSync(file, 'utf8')); s.calls += 1; fs.writeFileSync(file, JSON.stringify(s)); };
-  for (const [name, between] of [['tool', () => tool], ['human', (t) => () => fs.appendFileSync(path.join(t.sb.home, '.autopilot', 'rolling', `${t.seat}.jsonl`), `${JSON.stringify({ text: '等等', ts: Date.now() + 1000 })}\n`)], ['conv', (t) => () => sessionStarts(t, 'other')]]) {
+  for (const [name, between] of [['tool', () => tool], ['human', (t) => () => fs.appendFileSync(path.join(t.sb.home, '.autopilot', 'rolling', `${t.seat}.jsonl`), `${JSON.stringify({ text: '等等', ts: Date.now() + 1000 })}\n`)]]) {
     busySandbox([BUSY, ['ok', 0]], (t) => {
-      const st = busyStop(t, `gone-${name}`, between(t));
-      assert.strictEqual(clears(t), 1, name);
-      assert.notStrictEqual(st.landFire && st.landFire.t2.done, true, name);
+      const st = busyStop(t, `again-${name}`, between(t));
+      assert.strictEqual(clears(t), 2, name);
+      assert.strictEqual(st.landFire.t2.done, true, name);
       assert.ok(!st.clearDefer, name);
+      assert.match(fs.readFileSync(path.join(t.sb.clearLogDir, 'auto-restart.log'), 'utf8'), new RegExp(`${name} skipped: seat-working-again|again-${name} skipped: seat-working-again`), name);
     });
   }
+});
+
+test('the seat worked far past the reuse window after a pre-fire note: the timer drops the clear', () => {
+  busySandbox([BUSY, ['ok', 0]], (t) => {
+    const st = busyStop(t, 'grew-note', (file) => {
+      const s = JSON.parse(fs.readFileSync(file, 'utf8'));
+      const note = fs.readFileSync(path.join(t.sb.work, 'hroot', t.seat, 'LATEST_WITH_NOTE'), 'utf8').trim();
+      s.calls += 1; s.noteSeen = { file: note, ctx: 160000 }; s.lastContext = 200000; s.landFire.t2.at = Date.now() + 60000;
+      fs.writeFileSync(file, JSON.stringify(s));
+    });
+    assert.strictEqual(clears(t), 1);
+    assert.ok(!st.clearDefer);
+    assert.match(fs.readFileSync(path.join(t.sb.clearLogDir, 'auto-restart.log'), 'utf8'), /grew-note left-pending: note-invalid/);
+  });
+});
+
+test('open work changed while the seat was working again: the timer drops the clear (note-invalid)', () => {
+  busySandbox([BUSY, ['ok', 0]], (t) => {
+    const st = busyStop(t, 'stale-note', (file) => {
+      const s = JSON.parse(fs.readFileSync(file, 'utf8')); s.calls += 1; fs.writeFileSync(file, JSON.stringify(s));
+      fs.rmSync(path.join(t.sb.work, 'hroot', t.seat, 'LATEST_WITH_NOTE'));
+    });
+    assert.strictEqual(clears(t), 1);
+    assert.notStrictEqual(st.landFire.t2.done, true);
+    assert.ok(!st.clearDefer);
+    assert.match(fs.readFileSync(path.join(t.sb.clearLogDir, 'auto-restart.log'), 'utf8'), /stale-note left-pending: note-invalid/);
+  });
+});
+
+test('the conversation changed while the timer waited: dispatch skips on the other session', () => {
+  busySandbox([BUSY, ['ok', 0]], (t) => {
+    const st = busyStop(t, 'gone-conv', () => sessionStarts(t, 'other'));
+    assert.strictEqual(clears(t), 1);
+    assert.notStrictEqual(st.landFire && st.landFire.t2.done, true);
+    assert.ok(!st.clearDefer);
+    assert.strictEqual(st.autoRestart.outcome, 'skip-other-session');
+  });
 });
 
 test('a reply that may have been a press ends the timer: no second try from it', () => {
@@ -1073,10 +1124,51 @@ test('one background deferral records exactly one auto-restart.log line, spelled
     assert.strictEqual(r.status, 0);
     assert.strictEqual(t.read(sid).autoRestart.outcome, 'deferred');
     assert.strictEqual(t.read(sid).autoRestart.reason, 'background-work');
-    const log = fs.readFileSync(path.join(t.sb.stateDir, 'auto-restart.log'), 'utf8');
+    const log = fs.readFileSync(path.join(t.sb.clearLogDir, 'auto-restart.log'), 'utf8');
     const lines = log.split('\n').filter(Boolean);
     assert.strictEqual(lines.length, 1, `one deferral must log one line, got: ${JSON.stringify(lines)}`);
     assert.match(lines[0], /skipped: background-work$/);
     assert.ok(!/background_work/.test(log), 'the underscore spelling must not appear');
+  } finally { rm(t.sb); }
+});
+
+test('handoff written before the fire still clears when seen within the reuse window; not after 30k growth', () => {
+  const t = deferSandbox({ promptAgeMs: 5000, idleS: 1 });
+  try {
+    const noteFile = fs.readFileSync(path.join(t.sb.work, 'hroot', t.seat, 'LATEST_WITH_NOTE'), 'utf8').trim();
+    const covered = 'note-before-fire';
+    writeState(t.sb, covered, { calls: 1, lastContext: 200000, noteSeen: { file: noteFile, ctx: 190000 }, landFire: { t2: { at: Date.now() + 1000, thr: 150000, blocks: 0 } } });
+    t.stopAt(covered);
+    assert.strictEqual(clears(t), 1, 'the pre-fire note covers the fire');
+    const grown = 'note-grew-past';
+    writeState(t.sb, grown, { calls: 1, lastContext: 200000, noteSeen: { file: noteFile, ctx: 150000 }, landFire: { t2: { at: Date.now() + 1000, thr: 150000, blocks: 0 } } });
+    const before = clears(t);
+    const r = t.stopAt(grown);
+    assert.strictEqual(clears(t), before, '50k growth since the note was seen does not cover');
+    assert.ok(prompts(r) >= 1);
+  } finally { rm(t.sb); }
+});
+
+test('timer path: a courier that sleeps 5s then answers ok is requested, not unknown', () => {
+  const t = deferSandbox({ promptAgeMs: 5000, idleS: 1 });
+  try {
+    const sid = 'slow-courier';
+    sessionStarts(t, sid, 'startup');
+    const calls = path.join(t.sb.work, 'calls.log');
+    fs.writeFileSync(t.env.FLEET_BIN, `#!/bin/sh\n[ "$1" = seat ] || exit 0\necho "$*" >> ${JSON.stringify(calls)}\n[ "$2" = clear ] || exit 0\nsleep 5\necho "seat_clear seat=x result=ok"; exit 0\n`, { mode: 0o755 });
+    t.state(sid);
+    const file = path.join(t.sb.stateDir, `${sid}.json`);
+    const st = t.read(sid);
+    const now = Date.now();
+    st.clearDefer = { since: now, fireAt: 1000, tier: 't2', pid: null, hbFile: `${file}.defer-hb`, handoffAt: now, afterStop: { at: now, calls: 1, tries: 0, first: now } };
+    fs.writeFileSync(file, JSON.stringify(st));
+    const r = spawnSync(process.execPath, [path.join(__dirname, 'lib/deferred-clear.js'), file, sid, 't2', t.sb.stateDir],
+      { env: { ...t.sb.env, ...t.env, AUTOPILOT_AFTER_STOP_DELAYS_MS: '1', AUTOPILOT_DEFER_POLL_MS: '50' }, timeout: 15000 });
+    assert.strictEqual(r.status, 0);
+    assert.strictEqual(t.read(sid).landFire.t2.done, true);
+    assert.strictEqual(clears(t), 1);
+    const log = fs.readFileSync(path.join(t.sb.clearLogDir, 'auto-restart.log'), 'utf8');
+    assert.match(log, /slow-courier requested: after-stop/);
+    assert.doesNotMatch(log, /slow-courier unknown/);
   } finally { rm(t.sb); }
 });

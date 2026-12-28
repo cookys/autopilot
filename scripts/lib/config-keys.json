@@ -12171,6 +12171,58 @@
       "note": "Array of host/owner/name origin pins; a source repo whose normalized origin matches one infers that lane (name segment) for the CN data-class gate. Unreadable or invalid -> built-in defaults."
     },
     {
+      "name": "AUTOPILOT_AFTER_STOP_MAX_MS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "tuning",
+      "default": null,
+      "readers": [
+        "hooks/lib/deferred-clear.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Overall wait (ms) of the after-Stop auto-clear before it is left to the next Stop; unset uses context_budget.defer_max_s."
+    },
+    {
+      "name": "AUTOPILOT_CLEAR_LOG_DIR",
+      "kind": "env",
+      "audience": "internal",
+      "class": "tuning",
+      "default": null,
+      "readers": [
+        "hooks/lib/seat-auto-restart.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Directory of the durable clear records (auto-restart.log, handoff-clear.jsonl); unset uses ~/.local/state/autopilot/clear-log."
+    },
+    {
+      "name": "AUTOPILOT_CLEAR_TIMEOUT_MS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "tuning",
+      "default": 20000,
+      "readers": [
+        "hooks/lib/seat-auto-restart.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Courier timeout (ms) of a seat clear sent by the background timer."
+    },
+    {
+      "name": "AUTOPILOT_HANDOFF_REUSE_TOKENS",
+      "kind": "env",
+      "audience": "internal",
+      "class": "tuning",
+      "default": 30000,
+      "readers": [
+        "hooks/context-budget-lib.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "A handoff written before a threshold fired still counts while context grew no more than this many tokens since; 0 disables."
+    },
+    {
       "name": "AUTOPILOT_AFTER_STOP_DELAYS_MS",
       "kind": "env",
       "audience": "internal",
@@ -12181,7 +12233,7 @@
       ],
       "doc": null,
       "relates": [],
-      "note": "Waits (ms, comma separated) before each try of an auto-clear the courier refused as busy during the Stop; the number of entries is the number of tries."
+      "note": "Waits (ms, comma separated) before each try of an auto-clear the courier refused as busy during the Stop; the last entry repeats until AUTOPILOT_AFTER_STOP_MAX_MS."
     },
     {
       "name": "AUTOPILOT_DEFER_POLL_MS",

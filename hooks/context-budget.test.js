@@ -23,7 +23,7 @@ const { execFileSync, spawnSync } = require('child_process');
 
 const LIB = path.join(__dirname, 'context-budget-lib.js');
 const HOOK = path.join(__dirname, 'context-budget.js');
-const { readContextTokens, budgetDecision } = require(LIB);
+const { readContextTokens, budgetDecision, trackNote, noteCovers } = require(LIB);
 
 // Every temp dir this file makes is registered here and removed when the test process exits
 // (also after failed assertions); BL-0140.
@@ -1247,4 +1247,26 @@ test('live file: no current_usage, used_percentage 16 beats inflated total_input
   }, env);
   assert.notStrictEqual(r.status, 2, `16% used_percentage (160k) must not trigger T2 (stderr: ${r.stderr})`);
   assert.doesNotMatch(r.stderr, /Context budget T2/);
+});
+
+test('noteCovers: a handoff first seen after a baseline covers a later fire, but not after 30k more growth', () => {
+  const root = mkTmp(os.tmpdir(), 'note-covers-');
+  const seatDir = path.join(root, 'worker--claude');
+  fs.mkdirSync(seatDir, { recursive: true });
+  const env = { AUTOPILOT_HANDOFF_ROOT: root };
+  const st = { lastContext: 100000 };
+  trackNote(st, 'worker--claude', env); // baseline: no note yet
+  assert.deepStrictEqual(st.noteSeen, { file: null, ctx: null });
+  fs.writeFileSync(path.join(seatDir, 'LATEST_WITH_NOTE'), '000001-note.md\n');
+  trackNote(st, 'worker--claude', env); // the new note, seen at 100k
+  assert.deepStrictEqual(st.noteSeen, { file: '000001-note.md', ctx: 100000 });
+  const gate = { valid: true, file: '000001-note.md', ts: new Date(Date.now() - 60000).toISOString() };
+  const fireAt = Date.now(); // fire AFTER the note was written
+  st.lastContext = 110000;
+  assert.strictEqual(noteCovers(st, gate, fireAt, env), true, '10k growth since the note was seen still covers');
+  st.lastContext = 140000;
+  assert.strictEqual(noteCovers(st, gate, fireAt, env), false, '40k growth since the note was seen does not cover');
+  const fresh = { valid: true, file: '000001-note.md', ts: new Date(Date.now() + 1000).toISOString() };
+  assert.strictEqual(noteCovers(st, fresh, fireAt, env), true, 'a note at/after the fire covers directly');
+  assert.strictEqual(noteCovers(st, { valid: false, file: '000001-note.md', ts: fresh.ts }, fireAt, env), false);
 });

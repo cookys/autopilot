@@ -95,7 +95,7 @@ const fs = require('fs');
 const { readContextBudget, applyPerModel } = require('../scripts/lib/config-path.js');
 const path = require('path');
 const {
-  lockStateFile, sessionIdOf, stateDirOf, sessionHandoffPath, storeSeat, ownerMember, readContextTokens, readContextUsage, budgetDecision, inferWindowTokens, scaleTiers, tiersForKnownWindow, unreachableT2Warning, BASE_WINDOW, noteSkillLanding,
+  lockStateFile, sessionIdOf, stateDirOf, sessionHandoffPath, storeSeat, ownerMember, readContextTokens, readContextUsage, budgetDecision, inferWindowTokens, scaleTiers, tiersForKnownWindow, unreachableT2Warning, BASE_WINDOW, noteSkillLanding, trackNote, noteCovers,
 } = require('./context-budget-lib.js');
 const { sanitizeSessionId, readLive } = require('../scripts/lib/live-state-dir.js');
 const { liveBase } = require('./live-session-lib.js');
@@ -382,14 +382,13 @@ function clearNagTier(st, tier) {
 function remindLog(stDir, sid, line) {
   try { fs.appendFileSync(path.join(stDir, `${sid}.remind.log`), `${line}\n`); } catch { /* the log never breaks the hook */ }
 }
-// Same store judgement as hooks/context-land-gate.js: gateStatus, then the note's index ts >= the fire.
-function handoffLanded(seat, triggerAt) {
+// Same store judgement as hooks/context-land-gate.js: gateStatus, then noteCovers.
+function handoffLanded(st, seat, triggerAt) {
   if (!seat || !Number.isFinite(triggerAt)) return false;
   try {
     const { gateStatus } = require('../scripts/lib/handoff-note-validate.js');
     const gate = gateStatus(seat);
-    const ts = gate && gate.ts ? Date.parse(gate.ts) : NaN;
-    return !!(gate && gate.valid && Number.isFinite(ts) && ts >= triggerAt);
+    return noteCovers(st, gate, triggerAt);
   } catch { return false; }
 }
 // A T2 decision below the window land T2 is the soft/hard trigger swap. Its land time lives on
@@ -410,7 +409,7 @@ function consumeRemind(st, d, contextTokens, landTiers) {
   const landAt = st.landFire && st.landFire[tier] && Number.isFinite(st.landFire[tier].at) ? st.landFire[tier].at : null;
   if (!Number.isFinite(rec.at)) rec.at = landAt !== null ? landAt : Date.now();
   const triggerAt = landAt !== null ? Math.min(landAt, rec.at) : rec.at;
-  if (handoffLanded(storeSeat(), triggerAt)) return null;
+  if (handoffLanded(st, storeSeat(), triggerAt)) return null;
   if (!Number.isFinite(rec.lastTokens)) {
     rec.lastTokens = contextTokens;
     return { tier, kind: '完整段', text: d.message };
@@ -658,6 +657,7 @@ function liveTotalOf(cw, window) {
       }
       st.lastContext = contextTokens;
       st.observedMax = Math.max(Number.isFinite(st.observedMax) ? st.observedMax : 0, contextTokens);
+      trackNote(st, seatStore);
       resetBelowTiers(st, contextTokens, liveCfg);
       noteSoft(st, contextTokens, cfg);
       const liveDecisionCfg = withHard(
@@ -708,6 +708,7 @@ function liveTotalOf(cw, window) {
         const tokens = readContextTokens(tpath);
         if (tokens !== null) {
           st.lastContext = tokens;
+          trackNote(st, seatStore);
           // Ratchet: observing N tokens proves the window is > N. Monotonic, so
           // auto-compaction (which lowers current context) cannot walk it back.
           st.observedMax = Math.max(Number.isFinite(st.observedMax) ? st.observedMax : 0, tokens);
@@ -731,6 +732,8 @@ function liveTotalOf(cw, window) {
           const inferredExit = applyRemind(st, d, tokens, sid, stDir, cfg, effCfg, inferredDecisionCfg);
           if (inferredExit === 2) exitCode = 2; // unreachable: applyRemind never returns 2 since 2026-12 (prompt, do not block)
         }
+      } else {
+        trackNote(st, seatStore);
       }
     }
     try { advisePostCompact(st, sid, measuredLive, cfg); } catch { /* the size check never breaks the hook */ }

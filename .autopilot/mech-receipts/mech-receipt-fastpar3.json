@@ -1,0 +1,71 @@
+{
+  "plan": "autopilot:project/plans/2026-12-28-fastpar3.md@3e0490e0cd0e45ac0fdabbe39e75e9fbd9c3933a#fastpar3",
+  "plan_base_sha": "3e0490e0cd0e45ac0fdabbe39e75e9fbd9c3933a",
+  "trio_artifact": "trio-fastpar3.json",
+  "pm_ruling": "01M9ENSBCWPKTM1HY0XP82BSKB",
+  "note": "工頭自動產生（m6-autoplan）；brief_sha256=4671f025e55bf3d146435b9ba76d20728ef402686d2d2a93daab7c28760995ee；PM ruling 01M9ENSBCWPKTM1HY0XP82BSKB；impl=glm_local（zhipu）；reviewer=codex/gpt-6.1-terra（openai）",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.1-terra",
+    "verdict": "implements",
+    "mechanism_id": "fastpar3",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "17139979ba709a0ad3326c7bf3083ce2c76985da",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.1-terra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=both runtime-paths copies, candidate selection, resolved runs-directory checks, fallback handling, and changed tests; evidence=the reader uses the writer’s candidate decision and checks the resolved runs directory, while the added tests assert matching fallback paths for a marked TMPDIR and a refused runs leaf; test execution results were not supplied; conclusion=no concrete in-scope failure is evident in the supplied delta",
+      "raw_log": "/fast/seats-user/seat-tmp/autopilot--claude/dispatch-review-log-UzpyNw",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "2ad859a67d26da7c213c373f90c3f89f42500595afb01c3f1d58a14b0182c571",
+      "head_sha": "17139979ba709a0ad3326c7bf3083ce2c76985da",
+      "read_sha": "17139979ba709a0ad3326c7bf3083ce2c76985da",
+      "served_model": null
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-hetero.sh",
+      "mode": "100755",
+      "before": "a3cc79587c9e02a74b1096011d12ddb5d5da5eba",
+      "after": "44f95d28f191f059067a6cbb7b014925d7c3667e"
+    },
+    {
+      "path": "scripts/lib/config-keys.json",
+      "mode": "100644",
+      "before": "4de61a533df059ad9c1291afaa924b4565d7d5d3",
+      "after": "0ede4dfc02d15a82c744429380d3ee86d3c95656"
+    },
+    {
+      "path": "scripts/lib/fast-tmp.sh",
+      "mode": "100644",
+      "before": "9d50ad1b2ead2b06bb896abed8e76ab0890de78d",
+      "after": "1ab2cac76edee3916a6127ffca13b80930f556c2"
+    },
+    {
+      "path": "scripts/lib/repo-identity.sh",
+      "mode": "100644",
+      "before": "58d6d1b4a86629b644e7426c758e46eacdea8624",
+      "after": "84c5cd026039a858b7becb219556d3def671ec8d"
+    },
+    {
+      "path": "scripts/lib/runtime-paths.js",
+      "mode": "100644",
+      "before": "6c1ae0fd97da8c007ee21e302aa4544368ecc9ad",
+      "after": "dd257f3cb9ac7ab8833b1b50bdf07dd7768ac47c"
+    },
+    {
+      "path": "scripts/tmp-residue-allowlist.json",
+      "mode": "100644",
+      "before": "48c896650a58511fb20a71811418f63a9875f2e0",
+      "after": "dbcdf8afb4ec36373c0ffb073a64b2d269f5ac38"
+    }
+  ]
+}

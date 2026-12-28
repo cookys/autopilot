@@ -26,9 +26,9 @@
 #
 # Guard files: the GUARD_GLOBS array of git pathspec globs below, appendable with
 # repeated `--path <glob>`. Git default pathspec `*` crosses `/`, so the
-# platforms/ globs catch the same-named mirrors at any depth. A `--path` value
-# in an exclusion form (`:(exclude)…`, `:!…`, `:^…`) is rejected: it could hide
-# a required guard file.
+# platforms/ globs catch the same-named mirrors at any depth. Any `--path` value
+# starting with `:` — git pathspec magic in any form (`:(exclude…)`, groups,
+# `:!…`, `:^…`, `:(top)`, `:/…`) — is rejected: it could hide a guard file.
 #
 # Usage:
 #   check-public-push.sh --head <commit> [--public-ref origin/develop]
@@ -68,8 +68,8 @@ while [ $# -gt 0 ]; do
     --path)
       shift; [ $# -ge 1 ] || die2 "--path needs a value"
       case "$1" in
-        *':(exclude)'*|*':!'*|*':^'*)
-          die2 "--path: exclusion pathspec '$1' rejected — an exclusion can hide a required guard file (exit 2, never a pass)" ;;
+        ':'*)
+          die2 "--path: value '$1' starts with ':' — git pathspec magic (exclusion forms included) is rejected: magic can re-shape the match and hide a required guard file (exit 2, never a pass)" ;;
       esac
       GUARD_GLOBS+=("$1") ;;
     -h|--help)      usage; exit 0 ;;

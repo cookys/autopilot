@@ -203,4 +203,19 @@ run_gate --head "$DIRECT_SHA" --public-ref origin/develop --private-ref fleet-re
 expect_rc 2 "exclusion caret form rejected"
 expect_in "exclusion caret form: reason on stderr" "exclusion" "$ERR"
 
-echo "PASS: check-public-push.test.sh (10/10)"
+# 11. --path pathspec magic in forms the old literal match missed: the combined
+#     exclusion GROUP form carries no literal ':(exclude)' substring, so it used
+#     to slip past the check and be RUN — ':(exclude,top)*…' hides the hand-edited
+#     guard file from both checks and the head passes clean (false pass). Any
+#     value starting with ':' (a single-magic prefix too) is pathspec magic and
+#     is rejected at parse time, never run.
+run_gate --head "$DIRECT_SHA" --public-ref origin/develop --private-ref fleet-release --repo "$R" \
+  --path ':(exclude,top)*seat-tool-allowlist.json'
+expect_rc 2 "combined exclusion group rejected"
+expect_in "combined exclusion group: reason on stderr" "exclusion" "$ERR"
+run_gate --head "$DIRECT_SHA" --public-ref origin/develop --private-ref fleet-release --repo "$R" \
+  --path ':(glob)hooks/lib/seat-tool-allowlist.json'
+expect_rc 2 "single-magic prefix rejected"
+expect_in "single-magic prefix: reason on stderr" "exclusion" "$ERR"
+
+echo "PASS: check-public-push.test.sh (11/11)"

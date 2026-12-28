@@ -332,6 +332,34 @@ test('exitWhenFlushed waits for finish on an ended stream that still has pending
   }
 });
 
+// After end(), a real stream reports writable:false with writableEnded:true; queued data must still
+// hold the exit until finish/close/error, not be skipped by the writable check.
+test('exitWhenFlushed waits for finish on an ended stream with writable:false and pending data', () => {
+  const { EventEmitter } = require('events');
+  const rw = require(path.join(REPO, 'src/status/runs-watch'));
+  const fake = (over = {}) => Object.assign(new EventEmitter(), {
+    writable: true, destroyed: false, closed: false, writableEnded: false, writableLength: 5, ...over,
+  });
+  const out = fake({ writable: false, writableEnded: true });
+  out.write = () => { throw new Error('must not write to an ended stream'); };
+  const realOut = process.stdout; const realErr = process.stderr; const realExit = process.exit; const realExitCode = process.exitCode;
+  const exits = [];
+  Object.defineProperty(process, 'stdout', { value: out, configurable: true, enumerable: true });
+  Object.defineProperty(process, 'stderr', { value: fake({ writableLength: 0 }), configurable: true, enumerable: true });
+  process.exit = (c) => { exits.push(c); };
+  try {
+    rw.exitWhenFlushed(0);
+    assert.deepStrictEqual(exits, [], 'an ended stream (writable:false, writableEnded:true) with pending data must not be treated as flushed');
+    out.emit('finish');
+    assert.deepStrictEqual(exits, [0], 'exit once the ended stream finishes');
+  } finally {
+    Object.defineProperty(process, 'stdout', { value: realOut, configurable: true, enumerable: true });
+    Object.defineProperty(process, 'stderr', { value: realErr, configurable: true, enumerable: true });
+    process.exit = realExit;
+    process.exitCode = realExitCode;
+  }
+});
+
 test('exitWhenFlushed does not count closed, destroyed or ended streams as pending', () => {
   const { EventEmitter } = require('events');
   const rw = require(path.join(REPO, 'src/status/runs-watch'));

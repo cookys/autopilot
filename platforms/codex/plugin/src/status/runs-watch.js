@@ -1354,7 +1354,7 @@ function launchReported(env) {
 // a still-pending stream must be given until it reports, not cut off on a guess.
 function exitWhenFlushed(code) {
   process.exitCode = code;
-  const pending = [process.stdout, process.stderr].filter((s) => s && s.writable && !s.destroyed && !s.closed && s.writableLength > 0);
+  const pending = [process.stdout, process.stderr].filter((s) => s && !s.destroyed && !s.closed && (s.writable || s.writableEnded) && s.writableLength > 0);
   if (!pending.length) { process.exit(code); return; }
   let remaining = pending.length;
   let exited = false;

@@ -4199,16 +4199,18 @@ function ownTranscriptData(segment, here) {
   }
   return out;
 }
-// 01MAW5KDN37R35MB6QM8S6RJ79：跟讀 node 稿（子 shell 包住的 node x.js）時，稿子只在註解或
-// 印訊息的字面字串裡提到的說明文件，不是稿子要執行的程式。固定形狀正面清單，其他一律照原判。
+// 01MAW5KDN37R35MB6QM8S6RJ79：跟讀 node 稿（子 shell 包住的 node x.js）時，稿子只在固定
+// 幾行說明文字裡提到的說明文件，不是稿子要執行的程式。固定形狀正面清單，其他一律照原判。
 // 指令列形狀：整條只有一個子 shell、裡面一支 node 稿；可帶 timeout、旗標或裸字參數、寫到 .log、
 // 2>&1、尾接 echo $?。別的段落（第二個指令、管線、另一個重導目標）一律不收。
 const WRAPPED_NODE_RE = /^\s*\(\s*(?:timeout [0-9]+[smh]? )?node ([A-Za-z0-9_\/][A-Za-z0-9_.\/-]*\.[cm]?js)(?: --?[A-Za-z][A-Za-z-]*| [A-Za-z0-9_]+)*(?: > [A-Za-z0-9_-]+\.log)?(?: 2>&1)?(?:; echo \$\?)?\s*\)\s*$/;
-// 註解行的 // 後面必須是空白或行尾；CR／U+2028／U+2029 會結束 js 註解，一律不收。
-const DOC_COMMENT_LINE_RE = /^\s*\/\/(?:[ \t][^;&|$`<>\\\r\u2028\u2029]*)?$/;
-const DOC_PRINT_LINE_RE = /^\s*process\.std(?:out|err)\.write\(\s*'([A-Za-z][A-Za-z0-9 ,.:()_\/-]*?)(?:\\n)?'\s*\);\s*$/;
-// affected-suites.js 的對照表列：樣板路徑加一句固定說明。只認這一句的形狀。
-const DOC_TABLE_LINE_RE = /^\s*\[`\$\{[A-Z_]+\}\/[a-z0-9.-]+`, 'every [a-z]+ [a-z]+ must be named in scripts\/CLAUDE\.md'\],\s*$/;
+// 可豁免的提及只有 scripts/affected-suites.js 實際寫的這三行，整行逐字相同（含縮排）。用樣式判斷
+// js 的註解與字串語境收不乾淨（審查舉出兩種繞法），所以不認任何其他寫法；那三行改字就回到原判。
+const DOC_MENTION_LINES = new Set([
+  '// full_reasons and "whole suite deferred to the pre-merge run (CLAUDE.md Mission graph',
+  "  [`${HOOK_TESTS_DIR}/check-claude-md-inventory.test.sh`, 'every shipped script must be named in scripts/CLAUDE.md'],",
+  "    process.stdout.write('whole suite deferred to the pre-merge run (CLAUDE.md Mission graph verification)\\n');",
+]);
 function mentionOnlyDoc(file, followedText) {
   if (!followedText || !file.endsWith('.md')) return false;
   try {
@@ -4222,10 +4224,7 @@ function mentionOnlyDoc(file, followedText) {
     // 任何寫到這個檔名的行都算提及，不論寫的是哪個相對路徑：稿子可能先換工作目錄。
     if (!line.includes(name)) continue;
     mentioned = true;
-    if (DOC_COMMENT_LINE_RE.test(line) || DOC_TABLE_LINE_RE.test(line)) continue;
-    const print = DOC_PRINT_LINE_RE.exec(line);
-    if (print && print[1].split(`(${name} `).length === print[1].split(name).length) continue;
-    return false;
+    if (!DOC_MENTION_LINES.has(line)) return false;
   }
   return mentioned;
 }

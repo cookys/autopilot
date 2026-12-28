@@ -74,6 +74,16 @@ test('the table line this script really uses is allowed', () => {
   allowed(fixture([PRINT, "  [`${HOOK_TESTS_DIR}/check-claude-md-inventory.test.sh`, 'every shipped script must be named in scripts/CLAUDE.md'],"])('(node tool.js)'));
 });
 
+test('comment or message lines other than the three real ones stay judged', () => {
+  for (const lines of [
+    ['/*', "// CLAUDE.md */ require('./CLAUDE.md')"],
+    ["const s = 'x\\", "// ' + require('./CLAUDE.md')"],
+    ['// see CLAUDE.md'],
+    ["process.stdout.write('see (CLAUDE.md section)\\n');"],
+    [`${PRINT} require('./CLAUDE.md');`],
+  ]) denied(fixture([PRINT, ...lines])('(node tool.js)'), lines.join(' | '));
+});
+
 test('a doc that the command line itself runs stays judged', () => {
   const run = fixture([PRINT]);
   for (const command of ['(bash CLAUDE.md)', '(source CLAUDE.md)', '(node CLAUDE.md)', '(python3 CLAUDE.md)',

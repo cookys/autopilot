@@ -1048,7 +1048,10 @@ function createWatcher({
     if (idleExitS && state.idleSince !== null && nowMs - state.idleSince >= idleExitS * 1000 && !sessionLive) {
       return { published, changed, exit: 'idle_exit' };
     }
-    return { published, changed, heartbeat: published && !changed };
+    // Nothing to watch: no confirmed-live and no fresh-unknown run of this project. A session marker or an
+    // open owner card alone does NOT hold the watcher open here -- "nothing to watch" is about dispatches,
+    // not about a session still being open (sessionLive still gates the slower idle_exit window above).
+    return { published, changed, idle: runHold === 0, heartbeat: published && !changed };
   }
 
   function finalPublish(reason) {
@@ -1341,6 +1344,40 @@ function launchReported(env) {
   return Boolean(file) && fs.existsSync(file);
 }
 
+// Exit only after stdout/stderr have flushed queued writes: process.exit() discards anything still
+// buffered in a pipe (e.g. the idle line written just before stopping). Sets exitCode and exits at
+// once when nothing is pending; otherwise waits until each pending stream reports its queued writes
+// are flushed. A write under the high-water mark completes without a `drain` event, so the flush is
+// confirmed by a write-completion callback (an empty probe write behind the queued data); `close`,
+// `error` (and `finish` for a stream already ended) count as done too. A stream already closed or
+// destroyed is not pending; an ended stream with queued data still is. There is no fallback timer:
+// a still-pending stream must be given until it reports, not cut off on a guess.
+function exitWhenFlushed(code) {
+  process.exitCode = code;
+  const pending = [process.stdout, process.stderr].filter((s) => s && !s.destroyed && !s.closed && (s.writable || s.writableEnded) && s.writableLength > 0);
+  if (!pending.length) { process.exit(code); return; }
+  let remaining = pending.length;
+  let exited = false;
+  const finish = () => { if (!exited) { exited = true; process.exit(code); } };
+  for (const stream of pending) {
+    let done = false;
+    const onDone = () => { if (done) return; done = true; if (--remaining === 0) finish(); };
+    stream.once('error', onDone);
+    stream.once('close', onDone);
+    if (stream.writableEnded) {
+      stream.once('finish', onDone); // already ended: only finish/close/error can report the flush
+    } else if (typeof stream.write === 'function') {
+      stream.once('drain', onDone);
+      stream.once('finish', onDone);
+      try {
+        stream.write('', onDone); // empty probe: its callback fires only after queued data flushes
+      } catch (_error) { /* a failed probe leaves the drain/close/error listeners above */ }
+    } else {
+      stream.once('drain', onDone); // no write() to probe with: drain/close/error are all there is
+    }
+  }
+}
+
 function launchUnderLock({ key, interval, idleExit, enrichCap, binPath, render, cwd, env, stdout, stderr }) {
   let lock;
   try {
@@ -1364,7 +1401,7 @@ function launchUnderLock({ key, interval, idleExit, enrichCap, binPath, render, 
   for (const [sig, fn] of handlers) process.on(sig, fn);
   const finish = (code) => {
     for (const [sig, fn] of handlers) process.removeListener(sig, fn);
-    process.exit(code);
+    exitWhenFlushed(code);
   };
   child = spawn('sh', watchLaunchArgv({ lock, key, interval, idleExit, enrichCap, binPath, render }), { cwd, env, stdio: 'inherit' });
   if (early) { try { child.kill(early); } catch (_e) { /* already gone */ } }
@@ -1401,6 +1438,24 @@ function runWriter({ key, interval, idleExit, enrichCap, collect, render, cwd, e
   if (!ensuredRuns.ok) return fail(`dispatch runs directory unusable: ${ensuredRuns.reason}`);
   let watcher;
   let firstExit = null;
+  let firstIdle = false;
+  // Register the stop handlers BEFORE the first tick: the first tick publishes the envelope
+  // mid-tick (writeScopeFiles runs before the sidecars), so a --stop that sees it can signal
+  // us while the tick is still running. Handlers installed after the tick would let the
+  // default SIGTERM action kill the process with no final publish (writer/exit_reason stale).
+  // A signal before the first tick completes is remembered and honoured once it does.
+  let stopping = false;
+  let watcherReady = false;
+  let pendingStop = null;
+  const stopWith = (reason) => {
+    if (stopping) return;
+    if (!watcherReady) { pendingStop = pendingStop || reason; return; }
+    stopping = true;
+    watcher.finalPublish(reason);
+    exitWhenFlushed(0);
+  };
+  process.on('SIGTERM', () => stopWith('stopped'));
+  process.on('SIGINT', () => stopWith('stopped'));
   try {
     const runsDir = path.join(liveBaseOf(env), 'runs');
     fs.mkdirSync(path.join(runsDir, 'paths'), { recursive: true, mode: 0o700 });
@@ -1413,6 +1468,8 @@ function runWriter({ key, interval, idleExit, enrichCap, collect, render, cwd, e
     const first = watcher.tick();
     if (first.error) return fail(first.error);
     firstExit = first.exit || null;
+    firstIdle = !first.exit && first.idle === true;
+    watcherReady = true;
     reportLaunch(env, true, null);
     // One review server per host (plan R4.1): ensure it fail-open; it is detached, not our child.
     if (env.AUTOPILOT_REVIEW_SERVER_AUTOSTART !== '0') {
@@ -1427,30 +1484,42 @@ function runWriter({ key, interval, idleExit, enrichCap, collect, render, cwd, e
     return fail(error.message);
   }
 
-  let stopping = false;
-  const stopWith = (reason) => {
-    if (stopping) return;
-    stopping = true;
-    watcher.finalPublish(reason);
-    process.exit(0);
+  // One line before the process ends when there is nothing to watch. stdout is the terminal when the watcher is
+  // run by hand and the watcher log when it is detached (startWatcherDetached hands it the same fd), so either
+  // way the exit is explained instead of the process vanishing.
+  const stopIdle = () => {
+    try { process.stdout.write(`nothing to watch: no dispatch running for ${key}\n`); } catch (_error) { /* stdout closed */ }
+    stopWith('idle_exit');
   };
-  process.on('SIGTERM', () => stopWith('stopped'));
-  process.on('SIGINT', () => stopWith('stopped'));
-  if (firstExit) stopWith(firstExit);
   const loop = () => {
     setTimeout(() => {
+      if (stopping) return; // a stop signal arrived while the previous tick ran: do not republish over the final publish
       try {
         const r = watcher.tick();
+        if (stopping) return;
         if (r && r.exit) { stopWith(r.exit); return; }
+        if (r && r.idle) { stopIdle(); return; } // the last dispatch ended: results are already published, say so and go
       } catch (error) { watcher.log(`tick failed: ${error.message}`); }
+      if (stopping) return;
       loop();
     }, watcher.nextDelayMs());
   };
-  loop();
+  // The first tick above is synchronous, so a stop signal delivered during it is only queued:
+  // its handler has not run yet when the tick returns. Yield once before deciding idle / firstExit
+  // so the handler runs first and leaves `stopped` (via stopWith), instead of idle_exit winning
+  // on the stale firstIdle flag.
+  setImmediate(() => {
+    if (stopping) return; // the queued stop handler already final-published and is exiting
+    if (pendingStop) stopWith(pendingStop);
+    else if (firstIdle) stopIdle();
+    else if (firstExit) stopWith(firstExit);
+    if (stopping) return;
+    loop();
+  });
   return null; // the process stays alive; it exits from stopWith
 }
 
 module.exports = {
   taskPollDue, TASK_SETTLED_POLL_MS, rotateWatcherLog, WATCHER_LOG_MAX_BYTES, SCHEMA, VALID_FOR_S, HEARTBEAT_S, LOCK_BUSY_RC, DEFAULT_IDLE_EXIT_S, createWatcher, readEnvelope, runWatchCli,
-  runWriter, makeOrphanCheck, lockPathOf, onPath, recentSessionFiles, openDecisionCount, isWatcherFor, flockAvailable, flockProbe, startWatcherDetached, watchLaunchArgv, worktreePaths, stableRepoRoot, computeCounts, readLiveMarkers, isOrchestratorMarker, createCostReader, sourceFingerprint,
+  runWriter, exitWhenFlushed, makeOrphanCheck, lockPathOf, onPath, recentSessionFiles, openDecisionCount, isWatcherFor, flockAvailable, flockProbe, startWatcherDetached, watchLaunchArgv, worktreePaths, stableRepoRoot, computeCounts, readLiveMarkers, isOrchestratorMarker, createCostReader, sourceFingerprint,
 };

@@ -270,13 +270,75 @@ test('exitWhenFlushed waits only for drain/close/error, never a fallback timer',
   }
 });
 
+// --- exitWhenFlushed: below highWaterMark, a flushed write emits no `drain` ---------------------------------
+// A pending write under the high-water mark completes without a `drain` event, so waiting only for
+// drain hangs until some unrelated timer ends the process. The flush must instead be confirmed by a
+// write-completion callback (e.g. stream.write('', cb)), with close/error still counting as done.
+test('exitWhenFlushed waits on a write callback, not drain, for pending data below highWaterMark', () => {
+  const { EventEmitter } = require('events');
+  const rw = require(path.join(REPO, 'src/status/runs-watch'));
+  const fake = (over = {}) => Object.assign(new EventEmitter(), {
+    writable: true, destroyed: false, closed: false, writableEnded: false, writableLength: 1, ...over,
+  });
+  const out = fake();
+  let writeCb = null;
+  let writeArg = null;
+  out.write = (chunk, cb) => { writeArg = chunk; writeCb = cb; return true; };
+  const realOut = process.stdout; const realErr = process.stderr; const realExit = process.exit; const realExitCode = process.exitCode;
+  const exits = [];
+  Object.defineProperty(process, 'stdout', { value: out, configurable: true, enumerable: true });
+  Object.defineProperty(process, 'stderr', { value: fake({ writableLength: 0 }), configurable: true, enumerable: true });
+  process.exit = (c) => { exits.push(c); };
+  try {
+    rw.exitWhenFlushed(0);
+    assert.strictEqual(typeof writeCb, 'function', 'a pending stream must be probed with a write-completion callback');
+    assert.strictEqual(writeArg, '', 'the probe write must be empty, so only already-queued data is waited on');
+    assert.deepStrictEqual(exits, [], 'must not exit before the queued write is confirmed flushed');
+    writeCb(); // the queued data flushed; no drain was ever emitted
+    assert.deepStrictEqual(exits, [0], 'exit once the write-completion callback fires');
+  } finally {
+    Object.defineProperty(process, 'stdout', { value: realOut, configurable: true, enumerable: true });
+    Object.defineProperty(process, 'stderr', { value: realErr, configurable: true, enumerable: true });
+    process.exit = realExit;
+    process.exitCode = realExitCode;
+  }
+});
+
+// A stream already end()ed but still holding queued data must wait for finish/close/error, not be
+// treated as already flushed.
+test('exitWhenFlushed waits for finish on an ended stream that still has pending data', () => {
+  const { EventEmitter } = require('events');
+  const rw = require(path.join(REPO, 'src/status/runs-watch'));
+  const fake = (over = {}) => Object.assign(new EventEmitter(), {
+    writable: true, destroyed: false, closed: false, writableEnded: false, writableLength: 5, ...over,
+  });
+  const out = fake({ writableEnded: true });
+  out.write = () => { throw new Error('must not write to an ended stream'); };
+  const realOut = process.stdout; const realErr = process.stderr; const realExit = process.exit; const realExitCode = process.exitCode;
+  const exits = [];
+  Object.defineProperty(process, 'stdout', { value: out, configurable: true, enumerable: true });
+  Object.defineProperty(process, 'stderr', { value: fake({ writableLength: 0 }), configurable: true, enumerable: true });
+  process.exit = (c) => { exits.push(c); };
+  try {
+    rw.exitWhenFlushed(0);
+    assert.deepStrictEqual(exits, [], 'an ended stream with pending data must not be treated as flushed');
+    out.emit('finish');
+    assert.deepStrictEqual(exits, [0], 'exit once the ended stream finishes');
+  } finally {
+    Object.defineProperty(process, 'stdout', { value: realOut, configurable: true, enumerable: true });
+    Object.defineProperty(process, 'stderr', { value: realErr, configurable: true, enumerable: true });
+    process.exit = realExit;
+    process.exitCode = realExitCode;
+  }
+});
+
 test('exitWhenFlushed does not count closed, destroyed or ended streams as pending', () => {
   const { EventEmitter } = require('events');
   const rw = require(path.join(REPO, 'src/status/runs-watch'));
   const fake = (over = {}) => Object.assign(new EventEmitter(), {
     writable: true, destroyed: false, closed: false, writableEnded: false, writableLength: 5, ...over,
   });
-  for (const over of [{ closed: true }, { destroyed: true }, { writableEnded: true }]) {
+  for (const over of [{ closed: true }, { destroyed: true }]) {
     const realOut = process.stdout; const realErr = process.stderr; const realExit = process.exit; const realExitCode = process.exitCode;
     const exits = [];
     Object.defineProperty(process, 'stdout', { value: fake(over), configurable: true, enumerable: true });

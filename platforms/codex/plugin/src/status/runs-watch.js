@@ -1346,22 +1346,35 @@ function launchReported(env) {
 
 // Exit only after stdout/stderr have flushed queued writes: process.exit() discards anything still
 // buffered in a pipe (e.g. the idle line written just before stopping). Sets exitCode and exits at
-// once when nothing is pending; otherwise waits for `drain`, `close` or `error` on each pending
-// stream. A stream already closed, destroyed or ended is not pending, and there is no fallback
-// timer: a still-pending stream must be given until it reports, not cut off on a guess.
+// once when nothing is pending; otherwise waits until each pending stream reports its queued writes
+// are flushed. A write under the high-water mark completes without a `drain` event, so the flush is
+// confirmed by a write-completion callback (an empty probe write behind the queued data); `close`,
+// `error` (and `finish` for a stream already ended) count as done too. A stream already closed or
+// destroyed is not pending; an ended stream with queued data still is. There is no fallback timer:
+// a still-pending stream must be given until it reports, not cut off on a guess.
 function exitWhenFlushed(code) {
   process.exitCode = code;
-  const pending = [process.stdout, process.stderr].filter((s) => s && s.writable && !s.destroyed && !s.closed && !s.writableEnded && s.writableLength > 0);
+  const pending = [process.stdout, process.stderr].filter((s) => s && s.writable && !s.destroyed && !s.closed && s.writableLength > 0);
   if (!pending.length) { process.exit(code); return; }
   let remaining = pending.length;
   let exited = false;
   const finish = () => { if (!exited) { exited = true; process.exit(code); } };
   for (const stream of pending) {
     let done = false;
-    const onDrain = () => { if (done) return; done = true; if (--remaining === 0) finish(); };
-    stream.once('drain', onDrain);
-    stream.once('error', onDrain);
-    stream.once('close', onDrain);
+    const onDone = () => { if (done) return; done = true; if (--remaining === 0) finish(); };
+    stream.once('error', onDone);
+    stream.once('close', onDone);
+    if (stream.writableEnded) {
+      stream.once('finish', onDone); // already ended: only finish/close/error can report the flush
+    } else if (typeof stream.write === 'function') {
+      stream.once('drain', onDone);
+      stream.once('finish', onDone);
+      try {
+        stream.write('', onDone); // empty probe: its callback fires only after queued data flushes
+      } catch (_error) { /* a failed probe leaves the drain/close/error listeners above */ }
+    } else {
+      stream.once('drain', onDone); // no write() to probe with: drain/close/error are all there is
+    }
   }
 }
 

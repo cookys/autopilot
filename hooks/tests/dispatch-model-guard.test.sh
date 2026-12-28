@@ -76,7 +76,7 @@ assert_contains "$__RUN_STDOUT" '"model":"sonnet"' "case6-updatedInput sets mode
 assert_contains "$__RUN_STDERR" "預設 worker 等級 sonnet" "case6-advisory line"
 assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"ask"' "case6-never ask"
 
-# Local seats inherit the main model; explicitly choosing sonnet is advisory.
+# Local seats inherit the main model; an explicit Claude-family model is rewritten to inherit.
 ANTHROPIC_BASE_URL=http://127.0.0.1:8780 ANTHROPIC_MODEL=glm-5 run_hook dispatch-model-guard.js "$PAYLOAD"
 assert_eq 0 "$__RUN_EXIT" "local-inherit-exit"
 assert_not_contains "$__RUN_STDOUT" '"model":"sonnet"' "local-inherit-no-rewrite"
@@ -85,7 +85,39 @@ assert_not_contains "$__RUN_STDERR" "預設 worker 等級 sonnet" "local-inherit
 PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"sonnet","prompt":"Engine: sonnet\nRole: probe\nDo work."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
 ANTHROPIC_BASE_URL=http://127.0.0.1:8780 ANTHROPIC_MODEL=glm-5 run_hook dispatch-model-guard.js "$PAYLOAD"
 assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "local-explicit-allowed"
-assert_contains "$__RUN_STDERR" "本地模型席指定了 Claude 模型 sonnet，會用 Claude 額度" "local-explicit-advisory"
+assert_contains "$__RUN_STDOUT" '"model":"inherit"' "local-explicit-rewritten-to-inherit"
+assert_contains "$__RUN_STDERR" "本地模型席：子代理模型 sonnet 改用 inherit" "local-explicit-advisory"
+
+# 01MAXEM0BM47407EM5TYMHPYZ7 (round 2): the Claude-family matcher matches aliases EXACTLY —
+# a local model merely NAMED like one (sonnet-local) is not Claude: on a local seat it keeps
+# its model (no inherit rewrite). Exact aliases and claude- ids on the same seat still rewrite.
+PAYLOAD_LOCAL_ALIAS_NAMED='{"tool_name":"Agent","tool_input":{"model":"sonnet-local","prompt":"Engine: sonnet-local\nRole: probe\nDo work."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
+ANTHROPIC_BASE_URL=http://127.0.0.1:8780 ANTHROPIC_MODEL=glm-5 run_hook dispatch-model-guard.js "$PAYLOAD_LOCAL_ALIAS_NAMED"
+assert_eq 0 "$__RUN_EXIT" "local-alias-named-exit"
+assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "local-alias-named: dispatch allowed"
+assert_not_contains "$__RUN_STDOUT" '"model":"inherit"' "local-alias-named: sonnet-local is not rewritten to inherit"
+assert_not_contains "$__RUN_STDOUT" '"updatedInput"' "local-alias-named: model preserved (no rewrite)"
+PAYLOAD_LOCAL_CLAUDE_ID='{"tool_name":"Agent","tool_input":{"model":"claude-sonnet-5-6","prompt":"Engine: claude-sonnet-5-6\nRole: probe\nDo work."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
+ANTHROPIC_BASE_URL=http://127.0.0.1:8780 ANTHROPIC_MODEL=glm-5 run_hook dispatch-model-guard.js "$PAYLOAD_LOCAL_CLAUDE_ID"
+assert_contains "$__RUN_STDOUT" '"model":"inherit"' "local-claude-id: claude-sonnet-5-6 still rewritten to inherit"
+assert_contains "$__RUN_STDERR" "本地模型席：子代理模型 claude-sonnet-5-6 改用 inherit" "local-claude-id: advisory names the model"
+# Reverse: a Claude seat never reaches the local rewrite — sonnet-local passes through untouched.
+run_hook dispatch-model-guard.js "$PAYLOAD_LOCAL_ALIAS_NAMED"
+assert_eq 0 "$__RUN_EXIT" "claude-seat-alias-named-exit"
+assert_not_contains "$__RUN_STDOUT" '"model":"inherit"' "claude-seat-alias-named: no inherit rewrite on a Claude seat"
+assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "claude-seat-alias-named: dispatch allowed"
+
+# Negative control: mutant carrying the OLD alias-PREFIX matcher -> the sonnet-local case goes
+# RED on the mutant (rewritten to inherit), the real hook stays GREEN. Runs from a hooks/ copy
+# so its relative requires (./lib, ./_shared, ../scripts) keep resolving. The replacement uses
+# JS double quotes so the sed expression stays single-quote clean (same semantics as the old line).
+MUTANT_PREFIX_HOOKS="$TEST_TMP/mutant-prefix-hooks"
+mkdir -p "$MUTANT_PREFIX_HOOKS"
+cp -a "$HOOKS_DIR/." "$MUTANT_PREFIX_HOOKS/"
+ln -sfn "$REPO_ROOT/scripts" "$TEST_TMP/scripts"
+sed_mutate "$MUTANT_PREFIX_HOOKS/dispatch-model-guard.js" 's#^  return s === .*#  return /^(?:sonnet|opus|haiku|fable|claude-)/i.test(String(m || "").trim()); // mutant: old alias-prefix matcher#'
+MUTANT_PREFIX_OUT="$(ANTHROPIC_BASE_URL=http://127.0.0.1:8780 ANTHROPIC_MODEL=glm-5 HOME="$HOOK_HOME" TMPDIR="$HOOK_TMPDIR" CLAUDE_PLUGIN_ROOT="$REPO_ROOT" AUTOPILOT_STATE_DIR="$TEST_TMP/btr-state" node "$MUTANT_PREFIX_HOOKS/dispatch-model-guard.js" <<< "$PAYLOAD_LOCAL_ALIAS_NAMED")"
+assert_contains "$MUTANT_PREFIX_OUT" '"model":"inherit"' "alias-prefix-mutant: negative-control RED — the old matcher rewrites sonnet-local"
 
 # Exercise model overrides and private-address boundaries independently.
 PAYLOAD='{"tool_name":"Agent","tool_input":{"prompt":"Role: probe\n"},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
@@ -786,11 +818,14 @@ assert_contains "$__RUN_STDOUT" '"permissionDecision":"allow"' "rt-1-e2e-seat: n
 assert_contains "$__RUN_STDOUT" '"model":"inherit"' "rt-1-e2e-seat: non-Claude seat + non-Claude chair, no model -> updatedInput.model=inherit"
 assert_not_contains "$__RUN_STDOUT" '"model":"sonnet"' "rt-1-e2e-seat: no sonnet rewrite on the seat+chair pin path"
 assert_contains "$__RUN_STDERR" "預設 worker 等級 inherit" "rt-1-e2e-seat: worker-level inherit hint kept"
-# A Claude chair keeps the pre-rmgateD2 output verbatim: advisory only, no updatedInput rewrite.
+# The seat axis survives the chair axis: a named non-Claude model wins over the chair family
+# (same precedence as proxy-nonclaude-subagent-wins above), so a non-Claude seat still rewrites
+# the model-less default to inherit even when AUTOPILOT_CHAIR_FAMILY=claude; the chair axis only
+# owns the pin shape (allow + updatedInput) and the Claude-seat sonnet default.
 ANTHROPIC_MODEL=glm-5 AUTOPILOT_CHAIR_FAMILY=claude run_hook dispatch-model-guard.js "$PAYLOAD_INHERIT"
 assert_eq 0 "$__RUN_EXIT" "rt-1-e2e-claude-chair-exit"
-assert_not_contains "$__RUN_STDOUT" '"updatedInput"' "rt-1-e2e: Claude chair, non-Claude seat output unchanged (no rewrite)"
+assert_contains "$__RUN_STDOUT" '"model":"inherit"' "rt-1-e2e: Claude chair, non-Claude seat still rewrites to inherit"
 assert_contains "$__RUN_STDERR" "預設 worker 等級 inherit" "rt-1-e2e: Claude chair, non-Claude seat keeps the inherit advisory"
-assert_not_contains "$__RUN_STDOUT" '"model":"inherit"' "rt-1-e2e: Claude chair, non-Claude seat never pins inherit"
+assert_not_contains "$__RUN_STDOUT" '"model":"sonnet"' "rt-1-e2e: Claude chair, non-Claude seat never lands on the sonnet default"
 
 finalize_test

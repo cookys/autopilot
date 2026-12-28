@@ -372,7 +372,7 @@ const doc = {
 require("fs").writeFileSync(file, JSON.stringify(doc) + "\n");
 ' "$RB_RUNS/hetero-rb-$1.manifest.json" "hetero-rb-$1" "$2" "$3" "$4" "$5" "$RB_SHA"
 }
-mk_rb "good" "grok" "-40" "xai" "openai"        # booked before start, cross-family → qualifies
+mk_rb "good" "grok" "-30" "xai" "openai"        # same second as the launch stamp, cross-family → qualifies
 mk_rb "same" "grok" "-40" "xai" "xai"           # same family → 不同家 does not count
 mk_rb "none" "null" "-40" "xai" "openai"        # nothing booked → unqualified
 mk_rb "late" "grok" "10" "xai" "openai"         # booked AFTER the implementer launch → unqualified

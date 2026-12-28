@@ -11,7 +11,7 @@
  *
  *   讀回1 件數=<n> 開工前訂好=<n> 不同家=<n> 提交=<head 12 of the current repo HEAD>
  *
- *   - 開工前訂好: reviewer_booked.engine is set AND booked_at is earlier than the
+ *   - 開工前訂好: reviewer_booked.engine is set AND booked_at is not later than the
  *     implementer's first launch (manifest worker_started_at, falling back to started_at).
  *   - 不同家: the booked family and the implementer family are both known and differ;
  *     records with an unknown side do not count.
@@ -93,7 +93,7 @@ function examine(doc, sinceMs) {
   if (!booked) rec.reasons.push('no_booking');
   const workerMs = epochMsOf(doc.worker_started_at) ?? epochMsOf(doc.started_at);
   const bookedMs = booked ? epochMsOf(booking.booked_at) : null;
-  const beforeStart = booked && workerMs !== null && bookedMs !== null && bookedMs < workerMs;
+  const beforeStart = booked && workerMs !== null && bookedMs !== null && bookedMs <= workerMs; // both stamps are whole seconds; the dispatch books before it stamps the launch
   if (booked && !beforeStart) rec.reasons.push('booked_after_start');
   const bookedFam = booked && typeof booking.family === 'string' && booking.family !== '' && booking.family !== 'unknown' ? booking.family.toLowerCase() : '';
   const implFam = typeof doc.reviewer_booked?.implementer_family === 'string'

@@ -941,6 +941,33 @@ out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat t-gw-d --repo-root "$
 assert_eq "$rc" '0' 'target-gateway (foreign locks): the round exits 0'
 assert_contains "$out" 'active=0 reserved=0 eligible=3 cap=4' 'target-gateway (foreign locks): manual/foreign dispatches count into neither active nor the cap'
 rm -f "$AUTOPILOT_DISPATCH_RUNS_DIR/manual-run.manifest.json" "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-01ZZZZZZZZZZZZZZZZZZZZZZZZ.json"
+# (g) an unpinned round with no eligible tickets never reads the gateway:
+# the queue is readable, the water level leaves headroom, and the gateway
+# answer is unreadable. Nothing could have started, so the census names
+# no_eligible — not slots_unreadable. The counting slots cmd proves the
+# read was skipped, not merely tolerated when it fails.
+printf '%s\n' 'not json' > "$GW_SLOTS_JSON"
+export AUTOPILOT_LOCAL_SLOTS_CMD='{ echo x >> "$HOME/gw-calls"; cat "$GW_SLOTS_JSON"; }'
+# One marked row that is ineligible (state waiting): the prescan sees an
+# opted-in ticket and lets the round through, the eligibility filter drops
+# it, and eligible=0 is reached with headroom to spare.
+install_target_fleet "[{\"task_id\":\"$GS1\",\"title\":\"test\",\"state\":\"waiting\",\"priority\":\"P0\",\"refill_ok\":true}]"
+# The prescan reads `task list` first; stub it to the same marked row so the
+# round is not cut short by the no-optin early exit before the cap logic.
+sed -i "s|\*) exit 0 ;;| 'task list') echo '[{\\\"task_id\\\":\\\"$GS1\\\",\\\"title\\\":\\\"test\\\",\\\"state\\\":\\\"waiting\\\",\\\"priority\\\":\\\"P0\\\",\\\"refill_ok\\\":true}]' ;; \\n  *) exit 0 ;;|" "$AUTOPILOT_FLEET_BIN"
+grep -q "'task list'" "$AUTOPILOT_FLEET_BIN" || fail 'target-gateway (empty queue): prescan stub was not installed'
+rm -f "$HOME/gw-calls" "$HOME/target-calls"
+: > "$AUTOPILOT_STATE_DIR/refill-census.jsonl"
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat t-gw-g --repo-root "$TEST_TMP/repo" --target 5 --slots 4 --dry-run 2>&1)"; rc=$?
+assert_eq "$rc" '0' 'target-gateway (empty queue): the round exits 0'
+assert_contains "$out" 'eligible=0 cap=4 started=0 reason=no_eligible' 'target-gateway (empty queue): no eligible tickets, an unreadable gateway does not mask it'
+assert_not_contains "$out" 'slots_unreadable' 'target-gateway (empty queue): the gateway failure never surfaces'
+assert_contains "$(cat "$AUTOPILOT_STATE_DIR/refill-census.jsonl")" '"reason":"no_eligible"' 'target-gateway (empty queue): the census row names no_eligible'
+assert_file_absent "$HOME/gw-calls" 'target-gateway (empty queue): the gateway is not read at all'
+assert_file_absent "$HOME/target-calls" 'target-gateway (empty queue): nothing reached ticket-run'
+# Restore the plain slots seam: the counting cmd only matters for (g).
+export AUTOPILOT_LOCAL_SLOTS_CMD="cat \"$GW_SLOTS_JSON\""
+printf '%s\n' '{"free":9,"draining":false}' > "$GW_SLOTS_JSON"
 # ---- target-skip-lines: every filtered candidate names its reason (01MATKAC9X5G9PBB9PMWDXQ44C) ----------
 # The known case: a list-marked-yes ticket vanished from the round with NO output. The silent
 # paths were the record-hold filter, the slot-occupancy filter, and the merged-check tail of

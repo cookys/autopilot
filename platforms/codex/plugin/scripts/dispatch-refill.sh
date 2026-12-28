@@ -1883,8 +1883,12 @@ if [ -n "$TARGET" ]; then
   # (slots_unreadable, fail closed) — a start made on an unverifiable cap is how the seat
   # overshoots the gateway's real concurrency. A round already blocked (queue failure, or
   # headroom 0 = at_target) never consults the gateway: nothing would start anyway.
+  # An unpinned round with no eligible tickets is the same — no candidate could
+  # start, so a failed read must not mask no_eligible as slots_unreadable.
+  # A PINNED admission still reads: its candidate is the pin, and the queue
+  # eligible count never describes it.
   target_free=""
-  if [ -z "$target_reason" ] && [ "$target_cap" -gt 0 ]; then
+  if [ -z "$target_reason" ] && [ "$target_cap" -gt 0 ] && { [ "$TARGET_PINNED" -eq 1 ] || [ "$target_eligible" -gt 0 ]; }; then
     target_free="$(target_gateway_free)"
     case "$target_free" in
       ''|*[!0-9]*)

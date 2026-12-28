@@ -22135,9 +22135,20 @@ seat_strike_capture() {
 # applies) does the separate mirror commit survive, exactly as before.
 mirror_sync() {
   MIRROR_SYNC=skipped
-  [ "$AGENT_EXIT" -eq 0 ] || return 0
+  # Never gate on the worker exit code (Fleet-Task 01MATKAC9X5G9PBB9PMWDXQ44C): the
+  # rail commits fire REGARDLESS of AGENT_EXIT — the capture commit whenever the
+  # worker left edits at the base, the WIP top-up whenever it committed and left
+  # tracked edits behind — and classify_outcome runs the target pre-commit over the
+  # delivered range for a non-zero exit too (a clean commit + non-zero exit scores
+  # `failure`, and a mirror-drift pre-commit failure over it becomes
+  # `target_precommit_failed`). Gating the sync on exit 0 is exactly how the
+  # 2026-12-27 incident shipped: non-zero local-engine exit, edits captured by the
+  # wrapper, manifest mirror_sync=skipped, target pre-commit red on the missing
+  # platforms/codex/plugin mirror. Tree state alone decides which sync path runs
+  # below; a crashed worker's partial tree syncs exactly like a clean one, and a
+  # failing sync still rolls its own edits back.
   [ -f "$WT/scripts/sync-codex-plugin-skills.sh" ] || return 0
-  local trailer status line path cur_head pre post
+  local trailer status line path cur_head pre post tpath
   compute_scratch_skips   # once per run: SCRATCH_SKIP_ARGS for the pending-changes check and the chore add below
   cur_head="$(_wt_git rev-parse --verify HEAD 2>/dev/null || true)"
   [ -n "$cur_head" ] || return 0
@@ -22178,6 +22189,44 @@ mirror_sync() {
       done < <(LC_ALL=C comm -13 <(printf '%s\n' "$pre" | LC_ALL=C sort) <(printf '%s\n' "$post" | LC_ALL=C sort))
       printf '%s\n' 'dispatch-hetero: warning: Codex mirror sync failed' >&2
     fi
+  elif [ "$cur_head" != "$DIFF_BASE_SHA" ] && [ -n "$pre" ]; then
+    # Top-up path: the worker committed (HEAD moved) and left edits behind;
+    # compute_artifacts' WIP top-up commit (add -u) lands next, and the target
+    # pre-commit judges the whole delivered range — the worker's own commit
+    # included, which may carry mirror drift. Sync in place and stage the sync
+    # delta: the top-up's `git add -u` carries the tracked mirror changes, and
+    # the staged new files land in the same commit (left untracked they would
+    # survive the add -u and turn the round `dirty`).
+    if ! (cd "$WT" && bash scripts/sync-codex-plugin-skills.sh) >/dev/null 2>&1; then
+      MIRROR_SYNC=failed
+    elif ! post="$(_wt_git -c core.quotePath=false status --porcelain)"; then
+      MIRROR_SYNC=failed
+    elif [ "$post" = "$pre" ]; then
+      MIRROR_SYNC=clean
+    else
+      MIRROR_SYNC=committed
+      while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        path="${line:3}"
+        case "$line" in
+          '?? '*) _wt_git add -- "$path" >/dev/null 2>&1 || true ;;
+        esac
+      done < <(LC_ALL=C comm -13 <(printf '%s\n' "$pre" | LC_ALL=C sort) <(printf '%s\n' "$post" | LC_ALL=C sort))
+    fi
+    if [ "$MIRROR_SYNC" = failed ]; then
+      # Same restore discipline as the capture path: only the sync-touched paths
+      # (post-minus-pre), never the worker's own pre-existing edits.
+      post="${post:-$(_wt_git -c core.quotePath=false status --porcelain 2>/dev/null || true)}"
+      while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        path="${line:3}"
+        case "$line" in
+          '?? '*) rm -rf -- "$WT/$path" 2>/dev/null || true ;;
+          *) _wt_git checkout -q -- "$path" >/dev/null 2>&1 || true ;;
+        esac
+      done < <(LC_ALL=C comm -13 <(printf '%s\n' "$pre" | LC_ALL=C sort) <(printf '%s\n' "$post" | LC_ALL=C sort))
+      printf '%s\n' 'dispatch-hetero: warning: Codex mirror sync failed' >&2
+    fi
   elif [ "$cur_head" != "$DIFF_BASE_SHA" ] && [ -z "$pre" ]; then
     # Self-commit path: the worker owns its tip and no wrapper commit exists, so
     # --expect-wrapper-subject is not applied and the separate mirror commit is safe.
@@ -22205,6 +22254,26 @@ mirror_sync() {
       _wt_git clean -fd >/dev/null 2>&1 || true
       printf '%s\n' 'dispatch-hetero: warning: Codex mirror sync failed' >&2
     fi
+  fi
+  # Exec-bit top-up for the two wrapper-commit paths above (capture and top-up —
+  # exactly the `pre` non-empty cases; the self-commit path has a clean tree and
+  # owns no rail commit to repair): a hooks/tests/*.test.sh the worker left
+  # without the executable bit would be staged 100644 by the wrapper's add and
+  # fail the target pre-commit's check-test-exec-bits. The wrapper commit is the
+  # rail's own, so the rail restores the bit here — on disk (chmod +x) and in
+  # the index (git update-index --chmod=+x, the check's own sanctioned fix) —
+  # staging a new file so it lands in the commit. Only this one pre-commit
+  # check is handled on the worker's behalf; every other gate still runs
+  # target-side.
+  if [ -n "$pre" ]; then
+    while IFS= read -r -d '' tpath; do
+      [ -f "$WT/$tpath" ] || continue
+      chmod +x -- "$WT/$tpath" 2>/dev/null || true
+      if ! _wt_git ls-files --error-unmatch -- "$tpath" >/dev/null 2>&1; then
+        _wt_git add -- "$tpath" >/dev/null 2>&1 || continue
+      fi
+      _wt_git update-index --chmod=+x -- "$tpath" >/dev/null 2>&1 || true
+    done < <({ _wt_git ls-files -z -- 'hooks/tests/*.test.sh' 2>/dev/null; _wt_git ls-files --others --exclude-standard -z -- 'hooks/tests/*.test.sh' 2>/dev/null; } | LC_ALL=C sort -z -u)
   fi
   return 0
 }

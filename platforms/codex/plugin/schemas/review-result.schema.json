@@ -125,6 +125,16 @@
         "to": { "type": "string" },
         "reason": { "type": "string" }
       }
+    },
+    "reviewer_booking": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["used"],
+      "properties": {
+        "used": { "type": "boolean" },
+        "reason": { "type": "string" },
+        "run_id": { "type": "string" }
+      }
     }
   },
   "oneOf": [

@@ -13933,6 +13933,36 @@
       "doc": null,
       "relates": [],
       "note": "Repo slug for engine_by_repo lookup; single source in dispatch-config resolveRepo(): AUTOPILOT_REPO, else git origin last segment, else directory basename."
+    },
+    {
+      "name": "AUTOPILOT_REVIEWER_BOOK_BIN",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-hetero.sh"
+      ],
+      "doc": "references/hetero-dispatch.md",
+      "relates": [
+        "AUTOPILOT_REVIEWER_BOOK_TIMEOUT"
+      ],
+      "note": "Test seam: replaces the pace-select binary the pre-launch reviewer-seat booking runs (Fleet task 01MASSMWFWAHW21FTJZ7X6772T). Must accept the booking argv and print pace-select --dispatch output; a failing or empty run books no seat and never blocks the dispatch."
+    },
+    {
+      "name": "AUTOPILOT_REVIEWER_BOOK_TIMEOUT",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-hetero.sh"
+      ],
+      "doc": "references/hetero-dispatch.md",
+      "relates": [
+        "AUTOPILOT_REVIEWER_BOOK_BIN"
+      ],
+      "note": "Seconds cap on the pre-launch reviewer-seat booking's pace-select call (integer, default 10). On timeout the booking records reason=timeout and the dispatch proceeds."
     }
   ]
 }

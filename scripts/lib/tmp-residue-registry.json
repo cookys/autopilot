@@ -3,6 +3,13 @@
  "version": 1,
  "entries": [
   {
+   "pattern": "autopilot-tpc-diff-*",
+   "kind": "scratch",
+   "owner": "scripts/dispatch-hetero.sh",
+   "retention_days": 1,
+   "reason": "Diff copy scanned for credentials before a pre-commit rework; removed right after the scan."
+  },
+  {
    "pattern": "autopilot-iso-tmp-*",
    "kind": "scratch",
    "owner": "scripts/isolated-run.sh",

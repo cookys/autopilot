@@ -11146,6 +11146,19 @@
       "type": "number"
     },
     {
+      "name": "AUTOPILOT_TARGET_PRECOMMIT_SECRET_PATTERNS_FILE",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test-seam",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-hetero.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Test seam: pattern file used by the credential scan."
+    },
+    {
       "name": "AUTOPILOT_TARGET_PRECOMMIT",
       "kind": "env",
       "audience": "user",

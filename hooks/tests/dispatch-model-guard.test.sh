@@ -301,7 +301,7 @@ unset DISPATCH_GUARD_CONFIG_OVERRIDE
 
 # Case 14: mode: "plan", model: "opus" with Model-Reason → allowed (no ask/deny)
 # Plan-mode opus is a reviewer/debugger dispatch and must NOT be guarded by guarded_models_implementing.
-PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"opus","mode":"plan","prompt":"Engine: opus@agy effort=low\nRole: probe\n'"$COST_FABLE_OPUS"'\nModel-Reason: plan-mode review\nReview this code."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
+PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"opus","mode":"plan","prompt":"Engine: opus@agy effort=low\nRole: probe\n'"$COST_FABLE_OPUS"'\nModel-Reason: design plan-mode review\nReview this code."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
 run_hook dispatch-model-guard.js "$PAYLOAD"
 assert_eq 0 "$__RUN_EXIT" "case14-exit"
 assert_eq "" "$__RUN_STDOUT" "case14-silent (plan-mode opus allowed)"
@@ -475,7 +475,7 @@ assert_contains "$__RUN_STDOUT" "Model-Reason:" "costline-opus-missing still nam
 assert_not_contains "$__RUN_STDOUT" "require_cost_line" "costline-opus-missing is not a cost deny"
 
 # opus with the Cost line, Model-Reason, and an intentional Engine header → allowed (other checks allow).
-PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"opus","prompt":"Engine: opus (intentional: hardest judgment only)\nRole: probe\nLane: alpha\n'"$COST_FABLE_OPUS"'\nModel-Reason: hardest judgment only\nSize: S\nUsed-by: e2e\nStages: build,review,merged\nDo the hard judgment."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
+PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"opus","prompt":"Engine: opus (intentional: hardest judgment only)\nRole: probe\nLane: alpha\n'"$COST_FABLE_OPUS"'\nModel-Reason: design hardest judgment only\nSize: S\nUsed-by: e2e\nStages: build,review,merged\nDo the hard judgment."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
 run_hook dispatch-model-guard.js "$PAYLOAD"
 assert_eq 0 "$__RUN_EXIT" "costline-opus-present-exit"
 assert_not_contains "$__RUN_STDOUT" '"permissionDecision"' "costline-opus-present allowed when other checks allow"
@@ -556,10 +556,10 @@ assert_not_contains "$__RUN_STDOUT" "require_cost_line" "costline-absent-sonnet-
 unset DISPATCH_GUARD_CONFIG_OVERRIDE
 
 # A Cost line on line 7 does not count. Line 6 does. Model-Reason would otherwise allow.
-PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"opus","mode":"plan","prompt":"Engine: opus\nRole: probe\nLane: alpha\nSize: S\nUsed-by: e2e\nStages: build,review,merged\n'"$COST_FABLE_OPUS"'\nModel-Reason: plan-mode review"},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
+PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"opus","mode":"plan","prompt":"Engine: opus\nRole: probe\nLane: alpha\nSize: S\nUsed-by: e2e\nStages: build,review,merged\n'"$COST_FABLE_OPUS"'\nModel-Reason: design plan-mode review"},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
 run_hook dispatch-model-guard.js "$PAYLOAD"
 assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "costline-line7 no longer denies after cost-line deny removal"
-PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"opus","mode":"plan","prompt":"Engine: opus\nRole: probe\nLane: alpha\nSize: S\nUsed-by: e2e\n'"$COST_FABLE_OPUS"'\nStages: build,review,merged\nModel-Reason: plan-mode review"},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
+PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"opus","mode":"plan","prompt":"Engine: opus\nRole: probe\nLane: alpha\nSize: S\nUsed-by: e2e\n'"$COST_FABLE_OPUS"'\nStages: build,review,merged\nModel-Reason: design plan-mode review"},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
 run_hook dispatch-model-guard.js "$PAYLOAD"
 assert_not_contains "$__RUN_STDOUT" '"permissionDecision"' "costline-line6 counts"
 
@@ -644,7 +644,7 @@ unset DISPATCH_GUARD_CONFIG_OVERRIDE
 # 8. Brain-tier dispatch JSONL ledger: opus with Model-Reason appends allowed:true; without Model-Reason downgrades (allowed:false, downgraded:'sonnet')
 STATE_DIR_LEDGER="$TEST_TMP/ledger-state"
 mkdir -p "$STATE_DIR_LEDGER"
-PAYLOAD_OPUS_OK='{"session_id":"sess-ledger-1","tool_name":"Agent","tool_input":{"model":"opus","prompt":"Engine: opus\nRole: probe\nLane: core\n'"$COST_FABLE_OPUS"'\nModel-Reason: architecture decision\nSize: S\nUsed-by: e2e\nStages: build,review,merged\nDo work."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
+PAYLOAD_OPUS_OK='{"session_id":"sess-ledger-1","tool_name":"Agent","tool_input":{"model":"opus","prompt":"Engine: opus\nRole: probe\nLane: core\n'"$COST_FABLE_OPUS"'\nModel-Reason: design architecture decision\nSize: S\nUsed-by: e2e\nStages: build,review,merged\nDo work."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
 AUTOPILOT_STATE_DIR="$STATE_DIR_LEDGER" run_hook dispatch-model-guard.js "$PAYLOAD_OPUS_OK"
 assert_eq 0 "$__RUN_EXIT" "ledger-opus-ok-exit"
 assert_not_contains "$__RUN_STDOUT" '"permissionDecision"' "ledger-opus-ok-silent"
@@ -655,7 +655,7 @@ LEDGER_CHECK="$(node -e '
   const fs = require("fs");
   const lines = fs.readFileSync(process.argv[1], "utf8").trim().split("\n").map((l) => JSON.parse(l));
   if (lines.length !== 2) process.exit(2);
-  if (lines[0].lane !== "core" || lines[0].model !== "opus" || lines[0].reason !== "architecture decision" || lines[0].allowed !== true) process.exit(3);
+  if (lines[0].lane !== "core" || lines[0].model !== "opus" || lines[0].reason !== "design architecture decision" || lines[0].allowed !== true) process.exit(3);
   if (lines[1].lane !== "core" || lines[1].model !== "opus" || lines[1].reason !== null || lines[1].allowed !== false || lines[1].downgraded !== "sonnet") process.exit(4);
   process.stdout.write("ledger_ok");
 ' "$STATE_DIR_LEDGER/brain-tier-dispatch.jsonl")"

@@ -24,6 +24,8 @@ const { spawnSync } = require('child_process');
 const SIZE_ROWS = {
   XS: { timeout: '9m', effort: 'low', neon: 'allow', split: false },
   S: { timeout: '20m', effort: 'high', neon: 'allow', split: false },
+  // S_compile grades as S everywhere size-based limits apply.
+  S_compile: { timeout: '20m', effort: 'high', neon: 'allow', split: false },
   M: { timeout: '45m', effort: 'high', neon: 'refuse', split: false },
   L: { timeout: null, effort: null, neon: 'refuse', split: true },
   XL: { timeout: null, effort: null, neon: 'refuse', split: true },
@@ -116,8 +118,13 @@ function headerValue(brief, name) {
   return m ? m[1].trim() : '';
 }
 
+function normSize(raw) {
+  const up = String(raw || '').toUpperCase();
+  return up === 'S_COMPILE' ? 'S_compile' : up;
+}
+
 function briefSize(brief) {
-  const raw = headerValue(brief, 'Size').toUpperCase();
+  const raw = normSize(headerValue(brief, 'Size'));
   return Object.prototype.hasOwnProperty.call(SIZE_ROWS, raw) ? raw : '';
 }
 
@@ -165,7 +172,7 @@ function runPrecheck(opts) {
   const warnings = [];
   const logs = [];
   const brief = opts.briefText || '';
-  const size = (opts.size && String(opts.size).toUpperCase()) || briefSize(brief);
+  const size = (opts.size && normSize(opts.size)) || briefSize(brief);
   const row = size ? SIZE_ROWS[size] : null;
   if (opts.size && !row) logs.push(`size ignored: ${opts.size}`);
 

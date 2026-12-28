@@ -34,10 +34,10 @@ const INTERFACE = Object.freeze({
   REASONS: Object.freeze(['p0', 'repeat_14d', 'reject_2', 'operator_2']),
 });
 
-const SIZES = ['XS', 'S', 'M', 'L', 'XL'];
+const SIZES = ['XS', 'S', 'S_compile', 'M', 'L', 'XL'];
 const FLOOR_SIZE = 'L';
 const MAX_ROUNDS = 2;
-const SMALL_FIX_SIZES = ['XS', 'S'];
+const SMALL_FIX_SIZES = ['XS', 'S', 'S_compile'];
 
 function isObj(x) { return x !== null && typeof x === 'object' && !Array.isArray(x); }
 

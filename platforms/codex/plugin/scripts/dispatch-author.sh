@@ -2621,6 +2621,18 @@ elif [[ "$RUNNER" = "cc-shim" ]]; then
   # dispatch-review.sh). LOCAL_LANE is only set for listed endpoints, so a cloud
   # endpoint keeps the header scrub with no x-lane.
   [ -z "${LOCAL_LANE:-}" ] || _FT_HEADER="${_FT_HEADER:+${_FT_HEADER}$'\n'}x-lane: ${LOCAL_LANE}"
+  # x-fleet-seat: the gateway also records which seat is in use. One shared lib
+  # call, listed endpoints only (LOCAL_LANE is set exactly when x-lane above was
+  # sent); the lib prints the line or nothing and always exits 0. '' (unknown
+  # seat) -> the header stays byte-identical to the x-lane-only form. The seat
+  # name is not printed, like the lane.
+  if [ -n "${LOCAL_LANE:-}" ]; then
+    _author_lane_seat="$(node "$_AUTHOR_SELF_DIR/lib/fleet-task-header.js" --seat)"
+    if [ -n "$_author_lane_seat" ]; then
+      _FT_HEADER="${_FT_HEADER}"$'\n'"$_author_lane_seat"
+    fi
+    unset _author_lane_seat
+  fi
   # Prompt is fed with < "$4" inside the exec'd child. Do not redirect this timeout's stdin.
   _LOCAL_ENV=()
   if [[ "${LOCAL_RUNNER:-0}" -eq 1 ]]; then

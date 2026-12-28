@@ -158,6 +158,16 @@ function applyPerModel(cfg, modelId) {
   return out;
 }
 
+// Positive integer token count, else null (junk, 0, negatives, fractions are ignored). The one
+// parse of the context_budget.window / AUTOPILOT_CONTEXT_WINDOW override: hooks/context-budget.js
+// (the judgment's known window) and the SessionStart budget warning must read it the same way.
+function normWindowOverride(raw) {
+  if (raw === undefined || raw === null) return null;
+  if (typeof raw === 'string' && !/^\s*\d+\s*$/.test(raw)) return null;
+  const n = typeof raw === 'number' ? raw : Number(raw.trim());
+  return Number.isInteger(n) && n > 0 ? n : null;
+}
+
 function readContextBudget(opts) {
   const o = opts || {};
   const env = o.env || process.env;
@@ -240,4 +250,4 @@ function readContextBudget(opts) {
   return o.model ? applyPerModel(cfg, o.model) : cfg;
 }
 
-module.exports = { configPath, metricsDirOf, costsFileOf, costsFilesOf, legacyCostsFileOf, costsProfileOf, stateDirOf, ledgerListFile, readLedgerList, registerLedger, readContextBudget, applyPerModel, matchPerModel, globToRegExp };
+module.exports = { configPath, metricsDirOf, costsFileOf, costsFilesOf, legacyCostsFileOf, costsProfileOf, stateDirOf, ledgerListFile, readLedgerList, registerLedger, readContextBudget, applyPerModel, matchPerModel, globToRegExp, normWindowOverride };

@@ -29,8 +29,14 @@ function collect({ seat, timeoutMs, cwd, env, sessionId }) {
 
   // 即時，因為 open_ids 與 work_cursor 取自這份 IN_FLIGHT；讀舊表會把已結的單當成仍在途。
   const r = fleet(['pm', 'resume', '--seat', seat, '--role', 'pm'], o);
+  // 查單失敗或回的是過期快取時，hub 把狀態印在輸出裡（exit 仍可能為 0、stdout 仍可能帶舊段）：
+  // 看到「task query 失敗」或「快取過期」就整段判讀不到、不解析段。只認這兩個標記字樣，
+  // 不依賴括號裡的錯誤文字（會改）。ref 驗證因此降為警告，筆記照常收下。
+  const failMark = ['task query 失敗', '快取過期'].filter((m) => String(r.stdout || '').includes(m)).join('、');
   if (!r.ok && !r.stdout) {
     sources.fleet_resume = { status: 'unavailable', reason: r.reason };
+  } else if (failMark) {
+    sources.fleet_resume = { status: 'unavailable', reason: failMark };
   } else {
     hubTruncated = /已截斷/.test(r.stdout);
     const secs = cutSections(r.stdout);

@@ -77,6 +77,31 @@ function probeReason(probe) {
   const v = doc && (doc.detail || doc.reason);
   return typeof v === 'string' && REASON_TOKEN.test(v) ? v : reasonOf({ status: 'failure' }, probe);
 }
+const CLOSED_STATES = ['done', 'cancelled', 'failed'];
+const KNOWN_STATES = new Set([...CLOSED_STATES, 'open', 'running', 'queued', 'waiting', 'task_accepted', 'blocked_human']);
+// Read the task body, retrying once with --offline when the hub read fails. Returns
+// { data, viaOffline }; throws only when neither read yields a body.
+function fetchTaskShow(taskId, childEnv) {
+  const show = (offline) => spawnSync(process.env.FLEET_BIN || 'fleet',
+    offline ? ['task', 'show', taskId, '--offline', '--json'] : ['task', 'show', taskId, '--json'],
+    { env: childEnv, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
+  const describe = (r) => r.error?.message || r.status;
+  let run = show(false);
+  let viaOffline = false;
+  if (run.error || run.status !== 0) {
+    const first = describe(run);
+    run = show(true); viaOffline = true;
+    if (run.error || run.status !== 0) throw new Error(`fleet task show failed: 讀不到單的內文 (first attempt: ${first}; --offline attempt: ${describe(run)})`);
+  }
+  try { return { data: parseJson(run.stdout), viaOffline }; }
+  catch (firstErr) {
+    if (viaOffline) throw new Error(`fleet task show failed: 讀不到單的內文 (unparseable --offline output: ${firstErr.message})`);
+    run = show(true); viaOffline = true;
+    if (run.error || run.status !== 0) throw new Error(`fleet task show failed: 讀不到單的內文 (first attempt: ${firstErr.message}; --offline attempt: ${describe(run)})`);
+    try { return { data: parseJson(run.stdout), viaOffline }; }
+    catch (offlineErr) { throw new Error(`fleet task show failed: 讀不到單的內文 (unparseable --offline output: ${offlineErr.message})`); }
+  }
+}
 function main() {
   const o = options(process.argv.slice(2));
   const start = Date.now();
@@ -94,10 +119,19 @@ function main() {
   const childEnv = { ...process.env };
   if (redoModels) childEnv.AUTOPILOT_LOCAL_MODEL_ALLOW = redoModels.join(',');
   else delete childEnv.AUTOPILOT_LOCAL_MODEL_ALLOW;
-  const fleet = spawnSync(process.env.FLEET_BIN || 'fleet', ['task', 'show', o.task, '--json'], { env: childEnv, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
-  if (fleet.error || fleet.status !== 0) throw new Error(`fleet task show failed: ${fleet.error?.message || fleet.status}`);
-  const data = parseJson(fleet.stdout);
+  const branch = `redo/${o.task.slice(0, 10).toLowerCase()}-${Math.floor(start / 1000)}`;
+  const { data, viaOffline } = fetchTaskShow(o.task, childEnv);
   const task = data.task && typeof data.task === 'object' ? data.task : data;
+  // Top-level state first; when the payload is wrapped in `task`, read task.state.
+  const state = typeof data.state === 'string' ? data.state : (typeof task.state === 'string' ? task.state : undefined);
+  if (viaOffline) console.error('redo-dispatch: fleet task show failed, fell back to --offline; dispatching anyway');
+  if (CLOSED_STATES.includes(state)) {
+    console.log(JSON.stringify({ task: o.task, task_state: state,
+      attempts: [{ model: null, status: 'task_closed', commit: null, exit_code: null, stderr: '', reason: '單已結束，不重做' }],
+      branch, started_at_ms: start, ended_at_ms: Date.now() }));
+    return;
+  }
+  if (!KNOWN_STATES.has(state)) console.error(`redo-dispatch: task state ${state === undefined ? 'missing' : JSON.stringify(state)} is unknown; dispatching anyway`);
   const events = [...(Array.isArray(task.journal) ? task.journal : []), ...(Array.isArray(task.comments) ? task.comments : [])];
   const time = e => Date.parse(e.created_at || e.timestamp || e.at || e.updated_at || '') || 0;
   events.sort ( (a, b) => time(a) - time(b));
@@ -122,7 +156,6 @@ function main() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'redo-dispatch-'));
   const brief = path.join(dir, 'brief');
   fs.writeFileSync(brief, `Fleet-Task: ${o.task}\n\n${task.body || task.description || ''}\n\n退回原因與失敗輸出：\n${textOf(reason)}\n${textOf(task.result)}\n\n逐條修正；每條補上撤銷修正就會失敗的測試；不放寬閘門；最後一行 SCOPE: <改動檔>。\n禁止讀取使用者設定目錄、憑證、端點環境檔或轉錄。\n`, { mode: 0o600 });
-  const branch = `redo/${o.task.slice(0, 10).toLowerCase()}-${Math.floor(start / 1000)}`;
   const attempts = [];
   // Preflight with the same local-slot probe resolve-dispatch.sh uses (scripts/lib/local-impl-slot.js
   // --probe-only --role implementer, which dispatch-hetero's local-first path consults). Not ready:

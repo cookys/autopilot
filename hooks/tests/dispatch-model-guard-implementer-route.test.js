@@ -143,7 +143,7 @@ const ledger = (name) => {
   return fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trim().split('\n').map(JSON.parse) : [];
 };
 t('allowed opus brief runs sonnet and is not logged as opus', () => {
-  const out = run({ model: 'opus', prompt: opusBrief('Model-Reason: hard\nCost: opus ~ test\n') }, { AUTOPILOT_STATE_DIR: path.join(sandbox, 'led1') });
+  const out = run({ model: 'opus', prompt: opusBrief('Model-Reason: design hard\nCost: opus ~ test\n') }, { AUTOPILOT_STATE_DIR: path.join(sandbox, 'led1') });
   assert.strictEqual(out.updatedInput.model, 'sonnet');
   assert.ok(out.updatedInput.prompt.startsWith('Engine: sonnet |'));
   assert.deepStrictEqual(ledger('led1').map((r) => r.model), ['sonnet']);

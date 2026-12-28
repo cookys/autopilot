@@ -92,6 +92,12 @@
 #                                              #   that is empty, "." or
 #                                              #   "..", or that contains "/" or any character outside
 #                                              #   [A-Za-z0-9._-] (including CR or LF) is refused (exit 2).
+#                                              #   After the x-lane line an x-fleet-seat line rides when the
+#                                              #   shared seat lib (lib/fleet-task-header.js --seat, the
+#                                              #   dispatch-board-publish.js ownSeatNames order) resolves a seat;
+#                                              #   an unknown seat sends no line (the header is then byte-
+#                                              #   identical to the x-lane-only form). Only the listed-local
+#                                              #   (x-lane) paths send it; external endpoints send neither.
 #                                              #   The check runs once and is reused for the token path and
 #                                              #   the x-lane header. A non-empty file
 #                                              #   $AUTOPILOT_GATEWAY_TOKEN_DIR/<lane> (default
@@ -1608,6 +1614,7 @@ SANDBOX_TMP=""         # bwrap: this dispatch's own writable scratch dir (made b
 SANDBOX_TMP_LOCAL=""   # local/cc-shim non-bwrap: the same per-dispatch scratch dir, parent-side TMPDIR source (removed by reap_sandbox_config_dir)
 SANDBOX_OUTBOX=""      # bwrap + a resolved ticket: <state root>/outbox/<ticket>/<dispatch-id>, made OUTSIDE the sandbox, bound writable-only at this leaf, kept for outbox-collect.sh; reap never deletes it (sandbox outbox, plan 2026-12-19)
 PER_REQUEST_TOKENS_JSON="null"  # cc-shim transcript rows; read before the config dir is reaped; null otherwise
+OUTPUT_TRUNCATION_JSON="null"  # cc-shim transcript max_tokens scan {"output_truncated","output_truncation_count"}; read before the config dir is reaped; null otherwise
 TOOL_CALLS_JSON="null"  # cc-shim per-tool-call record summary {"path","count"} or {"error",...}; read before the config dir is reaped; null otherwise
 # BL-0435: set on the cloud-seat re-exec after a failed endpoint pre-probe. Empty on the first attempt.
 ALLOW_CLOUD_FALLBACK="${AUTOPILOT_ALLOW_CLOUD_FALLBACK:-0}"  # --allow-cloud-fallback / AUTOPILOT_ALLOW_CLOUD_FALLBACK=1
@@ -4317,7 +4324,13 @@ NODE
     _prt_emit="$(printf '%s' "$_prt_emit" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{const j=JSON.parse(s);process.stdout.write(Array.isArray(j)?JSON.stringify(j):"null")}catch{process.stdout.write("null")}})' || printf 'null')"
     local _tc_emit="${TOOL_CALLS_JSON:-null}"
     _tc_emit="$(printf '%s' "$_tc_emit" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{const j=JSON.parse(s);process.stdout.write(j&&typeof j==="object"&&!Array.isArray(j)?JSON.stringify(j):"null")}catch{process.stdout.write("null")}})' || printf 'null')"
-    per_request_tokens_fields=", \"per_request_tokens\": ${_prt_emit:-null}, \"tool_calls\": ${_tc_emit:-null}"
+    local _ot_emit="${OUTPUT_TRUNCATION_JSON:-null}"
+    # Two top-level fields: output_truncated (true|false|null) and
+    # output_truncation_count (int|null, null exactly when the transcript
+    # was unreadable). Observation only — the status is decided elsewhere.
+    local _ot_trunc _ot_count
+    read -r _ot_trunc _ot_count <<< "$(printf '%s' "$_ot_emit" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{const j=JSON.parse(s);if(j&&typeof j==="object"&&!Array.isArray(j)&&(j.output_truncated===true||j.output_truncated===false||j.output_truncated===null))process.stdout.write(j.output_truncated+" "+(Number.isSafeInteger(j.output_truncation_count)?j.output_truncation_count:"null"));else process.stdout.write("null null")}catch{process.stdout.write("null null")}})' 2>/dev/null || printf 'null null')"
+    per_request_tokens_fields=", \"per_request_tokens\": ${_prt_emit:-null}, \"tool_calls\": ${_tc_emit:-null}, \"output_truncated\": ${_ot_trunc:-null}, \"output_truncation_count\": ${_ot_count:-null}"
   fi
   local repo_root_branch_fields=""
   if [ -n "${REPO_ROOT_BRANCH_JSON:-}" ]; then
@@ -4380,6 +4393,7 @@ NODE
     "$provider_session_json" "$provider_reused_json" "$worktree_reused_json" "$retention_lease_json" \
     "$strict_fields" "$campaign_fields" "$strict_boundary_fields" "$boundary_reject_fields$secret_reject_fields$scope_reject_fields$boundary_warning_fields" "$identity_fields" \
     "$provider_error_fields" "$timeout_fields" ", \"error_category\": $error_category_json$agent_last_suffix$no_op_kind_suffix" "$unavail_reason_fields" "$effort_fields$role_kit_fields" "$probe_fields" "$sandbox_fields$fell_back_fields" "$tip_verify_fields" "${per_request_tokens_fields}${repo_root_branch_fields}${closeout_fields}${preflight_fields}${cred_source_fields}${SCRATCH_SKIP_FIELDS:-}${memory_fields}" "$gate_bins_fields$resume_fields$x_backend_fields, \"sparse_excluded_dirs\": ${SPARSE_EXCLUDED_JSON:-[]}, $(sparse_result_fields), \"worktree_collapsed\": ${worktree_collapsed_json}, \"worktree_collapse_reason\": ${worktree_collapse_reason_json}, \"worktree_collapse_dirty_saved\": ${worktree_collapse_dirty_saved_json}, \"artifacts_cleaned\": ${ARTIFACTS_CLEANED_JSON:-null}")"
+  _emit_json="$(node -e 'const o=JSON.parse(process.argv[1]); o.engine_source=process.argv[2]||null; const v=process.argv[3]; o.engine_config_version=(v===""||v==="null")?null:Number(v); o.engine_config_item=process.argv[4]||null; o.item_key=process.argv[5]||null; process.stdout.write(JSON.stringify(o));' "$_emit_json" "${ENGINE_SOURCE:-}" "${ENGINE_CONFIG_VERSION:-}" "${ENGINE_CONFIG_ITEM:-}" "${ITEM_KEY:-}" 2>/dev/null || printf '%s' "$_emit_json")"
   printf '%s\n' "$_emit_json"
   # Lane end line (plan 2026-12-19 P1): name the sandbox outbox when this dispatch made one, so
   # the main line knows where the worker's readback waits. stderr only; never part of the JSON.
@@ -4434,7 +4448,7 @@ NODE
     --size "${DISPATCH_SIZE_VALUE:-}" --run-id "${DISPATCH_RUN_ID:-}" --parent-run-id "${LINEAGE_PARENT:-}" --root-run-id "${LINEAGE_ROOT:-}" \
     --started-at "${DISPATCH_STARTED_EPOCH:-}" --endpoint "${ENDPOINT:-}" --brief-file "${PROMPT_FILE:-}" \
     --provider-session-id "${PROVIDER_SESSION_ID:-${CHILD_SESSION_ID:-}}" \
-    ${ledger_usage_json:+--usage-json "$ledger_usage_json"} || true
+    ${ledger_usage_json:+--usage-json "$ledger_usage_json"} --engine-source "${ENGINE_SOURCE:-}" --engine-config-version "${ENGINE_CONFIG_VERSION:-}" --engine-config-item "${ENGINE_CONFIG_ITEM:-}" --item-key "${ITEM_KEY:-}" || true
   # Auto-refill trigger (fleet 01M9K9EM79K96S5PTNVZQ6WQER): after the finished ledger row, a
   # background dispatch-refill.sh water-level round keeps the seat at its target when
   # AUTOPILOT_AUTO_REFILL=1. lane-pipe-cutover u1: this is ONE of the auto-refill entries — the
@@ -8373,6 +8387,15 @@ write_manifest() {
       "$([ "${FLEET_READONLY:-0}" -eq 1 ] 2>/dev/null && printf true || printf false)" \
       "$(target_precommit_json)" "$scratch_manifest_field, \"sparse_excluded_dirs\": ${SPARSE_EXCLUDED_JSON:-[]}, $(sparse_result_fields), \"worktree_collapsed\": $([ "${WORKTREE_COLLAPSED:-0}" = "1" ] && printf true || printf false), \"worktree_collapse_reason\": ${WORKTREE_COLLAPSE_MANIFEST_JSON:-null}, \"worktree_collapse_dirty_saved\": ${WORKTREE_COLLAPSE_DIRTY_SAVED_JSON:-null}" > "$tmp"
   } 2>/dev/null || { rm -f "$tmp" 2>/dev/null; return 0; }
+  # Engine selection (ENGINE_SOURCE / ENGINE_CONFIG_VERSION / ENGINE_CONFIG_ITEM), same
+  # values and null rule as emit()'s last line: empty reads as null, so a write before
+  # the engine is chosen carries null and every later write carries the chosen values.
+  MF_ENG_SOURCE="${ENGINE_SOURCE:-}" MF_ENG_VERSION="${ENGINE_CONFIG_VERSION:-}" MF_ENG_ITEM="${ENGINE_CONFIG_ITEM:-}" \
+    node -e 'const fs=require("fs"),f=process.argv[1];const j=JSON.parse(fs.readFileSync(f,"utf8"));const e=process.env;
+      j.engine_source=e.MF_ENG_SOURCE||null;
+      j.engine_config_version=(e.MF_ENG_VERSION===""||e.MF_ENG_VERSION==="null")?null:Number(e.MF_ENG_VERSION);
+      j.engine_config_item=e.MF_ENG_ITEM||null;
+      fs.writeFileSync(f,JSON.stringify(j)+"\n")' "$tmp" 2>/dev/null || { rm -f "$tmp" 2>/dev/null; return 0; }
   if [ -n "${ENGINE_PREFLIGHT_JSON:-}" ]; then
     node -e 'const fs=require("fs"),f=process.argv[1],v=JSON.parse(process.argv[2]);const j=JSON.parse(fs.readFileSync(f,"utf8"));j.engine_preflight=v;fs.writeFileSync(f,JSON.stringify(j)+"\n")' "$tmp" "$ENGINE_PREFLIGHT_JSON" 2>/dev/null || { rm -f "$tmp" 2>/dev/null; return 0; }
   fi
@@ -8943,6 +8966,25 @@ if [ -n "$RUN_ID" ]; then
 else
   DISPATCH_RUN_ID="hetero-${DISPATCH_STARTED_EPOCH}-$$-$(head -c2 /dev/urandom | od -An -tx1 | tr -d ' \n')"
 fi
+# dispatch-config: item_key for this dispatch + max_attempts cap before any worktree.
+ITEM_KEY=""
+ENGINE_SOURCE=""
+ENGINE_CONFIG_VERSION=""
+ENGINE_CONFIG_ITEM=""
+if [ "${RUNNER_SUPPLIED:-0}" = 1 ] || [ "${MODEL_SUPPLIED:-0}" = 1 ]; then ENGINE_SOURCE="explicit"; fi
+_dc_task="${FLEET_TASK_ARG:-${AUTOPILOT_FLEET_TASK:-}}"
+[ -n "$_dc_task" ] || _dc_task="$(awk '/^[ \t]*Fleet-Task:/ { sub(/^[ \t]*Fleet-Task:[ \t]*/, ""); sub(/[ \t]*$/, ""); print; exit }' "${PROMPT_FILE:-/dev/null}" 2>/dev/null || true)"
+if [ -n "$_dc_task" ] && [ -n "${PROMPT_FILE:-}" ] && [ -f "$PROMPT_FILE" ]; then
+  ITEM_KEY="$(node -e 'const dc=require(process.argv[1]); process.stdout.write(dc.itemKeyFor(process.argv[2], process.argv[3], process.env)||"")' "$SELF_DIR/lib/dispatch-config.js" "$_dc_task" "$PROMPT_FILE" 2>/dev/null || true)"
+  if [ -n "$ITEM_KEY" ] && ! dispatch_is_review_class; then
+    _dc_cap="$(node -e 'const dc=require(process.argv[1]); const loaded=require(process.argv[2]).loadModelPool({env:process.env}); const max=dc.maxAttempts({repo:dc.resolveRepo(process.env),poolDoc:loaded.doc}); const n=dc.countRealFailures(process.argv[3], process.env); if(max!=null && n>=max){process.stdout.write("BLOCKED:"+n);}else{process.stdout.write("");}' "$SELF_DIR/lib/dispatch-config.js" "$SELF_DIR/lib/model-pool.js" "$ITEM_KEY" 2>/dev/null || true)"
+    if [[ "$_dc_cap" == BLOCKED:* ]]; then
+      die_precondition "同一件已派 ${_dc_cap#BLOCKED:} 次，請拆單或改寫後換標題"
+    fi
+  fi
+fi
+node -e 'try{const dc=require(process.argv[1]); const loaded=require(process.argv[2]).loadModelPool({env:process.env}); dc.recordDispatch({repo:dc.resolveRepo(process.env),poolDoc:loaded.doc,explicit:process.argv[3]==="explicit"});}catch{}' "$SELF_DIR/lib/dispatch-config.js" "$SELF_DIR/lib/model-pool.js" "$ENGINE_SOURCE" >/dev/null 2>&1 || true
+unset _dc_task _dc_cap
 # depth0-H (c) — finding [resume-continuation]: the timeout resume re-engages through the
 # EXISTING continuation mechanism (the same re-exec-redispatch family the busy redispatch
 # uses — the prior run id rides AUTOPILOT_RESUMED_FROM_RUN, no new mechanism). Finding
@@ -10158,7 +10200,7 @@ DISPATCH_BRIEF_HEADER_JSON=null # same: parsed from the original brief, before P
 declare -F dispatch_brief_header_json >/dev/null 2>&1 && DISPATCH_BRIEF_HEADER_JSON="$(dispatch_brief_header_json "$PROMPT_FILE")"
 DISPATCH_SIZE_VALUE=""
 if [ "${SIZE_ARG_SUPPLIED:-0}" -eq 1 ]; then
-  case "${SIZE_ARG:-}" in XS|S|M|L|XL) DISPATCH_SIZE_VALUE="$SIZE_ARG" ;; esac
+  case "${SIZE_ARG:-}" in XS|S|S_compile|M|L|XL) DISPATCH_SIZE_VALUE="$SIZE_ARG" ;; esac
 elif declare -F dispatch_size_value >/dev/null 2>&1; then
   DISPATCH_SIZE_VALUE="$(dispatch_size_value "$PROMPT_FILE" "${DISPATCH_BRIEF_HEADER_JSON:-}")"
 fi
@@ -10843,6 +10885,9 @@ if [ "$RUNNER_SUPPLIED" -eq 0 ] && [ "$MODEL_SUPPLIED" -eq 0 ] && [ "$ENDPOINT_S
   # A record-only "unknown" never reaches a fleet-facing call: only XS|S|M|L|XL does.
   case "${DISPATCH_SIZE_VALUE:-}" in XS|S|M|L|XL) _slot_args+=(--size "$DISPATCH_SIZE_VALUE") ;; esac
   _slot_line="$(node "$SELF_DIR/lib/local-impl-slot.js" "${_slot_args[@]}")"
+  _dc_eng="$(node -e 'const o=JSON.parse(process.argv[1]); process.stdout.write([o.engine_source||"", o.engine_config_version==null?"":String(o.engine_config_version), o.engine_config_item||""].join("\t"))' "$_slot_line" 2>/dev/null || true)"
+  IFS=$'\t' read -r ENGINE_SOURCE ENGINE_CONFIG_VERSION ENGINE_CONFIG_ITEM <<< "$_dc_eng"
+  [ -n "$ENGINE_SOURCE" ] || ENGINE_SOURCE="builtin"
   _slot_parsed="$(node -e 'let o; try{o=JSON.parse(process.argv[1]);}catch{o={choose:false,reason:"no_free_slot",detail:"lease_query_failed:malformed"};} const fb={reason:o.reason||"no_free_slot"}; if(o.reason==="local_ctx_over") Object.assign(fb,{est_tokens:o.est_tokens,limit:o.limit}); else fb.detail=String(o.detail||""); if(o.family==="glm"||o.local_fallback_from||(o.choose&&o.family&&o.endpoint)) Object.assign(fb,{family:o.family||"glm",endpoint:o.endpoint||"glm_local",local_fallback_from:o.local_fallback_from||null}); console.log(o.choose?"choose":"fallback"); console.log(JSON.stringify(o.local_lease||null)); console.log(JSON.stringify(o.local_slots||null)); console.log(o.lease_url||""); console.log(o.lease_token_env||""); console.log(JSON.stringify(fb));' "$_slot_line")"
   _slot_kind="$(printf '%s\n' "$_slot_parsed" | sed -n '1p')"
   if [ "$_slot_kind" = "choose" ]; then
@@ -13096,7 +13141,7 @@ run_tip_verify_remote() {
   # build host (offload-intake.js, kind hetero_ctl_gate) checks payload.commit out
   # into a throwaway worktree of its OWN clone instead. bundle_ref (set below, once
   # the bundle is uploaded) is the fleet ref of the git bundle carrying the tip.
-  repo_url="$( [ -n "${WT:-}" ] && git -C "$WT" remote get-url origin 2>/dev/null || true)"
+  repo_url="$(offload_repo_url_safe "$( [ -n "${WT:-}" ] && git -C "$WT" remote get-url origin 2>/dev/null || true)")"
   # Ship the tip as a bundle BEFORE dispatching the gate: the tip commit exists only
   # in the ctl worktree, and the build host's intake can only fetch it from a fleet
   # artifact — nothing is pushed to origin. The bundle covers the range from the
@@ -14026,6 +14071,10 @@ fi
 #                                            //   re-check that `git push <remote>`'s effective destination (pushurl(s)
 #                                            //   when defined, else the fetch URL) resolves to the same repository as
 #                                            //   origin before pushing, and refuse (refused receipt) when it does not.
+#     "repo": "<origin url>"                 // string; this clone's origin url with any user:password userinfo
+#                                            //   stripped ("" when there is no origin). The intake uses it only to locate
+#                                            //   a same-named clone under OFFLOAD_INTAKE_CLONE_ROOTS when its cwd is
+#                                            //   another repo; absent on payloads from older senders.
 #   }
 # The task is SENT with `fleet dispatch <target> [flags] <text>` — the only task-creating
 # verb the fleet CLI actually ships (`fleet task create` does NOT exist: the real CLI
@@ -14593,6 +14642,50 @@ offload_urls_same_repo() { # $1 url-a  $2 url-b
   [ "$a" = "$b" ]
 }
 
+# Strip credentials from a remote url before it may enter an offload payload:
+# scheme://user:password@example.com/path keeps only scheme://example.com/path (the password
+# must never be written to a fleet task). Over http(s) the WHOLE userinfo is dropped
+# whenever the authority carries an '@' — a token in the account slot (bare user@, no
+# colon) is a credential too. A plain user@ (ssh username, no colon) and scp-style
+# [user@]host:path carry no password and travel unchanged; local paths are unchanged.
+# Empty stays empty.
+offload_repo_url_safe() { # $1 url -> url without userinfo credentials (stdout)
+  local u="${1:-}" prefix="" rest="" auth="" path="" host=""
+  case "$u" in
+    *://*)
+      prefix="${u%%://*}"; rest="${u#*://}"
+      case "$rest" in
+        */*) auth="${rest%%/*}"; path="/${rest#*/}" ;;
+        *) auth="$rest"; path="" ;;
+      esac
+      case "$auth" in
+        *@*)
+          # Strip to the LAST '@': a password may itself contain '@', and
+          # stopping at the first would leave a credential fragment as host.
+          host="${auth##*@}"
+          case "$prefix" in
+            http|https)
+              # Over http(s) the whole userinfo is a credential — user:password@
+              # or a token sitting in the account slot (bare user@, no colon).
+              printf '%s://%s%s' "$prefix" "$host" "$path"
+              return 0
+              ;;
+          esac
+          case "${auth%@*}" in
+            *:*)
+              # user:password@ — drop the whole userinfo; a bare user@ is kept.
+              printf '%s://%s%s' "$prefix" "$host" "$path"
+              return 0
+              ;;
+          esac
+          ;;
+      esac
+      printf '%s' "$u"
+      ;;
+    *) printf '%s' "$u" ;;
+  esac
+}
+
 # Real host of a push destination URL, lowercased (fleet 01MA8BP95HTRAZFBRT3WK4MJRN).
 # An ssh-shaped destination — an ssh://, git+ssh:// or ssh+git:// URL, or the scp-style
 # [user@]host:path form — is
@@ -15107,10 +15200,14 @@ process.stdin.on("end", () => {
   # substitution: $(cat ...) strips the file's trailing newlines (the contract is the prompt
   # byte-for-byte, invariant 4) and `|| true` there would also swallow a read failure.
   # A read error is a refusal, not a silently shortened payload.
+  # The offload payload names the sending repo (origin, credentials stripped) so
+  # the build host can locate a same-named clone when its cwd is another repo.
+  local offload_repo_url=""
+  offload_repo_url="$(offload_repo_url_safe "$(base_repo_git remote get-url origin 2>/dev/null || true)")"
   node -e '
 const fs = require("fs");
 const a = process.argv.slice(1);
-const [schema, kind, task, branch, base, baseSha, runner, model, effort, size, wallSpec, idleSpec, hardSpec, wallSeconds, runId, briefPath, briefRef, publishBranch, supEndpoint] = a;
+const [schema, kind, task, branch, base, baseSha, runner, model, effort, size, wallSpec, idleSpec, hardSpec, wallSeconds, runId, briefPath, briefRef, publishBranch, supEndpoint, repoUrl] = a;
 let brief = null;
 if (briefPath) {
   try { brief = fs.readFileSync(briefPath, "utf8"); }
@@ -15139,6 +15236,10 @@ const payload = {
   brief,
   brief_ref: briefRef || null,
   publish_branch: publishBranch || null,
+  // Repo identity for the build host: the origin url with any user:password
+  // userinfo stripped ("" when this clone has no origin). Lets the intake find
+  // a same-named clone under its clone roots when its cwd is another repo.
+  repo: repoUrl || "",
 };
 process.stdout.write(JSON.stringify(payload) + "\n");
 ' 1 "hetero_dispatch" "${HETERO_FLEET_TASK_ID:-}" "${BRANCH:-}" "${BASE:-}" "$base_sha" \
@@ -15146,6 +15247,7 @@ process.stdout.write(JSON.stringify(payload) + "\n");
     "${TIMEOUT:-9m}" "${IDLE_TIMEOUT:-5m}" "${HARD_TIMEOUT:-}" "$wall_secs" \
     "${DISPATCH_RUN_ID:-}" "$brief_field" "$brief_ref" "${PUBLISH_BRANCH:-}" \
     "${OFFLOAD_SUP_ENDPOINT:-}" \
+    "$offload_repo_url" \
     >"$payload_file" 2>/dev/null \
     || { rm -f "$payload_file"; OFFLOAD_TMP_FILE=""; offload_refuse "offload_payload_failed" "cannot build the offload payload (the brief is read inline from its file; a read failure refuses, never shortens the contract)"; }
 
@@ -19288,6 +19390,17 @@ worker_env_build() {
   if [ "${ROLE_KIT_ACTIVE:-0}" -eq 1 ] && { [ "${IS_CCSHIM:-0}" -eq 1 ] || [ "${IS_CNATIVE:-0}" -eq 1 ]; }; then
     WORKER_ENV_ARGS+=("CLAUDE_CODE_DISABLE_CLAUDE_MDS=1")
   fi
+  # cc-shim only: cap the 27B models' output (registry max_output_tokens,
+  # next to context_cap). Caller-set CLAUDE_CODE_MAX_OUTPUT_TOKENS is
+  # respected but clamped by the helper; other models get nothing.
+  if [ "${IS_CCSHIM:-0}" -eq 1 ] && command -v node >/dev/null 2>&1; then
+    local _max_out_tokens=""
+    _max_out_tokens="$(node "$SELF_DIR/lib/local-max-output-tokens.js" "${MODEL:-}" "${ENDPOINT:-}" 2>/dev/null || true)"
+    if [[ "$_max_out_tokens" =~ ^[0-9]+$ ]]; then
+      WORKER_ENV_ARGS+=("CLAUDE_CODE_MAX_OUTPUT_TOKENS=$_max_out_tokens")
+    fi
+    unset _max_out_tokens
+  fi
   # Test-only worker stub knobs (same seam family as the fixture helpers above): the
   # worker's env -i would otherwise drop them. Honoured only with the test-mode switch.
   if [ "${AUTOPILOT_TEST_ALLOW_HETERO_SEAMS:-}" = "1" ]; then
@@ -19789,11 +19902,19 @@ Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (l
     # (first-party API, not the gateway).
     FLEET_TASK_HEADER="$(node "$SELF_DIR/lib/fleet-task-header.js" --rail dispatch-hetero ${ENDPOINT:+--endpoint "$ENDPOINT"})"
     # Local seats identify the lane to the fleet gateway. Caller headers stay,
-    # then the fleet line, then x-lane on its own line. A listed-endpoint cc-shim
-    # child keeps the inherited-header scrub and gets only the fleet line + x-lane.
-    # The lane value is not printed.
+    # then the fleet line, then x-lane on its own line, then x-fleet-seat on its own
+    # line when the shared seat lib resolves a seat (lib/fleet-task-header.js --seat:
+    # dispatch-board-publish.js ownSeatNames order; '' when unknown, and the header
+    # then stays byte-identical to before). A listed-endpoint cc-shim child keeps the
+    # inherited-header scrub and gets only the fleet line + x-lane + x-fleet-seat.
+    # The lane value and the seat name are not printed.
     if [ "${LOCAL_RUNNER:-0}" -eq 1 ] || [ "${CCSHIM_LOCAL_LANE:-0}" -eq 1 ]; then
       _local_lane="$LOCAL_LANE"
+      # x-fleet-seat: the gateway also records which seat is in use. One shared lib
+      # call, local endpoints only (this branch is exactly the x-lane condition); the
+      # lib prints the line or nothing and always exits 0. '' (unknown seat) -> the
+      # header below is byte-identical to the x-lane-only form.
+      _local_lane_seat="$(node "$SELF_DIR/lib/fleet-task-header.js" --seat)"
       _local_prior=""
       if [ "${LOCAL_RUNNER:-0}" -eq 1 ]; then
         _local_prior="${ANTHROPIC_CUSTOM_HEADERS-}"
@@ -19816,7 +19937,10 @@ Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (l
       else
         FLEET_TASK_HEADER="x-lane: ${_local_lane}"
       fi
-      unset _local_prior
+      if [ -n "$_local_lane_seat" ]; then
+        FLEET_TASK_HEADER="${FLEET_TASK_HEADER}"$'\n'"$_local_lane_seat"
+      fi
+      unset _local_prior _local_lane_seat
     fi
     # --disallowedTools TaskCreate,TaskUpdate,TaskGet,TaskList: the CLI intermittently injects a
     # "task tools haven't been used recently" reminder into the conversation; on an Anthropic-compatible
@@ -19904,6 +20028,20 @@ Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (l
             sleep 0.05
           done
           [ "$_ok" = 1 ] || exit 2
+          # Memory-cap OOM ordering (scope-memory.sh): the engine gets
+          # oom_score_adj +100, clamped to the kernel max 1000, right before
+          # exec and after the bridge above has already started at the
+          # inherited seat value. This makes the engine tend to rank ahead of
+          # the bridge as the capped scope OOM victim; the order is not
+          # guaranteed. Best effort: any failure keeps the prior ordering.
+          # NOTE: no single quote in this snippet - the whole body is a
+          # single-quoted string in the dispatcher.
+          _oma="$(cat /proc/self/oom_score_adj 2>/dev/null || true)"
+          [ -z "$_oma" ] && _oma=0
+          [ "$_oma" -eq "$_oma" ] 2>/dev/null || _oma=0
+          _omv=$((_oma + 100))
+          [ "$_omv" -gt 1000 ] && _omv=1000
+          echo "$_omv" > /proc/self/oom_score_adj 2>/dev/null || :
         fi
         '
     fi
@@ -19949,6 +20087,13 @@ Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (l
     # bwrap uses $SANDBOX_TMP/claude-config, already folded into $_ccshim_config above.
     _prt_raw="$(node "$SELF_DIR/lib/per-request-tokens.js" --config-dir "$_ccshim_config" --session "${CHILD_SESSION_ID:-}" 2>/dev/null || true)"
     PER_REQUEST_TOKENS_JSON="$(printf '%s' "$_prt_raw" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{const j=JSON.parse(s);process.stdout.write(Array.isArray(j)?JSON.stringify(j):"null")}catch{process.stdout.write("null")}})' || printf 'null')"
+    # Output truncation: any assistant turn ending stop_reason=max_tokens in the
+    # disposable transcript. Observation only — never changes the outcome.
+    OUTPUT_TRUNCATION_JSON="$(node "$SELF_DIR/lib/transcript-truncation.js" --config-dir "$_ccshim_config" --session "${CHILD_SESSION_ID:-}" 2>/dev/null || printf '{"output_truncated":null,"output_truncation_count":null}')"
+    OUTPUT_TRUNCATION_JSON="$(printf '%s' "$OUTPUT_TRUNCATION_JSON" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{const j=JSON.parse(s);process.stdout.write(j&&typeof j==="object"&&!Array.isArray(j)&&"output_truncated"in j&&"output_truncation_count"in j?JSON.stringify(j):"null")}catch{process.stdout.write("null")}})' || printf 'null')"
+    case "$OUTPUT_TRUNCATION_JSON" in
+      *'"output_truncated":true'*) echo "dispatch-hetero: warning: cc-shim output truncated (stop_reason=max_tokens): $OUTPUT_TRUNCATION_JSON" >&2 ;;
+    esac
     # One record per tool call the child made, next to the evidence pack (same dir, same prefix,
     # same retention). Write failure must never touch the dispatch outcome, so the whole call is
     # || true and a non-object stdout is dropped by the emit-side validator.
@@ -20176,6 +20321,19 @@ Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (l
           sleep 0.05
         done
         [ "$ok" = 1 ] || exit 2
+        # Memory-cap OOM ordering — same as the cc-shim bridge snippet above:
+        # the engine gets oom_score_adj +100, clamped to the kernel max 1000,
+        # before exec and after the bridge has started at the inherited seat
+        # value, so the engine tends to rank ahead of the bridge as the capped
+        # scope OOM victim; the order is not guaranteed. Best effort: any
+        # failure keeps the prior ordering. No single quote in this snippet -
+        # the whole body is a single-quoted string.
+        oma="$(cat /proc/self/oom_score_adj 2>/dev/null || true)"
+        [ -z "$oma" ] && oma=0
+        [ "$oma" -eq "$oma" ] 2>/dev/null || oma=0
+        omv=$((oma + 100))
+        [ "$omv" -gt 1000 ] && omv=1000
+        echo "$omv" > /proc/self/oom_score_adj 2>/dev/null || :
         exec "$@" < "$in"' \
           _ "$WT" "$OPENCODE_PROMPT_FILE" /opt/opencode/opencode "${OC_ARGV[@]}"
     else
@@ -23742,7 +23900,7 @@ dispatch_detached_run() {
     # child sources the state file, never the lib, so without it the cnative arm's
     # `$(cnative_account_state)` returns empty → "account registry not usable" and the
     # worker never starts (Fleet-Task 01MAKQK7M6B8X0KF897WM3HM6Q).
-    declare -f codex_notes_copyback _hetero_shortest_stop_seconds cnative_account_state account_layer_state local_scratch_tmpdir_setup _dispatch_tmpdir_pick _dispatch_tmpdir_ok _dispatch_tmpdir_private_ok _tmpdir_fast_root_candidate _wait_pid_no_spin _wt_junk_excludes_file dispatch_is_review_class review_verdict_from_log dispatch_host_is_ctl resolve_ctl_host_detection _courier_from_address _courier_is_ctl _ctl_courier_from_whoami run_tip_verify_remote resolve_ctl_gate_host offload_fleet_bin offload_accept_child offload_capture offload_parse_task_doc offload_wait_for_task offload_poll_seconds offload_read_outer_timeout offload_refuse offload_resolve_target 2>/dev/null || true
+    declare -f codex_notes_copyback _hetero_shortest_stop_seconds cnative_account_state account_layer_state local_scratch_tmpdir_setup _dispatch_tmpdir_pick _dispatch_tmpdir_private_ok _dispatch_tmpdir_ok _tmpdir_fast_root_candidate _wait_pid_no_spin _wt_junk_excludes_file dispatch_is_review_class review_verdict_from_log dispatch_host_is_ctl resolve_ctl_host_detection _courier_from_address _courier_is_ctl _ctl_courier_from_whoami run_tip_verify_remote resolve_ctl_gate_host offload_fleet_bin offload_accept_child offload_capture offload_parse_task_doc offload_wait_for_task offload_poll_seconds offload_read_outer_timeout offload_refuse offload_resolve_target offload_repo_url_safe 2>/dev/null || true
     # The registry helpers the closeout calls from inside the detached child (all defined before
     # the state file is written; a missing name degrades the closeout to "command not found" and
     # the fail-open line, so they must cross like the rest).

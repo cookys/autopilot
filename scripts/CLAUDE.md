@@ -21,15 +21,15 @@ Group index (all names live in the index file): Dispatch rails; Routing & config
 
 **A script existing is not evidence it is running.** An age threshold left at `0`, a hook never installed, a scanner keyed on an id the residue did not carry: built, tested, documented, and doing nothing. When a script is supposed to protect something, check that it actually fires. Same family: a module with zero callers, a suite that passes with the gate deleted, a green test writing fixture rows into the real store. Read [`references/evidence-discipline.md`](../references/evidence-discipline.md) before recording anything as verified.
 
-**Rule - negative control**: any new or modified check (gate, hook, scan, admission check) ships with a negative control, a deliberately broken case that must be blocked and is shown red before green ([evidence-discipline section 58](../references/evidence-discipline.md)).
+**Negative control**: any new/modified check ships a deliberately broken case shown red before green ([evidence-discipline §58](../references/evidence-discipline.md)).
 
-**Heavy commands**: vitest, bats, cargo test, cargo build and the like run as `heavy-run [-m 2G] -- <cmd>` (hangar `bin/heavy-run`: own systemd user scope, MemoryMax 2G, swap 0, low CPU/IO weight, nice; exit code passes through). A bare run can OOM the whole tmux scope and kill a fleet seat. If `command -v heavy-run` is empty, ask the hangar lane; never clone hangar.
+**Heavy commands**: vitest, bats, cargo test/build run as `heavy-run [-m 2G] -- <cmd>` (own systemd user scope, MemoryMax 2G, swap 0, low CPU/IO, nice; exit code passes through). A bare run can OOM the tmux scope. If `command -v heavy-run` is empty, ask the hangar lane; never clone hangar.
 
 ## When adding a new script
 
 If you replace an LLM-judgment step with a script, **wire it in**:
 1. The reference doc (`skills/quality-pipeline/references/*.md` or equivalent): what it does and when to call it.
-2. The relevant `SKILL.md`: a row in its "Available Scripts" table (if it has one) or an inline reference.
+2. The relevant `SKILL.md`: a row in its "Available Scripts" table or an inline reference.
 3. [`docs/scripts-inventory.md`](../docs/scripts-inventory.md): one row (what it does, when to call it, pointer to its contract).
 4. [`docs/dev/scripts-index.md`](../docs/dev/scripts-index.md): add the basename to its group, or the path from `scripts/` (e.g. `lib/tree.js`, `scripts/tree.js`) when another script shares that basename. `check-claude-md-inventory.js` enforces that every shipped script is named in this file or the index.
 
@@ -54,3 +54,4 @@ Rule of thumb: **if it parses JSON or could run under agy, write it in Node; oth
 - **Hooks runtime smoke test**: `CLAUDE_PLUGIN_ROOT=$(pwd) node hooks/audit-log.js < /dev/null` should exit 0 without throwing (it hosts the PostToolUse legs; with an empty payload there is nothing to run).
 - `node scripts/fleet-tools-regress.js` checks fleet upload, fetch, and watch registration/cancellation. It is intended for hangar's updater to call after a harness update.
 - `node scripts/m6-autoplan.js` (`plan` / `receipt`, config `scripts/lib/m6-autoplan-config.json`): foreman M6 auto-plan and receipt helper for S-grade local-implementer fixes; contract in script header and `references/hetero-dispatch.md`.
+- `scripts/dispatch-config.js`: per-seat dispatch defaults (set/clear/show).

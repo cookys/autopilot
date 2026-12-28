@@ -876,11 +876,12 @@ function briefEngineHeaderModel(prompt) {
   return '';
 }
 
-function missingReasonDowngradeLine(modelRaw, prompt) {
+function missingReasonDowngradeLine(modelRaw, prompt, invalidReason = false) {
   const engine = briefEngineHeaderModel(prompt);
   const note = engine && isOpusFableModel(engine)
     ? `（brief 內文 Engine: 標頭仍寫 ${engine}，內文不改）`
     : '';
+  if (invalidReason) return `Model-Reason 類別不符，已改用 sonnet；可用：設計、取捨、根因（同一問題兩次沒修好）、操作員指定${note}`;
   return `原本 ${modelRaw} → 換成 sonnet（缺 Model-Reason）；真的需要 ${modelRaw} 就在前 8 行加 Model-Reason: <原因> 重派${note}`;
 }
 
@@ -1254,6 +1255,9 @@ try {
     ? modelReasonFromBrief(promptRaw)
     : null;
 
+  const brainReasonValid = brainReason !== null && (!/(?:^|-)opus(?:-|@|$)/i.test(modelRaw)
+    || /^(?:設計|design|取捨|tradeoff|根因|root-cause|操作員指定|operator)/i.test(brainReason));
+
   // guarded models check (decided here so the ledger knows which model will run)
   const isPlan = toolInput.mode === 'plan';
   const effectiveGuarded = isPlan
@@ -1262,13 +1266,13 @@ try {
   const hit = effectiveGuarded.some((token) => model.includes(token));
   const acknowledged = firstLine !== null
     && /^Engine:/.test(firstLine)
-    && (INTENTIONAL_RE.test(firstLine) || brainReason !== null);
+    && (INTENTIONAL_RE.test(firstLine) || brainReasonValid);
 
   // Missing Model-Reason only: downgrade to sonnet via updatedInput on the allow path — and
   // only in a mode that blocks (remind, the default). Any other pending denial keeps the whole
   // dispatch denied; mode: ask, mode: warn (remind-only: the original model proceeds) and
   // non-Claude chairs keep their existing rule and are never rewritten to sonnet.
-  const downgraded = brainReason === null
+  const downgraded = !brainReasonValid
     && isOpusFableModel(modelRaw)
     && config.mode !== 'ask'
     && config.mode !== 'warn'
@@ -1278,20 +1282,20 @@ try {
   if (isOpusFableModel(modelRaw)) {
     // The implementer route's rewrite applies only on the allow path (exitAllow); a deny or a
     // guarded warn/ask exit leaves the requested model.
-    const runsRouted = routed && brainReason !== null && (!hit || (config.mode === 'remind' && acknowledged));
+    const runsRouted = routed && brainReasonValid && (!hit || (config.mode === 'remind' && acknowledged));
     const brainDenied = denials.length > 0;
     recordBrainTierDispatch(
       input,
       promptRaw,
       brainDenied ? modelRaw : (runsRouted ? routed.model : modelRaw),
       brainReason,
-      downgraded ? false : (brainDenied ? false : (brainReason !== null ? config.mode !== 'ask' : config.mode === 'warn')),
+      downgraded ? false : (brainDenied ? false : (brainReasonValid ? config.mode !== 'ask' : config.mode === 'warn')),
       downgraded ? 'sonnet' : null,
     );
-    if (brainReason === null) {
+    if (!brainReasonValid) {
       if (downgraded) {
         downgradedInput = routed ? { ...routed, model: 'sonnet' } : { ...toolInput, model: 'sonnet' };
-        advisories.push(missingReasonDowngradeLine(modelRaw, promptRaw));
+        advisories.push(missingReasonDowngradeLine(modelRaw, promptRaw, brainReason !== null));
       } else {
         handleDeny(
           `dispatch-model-guard: model '${modelRaw}' (opus/fable) requires its justification — add a non-empty `

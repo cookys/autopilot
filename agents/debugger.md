@@ -2,7 +2,7 @@
 name: debugger
 description: Use when encountering any bug, service outage, test failure, flaky test, or unexpected runtime behavior — applies autopilot's evidence-first methodology (gather → narrow → hypothesize → verify → propose-fix). Never guesses from memory. Triggers PUA mode after 2+ failed attempts. Read-only diagnostic — produces fix proposals, does not apply patches.
 tools: Read, Glob, Grep, Bash, WebSearch, WebFetch
-model: opus
+model: claude-sonnet-5-6
 omitClaudeMd: true
 ---
 

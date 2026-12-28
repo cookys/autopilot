@@ -63,7 +63,7 @@ const CACHE_ADDITIVE = new Set(['claude-native', 'claude', 'cc-shim', 'claude-co
 const cacheAdditive = (runner) => CACHE_ADDITIVE.has(String(runner || '').toLowerCase());
 const UNLABELED = '未標';
 // only the five size labels pass; anything else (absent, lowercase, free text) is null and lands in the 未標 group
-const sizeOf = (v) => (typeof v === 'string' && SIZES.includes(v) ? v : null);
+const sizeOf = (v) => v === 'S_compile' ? 'S' : (typeof v === 'string' && SIZES.includes(v) ? v : null);
 const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 const sec = (t) => { const n = num(t); return n === null ? null : (n > 1e12 ? n / 1000 : n); };
 const isoSec = (s) => { const t = Date.parse(s); return Number.isFinite(t) ? t / 1000 : null; };

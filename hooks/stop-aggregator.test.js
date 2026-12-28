@@ -189,7 +189,7 @@ test('tri-state: four consecutive unknown stops never block; each writes one unk
   const { run } = require('./stop-aggregator-lib.js');
   const dir = path.join(SB, 'unk-member');
   fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(path.join(dir, 'pm-backlog-stop-gate.js'), 'process.stdout.write(JSON.stringify({decision:"block",stop_unknown:true,reason:"狀態未知（exit 3）。請重讀或查 counts。"})+"\\n")\n');
+  fs.writeFileSync(path.join(dir, 'askpm-remind.js'), 'process.stdout.write(JSON.stringify({decision:"block",stop_unknown:true,reason:"狀態未知（exit 3）。請重讀或查 counts。"})+"\\n")\n');
   const audit = path.join(SB, 'unk-audit.jsonl');
   const patrol = path.join(SB, 'unk-patrol.jsonl');
   fs.rmSync(audit, { force: true });
@@ -199,11 +199,11 @@ test('tri-state: four consecutive unknown stops never block; each writes one unk
   const env = envFor({ AUTOPILOT_STOP_AUDIT: audit, AUTOPILOT_PATROL_NOTICES: patrol, AUTOPILOT_LIVE_DIR: live });
   const s = sid('unk');
   for (let i = 0; i < 4; i += 1) {
-    const r = await run(JSON.stringify({ session_id: s, stop_hook_active: i > 0 }), { env, dir, members: ['pm-backlog-stop-gate'] });
+    const r = await run(JSON.stringify({ session_id: s, stop_hook_active: i > 0 }), { env, dir, members: ['askpm-remind'] });
     assert.equal(r.stdout, '', `stop ${i} is allowed`);
   }
   const rows = fs.readFileSync(audit, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
-  assert.equal(rows.filter((x) => x.gate === 'pm-backlog-stop-gate' && x.verdict === 'unknown_allow').length, 4);
+  assert.equal(rows.filter((x) => x.gate === 'askpm-remind' && x.verdict === 'unknown_allow').length, 4);
   assert.equal(rows.filter((x) => x.verdict === 'block' || x.verdict === 'unknown_stop').length, 0);
   assert.equal(rows.filter((x) => x.gate === 'stop-aggregator' && x.verdict === 'allow' && x.reason === 'unknown_allow' && x.counter === 0).length, 4);
   assert.ok(!fs.existsSync(patrol) || !/unknown_stop/.test(fs.readFileSync(patrol, 'utf8')));
@@ -238,10 +238,6 @@ test('tri-state total gate: fresh evidence blocks and the reason ends by citing 
   assert.match(row.reason, /evidence is 61 s old/);
   assert.ok(row.age_ms >= 61000);
 
-  // A member that judges hub state only (requireEvidence) cannot block without citing a read at all.
-  const bare = await evidenceCase('bare', 'pm-p0-stop-gate', '{decision:"block",reason:"P0 停滯"}');
-  assert.equal(bare.stdout, '');
-  assert.equal(bare.rows.find((x) => x.gate === 'pm-p0-stop-gate').verdict, 'unknown_allow');
   // A local-state member (no hub read) still blocks without evidence.
   const local = await evidenceCase('local', 'per-turn-gate', '{decision:"block",reason:"本地規則"}');
   assert.equal(JSON.parse(local.stdout).decision, 'block');
@@ -874,49 +870,6 @@ test('negative control: dropping the remainder clause from a long rollup is red'
   assert.equal(scenarioRollupCounts(lib), false);
 });
 
-test('slow hub: Stop reminders share one short cold-read budget and never block', async () => {
-  const { run } = require('./stop-aggregator-lib.js');
-  const slowBin = path.join(SB, 'slow-fleet.sh');
-  const callsLog = path.join(SB, 'slow-fleet-calls.log');
-  fs.rmSync(callsLog, { force: true });
-  fs.writeFileSync(slowBin, '#!/bin/sh\necho "$*" >> "$SLOW_FLEET_LOG"\nsleep 3\n', { mode: 0o755 });
-  const audit = path.join(SB, 'slow-audit.jsonl');
-  const live = path.join(SB, 'slow-live');
-  fs.rmSync(audit, { force: true });
-  fs.rmSync(live, { recursive: true, force: true });
-  fs.mkdirSync(live, { recursive: true });
-  const s = sid('slow-budget');
-  const tp = transcript(s, CLEAN);
-  const env = envFor({
-    AUTOPILOT_STOP_AUDIT: audit,
-    AUTOPILOT_LIVE_DIR: live,
-    AUTOPILOT_FLEET_ADDRESS: 'cookys/hostx/pm--claude',
-    FLEET_BIN: slowBin,
-    SLOW_FLEET_LOG: callsLog,
-  });
-  const t0 = Date.now();
-  const r = await run(JSON.stringify(payloadOf(s, tp, false)), { env, dir: HOOKS, members: ['pm-p0-stop-gate', 'pm-backlog-stop-gate'] });
-  const elapsed = Date.now() - t0;
-  assert.equal(r.stdout, '', 'slow-hub Stop reminders never block');
-  assert.ok(elapsed < 700, `shared 200 ms cold-read budget must finish well under 700 ms (got ${elapsed} ms)`);
-  const rows = readRows(audit).filter((x) => x.session === s);
-  assert.ok(rows.some((x) => x.gate === 'pm-p0-stop-gate' && x.verdict === 'unknown_allow'));
-  assert.ok(rows.some((x) => x.gate === 'pm-backlog-stop-gate' && x.verdict === 'unknown_allow'));
-
-  // An already-spent shared deadline starts zero fleet processes and allows immediately.
-  fs.rmSync(callsLog, { force: true });
-  const s2 = sid('slow-spent');
-  const r2 = await run(JSON.stringify(payloadOf(s2, tp, false)), {
-    env: { ...env, AUTOPILOT_STOP_REMINDER_DEADLINE_MS: String(Date.now() - 10) },
-    dir: HOOKS,
-    members: ['pm-p0-stop-gate', 'pm-backlog-stop-gate'],
-  });
-  assert.equal(r2.stdout, '');
-  assert.equal(fs.existsSync(callsLog), false, 'spent shared deadline must not start any fleet read');
-});
-
-// Batch-D teardown: an unreloaded seat's argv still names owner-question-guard. It must be
-// skipped silently — never spawned, no notice, the other members run in their given order.
 test('retired member in the argv: skipped silently, the rest run in order', async () => {
   const { run } = require('./stop-aggregator-lib.js');
   assert.ok(RETIRED_STOP_MEMBERS.includes('owner-question-guard'));

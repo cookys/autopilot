@@ -27,7 +27,7 @@ test('windowed member counts, registrations, timing and missing evidence', t => 
     at:new Date(Date.parse(at) - 200000 + [0,60000,70000,130001][i]).toISOString()
   })), { hook, decision: 'block', intercepted: true, event: 'UserPromptSubmit', additionalContextBytes: 12 },
     { hook: 'lease-progress-emit', decision: 'warn', intercepted: true }]);
-  write('stop-aggregator-audit.jsonl', ['context-land-gate','pm-p0-stop-gate'].map(gate =>
+  write('stop-aggregator-audit.jsonl', ['context-land-gate','per-turn-gate'].map(gate =>
     ({session:'abcdefgh-one', counter:1, gate, verdict:'block'})));
   const env = { HOME: home, AUTOPILOT_LIVE_DIR: path.join(home, 'live'), PATH: process.env.PATH };
   const report = JSON.parse(execFileSync(process.execPath, [path.join(__dirname, 'hook-member-stats.js'),
@@ -147,7 +147,7 @@ test('prefers pairing source with fewest missing fields when block counts match'
   fs.writeFileSync(path.join(dir, 'guard-stats.jsonl'), [
     { at: iso(0), hook: 'exec-boundary', result: 'block' },
     { at: iso(70000), hook: 'exec-boundary', result: 'block' },
-    { at: iso(0), hook: 'pm-p0-stop-gate', result: 'block' }
+    { at: iso(0), hook: 'per-turn-gate', result: 'block' }
   ].map(r => JSON.stringify(r)).join('\n'));
   fs.writeFileSync(path.join(dir, 'hook-log.jsonl'), [
     { at: iso(0), hook: 'exec-boundary', session: 'dual-s1', tool: 'Bash', input_digest: 'd1', decision: 'block' },
@@ -156,14 +156,14 @@ test('prefers pairing source with fewest missing fields when block counts match'
     { at: iso(130001), hook: 'exec-boundary', session: 'dual-s1', tool: 'Bash', input_digest: 'd1', decision: 'allow' }
   ].map(r => JSON.stringify(r)).join('\n'));
   fs.writeFileSync(path.join(dir, 'stop-aggregator-audit.jsonl'), JSON.stringify({
-    at: iso(0), session: 'dual-s1', counter: 1, gate: 'pm-p0-stop-gate', verdict: 'block'
+    at: iso(0), session: 'dual-s1', counter: 1, gate: 'per-turn-gate', verdict: 'block'
   }) + '\n');
   const env = { HOME: home, AUTOPILOT_LIVE_DIR: path.join(home, 'live'), PATH: process.env.PATH };
   const report = JSON.parse(execFileSync(process.execPath, [path.join(__dirname, 'hook-member-stats.js'),
     '--days', '2', '--json'], { env }));
   const get = name => report.members.find(r => r.member === name);
   assert.deepEqual(get('exec-boundary').retry, { matched: 1, total: 2, ratio: 0.5 });
-  assert.deepEqual(get('pm-p0-stop-gate').retry, { status: '無法估計：記錄缺配對欄位', missing: ['tool', 'digest'] });
+  assert.deepEqual(get('per-turn-gate').retry, { status: '無法估計：記錄缺配對欄位', missing: ['tool', 'digest'] });
 });
 
 test('perTurn counts injection bytes keyed by normalized session_id', t => {

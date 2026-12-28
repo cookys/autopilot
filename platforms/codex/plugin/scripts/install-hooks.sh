@@ -5,9 +5,8 @@
 #   - pre-commit       : version/agent-body/single-writer drift gate (blocks the commit on drift)
 #   - pre-merge-commit : test-identity + leak-guard (--staged) + backlog single-writer gate
 #                  on non-ff merges + M6 new-mechanism gate (pre-merge only; push does not run M6)
-#   - pre-push         : qc-gate anti-skip forcing function — on develop/main pushes, blocks/warns
-#                  when a first-parent merge touching a protected path lacks QC-Verdict evidence
-#                  (lane branch pushes skip; strength per .claude/qc-gate-config.md → scripts/resolve-qc-gate.sh)
+#   - pre-push         : leak-guard on the pushed range, evidence-file refusal, layout-lint,
+#                  backlog gate, and scripts/validate.sh on develop/main tips
 #   - post-merge : release-ritual advisory (prints merge SHA when a merge lands
 #                  on develop/main; never blocks, never commits)
 #

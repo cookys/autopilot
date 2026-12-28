@@ -74,13 +74,6 @@ test('subagent-refill UserPromptSubmit: whoami hangs and floor hangs both stay u
   }
 });
 
-test('pm-p0-stop-gate: hung `fleet tasks` -> allowed as unknown within the cap', () => {
-  const r = run('pm-p0-stop-gate.js', { hook_event_name: 'Stop', session_id: 's' }, env({ AUTOPILOT_FLEET_ADDRESS: 'ns/courier/pm--claude' }));
-  assert.equal(r.status, 0);
-  assert.equal(r.out, '');
-  assert.ok(r.ms < STOP_CAP_MS, `took ${r.ms} ms`);
-});
-
 test('bg-quiet-sweep: hung watch --cancel is bounded and the receipt is still swept', () => {
   const e = env({ CLAUDE_CODE_SESSION_ID: 's-bg' });
   const q = path.join(e.XDG_RUNTIME_DIR, 'autopilot', 'bg-quiet', 's-bg');
@@ -109,14 +102,6 @@ test('cost-tracker: hung whoami + tasks -> row still written, member and fleet_t
   const last = JSON.parse(fs.readFileSync(lg, 'utf8').trim().split('\n').pop());
   assert.equal(last.member, null);
   assert.equal(last.fleet_task, null);
-});
-
-test('pm-backlog-stop-gate: hung `pm status` -> allowed as unknown within the cap', () => {
-  const addr = 'ns/courier/pm--claude';
-  const r = run('pm-backlog-stop-gate.js', { hook_event_name: 'Stop', session_id: 's-pb', transcript_path: path.join(SB, 'none.jsonl') }, env({ AUTOPILOT_FLEET_ADDRESS: addr }));
-  assert.equal(r.status, 0);
-  assert.equal(r.out.trim(), '', 'unknown state allows the Stop (tri-state); the unknown_allow audit row is asserted in pm-backlog-stop-gate.test.js');
-  assert.ok(r.ms < STOP_CAP_MS, `took ${r.ms} ms`);
 });
 
 test('owner-question-guard: hung `task show` costs 1 s in total, the due escape stays closed (block)', () => {

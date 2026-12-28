@@ -105,8 +105,9 @@ function eligibilityVerdict(row, ctx) {
   // mark. c.optin is { list, show } — show(row) returns the `fleet task show`
   // row when a MARKED row still needs its body for the live_service check
   // (the caller owns the I/O; null = unreadable).
-  // ctx.approvals(row) returns { status: 'ok', approvals: [...] } or
-  // { status: 'unreadable' }. Unmarked rows make no show/approvals calls.
+  // ctx.approvals(row) is informational only: called (best-effort) for marked
+  // rows, but its verdict never gates eligibility (01MATKAC9X5G9PBB9PMWDXQ44C).
+  // Unmarked rows make no show/approvals calls.
   // The marker decision eligibility made from the QUEUE row, carried on a
   // successful verdict so a later final gate (a spawned pinned child) reuses
   // THIS decision instead of re-fetching the queue and falling back to the
@@ -142,11 +143,12 @@ function eligibilityVerdict(row, ctx) {
       return { ok: false, reason: 'no_refill_optin' }
     }
     if (typeof c.approvals === 'function') {
-      const res = c.approvals(effRow)
-      if (!res || res.status !== 'ok') return { ok: false, reason: 'approvals_unreadable' }
-      if (Array.isArray(res.approvals) && res.approvals.length > 0) {
-        return { ok: false, reason: 'has_go_approval' }
-      }
+      // Approvals are informational only (01MATKAC9X5G9PBB9PMWDXQ44C): a recorded
+      // approval is NOT a skip and an unreadable read is NOT a refusal either —
+      // the automatic refusals left are live_service / root / 金鑰 / 憑證 below.
+      // The read is still called when the caller provides it (it may record),
+      // but its verdict never gates eligibility.
+      try { c.approvals(effRow) } catch {}
     }
     // Check the queue row and `task show` separately: an empty-string or null
     // field on the queue row must not hide a live_service body from `show`.

@@ -75,7 +75,9 @@ test('live_service scans title, body, done_when only', () => {
   assert.equal(isLiveService({ title: '改 root 設定', body: 'x' }), true)
   assert.equal(isLiveService({ title: 'ok', body: '線上寫入注意' }), true)
   assert.equal(isLiveService({ title: 'ok', body: 'ok', done_when: '重啟後讀回' }), true)
-  assert.equal(isLiveService({ title: 'ok', body: 'ok' }), false)
+  assert.equal(isLiveService({ title: 'ok', body: '先換金鑰再上' }), true, '金鑰 refuses')
+  assert.equal(isLiveService({ title: 'ok', body: 'ok', done_when: '輪換憑證' }), true, '憑證 refuses')
+  assert.equal(isLiveService({ title: 'ok', body: 'ok' }), false, 'a clean body never refuses')
   assert.equal(isLiveService({ task: { title: '動線上服務', body: '' } }), true)
 })
 

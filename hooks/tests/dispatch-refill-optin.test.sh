@@ -123,12 +123,24 @@ assert_contains "$out" "no_refill_optin" "6: live-looking unmarked ticket is not
 assert_contains "$out" "no_refill_optin" "6: reason no_refill_optin"
 assert_eq "$(grep -c . "$TICKET_RUN_ARGS_FILE" 2>/dev/null || true)" "0" "6: ticket-run not called"
 
-# 15. marked but a go-approval exists: refused has_go_approval.
+# 15. marked with a go-approval: dispatched — a recorded approval is NOT a skip
+# (01MATKAC9X5G9PBB9PMWDXQ44C). The old has_go_approval refusal is gone.
 printf '%s\n' '{"approvals":[{"by":"pm","scope":"root-window","executors":["claude"],"msg_id":"01X"}]}' > "$APPROVALS_FILE"
 setup_fleet; queue_one "$ID_B" "marked with go" true; show_one "marked with go" "do" open true
 out="$(run_refill_stdout --foreground 2>&1)"; rc=$?
-assert_contains "$out" "has_go_approval" "15: go-approved ticket is not dispatched"
-assert_contains "$out" "has_go_approval" "15: reason has_go_approval"
+assert_eq "$rc" "0" "15: go-approved marked ticket exits 0"
+assert_contains "$out" "refill: foreground task=$ID_B" "15: go-approved marked ticket is dispatched"
+assert_not_contains "$out" "has_go_approval" "15: no has_go_approval refusal remains"
+printf '%s\n' '{"approvals":[]}' > "$APPROVALS_FILE"
+
+# 15b. marked, approvals endpoint unreadable: still dispatched — the read gate
+# is gone (a bad/non-JSON approvals answer must not block an eligible ticket).
+printf '%s\n' 'not json' > "$APPROVALS_FILE"
+setup_fleet; queue_one "$ID_B" "marked approvals unreadable" true; show_one "marked approvals unreadable" "do" open true
+out="$(run_refill_stdout --foreground 2>&1)"; rc=$?
+assert_eq "$rc" "0" "15b: unreadable approvals still exits 0"
+assert_contains "$out" "refill: foreground task=$ID_B" "15b: unreadable approvals does not block dispatch"
+assert_not_contains "$out" "approvals_unreadable" "15b: no approvals_unreadable refusal remains"
 printf '%s\n' '{"approvals":[]}' > "$APPROVALS_FILE"
 
 # 16. marked, no approval, body says 重啟: refused live_service.

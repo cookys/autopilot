@@ -1556,5 +1556,7 @@ module.exports = {
   switchCandidate,
   candidateStateFromSlotsDoc,
   freeFromSlotsDoc,
+  slotsFromCmd,
+  slotsFromHttp,
   runSlotsCmd,
 };

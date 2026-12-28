@@ -31,7 +31,9 @@
 const fs = require('fs')
 const path = require('path')
 
-const LIVE_SERVICE_KEYWORDS = ['root', '線上寫入', '線上服務', '動線上', '重啟']
+// One live_service judgment for every automatic entry: 動線上/root work and key/credential
+// rotation (金鑰/憑證) both touch the running service, so both refuse (01MATKAC9X5G9PBB9PMWDXQ44C).
+const LIVE_SERVICE_KEYWORDS = ['root', '線上寫入', '線上服務', '動線上', '重啟', '金鑰', '憑證']
 
 // Whether a row opts in. `list` is the parsed list map (id -> 'yes'|'no'|undefined)
 // or null when the list could not be read / is absent. Returns true only on a

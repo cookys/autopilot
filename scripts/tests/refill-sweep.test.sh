@@ -1511,13 +1511,11 @@ assert_eq "$rc" '0' 'lock: the next round after the main is killed exits 0'
 assert_not_contains "$out" 'already running' 'lock: a killed round releases the lock even with a live child behind it'
 assert_contains "$out" '"seat":"ns/box/alpha"' 'lock: the next round acquires the lock and runs'
 kill -9 "$lock_bgpid" 2>/dev/null || true
-# ---- approvals exit 3 (Fleet-Task 01MA5P35TD47ZYS64P6YQDVNYV) --------------------------------------------------
-# `fleet task approvals` documents exit 3 as "no matching approvals" and still prints
-# {"approvals":[],"matched":false} — a readable EMPTY read, not a failure. The old reader
-# treated every non-zero rc as unreadable, so an exit-3 read refused every opt-in ticket
-# with approvals_unreadable and the refill could never start one. Negative control: on the
-# pre-fix reader the exit-3 ticket leaves candidates (first assertion red) and lands in
-# reasons as approvals_unreadable; exit 5 (scope mismatch) must still refuse either way.
+# ---- approvals exit 3/5: approvals are informational only --------------------------------------------
+# `fleet task approvals` exit 3 is "no matching approvals" and exit 5 a scope
+# mismatch — neither gates eligibility any more (01MATKAC9X5G9PBB9PMWDXQ44C):
+# both answers keep the marked ticket a candidate, with no approvals_unreadable
+# reason anywhere.
 for APR_RC in 3 5; do
   APR_DIR="$TEST_TMP/approvals-rc$APR_RC"
   mkdir -p "$APR_DIR"
@@ -1538,12 +1536,8 @@ STUB
   chmod +x "$APR_DIR/fleet"
   out="$(AUTOPILOT_FLEET_BIN="$APR_DIR/fleet" bash "$SCRIPT" --repo-root "$REPO_ROOT" --seat alpha --dry-run 2>"$APR_DIR/stderr")"; rc=$?
   assert_eq "$rc" '0' "approvals-rc$APR_RC: the dry-run sweep exits 0"
-  if [ "$APR_RC" = 3 ]; then
-    assert_contains "$out" '"title":"marked"' 'approvals-rc3: an exit-3 no-approvals read keeps the marked ticket a candidate'
-    assert_not_contains "$out" 'approvals_unreadable' 'approvals-rc3: a readable empty approvals read is not unreadable'
-  else
-    assert_contains "$out" '"reason":"approvals_unreadable"' 'approvals-rc5: an exit-5 scope-mismatch read stays unreadable'
-    assert_not_contains "$out" '"title":"marked"' 'approvals-rc5: the refused ticket is not a candidate'
-  fi
+  assert_contains "$out" '"title":"marked"' "approvals-rc$APR_RC: the marked ticket stays a candidate regardless of the approvals answer"
+  assert_not_contains "$out" 'approvals_unreadable' "approvals-rc$APR_RC: no approvals_unreadable reason remains"
+  assert_not_contains "$(cat "$APR_DIR/stderr")" 'approvals_unreadable' "approvals-rc$APR_RC: no approvals_unreadable line on stderr either"
 done
 finalize_test

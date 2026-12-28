@@ -37,13 +37,16 @@ function parseArgs(argv) {
   return { statePath, backendPath };
 }
 
-// Sanitize one x-backend header value for the record file. Visible ASCII only,
-// bounded length, whitespace collapsed — a backend id is a short identifier and
-// nothing else may ride along. Returns '' when nothing usable remains.
+// Sanitize one x-backend header value for the record file. Visible ASCII only, whitespace
+// collapsed — nothing else may ride along, and the value must stay on one line.
+// NO length cap: a cap applied here cuts the tail off the recorded value, so a stand-in whose
+// marker sits past the cut is recorded as a clean backend and the gate that exists to catch the
+// substitution reads it as valid. The transport already bounds a header, and the reader matches
+// the stand-in anywhere in the value. Returns '' when nothing usable remains.
 function sanitizeBackendValue(raw) {
   const s = String(raw == null ? '' : raw).replace(/[\r\n\t]/g, ' ').trim();
   if (!s) return '';
-  const clean = s.replace(/[^\x21-\x7e]/g, '').slice(0, 200);
+  const clean = s.replace(/[^\x21-\x7e]/g, '');
   return clean || '';
 }
 

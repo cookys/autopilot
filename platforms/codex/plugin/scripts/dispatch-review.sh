@@ -849,6 +849,7 @@ SERVED_MODEL=""
 X_BACKEND=""
 X_BACKEND_VALID=""
 X_BACKEND_GATE_REASON=""
+X_BACKEND_FAMILY=""
 X_BACKEND_ATTEMPTED=0
 FALLBACK_JSON=""
 FALLBACK_LOG_ROW=""
@@ -4070,10 +4071,12 @@ elif [[ "$RUNNER" = "cc-shim" ]]; then
       X_BACKEND="$LGW_X_BACKEND"
       X_BACKEND_VALID="$LGW_BACKEND_VALID"
       X_BACKEND_GATE_REASON="$LGW_GATE_REASON"
+      X_BACKEND_FAMILY="$LGW_BACKEND_FAMILY"
     else
       X_BACKEND=""
       X_BACKEND_VALID="false"
       X_BACKEND_GATE_REASON="x_backend_unreadable"
+      X_BACKEND_FAMILY=""
     fi
   fi
   declare -F ccshim_keep_transcript >/dev/null 2>&1 && { ccshim_keep_transcript "$CCSHIM_CWD" "$REVIEW_RUN_ID" || true; }
@@ -4601,6 +4604,22 @@ if [ "${X_BACKEND_ATTEMPTED:-0}" = "1" ] && [ "${X_BACKEND_VALID:-}" != "true" ]
     _xb_who="no backend could be observed"
   fi
   emit_no_verdict "x_backend_invalid: $_xb_reason — the review was answered by $_xb_who, not by the requested engine; a stand-in or an unobserved backend is not a valid review (01MAY3M5MHDSBVBNB6X6K65ZMS)"
+fi
+# A backend that IS valid can still be the wrong family: the stand-in rule above only catches a
+# value that says "standin", so a real backend answering in the implementer's own family passes it
+# while breaking the exclusivity this rail exists to enforce. Judge it with the SAME comparison the
+# rung walk uses (family_guard_same), on the value the gateway actually reported — not on the model
+# this rail asked for. No implementer family known => nothing is excluded, so nothing fires.
+if [ "${X_BACKEND_ATTEMPTED:-0}" = "1" ] && [ "${X_BACKEND_VALID:-}" = "true" ] && [ -n "${X_BACKEND:-}" ]; then
+  _xb_rest="${X_BACKEND},"
+  while [[ "$_xb_rest" == *,* ]]; do
+    _xb_one="${_xb_rest%%,*}"
+    _xb_rest="${_xb_rest#*,}"
+    [ -n "$_xb_one" ] || continue
+    if family_guard_same "$_xb_one"; then
+      emit_no_verdict "x_backend_family_conflict: the backend that actually answered ('${_xb_one}', family ${X_BACKEND_FAMILY:-unknown}) is in the implementer's own family, so this review is not family-exclusive; a review of one's own family is not a valid review (01MAY3M5MHDSBVBNB6X6K65ZMS)"
+    fi
+  done
 fi
 _FINDINGS_LIST_JSON="$(printf '%s' "${FINDINGS:-none}" | node "$_REVIEW_SELF_DIR/lib/finding-class.js" split-findings)"
 _rv_json="$(printf '{ "runner": "%s", "model": "%s", "status": "reviewed", "verdict": "%s", "findings": "%s", "findings_list": %s, "no_finding_proof": %s, "raw_log": "%s", "error": null, "usage": %s, "frame_closed_by": "%s", "claude_home_deny_hits": %s%s%s%s%s }' \

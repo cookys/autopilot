@@ -36,6 +36,9 @@ function tmpDir(prefix) {
 function headersFor(mode) {
   if (mode === 'real') return { 'x-backend': REAL };
   if (mode === 'standin') return { 'x-backend': STANDIN };
+  // `backend:<literal>` answers with an arbitrary backend id, so a case can name the family it
+  // wants to land in (same-family-as-implementer, a second family, a long id).
+  if (typeof mode === 'string' && mode.startsWith('backend:')) return { 'x-backend': mode.slice('backend:'.length) };
   return {}; // noheader — the unobservable case
 }
 
@@ -171,6 +174,7 @@ function runReview(gw, opts) {
     env.AUTOPILOT_ENDPOINTS_ENV = endpointsEnv;
     args.push('--endpoint', 'glm_local');
   }
+  if (o.implementerFamily) args.push('--implementer-family', o.implementerFamily);
   // ASYNC on purpose: the fake gateway is an in-process server, and a synchronous wait would
   // block this event loop so the relay's forwarded request could never be accepted (deadlock).
   return new Promise((resolve) => {
@@ -246,6 +250,58 @@ test('one stand-in response among several invalidates the whole dispatch', async
   }
 });
 
+// A backend id long enough that a length-capped record would cut the stand-in token off the end.
+// The stand-in marker sits past character 200, so a reader that truncates before matching reports
+// this as a clean backend.
+const LONG_STANDIN = `${'x'.repeat(210)}-glm-standin-glimmer`;
+
+test('two responses from different families invalidate the dispatch', async () => {
+  // One dispatch, two families. Neither answer is a stand-in and both carry a header, so nothing
+  // but the family comparison can see that the engine that was asked for did not answer alone.
+  const gw = await startGateway((i) => (i === 0 ? 'backend:GLM-5.3-Flash' : 'backend:gpt-5-codex'));
+  const dir = tmpDir('xbackend-family-');
+  const backendFile = path.join(dir, 'backend');
+  const stateFile = path.join(dir, 'state');
+  const { child, url } = await startRelay(`http://127.0.0.1:${gw.port}`, backendFile, stateFile);
+  try {
+    await hit(url);
+    await hit(url);
+    const record = fs.readFileSync(backendFile, 'utf8');
+    assert.match(record, /x_backend GLM-5\.3-Flash/, `both backends must be recorded: ${record}`);
+    assert.match(record, /x_backend gpt-5-codex/, `both backends must be recorded: ${record}`);
+    const verdict = decide(backendFile);
+    assert.equal(verdict.family, 'mixed', `two families must read as mixed, got ${verdict.family}`);
+    assert.equal(verdict.valid, false, 'a mixed-family dispatch is not one engine answering');
+    assert.match(verdict.reason, /x_backend_family_mixed/, `the reason must name the mixed family, got ${verdict.reason}`);
+  } finally {
+    child.kill('SIGTERM');
+    await gw.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a stand-in named past character 200 is still caught', async () => {
+  // The record must keep the WHOLE header value: a cap applied before the stand-in match hides
+  // the substitution the whole gate exists to catch.
+  const gw = await startGateway(`backend:${LONG_STANDIN}`);
+  const dir = tmpDir('xbackend-long-');
+  const backendFile = path.join(dir, 'backend');
+  const stateFile = path.join(dir, 'state');
+  const { child, url } = await startRelay(`http://127.0.0.1:${gw.port}`, backendFile, stateFile);
+  try {
+    await hit(url);
+    const record = fs.readFileSync(backendFile, 'utf8');
+    assert.equal(record, `x_backend ${LONG_STANDIN}\n`, 'the record must not truncate the backend value');
+    const verdict = decide(backendFile);
+    assert.equal(verdict.valid, false, 'a truncated-away stand-in must still be refused');
+    assert.match(verdict.reason, /standin/i, `the reason must name the stand-in, got ${verdict.reason}`);
+  } finally {
+    child.kill('SIGTERM');
+    await gw.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('a real backend reviews, and the result names it', async () => {
   const gw = await startGateway('real');
   try {
@@ -264,6 +320,19 @@ test('a stand-in backend is not a valid review, and the error names it', async (
     assert.equal(r.json.x_backend, STANDIN);
     assert.match(r.json.error, /glm-standin-glimmer/, 'the error must name the answering backend');
     assert.match(r.json.error, /x_backend/);
+  } finally { await gw.close(); }
+});
+
+test('a backend in the implementer family is not a valid review', async () => {
+  // Not a stand-in and it carries a header, so the stand-in rule passes it — but it answers in
+  // the family that was excluded, which is the one thing the family gate exists to refuse.
+  const gw = await startGateway('backend:GLM-5.3-Flash');
+  try {
+    const r = await runReview(gw, { implementerFamily: 'glm' });
+    assert.notEqual(r.json.status, 'reviewed', `a same-family backend must not read as reviewed: ${r.stdout}`);
+    assert.equal(r.json.x_backend, 'GLM-5.3-Flash');
+    assert.match(r.json.error, /x_backend_family_conflict/, `the error must name the family conflict, got ${r.json.error}`);
+    assert.match(r.json.error, /GLM-5\.3-Flash/, 'the error must write out the actual backend value');
   } finally { await gw.close(); }
 });
 

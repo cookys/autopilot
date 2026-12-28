@@ -118,11 +118,25 @@ function decide(file, opts = {}) {
       missing,
     };
   }
+  const family = familyOfBackend(values, opts.familyOfEngine);
+  // Two families in one dispatch means the engine that was asked for did not answer alone: one
+  // request was served by something else. Not a stand-in by name, so the rule above cannot see
+  // it — but it is the same substitution, so it is not a valid review either.
+  if (family === 'mixed') {
+    return {
+      xBackend: values.join(','),
+      valid: false,
+      reason: `x_backend_family_mixed:${values.join(',')}`,
+      family,
+      values,
+      missing,
+    };
+  }
   return {
     xBackend: values.join(','),
     valid: true,
     reason: null,
-    family: familyOfBackend(values, opts.familyOfEngine),
+    family,
     values,
     missing,
   };

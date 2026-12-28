@@ -136,8 +136,10 @@ let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{
 }
 
 # local_gateway_backend_verdict — read the record and set LGW_BACKEND_JSON / LGW_X_BACKEND /
-# LGW_BACKEND_VALID. Always succeeds: an absent record is a verdict (unknown backend), not an
-# error, so a caller that never started the relay still gets a well-formed empty result.
+# LGW_BACKEND_VALID / LGW_BACKEND_FAMILY. Always succeeds: an absent record is a verdict (unknown
+# backend), not an error, so a caller that never started the relay still gets a well-formed empty
+# result. LGW_BACKEND_FAMILY is the family of the backend that ACTUALLY answered — a review rail
+# needs it to judge family exclusivity against the implementer, so it must not be dropped here.
 local_gateway_backend_verdict() {
   local self_dir js="${LGW_RELAY_BACKEND_FILE:-}"
   self_dir="$(local_gateway_relay_self_dir)"
@@ -145,11 +147,13 @@ local_gateway_backend_verdict() {
   LGW_BACKEND_JSON=""
   LGW_X_BACKEND=""
   LGW_BACKEND_VALID=""
+  LGW_BACKEND_FAMILY=""
   [ -n "$js" ] && [ -r "$js" ] || return 0
   if [ -z "$LGW_RELAY_BACKEND_FILE" ]; then
     LGW_BACKEND_JSON='{"xBackend":null,"valid":false,"reason":"x_backend_missing","family":"unknown","values":[],"missing":0}'
     LGW_X_BACKEND=""
     LGW_BACKEND_VALID="false"
+    LGW_BACKEND_FAMILY="unknown"
     LGW_GATE_REASON="x_backend_missing"
     return 0
   fi
@@ -162,6 +166,10 @@ let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const j=JSON.parse(s
   LGW_BACKEND_VALID="$(printf '%s' "$LGW_BACKEND_JSON" | node -e '
 let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const j=JSON.parse(s);process.stdout.write(j&&j.valid?"true":"false")}catch{process.stdout.write("false")}});' 2>/dev/null)" || LGW_BACKEND_VALID="false"
   [ -n "$LGW_BACKEND_VALID" ] || LGW_BACKEND_VALID="false"
+  # The family of the backend that actually answered, so a review rail can compare it with the
+  # implementer's family. Empty means the reader produced no family at all.
+  LGW_BACKEND_FAMILY="$(printf '%s' "$LGW_BACKEND_JSON" | node -e '
+let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const j=JSON.parse(s);process.stdout.write(j&&j.family?String(j.family):"")}catch{}});' 2>/dev/null)" || LGW_BACKEND_FAMILY=""
   # The reason names the answering backend, so a refusal says WHICH backend stood in.
   LGW_GATE_REASON="$(printf '%s' "$LGW_BACKEND_JSON" | node -e '
 let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const j=JSON.parse(s);process.stdout.write(j&&j.valid?"":String((j&&j.reason)||"x_backend_missing"))}catch{process.stdout.write("x_backend_unreadable")}});' 2>/dev/null)" || LGW_GATE_REASON="x_backend_unreadable"

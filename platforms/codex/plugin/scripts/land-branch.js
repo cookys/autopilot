@@ -628,6 +628,23 @@ function contentTreeFingerprint(git, sha) {
   return rows.join('\n');
 }
 
+// m6-autoplan receipt commits only add tool-owned paths after the review head:
+// plan files under project/plans/*.md and .autopilot/mech-receipts/*. Added-only
+// owned paths are allowed; any other diff (modified/deleted/added other) is not.
+function autoplanOwnedDiffOnly(git, a, b) {
+  const d = git(['diff', '--name-status', '-z', a, b]);
+  if (d.status !== 0) return false;
+  const parts = String(d.stdout || '').split('\0').filter(Boolean);
+  if (!parts.length) return true;
+  for (let i = 0; i < parts.length; i++) {
+    const status = parts[i++];
+    const pathName = parts[i];
+    if (!pathName || status !== 'A') return false;
+    if (!(/^project\/plans\/[^/]+\.md$/.test(pathName) || pathName.startsWith('.autopilot/mech-receipts/'))) return false;
+  }
+  return true;
+}
+
 function contentTreesEqual(git, a, b) {
   const left = contentTreeFingerprint(git, a);
   const right = contentTreeFingerprint(git, b);
@@ -1184,7 +1201,7 @@ function main() {
     finish({ status: 'review_head_moved', detail: `review receipt pins ${receiptSha.slice(0, 12)}… but branch ref ${opts.branch} no longer exists; refusing to merge` }, 1);
   }
   const tipSha = tipNow.stdout.trim().toLowerCase();
-  if (tipSha !== receiptSha && !contentTreesEqual(git, receiptSha, tipSha)) {
+  if (tipSha !== receiptSha && !contentTreesEqual(git, receiptSha, tipSha) && !autoplanOwnedDiffOnly(git, receiptSha, tipSha)) {
     finish({
       status: 'review_head_moved',
       detail: `review receipt head_sha ${receiptSha.slice(0, 12)}… is not the branch tip ${tipSha.slice(0, 12)}… (the branch moved after the review; merging the tip would merge unreviewed commits)`,

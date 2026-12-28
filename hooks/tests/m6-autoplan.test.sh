@@ -17,7 +17,7 @@ SCRIPT="$REPO_ROOT/scripts/m6-autoplan.js"
 CHECK_GATE="$REPO_ROOT/scripts/check-phase-review-receipt.js"
 LAND_SCRIPT="$REPO_ROOT/scripts/land-branch.js"
 CONFIG_FILE="$REPO_ROOT/scripts/lib/m6-autoplan-config.json"
-PM_RULING="01M9ENSBCWPKTM1HY0XP82BSKB"
+PM_RULING="01MAX1NVKCQS3N9JK7ET64NEJD"
 FLEET_ID="01M9ECQMN4MHPEHPDKE4DA8ZM9"
 
 assert_file_exists "$SCRIPT" "scripts/m6-autoplan.js exists"
@@ -83,10 +83,34 @@ write_review_json() {
   local out="$1" runner="$2" model="$3" verdict="$4" head_sha="$5" extra="${6:-}"
   node -e '
     const fs = require("fs");
-    const obj = { runner: process.argv[2], model: process.argv[3], status: "reviewed", verdict: process.argv[4], findings: "none", head_sha: process.argv[5] };
+    const obj = { runner: process.argv[2], model: process.argv[3], status: "reviewed", verdict: process.argv[4], findings: "none", head_sha: process.argv[5], raw_log: process.argv[1] + ".log" };
     if (process.argv[6]) Object.assign(obj, JSON.parse(process.argv[6]));
     fs.writeFileSync(process.argv[1], JSON.stringify(obj) + "\n");
   ' "$out" "$runner" "$model" "$verdict" "$head_sha" "$extra"
+}
+
+
+mk_manifests() {
+  # $1 impl runner $2 impl model $3 comma impl commits $4 rev runner $5 rev model $6 rev head $7 rev verdict $8 log path
+  local d="$TEST_TMP/runs"; mkdir -p "$d"; rm -f "$d"/*.manifest.json
+  local i=0 c
+  IFS=',' read -ra _commits <<< "$3"
+  for c in "${_commits[@]}"; do
+    i=$((i+1))
+    node -e 'const fs=require("fs");fs.writeFileSync(process.argv[1],JSON.stringify({run_id:"impl-"+process.argv[2],role:"implementer",runner:process.argv[3],model:process.argv[4],branch:"feat/x",base_sha:"0".repeat(40),commit:process.argv[5],final_status:"committed",started_epoch:1700000000+Number(process.argv[2])}));' "$d/impl-$i.manifest.json" "$i" "$1" "$2" "$c"
+  done
+  node -e 'const fs=require("fs");fs.writeFileSync(process.argv[1],JSON.stringify({run_id:"rev-1",role:"reviewer",runner:process.argv[2],model:process.argv[3],read_sha:process.argv[4],head:process.argv[4],verdict:process.argv[5],log_path:process.argv[6],final_status:"reviewed",started_epoch:1700000001}));' "$d/rev-1.manifest.json" "$4" "$5" "$6" "$7" "$8"
+  export AUTOPILOT_DISPATCH_RUNS_DIR="$d"
+}
+mk_review_only() {
+  local d="$TEST_TMP/runs"; mkdir -p "$d"; rm -f "$d"/*.manifest.json
+  node -e 'const fs=require("fs");fs.writeFileSync(process.argv[1],JSON.stringify({run_id:"rev-1",role:"reviewer",runner:process.argv[2],model:process.argv[3],read_sha:process.argv[4],head:process.argv[4],verdict:process.argv[5],log_path:process.argv[6],final_status:"reviewed",started_epoch:1700000001}));' "$d/rev-1.manifest.json" "$1" "$2" "$3" "$4" "$5"
+  export AUTOPILOT_DISPATCH_RUNS_DIR="$d"
+}
+mk_impl_only() {
+  local d="$TEST_TMP/runs"; mkdir -p "$d"; rm -f "$d"/*.manifest.json
+  node -e 'const fs=require("fs");fs.writeFileSync(process.argv[1],JSON.stringify({run_id:"impl-1",role:"implementer",runner:process.argv[2],model:process.argv[3],commit:process.argv[4],final_status:"committed",started_epoch:1700000000}));' "$d/impl-1.manifest.json" "$1" "$2" "$3"
+  export AUTOPILOT_DISPATCH_RUNS_DIR="$d"
 }
 
 COUNTER="$HOME/.local/state/autopilot/m6-autoplan-runs.jsonl"
@@ -171,6 +195,7 @@ BODY1="$TEST_TMP/body-t2.txt"
 OUT_BODY1="$TEST_TMP/out-body-t2.txt"
 printf '%s\n' '[feat] demo script' '' 'S-grade local implementer fix.' > "$BODY1"
 
+mk_manifests "qwen4" "qwen4-35b-a3b" "$IMPL1_SHA" "grok" "grok-4.7" "$IMPL1_SHA" "SHIP-AS-IS" "$REV1.log"
 OUT="$(timeout 60 node "$SCRIPT" receipt --repo-root "$R1" --branch feat/demo --plan "${PLAN1_PATH}@${PLAN1_SHA}" --id demo --review-json "$REV1" --base develop --body-file "$BODY1" --out-body "$OUT_BODY1" --clean-seed-ref refs/heads/m6seed/demo 2>"$TEST_TMP/t2.err")"
 RC=$?
 assert_eq "$RC" "0" "T2: receipt exits 0 (err=$(cat "$TEST_TMP/t2.err"))"
@@ -241,6 +266,7 @@ git -C "$R5" switch -q develop
 REV5="$TEST_TMP/rev-t5.json"
 write_review_json "$REV5" "grok" "grok-4.7" "SHIP-AS-IS" "$T5_TIP"
 OUT_BODY5="$TEST_TMP/out-body-t5.txt"
+mk_manifests "qwen4" "qwen4-35b-a3b" "$T5_TIP" "grok" "grok-4.7" "$T5_TIP" "SHIP-AS-IS" "$REV5.log"
 OUT="$(timeout 60 node "$SCRIPT" receipt --repo-root "$R5" --branch feat/minor --plan "${P5_PATH}@${P5_SHA}" --id minor-edit --review-json "$REV5" --base develop --body-file "$BODY1" --out-body "$OUT_BODY5")"
 RC=$?
 assert_eq "$RC" "0" "T5: non-new-mechanism receipt exits 0"
@@ -268,6 +294,7 @@ git -C "$RN1" switch -q develop
 REV_N1A="$TEST_TMP/rev-n1a.json"
 write_review_json "$REV_N1A" "grok" "grok-4.7" "SHIP-AS-IS" "$N1A_TIP"
 OUT_N1A="$TEST_TMP/out-body-n1a.txt"
+mk_manifests "qwen4" "qwen4-35b-a3b" "$N1A_TIP" "grok" "grok-4.7" "$N1A_TIP" "SHIP-AS-IS" "$REV_N1A.log"
 OUT="$(timeout 60 node "$SCRIPT" receipt --repo-root "$RN1" --branch feat/n1a --plan "${PN1_PATH}@${PN1_SHA}" --id demo --review-json "$REV_N1A" --base develop --body-file "$BODY1" --out-body "$OUT_N1A" 2>/dev/null)"
 RC=$?
 assert_eq "$RC" "3" "N1a: extra managed file exits 3"
@@ -290,6 +317,7 @@ git -C "$RN1" switch -q develop
 REV_N1B="$TEST_TMP/rev-n1b.json"
 write_review_json "$REV_N1B" "grok" "grok-4.7" "SHIP-AS-IS" "$N1B_TIP"
 OUT_N1B="$TEST_TMP/out-body-n1b.txt"
+mk_manifests "qwen4" "qwen4-35b-a3b" "$N1B_TIP" "grok" "grok-4.7" "$N1B_TIP" "SHIP-AS-IS" "$REV_N1B.log"
 OUT="$(timeout 60 node "$SCRIPT" receipt --repo-root "$RN1" --branch feat/n1b --plan "${PN1_PATH}@${PN1_SHA}" --id demo --review-json "$REV_N1B" --base develop --body-file "$BODY1" --out-body "$OUT_N1B" 2>/dev/null)"
 RC=$?
 assert_eq "$RC" "3" "N1b: extra non-managed file exits 3"
@@ -319,6 +347,7 @@ REV_VALID="$TEST_TMP/rev-valid.json"
 write_review_json "$REV_VALID" "grok" "grok-4.7" "SHIP-AS-IS" "$VALID_TIP"
 
 OUT_DIS="$TEST_TMP/out-dis.txt"
+mk_manifests "qwen4" "qwen4-35b-a3b" "$VALID_TIP" "grok" "grok-4.7" "$VALID_TIP" "SHIP-AS-IS" "$REV_VALID.log"
 OUT="$(timeout 60 node "$SCRIPT" receipt --config "$CFG_DISABLED" --repo-root "$RN1" --branch feat/valid --plan "${PN1_PATH}@${PN1_SHA}" --id demo --review-json "$REV_VALID" --base develop --body-file "$BODY1" --out-body "$OUT_DIS" 2>/dev/null)"
 RC=$?
 assert_eq "$RC" "2" "N2b: receipt refuses when enabled=false"
@@ -358,6 +387,7 @@ done
 # =========================================================================
 REV_SAME="$TEST_TMP/rev-same.json"
 write_review_json "$REV_SAME" "qoderclicn" "qwen4-35b-a3b" "SHIP-AS-IS" "$VALID_TIP" '{"family":"xai"}'
+mk_manifests "qwen4" "qwen4-35b-a3b" "$VALID_TIP" "qoderclicn" "qwen4-35b-a3b" "$VALID_TIP" "SHIP-AS-IS" "$REV_SAME.log"
 OUT="$(timeout 60 node "$SCRIPT" receipt --repo-root "$RN1" --branch feat/valid --plan "${PN1_PATH}@${PN1_SHA}" --id demo --review-json "$REV_SAME" --base develop --body-file "$BODY1" --out-body "$OUT_DIS" 2>/dev/null)"
 RC=$?
 assert_eq "$RC" "2" "N4: same-family reviewer exits 2 (ignores spoofed family label)"
@@ -366,23 +396,18 @@ assert_eq "$(git -C "$RN1" rev-parse feat/valid)" "$VALID_TIP" "N4: branch uncha
 assert_file_absent "$OUT_DIS" "N4: out-body not written"
 
 # =========================================================================
-# N5: non-S size AND non-local implementer -> exit 2
-# =========================================================================
+# N5: any Size / any engine plan is accepted now (family comes from manifests at receipt)
 BRIEF_M="$TEST_TMP/brief-m.md"
 write_brief "$BRIEF_M" "M" "qwen4" "- scripts/demo.js"
 OUT="$(timeout 60 node "$SCRIPT" plan --repo-root "$RN1" --brief-file "$BRIEF_M" --id size-m --base develop 2>/dev/null)"
-assert_eq "$?" "2" "N5a: Size M exits 2"
-assert_eq "$(jget "$OUT" reason)" "size_not_s" "N5a: reason=size_not_s"
+assert_eq "$?" "0" "N5a: Size M plan exits 0"
+assert_eq "$(jget "$OUT" m6)" "generated" "N5a: Size M plan generated"
 
 BRIEF_CLOUD="$TEST_TMP/brief-cloud.md"
 write_brief "$BRIEF_CLOUD" "S" "grok-4.7" "- scripts/demo.js"
 OUT="$(timeout 60 node "$SCRIPT" plan --repo-root "$RN1" --brief-file "$BRIEF_CLOUD" --id cloud-impl --base develop 2>/dev/null)"
-assert_eq "$?" "2" "N5b: cloud implementer grok-4.7 exits 2"
-assert_eq "$(jget "$OUT" reason)" "not_local_implementer" "N5b: reason=not_local_implementer"
-
-OUT="$(timeout 60 node "$SCRIPT" receipt --repo-root "$RN1" --branch feat/valid --plan "${PN1_PATH}@${PN1_SHA}" --id demo --review-json "$REV_VALID" --base develop --body-file "$BODY1" --out-body "$OUT_DIS" --impl-engine grok-4.7 2>/dev/null)"
-assert_eq "$?" "2" "N5c: receipt with non-local --impl-engine exits 2"
-assert_eq "$(jget "$OUT" reason)" "not_local_implementer" "N5c: reason=not_local_implementer"
+assert_eq "$?" "0" "N5b: cloud engine plan exits 0"
+assert_eq "$(jget "$OUT" m6)" "generated" "N5b: cloud engine plan generated"
 
 # =========================================================================
 # N6: directory prefix, wildcard, traversal, abs path in brief -> exit 2
@@ -407,6 +432,7 @@ SIDE_SHA="$(git -C "$RN1" rev-parse HEAD)"
 git -C "$RN1" switch -q develop
 REV_SIDE="$TEST_TMP/rev-side.json"
 write_review_json "$REV_SIDE" "grok" "grok-4.7" "SHIP-AS-IS" "$SIDE_SHA"
+mk_manifests "qwen4" "qwen4-35b-a3b" "$VALID_TIP" "grok" "grok-4.7" "$SIDE_SHA" "SHIP-AS-IS" "$REV_SIDE.log"
 OUT="$(timeout 60 node "$SCRIPT" receipt --repo-root "$RN1" --branch feat/valid --plan "${PN1_PATH}@${PN1_SHA}" --id demo --review-json "$REV_SIDE" --base develop --body-file "$BODY1" --out-body "$OUT_DIS" 2>/dev/null)"
 assert_eq "$?" "2" "N7: unrelated head_sha exits 2"
 assert_eq "$(jget "$OUT" reason)" "review_head_not_ancestor" "N7: reason=review_head_not_ancestor"
@@ -451,6 +477,7 @@ git -C "$RN9" switch -q develop
 REV9="$TEST_TMP/rev-n9.json"
 write_review_json "$REV9" "grok" "grok-4.7" "SHIP-AS-IS" "$N9_IMPL"
 OUT_BODY9="$TEST_TMP/out-body-n9.txt"
+mk_manifests "qwen4" "qwen4-35b-a3b" "$N9_IMPL" "grok" "grok-4.7" "$N9_IMPL" "SHIP-AS-IS" "$REV9.log"
 OUT="$(timeout 60 node "$SCRIPT" receipt --repo-root "$RN9" --branch feat/n9 --plan "${P9_PATH}@${P9_SHA}" --id rebase-test --review-json "$REV9" --base develop --body-file "$BODY1" --out-body "$OUT_BODY9")"
 assert_eq "$?" "0" "N9: initial receipt succeeds"
 
@@ -543,19 +570,69 @@ git -C "$WORK10" checkout -q develop
 REV_PLANNED="$TEST_TMP/rev-n10-planned.json"
 write_review_json "$REV_PLANNED" "grok" "grok-4.7" "SHIP-AS-IS" "$PLANNED_SHA"
 OUT_BODY10="$TEST_TMP/out-body-n10.txt"
+mk_manifests "qwen4" "qwen4-35b-a3b" "$PLANNED_SHA" "grok" "grok-4.7" "$PLANNED_SHA" "SHIP-AS-IS" "$REV_PLANNED.log"
 R10_OUT="$(timeout 60 node "$SCRIPT" receipt --repo-root "$WORK10" --branch feat/planned --plan "${P10_PATH}@${P10_SHA}" --id planned --review-json "$REV_PLANNED" --base origin/develop --body-file "$BODY1" --out-body "$OUT_BODY10" 2>"$TEST_TMP/n10-rcpt.err")"
 assert_eq "$?" "0" "N10 positive: receipt succeeds (err=$(cat "$TEST_TMP/n10-rcpt.err"))"
 
-# Fleet-Task 01MA4CK8DK2PTVWADQ2H1QCV9A (round 2, fail closed): the receipt command advances
-# the branch tip (receipt commit) and reports it as receipt_commit. land-branch now merges the
-# receipt's head_sha and refuses when it no longer matches the tip — there is no branch-name /
-# verifiedTip fallback — so the review must name the tip it is handed, exactly like the real
-# rail (review --head-sha = the branch tip). Re-echo the post-receipt tip as head_sha.
-R10_TIP="$(jget "$R10_OUT" receipt_commit)"
-write_review_json "$REV_PLANNED" "grok" "grok-4.7" "SHIP-AS-IS" "$R10_TIP"
-
+# Receipt tip differs from review head only by tool-owned receipt files: land must pass.
 LAND10_OUT="$(cd "$WORK10" && LAND_BRANCH_CHECK_CMDS="$OK_CHECKS_JSON" timeout 60 node "$LAND_SCRIPT" --branch feat/planned --review-json "$REV_PLANNED" --fleet-task "$FLEET_ID" --body-file "$OUT_BODY10" --review-generation 1 --suites none --push 2>"$TEST_TMP/n10-land.err")"
 assert_eq "$?" "0" "N10 positive: land-branch lands autoplan branch through real M6 gate ($LAND10_OUT)"
 assert_eq "$(jget "$LAND10_OUT" status)" "landed" "N10 positive: status=landed"
+
+# =========================================================================
+# X: engine-agnostic receipts from dispatch manifests
+# =========================================================================
+setup_x() {
+  local d="$1" id="$2" engine="$3"
+  make_fixture_repo "$d"
+  write_brief "$TEST_TMP/brief-$id.md" "S" "$engine" "- scripts/x.js"
+  P_X="$(timeout 60 node "$SCRIPT" plan --repo-root "$d" --brief-file "$TEST_TMP/brief-$id.md" --id "$id" --base develop --date 2026-12-10)"
+  P_X_PATH="$(jget "$P_X" plan_path)"; P_X_SHA="$(jget "$P_X" plan_sha)"
+  git -C "$d" switch -q -c feat/x "$P_X_SHA"
+  printf 'if (process.argv.length < 2) process.exit(2);\n' > "$d/scripts/x.js"
+  git -C "$d" add scripts/x.js; git -C "$d" commit -q -m "feat: x"
+  X_SHA="$(git -C "$d" rev-parse HEAD)"
+  git -C "$d" switch -q develop
+}
+# X1: codex writes, agy (gemini) reviews SHIP-AS-IS -> receipt
+RX1="$TEST_TMP/repo-x1"; setup_x "$RX1" x1 codex
+REV_X1="$TEST_TMP/rev-x1.json"; write_review_json "$REV_X1" "agy" "gemini-2.5-pro" "SHIP-AS-IS" "$X_SHA"
+mk_manifests "codex" "gpt-5.5" "$X_SHA" "agy" "gemini-2.5-pro" "$X_SHA" "SHIP-AS-IS" "$REV_X1.log"
+OUT="$(timeout 60 node "$SCRIPT" receipt --repo-root "$RX1" --branch feat/x --plan "${P_X_PATH}@${P_X_SHA}" --id x1 --review-json "$REV_X1" --base develop --body-file "$BODY1" --out-body "$TEST_TMP/out-x1.txt" 2>"$TEST_TMP/x1.err")"
+assert_eq "$?" "0" "X1: codex/agy receipt exits 0 (err=$(cat "$TEST_TMP/x1.err"))"
+assert_eq "$(jget "$OUT" impl_family)" "openai" "X1: impl_family=openai"
+assert_eq "$(jget "$OUT" reviewer_family)" "google" "X1: reviewer_family=google"
+# X2: codex writes, codex reviews -> same family block
+RX2="$TEST_TMP/repo-x2"; setup_x "$RX2" x2 codex
+REV_X2="$TEST_TMP/rev-x2.json"; write_review_json "$REV_X2" "codex" "gpt-5.5" "SHIP-AS-IS" "$X_SHA"
+mk_manifests "codex" "gpt-5.5" "$X_SHA" "codex" "gpt-5.5" "$X_SHA" "SHIP-AS-IS" "$REV_X2.log"
+OUT="$(timeout 60 node "$SCRIPT" receipt --repo-root "$RX2" --branch feat/x --plan "${P_X_PATH}@${P_X_SHA}" --id x2 --review-json "$REV_X2" --base develop --body-file "$BODY1" --out-body "$TEST_TMP/out-x2.txt" 2>/dev/null)"
+assert_eq "$?" "2" "X2: codex/codex exits 2"
+assert_eq "$(jget "$OUT" reason)" "same_family_review" "X2: reason=same_family_review"
+# X3: code changed after review -> block
+RX3="$TEST_TMP/repo-x3"; setup_x "$RX3" x3 codex
+REV_X3="$TEST_TMP/rev-x3.json"; write_review_json "$REV_X3" "agy" "gemini-2.5-pro" "SHIP-AS-IS" "$X_SHA"
+git -C "$RX3" switch -q feat/x
+printf '// post-review change\n' >> "$RX3/scripts/x.js"; git -C "$RX3" add scripts/x.js; git -C "$RX3" commit -q -m "feat: post-review change"
+X3_TIP="$(git -C "$RX3" rev-parse HEAD)"; git -C "$RX3" switch -q develop
+mk_manifests "codex" "gpt-5.5" "$X_SHA,$X3_TIP" "agy" "gemini-2.5-pro" "$X_SHA" "SHIP-AS-IS" "$REV_X3.log"
+OUT="$(timeout 60 node "$SCRIPT" receipt --repo-root "$RX3" --branch feat/x --plan "${P_X_PATH}@${P_X_SHA}" --id x3 --review-json "$REV_X3" --base develop --body-file "$BODY1" --out-body "$TEST_TMP/out-x3.txt" 2>/dev/null)"
+assert_eq "$?" "2" "X3: post-review code change exits 2"
+assert_eq "$(jget "$OUT" reason)" "code_changed_after_review" "X3: reason=code_changed_after_review"
+# X4: no implementer manifest -> block
+RX4="$TEST_TMP/repo-x4"; setup_x "$RX4" x4 codex
+REV_X4="$TEST_TMP/rev-x4.json"; write_review_json "$REV_X4" "agy" "gemini-2.5-pro" "SHIP-AS-IS" "$X_SHA"
+mk_review_only "agy" "gemini-2.5-pro" "$X_SHA" "SHIP-AS-IS" "$REV_X4.log"
+OUT="$(timeout 60 node "$SCRIPT" receipt --repo-root "$RX4" --branch feat/x --plan "${P_X_PATH}@${P_X_SHA}" --id x4 --review-json "$REV_X4" --base develop --body-file "$BODY1" --out-body "$TEST_TMP/out-x4.txt" 2>/dev/null)"
+assert_eq "$?" "2" "X4: no impl manifest exits 2"
+assert_eq "$(jget "$OUT" reason)" "no_impl_manifest" "X4: reason=no_impl_manifest"
+# X5: no reviewer manifest -> block
+RX5="$TEST_TMP/repo-x5"; setup_x "$RX5" x5 codex
+REV_X5="$TEST_TMP/rev-x5.json"; write_review_json "$REV_X5" "agy" "gemini-2.5-pro" "SHIP-AS-IS" "$X_SHA"
+mk_impl_only "codex" "gpt-5.5" "$X_SHA"
+OUT="$(timeout 60 node "$SCRIPT" receipt --repo-root "$RX5" --branch feat/x --plan "${P_X_PATH}@${P_X_SHA}" --id x5 --review-json "$REV_X5" --base develop --body-file "$BODY1" --out-body "$TEST_TMP/out-x5.txt" 2>/dev/null)"
+assert_eq "$?" "2" "X5: no review manifest exits 2"
+assert_eq "$(jget "$OUT" reason)" "no_review_manifest" "X5: reason=no_review_manifest"
+
 
 finalize_test

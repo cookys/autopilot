@@ -2,7 +2,7 @@
 name: reviewer
 description: Use when performing pre-commit / pre-merge review, security audit, or plan critique — applies autopilot's Three Red Lines (closure / fact-driven / exhaustiveness). Every finding cites file:line. Default-assumes everything is broken until verified. Dispatched primarily via autopilot:quality-pipeline.
 tools: Read, Grep, Glob, Bash, WebSearch, WebFetch
-model: opus
+model: claude-sonnet-5-6
 omitClaudeMd: true
 ---
 

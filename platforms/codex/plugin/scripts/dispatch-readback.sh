@@ -189,7 +189,8 @@ if [ -n "$IMPLEMENTER_FAMILY" ]; then
 fi
 
 # ---- endpoint resolution: the same path as dispatch-author, never a hand-built URL ------------------
-# Through the fleet gateway only the local path carries x-lane; a hand-written call gets 401
+# Through the fleet gateway only the local path carries x-lane (and, after it, x-fleet-seat when
+# the shared seat lib resolves one — see the LANE block below); a hand-written call gets 401
 # (references/hetero-dispatch.md). The shared lib (lib/endpoint-resolve.sh, 01M9K9EM79K96S5PTNVZQ6WQER)
 # loads the endpoints env, reads a _TOKEN_FILE credential the way dispatch-author does, and calls
 # resolve-endpoint.sh; it emits metadata only, never a token value.
@@ -242,6 +243,14 @@ if [ -z "$LANE" ]; then
 fi
 # The gateway 401s an uppercase x-lane; send the resolved lane lowercased.
 LANE="$(printf '%s' "$LANE" | tr 'A-Z' 'a-z')"
+
+# x-fleet-seat: the gateway also records which seat is in use. The shared lib
+# (lib/fleet-task-header.js --seat, the dispatch-board-publish.js ownSeatNames order)
+# resolves the seat and prints the header line or nothing, always exit 0. ''
+# (unknown seat) -> no line: the model request is byte-identical to before. Only
+# the local path carries x-lane (cloud checkers are refused above), so only it
+# carries the seat line. The seat name is never printed, like the lane.
+SEAT_HEADER="$(node "$SELF_DIR/lib/fleet-task-header.js" --seat)"
 
 # ---- turn budget ----------------------------------------------------------------------------------
 now="$(date +%s)"
@@ -311,7 +320,7 @@ while :; do
   # --token-file carries the staged _TOKEN_FILE bearer (empty when the token came from the env var
   # named by token_env); the loop JS never prints it and the file dies with the scratch dir.
   if ! node "$LOOP_JS" call-model --state-file "$STATE_FILE" --base-url "$BASE_URL" \
-      --model "$ENGINE" --lane "$LANE" --task "$TASK_ID" --turn "$TURN" \
+      --model "$ENGINE" --lane "$LANE" --seat-line "$SEAT_HEADER" --task "$TASK_ID" --turn "$TURN" \
       --token-env "${TOKEN_ENV:-}" --token-file "${MODEL_TOKEN_FILE:-}" \
       --prompt-file "$prompt_file" --out "$reply_file" 2>>"$SCRATCH/model.err"; then
     # A thinking model that truncated inside its thinking blocks fails the call with the named

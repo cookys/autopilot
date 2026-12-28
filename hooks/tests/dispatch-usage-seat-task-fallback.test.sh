@@ -107,12 +107,17 @@ SHA="$($GIT -C "$REPO" rev-parse HEAD)"
 # not sourced: it would reach for real runners). The definitions are the script's own bytes, so the test
 # drives what ships. The range covers review_bind_upstream_task_from_head AND its helper
 # review_bind_task_trailer through the script's own invocation line — the first calls the second, and
-# an extraction that stops at the first closing brace drops the helper and reads the commit message
-# line out of scope (32b21a9e7b split the two functions apart).
+# an extraction that stops at the first closing brace drops the helper and reads the commit's
+# trailer line out of scope (32b21a9e7b split the two functions apart).
 FN_FILE="$TEST_TMP/trailer-fn.sh"
 awk '/^review_bind_upstream_task_from_head\(\) \{$/{f=1} f{print} /^review_bind_upstream_task_from_head \|\| true$/{exit}' "$REPO_ROOT/scripts/dispatch-review.sh" > "$FN_FILE"
 assert_file_exists "$FN_FILE" "(b) the trailer function was extracted from dispatch-review.sh"
-assert_contains "$(cat "$FN_FILE")" "log -1 --format=%B" "(b) the extracted function reads the commit message"
+# Needle is the helper's own commit read: git's FORMAL trailer parsing, not a scan of the raw
+# message. A "Fleet-Task:" line in the commit BODY is not a trailer, so the binder must ask git
+# for the trailer (scripts/dispatch-review.sh review_bind_task_trailer; same rule as
+# scripts/lib/fleet-task-ref.js). This string occurs only inside the helper, so it still proves
+# the extraction range reached past the first closing brace.
+assert_contains "$(cat "$FN_FILE")" "log -1 --format='%(trailers:key=Fleet-Task,valueonly,unfold)'" "(b) the extracted function reads the commit's Fleet-Task trailer via git trailer parsing"
 (
   cd "$REPO" || exit 1
   HEAD_SHA="$SHA"

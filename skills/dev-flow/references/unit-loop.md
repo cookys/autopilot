@@ -5,9 +5,11 @@
 
 ### plan-review (the rail writes the stage)
 
-Invoke `autopilot:hetero-review` with the plan file (plan loop). Gate: a frozen rubric plus `node
-scripts/check-phase-review-receipt.js --plan-artifact <file> --dispositions <file>` exiting 0, or a valid opt-out
-receipt when the `plan_review` knob resolves to off. Enforcer: `scripts/check-phase-review-receipt.js`
+M: the in-session plan (unit list, verify command, acceptance) is written to a file, then advance through the
+node — no hetero-review, no plan-review receipt. L and XL: invoke `autopilot:hetero-review` with the plan file
+(plan loop). Gate: a frozen rubric plus `node scripts/check-phase-review-receipt.js --plan-artifact <file>
+--dispositions <file>` exiting 0, or a valid opt-out receipt when `bash scripts/resolve-review-loop.sh --field
+plan_review` resolves to `off`. Enforcer: `scripts/check-phase-review-receipt.js`
 ([references/hetero-loops.md#plan-review-gate--frozen-rubrics](hetero-loops.md#plan-review-gate--frozen-rubrics)).
 
 ### implement
@@ -20,13 +22,11 @@ writes it). Before the first implement, answer the verification contract (驗證
 2. Is this unit essential — would skipping it prevent the final goal?
 3. Does my understanding match the user's stated goal?
 
-Any "no" or "unsure" = blocked; surface to the decision-maker. CEO mode answers them itself and escalates to the
-Board only when the answer is "no" AND the response is a strategic pivot (goal change, scope expansion).
+"no" changes the approach; "unsure" first makes the smallest trial cut. Stop only for an authority boundary or a Goal change.
 
 Drift signals (STOP table) → references/card-relocated.md#drift-signals
 
-Continuous execution: proceed between units without asking "continue?". Stop only for: staging gate, build/test
-failure, a design decision, context near limit.
+Continuous execution: proceed between units without asking "continue?". A design decision: choose and record one line. A build/test failure: fix it. Context near limit: write the handoff, then continue. Stop only for an authority boundary or a Goal change.
 
 ### verify
 
@@ -54,35 +54,26 @@ else keep `--no-verify-first`. Campaign identity requires `engine implement-revi
 <campaign.json>`, which owns the durable ledger/resume. verify-cmd is dispatcher-authored, isolated-worktree,
 read-only expectation.
 
-**Unit advance gate** (M, L, XL) — TaskCreate these five as discrete sub-tasks of the unit task, named verbatim:
-
-- [ ] Goal check: all three verification questions answered "yes"
-- [ ] Tests pass: zero failures
-- [ ] Completeness scan: `bash scripts/completeness-scan.sh` — no placeholder markers or stub implementations
-- [ ] Verifier verdict: the qualified verifier passed this unit (artifacts, not the implementer's report)
-- [ ] Project docs: progress row updated to reflect unit completion
-
-Then commit the unit. CEO mode verifies the gate itself; no user confirmation for passing gates.
+**Unit advance gate** (M, L, XL): affected tests pass — a red introduced by this change is fixed; a red already red at the base is recorded on the fleet task and may proceed (see `skills/quality-pipeline/references/test-policy.md`), the qualified verifier passed this unit (artifacts, not the implementer's report), commit, and write one line on the fleet task.
 
 **Backlog safety** (before deferring anything): affects the final goal ⇒ do NOT defer; goal unreachable without
-it ⇒ do NOT defer; unsure ⇒ ask the user. A passing deferral = one backlog row per
+it ⇒ do NOT defer; unsure ⇒ do not defer, proceed. A passing deferral = one backlog row per
 [`references/backlog-entry.md`](../../../references/backlog-entry.md), evidence at the pointer, unit marked "Deferred".
 
-**Scope expansion** (L, XL — after every unit): new subsystem not in the README, larger public API, estimate
-doubled, or requirements beyond the OKR ⇒ STOP. Board decision (user; CEO escalates): update the README scope
-boundary first, proceed only after explicit approval, record it in the project decision log.
+**Scope expansion** (L, XL — after every unit): new subsystem, larger public API, estimate doubled, or requirements beyond the OKR ⇒ report one line on the fleet task and continue. Stop only for a Goal change, work beyond the grant, or a tier-2 op.
 
 **Leaving the last unit of an urgent M, L or XL session**: `--to code-review`, never `next` (Stage protocol row; XS/S: urgency is a mark only).
 
 ### code-review (the rail writes the stage)
 
-After all units, invoke `autopilot:hetero-review` (code loop) on the full diff, `--phase full --phase-base
-<base_ref>`. Strength = the distinct model families `bash scripts/resolve-review-loop.sh --field
-required_review_families` resolves from risk and roster — low risk defaults to one family with a fresh-context
-reviewer; a shortfall goes through `on_engine_unavailable`, never silently lowered. Gate: `node
-scripts/check-phase-review-receipt.js --ledger <ledger> --phase full --branch <b> --phase-base "$(cat
-<ledger>/phase-full.base)"` exits 0 (SHIP-AS-IS chain or explicit opt-out). `FIX-THEN-SHIP` ⇒ back to `implement`
-(not on the urgent-low path, where each finding opens a new `S` task instead).
+Two merge paths, decided by category, both merged later in `finish-flow` — this step never merges. Shared core, credentials, data migration, root tools: invoke
+`autopilot:hetero-review` (code loop) on the full diff, `--phase full --phase-base <base_ref>`, by a reviewer from a
+different family than the author. Gate: `node scripts/check-phase-review-receipt.js --ledger <ledger> --phase full
+--branch <b> --phase-base "$(cat <ledger>/phase-full.base)"` exits 0 (SHIP-AS-IS, `head_sha` at the branch tip).
+Merge only via `scripts/land-branch.js`; `FIX-THEN-SHIP` ⇒ back to `implement` (not on the urgent-low path, where
+each finding opens a new `S` task instead). All other diffs: review does not block merging; affected tests pass, then
+proceed to `qc-gate`; after `qc-gate` passes, `finish-flow` merges with `git merge --no-ff` (not via
+`land-branch.js`); review in the background after the merge, and a reachable finding opens a fix or a revert.
 
 ### qc-gate
 
@@ -90,16 +81,14 @@ scripts/check-phase-review-receipt.js --ledger <ledger> --phase full --branch <b
 
 | Size | Gate |
 |------|------|
-| XS, S | Project-config gate (default: lint + test); risk flags (money, auth/security, production protocol) ⇒ `autopilot:quality-pipeline` instead. Before committing, check no feature was added beyond the original goal — if one was, stop and ask |
-| M, L, XL | `autopilot:quality-pipeline` (per-size flags from project config), at most 3 fix-review rounds; requires a valid code-review receipt (urgent-low excepted) and, for L/XL, the plan-review receipt |
+| XS, S | Project-config gate (default: lint + test); risk flags (money, auth/security, production protocol) ⇒ `autopilot:quality-pipeline` instead. Before committing, check no feature was added beyond the original goal — if one was, remove it or note it on the fleet task and continue |
+| M, L, XL | `autopilot:quality-pipeline` (per-size flags from project config), at most 3 fix-review rounds; for L/XL, the plan-review receipt. No merge here: after this gate passes, `finish-flow` merges — four categories via `land-branch.js`, others with `git merge --no-ff`, background review after |
 
 A failure loops back to `implement`. XS/S commit after the gate (bug: message states root cause + what was wrong +
 how it is fixed).
 
 ### finish
 
-`node scripts/stage-advance.js --to finish`, then invoke `autopilot:finish-flow`; it owns the size-keyed closing checklist (merge, archive,
-session end, the urgent-low code-review). Never inline it, never mark the parent task done while its sub-tasks are
-pending. CEO mode: every finish sub-task is within DOA — execute all, then report.
+`node scripts/stage-advance.js --to finish`, then invoke `autopilot:finish-flow`; it owns the size-keyed closing checklist (merge, archive, session end, the urgent-low code-review) and writes one result on the fleet task. Never inline it. CEO mode: execute all rows within DOA, then report.
 
 The merge step deletes the local branch, the remote branch, and the matching worktree, then prunes, using the command block marked `finish-hygiene-commands` in `skills/finish-flow/SKILL.md`. Confirm with `bash scripts/finish-hygiene-check.sh "$(git rev-parse --show-toplevel)"` (exit 0: no branch besides trunk `develop` or `main`, no worktree besides the main checkout).

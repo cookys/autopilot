@@ -6417,18 +6417,6 @@
       "relates": []
     },
     {
-      "name": "AUTOPILOT_SUGGEST_COMPACT_STDIN",
-      "kind": "env",
-      "audience": "internal",
-      "class": "test_seam",
-      "default": null,
-      "readers": [
-        "hooks/suggest-compact.js"
-      ],
-      "doc": null,
-      "relates": []
-    },
-    {
       "name": "AUTOPILOT_STOP_TRANSCRIPT_TAIL_BYTES",
       "kind": "env",
       "audience": "internal",
@@ -6867,14 +6855,13 @@
         "hooks/_shared/advisory-sink.js",
         "hooks/context-budget.js",
         "hooks/cost-tracker.js",
-        "hooks/suggest-compact.js",
         "hooks/version-drift-check.js"
       ],
       "doc": "docs/guide/settings-reference.md",
       "relates": [
         "advisory_bridge.mode"
       ],
-      "summary": "inject or sink for all four advisory hooks at once."
+      "summary": "inject or sink for all three advisory hooks at once."
     },
     {
       "name": "AUTOPILOT_ADVISORY_BRIDGE_<HOOK>",
@@ -6887,14 +6874,13 @@
         "hooks/_shared/advisory-sink.js",
         "hooks/context-budget.js",
         "hooks/cost-tracker.js",
-        "hooks/suggest-compact.js",
         "hooks/version-drift-check.js"
       ],
       "doc": "docs/guide/settings-reference.md",
       "relates": [
         "advisory_bridge.<hook>"
       ],
-      "summary": "inject or sink for one hook; <HOOK> is COST_TRACKER, VERSION_DRIFT, CONTEXT_BUDGET or SUGGEST_COMPACT. Beats the global variable."
+      "summary": "inject or sink for one hook; <HOOK> is COST_TRACKER, VERSION_DRIFT or CONTEXT_BUDGET. Beats the global variable."
     },
     {
       "name": "AUTOPILOT_ADVISORY_DEDUPE",
@@ -8815,19 +8801,6 @@
       "summary": "Fleet address (namespace/courier/member, e.g. example/host-a/pm--claude) that receives the card open/close notice. No default: unset or empty sends nothing; \"off\" or \"none\" also sends nothing."
     },
     {
-      "name": "PM_CONSTRAINTS_FILE",
-      "kind": "env",
-      "audience": "user",
-      "group": "ui",
-      "default": null,
-      "readers": [
-        "scripts/open-decision.js"
-      ],
-      "doc": "docs/guide/settings-reference.md",
-      "relates": [],
-      "summary": "Path of the PM constraints file. open-decision.js open --category identity reads the C-442faf8d block (allow_scope, allow_reversible, allow_signals) and refuses with exit 7 a card whose --scope, --reversible and --signals all match it. Unset, unreadable or keys missing: no refusal (fail open, warning on stderr)."
-    },
-    {
       "name": "AUTOPILOT_CARD_MIRROR_DIR",
       "kind": "env",
       "audience": "internal",
@@ -8920,19 +8893,6 @@
       "doc": "docs/guide/settings-reference.md",
       "relates": [],
       "summary": "Set to \"enforce\" to arm strike-based requalification; otherwise strikes are only recorded."
-    },
-    {
-      "name": "AUTOPILOT_SUGGEST_COMPACT",
-      "kind": "env",
-      "audience": "user",
-      "group": "context",
-      "default": "on",
-      "readers": [
-        "hooks/suggest-compact.js"
-      ],
-      "doc": "docs/guide/settings-reference.md",
-      "relates": [],
-      "summary": "Set to \"false\" to turn off the tool-call-count compaction nudge (suggest-compact hook)."
     },
     {
       "name": "AUTOPILOT_SESSION_POLL_WARN",
@@ -13068,19 +13028,6 @@
       "doc": null,
       "relates": [],
       "note": "Comma-separated list of foreman routes the role=foreman rung loop skips (e.g. a retired rung); each route is matched as ,<route>,."
-    },
-    {
-      "name": "AUTOPILOT_GATE_EXEC_TOOLS_TSV",
-      "kind": "env",
-      "audience": "internal",
-      "class": "test_seam",
-      "default": null,
-      "readers": [
-        "hooks/seat-test-direct-log.js"
-      ],
-      "doc": null,
-      "relates": [],
-      "note": "Overrides the gate-exec tools tsv path (/etc/hangar/gate-exec-tools.tsv) that seat-test-direct-log.js reads; the file's mere presence is the hook's only activation signal."
     },
     {
       "name": "AUTOPILOT_HANDOFF_CLEAR_WATCHDOG_S",

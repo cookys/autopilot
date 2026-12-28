@@ -27,7 +27,7 @@ docs/                projects/ (active + archive), plans/, BACKLOG.md, CHANGELOG
 
 - **Severity vocabulary**: `🔴 Critical / 🟠 Major / 🟡 Minor / 🔵 Suggestion` (`think-tank*` skills use lowercase `critical / important / minor` risk tags).
 - **No hardcoded dispatch metadata** in skill files. Use `scripts/resolve-dispatch.sh` to map role → `{model, mode, agent}` JSON.
-- **Prefer scripts over LLM judgment** for mechanical work (regex scans, JSON parsing, diff filtering). When you write a new script, list it in `docs/dev/scripts-index.md` and the relevant skill's "Available Scripts" table.
+- **Prefer scripts over LLM judgment** for mechanical work (regex scans, JSON parsing, diff filtering). When you write a new script, list it in `docs/scripts-inventory.md` and `docs/dev/scripts-index.md`; add a reference-doc or `SKILL.md` entry only when that skill actually calls it.
 
 ## Change Policy (autopilot-added)
 
@@ -99,12 +99,11 @@ These bind ANY depth-0 controller driving this repo.
 - Env vars and the command consuming them go in the SAME shell invocation; exports do not survive across tool calls.
 - Prefer one blocking wait over polling loops; polling burns context and forces compaction.
 - A background agent parked on its own child is NOT auto-woken: on the child's completion, cross-check via the dispatcher's status query (never the agent's self-report), then wake it explicitly to harvest, advance, and not park again; budget a wake at every phase boundary.
-- Never dispatch background work you cannot be woken for: use the harness's background notification or an armed self-polling wake, never a bare detached process.
+- Never dispatch background work you cannot be woken for: use the harness's background notification or `fleet watch`, never a bare detached process.
 - Before ANY git state operation (not only merge or `worktree remove`), pin an absolute path or start with `cd <repo-root> &&`; verify a worktree still exists (`git worktree list`) before resuming an agent into it.
 - Source-plan phases are not execution phases: normalise into a bounded deliverable DAG (default max 8); tests, review seats, repair generations and doc sync are gates INSIDE a deliverable. Each deliverable binds source plan/rubric, dependencies, acceptance command, resource reservation and gate-attempt budget; total reservations stay under the Mission ceiling.
 - Repair a failure inside its original deliverable; never add a phase to hide a retry; a new branch/session/ticket/model must NOT reopen an unresolved Mission's lineage, graph or budget without a reconciled terminal receipt. If the tracker row count equals the sum of all source-plan phase counts, stop: document segmentation has been mistaken for execution segmentation.
 - Judge failed test files only from the runner's Summary section (the `❌ N / M test files FAILED:` list) or a file's own `PASS` line, never `grep FAIL` over a log; cross-check suspect output against the same log section in a known-green run.
-- GitHub Actions `run:` steps default to `bash -e {0}` with NO pipefail: steps that pipe a test command need explicit `shell: bash` or `set -o pipefail`; verify by intentionally breaking one test and confirming CI goes red.
 
 ---
 

@@ -1,35 +1,35 @@
 {
-  "schema_version": 1,
-  "inventory_sha256": "5ee7b70d86cb08a7c5a0186667def1fdc8ceeb938d6ccedc32a2ac0668e9c50b",
-  "source_manifest_sha256": "5ba748b8e81e63b7c9278375385cdc9e84c22932ca7b31d8e7c96eb084784caa",
-  "source_map_sha256": "ede8e180aed5d4eb85d8e90a3d81afa49b79ae5a5c9c56de288f9a40fe65ea79",
-  "hook_classes_sha256": "4f2d4da71b9e84956d835d32812ad54a762614c12634ab3a13c734642a923f1e",
-  "rule_migration_sha256": "e35297ccb907532f35246833b726d0bb47fbbc9de197c04c02a94f3ef656e3ea",
-  "guided_compatibility_sha256": "819a1253cf41a2a208a39739a4bdfcc49d2c89da614910adf15f2a3eaf667212",
-  "guided_dispositions_sha256": "425c4c7ad2646f4714409a7053693225531b753d4ee3e2558ba0866196629020",
-  "category_totals": {
-    "core": 124,
-    "guided": 99,
-    "autonomous": 12,
-    "assurance": 52,
-    "topology": 113,
-    "obsolete": 0
+ "schema_version": 1,
+ "inventory_sha256": "cbf403e5b204a28be7d0898283bf02f7376db3ccb64bb3a4f42e425ca7bae398",
+ "source_manifest_sha256": "5ba748b8e81e63b7c9278375385cdc9e84c22932ca7b31d8e7c96eb084784caa",
+ "source_map_sha256": "ede8e180aed5d4eb85d8e90a3d81afa49b79ae5a5c9c56de288f9a40fe65ea79",
+ "hook_classes_sha256": "d5c6e69c50a21b31a0de5bd49ad9616962395b7a91ff788c488d9a33aa41e632",
+ "rule_migration_sha256": "4e10558b35c02b0c1843de1a4cc60bd76433fd28e344d335a5c85cf1c2dc4e94",
+ "guided_compatibility_sha256": "819a1253cf41a2a208a39739a4bdfcc49d2c89da614910adf15f2a3eaf667212",
+ "guided_dispositions_sha256": "112a71ff3bdc0da6a7e10b6e3990cd7759b3a2912be34dc2778c3be00284b86b",
+ "category_totals": {
+  "topology": 116,
+  "core": 108,
+  "guided": 73,
+  "assurance": 37,
+  "autonomous": 12,
+  "obsolete": 0
+ },
+ "core": {
+  "path": "profiles/core.md",
+  "sha256": "96e782ce943648535249dee6703ae33156da7913b66b62080e09a2480e84c22e",
+  "bytes": 374
+ },
+ "profiles": {
+  "guided": {
+   "path": "profiles/guided.md",
+   "sha256": "ad6e8ad38eb920d96c9ea4d96c53a1387d9f856158f7b0a1d085fc7b5f9c8d31",
+   "bytes": 531
   },
-  "core": {
-    "path": "profiles/core.md",
-    "sha256": "96e782ce943648535249dee6703ae33156da7913b66b62080e09a2480e84c22e",
-    "bytes": 374
-  },
-  "profiles": {
-    "guided": {
-      "path": "profiles/guided.md",
-      "sha256": "ad6e8ad38eb920d96c9ea4d96c53a1387d9f856158f7b0a1d085fc7b5f9c8d31",
-      "bytes": 531
-    },
-    "autonomous": {
-      "path": "profiles/autonomous.md",
-      "sha256": "c82b632ed836639d0cd7f2e554c854b7ce04ded32f31970481817f6593b26cdb",
-      "bytes": 418
-    }
+  "autonomous": {
+   "path": "profiles/autonomous.md",
+   "sha256": "c82b632ed836639d0cd7f2e554c854b7ce04ded32f31970481817f6593b26cdb",
+   "bytes": 418
   }
+ }
 }

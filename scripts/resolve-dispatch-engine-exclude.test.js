@@ -40,8 +40,8 @@ const NO_ROW_CONFIG = writeFixture('override-empty.md', '| Role | Model | Mode |
 const EMPTY_CFG = writeFixture('cfg-empty.json', '{}\n');
 const KIMI_CFG = writeFixture('cfg-kimi.json',
   JSON.stringify({ dispatch: { engine_exclude: ['kimi'] } }) + '\n');
-const QWEN_CFG = writeFixture('cfg-qwen.json',
-  JSON.stringify({ dispatch: { engine_exclude: ['qwen4'] } }) + '\n');
+const GLIMMER_CFG = writeFixture('cfg-glimmer.json',
+  JSON.stringify({ dispatch: { engine_exclude: ['glimmer-1.5'] } }) + '\n');
 
 // Strip ambient host variables that could shift the chain before the paths under
 // test (a private lane would refuse the kimi row at the private-model-ok gate; a
@@ -114,23 +114,28 @@ test('exclusion list set: resolve result contains no kimi; the override row fall
   assert.doesNotMatch(got.stdout, /kimi/i);
   const seat = lastJson(got.stdout);
   assert.equal(seat.source, 'default');
-  assert.equal(seat.model, 'qwen4-a3b');
+  assert.equal(seat.model, 'glimmer-1.5');
   assert.match(got.stderr, /excluded engine/i);
 });
 
 test('exclusion list set: excluded default seat exits 3 with a reason (legacy and tree)', () => {
   for (const args of [['--role', 'implementer'], ['--role', 'implementer', '--tree']]) {
-    const got = run(args, { AUTOPILOT_CONFIG_FILE: QWEN_CFG });
+    const got = run(args, { AUTOPILOT_CONFIG_FILE: GLIMMER_CFG });
     assert.equal(got.rc, 3, args.join(' '));
     assert.match(got.stderr, /engine_excluded/, args.join(' '));
-    assert.doesNotMatch(got.stdout, /kimi|Qwen4/i, args.join(' '));
+    assert.doesNotMatch(got.stdout, /kimi|glimmer/i, args.join(' '));
   }
 });
 
 test('explicit --engine is not filtered (documented boundary)', () => {
-  const got = run(['--role', 'implementer', '--engine', 'qwen4'], { AUTOPILOT_CONFIG_FILE: QWEN_CFG });
+  // The glimmer row reads its gateway URL from url_env; a sink URL is enough
+  // for the resolve-time readiness check (no network call happens here).
+  const got = run(['--role', 'implementer', '--engine', 'glimmer-1.5'], {
+    AUTOPILOT_CONFIG_FILE: GLIMMER_CFG,
+    AUTOPILOT_ENDPOINT_LLMGW_URL: 'http://127.0.0.1:9/v1',
+  });
   assert.equal(got.rc, 0);
-  assert.equal(lastJson(got.stdout).model, 'qwen4-a3b');
+  assert.equal(lastJson(got.stdout).model, 'glimmer-1.5');
 });
 
 // ── Hard error: a malformed list is never silently ignored ───────────────────

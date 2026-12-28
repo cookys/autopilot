@@ -85,4 +85,36 @@ run_hook dirty-protected-paths.js 'not json'
 assert_eq 0 "$__RUN_EXIT" "garbage stdin exit 0 (fail-open)"
 assert_eq "" "$__RUN_STDOUT" "garbage stdin: silent"
 
+# 11. scan throttle (ticket 01MASS4PA7WS9JVMVZZHWRRP2Q): the second call within the interval
+#     runs NO git at all (a fake git on PATH counts every invocation, rev-parse included);
+#     past the interval the scan happens again.
+unset AUTOPILOT_DIRTY_TREE_INTERVAL_MINUTES
+mkdir -p "$TEST_TMP/gitbin"
+printf '%s' "$(command -v git)" > "$TEST_TMP/real-git"
+cat > "$TEST_TMP/gitbin/git" <<'SH'
+#!/bin/sh
+printf 'x\n' >>"$GIT_COUNT"
+exec "$(cat "$GIT_REAL")" "$@"
+SH
+chmod +x "$TEST_TMP/gitbin/git"
+export GIT_COUNT="$TEST_TMP/git.count" GIT_REAL="$TEST_TMP/real-git"
+: > "$GIT_COUNT"
+printf 'a\n' > "$REPO/src/a.js"; printf 'b\n' > "$REPO/src/b.js"; printf 'c\n' > "$REPO/src/c.js"
+PATH="$TEST_TMP/gitbin:$PATH" run_hook dirty-protected-paths.js "$(payload s8)"
+assert_contains "$__RUN_STDOUT" '"systemMessage"' "scan throttle: first call reminds"
+assert_neq 0 "$(grep -c . "$GIT_COUNT" | tr -d ' ')" "scan throttle: first call runs git"
+: > "$GIT_COUNT"
+PATH="$TEST_TMP/gitbin:$PATH" run_hook dirty-protected-paths.js "$(payload s8)"
+assert_eq "" "$__RUN_STDOUT" "scan throttle: second call within the interval is silent"
+assert_eq 0 "$(grep -c . "$GIT_COUNT" | tr -d ' ')" "scan throttle: second call runs no git"
+now_s=$(date +%s); old_ms=$(( (now_s - 1860) * 1000 ))
+for f in "$AUTOPILOT_LIVE_DIR"/dirty-tree-reminder/*.json; do
+  [ -f "$f" ] || continue
+  sed -i "s/\"last_scanned_at\":[0-9]*/\"last_scanned_at\":$old_ms/; s/\"last_warned_at\":[0-9]*/\"last_warned_at\":$old_ms/" "$f"
+done
+: > "$GIT_COUNT"
+PATH="$TEST_TMP/gitbin:$PATH" run_hook dirty-protected-paths.js "$(payload s8)"
+assert_contains "$__RUN_STDOUT" '"systemMessage"' "scan throttle: past the interval it reminds again"
+assert_neq 0 "$(grep -c . "$GIT_COUNT" | tr -d ' ')" "scan throttle: past the interval git runs again"
+
 finalize_test

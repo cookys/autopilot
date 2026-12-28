@@ -174,7 +174,7 @@ test('perTurn counts injection bytes keyed by normalized session_id', t => {
   const at = new Date(Date.now() - 60000).toISOString();
   fs.writeFileSync(path.join(dir, 'hook-log.jsonl'), [
     { at, hook: 'lane-misroute-guard', decision: 'allow', event: 'UserPromptSubmit', session_id: 'sid-only', turn_id: 1, additionalContextBytes: 15 },
-    { at, hook: 'pm-intake-a', decision: 'allow', event: 'UserPromptSubmit', session_id: 'sid-only', turn_id: 1, systemMessageBytes: 5 }
+    { at, hook: 'session-mode-refresh', decision: 'allow', event: 'UserPromptSubmit', session_id: 'sid-only', turn_id: 1, systemMessageBytes: 5 }
   ].map(r => JSON.stringify(r)).join('\n'));
   const env = { HOME: home, AUTOPILOT_LIVE_DIR: path.join(home, 'live'), PATH: process.env.PATH };
   const report = JSON.parse(execFileSync(process.execPath, [path.join(__dirname, 'hook-member-stats.js'),

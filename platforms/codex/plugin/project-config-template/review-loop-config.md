@@ -50,6 +50,13 @@ resolver still exits 3 only when this roster or the repo file cannot be read. No
 
 Every roster change adds a block here: date, reason, who ruled.
 
+**2026-12-27.** Defaults move to the local tiered implementer and the codex reviewer (PM, fleet 01MASS4PA7WS9JVMVZZHWRRP2Q).
+
+* `implementer` becomes `glimmer-1.5` on `cc-shim` (endpoint `llmgw`). This roster has no size tiers; the routing table's size order (`scripts/lib/routing-table.json` `local_first.size_model_order`) carries the tiering — S `qwen4-a3b`, M `glimmer-1.5` (this seat's default), L `GLM-5.3-Flash` — and when no local endpoint answers, the implementer retreats to `gpt-6.1-terra` on `codex`.
+* `reviewer` becomes `gpt-6.1-terra` on `codex`. When the author is codex family, the family-conflict fallback now takes `gemini-4-neon-high`/high@agy first (`reviewer_fallback_preference` and its low-risk twin).
+* The local qwen reviewer seat (`Qwen3.8-27B-QUASAR-NVFP4` on `qwen_local`) and the cloud codex implementer (`gpt-6.1-sol`) leave the shipped seats. The terminal `qc_panel` is unchanged.
+* `allow_same_runner_dual_seat` flips to `on`: every local implementer engine rides `cc-shim`, the same rail as the `verification_author` GLM seat (different endpoint and vendor: `llmgw` vs `glm`), so the runner-axis binary gate would refuse the ruled seat combination.
+
 **2026-11-14.** Retire qoderclicn (free period ended 2026-11-01, unused 14 days, PM 01M7BHHF).
 
 * `verification_author` becomes `GLM-5.3` on `cc-shim` (endpoint `glm`, effort `high`); `qoderclicn` is removed from all runner enums and tables.
@@ -154,22 +161,22 @@ Ruled by the PM (Q1 of the roster-single-source design, go 2026-11-06).
 
 ## Settings
 
-- reviewer_engine: Qwen3.8-27B-QUASAR-NVFP4
+- reviewer_engine: gpt-6.1-terra
 - reviewer_effort: default
-- reviewer_runner: anthropic-compatible
-- reviewer_endpoint: qwen_local
+- reviewer_runner: codex
+- reviewer_endpoint:
 - reviewer_on_engine_unavailable: cloud-fallback
 - reviewer_cloud_fallback_rung: gemini-helium-high/high@agy
 - reviewer_limitation:
 - reviewer_limitation_required: false
 - reviewer_engine_low_risk:
 - reviewer_effort_low_risk:
-- implementer_engine: gpt-6.1-sol
+- implementer_engine: glimmer-1.5
 - implementer_effort: high
-- implementer_runner: auto
+- implementer_runner: cc-shim
 - implementer_ladder: auto
 - ladder_start_rung_judgment: 0
-- implementer_endpoint:
+- implementer_endpoint: llmgw
 - verification_author_present: true
 - verification_author_engine: GLM-5.3
 - verification_author_runner: cc-shim
@@ -179,8 +186,8 @@ Ruled by the PM (Q1 of the roster-single-source design, go 2026-11-06).
 - cloud_fallback_rung:
 - on_family_conflict: fallback
 - review_fresh_context: on
-- reviewer_fallback_preference: gemini-helium-high, grok-4.7, GLM-5.3, claude-opus-5-5-medium
-- reviewer_fallback_preference_low_risk: gemini-helium-high, grok-4.7, GLM-5.3, claude-opus-5-5-medium
+- reviewer_fallback_preference: gemini-4-neon-high, gemini-helium-high, grok-4.7, GLM-5.3, claude-opus-5-5-medium
+- reviewer_fallback_preference_low_risk: gemini-4-neon-high, gemini-helium-high, grok-4.7, GLM-5.3, claude-opus-5-5-medium
 - loop_max_rounds: 5
 - loop_convergence_verdict: SHIP-AS-IS
 - spec_review: on
@@ -214,7 +221,7 @@ Ruled by the PM (Q1 of the roster-single-source design, go 2026-11-06).
 - unknown_budget_u1: 2
 - unknown_budget_u2: 1
 - unknown_budget_u3: 1
-- allow_same_runner_dual_seat: off
+- allow_same_runner_dual_seat: on
 - cn_models: allow
 
 > **`cn_models`** (`allow` default, `deny`): a project that must not use Chinese

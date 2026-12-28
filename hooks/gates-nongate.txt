@@ -28,7 +28,6 @@ per-turn-gate-subagent
 plan-gap-hint
 plan-receipt
 pm-backlog-stop-gate
-pm-intake-a
 pm-output-cap
 pm-p0-stop-gate
 post-tool-chain
@@ -36,7 +35,6 @@ redo-on-reject
 reload-watch
 rolling-input-record
 runs-watch-autostart
-seat-test-direct-log
 secret-output-redact
 session-handoff
 session-mode-end
@@ -49,7 +47,6 @@ state-checkpoint
 stop-aggregator
 subagent-fleet-task
 subagent-refill
-suggest-compact
 task-boundary-clear
 test-runner
 unmerged-ship-advisory

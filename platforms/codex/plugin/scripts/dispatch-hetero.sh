@@ -17216,7 +17216,7 @@ if [ "$WORKTREE_REUSED" -eq 0 ] && [ "$WORKTREE_MANAGED" -eq 1 ]; then
   _wt_budget_reconcile_and_count "$_wt_repo_root" "$_wt_common_dir" "$WORKTREE_ROOT_RUN_ID" \
     || die_precondition "cannot reconcile worktree creation state"
   _wt_budget_limit="$(bash "$SELF_DIR/resolve-worktree-teardown.sh" --field max_leaf_worktrees_per_root 2>/dev/null || true)"
-  [[ "$_wt_budget_limit" =~ ^[0-9]+$ ]] || _wt_budget_limit=4
+  [[ "$_wt_budget_limit" =~ ^[0-9]+$ ]] || _wt_budget_limit=8
   if [ "$WT_BUDGET_COUNT" -ge "$_wt_budget_limit" ]; then
     exec {WT_BUDGET_LOCK_FD}>&-
     WT_BUDGET_LOCK_FD=""

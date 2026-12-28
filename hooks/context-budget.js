@@ -7,8 +7,8 @@
  * splitting at thresholds. Born of the 2026-07-14 transcript study: 96%+ of
  * all tokens were cache_read on ever-growing depth-0 sessions (1.12B-token
  * single session worst case) — context cost ≈ length × remaining messages,
- * quadratic in session length. suggest-compact counts tool calls (a proxy);
- * this hook reads the actual curve.
+ * quadratic in session length. The removed suggest-compact hook counted tool
+ * calls (a proxy); this hook reads the actual curve.
  *
  * Tiers (defaults; override via ~/.autopilot/config.json context_budget
  * {t1,t2,step,mode} (t1 is parse cadence only) or env AUTOPILOT_CONTEXT_BUDGET_T1/T2/STEP/MODE):
@@ -546,7 +546,7 @@ function liveTotalOf(cw, window) {
 
     let payload = {};
     // fd 0, not '/dev/stdin': the device path throws ENXIO under piped spawns
-    // (#6305 — the same trap documented in suggest-compact.js).
+    // (#6305 — the same trap that broke the removed suggest-compact hook).
     try { payload = JSON.parse(fs.readFileSync(0, 'utf8')); } catch { /* fail-open */ }
     // Depth-0 only: subagent fires carry agent_id (SPIKE-1) and would read the
     // PARENT transcript anyway — a T2 exit-2 there would inject the handoff

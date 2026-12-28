@@ -32,7 +32,7 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 # Safe built-in defaults (all-off seam)
 DEF_HOOK=""
-DEF_MAX_LEAVES="4"
+DEF_MAX_LEAVES="8"
 
 FIELD=""
 while [[ $# -gt 0 ]]; do

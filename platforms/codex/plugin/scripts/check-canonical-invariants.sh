@@ -273,10 +273,9 @@ check_repeat "size-bump-command" \
   "skills/dev-flow/SKILL.md" \
   "skills/ceo-agent/SKILL.md"
 
-# reference #2 — ceo-agent references dev-flow's canonical Scope Completeness Audit heading.
-check_reference "ceo-agent→dev-flow/ScopeCompletenessAudit" \
-  "skills/ceo-agent/SKILL.md" "**Scope Completeness Audit**" \
-  "skills/dev-flow/SKILL.md" "#### Scope Completeness Audit (MANDATORY before phase TaskCreate)"
+# reference #2 retired (r12j): ceo-agent deliberately dropped its "**Scope Completeness
+# Audit**" cross-ref anchor; the dev-flow heading remains but the ceo-agent side of the
+# pair no longer exists to pin.
 
 # reference #3 — reviewer references blind-dispatch's verifier-isolation section.
 check_reference "reviewer→blind-dispatch/VerifierIsolation" \

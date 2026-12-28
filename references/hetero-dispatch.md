@@ -713,7 +713,7 @@ An explicitly managed dispatch admits that root durably before publishing a
 pending record or creating a branch/worktree. A direct one-shot dispatch with
 no explicit worktree root keeps the legacy cleanup path and does not create
 lifecycle authority as a side effect.
-`max_leaf_worktrees_per_root` (default `4`) limits simultaneous retained
+`max_leaf_worktrees_per_root` (default `8`) limits simultaneous retained
 schema-2 leaves for that identity; repository lifecycle locking serializes
 admission, reconciliation, scan, and reap. A budget rejection is a
 pre-spend `precondition_failed`, not permission to create another root id.

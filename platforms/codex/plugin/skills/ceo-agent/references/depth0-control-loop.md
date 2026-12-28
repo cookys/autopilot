@@ -33,15 +33,17 @@ node <plugin>/scripts/session-mode.js set --level l3 --entry-level lN \
   --fallback precondition_failed --repo-root <repo>
 ```
 
-This command must complete before TaskCreate, branch, worktree, runner, model, or inline
+This command must complete before branch, worktree, runner, model, or inline
 implementation effects. `READY` is required in enforce mode. `SHADOW` records `admitted` and
 `would_block` but is not authority. `LEGACY` preserves off-mode execution. Corrupt, expired,
 absent, or foreign prior session markers are observations only and can never replace the fresh
 policy/graph/source check.
 
+unit record — first post-admission step: record one implementation unit per admitted graph node on the fleet task before any branch, worktree, runner, model, or inline implementation effect.
+
 Source `Phase`/`P0..PN` headings, modules, tests, verification authoring, reviewer seats, and
 retries are provenance/coverage or gates inside caller-authored bounded deliverables. Only
-admitted graph nodes become implementation TaskCreates. A fallback, failed test, review round,
+admitted graph nodes become implementation units recorded on the fleet task. A fallback, failed test, review round,
 or repair consumes the same node's gate-attempt budget; it cannot create a new node or reset
 admission. Routing admission is not the durable Mission grant: forward its exact policy/graph
 binding into `mission prepare`/`grant` when that runtime is active, without inventing lineage,
@@ -61,12 +63,11 @@ arms these hooks:
   violation — dispatch instead. Subagents/foremen pass (hook payload identity).
 - **run-approval-gate** (only when `run_approval.mode=ask-once`): turns the run's FIRST
   depth-0 `Task`/`Agent` into a one-time permission ask. See "One confirmation per run".
-- **context-budget**: measures the REAL context size. Once T1 (100k) has fired,
-  depth-0 MUST checkpoint + `autopilot:handoff` at the next deliverable boundary
-  (after a merged unit / qc verdict) and continue in a fresh session — context
-  cost ≈ length × remaining messages, quadratic in session length (2026-07-14
-  transcript study: 96%+ of tokens were cache_read on unsplit depth-0 sessions).
-  At T2 (150k) stop taking on new work and hand off NOW.
+- **context-budget**: measures the REAL context size; its tier thresholds are
+  computed by `hooks/context-budget.js` from the live window and the auto-compact
+  point — the operator threshold is the ~350k auto-compact, not a fixed 100k/150k.
+  After auto-compact, continue the run; restart in a fresh session only when
+  genuinely wedged.
 
 Under an active l5/l6 marker, write and author dispatch on the consuming repo are
 CONTRACT-GATED (v2.32.36) — this is the session-mode control-loop boundary contract, not
@@ -111,11 +112,8 @@ merge authority, and it is absent on non-CC hosts — never a dependency of the 
 - Pick a wall-clock deadline and a round cap before dispatch (a small fixed
   default, e.g. 30 min / 3 rounds, scaled to task size). **Token-estimate budget
   is deferred** (needs a counting source — Open Q3).
-- Arm the deadline with a **one-shot background Bash**, not a Monitor sleep loop —
-  e.g. `Bash(command: "sleep 1800; echo DEADLINE_HIT", run_in_background: true)`;
-  when the `DEADLINE_HIT` notification wakes you, `TaskStop` the foreman if still
-  running. (Kill the background timer once the foreman returns normally, else it
-  fires a harmless stale event at the cap.) The wall-clock itself is plain
+- Arm the deadline with `fleet watch` (with `timeout_s`), bound to the fleet task;
+  when it wakes you, `TaskStop` the foreman if still running. The wall-clock itself is plain
   depth-0 timing (no new primitive). Foremen must not use this timer to wait on
   leaves.
 - **On timeout or cap-hit, judge by git artifacts BEFORE acting.** Read the foreman
@@ -138,10 +136,12 @@ never hand-type the policy): this
 auto-wakeup path only runs when the resolved key is `solo-fallback` or
 `wait-reset`. Under `cloud-fallback` (the shipped default, which retreats only
 on `endpoint_busy`/`endpoint_unreachable` along `routing-table.json (pace)` `priority.implementer`
-and never retreats to `codex`) or explicit `ask`, the run stops at the quota death
-and escalates to the user immediately — report which engine died and the parsed
-reset time if available; do **not** schedule a wakeup or silently fall back to
-inline/`--solo` labor on the expensive depth-0 session model.
+and never retreats to `codex`) or explicit `ask`, quota death does not pause the
+run: this turn, switch to the next engine in the engine table
+([`references/model-routing.md`](../../../references/model-routing.md)) and record
+on the task the original engine, the verbatim error text, and which engine took
+over; do **not** silently fall back to inline/`--solo` labor on the expensive
+depth-0 session model.
 
 This path is only for **quota/session-limit death** (session model usage/quota hit).
 It is distinct from `failure`/`killed` code-death recovery in §2; quota-reset
@@ -163,10 +163,8 @@ Use this 7-step recovery sequence:
    where `buffer_secs` avoids exact-boundary wake and `jitter_secs` reduces herd
    collisions on shared accounts.
 4. Schedule the wakeup using one of the real wakeup primitives:
-   - Primary: one-shot `Bash(run_in_background: true)` timer, e.g.
-     `Bash(command: "sleep ${delay}; echo QUOTA_WAKEUP", run_in_background: true)`
-     — the host task-notification wakes the session; do not Monitor-loop or
-     poll from a live turn.
+   - Primary: `fleet watch` with `timeout_s` set to the delay, bound to the fleet task
+     — it wakes the session; do not poll from a live turn.
    - Alternate portability path: `"/loop"` with a self-throttled checkpointed prompt
      that waits until `now >= wake_at` before leaving reset mode.
 5. On wakeup, run the **separate probe budget** first against the endpoint that maps to
@@ -199,7 +197,7 @@ a JSON outcome.
 | `dirty` | Escalate (worker committed then left the tree dirty — not reviewable). |
 | `failure` | Escalate (clean commit but abnormal exit — run not trustworthy). |
 | `question_suspected` | Escalate (worker likely paused on a clarifying question). |
-| `precondition_failed` | **Gated on `on_engine_unavailable`** (from `resolve-review-loop.sh`): `cloud-fallback` (default) / `ask` / `wait-reset` → escalate to the user (record in ledger; do **not** auto-`--solo`); `solo-fallback` → run `session-mode.js set --level l3 --entry-level lN --fallback precondition_failed --repo-root <repo>` and fall back inline only if the same Mission admission digest remains. For `/l5`/`/l6` this is a `dispatch-hetero.sh` JSON status; for native `/l4` it is any `Agent()` call failure (a tool error, not JSON). |
+| `precondition_failed` | **Gated on `on_engine_unavailable`** (from `resolve-review-loop.sh`): `cloud-fallback` (default) / `ask` / `wait-reset` → this turn switch to the next engine in the engine table ([`references/model-routing.md`](../../../references/model-routing.md)), recording the original engine, the verbatim error, and the takeover engine (record in ledger; do **not** auto-`--solo`); `solo-fallback` → run `session-mode.js set --level l3 --entry-level lN --fallback precondition_failed --repo-root <repo>` and fall back inline only if the same Mission admission digest remains. For `/l5`/`/l6` this is a `dispatch-hetero.sh` JSON status; for native `/l4` it is any `Agent()` call failure (a tool error, not JSON). |
 | `killed` (budget cap — CEO state, not a script status) | Escalate (see §1). |
 | `failed`/`killed` (foreman died before normal outcome emission) | run `run-ledger.sh resume --ledger <path> --run-id <run_id> --idempotency-key <key>` and let it perform recovery: locate last ledger stage, bump generation (`stage-acquire --allow-reopen`), hold resource lock, reconcile by `stage-reconcile` before any redo, adopt git-truth when available, and report `review_round_owed`. If `status=already_applied`, caller must treat as a true no-op recovery replay. On `quarantined`/D resources, resume must refuse the old resource and request a new resource path. |
 
@@ -534,14 +532,14 @@ drives the batch. The deterministic git/artifact/merge/telemetry/reap rails live
 [`scripts/dispatch-batch.sh`](../../../scripts/dispatch-batch.sh) (full contract:
 [`references/batch-dispatch.md`](../../../references/batch-dispatch.md)); the loop below
 is the harness-only half a shell cannot do (it holds N `agentId`s and uses
-`Agent`/`Monitor`/`TaskStop`, which are **not shell-callable**).
+`Agent`/`fleet watch`/`TaskStop`, which are **not shell-callable**).
 
 ```
 CEO depth-0 loop (clock owner)
 ├─ 1. dispatch-batch.sh plan  → ENFORCE single-base; collision-safe branches; advisory propose
 ├─ 2. telemetry t_dispatch    → start the Amdahl clock
 ├─ 3. Agent(run_in_background, isolation:"worktree") ×N  → hold N agentIds (one per unit)
-├─ 4. Monitor for all-N completion (or budget cap → TaskStop ALL + escalate)
+├─ 4. Wait for all-N completion via fleet watch / task notifications (or budget cap → TaskStop ALL + escalate)
 ├─ 5. telemetry t_all_committed
 ├─ 6. dispatch-batch.sh verify  → per-unit outcome table + ALL-OR-NOTHING verdict
 │        any non-committed OR undeclared touch ⇒ TaskStop survivors, GC worktrees, ESCALATE
@@ -652,7 +650,7 @@ machine-local `~/.autopilot/config.json`, and never touches a version-controlled
   `--base "$(git rev-parse HEAD)"` to `dispatch-hetero.sh` instead.
 - **`git worktree prune` alone is a no-op** on an on-disk worktree — `remove
   --force` first.
-- **Cross-platform**: `/lN`, `Agent(run_in_background)`, `TaskStop`, and `Monitor`
+- **Cross-platform**: `/lN`, `Agent(run_in_background)`, `TaskStop`, and `fleet watch`
   are Claude-Code-deep. On other agents the front-door may degrade to `--solo`
   (inline CEO), but it still runs the same Mission routing admission first. Only the
   offload topology depends on the CC primitives.

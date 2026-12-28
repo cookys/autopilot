@@ -33,9 +33,9 @@ Role name, model, and mode for `resolve-dispatch` live in `scripts/lib/routing-t
 | Role | Model | Mode | Rationale |
 |------|-------|------|-----------|
 | **planner** | sonnet | plan |  |
-| **reviewer** | gemini-4-neon-high | plan |  |
+| **reviewer** | gpt-6.1-terra | plan |  |
 | **debugger** | opus | plan |  |
-| **implementer** | qwen4-a3b | default |  |
+| **implementer** | glimmer-1.5 | default |  |
 | **foreman** | gpt-6.1-terra | default |  |
 | **deep-reasoner** | opus | plan |  |
 | **fast-worker** | sonnet | default |  |
@@ -161,7 +161,7 @@ Based on benchmark (2026-04-13, 90 runs, 10 real cases, 6 providers):
 
 ```bash
 scripts/resolve-dispatch.sh --role implementer --tree
-# {"model":"qwen4-a3b","mode":"default","agent":"","runner":"cc-shim","endpoint":"qwen4_35b_local","sandbox":"bwrap","table":"tree","source":"default"}
+# {"model":"glimmer-1.5","mode":"default","agent":"","runner":"local","endpoint":"llmgw","sandbox":"bwrap","fallback":{"model":"gpt-6.1-terra","runner":"codex","effort":"medium"},"table":"tree","source":"default"}
 scripts/resolve-dispatch.sh --role manager --tree
 # MANAGER_NOT_DISPATCHABLE (exit 3) — Amendment 11 enforced at the tool layer
 ```
@@ -178,7 +178,7 @@ so routing economy is auditable, not assumed.
 | **Fable escalation triggers** | — | ONLY: top-fork adjudication, panel-dissent arbitration, DOA setting/changes, Board interface. Everything else never reaches Fable |
 | **Sub-orchestrator** (depth 1) | opus/sonnet-class | Absorbs sub-decisions; DOA-bounded |
 | **Planner / researcher** | sonnet-class | Existing routing default unchanged (see Default Routing Table above) |
-| **Implementer** | grok-4.7 low | Unset engine (legacy and --tree). An explicit project row still wins. Load route above 70% Claude 5H is unchanged |
+| **Implementer** | glimmer-1.5 (local llmgw) | Unset engine (legacy and --tree). Size order (local_first.size_model_order): S qwen4-a3b, M glimmer-1.5, L GLM-5.3-Flash; when no local endpoint answers the implementer retreats to gpt-6.1-terra (codex). An explicit project row still wins. Load route above 70% Claude 5H is unchanged |
 | **QC panel judges** | flash/haiku-class, cross-family | PoLL evidence: panels of small judges beat a single large judge at ~1/7 cost — cheap judges are the design, not a compromise |
 | **Synthesizer** | deterministic script + haiku-class pass | Merge is mechanical; judgment already happened upstream |
 

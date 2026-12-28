@@ -84,7 +84,7 @@ test_leaf_budget_bounds() {
     for value in 0 33 banana; do
         echo "- max_leaf_worktrees_per_root: $value" > "$config"
         output=$(WORKTREE_TEARDOWN_CONFIG_OVERRIDE="$config" bash "$REPO_ROOT/scripts/resolve-worktree-teardown.sh" --field max_leaf_worktrees_per_root)
-        assert_eq "4" "$output" "invalid leaf budget $value should fail closed"
+        assert_eq "8" "$output" "invalid leaf budget $value should fail closed"
     done
 }
 

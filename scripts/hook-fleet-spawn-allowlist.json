@@ -115,11 +115,6 @@
     "reason": "Stop aggregator member: cachedFleetRead plus execFile for the uncached branch, one leftMs budget (reads)"
   },
   {
-    "file": "pm-intake-a.js",
-    "sites": 2,
-    "reason": "UserPromptSubmit PM seat: resolveFleetSeat (cached whoami); the spawnSync(bin) line runs the PM intake binary, not fleet"
-  },
-  {
     "file": "pm-p0-stop-gate.js",
     "sites": 1,
     "reason": "Stop aggregator member: `tasks --all --json` through cachedFleetRead (shared TTL cache)"

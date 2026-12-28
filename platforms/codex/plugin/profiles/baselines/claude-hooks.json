@@ -125,12 +125,6 @@
             "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/proc-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/bg-quiet-sweep.js",
             "timeout": 2,
             "onFailure": "continue"
-          },
-          {
-            "type": "command",
-            "command": "sh ${CLAUDE_PLUGIN_ROOT}/hooks/pm-intake-a.sh",
-            "timeout": 8,
-            "onFailure": "continue"
           }
         ]
       },
@@ -152,7 +146,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh post-tool-chain --pre opt-in-multiplexer lease-progress-emit bash-workdir-prefix cn-cli-outbound-guard depth0-delegate-gate claude-home-read-guard seat-test-direct-log session-poll-warn fleet-task-now"
+            "command": "sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh post-tool-chain --pre opt-in-multiplexer lease-progress-emit bash-workdir-prefix cn-cli-outbound-guard depth0-delegate-gate claude-home-read-guard session-poll-warn fleet-task-now"
           }
         ]
       },
@@ -215,7 +209,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh post-tool-chain --parallel audit-log failure-escalation opt-in-multiplexer secret-output-redact suggest-compact pm-output-cap context-budget lease-progress-emit"
+            "command": "sh ${CLAUDE_PLUGIN_ROOT}/hooks/fleet-hook-run.sh post-tool-chain --parallel audit-log failure-escalation opt-in-multiplexer secret-output-redact pm-output-cap context-budget lease-progress-emit"
           },
           {
             "type": "command",

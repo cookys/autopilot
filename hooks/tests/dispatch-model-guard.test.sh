@@ -380,8 +380,8 @@ COST_LIB="$(node -e '
       process.exit(2);
     }
   }
-  if (exp !== "Cost: 最貴的模型，會燒光共用池；只做最難的判斷，讀檔、搜尋、整理一律派 haiku/sonnet subagent") process.exit(3);
-  if (mid !== "Cost: 中價模型；機械性讀檔與搜尋可再派 haiku") process.exit(4);
+  if (exp !== "Cost: 最貴的模型，會燒光共用池；只做最難的判斷，讀檔、搜尋、整理先派本機引擎，不行才 haiku") process.exit(3);
+  if (mid !== "Cost: 中價模型；機械性讀檔與搜尋先派本機引擎，不行才 haiku") process.exit(4);
   if (!t.missingCostLine("Engine: opus\nRole: r\nLane: a\n", "claude-opus-5-5")) process.exit(5);
   if (t.missingCostLine("Engine: opus\nRole: r\nLane: a\n" + exp, "opus")) process.exit(6);
   if (t.missingCostLine("a\nb\nc\nd\ne\n" + exp, "fable")) process.exit(7);
@@ -400,7 +400,7 @@ COST_LIB="$(node -e '
 COST_LIB_EC=$?
 assert_eq "$COST_LIB_EC" "0" "costLineFor table and session hint (exit ${COST_LIB_EC})"
 assert_eq "costlib_ok" "$COST_LIB" "costLineFor table wrote costlib_ok"
-assert_eq "Cost: 中價模型；機械性讀檔與搜尋可再派 haiku" "$COST_SONNET" "sonnet cost line text"
+assert_eq "Cost: 中價模型；機械性讀檔與搜尋先派本機引擎，不行才 haiku" "$COST_SONNET" "sonnet cost line text"
 
 # BL-0338: copy the SessionStart hint's field lines, fill placeholders, and run both hooks.
 # fable without Model-Reason stays denied.

@@ -26,7 +26,8 @@ export AUTOPILOT_DISPATCH_ROLE=probe-model-guard-test
 assert_downgraded() { # $1 label, $2 original model
   assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "$1 allows via sonnet downgrade"
   assert_contains "$__RUN_STDOUT" '"model":"sonnet"' "$1 rewrites model to sonnet"
-  assert_contains "$__RUN_STDOUT" "沒寫 Model-Reason，已改用 sonnet；真的需要 $2 就在前 8 行加 Model-Reason: <原因> 重派" "$1 carries downgrade advisory naming $2"
+  assert_contains "$__RUN_STDOUT" "原本 $2 → 換成 sonnet（缺 Model-Reason）；真的需要 $2 就在前 8 行加 Model-Reason: <原因> 重派" "$1 carries downgrade advisory naming $2"
+  assert_contains "$__RUN_STDOUT" "\"systemMessage\":\"原本 $2 → 換成 sonnet（缺 Model-Reason）" "$1 carries downgrade advisory as top-level systemMessage"
 }
 # Case 1: default-on since v2.35.15 — the opt-OUT env silences it; without it the guard fires
 PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"fable","prompt":"Engine: fable@agy effort=low\nRole: probe\n'"$COST_FABLE_OPUS"'\nDo work."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
@@ -66,14 +67,15 @@ assert_eq "" "$__RUN_STDOUT" "case5-silent"
 
 # Case 6: Enabled, model absent → ALLOWED with the worker-level default:
 # hookSpecificOutput.updatedInput sets model "sonnet" (every other tool_input field
-# verbatim) and one advisory line 預設 worker 等級 sonnet reaches stderr. No dialog, no deny.
+# verbatim) and one advisory line (沒填 model、角色檔也沒寫 → 換成 sonnet（預設 worker 等級）) reaches stderr. No dialog, no deny.
 PAYLOAD='{"tool_name":"Agent","tool_input":{"prompt":"Role: probe\n"},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
 run_hook dispatch-model-guard.js "$PAYLOAD"
 assert_eq 0 "$__RUN_EXIT" "case6-exit"
 assert_not_contains "$__RUN_STDOUT" '"permissionDecision"' "case6-allow (missing model defaults to the worker level, never a dialog)"
 assert_contains "$__RUN_STDOUT" '"updatedInput"' "case6-updatedInput present"
 assert_contains "$__RUN_STDOUT" '"model":"sonnet"' "case6-updatedInput sets model sonnet"
-assert_contains "$__RUN_STDERR" "預設 worker 等級 sonnet" "case6-advisory line"
+assert_contains "$__RUN_STDERR" "沒填 model、角色檔也沒寫 → 換成 sonnet（預設 worker 等級）" "case6-advisory line"
+assert_contains "$__RUN_STDOUT" '"systemMessage":"沒填 model、角色檔也沒寫 → 換成 sonnet（預設 worker 等級）"' "case6-advisory as top-level systemMessage"
 assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"ask"' "case6-never ask"
 
 # Local seats inherit the main model; an explicit Claude-family model is rewritten to inherit.
@@ -81,7 +83,7 @@ ANTHROPIC_BASE_URL=http://127.0.0.1:8780 ANTHROPIC_MODEL=glm-5 run_hook dispatch
 assert_eq 0 "$__RUN_EXIT" "local-inherit-exit"
 assert_not_contains "$__RUN_STDOUT" '"model":"sonnet"' "local-inherit-no-rewrite"
 assert_contains "$__RUN_STDERR" "預設 worker 等級 inherit" "local-inherit-advisory"
-assert_not_contains "$__RUN_STDERR" "預設 worker 等級 sonnet" "local-inherit-no-sonnet-advisory"
+assert_not_contains "$__RUN_STDERR" "沒填 model、角色檔也沒寫" "local-inherit-no-sonnet-advisory"
 PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"sonnet","prompt":"Engine: sonnet\nRole: probe\nDo work."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
 ANTHROPIC_BASE_URL=http://127.0.0.1:8780 ANTHROPIC_MODEL=glm-5 run_hook dispatch-model-guard.js "$PAYLOAD"
 assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "local-explicit-allowed"
@@ -162,7 +164,7 @@ if (ui.prompt !== "Engine: sonnet\nRole: probe\nDo work.") process.exit(6);
 if (ui.model === undefined && Object.keys(ui).length !== 4) process.exit(7);
 ' <<< "$__RUN_STDOUT"
 assert_eq 0 "$?" "case6b-updatedInput keeps every other tool_input field verbatim"
-assert_contains "$__RUN_STDERR" "預設 worker 等級 sonnet" "case6b-advisory line"
+assert_contains "$__RUN_STDERR" "沒填 model、角色檔也沒寫 → 換成 sonnet（預設 worker 等級）" "case6b-advisory line"
 
 # Case 6c: mode: warn + missing model → the default still applies (it is not a block);
 # the advisory line rides additionalContext.
@@ -173,7 +175,7 @@ assert_eq 0 "$__RUN_EXIT" "case6c-exit"
 assert_not_contains "$__RUN_STDOUT" '"permissionDecision"' "case6c-warn mode still defaults to sonnet"
 assert_contains "$__RUN_STDOUT" '"model":"sonnet"' "case6c-updatedInput sonnet"
 assert_contains "$__RUN_STDOUT" '"additionalContext"' "case6c-advisory on stdout"
-assert_contains "$__RUN_STDERR" "預設 worker 等級 sonnet" "case6c-stderr line"
+assert_contains "$__RUN_STDERR" "沒填 model、角色檔也沒寫 → 換成 sonnet（預設 worker 等級）" "case6c-stderr line"
 unset DISPATCH_GUARD_CONFIG_OVERRIDE
 
 # Case 6d: an old on_missing_model knob is dead config — it no longer changes the default.
@@ -252,7 +254,7 @@ PAYLOAD='{"tool_name":"Agent","tool_input":{"prompt":"Role: probe\n"},"hook_even
 run_hook dispatch-model-guard.js "$PAYLOAD"
 assert_eq 0 "$__RUN_EXIT" "case10-exit"
 assert_contains "$__RUN_STDOUT" '"model":"sonnet"' "case10-sonnet-default"
-assert_contains "$__RUN_STDOUT" "預設 worker 等級 sonnet" "case10-advisory"
+assert_contains "$__RUN_STDOUT" "沒填 model、角色檔也沒寫 → 換成 sonnet（預設 worker 等級）" "case10-advisory"
 unset DISPATCH_GUARD_CONFIG_OVERRIDE
 
 # Case 10b: absent model defaults to sonnet on the allow path

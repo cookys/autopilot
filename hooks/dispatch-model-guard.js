@@ -8,16 +8,23 @@
  * Engine header `(intentional: <why>)`, which the guard then allows silently. No human
  * dialog either way (owner ruling 2026-09-06: the ask dialog blocked the session; the
  * agent should judge). Worker-level default (2026-11, was "deny" in v2.36.2): when `model`
- * is omitted the dispatch is ALLOWED and rewritten via `hookSpecificOutput.updatedInput`
- * to model "sonnet" (every other tool_input field verbatim), with one advisory line
- * 預設 worker 等級 sonnet (stderr + additionalContext) — a subagent that does not name a
- * model runs at worker level; local or non-Claude seats inherit their main model instead. `mode: ask`
+ * is omitted the role file for the `subagent_type` is consulted first (project,
+ * then user-level `$CLAUDE_CONFIG_DIR/agents` / `$HOME/.claude/agents`, then the
+ * plugin `agents/`); a `model:` there is used as-is, and only when no role file
+ * declares one is the dispatch ALLOWED and rewritten via
+ * `hookSpecificOutput.updatedInput` to model "sonnet" (every other tool_input
+ * field verbatim), with one advisory line `沒填 model、角色檔也沒寫 → 換成 sonnet（預設
+ * worker 等級）` (stderr + additionalContext + top-level `systemMessage`) — a
+ * subagent that does not name a model runs at worker level; local or non-Claude
+ * seats inherit their main model instead. `mode: ask`
  * opts back into the interactive dialog for guarded engines.
  * An opus/fable dispatch (any alias the cost-line normaliser recognises, see
  * isOpusFableModel) is allowed on that model only when the brief's first 8 lines carry a
  * non-empty `Model-Reason: <why>` line; when that is the only thing missing the dispatch
  * is allowed with `model` rewritten to "sonnet" via hookSpecificOutput.updatedInput (every
- * other tool_input field verbatim) plus one advisory line naming the original model. Any
+ * other tool_input field verbatim) plus one advisory line in the change-line shape
+ * `原本 <原模型> → 換成 sonnet（缺 Model-Reason）；真的需要 <原模型> 就在前 8 行加 Model-Reason: <原因> 重派`
+ * (stderr + additionalContext + top-level `systemMessage`). Any
  * other pending deny reason still denies the whole dispatch; non-Claude chairs are never
  * downgraded to sonnet, and mode: ask and mode: warn are unchanged. The Model-Reason line also
  * acknowledges the guarded-engine check (like `(intentional: …)` — which alone no longer
@@ -327,10 +334,6 @@ function parseFrontmatterName(markdown) {
   return parseFrontmatterField(markdown, 'name');
 }
 
-const BUILTIN_SUBAGENT_TYPES = new Set([
-  'general-purpose', 'claude', 'Explore', 'Plan', 'fork', 'statusline-setup', 'claude-code-guide', 'web-fetch',
-]);
-
 function readAgentFile(filePath) {
   try {
     return fs.readFileSync(filePath, 'utf8');
@@ -384,7 +387,7 @@ function ancestorDirs(cwd) {
   }
 }
 
-function resolveAgentFrontmatterModel(subagentType, cwd) {
+function resolveAgentFrontmatterModel(subagentType, cwd, env = process.env) {
   const rawType = String(subagentType || '').trim();
   if (!rawType) return { model: '', found: false, searchable: false };
   const agentName = rawType.includes(':') ? rawType.split(':').pop().trim() : rawType;
@@ -398,6 +401,11 @@ function resolveAgentFrontmatterModel(subagentType, cwd) {
       dirs.push(path.join(ancestor, 'agents'));
     }
   }
+  // User-level agents ($CLAUDE_CONFIG_DIR/agents, else $HOME/.claude/agents) sit
+  // above the plugin's own agents/ but below project-level ones, matching
+  // Claude Code's agent precedence: a user role file wins over a plugin one.
+  const configDir = String(env.CLAUDE_CONFIG_DIR || '').trim() || path.join(String(env.HOME || os.homedir()), '.claude');
+  dirs.push(path.join(configDir, 'agents'));
   const pluginRoot = path.resolve(__dirname, '..');
   dirs.push(path.join(pluginRoot, 'agents'));
 
@@ -873,8 +881,14 @@ function missingReasonDowngradeLine(modelRaw, prompt) {
   const note = engine && isOpusFableModel(engine)
     ? `（brief 內文 Engine: 標頭仍寫 ${engine}，內文不改）`
     : '';
-  return `沒寫 Model-Reason，已改用 sonnet；真的需要 ${modelRaw} 就在前 8 行加 Model-Reason: <原因> 重派${note}`;
+  return `原本 ${modelRaw} → 換成 sonnet（缺 Model-Reason）；真的需要 ${modelRaw} 就在前 8 行加 Model-Reason: <原因> 重派${note}`;
 }
+
+// Every real model change (missing-Model-Reason downgrade, worker default, role
+// file present but no model) prints one line in this shape — what it was, what
+// it became, why — on stderr and in additionalContext, and also as the top-level
+// stdout `systemMessage`. No change => no line, output unchanged.
+const WORKER_DEFAULT_CHANGE_LINE = '沒填 model、角色檔也沒寫 → 換成 sonnet（預設 worker 等級）';
 
 // Trio Claude-family seats are dispatched by the chair Agent tool. The `trio-seat:`
 // marker is caller-controlled, so it never substitutes for Model-Reason.
@@ -1106,7 +1120,14 @@ try {
     if (advisories.length > 0) {
       const msg = advisories.join('\n');
       process.stderr.write(msg + '\n');
-      process.stdout.write(`${JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', ...(updatedInput ? { updatedInput } : {}), additionalContext: msg } })}\n`);
+      // A missing-Model-Reason downgrade is a real model change: surface its
+      // line as the top-level systemMessage too (stderr/additionalContext
+      // already carry it). No downgrade => no systemMessage, output unchanged.
+      const changeLine = downgradedInput ? advisories.find((line) => line.startsWith('原本 ')) : undefined;
+      process.stdout.write(`${JSON.stringify({
+        ...(changeLine ? { systemMessage: changeLine } : {}),
+        hookSpecificOutput: { hookEventName: 'PreToolUse', ...(updatedInput ? { updatedInput } : {}), additionalContext: msg },
+      })}\n`);
     }
     process.exit(0);
   };
@@ -1166,19 +1187,14 @@ try {
       process.exit(0);
     }
     recordAgentDispatchUsage(input, toolInput, promptAbsent, 'sonnet', routed && routed.route);
-    const subagentTypeRaw = String(toolInput.subagent_type || '').trim();
-    const agentNameForMessage = subagentTypeRaw.includes(':')
-      ? subagentTypeRaw.split(':').pop().trim()
-      : subagentTypeRaw;
-    if (subagentTypeRaw && (agentLookup.searchable || agentLookup.unsafe) && !agentLookup.found
-      && !BUILTIN_SUBAGENT_TYPES.has(subagentTypeRaw)) {
-      advisories.push(`找不到角色檔 ${agentNameForMessage}，改用 sonnet`);
-    } else {
-      advisories.push('預設 worker 等級 sonnet');
-    }
+    // Any model-less dispatch that lands on the sonnet default (role file found
+    // without a model, role file missing, built-in type, unsafe name) is a real
+    // change from "no model": one unified line, whichever case it was.
+    advisories.push(WORKER_DEFAULT_CHANGE_LINE);
     const msg = advisories.join('\n');
     process.stderr.write(msg + '\n');
     process.stdout.write(`${JSON.stringify({
+      systemMessage: WORKER_DEFAULT_CHANGE_LINE,
       hookSpecificOutput: {
         hookEventName: 'PreToolUse',
         updatedInput: routed || { ...toolInput, model: 'sonnet' },

@@ -418,6 +418,15 @@ function resolveMaybe(p) {
  * matching run manifests in `runsDir`, or `<git-common-dir>/autopilot/dispatch-branches.jsonl`).
  * Never assumes `openai`; returns `'unknown'` when nothing is recorded.
  */
+// The matched dispatch manifest's reviewer booking (fleet task 01MASSMWFWAHW21FTJZ7X6772T):
+// returned verbatim when its engine is a non-null usable seat, else null. A booking whose
+// engine is null booked nothing and is never consumed.
+function bookingOfDoc(doc) {
+  const b = doc && typeof doc === 'object' ? doc.reviewer_booked : null;
+  if (!b || typeof b !== 'object' || b.engine === null || b.engine === undefined || b.engine === '') return null;
+  return b;
+}
+
 function inferImplementerFamily(opts = {}) {
   const env = opts.env || process.env;
   const collected = [];
@@ -474,7 +483,18 @@ function inferImplementerFamily(opts = {}) {
         } else if (doc.served_by && !doc.reviewer_engine) {
           pushFam(doc.served_by, 'runs_dir');
         }
-        if (collected.length > 0) return { family: collected.join(','), source };
+        if (collected.length > 0) {
+          return {
+            family: collected.join(','),
+            source,
+            // Fleet task 01MASSMWFWAHW21FTJZ7X6772T: the reviewer seat the matched run
+            // booked before its implementer launched, verbatim (engine null or absent
+            // means nothing usable was booked). Additive: every existing consumer reads
+            // .family only.
+            booking: bookingOfDoc(doc),
+            booking_run_id: typeof doc.run_id === 'string' ? doc.run_id : null,
+          };
+        }
       }
     } catch (_err) {
       // runsDir missing or unreadable -> fall through cleanly

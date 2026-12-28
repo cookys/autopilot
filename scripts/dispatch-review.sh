@@ -372,6 +372,13 @@ MAX_TOKENS=""; MAX_TOKENS_SUPPLIED=0; MAX_TOKENS_PARSE_ERROR=""
 CONTEXT_WINDOW_GATE=""   # off|warn|block; empty ⇒ AUTOPILOT_CONTEXT_WINDOW_GATE, else block
 IMPLEMENTER_FAMILY=""     # --implementer-family; empty infers from dispatch records, else unknown (never openai)
 FAMILY_GUARD_REFUSE=0     # 1 when a retreat has no cross-family rung left
+# Reviewer-seat booking (fleet task 01MASSMWFWAHW21FTJZ7X6772T): REVIEWER_BOOKED_JSON is the
+# matched dispatch record's reviewer_booked object (empty = none found), REVIEWER_BOOKED_RUN_ID
+# the run that booked it, and REVIEWER_BOOKING_JSON the {used, reason|run_id} record the
+# result JSON carries.
+REVIEWER_BOOKED_JSON=""
+REVIEWER_BOOKED_RUN_ID=""
+REVIEWER_BOOKING_JSON=""
 FLEET_TASK_ARG=""         # --fleet-task; caller-declared 26-code task id, fallback for the usage-ledger binding
 # R1 detach coords (all OPTIONAL; absent ⇒ byte-identical inline behavior). When supplied AND
 # DISPATCH_DETACH!=0 (default on), the review runs inside a kill-surviving setsid session that
@@ -921,6 +928,12 @@ review_probe_suffix() {
       _s="${_s}, \"x_backend\": null"
     fi
   fi
+  # Reviewer-seat booking outcome (01MASSMWFWAHW21FTJZ7X6772T): {used: true, run_id} when the
+  # booked seat ran, {used: false, reason} when it did not (explicit / no_booking / same_family /
+  # a preflight skip reason). Present on every result emitted after the seat was chosen.
+  if [ -n "${REVIEWER_BOOKING_JSON:-}" ]; then
+    _s="${_s}, \"reviewer_booking\": ${REVIEWER_BOOKING_JSON}"
+  fi
   printf '%s' "$_s"
 }
 # 01MAHKD57QE2GQD5DT809D976X: the one-shot no-verdict-frame engine switch re-runs this
@@ -961,11 +974,8 @@ let s = ""; process.stdin.on("data", d => s += d).on("end", () => {
 # assuming openai. When nothing can be inferred it defaults to `unknown`, and with
 # `unknown` the family guard skips nothing (GLM remains eligible). A retreat walks
 # routing-table.json pace.fallback.reviewer (hydrogen -> grok -> glm -> agyclaude), never choosing codex.
-family_guard_bind() {
-  if [ -n "${IMPLEMENTER_FAMILY:-}" ]; then
-    return 0
-  fi
-  local _br="" _wt="" _gdir="" _inf_json="" _fam=""
+family_guard_lookup_json() { # prints the seat-fallback infer-family JSON for this review's coords
+  local _br="" _wt="" _gdir=""
   _wt="$(git rev-parse --show-toplevel 2>/dev/null || true)"
   _br="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
   _gdir="$(git rev-parse --git-common-dir 2>/dev/null || true)"
@@ -975,12 +985,38 @@ family_guard_bind() {
   [ -n "$_br" ] && [ "$_br" != "HEAD" ] && _args+=(--branch "$_br")
   [ -n "$_gdir" ] && _args+=(--git-common-dir "$_gdir")
   [ -n "${RUN_ID:-}" ] && _args+=(--run-id "$RUN_ID")
-  _inf_json="$(node "$_REVIEW_SELF_DIR/lib/seat-fallback.js" "${_args[@]}" 2>/dev/null)" || _inf_json=""
+  node "$_REVIEW_SELF_DIR/lib/seat-fallback.js" "${_args[@]}" 2>/dev/null || true
+}
+
+# Booking half of the same lookup (01MASSMWFWAHW21FTJZ7X6772T): the reviewer_booked object
+# of the dispatch record the family inference matched, verbatim, plus the run that booked it.
+reviewer_booking_from_json() { # <infer-family JSON>
+  REVIEWER_BOOKED_JSON="$(node -e '
+try { const j = JSON.parse(process.argv[1] || "null"); if (j && j.booking) process.stdout.write(JSON.stringify(j.booking)); } catch {}
+' "${1:-}" 2>/dev/null)" || REVIEWER_BOOKED_JSON=""
+  REVIEWER_BOOKED_RUN_ID="$(node -e '
+try { const j = JSON.parse(process.argv[1] || "null"); if (j && j.booking) process.stdout.write(String(j.booking_run_id || "")); } catch {}
+' "${1:-}" 2>/dev/null)" || REVIEWER_BOOKED_RUN_ID=""
+}
+
+family_guard_bind() {
+  if [ -n "${IMPLEMENTER_FAMILY:-}" ]; then
+    # The family came from the caller; the booking lookup still runs so a named family
+    # never disables booking consumption (the record match is the same one).
+    REVIEWER_BOOKED_JSON="" ; REVIEWER_BOOKED_RUN_ID=""
+    if [ -z "${RUNNER:-}${MODEL:-}${ENDPOINT:-}" ]; then
+      reviewer_booking_from_json "$(family_guard_lookup_json)"
+    fi
+    return 0
+  fi
+  local _inf_json="" _fam=""
+  _inf_json="$(family_guard_lookup_json)"
   _fam="$(node -e '
 try { const j = JSON.parse(process.argv[1]); process.stdout.write(String(j && j.family ? j.family : "unknown")); }
 catch { process.stdout.write("unknown"); }
 ' "$_inf_json" 2>/dev/null)" || _fam="unknown"
   IMPLEMENTER_FAMILY="${_fam:-unknown}"
+  reviewer_booking_from_json "$_inf_json"
 }
 
 _review_family_of() {
@@ -1005,6 +1041,57 @@ family_guard_same() {
     [ "$part" = "$tfam" ] && return 0
   done
   return 1
+}
+
+# Booking consumption (01MASSMWFWAHW21FTJZ7X6772T). Called ONLY when no runner/model was
+# named, after family_guard_bind filled REVIEWER_BOOKED_JSON. When the booked seat is
+# usable it becomes the review seat (RUNNER/MODEL/ENDPOINT) and the result records
+# {used: true, run_id}; any refusal (same family as the author, quota spent, auth missing,
+# CN-barred, nothing booked) records {used: false, reason} and leaves the default pace
+# selection to run exactly as before — the booked key is then excluded from that selection
+# so the retreat lands elsewhere. Reads only the capacity table, the runs manifests and the
+# existing gate rules (engine-preflight never invokes a runner; cn gate never calls a model).
+reviewer_booking_consume() {
+  REVIEWER_BOOKING_JSON='{ "used": false, "reason": "no_booking" }'
+  [ -n "${REVIEWER_BOOKED_JSON:-}" ] || return 0
+  local _eng _runner _model _ep _fam _pf_json _pf_rc=0
+  _eng="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(j.engine==null?"":String(j.engine))}catch{}' "$REVIEWER_BOOKED_JSON" 2>/dev/null)" || _eng=""
+  [ -n "$_eng" ] || return 0
+  _runner="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(j.runner==null?"":String(j.runner))}catch{}' "$REVIEWER_BOOKED_JSON" 2>/dev/null)" || _runner=""
+  _model="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(j.model==null?"":String(j.model))}catch{}' "$REVIEWER_BOOKED_JSON" 2>/dev/null)" || _model=""
+  _ep="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(j.endpoint==null?"":String(j.endpoint))}catch{}' "$REVIEWER_BOOKED_JSON" 2>/dev/null)" || _ep=""
+  _fam="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(j.family==null?"":String(j.family))}catch{}' "$REVIEWER_BOOKED_JSON" 2>/dev/null)" || _fam=""
+  [ -n "$_runner" ] && [ -n "$_model" ] || return 0
+  # Same family as the author: the booking is stale relative to the re-inferred family.
+  if [ -n "$_fam" ] && family_guard_same "$_fam"; then
+    REVIEWER_BOOKING_JSON='{ "used": false, "reason": "same_family" }'
+    return 0
+  fi
+  # Availability: quota table + recent manifests + (codex) auth, all local reads.
+  # engine-preflight exits 0 when a candidate clears and 3 when every candidate is
+  # skipped — 3 still carries the {chosen:null, skipped:[{reason}...]} JSON on stdout.
+  _pf_json="$(node "$_REVIEW_SELF_DIR/lib/engine-preflight.js" \
+    --candidates-json "[{\"runner\":\"$(printf '%s' "$_runner" | sed 's/["\\]/\\&/g')\",\"model\":\"$(printf '%s' "$_model" | sed 's/["\\]/\\&/g')\"}]" 2>/dev/null)" || _pf_rc=$?
+  if { [ "$_pf_rc" -ne 0 ] && [ "$_pf_rc" -ne 3 ]; } || [ -z "$_pf_json" ]; then
+    REVIEWER_BOOKING_JSON='{ "used": false, "reason": "unavailable" }'
+    _ps_args+=(--exclude "$_eng")
+    return 0
+  fi
+  local _pf_chosen
+  _pf_chosen="$(node -e 'try{const j=JSON.parse(process.argv[1]);process.stdout.write(j.chosen&&j.chosen.runner?j.chosen.runner:"")}catch{}' "$_pf_json" 2>/dev/null)" || _pf_chosen=""
+  if [ -z "$_pf_chosen" ]; then
+    local _pf_reason
+    _pf_reason="$(node -e 'try{const j=JSON.parse(process.argv[1]);const s=Array.isArray(j.skipped)?j.skipped:[];process.stdout.write(s.length&&s[0].reason?String(s[0].reason):"unavailable")}catch{}' "$_pf_json" 2>/dev/null)" || _pf_reason="unavailable"
+    REVIEWER_BOOKING_JSON="{ \"used\": false, \"reason\": \"$(_rv_esc "$_pf_reason")\" }"
+    _ps_args+=(--exclude "$_eng")
+    return 0
+  fi
+  # The seat clears its preflight: use it. The caller-named endpoint (if any) wins.
+  RUNNER="$_runner"
+  MODEL="$_model"
+  if [ "${ENDPOINT_SUPPLIED:-0}" -ne 1 ] && [ -n "$_ep" ]; then ENDPOINT="$_ep"; fi
+  REVIEWER_BOOKING_JSON="{ \"used\": true, \"run_id\": \"$(_rv_esc "${REVIEWER_BOOKED_RUN_ID:-}")\" }"
+  return 0
 }
 
 # Reviewer retreat must not land on a restricted cloud operator for private repository work.
@@ -1239,6 +1326,11 @@ validate_d2_agy_claims() {
 }
 
 # Default quota choice; nonempty runner/model/endpoint (including strict roster tuples) are caller pins.
+# A caller-named runner/model never consults the booking (01MASSMWFWAHW21FTJZ7X6772T): behavior is
+# unchanged, the result just records it.
+if [ -n "${RUNNER:-}${MODEL:-}" ]; then
+  REVIEWER_BOOKING_JSON='{ "used": false, "reason": "explicit" }'
+fi
 _ps_args=(--dispatch --role reviewer)
 [ -z "${RUNNER:-}" ] || _ps_args+=(--named-runner "$RUNNER")
 [ -z "${MODEL:-}" ] || _ps_args+=(--named-model "$MODEL")
@@ -1247,12 +1339,16 @@ _ps_args=(--dispatch --role reviewer)
 if [ -z "${RUNNER:-}${MODEL:-}${ENDPOINT:-}" ]; then
   family_guard_bind
   [ -z "${IMPLEMENTER_FAMILY:-}" ] || _ps_args+=(--exclude-family "$IMPLEMENTER_FAMILY")
+  reviewer_booking_consume
 fi
+# The booking consumed the seat (RUNNER/MODEL now set): the default pace selection is skipped.
+if [ -z "${RUNNER:-}${MODEL:-}${ENDPOINT:-}" ]; then
 _ps_parsed="$(node "$_REVIEW_SELF_DIR/pace-select.js" "${_ps_args[@]}")" || die_precondition "pace selection refused"
 if [ -n "$_ps_parsed" ]; then
   _ps_ep=""
   { IFS= read -r RUNNER; IFS= read -r MODEL; IFS= read -r _ps_ep; IFS= read -r _ps_full; IFS= read -r PACE_CHOICE_JSON; } <<< "$_ps_parsed"
   [ -n "${ENDPOINT:-}" ] || ENDPOINT="$_ps_ep"
+fi
 fi
 
 [[ -n "$RUNNER" ]] || die_precondition "--runner is required (codex|agy|grok|cc-shim|local|anthropic-compatible|claude-native|qoderclicn|kimi|cursor|opencode)"

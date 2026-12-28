@@ -34,9 +34,9 @@ Checked and **not** used, because no basis was found:
 
 | Role | On the listing | Off the listing (still `/name`-reachable) |
 |---|---|---|
-| foreman | all 33 skills (7,535 description bytes) | none |
-| implementer | none (0 bytes) | all 33, `user-invocable-only` |
-| main (depth-0) | 24 lifecycle + boundary/PM-used skills (5,543 bytes) | 9 worker/human-only skills, `user-invocable-only` |
+| foreman | all 34 skills (7,900 description bytes) | none |
+| implementer | none (0 bytes) | all 34, `user-invocable-only` |
+| main (depth-0) | 25 lifecycle + boundary/PM-used skills (5,908 bytes) | 9 worker/human-only skills, `user-invocable-only` |
 
 `user-invocable-only` is used everywhere, never `off`: a skill named in a
 task brief stays reachable by `/name` (and by reading its `SKILL.md` path),
@@ -63,7 +63,7 @@ never edit a seat's real config directory.
 
 ## Numbers (measured 2026-12-28, this checkout)
 
-Full listing, all 33 skills: **7,535 description bytes / 6,763 chars**.
+Full listing, all 34 skills: **7,900 description bytes / 6,928 chars**.
 This is the description-only floor: the live `<available_skills>` block also
 carries per-skill name/namespace framing, so a real session's block is larger
 (the game seat's ~24,627-char average includes that framing plus other
@@ -71,9 +71,9 @@ plugins' skills).
 
 | Role | Listing bytes | Listing chars | Saved vs full |
 |---|---|---|---|
-| foreman | 7,535 | 6,763 | 0 |
-| implementer | 0 | 0 | 7,535 bytes (100%) |
-| main | 5,543 | 4,961 | 1,992 bytes (26.4%) |
+| foreman | 7,900 | 6,928 | 0 |
+| implementer | 0 | 0 | 7,900 bytes (100%) |
+| main | 5,908 | 5,126 | 1,992 bytes (25.2%) |
 
 Re-run `node scripts/skill-gates.js --measure` to reproduce; the numbers
 move only when a `SKILL.md` description or `config/skill-gates.json` changes,

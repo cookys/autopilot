@@ -745,7 +745,6 @@ function onSubagentStop(payload) {
       }
     }
   }
-  if (!refillHintEnabled()) return;
   // [要處理] first line: the one SubagentStop wake this hook may queue. Queueing after the child end and
   // child-task close (above) keeps the stop's bookkeeping intact; the hint itself is independent of the
   // refill-hint opt-in and of cached console reads.
@@ -762,6 +761,7 @@ function onSubagentStop(payload) {
     }
     return;
   }
+  if (!refillHintEnabled()) return;
   if (!started) {
     audit(sessionId, 'refill hint skipped no SubagentStart record');
     return;

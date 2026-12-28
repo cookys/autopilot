@@ -1317,6 +1317,27 @@ test('subagent stop with [要處理] first line wakes the main line exactly once
   fs.rmSync(sb.root, { recursive: true, force: true });
 });
 
+test('subagent stop with [要處理] first line wakes even when the refill-hint opt-in is disabled', () => {
+  const sb = sandbox();
+  writeConsole(sb, consoleDoc([], [{ agent_id: 'child-w1off', state: 'running' }], 1));
+  markStarted(sb, 'sess-w1off', 'child-w1off');
+  const r = wakeStop(sb, 'sess-w1off', 'child-w1off', {
+    background_tasks: [],
+    last_assistant_message: '[要處理] 需要主線決定是否合併。',
+  }, { AUTOPILOT_HOOK_SUBAGENT_REFILL_HINT: '' });
+  assert.equal(r.status, 0);
+  assert.equal(r.stdout, '');
+  const hs = hints(sb, 'sess-w1off');
+  assert.equal(hs.length, 1, 'the [要處理] wake is independent of the subagent-refill-hint opt-in');
+  assert.match(hs[0], /\[要處理\]/);
+  const rows = wakeRows(sb).filter((row) => row.hook === 'subagent-refill' && row.kind === 'subagent_stop');
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].why, 'needs_action');
+  // Bookkeeping still runs before the wake: the child end still goes out.
+  assert.match(fs.readFileSync(sb.argvLog, 'utf8'), /child end .*--child child-w1off/);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
 test('subagent stop without [要處理] and no background work wakes the main line 0 times', () => {
   const sb = sandbox();
   writeConsole(sb, consoleDoc([], [{ agent_id: 'child-w2', state: 'running' }], 1));

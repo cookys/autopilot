@@ -42,7 +42,6 @@ const rc = rw.runWriter({
   },
   stderr: { write: (s) => process.stderr.write(String(s)) },
 });
-process.stdout.write('runWriter returned ' + rc + '\\n');
 `;
 
 // A row computeCounts calls confirmed_live: not exited, probed alive, probe inside the fresh bound.
@@ -221,7 +220,8 @@ test('a watcher with a dispatch still running does not end early', () => checkSt
 test('negative control: a writer that ignores the idle signal fails the "ends" check', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rwie-copy-'));
   copyPlugin(REPO, root);
-  mutate(root, 'src/status/runs-watch.js', 'if (firstIdle) stopIdle();\n  else if (firstExit)', 'if (firstExit)');
+  mutate(root, 'src/status/runs-watch.js', 'else if (firstIdle) stopIdle();\n    else if (firstExit)', 'else if (firstExit)');
+  mutate(root, 'src/status/runs-watch.js', 'if (r && r.idle) { stopIdle(); return; }', 'if (false) { stopIdle(); return; }');
   assert.throws(() => checkEnds(root), assert.AssertionError);
   fs.rmSync(root, { recursive: true, force: true });
 });
@@ -232,4 +232,105 @@ test('negative control: a writer that reports idle whatever the runs say fails t
   mutate(root, 'src/status/runs-watch.js', 'idle: runHold === 0', 'idle: true');
   assert.throws(() => checkStays(root), assert.AssertionError);
   fs.rmSync(root, { recursive: true, force: true });
+});
+
+// --- exitWhenFlushed: no fallback timer; closed/destroyed streams are not pending ------------------
+// A pending stream that never drains must NOT be exited by a fallback timer; only its drain/close/error
+// may end the process. A stream already closed/destroyed (or ended) carries no pending write, so it must
+// not hold the exit either.
+test('exitWhenFlushed waits only for drain/close/error, never a fallback timer', () => {
+  const { mock } = require('node:test');
+  const { EventEmitter } = require('events');
+  const rw = require(path.join(REPO, 'src/status/runs-watch'));
+  assert.strictEqual(typeof rw.exitWhenFlushed, 'function', 'exitWhenFlushed must be exported for this check');
+  const fake = (over = {}) => Object.assign(new EventEmitter(), {
+    writable: true, destroyed: false, closed: false, writableEnded: false, writableLength: 1, ...over,
+  });
+  const out = fake(); const err = fake();
+  const realOut = process.stdout; const realErr = process.stderr; const realExit = process.exit;
+  const exits = [];
+  Object.defineProperty(process, 'stdout', { value: out, configurable: true, enumerable: true });
+  Object.defineProperty(process, 'stderr', { value: err, configurable: true, enumerable: true });
+  process.exit = (c) => { exits.push(c); };
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    rw.exitWhenFlushed(0);
+    assert.deepStrictEqual(exits, [], 'must not exit before any stream drains');
+    mock.timers.tick(120000);
+    assert.deepStrictEqual(exits, [], 'no fallback timer may exit a still-pending stream');
+    out.emit('drain');
+    assert.deepStrictEqual(exits, [], 'one of two pending streams draining is not enough');
+    err.emit('close');
+    assert.deepStrictEqual(exits, [0], 'exit once every pending stream drained/closed/errored');
+  } finally {
+    mock.timers.reset();
+    Object.defineProperty(process, 'stdout', { value: realOut, configurable: true, enumerable: true });
+    Object.defineProperty(process, 'stderr', { value: realErr, configurable: true, enumerable: true });
+    process.exit = realExit;
+  }
+});
+
+test('exitWhenFlushed does not count closed, destroyed or ended streams as pending', () => {
+  const { EventEmitter } = require('events');
+  const rw = require(path.join(REPO, 'src/status/runs-watch'));
+  const fake = (over = {}) => Object.assign(new EventEmitter(), {
+    writable: true, destroyed: false, closed: false, writableEnded: false, writableLength: 5, ...over,
+  });
+  for (const over of [{ closed: true }, { destroyed: true }, { writableEnded: true }]) {
+    const realOut = process.stdout; const realErr = process.stderr; const realExit = process.exit; const realExitCode = process.exitCode;
+    const exits = [];
+    Object.defineProperty(process, 'stdout', { value: fake(over), configurable: true, enumerable: true });
+    Object.defineProperty(process, 'stderr', { value: fake({ writableLength: 0 }), configurable: true, enumerable: true });
+    process.exit = (c) => { exits.push(c); };
+    try {
+      rw.exitWhenFlushed(3);
+      assert.deepStrictEqual(exits, [3], `stream ${JSON.stringify(over)} must not hold the exit`);
+    } finally {
+      Object.defineProperty(process, 'stdout', { value: realOut, configurable: true, enumerable: true });
+      Object.defineProperty(process, 'stderr', { value: realErr, configurable: true, enumerable: true });
+      process.exit = realExit;
+      process.exitCode = realExitCode;
+    }
+  }
+});
+
+// --- stop during the first (synchronous) tick ---------------------------------------------------------
+// A SIGTERM delivered while the first tick runs is queued until JS yields. The writer must yield once
+// (setImmediate) after the first tick and before deciding idle_exit, so the signal handler runs and the
+// final publish says `stopped`, not `idle_exit`.
+const SIGNAL_DRIVER = `
+const root = process.argv[1];
+const rw = require(root + '/src/status/runs-watch');
+let first = true;
+rw.runWriter({
+  key: process.env.WATCH_KEY, interval: 1, idleExit: 600, enrichCap: 8, render: null,
+  cwd: process.cwd(), env: process.env,
+  collect: () => { if (first) { first = false; process.kill(process.pid, 'SIGTERM'); } return []; },
+  stderr: { write: (s) => process.stderr.write(String(s)) },
+});
+`;
+
+test('a stop signal queued during the first tick wins over idle_exit', async () => {
+  const sb = fs.mkdtempSync(path.join(os.tmpdir(), 'rwie-signal-'));
+  const live = fs.mkdtempSync(path.join('/dev/shm', 'rwie-signal-live-'));
+  fs.chmodSync(live, 0o700);
+  const home = path.join(sb, 'home');
+  fs.mkdirSync(home);
+  const child = spawn(process.execPath, ['-e', SIGNAL_DRIVER, REPO], {
+    cwd: sb,
+    env: {
+      PATH: process.env.PATH, HOME: home, CLAUDE_CONFIG_DIR: path.join(home, '.claude'), AUTOPILOT_LIVE_DIR: live,
+      AUTOPILOT_REVIEW_SERVER_AUTOSTART: '0', TMPDIR: sb, WATCH_KEY: KEY,
+    },
+  });
+  const result = await new Promise((resolve) => {
+    const timer = setTimeout(() => { try { child.kill('SIGKILL'); } catch (_e) {} resolve({ status: 'timeout' }); }, 10000);
+    child.on('exit', (status, signal) => { clearTimeout(timer); resolve({ status, signal }); });
+  });
+  let reason = null;
+  try { reason = JSON.parse(fs.readFileSync(path.join(live, 'runs', `${KEY}.json`), 'utf8')).exit_reason; } catch (_e) { /* asserted below */ }
+  fs.rmSync(sb, { recursive: true, force: true });
+  fs.rmSync(live, { recursive: true, force: true });
+  assert.strictEqual(result.status, 0, `signal-during-first-tick watcher must end 0, got ${JSON.stringify(result)}`);
+  assert.strictEqual(reason, 'stopped', `a stop queued during the first tick must leave exit_reason stopped, got ${JSON.stringify(reason)}`);
 });

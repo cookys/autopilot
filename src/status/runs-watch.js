@@ -1346,16 +1346,16 @@ function launchReported(env) {
 
 // Exit only after stdout/stderr have flushed queued writes: process.exit() discards anything still
 // buffered in a pipe (e.g. the idle line written just before stopping). Sets exitCode and exits at
-// once when nothing is pending; otherwise waits for `drain` on each pending stream (bounded by a
-// fallback so a closed/broken stream cannot pin the process).
+// once when nothing is pending; otherwise waits for `drain`, `close` or `error` on each pending
+// stream. A stream already closed, destroyed or ended is not pending, and there is no fallback
+// timer: a still-pending stream must be given until it reports, not cut off on a guess.
 function exitWhenFlushed(code) {
   process.exitCode = code;
-  const pending = [process.stdout, process.stderr].filter((s) => s && s.writable && !s.destroyed && s.writableLength > 0);
+  const pending = [process.stdout, process.stderr].filter((s) => s && s.writable && !s.destroyed && !s.closed && !s.writableEnded && s.writableLength > 0);
   if (!pending.length) { process.exit(code); return; }
   let remaining = pending.length;
   let exited = false;
   const finish = () => { if (!exited) { exited = true; process.exit(code); } };
-  setTimeout(finish, 30000).unref();
   for (const stream of pending) {
     let done = false;
     const onDrain = () => { if (done) return; done = true; if (--remaining === 0) finish(); };
@@ -1478,9 +1478,6 @@ function runWriter({ key, interval, idleExit, enrichCap, collect, render, cwd, e
     try { process.stdout.write(`nothing to watch: no dispatch running for ${key}\n`); } catch (_error) { /* stdout closed */ }
     stopWith('idle_exit');
   };
-  if (pendingStop) stopWith(pendingStop);
-  else if (firstIdle) stopIdle();
-  else if (firstExit) stopWith(firstExit);
   const loop = () => {
     setTimeout(() => {
       if (stopping) return; // a stop signal arrived while the previous tick ran: do not republish over the final publish
@@ -1494,11 +1491,22 @@ function runWriter({ key, interval, idleExit, enrichCap, collect, render, cwd, e
       loop();
     }, watcher.nextDelayMs());
   };
-  loop();
+  // The first tick above is synchronous, so a stop signal delivered during it is only queued:
+  // its handler has not run yet when the tick returns. Yield once before deciding idle / firstExit
+  // so the handler runs first and leaves `stopped` (via stopWith), instead of idle_exit winning
+  // on the stale firstIdle flag.
+  setImmediate(() => {
+    if (stopping) return; // the queued stop handler already final-published and is exiting
+    if (pendingStop) stopWith(pendingStop);
+    else if (firstIdle) stopIdle();
+    else if (firstExit) stopWith(firstExit);
+    if (stopping) return;
+    loop();
+  });
   return null; // the process stays alive; it exits from stopWith
 }
 
 module.exports = {
   taskPollDue, TASK_SETTLED_POLL_MS, rotateWatcherLog, WATCHER_LOG_MAX_BYTES, SCHEMA, VALID_FOR_S, HEARTBEAT_S, LOCK_BUSY_RC, DEFAULT_IDLE_EXIT_S, createWatcher, readEnvelope, runWatchCli,
-  runWriter, makeOrphanCheck, lockPathOf, onPath, recentSessionFiles, openDecisionCount, isWatcherFor, flockAvailable, flockProbe, startWatcherDetached, watchLaunchArgv, worktreePaths, stableRepoRoot, computeCounts, readLiveMarkers, isOrchestratorMarker, createCostReader, sourceFingerprint,
+  runWriter, exitWhenFlushed, makeOrphanCheck, lockPathOf, onPath, recentSessionFiles, openDecisionCount, isWatcherFor, flockAvailable, flockProbe, startWatcherDetached, watchLaunchArgv, worktreePaths, stableRepoRoot, computeCounts, readLiveMarkers, isOrchestratorMarker, createCostReader, sourceFingerprint,
 };

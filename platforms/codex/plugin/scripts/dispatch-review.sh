@@ -37,7 +37,7 @@
 #       [--head-sha <hex>]      # optional caller-declared 40 or 64 lowercase hex; when it resolves in a repo here,
 #                               #   the review runs in a detached --detach worktree pinned AT that commit (C5
 #                               #   01MA1HY7AEYEPF35RGCFV7XERG) and the receipt records read_sha = the commit read.
-#                               #   An unresolvable sha fails open: the old cwd behavior, no read_sha, no refusal.
+#                               #   An unreadable sha or failed pin returns no_verdict without starting a reviewer.
 #       [--spec-file <file>]    # trusted dispatcher-authored task spec (baseline)
 #       [--pack-file <file>]    # trusted methodology pack prepended inside the nonce protocol (additive; absent = byte-identical)
 #       [--effort xhigh]        # codex reasoning effort (low|medium|high|xhigh|max)
@@ -680,9 +680,8 @@ review_bind_upstream_task_from_spec_and_parent || true
 # stale worktree reviewed stale code while the receipt claimed the caller's head. When
 # --head-sha resolves in a repo, the review now runs in a detached `git worktree add` pinned AT
 # that commit; the commit actually read is recorded as read_sha on every JSON emit path and in
-# the run manifest. Fail-open by design: an unresolvable sha (or a failed worktree add) keeps
-# the OLD cwd behavior with one stderr line and no read_sha — the pin is additive, never a new
-# dispatch blocker. The caller's worktree is never switched or modified; the pin worktree is
+# the run manifest. An unresolvable sha or failed worktree add returns no_verdict before
+# starting a reviewer. The caller's worktree is never switched or modified; the pin worktree is
 # removed by the EXIT trap. AUTOPILOT_HEAD_SHA_PIN=0 disables the pin (test seam).
 #
 # `head` in the manifest must stay the CALLER's cwd HEAD (what check-unmerged-ship.js compares
@@ -745,29 +744,32 @@ review_head_sha_pin() {
     done
   fi
   if [ -z "$_repo" ]; then
-    echo "dispatch-review: --head-sha ${HEAD_SHA:0:12}… does not resolve in a reachable repo; reviewing the cwd as before (no read_sha)" >&2
-    return 0
+    HEADLOCK_FAILURE="沒讀到: 提交 ${HEAD_SHA:0:12} 在目前目錄與 --diff-file 所在處都找不到 — 在含該提交的 repo 目錄起跑"
+    return 1
   fi
   # (c) The pinned commit, canonicalized (rev-parse fails on a bad object). `--end-of-options`
   # keeps a leading-dash value from being parsed as a rev-parse flag (`--` would make it a path).
   local _commit _lock_tmp
   _commit="$(git -C "$_repo" rev-parse --verify --end-of-options "${HEAD_SHA}^{commit}" 2>/dev/null)" || {
-    echo "dispatch-review: --head-sha ${HEAD_SHA:0:12}… unresolvable in ${_repo}; reviewing the cwd as before (no read_sha)" >&2
-    return 0
+    HEADLOCK_FAILURE="沒讀到: 提交 ${HEAD_SHA:0:12} 在目前目錄與 --diff-file 所在處都找不到 — 在含該提交的 repo 目錄起跑"
+    return 1
   }
   # (d) Pin worktree under TMPDIR (dispatch scratch precedent). Arm the EXIT trap BEFORE mktemp
   # so a precondition exit (cleanup is not defined yet) still deregisters the worktree.
   trap review_headlock_teardown EXIT
-  _lock_tmp="$(mktemp -d -t dispatch-review-headlock-XXXXXX 2>/dev/null)" || {
-    echo "dispatch-review: could not create the head-sha pin worktree dir; reviewing the cwd as before (no read_sha)" >&2
-    return 0
+  local _mktemp_error
+  _mktemp_error="$(mktemp -d -t dispatch-review-headlock-XXXXXX 2>&1)" || {
+    HEADLOCK_FAILURE="沒讀到: 無法建立工作樹暫存目錄: $_mktemp_error"
+    return 1
   }
+  _lock_tmp="$_mktemp_error"
   HEADLOCK_CWD="$_lock_tmp/wt"
   HEADLOCK_REPO="$_repo"   # set before add so a failed add is still deregistered
-  if ! git -C "$_repo" worktree add --detach -- "$HEADLOCK_CWD" "$_commit" >/dev/null 2>&1; then
+  local _pin_error
+  if ! _pin_error="$(git -C "$_repo" worktree add --detach -- "$HEADLOCK_CWD" "$_commit" 2>&1)"; then
     review_headlock_teardown
-    echo "dispatch-review: git worktree add --detach failed for ${_commit:0:12}; reviewing the cwd as before (no read_sha)" >&2
-    return 0
+    HEADLOCK_FAILURE="沒讀到: 工作樹建立失敗: $_pin_error"
+    return 1
   fi
   # The cd below moves the cwd for the WHOLE run: a relative --diff-file/--spec-file/--pack-file
   # would stop resolving (their -f preconditions run after this function). Absolutize the ones the
@@ -789,14 +791,19 @@ review_head_sha_pin() {
     printf -v "$_rl_var" '%s' "$_rl_dir/$(basename -- "$_rl")"
   done
   if ! cd -- "$HEADLOCK_CWD"; then
-    echo "dispatch-review: could not enter the head-sha pin worktree; reviewing the cwd as before (no read_sha)" >&2
+    HEADLOCK_FAILURE="沒讀到: 無法進入工作樹 $HEADLOCK_CWD"
     review_headlock_teardown
-    return 0
+    return 1
   fi
   READ_SHA="$_commit"
   return 0
 }
-review_head_sha_pin
+if ! review_head_sha_pin; then
+  # The standard emitter is defined later, after runner setup. Fail here so no
+  # endpoint probe or automatic seat selection can run on missing evidence.
+  node -e 'const [runner,model,error]=process.argv.slice(1); console.log(JSON.stringify({runner,model,status:"no_verdict",verdict:null,findings:"",no_finding_proof:null,raw_log:"",error,usage:null,unratified_verdict:null,claude_home_deny_hits:0}).replace(/":/g, "\": "))' "${RUNNER:-}" "${MODEL:-}" "$HEADLOCK_FAILURE"
+  exit 1
+fi
 
 # shellcheck source=lib/agent-event-emit.sh
 [ -r "$_REVIEW_SELF_DIR/lib/agent-event-emit.sh" ] && . "$_REVIEW_SELF_DIR/lib/agent-event-emit.sh" && {
@@ -2618,6 +2625,7 @@ emit_no_verdict() {
 # still read them, but that is the OS trust boundary (same UID = same trust); no temp-file mode
 # defends against it, and the files are removed on EXIT. (gpt-5.5 review: umask premise is moot.)
 PROMPT_FILE="$(mktemp -t dispatch-review-prompt-XXXXXX)"
+REVIEW_FULLTEXT_FILE="$(mktemp -t dispatch-review-fulltext-XXXXXX)"
 # The raw log is NEVER removed by this script's EXIT trap — the caller reads `raw_log` after
 # this process ends, on the reviewed AND the no_verdict path — so it must not accumulate in
 # the temp root (Fleet-Task 01MAEJYRZ78J2R6PKNBTW3730B). It lives in review-logs/ under the
@@ -2683,7 +2691,7 @@ cleanup() {
   # Captured FIRST, before rm/rmdir can clobber it.
   _cleanup_rc=$?
   declare -F hce_end >/dev/null 2>&1 && hce_end "$_cleanup_rc"
-  rm -f "$PROMPT_FILE" "$BLOCK_FILE"
+  rm -f "$PROMPT_FILE" "$BLOCK_FILE" "$REVIEW_FULLTEXT_FILE"
   [ -n "${REVIEW_DIFF_FILTERED:-}" ] && rm -f "$REVIEW_DIFF_FILTERED"
   [ -n "${_SUP_PAYLOAD:-}" ] && rm -f "$_SUP_PAYLOAD"
   [ -n "${_SUP_ERR:-}" ] && rm -f "$_SUP_ERR"
@@ -2985,11 +2993,14 @@ if declare -F context_window_gate > /dev/null 2>&1; then
       "${CONTEXT_WINDOW_VERDICT:-}" "${CONTEXT_WINDOW_JSON:-}" >> "$RAW_LOG"
 fi
 
+if [ "$(review_seat_tier "$RUNNER")" = packet ]; then
+  _fulltext_error="$(node "$_REVIEW_SELF_DIR/lib/review-fulltext.js" "$DIFF_FILE" "$READ_SHA" 2>&1 1> "$REVIEW_FULLTEXT_FILE")" || emit_no_verdict "$_fulltext_error"
+fi
 NONCE=""
 NONCE_TRIES=0
 while :; do
   NONCE="$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
-  if ! grep -qF "$NONCE" "$DIFF_FILE"; then
+  if ! grep -qF "$NONCE" "$DIFF_FILE" && ! grep -qF "$NONCE" "$REVIEW_FULLTEXT_FILE"; then
     break
   fi
   NONCE_TRIES=$((NONCE_TRIES + 1))
@@ -3015,6 +3026,10 @@ Diff under review:
 EOF
     cat "$DIFF_FILE"
     printf '\n```\n'
+    if [ -s "$REVIEW_FULLTEXT_FILE" ]; then
+      printf '以下是改到的檔在受審提交的全文；若你需要的內容不在其中，回答「沒讀到」，不要給 verdict。\n'
+      cat "$REVIEW_FULLTEXT_FILE"
+    fi
   else
   cat <<EOF
 You are a code reviewer. Review ONLY the diff for correctness, security, completeness. Do NOT edit/create files or projects, or run commands. Output ONLY a wrapped block (no other text/fences), beginning with:
@@ -3117,7 +3132,14 @@ Diff under review:
 ```
 EOF
   cat "$DIFF_FILE"
-  printf '\n```\n%s\n' "$END"
+  if [ -s "$REVIEW_FULLTEXT_FILE" ]; then
+    printf '\n```\n以下是改到的檔在受審提交的全文；若你需要的內容不在其中，回答「沒讀到」，不要給 verdict。\n'
+    cat "$REVIEW_FULLTEXT_FILE"
+    printf '\n```\n'
+  else
+    printf '\n```\n'
+  fi
+  printf '%s\n' "$END"
   cat <<EOF
 
 Format reminder (literal English, even if the spec and diff are Chinese):

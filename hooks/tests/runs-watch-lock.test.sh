@@ -37,12 +37,15 @@ git -C "$REPO" init -q
 KEY="$(cd "$REPO" && node -e 'process.stdout.write(require(process.argv[1]).scopeFromCwd(process.cwd()).project_key)' "$REPO_ROOT/src/status/project-key.js")"
 LOCK="$LIVE/runs/$KEY.lock"
 ENV_FILE="$LIVE/runs/$KEY.json"
-# The writer ends by itself once nothing holds it open (no dispatch of this project, no live session, no open card).
-# Everything below asserts the LOCK, so the fixture has to give it something to watch: an unexpired orchestrator
-# marker for this project, which sessionLiveSignals counts as a live session. Without it every start_watcher would
-# exit within a second and tests 1-4 and 6 would measure a process that is no longer there.
-MARKER_DIR="$FAKE_HOME/.autopilot/session-mode"; mkdir -p "$MARKER_DIR"
-node -e 'const fs=require("fs");const [d,k,r]=process.argv.slice(1);const n=Date.now();fs.writeFileSync(d+"/"+k+".json",JSON.stringify({session_id:"runs-watch-lock-fixture",level:"l4",repo_root:r,project_key:k,started_at:new Date(n).toISOString(),expires_at:new Date(n+3600e3).toISOString()},null,2)+"\n")' "$MARKER_DIR" "$KEY" "$REPO"
+# The writer ends by itself once nothing holds it open (no dispatch of this project). A live session
+# marker alone no longer holds it (idle exit is about dispatches, not sessions), so the fixture gives it
+# something to watch: an un-ended dispatch manifest for this project, which collect reports as a fresh
+# unknown row. Without it every start_watcher would exit within a second and tests 1-4 and 6 would
+# measure a process that is no longer there.
+IDENT="$(cd "$REPO" && node -e 'process.stdout.write(require(process.argv[1]).scopeFromCwd(process.cwd()).repo_identity)' "$REPO_ROOT/src/status/project-key.js")"
+NOW=$(date +%s)
+printf '{"schema":1,"run_id":"lock-fixture-run","role":"implementer","runner":"codex","model":"m","started_at":"%s","started_epoch":%s,"ended_at":null,"ended_epoch":null,"final_status":null,"log_path":"/nonexistent","lock_path":null,"pid":null,"scope_unit":null,"log_format":"plain","ledger":"%s/ledger.jsonl","stage":"impl","repo_identity":"%s","root_run_id":"LOCKROOT","parent_run_id":null,"depth":0}\n' \
+  "$(date -u -d "@$NOW" +%Y-%m-%dT%H:%M:%SZ)" "$NOW" "$SB" "$IDENT" > "$RUNS/lock-fixture-run.manifest.json"
 
 wenv() { # command... : run with the fully isolated environment
   env -u AUTOPILOT_SESSION_ID -u CLAUDE_CODE_SESSION_ID \

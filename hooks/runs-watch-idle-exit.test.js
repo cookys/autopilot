@@ -11,7 +11,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { spawnSync } = require('child_process');
+const { spawnSync, spawn } = require('child_process');
 const { copyPlugin, mutate } = require('./tests/lib/plugin-copy');
 
 const REPO = path.resolve(__dirname, '..');
@@ -48,12 +48,21 @@ process.stdout.write('runWriter returned ' + rc + '\\n');
 // A row computeCounts calls confirmed_live: not exited, probed alive, probe inside the fresh bound.
 const LIVE_ROW = { alive: true, probe_age_s: 0, phase: 'running' };
 
-function drive(root, seed, timeoutMs) {
+function drive(root, seed, timeoutMs, extraEnv) {
   const sb = fs.mkdtempSync(path.join(os.tmpdir(), 'rwie-'));
   const live = fs.mkdtempSync(path.join('/dev/shm', 'rwie-live-'));
   fs.chmodSync(live, 0o700);
   const home = path.join(sb, 'home');
   fs.mkdirSync(home);
+  if (extraEnv && extraEnv.marker) {
+    const dir = path.join(sb, 'markers');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'session-1.json'), JSON.stringify({
+      project_key: KEY, session_id: 'session-1', level: 'l3',
+      expires_at: new Date(Date.now() + 3600 * 1000).toISOString(),
+    }));
+    extraEnv = { ...extraEnv, AUTOPILOT_SESSION_MODE_DIR: dir };
+  }
   const started = Date.now();
   const r = spawnSync(process.execPath, ['-e', DRIVER, root], {
     encoding: 'utf8', cwd: sb, timeout: timeoutMs,
@@ -61,6 +70,7 @@ function drive(root, seed, timeoutMs) {
       PATH: process.env.PATH, HOME: home, CLAUDE_CONFIG_DIR: path.join(home, '.claude'), AUTOPILOT_LIVE_DIR: live,
       AUTOPILOT_REVIEW_SERVER_AUTOSTART: '0', TMPDIR: sb, SEED_ROWS: JSON.stringify(seed), WATCH_KEY: KEY,
       PROBE_MS: String(PROBE_MS),
+      ...(extraEnv || {}),
     },
   });
   const elapsed = Date.now() - started;
@@ -99,6 +109,77 @@ function checkStays(root) {
 
 test('a watcher with nothing to watch says one line and ends 0 instead of polling', () => checkEnds(REPO));
 
+// A live session marker / owner card must not pin the watcher when no dispatch is running:
+// "nothing to watch" is about runs, not about a session still being open.
+function checkEndsWithMarker(root) {
+  const { r, elapsed } = drive(root, [], END_TIMEOUT_MS, { marker: true });
+  assert.strictEqual(r.status, 0, `with a live marker but no dispatch it must still end 0; after ${elapsed}ms still running (status ${r.status}, signal ${r.signal}) -- stdout: ${JSON.stringify(r.stdout)} stderr: ${JSON.stringify(r.stderr)}`);
+  const lines = String(r.stdout).split('\n').filter((l) => l !== '');
+  assert.deepStrictEqual(lines, [IDLE_LINE], `it must say exactly one line before ending, got ${JSON.stringify(r.stdout)}`);
+}
+
+test('a live session marker does not hold a watcher with no dispatch running', () => checkEndsWithMarker(REPO));
+
+test('negative control: gating idle on sessionLive again fails the "marker" check', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rwie-copy3-'));
+  copyPlugin(REPO, root);
+  mutate(root, 'src/status/runs-watch.js', 'idle: runHold === 0', 'idle: !sessionLive && runHold === 0');
+  assert.throws(() => checkEndsWithMarker(root), assert.AssertionError);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+// --- filled-pipe test: process.exit must not discard queued stdout ---------------------------------
+// The child floods stdout (far beyond the pipe buffer) and only then starts the writer. The parent
+// deliberately does not read for 400ms: a process.exit(0) right after the idle line would discard the
+// queued flood; waiting for drain delivers every byte, then the idle line, then exit 0.
+const FLOOD_LINES = 3000;
+const FLOOD_DRIVER = `
+const root = process.argv[1];
+for (let i = 0; i < ${FLOOD_LINES}; i++) process.stdout.write('FLOOD ' + 'x'.repeat(200) + '\\n');
+const rw = require(root + '/src/status/runs-watch');
+rw.runWriter({
+  key: process.env.WATCH_KEY, interval: 1, idleExit: 600, enrichCap: 8, render: null,
+  cwd: process.cwd(), env: process.env,
+  collect: () => [],
+  stderr: { write: (s) => process.stderr.write(String(s)) },
+});
+`;
+
+test('idle exit waits for a filled stdout pipe instead of discarding queued output', async () => {
+  const sb = fs.mkdtempSync(path.join(os.tmpdir(), 'rwie-flood-'));
+  const live = fs.mkdtempSync(path.join('/dev/shm', 'rwie-live-'));
+  fs.chmodSync(live, 0o700);
+  const home = path.join(sb, 'home');
+  fs.mkdirSync(home);
+  const child = spawn(process.execPath, ['-e', FLOOD_DRIVER, REPO], {
+    cwd: sb,
+    env: {
+      PATH: process.env.PATH, HOME: home, CLAUDE_CONFIG_DIR: path.join(home, '.claude'), AUTOPILOT_LIVE_DIR: live,
+      AUTOPILOT_REVIEW_SERVER_AUTOSTART: '0', TMPDIR: sb, WATCH_KEY: KEY,
+    },
+  });
+  let out = '';
+  let err = '';
+  const collected = new Promise((resolve) => { setTimeout(() => {
+    child.stdout.on('data', (c) => { out += c; });
+    child.stderr.on('data', (c) => { err += c; });
+    resolve();
+  }, 400); });
+  const exited = new Promise((resolve) => {
+    const timer = setTimeout(() => { try { child.kill('SIGKILL'); } catch (_e) {} resolve({ status: 'timeout' }); }, 10000);
+    child.on('exit', (status, signal) => { clearTimeout(timer); resolve({ status, signal }); });
+  });
+  await collected;
+  const result = await exited;
+  fs.rmSync(sb, { recursive: true, force: true });
+  fs.rmSync(live, { recursive: true, force: true });
+  assert.strictEqual(result.status, 0, `flooded watcher must end 0 after flushing, got ${JSON.stringify(result)} stdout=${out.length} bytes stderr: ${JSON.stringify(err)}`);
+  const flood = out.split('\n').filter((l) => l.startsWith('FLOOD ')).length;
+  assert.strictEqual(flood, FLOOD_LINES, `all ${FLOOD_LINES} queued flood lines must survive the exit, got ${flood} (stdout ${out.length} bytes)`);
+  const lines = out.split('\n').filter((l) => l !== '' && !l.startsWith('FLOOD '));
+  assert.deepStrictEqual(lines, [IDLE_LINE], `idle line must be the only non-flood line, got ${JSON.stringify(lines)}`);
+});
+
 test('a watcher with a dispatch still running does not end early', () => checkStays(REPO));
 
 test('negative control: a writer that ignores the idle signal fails the "ends" check', () => {
@@ -112,7 +193,7 @@ test('negative control: a writer that ignores the idle signal fails the "ends" c
 test('negative control: a writer that reports idle whatever the runs say fails the "stays" check', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rwie-copy2-'));
   copyPlugin(REPO, root);
-  mutate(root, 'src/status/runs-watch.js', 'idle: !sessionLive && runHold === 0', 'idle: true');
+  mutate(root, 'src/status/runs-watch.js', 'idle: runHold === 0', 'idle: true');
   assert.throws(() => checkStays(root), assert.AssertionError);
   fs.rmSync(root, { recursive: true, force: true });
 });

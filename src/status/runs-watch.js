@@ -1048,11 +1048,10 @@ function createWatcher({
     if (idleExitS && state.idleSince !== null && nowMs - state.idleSince >= idleExitS * 1000 && !sessionLive) {
       return { published, changed, exit: 'idle_exit' };
     }
-    // Nothing holds this watcher open: no confirmed-live and no fresh-unknown run of this project, no unexpired
-    // orchestrator marker, no recent session file, no open owner card. Ticking on that is pure CPU, so the tick
-    // reports it and the writer ends. Kept out of `exit` on purpose: callers that only read `exit` keep their
-    // contract, and the window-based `idle_exit` above still wins when it fires first.
-    return { published, changed, idle: !sessionLive && runHold === 0, heartbeat: published && !changed };
+    // Nothing to watch: no confirmed-live and no fresh-unknown run of this project. A session marker or an
+    // open owner card alone does NOT hold the watcher open here -- "nothing to watch" is about dispatches,
+    // not about a session still being open (sessionLive still gates the slower idle_exit window above).
+    return { published, changed, idle: runHold === 0, heartbeat: published && !changed };
   }
 
   function finalPublish(reason) {
@@ -1345,6 +1344,26 @@ function launchReported(env) {
   return Boolean(file) && fs.existsSync(file);
 }
 
+// Exit only after stdout/stderr have flushed queued writes: process.exit() discards anything still
+// buffered in a pipe (e.g. the idle line written just before stopping). Sets exitCode and exits at
+// once when nothing is pending; otherwise waits for `drain` on each pending stream (bounded by a
+// fallback so a closed/broken stream cannot pin the process).
+function exitWhenFlushed(code) {
+  process.exitCode = code;
+  const pending = [process.stdout, process.stderr].filter((s) => s && s.writable && !s.destroyed && s.writableLength > 0);
+  if (!pending.length) { process.exit(code); return; }
+  let remaining = pending.length;
+  let exited = false;
+  const finish = () => { if (!exited) { exited = true; process.exit(code); } };
+  setTimeout(finish, 1000).unref();
+  for (const stream of pending) {
+    let done = false;
+    const onDrain = () => { if (done) return; done = true; if (--remaining === 0) finish(); };
+    stream.once('drain', onDrain);
+    stream.once('error', onDrain);
+  }
+}
+
 function launchUnderLock({ key, interval, idleExit, enrichCap, binPath, render, cwd, env, stdout, stderr }) {
   let lock;
   try {
@@ -1368,7 +1387,7 @@ function launchUnderLock({ key, interval, idleExit, enrichCap, binPath, render, 
   for (const [sig, fn] of handlers) process.on(sig, fn);
   const finish = (code) => {
     for (const [sig, fn] of handlers) process.removeListener(sig, fn);
-    process.exit(code);
+    exitWhenFlushed(code);
   };
   child = spawn('sh', watchLaunchArgv({ lock, key, interval, idleExit, enrichCap, binPath, render }), { cwd, env, stdio: 'inherit' });
   if (early) { try { child.kill(early); } catch (_e) { /* already gone */ } }
@@ -1438,7 +1457,7 @@ function runWriter({ key, interval, idleExit, enrichCap, collect, render, cwd, e
     if (stopping) return;
     stopping = true;
     watcher.finalPublish(reason);
-    process.exit(0);
+    exitWhenFlushed(0);
   };
   // One line before the process ends when there is nothing to watch. stdout is the terminal when the watcher is
   // run by hand and the watcher log when it is detached (startWatcherDetached hands it the same fd), so either

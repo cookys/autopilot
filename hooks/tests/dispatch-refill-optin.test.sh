@@ -38,10 +38,13 @@ for spec in 'false' 'null' 'absent' '"true"'; do
   setup_fleet
   if [ "$spec" = absent ]; then
     printf '[\n{"task_id":"%s","state":"open","waiting_on":null,"priority":"P1","created_at":"2026-12-12T01:00:00Z","title":"unmarked"}\n]\n' "$ID_B" > "$FLEET_MODE_DIR/queue"
+    # Valid show without the field: the default reads show, but there is no
+    # cmd done_when, so it still refuses no_refill_optin.
+    printf '{"title":"unmarked","body":"do the thing","state":"open","waiting_on":null}\n' > "$FLEET_MODE_DIR/show_body"
   else
     queue_one "$ID_B" "unmarked" "$spec"
+    show_one "unmarked" "do the thing" open "$spec"
   fi
-  show_one "unmarked" "do the thing" open "$spec"
   out="$(run_refill_stdout --foreground 2>&1)"; rc=$?
   assert_contains "$out" "no_refill_optin" "2($spec): unmarked refused (prescan)"
   assert_contains "$out" "no_refill_optin" "2($spec): reason no_refill_optin"
@@ -49,24 +52,17 @@ for spec in 'false' 'null' 'absent' '"true"'; do
 done
 
 # 3. queue row lacks the field; task show carries true: task show is NOT a marker
-# source, so the row is unmarked and neither task show nor approvals is called.
+# source, so the row is unmarked. Under the default it reads show once to judge
+# the cmd done_when (there is none here), refuses, and never calls approvals.
 setup_fleet
 printf '[\n{"task_id":"%s","state":"open","waiting_on":null,"priority":"P1","created_at":"2026-12-12T01:00:00Z","title":"show-marked"}\n]\n' "$ID_B" > "$FLEET_MODE_DIR/queue"
 show_one "show-marked" "do the thing" open true
-GITLOG="$TEST_TMP/git-calls"; mkdir -p "$TEST_TMP/gitbin"; : > "$GITLOG"
-printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "%s"\nexec /usr/bin/git "$@"\n' "$GITLOG" > "$TEST_TMP/gitbin/git"
-chmod +x "$TEST_TMP/gitbin/git"
-out="$(PATH="$TEST_TMP/gitbin:$PATH" run_refill_stdout --foreground 2>&1)"; rc=$?
+out="$(run_refill_stdout --foreground 2>&1)"; rc=$?
 assert_eq "$rc" "0" "3: unmarked row (show true) exits 0 without dispatch"
 assert_contains "$out" "no_refill_optin" "3: queue field absent + no list entry is unmarked"
 assert_eq "$(grep -c . "$TICKET_RUN_ARGS_FILE" 2>/dev/null || true)" "0" "3: ticket-run not called"
-assert_eq "$(grep -c 'task show' "$FLEET_ARGS_FILE" 2>/dev/null || true)" "0" "3: no task show to look for a mark"
-assert_eq "$(grep -c 'task approvals' "$FLEET_ARGS_FILE" 2>/dev/null || true)" "0" "3: no approvals on an unmarked queue"
-# The one git call the early exit legitimately makes is the startup
-# git_env_sanitize probe (`git rev-parse --local-env-vars`, no repo argument)
-# in scripts/lib/git-env-sanitize.sh, which runs before any argument or repo
-# work. Filter it out: the guard is no worktree/git *scan* against a repo.
-assert_eq "$(grep -v '^rev-parse --local-env-vars$' "$GITLOG" | grep -c . || true)" "0" "3: no worktree/git scan on the early exit"
+assert_eq "$(grep -c 'task show' "$FLEET_ARGS_FILE" 2>/dev/null || true)" "1" "3: show read once for the default, not as a mark"
+assert_eq "$(grep -c 'task approvals' "$FLEET_ARGS_FILE" 2>/dev/null || true)" "0" "3: no approvals when the default fails"
 
 # 4. --task + --manual bypasses the opt-in.
 setup_fleet; show_one "unmarked" "do the thing" open false
@@ -180,6 +176,67 @@ if [ -x /usr/bin/time ]; then
 else
   __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
 fi
+
+# Default (unmarked): cmd done_when + no wait + not live dispatches; each
+# missing condition refuses. Show carries the done_when_items.
+show_cmd() { # title waiting_on_json
+  printf '{"title":"%s","body":"do the thing","state":"open","waiting_on":%s,"done_when_items":[{"text":"cmd git log -1 --format=%%s =~ feature"}]}\n' "$1" "$2" > "$FLEET_MODE_DIR/show_body"
+}
+queue_unmarked() { printf '[\n{"task_id":"%s","state":"open","waiting_on":null,"priority":"P1","created_at":"2026-12-12T01:00:00Z","title":"%s"}\n]\n' "$ID_B" "$2" > "$FLEET_MODE_DIR/queue"; }
+rm -f "$AUTOPILOT_REFILL_OK_FILE"
+setup_fleet; queue_unmarked "$ID_B" "default cmd"; show_cmd "default cmd" null
+out="$(run_refill_stdout --foreground 2>&1)"; rc=$?
+assert_eq "$rc" "0" "D1: unmarked with cmd done_when dispatches"
+assert_contains "$out" "refill: foreground task=$ID_B" "D1: default dispatch"
+setup_fleet; queue_unmarked "$ID_B" "default wait"; show_cmd "default wait" '{"kind":"task"}'
+out="$(run_refill_stdout --foreground 2>&1)"; rc=$?
+assert_contains "$out" "no_refill_optin" "D2: unmarked with waiting_on refuses"
+assert_eq "$(grep -c . "$TICKET_RUN_ARGS_FILE" 2>/dev/null || true)" "0" "D2: ticket-run not called"
+setup_fleet; queue_unmarked "$ID_B" "default live"
+printf '{"title":"default live","body":"重啟線上服務","state":"open","waiting_on":null,"done_when_items":[{"text":"cmd git log -1 =~ feature"}]}\n' > "$FLEET_MODE_DIR/show_body"
+out="$(run_refill_stdout --foreground 2>&1)"; rc=$?
+assert_contains "$out" "live_service" "D3: unmarked live_service still refuses"
+assert_eq "$(grep -c . "$TICKET_RUN_ARGS_FILE" 2>/dev/null || true)" "0" "D3: ticket-run not called"
+printf 'garbage\n' > "$AUTOPILOT_REFILL_OK_FILE"
+setup_fleet; queue_unmarked "$ID_B" "default bad list"; show_cmd "default bad list" null
+out="$(run_refill_stdout --foreground 2>&1)"; rc=$?
+assert_contains "$out" "no_refill_optin" "D4: bad_format list suppresses the default"
+assert_eq "$(grep -c . "$TICKET_RUN_ARGS_FILE" 2>/dev/null || true)" "0" "D4: ticket-run not called"
+rm -f "$AUTOPILOT_REFILL_OK_FILE"
+
+# F1. Pinned --task: the queue read is unreadable (queue file is garbage,
+# so neither fleet form yields a row set) while show carries
+# refill_ok:true. The queue marker cannot be established: fail closed,
+# never dispatch on the show-only true.
+rm -f "$AUTOPILOT_REFILL_OK_FILE"
+setup_fleet
+printf 'not-json\n' > "$FLEET_MODE_DIR/queue"
+show_one "show-only true" "do the thing" open true
+out="$(run_refill_stdout --task "$ID_B" --foreground 2>&1)"; rc=$?
+assert_contains "$out" "no_refill_optin" "F1: unreadable queue fails closed despite show refill_ok:true"
+assert_eq "$(grep -c . "$TICKET_RUN_ARGS_FILE" 2>/dev/null || true)" "0" "F1: ticket-run not called"
+
+# F2. Pinned --task: unmarked queue row carries the cmd done_when, show
+# omits done_when. The final gate must judge the default on both rows,
+# not show alone.
+setup_fleet
+printf '[\n{"task_id":"%s","state":"open","waiting_on":null,"priority":"P1","created_at":"2026-12-12T01:00:00Z","title":"queue cmd","done_when_items":[{"text":"cmd git log -1 =~ feature"}]}\n]\n' "$ID_B" > "$FLEET_MODE_DIR/queue"
+printf '{"title":"queue cmd","body":"do the thing","state":"open","waiting_on":null}\n' > "$FLEET_MODE_DIR/show_body"
+out="$(run_refill_stdout --task "$ID_B" --foreground 2>&1)"; rc=$?
+assert_eq "$rc" "0" "F2: queue-row cmd done_when exits 0"
+assert_contains "$out" "refill: foreground task=$ID_B" "F2: queue-row cmd done_when dispatches"
+
+# F3. Whitespace-only command after `cmd` is not an executable condition.
+setup_fleet; queue_unmarked "$ID_B" "empty cmd"
+printf '{"title":"empty cmd","body":"do the thing","state":"open","waiting_on":null,"done_when_items":[{"text":"cmd   =~ ok"}]}\n' > "$FLEET_MODE_DIR/show_body"
+# Instrument git: a no-command refusal must not scan the repository
+# (no worktree / git work) before refusing.
+mkdir -p "$TEST_TMP/gitlog-bin"; rm -f "$TEST_TMP/git-calls"
+printf '#!/usr/bin/env bash\nprintf %%s\\n "$*" >> "$TEST_TMP/git-calls"\nexec /usr/bin/git "$@"\n' > "$TEST_TMP/gitlog-bin/git"; chmod +x "$TEST_TMP/gitlog-bin/git"
+out="$(PATH="$TEST_TMP/gitlog-bin:$PATH" run_refill_stdout --foreground 2>&1)"; rc=$?
+assert_contains "$out" "no_refill_optin" "F3: whitespace-only cmd does not admit the default"
+assert_eq "$(grep -c . "$TICKET_RUN_ARGS_FILE" 2>/dev/null || true)" "0" "F3: ticket-run not called"
+assert_eq "$(wc -l < "$TEST_TMP/git-calls" 2>/dev/null || echo 0)" "0" "F3: no repository worktree or git scan on the no-command refusal"
 
 # Test 6 negative control: a copy with the opt-in judgment removed PICKS the
 # live-looking ticket — the assertion above goes red without the gate.

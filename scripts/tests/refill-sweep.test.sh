@@ -1062,11 +1062,13 @@ chmod +x "$FAKE_DIR/fleet"
 printf '%s\n' '[{"task_id":"01AAAAAAAAAAAAAAAAAAAAAAAA","state":"open","title":"one","refill_ok":true},{"task_id":"01BBBBBBBBBBBBBBBBBBBBBBBB","state":"open","title":"two","refill_ok":true},{"task_id":"01CCCCCCCCCCCCCCCCCCCCCCCC","state":"open","title":"three","refill_ok":true}]' > "$FAKE_DIR/queue"
 # ---- segment (4): a >300KB unmarked queue exits early with one node child and no scan ----
 # Old argv delivery hit E2BIG on a real-sized queue and fell back to the full scan. The
-# fake fleet logs every call; the board and git wrappers log any scan. Empty list + no
-# refill_ok field => no marked ticket: no task show, no approvals, no lock/board/git scan.
-LQ_DIR="$TEST_TMP/large-queue"; mkdir -p "$LQ_DIR/gitbin"
+# fake fleet logs every call; the board and git wrappers log any scan. An
+# unreadable list (a directory at the list path) suppresses the default, so
+# no refill_ok field => no marked ticket: no task show, no approvals, no
+# lock/board/git scan. (A missing list no longer early-exits: see the
+# prescan-missing-show-only case below.)
+LQ_DIR="$TEST_TMP/large-queue"; mkdir -p "$LQ_DIR/gitbin" "$LQ_DIR/refill-ok.tsv"
 export AUTOPILOT_REFILL_OK_FILE="$LQ_DIR/refill-ok.tsv"
-rm -f "$AUTOPILOT_REFILL_OK_FILE"
 node -e '
   const fs = require("fs");
   const rows = [];
@@ -1210,7 +1212,11 @@ optin_copy() { # <dir> — scratch copy of the sweep script + the lib files it r
 }
 out="$(optin_run "$SCRIPT")"; optin_rc=$?
 assert_eq "$optin_rc" '0' 'optin-absent: dry run exits 0'
-assert_contains "$out" '"no_refill_optin_skipped":1' 'optin-absent: the unmarked ticket is counted skipped'
+# A missing list now hands the unmarked row to the eligibility check (which
+# reads task show); the show row carries no cmd condition, so it is still
+# refused with no_refill_optin — but the seat is no longer early-exited.
+assert_not_contains "$out" '"no_scan":true' 'optin-absent: missing list proceeds to the eligibility check'
+assert_contains "$out" "\"id\":\"$OPTIN_TICKET\",\"reason\":\"no_refill_optin\"" 'optin-absent: unmarked ticket without a show cmd condition is refused'
 if node -e 'const j=JSON.parse(process.argv[1]); process.exit(j.candidates.some(c=>c.id===process.argv[2])?1:0)' "$out" "$OPTIN_TICKET"; then
   __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
 else
@@ -1224,8 +1230,8 @@ python3 - "$MUT_OPTIN_A/lib/refill-optin.js" <<'PY'
 import sys
 p = sys.argv[1]
 s = open(p).read()
-old = "  if (v === null || v === undefined || v === '') {\n    return !!(list && list.get(row.task_id || row.id) === 'yes')\n  }"
-new = "  if (v === null || v === undefined || v === '') {\n    return true\n  }"
+old = "    return 'unmarked'"
+new = "    return 'in'"
 assert old in s
 s = s.replace(old, new)
 open(p, 'w').write(s)
@@ -1258,8 +1264,8 @@ python3 - "$MUT_OPTIN_B/lib/dispatch-eligibility.js" <<'PY'
 import sys
 p = sys.argv[1]
 s = open(p).read()
-old = "    if (!isRefillOptedIn(row, c.optin.list)) {\n      return { ok: false, reason: 'no_refill_optin' }\n    }"
-new = "    if (false) {\n      return { ok: false, reason: 'no_refill_optin' }\n    }"
+old = "  if (!c.manual) {"
+new = "  if (false) {"
 assert old in s
 s = s.replace(old, new)
 open(p, 'w').write(s)
@@ -1278,6 +1284,79 @@ fi
 # Restore the default open queue the later cases expect.
 printf '%s\n' '[{"task_id":"01AAAAAAAAAAAAAAAAAAAAAAAA","state":"open","title":"one","refill_ok":true},{"task_id":"01BBBBBBBBBBBBBBBBBBBBBBBB","state":"open","title":"two","refill_ok":true},{"task_id":"01CCCCCCCCCCCCCCCCCCCCCCCC","state":"open","title":"three","refill_ok":true}]' > "$FAKE_DIR/queue"
 
+
+# ---- prescan: an unmarked row whose cmd condition lives only in `task show` is not dropped ----
+# The queue row carries no done_when; only the show row does. With a readable
+# (existing, well-formed) list the prescan must let the row through to the
+# eligibility check, which reads task show. Pre-fix the prescan early-exited
+# (no_scan) because the queue row alone had no cmd evidence.
+SHOWONLY_TICKET=01MAF66Q4AGGJJN8P9SA8T8MHG
+SHOWONLY_DIR="$TEST_TMP/prescan-show-only"; mkdir -p "$SHOWONLY_DIR"
+: > "$SHOWONLY_DIR/refill-ok.tsv"
+cat > "$FAKE_DIR/fleet" <<'FLEET'
+#!/usr/bin/env bash
+printf 'called\n' >> "$FAKE_DIR/fleet-calls"
+case "$1 $2" in
+  'directory --local') printf 'alpha state=live\nbeta state=live\n' ;;
+  'peers --json') printf '[]\n' ;;
+  'whoami ') printf '  ns/box/alpha\n' ;;
+  'lock list') cat "$FAKE_DIR/locks" ;;
+  'child live') printf '{"seats":[]}\n' ;;
+  'task list') cat "$FAKE_DIR/queue" ;;
+  'tasks --assignee') cat "$FAKE_DIR/queue" ;;
+  'task show') printf '{"title":"show-only cmd","state":"open","waiting_on":null,"done_when_items":[{"text":"cmd git log -1 =~ feature"}]}\n' ;;
+  'task approvals') printf '{"approvals":[]}\n' ;;
+  *) exit 1 ;;
+esac
+FLEET
+chmod +x "$FAKE_DIR/fleet"
+printf '%s\n' "[{\"task_id\":\"$SHOWONLY_TICKET\",\"state\":\"open\",\"priority\":\"P1\",\"title\":\"show-only cmd ticket\"}]" > "$FAKE_DIR/queue"
+make_locks 0; board_live 0
+out="$(AUTOPILOT_REFILL_OK_FILE="$SHOWONLY_DIR/refill-ok.tsv" REFILL_SWEEP_BOARD_JS="$FAKE_DIR/board.js" REFILL_SWEEP_CHECK_MERGED_JS="$FAKE_DIR/check.js" REFILL_SWEEP_REFILL_SH="$FAKE_DIR/refill" bash "$SCRIPT" --repo-root "$REPO_ROOT" --seat alpha --dry-run --json 2>"$SHOWONLY_DIR/stderr")"; showonly_rc=$?
+assert_eq "$showonly_rc" '0' 'prescan-show-only: dry run exits 0'
+assert_not_contains "$out" '"no_scan":true' 'prescan-show-only: readable list lets the unmarked row past the prescan'
+if node -e 'const j=JSON.parse(process.argv[1]); process.exit(j.candidates.some(c=>c.id===process.argv[2])?0:1)' "$out" "$SHOWONLY_TICKET"; then
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+else
+  fail 'prescan-show-only: unmarked ticket with show-only cmd done_when reaches the candidates'
+fi
+# ---- prescan-missing-show-only: same, but the refill-ok.tsv does not exist ----
+# A missing list is treated like a readable one: the unmarked queue row (no
+# command of its own) is handed to the eligibility check, whose task show
+# carries the cmd condition, so the ticket is a candidate. Pre-fix the
+# prescan early-exited on `missing` unless the queue row itself had a cmd.
+MISS_TICKET=01MAF66Q4AGGJJN8P9SA8T8MHH
+MISS_DIR="$TEST_TMP/prescan-missing-show-only"; mkdir -p "$MISS_DIR"
+rm -f "$MISS_DIR/refill-ok.tsv"
+printf '%s\n' "[{\"task_id\":\"$MISS_TICKET\",\"state\":\"open\",\"priority\":\"P1\",\"title\":\"missing-list show-only cmd ticket\"}]" > "$FAKE_DIR/queue"
+make_locks 0; board_live 0
+out="$(AUTOPILOT_REFILL_OK_FILE="$MISS_DIR/refill-ok.tsv" REFILL_SWEEP_BOARD_JS="$FAKE_DIR/board.js" REFILL_SWEEP_CHECK_MERGED_JS="$FAKE_DIR/check.js" REFILL_SWEEP_REFILL_SH="$FAKE_DIR/refill" bash "$SCRIPT" --repo-root "$REPO_ROOT" --seat alpha --dry-run --json 2>"$MISS_DIR/stderr")"; miss_rc=$?
+assert_eq "$miss_rc" '0' 'prescan-missing-show-only: dry run exits 0'
+assert_not_contains "$out" '"no_scan":true' 'prescan-missing-show-only: missing list lets the unmarked row past the prescan'
+if node -e 'const j=JSON.parse(process.argv[1]); process.exit(j.candidates.some(c=>c.id===process.argv[2])?0:1)' "$out" "$MISS_TICKET"; then
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+else
+  fail 'prescan-missing-show-only: unmarked ticket with show-only cmd done_when is a candidate when the list is missing'
+fi
+# Restore the default fleet stub for the cases below.
+cat > "$FAKE_DIR/fleet" <<'FLEET'
+#!/usr/bin/env bash
+printf 'called\n' >> "$FAKE_DIR/fleet-calls"
+case "$1 $2" in
+  'directory --local') printf 'alpha state=live\nbeta state=live\n' ;;
+  'peers --json') cat "${FAKE_DIR}/peers" 2>/dev/null || printf '[]\n' ;;
+  'whoami ') printf '  ns/box/alpha\n  ns/box/beta\n' ;;
+  'lock list') [ -z "${WARN_LOCK:-}" ] || echo 'broker warning' >&2; cat "$FAKE_DIR/locks" ;;
+  'child live') cat "$FAKE_DIR/child-live" 2>/dev/null || printf '{"seats":[]}\n' ;;
+  'task show') printf 'warning before json\n{"assignee":{"member":"alpha"}}\n' ;;
+  'tasks --assignee') cat "$FAKE_DIR/queue" ;;
+  'task approvals') printf '{"approvals":[]}\n' ;;
+  *) exit 1 ;;
+esac
+FLEET
+chmod +x "$FAKE_DIR/fleet"
+# Restore the default open queue the later cases expect.
+printf '%s\n' '[{"task_id":"01AAAAAAAAAAAAAAAAAAAAAAAA","state":"open","title":"one","refill_ok":true},{"task_id":"01BBBBBBBBBBBBBBBBBBBBBBBB","state":"open","title":"two","refill_ok":true},{"task_id":"01CCCCCCCCCCCCCCCCCCCCCCCC","state":"open","title":"three","refill_ok":true}]' > "$FAKE_DIR/queue"
 
 # ---- opt-in live_service: a marked row without a body is checked through task show ----------------
 # The sweep's seat_queue_rows used to skip task show (fetchBody:false), so a marked queue row whose

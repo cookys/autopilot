@@ -102,10 +102,11 @@ test('opt-in: false beats a list yes; null + list yes passes; null + list no / m
   assert.equal(eligibilityVerdict(row({ refill_ok: null }), yes).ok, true)
   assert.equal(eligibilityVerdict(row({ refill_ok: null }), OPTIN_CTX).reason, 'no_refill_optin')
   const absent = { ...OPTIN_CTX, optin: { list: new Map(), show: () => null } }
-  assert.equal(eligibilityVerdict(row({ refill_ok: null }), absent).reason, 'no_refill_optin')
+  // Unmarked + unreadable show: the default cannot be verified.
+  assert.equal(eligibilityVerdict(row({ refill_ok: null }), absent).reason, 'show_unreadable')
 })
 
-test('opt-in: a row missing the field is unmarked even when task show carries true (no show/approvals calls)', () => {
+test('opt-in: a row missing the field is unmarked even when task show carries true (show is for the default, not the mark)', () => {
   let shows = 0
   let approvals = 0
   const ctx = {
@@ -113,10 +114,11 @@ test('opt-in: a row missing the field is unmarked even when task show carries tr
     optin: { list: new Map(), show: () => { shows++; return { ...row({}), refill_ok: true } } },
     approvals: () => { approvals++; return { status: 'ok', approvals: [] } },
   }
+  // Show carries true but no cmd done_when: not a mark, default fails.
   assert.equal(eligibilityVerdict(row({}), ctx).reason, 'no_refill_optin')
-  assert.equal(shows, 0, 'unmarked rows never call task show to look for a mark')
-  assert.equal(approvals, 0, 'unmarked rows never call approvals')
-  // A marked row still reads the body through show for the live_service check.
+  assert.equal(shows, 1, 'unmarked row reads show once for the default check')
+  assert.equal(approvals, 0, 'unmarked rows that fail the default never call approvals')
+  // A marked row still reads its body through show for the live_service check.
   let bodyShows = 0
   const marked = {
     ...OPTIN_CTX,
@@ -181,4 +183,57 @@ test('live_service checks the queue row and task show separately (empty row fiel
 test('manual bypasses opt-in, approvals and live_service', () => {
   assert.equal(eligibilityVerdict(row({ refill_ok: false, body: '重啟' }),
     { ...CTX, manual: true, approvals: () => ({ status: 'ok', approvals: [{ by: 'pm' }] }) }).ok, true)
+})
+
+// ---- unmarked default (PM 2026-12-28) ------------------------------------------------
+const CMD_SHOW = { body: 'ok', done_when_items: [{ text: 'cmd git log -1 --format=%s =~ feature' }] }
+const defCtx = (show, extra = {}) => ({
+  ...OPTIN_CTX,
+  optin: { list: new Map(), listStatus: 'missing', show: () => show },
+  approvals: () => ({ status: 'ok', approvals: [] }),
+  ...extra,
+})
+
+test('default 1: explicit false / list no refuse even with a cmd done_when', () => {
+  assert.equal(eligibilityVerdict(row({ refill_ok: false }), defCtx(CMD_SHOW)).reason, 'no_refill_optin')
+  const noList = defCtx(CMD_SHOW, { optin: { list: new Map([[ID_ROW, 'no']]), listStatus: 'ok', show: () => CMD_SHOW } })
+  assert.equal(eligibilityVerdict(row({}), noList).reason, 'no_refill_optin')
+})
+
+test('default 2: explicit true / list yes still pass without a cmd done_when', () => {
+  assert.equal(eligibilityVerdict(row({ refill_ok: true }), defCtx({ body: 'ok' })).ok, true)
+  const yes = defCtx({ body: 'ok' }, { optin: { list: new Map([[ID_ROW, 'yes']]), listStatus: 'ok', show: () => ({ body: 'ok' }) } })
+  assert.equal(eligibilityVerdict(row({}), yes).ok, true)
+})
+
+test('default 3: unmarked passes only with cmd done_when, no wait, not live', () => {
+  assert.equal(eligibilityVerdict(row({}), defCtx(CMD_SHOW)).ok, true)
+  assert.equal(eligibilityVerdict(row({}), defCtx({ body: 'ok', done_when_items: [{ text: 'readback by hand' }] })).reason, 'no_refill_optin')
+  assert.equal(eligibilityVerdict(row({}), defCtx({ ...CMD_SHOW, waiting_on: { kind: 'task' } })).reason, 'no_refill_optin')
+  assert.equal(eligibilityVerdict(row({}), defCtx({ ...CMD_SHOW, body: '重啟線上服務' })).reason, 'live_service')
+  assert.equal(eligibilityVerdict(row({ state: 'blocked' }), defCtx(CMD_SHOW)).reason, 'state_not_pickable')
+  // done_when as array / object / string forms also count
+  assert.equal(eligibilityVerdict(row({}), defCtx({ done_when: ['cmd make test =~ ok'] })).ok, true)
+  assert.equal(eligibilityVerdict(row({}), defCtx({ done_when: { items: [{ text: 'cmd git status =~ clean' }] } })).ok, true)
+})
+
+test('successful verdict carries the queue-row mark for the final gate', () => {
+  assert.equal(eligibilityVerdict(row({}), defCtx(CMD_SHOW)).mark, 'unmarked')
+  assert.equal(eligibilityVerdict(row({ refill_ok: true }), defCtx(CMD_SHOW)).mark, 'in')
+})
+
+test('default 4: non-boolean weird values never default in', () => {
+  for (const v of ['true', 1, { x: true }]) {
+    assert.equal(eligibilityVerdict(row({ refill_ok: v }), defCtx(CMD_SHOW)).reason, 'no_refill_optin')
+  }
+})
+
+test('default 5: unreadable / bad_format list suppresses the default', () => {
+  for (const st of ['unreadable', 'bad_format']) {
+    let shows = 0
+    const ctx = { ...OPTIN_CTX, optin: { list: new Map(), listStatus: st, show: () => { shows++; return CMD_SHOW } },
+      approvals: () => ({ status: 'ok', approvals: [] }) }
+    assert.equal(eligibilityVerdict(row({}), ctx).reason, 'no_refill_optin', st)
+    assert.equal(shows, 0, `${st}: no default show read`)
+  }
 })

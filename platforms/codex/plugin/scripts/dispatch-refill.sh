@@ -377,13 +377,17 @@ refill_optin_prescan_judge() { # <pinned:0|1> <pinned-id> ; queue/show JSON on s
       } catch { process.exit(isPinned ? 0 : 1); }
       const listRes = readRefillOkList(refillOkFilePath());
       const list = listRes.map;
-      let marked = 0, skipped = 0;
+      let marked = 0, skipped = 0, unmarked = 0;
       for (const r of rows) {
         if (!r || typeof r !== "object") continue;
         const id = typeof r.task_id === "string" ? r.task_id : (typeof r.id === "string" ? r.id : "");
         if (!isPinned && !/^[0-9A-HJKMNP-TV-Z]{26}$/.test(id)) continue;
         if (isRefillOptedIn(r, list)) marked++; else skipped++;
+        try { if (require(process.argv[1]).refillMark(r, list) === "unmarked") unmarked++; } catch {}
       }
+      // Unmarked rows may qualify under the default (cmd done_when, no wait,
+      // not live) — that needs task show, so a readable list proceeds.
+      if (marked === 0 && unmarked > 0 && (listRes.status === "ok" || listRes.status === "missing")) process.exit(0);
       if (marked === 0) {
         process.stdout.write(skipped + "\t" + (listRes.status || "ok"));
         process.exit(10);
@@ -1553,15 +1557,49 @@ if [ "$MANUAL" -eq 0 ] && [ -n "$TARGET" ] && [ -z "$TASK_PIN" ]; then
   # queue_unreadable handling.
 fi
 
-# refill_optin_gate <id> <show-json-or-empty> — the opt-in / approvals /
-# live_service gate for ONE candidate that already passed the shared verdict.
-# Prints "ok" or the refusal reason; prints the stderr line itself. Manual
-# (--task + --manual) callers never reach here. The show row rides stdin; the
-# opt-in list is read in node through refill-optin.js. An unreadable or
+# queue_row_for_id <id> — the seat's queue row for one id as JSON, or empty
+# when the queue cannot be read or carries no such row. The queue row is the
+# marker source (refill-optin.js); `fleet task show` is not.
+queue_row_for_id() {
+  local id="$1" q="" searched=0
+  q="$(timeout 20 "$FLEET" task list --assignee "$SEAT" --json 2>/dev/null)" || q=""
+  if printf '%s' "$q" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>process.exit(Array.isArray(JSON.parse(s))?0:1))' 2>/dev/null; then searched=1; fi
+  if [ "$searched" -eq 0 ]; then
+    q="$(timeout 20 "$FLEET" tasks --assignee "$SEAT" --json 2>/dev/null)" || q=""
+    if printf '%s' "$q" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>process.exit(Array.isArray(JSON.parse(s))?0:1))' 2>/dev/null; then searched=1; fi
+  fi
+  [ "$searched" -eq 1 ] || { printf '__QUEUE_UNREADABLE__'; return 0; }
+  printf '%s' "$q" | node -e '
+    let s = ""; process.stdin.on("data", (d) => { s += d; }); process.stdin.on("end", () => {
+      try {
+        const rows = JSON.parse(s);
+        if (!Array.isArray(rows)) return;
+        const hit = rows.find((r) => r && typeof r === "object" && (r.task_id === process.argv[1] || r.id === process.argv[1]));
+        if (hit) process.stdout.write(JSON.stringify(hit));
+      } catch {}
+    });' "$id" 2>/dev/null || true
+}
+
+# refill_optin_gate <id> <show-json-or-empty> — the opt-in /
+# approvals / live_service gate for ONE candidate that already passed the shared
+# verdict. Prints "ok" or the refusal reason; prints the stderr line itself.
+# Manual (--task + --manual) callers never reach here. The gate NEVER trusts
+# AUTOPILOT_REFILL_MARK: a parent's propagated decision is stale by the time a
+# spawned child runs, so the gate re-fetches the queue row itself
+# (queue_row_for_id) and re-reads the list, then decides from those current
+# reads alone. When the queue carries no row for the task, the show row is
+# judged instead (its refill_ok / list entry / live_service / default still
+# apply): a queue absence alone never refuses a pinned ticket. An unreadable
+# queue still fails closed. Never an env mark overriding a current
+# refill_ok:false or a current list `no`. The live_service refusal scans BOTH
+# rows (queue row and task show) for marked and unmarked tickets alike.
+# The opt-in list is read in node through refill-optin.js. An unreadable or
 # unparseable show row is refused as show_unreadable.
 refill_optin_gate() {
   local id="$1" show_json="${2:-}"
   local result status verdict
+  local gate_queue_row
+  gate_queue_row="$(queue_row_for_id "$id")"
   result="$(printf '%s' "$show_json" | node -e '
     let s = ""; process.stdin.on("data", (d) => { s += d; }); process.stdin.on("end", () => {
       let status = "ok", list = new Map(), mod;
@@ -1574,13 +1612,47 @@ refill_optin_gate() {
       let row = null;
       try { const j = JSON.parse(s); row = j && j.task && typeof j.task === "object" ? j.task : j; } catch {}
       if (!row || typeof row !== "object" || Array.isArray(row)) { process.stdout.write(status + "\tshow_unreadable"); return; }
-      let opted = false;
-      try { opted = mod.isRefillOptedIn(row, list); } catch {}
-      if (!opted) { process.stdout.write(status + "\tno_refill_optin"); return; }
-      let live = false;
-      try { live = mod.isLiveService(row); } catch {}
-      process.stdout.write(status + "\t" + (live ? "live_service" : "opted_in"));
-    });' "$REFILL_OPTIN_JS" 2>/dev/null)" || result="unreadable"$'\t'"show_unreadable"
+      let markRow = null;
+      if (process.argv[2] !== "__QUEUE_UNREADABLE__") {
+        try {
+          const qr = JSON.parse(process.argv[2] || "");
+          if (qr && typeof qr === "object" && !Array.isArray(qr)) {
+            markRow = { ...qr, task_id: qr.task_id || qr.id || process.argv[3] };
+          }
+        } catch {}
+      }
+      if (!markRow) {
+        if (process.argv[2] === "__QUEUE_UNREADABLE__") {
+          // The queue could not be read at all: the marker cannot be
+          // established, so fail closed even when show says true.
+          process.stdout.write(status + "\tno_refill_optin"); return;
+        }
+        // A readable queue carries no row for this task: fall back to the
+        // show row as the mark source instead of failing closed. The gate
+        // is a BLOCKING re-check only: a pinned ticket that was
+        // dispatchable before (queue absent) must not become a refusal.
+        // The show row is still judged in full below — its own
+        // refill_ok:false, a current list `no`, live_service and the
+        // unmarked default all apply; only a propagated
+        // AUTOPILOT_REFILL_MARK is never consulted.
+        markRow = { ...row, task_id: row.task_id || row.id || process.argv[3] };
+      }
+      let mark = "out";
+      try { mark = mod.refillMark(markRow, list); } catch {}
+      const liveBoth = () => { try { return mod.isLiveService(row) || mod.isLiveService(markRow); } catch { return false; } };
+      if (mark === "unmarked") {
+        // Default: cmd done_when + no wait + not live; a broken list
+        // suppresses the default. Live refusal keeps its own reason.
+        // Judged on queue row AND show row so a `cmd` condition carried only
+        // by either row still qualifies.
+        if (liveBoth()) { process.stdout.write(status + "\tlive_service"); return; }
+        let def = false;
+        try { def = mod.defaultRefillEligible(markRow, row, status); } catch {}
+        if (!def) { process.stdout.write(status + "\tno_refill_optin"); return; }
+      } else if (mark !== "in") { process.stdout.write(status + "\tno_refill_optin"); return; }
+      // Marked (in): live_service on EITHER row refuses, marked or not.
+      process.stdout.write(status + "\t" + (liveBoth() ? "live_service" : "opted_in"));
+    });' "$REFILL_OPTIN_JS" "$gate_queue_row" "$id" 2>/dev/null)" || result="unreadable"$'\t'"show_unreadable"
   status="${result%%$'\t'*}"
   verdict="${result#*$'\t'}"
   case "$status" in
@@ -1672,9 +1744,11 @@ if [ -n "$TARGET" ]; then
     case "$target_skip" in
       ok)
         # Opt-in / go-approval / live-service gate (automatic only — --target
-        # rounds are never --manual): the pin's show row decides opt-in, the
-        # list is the fallback, approvals are read once.
-        _optin_gate="$(refill_optin_gate "$TASK_PIN" "$target_show")"
+        # rounds are never --manual): an explicit mark propagated from
+        # eligibility wins (no queue re-fetch); otherwise the pin's show row
+        # decides opt-in via the queue row, the list is the fallback.
+        case "${AUTOPILOT_REFILL_MARK:-}" in "$TASK_PIN":*) _qr="" ;; *) _qr="$(queue_row_for_id "$TASK_PIN")" ;; esac
+        _optin_gate="$(refill_optin_gate "$TASK_PIN" "$target_show" "$_qr" "${AUTOPILOT_REFILL_MARK:-}")"
         if [ "$_optin_gate" = "ok" ]; then
           target_candidates="$TASK_PIN"
         else
@@ -1748,9 +1822,10 @@ if [ -n "$TARGET" ]; then
         // approvals` are fetched here, only for rows passing every other judgment.
         const { spawnSync } = require("child_process");
         let optinList = new Map();
+      let optinListStatus = "ok";
         try {
           const optinMod = require(process.argv[6]);
-          optinList = optinMod.readRefillOkList(optinMod.refillOkFilePath()).map;
+          const _lr = optinMod.readRefillOkList(optinMod.refillOkFilePath()); optinList = _lr.map; optinListStatus = _lr.status || "ok";
         } catch {}
         const showFor = (id) => {
           const r = spawnSync(process.argv[7], ["task", "show", id, "--json"], { encoding: "utf8", timeout: 20000 });
@@ -1763,7 +1838,7 @@ if [ -n "$TARGET" ]; then
         // fleet_approvals_row (scripts/lib/dispatch-eligibility.js): exit 0 and 3 are both
         // readable, everything else is unreadable.
         const approvalsFor = (id) => readFleetApprovals(process.argv[7], id);
-        const optinCtx = { refillSeat, selfOpenedSkipMinutes, optin: { list: optinList, show: (row) => showFor(row.task_id || row.id) }, approvals: (row) => approvalsFor(row.task_id || row.id) };
+        const optinCtx = { refillSeat, selfOpenedSkipMinutes, optin: { list: optinList, listStatus: optinListStatus, show: (row) => showFor(row.task_id || row.id) }, approvals: (row) => approvalsFor(row.task_id || row.id) };
         const out = [];
         for (const r of rows) {
           if (!r || typeof r !== "object") continue;
@@ -1792,10 +1867,12 @@ if [ -n "$TARGET" ]; then
           // seat_queue_rows in refill-sweep.sh uses, so the settled check below
           // reads the same version the sweep reads for this queue row.
           const revision = [r.task?.revision, r.revision].find(v => typeof v === "string" && v !== "") || "";
-          out.push({ id, prio, created: Number.isFinite(created) ? created : Number.MAX_SAFE_INTEGER, revision });
+          out.push({ id, prio, created: Number.isFinite(created) ? created : Number.MAX_SAFE_INTEGER, revision, mark: verdict.mark || "" });
         }
         out.sort((a, b) => (a.prio - b.prio) || (a.created - b.created) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-        for (const c of out) process.stdout.write(c.id + "\t" + (typeof c.revision === "string" ? c.revision : "") + "\n");
+        // id<TAB>mark<TAB>revision: mark first (never empty on an ok verdict)
+        // so an EMPTY revision cannot collapse into it under IFS=tab read.
+        for (const c of out) process.stdout.write(c.id + "\t" + (typeof c.mark === "string" ? c.mark : "") + "\t" + (typeof c.revision === "string" ? c.revision : "") + "\n");
       });' "$EXCLUDE" "${AUTOPILOT_STATE_DIR:-${AUTOPILOT_HOME:-$HOME/.autopilot}/state}/refill-sweep-failures.jsonl" "$REFILL_ELIGIBILITY_JS" "$SEAT" "$REFILL_DEFAULTS_JSON" "$REFILL_OPTIN_JS" "$FLEET")"
     if [ $? -ne 0 ]; then
       target_reason="queue_unparseable"
@@ -1809,9 +1886,11 @@ if [ -n "$TARGET" ]; then
   # id<TAB>revision (empty when the row carries no revision; a blank line must stay empty, not
   # shift into the id field — read -r splits on tabs explicitly for that).
   target_eligible_ids=""
+  target_marks=""
   if [ -z "$target_reason" ]; then
-    while IFS=$'\t' read -r cid _crev; do
+    while IFS=$'\t' read -r cid _cmark _crev; do
       [ -n "$cid" ] || continue
+      target_marks="${target_marks:+$target_marks$'\n'}${cid}"$'\t'"${_cmark:-}"
       if ticket_is_settled "$cid" "$_crev"; then
         echo "refill: skip task=$cid reason=settled" >&2
         continue
@@ -1929,7 +2008,11 @@ if [ -n "$TARGET" ]; then
       fi
       target_log="$STATE_DIR_T/refill-sweep/refill-target-$SEAT-$cid.log"
       mkdir -p "$(dirname "$target_log")" 2>/dev/null || true
-      AUTOPILOT_REFILL_CHILD=1 DISPATCH_REFILL_RESERVE_TOKEN="$token" \
+      # Pass the marker decision eligibility made from the queue row, so the
+      # spawned child's final gate does not re-fetch the queue (and fall back
+      # to the show row) when that fetch fails or omits the task.
+      _cid_mark="$(printf '%s\n' "$target_marks" | awk -F '\t' -v id="$cid" '$1 == id {print $2; exit}')"
+      AUTOPILOT_REFILL_MARK="${cid:+$cid:}$_cid_mark" AUTOPILOT_REFILL_CHILD=1 DISPATCH_REFILL_RESERVE_TOKEN="$token" \
         setsid nohup bash "$0" --seat "$SEAT" --task "$cid" --foreground \
         --repo-root "$REPO_ROOT" >"$target_log" 2>&1 </dev/null &
       target_started_pid=$!
@@ -2002,7 +2085,8 @@ if [ -n "$TASK_PIN" ]; then
   # live-service gate; only --task + --manual skips it. The gate runs before the
   # state verdict so an unmarked pin is refused with its own reason.
   if [ "$MANUAL" -eq 0 ]; then
-    _pin_gate="$(refill_optin_gate "$pick_id" "$pinned_json")"
+    case "${AUTOPILOT_REFILL_MARK:-}" in "$pick_id":*) _pin_qr="" ;; *) _pin_qr="$(queue_row_for_id "$pick_id")" ;; esac
+    _pin_gate="$(refill_optin_gate "$pick_id" "$pinned_json" "$_pin_qr" "${AUTOPILOT_REFILL_MARK:-}")"
     if [ "$_pin_gate" != "ok" ]; then
       pinned_refusal "auto-refill refusal: reason=$_pin_gate"
     fi
@@ -2160,9 +2244,10 @@ candidates="$(printf '%s' "$queue_json" | node -e '
 
     const { spawnSync } = require("child_process");
     let optinList = new Map();
+      let optinListStatus = "ok";
     try {
       const optinMod = require(process.argv[6]);
-      optinList = optinMod.readRefillOkList(optinMod.refillOkFilePath()).map;
+      const _lr = optinMod.readRefillOkList(optinMod.refillOkFilePath()); optinList = _lr.map; optinListStatus = _lr.status || "ok";
     } catch {}
     const showFor = (id) => {
       const r = spawnSync(process.argv[7], ["task", "show", id, "--json"], { encoding: "utf8", timeout: 20000 });
@@ -2175,7 +2260,7 @@ candidates="$(printf '%s' "$queue_json" | node -e '
     // fleet_approvals_row (scripts/lib/dispatch-eligibility.js): exit 0 and 3 are both
     // readable, everything else is unreadable.
     const approvalsFor = (id) => readFleetApprovals(process.argv[7], id);
-    const optinCtx = { refillSeat, selfOpenedSkipMinutes, optin: { list: optinList, show: (row) => showFor(row.task_id || row.id) }, approvals: (row) => approvalsFor(row.task_id || row.id) };
+    const optinCtx = { refillSeat, selfOpenedSkipMinutes, optin: { list: optinList, listStatus: optinListStatus, show: (row) => showFor(row.task_id || row.id) }, approvals: (row) => approvalsFor(row.task_id || row.id) };
     const out = [];
     for (const r of rows) {
       if (!r || typeof r !== "object") continue;

@@ -10,10 +10,14 @@
 // approvals` through ctx-supplied functions for marked rows only.
 //
 // ORDER (load-bearing, first match wins):
-//   1. row.refill_ok === true  → opt-in.  false → no (beats the list).
-//   2. row.refill_ok missing / null / empty string → the local list: only an
-//      exact `yes` entry for this id opts in.
-//   3. anything else (string "true", number, object) → no, and the list is
+//   1. row.refill_ok === false, or list entry `no` → no (beats everything).
+//   2. row.refill_ok === true, or list entry `yes` → opt-in.
+//   3. Unmarked (field missing / null / '' and no list entry) → opt-in only
+//      when the default applies: list readable (not unreadable / bad_format),
+//      a machine-checkable `cmd ... =~ ...` done_when item, not live_service,
+//      and no waiting_on / not waiting / not blocked (defaultRefillEligible
+//      plus the live_service check in dispatch-eligibility).
+//   4. anything else (string "true", number, object) → no, and the list is
 //      NEVER consulted for such rows.
 // Reason for every no: no_refill_optin.
 //
@@ -32,14 +36,76 @@ const LIVE_SERVICE_KEYWORDS = ['root', '線上寫入', '線上服務', '動線�
 // Whether a row opts in. `list` is the parsed list map (id -> 'yes'|'no'|undefined)
 // or null when the list could not be read / is absent. Returns true only on a
 // definite opt-in; every other shape is false.
-function isRefillOptedIn(row, list) {
-  if (!row || typeof row !== 'object') return false
+// Classify the mark. 'in' (boolean true / list yes), 'out' (boolean false /
+// list no), 'unmarked' (field missing / null / '' and no list entry), 'weird'
+// (non-boolean, non-empty value — never consulted further).
+function refillMark(row, list) {
+  if (!row || typeof row !== 'object') return 'out'
   const v = row.refill_ok
-  if (typeof v === 'boolean') return v
+  if (typeof v === 'boolean') return v ? 'in' : 'out'
   if (v === null || v === undefined || v === '') {
-    return !!(list && list.get(row.task_id || row.id) === 'yes')
+    const entry = list && typeof list.get === 'function' ? list.get(row.task_id || row.id) : undefined
+    if (entry === 'yes') return 'in'
+    if (entry === 'no') return 'out'
+    return 'unmarked'
   }
-  return false // non-boolean (e.g. string "true"): never look at the list
+  return 'weird'
+}
+
+function isRefillOptedIn(row, list) {
+  return refillMark(row, list) === 'in'
+}
+
+// The done_when command shape: `cmd <command> =~ <needle>` (land-fields.js).
+const DONE_WHEN_CMD_RE = /^cmd\s+(\S.*?)\s+=~\s*(\S.*?)\s*$/
+function doneWhenItemTexts(src) {
+  const texts = []
+  const push = (v) => {
+    if (typeof v === 'string') texts.push(v)
+    else if (v && typeof v === 'object' && typeof v.text === 'string') texts.push(v.text)
+  }
+  const collect = (v) => {
+    if (Array.isArray(v)) v.forEach(push)
+    else if (typeof v === 'string') v.split(/\r?\n/).forEach((l) => { if (l.trim()) texts.push(l) })
+    else if (v && typeof v === 'object' && Array.isArray(v.items)) v.items.forEach(push)
+  }
+  if (src && typeof src === 'object') {
+    collect(src.done_when_items)
+    collect(src.doneWhenItems)
+    collect(src.done_when)
+    collect(src.doneWhen)
+    if (src.task && typeof src.task === 'object') collect(src.task.done_when_items), collect(src.task.done_when), collect(src.task.doneWhen)
+  }
+  return texts
+}
+// True when any done_when item is a machine-checkable `cmd ... =~ ...` item.
+function hasCmdDoneWhen(row) {
+  return doneWhenItemTexts(row).some((t) => DONE_WHEN_CMD_RE.test(t.trim()))
+}
+
+// Default (unmarked) eligibility, conditions (a)+(c) only — (b) live_service
+// is enforced separately by isLiveService and never bypassed. `listStatus`
+// is readRefillOkList's status: unreadable / bad_format suppresses the default.
+function defaultRefillEligible(row, shown, listStatus) {
+  if (listStatus === 'unreadable' || listStatus === 'bad_format') return false
+  const src = shown && typeof shown === 'object' ? shown : row
+  if (!src || typeof src !== 'object') return false
+  if (!hasCmdDoneWhen(src) && !(row && hasCmdDoneWhen(row))) return false
+  const waitOf = (r) => r && typeof r === 'object' ? r.waiting_on : undefined
+  const hasWait = (w) => {
+    if (w === null || w === undefined || w === '') return false
+    if (typeof w === 'string') return w.trim() !== ''
+    if (typeof w === 'object') return Object.keys(w).length > 0
+    return !!w
+  }
+  if (hasWait(waitOf(src)) || (row && hasWait(waitOf(row)))) return false
+  // Either row's held state refuses: a queue row blocked/waiting must not be
+  // hidden by an open show row (or vice versa).
+  for (const r of [src, row]) {
+    const st = String((r && r.state) || '')
+    if (st === 'waiting' || st === 'blocked') return false
+  }
+  return true
 }
 
 // Parse one refill-ok.tsv text. Returns { map: Map<id, 'yes'|'no'>, bad: boolean }.
@@ -108,6 +174,9 @@ function isLiveService(row) {
 module.exports = {
   LIVE_SERVICE_KEYWORDS,
   isRefillOptedIn,
+  refillMark,
+  hasCmdDoneWhen,
+  defaultRefillEligible,
   parseRefillOkList,
   readRefillOkList,
   refillOkFilePath,

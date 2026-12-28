@@ -72,7 +72,11 @@ test('own project transcript allowed, other project transcript denied', () => {
   // tool runs from another cwd must stay allowed — CLAUDE_PROJECT_DIR counts, and so
   // does any ancestor of the cwd, not only the cwd itself.
   const jq = (dir, projectDir) => {
-    const old = { CLAUDE_PROJECT_DIR: process.env.CLAUDE_PROJECT_DIR, HOME: process.env.HOME, AUTOPILOT_CLAUDE_HOME_ROOTS: process.env.AUTOPILOT_CLAUDE_HOME_ROOTS };
+    // Mirror call()'s env hygiene: the ambient CLAUDE_CONFIG_DIR (set on dispatch seats) must
+    // not leak in — seatConfigDir() would anchor the own-project allowlist at that foreign
+    // config dir, outside the fixture home, and the own-transcript reads below would be denied.
+    const old = { CLAUDE_PROJECT_DIR: process.env.CLAUDE_PROJECT_DIR, HOME: process.env.HOME, AUTOPILOT_CLAUDE_HOME_ROOTS: process.env.AUTOPILOT_CLAUDE_HOME_ROOTS, CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR };
+    delete process.env.CLAUDE_CONFIG_DIR;
     if (projectDir === null) delete process.env.CLAUDE_PROJECT_DIR; else if (projectDir) process.env.CLAUDE_PROJECT_DIR = projectDir;
     process.env.HOME = home; process.env.AUTOPILOT_CLAUDE_HOME_ROOTS = path.join(temp, 'homes');
     try { return handle({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: `jq -r .model ${home}/.claude/projects/${ownHash}/abc.jsonl` }, cwd: dir }); }
@@ -85,6 +89,10 @@ test('own project transcript allowed, other project transcript denied', () => {
   denied(jq(elsewhere, null));
   allowed(call('Read', { file_path: `${home}/.claude/projects/-elsewhere/abc.jsonl` }, { AUTOPILOT_CLAUDE_HOME_EXCEPTION: 'usage' }));
   denied(call('Read', { file_path: `${home}/.claude/projects/-elsewhere/settings.json` }, { AUTOPILOT_CLAUDE_HOME_EXCEPTION: 'usage' }));
+  // Negative control for the env hygiene above: with CLAUDE_CONFIG_DIR anchored at a foreign
+  // config dir, the fixture home's transcript is ANOTHER config dir — the own-project allow
+  // must not follow HOME, it stays denied (same prefix, different project/config dir).
+  denied(call('Read', { file_path: `${home}/.claude/projects/${ownHash}/abc.jsonl` }, { CLAUDE_CONFIG_DIR: path.join(temp, 'cfg-other') }));
 });
 test('Bash recursive home scans denied unless excluded; bounded project scan allowed', () => {
   denied(call('Bash', { command: 'grep -r SessionStart ~' }));

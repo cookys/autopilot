@@ -16409,6 +16409,106 @@ _wt_reg_closeout() { # the unified A02 closeout (plan step 5): fail-open, never 
   fi
   return 0
 }
+WT_TMP_OUTER=""
+WT_TMP_REGISTERED=0
+WT_TMP_OWNER_PID=""
+WT_TMP_OWNER_TASK=""
+# _wt_tmp_registry_cleanup_outer / _wt_tmp_registry_cleanup_dir come from
+# scripts/lib/worktree-reap.sh (sourced above); single shared definition.
+# Registry failure may have already created the outer dir at the planned
+# $WT path: drop it (only when empty / registry-only) and re-pick a fresh
+# flat path so `git worktree add` does not trip over the existing dir. The
+# drop is only for an outer this call itself just asked the registry tool
+# to create, proven by _WT_ALLOCATE_OWNED_OUTER: the marker at $WT must
+# record this planned name/child and this process's pid. A directory that
+# merely appeared after the pre-existence check (another process's, or a
+# pre-existing one) is left alone — appearance alone is not ownership.
+_wt_allocate_mark_owned() {
+  _WT_ALLOCATE_OWNED_OUTER=0
+  [ -n "${WT:-}" ] && [ -d "$WT" ] || return 0
+  # A directory already present before the registry call is pre-existing,
+  # never created by this attempt — a matching marker alone (e.g. from an
+  # earlier registration by this same process) must not authorize its
+  # deletion. Only a fresh planned path may be dropped on retry.
+  [ "${_WT_ALLOCATE_OUTER_PREEXISTED:-0}" -eq 0 ] || return 0
+  if _wt_tmp_owner_marker_matches "$WT/.tmp-owner.json" "$(basename "$WT")" "$(basename "$WT")" "$$" "${HETERO_FLEET_TASK_ID:-}"; then
+    _WT_ALLOCATE_OWNED_OUTER=1
+  fi
+}
+_wt_allocate_retry_flat() {
+  if [ "${_WT_ALLOCATE_OWNED_OUTER:-0}" -eq 1 ] && [ -n "${WT:-}" ] && [ -d "$WT" ]; then
+    _wt_tmp_registry_cleanup_dir "$WT"
+  elif [ -n "${WT:-}" ] && [ -d "$WT" ]; then
+    printf '留著：%s 原因：tmp-owner marker does not prove this registration (pid/name mismatch)\n' "$WT" >&2
+  fi
+  WT="$(mktemp -u -d "$_wt_template")" || return 1
+  return 0
+}
+# Pre-`git worktree add` refusal after a successful registry write: drop the
+# now-orphaned outer (registry-only) before dying. Shared by every
+# die_precondition between _wt_allocate and the add.
+_wt_die_after_allocate() {
+  [ -n "${WT:-}" ] && _wt_tmp_registry_cleanup_outer "$WT" "$$" "${HETERO_FLEET_TASK_ID:-}"
+  die_precondition "$1"
+}
+# Allocate a fresh worktree path. Only the external (WORKTREE_PARENT) path
+# goes through fleet's shared tmp-owner.py registry; in-repo paths are
+# unchanged. Registry failure never fails the dispatch.
+_wt_allocate() {
+  WT="$(mktemp -u -d "$_wt_template")" || return 1
+  [ -n "$WORKTREE_PARENT" ] || return 0
+  local _parent _name _fleet _resolved _release _tool _out _rc
+  local -a _args
+  _parent="$(realpath -m "$(dirname "$WT")")"
+  _name="$(basename "$WT")"
+  _fleet="$(command -v fleet 2>/dev/null || true)"
+  if [ -z "$_fleet" ]; then
+    echo "dispatch-hetero: NOTE — temp registry not written: fleet not found on PATH" >&2
+    return 0
+  fi
+  _resolved="$(readlink -f "$_fleet" 2>/dev/null || printf '%s' "$_fleet")"
+  _release="$(dirname "$(dirname "$_resolved")")"
+  _tool="$_release/app/deploy/tmp-owner.py"
+  if [ ! -f "$_tool" ]; then
+    echo "dispatch-hetero: NOTE — temp registry not written: tmp-owner.py not found at $_tool" >&2
+    return 0
+  fi
+  _args=(new --root "$_parent" --pid "$$" --name "$_name" --child "$_name")
+  if [ -n "${HETERO_FLEET_TASK_ID:-}" ]; then
+    _args=(new --root "$_parent" --task "$HETERO_FLEET_TASK_ID" --pid "$$" --name "$_name" --child "$_name")
+  fi
+  _WT_ALLOCATE_OUTER_PREEXISTED=0
+  [ -d "$WT" ] && _WT_ALLOCATE_OUTER_PREEXISTED=1
+  _WT_ALLOCATE_OWNED_OUTER=0
+  # Capture into a variable with a sentinel: command substitution strips
+  # trailing newlines, so a trailing blank line would look single-line.
+  # Append 'x', strip it back, then strip only ONE trailing newline — the
+  # remainder still ending in \n means multiple lines.
+  _rc=0; _out="$(python3 -I "$_tool" "${_args[@]}" 2>/dev/null; _r=$?; printf x; exit "$_r")" || _rc=$?
+  _out="${_out%x}"
+  _out="${_out%$'\n'}"
+  if [ "$_rc" -ne 0 ] || [ -z "$_out" ]; then
+    echo "dispatch-hetero: NOTE — temp registry not written: tmp-owner.py exited $_rc" >&2
+    _wt_allocate_mark_owned
+    _wt_allocate_retry_flat || return 1
+    return 0
+  fi
+  case "$_out" in
+    *$'\n'*)
+      echo "dispatch-hetero: NOTE — temp registry not written: tmp-owner.py printed multiple lines" >&2
+      _wt_allocate_mark_owned
+      _wt_allocate_retry_flat || return 1
+      return 0
+      ;;
+  esac
+  WT_TMP_OUTER="$_parent/$_name"
+  WT_TMP_REGISTERED=1
+  WT_TMP_OWNER_PID="$$"
+  WT_TMP_OWNER_TASK="${HETERO_FLEET_TASK_ID:-}"
+  WT="$_out"
+  return 0
+}
+
 if [ -n "$REUSE_WORKTREE" ]; then
   WT="$(realpath "$REUSE_WORKTREE" 2>/dev/null)" \
     || die_precondition "cannot canonicalize retained worktree path"
@@ -16491,9 +16591,10 @@ else
   if [ -n "$WORKTREE_PARENT" ]; then
     _wt_template="$(realpath "$WORKTREE_PARENT")/$(basename "$_wt_template")"
   fi
-  WT="$(mktemp -u -d "$_wt_template")"
-  WT="$(realpath -m "$WT" 2>/dev/null)" \
-    || die_precondition "cannot canonicalize planned worktree path"
+  _wt_allocate || die_precondition "cannot allocate worktree path"
+  _wt_canonical="$(realpath -m "$WT" 2>/dev/null)" \
+    || _wt_die_after_allocate "cannot canonicalize planned worktree path"
+  WT="$_wt_canonical"
 fi
 
 if [ "$SANDBOX" = "bwrap" ] && _sbx_nested="$(sandbox_nested_repo "$WT")"; then
@@ -16506,12 +16607,18 @@ if [ "$SANDBOX" = "bwrap" ] && _sbx_nested="$(sandbox_nested_repo "$WT")"; then
   if [ -n "$WORKTREE_PARENT" ]; then
     _wt_template="$(realpath "$WORKTREE_PARENT")/$(basename "$_wt_template")"
   fi
-  WT="$(mktemp -u -d "$_wt_template")"
-  WT="$(realpath -m "$WT" 2>/dev/null)" \
-    || die_precondition "cannot canonicalize planned worktree path"
+  # The first allocation may already have registered an outer (the new
+  # WORKTREE_PARENT is outside the repo, so a registry hit is possible);
+  # drop only that first outer before replacing WT with the second path.
+  [ -n "${WT:-}" ] && _wt_tmp_registry_cleanup_outer "$WT" "$$" "${HETERO_FLEET_TASK_ID:-}"
+  WT_TMP_OUTER=""; WT_TMP_REGISTERED=0; WT_TMP_OWNER_PID=""; WT_TMP_OWNER_TASK=""
+  _wt_allocate || die_precondition "cannot allocate worktree path"
+  _wt_canonical="$(realpath -m "$WT" 2>/dev/null)" \
+    || _wt_die_after_allocate "cannot canonicalize planned worktree path"
+  WT="$_wt_canonical"
   echo "dispatch-hetero: NOTE — worktree moved outside repo working tree: $WT" >&2
   if _sbx_nested="$(sandbox_nested_repo "$WT")"; then
-    die_precondition "--sandbox bwrap refused: the worktree $WT sits inside the working tree of a repo ($_sbx_nested). The sandbox needs the worktree outside every repo (independent clone, not a nested .claude/worktrees); pass --worktree-parent <dir outside any repo> or --reuse-worktree <such a path>"
+    _wt_die_after_allocate "--sandbox bwrap refused: the worktree $WT sits inside the working tree of a repo ($_sbx_nested). The sandbox needs the worktree outside every repo (independent clone, not a nested .claude/worktrees); pass --worktree-parent <dir outside any repo> or --reuse-worktree <such a path>"
   fi
 fi
 
@@ -16560,6 +16667,7 @@ _wt_lock_fail() {
   if [ -n "${WT:-}" ] && [ -d "$WT" ]; then
     if _wt_check_live_or_log_skip "dispatch-hetero.sh" "$WT" "$BRANCH" "lock_or_marker_setup_failed" "$_fail_lock_state"; then
       if git worktree remove "$WT" >/dev/null 2>&1; then
+        _wt_tmp_registry_cleanup_outer "$WT" "$$" "${HETERO_FLEET_TASK_ID:-}"
         _wt_log_removal "dispatch-hetero.sh" "$WT" "$BRANCH" "lock_or_marker_setup_failed" "$_fail_lock_state" "removed"
       else
         _wt_log_removal "dispatch-hetero.sh" "$WT" "$BRANCH" "lock_or_marker_setup_failed" "$_fail_lock_state" "failed"
@@ -16590,6 +16698,9 @@ _wt_lock_fail() {
     fi
   fi
   [ -n "$WT_BUDGET_LOCK_FD" ] && exec {WT_BUDGET_LOCK_FD}>&-
+  # Pre-`git worktree add` failure: the inner dir was never created, so a
+  # registered outer holds only .tmp-owner.json — drop it (rm -f + rmdir).
+  [ -n "${WT:-}" ] && [ ! -d "$WT" ] && _wt_tmp_registry_cleanup_outer "$WT" "$$" "${HETERO_FLEET_TASK_ID:-}"
   WT_PENDING_RECORD=""
   WT_BUDGET_LOCK_FD=""
   die_precondition "$1"
@@ -23315,6 +23426,14 @@ dispatch_detached_run() {
       _wt_read_schema2_marker _wt_record_retention _wt_residue_lease_hours \
       _wt_removal_log_script _wt_check_live_or_log_skip _wt_log_removal \
       dispatch_residue_closeout target_release_step _target_release_record _lane_hook_state_dir _lane_hook_write_receipt lane_after_run_hook fleet_relay_step _ticket_lock_owned _ticket_lock_family_pid _ticket_lock_release _digest_lock_note _digest_lock_release _resume_on_timeout_eligible clean_worktree_artifacts collapse_worktree_after_release _fleet_run_nolock 2>/dev/null || true
+    # Temp-registry outer cleanup (scripts/lib/worktree-reap.sh, Fleet-Task
+    # 01MAKH45BHW3V48XM9N67PB209): the carried reapers (reap_worktree,
+    # reap_worktree_minimal) drop the registered outer dir through these two
+    # after a successful removal; the child sources the state file, not the lib,
+    # so a missing name degrades the drop to "command not found" and the outer
+    # stays behind.
+    declare -f _wt_tmp_registry_cleanup_dir _wt_tmp_registry_cleanup_outer _wt_tmp_owner_marker_matches 2>/dev/null || true
+    declare -p WT_TMP_OUTER WT_TMP_REGISTERED WT_TMP_OWNER_PID WT_TMP_OWNER_TASK 2>/dev/null || true
     # Memory cap (01MAKQK7M6B8X0KF897WM3HM6Q, oom counter 01MAMZ6M6HPM97Y6FGMZVQ1KW1):
     # run_worker calls scope_memory_args_into / scope_memory_wrap_prepare /
     # scope_memory_read_oom_kills inside the detached child, and the child sources this

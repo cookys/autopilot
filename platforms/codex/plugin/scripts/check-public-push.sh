@@ -20,6 +20,12 @@
 #      object even when the head tree looks clean (a later revert of the file does
 #      not un-push the commit). --full-history: default path simplification would
 #      omit a side branch that touched and reverted a guard file before its merge.
+#      --no-merges skips merge commits, so EVERY merge in the range is scanned
+#      separately with its COMBINED diff (`git diff-tree --cc`: the files the
+#      resolution changed vs ALL parents, empty when the result matches any
+#      parent); a merge whose combined diff touches a guard file joins the
+#      forbidden set, because a guard change can live only in the resolution
+#      when no side-branch commit's own diff carries it.
 #   2. diff — `git diff --name-only <public-ref>...<head> -- <guard globs>`; any
 #      guard file changed on the head side since the fork from the public ref ->
 #      fail.
@@ -57,7 +63,7 @@ GUARD_GLOBS=(
 
 die2() { echo "check-public-push: $*" >&2; exit 2; }
 
-usage() { sed -n '2,43p' "$0"; }
+usage() { sed -n '2,49p' "$0"; }
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -114,6 +120,26 @@ fi
 if ! GUARD_COMMITS="$(git -C "$REPO_ROOT" rev-list --no-merges --full-history "${PUBLIC_SHA}..${PRIVATE_SHA}" -- "${GUARD_GLOBS[@]}")"; then
   die2 "git rev-list failed for range ${PUBLIC_SHA}..${PRIVATE_SHA} (ancestry undetermined, exit 2, never a pass)"
 fi
+# --no-merges above skips merge commits, but a merge can itself introduce a
+# guard file: its resolution differs from ALL parents. Each merge in the range
+# is scanned with the COMBINED diff (`diff-tree --cc --name-only` names the
+# files the resolution changed vs every parent; empty when the result matches
+# any parent, e.g. a plain --no-ff merge of doc-only sides). A hit joins the
+# forbidden set so the ancestry loop below catches the merge commit object.
+# (diff-tree exits 0 whether or not a diff exists; only a real git failure
+# reaches die2.)
+if ! MERGE_SHAS="$(git -C "$REPO_ROOT" rev-list --merges --full-history "${PUBLIC_SHA}..${PRIVATE_SHA}")"; then
+  die2 "git rev-list failed for range ${PUBLIC_SHA}..${PRIVATE_SHA} (ancestry undetermined, exit 2, never a pass)"
+fi
+while IFS= read -r m; do
+  [ -n "$m" ] || continue
+  if ! MERGE_GUARD_FILES="$(git -C "$REPO_ROOT" diff-tree --cc --no-commit-id --name-only "$m" -- "${GUARD_GLOBS[@]}")"; then
+    die2 "git diff-tree failed for merge $m (ancestry undetermined, exit 2, never a pass)"
+  fi
+  if [ -n "$MERGE_GUARD_FILES" ]; then
+    GUARD_COMMITS+="${GUARD_COMMITS:+$'\n'}$m"
+  fi
+done <<< "${MERGE_SHAS:-}"
 BAD_ANCESTORS=()
 if [ -n "$GUARD_COMMITS" ]; then
   while IFS= read -r c; do

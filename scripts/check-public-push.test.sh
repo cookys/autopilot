@@ -97,6 +97,74 @@ git -C "$R" switch -q fleet2
 git -C "$R" merge -q --no-ff -m merge-side-edit side-edit
 SIDE_TIP="$(git -C "$R" rev-parse HEAD)"
 
+# merge-introduced guard change: NEITHER side of the merge touches a guard
+# file, but the merge resolution itself carries a private guard-file content —
+# its combined diff (vs ALL parents) names the guard file. A later plain
+# commit reverts the file, so the tip tree is clean and only the ancestry
+# check can catch it.
+git -C "$R" switch -qc mi-a origin/develop
+printf 'mi-a notes\n' > "$R/docs/mi-a.md"
+git -C "$R" add -A
+git -C "$R" commit -qm mi-a-doc
+git -C "$R" switch -qc mi-b origin/develop
+printf 'mi-b notes\n' > "$R/docs/mi-b.md"
+git -C "$R" add -A
+git -C "$R" commit -qm mi-b-doc
+git -C "$R" switch -q mi-a
+git -C "$R" merge -q --no-ff --no-commit mi-b
+printf 'private guard hook via merge resolution\n' > "$R/hooks/claude-home-read-guard.js"
+git -C "$R" add -A
+git -C "$R" commit -qm merge-intro-guard
+MI_MERGE_SHA="$(git -C "$R" rev-parse HEAD)"
+printf 'public guard hook v1\n' > "$R/hooks/claude-home-read-guard.js"
+git -C "$R" add -A
+git -C "$R" commit -qm merge-intro-revert
+MI_TIP="$(git -C "$R" rev-parse HEAD)"
+
+# false-pass shape: same introduction, but the revert happens in a SECOND
+# merge — no non-merge commit in the range has a guard-file change in its own
+# diff, so the --no-merges ancestry list is empty and the tip tree is clean:
+# pre-fix BOTH checks pass (false pass).
+git -C "$R" switch -qc fm-a origin/develop
+printf 'fm-a notes\n' > "$R/docs/fm-a.md"
+git -C "$R" add -A
+git -C "$R" commit -qm fm-a-doc
+git -C "$R" switch -qc fm-b origin/develop
+printf 'fm-b notes\n' > "$R/docs/fm-b.md"
+git -C "$R" add -A
+git -C "$R" commit -qm fm-b-doc
+git -C "$R" switch -q fm-a
+git -C "$R" merge -q --no-ff --no-commit fm-b
+printf 'private guard hook via merge resolution 2\n' > "$R/hooks/claude-home-read-guard.js"
+git -C "$R" add -A
+git -C "$R" commit -qm fm-merge-intro
+FM_MERGE_SHA="$(git -C "$R" rev-parse HEAD)"
+git -C "$R" switch -qc fm-c origin/develop
+printf 'fm-c notes\n' > "$R/docs/fm-c.md"
+git -C "$R" add -A
+git -C "$R" commit -qm fm-c-doc
+git -C "$R" switch -q fm-a
+git -C "$R" merge -q --no-ff --no-commit fm-c
+printf 'public guard hook v1\n' > "$R/hooks/claude-home-read-guard.js"
+git -C "$R" add -A
+git -C "$R" commit -qm fm-merge-revert
+FM_TIP="$(git -C "$R" rev-parse HEAD)"
+
+# clean merge: two doc-only side branches, plain --no-ff merge — the
+# resolution touches no guard file (combined diff vs all parents empty);
+# the gate must not flag the merge commit (no false block).
+git -C "$R" switch -qc cm-a origin/develop
+printf 'cm-a notes\n' > "$R/docs/cm-a.md"
+git -C "$R" add -A
+git -C "$R" commit -qm cm-a-doc
+git -C "$R" switch -qc cm-b origin/develop
+printf 'cm-b notes\n' > "$R/docs/cm-b.md"
+git -C "$R" add -A
+git -C "$R" commit -qm cm-b-doc
+git -C "$R" switch -q cm-a
+git -C "$R" merge -q --no-ff -m clean-merge cm-b
+CLEAN_MERGE_SHA="$(git -C "$R" rev-parse HEAD)"
+
 # shallow clone of the same repo (tip commits only): incomplete history.
 # file:// is required (--depth is ignored on plain local clones) and
 # --no-single-branch keeps every branch's tip resolvable inside the clone.
@@ -218,4 +286,31 @@ run_gate --head "$DIRECT_SHA" --public-ref origin/develop --private-ref fleet-re
 expect_rc 2 "single-magic prefix rejected"
 expect_in "single-magic prefix: reason on stderr" "exclusion" "$ERR"
 
-echo "PASS: check-public-push.test.sh (11/11)"
+# 12. merge-introduced guard change: the merge resolution itself carries a
+#     private guard-file content (combined diff vs ALL parents non-empty), a
+#     later plain commit reverts it, tip tree is clean. The gate must block
+#     and the INTRODUCING MERGE COMMIT must be in the forbidden set (the
+#     --no-merges list alone cannot name it).
+run_gate --head "$MI_TIP" --public-ref origin/develop --private-ref mi-a --repo "$R"
+expect_rc 1 "merge-introduced guard change blocked"
+expect_in "merge-intro: ancestry check named" "FAIL [ancestry]" "$ERR"
+expect_in "merge-intro: the merge commit is named" "$MI_MERGE_SHA" "$ERR"
+expect_not_in "merge-intro: diff check must pass (tip tree clean)" "FAIL [diff]" "$ERR"
+
+# 13. clean merge (doc-only sides, plain --no-ff, resolution touches no guard
+#     file): the merge's combined diff is empty — the gate must NOT flag it
+run_gate --head "$CLEAN_MERGE_SHA" --public-ref origin/develop --private-ref cm-a --repo "$R"
+expect_rc 0 "clean merge not blocked"
+expect_in "clean merge: ok on stdout" "clear of guard files" "$OUT"
+
+# 14. false-pass shape: guard change introduced in a merge AND reverted in a
+#     second merge — no non-merge commit in the range carries a guard-file
+#     change in its own diff and the tip tree is clean, so pre-fix BOTH checks
+#     passed (false pass). Post-fix the introducing merge is forbidden.
+run_gate --head "$FM_TIP" --public-ref origin/develop --private-ref fm-a --repo "$R"
+expect_rc 1 "merge-introduced change reverted by a merge still blocked"
+expect_in "fm-merge: ancestry check named" "FAIL [ancestry]" "$ERR"
+expect_in "fm-merge: the introducing merge is named" "$FM_MERGE_SHA" "$ERR"
+expect_not_in "fm-merge: diff check must pass (tip tree clean)" "FAIL [diff]" "$ERR"
+
+echo "PASS: check-public-push.test.sh (14/14)"

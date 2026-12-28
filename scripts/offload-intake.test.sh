@@ -2112,6 +2112,87 @@ else
 fi
 
 
+# --- repo fallback: cwd is a different repo, payload.repo names a candidate clone --
+CLONE_ROOTS="$WORK/clone-roots"
+mkdir -p "$CLONE_ROOTS"
+TARGET_REPO="$CLONE_ROOTS/target-repo"
+SHA_TARGET="$(make_repo "$TARGET_REPO")"
+git -C "$TARGET_REPO" remote add origin "https://example.com/org/target-repo.git"
+OTHER_CWD="$WORK/other-cwd"
+SHA_OTHER="$(make_repo "$OTHER_CWD")"
+STATE_R1="$(new_state r1)"
+PAYLOAD_R1="$(node -e '
+process.stdout.write(JSON.stringify({
+  schema: 1, kind: "hetero_dispatch", run_id: "hetero-test-run-r1",
+  branch: "feat/offload-x", base: "origin/develop", base_sha: process.argv[1],
+  runner: "grok", brief: "RUN IN CANDIDATE", brief_ref: null,
+  repo: "git@example.com:org/target-repo.git",
+}));' "$SHA_TARGET")"
+write_task "$STATE_R1" "$PAYLOAD_R1"
+INTAKE_EXTRA_ENV="OFFLOAD_INTAKE_CLONE_ROOTS=$CLONE_ROOTS" run_intake "$OTHER_CWD" "$STATE_R1" "$STATE_R1/rail-args.txt"
+INTAKE_EXTRA_ENV=""
+if [ "$RC" -eq 0 ] && [ -f "$STATE_R1/rail-args.txt" ]; then
+  pass "r1: cwd is another repo, candidate clone under clone roots adopted"
+else
+  fail "r1: candidate clone adopted (rc=$RC rail=$(test -f "$STATE_R1/rail-args.txt" && echo yes || echo no) stderr=$(tail -1 "$STATE_R1/intake-stderr.log" 2>/dev/null))"
+fi
+
+# r2: same-name candidate whose origin is a different repo -> declined, naming searched repo
+MISMATCH_REPO="$CLONE_ROOTS/mismatch-repo"
+SHA_MISMATCH="$(make_repo "$MISMATCH_REPO")"
+git -C "$MISMATCH_REPO" remote add origin "https://example.com/other/mismatch-repo.git"
+STATE_R2="$(new_state r2)"
+PAYLOAD_R2="$(node -e '
+process.stdout.write(JSON.stringify({
+  schema: 1, kind: "hetero_dispatch", run_id: "hetero-test-run-r2",
+  branch: "feat/offload-x", base: "origin/develop", base_sha: process.argv[1],
+  runner: "grok", brief: "SHOULD NEVER RUN", brief_ref: null,
+  repo: "https://example.com/org/mismatch-repo.git",
+}));' "$SHA_MISMATCH")"
+write_task "$STATE_R2" "$PAYLOAD_R2"
+INTAKE_EXTRA_ENV="OFFLOAD_INTAKE_CLONE_ROOTS=$CLONE_ROOTS" run_intake "$OTHER_CWD" "$STATE_R2" "$STATE_R2/rail-args.txt"
+INTAKE_EXTRA_ENV=""
+if [ "$RC" -eq 2 ] && [ ! -f "$STATE_R2/rail-args.txt" ] && grep -q 'mismatch-repo' "$STATE_R2/comments.jsonl" 2>/dev/null; then
+  pass "r2: same-name candidate with different origin declines, naming searched repo"
+else
+  fail "r2: same-name different-origin declines (rc=$RC rail=$(test -f "$STATE_R2/rail-args.txt" && echo yes || echo no) comments=$(head -1 "$STATE_R2/comments.jsonl" 2>/dev/null))"
+fi
+
+# r3: payload.repo with path traversal -> declined, naming searched repo
+STATE_R3="$(new_state r3)"
+PAYLOAD_R3="$(node -e '
+process.stdout.write(JSON.stringify({
+  schema: 1, kind: "hetero_dispatch", run_id: "hetero-test-run-r3",
+  branch: "feat/offload-x", base: "origin/develop", base_sha: process.argv[1],
+  runner: "grok", brief: "SHOULD NEVER RUN", brief_ref: null,
+  repo: "https://example.com/org/../../evil.git",
+}));' "$SHA_TARGET")"
+write_task "$STATE_R3" "$PAYLOAD_R3"
+INTAKE_EXTRA_ENV="OFFLOAD_INTAKE_CLONE_ROOTS=$CLONE_ROOTS" run_intake "$OTHER_CWD" "$STATE_R3" "$STATE_R3/rail-args.txt"
+INTAKE_EXTRA_ENV=""
+if [ "$RC" -eq 2 ] && [ ! -f "$STATE_R3/rail-args.txt" ] && grep -q 'evil' "$STATE_R3/comments.jsonl" 2>/dev/null; then
+  pass "r3: repo name with path traversal declines, naming searched repo"
+else
+  fail "r3: traversal repo declines (rc=$RC rail=$(test -f "$STATE_R3/rail-args.txt" && echo yes || echo no) comments=$(head -1 "$STATE_R3/comments.jsonl" 2>/dev/null))"
+fi
+
+# r4: no repo field (old sender) -> old cwd-only behaviour, declined
+STATE_R4="$(new_state r4)"
+PAYLOAD_R4="$(node -e '
+process.stdout.write(JSON.stringify({
+  schema: 1, kind: "hetero_dispatch", run_id: "hetero-test-run-r4",
+  branch: "feat/offload-x", base: "origin/develop", base_sha: process.argv[1],
+  runner: "grok", brief: "SHOULD NEVER RUN", brief_ref: null,
+}));' "$SHA_TARGET")"
+write_task "$STATE_R4" "$PAYLOAD_R4"
+INTAKE_EXTRA_ENV="OFFLOAD_INTAKE_CLONE_ROOTS=$CLONE_ROOTS" run_intake "$OTHER_CWD" "$STATE_R4" "$STATE_R4/rail-args.txt"
+INTAKE_EXTRA_ENV=""
+if [ "$RC" -eq 2 ] && [ ! -f "$STATE_R4/rail-args.txt" ]; then
+  pass "r4: payload without repo keeps old cwd-only behaviour"
+else
+  fail "r4: payload without repo declines as before (rc=$RC rail=$(test -f "$STATE_R4/rail-args.txt" && echo yes || echo no))"
+fi
+
 # --- z2: two dispatch identities replayed =========================================
 # Identity 1: the sender's courier holds digest:<task> -> the child gets the marker
 # and runs. Identity 2: ANOTHER dispatch (different run_id, different holder) while

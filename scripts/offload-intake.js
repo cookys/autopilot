@@ -471,6 +471,10 @@ function validatePayload(p) {
     runId: cleanToken(p.run_id),
     endpoint: cleanToken(p.endpoint),
     localOnly: p.local_only === true,
+    // The sending repo's origin url ('' when it has none; absent on old senders).
+    // Only ever used to LOCATE a clone by name and to compare owner/name against
+    // that clone's origin — never echoed, never cloned from.
+    repo: typeof p.repo === 'string' && p.repo.trim() ? p.repo.trim() : null,
     brief,
     briefRef,
   };
@@ -572,6 +576,107 @@ function checkRepoKnown(root, f) {
     if (probe.has()) return { ok: true };
   }
   return { ok: false, reason: `${probe.desc} is not present in the local clone — the payload's repo is not a known clone on this host (the adapter never clones)` };
+}
+
+// --- payload.repo candidate-clone fallback (dispatch kind only) ------------------
+// When the cwd clone cannot resolve the base and the payload names its repo, look
+// for a same-named directory under the clone roots and adopt it ONLY when its
+// origin names the same owner/repo. The adapter still never clones.
+
+// The repo name: last path segment, one trailing .git stripped. A path segment
+// that is "." or ".." anywhere in the url, or a name outside [A-Za-z0-9._-]
+// (or "." / ".."), is not a safe directory name and never selects a directory.
+function repoNameFromUrl(url) {
+  const raw = String(url || '').trim().replace(/[?#].*$/, '').replace(/\/+$/, '');
+  if (!raw) return { ok: false, name: '' };
+  const pathPart = urlPathPart(raw);
+  const segments = pathPart.split('/').filter(Boolean);
+  if (segments.some((s) => s === '.' || s === '..')) {
+    return { ok: false, name: (segments[segments.length - 1] || '').replace(/\.git$/, '') };
+  }
+  const name = (segments[segments.length - 1] || '').replace(/\.git$/, '');
+  if (!name || name === '.' || name === '..' || !/^[A-Za-z0-9._-]+$/.test(name)) {
+    return { ok: false, name };
+  }
+  return { ok: true, name };
+}
+
+// The path after scheme://authority/ or scp-style host:, else the whole string.
+function urlPathPart(u) {
+  if (u.includes('://')) {
+    const rest = u.slice(u.indexOf('://') + 3);
+    const slash = rest.indexOf('/');
+    return slash >= 0 ? rest.slice(slash + 1) : '';
+  }
+  const colon = u.indexOf(':');
+  const slash = u.indexOf('/');
+  if (colon >= 0 && (slash < 0 || colon < slash)) return u.slice(colon + 1);
+  return u;
+}
+
+// owner/name (lowercased) of a remote url, or null when it has no owner segment.
+function repoOwnerName(url) {
+  const segments = urlPathPart(String(url || '').trim().replace(/[?#].*$/, '').replace(/\/+$/, '')).split('/').filter(Boolean);
+  if (segments.length < 2) return null;
+  const name = segments[segments.length - 1].replace(/\.git$/, '');
+  const owner = segments[segments.length - 2];
+  if (!owner || !name || name === '.' || name === '..') return null;
+  return { owner: owner.toLowerCase(), name: name.toLowerCase() };
+}
+
+function sameRepoByOwnerName(a, b) {
+  const x = repoOwnerName(a);
+  const y = repoOwnerName(b);
+  return !!(x && y && x.owner === y.owner && x.name === y.name);
+}
+
+function cloneRoots() {
+  const raw = process.env.OFFLOAD_INTAKE_CLONE_ROOTS;
+  if (raw !== undefined && raw !== '') {
+    return raw.split(':').map((s) => s.trim()).filter(Boolean);
+  }
+  return [path.join(os.homedir(), 'projects')];
+}
+
+function findCandidateClone(repoUrl) {
+  const parsed = repoNameFromUrl(repoUrl);
+  if (!parsed.ok) {
+    return { ok: false, reason: `payload.repo repo name '${parsed.name || '<unparseable>' }' is not a safe clone directory name (searched repo name: '${parsed.name || '<none>'}') — the payload's repo is not a known clone on this host (the adapter never clones)` };
+  }
+  const name = parsed.name;
+  for (const root of cloneRoots()) {
+    const candidate = path.join(root, name);
+    if (path.dirname(candidate) !== root) continue; // belt and braces: name is a single segment
+    let stat = null;
+    try { stat = fs.statSync(candidate); } catch { continue; }
+    if (!stat.isDirectory()) continue;
+    const origin = git(candidate, ['remote', 'get-url', 'origin'], 10000);
+    if (origin.rc !== 0 || !origin.out.trim()) continue;
+    if (sameRepoByOwnerName(origin.out.trim(), repoUrl)) return { ok: true, root: candidate };
+  }
+  return { ok: false, reason: `searched repo name '${name}' under clone roots (${cloneRoots().join(':')}) — no clone with a matching origin; the payload's repo is not a known clone on this host (the adapter never clones)` };
+}
+
+// cwd clone first, exactly as before; only when it cannot resolve the base and
+// the payload names its repo do we try the candidate-clone fallback.
+function resolveDispatchRepo(f) {
+  const cwd = resolveRepoRoot();
+  if (cwd.ok) {
+    const known = checkRepoKnown(cwd.root, f);
+    if (known.ok) return { ok: true, root: cwd.root };
+    if (!f.repo) return { ok: false, reason: known.reason };
+    const candidate = findCandidateClone(f.repo);
+    if (!candidate.ok) return candidate;
+    const knownCandidate = checkRepoKnown(candidate.root, f);
+    if (knownCandidate.ok) return { ok: true, root: candidate.root };
+    return { ok: false, reason: `${knownCandidate.reason} (searched repo name '${repoNameFromUrl(f.repo).name}' and adopted candidate ${candidate.root})` };
+  }
+  if (!f.repo || REPO_ROOT_SEAM) return cwd;
+  const candidate = findCandidateClone(f.repo);
+  if (!candidate.ok) return candidate;
+  const knownCandidate = checkRepoKnown(candidate.root, f);
+  if (knownCandidate.ok) return { ok: true, root: candidate.root };
+  return { ok: false, reason: `${knownCandidate.reason} (searched repo name '${repoNameFromUrl(f.repo).name}' and adopted candidate ${candidate.root})` };
 }
 
 // --- rail flags (known fields only; unknown payload fields are ignored) ----------
@@ -1165,11 +1270,10 @@ function main() {
   acceptOnTask(taskId, f.runId);
 
   // 2) repo binding — the payload's repo must already be a known clone here
-  const repo = resolveRepoRoot();
+  // (cwd clone, or a same-named candidate clone when payload.repo names it)
+  const repo = resolveDispatchRepo(f);
   if (!repo.ok) decline(taskId, f.runId, repo.reason);
   f.repoRoot = repo.root;
-  const known = checkRepoKnown(repo.root, f);
-  if (!known.ok) decline(taskId, f.runId, known.reason);
 
   // 3) brief → prompt file (byte-for-byte; the contract is the prompt)
   SCRATCH = fs.mkdtempSync(path.join(os.tmpdir(), 'offload-intake-'));

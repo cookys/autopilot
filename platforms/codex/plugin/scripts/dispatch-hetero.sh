@@ -12907,7 +12907,7 @@ run_tip_verify_remote() {
   # build host (offload-intake.js, kind hetero_ctl_gate) checks payload.commit out
   # into a throwaway worktree of its OWN clone instead. bundle_ref (set below, once
   # the bundle is uploaded) is the fleet ref of the git bundle carrying the tip.
-  repo_url="$( [ -n "${WT:-}" ] && git -C "$WT" remote get-url origin 2>/dev/null || true)"
+  repo_url="$(offload_repo_url_safe "$( [ -n "${WT:-}" ] && git -C "$WT" remote get-url origin 2>/dev/null || true)")"
   # Ship the tip as a bundle BEFORE dispatching the gate: the tip commit exists only
   # in the ctl worktree, and the build host's intake can only fetch it from a fleet
   # artifact — nothing is pushed to origin. The bundle covers the range from the
@@ -13837,6 +13837,10 @@ fi
 #                                            //   re-check that `git push <remote>`'s effective destination (pushurl(s)
 #                                            //   when defined, else the fetch URL) resolves to the same repository as
 #                                            //   origin before pushing, and refuse (refused receipt) when it does not.
+#     "repo": "<origin url>"                 // string; this clone's origin url with any user:password userinfo
+#                                            //   stripped ("" when there is no origin). The intake uses it only to locate
+#                                            //   a same-named clone under OFFLOAD_INTAKE_CLONE_ROOTS when its cwd is
+#                                            //   another repo; absent on payloads from older senders.
 #   }
 # The task is SENT with `fleet dispatch <target> [flags] <text>` — the only task-creating
 # verb the fleet CLI actually ships (`fleet task create` does NOT exist: the real CLI
@@ -14404,6 +14408,38 @@ offload_urls_same_repo() { # $1 url-a  $2 url-b
   [ "$a" = "$b" ]
 }
 
+# Strip credentials from a remote url before it may enter an offload payload:
+# scheme://user:password@host/path keeps only scheme://host/path (the password
+# must never be written to a fleet task). A plain user@ (ssh username, no colon)
+# and scp-style [user@]host:path carry no password and travel unchanged; local
+# paths are unchanged. Empty stays empty.
+offload_repo_url_safe() { # $1 url -> url without userinfo credentials (stdout)
+  local u="${1:-}" prefix="" rest="" auth="" path="" host=""
+  case "$u" in
+    *://*)
+      prefix="${u%%://*}"; rest="${u#*://}"
+      case "$rest" in
+        */*) auth="${rest%%/*}"; path="/${rest#*/}" ;;
+        *) auth="$rest"; path="" ;;
+      esac
+      case "$auth" in
+        *@*)
+          host="${auth#*@}"
+          case "${auth%%@*}" in
+            *:*)
+              # user:password@ — drop the whole userinfo; a bare user@ is kept.
+              printf '%s://%s%s' "$prefix" "$host" "$path"
+              return 0
+              ;;
+          esac
+          ;;
+      esac
+      printf '%s' "$u"
+      ;;
+    *) printf '%s' "$u" ;;
+  esac
+}
+
 # Real host of a push destination URL, lowercased (fleet 01MA8BP95HTRAZFBRT3WK4MJRN).
 # An ssh-shaped destination — an ssh://, git+ssh:// or ssh+git:// URL, or the scp-style
 # [user@]host:path form — is
@@ -14918,10 +14954,14 @@ process.stdin.on("end", () => {
   # substitution: $(cat ...) strips the file's trailing newlines (the contract is the prompt
   # byte-for-byte, invariant 4) and `|| true` there would also swallow a read failure.
   # A read error is a refusal, not a silently shortened payload.
+  # The offload payload names the sending repo (origin, credentials stripped) so
+  # the build host can locate a same-named clone when its cwd is another repo.
+  local offload_repo_url=""
+  offload_repo_url="$(offload_repo_url_safe "$(base_repo_git remote get-url origin 2>/dev/null || true)")"
   node -e '
 const fs = require("fs");
 const a = process.argv.slice(1);
-const [schema, kind, task, branch, base, baseSha, runner, model, effort, size, wallSpec, idleSpec, hardSpec, wallSeconds, runId, briefPath, briefRef, publishBranch, supEndpoint] = a;
+const [schema, kind, task, branch, base, baseSha, runner, model, effort, size, wallSpec, idleSpec, hardSpec, wallSeconds, runId, briefPath, briefRef, publishBranch, supEndpoint, repoUrl] = a;
 let brief = null;
 if (briefPath) {
   try { brief = fs.readFileSync(briefPath, "utf8"); }
@@ -14950,6 +14990,10 @@ const payload = {
   brief,
   brief_ref: briefRef || null,
   publish_branch: publishBranch || null,
+  // Repo identity for the build host: the origin url with any user:password
+  // userinfo stripped ("" when this clone has no origin). Lets the intake find
+  // a same-named clone under its clone roots when its cwd is another repo.
+  repo: repoUrl || "",
 };
 process.stdout.write(JSON.stringify(payload) + "\n");
 ' 1 "hetero_dispatch" "${HETERO_FLEET_TASK_ID:-}" "${BRANCH:-}" "${BASE:-}" "$base_sha" \
@@ -14957,6 +15001,7 @@ process.stdout.write(JSON.stringify(payload) + "\n");
     "${TIMEOUT:-9m}" "${IDLE_TIMEOUT:-5m}" "${HARD_TIMEOUT:-}" "$wall_secs" \
     "${DISPATCH_RUN_ID:-}" "$brief_field" "$brief_ref" "${PUBLISH_BRANCH:-}" \
     "${OFFLOAD_SUP_ENDPOINT:-}" \
+    "$offload_repo_url" \
     >"$payload_file" 2>/dev/null \
     || { rm -f "$payload_file"; OFFLOAD_TMP_FILE=""; offload_refuse "offload_payload_failed" "cannot build the offload payload (the brief is read inline from its file; a read failure refuses, never shortens the contract)"; }
 

@@ -19272,7 +19272,9 @@ Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (l
           _oma="$(cat /proc/self/oom_score_adj 2>/dev/null || true)"
           [ -z "$_oma" ] && _oma=0
           [ "$_oma" -eq "$_oma" ] 2>/dev/null || _oma=0
-          echo $((_oma + 100)) > /proc/self/oom_score_adj 2>/dev/null || :
+          _omv=$((_oma + 100))
+          [ "$_omv" -gt 1000 ] && _omv=1000
+          echo "$_omv" > /proc/self/oom_score_adj 2>/dev/null || :
         fi
         '
     fi
@@ -19554,7 +19556,9 @@ Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (l
         oma="$(cat /proc/self/oom_score_adj 2>/dev/null || true)"
         [ -z "$oma" ] && oma=0
         [ "$oma" -eq "$oma" ] 2>/dev/null || oma=0
-        echo $((oma + 100)) > /proc/self/oom_score_adj 2>/dev/null || :
+        omv=$((oma + 100))
+        [ "$omv" -gt 1000 ] && omv=1000
+        echo "$omv" > /proc/self/oom_score_adj 2>/dev/null || :
         exec "$@" < "$in"' \
           _ "$WT" "$OPENCODE_PROMPT_FILE" /opt/opencode/opencode "${OC_ARGV[@]}"
     else

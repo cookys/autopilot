@@ -7197,6 +7197,7 @@ _wt_junk_excludes_file() {
     { if [ -n "$prev" ] && [ -r "$prev" ]; then cat "$prev"; fi
     } > "$f.tmp.$$" 2>/dev/null && mv -f "$f.tmp.$$" "$f" 2>/dev/null || { rm -f "$f.tmp.$$" 2>/dev/null; return 1; }
   fi
+  [ -s "$f" ] && [ -n "$(tail -c 1 "$f")" ] && printf '\n' >> "$f" 2>/dev/null
   for pattern in 'target/' '.target-local/' '.scratch/' 'node_modules/' '.local/state/' '.tmp/' '__pycache__/' '*.pyc' '.pytest_cache/'; do
     grep -qxF -- "$pattern" "$f" 2>/dev/null || printf '%s\n' "$pattern" >> "$f" 2>/dev/null || true
   done

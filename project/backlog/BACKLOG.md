@@ -2167,19 +2167,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Source**: BL-0450 審查 fallback-host-alias（codex/gpt-6.1-terra 2026-12-03）
 - **Pointer**: none
 
-### 審查備援配置的端點等於剛失敗端點時整段不退回
-- **Id**: BL-0591
-- **Status**: open
-- **Since**: 2026-12-03
-- **Origin**: self
-- **Problem**: family_guard_select 選到的備援 rung 與失敗端點相同時，端點相等條件會否決整個選擇，不會改試下一個合格 rung。
-- **Impact**: 少一次雲端備援機會，結果是 no_verdict（失敗關閉），不會送錯端點或放寬守門。
-- **Trigger**: 手動 cc-shim 呼叫指名到已設定的備援端點且該端點不可用時
-- **Trigger-Type**: event
-- **Effort**: S
-- **Source**: 併 blr 批次的審查（codex/gpt-6.1-sol 2026-12-03）
-- **Pointer**: none
-
 ### DNS 暫時失效讓 resolve-review-loop 整體失敗
 - **Id**: BL-0593
 - **Status**: open
@@ -2259,23 +2246,6 @@ residual debt in `.claude/backlog-debt.json` ratchets down only). Migrated 2026-
 - **Source**: PM 01M8ZFHR5X91T4EM1MYJXKKCC5（單 01M8WKH6742X6KJ8RQE8Z3ER9G）
 - **Pointer**: none
 - **Context**: scripts/lib/new-mechanism-gate.js；合併的每個 commit 已是 origin/develop 的祖先時放行；附反向測試：含一個不在 develop 的 commit 仍被擋
-
-### M6 閘接受一次合併掛多個計畫 id
-- **Id**: BL-0599
-- **Status**: open
-- **Since**: 2026-12-04
-- **Origin**: peer
-- **Reporter**: user/host-d/pm--claude
-- **Report**: 01M8ZJYKET6W33NN4B2PVDXQHV
-- **Reply**: none
-- **Problem**: 一次合併只能掛一個計畫 id，但一份計畫的 M1-M3 改動常在同一分支，收據要列全部改檔，閘回 scope_not_covered
-- **Impact**: 每個多機制計畫都要 PM 出 Fix-of 裁定才能合併
-- **Trigger**: 下一份多 id 計畫合併
-- **Trigger-Type**: ready
-- **Effort**: S
-- **Source**: PM 01M8ZJYKET6W33NN4B2PVDXQHV（單 01M8TB0X0BHRDY7PAC1Y53AQ60）
-- **Pointer**: none
-- **Context**: scripts/lib/new-mechanism-gate.js；完成條件：拿 trio 的 M1/M2/M3 合併重跑，閘要放行；附反向：缺一個 id 的檔仍被擋
 
 ### owner-question-guard 結構判定殘餘五類誤判
 - **Id**: BL-0601

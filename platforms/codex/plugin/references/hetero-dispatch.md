@@ -10,7 +10,7 @@ Empirical basis: [`multi-agent-portability.md`](multi-agent-portability.md) § "
 | discuss | `scripts/dispatch-discuss.js` | Discussion voice when the discuss seat is on; refuses before any transport when off. |
 | explore | `scripts/dispatch-explore.sh` | Hetero engine reads the real repo and answers from what it read. |
 | plan-review | `scripts/dispatch-plan-review.js` | Durable multi-seat review of one frozen plan. |
-| review | `scripts/dispatch-review.sh` | Read-only verdict on a diff passed as text. |
+| review | `scripts/dispatch-review.sh` | Read-only review of a diff; packet-only seats also receive the changed files’ full text when available. |
 | batch | `scripts/dispatch-batch.sh` | Git and artifact rails for a width fan-out (plan, verify, merge-back, reap). |
 
 Before dispatching a parallel batch, run `scripts/check-batch-overlap.js` on the briefs; exit 1 means re-split. `platforms/**` is exempt (every ticket regenerates those mirrors). An `--allow` clears a pair only when every path in the intersection is exempt. Contract: the script header.
@@ -1431,3 +1431,5 @@ For reviewer isolation, the engine supports a `--spec-file <file>` flag to pass 
 ## No skill yet — deliberately
 
 Two real uses so far. Per the distill philosophy (extract skills from recurring practice, not speculatively), the skill wrapper waits for recurrence — trigger tracked in [`project/backlog/BACKLOG.md`](../project/backlog/BACKLOG.md).
+
+**Review evidence:** `--head-sha` pins a detached worktree; an unreadable commit or failed pin returns `no_verdict` before starting a reviewer. Packet-only seats receive changed-file content from that commit, or from new blob IDs in an indexed diff when no head SHA is supplied. Unreadable content or a total above `AUTOPILOT_REVIEW_FULLTEXT_CAP` (default 600000 bytes) returns `no_verdict`; binary files are identified without their contents and deleted files are omitted. Diffs without index lines retain their previous behavior when no SHA is supplied.

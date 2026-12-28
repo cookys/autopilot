@@ -1284,7 +1284,7 @@ printf '%s\n' '[{"task_id":"01AAAAAAAAAAAAAAAAAAAAAAAA","state":"open","title":"
 # (existing, well-formed) list the prescan must let the row through to the
 # eligibility check, which reads task show. Pre-fix the prescan early-exited
 # (no_scan) because the queue row alone had no cmd evidence.
-SHOWONLY_TICKET=01MAF66Q4AGGJJN8P9SA8T8MG
+SHOWONLY_TICKET=01MAF66Q4AGGJJN8P9SA8T8MHG
 SHOWONLY_DIR="$TEST_TMP/prescan-show-only"; mkdir -p "$SHOWONLY_DIR"
 : > "$SHOWONLY_DIR/refill-ok.tsv"
 cat > "$FAKE_DIR/fleet" <<'FLEET'

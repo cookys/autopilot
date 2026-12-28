@@ -1587,9 +1587,10 @@ queue_row_for_id() {
 # AUTOPILOT_REFILL_MARK: a parent's propagated decision is stale by the time a
 # spawned child runs, so the gate re-fetches the queue row itself
 # (queue_row_for_id) and re-reads the list, then decides from those current
-# reads alone. A queue row that cannot be fetched, or a queue read that omits
-# the task, fails closed (no_refill_optin) — never a fallback to a refill_ok
-# present only in task show, and never an env mark overriding a current
+# reads alone. When the queue carries no row for the task, the show row is
+# judged instead (its refill_ok / list entry / live_service / default still
+# apply): a queue absence alone never refuses a pinned ticket. An unreadable
+# queue still fails closed. Never an env mark overriding a current
 # refill_ok:false or a current list `no`. The live_service refusal scans BOTH
 # rows (queue row and task show) for marked and unmarked tickets alike.
 # The opt-in list is read in node through refill-optin.js. An unreadable or
@@ -1621,11 +1622,20 @@ refill_optin_gate() {
         } catch {}
       }
       if (!markRow) {
-        // Gate re-fetched the queue and found no row for this task (or the
-        // queue is unreadable): fail closed. AUTOPILOT_REFILL_MARK is not
-        // consulted — a stale parent decision must not admit a ticket whose
-        // current queue state cannot be established.
-        process.stdout.write(status + "\tno_refill_optin"); return;
+        if (process.argv[2] === "__QUEUE_UNREADABLE__") {
+          // The queue could not be read at all: the marker cannot be
+          // established, so fail closed even when show says true.
+          process.stdout.write(status + "\tno_refill_optin"); return;
+        }
+        // A readable queue carries no row for this task: fall back to the
+        // show row as the mark source instead of failing closed. The gate
+        // is a BLOCKING re-check only: a pinned ticket that was
+        // dispatchable before (queue absent) must not become a refusal.
+        // The show row is still judged in full below — its own
+        // refill_ok:false, a current list `no`, live_service and the
+        // unmarked default all apply; only a propagated
+        // AUTOPILOT_REFILL_MARK is never consulted.
+        markRow = { ...row, task_id: row.task_id || row.id || process.argv[3] };
       }
       let mark = "out";
       try { mark = mod.refillMark(markRow, list); } catch {}

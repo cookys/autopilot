@@ -952,8 +952,61 @@ function clearPointerLines({ source, moveVolatile, resumeBlock, payload, env }) 
   return `交接檔：${handoff || '沒讀到'}\n未結 ${num(open)}\n動手前先跑 fleet pm resume，看完整在途單。`;
 }
 
+// SessionStart FLEET_TMUX stash: a seat's Bash env carries TMUX, so a bare
+// `tmux` there hits the shared fleet-seatops terminal. Park the socket under
+// FLEET_TMUX and unset TMUX for the rest of the session — but only after a
+// behavioural probe proves this fleet honours FLEET_TMUX: `fleet whoami` run
+// with the current env and again with TMUX removed and FLEET_TMUX set must
+// answer the same address. Any failure (no TMUX / no CLAUDE_ENV_FILE / not a
+// seat / probe error or timeout / different address) writes nothing, so an
+// old fleet that only reads TMUX keeps its identity. TMUX_PANE / TMUX_TMPDIR
+// are untouched. Fail-open: the stash never fails the hook.
+const FLEET_TMUX_PROBE_TIMEOUT_MS = 3000;
+function shellQuote(value) {
+  return `'${String(value).replace(/'/g, `'\\''`)}'`;
+}
+function fleetTmuxAddress(stdout) {
+  const line = String(stdout || '').split('\n').map((l) => l.trim()).find(Boolean) || '';
+  return line.replace(/^address:\s*/, '').replace(/@.*$/, '');
+}
+function fleetTmuxProbe(bin, env) {
+  const r = spawnSync(bin, ['whoami'], {
+    encoding: 'utf8',
+    timeout: FLEET_TMUX_PROBE_TIMEOUT_MS,
+    stdio: ['ignore', 'pipe', 'ignore'],
+    env,
+  });
+  if (r.error || r.signal || r.status !== 0) return null;
+  const addr = fleetTmuxAddress(r.stdout);
+  return addr || null;
+}
+function stashFleetTmux(env) {
+  try {
+    const tmux = typeof env.TMUX === 'string' ? env.TMUX : '';
+    const envFile = typeof env.CLAUDE_ENV_FILE === 'string' ? env.CLAUDE_ENV_FILE : '';
+    if (!tmux || !envFile || tmux.includes('\n') || env.FLEET_TMUX) return false;
+    // A fleet seat carries one of the seat env keys (or a session id for
+    // `fleet whoami --session`); a plain shell carries none of them.
+    if (!['FLEET_ADDRESS', 'AUTOPILOT_FLEET_ADDRESS', 'FLEET_SEAT', 'FLEET_MEMBER', 'CLAUDE_CODE_SESSION_ID']
+      .some((k) => String(env[k] || '').trim())) return false;
+    const bin = require('../scripts/lib/fleet-task.js').bin(env);
+    const current = fleetTmuxProbe(bin, env);
+    if (!current) return false;
+    const moved = { ...env };
+    delete moved.TMUX;
+    moved.FLEET_TMUX = tmux;
+    const movedAddr = fleetTmuxProbe(bin, moved);
+    if (!movedAddr || movedAddr !== current) return false;
+    fs.appendFileSync(envFile, `export FLEET_TMUX=${shellQuote(tmux)}\nunset TMUX\n`);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function run() {
   try {
+    stashFleetTmux(process.env);
     const homeDir = os.homedir();
     const stateDir = path.join(homeDir, '.autopilot');
     const configFile = configPath({ home: homeDir });
@@ -1423,4 +1476,4 @@ function run() {
 
 if (require.main === module) run();
 
-module.exports = { dedupeCompactDecisionCards, fitInjection, recoveryOriginalFor, latestHandoffPath, pointerEnv, POINTER_ENV_KEYS }; // latestHandoffPath + pointerEnv + POINTER_ENV_KEYS: tests
+module.exports = { dedupeCompactDecisionCards, fitInjection, recoveryOriginalFor, latestHandoffPath, pointerEnv, POINTER_ENV_KEYS, shellQuote, stashFleetTmux }; // latestHandoffPath + pointerEnv + POINTER_ENV_KEYS: tests

@@ -27,6 +27,26 @@ test('tmux environment helper returns a copy without changing its input', () => 
   assert.notEqual(tmuxEnv(ordinary), ordinary);
 });
 
+test('tmux environment helper prefers FLEET_TMUX when TMUX is absent (SessionStart stash)', () => {
+  const { tmuxEnv } = require('./lib/tmux-env');
+  // After the SessionStart stash: FLEET_TMUX set, TMUX unset, no sandbox markers.
+  const stashed = Object.freeze({ FLEET_TMUX: '/real,1,0', TMUX_TMPDIR: '/tmp/tmux-1', TMUX_PANE: '%1' });
+  const result = tmuxEnv(stashed);
+  assert.equal(result.TMUX, '/real,1,0');
+  assert.equal(Object.hasOwn(result, 'TMUX_TMPDIR'), false, 'stale TMUX_TMPDIR dropped when FLEET_TMUX_TMPDIR is unset');
+  assert.equal(result.TMUX_PANE, '%1');
+  assert.equal(Object.hasOwn(stashed, 'TMUX'), false, 'input untouched');
+  const withTmpdir = Object.freeze({ FLEET_TMUX: '/real,1,0', FLEET_TMUX_TMPDIR: '/real-tmpdir' });
+  assert.equal(tmuxEnv(withTmpdir).TMUX_TMPDIR, '/real-tmpdir');
+  // A live TMUX is never replaced by FLEET_TMUX.
+  const live = Object.freeze({ TMUX: '/live,2,0', FLEET_TMUX: '/real,1,0' });
+  assert.equal(tmuxEnv(live).TMUX, '/live,2,0');
+  // No TMUX and no FLEET_TMUX: unchanged copy.
+  const none = Object.freeze({ TMUX_TMPDIR: '/tmp/tmux-1' });
+  assert.deepEqual(tmuxEnv(none), none);
+  assert.notEqual(tmuxEnv(none), none);
+});
+
 function scratch() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rt-window-test-'));
   const env = { ...process.env, AUTOPILOT_ROOMS_DIR: dir };

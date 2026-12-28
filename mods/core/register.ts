@@ -162,6 +162,10 @@ async function seatTpsDir($: EngineInterface): Promise<string | null> {
   const home = text(await $.env.get('HOME').catch(() => undefined))
   return home !== '' ? home.replace(/\/+$/, '') + '/.local/state/autopilot' : null
 }
+// the one process call of this file: both `fleet metrics put` publishers (seat.tps, seat.worktrees) go through it
+function runPut($: EngineInterface, argv: string[]) {
+  return $.process.run(argv, { timeoutMs: 1000 })
+}
 let seatWorktreesMs = -Infinity
 async function seatWorktreesTick($: EngineInterface, nowMs: number): Promise<void> {
   if (nowMs - seatWorktreesMs < 600_000) return
@@ -178,7 +182,7 @@ async function seatWorktreesTick($: EngineInterface, nowMs: number): Promise<voi
   const bin = (await $.env.get('AUTOPILOT_FLEET_BIN').catch(() => undefined)) ?? ''
   const argv = [typeof bin === 'string' && bin.trim() !== '' ? bin.trim() : 'fleet', 'metrics', 'put', 'seat.worktrees',
     ...entries.map(([k, v]) => `${k}=${String(v)}`), `counted_age_s=${(Date.now() - row.at_ms) / 1000}`, '--window-s', '600']
-  void $.process.run(argv, { timeoutMs: 1000 }).catch(() => undefined)
+  void runPut($, argv).catch(() => undefined)
 }
 async function seatTpsLedgerPass($: EngineInterface, files: string[]): Promise<void> {
   const keep = new Set(files)
@@ -242,7 +246,7 @@ export async function seatTpsTick($: EngineInterface, nowMs: number): Promise<vo
   const values = seatTpsBuild(rates.main, rates.sub, disp.dispatch, disp.uncounted)
   const bin = (await $.env.get('AUTOPILOT_FLEET_BIN').catch(() => undefined)) ?? ''
   const argv = [...(typeof bin === 'string' && bin.trim() !== '' ? [bin.trim()] : ['fleet']), ...seatTpsPutArgs(values)]
-  void $.process.run(argv, { timeoutMs: 1000 }).then(r => {
+  void runPut($, argv).then(r => {
     const out = `${r.stdout ?? ''}${r.stderr ?? ''}`
     if (r.exitCode !== 0 && /unknown (sub)?command|unrecognized (sub)?command|no such (sub)?command/i.test(out)) seatTpsUnknownSeen = true
   }).catch(() => undefined)

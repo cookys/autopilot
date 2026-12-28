@@ -13,7 +13,8 @@
 //
 //   --since / --until  ISO timestamps; --since is inclusive, --until exclusive. A row whose time
 //                      cannot be parsed is OUTSIDE the window and is not printed (never guessed
-//                      into it). Without --since/--until every row is in scope.
+//                      into it). A --since/--until value that cannot be parsed is a usage error:
+//                      exit 2, no TSV. Without --since/--until every row is in scope.
 //   --model            the model name the review was dispatched for; default GLM-5.3-Flash.
 //                      Matched case-insensitively, whole-token: "glm" also matches
 //                      "GLM-5.3-Flash" and "glm-4.6", but never "glmish".
@@ -54,8 +55,10 @@
 // Nothing is ever inferred: no engine name is reconstructed from a verdict, no merge status from a
 // branch name.
 //
-// Exit: 0 always (an unreadable ledger or root is a warning on stderr, not a failure — this is a
-// read-only listing, and a silently empty column would be a lie, so the warning says so).
+// Exit: 0 for a listing (an unreadable ledger or root is a warning on stderr, not a failure — this
+// is a read-only listing, and a silently empty column would be a lie, so the warning says so);
+// 2 for a usage error (unknown flag, missing flag value, unparseable --since/--until), which
+// prints no TSV.
 
 const fs = require('fs');
 const os = require('os');
@@ -85,15 +88,18 @@ function usage() {
 }
 
 function parseArgs(argv) {
-  const out = { roots: [], model: DEFAULT_MODEL, ref: DEFAULT_REF, since: null, until: null, repo: null };
+  // Errors ride on the returned object (`error`), never on process.exitCode: this module is
+  // require()d by tests and other tools, and a global would poison every later run() in the
+  // same process. Only the require.main entry below turns the returned code into an exit code.
+  const out = { roots: [], model: DEFAULT_MODEL, ref: DEFAULT_REF, since: null, until: null, repo: null, error: 0 };
   const known = new Set(['--since', '--until', '--model', '--root', '--repo', '--ref', '-h', '--help']);
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === '-h' || a === '--help') { out.help = true; continue; }
     if (!a.startsWith('--')) { process.stderr.write(`list-standin-reviews: ignoring a positional argument: ${a}\n`); continue; }
-    if (!known.has(a)) { process.stderr.write(`list-standin-reviews: unknown flag ${a}\n`); process.exitCode = 2; continue; }
+    if (!known.has(a)) { process.stderr.write(`list-standin-reviews: unknown flag ${a}\n`); out.error = 2; continue; }
     const val = argv[i + 1];
-    if (val === undefined || val.startsWith('--')) { process.stderr.write(`list-standin-reviews: ${a} needs a value\n`); process.exitCode = 2; continue; }
+    if (val === undefined || val.startsWith('--')) { process.stderr.write(`list-standin-reviews: ${a} needs a value\n`); out.error = 2; continue; }
     i += 1;
     if (a === '--root') out.roots.push(val);
     else if (a === '--model') out.model = val;
@@ -316,12 +322,14 @@ function seatResultRecords(doc, file, matches, emit) {
 function run(argv, env) {
   const args = parseArgs(argv);
   if (args.help) { usage(); return 0; }
-  if (process.exitCode) return process.exitCode;
+  if (args.error) return args.error;
 
   const sinceMs = args.since === null ? null : epochMs(args.since);
   const untilMs = args.until === null ? null : epochMs(args.until);
-  if (args.since !== null && sinceMs === null) warn(`--since is not an ISO timestamp: ${args.since}`);
-  if (args.until !== null && untilMs === null) warn(`--until is not an ISO timestamp: ${args.until}`);
+  // An unparseable bound is a usage error, not an empty window: exiting 0 here would silently
+  // turn "your filter is broken" into "everything is in scope", so no TSV is printed at all.
+  if (args.since !== null && sinceMs === null) { warn(`--since is not an ISO timestamp: ${args.since}`); return 2; }
+  if (args.until !== null && untilMs === null) { warn(`--until is not an ISO timestamp: ${args.until}`); return 2; }
   if (sinceMs !== null && untilMs !== null && untilMs <= sinceMs) warn(`--until is not after --since; the window is empty`);
 
   const matches = modelMatcher(args.model);

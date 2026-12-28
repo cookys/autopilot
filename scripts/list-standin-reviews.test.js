@@ -13,6 +13,8 @@
 //   6  whole-token model matching: `glm` hits GLM-5.3-Flash, not `glmish`
 //   7  --help and a bad flag
 //   8  an unreadable state dir is a warning, not a failure
+//   9  an unparseable --since/--until exits 2 and prints no TSV
+//  10  parseArgs reports errors on its result, never on process.exitCode
 
 const assert = require('assert');
 const fs = require('fs');
@@ -244,4 +246,44 @@ test('a torn ledger line is skipped, and its count is reported', () => {
   assert.strictEqual(r.status, 0, r.stderr);
   assert.strictEqual(body(r.stdout).length, 1);
   assert.match(r.stderr, /2 line\(s\) skipped/);
+});
+
+test('an unparseable --since or --until exits 2 and prints no TSV', () => {
+  const state = tmp('llsr-state');
+  ledger(state, [row({ run_id: 'in' })]);
+  const badSince = runCli(['--since', 'not-a-date', '--until', '2027-01-01T00:00:00Z'], { AUTOPILOT_STATE_DIR: state });
+  assert.strictEqual(badSince.status, 2, badSince.stderr);
+  assert.strictEqual(badSince.stdout, '', 'an unparseable --since must print no TSV at all');
+  assert.match(badSince.stderr, /--since is not an ISO timestamp/);
+  const badUntil = runCli(['--since', '2026-01-01T00:00:00Z', '--until', 'garbage'], { AUTOPILOT_STATE_DIR: state });
+  assert.strictEqual(badUntil.status, 2, badUntil.stderr);
+  assert.strictEqual(badUntil.stdout, '', 'an unparseable --until must print no TSV at all');
+  assert.match(badUntil.stderr, /--until is not an ISO timestamp/);
+});
+
+test('parseArgs carries the error code on its result, never on process.exitCode', () => {
+  const { parseArgs, run } = require('./list-standin-reviews.js');
+  const savedExitCode = process.exitCode;
+  const savedStdoutWrite = process.stdout.write;
+  let captured = '';
+  try {
+    // The in-process run() writes TSV to stdout; capture it so the test runner's own stdout
+    // stream stays clean. The test body is synchronous, so nothing else writes while stubbed.
+    process.stdout.write = (chunk) => { captured += chunk; return true; };
+    const bad = parseArgs(['--nope', 'x']);
+    assert.strictEqual(process.exitCode, savedExitCode, 'parseArgs must not set process.exitCode');
+    assert.strictEqual(bad.error, 2, 'the error code rides on the returned object');
+    // A run() later in the same process must not be poisoned by the earlier bad parse.
+    const state = tmp('llsr-state');
+    ledger(state, [row({ run_id: 'in' })]);
+    const ok = run(['--since', '2026-01-01T00:00:00Z', '--until', '2027-01-01T00:00:00Z'], { AUTOPILOT_STATE_DIR: state });
+    assert.strictEqual(ok, 0, 'a valid run() after a bad parse still succeeds');
+    assert.ok(captured.includes('fleet/seat-a'), 'the later run() still lists the row');
+    captured = '';
+    assert.strictEqual(run(['--nope', 'x'], { AUTOPILOT_STATE_DIR: state }), 2);
+    assert.strictEqual(process.exitCode, savedExitCode, 'run() never sets process.exitCode either');
+  } finally {
+    process.stdout.write = savedStdoutWrite;
+    process.exitCode = savedExitCode;
+  }
 });

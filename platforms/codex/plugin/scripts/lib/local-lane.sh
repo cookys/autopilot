@@ -159,4 +159,8 @@ resolve_local_lane() {
     fi
     unset _ep_lane
   fi
+  # The gateway rejects an x-lane carrying uppercase with 401 (a lowercase value
+  # returns 200), so every source — env, brief, seat/whoami, account, endpoint
+  # header — is unified to lowercase here, at the last point before sending.
+  LOCAL_LANE="$(printf '%s' "$LOCAL_LANE" | tr 'A-Z' 'a-z')"
 }

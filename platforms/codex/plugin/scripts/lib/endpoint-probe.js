@@ -13,7 +13,8 @@
 //   decision ok            200 and the model id is listed
 //   decision unreachable   no answer in time, refused, other non-200, 200 without the model id
 //                          (class endpoint_unreachable), or 401/403 on a keyless probe that
-//                          already carried x-lane (the formal call fails the same way)
+//                          already carried x-lane (class endpoint_auth_refused: the gateway
+//                          refused the lane identity, not reachability; the formal call fails the same way)
 //   decision busy          503 or 429 (class endpoint_busy)
 //   decision inconclusive  other 401/403 (key-carrying probe, or no x-lane): the probe cannot
 //                          tell, the worker run classifies auth itself
@@ -129,7 +130,9 @@ try {
     }
   }
 } catch { /* unpublished / unreadable pool: no marking */ }
-if (lane) headers['x-lane'] = lane;
+// The gateway 401s an uppercase x-lane, so the probe sends it lowercased like
+// the formal dispatch (resolve_local_lane) does.
+if (lane) headers['x-lane'] = lane.toLowerCase();
 const sentLane = Boolean(lane);
 const req = lib.request(url, { method: 'GET', headers }, (res) => {
   const chunks = [];
@@ -150,7 +153,7 @@ const req = lib.request(url, { method: 'GET', headers }, (res) => {
       // the seat is unusable now (unreachable, the existing stop-or-switch
       // path), not inconclusive. A key-carrying probe keeps inconclusive —
       // the worker run classifies auth itself.
-      if (sentLane && !token) done(result('unreachable', 'endpoint_unreachable', code, `HTTP ${code} with x-lane on a no-token endpoint`));
+      if (sentLane && !token) done(result('unreachable', 'endpoint_auth_refused', code, `HTTP ${code} with x-lane on a no-token endpoint`));
       done(result('inconclusive', '', code, `HTTP ${code}: probe cannot tell`));
     }
     if (code !== 200) done(result('unreachable', 'endpoint_unreachable', code, `HTTP ${code} from /models`));

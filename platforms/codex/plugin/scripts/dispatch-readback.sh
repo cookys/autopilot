@@ -240,6 +240,8 @@ if [ -z "$LANE" ]; then
   LANE="$(printf '%s' "$LANE" | tr -cd 'A-Za-z0-9._-')"
   { [ -z "$LANE" ] || [ "$LANE" = "fleet-cli" ]; } && LANE="autopilot"
 fi
+# The gateway 401s an uppercase x-lane; send the resolved lane lowercased.
+LANE="$(printf '%s' "$LANE" | tr 'A-Z' 'a-z')"
 
 # ---- turn budget ----------------------------------------------------------------------------------
 now="$(date +%s)"

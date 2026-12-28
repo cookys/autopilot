@@ -504,7 +504,7 @@ function memFs(entries, uid) {
 }
 const memDeps = (mem) => ({ fs: mem.fs, uid: ME, gid: MYGID, home: '/nonexistent-home', username: 'me', etc: { group: '', passwd: '' } });
 
-// A real fast root (fastRoot reads the real fs) whose PARENT the injected fs
+// A real fast root (fastRootRaw reads the real fs) whose PARENT the injected fs
 // reports as owned by another uid: the live bug shape (fast-root=/data/worktrees,
 // /data owned by uid 1001).
 function foreignParentFixture() {
@@ -641,6 +641,45 @@ test('railRunsDir: a foreign-owned writable fast root degrades to the plain chai
   const w = rp.ensureRailRunsDir({ HOME: home, AUTOPILOT_FAST_ROOT: fast }, { fs: o.fs });
   assert.strictEqual(w.ok, true, w.reason);
   assert.strictEqual(w.path, r, 'reader and writer agree on the fallback');
+});
+
+// ---- review round 1 MUST-FIX: the reader must apply the WRITER's decisions, not its own ----
+// marked-reader-mismatch: a rail-assigned fast TMPDIR (AUTOPILOT_FAST_TMPDIR marker) under a
+// foreign parent makes ensureRailRunsDir fall back to the plain chain; the old reader treated
+// every non-/tmp TMPDIR as user-selected and returned the refused fast path.
+test('railRunsDir: a rail-assigned fast TMPDIR under a foreign parent degrades to the plain chain, like the writer', () => {
+  const { root, home, fast } = railFixture();
+  const o = overlay({ [root]: { uid: OTHER } }); // the fast root's parent reports foreign
+  const env = { HOME: '/nonexistent-home', AUTOPILOT_FAST_ROOT: fast, TMPDIR: path.join(fast, 'tmp'), AUTOPILOT_FAST_TMPDIR: path.join(fast, 'tmp') };
+  const r = rp.railRunsDir(env, { fs: o.fs, home });
+  const w = rp.ensureRailRunsDir(env, { fs: o.fs, home });
+  assert.strictEqual(w.ok, true, w.reason);
+  assert.strictEqual(r, w.path, 'reader and writer land on the same runs directory');
+  assert.notStrictEqual(r, path.join(fast, 'tmp', rp.RUNS_DIR_NAME), 'not the refused fast path');
+  assert.strictEqual(r, rp.runsDir({ TMPDIR: '/tmp' }, { fs: o.fs, uid: ME }), 'the fallback is the plain chain');
+  assert.ok(!o.calls.mkdir.some((p) => p.startsWith(fast)), 'nothing is created under the refused fast root');
+  // The same path WITHOUT the marker is the user's choice: the reader reports it (the writer
+  // refuses it without moving), exactly like any other explicit TMPDIR.
+  const user = rp.railRunsDir({ ...env, AUTOPILOT_FAST_TMPDIR: '' }, { fs: o.fs, home });
+  assert.strictEqual(user, path.join(fast, 'tmp', rp.RUNS_DIR_NAME), 'an unmarked equal TMPDIR stays the user-s answer');
+});
+
+// runs-leaf-reader-mismatch: the writer's verdict targets the RESOLVED RUNS DIRECTORY
+// (ensureRunsDir's <TMPDIR>/<RUNS_DIR_NAME>): a refused leaf there (an existing symbolic
+// link) under a usable fast tmp falls the writer back to the plain chain; the old reader
+// judged only <root>/tmp and returned the refused leaf.
+test('railRunsDir: a refused runs-directory leaf under a usable fast tmp degrades to the plain chain, like the writer', () => {
+  const { home, fast } = railFixture();
+  const real = path.join(home, 'real-runs');
+  fs.mkdirSync(real, { mode: 0o700 });
+  fs.mkdirSync(path.join(fast, 'tmp'), { mode: 0o700 });
+  fs.symlinkSync(real, path.join(fast, 'tmp', rp.RUNS_DIR_NAME));
+  const env = { HOME: home, AUTOPILOT_FAST_ROOT: fast }; // TMPDIR unset: the rail's own default case
+  const r = rp.railRunsDir(env);
+  const w = rp.ensureRailRunsDir(env);
+  assert.strictEqual(w.ok, true, w.reason);
+  assert.strictEqual(r, w.path, 'reader and writer land on the same runs directory');
+  assert.match(w.fallback.why, /symbolic link/, 'the writer refused the runs-directory leaf');
 });
 
 test('CLI: tmpdir --check evaluates only (exit 0 usable, exit 1 with a reason on refusal, nothing created)', () => {

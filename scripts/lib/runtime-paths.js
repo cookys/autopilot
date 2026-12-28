@@ -11,17 +11,17 @@
 //                           (same order as the live dir in hooks/README.md; userRuntimeBase is unchanged).
 //                           lstat only, to see whether /run/user/<uid> and /dev/shm already exist.
 //   railRunsDir(env,deps)   the runs dir the DISPATCH RAILS actually write to (dispatch-hetero.sh sources
-//                           lib/fast-tmp.sh before resolving): $AUTOPILOT_DISPATCH_RUNS_DIR wins; else when
-//                           TMPDIR is unset or /tmp, the fast-disk root (AUTOPILOT_FAST_ROOT, else the first
-//                           line of ~/.config/autopilot/fast-root, else /fast/<user>; "off" disables) becomes
-//                           <root>/tmp — mkdir -p'd exactly like autopilot_fast_tmp_default — and is used as
-//                           TMPDIR; then runsDir of the (possibly rewritten) env. The fast candidate is
-//                           then put through the SAME private-directory verdict ensureRailRunsDir applies
-//                           (a symlink at <root>/tmp, a foreign-owned or others-writable root): a refusal
-//                           degrades to the plain chain, so readers never point where the writer refuses.
-//                           A fast root under a parent owned by another user degrades here too: fastRoot()
-//                           adds the parent-ownership walk, so railRunsDir never points at a directory the
-//                           ensure functions would refuse.
+//                           lib/fast-tmp.sh before resolving): $AUTOPILOT_DISPATCH_RUNS_DIR wins; else the
+//                           SAME candidate question ensureRailRunsDir asks (_fastCandidateRefusal): no fast
+//                           root, or a TMPDIR the user chose — equal to <root>/tmp but without the
+//                           AUTOPILOT_FAST_TMPDIR rail marker — answers the plain runsDir and is never
+//                           moved; otherwise the fast-disk root (AUTOPILOT_FAST_ROOT, else the first line
+//                           of ~/.config/autopilot/fast-root, else /fast/<user>; "off" disables) candidate
+//                           <root>/tmp — mkdir -p'd exactly like autopilot_fast_tmp_default — is put
+//                           through the SAME private-directory verdict the writer applies to the RESOLVED
+//                           RUNS DIRECTORY (ensureRunsDir's target): a refusal of the runs leaf or of the
+//                           fast tmp under it degrades to the plain chain with TMPDIR dropped, exactly
+//                           like the writer's fallback, so readers never point where the writer refuses.
 //   ensureRailRunsDir(env)  ensureRunsDir over the rail chain: when the fast candidate is refused,
 //                           falls back to the plain chain (fast-root=off's answer) and reports
 //                           fallback: { from, why }. ensureRailTmpdir is the TMPDIR twin (/tmp).
@@ -149,8 +149,10 @@ function tmpdirOf(env = process.env) {
 //   2. the first line of ~/.config/autopilot/fast-root (host config);
 //   3. /fast/<user> when it is a writable directory.
 // Same JS precedent as fastWorktreeRoot() in scripts/resolve-repo-placement.js: real fs, os.homedir().
-// Returns null when there is no root: the caller degrades, never blocks. This is the RAW candidate:
-// fastRoot() below adds the parent-ownership walk on top of it.
+// Returns null when there is no root: the caller degrades, never blocks. This is the RAW candidate;
+// the parent-ownership rule is applied by the private-directory verdict (evaluatePrivateDir walks
+// every ancestor of the runs directory), which both the ensure functions and railRunsDir run before
+// using the candidate — a root under a foreign parent is refused there, on the reader and the writer alike.
 function fastRootRaw(env = process.env) {
   let root = env.AUTOPILOT_FAST_ROOT || '';
   if (!root) {
@@ -166,64 +168,40 @@ function fastRootRaw(env = process.env) {
   return root.replace(/\/+$/, '');
 }
 
-// fastRootRaw plus the private-directory parent rule (evaluatePrivateDir's non-leaf legs): every
-// ancestor of the root must belong to this uid or root, and no ancestor may be writable by other
-// users unless it is a root-owned sticky root. A root under a foreign parent (fast-root under
-// /data owned by another account) is NOT usable as a private-directory home: the walk that the
-// ensure functions run would refuse it anyway, so degrading here keeps railRunsDir, the
-// ensureRail* fallbacks and the readers on the same answer. Returns null when unusable.
-function fastRoot(env = process.env, deps) {
-  const root = fastRootRaw(env);
-  if (root === null) return null;
-  const ctx = defaults(deps);
-  const P = ctx.path;
-  const parent = P.dirname(P.resolve(root));
-  const base = P.parse(parent).root;
-  let cur = base;
-  for (const part of parent.slice(base.length).split(P.sep).filter(Boolean)) {
-    const next = P.join(cur, part);
-    let st;
-    try { st = ctx.fs.lstatSync(next); } catch (_e) { return null; }
-    if (st.isSymbolicLink() || !st.isDirectory()) return null;
-    if (st.uid !== ctx.uid && st.uid !== 0) return null;
-    if (othersCanWrite(st, ctx)) {
-      const sticky = (st.mode & 0o1000) !== 0;
-      if (!(st.uid === 0 && sticky)) return null;
-    }
-    cur = next;
-  }
-  return root;
-}
-
 // The runs dir the dispatch rails resolve. dispatch-hetero.sh sources lib/fast-tmp.sh first: with TMPDIR unset
 // or plain /tmp it points TMPDIR at <fast root>/tmp (mkdir -p, then export), and only THEN asks runs-dir.
 // This function does the same in JS so a reader (disk-refused-dispatches.js, wait-dispatch-results.js) lands
-// on the directory the rails actually wrote to.
+// on the directory the rails actually wrote to. Reader and writer answer the SAME question the SAME way:
+// the same candidate decision (_fastCandidateRefusal — no fast root, or a TMPDIR the user chose, is never
+// a fast candidate and is never moved) and the same private-directory verdict on the same target (the
+// resolved runs directory), with the same fallback (TMPDIR dropped, plain chain) on a refusal.
 function railRunsDir(env = process.env, deps) {
   if (env.AUTOPILOT_DISPATCH_RUNS_DIR) return runsDir(env, deps);
-  const t = env.TMPDIR || '';
-  const bare = t === '' || t.replace(/\/+$/, '') === '/tmp'; // unset, /tmp or /tmp/ : the shell case pattern ""|/tmp|/tmp/
-  if (!bare) return runsDir(env, deps); // an explicit TMPDIR (set and not /tmp) is never touched
-  const root = fastRoot(env, deps);
-  if (root === null) return runsDir(env, deps);
-  const P = (deps && deps.path) || path;
-  const fastTmp = P.join(root, 'tmp');
+  const cand = _fastCandidateRefusal(env, deps);
+  if (cand === null) return runsDir(env, deps); // no fast root, or a TMPDIR the user chose: never touched
+  const { fastTmp } = cand;
   const f = (deps && deps.fs) || realFs;
-  // Same private-directory verdict the writer (ensureRailRunsDir) applies to this candidate
-  // before writing: mkdir -p + accessSync follow a symlink and accept a foreign-owned or
-  // others-writable fast root, so without this check readers would point at <root>/tmp
-  // while the writer refuses it and writes to the plain chain instead. Evaluate first so a
-  // refused candidate is never mkdir'ed under.
+  const fastRuns = runsDir({ ...env, TMPDIR: fastTmp }, deps);
+  // The writer's fallback drops TMPDIR (the refused fast candidate must not be inherited), so
+  // the reader's fallback drops it too and lands on the same plain chain.
+  const plain = () => { const { TMPDIR: _drop, ...plainEnv } = env; return runsDir(plainEnv, deps); };
+  // Same private-directory verdict the writer (ensureRailRunsDir) applies to this candidate before
+  // writing: mkdir -p + accessSync follow a symlink and accept a foreign-owned or others-writable
+  // candidate, so without this check readers would point at <root>/tmp while the writer refuses it
+  // and writes to the plain chain instead. The verdict judges the RESOLVED RUNS DIRECTORY — the
+  // writer's ensureRunsDir target — so a refused runs leaf (a symbolic link, a foreign owner) or a
+  // refused fast tmp under it degrades here too. Evaluate first so a refused candidate is never
+  // mkdir'ed under.
   let verdict;
-  try { verdict = evaluatePrivateDir(fastTmp, deps); } catch (_e) { return runsDir(env, deps); }
-  if (verdict.decision === 'refuse') return runsDir(env, deps);
+  try { verdict = evaluatePrivateDir(fastRuns, deps); } catch (_e) { return plain(); }
+  if (verdict.decision === 'refuse') return plain();
   try {
     f.mkdirSync(fastTmp, { recursive: true }); // same mkdir -p as autopilot_fast_tmp_default
     f.accessSync(fastTmp, realFs.constants.W_OK);
-  } catch (_e) { return runsDir(env, deps); } // no fast tmp: degrade to the plain chain, never block
-  try { verdict = evaluatePrivateDir(fastTmp, deps); } catch (_e) { return runsDir(env, deps); }
-  if (verdict.decision === 'refuse') return runsDir(env, deps);
-  return runsDir({ ...env, TMPDIR: fastTmp }, deps);
+  } catch (_e) { return plain(); } // no fast tmp: degrade to the plain chain, never block
+  try { verdict = evaluatePrivateDir(fastRuns, deps); } catch (_e) { return plain(); }
+  if (verdict.decision === 'refuse') return plain();
+  return fastRuns;
 }
 
 const refuse = (p, reason) => ({ decision: 'refuse', path: p, reason, would_create: [], would_tighten: false });
@@ -422,6 +400,8 @@ function ensureTmpdir(env = process.env, deps) {
 // fast-tmp.sh / the broken-TMPDIR pick at the moment they assign TMPDIR — still names
 // the current TMPDIR. Equality with <root>/tmp alone does not establish origin: a user
 // who explicitly chose that path keeps the refusal, exactly like any other choice.
+// This is the ONE candidate decision for reader and writer: railRunsDir asks the same
+// question, so neither side falls back where the other does not.
 function _fastCandidateRefusal(env, deps) {
   const t = env.TMPDIR || '';
   const root = fastRootRaw(env);

@@ -347,3 +347,19 @@ test('mark prompt: the handoff command shell-quotes the script path (install dir
     assert.ok(ask.additionalContext.includes(`node '${noteJs}' --seat worker--claude`), `quoted path expected, got: ${ask.additionalContext}`);
   } finally { fs.rmSync(t.dir, { recursive: true, force: true }); }
 });
+
+test('idle check throws: no clear, mark kept (cannot tell whether the human is typing)', () => {
+  const t = setup(130_000, {});
+  try {
+    t.done();
+    t.note();
+    const pre = path.join(t.dir, 'pre-idle.js');
+    fs.writeFileSync(pre, `require(${JSON.stringify(path.join(__dirname, 'lib', 'rolling-input.js'))}).deferDecision = () => { throw new Error('idle'); };`);
+    const r = spawnSync('node', [HOOK], { input: JSON.stringify({ session_id: 'sid1', transcript_path: t.tr, hook_event_name: 'Stop' }), encoding: 'utf8', env: { ...t.env, NODE_OPTIONS: `--require ${pre}` } });
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(t.argv(), []);
+    assert.ok(t.state().boundaryPending, 'mark kept for the next Stop');
+    t.stop();
+    assert.equal(t.argv().length, 1, 'positive control: a working check clears');
+  } finally { fs.rmSync(t.dir, { recursive: true, force: true }); }
+});

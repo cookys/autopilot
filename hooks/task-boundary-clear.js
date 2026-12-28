@@ -17,7 +17,7 @@
  *     AND the seat's store holds a qualified handoff (handoff-note-validate.js gateStatus) whose index-row ts is
  *     strictly AFTER the mark — never the land gate's noteCovers, whose reuse window would let a handoff written
  *     before the mark cover the clear (a session with no fleet seat has no store and never clears), AND the human has not typed recently
- *     (rolling-input deferDecision, the deferred-clear judgment; an unreadable rolling file proceeds as before), ask the
+ *     (rolling-input deferDecision, the deferred-clear judgment; a check that throws keeps the mark), ask the
  *     courier for `fleet seat clear`.
  *     Busy, or the in-flight probe throws / times out / returns a non-object / lacks an array (or the unconfigured-source 'unknown')
  *     in either key (fail-closed = busy): the mark stays and the next Stop retries. A `sentAt` flag is written under the lock before
@@ -145,7 +145,7 @@ function onStop(payload) {
     if (!Number.isFinite(st.boundaryPending.at) || !Number.isFinite(ts) || ts <= st.boundaryPending.at) return;
   } catch { return; }
   // The human typed recently: let the pause happen first (deferred-clear's judgment, defer_idle_s;
-  // an unreadable rolling file leaves the existing behaviour untouched and proceeds).
+  // a check that throws fails closed, like the gates above).
   try {
     const R = require('./lib/rolling-input.js');
     const rc = R.readConfig();
@@ -159,7 +159,7 @@ function onStop(payload) {
       hard: cfg.hardTrigger,
     });
     if (d.defer) return; // human present: keep the mark; the next Stop retries
-  } catch { /* unreadable: proceed as before */ }
+  } catch { return; } // cannot tell whether the human is typing: keep the mark, retry at the next Stop
   const { requestAtBoundary } = require('./lib/seat-auto-restart.js');
   const readAt = st.boundaryPending.at;
   const before = JSON.stringify(st.autoRestart || {});

@@ -4,29 +4,69 @@
  * subagent-start-chain — the SubagentStart chain (one host invocation instead of three).
  *
  * Formerly three separate registrations in hooks.json, in this order:
- *   awaiting-owner (no timeout), subagent-refill (timeout 5), lease-progress-emit (timeout 10).
+ *   awaiting-owner (no timeout: the host default, 60 s), subagent-refill (timeout 5), lease-progress-emit (timeout 10).
  * All three are fail-open observers on SubagentStart: none denies, none exits non-zero, and none
  * writes stdout for this event (awaiting-owner only stamps the agent, subagent-refill only
  * records child-start, lease-progress-emit only sends an `accepted` event). The chain keeps that
- * contract: each member runs in this process under capture() (post-tool-chain-lib), so a throw or
- * a timeout (the member's former registration timeout) in one member cannot skip the others, and
- * pure additionalContext objects are merged in registration order into one output, as before.
+ * contract, but each member runs as its OWN child process (spawnSync, its former registration
+ * timeout as the child's `timeout` with SIGKILL): a member blocked in a native syscall (a
+ * blocking read, a hung child of its own) cannot be cut by an in-process vm timer, so a slow
+ * member must not take the members after it down with it. A timeout drops only that member —
+ * stdout it already produced is still forwarded — and the rest run in registration order.
+ * Pure additionalContext objects are merged in registration order into one output, as before.
  * The chain always exits 0.
+ *
+ * hooks.json gives this one registration the sum of the three member caps plus margin
+ * (60 + 5 + 10 + 5 = 80), so the host never kills the chain while a member is still allowed
+ * to run. runSubagentStart(stdin, load, memberStems) with a `load` runs members in-process via
+ * capture() (post-tool-chain-lib) for unit tests; the CLI path (no `load`) spawns children.
  */
 const fs = require('fs');
 const path = require('path');
+const { spawnSync: realSpawnSync } = require('child_process');
 const { capture, readStdin, writeAll } = require('./post-tool-chain-lib.js');
 const { parsePureContext } = require('./_shared/hook-output.js');
 const procRowMod = require('./_shared/proc-row.js');
 const procRow = procRowMod.arm('subagent-start-chain');
 
 const MEMBERS = [
-  { stem: 'awaiting-owner' },
+  { stem: 'awaiting-owner', capMs: 60000 },
   { stem: 'subagent-refill', capMs: 5000 },
   { stem: 'lease-progress-emit', capMs: 10000 },
 ];
 
-function runSubagentStart(stdin, load, memberStems) {
+// One member as its own child process. Returns { out, err, ran } and never throws: a spawn
+// failure or a timeout is fail-open, exactly as a separate registration would be.
+function runMemberChild(m, text, opts) {
+  const spawnSync = (opts && opts.spawnSync) || realSpawnSync;
+  const dir = (opts && opts.dir) || __dirname;
+  const capMs = (opts && opts.caps && opts.caps[m.stem]) || m.capMs;
+  let r;
+  try {
+    r = spawnSync(process.execPath, [path.join(dir, `${m.stem}.js`)], {
+      input: text,
+      timeout: capMs,
+      killSignal: 'SIGKILL',
+      maxBuffer: 16 * 1024 * 1024,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: (opts && opts.env) || process.env,
+    });
+  } catch (e) {
+    return { out: Buffer.alloc(0), err: Buffer.from(`subagent-start-chain: ${m.stem} spawn failed: ${e && e.message ? e.message : e}\n`), ran: false };
+  }
+  const out = Buffer.isBuffer(r.stdout) ? r.stdout : Buffer.alloc(0);
+  const err = Buffer.isBuffer(r.stderr) ? r.stderr : Buffer.alloc(0);
+  if (r.error && r.error.code === 'ETIMEDOUT') {
+    // The member was killed at its own cap: keep the bytes it already produced, drop the rest.
+    return { out, err: Buffer.concat([err, Buffer.from(`subagent-start-chain: ${m.stem} timed out after ${capMs}ms\n`)]), ran: true };
+  }
+  if (r.error) {
+    return { out, err: Buffer.concat([err, Buffer.from(`subagent-start-chain: ${m.stem} failed to start: ${r.error.message}\n`)]), ran: true };
+  }
+  return { out, err, ran: true };
+}
+
+function runSubagentStart(stdin, load, memberStems, opts) {
   const loader = load || ((stem) => require(path.join(__dirname, `${stem}.js`)));
   const text = typeof stdin === 'string' ? stdin : '';
   const byStem = new Map(MEMBERS.map((m) => [m.stem, m]));
@@ -37,12 +77,18 @@ function runSubagentStart(stdin, load, memberStems) {
   const err = [];
   const held = [];
   for (const m of selected) {
-    const r = capture(() => {
-      const mod = loader(m.stem);
-      if (!mod || typeof mod.runHook !== 'function') throw new Error(`${m.stem} exports no runHook`);
-      return mod.runHook(text);
-    }, m.capMs ? { capMs: m.capMs } : undefined);
-    if (!r.threw) procRowMod.member(m.stem);
+    let r;
+    if (load) {
+      r = capture(() => {
+        const mod = loader(m.stem);
+        if (!mod || typeof mod.runHook !== 'function') throw new Error(`${m.stem} exports no runHook`);
+        return mod.runHook(text);
+      }, m.capMs ? { capMs: m.capMs } : undefined);
+      if (!r.threw) procRowMod.member(m.stem);
+    } else {
+      r = runMemberChild(m, text, opts);
+      if (r.ran) procRowMod.member(m.stem);
+    }
     const ctx = r.out.length ? parsePureContext(r.out) : null;
     if (ctx) held.push({ out: r.out, ...ctx });
     else if (r.out.length) out.push(r.out);

@@ -449,7 +449,7 @@
           {
             "type": "command",
             "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/proc-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/subagent-start-chain.js awaiting-owner subagent-refill lease-progress-emit",
-            "timeout": 10,
+            "timeout": 80,
             "onFailure": "continue"
           }
         ]

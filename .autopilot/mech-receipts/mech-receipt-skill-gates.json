@@ -1,15 +1,15 @@
 {
-  "plan": "autopilot:docs/plans/2026-12-28-skill-gates.md@590e044c3c2123cfa018c13444319cc8d4c1ae03#skill-gates",
-  "plan_base_sha": "590e044c3c2123cfa018c13444319cc8d4c1ae03",
+  "plan": "autopilot:project/plans/2026-12-28-skill-gates.md@56f301fc9bbcc96f47ffa11ff83baad93107919c#skill-gates",
+  "plan_base_sha": "56f301fc9bbcc96f47ffa11ff83baad93107919c",
   "trio_artifact": "trio-skill-gates.json",
   "pm_ruling": "01MAXRNEHC9MJTFCQS19ZS66NA",
-  "note": "PM ruling 01MAXRNEHC9MJTFCQS19ZS66NA: one single-seat SHIP-AS-IS review (of 590e044c3c2123cfa018c13444319cc8d4c1ae03) counts as implements.",
+  "note": "PM ruling 01MAXRNEHC9MJTFCQS19ZS66NA",
   "impl_review": {
     "reviewer": "codex/gpt-6.1-terra",
     "verdict": "implements",
     "mechanism_id": "skill-gates",
     "source_verdict": "SHIP-AS-IS",
-    "source_head_sha": "590e044c3c2123cfa018c13444319cc8d4c1ae03",
+    "source_head_sha": "85100edc80154f205bf5c335312c47811c941615",
     "review_verbatim": {
       "runner": "codex",
       "model": "gpt-6.1-terra",
@@ -17,15 +17,15 @@
       "verdict": "SHIP-AS-IS",
       "findings": "none",
       "findings_list": [],
-      "no_finding_proof": "checked=role defaults, listing classification and measurement, settings emission, path guard, validation, mirrored files, sync registration, and added tests; evidence=the diff covers all 33 implementer overrides, preserves the specified main and foreman defaults, classifies name-only as listed without description cost, and includes tests for the documented guards and measurements; tests were not run because the review instructions prohibit commands; conclusion=no concrete in-scope failure is evident in the supplied diff",
-      "raw_log": "/fast/seats-user/seat-tmp/autopilot--claude/dispatch-review-log-hOvNh5",
+      "no_finding_proof": "checked=both configDirs changes and the added regression test; evidence=the mirrored changes preserve the raw override and the test asserts rejection and unchanged file contents for a relative path through a symlink; the test was not run; conclusion=no concrete in-scope failure is apparent in the supplied diff",
+      "raw_log": "/fast/seats-user/seat-tmp/autopilot--claude/dispatch-review-log-uCTPsa",
       "error": null,
       "usage": null,
       "frame_closed_by": "end-marker",
-      "claude_home_deny_hits": 12,
-      "diff_sha256": "61966082c4b7de3684591b9e07666b282b393b79b039d2b4faa4c9b6100a602d",
-      "head_sha": "590e044c3c2123cfa018c13444319cc8d4c1ae03",
-      "read_sha": "590e044c3c2123cfa018c13444319cc8d4c1ae03",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "323bf57f2185b515f5832313a57099c594ab9c0a948061e04fd0cc3ede16e427",
+      "head_sha": "85100edc80154f205bf5c335312c47811c941615",
+      "read_sha": "85100edc80154f205bf5c335312c47811c941615",
       "served_model": null
     },
     "policy_version": 2
@@ -35,7 +35,7 @@
       "path": "scripts/skill-gates.js",
       "mode": "100644",
       "before": null,
-      "after": "65aa7a221c3de2ee516c8e6c99ffce1700b7b9ba"
+      "after": "01d55bae3c4449839adc0a9a1507d2dbb2a24ddb"
     },
     {
       "path": "scripts/sync-codex-plugin-skills.sh",

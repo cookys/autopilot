@@ -117,6 +117,11 @@ function mainSeatIsNonClaude() {
     return false;
   }
 }
+// Claude-family model names (alias or full id) that a local/non-Claude seat cannot run:
+// agents/*.md frontmatter or an explicit model: of one of these must not pin the subagent.
+function isClaudeFamilyModel(m) {
+  return /^(?:sonnet|opus|haiku|fable|claude-)/i.test(String(m || '').trim());
+}
 const SETS_MANAGED_MARKER_RE = /session-mode(?:\.js)?\s+set\s+--level\s+l[56]\b/;
 // Rails the l5/l6 marker refuses unless strict: dispatch-author (and dispatch-consult /
 // dispatch-plan-review, which ride it). `--strict-contract` on the same line marks a strict call.
@@ -1152,7 +1157,10 @@ try {
     if (mainSeatIsNonClaude()) {
       recordAgentDispatchUsage(input, toolInput, promptAbsent, null);
       advisories.push('預設 worker 等級 inherit（主席是本地／非 Claude 模型）');
-      exitAllow();
+      const pinMsg = advisories.join('\n');
+      process.stderr.write(pinMsg + '\n');
+      process.stdout.write(`${JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', updatedInput: { ...toolInput, model: 'inherit' }, additionalContext: pinMsg } })}\n`);
+      process.exit(0);
     }
     recordAgentDispatchUsage(input, toolInput, promptAbsent, 'sonnet', routed && routed.route);
     const subagentTypeRaw = String(toolInput.subagent_type || '').trim();
@@ -1177,8 +1185,24 @@ try {
     process.exit(0);
   }
 
-  if (mainSeatIsNonClaude() && (/^(sonnet|opus|haiku)$/.test(model) || /^claude-/.test(model))) {
-    advisories.push(`本地模型席指定了 Claude 模型 ${modelRaw}，會用 Claude 額度`);
+  // Local/non-Claude seat (mainSeatIsNonClaude): a Claude-family model — explicit or
+  // from agents/*.md frontmatter — cannot run there. Rewrite it to `inherit` (the seat's
+  // own main model) instead of only warning, and skip the Claude-only opus/fable and
+  // guarded-engine gates. Claude seats never reach this block.
+  if (mainSeatIsNonClaude() && isClaudeFamilyModel(modelRaw)) {
+    const promptLocal = typeof toolInput.prompt === 'string' ? toolInput.prompt : '';
+    checkMechanicalReroute(input, toolInput, promptLocal);
+    checkReadonlyRoleShadow(toolInput, promptLocal);
+    checkBriefSizeUsedByStages(config, promptLocal, advisories);
+    checkReportCapRule(promptLocal, advisories, input);
+    applyCpRoute(promptLocal, 'inherit', advisories, config.mode);
+    flushDenials();
+    recordAgentDispatchUsage(input, toolInput, promptLocal, null);
+    advisories.push(`本地模型席：子代理模型 ${modelRaw} 改用 inherit（主模型）`);
+    const localMsg = advisories.join('\n');
+    process.stderr.write(localMsg + '\n');
+    process.stdout.write(`${JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', updatedInput: { ...toolInput, model: 'inherit' }, additionalContext: localMsg } })}\n`);
+    process.exit(0);
   }
 
   const promptRaw = typeof toolInput.prompt === 'string' ? toolInput.prompt : '';

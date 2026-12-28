@@ -1001,12 +1001,15 @@ function stashFleetTmux(env) {
     // answers the same seat in all three environments, so `movedAddr ===
     // current` holds while proving nothing about FLEET_TMUX support — and
     // unsetting TMUX would then break the fleet operations that do read it.
-    // A control that fails to resolve counts as "not the same seat": the
-    // identity genuinely depends on a tmux variable.
+    // A control that fails to resolve (error, timeout, signal, empty
+    // answer) proves nothing about tmux dependence, so it blocks the stash
+    // just like a control resolving to the same seat: only a control that
+    // actually resolves to a *different* address is evidence.
     const control = { ...env };
     delete control.TMUX;
     delete control.FLEET_TMUX;
-    if (fleetTmuxProbe(bin, control) === current) return false;
+    const controlAddr = fleetTmuxProbe(bin, control);
+    if (!controlAddr || controlAddr === current) return false;
     const moved = { ...env };
     delete moved.TMUX;
     moved.FLEET_TMUX = tmux;

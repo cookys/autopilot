@@ -33,6 +33,14 @@ function fakeFleetBody(mode) {
       // with neither. The with/without comparison therefore agrees while
       // proving nothing: only the control probe exposes that.
       return `#!/bin/sh\nprintf '%s\\n' "\${FLEET_ADDRESS:-ns/courier/fleet-cli}"\n`;
+    case 'control-error':
+      // Honours FLEET_TMUX, but the control (neither TMUX nor FLEET_TMUX)
+      // errors instead of resolving to a different seat. A failed control
+      // proves nothing, so it must block the stash.
+      return `#!/bin/sh\nif [ -n "\${TMUX:-}" ] || [ -n "\${FLEET_TMUX:-}" ]; then printf '${ADDR}\\n'; exit 0; fi\nexit 1\n`;
+    case 'control-timeout':
+      // Same, but the control hangs until the probe timeout kills it.
+      return `#!/bin/sh\nif [ -n "\${TMUX:-}" ] || [ -n "\${FLEET_TMUX:-}" ]; then printf '${ADDR}\\n'; exit 0; fi\nexec sleep 10\n`;
     default: throw new Error(`unknown fake fleet mode: ${mode}`);
   }
 }
@@ -107,6 +115,20 @@ test('old fleet (address differs without TMUX): writes nothing', () => {
 // break the fleet operations that read it. The control probe must block it.
 test('whoami answers the same seat with neither TMUX nor FLEET_TMUX: control probe blocks the stash', () => {
   const f = fixture('address-only');
+  try {
+    assert.strictEqual(run(f), '');
+  } finally { f.cleanup(); }
+});
+
+test('control probe errors: writes nothing (a failed control proves no tmux dependence)', () => {
+  const f = fixture('control-error');
+  try {
+    assert.strictEqual(run(f), '');
+  } finally { f.cleanup(); }
+});
+
+test('control probe times out: writes nothing (a timed-out control proves no tmux dependence)', () => {
+  const f = fixture('control-timeout');
   try {
     assert.strictEqual(run(f), '');
   } finally { f.cleanup(); }

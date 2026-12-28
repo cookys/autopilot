@@ -4199,34 +4199,24 @@ function ownTranscriptData(segment, here) {
   }
   return out;
 }
-// 01MAW5KDN37R35MB6QM8S6RJ79：跟讀 node 稿（子 shell 包住的 node x.js）時，稿子只在固定
-// 幾行說明文字裡提到的說明文件，不是稿子要執行的程式。固定形狀正面清單，其他一律照原判。
+// 01MAW5KDN37R35MB6QM8S6RJ79：子 shell 包住的 node scripts/affected-suites.js 被跟讀時，稿裡的
+// 說明文字提到 CLAUDE.md，守門把那份說明文件當程式讀而誤擋。豁免只給內容指紋相符的稿子：逐行比對
+// 看不到稿子其他部分（審查舉出多種繞法），所以整支逐位元相同才算。稿子一改就回到原判，新版要重新
+// 審過再把指紋加進來（claude-home-read-guard-docmention.test.js 會先紅）。
 // 指令列形狀：整條只有一個子 shell、裡面一支 node 稿；可帶 timeout、旗標或裸字參數、寫到 .log、
 // 2>&1、尾接 echo $?。別的段落（第二個指令、管線、另一個重導目標）一律不收。
 const WRAPPED_NODE_RE = /^\s*\(\s*(?:timeout [0-9]+[smh]? )?node ([A-Za-z0-9_\/][A-Za-z0-9_.\/-]*\.[cm]?js)(?: --?[A-Za-z][A-Za-z-]*| [A-Za-z0-9_]+)*(?: > [A-Za-z0-9_-]+\.log)?(?: 2>&1)?(?:; echo \$\?)?\s*\)\s*$/;
-// 可豁免的提及只有 scripts/affected-suites.js 實際寫的這三行，整行逐字相同（含縮排）。用樣式判斷
-// js 的註解與字串語境收不乾淨（審查舉出兩種繞法），所以不認任何其他寫法；那三行改字就回到原判。
-const DOC_MENTION_LINES = new Set([
-  '// full_reasons and "whole suite deferred to the pre-merge run (CLAUDE.md Mission graph',
-  "  [`${HOOK_TESTS_DIR}/check-claude-md-inventory.test.sh`, 'every shipped script must be named in scripts/CLAUDE.md'],",
-  "    process.stdout.write('whole suite deferred to the pre-merge run (CLAUDE.md Mission graph verification)\\n');",
+const DOC_MENTION_SCRIPT_SHA256 = new Set([
+  'f80ea26f043587e4a1d4ecf2cd4fc732f3b783ad518fc3ce520dd2ab1731a6a2', // develop c951b557a3
 ]);
 function mentionOnlyDoc(file, followedText) {
   if (!followedText || !file.endsWith('.md')) return false;
+  if (!DOC_MENTION_SCRIPT_SHA256.has(require('node:crypto').createHash('sha256').update(followedText).digest('hex'))) return false;
   try {
     const st = fs.statSync(file);
     if (!st.isFile() || (st.mode & 0o111) || st.size > SCRIPT_SCAN_BYTES) return false;
-    if (fs.readFileSync(file, 'utf8').startsWith('#!')) return false;
+    return !fs.readFileSync(file, 'utf8').startsWith('#!');
   } catch { return false; }
-  const name = path.basename(file);
-  let mentioned = false;
-  for (const line of followedText.split('\n')) {
-    // 任何寫到這個檔名的行都算提及，不論寫的是哪個相對路徑：稿子可能先換工作目錄。
-    if (!line.includes(name)) continue;
-    mentioned = true;
-    if (!DOC_MENTION_LINES.has(line)) return false;
-  }
-  return mentioned;
 }
 function redirectScriptDecision(segment, here, depth, deadline, fullCommand, runnerPins = RUNNER_PINS) {
   const cwd = here.cwd || process.cwd();

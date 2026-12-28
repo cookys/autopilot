@@ -670,7 +670,6 @@ function autoplanOwnedDiffOnly(git, a, b) {
       let trio;
       try { trio = JSON.parse(shown.stdout); } catch { return false; }
       if (!trio || typeof trio !== 'object' || typeof trio.plan_sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(trio.plan_sha256)) return false;
-      sawReceipt = true;
       continue;
     }
     return false;

@@ -734,4 +734,17 @@ LAND_OUT="$(cd "$LAND_WORK" && LAND_BRANCH_CHECK_CMDS="$OK_CHECKS_JSON" timeout 
 assert_neq "$?" "0" "L2: land-branch refuses unowned mech-receipts file ($LAND_OUT)"
 assert_eq "$(jget "$LAND_OUT" status)" "review_head_moved" "L2: status=review_head_moved"
 
+setup_land_x landx3
+REV_L3="$TEST_TMP/rev-landx3.json"; write_review_json "$REV_L3" "agy" "gemini-2.5-pro" "SHIP-AS-IS" "$X_SHA"
+mk_manifests "codex" "gpt-5.5" "$X_SHA" "agy" "gemini-2.5-pro" "$X_SHA" "SHIP-AS-IS" "$REV_L3.log"
+git -C "$LAND_WORK" checkout -q feat/x
+mkdir -p "$LAND_WORK/.autopilot/mech-receipts" "$LAND_WORK/project/plans"
+printf '{"plan_sha256":"%s"}' "$(printf '0%.0s' $(seq 64))" > "$LAND_WORK/.autopilot/mech-receipts/trio-fake.json"
+printf '# fake plan\n' > "$LAND_WORK/project/plans/2026-12-10-fake.md"
+git -C "$LAND_WORK" add .autopilot/mech-receipts/trio-fake.json project/plans/2026-12-10-fake.md; git -C "$LAND_WORK" commit -q -m "chore: post-review trio-only commit"
+git -C "$LAND_WORK" checkout -q develop
+LAND_OUT="$(cd "$LAND_WORK" && LAND_BRANCH_CHECK_CMDS="$OK_CHECKS_JSON" timeout 60 node "$LAND_SCRIPT" --branch feat/x --review-json "$REV_L3" --fleet-task "$FLEET_ID" --body-file "$BODY1" --review-generation 1 --suites none --push 2>/dev/null)"
+assert_neq "$?" "0" "L3: land-branch refuses trio-only post-review commit ($LAND_OUT)"
+assert_eq "$(jget "$LAND_OUT" status)" "review_head_moved" "L3: status=review_head_moved"
+
 finalize_test

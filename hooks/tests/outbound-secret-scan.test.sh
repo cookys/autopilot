@@ -353,6 +353,35 @@ assert_contains "$HF_OUT" ":4: host_fact" "hostfact local-ctx js: a .local in a 
 assert_not_contains "$HF_OUT" ":1:" "hostfact local-ctx js: bare doc.local === is property access, not a host"
 assert_not_contains "$HF_OUT" ":2:" "hostfact local-ctx js: bare table.local, is property access, not a host"
 assert_not_contains "$HF_OUT" "$HF_PRINTER7" "hostfact local-ctx js: matched text never printed"
+# JS regex literals: the mask must not let a quote inside /"/ open a phantom string that
+# un-hides the next line's string hostname, and a line whose lexical state touches a regex
+# literal keeps the .local exemption off (a hostname in a regex body is over-blocked, not
+# exempted — the heuristic is not a parser). Fictional hostnames only; red on the mask
+# without regex-literal support.
+HF_RE_JS="$TEST_TMP/hf-ctx-regex.js"
+{ printf 'const re = /"/;\n'
+  printf 'const host = "%s";\n' "$HF_PRINTER7"; } > "$HF_RE_JS"
+node "$SCAN" "$HF_RE_JS" >/dev/null 2>&1
+assert_eq "0" "$?" "hostfact local-ctx js regex: without the flag the old scan is clean"
+HF_OUT="$(AUTOPILOT_OUTBOUND_HOST_NAMES="$HF_NAMES" node "$SCAN" --host-facts "$HF_RE_JS" 2>&1)"
+assert_eq "1" "$?" "hostfact local-ctx js regex: a double quote inside a regex literal must not open a phantom string"
+assert_contains "$HF_OUT" ":2: host_fact" "hostfact local-ctx js regex: the string on the line after the regex line still hits"
+assert_not_contains "$HF_OUT" "$HF_PRINTER7" "hostfact local-ctx js regex: matched text never printed"
+HF_RE2_JS="$TEST_TMP/hf-ctx-regex2.js"
+printf 'const re = /%s/;\n' "$HF_PRINTER7" > "$HF_RE2_JS"
+HF_OUT="$(AUTOPILOT_OUTBOUND_HOST_NAMES="$HF_NAMES" node "$SCAN" --host-facts "$HF_RE2_JS" 2>&1)"
+assert_eq "1" "$?" "hostfact local-ctx js regex: a .local hostname inside a regex literal is a hit"
+assert_contains "$HF_OUT" ":1: host_fact" "hostfact local-ctx js regex: category host_fact on the regex line"
+assert_not_contains "$HF_OUT" "$HF_PRINTER7" "hostfact local-ctx js regex: regex-line hit prints no matched text"
+# 對照題: a regex literal that names no hostname (/x\.local/ — the backslash is not a
+# token char) must not loosen a case that was always blocked: the string hostname below
+# the regex line still hits.
+HF_RE3_JS="$TEST_TMP/hf-ctx-regex3.js"
+{ printf 'const re = /x\\.local/;\n'
+  printf 'const host = "%s";\n' "$HF_PRINTER7"; } > "$HF_RE3_JS"
+HF_OUT="$(AUTOPILOT_OUTBOUND_HOST_NAMES="$HF_NAMES" node "$SCAN" --host-facts "$HF_RE3_JS" 2>&1)"
+assert_eq "1" "$?" "hostfact local-ctx js regex: /x\\.local/ does not loosen the string hit below it"
+assert_contains "$HF_OUT" ":2: host_fact" "hostfact local-ctx js regex: the string line still hits"
 HF_CODE_PY="$TEST_TMP/hf-ctx-attr.py"
 { printf 'p.local = None\n'
   printf 'host = "%s"\n' "$HF_PRINTER7"

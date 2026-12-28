@@ -422,6 +422,14 @@ test('isRealConfigPath protects the CLAUDE_CONFIG_DIR dir and still protects the
   }
 });
 
+test('isRealConfigPath treats a filesystem-root CLAUDE_CONFIG_DIR as containing every absolute path', () => {
+  const root = path.parse(path.join(os.tmpdir(), 'x')).root;
+  const env = { CLAUDE_CONFIG_DIR: root };
+  assert.equal(isRealConfigPath(root, env), true);
+  assert.equal(isRealConfigPath(path.join(root, 'tmp', 'settings.json'), env), true);
+  assert.equal(isRealConfigPath(path.join(os.homedir(), '.claude', 'x.json'), env), true);
+});
+
 test('computeRoleListing: name-only keeps the skill discoverable; only user-invocable-only/off drop bytes', () => {
   const sizes = { a: { bytes: 10, chars: 9 }, b: { bytes: 20, chars: 18 } };
   const row = computeRoleListing(sizes, { a: 'name-only' });

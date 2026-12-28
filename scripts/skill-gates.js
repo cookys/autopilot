@@ -326,7 +326,10 @@ function isWithinDir(candidate, dir) {
   if (!candidate || !dir) return false;
   const c = normalizeForCompare(candidate);
   const d = normalizeForCompare(dir);
-  return c === d || c.startsWith(d + path.sep);
+  // A root dir ('/', 'C:\') already ends in the separator; appending another
+  // would test for a double separator ('//') and miss every child.
+  const prefix = d.endsWith(path.sep) ? d : d + path.sep;
+  return c === d || c.startsWith(prefix);
 }
 
 /** Every config dir a live Claude session reads settings from: the

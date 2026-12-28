@@ -14,9 +14,9 @@
  *     auto_restart_include whitelist — judged FIRST, right after the transcript is measured: not eligible
  *     drops the mark on the spot (only a mark written meanwhile survives), so a note written later for
  *     another reason can never cover a stale below-threshold mark and clear a conversation mid-task —
- *     AND the seat's store holds a qualified handoff
- *     (handoff-note-validate.js gateStatus) newer than the mark (context-budget-lib.js noteCovers, the same judgment as
- *     context-land-gate; a session with no fleet seat has no store and never clears), AND the human has not typed recently
+ *     AND the seat's store holds a qualified handoff (handoff-note-validate.js gateStatus) whose index-row ts is
+ *     strictly AFTER the mark — never the land gate's noteCovers, whose reuse window would let a handoff written
+ *     before the mark cover the clear (a session with no fleet seat has no store and never clears), AND the human has not typed recently
  *     (rolling-input deferDecision, the deferred-clear judgment; an unreadable rolling file proceeds as before), ask the
  *     courier for `fleet seat clear`.
  *     Busy, or the in-flight probe throws / times out / returns a non-object / lacks an array (or the unconfigured-source 'unknown')
@@ -129,14 +129,20 @@ function onStop(payload) {
     }
   } catch { busy = true; }
   if (busy) return; // keep the mark; the next Stop retries
-  // Handoff gate (same judgment as context-land-gate, never mtime): the store must hold a qualified model
-  // section newer than the mark (gateStatus + noteCovers). A session with no fleet seat has no store to
-  // judge and never clears. A gate read failure keeps the mark (fail-closed, like the probe above).
+  // Handoff gate (never mtime): the store must hold a qualified model section (gateStatus) written
+  // strictly AFTER the mark — deliberately NOT the land gate's noteCovers, whose reuse window (context
+  // grown under AUTOPILOT_HANDOFF_REUSE_TOKENS since the session first saw the note) would let a handoff
+  // written BEFORE the mark cover this clear, ending the work finished after it with no handoff. Same
+  // instant, missing or unparseable times fail closed: keep the mark (the mark-time ask already told the
+  // seat to write the handoff first) and the next Stop retries. A session with no fleet seat has no store
+  // to judge and never clears. A gate read failure keeps the mark (fail-closed, like the probe above).
   try {
     const seat = p.lib.storeSeat();
     if (!seat) return;
     const gate = require('../scripts/lib/handoff-note-validate.js').gateStatus(seat);
-    if (!p.lib.noteCovers(st, gate, st.boundaryPending.at)) return; // missing, older or invalid: the next Stop retries
+    if (!gate || !gate.valid) return; // missing or invalid: the next Stop retries
+    const ts = Date.parse(gate.ts);
+    if (!Number.isFinite(st.boundaryPending.at) || !Number.isFinite(ts) || ts <= st.boundaryPending.at) return;
   } catch { return; }
   // The human typed recently: let the pause happen first (deferred-clear's judgment, defer_idle_s;
   // an unreadable rolling file leaves the existing behaviour untouched and proceeds).

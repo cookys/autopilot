@@ -9,8 +9,8 @@ const { spawnSync } = require('child_process');
 const HOOK = path.join(__dirname, 'task-boundary-clear.js');
 
 // A qualified handoff note committed through the real scripts/handoff-note.js (the only writer the
-// Stop gate trusts: gateStatus + noteCovers, never mtime). Written AFTER done() so its store ts is
-// newer than the mark, which is what the boundary clear requires.
+// Stop gate trusts: gateStatus + an index-row ts strictly after the mark, never mtime). Written AFTER
+// done() so its store ts is newer than the mark, which is what the boundary clear requires.
 const NOTE_JS = path.join(__dirname, '..', 'scripts', 'handoff-note.js');
 const RID = '01M8Q7AVS0DF2PRNWNXBK7J5H8';
 const GOOD_NOTE = { intent: '把邊界清除前的交接寫完並驗證', next_steps: [{ kind: 'act', text: '跑測試', ref: RID }], decisions: [{ text: '用 fresh', ref: RID }], traps: ['x'], open_questions: ['y'], landing: ['none'] };
@@ -290,6 +290,30 @@ test('a qualified handoff older than the mark does not clear', () => {
     t.stop();
     assert.deepEqual(t.argv(), [], 'the note predates the mark');
     assert.ok(t.state().boundaryPending);
+  } finally { fs.rmSync(t.dir, { recursive: true, force: true }); }
+});
+
+test('a handoff written before the mark never covers the clear (no reuse window here): the mark asks for the handoff first and keeps the mark; a note written after the mark clears', () => {
+  const t = setup(130_000, {});
+  try {
+    t.note(); // the earlier piece of work's handoff
+    // the context-budget hook saw that note while the seat kept working (under the 30k reuse limit):
+    // the reuse-window baseline (noteCovers' second branch) is armed — this is what used to clear on
+    // the stale note. Seed it exactly the way trackNote does.
+    const store = require(path.join(__dirname, '..', 'scripts', 'lib', 'handoff-store.js'));
+    const name = store.readPointer(store.resolveDir('worker--claude', undefined, t.env), 'LATEST_WITH_NOTE');
+    assert.ok(name, 'the note is in the seat store');
+    fs.writeFileSync(path.join(t.dir, 'state', 'sid1.json'), JSON.stringify({ lastContext: 1000, noteSeen: { file: name, ctx: 1000 } }));
+    const ask = injectedOf(t.done()); // the next piece ends: over the threshold → the mark asks for the handoff
+    assert.ok(ask && /handoff-note\.js/.test(ask.additionalContext), 'the mark prompts the seat to write the handoff first');
+    t.stop();
+    assert.deepEqual(t.argv(), [], 'the pre-mark note (within the 30k reuse window) must not clear: the work after it has no handoff');
+    assert.ok(t.state().boundaryPending, 'the mark stays for the next Stop');
+    t.note(); // qualified handoff written AFTER the mark
+    t.stop();
+    assert.equal(t.argv().length, 1, 'a handoff written after the mark clears');
+    assert.equal(t.argv()[0][1], 'clear');
+    assert.equal(t.state().boundaryPending, undefined);
   } finally { fs.rmSync(t.dir, { recursive: true, force: true }); }
 });
 

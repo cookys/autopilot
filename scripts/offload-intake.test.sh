@@ -2211,6 +2211,29 @@ else
   fail "r5: trailing-slash clone root adopts candidate (rc=$RC rail=$(test -f "$STATE_R5/rail-args.txt" && echo yes || echo no) stderr=$(tail -1 "$STATE_R5/intake-stderr.log" 2>/dev/null))"
 fi
 
+# r7: a RELATIVE clone root (./clones) is resolved against the intake's cwd,
+# exactly like an absolute one: a raw relative root never equals path.dirname of
+# a candidate joined under it (path.join normalizes `./` away), so without
+# normalizing BOTH sides of the containment check the candidate is skipped and
+# the payload declines. The cwd here ($WORK, not a git repo) is the base the
+# relative root resolves against.
+STATE_R7="$(new_state r7)"
+PAYLOAD_R7="$(node -e '
+process.stdout.write(JSON.stringify({
+  schema: 1, kind: "hetero_dispatch", run_id: "hetero-test-run-r7",
+  branch: "feat/offload-x", base: "origin/develop", base_sha: process.argv[1],
+  runner: "grok", brief: "RUN IN CANDIDATE", brief_ref: null,
+  repo: "git@" + "example.com" + ":org/target-repo.git",
+}));' "$SHA_TARGET")"
+write_task "$STATE_R7" "$PAYLOAD_R7"
+INTAKE_EXTRA_ENV="OFFLOAD_INTAKE_CLONE_ROOTS=./clone-roots" run_intake "$WORK" "$STATE_R7" "$STATE_R7/rail-args.txt"
+INTAKE_EXTRA_ENV=""
+if [ "$RC" -eq 0 ] && [ -f "$STATE_R7/rail-args.txt" ]; then
+  pass "r7: relative clone root (./clone-roots) resolves against the cwd and adopts the candidate"
+else
+  fail "r7: relative clone root adopts candidate (rc=$RC rail=$(test -f "$STATE_R7/rail-args.txt" && echo yes || echo no) stderr=$(tail -1 "$STATE_R7/intake-stderr.log" 2>/dev/null))"
+fi
+
 # r6: first same-origin candidate cannot resolve the base -> next candidate tried
 ROOT_BAD="$WORK/clone-roots-bad"
 ROOT_GOOD="$WORK/clone-roots-good"

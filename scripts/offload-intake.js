@@ -633,11 +633,14 @@ function sameRepoByOwnerName(a, b) {
 function cloneRoots() {
   const raw = process.env.OFFLOAD_INTAKE_CLONE_ROOTS;
   if (raw !== undefined && raw !== '') {
-    // Normalize trailing slashes away (except for "/"): path.dirname of a
-    // candidate joined under a slashed root never equals the raw root.
-    return raw.split(':').map((s) => s.trim().replace(/\/+$/, '') || '/').filter(Boolean);
+    // Normalize each root with path.resolve (trailing slashes, `./`, relative
+    // roots against the cwd): a candidate is joined under the root and compared
+    // via path.dirname, so both sides must come out of the SAME normalization —
+    // a raw relative root like `./clones` would never equal the dirname of a
+    // path.join-normalized candidate, and every candidate under it was skipped.
+    return raw.split(':').map((s) => s.trim().replace(/\/+$/, '') || '/').filter(Boolean).map((s) => path.resolve(s));
   }
-  return [path.join(os.homedir(), 'projects')];
+  return [path.resolve(path.join(os.homedir(), 'projects'))];
 }
 
 function candidateClones(repoUrl) {
@@ -649,7 +652,9 @@ function candidateClones(repoUrl) {
   const candidates = [];
   for (const root of cloneRoots()) {
     const candidate = path.join(root, name);
-    if (path.dirname(candidate) !== root) continue; // belt and braces: name is a single segment
+    // Both sides through the same normalization (path.resolve) before comparing:
+    // belt and braces that name is a single segment under THIS root.
+    if (path.dirname(candidate) !== path.resolve(root)) continue;
     let stat = null;
     try { stat = fs.statSync(candidate); } catch { continue; }
     if (!stat.isDirectory()) continue;

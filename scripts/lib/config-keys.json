@@ -12753,6 +12753,19 @@
       "note": "Legacy env read by scripts/lib/fast-tmp.sh; registered during gw-traffic pre-commit debt sweep (12-12)."
     },
     {
+      "name": "AUTOPILOT_FAST_TMPDIR",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/lib/runtime-paths.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Origin marker written by scripts/lib/fast-tmp.sh and the broken-TMPDIR pick in scripts/dispatch-hetero.sh when the rail itself assigns TMPDIR to <fast-root>/tmp. runtime-paths.js ensureRail* only fall back from a TMPDIR whose marker still names it; a user-set value equal to <fast-root>/tmp has no marker and is checked, never moved."
+    },
+    {
       "name": "AUTOPILOT_GATE_ASSUME_BLOCK",
       "kind": "env",
       "audience": "internal",

@@ -1318,6 +1318,19 @@ _dispatch_tmpdir_ok() {
   fi
   return 0
 }
+# _dispatch_tmpdir_private_ok <dir>: the private-directory trust walk (scripts/lib/runtime-paths.js,
+# the same check runs-dir/tmpdir --ensure apply at manifest time) on <dir>. The pick's -d/-w/-x
+# checks pass a fast-root candidate whose PARENT belongs to another user (fast-root=/data/worktrees,
+# /data owned by uid 1001, mode 755): the walk refuses it, so the candidate is skipped HERE and the
+# pick lands on the next candidate (/tmp, the fast-root=off path) instead of pointing TMPDIR at a
+# directory the ensure functions will refuse later. Node missing or lib absent => 0 (degrade: the
+# ensure functions still guard; the pick stays as cheap as before on hosts without node).
+_dispatch_tmpdir_private_ok() {
+  local js="$SELF_DIR/lib/runtime-paths.js"
+  { [ -r "$js" ] && command -v node >/dev/null 2>&1; } || return 0
+  # The probe's exit code is the verdict; --check evaluates only (never creates, never tightens).
+  TMPDIR="$1" node "$js" tmpdir --check >/dev/null 2>&1
+}
 # _dispatch_tmpdir_pick <wt-root>: print the parent dir a dispatch temp dir must live under — the
 # first candidate that passes _dispatch_tmpdir_ok, in order: fast-root/tmp (AUTOPILOT_FAST_ROOT,
 # else the ~/.config/autopilot/fast-root line; the WHOLE candidate is skipped on off, and the root
@@ -1336,8 +1349,13 @@ _dispatch_tmpdir_pick() {
       # not exist (or fails any check) skips this candidate.
       mkdir -p -- "$alt/tmp" 2>/dev/null || true
       if _dispatch_tmpdir_ok "$alt/tmp" "$wt"; then
-        printf '%s' "$alt/tmp"
-        return 0
+        if _dispatch_tmpdir_private_ok "$alt/tmp"; then
+          printf '%s' "$alt/tmp"
+          return 0
+        fi
+        # One stderr line: the fast-root candidate lost to the private-directory walk, the
+        # next candidate below wins (the fast-root=off path). The pick's stdout stays clean.
+        printf 'dispatch: fast-root candidate %s/tmp refused by the private-directory check (a parent belongs to another user); using the next candidate\n' "$alt" >&"${HETERO_ORIG_STDERR:-2}"
       fi
     fi
   fi
@@ -1354,7 +1372,10 @@ if _tmpdir_is_broken; then
   # a candidate. Here no worktree exists yet, so the pick passes no WT containment question.
   _picked="$(_dispatch_tmpdir_pick)" || _picked=""
   if [ -n "$_picked" ]; then
-    export TMPDIR="$_picked"
+    # Origin marker (runtime-paths.js ensureRail*): a rail-picked TMPDIR may fall back
+    # on refusal; a user-set one may not. Only a non-/tmp pick (the <root>/tmp candidate)
+    # is fast-assigned; /tmp is the plain chain and needs no marker.
+    if [ "$_picked" != /tmp ]; then export TMPDIR="$_picked" AUTOPILOT_FAST_TMPDIR="$_picked"; else export TMPDIR="$_picked"; fi
   fi
   unset _picked
 fi
@@ -5361,11 +5382,12 @@ local_scratch_tmpdir_setup() {
   if [ -n "${TMPDIR+x}" ]; then
     _picked="$(_dispatch_tmpdir_pick "${WT:-}")" || _picked=""
     [ -n "$_picked" ] || return 1
-    export TMPDIR="$_picked"
+    if [ "$_picked" != /tmp ]; then export TMPDIR="$_picked" AUTOPILOT_FAST_TMPDIR="$_picked"; else export TMPDIR="$_picked"; fi
   fi
   SANDBOX_TMP_LOCAL="$(mktemp -d -t dispatch-hetero-sandbox-XXXXXX)" || return 1
   SANDBOX_TMP_LOCAL="$(realpath "$SANDBOX_TMP_LOCAL")" || return 1
   mkdir -p "$SANDBOX_TMP_LOCAL/tmp" || return 1
+  unset AUTOPILOT_FAST_TMPDIR # scratch TMPDIR below is per-dispatch, not the fast candidate
   export TMPDIR="$SANDBOX_TMP_LOCAL/tmp"
   return 0
 }
@@ -10459,6 +10481,7 @@ process.stdout.write(JSON.stringify(o));
     rm -rf "$SANDBOX_TMP_LOCAL" 2>/dev/null || true
     SANDBOX_TMP_LOCAL=""
     if [ -n "$_fbn_tmp_base" ] && [ -d "$_fbn_tmp_base" ]; then
+      unset AUTOPILOT_FAST_TMPDIR # restored base is a plain dir, not a rail fast assignment
       export TMPDIR="$_fbn_tmp_base"
     fi
   fi

@@ -361,7 +361,7 @@ function scenarioOldRegistration(cmd) {
 }
 
 test('retired names in an old registration are skipped silently and the other members run', () => {
-  assert.equal(RETIRED_STOP_MEMBERS.length, 8);
+  assert.equal(RETIRED_STOP_MEMBERS.length, 10);
   assert.ok(scenarioOldRegistration(real()));
 });
 

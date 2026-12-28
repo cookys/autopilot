@@ -399,3 +399,14 @@ done <<< "$__PUSH_STDIN"
 if [ "$__val_fail" -ne 0 ]; then
   exit 1
 fi
+
+# --- archive refs are create-only, with a dated name ---
+ZERO_RE='^0+$'   # all-zero sha = branch create (no remote sha) or delete
+while read -r local_ref local_sha remote_ref remote_sha; do
+  [ -z "${local_sha:-}" ] && continue
+  if [[ "$remote_ref" == refs/archive/* ]] && { [[ ! "$remote_sha" =~ $ZERO_RE ]] || [[ "$local_sha" =~ $ZERO_RE ]] \
+      || [[ ! "$remote_ref" =~ ^refs/archive/[0-9]{4}-[0-9]{2}-[0-9]{2}/.+$ ]]; }; then
+    printf 'pre-push: archive ref %s refused (create only, dated name)\n' "$remote_ref" >&2
+    exit 1
+  fi
+done <<< "$__PUSH_STDIN"

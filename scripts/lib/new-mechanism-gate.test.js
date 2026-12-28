@@ -338,18 +338,21 @@ test('pass: rebase keeps blobs, so the receipt still holds', () => {
   assert.strictEqual(r.code, 0, JSON.stringify(r));
 });
 
-test('Fix-of: existing task passes and opens an urgent review ticket; nonexistent block; second run opens no second ticket', () => {
+test('Fix-of: existing task passes (urgent for a kind b/c/d change); nonexistent or malformed target blocks', () => {
   const c = mk(); put(c.root, 'hooks/new-gate.js', 'process.exit(2);\n'); const tip = commit(c.root, 'hotfix');
   const id = '01M8THE1CXV4798T0C2AKNJ1GY';
   const r = gate(c, { tip, extra: withMsg(c, `fix\n\nFix-of: ${id}\n`) });
   assert.strictEqual(r.code, 0, JSON.stringify(r)); assert.strictEqual(r.out.reason, 'fix_of');
-  const log = fs.readFileSync(c.env.FLEET_LOG, 'utf8');
-  assert.match(log, /task open .*--kind review/); assert.match(log, /task priority 01M8ZZZZZZZZZZZZZZZZZZZZZZ P0/); assert.match(log, /task evidence .* --due 24h/);
   assert.strictEqual(r.out.urgent, true);
-  gate(c, { tip, extra: withMsg(c, `fix\n\nFix-of: ${id}\n`) });
-  assert.strictEqual((fs.readFileSync(c.env.FLEET_LOG, 'utf8').match(/task open/g) || []).length, 1);
   assert.strictEqual(gate(c, { tip, extra: withMsg(c, 'fix\n\nFix-of: 01M8NOSUCHTASK00000000000A\n') }).out.reason, 'fix_of_unknown');
   assert.strictEqual(gate(c, { tip, extra: withMsg(c, 'fix\n\nFix-of: 1234567abc\n') }).out.reason, 'fix_of_unknown');
+});
+
+test('Fix-of: a legit Fix-of pass makes no task open call on the fleet at all', () => {
+  const c = mk(); put(c.root, 'hooks/new-gate.js', 'process.exit(2);\n'); const tip = commit(c.root, 'hotfix');
+  const r = gate(c, { tip, extra: withMsg(c, 'fix\n\nFix-of: 01M8THE1CXV4798T0C2AKNJ1GY\n') });
+  assert.strictEqual(r.code, 0, JSON.stringify(r)); assert.strictEqual(r.out.reason, 'fix_of');
+  assert.ok(!fs.existsSync(c.env.FLEET_LOG) || !/task open/.test(fs.readFileSync(c.env.FLEET_LOG, 'utf8')));
 });
 
 test('Fix-of: fleet SIGTERM is unknown, not a missing task and not a pass', () => {
@@ -383,7 +386,6 @@ test('Fix-of with a gate-config change (d) is urgent; a new-file-only fix is not
   const r = gate(c, { tip, extra: withMsg(c, 'Fix-of: 01M8THE1CXV4798T0C2AKNJ1GY\n') }); assert.strictEqual(r.out.urgent, true);
   const c2 = mk(); put(c2.root, 'scripts/helper.js', 'module.exports = 1;\n'); const tip2 = commit(c2.root, 'helper');
   const r2 = gate(c2, { tip: tip2, extra: withMsg(c2, 'Fix-of: 01M8THE1CXV4798T0C2AKNJ1GY\n') }); assert.strictEqual(r2.out.urgent, false);
-  assert.doesNotMatch(fs.readFileSync(c2.env.FLEET_LOG, 'utf8'), /priority/);
 });
 
 test('pass: a pure revert', () => {
@@ -695,7 +697,9 @@ const GATE_COPY = [
   'scripts/lib/managed-paths.json',
   'hooks/stop-aggregator-lib.js',
   'hooks/_shared/gate-registry.js',
+  'hooks/_shared/guard-progress.js',
   'hooks/_shared/hook-log.js',
+  'hooks/_shared/retired-hooks.js',
 ];
 function copyGateTree(root) {
   for (const f of GATE_COPY) {
@@ -769,14 +773,6 @@ test('a sync merge of the remote branch is not re-judged at push', () => {
     sh(root, ['merge', '-q', '--no-ff', '-m', 'Merge origin/develop', 'origin/develop']);
   });
   assert.strictEqual(pushed.status, 0, `${pushed.stderr}\n${pushed.stdout}`);
-});
-
-test('Fix-of: the merge-time tree check and the push check open one review ticket', () => {
-  const c = mk(); put(c.root, 'hooks/new-gate.js', 'x\n'); const tip = commit(c.root, 'add');
-  const msg = withMsg(c, 'fix\n\nFix-of: 01M8THE1CXV4798T0C2AKNJ1GY\n');
-  gate(c, { tip: sh(c.root, ['rev-parse', `${tip}^{tree}`]), extra: msg });
-  gate(c, { tip, push: true, extra: msg });
-  assert.strictEqual(fs.readFileSync(c.env.FLEET_LOG, 'utf8').match(/^task open/gm).length, 1);
 });
 
 test('a sync merge that adds a mechanism in the merge itself is not blocked by M6 at push', () => {
@@ -879,25 +875,16 @@ test('negative control 5: pass-through gate (receipt check removed) would accept
   assert.strictEqual(r.code, 1); assert.strictEqual(r.out.reason, 'receipt_blob_mismatch');
 });
 
-test('Fix-of with PM-Cap-Ruling (26-char fleet message id) passes without opening a review ticket', () => {
+test('Fix-of with PM-Cap-Ruling (26-char fleet message id) passes and records the ruling; a bogus target still blocks', () => {
   const c = mk(); put(c.root, 'hooks/new-gate.js', 'process.exit(2);\n'); const tip = commit(c.root, 'hotfix');
   const ruling = '01M8WDFTBA1WBNH40XZSE5XEMA';
   const r = gate(c, { tip, extra: withMsg(c, `fix\n\nFix-of: 01M8THE1CXV4798T0C2AKNJ1GY\nPM-Cap-Ruling: ${ruling}\n`) });
   assert.strictEqual(r.code, 0, JSON.stringify(r)); assert.strictEqual(r.out.reason, 'fix_of');
-  assert.strictEqual(r.out.review_ticket, 'skipped_pm_cap_ruling'); assert.strictEqual(r.out.pm_cap_ruling, ruling);
+  assert.strictEqual(r.out.pm_cap_ruling, ruling);
   assert.ok(!fs.existsSync(c.env.FLEET_LOG) || !/task (open|evidence|priority)/.test(fs.readFileSync(c.env.FLEET_LOG, 'utf8')));
   assert.ok(fs.readFileSync(c.env.AUTOPILOT_STOP_AUDIT, 'utf8').includes(`"pm_cap_ruling":"${ruling}"`));
   // the ruling does not excuse a bogus Fix-of target
   assert.strictEqual(gate(c, { tip, extra: withMsg(c, `fix\n\nFix-of: 01M8NOSUCHTASK00000000000A\nPM-Cap-Ruling: ${ruling}\n`) }).out.reason, 'fix_of_unknown');
-});
-
-test('Fix-of without a well-formed PM-Cap-Ruling still opens the review ticket', () => {
-  for (const line of ['', 'PM-Cap-Ruling:\n', 'PM-Cap-Ruling: yes\n', 'PM-Cap-Ruling: ZZZZZZZZZZZZZZZZZZZZZZZZZZ\n', 'PM-Cap-Ruling: 01M8WDFTBA\n', 'PM-Cap-Ruling: 01M8WDFTBA1WBNH40XZSE5XEMAX\n', 'PM-Cap-Ruling: 01M8WDFTBA1WBNH40XZSE5XEMA ok\n', 'PM-Cap-Ruling: 01M8WDFTBA1WBNH40XZSE5XEMU\n', 'PM-Cap-Ruling:\n01M8WDFTBA1WBNH40XZSE5XEMA\n']) {
-    const c = mk(); put(c.root, 'hooks/new-gate.js', 'process.exit(2);\n'); const tip = commit(c.root, 'hotfix');
-    const r = gate(c, { tip, extra: withMsg(c, `fix\n\nFix-of: 01M8THE1CXV4798T0C2AKNJ1GY\n${line}`) });
-    assert.strictEqual(r.out.review_ticket, '01M8ZZZZZZZZZZZZZZZZZZZZZZ', `${JSON.stringify(line)} ${JSON.stringify(r)}`);
-    assert.match(fs.readFileSync(c.env.FLEET_LOG, 'utf8'), /task open .*--kind review/);
-  }
 });
 
 test('git() ignores a hook-style GIT_DIR and finds a commit in an external plan repo', () => {

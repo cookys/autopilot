@@ -7,7 +7,8 @@
  * change cannot widen its own exemption). New mechanism = in a managed non-test file: (a) a new file, (b) a net-new
  * blocking branch, (c) a net-new automatic action call, (d) any change to the config file itself (even one deleted line).
  * Then the merge needs `Plan: <repo>:<path>@<sha>#<id>` and a receipt (lineage + per-file path/mode/before/after blob),
- * or `Fix-of:` (C5: target must exist, a review ticket is opened; urgent for (b)/(c)/(d)).
+ * or `Fix-of:` (C5: the target task/commit must exist — a missing target blocks; the gate opens no follow-up
+ * ticket and only reports `urgent` for (b)/(c)/(d)).
  * One merge may hang several ids: more `Plan:` lines, or comma-separated full refs on one line. Each id is checked
  * on its own (own receipt mech-receipt-<id>.json in the ledger, own lineage, own approval) and the changed files must
  * be covered by the union of the ids' scopes. A block names the id; an empty or malformed ref blocks; a repeated ref
@@ -17,7 +18,7 @@
  * pm_msg is a 26-char ULID and follows_task is a 26-char ULID. Shortfalls are
  * pm_adjudication_generation_not_at_cap, pm_adjudication_no_ruling, pm_adjudication_no_follows.
  * Any other basis still needs verdict "implements".
- * A same-message `PM-Cap-Ruling:` of a 26-char ULID skips that follow-up review ticket.
+ * A same-message `PM-Cap-Ruling:` of a 26-char ULID is echoed in the result and the audit row.
  * The gate's own failure is fail-open (C1): exit 0 and a patrol notice.
  * The plan repo comes from the Plan trailer's <repo> prefix. When the prefix equals gateCfg.repo, that repo
  * is the gated repo root (--repo-root), whatever the configured path says. Any other prefix uses the
@@ -472,22 +473,6 @@ function checkFixOf(value, root, env) {
   } else throw new Block('fix_of_unknown', 'Fix-of must be a 26-char task id or a commit sha');
 }
 
-// C5: open the follow-up review ticket (24 h; urgent when (b)/(c)/(d)). Idempotent per Fix-of + tip via the audit log.
-function openReviewTicket({ env, urgent, files, key }) {
-  try {
-    const af = stopLib.auditPath(env);
-    if (fs.existsSync(af) && fs.readFileSync(af, 'utf8').split('\n').some((l) => l.includes('"fix_review_ticket"') && l.includes(`"key":"${key}"`))) return 'exists';
-    const title = `[補審] 緊急修正未先過計畫，24 小時內補審 ${files.slice(0, 3).join(' ')}`;
-    const o = fleetRun(env, ['task', 'open', title, '--kind', 'review']);
-    const id = (/\b[0-9A-HJKMNP-TV-Z]{26}\b/.exec(o.out) || [])[0];
-    if (!o.ok || !id) throw new Error(`task open failed: ${o.err.trim().slice(0, 150)}`);
-    fleetRun(env, ['task', 'evidence', id, '--due', '24h']);
-    if (urgent) fleetRun(env, ['task', 'priority', id, 'P0', '--reason', 'urgent: Fix-of adds a blocking branch, auto action or gate config change']);
-    stopLib.appendRow(stopLib.auditPath(env), { at: new Date().toISOString(), gate: GATE, verdict: 'pass', reason: 'fix_review_ticket', kind: 'fix_review_ticket', key, task: id, urgent });
-    return id;
-  } catch (e) { stopLib.notifyPatrol(env, GATE, `review_ticket_failed: ${e.message}`); return null; }
-}
-
 function evaluate(opts, env) {
   const { root, base, tip } = opts;
   const gateCfg = loadConfig(root, base);
@@ -543,10 +528,9 @@ function judge({ root, base, tip, gateCfg, det, files, result, ...opts }, env) {
     const ruling = trailer(msg, 'PM-Cap-Ruling');
     const base = { ...result, result: 'pass', reason: 'fix_of', fix_of: fixOf, urgent };
     if (ruling && /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(ruling)) {
-      return { ...base, review_ticket: 'skipped_pm_cap_ruling', pm_cap_ruling: ruling };
+      return { ...base, pm_cap_ruling: ruling };
     }
-    const ticket = opts.noTicket ? 'skipped' : openReviewTicket({ env, urgent, files: result.files, key: `${fixOf}:${git(root, ['rev-parse', `${tip}^{tree}`]).stdout.trim()}` });
-    return { ...base, review_ticket: ticket };
+    return base;
   }
   if (!planRaw) {
     const reloc = relocationVerdict({ root, base, tip, gateCfg, det });
@@ -621,7 +605,7 @@ function run(flags, env = process.env) {
     root, base: flags.base, tip: flags.tip || 'HEAD',
     receipt: flags.receipt, ledger: flags.ledger || path.join(root, '.autopilot', 'mech-receipts'),
     planRepo: configuredPlanRepo(flags, env),
-    message: '', noTicket: flags['no-ticket'] === true,
+    message: '',
   };
   let res;
   try {

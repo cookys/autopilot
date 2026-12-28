@@ -19,6 +19,7 @@ This repository has its own hippo store at `.hippo/` (id `autopilot`, visibility
 
 | Script | Purpose |
 |--------|---------|
+| [`scripts/dispatch.js`](../scripts/dispatch.js) | Run preflight and ordered engine fallback for a dispatch; contract: script header. |
 | [`scripts/clone-pool.js`](../scripts/clone-pool.js) | Acquire a locked reusable clone or create a new one and report pool usage; contract and tests: script header and `clone-pool.test.js`. |
 | [`scripts/lib/review-fulltext.js`](../scripts/lib/review-fulltext.js) | Attach the full text of changed files at the reviewed commit for packet-only reviewers; called by `dispatch-review.sh`. Contract: script header. |
 | [`scripts/lib/pm-address.js`](../scripts/lib/pm-address.js) | The PM seat's fleet address from this host's settings (`AUTOPILOT_PM_SEAT`, else `decision_pm_seat` in the fleet `decisions.toml`), never a built-in name. Call it before sending anything to the PM seat; contract: the file header. |

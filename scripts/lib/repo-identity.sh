@@ -284,32 +284,33 @@ runs_dir_ensure() {
   RUNS_DIR_ENSURED=""
   if [ -n "${_RUNS_DIR_MEMO:-}" ] && [ -d "$_RUNS_DIR_MEMO" ]; then RUNS_DIR_ENSURED="$_RUNS_DIR_MEMO"; return 0; fi
   [ -n "${_RUNS_DIR_FAILED:-}" ] && return 1
-  local _rd_js _rd_out _rd_err
+  local _rd_js _rd_out _rd_err _rd_path _rd_rc
   _rd_js="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/runtime-paths.js"
   if ! command -v node >/dev/null 2>&1; then
     _RUNS_DIR_FAILED=1
     echo "dispatch: manifest not written: node is not on PATH, so the runs directory cannot be checked" >&2
     return 1
   fi
-  # stdout (the path) and stderr (the fallback line / the reason) are captured SEPARATELY: the
-  # rail-fallback line must reach the operator's stderr without corrupting the captured path.
-  # mktemp honors TMPDIR, which may be exactly the broken path under check: fall back to an
-  # explicit /tmp template, then to the old mixed capture (reason inline, no fallback line).
-  _rd_err="$(mktemp -t runtime-paths-err-XXXXXX 2>/dev/null)" \
-    || _rd_err="$(mktemp /tmp/runtime-paths-err-XXXXXX 2>/dev/null)" \
-    || _rd_err=""
-  if _rd_out="$(node "$_rd_js" runs-dir --ensure 2>"${_rd_err:-/dev/null}")" && [ -d "$_rd_out" ]; then # -d: a `node` on PATH that is not node (a test stub) must not be taken for a path
-    # The fast-root fallback line (the rail runs dir moved to the next candidate): pass it through.
-    if [ -n "$_rd_err" ] && [ -s "$_rd_err" ]; then cat "$_rd_err" >&2; fi
-    [ -n "$_rd_err" ] && rm -f "$_rd_err"
-    _RUNS_DIR_MEMO="$_rd_out"; RUNS_DIR_ENSURED="$_rd_out"
-    return 0
-  fi
-  if [ -n "$_rd_err" ]; then
-    _rd_out="$(cat "$_rd_err" 2>/dev/null)" || _rd_out=""
-    rm -f "$_rd_err"
+  # stdout (the path) and stderr (the fallback line / the reason) are captured TOGETHER and split
+  # below, so no temp file is needed: mktemp would honor TMPDIR, which may be exactly the broken
+  # path under check. The CLI writes at most one stdout line (the path, last) and at most one
+  # stderr line (fallback on success, reason on failure), so the split is unambiguous.
+  _rd_rc=0
+  _rd_out="$(node "$_rd_js" runs-dir --ensure 2>&1)" || _rd_rc=$?
+  if [ "$_rd_rc" -eq 0 ]; then
+    case "$_rd_out" in
+      *$'\n'*) _rd_err="${_rd_out%*$'\n'*}"; _rd_path="${_rd_out##*$'\n'}" ;;
+      *) _rd_path="$_rd_out"; _rd_err="" ;;
+    esac
+    if [ -d "$_rd_path" ]; then # -d: a `node` on PATH that is not node (a test stub) must not be taken for a path
+      # The fast-root fallback line (the rail runs dir moved to the next candidate): pass it through.
+      [ -n "$_rd_err" ] && printf '%s\n' "$_rd_err" >&2
+      _RUNS_DIR_MEMO="$_rd_path"; RUNS_DIR_ENSURED="$_rd_path"
+      return 0
+    fi
+    _rd_out="$_rd_err" # stub printed a non-directory: the only stderr there was, if any
   else
-    _rd_out="$(node "$_rd_js" runs-dir --ensure 2>&1)" || true
+    _rd_out="${_rd_out%%$'\n'*}" # failure: the first (only) line is the reason
   fi
   _RUNS_DIR_FAILED=1
   echo "dispatch: manifest not written: $_rd_out" >&2
@@ -325,33 +326,25 @@ runs_tmpdir_ensure() {
   # The rail variant may FALL BACK (the fast-root candidate refused by the private-directory walk):
   # it prints one line naming what was used and why, and the shell points TMPDIR at the fallback so
   # the rail's own temp files follow (the fast candidate is unusable, not merely unchosen).
-  local _rt_js _rt_out _rt_err
+  local _rt_js _rt_out _rt_err _rt_path _rt_rc
   _rt_js="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/runtime-paths.js"
   command -v node >/dev/null 2>&1 || { echo "dispatch: TMPDIR is set and node is not on PATH to check or create it" >&2; return 1; }
-  _rt_err="$(mktemp -t runtime-paths-err-XXXXXX 2>/dev/null)" \
-    || _rt_err="$(mktemp /tmp/runtime-paths-err-XXXXXX 2>/dev/null)" \
-    || _rt_err=""
-  if [ -n "$_rt_err" ]; then
-    if _rt_out="$(node "$_rt_js" tmpdir --ensure 2>"$_rt_err")"; then
-      if [ -s "$_rt_err" ]; then
-        cat "$_rt_err" >&2
-        rm -f "$_rt_err"
-        [ -n "$_rt_out" ] && [ "$_rt_out" != "$TMPDIR" ] && export TMPDIR="$_rt_out"
-      else
-        rm -f "$_rt_err"
-      fi
-      return 0
-    fi
-    _rt_out="$(cat "$_rt_err" 2>/dev/null)" || _rt_out=""
-    rm -f "$_rt_err"
-  else
-    # No side file anywhere: the old mixed capture (reason inline, no fallback line).
-    if ! _rt_out="$(node "$_rt_js" tmpdir --ensure 2>&1)"; then
-      echo "dispatch: $_rt_out" >&2
-      return 1
-    fi
+  # Same merged capture as runs_dir_ensure: the CLI's single stderr line (fallback or reason)
+  # and single stdout line (the path) are split below, so no temp file is needed and the
+  # mktemp-on-a-broken-TMPDIR problem does not arise. The fallback line only appears when the
+  # path actually changed, so re-pointing TMPDIR at it is never a no-op export.
+  _rt_rc=0
+  _rt_out="$(node "$_rt_js" tmpdir --ensure 2>&1)" || _rt_rc=$?
+  if [ "$_rt_rc" -eq 0 ]; then
+    case "$_rt_out" in
+      *$'\n'*) _rt_err="${_rt_out%*$'\n'*}"; _rt_path="${_rt_out##*$'\n'}" ;;
+      *) _rt_path="$_rt_out"; _rt_err="" ;;
+    esac
+    [ -n "$_rt_err" ] && printf '%s\n' "$_rt_err" >&2
+    [ -n "$_rt_path" ] && [ "$_rt_path" != "$TMPDIR" ] && export TMPDIR="$_rt_path"
     return 0
   fi
+  _rt_out="${_rt_out%%$'\n'*}"
   echo "dispatch: $_rt_out" >&2
   return 1
 }

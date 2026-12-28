@@ -77,6 +77,12 @@
 #   refused/unclassified stays re-dispatchable (the depth0-E engine swap is that path's own);
 #   an unresolvable kind fails closed, with the kind named in the printed reason when the
 #   records carry it. Pinned: refused with the reason; queue: the candidate is skipped.
+#   (2b) auto-refill delivers BRANCHES ONLY (01MATKAC9X5G9PBB9PMWDXQ44C): every automatic
+#   ticket-run call carries --branch-only, so the run ends terminal branch_delivered after
+#   impl — no review, no tests, no merge, no push, no close. A ticket whose last recorded
+#   run (the --out under the runs dir) ended branch_delivered is held from a fresh dispatch
+#   (reason `branch_delivered`); its next step is a land-branch continuation, not a re-dispatch.
+#   --manual dispatches the full pipeline as before and passes no --branch-only.
 #   (3) the same runs-dir records (manifests and dispatch-ticket job files) are scanned for
 #   a SAME-ticket run whose status is not terminal and whose pid is still alive (kill -0;
 #   EPERM counts alive). A hit skips/refuses with `already_running_run=<run_id>`. A dead
@@ -942,6 +948,13 @@ if [ "$MANUAL" -eq 1 ]; then
   if [ -z "$TASK_PIN" ]; then echo "dispatch-refill: --manual requires --task <id>" >&2; exit 2; fi
   if [ -n "$TARGET" ]; then echo "dispatch-refill: --manual cannot be combined with --target" >&2; exit 2; fi
 fi
+# 自動補位只交分支（01MATKAC9X5G9PBB9PMWDXQ44C）：自動入口（沒帶 --manual）呼叫 ticket-run
+# 的每一處都帶 --branch-only — impl 成功即交分支，不審、不併、不推。--manual 是人手派單，
+# 照舊走完整管線（審查→測試→合併→推送），不帶。
+BRANCH_ONLY_FLAG=""
+if [ "$MANUAL" -eq 0 ]; then
+  BRANCH_ONLY_FLAG="--branch-only"
+fi
 # A target-routed start stamps its seat onto the admission record so the water-level census counts
 # the run in flight: the round's detached spawn (AUTOPILOT_REFILL_CHILD=1) and a pinned admission
 # (`--target N --task <id>`, refill-sweep's per-ticket rounds). A manual --task pin (the courier
@@ -1374,6 +1387,34 @@ noop_equivalent_holds() { # <id>
   ' "$1" "$REPO_ROOT" "${AUTOPILOT_REFILL_DISPATCH_RUN_DIRS:-$(runs_dir)}" 2>/dev/null
 }
 
+# branch_delivered_holds <id> — "already someone is doing it", part 2b (01MATKAC9X5G9PBB9PMWDXQ44C):
+# the ticket's LAST auto-refill run ended terminal branch_delivered (ticket-run --branch-only):
+# the branch is delivered, unreviewed and unmerged. A fresh dispatch would re-implement from
+# scratch on a rotated branch while the delivered work sits unlanded — hold instead; the next
+# step for a delivered branch is a land-branch continuation (ticket-run --from-branch), never a
+# fresh impl dispatch. The record is the run's own --out (refill-<id>.json under the runs dir,
+# the same source part 2/3 read) — the in-flight branch check cannot witness this branch: it
+# deliberately drops the rail's own feat/auto-<id8>[-rN] refs, which is the name the delivery
+# rode. Prints one "terminal=branch_delivered ..." line on stdout.
+#   rc 0 — the latest recorded terminal for the ticket is branch_delivered: hold.
+#   rc 1 — no recorded branch_delivered terminal for the ticket: nothing to hold.
+branch_delivered_holds() { # <id>
+  node -e '
+    const fs = require("fs"), path = require("path");
+    const [id, dirList] = process.argv.slice(1);
+    for (const dir of dirList.split(":")) {
+      if (!dir) continue;
+      const p = path.join(dir, "refill-" + id + ".json");
+      let j; try { j = JSON.parse(fs.readFileSync(p, "utf8")); } catch { continue; }
+      if (j && String(j.terminal || "") === "branch_delivered") {
+        process.stdout.write("terminal=branch_delivered branch=" + String(j.branch || "?") + " commit=" + String(j.commit || "?"));
+        process.exit(0);
+      }
+    }
+    process.exit(1);
+  ' "$1" "${AUTOPILOT_REFILL_DISPATCH_RUN_DIRS:-$(runs_dir)}" 2>/dev/null
+}
+
 # live_running_run <id> — "already someone is doing it", part 3 (01MAB4TSQE24N4SFS0WMAHDZZD):
 # a same-ticket run whose EXISTING per-run record (the manifests and dispatch-ticket job
 # files under the runs dir — the same source part 2 reads) is not terminal AND whose pid
@@ -1477,6 +1518,10 @@ candidate_is_startable() { # <id>
   fi
   if np="$(noop_equivalent_holds "$1")"; then
     echo "refill: skip task=$1 reason=no_op_already_equivalent $np" >&2
+    return 1
+  fi
+  if bd="$(branch_delivered_holds "$1")"; then
+    echo "refill: skip task=$1 reason=branch_delivered $bd" >&2
     return 1
   fi
   timeout 20 node "$CHECK_MERGED_JS" "$1" --repo-root "$REPO_ROOT" --target origin/develop --json >/dev/null 2>&1
@@ -2085,6 +2130,9 @@ if [ -n "$TASK_PIN" ]; then
   if np="$(noop_equivalent_holds "$pick_id")"; then
     pinned_refusal "last dispatch result was no_op ($np); re-dispatch stopped"
   fi
+  if bd="$(branch_delivered_holds "$pick_id")"; then
+    pinned_refusal "last auto-refill run ended branch_delivered ($bd); the branch is unreviewed and unmerged — land it via ticket-run --from-branch, not a fresh impl dispatch"
+  fi
   if ! candidate_is_startable "$pick_id"; then
     pinned_refusal "is not startable (merged or undecidable)"
   fi
@@ -2616,7 +2664,9 @@ run_id="refill-$id8-$$"
 
 if [ "$DRY_RUN" -eq 1 ]; then
   echo "refill: dry-run seat=$SEAT task=$pick_id branch=$branch slot=$claim_slot attempt=$lease_attempt"
-  echo "refill: dry-run would dispatch: bash $TICKET_RUN_SCRIPT --brief <brief-file> --fleet-task $pick_id --branch $branch --repo-root $REPO_ROOT --out $(runs_dir)/refill-$pick_id.json"
+  _br_note=""
+  [ -n "$BRANCH_ONLY_FLAG" ] && _br_note="（--branch-only：不審、不併、不推）"
+  echo "refill: dry-run would dispatch: bash $TICKET_RUN_SCRIPT --brief <brief-file> --fleet-task $pick_id --branch $branch --repo-root $REPO_ROOT --out $(runs_dir)/refill-$pick_id.json${BRANCH_ONLY_FLAG:+ $BRANCH_ONLY_FLAG}$_br_note"
   # Nothing is dispatched: the EXIT trap releases both claims this dry run took and the lease
   # record this dry run took is ended (stage=done — a dry run must never hold a ticket's lease).
   lease_release "$pick_id" done
@@ -2753,6 +2803,7 @@ if [ "$FOREGROUND" -eq 1 ]; then
     setsid bash "$TICKET_RUN_SCRIPT" --brief "$brief_file" --fleet-task "$pick_id" \
     --branch "$branch" --repo-root "$REPO_ROOT" --out "$out_file" \
     ${REFILL_PIN_BASE:+--base "$REFILL_PIN_BASE"} ${REFILL_PIN_SHA:+--approved-sha "$REFILL_PIN_SHA"} \
+    ${BRANCH_ONLY_FLAG:+"$BRANCH_ONLY_FLAG"} \
     --impl-runner "$impl_runner" --impl-model "$impl_model" \
     ${impl_endpoint:+--impl-endpoint "$impl_endpoint"} &
   fg_worker_pid=$!
@@ -2772,6 +2823,7 @@ if [ "$FOREGROUND" -eq 1 ]; then
         setsid bash "$TICKET_RUN_SCRIPT" --brief "$brief_file" --fleet-task "$pick_id" \
         --branch "$branch" --repo-root "$REPO_ROOT" --out "$out_file" \
         ${REFILL_PIN_BASE:+--base "$REFILL_PIN_BASE"} ${REFILL_PIN_SHA:+--approved-sha "$REFILL_PIN_SHA"} \
+        ${BRANCH_ONLY_FLAG:+"$BRANCH_ONLY_FLAG"} \
         --impl-runner "$impl_runner" --impl-model "$impl_model" \
         ${impl_endpoint:+--impl-endpoint "$impl_endpoint"} &
       fg_worker_pid=$!
@@ -2901,7 +2953,8 @@ bg_mode_dir="$(fresh_session_mode_dir)" || { rm -f "$wrapper_file" "$brief_file"
   # for it; cleanup runs when the wrapper exits after it.
   printf 'AUTOPILOT_REFILL_CHILD=1 AUTOPILOT_REFILL_ROTATION_FD=%q AUTOPILOT_SESSION_MODE_DIR=%q' "$rotation_fd" "$bg_mode_dir"
   printf ' %q' setsid bash "$TICKET_RUN_SCRIPT" --brief "$brief_file" --fleet-task "$pick_id" \
-    --branch "$branch" --repo-root "$REPO_ROOT" --out "$out_file" --impl-runner "$impl_runner" --impl-model "$impl_model"
+    --branch "$branch" --repo-root "$REPO_ROOT" --out "$out_file" --impl-runner "$impl_runner" --impl-model "$impl_model" \
+    ${BRANCH_ONLY_FLAG:+"$BRANCH_ONLY_FLAG"}
   [ -n "$impl_endpoint" ] && printf ' %q' --impl-endpoint "$impl_endpoint"
   [ -n "$REFILL_PIN_BASE" ] && printf ' %q' --base "$REFILL_PIN_BASE"
   [ -n "$REFILL_PIN_SHA" ] && printf ' %q' --approved-sha "$REFILL_PIN_SHA"

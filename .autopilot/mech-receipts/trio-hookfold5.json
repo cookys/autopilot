@@ -1,0 +1,4 @@
+{
+  "plan_sha256": "5cf713f3249962d253eb47bb6571d2e50bcdf2593530503129e93919d689566b",
+  "note": "Plan base 199b03095b23b67b9c75f197db971fa2bc88d61b (A == B, no later plan edit); no trio plan review. 手動收據（PM 裁定，只限本次）。第一輪 9685e9290 由 glimmer-1.5 寫（run hetero-1798428003-3874048-2c06，該輪驗證紅）；之後由 GLM-5.3-Flash 補（run hetero-1798429713-2731132-5e3d、hetero-1798430883-1789925-0cf7，最後版本是後者）。codex gpt-6.1-terra 對最終差異 SHIP-AS-IS。"
+}

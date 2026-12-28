@@ -51,8 +51,10 @@ process.exit(0);
 CHECK
 export REFILL_SWEEP_CHECK_MERGED_JS="$FAKE_DIR/check.js"
 
-# One running ticket (state_running) and one startable open ticket.
-printf '%s\n' '[{"task_id":"01RRRRRRRRRRRRRRRRRRRRRRRR","state":"running","title":"busy","refill_ok":true},{"task_id":"01AAAAAAAAAAAAAAAAAAAAAAAA","state":"open","priority":"P1","title":"first","refill_ok":true}]' > "$FAKE_DIR/queue"
+# One running ticket (state_running) and one startable open ticket. The running row carries a
+# fresh last_progress_at: since the in-flight rework a state label alone is not a live run.
+NOW_ISO="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+printf '%s\n' "[{\"task_id\":\"01RRRRRRRRRRRRRRRRRRRRRRRR\",\"state\":\"running\",\"title\":\"busy\",\"refill_ok\":true,\"last_progress_at\":\"$NOW_ISO\"},{\"task_id\":\"01AAAAAAAAAAAAAAAAAAAAAAAA\",\"state\":\"open\",\"priority\":\"P1\",\"title\":\"first\",\"refill_ok\":true}]" > "$FAKE_DIR/queue"
 printf 'alpha\t%s\n' "$REPO_ROOT" > "$AUTOPILOT_STATE_DIR/refill-sweep-seats.tsv"
 
 # Shim: the first node -e whose program extracts running state ids exits 134

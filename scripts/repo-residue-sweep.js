@@ -533,6 +533,12 @@ function stablePatchId(repo, sha) {
 // The per-commit accounting is NOT such a guard: a squash re-land has N branch commits against one
 // target commit, so there is nothing to pair, and an empty report must not read as "not landed".
 function isIntegrated(repo, ref, integrationSha) {
+  // Ancestor fast-path: a tip that is already an ancestor of the integration
+  // ref is integrated by definition. Answering here keeps the cherry / log -p
+  // patch-equivalence machinery (merged-status) out of the common case — a
+  // named `reap --worktree` on a landed tree must not pay for it. A git
+  // failure (null) falls through: merged-status then reports 'unknown'.
+  if (isAncestor(repo, ref, integrationSha) === true) return { integrated: true, basis: 'ancestor' };
   const verdict = mergedStatus.isMerged(repo, ref, integrationSha);
   if (verdict.how === 'unknown') return null; // git could not answer: the unverifiable outcome
   if (!verdict.merged) return { integrated: false };
@@ -550,7 +556,8 @@ function isIntegrated(repo, ref, integrationSha) {
 // The per-commit accounting for a patch-equivalent verdict: [{branch, target}], one entry per branch
 // commit whose patch-id pairs with a target commit, each target commit spent at most once.
 // [] when the pairing cannot be drawn — a squash re-land (N branch commits, one target commit), an
-// empty cherry range, or an unreadable range. Reporting only: the verdict is already decided.
+// empty cherry range, an unreadable range, or a range past the reporting cap (see below). Reporting
+// only: the verdict is already decided.
 function patchMatches(repo, ref, integrationSha) {
   const mb = git(repo, ['merge-base', integrationSha, ref]);
   // Exit 1 is "no common ancestor"; any other failure is unverifiable. Either way the verdict stands.
@@ -570,7 +577,15 @@ function patchMatches(repo, ref, integrationSha) {
     if (m[1] !== '-') return []; // a commit the target does not carry: no pairing to report
     branchShas.push(m[2]);
   }
-  const upstream = patchIdMap(repo, `${mb.out.trim()}..${integrationSha}`);
+  // Reporting cap, not a verdict gate: the pairing must not cost an unbounded `git log -p` over the
+  // whole trunk range (this runs once per worktree and branch on big repos). Same window as
+  // scripts/lib/merged-status.js: past 500 non-merge commits in the range, report no pairing.
+  const range = `${mb.out.trim()}..${integrationSha}`;
+  const count = git(repo, ['rev-list', '--count', '--no-merges', range]);
+  if (!count.ok) return [];
+  const n = Number(count.out.trim());
+  if (!Number.isFinite(n) || n > 500) return [];
+  const upstream = patchIdMap(repo, range);
   if (upstream === null) return [];
   // Per-call copies. The cache is shared across refs and must not be mutated.
   const remaining = new Map();
@@ -696,16 +711,17 @@ let activeDeadline = null;
 // mainline is LISTED ONLY, never deleted — the commit's only reference must
 // survive until it is merged or preserved some other way.
 
-function classifyWorktrees(repo, mainPath, integrationSha, deadline = null) {
+function classifyWorktrees(repo, mainPath, integrationSha, deadline = null, onlyPaths = null) {
   const now = Date.now();
   const common = mustGit(mainPath, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
   const rows = [];
   for (const wt of listWorktrees(repo)) {
+    const p = path.resolve(wt.path);
+    if (onlyPaths && !onlyPaths.has(p)) continue;
     // Check BEFORE the row's git calls (status, the recent-activity family): the deadline may have
     // expired during the rev-parse above or during the previous row, and a new git call started on
     // an expired deadline would break the one-in-flight bound.
     if (deadline && deadline.over()) { deadline.hit('classifyWorktrees'); break; }
-    const p = path.resolve(wt.path);
     if (p === mainPath) continue;
     const row = { path: p, branch: wt.branch, head: wt.head, class: null, dirty_lines: null, lock_held: null, marker: null, age_days: null, integrated: null, reason: '' };
     if (!fs.existsSync(p)) { row.class = 'missing-dir'; row.reason = wt.prunable || 'directory absent'; rows.push(row); continue; }
@@ -3661,9 +3677,11 @@ function main() {
   // loops, by measureSizes and by attachNeedsHuman. It is also installed as the process-level guard
   // in git(): no git call STARTS on an expired deadline, so the bound is one call in flight even
   // when a row's continuation calls would otherwise run past it.
+  const namedReap = o.cmd === 'reap' && !o.auto && o.worktrees.length > 0;
+  const namedPaths = namedReap ? new Set(o.worktrees.map((p) => path.resolve(p))) : null;
   const worktrees = [];
   try {
-    classifyWorktrees(mainPath, mainPath, integrationSha.out, deadline).forEach((r) => worktrees.push(r));
+    classifyWorktrees(mainPath, mainPath, integrationSha.out, deadline, namedPaths).forEach((r) => worktrees.push(r));
   } catch (e) {
     if (!(deadline && e instanceof DeadlineExpiredError)) throw e; // a genuine classification failure stays fatal
   }
@@ -3674,20 +3692,20 @@ function main() {
   // The mandatory lookups inside the branch phase (the worktree listing, the for-each-ref) treat a
   // refusal as a deadline stop, not a git failure: the completed rows are kept, not aborted.
   let branches = [];
-  if (!(deadline && deadline.over())) {
+  if (!namedReap && !(deadline && deadline.over())) {
     try {
       branches = classifyBranches(mainPath, listWorktrees(mainPath).map((w) => ({ branch: w.branch, path: path.resolve(w.path) })), integrationSha.out, integrationBranch, deadline);
     } catch (e) {
       if (!(deadline && e instanceof DeadlineExpiredError)) throw e; // a genuine git failure stays fatal
     }
-  } else {
+  } else if (deadline && deadline.over()) {
     deadline.hit('classifyWorktrees');
   }
   const count = (rows, key) => rows.reduce((acc, r) => { acc[r[key]] = (acc[r[key]] || 0) + 1; return acc; }, {});
   // After expiry the remaining expensive phases do not start: seat classification, the campaign
   // journal and cache reads, dispatch partitioning. They can only delay the partial report past the
   // bound, so the run finalizes with the completed data and empty defaults for what did not run.
-  const seats = !(deadline && deadline.over()) ? classifyFinalPanelSeats(mainPath, worktrees, o.olderThanDays) : { rows: [] };
+  const seats = (!namedReap && !(deadline && deadline.over())) ? classifyFinalPanelSeats(mainPath, worktrees, o.olderThanDays) : { rows: [] };
   const partial = Boolean(deadline && deadline.over());
   const report = { command: o.cmd, repo: mainPath, integration_ref: reportedRef, integration_sha: integrationSha.out, worktrees, branches, final_panel_seats: seats.rows, summary: { worktrees: count(worktrees, 'class'), branches: count(branches, 'class'), final_panel_seats: count(seats.rows, 'class') } };
   if (partial) report.partial = true;
@@ -3955,8 +3973,8 @@ function main() {
     actions.orphan_worktree_dirs_kept = osc.items.map((it) => ({ path: it.path, why: it.why }));
   }
   report.actions = actions;
-  const after = classifyWorktrees(mainPath, mainPath, integrationSha.out);
-  report.after = { worktrees: count(after, 'class'), final_panel_seats: count(classifyFinalPanelSeats(mainPath, after, o.olderThanDays).rows, 'class'), branches: count(classifyBranches(mainPath, listWorktrees(mainPath).map((w) => ({ branch: w.branch, path: path.resolve(w.path) })), integrationSha.out, integrationBranch), 'class') };
+  const after = classifyWorktrees(mainPath, mainPath, integrationSha.out, null, onlyWt.length > 0 ? new Set(onlyWt) : null);
+  report.after = { worktrees: count(after, 'class'), final_panel_seats: onlyWt.length > 0 ? {} : count(classifyFinalPanelSeats(mainPath, after, o.olderThanDays).rows, 'class'), branches: onlyWt.length > 0 ? {} : count(classifyBranches(mainPath, listWorktrees(mainPath).map((w) => ({ branch: w.branch, path: path.resolve(w.path) })), integrationSha.out, integrationBranch), 'class') };
   writeStdout(`${JSON.stringify(report)}\n`);
   const leftover = actions.worktrees_kept.filter((k) => ['missing-dir', 'clean-integrated'].includes(k.class) || (onlyWt.length > 0 && k.class === 'busy'))
     .concat(actions.final_panel_seats_kept.filter((k) => /^reap (failed|refused)/.test(k.why)));

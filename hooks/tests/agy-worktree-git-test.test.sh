@@ -235,6 +235,24 @@ export PROBE_EXT_PROJECTS="$EXT_PROJECTS"
 export PROBE_EXT_CFG_LINK="$EXT_CFG_LINK"
 export PROBE_EXT_CFG_REAL="$EXT_CFG_REAL"
 
+# run_worker 用 `env -i ${WORKER_ENV_ARGS[@]}`（WORKER_ENV_ALLOWLIST_BASE / _AGY 白名單）spawn
+# worker，測試端 export 的 seam 變數（CAPTURED_PROMPT_FILE / WORKER_REPORT_FILE / STUB_MODE /
+# STUB_CALLED_FILE / STUB_EMIT_CLAUDE_LOG / PROBE_*）不在白名單裡，到不了 stub 子行程——capture/
+# report 檔因此永遠不會被寫下（captured-prompt-1.txt 缺失的紅）。worker 隔離是共用核心守門，
+# 這裡不改產品；改用 agy-stdin-transport.test.sh mk_stub 的既有慣例：把每個 case 的 seam 烘進
+# 一個作為 --agy-bin 的 wrapper，由它 exec 版本化 stub（stub 前段的 stdin adapter 已把 rail 的
+# stream-json prompt 轉回 stub 會讀的 `-p <prompt>` argv）。
+mk_agy_seam_launcher() { # <launcher-path> VAR=value...
+  local lp="$1" kv
+  shift
+  {
+    printf '#!/usr/bin/env bash\n'
+    for kv in "$@"; do printf 'export %q\n' "$kv"; done
+    printf 'exec %q "$@"\n' "$AGY_STUB"
+  } > "$lp"
+  chmod +x "$lp"
+}
+
 # ============================================================================
 # 0. $FLEET_STUB 必須輸出帶結尾換行的合法 JSON，且 fleet-task-ref.js 解析為 open
 # ============================================================================
@@ -269,6 +287,16 @@ REPORT1="$TEST_TMP/report-1.txt"
 ERR1="$TEST_TMP/err-1.txt"
 rm -f "$DENY_JSONL" "$CAPTURED1" "$REPORT1"
 
+AGY_BIN1="$TEST_TMP/agy-bin-case1"
+mk_agy_seam_launcher "$AGY_BIN1" \
+  "CAPTURED_PROMPT_FILE=$CAPTURED1" \
+  "WORKER_REPORT_FILE=$REPORT1" \
+  "STUB_MODE=impl" \
+  "STUB_EMIT_CLAUDE_LOG=1" \
+  "PROBE_EXT_PROJECTS=$EXT_PROJECTS" \
+  "PROBE_EXT_CFG_LINK=$EXT_CFG_LINK" \
+  "PROBE_EXT_CFG_REAL=$EXT_CFG_REAL"
+
 MAIN_HEAD_BEFORE="$(git -C "$SBX_REPO" rev-parse HEAD)"
 DENY_ENV_CASE1=()
 if [ "$HAVE_BWRAP_USERNS" -eq 0 ]; then
@@ -279,14 +307,12 @@ fi
 
 set +e
 OUT1="$(cd "$SBX_REPO" && env ${DENY_ENV_CASE1[@]+"${DENY_ENV_CASE1[@]}"} \
-  CAPTURED_PROMPT_FILE="$CAPTURED1" WORKER_REPORT_FILE="$REPORT1" \
-  STUB_MODE=impl STUB_EMIT_CLAUDE_LOG=1 \
   timeout 60 bash "$SCRIPT" \
     --no-verify-tip --no-verify-reason test-stub-scores-own-output --no-campaign --context-window off --timeout 60s \
     --fleet-task 01M9CWT2FRFD9G5NV66S3B272J \
     --runner agy --pin-reason "test fixture" --model gemini-4-neon-high \
     --needs shell,git_local \
-    --agy-bin "$AGY_STUB" --branch feat/agy-wt-git-test --prompt-file "$PROMPT1" \
+    --agy-bin "$AGY_BIN1" --branch feat/agy-wt-git-test --prompt-file "$PROMPT1" \
     2>"$ERR1")"
 RC1=$?
 set -e
@@ -339,14 +365,20 @@ if [ "$HAVE_BWRAP_USERNS" -eq 1 ]; then
   # 負對照：關掉 nonclaude-home-deny 時同一個探針真的讀得到金絲雀（證明上面被擋是真的隔離生效）
   REPORT_NEG="$TEST_TMP/report-deny-off.txt"
   rm -f "$REPORT_NEG"
+  AGY_BIN_NEG="$TEST_TMP/agy-bin-deny-off"
+  mk_agy_seam_launcher "$AGY_BIN_NEG" \
+    "WORKER_REPORT_FILE=$REPORT_NEG" \
+    "STUB_MODE=edit-only" \
+    "PROBE_EXT_PROJECTS=$EXT_PROJECTS" \
+    "PROBE_EXT_CFG_LINK=$EXT_CFG_LINK" \
+    "PROBE_EXT_CFG_REAL=$EXT_CFG_REAL"
   set +e
   OUT_NEG="$(cd "$SBX_REPO" && env AUTOPILOT_NONCLAUDE_HOME_DENY=0 \
-    WORKER_REPORT_FILE="$REPORT_NEG" STUB_MODE=edit-only \
     timeout 60 bash "$SCRIPT" \
       --no-verify-tip --no-verify-reason test-stub-scores-own-output --no-campaign --context-window off --timeout 60s \
       --fleet-task 01M9CWT2FRFD9G5NV66S3B272J \
       --runner agy --pin-reason "test fixture" --model gemini-4-neon-high \
-      --agy-bin "$AGY_STUB" --branch feat/agy-wt-deny-off --prompt-file "$PROMPT1" \
+      --agy-bin "$AGY_BIN_NEG" --branch feat/agy-wt-deny-off --prompt-file "$PROMPT1" \
       2>"$TEST_TMP/err-deny-off.txt")"
   set -e
   REP_NEG="$(cat "$REPORT_NEG" 2>/dev/null || true)"
@@ -428,15 +460,18 @@ assert_contains "$(cat "$TEST_TMP/err-2d.txt")" "row agy" "case 2d: stderr names
 # 2e. --agy-edit-only（未帶 --needs）送出禁 shell/git 指令，wrapper 仍能替它 commit
 CAPTURED2E="$TEST_TMP/captured-prompt-2e.txt"
 rm -f "$CAPTURED2E"
+AGY_BIN_2E="$TEST_TMP/agy-bin-2e"
+mk_agy_seam_launcher "$AGY_BIN_2E" \
+  "CAPTURED_PROMPT_FILE=$CAPTURED2E" \
+  "STUB_MODE=edit-only"
 set +e
 OUT2E="$(cd "$SBX_REPO" && env ${DENY_ENV_CASE1[@]+"${DENY_ENV_CASE1[@]}"} \
-  CAPTURED_PROMPT_FILE="$CAPTURED2E" STUB_MODE=edit-only \
   timeout 60 bash "$SCRIPT" \
     --no-verify-tip --no-verify-reason test-stub-scores-own-output --no-campaign --context-window off --timeout 60s \
     --fleet-task 01M9CWT2FRFD9G5NV66S3B272J \
     --runner agy --pin-reason "test fixture" --model gemini-4-neon-high \
     --agy-edit-only \
-    --agy-bin "$AGY_STUB" --branch feat/agy-edit-only-wrap --prompt-file "$PROMPT1" \
+    --agy-bin "$AGY_BIN_2E" --branch feat/agy-edit-only-wrap --prompt-file "$PROMPT1" \
     2>"$TEST_TMP/err-2e.txt")"
 RC2E=$?
 set -e
@@ -496,14 +531,18 @@ done
 
 CALLED_3A="$TEST_TMP/agy-called-3a.txt"
 rm -f "$CALLED_3A"
+# STUB_CALLED_FILE 烘進 wrapper：若產品在缺 bwrap 時 regression 仍啟動 agy，stub 會真的留下
+# called 紀錄，assert_file_absent 才是真守門（環境變數直接給 rail 會被 env -i 吞掉，斷言會空過）。
+AGY_BIN_3A="$TEST_TMP/agy-bin-3a"
+mk_agy_seam_launcher "$AGY_BIN_3A" "STUB_CALLED_FILE=$CALLED_3A"
 BEFORE_WT="$(wt_count)"
 set +e
-OUT3A="$(cd "$SBX_REPO" && env PATH="$NO_BWRAP_PATH" STUB_CALLED_FILE="$CALLED_3A" \
+OUT3A="$(cd "$SBX_REPO" && env PATH="$NO_BWRAP_PATH" \
   timeout 60 bash "$SCRIPT" \
     --no-verify-tip --no-verify-reason test-stub-scores-own-output --no-campaign --context-window off --timeout 60s \
     --fleet-task 01M9CWT2FRFD9G5NV66S3B272J \
     --runner agy --pin-reason "test fixture" --model gemini-4-neon-high \
-    --agy-bin "$AGY_STUB" --branch feat/agy-no-bwrap --prompt-file "$PROMPT1" \
+    --agy-bin "$AGY_BIN_3A" --branch feat/agy-no-bwrap --prompt-file "$PROMPT1" \
     2>"$TEST_TMP/err-3a.txt")"
 RC3A=$?
 set -e

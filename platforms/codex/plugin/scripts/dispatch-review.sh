@@ -685,7 +685,7 @@ review_bind_upstream_task_from_spec_and_parent || true
 # the run manifest. Fail-open by design: an unresolvable sha (or a failed worktree add) keeps
 # the OLD cwd behavior with one stderr line and no read_sha — the pin is additive, never a new
 # dispatch blocker. The caller's worktree is never switched or modified; the pin worktree is
-# removed (and pruned) by the EXIT trap. AUTOPILOT_HEAD_SHA_PIN=0 disables the pin (test seam).
+# removed by the EXIT trap. AUTOPILOT_HEAD_SHA_PIN=0 disables the pin (test seam).
 #
 # `head` in the manifest must stay the CALLER's cwd HEAD (what check-unmerged-ship.js compares
 # against the branch), so the caller's HEAD and toplevel are captured here — before any cd —
@@ -695,15 +695,20 @@ review_bind_upstream_task_from_spec_and_parent || true
 # after it replaces the early EXIT trap.
 review_headlock_teardown() {
   [ -n "${HEADLOCK_CWD:-}" ] || return 0
-  if [ -n "${HEADLOCK_REPO:-}" ]; then
-    git -C "$HEADLOCK_REPO" worktree remove --force -- "$HEADLOCK_CWD" >/dev/null 2>&1 || true
-    git -C "$HEADLOCK_REPO" worktree prune >/dev/null 2>&1 || true
-  fi
-  local _hl_parent=""
+  local _hl_parent="" _hl_err="" _hl_rc=0
   _hl_parent="$(dirname -- "$HEADLOCK_CWD")"
-  rm -rf -- "$HEADLOCK_CWD"
-  if [ -n "$_hl_parent" ] && [ "$_hl_parent" != "/" ] && [ "$_hl_parent" != "." ]; then
-    rm -rf -- "$_hl_parent"
+  # 只移除本次建的那一棵；移不掉（例如有沒提交的內容）就印路徑和原因並留著。
+  if [ -n "${HEADLOCK_REPO:-}" ]; then
+    _hl_err="$(LC_ALL=C git -C "$HEADLOCK_REPO" worktree remove -- "$HEADLOCK_CWD" 2>&1)" || _hl_rc=$?
+    # add 失敗、根本沒建出來的情況不算移除失敗。
+    if [ "$_hl_rc" -ne 0 ] && [ ! -e "$HEADLOCK_CWD" ]; then
+      case "$_hl_err" in *"is not a working tree"*) _hl_rc=0 ;; esac
+    fi
+  fi
+  if [ "$_hl_rc" -ne 0 ]; then
+    printf 'dispatch-review: 工作樹沒有移除，保留在 %s：%s\n' "$HEADLOCK_CWD" "$_hl_err" >&2
+  else
+    rmdir -- "$_hl_parent" 2>/dev/null || true
   fi
   HEADLOCK_CWD=""
   HEADLOCK_REPO=""
@@ -836,6 +841,18 @@ _local_runner_fields() {
 PROBE_JSON=""
 SERVED_BY=""
 SERVED_MODEL=""
+# 01MAY3M5MHDSBVBNB6X6K65ZMS: which backend ACTUALLY answered, read from the local relay's
+# x-backend record. SERVED_MODEL comes from the executor's own transcript and cannot be
+# trusted — a gateway can name a stand-in behind the requested model and served_model will
+# still read like the requested one. X_BACKEND_ATTEMPTED is set when this run routed through a
+# listed local endpoint, so the result JSON gains "x_backend" (null when unobtainable) and the
+# family-exclusivity gate below applies. Empty on every non-local path, keeping those key sets
+# byte-identical.
+X_BACKEND=""
+X_BACKEND_VALID=""
+X_BACKEND_GATE_REASON=""
+X_BACKEND_FAMILY=""
+X_BACKEND_ATTEMPTED=0
 FALLBACK_JSON=""
 FALLBACK_LOG_ROW=""
 PACE_CHOICE_JSON=""
@@ -895,6 +912,16 @@ review_probe_suffix() {
     _s="${_s}, \"served_model\": \"$(_rv_esc "$SERVED_MODEL")\""
   else
     _s="${_s}, \"served_model\": null"
+  fi
+  # 01MAY3M5MHDSBVBNB6X6K65ZMS: x_backend is emitted ONLY on a local-gateway path, so every
+  # non-local result keeps its exact key set. null means the header could not be obtained —
+  # which the family gate treats as NOT a valid review, not as a neutral unknown.
+  if [ "${X_BACKEND_ATTEMPTED:-0}" = "1" ]; then
+    if [ -n "${X_BACKEND:-}" ]; then
+      _s="${_s}, \"x_backend\": \"$(_rv_esc "$X_BACKEND")\""
+    else
+      _s="${_s}, \"x_backend\": null"
+    fi
   fi
   printf '%s' "$_s"
 }
@@ -3922,6 +3949,16 @@ elif [[ "$RUNNER" = "cc-shim" ]]; then
     _review_resolve_lane() { local PROMPT_FILE=""; resolve_local_lane; }
     _review_resolve_lane
     _FT_HEADER="${_FT_HEADER:+${_FT_HEADER}$'\n'}x-lane: ${LOCAL_LANE}"
+    # x-fleet-seat: the gateway also records which seat is in use. One shared lib
+    # call, listed endpoints only (this branch is exactly the x-lane condition); the
+    # lib prints the line or nothing and always exits 0. '' (unknown seat) -> the
+    # header stays byte-identical to the x-lane-only form. The seat name is not
+    # printed, like the lane.
+    _review_lane_seat="$(node "$_REVIEW_SELF_DIR/lib/fleet-task-header.js" --seat)"
+    if [ -n "$_review_lane_seat" ]; then
+      _FT_HEADER="${_FT_HEADER}"$'\n'"$_review_lane_seat"
+    fi
+    unset _review_lane_seat
   fi
   # Local-lane gateway (01MAKKKJQP2B8J3Y1P95GPG4RC): a listed local endpoint whose resolved URL
   # is a listed gateway host authenticates by LANE IDENTITY, not by the endpoint key — the same
@@ -3974,6 +4011,26 @@ elif [[ "$RUNNER" = "cc-shim" ]]; then
     _CCSHIM_TOKENLESS_ENV=(-u CLAUDE_CODE_OAUTH_TOKEN -u CLAUDE_CODE_OAUTH_REFRESH_TOKEN -u CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR ANTHROPIC_AUTH_TOKEN=local-no-auth)
   fi
   [ -n "${ANTHROPIC_AUTH_TOKEN:-}" ] && export ANTHROPIC_AUTH_TOKEN
+  # Local-gateway backend recording (Fleet-Task 01MAY3M5MHDSBVBNB6X6K65ZMS). The cc-shim child
+  # talks to the gateway from inside a subprocess, so the gateway's x-backend response header —
+  # the only trustworthy signal of WHICH backend answered — is unreachable from here. Route the
+  # child through the per-dispatch loopback relay, which records it. The endpoint URL stays the
+  # recorded one; only the child env sees the relay. A listed local endpoint whose relay cannot
+  # start leaves the header unobtainable, and the gate below then refuses the review: an unknown
+  # backend is not a review of the engine that was asked for.
+  _REVIEW_RELAY_BASE_URL=""
+  _REVIEW_ORIG_BASE_URL="${ANTHROPIC_BASE_URL:-}"
+  if [ -n "$ENDPOINT" ] && local_sandbox_endpoint_listed "$ENDPOINT" 2>/dev/null; then
+    # Attempted regardless of whether the relay comes up: a listed local endpoint whose header
+    # we could not observe is exactly the case the gate must refuse, not a silent pass.
+    X_BACKEND_ATTEMPTED=1
+    # shellcheck source=lib/local-gateway-relay.sh
+    . "$_REVIEW_SELF_DIR/lib/local-gateway-relay.sh"
+    if local_gateway_relay_start "$ANTHROPIC_BASE_URL"; then
+      _REVIEW_RELAY_BASE_URL="$LGW_RELAY_URL"
+      export ANTHROPIC_BASE_URL="$_REVIEW_RELAY_BASE_URL"
+    fi
+  fi
   # qwen_local endpoint (Qwen 27B backend): the backend rejects the CLI's own default effort
   # (high), so an unspecified effort launches as medium — the same default dispatch-hetero.sh
   # already applies (01MAHB15Z5J0B876MW1Z67MVT2). Resolved HERE, at launch, not at flag-parse:
@@ -4016,6 +4073,25 @@ elif [[ "$RUNNER" = "cc-shim" ]]; then
   trap - TERM INT HUP
   _ACCT_CHILD=""
   wait_output_quiescent "$RAW_LOG" "${AUTOPILOT_SETTLE_MS:-60000}" 30000 || true
+  # Read back which backend ACTUALLY answered, then put the endpoint URL back for every record.
+  # Runs whenever a local endpoint was attempted, including the relay-failed-to-start case:
+  # there the record file is absent and the verdict is x_backend_missing, which the gate refuses.
+  if [ "${X_BACKEND_ATTEMPTED:-0}" = "1" ]; then
+    [ -n "${_REVIEW_RELAY_BASE_URL:-}" ] && export ANTHROPIC_BASE_URL="${_REVIEW_ORIG_BASE_URL:-}"
+    if declare -F local_gateway_backend_verdict >/dev/null 2>&1; then
+      local_gateway_relay_stop
+      local_gateway_backend_verdict
+      X_BACKEND="$LGW_X_BACKEND"
+      X_BACKEND_VALID="$LGW_BACKEND_VALID"
+      X_BACKEND_GATE_REASON="$LGW_GATE_REASON"
+      X_BACKEND_FAMILY="$LGW_BACKEND_FAMILY"
+    else
+      X_BACKEND=""
+      X_BACKEND_VALID="false"
+      X_BACKEND_GATE_REASON="x_backend_unreadable"
+      X_BACKEND_FAMILY=""
+    fi
+  fi
   declare -F ccshim_keep_transcript >/dev/null 2>&1 && { ccshim_keep_transcript "$CCSHIM_CWD" "$REVIEW_RUN_ID" || true; }
   # served_model (01MAHB15Z5J0B876MW1Z67MVT2): the responding model is read back from the
   # executor's own transcript — the LAST assistant message carrying a string message.model —
@@ -4523,6 +4599,41 @@ if [ "$VERDICT" = "SHIP-AS-IS" ]; then
 fi
 
 review_scan_claude_home_deny
+# 01MAY3M5MHDSBVBNB6X6K65ZMS — family exclusivity is judged by the backend that ACTUALLY
+# answered, not by the model this rail asked for. A local gateway can name a stand-in behind the
+# requested model (2026-12-28 11:38–18:31: dispatches and reviews naming GLM-5.3-Flash were
+# answered by glm-standin-glimmer, yet the result read status=reviewed, endpoint=glm_local —
+# undetectable). served_model comes from the executor's own transcript and cannot be the
+# criterion; the gateway response header x-backend is the only trustworthy signal, and the relay
+# is the only place that can read it. So: a stand-in, or a local-gateway dispatch whose header
+# was never obtained, is NOT a review of the engine that was asked for and must not be reported
+# as `reviewed`. The error names the answering backend. Non-local-gateway dispatches never set
+# X_BACKEND_ATTEMPTED and keep their exact previous behaviour.
+if [ "${X_BACKEND_ATTEMPTED:-0}" = "1" ] && [ "${X_BACKEND_VALID:-}" != "true" ]; then
+  _xb_reason="${X_BACKEND_GATE_REASON:-x_backend_missing}"
+  if [ -n "${X_BACKEND:-}" ]; then
+    _xb_who="backend '${X_BACKEND}'"
+  else
+    _xb_who="no backend could be observed"
+  fi
+  emit_no_verdict "x_backend_invalid: $_xb_reason — the review was answered by $_xb_who, not by the requested engine; a stand-in or an unobserved backend is not a valid review (01MAY3M5MHDSBVBNB6X6K65ZMS)"
+fi
+# A backend that IS valid can still be the wrong family: the stand-in rule above only catches a
+# value that says "standin", so a real backend answering in the implementer's own family passes it
+# while breaking the exclusivity this rail exists to enforce. Judge it with the SAME comparison the
+# rung walk uses (family_guard_same), on the value the gateway actually reported — not on the model
+# this rail asked for. No implementer family known => nothing is excluded, so nothing fires.
+if [ "${X_BACKEND_ATTEMPTED:-0}" = "1" ] && [ "${X_BACKEND_VALID:-}" = "true" ] && [ -n "${X_BACKEND:-}" ]; then
+  _xb_rest="${X_BACKEND},"
+  while [[ "$_xb_rest" == *,* ]]; do
+    _xb_one="${_xb_rest%%,*}"
+    _xb_rest="${_xb_rest#*,}"
+    [ -n "$_xb_one" ] || continue
+    if family_guard_same "$_xb_one"; then
+      emit_no_verdict "x_backend_family_conflict: the backend that actually answered ('${_xb_one}', family ${X_BACKEND_FAMILY:-unknown}) is in the implementer's own family, so this review is not family-exclusive; a review of one's own family is not a valid review (01MAY3M5MHDSBVBNB6X6K65ZMS)"
+    fi
+  done
+fi
 _FINDINGS_LIST_JSON="$(printf '%s' "${FINDINGS:-none}" | node "$_REVIEW_SELF_DIR/lib/finding-class.js" split-findings)"
 _rv_json="$(printf '{ "runner": "%s", "model": "%s", "status": "reviewed", "verdict": "%s", "findings": "%s", "findings_list": %s, "no_finding_proof": %s, "raw_log": "%s", "error": null, "usage": %s, "frame_closed_by": "%s", "claude_home_deny_hits": %s%s%s%s%s }' \
   "$RUNNER" "$(json_escape "$MODEL")" "$VERDICT" "$(json_escape "${FINDINGS:-none}")" "$_FINDINGS_LIST_JSON" \

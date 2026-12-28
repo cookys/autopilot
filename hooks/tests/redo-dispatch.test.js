@@ -10,7 +10,7 @@ const id = '01M9QYW4XSG9YYVZ8RDM9Q79Y0';
 function setup() {
   const dir = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'redo-test-'));
   const fleet = path.join(dir, 'fleet'), dispatch = path.join(dir, 'dispatch'), resolve = path.join(dir, 'resolve');
-  fs.writeFileSync(fleet, `#!/usr/bin/env node\nif(process.env.BRANCH_TEXT){console.log(JSON.stringify({comments:[{text:process.env.BRANCH_TEXT}]}));process.exit(0)} console.log('warning'); console.log(JSON.stringify({body:'task body',result:'Subject: repo@abcdef1234567890\\nfailed output: test broke',comments:[{tag:'ruling',text:'fix the regression',created_at:'2026-01-01T00:00:00Z'}]}));\n`, {mode:0o755});
+  fs.writeFileSync(fleet, `#!/usr/bin/env node\nconst fs=require('fs'); const a=process.argv.slice(2);\nif(process.env.TEST_DIR) fs.appendFileSync(process.env.TEST_DIR+'/fleet-calls', JSON.stringify(a)+'\\n');\nif(process.env.FLEET_FAIL_ALL){process.exit(1)}\nif(process.env.FLEET_FAIL_FIRST && !a.includes('--offline')){process.exit(1)}\nlet doc={body:'task body',result:'Subject: repo@abcdef1234567890\\nfailed output: test broke',comments:[{tag:'ruling',text:'fix the regression',created_at:'2026-01-01T00:00:00Z'}]};\nif(process.env.BRANCH_TEXT){doc={comments:[{text:process.env.BRANCH_TEXT}]}}\nif(process.env.TASK_STATE) doc.state=process.env.TASK_STATE;\nif(process.env.TASK_NESTED) doc={task:doc};\nconsole.log('warning'); console.log(JSON.stringify(doc));\n`, {mode:0o755});
   // Fake resolve-dispatch: exit 1 when UNAVAILABLE is set, so redo-dispatch's local-first pre-check fails.
   fs.writeFileSync(resolve, `#!/usr/bin/env node\nprocess.exit(process.env.UNAVAILABLE?1:0);\n`, {mode:0o755});
   fs.writeFileSync(dispatch, `#!/usr/bin/env node\nconst fs=require('fs'); const a=process.argv.slice(2), d=process.env.TEST_DIR; fs.appendFileSync(d+'/calls',JSON.stringify(a)+'\\n'); fs.copyFileSync(a[a.indexOf('--prompt-file')+1],d+'/brief'); const n=fs.readFileSync(d+'/calls','utf8').trim().split('\\n').length; if(n===1&&process.env.CRASH){console.error('dispatch crashed');process.exit(2)} if(n===1&&process.env.FIRST_RAW){console.log(process.env.FIRST_RAW);process.exit(0)} if(n===1&&process.env.UNAVAIL_REASON){console.error('engine unavailable: pre-probe');console.log(JSON.stringify({status:'engine_unavailable',reason:process.env.UNAVAIL_REASON,commit:null}));process.exit(1)} console.log(JSON.stringify({status:n===1&&process.env.VERIFY_COMMIT?'verify_failed':process.env.BOTH_FAIL?'failure':'committed',model:'picked-model',commit:n===1&&process.env.VERIFY_COMMIT?'deadbeef':process.env.BOTH_FAIL?null:'abc123'}));\n`, {mode:0o755});
@@ -147,6 +147,67 @@ test('dispatch.redo_models is passed to probe and dispatch as AUTOPILOT_LOCAL_MO
   assert.equal(JSON.parse(r.stdout).attempts[0].model,'qwen4-a3b');
   assert.equal(fs.readFileSync(path.join(dir,'probe-env'),'utf8').trim(),'qwen4-a3b,glimmer-1.5');
   assert.equal(fs.readFileSync(path.join(dir,'dispatch-env'),'utf8').trim(),'qwen4-a3b,glimmer-1.5');
+});
+
+test('closed task states never probe or dispatch', () => {
+  for (const state of ['done', 'cancelled', 'failed']) {
+    const {dir,env}=setup();
+    fs.writeFileSync(path.join(dir,'resolve'), `#!/usr/bin/env node\nrequire('fs').appendFileSync(process.env.TEST_DIR+'/probe-calls','probe\\n'); process.exit(0);\n`, {mode:0o755});
+    const r=run({...env,TASK_STATE:state}); assert.equal(r.status,0,r.stderr);
+    const out=JSON.parse(r.stdout);
+    assert.equal(out.task_state,state);
+    assert.equal(out.attempts.length,1);
+    assert.deepEqual({status:out.attempts[0].status,reason:out.attempts[0].reason},{status:'task_closed',reason:'單已結束，不重做'});
+    assert.ok(!fs.existsSync(path.join(dir,'calls')),'dispatch must not run for a closed task');
+    assert.ok(!fs.existsSync(path.join(dir,'probe-calls')),'probe must not run for a closed task');
+    fs.rmSync(dir,{recursive:true,force:true});
+  }
+});
+
+test('closed state nested under task also stops dispatch', () => {
+  const {dir,env}=setup();
+  const r=run({...env,TASK_STATE:'done',TASK_NESTED:'1'}); assert.equal(r.status,0,r.stderr);
+  const out=JSON.parse(r.stdout);
+  assert.equal(out.task_state,'done'); assert.equal(out.attempts[0].status,'task_closed');
+  assert.ok(!fs.existsSync(path.join(dir,'calls')));
+  fs.rmSync(dir,{recursive:true,force:true});
+});
+
+test('open task still dispatches', () => {
+  const {dir,env}=setup();
+  const r=run({...env,TASK_STATE:'open'}); assert.equal(r.status,0,r.stderr);
+  assert.equal(JSON.parse(r.stdout).attempts[0].status,'committed');
+  assert.ok(fs.existsSync(path.join(dir,'calls')));
+  fs.rmSync(dir,{recursive:true,force:true});
+});
+
+test('missing or unknown state dispatches with a warning', () => {
+  for (const extra of [{}, {TASK_STATE:'brand_new_state'}]) {
+    const {dir,env}=setup();
+    const r=run({...env,...extra}); assert.equal(r.status,0,r.stderr);
+    assert.match(r.stderr,/state/i);
+    assert.equal(JSON.parse(r.stdout).attempts[0].status,'committed');
+    assert.ok(fs.existsSync(path.join(dir,'calls')));
+    fs.rmSync(dir,{recursive:true,force:true});
+  }
+});
+
+test('first fleet read fails, --offline read succeeds and dispatches with a warning', () => {
+  const {dir,env}=setup();
+  const r=run({...env,FLEET_FAIL_FIRST:'1',TASK_STATE:'open'}); assert.equal(r.status,0,r.stderr);
+  assert.match(r.stderr,/offline/i);
+  assert.equal(JSON.parse(r.stdout).attempts[0].status,'committed');
+  const fleetCalls=fs.readFileSync(path.join(dir,'fleet-calls'),'utf8').trim().split('\n').map(JSON.parse);
+  assert.equal(fleetCalls.length,2); assert.ok(fleetCalls[1].includes('--offline'));
+  fs.rmSync(dir,{recursive:true,force:true});
+});
+
+test('both fleet reads fail keeps the error, saying the task body is unreadable', () => {
+  const {dir,env}=setup();
+  const r=run({...env,FLEET_FAIL_ALL:'1'}); assert.notEqual(r.status,0);
+  assert.match(r.stderr,/讀不到單的內文/);
+  assert.ok(!fs.existsSync(path.join(dir,'calls')),'no dispatch when the task body cannot be read');
+  fs.rmSync(dir,{recursive:true,force:true});
 });
 
 test('bad or empty dispatch.redo_models stops before any dispatch', t => {

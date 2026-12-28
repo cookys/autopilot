@@ -152,10 +152,26 @@ dispatch_size_value() {
 
 # dispatch_size_json [prompt-file] [brief-header-json] [resolved-size]  prints "M" (quoted) or null. A 3rd argument that is
 # set (even empty) is a size resolved earlier in the run and is used as is, so the manifest and the ledger cannot disagree.
+# The literal "unknown" (task 01MASSMV6GZ231ZP3GB69SF3RZ: a dispatch always records a size) passes through as a record
+# value; only XS|S|M|L|XL ever reaches the hub, so a record "unknown" never leaks into a fleet send.
 dispatch_size_json() {
   local v
-  if [ "$#" -ge 3 ]; then v="$3"; case "$v" in XS|S|S_compile|M|L|XL) ;; *) v="" ;; esac; else v="$(dispatch_size_value "${1:-}" "${2:-}")"; fi
+  if [ "$#" -ge 3 ]; then v="$3"; case "$v" in XS|S|S_compile|M|L|XL|unknown) ;; *) v="" ;; esac; else v="$(dispatch_size_value "${1:-}" "${2:-}")"; fi
   if [ -n "$v" ]; then printf '"%s"' "$v"; else printf 'null'; fi
+}
+
+# dispatch_task_size <fleet-task-id>  prints XS|S|M|L|XL from the task ticket, else the empty string.
+# Best effort by contract: an unreadable ticket is "" and never blocks a dispatch. The ticket's own
+# `size` is the one field read (fleet task show <id> --json; the payload is the last stdout line).
+dispatch_task_size() {
+  local id="${1:-}" out rc
+  case "$id" in ""|none) return 0 ;; esac
+  command -v node >/dev/null 2>&1 || return 0
+  out="$(timeout 12 node "${BASH_SOURCE[0]%/*}/dispatch-task-size.js" "$id" 2>/dev/null)"
+  rc=$?
+  [ "$rc" -eq 0 ] || return 0
+  printf '%s' "$out"
+  return 0
 }
 
 # dispatch_attr_fields <prompt-file> <runner> <endpoint> [commit-sha] [brief-header-json] [resolved-size]  prints `, "fleet_task": .., "pool": .., "commit": .., "brief_header": .., "endpoint": ..`

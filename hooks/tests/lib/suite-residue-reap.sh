@@ -626,14 +626,6 @@ suite_residue_reap() {
     done < <(find "$tmp" -maxdepth 1 -mindepth 1 -user "$(id -un 2>/dev/null)" -name "$pat" -print0 2>/dev/null)
   done
 
-  # One `git worktree prune` pass at the end of the reap loop (finding
-  # suite-residue-reap-2), not per-entry: cheap, idempotent, and cleans up any
-  # dangling .git/worktrees/<name> admin entry left by a git-worktree-remove
-  # call above that partially failed, or by an rm -rf fallback.
-  if [ "$did_git_worktree_remove" -eq 1 ] && [ "$dry_run" -eq 0 ]; then
-    git -C "$_SRR_REPO_ROOT" worktree prune >/dev/null 2>&1 || true
-  fi
-
   # Manifests: dispatch-status.js --reap removes only *.manifest.json (not-live
   # AND older than --days). Ledgers (*.ledger.jsonl) and .locks/ are untouched
   # by that call — there can be a live foreman ledger in that directory on

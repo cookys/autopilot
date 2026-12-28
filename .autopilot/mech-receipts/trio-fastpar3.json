@@ -1,0 +1,4 @@
+{
+  "plan_sha256": "3b4e40a8dae6ca238bacd3167070e9dadd63aa46097cd1771b76da8b07459afe",
+  "note": "Plan base 3e0490e0cd0e45ac0fdabbe39e75e9fbd9c3933a (A == B, no later plan edit); no trio plan review. 工頭自動產生（m6-autoplan）；brief_sha256=4671f025e55bf3d146435b9ba76d20728ef402686d2d2a93daab7c28760995ee；PM ruling 01M9ENSBCWPKTM1HY0XP82BSKB；impl=glm_local（zhipu）；reviewer=codex/gpt-6.1-terra（openai）"
+}

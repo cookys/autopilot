@@ -65,7 +65,17 @@ const server = net.createServer(socket => {
         diff, log:'fixture broker log\n', redactions: 71234, run_id: 'broker-fixture-' + verdict};
       if (verdict === 'stopped_billing') { response.billing_confirmed = true; response.billing_line = 'masked-fixture'; }
     }
+    const respond = () => {
     socket.end(JSON.stringify(response) + '\n');
+    };
+    // Optional delay file (seconds): hold the reply past --idle-timeout to prove
+    // broker runs are not idle-killed; a huge value models a broker that never replies.
+    const delayFile = path.join(root, 'delay');
+    if (fs.existsSync(delayFile)) {
+      setTimeout(respond, Math.max(0, parseFloat(fs.readFileSync(delayFile, 'utf8')) * 1000) || 0);
+    } else {
+      respond();
+    }
   });
 });
 server.listen(process.env.AUTOPILOT_KIMI_BROKER_SOCK, () => fs.writeFileSync(path.join(root, 'ready'), 'ready'));
@@ -176,7 +186,15 @@ const now=new Date(),data={schema:'capacity.pace/1',generated_at:now.toISOString
  pool:'kimi',class:'other',status:'ok',stale:false,seen_at:now.toISOString(),used_pct:20,expected_pct:40,hours_to_reset:12,reset_at:new Date(+now+43200000).toISOString()
 }]};
 fs.writeFileSync(process.env.AUTOPILOT_PACE_FILE,JSON.stringify(data));
-const select=()=>pace.selectEngine({pace:data,role:'implementer',checkEndpoint:()=>true,env:process.env});
+const select=()=>pace.selectEngine({pace:data,role:'implementer',checkEndpoint:()=>true,env:process.env,
+  // Pin every other implementer key out: this assertion isolates broker availability as the
+  // kimi gate. Paid subscriptions with no weekly reading (minimax, deepseek-flash, glm-go)
+  // now rank ahead of measured readings, and host state (CN game-repo gate, grok probe)
+  // can otherwise pick a different engine even when the broker socket is reachable.
+  exclude:['agy','glm','codex','grok','minimax','minimax-m4','deepseek-flash','glm-go'],
+  // Same pinning as checkEndpoint above: the CN game-repo bar is judged from the
+  // host repo's origin (fail-closed when unrecognizable) and is covered by (d)/(e-private).
+  cnRepoBarred:false});
 const original=process.env.AUTOPILOT_KIMI_BROKER_SOCK;
 function check(expected) {
  assert.equal(broker.brokerAvailable('kimi'),expected);
@@ -410,5 +428,54 @@ assert.ok(r.worktree.startsWith(parent+path.sep), 'explicit --worktree-parent wi
 console.log('PASS (n) explicit --worktree-parent wins');
 NODE
   assert_eq "$?" 0 '(n) explicit --worktree-parent wins'
+fi
+if case_enabled o; then
+  # Broker reply slower than --idle-timeout (8s vs 2s): idle must not kill it.
+  # Negative control: removing WATCHDOG_BROKER=1 from the kimi arm kills this at 2s.
+  printf 'Create broker-created.txt.\n' > "$TEST_TMP/prompt"
+  printf done > "$TEST_TMP/verdict"
+  printf '8' > "$TEST_TMP/delay"
+  AUTOPILOT_HETERO_SAMPLE_S=1 run_dispatch o --runner kimi --idle-timeout 2s
+  rm -f "$TEST_TMP/delay"
+  assert_eq "$DISPATCH_RC" 0 '(o) slow broker reply past --idle-timeout exits 0'
+  if [ "$DISPATCH_RC" -ne 0 ]; then cat "$TEST_TMP/o.stderr" "$TEST_TMP/o.json"; fi
+  node - "$TEST_TMP/o.json" <<'NODE'
+const fs=require('fs'),assert=require('assert/strict');
+const r=JSON.parse(fs.readFileSync(process.argv[2],'utf8'));
+assert.equal(r.status,'committed');
+assert.equal(r.idle_timeout_seconds,2);
+assert.equal(r.idle_timeout_source,'broker_disabled');
+assert.equal(r.hard_timeout_seconds,120);
+assert.equal(r.hard_timeout_source,'broker');
+NODE
+  assert_eq "$?" 0 '(o) broker result reports broker_disabled with numeric idle seconds'
+  assert_contains "$(cat "$TEST_TMP/o.stderr")" 'idle=2s (broker_disabled)' '(o) watch-limits line reports broker_disabled'
+  assert_contains "$(cat "$TEST_TMP/o.stderr")" 'hard=120s (broker)' '(o) watch-limits line reports broker hard cap'
+  assert_contains "$(cat "$TEST_TMP/o.stderr")" 'wall=120s' '(o) watch-limits line reports broker wall cap'
+  assert_contains "$(cat "$TEST_TMP/o.stderr")" '--idle-timeout 2s does not apply to broker runs' '(o) stderr notes --idle-timeout does not apply'
+fi
+if case_enabled p; then
+  # Broker never replies: a shorter --hard-timeout still ends the run (broker+60
+  # would be 120s here, so finishing in <30s proves the hard cap is honoured).
+  printf 'Create broker-created.txt.\n' > "$TEST_TMP/prompt"
+  printf done > "$TEST_TMP/verdict"
+  printf '3600' > "$TEST_TMP/delay"
+  _p_start="$(date +%s)"
+  AUTOPILOT_HETERO_SAMPLE_S=1 run_dispatch p --runner kimi --idle-timeout 2s --hard-timeout 5s
+  _p_elapsed=$(( $(date +%s) - _p_start ))
+  rm -f "$TEST_TMP/delay"
+  assert_eq "$([ "$_p_elapsed" -lt 30 ] && echo 1 || echo 0)" 1 '(p) silent broker ends via short --hard-timeout (<30s)'
+  node - "$TEST_TMP/p.json" <<'NODE'
+const fs=require('fs'),assert=require('assert/strict');
+const r=JSON.parse(fs.readFileSync(process.argv[2],'utf8'));
+assert.equal(r.timed_out,true);
+assert.equal(r.idle_timeout_source,'broker_disabled');
+assert.equal(r.timeout_kind,'hard');
+assert.equal(r.hard_timeout_seconds,5);
+assert.equal(r.hard_timeout_source,'flag');
+assert.match(String(r.error), /hard timeout \(5s\)/);
+NODE
+  assert_eq "$?" 0 '(p) silent broker result is a hard timeout'
+  assert_contains "$(cat "$TEST_TMP/p.stderr")" 'hard=5s (flag)' '(p) watch-limits line reports explicit hard cap'
 fi
 finalize_test

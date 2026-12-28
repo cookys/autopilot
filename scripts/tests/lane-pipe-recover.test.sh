@@ -32,6 +32,11 @@ export AUTOPILOT_FLEET_BIN="$TEST_TMP/fleet"
 export DISPATCH_REFILL_TICKET_RUN="$TEST_TMP/ticket-run"
 export DISPATCH_REFILL_RESOLVE_DISPATCH="$TEST_TMP/resolve"
 
+# The --target round clamps the cap to the local gateway's free slots (01MATKAC9X5G9PBB9PMWDXQ44C).
+# A wide-open stub leaves every recovery case starting as before; an unreadable read would refuse.
+printf '%s\n' '{"free":99,"draining":false}' > "$TEST_TMP/gw-slots.json"
+export AUTOPILOT_LOCAL_SLOTS_CMD="cat \"$TEST_TMP/gw-slots.json\""
+
 cat > "$TEST_TMP/resolve" <<'STUB'
 #!/usr/bin/env bash
 echo '{"runner":"local","model":"qwen-local"}'
@@ -66,7 +71,7 @@ case "\$1 \$2" in
   'task list') cat "$TEST_TMP/queue.json" ;;
   'lock acquire') echo "acquired: \$3" ;;
   'lock release') echo "released: \$3" ;;
-  'task show') echo '{"title":"test","state":"open","waiting_on":null}' ;;
+  'task show') echo '{"title":"test","state":"open","waiting_on":null,"refill_ok":true}' ;;
   'task approvals') printf '{"approvals":[]}\n' ;;
   *) exit 0 ;;
 esac

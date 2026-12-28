@@ -18,6 +18,10 @@ if (process.argv[2] === 'status' && process.argv[3] === 'events') {
 if (process.argv[2] === 'decision') {
   process.exit(require('../src/decision/cli').main(process.argv.slice(3)));
 }
+// `find` is a read-only table lookup: handled before the eager requires below.
+if (process.argv[2] === 'find') {
+  process.exit(require('../scripts/lib/cli-find').run(process.argv.slice(3)));
+}
 
 // BL-0336: a TMPDIR the user chose but that does not exist yet is made here before anything uses it (one stat when it
 // exists); one that cannot be used is said once instead of surfacing as ENOENT from deep inside a run.
@@ -71,6 +75,7 @@ Commands:
   do                Thin wrapper around scripts/dispatch-hetero.sh (autopilot do --help).
   review            Thin wrapper around scripts/dispatch-review.sh (autopilot review --help).
   when              Run a command only once its conditions hold (autopilot when --help).
+  find              Look up an existing command by what you want to do (autopilot find [關鍵字…]).
   handover          Cross-host bundle handover: send / take (autopilot handover --help).
   dispatch review   Delegate to the read-only heterogeneous review dispatcher.
   engine review-loop

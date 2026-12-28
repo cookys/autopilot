@@ -261,4 +261,62 @@ OUT="$(git -C "$CL" commit -q -m "test: reaper-only prefix" 2>&1)"
 assert_eq "$?" "1" "case3: reaper-only prefix is blocked by the real pre-commit"
 assert_contains "$OUT" "parity_mismatch" "case3: failure is the parity check"
 
+# ── Case 4: skip-worktree (sparse dispatch) files live in the index, not on disk ──
+make_sparse_repo() { # <dir>: real reaper/registry/allowlist committed, plus a clean script
+  local d="$1"
+  mkdir -p "$d/hooks/tests/lib" "$d/scripts/lib"
+  cp "$REPO_ROOT/hooks/tests/lib/suite-residue-reap.sh" "$d/hooks/tests/lib/suite-residue-reap.sh"
+  cp "$REPO_ROOT/scripts/lib/tmp-residue-registry.json" "$d/scripts/lib/tmp-residue-registry.json"
+  # Fixture-only allowlist: the real one names files this tiny repo does not have
+  # (all stale). This entry is what lets ok.js pass, so reading it back from the
+  # index (case 4a) is load-bearing, not incidental.
+  printf '%s\n' '{"entries":[{"file":"scripts/ok.js","match":"mkdtempSync","reason":"sparse fixture: allowlisted unextractable prefix"}]}' > "$d/scripts/tmp-residue-allowlist.json"
+  printf "const d = require('fs').mkdtempSync(require('path').join(base, name));\n" > "$d/scripts/ok.js"
+  git -C "$d" init -q
+  git -C "$d" config user.name tmp-gate
+  git -C "$d" config user.email tmp-gate@example.invalid
+  git -C "$d" -c core.hooksPath=/dev/null add -A
+  git -C "$d" -c core.hooksPath=/dev/null commit -q --no-verify -m "baseline"
+}
+hide_from_disk() { # <repo> <rel...>: skip-worktree + remove from disk, index keeps the bytes
+  local d="$1" rel
+  shift
+  git -C "$d" update-index --skip-worktree "$@"
+  for rel in "$@"; do rm -f "$d/$rel"; done
+}
+
+# 4a. Reaper (and registry/allowlist) in the index only: the gate passes, and
+#     the index-fallback temp dir is cleaned up.
+SPARSE4A="$(mktemp -d "$TEST_TMP/sparse-4a-XXXXXX")"
+make_sparse_repo "$SPARSE4A"
+_REAPER_TMP_BEFORE="$(ls -d "${TMPDIR:-/tmp}"/tmp-residue-reaper-* 2>/dev/null | sort || true)"
+hide_from_disk "$SPARSE4A" hooks/tests/lib/suite-residue-reap.sh scripts/lib/tmp-residue-registry.json scripts/tmp-residue-allowlist.json
+OUT="$(node "$GATE" --root "$SPARSE4A" 2>&1)"
+assert_eq "$?" "0" "case4a: skip-worktree reaper/registry/allowlist pass via the git index"
+assert_contains "$OUT" "parity holds" "case4a: parity holds from index bytes"
+assert_eq "$_REAPER_TMP_BEFORE" "$(ls -d "${TMPDIR:-/tmp}"/tmp-residue-reaper-* 2>/dev/null | sort || true)" "case4a: index-fallback temp dir is removed"
+unset _REAPER_TMP_BEFORE
+
+# 4b. Same hiding, but the index copy of the reaper disagrees with the registry:
+#     parity_mismatch is still reported.
+SPARSE4B="$(mktemp -d "$TEST_TMP/sparse-4b-XXXXXX")"
+make_sparse_repo "$SPARSE4B"
+sed -i "s#^  'apt\.\*'\$#  'apt.*'\n  'zz-reaper-only-*'#" "$SPARSE4B/hooks/tests/lib/suite-residue-reap.sh"
+git -C "$SPARSE4B" add hooks/tests/lib/suite-residue-reap.sh
+hide_from_disk "$SPARSE4B" hooks/tests/lib/suite-residue-reap.sh
+OUT="$(node "$GATE" --root "$SPARSE4B" 2>&1)"
+assert_eq "$?" "1" "case4b: index-only reaper mismatch exits 1"
+assert_contains "$OUT" "parity_mismatch" "case4b: index-only reaper mismatch reports parity_mismatch"
+assert_contains "$OUT" "zz-reaper-only-*" "case4b: message names the index-only prefix"
+
+# 4c. Reaper in neither index nor disk: still reported as not found.
+SPARSE4C="$(mktemp -d "$TEST_TMP/sparse-4c-XXXXXX")"
+make_sparse_repo "$SPARSE4C"
+git -C "$SPARSE4C" rm -q --cached hooks/tests/lib/suite-residue-reap.sh
+rm -f "$SPARSE4C/hooks/tests/lib/suite-residue-reap.sh"
+OUT="$(node "$GATE" --root "$SPARSE4C" 2>&1)"
+assert_eq "$?" "1" "case4c: reaper missing from index and disk exits 1"
+assert_contains "$OUT" "parity_mismatch" "case4c: failure is the parity check"
+assert_contains "$OUT" "suite-residue-reap.sh not found" "case4c: reaper absent from index and disk reports not found"
+
 finalize_test "check-tmp-residue-registry"

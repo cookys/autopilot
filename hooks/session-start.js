@@ -989,8 +989,89 @@ function clearPointerLines({ source, moveVolatile, resumeBlock, payload, env }) 
   return `交接檔：${handoff || '沒讀到'}\n未結 ${num(open)}\n動手前先跑 fleet pm resume，看完整在途單。`;
 }
 
+// SessionStart FLEET_TMUX stash: a seat's Bash env carries TMUX, so a bare
+// `tmux` there hits the shared fleet-seatops terminal. Park the socket under
+// FLEET_TMUX and unset TMUX for the rest of the session — but only after a
+// behavioural probe proves this fleet honours FLEET_TMUX. Three `fleet whoami`
+// runs: with the current env, with TMUX removed and FLEET_TMUX set, and with
+// both absent (control). The first two must answer the same address, and the
+// control must NOT — otherwise the agreement is vacuous (identity read from
+// FLEET_ADDRESS) and says nothing about FLEET_TMUX support. Any failure (no
+// TMUX / no CLAUDE_ENV_FILE / not a seat / probe error or timeout / different
+// address / control resolving to the same seat) writes nothing, so an old
+// fleet that only reads TMUX keeps its identity. TMUX_PANE / TMUX_TMPDIR
+// are untouched. Fail-open: the stash never fails the hook.
+const FLEET_TMUX_PROBE_TIMEOUT_MS = 3000;
+function shellQuote(value) {
+  return `'${String(value).replace(/'/g, `'\\''`)}'`;
+}
+function fleetTmuxAddress(stdout) {
+  const line = String(stdout || '').split('\n').map((l) => l.trim()).find(Boolean) || '';
+  return line.replace(/^address:\s*/, '').replace(/@.*$/, '');
+}
+function fleetTmuxProbe(bin, env) {
+  const r = spawnSync(bin, ['whoami'], {
+    encoding: 'utf8',
+    timeout: FLEET_TMUX_PROBE_TIMEOUT_MS,
+    stdio: ['ignore', 'pipe', 'ignore'],
+    env,
+  });
+  if (r.error || r.signal || r.status !== 0) return null;
+  const addr = fleetTmuxAddress(r.stdout);
+  return addr || null;
+}
+function stashFleetTmux(env) {
+  try {
+    const tmux = typeof env.TMUX === 'string' ? env.TMUX : '';
+    const envFile = typeof env.CLAUDE_ENV_FILE === 'string' ? env.CLAUDE_ENV_FILE : '';
+    if (!tmux || !envFile || tmux.includes('\n') || env.FLEET_TMUX) return false;
+    // A fleet seat carries one of the seat env keys (or a session id for
+    // `fleet whoami --session`); a plain shell carries none of them.
+    if (!['FLEET_ADDRESS', 'AUTOPILOT_FLEET_ADDRESS', 'FLEET_SEAT', 'FLEET_MEMBER', 'CLAUDE_CODE_SESSION_ID']
+      .some((k) => String(env[k] || '').trim())) return false;
+    const bin = require('../scripts/lib/fleet-task.js').bin(env);
+    const current = fleetTmuxProbe(bin, env);
+    if (!current) return false;
+    // Control probe: the same env with neither TMUX nor FLEET_TMUX. The
+    // comparison below is evidence only if the answer actually depends on
+    // those two variables. A fleet that resolves whoami from FLEET_ADDRESS
+    // answers the same seat in all three environments, so `movedAddr ===
+    // current` holds while proving nothing about FLEET_TMUX support — and
+    // unsetting TMUX would then break the fleet operations that do read it.
+    // A control that fails to resolve (error, timeout, signal, empty
+    // answer) proves nothing about tmux dependence, so it blocks the stash
+    // just like a control resolving to the same seat: only a control that
+    // actually resolves to a *different* address is evidence.
+    const control = { ...env };
+    delete control.TMUX;
+    delete control.FLEET_TMUX;
+    const controlAddr = fleetTmuxProbe(bin, control);
+    if (!controlAddr || controlAddr === current) return false;
+    const moved = { ...env };
+    delete moved.TMUX;
+    moved.FLEET_TMUX = tmux;
+    const movedAddr = fleetTmuxProbe(bin, moved);
+    if (!movedAddr || movedAddr !== current) return false;
+    // Record the TMUX_TMPDIR current at stash time as the marker's sandbox
+    // identity: a later restore only fires while the sandbox still carries
+    // the same NONEMPTY TMUX_TMPDIR (a changed value means a different
+    // sandbox, whose inherited FLEET_TMUX must not reach the real terminal).
+    // When TMUX_TMPDIR is unset the marker is written empty: it ties no
+    // sandbox identity and never restores — two empty values are equal
+    // everywhere, so empty equality proves nothing — and rides only as a
+    // record that this session stashed unbound (review
+    // stash-sandbox-collision).
+    const stashTmpdir = typeof env.TMUX_TMPDIR === 'string' ? env.TMUX_TMPDIR : '';
+    fs.appendFileSync(envFile, `export FLEET_TMUX=${shellQuote(tmux)}\nexport FLEET_TMUX_STASH_TMPDIR=${shellQuote(stashTmpdir)}\nunset TMUX\n`);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function run() {
   try {
+    stashFleetTmux(process.env);
     const homeDir = os.homedir();
     const stateDir = path.join(homeDir, '.autopilot');
     const configFile = configPath({ home: homeDir });
@@ -1202,7 +1283,8 @@ function run() {
       }
     } catch { /* advisory only */ }
 
-    // Any source: t2 + gap must fit under window - 33000, else compaction comes before the T2 handoff reminder (with auto-compact set T2 never asks to stop). One line, no changes made.
+    // Any source: the EFFECTIVE T2 (the same context-budget-lib.js tier the judgment fires at) + gap must fit under the
+    // compaction point, else compaction comes before the T2 handoff reminder (with auto-compact set T2 never asks to stop). One line, no changes made.
     // BL-0205: model ids for context_budget.per_model, in priority order: the payload's own, then the
     // statusline live file's model.id and the context-budget hook's remembered one for this session.
     function knownModelIds(pl) {
@@ -1226,6 +1308,8 @@ function run() {
         projectDir: process.env.CLAUDE_PROJECT_DIR || cwd,
         model: typeof payload.model === 'string' ? payload.model : undefined,
         models: knownModelIds(payload),
+        // the session id lets the warning read the same window sources the judgment does (state file, live file)
+        sessionId: typeof payload.session_id === 'string' ? payload.session_id : undefined,
       }) || '';
     } catch { budgetWarning = ''; }
     // Compaction off (DISABLE_COMPACT / DISABLE_AUTO_COMPACT / autoCompactEnabled false): one line.
@@ -1468,4 +1552,4 @@ function run() {
 
 if (require.main === module) run();
 
-module.exports = { dedupeCompactDecisionCards, fitInjection, recoveryOriginalFor, latestHandoffPath, pointerEnv, POINTER_ENV_KEYS }; // latestHandoffPath + pointerEnv + POINTER_ENV_KEYS: tests
+module.exports = { dedupeCompactDecisionCards, fitInjection, recoveryOriginalFor, latestHandoffPath, pointerEnv, POINTER_ENV_KEYS, shellQuote, stashFleetTmux }; // latestHandoffPath + pointerEnv + POINTER_ENV_KEYS: tests

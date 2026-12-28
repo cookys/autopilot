@@ -291,9 +291,24 @@ assert_contains "$OUT" '"wall_secs": ' "e2e: wall_secs present"
 E2E_RUN_ID="$(printf '%s' "$OUT" | sed -n 's/.*"run_id": "\([^"]*\)".*/\1/p')"
 assert_file_exists "$RUNS_DIR/$E2E_RUN_ID.manifest.json" "e2e: manifest written under runs dir"
 MOUT="$(cat "$RUNS_DIR/$E2E_RUN_ID.manifest.json")"
-assert_contains "$MOUT" '"final_status": "committed"' "e2e: manifest finalized with outcome"
-assert_contains "$MOUT" '"role": "implementer"' "e2e: manifest role"
-assert_contains "$MOUT" '"log_format": "plain"' "e2e: manifest declares the runner's stream format (agy → plain)"
+# write_manifest's printf is spaced, but every run stamps an evidence field (tip_verify
+# always carries a value, even "skipped_by_flag"), and the node re-serialization that
+# follows rewrites the file with JSON.stringify — compact, no space after the colon.
+# What this section guards is the manifest's VALUES, so read them as JSON instead of
+# matching the writer's whitespace.
+manifest_field() { # $1 manifest JSON  $2 key -> value, or <absent> when the key is missing
+  printf '%s' "$1" | node -e '
+    let s = "";
+    process.stdin.on("data", (d) => { s += d; }).on("end", () => {
+      let v; try { v = JSON.parse(s); } catch { v = null; }
+      const x = (v && typeof v === "object") ? v[process.argv[1]] : undefined;
+      process.stdout.write(x === undefined ? "<absent>"
+        : (typeof x === "string" ? x : JSON.stringify(x)));
+    });' "$2"
+}
+assert_eq "$(manifest_field "$MOUT" final_status)" "committed" "e2e: manifest finalized with outcome"
+assert_eq "$(manifest_field "$MOUT" role)" "implementer" "e2e: manifest role"
+assert_eq "$(manifest_field "$MOUT" log_format)" "plain" "e2e: manifest declares the runner's stream format (agy → plain)"
 OUT="$(node "$STATUS_JS" --run "$E2E_RUN_ID")"
 assert_contains "$OUT" '"phase":"exited"' "e2e: post-run status exited"
 assert_contains "$OUT" '"final_status":"committed"' "e2e: post-run status carries final_status"
@@ -352,7 +367,12 @@ git -C "$SBX" branch -D t/obs-mid >/dev/null 2>&1
 
 # ---------- 7. dispatch-review: manifest + finalize; no run_id in final JSON ----------
 DIFF="$TEST_TMP/d.diff"; printf 'diff --git a/x b/x\n+hi\n' > "$DIFF"
-RV_OUT="$("$REVIEW" --runner agy --model tm --diff-file "$DIFF" --bin /nonexistent-agy 2>/dev/null)"; RC=$?
+# The model must resolve to a known family: supplier-preflight (scripts/lib/
+# review-supplier-preflight.sh, called before any runner spawn) refuses an unknown
+# family with exit 3 + status "refused", which would end the run before the
+# --bin precondition this section is about. gemini-3.7-flash-high is the model the
+# agy stub itself advertises, so the agy seat stays coherent.
+RV_OUT="$("$REVIEW" --runner agy --model gemini-3.7-flash-high --diff-file "$DIFF" --bin /nonexistent-agy 2>/dev/null)"; RC=$?
 assert_eq "$RC" "2" "review: precondition exit 2 unchanged"
 assert_not_contains "$RV_OUT" 'run_id' "review: run_id remains manifest-only"
 assert_contains "$RV_OUT" '"usage": null' "review: required usage is null on precondition failure"

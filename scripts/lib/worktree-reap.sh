@@ -35,6 +35,78 @@ _wt_git_worktree_remove() {
   return "$rc"
 }
 
+# Drop a temp-registry outer dir: only when it is empty, or holds just
+# .tmp-owner.json (rm -f + rmdir, never -rf). Anything else is kept.
+_wt_tmp_registry_cleanup_dir() {
+  local _outer="${1:-}"
+  [ -n "$_outer" ] || return 0
+  [ -d "$_outer" ] || return 0
+  if [ -n "$(find "$_outer" -mindepth 1 -maxdepth 1 ! -name '.tmp-owner.json' -print -quit 2>/dev/null)" ]; then
+    return 0
+  fi
+  [ -f "$_outer/.tmp-owner.json" ] && rm -f -- "$_outer/.tmp-owner.json"
+  rmdir "$_outer" 2>/dev/null || true
+}
+
+# _wt_tmp_owner_marker_matches <marker> <outer-name> <inner-name> [pid] [task]
+# 0 only when the marker is JSON written by a registration for exactly this
+# outer/inner pair: name=<outer-name> and child=<inner-name> (the fields
+# tmp-owner.py records from --name/--child). When [pid] is given the marker's
+# pid must also equal it (registration passes the dispatcher's $$), which
+# proves this invocation — not a racing process — created the outer. When
+# [task] is given the marker's task must also equal it. Unparsable,
+# missing-field, or mismatched markers never match.
+_wt_tmp_owner_marker_matches() {
+  local marker="${1:-}" outer_name="${2:-}" inner_name="${3:-}" pid="${4:-}" task="${5:-}"
+  [ -n "$marker" ] && [ -n "$outer_name" ] && [ -n "$inner_name" ] || return 1
+  [ -f "$marker" ] && [ ! -L "$marker" ] || return 1
+  node -e '
+    const fs = require("fs");
+    let m;
+    try { m = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); }
+    catch { process.exit(1); }
+    if (!m || typeof m !== "object" || Array.isArray(m)) process.exit(1);
+    if (m.name !== process.argv[2] || m.child !== process.argv[3]) process.exit(1);
+    if (process.argv.length > 4 && process.argv[4] !== "") {
+      if (String(m.pid) !== process.argv[4]) process.exit(1);
+    }
+    if (process.argv.length > 5 && process.argv[5] !== "") {
+      if (String(m.task ?? "") !== process.argv[5]) process.exit(1);
+    }
+    process.exit(0);
+  ' "$marker" "$outer_name" "$inner_name" "$pid" "$task" >/dev/null 2>&1
+}
+
+# Drop a temp-registry outer dir after its inner worktree is gone. Only an
+# outer this registry actually created may go: it must hold .tmp-owner.json
+# whose recorded name/child match this outer/inner pair, and its directory
+# name must equal the inner worktree's name (the registry tool builds
+# root/<name>/<name>). A parent holding an unrelated .tmp-owner.json — even
+# one under a same-shaped name — is never touched; the keep is logged.
+# _wt_tmp_registry_cleanup_outer <inner> [expected-pid] [expected-task]
+# When the caller knows the registration that created the outer (the
+# dispatching process, via its $$ / fleet task, or the WT_TMP_OWNER_PID /
+# WT_TMP_OWNER_TASK globals carried across the detached-child boundary),
+# that identity is verified too: a marker with the right name/child but a
+# different pid/task belongs to another registration and is kept. Callers
+# with no registration identity (an external reaper of an old worktree)
+# keep the outer because ownership cannot be proved.
+_wt_tmp_registry_cleanup_outer() {
+  [ -n "${1:-}" ] || return 0
+  local _outer="$(dirname "$1")"
+  local _expected_pid="${2:-${WT_TMP_OWNER_PID:-}}"
+  local _expected_task="${3:-${WT_TMP_OWNER_TASK:-}}"
+  [ -d "$_outer" ] || return 0
+  [ -n "$_expected_pid" ] || return 0
+  [ -f "$_outer/.tmp-owner.json" ] || return 0
+  [ "$(basename "$_outer")" = "$(basename "$1")" ] || return 0
+  if ! _wt_tmp_owner_marker_matches "$_outer/.tmp-owner.json" "$(basename "$_outer")" "$(basename "$1")" "$_expected_pid" "$_expected_task"; then
+    printf '留著：%s 原因：tmp-owner marker does not prove this registration (name/child/pid/task mismatch)\n' "$_outer" >&2
+    return 0
+  fi
+  _wt_tmp_registry_cleanup_dir "$_outer"
+}
+
 # _wt_read_marker_created_at <marker-file>
 # Prints created_at epoch or empty on failure.
 _wt_read_marker_created_at() {
@@ -395,16 +467,16 @@ _wt_safe_remove_batch() {
     case "$action" in
       REMOVED)
         _WT_SAFE_ACTION["$path"]="removed"
-        _wt_log_removal "$remover" "$path" "$branch" "${site:-safe_remove}" "${lock:-free}" "removed"
+        _wt_log_removal "$remover" "$path" "$branch" "${site:-safe_remove}" "${lock:-free}" "removed" || true
         ;;
       FAILED)
         _WT_SAFE_ACTION["$path"]="failed"
-        _wt_log_removal "$remover" "$path" "$branch" "${site:-safe_remove}" "${lock:-free}" "failed" "$pids"
+        _wt_log_removal "$remover" "$path" "$branch" "${site:-safe_remove}" "${lock:-free}" "failed" "$pids" || true
         ;;
       KEPT|*)
         _WT_SAFE_ACTION["$path"]="kept"
         _wt_announce_kept "$path" "${reasons:-use_unknown}"
-        _wt_log_removal "$remover" "$path" "$branch" "${site:-safe_remove}:${reasons:-use_unknown}" "${lock:-free}" "kept" "$pids"
+        _wt_log_removal "$remover" "$path" "$branch" "${site:-safe_remove}:${reasons:-use_unknown}" "${lock:-free}" "kept" "$pids" || true
         ;;
     esac
   done <<< "$out"
@@ -412,13 +484,15 @@ _wt_safe_remove_batch() {
   return 0
 }
 
-# _wt_log_removal <remover> <path> <branch> <reason> [lock] <outcome> [live_pids]
+# _wt_log_removal <remover> <path> <branch> <reason> [lock] <outcome> [live_pids] [head]
+# Returns the logger's status (0 written, non-zero not written) so pre-delete
+# callers can refuse to delete; legacy callers ignore the status as before.
 _wt_log_removal() {
-  local remover="${1:-worktree-reap.sh}" path="${2:-}" branch="${3:-}" reason="${4:-}" lock="${5:-}" outcome="${6:-failed}" live_pids="${7:-}"
-  local js
+  local remover="${1:-worktree-reap.sh}" path="${2:-}" branch="${3:-}" reason="${4:-}" lock="${5:-}" outcome="${6:-failed}" live_pids="${7:-}" head="${8:-}"
+  local js rc
   [ -n "$path" ] || return 0
   js="$(_wt_removal_log_script)"
-  [ -f "$js" ] || return 0
+  [ -f "$js" ] || return 1
   node "$js" log \
     --remover "$remover" \
     --path "$path" \
@@ -426,8 +500,26 @@ _wt_log_removal() {
     --reason "$reason" \
     ${lock:+--lock "$lock"} \
     --outcome "$outcome" \
-    ${live_pids:+--live-pids "$live_pids"} >/dev/null 2>&1 || true
-  return 0
+    ${live_pids:+--live-pids "$live_pids"} \
+    ${head:+--head "$head"} >/dev/null 2>&1
+  rc=$?
+  return "$rc"
+}
+
+# _wt_head40 <path> — print the worktree's 40-hex HEAD; fail when unreadable.
+_wt_head40() {
+  local h
+  h="$(git -C "$1" rev-parse HEAD 2>/dev/null)" || return 1
+  [[ "$h" =~ ^[0-9a-f]{40}$ ]] || return 1
+  printf '%s' "$h"
+}
+
+# _wt_log_intent <remover> <path> <branch> <reason> [lock] <head>
+# Pre-delete record: succeeds only with a 40-hex head and a written intent row.
+_wt_log_intent() {
+  local remover="${1:-worktree-reap.sh}" path="${2:-}" branch="${3:-}" reason="${4:-}" lock="${5:-}" head="${6:-}"
+  [[ "$head" =~ ^[0-9a-f]{40}$ ]] || return 1
+  _wt_log_removal "$remover" "$path" "$branch" "$reason" "$lock" "intent" "" "$head"
 }
 
 # _wt_record_retention <worktree> <reason> [hours]
@@ -594,7 +686,7 @@ _wt_ensure_config() {
 reap_worktree() {
   local wt="${1:-}"
   local hook_abs="" repo_root hook_rc rm_status rm_stderr managed_tip=""
-  local wt_branch="" wt_lock_state=""
+  local wt_branch="" wt_lock_state="" hook_intent_head="" hook_intent_ok=0
 
   OUTCOME_ORPHAN="${OUTCOME_ORPHAN:-}"
   if [ -z "$wt" ]; then
@@ -631,7 +723,7 @@ reap_worktree() {
        || ! bash "$SELF_DIR/reap-dispatch-worktrees.sh" journal \
       --repo "$repo_root" --root-run-id "$AUTOPILOT_WORKTREE_ROOT_RUN_ID" \
       --path "$wt" >/dev/null 2>&1; then
-      _wt_log_removal "worktree-reap.sh" "$wt" "$wt_branch" "managed_journal_failed" "free" "failed"
+      _wt_log_removal "worktree-reap.sh" "$wt" "$wt_branch" "managed_journal_failed" "free" "failed" || true
       printf 'WARN: managed worktree journal failed; preserving %s\n' "$wt" >&2
       OUTCOME_ORPHAN="$wt"
       return 0
@@ -640,6 +732,15 @@ reap_worktree() {
 
   if [ -n "${TEARDOWN_HOOK:-}" ]; then
     if hook_abs="$(_wt_validate_path "$TEARDOWN_HOOK" "$repo_root")"; then
+      # Record-first: an intent row (with the pre-delete head) must land before
+      # the hook can delete the tree; if it cannot, do not call the hook.
+      if ! hook_intent_head="$(_wt_head40 "$wt")" \
+         || ! _wt_log_intent "worktree-reap.sh" "$wt" "$wt_branch" "teardown_hook_removed" "$wt_lock_state" "$hook_intent_head"; then
+        printf 'WARN: removal record could not be written before teardown hook; preserving %s\n' "$wt" >&2
+        OUTCOME_ORPHAN="$wt"
+        return 0
+      fi
+      hook_intent_ok=1
       # argv exec under timeout; fail-open
       if command -v timeout >/dev/null 2>&1; then
         timeout 120 "$hook_abs" "$wt" >&2
@@ -673,19 +774,30 @@ reap_worktree() {
     )"
     rm_status=$?
     if [ "$hook_removed" -eq 1 ] && [ ! -d "$wt" ]; then
-      _wt_log_removal "worktree-reap.sh" "$wt" "$wt_branch" "teardown_hook_removed" "free" "removed"
+      _wt_log_removal "worktree-reap.sh" "$wt" "$wt_branch" "teardown_hook_removed" "free" "removed" "" "$hook_intent_head" || true
     fi
     if [ "$rm_status" -eq 0 ] && [ -d "$wt" ]; then
       rm_status=1
       rm_stderr="lifecycle controller preserved the managed worktree"
     fi
   else
+    local reap_head="$hook_intent_head"
+    if [ "$hook_intent_ok" -ne 1 ]; then
+      # Record-first: intent (with the pre-delete head) before the delete;
+      # no readable head or no writable record means keep the tree.
+      if ! reap_head="$(_wt_head40 "$wt")" \
+         || ! _wt_log_intent "worktree-reap.sh" "$wt" "$wt_branch" "round_committed_reap" "$wt_lock_state" "$reap_head"; then
+        printf 'WARN: removal record could not be written; preserving %s\n' "$wt" >&2
+        OUTCOME_ORPHAN="$wt"
+        return 0
+      fi
+    fi
     rm_stderr="$(_wt_git_worktree_remove "$wt")"
     rm_status=$?
     if [ "$rm_status" -ne 0 ] && [ -d "$wt" ]; then
-      _wt_log_removal "worktree-reap.sh" "$wt" "$wt_branch" "remove_failed" "$wt_lock_state" "failed"
+      _wt_log_removal "worktree-reap.sh" "$wt" "$wt_branch" "remove_failed" "$wt_lock_state" "failed" "" "$reap_head" || true
     else
-      _wt_log_removal "worktree-reap.sh" "$wt" "$wt_branch" "round_committed_reap" "$wt_lock_state" "removed"
+      _wt_log_removal "worktree-reap.sh" "$wt" "$wt_branch" "round_committed_reap" "$wt_lock_state" "removed" "" "$reap_head" || true
     fi
   fi
 
@@ -693,6 +805,7 @@ reap_worktree() {
     printf 'WARN: worktree remove failed; orphan kept at %s (%s)\n' "$wt" "$rm_stderr" >&2
     OUTCOME_ORPHAN="$wt"
   else
+    _wt_tmp_registry_cleanup_outer "$wt"
     # fully reclaimed (or already gone)
     if [ -n "${WT:-}" ] && [ "$WT" = "$wt" ]; then
       WT=""
@@ -732,6 +845,7 @@ reap_worktree_minimal() {
   wt_branch="$(git -C "$wt" symbolic-ref --quiet --short HEAD 2>/dev/null || true)"
   payload="$(node -e 'process.stdout.write(JSON.stringify({path:process.argv[1],branch:process.argv[2],site:"minimal_abort_reap",lock:"free"}))' "$wt" "$wt_branch")"
   printf '%s\n' "$payload" | _wt_safe_remove_batch "${_wt_repo_root:-${repo:-.}}" fresh-base "${BASE_SHA:-}" "worktree-reap.sh" || true
+  [ ! -d "$wt" ] && _wt_tmp_registry_cleanup_outer "$wt"
   if [ -d "$wt" ]; then
     _wt_append_orphan_path "$wt" || printf 'WARN: cannot record orphan worktree: %s\n' "$wt" >&2
   fi

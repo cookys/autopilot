@@ -1,0 +1,59 @@
+{
+  "plan": "autopilot:project/plans/2026-12-28-tmpowner-fx5.md@18f4b2ce4eed4074401f9acfb9acb065c398cc64#tmpowner-fx5",
+  "plan_base_sha": "18f4b2ce4eed4074401f9acfb9acb065c398cc64",
+  "trio_artifact": "trio-tmpowner-fx5.json",
+  "pm_ruling": "01MAX1NVKCQS3N9JK7ET64NEJD",
+  "note": "PM ruling 01MAX1NVKCQS3N9JK7ET64NEJD: one single-seat SHIP-AS-IS review (of 18f4b2ce4eed4074401f9acfb9acb065c398cc64) counts as implements.",
+  "impl_review": {
+    "reviewer": "agy/gemini-4-neon-high",
+    "verdict": "implements",
+    "mechanism_id": "tmpowner-fx5",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "18f4b2ce4eed4074401f9acfb9acb065c398cc64",
+    "review_verbatim": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=scripts/dispatch-hetero.sh (_wt_allocate, _wt_allocate_mark_owned, _wt_allocate_retry_flat, _wt_die_after_allocate, bwrap re-allocation, _wt_lock_fail, dispatch_detached_run state export), scripts/lib/worktree-reap.sh (_wt_tmp_registry_cleanup_dir, _wt_tmp_owner_marker_matches, _wt_tmp_registry_cleanup_outer, reap_worktree, reap_worktree_minimal), scripts/reap-dispatch-worktrees.sh, and hooks/tests/dispatch-tmp-registry.test.sh; evidence=in-repo dispatches bypass registration unchanged, external dispatches fail-open to flat mktemp paths on missing fleet/tool, non-zero exit, empty output, or multi-line/trailing-blank output, detached children receive all three cleanup helpers and WT_TMP_OWNER_PID/TASK via declare -f/-p, and every deletion path is gated by pre-existence checks (_WT_ALLOCATE_OUTER_PREEXISTED=0), non-symlink JSON marker verification (name, child, pid, task), a non-empty expected pid requirement (keeping external identity-less reapers from deleting unverified outers), and rm -f of only .tmp-owner.json plus rmdir when find reports no other entries, all covered by test cases a-i; conclusion=neither a failing normal dispatch nor a path that deletes files not created by the dispatcher exists in this diff, so no MUST-FIX remains",
+      "raw_log": "/fast/seats-user/tmp/autopilot-dispatch-runs/review-logs/dispatch-review-log-N2GVPi",
+      "error": null,
+      "usage": {
+        "total_tokens": 37068,
+        "input_tokens": 16084,
+        "output_tokens": 20984,
+        "cache_read_tokens": 0,
+        "source": "agy-json"
+      },
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "5ded48802593cff4afb5e5dfd30e296cef0f8c6a11ed4e2a2476b59ffb34484d",
+      "head_sha": "18f4b2ce4eed4074401f9acfb9acb065c398cc64",
+      "read_sha": "18f4b2ce4eed4074401f9acfb9acb065c398cc64",
+      "served_model": null
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "scripts/dispatch-hetero.sh",
+      "mode": "100755",
+      "before": "742054a16122540e88b89b120994f2d988eb7fda",
+      "after": "0149be8826979f4cb9c25075fec7d8512d46fe66"
+    },
+    {
+      "path": "scripts/lib/worktree-reap.sh",
+      "mode": "100755",
+      "before": "a4e560a915debac9c462f636406df0878c2e01e2",
+      "after": "9f9ae1714acd85d3e23f5114ecb20729ab21fb1e"
+    },
+    {
+      "path": "scripts/reap-dispatch-worktrees.sh",
+      "mode": "100755",
+      "before": "efd705f375837726c9eb9825c14fab918502dd3a",
+      "after": "8d9030172acd55f6000c03e967c5463eb667717a"
+    }
+  ]
+}

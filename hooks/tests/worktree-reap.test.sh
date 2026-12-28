@@ -271,4 +271,69 @@ _wt_is_registered_path "$SYM_REPO" "$SYM_BASE/link/other"; assert_eq "$?" 1 "unr
 ln -s "$SYM_BASE/real/wt" "$SYM_BASE/real/wt-alias"
 _wt_is_registered_path "$SYM_REPO" "$SYM_BASE/real/wt-alias"; assert_eq "$?" 1 "final-component symlink is not treated as registered"
 
+# --- 15. record-first: intent row precedes removed, both carry the pre-delete head ---
+R15="$TEST_TMP/r15"; setup_repo "$R15"
+git -C "$R15" worktree add -q "$TEST_TMP/r15-wt" -b b15
+R15_HEAD="$(git -C "$TEST_TMP/r15-wt" rev-parse HEAD)"
+run_reap "$R15" reap_worktree "$TEST_TMP/r15-wt"
+[ ! -d "$TEST_TMP/r15-wt" ] || fail "15: worktree should be removed"
+node - "$XDG_RUNTIME_DIR/autopilot/worktree-removals.jsonl" "$TEST_TMP/r15-wt" "$R15_HEAD" <<'NODE'
+const fs = require('fs');
+const rows = fs.readFileSync(process.argv[2], 'utf8').trim().split('\n').map((l) => JSON.parse(l))
+  .filter((r) => r.path === process.argv[3]);
+if (rows.length < 2 || rows[rows.length - 2].outcome !== 'intent' || rows[rows.length - 1].outcome !== 'removed') process.exit(1);
+if (rows[rows.length - 2].head !== process.argv[4] || rows[rows.length - 1].head !== process.argv[4]) process.exit(1);
+NODE
+assert_eq "$?" "0" "15: intent precedes removed and both carry the 40-hex pre-delete head"
+
+# --- 16. unwritable removal-record dir: tree is kept, not deleted ---
+R16="$TEST_TMP/r16"; setup_repo "$R16"
+git -C "$R16" worktree add -q "$TEST_TMP/r16-wt" -b b16
+BLOCKED_XDG="$TEST_TMP/blocked-xdg"; mkdir -p "$BLOCKED_XDG"
+printf 'blocker\n' > "$BLOCKED_XDG/autopilot"
+export XDG_RUNTIME_DIR="$BLOCKED_XDG"
+OUTCOME_ORPHAN=""
+run_reap "$R16" reap_worktree "$TEST_TMP/r16-wt"
+assert_eq "$OUTCOME_ORPHAN" "$TEST_TMP/r16-wt" "16: unwritable removal record keeps the tree as orphan"
+[ -d "$TEST_TMP/r16-wt" ] || fail "16: worktree must survive when the intent record cannot be written"
+export XDG_RUNTIME_DIR="$TEST_TMP/xdg-runtime"
+
+
+# --- 17. set -e: pre-delete record lands, post-delete record blocked by a live
+# lock owner -> reap still runs to completion (exit 0, tree gone) --------------
+R17="$TEST_TMP/r17"; setup_repo "$R17"
+git -C "$R17" worktree add -q "$TEST_TMP/r17-wt" -b b17
+sleep 30 & R17_SLEEP_PID=$!
+R17_STAT="$(< /proc/$R17_SLEEP_PID/stat)"
+R17_AFTER="${R17_STAT##*) }"
+set -- $R17_AFTER
+R17_START="${20}"
+# The hook runs after the intent row and before the delete: it plants a lock
+# owned (by pid+starttime) by the live sleeper, so the post-delete record fails.
+printf '#!/bin/sh\nprintf %%s "{\\"pid\\":%s,\\"start\\":\\"%s\\"}\\n" > "%s/autopilot/worktree-removals.jsonl.lock"\n' \
+  "$R17_SLEEP_PID" "$R17_START" "$XDG_RUNTIME_DIR" > "$R17/hook.sh"
+chmod +x "$R17/hook.sh"
+( set -e
+  cd "$R17" || exit 1
+  TEARDOWN_CONFIG_LOADED=1
+  TEARDOWN_HOOK="$R17/hook.sh"
+  OUTCOME_ORPHAN="preset"; WT="$TEST_TMP/r17-wt"
+  reap_worktree "$TEST_TMP/r17-wt" )
+R17_RC=$?
+R17_LOCK="$XDG_RUNTIME_DIR/autopilot/worktree-removals.jsonl.lock"
+if [ ! -f "$R17_LOCK" ] || ! grep -q "\"pid\":$R17_SLEEP_PID" "$R17_LOCK"; then
+  fail "17: the live owner's lock must still be there"
+fi
+node - "$XDG_RUNTIME_DIR/autopilot/worktree-removals.jsonl" "$TEST_TMP/r17-wt" <<'NODE'
+const fs = require('fs');
+const rows = fs.readFileSync(process.argv[2], 'utf8').trim().split('\n').map((l) => JSON.parse(l))
+  .filter((r) => r.path === process.argv[3]);
+if (rows.some((r) => r.outcome === 'removed')) process.exit(1);
+NODE
+assert_eq "$?" "0" "17: the blocked post-delete record never landed as removed"
+kill "$R17_SLEEP_PID" 2>/dev/null || true
+rm -f "$R17_LOCK"
+assert_eq "0" "$R17_RC" "17: reap_worktree completes under set -e despite a blocked post-delete record"
+[ ! -d "$TEST_TMP/r17-wt" ] || fail "17: worktree should be removed despite the blocked post-delete record"
+
 finalize_test

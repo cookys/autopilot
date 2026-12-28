@@ -184,6 +184,12 @@ ORIG_ARGS=("$@")
 # absent/rejected file = no-op → the cc-shim precondition fires normally). Loaded BEFORE any
 # env consumption. Contract stays AUTOPILOT_ENDPOINT_<NAME>_* env vars.
 _AUTHOR_SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
+# 01MAY3M5MHDSBVBNB6X6K65ZMS: which backend ACTUALLY answered, read from the relay's x-backend
+# record. RECORD ONLY on this rail — an unknown or stand-in backend is reported (x_backend null /
+# the value) but never blocks an authoring dispatch. Empty on every non-local path, which keeps
+# that result's key set byte-identical.
+AUTHOR_X_BACKEND=""
+AUTHOR_X_BACKEND_ATTEMPTED=0
 # Fleet-Task 01MAHJ9DHE0ZHNA2NJV09P8M1R: an ambient GIT_DIR (a linked worktree's hooks,
 # `!` aliases, `rebase --exec`) or GIT_WORK_TREE makes every git call in this rail answer
 # a different repo than the cwd the gate is asked about. Clear the repo-selecting GIT_*
@@ -772,6 +778,23 @@ emit_result() {
     # The endpoint is whatever the routing table's implementer row resolved to, not a literal.
     extra_fields="${extra_fields}, \"resolved_runner\": \"cc-shim\", \"endpoint\": \"$(json_escape "${ENDPOINT:-}")\""
   fi
+  # 01MAY3M5MHDSBVBNB6X6K65ZMS: read the answering backend off the relay record, then emit it.
+  # Emitted ONLY on a local-gateway path; every other result keeps its exact key set. This rail
+  # records and never blocks — the review rail is the one that refuses on an invalid backend.
+  if [ "${AUTHOR_X_BACKEND_ATTEMPTED:-0}" = "1" ]; then
+    if declare -F local_gateway_backend_verdict >/dev/null 2>&1; then
+      local_gateway_relay_stop
+      local_gateway_backend_verdict
+      AUTHOR_X_BACKEND="$LGW_X_BACKEND"
+    else
+      AUTHOR_X_BACKEND=""
+    fi
+    if [ -n "$AUTHOR_X_BACKEND" ]; then
+      extra_fields="${extra_fields}, \"x_backend\": \"$(json_escape "$AUTHOR_X_BACKEND")\""
+    else
+      extra_fields="${extra_fields}, \"x_backend\": null"
+    fi
+  fi
   # usage: only a runner that measured it sets AUTHOR_USAGE_JSON (the agy rail: the envelope's own
   # usage object, or null when it could not be read); every other runner emits no usage field at all.
   local _au_usage=""
@@ -788,7 +811,7 @@ emit_result() {
   if [ -n "${AUTHOR_STARTED_EPOCH:-}" ] && { [ "$status" != "precondition_failed" ] || [ -n "${AUTHOR_USAGE_STARTED:-}" ]; }; then
     local _au_role="${AUTOPILOT_DISPATCH_ROLE:-author}"
     printf '%s' "$_au_json" | node "$_AUTHOR_SELF_DIR/lib/dispatch-usage.js" append --from-result - --role "$_au_role" \
-      --run-id "${AUTHOR_RUN_ID:-}" --parent-run-id "${LINEAGE_PARENT:-}" --root-run-id "${LINEAGE_ROOT:-}" \
+      --size "${DISPATCH_SIZE_VALUE:-}" --run-id "${AUTHOR_RUN_ID:-}" --parent-run-id "${LINEAGE_PARENT:-}" --root-run-id "${LINEAGE_ROOT:-}" \
       --started-at "${AUTHOR_STARTED_EPOCH:-}" --endpoint "${ENDPOINT:-}" \
       --provider-session-id "${CHILD_SESSION_ID:-}" || true
     if [ -n "${AUTHOR_FLEET_TASK_ID:-}" ]; then
@@ -1297,7 +1320,7 @@ process.stdout.write(level);
 NODE
 )" || level=''
   if [ -n "$level" ]; then
-    die_precondition "active session-mode=$level blocks non-strict dispatch (repo=$consumed_repo). To run a non-strict dispatch in this session, prefix that one command with: AUTOPILOT_SESSION_MODE_DIR=\$(mktemp -d -t dispatch-author.XXXXXX)"
+    die_precondition "active session-mode=$level blocks non-strict dispatch (repo=$consumed_repo). To run a non-strict dispatch in this session, prefix that one command with: AUTOPILOT_SESSION_MODE_DIR=\$(mktemp -d)"
   fi
 }
 
@@ -1832,6 +1855,24 @@ if [[ -n "$ENDPOINT" ]]; then
     ANTHROPIC_BASE_URL="$EP_URL"
     ANTHROPIC_TOKEN_ENV="$EP_TOKEN_ENV"
   fi
+  # 01MAY3M5MHDSBVBNB6X6K65ZMS — RECORD ONLY, never blocks. A local gateway can name a stand-in
+  # behind the requested model, and the gateway response header x-backend is the only trustworthy
+  # signal of which backend answered (served_model comes from the executor's own transcript).
+  # cc-shim makes the HTTP call inside a subprocess, so the header is unreachable from here: route
+  # the child through the per-dispatch loopback relay, which records it. The endpoint URL stays the
+  # recorded one; only the child env sees the relay. A failed start leaves the header unobtainable
+  # and the result records x_backend null — the implementer rail records that, it does not refuse.
+  _AUTHOR_RELAY_BASE_URL=""
+  _AUTHOR_ORIG_BASE_URL="${ANTHROPIC_BASE_URL:-}"
+  if [[ "$RUNNER" = "cc-shim" && -n "$ENDPOINT" ]] && local_sandbox_endpoint_listed "$ENDPOINT" 2>/dev/null; then
+    AUTHOR_X_BACKEND_ATTEMPTED=1
+    # shellcheck source=lib/local-gateway-relay.sh
+    . "$_AUTHOR_SELF_DIR/lib/local-gateway-relay.sh"
+    if local_gateway_relay_start "${ANTHROPIC_BASE_URL:-}"; then
+      _AUTHOR_RELAY_BASE_URL="$LGW_RELAY_URL"
+      export ANTHROPIC_BASE_URL="$_AUTHOR_RELAY_BASE_URL"
+    fi
+  fi
   unset _ep_json
 fi
 
@@ -1942,6 +1983,20 @@ PROMPT_FILE_ORIG="${PROMPT_FILE_ORIG:-$PROMPT_FILE}"
 AUTHOR_FLEET_TASK_ID="$(node "$_AUTHOR_SELF_DIR/lib/fleet-task-ref.js" resolve-parent ${FLEET_TASK_ARG:+--fleet-task "$FLEET_TASK_ARG"} --prompt-file "${PROMPT_FILE_ORIG:-$PROMPT_FILE}" 2>/dev/null || true)"
 declare -F dispatch_export_attribution >/dev/null 2>&1 && dispatch_export_attribution "${PROMPT_FILE_ORIG:-$PROMPT_FILE}" # child cost rows inherit lane + fleet task
 [ -z "${AUTHOR_FLEET_TASK_ID:-}" ] || export AUTOPILOT_FLEET_TASK="$AUTHOR_FLEET_TASK_ID"
+# Every dispatch records a size (task 01MASSMV6GZ231ZP3GB69SF3RZ): the task book first
+# (the brief header the resolver reads), then the task ticket; when neither names one the
+# record says "unknown" with one stderr line. The dispatch is never blocked by it.
+DISPATCH_SIZE_VALUE=""
+if declare -F dispatch_size_value >/dev/null 2>&1; then
+  DISPATCH_SIZE_VALUE="$(dispatch_size_value "${PROMPT_FILE_ORIG:-$PROMPT_FILE}")"
+fi
+if [ -z "${DISPATCH_SIZE_VALUE:-}" ] && declare -F dispatch_task_size >/dev/null 2>&1; then
+  DISPATCH_SIZE_VALUE="$(dispatch_task_size "${AUTHOR_FLEET_TASK_ID:-}")"
+fi
+if [ -z "${DISPATCH_SIZE_VALUE:-}" ]; then
+  DISPATCH_SIZE_VALUE="unknown"
+  printf '%s\n' "dispatch-author: no size from the task book or the task ticket; recording size=unknown" >&2
+fi
 # Lineage — same env names as dispatch-hetero.sh. parent/root JSON null and depth 0
 # when the corresponding env is unexported; with a parent, root falls back to parent.
 LINEAGE_PARENT="${AUTOPILOT_PARENT_RUN_ID:-}"
@@ -2022,7 +2077,7 @@ write_author_manifest() {
   local _rk_ident="$REPO_IDENTITY_FIELDS, \"mount_containment\": \"$(worker_mount_manifest_value)\""
   [ "${ROLE_KIT_ACTIVE:-0}" -eq 1 ] && _rk_ident="$_rk_ident, \"role_kit\": $ROLE_KIT_JSON"
   [ -n "${PACE_CHOICE_JSON:-}" ] && _rk_ident="$_rk_ident, \"pace_choice\": $PACE_CHOICE_JSON"
-  declare -F dispatch_attr_fields >/dev/null 2>&1 && _rk_ident="$_rk_ident$(dispatch_attr_fields "${PROMPT_FILE_ORIG:-$PROMPT_FILE}" "${AUTHOR_PUBLIC_RUNNER:-$RUNNER}" "${ENDPOINT:-}")"
+  declare -F dispatch_attr_fields >/dev/null 2>&1 && _rk_ident="$_rk_ident$(dispatch_attr_fields "${PROMPT_FILE_ORIG:-$PROMPT_FILE}" "${AUTHOR_PUBLIC_RUNNER:-$RUNNER}" "${ENDPOINT:-}" "" "" "${DISPATCH_SIZE_VALUE:-}")"
   [[ "${LOCAL_RUNNER:-0}" -eq 1 ]] && _rk_ident="$_rk_ident, \"resolved_runner\": \"cc-shim\""
   # knowledge_lookup (Fleet-Task 01MAKR8EC7GDBWZSNM3TE6X9GZ): the one-line verdict the
   # attach tool printed (attached / engine_not_allowed / scan_hit / timeout / too_large /
@@ -2566,6 +2621,18 @@ elif [[ "$RUNNER" = "cc-shim" ]]; then
   # dispatch-review.sh). LOCAL_LANE is only set for listed endpoints, so a cloud
   # endpoint keeps the header scrub with no x-lane.
   [ -z "${LOCAL_LANE:-}" ] || _FT_HEADER="${_FT_HEADER:+${_FT_HEADER}$'\n'}x-lane: ${LOCAL_LANE}"
+  # x-fleet-seat: the gateway also records which seat is in use. One shared lib
+  # call, listed endpoints only (LOCAL_LANE is set exactly when x-lane above was
+  # sent); the lib prints the line or nothing and always exits 0. '' (unknown
+  # seat) -> the header stays byte-identical to the x-lane-only form. The seat
+  # name is not printed, like the lane.
+  if [ -n "${LOCAL_LANE:-}" ]; then
+    _author_lane_seat="$(node "$_AUTHOR_SELF_DIR/lib/fleet-task-header.js" --seat)"
+    if [ -n "$_author_lane_seat" ]; then
+      _FT_HEADER="${_FT_HEADER}"$'\n'"$_author_lane_seat"
+    fi
+    unset _author_lane_seat
+  fi
   # Prompt is fed with < "$4" inside the exec'd child. Do not redirect this timeout's stdin.
   _LOCAL_ENV=()
   if [[ "${LOCAL_RUNNER:-0}" -eq 1 ]]; then

@@ -2617,6 +2617,11 @@ run_impl() { # <prompt-file> [extra impl args...] — sets IMPL_* from one dispa
   elif [ "$IMPL_RC" -eq 0 ] && [ "$IMPL_STATUS" = "verify_timeout" ] && [ -n "$COMMIT" ]; then
     IMPL_STEP_STATUS="verify_timeout"
     IMPL_PROCEEDS=1
+  elif [ "$IMPL_STATUS" = "no_matching_test" ] || [ "$IMPL_STATUS" = "verify_env_error" ] || [ "$IMPL_STATUS" = "verify_inconclusive" ]; then
+    # The three "not verified" verdicts: the commit landed but tip verify could not judge
+    # it. Record the status as-is; no review this round and no impl_failed on the record.
+    IMPL_STEP_STATUS="$IMPL_STATUS"
+    IMPL_PROCEEDS=0
   elif [ "$IMPL_STATUS" = "lane_busy" ]; then
     IMPL_STEP_STATUS="impl_failed"
   elif [ "$IMPL_RC" -ne 0 ]; then

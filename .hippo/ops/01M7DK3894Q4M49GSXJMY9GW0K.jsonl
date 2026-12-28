@@ -8,3 +8,4 @@
 {"op_id":"01M7DK3895DYZR5M2G4ET893EA","actor":"import/autopilot-backlog","at":"2026-11-13T10:21:25.000Z","kind":"set","field":"tags/trigger:ready","value":true,"supersedes":[],"create_nonce":"042460d48f38d83d7a65f0e6d2796860"}
 {"op_id":"01M7DK3895DYZR5M2G4ET893EB","actor":"import/autopilot-backlog","at":"2026-11-13T10:21:25.000Z","kind":"set","field":"visibility","value":"internal","supersedes":[],"create_nonce":"042460d48f38d83d7a65f0e6d2796860"}
 {"op_id":"01M7DK3895DYZR5M2G4ET893EC","actor":"import/autopilot-backlog","at":"2026-11-13T10:21:25.000Z","kind":"body","body_sha":"sha256:243218f811ce9b92d924b4466cce1e9d84a0dca0cc1d96cf39b36eec32707db7","supersedes":[],"create_nonce":"042460d48f38d83d7a65f0e6d2796860"}
+{"op_id":"01MAW6B6DRRE2RJDD0KD9ZEPH9","actor":"seat/project-record","at":"2026-12-27T16:46:35.960Z","kind":"close","field":"status","value":"done","supersedes":["01M7DK3894Q4M49GSXJMY9GW0P"],"create_nonce":"042460d48f38d83d7a65f0e6d2796860"}

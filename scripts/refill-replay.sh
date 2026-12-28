@@ -322,6 +322,12 @@ printf '%s\n' '{"runner":"local","model":"qwen4-a3b"}'
 STUB
 chmod +x "$SB_STUB/resolve"
 
+# The --target round clamps the cap to the local gateway's free slots (01MATKAC9X5G9PBB9PMWDXQ44C).
+# A wide-open slots stub (the module's own AUTOPILOT_LOCAL_SLOTS_CMD seam) leaves every replay
+# verdict exactly as before; an unreadable read would refuse every pinned admission.
+printf '%s\n' '{"free":99,"draining":false}' > "$SB_STUB/gw-slots.json"
+export AUTOPILOT_LOCAL_SLOTS_CMD="cat \"$SB_STUB/gw-slots.json\""
+
 # ---- 7. the environment: sandbox HOME/state/tmp only, never the caller's ----------------------------------------
 export HOME="$SB_HOME"
 export AUTOPILOT_HOME="$SB_HOME"

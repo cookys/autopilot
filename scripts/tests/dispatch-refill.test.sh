@@ -344,7 +344,7 @@ assert_file_absent "$HOME/taskargs" 'the result_reported refusal runs no ticket-
 cat > "$AUTOPILOT_FLEET_BIN" <<'STUB'
 #!/usr/bin/env bash
 case "$1 $2" in
- 'tasks --assignee') echo '[{"task_id":"01BBBBBBBBBBBBBBBBBBBBBBBB","state":"open","priority":"P1","title":"lane busy fixture"}]' ;;
+ 'tasks --assignee') echo '[{"task_id":"01BBBBBBBBBBBBBBBBBBBBBBBB","state":"open","priority":"P1","title":"lane busy fixture","refill_ok":true}]' ;;
  'lock acquire') echo "acquired: $3" ;;
  'lock release') echo "released: $3" ;;
  'task show') echo '{"title":"test","state":"open","waiting_on":null,"refill_ok":true}' ;;
@@ -632,6 +632,13 @@ printf '%s\n' "$task" >> "$HOME/target-calls"
 STUB
 chmod +x "$DISPATCH_REFILL_TICKET_RUN"
 echo '{"runner":"local","model":"qwen-local"}' > "$HOME/route"
+# The target round reads the local gateway's free slots through the ONE slots reader
+# (scripts/lib/local-impl-slot.js). The stub rides the module's own cmd seam; the default
+# 9 free slots leaves every pre-existing cap assertion untouched. Individual cases rewrite
+# the file (or export a failing command) to exercise the bound.
+GW_SLOTS_JSON="$TEST_TMP/gw-slots.json"
+printf '%s\n' '{"free":9,"draining":false}' > "$GW_SLOTS_JSON"
+export AUTOPILOT_LOCAL_SLOTS_CMD="cat \"$GW_SLOTS_JSON\""
 rm -f "$HOME/target-calls" "$AUTOPILOT_STATE_DIR/refill-census.jsonl" "$AUTOPILOT_STATE_DIR/refill-sweep-starts.jsonl" "$AUTOPILOT_STATE_DIR/refill-sweep-failures.jsonl"
 rm -rf "$AUTOPILOT_STATE_DIR/refill-leases"
 # ---- target-below-target: a seat below its target starts up to the water level, no further -------------
@@ -863,6 +870,134 @@ fi
 wait_lines "$HOME/target-calls" 1 || fail 'target-race (last slot): the free slot was never taken'
 assert_eq "$(grep -c . "$HOME/target-calls")" '1' 'target-race (last slot): exactly one run of the contested ticket (active <= N)'
 assert_eq "$(grep -c '"seat":"t-race"' "$AUTOPILOT_STATE_DIR/refill-census.jsonl")" '2' 'target-race (last slot): both entries wrote their census row'
+# ---- target-gateway-slots: the cap also clamps to the local gateway's free slots (01MATKAC9X5G9PBB9PMWDXQ44C)
+# cap = min(max(0, N - active - reserved), S, free). The free count comes from the ONE slots
+# reader (scripts/lib/local-impl-slot.js) over the module's own AUTOPILOT_LOCAL_SLOTS_CMD seam;
+# an unreadable read refuses the round (slots_unreadable, fail closed) and a free 0 is a full
+# gateway (slots_full). Negative controls: free 0 and an unreadable read must both stop the round.
+GS1="01T${T22}X" ; GS2="01T${T22}Y" ; GS3="01T${T22}Z"
+install_target_fleet "[{\"task_id\":\"$GS1\",\"title\":\"test\",\"state\":\"open\",\"priority\":\"P0\",\"refill_ok\":true},{\"task_id\":\"$GS2\",\"title\":\"test\",\"state\":\"open\",\"priority\":\"P1\",\"refill_ok\":true},{\"task_id\":\"$GS3\",\"title\":\"test\",\"state\":\"open\",\"priority\":\"P2\",\"refill_ok\":true}]"
+: > "$AUTOPILOT_STATE_DIR/refill-census.jsonl" ; rm -f "$HOME/target-calls"
+# (a) free 1: three eligible, target 5, slots 4 -> the gateway's single free slot caps the round.
+printf '%s\n' '{"free":1,"draining":false}' > "$GW_SLOTS_JSON"
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat t-gw-a --repo-root "$TEST_TMP/repo" --target 5 --slots 4 2>&1)"; rc=$?
+assert_eq "$rc" '0' 'target-gateway (free 1): the round exits 0'
+assert_contains "$out" 'active=0 reserved=0 eligible=3 cap=1 started=1' 'target-gateway (free 1): the gateway free count caps the round, not S'
+assert_contains "$out" "ids=$GS1" 'target-gateway (free 1): exactly the first ticket starts'
+wait_lines "$HOME/target-calls" 1 || fail 'target-gateway (free 1): the start never ran'
+lease_gone || fail 'target-gateway (free 1): the lease never ended'
+# (b) reverse control: free 0 is a full gateway — nothing starts, the census names slots_full.
+printf '%s\n' '{"free":0,"draining":false}' > "$GW_SLOTS_JSON"
+: > "$AUTOPILOT_STATE_DIR/refill-census.jsonl" ; rm -f "$HOME/target-calls"
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat t-gw-b --repo-root "$TEST_TMP/repo" --target 5 --slots 4 --dry-run 2>&1)"; rc=$?
+assert_eq "$rc" '0' 'target-gateway (free 0): the round exits 0'
+assert_contains "$out" 'cap=0 started=0 reason=slots_full' 'target-gateway (free 0): a full gateway starts nothing'
+assert_file_absent "$HOME/target-calls" 'target-gateway (free 0): nothing reached ticket-run'
+# The pinned admission rides the same bound: a full gateway refuses the pin too.
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat t-gw-b --repo-root "$TEST_TMP/repo" --target 5 --slots 4 --task "$GS1" 2>&1)"; rc=$?
+assert_eq "$rc" '0' 'target-gateway (pinned, free 0): the round exits 0'
+assert_contains "$out" 'TARGET_NOT_STARTED reason=slots_full' 'target-gateway (pinned, free 0): the pin is refused with the gateway reason'
+# (c) reverse control: an unreadable gateway refuses the whole round — slots_unreadable.
+printf '%s\n' 'not json' > "$GW_SLOTS_JSON"
+: > "$AUTOPILOT_STATE_DIR/refill-census.jsonl" ; rm -f "$HOME/target-calls"
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat t-gw-c --repo-root "$TEST_TMP/repo" --target 5 --slots 4 --dry-run 2>&1)"; rc=$?
+assert_eq "$rc" '0' 'target-gateway (unreadable): the round exits 0'
+assert_contains "$out" 'cap=0 started=0 reason=slots_unreadable' 'target-gateway (unreadable): an unreadable free count starts nothing (fail closed)'
+assert_contains "$(cat "$AUTOPILOT_STATE_DIR/refill-census.jsonl")" '"reason":"slots_unreadable"' 'target-gateway (unreadable): the census row names it'
+assert_file_absent "$HOME/target-calls" 'target-gateway (unreadable): nothing reached ticket-run'
+# (e) two eligible tickets, gateway free 1: the first starts, the second names
+# slots_full — an eligible ticket the cap leaves behind is never silent.
+printf '%s\n' '{"free":1,"draining":false}' > "$GW_SLOTS_JSON"
+: > "$AUTOPILOT_STATE_DIR/refill-census.jsonl" ; rm -f "$HOME/target-calls"
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat t-gw-e --repo-root "$TEST_TMP/repo" --target 5 --slots 4 --dry-run 2>&1)"; rc=$?
+assert_eq "$rc" '0' 'target-gateway (free 1, two eligible): the round exits 0'
+assert_contains "$out" 'eligible=3 cap=1 started=1' 'target-gateway (free 1, two eligible): the gateway caps the round'
+assert_contains "$out" "skip task=$GS2 reason=slots_full" 'target-gateway (free 1, two eligible): the second eligible ticket names slots_full'
+assert_contains "$out" "skip task=$GS3 reason=slots_full" 'target-gateway (free 1, two eligible): the third eligible ticket names slots_full'
+assert_not_contains "$out" "skip task=$GS1" 'target-gateway (free 1, two eligible): the started ticket gets no skip line'
+assert_file_absent "$HOME/target-calls" 'target-gateway (free 1, two eligible): dry-run starts nothing'
+# (f) the pinned admission names its capacity refusal on stderr too. The
+# free-1 admission writes a reservation for GS1 that stays in the lease store
+# (the caller would consume it), so the free-0 refusal below clears it first —
+# otherwise the round refuses on record_held, not on the gateway.
+printf '%s\n' '{"free":1,"draining":false}' > "$GW_SLOTS_JSON"
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat t-gw-f --repo-root "$TEST_TMP/repo" --target 5 --slots 4 --task "$GS1" 2>&1)"; rc=$?
+assert_eq "$rc" '0' 'target-gateway (pinned, free 1): the round exits 0'
+assert_contains "$out" 'TARGET_ADMITTED=1' 'target-gateway (pinned, free 1): the pin is admitted when the gateway has room'
+rm -rf "$AUTOPILOT_STATE_DIR/refill-leases"
+printf '%s\n' '{"free":0,"draining":false}' > "$GW_SLOTS_JSON"
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat t-gw-f --repo-root "$TEST_TMP/repo" --target 5 --slots 4 --task "$GS1" 2>&1)"; rc=$?
+assert_eq "$rc" '0' 'target-gateway (pinned, free 0): the round exits 0'
+assert_contains "$out" 'TARGET_NOT_STARTED reason=slots_full' 'target-gateway (pinned, free 0): the pin is refused with the gateway reason'
+assert_contains "$out" "skip task=$GS1 reason=slots_full" 'target-gateway (pinned, free 0): the refused pin names slots_full on stderr'
+printf '%s\n' '{"free":9,"draining":false}' > "$GW_SLOTS_JSON"
+# (d) the active count is THIS script's own lease store: a foreign dispatch (a manual run
+# manifest, a dispatch-ticket job whose status is running) raises neither active nor the cap.
+printf '%s\n' '{"free":9,"draining":false}' > "$GW_SLOTS_JSON"
+mkdir -p "$AUTOPILOT_DISPATCH_RUNS_DIR"
+printf '%s\n' '{"fleet_task":"01ZZZZZZZZZZZZZZZZZZZZZZZZ","run_id":"manual-1","pid":'"$$"'}' > "$AUTOPILOT_DISPATCH_RUNS_DIR/manual-run.manifest.json"
+printf '%s\n' '{"terminal":"running","pid":'"$$"'}' > "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-01ZZZZZZZZZZZZZZZZZZZZZZZZ.json"
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat t-gw-d --repo-root "$TEST_TMP/repo" --target 5 --slots 4 --dry-run 2>&1)"; rc=$?
+assert_eq "$rc" '0' 'target-gateway (foreign locks): the round exits 0'
+assert_contains "$out" 'active=0 reserved=0 eligible=3 cap=4' 'target-gateway (foreign locks): manual/foreign dispatches count into neither active nor the cap'
+rm -f "$AUTOPILOT_DISPATCH_RUNS_DIR/manual-run.manifest.json" "$AUTOPILOT_DISPATCH_RUNS_DIR/dispatch-ticket-01ZZZZZZZZZZZZZZZZZZZZZZZZ.json"
+# (g) an unpinned round with no eligible tickets never reads the gateway:
+# the queue is readable, the water level leaves headroom, and the gateway
+# answer is unreadable. Nothing could have started, so the census names
+# no_eligible — not slots_unreadable. The counting slots cmd proves the
+# read was skipped, not merely tolerated when it fails.
+printf '%s\n' 'not json' > "$GW_SLOTS_JSON"
+export AUTOPILOT_LOCAL_SLOTS_CMD='{ echo x >> "$HOME/gw-calls"; cat "$GW_SLOTS_JSON"; }'
+# One marked row that is ineligible (state waiting): the prescan sees an
+# opted-in ticket and lets the round through, the eligibility filter drops
+# it, and eligible=0 is reached with headroom to spare.
+install_target_fleet "[{\"task_id\":\"$GS1\",\"title\":\"test\",\"state\":\"waiting\",\"priority\":\"P0\",\"refill_ok\":true}]"
+# The prescan reads `task list` first; stub it to the same marked row so the
+# round is not cut short by the no-optin early exit before the cap logic.
+sed -i "s|\*) exit 0 ;;| 'task list') echo '[{\\\"task_id\\\":\\\"$GS1\\\",\\\"title\\\":\\\"test\\\",\\\"state\\\":\\\"waiting\\\",\\\"priority\\\":\\\"P0\\\",\\\"refill_ok\\\":true}]' ;; \\n  *) exit 0 ;;|" "$AUTOPILOT_FLEET_BIN"
+grep -q "'task list'" "$AUTOPILOT_FLEET_BIN" || fail 'target-gateway (empty queue): prescan stub was not installed'
+rm -f "$HOME/gw-calls" "$HOME/target-calls"
+: > "$AUTOPILOT_STATE_DIR/refill-census.jsonl"
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat t-gw-g --repo-root "$TEST_TMP/repo" --target 5 --slots 4 --dry-run 2>&1)"; rc=$?
+assert_eq "$rc" '0' 'target-gateway (empty queue): the round exits 0'
+assert_contains "$out" 'eligible=0 cap=4 started=0 reason=no_eligible' 'target-gateway (empty queue): no eligible tickets, an unreadable gateway does not mask it'
+assert_not_contains "$out" 'slots_unreadable' 'target-gateway (empty queue): the gateway failure never surfaces'
+assert_contains "$(cat "$AUTOPILOT_STATE_DIR/refill-census.jsonl")" '"reason":"no_eligible"' 'target-gateway (empty queue): the census row names no_eligible'
+assert_file_absent "$HOME/gw-calls" 'target-gateway (empty queue): the gateway is not read at all'
+assert_file_absent "$HOME/target-calls" 'target-gateway (empty queue): nothing reached ticket-run'
+# Restore the plain slots seam: the counting cmd only matters for (g).
+export AUTOPILOT_LOCAL_SLOTS_CMD="cat \"$GW_SLOTS_JSON\""
+printf '%s\n' '{"free":9,"draining":false}' > "$GW_SLOTS_JSON"
+# ---- target-skip-lines: every filtered candidate names its reason (01MATKAC9X5G9PBB9PMWDXQ44C) ----------
+# The known case: a list-marked-yes ticket vanished from the round with NO output. The silent
+# paths were the record-hold filter, the slot-occupancy filter, and the merged-check tail of
+# candidate_is_startable. Each shape must print refill: skip task=<id> reason=<...> on stderr;
+# on the pre-fix code every assertion below is red (the tickets filter with no line at all).
+SL1="01T${T22}0" ; SL2="01T${T22}6" ; SL3="01T${T22}7"
+SL_REPO="$TEST_TMP/repo-skip-lines"
+mkdir -p "$SL_REPO"
+git -C "$SL_REPO" init -q -b develop
+git -C "$SL_REPO" -c user.name=test -c user.email=t@t commit -q --allow-empty -m initial
+git -C "$SL_REPO" -c user.name=test -c user.email=t@t commit -q --allow-empty -m "landed work
+
+Fleet-Task: $SL1"
+git -C "$SL_REPO" update-ref refs/remotes/origin/develop HEAD
+git -C "$SL_REPO" -c user.name=test -c user.email=t@t checkout -q -b fix/sl3-tip
+git -C "$SL_REPO" -c user.name=test -c user.email=t@t commit -q --allow-empty -m "tip work
+
+Fleet-Task: $SL3"
+install_target_fleet "[{\"task_id\":\"$SL1\",\"title\":\"test\",\"state\":\"open\",\"priority\":\"P0\",\"refill_ok\":true},{\"task_id\":\"$SL2\",\"title\":\"test\",\"state\":\"open\",\"priority\":\"P1\",\"refill_ok\":true},{\"task_id\":\"$SL3\",\"title\":\"test\",\"state\":\"open\",\"priority\":\"P2\",\"refill_ok\":true}]"
+mkdir -p "$AUTOPILOT_STATE_DIR/refill-leases"
+printf '%s\n' '{"task_id":"'"$SL2"'","attempt_id":"live-sl2","stage":"running","lease_until":'"$(( $(date +%s) + 6000 ))"',"pid":'"$$"',"seat":"t-skip"}' > "$AUTOPILOT_STATE_DIR/refill-leases/$SL2.json"
+: > "$AUTOPILOT_STATE_DIR/refill-census.jsonl" ; rm -f "$HOME/target-calls"
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat t-skip --repo-root "$SL_REPO" --target 2 --dry-run 2>&1)"; rc=$?
+assert_eq "$rc" '0' 'target-skip-lines: the round exits 0'
+assert_contains "$out" "skip task=$SL1 reason=already_merged" 'target-skip-lines: the merged ticket names already_merged (the known-case shape)'
+assert_contains "$out" "skip task=$SL2 reason=record_held" 'target-skip-lines: the held ticket names record_held'
+assert_contains "$out" "skip task=$SL3 reason=slot_occupied" 'target-skip-lines: the tipped ticket names slot_occupied'
+assert_contains "$out" 'active=1 reserved=0 eligible=0 cap=1 started=0 reason=no_eligible' 'target-skip-lines: nothing is eligible and nothing starts (SL2 counts into active)'
+assert_file_absent "$HOME/target-calls" 'target-skip-lines: nothing reached ticket-run'
+rm -f "$AUTOPILOT_STATE_DIR/refill-leases/$SL2.json"
 # ---- target-no-resident: the round and its starts are strictly single shot ----------------------------------
 # No resident mode: after the round and its spawned run settle, no dispatch-refill, ticket-run or
 # renewal-loop process is left behind (the queue-owner's watch process does not exist here).
@@ -1848,7 +1983,109 @@ assert_eq "$rc" '1' 'pin-unmarked: the automatic pin is refused non-zero (no pre
 assert_contains "$out" "reason=no_refill_optin" 'pin-unmarked: the gate refusal names no_refill_optin'
 assert_not_contains "$out" 'no scan performed' 'pin-unmarked: the pinned task never takes the prescan early exit'
 assert_file_absent "$HOME/taskargs" 'pin-unmarked: the unmarked pin never reaches ticket-run'
-# ---- approvals node failure: only an explicit ok passes; anything else approvals_unreadable ----
+# ---- pinned --task: queue-row unmarked + show-only refill_ok:false ----
+# Eligibility classified the queue row (no refill_ok, no list entry) as
+# unmarked and the default applies (cmd done_when, no wait, not live). The
+# final gate must carry that queue-row decision: a refill_ok:false present
+# only in `task show` must not veto it. Pre-fix the gate re-classified from
+# the show row and refused no_refill_optin.
+SHOW_FALSE_ID="01Z${X22}F"
+SHOW_FALSE_LIST="$TEST_TMP/show-false-ok.tsv"
+rm -f "$SHOW_FALSE_LIST"
+cat > "$AUTOPILOT_FLEET_BIN" <<STUB
+#!/usr/bin/env bash
+case "\$1 \$2" in
+ 'tasks --assignee') echo '[{"task_id":"$SHOW_FALSE_ID","title":"show-false-default","state":"open","waiting_on":null,"priority":"P1"}]' ;;
+ 'task list') echo '[{"task_id":"$SHOW_FALSE_ID","title":"show-false-default","state":"open","waiting_on":null,"priority":"P1"}]' ;;
+ 'lock acquire') echo "acquired: \$3" ;;
+ 'lock release') echo "released: \$3" ;;
+  'task show') echo '{"title":"show-false-default","state":"open","waiting_on":null,"size":"S","priority":"P0","refill_ok":false,"done_when_items":["cmd echo hi =~ hi"]}' ;;
+ 'task approvals') printf '%s\n' '{"approvals":[]}' ;;
+ *) exit 0 ;;
+esac
+STUB
+chmod +x "$AUTOPILOT_FLEET_BIN"
+rm -f "$HOME/taskargs"
+out="$(AUTOPILOT_REFILL_OK_FILE="$SHOW_FALSE_LIST" bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo-size" --task "$SHOW_FALSE_ID" --dry-run 2>&1)"; rc=$?
+assert_eq "$rc" '0' 'show-only-false: queue-unmarked default-eligible pin is admitted by the final gate'
+assert_contains "$out" "dry-run seat=alpha task=$SHOW_FALSE_ID" 'show-only-false: the pin reaches dry-run dispatch'
+assert_not_contains "$out" 'reason=no_refill_optin' 'show-only-false: show-only refill_ok:false does not veto the queue decision'
+# ---- final gate re-derives: a stale env mark never overrides current queue/list state ----
+# Three pinned cases, each with AUTOPILOT_REFILL_MARK=<id>:in (a parent's old
+# decision). The gate must re-query the queue row and re-read the list: a
+# current refill_ok:false, a current list `no`, or a live_service queue row
+# each refuse. Pre-fix the explicit env mark won outright.
+for _gate_case in false listno queuelive; do
+  case "$_gate_case" in
+    false) _GATE_ID="01Z${X22}H"; _GATE_QROW='{"task_id":"'${_GATE_ID}'","title":"gate-false","state":"open","waiting_on":null,"priority":"P1","refill_ok":false}'; _GATE_SHOW='{"title":"gate-false","state":"open","waiting_on":null,"size":"S","priority":"P0","refill_ok":true,"done_when_items":["cmd echo hi =~ hi"]}'; _GATE_LIST="$TEST_TMP/gate-false-ok.tsv"; rm -f "$_GATE_LIST" ;;
+    listno) _GATE_ID="01Z${X22}J"; _GATE_QROW='{"task_id":"'${_GATE_ID}'","title":"gate-listno","state":"open","waiting_on":null,"priority":"P1"}'; _GATE_SHOW='{"title":"gate-listno","state":"open","waiting_on":null,"size":"S","priority":"P0","done_when_items":["cmd echo hi =~ hi"]}'; _GATE_LIST="$TEST_TMP/gate-listno-ok.tsv"; printf '%s\tno\n' "$_GATE_ID" > "$_GATE_LIST" ;;
+    queuelive) _GATE_ID="01Z${X22}K"; _GATE_QROW='{"task_id":"'${_GATE_ID}'","title":"重啟線上服務","state":"open","waiting_on":null,"priority":"P1","refill_ok":true}'; _GATE_SHOW='{"title":"clean show","state":"open","waiting_on":null,"size":"S","priority":"P0","refill_ok":true,"done_when_items":["cmd echo hi =~ hi"]}'; _GATE_LIST="$TEST_TMP/gate-queuelive-ok.tsv"; rm -f "$_GATE_LIST" ;;
+  esac
+  cat > "$AUTOPILOT_FLEET_BIN" <<STUB
+#!/usr/bin/env bash
+case "\$1 \$2" in
+ 'tasks --assignee') echo '[$_GATE_QROW]' ;;
+ 'task list') echo '[$_GATE_QROW]' ;;
+ 'lock acquire') echo "acquired: \$3" ;;
+ 'lock release') echo "released: \$3" ;;
+  'task show') echo '$_GATE_SHOW' ;;
+ 'task approvals') printf '%s\n' '{"approvals":[]}' ;;
+ *) exit 0 ;;
+esac
+STUB
+  chmod +x "$AUTOPILOT_FLEET_BIN"
+  rm -f "$HOME/taskargs"
+  out="$(AUTOPILOT_REFILL_OK_FILE="$_GATE_LIST" AUTOPILOT_REFILL_MARK="$_GATE_ID:in" bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo-size" --task "$_GATE_ID" --dry-run 2>&1)"; rc=$?
+  assert_eq "$rc" '1' "gate-rederive $_gate_case: stale env mark does not admit the pin"
+  if [ "$_gate_case" = queuelive ]; then
+    assert_contains "$out" 'reason=live_service' 'gate-rederive queuelive: live_service on the queue row refuses a marked pin'
+  else
+    assert_contains "$out" 'reason=no_refill_optin' "gate-rederive $_gate_case: current queue/list state refuses despite env mark"
+  fi
+  assert_file_absent "$HOME/taskargs" "gate-rederive $_gate_case: nothing is dispatched on a stale env mark"
+done
+# ---- --target: eligibility mark propagates to the spawned pinned child ----
+# The round's eligibility reads an unmarked queue row and accepts the cmd
+# default; the spawned child's final gate re-queries the queue row and
+# re-reads the list, and task show carries refill_ok:false. The gate must
+# judge from the queue row, not fall back to the show row. Pre-fix the child
+# refused no_refill_optin and ticket-run never ran.
+# The pin-size section above replaced the ticket stub with a taskargs writer;
+# restore the target-calls stub so the spawned child is counted here.
+cat > "$DISPATCH_REFILL_TICKET_RUN" <<'STUB'
+#!/usr/bin/env bash
+task=""
+prev=""
+for a in "$@"; do [ "$prev" = "--fleet-task" ] && task="$a"; prev="$a"; done
+printf '%s\n' "$task" >> "$HOME/target-calls"
+STUB
+chmod +x "$DISPATCH_REFILL_TICKET_RUN"
+MARK_ID="01Z${X22}G"
+MARK_QC="$TEST_TMP/mark-queue-calls"; : > "$MARK_QC"
+cat > "$AUTOPILOT_FLEET_BIN" <<STUB
+#!/usr/bin/env bash
+case "\$1 \$2" in
+ 'task list') echo '[{"task_id":"$MARK_ID","title":"mark-prop","state":"open","waiting_on":null,"priority":"P1","created_at":"2026-12-12T01:00:00Z"}]' ;;
+ 'tasks --assignee') echo '[]' ;;
+ 'lock acquire') echo "acquired: \$3" ;;
+ 'lock release') echo "released: \$3" ;;
+  'task show') echo '{"title":"mark-prop","state":"open","waiting_on":null,"size":"S","priority":"P0","refill_ok":false,"done_when_items":["cmd echo hi =~ hi"]}' ;;
+ 'task approvals') printf '%s\n' '{"approvals":[]}' ;;
+ *) exit 0 ;;
+esac
+STUB
+chmod +x "$AUTOPILOT_FLEET_BIN"
+rm -f "$HOME/target-calls" "$AUTOPILOT_STATE_DIR/refill-census.jsonl" "$AUTOPILOT_STATE_DIR/refill-sweep-starts.jsonl" "$AUTOPILOT_STATE_DIR/refill-sweep-failures.jsonl"
+rm -rf "$AUTOPILOT_STATE_DIR/refill-leases"
+out="$(AUTOPILOT_REFILL_OK_FILE="$TEST_TMP/no-such-mark-list.tsv" bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat t-markprop --repo-root "$TEST_TMP/repo" --target 1 2>&1)"; rc=$?
+assert_eq "$rc" '0' 'mark-prop: the target round exits 0'
+assert_contains "$out" "started=1" 'mark-prop: the round starts the default-eligible ticket'
+wait_lines "$HOME/target-calls" 1 || fail 'mark-prop: spawned child never reached ticket-run (gate re-derived the mark from show)'
+assert_eq "$(grep -c . "$HOME/target-calls")" '1' 'mark-prop: exactly one run reached ticket-run despite later queue failures'
+lease_gone || fail 'mark-prop: the spawned run never ended its lease'
+# ---- approvals node failure: approvals are informational only — a failed verdict node still admits ----
+# The approvals read gate is gone (01MATKAC9X5G9PBB9PMWDXQ44C): the pin is admitted
+# regardless of what the approvals read returns.
 APPROVAL_FAIL_ID="01Z${X22}C"
 APPROVAL_FAIL_LIST="$TEST_TMP/approval-fail-ok.tsv"
 rm -f "$APPROVAL_FAIL_LIST"
@@ -1867,8 +2104,8 @@ chmod +x "$APPROVAL_NODE_FAIL_DIR/node"
 cat > "$AUTOPILOT_FLEET_BIN" <<STUB
 #!/usr/bin/env bash
 case "\$1 \$2" in
- 'tasks --assignee') echo '[]' ;;
- 'task list') exit 1 ;;
+ 'tasks --assignee') echo '[{"task_id":"$APPROVAL_FAIL_ID","title":"marked","state":"open","waiting_on":null,"priority":"P1","refill_ok":true}]' ;;
+ 'task list') echo '[{"task_id":"$APPROVAL_FAIL_ID","title":"marked","state":"open","waiting_on":null,"priority":"P1","refill_ok":true}]' ;;
  'lock acquire') echo "acquired: \$3" ;;
  'lock release') echo "released: \$3" ;;
   'task show') echo '{"title":"marked","state":"open","waiting_on":null,"size":"S","priority":"P0","refill_ok":true}' ;;
@@ -1879,9 +2116,9 @@ STUB
 chmod +x "$AUTOPILOT_FLEET_BIN"
 rm -f "$HOME/taskargs"
 out="$(PATH="$APPROVAL_NODE_FAIL_DIR:$PATH" AUTOPILOT_REFILL_OK_FILE="$APPROVAL_FAIL_LIST" bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo-size" --task "$APPROVAL_FAIL_ID" --dry-run 2>&1)"; rc=$?
-assert_eq "$rc" '1' 'approvals-node-fail: a failed approvals verdict node refuses the pin'
-assert_contains "$out" 'reason=approvals_unreadable' 'approvals-node-fail: the refusal falls back to approvals_unreadable'
-assert_file_absent "$HOME/taskargs" 'approvals-node-fail: nothing is dispatched on an unreadable approvals verdict'
+assert_eq "$rc" '0' 'approvals-node-fail: a failed approvals verdict node does not block the pin'
+assert_contains "$out" "dry-run seat=alpha task=$APPROVAL_FAIL_ID" 'approvals-node-fail: the pin is admitted despite the failed approvals read'
+assert_not_contains "$out" 'approvals_unreadable' 'approvals-node-fail: no approvals_unreadable refusal remains'
 # ---- approvals exit 3 (Fleet-Task 01MA5P35TD47ZYS64P6YQDVNYV) -------------------------------------------------
 # `fleet task approvals` documents exit 3 as "no matching approvals" and still prints
 # {"approvals":[],"matched":false} — a readable EMPTY read, not a failure. The old reader
@@ -1896,8 +2133,8 @@ for APR_RC in 3 5; do
   cat > "$AUTOPILOT_FLEET_BIN" <<STUB
 #!/usr/bin/env bash
 case "\$1 \$2" in
- 'tasks --assignee') echo '[]' ;;
- 'task list') exit 1 ;;
+ 'tasks --assignee') echo '[{"task_id":"$APR_ID","title":"marked","state":"open","waiting_on":null,"priority":"P1","refill_ok":true}]' ;;
+ 'task list') echo '[{"task_id":"$APR_ID","title":"marked","state":"open","waiting_on":null,"priority":"P1","refill_ok":true}]' ;;
  'lock acquire') echo "acquired: \$3" ;;
  'lock release') echo "released: \$3" ;;
   'task show') echo '{"title":"marked","state":"open","waiting_on":null,"size":"S","priority":"P0","refill_ok":true}' ;;
@@ -1913,20 +2150,18 @@ STUB
     assert_contains "$out" "dry-run seat=alpha task=$APR_ID" "approvals-rc$APR_RC: the pinned ticket is admitted, not refused"
     assert_not_contains "$out" 'approvals_unreadable' "approvals-rc$APR_RC: no unreadable fallback on a readable empty read"
   else
-    assert_eq "$rc" '1' "approvals-rc$APR_RC: an exit-5 scope-mismatch read is still unreadable"
-    assert_contains "$out" 'reason=approvals_unreadable' "approvals-rc$APR_RC: the refusal names approvals_unreadable"
-    assert_file_absent "$HOME/taskargs" "approvals-rc$APR_RC: nothing is dispatched on a scope-mismatched read"
+    # exit 5 is an unreadable approvals read — and it no longer refuses either:
+    # the gate is gone, so the pin is admitted on any approvals answer.
+    assert_eq "$rc" '0' "approvals-rc$APR_RC: an exit-5 approvals read no longer blocks the pin"
+    assert_contains "$out" "dry-run seat=alpha task=$APR_ID" "approvals-rc$APR_RC: the pinned ticket is admitted despite the unreadable read"
+    assert_not_contains "$out" 'approvals_unreadable' "approvals-rc$APR_RC: no approvals_unreadable refusal remains"
   fi
 done
-# ---- approvals exit 3 on the TWO queue readers (Fleet-Task 01MA5P35TD47ZYS64P6YQDVNYV) ---------------
+# ---- approvals on the TWO queue readers -------------------------------------------------
 # The pinned --task case above only exercises the bash fleet_approvals_row. The two inline
-# node `approvalsFor` copies (the --target water-level round and the classic queue PICK) kept
-# their own `r.status !== 0` rule, so EVERY opted-in ticket on a seat's queue was refused with
-# approvals_unreadable whenever the seat had no approvals — the common state. ticket-run's
-# finishing hook enters through the --target form, so that round is the one that silently
-# stopped refilling. All three readers now call the ONE readFleetApprovals in
-# scripts/lib/dispatch-eligibility.js. Negative control: on the pre-fix copies the exit-3
-# assertions below are red (the ticket is skipped, eligible=0) while exit 5 stays refused.
+# node `approvalsFor` copies (the --target water-level round and the classic queue PICK)
+# feed eligibilityVerdict, whose approvals gate is gone too: any approvals answer — exit 3
+# (no matches) or exit 5 (scope/hub) — admits an otherwise-eligible ticket.
 # Case A: the classic queue PICK — no --task, no --target.
 # Case B: the ticket-run finishing hook's call form — --seat/--repo-root/--target, no --task.
 for APR_QUEUE_MODE in pick target; do
@@ -1955,27 +2190,15 @@ STUB
     else
       out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat "$APR_Q_SEAT" --repo-root "$TEST_TMP/repo" --target 1 --dry-run 2>&1)"; rc=$?
     fi
-    if [ "$APR_RC" = 3 ]; then
-      # The readable empty read must ADMIT the ticket: it is picked (A) / eligible and started
-      # (B), and the output never names approvals_unreadable.
-      if [ "$APR_QUEUE_MODE" = pick ]; then
-        # The dry-run ADMIT line, not a bare task=<id>: the skip line names the same id.
-        assert_contains "$out" "dry-run seat=$APR_Q_SEAT task=$APR_Q_ID" "approvals-queue-$APR_QUEUE_MODE-rc$APR_RC: the exit-3 ticket is picked off the queue"
-      else
-        assert_contains "$out" "eligible=1" "approvals-queue-$APR_QUEUE_MODE-rc$APR_RC: the exit-3 ticket is eligible in the --target round"
-        assert_contains "$out" "started=1" "approvals-queue-$APR_QUEUE_MODE-rc$APR_RC: the exit-3 ticket starts in the --target round"
-      fi
-      assert_not_contains "$out" 'approvals_unreadable' "approvals-queue-$APR_QUEUE_MODE-rc$APR_RC: no unreadable fallback on a readable empty read"
+    # The approvals answer never gates admission: both rc 3 and rc 5 pick / start.
+    if [ "$APR_QUEUE_MODE" = pick ]; then
+      # The dry-run ADMIT line, not a bare task=<id>: the skip line names the same id.
+      assert_contains "$out" "dry-run seat=$APR_Q_SEAT task=$APR_Q_ID" "approvals-queue-$APR_QUEUE_MODE-rc$APR_RC: the ticket is picked off the queue regardless of the approvals answer"
     else
-      # exit 5 (hub_too_old / scope) is NOT a readable read: the ticket stays refused.
-      assert_contains "$out" 'reason=approvals_unreadable' "approvals-queue-$APR_QUEUE_MODE-rc$APR_RC: an exit-5 read is still unreadable"
-      if [ "$APR_QUEUE_MODE" = pick ]; then
-        assert_contains "$out" 'refill: none' "approvals-queue-$APR_QUEUE_MODE-rc$APR_RC: nothing is picked on an unreadable read"
-      else
-        assert_contains "$out" 'eligible=0' "approvals-queue-$APR_QUEUE_MODE-rc$APR_RC: nothing is eligible on an unreadable read"
-        assert_contains "$out" 'started=0' "approvals-queue-$APR_QUEUE_MODE-rc$APR_RC: nothing starts on an unreadable read"
-      fi
+      assert_contains "$out" "eligible=1" "approvals-queue-$APR_QUEUE_MODE-rc$APR_RC: the ticket is eligible in the --target round regardless of the approvals answer"
+      assert_contains "$out" "started=1" "approvals-queue-$APR_QUEUE_MODE-rc$APR_RC: the ticket starts in the --target round regardless of the approvals answer"
     fi
+    assert_not_contains "$out" 'approvals_unreadable' "approvals-queue-$APR_QUEUE_MODE-rc$APR_RC: no approvals_unreadable refusal remains"
   done
 done
 finalize_test

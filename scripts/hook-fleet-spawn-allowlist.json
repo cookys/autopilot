@@ -131,8 +131,8 @@
   },
   {
     "file": "session-start.js",
-    "sites": 2,
-    "reason": "SessionStart: ownerAddress/resolveFleetSeat helpers (identity cache); compact refill spawnSync of fleet recent via recent-fill runner (read, fail-open); not a tool call"
+    "sites": 4,
+    "reason": "SessionStart: ownerAddress/resolveFleetSeat helpers (identity cache); compact refill spawnSync of fleet recent via recent-fill runner (read, fail-open) + one `fleet recent --shown` write (markRecentShown, 01MAT1XC61Y059SAZHAHA811XV) after the refill text is confirmed in the injected string (source=compact only, shares the 3 s recent-fill deadline, silent on failure); FLEET_TMUX stash behavioural probe: three `fleet whoami` runs (with TMUX, control with neither TMUX nor FLEET_TMUX, and with FLEET_TMUX set) before writing CLAUDE_ENV_FILE, all fail-open; not a tool call"
   },
   {
     "file": "state-checkpoint.js",

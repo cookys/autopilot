@@ -8,3 +8,4 @@
 {"op_id":"01M7894YCK6KQN9V5X8C1HW2AQ","actor":"import/autopilot-backlog","at":"2026-11-04T21:18:19.000Z","kind":"set","field":"tags/trigger:event","value":true,"supersedes":[],"create_nonce":"7276c041e6e5231d8ce2534adcfa8e54"}
 {"op_id":"01M7894YCK6KQN9V5X8C1HW2AR","actor":"import/autopilot-backlog","at":"2026-11-04T21:18:19.000Z","kind":"set","field":"visibility","value":"internal","supersedes":[],"create_nonce":"7276c041e6e5231d8ce2534adcfa8e54"}
 {"op_id":"01M7894YCK6KQN9V5X8C1HW2AS","actor":"import/autopilot-backlog","at":"2026-11-04T21:18:19.000Z","kind":"body","body_sha":"sha256:b21f6350e667649273434418112b028a0e520402f27c1c46d601117b6974b781","supersedes":[],"create_nonce":"7276c041e6e5231d8ce2534adcfa8e54"}
+{"op_id":"01MAW6AH5DWKANKDHZKY2XTEA5","actor":"local/cookys","at":"2026-12-27T16:46:14.189Z","kind":"set","field":"priority","value":"p3","supersedes":[],"create_nonce":"7276c041e6e5231d8ce2534adcfa8e54"}

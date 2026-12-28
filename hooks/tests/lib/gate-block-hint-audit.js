@@ -40,6 +40,8 @@ const INVENTORY = [
   ['exec-boundary.js', 'E4 sudo rm', "'root-privileged deletion'"],
   ['lib/ask-guard.js', 'gated seat AskUserQuestion deny', '把問題、選項與建議送給 PM'],
   ['claude-home-read-guard.js', 'real ~/.claude access deny', '依紅線要操作員本人的卡才能讀'],
+  ['cn-cli-outbound-guard.js', 'cn-cli outbound block', 'BLOCKED: 這個指令會把主機事實'],
+  ['pii-read-guard.js', 'pii read deny', '這個目標含個人資料'],
   ['depth0-delegate-gate.js', 'secret-print block', 'emitDeny(secretReason'],
   ['depth0-delegate-gate.js', 'recursive rm on $VAR target', 'emitDeny(`bash-launch-guard (${h.rule}'],
   ['dispatch-model-guard.js', 'guarded expensive engine', 'is a guarded expensive engine'],
@@ -47,15 +49,29 @@ const INVENTORY = [
   ['dispatch-model-guard.js', 'Claude pool overloaded', 'must not land on Claude'],
   ['dispatch-model-guard.js', 'autopilot brief missing Size/Used-by', 'brief_size_used_by: autopilot brief'],
   ['dispatch-model-guard.js', 'opus/fable missing Model-Reason', 'requires its justification'],
-  ['subagent-budget.js', 'per-ticket Claude budget exhausted', '的 Claude 預算已用盡'],
+  // 2026-12-25 gate-split (CHANGELOG, Fleet-Task 01MAKP7V4X40WFAHKSXPHECZT1): the per-ticket
+  // budget-exhausted message became warn-only — subagent-budget.js:1545 ("warn only, regardless
+  // of mode") and the message itself at :1564 ("只警告，不擋派工") — so it is no longer a
+  // block/deny site this audit guards. The entry moves to the family's remaining block site:
+  // the 10x hard-cap deny at :1557 (gateHint tail at :1559).
+  ['subagent-budget.js', 'per-ticket Claude budget 10x hard deny', 'Claude 花費已到提示額的 10 倍'],
   ['subagent-budget.js', 'runaway ceiling (warn mode)', 'runaway ceiling, dispatch denied'],
   ['subagent-budget.js', 'lane/turn ceiling deny', 'subagent-budget: dispatch denied.'],
-  ['run-approval-gate.js', 'first-dispatch run approval ask', 'this is the first dispatch of the'],
+  // run-approval-gate.js was DELETED 2026-12-25 (tombstone file; CHANGELOG Fleet-Task
+  // 01MAKP7V4X40WFAHKSXPHECZT1): the first-dispatch ask moved to scripts/run-approval.js and
+  // scripts/dispatch-hetero.sh's die_precondition, outside this audit's hooks-dir scope. No
+  // block site remains under hooks/ for this gate, so the entry is removed (its message text
+  // now exists nowhere in the tree except this inventory's history).
   ['context-land-gate.js', 'context fired, handoff missing', '已觸發，但 handoff 檔還沒寫'],
   ['native-msg-record.js', 'peer input block', "decision: 'block', reason: '這是同儕輸入"],
-  ['orchestrator-edit-gate.js', 'depth-0 inline edit block', "mode === 'block'"],
+  // orchestrator-edit-gate.js was DELETED 2026-12-25 (tombstone; same CHANGELOG entry): the
+  // mode wrapper is gone. The pure decision core stays at hooks/orchestrator-edit-gate-lib.js
+  // (returns {action:'gate'} — no block-message sites, no gateHint calls) and the Codex-side
+  // wrapper lives under platforms/codex/, outside this audit's hooks-dir scope.
+  // owner-question-guard.js was DISABLED (unwired) but KEPT 2026-12-25 (same entry); its block
+  // sites survive a refactor that moved the hint tail, so the anchors follow the current text.
   ['owner-question-guard.js', 'reply-language block', 'reason: lang.reason'],
-  ['owner-question-guard.js', 'owner-question block', 'reason: reason +'],
+  ['owner-question-guard.js', 'owner-question block', 'const full = reason +'],
   ['per-turn-gate.js', 'per-turn verifier block', "reason: text +"],
 ];
 

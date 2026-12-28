@@ -47,6 +47,11 @@ const OPEN_BODY_HINT = /\b(?:open\s*\(|Path\s*\(|listdir|scandir|iterdir|read_te
 // hooks-read grants (d-194fa034) cover only commands that cannot write: no sed/awk/perl/python/node -i, no find -delete/-exec, no fd -x, no xxd -r, no tree -o, rg/ugrep/ag --pre, file -C.
 const HOOKS_READ_SAFE = new Set('cat head tail grep egrep jq ls stat du diff strings wc'.split(' '));   // only commands with no output-file, exec or compile flag (review: tree -o, rg --pre, file -C wrote)
 
+const PY_INTERPRETER_RE = /^python(?:3(?:\.\d+)?)?$/;
+// 動態執行字樣：-c 稿被當資料判讀時（dataArg），程式本體裡出現任何一個就照舊掃描（fail closed）。
+// exec/spawn 當詞幹比對（含 os.execv、loader.exec_module、os.spawnl、posix_spawn 這類接續），
+// 其餘整字比對；不分大小寫。execfile／os.system／os.popen 分別被 exec 詞幹與整字 system／popen 覆蓋。
+const DYNAMIC_EXEC_RE = /(?:exec|spawn|\beval\b|\bcompile\b|\brunpy\b|\bimport_module\b|\b__import__\b|\bload_extension\b|\bpopen\b|\bsystem\b|\bimportlib\b|\bmarshal\b|\bpickle\b|\bctypes\b|\bpdb\b|\bInteractiveInterpreter\b|\bgetattr\b|\bglobals\b|\bvars\b|\b__builtins__\b|\bsubprocess\b|\bpty\b)/i;
 function unquote(s) { return String(s).replace(/^(['"])(.*)\1$/, '$2'); }
 function splitCommands(src) {
   return splitCommandsWithSeps(src).map((s) => s.text);
@@ -2793,6 +2798,8 @@ function extractPathCandidates(text, { jsComments = false, masked = false, ure =
 // Every candidate path is decided canonically (same realpath/normalize and glob rules as direct tool calls).
 // 01MAKJRRJ4GY3V1K0XDS49SZ5S：拿掉程式外面的一般重導（2>&1、>/dev/null、> out.txt），剩下的字給 WRITE_HINT 判。
 // 引號裡的字和 heredoc 內文一字不動。看不懂的引號、註解、heredoc 記號回 null，呼叫端當成有寫入。
+// guardm2 退件：不對 print 形狀的呼叫做任何遮蔽——console.log／print 可能被改指到讀寫函式
+//（console.log = fs.writeFileSync、print = open），印出來的字面字串照樣是路徑候選，照舊版判。
 function withoutShellRedirects(src) {
   let out = '';
   const bodies = [];
@@ -4251,7 +4258,7 @@ function redirectScriptDecision(segment, here, depth, deadline, fullCommand, run
   // Only a direct, literal interpreter invocation with a distinct script can treat SQLite as data.
   const words = positional;
   const interpreter = path.basename(words[0] || '');
-  const python = /^python(?:3(?:\.\d+)?)?$/.test(interpreter);
+  const python = PY_INTERPRETER_RE.test(interpreter);
   let scriptIndex = 1;
   if (python) while (/^-[IBuEsO]+$/.test(words[scriptIndex] || '')) scriptIndex++;
   const script = words[scriptIndex];
@@ -4276,10 +4283,8 @@ function redirectScriptDecision(segment, here, depth, deadline, fullCommand, run
   // the file not fed in via stdin, process substitution, or another segment of the same command.
   // Anything not provably safe (including a missing or opaque `-c` body) keeps the old scan.
   const dashCBody = python && script === '-c' ? words[scriptIndex + 1] : null;
-  // Fleet-Task 01MAKJRRJ4GY3V1K0XDS49SZ5S: 動態執行字樣不給跳過。exec/spawn 當詞幹比對（含
-  // os.execv、loader.exec_module、os.spawnl、posix_spawn 這類接續），其餘整字比對；不分大小寫。
-  // execfile／os.system／os.popen 分別被 exec 詞幹與整字 system／popen 覆蓋，不再另列。
-  const dashCDynamic = /(?:exec|spawn|\beval\b|\bcompile\b|\brunpy\b|\bimport_module\b|\b__import__\b|\bload_extension\b|\bpopen\b|\bsystem\b|\bimportlib\b|\bmarshal\b|\bpickle\b|\bctypes\b|\bpdb\b|\bInteractiveInterpreter\b|\bgetattr\b|\bglobals\b|\bvars\b|\b__builtins__\b|\bsubprocess\b|\bpty\b)/i;
+  // Fleet-Task 01MAKJRRJ4GY3V1K0XDS49SZ5S: 動態執行字樣不給跳過；字樣表上移成模組層 DYNAMIC_EXEC_RE
+  //（exec/spawn 當詞幹比對，其餘整字比對，不分大小寫）。
   const cmdText = String(fullCommand || '');
   const dashCAt = cmdText.indexOf(segment);
   const dashCOtherText = dashCAt >= 0 ? cmdText.slice(0, dashCAt) + cmdText.slice(dashCAt + segment.length) : '';
@@ -4290,7 +4295,7 @@ function redirectScriptDecision(segment, here, depth, deadline, fullCommand, run
     }
     // execute/executemany/executescript 是 sqlite3 的方法：前面有點號且名稱完全相等時不算動態執行。
     if (!dashCBody || /[`$]/.test(dashCBody) ||
-        dashCDynamic.test(dashCBody.replace(/\.(?:execute|executemany|executescript)\b/g, ' '))) return false;
+        DYNAMIC_EXEC_RE.test(dashCBody.replace(/\.(?:execute|executemany|executescript)\b/g, ' '))) return false;
     const rel = path.relative(cwd, p);
     const elsewhere = dashCOtherText.includes(p) ||
       (rel && rel !== '.' && !rel.startsWith('..') && dashCOtherText.includes(rel));
@@ -4994,6 +4999,9 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
         const seenAt = diskCopy && isShellScript && here.scriptSeen ? here.scriptSeen.get(seenKey) : undefined;
         const judged = seenAt !== undefined && seenAt <= depth + 1;
         if (diskCopy && isShellScript && here.scriptSeen && !judged) here.scriptSeen.set(seenKey, depth + 1);
+        // guardm2 退件: interpreter bodies are judged as-is — a print-shaped call may be a real
+        // file operation (console.log/print rebound to a read/write function), so its literal
+        // strings stay path candidates; shell bodies keep the word-based judgment above.
         const judge = () => (judged ? null : isShellScript
           ? bashDecision(text, { ...here, scriptPath, scriptLines: text.split('\n').length }, depth + 1, deadline)
           // readhole1b: an interpreter script body that opens or lists a literal protected path is

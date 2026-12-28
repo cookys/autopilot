@@ -9,3 +9,4 @@
 {"op_id":"01M78952B6F9D74SCF9QSSVW46","actor":"import/autopilot-backlog","at":"2026-11-03T03:25:43.000Z","kind":"set","field":"tags/trigger:event","value":true,"supersedes":[],"create_nonce":"8020673bdb95795626c0701df7c0ab5c"}
 {"op_id":"01M78952B6F9D74SCF9QSSVW47","actor":"import/autopilot-backlog","at":"2026-11-03T03:25:43.000Z","kind":"set","field":"visibility","value":"internal","supersedes":[],"create_nonce":"8020673bdb95795626c0701df7c0ab5c"}
 {"op_id":"01M78952B6F9D74SCF9QSSVW48","actor":"import/autopilot-backlog","at":"2026-11-03T03:25:43.000Z","kind":"body","body_sha":"sha256:6152d7bf1623db57f2869885d162110a7e43621cb4157d0ff8b37ed3631bab58","supersedes":[],"create_nonce":"8020673bdb95795626c0701df7c0ab5c"}
+{"op_id":"01MAW6AV5S9CJTVDZMEA41HQQ3","actor":"local/cookys","at":"2026-12-27T16:46:24.441Z","kind":"set","field":"priority","value":"p3","supersedes":[],"create_nonce":"8020673bdb95795626c0701df7c0ab5c"}

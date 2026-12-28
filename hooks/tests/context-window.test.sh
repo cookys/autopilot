@@ -55,7 +55,6 @@ cleanup_context_window_test() {
     [ -n "$wt" ] && git -C "$REPO_ROOT" worktree remove --force "$wt" > /dev/null 2>&1
   done < <(git -C "$REPO_ROOT" worktree list --porcelain 2> /dev/null \
     | awk '/^worktree /{p=$2} /^branch .*'"${SELFTEST_BRANCH##*/}"'$/{print p}')
-  git -C "$REPO_ROOT" worktree prune > /dev/null 2>&1
   git -C "$REPO_ROOT" branch -D "$SELFTEST_BRANCH" > /dev/null 2>&1
   return 0
 }

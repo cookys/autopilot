@@ -195,7 +195,7 @@ bash scripts/sync-codex-plugin-skills.sh --check; echo $?       # 0
 - plan review 的 findings 由 depth-0 裁決，最多到 G2。
 
 ## 下一步
-1. P1b：`scripts/render-review-page.js` 與 host review server（單一 port、只綁 127.0.0.1、根目錄索引），細節照計畫 R4.1。用 foreman-landing-pipeline：sonnet hands、互不相依的列平行、逐列 review、落地前一次 combined review。P1a 留下的 🔵 項目在 `project/backlog/mods-p1a-known-follow-ups.md`，P1b 動到 `runs-watch.js` 時順手處理。
+1. P1b：`scripts/render-review-page.js` 與 host review server（單一 port、只綁 127.0.0.1、根目錄索引），細節照計畫 R4.1。用 foreman-landing-pipeline：sonnet hands、互不相依的列平行、逐列 review、落地前一次 combined review。P1a 留下的 🔵 項目在 `project/handoff/mods-p1a-known-follow-ups.md`，P1b 動到 `runs-watch.js` 時順手處理。
 2. owner 的工作環境是 ssh 進 tmux：任何「在終端裡顯示圖片」的設計都不適用，圖一律走瀏覽器 review 頁（反向代理）。
 3. BACKLOG 已觸發的列（另加一列：被拒的 `AUTOPILOT_LIVE_DIR` override 會靜默落到真的 live dir）：plan-review 席位沒有 source 存取、plan-review roster 單一家族、import-aa 測試綁死主機、Population B flake。
 4. peer 的列：review-fanout 有界並行、sealed-campaign review-station 遷移、plan-review terminal-ticket 可見性。

@@ -64,6 +64,10 @@ init_repo() { # <dir> [with-tracked-scratch-file]
     mkdir -p "$1/.x-scratch"
     printf 'tracked\n' > "$1/.x-scratch/a"
     git -C "$1" add README.md .x-scratch/a
+  elif [ "${2:-}" = "tracked-build" ]; then
+    mkdir -p "$1/build"
+    printf 'tracked\n' > "$1/build/keep.sh"
+    git -C "$1" add README.md build/keep.sh
   else
     git -C "$1" add README.md
   fi
@@ -102,6 +106,23 @@ case "$mode" in
   newline-name)
     # the only pending file starts with a newline: a \$(... | head -c 1) probe sees nothing
     echo k > \$'\nlead.txt'
+    ;;
+  build-residue)
+    mkdir -p node_modules/x sub/target dist sub/build
+    echo x > node_modules/x/index.js
+    echo o > sub/target/a.o
+    echo js > dist/a.js
+    echo o > sub/build/b.o
+    echo normal > normal.txt
+    ;;
+  build-tracked)
+    mkdir -p build
+    echo new > build/new.sh
+    ;;
+  build-scope)
+    mkdir -p dist
+    echo out > dist/out.js
+    echo normal > normal.txt
     ;;
   noop)
     ;;
@@ -258,6 +279,37 @@ dispatch_case newline newline-name
 assert_eq "$(json_field "$RES" 'o.status')" "committed" "newline name: status is committed"
 assert_eq "$(git -C "$REPO" ls-tree -r -z --name-only "$(json_field "$RES" 'o.commit')" | od -An -c | tr -d ' \n')" \
   "$(printf '\nlead.txt\0README.md\0' | od -An -c | tr -d ' \n')" "newline name: the commit holds the file"
+
+# ---- case 7: untracked build-output dirs are skipped, normal file commits ---------
+echo "case 7: untracked dist/sub-build are build_dir skips; node_modules/sub-target excluded by junk excludes"
+dispatch_case build build-residue
+assert_eq "$(json_field "$RES" 'o.status')" "committed" "build residue: status is committed"
+assert_eq "$(committed_files "$REPO" "$RES")" "normal.txt" "build residue: commit holds only normal.txt"
+assert_eq "$(json_field "$RES" 'o.skipped_untracked.map(e=>e.path+":"+e.reason).sort().join("|")')" \
+  "dist:build_dir|sub/build:build_dir" "build residue: only dist and sub/build reported as build_dir"
+WT7="$(json_field "$RES" 'o.worktree')"
+for f in node_modules/x/index.js sub/target/a.o dist/a.js sub/build/b.o; do
+  [ -f "$WT7/$f" ] && pass "build residue: $f still on disk" || fail "build residue: $f still on disk"
+done
+
+# ---- case 8: a build-named dir with tracked files is source, not residue ----------
+echo "case 8: tracked build/keep.sh means new build/new.sh commits"
+dispatch_case buildtracked build-tracked tracked-build
+assert_eq "$(json_field "$RES" 'o.status')" "committed" "tracked build: status is committed"
+assert_eq "$(committed_files "$REPO" "$RES")" "build/new.sh" "tracked build: new file under tracked build/ commits"
+assert_eq "$(json_field "$RES" 'o.skipped_untracked === undefined')" "true" "tracked build: nothing skipped"
+
+# ---- case 9: SCOPE naming a path under dist/ lifts the build_dir skip -------------
+echo "case 9: SCOPE naming dist/out.js commits it"
+repo9="$FIXTURE/repo-scope"; mkdir -p "$repo9"
+init_repo "$repo9" > /dev/null
+write_stub "$FIXTURE/bin" build-scope
+printf 'Make a small update.\nSCOPE: You may create or modify ONLY these paths: dist/out.js, normal.txt.\n' > "$FIXTURE/prompt-scope.txt"
+run_dispatch "$repo9" "$FIXTURE/prompt-scope.txt" "feat/scratch-scope" "$FIXTURE/out-scope" "$FIXTURE/err-scope"
+r9="$(parse_result "$FIXTURE/out-scope")"
+assert_eq "$(json_field "$r9" 'o.status')" "committed" "scope build: status is committed"
+assert_eq "$(committed_files "$repo9" "$r9")" "dist/out.js|normal.txt" "scope build: SCOPE-named dist file commits"
+assert_eq "$(json_field "$r9" 'o.skipped_untracked === undefined')" "true" "scope build: nothing skipped"
 
 # ---- negative control: without the skip pathspecs the key cases must go red -------------
 echo "negative control: skip pathspecs removed"

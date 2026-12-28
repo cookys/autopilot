@@ -1,0 +1,155 @@
+{
+  "version": 1,
+  "categories": ["用量", "等待", "找單"],
+  "entries": [
+    {
+      "category": "用量",
+      "want": "每個帳號、每席用了多少（最近 24 小時）",
+      "command": "fleet usage --account all",
+      "sees": "依用量排序的席位表，約 50 列",
+      "keywords": ["用量", "usage", "account", "帳號", "每席", "seat", "席"]
+    },
+    {
+      "category": "用量",
+      "want": "某一席用了多少",
+      "command": "fleet usage --account all --seat 'SEAT'",
+      "sees": "只列那一席（把 'SEAT' 換成席位完整位址，如 namespace/courier/member）",
+      "keywords": ["用量", "usage", "某一席", "seat", "席", "帳號", "account"]
+    },
+    {
+      "category": "用量",
+      "want": "用量依小時看",
+      "command": "fleet usage --account 'ACCOUNT' --by hour",
+      "sees": "每小時一列（把 'ACCOUNT' 換成帳號）",
+      "keywords": ["用量", "usage", "小時", "hour", "帳號", "account"]
+    },
+    {
+      "category": "用量",
+      "want": "各引擎、各帳號額度還剩多少",
+      "command": "fleet seats --quota",
+      "sees": "每席一列，含額度百分比和重置時間",
+      "keywords": ["額度", "quota", "引擎", "engine", "帳號", "account", "剩餘", "seats"]
+    },
+    {
+      "category": "用量",
+      "want": "派工（各引擎）用了多少 token",
+      "command": "node scripts/dispatch-usage-report.js",
+      "sees": "把彙總寫進它印出的那個 JSON 檔（會寫檔）",
+      "keywords": ["token", "派工", "dispatch", "用量", "usage", "引擎", "engine"],
+      "file": "scripts/dispatch-usage-report.js"
+    },
+    {
+      "category": "等待",
+      "want": "等行程結束",
+      "command": "fleet watch --pid 'PID'",
+      "sees": "行程結束時叫醒，等的時候不花 token（把 'PID' 換成行程 pid）",
+      "keywords": ["等待", "wait", "watch", "行程", "pid", "process"]
+    },
+    {
+      "category": "等待",
+      "want": "等檔案出現",
+      "command": "fleet watch --until-file 'ABSOLUTE_PATH'",
+      "sees": "檔案出現時叫醒（把 'ABSOLUTE_PATH' 換成要等的檔案絕對路徑）",
+      "keywords": ["等待", "wait", "watch", "檔案", "file", "until-file"]
+    },
+    {
+      "category": "等待",
+      "want": "等條件成立",
+      "command": "fleet watch --until -- sh -c 'CHECK_COMMAND'",
+      "sees": "檢查命令結束碼 0 就叫醒（把 'CHECK_COMMAND' 換成要檢查的命令）",
+      "keywords": ["等待", "wait", "watch", "條件", "until", "檢查命令"]
+    },
+    {
+      "category": "等待",
+      "want": "等輸出改變",
+      "command": "fleet watch --until --changed -- sh -c 'COMMAND'",
+      "sees": "輸出改變時叫醒（把 'COMMAND' 換成要觀察輸出的命令）",
+      "keywords": ["等待", "wait", "watch", "輸出", "改變", "changed"]
+    },
+    {
+      "category": "等待",
+      "want": "等某張單有新留言",
+      "command": "fleet watch --task-comment 'TASK_ID' --contains 'TEXT'",
+      "sees": "該單有新留言時叫醒（把 'TASK_ID' 換成單號，'TEXT' 換成留言裡要找的文字）",
+      "keywords": ["等待", "wait", "watch", "留言", "comment", "task-comment", "單"]
+    },
+    {
+      "category": "等待",
+      "want": "幾點叫我",
+      "command": "fleet watch --at 'HH:MM' --next 'TODO'",
+      "sees": "到設定時間時叫我做那件事（把 'HH:MM' 換成時間，'TODO' 換成要做的事）",
+      "keywords": ["等待", "wait", "watch", "鬧鐘", "alarm", "at", "時間", "叫我"]
+    },
+    {
+      "category": "等待",
+      "want": "我現在掛了哪些等待",
+      "command": "fleet watch bindings --json --all",
+      "sees": "列出目前掛住的等待",
+      "keywords": ["等待", "wait", "watch", "bindings", "列表", "掛了"]
+    },
+    {
+      "category": "等待",
+      "want": "等條件成立後自動跑命令",
+      "command": "autopilot when --until 'CHECK_COMMAND' -- sh -c 'COMMAND'",
+      "sees": "條件成立後才執行命令（把 'CHECK_COMMAND' 換成檢查命令，'COMMAND' 換成條件成立後要跑的命令）",
+      "keywords": ["等待", "wait", "when", "條件", "until", "自動", "執行"],
+      "file": "scripts/lib/cli-when.js"
+    },
+    {
+      "category": "找單",
+      "want": "我名下沒結的單",
+      "command": "fleet tasks --mine --open-only",
+      "sees": "待讀回、失效、驗收、可開工，各最舊 10 張",
+      "keywords": ["找單", "tasks", "mine", "我", "未結", "open", "名下"]
+    },
+    {
+      "category": "找單",
+      "want": "我派出去、還沒結的單",
+      "command": "fleet tasks --lead",
+      "sees": "依執行者分組，只展開有狀況的",
+      "keywords": ["找單", "tasks", "lead", "派出去", "執行者", "分組"]
+    },
+    {
+      "category": "找單",
+      "want": "卡住、逾期的單",
+      "command": "fleet tasks --stuck",
+      "sees": "列出卡住或逾期的單",
+      "keywords": ["找單", "tasks", "stuck", "卡住", "逾期", "overdue"]
+    },
+    {
+      "category": "找單",
+      "want": "某一席的單",
+      "command": "fleet tasks --assignee 'ASSIGNEE'",
+      "sees": "列出該席的單（把 'ASSIGNEE' 換成 courier/席 的位址）",
+      "keywords": ["找單", "tasks", "assignee", "席", "seat", "某一席"]
+    },
+    {
+      "category": "找單",
+      "want": "用關鍵字找單",
+      "command": "fleet tasks --all --open-only | grep -F -- 'KEYWORD'",
+      "sees": "列出含關鍵字的單（把 'KEYWORD' 換成關鍵字）",
+      "keywords": ["找單", "tasks", "關鍵字", "keyword", "grep", "搜尋", "search"]
+    },
+    {
+      "category": "找單",
+      "want": "看一張單的現況和留言",
+      "command": "fleet task show 'TASK_ID'",
+      "sees": "長單先存成檔再看（把 'TASK_ID' 換成單號）",
+      "keywords": ["找單", "tasks", "task", "show", "現況", "留言", "comments", "單號"]
+    },
+    {
+      "category": "找單",
+      "want": "找回壓縮前收到的訊息（還沒看過的）",
+      "command": "fleet recent --unseen",
+      "sees": "找回壓縮前收到、還沒看過的訊息",
+      "keywords": ["找單", "recent", "訊息", "message", "壓縮", "compact", "找回", "unseen", "未讀"]
+    },
+    {
+      "category": "找單",
+      "want": "用文字找回壓縮前的訊息",
+      "command": "fleet recent --grep 'TEXT'",
+      "sees": "在近期訊息裡找含該文字的（把 'TEXT' 換成要找的文字）",
+      "keywords": ["找單", "recent", "grep", "訊息", "message", "壓縮", "compact", "找回", "文字"]
+    }
+  ]
+}

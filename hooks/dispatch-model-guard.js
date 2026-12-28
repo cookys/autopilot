@@ -8,16 +8,23 @@
  * Engine header `(intentional: <why>)`, which the guard then allows silently. No human
  * dialog either way (owner ruling 2026-09-06: the ask dialog blocked the session; the
  * agent should judge). Worker-level default (2026-11, was "deny" in v2.36.2): when `model`
- * is omitted the dispatch is ALLOWED and rewritten via `hookSpecificOutput.updatedInput`
- * to model "sonnet" (every other tool_input field verbatim), with one advisory line
- * 預設 worker 等級 sonnet (stderr + additionalContext) — a subagent that does not name a
- * model runs at worker level; local or non-Claude seats inherit their main model instead. `mode: ask`
+ * is omitted the role file for the `subagent_type` is consulted first (project,
+ * then user-level `$CLAUDE_CONFIG_DIR/agents` / `$HOME/.claude/agents`, then the
+ * plugin `agents/`); a `model:` there is used as-is, and only when no role file
+ * declares one is the dispatch ALLOWED and rewritten via
+ * `hookSpecificOutput.updatedInput` to model "sonnet" (every other tool_input
+ * field verbatim), with one advisory line `沒填 model、角色檔也沒寫 → 換成 sonnet（預設
+ * worker 等級）` (stderr + additionalContext + top-level `systemMessage`) — a
+ * subagent that does not name a model runs at worker level; local or non-Claude
+ * seats inherit their main model instead. `mode: ask`
  * opts back into the interactive dialog for guarded engines.
  * An opus/fable dispatch (any alias the cost-line normaliser recognises, see
  * isOpusFableModel) is allowed on that model only when the brief's first 8 lines carry a
  * non-empty `Model-Reason: <why>` line; when that is the only thing missing the dispatch
  * is allowed with `model` rewritten to "sonnet" via hookSpecificOutput.updatedInput (every
- * other tool_input field verbatim) plus one advisory line naming the original model. Any
+ * other tool_input field verbatim) plus one advisory line in the change-line shape
+ * `原本 <原模型> → 換成 sonnet（缺 Model-Reason）；真的需要 <原模型> 就在前 8 行加 Model-Reason: <原因> 重派`
+ * (stderr + additionalContext + top-level `systemMessage`). Any
  * other pending deny reason still denies the whole dispatch; non-Claude chairs are never
  * downgraded to sonnet, and mode: ask and mode: warn are unchanged. The Model-Reason line also
  * acknowledges the guarded-engine check (like `(intentional: …)` — which alone no longer
@@ -116,6 +123,14 @@ function mainSeatIsNonClaude() {
   } catch {
     return false;
   }
+}
+// Claude-family model names (alias or full id) that a local/non-Claude seat cannot run:
+// agents/*.md frontmatter or an explicit model: of one of these must not pin the subagent.
+// Aliases match EXACTLY — a local model merely NAMED like one (sonnet-local) is not Claude;
+// full Claude ids carry the claude- prefix (same convention as checkOverloadedClaudeMechanical).
+function isClaudeFamilyModel(m) {
+  const s = String(m || '').trim().toLowerCase();
+  return s === 'sonnet' || s === 'opus' || s === 'haiku' || s === 'fable' || s.startsWith('claude-');
 }
 const SETS_MANAGED_MARKER_RE = /session-mode(?:\.js)?\s+set\s+--level\s+l[56]\b/;
 // Rails the l5/l6 marker refuses unless strict: dispatch-author (and dispatch-consult /
@@ -297,12 +312,12 @@ function handleGuard(reason, mode, { acknowledged = false, onAllow = null } = {}
   );
 }
 
-function parseFrontmatterModel(markdown) {
+function parseFrontmatterField(markdown, field) {
   const m = String(markdown || '').match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
   if (!m) return '';
-  const modelLine = m[1].match(/^\s*model\s*:\s*(.+?)\s*$/m);
-  if (!modelLine) return '';
-  let val = modelLine[1].trim();
+  const line = m[1].match(new RegExp(`^\\s*${field}\\s*:\\s*(.+?)\\s*$`, 'm'));
+  if (!line) return '';
+  let val = line[1].trim();
   if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
     val = val.slice(1, -1).trim();
   } else {
@@ -311,32 +326,98 @@ function parseFrontmatterModel(markdown) {
   return val;
 }
 
-function resolveAgentFrontmatterModel(subagentType, cwd) {
-  const rawType = String(subagentType || '').trim();
-  if (!rawType) return '';
-  const agentName = rawType.includes(':') ? rawType.split(':').pop().trim() : rawType;
-  if (!agentName || /[\\/]/.test(agentName) || agentName === '.' || agentName === '..') {
-    return '';
-  }
-  const candidates = [];
-  if (cwd) {
-    candidates.push(path.join(cwd, 'agents', `${agentName}.md`));
-    candidates.push(path.join(cwd, '.claude', 'agents', `${agentName}.md`));
-  }
-  const pluginRoot = path.resolve(__dirname, '..');
-  candidates.push(path.join(pluginRoot, 'agents', `${agentName}.md`));
+function parseFrontmatterModel(markdown) {
+  return parseFrontmatterField(markdown, 'model');
+}
 
-  for (const filePath of candidates) {
-    try {
-      if (fs.existsSync(filePath)) {
-        const model = parseFrontmatterModel(fs.readFileSync(filePath, 'utf8'));
-        if (model) return model;
-      }
-    } catch {
-      // try next candidate
+function parseFrontmatterName(markdown) {
+  return parseFrontmatterField(markdown, 'name');
+}
+
+function readAgentFile(filePath) {
+  try {
+    return fs.readFileSync(filePath, 'utf8');
+  } catch {
+    return null; // fail-open: unreadable file counts as absent
+  }
+}
+
+// Look in one agents directory: the same-name file first (used as-is when it has no
+// `name` field or its name matches), otherwise every *.md (capped at 200) for a
+// frontmatter `name` equal to the requested role name.
+function findAgentInDir(dir, agentName) {
+  const sameNamePath = path.join(dir, `${agentName}.md`);
+  const sameName = readAgentFile(sameNamePath);
+  if (sameName !== null) {
+    const name = parseFrontmatterName(sameName);
+    if (!name || name === agentName) {
+      return { found: true, model: parseFrontmatterModel(sameName) };
     }
   }
-  return '';
+  let entries;
+  try {
+    entries = fs.readdirSync(dir).filter((n) => n.endsWith('.md')).sort().slice(0, 200);
+  } catch {
+    return { found: false, model: '' };
+  }
+  for (const entry of entries) {
+    if (entry === `${agentName}.md`) continue;
+    const content = readAgentFile(path.join(dir, entry));
+    if (content !== null && parseFrontmatterName(content) === agentName) {
+      return { found: true, model: parseFrontmatterModel(content) };
+    }
+  }
+  return { found: false, model: '' };
+}
+
+// Ancestors of cwd up to (and including) the repo root — the first directory
+// containing `.git`. Without any `.git`, only cwd itself.
+function ancestorDirs(cwd) {
+  const start = path.resolve(cwd);
+  const dirs = [];
+  let cur = start;
+  for (;;) {
+    dirs.push(cur);
+    let isRoot = false;
+    try { isRoot = fs.existsSync(path.join(cur, '.git')); } catch { /* fail-open */ }
+    if (isRoot) return dirs;
+    const parent = path.dirname(cur);
+    if (parent === cur) return [start];
+    cur = parent;
+  }
+}
+
+function resolveAgentFrontmatterModel(subagentType, cwd, env = process.env) {
+  const rawType = String(subagentType || '').trim();
+  if (!rawType) return { model: '', found: false, searchable: false };
+  const agentName = rawType.includes(':') ? rawType.split(':').pop().trim() : rawType;
+  if (!agentName || /[\\/]/.test(agentName) || agentName === '.' || agentName === '..') {
+    return { model: '', found: false, searchable: false, unsafe: true };
+  }
+  const dirs = [];
+  if (cwd) {
+    for (const ancestor of ancestorDirs(cwd)) {
+      dirs.push(path.join(ancestor, '.claude', 'agents'));
+      dirs.push(path.join(ancestor, 'agents'));
+    }
+  }
+  // User-level agents ($CLAUDE_CONFIG_DIR/agents, else $HOME/.claude/agents) sit
+  // above the plugin's own agents/ but below project-level ones, matching
+  // Claude Code's agent precedence: a user role file wins over a plugin one.
+  const configDir = String(env.CLAUDE_CONFIG_DIR || '').trim() || path.join(String(env.HOME || os.homedir()), '.claude');
+  dirs.push(path.join(configDir, 'agents'));
+  const pluginRoot = path.resolve(__dirname, '..');
+  dirs.push(path.join(pluginRoot, 'agents'));
+
+  let found = false;
+  for (const dir of dirs) {
+    const hit = findAgentInDir(dir, agentName);
+    if (hit.found) {
+      // First matching file wins, even without a model: do not keep searching up.
+      return { model: hit.model, found: true, searchable: true };
+    }
+  }
+  return { model: '', found, searchable: true };
 }
 
 const CLAUDE_WORKER_AGENT_GATE = 'claude-worker-agent-block';
@@ -801,8 +882,14 @@ function missingReasonDowngradeLine(modelRaw, prompt, invalidReason = false) {
     ? `（brief 內文 Engine: 標頭仍寫 ${engine}，內文不改）`
     : '';
   if (invalidReason) return `Model-Reason 類別不符，已改用 sonnet；可用：設計、取捨、根因（同一問題兩次沒修好）、操作員指定${note}`;
-  return `沒寫 Model-Reason，已改用 sonnet；真的需要 ${modelRaw} 就在前 8 行加 Model-Reason: <原因> 重派${note}`;
+  return `原本 ${modelRaw} → 換成 sonnet（缺 Model-Reason）；真的需要 ${modelRaw} 就在前 8 行加 Model-Reason: <原因> 重派${note}`;
 }
+
+// Every real model change (missing-Model-Reason downgrade, worker default, role
+// file present but no model) prints one line in this shape — what it was, what
+// it became, why — on stderr and in additionalContext, and also as the top-level
+// stdout `systemMessage`. No change => no line, output unchanged.
+const WORKER_DEFAULT_CHANGE_LINE = '沒填 model、角色檔也沒寫 → 換成 sonnet（預設 worker 等級）';
 
 // Trio Claude-family seats are dispatched by the chair Agent tool. The `trio-seat:`
 // marker is caller-controlled, so it never substitutes for Model-Reason.
@@ -1034,14 +1121,22 @@ try {
     if (advisories.length > 0) {
       const msg = advisories.join('\n');
       process.stderr.write(msg + '\n');
-      process.stdout.write(`${JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', ...(updatedInput ? { updatedInput } : {}), additionalContext: msg } })}\n`);
+      // A missing-Model-Reason downgrade is a real model change: surface its
+      // line as the top-level systemMessage too (stderr/additionalContext
+      // already carry it). No downgrade => no systemMessage, output unchanged.
+      const changeLine = downgradedInput ? advisories.find((line) => line.startsWith('原本 ')) : undefined;
+      process.stdout.write(`${JSON.stringify({
+        ...(changeLine ? { systemMessage: changeLine } : {}),
+        hookSpecificOutput: { hookEventName: 'PreToolUse', ...(updatedInput ? { updatedInput } : {}), additionalContext: msg },
+      })}\n`);
     }
     process.exit(0);
   };
   const explicitModelRaw = String(toolInput.model || '').trim();
-  const agentModelRaw = !explicitModelRaw
+  const agentLookup = !explicitModelRaw
     ? resolveAgentFrontmatterModel(toolInput.subagent_type, cwd)
-    : '';
+    : { model: '', found: false, searchable: false };
+  const agentModelRaw = agentLookup.model;
   const modelRaw = explicitModelRaw || agentModelRaw;
   const model = modelRaw.toLowerCase();
 
@@ -1087,13 +1182,20 @@ try {
     if (mainSeatIsNonClaude()) {
       recordAgentDispatchUsage(input, toolInput, promptAbsent, null);
       advisories.push('預設 worker 等級 inherit（主席是本地／非 Claude 模型）');
-      exitAllow();
+      const pinMsg = advisories.join('\n');
+      process.stderr.write(pinMsg + '\n');
+      process.stdout.write(`${JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', updatedInput: { ...toolInput, model: 'inherit' }, additionalContext: pinMsg } })}\n`);
+      process.exit(0);
     }
     recordAgentDispatchUsage(input, toolInput, promptAbsent, 'sonnet', routed && routed.route);
-    advisories.push('預設 worker 等級 sonnet');
+    // Any model-less dispatch that lands on the sonnet default (role file found
+    // without a model, role file missing, built-in type, unsafe name) is a real
+    // change from "no model": one unified line, whichever case it was.
+    advisories.push(WORKER_DEFAULT_CHANGE_LINE);
     const msg = advisories.join('\n');
     process.stderr.write(msg + '\n');
     process.stdout.write(`${JSON.stringify({
+      systemMessage: WORKER_DEFAULT_CHANGE_LINE,
       hookSpecificOutput: {
         hookEventName: 'PreToolUse',
         updatedInput: routed || { ...toolInput, model: 'sonnet' },
@@ -1103,8 +1205,24 @@ try {
     process.exit(0);
   }
 
-  if (mainSeatIsNonClaude() && (/^(sonnet|opus|haiku)$/.test(model) || /^claude-/.test(model))) {
-    advisories.push(`本地模型席指定了 Claude 模型 ${modelRaw}，會用 Claude 額度`);
+  // Local/non-Claude seat (mainSeatIsNonClaude): a Claude-family model — explicit or
+  // from agents/*.md frontmatter — cannot run there. Rewrite it to `inherit` (the seat's
+  // own main model) instead of only warning, and skip the Claude-only opus/fable and
+  // guarded-engine gates. Claude seats never reach this block.
+  if (mainSeatIsNonClaude() && isClaudeFamilyModel(modelRaw)) {
+    const promptLocal = typeof toolInput.prompt === 'string' ? toolInput.prompt : '';
+    checkMechanicalReroute(input, toolInput, promptLocal);
+    checkReadonlyRoleShadow(toolInput, promptLocal);
+    checkBriefSizeUsedByStages(config, promptLocal, advisories);
+    checkReportCapRule(promptLocal, advisories, input);
+    applyCpRoute(promptLocal, 'inherit', advisories, config.mode);
+    flushDenials();
+    recordAgentDispatchUsage(input, toolInput, promptLocal, null);
+    advisories.push(`本地模型席：子代理模型 ${modelRaw} 改用 inherit（主模型）`);
+    const localMsg = advisories.join('\n');
+    process.stderr.write(localMsg + '\n');
+    process.stdout.write(`${JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', updatedInput: { ...toolInput, model: 'inherit' }, additionalContext: localMsg } })}\n`);
+    process.exit(0);
   }
 
   const promptRaw = typeof toolInput.prompt === 'string' ? toolInput.prompt : '';

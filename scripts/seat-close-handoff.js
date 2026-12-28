@@ -60,8 +60,11 @@ function run(opts) {
   if (res.exit !== 0) return { exit: res.exit, error: res.error || 'handoff_write_failed' };
 
   const writtenCursor = res.result.work_cursor || '';
-  const profile = require(`./lib/handoff-profiles/${role}.js`).collect({ seat, timeoutMs, cwd, env });
+  const profile = require(`./lib/handoff-profiles/${role}.js`).collect({ seat, timeoutMs, resumeTimeoutMs: Number(opts.timeoutMs || env.AUTOPILOT_HANDOFF_SOURCE_TIMEOUT_MS || 15000), cwd, env });
   const currentCursor = profile.work_cursor || '';
+  if (role === 'pm' && ['cached', 'unavailable'].includes(profile.sources.fleet_resume.status)) {
+    return { exit: 0, output: { close: 'cancel', reason: 'fleet_resume_unavailable', file: res.result.file, work_cursor: currentCursor } };
+  }
   if (currentCursor !== writtenCursor) {
     return {
       exit: 0,

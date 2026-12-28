@@ -184,6 +184,11 @@ SUPPORT_FILES=(
   "evals/foreman-eval-runner.js"
   "evals/foreman-eval-sandbox.js"
   "evals/foreman-harness-conformance.js"
+  # scripts/skill-gates.js is mirrored into the package (DIRS above) and its
+  # default --gates path is <plugin>/config/skill-gates.json, which references/
+  # skill-gates.md links to. Without this the packaged --measure/--emit/--check
+  # all die on ENOENT before doing anything.
+  "config/skill-gates.json"
 )
 
 HOOK_BASELINE_SOURCE="hooks/hooks.json"

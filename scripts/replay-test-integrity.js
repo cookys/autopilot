@@ -12,7 +12,7 @@
 // object store) runs scripts/check-test-integrity.sh validate --range <range>.
 // Each range's checker is a detached child so SIGINT/SIGTERM can interrupt the
 // replay: the handler kills that child's process group, removes the worktree,
-// and exits 128+signo (130 / 143). `git worktree prune` runs afterwards. If the
+// and exits 128+signo (130 / 143). If the
 // temp directory or the worktree entry is still there, a warning is written to
 // stderr and the process exits 3 when the replay itself succeeded. The caller's
 // checkout, index, and HEAD are not modified.
@@ -174,20 +174,22 @@ function cleanup() {
   if (cleaned || cleaning || !active) return false;
   cleaning = true;
   const { repo, parent, wt } = active;
+  let removeFailed = false;
   try {
-    execFileSync('git', ['worktree', 'remove', '--force', wt], { cwd: repo, stdio: 'ignore' });
-  } catch {
-    /* removal failed; leftover check below */
+    execFileSync('git', ['worktree', 'remove', '--force', wt], { cwd: repo, stdio: ['ignore', 'ignore', 'pipe'] });
+  } catch (err) {
+    if (fs.existsSync(wt)) {
+      removeFailed = true;
+      const detail = err && err.stderr ? String(err.stderr).trim() : (err && err.message ? err.message : 'unknown error');
+      try { process.stderr.write(`warning: replay cleanup could not remove ${wt}: ${detail}\n`); } catch { /* stderr closed */ }
+    }
   }
-  try {
-    fs.rmSync(parent, { recursive: true, force: true });
-  } catch {
-    /* removal failed; leftover check below */
-  }
-  try {
-    execFileSync('git', ['worktree', 'prune'], { cwd: repo, stdio: 'ignore' });
-  } catch {
-    /* prune failed; leftover check below */
+  if (!removeFailed) {
+    try {
+      fs.rmSync(parent, { recursive: true, force: true });
+    } catch {
+      /* removal failed; leftover check below */
+    }
   }
   const leftovers = [];
   try {

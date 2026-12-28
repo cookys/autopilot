@@ -1,33 +1,33 @@
 #!/usr/bin/env bash
-# scope-memory-oom-victim.test.sh — the capped scope's OOM victim must be the
-# worker engine, never the sandbox bridge (2026-12-28 incident).
+# scope-memory-oom-victim.test.sh — the capped scope's OOM ordering fix: both
+# in-sandbox bridge snippets raise the engine's oom_score_adj by +100 so it
+# tends to rank ahead of the bridge when the scope's memory cap triggers
+# (2026-12-28 incident). The ordering is a tendency, not a guarantee.
 #
 # Mechanism (see scripts/lib/scope-memory.sh and run_worker in
 # scripts/dispatch-hetero.sh): the whole worker group — outer sh, bwrap
 # sandbox, the in-sandbox `exam-key-proxy.js bridge`, the engine — lives in ONE
 # `systemd-run --user --scope` with MemoryMax and OOMPolicy=continue
-# (memory.oom.group=0). When the cap triggers, the kernel terminates exactly
-# one process, the one with the highest
-#     badness = rss + swap + pgtables + oom_score_adj × totalpages / 1000
-# oom_score_adj is inherited from the seat (observed: 200 on the game seat),
-# and every +100 adds total-RAM/10 worth of points — enough to swamp any rss
-# difference. The 59 MB bridge therefore outscores a multi-GB engine at adj 0,
-# was terminated first, and the dispatch then failed wholesale with
-# ECONNREFUSED.
+# (memory.oom.group=0). oom_score_adj is inherited from the seat (observed:
+# 200 on the game seat). In the incident the bridge was terminated first and
+# the dispatch failed wholesale with ECONNREFUSED.
 #
-# The fix: both in-sandbox bridge snippets raise the engine's oom_score_adj by
-# +100 (clamped to the kernel max 1000) right before exec, after the bridge is
-# already running at the inherited value. Raising is always permitted for an
-# unprivileged process; writing above 1000 is rejected outright, so an
-# inherited 901..999 would leave the engine stuck at the bridge's score.
+# The fix, as shipped: both in-sandbox bridge snippets raise the engine's
+# oom_score_adj by +100 (clamped to the kernel max 1000) right before exec,
+# after the bridge is already running at the inherited value. Raising is
+# always permitted for an unprivileged process; writing above 1000 is rejected
+# outright, so an inherited 901..999 would leave the engine stuck at the
+# bridge's score.
 #
 # The sandbox cannot trigger a real memory.max OOM (no writable
 # /sys/fs/cgroup), so per the task the fix is exercised by INJECTION of the
 # seat adj on real processes: the snippets are EXTRACTED from the dispatcher
 # and EXECUTED with a fake bridge and a fake engine, and the engine's
 # /proc/<pid>/oom_score_adj is read back. A copy of the dispatcher with the
-# bump+clamp lines stripped must go red under the same check — the wiring
-# check is not a grep over its own expectation.
+# bump+clamp lines stripped must execute too, read back the inherited adj, and
+# only then differ from the bumped expectation — extraction failure, a missing
+# ready file or an unreadable /proc entry is a red control, not a caught
+# mutant.
 # NOT verifiable here (stated in the delivery): a real memory.max OOM on a
 # delegated user cgroup, and the /proc write inside a real bwrap sandbox.
 # NOTE: this file avoids the isolation-fallback danger words on purpose —
@@ -145,10 +145,21 @@ make_bridge() {
   printf 'exec sleep 3\n' >> "$out"
 }
 
+# Status of the last run_snippet_case call, for callers that must treat
+# "never executed / never read" differently from "executed and compared":
+#   RUN_EXEC_RC — 0 only when the adapted snippet executed through to the
+#                 engine exec (its ready file appeared) and a numeric
+#                 oom_score_adj was read back from /proc; 1 otherwise.
+#   RUN_GOT     — the adj string read back (meaningful only at RUN_EXEC_RC 0).
+RUN_EXEC_RC=1
+RUN_GOT=""
+
 run_snippet_case() { # <label> <snippet-file> <expected-adj> [require-bump]
   local label="$1" snip="$2" expect="$3" got=""
   local out="$TEST_TMP/run-$label.sh"
   local ready="$TEST_TMP/engine-ready-$label"
+  RUN_EXEC_RC=1
+  RUN_GOT=""
   rm -f "$ready"
   make_bridge "$snip" "$out" "$ready"
   # The bump+clamp block must survive the adaptation (except for the stripped
@@ -175,11 +186,47 @@ run_snippet_case() { # <label> <snippet-file> <expected-adj> [require-bump]
       sleep 0.1
     done
   fi
-  [ -n "$pid" ] && got="$(cat "/proc/$pid/oom_score_adj" 2>/dev/null || true)"
+  if [ -f "$ready" ] && [ -n "$pid" ] && [ -d "/proc/$pid" ]; then
+    got="$(cat "/proc/$pid/oom_score_adj" 2>/dev/null || true)"
+  fi
   # Both sleeps are 3 s and timeout(1) bounds the wrapper at 10 s: wait for
   # natural exit instead of signalling (isolation-fallback danger words).
   wait "$wrapper" 2>/dev/null || :
+  # Execution counts as confirmed only when the ready file appeared (the
+  # snippet ran through to the engine exec) and /proc gave a numeric adj.
+  # Anything else — a snippet that never reached exec, no readable child, an
+  # unreadable /proc entry — is an execution failure, not a comparison miss.
+  case "$got" in
+    ''|*[!0-9-]*)
+      echo "case $label: no engine adj read back (ready file: $( [ -f "$ready" ] && printf present || printf absent ); pid: ${pid:-none}; value: ${got:-none})" >&2
+      return 1 ;;
+  esac
+  RUN_EXEC_RC=0
+  RUN_GOT="$got"
   [ "$got" = "$expect" ]
+}
+
+# run_negative_control <label> <snippet-file> <inherited-adj> <bumped-adj>
+# The stripped copy must EXECUTE (ready file appears, numeric adj read back),
+# the read-back value must equal the inherited adj, and only then must it
+# differ from the bumped expectation. Extraction failure, a missing ready
+# file or an unreadable /proc entry makes the control red — it is not
+# "caught".
+run_negative_control() {
+  run_snippet_case "$1" "$2" "$3" 0
+  if [ "$RUN_EXEC_RC" != 0 ]; then
+    echo "negative control $1: stripped copy failed to execute — red, not caught" >&2
+    return 1
+  fi
+  if [ "$RUN_GOT" != "$3" ]; then
+    echo "negative control $1: engine adj $RUN_GOT is not the inherited $3" >&2
+    return 1
+  fi
+  if [ "$RUN_GOT" = "$4" ]; then
+    echo "negative control $1: engine adj still at the bumped $4 — check is not detecting the fix" >&2
+    return 1
+  fi
+  return 0
 }
 
 # Expected engine adj: seat+100, clamped to the kernel max 1000. An ambient
@@ -205,7 +252,8 @@ run_snippet_case "clamp" "$TEST_TMP/ccshim.snippet" "1000" && \
 
 # ── 4. negative control: stripped dispatcher goes red under the same check ──
 # Drop the bump+clamp legs from a COPY of the dispatcher, re-extract, and run
-# the same executed check: the engine must stay at the inherited value.
+# the executed check: the copy must still execute and the engine must read
+# back the inherited adj, different from the bumped expectation.
 sed '/oom_score_adj 2>\/dev\/null || :/d; /_oma=0/,+2d; /oma=0/,+2d' "$DISP" > "$TEST_TMP/stripped-dispatcher"
 # The sed above removes the write line and the two guard lines; the value
 # computation lines (_omv= / omv=) are inert without the write, but drop them
@@ -219,18 +267,18 @@ else
   __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
 fi
 echo "$INJ_ADJ" > "$ADJ_F" 2>/dev/null || fail "cannot re-inject adj $INJ_ADJ for the stripped control"
-if run_snippet_case "stripped" "$TEST_TMP/stripped.snippet" "$((INJ_ADJ + 100))" 0; then
-  fail "negative control: stripped copy still moves the engine to seat+100 — check is not detecting the fix"
-else
+if run_negative_control "stripped" "$TEST_TMP/stripped.snippet" "$INJ_ADJ" "$EXPECT_ADJ"; then
   __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+else
+  fail "negative control: stripped cc-shim copy did not execute to an inherited-adj baseline (see diagnostic above)"
 fi
 
 # ── 5. negative control, opencode leg: same strip, same executed check ──────
 # The cc-shim control above exercises only the cc-shim snippet; the opencode
 # snippet carries its own copy of the bump+clamp block and gets its own
 # stripped mutant: extract it from the same stripped dispatcher, require the
-# bump legs gone, and run the same executed check — it must go red (engine
-# still at the inherited seat adj, not seat+100).
+# bump legs gone, and run the same executed control — it passes only when the
+# copy executes and reads back the inherited seat adj, not the bumped one.
 extract_opencode "$TEST_TMP/stripped-dispatcher" > "$TEST_TMP/stripped-oc.snippet" \
   || fail "opencode stripped extraction failed"
 [ -s "$TEST_TMP/stripped-oc.snippet" ] || fail "opencode stripped extraction is empty"
@@ -240,10 +288,10 @@ else
   __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
 fi
 echo "$INJ_ADJ" > "$ADJ_F" 2>/dev/null || fail "cannot re-inject adj $INJ_ADJ for the opencode stripped control"
-if run_snippet_case "stripped-oc" "$TEST_TMP/stripped-oc.snippet" "$((INJ_ADJ + 100))" 0; then
-  fail "opencode negative control: stripped copy still moves the engine to seat+100 — check is not detecting the fix"
-else
+if run_negative_control "stripped-oc" "$TEST_TMP/stripped-oc.snippet" "$INJ_ADJ" "$EXPECT_ADJ"; then
   __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+else
+  fail "negative control: stripped opencode copy did not execute to an inherited-adj baseline (see diagnostic above)"
 fi
 
 finalize_test

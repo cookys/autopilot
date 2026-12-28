@@ -19257,16 +19257,12 @@ Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (l
             sleep 0.05
           done
           [ "$_ok" = 1 ] || exit 2
-          # Memory-cap OOM ordering (scope-memory.sh): this whole worker group
-          # is one systemd --scope with OOMPolicy=continue (memory.oom.group=0),
-          # so a capped scope kernel victim is the single process with the
-          # highest badness = rss + oom_score_adj x totalRAM/1000. The bridge
-          # above inherits the seat adj (observed 200 = about +20 percent of
-          # RAM), which swamps any rss difference: the 59 MB bridge outscores
-          # the engine, gets killed by the cap and the dispatch dies of
-          # ECONNREFUSED. Raise the engine above the bridge before exec
-          # (raising is always permitted, lowering is not) so the worker is
-          # the victim. Best effort: any failure keeps the prior ordering.
+          # Memory-cap OOM ordering (scope-memory.sh): the engine gets
+          # oom_score_adj +100, clamped to the kernel max 1000, right before
+          # exec and after the bridge above has already started at the
+          # inherited seat value. This makes the engine tend to rank ahead of
+          # the bridge as the capped scope OOM victim; the order is not
+          # guaranteed. Best effort: any failure keeps the prior ordering.
           # NOTE: no single quote in this snippet - the whole body is a
           # single-quoted string in the dispatcher.
           _oma="$(cat /proc/self/oom_score_adj 2>/dev/null || true)"
@@ -19547,12 +19543,13 @@ Before finishing, write \$AUTOPILOT_EVIDENCE_NOTES with sections \`## Tests\` (l
           sleep 0.05
         done
         [ "$ok" = 1 ] || exit 2
-        # Memory-cap OOM ordering — same invariant as the cc-shim bridge
-        # snippet above: the engine must outscore the bridge as the capped
-        # scope OOM victim (the bridge inherits the seat adj; rss alone does
-        # not decide), so raise the engine adj by +100 before exec. Best
-        # effort: any failure keeps the prior ordering. No single quote in
-        # this snippet - the whole body is a single-quoted string.
+        # Memory-cap OOM ordering — same as the cc-shim bridge snippet above:
+        # the engine gets oom_score_adj +100, clamped to the kernel max 1000,
+        # before exec and after the bridge has started at the inherited seat
+        # value, so the engine tends to rank ahead of the bridge as the capped
+        # scope OOM victim; the order is not guaranteed. Best effort: any
+        # failure keeps the prior ordering. No single quote in this snippet -
+        # the whole body is a single-quoted string.
         oma="$(cat /proc/self/oom_score_adj 2>/dev/null || true)"
         [ -z "$oma" ] && oma=0
         [ "$oma" -eq "$oma" ] 2>/dev/null || oma=0

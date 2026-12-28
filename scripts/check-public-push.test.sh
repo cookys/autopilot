@@ -77,6 +77,33 @@ git -C "$R" add -A
 git -C "$R" commit -qm custom-guard-edit
 CUSTOM_SHA="$(git -C "$R" rev-parse HEAD)"
 
+# side-branch scenario: a private mainline off the public tip; a side branch off
+# it edits a guard file and reverts it before being merged back in. The tip
+# tree is clean; default rev-list path simplification omits the whole side
+# branch from the public..private history.
+git -C "$R" switch -qc fleet2 origin/develop
+printf 'private notes 2\n' > "$R/docs/private2.md"
+git -C "$R" add -A
+git -C "$R" commit -qm fleet2-doc
+git -C "$R" switch -qc side-edit
+printf 'side guard hook v9\n' > "$R/hooks/claude-home-read-guard.js"
+git -C "$R" add -A
+git -C "$R" commit -qm side-guard-edit
+SIDE_GUARD_SHA="$(git -C "$R" rev-parse HEAD)"
+printf 'public guard hook v1\n' > "$R/hooks/claude-home-read-guard.js"
+git -C "$R" add -A
+git -C "$R" commit -qm side-guard-revert
+git -C "$R" switch -q fleet2
+git -C "$R" merge -q --no-ff -m merge-side-edit side-edit
+SIDE_TIP="$(git -C "$R" rev-parse HEAD)"
+
+# shallow clone of the same repo (tip commits only): incomplete history.
+# file:// is required (--depth is ignored on plain local clones) and
+# --no-single-branch keeps every branch's tip resolvable inside the clone.
+git -C "$R" branch -f develop "$PUB_SHA"
+R2="${TMP_ROOT}/shallow"
+git clone -q --depth 1 --no-single-branch "file://$R" "$R2"
+
 # --- runner + assertions ---
 RC=0; OUT=""; ERR=""
 run_gate() {
@@ -134,4 +161,46 @@ expect_rc 1 "custom file blocked via --path"
 expect_in "--path: diff check named" "FAIL [diff]" "$ERR"
 expect_in "--path: the file is named" "platforms/codex/plugin/hooks/pre-effect.js" "$ERR"
 
-echo "PASS: check-public-push.test.sh (6/6)"
+# 7. run from a subdirectory without --repo: git pathspecs must resolve from the
+#    repo root, so both checks still fire (a CWD-relative pathspec matches nothing)
+cd "$R/docs"
+run_gate --head "$DIRECT_SHA" --public-ref origin/develop --private-ref fleet-release
+expect_rc 1 "subdir run: direct guard edit still blocked (diff)"
+expect_in "subdir run: diff check named" "FAIL [diff]" "$ERR"
+run_gate --head "$PRIV_TIP" --public-ref origin/develop --private-ref fleet-release
+expect_rc 1 "subdir run: private guard commit still caught (ancestry)"
+expect_in "subdir run: ancestry check named" "FAIL [ancestry]" "$ERR"
+cd "$REPO_ROOT"
+
+# 8. side branch that touched and reverted a guard file before its merge into
+#    the private mainline: the ancestry check must still see its commits
+#    (default path simplification omits the whole side branch; tip tree is clean)
+run_gate --head "$SIDE_TIP" --public-ref origin/develop --private-ref fleet2 --repo "$R"
+expect_rc 1 "side-branch guard commit in merged history"
+expect_in "side-branch: ancestry check named" "FAIL [ancestry]" "$ERR"
+expect_in "side-branch: the commit is named" "$SIDE_GUARD_SHA" "$ERR"
+expect_not_in "side-branch: diff check must pass (tip tree clean)" "FAIL [diff]" "$ERR"
+
+# 9. shallow clone: incomplete history makes the forbidden set unreliable ->
+#    refuse with exit 2 and name the reason (never a pass)
+run_gate --head origin/direct-guard --public-ref origin/develop --private-ref origin/fleet-release --repo "$R2"
+expect_rc 2 "shallow repo refused"
+expect_in "shallow repo: reason on stderr" "shallow" "$ERR"
+
+# 10. --path with an exclusion form must be rejected outright (exit 2): every
+#     long/short form can hide a required guard file (each one alone lets the
+#     direct hand-edit through the gate)
+run_gate --head "$DIRECT_SHA" --public-ref origin/develop --private-ref fleet-release --repo "$R" \
+  --path ':(exclude)*'
+expect_rc 2 "exclusion long form rejected"
+expect_in "exclusion long form: reason on stderr" "exclusion" "$ERR"
+run_gate --head "$DIRECT_SHA" --public-ref origin/develop --private-ref fleet-release --repo "$R" \
+  --path ':!*'
+expect_rc 2 "exclusion short form rejected"
+expect_in "exclusion short form: reason on stderr" "exclusion" "$ERR"
+run_gate --head "$DIRECT_SHA" --public-ref origin/develop --private-ref fleet-release --repo "$R" \
+  --path ':^*'
+expect_rc 2 "exclusion caret form rejected"
+expect_in "exclusion caret form: reason on stderr" "exclusion" "$ERR"
+
+echo "PASS: check-public-push.test.sh (10/10)"

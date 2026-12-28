@@ -32,7 +32,38 @@
 # delegated user cgroup, and the /proc write inside a real bwrap sandbox.
 # NOTE: this file avoids the isolation-fallback danger words on purpose —
 # children are bounded by timeout(1) and liveness is a /proc check.
+#
+# Sandbox-layout seam (test-only), mirroring dispatch-qoderclicn.test.sh: some
+# engine sandboxes mount the checkout's .git as a gitfile pointing at the MAIN
+# gitdir, not <common>/worktrees/<name>. scripts/isolated-run.sh refuses that
+# layout with exit 2 before ever trying bwrap, which bypasses isolate-entry's
+# designed exit-97 -> isolation-fallback path. Only when pid 1 is bwrap (already
+# inside an engine sandbox) AND the gitfile is not a worktree pointer do we
+# present a 97 runner, so the fallback itself decides; on a real host neither
+# condition holds and isolation runs unchanged. A caller-set
+# AUTOPILOT_TEST_ISO_RUNNER is always respected.
+if [ -z "${AUTOPILOT_TEST_ISO_RUNNER:-}" ] && [ "$(cat /proc/1/comm 2>/dev/null)" = "bwrap" ]; then
+  __oom_root="$(cd "$(dirname "$0")/../.." && pwd)"
+  if [ -f "$__oom_root/.git" ] && [ ! -L "$__oom_root/.git" ]; then
+    __oom_gitdir="$(sed -n 's/^gitdir: //p' "$__oom_root/.git" | head -n 1)"
+    case "$__oom_gitdir" in /*) ;; *) __oom_gitdir="$__oom_root/$__oom_gitdir" ;; esac
+    case "${__oom_gitdir%/*}" in
+      */worktrees) ;;
+      *)
+        __oom_iso97="$(mktemp "${TMPDIR:-/tmp}/autopilot-iso97.XXXXXX" 2>/dev/null || true)"
+        if [ -n "$__oom_iso97" ]; then
+          printf '#!/bin/sh\nexit 97\n' > "$__oom_iso97" && chmod +x "$__oom_iso97" \
+            && { export AUTOPILOT_TEST_ISO_RUNNER="$__oom_iso97"; __oom_created_iso97=1; }
+        fi
+        ;;
+    esac
+  fi
+  unset __oom_root __oom_gitdir __oom_iso97
+fi
 . "$(dirname "$0")/lib.sh"
+# The 97 runner was only needed for isolate-entry's re-exec attempt above;
+# lib.sh overwrites any EXIT trap, so remove it now rather than leak it.
+if [ -n "${__oom_created_iso97:-}" ]; then rm -f "${AUTOPILOT_TEST_ISO_RUNNER:-}"; unset __oom_created_iso97 AUTOPILOT_TEST_ISO_RUNNER; fi
 
 DISP="$REPO_ROOT/scripts/dispatch-hetero.sh"
 [ -r "$DISP" ] || fail "dispatch-hetero.sh not found at $DISP"
@@ -245,10 +276,21 @@ run_snippet_case "opencode" "$TEST_TMP/opencode.snippet" "$EXPECT_ADJ" && \
   fail "opencode snippet: executed engine adj is not min(seat+100,1000) (read back from /proc)"
 
 # ── 3. clamp: inherited 950 must land at 1000, not stay at 950 ─────────────
-echo "$CLAMP_INJ" > "$ADJ_F" 2>/dev/null || fail "cannot raise own oom_score_adj to $CLAMP_INJ for clamp probe"
-run_snippet_case "clamp" "$TEST_TMP/ccshim.snippet" "1000" && \
-  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1)) || \
+# The clamp probe runs in a CHILD process: raising the parent's own adj to
+# 950 and writing back down is exactly what a non-privileged process is not
+# allowed to do (lowering needs CAP_SYS_RESOURCE), so the parent must never
+# leave INJ_ADJ. The child inherits INJ_ADJ, raises its own adj to CLAMP_INJ,
+# runs the case and reports its exit code; the parent counts and fails.
+# (A subshell's __TEST_PASS_COUNT/fail() would be lost on exit, so the
+# assertion must be booked by the parent.)
+if (
+  echo "$CLAMP_INJ" > "$ADJ_F" 2>/dev/null || exit 1
+  run_snippet_case "clamp" "$TEST_TMP/ccshim.snippet" "1000"
+); then
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+else
   fail "clamp: inherited $CLAMP_INJ did not land at 1000 (unclamped +100 is rejected by the kernel)"
+fi
 
 # ── 4. negative control: stripped dispatcher goes red under the same check ──
 # Drop the bump+clamp legs from a COPY of the dispatcher, re-extract, and run
@@ -261,12 +303,12 @@ sed '/oom_score_adj 2>\/dev\/null || :/d; /_oma=0/,+2d; /oma=0/,+2d' "$DISP" > "
 sed -i -e '/_omv=\$((_oma + 100))/d' -e '/\[ "\$_omv" -gt 1000 \]/d' \
        -e '/omv=\$((oma + 100))/d' -e '/\[ "\$omv" -gt 1000 \]/d' "$TEST_TMP/stripped-dispatcher"
 extract_ccshim "$TEST_TMP/stripped-dispatcher" > "$TEST_TMP/stripped.snippet" || fail "stripped extraction failed"
+[ -s "$TEST_TMP/stripped.snippet" ] || fail "stripped cc-shim extraction is empty (pattern did not match)"
 if bump_present "$TEST_TMP/stripped.snippet"; then
   fail "negative control: stripped copy still carries the bump+clamp lines"
 else
   __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
 fi
-echo "$INJ_ADJ" > "$ADJ_F" 2>/dev/null || fail "cannot re-inject adj $INJ_ADJ for the stripped control"
 if run_negative_control "stripped" "$TEST_TMP/stripped.snippet" "$INJ_ADJ" "$EXPECT_ADJ"; then
   __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
 else
@@ -287,7 +329,6 @@ if bump_present "$TEST_TMP/stripped-oc.snippet"; then
 else
   __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
 fi
-echo "$INJ_ADJ" > "$ADJ_F" 2>/dev/null || fail "cannot re-inject adj $INJ_ADJ for the opencode stripped control"
 if run_negative_control "stripped-oc" "$TEST_TMP/stripped-oc.snippet" "$INJ_ADJ" "$EXPECT_ADJ"; then
   __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
 else

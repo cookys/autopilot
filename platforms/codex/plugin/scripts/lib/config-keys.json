@@ -4603,6 +4603,32 @@
       "relates": []
     },
     {
+      "name": "AUTOPILOT_DISPATCH_REMOVE_OWN_WT",
+      "kind": "env",
+      "audience": "user",
+      "group": "residue",
+      "default": "1",
+      "readers": [
+        "scripts/dispatch-hetero.sh"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [],
+      "summary": "Remove the worktree a dispatch created once it closes out (after saving its content to refs/archive/dispatch/<run-id>); 0 keeps the previous behavior.",
+      "type": "string"
+    },
+    {
+      "name": "AUTOPILOT_DISPATCH_RESUME_OWNS_WT",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-hetero.sh"
+      ],
+      "doc": null,
+      "relates": []
+    },
+    {
       "name": "AUTOPILOT_DISPATCH_REVIEW_SCRIPT",
       "kind": "env",
       "audience": "internal",

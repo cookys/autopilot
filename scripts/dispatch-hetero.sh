@@ -1165,6 +1165,8 @@ PROVIDER_SESSION_ID=""
 PROVIDER_SESSION_REUSED=0
 WORKTREE_REUSED=0
 WORKTREE_COLLAPSED=0
+WORKTREE_ARCHIVE_REF=""
+WORKTREE_ARCHIVE_COMMIT=""
 WORKTREE_COLLAPSE_REASON=""
 WORKTREE_COLLAPSE_DIRTY_SAVED=""
 WORKTREE_COLLAPSE_DIRTY_SAVED_JSON="null"
@@ -3471,6 +3473,132 @@ clean_worktree_artifacts() {
   return 0
 }
 
+_dispatch_drop_inflight() {
+  local wt="${OUTCOME_WT:-${WT:-}}" gd
+  [ -n "$wt" ] && [ -d "$wt" ] || return 0
+  gd="$(git -C "$wt" rev-parse --path-format=absolute --git-dir 2>/dev/null)" || return 0
+  rm -f -- "$gd/autopilot-inflight" || true
+}
+
+# A "keep on purpose" return drops the inflight marker; a tree kept because it is in use
+# or could not be archived keeps the marker, so a later dispatch's sweep retries it.
+remove_own_worktree_after_release() {
+  local keep=0
+  [ "${AUTOPILOT_DISPATCH_REMOVE_OWN_WT:-1}" != 0 ] || keep=1
+  [ "${WORKTREE_REUSED:-0}" != 1 ] || [ "${AUTOPILOT_DISPATCH_RESUME_OWNS_WT:-0}" = 1 ] || keep=1
+  [ -z "${AFTER_RUN_CMD:-}${AFTER_RUN_TICKET_RUN:-}${RETENTION_OWNER:-}${LANE_PIPE_CONFIG:-}" ] || keep=1
+  [ "${KEEP_FLAG_EXPLICIT:-0}" != 1 ] || keep=1
+  # A timed-out attempt that will resume hands this same tree to its successor.
+  if [ "$keep" = 0 ] && declare -F _resume_on_timeout_eligible >/dev/null 2>&1 && _resume_on_timeout_eligible; then keep=1; fi
+  if [ "$keep" = 1 ]; then _dispatch_drop_inflight; return 1; fi
+  local wt="${OUTCOME_WT:-${WT:-}}" live_rc=0 probe_fd="" branch="" reason=""
+  [ -n "$wt" ] && [ -d "$wt" ] || return 1
+  if [ -n "${WT_LOCK_FD:-}" ]; then
+    eval "exec ${WT_LOCK_FD}>&-" 2>/dev/null || true
+    WT_LOCK_FD=""
+  fi
+  _wt_is_live "$wt" || live_rc=$?
+  probe_fd="${_WT_PROBE_FD:-}"
+  branch="$(git -C "$wt" symbolic-ref --quiet --short HEAD 2>/dev/null || true)"
+  if [ "$live_rc" -ne 0 ] || ! _wt_check_live_or_log_skip "dispatch-hetero.sh" "$wt" "$branch" "worktree_remove" "held_by_us"; then
+    reason=live
+  else
+    _dispatch_archive_remove "$wt" "${DISPATCH_RUN_ID:-}" || reason="${_DISPATCH_REMOVE_REASON:-archive_failed}"
+  fi
+  [ -z "$probe_fd" ] || eval "exec ${probe_fd}>&-" 2>/dev/null || true
+  if [ -n "$reason" ]; then
+    printf 'dispatch-hetero: worktree kept: %s (%s)\n' "$wt" "$reason" >&"${HETERO_ORIG_STDERR:-2}"
+    return 1
+  fi
+  WORKTREE_COLLAPSED=0
+  WORKTREE_COLLAPSE_REASON=removed
+  WORKTREE_COLLAPSE_MANIFEST_JSON='"removed"'
+  _wt_log_removal "dispatch-hetero.sh" "$wt" "$branch" "worktree_remove" "held_by_us" "removed"
+  local mf="${MANIFEST_FILE:-}" mf_dir safe_id
+  if [ -z "$mf" ] && [ -n "${DISPATCH_RUN_ID:-}" ]; then
+    mf_dir="${MANIFEST_DIR_PATH:-${RUNS_DIR_ENSURED:-}}"
+    if [ -n "$mf_dir" ]; then
+      safe_id="$(printf '%s' "$DISPATCH_RUN_ID" | tr -c 'A-Za-z0-9._-' '-')"
+      mf="$mf_dir/${safe_id}.manifest.json"
+    fi
+  fi
+  if [ -n "$mf" ] && [ -f "$mf" ]; then write_manifest >/dev/null 2>&1 || true; fi
+  printf 'dispatch-hetero: removed worktree %s; archive %s\n' "$wt" "$WORKTREE_ARCHIVE_REF" >&"${HETERO_ORIG_STDERR:-2}"
+  return 0
+}
+
+_dispatch_archive_remove() {
+  local wt="$1" run_id="$2" head dirty common index tree commit ref
+  _DISPATCH_REMOVE_REASON=archive_failed
+  [[ "$run_id" =~ ^[A-Za-z0-9._-]+$ ]] || return 1
+  head="$(git -C "$wt" rev-parse HEAD 2>/dev/null)" || return 1
+  _DISPATCH_REMOVE_REASON=status_failed
+  dirty="$(git -C "$wt" status --porcelain --untracked-files=all -- . ':(exclude).autopilot-worktree' ':(exclude).autopilot-worktree.lock' 2>/dev/null)" || return 1
+  # An embedded repository (untracked "dir/") or a dirty submodule cannot be carried by
+  # a commit of this tree, so removing it would lose content.
+  _DISPATCH_REMOVE_REASON=nested_repo
+  ! grep -qE '^\?\? .*/"?$' <<<"$dirty" || return 1
+  local sub
+  _DISPATCH_REMOVE_REASON=status_failed
+  sub="$(git -C "$wt" status --porcelain=v2 --ignore-submodules=none 2>/dev/null)" || return 1
+  _DISPATCH_REMOVE_REASON=dirty_submodule
+  ! grep -qE '^[12u] [^ ]+ S(C?M|.?.?U|.M)' <<<"$sub" || return 1
+  _DISPATCH_REMOVE_REASON=archive_failed
+  commit="$head"
+  if [ -n "$dirty" ]; then
+    # The throwaway index lives in the tree's own git admin dir: it goes away with the tree.
+    index="$(git -C "$wt" rev-parse --path-format=absolute --git-dir)/autopilot-archive-index" || return 1
+    rm -f -- "$index" || return 1
+    if ! GIT_INDEX_FILE="$index" git -C "$wt" read-tree HEAD || ! GIT_INDEX_FILE="$index" git -C "$wt" add -A -- . || ! GIT_INDEX_FILE="$index" git -C "$wt" rm -q --cached --ignore-unmatch -- .autopilot-worktree .autopilot-worktree.lock || ! tree="$(GIT_INDEX_FILE="$index" git -C "$wt" write-tree)" || ! commit="$(git -C "$wt" -c user.name=dispatch-hetero -c user.email=dispatch-hetero@localhost commit-tree "$tree" -p "$head" -m "WIP dispatch $run_id")"; then
+      rm -f -- "$index"; return 1
+    fi
+    rm -f -- "$index"
+  fi
+  ref="refs/archive/dispatch/$run_id"
+  git -C "$wt" update-ref "$ref" "$commit" || return 1
+  [ "$(git -C "$wt" rev-parse --verify "$ref" 2>/dev/null)" = "$commit" ] || return 1
+  common="$(git -C "$wt" rev-parse --path-format=absolute --git-common-dir)" || return 1
+  _DISPATCH_REMOVE_REASON=remove_failed
+  git --git-dir="$common" worktree remove --force "$wt" || return 1
+  WORKTREE_ARCHIVE_REF="$ref"
+  WORKTREE_ARCHIVE_COMMIT="$commit"
+}
+
+_dispatch_sweep_inflight() {
+  [ "${AUTOPILOT_DISPATCH_REMOVE_OWN_WT:-1}" != 0 ] || return 0
+  local record path="" gd id branch rc fd failures=0
+  if ! git worktree list --porcelain >/dev/null 2>&1; then
+    printf 'dispatch-hetero: warning: inflight scan failed\n' >&2
+    return 0
+  fi
+  while IFS= read -r -d '' record; do
+    case "$record" in
+      'worktree '*) path="${record#worktree }" ;;
+      '')
+        [ -n "$path" ] && [ -d "$path" ] || { path=""; continue; }
+        gd="$(git -C "$path" rev-parse --path-format=absolute --git-dir 2>/dev/null)" || { failures=1; path=""; continue; }
+        [ -f "$gd/autopilot-inflight" ] || { path=""; continue; }
+        id="$(cat "$gd/autopilot-inflight" 2>/dev/null)" || { failures=1; path=""; continue; }
+        rc=0; _wt_is_live "$path" || rc=$?; fd="${_WT_PROBE_FD:-}"
+        branch="$(git -C "$path" symbolic-ref --quiet --short HEAD 2>/dev/null || true)"
+        if [ "$rc" -eq 0 ] && _wt_check_live_or_log_skip "dispatch-hetero.sh" "$path" "$branch" "inflight_recovery" "held_by_us"; then
+          if _dispatch_archive_remove "$path" "$id"; then
+            _wt_log_removal "dispatch-hetero.sh" "$path" "$branch" "inflight_recovery" "held_by_us" "removed"
+          else
+            printf 'dispatch-hetero: worktree kept: %s (%s)\n' "$path" "$_DISPATCH_REMOVE_REASON" >&2
+            failures=1
+          fi
+        fi
+        [ -z "$fd" ] || eval "exec ${fd}>&-" 2>/dev/null || true
+        path=""
+        ;;
+    esac
+  done < <(git worktree list --porcelain -z)
+  [ "$failures" -eq 0 ] || printf 'dispatch-hetero: warning: inflight scan failed for one or more worktrees\n' >&2
+  WORKTREE_ARCHIVE_REF="" WORKTREE_ARCHIVE_COMMIT=""
+  return 0
+}
+
 collapse_worktree_after_release() {
   WORKTREE_COLLAPSED=0
   WORKTREE_COLLAPSE_REASON=""
@@ -3482,6 +3610,7 @@ collapse_worktree_after_release() {
   # below). Every other status keeps the old not_committed shape.
   local outcome_status="${OUTCOME_STATUS:-}"
   local save_dirty_args=()
+  remove_own_worktree_after_release && return 0
   case "$outcome_status" in
     committed) : ;;
     verify_failed|target_precommit_failed)
@@ -4001,6 +4130,10 @@ emit() { # status commit files ins del worktree error
   local commit_json="null" wt_json="null" err_json="null" orphan_json="null"
   local provider_session_json="null" provider_reused_json="false" worktree_reused_json="false"
   local worktree_collapsed_json="false" worktree_collapse_reason_json="null"
+  local worktree_removed_json="false" worktree_archive_ref_json="null" worktree_archive_commit_json="null"
+  [ "${WORKTREE_COLLAPSE_REASON:-}" = removed ] && worktree_removed_json=true
+  [ -z "${WORKTREE_ARCHIVE_REF:-}" ] || worktree_archive_ref_json="\"$(_flat_json_escape "$WORKTREE_ARCHIVE_REF")\""
+  [ -z "${WORKTREE_ARCHIVE_COMMIT:-}" ] || worktree_archive_commit_json="\"$(_flat_json_escape "$WORKTREE_ARCHIVE_COMMIT")\""
   local worktree_collapse_dirty_saved_json="null"
   local retention_lease_json="null"
   [ -n "${2:-}" ] && commit_json="\"$2\""
@@ -4392,7 +4525,7 @@ NODE
     "$run_id_json" "$usage_json" "$num_turns_json" "$wall_json" "$duplex_json" \
     "$provider_session_json" "$provider_reused_json" "$worktree_reused_json" "$retention_lease_json" \
     "$strict_fields" "$campaign_fields" "$strict_boundary_fields" "$boundary_reject_fields$secret_reject_fields$scope_reject_fields$boundary_warning_fields" "$identity_fields" \
-    "$provider_error_fields" "$timeout_fields" ", \"error_category\": $error_category_json$agent_last_suffix$no_op_kind_suffix" "$unavail_reason_fields" "$effort_fields$role_kit_fields" "$probe_fields" "$sandbox_fields$fell_back_fields" "$tip_verify_fields" "${per_request_tokens_fields}${repo_root_branch_fields}${closeout_fields}${preflight_fields}${cred_source_fields}${SCRATCH_SKIP_FIELDS:-}${memory_fields}" "$gate_bins_fields$resume_fields$x_backend_fields, \"sparse_excluded_dirs\": ${SPARSE_EXCLUDED_JSON:-[]}, $(sparse_result_fields), \"worktree_collapsed\": ${worktree_collapsed_json}, \"worktree_collapse_reason\": ${worktree_collapse_reason_json}, \"worktree_collapse_dirty_saved\": ${worktree_collapse_dirty_saved_json}, \"artifacts_cleaned\": ${ARTIFACTS_CLEANED_JSON:-null}")"
+    "$provider_error_fields" "$timeout_fields" ", \"error_category\": $error_category_json$agent_last_suffix$no_op_kind_suffix" "$unavail_reason_fields" "$effort_fields$role_kit_fields" "$probe_fields" "$sandbox_fields$fell_back_fields" "$tip_verify_fields" "${per_request_tokens_fields}${repo_root_branch_fields}${closeout_fields}${preflight_fields}${cred_source_fields}${SCRATCH_SKIP_FIELDS:-}${memory_fields}" "$gate_bins_fields$resume_fields$x_backend_fields, \"sparse_excluded_dirs\": ${SPARSE_EXCLUDED_JSON:-[]}, $(sparse_result_fields), \"worktree_collapsed\": ${worktree_collapsed_json}, \"worktree_collapse_reason\": ${worktree_collapse_reason_json}, \"worktree_collapse_dirty_saved\": ${worktree_collapse_dirty_saved_json}, \"worktree_removed\": ${worktree_removed_json}, \"worktree_archive_ref\": ${worktree_archive_ref_json}, \"worktree_archive_commit\": ${worktree_archive_commit_json}, \"artifacts_cleaned\": ${ARTIFACTS_CLEANED_JSON:-null}")"
   _emit_json="$(node -e 'const o=JSON.parse(process.argv[1]); o.engine_source=process.argv[2]||null; const v=process.argv[3]; o.engine_config_version=(v===""||v==="null")?null:Number(v); o.engine_config_item=process.argv[4]||null; o.item_key=process.argv[5]||null; process.stdout.write(JSON.stringify(o));' "$_emit_json" "${ENGINE_SOURCE:-}" "${ENGINE_CONFIG_VERSION:-}" "${ENGINE_CONFIG_ITEM:-}" "${ITEM_KEY:-}" 2>/dev/null || printf '%s' "$_emit_json")"
   printf '%s\n' "$_emit_json"
   # Lane end line (plan 2026-12-19 P1): name the sandbox outbox when this dispatch made one, so
@@ -8080,6 +8213,7 @@ maybe_resume_on_timeout() {
   export AUTOPILOT_RESUME_REDISPATCH=1
   export AUTOPILOT_RESUME_COUNT="$(( ${RESUME_COUNT:-0} + 1 ))"
   export AUTOPILOT_RESUMED_FROM_RUN="$DISPATCH_RUN_ID"
+  [ "${WORKTREE_REUSED:-0}" = 1 ] || export AUTOPILOT_DISPATCH_RESUME_OWNS_WT=1
   printf 'dispatch-hetero: resume-on-timeout: re-dispatching %s from candidate %s (predecessor run %s, resume %s/1)\n' \
     "$BRANCH" "$_cand" "$DISPATCH_RUN_ID" "$AUTOPILOT_RESUME_COUNT" >&2
   _reexec_self_after_lock_release "${args[@]}"
@@ -17356,6 +17490,7 @@ MAIN_CHECKOUT_BEFORE_PARTS="$(MAIN_CHECKOUT_FP_MODE=parts main_checkout_fingerpr
 MAIN_CHECKOUT_BEFORE="$(main_checkout_parts_digest "$MAIN_CHECKOUT_BEFORE_PARTS")"
 build_hands_git_env
 
+if [ "$WORKTREE_REUSED" -eq 0 ]; then _dispatch_sweep_inflight; fi
 if [ "$WORKTREE_REUSED" -eq 0 ] && [ "$SCRATCH" -eq 1 ]; then
   if ! git worktree add --quiet --orphan -b "$BRANCH" "$WT"; then
     _wt_lock_fail "git worktree add failed"
@@ -17743,6 +17878,7 @@ if [ "$WORKTREE_REUSED" -eq 0 ]; then
     || _wt_lock_fail "cannot open worktree lifetime lock"
   WT_LOCK_FD="$_WT_SAFE_LOCK_FD"
   flock -x "$WT_LOCK_FD" || _wt_lock_fail "cannot acquire worktree lifetime lock"
+  _inflight_git_dir="$(git -C "$WT" rev-parse --path-format=absolute --git-dir 2>/dev/null)" && printf '%s\n' "$DISPATCH_RUN_ID" > "$_inflight_git_dir/autopilot-inflight" || printf 'dispatch-hetero: warning: cannot write inflight marker\n' >&2
 fi
 # Exam commit binding, second half (Fleet-Task 01MAHBT9BEX8VMXC7EX6PFTRMF): when a branch of the
 # same name already exists, the worktree ATTACHES to that branch's tip (git worktree add
@@ -18402,6 +18538,9 @@ _arm_worker_watchdog() {
   declare -F agent_event_reclaim_file >/dev/null 2>&1 && reclaim_file="$(agent_event_reclaim_file 2>/dev/null || true)"
   (
     [ -z "${_ticket_lock_fd:-}" ] || { exec {_ticket_lock_fd}>&-; } 2>/dev/null || true
+    # The sleepers must not inherit the worktree lifetime lock: they outlive a killed
+    # dispatcher and would make its tree look live to the next dispatch's sweep.
+    [ -z "${WT_LOCK_FD:-}" ] || { exec {WT_LOCK_FD}>&-; } 2>/dev/null || true
     trap 'kill "${sp:-}" 2>/dev/null; exit 0' TERM
     sp=""
     start="$(date +%s)"
@@ -23940,7 +24079,7 @@ dispatch_detached_run() {
       _wt_has_control_chars _wt_resolve_repo_root _wt_read_marker_created_at _wt_json_escape _wt_is_live \
       _wt_read_schema2_marker _wt_record_retention _wt_residue_lease_hours \
       _wt_removal_log_script _wt_check_live_or_log_skip _wt_log_removal \
-      dispatch_residue_closeout target_release_step _target_release_record _lane_hook_state_dir _lane_hook_write_receipt lane_after_run_hook fleet_relay_step _ticket_lock_owned _ticket_lock_family_pid _ticket_lock_release _digest_lock_note _digest_lock_release _resume_on_timeout_eligible clean_worktree_artifacts collapse_worktree_after_release _fleet_run_nolock 2>/dev/null || true
+      dispatch_residue_closeout target_release_step _target_release_record _lane_hook_state_dir _lane_hook_write_receipt lane_after_run_hook fleet_relay_step _ticket_lock_owned _ticket_lock_family_pid _ticket_lock_release _digest_lock_note _digest_lock_release _resume_on_timeout_eligible clean_worktree_artifacts _dispatch_archive_remove _dispatch_drop_inflight remove_own_worktree_after_release collapse_worktree_after_release _fleet_run_nolock 2>/dev/null || true
     # Temp-registry outer cleanup (scripts/lib/worktree-reap.sh, Fleet-Task
     # 01MAKH45BHW3V48XM9N67PB209): the carried reapers (reap_worktree,
     # reap_worktree_minimal) drop the registered outer dir through these two
@@ -24379,6 +24518,9 @@ if ! _cont_finalize_or_die; then
 fi
 dispatch_residue_closeout || true
 if [ "$_cont_finalizer_failed" = 1 ]; then
+  target_release_step || true
+  clean_worktree_artifacts || true
+  collapse_worktree_after_release || true
   emit "$OUTCOME_STATUS" "$OUTCOME_COMMIT" "$OUTCOME_FILES" "$OUTCOME_INS" "$OUTCOME_DEL" "$OUTCOME_WT" "$OUTCOME_ERR"
   # Lane hook: the finalizer-downgrade path also finalizes the result; persist the impl JSON
   # for the hook (cleanup calls lane_after_run_hook on this exit). MUST-FIX reexec-closeout-owner:

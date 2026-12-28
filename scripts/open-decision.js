@@ -343,8 +343,10 @@ const RESOLVE_DOA = path.join(__dirname, 'resolve-doa.sh');
 const boundaryList = () => [...DOA_CLASSES, ...BOARD_BOUNDARIES].join(' | ');
 
 // The orchestrator marker (level l3-l6) is the repo's definition of an autonomous session (involvement preset just-results).
-function isAutonomous() {
-  try { return require('./session-mode.js').isAutonomousSession(); } catch (_error) { return false; }
+// No argument: the env-keyed session (what a CLI shell carries). A library caller that knows the caller's session
+// (the hooks get it in their payload) passes it, as session-mode.js readSessionRecord documents.
+function isAutonomous(session) {
+  try { return require('./session-mode.js').isAutonomousSession(session); } catch (_error) { return false; }
 }
 
 // -> { actions } | { failure } ; never throws. The caller's cwd carries the project doa-config override ($PWD).
@@ -2144,6 +2146,7 @@ function main(argv) {
     operator_steps: operatorSteps, operator_step_none: ex['operator-step-none'], verify: ex.verify, repeat_of: repeat === null ? undefined : repeat.entry.id, repeat_n: repeat === null ? undefined : repeat.repeat_n,
     not_duplicate_of: duplicateOverrides, not_duplicate_reason: ex['not-duplicate-reason'], supersede: ex.supersede, supersede_reason: ex['supersede-reason'], reject_duplicates: true, require_executor: true,
     dry_run: args.extra['dry-run'] !== undefined,
+    doa_role: args['doa-role'], doa_tier: args['doa-tier'], // BL-0320: the library gate inside openDecision must judge with the same role/tier the CLI gate above used
   });
   if (r.status === 'operator_step_refused') { r.reasons.forEach((reason) => process.stderr.write(reason.startsWith('open-decision:') ? `${reason}\n` : `open-decision: ${reason}\n`)); return 2; }
   if (r.status === 'answered_duplicate') {
@@ -2239,6 +2242,11 @@ function roleGate({ not_authorized, kind } = {}) {
 // Library entry (also used by hooks/ask-decision.js — mods P1W HOOKQ): append one entry to the scope file through the same
 // lock + atomic-rename path as `open`; another entry is never touched. `origin` (e.g. "ask_user_question") marks which hook
 // opened it; the CLI never sets it. `options` = [{label, description}] (>= 2) or null.
+// `not_authorized` goes through the SAME DOA check the CLI `open` runs before writing (BL-0320): in an autonomous
+// session a boundary resolve-doa does not mark `escalate` is refused before any write (code 3, "decide it
+// yourself"); an unknown boundary id is code 2. The autonomy marker is keyed by `session` when the caller
+// passes one (the hooks' payload id), else by the env-keyed session. `doa_role`/`doa_tier` default to the
+// CLI's `manager`/`sonnet`.
 // Returns { status: 'ok'|'error', id, file, scope_key, message, code? }.
 // A card opened from a scratch repo is published to the real hub by the courier's ledger discovery; when the scratch repo is deleted the card
 // is an orphan that shows as a real "Needs you" question (2026-11-25: four preview cards). Previews run with a sandbox HOME and AUTOPILOT_CARD_NOTIFY=off.
@@ -2251,7 +2259,20 @@ function scratchCardRefusal(sf) {
   return `refused: the repo's git dir ${common} is under a scratch/temp path, so the courier would publish this card to the real hub and leave an orphan when the repo is deleted. Preview with a sandbox HOME and AUTOPILOT_CARD_NOTIFY=off (or AUTOPILOT_ALLOW_SCRATCH_CARD=1 to override).`;
 }
 
-function openDecision({ cwd, root, session, question, background, options, recommendation, why, blocks, not_authorized, source, origin, turn_tracked, kind, category, executor, asker, title, from_request, from_request_addr, due_at, attachments, look_target, operator_steps, operator_step_none, verify, repeat_of, repeat_n, not_duplicate_of, not_duplicate_reason, supersede, supersede_reason, reject_duplicates, require_executor, dry_run }) {
+function openDecision({ cwd, root, session, question, background, options, recommendation, why, blocks, not_authorized, source, origin, turn_tracked, kind, category, executor, asker, title, from_request, from_request_addr, due_at, attachments, look_target, operator_steps, operator_step_none, verify, repeat_of, repeat_n, not_duplicate_of, not_duplicate_reason, supersede, supersede_reason, reject_duplicates, require_executor, dry_run, doa_role, doa_tier }) {
+  // BL-0320: the library path runs the same --not-authorized / DOA check the CLI `open` runs before
+  // writing (checkNotAuthorized), so no hook caller can slip a DOA-inside boundary past it. The
+  // autonomy marker is keyed by the caller's session when one is passed (the hooks' payload id);
+  // otherwise by the env-keyed session, exactly like the CLI shell context.
+  const gate = checkNotAuthorized(not_authorized, {
+    cwd: path.resolve(cwd || process.cwd()),
+    role: text(doa_role) || 'manager',
+    tier: text(doa_tier) || 'sonnet',
+    autonomous: isAutonomous(typeof session === 'string' && session ? session : undefined),
+  });
+  if (gate.code === 2) return { status: 'error', code: 2, message: gate.message };
+  if (gate.code === 3) return { status: 'error', code: 3, message: gate.message };
+  if (gate.warning) process.stderr.write(`open-decision: warning: ${gate.warning}\n`);
   const routed = roleGate({ not_authorized, origin, kind });
   if (routed && routed.code === 4) return { status: 'error', code: 4, message: routed.message };
   if (['identity', 'presence'].includes(category) && !text(operator_step_none)) { // provided steps are still checked; omitted steps are allowed because the question is enough to decide

@@ -3,11 +3,11 @@
   "description": "Per-role default skill-listing gates. Emitted as settings skillOverrides by scripts/skill-gates.js. Absent from a role's overrides = on (full listing). user-invocable-only hides the skill from the model listing but keeps /name reachable; off hides it from both. This file never writes the real Claude config dir.",
   "roles": {
     "foreman": {
-      "description": "Batch worker: needs the lifecycle surface to split, dispatch, verify and close work. All 33 skills stay on (no overrides).",
+      "description": "Batch worker: needs the lifecycle surface to split, dispatch, verify and close work. All 34 skills stay on (no overrides).",
       "overrides": {}
     },
     "implementer": {
-      "description": "Briefed worker: the brief names the files and tests; skills are reached by SKILL.md path, not by listing. All 33 skills user-invocable-only (listing cost 0, /name still works).",
+      "description": "Briefed worker: the brief names the files and tests; skills are reached by SKILL.md path, not by listing. All 34 skills user-invocable-only (listing cost 0, /name still works).",
       "overrides": {
         "agent-call": "user-invocable-only",
         "audit": "user-invocable-only",
@@ -37,6 +37,7 @@
         "repo-hygiene": "user-invocable-only",
         "research-to-ship": "user-invocable-only",
         "retro": "user-invocable-only",
+        "showcase": "user-invocable-only",
         "survey": "user-invocable-only",
         "team": "user-invocable-only",
         "test-strategy": "user-invocable-only",

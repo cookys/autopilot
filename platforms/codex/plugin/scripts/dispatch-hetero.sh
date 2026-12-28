@@ -1575,9 +1575,11 @@ _NO_REDIRECT_RELAY_PARENT=""    # BASHPID of the shell that started the relay (p
 _NO_REDIRECT_RELAY_START=""     # /proc starttime of the relay child we started (pid-reuse guard)
 _NO_REDIRECT_RELAY_READY_FILE="" # relay stdout ready-line temp, removed after reading
 _NO_REDIRECT_RELAY_STATE_FILE="" # relay state file (redirect_refused lines)
+_NO_REDIRECT_RELAY_BACKEND_FILE="" # relay backend record (x_backend lines) — 01MAY3M5MHDSBVBNB6X6K65ZMS
 _NO_REDIRECT_RELAY_URL=""       # loopback base URL handed to the worker only
 _NO_REDIRECT_RELAY_ACTIVE=0
 GATEWAY_REDIRECT_STATUS=""      # 3xx status from the relay state file, empty when none
+X_BACKEND=""                    # backend that ACTUALLY answered, from the relay's x-backend record; empty when none
 SANDBOX="off"          # --sandbox off|bwrap|read-only (bwrap: cc-shim or the one cloud fallback re-exec; read-only: codex only)
 SANDBOX_SUPPLIED=0
 SANDBOX_ROOT="host"    # --sandbox-root host|exam (exam: sealed networkless key-proxy sandbox; default host)
@@ -2796,8 +2798,17 @@ no_redirect_relay_stop() {
 
 no_redirect_relay_finish() {
   local state="${_NO_REDIRECT_RELAY_STATE_FILE:-}"
+  local backend="${_NO_REDIRECT_RELAY_BACKEND_FILE:-}"
   no_redirect_relay_stop
   GATEWAY_REDIRECT_STATUS=""
+  X_BACKEND=""
+  if [ -n "$backend" ] && [ -r "$backend" ]; then
+    # Which backend answered. The implementer rail RECORDS this and never refuses on it.
+    X_BACKEND="$(node "$SELF_DIR/lib/gateway-backend.js" decide --file "$backend" 2>/dev/null \
+      | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const j=JSON.parse(s);process.stdout.write(j&&j.xBackend?String(j.xBackend):"")}catch{}});' 2>/dev/null)" || X_BACKEND=""
+    rm -f -- "$backend" 2>/dev/null || true
+  fi
+  _NO_REDIRECT_RELAY_BACKEND_FILE=""
   if [ -n "$state" ] && [ -r "$state" ]; then
     local line status
     line="$(grep -m1 '^redirect_refused ' "$state" 2>/dev/null || true)"
@@ -2822,12 +2833,18 @@ no_redirect_relay_start() {
   safe_id="$(printf '%s' "${DISPATCH_RUN_ID:-$$}" | tr -c 'A-Za-z0-9._-' '-')"
   local state_file="${state_dir}/dispatch-hetero-relay-state-${safe_id}"
   ( umask 077; : > "$state_file" ) 2>/dev/null || return 1
+  # Which backend actually answered (01MAY3M5MHDSBVBNB6X6K65ZMS): the gateway's x-backend
+  # response header, recorded per response. This rail only RECORDS it — the implementer path
+  # never refuses on it; the review rail is the one that gates.
+  local backend_file="${state_dir}/dispatch-hetero-relay-backend-${safe_id}"
+  ( umask 077; : > "$backend_file" ) 2>/dev/null || backend_file=""
   local ready_file
   ready_file="$(mktemp -t dispatch-hetero-relay-ready-XXXXXX 2>/dev/null)" || return 1
   _NO_REDIRECT_RELAY_READY_FILE="$ready_file"
   _NO_REDIRECT_RELAY_STATE_FILE="$state_file"
+  _NO_REDIRECT_RELAY_BACKEND_FILE="$backend_file"
   _NO_REDIRECT_RELAY_PARENT="$BASHPID"
-  AUTOPILOT_NO_REDIRECT_UPSTREAM_URL="$upstream" node "$relay_js" --state "$state_file" > "$ready_file" 2>/dev/null &
+  AUTOPILOT_NO_REDIRECT_UPSTREAM_URL="$upstream" node "$relay_js" --state "$state_file" ${backend_file:+--backend-file "$backend_file"} > "$ready_file" 2>/dev/null &
   _NO_REDIRECT_RELAY_PID=$!
   local fields
   if fields="$(_proc_stat_start_ppid "$_NO_REDIRECT_RELAY_PID" 2>/dev/null)"; then
@@ -3899,6 +3916,14 @@ manifest_stamp_usage() {
 }
 
 emit() { # status commit files ins del worktree error
+  # fd 2 may have been muted to /dev/null by an earlier stale-fd close (see the
+  # _ticket_lock_release note: a failed redirection-only exec keeps 2>/dev/null
+  # persisted). The startup dup in HETERO_ORIG_STDERR still names the caller's
+  # stderr, so re-dup fd 2 from it before the containment warnings below — the
+  # drift / restore-FAILED lines are operator-visible receipts, not log noise.
+  if [ -n "${HETERO_ORIG_STDERR:-}" ] && [ -e "/proc/self/fd/${HETERO_ORIG_STDERR}" ]; then
+    exec 2>&"${HETERO_ORIG_STDERR}"
+  fi
   # Identity containment rail (shared emit path — every outcome): compare post-run
   # consuming-repo user.name/email to the pre-run snapshot; restore + flag on drift.
   # A bare `git config user.*` inside a worktree writes through the shared .git/config.
@@ -4310,6 +4335,17 @@ NODE
   # no field when no cap applied or the events were unreadable.
   local memory_fields=""
   memory_fields="$(scope_memory_json_fields)"
+  # Which backend ACTUALLY answered a local-gateway dispatch (01MAY3M5MHDSBVBNB6X6K65ZMS).
+  # Emitted only for a listed local endpoint — a non-local-gateway dispatch keeps its exact
+  # previous key set. This rail records and never refuses; the review rail gates on it.
+  local x_backend_fields=""
+  if [ -n "${ENDPOINT:-}" ] && local_sandbox_endpoint_listed "$ENDPOINT" 2>/dev/null; then
+    if [ -n "${X_BACKEND:-}" ]; then
+      x_backend_fields=", \"x_backend\": \"$(_flat_json_escape "$X_BACKEND")\""
+    else
+      x_backend_fields=', "x_backend": null'
+    fi
+  fi
   hetero_log_fallback "$1"
   local _emit_json
   _emit_json="$(printf '{ "status": "%s", "runner": "%s", "model": "%s", "containment": "%s", "contained": %s, "branch": "%s", "base": "%s", "commit": %s, "files_changed": %s, "insertions": %s, "deletions": %s, "worktree": %s, "agent_log": "%s", "error": %s, "dispatcher_called": %s, "model_calls": %s, "mutation_attempts": %s, "gate_attempts": %s, "resources_created": %s, "zero_diff_receipt_digest": %s, "skill_mode_effective": "%s", "skills_injected": %s, "orphan_worktree": %s, "run_id": %s, "usage": %s, "num_turns": %s, "wall_secs": %s, "duplex": %s, "provider_session_id": %s, "provider_session_reused": %s, "worktree_reused": %s, "retention_lease": %s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s }\n' \
@@ -4323,7 +4359,7 @@ NODE
     "$run_id_json" "$usage_json" "$num_turns_json" "$wall_json" "$duplex_json" \
     "$provider_session_json" "$provider_reused_json" "$worktree_reused_json" "$retention_lease_json" \
     "$strict_fields" "$campaign_fields" "$strict_boundary_fields" "$boundary_reject_fields$secret_reject_fields$scope_reject_fields$boundary_warning_fields" "$identity_fields" \
-    "$provider_error_fields" "$timeout_fields" ", \"error_category\": $error_category_json$agent_last_suffix$no_op_kind_suffix" "$unavail_reason_fields" "$effort_fields$role_kit_fields" "$probe_fields" "$sandbox_fields$fell_back_fields" "$tip_verify_fields" "${per_request_tokens_fields}${repo_root_branch_fields}${closeout_fields}${preflight_fields}${cred_source_fields}${SCRATCH_SKIP_FIELDS:-}${memory_fields}" "$gate_bins_fields$resume_fields, \"sparse_excluded_dirs\": ${SPARSE_EXCLUDED_JSON:-[]}, $(sparse_result_fields), \"worktree_collapsed\": ${worktree_collapsed_json}, \"worktree_collapse_reason\": ${worktree_collapse_reason_json}, \"worktree_collapse_dirty_saved\": ${worktree_collapse_dirty_saved_json}, \"artifacts_cleaned\": ${ARTIFACTS_CLEANED_JSON:-null}")"
+    "$provider_error_fields" "$timeout_fields" ", \"error_category\": $error_category_json$agent_last_suffix$no_op_kind_suffix" "$unavail_reason_fields" "$effort_fields$role_kit_fields" "$probe_fields" "$sandbox_fields$fell_back_fields" "$tip_verify_fields" "${per_request_tokens_fields}${repo_root_branch_fields}${closeout_fields}${preflight_fields}${cred_source_fields}${SCRATCH_SKIP_FIELDS:-}${memory_fields}" "$gate_bins_fields$resume_fields$x_backend_fields, \"sparse_excluded_dirs\": ${SPARSE_EXCLUDED_JSON:-[]}, $(sparse_result_fields), \"worktree_collapsed\": ${worktree_collapsed_json}, \"worktree_collapse_reason\": ${worktree_collapse_reason_json}, \"worktree_collapse_dirty_saved\": ${worktree_collapse_dirty_saved_json}, \"artifacts_cleaned\": ${ARTIFACTS_CLEANED_JSON:-null}")"
   printf '%s\n' "$_emit_json"
   # Lane end line (plan 2026-12-19 P1): name the sandbox outbox when this dispatch made one, so
   # the main line knows where the worker's readback waits. stderr only; never part of the JSON.
@@ -22099,9 +22135,20 @@ seat_strike_capture() {
 # applies) does the separate mirror commit survive, exactly as before.
 mirror_sync() {
   MIRROR_SYNC=skipped
-  [ "$AGENT_EXIT" -eq 0 ] || return 0
+  # Never gate on the worker exit code (Fleet-Task 01MATKAC9X5G9PBB9PMWDXQ44C): the
+  # rail commits fire REGARDLESS of AGENT_EXIT — the capture commit whenever the
+  # worker left edits at the base, the WIP top-up whenever it committed and left
+  # tracked edits behind — and classify_outcome runs the target pre-commit over the
+  # delivered range for a non-zero exit too (a clean commit + non-zero exit scores
+  # `failure`, and a mirror-drift pre-commit failure over it becomes
+  # `target_precommit_failed`). Gating the sync on exit 0 is exactly how the
+  # 2026-12-27 incident shipped: non-zero local-engine exit, edits captured by the
+  # wrapper, manifest mirror_sync=skipped, target pre-commit red on the missing
+  # platforms/codex/plugin mirror. Tree state alone decides which sync path runs
+  # below; a crashed worker's partial tree syncs exactly like a clean one, and a
+  # failing sync still rolls its own edits back.
   [ -f "$WT/scripts/sync-codex-plugin-skills.sh" ] || return 0
-  local trailer status line path cur_head pre post
+  local trailer status line path cur_head pre post tpath
   compute_scratch_skips   # once per run: SCRATCH_SKIP_ARGS for the pending-changes check and the chore add below
   cur_head="$(_wt_git rev-parse --verify HEAD 2>/dev/null || true)"
   [ -n "$cur_head" ] || return 0
@@ -22142,6 +22189,44 @@ mirror_sync() {
       done < <(LC_ALL=C comm -13 <(printf '%s\n' "$pre" | LC_ALL=C sort) <(printf '%s\n' "$post" | LC_ALL=C sort))
       printf '%s\n' 'dispatch-hetero: warning: Codex mirror sync failed' >&2
     fi
+  elif [ "$cur_head" != "$DIFF_BASE_SHA" ] && [ -n "$pre" ]; then
+    # Top-up path: the worker committed (HEAD moved) and left edits behind;
+    # compute_artifacts' WIP top-up commit (add -u) lands next, and the target
+    # pre-commit judges the whole delivered range — the worker's own commit
+    # included, which may carry mirror drift. Sync in place and stage the sync
+    # delta: the top-up's `git add -u` carries the tracked mirror changes, and
+    # the staged new files land in the same commit (left untracked they would
+    # survive the add -u and turn the round `dirty`).
+    if ! (cd "$WT" && bash scripts/sync-codex-plugin-skills.sh) >/dev/null 2>&1; then
+      MIRROR_SYNC=failed
+    elif ! post="$(_wt_git -c core.quotePath=false status --porcelain)"; then
+      MIRROR_SYNC=failed
+    elif [ "$post" = "$pre" ]; then
+      MIRROR_SYNC=clean
+    else
+      MIRROR_SYNC=committed
+      while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        path="${line:3}"
+        case "$line" in
+          '?? '*) _wt_git add -- "$path" >/dev/null 2>&1 || true ;;
+        esac
+      done < <(LC_ALL=C comm -13 <(printf '%s\n' "$pre" | LC_ALL=C sort) <(printf '%s\n' "$post" | LC_ALL=C sort))
+    fi
+    if [ "$MIRROR_SYNC" = failed ]; then
+      # Same restore discipline as the capture path: only the sync-touched paths
+      # (post-minus-pre), never the worker's own pre-existing edits.
+      post="${post:-$(_wt_git -c core.quotePath=false status --porcelain 2>/dev/null || true)}"
+      while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        path="${line:3}"
+        case "$line" in
+          '?? '*) rm -rf -- "$WT/$path" 2>/dev/null || true ;;
+          *) _wt_git checkout -q -- "$path" >/dev/null 2>&1 || true ;;
+        esac
+      done < <(LC_ALL=C comm -13 <(printf '%s\n' "$pre" | LC_ALL=C sort) <(printf '%s\n' "$post" | LC_ALL=C sort))
+      printf '%s\n' 'dispatch-hetero: warning: Codex mirror sync failed' >&2
+    fi
   elif [ "$cur_head" != "$DIFF_BASE_SHA" ] && [ -z "$pre" ]; then
     # Self-commit path: the worker owns its tip and no wrapper commit exists, so
     # --expect-wrapper-subject is not applied and the separate mirror commit is safe.
@@ -22169,6 +22254,26 @@ mirror_sync() {
       _wt_git clean -fd >/dev/null 2>&1 || true
       printf '%s\n' 'dispatch-hetero: warning: Codex mirror sync failed' >&2
     fi
+  fi
+  # Exec-bit top-up for the two wrapper-commit paths above (capture and top-up —
+  # exactly the `pre` non-empty cases; the self-commit path has a clean tree and
+  # owns no rail commit to repair): a hooks/tests/*.test.sh the worker left
+  # without the executable bit would be staged 100644 by the wrapper's add and
+  # fail the target pre-commit's check-test-exec-bits. The wrapper commit is the
+  # rail's own, so the rail restores the bit here — on disk (chmod +x) and in
+  # the index (git update-index --chmod=+x, the check's own sanctioned fix) —
+  # staging a new file so it lands in the commit. Only this one pre-commit
+  # check is handled on the worker's behalf; every other gate still runs
+  # target-side.
+  if [ -n "$pre" ]; then
+    while IFS= read -r -d '' tpath; do
+      [ -f "$WT/$tpath" ] || continue
+      chmod +x -- "$WT/$tpath" 2>/dev/null || true
+      if ! _wt_git ls-files --error-unmatch -- "$tpath" >/dev/null 2>&1; then
+        _wt_git add -- "$tpath" >/dev/null 2>&1 || continue
+      fi
+      _wt_git update-index --chmod=+x -- "$tpath" >/dev/null 2>&1 || true
+    done < <({ _wt_git ls-files -z -- 'hooks/tests/*.test.sh' 2>/dev/null; _wt_git ls-files --others --exclude-standard -z -- 'hooks/tests/*.test.sh' 2>/dev/null; } | LC_ALL=C sort -z -u)
   fi
   return 0
 }

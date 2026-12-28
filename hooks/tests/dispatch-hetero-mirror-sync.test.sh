@@ -43,7 +43,27 @@ cat > "$STUB" <<'STUB'
 # Edit-only worker: leaves the edits uncommitted so the rail's wrapper commit captures them
 # (the capture path is exactly where a separate 'chore: codex 鏡像同步' commit on HEAD used to
 # fail check-hands-commit --expect-wrapper-subject).
-if [[ "$2" == *"mirror case: committed"* || "$2" == *"mirror case: failed"* ]]; then echo new > scripts/example; else echo new > other; fi
+if [[ "$2" == *"mirror case: committed"* || "$2" == *"mirror case: failed"* ]]; then echo new > scripts/example
+elif [[ "$2" == *"mirror case: nzexit"* ]]; then
+  # The 2026-12-27 incident shape: the deliverable edit is left uncommitted, but the
+  # worker exits non-zero (timeout/crash). The rail's wrapper commit still fires —
+  # the mirror must be synced before it.
+  echo new > scripts/example
+  exit 1
+elif [[ "$2" == *"mirror case: execbit"* ]]; then
+  # A new suite the worker forgot to chmod +x: the wrapper commit must land it 100755.
+  echo new > other
+  mkdir -p hooks/tests
+  printf '#!/bin/sh\nexit 0\n' > hooks/tests/znew.test.sh
+  chmod 644 hooks/tests/znew.test.sh
+elif [[ "$2" == *"mirror case: topup"* ]]; then
+  # Self-committed worker that left a tracked edit behind (the WIP top-up path):
+  # its own commit carries the scripts/example change WITHOUT the mirror.
+  echo new > scripts/example
+  git add scripts/example
+  git -c user.name=test -c user.email=test@example.com commit -qm 'worker commit'
+  echo newer > scripts/example
+else echo new > other; fi
 printf '%s\n' '{"conversation_id":"fixture","response":"done","status":"SUCCESS","usage":{"input_tokens":1,"output_tokens":1}}'
 STUB
 chmod +x "$STUB"
@@ -125,4 +145,55 @@ assert_eq "$state" failed 'statusfail manifest'
 assert_contains "$out" 'Codex mirror sync failed' 'statusfail warns on stderr'
 assert_eq "$(git -C "$SBX" show test-statusfail:other)" new 'worker uncommitted file survives missing pre baseline'
 assert_eq "$(git -C "$SBX" rev-list --count develop..test-statusfail)" 1 'statusfail adds only the wrapper commit'
+# RED before the fix (Fleet-Task 01MATKAC9X5G9PBB9PMWDXQ44C, 2026-12-27 incident):
+# mirror_sync() returned `skipped` on a non-zero worker exit, but the wrapper commit
+# fires regardless of AGENT_EXIT — the captured deliverable shipped WITHOUT the
+# platforms/codex/plugin mirror and the target pre-commit red-lined it
+# (status=target_precommit_failed, manifest mirror_sync=skipped).
+printf 'mirror case: nzexit\n' > "$TEST_TMP/prompt"
+rc=0
+out="$(cd "$SBX" && bash "$REPO_ROOT/scripts/dispatch-hetero.sh" --branch test-nzexit --prompt-file "$TEST_TMP/prompt" --agy-bin "$STUB" --runner agy --pin-reason fixture --verify-cmd true 2>&1)" || rc=$?
+[ "$rc" -eq 1 ] || printf "%s\n" "$out" >&2
+assert_eq "$rc" 1 'nzexit dispatch: non-zero worker exit still scores failure (KR1)'
+result="$(printf '%s\n' "$out" | grep '^{' | tail -n 1)"
+id="$(printf '%s' "$result" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(JSON.parse(s).run_id))')"
+state="$(node -e 'process.stdout.write(require(process.argv[1]).mirror_sync)' "$AUTOPILOT_DISPATCH_RUNS_DIR/$id.manifest.json")"
+assert_eq "$state" committed 'nzexit manifest: mirror synced despite non-zero exit'
+assert_eq "$(git -C "$SBX" rev-list --count "develop..test-nzexit")" 1 'nzexit one wrapper commit'
+assert_eq "$(git -C "$SBX" show --name-only --format= "test-nzexit" | grep -c '^platforms/codex/plugin/scripts/example$')" 1 'nzexit commit carries the mirror file'
+assert_eq "$(git -C "$SBX" show "test-nzexit:platforms/codex/plugin/scripts/example")" new 'nzexit mirror content'
+assert_eq "$(git -C "$SBX" show "test-nzexit:scripts/example")" new 'nzexit worker edit'
+assert_eq "$(printf '%s' "$result" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(JSON.parse(s).status))')" failure 'nzexit result stays failure'
+# Same site, second duty: a new hooks/tests/*.test.sh the worker left without the
+# executable bit would be staged 100644 by the wrapper commit and fail the target
+# pre-commit's check-test-exec-bits. The rail restores the bit before the commit.
+printf 'mirror case: execbit\n' > "$TEST_TMP/prompt"
+rc=0
+out="$(cd "$SBX" && bash "$REPO_ROOT/scripts/dispatch-hetero.sh" --branch test-execbit --prompt-file "$TEST_TMP/prompt" --agy-bin "$STUB" --runner agy --pin-reason fixture --verify-cmd true 2>&1)" || rc=$?
+[ "$rc" -eq 0 ] || printf "%s\n" "$out" >&2
+assert_eq "$rc" 0 'execbit dispatch'
+result="$(printf '%s\n' "$out" | grep '^{' | tail -n 1)"
+id="$(printf '%s' "$result" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(JSON.parse(s).run_id))')"
+state="$(node -e 'process.stdout.write(require(process.argv[1]).mirror_sync)' "$AUTOPILOT_DISPATCH_RUNS_DIR/$id.manifest.json")"
+assert_eq "$state" clean 'execbit manifest'
+assert_eq "$(git -C "$SBX" rev-list --count develop..test-execbit)" 1 'execbit one commit'
+assert_eq "$(git -C "$SBX" ls-tree "test-execbit" -- hooks/tests/znew.test.sh | awk '{print $1}')" 100755 'execbit: new test suite lands executable'
+assert_eq "$(git -C "$SBX" show "test-execbit:other")" new 'execbit worker edit'
+# The WIP top-up path: the worker committed and left tracked edits behind. The
+# worker's own commit carries mirror drift; the rail's top-up commit must carry
+# the sync delta so the delivered range passes the mirror check.
+printf 'mirror case: topup\n' > "$TEST_TMP/prompt"
+rc=0
+out="$(cd "$SBX" && bash "$REPO_ROOT/scripts/dispatch-hetero.sh" --branch test-topup --prompt-file "$TEST_TMP/prompt" --agy-bin "$STUB" --runner agy --pin-reason fixture --verify-cmd true 2>&1)" || rc=$?
+[ "$rc" -eq 0 ] || printf "%s\n" "$out" >&2
+assert_eq "$rc" 0 'topup dispatch'
+result="$(printf '%s\n' "$out" | grep '^{' | tail -n 1)"
+id="$(printf '%s' "$result" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(JSON.parse(s).run_id))')"
+state="$(node -e 'process.stdout.write(require(process.argv[1]).mirror_sync)' "$AUTOPILOT_DISPATCH_RUNS_DIR/$id.manifest.json")"
+assert_eq "$state" committed 'topup manifest: mirror synced over the worker tip'
+assert_eq "$(git -C "$SBX" rev-list --count develop..test-topup)" 2 'topup: worker commit + WIP top-up'
+assert_eq "$(git -C "$SBX" log -1 --format=%s "test-topup")" 'WIP(dispatch-hetero/agy): uncommitted tracked edits on test-topup' 'topup subject'
+assert_eq "$(git -C "$SBX" show "test-topup~1:platforms/codex/plugin/scripts/example")" old 'worker commit carried the drift'
+assert_eq "$(git -C "$SBX" show "test-topup:platforms/codex/plugin/scripts/example")" newer 'topup mirror reaches the tip'
+assert_eq "$(git -C "$SBX" show "test-topup:scripts/example")" newer 'topup worker edit reaches the tip'
 finalize_test

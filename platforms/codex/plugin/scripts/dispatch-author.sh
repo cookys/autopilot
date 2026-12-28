@@ -184,6 +184,12 @@ ORIG_ARGS=("$@")
 # absent/rejected file = no-op → the cc-shim precondition fires normally). Loaded BEFORE any
 # env consumption. Contract stays AUTOPILOT_ENDPOINT_<NAME>_* env vars.
 _AUTHOR_SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
+# 01MAY3M5MHDSBVBNB6X6K65ZMS: which backend ACTUALLY answered, read from the relay's x-backend
+# record. RECORD ONLY on this rail — an unknown or stand-in backend is reported (x_backend null /
+# the value) but never blocks an authoring dispatch. Empty on every non-local path, which keeps
+# that result's key set byte-identical.
+AUTHOR_X_BACKEND=""
+AUTHOR_X_BACKEND_ATTEMPTED=0
 # Fleet-Task 01MAHJ9DHE0ZHNA2NJV09P8M1R: an ambient GIT_DIR (a linked worktree's hooks,
 # `!` aliases, `rebase --exec`) or GIT_WORK_TREE makes every git call in this rail answer
 # a different repo than the cwd the gate is asked about. Clear the repo-selecting GIT_*
@@ -772,6 +778,23 @@ emit_result() {
     # The endpoint is whatever the routing table's implementer row resolved to, not a literal.
     extra_fields="${extra_fields}, \"resolved_runner\": \"cc-shim\", \"endpoint\": \"$(json_escape "${ENDPOINT:-}")\""
   fi
+  # 01MAY3M5MHDSBVBNB6X6K65ZMS: read the answering backend off the relay record, then emit it.
+  # Emitted ONLY on a local-gateway path; every other result keeps its exact key set. This rail
+  # records and never blocks — the review rail is the one that refuses on an invalid backend.
+  if [ "${AUTHOR_X_BACKEND_ATTEMPTED:-0}" = "1" ]; then
+    if declare -F local_gateway_backend_verdict >/dev/null 2>&1; then
+      local_gateway_relay_stop
+      local_gateway_backend_verdict
+      AUTHOR_X_BACKEND="$LGW_X_BACKEND"
+    else
+      AUTHOR_X_BACKEND=""
+    fi
+    if [ -n "$AUTHOR_X_BACKEND" ]; then
+      extra_fields="${extra_fields}, \"x_backend\": \"$(json_escape "$AUTHOR_X_BACKEND")\""
+    else
+      extra_fields="${extra_fields}, \"x_backend\": null"
+    fi
+  fi
   # usage: only a runner that measured it sets AUTHOR_USAGE_JSON (the agy rail: the envelope's own
   # usage object, or null when it could not be read); every other runner emits no usage field at all.
   local _au_usage=""
@@ -1297,7 +1320,7 @@ process.stdout.write(level);
 NODE
 )" || level=''
   if [ -n "$level" ]; then
-    die_precondition "active session-mode=$level blocks non-strict dispatch (repo=$consumed_repo). To run a non-strict dispatch in this session, prefix that one command with: AUTOPILOT_SESSION_MODE_DIR=\$(mktemp -d -t dispatch-author.XXXXXX)"
+    die_precondition "active session-mode=$level blocks non-strict dispatch (repo=$consumed_repo). To run a non-strict dispatch in this session, prefix that one command with: AUTOPILOT_SESSION_MODE_DIR=\$(mktemp -d)"
   fi
 }
 
@@ -1831,6 +1854,24 @@ if [[ -n "$ENDPOINT" ]]; then
   elif [[ "$RUNNER" = "anthropic-compatible" ]]; then
     ANTHROPIC_BASE_URL="$EP_URL"
     ANTHROPIC_TOKEN_ENV="$EP_TOKEN_ENV"
+  fi
+  # 01MAY3M5MHDSBVBNB6X6K65ZMS — RECORD ONLY, never blocks. A local gateway can name a stand-in
+  # behind the requested model, and the gateway response header x-backend is the only trustworthy
+  # signal of which backend answered (served_model comes from the executor's own transcript).
+  # cc-shim makes the HTTP call inside a subprocess, so the header is unreachable from here: route
+  # the child through the per-dispatch loopback relay, which records it. The endpoint URL stays the
+  # recorded one; only the child env sees the relay. A failed start leaves the header unobtainable
+  # and the result records x_backend null — the implementer rail records that, it does not refuse.
+  _AUTHOR_RELAY_BASE_URL=""
+  _AUTHOR_ORIG_BASE_URL="${ANTHROPIC_BASE_URL:-}"
+  if [[ "$RUNNER" = "cc-shim" && -n "$ENDPOINT" ]] && local_sandbox_endpoint_listed "$ENDPOINT" 2>/dev/null; then
+    AUTHOR_X_BACKEND_ATTEMPTED=1
+    # shellcheck source=lib/local-gateway-relay.sh
+    . "$_AUTHOR_SELF_DIR/lib/local-gateway-relay.sh"
+    if local_gateway_relay_start "${ANTHROPIC_BASE_URL:-}"; then
+      _AUTHOR_RELAY_BASE_URL="$LGW_RELAY_URL"
+      export ANTHROPIC_BASE_URL="$_AUTHOR_RELAY_BASE_URL"
+    fi
   fi
   unset _ep_json
 fi

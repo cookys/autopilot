@@ -1580,29 +1580,25 @@ queue_row_for_id() {
     });' "$id" 2>/dev/null || true
 }
 
-# refill_optin_gate <id> <show-json-or-empty> [queue-row-json] [explicit-mark] — the opt-in /
+# refill_optin_gate <id> <show-json-or-empty> — the opt-in /
 # approvals / live_service gate for ONE candidate that already passed the shared
 # verdict. Prints "ok" or the refusal reason; prints the stderr line itself.
-# Manual (--task + --manual) callers never reach here. The show row rides
-# stdin; an optional queue row (argv[2] to node) carries the marker decision
-# eligibility already made from the queue row — when present, the mark is
-# classified from THAT row, never from a `refill_ok` present only in task
-# show. An explicit mark (argv[4], in/out/unmarked/weird) is the marker
-# decision eligibility already made and propagated by the parent (target
-# round / sweep spawn); when present it wins outright and no queue fetch or
-# show-row fallback may override it. Without either, the queue row is the
-# only marker source: an unreadable or omitted queue row fails closed
-# (no_refill_optin) instead of falling back to a `refill_ok` present only
-# in task show. For an unmarked row the default is judged on BOTH rows
-# (queue row first, show second) so a `cmd` condition carried only by the
-# queue row still qualifies; an explicit `unmarked` decision already
-# passed that judgment in the parent, so it is not re-judged from show
-# alone here.
+# Manual (--task + --manual) callers never reach here. The gate NEVER trusts
+# AUTOPILOT_REFILL_MARK: a parent's propagated decision is stale by the time a
+# spawned child runs, so the gate re-fetches the queue row itself
+# (queue_row_for_id) and re-reads the list, then decides from those current
+# reads alone. A queue row that cannot be fetched, or a queue read that omits
+# the task, fails closed (no_refill_optin) — never a fallback to a refill_ok
+# present only in task show, and never an env mark overriding a current
+# refill_ok:false or a current list `no`. The live_service refusal scans BOTH
+# rows (queue row and task show) for marked and unmarked tickets alike.
 # The opt-in list is read in node through refill-optin.js. An unreadable or
 # unparseable show row is refused as show_unreadable.
 refill_optin_gate() {
-  local id="$1" show_json="${2:-}" queue_row="${3:-}" explicit_mark="${4:-}"
+  local id="$1" show_json="${2:-}"
   local result status verdict
+  local gate_queue_row
+  gate_queue_row="$(queue_row_for_id "$id")"
   result="$(printf '%s' "$show_json" | node -e '
     let s = ""; process.stdin.on("data", (d) => { s += d; }); process.stdin.on("end", () => {
       let status = "ok", list = new Map(), mod;
@@ -1615,68 +1611,38 @@ refill_optin_gate() {
       let row = null;
       try { const j = JSON.parse(s); row = j && j.task && typeof j.task === "object" ? j.task : j; } catch {}
       if (!row || typeof row !== "object" || Array.isArray(row)) { process.stdout.write(status + "\tshow_unreadable"); return; }
-      let markRow = row;
-      let queueEstablished = false;
-      let queueUnreadable = false;
-      if (process.argv[2] === "__QUEUE_UNREADABLE__") {
-        queueUnreadable = true;
-      } else {
+      let markRow = null;
+      if (process.argv[2] !== "__QUEUE_UNREADABLE__") {
         try {
           const qr = JSON.parse(process.argv[2] || "");
           if (qr && typeof qr === "object" && !Array.isArray(qr)) {
-            queueEstablished = true;
             markRow = { ...qr, task_id: qr.task_id || qr.id || process.argv[3] };
           }
         } catch {}
       }
-      let mark = "out";
-      // Propagated decisions are bound as "<task-id>:<mark>": a bare or
-      // foreign-task mark is untrusted env and is ignored, so the queue
-      // lookup (or fail-closed) decides instead.
-      let explicitMark = "";
-      const _em = /^([^:]+):(in|out|unmarked|weird)$/.exec(process.argv[4] || "");
-      if (_em && _em[1] === process.argv[3]) explicitMark = _em[2];
-      if (explicitMark) {
-        mark = explicitMark;
-        // A propagated `unmarked` decision was verified against the list
-        // when the parent classified it; if the list has since become
-        // unreadable / bad_format, do not accept the stale decision.
-        if (mark === "unmarked" && (status === "unreadable" || status === "bad_format")) {
-          process.stdout.write(status + "\tno_refill_optin"); return;
-        }
-      } else if (queueUnreadable) {
-        // Queue marker cannot be established: fail closed. A show-only
-        // refill_ok must never override (or invent) the queue decision.
+      if (!markRow) {
+        // Gate re-fetched the queue and found no row for this task (or the
+        // queue is unreadable): fail closed. AUTOPILOT_REFILL_MARK is not
+        // consulted — a stale parent decision must not admit a ticket whose
+        // current queue state cannot be established.
         process.stdout.write(status + "\tno_refill_optin"); return;
-      } else if (!queueEstablished) {
-        // Queue read succeeded but omitted this task (a courier pin need
-        // not be in the seat queue): the show row is the marker source.
-        markRow = row;
-        try { mark = mod.refillMark(markRow, list); } catch {}
-      } else {
-        try { mark = mod.refillMark(markRow, list); } catch {}
       }
+      let mark = "out";
+      try { mark = mod.refillMark(markRow, list); } catch {}
+      const liveBoth = () => { try { return mod.isLiveService(row) || mod.isLiveService(markRow); } catch { return false; } };
       if (mark === "unmarked") {
         // Default: cmd done_when + no wait + not live; a broken list
         // suppresses the default. Live refusal keeps its own reason.
-        let live = false;
-        try { live = mod.isLiveService(row) || (queueEstablished && mod.isLiveService(markRow)); } catch {}
-        if (live) { process.stdout.write(status + "\tlive_service"); return; }
-        if (!explicitMark) {
-          // Judge on queue row AND show row: eligibility accepted a
-          // queue-row cmd condition even when show omits done_when.
-          let def = false;
-          try { def = mod.defaultRefillEligible(markRow, row, status); } catch {}
-          if (!def) { process.stdout.write(status + "\tno_refill_optin"); return; }
-        }
-        // With an explicit mark, the parent already verified the
-        // default from both rows; re-judging from show alone would
-        // lose a queue-row cmd condition.
+        // Judged on queue row AND show row so a `cmd` condition carried only
+        // by either row still qualifies.
+        if (liveBoth()) { process.stdout.write(status + "\tlive_service"); return; }
+        let def = false;
+        try { def = mod.defaultRefillEligible(markRow, row, status); } catch {}
+        if (!def) { process.stdout.write(status + "\tno_refill_optin"); return; }
       } else if (mark !== "in") { process.stdout.write(status + "\tno_refill_optin"); return; }
-      let live = false;
-      try { live = mod.isLiveService(row); } catch {}
-      process.stdout.write(status + "\t" + (live ? "live_service" : "opted_in"));
-    });' "$REFILL_OPTIN_JS" "$queue_row" "$id" "$explicit_mark" 2>/dev/null)" || result="unreadable"$'\t'"show_unreadable"
+      // Marked (in): live_service on EITHER row refuses, marked or not.
+      process.stdout.write(status + "\t" + (liveBoth() ? "live_service" : "opted_in"));
+    });' "$REFILL_OPTIN_JS" "$gate_queue_row" "$id" 2>/dev/null)" || result="unreadable"$'\t'"show_unreadable"
   status="${result%%$'\t'*}"
   verdict="${result#*$'\t'}"
   case "$status" in

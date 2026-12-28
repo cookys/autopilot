@@ -1843,7 +1843,15 @@ prescan_judge() { # <queue-text> <seat> -> node rc: 0 marked, 10 no-marked row o
       } catch {}
     }
     if (marked > 0) process.exit(0);
-    if (unmarkedCmd > 0 && (listRes.status === "ok" || listRes.status === "missing")) process.exit(0);
+    // A readable list (status ok) means an unmarked row may qualify via the
+    // default, whose cmd condition can live only in `task show` — the
+    // queue row alone cannot rule it out, so hand every unmarked row to the
+    // eligibility check (which reads task show) instead of dropping it here.
+    // A missing list keeps the queue-row-cmd shortcut; an unreadable or
+    // bad_format list still early-exits for unmarked rows (the default is
+    // suppressed then, and a large queue must not pay for a full scan).
+    if (listRes.status === "ok" && unmarked > 0) process.exit(0);
+    if (unmarkedCmd > 0 && listRes.status === "missing") process.exit(0);
     const at = new Date().toISOString().replace(/\.\d+Z$/, "Z");
     process.stdout.write(JSON.stringify({ at, seat, running: 0, started: 0, startable: 0, candidates: [], reasons: [{ id: "-", reason: "no_refill_optin" }], no_scan: true, no_refill_optin_skipped: Number(skipped) || 0, list_status: listRes.status || "ok" }) + "\n");
     process.exit(10);

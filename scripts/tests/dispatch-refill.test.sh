@@ -1875,11 +1875,45 @@ out="$(AUTOPILOT_REFILL_OK_FILE="$SHOW_FALSE_LIST" bash "$REPO_ROOT/scripts/disp
 assert_eq "$rc" '0' 'show-only-false: queue-unmarked default-eligible pin is admitted by the final gate'
 assert_contains "$out" "dry-run seat=alpha task=$SHOW_FALSE_ID" 'show-only-false: the pin reaches dry-run dispatch'
 assert_not_contains "$out" 'reason=no_refill_optin' 'show-only-false: show-only refill_ok:false does not veto the queue decision'
+# ---- final gate re-derives: a stale env mark never overrides current queue/list state ----
+# Three pinned cases, each with AUTOPILOT_REFILL_MARK=<id>:in (a parent's old
+# decision). The gate must re-query the queue row and re-read the list: a
+# current refill_ok:false, a current list `no`, or a live_service queue row
+# each refuse. Pre-fix the explicit env mark won outright.
+for _gate_case in false listno queuelive; do
+  case "$_gate_case" in
+    false) _GATE_ID="01Z${X22}H"; _GATE_QROW='{"task_id":"'$ _GATE_ID '","title":"gate-false","state":"open","waiting_on":null,"priority":"P1","refill_ok":false}'; _GATE_SHOW='{"title":"gate-false","state":"open","waiting_on":null,"size":"S","priority":"P0","refill_ok":true,"done_when_items":["cmd echo hi =~ hi"]}'; _GATE_LIST="$TEST_TMP/gate-false-ok.tsv"; rm -f "$_GATE_LIST" ;;
+    listno) _GATE_ID="01Z${X22}J"; _GATE_QROW='{"task_id":"'$ _GATE_ID '","title":"gate-listno","state":"open","waiting_on":null,"priority":"P1"}'; _GATE_SHOW='{"title":"gate-listno","state":"open","waiting_on":null,"size":"S","priority":"P0","done_when_items":["cmd echo hi =~ hi"]}'; _GATE_LIST="$TEST_TMP/gate-listno-ok.tsv"; printf '%s\tno\n' "$_GATE_ID" > "$_GATE_LIST" ;;
+    queuelive) _GATE_ID="01Z${X22}K"; _GATE_QROW='{"task_id":"'$ _GATE_ID '","title":"重啟線上服務","state":"open","waiting_on":null,"priority":"P1","refill_ok":true}'; _GATE_SHOW='{"title":"clean show","state":"open","waiting_on":null,"size":"S","priority":"P0","refill_ok":true,"done_when_items":["cmd echo hi =~ hi"]}'; _GATE_LIST="$TEST_TMP/gate-queuelive-ok.tsv"; rm -f "$_GATE_LIST" ;;
+  esac
+  cat > "$AUTOPILOT_FLEET_BIN" <<STUB
+#!/usr/bin/env bash
+case "\$1 \$2" in
+ 'tasks --assignee') echo '[$_GATE_QROW]' ;;
+ 'task list') echo '[$_GATE_QROW]' ;;
+ 'lock acquire') echo "acquired: \$3" ;;
+ 'lock release') echo "released: \$3" ;;
+  'task show') echo '$_GATE_SHOW' ;;
+ 'task approvals') printf '%s\n' '{"approvals":[]}' ;;
+ *) exit 0 ;;
+esac
+STUB
+  chmod +x "$AUTOPILOT_FLEET_BIN"
+  rm -f "$HOME/taskargs"
+  out="$(AUTOPILOT_REFILL_OK_FILE="$_GATE_LIST" AUTOPILOT_REFILL_MARK="$_GATE_ID:in" bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo-size" --task "$_GATE_ID" --dry-run 2>&1)"; rc=$?
+  assert_eq "$rc" '1' "gate-rederive $_gate_case: stale env mark does not admit the pin"
+  if [ "$_gate_case" = queuelive ]; then
+    assert_contains "$out" 'reason=live_service' 'gate-rederive queuelive: live_service on the queue row refuses a marked pin'
+  else
+    assert_contains "$out" 'reason=no_refill_optin' "gate-rederive $_gate_case: current queue/list state refuses despite env mark"
+  fi
+  assert_file_absent "$HOME/taskargs" "gate-rederive $_gate_case: nothing is dispatched on a stale env mark"
+done
 # ---- --target: eligibility mark propagates to the spawned pinned child ----
 # The round's eligibility reads an unmarked queue row and accepts the cmd
-# default; every later queue query (the child's gate re-fetch) fails or omits
-# the task, and task show carries refill_ok:false. The child must reuse the
-# mark eligibility made, not fall back to the show row. Pre-fix the child
+# default; the spawned child's final gate re-queries the queue row and
+# re-reads the list, and task show carries refill_ok:false. The gate must
+# judge from the queue row, not fall back to the show row. Pre-fix the child
 # refused no_refill_optin and ticket-run never ran.
 # The pin-size section above replaced the ticket stub with a taskargs writer;
 # restore the target-calls stub so the spawned child is counted here.
@@ -1896,11 +1930,7 @@ MARK_QC="$TEST_TMP/mark-queue-calls"; : > "$MARK_QC"
 cat > "$AUTOPILOT_FLEET_BIN" <<STUB
 #!/usr/bin/env bash
 case "\$1 \$2" in
- 'task list')
-   n=\$(wc -l < "$MARK_QC" 2>/dev/null || echo 0); echo x >> "$MARK_QC"
-   if [ "\${n:-0}" -le 1 ]; then
-     echo '[{"task_id":"$MARK_ID","title":"mark-prop","state":"open","waiting_on":null,"priority":"P1","created_at":"2026-12-12T01:00:00Z"}]'
-   else exit 1; fi ;;
+ 'task list') echo '[{"task_id":"$MARK_ID","title":"mark-prop","state":"open","waiting_on":null,"priority":"P1","created_at":"2026-12-12T01:00:00Z"}]' ;;
  'tasks --assignee') echo '[]' ;;
  'lock acquire') echo "acquired: \$3" ;;
  'lock release') echo "released: \$3" ;;
@@ -1936,8 +1966,8 @@ chmod +x "$APPROVAL_NODE_FAIL_DIR/node"
 cat > "$AUTOPILOT_FLEET_BIN" <<STUB
 #!/usr/bin/env bash
 case "\$1 \$2" in
- 'tasks --assignee') echo '[]' ;;
- 'task list') exit 1 ;;
+ 'tasks --assignee') echo '[{"task_id":"$APPROVAL_FAIL_ID","title":"marked","state":"open","waiting_on":null,"priority":"P1","refill_ok":true}]' ;;
+ 'task list') echo '[{"task_id":"$APPROVAL_FAIL_ID","title":"marked","state":"open","waiting_on":null,"priority":"P1","refill_ok":true}]' ;;
  'lock acquire') echo "acquired: \$3" ;;
  'lock release') echo "released: \$3" ;;
   'task show') echo '{"title":"marked","state":"open","waiting_on":null,"size":"S","priority":"P0","refill_ok":true}' ;;
@@ -1965,8 +1995,8 @@ for APR_RC in 3 5; do
   cat > "$AUTOPILOT_FLEET_BIN" <<STUB
 #!/usr/bin/env bash
 case "\$1 \$2" in
- 'tasks --assignee') echo '[]' ;;
- 'task list') exit 1 ;;
+ 'tasks --assignee') echo '[{"task_id":"$APR_ID","title":"marked","state":"open","waiting_on":null,"priority":"P1","refill_ok":true}]' ;;
+ 'task list') echo '[{"task_id":"$APR_ID","title":"marked","state":"open","waiting_on":null,"priority":"P1","refill_ok":true}]' ;;
  'lock acquire') echo "acquired: \$3" ;;
  'lock release') echo "released: \$3" ;;
   'task show') echo '{"title":"marked","state":"open","waiting_on":null,"size":"S","priority":"P0","refill_ok":true}' ;;

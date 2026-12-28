@@ -1279,6 +1279,61 @@ fi
 printf '%s\n' '[{"task_id":"01AAAAAAAAAAAAAAAAAAAAAAAA","state":"open","title":"one","refill_ok":true},{"task_id":"01BBBBBBBBBBBBBBBBBBBBBBBB","state":"open","title":"two","refill_ok":true},{"task_id":"01CCCCCCCCCCCCCCCCCCCCCCCC","state":"open","title":"three","refill_ok":true}]' > "$FAKE_DIR/queue"
 
 
+# ---- prescan: an unmarked row whose cmd condition lives only in `task show` is not dropped ----
+# The queue row carries no done_when; only the show row does. With a readable
+# (existing, well-formed) list the prescan must let the row through to the
+# eligibility check, which reads task show. Pre-fix the prescan early-exited
+# (no_scan) because the queue row alone had no cmd evidence.
+SHOWONLY_TICKET=01MAF66Q4AGGJJN8P9SA8T8MG
+SHOWONLY_DIR="$TEST_TMP/prescan-show-only"; mkdir -p "$SHOWONLY_DIR"
+: > "$SHOWONLY_DIR/refill-ok.tsv"
+cat > "$FAKE_DIR/fleet" <<'FLEET'
+#!/usr/bin/env bash
+printf 'called\n' >> "$FAKE_DIR/fleet-calls"
+case "$1 $2" in
+  'directory --local') printf 'alpha state=live\nbeta state=live\n' ;;
+  'peers --json') printf '[]\n' ;;
+  'whoami ') printf '  ns/box/alpha\n' ;;
+  'lock list') cat "$FAKE_DIR/locks" ;;
+  'child live') printf '{"seats":[]}\n' ;;
+  'task list') cat "$FAKE_DIR/queue" ;;
+  'tasks --assignee') cat "$FAKE_DIR/queue" ;;
+  'task show') printf '{"title":"show-only cmd","state":"open","waiting_on":null,"done_when_items":[{"text":"cmd git log -1 =~ feature"}]}\n' ;;
+  'task approvals') printf '{"approvals":[]}\n' ;;
+  *) exit 1 ;;
+esac
+FLEET
+chmod +x "$FAKE_DIR/fleet"
+printf '%s\n' "[{\"task_id\":\"$SHOWONLY_TICKET\",\"state\":\"open\",\"priority\":\"P1\",\"title\":\"show-only cmd ticket\"}]" > "$FAKE_DIR/queue"
+make_locks 0; board_live 0
+out="$(AUTOPILOT_REFILL_OK_FILE="$SHOWONLY_DIR/refill-ok.tsv" REFILL_SWEEP_BOARD_JS="$FAKE_DIR/board.js" REFILL_SWEEP_CHECK_MERGED_JS="$FAKE_DIR/check.js" REFILL_SWEEP_REFILL_SH="$FAKE_DIR/refill" bash "$SCRIPT" --repo-root "$REPO_ROOT" --seat alpha --dry-run --json 2>"$SHOWONLY_DIR/stderr")"; showonly_rc=$?
+assert_eq "$showonly_rc" '0' 'prescan-show-only: dry run exits 0'
+assert_not_contains "$out" '"no_scan":true' 'prescan-show-only: readable list lets the unmarked row past the prescan'
+if node -e 'const j=JSON.parse(process.argv[1]); process.exit(j.candidates.some(c=>c.id===process.argv[2])?0:1)' "$out" "$SHOWONLY_TICKET"; then
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+else
+  fail 'prescan-show-only: unmarked ticket with show-only cmd done_when reaches the candidates'
+fi
+# Restore the default fleet stub for the cases below.
+cat > "$FAKE_DIR/fleet" <<'FLEET'
+#!/usr/bin/env bash
+printf 'called\n' >> "$FAKE_DIR/fleet-calls"
+case "$1 $2" in
+  'directory --local') printf 'alpha state=live\nbeta state=live\n' ;;
+  'peers --json') cat "${FAKE_DIR}/peers" 2>/dev/null || printf '[]\n' ;;
+  'whoami ') printf '  ns/box/alpha\n  ns/box/beta\n' ;;
+  'lock list') [ -z "${WARN_LOCK:-}" ] || echo 'broker warning' >&2; cat "$FAKE_DIR/locks" ;;
+  'child live') cat "$FAKE_DIR/child-live" 2>/dev/null || printf '{"seats":[]}\n' ;;
+  'task show') printf 'warning before json\n{"assignee":{"member":"alpha"}}\n' ;;
+  'tasks --assignee') cat "$FAKE_DIR/queue" ;;
+  'task approvals') printf '{"approvals":[]}\n' ;;
+  *) exit 1 ;;
+esac
+FLEET
+chmod +x "$FAKE_DIR/fleet"
+# Restore the default open queue the later cases expect.
+printf '%s\n' '[{"task_id":"01AAAAAAAAAAAAAAAAAAAAAAAA","state":"open","title":"one","refill_ok":true},{"task_id":"01BBBBBBBBBBBBBBBBBBBBBBBB","state":"open","title":"two","refill_ok":true},{"task_id":"01CCCCCCCCCCCCCCCCCCCCCCCC","state":"open","title":"three","refill_ok":true}]' > "$FAKE_DIR/queue"
+
 # ---- opt-in live_service: a marked row without a body is checked through task show ----------------
 # The sweep's seat_queue_rows used to skip task show (fetchBody:false), so a marked queue row whose
 # body / done_when live_service keywords were never checked became a candidate. Old code stays red:

@@ -705,16 +705,17 @@ let activeDeadline = null;
 // mainline is LISTED ONLY, never deleted — the commit's only reference must
 // survive until it is merged or preserved some other way.
 
-function classifyWorktrees(repo, mainPath, integrationSha, deadline = null) {
+function classifyWorktrees(repo, mainPath, integrationSha, deadline = null, onlyPaths = null) {
   const now = Date.now();
   const common = mustGit(mainPath, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
   const rows = [];
   for (const wt of listWorktrees(repo)) {
+    const p = path.resolve(wt.path);
+    if (onlyPaths && !onlyPaths.has(p)) continue;
     // Check BEFORE the row's git calls (status, the recent-activity family): the deadline may have
     // expired during the rev-parse above or during the previous row, and a new git call started on
     // an expired deadline would break the one-in-flight bound.
     if (deadline && deadline.over()) { deadline.hit('classifyWorktrees'); break; }
-    const p = path.resolve(wt.path);
     if (p === mainPath) continue;
     const row = { path: p, branch: wt.branch, head: wt.head, class: null, dirty_lines: null, lock_held: null, marker: null, age_days: null, integrated: null, reason: '' };
     if (!fs.existsSync(p)) { row.class = 'missing-dir'; row.reason = wt.prunable || 'directory absent'; rows.push(row); continue; }
@@ -3670,9 +3671,11 @@ function main() {
   // loops, by measureSizes and by attachNeedsHuman. It is also installed as the process-level guard
   // in git(): no git call STARTS on an expired deadline, so the bound is one call in flight even
   // when a row's continuation calls would otherwise run past it.
+  const namedReap = o.cmd === 'reap' && !o.auto && o.worktrees.length > 0;
+  const namedPaths = namedReap ? new Set(o.worktrees.map((p) => path.resolve(p))) : null;
   const worktrees = [];
   try {
-    classifyWorktrees(mainPath, mainPath, integrationSha.out, deadline).forEach((r) => worktrees.push(r));
+    classifyWorktrees(mainPath, mainPath, integrationSha.out, deadline, namedPaths).forEach((r) => worktrees.push(r));
   } catch (e) {
     if (!(deadline && e instanceof DeadlineExpiredError)) throw e; // a genuine classification failure stays fatal
   }
@@ -3683,13 +3686,13 @@ function main() {
   // The mandatory lookups inside the branch phase (the worktree listing, the for-each-ref) treat a
   // refusal as a deadline stop, not a git failure: the completed rows are kept, not aborted.
   let branches = [];
-  if (!(deadline && deadline.over())) {
+  if (!namedReap && !(deadline && deadline.over())) {
     try {
       branches = classifyBranches(mainPath, listWorktrees(mainPath).map((w) => ({ branch: w.branch, path: path.resolve(w.path) })), integrationSha.out, integrationBranch, deadline);
     } catch (e) {
       if (!(deadline && e instanceof DeadlineExpiredError)) throw e; // a genuine git failure stays fatal
     }
-  } else {
+  } else if (deadline && deadline.over()) {
     deadline.hit('classifyWorktrees');
   }
   const count = (rows, key) => rows.reduce((acc, r) => { acc[r[key]] = (acc[r[key]] || 0) + 1; return acc; }, {});
@@ -3964,8 +3967,8 @@ function main() {
     actions.orphan_worktree_dirs_kept = osc.items.map((it) => ({ path: it.path, why: it.why }));
   }
   report.actions = actions;
-  const after = classifyWorktrees(mainPath, mainPath, integrationSha.out);
-  report.after = { worktrees: count(after, 'class'), final_panel_seats: count(classifyFinalPanelSeats(mainPath, after, o.olderThanDays).rows, 'class'), branches: count(classifyBranches(mainPath, listWorktrees(mainPath).map((w) => ({ branch: w.branch, path: path.resolve(w.path) })), integrationSha.out, integrationBranch), 'class') };
+  const after = classifyWorktrees(mainPath, mainPath, integrationSha.out, null, onlyWt.length > 0 ? new Set(onlyWt) : null);
+  report.after = { worktrees: count(after, 'class'), final_panel_seats: count(classifyFinalPanelSeats(mainPath, after, o.olderThanDays).rows, 'class'), branches: onlyWt.length > 0 ? {} : count(classifyBranches(mainPath, listWorktrees(mainPath).map((w) => ({ branch: w.branch, path: path.resolve(w.path) })), integrationSha.out, integrationBranch), 'class') };
   writeStdout(`${JSON.stringify(report)}\n`);
   const leftover = actions.worktrees_kept.filter((k) => ['missing-dir', 'clean-integrated'].includes(k.class) || (onlyWt.length > 0 && k.class === 'busy'))
     .concat(actions.final_panel_seats_kept.filter((k) => /^reap (failed|refused)/.test(k.why)));

@@ -1575,9 +1575,11 @@ _NO_REDIRECT_RELAY_PARENT=""    # BASHPID of the shell that started the relay (p
 _NO_REDIRECT_RELAY_START=""     # /proc starttime of the relay child we started (pid-reuse guard)
 _NO_REDIRECT_RELAY_READY_FILE="" # relay stdout ready-line temp, removed after reading
 _NO_REDIRECT_RELAY_STATE_FILE="" # relay state file (redirect_refused lines)
+_NO_REDIRECT_RELAY_BACKEND_FILE="" # relay backend record (x_backend lines) — 01MAY3M5MHDSBVBNB6X6K65ZMS
 _NO_REDIRECT_RELAY_URL=""       # loopback base URL handed to the worker only
 _NO_REDIRECT_RELAY_ACTIVE=0
 GATEWAY_REDIRECT_STATUS=""      # 3xx status from the relay state file, empty when none
+X_BACKEND=""                    # backend that ACTUALLY answered, from the relay's x-backend record; empty when none
 SANDBOX="off"          # --sandbox off|bwrap|read-only (bwrap: cc-shim or the one cloud fallback re-exec; read-only: codex only)
 SANDBOX_SUPPLIED=0
 SANDBOX_ROOT="host"    # --sandbox-root host|exam (exam: sealed networkless key-proxy sandbox; default host)
@@ -2796,8 +2798,17 @@ no_redirect_relay_stop() {
 
 no_redirect_relay_finish() {
   local state="${_NO_REDIRECT_RELAY_STATE_FILE:-}"
+  local backend="${_NO_REDIRECT_RELAY_BACKEND_FILE:-}"
   no_redirect_relay_stop
   GATEWAY_REDIRECT_STATUS=""
+  X_BACKEND=""
+  if [ -n "$backend" ] && [ -r "$backend" ]; then
+    # Which backend answered. The implementer rail RECORDS this and never refuses on it.
+    X_BACKEND="$(node "$SELF_DIR/lib/gateway-backend.js" decide --file "$backend" 2>/dev/null \
+      | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const j=JSON.parse(s);process.stdout.write(j&&j.xBackend?String(j.xBackend):"")}catch{}});' 2>/dev/null)" || X_BACKEND=""
+    rm -f -- "$backend" 2>/dev/null || true
+  fi
+  _NO_REDIRECT_RELAY_BACKEND_FILE=""
   if [ -n "$state" ] && [ -r "$state" ]; then
     local line status
     line="$(grep -m1 '^redirect_refused ' "$state" 2>/dev/null || true)"
@@ -2822,12 +2833,18 @@ no_redirect_relay_start() {
   safe_id="$(printf '%s' "${DISPATCH_RUN_ID:-$$}" | tr -c 'A-Za-z0-9._-' '-')"
   local state_file="${state_dir}/dispatch-hetero-relay-state-${safe_id}"
   ( umask 077; : > "$state_file" ) 2>/dev/null || return 1
+  # Which backend actually answered (01MAY3M5MHDSBVBNB6X6K65ZMS): the gateway's x-backend
+  # response header, recorded per response. This rail only RECORDS it — the implementer path
+  # never refuses on it; the review rail is the one that gates.
+  local backend_file="${state_dir}/dispatch-hetero-relay-backend-${safe_id}"
+  ( umask 077; : > "$backend_file" ) 2>/dev/null || backend_file=""
   local ready_file
   ready_file="$(mktemp -t dispatch-hetero-relay-ready-XXXXXX 2>/dev/null)" || return 1
   _NO_REDIRECT_RELAY_READY_FILE="$ready_file"
   _NO_REDIRECT_RELAY_STATE_FILE="$state_file"
+  _NO_REDIRECT_RELAY_BACKEND_FILE="$backend_file"
   _NO_REDIRECT_RELAY_PARENT="$BASHPID"
-  AUTOPILOT_NO_REDIRECT_UPSTREAM_URL="$upstream" node "$relay_js" --state "$state_file" > "$ready_file" 2>/dev/null &
+  AUTOPILOT_NO_REDIRECT_UPSTREAM_URL="$upstream" node "$relay_js" --state "$state_file" ${backend_file:+--backend-file "$backend_file"} > "$ready_file" 2>/dev/null &
   _NO_REDIRECT_RELAY_PID=$!
   local fields
   if fields="$(_proc_stat_start_ppid "$_NO_REDIRECT_RELAY_PID" 2>/dev/null)"; then
@@ -4318,6 +4335,17 @@ NODE
   # no field when no cap applied or the events were unreadable.
   local memory_fields=""
   memory_fields="$(scope_memory_json_fields)"
+  # Which backend ACTUALLY answered a local-gateway dispatch (01MAY3M5MHDSBVBNB6X6K65ZMS).
+  # Emitted only for a listed local endpoint — a non-local-gateway dispatch keeps its exact
+  # previous key set. This rail records and never refuses; the review rail gates on it.
+  local x_backend_fields=""
+  if [ -n "${ENDPOINT:-}" ] && local_sandbox_endpoint_listed "$ENDPOINT" 2>/dev/null; then
+    if [ -n "${X_BACKEND:-}" ]; then
+      x_backend_fields=", \"x_backend\": \"$(_flat_json_escape "$X_BACKEND")\""
+    else
+      x_backend_fields=', "x_backend": null'
+    fi
+  fi
   hetero_log_fallback "$1"
   local _emit_json
   _emit_json="$(printf '{ "status": "%s", "runner": "%s", "model": "%s", "containment": "%s", "contained": %s, "branch": "%s", "base": "%s", "commit": %s, "files_changed": %s, "insertions": %s, "deletions": %s, "worktree": %s, "agent_log": "%s", "error": %s, "dispatcher_called": %s, "model_calls": %s, "mutation_attempts": %s, "gate_attempts": %s, "resources_created": %s, "zero_diff_receipt_digest": %s, "skill_mode_effective": "%s", "skills_injected": %s, "orphan_worktree": %s, "run_id": %s, "usage": %s, "num_turns": %s, "wall_secs": %s, "duplex": %s, "provider_session_id": %s, "provider_session_reused": %s, "worktree_reused": %s, "retention_lease": %s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s }\n' \
@@ -4331,7 +4359,7 @@ NODE
     "$run_id_json" "$usage_json" "$num_turns_json" "$wall_json" "$duplex_json" \
     "$provider_session_json" "$provider_reused_json" "$worktree_reused_json" "$retention_lease_json" \
     "$strict_fields" "$campaign_fields" "$strict_boundary_fields" "$boundary_reject_fields$secret_reject_fields$scope_reject_fields$boundary_warning_fields" "$identity_fields" \
-    "$provider_error_fields" "$timeout_fields" ", \"error_category\": $error_category_json$agent_last_suffix$no_op_kind_suffix" "$unavail_reason_fields" "$effort_fields$role_kit_fields" "$probe_fields" "$sandbox_fields$fell_back_fields" "$tip_verify_fields" "${per_request_tokens_fields}${repo_root_branch_fields}${closeout_fields}${preflight_fields}${cred_source_fields}${SCRATCH_SKIP_FIELDS:-}${memory_fields}" "$gate_bins_fields$resume_fields, \"sparse_excluded_dirs\": ${SPARSE_EXCLUDED_JSON:-[]}, $(sparse_result_fields), \"worktree_collapsed\": ${worktree_collapsed_json}, \"worktree_collapse_reason\": ${worktree_collapse_reason_json}, \"worktree_collapse_dirty_saved\": ${worktree_collapse_dirty_saved_json}, \"artifacts_cleaned\": ${ARTIFACTS_CLEANED_JSON:-null}")"
+    "$provider_error_fields" "$timeout_fields" ", \"error_category\": $error_category_json$agent_last_suffix$no_op_kind_suffix" "$unavail_reason_fields" "$effort_fields$role_kit_fields" "$probe_fields" "$sandbox_fields$fell_back_fields" "$tip_verify_fields" "${per_request_tokens_fields}${repo_root_branch_fields}${closeout_fields}${preflight_fields}${cred_source_fields}${SCRATCH_SKIP_FIELDS:-}${memory_fields}" "$gate_bins_fields$resume_fields$x_backend_fields, \"sparse_excluded_dirs\": ${SPARSE_EXCLUDED_JSON:-[]}, $(sparse_result_fields), \"worktree_collapsed\": ${worktree_collapsed_json}, \"worktree_collapse_reason\": ${worktree_collapse_reason_json}, \"worktree_collapse_dirty_saved\": ${worktree_collapse_dirty_saved_json}, \"artifacts_cleaned\": ${ARTIFACTS_CLEANED_JSON:-null}")"
   printf '%s\n' "$_emit_json"
   # Lane end line (plan 2026-12-19 P1): name the sandbox outbox when this dispatch made one, so
   # the main line knows where the worker's readback waits. stderr only; never part of the JSON.

@@ -1,0 +1,62 @@
+{
+  "schema_version": 1,
+  "description": "Per-role default skill-listing gates. Emitted as settings skillOverrides by scripts/skill-gates.js. Absent from a role's overrides = on (full listing). user-invocable-only hides the skill from the model listing but keeps /name reachable; off hides it from both. This file never writes the real Claude config dir.",
+  "roles": {
+    "foreman": {
+      "description": "Batch worker: needs the lifecycle surface to split, dispatch, verify and close work. All 33 skills stay on (no overrides).",
+      "overrides": {}
+    },
+    "implementer": {
+      "description": "Briefed worker: the brief names the files and tests; skills are reached by SKILL.md path, not by listing. All 33 skills user-invocable-only (listing cost 0, /name still works).",
+      "overrides": {
+        "agent-call": "user-invocable-only",
+        "audit": "user-invocable-only",
+        "brainstorm": "user-invocable-only",
+        "ceo-agent": "user-invocable-only",
+        "debug": "user-invocable-only",
+        "dev-flow": "user-invocable-only",
+        "distill": "user-invocable-only",
+        "doc-sync": "user-invocable-only",
+        "engine-onboarding": "user-invocable-only",
+        "finish-flow": "user-invocable-only",
+        "fleet-usage": "user-invocable-only",
+        "handoff": "user-invocable-only",
+        "harness-maintenance": "user-invocable-only",
+        "hetero-review": "user-invocable-only",
+        "l3": "user-invocable-only",
+        "l4": "user-invocable-only",
+        "l5": "user-invocable-only",
+        "l6": "user-invocable-only",
+        "lead-watch": "user-invocable-only",
+        "learn": "user-invocable-only",
+        "next": "user-invocable-only",
+        "onboard": "user-invocable-only",
+        "profiling": "user-invocable-only",
+        "project-lifecycle": "user-invocable-only",
+        "quality-pipeline": "user-invocable-only",
+        "repo-hygiene": "user-invocable-only",
+        "research-to-ship": "user-invocable-only",
+        "retro": "user-invocable-only",
+        "survey": "user-invocable-only",
+        "team": "user-invocable-only",
+        "test-strategy": "user-invocable-only",
+        "think-tank": "user-invocable-only",
+        "think-tank-dialectic": "user-invocable-only"
+      }
+    },
+    "main": {
+      "description": "depth-0 main line: schedules, writes briefs, accepts, merges. Lifecycle skills stay on the listing; skills only a worker or a human needs are user-invocable-only (still reachable by /name).",
+      "overrides": {
+        "engine-onboarding": "user-invocable-only",
+        "harness-maintenance": "user-invocable-only",
+        "onboard": "user-invocable-only",
+        "profiling": "user-invocable-only",
+        "project-lifecycle": "user-invocable-only",
+        "repo-hygiene": "user-invocable-only",
+        "research-to-ship": "user-invocable-only",
+        "retro": "user-invocable-only",
+        "test-strategy": "user-invocable-only"
+      }
+    }
+  }
+}

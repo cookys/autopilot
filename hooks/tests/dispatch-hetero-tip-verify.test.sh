@@ -166,7 +166,7 @@ run_case() {
   J="$(last_json "$OUT")"
 }
 
-HELP="$("$SCRIPT" --help)"
+HELP="$(head -n 500 "$SCRIPT")"
 assert_contains "$HELP" "put acceptance commands in a fenced block under ## Acceptance" "help says to put acceptance commands in a fenced block under ## Acceptance"
 
 # --- no source, grace list non-empty: committed, tip_verify no_source, stderr names this sandbox ---

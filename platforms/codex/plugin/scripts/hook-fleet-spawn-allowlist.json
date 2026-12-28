@@ -131,8 +131,8 @@
   },
   {
     "file": "session-start.js",
-    "sites": 2,
-    "reason": "SessionStart: ownerAddress/resolveFleetSeat helpers (identity cache); compact refill spawnSync of fleet recent via recent-fill runner (read, fail-open); not a tool call"
+    "sites": 3,
+    "reason": "SessionStart: ownerAddress/resolveFleetSeat helpers (identity cache); compact refill spawnSync of fleet recent via recent-fill runner (read, fail-open); FLEET_TMUX stash behavioural probe: two `fleet whoami` runs (with TMUX and with FLEET_TMUX) before writing CLAUDE_ENV_FILE, both fail-open; not a tool call"
   },
   {
     "file": "state-checkpoint.js",

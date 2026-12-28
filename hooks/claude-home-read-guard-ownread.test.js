@@ -174,3 +174,25 @@ test('ownread control: only plain words qualify', () => {
     `node ${FLAG} d/../linked.js ${mine} 2>&1`,
   ]) denied(command);
 });
+test('ownread: dispatch-author is not read as a config read', () => {
+  // The real script builds its option arrays at run time; only the decision is called here.
+  const repo = path.resolve(__dirname, '..');
+  const decide = (command) => {
+    const keys = { ...env, CLAUDE_PROJECT_DIR: repo, CLAUDE_CONFIG_DIR: profile };
+    const old = Object.fromEntries(Object.keys(keys).map((k) => [k, process.env[k]]));
+    Object.assign(process.env, keys);
+    try { return handle({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd: repo }); }
+    finally { for (const k of Object.keys(keys)) { if (old[k] === undefined) delete process.env[k]; else process.env[k] = old[k]; } }
+  };
+  assert.equal(decide('bash scripts/dispatch-author.sh --help'), null);
+  assert.equal(decide('bash scripts/dispatch-author.sh --runner codex --model m --prompt-file x'), null);
+});
+test('ownread control: scripts that read the config dir stay denied', () => {
+  // The same words typed by the user stay on the stricter assigned-value check.
+  denied(`D=$HOME/${DOT}/settings.json; A=("$D"); node shape.js "\${A[@]}"`);
+  // A script that really reads the config dir is still denied.
+  put(path.join(cwd, 'reads.sh'), `node shape.js ${settings}\n`);
+  denied('bash reads.sh');
+  put(path.join(cwd, 'cats.sh'), `cat "$HOME/${DOT}/settings.json"\n`);
+  denied('bash cats.sh');
+});

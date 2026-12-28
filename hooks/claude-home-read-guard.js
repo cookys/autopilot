@@ -3895,7 +3895,14 @@ function ownTranscriptMisuse(cmd, rawCmd, segment, previous, here) {
   const { words: ws, stdin } = splitRedirects(redirAwareWords(segment));
   const args = unwrapCommand(ws, 0).args;
   const program = scriptOperand(cmd, rawCmd, args);
-  const subProgram = program ? substituteLiteralVar(program) : null;
+  // Inside a script body an unrecoverable variable (option arrays built at run time) is
+  // judged by its literal text, not by what it was ever assigned. Typed commands keep
+  // the stricter assigned-value check.
+  const substitute = (a) => {
+    const sub = substituteLiteralVar(a);
+    return here.scriptPath && sub?.unresolved ? null : sub;
+  };
+  const subProgram = program ? substitute(program) : null;
   if (subProgram?.unresolved && unresolvedVarMentionsCfg(subProgram, cwd)) return program;
   if (subProgram ? isOwnTranscript(subProgram.value, here) : program && isOwnTranscript(program, here)) return expand(subProgram ? subProgram.value : program, cwd);
   if (consumesStdin(cmd, args) && cmd !== 'ssh') {
@@ -3905,11 +3912,11 @@ function ownTranscriptMisuse(cmd, rawCmd, segment, previous, here) {
       if (['cat', 'head', 'tail'].includes(producer.cmd)) fed.push(...producer.args);
     }
     const hit = fed.find((a) => {
-      const sub = substituteLiteralVar(a);
+      const sub = substitute(a);
       if (sub?.unresolved) return unresolvedVarMentionsCfg(sub, cwd);
       return isOwnTranscript(sub ? sub.value : a, here);
     });
-    if (hit) return expand((substituteLiteralVar(hit) || {}).value || hit, cwd);
+    if (hit) return expand((substitute(hit) || {}).value || hit, cwd);
   }
   if (!INTERPRETERS.has(cmd)) return null;
   const projects = path.join(seatConfigDir(), 'projects');
@@ -3917,7 +3924,7 @@ function ownTranscriptMisuse(cmd, rawCmd, segment, previous, here) {
   const roots = [projects];
   if (!isUnresolvedPath(resolved) && resolved !== projects) roots.push(resolved);
   for (let i = 0; i < args.length; i++) {
-    const sub = substituteLiteralVar(args[i]);
+    const sub = substitute(args[i]);
     if (sub?.unresolved) {
       if (unresolvedVarMentionsCfg(sub, cwd)) return args[i];
       // Tokenization strips quotes. Resolve the directory separately from the wildcard.

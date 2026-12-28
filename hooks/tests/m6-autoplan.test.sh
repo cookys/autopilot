@@ -797,4 +797,37 @@ LAND_OUT="$(cd "$LAND_WORK" && LAND_BRANCH_CHECK_CMDS="$OK_CHECKS_JSON" timeout 
 assert_eq "$?" "0" "D3: land-branch lands rerun receipt ($LAND_OUT)"
 assert_eq "$(jget "$LAND_OUT" status)" "landed" "D3: status=landed"
 
+# =========================================================================
+# E1: --impl-run pinning one run must not hide another implementer manifest
+#     for the same code commit (reviewer-family author hidden -> block)
+# =========================================================================
+RE1="$TEST_TMP/repo-e1"; setup_x "$RE1" e1 codex
+REV_E1="$TEST_TMP/rev-e1.json"; write_review_json "$REV_E1" "agy" "gemini-2.5-pro" "SHIP-AS-IS" "$X_SHA"
+mk_manifests "codex" "gpt-5.5" "$X_SHA" "agy" "gemini-2.5-pro" "$X_SHA" "SHIP-AS-IS" "$REV_E1.log"
+node -e 'const fs=require("fs");fs.writeFileSync(process.argv[1],JSON.stringify({run_id:"impl-dup",role:"implementer",runner:"agy",model:"gemini-2.5-pro",branch:"feat/x",base_sha:"0".repeat(40),commit:process.argv[2],final_status:"committed",started_epoch:1700000099}));' "$AUTOPILOT_DISPATCH_RUNS_DIR/impl-dup.manifest.json" "$X_SHA"
+OUT="$(timeout 60 node "$SCRIPT" receipt --repo-root "$RE1" --branch feat/x --plan "${P_X_PATH}@${P_X_SHA}" --id e1 --review-json "$REV_E1" --base develop --body-file "$BODY1" --out-body "$TEST_TMP/out-e1.txt" --impl-run impl-1 2>/dev/null)"
+assert_eq "$?" "2" "E1: --impl-run impl-1 does not hide same-commit agy manifest"
+assert_eq "$(jget "$OUT" reason)" "same_family_review" "E1: reason=same_family_review"
+
+# =========================================================================
+# E2: commit touching only project/plans/helper.js (non-.md) requires an
+#     implementer manifest, unlike project/plans/*.md (see D2)
+# =========================================================================
+RE2="$TEST_TMP/repo-e2"; make_fixture_repo "$RE2"
+write_brief "$TEST_TMP/brief-e2.md" "S" "codex" $'- scripts/x.js\n- project/plans/helper.js'
+PE2="$(timeout 60 node "$SCRIPT" plan --repo-root "$RE2" --brief-file "$TEST_TMP/brief-e2.md" --id e2 --base develop --date 2026-12-10)"
+PE2_PATH="$(jget "$PE2" plan_path)"; PE2_SHA="$(jget "$PE2" plan_sha)"
+git -C "$RE2" switch -q -c feat/x "$PE2_SHA"
+printf 'if (process.argv.length < 2) process.exit(2);\n' > "$RE2/scripts/x.js"
+git -C "$RE2" add scripts/x.js; git -C "$RE2" commit -q -m "feat: x"
+E2_IMPL="$(git -C "$RE2" rev-parse HEAD)"
+printf 'module.exports = 1;\n' > "$RE2/project/plans/helper.js"
+git -C "$RE2" add project/plans/helper.js; git -C "$RE2" commit -q -m "chore: plan helper only"
+E2_TIP="$(git -C "$RE2" rev-parse HEAD)"; git -C "$RE2" switch -q develop
+REV_E2="$TEST_TMP/rev-e2.json"; write_review_json "$REV_E2" "agy" "gemini-2.5-pro" "SHIP-AS-IS" "$E2_TIP"
+mk_manifests "codex" "gpt-5.5" "$E2_IMPL" "agy" "gemini-2.5-pro" "$E2_TIP" "SHIP-AS-IS" "$REV_E2.log"
+OUT="$(timeout 60 node "$SCRIPT" receipt --repo-root "$RE2" --branch feat/x --plan "${PE2_PATH}@${PE2_SHA}" --id e2 --review-json "$REV_E2" --base develop --body-file "$BODY1" --out-body "$TEST_TMP/out-e2.txt" 2>"$TEST_TMP/e2.err")"
+assert_eq "$?" "2" "E2: project/plans/helper.js commit without manifest exits 2 (err=$(cat "$TEST_TMP/e2.err"))"
+assert_eq "$(jget "$OUT" reason)" "no_impl_manifest" "E2: reason=no_impl_manifest"
+
 finalize_test

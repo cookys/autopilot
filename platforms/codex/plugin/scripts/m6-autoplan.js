@@ -805,8 +805,15 @@ function runReceipt(flags, counterPath) {
     return stop(2, 'runs_dir_missing', `--runs-dir not found: ${runs.explicitMissing.join(', ')}`);
   }
   const implRuns = flags['impl-run'] && flags['impl-run'].length ? new Set(flags['impl-run']) : null;
-  const implMans = runs.manifests.filter(({ obj: m }) => m && m.role === 'implementer' && m.final_status === 'committed'
-    && (!implRuns || implRuns.has(m.run_id)) && typeof m.commit === 'string' && /^[0-9a-f]{40}$/i.test(m.commit));
+  const implMansAll = runs.manifests.filter(({ obj: m }) => m && m.role === 'implementer' && m.final_status === 'committed'
+    && typeof m.commit === 'string' && /^[0-9a-f]{40}$/i.test(m.commit));
+  // --impl-run pins commits, not run_ids: every implementer manifest for a
+  // pinned commit must count, or a same-commit manifest in the reviewer
+  // family could be hidden by naming only one run.
+  const implMans = implRuns
+    ? implMansAll.filter(({ obj: m }) => implMansAll.some(({ obj: p }) => implRuns.has(p.run_id)
+      && p.commit.toLowerCase() === m.commit.toLowerCase()))
+    : implMansAll;
   const commitFam = new Map();
   const revList = gate.git(repoRoot, ['rev-list', `${baseSha}..${branchTip}`]);
   if (revList.status !== 0) return stop(2, 'usage', 'cannot list branch commits');
@@ -814,7 +821,7 @@ function runReceipt(flags, counterPath) {
   for (const sha of revList.stdout.split('\n').map((s) => s.trim()).filter(Boolean)) {
     const changed = commitChangedFiles(repoRoot, sha);
     if (changed === null) return stop(2, 'usage', `cannot diff commit ${sha}`);
-    const isCode = changed.some((f) => !f.startsWith('project/plans/') && !f.startsWith('.autopilot/mech-receipts/'));
+    const isCode = changed.some((f) => !/^project\/plans\/.+\.md$/.test(f) && !f.startsWith('.autopilot/mech-receipts/'));
     if (isCode) codeCommits.push(sha);
   }
   if (!codeCommits.length) {

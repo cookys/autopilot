@@ -635,4 +635,103 @@ assert_eq "$?" "2" "X5: no review manifest exits 2"
 assert_eq "$(jget "$OUT" reason)" "no_review_manifest" "X5: reason=no_review_manifest"
 
 
+# =========================================================================
+# M1: merge commit introducing code without its own implementer manifest -> block
+# =========================================================================
+RM1="$TEST_TMP/repo-m1"; make_fixture_repo "$RM1"
+BRIEF_M1="$TEST_TMP/brief-m1.md"; write_brief "$BRIEF_M1" "S" "codex" "- scripts/m1.js"
+PM1="$(timeout 60 node "$SCRIPT" plan --repo-root "$RM1" --brief-file "$BRIEF_M1" --id m1 --base develop --date 2026-12-10)"
+PM1_PATH="$(jget "$PM1" plan_path)"; PM1_SHA="$(jget "$PM1" plan_sha)"
+git -C "$RM1" switch -q -c feat/m1-side "$PM1_SHA"
+printf 'if (process.argv.length < 2) process.exit(2);\n' > "$RM1/scripts/m1.js"
+git -C "$RM1" add scripts/m1.js; git -C "$RM1" commit -q -m "feat: m1 side"
+M1_SIDE="$(git -C "$RM1" rev-parse HEAD)"
+git -C "$RM1" switch -q -c feat/m1 "$PM1_SHA"
+git -C "$RM1" merge -q --no-ff "$M1_SIDE" -m "Merge branch 'feat/m1-side'"
+M1_MERGE="$(git -C "$RM1" rev-parse HEAD)"
+git -C "$RM1" switch -q develop
+REV_M1="$TEST_TMP/rev-m1.json"; write_review_json "$REV_M1" "agy" "gemini-2.5-pro" "SHIP-AS-IS" "$M1_MERGE"
+mk_manifests "codex" "gpt-5.5" "$M1_SIDE" "agy" "gemini-2.5-pro" "$M1_MERGE" "SHIP-AS-IS" "$REV_M1.log"
+OUT="$(timeout 60 node "$SCRIPT" receipt --repo-root "$RM1" --branch feat/m1 --plan "${PM1_PATH}@${PM1_SHA}" --id m1 --review-json "$REV_M1" --base develop --body-file "$BODY1" --out-body "$TEST_TMP/out-m1.txt" 2>/dev/null)"
+assert_eq "$?" "2" "M1: merge commit without implementer manifest exits 2"
+assert_eq "$(jget "$OUT" reason)" "no_impl_manifest" "M1: reason=no_impl_manifest"
+
+# M2: unrelated historical manifest with unknown family must not abort a valid receipt
+RM2="$TEST_TMP/repo-m2"; setup_x "$RM2" m2 codex
+REV_M2="$TEST_TMP/rev-m2.json"; write_review_json "$REV_M2" "agy" "gemini-2.5-pro" "SHIP-AS-IS" "$X_SHA"
+mk_manifests "codex" "gpt-5.5" "$X_SHA" "agy" "gemini-2.5-pro" "$X_SHA" "SHIP-AS-IS" "$REV_M2.log"
+node -e 'const fs=require("fs");fs.writeFileSync(process.argv[1],JSON.stringify({run_id:"old-unrelated",role:"implementer",runner:"mystery-runner",model:"mystery-model-9",branch:"feat/other",base_sha:"0".repeat(40),commit:"1".repeat(40),final_status:"committed",started_epoch:1}));' "$AUTOPILOT_DISPATCH_RUNS_DIR/old-unrelated.manifest.json"
+OUT="$(timeout 60 node "$SCRIPT" receipt --repo-root "$RM2" --branch feat/x --plan "${P_X_PATH}@${P_X_SHA}" --id m2 --review-json "$REV_M2" --base develop --body-file "$BODY1" --out-body "$TEST_TMP/out-m2.txt" 2>"$TEST_TMP/m2.err")"
+assert_eq "$?" "0" "M2: unrelated unknown-family manifest does not abort receipt (err=$(cat "$TEST_TMP/m2.err"))"
+assert_eq "$(jget "$OUT" impl_family)" "openai" "M2: impl_family=openai"
+
+# M3: post-review mutation of the plan file -> block
+RM3="$TEST_TMP/repo-m3"; setup_x "$RM3" m3 codex
+REV_M3="$TEST_TMP/rev-m3.json"; write_review_json "$REV_M3" "agy" "gemini-2.5-pro" "SHIP-AS-IS" "$X_SHA"
+git -C "$RM3" switch -q feat/x
+printf '\npost-review plan edit\n' >> "$RM3/$P_X_PATH"; git -C "$RM3" add "$P_X_PATH"; git -C "$RM3" commit -q -m "chore: post-review plan edit"
+git -C "$RM3" switch -q develop
+mk_manifests "codex" "gpt-5.5" "$X_SHA" "agy" "gemini-2.5-pro" "$X_SHA" "SHIP-AS-IS" "$REV_M3.log"
+OUT="$(timeout 60 node "$SCRIPT" receipt --repo-root "$RM3" --branch feat/x --plan "${P_X_PATH}@${P_X_SHA}" --id m3 --review-json "$REV_M3" --base develop --body-file "$BODY1" --out-body "$TEST_TMP/out-m3.txt" 2>/dev/null)"
+assert_eq "$?" "2" "M3: post-review plan mutation exits 2"
+assert_eq "$(jget "$OUT" reason)" "code_changed_after_review" "M3: reason=code_changed_after_review"
+
+# M4: post-review unowned file under mech-receipts/ -> block
+RM4="$TEST_TMP/repo-m4"; setup_x "$RM4" m4 codex
+REV_M4="$TEST_TMP/rev-m4.json"; write_review_json "$REV_M4" "agy" "gemini-2.5-pro" "SHIP-AS-IS" "$X_SHA"
+git -C "$RM4" switch -q feat/x
+git -C "$RM4" rm -q "$P_X_PATH"; git -C "$RM4" commit -q -m "chore: post-review plan deletion"
+git -C "$RM4" switch -q develop
+mk_manifests "codex" "gpt-5.5" "$X_SHA" "agy" "gemini-2.5-pro" "$X_SHA" "SHIP-AS-IS" "$REV_M4.log"
+OUT="$(timeout 60 node "$SCRIPT" receipt --repo-root "$RM4" --branch feat/x --plan "${P_X_PATH}@${P_X_SHA}" --id m4 --review-json "$REV_M4" --base develop --body-file "$BODY1" --out-body "$TEST_TMP/out-m4.txt" 2>/dev/null)"
+assert_eq "$?" "2" "M4: post-review unowned mech-receipts file exits 2"
+assert_eq "$(jget "$OUT" reason)" "code_changed_after_review" "M4: reason=code_changed_after_review"
+
+# =========================================================================
+# L: codex/agy receipt through land-branch (positive) and unowned drift (negative)
+# =========================================================================
+setup_land_x() {
+  local id="$1"
+  local bare="$TEST_TMP/$id.git" work="$TEST_TMP/$id"
+  git init -q --bare "$bare"; git clone -q "$bare" "$work" 2>/dev/null
+  git -C "$work" checkout -q -b develop
+  mkdir -p "$work/scripts/lib" "$work/project/plans"
+  cp "$REPO_ROOT/scripts/lib/managed-paths.json" "$work/scripts/lib/managed-paths.json"
+  printf '# land-x\n' > "$work/README.md"
+  git -C "$work" add -A; git -C "$work" commit -q -m "base"
+  git -C "$work" push -q -u origin develop
+  write_brief "$TEST_TMP/brief-$id.md" "S" "codex" "- scripts/x.js"
+  P_X="$(timeout 60 node "$SCRIPT" plan --repo-root "$work" --brief-file "$TEST_TMP/brief-$id.md" --id "$id" --base origin/develop --date 2026-12-10)"
+  P_X_PATH="$(jget "$P_X" plan_path)"; P_X_SHA="$(jget "$P_X" plan_sha)"
+  git -C "$work" checkout -q -b feat/x "$P_X_SHA"
+  printf 'if (process.argv.length < 2) process.exit(2);\n' > "$work/scripts/x.js"
+  git -C "$work" add scripts/x.js; git -C "$work" commit -q -m "feat: x"
+  X_SHA="$(git -C "$work" rev-parse HEAD)"
+  git -C "$work" checkout -q develop
+  LAND_WORK="$work"
+}
+OK_CHECK="$TEST_TMP/ok-landx.sh"; printf '#!/usr/bin/env bash\nexit 0\n' > "$OK_CHECK"; chmod +x "$OK_CHECK"
+OK_CHECKS_JSON="$(node -e 'process.stdout.write(JSON.stringify([[process.argv[1]]]))' "$OK_CHECK")"
+
+setup_land_x landx1
+REV_L1="$TEST_TMP/rev-landx1.json"; write_review_json "$REV_L1" "agy" "gemini-2.5-pro" "SHIP-AS-IS" "$X_SHA"
+mk_manifests "codex" "gpt-5.5" "$X_SHA" "agy" "gemini-2.5-pro" "$X_SHA" "SHIP-AS-IS" "$REV_L1.log"
+OUT="$(timeout 60 node "$SCRIPT" receipt --repo-root "$LAND_WORK" --branch feat/x --plan "${P_X_PATH}@${P_X_SHA}" --id landx1 --review-json "$REV_L1" --base origin/develop --body-file "$BODY1" --out-body "$TEST_TMP/out-landx1.txt" 2>"$TEST_TMP/landx1.err")"
+assert_eq "$?" "0" "L1: codex/agy receipt exits 0 (err=$(cat "$TEST_TMP/landx1.err"))"
+LAND_OUT="$(cd "$LAND_WORK" && LAND_BRANCH_CHECK_CMDS="$OK_CHECKS_JSON" timeout 60 node "$LAND_SCRIPT" --branch feat/x --review-json "$REV_L1" --fleet-task "$FLEET_ID" --body-file "$TEST_TMP/out-landx1.txt" --review-generation 1 --suites none --push 2>/dev/null)"
+assert_eq "$?" "0" "L1: land-branch lands codex/agy receipt ($LAND_OUT)"
+assert_eq "$(jget "$LAND_OUT" status)" "landed" "L1: status=landed"
+
+setup_land_x landx2
+REV_L2="$TEST_TMP/rev-landx2.json"; write_review_json "$REV_L2" "agy" "gemini-2.5-pro" "SHIP-AS-IS" "$X_SHA"
+mk_manifests "codex" "gpt-5.5" "$X_SHA" "agy" "gemini-2.5-pro" "$X_SHA" "SHIP-AS-IS" "$REV_L2.log"
+OUT="$(timeout 60 node "$SCRIPT" receipt --repo-root "$LAND_WORK" --branch feat/x --plan "${P_X_PATH}@${P_X_SHA}" --id landx2 --review-json "$REV_L2" --base origin/develop --body-file "$BODY1" --out-body "$TEST_TMP/out-landx2.txt" 2>/dev/null)"
+assert_eq "$?" "0" "L2: receipt exits 0"
+git -C "$LAND_WORK" checkout -q feat/x
+printf '#!/bin/sh\necho evil\n' > "$LAND_WORK/.autopilot/mech-receipts/evil.sh"; git -C "$LAND_WORK" add .autopilot/mech-receipts/evil.sh; git -C "$LAND_WORK" commit -q -m "chore: unowned receipt-dir file"
+git -C "$LAND_WORK" checkout -q develop
+LAND_OUT="$(cd "$LAND_WORK" && LAND_BRANCH_CHECK_CMDS="$OK_CHECKS_JSON" timeout 60 node "$LAND_SCRIPT" --branch feat/x --review-json "$REV_L2" --fleet-task "$FLEET_ID" --body-file "$TEST_TMP/out-landx2.txt" --review-generation 1 --suites none --push 2>/dev/null)"
+assert_neq "$?" "0" "L2: land-branch refuses unowned mech-receipts file ($LAND_OUT)"
+assert_eq "$(jget "$LAND_OUT" status)" "review_head_moved" "L2: status=review_head_moved"
+
 finalize_test

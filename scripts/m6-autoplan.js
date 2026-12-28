@@ -253,9 +253,12 @@ function loadRunsManifests(flags) {
 }
 
 function commitChangedFiles(repoRoot, sha) {
-  const r = gate.git(repoRoot, ['diff-tree', '-r', '--no-commit-id', '--name-only', sha]);
+  // -m diffs a merge against every parent (a plain diff-tree returns nothing
+  // for merges); --root covers a root commit. Dedupe: -m repeats a file once
+  // per parent.
+  const r = gate.git(repoRoot, ['diff-tree', '-m', '-r', '--root', '--no-commit-id', '--name-only', sha]);
   if (r.status !== 0) return null;
-  return r.stdout.split('\n').map((s) => s.trim()).filter(Boolean);
+  return [...new Set(r.stdout.split('\n').map((s) => s.trim()).filter(Boolean))];
 }
 
 function validateScopePath(rawPath, gateCfg) {
@@ -805,11 +808,6 @@ function runReceipt(flags, counterPath) {
   const implMans = runs.manifests.filter(({ obj: m }) => m && m.role === 'implementer' && m.final_status === 'committed'
     && (!implRuns || implRuns.has(m.run_id)) && typeof m.commit === 'string' && /^[0-9a-f]{40}$/i.test(m.commit));
   const commitFam = new Map();
-  for (const { obj: m } of implMans) {
-    const fam = manifestFamily(m);
-    if (fam === 'unknown') return stop(2, 'unknown_impl_family', `cannot derive family for implementer manifest ${m.run_id} (${m.runner}/${m.model})`);
-    if (!commitFam.has(m.commit.toLowerCase())) commitFam.set(m.commit.toLowerCase(), fam);
-  }
   const revList = gate.git(repoRoot, ['rev-list', `${baseSha}..${branchTip}`]);
   if (revList.status !== 0) return stop(2, 'usage', 'cannot list branch commits');
   const codeCommits = [];
@@ -818,6 +816,21 @@ function runReceipt(flags, counterPath) {
     if (changed === null) return stop(2, 'usage', `cannot diff commit ${sha}`);
     const isCode = changed.some((f) => f !== planPath && !f.startsWith('.autopilot/mech-receipts/'));
     if (isCode) codeCommits.push(sha);
+  }
+  if (!codeCommits.length) {
+    // A new-mechanism diff reached here, so some commit must carry code; an
+    // empty set means per-commit diffs saw no code (e.g. a merge) — fail
+    // closed instead of issuing a receipt with no implementer attribution.
+    return stop(2, 'no_impl_manifest', 'branch has no code commit with an implementer manifest');
+  }
+  // Only manifests for this branch's code commits are in scope: unrelated
+  // historical manifests in a shared runs dir must not abort the receipt.
+  const codeSet = new Set(codeCommits.map((s) => s.toLowerCase()));
+  for (const { obj: m } of implMans) {
+    if (!codeSet.has(m.commit.toLowerCase())) continue;
+    const fam = manifestFamily(m);
+    if (fam === 'unknown') return stop(2, 'unknown_impl_family', `cannot derive family for implementer manifest ${m.run_id} (${m.runner}/${m.model})`);
+    if (!commitFam.has(m.commit.toLowerCase())) commitFam.set(m.commit.toLowerCase(), fam);
   }
   const missingImpl = codeCommits.filter((sha) => !commitFam.has(sha.toLowerCase()));
   if (missingImpl.length) {
@@ -844,8 +857,27 @@ function runReceipt(flags, counterPath) {
     return stop(2, 'review_head_not_ancestor', `review head_sha ${rv.head_sha} is not an ancestor of ${flags.branch} (${branchTip})`);
   }
   if (headSha !== branchTip) {
-    const drift = gate.git(repoRoot, ['diff', '--name-only', headSha, branchTip]);
-    const bad = drift.status === 0 ? drift.stdout.split('\n').map((s) => s.trim()).filter((f) => f && f !== planPath && !f.startsWith('.autopilot/mech-receipts/')) : ['<diff failed>'];
+    // Only ADDED tool-owned files (this plan / this id's receipt+trio) may
+    // follow the review head; modifying or deleting planPath or an existing
+    // receipt file is unreviewed drift.
+    const drift = gate.git(repoRoot, ['diff', '--name-status', '-z', headSha, branchTip]);
+    const bad = [];
+    if (drift.status !== 0) bad.push('<diff failed>');
+    else {
+      const parts = String(drift.stdout || '').split('\0').filter(Boolean);
+      for (let i = 0; i < parts.length; i += 1) {
+        const status = parts[i];
+        if (status.startsWith('R') || status.startsWith('C')) {
+          const f = parts[i + 2];
+          bad.push(f || parts[i + 1] || '<missing-path>');
+          i += 2;
+          continue;
+        }
+        const f = parts[i + 1];
+        if (!f || status !== 'A' || !autoplanOwned.has(f)) bad.push(f || '<missing-path>');
+        i += 1;
+      }
+    }
     if (bad.length) return stop(2, 'code_changed_after_review', `code changed after review head: ${bad.join(', ')}`, { changed: bad });
   }
 

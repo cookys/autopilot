@@ -629,19 +629,53 @@ function contentTreeFingerprint(git, sha) {
 }
 
 // m6-autoplan receipt commits only add tool-owned paths after the review head:
-// plan files under project/plans/*.md and .autopilot/mech-receipts/*. Added-only
-// owned paths are allowed; any other diff (modified/deleted/added other) is not.
+// this id's plan file (project/plans/<date>-<id>.md) and this id's receipt /
+// trio (.autopilot/mech-receipts/{mech-receipt,trio}-<id>.json). Every added
+// path must share one id, and a receipt must actually name that id and the
+// review head as its source head — any other added/modified/deleted path is
+// unreviewed drift.
 function autoplanOwnedDiffOnly(git, a, b) {
   const d = git(['diff', '--name-status', '-z', a, b]);
   if (d.status !== 0) return false;
   const parts = String(d.stdout || '').split('\0').filter(Boolean);
   if (!parts.length) return true;
+  const ids = new Set();
+  let sawReceipt = false;
   for (let i = 0; i < parts.length; i++) {
     const status = parts[i++];
     const pathName = parts[i];
+    if (status.startsWith('R') || status.startsWith('C')) { i++; return false; }
     if (!pathName || status !== 'A') return false;
-    if (!(/^project\/plans\/[^/]+\.md$/.test(pathName) || pathName.startsWith('.autopilot/mech-receipts/'))) return false;
+    let m = /^project\/plans\/\d{4}-\d{2}-\d{2}-([A-Za-z0-9_-]+)\.md$/.exec(pathName);
+    if (m) { ids.add(m[1]); continue; }
+    m = /^\.autopilot\/mech-receipts\/mech-receipt-([A-Za-z0-9_-]+)\.json$/.exec(pathName);
+    if (m) {
+      ids.add(m[1]);
+      const shown = git(['show', `${b}:${pathName}`]);
+      if (shown.status !== 0) return false;
+      let receipt;
+      try { receipt = JSON.parse(shown.stdout); } catch { return false; }
+      if (!receipt || typeof receipt !== 'object'
+        || receipt.trio_artifact !== `trio-${m[1]}.json`
+        || typeof receipt.plan !== 'string' || !receipt.plan.endsWith(`#${m[1]}`)
+        || !receipt.impl_review || String(receipt.impl_review.source_head_sha || '').toLowerCase() !== String(a).toLowerCase()) return false;
+      sawReceipt = true;
+      continue;
+    }
+    m = /^\.autopilot\/mech-receipts\/trio-([A-Za-z0-9_-]+)\.json$/.exec(pathName);
+    if (m) {
+      ids.add(m[1]);
+      const shown = git(['show', `${b}:${pathName}`]);
+      if (shown.status !== 0) return false;
+      let trio;
+      try { trio = JSON.parse(shown.stdout); } catch { return false; }
+      if (!trio || typeof trio !== 'object' || typeof trio.plan_sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(trio.plan_sha256)) return false;
+      sawReceipt = true;
+      continue;
+    }
+    return false;
   }
+  if (ids.size !== 1 || !sawReceipt) return false;
   return true;
 }
 

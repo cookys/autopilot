@@ -46,16 +46,82 @@
 'use strict';
 
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { spawnSync, spawn } = require('child_process');
 const { readContextBudget } = require('../scripts/lib/config-path.js');
-const { resolveLiveDir } = require('../scripts/lib/live-state-dir.js');
-const { resolveFleetSeat } = require('./_shared/fleet-seat.js');
-const { lockStateFile, sessionIdOf, stateDirOf, sessionHandoffPath, storeSeat, noteCovers } = require('./context-budget-lib.js');
-const { gateHint } = require('./lib/gate-hint.js');
-const { requestAfterHandoff } = require('./lib/seat-auto-restart.js');
-const { inFlightSource, inFlightBusy } = require('../scripts/lib/handoff-profiles/common.js');
-const { gateStatus, noteBody, parse, classifyLandingRow } = require('../scripts/lib/handoff-note-validate.js');
+
+// Heavy modules load lazily, only on the paths that use them: a plain Q&A stop (no fire, no
+// landing skill) must not pay for compaction-handoff's mission graph, the seat store, or the
+// in-flight fleet probe. Each loader memoizes per process; the session id, seat and gate
+// verdict are fixed for one run, so the single-value memos below are exact, not caches.
+let _liveDir = null;
+function liveDir() {
+  if (!_liveDir) _liveDir = require('../scripts/lib/live-state-dir.js').resolveLiveDir();
+  return _liveDir;
+}
+let _liveDirQuiet = null;
+function liveDirQuiet() {
+  if (!_liveDirQuiet) _liveDirQuiet = require('../scripts/lib/live-state-dir.js').resolveLiveDir({ warn: () => {} });
+  return _liveDirQuiet;
+}
+let _budgetLib = null;
+function budgetLib() {
+  if (!_budgetLib) _budgetLib = require('./context-budget-lib.js');
+  return _budgetLib;
+}
+// The state dir without resolving the live dir: AUTOPILOT_CONTEXT_BUDGET_DIR
+// pins it, so a stop that only needs the state file never pays the live-dir
+// probe (findmnt). The live dir is resolved only when the override is absent
+// (the state file lives under it) or a later branch needs it.
+function stateDirOf() {
+  return process.env.AUTOPILOT_CONTEXT_BUDGET_DIR || budgetLib().stateDirOf(liveDir().base);
+}
+let _noteValidate = null;
+function noteValidate() {
+  if (!_noteValidate) _noteValidate = require('../scripts/lib/handoff-note-validate.js');
+  return _noteValidate;
+}
+let _seatAutoRestart = null;
+function seatAutoRestart() {
+  if (!_seatAutoRestart) _seatAutoRestart = require('./lib/seat-auto-restart.js');
+  return _seatAutoRestart;
+}
+let _handoffProfiles = null;
+function handoffProfiles() {
+  if (!_handoffProfiles) _handoffProfiles = require('../scripts/lib/handoff-profiles/common.js');
+  return _handoffProfiles;
+}
+let _gateHint = null;
+function gateHint(fix, doc) {
+  if (!_gateHint) _gateHint = require('./lib/gate-hint.js').gateHint;
+  return _gateHint(fix, doc);
+}
+let _seatMemo = { done: false, value: null };
+function seatForSession() {
+  if (!_seatMemo.done) {
+    _seatMemo.done = true;
+    _seatMemo.value = budgetLib().storeSeat();
+  }
+  return _seatMemo.value;
+}
+let _gateMemo = { done: false, value: null };
+function gateForSeat(seat) {
+  if (!_gateMemo.done) {
+    // A gateStatus throw must not poison the memo: the landing path catches
+    // it and fail-opens, and the pending path needs the same throw, so only
+    // memoize the returned verdict.
+    const g = noteValidate().gateStatus(seat);
+    _gateMemo.done = true;
+    _gateMemo.value = g;
+  }
+  return _gateMemo.value;
+}
+let _sessionHandoff = null;
+function sessionHandoffPath(sid) {
+  if (!_sessionHandoff) _sessionHandoff = budgetLib().sessionHandoffPath(sid);
+  return _sessionHandoff;
+}
 
 const TIERS = ['t3', 't2', 'soft']; // highest first; soft asks only at Stop and only with nothing in flight (a written handoff clears anyway)
 const HOOK_LIMIT_MS = 5000;
@@ -67,11 +133,54 @@ function mtimeMs(p) {
   try { return fs.statSync(p).mtimeMs; } catch { return null; }
 }
 
+let _manualHandoff = { done: false, value: undefined };
+function manualHandoffPath(cwd) {
+  if (!_manualHandoff.done) {
+    _manualHandoff.done = true;
+    _manualHandoff.value = manualHandoffPathOnce(cwd);
+  }
+  return _manualHandoff.value;
+}
+
+// The manual route of scripts/resolve-repo-placement.js handoff --route manual,
+// without loading that module: its require graph drags in task-runtime and the
+// whole mission engine (~15 ms) and its repoIdentity() spawns git again for the
+// same common dir. One `git rev-parse --git-common-dir` from cwd gives the same
+// identity string (repoIdentity is exactly `git-common-dir:<realpath>`), and
+// the repo name is the common dir's parent basename (repoName() in that
+// module), so the <name>-<sha1(identity)[0:8]>.md answer is byte-identical —
+// from a subdirectory too, not just the root. A git failure keeps the old
+// fallback: <basename>-<sha1(cwd)>.md, where cwd is the realpath of the
+// argument — the same key repoIdentity would use when it cannot be measured.
+function manualHandoffPathOnce(cwd) {
+  const crypto = require('crypto');
+  const sha1 = (text) => crypto.createHash('sha1').update(text).digest('hex');
+  let identity = null;
+  let commonReal = null;
+  try {
+    const r = spawnSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], { cwd, encoding: 'utf8', timeout: 2000 });
+    if (r.status === 0) {
+      const common = (r.stdout || '').trim();
+      if (common) {
+        try { commonReal = fs.realpathSync(common); } catch { commonReal = null; }
+        if (commonReal) identity = `git-common-dir:${commonReal}`;
+      }
+    }
+  } catch { /* no git: fallback below */ }
+  let real;
+  try { real = fs.realpathSync(cwd); } catch { real = cwd; }
+  if (!identity) {
+    return path.join(os.homedir(), '.autopilot', 'handoff-manual', `${path.basename(real)}-${sha1(real).slice(0, 8)}.md`);
+  }
+  const base = path.basename(commonReal);
+  const name = base === '.git' ? path.basename(path.dirname(commonReal)) : base.replace(/\.git$/, '') || base;
+  return path.join(os.homedir(), '.autopilot', 'handoff-manual', `${name}-${sha1(identity).slice(0, 8)}.md`);
+}
+
 function candidatePaths(sid, cwd) {
   const out = [sessionHandoffPath(sid)];
   try {
-    const { handoffPath } = require('../scripts/resolve-repo-placement.js');
-    const manual = handoffPath(cwd, 'manual');
+    const manual = manualHandoffPath(cwd);
     if (manual) out.push(manual);
   } catch { /* no repo: only the session path */ }
   return out;
@@ -87,7 +196,7 @@ function prompt(text) {
 function spoolPath() {
   const xdg = process.env.XDG_RUNTIME_DIR;
   if (xdg) return path.join(xdg, 'autopilot', 'landing-spool.jsonl');
-  return path.join(resolveLiveDir({ warn: () => {} }).base, 'landing-spool.jsonl');
+  return path.join(liveDirQuiet().base, 'landing-spool.jsonl');
 }
 
 function spoolLine(sid, item) {
@@ -111,6 +220,7 @@ function readLanding(file) {
     if (e.code === 'ENOENT') return { sawModel: false, present: false };
     throw failOpen(e, 'fail-open:read');
   }
+  const { noteBody, parse } = noteValidate();
   const body = noteBody(text);
   if (body !== null) {
     const note = parse(body);
@@ -151,7 +261,7 @@ function judgeLanding(rows, cwd) {
   if (rows.length === 0) return { ok: false, item: 'missing' };
   for (const row of rows) {
     let kind;
-    try { kind = classifyLandingRow(row); } catch (e) { throw failOpen(e, 'fail-open:validator'); }
+    try { kind = noteValidate().classifyLandingRow(row); } catch (e) { throw failOpen(e, 'fail-open:validator'); }
     if (!kind) return { ok: false, item: typeof row === 'string' && row ? row : 'missing' };
     if (kind.kind === 'path' && !gitHasPath(cwd, kind.sha, kind.path)) return { ok: false, item: row };
   }
@@ -281,6 +391,8 @@ const restartLog = (msg) => { restartDecision = msg; };
 
 function main() {
   gitDeadline = Date.now() + GIT_BUDGET_MS;
+  // Cheap first: read the config and the payload before any module that spawns
+  // or walks the fleet graph. A mode-off hook and a subagent payload exit here.
   const cfg = readContextBudget();
   if (cfg.mode === 'off') return;
   let payload = {};
@@ -290,11 +402,11 @@ function main() {
   }
   if (!payload || payload.agent_id) return;
 
-  const sid = sessionIdOf(payload);
+  const lib = budgetLib();
+  const sid = lib.sessionIdOf(payload);
   spoolSid = sid;
-  const live = resolveLiveDir();
-  const stateFile = path.join(stateDirOf(live.base), `${sid}.json`);
-  const release = lockStateFile(stateFile);
+  const stateFile = path.join(stateDirOf(), `${sid}.json`);
+  const release = lib.lockStateFile(stateFile);
   let st;
   try {
     try { fs.statSync(stateFile); } catch (e) {
@@ -338,16 +450,22 @@ function main() {
       if (dropped) fs.writeFileSync(stateFile, JSON.stringify(st));
     }
     const pending = fires ? TIERS.filter((t) => fires[t] && fires[t].done !== true) : [];
+    // Cheap early return: nothing pending and no landing skill means no candidate
+    // paths, no seat resolution and no store read. The .fires writeback in the
+    // finally still runs, exactly as the old `if (!fires || pending.length === 0) return`
+    // did after assessLanding found nothing.
+    const skills = Array.isArray(st.skillLanding) && st.skillLanding.length > 0;
+    if (!skills && pending.length === 0) return;
 
     const cwd = typeof payload.cwd === 'string' && payload.cwd ? payload.cwd : process.cwd();
     const paths = candidatePaths(sid, cwd);
-    const seatForLanding = storeSeat();
+    const seatForLanding = seatForSession();
     let landingPaths;
     if (seatForLanding) {
       // Fleet seats: the store note is the only landing source. A session or manual handoff must not override it.
       let notePath = null;
       try {
-        const g = gateStatus(seatForLanding);
+        const g = gateForSeat(seatForLanding);
         if (g && g.path) notePath = g.path;
       } catch (e) { throw failOpen(e, 'fail-open:validator'); }
       landingPaths = notePath ? [notePath] : [];
@@ -358,7 +476,7 @@ function main() {
     if (landing && landing.spool && !retried) spoolLine(sid, landing.item);
     if (landing && landing.prompt) {
       if (retried) return;
-      require('./lib/seat-auto-restart.js').logDecision(stateDirOf(live.base), sid, 'skipped', 'landing-invalid');
+      seatAutoRestart().logDecision(stateDirOf(), sid, 'skipped', 'landing-invalid');
       // Prompt once per session (the old key name stays so an older state file reads the same); the
       // spool line rides on the NEXT stop, exactly as the block spool did.
       st.landingGate = { blocked: true, item: landing.item };
@@ -366,15 +484,15 @@ function main() {
       prompt(`這次 session 跑了 learn、distill、handoff 或 dev-flow（或 T2/T3 的模型段已寫），但 landing 還沒交或不合格（${landing.item}）。每一列只能是 <path>@<sha>、task:<26 字 Crockford id>、drop:<原因> 或 none；path@sha 必須過本 repo 的 git cat-file。這是提示，同一 session 只提示這一次，不會擋你。`);
       return;
     }
-    if (!fires || pending.length === 0) return;
+    if (pending.length === 0) return;
     const newestFireAt = Math.max(...pending.map((t) => fires[t].at));
     // A seat with a fleet address is judged on its store: LATEST_WITH_NOTE must hold a valid, freshly written model
     // section newer than the last open_ids change (no mtime). A session without a fleet seat keeps the old file check.
-    const seatName = storeSeat();
-    const gate = seatName ? gateStatus(seatName) : null;
+    const seatName = seatForSession();
+    const gate = seatName ? gateForSeat(seatName) : null;
     let landed = null;
     // The store note must also be at least as new as the fire (its index row ts): an old valid note does not land a new fire.
-    const noteFresh = noteCovers(st, gate, newestFireAt);
+    const noteFresh = lib.noteCovers(st, gate, newestFireAt);
     if (gate) landed = noteFresh ? gate.path : null;
     else {
       for (const p of paths) {
@@ -391,13 +509,13 @@ function main() {
       // deferred-clear.js (detached) forces the clear on idle, on defer_max_s or on the hard trigger. Never gives the clear up.
       const handoffAt = gate ? Date.parse(gate.ts) : mtimeMs(landed);
       let backgroundTimedOut = false;
-      if (cfg.autoRestart === true && require('./lib/seat-auto-restart.js').hasRunningBackgroundWork(payload, sid, process.env, { survivesClear: cfg.autoAction !== 'restart' })) {
-        if (deferClear(st, stateFile, sid, pending[0], newestFireAt, stateDirOf(live.base), cfg, handoffAt, payload, payload)) {
+      if (cfg.autoRestart === true && seatAutoRestart().hasRunningBackgroundWork(payload, sid, process.env, { survivesClear: cfg.autoAction !== 'restart' })) {
+        if (deferClear(st, stateFile, sid, pending[0], newestFireAt, stateDirOf(), cfg, handoffAt, payload, payload)) {
           st.autoRestart = { at: new Date().toISOString(), tier: pending[0], outcome: 'deferred', reason: 'background-work' };
           fs.writeFileSync(stateFile, JSON.stringify(st));
           // One spelling, one line: the state row and the log both say background-work; the spool line below
           // (restartDecision) is the same event, not a second deferral record.
-          require('./lib/seat-auto-restart.js').logDecision(stateDirOf(live.base), sid, 'skipped', 'background-work');
+          seatAutoRestart().logDecision(stateDirOf(), sid, 'skipped', 'background-work');
           restartLog('deferred: background-work');
           return;
         }
@@ -405,13 +523,13 @@ function main() {
         backgroundTimedOut = !!(last && last.forcedBy === 'background-timeout' && pending.includes(last.tier)
           && Number.isFinite(last.forcedAt) && fires[last.tier].at <= last.forcedAt);
       }
-      if (!backgroundTimedOut && cfg.autoRestart === true && deferClear(st, stateFile, sid, pending[0], newestFireAt, stateDirOf(live.base), cfg, handoffAt, null, payload)) { restartLog('deferred: recent human input'); require('./lib/seat-auto-restart.js').logDecision(stateDirOf(live.base), sid, 'skipped', 'recent-human-input'); return; }
-      const ar = requestAfterHandoff({ tier: pending[0], sid, state: st, stateDir: stateDirOf(live.base), config: cfg, payload, forceBackground: backgroundTimedOut, handoffAt, retryBusy: cfg.autoAction !== 'restart' });
-      if (ar.outcome === 'courier-skipped' && ar.busy) deferClear(st, stateFile, sid, pending[0], newestFireAt, stateDirOf(live.base), cfg, handoffAt, null, payload, true);
-      const logDecision = require('./lib/seat-auto-restart.js').logDecision;
+      if (!backgroundTimedOut && cfg.autoRestart === true && deferClear(st, stateFile, sid, pending[0], newestFireAt, stateDirOf(), cfg, handoffAt, null, payload)) { restartLog('deferred: recent human input'); seatAutoRestart().logDecision(stateDirOf(), sid, 'skipped', 'recent-human-input'); return; }
+      const ar = seatAutoRestart().requestAfterHandoff({ tier: pending[0], sid, state: st, stateDir: stateDirOf(), config: cfg, payload, forceBackground: backgroundTimedOut, handoffAt, retryBusy: cfg.autoAction !== 'restart' });
+      if (ar.outcome === 'courier-skipped' && ar.busy) deferClear(st, stateFile, sid, pending[0], newestFireAt, stateDirOf(), cfg, handoffAt, null, payload, true);
+      const logDecision = seatAutoRestart().logDecision;
       const reason = backgroundTimedOut ? 'background-timeout' : 'handoff-landed';
-      logDecision(stateDirOf(live.base), sid, ar.outcome === 'disabled' || ar.outcome.startsWith('skip-') && ar.outcome !== 'skip-backoff' ? 'skipped' : ar.outcome, ar.outcome === 'failed' || ar.outcome === 'unknown' || ar.outcome === 'courier-skipped' ? `${reason} rc=${ar.rc} ${ar.stderr}` : ar.outcome.startsWith('skip-') || ar.outcome === 'disabled' ? ar.outcome.replace(/^skip-/, '') : reason);
-      if (ar.gaveUp) logDecision(stateDirOf(live.base), sid, 'gave-up', reason);
+      logDecision(stateDirOf(), sid, ar.outcome === 'disabled' || ar.outcome.startsWith('skip-') && ar.outcome !== 'skip-backoff' ? 'skipped' : ar.outcome, ar.outcome === 'failed' || ar.outcome === 'unknown' || ar.outcome === 'courier-skipped' ? `${reason} rc=${ar.rc} ${ar.stderr}` : ar.outcome.startsWith('skip-') || ar.outcome === 'disabled' ? ar.outcome.replace(/^skip-/, '') : reason);
+      if (ar.gaveUp) logDecision(stateDirOf(), sid, 'gave-up', reason);
       restartLog(`${ar.outcome}: ${ar.reason || ar.rc || 'handoff landed'}`);
       const retry = ar && !ar.gaveUp && (ar.outcome === 'failed' || ar.outcome === 'error' || ar.outcome === 'skip-backoff' || ar.outcome === 'skip-cooldown' || ar.outcome === 'deferred'
         || ar.outcome === 'courier-skipped' || (ar.outcome === 'unknown' && !ar.final));
@@ -428,11 +546,11 @@ function main() {
     if (pending.every((t) => t === 'soft')) {
       let busy = false;
       try {
-        busy = inFlightBusy(inFlightSource({ timeoutMs: 1500, cwd, env: process.env, sessionId: sid }));
+        busy = handoffProfiles().inFlightBusy(handoffProfiles().inFlightSource({ timeoutMs: 1500, cwd, env: process.env, sessionId: sid }));
       } catch { busy = false; }
-      if (busy) { require('./lib/seat-auto-restart.js').logDecision(stateDirOf(live.base), sid, 'skipped', 'in-flight'); return; }
+      if (busy) { seatAutoRestart().logDecision(stateDirOf(), sid, 'skipped', 'in-flight'); return; }
     }
-    require('./lib/seat-auto-restart.js').logDecision(stateDirOf(live.base), sid, 'skipped', 'not-landed');
+    seatAutoRestart().logDecision(stateDirOf(), sid, 'skipped', 'not-landed');
     // Prompt once per session per tier: `st.tierPrompted.<tier>` records the fire this session was already
     // prompted for. A repeated Stop for the same tier is silent; the prompt is never a block (2026-12,
     // Fleet-Task 01MA7R9VKDB3BBTVEJJW4R13CZ — the old 2/3-block ladders and the give-up handoff-write are gone).
@@ -444,7 +562,7 @@ function main() {
     if (st.tierPrompted[top] === true) return;
     const sessionPath = paths[0];
     if (gate) {
-      const role = seatName === 'pm--claude' || resolveFleetSeat(payload) === 'pm' ? 'pm' : 'worker';
+      const role = seatName === 'pm--claude' || require('./_shared/fleet-seat.js').resolveFleetSeat(payload) === 'pm' ? 'pm' : 'worker';
       const cmd = `node ${path.join(__dirname, '../scripts/handoff-note.js')} --seat ${seatName} --role ${role} --trigger stop --json-file <你的 JSON 檔>`;
       const why = gate.valid ? `store 裡最新的交接（${gate.file}）比這次 ${top.toUpperCase()} 觸發時間舊` : gate.reason;
       const need = `席位 ${seatName} 的交接模型段還沒交或不合格（${why}）。只寫 session 檔不算，store 才是唯一正本。先回答落地清單、把沒寫回 repo 的東西落地，再用 \`${cmd}\` 交一份 JSON（欄位與規則見 autopilot:handoff skill；被拒會逐欄說明原因）。`;

@@ -231,6 +231,8 @@ function validateLive(note, ctx) {
   if (delta && ctx.prevBody !== null && ctx.prevBody !== undefined && ctx.prevBody.trim() === ctx.body.trim()) {
     errors.push(err('note', 'open work changed since the previous handoff (open_ids differ) but the model section is a verbatim copy of the previous one'));
   }
+  // 查單讀不到一定要講，即使這份筆記沒有任何需要比對的單號。
+  if (live.unavailable && !warnings.length) warnings.push({ field: 'refs', reason: `ticket query unavailable${live.unavailableReason ? ` (${live.unavailableReason})` : ''}; refs not verified` });
   return { errors, warnings };
 }
 

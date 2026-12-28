@@ -155,6 +155,13 @@ test('a task query that reports task query 失敗 or 快取過期 in its output 
   }
 });
 
+test('an unreadable query warns even when the note has no ticket refs', () => {
+  const sb = sandbox({ resume: 'task query 失敗 (hub down)' });
+  const r = sb.note(good({ next_steps: [{ kind: 'wait', text: '等回覆', who: 'PM' }], decisions: [] }));
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.ok(JSON.parse(r.stdout).warnings.some((w) => /task query 失敗/.test(w.reason)));
+});
+
 test('a successful query still rejects a ref that is not in any live section', () => {
   const sb = sandbox(); // RESUME_A: IN_FLIGHT has ID1 and ID2 only
   const r = sb.note(good({ decisions: [{ text: '決定的對象查不到', ref: GHOST }] }));

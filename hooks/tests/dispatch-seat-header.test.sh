@@ -296,7 +296,7 @@ NODE
 RB_PID=$!
 for _i in 1 2 3 4 5 6 7 8 9 10 20 30 40; do [ -s "$RB_PORT_FILE" ] && break; sleep 0.05; done
 RB_URL="http://127.0.0.1:$(cat "$RB_PORT_FILE" 2>/dev/null)"
-case "$RB_URL" in http://127.0.0.1:[0-9]*) ;; *) echo "readback stub server did not start" >&2; kill "$RB_PID" 2>/dev/null; finalize_test ;; esac
+case "$RB_URL" in http://127.0.0.1:[0-9]*) ;; *) fail "readback stub server did not start"; kill "$RB_PID" 2>/dev/null; finalize_test ;; esac
 
 # The rail runs from a copied scripts/ tree whose resolve-endpoint.sh is stubbed (the
 # readback-endpoint.test.sh seam): endpoint metadata is fixture, everything under test

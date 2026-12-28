@@ -11,9 +11,11 @@ else
   DIFF_SHA="$(shasum -a 256 -- "$DIFF" | awk 'NR==1 { print $1 }')"
 fi
 # --head-sha must name a readable commit (an unreadable one is refused before any reviewer starts)
-git init -q "$TEST_TMP/headrepo"
-git -C "$TEST_TMP/headrepo" -c user.name=t -c user.email=t@t commit -q --allow-empty -m head
-HEAD40="$(git -C "$TEST_TMP/headrepo" rev-parse HEAD)"
+# no global/system git config or hooks: the temporary commit must not run anything outside TEST_TMP
+tgit() { GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -c core.hooksPath=/dev/null "$@"; }
+tgit init -q --template= "$TEST_TMP/headrepo"
+tgit -C "$TEST_TMP/headrepo" -c user.name=t -c user.email=t@t commit -q --allow-empty -m head
+HEAD40="$(tgit -C "$TEST_TMP/headrepo" rev-parse HEAD)"
 cd "$TEST_TMP/headrepo" || exit 1
 HEAD64="$(node -e 'process.stdout.write("cd".repeat(32))')"
 
@@ -32,7 +34,15 @@ assert_contains "$OUT" "\"head_sha\": \"$HEAD40\"" "reviewed echoes --head-sha"
 assert_contains "$OUT" "\"diff_sha256\": \"$DIFF_SHA\"" "reviewed with head_sha still has diff_sha256"
 
 # an unreadable head (nothing resolves it) is refused without starting a reviewer
-OUT="$("$SCRIPT" --runner codex --model gpt-5.5 --diff-file "$DIFF" --bin "$STUB_VERDICT" --head-sha "$HEAD64" 2>&1)"; EXIT=$?
+STUB_MARK="$TEST_TMP/stub-marked"
+printf '#!/bin/sh\n: > "%s"\nexec "%s" "$@"\n' "$TEST_TMP/reviewer-started" "$STUB_VERDICT" > "$STUB_MARK"
+chmod +x "$STUB_MARK"
+# positive control: the marker stub does leave its mark when the reviewer is started
+"$SCRIPT" --runner codex --model gpt-5.5 --diff-file "$DIFF" --bin "$STUB_MARK" --head-sha "$HEAD40" >/dev/null 2>&1
+assert_eq "yes" "$([ -e "$TEST_TMP/reviewer-started" ] && echo yes || echo no)" "marker stub records a started reviewer"
+mv "$TEST_TMP/reviewer-started" "$TEST_TMP/reviewer-started.control"
+OUT="$("$SCRIPT" --runner codex --model gpt-5.5 --diff-file "$DIFF" --bin "$STUB_MARK" --head-sha "$HEAD64" 2>&1)"; EXIT=$?
+assert_eq "no" "$([ -e "$TEST_TMP/reviewer-started" ] && echo yes || echo no)" "unreadable head-sha starts no reviewer"
 assert_eq "1" "$EXIT" "unreadable head-sha exit 1"
 assert_contains "$OUT" '"status": "no_verdict"' "unreadable head-sha is no_verdict"
 

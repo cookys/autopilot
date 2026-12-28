@@ -7265,7 +7265,7 @@ _tpc_credential_gate() {
   local out_file="$1" base="$2" tip="$3" top="$4" diff_tmp="" hit=0
   if _tpc_credential_hit "$out_file"; then return 0; fi
   diff_tmp="$(mktemp "${TMPDIR:-/tmp}/autopilot-tpc-diff-XXXXXX" 2>/dev/null)" || return 0
-  if git -C "$top" diff "$base" "$tip" > "$diff_tmp" 2>/dev/null; then
+  if git -C "$top" diff --text --no-ext-diff --no-textconv "$base" "$tip" > "$diff_tmp" 2>/dev/null; then
     _tpc_credential_hit "$diff_tmp"; hit=$?
   else
     hit=0

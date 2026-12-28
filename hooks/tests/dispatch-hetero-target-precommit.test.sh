@@ -306,6 +306,21 @@ assert_eq "$(calls reworkfullcred)" 1 "full-output credential hit: engine called
 assert_file_absent "$TEST_TMP/reworkfullcred.prompt.2" "no second brief was sent after a full-output credential hit"
 assert_not_contains "$(printf '%s' "$JSON" | json_field target_precommit.tail)" 'ghp_''ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789' "credential redacted from the display tail"
 
+# (o) review fix 4: a binary-classified file is still scanned as text.
+new_target reworkbinarycred
+mkdir -p "$TARGET/.git/hooks" "$TARGET/.git/info"
+printf '* binary\n' > "$TARGET/.git/info/attributes"
+cat > "$TARGET/.git/hooks/pre-commit" <<'HOOK'
+#!/usr/bin/env bash
+echo 'pre-commit: blocked for the test' >&2
+exit 1
+HOOK
+chmod +x "$TARGET/.git/hooks/pre-commit"
+CONTENT="key ghp_""ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789" CONTENT2='clean' run_case reworkbinarycred
+check_result target_precommit_failed fail reworkbinarycred
+assert_eq '"skipped_credential"' "$(printf '%s' "$JSON" | json_field target_precommit.rework)" "binary-classified credential refuses the rework"
+assert_eq "$(calls reworkbinarycred)" 1 "binary-classified credential: engine called exactly once"
+
 # (l) review fix 2: the scanner failing is not a clean scan. With the pattern module
 # missing (node exits non-zero instead of the clean zero-hit code) the gate must refuse
 # exactly like a hit: no rework, the engine runs once.

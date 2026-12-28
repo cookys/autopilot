@@ -27,7 +27,7 @@ assert_downgraded() { # $1 label, $2 original model
   assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "$1 allows via sonnet downgrade"
   assert_contains "$__RUN_STDOUT" '"model":"sonnet"' "$1 rewrites model to sonnet"
   assert_contains "$__RUN_STDOUT" "原本 $2 → 換成 sonnet（缺 Model-Reason）；真的需要 $2 就在前 8 行加 Model-Reason: <原因> 重派" "$1 carries downgrade advisory naming $2"
-  assert_contains "$__RUN_STDOUT" '"systemMessage":"原本 $2 → 換成 sonnet（缺 Model-Reason）' "$1 carries downgrade advisory as top-level systemMessage"
+  assert_contains "$__RUN_STDOUT" "\"systemMessage\":\"原本 $2 → 換成 sonnet（缺 Model-Reason）" "$1 carries downgrade advisory as top-level systemMessage"
 }
 # Case 1: default-on since v2.35.15 — the opt-OUT env silences it; without it the guard fires
 PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"fable","prompt":"Engine: fable@agy effort=low\nRole: probe\n'"$COST_FABLE_OPUS"'\nDo work."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'

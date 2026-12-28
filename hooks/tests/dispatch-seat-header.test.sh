@@ -90,9 +90,15 @@ PROBE_STUB_BODY='
 } > "${SEAT_HEADER_PROBE:?seat-header probe needs SEAT_HEADER_PROBE}"
 '
 # dispatch-hetero: the sealed worker is env -i'd, so the probe rides the rail-owned
-# AUTOPILOT_EVIDENCE_NOTES channel instead of a suite env var — inside the sandbox that is
-# the sandbox notes file the rail copies back to the path the suite set (the rail's own
-# product contract: the worker writes its notes there).
+# AUTOPILOT_EVIDENCE_NOTES channel instead of a suite env var. The rail re-points that
+# variable to its own evidence-pack path before the worker starts (the caller-set path is
+# never written for a sealed worker — the path is rail-owned, allowlist doc), and bakes the
+# notes into the wrapper commit's message (the channel hetero-bwrap-evidence-notes.test.sh
+# pins: notes in the commit body, absent from the committed tree and the worktree). The
+# suite therefore reads the probe block from that commit body (het_commit_body below).
+# The sealed exam gitdir is read-only in the seal, so the stub leaves its edit uncommitted
+# for the rail's host-side wrapper commit (the same cooperative shape as that suite's stub:
+# file edit, no git in the worker).
 __sf_reap_q="$(printf '%q' "$TEST_TMP/bin/sealed-fixture-reap-own-bridge")"
 __sf_log_q="$(printf '%q' "$TEST_TMP/bin/.sealed-fixture-bridge-pids")"
 cat > "$TEST_TMP/bin/claude" <<STUB_HEADER
@@ -103,6 +109,7 @@ trap '"\$__sf_reap" "\$__sf_log"' EXIT
 STUB_HEADER
 cat >> "$TEST_TMP/bin/claude" <<'STUB'
 cat >/dev/null
+printf 'seat header probe note\n' > seat-header-probe.txt
 {
   printf 'probe-begin\n'
   printf '%s\n' "${ANTHROPIC_CUSTOM_HEADERS-}"
@@ -135,6 +142,12 @@ chmod +x "$TEST_TMP/bin/author-claude"
 probe_block() { # $1 = probe file
   sed -n '/^probe-begin$/,/^probe-end$/p' "$1" 2>/dev/null | sed '1d;$d'
 }
+# The hetero probe channel: the rail bakes the worker's notes (where the stub appends the
+# probe block) into the wrapper commit's message, so the suite reads the block from the
+# latest commit on the dispatched branch of the sandbox repo.
+het_commit_body() { # $1 = branch
+  git -C "$SBX" log -1 --format=%B "$1" 2>/dev/null
+}
 HET_WTS="$TEST_TMP/het-wts"; mkdir -p "$HET_WTS"
 
 # ── the four entry points, three questions each ─────────────────────────────────────────────
@@ -154,17 +167,17 @@ run_het() {
     --context-window off --runner local --allow-parallel \
     --pin-reason "test fixture" --model qwen4-a3b --endpoint qwen4_35b_local \
     --worktree-parent "$HET_WTS" --branch "$branch" --prompt-file "$PROMPT" \
-    > "$TEST_TMP/$branch.out" 2> "$TEST_TMP/$branch.err")
+    "$@" > "$TEST_TMP/${branch//\//-}.out" 2> "$TEST_TMP/${branch//\//-}.err")
 }
 # (1a) listed local endpoint + a resolvable seat: x-fleet-seat right after x-lane.
 run_het feat/seat-h1 "$TEST_TMP/h1-notes" -u FLEET_ADDRESS FLEET_SEAT=seat-fixture --
 assert_eq "$?" "0" "hetero local dispatch (seat known) succeeds"
-assert_eq "$(probe_block "$TEST_TMP/h1-notes")" $'x-lane: fixture-lane\nx-fleet-seat: seat-fixture' \
+assert_eq "$(probe_block <(het_commit_body feat/seat-h1))" $'x-lane: fixture-lane\nx-fleet-seat: seat-fixture' \
   "hetero local: x-fleet-seat rides immediately after x-lane"
 # (1b) no seat identity anywhere: x-lane exactly as before, no seat line (byte-identical).
 run_het feat/seat-h2 "$TEST_TMP/h2-notes" -u FLEET_ADDRESS -u FLEET_SEAT -u CLAUDE_CODE_SESSION_ID --
 assert_eq "$?" "0" "hetero local dispatch (seat unknown) succeeds"
-assert_eq "$(probe_block "$TEST_TMP/h2-notes")" 'x-lane: fixture-lane' \
+assert_eq "$(probe_block <(het_commit_body feat/seat-h2))" 'x-lane: fixture-lane' \
   "hetero local: unknown seat sends x-lane only, header byte-identical to before"
 # (1c) external (unlisted) endpoint: no x-lane and no x-fleet-seat. Explicit cc-shim (the
 # local shorthand refuses an unlisted endpoint); a seat IS resolvable here, which is exactly
@@ -172,7 +185,7 @@ assert_eq "$(probe_block "$TEST_TMP/h2-notes")" 'x-lane: fixture-lane' \
 run_het feat/seat-h3 "$TEST_TMP/h3-notes" -u FLEET_ADDRESS FLEET_SEAT=seat-fixture \
   -- --runner cc-shim --endpoint openrouter --model claude-sonnet-4
 assert_eq "$?" "0" "hetero cloud dispatch succeeds"
-assert_eq "$(probe_block "$TEST_TMP/h3-notes")" "" \
+assert_eq "$(probe_block <(het_commit_body feat/seat-h3))" "" \
   "hetero external: neither x-lane nor x-fleet-seat reaches the child"
 
 # ── 2. dispatch-review.sh ─────────────────────────────────────────────────────────────────────
@@ -391,7 +404,7 @@ bash -n "$MUT_HET/scripts/dispatch-hetero.sh" || fail 'hetero mutant syntax'
   --worktree-parent "$HET_WTS" --branch feat/seat-mh1 --prompt-file "$PROMPT" \
   > "$TEST_TMP/mh1.out" 2> "$TEST_TMP/mh1.err")
 assert_eq "$?" "0" "hetero mutant still dispatches"
-assert_eq "$(probe_block "$TEST_TMP/mh1-notes")" 'x-lane: fixture-lane' \
+assert_eq "$(probe_block <(het_commit_body feat/seat-mh1))" 'x-lane: fixture-lane' \
   'negative control: hetero (1a) "carries the seat line" goes red (seat line gone, x-lane kept)'
 
 MUT_REV="$TEST_TMP/mut-rev"

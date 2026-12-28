@@ -61,6 +61,14 @@ if [ -z "${AUTOPILOT_TEST_ISO_RUNNER:-}" ] && [ "$(cat /proc/1/comm 2>/dev/null)
   unset __oom_root __oom_gitdir __oom_iso97
 fi
 . "$(dirname "$0")/lib.sh"
+# Regression: lib.sh's `trap cleanup_test_tmp EXIT` (lib.sh:765) must survive
+# this file — any later bare `trap ... EXIT` overwrites it and leaks $TEST_TMP.
+# Checked at this point (before the injection code below) and again at EOF:
+# the trap must name cleanup_test_tmp.
+case "$(trap -p EXIT 2>/dev/null || true)" in
+  *cleanup_test_tmp*) ;;
+  *) fail "lib.sh EXIT trap overwritten: expected cleanup_test_tmp, got: $(trap -p EXIT 2>/dev/null || true)" ;;
+esac
 # The 97 runner was only needed for isolate-entry's re-exec attempt above;
 # lib.sh overwrites any EXIT trap, so remove it now rather than leak it.
 if [ -n "${__oom_created_iso97:-}" ]; then rm -f "${AUTOPILOT_TEST_ISO_RUNNER:-}"; unset __oom_created_iso97 AUTOPILOT_TEST_ISO_RUNNER; fi
@@ -130,11 +138,10 @@ INJ_ADJ="$_base"
 CLAMP_INJ=950
 [ "$_base" -gt "$CLAMP_INJ" ] 2>/dev/null && CLAMP_INJ="$_base"
 
-cleanup() {
-  # Restore the ambient adj when possible (lowering is refused at the floor).
-  echo "$_base" > "$ADJ_F" 2>/dev/null || :
-}
-trap cleanup EXIT
+# NOTE: no EXIT trap here — lib.sh's `trap cleanup_test_tmp EXIT` must stay
+# installed so $TEST_TMP is cleaned on exit. The adj restore below was a
+# no-op (the exiting process's own oom_score_adj dies with it), so the
+# injection write is left as-is.
 echo "$INJ_ADJ" > "$ADJ_F" 2>/dev/null || fail "cannot raise own oom_score_adj to $INJ_ADJ for injection"
 
 # Fake bridge + fake engine, both children of a timeout(1) wrapper.
@@ -334,5 +341,12 @@ if run_negative_control "stripped-oc" "$TEST_TMP/stripped-oc.snippet" "$INJ_ADJ"
 else
   fail "negative control: stripped opencode copy did not execute to an inherited-adj baseline (see diagnostic above)"
 fi
+
+# Re-check the EXIT trap at EOF, after every injection/case: no later code
+# in this file may have replaced lib.sh's cleanup trap.
+case "$(trap -p EXIT 2>/dev/null || true)" in
+  *cleanup_test_tmp*) ;;
+  *) fail "EXIT trap overwritten before finalize_test: expected cleanup_test_tmp, got: $(trap -p EXIT 2>/dev/null || true)" ;;
+esac
 
 finalize_test

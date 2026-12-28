@@ -192,7 +192,7 @@ function liveUnion(profile) {
       for (const row of g.rows || []) for (const m of String(row).match(ID_G) || []) ids.add(m);
     }
   }
-  // 查單來源（resume / tasks）不可用時，reason 帶上原因（如「任務查詢失敗」），警告要附上它。
+  // 查單來源（resume / tasks）不可用時，reason 帶上原因（如「task query 失敗」），警告要附上它。
   for (const [name, src] of Object.entries(profile.sources || {})) if (src && src.status === 'unavailable' && /resume|tasks/.test(name)) { unavailable = true; unavailableReason = unavailableReason || src.reason || null; }
   for (const id of profile.open_ids || []) ids.add(id);
   return { ids, truncated, unavailable, unavailableReason };

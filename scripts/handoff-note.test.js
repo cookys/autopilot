@@ -131,12 +131,12 @@ test('a ref missing from the live sections is rejected; with a cut hub list or a
   assert.match(JSON.parse(w2.stdout).warnings[0].reason, /source unavailable/);
 });
 
-test('a task query that reports 任務查詢失敗 or 快取過期 in its output is unreadable: the note is accepted, with a warning that names the marker (old code red)', () => {
+test('a task query that reports task query 失敗 or 快取過期 in its output is unreadable: the note is accepted, with a warning that names the marker (old code red)', () => {
   // The hub can exit 0 (or still emit other text) with the failure inline. Detection keys on the marker
   // phrases only, never the parenthesised error text (it changes) — so the parentheticals vary per case.
   const cases = [
-    [`任務查詢失敗 (hub: connection refused)`, /任務查詢失敗/],
-    [`任務查詢失敗 (db timeout after 30s)`, /任務查詢失敗/],
+    [`task query 失敗 (hub: connection refused)`, /task query 失敗/],
+    [`task query 失敗 (db timeout after 30s)`, /task query 失敗/],
     [`快取過期 (age: 72h)`, /快取過期/],
     // a stale cache that still carries old rows: the marker wins, nothing is compared
     [`快取過期 (age: 72h)\nIN_FLIGHT (1)\n  ${ID1} working x\n`, /快取過期/],

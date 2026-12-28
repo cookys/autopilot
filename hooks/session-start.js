@@ -1246,7 +1246,8 @@ function run() {
       }
     } catch { /* advisory only */ }
 
-    // Any source: t2 + gap must fit under window - 33000, else compaction comes before the T2 handoff reminder (with auto-compact set T2 never asks to stop). One line, no changes made.
+    // Any source: the EFFECTIVE T2 (the same context-budget-lib.js tier the judgment fires at) + gap must fit under the
+    // compaction point, else compaction comes before the T2 handoff reminder (with auto-compact set T2 never asks to stop). One line, no changes made.
     // BL-0205: model ids for context_budget.per_model, in priority order: the payload's own, then the
     // statusline live file's model.id and the context-budget hook's remembered one for this session.
     function knownModelIds(pl) {
@@ -1270,6 +1271,8 @@ function run() {
         projectDir: process.env.CLAUDE_PROJECT_DIR || cwd,
         model: typeof payload.model === 'string' ? payload.model : undefined,
         models: knownModelIds(payload),
+        // the session id lets the warning read the same window sources the judgment does (state file, live file)
+        sessionId: typeof payload.session_id === 'string' ? payload.session_id : undefined,
       }) || '';
     } catch { budgetWarning = ''; }
     // Compaction off (DISABLE_COMPACT / DISABLE_AUTO_COMPACT / autoCompactEnabled false): one line.

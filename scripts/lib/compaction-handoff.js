@@ -11,9 +11,12 @@
  *      ledger -> model handoff note -> (caller's machine state) -> transcript tail. Every section
  *      that cannot be read says "unavailable: <reason>" instead of failing the hook. The size is
  *      bounded: each section has its own cap and the tail gets what is left.
- *   2. budgetWarning() — SessionStart (any source): t2 + gap must fit under window - AUTOCOMPACT_BUFFER
- *      (scripts/lib/autocompact-window.js), else Claude
- *      Code compacts before T2 can remind (with auto-compact set, T2 is only a handoff reminder). One line, nothing is changed.
+ *   2. budgetWarning() — SessionStart (any source): the EFFECTIVE T2 (the same context-budget-lib.js
+ *      tier the context-budget judgment fires at: tiersForKnownWindow with the model window and the seat's
+ *      autoCompactWindow, or the configured t2 when the window is unknown) plus the gap must fit under the
+ *      compaction point (point - AUTOCOMPACT_BUFFER, scripts/lib/autocompact-window.js), else Claude Code
+ *      compacts before T2 can remind (with auto-compact set, T2 is only a handoff reminder). One line,
+ *      nothing is changed; a value that cannot be read is stated as 讀不到, never a guessed number.
  *   3. recordCompactionPoint() — SessionStart(compact): append the last compact_boundary's
  *      preTokens plus the resolved window and CC version to a calibration jsonl, so the real
  *      compaction point can be compared with the buffer constant below.
@@ -1380,38 +1383,109 @@ function buildHandoff(opts = {}) {
 
 // --- budget warning -------------------------------------------------------------------------
 
-// t2, gap and mode come from the same parse the context-budget hook uses (config-path.js readContextBudget): a
-// second reader here would drift (it once ignored context_budget.mode=off).
+// The full context_budget cfg (t2, gap, mode, t2Ratio, per_model, ...) from the same parse the context-budget
+// judgment uses (config-path.js readContextBudget, incl. per_model): a second reader here would drift (it once
+// ignored context_budget.mode=off and the per_model supersession).
 function readBudget(opts = {}) {
-  const { readContextBudget } = require('./config-path.js');
+  const { readContextBudget, applyPerModel } = require('./config-path.js');
   // BL-0205: per_model tiers by the first known model id that matches a pattern (opts.models, in priority order, then opts.model).
-  const { matchPerModel } = require('./config-path.js');
-  let c = readContextBudget({ env: opts.env, home: opts.home });
   const ids = [...(Array.isArray(opts.models) ? opts.models : []), opts.model].filter((m) => typeof m === 'string' && m);
-  const hit = ids.find((m) => matchPerModel(c.perModel, m));
-  if (hit) c = readContextBudget({ env: opts.env, home: opts.home, model: hit });
-  return { t2: c.t2, gap: c.gap, mode: c.mode };
+  let c = readContextBudget({ env: opts.env, home: opts.home });
+  for (const m of ids) {
+    const next = applyPerModel(c, m);
+    if (next !== c) { c = next; break; }
+  }
+  return c;
+}
+
+// The model context window the context-budget judgment would use for this session, from the same sources in
+// the same order: the window remembered in the context-budget state file, the statusline live file (any age —
+// a session's window never changes, so a stale file still carries the right window), then the explicit
+// overrides (env AUTOPILOT_CONTEXT_WINDOW, then config context_budget.window). Null = unknown window, where
+// the judgment keeps the configured t2 (scaleTiers never scales up), so stating cfg.t2 is not a guess.
+function modelWindowOf(opts, env, rawContextBudget) {
+  let window = null;
+  if (typeof opts.sessionId === 'string' && opts.sessionId) {
+    try {
+      const { sanitizeSessionId, resolveLiveDir, readLive } = require('./live-state-dir.js');
+      const sid = sanitizeSessionId(opts.sessionId);
+      const base = resolveLiveDir({ env }).base;
+      // The same state file the judgment reads (hooks/context-budget.js: stateDirOf + <sid>.json).
+      const stDir = env.AUTOPILOT_CONTEXT_BUDGET_DIR || path.join(base, 'context-budget');
+      try {
+        const st = JSON.parse(fs.readFileSync(path.join(stDir, `${sid}.json`), 'utf8'));
+        if (st && typeof st === 'object' && Number.isFinite(st.knownWindow) && st.knownWindow > 0) window = st.knownWindow;
+      } catch { /* no state file yet */ }
+      if (window === null) {
+        const rec = readLive(base, sid, { kind: 'main', maxAgeMs: Number.MAX_SAFE_INTEGER });
+        // A file this session's context-budget hook wrote itself is a derived echo, not the statusline window.
+        if (rec && rec.writer !== 'context-budget' && rec.context_window
+          && Number.isFinite(rec.context_window.context_window_size) && rec.context_window.context_window_size > 0) {
+          window = rec.context_window.context_window_size;
+        }
+      }
+    } catch { /* unreadable live dir: fall through to the overrides */ }
+  }
+  if (window === null) {
+    const { normWindowOverride } = require('./config-path.js');
+    window = normWindowOverride(env.AUTOPILOT_CONTEXT_WINDOW)
+      || (rawContextBudget && typeof rawContextBudget === 'object' ? normWindowOverride(rawContextBudget.window) : null)
+      || null;
+  }
+  return window;
 }
 
 /**
- * budgetWarning({projectDir?, model?, env?, home?, resolve?}) -> string|null
- * null when the budget hint is off (context_budget.mode / env), the window cannot be resolved, compaction is off, or t2 + gap fits.
+ * budgetWarning({projectDir?, model?, models?, sessionId?, env?, home?, resolve?}) -> string|null
+ * null when the budget hint is off (context_budget.mode / env), the auto-compact window cannot be resolved,
+ * or the effective T2 + gap fits under the compaction point. The stated T2 is the EFFECTIVE tier the
+ * context-budget judgment fires at (hooks/context-budget-lib.js tiersForKnownWindow / scaleTiers with the
+ * same cfg, window and autoCompactWindow), never the raw configured t2. When that value cannot be read at
+ * all the line says 讀不到 instead of stating a guessed number.
  */
 function budgetWarning(opts = {}) {
+  const env = opts.env || process.env;
+  let cfg, raw;
+  try {
+    const { readContextBudget, applyPerModel } = require('./config-path.js');
+    const parsed = {};
+    cfg = readContextBudget({ env, home: opts.home, parsedOut: parsed });
+    // BL-0205: per_model tiers by the first known model id that matches a pattern (opts.models, in priority order, then opts.model).
+    const ids = [...(Array.isArray(opts.models) ? opts.models : []), opts.model].filter((m) => typeof m === 'string' && m);
+    for (const m of ids) {
+      const next = applyPerModel(cfg, m);
+      if (next !== cfg) { cfg = next; break; }
+    }
+    raw = parsed.contextBudget;
+  } catch {
+    // The cfg the judgment reads cannot be read: the effective T2 is not stated rather than guessed.
+    return 'Context budget config 讀不到 (unreadable): the effective T2 cannot be stated rather than guessed, so no T2 number is given. Nothing was changed.';
+  }
+  if (cfg.mode === 'off') return null;
   let win;
-  try { if (readBudget(opts).mode === 'off') return null; } catch { /* unreadable config: defaults apply */ }
   try {
     const resolve = opts.resolve || require('./autocompact-window.js').resolve;
-    win = resolve({ projectDir: opts.projectDir, model: opts.model, env: opts.env, home: opts.home });
+    win = resolve({ projectDir: opts.projectDir, model: opts.model, env, home: opts.home });
   } catch { return null; }
-  if (!win || !Number.isFinite(win.configured) || win.configured <= 0 || win.enabled === false) return null;
-  const { t2, gap } = readBudget(opts);
-  const compactAt = win.configured - AUTOCOMPACT_BUFFER_TOKENS;
+  const acw = win && Number.isFinite(win.configured) && win.configured > 0 ? win.configured : null;
+  if (acw === null || win.enabled === false) return null;
+  let lib;
+  try { lib = require('../../hooks/context-budget-lib.js'); } catch {
+    return 'Context budget config: the effective T2 讀不到 (the context-budget tier function is unavailable), so no T2 number is stated. Nothing was changed.';
+  }
+  const window = modelWindowOf(opts, env, raw);
+  const t2 = window !== null
+    ? lib.tiersForKnownWindow(cfg, window, null, acw).t2
+    : lib.scaleTiers(cfg, lib.inferWindowTokens(0)).t2;
+  const gap = Number.isFinite(cfg.gap) ? cfg.gap : DEFAULT_GAP_TOKENS;
+  const point = window !== null ? Math.min(acw, window) : acw;
+  const compactAt = point - AUTOCOMPACT_BUFFER_TOKENS;
   if (t2 + gap <= compactAt) return null;
   const suggested = t2 + gap + AUTOCOMPACT_BUFFER_TOKENS;
   const k = (n) => `${Math.round(n / 1000)}k`;
-  return `Context budget config: auto-compact window ${k(win.configured)} puts the compaction point at ${k(compactAt)} (window - ${k(AUTOCOMPACT_BUFFER_TOKENS)} buffer), `
-    + `but T2 ${k(t2)} + gap ${k(gap)} = ${k(t2 + gap)} is above it, so T2 is never reached before Claude Code compacts (with auto-compact set T2 is only a handoff reminder, so this only means no handoff reminder comes first). `
+  const pointSrc = window !== null && window < acw ? `model window ${k(window)}` : 'window';
+  return `Context budget config: auto-compact window ${k(acw)} puts the compaction point at ${k(compactAt)} (${pointSrc} - ${k(AUTOCOMPACT_BUFFER_TOKENS)} buffer), `
+    + `but the effective T2 ${k(t2)} + gap ${k(gap)} = ${k(t2 + gap)} is above it, so T2 is never reached before Claude Code compacts (with auto-compact set T2 is only a handoff reminder, so this only means no handoff reminder comes first). `
     + `Window that fits: ${suggested} (t2 + gap + ${AUTOCOMPACT_BUFFER_TOKENS}); takes effect on a later startup. Nothing was changed.`;
 }
 

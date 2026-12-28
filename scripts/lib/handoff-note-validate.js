@@ -182,6 +182,7 @@ function liveUnion(profile) {
   const ids = new Set();
   let truncated = !!profile.hub_truncated;
   let unavailable = false;
+  let unavailableReason = null;
   for (const src of Object.values(profile.sources || {})) {
     if (!src || src.sections === undefined && src.rows === undefined) continue;
     if (src.status === 'unavailable') unavailable = true; // 'partial'（有 stdout）仍貢獻可比對的單號，不再整段視為不可用
@@ -191,9 +192,10 @@ function liveUnion(profile) {
       for (const row of g.rows || []) for (const m of String(row).match(ID_G) || []) ids.add(m);
     }
   }
-  for (const [name, src] of Object.entries(profile.sources || {})) if (src && src.status === 'unavailable' && /resume|tasks/.test(name)) unavailable = true;
+  // 查單來源（resume / tasks）不可用時，reason 帶上原因（如「任務查詢失敗」），警告要附上它。
+  for (const [name, src] of Object.entries(profile.sources || {})) if (src && src.status === 'unavailable' && /resume|tasks/.test(name)) { unavailable = true; unavailableReason = unavailableReason || src.reason || null; }
   for (const id of profile.open_ids || []) ids.add(id);
-  return { ids, truncated, unavailable };
+  return { ids, truncated, unavailable, unavailableReason };
 }
 
 const sameSet = (a, b) => a.length === b.length && a.every((x) => b.includes(x));
@@ -218,7 +220,7 @@ function validateLive(note, ctx) {
     const v = verdicts && verdicts[id];
     if (v === 'open') continue; // hub 認得且仍在途：不是誤報也不是缺漏
     if (v === 'closed') { errors.push(err(field, `${id} is closed in the hub`)); continue; }
-    if (soft) warnings.push({ field, reason: `${id} not in the live sections; possibly beyond the truncation (${live.unavailable ? 'source unavailable' : 'hub list cut'})` });
+    if (soft) warnings.push({ field, reason: `${id} not in the live sections; possibly beyond the truncation (${live.unavailable ? `source unavailable${live.unavailableReason ? ` (${live.unavailableReason})` : ''}` : 'hub list cut'})` });
     else errors.push(err(field, `${id} is not in any live section (in_flight / UNLANDED / AWAITING_MY_ACCEPT / NEEDS_REPLY)`));
   }
   const steps = note.next_steps || [];

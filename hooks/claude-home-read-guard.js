@@ -47,187 +47,11 @@ const OPEN_BODY_HINT = /\b(?:open\s*\(|Path\s*\(|listdir|scandir|iterdir|read_te
 // hooks-read grants (d-194fa034) cover only commands that cannot write: no sed/awk/perl/python/node -i, no find -delete/-exec, no fd -x, no xxd -r, no tree -o, rg/ugrep/ag --pre, file -C.
 const HOOKS_READ_SAFE = new Set('cat head tail grep egrep jq ls stat du diff strings wc'.split(' '));   // only commands with no output-file, exec or compile flag (review: tree -o, rg --pre, file -C wrote)
 
-// 資料檔內容豁免（誤擋修正）：直譯器把「程式本體以外的檔」也當程式稿掃內容，.tsv／.md 資料檔的
-// 註解或欄位文字寫到設定目錄就被誤擋。豁免是固定形狀的正面清單（pyDataProgramShape +
-// dataFileExemptProgram），只有「python 直譯器從 stdin 讀程式、程式本體是本段自己的加引號
-// heredoc、內文逐行只做讀檔／切欄／比對／印出或寫固定字面路徑」這種形狀才放行；副檔名只有
-// .tsv／.md（憑證、金鑰、.env 這類名稱一律不在清單）。任何一項看不懂就照舊掃描（fail closed）。
-const DATA_FILE_EXTS = new Set(['.tsv', '.md']);
 const PY_INTERPRETER_RE = /^python(?:3(?:\.\d+)?)?$/;
 // 動態執行字樣：-c 稿被當資料判讀時（dataArg），程式本體裡出現任何一個就照舊掃描（fail closed）。
 // exec/spawn 當詞幹比對（含 os.execv、loader.exec_module、os.spawnl、posix_spawn 這類接續），
 // 其餘整字比對；不分大小寫。execfile／os.system／os.popen 分別被 exec 詞幹與整字 system／popen 覆蓋。
 const DYNAMIC_EXEC_RE = /(?:exec|spawn|\beval\b|\bcompile\b|\brunpy\b|\bimport_module\b|\b__import__\b|\bload_extension\b|\bpopen\b|\bsystem\b|\bimportlib\b|\bmarshal\b|\bpickle\b|\bctypes\b|\bpdb\b|\bInteractiveInterpreter\b|\bgetattr\b|\bglobals\b|\bvars\b|\b__builtins__\b|\bsubprocess\b|\bpty\b)/i;
-// 資料檔豁免的正面文法：程式本體交給 Python 自己的 ast 驗證（pyDataProgramShape，見下），
-// 只准「for 迴圈開資料檔、讀檔切欄、比對、print 或寫固定字面檔名」。open() 的路徑引數只能是
-// for 迴圈綁住的檔名變數、或不帶 / 與 ~ 的字面檔名——資料檔讀出來的值（指定出來的變數、下標、
-// 巢狀呼叫的結果）因此當不了路徑；巢狀 open、import、exec、看不懂的節點，整段不合形狀。
-// 資料檔豁免的正面文法改用 Python 自己的 ast（guardm2 退件：不再樣式比對）：`python3 -I -S`
-// 從標準輸入讀程式本體、限時 1 秒，只 parse 不執行；驗證器逐節點比對白名單——資料程式只准
-//「for 迴圈開資料檔、讀檔切欄、比對、print 或寫固定字面檔名」。open() 的路徑引數只能是 for
-// 迴圈綁住的檔名變數、或不帶 / 與 ~ 的字面檔名。白名單至少拒絕：指派運算式（NamedExpr／
-// walrus）、對檔案路徑變數重新綁定、字串方法引數帶非字面值、print／open 被重新綁定後再呼叫。
-// 逾時、parse 失敗、python 不在、任何看不懂的節點——一律不豁免，照舊掃描（fail closed）。
-// 名稱像憑證、金鑰、.env 的檔（資料引數與程式裡的字面檔名都算）一律不豁免。
-const PY_AST_VALIDATOR = `
-import ast, re, sys
-CRED = re.compile(r'credential|token|secret|passw(?:or)?d|api[-_]?key|oauth|auth\\.json|\\.netrc|\\.pem$|\\.key$|id_(?:rsa|dsa|ecdsa|ed25519)', re.I)
-ENV = re.compile(r'\\.env$', re.I)
-METHODS = ('split', 'rsplit', 'strip', 'lstrip', 'rstrip', 'replace', 'lower', 'upper', 'startswith', 'endswith')
-class R(Exception):
-  pass
-def litname(a, forvars):
-  if type(a) is ast.Name:
-    if a.id not in forvars:
-      raise R('open of unbound name')
-    return
-  if type(a) is ast.Constant and type(a.value) is str:
-    s = a.value
-    if '/' in s or '~' in s or s in ('', '.', '..') or CRED.search(s) or ENV.search(s):
-      raise R('literal filename')
-    return
-  raise R('open arg ' + type(a).__name__)
-def text(n, bound, forvars, d):
-  if d > 64:
-    raise R('too deep')
-  if type(n) is ast.Constant and type(n.value) is str:
-    return
-  if type(n) is ast.Name:
-    return
-  if type(n) is ast.Subscript and type(n.slice) is ast.Constant and type(n.slice.value) is int:
-    text(n.value, bound, forvars, d + 1)
-    return
-  if type(n) is ast.Call and type(n.func) is ast.Attribute and not n.keywords:
-    if n.func.attr == 'read' and not n.args and type(n.func.value) is ast.Call and type(n.func.value.func) is ast.Name and n.func.value.func.id == 'open' and n.func.value.func.id not in bound and len(n.func.value.args) == 1 and not n.func.value.keywords:
-      litname(n.func.value.args[0], forvars)
-      return
-    if n.func.attr in METHODS and all(type(a) is ast.Constant and type(a.value) in (str, int) for a in n.args):
-      text(n.func.value, bound, forvars, d + 1)
-      return
-  raise R('value ' + type(n).__name__)
-def stmt(s, bound, forvars, d):
-  if d > 32:
-    raise R('too deep')
-  if type(s) is ast.For:
-    if type(s.target) is not ast.Name or s.orelse or s.target.id in forvars:
-      raise R('for shape')
-    if type(s.iter) is ast.Tuple and all(type(e) is ast.Constant and type(e.value) is str for e in s.iter.elts):
-      pass
-    elif type(s.iter) is ast.Call and type(s.iter.func) is ast.Name and s.iter.func.id == 'open' and s.iter.func.id not in bound and len(s.iter.args) == 1 and not s.iter.keywords:
-      litname(s.iter.args[0], forvars)
-    else:
-      raise R('for iter')
-    nfv = set(forvars)
-    nfv.add(s.target.id)
-    nb = set(bound)
-    nb.add(s.target.id)
-    for x in s.body:
-      stmt(x, nb, nfv, d + 1)
-    return
-  if type(s) is ast.Assign:
-    if len(s.targets) != 1 or type(s.targets[0]) is not ast.Name:
-      raise R('assign shape')
-    if s.targets[0].id in forvars:
-      raise R('file path var rebind')
-    text(s.value, bound, forvars, 0)
-    bound.add(s.targets[0].id)
-    return
-  if type(s) is ast.If and not s.orelse:
-    if type(s.test) is not ast.Compare or len(s.test.ops) != 1 or len(s.test.comparators) != 1 or type(s.test.ops[0]) not in (ast.Eq, ast.NotEq):
-      raise R('if test')
-    text(s.test.left, bound, forvars, 0)
-    c = s.test.comparators[0]
-    if type(c) is not ast.Constant or type(c.value) is not str:
-      raise R('if comparator')
-    nb = set(bound)
-    for x in s.body:
-      stmt(x, nb, forvars, d + 1)
-    return
-  if type(s) is ast.Expr and type(s.value) is ast.Call and not s.value.keywords:
-    e = s.value
-    if type(e.func) is ast.Name and e.func.id == 'print' and e.func.id not in bound and len(e.args) <= 1:
-      for a in e.args:
-        text(a, bound, forvars, 0)
-      return
-    if type(e.func) is ast.Attribute and e.func.attr == 'write' and len(e.args) == 1 and type(e.func.value) is ast.Call and type(e.func.value.func) is ast.Name and e.func.value.func.id == 'open' and e.func.value.func.id not in bound and len(e.func.value.args) == 2 and not e.func.value.keywords:
-      m = e.func.value.args[1]
-      if type(m) is not ast.Constant or m.value != 'w':
-        raise R('write mode')
-      litname(e.func.value.args[0], forvars)
-      text(e.args[0], bound, forvars, 0)
-      return
-  raise R('stmt ' + type(s).__name__)
-try:
-  tree = ast.parse(sys.stdin.read())
-  bound = set()
-  forvars = set()
-  for s in tree.body:
-    stmt(s, bound, forvars, 0)
-except Exception:
-  sys.exit(1)
-print('OK')
-`;
-function pyDataProgramShape(bodies) {
-  const program = (Array.isArray(bodies) ? bodies : []).map((b) => String(b ?? '')).join('\n');
-  if (!program.trim() || program.length > 262144) return false;
-  let res;
-  try {
-    res = require('node:child_process').spawnSync('python3', ['-I', '-S', '-c', PY_AST_VALIDATOR], { input: program, timeout: 1000, encoding: 'utf8' });
-  } catch { return false; }
-  if (!res || res.error || res.status !== 0 || String(res.stdout).trim() !== 'OK') return false;
-  return true;
-}
-// 資料檔名稱豁免只看檔名（內文不讀）：憑證、金鑰、.env 這類名稱一律不豁免，照舊掃描。
-function dataFileNameExempt(p) {
-  const base = path.basename(String(p || ''));
-  return DATA_FILE_EXTS.has(path.extname(base)) && !CRED_NAME.test(base) && !/\.env$/i.test(base);
-}
-// 本段自己的 heredoc：運算子要在本段內、結束字有加引號（'…'、"…"），內文從整條命令裡該運算子
-// 那一行的下一行取到收尾字行（整行等於結束字）為止。段內出現未加引號的結束字（shell 會展開內文，
-// 看不住）、<<-、<<<、數字 fd 的 2<<、單獨的 '<'（stdin 被重導）或 <() 時回 null → 照舊掃描。
-function dataFileExemptProgram(segment, fullCommand) {
-  const seg = String(segment || '');
-  const cmd = String(fullCommand || '');
-  const segAt = cmd.indexOf(seg);
-  if (segAt < 0) return null;
-  const ops = [];
-  let quote = '';
-  for (let i = 0; i < seg.length; i++) {
-    const c = seg[i];
-    if (quote) { if (c === quote) quote = ''; continue; }
-    if (c === "'" || c === '"') { quote = c; continue; }
-    if (c !== '<') continue;
-    if (seg[i + 1] === '<') {
-      if (seg[i + 2] === '<') return null;
-      if (i > 0 && seg[i - 1] >= '0' && seg[i - 1] <= '9') return null;
-      let j = i + 2;
-      if (seg[j] === '-') return null;
-      while (seg[j] === ' ' || seg[j] === '\t') j += 1;
-      if (seg[j] !== "'" && seg[j] !== '"') return null;
-      const end = seg.indexOf(seg[j], j + 1);
-      if (end < 0) return null;
-      ops.push({ delim: seg.slice(j + 1, end), headAt: segAt + i });
-      i = end;
-    } else return null;
-  }
-  if (!ops.length) return null;
-  const bodies = [];
-  for (const op of ops) {
-    const nl = cmd.indexOf('\n', op.headAt);
-    const lines = [];
-    let k = nl < 0 ? cmd.length : nl + 1;
-    while (k < cmd.length) {
-      const eol = cmd.indexOf('\n', k);
-      const line = eol < 0 ? cmd.slice(k) : cmd.slice(k, eol);
-      if (line === op.delim) break;
-      lines.push(line);
-      k = eol < 0 ? cmd.length : eol + 1;
-    }
-    bodies.push(lines.join('\n'));
-  }
-  return bodies;
-}
-
 function unquote(s) { return String(s).replace(/^(['"])(.*)\1$/, '$2'); }
 function splitCommands(src) {
   return splitCommandsWithSeps(src).map((s) => s.text);
@@ -4003,7 +3827,7 @@ function redirectScriptDecision(segment, here, depth, deadline, fullCommand) {
   // Anything not provably safe (including a missing or opaque `-c` body) keeps the old scan.
   const dashCBody = python && script === '-c' ? words[scriptIndex + 1] : null;
   // Fleet-Task 01MAKJRRJ4GY3V1K0XDS49SZ5S: 動態執行字樣不給跳過；字樣表上移成模組層 DYNAMIC_EXEC_RE
-  //（exec/spawn 當詞幹比對，其餘整字比對，不分大小寫），資料檔豁免與這裡共用同一份。
+  //（exec/spawn 當詞幹比對，其餘整字比對，不分大小寫）。
   const cmdText = String(fullCommand || '');
   const dashCAt = cmdText.indexOf(segment);
   const dashCOtherText = dashCAt >= 0 ? cmdText.slice(0, dashCAt) + cmdText.slice(dashCAt + segment.length) : '';
@@ -4020,13 +3844,6 @@ function redirectScriptDecision(segment, here, depth, deadline, fullCommand) {
       (rel && rel !== '.' && !rel.startsWith('..') && dashCOtherText.includes(rel));
     return !elsewhere;
   };
-  // 資料檔豁免用的「不是程式本體」判定：stdin 重導（<）與行程替換餵進去的檔可能是程式本身；
-  // 直譯器從 stdin 讀程式（scriptReal 為 null）時，段裡其餘的檔都是資料引數。
-  const notProgramOperand = (p) => {
-    if (stdinPaths.has(p) || /<\(/.test(segment)) return false;
-    if (!scriptReal) return true;
-    try { return fs.realpathSync(p) !== scriptReal; } catch { return false; }
-  };
   const judged = files.filter((p) => {
     if (dropArgs.has(p)) return false;
     if (plainOut.has(p) && !alsoUsed.has(p)) return false;
@@ -4037,14 +3854,7 @@ function redirectScriptDecision(segment, here, depth, deadline, fullCommand) {
     const readerOnly = HOOKS_READ_SAFE.has(words[0]) && !commandRedefined(words[0]) && !cands.some((w) => INTERPRETERS.has(path.basename(w))) && !/\$\(|`|[<>]\(/.test(segment);
     const hit = textWriteDecision(segment, here, { outerText: readerOnly }); if (hit) return hit;
     if (cands.some((w) => INTERPRETERS.has(path.basename(w)))) {
-      // 資料檔豁免（見 DATA_FILE_EXTS）：正面形狀——python 從 stdin 讀程式（沒有磁碟稿、沒有
-      // -c/-e/-m），程式本體是「本段自己的」加引號 heredoc，內文逐行落進 pyDataProgramShape 的
-      // 固定文法（資料值當不了 open 的路徑）。其餘——node／ruby 等其他直譯器、磁碟稿（scriptReal
-      // 有值）、-c 稿、未加引號的結束字、stdin 重導與 <()——一律照舊掃描。
-      const exemptDataFiles = python && !scriptReal && consumesStdin(words[0], words.slice(1)) &&
-        pyDataProgramShape(dataFileExemptProgram(segment, fullCommand));
       for (const p of judged) {
-        if (exemptDataFiles && notProgramOperand(p) && dataFileNameExempt(p)) continue;
         const content = readBounded(p, { dataArg: dataArg(p) }); if (content === null) continue;
         const hit = withFileJudgment(p, content, () => textWriteDecision(content, here, { jsComments: !/^#!\s*\S*\/(?:env\s+)?(?:ba|z)?sh\b/.test(content) && (cands.some((w) => path.basename(w) === 'node') || /^#!\s*\S*\/(?:env\s+)?node\b/.test(content)) }));
         if (hit) return hit;
@@ -4462,19 +4272,8 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
       };
       {
         const seen = new Set();
-        // 資料檔豁免（見 DATA_FILE_EXTS）：正面形狀——python 從「本段自己的」加引號 heredoc
-        //（stdin）讀程式本體，內文逐行落進 pyDataProgramShape 的固定文法。scriptOperand 會把
-        // 第一個資料引數誤當程式稿（firstOperand 跳過 `-`），豁免跳過的只是這個資料引數在磁碟
-        // 上的內文；段內有 stdin 重導、<()、未加引號結束字、herestring 或其他看不懂的形狀，
-        // 或直譯器不是 python 時，一律照舊掃描。heredoc 寫入體是命令自己的文字，照舊逐個判。
-        let dataOperandExempt = false;
-        if (script && content !== null && PY_INTERPRETER_RE.test(cmd)
-            && dataFileNameExempt(scriptPath) && consumesStdin(cmd, ws.slice(1))) {
-          dataOperandExempt = pyDataProgramShape(dataFileExemptProgram(segment, command));
-        }
         for (const text of [content, ...heredocWrites]) {
           if (text === null || seen.has(text)) continue;
-          if (dataOperandExempt && text === content) continue;
           seen.add(text);
           const hit = judgeBody(text);
           if (hit) return hit;

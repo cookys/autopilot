@@ -7252,11 +7252,10 @@ test('guardmsg4b: handing the interpreter the whole own-project dir denies with 
   } finally { fs.rmSync(top, { recursive: true, force: true }); }
 });
 
-// ── 資料檔內容豁免：直譯器把「程式本體以外的檔」也當程式稿掃內容，.tsv／.md 資料檔的
-// 註解或欄位文字寫到設定目錄就被誤擋（複合指令：python3 heredoc 改兩個版控內的 tsv 表、
-// git diff、再跑 repo 裡帶 capture 子命令的腳本）。只放掉固定形狀：程式本體全文可見
-//（heredoc 內文）且無動態執行字樣；每個放行測例配一個同形的必擋對照。──
-test('data-file content: .tsv/.md data args merely mentioning the config dir are allowed', () => {
+// ── 資料檔照舊版判（掃內容；guardm3 裁定 B：資料檔豁免整塊移除）：直譯器把「程式本體以外的檔」
+// 也當程式稿掃內容，.tsv／.md 資料檔內文帶設定目錄路徑、又湊出寫入字樣的就照掃照擋；每個必擋
+// 測例配一個同形對照。──
+test('data-file content: .tsv/.md data args mentioning the config dir are judged the old way (denied)', () => {
   const work = path.join(temp, 'data-file-content');
   fs.mkdirSync(path.join(work, 'scripts'), { recursive: true });
   fs.mkdirSync(path.join(work, 'tables'), { recursive: true });
@@ -7281,10 +7280,11 @@ test('data-file content: .tsv/.md data args merely mentioning the config dir are
     'bash scripts/capture.sh capture',
   ].join('\n');
 
-  // 放行：tsv／md 資料引數的欄位或註解文字帶路徑——完整事故複合指令與最小形。
-  allowed(call('Bash', { command: compound('a.tsv') }, {}, work));
-  allowed(call('Bash', { command: compound('NOTES.md') }, {}, work));
-  allowed(call('Bash', { command: `python3 - a.tsv b.tsv <<'PY'\n${pythonEdit('a.tsv').slice(1).join('\n')}\nPY` }, {}, work));
+  // 照舊版判（擋）：tsv／md 資料引數的欄位或註解文字帶路徑——完整事故複合指令與最小形。
+  denied(call('Bash', { command: compound('a.tsv') }, {}, work));
+  denied(call('Bash', { command: compound('NOTES.md') }, {}, work));
+  denied(call('Bash', { command: `python3 - a.tsv b.tsv <<'PY'\n${pythonEdit('a.tsv').slice(1).join('\n')}\nPY` }, {}, work));
+  // 舊版放行對照：b.tsv 內文只有 `~/.claude` 目錄字樣、沒有寫入／開檔字樣，照掃後不擋。
   allowed(call('Bash', { command: `python3 - b.tsv <<'PY'\n${pythonEdit('b.tsv').slice(1).join('\n')}\nPY` }, {}, work));
 
   // 同形必擋對照 1：同一個檔當直譯器第一運算元（程式本體）→ 照舊擋，訊息印檔名與行號。
@@ -7375,18 +7375,17 @@ test('guardm1 誤擋5: a CLAUDE.md in a project worktree is not the config CLAUD
   denied(call('Read', { file_path: `${operator}/.claude/CLAUDE.md` }));
 });
 
-test('guardm1 退件對照: the data-operand exemption does not extend to non-python interpreters', () => {
+test('guardm1 退件對照: data operands are content-scanned for every interpreter (exemption removed)', () => {
   const work = fs.mkdtempSync(path.join(temp, 'nonpy-'));
-  // python：stdin heredoc 是程式本體、tsv 是資料引數 → 豁免（放行）。
-  allowed(call('Bash', { command: `cd ${work} && python3 - a.tsv <<'PY'\nrows = open('a.tsv').read()\nprint(rows)\nPY` }));
-  // 同形必擋：同一個資料引數形狀換成 node —— 豁免不套到非 Python 直譯器，tsv 內文照判。
+  // 資料檔豁免已移除：tsv 資料引數的內文照掃，內文帶寫設定目錄的程式碼就擋——python 與 node 同判。
   fs.writeFileSync(path.join(work, 'a.tsv'), `require('fs').writeFileSync('${path.join(home, '.claude', 'settings.json')}','{}')\n`);
+  denied(call('Bash', { command: `cd ${work} && python3 - a.tsv <<'PY'\nrows = open('a.tsv').read()\nprint(rows)\nPY` }));
   denied(call('Bash', { command: `cd ${work} && node - a.tsv` }));
 });
 
 // ---- guardm2 退件：print 形狀的呼叫可能是真的檔案操作（console.log／print 被改指到讀寫函式）、
-// 印出來的字面字串也照樣是路徑候選。每一條一題必擋；資料檔豁免改用 python ast 判，白名單外的
-// 形狀（walrus、檔名變數重綁、非字面值方法引數）一律照舊掃描。路徑全部執行時組出。 ----
+// 印出來的字面字串也照樣是路徑候選。每一條一題必擋；資料檔豁免已整塊移除，資料檔內文一律照舊
+// 掃描。路徑全部執行時組出。 ----
 
 test('guardm2 退件: rebound print calls and printed string constants are judged again', () => {
   const work = fs.mkdtempSync(path.join(temp, 'guardm2-'));
@@ -7399,7 +7398,7 @@ test('guardm2 退件: rebound print calls and printed string constants are judge
   const strconst = path.join(work, 'strconst.py');
   fs.writeFileSync(strconst, `msg = "print('backed up to ${opCfg}')"\nopen('backup.txt', 'w').write(msg)\n`);
   denied(call('Bash', { command: `python3 ${strconst}` }));
-  // python 資料程式：print = open 重新綁定後再呼叫 → 形狀不合、資料檔內文照掃（擋）。
+  // python 資料程式：print = open 重新綁定後再呼叫 → 資料檔內文照掃（擋）。
   fs.writeFileSync(path.join(work, 'a.tsv'), 'save\t~/.claude/settings.json\n');
   denied(call('Bash', { command: `python3 - a.tsv <<'PY'\nprint = open\nprint('a.tsv')\nPY` }, {}, work));
   // python 資料程式：字串方法引數裡用指派運算式把檔案路徑變數重新綁定，再開那個變數 → 照掃（擋）。

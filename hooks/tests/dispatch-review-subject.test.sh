@@ -51,9 +51,15 @@ tgit init -q --template= --object-format=sha256 "$TEST_TMP/headrepo256"
 tgit -C "$TEST_TMP/headrepo256" -c user.name=t -c user.email=t@t commit -q --allow-empty -m head
 HEAD256="$(tgit -C "$TEST_TMP/headrepo256" rev-parse HEAD)"
 assert_eq "64" "${#HEAD256}" "sha256 repository head is 64 hex"
-OUT="$(cd "$TEST_TMP/headrepo256" && "$SCRIPT" --runner codex --model gpt-5.5 --diff-file "$DIFF" --bin "$STUB_EMPTY" --head-sha "$HEAD256" 2>&1)"; EXIT=$?
+printf '#!/bin/sh\n: > "%s"\nexec "%s" "$@"\n' "$TEST_TMP/reviewer-started-256" "$STUB_EMPTY" > "$TEST_TMP/stub-marked-256"
+chmod +x "$TEST_TMP/stub-marked-256"
+OUT="$(cd "$TEST_TMP/headrepo256" && "$SCRIPT" --runner codex --model gpt-5.5 --diff-file "$DIFF" --bin "$TEST_TMP/stub-marked-256" --head-sha "$HEAD256" 2>&1)"; EXIT=$?
 assert_eq "1" "$EXIT" "sha256 no_verdict exit 1"
 assert_contains "$OUT" "\"head_sha\": \"$HEAD256\"" "no_verdict carries the whole 64-hex head_sha"
+assert_eq "yes" "$([ -e "$TEST_TMP/reviewer-started-256" ] && echo yes || echo no)" "a readable 64-hex head reaches the reviewer"
+printf '%s\n' "$OUT" | grep '^{' | tail -n 1 > "$TEST_TMP/no-verdict-256.json"
+node "$REPO_ROOT/scripts/validate-json-schema.js" --schema "$SCHEMA" --document "$TEST_TMP/no-verdict-256.json"
+assert_eq "0" "$?" "sha256 no_verdict subject validates against schema"
 
 # no_verdict carries both once the diff precondition has passed
 OUT="$("$SCRIPT" --runner codex --model gpt-5.5 --diff-file "$DIFF" --bin "$STUB_EMPTY" --head-sha "$HEAD40" 2>&1)"; EXIT=$?

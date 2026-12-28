@@ -1305,13 +1305,16 @@ function promptText(r) {
 
 
 // ---- hook-slim C3 (PM ruling 01M99DS50K): only PreToolUse(Agent|Task), SubagentStart and SubagentStop ----
-test('C3 wiring: hooks.json registers subagent-refill directly (Tier A) and opt-in-manifest declares subagent-refill-hint under opt_in_sub_stems', () => {
+test('C3 wiring: hooks.json registers subagent-refill directly (Tier A) on PreToolUse/SubagentStop, via subagent-start-chain on SubagentStart, and opt-in-manifest declares subagent-refill-hint under opt_in_sub_stems', () => {
   const cfg = JSON.parse(fs.readFileSync(path.join(__dirname, 'hooks.json'), 'utf8')).hooks;
   const where = [];
   for (const [event, groups] of Object.entries(cfg)) {
     for (const g of groups) for (const h of g.hooks || []) if (/\/hooks\/subagent-refill\.js$/.test(h.command || '')) where.push(`${event}:${g.matcher || ''}`);
   }
-  assert.deepEqual(where.sort(), ['PreToolUse:Task|Agent|mcp__fleet__dispatch', 'SubagentStart:', 'SubagentStop:'].sort());
+  assert.deepEqual(where.sort(), ['PreToolUse:Task|Agent|mcp__fleet__dispatch', 'SubagentStop:'].sort());
+  const startCmds = cfg.SubagentStart.flatMap((g) => g.hooks.map((h) => h.command || ''));
+  assert.ok(startCmds.some((c) => c.includes('/hooks/subagent-start-chain.js')), 'SubagentStart runs through the folded chain');
+  assert.deepEqual(require('./subagent-start-chain.js').MEMBERS.map((m) => m.stem), ['awaiting-owner', 'subagent-refill', 'lease-progress-emit']);
   const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, 'opt-in-manifest.json'), 'utf8'));
   assert.equal(manifest.opt_in.includes('subagent-refill'), false, 'subagent-refill itself stays Tier A default-on');
   assert.equal(manifest.opt_in_sub_stems['subagent-refill-hint'], 'subagent-refill');

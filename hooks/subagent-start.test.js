@@ -42,13 +42,11 @@ const post = (over = {}) => ({ session_id: SID, hook_event_name: 'PostToolUse', 
 const adir = (live) => path.join(live, 'agents', SID);
 const readJ = (f) => JSON.parse(fs.readFileSync(f, 'utf8'));
 
-test('wiring: hooks.json has ONE SubagentStart group with awaiting-owner, subagent-refill, and lease-progress-emit', () => {
+test('wiring: hooks.json has ONE SubagentStart group with the single subagent-start-chain (awaiting-owner, subagent-refill, lease-progress-emit folded in)', () => {
   const g = HOOKS.SubagentStart;
   assert.ok(Array.isArray(g) && g.length === 1, 'one SubagentStart group');
   assert.deepStrictEqual(g[0].hooks.map((h) => h.command), [
-    'node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/proc-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/awaiting-owner.js',
-    'node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/proc-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/subagent-refill.js',
-    'node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/proc-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/lease-progress-emit.js',
+    'node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/proc-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/subagent-start-chain.js awaiting-owner subagent-refill lease-progress-emit',
   ]);
 });
 

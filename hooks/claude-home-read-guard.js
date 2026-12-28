@@ -4206,6 +4206,25 @@ function ownTranscriptData(segment, here) {
   }
   return out;
 }
+// 01MAW5KDN37R35MB6QM8S6RJ79：子 shell 包住的 node scripts/affected-suites.js 被跟讀時，稿裡的
+// 說明文字提到 CLAUDE.md，守門把那份說明文件當程式讀而誤擋。豁免只給內容指紋相符的稿子：逐行比對
+// 看不到稿子其他部分（審查舉出多種繞法），所以整支逐位元相同才算。稿子一改就回到原判，新版要重新
+// 審過再把指紋加進來（claude-home-read-guard-docmention.test.js 會先紅）。
+// 指令列形狀：整條只有一個子 shell、裡面一支 node 稿；可帶 timeout、旗標或裸字參數、寫到 .log、
+// 2>&1、尾接 echo $?。別的段落（第二個指令、管線、另一個重導目標）一律不收。
+const WRAPPED_NODE_RE = /^\s*\(\s*(?:timeout [0-9]+[smh]? )?node ([A-Za-z0-9_\/][A-Za-z0-9_.\/-]*\.[cm]?js)(?: --?[A-Za-z][A-Za-z-]*| [A-Za-z0-9_]+)*(?: > [A-Za-z0-9_-]+\.log)?(?: 2>&1)?(?:; echo \$\?)?\s*\)\s*$/;
+const DOC_MENTION_SCRIPT_SHA256 = new Set([
+  'f80ea26f043587e4a1d4ecf2cd4fc732f3b783ad518fc3ce520dd2ab1731a6a2', // develop c951b557a3
+]);
+function mentionOnlyDoc(file, followedText) {
+  if (!followedText || !file.endsWith('.md')) return false;
+  if (!DOC_MENTION_SCRIPT_SHA256.has(require('node:crypto').createHash('sha256').update(followedText).digest('hex'))) return false;
+  try {
+    const st = fs.statSync(file);
+    if (!st.isFile() || (st.mode & 0o111) || st.size > SCRIPT_SCAN_BYTES) return false;
+    return !fs.readFileSync(file, 'utf8').startsWith('#!');
+  } catch { return false; }
+}
 function redirectScriptDecision(segment, here, depth, deadline, fullCommand, runnerPins = RUNNER_PINS) {
   const cwd = here.cwd || process.cwd();
   const cands = String(segment).split(/[\s<>|&;()'"`\\$]+/).filter(Boolean);
@@ -4306,6 +4325,7 @@ function redirectScriptDecision(segment, here, depth, deadline, fullCommand, run
     if (dropArgs.has(p)) return false;
     if (ownData.has(p)) return false;
     if (plainOut.has(p) && !alsoUsed.has(p)) return false;
+    if (mentionOnlyDoc(p, here.followedText)) return false;
     return true;
   });
   if (cands.some((w) => INTERPRETERS.has(path.basename(w)) || path.basename(w) === 'ssh')) {
@@ -4335,7 +4355,11 @@ function redirectScriptDecision(segment, here, depth, deadline, fullCommand, run
     if (seenAt !== undefined && seenAt <= nextDepth) continue;
     const content = readBounded(p, { dataArg: dataArg(p) }); if (content === null) continue;
     here.scriptSeen.set(key, nextDepth);
-    const hit = withFileJudgment(p, content, () => bashDecision(content, { ...here, scriptPath: p, scriptLines: content.split('\n').length }, nextDepth, deadline));
+    // followedText 只在整條指令就是一個子 shell 跑單一 node 稿、且跟讀的正是那支稿時帶下去；
+    // 更深層的跟讀與其他任何指令形狀一律清掉，照原判。
+    const wrapped = depth === 0 ? WRAPPED_NODE_RE.exec(String(fullCommand || '')) : null;
+    const nodeRun = !!wrapped && expand(wrapped[1], cwd) === p;
+    const hit = withFileJudgment(p, content, () => bashDecision(content, { ...here, scriptPath: p, scriptLines: content.split('\n').length, followedText: nodeRun ? content : null }, nextDepth, deadline));
     if (hit) {
       if (!runnerRepinHint) runnerRepinHint = runnerPinDriftFiles(segment, cwd, runnerPins);
       return hit;
@@ -5003,7 +5027,7 @@ function bashDecision(command, payload, depth = 0, deadline = Date.now() + GLOB_
         // file operation (console.log/print rebound to a read/write function), so its literal
         // strings stay path candidates; shell bodies keep the word-based judgment above.
         const judge = () => (judged ? null : isShellScript
-          ? bashDecision(text, { ...here, scriptPath, scriptLines: text.split('\n').length }, depth + 1, deadline)
+          ? bashDecision(text, { ...here, scriptPath, scriptLines: text.split('\n').length, followedText: null }, depth + 1, deadline)
           // readhole1b: an interpreter script body that opens or lists a literal protected path is
           // judged for reads too, with the same candidates and exceptions as the write pass.
           : (textWriteDecision(text, here, { home: childHome, jsComments: isJsScript, pyComments: isPyScript })

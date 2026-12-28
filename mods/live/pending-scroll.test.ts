@@ -50,7 +50,7 @@ test('pending scroll: the real Pane draws the queue and binds p/n, m and unchang
     const tree = Pane(el, null, 'decide', () => {}, c.t, 120, () => {}, new Set(), () => {}, new Set(), null, null, null, null, null, { pages: PAGES, pageId: 'decide', console: null, nowMs: 0, rows: 22, v74: c.v74, decide: { ...NO_NAV }, pendingScroll, onKey: k => pressed.push(k) })
     const all = nodes(tree)
     const labels = all.filter(n => n.type === 'Text').flatMap(n => [n.props.children].flat(Infinity)).join('')
-    expect(labels).toContain(c.t('page.decide.range', { a: 1, b: 8, n: 21 }))
+    expect(labels).toContain(c.t('page.decide.range', { a: 1, b: 9, n: 21 }))
     const rows = all.filter(n => n.type === 'Box' && /^f\d+$/.test(n.props.key ?? ''))
     expect(rows.length).toBe(22)
     expect(rows.every(n => n.props.width === 120 && n.props.height === 1), '120x22 row geometry').toBe(true)
@@ -67,29 +67,30 @@ test('pending scroll: the real Pane draws the queue and binds p/n, m and unchang
   }
 })
 
-test('pending scroll: 21 cards have an eight-card window, wheel/page bounds, numeric hints and cursor following', () => {
+test('pending scroll: 21 cards have a nine-row list window, wheel/page bounds, numeric hints and cursor following', () => {
   for (const locale of ['zh-TW', 'en']) {
     const pendingScroll = windows()
     let nav = { ...NO_NAV }
     const c = ctx({ pendingScroll, t: makeT(locale) })
     const draw = () => frameRows(decidePage, { ...c, decide: nav })
     const screen = () => draw().map(text).join('\n')
-    expect(screen()).toContain(c.t('page.decide.range', { a: 1, b: 8, n: 21 }))
-    expect(screen()).toContain(c.t('page.decide.more_down', { n: 13, arrow: GLYPHS.structure.behind }))
+    expect(screen()).toContain(c.t('page.decide.range', { a: 1, b: 9, n: 21 }))
+    expect(screen()).toContain(c.t('page.decide.more_down', { n: 12, arrow: GLYPHS.structure.behind }))
     expect(screen()).not.toContain(c.t('page.decide.more_up', { n: 0, arrow: GLYPHS.structure.up }))
     const footer = draw().slice(-3).map(text)
     // j keeps moving the cursor; crossing the edge opens the next list page.
     for (let i = 0; i < 8; i++) nav = decideReduce(nav, routeKey('j', keyState), c, 0).nav
-    expect(screen()).toContain(c.t('page.decide.range', { a: 9, b: 16, n: 21 }))
-    expect(screen()).toContain(c.t('page.decide.more_up', { n: 8, arrow: GLYPHS.structure.up }))
-    expect(screen()).toContain(c.t('page.decide.more_down', { n: 5, arrow: GLYPHS.structure.behind }))
+    // the nine-row window already holds card 8: the cursor stays on the first list page (old fixed 8 paged it to 9-16)
+    expect(screen()).toContain(c.t('page.decide.range', { a: 1, b: 9, n: 21 }))
+    expect(screen()).not.toContain(c.t('page.decide.more_up', { n: 3, arrow: GLYPHS.structure.up }))
+    expect(screen()).toContain(c.t('page.decide.more_down', { n: 12, arrow: GLYPHS.structure.behind }))
     expect(applyScroll(pendingScroll.list, { by: 3, contentRows: 21 })).toBe(true)
-    expect(screen()).toContain(c.t('page.decide.range', { a: 12, b: 19, n: 21 }))
+    expect(screen()).toContain(c.t('page.decide.range', { a: 4, b: 12, n: 21 }))
     applyScroll(pendingScroll.list, { by: 22, contentRows: 1000 })
-    expect(screen()).toContain(c.t('page.decide.range', { a: 14, b: 21, n: 21 }))
+    expect(screen()).toContain(c.t('page.decide.range', { a: 13, b: 21, n: 21 }))
     expect(applyScroll(pendingScroll.list, { by: 1, contentRows: 21 })).toBe(false)
     nav = decideReduce(nav, routeKey('k', keyState), c, 0).nav
-    expect(screen()).toContain(c.t('page.decide.range', { a: 1, b: 8, n: 21 }))
+    expect(screen()).toContain(c.t('page.decide.range', { a: 1, b: 9, n: 21 }))
     applyScroll(pendingScroll.list, { by: -22, contentRows: 21 })
     expect(applyScroll(pendingScroll.list, { by: -1, contentRows: 21 })).toBe(false)
     for (let i = 0; i < 22; i++) {
@@ -100,10 +101,10 @@ test('pending scroll: 21 cards have an eight-card window, wheel/page bounds, num
       expect(rows.every(r => displayWidth(text(r)) <= 120)).toBe(true)
     }
     expect(nav.cursor).toBe(20)
-    expect(screen()).toContain(c.t('page.decide.range', { a: 14, b: 21, n: 21 }))
+    expect(screen()).toContain(c.t('page.decide.range', { a: 13, b: 21, n: 21 }))
     for (let i = 0; i < 22; i++) nav = decideReduce(nav, routeKey('k', keyState), c, 0).nav
     expect(nav.cursor).toBe(0)
-    expect(screen()).toContain(c.t('page.decide.range', { a: 1, b: 8, n: 21 }))
+    expect(screen()).toContain(c.t('page.decide.range', { a: 1, b: 9, n: 21 }))
   }
 })
 

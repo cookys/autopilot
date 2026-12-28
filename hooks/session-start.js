@@ -734,6 +734,30 @@ function fleetRecentRunner(args) {
   if (r.status !== 0) throw new Error(`fleet recent exit ${r.status}`);
   return JSON.parse(r.stdout);
 }
+// Fleet-side shown record (Fleet-Task 01MAT1XC61Y059SAZHAHA811XV): once the refill text is confirmed to
+// have ridden in additionalContext, tell the fleet which of this seat's messages actually printed inline,
+// so the next listing can skip them. `fleet recent --shown <id>[,<id>...]` — never with --member (the
+// fleet records this seat's own messages only). Best-effort and silent: an old fleet that does not know
+// --shown, a timeout or any spawn failure is skipped without a word — the ids ride again next time, the
+// safe direction. The shared recent-fill deadline caps this call; no longer budget is opened here.
+const SHOWN_ID_RE = /^[A-Za-z0-9._:-]+$/;
+function markRecentShown(ids) {
+  const clean = (Array.isArray(ids) ? ids : []).filter((id) => typeof id === 'string' && SHOWN_ID_RE.test(id));
+  if (!clean.length) return;
+  const remain = recentFillDeadlineAt ? recentFillDeadlineAt - Date.now() : RECENT_FILL_TIMEOUT_MS;
+  if (remain <= 0) return;
+  try {
+    const bin = require('../scripts/lib/fleet-task.js').bin({
+      FLEET_BIN: process.env.FLEET_BIN,
+      HOME: process.env.HOME,
+    });
+    spawnSync(bin, ['recent', '--shown', clean.join(',')], {
+      encoding: 'utf8',
+      timeout: Math.max(1, Math.min(RECENT_FILL_TIMEOUT_MS, remain)),
+      maxBuffer: 4 * 1024 * 1024,
+    });
+  } catch { /* silent: the ids ride again next time */ }
+}
 function formatGapLine(g) {
   const kind = g && g.kind ? g.kind : '缺口';
   const id = g && g.id ? ` ${g.id}` : '';
@@ -742,11 +766,11 @@ function formatGapLine(g) {
 }
 function buildRecentFillBlock(payload, stateDir, ttlSeconds) {
   const snapName = recentFillSnapshotName(payload && payload.session_id);
-  if (!snapName) return { text: '', items: [], snapFile: null };
+  if (!snapName) return { text: '', items: [], snapFile: null, shownIds: [] };
   const snapFile = path.join(stateDir, snapName);
-  if (!fs.existsSync(snapFile)) return { text: '', items: [], snapFile: null };
+  if (!fs.existsSync(snapFile)) return { text: '', items: [], snapFile: null, shownIds: [] };
   const age = (Date.now() - fs.statSync(snapFile).mtimeMs) / 1000;
-  if (age > ttlSeconds) return { text: '', items: [], snapFile: null };
+  if (age > ttlSeconds) return { text: '', items: [], snapFile: null, shownIds: [] };
   const fillLib = require('../scripts/lib/recent-fill.js');
   const snapshot = fillLib.loadSnapshot(snapFile);
   armRecentFillDeadline();
@@ -761,6 +785,9 @@ function buildRecentFillBlock(payload, stateDir, ttlSeconds) {
   const items = Array.isArray(filled.items) ? filled.items : [];
   const gaps = Array.isArray(filled.gaps) ? filled.gaps : [];
   const gapLines = gaps.map(formatGapLine);
+  // Nothing refilled and no gaps: emit no section at all — a header-only block is pure noise
+  // (Fleet-Task 01MAT1XC61Y059SAZHAHA811XV). Gaps alone still ride, as before.
+  if (!items.length && !gapLines.length) return { text: '', items: [], snapFile: null, shownIds: [] };
   const itemLines = [];
   for (const it of items) {
     itemLines.push(`- ${it.message_id}`);
@@ -772,7 +799,14 @@ function buildRecentFillBlock(payload, stateDir, ttlSeconds) {
   // Existing compact injection ceiling is 2400 B for the whole SessionStart string. A 9KB FYI cannot ride
   // inline: write the originals locally and inject an index plus the read hint, never dropping gaps.
   const INLINE_CAP = 800;
-  if (Buffer.byteLength(full, 'utf8') <= INLINE_CAP) return { text: full, items, snapFile };
+  if (Buffer.byteLength(full, 'utf8') <= INLINE_CAP) {
+    // Inline: every non-limited message's body printed into the conversation, so those ids may be
+    // recorded as shown. A `limited` message is NOT recorded — better re-listed next time than marked
+    // read on a truncated body (Fleet-Task 01MAT1XC61Y059SAZHAHA811XV). Syntax check happens at the
+    // send site (markRecentShown); this field says WHICH messages printed, never guessed from text.
+    const shownIds = items.filter((it) => !it.limited).map((it) => it.message_id);
+    return { text: full, items, snapFile, shownIds };
+  }
   const overflowName = recentFillOverflowName(payload.session_id);
   const overflow = path.join(stateDir, overflowName);
   const overflowBody = items.map((it) => `${it.message_id}\n${it.content == null ? '' : it.content}`).join('\n\n');
@@ -783,6 +817,9 @@ function buildRecentFillBlock(payload, stateDir, ttlSeconds) {
     text: `${head}索引：${items.length} 則\n${limited}補讀原文：${overflow}，用 fleet recent --unseen 讀\n${gapBlock}`,
     items,
     snapFile,
+    // Index-only: no body printed inline, so nothing may be recorded as shown (01MAT1XC61) — the fleet
+    // re-lists these next time.
+    shownIds: [],
   };
 }
 
@@ -1444,12 +1481,20 @@ function run() {
         : null,
     });
     // Persist injected_unverified only when the refill text actually rode in the final string.
-    // A budget drop leaves ids unchanged so the next compact can retry the originals.
+    // A budget drop leaves ids unchanged so the next compact can retry the originals. The shown record
+    // inside this block is independent of the commit: it is sent first, so a failed write cannot swallow it.
     if (recentFillPending && recentFillPending.snapFile && Array.isArray(recentFillPending.items) && recentFillPending.items.length) {
       try {
         const kept = Array.isArray(budget.kept) && budget.kept.includes('recent-fill');
         const present = kept && recentFillBlock && budget.text.includes(recentFillBlock);
         if (present) {
+          // Fleet-side shown record for the messages whose bodies actually printed inline
+          // (Fleet-Task 01MAT1XC61Y059SAZHAHA811XV): shownIds is [] for an index-only refill, and a
+          // budget-dropped refill never reaches here. Sent BEFORE the snapshot commit, which throws when the
+          // snapshot dir is not writable — markRecentShown never throws and never writes, so the record must
+          // not depend on that commit succeeding (review recentshown-commit-order): an old fleet rejecting
+          // --shown stays invisible, and the ids ride again next time.
+          markRecentShown(recentFillPending.shownIds);
           require('../scripts/lib/recent-fill.js').commitInjected({
             path: recentFillPending.snapFile,
             items: recentFillPending.items,

@@ -62,12 +62,13 @@ const SECTION_KEYS = Object.freeze([
   'local_engines',
   'runner_defaults',
   'model_renames',
+  'dispatch_defaults',
 ]);
 
 // Cache-forward compat: sections added after the cache format was published. An older
 // cache carries no section_sources entry for them; a missing key reads as builtin so
 // the cache stays usable (same rule local_engines got at its launch, Fleet 01MAEC9WN3).
-const CACHE_BUILTIN_MISSING = Object.freeze(['local_engines', 'runner_defaults', 'model_renames']);
+const CACHE_BUILTIN_MISSING = Object.freeze(['local_engines', 'runner_defaults', 'model_renames', 'dispatch_defaults']);
 
 // fleet.model-pool/1 local_engines[].dispatch — the published local-engine row
 // (Fleet-Task 01MAEC9WN3ZTB4RSVJZH0F7F47). endpoint is a resolve-endpoint name
@@ -462,6 +463,8 @@ function validate(doc) {
   if (doc.local_engines != null) {
     if (!Array.isArray(doc.local_engines)) return 'local_engines';
   }
+  if (Object.prototype.hasOwnProperty.call(doc, 'dispatch_defaults') && doc.dispatch_defaults != null
+    && (typeof doc.dispatch_defaults !== 'object' || Array.isArray(doc.dispatch_defaults))) return 'dispatch_defaults';
   if (Object.prototype.hasOwnProperty.call(doc, 'trio')) {
     const block = validateTrioBlock(doc.trio);
     if (typeof block === 'string') return block;
@@ -479,6 +482,7 @@ function builtinSection(key) {
     case 'local_engines': return [];
     case 'runner_defaults': return builtinRunnerDefaults();
     case 'model_renames': return builtinModelRenames();
+    case 'dispatch_defaults': return undefined;
     case 'trio': {
       const seats = builtinTrioSeats();
       return seats ? { general: seats } : undefined;
@@ -1212,6 +1216,11 @@ function poolEndpoint(name, opts = {}) {
   return hit ? { ...hit, pool_source: source, pool_version: version } : null;
 }
 
+function dispatchDefaults(opts = {}) {
+  const d = loadModelPool(opts).doc.dispatch_defaults;
+  return d && typeof d === 'object' && !Array.isArray(d) ? d : {};
+}
+
 const TRIO_SEAT_ORDER = Object.freeze(['fable', 'astra', 'neon']);
 const TRIO_EFFORTS = new Set(['default', 'low', 'medium', 'high', 'xhigh', 'max']);
 const TRIO_USABLE_STATES = new Set(['ok', 'stale', 'rejected']);
@@ -1592,6 +1601,10 @@ module.exports = {
   HARD_DENY_NAMES,
   HARD_RESTRICTED_OPERATORS,
   loadModelPool,
+  // Cache-only read: file parse + unpackCache/validate, no feed, no expiry
+  // check. Returns { ok, doc, ... } or { ok: false, why }; callers that must
+  // not touch the network (disk-guard) use this and fall back on !ok.
+  loadCache,
   resetMemo,
   validate,
   assembleDoc,
@@ -1622,6 +1635,8 @@ module.exports = {
   validateTrioBlock,
   composePool,
   fleetFieldError,
+  dispatchDefaults,
+  SECTION_KEYS,
   TRIO_SEAT_ORDER,
 };
 

@@ -81,7 +81,7 @@ function main(argv) {
       return out(g, g.ok ? 0 : 5);
     }
     const small = a.small ? lib.isSmallClass({ lanes: a.lanes, architectureChange: a.arch === 'true', fixSize: a['fix-size'] }) : false;
-    const titleSize = /\b(XS|S|M|L|XL)\b/.exec(String(task.title || ''));
+    const titleSize = /\b(XS|S_compile|S|M|L|XL)\b/.exec(String(task.title || ''));
     const size = a.size || (titleSize ? titleSize[1] : null);
     const p = lib.policyFor(esc, { size, small });
     return out(Object.assign({ class: esc.class, source: esc.source, reason: esc.reason, measured_ok: esc.measured_ok }, p), 0);

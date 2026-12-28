@@ -822,11 +822,17 @@ OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_DISPATCH_RUNS_DIR="
 assert_neq "$EXIT" "97" "k: explicit codex path is stubbed"
 assert_not_contains "$(cat "$LEASE_LOG")" '"method":"POST","url":"/v1/local/lease"' "k: explicit runner sends no grant"
 
-# (l) an implicit prompt naming an oversized repository file skips the local lease.
+# (l) an implicit prompt naming repository files skips the local lease. The estimator caps
+# each named file at MAX_FILE_CONTEXT_BYTES (120000 bytes), so one oversized file alone no
+# longer exceeds; ten above-cap files must be named for their sum to overflow the limit.
 mkdir -p "$SBX/big"
-dd if=/dev/zero of="$SBX/big/generated.ts" bs=1000 count=900 status=none
+for _bi in 1 2 3 4 5 6 7 8 9 10; do
+  dd if=/dev/zero of="$SBX/big/generated-$_bi.ts" bs=1000 count=130 status=none
+done
+BIG_REFS=$(printf '`big/generated-%s.ts` ' 1 2 3 4 5 6 7 8 9 10)
+BIG_REFS="${BIG_REFS% }"
 PROMPT="$TEST_TMP/prompt-l.txt"
-printf 'Fleet-Task: 01ARZ3NDEKTSV4RRFFQ69G5FAV\nReview `big/generated.ts` and update the implementation.\n' > "$PROMPT"
+printf 'Fleet-Task: 01ARZ3NDEKTSV4RRFFQ69G5FAV\nReview %s and update the implementation.\n' "$BIG_REFS" > "$PROMPT"
 cat > "$TEST_TMP/bin/codex" <<'EOF'
 #!/usr/bin/env bash
 if [ "${1:-}" = exec ] && [ "${2:-}" = --help ]; then echo '--dangerously-bypass-hook-trust'; exit 0; fi
@@ -897,7 +903,7 @@ node -e 'const fs=require("fs");fs.writeFileSync(process.argv[1],JSON.stringify(
 
 # (n1) local_ctx_over with a live pace file: the fallback seat is the pace pick.
 PROMPT="$TEST_TMP/prompt-n1.txt"
-printf 'Fleet-Task: 01ARZ3NDEKTSV4RRFFQ69G5FAV\nReview `big/generated.ts` and update the implementation.\n' > "$PROMPT"
+printf 'Fleet-Task: 01ARZ3NDEKTSV4RRFFQ69G5FAV\nReview %s and update the implementation.\n' "$BIG_REFS" > "$PROMPT"
 RUNS="$TEST_TMP/runs-n1"; mkdir -p "$RUNS"
 OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_PACE_FILE="$PACE_N" AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" \
   "$SCRIPT" --allow-cloud-fallback --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --grok-bin "$STUB_GROK" --branch feat/local-n1 --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/n1.err")"; EXIT=$?
@@ -938,7 +944,7 @@ fs.writeFileSync(process.argv[2], JSON.stringify(roles));
 ' "$REPO_ROOT/scripts/lib/routing-table.json" "$ROLES_N4"
 node -e 'const fs=require("fs");fs.writeFileSync(process.argv[1],JSON.stringify({schema:"capacity.pace/1",generated_at:new Date().toISOString(),rows:[{pool:"test-expensive",class:"other",stale:false,used_pct:30,expected_pct:40,hours_to_reset:24}]}))' "$PACE_N4"
 PROMPT="$TEST_TMP/prompt-n4.txt"
-printf 'Fleet-Task: 01ARZ3NDEKTSV4RRFFQ69G5FAV\nReview `big/generated.ts` and update the implementation.\n' > "$PROMPT"
+printf 'Fleet-Task: 01ARZ3NDEKTSV4RRFFQ69G5FAV\nReview %s and update the implementation.\n' "$BIG_REFS" > "$PROMPT"
 RUNS="$TEST_TMP/runs-n4"; mkdir -p "$RUNS"
 OUT="$(cd "$SBX" && env PATH="$TEST_TMP/bin:$PATH" AUTOPILOT_PACE_FILE="$PACE_N4" AUTOPILOT_PACE_ROLES="$ROLES_N4" AUTOPILOT_DISPATCH_RUNS_DIR="$RUNS" \
   "$SCRIPT" --allow-cloud-fallback --no-verify-tip --no-verify-reason test-stub-scores-own-output --context-window off --branch feat/local-n4 --prompt-file "$PROMPT" </dev/null 2>"$TEST_TMP/n4.err")"; EXIT=$?

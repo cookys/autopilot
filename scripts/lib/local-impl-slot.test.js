@@ -15,14 +15,12 @@ function commonRepoRoot() {
   return path.dirname(commonDir);
 }
 
-test('f53c prompt is rejected by the token-window estimate before slot acquisition', async () => {
+test('f53c prompt passes the token-window estimate and stays local-sized', async () => {
   const promptFile = path.join(__dirname, 'fixtures/local-ctx/f53c-prompt.md');
+  const estimate = estimateLocalContext(promptFile, commonRepoRoot());
+  assert.ok(estimate.est_tokens < 230144, `estimated ${estimate.est_tokens}`);
   const d = await decide({ env: readyEnv(), promptFile, cwd: commonRepoRoot() });
-  assert.equal(d.choose, false);
-  assert.equal(d.reason, 'local_ctx_over');
-  assert.ok(d.est_tokens > 230144, `estimated ${d.est_tokens}`);
-  assert.equal(d.limit, 230144);
-  assert.ok(Array.isArray(d.files));
+  assert.notEqual(d.reason, 'local_ctx_over');
 });
 
 test('context estimator counts a small named file and ignores missing paths', () => {
@@ -36,6 +34,69 @@ test('context estimator counts a small named file and ignores missing paths', ()
   assert.equal(estimate.files[0].path, 'src/small.ts');
   assert.ok(estimate.est_tokens < 230144);
   fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('a 1.4 MB named file counts at most 120000 bytes and stays local-sized', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'local-ctx-cap-'));
+  fs.writeFileSync(path.join(dir, 'big.sh'), 'x'.repeat(1400000));
+  const prompt = path.join(dir, 'prompt.md');
+  fs.writeFileSync(prompt, 'Inspect scripts/big.sh.');
+  // prompt mentions only big.sh by relative name below via a path form:
+  fs.writeFileSync(prompt, 'Inspect `big.sh`.');
+  const estimate = estimateLocalContext(prompt, dir);
+  // bare name without a named directory does not resolve; use a directory form
+  fs.mkdirSync(path.join(dir, 'scripts'));
+  fs.writeFileSync(path.join(dir, 'scripts', 'big.sh'), 'x'.repeat(1400000));
+  fs.writeFileSync(prompt, 'Inspect `scripts/big.sh`.');
+  const capped = estimateLocalContext(prompt, dir);
+  assert.equal(capped.files[0].bytes, 120000);
+  assert.ok(capped.est_tokens < 230144, `estimated ${capped.est_tokens}`);
+  assert.ok(contextBytes(prompt, dir) < 400000);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('ten files each above 120000 bytes still exceed the local limit', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'local-ctx-cap-many-'));
+  const names = [];
+  for (let i = 0; i < 10; i += 1) {
+    const name = `f${i}.ts`;
+    names.push(name);
+    fs.writeFileSync(path.join(dir, name), 'y'.repeat(130000));
+  }
+  const prompt = path.join(dir, 'prompt.md');
+  fs.writeFileSync(prompt, `Scope: ${names.join(', ')}\nInspect ${names.map((n) => `\`${n}\``).join(' ')}`);
+  // contextBytes uses Scope: header; estimate uses named paths with a directory:
+  fs.mkdirSync(path.join(dir, 'src'));
+  for (const name of names) fs.writeFileSync(path.join(dir, 'src', name), 'y'.repeat(130000));
+  fs.writeFileSync(prompt, `Scope: ${names.join(', ')}\nInspect ${names.map((n) => `\`src/${n}\``).join(' ')}`);
+  assert.ok(contextBytes(prompt, dir) > 400000);
+  const estimate = estimateLocalContext(prompt, dir);
+  assert.equal(estimate.total_bytes, fs.statSync(prompt).size + 10 * 120000);
+  assert.ok(estimate.est_tokens > 230144, `estimated ${estimate.est_tokens}`);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('ten files of exactly 120000 bytes each are rejected as local_ctx_over', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'local-ctx-ten-cap-'));
+  try {
+    fs.mkdirSync(path.join(dir, 'src'));
+    const names = [];
+    for (let i = 0; i < 10; i += 1) {
+      const name = `f${i}.ts`;
+      names.push(name);
+      fs.writeFileSync(path.join(dir, 'src', name), 'y'.repeat(120000));
+    }
+    const prompt = path.join(dir, 'prompt.md');
+    fs.writeFileSync(prompt, `Inspect ${names.map((n) => `\`src/${n}\``).join(' ')}`);
+    const d = await decide({ env: readyEnv(), promptFile: prompt, cwd: dir });
+    assert.equal(d.choose, false);
+    assert.equal(d.reason, 'local_ctx_over');
+    assert.equal(d.limit, 230144);
+    assert.ok(d.est_tokens > 230144, `estimated ${d.est_tokens}`);
+    assert.ok(Array.isArray(d.files));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('raising local_context_tokens lets the f53c prompt pass the estimate', async () => {
@@ -1219,6 +1280,16 @@ test('model allowlist: exact case-insensitive match, missing name is out', () =>
   assert.equal(modelInAllowlist(allow, 'qwen4'), false);
   assert.equal(modelInAllowlist(allow, ''), false);
   assert.equal(modelInAllowlist(allow, undefined), false);
+});
+
+test('effectiveCap takes the smaller of gateway max and published max_concurrency', () => {
+  const { effectiveCap } = require('./local-impl-slot');
+  assert.equal(effectiveCap(14, 10), 10); // gateway 14, list 10 -> 10 (used 10 is full)
+  assert.equal(effectiveCap(8, 10), 8); // gateway 8, list 10 -> 8
+  assert.equal(effectiveCap(14, null), 14); // only gateway
+  assert.equal(effectiveCap(null, 10), 10); // only list
+  assert.equal(effectiveCap(null, null), null);
+  assert.equal(effectiveCap('14', 10), 10); // non-integer gateway ignored
 });
 
 test('chooseEndpoint filters a served model outside AUTOPILOT_LOCAL_MODEL_ALLOW', async () => {

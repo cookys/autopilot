@@ -1062,11 +1062,13 @@ chmod +x "$FAKE_DIR/fleet"
 printf '%s\n' '[{"task_id":"01AAAAAAAAAAAAAAAAAAAAAAAA","state":"open","title":"one","refill_ok":true},{"task_id":"01BBBBBBBBBBBBBBBBBBBBBBBB","state":"open","title":"two","refill_ok":true},{"task_id":"01CCCCCCCCCCCCCCCCCCCCCCCC","state":"open","title":"three","refill_ok":true}]' > "$FAKE_DIR/queue"
 # ---- segment (4): a >300KB unmarked queue exits early with one node child and no scan ----
 # Old argv delivery hit E2BIG on a real-sized queue and fell back to the full scan. The
-# fake fleet logs every call; the board and git wrappers log any scan. Empty list + no
-# refill_ok field => no marked ticket: no task show, no approvals, no lock/board/git scan.
-LQ_DIR="$TEST_TMP/large-queue"; mkdir -p "$LQ_DIR/gitbin"
+# fake fleet logs every call; the board and git wrappers log any scan. An
+# unreadable list (a directory at the list path) suppresses the default, so
+# no refill_ok field => no marked ticket: no task show, no approvals, no
+# lock/board/git scan. (A missing list no longer early-exits: see the
+# prescan-missing-show-only case below.)
+LQ_DIR="$TEST_TMP/large-queue"; mkdir -p "$LQ_DIR/gitbin" "$LQ_DIR/refill-ok.tsv"
 export AUTOPILOT_REFILL_OK_FILE="$LQ_DIR/refill-ok.tsv"
-rm -f "$AUTOPILOT_REFILL_OK_FILE"
 node -e '
   const fs = require("fs");
   const rows = [];
@@ -1210,7 +1212,11 @@ optin_copy() { # <dir> — scratch copy of the sweep script + the lib files it r
 }
 out="$(optin_run "$SCRIPT")"; optin_rc=$?
 assert_eq "$optin_rc" '0' 'optin-absent: dry run exits 0'
-assert_contains "$out" '"no_refill_optin_skipped":1' 'optin-absent: the unmarked ticket is counted skipped'
+# A missing list now hands the unmarked row to the eligibility check (which
+# reads task show); the show row carries no cmd condition, so it is still
+# refused with no_refill_optin — but the seat is no longer early-exited.
+assert_not_contains "$out" '"no_scan":true' 'optin-absent: missing list proceeds to the eligibility check'
+assert_contains "$out" "\"id\":\"$OPTIN_TICKET\",\"reason\":\"no_refill_optin\"" 'optin-absent: unmarked ticket without a show cmd condition is refused'
 if node -e 'const j=JSON.parse(process.argv[1]); process.exit(j.candidates.some(c=>c.id===process.argv[2])?1:0)' "$out" "$OPTIN_TICKET"; then
   __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
 else
@@ -1313,6 +1319,24 @@ if node -e 'const j=JSON.parse(process.argv[1]); process.exit(j.candidates.some(
   __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
 else
   fail 'prescan-show-only: unmarked ticket with show-only cmd done_when reaches the candidates'
+fi
+# ---- prescan-missing-show-only: same, but the refill-ok.tsv does not exist ----
+# A missing list is treated like a readable one: the unmarked queue row (no
+# command of its own) is handed to the eligibility check, whose task show
+# carries the cmd condition, so the ticket is a candidate. Pre-fix the
+# prescan early-exited on `missing` unless the queue row itself had a cmd.
+MISS_TICKET=01MAF66Q4AGGJJN8P9SA8T8MHH
+MISS_DIR="$TEST_TMP/prescan-missing-show-only"; mkdir -p "$MISS_DIR"
+rm -f "$MISS_DIR/refill-ok.tsv"
+printf '%s\n' "[{\"task_id\":\"$MISS_TICKET\",\"state\":\"open\",\"priority\":\"P1\",\"title\":\"missing-list show-only cmd ticket\"}]" > "$FAKE_DIR/queue"
+make_locks 0; board_live 0
+out="$(AUTOPILOT_REFILL_OK_FILE="$MISS_DIR/refill-ok.tsv" REFILL_SWEEP_BOARD_JS="$FAKE_DIR/board.js" REFILL_SWEEP_CHECK_MERGED_JS="$FAKE_DIR/check.js" REFILL_SWEEP_REFILL_SH="$FAKE_DIR/refill" bash "$SCRIPT" --repo-root "$REPO_ROOT" --seat alpha --dry-run --json 2>"$MISS_DIR/stderr")"; miss_rc=$?
+assert_eq "$miss_rc" '0' 'prescan-missing-show-only: dry run exits 0'
+assert_not_contains "$out" '"no_scan":true' 'prescan-missing-show-only: missing list lets the unmarked row past the prescan'
+if node -e 'const j=JSON.parse(process.argv[1]); process.exit(j.candidates.some(c=>c.id===process.argv[2])?0:1)' "$out" "$MISS_TICKET"; then
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+else
+  fail 'prescan-missing-show-only: unmarked ticket with show-only cmd done_when is a candidate when the list is missing'
 fi
 # Restore the default fleet stub for the cases below.
 cat > "$FAKE_DIR/fleet" <<'FLEET'

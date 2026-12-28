@@ -464,6 +464,66 @@ test('reap --worktree keeps a named unmerged worktree', () => {
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
+test('reap --worktree with many other branches runs no branch/seat classification and no cherry or log -p for an ancestor tip', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'reap-worktree-many-'));
+  try {
+    const repo = makeRepo(root, 'develop');
+    const remote = path.join(root, 'remote.git');
+    fs.mkdirSync(remote);
+    git(remote, ['init', '--bare', '-q', '-b', 'develop']);
+    git(repo, ['remote', 'add', 'origin', remote]);
+    git(repo, ['push', '-q', 'origin', 'HEAD:refs/heads/develop']);
+    git(repo, ['fetch', '-q', 'origin']);
+    const cfg = writeConfig(root, {});
+    // A seat subtree that a full reap would classify: a named reap must not touch it.
+    const seatRoot = path.join(repo, '.git', 'autopilot', 'final-panel-seats', 'campaign-x');
+    fs.mkdirSync(seatRoot, { recursive: true });
+    fs.writeFileSync(path.join(seatRoot, 'artifact.txt'), 'x\n');
+    const named = addWorktree(repo, root, 'lane/named-many'); // at base: ancestor of develop
+    for (const b of ['lane/other-1', 'lane/other-2', 'lane/other-3']) {
+      const wt = addWorktree(repo, root, b);
+      const fname = `${b.replace(/\//g, '-')}.txt`;
+      fs.writeFileSync(path.join(wt, fname), `${b}\n`);
+      git(wt, ['add', fname]);
+      git(wt, ['-c', 'user.name=Test', '-c', 'user.email=t@t', 'commit', '-q', '-m', b]);
+    }
+    const { bin, log } = recordingGitBin(root);
+    const run = runReapRecordingGit(repo, root, ['--worktree', named, '--integration-ref', 'develop'], cfg, bin);
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(fs.existsSync(named), false, 'the named ancestor worktree is removed');
+    assert.equal(fs.existsSync(seatRoot), true, 'the seat subtree is untouched');
+    const report = JSON.parse(run.stdout);
+    assert.deepEqual(report.final_panel_seats, [], 'the seat phase does not run for a named reap');
+    const calls = parseGitCalls(log);
+    assert.equal(calls.filter((c) => c.argv.includes('for-each-ref') && c.argv.includes('refs/heads')).length, 0, `no branch classification (for-each-ref refs/heads): ${JSON.stringify(calls.filter((c) => c.argv.includes('for-each-ref')))}`);
+    assert.equal(calls.filter((c) => c.argv.includes('cherry')).length, 0, `an ancestor tip needs no git cherry: ${JSON.stringify(calls.filter((c) => c.argv.includes('cherry')))}`);
+    assert.equal(calls.filter((c) => c.argv.includes('log') && c.argv.includes('-p')).length, 0, `an ancestor tip needs no git log -p: ${JSON.stringify(calls.filter((c) => c.argv.includes('log')))}`);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('reap --worktree keeps a named dirty worktree', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'reap-worktree-dirty-'));
+  try {
+    const repo = makeRepo(root, 'develop');
+    const remote = path.join(root, 'remote.git');
+    fs.mkdirSync(remote);
+    git(remote, ['init', '--bare', '-q', '-b', 'develop']);
+    git(repo, ['remote', 'add', 'origin', remote]);
+    git(repo, ['push', '-q', 'origin', 'HEAD:refs/heads/develop']);
+    git(repo, ['fetch', '-q', 'origin']);
+    const cfg = writeConfig(root, {});
+    const named = addWorktree(repo, root, 'lane/dirty-named'); // ancestor tip, but dirty
+    fs.writeFileSync(path.join(named, 'dirty.txt'), 'dirty\n');
+    const { bin } = recordingGitBin(root);
+    const run = runReapRecordingGit(repo, root, ['--worktree', named, '--integration-ref', 'develop'], cfg, bin);
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(fs.existsSync(named), true, 'a dirty named worktree is kept');
+    assert.equal(fs.readFileSync(path.join(named, 'dirty.txt'), 'utf8'), 'dirty\n', 'dirty content is untouched');
+    const report = JSON.parse(run.stdout);
+    assert.ok(report.actions.worktrees_kept.some((k) => k.path === named && k.class === 'dirty'), JSON.stringify(report.actions.worktrees_kept));
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
 test('a representative removal never writes into an ambient XDG_RUNTIME_DIR sentinel (residued8-1224)', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'reap-xdg-sentinel-'));
   try {

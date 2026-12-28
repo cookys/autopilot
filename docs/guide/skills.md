@@ -2,13 +2,13 @@
 
 > Part of [Autopilot](../../README.md). Detail docs: [Skills](skills.md) · [Coexistence](coexistence.md) · [Configuration](configuration.md) · [Installation](installation.md) · [Architecture](../dev/architecture.md) · [Hooks](../../hooks/README.md)
 
-The full catalog of all 33 skills, the three primary cognitive modes, how skills compose, and the decision table for which to reach for.
+The full catalog of all 34 skills, the three primary cognitive modes, how skills compose, and the decision table for which to reach for.
 
 ---
 
 ## The Solution
 
-Autopilot ships **33 skills** covering lifecycle orchestration, strategic intelligence, methodology, quality gates, persistent-peer coordination, cross-harness maintenance, and fleet CLI conventions. Works standalone; coexists with the optional `superpowers` plugin (see [Superpowers Coexistence](coexistence.md)).
+Autopilot ships **34 skills** covering lifecycle orchestration, strategic intelligence, methodology, quality gates, persistent-peer coordination, cross-harness maintenance, and fleet CLI conventions. Works standalone; coexists with the optional `superpowers` plugin (see [Superpowers Coexistence](coexistence.md)).
 
 The catalog is layered by how central a skill is to the daily loop — **core** (the seven you touch on almost every task), **delegation** (the CEO autonomy ladder), and **pioneer** (specialized / lower-frequency capabilities, each with its own owner scenario). Layering is presentation only: every skill is equally installed and invocable.
 
@@ -55,6 +55,7 @@ The catalog is layered by how central a skill is to the daily loop — **core** 
 | **lead-watch** | Opt-in for leads only: go and check on the team when a report is overdue or a member idles with a ready next item (look-back time = the ticket's `next_evidence_due`, notified by fleet patrol; waiting uses notifications or `fleet watch`) | — (no equivalent) |
 | **fleet-usage** | Member edition of fleet usage: `fleet watch` (not sleep/poll), `upload` / `fetch` for large content, `task_result` for work-order hand-in, plus same-directory `messaging.md` / `decisions.md` pages; vendored for non-Claude harnesses and dispatch briefs. The PM edition (`pm-skills/fleet-pm`) is not part of this catalog | fleet plugin (Claude Code may still load the plugin copy) |
 | **profiling** | Evidence-first performance profiling (only methodology entry point in the ecosystem) | — (no superpowers equivalent) |
+| **showcase** | Publish progress tables and results for the operator to the fleet showcase shelf — one fixed URL per matter; replaces Claude Code artifacts, never starts a web server | — (no equivalent) |
 
 ---
 

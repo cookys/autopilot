@@ -61,7 +61,7 @@ function findLibDir(start) {
 const libDir = findLibDir(__dirname)
 const { hasWait, notDispatchable, pinnedToOtherSeat } = require(path.join(libDir, 'dispatch-skip.js'))
 const { refillPickSkip } = require(path.join(libDir, 'refill-pick-skip.js'))
-const { isRefillOptedIn, isLiveService } = require(path.join(libDir, 'refill-optin.js'))
+const { isLiveService, refillMark, defaultRefillEligible } = require(path.join(libDir, 'refill-optin.js'))
 
 function rowTitleReason(r) {
   const title = String(r.title || '').trim()
@@ -105,38 +105,56 @@ function eligibilityVerdict(row, ctx) {
   // mark. c.optin is { list, show } — show(row) returns the `fleet task show`
   // row when a MARKED row still needs its body for the live_service check
   // (the caller owns the I/O; null = unreadable).
-  // ctx.approvals(row) returns { status: 'ok', approvals: [...] } or
-  // { status: 'unreadable' }. Unmarked rows make no show/approvals calls.
+  // ctx.approvals(row) is informational only: called (best-effort) for marked
+  // rows, but its verdict never gates eligibility (01MATKAC9X5G9PBB9PMWDXQ44C).
+  // Unmarked rows make no show/approvals calls.
+  // The marker decision eligibility made from the QUEUE row, carried on a
+  // successful verdict so a later final gate (a spawned pinned child) reuses
+  // THIS decision instead of re-fetching the queue and falling back to the
+  // show row when that fetch fails or omits the task.
+  let decidedMark = null
   if (!c.manual) {
     if (!c.optin) return { ok: false, reason: 'no_refill_optin' } // fail closed: no opt-in evidence
-    if (!isRefillOptedIn(row, c.optin.list)) {
-      return { ok: false, reason: 'no_refill_optin' }
+    const mark = refillMark(row, c.optin.list)
+    decidedMark = mark
+    if (mark === 'out' || mark === 'weird') return { ok: false, reason: 'no_refill_optin' }
+    if (mark === 'unmarked' && (c.optin.listStatus === 'unreadable' || c.optin.listStatus === 'bad_format')) {
+      return { ok: false, reason: 'no_refill_optin' } // broken list must not swallow a `no`
     }
     let effRow = row
     let shown = null
     // The queue row carries only the title; body / done_when live in `task
     // show`. A marked row always reads `task show` when the caller provides
     // it, so the live_service and approval judgments see the full row; an
-    // unreadable or unparseable show refuses as show_unreadable.
+    // unreadable or unparseable show refuses as show_unreadable. An
+    // unmarked row reads it too, but only to judge the default: cmd
+    // done_when, no wait, not live. Without a show provider the default
+    // cannot be verified and the row stays unmarked.
     if (c.optin.show) {
       try { shown = c.optin.show(row) } catch { shown = null }
       if (!shown || typeof shown !== 'object' || Array.isArray(shown)) {
         return { ok: false, reason: 'show_unreadable' }
       }
       effRow = { ...shown, ...effRow }
+    } else if (mark === 'unmarked') {
+      return { ok: false, reason: 'no_refill_optin' }
+    }
+    if (mark === 'unmarked' && !defaultRefillEligible(row, shown, c.optin.listStatus)) {
+      return { ok: false, reason: 'no_refill_optin' }
     }
     if (typeof c.approvals === 'function') {
-      const res = c.approvals(effRow)
-      if (!res || res.status !== 'ok') return { ok: false, reason: 'approvals_unreadable' }
-      if (Array.isArray(res.approvals) && res.approvals.length > 0) {
-        return { ok: false, reason: 'has_go_approval' }
-      }
+      // Approvals are informational only (01MATKAC9X5G9PBB9PMWDXQ44C): a recorded
+      // approval is NOT a skip and an unreadable read is NOT a refusal either —
+      // the automatic refusals left are live_service / root / 金鑰 / 憑證 below.
+      // The read is still called when the caller provides it (it may record),
+      // but its verdict never gates eligibility.
+      try { c.approvals(effRow) } catch {}
     }
     // Check the queue row and `task show` separately: an empty-string or null
     // field on the queue row must not hide a live_service body from `show`.
     if (isLiveService(row) || (shown && isLiveService(shown))) return { ok: false, reason: 'live_service' }
   }
-  return { ok: true }
+  return decidedMark ? { ok: true, mark: decidedMark } : { ok: true }
 }
 
 // The stderr line the dispatch-refill entries print for one verdict. The sweep does not

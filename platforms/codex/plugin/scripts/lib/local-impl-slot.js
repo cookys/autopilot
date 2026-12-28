@@ -26,6 +26,7 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 const { configPath } = require('./config-path');
 
+const MAX_FILE_CONTEXT_BYTES = 120000;
 const DEFAULT_BYTES = 400000;
 const DEFAULT_CONTEXT_TOKENS = 262144;
 const DEFAULT_OUTPUT_RESERVE_TOKENS = 32000;
@@ -42,7 +43,7 @@ const DEFAULT_HEALTH_ENDPOINTS = Object.freeze([
   ...LOCAL_FAMILIES.map((entry) => entry.endpoint).filter((ep) => ep !== 'glm_local'),
 ]);
 
-const VALID_SIZES = Object.freeze(['XS', 'S', 'M', 'L', 'XL']);
+const VALID_SIZES = Object.freeze(['XS', 'S', 'S_compile', 'M', 'L', 'XL']);
 
 // Only a listed size participates in size-based ordering; anything else
 // (missing, L/XL, or a typo) behaves exactly as no size was given.
@@ -73,7 +74,7 @@ function modelMatchesWanted(row, wanted) {
 // no order for it leaves the list untouched.
 function reorderBySize(publishedOrder, size, orderMap) {
   const wanted = normalizeSize(size) && orderMap && typeof orderMap === 'object'
-    ? orderMap[normalizeSize(size)] : null;
+    ? (orderMap[normalizeSize(size)] || (normalizeSize(size) === 'S_compile' ? orderMap.S : null)) : null;
   if (!Array.isArray(wanted) || !wanted.length || !publishedOrder.length) return publishedOrder;
   const matched = [];
   const rest = [];
@@ -136,7 +137,7 @@ function contextBytes(promptFile, cwd) {
   try { n += fs.statSync(promptFile).size; } catch { /* missing prompt is zero */ }
   for (const rel of scopePaths(promptFile)) {
     const target = path.isAbsolute(rel) ? rel : path.resolve(cwd, rel);
-    try { n += fs.statSync(target).size; } catch { /* absent scope file counts 0 */ }
+    try { n += Math.min(fs.statSync(target).size, MAX_FILE_CONTEXT_BYTES); } catch { /* absent scope file counts 0 */ }
   }
   return n;
 }
@@ -168,7 +169,7 @@ function estimateLocalContext(promptFile, cwd) {
     if (relative.startsWith('..') || path.isAbsolute(relative)) continue;
     try {
       const stat = fs.statSync(target);
-      if (stat.isFile()) files.set(relative, { path: relative, bytes: stat.size });
+      if (stat.isFile()) files.set(relative, { path: relative, bytes: Math.min(stat.size, MAX_FILE_CONTEXT_BYTES) });
     } catch { /* missing references do not contribute */ }
   }
   // Resolve a basename only when the prompt also names one directory that contains it.
@@ -184,7 +185,7 @@ function estimateLocalContext(promptFile, cwd) {
     }
     if (matches.length === 1) {
       const target = path.resolve(cwd, matches[0]);
-      files.set(matches[0], { path: matches[0], bytes: fs.statSync(target).size });
+      files.set(matches[0], { path: matches[0], bytes: Math.min(fs.statSync(target).size, MAX_FILE_CONTEXT_BYTES) });
     }
   }
   const ordered = [...files.values()].sort((a, b) => b.bytes - a.bytes || a.path.localeCompare(b.path));
@@ -529,12 +530,12 @@ function probeLaneValue(endpoint, env = process.env) {
       for (const [key, value] of Object.entries(rec.headers)) {
         if (String(key).toLowerCase() === 'x-lane') {
           const candidate = typeof value === 'string' ? value.trim() : '';
-          if (validLaneValue(candidate)) return candidate;
+          if (validLaneValue(candidate)) return candidate.toLowerCase();
         }
       }
     }
     for (const key of ['AUTOPILOT_LANE', 'FLEET_SEAT']) {
-      if (validLaneValue(env[key])) return env[key];
+      if (validLaneValue(env[key])) return env[key].toLowerCase();
     }
     return 'autopilot';
   }
@@ -544,7 +545,7 @@ function probeLaneValue(endpoint, env = process.env) {
   // precedence; a name in neither stays unmarked.
   try {
     if (require('./published-local').isPublishedLocalEndpoint(endpoint, '', { env })) {
-      return require('./published-local').seatLaneValue(env);
+      return require('./published-local').seatLaneValue(env).toLowerCase();
     }
   } catch { /* unpublished / unreadable pool: no marking */ }
   return '';
@@ -732,6 +733,16 @@ function gatewayCapacity(eps, model) {
   }
   if (freeForCaller === 0) return { used, max, error: 'full' };
   return { used, max };
+}
+
+// Effective cap is the smaller of the gateway's live max and the published
+// list cap (row max_concurrency, else registry max_running); when only one
+// side answers, that side governs. Either side must be a safe integer >= 1.
+function effectiveCap(liveMax, listCap) {
+  const live = Number.isSafeInteger(liveMax) && liveMax >= 1 ? liveMax : null;
+  const list = Number.isSafeInteger(listCap) && listCap >= 1 ? listCap : null;
+  if (live != null && list != null) return Math.min(live, list);
+  return live ?? list;
 }
 
 function candidateCap(env, endpoint, row) {
@@ -1003,8 +1014,21 @@ async function selectByPool({ env = process.env, role, publishedOnly = false, si
   // order is re-ranked here; capacity, health and guard checks below run in
   // the new order, so a full or unavailable preferred engine falls through.
   const normSize = normalizeSize(size);
+  let engineConfig = null;
   if (normSize && publishedOrder.length) {
-    publishedOrder = reorderBySize(publishedOrder, normSize, config?.size_model_order);
+    // One entry point: seat override > dispatch_defaults > builtin size_model_order.
+    // loadModelPool is memoized, so this adds no second hub call. Falls back to the
+    // builtin order when dispatch-config cannot be read.
+    let orderMap = null;
+    try {
+      const dc = require('./dispatch-config');
+      const loaded = require('./model-pool').loadModelPool({ env });
+      const repo = dc.resolveRepo(env);
+      const picked = dc.orderForSize({ env, size: normSize, repo, poolDoc: loaded.doc });
+      if (picked.order) { orderMap = { [normSize]: picked.order }; engineConfig = { source: picked.entry.source, version: picked.entry.version, key: picked.key }; }
+    } catch { /* keep builtin order below */ }
+    publishedOrder = reorderBySize(publishedOrder, normSize, orderMap || config?.size_model_order);
+    if (!engineConfig) engineConfig = { source: 'builtin', version: null, key: `engine_by_size.${normSize}` };
   }
   // decide() asks for the published list only: with none, probe nothing (and leave the
   // round-robin state alone) so its own flow behaves exactly as before.
@@ -1124,7 +1148,7 @@ async function selectByPool({ env = process.env, role, publishedOnly = false, si
       const info = knownInfo[step.endpoint] || endpointInfo(env, step.endpoint);
       const live = await probeCandidateCapacity(info, step.endpoint, env, info.model);
       const row = publishedOrder.find((r) => r.endpoint === step.endpoint);
-      const cap = live && Number.isSafeInteger(live.max) ? live.max : candidateCap(env, step.endpoint, row);
+      const cap = effectiveCap(live && Number.isSafeInteger(live.max) ? live.max : null, candidateCap(env, step.endpoint, row));
       // Fullness rides on `error` so the filter drops the candidate while
       // keeping its real used/max on the record and in the stderr line. A
       // gateway answer without `error` but used >= max is full by the same
@@ -1195,6 +1219,7 @@ async function selectByPool({ env = process.env, role, publishedOnly = false, si
     }
     result = manifestResult;
   }
+  if (result && engineConfig) { result.engine_source = engineConfig.source; result.engine_config_version = engineConfig.version; result.engine_config_item = engineConfig.key; }
   return { result, poolDoc, publishedOrder, capacity };
 }
 
@@ -1540,6 +1565,7 @@ module.exports = {
   acquireLocalLease,
   leaseRequest,
   DEFAULT_BYTES,
+  MAX_FILE_CONTEXT_BYTES,
   LOCAL_FAMILIES,
   DEFAULT_HEALTH_ENDPOINTS,
   namesFamily,
@@ -1548,6 +1574,7 @@ module.exports = {
   chooseEndpoint,
   parseModelAllowlist,
   modelInAllowlist,
+  effectiveCap,
   selectByPool,
   probeLocalHealth,
   probeLaneValue,
@@ -1556,5 +1583,7 @@ module.exports = {
   switchCandidate,
   candidateStateFromSlotsDoc,
   freeFromSlotsDoc,
+  slotsFromCmd,
+  slotsFromHttp,
   runSlotsCmd,
 };

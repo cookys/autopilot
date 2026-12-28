@@ -439,7 +439,7 @@ function isInCodePublishedLocalModel(endpoint, model, opts = {}) {
 function seatLaneValue(env = process.env) {
   for (const key of ['AUTOPILOT_LANE', 'FLEET_SEAT']) {
     const v = env && env[key];
-    if (typeof v === 'string' && LANE_VALUE_RE.test(v) && v !== '.' && v !== '..') return v;
+    if (typeof v === 'string' && LANE_VALUE_RE.test(v) && v !== '.' && v !== '..') return v.toLowerCase();
   }
   return 'autopilot';
 }

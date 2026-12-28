@@ -50,11 +50,10 @@ const CLASS_ORDER = ['safety', 'consistency', 'backlog'];
 
 // Registration order = hooks/hooks.json order of the argv stems = this order (check-hook-inventory reads this literal
 // and verifies it). Class order is the merge order: safety (a leak/forgery/credential class) first, then consistency
-// (state of the work and the reply), then backlog (M1: pm-backlog-stop-gate; it must stay last).
+// (state of the work and the reply), then backlog.
 const MEMBERS = [
   'native-msg-record', // safety
-  'redo-on-reject', 'askpm-remind', 'context-land-gate', 'per-turn-gate', 'pm-p0-stop-gate', // consistency
-  'pm-backlog-stop-gate', // backlog (M1): must stay last
+  'redo-on-reject', 'askpm-remind', 'context-land-gate', 'per-turn-gate', // consistency
 ];
 // timeoutMs mirrors the member's former hooks.json timeout (R8 caps the fleet-reading members at 3 s: their own fleet budget is 1 s).
 const META = {
@@ -63,10 +62,6 @@ const META = {
   'askpm-remind': { cls: 'consistency', timeoutMs: 5000 },
   'context-land-gate': { cls: 'consistency', timeoutMs: 5000 },
   'per-turn-gate': { cls: 'consistency', timeoutMs: 60000 },
-  // requireEvidence: these two judge hub state only. They are hint-only on Stop; should one ever block again, the
-  // block must cite a read of the last 60 s or it is allowed as unknown.
-  'pm-p0-stop-gate': { cls: 'consistency', timeoutMs: 3000, requireEvidence: true },
-  'pm-backlog-stop-gate': { cls: 'backlog', timeoutMs: 3000, requireEvidence: true },
 };
 const MEMBER_TABLE = MEMBERS.map((stem) => ({ stem, ...META[stem] }));
 
@@ -570,7 +565,7 @@ async function run(stdinText, opts = {}) {
     // Members are separate parallel processes; resolve the seat once here so they all hit the identity cache (success or failure) instead of each asking the courier.
     // Skipped when the env already names the seat (members read it from there) or the hub breaker is not closed; the cap is the
     // per-read hub cap (200 ms), not a fixed 1.5 s, so a hung hub costs a Stop at most one short read before the breaker opens (R8).
-    // One shared cold-read deadline for all Stop reminder members (pm-p0-stop-gate, pm-backlog-stop-gate) so a slow hub
+    // One shared cold-read deadline for all Stop reminder members so a slow hub
     // costs the Stop at most one short cold-read slice instead of 1 s per reminder.
     const tri = require('./lib/tri-state.js');
     const reminderEnv = env[tri.STOP_REMINDER_DEADLINE_ENV]

@@ -8,16 +8,23 @@
  * Engine header `(intentional: <why>)`, which the guard then allows silently. No human
  * dialog either way (owner ruling 2026-09-06: the ask dialog blocked the session; the
  * agent should judge). Worker-level default (2026-11, was "deny" in v2.36.2): when `model`
- * is omitted the dispatch is ALLOWED and rewritten via `hookSpecificOutput.updatedInput`
- * to model "sonnet" (every other tool_input field verbatim), with one advisory line
- * 預設 worker 等級 sonnet (stderr + additionalContext) — a subagent that does not name a
- * model runs at worker level; local or non-Claude seats inherit their main model instead. `mode: ask`
+ * is omitted the role file for the `subagent_type` is consulted first (project,
+ * then user-level `$CLAUDE_CONFIG_DIR/agents` / `$HOME/.claude/agents`, then the
+ * plugin `agents/`); a `model:` there is used as-is, and only when no role file
+ * declares one is the dispatch ALLOWED and rewritten via
+ * `hookSpecificOutput.updatedInput` to model "sonnet" (every other tool_input
+ * field verbatim), with one advisory line `沒填 model、角色檔也沒寫 → 換成 sonnet（預設
+ * worker 等級）` (stderr + additionalContext + top-level `systemMessage`) — a
+ * subagent that does not name a model runs at worker level; local or non-Claude
+ * seats inherit their main model instead. `mode: ask`
  * opts back into the interactive dialog for guarded engines.
  * An opus/fable dispatch (any alias the cost-line normaliser recognises, see
  * isOpusFableModel) is allowed on that model only when the brief's first 8 lines carry a
  * non-empty `Model-Reason: <why>` line; when that is the only thing missing the dispatch
  * is allowed with `model` rewritten to "sonnet" via hookSpecificOutput.updatedInput (every
- * other tool_input field verbatim) plus one advisory line naming the original model. Any
+ * other tool_input field verbatim) plus one advisory line in the change-line shape
+ * `原本 <原模型> → 換成 sonnet（缺 Model-Reason）；真的需要 <原模型> 就在前 8 行加 Model-Reason: <原因> 重派`
+ * (stderr + additionalContext + top-level `systemMessage`). Any
  * other pending deny reason still denies the whole dispatch; non-Claude chairs are never
  * downgraded to sonnet, and mode: ask and mode: warn are unchanged. The Model-Reason line also
  * acknowledges the guarded-engine check (like `(intentional: …)` — which alone no longer
@@ -116,6 +123,14 @@ function mainSeatIsNonClaude() {
   } catch {
     return false;
   }
+}
+// Claude-family model names (alias or full id) that a local/non-Claude seat cannot run:
+// agents/*.md frontmatter or an explicit model: of one of these must not pin the subagent.
+// Aliases match EXACTLY — a local model merely NAMED like one (sonnet-local) is not Claude;
+// full Claude ids carry the claude- prefix (same convention as checkOverloadedClaudeMechanical).
+function isClaudeFamilyModel(m) {
+  const s = String(m || '').trim().toLowerCase();
+  return s === 'sonnet' || s === 'opus' || s === 'haiku' || s === 'fable' || s.startsWith('claude-');
 }
 const SETS_MANAGED_MARKER_RE = /session-mode(?:\.js)?\s+set\s+--level\s+l[56]\b/;
 // Rails the l5/l6 marker refuses unless strict: dispatch-author (and dispatch-consult /
@@ -319,10 +334,6 @@ function parseFrontmatterName(markdown) {
   return parseFrontmatterField(markdown, 'name');
 }
 
-const BUILTIN_SUBAGENT_TYPES = new Set([
-  'general-purpose', 'claude', 'Explore', 'Plan', 'fork', 'statusline-setup', 'claude-code-guide', 'web-fetch',
-]);
-
 function readAgentFile(filePath) {
   try {
     return fs.readFileSync(filePath, 'utf8');
@@ -376,7 +387,7 @@ function ancestorDirs(cwd) {
   }
 }
 
-function resolveAgentFrontmatterModel(subagentType, cwd) {
+function resolveAgentFrontmatterModel(subagentType, cwd, env = process.env) {
   const rawType = String(subagentType || '').trim();
   if (!rawType) return { model: '', found: false, searchable: false };
   const agentName = rawType.includes(':') ? rawType.split(':').pop().trim() : rawType;
@@ -390,6 +401,11 @@ function resolveAgentFrontmatterModel(subagentType, cwd) {
       dirs.push(path.join(ancestor, 'agents'));
     }
   }
+  // User-level agents ($CLAUDE_CONFIG_DIR/agents, else $HOME/.claude/agents) sit
+  // above the plugin's own agents/ but below project-level ones, matching
+  // Claude Code's agent precedence: a user role file wins over a plugin one.
+  const configDir = String(env.CLAUDE_CONFIG_DIR || '').trim() || path.join(String(env.HOME || os.homedir()), '.claude');
+  dirs.push(path.join(configDir, 'agents'));
   const pluginRoot = path.resolve(__dirname, '..');
   dirs.push(path.join(pluginRoot, 'agents'));
 
@@ -860,13 +876,20 @@ function briefEngineHeaderModel(prompt) {
   return '';
 }
 
-function missingReasonDowngradeLine(modelRaw, prompt) {
+function missingReasonDowngradeLine(modelRaw, prompt, invalidReason = false) {
   const engine = briefEngineHeaderModel(prompt);
   const note = engine && isOpusFableModel(engine)
     ? `（brief 內文 Engine: 標頭仍寫 ${engine}，內文不改）`
     : '';
-  return `沒寫 Model-Reason，已改用 sonnet；真的需要 ${modelRaw} 就在前 8 行加 Model-Reason: <原因> 重派${note}`;
+  if (invalidReason) return `Model-Reason 類別不符，已改用 sonnet；可用：設計、取捨、根因（同一問題兩次沒修好）、操作員指定${note}`;
+  return `原本 ${modelRaw} → 換成 sonnet（缺 Model-Reason）；真的需要 ${modelRaw} 就在前 8 行加 Model-Reason: <原因> 重派${note}`;
 }
+
+// Every real model change (missing-Model-Reason downgrade, worker default, role
+// file present but no model) prints one line in this shape — what it was, what
+// it became, why — on stderr and in additionalContext, and also as the top-level
+// stdout `systemMessage`. No change => no line, output unchanged.
+const WORKER_DEFAULT_CHANGE_LINE = '沒填 model、角色檔也沒寫 → 換成 sonnet（預設 worker 等級）';
 
 // Trio Claude-family seats are dispatched by the chair Agent tool. The `trio-seat:`
 // marker is caller-controlled, so it never substitutes for Model-Reason.
@@ -1098,7 +1121,14 @@ try {
     if (advisories.length > 0) {
       const msg = advisories.join('\n');
       process.stderr.write(msg + '\n');
-      process.stdout.write(`${JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', ...(updatedInput ? { updatedInput } : {}), additionalContext: msg } })}\n`);
+      // A missing-Model-Reason downgrade is a real model change: surface its
+      // line as the top-level systemMessage too (stderr/additionalContext
+      // already carry it). No downgrade => no systemMessage, output unchanged.
+      const changeLine = downgradedInput ? advisories.find((line) => line.startsWith('原本 ')) : undefined;
+      process.stdout.write(`${JSON.stringify({
+        ...(changeLine ? { systemMessage: changeLine } : {}),
+        hookSpecificOutput: { hookEventName: 'PreToolUse', ...(updatedInput ? { updatedInput } : {}), additionalContext: msg },
+      })}\n`);
     }
     process.exit(0);
   };
@@ -1152,22 +1182,20 @@ try {
     if (mainSeatIsNonClaude()) {
       recordAgentDispatchUsage(input, toolInput, promptAbsent, null);
       advisories.push('預設 worker 等級 inherit（主席是本地／非 Claude 模型）');
-      exitAllow();
+      const pinMsg = advisories.join('\n');
+      process.stderr.write(pinMsg + '\n');
+      process.stdout.write(`${JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', updatedInput: { ...toolInput, model: 'inherit' }, additionalContext: pinMsg } })}\n`);
+      process.exit(0);
     }
     recordAgentDispatchUsage(input, toolInput, promptAbsent, 'sonnet', routed && routed.route);
-    const subagentTypeRaw = String(toolInput.subagent_type || '').trim();
-    const agentNameForMessage = subagentTypeRaw.includes(':')
-      ? subagentTypeRaw.split(':').pop().trim()
-      : subagentTypeRaw;
-    if (subagentTypeRaw && (agentLookup.searchable || agentLookup.unsafe) && !agentLookup.found
-      && !BUILTIN_SUBAGENT_TYPES.has(subagentTypeRaw)) {
-      advisories.push(`找不到角色檔 ${agentNameForMessage}，改用 sonnet`);
-    } else {
-      advisories.push('預設 worker 等級 sonnet');
-    }
+    // Any model-less dispatch that lands on the sonnet default (role file found
+    // without a model, role file missing, built-in type, unsafe name) is a real
+    // change from "no model": one unified line, whichever case it was.
+    advisories.push(WORKER_DEFAULT_CHANGE_LINE);
     const msg = advisories.join('\n');
     process.stderr.write(msg + '\n');
     process.stdout.write(`${JSON.stringify({
+      systemMessage: WORKER_DEFAULT_CHANGE_LINE,
       hookSpecificOutput: {
         hookEventName: 'PreToolUse',
         updatedInput: routed || { ...toolInput, model: 'sonnet' },
@@ -1177,8 +1205,24 @@ try {
     process.exit(0);
   }
 
-  if (mainSeatIsNonClaude() && (/^(sonnet|opus|haiku)$/.test(model) || /^claude-/.test(model))) {
-    advisories.push(`本地模型席指定了 Claude 模型 ${modelRaw}，會用 Claude 額度`);
+  // Local/non-Claude seat (mainSeatIsNonClaude): a Claude-family model — explicit or
+  // from agents/*.md frontmatter — cannot run there. Rewrite it to `inherit` (the seat's
+  // own main model) instead of only warning, and skip the Claude-only opus/fable and
+  // guarded-engine gates. Claude seats never reach this block.
+  if (mainSeatIsNonClaude() && isClaudeFamilyModel(modelRaw)) {
+    const promptLocal = typeof toolInput.prompt === 'string' ? toolInput.prompt : '';
+    checkMechanicalReroute(input, toolInput, promptLocal);
+    checkReadonlyRoleShadow(toolInput, promptLocal);
+    checkBriefSizeUsedByStages(config, promptLocal, advisories);
+    checkReportCapRule(promptLocal, advisories, input);
+    applyCpRoute(promptLocal, 'inherit', advisories, config.mode);
+    flushDenials();
+    recordAgentDispatchUsage(input, toolInput, promptLocal, null);
+    advisories.push(`本地模型席：子代理模型 ${modelRaw} 改用 inherit（主模型）`);
+    const localMsg = advisories.join('\n');
+    process.stderr.write(localMsg + '\n');
+    process.stdout.write(`${JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', updatedInput: { ...toolInput, model: 'inherit' }, additionalContext: localMsg } })}\n`);
+    process.exit(0);
   }
 
   const promptRaw = typeof toolInput.prompt === 'string' ? toolInput.prompt : '';
@@ -1211,6 +1255,9 @@ try {
     ? modelReasonFromBrief(promptRaw)
     : null;
 
+  const brainReasonValid = brainReason !== null && (!/(?:^|-)opus(?:-|@|$)/i.test(modelRaw)
+    || /^(?:設計|design|取捨|tradeoff|根因|root-cause|操作員指定|operator)/i.test(brainReason));
+
   // guarded models check (decided here so the ledger knows which model will run)
   const isPlan = toolInput.mode === 'plan';
   const effectiveGuarded = isPlan
@@ -1219,13 +1266,13 @@ try {
   const hit = effectiveGuarded.some((token) => model.includes(token));
   const acknowledged = firstLine !== null
     && /^Engine:/.test(firstLine)
-    && (INTENTIONAL_RE.test(firstLine) || brainReason !== null);
+    && (INTENTIONAL_RE.test(firstLine) || brainReasonValid);
 
   // Missing Model-Reason only: downgrade to sonnet via updatedInput on the allow path — and
   // only in a mode that blocks (remind, the default). Any other pending denial keeps the whole
   // dispatch denied; mode: ask, mode: warn (remind-only: the original model proceeds) and
   // non-Claude chairs keep their existing rule and are never rewritten to sonnet.
-  const downgraded = brainReason === null
+  const downgraded = !brainReasonValid
     && isOpusFableModel(modelRaw)
     && config.mode !== 'ask'
     && config.mode !== 'warn'
@@ -1235,20 +1282,20 @@ try {
   if (isOpusFableModel(modelRaw)) {
     // The implementer route's rewrite applies only on the allow path (exitAllow); a deny or a
     // guarded warn/ask exit leaves the requested model.
-    const runsRouted = routed && brainReason !== null && (!hit || (config.mode === 'remind' && acknowledged));
+    const runsRouted = routed && brainReasonValid && (!hit || (config.mode === 'remind' && acknowledged));
     const brainDenied = denials.length > 0;
     recordBrainTierDispatch(
       input,
       promptRaw,
       brainDenied ? modelRaw : (runsRouted ? routed.model : modelRaw),
       brainReason,
-      downgraded ? false : (brainDenied ? false : (brainReason !== null ? config.mode !== 'ask' : config.mode === 'warn')),
+      downgraded ? false : (brainDenied ? false : (brainReasonValid ? config.mode !== 'ask' : config.mode === 'warn')),
       downgraded ? 'sonnet' : null,
     );
-    if (brainReason === null) {
+    if (!brainReasonValid) {
       if (downgraded) {
         downgradedInput = routed ? { ...routed, model: 'sonnet' } : { ...toolInput, model: 'sonnet' };
-        advisories.push(missingReasonDowngradeLine(modelRaw, promptRaw));
+        advisories.push(missingReasonDowngradeLine(modelRaw, promptRaw, brainReason !== null));
       } else {
         handleDeny(
           `dispatch-model-guard: model '${modelRaw}' (opus/fable) requires its justification — add a non-empty `

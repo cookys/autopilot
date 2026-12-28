@@ -224,7 +224,10 @@ else
   out9g="$(PATH="$GIT_STUB_DIR:$PATH" timeout "$OUTER9" bash "$SCRIPT" --seat "ns/courier/test--claude" --repo-root "$WORK" 2>&1)"; rc9g=$?
   t9=$((SECONDS - t9s))
   assert_eq "$rc9g" "0" "case9: GREEN — the real script finishes despite the wedged check"
-  assert_eq "$out9g" "refill: none" "case9: GREEN — a wedged candidate is skipped, so none is startable"
+  # The wedged candidate is skipped WITH its reason (the merged-check tail names
+  # its verdict), then `refill: none`: two lines, skip first.
+  assert_eq "$out9g" "refill: skip task=$ID_B reason=merged_check_unreadable
+refill: none" "case9: GREEN — a wedged candidate is skipped with its reason, so none is startable"
   # The reading must sit in [N, N+2] — NOT pinned at the literal N: `$SECONDS` around
   # `timeout N` is N or N+1 (the wall clock can tick once more before the assertion reads it),
   # and N+2 leaves one second of slack for process-start overhead. A hardcoded green value

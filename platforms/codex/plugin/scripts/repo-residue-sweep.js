@@ -533,6 +533,12 @@ function stablePatchId(repo, sha) {
 // The per-commit accounting is NOT such a guard: a squash re-land has N branch commits against one
 // target commit, so there is nothing to pair, and an empty report must not read as "not landed".
 function isIntegrated(repo, ref, integrationSha) {
+  // Ancestor fast-path: a tip that is already an ancestor of the integration
+  // ref is integrated by definition. Answering here keeps the cherry / log -p
+  // patch-equivalence machinery (merged-status) out of the common case — a
+  // named `reap --worktree` on a landed tree must not pay for it. A git
+  // failure (null) falls through: merged-status then reports 'unknown'.
+  if (isAncestor(repo, ref, integrationSha) === true) return { integrated: true, basis: 'ancestor' };
   const verdict = mergedStatus.isMerged(repo, ref, integrationSha);
   if (verdict.how === 'unknown') return null; // git could not answer: the unverifiable outcome
   if (!verdict.merged) return { integrated: false };
@@ -3699,7 +3705,7 @@ function main() {
   // After expiry the remaining expensive phases do not start: seat classification, the campaign
   // journal and cache reads, dispatch partitioning. They can only delay the partial report past the
   // bound, so the run finalizes with the completed data and empty defaults for what did not run.
-  const seats = !(deadline && deadline.over()) ? classifyFinalPanelSeats(mainPath, worktrees, o.olderThanDays) : { rows: [] };
+  const seats = (!namedReap && !(deadline && deadline.over())) ? classifyFinalPanelSeats(mainPath, worktrees, o.olderThanDays) : { rows: [] };
   const partial = Boolean(deadline && deadline.over());
   const report = { command: o.cmd, repo: mainPath, integration_ref: reportedRef, integration_sha: integrationSha.out, worktrees, branches, final_panel_seats: seats.rows, summary: { worktrees: count(worktrees, 'class'), branches: count(branches, 'class'), final_panel_seats: count(seats.rows, 'class') } };
   if (partial) report.partial = true;
@@ -3968,7 +3974,7 @@ function main() {
   }
   report.actions = actions;
   const after = classifyWorktrees(mainPath, mainPath, integrationSha.out, null, onlyWt.length > 0 ? new Set(onlyWt) : null);
-  report.after = { worktrees: count(after, 'class'), final_panel_seats: count(classifyFinalPanelSeats(mainPath, after, o.olderThanDays).rows, 'class'), branches: onlyWt.length > 0 ? {} : count(classifyBranches(mainPath, listWorktrees(mainPath).map((w) => ({ branch: w.branch, path: path.resolve(w.path) })), integrationSha.out, integrationBranch), 'class') };
+  report.after = { worktrees: count(after, 'class'), final_panel_seats: onlyWt.length > 0 ? {} : count(classifyFinalPanelSeats(mainPath, after, o.olderThanDays).rows, 'class'), branches: onlyWt.length > 0 ? {} : count(classifyBranches(mainPath, listWorktrees(mainPath).map((w) => ({ branch: w.branch, path: path.resolve(w.path) })), integrationSha.out, integrationBranch), 'class') };
   writeStdout(`${JSON.stringify(report)}\n`);
   const leftover = actions.worktrees_kept.filter((k) => ['missing-dir', 'clean-integrated'].includes(k.class) || (onlyWt.length > 0 && k.class === 'busy'))
     .concat(actions.final_panel_seats_kept.filter((k) => /^reap (failed|refused)/.test(k.why)));

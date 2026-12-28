@@ -113,7 +113,7 @@ import { askBandRows, openAskRows, MAX_OPEN_ITEMS } from './askband'
 import { isCardExpired, offerTodo, pickIndex, pickKeys, PICK_KEYS, sortDecideCards, V74_PAGES } from './v74/contract'
 import type { CardNav, DecideCard, PmStatus, TodoCard, V74Ctx } from './v74/contract'
 import { v74Keylog } from './v74/keylog'
-import { frameHeight } from './pages/frame'
+import { frameHeight, wheelPendingList } from './pages/frame'
 import type { PageId } from './pages/frame'
 import { FOLD_AT, rowsOf as fleetRowsOf } from './pages/fleet'
 import { DEFAULT_REVIEW_VIEW } from './pages/review'
@@ -2916,7 +2916,7 @@ export async function startLive($: EngineInterface): Promise<void> {
   pageView = {}
   const savedStyle = await $.store.get('decide.style').catch(() => undefined)
   decideLocal = { cursor: NO_NAV.cursor, folded: NO_NAV.folded, textMode: NO_NAV.textMode, textBuf: NO_NAV.textBuf, opt: NO_NAV.opt, style: savedStyle === 'C' ? 'C' : 'D', bgOpen: false, compactExpanded: false, tab: 'card' }
-  Object.assign(pendingScroll, { list: newScroll(), detail: newScroll(), cursor: '' })
+  Object.assign(pendingScroll, { list: newScroll(), detail: newScroll(), cursor: '', wheeled: false, panelRows: undefined })
   const navRaw = await $.store.get('live.nav:' + (await $.session.cwd())).catch(() => undefined)
   const savedNav = parseSavedNav(navRaw)
   if (savedNav !== null) {
@@ -3833,6 +3833,11 @@ export function registerLive(on: Parameters<Register>[0]): void {
   // All live and console tabs share the bottom window; scroll keys move its
   // offset. A host without a frame still receives the event through next(e).
   on('ui.scroll', { component: 'Pane', requestId: PANE_ID }, ($, e, next) => {
+    if (panePage === 'decide' && typeof e.by === 'number' && wheelPendingList(pendingScroll, e.by)) {
+      void saveNav($)
+      void $.ui.invalidate('ui.render')
+      return {}
+    }
     if (typeof e.by === 'number' && scrollBody($, e.by)) return {}
     return scrollHook(decideScroll, e, next, () => { void $.ui.invalidate('ui.render') })
   })
@@ -3862,6 +3867,12 @@ async function paneTree($: EngineInterface, e: { props: any; surface: string }, 
   const v74 = legacy ? undefined : await v74CtxOf($, boxRows !== null)
   const askRowsRaw = asksFeed.rows()
   if (panePage === 'decide' || paneTab === 'decide') noteTakenSeen(decideState) // rule 6: this draw shows the notices
+  // panrows1-1227: the dock's rows are `e.props.scroll?.bodyRows` itself, re-read on every ui.render —
+  // the next draw follows when the host grows the dock. The `?? 24` in the `rows:` below fires only on
+  // first paints where the host has not passed `scroll` yet: the page draws 24 rows then, and the
+  // program holds no other value for the dock's own height. The band box (boxRows path) is a different
+  // surface — its rows are e.props.maxRows - 1 (at most half the terminal); the 11-row five-card repro
+  // is that surface, never producible by the dock path from a 40-row host value.
   const tree = Pane(
     $.ui.resolve(e), snapshot, paneTab, (t: PaneTab) => { void paneTabPress($, t, legacy) }, tr, e.props.bodyColumns,
     () => { paneTab = nextTab(paneTab); panePage = pageOfTab(paneTab); $.ui.invalidate('ui.render') },

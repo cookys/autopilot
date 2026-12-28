@@ -1,0 +1,89 @@
+{
+  "plan": "autopilot:project/plans/2026-12-28-hookfold5.md@199b03095b23b67b9c75f197db971fa2bc88d61b#hookfold5",
+  "plan_base_sha": "199b03095b23b67b9c75f197db971fa2bc88d61b",
+  "trio_artifact": "trio-hookfold5.json",
+  "pm_ruling": "01MAXNGTNY3G6QKD2N6NY2R4R3",
+  "note": "手動收據（PM 裁定，只限本次）。第一輪 9685e9290 由 glimmer-1.5 寫（run hetero-1798428003-3874048-2c06，該輪驗證紅）；之後由 GLM-5.3-Flash 補（run hetero-1798429713-2731132-5e3d、hetero-1798430883-1789925-0cf7，最後版本是後者）。codex gpt-6.1-terra 對最終差異 SHIP-AS-IS。",
+  "impl_review": {
+    "reviewer": "codex/gpt-6.1-terra",
+    "verdict": "implements",
+    "mechanism_id": "hookfold5",
+    "source_verdict": "SHIP-AS-IS",
+    "source_head_sha": "694719f1034c718116ad64162ec56021b0248e56",
+    "review_verbatim": {
+      "runner": "codex",
+      "model": "gpt-6.1-terra",
+      "status": "reviewed",
+      "verdict": "SHIP-AS-IS",
+      "findings": "none",
+      "findings_list": [],
+      "no_finding_proof": "checked=the real-child timeout test and the shortened-cap injection; evidence=the first child prints before waiting 20 seconds, the test requires its timeout diagnostic and all three outputs within 10 seconds, and removing the spawn timeout would make those assertions fail; conclusion=no in-scope code defect is apparent from the diff; execution and the requested red/green and sync results were not supplied for review",
+      "raw_log": "/fast/seats-user/seat-tmp/autopilot--claude/autopilot-dispatch-runs/review-logs/dispatch-review-log-LgXABW",
+      "error": null,
+      "usage": null,
+      "frame_closed_by": "end-marker",
+      "claude_home_deny_hits": 0,
+      "diff_sha256": "0421abcd1f0920787757394705228bddb77fadb6c31ca1ca6f9eff755bf7d611",
+      "head_sha": "694719f1034c718116ad64162ec56021b0248e56",
+      "read_sha": "694719f1034c718116ad64162ec56021b0248e56",
+      "served_model": null
+    },
+    "policy_version": 2
+  },
+  "files": [
+    {
+      "path": "hooks/awaiting-owner.js",
+      "mode": "100755",
+      "before": "08f4c4595016e30c0cb4e284de253df8a85a46c3",
+      "after": "fe749acda940d3921ae0656a73c5ce02a00782ba"
+    },
+    {
+      "path": "hooks/hooks.json",
+      "mode": "100644",
+      "before": "1f80e969386778fa4fc04d72cc858be154c8e81e",
+      "after": "bf644f005aa4d720f19bedc059d1671eeaa887ea"
+    },
+    {
+      "path": "hooks/lease-progress-emit.js",
+      "mode": "100644",
+      "before": "98a62d34b8b743dd8df5a11da1d9a9790b9bc7c2",
+      "after": "40802ef8073ca5734775508e1b2a4cadf0ef7cc5"
+    },
+    {
+      "path": "hooks/subagent-refill.js",
+      "mode": "100644",
+      "before": "b56524a527a4528c3e14a8c16e90739fe8ce28c8",
+      "after": "fcfee1b7928efa88e0f5bccf11d3998e92ea7d18"
+    },
+    {
+      "path": "hooks/subagent-start-chain.js",
+      "mode": "100644",
+      "before": null,
+      "after": "53d5efdbdbd813a3f18f6661b3dc6740322b7540"
+    },
+    {
+      "path": "scripts/check-hook-inventory.js",
+      "mode": "100755",
+      "before": "63d1a381b68879b4ac8d6d823a8d0801f0944cd8",
+      "after": "428637badbacb63bc532b7ea6a24efa7bbdeeb4d"
+    },
+    {
+      "path": "scripts/hook-harness-matrix.js",
+      "mode": "100644",
+      "before": "7b66294400b5c99ab476a08845f0bd8b813851b6",
+      "after": "6e34fb3db2146a34448a1d4b6052dfa594f571f2"
+    },
+    {
+      "path": "scripts/lib/chain-command.js",
+      "mode": "100644",
+      "before": "ca84b6be80427c732b691eb908a3c4819067fe07",
+      "after": "4cdf5b73ed3be3d8a1a787f1b9fd4e2bc5deca55"
+    },
+    {
+      "path": "scripts/lib/repo-layout.js",
+      "mode": "100644",
+      "before": "29c9fd368916f008eb76035e5ddb0e2cda1f8303",
+      "after": "9aa1a4c1f48a6ec37b680832a568742b2dd7d04c"
+    }
+  ]
+}

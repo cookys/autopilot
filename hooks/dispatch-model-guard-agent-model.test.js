@@ -30,18 +30,29 @@ function runGuard(payload, env = {}) {
   ]) {
     delete inherited[key];
   }
-  const res = spawnSync(process.execPath, [HOOK_PATH], {
-    input: JSON.stringify(payload),
-    encoding: 'utf8',
-    env: {
-      ...inherited,
-      AUTOPILOT_DISPATCH_MODEL_GUARD_MODE: '',
-      AUTOPILOT_MECHANICAL_REROUTE: 'off',
-      AUTOPILOT_FLEET_TASK: '01M7ZDSR7X7C6GVSB6T3Q6YC3G',
-      AUTOPILOT_PARENT_RUN_ID: 'test-parent-run', // a child run is not re-gated on the live state of a real fleet task
-      ...env,
-    },
-  });
+  // The guard now also searches the user-level agents dir ($CLAUDE_CONFIG_DIR/agents,
+  // else $HOME/.claude/agents): pin an empty home unless the caller supplied one,
+  // so a real config dir can never shadow these fixtures.
+  const tmpHome = env.HOME ? null : fs.mkdtempSync(path.join(os.tmpdir(), 'dmg-agent-home-'));
+  let res;
+  try {
+    res = spawnSync(process.execPath, [HOOK_PATH], {
+      input: JSON.stringify(payload),
+      encoding: 'utf8',
+      env: {
+        ...inherited,
+        AUTOPILOT_DISPATCH_MODEL_GUARD_MODE: '',
+        AUTOPILOT_MECHANICAL_REROUTE: 'off',
+        AUTOPILOT_FLEET_TASK: '01M7ZDSR7X7C6GVSB6T3Q6YC3G',
+        AUTOPILOT_PARENT_RUN_ID: 'test-parent-run', // a child run is not re-gated on the live state of a real fleet task
+        ...env,
+        HOME: env.HOME || tmpHome,
+        CLAUDE_CONFIG_DIR: env.CLAUDE_CONFIG_DIR || (tmpHome ? path.join(tmpHome, '.claude') : inherited.CLAUDE_CONFIG_DIR),
+      },
+    });
+  } finally {
+    if (tmpHome) fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
   let json = null;
   const stdout = (res.stdout || '').trim();
   if (stdout) {
@@ -97,7 +108,34 @@ test('opus/fable Model-Reason check downgrades frontmatter opus to sonnet when n
     assert.notEqual(res.json?.hookSpecificOutput?.permissionDecision, 'deny');
     assert.equal(res.json?.hookSpecificOutput?.updatedInput?.model, 'sonnet');
     assert.equal(res.json?.hookSpecificOutput?.updatedInput?.prompt, 'Engine: opus (intentional: test)\nReview this.');
-    assert.match(res.json?.hookSpecificOutput?.additionalContext || '', /真的需要 opus 就在前 8 行加 Model-Reason/);
+    assert.match(res.json?.hookSpecificOutput?.additionalContext || '', /原本 opus → 換成 sonnet（缺 Model-Reason）/);
+    assert.equal(res.json?.systemMessage, res.json?.hookSpecificOutput?.additionalContext?.split('\n').find((l) => l.startsWith('原本 opus →')));
+    assert.match(res.stderr, /原本 opus → 換成 sonnet（缺 Model-Reason）/);
+  } finally {
+    fs.rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test('opus/fable Model-Reason downgrade keeps the Engine: header note in the change line', () => {
+  const cwd = makeTree({
+    '.git/HEAD': 'ref: refs/heads/develop\n',
+    'agents/dmg-engine-note.md': '---\nname: dmg-engine-note\nmodel: fable\n---\nBody\n',
+  });
+  try {
+    const res = runGuard({
+      tool_name: 'Agent',
+      cwd,
+      tool_input: {
+        subagent_type: 'dmg-engine-note',
+        prompt: 'Engine: fable (intentional: test)\nReview this.',
+      },
+    });
+    assert.equal(res.status, 0);
+    assert.equal(res.json?.hookSpecificOutput?.updatedInput?.model, 'sonnet');
+    const line = '原本 fable → 換成 sonnet（缺 Model-Reason）；真的需要 fable 就在前 8 行加 Model-Reason: <原因> 重派（brief 內文 Engine: 標頭仍寫 fable，內文不改）';
+    assert.ok((res.json?.hookSpecificOutput?.additionalContext || '').includes(line), res.json?.hookSpecificOutput?.additionalContext);
+    assert.ok(res.stderr.includes(line), res.stderr);
+    assert.equal(res.json?.systemMessage, line);
   } finally {
     fs.rmSync(cwd, { recursive: true, force: true });
   }
@@ -142,9 +180,11 @@ test('explicit caller model overrides agent frontmatter model and downgrades opu
     assert.notEqual(res.json?.hookSpecificOutput?.permissionDecision, 'deny');
     assert.equal(res.json?.hookSpecificOutput?.updatedInput?.model, 'sonnet');
     assert.equal(res.json?.hookSpecificOutput?.updatedInput?.prompt, 'Engine: sonnet\nDo the task.');
-    // h07 (e607fcff1d / b97005aef3) deleted the Engine-header mismatch deny; caller opus
-    // without a Model-Reason now downgrades to sonnet and names the original model 'opus'.
-    assert.match(res.json?.hookSpecificOutput?.additionalContext || '', /真的需要 opus /);
+    // Caller opus without a Model-Reason now downgrades to sonnet, naming the original model.
+    assert.match(res.json?.hookSpecificOutput?.additionalContext || '', /原本 opus → 換成 sonnet（缺 Model-Reason）/);
+    assert.match(res.json?.hookSpecificOutput?.additionalContext || '', /真的需要 opus 就在前 8 行加 Model-Reason/);
+    assert.equal(res.json?.systemMessage, res.json?.hookSpecificOutput?.additionalContext?.split('\n').find((l) => l.startsWith('原本 opus →')));
+    assert.match(res.stderr, /原本 opus → 換成 sonnet（缺 Model-Reason）/);
   } finally {
     fs.rmSync(cwd, { recursive: true, force: true });
   }
@@ -161,6 +201,105 @@ function makeTree(files) {
   }
   return dir;
 }
+
+// --- resolution tiers (no model filled): prefixed plugin roles + user-level agents ---
+
+test('resolves a prefixed plugin role from the user-level agents dir (CLAUDE_CONFIG_DIR/agents)', () => {
+  const cwd = makeTree({ '.git/HEAD': 'ref: refs/heads/develop\n', 'keep': '' });
+  const home = makeTree({
+    'cfg/agents/my-plugin-role.md': '---\nname: my-plugin-role\nmodel: haiku\n---\nBody\n',
+  });
+  try {
+    const res = runGuard({
+      tool_name: 'Agent',
+      cwd,
+      tool_input: { subagent_type: 'some-plugin:my-plugin-role', prompt: 'Do the task.' },
+    }, { HOME: home, CLAUDE_CONFIG_DIR: path.join(home, 'cfg') });
+    assert.equal(res.status, 0);
+    assert.equal(res.json, null, 'user-level role haiku should not trigger the sonnet rewrite');
+    assert.doesNotMatch(res.stderr, /已換型號|預設 worker 等級 sonnet/);
+  } finally {
+    fs.rmSync(cwd, { recursive: true, force: true });
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('user-level role file wins over the plugin agents dir for the same name', () => {
+  const cwd = makeTree({ '.git/HEAD': 'ref: refs/heads/develop\n', 'keep': '' });
+  const home = makeTree({
+    'cfg/agents/dmg-user-wins.md': '---\nname: dmg-user-wins\nmodel: haiku\n---\nBody\n',
+  });
+  try {
+    const res = runGuard({
+      tool_name: 'Agent',
+      cwd,
+      tool_input: { subagent_type: 'dmg-user-wins', prompt: 'Do the task.' },
+    }, { HOME: home, CLAUDE_CONFIG_DIR: path.join(home, 'cfg') });
+    assert.equal(res.status, 0);
+    assert.equal(res.json, null, 'user-level haiku should win over the plugin agents dir');
+  } finally {
+    fs.rmSync(cwd, { recursive: true, force: true });
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('resolves a plugin-prefixed role by its frontmatter name from the plugin agents dir', () => {
+  const cwd = makeTree({ '.git/HEAD': 'ref: refs/heads/develop\n', 'keep': '' });
+  try {
+    const res = runGuard({
+      tool_name: 'Agent',
+      cwd,
+      tool_input: { subagent_type: 'autopilot:probe', prompt: 'Do the task.' },
+    });
+    assert.equal(res.status, 0);
+    assert.equal(res.json, null, 'autopilot:probe resolves to haiku from the plugin agents dir');
+    assert.doesNotMatch(res.stderr, /已換型號|預設 worker 等級 sonnet/);
+  } finally {
+    fs.rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test('user-level role without a model falls back to sonnet with the unified change line', () => {
+  const cwd = makeTree({ '.git/HEAD': 'ref: refs/heads/develop\n', 'keep': '' });
+  const home = makeTree({
+    'cfg/agents/dmg-user-nomodel.md': '---\nname: dmg-user-nomodel\ndescription: no model\n---\nBody\n',
+  });
+  try {
+    const res = runGuard({
+      tool_name: 'Agent',
+      cwd,
+      tool_input: { subagent_type: 'dmg-user-nomodel', prompt: 'Do the task.' },
+    }, { HOME: home, CLAUDE_CONFIG_DIR: path.join(home, 'cfg') });
+    assert.equal(res.status, 0);
+    assert.equal(res.json?.hookSpecificOutput?.updatedInput?.model, 'sonnet');
+    const line = '沒填 model、角色檔也沒寫 → 換成 sonnet（預設 worker 等級）';
+    assert.ok((res.stderr + '\n' + (res.json?.hookSpecificOutput?.additionalContext || '')).includes(line), res.stderr);
+    assert.equal(res.json?.systemMessage, line);
+  } finally {
+    fs.rmSync(cwd, { recursive: true, force: true });
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('no model and no role file anywhere falls back to sonnet with the unified change line', () => {
+  const cwd = makeTree({ '.git/HEAD': 'ref: refs/heads/develop\n', 'keep': '' });
+  const home = makeTree({ 'keep': '' });
+  try {
+    const res = runGuard({
+      tool_name: 'Agent',
+      cwd,
+      tool_input: { subagent_type: 'dmg-nowhere-role', prompt: 'Do the task.' },
+    }, { HOME: home, CLAUDE_CONFIG_DIR: path.join(home, 'cfg') });
+    assert.equal(res.status, 0);
+    assert.equal(res.json?.hookSpecificOutput?.updatedInput?.model, 'sonnet');
+    const line = '沒填 model、角色檔也沒寫 → 換成 sonnet（預設 worker 等級）';
+    assert.ok((res.stderr + '\n' + (res.json?.hookSpecificOutput?.additionalContext || '')).includes(line), res.stderr);
+    assert.equal(res.json?.systemMessage, line);
+  } finally {
+    fs.rmSync(cwd, { recursive: true, force: true });
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
 
 test('resolves model by frontmatter name when filename differs', () => {
   const cwd = makeTree({
@@ -230,8 +369,8 @@ test('reports missing agent file when no agent file is found anywhere', () => {
     assert.equal(res.status, 0);
     assert.equal(res.json?.hookSpecificOutput?.updatedInput?.model, 'sonnet');
     const text = `${res.stderr}\n${res.json?.hookSpecificOutput?.additionalContext || ''}`;
-    assert.match(text, /找不到角色檔 dmg-missing-role/);
-    assert.match(text, /改用 sonnet/);
+    assert.match(text, /沒填 model、角色檔也沒寫 → 換成 sonnet（預設 worker 等級）/);
+    assert.equal(res.json?.systemMessage, '沒填 model、角色檔也沒寫 → 換成 sonnet（預設 worker 等級）');
   } finally {
     fs.rmSync(cwd, { recursive: true, force: true });
   }
@@ -253,7 +392,7 @@ test('first matching agent file without a model wins over a farther file with a 
     assert.equal(res.status, 0);
     assert.equal(res.json?.hookSpecificOutput?.updatedInput?.model, 'sonnet');
     const text = `${res.stderr}\n${res.json?.hookSpecificOutput?.additionalContext || ''}`;
-    assert.match(text, /預設 worker 等級 sonnet/);
+    assert.match(text, /沒填 model、角色檔也沒寫 → 換成 sonnet（預設 worker 等級）/);
     assert.doesNotMatch(text, /找不到角色檔/);
   } finally {
     fs.rmSync(cwd, { recursive: true, force: true });
@@ -271,8 +410,7 @@ test('unsafe subagent_type rejected by filename safety check reports missing age
     assert.equal(res.status, 0);
     assert.equal(res.json?.hookSpecificOutput?.updatedInput?.model, 'sonnet');
     const text = `${res.stderr}\n${res.json?.hookSpecificOutput?.additionalContext || ''}`;
-    assert.match(text, /找不到角色檔 dmg\/bad-role/);
-    assert.match(text, /改用 sonnet/);
+    assert.match(text, /沒填 model、角色檔也沒寫 → 換成 sonnet（預設 worker 等級）/);
   } finally {
     fs.rmSync(cwd, { recursive: true, force: true });
   }
@@ -289,9 +427,83 @@ test('builtin types do not report a missing agent file', () => {
     assert.equal(res.status, 0);
     const text = `${res.stderr}\n${res.json?.hookSpecificOutput?.additionalContext || ''}`;
     assert.doesNotMatch(text, /找不到角色檔/);
-    assert.match(text, /預設 worker 等級 sonnet/);
+    assert.match(text, /沒填 model、角色檔也沒寫 → 換成 sonnet（預設 worker 等級）/);
   } finally {
     fs.rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+// Opus Model-Reason category gate (2026-12): the reason must START with a justification
+// category word; anything else takes the missing-reason sonnet downgrade.
+test('opus Model-Reason not opening with a justification category downgrades to sonnet', () => {
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), 'dmg-cat-'));
+  try {
+    const res = runGuard({
+      tool_name: 'Agent',
+      tool_input: {
+        model: 'opus',
+        prompt: 'Engine: opus\nRole: probe\nModel-Reason: 實作一個函式\nDo work.',
+      },
+    }, { AUTOPILOT_STATE_DIR: state });
+    assert.equal(res.status, 0);
+    assert.notEqual(res.json?.hookSpecificOutput?.permissionDecision, 'deny');
+    assert.equal(res.json?.hookSpecificOutput?.updatedInput?.model, 'sonnet');
+    assert.match(
+      res.json?.hookSpecificOutput?.additionalContext || '',
+      /設計、取捨、根因（同一問題兩次沒修好）、操作員指定/,
+    );
+    const row = JSON.parse(fs.readFileSync(path.join(state, 'brain-tier-dispatch.jsonl'), 'utf8').trim());
+    assert.equal(row.reason, '實作一個函式');
+    assert.equal(row.allowed, false);
+    assert.equal(row.downgraded, 'sonnet');
+  } finally {
+    fs.rmSync(state, { recursive: true, force: true });
+  }
+});
+
+test('opus Model-Reason opening with a justification category stays on opus', () => {
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), 'dmg-cat-'));
+  try {
+    const res = runGuard({
+      tool_name: 'Agent',
+      tool_input: {
+        model: 'opus',
+        prompt: 'Engine: opus\nRole: probe\nModel-Reason: 設計 X 的介面\nDo work.',
+      },
+    }, { AUTOPILOT_STATE_DIR: state });
+    assert.equal(res.status, 0);
+    assert.equal(res.json, null); // silent allow, no rewrite
+  } finally {
+    fs.rmSync(state, { recursive: true, force: true });
+  }
+});
+
+test('fable keeps the any-non-empty Model-Reason rule', () => {
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), 'dmg-cat-'));
+  try {
+    const res = runGuard({
+      tool_name: 'Agent',
+      tool_input: {
+        model: 'fable',
+        prompt: 'Engine: fable\nRole: probe\nModel-Reason: 實作一個函式\nDo work.',
+      },
+    }, { AUTOPILOT_STATE_DIR: state });
+    assert.equal(res.status, 0);
+    assert.equal(res.json, null); // silent allow on fable, no downgrade
+  } finally {
+    fs.rmSync(state, { recursive: true, force: true });
+  }
+});
+
+test('no agents/*.md frontmatter declares model: opus', () => {
+  const agentsDir = path.resolve(__dirname, '..', 'agents');
+  for (const name of fs.readdirSync(agentsDir).filter((f) => f.endsWith('.md'))) {
+    const text = fs.readFileSync(path.join(agentsDir, name), 'utf8');
+    const m = text.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
+    const frontmatter = m ? m[1] : '';
+    const modelLine = frontmatter.match(/^\s*model\s*:\s*(.+?)\s*$/m);
+    const model = modelLine ? modelLine[1].replace(/^['"]|['"]$/g, '') : '';
+    assert.doesNotMatch(model, /opus/i, `${name} frontmatter model must not be opus`);
   }
 });
 

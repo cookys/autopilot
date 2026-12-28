@@ -1,0 +1,46 @@
+'use strict';
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+const entry = path.join(__dirname, 'dispatch.js');
+const id = '01MAZ2KH0M8PA7RWEECFH80R8E';
+function fixture(t, statuses = ['committed']) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'entry-test-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const git = (...args) => { const p = spawnSync('git', args, { cwd: root, encoding: 'utf8' }); assert.equal(p.status, 0, p.stderr); };
+  git('init', '-q'); git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@example.test');
+  fs.writeFileSync(path.join(root, 'file.txt'), 'test\n'); git('add', 'file.txt'); git('commit', '-qm', 'initial');
+  const brief = path.join(root, 'brief.md');
+  fs.writeFileSync(brief, '修改 file.txt\n## Acceptance\n```bash\ntrue\n```\n');
+  const rail = path.join(root, 'rail.sh');
+  fs.writeFileSync(rail, `#!/bin/bash\necho "$*" >> "$CALLS"\nwhile [ "$#" -gt 0 ]; do if [ "$1" = --prompt-file ]; then cat "$2" > "$PROMPT_CAPTURE"; break; fi; shift; done\nn=$(wc -l < "$CALLS")\nstatus=$(sed -n "\${n}p" "$STATUSES")\nif [ "$status" = sleep ]; then sleep 5; fi\nprintf '{"status":"%s","error":"test reason","tip_verify":{"status":"pass"}}\\n' "$status"\n`);
+  fs.writeFileSync(path.join(root, 'statuses'), statuses.join('\n') + '\n');
+  const env = { ...process.env, HOME: root, DISPATCH_ENTRY_RAIL: rail, DISPATCH_ENTRY_PROBE: 'off', CALLS: path.join(root, 'calls'), STATUSES: path.join(root, 'statuses'), PROMPT_CAPTURE: path.join(root, 'capture'), DISPATCH_ENTRY_IDLE_MS: '200', DISPATCH_ENTRY_POLL_MS: '50' };
+  const run = (...args) => spawnSync(process.execPath, [entry, id, brief, 'S', '--repo', root, '--base', 'HEAD', ...args], { cwd: root, env, encoding: 'utf8', timeout: 15000 });
+  const calls = () => fs.existsSync(env.CALLS) ? fs.readFileSync(env.CALLS, 'utf8').trim().split('\n') : [];
+  return { root, brief, run, calls, env };
+}
+test('missing file is rejected without dispatch', t => { const f = fixture(t); fs.writeFileSync(f.brief, '修改東西\n## Acceptance\n```bash\ntrue\n```\n'); const r = f.run(); assert.equal(r.status, 2); assert.match(r.stdout + r.stderr, /—/); assert.equal(f.calls().length, 0); });
+test('missing acceptance is rejected', t => { const f = fixture(t); fs.writeFileSync(f.brief, '修改 file.txt\n'); assert.equal(f.run().status, 2); });
+test('unavailable engine retries with new branch', t => { const f = fixture(t, ['engine_unavailable', 'committed']); const r = f.run('--name', 'case'); assert.equal(r.status, 0, r.stderr + r.stdout); assert.equal(f.calls().length, 2); assert.match(f.calls()[1], /--branch lane\/case-r2/); });
+test('no op exhausts three attempts', t => { const f = fixture(t, ['no_op', 'no_op', 'no_op']); const r = f.run(); assert.equal(r.status, 1); assert.equal(f.calls().length, 3); assert.equal((r.stdout.match(/no_op/g) || []).length >= 3, true); });
+test('question retries', t => { const f = fixture(t, ['question_suspected', 'committed']); assert.equal(f.run().status, 0); assert.equal(f.calls().length, 2); });
+test('precondition failure stops', t => { const f = fixture(t, ['precondition_failed']); const r = f.run(); assert.notEqual(r.status, 0); assert.equal(f.calls().length, 1); assert.match(r.stdout + r.stderr, /test reason/); });
+test('idle child is terminated and retried', t => { const f = fixture(t, ['sleep', 'committed']); const r = f.run(); assert.equal(r.status, 0, r.stdout + r.stderr); assert.equal(f.calls().length, 2); });
+test('prompt includes sandbox notice', t => { const f = fixture(t); assert.equal(f.run().status, 0); assert.match(fs.readFileSync(f.env.PROMPT_CAPTURE, 'utf8'), /沙箱須知/); });
+test('extra argument is rejected', t => { const f = fixture(t); assert.notEqual(f.run('extra').status, 0); });
+test('committed with passing tip verification reports tested', t => { const f = fixture(t); assert.match(f.run().stdout, /測試通過（沙箱外補跑）/); });
+test('target pre-commit failure retries', t => { const f = fixture(t, ['target_precommit_failed', 'committed']); assert.equal(f.run().status, 0); assert.equal(f.calls().length, 2); });
+test('--repo works when started from an unrelated directory', t => {
+  const f = fixture(t);
+  const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), 'entry-elsewhere-'));
+  t.after(() => fs.rmSync(elsewhere, { recursive: true, force: true }));
+  const r = spawnSync(process.execPath, [entry, id, path.relative(elsewhere, f.brief), 'S', '--repo', f.root, '--base', 'HEAD'], { cwd: elsewhere, env: f.env, encoding: 'utf8', timeout: 15000 });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(f.calls()[0], new RegExp(`--repo-root ${f.root} `));
+});
+test('unknown base is named with the repo', t => { const f = fixture(t); const r = spawnSync(process.execPath, [entry, id, f.brief, 'S', '--repo', f.root, '--base', 'no-such-ref'], { cwd: f.root, env: f.env, encoding: 'utf8', timeout: 15000 }); assert.equal(r.status, 2); assert.match(r.stdout, /找不到提交 no-such-ref/); assert.equal(f.calls().length, 0); });
+test('the same engine is never tried twice', t => { const f = fixture(t, ['engine_unavailable', 'engine_unavailable', 'engine_unavailable']); const r = f.run('--engine', 'local:qwen4-a3b'); const summary = JSON.parse(r.stdout.trim().split('\n').at(-1)); const tried = summary.attempts.map(a => a.engine.replace(/^local:/, '')); assert.equal(new Set(tried).size, tried.length, tried.join()); });

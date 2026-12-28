@@ -26,7 +26,8 @@ export AUTOPILOT_DISPATCH_ROLE=probe-model-guard-test
 assert_downgraded() { # $1 label, $2 original model
   assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "$1 allows via sonnet downgrade"
   assert_contains "$__RUN_STDOUT" '"model":"sonnet"' "$1 rewrites model to sonnet"
-  assert_contains "$__RUN_STDOUT" "沒寫 Model-Reason，已改用 sonnet；真的需要 $2 就在前 8 行加 Model-Reason: <原因> 重派" "$1 carries downgrade advisory naming $2"
+  assert_contains "$__RUN_STDOUT" "原本 $2 → 換成 sonnet（缺 Model-Reason）；真的需要 $2 就在前 8 行加 Model-Reason: <原因> 重派" "$1 carries downgrade advisory naming $2"
+  assert_contains "$__RUN_STDOUT" "\"systemMessage\":\"原本 $2 → 換成 sonnet（缺 Model-Reason）" "$1 carries downgrade advisory as top-level systemMessage"
 }
 # Case 1: default-on since v2.35.15 — the opt-OUT env silences it; without it the guard fires
 PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"fable","prompt":"Engine: fable@agy effort=low\nRole: probe\n'"$COST_FABLE_OPUS"'\nDo work."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
@@ -66,26 +67,59 @@ assert_eq "" "$__RUN_STDOUT" "case5-silent"
 
 # Case 6: Enabled, model absent → ALLOWED with the worker-level default:
 # hookSpecificOutput.updatedInput sets model "sonnet" (every other tool_input field
-# verbatim) and one advisory line 預設 worker 等級 sonnet reaches stderr. No dialog, no deny.
+# verbatim) and one advisory line (沒填 model、角色檔也沒寫 → 換成 sonnet（預設 worker 等級）) reaches stderr. No dialog, no deny.
 PAYLOAD='{"tool_name":"Agent","tool_input":{"prompt":"Role: probe\n"},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
 run_hook dispatch-model-guard.js "$PAYLOAD"
 assert_eq 0 "$__RUN_EXIT" "case6-exit"
 assert_not_contains "$__RUN_STDOUT" '"permissionDecision"' "case6-allow (missing model defaults to the worker level, never a dialog)"
 assert_contains "$__RUN_STDOUT" '"updatedInput"' "case6-updatedInput present"
 assert_contains "$__RUN_STDOUT" '"model":"sonnet"' "case6-updatedInput sets model sonnet"
-assert_contains "$__RUN_STDERR" "預設 worker 等級 sonnet" "case6-advisory line"
+assert_contains "$__RUN_STDERR" "沒填 model、角色檔也沒寫 → 換成 sonnet（預設 worker 等級）" "case6-advisory line"
+assert_contains "$__RUN_STDOUT" '"systemMessage":"沒填 model、角色檔也沒寫 → 換成 sonnet（預設 worker 等級）"' "case6-advisory as top-level systemMessage"
 assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"ask"' "case6-never ask"
 
-# Local seats inherit the main model; explicitly choosing sonnet is advisory.
+# Local seats inherit the main model; an explicit Claude-family model is rewritten to inherit.
 ANTHROPIC_BASE_URL=http://127.0.0.1:8780 ANTHROPIC_MODEL=glm-5 run_hook dispatch-model-guard.js "$PAYLOAD"
 assert_eq 0 "$__RUN_EXIT" "local-inherit-exit"
 assert_not_contains "$__RUN_STDOUT" '"model":"sonnet"' "local-inherit-no-rewrite"
 assert_contains "$__RUN_STDERR" "預設 worker 等級 inherit" "local-inherit-advisory"
-assert_not_contains "$__RUN_STDERR" "預設 worker 等級 sonnet" "local-inherit-no-sonnet-advisory"
+assert_not_contains "$__RUN_STDERR" "沒填 model、角色檔也沒寫" "local-inherit-no-sonnet-advisory"
 PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"sonnet","prompt":"Engine: sonnet\nRole: probe\nDo work."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
 ANTHROPIC_BASE_URL=http://127.0.0.1:8780 ANTHROPIC_MODEL=glm-5 run_hook dispatch-model-guard.js "$PAYLOAD"
 assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "local-explicit-allowed"
-assert_contains "$__RUN_STDERR" "本地模型席指定了 Claude 模型 sonnet，會用 Claude 額度" "local-explicit-advisory"
+assert_contains "$__RUN_STDOUT" '"model":"inherit"' "local-explicit-rewritten-to-inherit"
+assert_contains "$__RUN_STDERR" "本地模型席：子代理模型 sonnet 改用 inherit" "local-explicit-advisory"
+
+# 01MAXEM0BM47407EM5TYMHPYZ7 (round 2): the Claude-family matcher matches aliases EXACTLY —
+# a local model merely NAMED like one (sonnet-local) is not Claude: on a local seat it keeps
+# its model (no inherit rewrite). Exact aliases and claude- ids on the same seat still rewrite.
+PAYLOAD_LOCAL_ALIAS_NAMED='{"tool_name":"Agent","tool_input":{"model":"sonnet-local","prompt":"Engine: sonnet-local\nRole: probe\nDo work."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
+ANTHROPIC_BASE_URL=http://127.0.0.1:8780 ANTHROPIC_MODEL=glm-5 run_hook dispatch-model-guard.js "$PAYLOAD_LOCAL_ALIAS_NAMED"
+assert_eq 0 "$__RUN_EXIT" "local-alias-named-exit"
+assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "local-alias-named: dispatch allowed"
+assert_not_contains "$__RUN_STDOUT" '"model":"inherit"' "local-alias-named: sonnet-local is not rewritten to inherit"
+assert_not_contains "$__RUN_STDOUT" '"updatedInput"' "local-alias-named: model preserved (no rewrite)"
+PAYLOAD_LOCAL_CLAUDE_ID='{"tool_name":"Agent","tool_input":{"model":"claude-sonnet-5-6","prompt":"Engine: claude-sonnet-5-6\nRole: probe\nDo work."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
+ANTHROPIC_BASE_URL=http://127.0.0.1:8780 ANTHROPIC_MODEL=glm-5 run_hook dispatch-model-guard.js "$PAYLOAD_LOCAL_CLAUDE_ID"
+assert_contains "$__RUN_STDOUT" '"model":"inherit"' "local-claude-id: claude-sonnet-5-6 still rewritten to inherit"
+assert_contains "$__RUN_STDERR" "本地模型席：子代理模型 claude-sonnet-5-6 改用 inherit" "local-claude-id: advisory names the model"
+# Reverse: a Claude seat never reaches the local rewrite — sonnet-local passes through untouched.
+run_hook dispatch-model-guard.js "$PAYLOAD_LOCAL_ALIAS_NAMED"
+assert_eq 0 "$__RUN_EXIT" "claude-seat-alias-named-exit"
+assert_not_contains "$__RUN_STDOUT" '"model":"inherit"' "claude-seat-alias-named: no inherit rewrite on a Claude seat"
+assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "claude-seat-alias-named: dispatch allowed"
+
+# Negative control: mutant carrying the OLD alias-PREFIX matcher -> the sonnet-local case goes
+# RED on the mutant (rewritten to inherit), the real hook stays GREEN. Runs from a hooks/ copy
+# so its relative requires (./lib, ./_shared, ../scripts) keep resolving. The replacement uses
+# JS double quotes so the sed expression stays single-quote clean (same semantics as the old line).
+MUTANT_PREFIX_HOOKS="$TEST_TMP/mutant-prefix-hooks"
+mkdir -p "$MUTANT_PREFIX_HOOKS"
+cp -a "$HOOKS_DIR/." "$MUTANT_PREFIX_HOOKS/"
+ln -sfn "$REPO_ROOT/scripts" "$TEST_TMP/scripts"
+sed_mutate "$MUTANT_PREFIX_HOOKS/dispatch-model-guard.js" 's#^  return s === .*#  return /^(?:sonnet|opus|haiku|fable|claude-)/i.test(String(m || "").trim()); // mutant: old alias-prefix matcher#'
+MUTANT_PREFIX_OUT="$(ANTHROPIC_BASE_URL=http://127.0.0.1:8780 ANTHROPIC_MODEL=glm-5 HOME="$HOOK_HOME" TMPDIR="$HOOK_TMPDIR" CLAUDE_PLUGIN_ROOT="$REPO_ROOT" AUTOPILOT_STATE_DIR="$TEST_TMP/btr-state" node "$MUTANT_PREFIX_HOOKS/dispatch-model-guard.js" <<< "$PAYLOAD_LOCAL_ALIAS_NAMED")"
+assert_contains "$MUTANT_PREFIX_OUT" '"model":"inherit"' "alias-prefix-mutant: negative-control RED — the old matcher rewrites sonnet-local"
 
 # Exercise model overrides and private-address boundaries independently.
 PAYLOAD='{"tool_name":"Agent","tool_input":{"prompt":"Role: probe\n"},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
@@ -130,7 +164,7 @@ if (ui.prompt !== "Engine: sonnet\nRole: probe\nDo work.") process.exit(6);
 if (ui.model === undefined && Object.keys(ui).length !== 4) process.exit(7);
 ' <<< "$__RUN_STDOUT"
 assert_eq 0 "$?" "case6b-updatedInput keeps every other tool_input field verbatim"
-assert_contains "$__RUN_STDERR" "預設 worker 等級 sonnet" "case6b-advisory line"
+assert_contains "$__RUN_STDERR" "沒填 model、角色檔也沒寫 → 換成 sonnet（預設 worker 等級）" "case6b-advisory line"
 
 # Case 6c: mode: warn + missing model → the default still applies (it is not a block);
 # the advisory line rides additionalContext.
@@ -141,7 +175,7 @@ assert_eq 0 "$__RUN_EXIT" "case6c-exit"
 assert_not_contains "$__RUN_STDOUT" '"permissionDecision"' "case6c-warn mode still defaults to sonnet"
 assert_contains "$__RUN_STDOUT" '"model":"sonnet"' "case6c-updatedInput sonnet"
 assert_contains "$__RUN_STDOUT" '"additionalContext"' "case6c-advisory on stdout"
-assert_contains "$__RUN_STDERR" "預設 worker 等級 sonnet" "case6c-stderr line"
+assert_contains "$__RUN_STDERR" "沒填 model、角色檔也沒寫 → 換成 sonnet（預設 worker 等級）" "case6c-stderr line"
 unset DISPATCH_GUARD_CONFIG_OVERRIDE
 
 # Case 6d: an old on_missing_model knob is dead config — it no longer changes the default.
@@ -220,7 +254,7 @@ PAYLOAD='{"tool_name":"Agent","tool_input":{"prompt":"Role: probe\n"},"hook_even
 run_hook dispatch-model-guard.js "$PAYLOAD"
 assert_eq 0 "$__RUN_EXIT" "case10-exit"
 assert_contains "$__RUN_STDOUT" '"model":"sonnet"' "case10-sonnet-default"
-assert_contains "$__RUN_STDOUT" "預設 worker 等級 sonnet" "case10-advisory"
+assert_contains "$__RUN_STDOUT" "沒填 model、角色檔也沒寫 → 換成 sonnet（預設 worker 等級）" "case10-advisory"
 unset DISPATCH_GUARD_CONFIG_OVERRIDE
 
 # Case 10b: absent model defaults to sonnet on the allow path
@@ -267,7 +301,7 @@ unset DISPATCH_GUARD_CONFIG_OVERRIDE
 
 # Case 14: mode: "plan", model: "opus" with Model-Reason → allowed (no ask/deny)
 # Plan-mode opus is a reviewer/debugger dispatch and must NOT be guarded by guarded_models_implementing.
-PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"opus","mode":"plan","prompt":"Engine: opus@agy effort=low\nRole: probe\n'"$COST_FABLE_OPUS"'\nModel-Reason: plan-mode review\nReview this code."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
+PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"opus","mode":"plan","prompt":"Engine: opus@agy effort=low\nRole: probe\n'"$COST_FABLE_OPUS"'\nModel-Reason: design plan-mode review\nReview this code."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
 run_hook dispatch-model-guard.js "$PAYLOAD"
 assert_eq 0 "$__RUN_EXIT" "case14-exit"
 assert_eq "" "$__RUN_STDOUT" "case14-silent (plan-mode opus allowed)"
@@ -441,7 +475,7 @@ assert_contains "$__RUN_STDOUT" "Model-Reason:" "costline-opus-missing still nam
 assert_not_contains "$__RUN_STDOUT" "require_cost_line" "costline-opus-missing is not a cost deny"
 
 # opus with the Cost line, Model-Reason, and an intentional Engine header → allowed (other checks allow).
-PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"opus","prompt":"Engine: opus (intentional: hardest judgment only)\nRole: probe\nLane: alpha\n'"$COST_FABLE_OPUS"'\nModel-Reason: hardest judgment only\nSize: S\nUsed-by: e2e\nStages: build,review,merged\nDo the hard judgment."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
+PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"opus","prompt":"Engine: opus (intentional: hardest judgment only)\nRole: probe\nLane: alpha\n'"$COST_FABLE_OPUS"'\nModel-Reason: design hardest judgment only\nSize: S\nUsed-by: e2e\nStages: build,review,merged\nDo the hard judgment."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
 run_hook dispatch-model-guard.js "$PAYLOAD"
 assert_eq 0 "$__RUN_EXIT" "costline-opus-present-exit"
 assert_not_contains "$__RUN_STDOUT" '"permissionDecision"' "costline-opus-present allowed when other checks allow"
@@ -522,10 +556,10 @@ assert_not_contains "$__RUN_STDOUT" "require_cost_line" "costline-absent-sonnet-
 unset DISPATCH_GUARD_CONFIG_OVERRIDE
 
 # A Cost line on line 7 does not count. Line 6 does. Model-Reason would otherwise allow.
-PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"opus","mode":"plan","prompt":"Engine: opus\nRole: probe\nLane: alpha\nSize: S\nUsed-by: e2e\nStages: build,review,merged\n'"$COST_FABLE_OPUS"'\nModel-Reason: plan-mode review"},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
+PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"opus","mode":"plan","prompt":"Engine: opus\nRole: probe\nLane: alpha\nSize: S\nUsed-by: e2e\nStages: build,review,merged\n'"$COST_FABLE_OPUS"'\nModel-Reason: design plan-mode review"},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
 run_hook dispatch-model-guard.js "$PAYLOAD"
 assert_not_contains "$__RUN_STDOUT" '"permissionDecision":"deny"' "costline-line7 no longer denies after cost-line deny removal"
-PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"opus","mode":"plan","prompt":"Engine: opus\nRole: probe\nLane: alpha\nSize: S\nUsed-by: e2e\n'"$COST_FABLE_OPUS"'\nStages: build,review,merged\nModel-Reason: plan-mode review"},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
+PAYLOAD='{"tool_name":"Agent","tool_input":{"model":"opus","mode":"plan","prompt":"Engine: opus\nRole: probe\nLane: alpha\nSize: S\nUsed-by: e2e\n'"$COST_FABLE_OPUS"'\nStages: build,review,merged\nModel-Reason: design plan-mode review"},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
 run_hook dispatch-model-guard.js "$PAYLOAD"
 assert_not_contains "$__RUN_STDOUT" '"permissionDecision"' "costline-line6 counts"
 
@@ -610,7 +644,7 @@ unset DISPATCH_GUARD_CONFIG_OVERRIDE
 # 8. Brain-tier dispatch JSONL ledger: opus with Model-Reason appends allowed:true; without Model-Reason downgrades (allowed:false, downgraded:'sonnet')
 STATE_DIR_LEDGER="$TEST_TMP/ledger-state"
 mkdir -p "$STATE_DIR_LEDGER"
-PAYLOAD_OPUS_OK='{"session_id":"sess-ledger-1","tool_name":"Agent","tool_input":{"model":"opus","prompt":"Engine: opus\nRole: probe\nLane: core\n'"$COST_FABLE_OPUS"'\nModel-Reason: architecture decision\nSize: S\nUsed-by: e2e\nStages: build,review,merged\nDo work."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
+PAYLOAD_OPUS_OK='{"session_id":"sess-ledger-1","tool_name":"Agent","tool_input":{"model":"opus","prompt":"Engine: opus\nRole: probe\nLane: core\n'"$COST_FABLE_OPUS"'\nModel-Reason: design architecture decision\nSize: S\nUsed-by: e2e\nStages: build,review,merged\nDo work."},"hook_event_name":"PreToolUse","cwd":"'"$TEST_TMP"'"}'
 AUTOPILOT_STATE_DIR="$STATE_DIR_LEDGER" run_hook dispatch-model-guard.js "$PAYLOAD_OPUS_OK"
 assert_eq 0 "$__RUN_EXIT" "ledger-opus-ok-exit"
 assert_not_contains "$__RUN_STDOUT" '"permissionDecision"' "ledger-opus-ok-silent"
@@ -621,7 +655,7 @@ LEDGER_CHECK="$(node -e '
   const fs = require("fs");
   const lines = fs.readFileSync(process.argv[1], "utf8").trim().split("\n").map((l) => JSON.parse(l));
   if (lines.length !== 2) process.exit(2);
-  if (lines[0].lane !== "core" || lines[0].model !== "opus" || lines[0].reason !== "architecture decision" || lines[0].allowed !== true) process.exit(3);
+  if (lines[0].lane !== "core" || lines[0].model !== "opus" || lines[0].reason !== "design architecture decision" || lines[0].allowed !== true) process.exit(3);
   if (lines[1].lane !== "core" || lines[1].model !== "opus" || lines[1].reason !== null || lines[1].allowed !== false || lines[1].downgraded !== "sonnet") process.exit(4);
   process.stdout.write("ledger_ok");
 ' "$STATE_DIR_LEDGER/brain-tier-dispatch.jsonl")"
@@ -786,11 +820,14 @@ assert_contains "$__RUN_STDOUT" '"permissionDecision":"allow"' "rt-1-e2e-seat: n
 assert_contains "$__RUN_STDOUT" '"model":"inherit"' "rt-1-e2e-seat: non-Claude seat + non-Claude chair, no model -> updatedInput.model=inherit"
 assert_not_contains "$__RUN_STDOUT" '"model":"sonnet"' "rt-1-e2e-seat: no sonnet rewrite on the seat+chair pin path"
 assert_contains "$__RUN_STDERR" "預設 worker 等級 inherit" "rt-1-e2e-seat: worker-level inherit hint kept"
-# A Claude chair keeps the pre-rmgateD2 output verbatim: advisory only, no updatedInput rewrite.
+# The seat axis survives the chair axis: a named non-Claude model wins over the chair family
+# (same precedence as proxy-nonclaude-subagent-wins above), so a non-Claude seat still rewrites
+# the model-less default to inherit even when AUTOPILOT_CHAIR_FAMILY=claude; the chair axis only
+# owns the pin shape (allow + updatedInput) and the Claude-seat sonnet default.
 ANTHROPIC_MODEL=glm-5 AUTOPILOT_CHAIR_FAMILY=claude run_hook dispatch-model-guard.js "$PAYLOAD_INHERIT"
 assert_eq 0 "$__RUN_EXIT" "rt-1-e2e-claude-chair-exit"
-assert_not_contains "$__RUN_STDOUT" '"updatedInput"' "rt-1-e2e: Claude chair, non-Claude seat output unchanged (no rewrite)"
+assert_contains "$__RUN_STDOUT" '"model":"inherit"' "rt-1-e2e: Claude chair, non-Claude seat still rewrites to inherit"
 assert_contains "$__RUN_STDERR" "預設 worker 等級 inherit" "rt-1-e2e: Claude chair, non-Claude seat keeps the inherit advisory"
-assert_not_contains "$__RUN_STDOUT" '"model":"inherit"' "rt-1-e2e: Claude chair, non-Claude seat never pins inherit"
+assert_not_contains "$__RUN_STDOUT" '"model":"sonnet"' "rt-1-e2e: Claude chair, non-Claude seat never lands on the sonnet default"
 
 finalize_test

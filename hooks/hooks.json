@@ -396,7 +396,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "f=${CLAUDE_PLUGIN_ROOT}/hooks/stop-aggregator-prefilter.sh;[ -f \"$f\" ]|| { echo \"hook 檔不存在，已放行: stop-aggregator-prefilter.sh\" >&2; l=${AUTOPILOT_HOOK_LOG:-${XDG_STATE_HOME:-$HOME/.local/state}/autopilot/hook-log.jsonl}; [ \"$l\" != off ]&& { [ \"${l#*/}\" != \"$l\" ]&&mkdir -p \"${l%/*}\"; printf '{\"at\":\"%s\",\"event\":\"Stop\",\"file\":\"stop-aggregator-prefilter.sh\",\"result\":\"missing_file\"}\\n' \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\" >>\"$l\"; } 2>/dev/null; exit 0; }; exec sh \"$f\" native-msg-record redo-on-reject askpm-remind context-land-gate per-turn-gate pm-p0-stop-gate pm-backlog-stop-gate",
+            "command": "f=${CLAUDE_PLUGIN_ROOT}/hooks/stop-aggregator-prefilter.sh;[ -f \"$f\" ]|| { echo \"hook 檔不存在，已放行: stop-aggregator-prefilter.sh\" >&2; l=${AUTOPILOT_HOOK_LOG:-${XDG_STATE_HOME:-$HOME/.local/state}/autopilot/hook-log.jsonl}; [ \"$l\" != off ]&& { [ \"${l#*/}\" != \"$l\" ]&&mkdir -p \"${l%/*}\"; printf '{\"at\":\"%s\",\"event\":\"Stop\",\"file\":\"stop-aggregator-prefilter.sh\",\"result\":\"missing_file\"}\\n' \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\" >>\"$l\"; } 2>/dev/null; exit 0; }; exec sh \"$f\" native-msg-record redo-on-reject askpm-remind context-land-gate per-turn-gate",
             "timeout": 70,
             "onFailure": "continue"
           }
@@ -451,18 +451,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/proc-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/awaiting-owner.js"
-          },
-          {
-            "type": "command",
-            "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/proc-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/subagent-refill.js",
-            "timeout": 5,
-            "onFailure": "continue"
-          },
-          {
-            "type": "command",
-            "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/proc-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/lease-progress-emit.js",
-            "timeout": 10,
+            "command": "node --require=${CLAUDE_PLUGIN_ROOT}/hooks/_shared/proc-preload.js ${CLAUDE_PLUGIN_ROOT}/hooks/subagent-start-chain.js awaiting-owner subagent-refill lease-progress-emit",
+            "timeout": 80,
             "onFailure": "continue"
           }
         ]

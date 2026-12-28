@@ -270,22 +270,22 @@ ss() { # $1 = source ; extra env set by caller
 printf '{"context_budget":{"t2":450000}}\n' > "$AUTOPILOT_CONFIG_FILE"
 export CLAUDE_CODE_AUTO_COMPACT_WINDOW=450000
 ss startup
-assert_contains "$__RUN_STDOUT" "T2 is never reached" "warn: window 450k, t2 450k + gap 17k"
-assert_contains "$__RUN_STDOUT" "Window that fits: 500000" "warn: suggests t2 + gap + 33000"
+assert_contains "$__RUN_STDOUT" "the effective T2 is window-dependent and 讀不到" "warn: unknown window + window-dependent t2 -> 讀不到, never the configured number"
+assert_not_contains "$__RUN_STDOUT" "T2 450k" "warn: the configured 450k is not guessed for a window-dependent T2"
 export CLAUDE_CODE_AUTO_COMPACT_WINDOW=500000
 ss startup
-assert_not_contains "$__RUN_STDOUT" "T2 is never reached" "no warn at exactly t2 + gap + 33000"
+assert_not_contains "$__RUN_STDOUT" "Context budget config:" "no warn at exactly t2 + gap + 33000"
 export CLAUDE_CODE_AUTO_COMPACT_WINDOW=499000
 ss clear
-assert_contains "$__RUN_STDOUT" "T2 is never reached" "warn: one 1k under the boundary (any source)"
+assert_contains "$__RUN_STDOUT" "the effective T2 is window-dependent and 讀不到" "warn: one 1k under the boundary (any source) -> fires, 讀不到"
 export CLAUDE_CODE_AUTO_COMPACT_WINDOW=500000
 export AUTOPILOT_CONTEXT_BUDGET_GAP=60000
 ss startup
-assert_contains "$__RUN_STDOUT" "Window that fits: 543000" "gap env raises the bar"
+assert_contains "$__RUN_STDOUT" "the effective T2 is window-dependent and 讀不到" "gap env raises the bar -> still fires, 讀不到"
 unset AUTOPILOT_CONTEXT_BUDGET_GAP
 printf '{"context_budget":{"t2":450000,"gap":80000}}\n' > "$AUTOPILOT_CONFIG_FILE"
 ss startup
-assert_contains "$__RUN_STDOUT" "Window that fits: 563000" "gap config key raises the bar"
+assert_contains "$__RUN_STDOUT" "the effective T2 is window-dependent and 讀不到" "gap config key raises the bar -> still fires, 讀不到"
 # the budget hint can be switched off: context_budget.mode=off in the config, or the mode env, silences the warning too
 export CLAUDE_CODE_AUTO_COMPACT_WINDOW=450000
 printf '{"context_budget":{"t2":450000,"mode":"off"}}\n' > "$AUTOPILOT_CONFIG_FILE"
@@ -293,9 +293,9 @@ ss startup
 assert_not_contains "$__RUN_STDOUT" "T2 is never reached" "off: config context_budget.mode=off -> no budget warning"
 printf '{"context_budget":{"t2":450000}}\n' > "$AUTOPILOT_CONFIG_FILE"
 AUTOPILOT_CONTEXT_BUDGET_MODE=off ss startup
-assert_not_contains "$__RUN_STDOUT" "T2 is never reached" "off: AUTOPILOT_CONTEXT_BUDGET_MODE=off -> no budget warning"
+assert_not_contains "$__RUN_STDOUT" "Context budget config:" "off: AUTOPILOT_CONTEXT_BUDGET_MODE=off -> no budget warning"
 ss startup
-assert_contains "$__RUN_STDOUT" "T2 is never reached" "off: control - mode left on still warns"
+assert_contains "$__RUN_STDOUT" "the effective T2 is window-dependent and 讀不到" "off: control - mode left on still warns, 讀不到"
 # readBudget reads the literal config values (t2 and gap), not its own defaults
 printf '{"context_budget":{"t2":321000,"gap":12000}}\n' > "$AUTOPILOT_CONFIG_FILE"
 lit=$(node -e 'const b=require(process.argv[1]).readBudget({env:{AUTOPILOT_CONFIG_FILE:process.argv[2]}});console.log(b.t2+" "+b.gap)' "$REPO_ROOT/scripts/lib/compaction-handoff.js" "$AUTOPILOT_CONFIG_FILE")

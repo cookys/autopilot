@@ -10,12 +10,11 @@
 #   3. control  : the same input with ONE change -> passes, proving the new check (not an older rule) caused the block
 # The probe asserts every step itself, then prints three "擋下" lines and one "通過" line. Any failed assertion prints FAIL and exits 1.
 # Hook-slim (PM ruling 01M99DS50K): sample 2 (close text says 建議/下一步 with no follow-up) is retired with close-dangling-guard, so it
-# has no probe. pm-backlog-stop-gate (samples 1 and 5a) is a reminder now: "擋下" for it means the leak was caught and queued as a
-# hint in the session's advisory queue with NO Stop block (a `decision` on stdout fails the probe).
+# has no probe. Samples 1 and 5 retired with the PM stop gates (Fleet-Task 01MAKR2MQWD241R4T6S3KGD50Q).
 #
 # Usage: bash scripts/g6-reverse-probe.sh        (no arguments; never touches the real fleet or the real ~/.claude)
 # Exit: 0 all assertions held / 1 an assertion failed / 2 usage or environment error.
-# Contract: this header. Hooks under test: pm-backlog-stop-gate (1, 5), lane-rule-landing lib + lane-rule-landing-scan (6).
+# Contract: this header. Hooks under test: lane-rule-landing lib + lane-rule-landing-scan (6).
 # (Sample 2 retired with close-dangling-guard; samples 3 and 4 retired with pm-terminal-call-guard, batch-A teardown 2026-12-25;
 # sample 5's PreToolUse half was waiting-typed-guard, retired with that hook: PM ruling 01MA7Q5280 — 純成本 31 blocks, no real interception.
 # sample 6's guard hook retired with it, batch-C teardown 2026-12-25: no off switch and no audit row any more, so its sample runs
@@ -89,7 +88,6 @@ const SANDBOX_ENV = {
   AUTOPILOT_GUARD_STATS: 'off',
   AUTOPILOT_FLEET_ADDRESS: PM,
   FLEET_BIN: FAKE_FLEET,
-  AUTOPILOT_PM_BACKLOG_FLEET_TIMEOUT_MS: '5000',
 };
 for (const k of Object.keys(SANDBOX_ENV)) if (/^(CLAUDE|FLEET_ADDRESS|XDG_CONFIG)/.test(k)) throw new Error(`sandbox leaks ${k}`);
 
@@ -105,7 +103,6 @@ function fleetDir(spec = {}) { // { tasks: [...rows], status: obj, [id]: show-ob
   return dir;
 }
 function exec(hook, input, env = {}, args = []) {
-  fs.rmSync(path.join(dirs.live, 'pm-backlog-gate'), { recursive: true, force: true });
   return spawnSync(process.execPath, [hook, ...args], { input: JSON.stringify(input), encoding: 'utf8', timeout: 30000, env: { ...SANDBOX_ENV, ...env }, cwd: TMP });
 }
 const read = (f) => (fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : '');
@@ -115,12 +112,7 @@ const auditHas = (id) => (read(AUDIT) + read(HOOKLOG)).includes(id);
 // Verdicts: PreToolUse blocks with exit 2 + BLOCKED on stderr; Stop blocks with {"decision":"block"} on stdout.
 const preBlocked = (r) => r.status === 2 && /BLOCKED/.test(r.stderr);
 const prePassed = (r) => r.status === 0 && r.stderr === '';
-// Stop reminder (pm-backlog-stop-gate): caught = no decision on stdout and one hint row queued for that run; passed = neither.
-const QUEUE = path.join(dirs.live, 'advisory-queue');
-const hintRows = () => { try { return fs.readdirSync(QUEUE).flatMap((f) => read(path.join(QUEUE, f)).split('\n').filter(Boolean)).filter((l) => l.includes('"pm-backlog-stop-gate"')); } catch { return []; } };
-const stopBlocked = (r) => r.status === 0 && !/"decision"/.test(r.stdout) && r.hints.length === 1;
-const stopPassed = (r) => r.status === 0 && r.stdout.trim() === '' && r.hints.length === 0;
-const why = (r) => { let t = r.stdout || ''; if (r.hints && r.hints.length) { try { t = JSON.parse(r.hints[0]).text; } catch { /* raw */ } } try { t = JSON.parse(t.trim()).reason || t; } catch { /* plain text */ } return (/BLOCKED/.test(r.stderr) ? r.stderr : (t || r.stderr)).replace(/\s+/g, ' ').trim().slice(0, 70); };
+const why = (r) => { let t = r.stdout || ''; try { t = JSON.parse(t.trim()).reason || t; } catch { /* plain text */ } return (/BLOCKED/.test(r.stderr) ? r.stderr : (t || r.stderr)).replace(/\s+/g, ' ').trim().slice(0, 70); };
 
 let failures = 0;
 const fail = (msg) => { failures += 1; console.log(`FAIL ${msg}`); };
@@ -146,50 +138,6 @@ function sample(n, title, { hookId, offVar, run, blocked, passed, control, extra
   for (const [label, fn, isBlocked] of extraBlocks) { const r = fn(); extraNotes.push(label); okExtra = must(isBlocked ? isBlocked(r) : blocked(r), `#${n} ${title}: extra ${label} should block, got status=${r.status} ${why(r)}`) && okExtra; }
   if (okOff && okOn && okCtl && okExtra) lines.block.push(`擋下 #${n} ${title}:${offVar ? ' off=放行(稽核列)' : ''} on=擋下[${why(on)}] 對照=通過${extraNotes.length ? ` 另擋:${extraNotes.join('、')}` : ''}`);
 }
-
-const WAIT = G.fakeId(15);
-const wakeTranscript = () => {
-  const p = path.join(dirs.fixtures, `t${++caseSeq}.jsonl`);
-  fs.writeFileSync(p, `${JSON.stringify({ type: 'user', message: { role: 'user', content: '<channel source="fleet" from="ns/courier/x@u" message_id="01M8AAAAAAAAAAAAAAAAAAAAAA" kind="chat">ping</channel>' } })}\n${JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: '好' }] } })}\n`);
-  return p;
-};
-const stopInput = () => ({ hook_event_name: 'Stop', session_id: `probe-${caseSeq}`, transcript_path: wakeTranscript(), stop_hook_active: false });
-const stopGate = (extraEnv, fleet) => {
-  // Each probe run serves a different fixture: drop the read cache (pm status / task show) with the hint state.
-  for (const d of ['advisory-queue', 'gate-hints', 'fleet-read-cache']) fs.rmSync(path.join(dirs.live, d), { recursive: true, force: true });
-  const r = exec(path.join(HOOKS, 'pm-backlog-stop-gate.js'), stopInput(), { FAKE_FLEET_DIR: fleet, ...extraEnv });
-  r.hints = hintRows();
-  return r;
-};
-
-// ---- #1 operator ask answered, no task dispatched: a 31-minute-old ask without disposition blocks the PM wake turn ----
-function setAsk(mins) {
-  fs.rmSync(path.join(dirs.state, 'askpm.jsonl'), { force: true });
-  const row = { schema: 'autopilot.askpm/1', kind: 'ask', at: new Date(Date.now() - mins * 60000).toISOString(), ask_id: 'a-probe001', session_id: 's', text: '請把漏單防線做完' };
-  fs.writeFileSync(path.join(dirs.state, 'askpm.jsonl'), `${JSON.stringify(row)}\n`);
-}
-sample(1, '操作員來話沒派單(ask 逾 30 分鐘無處置)', {
-  hookId: 'pm-backlog-stop-gate', offVar: 'AUTOPILOT_PM_BACKLOG_GATE',
-  run: (e) => { setAsk(31); return stopGate(e, fleetDir({ status: { projects: [{ project: 'p', tasks: [] }] } })); },
-  blocked: stopBlocked, passed: stopPassed,
-  control: () => { setAsk(5); return stopGate({}, fleetDir({ status: { projects: [{ project: 'p', tasks: [] }] } })); }, // only the ask age changes
-});
-fs.rmSync(path.join(dirs.state, 'askpm.jsonl'), { force: true });
-
-// ---- #2 (close text says 建議/下一步 but no follow-up) retired with close-dangling-guard: hook-slim C4, PM ruling 01M99DS50K point 5 ----
-
-// ---- #3/#4 (fleet task cancel/accept terminal-call checks) retired with pm-terminal-call-guard, batch-A teardown 2026-12-25 ----
-
-// ---- #5 waiting with no next_evidence_due (Stop side only; the PreToolUse waiting-typed-guard half retired with
-// that hook: PM ruling 01MA7Q5280, 純成本 31 blocks, no real interception) ----
-const waitStatus = (task) => ({ status: { projects: [{ project: 'p', tasks: [task] }] }, [WAIT]: { task_id: WAIT, requester: PM, evidence_extensions: [], deadline_extensions: [] } });
-const waitRow = (over) => ({ id: WAIT, short_id: WAIT.slice(0, 8), title: '等外部', state: 'waiting', owner: 'ns/courier/worker--claude', overdue: false, stuck: false, waiting_on: 'external:ci-run', last_progress_at_ms: Date.now() - 3600000, next_evidence_due_ms: null, ...over });
-sample(5, 'waiting 缺 next_evidence_due(stop-gate wait_untyped)', {
-  hookId: 'pm-backlog-stop-gate', offVar: 'AUTOPILOT_PM_BACKLOG_GATE',
-  run: (e) => stopGate(e, fleetDir(waitStatus(waitRow({}))), {}),
-  blocked: stopBlocked, passed: stopPassed,
-  control: () => stopGate({}, fleetDir(waitStatus(waitRow({ next_evidence_due_ms: Date.now() + 3600000 })))), // only a future due is added
-});
 
 // ---- #6 operator long-term lane rule only in PM memory ----
 const PHRASE = '長期規則短語甲';
@@ -244,7 +192,7 @@ if (must(prePassed(Mp), `通過 memory 寫入帶吻合的 落地: <repo>@<sha>: 
 
 for (const l of lines.block) console.log(l);
 for (const l of lines.pass) console.log(l);
-if (failures === 0 && (lines.block.length !== 3 || lines.pass.length !== 1)) { console.log(`FAIL expected 3 擋下 + 1 通過 lines, got ${lines.block.length} + ${lines.pass.length}`); failures += 1; }
+if (failures === 0 && (lines.block.length !== 1 || lines.pass.length !== 1)) { console.log(`FAIL expected 1 擋下 + 1 通過 lines, got ${lines.block.length} + ${lines.pass.length}`); failures += 1; }
 console.log(failures === 0 ? `g6-reverse-probe: OK ${lines.block.length} 擋下 / ${lines.pass.length} 通過` : `g6-reverse-probe: ${failures} FAIL`);
 process.exit(failures === 0 ? 0 : 1);
 DRIVER_EOF

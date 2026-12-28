@@ -23,6 +23,7 @@ git -C "$TEST_TMP/repo" update-ref refs/remotes/origin/develop HEAD
 # The ticket-run fake records its argv; the dry-run prints the would-dispatch line.
 cat > "$DISPATCH_REFILL_TICKET_RUN" <<'STUB'
 #!/usr/bin/env bash
+all="$*"   # the whole argv: the --out scan below shifts it away
 while [ "$#" -gt 0 ]; do
   if [ "$1" = --out ] && [ "$#" -ge 2 ]; then
     printf '%s' '{"terminal":"merged"}' > "$2"
@@ -30,7 +31,7 @@ while [ "$#" -gt 0 ]; do
   fi
   shift
 done
-printf '%s\n' "$*" > "$HOME/args"
+printf '%s\n' "$all" > "$HOME/args"
 STUB
 cat > "$DISPATCH_REFILL_RESOLVE_DISPATCH" <<'STUB'
 #!/usr/bin/env bash
@@ -81,6 +82,13 @@ assert_eq "$rc" '0' 'manual dry-run exits 0'
 assert_contains "$out" 'would dispatch' 'manual dry-run prints the would-dispatch line'
 assert_contains "$out" '--fleet-task 01AAAAAAAAAAAAAAAAAAAAAAAA' 'manual dry-run names the pinned ticket'
 assert_not_contains "$out" '--branch-only' 'manual dry-run ticket-run args do NOT include --branch-only'
+
+rm -f "$HOME/args"
+bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo" --task 01AAAAAAAAAAAAAAAAAAAAAAAA --manual >/dev/null 2>&1
+wait_nonempty "$HOME/args" || echo "timed out waiting for manual ticket arguments" >&2
+assert_contains "$(cat "$HOME/args" 2>/dev/null)" '--fleet-task 01AAAAAAAAAAAAAAAAAAAAAAAA' 'manual dispatch really calls ticket-run'
+assert_not_contains "$(cat "$HOME/args" 2>/dev/null)" '--branch-only' 'manual dispatch ticket-run args do NOT include --branch-only'
+sleep 2
 
 # ---- branch-delivered-holds --------------------------------------------------------------
 # The run's own --out under the runs dir records terminal=branch_delivered: the next auto
@@ -142,5 +150,13 @@ out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$T
 assert_eq "$rc" '0' 'newest-branch-delivered dry-run exits 0'
 assert_contains "$out" 'reason=branch_delivered' 'a newer branch_delivered record holds despite an older merged record'
 assert_not_contains "$out" 'would dispatch' 'a newest branch_delivered ticket is not re-dispatched'
+
+# (c) same whole-second step stamps: the later-written file wins, whatever the dir order.
+write_record "$TEST_TMP/runs-old" merged 2026-12-28T00:00:00Z 2026-12-28T01:00:00Z
+write_record "$TEST_TMP/runs-new" branch_delivered 2026-12-28T00:00:00Z 2026-12-28T01:00:00Z
+touch -d '2026-12-28 01:00:00.1' "$TEST_TMP/runs-old/refill-01AAAAAAAAAAAAAAAAAAAAAAAA.json"
+touch -d '2026-12-28 01:00:00.9' "$TEST_TMP/runs-new/refill-01AAAAAAAAAAAAAAAAAAAAAAAA.json"
+out="$(bash "$REPO_ROOT/scripts/dispatch-refill.sh" --seat alpha --repo-root "$TEST_TMP/repo" --dry-run 2>&1)"
+assert_contains "$out" 'reason=branch_delivered' 'a same-second tie is broken by the later file write'
 
 finalize_test

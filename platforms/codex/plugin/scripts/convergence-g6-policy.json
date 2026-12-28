@@ -163,19 +163,11 @@
       "owner": "autopilot--claude",
       "review_date": "2027-01-13"
     },
-    "pm-backlog-stop-gate": {
-      "owner": "autopilot--claude",
-      "review_date": "2027-01-13"
-    },
     "pm-intake-a": {
       "owner": "autopilot--claude",
       "review_date": "2027-01-13"
     },
     "pm-output-cap": {
-      "owner": "autopilot--claude",
-      "review_date": "2027-01-13"
-    },
-    "pm-p0-stop-gate": {
       "owner": "autopilot--claude",
       "review_date": "2027-01-13"
     },

@@ -1250,6 +1250,178 @@ test('own background task already completed: child end is sent and recorded in c
   fs.rmSync(sb.root, { recursive: true, force: true });
 });
 
+// ---- subagent stop wake filter (Fleet-Task 01MAXF9Z2NBFTW2A8BVNQBMEDT) ----
+// "Wakes" are counted as advisory-queue hints for the parent session: the only model-facing channel a
+// SubagentStop hook can still drive after the stop (its stdout is subagent-scoped). Background-alive stops
+// must queue 0; a [要處理] first line must queue 1.
+
+function wakeRows(sb) {
+  const f = path.join(sb.root, 'wake-log.jsonl');
+  return fs.existsSync(f) ? fs.readFileSync(f, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
+}
+
+function wakeStop(sb, sid, agentId, payload, extra) {
+  return run(sb, {
+    hook_event_name: 'SubagentStop',
+    session_id: sid,
+    agent_id: agentId,
+    last_assistant_message: payload.last_assistant_message,
+    background_tasks: payload.background_tasks,
+    agent_transcript_path: payload.agent_transcript_path,
+  }, { AUTOPILOT_WAKE_LOG: path.join(sb.root, 'wake-log.jsonl'), ...extra });
+}
+
+test('subagent stop with own background work still running wakes the main line 0 times', () => {
+  const sb = sandbox();
+  writeConsole(sb, consoleDoc([{ task_id: TASK, title: '補下一條', state: 'open' }], [{ agent_id: 'child-w0', state: 'running' }], 1));
+  const tr = path.join(sb.root, 'child-w0.jsonl');
+  fs.writeFileSync(tr, '{"tool_result":"Command running in background with ID: bgsleep1"}\n');
+  markStarted(sb, 'sess-w0', 'child-w0');
+  const r = wakeStop(sb, 'sess-w0', 'child-w0', {
+    background_tasks: [
+      { id: 'child-w0', type: 'subagent', status: 'running' },
+      { id: 'bgsleep1', type: 'shell', status: 'running', description: 'sleep 40' },
+    ],
+    agent_transcript_path: tr,
+    last_assistant_message: '背景任務還在跑。',
+  });
+  assert.equal(r.status, 0);
+  assert.equal(r.stdout, '');
+  assert.equal(hints(sb, 'sess-w0').length, 0, 'no advisory hint queued for the parent session');
+  assert.equal(wakeRows(sb).filter((row) => row.hook === 'subagent-refill' && row.kind === 'subagent_stop').length, 0);
+  assert.equal(wakeRows(sb).filter((row) => row.hook === 'subagent-refill' && row.kind === 'subagent_stop_background_alive').length, 1);
+  assert.equal(fs.existsSync(pendingFile(sb, 'sess-w0')), false);
+  const argv = fs.existsSync(sb.argvLog) ? fs.readFileSync(sb.argvLog, 'utf8') : '';
+  assert.doesNotMatch(argv, /child end/);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('subagent stop with [要處理] first line wakes the main line exactly once', () => {
+  const sb = sandbox();
+  writeConsole(sb, consoleDoc([], [{ agent_id: 'child-w1', state: 'running' }], 1));
+  markStarted(sb, 'sess-w1', 'child-w1');
+  const r = wakeStop(sb, 'sess-w1', 'child-w1', {
+    background_tasks: [],
+    last_assistant_message: '[要處理] 需要主線決定是否合併。',
+  });
+  assert.equal(r.status, 0);
+  assert.equal(r.stdout, '');
+  const hs = hints(sb, 'sess-w1');
+  assert.equal(hs.length, 1);
+  assert.match(hs[0], /\[要處理\]/);
+  const rows = wakeRows(sb).filter((row) => row.hook === 'subagent-refill' && row.kind === 'subagent_stop');
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].why, 'needs_action');
+  // The wake is queued after the stop's bookkeeping: the child end still goes out.
+  assert.match(fs.readFileSync(sb.argvLog, 'utf8'), /child end .*--child child-w1/);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('subagent stop with [要處理] first line wakes even when the refill-hint opt-in is disabled', () => {
+  const sb = sandbox();
+  writeConsole(sb, consoleDoc([], [{ agent_id: 'child-w1off', state: 'running' }], 1));
+  markStarted(sb, 'sess-w1off', 'child-w1off');
+  const r = wakeStop(sb, 'sess-w1off', 'child-w1off', {
+    background_tasks: [],
+    last_assistant_message: '[要處理] 需要主線決定是否合併。',
+  }, { AUTOPILOT_HOOK_SUBAGENT_REFILL_HINT: '' });
+  assert.equal(r.status, 0);
+  assert.equal(r.stdout, '');
+  const hs = hints(sb, 'sess-w1off');
+  assert.equal(hs.length, 1, 'the [要處理] wake is independent of the subagent-refill-hint opt-in');
+  assert.match(hs[0], /\[要處理\]/);
+  const rows = wakeRows(sb).filter((row) => row.hook === 'subagent-refill' && row.kind === 'subagent_stop');
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].why, 'needs_action');
+  // Bookkeeping still runs before the wake: the child end still goes out.
+  assert.match(fs.readFileSync(sb.argvLog, 'utf8'), /child end .*--child child-w1off/);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('subagent stop with [要處理] first line wakes the main line even without a cached owner address', () => {
+  const sb = sandbox();
+  markStarted(sb, 'sess-w1addr', 'child-w1addr');
+  const r = wakeStop(sb, 'sess-w1addr', 'child-w1addr', {
+    background_tasks: [],
+    last_assistant_message: '[要處理] 需要主線決定是否合併。',
+  }, { FLEET_ADDRESS: '' });
+  assert.equal(r.status, 0);
+  assert.equal(r.stdout, '');
+  const hs = hints(sb, 'sess-w1addr');
+  assert.equal(hs.length, 1, 'the [要處理] wake is independent of the owner-address cache');
+  assert.match(hs[0], /\[要處理\]/);
+  const rows = wakeRows(sb).filter((row) => row.hook === 'subagent-refill' && row.kind === 'subagent_stop');
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].why, 'needs_action');
+  assert.equal(fs.existsSync(sb.argvLog), false, 'no fleet process is spawned to look the address up');
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('[要處理] stop with a pending refill and a queued pressure stop wakes the main line only with the action hint', () => {
+  const sb = sandbox();
+  writeConsole(sb, consoleDoc([{ task_id: TASK, title: '補下一條', state: 'open' }], [{ agent_id: 'child-w5', state: 'running' }], 1));
+  markStarted(sb, 'sess-w5', 'child-w5');
+  const dir = path.dirname(pendingFile(sb, 'sess-w5'));
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  // Leftovers of earlier stops: a pending refill and a queued pressure stop. Delivering either here would
+  // queue a second wake for this stop — the [要處理] action hint is the only wake it may queue.
+  fs.writeFileSync(path.join(dir, 'pending.json'), `${JSON.stringify({ task_id: TASK, at_ms: Date.now() })}\n`);
+  fs.writeFileSync(path.join(dir, 'pressure-stop-queue.json'), JSON.stringify({ ids: ['child-old'], throughMinute: 7, at_ms: Date.now() }));
+  const r = wakeStop(sb, 'sess-w5', 'child-w5', {
+    background_tasks: [],
+    last_assistant_message: '[要處理] 需要主線決定是否合併。',
+  });
+  assert.equal(r.status, 0);
+  const hs = hints(sb, 'sess-w5');
+  assert.equal(hs.length, 1, 'only the action hint wakes the parent for this stop');
+  assert.match(hs[0], /\[要處理\]/);
+  assert.ok(fs.existsSync(pendingFile(sb, 'sess-w5')), 'the pending refill stays for the parent\'s next Agent/Task launch');
+  assert.ok(fs.existsSync(path.join(dir, 'pressure-stop-queue.json')), 'the queued pressure stop stays for the parent\'s next Agent/Task launch');
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('subagent stop without [要處理] and no background work wakes the main line 0 times', () => {
+  const sb = sandbox();
+  writeConsole(sb, consoleDoc([], [{ agent_id: 'child-w2', state: 'running' }], 1));
+  markStarted(sb, 'sess-w2', 'child-w2');
+  const r = wakeStop(sb, 'sess-w2', 'child-w2', {
+    background_tasks: [],
+    last_assistant_message: '交件完成，驗收已通過。',
+  });
+  assert.equal(r.status, 0);
+  assert.equal(r.stdout, '');
+  assert.equal(hints(sb, 'sess-w2').length, 0);
+  assert.equal(wakeRows(sb).filter((row) => row.hook === 'subagent-refill' && row.kind === 'subagent_stop').length, 0);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
+test('[要處理] on a later line does not wake; background-alive overrides a [要處理] first line', () => {
+  const sb = sandbox();
+  writeConsole(sb, consoleDoc([], [{ agent_id: 'child-w3', state: 'running' }], 1));
+  markStarted(sb, 'sess-w3', 'child-w3');
+  const r = wakeStop(sb, 'sess-w3', 'child-w3', {
+    background_tasks: [],
+    last_assistant_message: '先報告結果。\n[要處理] 後續需要決定。',
+  });
+  assert.equal(r.status, 0);
+  assert.equal(hints(sb, 'sess-w3').length, 0);
+  const tr = path.join(sb.root, 'child-w4.jsonl');
+  fs.writeFileSync(tr, '{"tool_result":"Command running in background with ID: bgw4"}\n');
+  markStarted(sb, 'sess-w4', 'child-w4');
+  const r2 = wakeStop(sb, 'sess-w4', 'child-w4', {
+    background_tasks: [
+      { id: 'child-w4', type: 'subagent', status: 'running' },
+      { id: 'bgw4', type: 'shell', status: 'running' },
+    ],
+    agent_transcript_path: tr,
+    last_assistant_message: '[要處理] 還在跑背景任務。',
+  });
+  assert.equal(r2.status, 0);
+  assert.equal(hints(sb, 'sess-w4').length, 0);
+  assert.equal(wakeRows(sb).filter((row) => row.hook === 'subagent-refill' && row.kind === 'subagent_stop_background_alive').length, 1);
+  fs.rmSync(sb.root, { recursive: true, force: true });
+});
+
 // ---- wake-digest: decision-free nudges merge into one per window (Fleet-Task 01M97S9202ZGTMHRS3VJWVZ209) ----
 
 function digestTurn(sb, extra = {}, tasks) {
@@ -1305,13 +1477,16 @@ function promptText(r) {
 
 
 // ---- hook-slim C3 (PM ruling 01M99DS50K): only PreToolUse(Agent|Task), SubagentStart and SubagentStop ----
-test('C3 wiring: hooks.json registers subagent-refill directly (Tier A) and opt-in-manifest declares subagent-refill-hint under opt_in_sub_stems', () => {
+test('C3 wiring: hooks.json registers subagent-refill directly (Tier A) on PreToolUse/SubagentStop, via subagent-start-chain on SubagentStart, and opt-in-manifest declares subagent-refill-hint under opt_in_sub_stems', () => {
   const cfg = JSON.parse(fs.readFileSync(path.join(__dirname, 'hooks.json'), 'utf8')).hooks;
   const where = [];
   for (const [event, groups] of Object.entries(cfg)) {
     for (const g of groups) for (const h of g.hooks || []) if (/\/hooks\/subagent-refill\.js$/.test(h.command || '')) where.push(`${event}:${g.matcher || ''}`);
   }
-  assert.deepEqual(where.sort(), ['PreToolUse:Task|Agent|mcp__fleet__dispatch', 'SubagentStart:', 'SubagentStop:'].sort());
+  assert.deepEqual(where.sort(), ['PreToolUse:Task|Agent|mcp__fleet__dispatch', 'SubagentStop:'].sort());
+  const startCmds = cfg.SubagentStart.flatMap((g) => g.hooks.map((h) => h.command || ''));
+  assert.ok(startCmds.some((c) => c.includes('/hooks/subagent-start-chain.js')), 'SubagentStart runs through the folded chain');
+  assert.deepEqual(require('./subagent-start-chain.js').MEMBERS.map((m) => m.stem), ['awaiting-owner', 'subagent-refill', 'lease-progress-emit']);
   const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, 'opt-in-manifest.json'), 'utf8'));
   assert.equal(manifest.opt_in.includes('subagent-refill'), false, 'subagent-refill itself stays Tier A default-on');
   assert.equal(manifest.opt_in_sub_stems['subagent-refill-hint'], 'subagent-refill');

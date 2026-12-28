@@ -110,19 +110,9 @@
     "reason": "PostToolUse task_accept: `task show` read (immutable-only snapshot read first, fresh read only for plan tasks; same budget: 2 per accept, both via hubSpawn: breaker + shared 1 s budget) + `task comment` write (sync fallback after outbox enqueue)"
   },
   {
-    "file": "pm-backlog-stop-gate.js",
-    "sites": 2,
-    "reason": "Stop aggregator member: cachedFleetRead plus execFile for the uncached branch, one leftMs budget (reads)"
-  },
-  {
     "file": "pm-intake-a.js",
     "sites": 2,
     "reason": "UserPromptSubmit PM seat: resolveFleetSeat (cached whoami); the spawnSync(bin) line runs the PM intake binary, not fleet"
-  },
-  {
-    "file": "pm-p0-stop-gate.js",
-    "sites": 1,
-    "reason": "Stop aggregator member: `tasks --all --json` through cachedFleetRead (shared TTL cache)"
   },
   {
     "file": "redo-on-reject.js",
@@ -131,8 +121,8 @@
   },
   {
     "file": "session-start.js",
-    "sites": 2,
-    "reason": "SessionStart: ownerAddress/resolveFleetSeat helpers (identity cache); compact refill spawnSync of fleet recent via recent-fill runner (read, fail-open); not a tool call"
+    "sites": 3,
+    "reason": "SessionStart: ownerAddress/resolveFleetSeat helpers (identity cache); compact refill spawnSync of fleet recent via recent-fill runner (read, fail-open) + one `fleet recent --shown` write (markRecentShown, 01MAT1XC61Y059SAZHAHA811XV; same spawn site as the recent-fill runner) after the refill text is confirmed in the injected string (source=compact only, shares the 3 s recent-fill deadline, silent on failure); FLEET_TMUX stash behavioural probe: three `fleet whoami` runs (with TMUX, control with neither TMUX nor FLEET_TMUX, and with FLEET_TMUX set) before writing CLAUDE_ENV_FILE, all fail-open; not a tool call"
   },
   {
     "file": "state-checkpoint.js",

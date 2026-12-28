@@ -829,6 +829,20 @@ async function runBrokerCase(rawOptions, rawDiff) {
           ));
         }, options.timeoutMs + 15_000);
       }),
+      // A client that has exited can never complete the transaction: the
+      // server resolves `transaction` before ending the socket, so by the
+      // time the client closes it is settled iff it ever will be. Waiting
+      // for the full timeout here made every sandbox-start failure (e.g.
+      // no user namespaces) cost timeoutMs + 15 s per case.
+      client.then((clientResult) => {
+        if (clientResult.timedOut) {
+          throw new BrokerError('sandbox client timed out', 'sandbox_timeout');
+        }
+        throw new BrokerError(
+          `sandbox client exited before completing the transaction (${clientResult.status ?? clientResult.signal})`,
+          'sandbox_failed',
+        );
+      }),
     ]);
     let clientResult;
     let brokerResponse;

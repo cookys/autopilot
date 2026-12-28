@@ -127,12 +127,12 @@ test('strips the inline missing-file let-through guard and unwraps to the bare s
   assert.deepEqual(guarded.SubagentStop.map((c) => c.match(/^f=([^\s;]+)\.sh/)[1].split('/').pop()), ['per-turn-gate-subagent']);
   // each guard unwraps to exactly the node command the bare sh form would have given
   assert.equal(unwrapHookCommand(guarded.Stop[0]), 'node ${CLAUDE_PLUGIN_ROOT}/hooks/dirty-protected-paths.js');
-  assert.equal(unwrapHookCommand(guarded.Stop[1]), 'node ${CLAUDE_PLUGIN_ROOT}/hooks/stop-aggregator.js native-msg-record redo-on-reject askpm-remind context-land-gate per-turn-gate pm-p0-stop-gate pm-backlog-stop-gate');
+  assert.equal(unwrapHookCommand(guarded.Stop[1]), 'node ${CLAUDE_PLUGIN_ROOT}/hooks/stop-aggregator.js native-msg-record redo-on-reject askpm-remind context-land-gate per-turn-gate');
   assert.equal(unwrapHookCommand(guarded.SubagentStop[0]), 'node ${CLAUDE_PLUGIN_ROOT}/hooks/per-turn-gate.js');
   // and the unwrapped aggregator guard still parses as the chain (its members stay credited)
   assert.deepEqual(
     parseChainCommand(unwrapHookCommand(guarded.Stop[1])),
-    { members: ['native-msg-record', 'redo-on-reject', 'askpm-remind', 'context-land-gate', 'per-turn-gate', 'pm-p0-stop-gate', 'pm-backlog-stop-gate'], chain: 'stop-aggregator' },
+    { members: ['native-msg-record', 'redo-on-reject', 'askpm-remind', 'context-land-gate', 'per-turn-gate'], chain: 'stop-aggregator' },
   );
   // negative control: a mutated guard (the exec target no longer the literal "$f") is not the
   // pinned shape and must NOT be stripped — it is returned as written

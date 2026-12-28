@@ -133,7 +133,7 @@ test('rows bundle negative: no rows means no second upload or send', t => {
 // ---- the pack channel also lands on a fleet task's comments, so a busy seat's 50-message recent window cannot lose it ----
 const PUSH_TASK = '01M9DWW1Q36JCQ6TQKVRPDHSE2';
 
-test('AUTOPILOT_USAGE_PUSH_TASK set: every sent ref is also written to the task comments', t => {
+test('AUTOPILOT_USAGE_PUSH_TASK set: refs go to the task comments only, no message is sent', t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'usage-push-test-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const state = path.join(dir, 'state');
@@ -148,8 +148,7 @@ test('AUTOPILOT_USAGE_PUSH_TASK set: every sent ref is also written to the task 
   const comments = calls.filter(c => c.a[0] === 'task' && c.a[1] === 'comment');
   const sends = calls.filter(c => c.a[0] === 'send');
   assert.equal(comments.length, 2, 'snapshot and rows each leave one comment');
-  // The comment text is byte-identical to the message that went to the address (argv: task comment <id> <text>).
-  assert.deepEqual(comments.map(c => c.a[3]), sends.map(s => s.a[2]));
+  assert.equal(sends.length, 0, 'a commented ref must not also wake the receiving seat');
   assert.ok(comments.every(c => c.a[2] === PUSH_TASK), 'comment is addressed to the configured task');
   assert.ok(comments.every(c => /^(dispatch-usage|usage-rows) \S+ \d{4}-\d\d-\d\d ref=[0-9a-f]{64}$/.test(c.a[3])), 'ref stays parseable');
   assert.equal(r.stderr, '', 'a successful comment must be silent');
@@ -173,11 +172,12 @@ test('a failing task comment only warns: the push still exits 0', t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'usage-push-test-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const fake = path.join(dir, 'fleet');
-  fs.writeFileSync(fake, `#!/bin/bash\nif [[ $1 == upload ]]; then echo ${'c'.repeat(64)}; exit 0; fi\nif [[ $1 == task ]]; then echo "fleet: task not found" >&2; exit 1; fi\nexit 0\n`, { mode: 0o755 });
+  fs.writeFileSync(fake, `#!/bin/bash\nif [[ $1 == upload ]]; then echo ${'c'.repeat(64)}; exit 0; fi\nif [[ $1 == task ]]; then echo "fleet: task not found" >&2; exit 1; fi\necho "$1" >> "$(dirname "$0")/sent"\nexit 0\n`, { mode: 0o755 });
   const env = { ...process.env, FLEET_BIN: fake, XDG_RUNTIME_DIR: dir, XDG_STATE_HOME: path.join(dir, 'xdg'), AUTOPILOT_DISPATCH_RUNS_DIR: path.join(dir, 'runs'), AUTOPILOT_USAGE_PUSH_TO: 'example/host/hangar', AUTOPILOT_USAGE_PUSH_TASK: PUSH_TASK, AUTOPILOT_STATE_DIR: path.join(dir, 'state-empty') };
   const r = spawnSync('bash', [path.join(__dirname, 'dispatch-usage-push.sh')], { env, encoding: 'utf8' });
   assert.equal(r.status, 0, `comment failure must not change the exit code: ${r.stderr}`);
   assert.equal(r.stderr, 'dispatch-usage-push: task comment failed\n');
+  assert.equal(fs.readFileSync(path.join(dir, 'sent'), 'utf8'), 'send\n', 'a failed comment falls back to a message so the ref is not lost');
 });
 
 // ---- the hook-usage rows bundle: a third upload+send, seeded from guard-stats --------------------

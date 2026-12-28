@@ -34,8 +34,8 @@ printf '%s\n' "\$*" >>"$NODE_CALLS"
 EOF
 chmod +x "$STUBBIN/node"
 
-STEMS=(native-msg-record redo-on-reject askpm-remind context-land-gate per-turn-gate pm-p0-stop-gate pm-backlog-stop-gate)
-FULL_ARGS="native-msg-record redo-on-reject askpm-remind context-land-gate per-turn-gate pm-p0-stop-gate pm-backlog-stop-gate"
+STEMS=(native-msg-record redo-on-reject askpm-remind context-land-gate per-turn-gate)
+FULL_ARGS="native-msg-record redo-on-reject askpm-remind context-land-gate per-turn-gate"
 
 SID=bench-stop-agg
 XDG="$TEST_TMP/xdg"
@@ -126,8 +126,6 @@ assert_not_contains "$(cat "$NODE_CALLS")" "native-msg-record" "channel: idle na
 
 # --- 5. PM seat: env-defined non-pm seat drops the PM members -------------------
 run_stub "$clean_tp"
-assert_not_contains "$(cat "$NODE_CALLS")" "pm-p0-stop-gate" "non-PM seat: pm-p0-stop-gate dropped"
-assert_not_contains "$(cat "$NODE_CALLS")" "pm-backlog-stop-gate" "non-PM seat: pm-backlog-stop-gate dropped"
 # negative control: the program console.json flips the isPmConsole members back on
 pm_cwd="$TEST_TMP/pm-console-fixture"
 mkdir -p "$pm_cwd/.claude" "$pm_cwd/.git"
@@ -140,7 +138,6 @@ assert_contains "$(cat "$NODE_CALLS")" "askpm-remind" "program console.json: ask
 # Negative control: the ${seataddr+x} version treated the cleared seataddr as defined and
 # dropped them, starting no node — this assert turns red there.
 run_stub_noseat "$clean_tp"
-assert_contains "$(cat "$NODE_CALLS")" "pm-p0-stop-gate" "no seat env: pm-p0-stop-gate kept (node starts)"
 assert_contains "$(cat "$NODE_CALLS")" "redo-on-reject" "no seat env: redo-on-reject kept"
 
 # --- 7. context-land-gate / per-turn-gate state ---------------------------------
@@ -195,7 +192,7 @@ assert_contains "$(cat "$NODE_CALLS")" "$FULL_ARGS" "unreadable transcript: full
 # pm-intake-b, inbox-drain-gate, pm-own-fault-gate — and now also fleet-stop
 # (01MAKR2MQWD241R4T6S3KGD50Q) and owner-question-guard (batch-D teardown) — are no longer members. The filter does not know the member table; it forwards them.
 # stop-aggregator then skips only those and runs the rest.
-OLD_STOP="native-msg-record operator-quote-source-guard redo-on-reject owner-question-guard fleet-stop pm-intake-b askpm-remind context-land-gate inbox-drain-gate per-turn-gate pm-p0-stop-gate pm-own-fault-gate pm-backlog-stop-gate"
+OLD_STOP="native-msg-record operator-quote-source-guard redo-on-reject owner-question-guard fleet-stop pm-intake-b askpm-remind context-land-gate inbox-drain-gate per-turn-gate pm-own-fault-gate"
 old_pm="$TEST_TMP/old-pm"
 mkdir -p "$old_pm/.git" "$old_pm/.claude"
 printf 'ref: x\n' >"$old_pm/.git/HEAD"

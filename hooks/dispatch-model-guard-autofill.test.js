@@ -75,9 +75,10 @@ test('opus without Model-Reason is allowed as sonnet with every other field verb
     assert.notEqual(out.permissionDecision, 'deny');
     assert.deepEqual(out.updatedInput, { ...toolInput, model: 'sonnet' });
     assert.equal(out.updatedInput.prompt, toolInput.prompt);
-    const advisory = '沒寫 Model-Reason，已改用 sonnet；真的需要 opus 就在前 8 行加 Model-Reason: <原因> 重派';
+    const advisory = '原本 opus → 換成 sonnet（缺 Model-Reason）；真的需要 opus 就在前 8 行加 Model-Reason: <原因> 重派（brief 內文 Engine: 標頭仍寫 opus，內文不改）';
     assert.ok(out.additionalContext.includes(advisory), out.additionalContext);
     assert.ok(res.stderr.includes(advisory), res.stderr);
+    assert.equal(res.json.systemMessage, advisory);
     assert.match(out.additionalContext, /Engine:[^\n]*opus/);
   } finally {
     fs.rmSync(state, { recursive: true, force: true });
@@ -92,7 +93,7 @@ test('opus with Model-Reason is allowed on the original model without a rewrite'
       cwd: state,
       tool_input: {
         model: 'opus',
-        prompt: 'Engine: opus\nRole: probe\nModel-Reason: hardest judgment\nDo the hard judgment.',
+        prompt: 'Engine: opus\nRole: probe\nModel-Reason: design hardest judgment\nDo the hard judgment.',
       },
     }, env);
     assert.equal(res.status, 0, res.stderr);
@@ -223,7 +224,8 @@ test('default mode rewrites the same opus input to sonnet', () => {
     const out = res.json.hookSpecificOutput;
     assert.notEqual(out.permissionDecision, 'deny');
     assert.deepEqual(out.updatedInput, { ...toolInput, model: 'sonnet' });
-    assert.ok(out.additionalContext.includes('沒寫 Model-Reason，已改用 sonnet'), out.additionalContext);
+    assert.ok(out.additionalContext.includes('原本 opus → 換成 sonnet（缺 Model-Reason）'), out.additionalContext);
+    assert.equal(res.json.systemMessage, '原本 opus → 換成 sonnet（缺 Model-Reason）；真的需要 opus 就在前 8 行加 Model-Reason: <原因> 重派（brief 內文 Engine: 標頭仍寫 opus，內文不改）');
     const ledgerFile = path.join(env.AUTOPILOT_STATE_DIR, 'brain-tier-dispatch.jsonl');
     const rows = fs.readFileSync(ledgerFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
     assert.equal(rows.length, 1);

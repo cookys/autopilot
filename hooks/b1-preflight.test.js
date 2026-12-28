@@ -61,7 +61,7 @@ test('dispatch-model-guard downgrades opus without Model-Reason and flushes deni
   const downgraded = JSON.parse(many.stdout.trim()).hookSpecificOutput;
   assert.notEqual(downgraded.permissionDecision, 'deny');
   assert.equal(downgraded.updatedInput.model, 'sonnet');
-  assert.match(downgraded.additionalContext, /沒寫 Model-Reason，已改用 sonnet/);
+  assert.match(downgraded.additionalContext, /原本 opus → 換成 sonnet（缺 Model-Reason）/);
 
   const manyDenied = runNode(script, JSON.stringify({
     tool_name: 'Agent',

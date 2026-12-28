@@ -307,6 +307,16 @@
       "note": "console v5 wide band (mods/live/wide); 1 turns it on at >= 200 columns, default off while the 209-column suites pin the v7.4 frame."
     },
     {
+      "name": "AUTOPILOT_REVIEW_FULLTEXT_CAP",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": "600000",
+      "readers": [
+        "scripts/lib/review-fulltext.js"
+      ]
+    },
+    {
       "name": "AUTOPILOT_REVIEW_RESOLVED_BASE_URL",
       "kind": "env",
       "audience": "internal",
@@ -4598,6 +4608,32 @@
         "scripts/dispatch-review.sh",
         "scripts/lib/plan-review-panel.js",
         "scripts/lib/repo-identity.sh"
+      ],
+      "doc": null,
+      "relates": []
+    },
+    {
+      "name": "AUTOPILOT_DISPATCH_REMOVE_OWN_WT",
+      "kind": "env",
+      "audience": "user",
+      "group": "residue",
+      "default": "1",
+      "readers": [
+        "scripts/dispatch-hetero.sh"
+      ],
+      "doc": "docs/guide/settings-reference.md",
+      "relates": [],
+      "summary": "Remove the worktree a dispatch created once it closes out (after saving its content to refs/archive/dispatch/<run-id>); 0 keeps the previous behavior.",
+      "type": "string"
+    },
+    {
+      "name": "AUTOPILOT_DISPATCH_RESUME_OWNS_WT",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-hetero.sh"
       ],
       "doc": null,
       "relates": []
@@ -9324,7 +9360,6 @@
       "default": null,
       "readers": [
         "skills/finish-flow/SKILL.md",
-        "scripts/install-hooks.sh",
         "scripts/resolve-qc-gate.sh"
       ],
       "doc": "docs/guide/settings-reference.md",
@@ -11146,6 +11181,19 @@
       "type": "number"
     },
     {
+      "name": "AUTOPILOT_TARGET_PRECOMMIT_SECRET_PATTERNS_FILE",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test-seam",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-hetero.sh"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Test seam: pattern file used by the credential scan."
+    },
+    {
       "name": "AUTOPILOT_TARGET_PRECOMMIT",
       "kind": "env",
       "audience": "user",
@@ -11807,54 +11855,6 @@
       "default": null,
       "readers": [
         "scripts/lib/fleet-decision.js"
-      ],
-      "doc": null,
-      "relates": []
-    },
-    {
-      "name": "AUTOPILOT_PM_BACKLOG_FLEET_TIMEOUT_MS",
-      "kind": "env",
-      "audience": "internal",
-      "class": "plumbing",
-      "default": null,
-      "readers": [
-        "hooks/pm-backlog-stop-gate.js"
-      ],
-      "doc": null,
-      "relates": []
-    },
-    {
-      "name": "AUTOPILOT_PM_P0_FLEET_TIMEOUT_MS",
-      "kind": "env",
-      "audience": "internal",
-      "class": "plumbing",
-      "default": null,
-      "readers": [
-        "hooks/pm-p0-stop-gate.js"
-      ],
-      "doc": null,
-      "relates": []
-    },
-    {
-      "name": "AUTOPILOT_PM_P0_STOP_GATE",
-      "kind": "env",
-      "audience": "internal",
-      "class": "plumbing",
-      "default": null,
-      "readers": [
-        "hooks/pm-p0-stop-gate.js"
-      ],
-      "doc": null,
-      "relates": []
-    },
-    {
-      "name": "AUTOPILOT_PM_BACKLOG_GATE",
-      "kind": "env",
-      "audience": "internal",
-      "class": "plumbing",
-      "default": null,
-      "readers": [
-        "hooks/pm-backlog-stop-gate.js"
       ],
       "doc": null,
       "relates": []
@@ -12753,6 +12753,19 @@
       "note": "Legacy env read by scripts/lib/fast-tmp.sh; registered during gw-traffic pre-commit debt sweep (12-12)."
     },
     {
+      "name": "AUTOPILOT_FAST_TMPDIR",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/lib/runtime-paths.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Origin marker written by scripts/lib/fast-tmp.sh and the broken-TMPDIR pick in scripts/dispatch-hetero.sh when the rail itself assigns TMPDIR to <fast-root>/tmp. runtime-paths.js ensureRail* only fall back from a TMPDIR whose marker still names it; a user-set value equal to <fast-root>/tmp has no marker and is checked, never moved."
+    },
+    {
       "name": "AUTOPILOT_GATE_ASSUME_BLOCK",
       "kind": "env",
       "audience": "internal",
@@ -13166,6 +13179,22 @@
         "AUTOPILOT_REFILL_ROTATION_FD"
       ],
       "note": "Set to 1 by dispatch-refill.sh on its ticket-run child env so the finished row triggers the NEXT refill (one layer at a time); the slot cap bounds the chain."
+    },
+    {
+      "name": "AUTOPILOT_REFILL_MARK",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-refill.sh",
+        "scripts/refill-sweep.sh"
+      ],
+      "doc": null,
+      "relates": [
+        "AUTOPILOT_REFILL_CHILD"
+      ],
+      "note": "Marker decision (in/out/unmarked/weird) eligibility made from the queue row, propagated by dispatch-refill.sh / refill-sweep.sh to a spawned pinned child so its final gate reuses that decision instead of re-fetching the queue and falling back to the show row."
     },
     {
       "name": "AUTOPILOT_REFILL_DISPATCH_RUN_DIRS",
@@ -13886,6 +13915,64 @@
       "summary": "Memory cap in GiB for dispatch systemd-run --user --scope groups (MemoryMax), used when AUTOPILOT_DISPATCH_MEM_MAX_GB is unset. \"off\" disables the cap; a value that is not an integer in 1..4096 falls back to the default (a quarter of total RAM, clamped to 4..32) with one stderr line.",
       "type": "number",
       "invalid_effect": "A non-integer or out-of-range value is ignored; the cap falls back to the computed default and one stderr line is printed."
+    },
+    {
+      "name": "dispatch_defaults",
+      "kind": "config_key",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/lib/model-pool.js",
+        "scripts/lib/dispatch-config.js"
+      ],
+      "needle": "dispatch_defaults",
+      "doc": null,
+      "relates": [],
+      "note": "fleet.model-pool/1 dispatch_defaults section: engine_by_size / engine_by_repo / max_attempts / max_parallel / disk_stop_gb; read via model-pool cache, no extra hub call."
+    },
+    {
+      "name": "AUTOPILOT_REPO",
+      "kind": "env",
+      "audience": "internal",
+      "class": "plumbing",
+      "default": null,
+      "readers": [
+        "scripts/lib/dispatch-config.js"
+      ],
+      "doc": null,
+      "relates": [],
+      "note": "Repo slug for engine_by_repo lookup; single source in dispatch-config resolveRepo(): AUTOPILOT_REPO, else git origin last segment, else directory basename."
+    },
+    {
+      "name": "AUTOPILOT_REVIEWER_BOOK_BIN",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-hetero.sh"
+      ],
+      "doc": "references/hetero-dispatch.md",
+      "relates": [
+        "AUTOPILOT_REVIEWER_BOOK_TIMEOUT"
+      ],
+      "note": "Test seam: replaces the pace-select binary the pre-launch reviewer-seat booking runs (Fleet task 01MASSMWFWAHW21FTJZ7X6772T). Must accept the booking argv and print pace-select --dispatch output; a failing or empty run books no seat and never blocks the dispatch."
+    },
+    {
+      "name": "AUTOPILOT_REVIEWER_BOOK_TIMEOUT",
+      "kind": "env",
+      "audience": "internal",
+      "class": "test_seam",
+      "default": null,
+      "readers": [
+        "scripts/dispatch-hetero.sh"
+      ],
+      "doc": "references/hetero-dispatch.md",
+      "relates": [
+        "AUTOPILOT_REVIEWER_BOOK_BIN"
+      ],
+      "note": "Seconds cap on the pre-launch reviewer-seat booking's pace-select call (integer, default 10). On timeout the booking records reason=timeout and the dispatch proceeds."
     }
   ]
 }

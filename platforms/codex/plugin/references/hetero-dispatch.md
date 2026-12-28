@@ -10,7 +10,7 @@ Empirical basis: [`multi-agent-portability.md`](multi-agent-portability.md) § "
 | discuss | `scripts/dispatch-discuss.js` | Discussion voice when the discuss seat is on; refuses before any transport when off. |
 | explore | `scripts/dispatch-explore.sh` | Hetero engine reads the real repo and answers from what it read. |
 | plan-review | `scripts/dispatch-plan-review.js` | Durable multi-seat review of one frozen plan. |
-| review | `scripts/dispatch-review.sh` | Read-only verdict on a diff passed as text. |
+| review | `scripts/dispatch-review.sh` | Read-only review of a diff; packet-only seats also receive the changed files’ full text when available. |
 | batch | `scripts/dispatch-batch.sh` | Git and artifact rails for a width fan-out (plan, verify, merge-back, reap). |
 
 Before dispatching a parallel batch, run `scripts/check-batch-overlap.js` on the briefs; exit 1 means re-split. `platforms/**` is exempt (every ticket regenerates those mirrors). An `--allow` clears a pair only when every path in the intersection is exempt. Contract: the script header.
@@ -176,6 +176,30 @@ scripts/dispatch-hetero.sh --no-campaign --branch feat/x --prompt-file brief.md
 scripts/dispatch-author.sh --prompt-file brief.md
 scripts/dispatch-review.sh --diff-file change.diff --spec-file brief.md
 ```
+
+### Reviewer seat booked before the implementer launches (Fleet task 01MASSMWFWAHW21FTJZ7X6772T)
+
+`dispatch-hetero.sh` books the review seat BEFORE the implementer worker starts (implementer role
+only; reviewer dispatches, verifiers and the foreman rail never book). The booking calls
+`pace-select.js --dispatch --role reviewer` with the author's family excluded — the family comes
+from `lib/cn-model-dispatch-gate.js` `familyOf` (the same judgment the CN gate and
+`--exclude-family` compare), plus the implementer choice's own `reviewer_exclude` keys — and with
+the same `--prompt-file` cloud gate, reading only the quota table, never calling a model. The
+record rides the manifest and result JSON as `reviewer_booked`
+(`{engine, runner, model, endpoint, family, implementer_family, booked_at, reason}`; `engine`
+null + `reason` + one stderr line when nothing was bookable — selection failure, 10 s timeout
+(`AUTOPILOT_REVIEWER_BOOK_TIMEOUT`), or no admissible seat never blocks the dispatch and never
+changes its exit code). Every manifest rewrite preserves the field.
+
+`dispatch-review.sh` consumes the booking when no runner/model was named: the matched dispatch
+record (the same `seat-fallback.js infer-family` lookup that infers the author family) carries a
+booked seat, the review uses it first, and the result records `reviewer_booking:
+{used: true, run_id}`. A seat that is same-family, quota-spent, auth-missing, CN-barred or
+otherwise unusable falls back to the default selection with `{used: false, reason}` and the booked
+key excluded; a caller-named runner/model behaves exactly as before and records
+`{used: false, reason: "explicit"}`. `scripts/reviewer-booking-readback.js` reads the run
+manifests and prints `讀回1 件數=<n> 開工前訂好=<n> 不同家=<n> 提交=<head12>` (`--json` lists each
+record's run_id and fail reasons; `--since <ISO>` scopes to post-launch records).
 
 A one-line dispatch (ordinary backlog work, no sealed campaign) must carry `--no-campaign`; under Mission enforce the rail refuses it with `precondition_failed` (exit 2) otherwise. An active l5/l6 session-mode marker also refuses `--no-campaign` (`precondition_failed`): the flag does not leave an active campaign.
 
@@ -1096,6 +1120,7 @@ Direction: [`project/plans/2026-11-05-rolekit-direction.md`](../project/plans/20
 
 - **Kit layout.** `<dir>/role.md` (the role card), optional `<dir>/plugin/` (a Claude plugin dir, normally the role's skills), `<dir>/tools` (one line, comma-separated allowlist; the single word `none` means no tools). Kits are read from wherever the caller points; the pilot kits live under `evals/rolekit/`.
 - **Child argv.** `--system-prompt <exact bytes of role.md>` (claude 2.1.318 has no `--system-prompt-file`), `--plugin-dir <kit>/plugin` when `plugin/` exists, `--tools <list>`. On the review and author rails `--tools <list>` replaces the fixed `--tools ""`; on the hetero worker (claude-native, cc-shim and local) it is added. The same argv goes through `claude-account.js run` when the account layer is active. Without the flag the child argv and env are byte-identical to before (`ROLE_KIT_BASELINE_SCRIPTS=<old scripts dir> bash hooks/tests/role-kit-rails.test.sh` compares them against another tree).
+- **No project instruction files on dispatch-hetero.** A role kit on `dispatch-hetero` also sets `CLAUDE_CODE_DISABLE_CLAUDE_MDS=1` for the child, so the project rules the hand needs must be in `role.md` or in the task; `evals/rolekit/slim/implementer` is the slim kit.
 - **Refused before any spawn** (one line, `precondition_failed`, exit 2; on `dispatch-hetero.sh` before the worktree exists): an unsupported role; kit dir missing or not a directory; `role.md` missing, empty, not UTF-8, containing NUL, lacking an `A9:` rule line (`/^A9:/m`, case-sensitive at line start: `role.md missing the A9 rule line`), or over 8 KiB (a card is about 2 KiB including its `A9:` line; the cap leaves 4x headroom, stays far below the argv limit and keeps the prompt small, which is the point of a kit); `tools` missing, empty, more than one line, or an entry that is not a tool-name shape (`[A-Za-z][A-Za-z0-9_-]*`); `plugin/` present but not a directory; any symlink under the kit that dangles or resolves outside the kit dir. Any unsupported runner — anything other than `claude-native` on `dispatch-review.sh` and `dispatch-author.sh` (plus kimi on `dispatch-author.sh`, below), or anything other than `claude-native` or `cc-shim` (including `--runner local`) on `dispatch-hetero.sh` (codex, agy, grok, cc-shim on review/author, opencode, ...) — is refused with `role-kit unsupported for runner <r>`; the flag is never ignored.
 - **Record.** The result JSON (and the manifest on `dispatch-hetero.sh`) gets an additive `role_kit` object `{path, role_md_sha256, tools_sha256, tools, plugin}`, only when a kit was given. There is no skipped-kit field: an unsupported role is refused rather than recorded.
 - **Tools are the kit's choice, not zero.** The review and author rails normally run with no tools at all (`--tools ""`) because the diff is untrusted. A kit whose `tools` line names tools replaces that, so the reviewer is then no longer zero-tool. For a review kit use read-only tools only (`Read`, `Grep`, `Glob`) or `none`.
@@ -1406,3 +1431,5 @@ For reviewer isolation, the engine supports a `--spec-file <file>` flag to pass 
 ## No skill yet — deliberately
 
 Two real uses so far. Per the distill philosophy (extract skills from recurring practice, not speculatively), the skill wrapper waits for recurrence — trigger tracked in [`project/backlog/BACKLOG.md`](../project/backlog/BACKLOG.md).
+
+**Review evidence:** `--head-sha` pins a detached worktree; an unreadable commit or failed pin returns `no_verdict` before starting a reviewer. Packet-only seats receive changed-file content from that commit, or from new blob IDs in an indexed diff when no head SHA is supplied. Unreadable content or a total above `AUTOPILOT_REVIEW_FULLTEXT_CAP` (default 600000 bytes) returns `no_verdict`; binary files are identified without their contents and deleted files are omitted. Diffs without index lines retain their previous behavior when no SHA is supplied.

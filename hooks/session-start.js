@@ -997,7 +997,12 @@ function stashFleetTmux(env) {
     moved.FLEET_TMUX = tmux;
     const movedAddr = fleetTmuxProbe(bin, moved);
     if (!movedAddr || movedAddr !== current) return false;
-    fs.appendFileSync(envFile, `export FLEET_TMUX=${shellQuote(tmux)}\nunset TMUX\n`);
+    // Record the TMUX_TMPDIR current at stash time (empty when unset) so a
+    // later restore only fires while the sandbox still carries the same
+    // TMUX_TMPDIR; a changed TMUX_TMPDIR means a different sandbox, whose
+    // inherited FLEET_TMUX must not reach the real terminal.
+    const stashTmpdir = typeof env.TMUX_TMPDIR === 'string' ? env.TMUX_TMPDIR : '';
+    fs.appendFileSync(envFile, `export FLEET_TMUX=${shellQuote(tmux)}\nexport FLEET_TMUX_STASH_TMPDIR=${shellQuote(stashTmpdir)}\nunset TMUX\n`);
     return true;
   } catch {
     return false;

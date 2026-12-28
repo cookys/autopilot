@@ -66,17 +66,24 @@ function run(f, overrides = {}, payload = {}) {
   return fs.readFileSync(f.envFile, 'utf8');
 }
 
-test('new fleet: writes FLEET_TMUX export and unset TMUX, leaves TMUX_PANE/TMUX_TMPDIR alone', () => {
+test('new fleet: writes FLEET_TMUX export, stash marker, and unset TMUX, leaves TMUX_PANE/TMUX_TMPDIR alone', () => {
   const f = fixture('new');
   try {
-    assert.strictEqual(run(f), `export FLEET_TMUX='/sock,123,0'\nunset TMUX\n`);
+    assert.strictEqual(run(f), `export FLEET_TMUX='/sock,123,0'\nexport FLEET_TMUX_STASH_TMPDIR='/tmp/tmux-1'\nunset TMUX\n`);
   } finally { f.cleanup(); }
 });
 
 test('address: prefix in fleet whoami output still probes equal', () => {
   const f = fixture('address-prefix');
   try {
-    assert.strictEqual(run(f), `export FLEET_TMUX='/sock,123,0'\nunset TMUX\n`);
+    assert.strictEqual(run(f), `export FLEET_TMUX='/sock,123,0'\nexport FLEET_TMUX_STASH_TMPDIR='/tmp/tmux-1'\nunset TMUX\n`);
+  } finally { f.cleanup(); }
+});
+
+test('no TMUX_TMPDIR at stash time: FLEET_TMUX_STASH_TMPDIR is written empty', () => {
+  const f = fixture('new');
+  try {
+    assert.strictEqual(run(f, { TMUX_TMPDIR: undefined }), `export FLEET_TMUX='/sock,123,0'\nexport FLEET_TMUX_STASH_TMPDIR=''\nunset TMUX\n`);
   } finally { f.cleanup(); }
 });
 
@@ -145,7 +152,7 @@ test('not a fleet seat: writes nothing even when the probe would agree', () => {
 test('TMUX value is shell-quoted on the export line', () => {
   const f = fixture('new');
   try {
-    assert.strictEqual(run(f, { TMUX: "/tmp/a'b,1,0" }), `export FLEET_TMUX='/tmp/a'\\''b,1,0'\nunset TMUX\n`);
+    assert.strictEqual(run(f, { TMUX: "/tmp/a'b,1,0" }), `export FLEET_TMUX='/tmp/a'\\''b,1,0'\nexport FLEET_TMUX_STASH_TMPDIR='/tmp/tmux-1'\nunset TMUX\n`);
   } finally { f.cleanup(); }
 });
 

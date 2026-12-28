@@ -10,7 +10,11 @@ if command -v sha256sum >/dev/null 2>&1; then
 else
   DIFF_SHA="$(shasum -a 256 -- "$DIFF" | awk 'NR==1 { print $1 }')"
 fi
-HEAD40="$(node -e 'process.stdout.write("ab".repeat(20))')"
+# --head-sha must name a readable commit (an unreadable one is refused before any reviewer starts)
+git init -q "$TEST_TMP/headrepo"
+git -C "$TEST_TMP/headrepo" -c user.name=t -c user.email=t@t commit -q --allow-empty -m head
+HEAD40="$(git -C "$TEST_TMP/headrepo" rev-parse HEAD)"
+cd "$TEST_TMP/headrepo" || exit 1
 HEAD64="$(node -e 'process.stdout.write("cd".repeat(32))')"
 
 # reviewed: diff_sha256 matches the diff bytes; head_sha absent unless passed
@@ -27,12 +31,17 @@ assert_eq "0" "$EXIT" "--head-sha 40 reviewed exit 0"
 assert_contains "$OUT" "\"head_sha\": \"$HEAD40\"" "reviewed echoes --head-sha"
 assert_contains "$OUT" "\"diff_sha256\": \"$DIFF_SHA\"" "reviewed with head_sha still has diff_sha256"
 
+# an unreadable head (nothing resolves it) is refused without starting a reviewer
+OUT="$("$SCRIPT" --runner codex --model gpt-5.5 --diff-file "$DIFF" --bin "$STUB_VERDICT" --head-sha "$HEAD64" 2>&1)"; EXIT=$?
+assert_eq "1" "$EXIT" "unreadable head-sha exit 1"
+assert_contains "$OUT" '"status": "no_verdict"' "unreadable head-sha is no_verdict"
+
 # no_verdict carries both once the diff precondition has passed
-OUT="$("$SCRIPT" --runner codex --model gpt-5.5 --diff-file "$DIFF" --bin "$STUB_EMPTY" --head-sha "$HEAD64" 2>&1)"; EXIT=$?
+OUT="$("$SCRIPT" --runner codex --model gpt-5.5 --diff-file "$DIFF" --bin "$STUB_EMPTY" --head-sha "$HEAD40" 2>&1)"; EXIT=$?
 assert_eq "1" "$EXIT" "no_verdict exit 1"
 assert_contains "$OUT" '"status": "no_verdict"' "no_verdict status"
 assert_contains "$OUT" "\"diff_sha256\": \"$DIFF_SHA\"" "no_verdict carries diff_sha256"
-assert_contains "$OUT" "\"head_sha\": \"$HEAD64\"" "no_verdict carries head_sha"
+assert_contains "$OUT" "\"head_sha\": \"$HEAD40\"" "no_verdict carries head_sha"
 printf '%s\n' "$OUT" | grep '^{' | tail -n 1 > "$TEST_TMP/no-verdict-subject.json"
 node "$REPO_ROOT/scripts/validate-json-schema.js" --schema "$SCHEMA" --document "$TEST_TMP/no-verdict-subject.json"
 assert_eq "0" "$?" "no_verdict subject validates against schema"

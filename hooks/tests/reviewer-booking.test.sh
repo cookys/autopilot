@@ -93,9 +93,19 @@ cat > "$BWBIN/bwrap" <<'EOS'
 #!/usr/bin/env bash
 args=("$@")
 i=0
+prompt_src=""
 while [ $i -lt ${#args[@]} ]; do
+  # The local rail hands the worker its prompt at a bind-only path; this stub mounts
+  # nothing, so point the worker argv back at the bind source.
+  if [ "${args[$((i + 2))]:-}" = /run/ccshim-prompt ]; then
+    case "${args[$i]}" in --ro-bind|--bind) prompt_src="${args[$((i + 1))]}" ;; esac
+  fi
   if [ "${args[$i]}" = "--" ]; then
-    if [ $((i + 1)) -lt ${#args[@]} ]; then exec "${args[@]:$((i + 1))}"; fi
+    if [ $((i + 1)) -lt ${#args[@]} ]; then
+      cmd=("${args[@]:$((i + 1))}")
+      [ -z "$prompt_src" ] || cmd=("${cmd[@]//\/run\/ccshim-prompt/$prompt_src}")
+      exec "${cmd[@]}"
+    fi
     exit 0
   fi
   i=$((i + 1))

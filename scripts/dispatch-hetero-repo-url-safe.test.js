@@ -2,7 +2,10 @@
 // dispatch-hetero-repo-url-safe.test.js — offload_repo_url_safe must strip the
 // WHOLE userinfo (up to the LAST '@' in the authority), never just to the first
 // '@': a password containing '@' would otherwise leave a credential fragment
-// in the sanitized URL that travels in the offload payload.
+// in the sanitized URL that travels in the offload payload. Over http(s) the
+// strip applies to ANY userinfo — a token in the account slot (bare user@, no
+// colon) is a credential too; ssh and scp-style user@ are plain usernames and
+// travel unchanged.
 //   node --test scripts/dispatch-hetero-repo-url-safe.test.js
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -48,16 +51,31 @@ test('userinfo with a second @ drops the whole userinfo, host only', () => {
     'https://example.com:8443/org/repo.git');
 });
 
-test('single @ user:password still drops userinfo; bare user@ and plain urls unchanged', () => {
+test('single @ user:password and bare user@ over https drop userinfo; plain urls unchanged', () => {
   assert.equal(
     safe('https://user:secret@example.com/org/repo.git'),
     'https://example.com/org/repo.git');
   assert.equal(
     safe('https://user@example.com/org/repo.git'),
-    'https://user@example.com/org/repo.git');
+    'https://example.com/org/repo.git');
   assert.equal(
     safe('https://example.com/org/repo.git'),
     'https://example.com/org/repo.git');
   assert.equal(safe('git@example.com:org/repo.git'), 'git@example.com:org/repo.git');
   assert.equal(safe(''), '');
+});
+
+test('http(s) with a token in the account slot (no colon) drops the userinfo', () => {
+  assert.equal(
+    safe('https://ghp_fictitious0000@example.com/org/repo.git'),
+    'https://example.com/org/repo.git');
+  assert.equal(
+    safe('http://x-oauth-fictitious@example.com:8080/org/repo.git'),
+    'http://example.com:8080/org/repo.git');
+});
+
+test('ssh:// and scp-style user@ are plain usernames and travel unchanged', () => {
+  assert.equal(
+    safe('ssh://git@example.com/org/repo.git'),
+    'ssh://git@example.com/org/repo.git');
 });

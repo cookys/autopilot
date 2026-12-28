@@ -14410,9 +14410,11 @@ offload_urls_same_repo() { # $1 url-a  $2 url-b
 
 # Strip credentials from a remote url before it may enter an offload payload:
 # scheme://user:password@example.com/path keeps only scheme://example.com/path (the password
-# must never be written to a fleet task). A plain user@ (ssh username, no colon)
-# and scp-style [user@]host:path carry no password and travel unchanged; local
-# paths are unchanged. Empty stays empty.
+# must never be written to a fleet task). Over http(s) the WHOLE userinfo is dropped
+# whenever the authority carries an '@' — a token in the account slot (bare user@, no
+# colon) is a credential too. A plain user@ (ssh username, no colon) and scp-style
+# [user@]host:path carry no password and travel unchanged; local paths are unchanged.
+# Empty stays empty.
 offload_repo_url_safe() { # $1 url -> url without userinfo credentials (stdout)
   local u="${1:-}" prefix="" rest="" auth="" path="" host=""
   case "$u" in
@@ -14427,6 +14429,14 @@ offload_repo_url_safe() { # $1 url -> url without userinfo credentials (stdout)
           # Strip to the LAST '@': a password may itself contain '@', and
           # stopping at the first would leave a credential fragment as host.
           host="${auth##*@}"
+          case "$prefix" in
+            http|https)
+              # Over http(s) the whole userinfo is a credential — user:password@
+              # or a token sitting in the account slot (bare user@, no colon).
+              printf '%s://%s%s' "$prefix" "$host" "$path"
+              return 0
+              ;;
+          esac
           case "${auth%@*}" in
             *:*)
               # user:password@ — drop the whole userinfo; a bare user@ is kept.

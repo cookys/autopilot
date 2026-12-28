@@ -147,14 +147,14 @@ OUT="$(run_dispatch "$REAL_SCRIPT" feat/tmpreg-d "$REL_D")"; EXIT=$?
 assert_eq "$EXIT" "0" "d: nested dispatch succeeds"
 assert_contains "$OUT" '"status": "committed"' "d: committed"
 WT="$(wt_of "$OUT")"; assert_file_exists "$WT/.git" "d: nested worktree exists before reap"
-( cd "$SBX" && reap_worktree "$WT" ) >/dev/null 2>&1
+( cd "$SBX" && WT_TMP_OWNER_PID="$(cat "$TEST_TMP/last-dispatch.pid")" WT_TMP_OWNER_TASK="$TASK" reap_worktree "$WT" ) >/dev/null 2>&1
 assert_file_absent "$WT" "d: worktree removed by reap_worktree"
 assert_file_absent "$(dirname "$WT")" "d: registry-only outer removed after removal"
 git -C "$SBX" branch -D feat/tmpreg-d >/dev/null 2>&1 || true
 OUT="$(AGY_BIN="$STUB_EXTRA" run_dispatch "$REAL_SCRIPT" feat/tmpreg-d2 "$REL_D")"; EXIT=$?
 assert_eq "$EXIT" "0" "d: extra-file dispatch succeeds"
 WT="$(wt_of "$OUT")"; assert_file_exists "$WT/.git" "d: extra-file nested worktree exists before reap"
-( cd "$SBX" && reap_worktree "$WT" ) >/dev/null 2>&1
+( cd "$SBX" && WT_TMP_OWNER_PID="$(cat "$TEST_TMP/last-dispatch.pid")" WT_TMP_OWNER_TASK="$TASK" reap_worktree "$WT" ) >/dev/null 2>&1
 assert_file_absent "$WT" "d: extra-file worktree removed by reap_worktree"
 assert_file_exists "$(dirname "$WT")/.tmp-owner.json" "d: outer with extra file kept"
 assert_file_exists "$(dirname "$WT")/extra" "d: extra file untouched"
@@ -263,8 +263,14 @@ assert_file_exists "$_H_OUTER/.tmp-owner.json" "h: outer with unparsable marker 
 rm -f -- "$_H_OUTER/.tmp-owner.json"; rmdir "$_H_OUTER/hetero-h2" "$_H_OUTER" 2>/dev/null || true
 _H_OUTER="$TEST_TMP/h-outer3/hetero-h3"; mkdir -p "$_H_OUTER/hetero-h3"
 printf '{"task": "T", "pid": "123", "name": "hetero-h3", "child": "hetero-h3"}\n' > "$_H_OUTER/.tmp-owner.json"
-rmdir "$_H_OUTER/hetero-h3"; _wt_tmp_registry_cleanup_outer "$_H_OUTER/hetero-h3" >/dev/null 2>&1
+rmdir "$_H_OUTER/hetero-h3"; _wt_tmp_registry_cleanup_outer "$_H_OUTER/hetero-h3" "123" "T" >/dev/null 2>&1
 assert_file_absent "$_H_OUTER" "h: outer with matching name/child marker removed"
+# An identity-less caller cannot prove that this registration owns the outer.
+_H_OUTER="$TEST_TMP/h-outer-no-id/hetero-no-id"; mkdir -p "$_H_OUTER"
+printf '{"task":"T","pid":"123","name":"hetero-no-id","child":"hetero-no-id"}\n' > "$_H_OUTER/.tmp-owner.json"
+_wt_tmp_registry_cleanup_outer "$_H_OUTER/hetero-no-id" >/dev/null 2>&1
+assert_file_exists "$_H_OUTER/.tmp-owner.json" "h: matching marker without expected identity kept"
+rm -f -- "$_H_OUTER/.tmp-owner.json"; rmdir "$_H_OUTER" 2>/dev/null || true
 # --- h4/h5: same name/child but a different registration identity is kept;
 # the expected pid/task carried into cleanup must match before removal. ---
 _H_OUTER="$TEST_TMP/h-outer4/hetero-h4"; mkdir -p "$_H_OUTER/hetero-h4"

@@ -90,13 +90,14 @@ _wt_tmp_owner_marker_matches() {
 # that identity is verified too: a marker with the right name/child but a
 # different pid/task belongs to another registration and is kept. Callers
 # with no registration identity (an external reaper of an old worktree)
-# fall back to name/child only.
+# keep the outer because ownership cannot be proved.
 _wt_tmp_registry_cleanup_outer() {
   [ -n "${1:-}" ] || return 0
   local _outer="$(dirname "$1")"
   local _expected_pid="${2:-${WT_TMP_OWNER_PID:-}}"
   local _expected_task="${3:-${WT_TMP_OWNER_TASK:-}}"
   [ -d "$_outer" ] || return 0
+  [ -n "$_expected_pid" ] || return 0
   [ -f "$_outer/.tmp-owner.json" ] || return 0
   [ "$(basename "$_outer")" = "$(basename "$1")" ] || return 0
   if ! _wt_tmp_owner_marker_matches "$_outer/.tmp-owner.json" "$(basename "$_outer")" "$(basename "$1")" "$_expected_pid" "$_expected_task"; then

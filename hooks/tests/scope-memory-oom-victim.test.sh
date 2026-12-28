@@ -245,11 +245,15 @@ run_snippet_case() { # <label> <snippet-file> <expected-adj> [require-bump]
 }
 
 # run_negative_control <label> <snippet-file> <inherited-adj> <bumped-adj>
-# The stripped copy must EXECUTE (ready file appears, numeric adj read back),
-# the read-back value must equal the inherited adj, and only then must it
-# differ from the bumped expectation. Extraction failure, a missing ready
-# file or an unreadable /proc entry makes the control red — it is not
-# "caught".
+# The stripped copy must EXECUTE (ready file appears, numeric adj read back)
+# and the read-back value must equal the inherited adj. The difference check
+# (read-back != bumped) then proves the bump is what moved the engine only
+# when the two expectations actually differ: when the inherited adj is
+# already at the kernel max, min(seat+100, 1000) == inherited, so the
+# stripped copy reads back the same value and no difference can be observed —
+# skip that leg there rather than report a false miss. Extraction failure, a
+# missing ready file or an unreadable /proc entry makes the control red — it
+# is not "caught".
 run_negative_control() {
   run_snippet_case "$1" "$2" "$3" 0
   if [ "$RUN_EXEC_RC" != 0 ]; then
@@ -259,6 +263,12 @@ run_negative_control() {
   if [ "$RUN_GOT" != "$3" ]; then
     echo "negative control $1: engine adj $RUN_GOT is not the inherited $3" >&2
     return 1
+  fi
+  if [ "$3" = "$4" ]; then
+    # Saturated: inherited and bumped expectations coincide; the difference
+    # leg is unobservable. Execution + inherited read-back above still prove
+    # the stripped copy ran and carried no bump.
+    return 0
   fi
   if [ "$RUN_GOT" = "$4" ]; then
     echo "negative control $1: engine adj still at the bumped $4 — check is not detecting the fix" >&2
@@ -340,6 +350,23 @@ if run_negative_control "stripped-oc" "$TEST_TMP/stripped-oc.snippet" "$INJ_ADJ"
   __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
 else
   fail "negative control: stripped opencode copy did not execute to an inherited-adj baseline (see diagnostic above)"
+fi
+
+# ── 6. saturated negative control: inherited == bumped (both 1000) ─────────
+# When the seat adj is already at the kernel max, min(seat+100, 1000) equals
+# the inherited value, so the stripped copy reads back the same 1000 as the
+# bumped one and the difference assertion can never observe the fix. The
+# control must then still prove execution + inherited read-back and skip only
+# the difference assertion. The child raises its own adj to 1000 (raising is
+# always permitted) so this is deterministic at any ambient value.
+if (
+  echo 1000 > "$ADJ_F" 2>/dev/null || exit 1
+  run_negative_control "sat-stripped" "$TEST_TMP/stripped.snippet" 1000 1000 \
+    && run_negative_control "sat-stripped-oc" "$TEST_TMP/stripped-oc.snippet" 1000 1000
+); then
+  __TEST_PASS_COUNT=$((__TEST_PASS_COUNT + 1))
+else
+  fail "saturated negative control: inherited 1000 vs bumped 1000 was reported as a miss"
 fi
 
 # Re-check the EXIT trap at EOF, after every injection/case: no later code

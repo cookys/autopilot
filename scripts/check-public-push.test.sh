@@ -1,0 +1,137 @@
+#!/usr/bin/env bash
+# scripts/check-public-push.test.sh — Sandboxed tests for scripts/check-public-push.sh.
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+SCRIPT="${REPO_ROOT}/scripts/check-public-push.sh"
+
+TMP_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/check-public-push.XXXXXX")"
+trap 'rm -rf "$TMP_ROOT"' EXIT
+
+# Isolated git: no global/system config, no real HOME; fake user t@t.
+GITCFG="${TMP_ROOT}/gitconfig"
+: > "$GITCFG"
+export GIT_CONFIG_GLOBAL="$GITCFG" GIT_CONFIG_SYSTEM="$GITCFG"
+export HOME="${TMP_ROOT}/home"
+mkdir -p "$HOME"
+
+R="${TMP_ROOT}/repo"
+git init -q "$R"
+git -C "$R" config user.name t
+git -C "$R" config user.email t@t
+
+# --- fake repo: public guard files in origin, private branch with a guard commit ---
+mkdir -p "$R/hooks/lib" "$R/platforms/codex/plugin/hooks/lib" "$R/docs"
+printf 'public guard hook v1\n' > "$R/hooks/claude-home-read-guard.js"
+printf '{"tools":["read"]}\n' > "$R/hooks/lib/seat-tool-allowlist.json"
+printf '{"tools":["read"]}\n' > "$R/platforms/codex/plugin/hooks/lib/seat-tool-allowlist.json"
+printf '# public readme\n' > "$R/docs/readme.md"
+git -C "$R" add -A
+git -C "$R" commit -qm base
+
+printf '# public readme v2\n' > "$R/docs/readme.md"
+git -C "$R" add -A
+git -C "$R" commit -qm pubdoc
+git -C "$R" update-ref refs/remotes/origin/develop HEAD   # fake public ref
+PUB_SHA="$(git -C "$R" rev-parse origin/develop)"
+
+# fleet-release: guard commit (hook + platforms mirror), then those files reverted
+# to the public content, then a private doc commit. The TIP tree is clean; the
+# private guard commit lives only in the history.
+git -C "$R" switch -qc fleet-release
+printf 'private guard hook v2\n' > "$R/hooks/claude-home-read-guard.js"
+printf '{"tools":["read","secret-tool"]}\n' > "$R/hooks/lib/seat-tool-allowlist.json"
+printf '{"tools":["read","secret-tool"]}\n' > "$R/platforms/codex/plugin/hooks/lib/seat-tool-allowlist.json"
+git -C "$R" add -A
+git -C "$R" commit -qm private-guard
+GUARD_SHA="$(git -C "$R" rev-parse HEAD)"
+printf 'public guard hook v1\n' > "$R/hooks/claude-home-read-guard.js"
+printf '{"tools":["read"]}\n' > "$R/hooks/lib/seat-tool-allowlist.json"
+printf '{"tools":["read"]}\n' > "$R/platforms/codex/plugin/hooks/lib/seat-tool-allowlist.json"
+git -C "$R" add -A
+git -C "$R" commit -qm revert-guard
+printf 'private notes\n' > "$R/docs/private.md"
+git -C "$R" add -A
+git -C "$R" commit -qm private-doc
+PRIV_TIP="$(git -C "$R" rev-parse HEAD)"
+
+# public-side branch: one non-guard doc commit on top of origin/develop
+git -C "$R" switch -qc pub2 origin/develop
+printf '# public readme v3\n' > "$R/docs/readme.md"
+git -C "$R" add -A
+git -C "$R" commit -qm pubdoc2
+PUB2_SHA="$(git -C "$R" rev-parse HEAD)"
+
+# direct edit: a branch off origin/develop that hand-edits the guard allowlist (+mirror)
+git -C "$R" switch -qc direct-guard origin/develop
+printf '{"tools":["read","hand-edited"]}\n' > "$R/hooks/lib/seat-tool-allowlist.json"
+printf '{"tools":["read","hand-edited"]}\n' > "$R/platforms/codex/plugin/hooks/lib/seat-tool-allowlist.json"
+git -C "$R" add -A
+git -C "$R" commit -qm direct-guard-edit
+DIRECT_SHA="$(git -C "$R" rev-parse HEAD)"
+
+# custom guard: a branch off origin/develop touching a file that is NOT a default guard
+git -C "$R" switch -qc custom-guard origin/develop
+printf 'private pre-effect\n' > "$R/platforms/codex/plugin/hooks/pre-effect.js"
+git -C "$R" add -A
+git -C "$R" commit -qm custom-guard-edit
+CUSTOM_SHA="$(git -C "$R" rev-parse HEAD)"
+
+# --- runner + assertions ---
+RC=0; OUT=""; ERR=""
+run_gate() {
+  RC=0; OUT=""; ERR=""
+  OUT="$("$SCRIPT" "$@" 2>"${TMP_ROOT}/gate.stderr")" || RC=$?
+  ERR="$(cat "${TMP_ROOT}/gate.stderr")"
+}
+fail() { echo "FAIL: $*" >&2; exit 1; }
+expect_rc() { [ "$RC" -eq "$1" ] || fail "$2: rc=$RC want $1 | stderr: $ERR"; }
+expect_in() { case "$3" in *"$2"*) ;; *) fail "$1: expected to contain '$2' | stderr: $3" ;; esac; }
+expect_not_in() { case "$3" in *"$2"*) fail "$1: expected NOT to contain '$2' | stderr: $3" ;; esac; }
+
+# 1. clean push: head is the public tip itself -> exit 0
+run_gate --head "$PUB_SHA" --public-ref origin/develop --private-ref fleet-release --repo "$R"
+expect_rc 0 "clean public tip"
+expect_in "clean stdout" "clear of guard files" "$OUT"
+
+# 2. head carries the private guard commit in its history (tip tree is clean):
+#    the ancestry check must fail and name the commit; the diff check passes
+run_gate --head "$PRIV_TIP" --public-ref origin/develop --private-ref fleet-release --repo "$R"
+expect_rc 1 "private guard commit in history"
+expect_in "private guard commit: ancestry check named" "FAIL [ancestry]" "$ERR"
+expect_in "private guard commit: the commit is named" "$GUARD_SHA" "$ERR"
+expect_not_in "private guard commit: diff check must pass" "FAIL [diff]" "$ERR"
+
+# 3. direct hand-edit of a guard file (not from the private branch):
+#    the diff check must fail and name both the file and its platforms mirror; ancestry passes
+run_gate --head "$DIRECT_SHA" --public-ref origin/develop --private-ref fleet-release --repo "$R"
+expect_rc 1 "direct guard file edit"
+expect_in "direct edit: diff check named" "FAIL [diff]" "$ERR"
+expect_in "direct edit: the file is named" "  hooks/lib/seat-tool-allowlist.json" "$ERR"
+expect_in "direct edit: the platforms mirror is named" "  platforms/codex/plugin/hooks/lib/seat-tool-allowlist.json" "$ERR"
+expect_not_in "direct edit: ancestry check must pass" "FAIL [ancestry]" "$ERR"
+
+# 4. unresolvable refs -> exit 2 (never treated as a pass):
+#    missing private branch, unresolvable head, unresolvable public ref
+run_gate --head "$PUB_SHA" --public-ref origin/develop --private-ref no-such-branch --repo "$R"
+expect_rc 2 "missing private branch"
+run_gate --head no-such-commit --public-ref origin/develop --private-ref fleet-release --repo "$R"
+expect_rc 2 "unresolvable head"
+run_gate --head "$PUB_SHA" --public-ref no-such-ref --private-ref fleet-release --repo "$R"
+expect_rc 2 "unresolvable public ref"
+
+# 5. only non-guard files changed -> exit 0
+run_gate --head "$PUB2_SHA" --public-ref origin/develop --private-ref fleet-release --repo "$R"
+expect_rc 0 "non-guard change only"
+
+# 6. --path appends a guard glob: a non-default-guard file passes without it and
+#    is blocked (diff check) when added
+run_gate --head "$CUSTOM_SHA" --public-ref origin/develop --private-ref fleet-release --repo "$R"
+expect_rc 0 "custom file not a default guard"
+run_gate --head "$CUSTOM_SHA" --public-ref origin/develop --private-ref fleet-release --repo "$R" \
+  --path 'platforms/codex/plugin/hooks/pre-effect.js'
+expect_rc 1 "custom file blocked via --path"
+expect_in "--path: diff check named" "FAIL [diff]" "$ERR"
+expect_in "--path: the file is named" "platforms/codex/plugin/hooks/pre-effect.js" "$ERR"
+
+echo "PASS: check-public-push.test.sh (6/6)"

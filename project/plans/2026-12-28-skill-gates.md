@@ -29,5 +29,5 @@ Fleet-Task: 01MATP235J244DG6MBND4PSE1A
 
 ```yaml
 scope:
-  - { id: skill-gates, repo: autopilot, paths: [config/skill-gates.json, docs/dev/scripts-index.md, docs/plans/2026-12-28-skill-gates.md, docs/scripts-inventory.md, platforms/codex/plugin/config/skill-gates.json, platforms/codex/plugin/references/skill-gates.md, platforms/codex/plugin/scripts/skill-gates.js, platforms/codex/plugin/scripts/sync-codex-plugin-skills.sh, platforms/codex/plugin/scripts/sync-manifest.json, references/skill-gates.md, scripts/skill-gates.js, scripts/sync-codex-plugin-skills.sh, scripts/sync-manifest.json, scripts/tests/skill-gates.test.js] }
+  - { id: skill-gates, repo: autopilot, paths: [config/skill-gates.json, docs/dev/scripts-index.md, project/plans/2026-12-28-skill-gates.md, docs/scripts-inventory.md, platforms/codex/plugin/config/skill-gates.json, platforms/codex/plugin/references/skill-gates.md, platforms/codex/plugin/scripts/skill-gates.js, platforms/codex/plugin/scripts/sync-codex-plugin-skills.sh, platforms/codex/plugin/scripts/sync-manifest.json, references/skill-gates.md, scripts/skill-gates.js, scripts/sync-codex-plugin-skills.sh, scripts/sync-manifest.json, scripts/tests/skill-gates.test.js] }
 ```

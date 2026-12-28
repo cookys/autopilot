@@ -60,15 +60,23 @@ test('known window where the warning still fires: the stated T2 equals the judgm
   assert.ok(w, 'the warning must fire (effective T2 + gap above the compaction point)');
   assert.match(w, new RegExp(`effective T2 ${k(effective)} \\+ gap 17k`));
   assert.doesNotMatch(w, /750k/);
+  // Point 3: the effective T2 (56950) is still under the compaction point (67000) — only the gap after it
+  // is insufficient. It must NOT be called "never reached".
+  assert.match(w, /gap after T2 is insufficient \(間距不足\)/);
+  assert.doesNotMatch(w, /never reached/);
   assert.ok(w.includes(`Window that fits: ${effective + 17_000 + 33_000} (t2 + gap + 33000)`), `suggestion: ${w}`);
 });
 
-test('unknown window: the judgment keeps the configured t2, and so does the bootline (unchanged behaviour)', () => {
+test('unknown window, no fixed override: the bootline cannot state a window-dependent T2 — 讀不到, never the configured number', () => {
   const cfg = envFor({ t2: 750_000 });
+  // The judgment still keeps the configured t2 (its unknown-window path scales, never up). Unchanged.
   assert.strictEqual(judgmentT2(readContextBudget({ env: cfg }), null, 350_000), 750_000);
   const w = budgetWarning({ env: cfg, resolve: () => ({ configured: 350_000, enabled: true }) });
-  assert.match(w, /T2 750k \+ gap 17k = 767k is above it, so T2 is never reached/);
-  assert.match(w, /Window that fits: 800000/);
+  assert.ok(w, 'the warning still fires (configured t2 + gap is above the compaction point)');
+  assert.match(w, /讀不到/);
+  assert.doesNotMatch(w, /750k/);
+  assert.doesNotMatch(w, /T2 750k/);
+  assert.doesNotMatch(w, /Window that fits/);
 });
 
 test('env T2: the formula is off in the judgment and in the bootline, so the env value is stated when it does not fit', () => {
@@ -123,4 +131,29 @@ test('mode off: no warning; compaction off or no autoCompactWindow: nothing to c
   const cfg = envFor({ t2: 750_000 }, { AUTOPILOT_CONTEXT_WINDOW: '1000000' });
   assert.strictEqual(budgetWarning({ env: cfg, resolve: () => ({ configured: 350_000, enabled: false }) }), null);
   assert.strictEqual(budgetWarning({ env: cfg, resolve: () => ({ configured: null, enabled: true }) }), null);
+});
+
+// Point 2: a config that throws while computing the window (context_budget.window set to a non-number)
+// must not go silent — it returns a 讀不到 line, and never throws (the caller would drop a throw to '').
+test('throwing window config: states 讀不到, does not throw and does not go silent', () => {
+  const cfg = envFor({ t2: 750_000, window: true }); // true.trim() throws in normWindowOverride
+  let w;
+  assert.doesNotThrow(() => { w = budgetWarning({ env: cfg, resolve: () => ({ configured: 350_000, enabled: true }) }); });
+  assert.ok(w, 'the block must not go silent on a throwing config');
+  assert.match(w, /讀不到/);
+  assert.doesNotMatch(w, /T2 750k/);
+  assert.doesNotMatch(w, /Window that fits/);
+});
+
+// Point 4: when the suggested window exceeds the model window, do not give that unreachable suggestion —
+// state the model ceiling instead.
+test('suggested window exceeds the model window: no suggestion, state the ceiling', () => {
+  // env T2 180k (fixed override) under a 200k model window, acw 200k: compaction point 167k; T2+gap 197k
+  // is above it (fires) and the suggested 230k is above the 200k model window.
+  const cfg = envFor({ t2: 150_000 }, { AUTOPILOT_CONTEXT_BUDGET_T2: '180000', AUTOPILOT_CONTEXT_WINDOW: '200000' });
+  const w = budgetWarning({ env: cfg, resolve: () => ({ configured: 200_000, enabled: true }) });
+  assert.ok(w, 'the warning must fire');
+  assert.match(w, /200k window is the ceiling/);
+  assert.doesNotMatch(w, /Window that fits/);
+  assert.doesNotMatch(w, /230000/);
 });

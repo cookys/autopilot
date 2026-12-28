@@ -42,10 +42,13 @@ console.log(w > 0 ? lib.tiersForKnownWindow(cfg, w, null, acw).t2 : lib.scaleTie
 ' "$REPO_ROOT/scripts/lib/config-path.js" "$REPO_ROOT/hooks/context-budget-lib.js" "$AUTOPILOT_CONFIG_FILE" "$1" "$2"
 }
 
-# --- 1. no model window anywhere (unknown window): the judgment keeps the configured t2, so the line may state it
+# --- 1. no model window anywhere (unknown window), no fixed override: the configured t2 is window-dependent
+# (the formula supersedes it once the window is known), so the line cannot state a number — 讀不到, never 750k.
+# (Match the budget line's own phrase: a bare 讀不到 also appears in the [fleet pm resume] line.)
 OUT="$(run_at "$HOOKS_DIR")"
-assert_contains "$OUT" "T2 750k + gap 17k" "unknown window: the configured t2 is the judgment value and is stated"
-assert_contains "$OUT" "T2 is never reached" "unknown window: the warning still fires (767k above the 317k point)"
+assert_contains "$OUT" "the effective T2 is window-dependent and 讀不到" "unknown window: the window-dependent T2 cannot be stated"
+assert_not_contains "$OUT" "T2 750k" "unknown window: the configured 750k is not guessed"
+assert_not_contains "$OUT" "Window that fits" "unknown window: no suggestion without a number"
 
 # --- 2. the incident: a 1M model window in the (stale) statusline live file -> the judgment fires at the
 # effective 300k (350k point - 33k buffer - 17k gap, fixed margin), which fits, so no warning at all.
@@ -65,6 +68,9 @@ E="$(eff_t2 1000000 100000)"
 assert_eq "$E" "56950" "judgment value: round((100000 - 33000) x 0.85) for a 1M model"
 assert_contains "$OUT" "T2 57k + gap 17k" "firing case: the stated T2 is the effective 57k, not the configured 750k"
 assert_not_contains "$OUT" "T2 750k" "firing case: the configured 750k is not stated"
+# Point 3: the effective 57k is still under the 67k compaction point — only the gap after it is insufficient.
+assert_contains "$OUT" "insufficient (間距不足)" "firing case: T2 is reached, the gap after it is insufficient"
+assert_not_contains "$OUT" "T2 is never reached" "firing case: a reached T2 is not called 'never reached'"
 assert_contains "$OUT" "Window that fits: $((E + 17000 + 33000))" "firing case: the suggestion is recomputed from the effective T2"
 unset CLAUDE_CODE_AUTO_COMPACT_WINDOW
 
@@ -93,6 +99,25 @@ export AUTOPILOT_CONTEXT_BUDGET_T2=750000
 OUT="$(run_at "$HOOKS_DIR")"
 assert_contains "$OUT" "T2 750k + gap 17k" "env T2 wins over the formula in the judgment, so 750k is stated"
 unset AUTOPILOT_CONTEXT_BUDGET_T2
+
+# --- 6b. point 4: the suggested window exceeds the model window -> no unreachable suggestion, state the ceiling.
+# env T2 180k, model window 200k, acw 200k: compaction point 167k; T2+gap 197k is above it (fires), the suggested
+# 230k is above the 200k model window, so no "Window that fits" — the ceiling is stated instead.
+export AUTOPILOT_CONTEXT_BUDGET_T2=180000 AUTOPILOT_CONTEXT_WINDOW=200000 CLAUDE_CODE_AUTO_COMPACT_WINDOW=200000
+OUT="$(run_at "$HOOKS_DIR")"
+assert_contains "$OUT" "200k window is the ceiling" "point 4: the model's 200k window is the ceiling"
+assert_not_contains "$OUT" "Window that fits" "point 4: no unreachable suggestion is given"
+assert_not_contains "$OUT" "230000" "point 4: the suggested number above the model window is not printed"
+unset AUTOPILOT_CONTEXT_BUDGET_T2 AUTOPILOT_CONTEXT_WINDOW CLAUDE_CODE_AUTO_COMPACT_WINDOW
+
+# --- 6c. point 2: a window config that throws (context_budget.window set to a non-number) -> the block states
+# 讀不到, never silent, never a number.
+printf '%s' '{"context_budget":{"t2":750000,"window":true}}' > "$AUTOPILOT_CONFIG_FILE"
+OUT="$(run_at "$HOOKS_DIR")"
+assert_contains "$OUT" "could not be computed from the config" "point 2: a throwing window config states 讀不到"
+assert_not_contains "$OUT" "T2 750k" "point 2: no number is guessed on a throwing config"
+assert_not_contains "$OUT" "Window that fits" "point 2: no suggestion on a throwing config"
+printf '%s' '{"context_budget":{"t2":750000}}' > "$AUTOPILOT_CONFIG_FILE"  # restore for the negative control below
 
 # --- 7. the effective T2 unreadable: the line says 讀不到 and states no number (negative control: the intact
 # tree of case 2 already proves the number path; here the tier function is deliberately missing)

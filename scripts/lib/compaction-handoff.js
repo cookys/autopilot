@@ -1473,20 +1473,51 @@ function budgetWarning(opts = {}) {
   try { lib = require('../../hooks/context-budget-lib.js'); } catch {
     return 'Context budget config: the effective T2 讀不到 (the context-budget tier function is unavailable), so no T2 number is stated. Nothing was changed.';
   }
-  const window = modelWindowOf(opts, env, raw);
-  const t2 = window !== null
-    ? lib.tiersForKnownWindow(cfg, window, null, acw).t2
-    : lib.scaleTiers(cfg, lib.inferWindowTokens(0)).t2;
-  const gap = Number.isFinite(cfg.gap) ? cfg.gap : DEFAULT_GAP_TOKENS;
-  const point = window !== null ? Math.min(acw, window) : acw;
-  const compactAt = point - AUTOCOMPACT_BUFFER_TOKENS;
-  if (t2 + gap <= compactAt) return null;
-  const suggested = t2 + gap + AUTOCOMPACT_BUFFER_TOKENS;
   const k = (n) => `${Math.round(n / 1000)}k`;
-  const pointSrc = window !== null && window < acw ? `model window ${k(window)}` : 'window';
-  return `Context budget config: auto-compact window ${k(acw)} puts the compaction point at ${k(compactAt)} (${pointSrc} - ${k(AUTOCOMPACT_BUFFER_TOKENS)} buffer), `
-    + `but the effective T2 ${k(t2)} + gap ${k(gap)} = ${k(t2 + gap)} is above it, so T2 is never reached before Claude Code compacts (with auto-compact set T2 is only a handoff reminder, so this only means no handoff reminder comes first). `
-    + `Window that fits: ${suggested} (t2 + gap + ${AUTOCOMPACT_BUFFER_TOKENS}); takes effect on a later startup. Nothing was changed.`;
+  try {
+    const window = modelWindowOf(opts, env, raw);
+    const gap = Number.isFinite(cfg.gap) ? cfg.gap : DEFAULT_GAP_TOKENS;
+    // The effective T2 is the same value the context-budget judgment fires at:
+    //   - known window: tiersForKnownWindow (the formula, capped under the compaction point);
+    //   - unknown window with a fixed override (env AUTOPILOT_CONTEXT_BUDGET_T2, or a per_model t2 the
+    //     operator set for this model): the override does not move with the window, so it IS the effective
+    //     T2 (scaleTiers never changes it);
+    //   - unknown window, no fixed override: the configured/default t2 is window-dependent (the formula
+    //     supersedes it once the window is known), so it cannot be stated — it is used only for the fit-check.
+    const fixedOverride = Boolean(cfg.envT2) || Boolean(cfg.perModelMatch);
+    const windowDependent = window === null && !fixedOverride;
+    const t2 = window !== null
+      ? lib.tiersForKnownWindow(cfg, window, null, acw).t2
+      : lib.scaleTiers(cfg, lib.inferWindowTokens(0)).t2;
+    const point = window !== null ? Math.min(acw, window) : acw;
+    const compactAt = point - AUTOCOMPACT_BUFFER_TOKENS;
+    if (t2 + gap <= compactAt) return null; // T2 + gap fits under the compaction point: no warning
+    if (windowDependent) {
+      // The effective T2 is only knowable from the window the formula divides by; without it the configured
+      // value is a guess, so state 讀不到 rather than a number (never the configured t2).
+      return 'Context budget config: the model window is unknown (fresh startup, no statusline yet), so the effective T2 is window-dependent and 讀不到 (it changes with the window the formula uses); no T2 number is stated. Nothing was changed.';
+    }
+    const suggested = t2 + gap + AUTOCOMPACT_BUFFER_TOKENS;
+    const pointSrc = window !== null && window < acw ? `model window ${k(window)}` : 'window';
+    // The line fires when t2 + gap is past the compaction point. Two distinct failures: t2 itself at or past
+    // the point (T2 genuinely never reached) vs t2 under it but t2 + gap over it (T2 is reached, the gap after
+    // it is insufficient — do not call that "never reached").
+    const failure = t2 >= compactAt
+      ? 'so T2 is never reached before Claude Code compacts'
+      : 'so the gap after T2 is insufficient (間距不足) before Claude Code compacts (T2 is reached, but there is no room left for the handoff)';
+    // The suggested window is only actionable up to the model's own window: above it no auto-compact window can
+    // be set, so do not propose an unreachable number — state the ceiling instead.
+    const fits = window !== null && suggested > window
+      ? `The model's ${k(window)} window is the ceiling (an auto-compact window cannot exceed it), so the required ${k(gap)} gap after T2 cannot be met at any window; lower the gap or T2 instead. Nothing was changed.`
+      : `Window that fits: ${suggested} (t2 + gap + ${AUTOCOMPACT_BUFFER_TOKENS}); takes effect on a later startup. Nothing was changed.`;
+    return `Context budget config: auto-compact window ${k(acw)} puts the compaction point at ${k(compactAt)} (${pointSrc} - ${k(AUTOCOMPACT_BUFFER_TOKENS)} buffer), `
+      + `but the effective T2 ${k(t2)} + gap ${k(gap)} = ${k(t2 + gap)} is above it, ${failure} (with auto-compact set T2 is only a handoff reminder, so this only means no handoff reminder comes first). `
+      + fits;
+  } catch {
+    // Config parsing or threshold computation threw (e.g. context_budget.window is not a number): state it,
+    // never let the whole block go silent (the caller drops a thrown value to an empty line).
+    return 'Context budget config: the effective T2 讀不到 (the window or the tier could not be computed from the config), so no T2 number is stated. Nothing was changed.';
+  }
 }
 
 // --- compaction point record ----------------------------------------------------------------
